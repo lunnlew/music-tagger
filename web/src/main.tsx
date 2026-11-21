@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import "./styles/tokens.css";
 import "./styles/app.css";
+import "./styles/fix-mobile.css";
 import "./styles/screens.css";
 import "./styles/views.css";
 import "./styles/responsive.css"; // 必须最后引入（handoff 坑 #2）

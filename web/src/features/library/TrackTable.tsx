@@ -1,35 +1,48 @@
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import {
-  fmtDuration,
-  mockTracks,
-  STATUS_META,
-  type MockTrack,
-} from "./mockTracks";
+import { useMediaQuery } from "../../components/useMediaQuery";
+import type { MockTrack, TrackStatus } from "./mockTracks";
+import { mockTracks } from "./mockTracks";
 
+const STATUS_META: Record<TrackStatus, { cls: string; label: string }> = {
+  matched: { cls: "ok", label: "已匹配" },
+  pending: { cls: "wait", label: "待确认" },
+  none: { cls: "none", label: "未匹配" },
+  failed: { cls: "fail", label: "写入失败" },
+};
+
+function fmtDuration(sec: number) {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
 
 interface RowProps {
   t: MockTrack;
   isSel: boolean;
   top: number;
   height: number;
+  flow?: boolean;
   onToggle: (id: number) => void;
 }
 
-/** memo：滚动时只更新真正变化的行（T02 性能优化）。 */
-const TrackRow = memo(function TrackRow({ t, isSel, top, height, onToggle }: RowProps) {
+const TrackRow = memo(function TrackRow({ t, isSel, top, height, flow, onToggle }: RowProps) {
   const meta = STATUS_META[t.status];
   return (
     <div
       className={`row-grid trow${isSel ? " selected" : ""}`}
-      style={{
-        position: "absolute",
-        top: 0,
-        left: 0,
-        width: "100%",
-        height: height,
-        transform: `translateY(${top}px)`,
-      }}
+      style={
+        flow
+          ? undefined
+          : {
+              position: "absolute",
+              top: 0,
+              left: 0,
+              width: "100%",
+              height: height,
+              transform: `translateY(${top}px)`,
+            }
+      }
       onClick={() => onToggle(t.id)}
     >
       <span>
@@ -52,12 +65,23 @@ interface Props {
   tracks?: MockTrack[];
 }
 
-/** T02 spike：5 万行虚拟表格。固定行高、只渲染视口 + overscan。 */
+/**
+ * 曲库表格：桌面 ≥900px 用虚拟滚动（5 万行 60fps）；
+ * ≤900px 按设计 responsive.css 切成双行卡片，必须流式渲染（卡片高度 auto）。
+ */
 export function TrackTable({ tracks }: Props) {
   const data = useRef(tracks ?? mockTracks()).current;
   const parentRef = useRef<HTMLDivElement>(null);
-  const [rowH, setRowH] = useState(34); // 移动端行会堆叠变高，运行时测量
+  const [rowH, setRowH] = useState(34);
   const [selected, setSelected] = useState<Set<number>>(() => new Set([0]));
+  const isNarrow = useMediaQuery("(max-width: 900px)");
+  const virtualizer = useVirtualizer({
+    count: data.length,
+    getScrollElement: () => parentRef.current,
+    estimateSize: () => rowH,
+    getItemKey: (i) => data[i].id,
+    overscan: 4,
+  });
 
   useEffect(() => {
     const measure = () => {
@@ -78,14 +102,6 @@ export function TrackTable({ tracks }: Props) {
     });
   }, []);
 
-  const virtualizer = useVirtualizer({
-    count: data.length,
-    getScrollElement: () => parentRef.current,
-    estimateSize: () => rowH,
-    getItemKey: (i) => data[i].id,
-    overscan: 4,
-  });
-
   return (
     <>
       <div className="row-grid thead">
@@ -104,24 +120,34 @@ export function TrackTable({ tracks }: Props) {
       </div>
 
       <div className="table-scroll" ref={parentRef}>
-        <div
-          style={{
-            height: virtualizer.getTotalSize(),
-            position: "relative",
-            width: "100%",
-          }}
-        >
-          {virtualizer.getVirtualItems().map((vi) => (
-            <TrackRow
-              key={vi.key}
-              t={data[vi.index]}
-              isSel={selected.has(data[vi.index].id)}
-              top={vi.start}
-              height={rowH}
-              onToggle={toggle}
-            />
-          ))}
-        </div>
+        {isNarrow ? (
+          <div style={{ width: "100%" }}>
+            {data.map((t) => (
+              <TrackRow
+                key={t.id}
+                t={t}
+                isSel={selected.has(t.id)}
+                top={0}
+                height={rowH}
+                flow
+                onToggle={toggle}
+              />
+            ))}
+          </div>
+        ) : (
+          <div style={{ height: virtualizer.getTotalSize(), position: "relative", width: "100%" }}>
+            {virtualizer.getVirtualItems().map((vi) => (
+              <TrackRow
+                key={vi.key}
+                t={data[vi.index]}
+                isSel={selected.has(data[vi.index].id)}
+                top={vi.start}
+                height={rowH}
+                onToggle={toggle}
+              />
+            ))}
+          </div>
+        )}
       </div>
     </>
   );

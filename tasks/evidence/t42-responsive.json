@@ -1,0 +1,14 @@
+﻿{
+  "task": "T42",
+  "sweep": { "routes": 19, "widths": [1200, 1080, 900, 640, 390], "h_overflow_bad": 0 },
+  "bottom_clearance_after_scroll": { "640/390 review organize jobs gap": "71-149px", "900 review jobs": "19px (was -25)" },
+  "library_mobile_compare_390": "0.0%",
+  "library_desktop_compare_1280": "0.1% (no regression)",
+  "perf_50k": "59.8fps",
+  "fixes": [
+    "TrackTable ≤900 断点切换为流式卡片渲染（虚拟行绝对定位与卡片 auto 高度冲突）",
+    "曲库补 .mchips 移动筛选条",
+    "fix-mobile.css：≤900 右栏/主栏 padding-bottom 44px，解决固定底栏压内容"
+  ],
+  "note": "check_design 量的是 design 目录本身：发现设计稿自带 4 处断点问题（library 1200 行溢出、review/jobs 900 压 11px），非实现回归"
+}

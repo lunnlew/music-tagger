@@ -92,6 +92,13 @@ export function LibraryPage() {
         </button>
       </Appbar>
 
+      <div className="mchips">
+        <button className="chip active">全部 12,480</button>
+        <button className="chip">最近导入 236</button>
+        <button className="chip">未匹配 1,204</button>
+        <button className="chip">待确认 87</button>
+      </div>
+
       <div className="shell">
         <Sidebar />
 

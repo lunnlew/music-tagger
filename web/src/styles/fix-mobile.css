@@ -1,0 +1,9 @@
+﻿/* T42：≤900 固定底栏（mbar + statusbar 共 78px）下，右栏/主栏底部留白 */
+@media (max-width: 900px) {
+  .shell-review aside.panel,
+  .shell-jobs aside.panel,
+  .shell-review > main.panel,
+  .shell-jobs > main.panel {
+    padding-bottom: 44px;
+  }
+}
