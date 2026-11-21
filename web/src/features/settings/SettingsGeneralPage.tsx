@@ -1,7 +1,14 @@
+import { useState } from "react";
 import { SettingsShell } from "../../components/SettingsShell";
+import { getLang, setLang, type Lang } from "../../i18n";
 
 /** 通用设置（对照 design/settings-general.html）。 */
 export function SettingsGeneralPage() {
+  const [lang, setLangState] = useState<Lang>(() => getLang());
+  const pick = (l: Lang) => {
+    setLang(l);
+    setLangState(l);
+  };
   return (
     <SettingsShell
       active="general"
@@ -36,7 +43,11 @@ export function SettingsGeneralPage() {
         <h2>语言</h2>
         <div className="row">
           <span className="label">界面语言</span>
-          <div className="ctl"><span className="seg"><button className="on">简体中文</button><button>繁體中文</button><button>English</button></span></div>
+          <div className="ctl"><span className="seg">
+            <button className={lang === "zh-Hans" ? "on" : ""} onClick={() => pick("zh-Hans")}>简体中文</button>
+            <button className={lang === "zh-Hant" ? "on" : ""} onClick={() => pick("zh-Hant")}>繁體中文</button>
+            <button className={lang === "en" ? "on" : ""} onClick={() => pick("en")}>English</button>
+          </span></div>
         </div>
         <div className="row">
           <span className="label">源数据显示<small>写入标签时仍用原文</small></span>
