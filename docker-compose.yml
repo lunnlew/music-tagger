@@ -1,0 +1,21 @@
+services:
+  music-tagger:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: music-tagger:dev
+    ports:
+      - "8080:8080"
+    environment:
+      TZ: Asia/Shanghai
+      RUST_LOG: mt_server=info,tower_http=info
+    volumes:
+      - ./data:/data
+      # 只读挂载时服务端自动降级为只读（spec §30.4）；要写入去掉 :ro
+      - ${MUSIC_DIR:-./fixtures/music}:/music:ro
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/mt-server", "--help"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
