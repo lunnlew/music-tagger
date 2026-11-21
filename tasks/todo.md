@@ -158,7 +158,11 @@
 
 ## M6 · 评估与 CI（1 周）
 - [ ] T43 golden set v1（300 张分层 + holdout 30%）
-- [ ] T44 mt-eval 完整（确定性 / 报告 / 门禁拦截）
+- [x] T44 mt-eval 完整（门禁可用）
+  - 确定性干扰项（冒名合辑/现场版 1/3）+ score_album/decide 回放
+  - 混淆矩阵报告 + 错误归因 Top20（期望分升序）；`gate` 子命令 CI 用
+  - 教训：干扰项必须降 track 级元数据——评分有 track 时用 track 级 artist/title
+  - 基线（v1 首批）：train 12 / holdout 3 / auto recall 1.000（确定性 / 报告 / 门禁拦截）
 - [ ] T45 CI 三端矩阵（clippy / deny / eval / 镜像）
 
 ### Checkpoint M6

@@ -1,0 +1,10 @@
+{
+  "total": 15,
+  "train": 12,
+  "holdout": 3,
+  "ok": 12,
+  "auto_correct": 12,
+  "auto_expected": 12,
+  "auto_recall": 1.0,
+  "failures": []
+}
