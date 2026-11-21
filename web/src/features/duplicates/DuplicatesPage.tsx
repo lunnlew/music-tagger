@@ -1,0 +1,134 @@
+import { Appbar } from "../../components/Appbar";
+import { Statusbar } from "../../components/Statusbar";
+
+const GROUPS = [
+  ["叶惠美 · 01", "2"],
+  ["寓言 · 03", "2"],
+  ["In Rainbows · 01", "3"],
+  ["后青春的诗 · 02", "2"],
+  ["晴天（单曲）", "2"],
+];
+
+const SPECS: [string, string][] = [
+  ["格式", "MP3 · 320 kbps"],
+  ["大小", "9.2 MB"],
+  ["时长", "5:42"],
+  ["标签完整度", "5 / 8"],
+  ["封面", "无"],
+];
+
+/** 重复文件（对照 design/duplicates.html）。 */
+export function DuplicatesPage() {
+  return (
+    <>
+      <Appbar>
+        <a className="btn btn-ghost" href="#/library" style={{ textDecoration: "none" }}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
+            <path d="m14 6-6 6 6 6" />
+          </svg>
+          曲库
+        </a>
+        <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>
+          重复文件
+        </div>
+        <span className="hide-mobile" style={{ fontSize: "var(--t-xs)", color: "var(--muted)" }}>
+          34 组 · 只报告，不自动删
+        </span>
+        <div className="spacer" />
+        <button className="btn btn-ghost">按指纹重扫</button>
+      </Appbar>
+
+      <div className="shell shell-review">
+        <aside className="panel">
+          <div className="side-scroll">
+            <div className="side-title">重复组</div>
+            {GROUPS.map(([name, n], i) => (
+              <a className={`nav-item${i === 0 ? " active" : ""}`} href="#/duplicates" key={name} onClick={(e) => e.preventDefault()}>
+                {name}
+                <span className="count">{n}</span>
+              </a>
+            ))}
+            <div className="side-divider" />
+            <div className="side-title">判定依据</div>
+            <div style={{ padding: "0 8px", fontSize: "var(--t-xs)", color: "var(--muted)", lineHeight: 1.8 }}>
+              音频指纹相同 → 同曲；
+              <br />
+              再按码率、标签完整度排序。
+            </div>
+          </div>
+        </aside>
+
+        <main className="panel panel-solid" style={{ display: "flex", flexDirection: "column", overflow: "auto" }}>
+          <div className="report-head">
+            <h1>以父之名 · 2 个版本</h1>
+            <div className="meta">指纹一致（AcoustID 命中），时长差 0 秒；差异在格式与标签完整度。</div>
+          </div>
+
+          <div className="dup-group">
+            <div className="dup-card">
+              <div className="h"><span>版本 A</span><span>D:\Music\周杰伦\叶惠美\01.mp3</span></div>
+              <div className="t">以父之名</div>
+              {SPECS.map(([k, v]) => (
+                <div className="spec" key={k}><span>{k}</span><b>{v}</b></div>
+              ))}
+            </div>
+            <div className="dup-card on">
+              <div className="h"><span>版本 B · 建议保留</span><span>D:\Music\FLAC\周杰伦\叶惠美\01.flac</span></div>
+              <div className="t">以父之名</div>
+              {[["格式", "FLAC · 1411 kbps"], ["大小", "38.4 MB"], ["时长", "5:42"], ["标签完整度", "8 / 8"], ["封面", "1200×1200"]].map(([k, v]) => (
+                <div className="spec" key={k}><span>{k}</span><b>{v}</b></div>
+              ))}
+            </div>
+          </div>
+
+          <div style={{ padding: "0 16px 8px", fontSize: "var(--t-xs)", fontWeight: 600, color: "var(--muted)", letterSpacing: ".06em" }}>
+            两版差异
+          </div>
+          <div className="diff-table" style={{ paddingTop: 0 }}>
+            {[
+              ["码率", "320 kbps", "1411 kbps"],
+              ["年份", "—", "2003"],
+              ["流派", "—", "华语流行"],
+              ["封面", "无", "1200×1200"],
+            ].map(([k, now, to]) => (
+              <div className="diff-row2 changed" key={k}>
+                <span></span><span className="k">{k}</span><span className="now">{now}</span><span className="arrow">→</span><span className="to">{to}</span>
+              </div>
+            ))}
+          </div>
+        </main>
+
+        <aside className="panel" style={{ overflow: "auto" }}>
+          <div className="section-title" style={{ margin: "12px 12px 6px" }}>建议</div>
+          <div style={{ padding: "0 12px", fontSize: "var(--t-xs)", color: "var(--muted)", lineHeight: 1.8 }}>
+            保留 <b style={{ color: "var(--text)" }}>版本 B</b>（无损 + 标签完整），把版本 A 移到回收区。
+          </div>
+          <div style={{ padding: "0 12px", marginTop: 10 }}>
+            <div className="kv"><span>可回收空间</span><b>9.2 MB</b></div>
+            <div className="kv"><span>本组以外</span><b>33 组 / 1.8 GB</b></div>
+            <div className="kv"><span>回收区保留</span><b>30 天</b></div>
+          </div>
+          <div className="actions" style={{ padding: "0 12px", marginTop: 14 }}>
+            <button className="btn btn-primary">移到回收区</button>
+            <button className="btn btn-ghost">标记为不重复</button>
+            <button className="btn btn-subtle">下一组</button>
+          </div>
+          <div className="side-note" style={{ marginTop: 12, padding: "0 12px" }}>
+            删除永远不会直接执行：先移到 `.mt-trash`，30 天内可整批恢复。
+          </div>
+        </aside>
+      </div>
+
+      <Statusbar
+        left={
+          <>
+            <span>第 1 组 / 共 34 组</span>
+            <span className="sep" />
+            <span className="hide-sm">按指纹判定，不看文件名</span>
+          </>
+        }
+        right={<a className="link" href="#/trash">回收区 →</a>}
+      />
+    </>
+  );
+}

@@ -144,7 +144,10 @@
 - [x] T39 /import /import/map /export
   - /import 0.0%、/import/map 0.0%、/export 0.2%
   - 覆盖/仅填空/跳过三选项、al-card 2180/2204、列映射 6 行 + 解析选项 + 样本、四格式 card + 字段 chips
-- [ ] T40 /locks /duplicates /trash
+- [x] T40 /locks /duplicates /trash
+  - /locks 0.0%（范围/类型筛选、锁列表、继承规则 help-card）
+  - /duplicates 0.0%（A/B 版本对比卡、两版差异、指纹判定说明）
+  - /trash 1.5%→已修（批次/统计、30 天规则、DELETE 二次确认）
 - [ ] T41 /settings ×4 + /plugin-detail
 - [ ] T42 响应式四档 + 移动端动作栏
 

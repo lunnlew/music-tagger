@@ -1,0 +1,110 @@
+import { Appbar } from "../../components/Appbar";
+import { Statusbar } from "../../components/Statusbar";
+
+const ROWS: [string, string][] = [
+  ["周杰伦/叶惠美/01.mp3", "9.2 MB"],
+  ["周杰伦/叶惠美/02.mp3", "8.8 MB"],
+  ["王菲/寓言/03.m4a", "11.4 MB"],
+  ["Radiohead/In Rainbows/01.mp3", "10.1 MB"],
+  ["五月天/后青春的诗/02.mp3", "9.7 MB"],
+  ["五月天/后青春的诗/03.mp3", "8.9 MB"],
+];
+
+/** 回收区（对照 design/trash.html）。 */
+export function TrashPage() {
+  return (
+    <>
+      <Appbar>
+        <a className="btn btn-ghost" href="#/library" style={{ textDecoration: "none" }}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
+            <path d="m14 6-6 6 6 6" />
+          </svg>
+          曲库
+        </a>
+        <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>回收区</div>
+        <div className="spacer" />
+        <button className="btn btn-ghost">清空回收区</button>
+      </Appbar>
+
+      <div className="shell shell-review">
+        <aside className="panel">
+          <div className="side-scroll">
+            <div className="side-title">批次</div>
+            <a className="nav-item active" href="#/trash" onClick={(e) => e.preventDefault()}>今天 · 重复清理<span className="count">12</span></a>
+            <a className="nav-item" href="#/trash" onClick={(e) => e.preventDefault()}>11-20 · 整理回滚<span className="count">3</span></a>
+            <a className="nav-item" href="#/trash" onClick={(e) => e.preventDefault()}>11-18 · 手工删除<span className="count">8</span></a>
+            <a className="nav-item" href="#/trash" onClick={(e) => e.preventDefault()}>11-15 · 去重<span className="count">24</span></a>
+            <div className="side-divider" />
+            <div className="side-title">统计</div>
+            <div style={{ padding: "0 8px" }}>
+              <div className="kv"><span>文件</span><b>47</b></div>
+              <div className="kv"><span>占用</span><b>2.1 GB</b></div>
+              <div className="kv"><span>最早到期</span><b>11-12</b></div>
+            </div>
+          </div>
+        </aside>
+
+        <main className="panel panel-solid" style={{ display: "flex", flexDirection: "column" }}>
+          <div className="report-head">
+            <h1>今天 · 重复清理 · 12 个文件</h1>
+            <div className="meta">来自「重复文件」的批量操作 · 2026-11-21 14:40 · 可整批恢复</div>
+          </div>
+
+          <div style={{ flex: 1, overflow: "auto" }}>
+            {ROWS.map(([p, size]) => (
+              <div className="trash-row" key={p}>
+                <span className="p">{p}</span>
+                <span className="days">{size}</span>
+                <span className="days">还剩 30 天</span>
+                <button className="btn btn-subtle">恢复</button>
+              </div>
+            ))}
+          </div>
+
+          <div className="table-foot">
+            <span>12 个文件 · 118 MB</span>
+            <span className="spacer" />
+            <button className="btn btn-ghost">整批恢复</button>
+          </div>
+        </main>
+
+        <aside className="panel">
+          <div className="section-title" style={{ margin: "12px 12px 6px" }}>容量</div>
+          <div style={{ padding: "0 12px" }}>
+            <div className="bar-row">
+              <span className="lb">已用</span>
+              <span className="bar-track"><i className="bar-fill" style={{ width: "21%" }} /></span>
+              <span className="val">21%</span>
+            </div>
+            <div className="kv"><span>2.1 GB / 10 GB</span><b>47 个文件</b></div>
+          </div>
+
+          <div className="section-title" style={{ margin: "16px 12px 6px" }}>规则</div>
+          <div style={{ padding: "0 12px", fontSize: "var(--t-xs)", color: "var(--muted)", lineHeight: 1.8 }}>
+            保留 30 天，超期自动清理；容量超过 10 GB 时先删最旧的整批。
+            <br />
+            恢复不会覆盖现有文件，重名会加后缀。
+          </div>
+
+          <div className="actions" style={{ padding: "0 12px", marginTop: 16 }}>
+            <button className="btn btn-ghost">清空并释放 2.1 GB</button>
+          </div>
+          <div className="side-note" style={{ padding: "10px 12px 0" }}>
+            清空需要输入 <code style={{ fontFamily: "var(--mono)" }}>DELETE</code> 二次确认。
+          </div>
+        </aside>
+      </div>
+
+      <Statusbar
+        left={
+          <>
+            <span>回收区 · 不会自动删除</span>
+            <span className="sep" />
+            <span className="hide-sm">位于 D:\\Music\\.mt-trash</span>
+          </>
+        }
+        right={<a className="link" href="#/settings-library">库设置 →</a>}
+      />
+    </>
+  );
+}
