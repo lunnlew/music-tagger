@@ -4,6 +4,7 @@
 
 mod auth;
 mod automation;
+mod io;
 mod jobs;
 mod locks;
 mod policy;
@@ -28,6 +29,7 @@ pub use automation::{
     AutomationSnapshot, force_suspend, record_manual_check, record_sample, state_after,
 };
 pub use jobs::{JobCtl, JobError, JobHub};
+pub use io::{plan_import, CsvImportReq, ExportFormat};
 pub use locks::{
     LockKind, LockRow, LockScope, acquire, can_release, disk_headroom_ok, effective_locks,
     is_locked, purge_expired, release,
@@ -280,6 +282,40 @@ async fn automation_state(State(st): State<AppState>) -> Response {
     }
 }
 
+#[derive(Debug, Deserialize)]
+struct ExportReq {
+    format: String,
+}
+
+async fn api_export(State(st): State<AppState>, Json(req): Json<ExportReq>) -> Response {
+    let conn = st.db.lock().unwrap();
+    let body = match req.format.as_str() {
+        "csv" => io::export_csv(&conn, io::CSV_FIELDS).map_err(|e| e.to_string()),
+        "json" => io::export_json(&conn).map_err(|e| e.to_string()),
+        "m3u8" => io::export_m3u(&conn).map_err(|e| e.to_string()),
+        "mtlib" => io::export_mtlib(&conn).map_err(|e| e.to_string()),
+        other => return api_err(StatusCode::BAD_REQUEST, 2, format!("未知格式 {other}")),
+    };
+    let ctype = match req.format.as_str() {
+        "csv" => "text/csv; charset=utf-8",
+        "json" | "mtlib" => "application/json",
+        "m3u8" => "audio/x-mpegurl",
+        _ => "application/octet-stream",
+    };
+    match body {
+        Ok(text) => ([(axum::http::header::CONTENT_TYPE, ctype)], text).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e),
+    }
+}
+
+async fn api_import_plan(State(st): State<AppState>, Json(req): Json<io::CsvImportReq>) -> Response {
+    let conn = st.db.lock().unwrap();
+    match io::plan_import(&conn, &req) {
+        Ok(plan) => Json(plan).into_response(),
+        Err(e) => api_err(StatusCode::BAD_REQUEST, 1, e.to_string()),
+    }
+}
+
 /// 鉴权中间件：静态页公开；`/api/*` 需要 Bearer 或会话 Cookie。
 async fn require_auth(State(st): State<AppState>, req: Request, next: Next) -> Response {
     let path = req.uri().path().to_string();
@@ -316,6 +352,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/review", get(list_review))
         .route("/api/review/{id}/resolve", post(resolve_review))
         .route("/api/automation/state", get(automation_state))
+        .route("/api/export", post(api_export))
+        .route("/api/import/plan", post(api_import_plan))
         .layer(middleware::from_fn_with_state(state.clone(), require_auth))
         .with_state(state)
 }
