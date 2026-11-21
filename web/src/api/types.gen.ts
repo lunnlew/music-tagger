@@ -57,6 +57,20 @@ export type ReviewItemDto = { id: number, track_id: number,
  */
 kind: string, reason: string | null, expected_loss: number, state: string, };
 
+export type ReviewListDto = { items: Array<ReviewItemDto>, 
+/**
+ * 尚未处理的评审项总数
+ */
+open: number, 
+/**
+ * 噪声预算（5% 与 200 的较小者，下限 10）
+ */
+budget: number, 
+/**
+ * open > budget 时自动暂停自动化，需要人工清队列
+ */
+over_budget: boolean, };
+
 export type ApiError = { 
 /**
  * 0 成功 / 1 有失败 / 2 配置错 / 3 库离线（§30.5 语义）

@@ -102,7 +102,9 @@
   - JobHub：spawn/暂停/恢复/取消；100ms 节流事件；心跳 10s 写库；完成释放控制块
   - /api/jobs（demo）、/api/jobs/{id}、pause/resume/cancel、/api/events（SSE）
   - 13 测试：完成后释放、暂停进度停滞、取消落 cancelled；容器 clippy 绿
-- [ ] T29 评审队列（排序 / 聚合 / 噪声预算）
+- [x] T29 评审队列（排序 / 聚合 / 噪声预算）
+  - review.rs：入库/期望损失降序/预算 clamp(5%,10,200)/超预算报警
+  - /api/review + resolve；17 测试；契约新增 ReviewListDto
 - [ ] T30 抽检与熔断（Wilson + 状态机）
 - [ ] T31 自动化策略 L0–L3 + watch
 - [ ] T32 锁（业务 / 工程 / 自保）

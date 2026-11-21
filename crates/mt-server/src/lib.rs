@@ -4,6 +4,7 @@
 
 mod auth;
 mod jobs;
+mod review;
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -20,6 +21,7 @@ use serde::{Deserialize, Serialize};
 
 pub use auth::{Auth, AuthError};
 pub use jobs::{JobCtl, JobError, JobHub};
+pub use review::{add as add_review, budget_for, ReviewError};
 use mt_api::{ApiError, JobDto, TrackDto, TrackPage};
 
 #[derive(Clone)]
@@ -229,6 +231,33 @@ async fn events(
     axum::response::sse::Sse::new(stream).keep_alive(axum::response::sse::KeepAlive::default())
 }
 
+async fn list_review(State(st): State<AppState>) -> Response {
+    let conn = st.db.lock().unwrap();
+    match review::open_list(&conn, 200) {
+        Ok(dto) => Json(dto).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ResolveReviewReq {
+    state: String,
+}
+
+async fn resolve_review(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<i64>,
+    Json(req): Json<ResolveReviewReq>,
+) -> Response {
+    let conn = st.db.lock().unwrap();
+    match review::resolve(&conn, id, &req.state) {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => api_err(StatusCode::NOT_FOUND, 1, "评审项不存在"),
+        Err(ReviewError::BadState(s)) => api_err(StatusCode::BAD_REQUEST, 2, format!("非法状态 {s}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
 /// 鉴权中间件：静态页公开；`/api/*` 需要 Bearer 或会话 Cookie。
 async fn require_auth(State(st): State<AppState>, req: Request, next: Next) -> Response {
     let path = req.uri().path().to_string();
@@ -262,6 +291,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/jobs/{id}/resume", post(job_resume))
         .route("/api/jobs/{id}/cancel", post(job_cancel))
         .route("/api/events", get(events))
+        .route("/api/review", get(list_review))
+        .route("/api/review/{id}/resolve", post(resolve_review))
         .layer(middleware::from_fn_with_state(state.clone(), require_auth))
         .with_state(state)
 }
@@ -445,6 +476,77 @@ mod tests {
         assert_eq!(res.status(), StatusCode::OK);
         let body = body_json(res).await;
         assert!(body.contains("\"total\":0"), "{body}");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[tokio::test]
+    async fn review_endpoint_lists_sorted_and_resolves() {
+        let d = tmp("review-api");
+        let auth = Auth::new(Some("t".into()), None, false);
+        let app = router(state(&d, auth));
+
+        // 空队列
+        let empty = app
+            .clone()
+            .oneshot(
+                HttpRequest::get("/api/review")
+                    .header("authorization", "Bearer t")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(empty.status(), StatusCode::OK);
+        let body = body_json(empty).await;
+        assert!(body.contains("\"open\":0"), "{body}");
+        assert!(body.contains("\"over_budget\":false"), "{body}");
+
+        // 直接入库两条（走同一个 db 文件）
+        let st = state(&d, Auth::new(Some("t".into()), None, false));
+        {
+            let conn = st.db.lock().unwrap();
+            conn.execute(
+                "INSERT INTO library (name, base_dir) VALUES ('主库','/music')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO track (library_id, path_key, rel_path) VALUES (1,'a.flac','a.flac')",
+                [],
+            )
+            .unwrap();
+            super::review::add(&conn, 1, "ambiguous", None, 0.2, None).unwrap();
+            super::review::add(&conn, 1, "low_score", None, 0.8, None).unwrap();
+        }
+
+        let list = app
+            .clone()
+            .oneshot(
+                HttpRequest::get("/api/review")
+                    .header("authorization", "Bearer t")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let body = body_json(list).await;
+        let first = body.find("0.8").unwrap_or(usize::MAX);
+        let second = body.find("0.2").unwrap_or(usize::MAX);
+        assert!(first < second, "期望损失降序: {body}");
+
+        // 处理第一条
+        let resolve = app
+            .clone()
+            .oneshot(
+                HttpRequest::post("/api/review/1/resolve")
+                    .header("authorization", "Bearer t")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(r#"{"state":"done"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resolve.status(), StatusCode::NO_CONTENT);
         let _ = std::fs::remove_dir_all(d);
     }
 

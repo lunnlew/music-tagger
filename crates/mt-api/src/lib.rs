@@ -154,6 +154,17 @@ pub struct ReviewItemDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct ReviewListDto {
+    pub items: Vec<ReviewItemDto>,
+    /// 尚未处理的评审项总数
+    pub open: i32,
+    /// 噪声预算（5% 与 200 的较小者，下限 10）
+    pub budget: i32,
+    /// open > budget 时自动暂停自动化，需要人工清队列
+    pub over_budget: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ApiError {
     /// 0 成功 / 1 有失败 / 2 配置错 / 3 库离线（§30.5 语义）
     pub code: u32,
@@ -171,7 +182,7 @@ mod tests {
         let mut out = String::from(
             "// 由 crates/mt-api 生成，请勿手改。\n// 变更方式：改 Rust DTO 后跑 `cargo test -p mt-api`\n\n",
         );
-        for (name, decl) in [
+        for (_name, decl) in [
             ("TrackDto", TrackDto::decl()),
             ("TrackPage", TrackPage::decl()),
             ("FieldChangeDto", FieldChangeDto::decl()),
@@ -184,6 +195,7 @@ mod tests {
             ("JobDto", JobDto::decl()),
             ("SseEvent", SseEvent::decl()),
             ("ReviewItemDto", ReviewItemDto::decl()),
+            ("ReviewListDto", ReviewListDto::decl()),
             ("ApiError", ApiError::decl()),
         ] {
             out.push_str(&format!("export {};\n\n", decl.trim_end_matches(';')));
