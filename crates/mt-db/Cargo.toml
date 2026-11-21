@@ -6,3 +6,7 @@ license.workspace = true
 description = "SQLite schema, repositories, version chain. spec/SPEC-m-db.md"
 
 [dependencies]
+rusqlite.workspace = true
+thiserror.workspace = true
+serde_json.workspace = true
+mt-core = { path = "../mt-core" }

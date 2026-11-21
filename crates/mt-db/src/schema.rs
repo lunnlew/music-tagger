@@ -1,0 +1,284 @@
+//! SQLite schema 与顺序迁移。
+//!
+//! 规则（§5.1）：
+//! - 只追加：改表必须写新的迁移，绝不改动已发布的迁移 SQL。
+//! - `user_version` 是迁移指针；`LATEST` 为当前 schema 版本。
+//! - 迁移在事务内执行；失败回滚且旧库完好。
+
+use rusqlite::Connection;
+
+pub const LATEST: i32 = 1;
+
+fn migrations() -> Vec<&'static str> {
+    vec![M1_INIT]
+}
+
+const M1_INIT: &str = r#"
+CREATE TABLE library (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  volume_id TEXT,
+  base_dir TEXT NOT NULL,
+  offline_at INTEGER,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+
+CREATE TABLE library_root (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  library_id INTEGER NOT NULL REFERENCES library(id) ON DELETE CASCADE,
+  path TEXT NOT NULL,
+  is_active INTEGER NOT NULL DEFAULT 1,
+  UNIQUE (library_id, path)
+);
+
+CREATE TABLE track (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  library_id INTEGER NOT NULL REFERENCES library(id) ON DELETE CASCADE,
+  root_id INTEGER REFERENCES library_root(id) ON DELETE SET NULL,
+  path_key TEXT NOT NULL,
+  rel_path TEXT NOT NULL,
+  file_size INTEGER NOT NULL DEFAULT 0,
+  mtime INTEGER NOT NULL DEFAULT 0,
+  imported_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  last_seen_at INTEGER,
+  status TEXT NOT NULL DEFAULT 'active',
+  tags_hash TEXT,
+  album_dir TEXT,
+  UNIQUE (library_id, path_key)
+);
+CREATE INDEX idx_track_library_status ON track(library_id, status);
+
+CREATE TABLE tag (
+  track_id INTEGER PRIMARY KEY REFERENCES track(id) ON DELETE CASCADE,
+  title TEXT, artist TEXT, album_artist TEXT, album TEXT,
+  track_no INTEGER, disc_no INTEGER, year INTEGER,
+  genre TEXT, composer TEXT, lyricist TEXT, comment TEXT, lyrics TEXT,
+  extras_json TEXT NOT NULL DEFAULT '{}',
+  tags_hash TEXT,
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+
+CREATE TABLE commit (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  library_id INTEGER REFERENCES library(id) ON DELETE CASCADE,
+  actor TEXT NOT NULL,
+  reason TEXT,
+  prev_hash TEXT,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+
+CREATE TABLE tag_version (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  track_id INTEGER NOT NULL REFERENCES track(id) ON DELETE CASCADE,
+  commit_id INTEGER REFERENCES commit(id),
+  tags_hash TEXT NOT NULL,
+  tags_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+CREATE INDEX idx_tag_version_track ON tag_version(track_id, created_at);
+
+CREATE TABLE op_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  commit_id INTEGER REFERENCES commit(id),
+  track_id INTEGER NOT NULL REFERENCES track(id) ON DELETE CASCADE,
+  op TEXT NOT NULL,
+  detail TEXT,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+CREATE INDEX idx_op_log_track ON op_log(track_id, created_at);
+
+CREATE TABLE job (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'queued',
+  progress INTEGER NOT NULL DEFAULT 0,
+  total INTEGER NOT NULL DEFAULT 0,
+  error TEXT,
+  payload_json TEXT,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  updated_at INTEGER,
+  heartbeat_at INTEGER
+);
+CREATE INDEX idx_job_status ON job(status);
+
+CREATE TABLE http_cache (
+  url TEXT PRIMARY KEY,
+  body BLOB,
+  etag TEXT,
+  status INTEGER,
+  fetched_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  expires_at INTEGER
+);
+
+CREATE TABLE sidecar_state (
+  path TEXT PRIMARY KEY,
+  hash TEXT,
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+
+CREATE TABLE review_item (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  track_id INTEGER NOT NULL REFERENCES track(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  reason TEXT,
+  expected_loss REAL NOT NULL DEFAULT 0,
+  candidate_json TEXT,
+  state TEXT NOT NULL DEFAULT 'open',
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  resolved_at INTEGER
+);
+CREATE INDEX idx_review_state ON review_item(state, expected_loss DESC);
+
+CREATE TABLE precision_stat (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source_name TEXT,
+  sample_count INTEGER NOT NULL DEFAULT 0,
+  correct_count INTEGER NOT NULL DEFAULT 0,
+  evaluated_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+
+CREATE TABLE lock (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL,
+  scope TEXT NOT NULL,
+  target_key TEXT,
+  owner TEXT NOT NULL,
+  acquired_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  expires_at INTEGER,
+  UNIQUE(kind, scope, target_key)
+);
+
+CREATE TABLE blob (
+  hash TEXT PRIMARY KEY,
+  data BLOB NOT NULL,
+  size INTEGER NOT NULL DEFAULT 0,
+  ref_count INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+
+CREATE TABLE preference (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+"#;
+
+#[derive(Debug, thiserror::Error)]
+pub enum MigrateError {
+    #[error("数据库版本 {0} 高于程序支持的 {1}，需先升级程序")]
+    TooNew(i32, i32),
+    #[error("sqlite 错误: {0}")]
+    Sql(#[from] rusqlite::Error),
+}
+
+/// 逐版本迁移到最新；任何一步失败整体回滚。
+pub fn migrate(conn: &mut Connection) -> Result<(), MigrateError> {
+    let cur: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if cur > LATEST {
+        return Err(MigrateError::TooNew(cur, LATEST));
+    }
+    let ms = migrations();
+    for (i, sql) in ms.iter().enumerate().skip(cur as usize) {
+        let tx = conn.transaction()?;
+        tx.execute_batch(sql)?;
+        tx.pragma_update(None, "user_version", (i + 1) as i32)?;
+        tx.commit()?;
+    }
+    Ok(())
+}
+
+pub const ALL_TABLES: [&str; 15] = [
+    "library",
+    "library_root",
+    "track",
+    "tag",
+    "commit",
+    "tag_version",
+    "op_log",
+    "job",
+    "http_cache",
+    "sidecar_state",
+    "review_item",
+    "precision_stat",
+    "lock",
+    "blob",
+    "preference",
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_db(name: &str) -> (std::path::PathBuf, rusqlite::Connection) {
+        let path = std::env::temp_dir().join(format!(
+            "mt-db-test-{}-{name}.sqlite",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        (path, conn)
+    }
+
+    fn tables(conn: &Connection) -> Vec<String> {
+        let mut stmt = conn
+            .prepare("SELECT name FROM sqlite_master WHERE type='table'")
+            .unwrap();
+        stmt.query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn fresh_migrate_creates_all_tables() {
+        let (path, mut conn) = temp_db("fresh");
+        migrate(&mut conn).unwrap();
+        let cur: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(cur, LATEST);
+        let t = tables(&conn);
+        for name in ALL_TABLES {
+            assert!(t.iter().any(|x| x == name), "缺表 {name}");
+        }
+        assert!(conn.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)).unwrap() == "ok");
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn migrate_is_idempotent_and_preserves_rows() {
+        let (path, mut conn) = temp_db("idem");
+        migrate(&mut conn).unwrap();
+        conn.execute("INSERT INTO library (name, base_dir) VALUES ('主库', '/music')", [])
+            .unwrap();
+        migrate(&mut conn).unwrap(); // 再跑一次
+        let n: i64 = conn.query_row("SELECT count(*) FROM library", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn too_new_database_is_rejected_and_untouched() {
+        let (path, mut conn) = temp_db("newer");
+        migrate(&mut conn).unwrap();
+        conn.pragma_update(None, "user_version", 999).unwrap();
+        assert!(matches!(migrate(&mut conn), Err(MigrateError::TooNew(999, _))));
+        let cur: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(cur, 999);
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn foreign_keys_enforced() {
+        let (path, mut conn) = temp_db("fk");
+        migrate(&mut conn).unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        let err = conn
+            .execute("INSERT INTO track (library_id, path_key, rel_path) VALUES (999, 'x', 'y')", [])
+            .unwrap_err();
+        assert!(err.to_string().contains("FOREIGN KEY"));
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+}
