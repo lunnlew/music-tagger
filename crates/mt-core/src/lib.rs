@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub mod align;
+pub mod candidates;
 pub mod diff;
 pub mod hash;
 pub mod ids;
@@ -14,6 +15,9 @@ pub mod search;
 pub mod template;
 
 pub use align::{align, AlignResult, MAX_DURATION_DIFF};
+pub use candidates::{
+    decide, query_variants, score_album, AlbumScore, Decision, ReleaseCandidate,
+};
 pub use diff::{apply, diff, ApplyError};
 pub use hash::stable_fnv1a;
 pub use ids::{AlbumId, CommitId, LibraryId, TrackId, VersionId};
