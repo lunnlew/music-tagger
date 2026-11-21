@@ -1,0 +1,35 @@
+{
+  "task": "T02",
+  "title": "50k 行虚拟表格性能基线",
+  "tool": "Playwright Chromium headless（软件渲染，最保守情形），viewport 1440x900",
+  "date": "2026-11-21",
+  "data": { "rows_total": 50000, "rows_rendered": 32, "total_height_px": 1700000 },
+  "measurements": [
+    {
+      "round": "初版（inline 行渲染 + overscan 8 + panel 带 backdrop-filter）",
+      "frames": 76,
+      "avg_ms": 39.85,
+      "max_ms": 62.2,
+      "fps": 25.1
+    },
+    {
+      "round": "memo 行 + overscan 4（未解决）",
+      "frames": 75,
+      "avg_ms": 40.09,
+      "max_ms": 50.1,
+      "fps": 24.9
+    },
+    {
+      "round": "去掉 .panel-solid 的 backdrop-filter",
+      "frames": 178,
+      "avg_ms": 16.87,
+      "max_ms": 33.3,
+      "fps": 59.3
+    }
+  ],
+  "finding": "不透明面板上的 backdrop-filter 是滚动时的主要开销：每帧约 23ms。行渲染 memo 化没有可测收益（瓶颈不在此）。修复后 59.3fps，超过 ≥55fps 门禁；且这是软件渲染下的数字，真实 GPU 只会更好。",
+  "followups": [
+    "M5 用同样脚本复测真实数据版本（T35）",
+    "若后续给面板加回透明效果，必须换成分层的固定背景，不能在大滚动容器上做 blur"
+  ]
+}

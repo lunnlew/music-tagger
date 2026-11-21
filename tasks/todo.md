@@ -5,7 +5,10 @@
 ## M0 · 风险验证（1 周）
 - [x] T01 初始化 workspace 与前端脚手架（Cargo workspace + web Vite react-ts + tokens 迁移 + mt-api 空 crate）
   - 注：包管理器实测改用 **npm**（pnpm 11 拦截 esbuild 构建脚本，spec 命令已同步改）；ts-rs 生成留到 T26 正式接入
-- [ ] T02 5 万行虚拟表格 spike（TanStack Virtual + 性能基线）
+- [x] T02 5 万行虚拟表格 spike（TanStack Virtual + 性能基线）
+  - 实测：Playwright 无头 **59.3fps**（avg 16.87ms / max 33.3ms，视口渲染 32 行 / 共 5 万行）
+  - 关键发现：不透明面板上的 `backdrop-filter` 是滚动主要开销（每帧 ~23ms），行 memo 无收益；已从 `.panel-solid` 移除
+  - 证据：`tasks/evidence/t02-bench.json`；脚本：`web/scripts/bench-fps.mjs`
 - [ ] T03 Tauri 壳冒烟（内嵌 server + token + 三端窗口）
 - [ ] T04 axum 骨架 + /healthz + Docker 冒烟
 
