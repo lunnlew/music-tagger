@@ -3,6 +3,11 @@ import { Placeholder } from "./pages/Placeholder";
 import { LibraryPage } from "./features/library/LibraryPage";
 import { routes } from "./routes";
 
+/** 设置类页面按设计不显示状态栏；登录页无外壳（T34 替换）。 */
+function hasStatusbar(path: string) {
+  return !path.startsWith("/settings") && path !== "/login";
+}
+
 export function App() {
   return (
     <Routes>
@@ -14,7 +19,13 @@ export function App() {
           <Route
             key={r.path}
             path={r.path}
-            element={<Placeholder name={r.name} design={r.design} />}
+            element={
+              <Placeholder
+                name={r.name}
+                design={r.design}
+                statusbar={hasStatusbar(r.path)}
+              />
+            }
           />
         ))}
     </Routes>

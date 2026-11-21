@@ -1,36 +1,66 @@
 import { Link } from "react-router-dom";
+import { AppLayout } from "../components/AppLayout";
+import { Btn } from "../components/ui";
 
 interface Props {
   name: string;
   design: string;
+  statusbar?: boolean;
 }
 
-/** T01 占位页：路由骨架就绪，每屏实现按要求逐个替换（tasks/plan.md M5）。 */
-export function Placeholder({ name, design }: Props) {
+/** T33 占位页：统一外壳就绪，每屏按 M5 计划逐个替换真实实现。 */
+export function Placeholder({ name, design, statusbar = true }: Props) {
   return (
-    <div
-      style={{
-        height: "100vh",
-        display: "grid",
-        placeItems: "center",
-        fontFamily: "system-ui, sans-serif",
-      }}
+    <AppLayout
+      statusbar={statusbar}
+      barRight={
+        <>
+          <Btn>扫描</Btn>
+          <Btn>匹配</Btn>
+          <Btn variant="primary">写入</Btn>
+        </>
+      }
     >
-      <div style={{ textAlign: "center", color: "#4F5B69" }}>
-        <div style={{ fontSize: 22, fontWeight: 600, color: "#10151C" }}>{name}</div>
-        <div style={{ marginTop: 8, fontSize: 13 }}>路由骨架已就绪 · 对应设计稿 {design}</div>
-        <div style={{ marginTop: 16, display: "flex", gap: 12, justifyContent: "center" }}>
-          <Link to="/library" style={{ color: "#2B6CB0", fontSize: 13 }}>
-            曲库 →
-          </Link>
-          <Link to="/review" style={{ color: "#2B6CB0", fontSize: 13 }}>
-            复核 →
-          </Link>
-          <Link to="/jobs" style={{ color: "#2B6CB0", fontSize: 13 }}>
-            任务中心 →
-          </Link>
+      <main
+        className="panel panel-solid"
+        style={{
+          margin: "0 16px 16px",
+          height: statusbar
+            ? "calc(100vh - 56px - 30px - 16px)"
+            : "calc(100vh - 56px - 16px)",
+          display: "grid",
+          placeItems: "center",
+        }}
+      >
+        <div style={{ textAlign: "center", color: "var(--muted)" }}>
+          <div style={{ fontSize: 22, fontWeight: 600, color: "var(--text)" }}>{name}</div>
+          <div className="meta" style={{ marginTop: 8, fontSize: 13 }}>
+            路由骨架已就绪 · 对应设计稿 {design}
+          </div>
+          <div
+            style={{
+              marginTop: 18,
+              display: "flex",
+              gap: 14,
+              justifyContent: "center",
+              fontSize: 13,
+            }}
+          >
+            <Link className="link" to="/library">
+              曲库
+            </Link>
+            <Link className="link" to="/review">
+              复核
+            </Link>
+            <Link className="link" to="/jobs">
+              任务中心
+            </Link>
+            <Link className="link" to="/settings-automation">
+              自动化设置
+            </Link>
+          </div>
         </div>
-      </div>
-    </div>
+      </main>
+    </AppLayout>
   );
 }

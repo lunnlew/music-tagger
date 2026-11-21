@@ -1,0 +1,18 @@
+import type { ReactNode } from "react";
+
+/** 状态栏（照 design 的 footer.statusbar：纯 span + .progress + .sep + .spacer）。 */
+export function Statusbar({
+  left = <span>就绪</span>,
+  right = <span>音橱 0.1.0 · Music Shelf</span>,
+}: {
+  left?: ReactNode;
+  right?: ReactNode;
+}) {
+  return (
+    <footer className="statusbar">
+      {left}
+      <span className="spacer" />
+      {right}
+    </footer>
+  );
+}

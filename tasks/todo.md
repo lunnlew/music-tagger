@@ -121,7 +121,10 @@
 - [ ] **人工评审**
 
 ## M5 · 前端 21 屏（3 周）
-- [ ] T33 骨架与共享组件（21 路由 + 13 组件 + 5 跨屏卡片）
+- [x] T33 骨架与共享组件（21 路由 + 13 组件 + 5 跨屏卡片）
+  - Appbar/Brand/Btn/Panel/Shell/Statusbar/Link/HideMobile/Meta/SectionTitle/Actions/Kv/SideDivider
+  - AppLayout 统一外壳（设置页无状态栏）；ego-browser 扫 21 路由，全部可加载
+  - 证据 tasks/evidence/t33-routes.json；跨屏卡片类（al-card/ru-item/opt-row/rv-card/tl-item）随屏接入
 - [ ] T34 /login /onboarding
 - [ ] T35 /library（虚拟表格真实数据）
 - [ ] T36 /match /review

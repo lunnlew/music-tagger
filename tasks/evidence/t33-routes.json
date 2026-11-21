@@ -1,0 +1,107 @@
+[
+ {
+  "path": "/login",
+  "ok": true,
+  "text": "音橱 MUSIC SHELF 扫描 匹配 写入 登录 路由骨架已就绪 · 对应设"
+ },
+ {
+  "path": "/onboarding",
+  "ok": true,
+  "text": "音橱 MUSIC SHELF 扫描 匹配 写入 添加音乐库 路由骨架已就绪 · "
+ },
+ {
+  "path": "/library",
+  "ok": false,
+  "text": "叶惠美 周杰伦 · 2003 · 11 首 · FLAC 16bit/44.1k"
+ },
+ {
+  "path": "/track/1",
+  "ok": true,
+  "text": "音橱 MUSIC SHELF 扫描 匹配 写入 编辑曲目 路由骨架已就绪 · 对"
+ },
+ {
+  "path": "/match",
+  "ok": true,
+  "text": "音橱 MUSIC SHELF 扫描 匹配 写入 匹配 路由骨架已就绪 · 对应设"
+ },
+ {
+  "path": "/review",
+  "ok": true,
+  "text": "音橱 MUSIC SHELF 扫描 匹配 写入 复核 路由骨架已就绪 · 对应设"
+ },
+ {
+  "path": "/encoding",
+  "ok": true,
+  "text": "音橱 MUSIC SHELF 扫描 匹配 写入 编码修复 路由骨架已就绪 · 对"
+ },
+ {
+  "path": "/organize",
+  "ok": true,
+  "text": "音橱 MUSIC SHELF 扫描 匹配 写入 整理归档 路由骨架已就绪 · 对"
+ },
+ {
+  "path": "/history",
+  "ok": true,
+  "text": "音橱 MUSIC SHELF 扫描 匹配 写入 历史版本 路由骨架已就绪 · 对"
+ },
+ {
+  "path": "/jobs",
+  "ok": true,
+  "text": "音橱 MUSIC SHELF 扫描 匹配 写入 任务中心 路由骨架已就绪 · 对"
+ },
+ {
+  "path": "/import",
+  "ok": true,
+  "text": "音橱 MUSIC SHELF 扫描 匹配 写入 导入 路由骨架已就绪 · 对应设"
+ },
+ {
+  "path": "/import/map",
+  "ok": true,
+  "text": "音橱 MUSIC SHELF 扫描 匹配 写入 列映射 路由骨架已就绪 · 对应"
+ },
+ {
+  "path": "/export",
+  "ok": true,
+  "text": "音橱 MUSIC SHELF 扫描 匹配 写入 导出 路由骨架已就绪 · 对应设"
+ },
+ {
+  "path": "/locks",
+  "ok": true,
+  "text": "音橱 MUSIC SHELF 扫描 匹配 写入 锁管理 路由骨架已就绪 · 对应"
+ },
+ {
+  "path": "/duplicates",
+  "ok": true,
+  "text": "音橱 MUSIC SHELF 扫描 匹配 写入 重复文件 路由骨架已就绪 · 对"
+ },
+ {
+  "path": "/trash",
+  "ok": true,
+  "text": "音橱 MUSIC SHELF 扫描 匹配 写入 回收区 路由骨架已就绪 · 对应"
+ },
+ {
+  "path": "/plugins/x",
+  "ok": true,
+  "text": "音橱 MUSIC SHELF 扫描 匹配 写入 插件详情 路由骨架已就绪 · 对"
+ },
+ {
+  "path": "/settings",
+  "ok": true,
+  "text": "音橱 MUSIC SHELF 扫描 匹配 写入 通用设置 路由骨架已就绪 · 对"
+ },
+ {
+  "path": "/settings-automation",
+  "ok": true,
+  "text": "音橱 MUSIC SHELF 扫描 匹配 写入 自动化设置 路由骨架已就绪 · "
+ },
+ {
+  "path": "/settings-sources",
+  "ok": true,
+  "text": "音橱 MUSIC SHELF 扫描 匹配 写入 数据源设置 路由骨架已就绪 · "
+ },
+ {
+  "path": "/settings-library",
+  "ok": true,
+  "text": "音橱 MUSIC SHELF 扫描 匹配 写入 库与根 路由骨架已就绪 · 对应"
+ }
+]
