@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="dsh-design" content="web">
+<title>添加音乐库 · 音橱</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="screens.css">
+<link rel="stylesheet" href="responsive.css">
+</head>
+<body>
+
+<header class="appbar">
+  <div class="brand">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M9 17V5l10-2v12"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="16.5" cy="15.5" r="2.5"/>
+    </svg>
+    音橱 <small>MUSIC SHELF</small>
+  </div>
+  <div class="spacer"></div>
+  <a class="btn btn-subtle" href="library.html" style="text-decoration:none">跳过，先看看 →</a>
+</header>
+
+<div class="onboard">
+  <div class="panel onboard-card">
+    <div class="ob-left">
+      <div class="steps">
+        <span class="step on"><b>1</b>选择目录</span>
+        <span class="step-sep"></span>
+        <span class="step"><b>2</b>扫描</span>
+        <span class="step-sep"></span>
+        <span class="step"><b>3</b>复核</span>
+      </div>
+
+      <h1 class="ob-title">先告诉音橱，<br>你的音乐放在哪。</h1>
+      <p class="ob-sub">只读取这个目录，不会碰别的地方。之后所有改动都能回退。</p>
+
+      <div class="field-row">
+        <label class="field-label">音乐目录</label>
+        <div class="field">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
+          <input value="D:\Music" aria-label="音乐目录">
+          <button class="btn btn-ghost">浏览…</button>
+        </div>
+      </div>
+
+      <div class="field-row">
+        <label class="field-label">库名称</label>
+        <div class="field"><input value="主库" aria-label="库名称"></div>
+      </div>
+
+      <div class="field-row">
+        <label class="field-label">扫描方式</label>
+        <div class="radio-cards">
+          <div class="rcard on">
+            <b>监听</b>
+            <span>新文件出现自动入库</span>
+          </div>
+          <div class="rcard">
+            <b>定时</b>
+            <span>每 6 小时扫一次</span>
+          </div>
+          <div class="rcard">
+            <b>手动</b>
+            <span>点了才扫</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="field-row" style="margin-bottom:20px">
+        <label class="field-label">第一次刮削的力度</label>
+        <div class="seg">
+          <button>保守 · 只建议</button>
+          <button class="on">标准 · 只补空</button>
+          <button>激进 · 直接写</button>
+        </div>
+      </div>
+
+      <button class="btn btn-primary" style="width:100%;height:40px;justify-content:center">开始扫描 D:\Music →</button>
+      <div style="font-size:var(--t-xs);color:var(--muted);margin-top:10px;text-align:center">预计 12,480 首 · 首次扫描约 1 分钟</div>
+    </div>
+
+    <div class="ob-right">
+      <div style="font-size:var(--t-xs);font-weight:600;color:var(--muted);letter-spacing:.08em;margin-bottom:6px">你会得到什么</div>
+      <ul class="ob-list">
+        <li>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17.5 19 7"/></svg>
+          <div><b>自动补全</b><br>标题、艺术家、专辑、年份、封面、歌词</div>
+        </li>
+        <li>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17.5 19 7"/></svg>
+          <div><b>只补空，不覆盖</b><br>已有值默认不动，除非你逐条确认</div>
+        </li>
+        <li>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17.5 19 7"/></svg>
+          <div><b>可核对、可回退</b><br>低置信度的进复核队列，改错了一键退回</div>
+        </li>
+        <li>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17.5 19 7"/></svg>
+          <div><b>不删除任何文件</b><br>删除先进回收区，保留 30 天</div>
+        </li>
+      </ul>
+
+      <div style="margin-top:18px;padding:10px 12px;border-radius:var(--r-md);background:rgba(255,255,255,.6);border:1px solid var(--line);font-size:var(--t-xs);color:var(--muted);line-height:1.7">
+        也可以先<span class="link">添加一个空库</span>，之后在设置里挂多个根目录（本地盘 + NAS）。
+      </div>
+    </div>
+  </div>
+</div>
+
+</body>
+</html>

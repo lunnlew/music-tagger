@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="dsh-design" content="web">
+<title>任务中心 · 音橱</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="views.css">
+<link rel="stylesheet" href="responsive.css">
+</head>
+<body>
+
+<header class="appbar">
+  <div class="brand">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M9 17V5l10-2v12"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="16.5" cy="15.5" r="2.5"/>
+    </svg>
+    音橱 <small>MUSIC SHELF</small>
+  </div>
+
+  <a class="btn btn-ghost" href="library.html" style="text-decoration:none">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m14 6-6 6 6 6"/></svg>
+    曲库
+  </a>
+
+  <div style="font-size:var(--t-md);font-weight:600;margin-left:4px">任务中心</div>
+
+  <div class="spacer"></div>
+
+  <button class="btn btn-ghost hide-mobile">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
+    导出报告
+  </button>
+  <button class="btn btn-ghost">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M9 6v12M15 6v12"/></svg>
+    暂停
+  </button>
+</header>
+
+<div class="mchips">
+  <button class="chip active">进行中 1</button>
+  <button class="chip">已完成 12</button>
+  <button class="chip">失败 2</button>
+</div>
+
+<div class="shell shell-jobs">
+
+  <aside class="panel">
+    <div style="padding: 10px 12px 6px; display:flex; gap:6px;">
+      <button class="chip active">进行中 1</button>
+      <button class="chip">已完成 12</button>
+      <button class="chip">失败 2</button>
+    </div>
+    <div class="queue">
+      <a class="task-item active" href="jobs.html">
+        <div class="tt">整理归档 · 42 张专辑</div>
+        <div class="tm">14:02 开始 · 320 / 500 · 预计剩余 2 分钟</div>
+        <div class="mini-track"><i style="width:64%"></i></div>
+      </a>
+      <a class="task-item" href="jobs.html">
+        <div class="tt">批量刮削 · 238 张</div>
+        <div class="tm">13:40 完成 · 成功 231 · 失败 7</div>
+        <div class="mini-track done"><i style="width:100%"></i></div>
+      </a>
+      <a class="task-item" href="jobs.html">
+        <div class="tt">编码修复 · 2,204 首</div>
+        <div class="tm">11:20 完成 · 修改 1,908 · 待确认 296</div>
+        <div class="mini-track done"><i style="width:100%"></i></div>
+      </a>
+      <a class="task-item" href="jobs.html">
+        <div class="tt">扫描 · 主库</div>
+        <div class="tm">09:12 完成 · 12,480 首 · 新增 236</div>
+        <div class="mini-track done"><i style="width:100%"></i></div>
+      </a>
+      <a class="task-item" href="jobs.html">
+        <div class="tt">批量写入 · 老歌备份</div>
+        <div class="tm">昨天 22:40 失败 · 库离线</div>
+        <div class="mini-track fail"><i style="width:100%"></i></div>
+      </a>
+    </div>
+  </aside>
+
+  <main class="panel panel-solid" style="display:flex;flex-direction:column;">
+    <div class="progress-head">
+      <h1>整理归档 · 42 张专辑</h1>
+      <div class="meta">14:02 开始 · 已运行 4 分 12 秒 · 目标：<span style="font-family:var(--mono);font-size:var(--t-xs)">/music/{album_artist}/{year} - {album}</span></div>
+      <div class="big-track"><i></i></div>
+    </div>
+
+    <div class="stats">
+      <div class="stat ok"><div class="n">312</div><div class="l">成功</div></div>
+      <div class="stat warn"><div class="n">6</div><div class="l">跳过（冲突）</div></div>
+      <div class="stat fail"><div class="n">2</div><div class="l">失败</div></div>
+    </div>
+
+    <div style="padding: 0 var(--s4) 8px; font-size: var(--t-xs); color: var(--muted); display:flex; gap:8px;">
+      <span>最近处理</span>
+      <span style="margin-left:auto">320 / 500</span>
+    </div>
+
+    <div style="flex:1; overflow:auto;">
+      <div class="file-row"><span class="p">叶惠美 / 01 以父之名.flac</span><span class="r">已移动到新路径</span><span class="r"><span class="badge ok">成功</span></span></div>
+      <div class="file-row"><span class="p">叶惠美 / 02 懦夫.flac</span><span class="r">已移动到新路径</span><span class="r"><span class="badge ok">成功</span></span></div>
+      <div class="file-row"><span class="p">叶惠美 / 03 晴天.flac</span><span class="r">目标已存在，跳过</span><span class="r"><span class="badge wait">跳过</span></span></div>
+      <div class="file-row"><span class="p">叶惠美 / 04 三年二班.flac</span><span class="r">已移动到新路径</span><span class="r"><span class="badge ok">成功</span></span></div>
+      <div class="file-row"><span class="p">叶惠美 / 05 东风破.flac</span><span class="r">文件被其他程序占用</span><span class="r"><span class="badge fail">失败</span></span></div>
+      <div class="file-row"><span class="p">叶惠美 / 06 你听得到.flac</span><span class="r">已移动到新路径</span><span class="r"><span class="badge ok">成功</span></span></div>
+      <div class="file-row"><span class="p">叶惠美 / 07 同一种调调.flac</span><span class="r">已移动到新路径</span><span class="r"><span class="badge ok">成功</span></span></div>
+      <div class="file-row"><span class="p">叶惠美 / 08 她的睫毛.flac</span><span class="r">已移动到新路径</span><span class="r"><span class="badge ok">成功</span></span></div>
+      <div class="file-row"><span class="p">叶惠美 / 09 爱情悬崖.flac</span><span class="r">权限不足，无法写入</span><span class="r"><span class="badge fail">失败</span></span></div>
+      <div class="file-row"><span class="p">叶惠美 / 10 梯田.flac</span><span class="r">已移动到新路径</span><span class="r"><span class="badge ok">成功</span></span></div>
+      <div class="file-row"><span class="p">叶惠美 / 11 双刀.flac</span><span class="r">已移动到新路径</span><span class="r"><span class="badge ok">成功</span></span></div>
+      <div class="file-row"><span class="p">寓言 / 01 寒武纪.flac</span><span class="r">已移动到新路径</span><span class="r"><span class="badge ok">成功</span></span></div>
+    </div>
+  </main>
+
+  <aside class="panel">
+    <div class="section-title" style="margin:12px 12px 6px">本次任务</div>
+    <div style="padding: 0 12px;">
+      <div class="kv"><span>处理速度</span><b>76 首 / 分钟</b></div>
+      <div class="kv"><span>预计剩余</span><b>2 分 21 秒</b></div>
+      <div class="kv"><span>触发方式</span><b>定时（每天 02:00）</b></div>
+      <div class="kv"><span>自动化级别</span><b>L2 · 写入 + 归档</b></div>
+      <div class="kv"><span>可整体回退</span><b>是</b></div>
+    </div>
+
+    <div class="section-title" style="margin:16px 12px 6px">失败原因</div>
+    <div class="bars">
+      <div class="bar-row low"><span class="lb">文件被占用</span><span class="bar-track"><i class="bar-fill" style="width:50%"></i></span><span class="val">1</span></div>
+      <div class="bar-row low"><span class="lb">权限不足</span><span class="bar-track"><i class="bar-fill" style="width:50%"></i></span><span class="val">1</span></div>
+      <div class="bar-row"><span class="lb">目标冲突</span><span class="bar-track"><i class="bar-fill" style="width:100%"></i></span><span class="val">6</span></div>
+    </div>
+
+    <div class="actions panel-actions" style="padding: 0 12px;">
+      <button class="btn btn-ghost">仅重试失败项</button>
+      <button class="btn btn-subtle">查看移动明细</button>
+    </div>
+
+    <div class="side-note" style="margin-top:10px">
+      失败不会中断整批；整批结束后可一键反向撤销，文件会回到原路径。
+    </div>
+  </aside>
+</div>
+
+<div class="mbar">
+  <button class="btn btn-ghost">暂停</button>
+  <button class="btn btn-primary">仅重试失败项</button>
+</div>
+
+<footer class="statusbar">
+  <span>1 个任务进行中</span>
+  <span class="sep"></span>
+  <span>今日自动写入 <b>1,204</b> 首 · 抽检精度 <b>99.4%</b></span>
+  <span class="spacer"></span>
+  <a class="link" href="review.html">复核队列 87 →</a>
+</footer>
+
+</body>
+</html>

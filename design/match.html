@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="dsh-design" content="web">
+<title>匹配 · 音橱</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="screens.css">
+<link rel="stylesheet" href="responsive.css">
+</head>
+<body>
+
+<header class="appbar">
+  <div class="brand">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M9 17V5l10-2v12"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="16.5" cy="15.5" r="2.5"/>
+    </svg>
+    音橱 <small>MUSIC SHELF</small>
+  </div>
+
+  <a class="btn btn-ghost" href="library.html" style="text-decoration:none">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m14 6-6 6 6 6"/></svg>
+    曲库
+  </a>
+
+  <div class="hide-mobile" style="font-size:var(--t-md);font-weight:600;margin-left:4px">专辑匹配</div>
+
+  <div class="spacer"></div>
+
+  <button class="btn btn-ghost hide-mobile">换候选</button>
+  <a class="btn btn-primary" href="review.html" style="text-decoration:none">确认对齐 →</a>
+</header>
+
+<div class="shell shell-review">
+
+  <aside class="panel">
+    <div class="side-scroll">
+      <div class="side-title">候选 release</div>
+
+      <div class="cand active" style="margin-bottom:8px">
+        <span class="name">叶惠美 — 周杰伦</span>
+        <span class="score">91</span>
+        <span class="from">MusicBrainz · 2003 · 11 首<br>时长向量吻合 · 2 处偏差</span>
+      </div>
+      <div class="cand" style="margin-bottom:8px">
+        <span class="name">叶惠美 (2003)</span>
+        <span class="score">87</span>
+        <span class="from">网易云音乐 · 年份缺失<br>3 处时长偏差 · 无封面</span>
+      </div>
+      <div class="cand">
+        <span class="name">Yeh Hui-Mei</span>
+        <span class="score">71</span>
+        <span class="from">Discogs · 罗马字标题<br>缺少 2 首 · 无曲序</span>
+      </div>
+
+      <div class="side-divider"></div>
+
+      <div class="side-title">对齐方式</div>
+      <div style="padding:0 8px;font-size:var(--t-xs);color:var(--muted);line-height:1.8">
+        按轨号优先、时长兜底做全局最优化分配，<b style="color:var(--text)">不是逐首独立匹配</b>。
+      </div>
+    </div>
+  </aside>
+
+  <main class="panel panel-solid" style="display:flex;flex-direction:column;">
+    <div class="match-head">
+      <div class="cover">叶</div>
+      <div>
+        <h1>叶惠美</h1>
+        <div class="meta">周杰伦 · 2003 · 11 首 · 匹配到 MusicBrainz 的 11 首版本</div>
+      </div>
+      <div class="cands">
+        <button class="cand-pill on"><b>MB</b><span>91</span></button>
+        <button class="cand-pill"><b>网易云</b><span>87</span></button>
+        <button class="cand-pill"><b>Discogs</b><span>71</span></button>
+      </div>
+    </div>
+
+    <div class="align">
+      <div class="align-head">
+        <span>本地曲目</span><span>时长</span><span></span><span>源曲目</span><span>时长</span><span>状态</span>
+      </div>
+
+      <div class="align-row">
+        <span class="t">01 以父之名</span><span class="n">5:42</span><span class="arrow">↔</span>
+        <span class="t">以父之名</span><span class="n">5:42</span><span><span class="badge ok">已对齐</span></span>
+      </div>
+      <div class="align-row">
+        <span class="t">02 懦夫</span><span class="n">3:28</span><span class="arrow">↔</span>
+        <span class="t">懦夫</span><span class="n">3:28</span><span><span class="badge ok">已对齐</span></span>
+      </div>
+      <div class="align-row bad">
+        <span class="t">03 晴天</span><span class="n">4:29</span><span class="arrow">↔</span>
+        <span class="t">晴天</span><span class="n">4:20</span><span><span class="badge wait">差 9s</span></span>
+      </div>
+      <div class="align-row">
+        <span class="t">04 三年二班</span><span class="n">4:40</span><span class="arrow">↔</span>
+        <span class="t">三年二班</span><span class="n">4:40</span><span><span class="badge ok">已对齐</span></span>
+      </div>
+      <div class="align-row">
+        <span class="t">05 东风破</span><span class="n">5:15</span><span class="arrow">↔</span>
+        <span class="t">东风破</span><span class="n">5:15</span><span><span class="badge ok">已对齐</span></span>
+      </div>
+      <div class="align-row">
+        <span class="t">06 你听得到</span><span class="n">4:03</span><span class="arrow">↔</span>
+        <span class="t">你听得到</span><span class="n">4:03</span><span><span class="badge ok">已对齐</span></span>
+      </div>
+      <div class="align-row bad">
+        <span class="t">07 同一种调调</span><span class="n">3:52</span><span class="arrow">↔</span>
+        <span class="t">同一种调调</span><span class="n">3:43</span><span><span class="badge wait">差 9s</span></span>
+      </div>
+      <div class="align-row">
+        <span class="t">08 她的睫毛</span><span class="n">4:24</span><span class="arrow">↔</span>
+        <span class="t">她的睫毛</span><span class="n">4:24</span><span><span class="badge ok">已对齐</span></span>
+      </div>
+      <div class="align-row">
+        <span class="t">09 爱情悬崖</span><span class="n">4:22</span><span class="arrow">↔</span>
+        <span class="t">爱情悬崖</span><span class="n">4:22</span><span><span class="badge ok">已对齐</span></span>
+      </div>
+      <div class="align-row">
+        <span class="t">10 梯田</span><span class="n">4:13</span><span class="arrow">↔</span>
+        <span class="t">梯田</span><span class="n">4:13</span><span><span class="badge ok">已对齐</span></span>
+      </div>
+      <div class="align-row">
+        <span class="t">11 双刀</span><span class="n">4:52</span><span class="arrow">↔</span>
+        <span class="t">双刀</span><span class="n">4:52</span><span><span class="badge ok">已对齐</span></span>
+      </div>
+    </div>
+  </main>
+
+  <aside class="panel" style="overflow:auto">
+    <div class="section-title" style="margin:14px 12px 8px">对齐结果</div>
+
+    <div style="padding:0 12px">
+      <div class="al-card">
+        <div class="al-head">
+          <span class="al-num">9<span>/11</span></span>
+          <span class="badge ok">82% 已对齐</span>
+        </div>
+        <div class="al-bar"><i style="width:82%"></i></div>
+        <div class="al-legend">
+          <span><i class="dot ok"></i>已对齐 9</span>
+          <span><i class="dot warn"></i>时长偏差 2</span>
+          <span><i class="dot none"></i>缺轨 0</span>
+        </div>
+      </div>
+
+      <div class="section-title" style="margin:14px 0 4px">偏差项</div>
+
+      <a class="dev-row" href="review.html">
+        <span class="dev-t">03 晴天</span>
+        <span class="dev-d">4:29 ↔ 4:20</span>
+        <span class="dev-v">+9s</span>
+      </a>
+      <a class="dev-row" href="review.html">
+        <span class="dev-t">07 同一种调调</span>
+        <span class="dev-d">3:52 ↔ 3:43</span>
+        <span class="dev-v">+9s</span>
+      </a>
+
+      <div class="kv" style="margin-top:8px"><span>专辑时长指纹</span><b>偏差 3.1s</b></div>
+      <div class="kv"><span>候选分差</span><b>0.04</b></div>
+    </div>
+
+    <div class="side-note" style="padding:10px 12px 0;margin:0">
+      时长偏差通常是母带不同（现场版、加长版）。可以保留本地时长，只取元数据。
+    </div>
+
+    <div class="actions" style="padding:0 12px;margin-top:12px">
+      <a class="btn btn-primary" href="review.html" style="text-decoration:none">确认对齐并复核</a>
+      <button class="btn btn-ghost">保留本地时长</button>
+      <button class="btn btn-subtle">换一个 release</button>
+    </div>
+  </aside>
+</div>
+
+<footer class="statusbar">
+  <span>专辑 <b>42</b> / 120 已匹配</span>
+  <span class="sep"></span>
+  <span class="hide-sm">离开这个页面不会丢失进度</span>
+  <span class="spacer"></span>
+  <a class="link" href="review.html">去复核 →</a>
+</footer>
+
+</body>
+</html>

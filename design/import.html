@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="dsh-design" content="web">
+<title>导入 · 音橱</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="screens.css">
+<link rel="stylesheet" href="responsive.css">
+</head>
+<body>
+
+<header class="appbar">
+  <div class="brand">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M9 17V5l10-2v12"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="16.5" cy="15.5" r="2.5"/>
+    </svg>
+    音橱 <small>MUSIC SHELF</small>
+  </div>
+
+  <a class="btn btn-ghost" href="library.html" style="text-decoration:none">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m14 6-6 6 6 6"/></svg>
+    曲库
+  </a>
+
+  <div class="hide-mobile" style="font-size:var(--t-md);font-weight:600;margin-left:4px">导入</div>
+
+  <div class="spacer"></div>
+  <button class="btn btn-ghost hide-mobile">取消</button>
+  <button class="btn btn-primary">导入 2,180 首</button>
+</header>
+
+<div class="shell shell-review">
+
+  <aside class="panel">
+    <div class="side-scroll">
+      <div class="side-title">步骤</div>
+      <div class="wiz-step"><b>1</b><div><b>选择文件</b>music-library-20261121.csv</div></div>
+      <div class="wiz-step"><b>2</b><div><b>识别</b>2,204 行 · 字段 13 列 · <a class="link" href="import-map.html" style="font-size:inherit;white-space:nowrap">列映射</a></div></div>
+      <div class="wiz-step on"><b>3</b><div><b>处理冲突</b>12 条需要决定</div></div>
+      <div class="wiz-step"><b>4</b><div><b>完成</b>生成导入报告</div></div>
+
+      <div class="side-divider"></div>
+      <div class="side-title">来源</div>
+      <div style="padding:0 8px;font-size:var(--t-xs);color:var(--muted);line-height:1.8">
+        CSV · UTF-8 with BOM<br>
+        导出于 2026-11-20 22:14<br>
+        来自另一台机器
+      </div>
+    </div>
+  </aside>
+
+  <main class="panel panel-solid" style="display:flex;flex-direction:column;">
+    <div class="report-head">
+      <h1>按路径重新关联</h1>
+      <div class="meta">优先按 path_key 精确匹配，其次根重映射，再退到「标题+艺术家+专辑+时长」。</div>
+    </div>
+
+    <div style="flex:1;overflow:auto;">
+      <div class="report-row head">
+        <span></span><span>导入的数据</span><span></span><span>本地曲目</span><span>状态</span>
+      </div>
+
+      <div class="report-row">
+        <span><span class="checkbox on"></span></span>
+        <span class="p">OPTIMIZED/周杰伦/叶惠美/01.flac</span>
+        <span class="arrow">→</span>
+        <span class="p">D:\Music\周杰伦\叶惠美\01.flac</span>
+        <span><span class="badge ok">精确匹配</span></span>
+      </div>
+
+      <div class="report-row">
+        <span><span class="checkbox on"></span></span>
+        <span class="p">OPTIMIZED/周杰伦/叶惠美/02.flac</span>
+        <span class="arrow">→</span>
+        <span class="p">D:\Music\周杰伦\叶惠美\02.flac</span>
+        <span><span class="badge ok">路径重映射</span></span>
+      </div>
+
+      <div class="report-row">
+        <span><span class="checkbox on"></span></span>
+        <span class="p">王菲 - 寓言 - 01.flac</span>
+        <span class="arrow">→</span>
+        <span class="p">D:\Music\王菲\寓言\01 寒武纪.flac</span>
+        <span><span class="badge wait">字段匹配</span></span>
+      </div>
+
+      <div class="report-row">
+        <span><span class="checkbox"></span></span>
+        <span class="p">未知专辑/01.mp3</span>
+        <span class="arrow">→</span>
+        <span class="p">—</span>
+        <span><span class="badge fail">未匹配</span></span>
+      </div>
+
+      <div class="report-row">
+        <span><span class="checkbox on"></span></span>
+        <span class="p">五月天/后青春的诗/01.flac</span>
+        <span class="arrow">→</span>
+        <span class="p">D:\Music\五月天\后青春期的诗\01.flac</span>
+        <span><span class="badge wait">冲突</span></span>
+      </div>
+
+      <div class="report-row">
+        <span><span class="checkbox on"></span></span>
+        <span class="p">Radiohead/In Rainbows/01.flac</span>
+        <span class="arrow">→</span>
+        <span class="p">D:\Music\Radiohead\In Rainbows\01.flac</span>
+        <span><span class="badge ok">精确匹配</span></span>
+      </div>
+    </div>
+
+    <div class="table-foot">
+      <span>匹配 <b style="color:var(--text)">2,180</b></span>
+      <span>冲突 12</span>
+      <span>未匹配 12（会新建）</span>
+      <span class="spacer"></span>
+      <span>可导出本次导入报告</span>
+    </div>
+  </main>
+
+  <aside class="panel" style="overflow:auto">
+    <div class="section-title" style="margin:14px 12px 8px">本地已有值时</div>
+
+    <div style="padding:0 12px">
+      <div class="opt-row">
+        <span class="opt-radio"></span>
+        <div class="opt-body"><b>跳过</b><span>保留本地值，这一条不导入</span></div>
+      </div>
+      <div class="opt-row on">
+        <span class="opt-radio"></span>
+        <div class="opt-body"><b>仅填空</b><span>只补空字段，不覆盖已有值</span></div>
+      </div>
+      <div class="opt-row danger">
+        <span class="opt-radio"></span>
+        <div class="opt-body"><b>覆盖</b><span>覆盖本地值，需二次确认并生成版本</span></div>
+      </div>
+    </div>
+
+    <div class="section-title" style="margin:16px 12px 8px">本次导入</div>
+
+    <div style="padding:0 12px">
+      <div class="al-card">
+        <div class="al-head">
+          <span class="al-num">2,180<span>/2,204</span></span>
+          <span class="badge ok">将更新</span>
+        </div>
+        <div class="al-legend" style="margin-top:8px">
+          <span><i class="dot ok"></i>更新 2,180</span>
+          <span><i class="dot none"></i>新建 12</span>
+          <span><i class="dot warn"></i>跳过 12</span>
+        </div>
+      </div>
+
+      <div class="kv" style="margin-top:8px"><span>可回退</span><b style="color:var(--success)">是（整批）</b></div>
+    </div>
+
+    <div class="actions" style="padding:0 12px;margin-top:14px">
+      <button class="btn btn-primary">执行导入</button>
+      <button class="btn btn-ghost">只导入无冲突的</button>
+    </div>
+  </aside>
+</div>
+
+<footer class="statusbar">
+  <span>预演 · 还没有写入</span>
+  <span class="sep"></span>
+  <span class="hide-sm">导入前自动备份数据库</span>
+  <span class="spacer"></span>
+  <a class="link" href="jobs.html">任务中心 →</a>
+</footer>
+
+</body>
+</html>

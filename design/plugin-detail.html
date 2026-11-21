@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="dsh-design" content="web">
+<title>插件详情 · 音橱</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="screens.css">
+<link rel="stylesheet" href="responsive.css">
+</head>
+<body>
+
+<header class="appbar">
+  <div class="brand">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M9 17V5l10-2v12"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="16.5" cy="15.5" r="2.5"/>
+    </svg>
+    音橱 <small>MUSIC SHELF</small>
+  </div>
+
+  <a class="btn btn-ghost" href="settings-sources.html" style="text-decoration:none">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m14 6-6 6 6 6"/></svg>
+    数据源
+  </a>
+
+  <div class="hide-mobile" style="font-size:var(--t-md);font-weight:600;margin-left:4px">插件详情</div>
+
+  <div class="spacer"></div>
+  <button class="btn btn-ghost hide-mobile">查看源码</button>
+  <button class="btn btn-primary">安装并启用</button>
+</header>
+
+<div class="shell shell-2col">
+
+  <main class="panel panel-solid" style="overflow:auto;">
+    <div class="plugin-hero">
+      <div class="ico">网</div>
+      <div style="flex:1;min-width:0">
+        <div style="display:flex;align-items:center;gap:8px">
+          <h1 style="margin:0;font-size:var(--t-lg)">网易云音乐</h1>
+          <span class="plugin-badge">verified</span>
+        </div>
+        <div style="font-size:var(--t-xs);color:var(--muted);margin-top:4px">
+          v1.3.0 · 作者 someone · MIT · 1.8 MB
+        </div>
+      </div>
+      <div style="text-align:right">
+        <div style="font-size:var(--t-xl);font-weight:600;color:var(--accent);font-variant-numeric:tabular-nums">96.1%</div>
+        <div style="font-size:var(--t-xs);color:var(--muted)">近 30 天抽检精度</div>
+      </div>
+    </div>
+
+    <div class="form-section">
+      <h2>它能做什么</h2>
+      <p class="desc">插件只返回数据，不参与打分，也不会被授予文件系统权限。</p>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <span class="chip">搜索候选</span>
+        <span class="chip">获取专辑详情</span>
+        <span class="chip">获取封面</span>
+      </div>
+    </div>
+
+    <div class="form-section">
+      <h2>权限</h2>
+      <p class="desc">安装前请确认这些权限是你愿意给的。社区插件，会读取你的网易云 Cookie，安装后可随时禁用。</p>
+
+      <div class="perm">
+        <span style="width:80px;flex:none;color:var(--muted)">网络</span>
+        <span><code>music.163.com</code> · <code>*.126.net</code><br><span style="font-size:var(--t-xs);color:var(--muted)">所有请求由宿主代理，域名之外一律拒绝</span></span>
+      </div>
+      <div class="perm">
+        <span style="width:80px;flex:none;color:var(--muted)">凭据</span>
+        <span><code>MUSIC_U</code>（Cookie）<br><span style="font-size:var(--t-xs);color:var(--muted)">存系统钥匙串，插件每次调用时由宿主注入</span></span>
+      </div>
+      <div class="perm">
+        <span style="width:80px;flex:none;color:var(--muted)">文件系统</span>
+        <span style="color:var(--muted)">无</span>
+      </div>
+      <div class="perm">
+        <span style="width:80px;flex:none;color:var(--muted)">请求上限</span>
+        <span style="color:var(--muted)">30 次 / 分钟 · 单次响应 ≤ 2 MB</span>
+      </div>
+    </div>
+
+    <div class="form-section">
+      <h2>版本记录</h2>
+      <div class="kv"><span>1.3.0 · 2026-11-10</span><b>修复登录态失效后的重试</b></div>
+      <div class="kv"><span>1.2.1 · 2026-10-02</span><b>适配新的搜索接口</b></div>
+      <div class="kv"><span>1.2.0 · 2026-09-18</span><b>支持逐字歌词</b></div>
+    </div>
+  </main>
+
+  <aside class="panel">
+    <div class="help-card">
+      <h3>安装前确认</h3>
+      <p>这个插件会读取你的网易云 Cookie。它由社区作者维护，不是官方组件。</p>
+      <p>安装后可随时禁用；禁用不会删除你的音乐文件。</p>
+    </div>
+
+    <div style="padding:0 16px 16px">
+      <div class="kv"><span>来源</span><b>GitHub Release</b></div>
+      <div class="kv"><span>校验</span><b>sha256 已匹配</b></div>
+      <div class="kv"><span>接口版本</span><b>api_version 1</b></div>
+      <div class="kv"><span>最低应用版本</span><b>0.5.0</b></div>
+    </div>
+
+    <div class="actions" style="padding:0 16px">
+      <button class="btn btn-ghost">只下载，不启用</button>
+      <button class="btn btn-subtle">取消</button>
+    </div>
+  </aside>
+</div>
+
+<footer class="statusbar">
+  <span>插件只返回数据</span>
+  <span class="sep"></span>
+  <span class="hide-sm">不联网（宿主代理）· 不碰文件 · 不参与打分</span>
+  <span class="spacer"></span>
+  <a class="link" href="settings-sources.html">返回数据源 →</a>
+</footer>
+
+</body>
+</html>

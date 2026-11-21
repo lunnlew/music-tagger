@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="dsh-design" content="web">
+<title>编码修复 · 音橱</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="screens.css">
+<link rel="stylesheet" href="responsive.css">
+</head>
+<body>
+
+<header class="appbar">
+  <div class="brand">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M9 17V5l10-2v12"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="16.5" cy="15.5" r="2.5"/>
+    </svg>
+    音橱 <small>MUSIC SHELF</small>
+  </div>
+
+  <a class="btn btn-ghost" href="library.html" style="text-decoration:none">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m14 6-6 6 6 6"/></svg>
+    曲库
+  </a>
+
+  <div class="hide-mobile" style="font-size:var(--t-md);font-weight:600;margin-left:4px">编码修复</div>
+  <span class="hide-mobile" style="font-size:var(--t-xs);color:var(--muted)">预演 · 尚未写入</span>
+
+  <div class="spacer"></div>
+
+  <button class="btn btn-ghost">导出报告</button>
+  <button class="btn btn-primary">执行修复 268 首</button>
+</header>
+
+<div class="shell shell-review">
+
+  <aside class="panel">
+    <div class="side-scroll">
+      <div class="side-title">检测结果</div>
+
+      <div style="padding:0 8px">
+        <div class="al-card">
+          <div class="al-head">
+            <span class="al-num">312<span>/2,204</span></span>
+            <span class="badge wait">疑似乱码</span>
+          </div>
+          <div class="det-bar"><i class="ok" style="width:86%"></i><i class="warn" style="width:14%"></i></div>
+          <div class="al-legend">
+            <span><i class="dot ok"></i>高置信 268</span>
+            <span><i class="dot warn"></i>待确认 44</span>
+          </div>
+        </div>
+
+        <div class="side-note" style="padding:10px 0 0;margin:0">
+          命中率 14%。歧义样本不会被自动修改。
+        </div>
+      </div>
+
+      <div class="side-divider"></div>
+
+      <div class="side-title">筛选</div>
+      <a class="nav-item active" href="encoding.html">全部<span class="count">312</span></a>
+      <a class="nav-item" href="encoding.html">高置信<span class="count">268</span></a>
+      <a class="nav-item warn" href="encoding.html">待确认<span class="count">44</span></a>
+    </div>
+  </aside>
+
+  <main class="panel panel-solid" style="display:flex;flex-direction:column;">
+    <div class="report-head">
+      <h1>312 个文件疑似编码错误</h1>
+      <div class="meta">按 GB18030 / BIG5 / Shift-JIS / cp1252 分别解码后打分；有歧义的不会自动改。</div>
+    </div>
+
+    <div style="flex:1;overflow:auto;">
+      <div class="enc-row head">
+        <span></span><span>文件</span><span>当前值</span><span>修复后</span><span>编码</span><span style="text-align:right">置信度</span>
+      </div>
+
+      <div class="enc-row">
+        <span><span class="checkbox on"></span></span>
+        <span class="f">01 以父之名.flac</span>
+        <span class="bad">ÒÔ¸¸Ö®Ãû</span>
+        <span class="good">以父之名</span>
+        <span class="enc">GB18030</span>
+        <span class="conf">0.98</span>
+      </div>
+
+      <div class="enc-row">
+        <span><span class="checkbox on"></span></span>
+        <span class="f">02 懦夫.flac</span>
+        <span class="bad">Å³·ò</span>
+        <span class="good">懦夫</span>
+        <span class="enc">GB18030</span>
+        <span class="conf">0.97</span>
+      </div>
+
+      <div class="enc-row">
+        <span><span class="checkbox on"></span></span>
+        <span class="f">05 东风破.flac</span>
+        <span class="bad">¶«·çÆÆ</span>
+        <span class="good">东风破</span>
+        <span class="enc">GB18030</span>
+        <span class="conf">0.96</span>
+      </div>
+
+      <div class="enc-row">
+        <span><span class="checkbox"></span></span>
+        <span class="f">09 爱情悬崖.flac</span>
+        <span class="bad">·­Òë</span>
+        <span class="good">爱情悬崖</span>
+        <span class="enc">GB18030</span>
+        <span class="conf">0.91</span>
+      </div>
+
+      <div class="enc-row">
+        <span><span class="checkbox"></span></span>
+        <span class="f">王菲 / 寓言 / 03.flac</span>
+        <span class="bad">puzzlesΜ旅</span>
+        <span class="good">puzzles收藏</span>
+        <span class="enc">BIG5</span>
+        <span class="conf">0.88</span>
+      </div>
+
+      <div class="enc-row">
+        <span><span class="checkbox"></span></span>
+        <span class="f">Céline Dion / 01.flac</span>
+        <span class="bad">C閘ine Dion</span>
+        <span class="good">Céline Dion</span>
+        <span class="enc">cp1252</span>
+        <span class="conf">0.84</span>
+      </div>
+
+      <div class="enc-row">
+        <span><span class="checkbox on"></span></span>
+        <span class="f">五月天/后青春的诗/04.flac</span>
+        <span class="bad">Ã÷Ìì</span>
+        <span class="good">明天</span>
+        <span class="enc">GB18030</span>
+        <span class="conf">0.99</span>
+      </div>
+    </div>
+
+    <div class="table-foot">
+      <span>将修改 <b style="color:var(--text)">268</b> 首</span>
+      <span>跳过 44 首（歧义）</span>
+      <span class="spacer"></span>
+      <span>执行前自动为每个文件写快照，可整批回退</span>
+    </div>
+  </main>
+
+  <aside class="panel" style="overflow:auto">
+    <div class="section-title" style="margin:14px 12px 6px">安全规则</div>
+
+    <div style="padding:0 12px">
+      <div class="ru-item">
+        <span class="ru-ico"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17.5 19 7"/></svg></span>
+        <div class="ru-body"><b>多编码打分</b><span>GB18030 / BIG5 / Shift-JIS / cp1252 分别解码，取最高分</span></div>
+      </div>
+      <div class="ru-item">
+        <span class="ru-ico"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17.5 19 7"/></svg></span>
+        <div class="ru-body"><b>歧义不写</b><span>前两名分差 &lt; 0.15 时保留原值，标为待确认</span></div>
+      </div>
+      <div class="ru-item">
+        <span class="ru-ico"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17.5 19 7"/></svg></span>
+        <div class="ru-body"><b>西文保护</b><span>已是合法 UTF-8 或含重音字母的标签不动</span></div>
+      </div>
+      <div class="ru-item">
+        <span class="ru-ico"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17.5 19 7"/></svg></span>
+        <div class="ru-body"><b>整批可退</b><span>记为一条 fix_encoding 版本，可一键退回</span></div>
+      </div>
+    </div>
+
+    <div class="section-title" style="margin:16px 12px 6px">执行后</div>
+    <div style="padding:0 12px">
+      <div class="kv"><span>生成版本</span><b>1 条（整批）</b></div>
+      <div class="kv"><span>可回退</span><b style="color:var(--success)">是</b></div>
+      <div class="kv"><span>预计耗时</span><b>约 40 秒</b></div>
+    </div>
+
+    <div class="side-note" style="padding:10px 12px 0;margin:0">
+      原始编码会写进历史，出问题可一键退回修复前。
+    </div>
+  </aside>
+</div>
+
+<footer class="statusbar">
+  <span>预演模式 · 不会写盘</span>
+  <span class="sep"></span>
+  <span class="hide-sm">上次编码修复：3 天前 · 修改 1,908 首</span>
+  <span class="spacer"></span>
+  <a class="link" href="jobs.html">任务中心 →</a>
+</footer>
+
+</body>
+</html>

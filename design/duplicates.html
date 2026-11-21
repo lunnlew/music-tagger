@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="dsh-design" content="web">
+<title>重复文件 · 音橱</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="views.css">
+<link rel="stylesheet" href="screens.css">
+<link rel="stylesheet" href="responsive.css">
+</head>
+<body>
+
+<header class="appbar">
+  <div class="brand">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M9 17V5l10-2v12"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="16.5" cy="15.5" r="2.5"/>
+    </svg>
+    音橱 <small>MUSIC SHELF</small>
+  </div>
+
+  <a class="btn btn-ghost" href="library.html" style="text-decoration:none">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m14 6-6 6 6 6"/></svg>
+    曲库
+  </a>
+
+  <div class="hide-mobile" style="font-size:var(--t-md);font-weight:600;margin-left:4px">重复文件</div>
+  <span class="hide-mobile" style="font-size:var(--t-xs);color:var(--muted)">34 组 · 只报告，不自动删</span>
+
+  <div class="spacer"></div>
+  <button class="btn btn-ghost">按指纹重扫</button>
+</header>
+
+<div class="shell shell-review">
+
+  <aside class="panel">
+    <div class="side-scroll">
+      <div class="side-title">重复组</div>
+      <a class="nav-item active" href="duplicates.html">叶惠美 · 01<span class="count">2</span></a>
+      <a class="nav-item" href="duplicates.html">寓言 · 03<span class="count">2</span></a>
+      <a class="nav-item" href="duplicates.html">In Rainbows · 01<span class="count">3</span></a>
+      <a class="nav-item" href="duplicates.html">后青春的诗 · 02<span class="count">2</span></a>
+      <a class="nav-item" href="duplicates.html">晴天（单曲）<span class="count">2</span></a>
+
+      <div class="side-divider"></div>
+      <div class="side-title">判定依据</div>
+      <div style="padding:0 8px;font-size:var(--t-xs);color:var(--muted);line-height:1.8">
+        音频指纹相同 → 同曲；<br>
+        再按码率、标签完整度排序。
+      </div>
+    </div>
+  </aside>
+
+  <main class="panel panel-solid" style="display:flex;flex-direction:column;overflow:auto;">
+    <div class="report-head">
+      <h1>以父之名 · 2 个版本</h1>
+      <div class="meta">指纹一致（AcoustID 命中），时长差 0 秒；差异在格式与标签完整度。</div>
+    </div>
+
+    <div class="dup-group">
+      <div class="dup-card">
+        <div class="h"><span>版本 A</span><span>D:\Music\周杰伦\叶惠美\01.mp3</span></div>
+        <div class="t">以父之名</div>
+        <div class="spec"><span>格式</span><b>MP3 · 320 kbps</b></div>
+        <div class="spec"><span>大小</span><b>9.2 MB</b></div>
+        <div class="spec"><span>时长</span><b>5:42</b></div>
+        <div class="spec"><span>标签完整度</span><b>5 / 8</b></div>
+        <div class="spec"><span>封面</span><b>无</b></div>
+      </div>
+
+      <div class="dup-card on">
+        <div class="h"><span>版本 B · 建议保留</span><span>D:\Music\FLAC\周杰伦\叶惠美\01.flac</span></div>
+        <div class="t">以父之名</div>
+        <div class="spec"><span>格式</span><b>FLAC · 1411 kbps</b></div>
+        <div class="spec"><span>大小</span><b>38.4 MB</b></div>
+        <div class="spec"><span>时长</span><b>5:42</b></div>
+        <div class="spec"><span>标签完整度</span><b>8 / 8</b></div>
+        <div class="spec"><span>封面</span><b>1200×1200</b></div>
+      </div>
+    </div>
+
+    <div style="padding:0 16px 8px;font-size:var(--t-xs);font-weight:600;color:var(--muted);letter-spacing:.06em">两版差异</div>
+    <div class="diff-table" style="padding-top:0">
+      <div class="diff-row2 changed">
+        <span></span><span class="k">码率</span><span class="now">320 kbps</span><span class="arrow">→</span><span class="to">1411 kbps</span>
+      </div>
+      <div class="diff-row2 changed">
+        <span></span><span class="k">年份</span><span class="now">—</span><span class="arrow">→</span><span class="to">2003</span>
+      </div>
+      <div class="diff-row2 changed">
+        <span></span><span class="k">流派</span><span class="now">—</span><span class="arrow">→</span><span class="to">华语流行</span>
+      </div>
+      <div class="diff-row2 changed">
+        <span></span><span class="k">封面</span><span class="now">无</span><span class="arrow">→</span><span class="to">1200×1200</span>
+      </div>
+    </div>
+  </main>
+
+  <aside class="panel" style="overflow:auto">
+    <div class="section-title" style="margin:12px 12px 6px">建议</div>
+    <div style="padding:0 12px;font-size:var(--t-xs);color:var(--muted);line-height:1.8">
+      保留 <b style="color:var(--text)">版本 B</b>（无损 + 标签完整），把版本 A 移到回收区。
+    </div>
+
+    <div style="padding:0 12px;margin-top:10px">
+      <div class="kv"><span>可回收空间</span><b>9.2 MB</b></div>
+      <div class="kv"><span>本组以外</span><b>33 组 / 1.8 GB</b></div>
+      <div class="kv"><span>回收区保留</span><b>30 天</b></div>
+    </div>
+
+    <div class="actions" style="padding:0 12px;margin-top:14px">
+      <button class="btn btn-primary">移到回收区</button>
+      <button class="btn btn-ghost">标记为不重复</button>
+      <button class="btn btn-subtle">下一组</button>
+    </div>
+
+    <div class="side-note" style="margin-top:12px;padding:0 12px">
+      删除永远不会直接执行：先移到 `.mt-trash`，30 天内可整批恢复。
+    </div>
+  </aside>
+</div>
+
+<footer class="statusbar">
+  <span>第 1 组 / 共 34 组</span>
+  <span class="sep"></span>
+  <span class="hide-sm">按指纹判定，不看文件名</span>
+  <span class="spacer"></span>
+  <a class="link" href="trash.html">回收区 →</a>
+</footer>
+
+</body>
+</html>

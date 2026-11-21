@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="dsh-design" content="web">
+<title>编辑曲目 · 音橱</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="views.css">
+<link rel="stylesheet" href="screens.css">
+<link rel="stylesheet" href="responsive.css">
+</head>
+<body>
+
+<header class="appbar">
+  <div class="brand">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M9 17V5l10-2v12"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="16.5" cy="15.5" r="2.5"/>
+    </svg>
+    音橱 <small>MUSIC SHELF</small>
+  </div>
+
+  <a class="btn btn-ghost" href="library.html" style="text-decoration:none">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m14 6-6 6 6 6"/></svg>
+    曲库
+  </a>
+
+  <div class="hide-mobile" style="font-size:var(--t-md);font-weight:600;margin-left:4px">编辑曲目</div>
+
+  <div class="spacer"></div>
+
+  <span class="badge wait hide-mobile" style="margin-right:8px">1 处改动</span>
+  <button class="btn btn-ghost hide-mobile">放弃修改</button>
+  <button class="btn btn-primary">保存更改</button>
+</header>
+
+<div class="shell shell-review">
+
+  <aside class="panel">
+    <div class="side-scroll">
+      <div class="side-title">叶惠美 · 11 首</div>
+      <a class="nav-item" href="track.html">01 以父之名</a>
+      <a class="nav-item" href="track.html">02 懦夫</a>
+      <a class="nav-item active" href="track.html">03 晴天</a>
+      <a class="nav-item" href="track.html">04 三年二班</a>
+      <a class="nav-item" href="track.html">05 东风破</a>
+      <a class="nav-item" href="track.html">06 你听得到</a>
+      <a class="nav-item" href="track.html">07 同一种调调</a>
+      <a class="nav-item" href="track.html">08 她的睫毛</a>
+      <a class="nav-item" href="track.html">09 爱情悬崖</a>
+      <a class="nav-item" href="track.html">10 梯田</a>
+      <a class="nav-item" href="track.html">11 双刀</a>
+    </div>
+  </aside>
+
+  <main class="panel panel-solid" style="display:flex;flex-direction:column;">
+    <div class="review-head" style="padding:14px 16px;border-bottom:1px solid var(--line);align-items:center">
+      <div>
+        <h1 style="font-size:var(--t-lg);margin-bottom:2px">03 晴天</h1>
+        <div class="meta">FLAC · 44.1 kHz / 16 bit · 5:42 · 38.4 MB</div>
+      </div>
+      <div class="reason-row" style="margin-left:auto">
+        <span class="reason info">1 个字段与源不一致</span>
+        <span class="reason">已锁定：封面</span>
+      </div>
+    </div>
+
+    <div style="flex:1;min-height:0;overflow:auto;padding:10px 16px 16px">
+      <div class="edit-row">
+        <span class="k">标题</span>
+        <div class="v"><input class="dup" value="晴天" aria-label="标题"><span class="edit-note">源：晴天</span></div>
+      </div>
+      <div class="edit-row">
+        <span class="k">艺术家</span>
+        <div class="v"><input value="周杰伦" aria-label="艺术家"></div>
+      </div>
+      <div class="edit-row">
+        <span class="k">专辑</span>
+        <div class="v"><input value="叶惠美" aria-label="专辑"></div>
+      </div>
+      <div class="edit-row">
+        <span class="k">专辑艺术家</span>
+        <div class="v"><input value="周杰伦" aria-label="专辑艺术家"></div>
+      </div>
+      <div class="edit-row">
+        <span class="k">年份</span>
+        <div class="v"><input value="2003" aria-label="年份" style="max-width:96px"></div>
+      </div>
+      <div class="edit-row">
+        <span class="k">轨号 / 碟号</span>
+        <div class="v">
+          <input value="3" aria-label="轨号" style="max-width:72px">
+          <span style="color:var(--muted)">/</span>
+          <input value="11" aria-label="轨号总数" style="max-width:72px">
+          <span style="color:var(--muted);margin:0 4px">·</span>
+          <input value="1" aria-label="碟号" style="max-width:72px">
+        </div>
+      </div>
+      <div class="edit-row">
+        <span class="k">流派</span>
+        <div class="v"><input value="华语流行" aria-label="流派"></div>
+      </div>
+      <div class="edit-row">
+        <span class="k">作曲</span>
+        <div class="v"><input value="周杰伦" aria-label="作曲"></div>
+      </div>
+      <div class="edit-row">
+        <span class="k">ISRC</span>
+        <div class="v"><input value="TW-A21-03-00003" aria-label="ISRC" style="font-family:var(--mono);font-size:12px"></div>
+      </div>
+
+      <div class="section-title" style="margin:16px 0 8px">歌词 <span class="link" style="font-weight:500">编辑</span></div>
+      <div class="lyrics-box">
+        故事的小黄花 从出生那年就飘着<br>
+        童年的荡秋千 随记忆一直晃到现在<br>
+        吹着前奏望着天空 我想起花瓣试着掉落
+      </div>
+
+      <div class="side-note" style="margin:14px 0 0">保存后生成一条版本记录，可回退；放弃则不留痕迹。</div>
+    </div>
+  </main>
+
+  <aside class="panel" style="overflow:auto">
+    <div style="padding:14px 12px 0">
+      <div class="cover" style="width:100%;height:150px;font-size:44px;border-radius:12px">叶</div>
+      <div style="display:flex;gap:8px;margin-top:8px">
+        <button class="btn btn-ghost" style="flex:1;justify-content:center;font-size:12px">更换封面</button>
+        <button class="btn btn-subtle" style="font-size:12px">移除</button>
+      </div>
+    </div>
+
+    <div class="section-title" style="margin:14px 12px 6px">文件</div>
+    <div style="padding:0 12px">
+      <div class="kv"><span>格式</span><b>FLAC 16/44.1</b></div>
+      <div class="kv"><span>大小</span><b>38.4 MB</b></div>
+      <div class="kv"><span>路径</span><b style="font-family:var(--mono);font-size:var(--t-xs)">周杰伦/叶惠美/03.flac</b></div>
+    </div>
+
+    <div class="section-title" style="margin:14px 12px 6px">最近修改</div>
+    <div class="timeline" style="padding:0 12px">
+      <div class="tl-item" style="padding-bottom:12px">
+        <span class="tl-dot scrape"></span>
+        <div>
+          <div class="tl-top"><span class="tl-op">刮削 MusicBrainz</span><span class="tl-ts">14:02</span></div>
+          <div class="tl-meta">3 个字段</div>
+        </div>
+      </div>
+      <div class="tl-item">
+        <span class="tl-dot ext"></span>
+        <div>
+          <div class="tl-top"><span class="tl-op">外部修改</span><span class="tl-ts">昨天</span></div>
+          <div class="tl-meta">2 个字段</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="actions" style="padding:0 12px;margin-top:8px">
+      <a class="btn btn-ghost" href="history.html" style="text-decoration:none">查看完整历史</a>
+    </div>
+  </aside>
+</div>
+
+<footer class="statusbar">
+  <span>第 3 首 / 共 11 首</span>
+  <span class="sep"></span>
+  <span class="hide-sm">保存前可随时放弃</span>
+  <span class="spacer"></span>
+  <a class="link" href="review.html">逐首核对 →</a>
+</footer>
+
+</body>
+</html>

@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="dsh-design" content="web">
+<title>自动化设置 · 音橱</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="screens.css">
+<link rel="stylesheet" href="responsive.css">
+</head>
+<body>
+
+<header class="appbar">
+  <div class="brand">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M9 17V5l10-2v12"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="16.5" cy="15.5" r="2.5"/>
+    </svg>
+    音橱 <small>MUSIC SHELF</small>
+  </div>
+
+  <a class="btn btn-ghost" href="library.html" style="text-decoration:none">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m14 6-6 6 6 6"/></svg>
+    曲库
+  </a>
+
+  <div style="font-size:var(--t-md);font-weight:600;margin-left:4px">设置</div>
+
+  <div class="spacer"></div>
+  <span class="hide-mobile" style="font-size:var(--t-xs);color:var(--muted)">改动立即生效</span>
+</header>
+
+<div class="shell shell-settings">
+
+  <aside class="panel">
+    <nav class="snav">
+      <div class="snav-title">设置</div>
+      <a href="settings-automation.html">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/></svg>
+        通用
+      </a>
+      <a class="on" href="settings-automation.html">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9Z"/></svg>
+        自动化
+      </a>
+      <a href="settings-sources.html">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4a14 14 0 0 1 0 16M12 4a14 14 0 0 0 0 16"/></svg>
+        数据源
+      </a>
+      <a href="settings-library.html">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19V6a2 2 0 0 1 2-2h9l5 5v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z"/></svg>
+        库与根
+      </a>
+      <a href="settings-library.html">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
+        导入导出
+      </a>
+    </nav>
+  </aside>
+
+  <main class="panel panel-solid">
+    <div class="form-body">
+      <div class="form-section">
+        <h2>自动化级别</h2>
+        <p class="desc">级别越高，自动做的事越多。L4（覆盖已有值）永远不会自动。</p>
+        <div class="radio-cards rcards-4">
+          <div class="rcard">
+            <b>L0 只建议</b>
+            <span>不动文件，全部进复核</span>
+          </div>
+          <div class="rcard on">
+            <b>L1 只补空</b>
+            <span>推荐，只填空白字段</span>
+          </div>
+          <div class="rcard">
+            <b>L2 写入</b>
+            <span>完整写标签，不动文件</span>
+          </div>
+          <div class="rcard">
+            <b>L3 归档</b>
+            <span>写入 + 重命名移动</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="form-section">
+        <h2>判定阈值</h2>
+        <p class="desc">低于阈值的进复核队列，不会被写入。</p>
+
+        <div class="row">
+          <span class="label">最低置信度</span>
+          <div class="ctl slider">
+            <input type="range" min="90" max="100" value="99">
+            <span class="num">0.99</span>
+          </div>
+        </div>
+
+        <div class="row">
+          <span class="label">要求多信号一致<small>标题 / 时长 / 轨号至少两项</small></span>
+          <div class="ctl"><span class="switch on"></span></div>
+        </div>
+
+        <div class="row">
+          <span class="label">抽检比例</span>
+          <div class="ctl slider">
+            <input type="range" min="0" max="5" value="1">
+            <span class="num">1%</span>
+          </div>
+        </div>
+
+        <div class="row">
+          <span class="label">每日复核队列上限</span>
+          <div class="ctl slider">
+            <input type="range" min="50" max="500" value="200">
+            <span class="num">200</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="form-section">
+        <h2>熔断与恢复</h2>
+        <p class="desc">抽检精度跌破阈值时，自动降回 L1 并通知你。</p>
+
+        <div class="row">
+          <span class="label">自动熔断</span>
+          <div class="ctl"><span class="switch on"></span></div>
+          <span class="val">连续 2 批 &lt; 99%</span>
+        </div>
+
+        <div class="row">
+          <span class="label">恢复需手动确认</span>
+          <div class="ctl"><span class="switch on"></span></div>
+          <span class="val">避免抖动</span>
+        </div>
+
+        <div class="row">
+          <span class="label">当前状态</span>
+          <div class="ctl" style="display:flex;align-items:center;gap:8px">
+            <span class="badge ok">正常</span>
+            <span style="font-size:var(--t-xs);color:var(--muted)">最近 30 天熔断 0 次</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="form-section">
+        <h2>运行时</h2>
+        <div class="row">
+          <span class="label">监听目录<small>新文件自动入库</small></span>
+          <div class="ctl"><span class="switch on"></span></div>
+          <span class="val">D:\Music\Inbox</span>
+        </div>
+        <div class="row">
+          <span class="label">大批量任务时段</span>
+          <div class="ctl"><span class="seg"><button>全天</button><button class="on">02:00–06:00</button></span></div>
+        </div>
+        <div class="row">
+          <span class="label">单批上限</span>
+          <div class="ctl"><span class="seg"><button>200</button><button class="on">500</button><button>1000</button></span></div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <aside class="panel">
+    <div class="help-card">
+      <h3>最近 7 天</h3>
+      <div class="kpi"><span>自动写入</span><b>8,420 首</b></div>
+      <div class="kpi"><span>抽检精度</span><b style="color:var(--success)">99.4%</b></div>
+      <div class="kpi"><span>复核命中率</span><b>72%</b></div>
+      <div class="kpi"><span>回退</span><b>3 次</b></div>
+      <div class="kpi"><span>熔断</span><b>0 次</b></div>
+    </div>
+
+    <div class="help-card">
+      <h3>为什么默认只补空？</h3>
+      <p>补空是「加法」，写错只是多个错值；覆盖是「减法」，会抹掉原本正确的信息。竞品最严重的数据事故都发生在覆盖式批量写入上。</p>
+      <p>想放开到 L2，需要连续 2 批抽检精度 ≥ 99.5%。</p>
+    </div>
+  </aside>
+</div>
+
+<footer class="statusbar">
+  <span>库：主库 · D:\Music</span>
+  <span class="sep"></span>
+  <span class="hide-sm">策略对当前库生效</span>
+  <span class="spacer"></span>
+  <a class="link" href="review.html">复核队列 87 →</a>
+</footer>
+
+</body>
+</html>

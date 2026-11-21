@@ -1,0 +1,110 @@
+# 音橱 · 执行清单（tasks）
+
+来源：[spec/](../spec/README.md) · 详细计划：[plan.md](plan.md) · 预计 ~16 周，单人
+
+## M0 · 风险验证（1 周）
+- [ ] T01 初始化 workspace 与前端脚手架（Cargo workspace + web Vite react-ts + tokens 迁移 + mt-api 空 crate）
+- [ ] T02 5 万行虚拟表格 spike（TanStack Virtual + 性能基线）
+- [ ] T03 Tauri 壳冒烟（内嵌 server + token + 三端窗口）
+- [ ] T04 axum 骨架 + /healthz + Docker 冒烟
+
+### Checkpoint M0
+- [ ] IME 中文输入可用 · 滚动 ≥55fps · 三端窗口可开 · 容器 healthcheck 通过
+- [ ] ego-browser 真机滚动测帧 + 搜索框/表格交互点一遍
+- [ ] **人工评审后再进 M1**
+
+## M1 · 核心与扫描（2 周）
+- [ ] T05 m-core 类型与不变量骨架（ConfirmedPatch 类型隔离）
+- [ ] T06 m-core 打分 + 专辑级对齐（匈牙利 + 时长向量）
+- [ ] T07 m-core 模板与归一化（proptest）
+- [ ] T08 m-db schema + 迁移（15 张表 + user_version）
+- [ ] T09 m-db 版本链写入与对账（I6）
+- [ ] T10 m-tagger 读取映射（10 格式 roundtrip 读侧）
+- [ ] T11 m-scan 冷扫与增量（5 万 <90s / 热扫 <5s）
+- [ ] T12 m-scan 脏检查 + external commit
+- [ ] T13 m-scan 离线 / 卷指纹 / 边界（嵌套、符号链接、云占位）
+
+### Checkpoint M1
+- [ ] 性能达标 · I6 对账 · 外部修改可追溯
+- [ ] **人工评审**（顺带定 Open Questions #1–#4）
+
+## M2 · 匹配（2 周）
+- [ ] T14 m-sources 内置源（MB 1rps）+ 限流缓存
+- [ ] T15 m-sources 本地 nfo / .mt.json
+- [ ] T16 m-match 召回与消歧（Top10 + 三类消歧 + 文件名兜底）
+- [ ] T17 golden set v0.1（100 张）+ mt-eval 最小版
+- [ ] T18 对齐接入 + breakdown（50 张抽检 ≥90%）
+
+### Checkpoint M2
+- [ ] golden 基线落定 · 抽检达标 · 打分构成可输出
+- [ ] **人工评审**
+
+## M3 · 写入与版本（3 周）
+- [ ] T19 m-tagger 写映射 + noop
+- [ ] T20 编码修复（歧义不写，误改率 0）
+- [ ] T21 原子写 + journal + 快照
+- [ ] T22 崩溃恢复 + 回读校验（SIGKILL ×100）
+- [ ] T23 blob/commit 内容寻址 + GC
+- [ ] T24 版本回退 / blame / 外部折叠
+- [ ] T25 m-sidecar 四件套 + 所有权哈希
+
+### Checkpoint M3
+- [ ] 崩溃注入 100 次零损坏 · 误改率 0 · 回退序列正确
+- [ ] **人工评审**
+
+## M4 · 服务端与自动化（2 周）
+- [ ] T26 m-api DTO + ts-rs（生成物 CI diff）
+- [ ] T27 m-server 路由 / 鉴权 / 静态资源（ego-browser 验 Cookie 登录与伪造 Origin 的 CSRF）
+- [ ] T28 任务系统（队列 / SSE / 暂停取消 / 断点 / 心跳）
+- [ ] T29 评审队列（排序 / 聚合 / 噪声预算）
+- [ ] T30 抽检与熔断（Wilson + 状态机）
+- [ ] T31 自动化策略 L0–L3 + watch
+- [ ] T32 锁（业务 / 工程 / 自保）
+
+### Checkpoint M4
+- [ ] 未认证 401 · 任务可控 · 熔断可触发可恢复 · 锁生效
+- [ ] **人工评审**
+
+## M5 · 前端 21 屏（3 周）
+- [ ] T33 骨架与共享组件（21 路由 + 13 组件 + 5 跨屏卡片）
+- [ ] T34 /login /onboarding
+- [ ] T35 /library（虚拟表格真实数据）
+- [ ] T36 /match /review
+- [ ] T37 /encoding /organize
+- [ ] T38 /history /jobs
+- [ ] T39 /import /import/map /export
+- [ ] T40 /locks /duplicates /trash
+- [ ] T41 /settings ×4 + /plugin-detail
+- [ ] T42 响应式四档 + 移动端动作栏
+
+### Checkpoint M5（本阶段最长，每 3 屏插一次复核）
+- [ ] 21 屏 compare_design <3% · 四档响应式 · 关键路径 E2E
+- [ ] ego-browser 逐屏点关键交互（表单、勾选、键盘流、底栏动作）
+- [ ] **人工评审**
+
+## M6 · 评估与 CI（1 周）
+- [ ] T43 golden set v1（300 张分层 + holdout 30%）
+- [ ] T44 mt-eval 完整（确定性 / 报告 / 门禁拦截）
+- [ ] T45 CI 三端矩阵（clippy / deny / eval / 镜像）
+
+### Checkpoint M6
+- [ ] 改坏阈值 CI 变红 · 三端全绿
+- [ ] **人工评审**
+
+## M7 · 交换与运维（1.5 周）
+- [ ] T46 导入导出全套（CSV / JSON / M3U8 / .mtlib + 安全）
+- [ ] T47 通知 / 托盘 / i18n / 回收区
+- [ ] T48 多库 UI 与跨库操作
+
+### Checkpoint M7
+- [ ] 换机迁移成功 · 删除可恢复 · 三端通知 / 托盘可用
+- [ ] **人工评审**
+
+## M8 · 发布（1 周）
+- [ ] T49 三端打包 / 自动更新 / 镜像发布
+- [ ] T50 文档与 SC1–SC11 总验收
+
+### Checkpoint M8（完成）
+- [ ] SC1–SC11 全绿 · 三端安装包 + 镜像可用
+- [ ] ego-browser 连本地 server 走全链路（登录→接线→扫描→复核→应用→回退）留证
+- [ ] **交付评审**

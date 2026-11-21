@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="dsh-design" content="web">
+<title>锁管理 · 音橱</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="screens.css">
+<link rel="stylesheet" href="responsive.css">
+</head>
+<body>
+
+<header class="appbar">
+  <div class="brand">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M9 17V5l10-2v12"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="16.5" cy="15.5" r="2.5"/>
+    </svg>
+    音橱 <small>MUSIC SHELF</small>
+  </div>
+
+  <a class="btn btn-ghost" href="library.html" style="text-decoration:none">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m14 6-6 6 6 6"/></svg>
+    曲库
+  </a>
+
+  <div class="hide-mobile" style="font-size:var(--t-md);font-weight:600;margin-left:4px">锁</div>
+
+  <div class="spacer"></div>
+  <button class="btn btn-ghost">新建锁</button>
+</header>
+
+<div class="shell shell-review">
+
+  <aside class="panel">
+    <div class="side-scroll">
+      <div class="side-title">范围</div>
+      <a class="nav-item active" href="locks.html">全部<span class="count">24</span></a>
+      <a class="nav-item" href="locks.html">库<span class="count">1</span></a>
+      <a class="nav-item" href="locks.html">目录<span class="count">6</span></a>
+      <a class="nav-item" href="locks.html">专辑<span class="count">9</span></a>
+      <a class="nav-item" href="locks.html">曲目<span class="count">7</span></a>
+      <a class="nav-item" href="locks.html">字段<span class="count">1</span></a>
+
+      <div class="side-divider"></div>
+      <div class="side-title">类型</div>
+      <a class="nav-item" href="locks.html">只读<span class="count">18</span></a>
+      <a class="nav-item" href="locks.html">禁止移动<span class="count">4</span></a>
+      <a class="nav-item" href="locks.html">禁止覆盖<span class="count">2</span></a>
+    </div>
+  </aside>
+
+  <main class="panel panel-solid" style="display:flex;flex-direction:column;">
+    <div class="report-head">
+      <h1>24 个锁</h1>
+      <div class="meta">锁会阻止自动任务写入或移动；批量操作前会显示「将跳过 N 个已锁定项」。</div>
+    </div>
+
+    <div style="flex:1;overflow:auto;">
+      <div class="lock-row">
+        <span class="lock-ico">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
+        </span>
+        <span class="lock-target">主库 · D:\Music</span>
+        <span class="badge none">只读</span>
+        <span class="lock-meta">整库保护 · 2026-10-02 起</span>
+        <button class="btn btn-subtle">解锁</button>
+      </div>
+
+      <div class="lock-row">
+        <span class="lock-ico">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
+        </span>
+        <span class="lock-target">D:\Music\Classical</span>
+        <span class="badge none">只读</span>
+        <span class="lock-meta">古典目录不参与自动刮削</span>
+        <button class="btn btn-subtle">解锁</button>
+      </div>
+
+      <div class="lock-row">
+        <span class="lock-ico">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
+        </span>
+        <span class="lock-target">D:\Music\Live</span>
+        <span class="badge none">禁止移动</span>
+        <span class="lock-meta">播放器按目录索引</span>
+        <button class="btn btn-subtle">解锁</button>
+      </div>
+
+      <div class="lock-row">
+        <span class="lock-ico">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
+        </span>
+        <span class="lock-target">叶惠美 · 周杰伦</span>
+        <span class="badge none">禁止覆盖</span>
+        <span class="lock-meta">手工校对过年份与流派</span>
+        <button class="btn btn-subtle">解锁</button>
+      </div>
+
+      <div class="lock-row">
+        <span class="lock-ico">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
+        </span>
+        <span class="lock-target">03 晴天 · artist</span>
+        <span class="badge none">禁止覆盖</span>
+        <span class="lock-meta">字段级 · 只允许补空</span>
+        <button class="btn btn-subtle">解锁</button>
+      </div>
+
+      <div class="lock-row">
+        <span class="lock-ico">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
+        </span>
+        <span class="lock-target">老歌备份 · E:\老歌</span>
+        <span class="badge none">只读</span>
+        <span class="lock-meta">离线时自动 · 24 小时后解除</span>
+        <button class="btn btn-subtle">解锁</button>
+      </div>
+    </div>
+
+    <div class="table-foot">
+      <span>因锁跳过：本月 <b style="color:var(--text)">312</b> 次</span>
+      <span class="spacer"></span>
+      <span>跳过项会出现在任务报告里</span>
+    </div>
+  </main>
+
+  <aside class="panel">
+    <div class="help-card">
+      <h3>继承规则</h3>
+      <p>库 → 目录 → 专辑 → 曲目 → 字段。父级加锁，子级全部继承；子级只能加更严的锁，不能解除父级的锁。</p>
+      <p>想解锁必须回到加锁的那一层。</p>
+    </div>
+    <div class="help-card">
+      <h3>新建锁</h3>
+      <p style="margin-bottom:10px">先在曲库或目录里选中对象，再选锁的类型。</p>
+      <button class="btn btn-ghost" style="width:100%;justify-content:center">从选中项新建锁</button>
+    </div>
+  </aside>
+</div>
+
+<footer class="statusbar">
+  <span>24 个锁 · 18 个只读</span>
+  <span class="sep"></span>
+  <span class="hide-sm">锁的增删都会进操作记录</span>
+  <span class="spacer"></span>
+  <a class="link" href="settings-library.html">库设置 →</a>
+</footer>
+
+</body>
+</html>

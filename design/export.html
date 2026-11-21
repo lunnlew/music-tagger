@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="dsh-design" content="web">
+<title>导出 · 音橱</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="screens.css">
+<link rel="stylesheet" href="responsive.css">
+</head>
+<body>
+
+<header class="appbar">
+  <div class="brand">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M9 17V5l10-2v12"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="16.5" cy="15.5" r="2.5"/>
+    </svg>
+    音橱 <small>MUSIC SHELF</small>
+  </div>
+
+  <a class="btn btn-ghost" href="settings-library.html" style="text-decoration:none">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m14 6-6 6 6 6"/></svg>
+    设置
+  </a>
+
+  <div class="hide-mobile" style="font-size:var(--t-md);font-weight:600;margin-left:4px">导出</div>
+
+  <div class="spacer"></div>
+  <button class="btn btn-primary">导出 12,480 首</button>
+</header>
+
+<div class="shell shell-review">
+
+  <aside class="panel">
+    <div class="side-scroll">
+      <div class="side-title">步骤</div>
+      <div class="wiz-step on"><b>1</b><div><b>选择格式</b>CSV / JSON / M3U8 / .mtlib</div></div>
+      <div class="wiz-step"><b>2</b><div><b>选择字段</b>只对 CSV / JSON 生效</div></div>
+      <div class="wiz-step"><b>3</b><div><b>完成</b>生成文件并打开目录</div></div>
+
+      <div class="side-divider"></div>
+
+      <div class="side-title">保存到</div>
+      <div style="padding:0 8px">
+        <div class="field mono" style="height:32px"><input value="C:\Users\me\Downloads" aria-label="保存目录" readonly></div>
+        <button class="btn btn-ghost" style="width:100%;justify-content:center;margin-top:8px">浏览…</button>
+      </div>
+    </div>
+  </aside>
+
+  <main class="panel panel-solid" style="display:flex;flex-direction:column;overflow:auto;">
+    <div class="report-head">
+      <h1>选择导出格式</h1>
+      <div class="meta">给人看的用 CSV，给程序用的用 JSON，换机用 .mtlib。</div>
+    </div>
+
+    <div style="padding:12px 16px">
+      <div class="fmt">
+        <div class="rcard on">
+          <span class="fmt-ico">CSV</span>
+          <div><b>CSV</b><span>表格查看、Excel 编辑<br>有损：多值合并</span></div>
+        </div>
+        <div class="rcard">
+          <span class="fmt-ico">JSON</span>
+          <div><b>JSON</b><span>脚本处理、备份<br>无损：保留全部字段</span></div>
+        </div>
+        <div class="rcard">
+          <span class="fmt-ico">M3U</span>
+          <div><b>M3U8 歌单</b><span>播放器导入<br>只有顺序与路径</span></div>
+        </div>
+        <div class="rcard">
+          <span class="fmt-ico">LIB</span>
+          <div><b>.mtlib 库迁移</b><span>换机用<br>策略 + 根 + 歌单</span></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="section-title" style="margin:4px 16px 8px">字段（已选 8 / 13）</div>
+    <div class="field-pick" style="padding:0 16px">
+      <span class="chip">path ✓</span>
+      <span class="chip">title ✓</span>
+      <span class="chip">artist ✓</span>
+      <span class="chip">album ✓</span>
+      <span class="chip">album_artist ✓</span>
+      <span class="chip">track ✓</span>
+      <span class="chip">disc ✓</span>
+      <span class="chip">year ✓</span>
+      <span class="chip off">genre</span>
+      <span class="chip off">duration_ms</span>
+      <span class="chip off">isrc</span>
+      <span class="chip off">mbid</span>
+      <span class="chip">+ 自定义</span>
+    </div>
+
+    <div class="table-foot" style="margin-top:auto">
+      <span>导出 13 列 × 12,480 行</span>
+      <span class="spacer"></span>
+      <span>CSV 会用 UTF-8 with BOM，Excel 打开不乱码</span>
+    </div>
+  </main>
+
+  <aside class="panel" style="overflow:auto">
+    <div class="section-title" style="margin:14px 12px 8px">范围</div>
+    <div style="padding:0 12px">
+      <div class="opt-row on">
+        <span class="opt-radio"></span>
+        <div class="opt-body"><b>当前库全部</b><span>12,480 首</span></div>
+      </div>
+      <div class="opt-row">
+        <span class="opt-radio"></span>
+        <div class="opt-body"><b>当前筛选结果</b><span>未匹配 1,204 首</span></div>
+      </div>
+      <div class="opt-row">
+        <span class="opt-radio"></span>
+        <div class="opt-body"><b>选中的专辑</b><span>已选 3 张 / 34 首</span></div>
+      </div>
+    </div>
+
+    <div class="section-title" style="margin:14px 12px 6px">汇总</div>
+    <div style="padding:0 12px">
+      <div class="kv"><span>行数</span><b>12,480</b></div>
+      <div class="kv"><span>预计大小</span><b>约 2.1 MB</b></div>
+      <div class="kv"><span>文件名</span><b style="font-family:var(--mono);font-size:var(--t-xs)">music-tagger-export-20261121.csv</b></div>
+    </div>
+
+    <div class="actions" style="padding:0 12px;margin-top:14px">
+      <button class="btn btn-primary">导出</button>
+      <button class="btn btn-ghost">先预览前 20 行</button>
+    </div>
+  </aside>
+</div>
+
+<footer class="statusbar">
+  <span>导出不会修改任何音乐文件</span>
+  <span class="sep"></span>
+  <span class="hide-sm">文件写入后自动打开所在目录</span>
+  <span class="spacer"></span>
+  <a class="link" href="import.html">导入 →</a>
+</footer>
+
+</body>
+</html>

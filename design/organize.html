@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="dsh-design" content="web">
+<title>整理归档 · 音橱</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="screens.css">
+<link rel="stylesheet" href="responsive.css">
+</head>
+<body>
+
+<header class="appbar">
+  <div class="brand">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M9 17V5l10-2v12"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="16.5" cy="15.5" r="2.5"/>
+    </svg>
+    音橱 <small>MUSIC SHELF</small>
+  </div>
+
+  <a class="btn btn-ghost" href="library.html" style="text-decoration:none">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m14 6-6 6 6 6"/></svg>
+    曲库
+  </a>
+
+  <div class="hide-mobile" style="font-size:var(--t-md);font-weight:600;margin-left:4px">整理归档</div>
+  <span class="hide-mobile" style="font-size:var(--t-xs);color:var(--muted)">预演 · 尚未移动</span>
+
+  <div class="spacer"></div>
+
+  <button class="btn btn-ghost hide-mobile">恢复上次</button>
+  <button class="btn btn-primary">执行移动 488 首</button>
+</header>
+
+<div class="shell shell-review">
+
+  <aside class="panel">
+    <div class="side-scroll">
+      <div class="side-title">目标结构模板</div>
+      <div class="tpl" style="margin-bottom:10px">
+        {album_artist}/<br>
+        <b>{year}</b> - {album}/<br>
+        <b>{disc:02}</b>-<b>{track:02}</b> {title}
+      </div>
+
+      <div class="side-title">可用变量</div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px;padding:0 8px">
+        <span class="chip">{album_artist}</span>
+        <span class="chip">{album}</span>
+        <span class="chip">{year}</span>
+        <span class="chip">{disc}</span>
+        <span class="chip">{track}</span>
+        <span class="chip">{title}</span>
+        <span class="chip">{genre}</span>
+      </div>
+
+      <div class="side-divider"></div>
+
+      <div class="side-title">预览（前 3 条）</div>
+      <div style="padding:0 8px;font-family:var(--mono);font-size:var(--t-xs);color:var(--muted);line-height:1.9;word-break:break-all">
+        周杰伦/2003 - 叶惠美/<br>01-01 以父之名.flac<br><br>
+        周杰伦/2003 - 叶惠美/<br>01-02 懦夫.flac<br><br>
+        王菲/2000 - 寓言/<br>01-03 寒武纪.flac
+      </div>
+    </div>
+  </aside>
+
+  <main class="panel panel-solid" style="display:flex;flex-direction:column;">
+    <div class="report-head">
+      <h1>将移动 488 首 · 42 张专辑</h1>
+      <div class="meta">目标必须在已注册的库根之下；下面每一条都已通过路径校验。</div>
+    </div>
+
+    <div style="flex:1;overflow:auto;">
+      <div class="report-row head">
+        <span></span><span>当前路径</span><span></span><span>目标路径</span><span>状态</span>
+      </div>
+
+      <div class="report-row">
+        <span><span class="checkbox on"></span></span>
+        <span class="p old">下载/周杰伦/01.mp3</span>
+        <span class="arrow">→</span>
+        <span class="p">周杰伦/2003 - 叶惠美/01-01.flac</span>
+        <span><span class="badge ok">将移动</span></span>
+      </div>
+
+      <div class="report-row">
+        <span><span class="checkbox on"></span></span>
+        <span class="p old">下载/周杰伦/02.mp3</span>
+        <span class="arrow">→</span>
+        <span class="p">周杰伦/2003 - 叶惠美/01-02.flac</span>
+        <span><span class="badge ok">将移动</span></span>
+      </div>
+
+      <div class="report-row">
+        <span><span class="checkbox"></span></span>
+        <span class="p old">下载/周杰伦/03.mp3</span>
+        <span class="arrow">→</span>
+        <span class="p">周杰伦/2003 - 叶惠美/01-03.flac</span>
+        <span><span class="badge wait">已存在</span></span>
+      </div>
+
+      <div class="report-row">
+        <span><span class="checkbox on"></span></span>
+        <span class="p old">下载/王菲/01.flac</span>
+        <span class="arrow">→</span>
+        <span class="p">王菲/2000 - 寓言/01-01.flac</span>
+        <span><span class="badge ok">将移动</span></span>
+      </div>
+
+      <div class="report-row">
+        <span><span class="checkbox on"></span></span>
+        <span class="p old">下载/王菲/02.flac</span>
+        <span class="arrow">→</span>
+        <span class="p">王菲/2000 - 寓言/01-02.flac</span>
+        <span><span class="badge ok">将移动</span></span>
+      </div>
+
+      <div class="report-row">
+        <span><span class="checkbox"></span></span>
+        <span class="p old">下载/未知专辑/01.flac</span>
+        <span class="arrow">→</span>
+        <span class="p">— （缺少 album_artist）</span>
+        <span><span class="badge fail">跳过</span></span>
+      </div>
+
+      <div class="report-row">
+        <span><span class="checkbox on"></span></span>
+        <span class="p old">下载/五月天/CD1/01.flac</span>
+        <span class="arrow">→</span>
+        <span class="p">五月天/2008 - 后青春/01-01.flac</span>
+        <span><span class="badge ok">将移动</span></span>
+      </div>
+
+      <div class="report-row">
+        <span><span class="checkbox"></span></span>
+        <span class="p old">下载/五月天/CD1/02.flac</span>
+        <span class="arrow">→</span>
+        <span class="p">五月天/2008 - 后青春/01-02.flac</span>
+        <span><span class="badge wait">已存在</span></span>
+      </div>
+
+      <div class="report-row">
+        <span><span class="checkbox on"></span></span>
+        <span class="p old">下载/Radiohead/01.mp3</span>
+        <span class="arrow">→</span>
+        <span class="p">Radiohead/2007 - In Rainbows/01-01.flac</span>
+        <span><span class="badge ok">将移动</span></span>
+      </div>
+    </div>
+
+    <div class="table-foot">
+      <span>将移动 <b style="color:var(--text)">488</b> 首</span>
+      <span>跳过 12 首（目标冲突 / 缺字段）</span>
+      <span class="spacer"></span>
+      <span>预计释放 2 个目录层级</span>
+    </div>
+  </main>
+
+  <aside class="panel" style="overflow:auto">
+    <div class="section-title" style="margin:14px 12px 8px">冲突处理</div>
+
+    <div style="padding:0 12px">
+      <div class="opt-row on">
+        <span class="opt-radio"></span>
+        <div class="opt-body"><b>跳过</b><span>保留原文件，冲突项写进报告</span></div>
+      </div>
+      <div class="opt-row">
+        <span class="opt-radio"></span>
+        <div class="opt-body"><b>加后缀</b><span>新文件重命名为「标题 (2).flac」</span></div>
+      </div>
+      <div class="opt-row danger">
+        <span class="opt-radio"></span>
+        <div class="opt-body"><b>覆盖</b><span>需二次确认，并先备份被覆盖的文件</span></div>
+      </div>
+    </div>
+
+    <div class="section-title" style="margin:16px 12px 6px">
+      安全校验
+      <span class="badge ok">4 / 4 通过</span>
+    </div>
+
+    <div style="padding:0 12px">
+      <div class="ru-item">
+        <span class="ru-ico"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17.5 19 7"/></svg></span>
+        <div class="ru-body"><b>绝对路径</b><span>目标都是绝对路径，没有相对解析</span></div>
+      </div>
+      <div class="ru-item">
+        <span class="ru-ico"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17.5 19 7"/></svg></span>
+        <div class="ru-body"><b>库根白名单</b><span>全部落在已注册的库根之下</span></div>
+      </div>
+      <div class="ru-item">
+        <span class="ru-ico"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17.5 19 7"/></svg></span>
+        <div class="ru-body"><b>无占位符残留</b><span>模板变量已全部替换</span></div>
+      </div>
+      <div class="ru-item">
+        <span class="ru-ico"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17.5 19 7"/></svg></span>
+        <div class="ru-body"><b>单批 488 首</b><span>未超过 2000 的上限</span></div>
+      </div>
+    </div>
+
+    <div class="actions panel-actions" style="padding:0 12px;margin-top:14px">
+      <button class="btn btn-primary">执行移动</button>
+      <button class="btn btn-ghost">只导出报告</button>
+    </div>
+
+    <div class="side-note" style="padding:10px 12px 0;margin:0">
+      移动后逐条回读校验；整批失败可一键反向移动回原路径。
+    </div>
+  </aside>
+</div>
+
+<div class="mbar">
+  <button class="btn btn-ghost">只导出报告</button>
+  <button class="btn btn-primary">执行移动</button>
+</div>
+
+<footer class="statusbar">
+  <span>预演模式 · 不会移动文件</span>
+  <span class="sep"></span>
+  <span class="hide-sm">目标库：主库 · D:\Music</span>
+  <span class="spacer"></span>
+  <a class="link" href="jobs.html">任务中心 →</a>
+</footer>
+
+</body>
+</html>
