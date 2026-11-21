@@ -2460,6 +2460,11 @@ dependencies = [
 [[package]]
 name = "mt-sidecar"
 version = "0.1.0"
+dependencies = [
+ "atomicwrites",
+ "mt-core",
+ "serde_json",
+]
 
 [[package]]
 name = "mt-sources"

@@ -6,3 +6,6 @@ license.workspace = true
 description = "nfo/cover/lrc/mt.json sidecar export. spec/SPEC-m-sidecar.md"
 
 [dependencies]
+serde_json.workspace = true
+atomicwrites.workspace = true
+mt-core = { path = "../mt-core" }

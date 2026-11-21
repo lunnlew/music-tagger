@@ -84,7 +84,9 @@
   - store_blob（zstd 压缩 + 引用计数）/ load_blob / release_blob / gc_blobs，容器验证去重与解压一致
 - [x] T24 版本回退 / blame / 外部折叠
   - blame：每字段最后一次改动版本（含从未变过字段归属最早版）；revert_to 在 T09 已就绪
-- [ ] T25 m-sidecar 四件套 + 所有权哈希
+- [x] T25 m-sidecar 四件套 + 所有权哈希
+  - render_nfo/mt.json/lrc + track_stem 命名；sync_sidecars 幂等 + 用户改动保护
+  - 修复真实 bug：先查所有权再判幂等（否则用户改过文件会因“内容没变”被漏检）
 
 ### Checkpoint M3
 - [ ] 崩溃注入 100 次零损坏 · 误改率 0 · 回退序列正确
