@@ -112,11 +112,17 @@ mod tests {
         let snap = vec![(p("a.flac"), 100, 1000)];
 
         // 第一轮：首次看到 → Pending
-        assert_eq!(w.poll(0, &snap, cfg), vec![WatchEvent::Pending(p("a.flac"))]);
+        assert_eq!(
+            w.poll(0, &snap, cfg),
+            vec![WatchEvent::Pending(p("a.flac"))]
+        );
         // 未到稳定期 → 无事件
         assert!(w.poll(1000, &snap, cfg).is_empty());
         // 到稳定期 → Stable 一次
-        assert_eq!(w.poll(2000, &snap, cfg), vec![WatchEvent::Stable(p("a.flac"))]);
+        assert_eq!(
+            w.poll(2000, &snap, cfg),
+            vec![WatchEvent::Stable(p("a.flac"))]
+        );
         // 再来一轮 → 幂等，不再派发
         assert!(w.poll(3000, &snap, cfg).is_empty());
     }

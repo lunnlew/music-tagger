@@ -1,7 +1,7 @@
 //! 专辑级全局对齐：匈牙利算法 + 时长硬约束（§7.1）。
 //! 不做逐曲独立决策——整张专辑一起分配，避免「轨号整体错位」这类系统性错误。
 
-use crate::score::{score, TrackMeta, Weights};
+use crate::score::{TrackMeta, Weights, score};
 
 /// 时长差超过该值不允许配对（硬约束）。
 pub const MAX_DURATION_DIFF: u32 = 10;

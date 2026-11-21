@@ -72,17 +72,8 @@ impl Journal {
         Ok(())
     }
 
-    pub fn prepared(
-        &self,
-        path: &Path,
-        tmp: &Path,
-        backup: Option<&Path>,
-    ) -> io::Result<String> {
-        let id = format!(
-            "{}-{}",
-            std::process::id(),
-            now_ms()
-        );
+    pub fn prepared(&self, path: &Path, tmp: &Path, backup: Option<&Path>) -> io::Result<String> {
+        let id = format!("{}-{}", std::process::id(), now_ms());
         self.append(&JournalEntry {
             id: id.clone(),
             path: path.to_string_lossy().into_owned(),
@@ -94,7 +85,14 @@ impl Journal {
         Ok(id)
     }
 
-    pub fn mark(&self, id: &str, path: &Path, tmp: &Path, backup: Option<&Path>, state: &str) -> io::Result<()> {
+    pub fn mark(
+        &self,
+        id: &str,
+        path: &Path,
+        tmp: &Path,
+        backup: Option<&Path>,
+        state: &str,
+    ) -> io::Result<()> {
         self.append(&JournalEntry {
             id: id.to_string(),
             path: path.to_string_lossy().into_owned(),
@@ -137,7 +135,8 @@ impl Journal {
                     }
                     // 目标文件若仍可读 → 说明替换没发生，原文件安全
                     if Path::new(&path).exists() {
-                        let _ = self.mark(&e.id, Path::new(&path), Path::new(&e.tmp), None, "aborted");
+                        let _ =
+                            self.mark(&e.id, Path::new(&path), Path::new(&e.tmp), None, "aborted");
                     } else {
                         report.suspicious.push(path);
                     }
@@ -150,7 +149,8 @@ impl Journal {
                         // 目标消失但有快照 → 恢复快照
                         if Path::new(backup).exists() {
                             let _ = fs::copy(backup, &path);
-                            let _ = self.mark(&e.id, Path::new(&path), Path::new(&e.tmp), None, "done");
+                            let _ =
+                                self.mark(&e.id, Path::new(&path), Path::new(&e.tmp), None, "done");
                             report.completed.push(path);
                         } else {
                             report.suspicious.push(path);
@@ -169,9 +169,7 @@ impl Journal {
                 let p = entry.path();
                 if p.to_string_lossy().ends_with(".mtpart") {
                     let _ = fs::remove_file(&p);
-                    report
-                        .removed_tmps
-                        .push(p.to_string_lossy().into_owned());
+                    report.removed_tmps.push(p.to_string_lossy().into_owned());
                 }
             }
         }
@@ -186,11 +184,7 @@ pub fn snapshot(dir: &Path, path: &Path) -> io::Result<Option<PathBuf>> {
         return Ok(None);
     }
     fs::create_dir_all(dir)?;
-    let name = format!(
-        "{}-{}",
-        stable_fnv1a(&path.to_string_lossy()),
-        now_ms()
-    );
+    let name = format!("{}-{}", stable_fnv1a(&path.to_string_lossy()), now_ms());
     let dst = dir.join(name);
     fs::copy(path, &dst)?;
     Ok(Some(dst))

@@ -11,11 +11,11 @@ use std::time::Duration;
 use rusqlite::Connection;
 
 pub use repo::{
-    blame, count_versions, create_commit, current_tags, fp_pending, gc_blobs, history, load_blob,
-    mark_fingerprint, prune_versions, release_blob, revert_to, save_version, stable_hash,
-    store_blob, tags_hash, tags_json, RepoError, VersionRow,
+    RepoError, VersionRow, blame, count_versions, create_commit, current_tags, fp_pending,
+    gc_blobs, history, load_blob, mark_fingerprint, prune_versions, release_blob, revert_to,
+    save_version, stable_hash, store_blob, tags_hash, tags_json,
 };
-pub use schema::{migrate, MigrateError, ALL_TABLES, LATEST};
+pub use schema::{ALL_TABLES, LATEST, MigrateError, migrate};
 
 #[derive(Debug, thiserror::Error)]
 pub enum DbError {

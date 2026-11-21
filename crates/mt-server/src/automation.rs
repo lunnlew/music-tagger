@@ -1,7 +1,7 @@
 //! 抽检与熔断持久化（§19.7 / T30）。
 
-use rusqlite::{params, Connection};
-use mt_core::{next_state, wilson_lower, BreakCfg, CircuitState};
+use mt_core::{BreakCfg, CircuitState, next_state, wilson_lower};
+use rusqlite::{Connection, params};
 
 #[derive(Debug, Clone, Copy, serde::Serialize)]
 pub struct AutomationSnapshot {

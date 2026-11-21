@@ -141,8 +141,18 @@ pub fn sync_sidecars(
     let mut report = SidecarReport::default();
     let mut next = previous.clone();
 
-    let nfo = render_nfo(album, &tracks.iter().map(AlbumTrack::from).collect::<Vec<_>>());
-    put_artifact(dir, "album.nfo", nfo.as_bytes(), previous, &mut next, &mut report);
+    let nfo = render_nfo(
+        album,
+        &tracks.iter().map(AlbumTrack::from).collect::<Vec<_>>(),
+    );
+    put_artifact(
+        dir,
+        "album.nfo",
+        nfo.as_bytes(),
+        previous,
+        &mut next,
+        &mut report,
+    );
 
     if let Some((name, bytes)) = cover {
         put_artifact(dir, name, bytes, previous, &mut next, &mut report);
@@ -279,31 +289,38 @@ mod tests {
     fn sync_writes_then_is_idempotent_and_protects_user_edits() {
         let dir = test_dir("sync");
         let album = AlbumTrack::from(&tags("叶惠美专辑", None));
-        let tracks = vec![
-            tags("晴天", Some("行1")),
-            tags("以父之名", None),
-        ];
+        let tracks = vec![tags("晴天", Some("行1")), tags("以父之名", None)];
         let cover = vec![0u8, 1, 2, 3, 4];
 
-        let (r1, h1) =
-            sync_sidecars(&dir, &album, &tracks, Some(("cover.jpg", &cover)), &HashMap::new());
+        let (r1, h1) = sync_sidecars(
+            &dir,
+            &album,
+            &tracks,
+            Some(("cover.jpg", &cover)),
+            &HashMap::new(),
+        );
         assert!(r1.written.iter().any(|p| p.ends_with("album.nfo")));
         assert!(r1.written.iter().any(|p| p.ends_with("cover.jpg")));
         assert!(r1.written.iter().any(|p| p.ends_with("01 - 晴天.lrc")));
-        assert!(r1.written.iter().any(|p| p.ends_with("01 - 以父之名.mt.json")));
+        assert!(
+            r1.written
+                .iter()
+                .any(|p| p.ends_with("01 - 以父之名.mt.json"))
+        );
 
         // 第二次：全部命中，不写
-        let (r2, h2) =
-            sync_sidecars(&dir, &album, &tracks, Some(("cover.jpg", &cover)), &h1);
+        let (r2, h2) = sync_sidecars(&dir, &album, &tracks, Some(("cover.jpg", &cover)), &h1);
         assert!(r2.written.is_empty(), "幂等：无变化不写");
         assert_eq!(h1, h2);
 
         // 用户改了 nfo → 跳过且报 UserModified
         std::fs::write(dir.join("album.nfo"), "<!-- 用户自己写的 -->").unwrap();
-        let (r3, _) =
-            sync_sidecars(&dir, &album, &tracks, Some(("cover.jpg", &cover)), &h2);
-        assert!(r3.skipped.iter().any(|(p, why)| p.ends_with("album.nfo")
-            && *why == SkipReason::UserModified));
+        let (r3, _) = sync_sidecars(&dir, &album, &tracks, Some(("cover.jpg", &cover)), &h2);
+        assert!(
+            r3.skipped
+                .iter()
+                .any(|(p, why)| p.ends_with("album.nfo") && *why == SkipReason::UserModified)
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 }

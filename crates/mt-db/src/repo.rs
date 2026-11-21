@@ -6,7 +6,7 @@
 //! - 无变化写入不产生版本、不触盘（由调用方先 diff 判定）。
 
 use mt_core::{CommitId, TagSet, TrackId, VersionId};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 
 #[derive(Debug, thiserror::Error)]
 pub enum RepoError {
@@ -296,9 +296,8 @@ pub fn gc_blobs(conn: &Connection) -> Result<usize, RepoError> {
 pub fn blame(conn: &Connection, track_id: TrackId) -> Result<Vec<(String, i64)>, RepoError> {
     use std::collections::BTreeMap;
 
-    let mut stmt = conn.prepare(
-        "SELECT id, tags_json FROM tag_version WHERE track_id = ?1 ORDER BY id DESC",
-    )?;
+    let mut stmt =
+        conn.prepare("SELECT id, tags_json FROM tag_version WHERE track_id = ?1 ORDER BY id DESC")?;
     let rows: Vec<(i64, String)> = stmt
         .query_map(params![track_id.get()], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<Result<Vec<_>, _>>()?;
@@ -350,7 +349,10 @@ mod tests {
     }
 
     fn track(conn: &Connection) -> TrackId {
-        TrackId(conn.query_row("SELECT max(id) FROM track", [], |r| r.get(0)).unwrap())
+        TrackId(
+            conn.query_row("SELECT max(id) FROM track", [], |r| r.get(0))
+                .unwrap(),
+        )
     }
 
     fn tags(title: &str) -> TagSet {
@@ -405,7 +407,11 @@ mod tests {
         save_version(&conn, t, c2, &tags("被改")).unwrap();
 
         revert_to(&conn, t, VersionId(first), "user").unwrap();
-        assert_eq!(count_versions(&conn, t).unwrap(), 3, "回退必须新增版本而不是删历史");
+        assert_eq!(
+            count_versions(&conn, t).unwrap(),
+            3,
+            "回退必须新增版本而不是删历史"
+        );
         assert_eq!(
             current_tags(&conn, t).unwrap().unwrap().title.as_deref(),
             Some("原始")
@@ -431,7 +437,11 @@ mod tests {
         assert_eq!(py.as_deref(), Some("qtqingtian"));
         // 原文仍在 tag
         let title: Option<String> = conn
-            .query_row("SELECT title FROM tag WHERE track_id=?1", params![t.get()], |r| r.get(0))
+            .query_row(
+                "SELECT title FROM tag WHERE track_id=?1",
+                params![t.get()],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(title.as_deref(), Some("晴天"));
         drop(conn);
@@ -466,7 +476,8 @@ mod tests {
     }
 
     #[test]
-    fn fingerprint_queue_is_background_ordered() {        let (p, conn) = fixture("fp");
+    fn fingerprint_queue_is_background_ordered() {
+        let (p, conn) = fixture("fp");
         // 造两个曲目
         for i in 0..2 {
             conn.execute(
@@ -507,7 +518,11 @@ mod tests {
             .unwrap();
         assert_eq!(n, 1, "只存一份");
         let refs: i64 = conn
-            .query_row("SELECT ref_count FROM blob WHERE hash=?1", params![h1], |r| r.get(0))
+            .query_row(
+                "SELECT ref_count FROM blob WHERE hash=?1",
+                params![h1],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(refs, 2);
 

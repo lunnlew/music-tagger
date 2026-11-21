@@ -10,7 +10,7 @@ pub mod nested;
 pub mod offline;
 pub mod scan;
 
-pub use detect::{detect, ChangeKind, IndexChange, PrevIndex};
+pub use detect::{ChangeKind, IndexChange, PrevIndex, detect};
 pub use nested::is_nested;
-pub use offline::{offline_state, OfflineCheck, OfflineState};
-pub use scan::{is_cloud_placeholder, normalize_key, scan, ScanEntry, ScanRules, ScanStats};
+pub use offline::{OfflineCheck, OfflineState, offline_state};
+pub use scan::{ScanEntry, ScanRules, ScanStats, is_cloud_placeholder, normalize_key, scan};

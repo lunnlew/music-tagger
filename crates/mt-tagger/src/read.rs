@@ -132,7 +132,10 @@ mod tests {
     fn unknown_items_go_to_extras() {
         let tag = tag_with(vec![
             TagItem::new(ItemKey::TrackTitle, ItemValue::Text("x".into())),
-            TagItem::new(ItemKey::Unknown("MOOD".into()), ItemValue::Text("warm".into())),
+            TagItem::new(
+                ItemKey::Unknown("MOOD".into()),
+                ItemValue::Text("warm".into()),
+            ),
         ]);
         let s = map_tag(&tag);
         assert_eq!(s.extras.len(), 1);
@@ -146,4 +149,3 @@ mod tests {
         assert_eq!(parse_leading_u32(" 12/2 "), Some(12));
     }
 }
-

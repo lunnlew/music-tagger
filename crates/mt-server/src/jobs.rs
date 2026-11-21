@@ -208,7 +208,11 @@ impl JobHub {
                     rusqlite::params![id, err],
                 );
             }
-            let _ = hub.tx.send(SseEvent::JobDone { job_id: id, ok, error: err });
+            let _ = hub.tx.send(SseEvent::JobDone {
+                job_id: id,
+                ok,
+                error: err,
+            });
             hub.ctls.lock().unwrap().remove(&id);
         });
 
@@ -308,7 +312,10 @@ mod tests {
         let paused_at = h.get(id).unwrap().progress();
         tokio::time::sleep(Duration::from_millis(150)).await;
         let still = h.get(id).unwrap().progress();
-        assert_eq!(paused_at, still, "暂停期间进度不得前进（{paused_at} → {still}）");
+        assert_eq!(
+            paused_at, still,
+            "暂停期间进度不得前进（{paused_at} → {still}）"
+        );
         assert_eq!(status(&h, id), "paused");
         assert!(still >= before);
 

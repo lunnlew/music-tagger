@@ -66,9 +66,6 @@ fn main() -> anyhow::Result<()> {
 }
 
 fn write_report(out: &std::path::Path, rep: &mt_eval::GateReport) -> anyhow::Result<()> {
-    std::fs::write(
-        out.join("report.json"),
-        serde_json::to_string_pretty(rep)?,
-    )?;
+    std::fs::write(out.join("report.json"), serde_json::to_string_pretty(rep)?)?;
     Ok(())
 }

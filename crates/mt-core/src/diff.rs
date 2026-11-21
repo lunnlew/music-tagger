@@ -8,7 +8,12 @@ pub enum ApplyError {
     BadNumber(String, String),
 }
 
-fn push_str(changes: &mut Vec<FieldChange>, field: Field, from: &Option<String>, to: &Option<String>) {
+fn push_str(
+    changes: &mut Vec<FieldChange>,
+    field: Field,
+    from: &Option<String>,
+    to: &Option<String>,
+) {
     if from != to {
         changes.push(FieldChange {
             field,
@@ -45,13 +50,33 @@ pub fn diff(before: &TagSet, after: &TagSet) -> TagPatch {
         &after.album_artist,
     );
     push_str(&mut changes, Field::Album, &before.album, &after.album);
-    push_num(&mut changes, Field::TrackNo, &before.track_no, &after.track_no);
+    push_num(
+        &mut changes,
+        Field::TrackNo,
+        &before.track_no,
+        &after.track_no,
+    );
     push_num(&mut changes, Field::DiscNo, &before.disc_no, &after.disc_no);
     push_num(&mut changes, Field::Year, &before.year, &after.year);
     push_str(&mut changes, Field::Genre, &before.genre, &after.genre);
-    push_str(&mut changes, Field::Composer, &before.composer, &after.composer);
-    push_str(&mut changes, Field::Lyricist, &before.lyricist, &after.lyricist);
-    push_str(&mut changes, Field::Comment, &before.comment, &after.comment);
+    push_str(
+        &mut changes,
+        Field::Composer,
+        &before.composer,
+        &after.composer,
+    );
+    push_str(
+        &mut changes,
+        Field::Lyricist,
+        &before.lyricist,
+        &after.lyricist,
+    );
+    push_str(
+        &mut changes,
+        Field::Comment,
+        &before.comment,
+        &after.comment,
+    );
     push_str(&mut changes, Field::Lyrics, &before.lyrics, &after.lyrics);
 
     // extras：并集比较，缺失视为 None

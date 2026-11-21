@@ -16,9 +16,7 @@ use lofty::file::{AudioFile, TaggedFile, TaggedFileExt};
 use lofty::probe::Probe;
 use lofty::tag::{ItemKey, ItemValue, Tag, TagItem, TagType};
 
-use mt_core::{
-    apply, diff, ConfirmedPatch, Field, FieldChange, TagPatch, TagSet,
-};
+use mt_core::{ConfirmedPatch, Field, FieldChange, TagPatch, TagSet, apply, diff};
 
 #[derive(Debug, thiserror::Error)]
 pub enum WriteError {
@@ -166,8 +164,7 @@ pub fn write_tags_inner(
         .and_then(|sd| crate::journal::snapshot(sd, path).ok().flatten());
     let j = ctx.journal.as_ref();
     let tmp = temp_path_for(path);
-    let jid = j
-        .and_then(|jj| jj.prepared(path, &tmp, snap.as_deref()).ok());
+    let jid = j.and_then(|jj| jj.prepared(path, &tmp, snap.as_deref()).ok());
 
     // 所有错误路径：标记 aborted + 清理 tmp
     let abort = |err: WriteError| -> WriteError {
@@ -315,10 +312,7 @@ mod tests {
         let p = patch(vec![("title", Some("新标题")), ("comment", None)]);
         let n = apply_patch_to_tag(&mut t, &p);
         assert_eq!(n, 1, "只有 title 实际变化（comment 本就不存在）");
-        assert_eq!(
-            t.get_string(&ItemKey::TrackTitle),
-            Some("新标题")
-        );
+        assert_eq!(t.get_string(&ItemKey::TrackTitle), Some("新标题"));
         assert_eq!(
             t.get_string(&ItemKey::Unknown("MOOD".into())),
             Some("warm"),
@@ -440,7 +434,10 @@ mod tests {
             ConfirmSource::User,
         );
         let out = write_tags(&path, &p, WriteOptions::default()).unwrap();
-        assert!(matches!(out, WriteOutcome::Written { fields: 2 }), "{out:?}");
+        assert!(
+            matches!(out, WriteOutcome::Written { fields: 2 }),
+            "{out:?}"
+        );
 
         let r = crate::read::read_file(&path).unwrap();
         assert_eq!(r.tags.title.as_deref(), Some("晴天"));
@@ -455,7 +452,11 @@ mod tests {
         assert!(matches!(out3, WriteOutcome::Written { .. }));
         let r3 = crate::read::read_file(&path).unwrap();
         assert_eq!(r3.tags.title, None);
-        assert_eq!(r3.tags.artist.as_deref(), Some("周杰伦"), "其它字段不受影响");
+        assert_eq!(
+            r3.tags.artist.as_deref(),
+            Some("周杰伦"),
+            "其它字段不受影响"
+        );
 
         // 无临时文件残留
         let leftovers: Vec<_> = fs::read_dir(&dir)

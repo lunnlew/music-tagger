@@ -13,8 +13,8 @@ pub mod rate;
 use std::collections::HashMap;
 
 pub use http::{HttpGet, UreqClient};
-pub use musicbrainz::{ReleaseQuery, MusicBrainz};
-pub use nfo::{parse_mt_json, parse_nfo, AlbumNfo, TRUST_MT_JSON, TRUST_NFO};
+pub use musicbrainz::{MusicBrainz, ReleaseQuery};
+pub use nfo::{AlbumNfo, TRUST_MT_JSON, TRUST_NFO, parse_mt_json, parse_nfo};
 
 /// 一个候选 release（来自任何源）。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

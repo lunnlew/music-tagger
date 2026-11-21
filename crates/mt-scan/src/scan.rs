@@ -33,9 +33,17 @@ impl Default for ScanRules {
             follow_symlinks: false,
             skip_cloud_placeholders: true,
             audio_exts: vec![
-                "flac".into(), "mp3".into(), "m4a".into(), "aac".into(),
-                "ogg".into(), "opus".into(), "wav".into(), "aiff".into(),
-                "ape".into(), "wv".into(), "mpc".into(),
+                "flac".into(),
+                "mp3".into(),
+                "m4a".into(),
+                "aac".into(),
+                "ogg".into(),
+                "opus".into(),
+                "wav".into(),
+                "aiff".into(),
+                "ape".into(),
+                "wv".into(),
+                "mpc".into(),
             ],
         }
     }
@@ -224,7 +232,10 @@ mod tests {
         assert_eq!(entries.len(), 1, "只应收音频文件");
         assert_eq!(entries[0].rel_path, "album/01 - x.flac");
         assert!(skipped.iter().any(|(p, _)| p.contains("cover.jpg")));
-        assert!(!entries.iter().any(|e| e.rel_path.contains(".mt-trash")), "排除目录不应进入条目");
+        assert!(
+            !entries.iter().any(|e| e.rel_path.contains(".mt-trash")),
+            "排除目录不应进入条目"
+        );
         assert_eq!(stats.files, 2, "jwalk 默认跳过隐藏目录（.mt-trash）");
         drop(_f);
         let _ = std::fs::remove_dir_all(dir);
@@ -235,7 +246,12 @@ mod tests {
         let (dir, f) = temp_tree("unchanged");
         let meta = f.metadata().unwrap();
         let key = normalize_key("album/01 - x.flac");
-        let mtime = meta.modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+        let mtime = meta
+            .modified()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
         let prev = HashMap::from([(key.clone(), (meta.len(), mtime))]);
         let (entries, _, stats) = scan(&dir, &ScanRules::default(), &prev);
         assert_eq!(entries[0].tags, None, "判变命中应跳过读标签");
@@ -249,7 +265,18 @@ mod tests {
         let (dir, f) = temp_tree("mtime");
         let meta = f.metadata().unwrap();
         let key = normalize_key("album/01 - x.flac");
-        let prev = HashMap::from([(key.clone(), (meta.len(), meta.modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64 + 1))]);
+        let prev = HashMap::from([(
+            key.clone(),
+            (
+                meta.len(),
+                meta.modified()
+                    .unwrap()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs() as i64
+                    + 1,
+            ),
+        )]);
         let (entries, _, stats) = scan(&dir, &ScanRules::default(), &prev);
         assert_eq!(stats.unchanged, 0);
         assert!(entries[0].read_error.is_some() || entries[0].tags.is_some());

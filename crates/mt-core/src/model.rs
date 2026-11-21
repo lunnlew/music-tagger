@@ -85,7 +85,9 @@ impl TagPatch {
 pub enum ConfirmSource {
     User,
     /// 自动化策略（L0–L3），带策略 id 便于追溯
-    Policy { level: u8 },
+    Policy {
+        level: u8,
+    },
     /// 外部导入（.mtlib / CSV），带来源名
     Import,
 }

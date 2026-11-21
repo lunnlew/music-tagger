@@ -52,10 +52,7 @@ fn windows_serial(path: &Path) -> Option<String> {
         return None;
     };
 
-    let root_wide: Vec<u16> = root
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
+    let root_wide: Vec<u16> = root.encode_utf16().chain(std::iter::once(0)).collect();
 
     let mut serial: u32 = 0;
     let mut name = vec![0u16; MAX_PATH as usize + 1];

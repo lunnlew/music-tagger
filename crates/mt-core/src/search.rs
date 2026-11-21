@@ -4,7 +4,7 @@
 //! 绝不改写 `TagSet` 里的原值；写入侧把原值和派生键分别落库。
 
 use pinyin::ToPinyin;
-use zhconv::{zhconv, Variant};
+use zhconv::{Variant, zhconv};
 
 /// 一行曲目的搜索键（全部为派生值，可为空）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

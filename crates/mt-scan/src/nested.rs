@@ -23,9 +23,7 @@ pub fn is_nested(candidate: &Path, roots: &[PathBuf]) -> bool {
     }
     roots.iter().any(|r| {
         let rc = components(r);
-        !rc.is_empty()
-            && rc.len() < cand.len()
-            && cand[..rc.len()] == rc[..]
+        !rc.is_empty() && rc.len() < cand.len() && cand[..rc.len()] == rc[..]
     })
 }
 
@@ -50,7 +48,10 @@ mod tests {
     fn sibling_is_not_nested() {
         let roots = vec![PathBuf::from("/music")];
         assert!(!is_nested(Path::new("/metal/track.flac"), &roots));
-        assert!(!is_nested(Path::new("/musicalbum"), &roots), "前缀相同不算嵌套");
+        assert!(
+            !is_nested(Path::new("/musicalbum"), &roots),
+            "前缀相同不算嵌套"
+        );
     }
 
     #[test]

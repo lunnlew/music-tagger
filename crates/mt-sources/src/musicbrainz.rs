@@ -6,12 +6,11 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use crate::cache::TtlCache;
-use crate::http::{HttpGet, HttpError, UreqClient};
+use crate::http::{HttpError, HttpGet, UreqClient};
 use crate::rate::RateLimiter;
 use crate::{Candidate, SourceError};
 
-pub const MB_USER_AGENT: &str =
-    "music-shelf/0.1 (desktop metadata manager; admin@example.invalid)";
+pub const MB_USER_AGENT: &str = "music-shelf/0.1 (desktop metadata manager; admin@example.invalid)";
 
 /// release 搜索查询。
 #[derive(Debug, Clone, Default)]
@@ -25,10 +24,10 @@ impl ReleaseQuery {
     fn to_mb_query(&self) -> String {
         let esc = |s: &str| s.replace('"', r#"\""#);
         let mut parts = vec![format!("release:\"{}\"", esc(&self.title))];
-        if let Some(a) = &self.artist {
-            if !a.trim().is_empty() {
-                parts.push(format!("artist:\"{}\"", esc(a)));
-            }
+        if let Some(a) = &self.artist
+            && !a.trim().is_empty()
+        {
+            parts.push(format!("artist:\"{}\"", esc(a)));
         }
         parts.join(" AND ")
     }
@@ -74,11 +73,7 @@ impl Default for MusicBrainz {
 }
 
 impl MusicBrainz {
-    pub fn with_client(
-        client: Box<dyn HttpGet>,
-        base: String,
-        ua: String,
-    ) -> Self {
+    pub fn with_client(client: Box<dyn HttpGet>, base: String, ua: String) -> Self {
         Self {
             client,
             rate: RateLimiter::new(1.0), // MB 强制 1 req/s
@@ -121,7 +116,9 @@ impl MusicBrainz {
                 artist: r
                     .artist_credit
                     .and_then(|c| c.into_iter().find_map(|c| c.name)),
-                year: r.date.and_then(|d| d.chars().take(4).collect::<String>().parse().ok()),
+                year: r
+                    .date
+                    .and_then(|d| d.chars().take(4).collect::<String>().parse().ok()),
                 track_count: r.track_count,
                 extra: HashMap::new(),
             })
@@ -176,7 +173,10 @@ mod tests {
             "https://mb.test".to_string(),
             "music-shelf-test".to_string(),
         );
-        let q = ReleaseQuery { title: "夏".into(), artist: None };
+        let q = ReleaseQuery {
+            title: "夏".into(),
+            artist: None,
+        };
         let hits = mb.search_release(&q).unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].release_id, "r1");
@@ -186,6 +186,6 @@ mod tests {
         // 第二次命中缓存：HTTP 只调一次
         let hits2 = mb.search_release(&q).unwrap();
         assert_eq!(hits2, hits);
-        assert_eq!(mb.cache.get(&url).is_some(), true);
+        assert!(mb.cache.get(url).is_some());
     }
 }

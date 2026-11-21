@@ -41,10 +41,7 @@ fn entry_hash(e: &ScanEntry) -> Option<String> {
 
 /// 对比：`previous` 是上次索引，`current` 是本次扫描条目。
 pub fn detect(previous: &PrevIndex, current: &[ScanEntry]) -> Vec<IndexChange> {
-    let cur: HashMap<&str, &ScanEntry> = current
-        .iter()
-        .map(|e| (e.path_key.as_str(), e))
-        .collect();
+    let cur: HashMap<&str, &ScanEntry> = current.iter().map(|e| (e.path_key.as_str(), e)).collect();
 
     let mut out = Vec::new();
 
@@ -145,27 +142,34 @@ mod tests {
             ("gone.flac".into(), (100, 1000, Some("old-hash".into()))),
         ]);
         let cur = vec![
-            entry("a.flac", 100, 1000, Some(tag("旧"))), // 未变
+            entry("a.flac", 100, 1000, Some(tag("旧"))),   // 未变
             entry("b.flac", 101, 1001, Some(tag("改了"))), // 内容变化 → External
-            entry("c.flac", 50, 500, Some(tag("新"))),    // 新文件
+            entry("c.flac", 50, 500, Some(tag("新"))),     // 新文件
         ];
         let changes = detect(&prev, &cur);
-        let kinds: Vec<(String, ChangeKind)> = changes
-            .iter()
-            .map(|c| (c.key.clone(), c.kind))
-            .collect();
+        let kinds: Vec<(String, ChangeKind)> =
+            changes.iter().map(|c| (c.key.clone(), c.kind)).collect();
         assert_eq!(kinds[0], ("a.flac".into(), ChangeKind::Unchanged));
-        assert!(kinds.iter().any(|(k, t)| k == "b.flac" && *t == ChangeKind::External));
-        assert!(kinds.iter().any(|(k, t)| k == "c.flac" && *t == ChangeKind::New));
-        assert!(kinds
-            .iter()
-            .any(|(k, t)| k == "gone.flac" && *t == ChangeKind::Gone));
+        assert!(
+            kinds
+                .iter()
+                .any(|(k, t)| k == "b.flac" && *t == ChangeKind::External)
+        );
+        assert!(
+            kinds
+                .iter()
+                .any(|(k, t)| k == "c.flac" && *t == ChangeKind::New)
+        );
+        assert!(
+            kinds
+                .iter()
+                .any(|(k, t)| k == "gone.flac" && *t == ChangeKind::Gone)
+        );
     }
 
     #[test]
     fn meta_only_change_is_modified_not_external() {
-        let prev: PrevIndex =
-            HashMap::from([("a.flac".into(), (100, 1000, Some(h(&tag("同")))))]);
+        let prev: PrevIndex = HashMap::from([("a.flac".into(), (100, 1000, Some(h(&tag("同")))))]);
         let cur = vec![entry("a.flac", 101, 1001, Some(tag("同")))];
         let changes = detect(&prev, &cur);
         assert_eq!(changes[0].kind, ChangeKind::Modified);

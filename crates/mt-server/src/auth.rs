@@ -73,7 +73,8 @@ impl Auth {
                     let mut s = self.sessions.lock().unwrap();
                     s.retain(|_, at| at.elapsed() < self.ttl);
                     if s.contains_key(val) {
-                        let is_write = !matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS);
+                        let is_write =
+                            !matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS);
                         if is_write {
                             let origin = headers
                                 .get("origin")
@@ -118,9 +119,20 @@ mod tests {
     #[test]
     fn bearer_token_grants_access() {
         let a = Auth::new(Some("t0k".into()), None, false);
-        assert_eq!(a.authorize(&headers(&[("authorization", "Bearer t0k")]), &Method::GET, None), Ok(()));
         assert_eq!(
-            a.authorize(&headers(&[("authorization", "Bearer nope")]), &Method::GET, None),
+            a.authorize(
+                &headers(&[("authorization", "Bearer t0k")]),
+                &Method::GET,
+                None
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            a.authorize(
+                &headers(&[("authorization", "Bearer nope")]),
+                &Method::GET,
+                None
+            ),
             Err(AuthError(401))
         );
     }
@@ -131,10 +143,17 @@ mod tests {
         assert!(a.issue_session("wrong").is_none());
         let tok = a.issue_session("pw").unwrap();
         let c = format!("mt_session={tok}");
-        assert_eq!(a.authorize(&headers(&[("cookie", c.as_str())]), &Method::GET, None), Ok(()));
+        assert_eq!(
+            a.authorize(&headers(&[("cookie", c.as_str())]), &Method::GET, None),
+            Ok(())
+        );
         // 写操作缺 Origin → 403
         assert_eq!(
-            a.authorize(&headers(&[("cookie", c.as_str())]), &Method::POST, Some("localhost:8080")),
+            a.authorize(
+                &headers(&[("cookie", c.as_str())]),
+                &Method::POST,
+                Some("localhost:8080")
+            ),
             Err(AuthError(403))
         );
         // Origin 匹配 → 放行
@@ -153,6 +172,9 @@ mod tests {
         let a = Auth::new(None, None, true);
         assert_eq!(a.authorize(&headers(&[]), &Method::GET, None), Ok(()));
         let strict = Auth::new(None, None, false);
-        assert_eq!(strict.authorize(&headers(&[]), &Method::GET, None), Err(AuthError(401)));
+        assert_eq!(
+            strict.authorize(&headers(&[]), &Method::GET, None),
+            Err(AuthError(401))
+        );
     }
 }

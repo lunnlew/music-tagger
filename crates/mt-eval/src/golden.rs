@@ -14,7 +14,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use mt_core::{stable_fnv1a, TrackMeta};
+use mt_core::{TrackMeta, stable_fnv1a};
 
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct GoldenTrack {
@@ -79,10 +79,8 @@ pub fn load(path: &Path) -> Result<Vec<GoldenAlbum>, GoldenError> {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let album: GoldenAlbum = serde_json::from_str(line).map_err(|err| GoldenError::Json {
-            line: i + 1,
-            err,
-        })?;
+        let album: GoldenAlbum =
+            serde_json::from_str(line).map_err(|err| GoldenError::Json { line: i + 1, err })?;
         if album.id.is_empty() {
             return Err(GoldenError::Validate(format!("line {}: 缺 id", i + 1)));
         }

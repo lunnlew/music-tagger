@@ -3,8 +3,8 @@
 use std::path::Path;
 
 use mt_core::TagSet;
-use quick_xml::events::Event;
 use quick_xml::Reader;
+use quick_xml::events::Event;
 
 use crate::SourceError;
 

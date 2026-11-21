@@ -15,17 +15,15 @@ pub mod score;
 pub mod search;
 pub mod template;
 
-pub use align::{align, AlignResult, MAX_DURATION_DIFF};
-pub use candidates::{
-    decide, query_variants, score_album, AlbumScore, Decision, ReleaseCandidate,
-};
-pub use diff::{apply, diff, ApplyError};
+pub use align::{AlignResult, MAX_DURATION_DIFF, align};
+pub use candidates::{AlbumScore, Decision, ReleaseCandidate, decide, query_variants, score_album};
+pub use diff::{ApplyError, apply, diff};
 pub use hash::{stable_fnv1a, stable_fnv1a_bytes};
 pub use ids::{AlbumId, CommitId, LibraryId, TrackId, VersionId};
 pub use model::{
-    apply_confirmed, ConfirmSource, ConfirmedPatch, Field, FieldChange, TagPatch, TagSet,
+    ConfirmSource, ConfirmedPatch, Field, FieldChange, TagPatch, TagSet, apply_confirmed,
 };
-pub use quality::{next_state, wilson_lower, BreakCfg, CircuitState};
-pub use score::{normalize, score, similarity, ScoreBreakdown, TrackMeta, Weights};
-pub use search::{normalized, pinyin_key, search_keys, SearchKeys};
-pub use template::{sanitize_component, Template, TemplateError};
+pub use quality::{BreakCfg, CircuitState, next_state, wilson_lower};
+pub use score::{ScoreBreakdown, TrackMeta, Weights, normalize, score, similarity};
+pub use search::{SearchKeys, normalized, pinyin_key, search_keys};
+pub use template::{Template, TemplateError, sanitize_component};

@@ -74,9 +74,7 @@ pub fn normalize(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         let c = match c {
-            '\u{FF01}'..='\u{FF5E}' => {
-                char::from_u32(c as u32 - 0xFEE0).unwrap_or(c)
-            }
+            '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
             '\u{3000}' => ' ',
             _ => c,
         };
@@ -114,11 +112,7 @@ pub fn similarity(a: &str, b: &str) -> f32 {
     }
     let inter = ga.intersection(&gb).count() as f32;
     let union = (ga.len() + gb.len()) as f32 - inter;
-    if union <= 0.0 {
-        0.0
-    } else {
-        inter / union
-    }
+    if union <= 0.0 { 0.0 } else { inter / union }
 }
 
 fn bigrams(s: &str) -> HashSet<String> {

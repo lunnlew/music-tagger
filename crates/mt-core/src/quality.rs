@@ -69,7 +69,9 @@ pub fn next_state(
         (CircuitState::Suspended, Some(lb)) => {
             if n < cfg.min_samples {
                 CircuitState::Suspended
-            } else if lb >= cfg.lb_threshold && manual_checked_batches >= cfg.probation_after_batches {
+            } else if lb >= cfg.lb_threshold
+                && manual_checked_batches >= cfg.probation_after_batches
+            {
                 CircuitState::Probation
             } else {
                 CircuitState::Suspended

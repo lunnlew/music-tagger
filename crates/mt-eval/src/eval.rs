@@ -2,10 +2,8 @@
 
 use std::path::Path;
 
-use crate::golden::{is_holdout, GoldenAlbum};
-use mt_core::{
-    decide, score_album, score::Weights, ReleaseCandidate, TrackMeta,
-};
+use crate::golden::{GoldenAlbum, is_holdout};
+use mt_core::{ReleaseCandidate, TrackMeta, decide, score::Weights, score_album};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Expected {
@@ -39,20 +37,27 @@ fn cand_tracks_of(album: &GoldenAlbum, source_trust: f32) -> Vec<TrackMeta> {
         .collect()
 }
 
-/// 期望 release + 两个确定性干扰项（错一年 / 加限定后缀且少两轨）。
+/// 期望 release + 两个确定性干扰项（冒名合辑 / 现场版 1/3 曲目）。
 pub fn candidates_for(album: &GoldenAlbum) -> Vec<ReleaseCandidate> {
-    let trust = album
-        .expected
-        .release
-        .as_ref()
-        .map(|r| r.source_trust)
-        .unwrap_or(0.9);
-    let good = cand_tracks_of(album, trust);
+    // 候选 0 必须“是” expected.release：金标标注的就是管线产出的 release
+    let (artist, title, year, trust) = match &album.expected.release {
+        Some(r) => (r.artist.clone(), r.album.clone(), r.year, r.source_trust),
+        None => (album.artist.clone(), album.album.clone(), album.year, 0.9),
+    };
+    let good = cand_tracks_of(album, trust)
+        .into_iter()
+        .map(|mut t| {
+            t.artist = Some(artist.clone());
+            t.album = Some(title.clone());
+            t.year = year;
+            t
+        })
+        .collect::<Vec<_>>();
     let mut out = vec![ReleaseCandidate {
         release_id: format!("golden-{}", album.id),
-        title: Some(album.album.clone()),
-        artist: Some(album.artist.clone()),
-        year: album.year,
+        title: Some(title),
+        artist: Some(artist),
+        year,
         track_count: Some(album.tracks.len() as u32),
         source_trust: trust,
         tracks: good.clone(),

@@ -14,26 +14,28 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use axum::Router;
 use axum::extract::{Path as AxumPath, Query, Request, State};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{get, post};
-use axum::Router;
-use rusqlite::{params, Connection};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 pub use auth::{Auth, AuthError};
-pub use jobs::{JobCtl, JobError, JobHub};
-pub use automation::{force_suspend, record_manual_check, record_sample, state_after, AutomationSnapshot};
-pub use policy::{decide, Action, Level, PolicyInput};
-pub use locks::{
-    acquire, can_release, disk_headroom_ok, effective_locks, is_locked, purge_expired, release,
-    LockKind, LockRow, LockScope,
+pub use automation::{
+    AutomationSnapshot, force_suspend, record_manual_check, record_sample, state_after,
 };
-pub use review::{add as add_review, budget_for, ReviewError};
-pub use watch::{PollWatcher, WatchCfg, WatchEvent};
+pub use jobs::{JobCtl, JobError, JobHub};
+pub use locks::{
+    LockKind, LockRow, LockScope, acquire, can_release, disk_headroom_ok, effective_locks,
+    is_locked, purge_expired, release,
+};
 use mt_api::{ApiError, JobDto, TrackDto, TrackPage};
+pub use policy::{Action, Level, PolicyInput, decide};
+pub use review::{ReviewError, add as add_review, budget_for};
+pub use watch::{PollWatcher, WatchCfg, WatchEvent};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -46,7 +48,14 @@ pub struct AppState {
 }
 
 fn api_err(status: StatusCode, code: u32, msg: impl Into<String>) -> Response {
-    (status, Json(ApiError { code, message: msg.into() })).into_response()
+    (
+        status,
+        Json(ApiError {
+            code,
+            message: msg.into(),
+        }),
+    )
+        .into_response()
 }
 
 #[derive(Debug, Serialize)]
@@ -73,10 +82,7 @@ async fn login(State(st): State<AppState>, Json(req): Json<LoginRequest>) -> Res
     match st.auth.issue_session(&req.password) {
         Some(tok) => (
             StatusCode::OK,
-            [(
-                axum::http::header::SET_COOKIE,
-                Auth::cookie_header(&tok),
-            )],
+            [(axum::http::header::SET_COOKIE, Auth::cookie_header(&tok))],
             Json(serde_json::json!({ "ok": true })),
         )
             .into_response(),
@@ -110,10 +116,7 @@ fn to_track_dto(row: &rusqlite::Row<'_>) -> rusqlite::Result<TrackDto> {
     })
 }
 
-async fn list_tracks(
-    State(st): State<AppState>,
-    Query(q): Query<TrackQuery>,
-) -> Response {
+async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) -> Response {
     let offset = q.offset.unwrap_or(0).max(0);
     let limit = q.limit.unwrap_or(500).clamp(1, 500);
     let lib = q.library_id;
@@ -227,9 +230,7 @@ async fn job_cancel(State(st): State<AppState>, AxumPath(id): AxumPath<i32>) -> 
 async fn events(
     State(st): State<AppState>,
 ) -> axum::response::sse::Sse<
-    impl tokio_stream::Stream<
-        Item = Result<axum::response::sse::Event, std::convert::Infallible>,
-    >,
+    impl tokio_stream::Stream<Item = Result<axum::response::sse::Event, std::convert::Infallible>>,
 > {
     use tokio_stream::StreamExt;
     let rx = st.jobs.subscribe();
@@ -264,7 +265,9 @@ async fn resolve_review(
     match review::resolve(&conn, id, &req.state) {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => api_err(StatusCode::NOT_FOUND, 1, "评审项不存在"),
-        Err(ReviewError::BadState(s)) => api_err(StatusCode::BAD_REQUEST, 2, format!("非法状态 {s}")),
+        Err(ReviewError::BadState(s)) => {
+            api_err(StatusCode::BAD_REQUEST, 2, format!("非法状态 {s}"))
+        }
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     }
 }
@@ -349,10 +352,7 @@ pub fn router_with_static(state: AppState, dist: impl AsRef<Path>) -> Router {
 async fn serve_index(dist: &Path) -> Response {
     match tokio::fs::read(dist.join("index.html")).await {
         Ok(bytes) => (
-            [(
-                axum::http::header::CONTENT_TYPE,
-                "text/html; charset=utf-8",
-            )],
+            [(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
             bytes,
         )
             .into_response(),
@@ -457,7 +457,11 @@ mod tests {
         let d = tmp("healthz");
         let app = router(state(&d, Auth::new(None, None, false)));
         let res = app
-            .oneshot(HttpRequest::get("/healthz").body(axum::body::Body::empty()).unwrap())
+            .oneshot(
+                HttpRequest::get("/healthz")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);

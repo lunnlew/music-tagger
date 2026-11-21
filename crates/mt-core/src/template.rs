@@ -233,8 +233,8 @@ fn field_value(name: &str, tags: &TagSet, ext: Option<&str>) -> Option<String> {
 pub fn sanitize_component(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
-        let bad = matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*' | '/' | '\\')
-            || c.is_control();
+        let bad =
+            matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*' | '/' | '\\') || c.is_control();
         out.push(if bad { '_' } else { c });
     }
     let trimmed = out.trim_matches(|c: char| c == ' ' || c == '.').to_string();

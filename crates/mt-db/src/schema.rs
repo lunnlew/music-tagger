@@ -208,7 +208,8 @@ const M3_DURATION: &str = r#"
 ALTER TABLE track ADD COLUMN duration_sec INTEGER NOT NULL DEFAULT 0;
 "#;
 
-pub const ALL_TABLES: [&str; 15] = [    "library",
+pub const ALL_TABLES: [&str; 15] = [
+    "library",
     "library_root",
     "track",
     "tag",
@@ -230,10 +231,8 @@ mod tests {
     use super::*;
 
     fn temp_db(name: &str) -> (std::path::PathBuf, rusqlite::Connection) {
-        let path = std::env::temp_dir().join(format!(
-            "mt-db-test-{}-{name}.sqlite",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("mt-db-test-{}-{name}.sqlite", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let conn = rusqlite::Connection::open(&path).unwrap();
         (path, conn)
@@ -253,13 +252,19 @@ mod tests {
     fn fresh_migrate_creates_all_tables() {
         let (path, mut conn) = temp_db("fresh");
         migrate(&mut conn).unwrap();
-        let cur: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        let cur: i32 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(cur, LATEST);
         let t = tables(&conn);
         for name in ALL_TABLES {
             assert!(t.iter().any(|x| x == name), "缺表 {name}");
         }
-        assert!(conn.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)).unwrap() == "ok");
+        assert!(
+            conn.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))
+                .unwrap()
+                == "ok"
+        );
         drop(conn);
         let _ = std::fs::remove_file(path);
     }
@@ -268,10 +273,15 @@ mod tests {
     fn migrate_is_idempotent_and_preserves_rows() {
         let (path, mut conn) = temp_db("idem");
         migrate(&mut conn).unwrap();
-        conn.execute("INSERT INTO library (name, base_dir) VALUES ('主库', '/music')", [])
-            .unwrap();
+        conn.execute(
+            "INSERT INTO library (name, base_dir) VALUES ('主库', '/music')",
+            [],
+        )
+        .unwrap();
         migrate(&mut conn).unwrap(); // 再跑一次
-        let n: i64 = conn.query_row("SELECT count(*) FROM library", [], |r| r.get(0)).unwrap();
+        let n: i64 = conn
+            .query_row("SELECT count(*) FROM library", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(n, 1);
         drop(conn);
         let _ = std::fs::remove_file(path);
@@ -282,8 +292,13 @@ mod tests {
         let (path, mut conn) = temp_db("newer");
         migrate(&mut conn).unwrap();
         conn.pragma_update(None, "user_version", 999).unwrap();
-        assert!(matches!(migrate(&mut conn), Err(MigrateError::TooNew(999, _))));
-        let cur: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert!(matches!(
+            migrate(&mut conn),
+            Err(MigrateError::TooNew(999, _))
+        ));
+        let cur: i32 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(cur, 999);
         drop(conn);
         let _ = std::fs::remove_file(path);
@@ -295,7 +310,10 @@ mod tests {
         migrate(&mut conn).unwrap();
         conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
         let err = conn
-            .execute("INSERT INTO track (library_id, path_key, rel_path) VALUES (999, 'x', 'y')", [])
+            .execute(
+                "INSERT INTO track (library_id, path_key, rel_path) VALUES (999, 'x', 'y')",
+                [],
+            )
             .unwrap_err();
         assert!(err.to_string().contains("FOREIGN KEY"));
         drop(conn);

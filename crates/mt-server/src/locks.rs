@@ -6,7 +6,7 @@
 //! - 过期锁可回收；释放需 owner 匹配。
 //! - 磁盘余量 <5% 或 <2GB 时，L2/L3 主动降级（`disk_headroom_ok`）。
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LockKind {
@@ -121,7 +121,12 @@ pub fn is_locked(conn: &Connection, track_id: i64, library_id: i64) -> rusqlite:
 }
 
 /// 解锁请求：库级锁存在时，曲目级解锁一律拒绝（继承只收紧）。
-pub fn can_release(conn: &Connection, id: i64, owner: &str, track_library: i64) -> rusqlite::Result<bool> {
+pub fn can_release(
+    conn: &Connection,
+    id: i64,
+    owner: &str,
+    track_library: i64,
+) -> rusqlite::Result<bool> {
     let row: Option<(String, String, Option<String>)> = conn
         .query_row(
             "SELECT kind, scope, target_key FROM lock WHERE id=?1",
@@ -179,9 +184,27 @@ mod tests {
     #[test]
     fn only_one_owner_can_hold_a_lock() {
         let (conn, dir) = db("exclusive");
-        assert!(acquire(&conn, LockKind::Engine, LockScope::Track, Some("1"), "jobA", None).unwrap());
         assert!(
-            !acquire(&conn, LockKind::Engine, LockScope::Track, Some("1"), "jobB", None).unwrap(),
+            acquire(
+                &conn,
+                LockKind::Engine,
+                LockScope::Track,
+                Some("1"),
+                "jobA",
+                None
+            )
+            .unwrap()
+        );
+        assert!(
+            !acquire(
+                &conn,
+                LockKind::Engine,
+                LockScope::Track,
+                Some("1"),
+                "jobB",
+                None
+            )
+            .unwrap(),
             "并发写只允许一个成功"
         );
         let _ = std::fs::remove_dir_all(dir);
@@ -190,8 +213,18 @@ mod tests {
     #[test]
     fn wrong_owner_cannot_release() {
         let (conn, dir) = db("owner");
-        acquire(&conn, LockKind::Business, LockScope::Track, Some("1"), "user", None).unwrap();
-        let id: i64 = conn.query_row("SELECT id FROM lock", [], |r| r.get(0)).unwrap();
+        acquire(
+            &conn,
+            LockKind::Business,
+            LockScope::Track,
+            Some("1"),
+            "user",
+            None,
+        )
+        .unwrap();
+        let id: i64 = conn
+            .query_row("SELECT id FROM lock", [], |r| r.get(0))
+            .unwrap();
         assert!(!release(&conn, id, "someone-else").unwrap());
         assert!(release(&conn, id, "user").unwrap());
         let _ = std::fs::remove_dir_all(dir);
@@ -200,12 +233,28 @@ mod tests {
     #[test]
     fn library_lock_covers_tracks_and_blocks_track_release() {
         let (conn, dir) = db("inherit");
-        acquire(&conn, LockKind::Business, LockScope::Library, Some("7"), "user", None).unwrap();
+        acquire(
+            &conn,
+            LockKind::Business,
+            LockScope::Library,
+            Some("7"),
+            "user",
+            None,
+        )
+        .unwrap();
         assert!(is_locked(&conn, 1, 7).unwrap(), "库级锁必须覆盖曲目");
         assert!(!is_locked(&conn, 1, 8).unwrap(), "别的库不受影响");
 
         // 曲目锁存在时，库锁在场 → 不允许解曲目锁
-        acquire(&conn, LockKind::Engine, LockScope::Track, Some("1"), "job", None).unwrap();
+        acquire(
+            &conn,
+            LockKind::Engine,
+            LockScope::Track,
+            Some("1"),
+            "job",
+            None,
+        )
+        .unwrap();
         let track_lock: i64 = conn
             .query_row("SELECT id FROM lock WHERE scope='track'", [], |r| r.get(0))
             .unwrap();
@@ -219,9 +268,27 @@ mod tests {
     #[test]
     fn expired_locks_are_purged() {
         let (conn, dir) = db("ttl");
-        acquire(&conn, LockKind::SelfProtect, LockScope::Track, Some("9"), "upgrade", Some(-1)).unwrap();
+        acquire(
+            &conn,
+            LockKind::SelfProtect,
+            LockScope::Track,
+            Some("9"),
+            "upgrade",
+            Some(-1),
+        )
+        .unwrap();
         assert_eq!(purge_expired(&conn).unwrap(), 1);
-        assert!(acquire(&conn, LockKind::SelfProtect, LockScope::Track, Some("9"), "upgrade2", None).unwrap());
+        assert!(
+            acquire(
+                &conn,
+                LockKind::SelfProtect,
+                LockScope::Track,
+                Some("9"),
+                "upgrade2",
+                None
+            )
+            .unwrap()
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

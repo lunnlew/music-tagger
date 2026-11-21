@@ -35,7 +35,8 @@ const COMMON_HAN: &str = "的一是不了人我在有他这中大来上国个到
 
 fn char_type(c: char) -> (f32, f32, f32, f32, f32) {
     // (common_han, rare_han, kana, hangul, latin1)
-    let han = matches!(c, '\u{4E00}'..='\u{9FFF}' | '\u{3400}'..='\u{4DBF}' | '\u{F900}'..='\u{FAFF}');
+    let han =
+        matches!(c, '\u{4E00}'..='\u{9FFF}' | '\u{3400}'..='\u{4DBF}' | '\u{F900}'..='\u{FAFF}');
     let kana = matches!(c, '\u{3040}'..='\u{30FF}');
     let hangul = matches!(c, '\u{AC00}'..='\u{D7AF}');
     let latin1 = ('\u{0080}'..='\u{00FF}').contains(&c);
@@ -81,10 +82,7 @@ pub fn text_score(text: &str) -> f32 {
         }
     }
 
-    common / total * 75.0
-        + rare / total * 15.0
-        + kana / total * 45.0
-        + hangul / total * 10.0
+    common / total * 75.0 + rare / total * 15.0 + kana / total * 45.0 + hangul / total * 10.0
         - latin / total * 40.0
         - ctrl / total * 80.0
 }
@@ -117,7 +115,11 @@ pub fn decode_candidates(latin1: &[u8]) -> Vec<EncCandidate> {
             score: text_score(&text),
         });
     }
-    out.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+    out.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     out
 }
 
@@ -237,13 +239,29 @@ mod tests {
         // 0xA4 0xB5 0xA9 0x40 等是 BIG5/GB 都有定义的低歧义区，这里直接
         // 断言 decide 的阈值逻辑：两个接近的候选 → Ambiguous
         let cands = vec![
-            EncCandidate { label: "a", text: "测试甲".into(), score: 40.0 },
-            EncCandidate { label: "b", text: "测试乙".into(), score: 38.0 },
+            EncCandidate {
+                label: "a",
+                text: "测试甲".into(),
+                score: 40.0,
+            },
+            EncCandidate {
+                label: "b",
+                text: "测试乙".into(),
+                score: 38.0,
+            },
         ];
         assert!(matches!(decide(&cands), EncDecision::Ambiguous(_)));
         let far = vec![
-            EncCandidate { label: "a", text: "测试甲".into(), score: 60.0 },
-            EncCandidate { label: "b", text: "测试乙".into(), score: 30.0 },
+            EncCandidate {
+                label: "a",
+                text: "测试甲".into(),
+                score: 60.0,
+            },
+            EncCandidate {
+                label: "b",
+                text: "测试乙".into(),
+                score: 30.0,
+            },
         ];
         assert!(matches!(decide(&far), EncDecision::RepairTo(_)));
     }

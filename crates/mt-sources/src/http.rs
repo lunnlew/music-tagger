@@ -34,8 +34,10 @@ impl HttpGet for UreqClient {
             req = req.set(k, v);
         }
         match req.call() {
-            Ok(resp) => resp.into_string().map_err(|e| HttpError::Transport(e.to_string())),
-            Err(ureq::Error::Status(code, _)) if code == 404 => Ok(String::new()),
+            Ok(resp) => resp
+                .into_string()
+                .map_err(|e| HttpError::Transport(e.to_string())),
+            Err(ureq::Error::Status(404, _)) => Ok(String::new()),
             Err(e) => Err(HttpError::Transport(e.to_string())),
         }
     }
@@ -55,6 +57,13 @@ impl FakeClient {
             responses: std::collections::HashMap::new(),
             calls: std::sync::atomic::AtomicUsize::new(0),
         }
+    }
+}
+
+#[cfg(test)]
+impl Default for FakeClient {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
