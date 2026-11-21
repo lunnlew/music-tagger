@@ -1,0 +1,65 @@
+// 由 crates/mt-api 生成，请勿手改。
+// 变更方式：改 Rust DTO 后跑 `cargo test -p mt-api`
+
+export type TrackDto = { id: number, library_id: number, rel_path: string, title: string | null, artist: string | null, album: string | null, track_no: number | null, disc_no: number | null, year: number | null, genre: string | null, duration_sec: number, 
+/**
+ * active | offline | gone
+ */
+status: string, tags_hash: string | null, 
+/**
+ * pending | running | done | failed
+ */
+fp_status: string, };
+
+export type TrackPage = { items: Array<TrackDto>, total: number, offset: number, limit: number, };
+
+export type FieldChangeDto = { 
+/**
+ * 如 `title` / `album_artist` / `extra:MOOD`
+ */
+field: string, from: string | null, to: string | null, };
+
+export type ConfirmSourceDto = { "kind": "User" } | { "kind": "Policy", level: number, } | { "kind": "Import" };
+
+export type PatchRequest = { track_id: number, changes: Array<FieldChangeDto>, source: ConfirmSourceDto, 
+/**
+ * 幂等键：重放同一请求不会重复写入
+ */
+request_id: string | null, };
+
+export type WriteResultDto = { track_id: number, 
+/**
+ * noop | written
+ */
+outcome: string, version_id: number | null, fields: number, };
+
+export type TrackMetaDto = { title: string | null, artist: string | null, album: string | null, duration_sec: number, track_no: number | null, year: number | null, source_trust: number, };
+
+export type ScoreItemDto = { label: string, value: number, };
+
+export type CandidateDto = { source: string | null, release_id: string, title: string, artist: string | null, year: number | null, track_count: number | null, score: number, breakdown: Array<ScoreItemDto>, tracks: Array<TrackMetaDto>, };
+
+export type JobDto = { id: number, 
+/**
+ * scan | match | write | organize | import | export | fingerprint
+ */
+kind: string, 
+/**
+ * queued | running | paused | done | failed | cancelled
+ */
+status: string, progress: number, total: number, error: string | null, created_at: number, heartbeat_at: number, };
+
+export type SseEvent = { "type": "JobProgress", "data": { job_id: number, progress: number, total: number, message: string | null, } } | { "type": "JobDone", "data": { job_id: number, ok: boolean, error: string | null, } } | { "type": "ReviewAdded", "data": { count: number, } };
+
+export type ReviewItemDto = { id: number, track_id: number, 
+/**
+ * low_score | ambiguous | conflict | encoding | external
+ */
+kind: string, reason: string | null, expected_loss: number, state: string, };
+
+export type ApiError = { 
+/**
+ * 0 成功 / 1 有失败 / 2 配置错 / 3 库离线（§30.5 语义）
+ */
+code: number, message: string, };
+

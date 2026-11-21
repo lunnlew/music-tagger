@@ -37,3 +37,22 @@ export class ApiError extends Error {
     this.name = "ApiError";
   }
 }
+
+import type { JobDto, PatchRequest, TrackPage, WriteResultDto } from "./types.gen";
+
+/** 类型化端点：签名全部来自 ts-rs 生成的契约。 */
+export const tracksApi = {
+  list: (libraryId: number, offset = 0, limit = 500) =>
+    api<TrackPage>(
+      `/api/tracks?library_id=${libraryId}&offset=${offset}&limit=${limit}`,
+    ),
+  patch: (req: PatchRequest) =>
+    api<WriteResultDto>("/api/patches", {
+      method: "POST",
+      body: JSON.stringify(req),
+    }),
+};
+
+export const jobsApi = {
+  get: (id: number) => api<JobDto>(`/api/jobs/${id}`),
+};

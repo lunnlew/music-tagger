@@ -93,7 +93,9 @@
 - [ ] **人工评审**
 
 ## M4 · 服务端与自动化（2 周）
-- [ ] T26 m-api DTO + ts-rs（生成物 CI diff）
+- [x] T26 m-api DTO + ts-rs（生成物 CI diff）
+  - 13 个 DTO（含 tagged union SseEvent/ConfirmSourceDto）；i32 保证 JSON number
+  - 生成 web/src/api/types.gen.ts；前端类型化助手；tsc 通过
 - [ ] T27 m-server 路由 / 鉴权 / 静态资源（ego-browser 验 Cookie 登录与伪造 Origin 的 CSRF）
 - [ ] T28 任务系统（队列 / SSE / 暂停取消 / 断点 / 心跳）
 - [ ] T29 评审队列（排序 / 聚合 / 噪声预算）
