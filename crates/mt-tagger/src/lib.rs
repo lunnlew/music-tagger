@@ -5,12 +5,14 @@
 #![forbid(unsafe_code)]
 
 pub mod encoding;
+pub mod journal;
 pub mod read;
 pub mod write;
 
 pub use encoding::{detect_and_fix, EncCandidate, EncDecision, AMBIGUITY_THRESHOLD};
+pub use journal::{snapshot, Journal, JournalEntry, RecoveryReport, SNAPSHOT_LIMIT};
 pub use read::{map_tag, read_duration, read_file, ReadError, ReadResult};
 pub use write::{
-    apply_patch_to_tag, describe, is_noop, item_key, write_tags, WriteError, WriteOptions,
-    WriteOutcome,
+    apply_patch_to_tag, describe, is_noop, item_key, write_tags, write_tags_inner, WriteContext,
+    WriteError, WriteOptions, WriteOutcome,
 };

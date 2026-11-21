@@ -129,11 +129,11 @@ pub fn decide(cands: &[EncCandidate]) -> EncDecision {
             if top.score <= 0.0 {
                 return EncDecision::NotRepairable;
             }
-            let second = cands.iter().nth(1);
-            if let Some(sec) = second {
-                if top.score - sec.score < AMBIGUITY_THRESHOLD {
-                    return EncDecision::Ambiguous(cands.to_vec());
-                }
+            let second = cands.get(1);
+            if let Some(sec) = second
+                && top.score - sec.score < AMBIGUITY_THRESHOLD
+            {
+                return EncDecision::Ambiguous(cands.to_vec());
             }
             EncDecision::RepairTo(top.text.clone())
         }

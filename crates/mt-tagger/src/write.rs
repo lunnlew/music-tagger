@@ -106,11 +106,28 @@ fn temp_path_for(path: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
-/// 写入一个已确认的补丁。
+/// 写上下文：journal 与快照目录（可为空，保持向后兼容）。
+#[derive(Debug, Clone, Default)]
+pub struct WriteContext {
+    pub journal: Option<crate::journal::Journal>,
+    pub snapshot_dir: Option<PathBuf>,
+}
+
+/// 写入一个已确认的补丁（不带 journal/快照）。
 pub fn write_tags(
     path: &Path,
     confirmed: &ConfirmedPatch,
     opts: WriteOptions,
+) -> Result<WriteOutcome, WriteError> {
+    write_tags_inner(path, confirmed, opts, &WriteContext::default())
+}
+
+/// 写入一个已确认的补丁，带写前 journal 与快照（崩溃可恢复）。
+pub fn write_tags_inner(
+    path: &Path,
+    confirmed: &ConfirmedPatch,
+    opts: WriteOptions,
+    ctx: &WriteContext,
 ) -> Result<WriteOutcome, WriteError> {
     let tagged: TaggedFile = Probe::open(path)?.read()?;
 
@@ -132,27 +149,39 @@ pub fn write_tags(
     let tag: &mut Tag = tagged.primary_tag_mut().expect("primary tag ensured");
     let fields = apply_patch_to_tag(tag, confirmed.patch());
 
+    // 崩溃恢复三件套：快照 + journal prepared → 原子替换 → swapped/done
+    let snap = ctx
+        .snapshot_dir
+        .as_deref()
+        .and_then(|sd| crate::journal::snapshot(sd, path).ok().flatten());
+    let j = ctx.journal.as_ref();
+    let tmp = temp_path_for(path);
+    let jid = j
+        .and_then(|jj| jj.prepared(path, &tmp, snap.as_deref()).ok());
+
+    // 所有错误路径：标记 aborted + 清理 tmp
+    let abort = |err: WriteError| -> WriteError {
+        if let (Some(jj), Some(id)) = (j, &jid) {
+            let _ = jj.mark(id, path, &tmp, snap.as_deref(), "aborted");
+        }
+        let _ = fs::remove_file(&tmp);
+        err
+    };
+
     // 关键：lofty 的 save_to 是**原地重写标签**，目标文件必须已经有音频内容。
     // 因此先把原文件复制成同目录临时文件，再在临时文件上改标签。
-    let tmp = temp_path_for(path);
     if let Err(e) = fs::copy(path, &tmp) {
-        let _ = fs::remove_file(&tmp);
-        return Err(e.into());
+        return Err(abort(e.into()));
     }
     let mut out = match fs::OpenOptions::new().read(true).write(true).open(&tmp) {
         Ok(f) => f,
-        Err(e) => {
-            let _ = fs::remove_file(&tmp);
-            return Err(e.into());
-        }
+        Err(e) => return Err(abort(e.into())),
     };
     if let Err(e) = tagged.save_to(&mut out, LoftyWriteOptions::default()) {
-        let _ = fs::remove_file(&tmp);
-        return Err(e.into());
+        return Err(abort(e.into()));
     }
     if let Err(e) = out.sync_all() {
-        let _ = fs::remove_file(&tmp);
-        return Err(e.into());
+        return Err(abort(e.into()));
     }
 
     // 原子替换：把临时的完整文件整体换上去
@@ -162,11 +191,15 @@ pub fn write_tags(
         std::io::copy(&mut out, f)?;
         Ok(())
     }) {
-        let _ = fs::remove_file(&tmp);
-        return Err(WriteError::Replace(e.to_string()));
+        return Err(abort(WriteError::Replace(e.to_string())));
     }
     drop(out);
     let _ = fs::remove_file(&tmp);
+
+    if let (Some(jj), Some(id)) = (j, &jid) {
+        let _ = jj.mark(id, path, &tmp, snap.as_deref(), "swapped");
+        let _ = jj.mark(id, path, &tmp, snap.as_deref(), "done");
+    }
 
     if opts.verify {
         let back: TaggedFile = Probe::open(path)?.read()?;
@@ -418,6 +451,56 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().ends_with(".mtpart"))
             .collect();
         assert!(leftovers.is_empty(), "临时文件必须清理");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn journal_ctx_records_prepared_swapped_done_and_snapshot() {
+        use crate::journal::Journal;
+
+        let dir = fixture_dir("journal");
+        let path = dir.join("t.wav");
+        silence_wav(&path).unwrap();
+        let original = fs::read(&path).unwrap();
+
+        let jd = dir.join("journal");
+        let sd = dir.join("snaps");
+        let j = Journal::new(&jd).unwrap();
+        let ctx = WriteContext {
+            journal: Some(j.clone()),
+            snapshot_dir: Some(sd.clone()),
+        };
+
+        let p = ConfirmedPatch::new(
+            TagPatch {
+                changes: vec![FieldChange {
+                    field: Field::Title,
+                    from: None,
+                    to: Some("晴天".into()),
+                }],
+            },
+            ConfirmSource::User,
+        );
+        let out = write_tags_inner(&path, &p, WriteOptions::default(), &ctx).unwrap();
+        assert!(matches!(out, WriteOutcome::Written { .. }));
+
+        let entries = j.entries().unwrap();
+        let states: Vec<&str> = entries.iter().map(|e| e.state.as_str()).collect();
+        assert_eq!(states, vec!["prepared", "swapped", "done"]);
+
+        // 快照保存的是写前内容
+        let snaps: Vec<_> = fs::read_dir(&sd).unwrap().flatten().collect();
+        assert_eq!(snaps.len(), 1);
+        assert_eq!(
+            fs::read(snaps[0].path()).unwrap(),
+            original,
+            "快照必须是写前字节"
+        );
+
+        // 恢复扫描无异常
+        let r = j.recover().unwrap();
+        assert!(r.suspicious.is_empty() && r.removed_tmps.is_empty());
+
         let _ = fs::remove_dir_all(dir);
     }
 }

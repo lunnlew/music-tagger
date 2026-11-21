@@ -72,7 +72,10 @@
   - Latin-1 字节还原 + GB18030/BIG5/SJIS/CP1252/UTF-8 候选解码打分
   - 常用汉字表 + 字符类型分级（common 75/rare 15/kana 45/…）区分真中文与乱码汉字
   - 分差 <15 → Ambiguous 永不写；纯西文保护；干净中文/ASCII 不碰
-- [ ] T21 原子写 + journal + 快照
+- [x] T21 原子写 + journal + 快照
+  - journal.jsonl（prepared→swapped→done / aborted），recover() 清半成品、补 done、标可疑
+  - 写前快照 <8MB 整份复制；错误路径统一 abort 标记 + 清 tmp
+  - 集成测试：prepared/swapped/done 三态、快照=写前字节、恢复无异常
 - [ ] T22 崩溃恢复 + 回读校验（SIGKILL ×100）
 - [ ] T23 blob/commit 内容寻址 + GC
 - [ ] T24 版本回退 / blame / 外部折叠
