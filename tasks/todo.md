@@ -130,7 +130,10 @@
 - [x] T35 /library（虚拟表格真实数据）
   - compare_design 1280：0.1%；?all=1 载入 5 万行实测 60.2fps（视口 29 行）
   - 移动端 390 堆叠留给 T42 响应式四档；证据 tasks/evidence/t35-library.json
-- [ ] T36 /match /review
+- [x] T36 /match /review
+  - /match 1.7%（对齐表 11 行、候选 pill、偏差项+al-card 82%）
+  - /review 1.2%（队列 chips+active、diff 表带 mini 徽标、打分 bars、J/K/A/R/S 键盘流、mbar）
+  - 教训：match 右栏先凭想当然写了 kv 列表，对照后改用设计实际有的 al-card 结构
 - [ ] T37 /encoding /organize
 - [ ] T38 /history /jobs
 - [ ] T39 /import /import/map /export
