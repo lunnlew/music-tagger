@@ -6,3 +6,9 @@ license.workspace = true
 description = "MetadataSource trait, rate limit, plugin host. spec/SPEC-m-sources.md"
 
 [dependencies]
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ureq.workspace = true
+quick-xml.workspace = true
+mt-core = { path = "../mt-core" }

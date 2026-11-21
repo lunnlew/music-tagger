@@ -1,3 +1,44 @@
+//! mt-sources: 数据源接口、限流缓存与本地来源。spec/SPEC-m-sources.md
+//!
+//! 约束（§22）：所有出网都在宿主侧；插件只能提交请求描述（L3 沙箱在 T47 后接）。
+
 #![forbid(unsafe_code)]
 
-//! mt-sources: MetadataSource trait, rate limit, plugin host. spec/SPEC-m-sources.md
+pub mod cache;
+pub mod http;
+pub mod musicbrainz;
+pub mod nfo;
+pub mod rate;
+
+use std::collections::HashMap;
+
+pub use http::{HttpGet, UreqClient};
+pub use musicbrainz::{ReleaseQuery, MusicBrainz};
+pub use nfo::{parse_mt_json, parse_nfo, AlbumNfo, TRUST_MT_JSON, TRUST_NFO};
+
+/// 一个候选 release（来自任何源）。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Candidate {
+    pub source: Option<String>,
+    pub release_id: String,
+    pub title: String,
+    pub artist: Option<String>,
+    pub year: Option<i32>,
+    pub track_count: Option<u32>,
+    /// 源特有字段（如 MB 的 disambiguation）
+    pub extra: HashMap<String, String>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SourceError {
+    #[error("网络错误: {0}")]
+    Http(String),
+    #[error("JSON 解析失败: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("XML 解析失败: {0}")]
+    Xml(String),
+    #[error("IO 错误: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("源不可用: {0}")]
+    Unavailable(String),
+}

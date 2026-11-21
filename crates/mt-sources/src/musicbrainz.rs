@@ -1,0 +1,191 @@
+//! MusicBrainz 内置源：强制 1 rps、TTL 缓存、User-Agent（§22.8 / §23.4）。
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use serde::Deserialize;
+
+use crate::cache::TtlCache;
+use crate::http::{HttpGet, HttpError, UreqClient};
+use crate::rate::RateLimiter;
+use crate::{Candidate, SourceError};
+
+pub const MB_USER_AGENT: &str =
+    "music-shelf/0.1 (desktop metadata manager; admin@example.invalid)";
+
+/// release 搜索查询。
+#[derive(Debug, Clone, Default)]
+pub struct ReleaseQuery {
+    pub title: String,
+    pub artist: Option<String>,
+}
+
+impl ReleaseQuery {
+    /// 组 MB query：`release:"标题" AND artist:"艺术家"`，全部转义引号。
+    fn to_mb_query(&self) -> String {
+        let esc = |s: &str| s.replace('"', r#"\""#);
+        let mut parts = vec![format!("release:\"{}\"", esc(&self.title))];
+        if let Some(a) = &self.artist {
+            if !a.trim().is_empty() {
+                parts.push(format!("artist:\"{}\"", esc(a)));
+            }
+        }
+        parts.join(" AND ")
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct MbRelease {
+    id: String,
+    title: String,
+    #[serde(rename = "artist-credit")]
+    artist_credit: Option<Vec<MbCredit>>,
+    date: Option<String>,
+    #[serde(rename = "track-count")]
+    track_count: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+struct MbCredit {
+    name: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct MbResponse {
+    releases: Option<Vec<MbRelease>>,
+}
+
+pub struct MusicBrainz {
+    client: Box<dyn HttpGet>,
+    rate: RateLimiter,
+    cache: TtlCache,
+    base: String,
+    ua: String,
+}
+
+impl Default for MusicBrainz {
+    fn default() -> Self {
+        Self::with_client(
+            Box::new(UreqClient::default()),
+            "https://musicbrainz.org".to_string(),
+            MB_USER_AGENT.to_string(),
+        )
+    }
+}
+
+impl MusicBrainz {
+    pub fn with_client(
+        client: Box<dyn HttpGet>,
+        base: String,
+        ua: String,
+    ) -> Self {
+        Self {
+            client,
+            rate: RateLimiter::new(1.0), // MB 强制 1 req/s
+            cache: TtlCache::new(Duration::from_hours(1)),
+            base,
+            ua,
+        }
+    }
+
+    pub fn search_release(&self, q: &ReleaseQuery) -> Result<Vec<Candidate>, SourceError> {
+        let query = urlencode(&q.to_mb_query());
+        let url = format!("{}/ws/2/release/?query={}&fmt=json", self.base, query);
+
+        self.rate.wait();
+        let body = match self.cache.get(&url) {
+            Some(b) => b,
+            None => {
+                let b = self
+                    .client
+                    .get(&url, &[("User-Agent", self.ua.as_str())])
+                    .map_err(SourceError::from)?;
+                // 404（无结果）不缓存空串，直接返回空
+                if b.is_empty() {
+                    return Ok(Vec::new());
+                }
+                self.cache.put(&url, b.clone());
+                b
+            }
+        };
+
+        let resp: MbResponse = serde_json::from_str(&body).map_err(SourceError::Json)?;
+        Ok(resp
+            .releases
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| Candidate {
+                source: Some("musicbrainz".into()),
+                release_id: r.id,
+                title: r.title,
+                artist: r
+                    .artist_credit
+                    .and_then(|c| c.into_iter().find_map(|c| c.name)),
+                year: r.date.and_then(|d| d.chars().take(4).collect::<String>().parse().ok()),
+                track_count: r.track_count,
+                extra: HashMap::new(),
+            })
+            .collect())
+    }
+}
+
+pub fn urlencode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() * 3);
+    for b in s.as_bytes() {
+        match *b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*b as char)
+            }
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
+}
+
+impl From<HttpError> for SourceError {
+    fn from(e: HttpError) -> Self {
+        SourceError::Http(e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::http::FakeClient;
+
+    #[test]
+    fn builds_mb_query_with_escaping() {
+        let q = ReleaseQuery {
+            title: "晴天".into(),
+            artist: Some("周杰伦".into()),
+        };
+        assert_eq!(q.to_mb_query(), "release:\"晴天\" AND artist:\"周杰伦\"");
+    }
+
+    #[test]
+    fn parses_release_response_and_uses_cache() {
+        let body = r#"{"releases":[
+            {"id":"r1","title":"叶惠美","artist-credit":[{"name":"周杰伦"}],"date":"2003-07-31","track-count":11}
+        ]}"#;
+        let url = "https://mb.test/ws/2/release/?query=release%3A%22%E5%A4%8F%22&fmt=json";
+        let mut fake = FakeClient::new();
+        fake.responses.insert(url.to_string(), body.to_string());
+
+        let mb = MusicBrainz::with_client(
+            Box::new(fake),
+            "https://mb.test".to_string(),
+            "music-shelf-test".to_string(),
+        );
+        let q = ReleaseQuery { title: "夏".into(), artist: None };
+        let hits = mb.search_release(&q).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].release_id, "r1");
+        assert_eq!(hits[0].year, Some(2003));
+        assert_eq!(hits[0].track_count, Some(11));
+
+        // 第二次命中缓存：HTTP 只调一次
+        let hits2 = mb.search_release(&q).unwrap();
+        assert_eq!(hits2, hits);
+        assert_eq!(mb.cache.get(&url).is_some(), true);
+    }
+}

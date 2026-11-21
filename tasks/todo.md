@@ -48,8 +48,10 @@
 - [ ] **人工评审**（顺带定 Open Questions #1–#4）
 
 ## M2 · 匹配（2 周）
-- [ ] T14 m-sources 内置源（MB 1rps）+ 限流缓存
-- [ ] T15 m-sources 本地 nfo / .mt.json
+- [x] T14 m-sources 内置源（MB 1rps）+ 限流缓存
+  - RateLimiter 100ms 实测；TtlCache；MB JSON 解析；全部容器内验证（ring 需 C 编译）
+- [x] T15 m-sources 本地 nfo / .mt.json
+  - parse_nfo（Kodi 风格，容错非 XML）；.mt.json 反序列化 TagSet；trust nfo 0.9 / mt.json 1.0
 - [ ] T16 m-match 召回与消歧（Top10 + 三类消歧 + 文件名兜底）
 - [ ] T17 golden set v0.1（100 张）+ mt-eval 最小版
 - [ ] T18 对齐接入 + breakdown（50 张抽检 ≥90%）
