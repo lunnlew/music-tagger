@@ -1,0 +1,279 @@
+/* 音橱 · 响应式：≥1200 三栏 / 1080 两栏 / 900 单栏 / 640 紧凑 */
+
+.only-mobile { display: none; }
+
+/* 平板横屏：右栏收窄 */
+@media (max-width: 1200px) {
+  .shell { grid-template-columns: 208px minmax(0,1fr) 320px; }
+  .search { max-width: 300px; }
+  aside.panel > div:first-child { flex-wrap: wrap; }
+}
+
+/* 平板竖屏：收起右侧详情栏，表格占满 */
+@media (max-width: 1080px) {
+  .shell { grid-template-columns: 200px minmax(0,1fr); }
+  .shell > aside.panel:nth-of-type(2) { display: none; }
+  .search { max-width: 240px; }
+}
+
+/* 手机：单栏，侧栏收起，表格变卡片 */
+@media (max-width: 900px) {
+  .appbar {
+    height: 52px;
+    padding: 0 10px;
+    gap: 8px;
+  }
+  .brand small,
+  .lib-switch .meta,
+  .search,
+  .hide-mobile { display: none; }
+  .lib-switch { height: 30px; padding: 0 8px; }
+
+  .shell {
+    display: block;
+    height: calc(100vh - 52px - 30px);
+    min-height: 0;
+    padding: 0 8px;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .shell > .panel { margin-bottom: 96px; }
+  .shell > aside.panel:nth-of-type(1) { display: none; }
+  .shell > .panel {
+    height: auto;
+    margin-bottom: 8px;
+    border-radius: var(--r-md);
+  }
+
+  /* 表格 → 卡片 */
+  .thead { display: none; }
+  .trow {
+    grid-template-columns: 24px minmax(0,1fr) auto;
+    grid-template-areas:
+      "c t s"
+      ". a m";
+    row-gap: 2px;
+    height: auto;
+    padding: 10px 12px;
+  }
+  .trow > span:nth-child(1) { grid-area: c; }
+  .trow > span:nth-child(2) { display: none; }
+  .trow > span:nth-child(3) { grid-area: t; font-size: var(--t-md); }
+  .trow > span:nth-child(4) { grid-area: a; font-size: var(--t-sm); color: var(--muted); }
+  .trow > span:nth-child(5) { display: none; }
+  .trow > span:nth-child(6) { grid-area: m; text-align: right; padding: 0; }
+  .trow > span:nth-child(7) { grid-area: s; justify-self: end; }
+  .trow > span:nth-child(8) { display: none; }
+
+  .table-head { padding: 10px 12px 8px; flex-wrap: wrap; gap: 6px; }
+  .table-head h1 { font-size: var(--t-lg); }
+  .table-head .filters { margin-left: 0; width: 100%; }
+  .table-foot { flex-wrap: wrap; gap: 8px; }
+
+  /* 复核页 */
+  .review-head { padding: 12px; gap: 10px; }
+  .review-head h1 { font-size: var(--t-lg); }
+  .review-head .cover { width: 64px; height: 64px; font-size: 24px; }
+  .why { margin: 0 12px; max-width: 40em; }
+  .diff-table { padding: 8px 12px; overflow: visible; }
+  .diff-table .dh { grid-template-columns: 22px 58px minmax(0,1fr) 14px minmax(0,1fr); }
+  .diff-row2 { grid-template-columns: 22px 58px minmax(0,1fr) 14px minmax(0,1fr); font-size: var(--t-sm); }
+  .keys { padding: 0 12px 12px; }
+
+  /* 任务页 */
+  .progress-head { padding: 12px; }
+  .progress-head h1 { font-size: var(--t-lg); }
+  .stats { padding: 8px 12px; gap: 6px; }
+  .stat { padding: 8px; }
+  .stat .n { font-size: var(--t-lg); }
+  .file-row { grid-template-columns: minmax(0,1fr) auto; gap: 4px; padding: 8px 12px; }
+  .file-row .r:nth-child(2) { display: none; }
+
+  .statusbar { padding: 0 10px; gap: 8px; overflow: hidden; }
+  .statusbar .sep,
+  .statusbar .hide-sm { display: none; }
+
+  .only-mobile { display: flex; }
+}
+
+/* 手机小屏：diff 行改成两行 */
+@media (max-width: 640px) {
+  .brand { font-size: var(--t-md); }
+  .shell { padding: 0 6px 96px; }
+
+  .diff-table .dh { display: none; }
+  .diff-row2 {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 6px;
+    padding: 9px 0;
+  }
+  .diff-row2 > span:nth-child(1) { flex: none; width: 22px; }
+  .diff-row2 > span:nth-child(2) { flex: none; width: 64px; }
+  .diff-row2 .arrow { display: none; }
+  .diff-row2 .now { flex: 1 1 55%; color: #5C6B7A; }
+  .diff-row2 .to { flex: 1 1 100%; font-weight: 600; padding-left: 22px; }
+  .diff-row2 .now::after { content: " →"; color: #5F6E7E; }
+
+  .stats { grid-template-columns: 1fr; }
+}
+
+/* 手机底部操作条 */
+.mbar {
+  position: fixed;
+  left: 0; right: 0; bottom: 30px;
+  display: none;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--glass-strong);
+  backdrop-filter: var(--blur);
+  border-top: 1px solid var(--glass-border);
+  z-index: 20;
+}
+.mbar .btn { flex: 1; justify-content: center; height: 38px; }
+@media (max-width: 900px) {
+  .mbar { display: flex; }
+  .mbar ~ .statusbar {
+    position: fixed; left: 0; right: 0; bottom: 0;
+    background: var(--glass-strong); backdrop-filter: var(--blur);
+  }
+}
+
+/* 手机专用筛选条 */
+.mchips {
+  display: none;
+  gap: 6px;
+  padding: 0 10px 8px;
+  overflow-x: auto;
+}
+@media (max-width: 900px) { .mchips { display: flex; } }
+
+/* —— 高优先级覆盖（必须放在最后） —— */
+@media (max-width: 900px) {
+  .appbar .hide-mobile,
+  .statusbar .hide-mobile { display: none; }
+  .lib-switch,
+  .chip,
+  .statusbar > span,
+  .statusbar > a,
+  .stat .l { white-space: nowrap; }
+  .statusbar .sep,
+  .statusbar .progress { display: none; }
+  .statusbar > *:not(:first-child):not(.spacer):not(:last-child) { display: none; }
+  .appbar > div { white-space: nowrap; }
+  .brand { white-space: nowrap; }
+}
+
+/* 矮屏（如 1024×680）：收起侧栏的艺术家分组，保证一屏放得下 */
+@media (max-height: 760px) {
+  .artist-item { display: none; }
+}
+
+/* mobile tables: align / report / encoding */
+@media (max-width: 900px) {
+  .radio-cards { grid-template-columns: repeat(2, 1fr); }
+  .cands { display: none; }
+  .align-head { display: none; }
+  .align-row {
+    grid-template-columns: minmax(0,1.25fr) 40px 14px minmax(0,1.25fr) 40px 72px;
+    gap: 4px;
+    padding: 7px 12px;
+    font-size: 12px;
+  }
+  .align-row .t { font-size: 12px; }
+
+  .report-row.head { display: none; }
+  .report-row {
+    display: grid;
+    grid-template-columns: 22px minmax(0,1fr);
+    grid-template-areas: "c old" ". new" ". st";
+    row-gap: 2px;
+    padding: 9px 12px;
+  }
+  .report-row > span:nth-child(1) { grid-area: c; }
+  .report-row > span:nth-child(2) { grid-area: old; }
+  .report-row > span:nth-child(3) { display: none; }
+  .report-row > span:nth-child(4) { grid-area: new; }
+  .report-row > span:nth-child(5) { grid-area: st; justify-self: start; }
+  .report-row .p { white-space: normal; word-break: break-all; }
+
+  .enc-row.head { display: none; }
+  .enc-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 8px;
+    padding: 10px 12px;
+  }
+  .enc-row > span:nth-child(1) { flex: 0 0 20px; }
+  .enc-row .f { flex: 1 1 60%; }
+  .enc-row .bad { flex: 1 1 100%; padding-left: 20px; }
+  .enc-row .good { flex: 1 1 60%; padding-left: 20px; }
+  .enc-row .enc { flex: 0 0 auto; }
+  .enc-row .conf { flex: 0 0 auto; margin-left: auto; }
+  .enc-row .f,
+  .enc-row .bad,
+  .enc-row .good {
+    min-width: 0;
+    white-space: normal;
+    word-break: break-all;
+    overflow: hidden;
+  }
+}
+
+/* settings on phone: no status bar, content owns the screen */
+@media (max-width: 900px) {
+  .shell-settings ~ .statusbar { display: none; }
+  .shell-settings { height: calc(100vh - 52px); }
+}
+
+/* lock / trash rows on phone: let meta wrap */
+@media (max-width: 900px) {
+  .lock-row { flex-wrap: wrap; row-gap: 4px; }
+  .lock-target { flex: 1 1 55%; }
+  .lock-meta { flex: 1 1 100%; padding-left: 34px; }
+  .trash-row { flex-wrap: wrap; row-gap: 4px; }
+  .trash-row .p { flex: 1 1 100%; }
+}
+
+@media (max-width: 900px) {
+  .row { flex-wrap: wrap; row-gap: 6px; align-items: flex-start; }
+  .row .label { width: 100%; }
+  .row .ctl { flex: 1 1 100%; }
+  .row .val { flex: 1 1 100%; }
+  .row .btn { flex: none; }
+  .row .ctl > span { white-space: normal; }
+}
+
+@media (max-width: 900px) {
+  .table-foot > span { white-space: nowrap; }
+}
+
+/* phone/narrow: keep the right-hand context panel (actions!), and fill the canvas */
+@media (max-width: 900px) {
+  .shell > aside.panel:nth-of-type(2) { display: flex; }
+  .shell > main.panel { min-height: calc(100vh - 82px - 96px); }
+}
+
+/* two-line diff: arrow belongs to the new value */
+@media (max-width: 640px) {
+  .diff-row2 .now::after { content: none; }
+  .diff-row2 .to::before { content: "\2192  "; color: #5F6E7E; }
+}
+
+/* phone: the bottom status bar is desk-only; review/jobs keep theirs via .mbar sibling */
+@media (max-width: 900px) {
+  .statusbar { display: none; }
+  .mbar ~ .statusbar { display: flex; }
+}
+
+/* two-column pages must beat the generic .shell rules */
+@media (max-width: 1200px) { .shell-2col { grid-template-columns: minmax(0,1fr) 300px; } }
+@media (max-width: 1080px) { .shell-2col { grid-template-columns: minmax(0,1fr); } }
+
+/* phone: the fixed action bar owns the actions in review; the side panel is info-only */
+@media (max-width: 900px) {
+  .panel-actions { display: none; }
+  .mbar .btn { flex: 1; justify-content: center; }
+}

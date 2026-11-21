@@ -1,0 +1,8 @@
+[package]
+name = "mt-db"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "SQLite schema, repositories, version chain. spec/SPEC-m-db.md"
+
+[dependencies]

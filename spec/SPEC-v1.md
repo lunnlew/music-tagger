@@ -34,22 +34,20 @@
 ```bash
 # 依赖
 cargo fetch
-pnpm install
+cd web && npm install                 # 前端（实测用 npm；pnpm 11 会拦截 esbuild 构建脚本）
 
 # 开发
 cargo run -p mt-server -- --bind 127.0.0.1:8080 --data ./data --music ./fixtures/music
-pnpm --dir web dev                      # 前端 dev server，代理到 8080
+cd web && npm run dev                 # Vite dev server，/api 代理到 8080
 
 # 构建
 cargo build --workspace --release
-pnpm --dir web build                    # 产物被 mt-server rust-embed 内嵌
+cd web && npm run build               # 产物被 mt-server rust-embed 内嵌
 
 # 测试
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --check
-pnpm --dir web test
-pnpm --dir web lint
 
 # 准确率回归（改打分/阈值/源适配必跑）
 cargo run -p mt-eval -- --set golden-v1 --out target/eval

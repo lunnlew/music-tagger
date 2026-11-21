@@ -1,0 +1,8 @@
+[package]
+name = "mt-sources"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "MetadataSource trait, rate limit, plugin host. spec/SPEC-m-sources.md"
+
+[dependencies]

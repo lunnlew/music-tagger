@@ -3,7 +3,8 @@
 来源：[spec/](../spec/README.md) · 详细计划：[plan.md](plan.md) · 预计 ~16 周，单人
 
 ## M0 · 风险验证（1 周）
-- [ ] T01 初始化 workspace 与前端脚手架（Cargo workspace + web Vite react-ts + tokens 迁移 + mt-api 空 crate）
+- [x] T01 初始化 workspace 与前端脚手架（Cargo workspace + web Vite react-ts + tokens 迁移 + mt-api 空 crate）
+  - 注：包管理器实测改用 **npm**（pnpm 11 拦截 esbuild 构建脚本，spec 命令已同步改）；ts-rs 生成留到 T26 正式接入
 - [ ] T02 5 万行虚拟表格 spike（TanStack Virtual + 性能基线）
 - [ ] T03 Tauri 壳冒烟（内嵌 server + token + 三端窗口）
 - [ ] T04 axum 骨架 + /healthz + Docker 冒烟

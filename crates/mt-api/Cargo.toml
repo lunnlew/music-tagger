@@ -1,0 +1,8 @@
+[package]
+name = "mt-api"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "DTOs and ts-rs generated types. spec/SPEC-m-api.md"
+
+[dependencies]

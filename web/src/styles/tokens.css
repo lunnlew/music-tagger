@@ -1,0 +1,65 @@
+/* 音橱 · 设计变量（玻璃质感） */
+:root {
+  /* 颜色 */
+  --bg: #EAF0F6;
+  --surface: #F7F9FC;
+  --surface-solid: #FFFFFF;
+  --text: #10151C;
+  --muted: #4F5B69;
+  --line: #D5DEE8;
+  --primary: #CC4520;
+  --primary-ink: #FFFFFF;
+  --primary-deep: #A93516;
+  --accent: #2B6CB0;
+  --success: #1F7A4D;
+  --warning: #9A5B00;
+  --danger: #B3261E;
+
+  --tint-primary: rgba(204, 69, 32, 0.10);
+  --tint-accent: rgba(43, 108, 176, 0.09);
+  --tint-success: rgba(31, 122, 77, 0.10);
+  --tint-warning: rgba(154, 91, 0, 0.12);
+  --tint-danger: rgba(179, 38, 30, 0.10);
+
+  /* 玻璃 */
+  --glass: rgba(255, 255, 255, 0.62);
+  --glass-strong: rgba(255, 255, 255, 0.78);
+  --glass-border: rgba(255, 255, 255, 0.72);
+  --blur: blur(20px) saturate(1.4);
+
+  /* 字体 */
+  --font: "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Microsoft YaHei", system-ui, sans-serif;
+  --font-num: "Inter", "PingFang SC", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, monospace;
+
+  /* 字号 */
+  --t-xs: 12px;
+  --t-sm: 12px;
+  --t-base: 13px;
+  --t-md: 14px;
+  --t-lg: 18px;
+  --t-xl: 22px;
+  --t-2xl: 28px;
+
+  /* 间距 */
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 24px;
+  --s6: 32px;
+
+  /* 圆角 */
+  --r-sm: 8px;
+  --r-md: 12px;
+  --r-lg: 18px;
+  --r-full: 999px;
+
+  /* 阴影 */
+  --shadow: 0 10px 30px rgba(16, 21, 28, 0.10);
+  --shadow-sm: 0 1px 2px rgba(16, 21, 28, 0.06);
+  --shadow-float: 0 18px 40px rgba(16, 21, 28, 0.16);
+
+  --ease: cubic-bezier(.2, .8, .2, 1);
+  --dur: 180ms;
+}
