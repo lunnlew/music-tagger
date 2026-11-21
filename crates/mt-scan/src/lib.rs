@@ -6,7 +6,11 @@
 #![forbid(unsafe_code)]
 
 pub mod detect;
+pub mod nested;
+pub mod offline;
 pub mod scan;
 
 pub use detect::{detect, ChangeKind, IndexChange, PrevIndex};
+pub use nested::is_nested;
+pub use offline::{offline_state, OfflineCheck, OfflineState};
 pub use scan::{is_cloud_placeholder, normalize_key, scan, ScanEntry, ScanRules, ScanStats};

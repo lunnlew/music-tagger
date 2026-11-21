@@ -36,7 +36,10 @@
 - [x] T12 m-scan 脏检查 + external commit
   - detect()：New/Modified/External/Gone/Unchanged 分类；读失败且内容疑变 → External（进复核，不静默）
   - 注：external commit 的落库在 T19/T28 接 orchestrator 时启用
-- [ ] T13 m-scan 离线 / 卷指纹 / 边界（嵌套、符号链接、云占位）
+- [x] T13 m-scan 离线 / 卷指纹 / 边界（嵌套、符号链接、云占位）
+  - mt-vol：Windows 卷序列号（工作区唯一 FFI 点，SAFETY 注释+审计）；其他平台回退 None
+  - offline：指纹换卷=离线、缺卷宽限内 Unknown、超期 Offline、无轨不下线
+  - nested：大小写不敏感嵌套根检测；符号链接/云占位在 scan 规则里
 
 ### Checkpoint M1
 - [ ] 性能达标 · I6 对账 · 外部修改可追溯
