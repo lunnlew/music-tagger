@@ -8,4 +8,5 @@ description = "Tag read/write, encoding fix, atomic write. spec/SPEC-m-tagger.md
 [dependencies]
 lofty.workspace = true
 thiserror.workspace = true
+atomicwrites.workspace = true
 mt-core = { path = "../mt-core" }

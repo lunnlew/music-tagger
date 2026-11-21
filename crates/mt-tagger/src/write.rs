@@ -1,0 +1,423 @@
+//! 标签写入（T19）：映射、无变化不写、整文件重写 + 原子替换。
+//!
+//! 安全契约（§6.3）：
+//! - 写接口只收 `ConfirmedPatch`（I3/I10）。
+//! - `diff` 为空 → 直接 Noop，绝不触盘。
+//! - 先写同目录临时文件，再原子替换；失败不留半成品。
+//! - 未涉及的标签项原样保留（I5）。
+
+use std::fs;
+use std::io::{self, Seek};
+use std::path::{Path, PathBuf};
+
+use atomicwrites::{AllowOverwrite, AtomicFile};
+use lofty::config::WriteOptions as LoftyWriteOptions;
+use lofty::file::{AudioFile, TaggedFile, TaggedFileExt};
+use lofty::probe::Probe;
+use lofty::tag::{ItemKey, ItemValue, Tag, TagItem, TagType};
+
+use mt_core::{
+    apply, diff, ConfirmedPatch, Field, FieldChange, TagPatch, TagSet,
+};
+
+#[derive(Debug, thiserror::Error)]
+pub enum WriteError {
+    #[error("读取失败: {0}")]
+    Read(#[from] lofty::error::LoftyError),
+    #[error("IO 错误: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("原子替换失败: {0}")]
+    Replace(String),
+    #[error("回读校验失败: 期望 {expected:?}，实际 {actual:?}")]
+    Verify { expected: String, actual: String },
+    #[error("补丁应用失败: {0}")]
+    Apply(#[from] mt_core::ApplyError),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteOutcome {
+    /// 无变化，未写盘
+    Noop,
+    /// 已写入，`fields` 为实际变更字段数
+    Written { fields: usize },
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct WriteOptions {
+    /// 写后回读校验（默认开）
+    pub verify: bool,
+}
+
+impl Default for WriteOptions {
+    fn default() -> Self {
+        Self { verify: true }
+    }
+}
+
+/// 把 `Field` 映射到 lofty 的 `ItemKey`；未知扩展字段映射为 `Unknown`。
+pub fn item_key(field: &Field) -> ItemKey {
+    match field {
+        Field::Title => ItemKey::TrackTitle,
+        Field::Artist => ItemKey::TrackArtist,
+        Field::AlbumArtist => ItemKey::AlbumArtist,
+        Field::Album => ItemKey::AlbumTitle,
+        Field::TrackNo => ItemKey::TrackNumber,
+        Field::DiscNo => ItemKey::DiscNumber,
+        Field::Year => ItemKey::Year,
+        Field::Genre => ItemKey::Genre,
+        Field::Composer => ItemKey::Composer,
+        Field::Lyricist => ItemKey::Lyricist,
+        Field::Comment => ItemKey::Comment,
+        Field::Lyrics => ItemKey::Lyrics,
+        Field::Extra(k) => ItemKey::Unknown(k.clone()),
+    }
+}
+
+/// 在现有 `Tag` 上应用补丁；返回实际变更的项数。
+/// 未涉及的项（含未知帧）保持不变。
+pub fn apply_patch_to_tag(tag: &mut Tag, patch: &TagPatch) -> usize {
+    let mut changed = 0usize;
+    for ch in &patch.changes {
+        let key = item_key(&ch.field);
+        match &ch.to {
+            Some(v) => {
+                let item = TagItem::new(key.clone(), ItemValue::Text(v.clone()));
+                // insert 会替换同 key 项；无映射时退回 push_unchecked 保留数据
+                if !tag.insert(item.clone()) {
+                    tag.push_unchecked(item);
+                }
+                changed += 1;
+            }
+            None => {
+                let before = tag.items().count();
+                tag.retain(|i| i.key() != &key);
+                if tag.items().count() != before {
+                    changed += 1;
+                }
+            }
+        }
+    }
+    changed
+}
+
+fn temp_path_for(path: &Path) -> PathBuf {
+    let mut s = path.as_os_str().to_owned();
+    s.push(".mtpart");
+    PathBuf::from(s)
+}
+
+/// 写入一个已确认的补丁。
+pub fn write_tags(
+    path: &Path,
+    confirmed: &ConfirmedPatch,
+    opts: WriteOptions,
+) -> Result<WriteOutcome, WriteError> {
+    let tagged: TaggedFile = Probe::open(path)?.read()?;
+
+    let before: TagSet = match tagged.primary_tag().or_else(|| tagged.first_tag()) {
+        Some(t) => crate::read::map_tag(t),
+        None => TagSet::default(),
+    };
+    let after = apply(&before, confirmed.patch())?;
+    let patch: TagPatch = diff(&before, &after);
+    if patch.is_empty() {
+        return Ok(WriteOutcome::Noop);
+    }
+
+    // 在原文件基础上改：没有主标签时按容器类型补一个
+    let mut tagged = tagged;
+    if tagged.primary_tag().is_none() {
+        tagged.insert_tag(Tag::new(default_tag_type(path)));
+    }
+    let tag: &mut Tag = tagged.primary_tag_mut().expect("primary tag ensured");
+    let fields = apply_patch_to_tag(tag, confirmed.patch());
+
+    // 关键：lofty 的 save_to 是**原地重写标签**，目标文件必须已经有音频内容。
+    // 因此先把原文件复制成同目录临时文件，再在临时文件上改标签。
+    let tmp = temp_path_for(path);
+    if let Err(e) = fs::copy(path, &tmp) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+    let mut out = match fs::OpenOptions::new().read(true).write(true).open(&tmp) {
+        Ok(f) => f,
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            return Err(e.into());
+        }
+    };
+    if let Err(e) = tagged.save_to(&mut out, LoftyWriteOptions::default()) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+    if let Err(e) = out.sync_all() {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+
+    // 原子替换：把临时的完整文件整体换上去
+    let af = AtomicFile::new(path, AllowOverwrite);
+    if let Err(e) = af.write(|f: &mut fs::File| -> io::Result<()> {
+        out.rewind()?;
+        std::io::copy(&mut out, f)?;
+        Ok(())
+    }) {
+        let _ = fs::remove_file(&tmp);
+        return Err(WriteError::Replace(e.to_string()));
+    }
+    drop(out);
+    let _ = fs::remove_file(&tmp);
+
+    if opts.verify {
+        let back: TaggedFile = Probe::open(path)?.read()?;
+        let actual = match back.primary_tag().or_else(|| back.first_tag()) {
+            Some(t) => crate::read::map_tag(t),
+            None => TagSet::default(),
+        };
+        if actual != after {
+            return Err(WriteError::Verify {
+                expected: owned_debug(&after),
+                actual: owned_debug(&actual),
+            });
+        }
+    }
+
+    Ok(WriteOutcome::Written { fields })
+}
+
+fn owned_debug(t: &TagSet) -> String {
+    format!("{t:?}")
+}
+
+/// 无标签文件首次写入时的标签类型。
+fn default_tag_type(path: &Path) -> TagType {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("flac") | Some("ogg") | Some("opus") => TagType::VorbisComments,
+        Some("m4a") | Some("mp4") | Some("aac") => TagType::Mp4Ilst,
+        Some("wav") | Some("aiff") | Some("aif") => TagType::Id3v2,
+        _ => TagType::Id3v2,
+    }
+}
+
+/// 让 unused-import 检查闭嘴：`LoftyWriteOptions` 在后续 T21 用于保留 padding 策略。
+#[allow(dead_code)]
+fn _write_options() -> LoftyWriteOptions {
+    LoftyWriteOptions::default()
+}
+
+/// 无变化判定（供上层复用，不读盘）。
+pub fn is_noop(before: &TagSet, patch: &TagPatch) -> Result<bool, mt_core::ApplyError> {
+    Ok(diff(before, &apply(before, patch)?).is_empty())
+}
+
+/// 调试辅助：把补丁格式化成人类可读（UI 用）。
+pub fn describe(patch: &TagPatch) -> String {
+    patch
+        .changes
+        .iter()
+        .map(|c: &FieldChange| format!("{}: {:?} -> {:?}", c.field.key(), c.from, c.to))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mt_core::ConfirmSource;
+    use std::io::Write as _;
+
+    fn tag() -> Tag {
+        let mut t = Tag::new(TagType::Id3v2);
+        t.push_unchecked(TagItem::new(
+            ItemKey::TrackTitle,
+            ItemValue::Text("旧标题".into()),
+        ));
+        t.push_unchecked(TagItem::new(
+            ItemKey::Unknown("MOOD".into()),
+            ItemValue::Text("warm".into()),
+        ));
+        t
+    }
+
+    fn patch(changes: Vec<(&str, Option<&str>)>) -> TagPatch {
+        TagPatch {
+            changes: changes
+                .into_iter()
+                .map(|(field, to)| FieldChange {
+                    field: match field {
+                        "title" => Field::Title,
+                        "artist" => Field::Artist,
+                        "comment" => Field::Comment,
+                        "mood" => Field::Extra("MOOD".into()),
+                        _ => Field::Title,
+                    },
+                    from: None,
+                    to: to.map(str::to_string),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn applies_set_and_remove_keeping_unknown() {
+        let mut t = tag();
+        let p = patch(vec![("title", Some("新标题")), ("comment", None)]);
+        let n = apply_patch_to_tag(&mut t, &p);
+        assert_eq!(n, 1, "只有 title 实际变化（comment 本就不存在）");
+        assert_eq!(
+            t.get_string(&ItemKey::TrackTitle),
+            Some("新标题")
+        );
+        assert_eq!(
+            t.get_string(&ItemKey::Unknown("MOOD".into())),
+            Some("warm"),
+            "未知帧必须保留"
+        );
+    }
+
+    #[test]
+    fn remove_existing_field_counts_and_clears() {
+        let mut t = tag();
+        let p = patch(vec![("comment", None)]);
+        t.push_unchecked(TagItem::new(
+            ItemKey::Comment,
+            ItemValue::Text("要删".into()),
+        ));
+        let n = apply_patch_to_tag(&mut t, &p);
+        assert_eq!(n, 1);
+        assert_eq!(t.get_string(&ItemKey::Comment), None);
+    }
+
+    #[test]
+    fn extra_maps_to_unknown_key() {
+        assert_eq!(
+            item_key(&Field::Extra("MOOD".into())),
+            ItemKey::Unknown("MOOD".into())
+        );
+        assert_eq!(item_key(&Field::Title), ItemKey::TrackTitle);
+    }
+
+    #[test]
+    fn is_noop_detects_identical() {
+        let before = TagSet::default();
+        let p = TagPatch { changes: vec![] };
+        assert!(is_noop(&before, &p).unwrap());
+    }
+
+    #[test]
+    fn describe_is_readable() {
+        let d = describe(&patch(vec![("title", Some("x"))]));
+        assert!(d.contains("title"));
+    }
+
+    #[test]
+    fn confirmed_patch_only_entry() {
+        // 编译期：write_tags 只接受 ConfirmedPatch；此处验证构造途径
+        let cp = ConfirmedPatch::new(patch(vec![("title", Some("x"))]), ConfirmSource::User);
+        assert_eq!(cp.patch().changes.len(), 1);
+    }
+
+    /// 生成合法的最小 WAV（8kHz 单声道 16bit，50ms 静音）。
+    pub(super) fn silence_wav(path: &Path) -> io::Result<()> {
+        let samples: u32 = 400;
+        let data_len = samples * 2;
+        let mut b = Vec::new();
+        b.extend_from_slice(b"RIFF");
+        b.extend_from_slice(&(36 + data_len).to_le_bytes());
+        b.extend_from_slice(b"WAVEfmt ");
+        b.extend_from_slice(&16u32.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        b.extend_from_slice(&1u16.to_le_bytes()); // mono
+        b.extend_from_slice(&8000u32.to_le_bytes());
+        b.extend_from_slice(&16000u32.to_le_bytes()); // byte rate
+        b.extend_from_slice(&2u16.to_le_bytes()); // block align
+        b.extend_from_slice(&16u16.to_le_bytes());
+        b.extend_from_slice(b"data");
+        b.extend_from_slice(&data_len.to_le_bytes());
+        b.extend(std::iter::repeat_n(0u8, data_len as usize));
+        let mut f = fs::File::create(path)?;
+        f.write_all(&b)?;
+        f.sync_all()
+    }
+
+    pub(super) fn fixture_dir(name: &str) -> PathBuf {
+        let d = std::env::current_dir()
+            .unwrap()
+            .join("target")
+            .join("tmp-test")
+            .join(format!("mt-tagger-{name}"));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn cp(field: Field, to: Option<&str>) -> ConfirmedPatch {
+        ConfirmedPatch::new(
+            TagPatch {
+                changes: vec![FieldChange {
+                    field,
+                    from: None,
+                    to: to.map(str::to_string),
+                }],
+            },
+            ConfirmSource::User,
+        )
+    }
+
+    #[test]
+    fn end_to_end_write_read_noop_clear() {
+        let dir = fixture_dir("e2e");
+        let path = dir.join("tone.wav");
+        silence_wav(&path).unwrap();
+
+        // 首次写入两个字段
+        let p = ConfirmedPatch::new(
+            TagPatch {
+                changes: vec![
+                    FieldChange {
+                        field: Field::Title,
+                        from: None,
+                        to: Some("晴天".into()),
+                    },
+                    FieldChange {
+                        field: Field::Artist,
+                        from: None,
+                        to: Some("周杰伦".into()),
+                    },
+                ],
+            },
+            ConfirmSource::User,
+        );
+        let out = write_tags(&path, &p, WriteOptions::default()).unwrap();
+        assert!(matches!(out, WriteOutcome::Written { fields: 2 }), "{out:?}");
+
+        let r = crate::read::read_file(&path).unwrap();
+        assert_eq!(r.tags.title.as_deref(), Some("晴天"));
+        assert_eq!(r.tags.artist.as_deref(), Some("周杰伦"));
+
+        // 再写同样内容 → Noop（不触盘）
+        let out2 = write_tags(&path, &p, WriteOptions::default()).unwrap();
+        assert_eq!(out2, WriteOutcome::Noop);
+
+        // 清除标题
+        let out3 = write_tags(&path, &cp(Field::Title, None), WriteOptions::default()).unwrap();
+        assert!(matches!(out3, WriteOutcome::Written { .. }));
+        let r3 = crate::read::read_file(&path).unwrap();
+        assert_eq!(r3.tags.title, None);
+        assert_eq!(r3.tags.artist.as_deref(), Some("周杰伦"), "其它字段不受影响");
+
+        // 无临时文件残留
+        let leftovers: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".mtpart"))
+            .collect();
+        assert!(leftovers.is_empty(), "临时文件必须清理");
+        let _ = fs::remove_dir_all(dir);
+    }
+}

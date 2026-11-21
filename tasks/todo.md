@@ -64,7 +64,10 @@
 - [ ] **人工评审**
 
 ## M3 · 写入与版本（3 周）
-- [ ] T19 m-tagger 写映射 + noop
+- [x] T19 m-tagger 写映射 + noop
+  - 写接口只收 ConfirmedPatch；diff 空→Noop 不触盘；未知项保留
+  - 关键：lofty save_to 是原地重写标签（目标文件须已有音频）→ 复制原文件→改→原子替换→回读校验
+  - WAV 合成夹具端到端：写/读/Noop/清除/无 .mtpart 残留
 - [ ] T20 编码修复（歧义不写，误改率 0）
 - [ ] T21 原子写 + journal + 快照
 - [ ] T22 崩溃恢复 + 回读校验（SIGKILL ×100）
