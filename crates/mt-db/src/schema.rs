@@ -7,10 +7,10 @@
 
 use rusqlite::Connection;
 
-pub const LATEST: i32 = 2;
+pub const LATEST: i32 = 3;
 
 fn migrations() -> Vec<&'static str> {
-    vec![M1_INIT, M2_SEARCH]
+    vec![M1_INIT, M2_SEARCH, M3_DURATION]
 }
 
 const M1_INIT: &str = r#"
@@ -201,6 +201,11 @@ ALTER TABLE track ADD COLUMN fp_hash TEXT;
 CREATE INDEX idx_track_search ON track(title_norm, artist_norm, album_norm);
 CREATE INDEX idx_track_py ON track(title_py);
 CREATE INDEX idx_track_fp ON track(fp_status);
+"#;
+
+/// v3：扫描阶段已经算出时长，但此前没有列可存（T27 发现）。
+const M3_DURATION: &str = r#"
+ALTER TABLE track ADD COLUMN duration_sec INTEGER NOT NULL DEFAULT 0;
 "#;
 
 pub const ALL_TABLES: [&str; 15] = [    "library",

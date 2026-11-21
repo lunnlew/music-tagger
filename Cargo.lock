@@ -2454,11 +2454,17 @@ dependencies = [
  "anyhow",
  "axum",
  "clap",
+ "mt-api",
+ "mt-db",
+ "rusqlite",
+ "serde",
  "serde_json",
  "tokio",
+ "tower",
  "tower-http",
  "tracing",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]

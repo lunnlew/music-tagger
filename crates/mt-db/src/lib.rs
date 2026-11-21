@@ -30,10 +30,10 @@ pub enum DbError {
 /// 打开（必要时创建）数据库并设置运行期 pragma。
 pub fn open(path: impl AsRef<Path>) -> Result<Connection, DbError> {
     let path = path.as_ref();
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
-        }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
     }
     let conn = Connection::open(path)?;
     conn.busy_timeout(Duration::from_secs(5))?;

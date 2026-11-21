@@ -1,52 +1,264 @@
-//! mt-server: axum 路由、静态资源与（后续）鉴权/SSE。spec/SPEC-m-server.md
+//! mt-server: axum 路由、鉴权、静态资源与容器形态。spec/SPEC-m-server.md / T27
+
+#![forbid(unsafe_code)]
+
+mod auth;
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
-use axum::{extract::State, routing::get, Json, Router};
-use serde_json::{json, Value};
-use tower_http::services::ServeDir;
+use axum::extract::{Path as AxumPath, Query, Request, State};
+use axum::http::{HeaderMap, Method, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Json, Response};
+use axum::routing::{get, post};
+use axum::Router;
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug)]
+pub use auth::{Auth, AuthError};
+use mt_api::{ApiError, JobDto, TrackDto, TrackPage};
+
+#[derive(Clone)]
 pub struct AppState {
     pub data_dir: PathBuf,
     pub music_dir: Option<PathBuf>,
     pub read_only: bool,
+    pub db: Arc<Mutex<Connection>>,
+    pub auth: Arc<Auth>,
 }
 
-impl AppState {
-    pub fn new(data_dir: impl Into<PathBuf>, music_dir: Option<PathBuf>, read_only: bool) -> Self {
-        Self {
-            data_dir: data_dir.into(),
-            music_dir,
-            read_only,
-        }
+fn api_err(status: StatusCode, code: u32, msg: impl Into<String>) -> Response {
+    (status, Json(ApiError { code, message: msg.into() })).into_response()
+}
+
+#[derive(Debug, Serialize)]
+struct HealthDto {
+    ok: bool,
+    version: &'static str,
+    read_only: bool,
+}
+
+async fn healthz(State(st): State<AppState>) -> Json<HealthDto> {
+    Json(HealthDto {
+        ok: true,
+        version: env!("CARGO_PKG_VERSION"),
+        read_only: st.read_only,
+    })
+}
+
+#[derive(Debug, Deserialize)]
+struct LoginRequest {
+    password: String,
+}
+
+async fn login(State(st): State<AppState>, Json(req): Json<LoginRequest>) -> Response {
+    match st.auth.issue_session(&req.password) {
+        Some(tok) => (
+            StatusCode::OK,
+            [(
+                axum::http::header::SET_COOKIE,
+                Auth::cookie_header(&tok),
+            )],
+            Json(serde_json::json!({ "ok": true })),
+        )
+            .into_response(),
+        None => api_err(StatusCode::UNAUTHORIZED, 1, "密码不正确"),
     }
 }
 
-async fn healthz(State(st): State<AppState>) -> Json<Value> {
-    Json(json!({
-        "ok": true,
-        "version": env!("CARGO_PKG_VERSION"),
-        "read_only": st.read_only,
-        "data_dir": st.data_dir,
-        "music_dir": st.music_dir,
-    }))
+#[derive(Debug, Deserialize)]
+struct TrackQuery {
+    library_id: Option<i32>,
+    offset: Option<i32>,
+    limit: Option<i32>,
+}
+
+fn to_track_dto(row: &rusqlite::Row<'_>) -> rusqlite::Result<TrackDto> {
+    Ok(TrackDto {
+        id: row.get(0)?,
+        library_id: row.get(1)?,
+        rel_path: row.get(2)?,
+        title: row.get(3)?,
+        artist: row.get(4)?,
+        album: row.get(5)?,
+        track_no: row.get(6)?,
+        disc_no: row.get(7)?,
+        year: row.get(8)?,
+        genre: row.get(9)?,
+        duration_sec: row.get::<_, i64>(10)? as u32,
+        status: row.get(11)?,
+        tags_hash: row.get(12)?,
+        fp_status: row.get(13)?,
+    })
+}
+
+async fn list_tracks(
+    State(st): State<AppState>,
+    Query(q): Query<TrackQuery>,
+) -> Response {
+    let offset = q.offset.unwrap_or(0).max(0);
+    let limit = q.limit.unwrap_or(500).clamp(1, 500);
+    let lib = q.library_id;
+
+    let conn = st.db.lock().unwrap();
+    let total: i64 = match conn.query_row(
+        "SELECT count(*) FROM track WHERE (?1 IS NULL OR library_id = ?1)",
+        params![lib],
+        |r| r.get(0),
+    ) {
+        Ok(v) => v,
+        Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    };
+
+    let sql = "SELECT t.id, t.library_id, t.rel_path, g.title, g.artist, g.album,
+                      g.track_no, g.disc_no, g.year, g.genre, t.duration_sec,
+                      t.status, t.tags_hash, t.fp_status
+               FROM track t LEFT JOIN tag g ON g.track_id = t.id
+               WHERE (?1 IS NULL OR t.library_id = ?1)
+               ORDER BY g.artist, g.album, g.track_no, t.id
+               LIMIT ?2 OFFSET ?3";
+    let mut stmt = match conn.prepare(sql) {
+        Ok(s) => s,
+        Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    };
+    let items: Result<Vec<TrackDto>, _> = stmt
+        .query_map(params![lib, limit, offset], to_track_dto)
+        .and_then(|iter| iter.collect());
+    match items {
+        Ok(items) => Json(TrackPage {
+            items,
+            total: total as i32,
+            offset,
+            limit,
+        })
+        .into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+async fn get_job(State(st): State<AppState>, AxumPath(id): AxumPath<i32>) -> Response {
+    let conn = st.db.lock().unwrap();
+    let row = conn.query_row(
+        "SELECT id, kind, status, progress, total, error, created_at, heartbeat_at
+         FROM job WHERE id = ?1",
+        params![id],
+        |r| {
+            Ok(JobDto {
+                id: r.get(0)?,
+                kind: r.get(1)?,
+                status: r.get(2)?,
+                progress: r.get(3)?,
+                total: r.get(4)?,
+                error: r.get(5)?,
+                created_at: r.get(6)?,
+                heartbeat_at: r.get(7)?,
+            })
+        },
+    );
+    match row {
+        Ok(job) => Json(job).into_response(),
+        Err(rusqlite::Error::QueryReturnedNoRows) => {
+            api_err(StatusCode::NOT_FOUND, 1, "任务不存在")
+        }
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+/// 鉴权中间件：静态页公开；`/api/*` 需要 Bearer 或会话 Cookie。
+async fn require_auth(State(st): State<AppState>, req: Request, next: Next) -> Response {
+    let path = req.uri().path().to_string();
+    if path == "/healthz" || path == "/api/login" || !path.starts_with("/api") {
+        return next.run(req).await;
+    }
+    let host = req
+        .headers()
+        .get("host")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let headers: HeaderMap = req.headers().clone();
+    let method: Method = req.method().clone();
+    match st.auth.authorize(&headers, &method, host.as_deref()) {
+        Ok(()) => next.run(req).await,
+        Err(AuthError(code)) => {
+            let status = StatusCode::from_u16(code).unwrap_or(StatusCode::UNAUTHORIZED);
+            api_err(status, code as u32, "未授权")
+        }
+    }
 }
 
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
+        .route("/api/login", post(login))
+        .route("/api/tracks", get(list_tracks))
+        .route("/api/jobs/{id}", get(get_job))
+        .layer(middleware::from_fn_with_state(state.clone(), require_auth))
         .with_state(state)
 }
 
-/// 若存在 `web/dist` 则顺带把前端产物挂在 `/`（容器与本地开发都可用）。
-pub fn router_with_static(state: AppState, dist: impl AsRef<std::path::Path>) -> Router {
+/// 带静态资源与 SPA 回退（/library 等深链统一回 index.html）。
+pub fn router_with_static(state: AppState, dist: impl AsRef<Path>) -> Router {
+    let dist = dist.as_ref().to_path_buf();
+    if !dist.join("index.html").exists() {
+        return router(state);
+    }
     let app = router(state);
-    if dist.as_ref().join("index.html").exists() {
-        app.fallback_service(ServeDir::new(dist))
-    } else {
-        app
+    app.fallback_service(tower::service_fn(move |req: Request| {
+        let dist = dist.clone();
+        async move {
+            let rel = req.uri().path().trim_start_matches('/').to_string();
+            let resp = if rel.is_empty() {
+                serve_index(&dist).await
+            } else {
+                let candidate = dist.join(&rel);
+                match tokio::fs::read(&candidate).await {
+                    Ok(bytes) => (
+                        [(axum::http::header::CONTENT_TYPE, mime_of(&candidate))],
+                        bytes,
+                    )
+                        .into_response(),
+                    Err(_) => serve_index(&dist).await,
+                }
+            };
+            Ok::<_, std::convert::Infallible>(resp)
+        }
+    }))
+}
+
+async fn serve_index(dist: &Path) -> Response {
+    match tokio::fs::read(dist.join("index.html")).await {
+        Ok(bytes) => (
+            [(
+                axum::http::header::CONTENT_TYPE,
+                "text/html; charset=utf-8",
+            )],
+            bytes,
+        )
+            .into_response(),
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+fn mime_of(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("html") => "text/html; charset=utf-8",
+        Some("js") | Some("mjs") => "text/javascript; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("json") => "application/json",
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("ico") => "image/x-icon",
+        Some("woff2") => "font/woff2",
+        _ => "application/octet-stream",
     }
 }
 
@@ -58,9 +270,199 @@ pub async fn run_server(
     dist: PathBuf,
 ) -> anyhow::Result<()> {
     std::fs::create_dir_all(&data_dir)?;
-    let app = router_with_static(AppState::new(data_dir, music_dir, read_only), dist);
+    let db_path = data_dir.join("music-shelf.db");
+    let conn = mt_db::open_migrated(&db_path)?;
+
+    let token = std::env::var("MT_TOKEN").ok().filter(|s| !s.is_empty());
+    let password = std::env::var("MT_PASSWORD").ok().filter(|s| !s.is_empty());
+    let permissive = addr.ip().is_loopback() && token.is_none() && password.is_none();
+    if permissive {
+        tracing::warn!("loopback without credentials: auth disabled (dev mode)");
+    }
+
+    let state = AppState {
+        data_dir,
+        music_dir,
+        read_only,
+        db: Arc::new(Mutex::new(conn)),
+        auth: Arc::new(Auth::new(token, password, permissive)),
+    };
+
+    let app = router_with_static(state, dist);
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!(%addr, "mt-server listening");
     axum::serve(listener, app).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::to_bytes;
+    use axum::http::Request as HttpRequest;
+    use tower::ServiceExt;
+
+    fn state(dir: &Path, auth: Auth) -> AppState {
+        let conn = mt_db::open_migrated(dir.join("t.db")).unwrap();
+        AppState {
+            data_dir: dir.to_path_buf(),
+            music_dir: None,
+            read_only: false,
+            db: Arc::new(Mutex::new(conn)),
+            auth: Arc::new(auth),
+        }
+    }
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::current_dir()
+            .unwrap()
+            .join("target")
+            .join("tmp-test")
+            .join(format!("mt-server-{name}"));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    async fn body_json(res: Response) -> String {
+        let b = to_bytes(res.into_body(), 1_000_000).await.unwrap();
+        String::from_utf8_lossy(&b).into_owned()
+    }
+
+    #[tokio::test]
+    async fn healthz_is_public() {
+        let d = tmp("healthz");
+        let app = router(state(&d, Auth::new(None, None, false)));
+        let res = app
+            .oneshot(HttpRequest::get("/healthz").body(axum::body::Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[tokio::test]
+    async fn api_requires_auth_by_default() {
+        let d = tmp("auth-required");
+        let app = router(state(&d, Auth::new(None, None, false)));
+        let res = app
+            .oneshot(
+                HttpRequest::get("/api/tracks")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[tokio::test]
+    async fn bearer_token_allows_listing() {
+        let d = tmp("bearer");
+        let app = router(state(&d, Auth::new(Some("t0k".into()), None, false)));
+        let res = app
+            .oneshot(
+                HttpRequest::get("/api/tracks?library_id=1")
+                    .header("authorization", "Bearer t0k")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = body_json(res).await;
+        assert!(body.contains("\"total\":0"), "{body}");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[tokio::test]
+    async fn spa_deep_link_falls_back_to_index() {
+        let d = tmp("spa");
+        let dist = d.join("dist");
+        std::fs::create_dir_all(&dist).unwrap();
+        std::fs::write(dist.join("index.html"), "<html>index</html>").unwrap();
+
+        let app = router_with_static(state(&d, Auth::new(None, None, false)), &dist);
+        let res = app
+            .oneshot(
+                HttpRequest::get("/library")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = body_json(res).await;
+        assert!(body.contains("index"), "{body}");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[tokio::test]
+    async fn login_issues_session_and_csrf_is_enforced() {
+        let d = tmp("login");
+        let app = router(state(&d, Auth::new(None, Some("pw".into()), false)));
+
+        let wrong = app
+            .clone()
+            .oneshot(
+                HttpRequest::post("/api/login")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(r#"{"password":"nope"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+
+        let ok = app
+            .clone()
+            .oneshot(
+                HttpRequest::post("/api/login")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(r#"{"password":"pw"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), StatusCode::OK);
+        let cookie = ok
+            .headers()
+            .get("set-cookie")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+
+        // Cookie 读请求可用
+        let get = app
+            .clone()
+            .oneshot(
+                HttpRequest::get("/api/tracks")
+                    .header("cookie", cookie.clone())
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(get.status(), StatusCode::OK);
+
+        // Cookie 写请求无 Origin → 403
+        let post_no_origin = app
+            .clone()
+            .oneshot(
+                HttpRequest::post("/api/patches")
+                    .header("cookie", cookie.clone())
+                    .body(axum::body::Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(post_no_origin.status(), StatusCode::FORBIDDEN);
+
+        let _ = std::fs::remove_dir_all(d);
+    }
 }
