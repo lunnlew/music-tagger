@@ -1,4 +1,6 @@
+import { useQuery } from "@tanstack/react-query";
 import { Appbar } from "../../components/Appbar";
+import { api } from "../../api/client";
 import { Statusbar } from "../../components/Statusbar";
 
 const ROWS: [string, string][] = [
@@ -12,6 +14,18 @@ const ROWS: [string, string][] = [
 
 /** 回收区（对照 design/trash.html）。 */
 export function TrashPage() {
+  const q = useQuery({
+    queryKey: ["trash"],
+    queryFn: () => api<{ items: { id: number; orig_path: string; file_size: number }[] }>("/api/trash"),
+    retry: 1,
+  });
+  const live = q.data !== undefined;
+  const rows: [string, string][] = live
+    ? (q.data?.items ?? []).map((t) => [
+        t.orig_path,
+        t.file_size > 0 ? `${(t.file_size / 1024 / 1024).toFixed(1)} MB` : "—",
+      ])
+    : ROWS.slice(0, 6);
   return (
     <>
       <Appbar>
@@ -51,7 +65,7 @@ export function TrashPage() {
           </div>
 
           <div style={{ flex: 1, overflow: "auto" }}>
-            {ROWS.map(([p, size]) => (
+            {rows.map(([p, size]) => (
               <div className="trash-row" key={p}>
                 <span className="p">{p}</span>
                 <span className="days">{size}</span>
