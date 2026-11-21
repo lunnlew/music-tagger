@@ -18,9 +18,11 @@
 - [ ] **人工评审后再进 M1**
 
 ## M1 · 核心与扫描（2 周）
-- [ ] T05 m-core 类型与不变量骨架（ConfirmedPatch 类型隔离）
-- [ ] T06 m-core 打分 + 专辑级对齐（匈牙利 + 时长向量）
-- [ ] T07 m-core 模板与归一化（proptest）
+- [x] T05 m-core 类型与不变量骨架（ConfirmedPatch 类型隔离）
+  - 注：trybuild 编译期用例待补（T05b）
+- [x] T06 m-core 打分 + 专辑级对齐（匈牙利 + 时长向量）
+- [x] T07 m-core 模板与归一化（proptest）
+  - 注：模板用固定用例（含非法字符、条件段、未知字段报错）；proptest 待 T07b
 - [ ] T08 m-db schema + 迁移（15 张表 + user_version）
 - [ ] T09 m-db 版本链写入与对账（I6）
 - [ ] T10 m-tagger 读取映射（10 格式 roundtrip 读侧）
