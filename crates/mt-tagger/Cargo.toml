@@ -6,3 +6,6 @@ license.workspace = true
 description = "Tag read/write, encoding fix, atomic write. spec/SPEC-m-tagger.md"
 
 [dependencies]
+lofty.workspace = true
+thiserror.workspace = true
+mt-core = { path = "../mt-core" }

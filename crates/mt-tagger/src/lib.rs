@@ -1,3 +1,9 @@
+//! mt-tagger: 标签读写、编码修复、原子写。spec/SPEC-m-tagger.md
+//!
+//! 原则：不写坏文件是最高优先级；任何不确定的情况宁可不写。
+
 #![forbid(unsafe_code)]
 
-//! mt-tagger: Tag read/write, encoding fix, atomic write. spec/SPEC-m-tagger.md
+pub mod read;
+
+pub use read::{map_tag, read_duration, read_file, ReadError, ReadResult};
