@@ -138,7 +138,9 @@
   - /encoding 0.9%（312/2204 检测卡 + det-bar + 7 行修复表 + 安全规则/执行后）
   - /organize 0.3%（模板/变量/预览 + 9 行移动表 + 冲突处理/安全校验 4/4）
   - 新坑：esbuild 用 %TEMP% 被沙箱拒（Access denied）→ 构建/开发时 TMP 指到 web/.tmp；整理请以后 npm build 前先设
-- [ ] T38 /history /jobs
+- [x] T38 /history /jobs
+  - /history 0.4%（时间线 5 个版本 + 单曲历史 + rv-card 回退卡 + diff 表）
+  - /jobs 0.0%（任务列表 + 运行中详情 312/6/2 + 失败原因 bars + 暂停/重试）
 - [ ] T39 /import /import/map /export
 - [ ] T40 /locks /duplicates /trash
 - [ ] T41 /settings ×4 + /plugin-detail
