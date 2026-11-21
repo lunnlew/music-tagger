@@ -59,6 +59,12 @@ jobs:
       - run: cargo clippy -p mt-app --all-targets -- -D warnings
       - run: cargo build -p mt-app
 
+  versions:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: pwsh -File scripts/check-versions.ps1
+
   eval-gate:
     runs-on: ubuntu-latest
     steps:
