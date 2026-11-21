@@ -1,7 +1,5 @@
-/**
- * T02 帧率基准：打开 /library?bench，程序化滚动 3 秒，读 window.__BENCH。
- * 用法：node scripts/bench-fps.mjs（dev server 需在 5173）
- */
+﻿/**
+ * T02 甯х巼鍩哄噯锛氭墦寮€ /library?bench锛岀▼搴忓寲婊氬姩 3 绉掞紝璇?window.__BENCH銆? * 鐢ㄦ硶锛歯ode scripts/bench-fps.mjs锛坉ev server 闇€鍦?5173锛? */
 import { chromium } from "playwright";
 
 const browser = await chromium.launch({
@@ -25,7 +23,7 @@ const rows = await page.evaluate(
   () => document.querySelectorAll(".table-scroll .trow").length,
 );
 
-await page.screenshot({ path: "tasks/evidence/t02-library.png" });
+await page.screenshot({ path: "../tasks/evidence/t02-library.png" });
 await browser.close();
 
 console.log(JSON.stringify({ bench, rows }, null, 1));
