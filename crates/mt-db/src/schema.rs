@@ -192,7 +192,7 @@ pub const ALL_TABLES: [&str; 15] = [
     "library_root",
     "track",
     "tag",
-    "commit",
+    "commit_log",
     "tag_version",
     "op_log",
     "job",

@@ -11,7 +11,7 @@
   - 证据：`tasks/evidence/t02-bench.json`；脚本：`web/scripts/bench-fps.mjs`
 - [ ] T03 Tauri 壳冒烟（内嵌 server + token + 三端窗口）
 - [x] T04 axum 骨架 + /healthz + Docker 冒烟
-  - 镜像已验证：docker run healthz 200 / index 200（Docker Desktop 恢复后补验）
+  - 镜像已验证：docker run healthz 200 / index 200 / 静态 200
 
 ### Checkpoint M0
 - [ ] IME 中文输入可用 · 滚动 ≥55fps · 三端窗口可开 · 容器 healthcheck 通过
@@ -24,8 +24,10 @@
 - [x] T06 m-core 打分 + 专辑级对齐（匈牙利 + 时长向量）
 - [x] T07 m-core 模板与归一化（proptest）
   - 注：模板用固定用例（含非法字符、条件段、未知字段报错）；proptest 待 T07b
-- [ ] T08 m-db schema + 迁移（15 张表 + user_version）
-- [ ] T09 m-db 版本链写入与对账（I6）
+- [x] T08 m-db schema + 迁移（15 张表 + user_version）
+  - 容器内 8 测试通过；修复：表名 commit → commit_log（SQLite 保留字）
+- [x] T09 m-db 版本链写入与对账（I6）
+  - 写入数==版本数、回退追加新版本、history 新→旧，容器内验证
 - [ ] T10 m-tagger 读取映射（10 格式 roundtrip 读侧）
 - [x] T11 m-scan 冷扫与增量（5 万 <90s / 热扫 <5s）
   - 本地 4 测试通过；jwalk 默认跳过隐藏目录
