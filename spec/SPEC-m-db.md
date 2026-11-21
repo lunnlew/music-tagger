@@ -23,7 +23,9 @@ m-core。
 | `tag_version` 只追加，回退产生新记录（I8） | §4 |
 | 标签与封面走 blob 内容寻址 + zstd，相同状态只存一份 | §21.2 |
 | WAL + 启动异步 `integrity_check` + 备份轮转 7 份 | §24.2 |
-| 保留策略：每首 20 版、全局 50 万条，超限先删备份文件 | §5.1 |
+| 保留策略：每首 20 版，**超限直接删除**（用户决策，不归档） | §5.1 |
+| 搜索派生列 `title_norm/artist_norm/album_norm` + `*_py`（拼音），原文永远保留 | schema v2 |
+| 音频指纹 `fp_status`/`fp_hash` 走队列，后台补算 | schema v2 |
 
 ## Acceptance
 

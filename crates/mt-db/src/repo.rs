@@ -106,6 +106,22 @@ pub fn save_version(
         params![track_id.get(), commit.get(), hash, json],
     )?;
 
+    // 派生搜索键（拼音/简体）写到 track；原文仍在 tag/tag_version
+    let keys = mt_core::search_keys(tags);
+    tx.execute(
+        "UPDATE track SET title_norm=?2, artist_norm=?3, album_norm=?4,
+            title_py=?5, artist_py=?6, album_py=?7 WHERE id=?1",
+        params![
+            track_id.get(),
+            keys.title_norm,
+            keys.artist_norm,
+            keys.album_norm,
+            keys.title_py,
+            keys.artist_py,
+            keys.album_py
+        ],
+    )?;
+
     tx.commit()?;
     Ok(hash)
 }
@@ -177,6 +193,65 @@ pub fn revert_to(
     let commit = create_commit(conn, None, actor, Some("revert"))?;
     save_version(conn, track_id, commit, &tags)?;
     Ok(commit)
+}
+
+/// 版本压缩：只保留最近 `keep` 个版本，**直接删除**超限记录。
+/// 用户决策：不归档冷表、不保留。
+pub fn prune_versions(conn: &Connection, track_id: TrackId, keep: u32) -> Result<usize, RepoError> {
+    let n = conn.execute(
+        "DELETE FROM tag_version WHERE track_id = ?1 AND id NOT IN (
+            SELECT id FROM tag_version WHERE track_id = ?1 ORDER BY id DESC LIMIT ?2
+        )",
+        params![track_id.get(), keep],
+    )?;
+    Ok(n)
+}
+
+/// 指纹队列：待计算的曲目（导入早的优先）。
+/// 用户决策：音频指纹是后台持续性工作，不阻塞扫描。
+pub fn fp_pending(
+    conn: &Connection,
+    library_id: Option<i64>,
+    limit: u32,
+) -> Result<Vec<i64>, RepoError> {
+    let mut out = Vec::new();
+    match library_id {
+        Some(lib) => {
+            let mut stmt = conn.prepare(
+                "SELECT id FROM track WHERE fp_status='pending' AND status='active'
+                 AND library_id=?1 ORDER BY imported_at ASC LIMIT ?2",
+            )?;
+            let rows = stmt.query_map(params![lib, limit], |r| r.get::<_, i64>(0))?;
+            for r in rows {
+                out.push(r?);
+            }
+        }
+        None => {
+            let mut stmt = conn.prepare(
+                "SELECT id FROM track WHERE fp_status='pending' AND status='active'
+                 ORDER BY imported_at ASC LIMIT ?1",
+            )?;
+            let rows = stmt.query_map(params![limit], |r| r.get::<_, i64>(0))?;
+            for r in rows {
+                out.push(r?);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// 标记指纹结果：`status` 为 `done` / `failed` / `skipped`。
+pub fn mark_fingerprint(
+    conn: &Connection,
+    track_id: TrackId,
+    fp_hash: Option<&str>,
+    status: &str,
+) -> Result<(), RepoError> {
+    conn.execute(
+        "UPDATE track SET fp_hash=?2, fp_status=?3 WHERE id=?1",
+        params![track_id.get(), fp_hash, status],
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -262,6 +337,87 @@ mod tests {
             current_tags(&conn, t).unwrap().unwrap().title.as_deref(),
             Some("原始")
         );
+        drop(conn);
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn save_populates_search_columns_but_keeps_raw() {
+        let (p, conn) = fixture("search");
+        let t = track(&conn);
+        let c = create_commit(&conn, None, "user", None).unwrap();
+        save_version(&conn, t, c, &tags("晴天")).unwrap();
+        let (norm, py): (Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT title_norm, title_py FROM track WHERE id=?1",
+                params![t.get()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(norm.as_deref(), Some("晴天"));
+        assert_eq!(py.as_deref(), Some("qtqingtian"));
+        // 原文仍在 tag
+        let title: Option<String> = conn
+            .query_row("SELECT title FROM tag WHERE track_id=?1", params![t.get()], |r| r.get(0))
+            .unwrap();
+        assert_eq!(title.as_deref(), Some("晴天"));
+        drop(conn);
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn prune_deletes_only_oldest_and_keeps_newest() {
+        let (p, conn) = fixture("prune");
+        let t = track(&conn);
+        for i in 0..25 {
+            let c = create_commit(&conn, None, "user", None).unwrap();
+            save_version(&conn, t, c, &tags(&format!("v{i}"))).unwrap();
+        }
+        let pruned = prune_versions(&conn, t, 20).unwrap();
+        assert_eq!(pruned, 5, "25 - 20 = 5 条被删");
+        assert_eq!(count_versions(&conn, t).unwrap(), 20);
+        // 最新一条还在，最旧的不在
+        let newest = tags("v24");
+        assert_eq!(current_tags(&conn, t).unwrap(), Some(newest));
+        let oldest_title: Option<String> = conn
+            .query_row(
+                "SELECT tags_json FROM tag_version WHERE track_id=?1
+                 ORDER BY id ASC LIMIT 1",
+                params![t.get()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(oldest_title.unwrap().contains("v5"), "删除后最旧应是 v5");
+        drop(conn);
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn fingerprint_queue_is_background_ordered() {
+        let (p, conn) = fixture("fp");
+        // 造两个曲目
+        for i in 0..2 {
+            conn.execute(
+                "INSERT INTO track (library_id, path_key, rel_path) VALUES (1, ?1, ?2)",
+                params![format!("t{i}.flac"), format!("t{i}.flac")],
+            )
+            .unwrap();
+        }
+        let t1 = track(&conn);
+        conn.execute(
+            "INSERT INTO track (library_id, path_key, rel_path) VALUES (1, 't2.flac', 't2.flac')",
+            [],
+        )
+        .unwrap();
+        let t2 = TrackId(conn.last_insert_rowid());
+
+        let pending = fp_pending(&conn, None, 10).unwrap();
+        assert!(pending.contains(&t1.get()) && pending.contains(&t2.get()));
+
+        mark_fingerprint(&conn, t1, Some("abc123"), "done").unwrap();
+        let after = fp_pending(&conn, None, 10).unwrap();
+        assert!(!after.contains(&t1.get()));
+        assert!(after.contains(&t2.get()));
         drop(conn);
         let _ = std::fs::remove_file(p);
     }

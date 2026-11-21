@@ -7,10 +7,10 @@
 
 use rusqlite::Connection;
 
-pub const LATEST: i32 = 1;
+pub const LATEST: i32 = 2;
 
 fn migrations() -> Vec<&'static str> {
-    vec![M1_INIT]
+    vec![M1_INIT, M2_SEARCH]
 }
 
 const M1_INIT: &str = r#"
@@ -187,8 +187,23 @@ pub fn migrate(conn: &mut Connection) -> Result<(), MigrateError> {
     Ok(())
 }
 
-pub const ALL_TABLES: [&str; 15] = [
-    "library",
+/// v2：搜索键（拼音/简体）与音频指纹队列字段。
+/// 原始标签值仍在 `tag`/`tag_version` 中；这里是派生索引，可重建。
+const M2_SEARCH: &str = r#"
+ALTER TABLE track ADD COLUMN title_norm TEXT;
+ALTER TABLE track ADD COLUMN artist_norm TEXT;
+ALTER TABLE track ADD COLUMN album_norm TEXT;
+ALTER TABLE track ADD COLUMN title_py TEXT;
+ALTER TABLE track ADD COLUMN artist_py TEXT;
+ALTER TABLE track ADD COLUMN album_py TEXT;
+ALTER TABLE track ADD COLUMN fp_status TEXT NOT NULL DEFAULT 'pending';
+ALTER TABLE track ADD COLUMN fp_hash TEXT;
+CREATE INDEX idx_track_search ON track(title_norm, artist_norm, album_norm);
+CREATE INDEX idx_track_py ON track(title_py);
+CREATE INDEX idx_track_fp ON track(fp_status);
+"#;
+
+pub const ALL_TABLES: [&str; 15] = [    "library",
     "library_root",
     "track",
     "tag",

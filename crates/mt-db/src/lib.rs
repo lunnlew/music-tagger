@@ -11,8 +11,9 @@ use std::time::Duration;
 use rusqlite::Connection;
 
 pub use repo::{
-    count_versions, create_commit, current_tags, history, revert_to, save_version, stable_hash,
-    tags_hash, tags_json, RepoError, VersionRow,
+    count_versions, create_commit, current_tags, fp_pending, history, mark_fingerprint,
+    prune_versions, revert_to, save_version, stable_hash, tags_hash, tags_json, RepoError,
+    VersionRow,
 };
 pub use schema::{migrate, MigrateError, ALL_TABLES, LATEST};
 

@@ -40,6 +40,8 @@
   - mt-vol：Windows 卷序列号（工作区唯一 FFI 点，SAFETY 注释+审计）；其他平台回退 None
   - offline：指纹换卷=离线、缺卷宽限内 Unknown、超期 Offline、无轨不下线
   - nested：大小写不敏感嵌套根检测；符号链接/云占位在 scan 规则里
+- [x] T13b 搜索键（拼音+简体归一化，原文保留）— 用户裁决后新增
+- [x] T13c schema v2：搜索派生列 + 指纹队列 + 版本压缩直接删除 — 容器 11 测试
 
 ### Checkpoint M1
 - [ ] 性能达标 · I6 对账 · 外部修改可追溯
