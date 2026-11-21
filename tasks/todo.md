@@ -68,7 +68,10 @@
   - 写接口只收 ConfirmedPatch；diff 空→Noop 不触盘；未知项保留
   - 关键：lofty save_to 是原地重写标签（目标文件须已有音频）→ 复制原文件→改→原子替换→回读校验
   - WAV 合成夹具端到端：写/读/Noop/清除/无 .mtpart 残留
-- [ ] T20 编码修复（歧义不写，误改率 0）
+- [x] T20 编码修复（歧义不写，误改率 0）
+  - Latin-1 字节还原 + GB18030/BIG5/SJIS/CP1252/UTF-8 候选解码打分
+  - 常用汉字表 + 字符类型分级（common 75/rare 15/kana 45/…）区分真中文与乱码汉字
+  - 分差 <15 → Ambiguous 永不写；纯西文保护；干净中文/ASCII 不碰
 - [ ] T21 原子写 + journal + 快照
 - [ ] T22 崩溃恢复 + 回读校验（SIGKILL ×100）
 - [ ] T23 blob/commit 内容寻址 + GC

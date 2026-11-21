@@ -32,6 +32,7 @@ zhconv = "0.4"
 ureq = { version = "2", features = ["json"] }
 quick-xml = "0.36"
 atomicwrites = "0.4"
+encoding_rs = "0.8"
 windows-sys = { version = "0.59", features = ["Win32_Storage_FileSystem", "Win32_Foundation"] }
 tauri = { version = "2", features = [] }
 tauri-build = "2"
