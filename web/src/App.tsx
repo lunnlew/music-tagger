@@ -9,6 +9,9 @@ import { EncodingPage } from "./features/encoding/EncodingPage";
 import { OrganizePage } from "./features/organize/OrganizePage";
 import { HistoryPage } from "./features/history/HistoryPage";
 import { JobsPage } from "./features/jobs/JobsPage";
+import { ImportPage } from "./features/import1/ImportPage";
+import { ImportMapPage } from "./features/import1/ImportMapPage";
+import { ExportPage } from "./features/export1/ExportPage";
 import { routes } from "./routes";
 
 /** 设置类页面按设计不显示状态栏；登录页无外壳（T34 替换）。 */
@@ -29,8 +32,11 @@ export function App() {
       <Route path="/organize" element={<OrganizePage />} />
       <Route path="/history" element={<HistoryPage />} />
       <Route path="/jobs" element={<JobsPage />} />
+      <Route path="/import" element={<ImportPage />} />
+      <Route path="/import/map" element={<ImportMapPage />} />
+      <Route path="/export" element={<ExportPage />} />
       {routes
-        .filter((r) => !["/library", "/login", "/onboarding", "/match", "/review", "/encoding", "/organize", "/history", "/jobs"].includes(r.path))
+        .filter((r) => !["/library", "/login", "/onboarding", "/match", "/review", "/encoding", "/organize", "/history", "/jobs", "/import", "/import/map", "/export"].includes(r.path))
         .map((r) => (
           <Route
             key={r.path}

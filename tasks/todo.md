@@ -141,7 +141,9 @@
 - [x] T38 /history /jobs
   - /history 0.4%（时间线 5 个版本 + 单曲历史 + rv-card 回退卡 + diff 表）
   - /jobs 0.0%（任务列表 + 运行中详情 312/6/2 + 失败原因 bars + 暂停/重试）
-- [ ] T39 /import /import/map /export
+- [x] T39 /import /import/map /export
+  - /import 0.0%、/import/map 0.0%、/export 0.2%
+  - 覆盖/仅填空/跳过三选项、al-card 2180/2204、列映射 6 行 + 解析选项 + 样本、四格式 card + 字段 chips
 - [ ] T40 /locks /duplicates /trash
 - [ ] T41 /settings ×4 + /plugin-detail
 - [ ] T42 响应式四档 + 移动端动作栏
