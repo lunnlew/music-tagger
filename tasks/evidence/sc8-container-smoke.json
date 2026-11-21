@@ -1,0 +1,10 @@
+﻿{
+  "sc": "SC8",
+  "image": "music-tagger:dev",
+  "run": "distroless nonroot + /data 卷 + MT_PASSWORD",
+  "healthz": "{\"ok\":true,\"version\":\"0.1.0\",\"read_only\":false}",
+  "login_wrong_password": 401,
+  "api_tracks_unauth": 401,
+  "deeplink_library": { "status": 200, "len": 403 },
+  "note": "index.html 403B 无 音橱 字样属预期：SPA 由 React 客户端渲染"
+}
