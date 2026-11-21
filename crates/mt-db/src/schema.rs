@@ -7,10 +7,16 @@
 
 use rusqlite::Connection;
 
-pub const LATEST: i32 = 4;
+pub const LATEST: i32 = 5;
 
 fn migrations() -> Vec<&'static str> {
-    vec![M1_INIT, M2_SEARCH, M3_DURATION, M4_DELETE_NONOTIFY]
+    vec![
+        M1_INIT,
+        M2_SEARCH,
+        M3_DURATION,
+        M4_DELETE_NONOTIFY,
+        M5_TAG_IDS,
+    ]
 }
 
 const M1_INIT: &str = r#"
@@ -206,6 +212,12 @@ CREATE INDEX idx_track_fp ON track(fp_status);
 /// v3：扫描阶段已经算出时长，但此前没有列可存（T27 发现）。
 const M3_DURATION: &str = r#"
 ALTER TABLE track ADD COLUMN duration_sec INTEGER NOT NULL DEFAULT 0;
+"#;
+
+/// v5：补齐设计里有、schema 漏掉的 isrc / mbid 两个标签列。
+const M5_TAG_IDS: &str = r#"
+ALTER TABLE tag ADD COLUMN isrc TEXT;
+ALTER TABLE tag ADD COLUMN mbid TEXT;
 "#;
 
 /// v4：回收区（.mt-trash 生命周期）与通知（分级 + 已读）。

@@ -57,7 +57,7 @@ fn track_row(conn: &Connection) -> rusqlite::Result<Vec<Vec<String>>> {
     let mut stmt = conn.prepare(
         "SELECT t.rel_path, g.title, g.artist, g.album, g.album_artist,
                 g.track_no, g.disc_no, g.year, g.genre,
-                t.duration_sec
+                t.duration_sec, g.isrc, g.mbid
          FROM track t LEFT JOIN tag g ON g.track_id = t.id
          ORDER BY g.artist, g.album, g.track_no, t.id",
     )?;
@@ -73,6 +73,8 @@ fn track_row(conn: &Connection) -> rusqlite::Result<Vec<Vec<String>>> {
             let year: Option<i32> = r.get(7)?;
             let genre: Option<String> = r.get(8)?;
             let duration_sec: i64 = r.get(9)?;
+            let isrc: Option<String> = r.get(10)?;
+            let mbid: Option<String> = r.get(11)?;
             Ok(vec![
                 p,
                 title.unwrap_or_default(),
@@ -84,6 +86,8 @@ fn track_row(conn: &Connection) -> rusqlite::Result<Vec<Vec<String>>> {
                 year.map(|v| v.to_string()).unwrap_or_default(),
                 genre.unwrap_or_default(),
                 (duration_sec * 1000).to_string(),
+                isrc.unwrap_or_default(),
+                mbid.unwrap_or_default(),
             ])
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -125,6 +129,8 @@ struct JsonTrack {
     year: String,
     genre: String,
     duration_ms: String,
+    isrc: String,
+    mbid: String,
 }
 
 pub fn export_json(conn: &Connection) -> anyhow::Result<String> {
@@ -142,6 +148,8 @@ pub fn export_json(conn: &Connection) -> anyhow::Result<String> {
             year: r[7].clone(),
             genre: r[8].clone(),
             duration_ms: r[9].clone(),
+            isrc: r[10].clone(),
+            mbid: r[11].clone(),
         })
         .collect();
     Ok(serde_json::to_string_pretty(&list)?)
