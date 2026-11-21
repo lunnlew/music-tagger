@@ -1,0 +1,133 @@
+import { Link } from "react-router-dom";
+import type { ReactNode } from "react";
+
+function NavItem({
+  icon,
+  label,
+  count,
+  warn,
+  active,
+  to = "#",
+}: {
+  icon: ReactNode;
+  label: string;
+  count?: ReactNode;
+  warn?: boolean;
+  active?: boolean;
+  to?: string;
+}) {
+  const cls = `nav-item${active ? " active" : ""}${warn ? " warn" : ""}`;
+  return (
+    <Link className={cls} to={to} onClick={(e) => e.preventDefault()}>
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={1.8}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        {icon}
+      </svg>
+      {label}
+      {count !== undefined && <span className="count">{count}</span>}
+    </Link>
+  );
+}
+
+const Artist = ({ ch, name, n }: { ch: string; name: string; n: string }) => (
+  <Link className="nav-item artist-item" to="#" onClick={(e) => e.preventDefault()}>
+    <span className="avatar">{ch}</span>
+    {name}
+    <span className="count">{n}</span>
+  </Link>
+);
+
+/** 曲库左栏（对照 design/library.html 的 aside）。 */
+export function Sidebar() {
+  return (
+    <aside className="panel">
+      <div className="side-scroll">
+        <div className="side-title">库</div>
+        <NavItem
+          active
+          icon={<><path d="M4 19V6a2 2 0 0 1 2-2h9l5 5v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z" /><path d="M8 13h8M8 17h5" /></>}
+          label="主库"
+          count="12,480"
+        />
+        <NavItem
+          icon={<><circle cx="12" cy="12" r="8" /><path d="M9 12h6" /></>}
+          label="古典"
+          count="3,120"
+        />
+        <NavItem
+          icon={<><path d="M3 7h18v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" /><path d="M8 7V5h8v2" /></>}
+          label="老歌备份"
+          count="离线"
+        />
+
+        <div className="side-divider" />
+
+        <div className="side-title">智能列表</div>
+        <NavItem
+          icon={<path d="M4 6h16M4 12h16M4 18h10" />}
+          label="全部曲目"
+          count="12,480"
+        />
+        <NavItem
+          icon={<><circle cx="12" cy="12" r="8" /><path d="M12 8v4l3 2" /></>}
+          label="最近导入"
+          count="236"
+        />
+        <NavItem
+          icon={<><circle cx="12" cy="12" r="8" /><path d="M9 9h.01M15 9h.01M9 15c1.2-1 4.8-1 6 0" /></>}
+          label="未匹配"
+          count="1,204"
+        />
+        <NavItem
+          warn
+          icon={<><path d="M12 3 2.5 20h19Z" /><path d="M12 9v5M12 17h.01" /></>}
+          label="待确认"
+          count="87"
+        />
+        <NavItem
+          warn
+          icon={<><path d="M8 3v6M16 3v6M5 9h14l-1.2 9.6A2 2 0 0 1 15.8 21H8.2a2 2 0 0 1-2-1.4Z" /></>}
+          label="冲突"
+          count="12"
+        />
+        <NavItem
+          icon={<><rect x="8" y="8" width="12" height="12" rx="2" /><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" /></>}
+          label="重复"
+          count="34"
+        />
+
+        <div className="side-divider" />
+
+        <div className="side-title">
+          艺术家
+          <svg width={12} height={12} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
+            <path d="m6 9 6 6 6-6" />
+          </svg>
+        </div>
+        <Artist ch="周" name="周杰伦" n="428" />
+        <Artist ch="王" name="王菲" n="196" />
+        <Artist ch="五" name="五月天" n="312" />
+        <Artist ch="陈" name="陈奕迅" n="240" />
+        <Artist ch="R" name="Radiohead" n="88" />
+
+        <div className="side-divider" />
+
+        <NavItem icon={<path d="M4 5h16M4 12h16M4 19h16" />} label="任务中心" count="2" />
+        <NavItem
+          icon={<><path d="M3 12a9 9 0 1 0 3-6.7" /><path d="M3 5v5h5" /><path d="M12 8v4l3 2" /></>}
+          label="历史版本"
+        />
+        <NavItem
+          icon={<><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.9 1.2 2 2 0 1 1-4 0 1.7 1.7 0 0 0-2.9-1.2l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.7 1.7 0 0 0 4.6 15a2 2 0 1 1 0-4 1.7 1.7 0 0 0 1.2-2.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 2.9-1.2 2 2 0 1 1 4 0 1.7 1.7 0 0 0 2.9 1.2l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0 1.2 2.9 2 2 0 1 1 0 4Z" /></>}
+          label="设置"
+        />
+      </div>
+    </aside>
+  );
+}

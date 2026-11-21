@@ -4,6 +4,8 @@ export type TrackStatus = "matched" | "pending" | "none" | "failed";
 
 export interface MockTrack {
   id: number;
+  /** 设计稿里「仅勾选、未选中底色」的行 */
+  checked?: boolean;
   title: string;
   artist: string;
   album: string;
@@ -63,3 +65,27 @@ export const STATUS_META: Record<TrackStatus, { cls: string; label: string }> = 
   none: { cls: "none", label: "未匹配" },
   failed: { cls: "fail", label: "写入失败" },
 };
+/** 与 design/library.html 完全一致的 11 首（用于视觉比对与首屏演示）。 */
+export const DESIGN_ALBUM: MockTrack[] = [
+  ["以父之名", 1, 342, "matched", "MusicBrainz"],
+  ["懦夫", 2, 208, "matched", "MusicBrainz"],
+  ["晴天", 3, 269, "pending", "网易云"],
+  ["三年二班", 4, 280, "matched", "MusicBrainz"],
+  ["东风破", 5, 315, "pending", "网易云"],
+  ["你听得到", 6, 243, "none", ""],
+  ["同一种调调", 7, 232, "none", ""],
+  ["她的睫毛", 8, 264, "matched", "MusicBrainz"],
+  ["爱情悬崖", 9, 262, "matched", "MusicBrainz"],
+  ["梯田", 10, 253, "matched", "MusicBrainz"],
+  ["双刀", 11, 292, "failed", "MusicBrainz"],
+].map(([title, track, dur, status, source], i) => ({
+  id: i,
+  checked: i === 1 || i === 2,
+  title: title as string,
+  artist: "周杰伦",
+  album: title === "你听得到" || title === "同一种调调" ? "" : "叶惠美",
+  track: track as number,
+  durationSec: dur as number,
+  status: status as TrackStatus,
+  source: source as string,
+}));

@@ -1,4 +1,4 @@
-﻿/**
+/**
  * T02 甯х巼鍩哄噯锛氭墦寮€ /library?bench锛岀▼搴忓寲婊氬姩 3 绉掞紝璇?window.__BENCH銆? * 鐢ㄦ硶锛歯ode scripts/bench-fps.mjs锛坉ev server 闇€鍦?5173锛? */
 import { chromium } from "playwright";
 
@@ -11,7 +11,7 @@ const browser = await chromium.launch({
 });
 const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
 
-await page.goto("http://localhost:5173/library?bench", {
+await page.goto("http://localhost:5173/library?all&bench", {
   waitUntil: "domcontentloaded",
 });
 await page.waitForFunction(() => window.__BENCH !== undefined, null, {

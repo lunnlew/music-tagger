@@ -1,0 +1,12 @@
+﻿{
+  "task": "T35",
+  "desktop_compare_1280": { "diff": 0.001, "status": "pass <3%" },
+  "mobile_390": "归 T42 响应式四档（表格→卡片化）",
+  "perf": { "rows": 50000, "rendered": 29, "fps": 60.2, "avg_ms": 16.6, "max_ms": 50, "tool": "playwright headless" },
+  "fixes": [
+    "Appbar 自带 spacer 会把动作区推到右侧 → 移到各页需要处",
+    "06/07 行专辑显示 —；右栏按钮用 a.btn 与设计一致",
+    "默认只选中第一行，02/03 仅勾选（设计与选中底色分离）",
+    "行高运行时测量（移动端堆叠，T42 再正式处理）"
+  ]
+}

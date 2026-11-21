@@ -1,20 +1,28 @@
 import { useEffect, useRef } from "react";
+import { useSearchParams } from "react-router-dom";
+import { Appbar } from "../../components/Appbar";
+import { Statusbar } from "../../components/Statusbar";
+import { Btn } from "../../components/ui";
+import { DetailPanel } from "./DetailPanel";
+import { Sidebar } from "./Sidebar";
 import { TrackTable } from "./TrackTable";
+import { DESIGN_ALBUM, mockTracks } from "./mockTracks";
 
 /**
- * T02 spike 页面：只渲染表格面板，用于性能与视觉基线。
- * T35 会替换成完整三栏曲库（含详情与候选）。
+ * 曲库（对照 design/library.html）。
+ * 默认展示设计稿的 11 首专辑；`?all=1` 载入 5 万行用于性能验收。
  */
 export function LibraryPage() {
+  const [sp] = useSearchParams();
+  const all = sp.has("all");
+  const tracks = all ? mockTracks(50_000) : DESIGN_ALBUM;
+
   const benchRef = useRef(false);
-
   useEffect(() => {
-    if (!new URLSearchParams(location.search).has("bench") || benchRef.current) return;
+    if (!sp.has("bench") || benchRef.current) return;
     benchRef.current = true;
-
     const scroller = document.querySelector<HTMLElement>(".table-scroll");
     if (!scroller) return;
-
     const frames: number[] = [];
     let last = performance.now();
     const start = last;
@@ -26,46 +34,114 @@ export function LibraryPage() {
       else {
         const avg = frames.reduce((a, b) => a + b, 0) / frames.length;
         const max = Math.max(...frames);
-        const bench = {
-          frames: frames.length,
-          avgMs: Number(avg.toFixed(2)),
-          maxMs: Number(max.toFixed(2)),
-          fps: Number((1000 / avg).toFixed(1)),
-        };
+        const bench = { frames: frames.length, avgMs: Number(avg.toFixed(2)), maxMs: Number(max.toFixed(2)), fps: Number((1000 / avg).toFixed(1)) };
         (window as unknown as { __BENCH?: typeof bench }).__BENCH = bench;
         console.table(bench);
       }
     };
     requestAnimationFrame(step);
-  }, []);
+  }, [sp]);
 
   return (
-    <main
-      className="panel panel-solid"
-      style={{ height: "100vh", display: "flex", flexDirection: "column" }}
-    >
-      <div className="table-head">
-        <div>
-          <h1>叶惠美</h1>
-          <div className="sub">周杰伦 · 2003 · 11 首 · FLAC 16bit/44.1kHz</div>
+    <>
+      <Appbar>
+        <button className="lib-switch">
+          <span className="dot" />
+          主库
+          <span className="meta">12,480 首</span>
+          <svg width={12} height={12} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
+            <path d="m6 9 6 6 6-6" />
+          </svg>
+        </button>
+
+        <div className="search">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round">
+            <circle cx="11" cy="11" r="7" />
+            <path d="m20 20-3.2-3.2" />
+          </svg>
+          <input placeholder="搜索 标题、艺术家、专辑…" aria-label="搜索" />
+          <span className="kbd">Ctrl K</span>
         </div>
-        <div className="filters">
-          <button className="chip active">全部 11</button>
-          <button className="chip">未匹配 4</button>
-          <button className="chip">待确认 2</button>
-        </div>
+
+        <div className="spacer" />
+
+        <Btn className="hide-mobile">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round">
+            <path d="M20 11a8 8 0 1 0-2.3 5.7" />
+            <path d="M20 5v6h-6" />
+          </svg>
+          扫描
+        </Btn>
+        <Btn className="hide-mobile">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round">
+            <path d="m12 3 1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9Z" />
+          </svg>
+          匹配
+        </Btn>
+        <Btn variant="primary">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
+            <path d="M5 12.5 10 17.5 19 7" />
+          </svg>
+          写入
+        </Btn>
+        <button className="icon-btn hide-mobile" aria-label="设置">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.7} strokeLinecap="round">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.9 1.2 2 2 0 1 1-4 0 1.7 1.7 0 0 0-2.9-1.2l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.7 1.7 0 0 0 4.6 15a2 2 0 1 1 0-4 1.7 1.7 0 0 0 1.2-2.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 2.9-1.2 2 2 0 1 1 4 0 1.7 1.7 0 0 0 2.9 1.2l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0 1.2 2.9 2 2 0 0 1 0 4Z" />
+          </svg>
+        </button>
+      </Appbar>
+
+      <div className="shell">
+        <Sidebar />
+
+        <main className="panel panel-solid">
+          <div className="table-head">
+            <div>
+              <h1>叶惠美</h1>
+              <div className="sub">周杰伦 · 2003 · 11 首 · FLAC 16bit/44.1kHz</div>
+            </div>
+            <div className="filters">
+              <button className="chip active">全部 11</button>
+              <button className="chip">未匹配 4</button>
+              <button className="chip">待确认 2</button>
+            </div>
+          </div>
+
+          <TrackTable tracks={tracks} />
+
+          <div className="table-foot">
+            <span>
+              共 <b style={{ color: "var(--text)" }}>{all ? "50,000" : "11"}</b>{" "}
+              {all ? "首" : "首 · 47 分 12 秒"}
+            </span>
+            <span>2 首待确认 · 1 首写入失败</span>
+            <span className="spacer" />
+            <span>已选 3 首</span>
+          </div>
+        </main>
+
+        <DetailPanel />
       </div>
 
-      <TrackTable />
-
-      <div className="table-foot">
-        <span>
-          共 <b style={{ color: "var(--text)" }}>50,000</b> 首
-        </span>
-        <span>2 首待确认 · 1 首写入失败</span>
-        <span className="spacer" />
-        <span>已选 3 首</span>
-      </div>
-    </main>
+      <Statusbar
+        left={
+          <>
+            <span>
+              扫描 <b>32,145</b> / 50,000
+            </span>
+            <span className="progress">
+              <i />
+            </span>
+            <span>匹配 3 / 120</span>
+            <span className="sep" />
+            <span>队列 2 个任务</span>
+            <span className="sep" />
+            <span>上次同步 15:02</span>
+          </>
+        }
+        right={<a className="link" href="#/jobs">任务中心 →</a>}
+      />
+    </>
   );
 }

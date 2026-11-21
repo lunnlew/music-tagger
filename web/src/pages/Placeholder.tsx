@@ -15,6 +15,7 @@ export function Placeholder({ name, design, statusbar = true }: Props) {
       statusbar={statusbar}
       barRight={
         <>
+          <div className="spacer" />
           <Btn>扫描</Btn>
           <Btn>匹配</Btn>
           <Btn variant="primary">写入</Btn>

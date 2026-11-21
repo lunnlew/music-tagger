@@ -127,7 +127,9 @@
   - 证据 tasks/evidence/t33-routes.json；跨屏卡片类（al-card/ru-item/opt-row/rv-card/tl-item）随屏接入
 - [x] T34 /login /onboarding
   - compare_design：login 0.0%、onboarding 0.1%（1280 与 390 均 <3%）；输入受控、登录/开始扫描可跳转
-- [ ] T35 /library（虚拟表格真实数据）
+- [x] T35 /library（虚拟表格真实数据）
+  - compare_design 1280：0.1%；?all=1 载入 5 万行实测 60.2fps（视口 29 行）
+  - 移动端 390 堆叠留给 T42 响应式四档；证据 tasks/evidence/t35-library.json
 - [ ] T36 /match /review
 - [ ] T37 /encoding /organize
 - [ ] T38 /history /jobs
