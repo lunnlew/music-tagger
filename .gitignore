@@ -32,3 +32,5 @@ Thumbs.db
 
 research/
 design/
+# Tauri 生成物
+crates/mt-app/gen/
