@@ -1,0 +1,134 @@
+import { useState } from "react";
+import { useNavigate } from "react-router-dom";
+
+/** 登录（对照 design/login.html）。 */
+export function LoginPage() {
+  const nav = useNavigate();
+  const [user, setUser] = useState("admin");
+  const [pwd, setPwd] = useState("········");
+  const [show, setShow] = useState(false);
+  const [fail] = useState(true); // 设计稿展示的是「密码不正确」状态
+
+  return (
+    <div className="auth">
+      <div className="panel auth-card">
+        <div className="auth-logo">
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="var(--primary)"
+            strokeWidth={1.8}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d="M9 17V5l10-2v12" />
+            <circle cx="6.5" cy="17.5" r="2.5" />
+            <circle cx="16.5" cy="15.5" r="2.5" />
+          </svg>
+          <span style={{ fontSize: "var(--t-lg)", fontWeight: 600 }}>音橱</span>
+          <span
+            style={{
+              fontSize: "var(--t-xs)",
+              color: "var(--muted)",
+              letterSpacing: ".06em",
+            }}
+          >
+            MUSIC SHELF
+          </span>
+        </div>
+
+        <h1>登录到你的音乐库</h1>
+        <p className="ob-sub">
+          正在连接 <b style={{ color: "var(--text)" }}>music.local:8080</b>
+        </p>
+
+        {fail && (
+          <div className="err-banner">
+            <svg
+              width={14}
+              height={14}
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth={2}
+              strokeLinecap="round"
+              style={{ flex: "none", marginTop: 2 }}
+            >
+              <circle cx="12" cy="12" r="9" />
+              <path d="M12 8v5M12 17h.01" />
+            </svg>
+            <span>密码不正确。连续 5 次失败会锁定 10 分钟。</span>
+          </div>
+        )}
+
+        <div className="field-row">
+          <label className="field-label">用户名</label>
+          <div className="field">
+            <input
+              value={user}
+              aria-label="用户名"
+              onChange={(e) => setUser(e.target.value)}
+            />
+          </div>
+        </div>
+
+        <div className="field-row">
+          <label className="field-label">密码</label>
+          <div className="field" style={{ borderColor: "rgba(179,38,30,.5)" }}>
+            <input
+              type={show ? "text" : "password"}
+              value={pwd}
+              aria-label="密码"
+              onChange={(e) => setPwd(e.target.value)}
+            />
+            <button
+              className="btn btn-subtle"
+              style={{ height: 26 }}
+              onClick={() => setShow((s) => !s)}
+            >
+              {show ? "隐藏" : "显示"}
+            </button>
+          </div>
+        </div>
+
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            margin: "4px 0 18px",
+          }}
+        >
+          <span
+            style={{
+              fontSize: "var(--t-xs)",
+              color: "var(--muted)",
+              display: "flex",
+              alignItems: "center",
+              gap: 6,
+            }}
+          >
+            <span className="switch on" /> 记住这台设备
+          </span>
+          <a className="link" href="#/login" style={{ fontSize: "var(--t-xs) " }}>
+            忘记密码？
+          </a>
+        </div>
+
+        <button
+          className="btn btn-primary"
+          style={{ width: "100%", height: 40, justifyContent: "center" }}
+          onClick={() => nav("/library")}
+        >
+          登录
+        </button>
+
+        <div className="field-hint" style={{ marginTop: 14, lineHeight: 1.7 }}>
+          首次部署：管理员密码打印在容器启动日志里（
+          <code style={{ fontFamily: "var(--mono)" }}>docker logs music-tagger</code>
+          ），登录后可在设置里修改。
+        </div>
+      </div>
+    </div>
+  );
+}

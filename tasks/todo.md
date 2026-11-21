@@ -125,7 +125,8 @@
   - Appbar/Brand/Btn/Panel/Shell/Statusbar/Link/HideMobile/Meta/SectionTitle/Actions/Kv/SideDivider
   - AppLayout 统一外壳（设置页无状态栏）；ego-browser 扫 21 路由，全部可加载
   - 证据 tasks/evidence/t33-routes.json；跨屏卡片类（al-card/ru-item/opt-row/rv-card/tl-item）随屏接入
-- [ ] T34 /login /onboarding
+- [x] T34 /login /onboarding
+  - compare_design：login 0.0%、onboarding 0.1%（1280 与 390 均 <3%）；输入受控、登录/开始扫描可跳转
 - [ ] T35 /library（虚拟表格真实数据）
 - [ ] T36 /match /review
 - [ ] T37 /encoding /organize
