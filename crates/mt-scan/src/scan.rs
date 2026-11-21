@@ -170,6 +170,16 @@ pub fn scan(
                 tags: Some(r.tags),
                 read_error: None,
             }),
+            // 没有标签不是错误（合法状态），只有真正读不了才记失败
+            Err(mt_tagger::ReadError::NoTag) => entries.push(ScanEntry {
+                rel_path: rel,
+                path_key: key,
+                size: meta.len(),
+                mtime,
+                duration_sec: 0,
+                tags: None,
+                read_error: None,
+            }),
             Err(e) => {
                 stats.read_failed += 1;
                 entries.push(ScanEntry {

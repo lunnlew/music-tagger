@@ -93,7 +93,7 @@ fn parse_leading_u32(s: &str) -> Option<u32> {
 
 /// 便捷：只要时长（扫描阶段用于召回）。
 pub fn read_duration(path: impl AsRef<Path>) -> Result<u32, ReadError> {
-    Ok(read_file(path)?.duration_sec as u32)
+    Ok(read_file(path)?.duration_sec)
 }
 
 #[cfg(test)]

@@ -5,6 +5,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod detect;
 pub mod scan;
 
+pub use detect::{detect, ChangeKind, IndexChange, PrevIndex};
 pub use scan::{is_cloud_placeholder, normalize_key, scan, ScanEntry, ScanRules, ScanStats};

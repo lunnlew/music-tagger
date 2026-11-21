@@ -6,6 +6,7 @@
 
 pub mod align;
 pub mod diff;
+pub mod hash;
 pub mod ids;
 pub mod model;
 pub mod score;
@@ -13,6 +14,7 @@ pub mod template;
 
 pub use align::{align, AlignResult, MAX_DURATION_DIFF};
 pub use diff::{apply, diff, ApplyError};
+pub use hash::stable_fnv1a;
 pub use ids::{AlbumId, CommitId, LibraryId, TrackId, VersionId};
 pub use model::{
     apply_confirmed, ConfirmSource, ConfirmedPatch, Field, FieldChange, TagPatch, TagSet,

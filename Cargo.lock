@@ -2317,6 +2317,7 @@ dependencies = [
  "jwalk",
  "mt-core",
  "mt-tagger",
+ "serde_json",
 ]
 
 [[package]]

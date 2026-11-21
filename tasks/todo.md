@@ -33,7 +33,9 @@
   - 本地 4 测试通过；jwalk 默认跳过隐藏目录
   - 注：5 万首性能基准待 M1 checkpoint（fixtures 就绪后）
   - 注：测试夹具放 target/tmp-test（沙箱拦 %TEMP% 写）
-- [ ] T12 m-scan 脏检查 + external commit
+- [x] T12 m-scan 脏检查 + external commit
+  - detect()：New/Modified/External/Gone/Unchanged 分类；读失败且内容疑变 → External（进复核，不静默）
+  - 注：external commit 的落库在 T19/T28 接 orchestrator 时启用
 - [ ] T13 m-scan 离线 / 卷指纹 / 边界（嵌套、符号链接、云占位）
 
 ### Checkpoint M1
