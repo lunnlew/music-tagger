@@ -52,6 +52,16 @@ pub fn state_after(conn: &Connection) -> rusqlite::Result<AutomationSnapshot> {
     };
     set_pref(conn, "circuit.state", name)?;
 
+    // 熔断发生的那一刻（Auto → Suspended）通知用户
+    if next == CircuitState::Suspended && cur == CircuitState::Auto {
+        let _ = crate::notify::push(
+            conn,
+            "error",
+            "自动化已熔断",
+            Some("抽检精度跌破阈值，新写入已暂停；修复后需人工确认恢复"),
+        );
+    }
+
     Ok(AutomationSnapshot {
         state: next,
         lb,

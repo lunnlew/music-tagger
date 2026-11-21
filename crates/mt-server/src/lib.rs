@@ -7,8 +7,10 @@ mod automation;
 mod io;
 mod jobs;
 mod locks;
+mod notify;
 mod policy;
 mod review;
+mod trash;
 mod watch;
 
 use std::net::SocketAddr;
@@ -35,8 +37,15 @@ pub use locks::{
     is_locked, purge_expired, release,
 };
 use mt_api::{ApiError, JobDto, TrackDto, TrackPage};
+pub use notify::{
+    list as notify_list, mark_read as notify_mark_read, push as notify_push,
+    unread_count as notify_unread,
+};
 pub use policy::{Action, Level, PolicyInput, decide};
 pub use review::{ReviewError, add as add_review, budget_for};
+pub use trash::{
+    delete_to_trash, list as trash_list, purge_expired as trash_purge, restore as trash_restore,
+};
 pub use watch::{PollWatcher, WatchCfg, WatchEvent};
 
 #[derive(Clone)]
@@ -319,6 +328,33 @@ async fn api_import_plan(
     }
 }
 
+async fn api_list_notifications(State(st): State<AppState>) -> Response {
+    let conn = st.db.lock().unwrap();
+    match notify::list(&conn, 100) {
+        Ok(items) => Json(serde_json::json!({ "items": items })).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+async fn api_read_notification(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<i64>,
+) -> Response {
+    let conn = st.db.lock().unwrap();
+    match notify::mark_read(&conn, id) {
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+async fn api_list_trash(State(st): State<AppState>) -> Response {
+    let conn = st.db.lock().unwrap();
+    match trash::list(&conn, 200) {
+        Ok(items) => Json(serde_json::json!({ "items": items })).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
 /// 鉴权中间件：静态页公开；`/api/*` 需要 Bearer 或会话 Cookie。
 async fn require_auth(State(st): State<AppState>, req: Request, next: Next) -> Response {
     let path = req.uri().path().to_string();
@@ -357,6 +393,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/automation/state", get(automation_state))
         .route("/api/export", post(api_export))
         .route("/api/import/plan", post(api_import_plan))
+        .route("/api/notifications", get(api_list_notifications))
+        .route("/api/notifications/{id}/read", post(api_read_notification))
+        .route("/api/trash", get(api_list_trash))
         .layer(middleware::from_fn_with_state(state.clone(), require_auth))
         .with_state(state)
 }

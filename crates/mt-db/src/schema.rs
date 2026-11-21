@@ -7,10 +7,10 @@
 
 use rusqlite::Connection;
 
-pub const LATEST: i32 = 3;
+pub const LATEST: i32 = 4;
 
 fn migrations() -> Vec<&'static str> {
-    vec![M1_INIT, M2_SEARCH, M3_DURATION]
+    vec![M1_INIT, M2_SEARCH, M3_DURATION, M4_DELETE_NONOTIFY]
 }
 
 const M1_INIT: &str = r#"
@@ -208,7 +208,33 @@ const M3_DURATION: &str = r#"
 ALTER TABLE track ADD COLUMN duration_sec INTEGER NOT NULL DEFAULT 0;
 "#;
 
-pub const ALL_TABLES: [&str; 15] = [
+/// v4：回收区（.mt-trash 生命周期）与通知（分级 + 已读）。
+const M4_DELETE_NONOTIFY: &str = r#"
+CREATE TABLE trash (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  library_id INTEGER NOT NULL REFERENCES library(id) ON DELETE CASCADE,
+  track_id INTEGER REFERENCES track(id) ON DELETE SET NULL,
+  batch TEXT NOT NULL,
+  orig_path TEXT NOT NULL,
+  trash_path TEXT NOT NULL,
+  file_size INTEGER NOT NULL DEFAULT 0,
+  deleted_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  expires_at INTEGER NOT NULL
+);
+CREATE INDEX idx_trash_expires ON trash(expires_at, id);
+
+CREATE TABLE notification (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  sev TEXT NOT NULL DEFAULT 'info',
+  title TEXT NOT NULL,
+  body TEXT,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  read_at INTEGER
+);
+CREATE INDEX idx_notification_read ON notification(read_at, id);
+"#;
+
+pub const ALL_TABLES: [&str; 17] = [
     "library",
     "library_root",
     "track",
@@ -224,6 +250,8 @@ pub const ALL_TABLES: [&str; 15] = [
     "lock",
     "blob",
     "preference",
+    "trash",
+    "notification",
 ];
 
 #[cfg(test)]
