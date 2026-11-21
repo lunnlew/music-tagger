@@ -5,7 +5,9 @@
 mod auth;
 mod automation;
 mod jobs;
+mod policy;
 mod review;
+mod watch;
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -23,7 +25,9 @@ use serde::{Deserialize, Serialize};
 pub use auth::{Auth, AuthError};
 pub use jobs::{JobCtl, JobError, JobHub};
 pub use automation::{force_suspend, record_manual_check, record_sample, state_after, AutomationSnapshot};
+pub use policy::{decide, Action, Level, PolicyInput};
 pub use review::{add as add_review, budget_for, ReviewError};
+pub use watch::{PollWatcher, WatchCfg, WatchEvent};
 use mt_api::{ApiError, JobDto, TrackDto, TrackPage};
 
 #[derive(Clone)]

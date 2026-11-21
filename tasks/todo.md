@@ -109,7 +109,9 @@
   - mt-core::quality：Wilson 下界 + AUTO/SUSPENDED/PROBATION 状态机（本地 4 测试）
   - mt-server::automation：逐条抽检落库、状态持久化、人工批次、强制熔断；/api/automation/state
   - 发现：99/100 的下界仅 0.943，Wilson 会要求更大样本才敢回 AUTO（安全语义正确）
-- [ ] T31 自动化策略 L0–L3 + watch
+- [x] T31 自动化策略 L0–L3 + watch
+  - policy：L1 只补空/0.90、L2 覆盖/0.85、L3 保守/0.95；熔断一律降级；锁定一律 Blocked
+  - watch：轮询式，双轮稳定才入队、按 (size,mtime) 幂等、变化重置计时、消失 Gone
 - [ ] T32 锁（业务 / 工程 / 自保）
 
 ### Checkpoint M4
