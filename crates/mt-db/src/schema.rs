@@ -58,7 +58,7 @@ CREATE TABLE tag (
   updated_at INTEGER NOT NULL DEFAULT (unixepoch())
 );
 
-CREATE TABLE commit (
+CREATE TABLE commit_log (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   library_id INTEGER REFERENCES library(id) ON DELETE CASCADE,
   actor TEXT NOT NULL,
@@ -70,7 +70,7 @@ CREATE TABLE commit (
 CREATE TABLE tag_version (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   track_id INTEGER NOT NULL REFERENCES track(id) ON DELETE CASCADE,
-  commit_id INTEGER REFERENCES commit(id),
+  commit_id INTEGER REFERENCES commit_log(id),
   tags_hash TEXT NOT NULL,
   tags_json TEXT NOT NULL,
   created_at INTEGER NOT NULL DEFAULT (unixepoch())
@@ -79,7 +79,7 @@ CREATE INDEX idx_tag_version_track ON tag_version(track_id, created_at);
 
 CREATE TABLE op_log (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  commit_id INTEGER REFERENCES commit(id),
+  commit_id INTEGER REFERENCES commit_log(id),
   track_id INTEGER NOT NULL REFERENCES track(id) ON DELETE CASCADE,
   op TEXT NOT NULL,
   detail TEXT,

@@ -43,7 +43,7 @@ impl Field {
 }
 
 /// 一首曲目的完整标签状态（与 DB 的 `tag` 行对应）。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TagSet {
     pub title: Option<String>,
     pub artist: Option<String>,

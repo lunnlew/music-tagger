@@ -6,3 +6,6 @@ license.workspace = true
 description = "Filesystem walk, incremental scan, dirty check. spec/SPEC-m-scan.md"
 
 [dependencies]
+jwalk.workspace = true
+mt-core = { path = "../mt-core" }
+mt-tagger = { path = "../mt-tagger" }

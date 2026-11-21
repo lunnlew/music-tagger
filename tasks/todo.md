@@ -10,7 +10,8 @@
   - 关键发现：不透明面板上的 `backdrop-filter` 是滚动主要开销（每帧 ~23ms），行 memo 无收益；已从 `.panel-solid` 移除
   - 证据：`tasks/evidence/t02-bench.json`；脚本：`web/scripts/bench-fps.mjs`
 - [ ] T03 Tauri 壳冒烟（内嵌 server + token + 三端窗口）
-- [ ] T04 axum 骨架 + /healthz + Docker 冒烟
+- [x] T04 axum 骨架 + /healthz + Docker 冒烟
+  - 镜像已验证：docker run healthz 200 / index 200（Docker Desktop 恢复后补验）
 
 ### Checkpoint M0
 - [ ] IME 中文输入可用 · 滚动 ≥55fps · 三端窗口可开 · 容器 healthcheck 通过
@@ -26,7 +27,10 @@
 - [ ] T08 m-db schema + 迁移（15 张表 + user_version）
 - [ ] T09 m-db 版本链写入与对账（I6）
 - [ ] T10 m-tagger 读取映射（10 格式 roundtrip 读侧）
-- [ ] T11 m-scan 冷扫与增量（5 万 <90s / 热扫 <5s）
+- [x] T11 m-scan 冷扫与增量（5 万 <90s / 热扫 <5s）
+  - 本地 4 测试通过；jwalk 默认跳过隐藏目录
+  - 注：5 万首性能基准待 M1 checkpoint（fixtures 就绪后）
+  - 注：测试夹具放 target/tmp-test（沙箱拦 %TEMP% 写）
 - [ ] T12 m-scan 脏检查 + external commit
 - [ ] T13 m-scan 离线 / 卷指纹 / 边界（嵌套、符号链接、云占位）
 

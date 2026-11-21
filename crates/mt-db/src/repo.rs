@@ -51,7 +51,7 @@ pub fn create_commit(
     reason: Option<&str>,
 ) -> Result<CommitId, RepoError> {
     conn.execute(
-        "INSERT INTO commit (library_id, actor, reason) VALUES (?1, ?2, ?3)",
+        "INSERT INTO commit_log (library_id, actor, reason) VALUES (?1, ?2, ?3)",
         params![library_id, actor, reason],
     )?;
     Ok(CommitId(conn.last_insert_rowid()))

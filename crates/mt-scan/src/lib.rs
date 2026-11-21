@@ -1,3 +1,10 @@
+//! mt-scan: 遍历、增量、脏检查。spec/SPEC-m-scan.md
+//!
+//! 不依赖 DB：上次索引以 `HashMap<path_key, (size, mtime)>` 传入，
+//! 持久化与对账由调用方（mt-server / mt-db）负责。
+
 #![forbid(unsafe_code)]
 
-//! mt-scan: Filesystem walk, incremental scan, dirty check. spec/SPEC-m-scan.md
+pub mod scan;
+
+pub use scan::{is_cloud_placeholder, normalize_key, scan, ScanEntry, ScanRules, ScanStats};

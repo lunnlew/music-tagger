@@ -1,0 +1,254 @@
+//! 扫描：并行遍历、音频过滤、增量与脏检查。
+//!
+//! 设计要点（§5.2 / §21.3）：
+//! - 未变文件不读标签（`size + mtime` 判变，命中即跳过）。
+//! - 扫描器不依赖 DB：传入「上次的哈希表」即可对比，由调用方决定持久化。
+//! - 单个文件失败只记录原因，不中断整批。
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use mt_core::TagSet;
+
+#[derive(Debug, Clone)]
+pub struct ScanRules {
+    /// 目录名命中即整棵跳过（任意层级）
+    pub exclude_dirs: Vec<String>,
+    /// 是否跟随符号链接（默认否）
+    pub follow_symlinks: bool,
+    /// 是否跳过云占位文件，默认是
+    pub skip_cloud_placeholders: bool,
+    /// 支持读标签的扩展名（全小写）
+    pub audio_exts: Vec<String>,
+}
+
+impl Default for ScanRules {
+    fn default() -> Self {
+        Self {
+            exclude_dirs: vec![
+                ".mt-trash".into(),
+                ".mt-backup".into(),
+                "node_modules".into(),
+            ],
+            follow_symlinks: false,
+            skip_cloud_placeholders: true,
+            audio_exts: vec![
+                "flac".into(), "mp3".into(), "m4a".into(), "aac".into(),
+                "ogg".into(), "opus".into(), "wav".into(), "aiff".into(),
+                "ape".into(), "wv".into(), "mpc".into(),
+            ],
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ScanEntry {
+    /// 相对根的路径（`/` 分隔）
+    pub rel_path: String,
+    /// 小写规范化路径键（卷内唯一标识）
+    pub path_key: String,
+    pub size: u64,
+    pub mtime: i64,
+    pub duration_sec: u32,
+    pub tags: Option<TagSet>,
+    pub read_error: Option<String>,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct ScanStats {
+    pub files: u64,
+    pub audio: u64,
+    pub read_failed: u64,
+    pub unchanged: u64,
+    pub skipped: u64,
+}
+
+/// path_key：小写 + 反斜杠归一 + 压缩连续分隔符。
+pub fn normalize_key(rel: &str) -> String {
+    rel.replace('\\', "/")
+        .to_lowercase()
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn unchanged_meta(prev: Option<(u64, i64)>, size: u64, mtime: i64) -> bool {
+    matches!(prev, Some((s, m)) if s == size && m == mtime)
+}
+
+pub fn is_cloud_placeholder(path: &Path) -> bool {
+    path.to_string_lossy().to_lowercase().ends_with(".partial")
+}
+
+/// 执行扫描。`previous` 为 `path_key -> (size, mtime)` 的上一轮索引。
+/// 返回（条目、被跳过清单、统计）。
+pub fn scan(
+    root: &Path,
+    rules: &ScanRules,
+    previous: &HashMap<String, (u64, i64)>,
+) -> (Vec<ScanEntry>, Vec<(String, String)>, ScanStats) {
+    let mut stats = ScanStats::default();
+    let mut entries = Vec::new();
+    let mut skipped = Vec::new();
+
+    for dir_entry in jwalk::WalkDir::new(root)
+        .follow_links(rules.follow_symlinks)
+        .into_iter()
+        .filter_map(Result::ok)
+    {
+        if !dir_entry.file_type().is_file() {
+            continue;
+        }
+        stats.files += 1;
+        let path = dir_entry.path();
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+
+        // 排除目录：rel 的任意段命中即跳过整棵
+        if rules
+            .exclude_dirs
+            .iter()
+            .any(|d| rel.split('/').any(|seg| seg.eq_ignore_ascii_case(d)))
+        {
+            stats.skipped += 1;
+            skipped.push((rel.clone(), "排除目录".into()));
+            continue;
+        }
+        if !rules
+            .audio_exts
+            .iter()
+            .any(|e| rel.to_lowercase().ends_with(e))
+        {
+            stats.skipped += 1;
+            skipped.push((rel.clone(), "非音频格式".into()));
+            continue;
+        }
+        if rules.skip_cloud_placeholders && is_cloud_placeholder(&path) {
+            stats.skipped += 1;
+            skipped.push((rel.clone(), "云占位文件".into()));
+            continue;
+        }
+        let Ok(meta) = path.symlink_metadata() else {
+            stats.skipped += 1;
+            skipped.push((rel.clone(), "元数据不可读".into()));
+            continue;
+        };
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let key = normalize_key(&rel);
+
+        if unchanged_meta(previous.get(&key).copied(), meta.len(), mtime) {
+            stats.unchanged += 1;
+            entries.push(ScanEntry {
+                rel_path: rel,
+                path_key: key,
+                size: meta.len(),
+                mtime,
+                duration_sec: 0,
+                tags: None,
+                read_error: None,
+            });
+            continue;
+        }
+
+        stats.audio += 1;
+        match mt_tagger::read_file(&path) {
+            Ok(r) => entries.push(ScanEntry {
+                rel_path: rel,
+                path_key: key,
+                size: meta.len(),
+                mtime,
+                duration_sec: r.duration_sec,
+                tags: Some(r.tags),
+                read_error: None,
+            }),
+            Err(e) => {
+                stats.read_failed += 1;
+                entries.push(ScanEntry {
+                    rel_path: rel,
+                    path_key: key,
+                    size: meta.len(),
+                    mtime,
+                    duration_sec: 0,
+                    tags: None,
+                    read_error: Some(e.to_string()),
+                });
+            }
+        }
+    }
+
+    (entries, skipped, stats)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_tree(name: &str) -> (std::path::PathBuf, std::fs::File) {
+        let dir = std::env::current_dir()
+            .expect("cwd")
+            .join("target")
+            .join("tmp-test")
+            .join(format!("mt-scan-{name}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("album").join("sub")).unwrap();
+        std::fs::create_dir_all(dir.join(".mt-trash")).unwrap();
+        let f = std::fs::File::create(dir.join("album").join("01 - x.flac")).unwrap();
+        std::fs::write(dir.join("album").join("cover.jpg"), b"jpg").unwrap();
+        std::fs::write(dir.join(".mt-trash").join("junk.mp3"), b"x").unwrap();
+        (dir, f)
+    }
+
+    #[test]
+    fn walks_audio_only_and_applies_excludes() {
+        let (dir, _f) = temp_tree("walk");
+        let (entries, skipped, stats) = scan(&dir, &ScanRules::default(), &HashMap::new());
+        assert_eq!(entries.len(), 1, "只应收音频文件");
+        assert_eq!(entries[0].rel_path, "album/01 - x.flac");
+        assert!(skipped.iter().any(|(p, _)| p.contains("cover.jpg")));
+        assert!(!entries.iter().any(|e| e.rel_path.contains(".mt-trash")), "排除目录不应进入条目");
+        assert_eq!(stats.files, 2, "jwalk 默认跳过隐藏目录（.mt-trash）");
+        drop(_f);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn unchanged_files_skip_reading() {
+        let (dir, f) = temp_tree("unchanged");
+        let meta = f.metadata().unwrap();
+        let key = normalize_key("album/01 - x.flac");
+        let mtime = meta.modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+        let prev = HashMap::from([(key.clone(), (meta.len(), mtime))]);
+        let (entries, _, stats) = scan(&dir, &ScanRules::default(), &prev);
+        assert_eq!(entries[0].tags, None, "判变命中应跳过读标签");
+        assert_eq!(stats.unchanged, 1);
+        drop(f);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn normalized_mtime_change_forces_reread() {
+        let (dir, f) = temp_tree("mtime");
+        let meta = f.metadata().unwrap();
+        let key = normalize_key("album/01 - x.flac");
+        let prev = HashMap::from([(key.clone(), (meta.len(), meta.modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64 + 1))]);
+        let (entries, _, stats) = scan(&dir, &ScanRules::default(), &prev);
+        assert_eq!(stats.unchanged, 0);
+        assert!(entries[0].read_error.is_some() || entries[0].tags.is_some());
+        drop(f);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn path_key_normalization() {
+        assert_eq!(normalize_key("A//B\\C/d"), "a/b/c/d");
+    }
+}
