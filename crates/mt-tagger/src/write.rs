@@ -113,6 +113,16 @@ pub struct WriteContext {
     pub snapshot_dir: Option<PathBuf>,
 }
 
+/// 测试用崩溃注入点：`MT_CRASH_AT=after-copy|after-save|after-replace` 时直接 abort，
+/// 模拟断电（不跑析构、不刷 journal）。
+fn maybe_crash(point: &str) {
+    if std::env::var("MT_CRASH_AT").ok().as_deref() == Some(point) {
+        // 用 exit 而不是 abort：abort 会触发 Windows 错误报告，拖慢几百倍；
+        // 两者都不执行析构/刷盘，对崩溃语义等价。
+        std::process::exit(3);
+    }
+}
+
 /// 写入一个已确认的补丁（不带 journal/快照）。
 pub fn write_tags(
     path: &Path,
@@ -173,6 +183,7 @@ pub fn write_tags_inner(
     if let Err(e) = fs::copy(path, &tmp) {
         return Err(abort(e.into()));
     }
+    maybe_crash("after-copy");
     let mut out = match fs::OpenOptions::new().read(true).write(true).open(&tmp) {
         Ok(f) => f,
         Err(e) => return Err(abort(e.into())),
@@ -183,6 +194,7 @@ pub fn write_tags_inner(
     if let Err(e) = out.sync_all() {
         return Err(abort(e.into()));
     }
+    maybe_crash("after-save");
 
     // 原子替换：把临时的完整文件整体换上去
     let af = AtomicFile::new(path, AllowOverwrite);
@@ -195,6 +207,7 @@ pub fn write_tags_inner(
     }
     drop(out);
     let _ = fs::remove_file(&tmp);
+    maybe_crash("after-replace");
 
     if let (Some(jj), Some(id)) = (j, &jid) {
         let _ = jj.mark(id, path, &tmp, snap.as_deref(), "swapped");
@@ -502,5 +515,101 @@ mod tests {
         assert!(r.suspicious.is_empty() && r.removed_tmps.is_empty());
 
         let _ = fs::remove_dir_all(dir);
+    }
+
+    /// 子进程入口：在 `MT_CRASH_AT` 指定点 abort 模拟断电。
+    #[test]
+    #[ignore = "只由 crash_injection 测试通过子进程调用"]
+    fn crash_child() {
+        let file = std::env::var("MT_CRASH_FILE").expect("MT_CRASH_FILE");
+        let jdir = std::env::var("MT_CRASH_JOURNAL").expect("MT_CRASH_JOURNAL");
+        let sdir = std::env::var("MT_CRASH_SNAP").expect("MT_CRASH_SNAP");
+        let j = crate::journal::Journal::new(&jdir).unwrap();
+        let ctx = WriteContext {
+            journal: Some(j),
+            snapshot_dir: Some(PathBuf::from(sdir)),
+        };
+        let p = ConfirmedPatch::new(
+            TagPatch {
+                changes: vec![FieldChange {
+                    field: Field::Title,
+                    from: None,
+                    to: Some("崩溃测试".into()),
+                }],
+            },
+            ConfirmSource::User,
+        );
+        // 未命中注入点时会正常返回；父进程断言子进程必须失败
+        let _ = write_tags_inner(Path::new(&file), &p, WriteOptions::default(), &ctx);
+    }
+
+    #[test]
+    fn crash_injection_100_runs_never_corrupts() {
+        let points = ["after-copy", "after-save", "after-replace"];
+        let mut runs = 0usize;
+        for point in points {
+            for i in 0..34 {
+                let dir = fixture_dir(&format!("crash-{point}-{i}"));
+                let path = dir.join("t.wav");
+                silence_wav(&path).unwrap();
+                let before = fs::read(&path).unwrap();
+                let jdir = dir.join("journal");
+                let sdir = dir.join("snap");
+
+                let exe = std::env::current_exe().unwrap();
+                let status = std::process::Command::new(exe)
+                    .args([
+                        "--exact",
+                        "write::tests::crash_child",
+                        "--ignored",
+                        "--nocapture",
+                    ])
+                    .env("MT_CRASH_AT", point)
+                    .env("MT_CRASH_FILE", &path)
+                    .env("MT_CRASH_JOURNAL", &jdir)
+                    .env("MT_CRASH_SNAP", &sdir)
+                    .status()
+                    .unwrap();
+                assert!(!status.success(), "[{point}] 子进程应在注入点崩溃");
+                runs += 1;
+
+                // 文件必须仍可解析（要么原始无标签、要么新版本）
+                match crate::read::read_file(&path) {
+                    Ok(r) => {
+                        let title = r.tags.title.clone();
+                        assert!(
+                            title.is_none() || title.as_deref() == Some("崩溃测试"),
+                            "[{point}] 意外内容: {title:?}"
+                        );
+                    }
+                    // 原始 WAV 没有标签是合法状态，不算损坏
+                    Err(crate::read::ReadError::NoTag) => {}
+                    Err(e) => panic!("[{point}] 文件损坏: {e:?}"),
+                }
+
+                // 恢复扫描：清理半成品、无遗留可疑
+                if let Ok(j) = crate::journal::Journal::new(&jdir) {
+                    let rep = j.recover().unwrap();
+                    assert!(
+                        rep.suspicious.is_empty(),
+                        "[{point}] 可疑条目: {:?}",
+                        rep.suspicious
+                    );
+                }
+                let leftovers: Vec<_> = fs::read_dir(&dir)
+                    .unwrap()
+                    .flatten()
+                    .filter(|e| e.file_name().to_string_lossy().ends_with(".mtpart"))
+                    .collect();
+                assert!(leftovers.is_empty(), "[{point}] 残留 tmp");
+
+                // 替换前崩溃：原文件字节必须完全不变
+                if point != "after-replace" {
+                    assert_eq!(fs::read(&path).unwrap(), before, "[{point}] 原文件被改动");
+                }
+                let _ = fs::remove_dir_all(dir);
+            }
+        }
+        assert!(runs >= 100, "至少 100 次注入，实际 {runs}");
     }
 }
