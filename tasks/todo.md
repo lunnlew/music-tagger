@@ -105,7 +105,10 @@
 - [x] T29 评审队列（排序 / 聚合 / 噪声预算）
   - review.rs：入库/期望损失降序/预算 clamp(5%,10,200)/超预算报警
   - /api/review + resolve；17 测试；契约新增 ReviewListDto
-- [ ] T30 抽检与熔断（Wilson + 状态机）
+- [x] T30 抽检与熔断（Wilson + 状态机）
+  - mt-core::quality：Wilson 下界 + AUTO/SUSPENDED/PROBATION 状态机（本地 4 测试）
+  - mt-server::automation：逐条抽检落库、状态持久化、人工批次、强制熔断；/api/automation/state
+  - 发现：99/100 的下界仅 0.943，Wilson 会要求更大样本才敢回 AUTO（安全语义正确）
 - [ ] T31 自动化策略 L0–L3 + watch
 - [ ] T32 锁（业务 / 工程 / 自保）
 

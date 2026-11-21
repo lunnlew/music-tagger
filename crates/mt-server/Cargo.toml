@@ -20,6 +20,7 @@ clap.workspace = true
 uuid.workspace = true
 tower.workspace = true
 rusqlite.workspace = true
+mt-core = { path = "../mt-core" }
 mt-db = { path = "../mt-db" }
 mt-api = { path = "../mt-api" }
 

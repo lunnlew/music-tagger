@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod auth;
+mod automation;
 mod jobs;
 mod review;
 
@@ -21,6 +22,7 @@ use serde::{Deserialize, Serialize};
 
 pub use auth::{Auth, AuthError};
 pub use jobs::{JobCtl, JobError, JobHub};
+pub use automation::{force_suspend, record_manual_check, record_sample, state_after, AutomationSnapshot};
 pub use review::{add as add_review, budget_for, ReviewError};
 use mt_api::{ApiError, JobDto, TrackDto, TrackPage};
 
@@ -258,6 +260,14 @@ async fn resolve_review(
     }
 }
 
+async fn automation_state(State(st): State<AppState>) -> Response {
+    let conn = st.db.lock().unwrap();
+    match automation::state_after(&conn) {
+        Ok(snap) => Json(snap).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
 /// 鉴权中间件：静态页公开；`/api/*` 需要 Bearer 或会话 Cookie。
 async fn require_auth(State(st): State<AppState>, req: Request, next: Next) -> Response {
     let path = req.uri().path().to_string();
@@ -293,6 +303,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/events", get(events))
         .route("/api/review", get(list_review))
         .route("/api/review/{id}/resolve", post(resolve_review))
+        .route("/api/automation/state", get(automation_state))
         .layer(middleware::from_fn_with_state(state.clone(), require_auth))
         .with_state(state)
 }

@@ -2455,6 +2455,7 @@ dependencies = [
  "axum",
  "clap",
  "mt-api",
+ "mt-core",
  "mt-db",
  "rusqlite",
  "serde",
