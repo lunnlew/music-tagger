@@ -8,3 +8,5 @@ description = "Domain model, scoring, templates, version semantics. spec/SPEC-m-
 [dependencies]
 thiserror.workspace = true
 serde.workspace = true
+pinyin.workspace = true
+zhconv.workspace = true

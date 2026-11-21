@@ -10,6 +10,7 @@ pub mod hash;
 pub mod ids;
 pub mod model;
 pub mod score;
+pub mod search;
 pub mod template;
 
 pub use align::{align, AlignResult, MAX_DURATION_DIFF};
@@ -20,4 +21,5 @@ pub use model::{
     apply_confirmed, ConfirmSource, ConfirmedPatch, Field, FieldChange, TagPatch, TagSet,
 };
 pub use score::{normalize, score, similarity, ScoreBreakdown, TrackMeta, Weights};
+pub use search::{normalized, pinyin_key, search_keys, SearchKeys};
 pub use template::{sanitize_component, Template, TemplateError};

@@ -1,0 +1,123 @@
+//! 搜索键（T13b）：拼音 + 简体归一化。
+//!
+//! 原则（用户决策）：**原始信息必须保留**。本模块只生成「索引用的派生键」，
+//! 绝不改写 `TagSet` 里的原值；写入侧把原值和派生键分别落库。
+
+use pinyin::ToPinyin;
+use zhconv::{zhconv, Variant};
+
+/// 一行曲目的搜索键（全部为派生值，可为空）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SearchKeys {
+    pub title_norm: Option<String>,
+    pub artist_norm: Option<String>,
+    pub album_norm: Option<String>,
+    /// 首字母 + 全拼拼接（如 `qtqingtian`）：首字母在前，前缀索引更常用
+    pub title_py: Option<String>,
+    pub artist_py: Option<String>,
+    pub album_py: Option<String>,
+}
+
+/// 简体归一化：简繁转换 + 小写 + 去标点空白，只保留字母/数字/CJK。
+pub fn normalized(s: &str) -> String {
+    let simp = zhconv(s, Variant::ZhCN).to_string();
+    let mut out = String::with_capacity(simp.len());
+    for c in simp.chars() {
+        if c.is_alphanumeric() || is_cjk(c) {
+            out.extend(c.to_lowercase());
+        }
+    }
+    out
+}
+
+/// 拼音键：`首字母 + 全拼`（非中文原样保留），小写。
+pub fn pinyin_key(s: &str) -> String {
+    let simp = zhconv(s, Variant::ZhCN).to_string();
+    let mut initials = String::new();
+    let mut full = String::new();
+    for c in simp.chars() {
+        match c.to_pinyin() {
+            Some(p) => {
+                initials.push_str(p.first_letter());
+                full.push_str(p.plain());
+            }
+            None => {
+                if c.is_alphanumeric() {
+                    let lower = c.to_lowercase().to_string();
+                    initials.push_str(&lower);
+                    full.push_str(&lower);
+                }
+            }
+        }
+    }
+    format!("{initials}{full}")
+}
+
+fn is_cjk(c: char) -> bool {
+    matches!(c,
+        '\u{4E00}'..='\u{9FFF}' | '\u{3400}'..='\u{4DBF}' | '\u{F900}'..='\u{FAFF}'
+    )
+}
+
+fn key(v: &Option<String>, f: impl Fn(&str) -> String) -> Option<String> {
+    v.as_deref().map(f).filter(|s| !s.is_empty())
+}
+
+pub fn search_keys(t: &crate::model::TagSet) -> SearchKeys {
+    SearchKeys {
+        title_norm: key(&t.title, normalized),
+        artist_norm: key(&t.artist, normalized),
+        album_norm: key(&t.album, normalized),
+        title_py: key(&t.title, pinyin_key),
+        artist_py: key(&t.artist, pinyin_key),
+        album_py: key(&t.album, pinyin_key),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::TagSet;
+
+    #[test]
+    fn pinyin_initials_then_full() {
+        // 首字母在前：q t q i n g t i a n
+        assert_eq!(pinyin_key("晴天"), "qtqingtian");
+        assert_eq!(pinyin_key("周杰伦"), "zjlzhoujielun");
+    }
+
+    #[test]
+    fn traditional_is_normalized_to_simplified() {
+        assert_eq!(normalized("葉惠美"), "叶惠美");
+        assert_eq!(pinyin_key("葉惠美"), "yhmyehuimei");
+    }
+
+    #[test]
+    fn punctuation_and_case_are_dropped() {
+        assert_eq!(normalized("Hello, World!"), "helloworld");
+        assert_eq!(normalized("A/B:C*?"), "abc");
+    }
+
+    #[test]
+    fn search_keys_keep_raw_values_untouched() {
+        let t = TagSet {
+            title: Some("晴天 (Live)".into()),
+            artist: Some("周杰倫".into()),
+            album: Some("葉惠美".into()),
+            ..Default::default()
+        };
+        let k = search_keys(&t);
+        assert_eq!(k.title_norm.as_deref(), Some("晴天live"));
+        assert_eq!(k.artist_norm.as_deref(), Some("周杰伦"));
+        assert_eq!(k.album_py.as_deref(), Some("yhmyehuimei"));
+        // 原文不动
+        assert_eq!(t.artist.as_deref(), Some("周杰倫"));
+        assert_eq!(t.album.as_deref(), Some("葉惠美"));
+    }
+
+    #[test]
+    fn empty_fields_yield_none() {
+        let k = search_keys(&TagSet::default());
+        assert!(k.title_norm.is_none() && k.title_py.is_none());
+    }
+}
