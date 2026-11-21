@@ -190,9 +190,14 @@ pub fn evaluate(albums: &[GoldenAlbum]) -> GateReport {
 }
 
 /// 门禁入口：满足阈值返回 Ok(rep)，否则 Err（打印报告后由 main 处理退出码）。
+/// known-good 算 auto recall；ambiguous 里的 review/auto 全部要求 0 失败。
 pub fn run_gate(golden_dir: &Path) -> anyhow::Result<GateReport> {
     let kg_path = golden_dir.join("known-good.jsonl");
-    let albums = crate::golden::load(&kg_path)?;
+    let mut albums = crate::golden::load(&kg_path)?;
+    let amb_path = golden_dir.join("ambiguous.jsonl");
+    if amb_path.exists() {
+        albums.extend(crate::golden::load(&amb_path)?);
+    }
     let rep = evaluate(&albums);
 
     let min_recall = 0.95;
@@ -205,7 +210,13 @@ pub fn run_gate(golden_dir: &Path) -> anyhow::Result<GateReport> {
             rep.failures.len()
         );
     }
-    if rep.failures.is_empty() && rep.train == 0 {
+    if !rep.failures.is_empty() {
+        anyhow::bail!(
+            "门禁失败 {} 条（不得有任何歧义/近邻误判）",
+            rep.failures.len()
+        );
+    }
+    if rep.train == 0 {
         anyhow::bail!("golden 为空（train=0）");
     }
     Ok(rep)

@@ -43,6 +43,11 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Cmd::Report => {
+            let mut albums = albums.clone();
+            let amb = dir.join("ambiguous.jsonl");
+            if amb.exists() {
+                albums.extend(mt_eval::golden::load(&amb)?);
+            }
             let rep = mt_eval::evaluate(&albums);
             write_report(&cli.out, &rep)?;
             println!(

@@ -2404,6 +2404,11 @@ dependencies = [
 [[package]]
 name = "mt-cli"
 version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "mt-eval",
+]
 
 [[package]]
 name = "mt-core"

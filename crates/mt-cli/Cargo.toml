@@ -6,3 +6,6 @@ license.workspace = true
 description = "Headless entrypoint. spec/SPEC-m-tooling.md"
 
 [dependencies]
+clap.workspace = true
+anyhow.workspace = true
+mt-eval = { path = "../mt-eval" }

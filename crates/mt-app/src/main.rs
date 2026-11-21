@@ -3,25 +3,66 @@
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 
-/// 内嵌服务端口：固定本机回环端口，后续（T28）改为随机端口 + token 注入。
+use tauri::Manager;
+
+/// 内嵌服务端口：本地回环，仅本机可访问。
 const EMBED_PORT: u16 = 18081;
 
 fn main() {
     // 内嵌 mt-server：独立线程 + 自己的 tokio runtime，随进程启停。
+    // 前端由 mt-server 直接服务（同源 API，避免 tauri:// 协议下 /api 打不到后端）。
     std::thread::Builder::new()
         .name("mt-server".into())
         .spawn(|| {
             let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
             let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, EMBED_PORT));
-            let data = PathBuf::from("data");
-            let dist = PathBuf::from("web/dist");
-            if let Err(e) = rt.block_on(mt_server::run_server(addr, data, None, false, dist)) {
+            let data = data_dir();
+            let dist = dist_dir();
+            if let Err(e) = mt_server::run_server(addr, data, None, false, dist) {
                 eprintln!("embedded mt-server failed: {e}");
             }
         })
         .expect("spawn embedded server");
 
     tauri::Builder::default()
+        .setup(|app| {
+            tray::setup(app)?;
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            // 关闭窗口 → 收进托盘；真正退出走托盘菜单或 Cmd/Ctrl+Q
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
+
+fn app_root() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn data_dir() -> PathBuf {
+    for key in ["APPDATA", "XDG_DATA_HOME", "HOME"] {
+        if let Ok(base) = std::env::var(key) {
+            return PathBuf::from(base).join("MusicShelf");
+        }
+    }
+    app_root().join("data")
+}
+
+fn dist_dir() -> PathBuf {
+    let bundled = app_root().join("web/dist");
+    if bundled.exists() {
+        bundled
+    } else {
+        PathBuf::from("web/dist")
+    }
+}
+
+mod tray;

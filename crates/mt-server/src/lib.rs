@@ -6,6 +6,7 @@ mod auth;
 mod automation;
 mod io;
 mod jobs;
+mod library_rules;
 mod locks;
 mod notify;
 mod policy;
@@ -32,6 +33,7 @@ pub use automation::{
 };
 pub use io::{CsvImportReq, ExportFormat, plan_import};
 pub use jobs::{JobCtl, JobError, JobHub};
+pub use library_rules::{cross_lib_write_allowed, validate_root};
 pub use locks::{
     LockKind, LockRow, LockScope, acquire, can_release, disk_headroom_ok, effective_locks,
     is_locked, purge_expired, release,
@@ -355,6 +357,60 @@ async fn api_list_trash(State(st): State<AppState>) -> Response {
     }
 }
 
+#[derive(Debug, Deserialize)]
+struct AddRootReq {
+    path: String,
+}
+
+async fn api_add_root(
+    State(st): State<AppState>,
+    AxumPath(lib): AxumPath<i64>,
+    Json(req): Json<AddRootReq>,
+) -> Response {
+    let conn = st.db.lock().unwrap();
+    let exists: bool = conn
+        .query_row(
+            "SELECT count(*) FROM library WHERE id=?1",
+            params![lib],
+            |r| r.get::<_, i64>(0),
+        )
+        .map(|n| n > 0)
+        .unwrap_or(false);
+    if !exists {
+        return api_err(StatusCode::NOT_FOUND, 1, "库不存在");
+    }
+    let existing: Vec<std::path::PathBuf> = {
+        let mut stmt = match conn.prepare("SELECT path FROM library_root WHERE library_id=?1") {
+            Ok(s) => s,
+            Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+        };
+        let rows = stmt
+            .query_map(params![lib], |r| r.get::<_, String>(0))
+            .map(|iter| {
+                iter.filter_map(Result::ok)
+                    .map(std::path::PathBuf::from)
+                    .collect::<Vec<_>>()
+            });
+        match rows {
+            Ok(v) => v,
+            Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+        }
+    };
+    let new = std::path::PathBuf::from(&req.path);
+    if let Err(msg) = library_rules::validate_root(&existing, &new) {
+        return api_err(StatusCode::CONFLICT, 2, msg);
+    }
+    let n = conn.execute(
+        "INSERT OR IGNORE INTO library_root (library_id, path) VALUES (?1, ?2)",
+        params![lib, req.path],
+    );
+    match n {
+        Ok(1) => StatusCode::NO_CONTENT.into_response(),
+        Ok(_) => api_err(StatusCode::CONFLICT, 2, "根目录已存在"),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
 /// 鉴权中间件：静态页公开；`/api/*` 需要 Bearer 或会话 Cookie。
 async fn require_auth(State(st): State<AppState>, req: Request, next: Next) -> Response {
     let path = req.uri().path().to_string();
@@ -396,6 +452,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/notifications", get(api_list_notifications))
         .route("/api/notifications/{id}/read", post(api_read_notification))
         .route("/api/trash", get(api_list_trash))
+        .route("/api/libraries/{id}/roots", post(api_add_root))
         .layer(middleware::from_fn_with_state(state.clone(), require_auth))
         .with_state(state)
 }
