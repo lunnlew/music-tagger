@@ -6,7 +6,7 @@
 //! - CSV 写 UTF-8 with BOM（Excel 打开不乱码）；
 //! - 导入默认「仅填空」，覆盖必须显式确认（复用 ConfirmedPatch 语义，见 lib.rs 调用方）。
 
-use rusqlite::{params, Connection};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,8 +18,16 @@ pub enum ExportFormat {
 }
 
 pub const CSV_FIELDS: &[&str] = &[
-    "path", "title", "artist", "album", "album_artist", "track", "disc", "year",
-    "genre", "duration_ms",
+    "path",
+    "title",
+    "artist",
+    "album",
+    "album_artist",
+    "track",
+    "disc",
+    "year",
+    "genre",
+    "duration_ms",
 ];
 
 /// Excel 公式注入防护：危险前缀加单引号。
@@ -86,11 +94,19 @@ fn track_row(conn: &Connection) -> rusqlite::Result<Vec<Vec<String>>> {
 pub fn export_csv(conn: &Connection, fields: &[&str]) -> rusqlite::Result<String> {
     let rows = track_row(conn)?;
     let mut out = String::from("\u{feff}");
-    out.push_str(&csv_line(&fields.iter().map(|s| s.to_string()).collect::<Vec<_>>()));
+    out.push_str(&csv_line(
+        &fields.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+    ));
     out.push('\n');
-    let idx: Vec<usize> = fields.iter().map(|f| CSV_FIELDS.iter().position(|c| c == f).unwrap_or(0)).collect();
+    let idx: Vec<usize> = fields
+        .iter()
+        .map(|f| CSV_FIELDS.iter().position(|c| c == f).unwrap_or(0))
+        .collect();
     for r in &rows {
-        let line: Vec<String> = idx.iter().map(|&i| r.get(i).cloned().unwrap_or_default()).collect();
+        let line: Vec<String> = idx
+            .iter()
+            .map(|&i| r.get(i).cloned().unwrap_or_default())
+            .collect();
         out.push_str(&csv_line(&line));
         out.push('\n');
     }
@@ -261,10 +277,7 @@ fn norm_rel(rel: &str, remap: &Option<(String, String)>) -> String {
 }
 
 /// 生成导入计划（不落库；落库由 lib.rs 的 commit 走确认语义）。
-pub fn plan_import(
-    conn: &Connection,
-    req: &CsvImportReq,
-) -> anyhow::Result<ImportPlan> {
+pub fn plan_import(conn: &Connection, req: &CsvImportReq) -> anyhow::Result<ImportPlan> {
     let rows = parse_csv(&req.content);
     if rows.is_empty() {
         anyhow::bail!("CSV 为空");
@@ -278,12 +291,19 @@ pub fn plan_import(
     if col_index.is_empty() {
         anyhow::bail!("列映射为空：没有列被映射");
     }
-    let mut plan = ImportPlan { rows: vec![], update: 0, create: 0, skip: 0 };
+    let mut plan = ImportPlan {
+        rows: vec![],
+        update: 0,
+        create: 0,
+        skip: 0,
+    };
     for raw in &rows[1..] {
         let mut fields: std::collections::HashMap<String, Option<String>> = Default::default();
         let mut csv_path = String::new();
         for (i, col) in header.iter().enumerate() {
-            let Some(target) = req.column_map.get(col.trim()) else { continue };
+            let Some(target) = req.column_map.get(col.trim()) else {
+                continue;
+            };
             let val = raw.get(i).cloned().unwrap_or_default();
             if target == "path" {
                 csv_path = val;
@@ -301,22 +321,23 @@ pub fn plan_import(
         };
 
         // 按 path_key 再按字段匹配
-        let path_match: Option<String> = local_rel
-            .as_ref()
-            .and_then(|p| {
-                conn.query_row(
-                    "SELECT rel_path FROM track WHERE path_key = ?1",
-                    params![p.to_lowercase()],
-                    |r| r.get(0),
-                )
-                .ok()
-            });
+        let path_match: Option<String> = local_rel.as_ref().and_then(|p| {
+            conn.query_row(
+                "SELECT rel_path FROM track WHERE path_key = ?1",
+                params![p.to_lowercase()],
+                |r| r.get(0),
+            )
+            .ok()
+        });
         let (local, matched, action) = match path_match {
             Some(lp) => (Some(lp), "exact".to_string(), "update".to_string()),
             None => {
                 // 字段匹配：title+artist+album 命中
                 let t = fields.get("title").and_then(|v| v.as_deref()).unwrap_or("");
-                let a = fields.get("artist").and_then(|v| v.as_deref()).unwrap_or("");
+                let a = fields
+                    .get("artist")
+                    .and_then(|v| v.as_deref())
+                    .unwrap_or("");
                 let al = fields.get("album").and_then(|v| v.as_deref()).unwrap_or("");
                 if !t.is_empty() && !a.is_empty() && !al.is_empty() {
                     let hit = conn
@@ -404,15 +425,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let conn = mt_db::open_migrated(dir.join("t.db")).unwrap();
-        conn.execute("INSERT INTO library (name, base_dir) VALUES ('主库','/music')", [])
-            .unwrap();
+        conn.execute(
+            "INSERT INTO library (name, base_dir) VALUES ('主库','/music')",
+            [],
+        )
+        .unwrap();
         conn.execute(
             "INSERT INTO track (library_id, path_key, rel_path) VALUES (1,'a.flac','a.flac')",
             [],
         )
         .unwrap();
         let req = CsvImportReq {
-            content: "\u{feff}path,name,artist\r\na.flac,以父之名,周杰伦\r\nb.flac,晴天,周杰伦".to_string(),
+            content: "\u{feff}path,name,artist\r\na.flac,以父之名,周杰伦\r\nb.flac,晴天,周杰伦"
+                .to_string(),
             column_map: [
                 ("path".to_string(), "path".to_string()),
                 ("name".to_string(), "title".to_string()),
@@ -440,8 +465,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let conn = mt_db::open_migrated(dir.join("t.db")).unwrap();
-        conn.execute("INSERT INTO library (name, base_dir) VALUES ('主库','/music')", [])
-            .unwrap();
+        conn.execute(
+            "INSERT INTO library (name, base_dir) VALUES ('主库','/music')",
+            [],
+        )
+        .unwrap();
         conn.execute(
             "INSERT INTO track (library_id, path_key, rel_path) VALUES (1,'/music/a.flac','/music/a.flac')",
             [],
@@ -449,9 +477,12 @@ mod tests {
         .unwrap();
         let req = CsvImportReq {
             content: "path,name\r\nmusic/a.flac,以父之名\r\nother/b.flac,晴天".to_string(),
-            column_map: [("path".to_string(), "path".to_string()), ("name".to_string(), "title".to_string())]
-                .into_iter()
-                .collect(),
+            column_map: [
+                ("path".to_string(), "path".to_string()),
+                ("name".to_string(), "title".to_string()),
+            ]
+            .into_iter()
+            .collect(),
             conflict: "fill".to_string(),
             root_remap: Some(("music".to_string(), "/music".to_string())),
         };

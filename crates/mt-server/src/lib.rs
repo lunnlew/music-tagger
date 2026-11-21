@@ -28,8 +28,8 @@ pub use auth::{Auth, AuthError};
 pub use automation::{
     AutomationSnapshot, force_suspend, record_manual_check, record_sample, state_after,
 };
+pub use io::{CsvImportReq, ExportFormat, plan_import};
 pub use jobs::{JobCtl, JobError, JobHub};
-pub use io::{plan_import, CsvImportReq, ExportFormat};
 pub use locks::{
     LockKind, LockRow, LockScope, acquire, can_release, disk_headroom_ok, effective_locks,
     is_locked, purge_expired, release,
@@ -308,7 +308,10 @@ async fn api_export(State(st): State<AppState>, Json(req): Json<ExportReq>) -> R
     }
 }
 
-async fn api_import_plan(State(st): State<AppState>, Json(req): Json<io::CsvImportReq>) -> Response {
+async fn api_import_plan(
+    State(st): State<AppState>,
+    Json(req): Json<io::CsvImportReq>,
+) -> Response {
     let conn = st.db.lock().unwrap();
     match io::plan_import(&conn, &req) {
         Ok(plan) => Json(plan).into_response(),
