@@ -1,3 +1,15 @@
+//! mt-core: 领域模型、打分、模板、版本语义。spec/SPEC-m-core.md
+//!
+//! 依赖规则：本 crate 不依赖 IO / DB / HTTP / UI。
+
 #![forbid(unsafe_code)]
 
-//! mt-core: Domain model, scoring, templates, version semantics. spec/SPEC-m-core.md
+pub mod diff;
+pub mod ids;
+pub mod model;
+
+pub use diff::{apply, diff, ApplyError};
+pub use ids::{AlbumId, CommitId, LibraryId, TrackId, VersionId};
+pub use model::{
+    apply_confirmed, ConfirmSource, ConfirmedPatch, Field, FieldChange, TagPatch, TagSet,
+};
