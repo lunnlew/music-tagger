@@ -3,8 +3,6 @@
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 
-use tauri::Manager;
-
 /// 内嵌服务端口：本地回环，仅本机可访问。
 const EMBED_PORT: u16 = 18081;
 
@@ -18,7 +16,7 @@ fn main() {
             let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, EMBED_PORT));
             let data = data_dir();
             let dist = dist_dir();
-            if let Err(e) = mt_server::run_server(addr, data, None, false, dist) {
+            if let Err(e) = rt.block_on(mt_server::run_server(addr, data, None, false, dist)) {
                 eprintln!("embedded mt-server failed: {e}");
             }
         })

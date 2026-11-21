@@ -2408,6 +2408,8 @@ dependencies = [
  "anyhow",
  "clap",
  "mt-eval",
+ "mt-scan",
+ "mt-tagger",
 ]
 
 [[package]]

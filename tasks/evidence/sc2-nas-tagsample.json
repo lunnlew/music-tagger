@@ -1,0 +1,16 @@
+﻿{
+  "sc": "SC2/SC5",
+  "mode": "dry-run 只读（零写入）",
+  "sampled": 600,
+  "ok": 542,
+  "unreadable": 58,
+  "missing": { "title": 1, "artist": 1, "album": 15, "album_pct": 0.025 },
+  "suspects_fffd": 0,
+  "err_breakdown": { "invalid_frame_mpeg": 56, "no_recognizable_tag": 2 },
+  "wall_s": 632,
+  "insight": [
+    "~2.5% 缺专辑 → 正是 L1 只补空的真实目标",
+    "invalid frame 常见于中文资源站转码 mp3：应归类为完整性风险而非 NoTag（观察，不改 model）",
+    "抽样内无 U+FFFD 编码坏点"
+  ]
+}

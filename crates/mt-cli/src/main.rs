@@ -12,6 +12,23 @@ struct Cli {
 enum Cmd {
     /// 版本信息
     Version,
+    /// 扫描目录（不写库，纯报告）
+    Scan {
+        /// 库根目录
+        #[arg(long)]
+        dir: String,
+    },
+
+    /// 抽样读标签（只读 dry-run，零写入）
+    Tags {
+        /// 音频目录
+        #[arg(long)]
+        dir: String,
+        /// 抽样上限
+        #[arg(long, default_value_t = 2000)]
+        sample: usize,
+    },
+
     /// 跑金标门禁（等价 mt-eval gate）
     EvalGate {
         /// golden 目录
@@ -27,6 +44,96 @@ fn main() -> anyhow::Result<()> {
             println!("music-tagger cli {}", env!("CARGO_PKG_VERSION"));
             println!("server {} · web {}", mt_server_version(), web_version());
         }
+        Cmd::Scan { dir } => {
+            let root = std::path::PathBuf::from(&dir);
+            let t = std::time::Instant::now();
+            let prev = std::collections::HashMap::new();
+            let (entries, skipped, stats) =
+                mt_scan::scan(&root, &mt_scan::ScanRules::default(), &prev);
+            println!(
+                "scanned files={} skipped={} entries={}",
+                stats.files,
+                skipped.len(),
+                entries.len()
+            );
+            println!("elapsed={:?}", t.elapsed());
+        }
+        Cmd::Tags { dir, sample } => {
+            // 边遍历边取前 sample 个音频（避免先全量扫 10 万文件）
+            let root = std::path::PathBuf::from(&dir);
+            let mut audio: Vec<std::path::PathBuf> = Vec::new();
+            let mut stack = vec![root.clone()];
+            'walk: while let Some(dir_p) = stack.pop() {
+                let Ok(rd) = std::fs::read_dir(&dir_p) else {
+                    continue;
+                };
+                for ent in rd.flatten() {
+                    let p = ent.path();
+                    if p.is_dir() {
+                        stack.push(p);
+                    } else if is_audio(&p) {
+                        audio.push(p);
+                        if audio.len() >= sample {
+                            break 'walk;
+                        }
+                    }
+                }
+            }
+            let mut ok = 0usize;
+            let mut missing_title = 0usize;
+            let mut missing_artist = 0usize;
+            let mut missing_album = 0usize;
+            let mut suspect: Vec<(String, String)> = Vec::new();
+            for path in &audio {
+                match mt_tagger::read::read_file(path) {
+                    Ok(r) => {
+                        ok += 1;
+                        if r.tags
+                            .title
+                            .as_ref()
+                            .map(|s| s.trim().is_empty())
+                            .unwrap_or(true)
+                        {
+                            missing_title += 1;
+                        }
+                        if r.tags
+                            .artist
+                            .as_ref()
+                            .map(|s| s.trim().is_empty())
+                            .unwrap_or(true)
+                        {
+                            missing_artist += 1;
+                        }
+                        if r.tags
+                            .album
+                            .as_ref()
+                            .map(|s| s.trim().is_empty())
+                            .unwrap_or(true)
+                        {
+                            missing_album += 1;
+                        }
+                        if let Some(t) = &r.tags.title
+                            && t.contains(char::REPLACEMENT_CHARACTER)
+                        {
+                            suspect.push((path.display().to_string(), t.clone()));
+                        }
+                    }
+                    Err(e2) => println!("ERR {e2} :: {}", path.display()),
+                }
+            }
+            println!(
+                "sampled={} ok={} missing_title={} missing_artist={} missing_album={}",
+                audio.len(),
+                ok,
+                missing_title,
+                missing_artist,
+                missing_album
+            );
+            println!("suspects={}", suspect.len());
+            for (p, t) in suspect.iter().take(10) {
+                println!("  SUSPECT {p} :: {t}");
+            }
+        }
         Cmd::EvalGate { set } => {
             let dir = std::path::Path::new(&set);
             let rep = mt_eval::run_gate(dir)?;
@@ -37,6 +144,18 @@ fn main() -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+fn is_audio(p: &std::path::Path) -> bool {
+    p.extension()
+        .and_then(|x| x.to_str())
+        .map(|x| {
+            matches!(
+                x.to_lowercase().as_str(),
+                "flac" | "mp3" | "m4a" | "wma" | "ogg" | "opus" | "wav"
+            )
+        })
+        .unwrap_or(false)
 }
 
 fn mt_server_version() -> &'static str {

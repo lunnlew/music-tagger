@@ -17,7 +17,7 @@ pub fn setup(app: &tauri::App) -> tauri::Result<()> {
     let icon = app
         .default_window_icon()
         .cloned()
-        .ok_or_else(|| tauri::Error::InvalidIcon)?;
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "缺少默认窗口图标"))?;
 
     TrayIconBuilder::with_id("main-tray")
         .icon(icon)
@@ -30,10 +30,10 @@ pub fn setup(app: &tauri::App) -> tauri::Result<()> {
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
-            if let tauri::tray::TrayIconEvent::Click { button, .. } = event {
-                if button == tauri::tray::MouseButton::Left {
-                    reveal(tray.app_handle());
-                }
+            if let tauri::tray::TrayIconEvent::Click { button, .. } = event
+                && button == tauri::tray::MouseButton::Left
+            {
+                reveal(tray.app_handle());
             }
         })
         .build(app)?;

@@ -1,0 +1,12 @@
+﻿{
+  "sc": "SC2",
+  "source": "\\\\192.168.3.10\\usbshare1\\backup-20261121\\music (只读分析，零写入)",
+  "files_total": 99128,
+  "audio": {
+    "mp3": 41914, "flac": 18101, "m4a": 1325, "wav": 485, "wma": 434, "ape": 55,
+    "mkv_video": 445
+  },
+  "sidecar": { "jpg_cover": 18554, "lrc_lyrics": 17750 },
+  "inventory_elapsed_s": 285,
+  "note": "SMB + PowerShell 只读盘点；tag 抽样分析结果见下一个证据（运行中）"
+}

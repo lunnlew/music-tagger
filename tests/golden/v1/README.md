@@ -20,6 +20,11 @@
 2. 决策标注与「把这个 release 灌给 decide 应得到什么」一致：期望 release 必须是候选里对的那个。
 3. 干扰项由 mt-eval 确定性生成（冒名合辑 / 现场版 1/3 曲目），改动需重跑 gate。
 
+## 歧义样例（ambiguous.jsonl）
+- 4 条 `decision=review`：低可信度 / 缺标题 / 艺术家错 / 专辑+年份错 —— 专打 decide 的阈值与 margin 边界
+- 2 条 `decision=auto` 近邻：短专辑（2 轨）仍应自动采用
+- 门禁对 ambiguous 的要求：**failures 必须 0**（任何歧义/近邻误判即失败）
+
 ## 门禁
 `cargo run -p mt-eval -- gate`，训练集 auto recall < 0.95 即失败（CI 用）。
 当前基线（2026-11-21）：15 张 / train 12 / holdout 3 / recall 1.000。
