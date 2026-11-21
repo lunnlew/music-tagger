@@ -1,5 +1,8 @@
 import { useEffect, useRef } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
+import { tracksApi } from "../../api/client";
+import type { MockTrack } from "./mockTracks";
 import { LibrarySwitcher } from "../../components/LibrarySwitcher";
 import { OfflineBanner } from "../../components/OfflineBanner";
 import { useLibrary } from "../../state/library";
@@ -19,9 +22,30 @@ export function LibraryPage() {
   const [sp] = useSearchParams();
   const { current } = useLibrary();
   const all = sp.has("all");
-  // 多库：主库/古典用设计演示专辑；离线库只读浏览（真实数据接线随 API）
-  const tracks = all ? mockTracks(50_000) : DESIGN_ALBUM;
-  void current;
+  // 真实数据优先：/api/tracks?library_id；失败（未登录/开发环境）回退设计演示
+  const q = useQuery({
+    queryKey: ["tracks", current.id],
+    queryFn: () => tracksApi.list(current.id, 0, 500),
+    retry: 1,
+    enabled: !all,
+  });
+  const real = q.data?.items ?? null;
+  const tracks: MockTrack[] = all
+    ? mockTracks(50_000)
+    : real
+      ? real.map((t, i) => ({
+          id: t.id,
+          title: t.title || "—",
+          artist: t.artist || "",
+          album: t.album || "",
+          track: t.track_no || i + 1,
+          durationSec: t.duration_sec,
+          status: t.title && t.artist ? ("matched" as const) : ("none" as const),
+          source: "",
+        }))
+      : DESIGN_ALBUM;
+  const live = q.data !== undefined && !all;
+  const total = q.data?.total ?? (all ? 50_000 : 11);
 
   const benchRef = useRef(false);
   useEffect(() => {
@@ -106,8 +130,8 @@ export function LibraryPage() {
         <main className="panel panel-solid">
           <div className="table-head">
             <div>
-              <h1>叶惠美</h1>
-              <div className="sub">周杰伦 · 2003 · 11 首 · FLAC 16bit/44.1kHz</div>
+              <h1>{live ? `${current.name} · ${total} 首` : "叶惠美"}</h1>
+              <div className="sub">{live ? `库 ID ${current.id} · 来自 /api/tracks` : "周杰伦 · 2003 · 11 首 · FLAC 16bit/44.1kHz"}</div>
             </div>
             <div className="filters">
               <button className="chip active">全部 11</button>
@@ -120,8 +144,8 @@ export function LibraryPage() {
 
           <div className="table-foot">
             <span>
-              共 <b style={{ color: "var(--text)" }}>{all ? "50,000" : "11"}</b>{" "}
-              {all ? "首" : "首 · 47 分 12 秒"}
+              共 <b style={{ color: "var(--text)" }}>{all ? "50,000" : live ? total : "11"}</b>{" "}
+              {all ? "首" : live ? "首" : "首 · 47 分 12 秒"}
             </span>
             <span>2 首待确认 · 1 首写入失败</span>
             <span className="spacer" />
