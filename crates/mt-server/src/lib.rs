@@ -5,6 +5,7 @@
 mod auth;
 mod automation;
 mod jobs;
+mod locks;
 mod policy;
 mod review;
 mod watch;
@@ -26,6 +27,10 @@ pub use auth::{Auth, AuthError};
 pub use jobs::{JobCtl, JobError, JobHub};
 pub use automation::{force_suspend, record_manual_check, record_sample, state_after, AutomationSnapshot};
 pub use policy::{decide, Action, Level, PolicyInput};
+pub use locks::{
+    acquire, can_release, disk_headroom_ok, effective_locks, is_locked, purge_expired, release,
+    LockKind, LockRow, LockScope,
+};
 pub use review::{add as add_review, budget_for, ReviewError};
 pub use watch::{PollWatcher, WatchCfg, WatchEvent};
 use mt_api::{ApiError, JobDto, TrackDto, TrackPage};
