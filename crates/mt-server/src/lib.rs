@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod auth;
+mod jobs;
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -18,6 +19,7 @@ use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 
 pub use auth::{Auth, AuthError};
+pub use jobs::{JobCtl, JobError, JobHub};
 use mt_api::{ApiError, JobDto, TrackDto, TrackPage};
 
 #[derive(Clone)]
@@ -27,6 +29,7 @@ pub struct AppState {
     pub read_only: bool,
     pub db: Arc<Mutex<Connection>>,
     pub auth: Arc<Auth>,
+    pub jobs: JobHub,
 }
 
 fn api_err(status: StatusCode, code: u32, msg: impl Into<String>) -> Response {
@@ -166,6 +169,66 @@ async fn get_job(State(st): State<AppState>, AxumPath(id): AxumPath<i32>) -> Res
     }
 }
 
+#[derive(Debug, Deserialize)]
+struct CreateJobReq {
+    kind: String,
+    steps: Option<i64>,
+}
+
+async fn create_job(State(st): State<AppState>, Json(req): Json<CreateJobReq>) -> Response {
+    if req.kind != "demo" {
+        return api_err(StatusCode::BAD_REQUEST, 2, "未知任务类型");
+    }
+    let steps = req.steps.unwrap_or(100).clamp(1, 10_000);
+    let hub = st.jobs.clone();
+    let spawned = hub.spawn("demo", steps, move |ctl| async move {
+        for _ in 0..steps {
+            ctl.checkpoint().await?;
+            ctl.advance(1);
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        Ok(())
+    });
+    match spawned {
+        Ok(id) => Json(serde_json::json!({ "id": id })).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+async fn job_pause(State(st): State<AppState>, AxumPath(id): AxumPath<i32>) -> StatusCode {
+    st.jobs.pause(id);
+    StatusCode::NO_CONTENT
+}
+
+async fn job_resume(State(st): State<AppState>, AxumPath(id): AxumPath<i32>) -> StatusCode {
+    st.jobs.resume(id);
+    StatusCode::NO_CONTENT
+}
+
+async fn job_cancel(State(st): State<AppState>, AxumPath(id): AxumPath<i32>) -> StatusCode {
+    st.jobs.cancel(id);
+    StatusCode::NO_CONTENT
+}
+
+/// SSE 进度流（100ms 节流来自 JobCtl）。
+async fn events(
+    State(st): State<AppState>,
+) -> axum::response::sse::Sse<
+    impl tokio_stream::Stream<
+        Item = Result<axum::response::sse::Event, std::convert::Infallible>,
+    >,
+> {
+    use tokio_stream::StreamExt;
+    let rx = st.jobs.subscribe();
+    let stream = tokio_stream::wrappers::BroadcastStream::new(rx).filter_map(|r| match r {
+        Ok(ev) => serde_json::to_string(&ev)
+            .ok()
+            .map(|json| Ok(axum::response::sse::Event::default().data(json))),
+        Err(_) => None,
+    });
+    axum::response::sse::Sse::new(stream).keep_alive(axum::response::sse::KeepAlive::default())
+}
+
 /// 鉴权中间件：静态页公开；`/api/*` 需要 Bearer 或会话 Cookie。
 async fn require_auth(State(st): State<AppState>, req: Request, next: Next) -> Response {
     let path = req.uri().path().to_string();
@@ -193,7 +256,12 @@ pub fn router(state: AppState) -> Router {
         .route("/healthz", get(healthz))
         .route("/api/login", post(login))
         .route("/api/tracks", get(list_tracks))
+        .route("/api/jobs", post(create_job))
         .route("/api/jobs/{id}", get(get_job))
+        .route("/api/jobs/{id}/pause", post(job_pause))
+        .route("/api/jobs/{id}/resume", post(job_resume))
+        .route("/api/jobs/{id}/cancel", post(job_cancel))
+        .route("/api/events", get(events))
         .layer(middleware::from_fn_with_state(state.clone(), require_auth))
         .with_state(state)
 }
@@ -280,12 +348,14 @@ pub async fn run_server(
         tracing::warn!("loopback without credentials: auth disabled (dev mode)");
     }
 
+    let db = Arc::new(Mutex::new(conn));
     let state = AppState {
         data_dir,
         music_dir,
         read_only,
-        db: Arc::new(Mutex::new(conn)),
+        db: db.clone(),
         auth: Arc::new(Auth::new(token, password, permissive)),
+        jobs: JobHub::new(db),
     };
 
     let app = router_with_static(state, dist);
@@ -304,12 +374,14 @@ mod tests {
 
     fn state(dir: &Path, auth: Auth) -> AppState {
         let conn = mt_db::open_migrated(dir.join("t.db")).unwrap();
+        let db = Arc::new(Mutex::new(conn));
         AppState {
             data_dir: dir.to_path_buf(),
             music_dir: None,
             read_only: false,
-            db: Arc::new(Mutex::new(conn)),
+            db: db.clone(),
             auth: Arc::new(auth),
+            jobs: JobHub::new(db),
         }
     }
 
@@ -373,6 +445,73 @@ mod tests {
         assert_eq!(res.status(), StatusCode::OK);
         let body = body_json(res).await;
         assert!(body.contains("\"total\":0"), "{body}");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[tokio::test]
+    async fn demo_job_runs_and_finishes() {
+        let d = tmp("job");
+        let app = router(state(&d, Auth::new(Some("t".into()), None, false)));
+
+        let created = app
+            .clone()
+            .oneshot(
+                HttpRequest::post("/api/jobs")
+                    .header("authorization", "Bearer t")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(r#"{"kind":"demo","steps":5}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(created.status(), StatusCode::OK);
+        let body = body_json(created).await;
+        let id: i32 = body
+            .split("\"id\":")
+            .nth(1)
+            .and_then(|s| s.split(|c: char| !c.is_ascii_digit()).next())
+            .and_then(|s| s.parse().ok())
+            .expect("job id");
+
+        let mut done = false;
+        for _ in 0..100 {
+            let res = app
+                .clone()
+                .oneshot(
+                    HttpRequest::get(format!("/api/jobs/{id}"))
+                        .header("authorization", "Bearer t")
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let b = body_json(res).await;
+            if b.contains("\"status\":\"done\"") {
+                done = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        assert!(done, "demo 任务应完成");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[tokio::test]
+    async fn events_endpoint_is_sse() {
+        let d = tmp("sse");
+        let app = router(state(&d, Auth::new(Some("t".into()), None, false)));
+        let res = app
+            .oneshot(
+                HttpRequest::get("/api/events")
+                    .header("authorization", "Bearer t")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let ct = res.headers().get("content-type").unwrap().to_str().unwrap();
+        assert!(ct.starts_with("text/event-stream"), "{ct}");
         let _ = std::fs::remove_dir_all(d);
     }
 

@@ -98,7 +98,10 @@
   - 生成 web/src/api/types.gen.ts；前端类型化助手；tsc 通过
 - [x] T27 m-server 路由 / 鉴权 / 静态资源（ego-browser 验 Cookie 登录与伪造 Origin 的 CSRF）
   - 鉴权单元 3 + 集成 5：401/403/会话/Cookie/CSRF/SPA 深链；发现并补 schema v3（duration_sec 存不了）
-- [ ] T28 任务系统（队列 / SSE / 暂停取消 / 断点 / 心跳）
+- [x] T28 任务系统（队列 / SSE / 暂停取消 / 断点 / 心跳）
+  - JobHub：spawn/暂停/恢复/取消；100ms 节流事件；心跳 10s 写库；完成释放控制块
+  - /api/jobs（demo）、/api/jobs/{id}、pause/resume/cancel、/api/events（SSE）
+  - 13 测试：完成后释放、暂停进度停滞、取消落 cancelled；容器 clippy 绿
 - [ ] T29 评审队列（排序 / 聚合 / 噪声预算）
 - [ ] T30 抽检与熔断（Wilson + 状态机）
 - [ ] T31 自动化策略 L0–L3 + watch
