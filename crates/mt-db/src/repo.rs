@@ -14,6 +14,8 @@ pub enum RepoError {
     Sql(#[from] rusqlite::Error),
     #[error("json 错误: {0}")]
     Json(#[from] serde_json::Error),
+    #[error("io 错误: {0}")]
+    Io(#[from] std::io::Error),
     #[error("版本 {0} 不存在（或不属于该曲目）")]
     VersionNotFound(i64),
 }
@@ -254,6 +256,77 @@ pub fn mark_fingerprint(
     Ok(())
 }
 
+/// 内容寻址存储：相同字节只存一份（zstd 压缩），引用计数 +1。
+pub fn store_blob(conn: &Connection, data: &[u8]) -> Result<String, RepoError> {
+    let hash = mt_core::stable_fnv1a_bytes(data);
+    let compressed = zstd::encode_all(data, 3)?;
+    conn.execute(
+        "INSERT INTO blob (hash, data, size, ref_count) VALUES (?1, ?2, ?3, 1)
+         ON CONFLICT(hash) DO UPDATE SET ref_count = blob.ref_count + 1",
+        params![hash, compressed, data.len() as i64],
+    )?;
+    Ok(hash)
+}
+
+/// 读回并解压。
+pub fn load_blob(conn: &Connection, hash: &str) -> Result<Vec<u8>, RepoError> {
+    let comp: Vec<u8> = conn.query_row(
+        "SELECT data FROM blob WHERE hash = ?1",
+        params![hash],
+        |r| r.get(0),
+    )?;
+    Ok(zstd::decode_all(&comp[..])?)
+}
+
+/// 引用减一（不立即删，等 GC）。
+pub fn release_blob(conn: &Connection, hash: &str) -> Result<(), RepoError> {
+    conn.execute(
+        "UPDATE blob SET ref_count = ref_count - 1 WHERE hash = ?1",
+        params![hash],
+    )?;
+    Ok(())
+}
+
+/// 清理无引用的 blob，返回删除条数。
+pub fn gc_blobs(conn: &Connection) -> Result<usize, RepoError> {
+    Ok(conn.execute("DELETE FROM blob WHERE ref_count <= 0", [])?)
+}
+
+/// blame：每个字段最后一次被改动的版本（新→旧扫描，首次命中即最近一次）。
+pub fn blame(conn: &Connection, track_id: TrackId) -> Result<Vec<(String, i64)>, RepoError> {
+    use std::collections::BTreeMap;
+
+    let mut stmt = conn.prepare(
+        "SELECT id, tags_json FROM tag_version WHERE track_id = ?1 ORDER BY id DESC",
+    )?;
+    let rows: Vec<(i64, String)> = stmt
+        .query_map(params![track_id.get()], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let mut seen: BTreeMap<String, i64> = BTreeMap::new();
+    for pair in rows.windows(2) {
+        let (newer_id, newer_json) = &pair[0];
+        let (_, older_json) = &pair[1];
+        let newer: TagSet = serde_json::from_str(newer_json)?;
+        let older: TagSet = serde_json::from_str(older_json)?;
+        for ch in mt_core::diff(&older, &newer).changes {
+            seen.entry(ch.field.key()).or_insert(*newer_id);
+        }
+    }
+
+    // 从最早版本就有、之后从未变过的字段 → 归最早的版本
+    if let Some((oldest_id, oldest_json)) = rows.last() {
+        let oldest: TagSet = serde_json::from_str(oldest_json)?;
+        for ch in mt_core::diff(&TagSet::default(), &oldest).changes {
+            if ch.to.is_some() {
+                seen.entry(ch.field.key()).or_insert(*oldest_id);
+            }
+        }
+    }
+
+    Ok(seen.into_iter().collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -393,8 +466,7 @@ mod tests {
     }
 
     #[test]
-    fn fingerprint_queue_is_background_ordered() {
-        let (p, conn) = fixture("fp");
+    fn fingerprint_queue_is_background_ordered() {        let (p, conn) = fixture("fp");
         // 造两个曲目
         for i in 0..2 {
             conn.execute(
@@ -418,6 +490,69 @@ mod tests {
         let after = fp_pending(&conn, None, 10).unwrap();
         assert!(!after.contains(&t1.get()));
         assert!(after.contains(&t2.get()));
+        drop(conn);
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn blob_is_deduped_compressed_and_gc_works() {
+        let (p, conn) = fixture("blob");
+        let data: Vec<u8> = b"cover-image-bytes".repeat(500);
+        let h1 = store_blob(&conn, &data).unwrap();
+        let h2 = store_blob(&conn, &data).unwrap();
+        assert_eq!(h1, h2, "相同内容必须同一 hash");
+
+        let n: i64 = conn
+            .query_row("SELECT count(*) FROM blob", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 1, "只存一份");
+        let refs: i64 = conn
+            .query_row("SELECT ref_count FROM blob WHERE hash=?1", params![h1], |r| r.get(0))
+            .unwrap();
+        assert_eq!(refs, 2);
+
+        assert_eq!(load_blob(&conn, &h1).unwrap(), data, "解压后必须字节一致");
+
+        release_blob(&conn, &h1).unwrap();
+        release_blob(&conn, &h1).unwrap();
+        assert_eq!(gc_blobs(&conn).unwrap(), 1);
+        let left: i64 = conn
+            .query_row("SELECT count(*) FROM blob", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 0);
+        drop(conn);
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn blame_finds_last_version_touching_each_field() {
+        let (p, conn) = fixture("blame");
+        let t = track(&conn);
+
+        let mk = |title: &str, artist: Option<&str>| TagSet {
+            title: Some(title.into()),
+            artist: artist.map(str::to_string),
+            album: Some("叶惠美".into()), // 始终不变
+            ..Default::default()
+        };
+
+        let c1 = create_commit(&conn, None, "user", None).unwrap();
+        save_version(&conn, t, c1, &mk("A", None)).unwrap();
+        let v1 = history(&conn, t, 10).unwrap()[0].version_id;
+
+        let c2 = create_commit(&conn, None, "user", None).unwrap();
+        save_version(&conn, t, c2, &mk("B", None)).unwrap();
+        let v2 = history(&conn, t, 10).unwrap()[0].version_id;
+
+        let c3 = create_commit(&conn, None, "policy:2", None).unwrap();
+        save_version(&conn, t, c3, &mk("B", Some("周杰伦"))).unwrap();
+        let v3 = history(&conn, t, 10).unwrap()[0].version_id;
+
+        let b: std::collections::BTreeMap<String, i64> =
+            blame(&conn, t).unwrap().into_iter().collect();
+        assert_eq!(b.get("title"), Some(&v2), "标题最后一次改动在 v2");
+        assert_eq!(b.get("artist"), Some(&v3), "艺术家最后一次改动在 v3");
+        assert_eq!(b.get("album"), Some(&v1), "从未变过的字段归属最早版本");
         drop(conn);
         let _ = std::fs::remove_file(p);
     }

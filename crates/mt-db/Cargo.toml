@@ -9,4 +9,5 @@ description = "SQLite schema, repositories, version chain. spec/SPEC-m-db.md"
 rusqlite.workspace = true
 thiserror.workspace = true
 serde_json.workspace = true
+zstd.workspace = true
 mt-core = { path = "../mt-core" }

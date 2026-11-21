@@ -19,7 +19,7 @@ pub use candidates::{
     decide, query_variants, score_album, AlbumScore, Decision, ReleaseCandidate,
 };
 pub use diff::{apply, diff, ApplyError};
-pub use hash::stable_fnv1a;
+pub use hash::{stable_fnv1a, stable_fnv1a_bytes};
 pub use ids::{AlbumId, CommitId, LibraryId, TrackId, VersionId};
 pub use model::{
     apply_confirmed, ConfirmSource, ConfirmedPatch, Field, FieldChange, TagPatch, TagSet,

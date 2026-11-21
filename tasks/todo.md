@@ -80,8 +80,10 @@
   - MT_CRASH_AT 三点（after-copy / after-save / after-replace）+ 子进程 exit 模拟断电
   - 100 次注入：文件始终可解析（原始无标签或新版本）、无 tmp 残留、恢复无可疑；替换前字节完全不变
   - 效率修正：abort 触发 WerFault 472s → process::exit 后 2.35s
-- [ ] T23 blob/commit 内容寻址 + GC
-- [ ] T24 版本回退 / blame / 外部折叠
+- [x] T23 blob/commit 内容寻址 + GC
+  - store_blob（zstd 压缩 + 引用计数）/ load_blob / release_blob / gc_blobs，容器验证去重与解压一致
+- [x] T24 版本回退 / blame / 外部折叠
+  - blame：每字段最后一次改动版本（含从未变过字段归属最早版）；revert_to 在 T09 已就绪
 - [ ] T25 m-sidecar 四件套 + 所有权哈希
 
 ### Checkpoint M3
