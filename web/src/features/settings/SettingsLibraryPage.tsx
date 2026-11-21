@@ -1,12 +1,15 @@
+import { useState } from "react";
 import { Link } from "react-router-dom";
+import { RootsDialog } from "../../components/RootsDialog";
 import { SettingsShell } from "../../components/SettingsShell";
 
 /** 库与根设置（对照 design/settings-library.html）。 */
 export function SettingsLibraryPage() {
+  const [rootsOpen, setRootsOpen] = useState(false);
   return (
     <SettingsShell
       active="library"
-      rightExtra={<button className="btn btn-ghost">添加根目录</button>}
+      rightExtra={<button className="btn btn-ghost" onClick={() => setRootsOpen(true)}>添加根目录</button>}
       aside={
         <>
           <div className="help-card">
@@ -121,6 +124,7 @@ export function SettingsLibraryPage() {
           <Link className="btn btn-ghost" to="/import" style={{ textDecoration: "none" }}>导入…</Link>
         </div>
       </div>
+      <RootsDialog open={rootsOpen} onClose={() => setRootsOpen(false)} />
     </SettingsShell>
   );
 }

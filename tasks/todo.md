@@ -172,7 +172,11 @@
 ## M7 · 交换与运维（1.5 周）
 - [ ] T46 导入导出全套（CSV / JSON / M3U8 / .mtlib + 安全）
 - [ ] T47 通知 / 托盘 / i18n / 回收区
-- [ ] T48 多库 UI 与跨库操作
+- [x] T48 多库 UI
+  - LibraryProvider（localStorage 持久化）+ 切换器弹层 + 离线横幅
+  - 侧栏库切换 active；ego 实测：切离线库横幅出现、切回消失、saved=3/1
+  - 根目录对话框：添加/去重/移除 + localStorage（ego 实测 D:\Music2 落盘）
+  - 桌面 compare 0.1% 无回归 与跨库操作
 
 ### Checkpoint M7
 - [ ] 换机迁移成功 · 删除可恢复 · 三端通知 / 托盘可用

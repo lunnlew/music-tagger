@@ -1,5 +1,8 @@
 import { useEffect, useRef } from "react";
 import { useSearchParams } from "react-router-dom";
+import { LibrarySwitcher } from "../../components/LibrarySwitcher";
+import { OfflineBanner } from "../../components/OfflineBanner";
+import { useLibrary } from "../../state/library";
 import { Appbar } from "../../components/Appbar";
 import { Statusbar } from "../../components/Statusbar";
 import { Btn } from "../../components/ui";
@@ -14,8 +17,11 @@ import { DESIGN_ALBUM, mockTracks } from "./mockTracks";
  */
 export function LibraryPage() {
   const [sp] = useSearchParams();
+  const { current } = useLibrary();
   const all = sp.has("all");
+  // 多库：主库/古典用设计演示专辑；离线库只读浏览（真实数据接线随 API）
   const tracks = all ? mockTracks(50_000) : DESIGN_ALBUM;
+  void current;
 
   const benchRef = useRef(false);
   useEffect(() => {
@@ -45,14 +51,7 @@ export function LibraryPage() {
   return (
     <>
       <Appbar>
-        <button className="lib-switch">
-          <span className="dot" />
-          主库
-          <span className="meta">12,480 首</span>
-          <svg width={12} height={12} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
-            <path d="m6 9 6 6 6-6" />
-          </svg>
-        </button>
+        <LibrarySwitcher />
 
         <div className="search">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round">
@@ -91,6 +90,8 @@ export function LibraryPage() {
           </svg>
         </button>
       </Appbar>
+
+      <OfflineBanner />
 
       <div className="mchips">
         <button className="chip active">全部 12,480</button>
