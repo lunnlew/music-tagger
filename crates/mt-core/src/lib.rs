@@ -4,12 +4,16 @@
 
 #![forbid(unsafe_code)]
 
+pub mod align;
 pub mod diff;
 pub mod ids;
 pub mod model;
+pub mod score;
 
+pub use align::{align, AlignResult, MAX_DURATION_DIFF};
 pub use diff::{apply, diff, ApplyError};
 pub use ids::{AlbumId, CommitId, LibraryId, TrackId, VersionId};
 pub use model::{
     apply_confirmed, ConfirmSource, ConfirmedPatch, Field, FieldChange, TagPatch, TagSet,
 };
+pub use score::{normalize, score, similarity, ScoreBreakdown, TrackMeta, Weights};
