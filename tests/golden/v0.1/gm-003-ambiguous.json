@@ -1,0 +1,23 @@
+{
+  "id": "gm-003",
+  "expected_release_id": "r-comp",
+  "local_tracks": [
+    { "title": "晴天", "artist": "周杰伦", "album": "叶惠美", "duration_sec": 269, "track_no": 3, "year": 2003, "source_trust": 0.0 }
+  ],
+  "candidates": [
+    {
+      "release_id": "r-original", "title": "叶惠美", "artist": "周杰伦", "year": 2003,
+      "track_count": 11, "source_trust": 0.95,
+      "tracks": [
+        { "title": "晴天", "artist": "周杰伦", "album": "叶惠美", "duration_sec": 269, "track_no": 3, "year": 2003, "source_trust": 0.0 }
+      ]
+    },
+    {
+      "release_id": "r-comp", "title": "叶惠美 (精选)", "artist": "周杰伦", "year": 2003,
+      "track_count": 11, "source_trust": 0.95,
+      "tracks": [
+        { "title": "晴天", "artist": "周杰伦", "album": "叶惠美", "duration_sec": 269, "track_no": 3, "year": 2003, "source_trust": 0.0 }
+      ]
+    }
+  ]
+}

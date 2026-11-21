@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 /// 参与打分的曲目元数据（本地或远端）。
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TrackMeta {
     pub title: Option<String>,
     pub artist: Option<String>,

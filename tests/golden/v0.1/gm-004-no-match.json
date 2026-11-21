@@ -1,0 +1,16 @@
+{
+  "id": "gm-004",
+  "expected_release_id": null,
+  "local_tracks": [
+    { "title": "某独立发行曲", "artist": "本地乐队", "album": "demo", "duration_sec": 200, "track_no": 1, "year": 2021, "source_trust": 0.0 }
+  ],
+  "candidates": [
+    {
+      "release_id": "r-distant", "title": "完全无关", "artist": "别人", "year": 1999,
+      "track_count": 12, "source_trust": 0.45,
+      "tracks": [
+        { "title": "另一首歌", "artist": "别人", "album": "别的", "duration_sec": 300, "track_no": 1, "year": 1999, "source_trust": 0.0 }
+      ]
+    }
+  ]
+}

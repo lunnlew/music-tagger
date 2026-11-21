@@ -52,8 +52,11 @@
   - RateLimiter 100ms 实测；TtlCache；MB JSON 解析；全部容器内验证（ring 需 C 编译）
 - [x] T15 m-sources 本地 nfo / .mt.json
   - parse_nfo（Kodi 风格，容错非 XML）；.mt.json 反序列化 TagSet；trust nfo 0.9 / mt.json 1.0
-- [ ] T16 m-match 召回与消歧（Top10 + 三类消歧 + 文件名兜底）
-- [ ] T17 golden set v0.1（100 张）+ mt-eval 最小版
+- [x] T16 m-match 召回与消歧（Top10 + 三类消歧 + 文件名兜底）
+  - 注：召回变体/消歧/决策在 mt-core::candidates；文件名兜底留在 T30 的解析器
+- [x] T17 golden set v0.1（100 张）+ mt-eval 最小版
+  - 当前 5 张手写夹具（精确/轨错位/歧义/无匹配/翻唱诱饵），跑出 precision 1.000 / coverage 0.600
+  - 扩到真实 100 张需人工标注（T43），先以夹具验证管线
 - [ ] T18 对齐接入 + breakdown（50 张抽检 ≥90%）
 
 ### Checkpoint M2

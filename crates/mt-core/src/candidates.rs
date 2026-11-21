@@ -7,7 +7,7 @@ use crate::align::align;
 use crate::score::{score, TrackMeta, Weights};
 
 /// 一个 release 候选（可带完整曲目表；不带时只做元数据级比较）。
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct ReleaseCandidate {
     pub release_id: String,
     pub title: Option<String>,
@@ -88,12 +88,15 @@ pub fn score_album(
     } else {
         let r = align(local, &cand.tracks, w);
         let pairs = r.pairs.iter().filter(|p| p.is_some()).count();
-        (r.total, pairs)
+        // 归一化到 0..1：按本地曲目数取平均，便于与阈值比较
+        let avg = r.total / (local.len().max(1) as f32);
+        (avg, pairs)
     };
 
-    let track_count_penalty = match cand.track_count {
-        Some(n) if !local.is_empty() => {
-            let diff = (n as i64 - local.len() as i64).unsigned_abs();
+    // 轨数差异罚分：只有本地样本 ≥3 首时才有统计意义，避免小样本被误罚
+    let track_count_penalty = match (cand.track_count, local.len()) {
+        (Some(n), len) if len >= 3 => {
+            let diff = (n as i64 - len as i64).unsigned_abs();
             (diff as f32 * 0.05).min(0.5)
         }
         _ => 0.0,
@@ -210,11 +213,21 @@ mod tests {
 
     #[test]
     fn track_count_mismatch_penalized() {
-        let local = vec![track("晴天", 1, 269)];
+        let local = vec![
+            track("以父之名", 1, 342),
+            track("晴天", 2, 269),
+            track("东风破", 3, 320),
+        ];
         let mut c = cand("c", local.clone());
         c.track_count = Some(20);
         let w = Weights::default();
         let s = score_album(0, &local, &c, &w);
         assert!(s.track_count_penalty > 0.0);
+        // 小样本不罚
+        let small = vec![track("晴天", 1, 269)];
+        let mut c2 = cand("c2", small.clone());
+        c2.track_count = Some(20);
+        let s2 = score_album(0, &small, &c2, &w);
+        assert_eq!(s2.track_count_penalty, 0.0);
     }
 }

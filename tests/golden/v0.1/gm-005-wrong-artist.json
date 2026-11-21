@@ -1,0 +1,26 @@
+{
+  "id": "gm-005",
+  "expected_release_id": "r-jay",
+  "local_tracks": [
+    { "title": "以父之名", "artist": "周杰伦", "album": "叶惠美", "duration_sec": 342, "track_no": 1, "year": 2003, "source_trust": 0.0 },
+    { "title": "晴天", "artist": "周杰伦", "album": "叶惠美", "duration_sec": 269, "track_no": 3, "year": 2003, "source_trust": 0.0 }
+  ],
+  "candidates": [
+    {
+      "release_id": "r-jay", "title": "叶惠美", "artist": "周杰伦", "year": 2003,
+      "track_count": 11, "source_trust": 0.95,
+      "tracks": [
+        { "title": "以父之名", "artist": "周杰伦", "album": "叶惠美", "duration_sec": 342, "track_no": 1, "year": 2003, "source_trust": 0.0 },
+        { "title": "晴天", "artist": "周杰伦", "album": "叶惠美", "duration_sec": 269, "track_no": 3, "year": 2003, "source_trust": 0.0 }
+      ]
+    },
+    {
+      "release_id": "r-cover", "title": "叶惠美 (翻唱)", "artist": "陶喆", "year": 2003,
+      "track_count": 20, "source_trust": 0.95,
+      "tracks": [
+        { "title": "以父之名", "artist": "陶喆", "album": "翻唱集", "duration_sec": 342, "track_no": 1, "year": 2003, "source_trust": 0.0 },
+        { "title": "晴天", "artist": "陶喆", "album": "翻唱集", "duration_sec": 269, "track_no": 3, "year": 2003, "source_trust": 0.0 }
+      ]
+    }
+  ]
+}

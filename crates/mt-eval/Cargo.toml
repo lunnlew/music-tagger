@@ -6,3 +6,8 @@ license.workspace = true
 description = "Golden-set evaluation. spec/SPEC-m-tooling.md"
 
 [dependencies]
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+mt-core = { path = "../mt-core" }
