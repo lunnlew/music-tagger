@@ -134,7 +134,10 @@
   - /match 1.7%（对齐表 11 行、候选 pill、偏差项+al-card 82%）
   - /review 1.2%（队列 chips+active、diff 表带 mini 徽标、打分 bars、J/K/A/R/S 键盘流、mbar）
   - 教训：match 右栏先凭想当然写了 kv 列表，对照后改用设计实际有的 al-card 结构
-- [ ] T37 /encoding /organize
+- [x] T37 /encoding /organize
+  - /encoding 0.9%（312/2204 检测卡 + det-bar + 7 行修复表 + 安全规则/执行后）
+  - /organize 0.3%（模板/变量/预览 + 9 行移动表 + 冲突处理/安全校验 4/4）
+  - 新坑：esbuild 用 %TEMP% 被沙箱拒（Access denied）→ 构建/开发时 TMP 指到 web/.tmp；整理请以后 npm build 前先设
 - [ ] T38 /history /jobs
 - [ ] T39 /import /import/map /export
 - [ ] T40 /locks /duplicates /trash

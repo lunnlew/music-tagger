@@ -5,6 +5,8 @@ import { LoginPage } from "./features/auth/LoginPage";
 import { OnboardingPage } from "./features/onboarding/OnboardingPage";
 import { MatchPage } from "./features/match/MatchPage";
 import { ReviewPage } from "./features/review/ReviewPage";
+import { EncodingPage } from "./features/encoding/EncodingPage";
+import { OrganizePage } from "./features/organize/OrganizePage";
 import { routes } from "./routes";
 
 /** 设置类页面按设计不显示状态栏；登录页无外壳（T34 替换）。 */
@@ -21,8 +23,10 @@ export function App() {
       <Route path="/onboarding" element={<OnboardingPage />} />
       <Route path="/match" element={<MatchPage />} />
       <Route path="/review" element={<ReviewPage />} />
+      <Route path="/encoding" element={<EncodingPage />} />
+      <Route path="/organize" element={<OrganizePage />} />
       {routes
-        .filter((r) => !["/library", "/login", "/onboarding", "/match", "/review"].includes(r.path))
+        .filter((r) => !["/library", "/login", "/onboarding", "/match", "/review", "/encoding", "/organize"].includes(r.path))
         .map((r) => (
           <Route
             key={r.path}

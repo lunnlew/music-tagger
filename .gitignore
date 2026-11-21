@@ -34,3 +34,4 @@ research/
 design/
 # Tauri 生成物
 crates/mt-app/gen/
+web/.tmp/
