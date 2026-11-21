@@ -12,7 +12,6 @@ use ts_rs::TS;
 
 /// 曲库列表行。
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../web/src/api/types.gen.ts")]
 pub struct TrackDto {
     pub id: i32,
     pub library_id: i32,
@@ -33,7 +32,6 @@ pub struct TrackDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../web/src/api/types.gen.ts")]
 pub struct TrackPage {
     pub items: Vec<TrackDto>,
     pub total: i32,
@@ -43,7 +41,6 @@ pub struct TrackPage {
 
 /// 字段变更（与 mt_core::FieldChange 对应，但用字符串键以保证契约稳定）。
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../web/src/api/types.gen.ts")]
 pub struct FieldChangeDto {
     /// 如 `title` / `album_artist` / `extra:MOOD`
     pub field: String,
@@ -53,7 +50,6 @@ pub struct FieldChangeDto {
 
 /// 决策来源。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../web/src/api/types.gen.ts")]
 #[serde(tag = "kind")]
 pub enum ConfirmSourceDto {
     User,
@@ -63,7 +59,6 @@ pub enum ConfirmSourceDto {
 
 /// 写请求：没有「直接改字段」的旁路（I10）。
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../web/src/api/types.gen.ts")]
 pub struct PatchRequest {
     pub track_id: i32,
     pub changes: Vec<FieldChangeDto>,
@@ -73,7 +68,6 @@ pub struct PatchRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../web/src/api/types.gen.ts")]
 pub struct WriteResultDto {
     pub track_id: i32,
     /// noop | written
@@ -83,7 +77,6 @@ pub struct WriteResultDto {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../web/src/api/types.gen.ts")]
 pub struct TrackMetaDto {
     pub title: Option<String>,
     pub artist: Option<String>,
@@ -95,14 +88,12 @@ pub struct TrackMetaDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../web/src/api/types.gen.ts")]
 pub struct ScoreItemDto {
     pub label: String,
     pub value: f32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../web/src/api/types.gen.ts")]
 pub struct CandidateDto {
     pub source: Option<String>,
     pub release_id: String,
@@ -116,7 +107,6 @@ pub struct CandidateDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../web/src/api/types.gen.ts")]
 pub struct JobDto {
     pub id: i32,
     /// scan | match | write | organize | import | export | fingerprint
@@ -134,7 +124,6 @@ pub struct JobDto {
 
 /// SSE 事件（进度流）。
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../web/src/api/types.gen.ts")]
 #[serde(tag = "type", content = "data")]
 pub enum SseEvent {
     JobProgress {
@@ -154,7 +143,6 @@ pub enum SseEvent {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../web/src/api/types.gen.ts")]
 pub struct ReviewItemDto {
     pub id: i32,
     pub track_id: i32,
@@ -166,7 +154,6 @@ pub struct ReviewItemDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(export, export_to = "../web/src/api/types.gen.ts")]
 pub struct ApiError {
     /// 0 成功 / 1 有失败 / 2 配置错 / 3 库离线（§30.5 语义）
     pub code: u32,
