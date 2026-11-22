@@ -364,9 +364,12 @@ pub fn run_batch(
         let mut stmt = conn.prepare(
             // 优先给「已有真实标签」的曲目算指纹：这些曲目能立刻进入刮削，
             // 用户几小时内就能看到成果；只剩推断标签的先排后面。
+            // MT_SCOPE_PREFIX 可把处理范围限定到某个目录（例如某个歌手的文件夹），
+            // 让用户先跑一部分验证效果，而不是等全库跑完。
             "SELECT t.id FROM track t
              LEFT JOIN tag g ON g.track_id = t.id
-             WHERE t.fp_status IS NULL OR t.fp_status = 'pending' OR t.fp_status = 'none'
+             WHERE (t.fp_status IS NULL OR t.fp_status = 'pending' OR t.fp_status = 'none')
+               AND (?2 = '' OR t.rel_path LIKE ?2 || '%')
              ORDER BY
                CASE WHEN g.track_id IS NOT NULL
                      AND coalesce(g.extras_json,'') NOT LIKE '%InferredFrom%'
@@ -375,7 +378,8 @@ pub fn run_batch(
                t.id
              LIMIT ?1",
         )?;
-        let it = stmt.query_map(params![limit], |r| r.get(0))?;
+        let scope = std::env::var("MT_SCOPE_PREFIX").unwrap_or_default();
+        let it = stmt.query_map(params![limit, scope], |r| r.get(0))?;
         it.filter_map(Result::ok).collect()
     };
     let mut rep = FpBatch::default();

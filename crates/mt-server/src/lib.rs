@@ -3496,13 +3496,21 @@ pub async fn run_server(
                         let mut out = Vec::new();
                         if let Ok(mut stmt) = conn.prepare(
                             "UPDATE track SET fp_status = 'claimed'
-                             WHERE id IN (SELECT id FROM track
-                                          WHERE fp_status IS NULL OR fp_status = 'pending'
-                                                OR fp_status = 'none'
-                                          ORDER BY id LIMIT ?1)
+                             WHERE id IN (SELECT t.id FROM track t
+                                          WHERE (t.fp_status IS NULL OR t.fp_status = 'pending'
+                                                 OR t.fp_status = 'none')
+                                            AND (?2 = '' OR t.rel_path LIKE ?2 || '%')
+                                          ORDER BY
+                                            CASE WHEN EXISTS (
+                                              SELECT 1 FROM tag g WHERE g.track_id = t.id
+                                                AND coalesce(g.extras_json,'') NOT LIKE '%InferredFrom%'
+                                                AND coalesce(g.extras_json,'') NOT LIKE '%UnreadableFormat%'
+                                            ) THEN 0 ELSE 1 END,
+                                            t.id
+                                          LIMIT ?1)
                              RETURNING id",
                         ) {
-                            if let Ok(rows) = stmt.query_map(params![threads as i64 * 8], |r| {
+                            if let Ok(rows) = stmt.query_map(params![threads as i64 * 8, std::env::var("MT_SCOPE_PREFIX").unwrap_or_default()], |r| {
                                 r.get::<_, i64>(0)
                             }) {
                                 out = rows.filter_map(Result::ok).collect();
@@ -3890,11 +3898,13 @@ fn read_head(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
                     };
                     conn.query_row(
                     "SELECT f.track_id FROM fingerprint f
+                     JOIN track t ON t.id = f.track_id
                      WHERE f.kind = 'chromaprint'
                        AND f.track_id % ?1 = ?2
+                       AND (?3 = '' OR t.rel_path LIKE ?3 || '%')
                        AND NOT EXISTS (SELECT 1 FROM scrape_proposal sp WHERE sp.track_id = f.track_id)
                      ORDER BY f.track_id LIMIT 1",
-                    params![shards, shard],
+                    params![shards, shard, std::env::var("MT_SCOPE_PREFIX").unwrap_or_default()],
                     |r| r.get(0),
                 )
                 .ok()
