@@ -5,7 +5,7 @@
 | SC | 验收标准 | 怎么验 | 状态 | 证据 |
 |---|---|---|---|---|
 | SC1 | 5 万首曲库冷启动 <800ms 可交互；表格滚动 ≥55fps | `web/scripts/bench-fps.mjs`（Playwright 无头，`/library?all&bench`） | ✔ 59.8–60.2fps | `tasks/evidence/t02-bench.json`、t35-library.json |
-| SC2 | 全量扫 5 万 <90s；增量无变化 <5s | `scripts/bench-scan.ps1`（5 万空文件，debug） | ✔ 6.07s（SC2 目标 90s）；真实 NAS 89,402 文件待跑完补记录 | `tasks/evidence/sc2-scan-bench.json` |
+| SC2 | 全量扫 5 万 <90s；增量无变化 <5s | `scripts/bench-scan.ps1` + release 二跑 | 全量 ✔ 38.4s（冷缓存，release）/6.07s（热，debug）；增量 ◐ 5.27s（差 0.27s，待接入 previous index） | `tasks/evidence/sc2-scan-bench.json`、`sc2-release-scan.json` |
 | SC3 | 100 次随机写/回退后状态与版本链一致 | mt-db 集成测试（save_version/revert_to/prune 循环） | ✔ 核心循环有测试 | mt-db 14 测试绿 |
 | SC4 | 崩溃注入 100 次 0 损坏 0 不可恢复 | `mt-tagger` crash 注入测试（`MT_CRASH_AT`，退出码注入） | ✔ 原子写 + journal（23 测试，1 ignored 崩溃子进程） | mt-tagger 测试绿 |
 | SC5 | 编码修复误改率 = 0；歧义 100% 进复核 | 编码探测测试（AM B IGUITY_THRESHOLD）+ 歧义样本用例 | ✔ 歧义不写已测（encoding.rs：分差<0.15 保留原值） | mt-tagger encoding 测试 |

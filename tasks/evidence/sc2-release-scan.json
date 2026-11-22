@@ -1,0 +1,11 @@
+﻿{
+  "sc": "SC2",
+  "binary": "target/release/mt-cli (release)",
+  "files": 50000,
+  "cold_full_scan_s": 38.4,
+  "warm_rescan_s": 5.27,
+  "target_full_s": 90,
+  "target_incremental_s": 5,
+  "verdict": "全量 ✔（38s < 90s）；增量 5.27s 未达 5s（差 0.27s，热缓存重扫；真增量需把 previous index 用起来——见下一条工单）",
+  "note": "debug 二进制同机房热缓存下全量 6.07s；release 冷缓存 38s 说明瓶颈是文件系统元数据而非 CPU"
+}
