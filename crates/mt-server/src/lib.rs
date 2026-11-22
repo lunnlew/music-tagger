@@ -777,7 +777,11 @@ async fn api_scrape_apply_all(State(st): State<AppState>) -> Response {
             let (status, keys): (String, Vec<(String, String)>) = {
                 let Ok(conn) = db.lock() else { break };
                 let st = conn
-                    .query_row("SELECT status FROM job WHERE id = ?1", params![job_id], |r| r.get(0))
+                    .query_row(
+                        "SELECT status FROM job WHERE id = ?1",
+                        params![job_id],
+                        |r| r.get(0),
+                    )
                     .unwrap_or_else(|_| "running".to_string());
                 let mut list = Vec::new();
                 if st == "running" {
@@ -786,9 +790,9 @@ async fn api_scrape_apply_all(State(st): State<AppState>) -> Response {
                          WHERE key LIKE 'scrape.prop.%' AND value NOT LIKE '%\"proposals\":[]%'
                          ORDER BY key LIMIT 1",
                     ) {
-                        if let Ok(rows) = stmt.query_map([], |r| {
-                            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-                        }) {
+                        if let Ok(rows) = stmt
+                            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                        {
                             list = rows.filter_map(Result::ok).collect();
                         }
                     }
@@ -810,21 +814,25 @@ async fn api_scrape_apply_all(State(st): State<AppState>) -> Response {
             let Some(track_id) = key.rsplit('.').next().and_then(|v| v.parse::<i64>().ok()) else {
                 continue;
             };
-            let changes: Vec<mt_api::FieldChangeDto> = serde_json::from_str::<serde_json::Value>(&value)
-                .ok()
-                .and_then(|v| v.get("proposals").and_then(|p| p.as_array()).cloned())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|p| {
-                            Some(mt_api::FieldChangeDto {
-                                field: p.get("field")?.as_str()?.to_string(),
-                                from: p.get("from").and_then(|f| f.as_str()).map(|s| s.to_string()),
-                                to: Some(p.get("to")?.as_str()?.to_string()),
+            let changes: Vec<mt_api::FieldChangeDto> =
+                serde_json::from_str::<serde_json::Value>(&value)
+                    .ok()
+                    .and_then(|v| v.get("proposals").and_then(|p| p.as_array()).cloned())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|p| {
+                                Some(mt_api::FieldChangeDto {
+                                    field: p.get("field")?.as_str()?.to_string(),
+                                    from: p
+                                        .get("from")
+                                        .and_then(|f| f.as_str())
+                                        .map(|s| s.to_string()),
+                                    to: Some(p.get("to")?.as_str()?.to_string()),
+                                })
                             })
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
+                            .collect()
+                    })
+                    .unwrap_or_default();
 
             let res = {
                 let Ok(conn) = db.lock() else { break };
@@ -966,7 +974,7 @@ async fn api_scrape_state(State(st): State<AppState>) -> Response {
         .unwrap_or(0);
     let with_props: i64 = conn
         .query_row(
-            "SELECT count(*) FROM preference WHERE key LIKE 'scrape.prop.%' AND value NOT LIKE '[]%'",
+            "SELECT count(*) FROM preference WHERE key LIKE 'scrape.prop.%' AND value NOT LIKE '%\"proposals\":[]%'",
             [],
             |r| r.get(0),
         )
