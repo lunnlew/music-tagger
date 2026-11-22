@@ -299,6 +299,8 @@ pub fn write_tags_inner(
         .and_then(|sd| crate::journal::snapshot(sd, path).ok().flatten());
     let j = ctx.journal.as_ref();
     let tmp = temp_path_for(path);
+    // 上一次写入被强杀时会留下 <file>.mtpart：先清掉，避免拿着残留临时文件继续写。
+    let _ = std::fs::remove_file(&tmp);
     let jid = j.and_then(|jj| jj.prepared(path, &tmp, snap.as_deref()).ok());
 
     // 所有错误路径：标记 aborted + 清理 tmp
