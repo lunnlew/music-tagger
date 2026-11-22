@@ -3314,6 +3314,7 @@ pub async fn run_server(
             {
                 return;
             }
+            tracing::info!("fingerprint worker started");
             let mut job_id: Option<i64> = None;
             loop {
                 let batch = {
@@ -3328,7 +3329,13 @@ pub async fn run_server(
                             continue;
                         }
                     };
-                    fingerprint::run_batch(&conn, music.as_deref(), 50).ok()
+                    match fingerprint::run_batch(&conn, music.as_deref(), 50) {
+                        Ok(b) => Some(b),
+                        Err(e) => {
+                            tracing::warn!(error = %e, "fingerprint batch failed");
+                            None
+                        }
+                    }
                 };
                 let Some(batch) = batch else {
                     std::thread::sleep(std::time::Duration::from_secs(5));
