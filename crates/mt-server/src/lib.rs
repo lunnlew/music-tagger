@@ -14,6 +14,7 @@ mod libraries;
 mod library_rules;
 mod locks;
 mod matcher;
+mod musicbrainz;
 mod notify;
 mod organize;
 mod patches;
@@ -723,6 +724,69 @@ struct AcoustidLookupReq {
     track_id: i64,
     #[serde(default)]
     force: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct ProposeReq {
+    track_id: i64,
+    /// 低于该分数不产出建议（AcoustID 置信度）
+    #[serde(default)]
+    min_score: Option<f64>,
+}
+
+/// 刮削提案：AcoustID 查录音 → MusicBrainz 取元数据 → 与本地标签比对出建议。
+/// 只读，不写标签；确认由单曲页的现有补丁流程完成。
+async fn api_scrape_propose(State(st): State<AppState>, Json(req): Json<ProposeReq>) -> Response {
+    let min_score = req.min_score.unwrap_or(0.85);
+    let db = st.db.clone();
+    let track_id = req.track_id;
+    let out = tokio::task::spawn_blocking(move || -> Result<serde_json::Value, String> {
+        let conn = db.lock().unwrap();
+        // 1) AcoustID（带缓存/限流）
+        let hit = acoustid::lookup(&conn, track_id, false)?;
+        if hit.score < min_score {
+            return Ok(serde_json::json!({
+                "ok": false,
+                "reason": "low_score",
+                "score": hit.score,
+                "message": format!("AcoustID 置信度 {:.0}% 低于阈值 {:.0}%，不建议自动采用", hit.score * 100.0, min_score * 100.0),
+            }));
+        }
+        let recording_id = hit.recording_id.clone().ok_or_else(|| {
+            "AcoustID 匹配到了录音，但没有返回 MusicBrainz recording id".to_string()
+        })?;
+        // 2) MusicBrainz（带缓存/限流）
+        let mb = musicbrainz::recording(&conn, &recording_id)?;
+        // 3) 与本地标签比对
+        let (title, artist, album, year): (Option<String>, Option<String>, Option<String>, Option<i32>) =
+            conn.query_row(
+                "SELECT title, artist, album, year FROM tag WHERE track_id = ?1",
+                params![track_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap_or((None, None, None, None));
+        let props = musicbrainz::proposals(
+            &mb,
+            title.as_deref(),
+            artist.as_deref(),
+            album.as_deref(),
+            year,
+        );
+        Ok(serde_json::json!({
+            "ok": true,
+            "acoustid": { "id": hit.acoustid_id, "score": hit.score },
+            "recording_id": mb.recording_id,
+            "musicbrainz": { "title": mb.title, "artist": mb.artist, "album": mb.album, "year": mb.year },
+            "proposals": props,
+            "changed": !props.is_empty(),
+        }))
+    })
+    .await;
+    match out {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_GATEWAY, 3, e),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
 }
 
 async fn api_acoustid_lookup(
@@ -2082,6 +2146,7 @@ pub fn router(state: AppState) -> Router {
             get(api_acoustid_config_get).put(api_acoustid_config_put),
         )
         .route("/api/acoustid/lookup", post(api_acoustid_lookup))
+        .route("/api/scrape/propose", post(api_scrape_propose))
         .route("/api/logs", get(api_logs))
         .route("/api/fingerprint/state", get(api_fp_state))
         .route("/api/fingerprint/scan", post(api_fp_rescan))

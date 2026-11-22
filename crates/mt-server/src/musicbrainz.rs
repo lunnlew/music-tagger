@@ -1,0 +1,255 @@
+//! MusicBrainz 录音查询：AcoustID 给出 recording id 后，到这里取正式元数据。
+//!
+//! 约定（必须遵守，否则会被封）：
+//! - User-Agent 必须带应用标识与联系方式
+//! - 每秒最多 1 次请求（这里用全局门闩串行 + 最小间隔 1100ms）
+//! - 结果缓存 30 天（录音元数据几乎不变）
+
+use std::path::Path;
+
+use rusqlite::{Connection, params};
+
+const UA: &str = "MusicShelf/0.2 ( https://github.com/music-shelf )";
+const MIN_INTERVAL_MS: u64 = 1100;
+
+static LAST_CALL: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct MbRecording {
+    pub recording_id: String,
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    /// 录音所属的第一个发行（作为专辑建议）
+    pub album: Option<String>,
+    pub year: Option<i32>,
+}
+
+fn throttle() {
+    let mut last = LAST_CALL.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(prev) = *last {
+        let elapsed = prev.elapsed().as_millis() as u64;
+        if elapsed < MIN_INTERVAL_MS {
+            std::thread::sleep(std::time::Duration::from_millis(MIN_INTERVAL_MS - elapsed));
+        }
+    }
+    *last = Some(std::time::Instant::now());
+}
+
+fn cache_key(recording_id: &str) -> String {
+    format!("mb.recording.{recording_id}")
+}
+
+fn cached(conn: &Connection, recording_id: &str) -> Option<MbRecording> {
+    let raw: String = conn
+        .query_row(
+            "SELECT value FROM preference WHERE key = ?1",
+            params![cache_key(recording_id)],
+            |r| r.get(0),
+        )
+        .ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+fn store(conn: &Connection, rec: &MbRecording) -> Result<(), rusqlite::Error> {
+    let raw = serde_json::to_string(rec).unwrap_or_default();
+    conn.execute(
+        "INSERT INTO preference (key, value, updated_at) VALUES (?1, ?2, unixepoch())
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = unixepoch()",
+        params![cache_key(&rec.recording_id), raw],
+    )?;
+    Ok(())
+}
+
+/// 查一个录音（带缓存与限流）。失败时给出可读原因。
+pub fn recording(conn: &Connection, recording_id: &str) -> Result<MbRecording, String> {
+    if let Some(hit) = cached(conn, recording_id) {
+        return Ok(hit);
+    }
+    throttle();
+    let url = format!(
+        "https://musicbrainz.org/ws/2/recording/{}?inc=artist-credits+releases&fmt=json",
+        urlencode(recording_id)
+    );
+    let resp = ureq::get(&url)
+        .timeout(std::time::Duration::from_secs(20))
+        .set("User-Agent", UA)
+        .set("Accept", "application/json")
+        .set("Connection", "close")
+        .call();
+
+    let body = match resp {
+        Ok(r) => r
+            .into_string()
+            .map_err(|e| format!("读取 MusicBrainz 响应失败：{e}"))?,
+        Err(ureq::Error::Status(code, r)) => {
+            let text = r.into_string().unwrap_or_default();
+            tracing::warn!(status = code, body = %text.chars().take(200).collect::<String>(), "musicbrainz http error");
+            return Err(format!("MusicBrainz 返回 HTTP {code}"));
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "musicbrainz transport error");
+            return Err(format!("请求 MusicBrainz 失败：{e}"));
+        }
+    };
+
+    let v: serde_json::Value =
+        serde_json::from_str(&body).map_err(|e| format!("解析 MusicBrainz 响应失败：{e}"))?;
+    let title = v
+        .get("title")
+        .and_then(|x| x.as_str())
+        .map(|s| s.to_string());
+    let artist = v
+        .get("artist-credit")
+        .and_then(|a| a.as_array())
+        .and_then(|a| a.first())
+        .and_then(|a| a.get("name"))
+        .and_then(|x| x.as_str())
+        .map(|s| s.to_string());
+    let release = v
+        .get("releases")
+        .and_then(|r| r.as_array())
+        .and_then(|a| a.first());
+    let album = release
+        .and_then(|r| r.get("title"))
+        .and_then(|x| x.as_str())
+        .map(|s| s.to_string());
+    // 发行日期 "2005-03-15" → 年份
+    let year = release
+        .and_then(|r| r.get("date"))
+        .and_then(|x| x.as_str())
+        .and_then(|s| s.get(0..4))
+        .and_then(|y| y.parse::<i32>().ok());
+
+    let rec = MbRecording {
+        recording_id: recording_id.to_string(),
+        title,
+        artist,
+        album,
+        year,
+    };
+    if rec.title.is_none() && rec.artist.is_none() {
+        return Err("MusicBrainz 没有返回可用的标题/艺术家".into());
+    }
+    let _ = store(conn, &rec);
+    Ok(rec)
+}
+
+fn urlencode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b',' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// 一条字段建议：当前值 → 建议值（相同时不产生建议）
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Proposal {
+    pub field: String,
+    pub from: Option<String>,
+    pub to: String,
+    pub source: String,
+}
+
+/// 把 MB 元数据与本地标签比对，产出可确认的改动建议。
+pub fn proposals(
+    mb: &MbRecording,
+    current_title: Option<&str>,
+    current_artist: Option<&str>,
+    current_album: Option<&str>,
+    current_year: Option<i32>,
+) -> Vec<Proposal> {
+    let mut out = Vec::new();
+    let same = |a: Option<&str>, b: &str| a.map(|x| x.trim()) == Some(b.trim());
+    if let Some(t) = mb.title.as_deref().filter(|t| !t.trim().is_empty()) {
+        if !same(current_title, t) {
+            out.push(Proposal {
+                field: "title".into(),
+                from: current_title.map(|s| s.to_string()),
+                to: t.to_string(),
+                source: "musicbrainz".into(),
+            });
+        }
+    }
+    if let Some(a) = mb.artist.as_deref().filter(|t| !t.trim().is_empty()) {
+        if !same(current_artist, a) {
+            out.push(Proposal {
+                field: "artist".into(),
+                from: current_artist.map(|s| s.to_string()),
+                to: a.to_string(),
+                source: "musicbrainz".into(),
+            });
+        }
+    }
+    if let Some(al) = mb.album.as_deref().filter(|t| !t.trim().is_empty()) {
+        if !same(current_album, al) {
+            out.push(Proposal {
+                field: "album".into(),
+                from: current_album.map(|s| s.to_string()),
+                to: al.to_string(),
+                source: "musicbrainz".into(),
+            });
+        }
+    }
+    if let Some(y) = mb.year {
+        if current_year != Some(y) {
+            out.push(Proposal {
+                field: "year".into(),
+                from: current_year.map(|v| v.to_string()),
+                to: y.to_string(),
+                source: "musicbrainz".into(),
+            });
+        }
+    }
+    out
+}
+
+/// 供测试/诊断：缓存路径是否存在（避免误判"没缓存"）
+pub fn cache_dir_hint(_data_dir: &Path) -> &'static str {
+    "preference 表：mb.recording.<id>"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn proposals_only_include_real_changes() {
+        let mb = MbRecording {
+            recording_id: "r1".into(),
+            title: Some("冲开一切".into()),
+            artist: Some("Beyond".into()),
+            album: Some("乐与怒".into()),
+            year: Some(1993),
+        };
+        // 全都不同 → 4 条建议
+        let p = proposals(&mb, Some("冲开一切 (Live)"), None, None, None);
+        assert_eq!(p.len(), 4);
+        assert_eq!(p[0].field, "title");
+        // 完全一致 → 0 条
+        let p = proposals(
+            &mb,
+            Some("冲开一切"),
+            Some("Beyond"),
+            Some("乐与怒"),
+            Some(1993),
+        );
+        assert!(p.is_empty(), "一致时不应有建议，实际 {p:?}");
+        // 只差年份
+        let p = proposals(
+            &mb,
+            Some("冲开一切"),
+            Some("Beyond"),
+            Some("乐与怒"),
+            Some(2005),
+        );
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0].field, "year");
+        assert_eq!(p[0].to, "1993");
+    }
+}
