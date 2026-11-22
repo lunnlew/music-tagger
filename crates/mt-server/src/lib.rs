@@ -726,6 +726,65 @@ struct AcoustidLookupReq {
     force: bool,
 }
 
+/// 后台刮削状态：多少首还没跑过、多少首有建议待确认
+async fn api_scrape_state(State(st): State<AppState>) -> Response {
+    let conn = st.db.lock().unwrap();
+    let total: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM fingerprint WHERE kind = 'chromaprint'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let done: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM preference WHERE key LIKE 'scrape.prop.%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let with_props: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM preference WHERE key LIKE 'scrape.prop.%' AND value NOT LIKE '[]%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    Json(serde_json::json!({
+        "enabled": scrape_enabled(),
+        "min_score": scrape_min_score(),
+        "total": total,
+        "processed": done,
+        "pending": (total - done).max(0),
+        "with_proposals": with_props,
+    }))
+    .into_response()
+}
+
+/// 立即把全部曲目标记为待刮削（清掉已有建议记录）
+async fn api_scrape_enqueue(State(st): State<AppState>) -> Response {
+    let conn = st.db.lock().unwrap();
+    match conn.execute("DELETE FROM preference WHERE key LIKE 'scrape.prop.%'", []) {
+        Ok(n) => Json(serde_json::json!({ "ok": true, "cleared": n })).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+/// 刮削开关：MT_SCRAPE=0 可关闭（默认开启），阈值 MT_SCRAPE_MIN_SCORE（默认 0.95）
+fn scrape_enabled() -> bool {
+    std::env::var("MT_SCRAPE")
+        .map(|v| !matches!(v.trim(), "0" | "false" | "off" | "no"))
+        .unwrap_or(true)
+}
+
+fn scrape_min_score() -> f64 {
+    std::env::var("MT_SCRAPE_MIN_SCORE")
+        .ok()
+        .and_then(|v| v.parse::<f64>().ok())
+        .filter(|v| (0.0..=1.0).contains(v))
+        .unwrap_or(0.95)
+}
+
 /// 单曲提案（供单点与批量共用）。返回 (ok, score, proposals, reason)
 fn propose_one(
     conn: &rusqlite::Connection,
@@ -2214,6 +2273,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/acoustid/lookup", post(api_acoustid_lookup))
         .route("/api/scrape/propose", post(api_scrape_propose))
         .route("/api/scrape/batch", post(api_scrape_batch))
+        .route("/api/scrape/state", get(api_scrape_state))
+        .route("/api/scrape/enqueue", post(api_scrape_enqueue))
         .route("/api/logs", get(api_logs))
         .route("/api/fingerprint/state", get(api_fp_state))
         .route("/api/fingerprint/scan", post(api_fp_rescan))
@@ -2521,6 +2582,162 @@ pub async fn run_server(
                         );
                     }
                 }
+            }
+        });
+    }
+
+    // 后台刮削：持续挑选「有 chromaprint 指纹但还没跑过刮削」的曲目，
+    // 产出字段建议存进 preference（scrape.prop.<id>），等人工确认后写入。
+    // 建库/扫描完成后新曲目会自动进入这个队列，不依赖前台勾选。
+    {
+        let db = state.db.clone();
+        std::thread::spawn(move || {
+            loop {
+                if !scrape_enabled() {
+                    std::thread::sleep(std::time::Duration::from_secs(60));
+                    continue;
+                }
+                let next: Option<i64> = {
+                    let conn = match db.lock() {
+                        Ok(c) => c,
+                        Err(_) => {
+                            std::thread::sleep(std::time::Duration::from_secs(10));
+                            continue;
+                        }
+                    };
+                    conn.query_row(
+                    "SELECT f.track_id FROM fingerprint f
+                     WHERE f.kind = 'chromaprint'
+                       AND NOT EXISTS (SELECT 1 FROM preference p WHERE p.key = 'scrape.prop.' || f.track_id)
+                     ORDER BY f.track_id LIMIT 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .ok()
+                };
+                let Some(track_id) = next else {
+                    // 没有待处理项：低频轮询，等新的扫描结果
+                    std::thread::sleep(std::time::Duration::from_secs(20));
+                    continue;
+                };
+                let outcome = {
+                    let conn = match db.lock() {
+                        Ok(c) => c,
+                        Err(_) => continue,
+                    };
+                    propose_one(&conn, track_id, scrape_min_score())
+                };
+                let (payload, log_msg) = match outcome {
+                    Ok((ok, score, props, reason)) => {
+                        let v = serde_json::json!({
+                            "ok": ok,
+                            "score": score,
+                            "proposals": props,
+                            "reason": reason,
+                            "at": std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|d| d.as_secs())
+                                .unwrap_or(0),
+                        });
+                        (
+                            v.to_string(),
+                            format!(
+                                "ok={ok} props={}",
+                                v["proposals"].as_array().map(|a| a.len()).unwrap_or(0)
+                            ),
+                        )
+                    }
+                    Err(e) => {
+                        tracing::warn!(track_id, error = %e, "scrape item failed");
+                        // 记录失败原因，避免同一首反复重试打第三方
+                        (
+                            serde_json::json!({ "ok": false, "reason": e, "proposals": [] })
+                                .to_string(),
+                            e,
+                        )
+                    }
+                };
+                if let Ok(conn) = db.lock() {
+                    let key = format!("scrape.prop.{track_id}");
+                    let _ = conn.execute(
+                    "INSERT INTO preference (key, value, updated_at) VALUES (?1, ?2, unixepoch())
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = unixepoch()",
+                    params![key, payload],
+                );
+                }
+                tracing::info!(track_id, result = %log_msg, "scrape item done");
+
+                // 进度写进 job 表：任务中心能看到，暂停/取消也能通过现有接口生效
+                if let Ok(conn) = db.lock() {
+                    let processed: i64 = conn
+                        .query_row(
+                            "SELECT count(*) FROM preference WHERE key LIKE 'scrape.prop.%'",
+                            [],
+                            |r| r.get(0),
+                        )
+                        .unwrap_or(0);
+                    let total: i64 = conn
+                        .query_row(
+                            "SELECT count(*) FROM fingerprint WHERE kind = 'chromaprint'",
+                            [],
+                            |r| r.get(0),
+                        )
+                        .unwrap_or(0);
+                    // 复用同一条 scrape 任务（没有就建），避免每首新建一行
+                    let job_id: i64 = match conn.query_row(
+                        "SELECT id FROM job WHERE kind = 'scrape' ORDER BY id DESC LIMIT 1",
+                        [],
+                        |r| r.get(0),
+                    ) {
+                        Ok(id) => id,
+                        Err(_) => {
+                            let _ = conn.execute(
+                                "INSERT INTO job (kind, status, progress, total, heartbeat_at)
+                             VALUES ('scrape', 'running', 0, 0, unixepoch())",
+                                [],
+                            );
+                            conn.last_insert_rowid()
+                        }
+                    };
+                    let _ = conn.execute(
+                        "UPDATE job SET
+                        status = CASE WHEN status = 'paused' THEN 'paused' ELSE 'running' END,
+                        progress = ?2, total = ?3, heartbeat_at = unixepoch()
+                     WHERE id = ?1",
+                        params![job_id, processed, total],
+                    );
+                    // 队列跑空时收尾，任务中心显示为已完成
+                    if processed >= total {
+                        let _ = conn.execute(
+                        "UPDATE job SET status = CASE WHEN status = 'paused' THEN 'paused' ELSE 'done' END,
+                         heartbeat_at = unixepoch() WHERE id = ?1",
+                        params![job_id],
+                    );
+                    }
+                    // 暂停：等用户恢复（现有 /api/jobs/{id}/pause|resume）
+                    let paused: bool = conn
+                        .query_row(
+                            "SELECT status = 'paused' FROM job WHERE id = ?1",
+                            params![job_id],
+                            |r| r.get(0),
+                        )
+                        .unwrap_or(false);
+                    drop(conn);
+                    if paused {
+                        std::thread::sleep(std::time::Duration::from_secs(5));
+                        continue;
+                    }
+                }
+
+                // 让出配额：成功时 800ms；失败时退避 20s，避免反复打第三方
+                let failed = log_msg.contains("http")
+                    || log_msg.contains("失败")
+                    || log_msg.contains("Network");
+                std::thread::sleep(std::time::Duration::from_millis(if failed {
+                    20_000
+                } else {
+                    800
+                }));
             }
         });
     }
