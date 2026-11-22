@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useLibrary } from "../../state/library";
 import { Appbar } from "../../components/Appbar";
 import { Statusbar } from "../../components/Statusbar";
 import { exportApi } from "../../api/client";
@@ -18,6 +19,8 @@ const FIELDS: [string, boolean][] = [
 
 /** 导出（对照 design/export.html）。 */
 export function ExportPage() {
+  const { current } = useLibrary();
+  const total = current.trackCount;
   const [fmt, setFmt] = useState("CSV");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
@@ -48,7 +51,7 @@ export function ExportPage() {
         </div>
         <div className="spacer" />
         <button className="btn btn-primary" onClick={run} disabled={busy}>
-          {busy ? "导出中…" : "导出 12,480 首"}
+          {busy ? "导出中…" : `导出 ${total.toLocaleString()} 首`}
         </button>
       </Appbar>
 
@@ -65,7 +68,11 @@ export function ExportPage() {
               <div className="field mono" style={{ height: 32 }}>
                 <input value="C:\\Users\\me\\Downloads" aria-label="保存目录" readOnly />
               </div>
-              <button className="btn btn-ghost" style={{ width: "100%", justifyContent: "center", marginTop: 8 }}>
+              <button
+                className="btn btn-ghost"
+                style={{ width: "100%", justifyContent: "center", marginTop: 8 }}
+                onClick={() => setMsg("保存位置由浏览器下载设置决定；服务端只负责生成内容")}
+              >
                 浏览…
               </button>
             </div>
@@ -110,7 +117,7 @@ export function ExportPage() {
           </div>
 
           <div className="table-foot" style={{ marginTop: "auto" }}>
-            <span>导出 13 列 × 12,480 行</span>
+            <span>导出 {FIELDS.filter(([, on]) => on).length} 列 × {total.toLocaleString()} 行</span>
             <span className="spacer" />
             <span>CSV 会用 UTF-8 with BOM，Excel 打开不乱码</span>
           </div>
@@ -141,8 +148,24 @@ export function ExportPage() {
           </div>
 
           <div className="actions" style={{ padding: "0 12px", marginTop: 14 }}>
-            <button className="btn btn-primary">导出</button>
-            <button className="btn btn-ghost">先预览前 20 行</button>
+            <button className="btn btn-primary" onClick={() => void run()} disabled={busy}>
+              导出
+            </button>
+            <button
+              className="btn btn-ghost"
+              onClick={async () => {
+                try {
+                  const key = fmt.toLowerCase();
+                  const text = await exportApi.fetchText(key === "lib" ? "mtlib" : key === "m3u" ? "m3u8" : key);
+                  const head = text.split(/\r?\n/).slice(0, 20).join("\n");
+                  setMsg(`预览前 20 行：\n${head || "（空）"}`);
+                } catch {
+                  setMsg("预览失败：后端不可达或未登录");
+                }
+              }}
+            >
+              先预览前 20 行
+            </button>
           </div>
         </aside>
       </div>

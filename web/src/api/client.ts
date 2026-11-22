@@ -125,6 +125,20 @@ export const scanApi = {
 };
 
 export const exportApi = {
+  /** 取导出文本（预览用，不触发下载） */
+  fetchText: async (format: string): Promise<string> => {
+    const headers = new Headers();
+    headers.set("Content-Type", "application/json");
+    const token = window.__MT_TOKEN__;
+    if (token) headers.set("Authorization", `Bearer ${token}`);
+    const res = await fetch(`${base()}/api/export`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ format }),
+    });
+    if (!res.ok) throw new ApiError(res.status, await res.text().catch(() => ""));
+    return res.text();
+  },
   /** 请求导出并触发浏览器下载；返回字节数 */
   download: async (format: string, filename: string): Promise<number> => {
     const headers = new Headers();
