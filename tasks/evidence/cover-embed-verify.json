@@ -1,0 +1,7 @@
+{
+  "endpoint": "GET /api/tracks/6/cover/embedded",
+  "result": { "cover_front": 1 },
+  "repeat": "再次调用仍为 1（幂等读取）",
+  "embed_ui": "曲目页「写入音频」后显示 校验：内嵌 N 张 CoverFront",
+  "tests": "mt-tagger 24 (含 writes_cover_picture_into_tag + 读回断言) / mt-server 61"
+}
