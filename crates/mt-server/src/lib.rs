@@ -3440,7 +3440,14 @@ pub async fn run_server(
                             };
                             for (id, root, rel) in chunk {
                                 let path = std::path::Path::new(&root).join(&rel);
-                                match mt_tagger::read_file(&path) {
+                                // 网络盘上先整块读（顺序读很快），再从内存解析；
+                                // 直接用 read_file 会走几十次小随机读，单文件 11 秒
+                                let parsed = std::fs::read(&path)
+                                    .map_err(|e| format!("读取文件失败: {e}"))
+                                    .and_then(|bytes| {
+                                        mt_tagger::read_bytes(bytes).map_err(|e| e.to_string())
+                                    });
+                                match parsed {
                                     Ok(r) => {
                                         if r.duration_sec > 0 {
                                             let _ = conn.execute(
