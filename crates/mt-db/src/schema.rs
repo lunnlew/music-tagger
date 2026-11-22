@@ -7,7 +7,7 @@
 
 use rusqlite::Connection;
 
-pub const LATEST: i32 = 11;
+pub const LATEST: i32 = 12;
 
 fn migrations() -> Vec<&'static str> {
     vec![
@@ -22,6 +22,7 @@ fn migrations() -> Vec<&'static str> {
         M9_SCRAPE_PROPOSAL,
         M10_TRACK_FTS,
         M11_FTS_TRIGGER_FIX,
+        M12_SCAN_HOT_INDEX,
     ]
 }
 
@@ -291,6 +292,12 @@ DROP TRIGGER IF EXISTS trg_track_fts_ad;
 CREATE TRIGGER trg_track_fts_ad AFTER DELETE ON track BEGIN
   DELETE FROM track_fts WHERE track_id = old.id;
 END;
+"#;
+
+/// 后台任务的候选查询在 10 万行下会全表扫：补索引。
+const M12_SCAN_HOT_INDEX: &str = r#"
+CREATE INDEX IF NOT EXISTS idx_fingerprint_kind ON fingerprint(kind, track_id);
+CREATE INDEX IF NOT EXISTS idx_track_library ON track(library_id, id);
 "#;
 
 #[derive(Debug, thiserror::Error)]

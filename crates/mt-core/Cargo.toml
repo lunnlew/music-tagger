@@ -10,4 +10,3 @@ thiserror.workspace = true
 serde.workspace = true
 pinyin.workspace = true
 ferrous-opencc.workspace = true
-zhconv = "0.4.2"

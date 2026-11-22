@@ -53,7 +53,7 @@ fn probe(bind: &str) -> anyhow::Result<()> {
     }
 }
 
-#[tokio::main]
+#[tokio::main(worker_threads = 16)]
 async fn main() -> anyhow::Result<()> {
     // 本地 .env：不覆盖已存在的真实环境变量（容器/CI 里设置的优先）
     // 只影响进程环境，不会写到数据库
