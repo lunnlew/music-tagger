@@ -141,7 +141,7 @@ export function OnboardingPage() {
                 textAlign: "center",
               }}
             >
-              预计 12,480 首 · 首次扫描约 1 分钟
+              数量以实际文件为准 · 扫描在后台执行
             </div>
           </div>
 
