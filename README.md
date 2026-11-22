@@ -28,6 +28,10 @@ cd web && npm ci && npm run build && cd ..
 cargo run -p mt-app
 ```
 
+### 刮削怎么用
+
+扫描 → 标签 → 指纹 → 刮削建议 → 接受，每一步的开关、预期耗时（7 万首实测：指纹约 9 小时、刮削约 20 小时）和常见问题，见 [docs/08-scraping-usage.md](docs/08-scraping-usage.md)。
+
 > Windows 下 Tauri 窗口需要真实的桌面会话（沙箱/无头环境会报 WebView2 命名管道被拒绝）。打包产物用 `cargo tauri build` 或在 CI 的 `Release` workflow 里出（wix/nsis、dmg/app、AppImage/deb）。
 
 ## 架构
