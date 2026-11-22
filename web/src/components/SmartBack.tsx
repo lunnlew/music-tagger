@@ -1,4 +1,5 @@
 import { useLocation, useNavigate } from "react-router-dom";
+import { t, useLang } from "../i18n";
 
 /**
  * 智能返回：
@@ -9,6 +10,7 @@ import { useLocation, useNavigate } from "react-router-dom";
  */
 export function SmartBack({ fallback = "/library" }: { fallback?: string }) {
   const nav = useNavigate();
+  const lang = useLang();
   const loc = useLocation();
   const from = (loc.state as { from?: string } | null)?.from;
 
@@ -29,7 +31,7 @@ export function SmartBack({ fallback = "/library" }: { fallback?: string }) {
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
         <path d="m14 6-6 6 6 6" />
       </svg>
-      返回
+      {t("act.back", lang)}
     </button>
   );
 }
