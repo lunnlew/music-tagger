@@ -609,6 +609,46 @@ async fn api_import_apply(
     }
 }
 
+
+#[derive(serde::Deserialize)]
+struct MtlibImportReq {
+    content: String,
+}
+
+/// 导入 .mtlib：只注册库与根（幂等），不写任何音乐文件。
+async fn api_import_mtlib(
+    State(st): State<AppState>,
+    Json(req): Json<MtlibImportReq>,
+) -> Response {
+    let libs = match io::parse_mtlib(&req.content) {
+        Ok(v) => v,
+        Err(e) => return api_err(StatusCode::BAD_REQUEST, 2, e.to_string()),
+    };
+    let conn = st.db.lock().unwrap();
+    let mut created = 0i64;
+    let mut existed = 0i64;
+    let mut ids = Vec::new();
+    for (name, base) in libs {
+        match libraries::create_if_absent(&conn, &name, &base) {
+            Ok((id, is_new)) => {
+                ids.push(serde_json::json!({ "id": id, "name": name }));
+                if is_new {
+                    created += 1;
+                } else {
+                    existed += 1;
+                }
+            }
+            Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+        }
+    }
+    Json(serde_json::json!({
+        "created": created,
+        "existed": existed,
+        "libraries": ids,
+    }))
+    .into_response()
+}
+
 async fn api_import_plan(
     State(st): State<AppState>,
     Json(req): Json<io::CsvImportReq>,
@@ -954,14 +994,16 @@ fn start_scan_job(st: &AppState, req: &ScanReq) -> Result<i64, Response> {
             let mut audio_total = 0i64;
             let mut cancelled = false;
             for r in &roots_owned {
-                let conn = db.lock().unwrap();
-                let rep = scanim::import_root_controlled(&conn, r, lib, |done, total| {
-                    // 每批回报进度；返回 false 表示用户取消
+                let rep = scanim::import_root_controlled(&db, r, lib, |done, total| {
+                    // 每批回报进度；返回 false 表示用户取消。
+                    // 这里只短暂加锁写进度，不会和扫描本身的逐文件锁冲突。
                     processed.store(done as i64, std::sync::atomic::Ordering::Relaxed);
-                    let _ = conn.execute(
-                        "UPDATE job SET progress=?1, total=?2, heartbeat_at=unixepoch() WHERE id=?3",
-                        params![done as i64, total as i64, job_id],
-                    );
+                    if let Ok(conn) = db.lock() {
+                        let _ = conn.execute(
+                            "UPDATE job SET progress=?1, total=?2, heartbeat_at=unixepoch() WHERE id=?3",
+                            params![done as i64, total as i64, job_id],
+                        );
+                    }
                     !flag.load(std::sync::atomic::Ordering::Relaxed)
                 });
                 match rep {
@@ -976,11 +1018,12 @@ fn start_scan_job(st: &AppState, req: &ScanReq) -> Result<i64, Response> {
                         );
                     }
                     Err(e) => {
-                        let _ = conn.execute(
-                            "UPDATE job SET status='failed', error=?1, heartbeat_at=unixepoch() WHERE id=?2",
-                            params![format!("{}: {e}", r.display()), job_id],
-                        );
-                        drop(conn);
+                        if let Ok(conn) = db.lock() {
+                            let _ = conn.execute(
+                                "UPDATE job SET status='failed', error=?1, heartbeat_at=unixepoch() WHERE id=?2",
+                                params![format!("{}: {e}", r.display()), job_id],
+                            );
+                        }
                         cancel.lock().unwrap().remove(&job_id);
                         return;
                     }
@@ -1674,6 +1717,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/export", post(api_export))
         .route("/api/import/plan", post(api_import_plan))
         .route("/api/import/apply", post(api_import_apply))
+        .route("/api/import/mtlib", post(api_import_mtlib))
         .route(
             "/api/backup",
             get(api_backup_list)

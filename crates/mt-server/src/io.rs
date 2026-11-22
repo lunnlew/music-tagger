@@ -497,6 +497,77 @@ pub struct ImportApplyReport {
     pub errors: Vec<String>,
 }
 
+// ---------------- .mtlib 导入（库定义包） ----------------
+
+#[allow(dead_code)]
+#[derive(Debug, Deserialize)]
+struct MtlibBundle {
+    version: u32,
+    app: String,
+    libraries: Vec<MtlibLib>,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Deserialize)]
+struct MtlibLib {
+    name: String,
+    base_dir: String,
+    #[serde(default)]
+    roots: Vec<String>,
+}
+
+/// 解析 .mtlib（换机用的库定义包）：只取库名与根，不触碰音乐文件。
+pub fn parse_mtlib(content: &str) -> anyhow::Result<Vec<(String, String)>> {
+    let b: MtlibBundle = serde_json::from_str(content)?;
+    if b.app != "music-tagger" {
+        anyhow::bail!("不是 Music Shelf 导出的 .mtlib 文件");
+    }
+    if b.version != 1 {
+        anyhow::bail!("不支持的 .mtlib 版本：{}", b.version);
+    }
+    let mut out: Vec<(String, String)> = Vec::new();
+    for l in b.libraries {
+        let name = l.name.trim().to_string();
+        let base = l.base_dir.trim().to_string();
+        if name.is_empty() || base.is_empty() {
+            continue;
+        }
+        if out.iter().any(|(n, _)| n == &name) {
+            continue;
+        }
+        out.push((name, base));
+    }
+    if out.is_empty() {
+        anyhow::bail!(".mtlib 里没有可导入的库");
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod mtlib_tests {
+    use super::parse_mtlib;
+
+    #[test]
+    fn parses_bundle_and_dedupes() {
+        let text = r#"{"version":1,"app":"music-tagger","libraries":[
+            {"id":1,"name":"主库","base_dir":"D:/Music","roots":["D:/Music"]},
+            {"id":2,"name":"主库","base_dir":"D:/Music2","roots":[]},
+            {"id":3,"name":"","base_dir":"D:/X","roots":[]}
+        ]}"#;
+        let libs = parse_mtlib(text).unwrap();
+        assert_eq!(libs.len(), 1);
+        assert_eq!(libs[0].0, "主库");
+        assert_eq!(libs[0].1, "D:/Music");
+    }
+
+    #[test]
+    fn rejects_foreign_or_unknown_version() {
+        assert!(parse_mtlib(r#"{"version":1,"app":"other","libraries":[]}"#).is_err());
+        assert!(parse_mtlib(r#"{"version":9,"app":"music-tagger","libraries":[]}"#).is_err());
+        assert!(parse_mtlib("not json").is_err());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

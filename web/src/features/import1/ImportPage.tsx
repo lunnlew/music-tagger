@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Appbar } from "../../components/Appbar";
 import { SmartBack } from "../../components/SmartBack";
 import { t, useLang } from "../../i18n";
@@ -45,6 +46,9 @@ export function ImportPage() {
   const [conflict, setConflict] = useState<"fill" | "skip" | "overwrite">("fill");
   const [plan, setPlan] = useState<ImportPlan | null>(null);
   const [busy, setBusy] = useState(false);
+  const qc = useQueryClient();
+  const libRef = useRef<HTMLInputElement>(null);
+  const [mtlibMsg, setMtlibMsg] = useState<string | null>(null);
   const [msg, setMsg] = useTransientMessage(6000);
 
   const header = useMemo(() => {
@@ -148,6 +152,36 @@ export function ImportPage() {
               </button>
               <div className="side-note" style={{ padding: "8px 0 0", margin: 0 }}>
                 {fileName ? `${t("已选：", lang)}${fileName}` : t("或直接在右侧粘贴 CSV 文本", lang)}
+              </div>
+            </div>
+
+            <div className="side-divider" />
+            <div className="side-title">{t("导入 .mtlib 库定义")}</div>
+            <div style={{ padding: "0 8px" }}>
+              <input
+                ref={libRef}
+                type="file"
+                accept=".mtlib,application/json"
+                style={{ display: "none" }}
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (!f) return;
+                  void f.text().then(async (text) => {
+                    try {
+                      const r = await importApi.mtlib(text);
+                      setMtlibMsg(t("已导入 {a} 个库，{b} 个已存在", { a: r.created, b: r.existed }));
+                      void qc.invalidateQueries({ queryKey: ["libraries"] });
+                    } catch (err) {
+                      setMtlibMsg(err instanceof Error ? err.message : t("导入失败"));
+                    }
+                  });
+                }}
+              />
+              <button className="btn btn-ghost" style={{ width: "100%", justifyContent: "center" }} onClick={() => libRef.current?.click()}>
+                {t("选择 .mtlib 文件")}
+              </button>
+              <div className="side-note" style={{ padding: "8px 0 0", margin: 0 }}>
+                {mtlibMsg ?? t("只登记库与根，不改动音乐文件")}
               </div>
             </div>
 

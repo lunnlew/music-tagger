@@ -56,30 +56,37 @@ fn library_for_root(conn: &Connection, root: &Path) -> Option<i64> {
 
 /// 扫描一个根并入库。`library_id` 为空时按根反查，仍查不到则用第一个库。
 pub fn import_root(
-    conn: &Connection,
+    db: &std::sync::Mutex<Connection>,
     root: &Path,
     library_id: Option<i64>,
 ) -> Result<ScanImportReport, rusqlite::Error> {
-    import_root_controlled(conn, root, library_id, |_, _| true)
+    import_root_controlled(db, root, library_id, |_, _| true)
 }
 
 /// 带进度与取消的扫描：`on_progress(已处理, 总数)` 返回 false 表示取消。
+///
+/// 传 `Mutex<Connection>` 而不是 `&Connection`：大库扫描要跑几分钟，
+/// 全程持锁会把整个服务卡住（连进度都查不到）。这里改成每个文件单独加锁，
+/// 扫描期间其它接口照常响应。
 pub fn import_root_controlled(
-    conn: &Connection,
+    db: &std::sync::Mutex<Connection>,
     root: &Path,
     library_id: Option<i64>,
     mut on_progress: impl FnMut(usize, usize) -> bool,
 ) -> Result<ScanImportReport, rusqlite::Error> {
     let start = Instant::now();
     let mut rep = ScanImportReport::default();
-    let lib = library_id
-        .or_else(|| library_for_root(conn, root))
-        .or_else(|| {
-            conn.query_row("SELECT id FROM library ORDER BY id LIMIT 1", [], |r| {
-                r.get(0)
+    let lib = {
+        let conn = db.lock().unwrap();
+        library_id
+            .or_else(|| library_for_root(&conn, root))
+            .or_else(|| {
+                conn.query_row("SELECT id FROM library ORDER BY id LIMIT 1", [], |r| {
+                    r.get(0)
+                })
+                .ok()
             })
-            .ok()
-        });
+    };
     let Some(lib) = lib else {
         return Ok(rep);
     };
@@ -101,6 +108,9 @@ pub fn import_root_controlled(
             rep.cancelled = true;
             break;
         }
+        // 每个文件单独持锁，扫大库时不阻塞其它请求
+        let conn = db.lock().unwrap();
+
         // 已有 track：比大小/时间
         let existing: Option<(i64, i64, i64, Option<String>, i64)> = conn
             .query_row(
@@ -161,7 +171,7 @@ pub fn import_root_controlled(
                 inferred_tags(&e.rel_path)
             }
         };
-        write_tags(conn, lib, track_id, &tags, &mut rep)?;
+        write_tags(&conn, lib, track_id, &tags, &mut rep)?;
     }
 
     rep.elapsed_ms = start.elapsed().as_millis() as u64;
@@ -321,20 +331,20 @@ mod tests {
         f.write_all(&b).unwrap();
     }
 
-    fn env(name: &str) -> (std::path::PathBuf, Connection) {
+    fn env(name: &str) -> (std::path::PathBuf, std::sync::Mutex<Connection>) {
         let dir = std::env::current_dir()
             .unwrap()
             .join("target/tmp-test")
             .join(format!("mt-scanim-{name}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("root/周杰伦/叶惠美")).unwrap();
-        let conn = mt_db::open_migrated(dir.join("d.db")).unwrap();
-        conn.execute(
+        let conn = std::sync::Mutex::new(mt_db::open_migrated(dir.join("d.db")).unwrap());
+        conn.lock().unwrap().execute(
             "INSERT INTO library (name, base_dir) VALUES ('主库', ?1)",
             params![dir.join("root").to_string_lossy()],
         )
         .unwrap();
-        conn.execute(
+        conn.lock().unwrap().execute(
             "INSERT INTO library_root (library_id, path) VALUES (1, ?1)",
             params![dir.join("root").to_string_lossy()],
         )
@@ -371,6 +381,8 @@ mod tests {
         assert_eq!(rep.added, 1, "首次扫描新增 1 首");
         assert_eq!(rep.versions, 1, "初次入库建 1 条版本");
         let (title, artist, lib): (Option<String>, Option<String>, i64) = conn
+            .lock()
+            .unwrap()
             .query_row(
                 "SELECT t.title, t.artist, tr.library_id FROM tag t JOIN track tr ON tr.id=t.track_id",
                 [],

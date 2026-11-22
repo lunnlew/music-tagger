@@ -813,3 +813,11 @@ Object.assign(EN, {
   "上次自动扫描：{time}": "Last auto-scan: {time}",
   "尚未自动扫描过": "No auto-scan yet"
 });
+
+Object.assign(EN, {
+  "导入 .mtlib 库定义": "Import .mtlib library bundle",
+  "选择 .mtlib 文件": "Choose .mtlib file",
+  "只登记库与根，不改动音乐文件": "Only registers libraries and roots; music files are untouched",
+  "已导入 {a} 个库，{b} 个已存在": "Imported {a} libraries, {b} already existed",
+  "导入失败": "Import failed"
+});

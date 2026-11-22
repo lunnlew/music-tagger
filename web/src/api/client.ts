@@ -305,6 +305,11 @@ export const importApi = {
       method: "POST",
       body: importBody(content, column_map, conflict),
     }),
+  mtlib: (content: string) =>
+    api<{ created: number; existed: number; libraries: Array<{ id: number; name: string }> }>(
+      "/api/import/mtlib",
+      { method: "POST", body: JSON.stringify({ content }) },
+    ),
 };
 
 export const librariesApi = {

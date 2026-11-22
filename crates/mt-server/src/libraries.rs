@@ -63,6 +63,25 @@ pub fn create(conn: &Connection, name: &str, base_dir: &str) -> Result<i64, rusq
     Ok(id)
 }
 
+/// 幂等创建（按库名去重）：返回 (id, 是否新建)。
+pub fn create_if_absent(
+    conn: &Connection,
+    name: &str,
+    base_dir: &str,
+) -> Result<(i64, bool), rusqlite::Error> {
+    let existing: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM library WHERE name=?1 LIMIT 1",
+            params![name],
+            |r| r.get(0),
+        )
+        .ok();
+    if let Some(id) = existing {
+        return Ok((id, false));
+    }
+    Ok((create(conn, name, base_dir)?, true))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

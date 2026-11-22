@@ -112,8 +112,9 @@ export function LibraryPage() {
           setScanJob({ id: jobId, done: job.progress, total: job.total });
           if (job.status === "running" || job.status === "queued") {
             setScanMsg(
-              `扫描中 ${job.progress}${job.total ? `/${job.total}` : ""}` +
-                (job.total ? `（${Math.round((job.progress / job.total) * 100)}%）` : ""),
+              job.total === 0
+                ? "正在遍历目录（大库首次扫描会先统计文件数）…"
+                : `扫描中 ${job.progress}/${job.total}（${Math.round((job.progress / job.total) * 100)}%）`,
             );
             return;
           }

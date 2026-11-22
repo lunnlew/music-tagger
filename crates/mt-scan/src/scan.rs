@@ -94,11 +94,33 @@ pub fn is_cloud_placeholder(path: &Path) -> bool {
 
 /// 执行扫描。`previous` 为 `path_key -> (size, mtime)` 的上一轮索引。
 /// 返回（条目、被跳过清单、统计）。
+/// 遍历阶段的可控扫描：每 2000 个文件回调一次已发现数；
+/// 回调返回 false 表示取消，返回的 bool 即是否被取消。
+pub fn scan_controlled(
+    root: &Path,
+    rules: &ScanRules,
+    previous: &HashMap<String, (u64, i64)>,
+    mut on_walk: impl FnMut(usize) -> bool,
+) -> (Vec<ScanEntry>, Vec<(String, String)>, ScanStats, bool) {
+    let (e, s, st, cancelled) = scan_inner(root, rules, previous, &mut on_walk);
+    (e, s, st, cancelled)
+}
+
 pub fn scan(
     root: &Path,
     rules: &ScanRules,
     previous: &HashMap<String, (u64, i64)>,
 ) -> (Vec<ScanEntry>, Vec<(String, String)>, ScanStats) {
+    let (e, s, st, _) = scan_inner(root, rules, previous, &mut |_| true);
+    (e, s, st)
+}
+
+fn scan_inner(
+    root: &Path,
+    rules: &ScanRules,
+    previous: &HashMap<String, (u64, i64)>,
+    on_walk: &mut dyn FnMut(usize) -> bool,
+) -> (Vec<ScanEntry>, Vec<(String, String)>, ScanStats, bool) {
     let mut stats = ScanStats::default();
     let mut entries = Vec::new();
     let mut skipped = Vec::new();
@@ -112,6 +134,10 @@ pub fn scan(
             continue;
         }
         stats.files += 1;
+        // 遍历阶段也报进度，并允许取消（大库过 SMB 能走几分钟）
+        if stats.files % 2000 == 0 && !on_walk(stats.files) {
+            return (entries, skipped, stats, true);
+        }
         let path = dir_entry.path();
         let rel = path
             .strip_prefix(root)
