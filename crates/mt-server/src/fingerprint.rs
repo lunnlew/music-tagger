@@ -160,10 +160,39 @@ pub fn fpcalc_bin() -> String {
 /// 原来要想两样东西：`-raw -json` 取整数指纹和时长、再来一次 `-json` 取压缩指纹——
 /// 两次都会把整个文件读一遍。SMB 上这就是双倍 I/O，7 万首要跑几十小时。
 fn chromaprint_once(path: &Path) -> Option<(String, u32)> {
+    // SMB 上直接让 fpcalc 读原文件要 2.5 秒（它按自己的方式随机读）；
+    // 先顺序拷到本地临时盘（1.3 秒）再算（0.14 秒）反而快一倍。
+    let tmp = {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("bin");
+        std::env::temp_dir().join(format!(
+            "mt-fp-{}-{}-{}.{}",
+            std::process::id(),
+            n,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0),
+            ext
+        ))
+    };
+    let source: &Path = if std::fs::copy(path, &tmp).is_ok() {
+        &tmp
+    } else {
+        path
+    };
     let out = std::process::Command::new(fpcalc_bin())
         .arg("-json")
-        .arg(path)
+        .arg(source)
         .output()
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
         .map_err(|e| tracing::warn!(path = %path.display(), error = %e, "fpcalc 启动失败"))
         .ok()?;
     if !out.status.success() {
@@ -178,6 +207,9 @@ fn chromaprint_once(path: &Path) -> Option<(String, u32)> {
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
     let fp = v.get("fingerprint")?.as_str()?.trim().to_string();
     let dur = v.get("duration").and_then(|d| d.as_f64()).unwrap_or(0.0) as u32;
+    if source != path {
+        let _ = std::fs::remove_file(&tmp);
+    }
     Some((fp, dur))
 }
 
