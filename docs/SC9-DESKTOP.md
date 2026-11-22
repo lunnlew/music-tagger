@@ -104,3 +104,20 @@ cc-rs 恰好靠管道收集 cl 输出，会报 zstd-sys / libsqlite3-sys 编译�
 ```
 
 任何一项 ❌：先在 `tasks/todo.md` 开条目，再修；修完重跑本清单对应小节。
+
+## 1d. 受限终端下 mt-app 是“只读的”（重点坑）
+
+症状链（在同一受限终端窗口内实测）：
+- 数据目录不存在 -> create 被拒（os error 5）
+- 目录在、库文件不存在 -> unable to open database file
+- 预先建好空库文件 -> attempt to write a readonly database
+在同一终端里，独立的 mt-server --data <dir> 却可以正常建库写库。
+
+结论：这是**运行 mt-app 的那个终端/会话**对 GUI 进程的写限制（只读文件系统视图），
+与代码、证书、磁盘、ACL 无关。
+
+解法（按优先级）：
+1. 在任何普通桌面终端（开始菜单 -> Windows Terminal / cmd）跑，或
+2. 直接到资源管理器里**双击** target\debug\mt-app.exe（绕开终端，最可靠），或
+3. 在受限会话里只做验证（zero-write 行为），真实联调走桌面双击。
+
