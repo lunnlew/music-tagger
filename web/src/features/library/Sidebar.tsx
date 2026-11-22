@@ -53,18 +53,10 @@ function NavItem({
   );
 }
 
-const Artist = ({ ch, name, n }: { ch: string; name: string; n: string }) => (
-  <Link className="nav-item artist-item" to={`/library?artist=${encodeURIComponent(name)}`}>
-    <span className="avatar">{ch}</span>
-    {name}
-    <span className="count">{n}</span>
-  </Link>
-);
 
 export interface LibraryStats {
   total: number;
   missing: number;
-  artists: { name: string; count: number }[];
 }
 
 /** 曲库左栏（对照 design/library.html 的 aside）：数字来自真实曲库统计。 */
@@ -88,7 +80,6 @@ export function Sidebar({
   const { current, switchTo, libraries } = useLibrary();
   const lang = useLang();
   const live = stats !== undefined;
-  const artists = stats?.artists ?? [];
   return (
     <aside className="panel">
       <div className="side-scroll">
@@ -139,15 +130,6 @@ export function Sidebar({
 
         <div className="side-divider" />
 
-        <div className="side-title">
-          {t("艺术家", lang)}
-          <svg width={12} height={12} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
-            <path d="m6 9 6 6 6-6" />
-          </svg>
-        </div>
-        {artists.slice(0, 5).map((a) => (
-          <Artist key={a.name} ch={a.name.slice(0, 1).toUpperCase()} name={a.name} n={String(a.count)} />
-        ))}
 
         <div className="side-divider" />
 

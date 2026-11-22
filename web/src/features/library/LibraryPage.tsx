@@ -133,13 +133,6 @@ export function LibraryPage() {
     enabled: current.id > 0,
   });
   const libraryTotal = allTotalQ.data?.total ?? total;
-  const artistMap = new Map<string, number>();
-  for (const t of realItems) {
-    if (t.artist) artistMap.set(t.artist, (artistMap.get(t.artist) ?? 0) + 1);
-  }
-  const artists = [...artistMap.entries()]
-    .sort((a, b) => b[1] - a[1])
-    .map(([name, count]) => ({ name, count }));
   const qc = useQueryClient();
   const navigate = useNavigate();
   const [scanMsg, setScanMsg] = useTransientMessage(4000);
@@ -324,7 +317,7 @@ export function LibraryPage() {
 
       <div className="shell">
         <Sidebar
-          stats={{ total: libraryTotal, missing: missingCount, artists }}
+          stats={{ total: libraryTotal, missing: missingCount }}
           pendingSuggestions={pendingSuggestions}
           noMatchCount={noMatchCount}
           recentActive={sortKey === "added" && sortDir === "desc" && filter === "all"}
