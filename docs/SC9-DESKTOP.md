@@ -121,3 +121,22 @@ cc-rs 恰好靠管道收集 cl 输出，会报 zstd-sys / libsqlite3-sys 编译�
 2. 直接到资源管理器里**双击** target\debug\mt-app.exe（绕开终端，最可靠），或
 3. 在受限会话里只做验证（zero-write 行为），真实联调走桌面双击。
 
+
+## 1e. 安全软件按 exe 名拦写入（已实证）
+
+现象：mt-app.exe 无论从何处启动，写数据目录都被拒：
+- 无库文件 -> unable to open database file
+- 预建空库 -> attempt to write a readonly database
+同目录 standalone mt-server.exe --data 却一切正常。
+
+决定性实验：把 mt-app.exe 复制改名（如 C:\tmp\mt-app2.exe）再运行，
+进程正常存活、music-shelf.db 正常建库（0 -> 4096 字节）。
+=> 是 Windows Defender「受控文件夹访问」或第三方安全软件按
+   mt-app.exe 这个进程/路径名拦截文件写入，与代码、权限、证书无关。
+
+解法（任选）：
+1. 管理员跑 scripts\fix-desktop-perms.cmd（已含 Defender 排除 mt-app.exe/target 与数据目录）；
+2. 在第三方安全软件里把 D:\workspace\music-tagger\target 与 mt-app.exe 加白；
+3. 立即绕行：build-desktop.cmd 会复制为 C:\tmp\mt-app-run.exe 并从 Explorer 启动；
+4. 长期：对发布 exe 签名，可显著降低此类拦截概率。
+

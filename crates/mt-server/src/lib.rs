@@ -738,6 +738,99 @@ struct AcoustidLookupReq {
     force: bool,
 }
 
+/// 批量强制重查：把此前「没匹配到」的曲目忽略缓存重新查一遍。
+/// 交给后台任务，避免逐首点击；结果照常写成建议记录。
+async fn api_scrape_recheck(State(st): State<AppState>) -> Response {
+    let db0 = st.db.clone();
+    let todo: Vec<i64> = {
+        let conn = st.db.lock().unwrap();
+        // 只挑"确实没匹配到"或还没有任何刮削记录的曲目，避免浪费配额
+        let mut stmt = match conn.prepare(
+            "SELECT t.id FROM track t
+             JOIN fingerprint f ON f.track_id = t.id AND f.kind = 'chromaprint'
+             WHERE NOT EXISTS (
+                 SELECT 1 FROM preference p
+                 WHERE p.key = 'scrape.prop.' || t.id AND p.value NOT LIKE '%\\"proposals\\":[]%'
+             )
+             ORDER BY t.id LIMIT 200",
+        ) {
+            Ok(s) => s,
+            Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+        };
+        stmt.query_map([], |r| r.get::<_, i64>(0))
+            .and_then(|it| it.collect::<Result<Vec<_>, _>>())
+            .unwrap_or_default()
+    };
+    if todo.is_empty() {
+        return Json(serde_json::json!({ "ok": true, "queued": 0, "note": "没有需要重查的曲目" }))
+            .into_response();
+    }
+    let total = todo.len() as i64;
+    let min_score = scrape_min_score();
+    std::thread::spawn(move || {
+        let job_id = {
+            let Ok(conn) = db0.lock() else { return };
+            let _ = conn.execute(
+                "INSERT INTO job (kind, status, progress, total, heartbeat_at)
+                 VALUES ('scrape-recheck', 'running', 0, ?1, unixepoch())",
+                params![total],
+            );
+            conn.last_insert_rowid()
+        };
+        let mut done = 0i64;
+        for track_id in todo {
+            let status: String = {
+                let Ok(conn) = db0.lock() else { break };
+                conn.query_row("SELECT status FROM job WHERE id = ?1", params![job_id], |r| r.get(0))
+                    .unwrap_or_else(|_| "running".into())
+            };
+            if status != "running" {
+                break;
+            }
+            let outcome = {
+                let Ok(conn) = db0.lock() else { break };
+                propose_one(&conn, track_id, min_score, true)
+            };
+            let payload = match outcome {
+                Ok((ok, score, props, reason)) => serde_json::json!({
+                    "ok": ok, "score": score, "proposals": props, "reason": reason,
+                    "rechecked": true,
+                    "at": std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs()).unwrap_or(0),
+                })
+                .to_string(),
+                Err(e) => {
+                    tracing::warn!(track_id, error = %e, "scrape-recheck item failed");
+                    serde_json::json!({ "ok": false, "proposals": [], "reason": e }).to_string()
+                }
+            };
+            if let Ok(conn) = db0.lock() {
+                let key = format!("scrape.prop.{track_id}");
+                let _ = conn.execute(
+                    "INSERT INTO preference (key, value, updated_at) VALUES (?1, ?2, unixepoch())
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = unixepoch()",
+                    params![key, payload],
+                );
+                done += 1;
+                let _ = conn.execute(
+                    "UPDATE job SET progress = ?2, heartbeat_at = unixepoch() WHERE id = ?1",
+                    params![job_id, done],
+                );
+            }
+        }
+        if let Ok(conn) = db0.lock() {
+            let _ = conn.execute(
+                "UPDATE job SET status = CASE WHEN status = 'paused' THEN 'paused' ELSE 'done' END,
+                 heartbeat_at = unixepoch() WHERE id = ?1",
+                params![job_id],
+            );
+        }
+        tracing::info!(job_id, done, "scrape-recheck finished");
+    });
+    Json(serde_json::json!({ "ok": true, "queued": total, "job": "scrape-recheck" })).into_response()
+}
+
 /// 批量接受建议：交给后台任务跑，避免几百首时同步请求超时。
 /// 进度写进 job（kind='scrape-apply'），可在任务中心暂停/取消。
 async fn api_scrape_apply_all(State(st): State<AppState>) -> Response {
@@ -2535,6 +2628,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/scrape/proposals", get(api_scrape_proposals))
         .route("/api/scrape/dismiss", post(api_scrape_dismiss))
         .route("/api/scrape/apply-all", post(api_scrape_apply_all))
+        .route("/api/scrape/recheck", post(api_scrape_recheck))
         .route("/api/scrape/enqueue", post(api_scrape_enqueue))
         .route("/api/logs", get(api_logs))
         .route("/api/fingerprint/state", get(api_fp_state))
