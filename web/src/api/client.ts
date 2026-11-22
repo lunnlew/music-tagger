@@ -569,6 +569,21 @@ export const scrapeApi = {
       method: "POST",
       body: JSON.stringify({ track_id: trackId, min_score: minScore }),
     }),
+  /** 批量提案：最多 10 首，返回每首的建议（只读，写入由调用方逐首走补丁） */
+  batch: (trackIds: number[], minScore?: number) =>
+    api<{
+      items: {
+        track_id: number;
+        ok: boolean;
+        score: number | null;
+        proposals: { field: string; from: string | null; to: string; source: string }[];
+        reason: string | null;
+      }[];
+      limit: number;
+    }>("/api/scrape/batch", {
+      method: "POST",
+      body: JSON.stringify({ track_ids: trackIds, min_score: minScore }),
+    }),
 };
 
 export const logsApi = {

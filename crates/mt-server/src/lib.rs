@@ -731,7 +731,15 @@ fn propose_one(
     conn: &rusqlite::Connection,
     track_id: i64,
     min_score: f64,
-) -> Result<(bool, Option<f64>, Vec<musicbrainz::Proposal>, Option<String>), String> {
+) -> Result<
+    (
+        bool,
+        Option<f64>,
+        Vec<musicbrainz::Proposal>,
+        Option<String>,
+    ),
+    String,
+> {
     let hit = acoustid::lookup(conn, track_id, false)?;
     if hit.score < min_score {
         return Ok((
@@ -746,11 +754,21 @@ fn propose_one(
         ));
     }
     let Some(recording_id) = hit.recording_id.clone() else {
-        return Ok((false, Some(hit.score), Vec::new(), Some("没有 MusicBrainz recording id".into())));
+        return Ok((
+            false,
+            Some(hit.score),
+            Vec::new(),
+            Some("没有 MusicBrainz recording id".into()),
+        ));
     };
     let mb = musicbrainz::recording(conn, &recording_id)?;
-    let (title, artist, album, year): (Option<String>, Option<String>, Option<String>, Option<i32>) =
-        conn.query_row(
+    let (title, artist, album, year): (
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<i32>,
+    ) = conn
+        .query_row(
             "SELECT title, artist, album, year FROM tag WHERE track_id = ?1",
             params![track_id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
@@ -819,10 +837,7 @@ struct ProposeReq {
 
 /// 刮削提案：AcoustID 查录音 → MusicBrainz 取元数据 → 与本地标签比对出建议。
 /// 只读，不写标签；确认由单曲页的现有补丁流程完成。
-async fn api_scrape_propose(
-    State(st): State<AppState>,
-    Json(req): Json<ProposeReq>,
-) -> Response {
+async fn api_scrape_propose(State(st): State<AppState>, Json(req): Json<ProposeReq>) -> Response {
     let db = st.db.clone();
     let track_id = req.track_id;
     let min_score = req.min_score.unwrap_or(0.85);

@@ -2,7 +2,7 @@ import { t } from "../../i18n";
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
-import { ApiError, locksApi, tracksApi } from "../../api/client";
+import { ApiError, locksApi, scrapeApi, tracksApi } from "../../api/client";
 import { confirmDialog } from "../../components/Dialog";
 
 /**
@@ -51,6 +51,55 @@ export function BatchBar({
         (fail ? `，${fail} 首失败（后端不可达）` : ""),
     );
     void qc.invalidateQueries({ queryKey: ["locks"] });
+  };
+
+  /** 批量刮削：先取建议，再逐首走补丁接口（带版本记录，可回退） */
+  const scrapeAll = async () => {
+    const ids = selected.slice(0, 10);
+    const go = await confirmDialog({
+      title: `批量刮削 ${ids.length} 首？`,
+      body:
+        "会用 AcoustID + MusicBrainz 查询，只保留置信度 ≥85% 的建议；" +
+        "每首写入都会生成版本记录，可在单曲历史里回退。最多一次 10 首。",
+      okText: "开始查询",
+    });
+    if (!go) return;
+    setBusy(true);
+    setMsg("正在查询 AcoustID + MusicBrainz…");
+    try {
+      const r = await scrapeApi.batch(ids);
+      let applied = 0;
+      let skipped = 0;
+      let failed = 0;
+      for (const it of r.items) {
+        if (!it.ok || it.proposals.length === 0) {
+          skipped += 1;
+          continue;
+        }
+        try {
+          await tracksApi.patch({
+            track_id: it.track_id,
+            changes: it.proposals.map((p) => ({ field: p.field, from: p.from, to: p.to })),
+            source: { kind: "User" },
+            request_id: `scrape-${it.track_id}-${Date.now()}`,
+          });
+          applied += 1;
+        } catch {
+          failed += 1;
+        }
+      }
+      setMsg(
+        `已刮削 ${applied} 首` +
+          (skipped ? `，跳过 ${skipped} 首（无建议或置信度不足）` : "") +
+          (failed ? `，${failed} 首写入失败` : "") +
+          (selected.length > 10 ? `；每次最多 10 首，其余请分批` : ""),
+      );
+      void qc.invalidateQueries({ queryKey: ["tracks"] });
+    } catch (e) {
+      setMsg(e instanceof ApiError ? `批量刮削失败：HTTP ${e.status}` : "批量刮削失败：后端不可达");
+    } finally {
+      setBusy(false);
+    }
   };
 
   const trashAll = async () => {
@@ -114,6 +163,14 @@ export function BatchBar({
       >
         
         {t("匹配")}
+      </button>
+      <button
+        className="btn btn-ghost"
+        disabled={busy}
+        onClick={() => void scrapeAll()}
+        title="AcoustID + MusicBrainz 批量刮削（每次最多 10 首）"
+      >
+        批量刮削
       </button>
       <button
         className="btn btn-ghost"

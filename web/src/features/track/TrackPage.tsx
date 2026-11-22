@@ -118,7 +118,7 @@ export function TrackPage() {
     try {
       const r = await scrapeApi.propose(raw);
       if (!r.ok) {
-        setScrape({ busy: false, score: r.score ?? null, items: [], msg: r.message ?? "没有可用建议" });
+        setScrape({ busy: false, score: r.score ?? null, items: [], msg: r.message ?? r.reason ?? "没有可用建议" });
         return;
       }
       setScrape({
