@@ -144,13 +144,13 @@ export function LibraryPage() {
           </svg>
           {scanning ? t("act.scanning", lang) : t("act.scan", lang)}
         </Btn>
-        <Btn className="hide-mobile" onClick={() => navigate(realItems[0] ? `/match?track=${realItems[0].id}` : "/match")}>
+        <Btn className="hide-mobile" onClick={() => navigate(realItems[0] ? `/match?track=${realItems[0].id}` : "/match", { state: { from: "/library" } })}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round">
             <path d="m12 3 1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9Z" />
           </svg>
           {t("act.match", lang)}
         </Btn>
-        <Btn variant="primary" onClick={() => navigate("/review")}>
+        <Btn variant="primary" onClick={() => navigate("/review", { state: { from: "/library" } })}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
             <path d="M5 12.5 10 17.5 19 7" />
           </svg>
@@ -203,7 +203,7 @@ export function LibraryPage() {
             </div>
           </div>
 
-          <TrackTable tracks={tracks} onOpen={live ? (id) => navigate(`/track/${id}`) : undefined} />
+          <TrackTable tracks={tracks} onOpen={live ? (id) => navigate(`/track/${id}`, { state: { from: "/library" } }) : undefined} />
 
           <div className="table-foot">
             <span>

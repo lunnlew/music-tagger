@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from "react";
 import { Appbar } from "../../components/Appbar";
+import { SmartBack } from "../../components/SmartBack";
 import { t, useLang } from "../../i18n";
 import { Statusbar } from "../../components/Statusbar";
 import { useTransientMessage } from "../../components/useTransientMessage";
@@ -112,12 +113,7 @@ export function ImportPage() {
   return (
     <>
       <Appbar>
-        <a className="btn btn-ghost" href="/library" style={{ textDecoration: "none" }}>
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
-            <path d="m14 6-6 6 6 6" />
-          </svg>
-          曲库
-        </a>
+        <SmartBack />
         <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>{t("title.import", lang)}</div>
         <div className="spacer" />
         <button className="btn btn-ghost" onClick={() => { setContent(""); setPlan(null); setFileName(null); }}>

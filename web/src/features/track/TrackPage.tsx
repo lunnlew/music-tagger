@@ -408,7 +408,14 @@ export function TrackPage() {
           </div>
 
           <div className="actions" style={{ padding: "0 12px", marginTop: 8 }}>
-            <Link className="btn btn-ghost" to={live ? `/history?track=${raw}` : "/history"} style={{ textDecoration: "none" }}>查看完整历史</Link>
+            <Link
+              className="btn btn-ghost"
+              to={live ? `/history?track=${raw}` : "/history"}
+              state={{ from: `/track/${raw}` }}
+              style={{ textDecoration: "none" }}
+            >
+              查看完整历史
+            </Link>
           </div>
         </aside>
       </div>

@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Appbar } from "../../components/Appbar";
+import { SmartBack } from "../../components/SmartBack";
 import { t, useLang } from "../../i18n";
 import { Statusbar } from "../../components/Statusbar";
 import { ApiError, organizeApi } from "../../api/client";
@@ -58,12 +59,7 @@ export function OrganizePage() {
   return (
     <>
       <Appbar>
-        <a className="btn btn-ghost" href="/library" style={{ textDecoration: "none" }}>
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
-            <path d="m14 6-6 6 6 6" />
-          </svg>
-          曲库
-        </a>
+        <SmartBack />
         <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>{t("title.organize", lang)}</div>
         <span className="hide-mobile" style={{ fontSize: "var(--t-xs)", color: "var(--muted)" }}>
           预演 · 尚未移动
@@ -174,7 +170,7 @@ export function OrganizePage() {
             <div className="opt-row on">
               <span className="opt-radio" />
               <div className="opt-body">
-                <b>跳过</b>
+                <b>{t("org.skipped", lang)}</b>
                 <span>保留原文件，冲突项写进报告</span>
               </div>
             </div>
