@@ -189,7 +189,7 @@ export function OnboardingPage() {
                 marginTop: 18,
                 padding: "10px 12px",
                 borderRadius: "var(--r-md)",
-                background: "rgba(255,255,255,.6)",
+                background: "var(--glass)",
                 border: "1px solid var(--line)",
                 fontSize: "var(--t-xs)",
                 color: "var(--muted)",

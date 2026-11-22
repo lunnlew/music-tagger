@@ -57,7 +57,7 @@ export function SettingsSourcesPage() {
                 fontSize: "var(--t-xs)",
                 lineHeight: 1.9,
                 color: "var(--muted)",
-                background: "rgba(255,255,255,.6)",
+                background: "var(--glass)",
                 border: "1px solid var(--line)",
                 borderRadius: 10,
                 padding: "10px 12px",
