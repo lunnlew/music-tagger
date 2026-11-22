@@ -774,3 +774,21 @@
 .artist-name { flex: 1; min-width: 0; font-size: var(--t-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .artist-count { font-size: var(--t-xs); color: var(--muted); font-variant-numeric: tabular-nums; }
 .artist-cov { width: 44px; text-align: right; font-size: var(--t-xs); color: var(--muted); font-variant-numeric: tabular-nums; }
+
+/* 音橱 · 检查器（刮削决策面板） */
+.detail-head { display: flex; gap: 12px; padding: 12px; align-items: flex-start; }
+.detail-head .cover { width: 72px; height: 72px; border-radius: var(--r-md); object-fit: cover; flex: none; background: var(--surface-2); }
+.detail-title { font-size: var(--t-md); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.detail-sub { font-size: var(--t-xs); color: var(--muted); margin-top: 2px; }
+.detail-path { font-family: var(--mono); font-size: 10px; color: var(--muted); margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.diff-head { display: flex; align-items: center; gap: 8px; padding: 0 12px 6px; }
+.src-tag { font-size: 10px; padding: 2px 6px; border-radius: var(--r-full); background: var(--tint-primary); color: var(--primary-deep); }
+.conf-badge { font-size: 10px; font-weight: 600; color: var(--primary-deep); }
+.diff-list { display: grid; gap: 2px; padding: 0 12px; }
+.diff-row { display: grid; grid-template-columns: 56px minmax(0, 1fr) 14px minmax(0, 1fr); gap: 6px; align-items: baseline; padding: 3px 0; font-size: var(--t-xs); }
+.diff-k { color: var(--muted); }
+.diff-now { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.diff-arrow { color: var(--primary); text-align: center; }
+.diff-to { color: var(--text); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.detail-actions { display: flex; gap: 8px; padding: 0 12px; }
+.detail-actions .btn { flex: 1; justify-content: center; }
