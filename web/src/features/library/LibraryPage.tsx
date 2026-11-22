@@ -468,6 +468,14 @@ export function LibraryPage() {
               <button className="chip" onClick={() => navigate("/suggestions")}>
                 {t("待确认", lang)} {pendingSuggestions}
               </button>
+              {suggestQ.data?.eta_minutes ? (
+                <span className="chip chip-muted" title={t("受 MusicBrainz 每秒 1 次限流约束", lang)}>
+                  {t("刮削预计", lang)}{}
+                  {suggestQ.data.eta_minutes >= 60
+                    ? `${Math.round(suggestQ.data.eta_minutes / 60)} ${t("小时", lang)}`
+                    : `${suggestQ.data.eta_minutes} ${t("分钟", lang)}`}
+                </span>
+              ) : null}
             </div>
           </div>
 

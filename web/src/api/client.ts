@@ -583,6 +583,8 @@ export const scrapeApi = {
       processed: number;
       pending: number;
       with_proposals: number;
+      rate_per_min?: number;
+      eta_minutes?: number | null;
     }>('/api/scrape/state'),
   propose: (trackId: number, minScore?: number, force = false) =>
     api<{

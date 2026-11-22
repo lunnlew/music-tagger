@@ -1156,7 +1156,26 @@ async fn api_scrape_state(State(st): State<AppState>) -> Response {
             |r| r.get(0),
         )
         .unwrap_or(0);
+    // 近 10 分钟实际产出速率 → 预计剩余时间。
+    // 受 MusicBrainz 1 请求/秒限制，7 万首是 20 小时级任务，用户需要知道这一点。
+    let recent: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM scrape_proposal WHERE updated_at > unixepoch() - 600",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let rate_per_min = recent as f64 / 10.0;
+    let remaining = (total - done).max(0);
+    let eta_minutes = if rate_per_min > 0.5 {
+        Some((remaining as f64 / rate_per_min).ceil() as i64)
+    } else {
+        None
+    };
+
     Json(serde_json::json!({
+        "rate_per_min": (rate_per_min * 10.0).round() / 10.0,
+        "eta_minutes": eta_minutes,
         "enabled": scrape_enabled(),
         "min_score": scrape_min_score(),
         "total": total,
