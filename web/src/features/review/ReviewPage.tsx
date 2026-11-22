@@ -68,7 +68,8 @@ export function ReviewPage() {
         <SmartBack />
 
         <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>
-          复核队列
+          
+          {t("复核队列")}
         </div>
         <span className="hide-mobile" style={{ fontSize: "var(--t-xs)", color: "var(--muted)" }}>
           {`第 ${list.length ? Math.min(safeIdx + 1, list.length) : 0} / ${list.length} 张 · 待处理 ${open}`}
@@ -156,10 +157,10 @@ export function ReviewPage() {
           </div>
 
           <div className="keys">
-            <span><kbd>J</kbd><kbd>K</kbd> 切换</span>
-            <span><kbd>A</kbd> 接受</span>
-            <span><kbd>R</kbd> 拒绝</span>
-            <span><kbd>S</kbd> 跳过</span>
+            <span><kbd>J</kbd><kbd>K</kbd>  {t("切换")}</span>
+            <span><kbd>A</kbd>  {t("接受")}</span>
+            <span><kbd>R</kbd>  {t("拒绝")}</span>
+            <span><kbd>S</kbd>  {t("跳过")}</span>
           </div>
         </main>
 
@@ -182,7 +183,7 @@ export function ReviewPage() {
       <div className="mbar">
         <button className="btn btn-ghost" onClick={() => act("skip")}>{t("rev.skip", lang)}</button>
 
-        <button className="btn btn-primary" onClick={() => act("accept")}>接受此条</button>
+        <button className="btn btn-primary" onClick={() => act("accept")}>{t("接受此条")}</button>
       </div>
 
       <Statusbar
@@ -195,7 +196,7 @@ export function ReviewPage() {
             <span>{last || `队列 ${open} 张待确认`}</span>
           </>
         }
-        right={<a className="link" href="/jobs">任务中心 →</a>}
+        right={<a className="link" href="/jobs">{t("任务中心 →")}</a>}
       />
     </>
   );

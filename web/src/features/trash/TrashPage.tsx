@@ -98,13 +98,14 @@ export function TrashPage() {
       <div className="shell shell-review">
         <aside className="panel">
           <div className="side-scroll">
-            <div className="side-title">按删除日期</div>
+            <div className="side-title">{t("按删除日期")}</div>
             <button
               className={`nav-item${flt === "all" ? " active" : ""}`}
               style={{ width: "100%", border: 0, background: "none", textAlign: "left" }}
               onClick={() => setFlt("all")}
             >
-              全部<span className="count">{items.length}</span>
+              
+              {t("全部")}<span className="count">{items.length}</span>
             </button>
             {groups.map(([k, list]) => (
               <button
@@ -117,11 +118,11 @@ export function TrashPage() {
               </button>
             ))}
             <div className="side-divider" />
-            <div className="side-title">统计</div>
+            <div className="side-title">{t("统计")}</div>
             <div style={{ padding: "0 8px" }}>
-              <div className="kv"><span>当前显示</span><b>{shown.length}</b></div>
-              <div className="kv"><span>占用</span><b>{(totalBytes / 1024 / 1024).toFixed(1)} MB</b></div>
-              <div className="kv"><span>保留期</span><b>30 天</b></div>
+              <div className="kv"><span>{t("当前显示")}</span><b>{shown.length}</b></div>
+              <div className="kv"><span>{t("占用")}</span><b>{(totalBytes / 1024 / 1024).toFixed(1)} MB</b></div>
+              <div className="kv"><span>{t("保留期")}</span><b>{t("30 天")}</b></div>
             </div>
             {shown[0] && (
               <div className="side-note" style={{ margin: "8px 8px 0" }}>

@@ -29,16 +29,16 @@ export function SettingsAutomationPage() {
   return (
     <SettingsShell
       active="automation"
-      rightExtra={<span className="hide-mobile" style={{ fontSize: "var(--t-xs)", color: "var(--muted)" }}>改动立即生效</span>}
+      rightExtra={<span className="hide-mobile" style={{ fontSize: "var(--t-xs)", color: "var(--muted)" }}>{t("改动立即生效")}</span>}
       aside={
         <>
           <div className="help-card">
             <h3>{t("auto.last7", lang)}</h3>
-            <div className="kpi"><span>抽样数</span><b>{st.data?.samples ?? "—"}</b></div>
-            <div className="kpi"><span>抽检精度</span><b style={{ color: "var(--success)" }}>{st.data?.lb != null ? `${(st.data.lb * 100).toFixed(1)}%` : "—"}</b></div>
-            <div className="kpi"><span>正确数</span><b>{st.data?.correct ?? "—"}</b></div>
-            <div className="kpi"><span>熔断状态</span><b>{st.data?.state ?? "—"}</b></div>
-            <div className="kpi"><span>当前级别</span><b>L{level}</b></div>
+            <div className="kpi"><span>{t("抽样数")}</span><b>{st.data?.samples ?? "—"}</b></div>
+            <div className="kpi"><span>{t("抽检精度")}</span><b style={{ color: "var(--success)" }}>{st.data?.lb != null ? `${(st.data.lb * 100).toFixed(1)}%` : "—"}</b></div>
+            <div className="kpi"><span>{t("正确数")}</span><b>{st.data?.correct ?? "—"}</b></div>
+            <div className="kpi"><span>{t("熔断状态")}</span><b>{st.data?.state ?? "—"}</b></div>
+            <div className="kpi"><span>{t("当前级别")}</span><b>L{level}</b></div>
           </div>
           <div className="help-card">
             <h3>{t("auto.whyFill", lang)}</h3>
@@ -50,7 +50,7 @@ export function SettingsAutomationPage() {
     >
       <div className="form-section">
         <h2>{t("h2.level", lang)}</h2>
-        <p className="desc">级别越高，自动做的事越多。L4（覆盖已有值）永远不会自动。</p>
+        <p className="desc">{t("级别越高，自动做的事越多。L4（覆盖已有值）永远不会自动。")}</p>
         <div className="radio-cards rcards-4">
           {[
             [0, "L0 只建议", "不动文件，全部进复核"],
@@ -73,7 +73,7 @@ export function SettingsAutomationPage() {
 
       <div className="form-section">
         <h2>{t("h2.threshold", lang)}</h2>
-        <p className="desc">低于阈值的进复核队列，不会被写入。</p>
+        <p className="desc">{t("低于阈值的进复核队列，不会被写入。")}</p>
         <div className="row">
           <span className="label">{t("auto.minConfidence", lang)}</span>
           <div className="ctl slider"><input type="range" min={90} max={100} value={Math.round(lb * 100)} onChange={(e) => { const v = Number(e.target.value) / 100; setLb(v); save("mt.lb", String(v)); }} /><span className="num">{lb.toFixed(2)}</span></div>
@@ -94,22 +94,22 @@ export function SettingsAutomationPage() {
 
       <div className="form-section">
         <h2>{t("h2.fuse", lang)}</h2>
-        <p className="desc">抽检精度跌破阈值时，自动降回 L1 并通知你。</p>
+        <p className="desc">{t("抽检精度跌破阈值时，自动降回 L1 并通知你。")}</p>
         <div className="row">
           <span className="label">{t("auto.autoFuse", lang)}</span>
           <div className="ctl"><button className={`switch${fuse ? " on" : ""}`} style={{ border: 0, background: "none" }} aria-label="自动熔断" onClick={() => { const v = !fuse; setFuse(v); save("mt.fuse", v ? "1" : "0"); }} /></div>
-          <span className="val">连续 2 批 &lt; 99%</span>
+          <span className="val">{t("连续 2 批 &lt; 99%")}</span>
         </div>
         <div className="row">
           <span className="label">{t("auto.manualResume", lang)}</span>
           <div className="ctl"><button className={`switch${manual ? " on" : ""}`} style={{ border: 0, background: "none" }} aria-label="恢复需手动确认" onClick={() => { const v = !manual; setManual(v); save("mt.manual_resume", v ? "1" : "0"); }} /></div>
-          <span className="val">避免抖动</span>
+          <span className="val">{t("避免抖动")}</span>
         </div>
         <div className="row">
-          <span className="label">当前状态</span>
+          <span className="label">{t("当前状态")}</span>
           <div className="ctl" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <span className="badge ok">正常</span>
-            <span style={{ fontSize: "var(--t-xs)", color: "var(--muted)" }}>最近 30 天熔断 0 次</span>
+            <span className="badge ok">{t("正常")}</span>
+            <span style={{ fontSize: "var(--t-xs)", color: "var(--muted)" }}>{t("最近 30 天熔断 0 次")}</span>
           </div>
         </div>
       </div>
@@ -124,7 +124,7 @@ export function SettingsAutomationPage() {
         <div className="row">
           <span className="label">{t("auto.window", lang)}</span>
           <div className="ctl"><span className="seg">
-            <button className={win === "all" ? "on" : ""} onClick={() => { setWin("all"); save("mt.window", "all"); }}>全天</button>
+            <button className={win === "all" ? "on" : ""} onClick={() => { setWin("all"); save("mt.window", "all"); }}>{t("全天")}</button>
             <button className={win === "02:00-06:00" ? "on" : ""} onClick={() => { setWin("02:00-06:00"); save("mt.window", "02:00-06:00"); }}>02:00–06:00</button>
           </span></div>
         </div>

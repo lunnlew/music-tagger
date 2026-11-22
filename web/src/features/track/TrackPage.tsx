@@ -3,6 +3,7 @@ import { Link, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Appbar } from "../../components/Appbar";
 import { SmartBack } from "../../components/SmartBack";
+import { installBeforeUnload, setDirty } from "../../guard";
 import { t, useLang } from "../../i18n";
 import { Statusbar } from "../../components/Statusbar";
 import { ApiError, coverApi, tracksApi, type TrackTagsDto } from "../../api/client";
@@ -87,7 +88,7 @@ function diffChanges(draft: Draft, base: Draft) {
 export function TrackPage() {
   const lang = useLang();
   const { id } = useParams();
-  const raw = parseInt(id || "0", 10) || 0;
+    const raw = parseInt(id || "0", 10) || 0;
   const live = raw > 0;
   const q = useQuery({
     queryKey: ["track", raw],
@@ -116,6 +117,12 @@ export function TrackPage() {
   const base = useMemo(() => (live ? draftOf(data?.tags) : DEMO), [data, live]);
   const changes = useMemo(() => (live ? diffChanges(draft, base) : []), [draft, base, live]);
   const changedCount = live ? changes.length + (lyrics !== originalLyrics ? 1 : 0) : 1;
+  // 有未保存改动时，离开页面（返回/工作台/命令面板/刷新）都要拦一下
+  useEffect(() => {
+    setDirty(changedCount > 0, `曲目「${draft.title || "未命名"}」还有 ${changedCount} 处修改未保存`);
+    return () => setDirty(false);
+  }, [changedCount, draft.title]);
+  useEffect(() => installBeforeUnload(), []);
 
   const set = (k: keyof Draft) => (e: React.ChangeEvent<HTMLInputElement>) =>
     setDraft((d) => ({ ...d, [k]: e.target.value }));
@@ -185,7 +192,8 @@ export function TrackPage() {
   if (!live) {
     return (
       <div style={{ minHeight: "100vh", display: "grid", placeItems: "center", color: "var(--muted)" }}>
-        曲目不存在 · <Link to="/library" className="link">回到曲库</Link>
+        
+        {t("曲目不存在 ·")} <Link to="/library" className="link">{t("回到曲库")}</Link>
       </div>
     );
   }
@@ -203,7 +211,7 @@ export function TrackPage() {
           {t("title.track", lang)}
         </div>
         <div className="spacer" />
-        <span className="badge wait hide-mobile" style={{ marginRight: 8 }}>{changedCount} 处改动</span>
+        <span className="badge wait hide-mobile" style={{ marginRight: 8 }}>{changedCount}  {t("处改动")}</span>
         <button className="btn btn-ghost hide-mobile" onClick={reset}>{t("act.discard", lang)}</button>
         <button className="btn btn-primary" onClick={() => void save()} disabled={busy}>
           {busy ? t("act.saving", lang) : t("act.save", lang)}
@@ -214,7 +222,7 @@ export function TrackPage() {
         <aside className="panel">
           <div className="side-scroll">
             <div className="side-title">
-              {albumTitle} · {live ? 1 : TRACKS.length} 首
+              {albumTitle} · {live ? 1 : TRACKS.length}  {t("首")}
             </div>
             {(live ? [`${String(idx + 1).padStart(2, "0")} ${title}`] : TRACKS).map((t, i) => (
               <Link
@@ -244,37 +252,37 @@ export function TrackPage() {
               <span className="reason info">
                 {live ? `${data?.versions ?? 0} 条版本历史` : "1 个字段与源不一致"}
               </span>
-              <span className="reason">已锁定：封面</span>
+              <span className="reason">{t("已锁定：封面")}</span>
             </div>
           </div>
 
           <div style={{ flex: 1, minHeight: 0, overflow: "auto", padding: "10px 16px 16px" }}>
             {msg && <div className="err-banner" style={{ marginBottom: 8 }}>{msg}</div>}
             <div className="edit-row">
-              <span className="k">标题</span>
+              <span className="k">{t("标题")}</span>
               <div className="v">
-                <input className="dup" value={draft.title} onChange={set("title")} aria-label="标题" />
-                <span className="edit-note">源：{base.title || "—"}</span>
+                <input className="dup" value={draft.title} onChange={set("title")} aria-label={t("标题")} />
+                <span className="edit-note">{t("源：")}{base.title || "—"}</span>
               </div>
             </div>
             <div className="edit-row">
-              <span className="k">艺术家</span>
-              <div className="v"><input value={draft.artist} onChange={set("artist")} aria-label="艺术家" /></div>
+              <span className="k">{t("艺术家")}</span>
+              <div className="v"><input value={draft.artist} onChange={set("artist")} aria-label={t("艺术家")} /></div>
             </div>
             <div className="edit-row">
-              <span className="k">专辑</span>
-              <div className="v"><input value={draft.album} onChange={set("album")} aria-label="专辑" /></div>
+              <span className="k">{t("专辑")}</span>
+              <div className="v"><input value={draft.album} onChange={set("album")} aria-label={t("专辑")} /></div>
             </div>
             <div className="edit-row">
-              <span className="k">专辑艺术家</span>
-              <div className="v"><input value={draft.album_artist} onChange={set("album_artist")} aria-label="专辑艺术家" /></div>
+              <span className="k">{t("专辑艺术家")}</span>
+              <div className="v"><input value={draft.album_artist} onChange={set("album_artist")} aria-label={t("专辑艺术家")} /></div>
             </div>
             <div className="edit-row">
-              <span className="k">年份</span>
-              <div className="v"><input value={draft.year} onChange={set("year")} aria-label="年份" style={{ maxWidth: 96 }} /></div>
+              <span className="k">{t("年份")}</span>
+              <div className="v"><input value={draft.year} onChange={set("year")} aria-label={t("年份")} style={{ maxWidth: 96 }} /></div>
             </div>
             <div className="edit-row">
-              <span className="k">轨号 / 碟号</span>
+              <span className="k">{t("轨号 / 碟号")}</span>
               <div className="v">
                 <input value={draft.track_no} onChange={set("track_no")} aria-label="轨号" style={{ maxWidth: 72 }} />
                 <span style={{ color: "var(--muted)" }}>/</span>
@@ -284,12 +292,12 @@ export function TrackPage() {
               </div>
             </div>
             <div className="edit-row">
-              <span className="k">流派</span>
-              <div className="v"><input value={draft.genre} onChange={set("genre")} aria-label="流派" /></div>
+              <span className="k">{t("流派")}</span>
+              <div className="v"><input value={draft.genre} onChange={set("genre")} aria-label={t("流派")} /></div>
             </div>
             <div className="edit-row">
-              <span className="k">作曲</span>
-              <div className="v"><input value={draft.composer} onChange={set("composer")} aria-label="作曲" /></div>
+              <span className="k">{t("作曲")}</span>
+              <div className="v"><input value={draft.composer} onChange={set("composer")} aria-label={t("作曲")} /></div>
             </div>
             <div className="edit-row">
               <span className="k">ISRC</span>
@@ -304,7 +312,8 @@ export function TrackPage() {
             </div>
 
             <div className="section-title" style={{ margin: "16px 0 8px" }}>
-              歌词{" "}
+              
+              {t("歌词")}{" "}
               <span className="link" style={{ fontWeight: 500, cursor: "pointer" }} onClick={() => setLyricsEdit((v) => !v)}>
                 {lyricsEdit ? "完成" : "编辑"}
               </span>
@@ -313,7 +322,7 @@ export function TrackPage() {
               <textarea
                 value={lyrics}
                 onChange={(e) => setLyrics(e.target.value)}
-                aria-label="歌词"
+                aria-label={t("歌词")}
                 style={{ width: "100%", minHeight: 160, fontFamily: "inherit", fontSize: "var(--t-sm)", padding: 8, borderRadius: 8, border: "1px solid var(--line)", whiteSpace: "pre-wrap" }}
               />
             ) : (
@@ -323,7 +332,7 @@ export function TrackPage() {
             )}
             {coverMsg && <div className="side-note" style={{ marginTop: 6 }}>{coverMsg}</div>}
 
-            <div className="side-note" style={{ margin: "14px 0 0" }}>保存后生成一条版本记录，可回退；放弃则不留痕迹。</div>
+            <div className="side-note" style={{ margin: "14px 0 0" }}>{t("保存后生成一条版本记录，可回退；放弃则不留痕迹。")}</div>
           </div>
         </main>
 
@@ -371,19 +380,19 @@ export function TrackPage() {
             </div>
           </div>
 
-          <div className="section-title" style={{ margin: "14px 12px 6px" }}>文件</div>
+          <div className="section-title" style={{ margin: "14px 12px 6px" }}>{t("文件")}</div>
           <div style={{ padding: "0 12px" }}>
-            <div className="kv"><span>格式</span><b>{live ? "按文件实测" : "FLAC 16/44.1"}</b></div>
-            <div className="kv"><span>大小</span><b>{live ? "见数据库" : "38.4 MB"}</b></div>
+            <div className="kv"><span>{t("格式")}</span><b>{live ? "按文件实测" : "FLAC 16/44.1"}</b></div>
+            <div className="kv"><span>{t("大小")}</span><b>{live ? "见数据库" : "38.4 MB"}</b></div>
             <div className="kv">
-              <span>路径</span>
+              <span>{t("路径")}</span>
               <b style={{ fontFamily: "var(--mono)", fontSize: "var(--t-xs)" }}>
                 {live ? data?.track.rel_path ?? "—" : "周杰伦/叶惠美/03.flac"}
               </b>
             </div>
           </div>
 
-          <div className="section-title" style={{ margin: "14px 12px 6px" }}>最近修改</div>
+          <div className="section-title" style={{ margin: "14px 12px 6px" }}>{t("最近修改")}</div>
           <div className="timeline" style={{ padding: "0 12px" }}>
             <div className="tl-item" style={{ paddingBottom: 12 }}>
               <span className="tl-dot scrape" />
@@ -398,8 +407,8 @@ export function TrackPage() {
             <div className="tl-item">
               <span className="tl-dot ext" />
               <div>
-                <div className="tl-top"><span className="tl-op">外部修改</span><span className="tl-ts">昨天</span></div>
-                <div className="tl-meta">2 个字段</div>
+                <div className="tl-top"><span className="tl-op">{t("外部修改")}</span><span className="tl-ts">{t("昨天")}</span></div>
+                <div className="tl-meta">{t("2 个字段")}</div>
               </div>
             </div>
           </div>
@@ -411,7 +420,8 @@ export function TrackPage() {
               state={{ from: `/track/${raw}` }}
               style={{ textDecoration: "none" }}
             >
-              查看完整历史
+              
+              {t("查看完整历史")}
             </Link>
           </div>
         </aside>
@@ -421,13 +431,13 @@ export function TrackPage() {
         left={
           <>
             <span>
-              第 {idx + 1} 首 / 共 {live ? 1 : TRACKS.length} 首
+              第 {idx + 1} 首 / 共 {live ? 1 : TRACKS.length}  {t("首")}
             </span>
             <span className="sep" />
-            <span className="hide-sm">保存前可随时放弃</span>
+            <span className="hide-sm">{t("保存前可随时放弃")}</span>
           </>
         }
-        right={<Link className="link" to="/review">逐首核对 →</Link>}
+        right={<Link className="link" to="/review">{t("逐首核对 →")}</Link>}
       />
     </>
   );

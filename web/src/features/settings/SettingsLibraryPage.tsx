@@ -41,58 +41,58 @@ export function SettingsLibraryPage() {
   return (
     <SettingsShell
       active="library"
-      rightExtra={<button className="btn btn-ghost" onClick={() => setRootsOpen(true)}>添加根目录</button>}
+      rightExtra={<button className="btn btn-ghost" onClick={() => setRootsOpen(true)}>{t("添加根目录")}</button>}
       aside={
         <>
           <div className="help-card">
-            <h3>卷指纹</h3>
-            <p>每个根目录记录卷序列号 / UUID。移动硬盘从 E: 变成 F: 时，会提示「是否更新路径」，索引和历史都不受影响。</p>
+            <h3>{t("卷指纹")}</h3>
+            <p>{t("每个根目录记录卷序列号 / UUID。移动硬盘从 E: 变成 F: 时，会提示「是否更新路径」，索引和历史都不受影响。")}</p>
           </div>
           <div className="help-card">
-            <h3>离线不会丢索引</h3>
-            <p>根目录不可达时，库标记为离线，曲目保留并可浏览，只是不能写入。索引保留 30 天。</p>
-            <div className="kpi"><span>老歌备份</span><b>离线 2 天</b></div>
-            <div className="kpi"><span>索引保留</span><b>还剩 28 天</b></div>
+            <h3>{t("离线不会丢索引")}</h3>
+            <p>{t("根目录不可达时，库标记为离线，曲目保留并可浏览，只是不能写入。索引保留 30 天。")}</p>
+            <div className="kpi"><span>{t("老歌备份")}</span><b>{t("离线 2 天")}</b></div>
+            <div className="kpi"><span>{t("索引保留")}</span><b>{t("还剩 28 天")}</b></div>
           </div>
         </>
       }
     >
       <div className="form-section">
         <h2>{t("h2.libraries", lang)}</h2>
-        <p className="desc">一个库可以有多个根目录（本地盘 + NAS + 移动硬盘）。同一个文件只会属于一个库。</p>
+        <p className="desc">{t("一个库可以有多个根目录（本地盘 + NAS + 移动硬盘）。同一个文件只会属于一个库。")}</p>
 
         {libraries.map((l) => (
           <div className={`src-item${current.id === l.id ? " on" : ""}`} key={l.id}>
             <span className="src-ico">{l.name.slice(0, 1)}</span>
             <div>
               <div className="src-name">{l.name}</div>
-              <div className="src-sub">{l.roots.length} 个根 · {l.count} 首</div>
+              <div className="src-sub">{l.roots.length} 个根 · {l.count}  {t("首")}</div>
             </div>
             <span className="src-score">{l.level}</span>
             <span className={`badge ${l.offline ? "none" : "ok"}`}>{l.offline ? "离线" : "在线"}</span>
-            <button className="btn btn-subtle" style={{ fontSize: 12 }} onClick={() => void removeLib(l.id, l.name)}>删除</button>
+            <button className="btn btn-subtle" style={{ fontSize: 12 }} onClick={() => void removeLib(l.id, l.name)}>{t("删除")}</button>
           </div>
         ))}
         {libraries.length === 0 && (
-          <div className="side-note">还没有库。用上方「添加根目录」登记第一个根，会自动建库。</div>
+          <div className="side-note">{t("还没有库。用上方「添加根目录」登记第一个根，会自动建库。")}</div>
         )}
       </div>
 
       <div className="form-section">
         <h2>{current.name}{t("lib.rootsSuffix", lang)}</h2>
-        <p className="desc">移动硬盘换盘符时会按卷指纹自动认出来。</p>
+        <p className="desc">{t("移动硬盘换盘符时会按卷指纹自动认出来。")}</p>
 
         {current.roots.map((r) => (
           <div className="row" key={r}>
             <span className="label">{r}</span>
             <div className="ctl" style={{ display: "flex", gap: 8, alignItems: "center" }}>
-              <span className="src-score">已登记根</span>
-              <span className="badge ok">监听</span>
+              <span className="src-score">{t("已登记根")}</span>
+              <span className="badge ok">{t("监听")}</span>
             </div>
             <span className="val">—</span>
           </div>
         ))}
-        {current.roots.length === 0 && <div className="side-note">这个库还没有登记根目录。</div>}
+        {current.roots.length === 0 && <div className="side-note">{t("这个库还没有登记根目录。")}</div>}
       </div>
 
       <div className="form-section">
@@ -147,7 +147,8 @@ export function SettingsLibraryPage() {
                 })();
               }}
             >
-              + 添加
+              
+              {t("+ 添加")}
             </button>
           </div>
         </div>
@@ -155,13 +156,13 @@ export function SettingsLibraryPage() {
 
       <div className="form-section">
         <h2>{t("h2.import", lang)}</h2>
-        <p className="desc">CSV 给人看（有损），JSON 给程序（无损），换机用 .mtlib。</p>
+        <p className="desc">{t("CSV 给人看（有损），JSON 给程序（无损），换机用 .mtlib。")}</p>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          <Link className="btn btn-ghost" to="/export" style={{ textDecoration: "none" }}>导出 CSV</Link>
-          <Link className="btn btn-ghost" to="/export" style={{ textDecoration: "none" }}>导出 JSON</Link>
-          <Link className="btn btn-ghost" to="/export" style={{ textDecoration: "none" }}>导出歌单 M3U8</Link>
-          <Link className="btn btn-ghost" to="/export" style={{ textDecoration: "none" }}>导出库 .mtlib</Link>
-          <Link className="btn btn-ghost" to="/import" style={{ textDecoration: "none" }}>导入…</Link>
+          <Link className="btn btn-ghost" to="/export" style={{ textDecoration: "none" }}>{t("导出 CSV")}</Link>
+          <Link className="btn btn-ghost" to="/export" style={{ textDecoration: "none" }}>{t("导出 JSON")}</Link>
+          <Link className="btn btn-ghost" to="/export" style={{ textDecoration: "none" }}>{t("导出歌单 M3U8")}</Link>
+          <Link className="btn btn-ghost" to="/export" style={{ textDecoration: "none" }}>{t("导出库 .mtlib")}</Link>
+          <Link className="btn btn-ghost" to="/import" style={{ textDecoration: "none" }}>{t("导入…")}</Link>
         </div>
       </div>
       <RootsDialog open={rootsOpen} onClose={() => setRootsOpen(false)} libraryId={current.id} />

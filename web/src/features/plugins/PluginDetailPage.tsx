@@ -1,3 +1,4 @@
+import { t } from "../../i18n";
 import { Link } from "react-router-dom";
 import { Appbar } from "../../components/Appbar";
 import { Statusbar } from "../../components/Statusbar";
@@ -14,25 +15,27 @@ export function PluginDetailPage() {
     <>
       <Appbar>
         <Link className="btn btn-ghost" to="/settings-sources" style={{ textDecoration: "none" }}>
-          数据源设置
+          
+          {t("数据源设置")}
         </Link>
-        <div style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>插件</div>
+        <div style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>{t("插件")}</div>
         <div className="spacer" />
       </Appbar>
 
       <div className="shell shell-review">
         <main className="panel panel-solid" style={{ display: "flex", flexDirection: "column" }}>
           <div className="report-head">
-            <h1>插件运行时尚未实现</h1>
+            <h1>{t("插件运行时尚未实现")}</h1>
             <div className="meta">
-              当前版本没有第三方插件沙箱。匹配数据源是内置的，可在「数据源设置」里开关与调整可信度。
+              
+              {t("当前版本没有第三方插件沙箱。匹配数据源是内置的，可在「数据源设置」里开关与调整可信度。")}
             </div>
           </div>
 
           <div style={{ padding: "0 16px 12px" }}>
-            <div className="section-title" style={{ margin: "8px 0" }}>内置源（真实）</div>
-            {sources.isLoading && <div className="side-note">读取中…</div>}
-            {sources.isError && <div className="side-note">读取失败：后端不可达或未登录</div>}
+            <div className="section-title" style={{ margin: "8px 0" }}>{t("内置源（真实）")}</div>
+            {sources.isLoading && <div className="side-note">{t("读取中…")}</div>}
+            {sources.isError && <div className="side-note">{t("读取失败：后端不可达或未登录")}</div>}
             {(sources.data ?? []).map((s) => (
               <div className="src-item" key={s.id}>
                 <span className="src-ico">{s.id === "musicbrainz" ? "MB" : "NFO"}</span>
@@ -48,16 +51,18 @@ export function PluginDetailPage() {
 
           <div style={{ padding: "0 16px 16px", display: "flex", gap: 8 }}>
             <Link className="btn btn-primary" to="/settings-sources" style={{ textDecoration: "none" }}>
-              管理数据源
+              
+              {t("管理数据源")}
             </Link>
             <Link className="btn btn-ghost" to="/match" style={{ textDecoration: "none" }}>
-              去匹配页查询
+              
+              {t("去匹配页查询")}
             </Link>
           </div>
         </main>
       </div>
 
-      <Statusbar left={<><span>插件系统未实现</span><span className="sep" /><span className="hide-sm">只有内置源可用</span></>} />
+      <Statusbar left={<><span>{t("插件系统未实现")}</span><span className="sep" /><span className="hide-sm">{t("只有内置源可用")}</span></>} />
     </>
   );
 }

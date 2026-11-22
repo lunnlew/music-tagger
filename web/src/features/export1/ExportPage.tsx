@@ -47,7 +47,8 @@ export function ExportPage() {
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
             <path d="m14 6-6 6 6 6" />
           </svg>
-          设置
+          
+          {t("设置")}
         </a>
         <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>{t("title.export", lang)}</div>
         <div className="spacer" />
@@ -59,10 +60,10 @@ export function ExportPage() {
       <div className="shell shell-review">
         <aside className="panel">
           <div className="side-scroll">
-            <div className="side-title">步骤</div>
-            <div className="wiz-step on"><b>1</b><div><b>选择格式</b>CSV / JSON / M3U8 / .mtlib</div></div>
-            <div className="wiz-step"><b>2</b><div><b>选择字段</b>只对 CSV / JSON 生效</div></div>
-            <div className="wiz-step"><b>3</b><div><b>完成</b>生成文件并打开目录</div></div>
+            <div className="side-title">{t("步骤")}</div>
+            <div className="wiz-step on"><b>1</b><div><b>{t("选择格式")}</b>CSV / JSON / M3U8 / .mtlib</div></div>
+            <div className="wiz-step"><b>2</b><div><b>{t("选择字段")}</b>{t("只对 CSV / JSON 生效")}</div></div>
+            <div className="wiz-step"><b>3</b><div><b>{t("完成")}</b>{t("生成文件并打开目录")}</div></div>
             <div className="side-divider" />
             <div className="side-title">{t("exp.saveTo", lang)}</div>
             <div style={{ padding: "0 8px" }}>
@@ -82,8 +83,8 @@ export function ExportPage() {
 
         <main className="panel panel-solid" style={{ display: "flex", flexDirection: "column", overflow: "auto" }}>
           <div className="report-head">
-            <h1>选择导出格式</h1>
-            <div className="meta">给人看的用 CSV，给程序用的用 JSON，换机用 .mtlib。</div>
+            <h1>{t("选择导出格式")}</h1>
+            <div className="meta">{t("给人看的用 CSV，给程序用的用 JSON，换机用 .mtlib。")}</div>
             {msg && <div className="meta" style={{ marginTop: 6, color: "var(--text)" }}>{msg}</div>}
           </div>
 
@@ -107,7 +108,7 @@ export function ExportPage() {
             </div>
           </div>
 
-          <div className="section-title" style={{ margin: "4px 16px 8px" }}>字段（已选 8 / 13）</div>
+          <div className="section-title" style={{ margin: "4px 16px 8px" }}>{t("字段（已选 8 / 13）")}</div>
           <div className="field-pick" style={{ padding: "0 16px" }}>
             {fields.map(([f, on], i) => (
               <span
@@ -122,13 +123,13 @@ export function ExportPage() {
                 {f} {on ? "✓" : ""}
               </span>
             ))}
-            <span className="chip">+ 自定义</span>
+            <span className="chip">{t("+ 自定义")}</span>
           </div>
 
           <div className="table-foot" style={{ marginTop: "auto" }}>
-            <span>导出 {FIELDS.filter(([, on]) => on).length} 列 × {total.toLocaleString()} 行</span>
+            <span>{t("导出")} {FIELDS.filter(([, on]) => on).length}  {t("列 ×")} {total.toLocaleString()}  {t("行")}</span>
             <span className="spacer" />
-            <span>CSV 会用 UTF-8 with BOM，Excel 打开不乱码</span>
+            <span>{t("CSV 会用 UTF-8 with BOM，Excel 打开不乱码")}</span>
           </div>
         </main>
 
@@ -137,7 +138,7 @@ export function ExportPage() {
           <div style={{ padding: "0 12px" }}>
             <div className="opt-row on">
               <span className="opt-radio" />
-              <div className="opt-body"><b>{t("exp.allInLib", lang)}</b><span>{total.toLocaleString()} 首</span></div>
+              <div className="opt-body"><b>{t("exp.allInLib", lang)}</b><span>{total.toLocaleString()}  {t("首")}</span></div>
             </div>
             <div className="opt-row">
               <span className="opt-radio" />
@@ -182,12 +183,12 @@ export function ExportPage() {
       <Statusbar
         left={
           <>
-            <span>导出不会修改任何音乐文件</span>
+            <span>{t("导出不会修改任何音乐文件")}</span>
             <span className="sep" />
-            <span className="hide-sm">文件写入后自动打开所在目录</span>
+            <span className="hide-sm">{t("文件写入后自动打开所在目录")}</span>
           </>
         }
-        right={<a className="link" href="/import">导入 →</a>}
+        right={<a className="link" href="/import">{t("导入 →")}</a>}
       />
     </>
   );

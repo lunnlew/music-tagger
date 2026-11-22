@@ -71,9 +71,11 @@ export function DuplicatesPage() {
             <div className="side-divider" />
             <div className="side-title">{t("dup.basis", lang)}</div>
             <div style={{ padding: "0 8px", fontSize: "var(--t-xs)", color: "var(--muted)", lineHeight: 1.8 }}>
-              按标题+艺术家聚合（指纹未接入）；
+              
+              {t("按标题+艺术家聚合（指纹未接入）；")}
               <br />
-              再按码率、标签完整度排序。
+              
+              {t("再按码率、标签完整度排序。")}
             </div>
           </div>
         </aside>
@@ -98,8 +100,8 @@ export function DuplicatesPage() {
                     <span>{path}</span>
                   </div>
                   <div className="t">{cur.title || "（无标题）"}</div>
-                  <div className="spec"><span>组内文件</span><b>{cur.count}</b></div>
-                  <div className="spec"><span>组总大小</span><b>{(cur.total_bytes / 1048576).toFixed(1)} MB</b></div>
+                  <div className="spec"><span>{t("组内文件")}</span><b>{cur.count}</b></div>
+                  <div className="spec"><span>{t("组总大小")}</span><b>{(cur.total_bytes / 1048576).toFixed(1)} MB</b></div>
                 </div>
               ))}
             </div>
@@ -119,7 +121,7 @@ export function DuplicatesPage() {
         </main>
 
         <aside className="panel" style={{ overflow: "auto" }}>
-          <div className="section-title" style={{ margin: "12px 12px 6px" }}>建议</div>
+          <div className="section-title" style={{ margin: "12px 12px 6px" }}>{t("建议")}</div>
           <div style={{ padding: "0 12px", fontSize: "var(--t-xs)", color: "var(--muted)", lineHeight: 1.8 }}>
             {t("dup.keepHint", lang)}
           </div>
@@ -149,7 +151,7 @@ export function DuplicatesPage() {
             <span className="hide-sm">{t("dup.criteriaHint", lang)}</span>
           </>
         }
-        right={<a className="link" href="/trash">回收区 →</a>}
+        right={<a className="link" href="/trash">{t("回收区 →")}</a>}
       />
     </>
   );

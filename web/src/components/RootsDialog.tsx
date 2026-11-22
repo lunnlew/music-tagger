@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import { useState } from "react";
 import { ApiError, rootsApi } from "../api/client";
 
@@ -81,13 +82,16 @@ export function RootsDialog({
     <div className="modal-backdrop" role="dialog" aria-modal="true">
       <div className="panel panel-solid" style={{ width: 520, maxWidth: "92vw", padding: 18 }}>
         <div className="section-title" style={{ margin: 0 }}>
-          添加根目录
+          
+          {t("添加根目录")}
           <button className="btn btn-subtle" onClick={onClose}>
-            关闭
+            
+            {t("关闭")}
           </button>
         </div>
         <p className="meta" style={{ margin: "6px 0 12px" }}>
-          一个库可以有多个根（本地盘 + NAS + 移动硬盘）；同一文件只会属于一个库。
+          
+          {t("一个库可以有多个根（本地盘 + NAS + 移动硬盘）；同一文件只会属于一个库。")}
         </p>
 
         <div className="field">
@@ -104,20 +108,23 @@ export function RootsDialog({
             {busy ? "添加中…" : "添加"}
           </button>
           <button className="btn btn-ghost" onClick={onClose}>
-            完成
+            
+            {t("完成")}
           </button>
         </div>
 
         {roots.length > 0 && (
           <>
             <div className="section-title" style={{ margin: "16px 0 6px" }}>
-              已添加（本机）
+              
+              {t("已添加（本机）")}
             </div>
             {roots.map((r) => (
               <div className="kv" key={r}>
                 <span style={{ fontFamily: "var(--mono)", fontSize: "var(--t-xs)" }}>{r}</span>
                 <button className="btn btn-subtle" onClick={() => remove(r)}>
-                  移除
+                  
+                  {t("移除")}
                 </button>
               </div>
             ))}

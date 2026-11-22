@@ -9,7 +9,6 @@ import { Statusbar } from "../../components/Statusbar";
 import { useTransientMessage } from "../../components/useTransientMessage";
 import { useLibrary } from "../../state/library";
 import { ApiError, matchApi, tracksApi } from "../../api/client";
-import { confirmDialog } from "../../components/Dialog";
 
 const fmtDur = (s: number) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}`;
 
@@ -129,7 +128,7 @@ export function MatchPage() {
                 </span>
                 <span className="score">{Math.round(c.score * 100)}</span>
                 <span className="from">
-                  {c.source} · {c.year ?? "年份未知"} · {c.track_count} 首
+                  {c.source} · {c.year ?? "年份未知"} · {c.track_count}  {t("首")}
                   <br />
                   release: {c.release_id}
                 </span>
@@ -169,7 +168,7 @@ export function MatchPage() {
 
           <div className="align">
             <div className="align-head">
-              <span>本地曲目</span><span>时长</span><span></span><span>源候选</span><span>年份</span><span>状态</span>
+              <span>{t("本地曲目")}</span><span>{t("时长")}</span><span></span><span>{t("源候选")}</span><span>{t("年份")}</span><span>{t("状态")}</span>
             </div>
             {tags ? (
               <div className="align-row">
@@ -185,7 +184,7 @@ export function MatchPage() {
             ) : (
               <div className="align-row">
                 <span className="t">—</span><span className="n">—</span><span className="arrow">↔</span>
-                <span className="t">—</span><span className="n">—</span><span><span className="badge wait">无数据</span></span>
+                <span className="t">—</span><span className="n">—</span><span><span className="badge wait">{t("无数据")}</span></span>
               </div>
             )}
           </div>
@@ -208,7 +207,8 @@ export function MatchPage() {
               <div className="al-legend">
                 <span>
                   <i className="dot ok" />
-                  候选 {cands.length}
+                  
+                  {t("候选")} {cands.length}
                 </span>
                 <span>
                   <i className="dot warn" />
@@ -260,7 +260,7 @@ export function MatchPage() {
               曲目 #{trackId || "—"} · 候选 <b>{cands.length}</b>
             </span>
             <span className="sep" />
-            <span className="hide-sm">来自 /api/match（MusicBrainz）</span>
+            <span className="hide-sm">{t("来自 /api/match（MusicBrainz）")}</span>
           </>
         }
         right={<a className="link" href="/review">{t("act.goReview", lang)}</a>}

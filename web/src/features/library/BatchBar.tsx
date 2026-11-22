@@ -1,3 +1,4 @@
+import { t } from "../../i18n";
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
@@ -75,7 +76,8 @@ export function BatchBar({
   return (
     <div className="batch-bar" role="region" aria-label="批量操作">
       <span className="batch-count">
-        已选 <b>{selected.length}</b> 首
+        
+        {t("已选")} <b>{selected.length}</b>  {t("首")}
       </span>
       {msg && <span className="batch-msg">{msg}</span>}
       <span className="spacer" />
@@ -93,16 +95,19 @@ export function BatchBar({
         }}
         title="匹配按单首处理"
       >
-        匹配
+        
+        {t("匹配")}
       </button>
       <button className="btn btn-ghost" disabled={busy} onClick={() => void lockAll()}>
         {busy ? "处理中…" : "批量加锁"}
       </button>
       <button className="btn btn-ghost" disabled={busy} onClick={() => void trashAll()}>
-        移入回收区
+        
+        {t("移入回收区")}
       </button>
       <button className="btn btn-subtle" disabled={busy} onClick={onClear}>
-        清除选择
+        
+        {t("清除选择")}
       </button>
     </div>
   );

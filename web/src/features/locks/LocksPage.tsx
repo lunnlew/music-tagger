@@ -68,7 +68,7 @@ export function LocksPage() {
         <aside className="panel">
           <div className="side-scroll">
             {live && items.length === 0 && (
-              <div className="side-note" style={{ margin: "0 8px 6px" }}>当前没有任何锁；自动任务可以直接写入。</div>
+              <div className="side-note" style={{ margin: "0 8px 6px" }}>{t("当前没有任何锁；自动任务可以直接写入。")}</div>
             )}
             <div className="side-title">{t("lock.scope", lang)}</div>
             <button className={`nav-item${flt === "all" ? " active" : ""}`} style={{ width: "100%", border: 0, background: "none", textAlign: "left" }} onClick={() => setFlt("all")}>{t("lock.all", lang)}<span className="count">{items.length}</span></button>
@@ -90,7 +90,7 @@ export function LocksPage() {
         <main className="panel panel-solid" style={{ display: "flex", flexDirection: "column" }}>
           <div className="report-head">
             <h1>{`${items.length} 个锁`}{msg ? ` · ${msg}` : ""}</h1>
-            <div className="meta">锁会阻止自动任务写入或移动；批量操作前会显示「将跳过 N 个已锁定项」。</div>
+            <div className="meta">{t("锁会阻止自动任务写入或移动；批量操作前会显示「将跳过 N 个已锁定项」。")}</div>
           </div>
 
           <div style={{ flex: 1, overflow: "auto" }}>
@@ -100,38 +100,39 @@ export function LocksPage() {
                 <span className="lock-target">{target}</span>
                 <span className="badge none">{kind}</span>
                 <span className="lock-meta">{meta}</span>
-                <button className="btn btn-subtle" onClick={() => void release(id)}>解锁</button>
+                <button className="btn btn-subtle" onClick={() => void release(id)}>{t("解锁")}</button>
               </div>
             ))}
             {live && items.length === 0 && (
               <div className="lock-row">
                 <span className="lock-ico"><LockIco /></span>
-                <span className="lock-target">当前没有锁</span>
-                <span className="badge ok">正常</span>
-                <span className="lock-meta">写入/移动不会被拦截</span>
+                <span className="lock-target">{t("当前没有锁")}</span>
+                <span className="badge ok">{t("正常")}</span>
+                <span className="lock-meta">{t("写入/移动不会被拦截")}</span>
                 <span />
               </div>
             )}
           </div>
 
           <div className="table-foot">
-            <span>因锁跳过：本月 <b style={{ color: "var(--text)" }}>312</b> 次</span>
+            <span>{t("因锁跳过：本月")} <b style={{ color: "var(--text)" }}>312</b>  {t("次")}</span>
             <span className="spacer" />
-            <span>跳过项会出现在任务报告里</span>
+            <span>{t("跳过项会出现在任务报告里")}</span>
           </div>
         </main>
 
         <aside className="panel">
           <div className="help-card">
-            <h3>继承规则</h3>
-            <p>库 → 目录 → 专辑 → 曲目 → 字段。父级加锁，子级全部继承；子级只能加更严的锁，不能解除父级的锁。</p>
-            <p>想解锁必须回到加锁的那一层。</p>
+            <h3>{t("继承规则")}</h3>
+            <p>{t("库 → 目录 → 专辑 → 曲目 → 字段。父级加锁，子级全部继承；子级只能加更严的锁，不能解除父级的锁。")}</p>
+            <p>{t("想解锁必须回到加锁的那一层。")}</p>
           </div>
           <div className="help-card">
-            <h3>新建锁</h3>
-            <p style={{ marginBottom: 10 }}>先在曲库或目录里选中对象，再选锁的类型。</p>
+            <h3>{t("新建锁")}</h3>
+            <p style={{ marginBottom: 10 }}>{t("先在曲库或目录里选中对象，再选锁的类型。")}</p>
             <button className="btn btn-ghost" style={{ width: "100%", justifyContent: "center" }}>
-              从选中项新建锁
+              
+              {t("从选中项新建锁")}
             </button>
           </div>
         </aside>
@@ -142,10 +143,10 @@ export function LocksPage() {
           <>
             <span>{live ? `${items.length} 个锁` : "24 个锁 · 18 个只读"}</span>
             <span className="sep" />
-            <span className="hide-sm">锁的增删都会进操作记录</span>
+            <span className="hide-sm">{t("锁的增删都会进操作记录")}</span>
           </>
         }
-        right={<a className="link" href="/settings-library">库设置 →</a>}
+        right={<a className="link" href="/settings-library">{t("库设置 →")}</a>}
       />
     </>
   );

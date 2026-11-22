@@ -1,6 +1,14 @@
 import { useLocation, useNavigate } from "react-router-dom";
 import { parentOf } from "../nav";
+import { confirmLeave } from "../guard";
 
+/**
+ * 智能返回，优先级：
+ * 1) state.from —— 来源页显式指定（工作台跳转、跨模块跳转）；
+ * 2) 页面层级父级 —— 保证「曲库 → 单曲 → 历史」逐级退回；
+ * 3) 兜底 fallback。
+ * 不用 navigate(-1)：历史里前一条可能是刚离开的子页面，会来回横跳。
+ */
 export function SmartBack({ fallback = "/library" }: { fallback?: string }) {
   const nav = useNavigate();
   const loc = useLocation();
@@ -12,10 +20,15 @@ export function SmartBack({ fallback = "/library" }: { fallback?: string }) {
   const target = hasFrom ? from : parent.to;
   const label = hasFrom ? "返回" : parent.label;
 
+  const go = async () => {
+    if (!(await confirmLeave())) return;
+    nav(target || fallback);
+  };
+
   return (
     <button
       className="btn btn-ghost"
-      onClick={() => nav(target || fallback)}
+      onClick={() => void go()}
       aria-label={`返回${label}`}
       title={`返回${label}`}
     >

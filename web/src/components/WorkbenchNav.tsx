@@ -1,9 +1,11 @@
+import { t } from "../i18n";
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { tracksApi } from "../api/client";
 import { useLibrary } from "../state/library";
 import { WORKBENCH_GROUPS as GROUPS, iconOf, pageNameOf, resolvePageTo, type NavItem as Item } from "../nav";
+import { confirmLeave } from "../guard";
 
 /** 顶栏全局导航：区分直接可达与依赖曲目上下文，避免跳到坏页面。 */
 export function WorkbenchNav() {
@@ -59,7 +61,8 @@ export function WorkbenchNav() {
   const resolveTo = (it: Item) =>
     resolvePageTo(it.to, current.id, !tracks.isLoading && !!tracks.data, firstId);
 
-  const go = (it: Item) => {
+  const go = async (it: Item) => {
+    if (!(await confirmLeave())) return;
     const to = resolveTo(it);
     if (to === null) {
       setHint(
@@ -99,20 +102,21 @@ export function WorkbenchNav() {
       {open && (
         <div className="wb-panel" role="menu">
           <div className="wb-panel-head">
-            <b>工作台</b>
-            <span>按任务分组 · 带 · 的会先选一首曲目 · Esc 关闭</span>
+            <b>{t("工作台")}</b>
+            <span>{t("按任务分组 · 带 · 的会先选一首曲目 · Esc 关闭")}</span>
           </div>
           {hint && <div className="wb-hint">{hint}</div>}
           {recent.length > 0 && (
             <div className="wb-recent">
-              <span className="wb-recent-label">最近</span>
+              <span className="wb-recent-label">{t("最近")}</span>
               {recent.map((path) => {
                 const label = pageNameOf(path);
                 return (
                   <button
                     key={path}
                     className="wb-recent-chip"
-                    onClick={() => {
+                    onClick={async () => {
+                      if (!(await confirmLeave())) return;
                       setOpen(false);
                       nav(path, { state: { from: loc.pathname + loc.search } });
                     }}
@@ -139,7 +143,7 @@ export function WorkbenchNav() {
                       <button
                         key={it.to}
                         className={`wb-item${active ? " on" : ""}`}
-                        onClick={() => go(it)}
+                        onClick={() => void go(it)}
                         title={it.needsTrack ? "会打开当前库的第一首曲目" : it.note}
                       >
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round">
@@ -159,8 +163,8 @@ export function WorkbenchNav() {
             ))}
           </div>
           <div className="wb-panel-foot">
-            <Link to="/settings" onClick={() => setOpen(false)}>偏好设置</Link>
-            <Link to="/library" onClick={() => setOpen(false)}>回到曲库</Link>
+            <Link to="/settings" onClick={() => setOpen(false)}>{t("偏好设置")}</Link>
+            <Link to="/library" onClick={() => setOpen(false)}>{t("回到曲库")}</Link>
           </div>
         </div>
       )}

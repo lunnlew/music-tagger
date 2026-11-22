@@ -85,7 +85,7 @@ export function Sidebar({ stats }: { stats?: LibraryStats }) {
           />
         ))}
         {libraries.length === 0 && (
-          <div className="side-note" style={{ margin: 8 }}>还没有库，去设置里新建</div>
+          <div className="side-note" style={{ margin: 8 }}>{t("还没有库，去设置里新建")}</div>
         )}
 
         <div className="side-divider" />

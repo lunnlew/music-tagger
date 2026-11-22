@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import { useEffect } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
@@ -31,7 +32,8 @@ export function AuthGate() {
   if (q.isLoading) {
     return (
       <div style={{ minHeight: "100vh", display: "grid", placeItems: "center", color: "var(--muted)" }}>
-        正在连接本地服务…
+        
+        {t("正在连接本地服务…")}
       </div>
     );
   }
@@ -40,7 +42,8 @@ export function AuthGate() {
       <div style={{ minHeight: "100vh", display: "grid", placeItems: "center", gap: 12 }}>
         <div>无法连接本地服务（{q.error instanceof Error ? q.error.message : "未知错误"}）</div>
         <button className="btn btn-primary" onClick={() => void q.refetch()}>
-          重试
+          
+          {t("重试")}
         </button>
       </div>
     );

@@ -111,8 +111,8 @@ export function JobsPage() {
           <div className="queue">
             {side.length === 0 && (
               <div className="task-item">
-                <div className="tt">还没有任务</div>
-                <div className="tm">在曲库点一次「扫描」就会记录任务</div>
+                <div className="tt">{t("还没有任务")}</div>
+                <div className="tm">{t("在曲库点一次「扫描」就会记录任务")}</div>
               </div>
             )}
             {side.map(([tt, tm, w, cls], i) => (
@@ -207,9 +207,9 @@ export function JobsPage() {
               </div>
             ) : (
               <>
-                <div className="bar-row low"><span className="lb">文件被占用</span><span className="bar-track"><i className="bar-fill" style={{ width: "50%" }} /></span><span className="val">1</span></div>
-                <div className="bar-row low"><span className="lb">权限不足</span><span className="bar-track"><i className="bar-fill" style={{ width: "50%" }} /></span><span className="val">1</span></div>
-                <div className="bar-row"><span className="lb">目标冲突</span><span className="bar-track"><i className="bar-fill" style={{ width: "100%" }} /></span><span className="val">6</span></div>
+                <div className="bar-row low"><span className="lb">{t("文件被占用")}</span><span className="bar-track"><i className="bar-fill" style={{ width: "50%" }} /></span><span className="val">1</span></div>
+                <div className="bar-row low"><span className="lb">{t("权限不足")}</span><span className="bar-track"><i className="bar-fill" style={{ width: "50%" }} /></span><span className="val">1</span></div>
+                <div className="bar-row"><span className="lb">{t("目标冲突")}</span><span className="bar-track"><i className="bar-fill" style={{ width: "100%" }} /></span><span className="val">6</span></div>
               </>
             )}
           </div>
@@ -224,7 +224,8 @@ export function JobsPage() {
           </div>
 
           <div className="side-note" style={{ marginTop: 10 }}>
-            失败不会中断整批；整批结束后可一键反向撤销，文件会回到原路径。
+            
+            {t("失败不会中断整批；整批结束后可一键反向撤销，文件会回到原路径。")}
           </div>
         </aside>
       </div>
@@ -241,14 +242,14 @@ export function JobsPage() {
       <Statusbar
         left={
           <>
-            <span>{running} 个任务进行中</span>
+            <span>{running}  {t("个任务进行中")}</span>
             <span className="sep" />
             <span>
               {live ? `任务总数 ${jobs.length}` : "今日自动写入 1,204 首 · 抽检精度 99.4%"}
             </span>
           </>
         }
-        right={<a className="link" href="/review">复核队列 →</a>}
+        right={<a className="link" href="/review">{t("复核队列 →")}</a>}
       />
     </>
   );

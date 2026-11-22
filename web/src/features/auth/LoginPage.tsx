@@ -1,3 +1,4 @@
+import { t } from "../../i18n";
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
@@ -53,7 +54,7 @@ export function LoginPage() {
             <circle cx="6.5" cy="17.5" r="2.5" />
             <circle cx="16.5" cy="15.5" r="2.5" />
           </svg>
-          <span style={{ fontSize: "var(--t-lg)", fontWeight: 600 }}>音橱</span>
+          <span style={{ fontSize: "var(--t-lg)", fontWeight: 600 }}>{t("音橱")}</span>
           <span
             style={{
               fontSize: "var(--t-xs)",
@@ -65,9 +66,10 @@ export function LoginPage() {
           </span>
         </div>
 
-        <h1>登录到你的音乐库</h1>
+        <h1>{t("登录到你的音乐库")}</h1>
         <p className="ob-sub">
-          正在连接 <b style={{ color: "var(--text)" }}>music.local:8080</b>
+          
+          {t("正在连接")} <b style={{ color: "var(--text)" }}>music.local:8080</b>
         </p>
 
         {err && (
@@ -90,23 +92,23 @@ export function LoginPage() {
         )}
 
         <div className="field-row">
-          <label className="field-label">用户名</label>
+          <label className="field-label">{t("用户名")}</label>
           <div className="field">
             <input
               value={user}
-              aria-label="用户名"
+              aria-label={t("用户名")}
               onChange={(e) => setUser(e.target.value)}
             />
           </div>
         </div>
 
         <div className="field-row">
-          <label className="field-label">密码</label>
+          <label className="field-label">{t("密码")}</label>
           <div className="field" style={{ borderColor: "rgba(179,38,30,.5)" }}>
             <input
               type={show ? "text" : "password"}
               value={pwd}
-              aria-label="密码"
+              aria-label={t("密码")}
               placeholder="输入容器日志里的管理员密码"
               onChange={(e) => setPwd(e.target.value)}
             />
@@ -137,10 +139,11 @@ export function LoginPage() {
               gap: 6,
             }}
           >
-            <span className="switch on" /> 记住这台设备
+            <span className="switch on" />  {t("记住这台设备")}
           </span>
           <a className="link" href="/login" style={{ fontSize: "var(--t-xs) " }}>
-            忘记密码？
+            
+            {t("忘记密码？")}
           </a>
         </div>
 
@@ -154,9 +157,11 @@ export function LoginPage() {
         </button>
 
         <div className="field-hint" style={{ marginTop: 14, lineHeight: 1.7 }}>
-          首次部署：管理员密码打印在容器启动日志里（
+          
+          {t("首次部署：管理员密码打印在容器启动日志里（")}
           <code style={{ fontFamily: "var(--mono)" }}>docker logs music-tagger</code>
-          ），登录后可在设置里修改。
+          
+          {t("），登录后可在设置里修改。")}
         </div>
       </div>
     </div>

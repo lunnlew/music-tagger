@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import { Link } from "react-router-dom";
 import { AppLayout } from "../components/AppLayout";
 import { Btn } from "../components/ui";
@@ -16,9 +17,9 @@ export function Placeholder({ name, design, statusbar = true }: Props) {
       barRight={
         <>
           <div className="spacer" />
-          <Btn>扫描</Btn>
-          <Btn>匹配</Btn>
-          <Btn variant="primary">写入</Btn>
+          <Btn>{t("扫描")}</Btn>
+          <Btn>{t("匹配")}</Btn>
+          <Btn variant="primary">{t("写入")}</Btn>
         </>
       }
     >
@@ -48,16 +49,20 @@ export function Placeholder({ name, design, statusbar = true }: Props) {
             }}
           >
             <Link className="link" to="/library">
-              曲库
+              
+              {t("曲库")}
             </Link>
             <Link className="link" to="/review">
-              复核
+              
+              {t("复核")}
             </Link>
             <Link className="link" to="/jobs">
-              任务中心
+              
+              {t("任务中心")}
             </Link>
             <Link className="link" to="/settings-automation">
-              自动化设置
+              
+              {t("自动化设置")}
             </Link>
           </div>
         </div>

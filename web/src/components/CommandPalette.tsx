@@ -1,9 +1,11 @@
+import { t } from "../i18n";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { tracksApi } from "../api/client";
 import { useLibrary } from "../state/library";
 import { WORKBENCH_GROUPS, iconOf, resolvePageTo } from "../nav";
+import { confirmLeave } from "../guard";
 
 type Row =
   | { kind: "track"; id: number; title: string; artist: string; album: string; path: string }
@@ -85,7 +87,8 @@ export function CommandPalette() {
     el?.scrollIntoView({ block: "nearest" });
   }, [idx]);
 
-  const choose = (row: Row) => {
+  const choose = async (row: Row) => {
+    if (!(await confirmLeave())) return;
     setOpen(false);
     if (row.kind === "track") {
       nav(`/track/${row.id}`, { state: { from: "/library" } });
@@ -133,9 +136,9 @@ export function CommandPalette() {
         </div>
 
         <div className="cmdk-list" ref={listRef}>
-          {term && tracksQ.isFetching && <div className="cmdk-hint">正在搜全库…</div>}
+          {term && tracksQ.isFetching && <div className="cmdk-hint">{t("正在搜全库…")}</div>}
           {term && !tracksQ.isFetching && total === 0 && rows.length === 0 && (
-            <div className="cmdk-hint">没有匹配的曲目或功能</div>
+            <div className="cmdk-hint">{t("没有匹配的曲目或功能")}</div>
           )}
           {rows.map((row, i) => {
             const active = i === idx;
@@ -153,7 +156,7 @@ export function CommandPalette() {
                     data-row={i}
                     className={`cmdk-row${active ? " on" : ""}`}
                     onMouseEnter={() => setIdx(i)}
-                    onClick={() => choose(row)}
+                    onClick={() => void choose(row)}
                   >
                     <span className="cmdk-ico">
                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round">
@@ -166,7 +169,7 @@ export function CommandPalette() {
                         {[row.artist, row.album].filter(Boolean).join(" · ") || row.path}
                       </span>
                     </span>
-                    <span className="cmdk-tag">曲目</span>
+                    <span className="cmdk-tag">{t("曲目")}</span>
                   </button>
                 </Fragment>
               );
@@ -178,7 +181,7 @@ export function CommandPalette() {
                   data-row={i}
                   className={`cmdk-row${active ? " on" : ""}`}
                   onMouseEnter={() => setIdx(i)}
-                  onClick={() => choose(row)}
+                  onClick={() => void choose(row)}
                 >
                   <span className="cmdk-ico">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round">
@@ -197,10 +200,10 @@ export function CommandPalette() {
         </div>
 
         <div className="cmdk-foot">
-          <span><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
-          <span><kbd>Enter</kbd> 打开</span>
-          <span><kbd>Esc</kbd> 关闭</span>
-          {term && total > 0 && <span className="cmdk-count">全库命中 {total} 首</span>}
+          <span><kbd>↑</kbd><kbd>↓</kbd>  {t("选择")}</span>
+          <span><kbd>Enter</kbd>  {t("打开")}</span>
+          <span><kbd>Esc</kbd>  {t("关闭")}</span>
+          {term && total > 0 && <span className="cmdk-count">全库命中 {total}  {t("首")}</span>}
         </div>
       </div>
     </div>

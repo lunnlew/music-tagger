@@ -1011,7 +1011,14 @@ const en: Dict = {
 
 };
 
-const DICTS: Record<Lang, Dict> = { "zh-Hans": zhHans, "zh-Hant": zhHant, en };
+import { EN_PHRASES } from "./phrases.en";
+import { ZH_HANT_PHRASES } from "./phrases.hant";
+
+const DICTS: Record<Lang, Dict> = {
+  "zh-Hans": zhHans,
+  "zh-Hant": { ...zhHant, ...ZH_HANT_PHRASES },
+  en: { ...en, ...EN_PHRASES },
+};
 
 const KEY = "mt.lang";
 
@@ -1027,10 +1034,11 @@ export function getLang(): Lang {
 export function setLang(lang: Lang) {
   localStorage.setItem(KEY, lang);
   window.dispatchEvent(new CustomEvent("mt-lang", { detail: lang }));
+  window.location.reload();
 }
 
 export function t(key: string, lang: Lang = getLang()): string {
-  return DICTS[lang][key] ?? DICTS["zh-Hans"][key] ?? key;
+  return DICTS[lang][key] ?? key;
 }
 
 import { useEffect, useState } from "react";
@@ -1044,4 +1052,14 @@ export function useLang(): Lang {
     return () => window.removeEventListener("mt-lang", h);
   }, []);
   return lang;
+}
+
+
+/**
+ * 源码级翻译：以中文原文为 key（gettext 风格）。
+ * 简体返回原文；英文查短语词典；未收录时回退原文。
+ */
+export function tx(zh: string, lang: Lang = getLang()): string {
+  if (lang === "zh-Hans") return zh;
+  return EN_PHRASES[zh] ?? zh;
 }

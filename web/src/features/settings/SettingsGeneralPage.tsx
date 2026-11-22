@@ -89,9 +89,9 @@ export function SettingsGeneralPage() {
           <span className="label">{t("set.theme", lang)}</span>
           <div className="ctl">
             <span className="seg">
-              <button className={theme === "light" ? "on" : ""} onClick={() => pickTheme("light")}>浅色</button>
-              <button className={theme === "dark" ? "on" : ""} onClick={() => pickTheme("dark")}>深色</button>
-              <button className={theme === "system" ? "on" : ""} onClick={() => pickTheme("system")}>跟随系统</button>
+              <button className={theme === "light" ? "on" : ""} onClick={() => pickTheme("light")}>{t("浅色")}</button>
+              <button className={theme === "dark" ? "on" : ""} onClick={() => pickTheme("dark")}>{t("深色")}</button>
+              <button className={theme === "system" ? "on" : ""} onClick={() => pickTheme("system")}>{t("跟随系统")}</button>
             </span>
           </div>
         </div>
@@ -99,8 +99,8 @@ export function SettingsGeneralPage() {
           <span className="label">{t("set.density", lang)}</span>
           <div className="ctl">
             <span className="seg">
-              <button className={density === "compact" ? "on" : ""} onClick={() => pickDensity("compact")}>紧凑</button>
-              <button className={density === "normal" ? "on" : ""} onClick={() => pickDensity("normal")}>标准</button>
+              <button className={density === "compact" ? "on" : ""} onClick={() => pickDensity("compact")}>{t("紧凑")}</button>
+              <button className={density === "normal" ? "on" : ""} onClick={() => pickDensity("normal")}>{t("标准")}</button>
             </span>
           </div>
           <span className="val">{density === "compact" ? "紧凑间距" : "标准间距"}</span>
@@ -112,19 +112,19 @@ export function SettingsGeneralPage() {
         <div className="row">
           <span className="label">{t("set.uiLang", lang)}</span>
           <div className="ctl"><span className="seg">
-            <button className={lang === "zh-Hans" ? "on" : ""} onClick={() => pick("zh-Hans")}>简体中文</button>
-            <button className={lang === "zh-Hant" ? "on" : ""} onClick={() => pick("zh-Hant")}>繁體中文</button>
+            <button className={lang === "zh-Hans" ? "on" : ""} onClick={() => pick("zh-Hans")}>{t("简体中文")}</button>
+            <button className={lang === "zh-Hant" ? "on" : ""} onClick={() => pick("zh-Hant")}>{t("繁體中文")}</button>
             <button className={lang === "en" ? "on" : ""} onClick={() => pick("en")}>English</button>
           </span></div>
         </div>
-        <div className="side-note" style={{ margin: "0 0 8px" }}>界面翻译尚未覆盖全站文案；这里保存的是偏好，当前主要影响提示与日期格式。</div>
+        <div className="side-note" style={{ margin: "0 0 8px" }}>{t("界面翻译尚未覆盖全站文案；这里保存的是偏好，当前主要影响提示与日期格式。")}</div>
         <div className="row">
-          <span className="label">{t("set.displayOrder", lang)}<small>写入标签时仍用原文</small></span>
+          <span className="label">{t("set.displayOrder", lang)}<small>{t("写入标签时仍用原文")}</small></span>
           <div className="ctl">
             <span className="seg">
-              <button className={translation === "original" ? "on" : ""} onClick={() => setTranslation("original")}>原文优先</button>
-              <button className={translation === "romanized" ? "on" : ""} onClick={() => setTranslation("romanized")}>罗马字优先</button>
-              <button className={translation === "translated" ? "on" : ""} onClick={() => setTranslation("translated")}>翻译优先</button>
+              <button className={translation === "original" ? "on" : ""} onClick={() => setTranslation("original")}>{t("原文优先")}</button>
+              <button className={translation === "romanized" ? "on" : ""} onClick={() => setTranslation("romanized")}>{t("罗马字优先")}</button>
+              <button className={translation === "translated" ? "on" : ""} onClick={() => setTranslation("translated")}>{t("翻译优先")}</button>
             </span>
           </div>
         </div>
@@ -139,17 +139,17 @@ export function SettingsGeneralPage() {
           </div>
         </div>
         <div className="row">
-          <span className="label">{t("set.tray", lang)}<small>桌面端生效</small></span>
+          <span className="label">{t("set.tray", lang)}<small>{t("桌面端生效")}</small></span>
           <div className="ctl">
             <button className={`switch${tray ? " on" : ""}`} style={{ border: 0, background: "none" }} aria-label="最小化到托盘" onClick={() => toggle("mt.tray", !tray, setTray)} />
           </div>
         </div>
         <div className="row">
-          <span className="label">{t("set.single", lang)}<small>桌面端生效</small></span>
+          <span className="label">{t("set.single", lang)}<small>{t("桌面端生效")}</small></span>
           <div className="ctl">
             <button className={`switch${single ? " on" : ""}`} style={{ border: 0, background: "none" }} aria-label="单实例" onClick={() => toggle("mt.single", !single, setSingle)} />
           </div>
-          <span className="val">第二次启动会唤醒已有窗口</span>
+          <span className="val">{t("第二次启动会唤醒已有窗口")}</span>
         </div>
       </div>
 
@@ -159,15 +159,15 @@ export function SettingsGeneralPage() {
           <span className="label">{t("set.channel", lang)}</span>
           <div className="ctl">
             <span className="seg">
-              <button className={channel === "stable" ? "on" : ""} onClick={() => setChannel("stable")}>稳定</button>
-              <button className={channel === "preview" ? "on" : ""} onClick={() => setChannel("preview")}>预览</button>
+              <button className={channel === "stable" ? "on" : ""} onClick={() => setChannel("stable")}>{t("稳定")}</button>
+              <button className={channel === "preview" ? "on" : ""} onClick={() => setChannel("preview")}>{t("预览")}</button>
             </span>
           </div>
-          <span className="val">当前 {health.data ? `v${health.data.version}` : "—"}</span>
+          <span className="val">{t("当前")} {health.data ? `v${health.data.version}` : "—"}</span>
         </div>
         <div className="row">
           <span className="label">{t("set.checkUpdate", lang)}</span>
-          <div className="ctl"><span style={{ fontSize: "var(--t-xs)", color: "var(--muted)" }}>网页版只显示当前版本；桌面端由 updater 检查</span></div>
+          <div className="ctl"><span style={{ fontSize: "var(--t-xs)", color: "var(--muted)" }}>{t("网页版只显示当前版本；桌面端由 updater 检查")}</span></div>
           <button
             className="btn btn-ghost"
             onClick={async () => {
@@ -175,7 +175,8 @@ export function SettingsGeneralPage() {
               setMsg(r.data ? `当前 v${r.data.version} · ${r.data.read_only ? "只读模式" : "可写"} · 通道 ${channel}` : "检查失败：后端不可达");
             }}
           >
-            立即检查
+            
+            {t("立即检查")}
           </button>
         </div>
       </div>
@@ -205,7 +206,8 @@ export function SettingsGeneralPage() {
               }
             }}
           >
-            复制路径
+            
+            {t("复制路径")}
           </button>
         </div>
         <div className="row">
@@ -228,12 +230,13 @@ export function SettingsGeneralPage() {
               }
             }}
           >
-            立即备份
+            
+            {t("立即备份")}
           </button>
         </div>
         <div className="row">
           <span className="label">{t("set.oldBackup", lang)}</span>
-          <div className="ctl"><span style={{ fontSize: "var(--t-xs)", color: "var(--muted)" }}>超出 7 份的旧备份可以清理</span></div>
+          <div className="ctl"><span style={{ fontSize: "var(--t-xs)", color: "var(--muted)" }}>{t("超出 7 份的旧备份可以清理")}</span></div>
           <button
             className="btn btn-ghost"
             onClick={async () => {
@@ -246,7 +249,8 @@ export function SettingsGeneralPage() {
               }
             }}
           >
-            清理
+            
+            {t("清理")}
           </button>
         </div>
       </div>

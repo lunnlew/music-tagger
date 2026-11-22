@@ -1,3 +1,4 @@
+import { t } from "../../i18n";
 import { useState } from "react";
 import { ApiError, automationApi, librariesApi, scanApi } from "../../api/client";
 import { Link, useNavigate } from "react-router-dom";
@@ -32,7 +33,8 @@ export function OnboardingPage() {
     <>
       <Appbar>
         <Link className="btn btn-subtle" to="/library" style={{ textDecoration: "none" }}>
-          跳过，先看看 →
+          
+          {t("跳过，先看看 →")}
         </Link>
       </Appbar>
 
@@ -41,27 +43,29 @@ export function OnboardingPage() {
           <div className="ob-left">
             <div className="steps">
               <span className="step on">
-                <b>1</b>选择目录
+                <b>1</b>{t("选择目录")}
               </span>
               <span className="step-sep" />
               <span className="step">
-                <b>2</b>扫描
+                <b>2</b>{t("扫描")}
               </span>
               <span className="step-sep" />
               <span className="step">
-                <b>3</b>复核
+                <b>3</b>{t("复核")}
               </span>
             </div>
 
             <h1 className="ob-title">
-              先告诉音橱，
+              
+              {t("先告诉音橱，")}
               <br />
-              你的音乐放在哪。
+              
+              {t("你的音乐放在哪。")}
             </h1>
-            <p className="ob-sub">只读取这个目录，不会碰别的地方。之后所有改动都能回退。</p>
+            <p className="ob-sub">{t("只读取这个目录，不会碰别的地方。之后所有改动都能回退。")}</p>
 
             <div className="field-row">
-              <label className="field-label">音乐目录</label>
+              <label className="field-label">{t("音乐目录")}</label>
               <div className="field">
                 <svg
                   width={15}
@@ -74,52 +78,56 @@ export function OnboardingPage() {
                 >
                   <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />
                 </svg>
-                <input value={dir} aria-label="音乐目录" onChange={(e) => setDir(e.target.value)} />
+                <input value={dir} aria-label={t("音乐目录")} onChange={(e) => setDir(e.target.value)} />
                 <button
                   className="btn btn-ghost"
                   onClick={() => setErr("浏览器内无法打开本机目录选择器：请直接输入绝对路径（桌面端才支持浏览目录）。")}
                 >
-                  浏览…
+                  
+                  {t("浏览…")}
                 </button>
               </div>
             </div>
 
             <div className="field-row">
-              <label className="field-label">库名称</label>
+              <label className="field-label">{t("库名称")}</label>
               <div className="field">
-                <input value={name} aria-label="库名称" onChange={(e) => setName(e.target.value)} />
+                <input value={name} aria-label={t("库名称")} onChange={(e) => setName(e.target.value)} />
               </div>
             </div>
 
             <div className="field-row">
-              <label className="field-label">扫描方式</label>
+              <label className="field-label">{t("扫描方式")}</label>
               <div className="radio-cards">
                 <div className={`rcard${mode === "watch" ? " on" : ""}`} onClick={() => setMode("watch")}>
-                  <b>监听</b>
-                  <span>新文件出现自动入库</span>
+                  <b>{t("监听")}</b>
+                  <span>{t("新文件出现自动入库")}</span>
                 </div>
                 <div className={`rcard${mode === "timer" ? " on" : ""}`} onClick={() => setMode("timer")}>
-                  <b>定时</b>
-                  <span>每 6 小时扫一次</span>
+                  <b>{t("定时")}</b>
+                  <span>{t("每 6 小时扫一次")}</span>
                 </div>
                 <div className={`rcard${mode === "manual" ? " on" : ""}`} onClick={() => setMode("manual")}>
-                  <b>手动</b>
-                  <span>点了才扫</span>
+                  <b>{t("手动")}</b>
+                  <span>{t("点了才扫")}</span>
                 </div>
               </div>
             </div>
 
             <div className="field-row" style={{ marginBottom: 20 }}>
-              <label className="field-label">第一次刮削的力度</label>
+              <label className="field-label">{t("第一次刮削的力度")}</label>
               <div className="seg">
                 <button className={level === "safe" ? "on" : ""} onClick={() => setLevel("safe")}>
-                  保守 · 只建议
+                  
+                  {t("保守 · 只建议")}
                 </button>
                 <button className={level === "std" ? "on" : ""} onClick={() => setLevel("std")}>
-                  标准 · 只补空
+                  
+                  {t("标准 · 只补空")}
                 </button>
                 <button className={level === "bold" ? "on" : ""} onClick={() => setLevel("bold")}>
-                  激进 · 直接写
+                  
+                  {t("激进 · 直接写")}
                 </button>
               </div>
             </div>
@@ -141,7 +149,8 @@ export function OnboardingPage() {
                 textAlign: "center",
               }}
             >
-              数量以实际文件为准 · 扫描在后台执行
+              
+              {t("数量以实际文件为准 · 扫描在后台执行")}
             </div>
           </div>
 
@@ -155,7 +164,8 @@ export function OnboardingPage() {
                 marginBottom: 6,
               }}
             >
-              你会得到什么
+              
+              {t("你会得到什么")}
             </div>
             <ul className="ob-list">
               {[
@@ -196,8 +206,10 @@ export function OnboardingPage() {
                 lineHeight: 1.7,
               }}
             >
-              也可以先<span className="link">添加一个空库</span>
-              ，之后在设置里挂多个根目录（本地盘 + NAS）。
+              
+              {t("也可以先")}<span className="link">{t("添加一个空库")}</span>
+              
+              {t("，之后在设置里挂多个根目录（本地盘 + NAS）。")}
             </div>
           </div>
         </div>

@@ -123,7 +123,8 @@ export function ImportPage() {
         <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>{t("title.import", lang)}</div>
         <div className="spacer" />
         <button className="btn btn-ghost" onClick={() => { setContent(""); setPlan(null); setFileName(null); }}>
-          取消
+          
+          {t("取消")}
         </button>
         <button className="btn btn-primary" onClick={() => void runApply()} disabled={busy || !plan}>
           {busy ? t("imp.processing", lang) : plan ? t("imp.runRows", lang).replace("{n}", String(plan.update)) : t("imp.run", lang)}
@@ -207,17 +208,19 @@ export function ImportPage() {
             />
             <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
               <button className="btn btn-primary" onClick={() => void runPlan()} disabled={busy}>
-                预演前 200 行
+                
+                {t("预演前 200 行")}
               </button>
               <button className="btn btn-ghost" onClick={() => void runApply()} disabled={busy || !plan}>
-                执行导入
+                
+                {t("执行导入")}
               </button>
             </div>
           </div>
 
           <div style={{ flex: 1, overflow: "auto", borderTop: "1px solid var(--line)" }}>
             <div className="align-head">
-              <span>CSV 路径</span><span>本地路径</span><span></span><span>匹配</span><span>动作</span><span>字段</span>
+              <span>{t("CSV 路径")}</span><span>{t("本地路径")}</span><span></span><span>{t("匹配")}</span><span>{t("动作")}</span><span>{t("字段")}</span>
             </div>
             {(plan?.rows ?? []).slice(0, 200).map((r, i) => (
               <div className="align-row" key={`${r.csv_path}-${i}`}>
@@ -234,14 +237,14 @@ export function ImportPage() {
             {!plan && (
               <div className="align-row">
                 <span className="t">—</span><span className="n">—</span><span className="arrow" />
-                <span><span className="badge none">无计划</span></span><span>—</span><span>—</span>
+                <span><span className="badge none">{t("无计划")}</span></span><span>—</span><span>—</span>
               </div>
             )}
           </div>
 
           <div className="table-foot">
-            <span>更新 {plan?.update ?? 0} 行</span>
-            <span>新建 {plan?.create ?? 0} 行（暂不落库）</span>
+            <span>{t("更新")} {plan?.update ?? 0}  {t("行")}</span>
+            <span>{t("新建")} {plan?.create ?? 0} 行（暂不落库）</span>
             <span className="spacer" />
             <span>{t("imp.footerHint", lang)}</span>
           </div>
@@ -250,8 +253,8 @@ export function ImportPage() {
         <aside className="panel">
           <div className="section-title" style={{ margin: "14px 12px 6px" }}>{t("imp.note", lang)}</div>
           <div className="side-note" style={{ margin: "0 12px" }}>
-            预演只读：不会写库或写文件。执行导入只更新已命中的曲目（path 或 标题+艺术家+专辑 匹配），
-            新建条目需要文件存在校验，暂不创建。
+            
+            {t("预演只读：不会写库或写文件。执行导入只更新已命中的曲目（path 或 标题+艺术家+专辑 匹配）， 新建条目需要文件存在校验，暂不创建。")}
           </div>
           <div style={{ padding: "10px 12px 0" }}>
             <div className="kv"><span>{t("imp.update", lang)}</span><b>{plan?.update ?? "—"}</b></div>
@@ -264,12 +267,12 @@ export function ImportPage() {
       <Statusbar
         left={
           <>
-            <span>导入 · 真实 CSV 解析</span>
+            <span>{t("导入 · 真实 CSV 解析")}</span>
             <span className="sep" />
-            <span className="hide-sm">预演不落库；执行会写文件并生成版本</span>
+            <span className="hide-sm">{t("预演不落库；执行会写文件并生成版本")}</span>
           </>
         }
-        right={<a className="link" href="/library">回曲库 →</a>}
+        right={<a className="link" href="/library">{t("回曲库 →")}</a>}
       />
     </>
   );

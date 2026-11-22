@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import { useEffect, useRef, useState } from "react";
 import { useLibrary } from "../state/library";
 
@@ -21,7 +22,7 @@ export function LibrarySwitcher() {
       <button className="lib-switch" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
         <span className={`dot${current.offline ? " off" : ""}`} />
         {current.name}
-        <span className="meta">{current.count} 首</span>
+        <span className="meta">{current.count}  {t("首")}</span>
         <svg width={12} height={12} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
           <path d="m6 9 6 6 6-6" />
         </svg>
@@ -41,12 +42,13 @@ export function LibrarySwitcher() {
               <span className={`dot${l.offline ? " off" : ""}`} />
               <span className="nm">{l.name}</span>
               <span className="ct">{l.count}</span>
-              {l.offline && <span className="off">离线</span>}
+              {l.offline && <span className="off">{t("离线")}</span>}
             </button>
           ))}
           <div className="lib-menu-foot">
             <a className="link" href="/settings-library">
-              管理库与根目录 →
+              
+              {t("管理库与根目录 →")}
             </a>
           </div>
         </div>

@@ -78,7 +78,8 @@ export function EncodingPage() {
         <SmartBack />
         <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>{t("title.encoding", lang)}</div>
         <span className="hide-mobile" style={{ fontSize: "var(--t-xs)", color: "var(--muted)" }}>
-          预演 · 尚未写入
+          
+          {t("预演 · 尚未写入")}
         </span>
         <div className="spacer" />
         <button className="btn btn-ghost" onClick={() => void q.refetch()} disabled={busy}>
@@ -103,7 +104,7 @@ export function EncodingPage() {
                     {rows.length}
                     <span>/{q.data?.scanned ?? 0}</span>
                   </span>
-                  <span className="badge wait">疑似乱码</span>
+                  <span className="badge wait">{t("疑似乱码")}</span>
                 </div>
                 <div className="det-bar">
                   <i
@@ -119,11 +120,13 @@ export function EncodingPage() {
                 <div className="al-legend">
                   <span>
                     <i className="dot ok" />
-                    可自动修 {repairRows.length}
+                    
+                    {t("可自动修")} {repairRows.length}
                   </span>
                   <span>
                     <i className="dot warn" />
-                    待确认 {ambiguous}
+                    
+                    {t("待确认")} {ambiguous}
                   </span>
                 </div>
               </div>
@@ -135,7 +138,7 @@ export function EncodingPage() {
             </div>
 
             <div className="side-divider" />
-            <div className="side-title">筛选</div>
+            <div className="side-title">{t("筛选")}</div>
             <a className={`nav-item${filter === "all" ? " active" : ""}`} href="/encoding" onClick={(e) => { e.preventDefault(); setFilter("all"); }}>
               {t("common.all", lang)}<span className="count">{rows.length}</span>
             </a>
@@ -150,7 +153,7 @@ export function EncodingPage() {
 
         <main className="panel panel-solid" style={{ display: "flex", flexDirection: "column" }}>
           <div className="report-head">
-            <h1>{rows.length} 个字段疑似编码错误</h1>
+            <h1>{rows.length}  {t("个字段疑似编码错误")}</h1>
             <div className="meta">
               {msg ??
                 t("enc.hint", lang)}
@@ -159,13 +162,13 @@ export function EncodingPage() {
 
           <div style={{ flex: 1, overflow: "auto" }}>
             <div className="enc-row head">
-              <span></span><span>文件</span><span>当前值</span><span>修复后</span><span>编码</span>
-              <span style={{ textAlign: "right" }}>置信度</span>
+              <span></span><span>{t("文件")}</span><span>{t("当前值")}</span><span>{t("修复后")}</span><span>{t("编码")}</span>
+              <span style={{ textAlign: "right" }}>{t("置信度")}</span>
             </div>
             {display.length === 0 && (
               <div className="enc-row">
                 <span></span>
-                <span className="f">没有发现编码问题</span>
+                <span className="f">{t("没有发现编码问题")}</span>
                 <span className="bad">—</span>
                 <span className="good">—</span>
                 <span className="enc">—</span>
@@ -217,12 +220,13 @@ export function EncodingPage() {
           <div className="section-title" style={{ margin: "16px 12px 6px" }}>{t("enc.after", lang)}</div>
           <div style={{ padding: "0 12px" }}>
             <div className="kv"><span>{t("enc.versionPerTrack", lang)}</span><b>{t("enc.versionPerTrack", lang)}</b></div>
-            <div className="kv"><span>可回退</span><b style={{ color: "var(--success)" }}>是</b></div>
-            <div className="kv"><span>预计耗时</span><b>{live ? "随文件数增长" : "约 40 秒"}</b></div>
+            <div className="kv"><span>{t("可回退")}</span><b style={{ color: "var(--success)" }}>{t("是")}</b></div>
+            <div className="kv"><span>{t("预计耗时")}</span><b>{live ? "随文件数增长" : "约 40 秒"}</b></div>
           </div>
 
           <div className="side-note" style={{ padding: "10px 12px 0", margin: 0 }}>
-            原始编码会写进历史，出问题可一键退回修复前。
+            
+            {t("原始编码会写进历史，出问题可一键退回修复前。")}
           </div>
         </aside>
       </div>
@@ -230,14 +234,14 @@ export function EncodingPage() {
       <Statusbar
         left={
           <>
-            <span>预演模式 · 不会写盘</span>
+            <span>{t("预演模式 · 不会写盘")}</span>
             <span className="sep" />
             <span className="hide-sm">
               {live ? `已体检 ${q.data?.scanned ?? 0} 首 · 命中 ${rows.length}` : "上次编码修复：3 天前 · 修改 1,908 首"}
             </span>
           </>
         }
-        right={<a className="link" href="/jobs">任务中心 →</a>}
+        right={<a className="link" href="/jobs">{t("任务中心 →")}</a>}
       />
     </>
   );

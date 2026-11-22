@@ -144,7 +144,7 @@ export function HistoryPage() {
               ? changed.length === 0
                 ? (
                     <div className="diff-row2" key="none">
-                      <span /><span className="k">无差异</span>
+                      <span /><span className="k">{t("无差异")}</span>
                       <span className="now">—</span><span className="arrow">=</span><span className="to">—</span>
                     </div>
                   )
@@ -168,16 +168,17 @@ export function HistoryPage() {
           <div style={{ padding: "0 12px" }}>
             <div className="rv-card">
               <div className="rv-state">
-                <span className="rv-label">当前状态</span>
+                <span className="rv-label">{t("当前状态")}</span>
                 <span className="rv-main">
                   {live ? val(current?.tags?.title) : "—"}
                   <em>{live ? `${val(current?.tags?.year)} · ${val(current?.tags?.genre)}` : "—"}</em>
                 </span>
               </div>
-              <div className="rv-arrow">回退</div>
+              <div className="rv-arrow">{t("回退")}</div>
               <div className="rv-state target">
                 <span className="rv-label">
-                  选中版本{live && chosen ? ` · V-${chosen.id}` : ""}
+                  
+                  {t("选中版本")}{live && chosen ? ` · V-${chosen.id}` : ""}
                 </span>
                 <span className="rv-main">
                   {live ? val(chosen?.tags?.title) : "—"}
@@ -188,9 +189,9 @@ export function HistoryPage() {
 
             {msg && <div className="err-banner" style={{ marginTop: 8 }}>{msg}</div>}
 
-            <div className="kv"><span>影响</span><b>1 首 · {live ? `${changed.length} 个字段` : "3 个字段"}</b></div>
-            <div className="kv"><span>文件快照</span><b style={{ color: "var(--success)" }}>可用</b></div>
-            <div className="kv"><span>操作后</span><b>新增一条记录，不删历史</b></div>
+            <div className="kv"><span>{t("影响")}</span><b>1 首 · {live ? `${changed.length} 个字段` : "3 个字段"}</b></div>
+            <div className="kv"><span>{t("文件快照")}</span><b style={{ color: "var(--success)" }}>{t("可用")}</b></div>
+            <div className="kv"><span>{t("操作后")}</span><b>{t("新增一条记录，不删历史")}</b></div>
           </div>
 
           <div className="actions" style={{ padding: "0 12px", marginTop: 14 }}>
@@ -199,7 +200,8 @@ export function HistoryPage() {
           </div>
 
           <div className="side-note" style={{ padding: "10px 12px 0", margin: 0 }}>
-            回退会生成一条<b>新的</b>版本记录，随时还能再回退；标签与文件都会还原到快照状态。
+            
+            {t("回退会生成一条")}<b>{t("新的")}</b>{t("版本记录，随时还能再回退；标签与文件都会还原到快照状态。")}
           </div>
         </aside>
       </div>
@@ -214,7 +216,7 @@ export function HistoryPage() {
             <span className="hide-sm">{live ? `曲目 #${trackId}` : "当前版本 V-1024"}</span>
           </>
         }
-        right={<a className="link" href="/jobs">任务中心 →</a>}
+        right={<a className="link" href="/jobs">{t("任务中心 →")}</a>}
       />
     </>
   );

@@ -158,7 +158,7 @@ export function LibraryPage() {
           </svg>
           {t("act.write", lang)}
         </Btn>
-        <button className="icon-btn hide-mobile" aria-label="设置" onClick={() => navigate("/settings")}>
+        <button className="icon-btn hide-mobile" aria-label={t("设置")} onClick={() => navigate("/settings")}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.7} strokeLinecap="round">
             <circle cx="12" cy="12" r="3" />
             <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.9 1.2 2 2 0 1 1-4 0 1.7 1.7 0 0 0-2.9-1.2l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.7 1.7 0 0 0 4.6 15a2 2 0 1 1 0-4 1.7 1.7 0 0 0 1.2-2.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 2.9-1.2 2 2 0 1 1 4 0 1.7 1.7 0 0 0 2.9 1.2l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0 1.2 2.9 2 2 0 0 1 0 4Z" />
@@ -181,7 +181,7 @@ export function LibraryPage() {
       {q.isError && !all && (
         <div className="err-banner" style={{ position: "fixed", top: 56, left: "50%", transform: "translateX(-50%)", zIndex: 40, maxWidth: 640, margin: 0, boxShadow: "0 6px 24px rgba(0,0,0,.12)" }}>
           未登录或后端不可达 ·{" "}
-          <a className="link" href="/login">去登录</a>
+          <a className="link" href="/login">{t("去登录")}</a>
         </div>
       )}
 
@@ -215,11 +215,12 @@ export function LibraryPage() {
           <BatchBar selected={[...selected]} onClear={() => setSelected(new Set())} />
           <div className="table-foot">
             <span>
-              共 <b style={{ color: "var(--text)" }}>{total}</b> 首
+              
+              {t("共")} <b style={{ color: "var(--text)" }}>{total}</b>  {t("首")}
             </span>
-            <span>缺标签 {missingCount} 首 · 已入库 {total} 首</span>
+            <span>{t("缺标签")} {missingCount} 首 · 已入库 {total}  {t("首")}</span>
             <span className="spacer" />
-            <span>选中行点标题可编辑</span>
+            <span>{t("选中行点标题可编辑")}</span>
           </div>
         </main>
 
@@ -235,14 +236,14 @@ export function LibraryPage() {
             <span className="progress" style={live ? { display: "none" } : undefined}>
               <i />
             </span>
-            <span style={live ? { display: "none" } : undefined}>匹配 3 / 120</span>
+            <span style={live ? { display: "none" } : undefined}>{t("匹配 3 / 120")}</span>
             <span className="sep" />
-            <span style={live ? { display: "none" } : undefined}>队列 2 个任务</span>
+            <span style={live ? { display: "none" } : undefined}>{t("队列 2 个任务")}</span>
             <span className="sep" />
-            <span style={live ? { display: "none" } : undefined}>上次同步 15:02</span>
+            <span style={live ? { display: "none" } : undefined}>{t("上次同步 15:02")}</span>
           </>
         }
-        right={<a className="link" href="/jobs">任务中心 →</a>}
+        right={<a className="link" href="/jobs">{t("任务中心 →")}</a>}
       />
     </>
   );

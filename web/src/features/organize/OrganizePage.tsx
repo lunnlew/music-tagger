@@ -135,7 +135,7 @@ export function OrganizePage() {
 
           <div style={{ flex: 1, overflow: "auto" }}>
             <div className="report-row head">
-              <span></span><span>{t("org.curPath", lang)}</span><span></span><span>{t("org.newPath", lang)}</span><span>状态</span>
+              <span></span><span>{t("org.curPath", lang)}</span><span></span><span>{t("org.newPath", lang)}</span><span>{t("状态")}</span>
             </div>
             {rows.map(([checked, oldP, newP, cls, label]) => (
               <div className="report-row" key={oldP}>
@@ -163,33 +163,34 @@ export function OrganizePage() {
         </main>
 
         <aside className="panel" style={{ overflow: "auto" }}>
-          <div className="section-title" style={{ margin: "14px 12px 8px" }}>冲突处理</div>
+          <div className="section-title" style={{ margin: "14px 12px 8px" }}>{t("冲突处理")}</div>
           <div style={{ padding: "0 12px" }}>
             <div className="opt-row on">
               <span className="opt-radio" />
               <div className="opt-body">
                 <b>{t("org.skipped", lang)}</b>
-                <span>保留原文件，冲突项写进报告</span>
+                <span>{t("保留原文件，冲突项写进报告")}</span>
               </div>
             </div>
             <div className="opt-row">
               <span className="opt-radio" />
               <div className="opt-body">
-                <b>加后缀</b>
-                <span>新文件重命名为「标题 (2).flac」</span>
+                <b>{t("加后缀")}</b>
+                <span>{t("新文件重命名为「标题 (2).flac」")}</span>
               </div>
             </div>
             <div className="opt-row danger">
               <span className="opt-radio" />
               <div className="opt-body">
-                <b>覆盖</b>
-                <span>需二次确认，并先备份被覆盖的文件</span>
+                <b>{t("覆盖")}</b>
+                <span>{t("需二次确认，并先备份被覆盖的文件")}</span>
               </div>
             </div>
           </div>
 
           <div className="section-title" style={{ margin: "16px 12px 6px" }}>
-            安全校验 <span className="badge ok">4 / 4 通过</span>
+            
+            {t("安全校验")} <span className="badge ok">{t("4 / 4 通过")}</span>
           </div>
           <div style={{ padding: "0 12px" }}>
             {CHECKS.map(([b, s]) => (
@@ -209,7 +210,8 @@ export function OrganizePage() {
 
           <div className="actions panel-actions" style={{ padding: "0 12px", marginTop: 14 }}>
             <button className="btn btn-primary" onClick={() => void run("apply")} disabled={busy || !live}>
-              执行移动
+              
+              {t("执行移动")}
             </button>
             <button className="btn btn-ghost" onClick={() => void run("reverse")} disabled={busy}>
               {t("org.reverseLast", lang)}
@@ -217,7 +219,8 @@ export function OrganizePage() {
           </div>
 
           <div className="side-note" style={{ padding: "10px 12px 0", margin: 0 }}>
-            移动后逐条回读校验；整批失败可一键反向移动回原路径。
+            
+            {t("移动后逐条回读校验；整批失败可一键反向移动回原路径。")}
           </div>
         </aside>
       </div>
@@ -227,19 +230,20 @@ export function OrganizePage() {
           {t("org.reverseLast", lang)}
         </button>
         <button className="btn btn-primary" onClick={() => void run("apply")} disabled={busy || !live}>
-          执行移动
+          
+          {t("执行移动")}
         </button>
       </div>
 
       <Statusbar
         left={
           <>
-            <span>预演模式 · 不会移动文件</span>
+            <span>{t("预演模式 · 不会移动文件")}</span>
             <span className="sep" />
             <span className="hide-sm">{msg ?? "目标库：主库 · D:\\Music"}</span>
           </>
         }
-        right={<a className="link" href="/jobs">任务中心 →</a>}
+        right={<a className="link" href="/jobs">{t("任务中心 →")}</a>}
       />
     </>
   );

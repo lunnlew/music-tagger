@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import { useLibrary } from "../state/library";
 
 /** 离线横幅：当前库不可达时提示「只读，可浏览」；索引保留期。 */
@@ -14,7 +15,8 @@ export function OfflineBanner() {
         <b>{current.name}</b> 当前离线，只读浏览；{current.offlineNote ?? "索引暂时保留"}
       </span>
       <a className="link" href="/settings-library">
-        查看根目录
+        
+        {t("查看根目录")}
       </a>
     </div>
   );

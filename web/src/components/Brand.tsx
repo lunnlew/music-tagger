@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 /** 品牌：logo + 音橱 + MUSIC SHELF（样式类照 design/）。 */
 export function Brand() {
   return (
@@ -7,7 +8,8 @@ export function Brand() {
         <circle cx="6.5" cy="17.5" r="2.5" />
         <circle cx="16.5" cy="15.5" r="2.5" />
       </svg>
-      音橱 <small>MUSIC SHELF</small>
+      
+      {t("音橱")} <small>MUSIC SHELF</small>
     </a>
   );
 }
