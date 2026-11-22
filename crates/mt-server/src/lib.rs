@@ -1766,7 +1766,11 @@ impl AppState {
     /// 只读查询用独立连接：全局那把 `Mutex<Connection>` 一旦被慢查询或后台写入拖住，
     /// 会让所有 HTTP 接口排队（实测 20 个请求里 10 个超时）。
     fn read_conn(&self) -> Option<rusqlite::Connection> {
-        mt_db::open(self.data_dir.join("music-shelf.db")).ok()
+        let c = mt_db::open(self.data_dir.join("music-shelf.db")).ok()?;
+        // 只读连接不做 checkpoint、不开事务写：WAL 很大时首次读会尝试 checkpoint，
+        // 那需要拿锁，能把一次只读请求拖到几十秒。
+        let _ = c.execute_batch("PRAGMA wal_autocheckpoint = 0; PRAGMA query_only = ON;");
+        Some(c)
     }
 }
 
@@ -1778,7 +1782,16 @@ async fn api_library_counts(
     let Some(conn) = st.read_conn() else {
         return api_err(StatusCode::SERVICE_UNAVAILABLE, 1, "数据库暂时不可用");
     };
-    let one = |sql: &str| -> i64 { conn.query_row(sql, params![id], |r| r.get(0)).unwrap_or(0) };
+    let one = |sql: &str| -> i64 {
+        let t0 = std::time::Instant::now();
+        let out = conn.query_row(sql, params![id], |r| r.get(0));
+        let ms = t0.elapsed().as_millis() as u64;
+        if ms > 200 || out.is_err() {
+            let head: String = sql.split_whitespace().take(6).collect::<Vec<_>>().join(" ");
+            tracing::warn!(ms, head = %head, err = ?out.as_ref().err().map(|e| e.to_string()), "counts query slow");
+        }
+        out.unwrap_or(0)
+    };
     let total = one("SELECT count(*) FROM track WHERE library_id = ?1");
     let missing = one(
         "SELECT count(*) FROM track t LEFT JOIN tag g ON g.track_id = t.id
