@@ -29,6 +29,9 @@ export function QueueBar() {
   });
   const items = useMemo(() => q.data?.items ?? [], [q.data]);
   const cur = items[idx] ?? null;
+  // 默认不改简繁用字：MusicBrainz 多为繁体，整库照改会把简体标签全变成繁体
+  const realChanges = (cur?.proposals ?? []).filter((p) => !p.script_only);
+  const scriptOnlyCount = (cur?.proposals.length ?? 0) - realChanges.length;
 
   // 整队交后台：不把上万条 ID 塞进请求体，服务端按 status 自己挑
   const acceptAllInBackground = async () => {
@@ -61,7 +64,7 @@ export function QueueBar() {
     try {
       await tracksApi.patch({
         track_id: cur.track_id,
-        changes: cur.proposals.map((p) => ({ field: p.field, from: p.from, to: p.to })),
+        changes: realChanges.map((p) => ({ field: p.field, from: p.from, to: p.to })),
         source: { kind: "User" },
         request_id: `queue-${cur.track_id}-${Date.now()}`,
       });
@@ -71,7 +74,11 @@ export function QueueBar() {
     }
     try {
       await scrapeApi.dismiss(cur.track_id);
-      setMsg(`已写入 ${cur.proposals.length} 个字段，下一条`);
+      setMsg(
+        scriptOnlyCount > 0
+          ? `已写入 ${realChanges.length} 个字段（跳过 ${scriptOnlyCount} 项简繁差异），下一条`
+          : `已写入 ${realChanges.length} 个字段，下一条`,
+      );
       advance();
       refresh();
     } catch (e) {
@@ -164,6 +171,9 @@ export function QueueBar() {
         >
           {t("全部接受（后台）")}
         </button>
+        {scriptOnlyCount > 0 && !msg && (
+          <span className="queue-msg">{scriptOnlyCount} 项仅简繁差异，默认跳过</span>
+        )}
         {msg && <span className="queue-msg">{msg}</span>}
       </div>
     </div>

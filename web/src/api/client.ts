@@ -606,7 +606,7 @@ export const scrapeApi = {
         track_id: number;
         score: number | null;
         current: { title: string; artist: string; album: string };
-        proposals: { field: string; from: string | null; to: string; source: string }[];
+        proposals: { field: string; from: string | null; to: string; source: string; script_only?: boolean }[];
       }[];
       total: number;
     }>("/api/scrape/proposals"),
@@ -629,7 +629,7 @@ export const scrapeApi = {
         track_id: number;
         ok: boolean;
         score: number | null;
-        proposals: { field: string; from: string | null; to: string; source: string }[];
+        proposals: { field: string; from: string | null; to: string; source: string; script_only?: boolean }[];
         reason: string | null;
       }[];
       limit: number;

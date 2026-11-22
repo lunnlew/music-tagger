@@ -45,6 +45,8 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
     retry: 0,
   });
   const pending = (pendingQ.data?.items ?? []).find((it) => it.track_id === trk?.id) ?? null;
+  // 默认不改简繁用字（源站多为繁体，照改会把简体标签全变繁体）
+  const realChanges = (pending?.proposals ?? []).filter((p) => !p.script_only);
 
   if (!trk) {
     return (
@@ -71,7 +73,7 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
     try {
       await tracksApi.patch({
         track_id: trk.id,
-        changes: pending.proposals.map((p) => ({ field: p.field, from: p.from, to: p.to })),
+        changes: realChanges.map((p) => ({ field: p.field, from: p.from, to: p.to })),
         source: { kind: "User" },
         request_id: `detail-${trk.id}-${Date.now()}`,
       });
@@ -162,7 +164,10 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
                   <span className="diff-k">{t(FIELD_LABEL[p.field] ?? p.field)}</span>
                   <span className="diff-now">{p.from || "—"}</span>
                   <span className="diff-arrow">→</span>
-                  <span className="diff-to">{p.to}</span>
+                  <span className="diff-to">
+                    {p.to}
+                    {p.script_only && <span className="diff-script">{t("简繁")}</span>}
+                  </span>
                 </div>
               ))}
             </div>
