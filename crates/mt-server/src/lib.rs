@@ -1106,6 +1106,12 @@ pub fn router(state: AppState) -> Router {
             post(api_revert_track),
         )
         .route("/api/scan", post(api_scan))
+        .route("/api/tracks/{id}/delete", post(api_delete_track))
+        .route("/api/sources", get(api_sources_get).put(api_sources_put))
+        .route("/api/match", post(api_match))
+        .route("/api/encoding/scan", post(api_encoding_scan))
+        .route("/api/locks", get(api_locks_list))
+        .route("/api/locks/{id}/release", post(api_lock_release))
         .route("/api/jobs", get(api_jobs_list).post(create_job))
         .route("/api/jobs/{id}", get(get_job))
         .route("/api/jobs/{id}/pause", post(job_pause))
