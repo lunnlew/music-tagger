@@ -1669,6 +1669,76 @@ async fn api_library_stats(
         .into_response()
 }
 
+#[derive(Debug, Deserialize)]
+struct ArtistsQuery {
+    library_id: Option<i64>,
+    q: Option<String>,
+    #[serde(default)]
+    offset: i64,
+    #[serde(default = "default_artists_limit")]
+    limit: i64,
+}
+
+fn default_artists_limit() -> i64 {
+    100
+}
+
+/// 艺术家分页列表：侧栏放不下，主区做"按艺术家浏览"用。
+/// 返回每个艺术家的曲目数与已刮比例（有建议或已写入的都算已处理）。
+async fn api_artists(
+    State(st): State<AppState>,
+    axum::extract::Query(q): axum::extract::Query<ArtistsQuery>,
+) -> Response {
+    let limit = q.limit.clamp(1, 500);
+    let offset = q.offset.max(0);
+    let like = q.q.as_ref().filter(|v| !v.trim().is_empty()).map(|v| format!("%{}%", v.trim()));
+    let conn = st.db.lock().unwrap();
+
+    let total: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM (
+                SELECT g.artist FROM track t JOIN tag g ON g.track_id = t.id
+                WHERE (?1 IS NULL OR t.library_id = ?1)
+                  AND (?2 IS NULL OR g.artist LIKE ?2 ESCAPE '\\')
+                  AND COALESCE(g.artist,'') <> ''
+                GROUP BY g.artist)",
+            params![q.library_id, like],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+
+    let mut stmt = match conn.prepare(
+        "SELECT g.artist AS name, count(*) AS n,
+                sum(CASE WHEN EXISTS (
+                        SELECT 1 FROM scrape_proposal sp
+                        WHERE sp.track_id = t.id AND sp.status IN ('pending','applied')) THEN 1 ELSE 0 END) AS scraped
+         FROM track t JOIN tag g ON g.track_id = t.id
+         WHERE (?1 IS NULL OR t.library_id = ?1)
+           AND (?2 IS NULL OR g.artist LIKE ?2 ESCAPE '\\')
+           AND COALESCE(g.artist,'') <> ''
+         GROUP BY g.artist
+         ORDER BY n DESC, name
+         LIMIT ?3 OFFSET ?4",
+    ) {
+        Ok(s) => s,
+        Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    };
+    let items: Vec<serde_json::Value> = stmt
+        .query_map(params![q.library_id, like, limit, offset], |r| {
+            let name: String = r.get(0)?;
+            let n: i64 = r.get(1)?;
+            let scraped: i64 = r.get(2)?;
+            Ok(serde_json::json!({
+                "name": name, "count": n, "scraped": scraped,
+                "coverage": if n > 0 { scraped as f64 / n as f64 } else { 0.0 },
+            }))
+        })
+        .and_then(|it| it.collect::<Result<Vec<_>, _>>())
+        .unwrap_or_default();
+
+    Json(serde_json::json!({ "items": items, "total": total })).into_response()
+}
+
 /// 库统计（侧栏用）
 /// 导入 .mtlib：只注册库与根（幂等），不写任何音乐文件。
 async fn api_import_mtlib(State(st): State<AppState>, Json(req): Json<MtlibImportReq>) -> Response {
@@ -2878,6 +2948,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/trash/{id}/restore", post(api_restore_trash))
         .route("/api/trash/purge", post(api_purge_trash))
         .route("/api/libraries/{id}/stats", get(api_library_stats))
+        .route("/api/artists", get(api_artists))
         .route("/api/libraries/{id}/roots", post(api_add_root))
         .route("/api/libraries/{id}/roots/update", post(api_update_root))
         .route("/api/libraries/{id}/roots/remove", post(api_remove_root))
