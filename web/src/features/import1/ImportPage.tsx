@@ -124,7 +124,7 @@ export function ImportPage() {
           取消
         </button>
         <button className="btn btn-primary" onClick={() => void runApply()} disabled={busy || !plan}>
-          {busy ? "处理中…" : plan ? `导入 ${plan.update} 行` : "执行导入"}
+          {busy ? t("imp.processing", lang) : plan ? t("imp.runRows", lang).replace("{n}", String(plan.update)) : t("imp.run", lang)}
         </button>
       </Appbar>
 

@@ -179,6 +179,9 @@ const zhHans: Dict = {
   "imp.create": "新建",
   "imp.skipCount": "跳过",
   "imp.footerHint": "执行前每个文件写快照，可整批回退",
+  "act.cancel": "取消",
+  "imp.processing": "处理中…",
+  "imp.runRows": "导入 {n} 行",
 
 };
 
@@ -354,6 +357,9 @@ const zhHant: Dict = {
   "imp.create": "新建",
   "imp.skipCount": "跳過",
   "imp.footerHint": "執行前每個檔案寫快照，可整批回復",
+  "act.cancel": "取消",
+  "imp.processing": "處理中…",
+  "imp.runRows": "匯入 {n} 列",
 
 };
 
@@ -528,6 +534,9 @@ const en: Dict = {
   "imp.create": "Create",
   "imp.skipCount": "Skipped",
   "imp.footerHint": "Each file gets a snapshot before writing; the batch can be reverted",
+  "act.cancel": "Cancel",
+  "imp.processing": "Working…",
+  "imp.runRows": "Import {n} rows",
 
 };
 
