@@ -13,6 +13,10 @@ FROM rust:1.96-slim AS rust
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY crates/ ./crates/
+# Docker COPY 会保留宿主文件的 mtime，而 cargo 以 mtime 判断是否需要重编。
+# 宿主源码比缓存里的产物旧时，cargo 会误判为「无变化」→ 镜像里是旧二进制。
+# 这里统一 touch 一遍，强制按内容重编。
+RUN find crates -name '*.rs' -o -name 'Cargo.toml' | xargs touch
 # cargo 注册表与 target 都用 BuildKit cache，改代码不再重新下载/全量编译依赖
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \

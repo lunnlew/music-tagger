@@ -126,7 +126,8 @@ enum Outcome {
         size: u64,
         mtime: i64,
         duration_sec: u32,
-        tags: mt_core::TagSet,
+        // Box 掉 TagSet：它比其它变体大一个数量级（clippy large_enum_variant）
+        tags: Box<mt_core::TagSet>,
     },
     NoTag {
         size: u64,
@@ -294,7 +295,7 @@ fn scan_inner(
                     size,
                     mtime,
                     duration_sec,
-                    tags: Some(tags),
+                    tags: Some(*tags),
                     read_error: None,
                 },
                 Outcome::NoTag { size, mtime } => ScanEntry {
@@ -354,7 +355,7 @@ fn read_one(path: &Path, key: &str, previous: &HashMap<String, (u64, i64)>) -> O
                     size,
                     mtime,
                     duration_sec: r.duration_sec,
-                    tags: r.tags,
+                    tags: Box::new(r.tags),
                 },
                 // 没有标签不是错误（合法状态），只有真正读不了才记失败
                 Err(mt_tagger::ReadError::NoTag) => Outcome::NoTag { size, mtime },
