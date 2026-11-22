@@ -95,10 +95,11 @@ export function DuplicatesPage() {
             <div className="side-title">{t("判定依据", lang)}</div>
             <div style={{ padding: "0 8px", fontSize: "var(--t-xs)", color: "var(--muted)", lineHeight: 1.8 }}>
               
-              {t("按标题+艺术家聚合（指纹未接入）；")}
+              {effMode === "exact"
+                ? t("按音频指纹聚合：指纹完全相同才归为一组，可放心删除多余副本。")
+                : t("按标题+艺术家聚合：可能是同一首的不同版本/不同编码，删除前请试听确认。")}
               <br />
-              
-              {t("再按码率、标签完整度排序。")}
+              {t("删除永远走回收区，30 天内可恢复。")}
             </div>
           </div>
         </aside>
