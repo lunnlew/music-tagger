@@ -4,6 +4,7 @@ import { BrowserRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import "./styles/tokens.css";
+import "./styles/scrollbar.css";
 import "./styles/app.css";
 import "./styles/fix-mobile.css";
 import "./styles/screens.css";

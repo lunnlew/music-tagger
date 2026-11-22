@@ -1,0 +1,39 @@
+/* 音橱 · 滚动条（玻璃质感：细、克制、随主题）
+ * thumb 用 2px 透明边 + background-clip 做成「视觉细、命中区够大」；
+ * 轨道跟随表面色，hover 加深。Firefox 走 scrollbar-width / scrollbar-color。
+ */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--sb-thumb) var(--sb-track);
+}
+
+*::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+
+*::-webkit-scrollbar-track {
+  background: var(--sb-track);
+  border-radius: var(--r-full);
+}
+
+*::-webkit-scrollbar-thumb {
+  background: var(--sb-thumb);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+  border-radius: var(--r-full);
+  transition: background var(--dur) var(--ease);
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--sb-thumb-hover);
+  background-clip: padding-box;
+}
+
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *::-webkit-scrollbar-thumb { transition: none; }
+}

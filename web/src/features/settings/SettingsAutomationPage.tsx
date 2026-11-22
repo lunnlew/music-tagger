@@ -1,10 +1,12 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { SettingsShell } from "../../components/SettingsShell";
+import { t, useLang } from "../../i18n";
 import { automationApi } from "../../api/client";
 
 /** 自动化设置（对照 design/settings-automation.html）。 */
 export function SettingsAutomationPage() {
+  const lang = useLang();
   const qc = useQueryClient();
   const cfg = useQuery({ queryKey: ["automation-cfg"], queryFn: automationApi.getLevel, retry: 1 });
   const st = useQuery({ queryKey: ["automation-state"], queryFn: automationApi.state, retry: 1 });
@@ -47,7 +49,7 @@ export function SettingsAutomationPage() {
       }
     >
       <div className="form-section">
-        <h2>自动化级别</h2>
+        <h2>{t("h2.level", lang)}</h2>
         <p className="desc">级别越高，自动做的事越多。L4（覆盖已有值）永远不会自动。</p>
         <div className="radio-cards rcards-4">
           {[
@@ -70,7 +72,7 @@ export function SettingsAutomationPage() {
       </div>
 
       <div className="form-section">
-        <h2>判定阈值</h2>
+        <h2>{t("h2.threshold", lang)}</h2>
         <p className="desc">低于阈值的进复核队列，不会被写入。</p>
         <div className="row">
           <span className="label">最低置信度</span>
@@ -91,7 +93,7 @@ export function SettingsAutomationPage() {
       </div>
 
       <div className="form-section">
-        <h2>熔断与恢复</h2>
+        <h2>{t("h2.fuse", lang)}</h2>
         <p className="desc">抽检精度跌破阈值时，自动降回 L1 并通知你。</p>
         <div className="row">
           <span className="label">自动熔断</span>
@@ -113,7 +115,7 @@ export function SettingsAutomationPage() {
       </div>
 
       <div className="form-section">
-        <h2>运行时</h2>
+        <h2>{t("h2.runtime", lang)}</h2>
         <div className="row">
           <span className="label">监听目录<small>新文件自动入库</small></span>
           <div className="ctl"><button className={`switch${watch ? " on" : ""}`} style={{ border: 0, background: "none" }} aria-label="监听目录" onClick={() => { const v = !watch; setWatch(v); save("mt.watch", v ? "1" : "0"); }} /></div>

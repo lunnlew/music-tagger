@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { SettingsShell } from "../../components/SettingsShell";
+import { t } from "../../i18n";
 import { useTransientMessage } from "../../components/useTransientMessage";
 import { getLang, setLang, type Lang } from "../../i18n";
 import { backupApi, systemApi } from "../../api/client";
@@ -11,6 +12,7 @@ const writePref = (k: string, v: string) => localStorage.setItem(k, v);
 
 /** 通用设置（对照 design/settings-general.html）：偏好真实持久化，数据目录/备份走接口。 */
 export function SettingsGeneralPage() {
+
   const qc = useQueryClient();
   const me = useQuery({ queryKey: ["me"], queryFn: systemApi.me, retry: 1 });
   const health = useQuery({ queryKey: ["health"], queryFn: systemApi.health, retry: 1 });
@@ -82,7 +84,7 @@ export function SettingsGeneralPage() {
       }
     >
       <div className="form-section">
-        <h2>外观</h2>
+        <h2>{t("h2.appearance", lang)}</h2>
         <div className="row">
           <span className="label">主题</span>
           <div className="ctl">
@@ -106,7 +108,7 @@ export function SettingsGeneralPage() {
       </div>
 
       <div className="form-section">
-        <h2>语言</h2>
+        <h2>{t("h2.language", lang)}</h2>
         <div className="row">
           <span className="label">界面语言</span>
           <div className="ctl"><span className="seg">
@@ -129,7 +131,7 @@ export function SettingsGeneralPage() {
       </div>
 
       <div className="form-section">
-        <h2>启动</h2>
+        <h2>{t("h2.startup", lang)}</h2>
         <div className="row">
           <span className="label">开机自启<small>桌面端生效</small></span>
           <div className="ctl">
@@ -152,7 +154,7 @@ export function SettingsGeneralPage() {
       </div>
 
       <div className="form-section">
-        <h2>更新</h2>
+        <h2>{t("h2.update", lang)}</h2>
         <div className="row">
           <span className="label">更新通道</span>
           <div className="ctl">
@@ -179,7 +181,7 @@ export function SettingsGeneralPage() {
       </div>
 
       <div className="form-section">
-        <h2>数据</h2>
+        <h2>{t("h2.data", lang)}</h2>
         <div className="row">
           <span className="label">数据目录</span>
           <div className="ctl">
@@ -250,7 +252,7 @@ export function SettingsGeneralPage() {
       </div>
 
       <div className="form-section">
-        <h2>关于</h2>
+        <h2>{t("h2.about", lang)}</h2>
         <div className="row">
           <span className="label">版本</span>
           <div className="ctl"><span style={{ fontSize: "var(--t-xs)", color: "var(--muted)" }}>{health.data ? `v${health.data.version} · MIT` : "连接后显示"}</span></div>

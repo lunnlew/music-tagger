@@ -5,9 +5,11 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLibrary } from "../../state/library";
 import { ApiError, librariesApi, systemApi } from "../../api/client";
 import { SettingsShell } from "../../components/SettingsShell";
+import { t, useLang } from "../../i18n";
 
 /** 库与根设置（对照 design/settings-library.html）。 */
 export function SettingsLibraryPage() {
+  const lang = useLang();
   const { current, libraries } = useLibrary();
   const qc = useQueryClient();
   const me = useQuery({ queryKey: ["me"], queryFn: systemApi.me, retry: 1 });
@@ -49,7 +51,7 @@ export function SettingsLibraryPage() {
       }
     >
       <div className="form-section">
-        <h2>库</h2>
+        <h2>{t("h2.libraries", lang)}</h2>
         <p className="desc">一个库可以有多个根目录（本地盘 + NAS + 移动硬盘）。同一个文件只会属于一个库。</p>
 
         {libraries.map((l) => (
@@ -70,7 +72,7 @@ export function SettingsLibraryPage() {
       </div>
 
       <div className="form-section">
-        <h2>{current.name} 的根目录</h2>
+        <h2>{current.name}{t("lib.rootsSuffix", lang)}</h2>
         <p className="desc">移动硬盘换盘符时会按卷指纹自动认出来。</p>
 
         {current.roots.map((r) => (
@@ -87,7 +89,7 @@ export function SettingsLibraryPage() {
       </div>
 
       <div className="form-section">
-        <h2>这个库的策略</h2>
+        <h2>{t("h2.strategy", lang)}</h2>
         <div className="row">
           <span className="label">自动化级别</span>
           <div className="ctl"><span className="seg">
@@ -129,7 +131,7 @@ export function SettingsLibraryPage() {
       </div>
 
       <div className="form-section">
-        <h2>导入 / 导出</h2>
+        <h2>{t("h2.import", lang)}</h2>
         <p className="desc">CSV 给人看（有损），JSON 给程序（无损），换机用 .mtlib。</p>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           <Link className="btn btn-ghost" to="/export" style={{ textDecoration: "none" }}>导出 CSV</Link>

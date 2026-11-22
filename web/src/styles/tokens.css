@@ -47,6 +47,9 @@
   --checkbox-bg: #FFFFFF;
   --checkbox-border: #B8C4D2;
   --track: rgba(16, 21, 28, 0.10);
+  --sb-thumb: rgba(16, 21, 28, 0.22);
+  --sb-thumb-hover: rgba(16, 21, 28, 0.38);
+  --sb-track: rgba(16, 21, 28, 0.045);
   --status-bg: rgba(234, 240, 246, 0.86);
   --shadow-primary: 0 4px 14px rgba(204, 69, 32, 0.28);
   --cover-ink: #FFF6EC;
@@ -144,6 +147,9 @@
   --checkbox-bg: #1B2430;
   --checkbox-border: #536273;
   --track: rgba(255, 255, 255, 0.10);
+  --sb-thumb: rgba(255, 255, 255, 0.22);
+  --sb-thumb-hover: rgba(255, 255, 255, 0.38);
+  --sb-track: rgba(255, 255, 255, 0.05);
   --status-bg: rgba(15, 21, 28, 0.90);
   --shadow-primary: 0 4px 16px rgba(201, 72, 34, 0.34);
   --cover-ink: #FCEFE4;

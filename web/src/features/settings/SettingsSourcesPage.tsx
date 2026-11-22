@@ -1,10 +1,12 @@
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { SettingsShell } from "../../components/SettingsShell";
+import { t, useLang } from "../../i18n";
 import { ApiError, sourcesApi } from "../../api/client";
 
 /** 数据源设置（对照 design/settings-sources.html）：开关与可信度存后端。 */
 export function SettingsSourcesPage() {
+  const lang = useLang();
   const q = useQuery({ queryKey: ["sources"], queryFn: sourcesApi.get, retry: 1 });
   const live = q.data !== undefined;
   const list = q.data ?? [];
@@ -72,7 +74,7 @@ export function SettingsSourcesPage() {
       }
     >
       <div className="form-section">
-        <h2>已启用的源</h2>
+        <h2>{t("h2.enabledSources", lang)}</h2>
         <p className="desc">
           每次匹配按源的可信度加权；精度来自你自己的抽检数据。
           {live ? "（当前列表来自 /api/sources，开关即时保存）" : ""}
