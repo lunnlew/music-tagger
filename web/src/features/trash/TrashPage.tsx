@@ -93,7 +93,14 @@ export function TrashPage() {
           <div className="table-foot">
             <span>12 个文件 · 118 MB</span>
             <span className="spacer" />
-            <button className="btn btn-ghost">整批恢复</button>
+            <button className="btn btn-ghost" onClick={async () => {
+              let ok = 0;
+              for (const it of items) {
+                try { await trashApi.restore(it.id); ok += 1; } catch { /* 继续 */ }
+              }
+              setMsg(`已恢复 ${ok} 个${ok < items.length ? "，其余失败（只读或文件已过期）" : ""}`);
+              void qc.invalidateQueries({ queryKey: ["trash"] });
+            }}>整批恢复</button>
           </div>
         </main>
 
@@ -116,7 +123,7 @@ export function TrashPage() {
           </div>
 
           <div className="actions" style={{ padding: "0 12px", marginTop: 16 }}>
-            <button className="btn btn-ghost">清空并释放 2.1 GB</button>
+            <button className="btn btn-ghost" onClick={() => void purge()}>清空回收区（仅过期项）</button>
           </div>
           <div className="side-note" style={{ padding: "10px 12px 0" }}>
             清空需要输入 <code style={{ fontFamily: "var(--mono)" }}>DELETE</code> 二次确认。

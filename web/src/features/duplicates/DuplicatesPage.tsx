@@ -66,7 +66,7 @@ export function DuplicatesPage() {
           {live ? `${groups.length} 组 · 只报告，不自动删` : "34 组 · 只报告，不自动删"}
         </span>
         <div className="spacer" />
-        <button className="btn btn-ghost">按指纹重扫</button>
+        <button className="btn btn-ghost" onClick={() => { void q.refetch(); setMsg("已按标题+艺术家重新分组（真实指纹任务尚未接入）"); }}>重新分组</button>
       </Appbar>
 
       <div className="shell shell-review">
@@ -148,8 +148,8 @@ export function DuplicatesPage() {
             <button className="btn btn-primary" onClick={() => void trashNonKept()} disabled={busy}>
               {busy ? "处理中…" : "移到回收区"}
             </button>
-            <button className="btn btn-ghost">标记为不重复</button>
-            <button className="btn btn-subtle">下一组</button>
+            <button className="btn btn-ghost" onClick={() => { setSel((s) => Math.min(s + 1, Math.max(groups.length - 1, 0))); setMsg("已忽略本组并切到下一组"); }}>忽略本组</button>
+            <button className="btn btn-subtle" onClick={() => setSel((s) => (groups.length ? (s + 1) % groups.length : 0))}>下一组</button>
           </div>
           <div className="side-note" style={{ marginTop: 12, padding: "0 12px" }}>
             删除永远不会直接执行：先移到 `.mt-trash`，30 天内可整批恢复。

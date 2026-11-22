@@ -91,14 +91,14 @@ export function ReviewPage() {
           {q.data ? `第 ${Math.min(idx + 1, QUEUE.length)} 张 / 待处理 ${open}` : "第 6 张 / 共 87"}
         </span>
         <div className="spacer" />
-        <button className="btn btn-subtle hide-mobile">
+        <button className="btn btn-subtle hide-mobile" onClick={() => setIdx((i) => Math.max(i - 1, 0))}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
             <path d="m14 6-6 6 6 6" />
           </svg>
           上一张
         </button>
         <button className="btn btn-ghost" onClick={() => act("skip")}>跳过</button>
-        <button className="btn btn-ghost">
+        <button className="btn btn-ghost" onClick={() => setIdx((i) => Math.min(i + 1, Math.max((q.data?.items?.length ?? 1) - 1, 0)))}>
           下一个
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
             <path d="m10 6 6 6-6 6" />
@@ -240,8 +240,8 @@ export function ReviewPage() {
             <button className="btn btn-primary" onClick={() => act("accept")}>
               接受全部 11 首
             </button>
-            <button className="btn btn-ghost">只应用勾选的 6 项</button>
-            <button className="btn btn-subtle">忽略此类问题</button>
+            <button className="btn btn-ghost" onClick={() => act("accept")}>只应用勾选项</button>
+            <button className="btn btn-subtle" onClick={() => act("reject")}>忽略此类问题</button>
           </div>
 
           <div className="side-note" style={{ marginTop: 12 }}>
@@ -253,7 +253,7 @@ export function ReviewPage() {
       <div className="mbar">
         <button className="btn btn-ghost" onClick={() => act("skip")}>跳过</button>
         <button className="btn btn-ghost">勾选 6 项</button>
-        <button className="btn btn-primary">接受 11 首</button>
+        <button className="btn btn-primary" onClick={() => act("accept")}>接受此条</button>
       </div>
 
       <Statusbar

@@ -22,6 +22,7 @@ export function ExportPage() {
   const { current } = useLibrary();
   const total = current.trackCount;
   const [fmt, setFmt] = useState("CSV");
+  const [fields, setFields] = useState<[string, boolean][]>(FIELDS);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const run = async () => {
@@ -108,8 +109,16 @@ export function ExportPage() {
 
           <div className="section-title" style={{ margin: "4px 16px 8px" }}>字段（已选 8 / 13）</div>
           <div className="field-pick" style={{ padding: "0 16px" }}>
-            {FIELDS.map(([f, on]) => (
-              <span className={`chip${on ? "" : " off"}`} key={f}>
+            {fields.map(([f, on], i) => (
+              <span
+                  className={`chip${on ? "" : " off"}`}
+                  key={f}
+                  role="button"
+                  onClick={() =>
+                    setFields((prev) => prev.map((x, j) => (j === i ? [x[0], !x[1]] as [string, boolean] : x)))
+                  }
+                  style={{ cursor: "pointer" }}
+                >
                 {f} {on ? "✓" : ""}
               </span>
             ))}

@@ -45,7 +45,16 @@ export function LibraryPage() {
       : [];
   const live = q.data !== undefined;
   const total = q.data?.total ?? 0;
-  const realItems = q.data?.items ?? [];
+  const allItems = q.data?.items ?? [];
+  const realItems = allItems.filter((t) => {
+    const hit =
+      !query ||
+      (t.title ?? "").toLowerCase().includes(query.toLowerCase()) ||
+      (t.artist ?? "").toLowerCase().includes(query.toLowerCase()) ||
+      (t.album ?? "").toLowerCase().includes(query.toLowerCase());
+    const byFilter = filter === "all" || !t.title || !t.artist;
+    return hit && byFilter;
+  });
   const matchedCount = realItems.filter((t) => t.title && t.artist).length;
   const missingCount = Math.max(total - matchedCount, 0);
   const artistMap = new Map<string, number>();
@@ -58,6 +67,8 @@ export function LibraryPage() {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const [scanMsg, setScanMsg] = useTransientMessage(4000);
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<"all" | "missing">("all");
   const [scanning, setScanning] = useState(false);
   const doScan = async () => {
     setScanning(true);
@@ -112,7 +123,12 @@ export function LibraryPage() {
             <circle cx="11" cy="11" r="7" />
             <path d="m20 20-3.2-3.2" />
           </svg>
-          <input placeholder="搜索 标题、艺术家、专辑…" aria-label="搜索" />
+          <input
+            placeholder="搜索 标题、艺术家、专辑…"
+            aria-label="搜索"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
           <span className="kbd">Ctrl K</span>
         </div>
 
@@ -148,10 +164,8 @@ export function LibraryPage() {
       <OfflineBanner />
 
       <div className="mchips">
-        <button className="chip active">全部 {total.toLocaleString()}</button>
-        <button className="chip">最近导入 —</button>
-        <button className="chip">未匹配 —</button>
-        <button className="chip">待确认 —</button>
+        <button className={`chip${filter === "all" ? " active" : ""}`} onClick={() => setFilter("all")}>全部 {total.toLocaleString()}</button>
+        <button className="chip" onClick={() => setFilter("missing")}>缺标签 {allItems.filter((t) => !t.title || !t.artist).length}</button>
       </div>
 
       {q.isError && !all && (
