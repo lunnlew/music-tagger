@@ -42,7 +42,7 @@ fn set_pref(conn: &Connection, key: &str, value: &str) -> Result<(), rusqlite::E
     Ok(())
 }
 
-/// 环境变量（优先级高于数据库，便于容器/CI 部署）：
+/// 环境变量（仅作**预设**：数据库里没有配置时才用，界面里改过的优先）：
 /// - `MT_ACOUSTID_KEY`：API key
 /// - `MT_ACOUSTID_ENABLED`：1/0/true/false
 pub fn env_override() -> Option<Config> {
@@ -55,13 +55,17 @@ pub fn env_override() -> Option<Config> {
 /// 纯函数：解析环境变量（便于单测，不用改全局 env）
 pub fn parse_env(key: Option<String>, enabled: Option<String>) -> Option<Config> {
     let key = key.filter(|s| !s.trim().is_empty());
-    let enabled = enabled;
     if key.is_none() && enabled.is_none() {
         return None;
     }
     let enabled = enabled
         .as_deref()
-        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+        .map(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
         .unwrap_or(true); // 只给了 key 时默认视为启用
     Some(Config {
         enabled,
@@ -69,25 +73,53 @@ pub fn parse_env(key: Option<String>, enabled: Option<String>) -> Option<Config>
     })
 }
 
-pub fn load(conn: &Connection) -> Config {
+/// 优先级：界面（数据库）> 环境变量 > 默认。
+/// 界面里保存过 key 就以数据库为准；只有在数据库还没配置 key 时才用环境变量预设。
+pub fn resolve(
+    db_enabled: Option<&str>,
+    db_key: Option<String>,
+    env: Option<Config>,
+) -> (Config, &'static str) {
     let db = Config {
-        enabled: get_pref(conn, KEY_ENABLED).as_deref() == Some("1"),
-        api_key: get_pref(conn, KEY_KEY).unwrap_or_default(),
+        enabled: db_enabled == Some("1"),
+        api_key: db_key.unwrap_or_default().trim().to_string(),
     };
-    match env_override() {
-        // 环境变量给了 key：以它为准；没给 key 只给了开关，则沿用库里的 key
-        Some(env) if !env.api_key.is_empty() => env,
-        Some(env) => Config {
-            enabled: env.enabled,
-            api_key: db.api_key,
-        },
-        None => db,
+    if !db.api_key.is_empty() {
+        return (db, "db");
+    }
+    match env {
+        // 环境变量提供 key：开关仍以界面为准（界面没设过才用环境变量的默认值）
+        Some(env) if !env.api_key.is_empty() => (
+            Config {
+                enabled: if db_enabled.is_some() {
+                    db.enabled
+                } else {
+                    env.enabled
+                },
+                api_key: env.api_key,
+            },
+            "env",
+        ),
+        _ => (db, "db"),
     }
 }
 
-/// 配置来源：env 时界面应提示「由环境变量提供」，避免用户改了没生效
-pub fn config_source() -> &'static str {
-    if env_override().is_some() { "env" } else { "db" }
+pub fn load(conn: &Connection) -> Config {
+    resolve(
+        get_pref(conn, KEY_ENABLED).as_deref(),
+        get_pref(conn, KEY_KEY),
+        env_override(),
+    )
+    .0
+}
+/// 配置来源：env 表示 key 来自环境变量预设（界面里填 key 就会覆盖它）
+pub fn config_source(conn: &Connection) -> &'static str {
+    resolve(
+        get_pref(conn, KEY_ENABLED).as_deref(),
+        get_pref(conn, KEY_KEY),
+        env_override(),
+    )
+    .1
 }
 
 pub fn save(conn: &Connection, cfg: &Config) -> Result<(), rusqlite::Error> {
@@ -274,13 +306,49 @@ mod tests {
         assert!(c.api_key.is_empty());
         // 各种真值写法
         for v in ["1", "true", "TRUE", "yes", "on"] {
-            assert!(parse_env(Some("k".into()), Some(v.into())).unwrap().enabled, "{v}");
+            assert!(
+                parse_env(Some("k".into()), Some(v.into())).unwrap().enabled,
+                "{v}"
+            );
         }
         for v in ["0", "false", "no", "off"] {
-            assert!(!parse_env(Some("k".into()), Some(v.into())).unwrap().enabled, "{v}");
+            assert!(
+                !parse_env(Some("k".into()), Some(v.into())).unwrap().enabled,
+                "{v}"
+            );
         }
         // 空 key 视为没给
-        assert!(parse_env(Some("   ".into()), Some("1".into())).unwrap().api_key.is_empty());
+        assert!(
+            parse_env(Some("   ".into()), Some("1".into()))
+                .unwrap()
+                .api_key
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn ui_config_wins_over_env_preset() {
+        let env = Some(Config {
+            enabled: true,
+            api_key: "from-env".into(),
+        });
+        // 数据库没有 key → 用环境变量
+        let (cfg, src) = resolve(None, None, env.clone());
+        assert_eq!(src, "env");
+        assert_eq!(cfg.api_key, "from-env");
+        assert!(cfg.enabled);
+
+        // 界面保存过 key → 数据库优先，环境变量被忽略
+        let (cfg, src) = resolve(Some("0"), Some("from-ui".into()), env.clone());
+        assert_eq!(src, "db");
+        assert_eq!(cfg.api_key, "from-ui");
+        assert!(!cfg.enabled);
+
+        // 界面只关了开关、没有 key → key 仍可用环境变量的，但开关听界面的
+        let (cfg, src) = resolve(Some("0"), None, env.clone());
+        assert_eq!(src, "env");
+        assert_eq!(cfg.api_key, "from-env");
+        assert!(!cfg.enabled, "开关应以界面为准");
     }
 
     #[test]

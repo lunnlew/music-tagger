@@ -555,7 +555,9 @@ export const reviewApi = {
 
 export const acoustidApi = {
   config: () =>
-    api<{ enabled: boolean; has_key: boolean; key_hint: string }>("/api/acoustid/config"),
+    api<{ enabled: boolean; has_key: boolean; key_hint: string; source: "env" | "db" }>(
+      "/api/acoustid/config",
+    ),
   save: (enabled: boolean, apiKey: string) =>
     api<{ ok: boolean }>("/api/acoustid/config", {
       method: "PUT",

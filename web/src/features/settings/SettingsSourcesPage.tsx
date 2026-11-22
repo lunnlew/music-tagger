@@ -81,6 +81,11 @@ export function SettingsSourcesPage() {
               {t("保存 AcoustID 配置", lang)}
             </button>
             {aidMsg && <div className="side-note" style={{ marginTop: 6 }}>{aidMsg}</div>}
+            {aid.data?.source === "env" && (
+              <div className="side-note" style={{ marginTop: 6 }}>
+                {t("当前 key 来自环境变量/.env 预设；在这里填写并保存会以界面配置为准。", lang)}
+              </div>
+            )}
             {!aid.data?.has_key && (
               <div className="side-note" style={{ marginTop: 6 }}>
                 {t("还没配置 key：查询会直接返回「未配置」，不会静默失败。", lang)}
