@@ -1539,7 +1539,9 @@ async fn api_update_root(
         let _ = tx.commit();
     }
     match n {
-        Ok(1) => Json(serde_json::json!({ "ok": true, "path": new.to_string_lossy() })).into_response(),
+        Ok(1) => {
+            Json(serde_json::json!({ "ok": true, "path": new.to_string_lossy() })).into_response()
+        }
         Ok(_) => api_err(StatusCode::NOT_FOUND, 2, "这个根不存在"),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     }

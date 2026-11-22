@@ -113,6 +113,43 @@ export function TrackPage() {
     score: number | null;
     items: { field: string; from: string | null; to: string }[];
   }>({ busy: false, msg: null, score: null, items: [] });
+  // 后台 worker 已经产出的建议：直接展示并可处置，不用重新查询
+  const pendingQ = useQuery({
+    queryKey: ["scrape-proposals", "track", raw],
+    queryFn: () => scrapeApi.proposals(),
+    retry: 0,
+  });
+  const pending = (pendingQ.data?.items ?? []).find((it) => it.track_id === raw) ?? null;
+  const acceptPending = async () => {
+    if (!pending) return;
+    setBusy(true);
+    try {
+      await tracksApi.patch({
+        track_id: raw,
+        changes: pending.proposals.map((p) => ({ field: p.field, from: p.from, to: p.to })),
+        source: { kind: "User" },
+        request_id: `track-accept-${raw}-${Date.now()}`,
+      });
+      await scrapeApi.dismiss(raw);
+      setMsg(`已写入 ${pending.proposals.length} 个字段（可到历史回退）`);
+      void pendingQ.refetch();
+      void qc.invalidateQueries({ queryKey: ["track", raw] });
+    } catch (e) {
+      setMsg(e instanceof ApiError ? `写入失败：HTTP ${e.status}` : "写入失败：后端不可达");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const dismissPending = async () => {
+    try {
+      await scrapeApi.dismiss(raw);
+      setMsg("已忽略这条建议（不会再次出现）");
+      void pendingQ.refetch();
+    } catch (e) {
+      setMsg(e instanceof ApiError ? `忽略失败：HTTP ${e.status}` : "忽略失败：后端不可达");
+    }
+  };
+
   const runScrape = async (force = false) => {
     setScrape((s) => ({ ...s, busy: true, msg: null }));
     try {
@@ -506,6 +543,40 @@ export function TrackPage() {
           </div>
 
           <div className="section-title" style={{ margin: "14px 12px 6px" }}>{t("AcoustID 刮削")}</div>
+          {pending && (
+            <div style={{ padding: "0 12px 8px" }}>
+              <div className="side-note" style={{ marginBottom: 6 }}>
+                {t("后台已为这首产出建议（不必重查）：", lang)}
+              </div>
+              <div className="scrape-list">
+                {pending.proposals.map((p) => (
+                  <div className="scrape-row" key={p.field}>
+                    <span className="scrape-field">{p.field}</span>
+                    <span className="scrape-from">{p.from || "—"}</span>
+                    <span className="scrape-arrow">→</span>
+                    <span className="scrape-to">{p.to}</span>
+                  </div>
+                ))}
+              </div>
+              <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
+                <button
+                  className="btn btn-primary"
+                  style={{ flex: 1, justifyContent: "center", height: 26, fontSize: 11 }}
+                  disabled={busy}
+                  onClick={() => void acceptPending()}
+                >
+                  {t("接受建议", lang)}
+                </button>
+                <button
+                  className="btn btn-ghost"
+                  style={{ flex: 1, justifyContent: "center", height: 26, fontSize: 11 }}
+                  onClick={() => void dismissPending()}
+                >
+                  {t("忽略", lang)}
+                </button>
+              </div>
+            </div>
+          )}
           <div style={{ padding: "0 12px" }}>
             <button
               className="btn btn-ghost"
