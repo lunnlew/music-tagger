@@ -3375,7 +3375,7 @@ pub async fn run_server(
 /// 整个文件读下来（动辄 25MB）在网络盘上是主要带宽成本。
 fn read_head(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
-    const HEAD: u64 = 4 * 1024 * 1024;
+    const HEAD: u64 = 1024 * 1024;
     let mut f = std::fs::File::open(path)?;
     let size = f.metadata().map(|m| m.len()).unwrap_or(0);
     let mut buf = Vec::with_capacity(size.min(HEAD) as usize);
@@ -3411,6 +3411,20 @@ fn read_head(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
             // 进程内记住它们，避免每轮重读；同时写进 extras 持久化标记
             let mut skip: std::collections::HashSet<i64> = std::collections::HashSet::new();
             tracing::info!(threads, "tag backfill worker started");
+            // 上次进程被强杀时 job 会永远停在 running：这里按心跳清理一次，
+            // 否则「扫描在跑」的判断永远为真，补标签会一直让路（实测卡死不动）
+            if let Ok(c) = mt_db::open_migrated(&wdb) {
+                let n = c
+                    .execute(
+                        "UPDATE job SET status = 'failed', error = '进程中断'
+                         WHERE status = 'running' AND coalesce(heartbeat_at, 0) < unixepoch() - 300",
+                        [],
+                    )
+                    .unwrap_or(0);
+                if n > 0 {
+                    tracing::info!(count = n, "cleaned stale running jobs");
+                }
+            }
 
             loop {
                 std::thread::sleep(std::time::Duration::from_millis(500));
@@ -3419,7 +3433,8 @@ fn read_head(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
                 if let Ok(c) = mt_db::open_migrated(&wdb) {
                     let scanning: i64 = c
                         .query_row(
-                            "SELECT count(*) FROM job WHERE kind = 'scan' AND status = 'running'",
+                            "SELECT count(*) FROM job WHERE kind = 'scan' AND status = 'running'
+                               AND coalesce(heartbeat_at, 0) > unixepoch() - 120",
                             [],
                             |r| r.get(0),
                         )
