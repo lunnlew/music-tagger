@@ -241,12 +241,18 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
                  NOT EXISTS (SELECT 1 FROM preference p WHERE p.key = 'scrape.prop.' || t.id)
                  AND NOT EXISTS (SELECT 1 FROM acoustid_cache c WHERE c.track_id = t.id AND c.status = 'hit')
                ))
-           AND (?2 IS NULL OR t.id IN (
-                SELECT track_id FROM track_fts
-                WHERE title LIKE ?2 ESCAPE '\\'
-                   OR artist LIKE ?2 ESCAPE '\\'
-                   OR album LIKE ?2 ESCAPE '\\'
-                   OR rel_path LIKE ?2 ESCAPE '\\'))
+           AND (?2 IS NULL OR (
+                CASE WHEN length(trim(?2, '%')) < 3
+                  THEN t.id IN (
+                    SELECT track_id FROM track_fts
+                    WHERE title LIKE ?2 ESCAPE '\\'
+                       OR artist LIKE ?2 ESCAPE '\\'
+                       OR album LIKE ?2 ESCAPE '\\'
+                       OR rel_path LIKE ?2 ESCAPE '\\')
+                  ELSE t.id IN (
+                    SELECT track_id FROM track_fts
+                    WHERE track_fts MATCH trim(?2, '%'))
+                END))
          {smart_sql}
          {keyset}"
     );
@@ -271,12 +277,18 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
                  NOT EXISTS (SELECT 1 FROM preference p WHERE p.key = 'scrape.prop.' || t.id)
                  AND NOT EXISTS (SELECT 1 FROM acoustid_cache c WHERE c.track_id = t.id AND c.status = 'hit')
                ))
-           AND (?2 IS NULL OR t.id IN (
-                SELECT track_id FROM track_fts
-                WHERE title LIKE ?2 ESCAPE '\\'
-                   OR artist LIKE ?2 ESCAPE '\\'
-                   OR album LIKE ?2 ESCAPE '\\'
-                   OR rel_path LIKE ?2 ESCAPE '\\'))
+           AND (?2 IS NULL OR (
+                CASE WHEN length(trim(?2, '%')) < 3
+                  THEN t.id IN (
+                    SELECT track_id FROM track_fts
+                    WHERE title LIKE ?2 ESCAPE '\\'
+                       OR artist LIKE ?2 ESCAPE '\\'
+                       OR album LIKE ?2 ESCAPE '\\'
+                       OR rel_path LIKE ?2 ESCAPE '\\')
+                  ELSE t.id IN (
+                    SELECT track_id FROM track_fts
+                    WHERE track_fts MATCH trim(?2, '%'))
+                END))
          {smart_sql}
          {keyset}
          ORDER BY {order_clause}
@@ -814,9 +826,12 @@ async fn api_scrape_recheck(State(st): State<AppState>) -> Response {
     let total = todo.len() as i64;
     let min_score = scrape_min_score();
     std::thread::spawn(move || {
-            if std::env::var("MT_NO_WORKERS").map(|v| v.split(',').any(|x| x.trim() == "all" || x.trim() == "1")).unwrap_or(false) {
-                return;
-            }
+        if std::env::var("MT_NO_WORKERS")
+            .map(|v| v.split(',').any(|x| x.trim() == "all" || x.trim() == "1"))
+            .unwrap_or(false)
+        {
+            return;
+        }
         let job_id = {
             let Ok(conn) = db0.lock() else { return };
             let _ = conn.execute(
@@ -916,9 +931,12 @@ async fn api_scrape_apply_all(State(st): State<AppState>) -> Response {
     let data_dir = st.data_dir.clone();
     let music_dir = st.music_dir.clone();
     std::thread::spawn(move || {
-            if std::env::var("MT_NO_WORKERS").map(|v| v.split(',').any(|x| x.trim() == "all" || x.trim() == "2")).unwrap_or(false) {
-                return;
-            }
+        if std::env::var("MT_NO_WORKERS")
+            .map(|v| v.split(',').any(|x| x.trim() == "all" || x.trim() == "2"))
+            .unwrap_or(false)
+        {
+            return;
+        }
         let job_id = {
             let Ok(conn) = db.lock() else { return };
             let _ = conn.execute(
@@ -2085,7 +2103,10 @@ fn start_scan_job(st: &AppState, req: &ScanReq) -> Result<i64, Response> {
         let lib = req.library_id;
         let roots_owned = roots.clone();
         std::thread::spawn(move || {
-            if std::env::var("MT_NO_WORKERS").map(|v| v.split(',').any(|x| x.trim() == "all" || x.trim() == "3")).unwrap_or(false) {
+            if std::env::var("MT_NO_WORKERS")
+                .map(|v| v.split(',').any(|x| x.trim() == "all" || x.trim() == "3"))
+                .unwrap_or(false)
+            {
                 return;
             }
             let mut reports = Vec::new();
@@ -3088,7 +3109,10 @@ pub async fn run_server(
         let music = state.music_dir.clone();
         let wdb_path = wdb_path.clone();
         std::thread::spawn(move || {
-            if std::env::var("MT_NO_WORKERS").map(|v| v.split(',').any(|x| x.trim() == "all" || x.trim() == "4")).unwrap_or(false) {
+            if std::env::var("MT_NO_WORKERS")
+                .map(|v| v.split(',').any(|x| x.trim() == "all" || x.trim() == "4"))
+                .unwrap_or(false)
+            {
                 return;
             }
             let mut job_id: Option<i64> = None;
@@ -3162,7 +3186,10 @@ pub async fn run_server(
     {
         let db = state.db.clone();
         std::thread::spawn(move || {
-            if std::env::var("MT_NO_WORKERS").map(|v| v.split(',').any(|x| x.trim() == "all" || x.trim() == "5")).unwrap_or(false) {
+            if std::env::var("MT_NO_WORKERS")
+                .map(|v| v.split(',').any(|x| x.trim() == "all" || x.trim() == "5"))
+                .unwrap_or(false)
+            {
                 return;
             }
             loop {
@@ -3319,7 +3346,6 @@ pub async fn run_server(
         elapsed_ms = __t0.elapsed().as_millis() as u64,
         "启动计时: 后台线程已启动"
     );
-    let worker_db_path = state.data_dir.join("music-shelf.db");
     let app = router_with_static(state, dist);
     tracing::info!(
         elapsed_ms = __t0.elapsed().as_millis() as u64,

@@ -6,5 +6,7 @@ license.workspace = true
 description = "Volume fingerprint (Windows volume serial). Part of spec/SPEC-m-scan.md"
 
 [dependencies]
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true }
 [features]
 default = []
