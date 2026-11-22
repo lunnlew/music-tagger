@@ -3528,7 +3528,7 @@ pub async fn run_server(
                         }
                     };
                     let scope = scope_prefix(&conn);
-                    tracing::info!(scope = %scope, "fp claim scope");
+                    tracing::info!("fp claim begin scope=[{}]", scope);
                     let claimed: Vec<i64> = {
                         let mut out = Vec::new();
                         if let Ok(mut stmt) = conn.prepare(
