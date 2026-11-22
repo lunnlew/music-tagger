@@ -2520,7 +2520,8 @@ pub async fn run_server(
     read_only: bool,
     dist: PathBuf,
 ) -> anyhow::Result<()> {
-    std::fs::create_dir_all(&data_dir)?;
+    std::fs::create_dir_all(&data_dir)
+        .map_err(|e| anyhow::anyhow!("create data dir {}: {e}", data_dir.display()))?;
     // spec §30.4：音乐目录只读挂载时自动降级为只读，别让写入一路报错
     let read_only = if read_only {
         true
@@ -2840,7 +2841,9 @@ pub async fn run_server(
     }
 
     let app = router_with_static(state, dist);
-    let listener = tokio::net::TcpListener::bind(addr).await?;
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .map_err(|e| anyhow::anyhow!("bind {addr}: {e}"))?;
     tracing::info!(%addr, "mt-server listening");
     axum::serve(listener, app).await?;
     Ok(())

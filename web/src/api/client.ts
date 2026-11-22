@@ -569,6 +569,23 @@ export const scrapeApi = {
       method: "POST",
       body: JSON.stringify({ track_id: trackId, min_score: minScore, force }),
     }),
+  /** 后台 worker 产出的待确认建议 */
+  proposals: () =>
+    api<{
+      items: {
+        track_id: number;
+        score: number | null;
+        current: { title: string; artist: string; album: string };
+        proposals: { field: string; from: string | null; to: string; source: string }[];
+      }[];
+      total: number;
+    }>("/api/scrape/proposals"),
+  /** 忽略某首的建议（只删建议，不改标签） */
+  dismiss: (trackId: number) =>
+    api<{ ok: boolean }>("/api/scrape/dismiss", {
+      method: "POST",
+      body: JSON.stringify({ track_id: trackId }),
+    }),
   /** 批量提案：最多 10 首，返回每首的建议（只读，写入由调用方逐首走补丁） */
   batch: (trackIds: number[], minScore?: number) =>
     api<{

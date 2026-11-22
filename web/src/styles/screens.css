@@ -681,3 +681,30 @@
 .scrape-from { color: var(--muted); text-decoration: line-through; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .scrape-arrow { color: var(--primary); text-align: center; }
 .scrape-to { color: var(--text); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 音橱 · 刮削建议 */
+.suggest-list { display: grid; gap: 8px; padding: 12px; }
+.suggest-card {
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  overflow: hidden;
+}
+.suggest-head {
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+}
+.suggest-track { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+.suggest-title { font-size: var(--t-sm); font-weight: 600; }
+.suggest-sub { font-weight: 400; color: var(--muted); font-size: var(--t-xs); }
+.suggest-fields { display: grid; gap: 4px; padding: 8px 10px; }
+.suggest-row {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr) 14px minmax(0, 1fr);
+  gap: 8px; align-items: baseline;
+  font-size: var(--t-xs);
+}
+.suggest-field { color: var(--muted); }
+.suggest-from { color: var(--muted); text-decoration: line-through; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.suggest-arrow { color: var(--primary); text-align: center; }
+.suggest-to { color: var(--text); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
