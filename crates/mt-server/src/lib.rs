@@ -1688,6 +1688,24 @@ fn default_artists_limit() -> i64 {
     100
 }
 
+/// 把写入失败的建议放回待确认队列，重新走一遍确认/写入。
+async fn api_scrape_retry_failed(State(st): State<AppState>) -> Response {
+    if st.read_only {
+        return api_err(StatusCode::FORBIDDEN, 3, "当前为只读模式，拒绝写入");
+    }
+    let conn = st.db.lock().unwrap();
+    match conn.execute(
+        "UPDATE scrape_proposal SET status = 'pending', updated_at = unixepoch()
+         WHERE status = 'failed'",
+        [],
+    ) {
+        Ok(n) => Json(serde_json::json!({ "ok": true, "requeued": n })).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+/// 把写入失败的建议放回待确认队列（占位）
+
 /// 侧栏所需的全部计数，一次请求返回（原来是 4~7 个独立请求，10 万库下就是多轮扫描）。
 async fn api_library_counts(
     State(st): State<AppState>,
@@ -1721,6 +1739,10 @@ async fn api_library_counts(
            AND EXISTS (SELECT 1 FROM fingerprint f2 WHERE f2.track_id <> t.id
                        AND f2.kind = f.kind AND f2.fp = f.fp AND COALESCE(f.fp,'') <> '')",
     );
+    let failed = one(
+        "SELECT count(*) FROM scrape_proposal sp JOIN track t ON t.id = sp.track_id
+         WHERE t.library_id = ?1 AND sp.status = 'failed'",
+    );
     let locked = one(
         "SELECT count(*) FROM track t WHERE t.library_id = ?1
            AND EXISTS (SELECT 1 FROM lock l WHERE l.scope = 'track'
@@ -1729,7 +1751,7 @@ async fn api_library_counts(
     );
     Json(serde_json::json!({
         "total": total, "missing": missing, "suggested": suggested,
-        "no_match": no_match, "duplicate": duplicate, "locked": locked,
+        "no_match": no_match, "duplicate": duplicate, "locked": locked, "failed": failed,
     }))
     .into_response()
 }
@@ -3001,6 +3023,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/libraries/{id}/stats", get(api_library_stats))
         .route("/api/artists", get(api_artists))
         .route("/api/libraries/{id}/counts", get(api_library_counts))
+        .route("/api/scrape/retry-failed", post(api_scrape_retry_failed))
         .route("/api/libraries/{id}/roots", post(api_add_root))
         .route("/api/libraries/{id}/roots/update", post(api_update_root))
         .route("/api/libraries/{id}/roots/remove", post(api_remove_root))
