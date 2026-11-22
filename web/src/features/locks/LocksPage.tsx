@@ -78,7 +78,7 @@ export function LocksPage() {
           } catch {
             setMsg("创建锁失败（同目标已有锁或后端不可达）");
           }
-        }}>{t("lock.new", lang)}</button>
+        }}>{t("新建锁", lang)}</button>
       </Appbar>
 
       <div className="shell shell-review">
