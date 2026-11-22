@@ -401,6 +401,9 @@ export interface TrashItem {
   id: number;
   orig_path: string;
   file_size: number;
+  batch?: string;
+  deleted_at?: number;
+  expires_at?: number;
 }
 
 export const trashApi = {

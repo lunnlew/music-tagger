@@ -69,6 +69,9 @@ export function LocksPage() {
       <div className="shell shell-review">
         <aside className="panel">
           <div className="side-scroll">
+            {live && items.length === 0 && (
+              <div className="side-note" style={{ margin: "0 8px 6px" }}>当前没有任何锁；自动任务可以直接写入。</div>
+            )}
             <div className="side-title">范围</div>
             <button className={`nav-item${flt === "all" ? " active" : ""}`} style={{ width: "100%", border: 0, background: "none", textAlign: "left" }} onClick={() => setFlt("all")}>全部<span className="count">{items.length}</span></button>
             {([["library", "库"], ["dir", "目录"], ["album", "专辑"], ["track", "曲目"], ["field", "字段"]] as const).map(([v, label]) => (

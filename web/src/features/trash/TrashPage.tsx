@@ -1,29 +1,77 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Appbar } from "../../components/Appbar";
-import { trashApi } from "../../api/client";
 import { Statusbar } from "../../components/Statusbar";
+import { trashApi } from "../../api/client";
 
-/** 回收区（对照 design/trash.html）。 */
+const dayLabel = (ts: number) => {
+  const d = new Date(ts * 1000);
+  const today = new Date();
+  const sameDay = (a: Date, b: Date) =>
+    a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+  const y = new Date(today);
+  y.setDate(today.getDate() - 1);
+  if (sameDay(d, today)) return "今天";
+  if (sameDay(d, y)) return "昨天";
+  return `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
+
+const fmtDT = (ts: number) => {
+  const d = new Date(ts * 1000);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+};
+
+const daysLeft = (expires: number) => Math.max(Math.ceil((expires - Date.now() / 1000) / 86400), 0);
+
+/** 回收区（对照 design/trash.html）：按真实删除时间分组，可恢复/清理。 */
 export function TrashPage() {
   const qc = useQueryClient();
   const [msg, setMsg] = useState<string | null>(null);
+  const [flt, setFlt] = useState<string>("all");
   const q = useQuery({ queryKey: ["trash"], queryFn: trashApi.list, retry: 1 });
   const items = q.data?.items ?? [];
-  const restore = async (i: number) => {
-    const it = items[i];
-    if (!it) {
-      setMsg("演示数据：接上后端后可真实恢复");
-      return;
+
+  const groups = useMemo(() => {
+    const m = new Map<string, typeof items>();
+    for (const it of items) {
+      const k = dayLabel(it.deleted_at ?? Math.floor(Date.now() / 1000));
+      const cur = m.get(k) ?? [];
+      cur.push(it);
+      m.set(k, cur);
     }
+    return [...m.entries()];
+  }, [items]);
+
+  const shown = flt === "all" ? items : groups.find(([k]) => k === flt)?.[1] ?? [];
+  const totalBytes = shown.reduce((s, t) => s + t.file_size, 0);
+
+  const restore = async (id: number) => {
+    const it = items.find((x) => x.id === id);
+    if (!it) return;
     try {
-      await trashApi.restore(it.id);
+      await trashApi.restore(id);
       setMsg(`已恢复：${it.orig_path}`);
       void qc.invalidateQueries({ queryKey: ["trash"] });
     } catch {
       setMsg("恢复失败（后端不可达或文件已过期）");
     }
   };
+
+  const restoreAll = async () => {
+    let ok = 0;
+    for (const it of shown) {
+      try {
+        await trashApi.restore(it.id);
+        ok += 1;
+      } catch {
+        /* 单条失败继续 */
+      }
+    }
+    setMsg(`已恢复 ${ok} 个${ok < shown.length ? "，其余失败（只读或文件已过期）" : ""}`);
+    void qc.invalidateQueries({ queryKey: ["trash"] });
+  };
+
   const purge = async () => {
     try {
       const r = await trashApi.purge();
@@ -33,14 +81,7 @@ export function TrashPage() {
       setMsg("清理失败（后端不可达）");
     }
   };
-  const live = q.data !== undefined;
-  const totalBytes = items.reduce((s2, t) => s2 + t.file_size, 0);
-  const rows: [string, string][] = live
-    ? (q.data?.items ?? []).map((t) => [
-        t.orig_path,
-        t.file_size > 0 ? `${(t.file_size / 1024 / 1024).toFixed(1)} MB` : "—",
-      ])
-    : [];
+
   return (
     <>
       <Appbar>
@@ -52,92 +93,89 @@ export function TrashPage() {
         </a>
         <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>回收区</div>
         <div className="spacer" />
-        <button className="btn btn-ghost" onClick={() => void purge()}>清空回收区</button>
+        <button className="btn btn-ghost" onClick={() => void purge()}>清理过期</button>
+        <button className="btn btn-ghost" onClick={() => void restoreAll()} disabled={shown.length === 0}>整批恢复</button>
       </Appbar>
 
       <div className="shell shell-review">
         <aside className="panel">
           <div className="side-scroll">
-            <div className="side-title">回收区</div>
-            <div className="nav-item active">全部<span className="count">{items.length}</span></div>
+            <div className="side-title">按删除日期</div>
+            <button
+              className={`nav-item${flt === "all" ? " active" : ""}`}
+              style={{ width: "100%", border: 0, background: "none", textAlign: "left" }}
+              onClick={() => setFlt("all")}
+            >
+              全部<span className="count">{items.length}</span>
+            </button>
+            {groups.map(([k, list]) => (
+              <button
+                key={k}
+                className={`nav-item${flt === k ? " active" : ""}`}
+                style={{ width: "100%", border: 0, background: "none", textAlign: "left" }}
+                onClick={() => setFlt(k)}
+              >
+                {k}<span className="count">{list.length}</span>
+              </button>
+            ))}
             <div className="side-divider" />
             <div className="side-title">统计</div>
             <div style={{ padding: "0 8px" }}>
-              <div className="kv"><span>文件</span><b>{items.length}</b></div>
+              <div className="kv"><span>当前显示</span><b>{shown.length}</b></div>
               <div className="kv"><span>占用</span><b>{(totalBytes / 1024 / 1024).toFixed(1)} MB</b></div>
               <div className="kv"><span>保留期</span><b>30 天</b></div>
             </div>
+            {shown[0] && (
+              <div className="side-note" style={{ margin: "8px 8px 0" }}>
+                最早删除：{fmtDT(Math.min(...shown.map((x) => x.deleted_at ?? 0)))}
+              </div>
+            )}
           </div>
         </aside>
 
         <main className="panel panel-solid" style={{ display: "flex", flexDirection: "column" }}>
           <div className="report-head">
-            <h1>{items.length} 个文件 · 合计 {(totalBytes / 1024 / 1024).toFixed(1)} MB</h1>
-            <div className="meta">移入回收区后保留 30 天；可单条恢复或整批恢复，过期由「清空回收区」释放</div>
-            {msg && <div className="meta" style={{ marginTop: 6, color: "var(--text)" }}>{msg}</div>}
+            <h1>{flt === "all" ? `全部 ${shown.length} 个文件` : `${flt} · ${shown.length} 个文件`}</h1>
+            <div className="meta">
+              {msg ?? `合计 ${(totalBytes / 1024 / 1024).toFixed(1)} MB · 保留 30 天 · 可用「整批恢复」一次拿回`}
+            </div>
           </div>
 
           <div style={{ flex: 1, overflow: "auto" }}>
-            {rows.map(([p, size], i) => (
-              <div className="trash-row" key={`${p}-${i}`}>
-                <span className="p">{p}</span>
-                <span className="days">{size}</span>
-                <span className="days">保留 30 天</span>
-                <button className="btn btn-subtle" onClick={() => void restore(i)}>恢复</button>
+            {shown.length === 0 && (
+              <div className="trash-row">
+                <span className="p">回收区是空的</span>
+                <span className="days">—</span>
+                <span className="days">—</span>
+                <span />
+              </div>
+            )}
+            {shown.map((it) => (
+              <div className="trash-row" key={it.id}>
+                <span className="p">{it.orig_path}</span>
+                <span className="days">{it.file_size > 0 ? `${(it.file_size / 1024 / 1024).toFixed(1)} MB` : "—"}</span>
+                <span className="days">{it.expires_at ? `还剩 ${daysLeft(it.expires_at)} 天` : "保留 30 天"}</span>
+                <button className="btn btn-subtle" onClick={() => void restore(it.id)}>恢复</button>
               </div>
             ))}
-          </div>
-
-          <div className="table-foot">
-            <span>12 个文件 · 118 MB</span>
-            <span className="spacer" />
-            <button className="btn btn-ghost" onClick={async () => {
-              let ok = 0;
-              for (const it of items) {
-                try { await trashApi.restore(it.id); ok += 1; } catch { /* 继续 */ }
-              }
-              setMsg(`已恢复 ${ok} 个${ok < items.length ? "，其余失败（只读或文件已过期）" : ""}`);
-              void qc.invalidateQueries({ queryKey: ["trash"] });
-            }}>整批恢复</button>
           </div>
         </main>
 
         <aside className="panel">
-          <div className="section-title" style={{ margin: "12px 12px 6px" }}>容量</div>
-          <div style={{ padding: "0 12px" }}>
-            <div className="bar-row">
-              <span className="lb">已用</span>
-              <span className="bar-track"><i className="bar-fill" style={{ width: "21%" }} /></span>
-              <span className="val">21%</span>
-            </div>
-            <div className="kv"><span>2.1 GB / 10 GB</span><b>47 个文件</b></div>
+          <div className="help-card">
+            <h3>回收区规则</h3>
+            <p>删除先进回收区，保留 30 天；过期后由「清理过期」释放。恢复会回到原路径，重名自动加后缀。</p>
           </div>
-
-          <div className="section-title" style={{ margin: "16px 12px 6px" }}>规则</div>
-          <div style={{ padding: "0 12px", fontSize: "var(--t-xs)", color: "var(--muted)", lineHeight: 1.8 }}>
-            保留 30 天，超期自动清理；容量超过 10 GB 时先删最旧的整批。
-            <br />
-            恢复不会覆盖现有文件，重名会加后缀。
-          </div>
-
-          <div className="actions" style={{ padding: "0 12px", marginTop: 16 }}>
-            <button className="btn btn-ghost" onClick={() => void purge()}>清空回收区（仅过期项）</button>
-          </div>
-          <div className="side-note" style={{ padding: "10px 12px 0" }}>
-            清空需要输入 <code style={{ fontFamily: "var(--mono)" }}>DELETE</code> 二次确认。
+          <div className="help-card">
+            <h3>整批恢复</h3>
+            <p>只恢复当前筛选里的条目；单条失败不会中断其他恢复。</p>
           </div>
         </aside>
       </div>
 
       <Statusbar
-        left={
-          <>
-            <span>回收区 · 不会自动删除</span>
-            <span className="sep" />
-            <span className="hide-sm">位于 D:\Music\.mt-trash</span>
-          </>
-        }
-        right={<a className="link" href="/settings-library">库设置 →</a>}
+        left={<><span>回收区 {items.length} 个文件</span><span className="sep" /><span className="hide-sm">来自 /api/trash（含删除时间与到期时间）</span></>}
+        right={<a className="link" href="/duplicates">去重页 →</a>}
       />
     </>
   );
