@@ -729,57 +729,35 @@ async fn api_acoustid_lookup(
     State(st): State<AppState>,
     Json(req): Json<AcoustidLookupReq>,
 ) -> Response {
-    // 网络请求不能在持有 DB 锁时做：先取配置与指纹，释放锁，再请求
-    let (cfg_ok, fp_pair, api_key) = {
-        let conn = st.db.lock().unwrap();
-        let cfg = acoustid::load(&conn);
-        let cached = acoustid::cached_result(&conn, req.track_id);
-        if let Some(hit) = cached.filter(|_| !req.force) {
-            return Json(serde_json::json!({ "ok": true, "result": hit, "cached": true }))
-                .into_response();
+    // 统一走 acoustid::lookup：配置校验、指纹检查、本地缓存、限流、关键点日志都在里面
+    let db = st.db.clone();
+    let track_id = req.track_id;
+    let force = req.force;
+    let out = tokio::task::spawn_blocking(move || {
+        let conn = db.lock().unwrap();
+        acoustid::lookup(&conn, track_id, force)
+    })
+    .await;
+
+    match out {
+        Ok(Ok(hit)) => Json(serde_json::json!({ "ok": true, "result": hit })).into_response(),
+        Ok(Err(e)) => {
+            let code = if e.contains("未启用") || e.contains("API key") {
+                StatusCode::PRECONDITION_FAILED
+            } else if e.contains("太频繁") || e.contains("上限") {
+                StatusCode::TOO_MANY_REQUESTS
+            } else if e.contains("没有 Chromaprint") {
+                StatusCode::CONFLICT
+            } else if e.contains("没有匹配结果") {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::BAD_GATEWAY
+            };
+            api_err(code, 3, e)
         }
-        let key = cfg.api_key.trim().to_string();
-        let fp: Option<(String, i64)> = conn
-            .query_row(
-                "SELECT f.fp, COALESCE(t.duration_sec,0) FROM fingerprint f
-                 JOIN track t ON t.id = f.track_id
-                 WHERE f.track_id = ?1 AND f.kind = 'chromaprint'",
-                params![req.track_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .ok();
-        ((cfg.enabled && !cfg.api_key.trim().is_empty()), fp, key)
-    };
-
-    if !cfg_ok {
-        return api_err(
-            StatusCode::PRECONDITION_FAILED,
-            2,
-            "AcoustID 未启用或没有 API key：到设置 → 数据源里配置",
-        );
-    }
-    let Some((fp, duration)) = fp_pair else {
-        return api_err(
-            StatusCode::CONFLICT,
-            2,
-            "这首还没有 Chromaprint 指纹，等后台指纹任务算完再试",
-        );
-    };
-
-    let res =
-        tokio::task::spawn_blocking(move || acoustid::lookup_online(&api_key, &fp, duration)).await;
-
-    match res {
-        Ok(Ok(hit)) => {
-            let conn = st.db.lock().unwrap();
-            let _ = acoustid::store_result(&conn, req.track_id, &hit);
-            Json(serde_json::json!({ "ok": true, "result": hit, "cached": false })).into_response()
-        }
-        Ok(Err(e)) => api_err(StatusCode::BAD_GATEWAY, 3, e),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     }
 }
-
 async fn api_fp_state(State(st): State<AppState>) -> Response {
     let conn = st.db.lock().unwrap();
     match fingerprint::state(&conn) {

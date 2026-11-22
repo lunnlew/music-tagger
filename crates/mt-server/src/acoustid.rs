@@ -204,6 +204,7 @@ pub fn acquire(conn: &Connection) -> Result<(), String> {
     let limit = daily_limit();
     let used = quota_used(conn);
     if !quota_allows(used, limit) {
+        tracing::warn!(used, limit, "acoustid quota exhausted");
         return Err(format!(
             "今日 AcoustID 查询已达上限（{used}/{limit}），明天自动恢复；可用 MT_ACOUSTID_DAILY_LIMIT 调整"
         ));
@@ -226,6 +227,7 @@ pub fn acquire(conn: &Connection) -> Result<(), String> {
             }
         }
         if waited >= MAX_WAIT_MS {
+            tracing::warn!(waited_ms = waited, "acoustid rate limited");
             return Err("请求太频繁（限 3 次/秒），请稍后再试".into());
         }
         std::thread::sleep(std::time::Duration::from_millis(120));
@@ -375,7 +377,25 @@ pub fn lookup(conn: &Connection, track_id: i64, force: bool) -> Result<LookupRes
 
     // 2) 真正请求（全局限流，防止把配额打光）
     acquire(conn)?;
+    tracing::info!(
+        track_id,
+        fp_len = fp.len(),
+        duration,
+        "acoustid lookup start"
+    );
+    let started = std::time::Instant::now();
     let result = lookup_online(cfg.api_key.trim(), &fp, duration);
+    match &result {
+        Ok(hit) => tracing::info!(
+            track_id,
+            acoustid_id = %hit.acoustid_id,
+            score = hit.score,
+            recording = hit.recording_id.as_deref().unwrap_or("-"),
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "acoustid lookup ok"
+        ),
+        Err(e) => tracing::warn!(track_id, error = %e, "acoustid lookup failed"),
+    }
     match result {
         Ok(hit) => {
             let payload = serde_json::to_string(&hit).unwrap_or_default();
@@ -406,12 +426,24 @@ pub fn lookup_online(api_key: &str, fp: &str, duration: i64) -> Result<LookupRes
         duration.max(1),
         urlencode(fp)
     );
-    let body = ureq::get(&url)
+    // 注意：错误信息里绝不能带上完整 URL（里面有 client=API key），
+    // 否则 key 会漏进日志、接口响应和用户截图里。
+    let body = match ureq::get(&url)
         .timeout(std::time::Duration::from_secs(15))
         .call()
-        .map_err(|e| format!("请求 AcoustID 失败：{e}"))?
-        .into_string()
-        .map_err(|e| format!("读取 AcoustID 响应失败：{e}"))?;
+    {
+        Ok(resp) => resp
+            .into_string()
+            .map_err(|e| format!("读取 AcoustID 响应失败：{e}"))?,
+        Err(e) => {
+            let kind = match &e {
+                ureq::Error::Status(code, _) => format!("HTTP {code}"),
+                ureq::Error::Transport(t) => format!("网络错误（{}）", t.kind()),
+            };
+            tracing::warn!(error = %kind, "acoustid http error");
+            return Err(format!("请求 AcoustID 失败：{kind}（密钥已隐藏）"));
+        }
+    };
     parse_response(&body)
 }
 
