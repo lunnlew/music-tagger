@@ -1,5 +1,6 @@
 import { t } from "../../i18n";
 import { Btn } from "../../components/ui";
+import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 
 export interface DetailTrack {
@@ -18,6 +19,8 @@ const fmtDur = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2
 /** 曲库右栏：真实曲目信息 / 待补字段 / 去匹配入口。 */
 export function DetailPanel({ track }: { track?: DetailTrack | null }) {
   const nav = useNavigate();
+  // 「全部展开」：待补字段默认只列 3 条，展开后显示全部
+  const [expandAll, setExpandAll] = useState(false);
   const trk = track ?? null;
   if (!trk) {
     return (
@@ -73,7 +76,7 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
           {t("匹配候选")}{" "}
           <span
             className="link"
-            style={{ fontWeight: 500, cursor: trk ? "pointer" : "default" }}
+            style={{ fontWeight: 500, cursor: trk ? "pointer" : "default", padding: "2px 6px", marginRight: -6 }}
             onClick={() => trk && nav(`/match?track=${trk.id}`)}
           >
             {trk ? t("去查询") : "换源"}
@@ -124,7 +127,13 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
 
         <div className="section-title">
           {trk ? `待补字段 ${missing.length} 项` : "将变更 3 项"}
-          <span className="link" style={{ fontWeight: 500 }}>{t("全部展开")}</span>
+          <span
+            className="link"
+            style={{ fontWeight: 500, cursor: "pointer", userSelect: "none" }}
+            onClick={() => setExpandAll((v) => !v)}
+          >
+            {expandAll ? t("收起") : t("全部展开")}
+          </span>
         </div>
 
         {trk ? (
@@ -136,7 +145,7 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
               <span className="to">{t("无待补字段")}</span>
             </div>
           ) : (
-            missing.map(([k]) => (
+            (expandAll ? missing : missing.slice(0, 3)).map(([k]) => (
               <div className="diff-row" key={k}>
                 <span className="k">{k}</span>
                 <span className="now">{t("空")}</span>
