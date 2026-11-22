@@ -24,9 +24,10 @@ interface RowProps {
   height: number;
   flow?: boolean;
   onToggle: (id: number) => void;
+  onOpen?: (id: number) => void;
 }
 
-const TrackRow = memo(function TrackRow({ t, isSel, top, height, flow, onToggle }: RowProps) {
+const TrackRow = memo(function TrackRow({ t, isSel, top, height, flow, onToggle, onOpen }: RowProps) {
   const meta = STATUS_META[t.status];
   return (
     <div
@@ -49,7 +50,16 @@ const TrackRow = memo(function TrackRow({ t, isSel, top, height, flow, onToggle 
         <span className={`checkbox${isSel || t.checked ? " on" : ""}`} />
       </span>
       <span className="num">{String(t.track).padStart(2, "0")}</span>
-      <span className="title">{t.title}</span>
+      <span
+        className="title"
+        onClick={(e) => {
+          e.stopPropagation();
+          onOpen?.(t.id);
+        }}
+        style={onOpen ? { cursor: "pointer" } : undefined}
+      >
+        {t.title}
+      </span>
       <span className="muted">{t.artist}</span>
       <span className="muted">{t.album || "—"}</span>
       <span className="time">{fmtDuration(t.durationSec)}</span>
@@ -63,14 +73,17 @@ const TrackRow = memo(function TrackRow({ t, isSel, top, height, flow, onToggle 
 
 interface Props {
   tracks?: MockTrack[];
+  onOpen?: (id: number) => void;
 }
 
 /**
  * 曲库表格：桌面 ≥900px 用虚拟滚动（5 万行 60fps）；
  * ≤900px 按设计 responsive.css 切成双行卡片，必须流式渲染（卡片高度 auto）。
  */
-export function TrackTable({ tracks }: Props) {
-  const data = useRef(tracks ?? mockTracks()).current;
+export function TrackTable({ tracks, onOpen }: Props) {
+  // 不能用 useRef 冻结首帧：真实数据是异步到达的，必须随 props 更新
+  const mockRef = useRef(mockTracks());
+  const data = tracks ?? mockRef.current;
   const parentRef = useRef<HTMLDivElement>(null);
   const [rowH, setRowH] = useState(34);
   const [selected, setSelected] = useState<Set<number>>(() => new Set([0]));
@@ -131,6 +144,7 @@ export function TrackTable({ tracks }: Props) {
                 height={rowH}
                 flow
                 onToggle={toggle}
+                onOpen={onOpen}
               />
             ))}
           </div>
@@ -144,6 +158,7 @@ export function TrackTable({ tracks }: Props) {
                 top={vi.start}
                 height={rowH}
                 onToggle={toggle}
+                onOpen={onOpen}
               />
             ))}
           </div>

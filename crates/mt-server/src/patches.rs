@@ -186,6 +186,8 @@ pub fn apply_patch(
                 .ok();
             let commit: CommitId =
                 mt_db::create_commit(conn, library_id, actor, Some("api-patch"))?;
+            // 写盘成功后同步 tag 表（列表/详情立刻能读到新值）
+            crate::scanim::upsert_tag(conn, req.track_id as i64, &after)?;
             mt_db::save_version(conn, TrackId(req.track_id as i64), commit, &after)?;
             let version_id: i64 = conn.query_row(
                 "SELECT id FROM tag_version WHERE track_id=?1 ORDER BY id DESC LIMIT 1",

@@ -1,6 +1,9 @@
+import { useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Appbar } from "../../components/Appbar";
 import { Statusbar } from "../../components/Statusbar";
+import { ApiError, tracksApi, type TrackTagsDto } from "../../api/client";
 
 const TRACKS = [
   "01 以父之名",
@@ -16,14 +19,135 @@ const TRACKS = [
   "11 双刀",
 ];
 
-/** 单曲编辑（对照 design/track.html）。 */
+const DEMO_LYRICS = `故事的小黄花 从出生那年就飘着
+童年的荡秋千 随记忆一直晃到现在
+吹着前奏望着天空 我想起花瓣试着掉落`;
+
+type Draft = {
+  title: string;
+  artist: string;
+  album: string;
+  album_artist: string;
+  year: string;
+  track_no: string;
+  disc_no: string;
+  genre: string;
+  composer: string;
+};
+
+const DEMO: Draft = {
+  title: "晴天",
+  artist: "周杰伦",
+  album: "叶惠美",
+  album_artist: "周杰伦",
+  year: "2003",
+  track_no: "3",
+  disc_no: "1",
+  genre: "华语流行",
+  composer: "周杰伦",
+};
+
+function draftOf(tags: TrackTagsDto | null | undefined): Draft {
+  return {
+    title: tags?.title ?? "",
+    artist: tags?.artist ?? "",
+    album: tags?.album ?? "",
+    album_artist: tags?.album_artist ?? "",
+    year: tags?.year == null ? "" : String(tags.year),
+    track_no: tags?.track_no == null ? "" : String(tags.track_no),
+    disc_no: tags?.disc_no == null ? "" : String(tags.disc_no),
+    genre: tags?.genre ?? "",
+    composer: tags?.composer ?? "",
+  };
+}
+
+const FIELDS: [keyof Draft, string][] = [
+  ["title", "title"],
+  ["artist", "artist"],
+  ["album", "album"],
+  ["album_artist", "album_artist"],
+  ["year", "year"],
+  ["track_no", "track_no"],
+  ["disc_no", "disc_no"],
+  ["genre", "genre"],
+  ["composer", "composer"],
+];
+
+function diffChanges(draft: Draft, base: Draft) {
+  return FIELDS.filter(([k]) => draft[k] !== base[k]).map(([k]) => ({
+    field: k,
+    from: base[k] === "" ? null : base[k],
+    to: draft[k] === "" ? null : draft[k],
+  }));
+}
+
+/** 单曲编辑（对照 design/track.html）：/track/0 是设计演示，/track/:id 走真实数据。 */
 export function TrackPage() {
   const { id } = useParams();
-  // 设计稿的演示状态是 03 晴天；/track/0 或缺失时显示它
-  const zeroIsDemo = id === undefined || id === "0";
-  const raw = parseInt(id || "0", 10);
-  const idx = zeroIsDemo ? 2 : Math.min(Math.max(raw - 1, 0), TRACKS.length - 1);
-  const title = TRACKS[idx].replace(/^\d+ /, "");
+  const raw = parseInt(id || "0", 10) || 0;
+  const live = raw > 0;
+  const q = useQuery({
+    queryKey: ["track", raw],
+    queryFn: () => tracksApi.get(raw),
+    enabled: live,
+    retry: 1,
+  });
+  const data = q.data;
+  const [draft, setDraft] = useState<Draft>(DEMO);
+  useEffect(() => {
+    if (data) setDraft(draftOf(data.tags));
+  }, [data]);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const qc = useQueryClient();
+
+  const base = useMemo(() => (live ? draftOf(data?.tags) : DEMO), [data, live]);
+  const changes = useMemo(() => (live ? diffChanges(draft, base) : []), [draft, base, live]);
+  const changedCount = live ? changes.length : 1;
+
+  const set = (k: keyof Draft) => (e: React.ChangeEvent<HTMLInputElement>) =>
+    setDraft((d) => ({ ...d, [k]: e.target.value }));
+
+  const save = async () => {
+    if (!live || !data) {
+      setMsg("演示数据：接上后端后这里会真正写入并生成版本");
+      return;
+    }
+    if (changes.length === 0) {
+      setMsg("没有改动");
+      return;
+    }
+    setBusy(true);
+    try {
+      const r = await tracksApi.patch({
+        track_id: raw,
+        changes,
+        source: { kind: "User" },
+        request_id: `ui-${raw}-${Date.now()}`,
+      });
+      setMsg(
+        r.outcome === "noop"
+          ? "无变化（未写盘）"
+          : `已写入 ${r.fields} 个字段${r.version_id ? `（版本 #${r.version_id}）` : ""}`,
+      );
+      await q.refetch();
+      void qc.invalidateQueries({ queryKey: ["tracks"] });
+    } catch (e) {
+      setMsg(e instanceof ApiError ? `写入失败：HTTP ${e.status}` : "写入失败：后端不可达");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const reset = () => {
+    setDraft(live ? draftOf(data?.tags) : DEMO);
+    setMsg(null);
+  };
+
+  const idx = live ? Math.max((data?.tags?.track_no ?? 1) - 1, 0) : 2;
+  const title = live ? draft.title || "（无标题）" : "晴天";
+  const albumTitle = live ? draft.album || "未命名专辑" : "叶惠美";
+  const lyricText = data?.tags?.lyrics ?? (live ? "" : DEMO_LYRICS);
 
   return (
     <>
@@ -38,17 +162,25 @@ export function TrackPage() {
           编辑曲目
         </div>
         <div className="spacer" />
-        <span className="badge wait hide-mobile" style={{ marginRight: 8 }}>1 处改动</span>
-        <button className="btn btn-ghost hide-mobile">放弃修改</button>
-        <button className="btn btn-primary">保存更改</button>
+        <span className="badge wait hide-mobile" style={{ marginRight: 8 }}>{changedCount} 处改动</span>
+        <button className="btn btn-ghost hide-mobile" onClick={reset}>放弃修改</button>
+        <button className="btn btn-primary" onClick={() => void save()} disabled={busy}>
+          {busy ? "写入中…" : "保存更改"}
+        </button>
       </Appbar>
 
       <div className="shell shell-review">
         <aside className="panel">
           <div className="side-scroll">
-            <div className="side-title">叶惠美 · 11 首</div>
-            {TRACKS.map((t, i) => (
-              <Link className={`nav-item${i === idx ? " active" : ""}`} to={`/track/${i + 1}`} key={t}>
+            <div className="side-title">
+              {albumTitle} · {live ? 1 : TRACKS.length} 首
+            </div>
+            {(live ? [`${String(idx + 1).padStart(2, "0")} ${title}`] : TRACKS).map((t, i) => (
+              <Link
+                className={`nav-item${i === (live ? 0 : idx) ? " active" : ""}`}
+                to={live ? `/track/${raw}` : `/track/${i + 1}`}
+                key={t}
+              >
                 {t}
               </Link>
             ))}
@@ -61,68 +193,80 @@ export function TrackPage() {
               <h1 style={{ fontSize: "var(--t-lg)", marginBottom: 2 }}>
                 {String(idx + 1).padStart(2, "0")} {title}
               </h1>
-              <div className="meta">FLAC · 44.1 kHz / 16 bit · 5:42 · 38.4 MB</div>
+              <div className="meta">
+                {live && data
+                  ? `#${data.track.id} · ${data.track.status} · ${data.track.rel_path}`
+                  : "FLAC · 44.1 kHz / 16 bit · 5:42 · 38.4 MB"}
+              </div>
             </div>
             <div className="reason-row" style={{ marginLeft: "auto" }}>
-              <span className="reason info">1 个字段与源不一致</span>
+              <span className="reason info">
+                {live ? `${data?.versions ?? 0} 条版本历史` : "1 个字段与源不一致"}
+              </span>
               <span className="reason">已锁定：封面</span>
             </div>
           </div>
 
           <div style={{ flex: 1, minHeight: 0, overflow: "auto", padding: "10px 16px 16px" }}>
+            {msg && <div className="err-banner" style={{ marginBottom: 8 }}>{msg}</div>}
             <div className="edit-row">
               <span className="k">标题</span>
               <div className="v">
-                <input className="dup" defaultValue={title} aria-label="标题" />
-                <span className="edit-note">源：{title}</span>
+                <input className="dup" value={draft.title} onChange={set("title")} aria-label="标题" />
+                <span className="edit-note">源：{base.title || "—"}</span>
               </div>
             </div>
             <div className="edit-row">
               <span className="k">艺术家</span>
-              <div className="v"><input defaultValue="周杰伦" aria-label="艺术家" /></div>
+              <div className="v"><input value={draft.artist} onChange={set("artist")} aria-label="艺术家" /></div>
             </div>
             <div className="edit-row">
               <span className="k">专辑</span>
-              <div className="v"><input defaultValue="叶惠美" aria-label="专辑" /></div>
+              <div className="v"><input value={draft.album} onChange={set("album")} aria-label="专辑" /></div>
             </div>
             <div className="edit-row">
               <span className="k">专辑艺术家</span>
-              <div className="v"><input defaultValue="周杰伦" aria-label="专辑艺术家" /></div>
+              <div className="v"><input value={draft.album_artist} onChange={set("album_artist")} aria-label="专辑艺术家" /></div>
             </div>
             <div className="edit-row">
               <span className="k">年份</span>
-              <div className="v"><input defaultValue="2003" aria-label="年份" style={{ maxWidth: 96 }} /></div>
+              <div className="v"><input value={draft.year} onChange={set("year")} aria-label="年份" style={{ maxWidth: 96 }} /></div>
             </div>
             <div className="edit-row">
               <span className="k">轨号 / 碟号</span>
               <div className="v">
-                <input defaultValue={idx + 1} aria-label="轨号" style={{ maxWidth: 72 }} />
+                <input value={draft.track_no} onChange={set("track_no")} aria-label="轨号" style={{ maxWidth: 72 }} />
                 <span style={{ color: "var(--muted)" }}>/</span>
-                <input defaultValue={TRACKS.length} aria-label="轨号总数" style={{ maxWidth: 72 }} />
+                <input value={live ? "" : String(TRACKS.length)} readOnly aria-label="轨号总数" style={{ maxWidth: 72 }} />
                 <span style={{ color: "var(--muted)", margin: "0 4px" }}>·</span>
-                <input defaultValue={1} aria-label="碟号" style={{ maxWidth: 72 }} />
+                <input value={draft.disc_no} onChange={set("disc_no")} aria-label="碟号" style={{ maxWidth: 72 }} />
               </div>
             </div>
             <div className="edit-row">
               <span className="k">流派</span>
-              <div className="v"><input defaultValue="华语流行" aria-label="流派" /></div>
+              <div className="v"><input value={draft.genre} onChange={set("genre")} aria-label="流派" /></div>
             </div>
             <div className="edit-row">
               <span className="k">作曲</span>
-              <div className="v"><input defaultValue="周杰伦" aria-label="作曲" /></div>
+              <div className="v"><input value={draft.composer} onChange={set("composer")} aria-label="作曲" /></div>
             </div>
             <div className="edit-row">
               <span className="k">ISRC</span>
-              <div className="v"><input defaultValue="TW-A21-03-00003" aria-label="ISRC" style={{ fontFamily: "var(--mono)", fontSize: 12 }} /></div>
+              <div className="v">
+                <input
+                  value={data?.tags?.isrc ?? (live ? "" : "TW-A21-03-00003")}
+                  readOnly
+                  aria-label="ISRC"
+                  style={{ fontFamily: "var(--mono)", fontSize: 12 }}
+                />
+              </div>
             </div>
 
             <div className="section-title" style={{ margin: "16px 0 8px" }}>
               歌词 <span className="link" style={{ fontWeight: 500 }}>编辑</span>
             </div>
-            <div className="lyrics-box">
-              故事的小黄花 从出生那年就飘着<br />
-              童年的荡秋千 随记忆一直晃到现在<br />
-              吹着前奏望着天空 我想起花瓣试着掉落
+            <div className="lyrics-box" style={{ whiteSpace: "pre-line" }}>
+              {lyricText || (live ? "（这个文件没有内嵌歌词）" : "")}
             </div>
 
             <div className="side-note" style={{ margin: "14px 0 0" }}>保存后生成一条版本记录，可回退；放弃则不留痕迹。</div>
@@ -131,7 +275,9 @@ export function TrackPage() {
 
         <aside className="panel" style={{ overflow: "auto" }}>
           <div style={{ padding: "14px 12px 0" }}>
-            <div className="cover" style={{ width: "100%", height: 150, fontSize: 44, borderRadius: 12 }}>叶</div>
+            <div className="cover" style={{ width: "100%", height: 150, fontSize: 44, borderRadius: 12 }}>
+              {(draft.album || "叶").slice(0, 1)}
+            </div>
             <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
               <button className="btn btn-ghost" style={{ flex: 1, justifyContent: "center", fontSize: 12 }}>更换封面</button>
               <button className="btn btn-subtle" style={{ fontSize: 12 }}>移除</button>
@@ -140,9 +286,14 @@ export function TrackPage() {
 
           <div className="section-title" style={{ margin: "14px 12px 6px" }}>文件</div>
           <div style={{ padding: "0 12px" }}>
-            <div className="kv"><span>格式</span><b>FLAC 16/44.1</b></div>
-            <div className="kv"><span>大小</span><b>38.4 MB</b></div>
-            <div className="kv"><span>路径</span><b style={{ fontFamily: "var(--mono)", fontSize: "var(--t-xs)" }}>周杰伦/叶惠美/03.flac</b></div>
+            <div className="kv"><span>格式</span><b>{live ? "按文件实测" : "FLAC 16/44.1"}</b></div>
+            <div className="kv"><span>大小</span><b>{live ? "见数据库" : "38.4 MB"}</b></div>
+            <div className="kv">
+              <span>路径</span>
+              <b style={{ fontFamily: "var(--mono)", fontSize: "var(--t-xs)" }}>
+                {live ? data?.track.rel_path ?? "—" : "周杰伦/叶惠美/03.flac"}
+              </b>
+            </div>
           </div>
 
           <div className="section-title" style={{ margin: "14px 12px 6px" }}>最近修改</div>
@@ -150,8 +301,11 @@ export function TrackPage() {
             <div className="tl-item" style={{ paddingBottom: 12 }}>
               <span className="tl-dot scrape" />
               <div>
-                <div className="tl-top"><span className="tl-op">刮削 MusicBrainz</span><span className="tl-ts">14:02</span></div>
-                <div className="tl-meta">3 个字段</div>
+                <div className="tl-top">
+                  <span className="tl-op">{live ? "扫描入库" : "刮削 MusicBrainz"}</span>
+                  <span className="tl-ts">{live ? "刚刚" : "14:02"}</span>
+                </div>
+                <div className="tl-meta">{live ? `${data?.versions ?? 0} 个版本` : "3 个字段"}</div>
               </div>
             </div>
             <div className="tl-item">
@@ -164,7 +318,7 @@ export function TrackPage() {
           </div>
 
           <div className="actions" style={{ padding: "0 12px", marginTop: 8 }}>
-            <Link className="btn btn-ghost" to="/history" style={{ textDecoration: "none" }}>查看完整历史</Link>
+            <Link className="btn btn-ghost" to={live ? `/history?track=${raw}` : "/history"} style={{ textDecoration: "none" }}>查看完整历史</Link>
           </div>
         </aside>
       </div>
@@ -173,7 +327,7 @@ export function TrackPage() {
         left={
           <>
             <span>
-              第 {idx + 1} 首 / 共 {TRACKS.length} 首
+              第 {idx + 1} 首 / 共 {live ? 1 : TRACKS.length} 首
             </span>
             <span className="sep" />
             <span className="hide-sm">保存前可随时放弃</span>

@@ -1,0 +1,21 @@
+﻿{
+  "date": "2026-11-22",
+  "data": "NAS 真实库（\\192.168.3.10\...\Beyond\黄家驹原作精选集）拷出的本地副本，只读扫描入本地 SQLite；NAS 上零写入",
+  "scan": { "files": 17, "audio": 12, "added": 12, "versions": 12, "elapsed_ms": 442, "rerun": "未变 12，用时 156ms" },
+  "library_ui": {
+    "h1": "真实库（首行 12 首；每首 flac+mp3 各一条，恰好是真实重复样本）",
+    "rows_sample": [["冲开一切", "Beyond", "黄家驹原作精选集"], ["交织千个心", "Beyond", "黄家驹原作精选集"]],
+    "scan_button": "扫描完成：音频 12，新增 0，更新 0，未变 12，读失败 0"
+  },
+  "track_ui": {
+    "url": "/track/5", "h1": "01 冲开一切", "meta": "#5 · active · Beyond - 冲开一切.flac",
+    "fields": { "title": "冲开一切", "artist": "Beyond", "album": "黄家驹原作精选集", "year": "2005" }
+  },
+  "bugs_fixed": [
+    "TrackTable 用 useRef 冻结首帧数据 → 真实数据异步到达后表格永远是 mock；改为随 props 更新",
+    "扫描入库没存 duration_sec → 列表显示 0:00；补 INSERT/UPDATE，并允许未变文件补时长",
+    "只读模式把「登记库/根」也拦了（403）→ 改为只拦改音乐文件的写操作"
+  ],
+  "limits": ["WMA 无解析（lofty 0.22），真实库 434 个 wma 会被跳过"],
+  "writes_to_nas": 0
+}

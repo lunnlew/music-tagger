@@ -1,7 +1,7 @@
-import { useEffect, useRef } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { useSearchParams } from "react-router-dom";
-import { tracksApi } from "../../api/client";
+import { useEffect, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { ApiError, scanApi, tracksApi } from "../../api/client";
 import type { MockTrack } from "./mockTracks";
 import { LibrarySwitcher } from "../../components/LibrarySwitcher";
 import { OfflineBanner } from "../../components/OfflineBanner";
@@ -46,6 +46,27 @@ export function LibraryPage() {
       : DESIGN_ALBUM;
   const live = q.data !== undefined && !all;
   const total = q.data?.total ?? (all ? 50_000 : 11);
+  const qc = useQueryClient();
+  const navigate = useNavigate();
+  const [scanMsg, setScanMsg] = useState<string | null>(null);
+  const [scanning, setScanning] = useState(false);
+  const doScan = async () => {
+    setScanning(true);
+    try {
+      const r = await scanApi.run({ library_id: current.id });
+      const rep = r.reports[0]?.report;
+      setScanMsg(
+        rep
+          ? `扫描完成：音频 ${rep.audio}，新增 ${rep.added}，更新 ${rep.updated}，未变 ${rep.unchanged}，读失败 ${rep.read_failed}，用时 ${rep.elapsed_ms}ms`
+          : "扫描完成",
+      );
+      void qc.invalidateQueries({ queryKey: ["tracks", current.id] });
+    } catch (e) {
+      setScanMsg(e instanceof ApiError ? `扫描失败：HTTP ${e.status}` : "扫描失败：后端不可达");
+    } finally {
+      setScanning(false);
+    }
+  };
 
   const benchRef = useRef(false);
   useEffect(() => {
@@ -88,12 +109,12 @@ export function LibraryPage() {
 
         <div className="spacer" />
 
-        <Btn className="hide-mobile">
+        <Btn className="hide-mobile" onClick={() => void doScan()} disabled={scanning}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round">
             <path d="M20 11a8 8 0 1 0-2.3 5.7" />
             <path d="M20 5v6h-6" />
           </svg>
-          扫描
+          {scanning ? "扫描中…" : "扫描"}
         </Btn>
         <Btn className="hide-mobile">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round">
@@ -124,6 +145,10 @@ export function LibraryPage() {
         <button className="chip">待确认 87</button>
       </div>
 
+      {scanMsg && (
+        <div className="err-banner" style={{ margin: "0 16px 8px" }}>{scanMsg}</div>
+      )}
+
       <div className="shell">
         <Sidebar />
 
@@ -140,7 +165,7 @@ export function LibraryPage() {
             </div>
           </div>
 
-          <TrackTable tracks={tracks} />
+          <TrackTable tracks={tracks} onOpen={live ? (id) => navigate(`/track/${id}`) : undefined} />
 
           <div className="table-foot">
             <span>

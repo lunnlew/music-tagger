@@ -40,16 +40,86 @@ export class ApiError extends Error {
 
 import type { JobDto, PatchRequest, TrackPage, WriteResultDto } from "./types.gen";
 
+export interface TrackTagsDto {
+  title: string | null;
+  artist: string | null;
+  album: string | null;
+  album_artist: string | null;
+  track_no: number | null;
+  disc_no: number | null;
+  year: number | null;
+  genre: string | null;
+  composer: string | null;
+  lyricist: string | null;
+  comment: string | null;
+  lyrics: string | null;
+  isrc?: string | null;
+  mbid?: string | null;
+  extras?: Record<string, string>;
+}
+
+export interface TrackRowDto {
+  id: number;
+  library_id: number;
+  rel_path: string;
+  title: string | null;
+  artist: string | null;
+  album: string | null;
+  track_no: number | null;
+  disc_no: number | null;
+  year: number | null;
+  genre: string | null;
+  duration_sec: number;
+  status: string;
+}
+
+export interface TrackDetailDto {
+  track: TrackRowDto;
+  tags: TrackTagsDto | null;
+  versions: number;
+}
+
+export interface VersionDto {
+  id: number;
+  commit_id: number | null;
+  tags_hash: string;
+  tags: TrackTagsDto;
+  created_at: number;
+}
+
 /** 类型化端点：签名全部来自 ts-rs 生成的契约。 */
 export const tracksApi = {
   list: (libraryId: number, offset = 0, limit = 500) =>
     api<TrackPage>(
       `/api/tracks?library_id=${libraryId}&offset=${offset}&limit=${limit}`,
     ),
+  get: (id: number) => api<TrackDetailDto>(`/api/tracks/${id}`),
+  versions: (id: number) => api<{ items: VersionDto[] }>(`/api/tracks/${id}/versions`),
+  revert: (id: number, versionId: number) =>
+    api<WriteResultDto>(`/api/tracks/${id}/revert/${versionId}`, { method: "POST" }),
   patch: (req: PatchRequest) =>
     api<WriteResultDto>("/api/patches", {
       method: "POST",
       body: JSON.stringify(req),
+    }),
+};
+
+export interface ScanReport {
+  files: number;
+  audio: number;
+  added: number;
+  updated: number;
+  unchanged: number;
+  read_failed: number;
+  versions: number;
+  elapsed_ms: number;
+}
+
+export const scanApi = {
+  run: (body: { path?: string; library_id?: number }) =>
+    api<{ reports: { root: string; report: ScanReport }[] }>("/api/scan", {
+      method: "POST",
+      body: JSON.stringify(body),
     }),
 };
 

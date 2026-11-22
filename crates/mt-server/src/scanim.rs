@@ -1,0 +1,296 @@
+//! 扫描入库（UI 真实数据的地基）：扫描根目录 → 写 track/tag/tag_version。
+//!
+//! 规则：
+//! - 只入库音频扩展名；读标签失败不算失败（记 read_failed，track 仍入库，便于「无标签」统计）；
+//! - 已存在的 track 按 path_key 更新 size/mtime/rel_path；
+//! - 标签哈希变化才新增版本（初次入库必建版本），避免重复扫描产生版本洪水。
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::time::Instant;
+
+use rusqlite::{params, Connection};
+
+use mt_core::{TagSet, TrackId};
+
+#[derive(Debug, Default, Clone, serde::Serialize)]
+pub struct ScanImportReport {
+    pub files: u64,
+    pub audio: u64,
+    pub added: u64,
+    pub updated: u64,
+    pub unchanged: u64,
+    pub read_failed: u64,
+    pub versions: u64,
+    pub elapsed_ms: u64,
+}
+
+pub fn is_audio(rel: &str) -> bool {
+    Path::new(rel)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| {
+            matches!(
+                e.to_lowercase().as_str(),
+                "flac" | "mp3" | "m4a" | "wav" | "wma" | "ogg" | "opus" | "ape" | "aiff" | "aif"
+            )
+        })
+        .unwrap_or(false)
+}
+
+fn library_for_root(conn: &Connection, root: &Path) -> Option<i64> {
+    let root_s = root.to_string_lossy().replace('\\', "/");
+    conn.query_row(
+        "SELECT library_id FROM library_root WHERE replace(path,'\\','/')=?1 LIMIT 1",
+        params![root_s],
+        |r| r.get(0),
+    )
+    .ok()
+}
+
+/// 扫描一个根并入库。`library_id` 为空时按根反查，仍查不到则用第一个库。
+pub fn import_root(
+    conn: &Connection,
+    root: &Path,
+    library_id: Option<i64>,
+) -> Result<ScanImportReport, rusqlite::Error> {
+    let start = Instant::now();
+    let mut rep = ScanImportReport::default();
+    let lib = library_id
+        .or_else(|| library_for_root(conn, root))
+        .or_else(|| conn.query_row("SELECT id FROM library ORDER BY id LIMIT 1", [], |r| r.get(0)).ok());
+    let Some(lib) = lib else {
+        return Ok(rep);
+    };
+
+    let prev: HashMap<String, (u64, i64)> = HashMap::new();
+    let (entries, _skipped, stats) = mt_scan::scan(root, &mt_scan::ScanRules::default(), &prev);
+    rep.files = stats.files;
+    rep.audio = stats.audio;
+
+    for e in entries {
+        if !is_audio(&e.rel_path) {
+            continue;
+        }
+        // 已有 track：比大小/时间
+        let existing: Option<(i64, i64, i64, Option<String>, i64)> = conn
+            .query_row(
+                "SELECT id, file_size, mtime, tags_hash, duration_sec FROM track WHERE library_id=?1 AND path_key=?2",
+                params![lib, e.path_key],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .ok();
+
+        let track_id = match existing {
+            Some((id, size, mtime, _, stored_dur)) => {
+                if size == e.size as i64 && mtime == e.mtime {
+                    // 未变也要机会补时长（早期入库没有 duration）
+                    if e.duration_sec > 0 && stored_dur != e.duration_sec as i64 {
+                        conn.execute(
+                            "UPDATE track SET duration_sec=?2 WHERE id=?1",
+                            params![id, e.duration_sec],
+                        )?;
+                        rep.updated += 1;
+                    } else {
+                        rep.unchanged += 1;
+                    }
+                    continue;
+                }
+                conn.execute(
+                    "UPDATE track SET rel_path=?2, file_size=?3, mtime=?4, duration_sec=?5, last_seen_at=unixepoch(), status='active' WHERE id=?1",
+                    params![id, e.rel_path, e.size as i64, e.mtime, e.duration_sec],
+                )?;
+                rep.updated += 1;
+                id
+            }
+            None => {
+                conn.execute(
+                    "INSERT INTO track (library_id, path_key, rel_path, file_size, mtime, duration_sec, last_seen_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, unixepoch())",
+                    params![lib, e.path_key, e.rel_path, e.size as i64, e.mtime, e.duration_sec],
+                )?;
+                rep.added += 1;
+                conn.last_insert_rowid()
+            }
+        };
+
+        let Some(tags) = e.tags else {
+            rep.read_failed += 1;
+            continue;
+        };
+        write_tags(conn, lib, track_id, &tags, &mut rep)?;
+    }
+
+    rep.elapsed_ms = start.elapsed().as_millis() as u64;
+    Ok(rep)
+}
+
+/// 把 TagSet 写进 tag 表并回写 track.tags_hash；返回新的哈希（不建版本）。
+pub fn upsert_tag(conn: &Connection, track_id: i64, tags: &TagSet) -> Result<String, rusqlite::Error> {
+    let json = mt_db::tags_json(tags).unwrap_or_default();
+    let hash = mt_db::stable_hash(&json);
+    let extras = serde_json::to_string(&tags.extras).unwrap_or_else(|_| "{}".into());
+    conn.execute(
+        "INSERT INTO tag (track_id, title, artist, album_artist, album, track_no, disc_no, year,
+                          genre, composer, lyricist, comment, lyrics, extras_json, tags_hash)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)
+         ON CONFLICT(track_id) DO UPDATE SET
+           title=excluded.title, artist=excluded.artist, album_artist=excluded.album_artist,
+           album=excluded.album, track_no=excluded.track_no, disc_no=excluded.disc_no,
+           year=excluded.year, genre=excluded.genre, composer=excluded.composer,
+           lyricist=excluded.lyricist, comment=excluded.comment, lyrics=excluded.lyrics,
+           extras_json=excluded.extras_json, tags_hash=excluded.tags_hash, updated_at=unixepoch()",
+        params![
+            track_id,
+            tags.title,
+            tags.artist,
+            tags.album_artist,
+            tags.album,
+            tags.track_no,
+            tags.disc_no,
+            tags.year,
+            tags.genre,
+            tags.composer,
+            tags.lyricist,
+            tags.comment,
+            tags.lyrics,
+            extras,
+            hash
+        ],
+    )?;
+    conn.execute(
+        "UPDATE track SET tags_hash=?2 WHERE id=?1",
+        params![track_id, hash],
+    )?;
+    Ok(hash)
+}
+
+fn repo_err(e: mt_db::RepoError) -> rusqlite::Error {
+    rusqlite::Error::ToSqlConversionFailure(Box::new(e))
+}
+
+fn write_tags(
+    conn: &Connection,
+    lib: i64,
+    track_id: i64,
+    tags: &TagSet,
+    rep: &mut ScanImportReport,
+) -> Result<(), rusqlite::Error> {
+    let old: Option<String> = conn
+        .query_row(
+            "SELECT tags_hash FROM tag WHERE track_id=?1",
+            params![track_id],
+            |r| r.get(0),
+        )
+        .ok();
+    let hash = upsert_tag(conn, track_id, tags)?;
+    if old.as_deref() != Some(hash.as_str()) {
+        let commit = mt_db::create_commit(conn, Some(lib), "scan", Some("import")).map_err(repo_err)?;
+        mt_db::save_version(conn, TrackId(track_id), commit, tags).ok();
+        rep.versions += 1;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn silence_wav(path: &Path) {
+        let samples: u32 = 400;
+        let data_len = samples * 2;
+        let mut b = Vec::new();
+        b.extend_from_slice(b"RIFF");
+        b.extend_from_slice(&(36 + data_len).to_le_bytes());
+        b.extend_from_slice(b"WAVEfmt ");
+        b.extend_from_slice(&16u32.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&8000u32.to_le_bytes());
+        b.extend_from_slice(&(8000u32 * 2).to_le_bytes());
+        b.extend_from_slice(&2u16.to_le_bytes());
+        b.extend_from_slice(&16u16.to_le_bytes());
+        b.extend_from_slice(b"data");
+        b.extend_from_slice(&data_len.to_le_bytes());
+        b.extend(std::iter::repeat_n(0u8, data_len as usize));
+        let mut f = std::fs::File::create(path).unwrap();
+        f.write_all(&b).unwrap();
+    }
+
+    fn env(name: &str) -> (std::path::PathBuf, Connection) {
+        let dir = std::env::current_dir()
+            .unwrap()
+            .join("target/tmp-test")
+            .join(format!("mt-scanim-{name}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("root/周杰伦/叶惠美")).unwrap();
+        let conn = mt_db::open_migrated(dir.join("d.db")).unwrap();
+        conn.execute(
+            "INSERT INTO library (name, base_dir) VALUES ('主库', ?1)",
+            params![dir.join("root").to_string_lossy()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO library_root (library_id, path) VALUES (1, ?1)",
+            params![dir.join("root").to_string_lossy()],
+        )
+        .unwrap();
+        (dir, conn)
+    }
+
+    #[test]
+    fn import_creates_tracks_tags_and_versions() {
+        let (dir, conn) = env("import");
+        let wav = dir.join("root/周杰伦/叶惠美/01 以父之名.wav");
+        silence_wav(&wav);
+        // 文件先有标签，扫描才能读到并建版本
+        {
+            use mt_core::{ConfirmSource, ConfirmedPatch, Field, FieldChange, TagPatch};
+            let patch = TagPatch {
+                changes: vec![
+                    FieldChange {
+                        field: Field::Title,
+                        from: None,
+                        to: Some("以父之名".into()),
+                    },
+                    FieldChange {
+                        field: Field::Artist,
+                        from: None,
+                        to: Some("周杰伦".into()),
+                    },
+                ],
+            };
+            let cp = ConfirmedPatch::new(patch, ConfirmSource::User);
+            mt_tagger::write_tags(&wav, &cp, mt_tagger::write::WriteOptions::default()).unwrap();
+        }
+        let rep = import_root(&conn, &dir.join("root"), None).unwrap();
+        assert_eq!(rep.added, 1, "首次扫描新增 1 首");
+        assert_eq!(rep.versions, 1, "初次入库建 1 条版本");
+        let (title, artist, lib): (Option<String>, Option<String>, i64) = conn
+            .query_row(
+                "SELECT t.title, t.artist, tr.library_id FROM tag t JOIN track tr ON tr.id=t.track_id",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(lib, 1);
+        assert_eq!(title.as_deref(), Some("以父之名"));
+        assert_eq!(artist.as_deref(), Some("周杰伦"));
+
+        // 重扫无变化：unchanged 1，不新增版本
+        let rep2 = import_root(&conn, &dir.join("root"), None).unwrap();
+        assert_eq!(rep2.unchanged, 1);
+        assert_eq!(rep2.versions, 0);
+        assert_eq!(rep2.added, 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn audio_filter() {
+        assert!(is_audio("a/b.flac"));
+        assert!(is_audio("x.MP3"));
+        assert!(!is_audio("cover.jpg"));
+        assert!(!is_audio("notes.txt"));
+    }
+}

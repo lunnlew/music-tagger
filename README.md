@@ -79,6 +79,9 @@ powershell -ExecutionPolicy Bypass -File scripts/check-versions.ps1
 
 ## 已知限制（持续收敛）
 
+- **WMA 不支持**：lofty 0.22 没有 WMA(ASF) 解析，`.wma` 会被扫描跳过并在报告计入「未读」；真实库里有 434 个 wma，需要换 tag 引擎或转码
+- 桌面窗口内点击验收必须在真实桌面做（沙箱 WebView2 IPC 受限），见 `docs/SC9-DESKTOP.md`
+
 - Tauri 窗口与托盘、i18n 词典尚未在真实窗口里验收（见 T47 待办）；Linux 打包需 `libwebkit2gtk-4.1`。
 - `tag` 表缺 `isrc`/`mbid` 列（设计有、schema 漏），已记入 M7；导出字段暂不含这两项。
 - golden v1 首批 15 张，300 张按 README 的节奏扩充；歧义样例（review/none）待补。

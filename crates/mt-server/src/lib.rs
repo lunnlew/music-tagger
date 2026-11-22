@@ -14,6 +14,7 @@ mod notify;
 mod organize;
 mod patches;
 mod policy;
+mod scanim;
 mod review;
 mod trash;
 mod watch;
@@ -50,6 +51,7 @@ pub use notify::{
     unread_count as notify_unread,
 };
 pub use patches::{PatchError, apply_patch};
+pub use scanim::{ScanImportReport, import_root};
 pub use policy::{Action, Level, PolicyInput, decide};
 pub use review::{ReviewError, add as add_review, budget_for};
 pub use trash::{
@@ -447,9 +449,7 @@ async fn api_create_library(
     State(st): State<AppState>,
     Json(req): Json<CreateLibraryReq>,
 ) -> Response {
-    if st.read_only {
-        return api_err(StatusCode::FORBIDDEN, 3, "当前为只读模式，拒绝创建库");
-    }
+    // 只读模式只拦「改音乐文件」的写操作；登记库/根属于本地元数据，允许
     if req.name.trim().is_empty() || req.base_dir.trim().is_empty() {
         return api_err(StatusCode::BAD_REQUEST, 2, "库名与目录必填");
     }
@@ -607,6 +607,242 @@ async fn api_purge_trash(State(st): State<AppState>) -> Response {
     Json(serde_json::json!({ "purged": purged })).into_response()
 }
 
+#[derive(Debug, Deserialize)]
+struct ScanReq {
+    /// 只扫某个根；缺省时按 library_id / 全部注册根 / music_dir 依次尝试
+    path: Option<String>,
+    library_id: Option<i64>,
+}
+
+async fn api_scan(State(st): State<AppState>, Json(req): Json<ScanReq>) -> Response {
+    let conn = st.db.lock().unwrap();
+    let mut roots: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(p) = req.path.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+        roots.push(std::path::PathBuf::from(p));
+    } else {
+        let rows: Result<Vec<String>, _> = match req.library_id {
+            Some(lib) => {
+                let mut stmt = match conn
+                    .prepare("SELECT path FROM library_root WHERE library_id=?1 AND is_active=1")
+                {
+                    Ok(s) => s,
+                    Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+                };
+                stmt.query_map(params![lib], |r| r.get(0))
+                    .map(|it| it.filter_map(Result::ok).collect())
+            }
+            None => {
+                let mut stmt = match conn
+                    .prepare("SELECT DISTINCT path FROM library_root WHERE is_active=1")
+                {
+                    Ok(s) => s,
+                    Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+                };
+                stmt.query_map([], |r| r.get(0))
+                    .map(|it| it.filter_map(Result::ok).collect())
+            }
+        };
+        roots.extend(rows.unwrap_or_default().into_iter().map(std::path::PathBuf::from));
+        if roots.is_empty() {
+            if let Some(m) = &st.music_dir {
+                roots.push(m.clone());
+            }
+        }
+    }
+    if roots.is_empty() {
+        return api_err(StatusCode::BAD_REQUEST, 2, "没有可扫描的根目录");
+    }
+    let mut reports = Vec::new();
+    for r in &roots {
+        match scanim::import_root(&conn, r, req.library_id) {
+            Ok(rep) => reports.push(serde_json::json!({ "root": r.to_string_lossy(), "report": rep })),
+            Err(e) => {
+                return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, format!("{}: {e}", r.display()))
+            }
+        }
+    }
+    Json(serde_json::json!({ "reports": reports })).into_response()
+}
+
+async fn api_get_track(State(st): State<AppState>, AxumPath(id): AxumPath<i64>) -> Response {
+    let conn = st.db.lock().unwrap();
+    let dto = conn
+        .query_row(
+            "SELECT t.id, t.library_id, t.rel_path, g.title, g.artist, g.album,
+                    g.track_no, g.disc_no, g.year, g.genre, t.duration_sec,
+                    t.status, t.tags_hash, t.fp_status
+             FROM track t LEFT JOIN tag g ON g.track_id = t.id
+             WHERE t.id = ?1",
+            params![id],
+            to_track_dto,
+        )
+        .ok();
+    match dto {
+        Some(dto) => {
+            let tags = mt_db::current_tags(&conn, mt_core::TrackId(id))
+                .ok()
+                .flatten()
+                .or_else(|| {
+                    conn.query_row(
+                        "SELECT title, artist, album_artist, album, track_no, disc_no, year,
+                                genre, composer, lyricist, comment, lyrics, extras_json
+                         FROM tag WHERE track_id=?1",
+                        params![id],
+                        |r| {
+                            let extras: String = r.get(12)?;
+                            Ok(mt_core::TagSet {
+                                title: r.get(0)?,
+                                artist: r.get(1)?,
+                                album_artist: r.get(2)?,
+                                album: r.get(3)?,
+                                track_no: r.get(4)?,
+                                disc_no: r.get(5)?,
+                                year: r.get(6)?,
+                                genre: r.get(7)?,
+                                composer: r.get(8)?,
+                                lyricist: r.get(9)?,
+                                comment: r.get(10)?,
+                                lyrics: r.get(11)?,
+                                extras: serde_json::from_str(&extras).unwrap_or_default(),
+                            })
+                        },
+                    )
+                    .ok()
+                });
+            let versions: i64 = conn
+                .query_row(
+                    "SELECT count(*) FROM tag_version WHERE track_id=?1",
+                    params![id],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            Json(serde_json::json!({ "track": dto, "tags": tags, "versions": versions }))
+                .into_response()
+        }
+        None => api_err(StatusCode::NOT_FOUND, 1, "曲目不存在"),
+    }
+}
+
+async fn api_track_versions(State(st): State<AppState>, AxumPath(id): AxumPath<i64>) -> Response {
+    let conn = st.db.lock().unwrap();
+    let rows: Result<Vec<serde_json::Value>, rusqlite::Error> = (|| {
+        let mut stmt = conn.prepare(
+            "SELECT id, commit_id, tags_hash, tags_json, created_at FROM tag_version
+             WHERE track_id=?1 ORDER BY id DESC LIMIT 100",
+        )?;
+        let it = stmt.query_map(params![id], |r| {
+            let json: String = r.get(3)?;
+            let tags: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
+            Ok(serde_json::json!({
+                "id": r.get::<_, i64>(0)?,
+                "commit_id": r.get::<_, Option<i64>>(1)?,
+                "tags_hash": r.get::<_, String>(2)?,
+                "tags": tags,
+                "created_at": r.get::<_, i64>(4)?,
+            }))
+        })?;
+        it.collect()
+    })();
+    match rows {
+        Ok(v) => Json(serde_json::json!({ "items": v })).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+fn patch_between(from: &mt_core::TagSet, to: &mt_core::TagSet) -> mt_core::TagPatch {
+    use mt_core::{Field, FieldChange};
+    let mut changes = Vec::new();
+    macro_rules! cmp {
+        ($field:expr, $a:expr, $b:expr) => {
+            if $a != $b {
+                changes.push(FieldChange {
+                    field: $field,
+                    from: $a.as_ref().map(|v: &String| v.clone()),
+                    to: $b.as_ref().map(|v: &String| v.clone()),
+                });
+            }
+        };
+    }
+    cmp!(Field::Title, from.title, to.title);
+    cmp!(Field::Artist, from.artist, to.artist);
+    cmp!(Field::AlbumArtist, from.album_artist, to.album_artist);
+    cmp!(Field::Album, from.album, to.album);
+    cmp!(Field::Genre, from.genre, to.genre);
+    cmp!(Field::Composer, from.composer, to.composer);
+    cmp!(Field::Lyricist, from.lyricist, to.lyricist);
+    cmp!(Field::Comment, from.comment, to.comment);
+    if from.track_no != to.track_no {
+        changes.push(FieldChange {
+            field: Field::TrackNo,
+            from: from.track_no.map(|v| v.to_string()),
+            to: to.track_no.map(|v| v.to_string()),
+        });
+    }
+    if from.disc_no != to.disc_no {
+        changes.push(FieldChange {
+            field: Field::DiscNo,
+            from: from.disc_no.map(|v| v.to_string()),
+            to: to.disc_no.map(|v| v.to_string()),
+        });
+    }
+    if from.year != to.year {
+        changes.push(FieldChange {
+            field: Field::Year,
+            from: from.year.map(|v| v.to_string()),
+            to: to.year.map(|v| v.to_string()),
+        });
+    }
+    for (k, v) in &to.extras {
+        if from.extras.get(k) != Some(v) {
+            changes.push(FieldChange {
+                field: Field::Extra(k.clone()),
+                from: from.extras.get(k).cloned(),
+                to: Some(v.clone()),
+            });
+        }
+    }
+    mt_core::TagPatch { changes }
+}
+
+async fn api_revert_track(
+    State(st): State<AppState>,
+    AxumPath((id, version_id)): AxumPath<(i64, i64)>,
+) -> Response {
+    if st.read_only {
+        return api_err(StatusCode::FORBIDDEN, 3, "当前为只读模式，拒绝回退写入");
+    }
+    let conn = st.db.lock().unwrap();
+    let target: Option<mt_core::TagSet> = conn
+        .query_row(
+            "SELECT tags_json FROM tag_version WHERE id=?1 AND track_id=?2",
+            params![version_id, id],
+            |r| r.get::<_, String>(0),
+        )
+        .ok()
+        .and_then(|j| serde_json::from_str(&j).ok());
+    let Some(target) = target else {
+        return api_err(StatusCode::NOT_FOUND, 1, "版本不存在");
+    };
+    let req = mt_api::PatchRequest {
+        track_id: id as i32,
+        changes: patch_between(&mt_core::TagSet::default(), &target)
+            .changes
+            .iter()
+            .map(|c| mt_api::FieldChangeDto {
+                field: c.field.key(),
+                from: None,
+                to: c.to.clone(),
+            })
+            .collect(),
+        source: mt_api::ConfirmSourceDto::User,
+        request_id: Some(format!("revert-{id}-{version_id}")),
+    };
+    match patches::apply_patch(&conn, &st.data_dir, st.music_dir.as_deref(), &req) {
+        Ok(dto) => Json(dto).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
 /// 鉴权中间件：静态页公开；`/api/*` 需要 Bearer 或会话 Cookie。
 async fn require_auth(State(st): State<AppState>, req: Request, next: Next) -> Response {
     let path = req.uri().path().to_string();
@@ -634,6 +870,10 @@ pub fn router(state: AppState) -> Router {
         .route("/healthz", get(healthz))
         .route("/api/login", post(login))
         .route("/api/tracks", get(list_tracks))
+        .route("/api/tracks/{id}", get(api_get_track))
+        .route("/api/tracks/{id}/versions", get(api_track_versions))
+        .route("/api/tracks/{id}/revert/{version_id}", post(api_revert_track))
+        .route("/api/scan", post(api_scan))
         .route("/api/jobs", post(create_job))
         .route("/api/jobs/{id}", get(get_job))
         .route("/api/jobs/{id}/pause", post(job_pause))
