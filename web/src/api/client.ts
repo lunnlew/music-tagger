@@ -99,6 +99,7 @@ export const tracksApi = {
     missing?: boolean,
     noMatch?: boolean,
     smart?: "suggested" | "locked" | "duplicate",
+    artist?: string,
   ) =>
     api<TrackPage>(
       `/api/tracks?library_id=${libraryId}&offset=${offset}&limit=${limit}` +
@@ -106,7 +107,8 @@ export const tracksApi = {
         (sort ? `&sort=${encodeURIComponent(sort)}&dir=${dir ?? "asc"}` : "") +
         (missing ? "&missing=true" : "") +
         (noMatch ? "&no_match=true" : "") +
-        (smart ? `&smart=${smart}` : ""),
+        (smart ? `&smart=${smart}` : "") +
+        (artist ? `&artist=${encodeURIComponent(artist)}` : ""),
     ),
   get: (id: number) => api<TrackDetailDto>(`/api/tracks/${id}`),
   versions: (id: number) => api<{ items: VersionDto[] }>(`/api/tracks/${id}/versions`),
@@ -633,6 +635,18 @@ export const scrapeApi = {
       method: "POST",
       body: JSON.stringify({ track_ids: trackIds, min_score: minScore }),
     }),
+};
+
+export const artistsApi = {
+  /** 艺术家分页列表（主区「按艺术家浏览」用） */
+  list: (libraryId: number, q?: string, offset = 0, limit = 100) =>
+    api<{
+      items: { name: string; count: number; scraped: number; coverage: number }[];
+      total: number;
+    }>(
+      `/api/artists?library_id=${libraryId}&offset=${offset}&limit=${limit}` +
+        (q && q.trim() ? `&q=${encodeURIComponent(q.trim())}` : ""),
+    ),
 };
 
 export const logsApi = {

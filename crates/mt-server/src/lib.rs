@@ -141,6 +141,8 @@ struct TrackQuery {
     smart: Option<String>,
     /// keyset 分页：上一页最后一行的 id（仅对按 id 排序生效，避免 OFFSET 深翻页）
     after: Option<i32>,
+    /// 精确艺术家过滤（区别于模糊 q 搜索）
+    artist: Option<String>,
 }
 
 fn to_track_dto(row: &rusqlite::Row<'_>) -> rusqlite::Result<TrackDto> {
@@ -253,13 +255,14 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
                  AND NOT EXISTS (SELECT 1 FROM acoustid_cache c WHERE c.track_id = t.id AND c.status = 'hit')
                ))
            AND (?2 IS NULL OR {search_sql})
+           AND (?7 IS NULL OR g.artist = ?7)
          {smart_sql}
          {keyset}"
     );
     let total: i64 = match conn.query_row(
         &count_sql,
         // 位置参数必须按 ?1..?6 全给上，否则绑定为 NULL 会静默过滤掉所有行
-        params![lib, like, 0i64, 0i64, only_missing, only_no_match],
+        params![lib, like, 0i64, 0i64, only_missing, only_no_match, q.artist],
         |r| r.get(0),
     ) {
         Ok(v) => v,
@@ -278,6 +281,7 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
                  AND NOT EXISTS (SELECT 1 FROM acoustid_cache c WHERE c.track_id = t.id AND c.status = 'hit')
                ))
            AND (?2 IS NULL OR {search_sql})
+           AND (?7 IS NULL OR g.artist = ?7)
          {smart_sql}
          {keyset}
          ORDER BY {order_clause}
@@ -289,7 +293,7 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
     };
     let items: Result<Vec<TrackDto>, _> = stmt
         .query_map(
-            params![lib, like, limit, offset, only_missing, only_no_match],
+            params![lib, like, limit, offset, only_missing, only_no_match, q.artist],
             to_track_dto,
         )
         .and_then(|iter| iter.collect());

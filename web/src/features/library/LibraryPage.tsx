@@ -2,7 +2,7 @@ import { scrapeApi } from "../../api/client";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { ApiError, jobsApi, scanApi, tracksApi } from "../../api/client";
+import { ApiError, artistsApi, jobsApi, scanApi, tracksApi } from "../../api/client";
 import type { MockTrack } from "./mockTracks";
 import { LibrarySwitcher } from "../../components/LibrarySwitcher";
 import { OfflineBanner } from "../../components/OfflineBanner";
@@ -40,6 +40,10 @@ export function LibraryPage() {
   }, [artistParam]);
   const [term, setTerm] = useState("");
   const [filter, setFilter] = useState<SmartFilter>("all");
+  // 主区视图：曲目表 / 按艺术家浏览（艺术家不进侧栏，数量会随库增长）
+  const [view, setView] = useState<"tracks" | "artists">("tracks");
+  const [artist, setArtist] = useState("");
+  const [artistQuery, setArtistQuery] = useState("");
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState(200);
   const [sortKey, setSortKey] = useState<string | null>(null);
@@ -64,7 +68,7 @@ export function LibraryPage() {
   }, [current.id, term, sortKey, sortDir, filter]);
 
   const q = useQuery({
-    queryKey: ["tracks", current.id, term, sortKey, sortDir, page, pageSize, filter],
+    queryKey: ["tracks", current.id, term, sortKey, sortDir, page, pageSize, filter, artist],
     queryFn: () =>
       tracksApi.list(
         current.id,
@@ -78,6 +82,7 @@ export function LibraryPage() {
         filter === "suggested" || filter === "locked" || filter === "duplicate"
           ? filter
           : undefined,
+        artist || undefined,
       ),
     retry: 1,
     // 库列表还没回来时 current.id=0，先别发请求，避免 library_id=0 的无效调用
@@ -104,6 +109,13 @@ export function LibraryPage() {
   // 文本搜索由服务端完成（全库），这里只做「缺标签」视图筛选
   const realItems = allItems;
   // 缺标签数走服务端统计（只统计当前页会随分页漂移）
+  const artistsQ = useQuery({
+    queryKey: ["artists", current.id, artistQuery],
+    queryFn: () => artistsApi.list(current.id, artistQuery, 0, 200),
+    enabled: view === "artists" && current.id > 0,
+    retry: 0,
+  });
+
   const noMatchQ = useQuery({
     queryKey: ["tracks-no-match-count", current.id],
     queryFn: () => tracksApi.list(current.id, 0, 1, undefined, undefined, undefined, undefined, true),
@@ -345,6 +357,20 @@ export function LibraryPage() {
               <h1>{live ? `${current.name} · ${t("{n} 首", { n: total })}` : current.id > 0 ? t("加载中…") : t("未建库")}</h1>
               <div className="sub">{live ? t("库 ID {n} · 来自 /api/tracks", { n: current.id }) : current.id > 0 ? t("正在读取当前库…") : t("去设置里添加一个根目录开始")}</div>
             </div>
+            <div className="viewswitch">
+              <button className={view === "tracks" ? "on" : ""} onClick={() => setView("tracks")}>
+                {t("曲目", lang)}
+              </button>
+              <button
+                className={view === "artists" ? "on" : ""}
+                onClick={() => {
+                  setView("artists");
+                  void artistsQ.refetch();
+                }}
+              >
+                {t("艺术家", lang)}
+              </button>
+            </div>
             <div className="filters">
               <button className={`chip${filter === "all" ? " active" : ""}`} onClick={() => setFilter("all")}>{t("全部", lang)} {libraryTotal.toLocaleString()}</button>
               <button className={`chip${filter === "missing" ? " active" : ""}`} onClick={() => setFilter("missing")}>{t("缺标签", lang)} {missingCount.toLocaleString()}</button>
@@ -381,6 +407,36 @@ export function LibraryPage() {
               {t("这个库还没有曲目。给它添加根目录并扫描后，曲目会出现在这里。", lang)}
             </div>
           )}
+          {view === "artists" ? (
+            <div className="artist-list">
+              <input
+                className="dlg-input"
+                style={{ margin: "8px 12px", width: 260 }}
+                placeholder={t("搜索艺术家", lang)}
+                value={artistQuery}
+                onChange={(e) => setArtistQuery(e.target.value)}
+              />
+              {(artistsQ.data?.items ?? []).map((a) => (
+                <button
+                  key={a.name}
+                  className="artist-row"
+                  onClick={() => {
+                    setArtist(a.name);
+                    setView("tracks");
+                    setPage(0);
+                  }}
+                >
+                  <span className="artist-name">{a.name}</span>
+                  <span className="artist-count">{a.count} {t("首", lang)}</span>
+                  <span className="artist-cov">{(a.coverage * 100).toFixed(0)}%</span>
+                </button>
+              ))}
+              {(artistsQ.data?.items ?? []).length === 0 && (
+                <div className="table-empty">{t("没有匹配的艺术家", lang)}</div>
+              )}
+            </div>
+          ) : (
+          <>
           <TrackTable
             tracks={tracks}
             selected={selected}
@@ -392,6 +448,8 @@ export function LibraryPage() {
           />
 
           <BatchBar selected={[...selected]} onClear={() => setSelected(new Set())} />
+          </>
+          )}
           <div className="table-foot">
             <span>
               
