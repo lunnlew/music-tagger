@@ -51,7 +51,7 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
             <div className="meta">
               {trk ? (
                 <>
-                  {trk.artist || "未知艺术家"} · {trk.year ?? "年份未知"} · {fmtDur(trk.duration_sec)}
+                  {trk.artist || "未知艺术家"} · {trk.year ?? t("年份未知")} · {fmtDur(trk.duration_sec)}
                   <br />
                   <b>{trk.status}</b> · {trk.rel_path}
                 </>
@@ -69,7 +69,7 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
 
         <div className="section-title">
           
-          {t("匹配候选")} <span className="link" style={{ fontWeight: 500 }}>{trk ? "去查询" : "换源"}</span>
+          {t("匹配候选")} <span className="link" style={{ fontWeight: 500 }}>{trk ? t("去查询") : "换源"}</span>
         </div>
 
         {trk ? (

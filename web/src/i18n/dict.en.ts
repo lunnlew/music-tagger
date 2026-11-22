@@ -688,3 +688,39 @@ Object.assign(EN, {
   "扫描入库": "Scanned in",
   "刚刚": "just now"
 });
+
+Object.assign(EN, {
+  "第 {a} / {b} 张 · 待处理 {c}": "Item {a} / {b} · {c} open",
+  "已体检 {n} 首 · 命中 {m}": "Scanned {n} · {m} hits",
+  "任务总数 {n}": "Total jobs {n}",
+  "{n} 个锁": "{n} locks",
+  "{n} 条版本历史": "{n} versions",
+  "库 ID {n} · 来自 /api/tracks": "Library ID {n} · from /api/tracks",
+  "{n} 组 · 只报告，不自动删": "{n} groups · report only, never auto-delete",
+  "全部 {n} 个文件": "All {n} files",
+  "{n} 个文件": "{n} files",
+  "开始扫描 {d} →": "Scan {d} →",
+  "尚未扫描": "Not scanned yet",
+  "尚未记录任务": "No jobs yet",
+  "1 个字段与源不一致": "One field differs from source",
+  "正在读取当前库…": "Loading library…",
+  "去设置里添加一个根目录开始": "Add a root in settings to start",
+  "建库并扫描中…": "Creating library and scanning…"
+});
+
+Object.assign(EN, {
+  "随文件数增长": "Scales with file count",
+  "正常": "OK",
+  "永久": "permanent",
+  "owner": "owner",
+  "队列 {n} 张待确认": "Queue: {n} pending",
+  "没有待复核项": "No items to review",
+  "队列为空时这里不显示任何演示内容": "Nothing is shown when the queue is empty",
+  "无原因说明": "No reason",
+  "当前没有待复核项。匹配/写入产生的冲突会出现在这里。": "No items pending. Conflicts from matching/writing appear here.",
+  "已匹配": "Matched",
+  "该任务只记录总数，逐文件明细随任务引擎接入": "This job only records totals; per-file details arrive with the job engine",
+  "创建": "Created",
+  "{n} 首": "{n} tracks",
+  "第 {n} 字段": "{n} fields"
+});

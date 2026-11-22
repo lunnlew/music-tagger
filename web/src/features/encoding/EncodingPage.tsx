@@ -221,7 +221,7 @@ export function EncodingPage() {
           <div style={{ padding: "0 12px" }}>
             <div className="kv"><span>{t("每首 1 条", lang)}</span><b>{t("每首 1 条", lang)}</b></div>
             <div className="kv"><span>{t("可回退")}</span><b style={{ color: "var(--success)" }}>{t("是")}</b></div>
-            <div className="kv"><span>{t("预计耗时")}</span><b>{live ? "随文件数增长" : "约 40 秒"}</b></div>
+            <div className="kv"><span>{t("预计耗时")}</span><b>{live ? t("随文件数增长") : "约 40 秒"}</b></div>
           </div>
 
           <div className="side-note" style={{ padding: "10px 12px 0", margin: 0 }}>
@@ -237,7 +237,7 @@ export function EncodingPage() {
             <span>{t("预演模式 · 不会写盘")}</span>
             <span className="sep" />
             <span className="hide-sm">
-              {live ? `已体检 ${q.data?.scanned ?? 0} 首 · 命中 ${rows.length}` : "上次编码修复：3 天前 · 修改 1,908 首"}
+              {live ? t("已体检 {n} 首 · 命中 {m}", { n: q.data?.scanned ?? 0, m: rows.length }) : t("尚未扫描")}
             </span>
           </>
         }

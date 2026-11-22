@@ -120,6 +120,9 @@ pub struct JobDto {
     pub created_at: i64,
     #[ts(type = "number")]
     pub heartbeat_at: Option<i64>,
+    /// 任务结果（JSON 字符串，扫描报告等）
+    #[serde(default)]
+    pub payload: Option<String>,
 }
 
 /// SSE 事件（进度流）。

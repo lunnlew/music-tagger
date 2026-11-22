@@ -121,7 +121,7 @@ export function BatchBar({
         onClick={() => void lockAll()}
         title={willLock === 0 ? "选中的曲目都已加锁" : `将给 ${willLock} 首加锁`}
       >
-        {busy ? "处理中…" : willLock === 0 ? "已全部加锁" : `批量加锁 ${willLock}`}
+        {busy ? t("处理中…") : willLock === 0 ? "已全部加锁" : `批量加锁 ${willLock}`}
       </button>
       <button className="btn btn-ghost" disabled={busy} onClick={() => void trashAll()}>
         

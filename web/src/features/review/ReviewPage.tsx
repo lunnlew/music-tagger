@@ -74,7 +74,7 @@ const lang = useLang();
           {t("复核队列")}
         </div>
         <span className="hide-mobile" style={{ fontSize: "var(--t-xs)", color: "var(--muted)" }}>
-          {`第 ${list.length ? Math.min(safeIdx + 1, list.length) : 0} / ${list.length} 张 · 待处理 ${open}`}
+          {t("第 {a} / {b} 张 · 待处理 {c}", { a: list.length ? Math.min(safeIdx + 1, list.length) : 0, b: list.length, c: open })}
         </span>
         <div className="spacer" />
         <button className="btn btn-subtle hide-mobile" onClick={() => setIdx((i) => Math.max(i - 1, 0))}>
@@ -94,8 +94,8 @@ const lang = useLang();
 
       <div className="mchips">
         <button className={`chip${kindFilter === "all" ? " active" : ""}`} onClick={() => { setKindFilter("all"); setIdx(0); }}>{t("全部", lang)} {allItems.length}</button>
-        <button className={`chip${kindFilter === "conflict" ? " active" : ""}`} onClick={() => { setKindFilter("conflict"); setIdx(0); }}>{t("冲突", lang)} {allItems.filter((i) => i.kind.includes("conflict") || i.kind.includes("冲突")).length}</button>
-        <button className={`chip${kindFilter === "sampling" ? " active" : ""}`} onClick={() => { setKindFilter("sampling"); setIdx(0); }}>{t("抽检", lang)} {allItems.filter((i) => i.kind.includes("sampling") || i.kind.includes("抽检")).length}</button>
+        <button className={`chip${kindFilter === "conflict" ? " active" : ""}`} onClick={() => { setKindFilter("conflict"); setIdx(0); }}>{t("冲突", lang)} {allItems.filter((i) => i.kind.includes("conflict") || i.kind.includes(t("冲突"))).length}</button>
+        <button className={`chip${kindFilter === "sampling" ? " active" : ""}`} onClick={() => { setKindFilter("sampling"); setIdx(0); }}>{t("抽检", lang)} {allItems.filter((i) => i.kind.includes("sampling") || i.kind.includes(t("抽检"))).length}</button>
       </div>
 
       <div className="shell shell-review">
@@ -103,10 +103,10 @@ const lang = useLang();
           <div style={{ padding: "10px 12px 6px", display: "flex", gap: 6 }}>
             <button className={`chip${kindFilter === "all" ? " active" : ""}`} onClick={() => { setKindFilter("all"); setIdx(0); }}>{t("全部", lang)} {allItems.length}</button>
             <button className={`chip${kindFilter === "conflict" ? " active" : ""}`} onClick={() => { setKindFilter("conflict"); setIdx(0); }}>
-              {t("冲突", lang)} {allItems.filter((i) => i.kind.includes("conflict") || i.kind.includes("冲突")).length}
+              {t("冲突", lang)} {allItems.filter((i) => i.kind.includes("conflict") || i.kind.includes(t("冲突"))).length}
             </button>
             <button className={`chip${kindFilter === "sampling" ? " active" : ""}`} onClick={() => { setKindFilter("sampling"); setIdx(0); }}>
-              {t("抽检", lang)} {allItems.filter((i) => i.kind.includes("sampling") || i.kind.includes("抽检")).length}
+              {t("抽检", lang)} {allItems.filter((i) => i.kind.includes("sampling") || i.kind.includes(t("抽检"))).length}
             </button>
           </div>
           <div className="queue">
@@ -135,7 +135,7 @@ const lang = useLang();
                   <span className="q-title">#{it.track_id} · {it.kind}</span>
                   <span className="q-count">{it.state}</span>
                 </div>
-                <div className="q-meta">{it.reason ?? "无原因说明"}</div>
+                <div className="q-meta">{it.reason ?? t("无原因说明")}</div>
               </a>
             ))}
           </div>
@@ -145,20 +145,20 @@ const lang = useLang();
           <div className="review-head">
             <div className="cover">{liveItem ? String(liveItem.track_id).slice(-1) : "—"}</div>
             <div style={{ flex: 1, minWidth: 0 }}>
-              <h1>{liveItem ? `曲目 #${liveItem.track_id}` : "没有待复核项"}</h1>
+              <h1>{liveItem ? `曲目 #${liveItem.track_id}` : t("没有待复核项")}</h1>
               <div className="meta">
-                {liveItem ? `${liveItem.kind} · ${liveItem.state} · 队列项 #${liveItem.id}` : "队列为空时这里不显示任何演示内容"}
+                {liveItem ? `${liveItem.kind} · ${liveItem.state} · 队列项 #${liveItem.id}` : t("队列为空时这里不显示任何演示内容")}
               </div>
               <div className="reason-row">
                 <span className="reason hot">{liveItem ? liveItem.kind : "—"}</span>
-                <span className="reason">{liveItem?.reason ?? "无原因说明"}</span>
+                <span className="reason">{liveItem?.reason ?? t("无原因说明")}</span>
               </div>
             </div>
           </div>
 
           <div className="why">
             <b>{t("为什么进队列：", lang)}</b>
-            {liveItem?.reason ?? "当前没有待复核项。匹配/写入产生的冲突会出现在这里。"}
+            {liveItem?.reason ?? t("当前没有待复核项。匹配/写入产生的冲突会出现在这里。")}
           </div>
 
           <div className="side-note" style={{ margin: "0 16px 12px" }}>
@@ -202,7 +202,7 @@ const lang = useLang();
               {t("队列 {n} 张待确认", lang).replace("{n}", String(open))}
             </span>
             <span className="sep" />
-            <span>{last || `队列 ${open} 张待确认`}</span>
+            <span>{last || t("队列 {n} 张待确认", { n: open })}</span>
           </>
         }
         right={<a className="link" href="/jobs">{t("任务中心 →")}</a>}

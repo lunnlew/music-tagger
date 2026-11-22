@@ -127,7 +127,13 @@ export interface ScanReport {
 
 export const scanApi = {
   run: (body: { path?: string; library_id?: number }) =>
-    api<{ reports: { root: string; report: ScanReport }[] }>("/api/scan", {
+    api<{
+      job_id?: number;
+      reports?: Array<{
+        root: string;
+        report: { audio: number; added: number; updated: number; unchanged: number; read_failed: number; elapsed_ms: number };
+      }>;
+    }>("/api/scan", {
       method: "POST",
       body: JSON.stringify(body),
     }),
@@ -394,6 +400,7 @@ export const locksApi = {
 };
 
 export interface JobRow {
+  payload?: string | null;
   id: number;
   kind: string;
   status: string;

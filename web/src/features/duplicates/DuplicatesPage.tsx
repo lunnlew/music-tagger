@@ -52,7 +52,7 @@ export function DuplicatesPage() {
 
         <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>{t("重复文件", lang)}</div>
         <span className="hide-mobile" style={{ fontSize: "var(--t-xs)", color: "var(--muted)" }}>
-          {live ? `${groups.length} 组 · 只报告，不自动删` : "34 组 · 只报告，不自动删"}
+          {t("{n} 组 · 只报告，不自动删", { n: groups.length })}
         </span>
         <div className="spacer" />
         <button className="btn btn-ghost" onClick={() => { void q.refetch(); setMsg("已按标题+艺术家重新分组（真实指纹任务尚未接入）"); }}>{t("重新分组", lang)}</button>

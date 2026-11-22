@@ -137,7 +137,7 @@ export function JobsPage() {
 
         <main className="panel panel-solid" style={{ display: "flex", flexDirection: "column" }}>
           <div className="progress-head">
-            <h1>{live ? `${sel?.kind ?? "任务"} · #${sel?.id ?? "—"}` : "整理归档 · 42 张专辑"}</h1>
+            <h1>{live ? `${sel?.kind ?? t("任务")} · #${sel?.id ?? "—"}` : "整理归档 · 42 张专辑"}</h1>
             <div className="meta">
               {msg ??
                 (live && sel
@@ -165,11 +165,11 @@ export function JobsPage() {
           <div style={{ flex: 1, overflow: "auto" }}>
             {live ? (
               <div className="file-row">
-                <span className="p">{sel?.error ?? "该任务只记录总数，逐文件明细随任务引擎接入"}</span>
+                <span className="p">{sel?.error ?? t("该任务只记录总数，逐文件明细随任务引擎接入")}</span>
                 <span className="r">—</span>
                 <span className="r">
                   <span className={`badge ${sel?.error ? "fail" : "ok"}`}>
-                    {sel?.error ? "错误" : "正常"}
+                    {sel?.error ? "错误" : t("正常")}
                   </span>
                 </span>
               </div>
@@ -194,7 +194,7 @@ export function JobsPage() {
             <div className="kv"><span>{t("总数", lang)}</span><b>{live ? sel?.total ?? 0 : 500}</b></div>
             <div className="kv"><span>{t("已完成", lang)}</span><b>{live ? sel?.progress ?? 0 : 320}</b></div>
             <div className="kv"><span>{t("创建时间", lang)}</span><b>{live && sel ? fmtTime(sel.created_at) : "14:02"}</b></div>
-            <div className="kv"><span>{t("可整体回退", lang)}</span><b>{sel?.kind === "scan" ? t("不涉及写入", lang) : "是"}</b></div>
+            <div className="kv"><span>{t("可整体回退", lang)}</span><b>{sel?.kind === "scan" ? t("不涉及写入", lang) : t("是")}</b></div>
           </div>
 
           <div className="section-title" style={{ margin: "16px 12px 6px" }}>{t("失败原因", lang)}</div>
@@ -245,7 +245,7 @@ export function JobsPage() {
             <span>{running}  {t("个任务进行中")}</span>
             <span className="sep" />
             <span>
-              {live ? `任务总数 ${jobs.length}` : "今日自动写入 1,204 首 · 抽检精度 99.4%"}
+              {live ? t("任务总数 {n}", { n: jobs.length }) : t("尚未记录任务")}
             </span>
           </>
         }

@@ -15,6 +15,9 @@ use mt_core::{TagSet, TrackId};
 
 #[derive(Debug, Default, Clone, serde::Serialize)]
 pub struct ScanImportReport {
+    /// 被用户取消（未跑完）
+    #[serde(default)]
+    pub cancelled: bool,
     pub files: u64,
     pub audio: u64,
     pub added: u64,
@@ -54,6 +57,16 @@ pub fn import_root(
     root: &Path,
     library_id: Option<i64>,
 ) -> Result<ScanImportReport, rusqlite::Error> {
+    import_root_controlled(conn, root, library_id, |_, _| true)
+}
+
+/// 带进度与取消的扫描：`on_progress(已处理, 总数)` 返回 false 表示取消。
+pub fn import_root_controlled(
+    conn: &Connection,
+    root: &Path,
+    library_id: Option<i64>,
+    mut on_progress: impl FnMut(usize, usize) -> bool,
+) -> Result<ScanImportReport, rusqlite::Error> {
     let start = Instant::now();
     let mut rep = ScanImportReport::default();
     let lib = library_id
@@ -73,9 +86,17 @@ pub fn import_root(
     rep.files = stats.files;
     rep.audio = stats.audio;
 
+    let total_audio = entries.iter().filter(|e| is_audio(&e.rel_path)).count();
+    let mut done = 0usize;
     for e in entries {
         if !is_audio(&e.rel_path) {
             continue;
+        }
+        done += 1;
+        // 每 20 个回报一次进度；返回 false 就停下
+        if (done % 20 == 0 || done == total_audio) && !on_progress(done, total_audio) {
+            rep.cancelled = true;
+            break;
         }
         // 已有 track：比大小/时间
         let existing: Option<(i64, i64, i64, Option<String>, i64)> = conn

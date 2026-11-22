@@ -90,7 +90,7 @@ export function LibraryPage() {
     setScanning(true);
     try {
       const r = await scanApi.run({ library_id: current.id });
-      const rep = r.reports[0]?.report;
+      const rep = r.reports?.[0]?.report;
       setScanMsg(
         rep
           ? `扫描完成：音频 ${rep.audio}，新增 ${rep.added}，更新 ${rep.updated}，未变 ${rep.unchanged}，读失败 ${rep.read_failed}，用时 ${rep.elapsed_ms}ms`
@@ -206,8 +206,8 @@ export function LibraryPage() {
         <main className="panel panel-solid">
           <div className="table-head">
             <div>
-              <h1>{live ? `${current.name} · ${total} 首` : current.id > 0 ? "加载中…" : "未建库"}</h1>
-              <div className="sub">{live ? `库 ID ${current.id} · 来自 /api/tracks` : current.id > 0 ? "正在读取当前库…" : "去设置里添加一个根目录开始"}</div>
+              <h1>{live ? `${current.name} · ${t("{n} 首", { n: total })}` : current.id > 0 ? t("加载中…") : t("未建库")}</h1>
+              <div className="sub">{live ? t("库 ID {n} · 来自 /api/tracks", { n: current.id }) : current.id > 0 ? t("正在读取当前库…") : t("去设置里添加一个根目录开始")}</div>
             </div>
             <div className="filters">
               <button className={`chip${filter === "all" ? " active" : ""}`} onClick={() => setFilter("all")}>{t("全部", lang)} {total}</button>

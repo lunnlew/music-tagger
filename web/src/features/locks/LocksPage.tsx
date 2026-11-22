@@ -27,7 +27,7 @@ export function LocksPage() {
     ? items.filter((l) => flt === "all" || l.scope === flt || l.kind === flt).map((l) => [
         l.target_key ?? l.scope,
         l.kind,
-        `owner ${l.owner}${l.expires_at ? "" : " · 永久"}`,
+        `${t("owner")} ${l.owner}${l.expires_at ? "" : " · " + t("永久")}`,
         l.id,
       ])
     : [];
@@ -52,7 +52,7 @@ export function LocksPage() {
         <div className="spacer" />
         <button className="btn btn-ghost" onClick={async () => {
           const r = await formDialog({
-            title: "新建锁",
+            title: t("新建锁"),
             body: "锁会阻止自动任务写入或移动该目标，批量操作时会跳过已锁项。",
             fields: [
               { name: "target", label: "锁定目标", type: "text", placeholder: "曲目 id，例如 5", required: true },
@@ -106,7 +106,7 @@ export function LocksPage() {
 
         <main className="panel panel-solid" style={{ display: "flex", flexDirection: "column" }}>
           <div className="report-head">
-            <h1>{`${items.length} 个锁`}{msg ? ` · ${msg}` : ""}</h1>
+            <h1>{t("{n} 个锁", { n: items.length })}{msg ? ` · ${msg}` : ""}</h1>
             <div className="meta">{t("锁会阻止自动任务写入或移动；批量操作前会显示「将跳过 N 个已锁定项」。")}</div>
           </div>
 
@@ -158,7 +158,7 @@ export function LocksPage() {
       <Statusbar
         left={
           <>
-            <span>{live ? `${items.length} 个锁` : "24 个锁 · 18 个只读"}</span>
+            <span>{t("{n} 个锁", { n: items.length })}</span>
             <span className="sep" />
             <span className="hide-sm">{t("锁的增删都会进操作记录")}</span>
           </>

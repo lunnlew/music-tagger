@@ -117,7 +117,7 @@ export function LoginPage() {
               style={{ height: 26 }}
               onClick={() => setShow((s) => !s)}
             >
-              {show ? "隐藏" : "显示"}
+              {show ? "隐藏" : t("显示")}
             </button>
           </div>
         </div>
@@ -153,7 +153,7 @@ export function LoginPage() {
           onClick={() => void submit()}
           disabled={busy}
         >
-          {busy ? "登录中…" : "登录"}
+          {busy ? "登录中…" : t("登录")}
         </button>
 
         <div className="field-hint" style={{ marginTop: 14, lineHeight: 1.7 }}>

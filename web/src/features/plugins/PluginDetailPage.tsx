@@ -41,10 +41,10 @@ export function PluginDetailPage() {
                 <span className="src-ico">{s.id === "musicbrainz" ? "MB" : "NFO"}</span>
                 <div>
                   <div className="src-name">{s.name}</div>
-                  <div className="src-sub">{s.kind === "api" ? "网络 API · 无需凭据" : "本地文件"}</div>
+                  <div className="src-sub">{s.kind === "api" ? t("网络 API · 无需凭据") : t("本地文件")}</div>
                 </div>
                 <span className="src-score">{`${(s.trust * 100).toFixed(0)}%`}</span>
-                <span className={`badge ${s.enabled ? "ok" : "none"}`}>{s.enabled ? "启用" : "停用"}</span>
+                <span className={`badge ${s.enabled ? "ok" : "none"}`}>{s.enabled ? t("启用") : "停用"}</span>
               </div>
             ))}
           </div>

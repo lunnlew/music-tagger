@@ -69,7 +69,7 @@ export function SettingsLibraryPage() {
               <div className="src-sub">{l.roots.length} 个根 · {l.count}  {t("首")}</div>
             </div>
             <span className="src-score">{l.level}</span>
-            <span className={`badge ${l.offline ? "none" : "ok"}`}>{l.offline ? "离线" : "在线"}</span>
+            <span className={`badge ${l.offline ? "none" : "ok"}`}>{l.offline ? t("离线") : t("在线")}</span>
             <button className="btn btn-subtle" style={{ fontSize: 12 }} onClick={() => void removeLib(l.id, l.name)}>{t("删除")}</button>
           </div>
         ))}
@@ -104,7 +104,7 @@ export function SettingsLibraryPage() {
               <button key={l} className={level === l ? "on" : ""} onClick={() => saveLevel(l)}>{l}</button>
             ))}
           </span></div>
-          <span className="val">{level === "L0" ? "只建议" : level === "L1" ? "只补空" : level === "L2" ? "写入" : "归档"}</span>
+          <span className="val">{level === "L0" ? "只建议" : level === "L1" ? t("只补空") : level === "L2" ? t("写入") : "归档"}</span>
         </div>
         <div className="row">
           <span className="label">{t("只读", lang)}{t("不允许任何写入", lang)}</span>

@@ -134,7 +134,7 @@ export function TrashPage() {
 
         <main className="panel panel-solid" style={{ display: "flex", flexDirection: "column" }}>
           <div className="report-head">
-            <h1>{flt === "all" ? `全部 ${shown.length} 个文件` : `${flt} · ${shown.length} 个文件`}</h1>
+            <h1>{flt === "all" ? t("全部 {n} 个文件", { n: shown.length }) : `${flt} · ${t("{n} 个文件", { n: shown.length })}`}</h1>
             <div className="meta">
               {msg ?? t("合计 {size} MB · 保留 30 天 · 可用「整批恢复」一次拿回", lang).replace("{size}", (totalBytes / 1024 / 1024).toFixed(1))}
             </div>

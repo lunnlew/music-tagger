@@ -81,7 +81,7 @@ export function Sidebar({ stats }: { stats?: LibraryStats }) {
             onClick={() => switchTo(l.id)}
             icon={<><path d="M4 19V6a2 2 0 0 1 2-2h9l5 5v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z" /><path d="M8 13h8M8 17h5" /></>}
             label={l.name}
-            count={l.offline ? "离线" : l.count}
+            count={l.offline ? t("离线") : l.count}
           />
         ))}
         {libraries.length === 0 && (

@@ -65,7 +65,7 @@ export function SettingsGeneralPage() {
       active="general"
       rightExtra={
         <span className="hide-mobile" style={{ fontSize: "var(--t-xs)", color: "var(--muted)" }}>
-          {health.data ? `v${health.data.version} · ${health.data.read_only ? "只读" : "可写"}` : "版本未知"}
+          {health.data ? `v${health.data.version} · ${health.data.read_only ? t("只读") : "可写"}` : "版本未知"}
         </span>
       }
       aside={
@@ -103,7 +103,7 @@ export function SettingsGeneralPage() {
               <button className={density === "normal" ? "on" : ""} onClick={() => pickDensity("normal")}>{t("标准")}</button>
             </span>
           </div>
-          <span className="val">{density === "compact" ? "紧凑间距" : "标准间距"}</span>
+          <span className="val">{density === "compact" ? "紧凑间距" : t("标准间距")}</span>
         </div>
       </div>
 
@@ -214,7 +214,7 @@ export function SettingsGeneralPage() {
           <span className="label">{t("数据库备份", lang)}{t("保留 7 份", lang)}</span>
           <div className="ctl">
             <span style={{ fontSize: "var(--t-xs)", color: "var(--muted)" }}>
-              {backups.isLoading ? "读取中…" : `${backups.data?.files.length ?? 0} 份 · ${(bytes / 1048576).toFixed(1)} MB${last ? ` · 最新 ${last.name}` : ""}`}
+              {backups.isLoading ? t("读取中…") : `${backups.data?.files.length ?? 0} 份 · ${(bytes / 1048576).toFixed(1)} MB${last ? ` · 最新 ${last.name}` : ""}`}
             </span>
           </div>
           <button

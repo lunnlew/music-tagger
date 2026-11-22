@@ -40,7 +40,7 @@ export function SettingsSourcesPage() {
               list.map((s) => (
                 <div className="kpi" key={s.id}>
                   <span>{s.name}</span>
-                  <b>{s.enabled ? `${(s.trust * 100).toFixed(1)}%` : "未启用"}</b>
+                  <b>{s.enabled ? `${(s.trust * 100).toFixed(1)}%` : t("未启用")}</b>
                 </div>
               ))
             ) : (
@@ -79,7 +79,7 @@ export function SettingsSourcesPage() {
         <p className="desc">
           
           {t("每次匹配按源的可信度加权；精度来自你自己的抽检数据。")}
-          {live ? "（当前列表来自 /api/sources，开关即时保存）" : ""}
+          {live ? t("（当前列表来自 /api/sources，开关即时保存）") : ""}
         </p>
 
         {(live ? list : []).map((s) => (
@@ -89,7 +89,7 @@ export function SettingsSourcesPage() {
               <div className="src-name">{s.name}</div>
               <div className="src-sub">
                 
-                {t("内置 ·")} {s.kind === "api" ? "1 请求/秒 · 无需凭据" : "读取本地 .nfo / mt.json"}
+                {t("内置 ·")} {s.kind === "api" ? "1 请求/秒 · 无需凭据" : t("读取本地 .nfo / mt.json")}
               </div>
             </div>
             <span className="src-score">{`${(s.trust * 100).toFixed(1)}%`}</span>

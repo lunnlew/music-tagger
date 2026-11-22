@@ -71,6 +71,8 @@ pub struct AppState {
     pub db: Arc<Mutex<Connection>>,
     pub auth: Arc<Auth>,
     pub jobs: JobHub,
+    /// 后台扫描任务的取消标记：job_id → flag
+    pub cancel: Arc<Mutex<std::collections::HashMap<i64, Arc<std::sync::atomic::AtomicBool>>>>,
 }
 
 fn api_err(status: StatusCode, code: u32, msg: impl Into<String>) -> Response {
@@ -235,7 +237,7 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
 async fn get_job(State(st): State<AppState>, AxumPath(id): AxumPath<i32>) -> Response {
     let conn = st.db.lock().unwrap();
     let row = conn.query_row(
-        "SELECT id, kind, status, progress, total, error, created_at, heartbeat_at
+        "SELECT id, kind, status, progress, total, error, created_at, heartbeat_at, payload_json
          FROM job WHERE id = ?1",
         params![id],
         |r| {
@@ -248,6 +250,7 @@ async fn get_job(State(st): State<AppState>, AxumPath(id): AxumPath<i32>) -> Res
                 error: r.get(5)?,
                 created_at: r.get(6)?,
                 heartbeat_at: r.get(7)?,
+                payload: r.get(8)?,
             })
         },
     );
@@ -298,6 +301,10 @@ async fn job_resume(State(st): State<AppState>, AxumPath(id): AxumPath<i32>) -> 
 
 async fn job_cancel(State(st): State<AppState>, AxumPath(id): AxumPath<i32>) -> StatusCode {
     st.jobs.cancel(id);
+    // 后台扫描线程每 20 个文件检查一次该标记，置位后尽快退出
+    if let Some(flag) = st.cancel.lock().unwrap().get(&(id as i64)) {
+        flag.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     StatusCode::NO_CONTENT
 }
 
@@ -851,33 +858,90 @@ async fn api_scan(State(st): State<AppState>, Json(req): Json<ScanReq>) -> Respo
     if roots.is_empty() {
         return api_err(StatusCode::BAD_REQUEST, 2, "没有可扫描的根目录");
     }
-    let mut reports = Vec::new();
-    let mut added_total = 0i64;
-    let mut audio_total = 0i64;
-    for r in &roots {
-        match scanim::import_root(&conn, r, req.library_id) {
-            Ok(rep) => {
-                added_total += rep.added as i64;
-                audio_total += rep.audio as i64;
-                reports.push(serde_json::json!({ "root": r.to_string_lossy(), "report": rep }))
-            }
-            Err(e) => {
-                return api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    1,
-                    format!("{}: {e}", r.display()),
-                );
-            }
+    // 建任务行，交给后台线程跑；前端轮询 /api/jobs/{id} 看进度，可取消
+    let job_id: i64 = {
+        let conn = st.db.lock().unwrap();
+        match conn.execute(
+            "INSERT INTO job (kind, status, progress, total, heartbeat_at)
+             VALUES (?1, ?2, 0, 0, unixepoch())",
+            params!["scan", "running"],
+        ) {
+            Ok(_) => conn.last_insert_rowid(),
+            Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
         }
+    };
+
+    let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    st.cancel.lock().unwrap().insert(job_id, flag.clone());
+
+    {
+        let db = st.db.clone();
+        let cancel = st.cancel.clone();
+        let lib = req.library_id;
+        let roots_owned = roots.clone();
+        std::thread::spawn(move || {
+            let mut reports = Vec::new();
+            let mut added_total = 0i64;
+            let mut audio_total = 0i64;
+            let mut cancelled = false;
+            for r in &roots_owned {
+                let conn = db.lock().unwrap();
+                let rep = scanim::import_root_controlled(&conn, r, lib, |done, total| {
+                    // 每批回报进度；返回 false 表示用户取消
+                    let _ = conn.execute(
+                        "UPDATE job SET progress=?1, total=?2, heartbeat_at=unixepoch() WHERE id=?3",
+                        params![done as i64, total as i64, job_id],
+                    );
+                    !flag.load(std::sync::atomic::Ordering::Relaxed)
+                });
+                match rep {
+                    Ok(rep) => {
+                        added_total += rep.added as i64;
+                        audio_total += rep.audio as i64;
+                        if rep.cancelled {
+                            cancelled = true;
+                        }
+                        reports.push(serde_json::json!({ "root": r.to_string_lossy(), "report": rep }));
+                    }
+                    Err(e) => {
+                        let _ = conn.execute(
+                            "UPDATE job SET status='failed', error=?1, heartbeat_at=unixepoch() WHERE id=?2",
+                            params![format!("{}: {e}", r.display()), job_id],
+                        );
+                        drop(conn);
+                        cancel.lock().unwrap().remove(&job_id);
+                        return;
+                    }
+                }
+                if cancelled {
+                    break;
+                }
+            }
+            let payload = serde_json::json!({ "reports": &reports }).to_string();
+            let status = if cancelled { "cancelled" } else { "done" };
+            let _ = conn_update_finished(&db, job_id, status, added_total, audio_total, payload);
+            cancel.lock().unwrap().remove(&job_id);
+        });
     }
-    // 记录成本次扫描任务，任务中心可见
-    let payload = serde_json::json!({ "reports": &reports }).to_string();
-    let _ = conn.execute(
-        "INSERT INTO job (kind, status, progress, total, payload_json)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
-        params!["scan", "done", added_total, audio_total, payload],
-    );
-    Json(serde_json::json!({ "reports": reports })).into_response()
+
+    Json(serde_json::json!({ "job_id": job_id })).into_response()
+}
+
+/// 后台任务收尾：写状态、最终进度与结果 JSON。
+fn conn_update_finished(
+    db: &Arc<Mutex<Connection>>,
+    job_id: i64,
+    status: &str,
+    progress: i64,
+    total: i64,
+    payload: String,
+) -> rusqlite::Result<()> {
+    let conn = db.lock().unwrap();
+    conn.execute(
+        "UPDATE job SET status=?1, progress=?2, total=?3, payload_json=?4, heartbeat_at=unixepoch() WHERE id=?5",
+        params![status, progress, total, payload, job_id],
+    )?;
+    Ok(())
 }
 
 async fn api_get_track(State(st): State<AppState>, AxumPath(id): AxumPath<i64>) -> Response {
@@ -1615,6 +1679,7 @@ pub async fn run_server(
         db: db.clone(),
         auth: Arc::new(Auth::new(token, password, permissive)),
         jobs: JobHub::new(db),
+        cancel: Arc::new(Mutex::new(std::collections::HashMap::new())),
     };
 
     let app = router_with_static(state, dist);
@@ -1641,6 +1706,7 @@ mod tests {
             db: db.clone(),
             auth: Arc::new(auth),
             jobs: JobHub::new(db),
+            cancel: Arc::new(Mutex::new(std::collections::HashMap::new())),
         }
     }
 

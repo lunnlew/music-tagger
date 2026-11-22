@@ -53,10 +53,10 @@ export function SettingsAutomationPage() {
         <p className="desc">{t("级别越高，自动做的事越多。L4（覆盖已有值）永远不会自动。")}</p>
         <div className="radio-cards rcards-4">
           {[
-            [0, "L0 只建议", "不动文件，全部进复核"],
-            [1, "L1 只补空", "推荐，只填空白字段"],
-            [2, "L2 写入", "完整写标签，不动文件"],
-            [3, "L3 归档", "写入 + 重命名移动"],
+            [0, "L0 只建议", t("不动文件，全部进复核")],
+            [1, "L1 只补空", t("推荐，只填空白字段")],
+            [2, "L2 写入", t("完整写标签，不动文件")],
+            [3, "L3 归档", t("写入 + 重命名移动")],
           ].map(([n, b, sub]) => (
             <button
               key={String(n)}
@@ -119,7 +119,7 @@ export function SettingsAutomationPage() {
         <div className="row">
           <span className="label">{t("监听目录", lang)}{t("新文件自动入库", lang)}</span>
           <div className="ctl"><button className={`switch${watch ? " on" : ""}`} style={{ border: 0, background: "none" }} aria-label={t("监听目录")} onClick={() => { const v = !watch; setWatch(v); save("mt.watch", v ? "1" : "0"); }} /></div>
-          <span className="val">{watch ? "监听中（后台任务接入后自动入库）" : "已关闭"}</span>
+          <span className="val">{watch ? t("监听中（后台任务接入后自动入库）") : "已关闭"}</span>
         </div>
         <div className="row">
           <span className="label">{t("大批量任务时段", lang)}</span>

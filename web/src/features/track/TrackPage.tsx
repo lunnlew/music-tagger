@@ -265,7 +265,7 @@ export function TrackPage() {
             </div>
             <div className="reason-row" style={{ marginLeft: "auto" }}>
               <span className="reason info">
-                {live ? `${data?.versions ?? 0} 条版本历史` : "1 个字段与源不一致"}
+                {live ? t("{n} 条版本历史", { n: data?.versions ?? 0 }) : t("1 个字段与源不一致")}
               </span>
               <span className="reason">{t("已锁定：封面")}</span>
             </div>
@@ -334,7 +334,7 @@ export function TrackPage() {
               
               {t("歌词")}{" "}
               <span className="link" style={{ fontWeight: 500, cursor: "pointer" }} onClick={() => setLyricsEdit((v) => !v)}>
-                {lyricsEdit ? "完成" : "编辑"}
+                {lyricsEdit ? t("完成") : t("编辑")}
               </span>
             </div>
             {lyricsEdit ? (
@@ -402,8 +402,8 @@ export function TrackPage() {
 
           <div className="section-title" style={{ margin: "14px 12px 6px" }}>{t("文件")}</div>
           <div style={{ padding: "0 12px" }}>
-            <div className="kv"><span>{t("格式")}</span><b>{live ? "按文件实测" : "FLAC 16/44.1"}</b></div>
-            <div className="kv"><span>{t("大小")}</span><b>{live ? "见数据库" : "38.4 MB"}</b></div>
+            <div className="kv"><span>{t("格式")}</span><b>{live ? t("按文件实测") : "FLAC 16/44.1"}</b></div>
+            <div className="kv"><span>{t("大小")}</span><b>{live ? t("见数据库") : "38.4 MB"}</b></div>
             <div className="kv">
               <span>{t("路径")}</span>
               <b style={{ fontFamily: "var(--mono)", fontSize: "var(--t-xs)" }}>
@@ -418,8 +418,8 @@ export function TrackPage() {
               <span className="tl-dot scrape" />
               <div>
                 <div className="tl-top">
-                  <span className="tl-op">{live ? "扫描入库" : "刮削 MusicBrainz"}</span>
-                  <span className="tl-ts">{live ? "刚刚" : "14:02"}</span>
+                  <span className="tl-op">{live ? t("扫描入库") : "刮削 MusicBrainz"}</span>
+                  <span className="tl-ts">{live ? t("刚刚") : "14:02"}</span>
                 </div>
                 <div className="tl-meta">{live ? `${data?.versions ?? 0} 个版本` : "3 个字段"}</div>
               </div>

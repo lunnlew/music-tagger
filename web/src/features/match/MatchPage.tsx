@@ -128,7 +128,7 @@ export function MatchPage() {
                 </span>
                 <span className="score">{Math.round(c.score * 100)}</span>
                 <span className="from">
-                  {c.source} · {c.year ?? "年份未知"} · {c.track_count}  {t("首")}
+                  {c.source} · {c.year ?? t("年份未知")} · {c.track_count}  {t("首")}
                   <br />
                   release: {c.release_id}
                 </span>
@@ -150,7 +150,7 @@ export function MatchPage() {
               <h1>{tags?.title || "未选择曲目"}</h1>
               <div className="meta">
                 {tags
-                  ? `${tags.artist ?? "未知艺术家"} · ${tags.year ?? "年份未知"} · ${fmtDur(detail.data?.track.duration_sec ?? 0)} · 曲目 #${trackId}`
+                  ? `${tags.artist ?? "未知艺术家"} · ${tags.year ?? t("年份未知")} · ${fmtDur(detail.data?.track.duration_sec ?? 0)} · 曲目 #${trackId}`
                   : empty
                     ? "还没有库，先到设置里建库"
                     : "正在加载曲目…"}
@@ -175,10 +175,10 @@ export function MatchPage() {
                 <span className="t">{tags.title || "（无标题）"}</span>
                 <span className="n">{fmtDur(detail.data?.track.duration_sec ?? 0)}</span>
                 <span className="arrow">↔</span>
-                <span className="t">{sel ? `${sel.title} — ${sel.artist}` : "未选择候选"}</span>
+                <span className="t">{sel ? `${sel.title} — ${sel.artist}` : t("未选择候选")}</span>
                 <span className="n">{sel?.year ?? "—"}</span>
                 <span>
-                  <span className={`badge ${sel ? "ok" : "wait"}`}>{sel ? `${Math.round(sel.score * 100)} 分` : "无候选"}</span>
+                  <span className={`badge ${sel ? "ok" : "wait"}`}>{sel ? `${Math.round(sel.score * 100)} 分` : t("无候选")}</span>
                 </span>
               </div>
             ) : (
