@@ -98,13 +98,15 @@ export const tracksApi = {
     dir?: "asc" | "desc",
     missing?: boolean,
     noMatch?: boolean,
+    smart?: "suggested" | "locked" | "duplicate",
   ) =>
     api<TrackPage>(
       `/api/tracks?library_id=${libraryId}&offset=${offset}&limit=${limit}` +
         (q && q.trim() ? `&q=${encodeURIComponent(q.trim())}` : "") +
         (sort ? `&sort=${encodeURIComponent(sort)}&dir=${dir ?? "asc"}` : "") +
         (missing ? "&missing=true" : "") +
-        (noMatch ? "&no_match=true" : ""),
+        (noMatch ? "&no_match=true" : "") +
+        (smart ? `&smart=${smart}` : ""),
     ),
   get: (id: number) => api<TrackDetailDto>(`/api/tracks/${id}`),
   versions: (id: number) => api<{ items: VersionDto[] }>(`/api/tracks/${id}/versions`),

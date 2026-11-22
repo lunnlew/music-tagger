@@ -137,6 +137,8 @@ struct TrackQuery {
     missing: Option<bool>,
     /// 只看从未匹配过的曲目（没有 AcoustID 命中，也没有刮削建议）
     no_match: Option<bool>,
+    /// 智能列表（白名单）：suggested(待确认) | locked(冲突) | duplicate(重复)
+    smart: Option<String>,
 }
 
 fn to_track_dto(row: &rusqlite::Row<'_>) -> rusqlite::Result<TrackDto> {
@@ -175,6 +177,25 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
     let only_missing: i64 = if q.missing.unwrap_or(false) { 1 } else { 0 };
     // 从未匹配过：既没有 AcoustID 命中，也没有刮削建议
     let only_no_match: i64 = if q.no_match.unwrap_or(false) { 1 } else { 0 };
+    // 智能列表：白名单映射（不拼接用户输入），在曲库内原地筛选而不跳页
+    let smart_clause = match q.smart.as_deref() {
+        Some("suggested") => Some(
+            "AND EXISTS (SELECT 1 FROM preference p WHERE p.key = 'scrape.prop.' || t.id \
+             AND json_array_length(p.value, '$.proposals') > 0)",
+        ),
+        Some("locked") => Some(
+            "AND EXISTS (SELECT 1 FROM lock l WHERE l.scope = 'track' \
+             AND l.target_key = CAST(t.id AS TEXT) \
+             AND (l.expires_at IS NULL OR l.expires_at > unixepoch()))",
+        ),
+        Some("duplicate") => Some(
+            "AND EXISTS (SELECT 1 FROM fingerprint f2 JOIN fingerprint f1 ON f1.track_id = t.id \
+             WHERE f2.track_id <> t.id AND f2.kind = f1.kind AND f2.fp = f1.fp \
+             AND COALESCE(f1.fp, '') <> '')",
+        ),
+        _ => None,
+    };
+    let smart_sql = smart_clause.unwrap_or("");
     // 排序：只允许白名单列，方向只认 desc，其它一律 asc
     let order = match q.sort.as_deref() {
         Some("title") => Some("COALESCE(g.title, '')"),
@@ -197,7 +218,7 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
     };
 
     let conn = st.db.lock().unwrap();
-    let total: i64 = match conn.query_row(
+    let count_sql = format!(
         "SELECT count(*) FROM track t LEFT JOIN tag g ON g.track_id = t.id
          WHERE (?1 IS NULL OR t.library_id = ?1)
            AND (?5 = 0 OR g.title IS NULL OR g.title = '' OR g.artist IS NULL OR g.artist = '')
@@ -209,7 +230,11 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
                 OR g.title LIKE ?2 ESCAPE '\\'
                 OR g.artist LIKE ?2 ESCAPE '\\'
                 OR g.album LIKE ?2 ESCAPE '\\'
-                OR t.rel_path LIKE ?2 ESCAPE '\\')",
+                OR t.rel_path LIKE ?2 ESCAPE '\\')
+         {smart_sql}"
+    );
+    let total: i64 = match conn.query_row(
+        &count_sql,
         // 位置参数必须按 ?1..?6 全给上，否则绑定为 NULL 会静默过滤掉所有行
         params![lib, like, 0i64, 0i64, only_missing, only_no_match],
         |r| r.get(0),
@@ -234,6 +259,7 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
                 OR g.artist LIKE ?2 ESCAPE '\\'
                 OR g.album LIKE ?2 ESCAPE '\\'
                 OR t.rel_path LIKE ?2 ESCAPE '\\')
+         {smart_sql}
          ORDER BY {order_clause}
          LIMIT ?3 OFFSET ?4"
     );

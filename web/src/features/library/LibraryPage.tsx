@@ -13,7 +13,7 @@ import { Statusbar } from "../../components/Statusbar";
 import { Btn } from "../../components/ui";
 import { useTransientMessage } from "../../components/useTransientMessage";
 import { DetailPanel } from "./DetailPanel";
-import { Sidebar } from "./Sidebar";
+import { Sidebar, type SmartFilter } from "./Sidebar";
 import { TrackTable } from "./TrackTable";
 import { BatchBar } from "./BatchBar";
 
@@ -30,7 +30,7 @@ export function LibraryPage() {
   // 真实数据优先：/api/tracks?library_id；失败（未登录/开发环境）回退设计演示
   const [query, setQuery] = useState("");
   const [term, setTerm] = useState("");
-  const [filter, setFilter] = useState<"all" | "missing" | "no_match">("all");
+  const [filter, setFilter] = useState<SmartFilter>("all");
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState(200);
   const [sortKey, setSortKey] = useState<string | null>(null);
@@ -66,6 +66,9 @@ export function LibraryPage() {
         sortDir,
         filter === "missing",
         filter === "no_match",
+        filter === "suggested" || filter === "locked" || filter === "duplicate"
+          ? filter
+          : undefined,
       ),
     retry: 1,
     // 库列表还没回来时 current.id=0，先别发请求，避免 library_id=0 的无效调用

@@ -3,6 +3,9 @@ import { useLibrary } from "../../state/library";
 import { t, useLang } from "../../i18n";
 import type { ReactNode } from "react";
 
+/** 智能列表筛选：全部/缺标签/未匹配/待确认/冲突/重复，都在曲库内原地筛选 */
+export type SmartFilter = "all" | "missing" | "no_match" | "suggested" | "locked" | "duplicate";
+
 function NavItem({
   icon,
   label,
@@ -75,9 +78,9 @@ export function Sidebar({
   recentActive,
 }: {
   stats?: LibraryStats;
-  onFilter?: (f: "all" | "missing" | "no_match") => void;
+  onFilter?: (f: SmartFilter) => void;
   onRecent?: () => void;
-  activeFilter?: "all" | "missing" | "no_match";
+  activeFilter?: SmartFilter;
   pendingSuggestions?: number;
   noMatchCount?: number;
   recentActive?: boolean;
@@ -115,20 +118,23 @@ export function Sidebar({
           icon={<><path d="M12 3 2.5 20h19Z" /><path d="M12 9v5M12 17h.01" /></>}
           label={t("待确认", lang)}
           count={pendingSuggestions !== undefined ? pendingSuggestions.toLocaleString() : "—"}
-          to="/suggestions"
+          active={activeFilter === "suggested"}
+          onClick={() => onFilter?.("suggested")}
         />
         <NavItem
           warn
           icon={<><path d="M8 3v6M16 3v6M5 9h14l-1.2 9.6A2 2 0 0 1 15.8 21H8.2a2 2 0 0 1-2-1.4Z" /></>}
           label={t("冲突", lang)}
           count="—"
-          to="/locks"
+          active={activeFilter === "locked"}
+          onClick={() => onFilter?.("locked")}
         />
         <NavItem
           icon={<><rect x="8" y="8" width="12" height="12" rx="2" /><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" /></>}
           label={t("重复", lang)}
           count="—"
-          to="/duplicates"
+          active={activeFilter === "duplicate"}
+          onClick={() => onFilter?.("duplicate")}
         />
 
         <div className="side-divider" />
