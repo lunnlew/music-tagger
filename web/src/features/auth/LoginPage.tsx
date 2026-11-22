@@ -1,10 +1,12 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { useQueryClient } from "@tanstack/react-query";
 import { ApiError, api } from "../../api/client";
 
 /** 登录（对照 design/login.html）。 */
 export function LoginPage() {
   const nav = useNavigate();
+  const qc = useQueryClient();
   const [user, setUser] = useState("admin");
   const [pwd, setPwd] = useState("");
   const [err, setErr] = useState("");
@@ -20,7 +22,9 @@ export function LoginPage() {
         method: "POST",
         body: JSON.stringify({ password: pwd }),
       });
-      nav("/library");
+      await qc.invalidateQueries({ queryKey: ["me"] });
+      await qc.refetchQueries({ queryKey: ["me"] });
+      nav("/library", { replace: true });
     } catch (e) {
       setErr(
         e instanceof ApiError && e.status === 401

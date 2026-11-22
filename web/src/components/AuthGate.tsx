@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { api } from "../api/client";
+import { ApiError, api } from "../api/client";
 
 /**
  * 登录态守卫：刷新/直链先探测 /api/me；
@@ -14,15 +14,17 @@ export function AuthGate() {
     queryKey: ["me"],
     queryFn: () => api<{ ok: boolean }>("/api/me"),
     retry: false,
-    refetchOnWindowFocus: false,
-    staleTime: 10_000,
+    refetchOnWindowFocus: true,
+    staleTime: 0,
+    refetchOnMount: "always",
   });
+  const unauthorized = q.error instanceof ApiError && q.error.status === 401;
 
   useEffect(() => {
-    if (q.isError) {
+    if (unauthorized) {
       nav("/login", { replace: true, state: { from: loc.pathname + loc.search } });
     }
-  }, [q.isError, nav, loc.pathname, loc.search]);
+  }, [unauthorized, nav, loc.pathname, loc.search]);
 
   if (q.isLoading) {
     return (
@@ -31,6 +33,15 @@ export function AuthGate() {
       </div>
     );
   }
-  if (q.isError) return null;
+  if (q.isError) {
+    return (
+      <div style={{ minHeight: "100vh", display: "grid", placeItems: "center", gap: 12 }}>
+        <div>无法连接本地服务（{q.error instanceof Error ? q.error.message : "未知错误"}）</div>
+        <button className="btn btn-primary" onClick={() => void q.refetch()}>
+          重试
+        </button>
+      </div>
+    );
+  }
   return <Outlet />;
 }
