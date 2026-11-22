@@ -3510,6 +3510,15 @@ pub async fn run_server(
                     [],
                 );
             }
+            // 复用一条连接：原来每轮都 open_migrated（含迁移检查），
+            // 实测句柄数 121→172、吞吐随轮次衰减（104→36 首/分钟）。
+            let fp_conn = match mt_db::open_migrated(&wdb_path) {
+                Ok(c) => c,
+                Err(e) => {
+                    tracing::warn!(error = %e, "fingerprint worker: 无法打开数据库");
+                    return;
+                }
+            };
             let mut job_id: Option<i64> = None;
             loop {
                 if !stage_allows("fp") {
@@ -3519,15 +3528,8 @@ pub async fn run_server(
                 let batch = {
                     // 多线程抢占：每条线程用独立连接领一小批，避免重复算同一首。
                     // fpcalc 在 SMB 上很慢（单首两次调用），串行完全跑不动。
-                    let conn = match mt_db::open_migrated(&wdb_path) {
-                        Ok(c) => c,
-                        Err(e) => {
-                            tracing::warn!(error = %e, "fingerprint worker: 打开独立连接失败");
-                            std::thread::sleep(std::time::Duration::from_secs(5));
-                            continue;
-                        }
-                    };
-                    let scope = scope_prefix(&conn);
+                    let conn = &fp_conn;
+                    let scope = scope_prefix(conn);
                     let claimed: Vec<i64> = {
                         let mut out = Vec::new();
                         if let Ok(mut stmt) = conn.prepare(
