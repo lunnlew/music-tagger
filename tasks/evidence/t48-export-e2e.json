@@ -1,0 +1,7 @@
+﻿{
+  "task": "T48/导出真实链路",
+  "curl_bearer_csv": { "status": 200, "bytes": 74 },
+  "browser": "ego 点「导出 12,480 首」→ 已请求导出：71 字节（Bearer devtoken 注入）",
+  "formats": "csv/json/m3u8/mtlib 均走 POST /api/export",
+  "caveat": "cookie 会话的写操作要求 Origin 与 Host 匹配（CSRF 设计）；Vite 代理下 Origin=localhost:5173 会被 403，dev 用 Bearer(window.__MT_TOKEN__) 或容器直连"
+}

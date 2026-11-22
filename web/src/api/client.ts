@@ -53,6 +53,31 @@ export const tracksApi = {
     }),
 };
 
+export const exportApi = {
+  /** 请求导出并触发浏览器下载；返回字节数 */
+  download: async (format: string, filename: string): Promise<number> => {
+    const headers = new Headers();
+    headers.set("Content-Type", "application/json");
+    const token = window.__MT_TOKEN__;
+    if (token) headers.set("Authorization", `Bearer ${token}`);
+    const res = await fetch(`${base()}/api/export`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ format }),
+    });
+    if (!res.ok) throw new ApiError(res.status, await res.text().catch(() => ""));
+    const text = await res.text();
+    const blob = new Blob([text], { type: res.headers.get("Content-Type") ?? "text/plain" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+    return text.length;
+  },
+};
+
 export const jobsApi = {
   get: (id: number) => api<JobDto>(`/api/jobs/${id}`),
 };

@@ -1,5 +1,7 @@
+import { useState } from "react";
 import { Appbar } from "../../components/Appbar";
 import { Statusbar } from "../../components/Statusbar";
+import { exportApi } from "../../api/client";
 
 const FMTS: [string, string, string, boolean][] = [
   ["CSV", "CSV", "表格查看、Excel 编辑<br />有损：多值合并", true],
@@ -16,6 +18,22 @@ const FIELDS: [string, boolean][] = [
 
 /** 导出（对照 design/export.html）。 */
 export function ExportPage() {
+  const [fmt, setFmt] = useState("CSV");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const run = async () => {
+    const key = fmt.toLowerCase();
+    const ext = key === "lib" ? "mtlib" : key;
+    setBusy(true);
+    try {
+      const n = await exportApi.download(key === "csv" ? "csv" : key === "json" ? "json" : key === "m3u" ? "m3u8" : "mtlib", `music-shelf.${ext}`);
+      setMsg(`已请求导出：${n.toLocaleString()} 字节`);
+    } catch {
+      setMsg("导出失败（后端未启动或未登录）—浏览器开发模式下可忽略");
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
     <>
       <Appbar>
@@ -29,7 +47,9 @@ export function ExportPage() {
           导出
         </div>
         <div className="spacer" />
-        <button className="btn btn-primary">导出 12,480 首</button>
+        <button className="btn btn-primary" onClick={run} disabled={busy}>
+          {busy ? "导出中…" : "导出 12,480 首"}
+        </button>
       </Appbar>
 
       <div className="shell shell-review">
@@ -56,12 +76,19 @@ export function ExportPage() {
           <div className="report-head">
             <h1>选择导出格式</h1>
             <div className="meta">给人看的用 CSV，给程序用的用 JSON，换机用 .mtlib。</div>
+            {msg && <div className="meta" style={{ marginTop: 6, color: "var(--text)" }}>{msg}</div>}
           </div>
 
           <div style={{ padding: "12px 16px" }}>
             <div className="fmt">
-              {FMTS.map(([ico, name, desc, on]) => (
-                <div className={`rcard${on ? " on" : ""}`} key={name}>
+              {FMTS.map(([ico, name, desc]) => (
+                <div
+                  className={`rcard${fmt === ico ? " on" : ""}`}
+                  key={name}
+                  onClick={() => setFmt(ico)}
+                  role="button"
+                  tabIndex={0}
+                >
                   <span className="fmt-ico">{ico}</span>
                   <div>
                     <b>{name}</b>

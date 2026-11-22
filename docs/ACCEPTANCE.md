@@ -16,6 +16,10 @@
 | SC10 | 21 屏 compare_design <3%，路由与 HANDOFF 一致 | `compare_design` 逐屏 | ✔ 全部 <3%（10 屏 0.0%、曲库 0.1%、移动卡片 0.0%） | 每屏任务证据 + t33-routes.json |
 | SC11 | 12 模块均有实现与自动化测试；三形态核心链路可跑 | `cargo test --workspace` + 容器冒烟 + web build + ego 流程 | ✔ 后端 ~160 测试；浏览器/容器形态已跑通，桌面待 SC9 | CI（fmt/clippy/test/eval-gate/deny/web/docker） |
 
+## 导出链路（补充证据）
+- 导出页接真实 `/api/export`：四格式下载（ego 实测：已请求导出 71 字节）；证据 `t48-export-e2e.json`
+- 注意：浏览器 cookie 会话的写请求有 CSRF Origin 校验，Vite 代理端口不一致会 403；开发用 Bearer token，生产桌面端本就走 Bearer
+
 ## 需要继续补的工单
 - SC2：基准任务（5 万文件样例 + 计时脚本）——M8 前置
 - SC6：organize 落真后端后的端到端移动/反向撤销测试
