@@ -60,30 +60,30 @@ export function OrganizePage() {
     <>
       <Appbar>
         <SmartBack />
-        <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>{t("title.organize", lang)}</div>
+        <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>{t("整理归档", lang)}</div>
         <span className="hide-mobile" style={{ fontSize: "var(--t-xs)", color: "var(--muted)" }}>
-          {t("org.dryRun2", lang)}
+          {t("预演 · 尚未移动", lang)}
         </span>
         <div className="spacer" />
         <button className="btn btn-ghost hide-mobile" onClick={() => void run("reverse")} disabled={busy}>
-          {t("org.reverseLast", lang)}
+          {t("恢复上次", lang)}
         </button>
         <button className="btn btn-primary" onClick={() => void run("apply")} disabled={busy || !live}>
-          {t("org.applyMove", lang).replace("{n}", String(live ? okCount : 0))}
+          {t("执行移动 {n} 首", lang).replace("{n}", String(live ? okCount : 0))}
         </button>
       </Appbar>
 
       <div className="shell shell-review">
         <aside className="panel">
           <div className="side-scroll">
-            <div className="side-title">{t("org.template", lang)}</div>
+            <div className="side-title">{t("目标结构模板", lang)}</div>
             <div className="tpl" style={{ marginBottom: 10 }}>
               {"{album_artist}"}/<br />
               <b>{"{year}"}</b> - {"{album}"}/<br />
               <b>{"{disc:02}"}</b>-<b>{"{track:02}"}</b> {"{title}"}
             </div>
 
-            <div className="side-title">{t("org.vars", lang)}</div>
+            <div className="side-title">{t("可用变量", lang)}</div>
             <div style={{ display: "flex", flexWrap: "wrap", gap: 6, padding: "0 8px" }}>
               {["{album_artist}", "{album}", "{year}", "{disc}", "{track}", "{title}", "{genre}"].map(
                 (v) => (
@@ -95,7 +95,7 @@ export function OrganizePage() {
             </div>
 
             <div className="side-divider" />
-            <div className="side-title">{t("org.previewTop", lang)}</div>
+            <div className="side-title">{t("预览（前 3 条）", lang)}</div>
             <div
               style={{
                 padding: "0 8px",
@@ -116,7 +116,7 @@ export function OrganizePage() {
                   ))
                 : (
                     <>
-                      {t("org.emptyPlan", lang)}
+                      {t("没有可整理的条目", lang)}
                     </>
                   )}
             </div>
@@ -126,16 +126,16 @@ export function OrganizePage() {
         <main className="panel panel-solid" style={{ display: "flex", flexDirection: "column" }}>
           <div className="report-head">
             <h1>
-              {t("org.willMoveN", lang).replace("{n}", String(live ? okCount : 0))}
+              {t("将移动 {n} 首", lang).replace("{n}", String(live ? okCount : 0))}
             </h1>
             <div className="meta">
-              {msg ?? t("org.metaHint", lang)}
+              {msg ?? t("目标必须在已注册的库根之下；下面每一条都已通过路径校验。", lang)}
             </div>
           </div>
 
           <div style={{ flex: 1, overflow: "auto" }}>
             <div className="report-row head">
-              <span></span><span>{t("org.curPath", lang)}</span><span></span><span>{t("org.newPath", lang)}</span><span>{t("状态")}</span>
+              <span></span><span>{t("当前路径", lang)}</span><span></span><span>{t("目标路径", lang)}</span><span>{t("状态")}</span>
             </div>
             {rows.map(([checked, oldP, newP, cls, label]) => (
               <div className="report-row" key={oldP}>
@@ -154,11 +154,11 @@ export function OrganizePage() {
 
           <div className="table-foot">
             <span>
-              {t("org.willMoveN", lang).replace("{n}", String(live ? okCount : 0))}
+              {t("将移动 {n} 首", lang).replace("{n}", String(live ? okCount : 0))}
             </span>
-            <span>{t("org.skipConflicts", lang).replace("{n}", String(live ? plan.length - okCount : 0))}</span>
+            <span>{t("跳过 {n} 首（目标冲突 / 缺字段）", lang).replace("{n}", String(live ? plan.length - okCount : 0))}</span>
             <span className="spacer" />
-            <span>{t("org.levelsHint", lang)}</span>
+            <span>{t("目标层级由模板决定", lang)}</span>
           </div>
         </main>
 
@@ -168,7 +168,7 @@ export function OrganizePage() {
             <div className="opt-row on">
               <span className="opt-radio" />
               <div className="opt-body">
-                <b>{t("org.skipped", lang)}</b>
+                <b>{t("跳过", lang)}</b>
                 <span>{t("保留原文件，冲突项写进报告")}</span>
               </div>
             </div>
@@ -214,7 +214,7 @@ export function OrganizePage() {
               {t("执行移动")}
             </button>
             <button className="btn btn-ghost" onClick={() => void run("reverse")} disabled={busy}>
-              {t("org.reverseLast", lang)}
+              {t("恢复上次", lang)}
             </button>
           </div>
 
@@ -227,7 +227,7 @@ export function OrganizePage() {
 
       <div className="mbar">
         <button className="btn btn-ghost" onClick={() => void run("reverse")} disabled={busy}>
-          {t("org.reverseLast", lang)}
+          {t("恢复上次", lang)}
         </button>
         <button className="btn btn-primary" onClick={() => void run("apply")} disabled={busy || !live}>
           

@@ -120,21 +120,21 @@ export function ImportPage() {
     <>
       <Appbar>
         <SmartBack />
-        <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>{t("title.import", lang)}</div>
+        <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>{t("导入", lang)}</div>
         <div className="spacer" />
         <button className="btn btn-ghost" onClick={() => { setContent(""); setPlan(null); setFileName(null); }}>
           
           {t("取消")}
         </button>
         <button className="btn btn-primary" onClick={() => void runApply()} disabled={busy || !plan}>
-          {busy ? t("imp.processing", lang) : plan ? t("imp.runRows", lang).replace("{n}", String(plan.update)) : t("imp.run", lang)}
+          {busy ? t("处理中…", lang) : plan ? t("导入 {n} 行", lang).replace("{n}", String(plan.update)) : t("执行导入", lang)}
         </button>
       </Appbar>
 
       <div className="shell shell-review">
         <aside className="panel">
           <div className="side-scroll">
-            <div className="side-title">{t("imp.pick", lang)}</div>
+            <div className="side-title">{t("1 · 选择文件", lang)}</div>
             <div style={{ padding: "0 8px" }}>
               <input
                 ref={fileRef}
@@ -144,20 +144,20 @@ export function ImportPage() {
                 onChange={(e) => void pick(e.target.files?.[0] ?? null)}
               />
               <button className="btn btn-ghost" style={{ width: "100%", justifyContent: "center" }} onClick={() => fileRef.current?.click()}>
-                {t("imp.browse", lang)}
+                {t("浏览… 选择 CSV", lang)}
               </button>
               <div className="side-note" style={{ padding: "8px 0 0", margin: 0 }}>
-                {fileName ? `${t("imp.chosen", lang)}${fileName}` : t("imp.pasteHint", lang)}
+                {fileName ? `${t("已选：", lang)}${fileName}` : t("或直接在右侧粘贴 CSV 文本", lang)}
               </div>
             </div>
 
             <div className="side-divider" />
-            <div className="side-title">{t("imp.policy", lang)}</div>
+            <div className="side-title">{t("2 · 冲突策略", lang)}</div>
             <div style={{ padding: "0 8px" }}>
               {([
-                ["fill", t("imp.fill", lang)],
-                ["skip", t("imp.skip", lang)],
-                ["overwrite", t("imp.overwrite", lang)],
+                ["fill", t("仅补空（推荐）", lang)],
+                ["skip", t("跳过已存在", lang)],
+                ["overwrite", t("覆盖已有值", lang)],
               ] as const).map(([k, label]) => (
                 <button
                   key={k}
@@ -171,9 +171,9 @@ export function ImportPage() {
             </div>
 
             <div className="side-divider" />
-            <div className="side-title">{t("imp.mapping", lang)}</div>
+            <div className="side-title">{t("3 · 列映射", lang)}</div>
             <div style={{ padding: "0 8px" }}>
-              {header.length === 0 && <div className="side-note" style={{ margin: 0 }}>{t("imp.noColumns", lang)}</div>}
+              {header.length === 0 && <div className="side-note" style={{ margin: 0 }}>{t("选择文件后显示列", lang)}</div>}
               {header.map((h) => (
                 <div key={h} style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 6 }}>
                   <span style={{ flex: 1, fontSize: "var(--t-xs)", color: "var(--muted)" }}>{h}</span>
@@ -184,7 +184,7 @@ export function ImportPage() {
                     onChange={(e) => { setMap((m) => ({ ...m, [h]: e.target.value })); setPlan(null); }}
                   >
                     {TARGETS.map((v) => (
-                      <option key={v} value={v}>{v === "__skip" ? t("imp.ignore", lang) : v}</option>
+                      <option key={v} value={v}>{v === "__skip" ? t("不导入", lang) : v}</option>
                     ))}
                   </select>
                 </div>
@@ -195,8 +195,8 @@ export function ImportPage() {
 
         <main className="panel panel-solid" style={{ display: "flex", flexDirection: "column" }}>
           <div className="report-head">
-            <h1>{plan ? `预演：更新 ${plan.update} · 新建 ${plan.create} · 跳过 ${plan.skip}` : t("imp.pasteOrPick", lang)}</h1>
-            <div className="meta">{msg ?? t("imp.autoHint", lang)}</div>
+            <h1>{plan ? `预演：更新 ${plan.update} · 新建 ${plan.create} · 跳过 ${plan.skip}` : t("粘贴或选择 CSV", lang)}</h1>
+            <div className="meta">{msg ?? t("列名会自动识别（path/title/artist/album/year/track_no/…），可在左侧改映射。", lang)}</div>
           </div>
 
           <div style={{ padding: "0 16px 8px" }}>
@@ -246,20 +246,20 @@ export function ImportPage() {
             <span>{t("更新")} {plan?.update ?? 0}  {t("行")}</span>
             <span>{t("新建")} {plan?.create ?? 0} 行（暂不落库）</span>
             <span className="spacer" />
-            <span>{t("imp.footerHint", lang)}</span>
+            <span>{t("执行前每个文件写快照，可整批回退", lang)}</span>
           </div>
         </main>
 
         <aside className="panel">
-          <div className="section-title" style={{ margin: "14px 12px 6px" }}>{t("imp.note", lang)}</div>
+          <div className="section-title" style={{ margin: "14px 12px 6px" }}>{t("说明", lang)}</div>
           <div className="side-note" style={{ margin: "0 12px" }}>
             
             {t("预演只读：不会写库或写文件。执行导入只更新已命中的曲目（path 或 标题+艺术家+专辑 匹配）， 新建条目需要文件存在校验，暂不创建。")}
           </div>
           <div style={{ padding: "10px 12px 0" }}>
-            <div className="kv"><span>{t("imp.update", lang)}</span><b>{plan?.update ?? "—"}</b></div>
-            <div className="kv"><span>{t("imp.create", lang)}</span><b>{plan?.create ?? "—"}</b></div>
-            <div className="kv"><span>{t("imp.skipCount", lang)}</span><b>{plan?.skip ?? "—"}</b></div>
+            <div className="kv"><span>{t("更新", lang)}</span><b>{plan?.update ?? "—"}</b></div>
+            <div className="kv"><span>{t("新建", lang)}</span><b>{plan?.create ?? "—"}</b></div>
+            <div className="kv"><span>{t("跳过", lang)}</span><b>{plan?.skip ?? "—"}</b></div>
           </div>
         </aside>
       </div>

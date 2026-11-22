@@ -92,28 +92,28 @@ export function MatchPage() {
     <>
       <Appbar>
         <SmartBack />
-        <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>{t("title.match", lang)}</div>
+        <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>{t("专辑匹配", lang)}</div>
         <div className="spacer" />
         <button className="btn btn-ghost hide-mobile" onClick={() => void match.refetch()} disabled={match.isFetching || trackId === 0}>
-          {match.isFetching ? t("match.queryingShort", lang) : t("match.refresh", lang)}
+          {match.isFetching ? t("查询中…", lang) : t("换候选", lang)}
         </button>
         <button className="btn btn-primary" onClick={() => void adopt()} disabled={!sel || busy || !tags}>
-          {busy ? t("act.saving", lang) : t("match.confirm", lang)}
+          {busy ? t("写入中…", lang) : t("确认对齐", lang)}
         </button>
       </Appbar>
 
       <div className="shell shell-review">
         <aside className="panel">
           <div className="side-scroll">
-            <div className="side-title">{t("match.candidates", lang)}（{cands.length}）</div>
+            <div className="side-title">{t("候选 release", lang)}（{cands.length}）</div>
             {msg && <div className="side-note" style={{ margin: "0 8px 8px" }}>{msg}</div>}
             {cands.length === 0 && (
               <div className="side-note" style={{ margin: "0 8px" }}>
                 {match.isLoading
-                  ? t("match.querying", lang)
+                  ? t("正在查询 MusicBrainz…", lang)
                   : match.isError
-                    ? t("match.failed", lang)
-                    : t("match.none", lang)}
+                    ? t("查询失败：后端不可达或未登录", lang)
+                    : t("MusicBrainz 没有返回候选（标题/艺术家可能太独特或源已禁用）", lang)}
               </div>
             )}
             {cands.map((c, i) => (
@@ -136,9 +136,9 @@ export function MatchPage() {
             ))}
 
             <div className="side-divider" />
-            <div className="side-title">{t("match.alignHow", lang)}</div>
+            <div className="side-title">{t("对齐方式", lang)}</div>
             <div style={{ padding: "0 8px", fontSize: "var(--t-xs)", color: "var(--muted)", lineHeight: 1.8 }}>
-              {t("match.alignNote", lang)}
+              {t("当前只取候选级信息（专辑名/艺术家/年份）。逐轨对齐需要 release 详情（recordings），接口尚未接入——所以这里显示的是真实候选，不是编造的逐轨状态。", lang)}
             </div>
           </div>
         </aside>
@@ -191,7 +191,7 @@ export function MatchPage() {
         </main>
 
         <aside className="panel" style={{ overflow: "auto" }}>
-          <div className="section-title" style={{ margin: "14px 12px 8px" }}>{t("match.result", lang)}</div>
+          <div className="section-title" style={{ margin: "14px 12px 8px" }}>{t("对齐结果", lang)}</div>
           <div style={{ padding: "0 12px" }}>
             <div className="al-card">
               <div className="al-head">
@@ -199,7 +199,7 @@ export function MatchPage() {
                   {sel ? Math.round(sel.score * 100) : 0}
                   <span>/100</span>
                 </span>
-                <span className={`badge ${sel ? "ok" : "none"}`}>{sel ? t("match.score", lang) : t("match.noCands", lang)}</span>
+                <span className={`badge ${sel ? "ok" : "none"}`}>{sel ? t("候选分数", lang) : t("暂无候选", lang)}</span>
               </div>
               <div className="al-bar">
                 <i style={{ width: `${sel ? Math.round(sel.score * 100) : 0}%` }} />
@@ -218,36 +218,36 @@ export function MatchPage() {
             </div>
           </div>
 
-          <div className="section-title" style={{ margin: "14px 0 4px" }}>{t("match.deviation", lang)}</div>
+          <div className="section-title" style={{ margin: "14px 0 4px" }}>{t("偏差项", lang)}</div>
           <div className="side-note" style={{ margin: "0 12px" }}>
-            {t("match.deviationNote", lang)}
+            {t("逐轨偏差需要 release 详情，当前接口只到候选级。", lang)}
           </div>
 
           <div style={{ padding: "0 12px" }}>
             <div className="kv" style={{ marginTop: 8 }}>
-              <span>{t("match.count", lang)}</span>
+              <span>{t("候选数", lang)}</span>
               <b>{cands.length}</b>
             </div>
             <div className="kv">
-              <span>{t("match.source", lang)}</span>
+              <span>{t("源", lang)}</span>
               <b>{sel?.source ?? "—"}</b>
             </div>
           </div>
 
           <div className="side-note" style={{ padding: "10px 12px 0", margin: 0 }}>
-            {t("match.adoptNote", lang)}
+            {t("确认对齐会把候选的专辑名/艺术家/年份写入本地标签，并生成一条版本记录，可回退。", lang)}
           </div>
 
           <div className="actions" style={{ padding: "0 12px", marginTop: 12 }}>
             <button className="btn btn-primary" onClick={() => void adopt()} disabled={!sel || busy}>
-              {t("match.confirmReview", lang)}
+              {t("确认对齐并复核", lang)}
             </button>
             <button
               className="btn btn-ghost"
               disabled={cands.length < 2}
               onClick={() => setPicked((p) => (cands.length ? (p + 1) % cands.length : 0))}
             >
-              {t("match.changeRelease", lang)}
+              {t("换一个 release", lang)}
             </button>
           </div>
         </aside>
@@ -263,7 +263,7 @@ export function MatchPage() {
             <span className="hide-sm">{t("来自 /api/match（MusicBrainz）")}</span>
           </>
         }
-        right={<a className="link" href="/review">{t("act.goReview", lang)}</a>}
+        right={<a className="link" href="/review">{t("去复核 →", lang)}</a>}
       />
     </>
   );

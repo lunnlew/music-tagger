@@ -34,8 +34,8 @@ export function SettingsSourcesPage() {
       aside={
         <>
           <div className="help-card">
-            <h3>{t("src.trustTitle", lang)}</h3>
-            <p>{t("src.trustDesc", lang)}</p>
+            <h3>{t("源的可信度", lang)}</h3>
+            <p>{t("每个源按「你抽检时接受的比例」打分，不按下量。低于 90% 会自动标黄。", lang)}</p>
             {live ? (
               list.map((s) => (
                 <div className="kpi" key={s.id}>
@@ -52,8 +52,8 @@ export function SettingsSourcesPage() {
             )}
           </div>
           <div className="help-card">
-            <h3>{t("src.permTitle", lang)}</h3>
-            <p>{t("src.permDesc", lang)}</p>
+            <h3>{t("插件权限", lang)}</h3>
+            <p>{t("安装时会明确列出它会访问哪些域名、读取哪些凭据。", lang)}</p>
             <div
               style={{
                 fontFamily: "var(--mono)",
@@ -75,7 +75,7 @@ export function SettingsSourcesPage() {
       }
     >
       <div className="form-section">
-        <h2>{t("h2.enabledSources", lang)}</h2>
+        <h2>{t("已启用的源", lang)}</h2>
         <p className="desc">
           
           {t("每次匹配按源的可信度加权；精度来自你自己的抽检数据。")}

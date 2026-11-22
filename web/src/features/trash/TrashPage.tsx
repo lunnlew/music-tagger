@@ -89,10 +89,10 @@ export function TrashPage() {
     <>
       <Appbar>
         <SmartBack />
-        <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>{t("title.trash", lang)}</div>
+        <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>{t("回收区", lang)}</div>
         <div className="spacer" />
-        <button className="btn btn-ghost" onClick={() => void purge()}>{t("act.purge", lang)}</button>
-        <button className="btn btn-ghost" onClick={() => void restoreAll()} disabled={shown.length === 0}>{t("act.restoreAll", lang)}</button>
+        <button className="btn btn-ghost" onClick={() => void purge()}>{t("清理过期", lang)}</button>
+        <button className="btn btn-ghost" onClick={() => void restoreAll()} disabled={shown.length === 0}>{t("整批恢复", lang)}</button>
       </Appbar>
 
       <div className="shell shell-review">
@@ -136,14 +136,14 @@ export function TrashPage() {
           <div className="report-head">
             <h1>{flt === "all" ? `全部 ${shown.length} 个文件` : `${flt} · ${shown.length} 个文件`}</h1>
             <div className="meta">
-              {msg ?? t("trash.meta", lang).replace("{size}", (totalBytes / 1024 / 1024).toFixed(1))}
+              {msg ?? t("合计 {size} MB · 保留 30 天 · 可用「整批恢复」一次拿回", lang).replace("{size}", (totalBytes / 1024 / 1024).toFixed(1))}
             </div>
           </div>
 
           <div style={{ flex: 1, overflow: "auto" }}>
             {shown.length === 0 && (
               <div className="trash-row">
-                <span className="p">{t("trash.empty", lang)}</span>
+                <span className="p">{t("回收区是空的", lang)}</span>
                 <span className="days">—</span>
                 <span className="days">—</span>
                 <span />
@@ -154,7 +154,7 @@ export function TrashPage() {
                 <span className="p">{it.orig_path}</span>
                 <span className="days">{it.file_size > 0 ? `${(it.file_size / 1024 / 1024).toFixed(1)} MB` : "—"}</span>
                 <span className="days">{it.expires_at ? `还剩 ${daysLeft(it.expires_at)} 天` : "保留 30 天"}</span>
-                <button className="btn btn-subtle" onClick={() => void restore(it.id)}>{t("act.restore", lang)}</button>
+                <button className="btn btn-subtle" onClick={() => void restore(it.id)}>{t("恢复", lang)}</button>
               </div>
             ))}
           </div>
@@ -162,19 +162,19 @@ export function TrashPage() {
 
         <aside className="panel">
           <div className="help-card">
-            <h3>{t("trash.rulesTitle", lang)}</h3>
-            <p>{t("trash.rulesBody", lang)}</p>
+            <h3>{t("回收区规则", lang)}</h3>
+            <p>{t("删除先进回收区，保留 30 天；过期后由「清理过期」释放。恢复会回到原路径，重名自动加后缀。", lang)}</p>
           </div>
           <div className="help-card">
-            <h3>{t("trash.restoreTitle", lang)}</h3>
-            <p>{t("trash.restoreBody", lang)}</p>
+            <h3>{t("整批恢复", lang)}</h3>
+            <p>{t("只恢复当前筛选里的条目；单条失败不会中断其他恢复。", lang)}</p>
           </div>
         </aside>
       </div>
 
       <Statusbar
-        left={<><span>{t("trash.statusLeft", lang).replace("{n}", String(items.length))}</span><span className="sep" /><span className="hide-sm">{t("trash.statusSub", lang)}</span></>}
-        right={<a className="link" href="/duplicates">{t("trash.toDuplicates", lang)}</a>}
+        left={<><span>{t("回收区 {n} 个文件", lang).replace("{n}", String(items.length))}</span><span className="sep" /><span className="hide-sm">{t("来自 /api/trash（含删除时间与到期时间）", lang)}</span></>}
+        right={<a className="link" href="/duplicates">{t("去重页 →", lang)}</a>}
       />
     </>
   );

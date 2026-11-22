@@ -7,10 +7,10 @@ import { Statusbar } from "../../components/Statusbar";
 import { encodingApi, tracksApi, type EncRow } from "../../api/client";
 
 const RULES: [string, string][] = [
-  ["enc.r1", "enc.r1d"],
-  ["enc.r2", "enc.r2d"],
-  ["enc.r3", "enc.r3d"],
-  ["enc.r4", "enc.r4d"],
+  ["多编码打分", "GB18030 / BIG5 / Shift-JIS / cp1252 分别解码，取最高分"],
+  ["歧义不写", "前两名分差 < 0.15 时保留原值，标为待确认"],
+  ["西文保护", "已是合法 UTF-8 或含重音字母的标签不动"],
+  ["整批可退", "记为一条 fix_encoding 版本，可一键退回"],
 ];
 
 const baseName = (p: string) => p.split("/").pop() ?? p;
@@ -76,26 +76,26 @@ export function EncodingPage() {
     <>
       <Appbar>
         <SmartBack />
-        <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>{t("title.encoding", lang)}</div>
+        <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>{t("编码修复", lang)}</div>
         <span className="hide-mobile" style={{ fontSize: "var(--t-xs)", color: "var(--muted)" }}>
           
           {t("预演 · 尚未写入")}
         </span>
         <div className="spacer" />
         <button className="btn btn-ghost" onClick={() => void q.refetch()} disabled={busy}>
-          {t("enc.recheck", lang)}
+          {t("重新体检", lang)}
         </button>
         <button className="btn btn-primary" onClick={() => void runFix()} disabled={busy}>
-          {busy ? "修复中…" : `${t("enc.runFix", lang)} ${repairRows.length}`}
+          {busy ? "修复中…" : `${t("执行修复", lang)} ${repairRows.length}`}
         </button>
       </Appbar>
 
       <div className="shell shell-review">
         <aside className="panel">
           <div className="side-scroll">
-            <div className="side-title">{t("enc.results", lang)}</div>
+            <div className="side-title">{t("检测结果", lang)}</div>
             {rows.length === 0 && !q.isLoading && (
-              <div className="side-note" style={{ margin: "0 8px 6px" }}>{t("enc.empty", lang)}</div>
+              <div className="side-note" style={{ margin: "0 8px 6px" }}>{t("没有检测到编码问题；改了标签后可点右上「重新体检」。", lang)}</div>
             )}
             <div style={{ padding: "0 8px" }}>
               <div className="al-card">
@@ -132,21 +132,21 @@ export function EncodingPage() {
               </div>
               <div className="side-note" style={{ padding: "10px 0 0", margin: 0 }}>
                 {live
-                  ? `${t("enc.scanned", lang).replace("{n}", String(q.data?.scanned ?? 0))}`
-                  : t("enc.ambiguousNote", lang)}
+                  ? `${t("已体检 {n} 首；歧义样本不会被自动修改。", lang).replace("{n}", String(q.data?.scanned ?? 0))}`
+                  : t("歧义样本不会被自动修改。", lang)}
               </div>
             </div>
 
             <div className="side-divider" />
             <div className="side-title">{t("筛选")}</div>
             <a className={`nav-item${filter === "all" ? " active" : ""}`} href="/encoding" onClick={(e) => { e.preventDefault(); setFilter("all"); }}>
-              {t("common.all", lang)}<span className="count">{rows.length}</span>
+              {t("全部", lang)}<span className="count">{rows.length}</span>
             </a>
             <a className={`nav-item${filter === "repair" ? " active" : ""}`} href="/encoding" onClick={(e) => { e.preventDefault(); setFilter("repair"); }}>
-              {t("enc.highConf", lang)}<span className="count">{repairRows.length}</span>
+              {t("高置信", lang)}<span className="count">{repairRows.length}</span>
             </a>
             <a className={`nav-item warn${filter === "ambiguous" ? " active" : ""}`} href="/encoding" onClick={(e) => { e.preventDefault(); setFilter("ambiguous"); }}>
-              {t("nav.pending", lang)}<span className="count">{ambiguous}</span>
+              {t("待确认", lang)}<span className="count">{ambiguous}</span>
             </a>
           </div>
         </aside>
@@ -156,7 +156,7 @@ export function EncodingPage() {
             <h1>{rows.length}  {t("个字段疑似编码错误")}</h1>
             <div className="meta">
               {msg ??
-                t("enc.hint", lang)}
+                t("按 GB18030 / BIG5 / Shift-JIS / cp1252 分别解码后打分；有歧义的不会自动改。", lang)}
             </div>
           </div>
 
@@ -191,16 +191,16 @@ export function EncodingPage() {
 
           <div className="table-foot">
             <span>
-              {t("enc.willModify", lang).replace("{n}", String(repairRows.length))}
+              {t("将修改 {n} 条", lang).replace("{n}", String(repairRows.length))}
             </span>
-            <span>{t("enc.skipAmbiguous", lang).replace("{n}", String(ambiguous))}</span>
+            <span>{t("跳过 {n} 条（歧义）", lang).replace("{n}", String(ambiguous))}</span>
             <span className="spacer" />
-            <span>{t("enc.snapshotHint", lang)}</span>
+            <span>{t("执行前自动为每个文件写快照，可整批回退", lang)}</span>
           </div>
         </main>
 
         <aside className="panel" style={{ overflow: "auto" }}>
-          <div className="section-title" style={{ margin: "14px 12px 6px" }}>{t("enc.rules", lang)}</div>
+          <div className="section-title" style={{ margin: "14px 12px 6px" }}>{t("安全规则", lang)}</div>
           <div style={{ padding: "0 12px" }}>
             {RULES.map(([bk, sk]) => (
               <div className="ru-item" key={bk}>
@@ -217,9 +217,9 @@ export function EncodingPage() {
             ))}
           </div>
 
-          <div className="section-title" style={{ margin: "16px 12px 6px" }}>{t("enc.after", lang)}</div>
+          <div className="section-title" style={{ margin: "16px 12px 6px" }}>{t("执行后", lang)}</div>
           <div style={{ padding: "0 12px" }}>
-            <div className="kv"><span>{t("enc.versionPerTrack", lang)}</span><b>{t("enc.versionPerTrack", lang)}</b></div>
+            <div className="kv"><span>{t("每首 1 条", lang)}</span><b>{t("每首 1 条", lang)}</b></div>
             <div className="kv"><span>{t("可回退")}</span><b style={{ color: "var(--success)" }}>{t("是")}</b></div>
             <div className="kv"><span>{t("预计耗时")}</span><b>{live ? "随文件数增长" : "约 40 秒"}</b></div>
           </div>

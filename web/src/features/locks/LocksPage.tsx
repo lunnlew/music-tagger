@@ -5,6 +5,7 @@ import { SmartBack } from "../../components/SmartBack";
 import { t, useLang } from "../../i18n";
 import { Statusbar } from "../../components/Statusbar";
 import { ApiError, locksApi } from "../../api/client";
+import { formDialog } from "../../components/Dialog";
 
 const LockIco = () => (
   <svg width={13} height={13} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round">
@@ -13,7 +14,7 @@ const LockIco = () => (
   </svg>
 );
 
-/** {t("title.locks", lang)}（对照 design/locks.html）。 */
+/** {t("锁管理", lang)}（对照 design/locks.html）。 */
 export function LocksPage() {
   const lang = useLang();
   const qc = useQueryClient();
@@ -47,16 +48,32 @@ export function LocksPage() {
     <>
       <Appbar>
         <SmartBack />
-        <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>{t("title.locks", lang)}</div>
+        <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>{t("锁管理", lang)}</div>
         <div className="spacer" />
         <button className="btn btn-ghost" onClick={async () => {
-          const target = window.prompt("锁定的目标（曲目 id 或库名）");
-          if (!target) return;
-          const kind = window.prompt("锁类型：business / engine / selfprotect", "business");
-          if (!kind) return;
+          const r = await formDialog({
+            title: "新建锁",
+            body: "锁会阻止自动任务写入或移动该目标，批量操作时会跳过已锁项。",
+            fields: [
+              { name: "target", label: "锁定目标", type: "text", placeholder: "曲目 id，例如 5", required: true },
+              {
+                name: "kind",
+                label: "锁类型",
+                type: "select",
+                defaultValue: "business",
+                options: [
+                  { value: "business", label: "业务锁 · 用户显式保护" },
+                  { value: "engine", label: "引擎锁 · 处理中的任务持有" },
+                  { value: "selfprotect", label: "自保护锁 · 防止误改关键字段" },
+                ],
+              },
+            ],
+            okText: "创建锁",
+          });
+          if (!r) return;
           try {
-            await locksApi.create(kind, "track", target);
-            setMsg(`已创建锁：${target}`);
+            await locksApi.create(r.kind, "track", r.target);
+            setMsg(`已创建锁：${r.target}`);
             void qc.invalidateQueries({ queryKey: ["locks"] });
           } catch {
             setMsg("创建锁失败（同目标已有锁或后端不可达）");
@@ -70,16 +87,16 @@ export function LocksPage() {
             {live && items.length === 0 && (
               <div className="side-note" style={{ margin: "0 8px 6px" }}>{t("当前没有任何锁；自动任务可以直接写入。")}</div>
             )}
-            <div className="side-title">{t("lock.scope", lang)}</div>
-            <button className={`nav-item${flt === "all" ? " active" : ""}`} style={{ width: "100%", border: 0, background: "none", textAlign: "left" }} onClick={() => setFlt("all")}>{t("lock.all", lang)}<span className="count">{items.length}</span></button>
-            {([["library", t("lock.library", lang)], ["dir", t("lock.dir", lang)], ["album", t("lock.album", lang)], ["track", t("lock.track", lang)], ["field", t("lock.field", lang)]] as const).map(([v, label]) => (
+            <div className="side-title">{t("范围", lang)}</div>
+            <button className={`nav-item${flt === "all" ? " active" : ""}`} style={{ width: "100%", border: 0, background: "none", textAlign: "left" }} onClick={() => setFlt("all")}>{t("全部", lang)}<span className="count">{items.length}</span></button>
+            {([["library", t("库", lang)], ["dir", t("目录", lang)], ["album", t("专辑", lang)], ["track", t("曲目", lang)], ["field", t("字段", lang)]] as const).map(([v, label]) => (
               <button key={v} className={`nav-item${flt === v ? " active" : ""}`} style={{ width: "100%", border: 0, background: "none", textAlign: "left" }} onClick={() => setFlt(v)}>
                 {label}<span className="count">{items.filter((l) => l.scope === v).length}</span>
               </button>
             ))}
             <div className="side-divider" />
-            <div className="side-title">{t("lock.type", lang)}</div>
-            {([["business", t("lock.business", lang)], ["engine", t("lock.engine", lang)], ["selfprotect", t("lock.selfprotect", lang)]] as const).map(([v, label]) => (
+            <div className="side-title">{t("类型", lang)}</div>
+            {([["business", t("业务锁", lang)], ["engine", t("引擎锁", lang)], ["selfprotect", t("自保护锁", lang)]] as const).map(([v, label]) => (
               <button key={v} className={`nav-item${flt === v ? " active" : ""}`} style={{ width: "100%", border: 0, background: "none", textAlign: "left" }} onClick={() => setFlt(v)}>
                 {label}<span className="count">{items.filter((l) => l.kind === v).length}</span>
               </button>

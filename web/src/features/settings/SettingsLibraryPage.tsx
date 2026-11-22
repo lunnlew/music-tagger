@@ -58,7 +58,7 @@ export function SettingsLibraryPage() {
       }
     >
       <div className="form-section">
-        <h2>{t("h2.libraries", lang)}</h2>
+        <h2>{t("库", lang)}</h2>
         <p className="desc">{t("一个库可以有多个根目录（本地盘 + NAS + 移动硬盘）。同一个文件只会属于一个库。")}</p>
 
         {libraries.map((l) => (
@@ -79,7 +79,7 @@ export function SettingsLibraryPage() {
       </div>
 
       <div className="form-section">
-        <h2>{current.name}{t("lib.rootsSuffix", lang)}</h2>
+        <h2>{current.name}{t("的根目录", lang)}</h2>
         <p className="desc">{t("移动硬盘换盘符时会按卷指纹自动认出来。")}</p>
 
         {current.roots.map((r) => (
@@ -96,9 +96,9 @@ export function SettingsLibraryPage() {
       </div>
 
       <div className="form-section">
-        <h2>{t("h2.strategy", lang)}</h2>
+        <h2>{t("这个库的策略", lang)}</h2>
         <div className="row">
-          <span className="label">{t("set.level", lang)}</span>
+          <span className="label">{t("自动化级别", lang)}</span>
           <div className="ctl"><span className="seg">
             {["L0", "L1", "L2", "L3"].map((l) => (
               <button key={l} className={level === l ? "on" : ""} onClick={() => saveLevel(l)}>{l}</button>
@@ -107,19 +107,19 @@ export function SettingsLibraryPage() {
           <span className="val">{level === "L0" ? "只建议" : level === "L1" ? "只补空" : level === "L2" ? "写入" : "归档"}</span>
         </div>
         <div className="row">
-          <span className="label">{t("set.readonly", lang)}{t("set.noWrite", lang)}</span>
+          <span className="label">{t("只读", lang)}{t("不允许任何写入", lang)}</span>
           <div className="ctl">
             <button
               className={`switch${me.data?.read_only ? " on" : ""}`}
               style={{ border: 0, background: "none" }}
-              aria-label="只读"
+              aria-label={t("只读")}
               onClick={() => setNotice(me.data?.read_only ? "服务端当前是只读模式（启动参数或音乐目录不可写），请在服务端配置里改" : "服务端可写；只读由启动参数控制，这里只显示状态")}
             />
           </div>
         </div>
         {notice && <div className="side-note" style={{ marginTop: 6 }}>{notice}</div>}
         <div className="row">
-          <span className="label">{t("set.excludes", lang)}</span>
+          <span className="label">{t("排除目录", lang)}</span>
           <div className="ctl" style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
             {excludes.map((x) => (
               <button key={x} className="chip" title="点击移除" onClick={() => saveExcludes(excludes.filter((e) => e !== x))}>{x} ×</button>
@@ -155,7 +155,7 @@ export function SettingsLibraryPage() {
       </div>
 
       <div className="form-section">
-        <h2>{t("h2.import", lang)}</h2>
+        <h2>{t("导入 / 导出", lang)}</h2>
         <p className="desc">{t("CSV 给人看（有损），JSON 给程序（无损），换机用 .mtlib。")}</p>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           <Link className="btn btn-ghost" to="/export" style={{ textDecoration: "none" }}>{t("导出 CSV")}</Link>

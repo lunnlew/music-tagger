@@ -146,14 +146,14 @@ export function TrackTable({ tracks, onOpen, selected: selProp, onSelectionChang
           </button>
         </span>
         <span className="col">#</span>
-        <span className="col">{t("lib.colTitle", lang)}</span>
-        <span className="col">{t("lib.colArtist", lang)}</span>
-        <span className="col">{t("lib.colAlbum", lang)}</span>
+        <span className="col">{t("标题", lang)}</span>
+        <span className="col">{t("艺术家", lang)}</span>
+        <span className="col">{t("专辑", lang)}</span>
         <span className="col" style={{ textAlign: "right" }}>
-          {t("lib.colDuration", lang)}
+          {t("时长", lang)}
         </span>
-        <span className="col">{t("lib.colStatus", lang)}</span>
-        <span className="col">{t("lib.colSource", lang)}</span>
+        <span className="col">{t("状态", lang)}</span>
+        <span className="col">{t("来源", lang)}</span>
       </div>
 
       <div className="table-scroll" ref={parentRef}>

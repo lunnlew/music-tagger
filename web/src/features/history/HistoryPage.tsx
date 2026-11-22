@@ -73,35 +73,35 @@ export function HistoryPage() {
     <>
       <Appbar>
         <SmartBack />
-        <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>{t("title.history", lang)}</div>
+        <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>{t("历史版本", lang)}</div>
         <div className="spacer" />
-        <button className="btn btn-ghost hide-mobile" onClick={() => { if (items[1]) { setSelId(items[1].id); setMsg(`已选中 V-${items[1].id} 与当前版本对比`); } else { setMsg(t("hist.atLeastTwo", lang)); } }}>{t("hist.compareAny", lang)}</button>
+        <button className="btn btn-ghost hide-mobile" onClick={() => { if (items[1]) { setSelId(items[1].id); setMsg(`已选中 V-${items[1].id} 与当前版本对比`); } else { setMsg(t("至少需要两个版本才能对比", lang)); } }}>{t("对比任意两个版本", lang)}</button>
       </Appbar>
 
       <div className="shell shell-review">
         <aside className="panel">
           <div className="side-scroll">
-            <div className="side-title">{live ? t("hist.trackNum", lang).replace("{n}", String(trackId)) : "—"}</div>
+            <div className="side-title">{live ? t("曲目 #{n}", lang).replace("{n}", String(trackId)) : "—"}</div>
             {live ? (
               <div className="nav-item active">曲目 #{trackId}<span className="count">{items.length}</span></div>
             ) : (
-              <div className="side-note" style={{ margin: 8 }}>{t("hist.noTrackNote", lang)}</div>
+              <div className="side-note" style={{ margin: 8 }}>{t("从曲库打开一首曲目再查看历史版本。", lang)}</div>
             )}
             <div className="side-divider" />
-            <div className="side-title">{t("hist.notes", lang)}</div>
+            <div className="side-title">{t("说明", lang)}</div>
             <div style={{ padding: "0 8px", fontSize: "var(--t-xs)", color: "var(--muted)", lineHeight: 1.8 }}>
-              {t("hist.revertNote", lang)}
+              {t("回退不会删除历史，而是生成一条新的「回退」记录。", lang)}
             </div>
           </div>
         </aside>
 
         <main className="panel panel-solid" style={{ display: "flex", flexDirection: "column", overflow: "auto" }}>
           <div className="report-head">
-            <h1>{live ? `#${trackId}` : t("hist.pastVer", lang)}</h1>
+            <h1>{live ? `#${trackId}` : t("历史版本", lang)}</h1>
             <div className="meta">
               {live
                 ? `真实版本链：${items.length} 个版本（点击选中后可回退）`
-                : t("hist.noTrackHint", lang)}
+                : t("未选择曲目：从曲库进入单曲后查看版本链", lang)}
             </div>
           </div>
 
@@ -117,7 +117,7 @@ export function HistoryPage() {
                     <span className={`tl-dot ${i === 0 ? "scrape" : "user"}`} />
                     <div style={{ minWidth: 0 }}>
                       <div className="tl-top">
-                        <span className="tl-op">{i === 0 ? t("hist.currentVer", lang) : t("hist.pastVer", lang)}</span>
+                        <span className="tl-op">{i === 0 ? t("当前版本", lang) : t("历史版本", lang)}</span>
                         <span className="tl-id">V-{v.id}</span>
                         <span className="tl-ts">{fmtTs(v.created_at)}</span>
                       </div>
@@ -158,13 +158,13 @@ export function HistoryPage() {
                     </div>
                   ))
               : (
-                  <div className="side-note" style={{ padding: "0 16px 8px" }}>{t("hist.diffEmpty", lang)}</div>
+                  <div className="side-note" style={{ padding: "0 16px 8px" }}>{t("未选择曲目时不显示字段差异；从曲库打开单曲后再看。", lang)}</div>
                 )}
           </div>
         </main>
 
         <aside className="panel" style={{ overflow: "auto" }}>
-          <div className="section-title" style={{ margin: "14px 12px 8px" }}>{t("hist.revertTo", lang)}</div>
+          <div className="section-title" style={{ margin: "14px 12px 8px" }}>{t("回退到选中版本", lang)}</div>
           <div style={{ padding: "0 12px" }}>
             <div className="rv-card">
               <div className="rv-state">
@@ -195,8 +195,8 @@ export function HistoryPage() {
           </div>
 
           <div className="actions" style={{ padding: "0 12px", marginTop: 14 }}>
-            <button className="btn btn-primary" onClick={() => void revert()}>{t("hist.revert", lang)}</button>
-            <button className="btn btn-ghost">{t("hist.compareCurrent", lang)}</button>
+            <button className="btn btn-primary" onClick={() => void revert()}>{t("回退到此版本", lang)}</button>
+            <button className="btn btn-ghost">{t("与当前版本对比", lang)}</button>
           </div>
 
           <div className="side-note" style={{ padding: "10px 12px 0", margin: 0 }}>

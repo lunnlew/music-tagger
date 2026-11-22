@@ -129,7 +129,7 @@ export function LibraryPage() {
             <path d="m20 20-3.2-3.2" />
           </svg>
           <input
-            placeholder={t("lib.search", lang)}
+            placeholder={t("搜索 标题、艺术家、专辑…", lang)}
             aria-label="搜索"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -144,19 +144,19 @@ export function LibraryPage() {
             <path d="M20 11a8 8 0 1 0-2.3 5.7" />
             <path d="M20 5v6h-6" />
           </svg>
-          {scanning ? t("act.scanning", lang) : t("act.scan", lang)}
+          {scanning ? t("扫描中…", lang) : t("扫描", lang)}
         </Btn>
         <Btn className="hide-mobile" onClick={() => navigate(realItems[0] ? `/match?track=${realItems[0].id}` : "/match", { state: { from: "/library" } })}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round">
             <path d="m12 3 1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9Z" />
           </svg>
-          {t("act.match", lang)}
+          {t("匹配", lang)}
         </Btn>
         <Btn variant="primary" onClick={() => navigate("/review", { state: { from: "/library" } })}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
             <path d="M5 12.5 10 17.5 19 7" />
           </svg>
-          {t("act.write", lang)}
+          {t("写入", lang)}
         </Btn>
         <button className="icon-btn hide-mobile" aria-label={t("设置")} onClick={() => navigate("/settings")}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.7} strokeLinecap="round">
@@ -169,13 +169,13 @@ export function LibraryPage() {
       <OfflineBanner />
 
       <div className="mchips">
-        <button className={`chip${filter === "all" ? " active" : ""}`} onClick={() => setFilter("all")}>{t("common.all", lang)} {total.toLocaleString()}</button>
-        <button className="chip" onClick={() => setFilter("missing")}>{t("common.missingTags", lang)} {allItems.filter((t) => !t.title || !t.artist).length}</button>
+        <button className={`chip${filter === "all" ? " active" : ""}`} onClick={() => setFilter("all")}>{t("全部", lang)} {total.toLocaleString()}</button>
+        <button className="chip" onClick={() => setFilter("missing")}>{t("缺标签", lang)} {allItems.filter((t) => !t.title || !t.artist).length}</button>
       </div>
 
       {live && total === 0 && (
         <div className="err-banner" style={{ margin: "0 16px 8px" }}>
-          {t("lib.emptyHint", lang).replace("{name}", current.name)}
+          {t("当前库「{name}」还没有曲目：到设置里给它添加根目录并扫描，或点左上角切换其他库。", lang).replace("{name}", current.name)}
         </div>
       )}
       {q.isError && !all && (
@@ -199,9 +199,9 @@ export function LibraryPage() {
               <div className="sub">{live ? `库 ID ${current.id} · 来自 /api/tracks` : current.id > 0 ? "正在读取当前库…" : "去设置里添加一个根目录开始"}</div>
             </div>
             <div className="filters">
-              <button className={`chip${filter === "all" ? " active" : ""}`} onClick={() => setFilter("all")}>{t("common.all", lang)} {total}</button>
-              <button className={`chip${filter === "missing" ? " active" : ""}`} onClick={() => setFilter("missing")}>{t("common.missingTags", lang)} {missingCount}</button>
-              <button className="chip" disabled>{t("nav.pending", lang)} —</button>
+              <button className={`chip${filter === "all" ? " active" : ""}`} onClick={() => setFilter("all")}>{t("全部", lang)} {total}</button>
+              <button className={`chip${filter === "missing" ? " active" : ""}`} onClick={() => setFilter("missing")}>{t("缺标签", lang)} {missingCount}</button>
+              <button className="chip" disabled>{t("待确认", lang)} —</button>
             </div>
           </div>
 
@@ -231,7 +231,7 @@ export function LibraryPage() {
         left={
           <>
             <span>
-              {t("lib.statusLeft", lang).replace("{n}", total.toLocaleString())}
+              {t("库内 {n} 首 · 来自 /api/tracks", lang).replace("{n}", total.toLocaleString())}
             </span>
             <span className="progress" style={live ? { display: "none" } : undefined}>
               <i />

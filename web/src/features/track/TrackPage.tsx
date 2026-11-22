@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Appbar } from "../../components/Appbar";
 import { SmartBack } from "../../components/SmartBack";
-import { installBeforeUnload, setDirty } from "../../guard";
+import { confirmLeave, installBeforeUnload, setDirty } from "../../guard";
 import { t, useLang } from "../../i18n";
 import { Statusbar } from "../../components/Statusbar";
 import { ApiError, coverApi, tracksApi, type TrackTagsDto } from "../../api/client";
@@ -88,6 +88,7 @@ function diffChanges(draft: Draft, base: Draft) {
 export function TrackPage() {
   const lang = useLang();
   const { id } = useParams();
+  const nav = useNavigate();
     const raw = parseInt(id || "0", 10) || 0;
   const live = raw > 0;
   const q = useQuery({
@@ -208,13 +209,26 @@ export function TrackPage() {
         <SmartBack />
 
         <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>
-          {t("title.track", lang)}
+          {t("单曲编辑", lang)}
         </div>
         <div className="spacer" />
+        <button
+          className="btn btn-ghost hide-mobile"
+          onClick={async () => {
+            if (!(await confirmLeave())) return;
+            nav(`/match?track=${raw}`, { state: { from: `/track/${raw}` } });
+          }}
+          title="到匹配页查询候选并写入"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round">
+            <path d="m12 3 1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9Z" />
+          </svg>
+          去匹配
+        </button>
         <span className="badge wait hide-mobile" style={{ marginRight: 8 }}>{changedCount}  {t("处改动")}</span>
-        <button className="btn btn-ghost hide-mobile" onClick={reset}>{t("act.discard", lang)}</button>
+        <button className="btn btn-ghost hide-mobile" onClick={reset}>{t("放弃修改", lang)}</button>
         <button className="btn btn-primary" onClick={() => void save()} disabled={busy}>
-          {busy ? t("act.saving", lang) : t("act.save", lang)}
+          {busy ? t("写入中…", lang) : t("保存更改", lang)}
         </button>
       </Appbar>
 
@@ -357,8 +371,8 @@ export function TrackPage() {
                 style={{ display: "none" }}
                 onChange={(e) => void uploadCover(e.target.files?.[0] ?? null)}
               />
-              <button className="btn btn-ghost" style={{ flex: 1, justifyContent: "center", fontSize: 12 }} onClick={() => fileRef.current?.click()}>{t("act.changeCover", lang)}</button>
-              <button className="btn btn-subtle" style={{ fontSize: 12 }} onClick={() => void removeCover()}>{t("act.remove", lang)}</button>
+              <button className="btn btn-ghost" style={{ flex: 1, justifyContent: "center", fontSize: 12 }} onClick={() => fileRef.current?.click()}>{t("更换封面", lang)}</button>
+              <button className="btn btn-subtle" style={{ fontSize: 12 }} onClick={() => void removeCover()}>{t("移除", lang)}</button>
               <button
                 className="btn btn-subtle"
                 style={{ fontSize: 12 }}
@@ -375,7 +389,7 @@ export function TrackPage() {
                   }
                 }}
               >
-                {t("act.embedCover", lang)}
+                {t("写入音频", lang)}
               </button>
             </div>
           </div>

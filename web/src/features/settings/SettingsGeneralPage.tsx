@@ -71,22 +71,22 @@ export function SettingsGeneralPage() {
       aside={
         <>
           <div className="help-card">
-            <h3>{t("set.dataLocation", lang)}</h3>
-            <p>{t("set.dataLocationDesc", lang)}</p>
+            <h3>{t("数据存放位置", lang)}</h3>
+            <p>{t("索引、版本历史、备份都在数据目录；被替换的文件只在你添加的库里，不会被索引固化。", lang)}</p>
             {me.data && <div className="mono" style={{ fontSize: "var(--t-xs)", wordBreak: "break-all" }}>{me.data.data_dir}</div>}
           </div>
           <div className="help-card">
-            <h3>{t("set.aboutUpdate", lang)}</h3>
-            <p>{t("set.aboutUpdateDesc", lang)}</p>
+            <h3>{t("关于更新", lang)}</h3>
+            <p>{t("不会静默升级；新版本下载后需要你确认，重启后生效。网页版没有自动更新通道，桌面壳由 Tauri updater 负责。", lang)}</p>
           </div>
           {msg && <div className="help-card" style={{ color: "var(--text)" }}>{msg}</div>}
         </>
       }
     >
       <div className="form-section">
-        <h2>{t("h2.appearance", lang)}</h2>
+        <h2>{t("外观", lang)}</h2>
         <div className="row">
-          <span className="label">{t("set.theme", lang)}</span>
+          <span className="label">{t("主题", lang)}</span>
           <div className="ctl">
             <span className="seg">
               <button className={theme === "light" ? "on" : ""} onClick={() => pickTheme("light")}>{t("浅色")}</button>
@@ -96,7 +96,7 @@ export function SettingsGeneralPage() {
           </div>
         </div>
         <div className="row">
-          <span className="label">{t("set.density", lang)}</span>
+          <span className="label">{t("密度", lang)}</span>
           <div className="ctl">
             <span className="seg">
               <button className={density === "compact" ? "on" : ""} onClick={() => pickDensity("compact")}>{t("紧凑")}</button>
@@ -108,9 +108,9 @@ export function SettingsGeneralPage() {
       </div>
 
       <div className="form-section">
-        <h2>{t("h2.language", lang)}</h2>
+        <h2>{t("语言", lang)}</h2>
         <div className="row">
-          <span className="label">{t("set.uiLang", lang)}</span>
+          <span className="label">{t("界面语言", lang)}</span>
           <div className="ctl"><span className="seg">
             <button className={lang === "zh-Hans" ? "on" : ""} onClick={() => pick("zh-Hans")}>{t("简体中文")}</button>
             <button className={lang === "zh-Hant" ? "on" : ""} onClick={() => pick("zh-Hant")}>{t("繁體中文")}</button>
@@ -119,7 +119,7 @@ export function SettingsGeneralPage() {
         </div>
         <div className="side-note" style={{ margin: "0 0 8px" }}>{t("界面翻译尚未覆盖全站文案；这里保存的是偏好，当前主要影响提示与日期格式。")}</div>
         <div className="row">
-          <span className="label">{t("set.displayOrder", lang)}<small>{t("写入标签时仍用原文")}</small></span>
+          <span className="label">{t("源数据显示", lang)}<small>{t("写入标签时仍用原文")}</small></span>
           <div className="ctl">
             <span className="seg">
               <button className={translation === "original" ? "on" : ""} onClick={() => setTranslation("original")}>{t("原文优先")}</button>
@@ -131,32 +131,32 @@ export function SettingsGeneralPage() {
       </div>
 
       <div className="form-section">
-        <h2>{t("h2.startup", lang)}</h2>
+        <h2>{t("启动", lang)}</h2>
         <div className="row">
-          <span className="label">{t("set.autostart", lang)}{t("set.desktopOnly", lang)}</span>
+          <span className="label">{t("开机自启", lang)}{t("桌面端生效", lang)}</span>
           <div className="ctl">
-            <button className={`switch${autostart ? " on" : ""}`} style={{ border: 0, background: "none" }} aria-label="开机自启" onClick={() => toggle("mt.autostart", !autostart, setAutostart)} />
+            <button className={`switch${autostart ? " on" : ""}`} style={{ border: 0, background: "none" }} aria-label={t("开机自启")} onClick={() => toggle("mt.autostart", !autostart, setAutostart)} />
           </div>
         </div>
         <div className="row">
-          <span className="label">{t("set.tray", lang)}<small>{t("桌面端生效")}</small></span>
+          <span className="label">{t("关闭窗口时最小化到托盘", lang)}<small>{t("桌面端生效")}</small></span>
           <div className="ctl">
             <button className={`switch${tray ? " on" : ""}`} style={{ border: 0, background: "none" }} aria-label="最小化到托盘" onClick={() => toggle("mt.tray", !tray, setTray)} />
           </div>
         </div>
         <div className="row">
-          <span className="label">{t("set.single", lang)}<small>{t("桌面端生效")}</small></span>
+          <span className="label">{t("单实例", lang)}<small>{t("桌面端生效")}</small></span>
           <div className="ctl">
-            <button className={`switch${single ? " on" : ""}`} style={{ border: 0, background: "none" }} aria-label="单实例" onClick={() => toggle("mt.single", !single, setSingle)} />
+            <button className={`switch${single ? " on" : ""}`} style={{ border: 0, background: "none" }} aria-label={t("单实例")} onClick={() => toggle("mt.single", !single, setSingle)} />
           </div>
           <span className="val">{t("第二次启动会唤醒已有窗口")}</span>
         </div>
       </div>
 
       <div className="form-section">
-        <h2>{t("h2.update", lang)}</h2>
+        <h2>{t("更新", lang)}</h2>
         <div className="row">
-          <span className="label">{t("set.channel", lang)}</span>
+          <span className="label">{t("更新通道", lang)}</span>
           <div className="ctl">
             <span className="seg">
               <button className={channel === "stable" ? "on" : ""} onClick={() => setChannel("stable")}>{t("稳定")}</button>
@@ -166,7 +166,7 @@ export function SettingsGeneralPage() {
           <span className="val">{t("当前")} {health.data ? `v${health.data.version}` : "—"}</span>
         </div>
         <div className="row">
-          <span className="label">{t("set.checkUpdate", lang)}</span>
+          <span className="label">{t("检查更新", lang)}</span>
           <div className="ctl"><span style={{ fontSize: "var(--t-xs)", color: "var(--muted)" }}>{t("网页版只显示当前版本；桌面端由 updater 检查")}</span></div>
           <button
             className="btn btn-ghost"
@@ -182,12 +182,12 @@ export function SettingsGeneralPage() {
       </div>
 
       <div className="form-section">
-        <h2>{t("h2.data", lang)}</h2>
+        <h2>{t("数据", lang)}</h2>
         <div className="row">
-          <span className="label">{t("set.dataDir", lang)}</span>
+          <span className="label">{t("数据目录", lang)}</span>
           <div className="ctl">
             <div className="field mono">
-              <input value={me.data?.data_dir ?? "（未连接）"} aria-label="数据目录" readOnly />
+              <input value={me.data?.data_dir ?? "（未连接）"} aria-label={t("数据目录")} readOnly />
             </div>
           </div>
           <button
@@ -211,7 +211,7 @@ export function SettingsGeneralPage() {
           </button>
         </div>
         <div className="row">
-          <span className="label">{t("set.backup", lang)}{t("set.keep7", lang)}</span>
+          <span className="label">{t("数据库备份", lang)}{t("保留 7 份", lang)}</span>
           <div className="ctl">
             <span style={{ fontSize: "var(--t-xs)", color: "var(--muted)" }}>
               {backups.isLoading ? "读取中…" : `${backups.data?.files.length ?? 0} 份 · ${(bytes / 1048576).toFixed(1)} MB${last ? ` · 最新 ${last.name}` : ""}`}
@@ -235,7 +235,7 @@ export function SettingsGeneralPage() {
           </button>
         </div>
         <div className="row">
-          <span className="label">{t("set.oldBackup", lang)}</span>
+          <span className="label">{t("旧备份", lang)}</span>
           <div className="ctl"><span style={{ fontSize: "var(--t-xs)", color: "var(--muted)" }}>{t("超出 7 份的旧备份可以清理")}</span></div>
           <button
             className="btn btn-ghost"
@@ -256,9 +256,9 @@ export function SettingsGeneralPage() {
       </div>
 
       <div className="form-section">
-        <h2>{t("h2.about", lang)}</h2>
+        <h2>{t("关于", lang)}</h2>
         <div className="row">
-          <span className="label">{t("set.version", lang)}</span>
+          <span className="label">{t("版本", lang)}</span>
           <div className="ctl"><span style={{ fontSize: "var(--t-xs)", color: "var(--muted)" }}>{health.data ? `v${health.data.version} · MIT` : "连接后显示"}</span></div>
         </div>
       </div>

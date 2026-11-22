@@ -50,18 +50,18 @@ export function DuplicatesPage() {
       <Appbar>
         <SmartBack />
 
-        <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>{t("title.duplicates", lang)}</div>
+        <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>{t("重复文件", lang)}</div>
         <span className="hide-mobile" style={{ fontSize: "var(--t-xs)", color: "var(--muted)" }}>
           {live ? `${groups.length} 组 · 只报告，不自动删` : "34 组 · 只报告，不自动删"}
         </span>
         <div className="spacer" />
-        <button className="btn btn-ghost" onClick={() => { void q.refetch(); setMsg("已按标题+艺术家重新分组（真实指纹任务尚未接入）"); }}>{t("dup.regroup", lang)}</button>
+        <button className="btn btn-ghost" onClick={() => { void q.refetch(); setMsg("已按标题+艺术家重新分组（真实指纹任务尚未接入）"); }}>{t("重新分组", lang)}</button>
       </Appbar>
 
       <div className="shell shell-review">
         <aside className="panel">
           <div className="side-scroll">
-            <div className="side-title">{t("dup.groups", lang)}</div>
+            <div className="side-title">{t("重复组", lang)}</div>
             {side.map(([name, n], i) => (
               <a className={`nav-item${i === sel ? " active" : ""}`} href="/duplicates" key={`${name}-${i}`} onClick={(e) => { e.preventDefault(); setSel(i); }}>
                 {name}
@@ -69,7 +69,7 @@ export function DuplicatesPage() {
               </a>
             ))}
             <div className="side-divider" />
-            <div className="side-title">{t("dup.basis", lang)}</div>
+            <div className="side-title">{t("判定依据", lang)}</div>
             <div style={{ padding: "0 8px", fontSize: "var(--t-xs)", color: "var(--muted)", lineHeight: 1.8 }}>
               
               {t("按标题+艺术家聚合（指纹未接入）；")}
@@ -86,7 +86,7 @@ export function DuplicatesPage() {
             <div className="meta">
               {live && cur
                 ? `元数据候选组（待音频指纹确认）· ${cur.artist || "未知艺术家"} · 合计 ${(cur.total_bytes / 1048576).toFixed(1)} MB`
-                : t("dup.note", lang)}
+                : t("按标题+艺术家聚合的重复组：音频指纹尚未接入，这里只报告疑似重复，不做同曲判定。", lang)}
             </div>
             {msg && <div className="meta" style={{ marginTop: 6, color: "var(--text)" }}>{msg}</div>}
           </div>
@@ -96,7 +96,7 @@ export function DuplicatesPage() {
               {cur.paths.slice(0, 3).map((path, idx) => (
                 <div className={`dup-card${idx === cur.paths.length - 1 ? " on" : ""}`} key={path}>
                   <div className="h">
-                    <span>{t("dup.version", lang)} {String.fromCharCode(65 + idx)}{idx === cur.paths.length - 1 ? ` · ${t("dup.keep", lang)}` : ""}</span>
+                    <span>{t("版本", lang)} {String.fromCharCode(65 + idx)}{idx === cur.paths.length - 1 ? ` · ${t("建议保留", lang)}` : ""}</span>
                     <span>{path}</span>
                   </div>
                   <div className="t">{cur.title || "（无标题）"}</div>
@@ -106,10 +106,10 @@ export function DuplicatesPage() {
               ))}
             </div>
           ) : (
-            <div className="side-note" style={{ margin: 16 }}>{t("dup.noGroups", lang)}</div>
+            <div className="side-note" style={{ margin: 16 }}>{t("没有重复组", lang)}</div>
           )}
           <div style={{ padding: "0 16px 8px", fontSize: "var(--t-xs)", fontWeight: 600, color: "var(--muted)", letterSpacing: ".06em" }}>
-            {t("dup.diff", lang)}
+            {t("两版差异", lang)}
           </div>
           <div className="diff-table" style={{ paddingTop: 0 }}>
             {[].map(([k, now, to]: string[]) => (
@@ -123,22 +123,23 @@ export function DuplicatesPage() {
         <aside className="panel" style={{ overflow: "auto" }}>
           <div className="section-title" style={{ margin: "12px 12px 6px" }}>{t("建议")}</div>
           <div style={{ padding: "0 12px", fontSize: "var(--t-xs)", color: "var(--muted)", lineHeight: 1.8 }}>
-            {t("dup.keepHint", lang)}
+            {t("保留 <b>版本 B</b>（无损 + 标签完整），把版本 A 移到回收区。", lang)}
           </div>
           <div style={{ padding: "0 12px", marginTop: 10 }}>
-            <div className="kv"><span>{t("dup.reclaim", lang)}</span><b>{cur ? `${((cur.total_bytes * (cur.count - 1)) / cur.count / 1048576).toFixed(1)} MB` : "—"}</b></div>
-            <div className="kv"><span>{t("dup.others", lang)}</span><b>{`${Math.max(groups.length - 1, 0)} / ${((groups.reduce((s2, g) => s2 + g.total_bytes, 0) - (cur?.total_bytes ?? 0)) / 1048576).toFixed(1)} MB`}</b></div>
-            <div className="kv"><span>{t("dup.retention", lang)}</span><b>{t("dup.days", lang)}</b></div>
+            <div className="kv"><span>{t("可回收空间", lang)}</span><b>{cur ? `${((cur.total_bytes * (cur.count - 1)) / cur.count / 1048576).toFixed(1)} MB` : "—"}</b></div>
+            <div className="kv"><span>{t("本组以外", lang)}</span><b>{`${Math.max(groups.length - 1, 0)} / ${((groups.reduce((s2, g) => s2 + g.total_bytes, 0) - (cur?.total_bytes ?? 0)) / 1048576).toFixed(1)} MB`}</b></div>
+            <div className="kv"><span>{t("回收区保留", lang)}</span><b>{t("30 天", lang)}</b></div>
           </div>
           <div className="actions" style={{ padding: "0 12px", marginTop: 14 }}>
             <button className="btn btn-primary" onClick={() => void trashNonKept()} disabled={busy}>
-              {busy ? t("imp.processing", lang) : t("dup.trash", lang)}
+              {busy ? t("处理中…", lang) : t("移到回收区", lang)}
             </button>
-            <button className="btn btn-ghost" onClick={() => { setSel((s) => Math.min(s + 1, Math.max(groups.length - 1, 0))); setMsg("已忽略本组并切到下一组"); }}>{t("dup.ignore", lang)}</button>
-            <button className="btn btn-subtle" onClick={() => setSel((s) => (groups.length ? (s + 1) % groups.length : 0))}>{t("dup.next", lang)}</button>
+            <button className="btn btn-ghost" onClick={() => { setSel((s) => Math.min(s + 1, Math.max(groups.length - 1, 0))); setMsg("已忽略本组并切到下一组"); }}>{t("忽略本组", lang)}</button>
+            <button className="btn btn-subtle" onClick={() => setSel((s) => (groups.length ? (s + 1) % groups.length : 0))}>{t("下一组", lang)}</button>
           </div>
           <div className="side-note" style={{ marginTop: 12, padding: "0 12px" }}>
-            删除永远不会直接执行：先移到 `.mt-trash`，30 天内可整批恢复。
+            
+            {t("删除永远不会直接执行：先移到 `.mt-trash`，30 天内可整批恢复。")}
           </div>
         </aside>
       </div>
@@ -148,7 +149,7 @@ export function DuplicatesPage() {
           <>
             <span>{live ? `${Math.min(sel + 1, groups.length)} / 共 ${groups.length} 组` : "第 1 组 / 共 34 组"}</span>
             <span className="sep" />
-            <span className="hide-sm">{t("dup.criteriaHint", lang)}</span>
+            <span className="hide-sm">{t("按标题+艺术家判定，不看文件名", lang)}</span>
           </>
         }
         right={<a className="link" href="/trash">{t("回收区 →")}</a>}

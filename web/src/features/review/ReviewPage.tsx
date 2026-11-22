@@ -8,7 +8,7 @@ import { SmartBack } from "../../components/SmartBack";
 
 import { Statusbar } from "../../components/Statusbar";
 
-/** {t("title.review", lang)}（对照 design/review.html）。 */
+/** {t("人工复核", lang)}（对照 design/review.html）。 */
 export function ReviewPage() {
   const lang = useLang();
 
@@ -79,11 +79,11 @@ export function ReviewPage() {
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
             <path d="m14 6-6 6 6 6" />
           </svg>
-          {t("rev.prev", lang)}
+          {t("上一张", lang)}
         </button>
-        <button className="btn btn-ghost" onClick={() => act("skip")}>{t("rev.skip", lang)}</button>
+        <button className="btn btn-ghost" onClick={() => act("skip")}>{t("跳过", lang)}</button>
         <button className="btn btn-ghost" onClick={() => setIdx((i) => Math.min(i + 1, Math.max(list.length - 1, 0)))}>
-          {t("rev.next", lang)}
+          {t("下一个", lang)}
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
             <path d="m10 6 6 6-6 6" />
           </svg>
@@ -91,25 +91,25 @@ export function ReviewPage() {
       </Appbar>
 
       <div className="mchips">
-        <button className={`chip${kindFilter === "all" ? " active" : ""}`} onClick={() => { setKindFilter("all"); setIdx(0); }}>{t("common.all", lang)} {allItems.length}</button>
-        <button className={`chip${kindFilter === "conflict" ? " active" : ""}`} onClick={() => { setKindFilter("conflict"); setIdx(0); }}>{t("rev.conflict", lang)} {allItems.filter((i) => i.kind.includes("conflict") || i.kind.includes("冲突")).length}</button>
-        <button className={`chip${kindFilter === "sampling" ? " active" : ""}`} onClick={() => { setKindFilter("sampling"); setIdx(0); }}>{t("rev.sampling", lang)} {allItems.filter((i) => i.kind.includes("sampling") || i.kind.includes("抽检")).length}</button>
+        <button className={`chip${kindFilter === "all" ? " active" : ""}`} onClick={() => { setKindFilter("all"); setIdx(0); }}>{t("全部", lang)} {allItems.length}</button>
+        <button className={`chip${kindFilter === "conflict" ? " active" : ""}`} onClick={() => { setKindFilter("conflict"); setIdx(0); }}>{t("冲突", lang)} {allItems.filter((i) => i.kind.includes("conflict") || i.kind.includes("冲突")).length}</button>
+        <button className={`chip${kindFilter === "sampling" ? " active" : ""}`} onClick={() => { setKindFilter("sampling"); setIdx(0); }}>{t("抽检", lang)} {allItems.filter((i) => i.kind.includes("sampling") || i.kind.includes("抽检")).length}</button>
       </div>
 
       <div className="shell shell-review">
                 <aside className="panel">
           <div style={{ padding: "10px 12px 6px", display: "flex", gap: 6 }}>
-            <button className={`chip${kindFilter === "all" ? " active" : ""}`} onClick={() => { setKindFilter("all"); setIdx(0); }}>{t("common.all", lang)} {allItems.length}</button>
+            <button className={`chip${kindFilter === "all" ? " active" : ""}`} onClick={() => { setKindFilter("all"); setIdx(0); }}>{t("全部", lang)} {allItems.length}</button>
             <button className={`chip${kindFilter === "conflict" ? " active" : ""}`} onClick={() => { setKindFilter("conflict"); setIdx(0); }}>
-              {t("rev.conflict", lang)} {allItems.filter((i) => i.kind.includes("conflict") || i.kind.includes("冲突")).length}
+              {t("冲突", lang)} {allItems.filter((i) => i.kind.includes("conflict") || i.kind.includes("冲突")).length}
             </button>
             <button className={`chip${kindFilter === "sampling" ? " active" : ""}`} onClick={() => { setKindFilter("sampling"); setIdx(0); }}>
-              {t("rev.sampling", lang)} {allItems.filter((i) => i.kind.includes("sampling") || i.kind.includes("抽检")).length}
+              {t("抽检", lang)} {allItems.filter((i) => i.kind.includes("sampling") || i.kind.includes("抽检")).length}
             </button>
           </div>
           <div className="queue">
             {list.length === 0 && (
-              <div className="side-note" style={{ margin: 12 }}>{t("rev.queueEmpty", lang)}</div>
+              <div className="side-note" style={{ margin: 12 }}>{t("队列为空。匹配/写入产生冲突后会出现在这里。", lang)}</div>
             )}
             {list.map((it, i) => (
               <a
@@ -148,12 +148,12 @@ export function ReviewPage() {
           </div>
 
           <div className="why">
-            <b>{t("rev.why", lang)}</b>
+            <b>{t("为什么进队列：", lang)}</b>
             {liveItem?.reason ?? "当前没有待复核项。匹配/写入产生的冲突会出现在这里。"}
           </div>
 
           <div className="side-note" style={{ margin: "0 16px 12px" }}>
-            {t("rev.fieldHint", lang)}
+            {t("逐字段建议需要匹配引擎输出；当前队列项提供曲目、类型、原因与期望损失，可直接接受/拒绝。", lang)}
           </div>
 
           <div className="keys">
@@ -165,23 +165,23 @@ export function ReviewPage() {
         </main>
 
                 <aside className="panel" style={{ overflow: "auto" }}>
-          <div className="section-title" style={{ margin: "14px 12px 8px" }}>{t("rev.queue", lang)}</div>
+          <div className="section-title" style={{ margin: "14px 12px 8px" }}>{t("队列概览", lang)}</div>
           <div style={{ padding: "0 12px" }}>
-            <div className="kv"><span>{t("rev.pending", lang)}</span><b>{q.data?.open ?? 0}</b></div>
-            <div className="kv"><span>{t("rev.budget", lang)}</span><b>{q.data?.budget ?? "—"}</b></div>
-            <div className="kv"><span>{t("rev.over", lang)}</span><b>{q.data?.over_budget ? t("common.yes2", lang) : t("common.no", lang)}</b></div>
-            <div className="kv"><span>{t("rev.current", lang)}</span><b>{liveItem ? `#${liveItem.id}` : "—"}</b></div>
+            <div className="kv"><span>{t("待处理", lang)}</span><b>{q.data?.open ?? 0}</b></div>
+            <div className="kv"><span>{t("每日预算", lang)}</span><b>{q.data?.budget ?? "—"}</b></div>
+            <div className="kv"><span>{t("超出预算", lang)}</span><b>{q.data?.over_budget ? t("是", lang) : t("否", lang)}</b></div>
+            <div className="kv"><span>{t("当前项", lang)}</span><b>{liveItem ? `#${liveItem.id}` : "—"}</b></div>
           </div>
-          <div className="section-title" style={{ margin: "14px 12px 6px" }}>{t("rev.actions", lang)}</div>
+          <div className="section-title" style={{ margin: "14px 12px 6px" }}>{t("操作", lang)}</div>
           <div style={{ padding: "0 12px", display: "flex", flexDirection: "column", gap: 8 }}>
-            <Link className="btn btn-ghost" to={liveItem ? `/match?track=${liveItem.track_id}` : "/match"}>{t("rev.goMatch", lang)}</Link>
-            <Link className="btn btn-ghost" to={`/track/${liveItem?.track_id ?? 0}`}>{t("rev.openTrack", lang)}</Link>
+            <Link className="btn btn-ghost" to={liveItem ? `/match?track=${liveItem.track_id}` : "/match"}>{t("去匹配页看候选", lang)}</Link>
+            <Link className="btn btn-ghost" to={`/track/${liveItem?.track_id ?? 0}`}>{t("打开曲目编辑", lang)}</Link>
           </div>
         </aside>
       </div>
 
       <div className="mbar">
-        <button className="btn btn-ghost" onClick={() => act("skip")}>{t("rev.skip", lang)}</button>
+        <button className="btn btn-ghost" onClick={() => act("skip")}>{t("跳过", lang)}</button>
 
         <button className="btn btn-primary" onClick={() => act("accept")}>{t("接受此条")}</button>
       </div>
@@ -190,7 +190,7 @@ export function ReviewPage() {
         left={
           <>
             <span>
-              {t("rev.queued", lang).replace("{n}", String(open))}
+              {t("队列 {n} 张待确认", lang).replace("{n}", String(open))}
             </span>
             <span className="sep" />
             <span>{last || `队列 ${open} 张待确认`}</span>

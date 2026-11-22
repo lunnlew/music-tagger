@@ -33,7 +33,7 @@ export function SettingsAutomationPage() {
       aside={
         <>
           <div className="help-card">
-            <h3>{t("auto.last7", lang)}</h3>
+            <h3>{t("最近 7 天", lang)}</h3>
             <div className="kpi"><span>{t("抽样数")}</span><b>{st.data?.samples ?? "—"}</b></div>
             <div className="kpi"><span>{t("抽检精度")}</span><b style={{ color: "var(--success)" }}>{st.data?.lb != null ? `${(st.data.lb * 100).toFixed(1)}%` : "—"}</b></div>
             <div className="kpi"><span>{t("正确数")}</span><b>{st.data?.correct ?? "—"}</b></div>
@@ -41,15 +41,15 @@ export function SettingsAutomationPage() {
             <div className="kpi"><span>{t("当前级别")}</span><b>L{level}</b></div>
           </div>
           <div className="help-card">
-            <h3>{t("auto.whyFill", lang)}</h3>
-            <p>{t("auto.whyFillP1", lang)}</p>
-            <p>{t("auto.whyFillP2", lang)}</p>
+            <h3>{t("为什么默认只补空？", lang)}</h3>
+            <p>{t("补空是「加法」，写错只是多个错值；覆盖是「减法」，会抹掉原本正确的信息。竞品最严重的数据事故都发生在覆盖式批量写入上。", lang)}</p>
+            <p>{t("想放开到 L2，需要连续 2 批抽检精度 ≥ 99.5%。", lang)}</p>
           </div>
         </>
       }
     >
       <div className="form-section">
-        <h2>{t("h2.level", lang)}</h2>
+        <h2>{t("自动化级别", lang)}</h2>
         <p className="desc">{t("级别越高，自动做的事越多。L4（覆盖已有值）永远不会自动。")}</p>
         <div className="radio-cards rcards-4">
           {[
@@ -72,37 +72,37 @@ export function SettingsAutomationPage() {
       </div>
 
       <div className="form-section">
-        <h2>{t("h2.threshold", lang)}</h2>
+        <h2>{t("判定阈值", lang)}</h2>
         <p className="desc">{t("低于阈值的进复核队列，不会被写入。")}</p>
         <div className="row">
-          <span className="label">{t("auto.minConfidence", lang)}</span>
+          <span className="label">{t("最低置信度", lang)}</span>
           <div className="ctl slider"><input type="range" min={90} max={100} value={Math.round(lb * 100)} onChange={(e) => { const v = Number(e.target.value) / 100; setLb(v); save("mt.lb", String(v)); }} /><span className="num">{lb.toFixed(2)}</span></div>
         </div>
         <div className="row">
-          <span className="label">{t("auto.multiSignal", lang)}{t("auto.signalHint", lang)}</span>
+          <span className="label">{t("要求多信号一致", lang)}{t("标题 / 时长 / 轨号至少两项", lang)}</span>
           <div className="ctl"><button className={`switch${twoSignals ? " on" : ""}`} style={{ border: 0, background: "none" }} aria-label="多信号一致" onClick={() => { const v = !twoSignals; setTwoSignals(v); save("mt.two_signals", v ? "1" : "0"); }} /></div>
         </div>
         <div className="row">
-          <span className="label">{t("auto.sample", lang)}</span>
+          <span className="label">{t("抽检比例", lang)}</span>
           <div className="ctl slider"><input type="range" min={0} max={5} value={sample} onChange={(e) => { const v = Number(e.target.value); setSample(v); save("mt.sample_pct", String(v)); }} /><span className="num">{sample}%</span></div>
         </div>
         <div className="row">
-          <span className="label">{t("auto.queueMax", lang)}</span>
+          <span className="label">{t("每日复核队列上限", lang)}</span>
           <div className="ctl slider"><input type="range" min={50} max={500} value={queueMax} onChange={(e) => { const v = Number(e.target.value); setQueueMax(v); save("mt.queue_max", String(v)); }} /><span className="num">{queueMax}</span></div>
         </div>
       </div>
 
       <div className="form-section">
-        <h2>{t("h2.fuse", lang)}</h2>
+        <h2>{t("熔断与恢复", lang)}</h2>
         <p className="desc">{t("抽检精度跌破阈值时，自动降回 L1 并通知你。")}</p>
         <div className="row">
-          <span className="label">{t("auto.autoFuse", lang)}</span>
-          <div className="ctl"><button className={`switch${fuse ? " on" : ""}`} style={{ border: 0, background: "none" }} aria-label="自动熔断" onClick={() => { const v = !fuse; setFuse(v); save("mt.fuse", v ? "1" : "0"); }} /></div>
+          <span className="label">{t("自动熔断", lang)}</span>
+          <div className="ctl"><button className={`switch${fuse ? " on" : ""}`} style={{ border: 0, background: "none" }} aria-label={t("自动熔断")} onClick={() => { const v = !fuse; setFuse(v); save("mt.fuse", v ? "1" : "0"); }} /></div>
           <span className="val">{t("连续 2 批 &lt; 99%")}</span>
         </div>
         <div className="row">
-          <span className="label">{t("auto.manualResume", lang)}</span>
-          <div className="ctl"><button className={`switch${manual ? " on" : ""}`} style={{ border: 0, background: "none" }} aria-label="恢复需手动确认" onClick={() => { const v = !manual; setManual(v); save("mt.manual_resume", v ? "1" : "0"); }} /></div>
+          <span className="label">{t("恢复需手动确认", lang)}</span>
+          <div className="ctl"><button className={`switch${manual ? " on" : ""}`} style={{ border: 0, background: "none" }} aria-label={t("恢复需手动确认")} onClick={() => { const v = !manual; setManual(v); save("mt.manual_resume", v ? "1" : "0"); }} /></div>
           <span className="val">{t("避免抖动")}</span>
         </div>
         <div className="row">
@@ -115,21 +115,21 @@ export function SettingsAutomationPage() {
       </div>
 
       <div className="form-section">
-        <h2>{t("h2.runtime", lang)}</h2>
+        <h2>{t("运行时", lang)}</h2>
         <div className="row">
-          <span className="label">{t("auto.watch", lang)}{t("auto.watchHint", lang)}</span>
-          <div className="ctl"><button className={`switch${watch ? " on" : ""}`} style={{ border: 0, background: "none" }} aria-label="监听目录" onClick={() => { const v = !watch; setWatch(v); save("mt.watch", v ? "1" : "0"); }} /></div>
+          <span className="label">{t("监听目录", lang)}{t("新文件自动入库", lang)}</span>
+          <div className="ctl"><button className={`switch${watch ? " on" : ""}`} style={{ border: 0, background: "none" }} aria-label={t("监听目录")} onClick={() => { const v = !watch; setWatch(v); save("mt.watch", v ? "1" : "0"); }} /></div>
           <span className="val">{watch ? "监听中（后台任务接入后自动入库）" : "已关闭"}</span>
         </div>
         <div className="row">
-          <span className="label">{t("auto.window", lang)}</span>
+          <span className="label">{t("大批量任务时段", lang)}</span>
           <div className="ctl"><span className="seg">
             <button className={win === "all" ? "on" : ""} onClick={() => { setWin("all"); save("mt.window", "all"); }}>{t("全天")}</button>
             <button className={win === "02:00-06:00" ? "on" : ""} onClick={() => { setWin("02:00-06:00"); save("mt.window", "02:00-06:00"); }}>02:00–06:00</button>
           </span></div>
         </div>
         <div className="row">
-          <span className="label">{t("auto.batch", lang)}</span>
+          <span className="label">{t("单批上限", lang)}</span>
           <div className="ctl"><span className="seg">
             {["200", "500", "1000"].map((n) => (
               <button key={n} className={batch === n ? "on" : ""} onClick={() => { setBatch(n); save("mt.batch", n); }}>{n}</button>
