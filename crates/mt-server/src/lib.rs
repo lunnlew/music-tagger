@@ -3314,10 +3314,6 @@ pub async fn run_server(
             {
                 return;
             }
-            if !stage_allows("fp") {
-                tracing::info!("fingerprint disabled by MT_STAGE");
-                return;
-            }
             tracing::info!("fingerprint worker started");
             let threads: usize = std::env::var("MT_FP_THREADS")
                 .ok()
@@ -3484,7 +3480,30 @@ fn stage_allows(stage: &str) -> bool {
             let v = v.trim().to_ascii_lowercase();
             v.is_empty() || v == "all" || v == stage
         }
-        Err(_) => true,
+        // 没显式指定时自动调度：指纹和补标签轮流占用网络盘，
+        // 刮削是纯网络请求（1.1 秒/次限流），不受磁盘带宽影响，始终放行。
+        // 用户不该为了跑得动去研究环境变量。
+        Err(_) => match stage {
+            "scrape" => true,
+            other => auto_stage() == other,
+        },
+    }
+}
+
+/// 每 `MT_STAGE_SLOT` 秒（默认 180）在 fp / tags 之间切换一次。
+fn auto_stage() -> &'static str {
+    use std::sync::OnceLock;
+    static START: OnceLock<std::time::Instant> = OnceLock::new();
+    let slot: u64 = std::env::var("MT_STAGE_SLOT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|n: &u64| *n > 0)
+        .unwrap_or(180);
+    let started = *START.get_or_init(std::time::Instant::now);
+    if (started.elapsed().as_secs() / slot) % 2 == 0 {
+        "fp"
+    } else {
+        "tags"
     }
 }
 
@@ -3525,10 +3544,6 @@ fn read_head(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
             // 文件读不出（wma、伪装成 mp3 的残件等）会一直满足查询条件，
             // 进程内记住它们，避免每轮重读；同时写进 extras 持久化标记
             let mut skip: std::collections::HashSet<i64> = std::collections::HashSet::new();
-            if !stage_allows("tags") {
-                tracing::info!("tag backfill disabled by MT_STAGE");
-                return;
-            }
             tracing::info!(threads, "tag backfill worker started");
             // 上次进程被强杀时 job 会永远停在 running：这里按心跳清理一次，
             // 否则「扫描在跑」的判断永远为真，补标签会一直让路（实测卡死不动）
