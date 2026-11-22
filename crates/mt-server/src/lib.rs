@@ -3398,12 +3398,39 @@ pub async fn run_server(
                     }
                 };
                 if let Ok(conn) = db.lock() {
-                    let key = format!("scrape.prop.{track_id}");
+                    // 写新表：preference 时代已结束（M9 迁移）
+                    // status 三态：failed（写入/查询失败）/ pending（有建议待确认）/ noop（匹配到了但无需改动）
+                    let parsed = serde_json::from_str::<serde_json::Value>(&payload).ok();
+                    let ok = parsed
+                        .as_ref()
+                        .and_then(|v| v.get("ok"))
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    let has_props = parsed
+                        .as_ref()
+                        .and_then(|v| v.get("proposals"))
+                        .and_then(|v| v.as_array())
+                        .map(|a| !a.is_empty())
+                        .unwrap_or(false);
+                    let score = parsed
+                        .as_ref()
+                        .and_then(|v| v.get("score"))
+                        .and_then(|v| v.as_f64());
+                    let status = if !ok {
+                        "failed"
+                    } else if has_props {
+                        "pending"
+                    } else {
+                        "noop"
+                    };
                     let _ = conn.execute(
-                    "INSERT INTO preference (key, value, updated_at) VALUES (?1, ?2, unixepoch())
-                     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = unixepoch()",
-                    params![key, payload],
-                );
+                        "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+                         VALUES (?1, ?2, ?3, ?4, unixepoch())
+                         ON CONFLICT(track_id) DO UPDATE SET
+                           status = excluded.status, score = excluded.score,
+                           payload = excluded.payload, updated_at = unixepoch()",
+                        params![track_id, status, score, payload],
+                    );
                 }
                 tracing::info!(track_id, result = %log_msg, "scrape item done");
 
