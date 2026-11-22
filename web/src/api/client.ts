@@ -86,6 +86,18 @@ export interface DuplicateGroup {
   paths: string[];
 }
 
+export interface TrashItem {
+  id: number;
+  orig_path: string;
+  file_size: number;
+}
+
+export const trashApi = {
+  list: () => api<{ items: TrashItem[] }>("/api/trash"),
+  restore: (id: number) => api<unknown>(`/api/trash/${id}/restore`, { method: "POST" }),
+  purge: () => api<{ purged: number }>("/api/trash/purge", { method: "POST" }),
+};
+
 export const rootsApi = {
   add: (libraryId: number, path: string) =>
     api<void>(`/api/libraries/${libraryId}/roots`, {

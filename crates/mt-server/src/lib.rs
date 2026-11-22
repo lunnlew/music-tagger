@@ -531,6 +531,82 @@ async fn api_organize_reverse(State(st): State<AppState>) -> Response {
     }
 }
 
+fn trash_root_of(conn: &rusqlite::Connection, trash_id: i64) -> Option<std::path::PathBuf> {
+    let lib: Option<i64> = conn
+        .query_row(
+            "SELECT library_id FROM trash WHERE id=?1",
+            params![trash_id],
+            |r| r.get(0),
+        )
+        .ok();
+    let lib = lib?;
+    conn.query_row(
+        "SELECT path FROM library_root WHERE library_id=?1 AND is_active=1 ORDER BY id LIMIT 1",
+        params![lib],
+        |r| r.get::<_, String>(0),
+    )
+    .ok()
+    .map(std::path::PathBuf::from)
+}
+
+async fn api_restore_trash(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<i64>,
+) -> Response {
+    if st.read_only {
+        return api_err(StatusCode::FORBIDDEN, 3, "当前为只读模式，拒绝恢复");
+    }
+    let conn = st.db.lock().unwrap();
+    let exists: bool = conn
+        .query_row(
+            "SELECT count(*) FROM trash WHERE id=?1",
+            params![id],
+            |r| r.get::<_, i64>(0),
+        )
+        .map(|n| n > 0)
+        .unwrap_or(false);
+    if !exists {
+        return api_err(StatusCode::NOT_FOUND, 1, "条目不存在");
+    }
+    let root = match trash_root_of(&conn, id).or_else(|| st.music_dir.clone()) {
+        Some(r) => r,
+        None => return api_err(StatusCode::CONFLICT, 2, "找不到该条目的库根"),
+    };
+    match trash::restore(&conn, &root, id) {
+        Ok(row) => Json(row).into_response(),
+        Err(trash::TrashError::NotFound) => api_err(StatusCode::NOT_FOUND, 1, "条目或文件不存在"),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+async fn api_purge_trash(State(st): State<AppState>) -> Response {
+    if st.read_only {
+        return api_err(StatusCode::FORBIDDEN, 3, "当前为只读模式，拒绝清理");
+    }
+    let conn = st.db.lock().unwrap();
+    let mut roots: Vec<std::path::PathBuf> = {
+        let mut stmt = match conn.prepare("SELECT DISTINCT path FROM library_root WHERE is_active=1")
+        {
+            Ok(s) => s,
+            Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+        };
+        match stmt.query_map([], |r| r.get::<_, String>(0)) {
+            Ok(rows) => rows.filter_map(Result::ok).map(std::path::PathBuf::from).collect(),
+            Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+        }
+    };
+    if let Some(m) = &st.music_dir {
+        roots.push(m.clone());
+    }
+    let mut purged = 0usize;
+    for r in &roots {
+        if let Ok(n) = trash::purge_expired(&conn, r) {
+            purged += n;
+        }
+    }
+    Json(serde_json::json!({ "purged": purged })).into_response()
+}
+
 /// 鉴权中间件：静态页公开；`/api/*` 需要 Bearer 或会话 Cookie。
 async fn require_auth(State(st): State<AppState>, req: Request, next: Next) -> Response {
     let path = req.uri().path().to_string();
@@ -573,6 +649,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/notifications", get(api_list_notifications))
         .route("/api/notifications/{id}/read", post(api_read_notification))
         .route("/api/trash", get(api_list_trash))
+        .route("/api/trash/{id}/restore", post(api_restore_trash))
+        .route("/api/trash/purge", post(api_purge_trash))
         .route("/api/libraries/{id}/roots", post(api_add_root))
         .route(
             "/api/libraries",
@@ -1052,6 +1130,42 @@ mod tests {
                 .unwrap();
             assert_eq!(resp.status(), want, "根 {path}");
         }
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[tokio::test]
+    async fn trash_restore_and_purge_routes() {
+        let d = std::env::current_dir()
+            .unwrap()
+            .join("target/tmp-test/mt-trash-http");
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let st = state(&d, Auth::new(Some("t".into()), None, false));
+        let app = router(st);
+        // 不存在的条目 → 404（带 read_only=false）
+        let missing = app
+            .clone()
+            .oneshot(
+                HttpRequest::post("/api/trash/9999/restore")
+                    .header("authorization", "Bearer t")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+        // 过期清理：空库返回 purged=0
+        let purge = app
+            .clone()
+            .oneshot(
+                HttpRequest::post("/api/trash/purge")
+                    .header("authorization", "Bearer t")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(purge.status(), StatusCode::OK);
         let _ = std::fs::remove_dir_all(d);
     }
 }

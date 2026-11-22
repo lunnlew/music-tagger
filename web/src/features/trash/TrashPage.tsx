@@ -1,6 +1,7 @@
-import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Appbar } from "../../components/Appbar";
-import { api } from "../../api/client";
+import { trashApi } from "../../api/client";
 import { Statusbar } from "../../components/Statusbar";
 
 const ROWS: [string, string][] = [
@@ -14,11 +15,33 @@ const ROWS: [string, string][] = [
 
 /** 回收区（对照 design/trash.html）。 */
 export function TrashPage() {
-  const q = useQuery({
-    queryKey: ["trash"],
-    queryFn: () => api<{ items: { id: number; orig_path: string; file_size: number }[] }>("/api/trash"),
-    retry: 1,
-  });
+  const qc = useQueryClient();
+  const [msg, setMsg] = useState<string | null>(null);
+  const q = useQuery({ queryKey: ["trash"], queryFn: trashApi.list, retry: 1 });
+  const items = q.data?.items ?? [];
+  const restore = async (i: number) => {
+    const it = items[i];
+    if (!it) {
+      setMsg("演示数据：接上后端后可真实恢复");
+      return;
+    }
+    try {
+      await trashApi.restore(it.id);
+      setMsg(`已恢复：${it.orig_path}`);
+      void qc.invalidateQueries({ queryKey: ["trash"] });
+    } catch {
+      setMsg("恢复失败（后端不可达或文件已过期）");
+    }
+  };
+  const purge = async () => {
+    try {
+      const r = await trashApi.purge();
+      setMsg(`已清理过期条目 ${r.purged} 个`);
+      void qc.invalidateQueries({ queryKey: ["trash"] });
+    } catch {
+      setMsg("清理失败（后端不可达）");
+    }
+  };
   const live = q.data !== undefined;
   const rows: [string, string][] = live
     ? (q.data?.items ?? []).map((t) => [
@@ -37,7 +60,7 @@ export function TrashPage() {
         </a>
         <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>回收区</div>
         <div className="spacer" />
-        <button className="btn btn-ghost">清空回收区</button>
+        <button className="btn btn-ghost" onClick={() => void purge()}>清空回收区</button>
       </Appbar>
 
       <div className="shell shell-review">
@@ -62,15 +85,16 @@ export function TrashPage() {
           <div className="report-head">
             <h1>今天 · 重复清理 · 12 个文件</h1>
             <div className="meta">来自「重复文件」的批量操作 · 2026-11-21 14:40 · 可整批恢复</div>
+            {msg && <div className="meta" style={{ marginTop: 6, color: "var(--text)" }}>{msg}</div>}
           </div>
 
           <div style={{ flex: 1, overflow: "auto" }}>
-            {rows.map(([p, size]) => (
-              <div className="trash-row" key={p}>
+            {rows.map(([p, size], i) => (
+              <div className="trash-row" key={`${p}-${i}`}>
                 <span className="p">{p}</span>
                 <span className="days">{size}</span>
                 <span className="days">还剩 30 天</span>
-                <button className="btn btn-subtle">恢复</button>
+                <button className="btn btn-subtle" onClick={() => void restore(i)}>恢复</button>
               </div>
             ))}
           </div>
@@ -114,7 +138,7 @@ export function TrashPage() {
           <>
             <span>回收区 · 不会自动删除</span>
             <span className="sep" />
-            <span className="hide-sm">位于 D:\\Music\\.mt-trash</span>
+            <span className="hide-sm">位于 D:\Music\.mt-trash</span>
           </>
         }
         right={<a className="link" href="#/settings-library">库设置 →</a>}
