@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { librariesApi } from "../api/client";
@@ -26,7 +27,7 @@ const LibraryCtx = createContext<Ctx | null>(null);
 
 const EMPTY: LibraryInfo = {
   id: 0,
-  name: "未建库",
+  name: t("未建库"),
   count: "0",
   level: "—",
   offline: false,

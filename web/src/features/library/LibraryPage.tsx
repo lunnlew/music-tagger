@@ -296,7 +296,7 @@ export function LibraryPage() {
               
               {t("共")} <b style={{ color: "var(--text)" }}>{total}</b>  {t("首")}
             </span>
-            <span>{t("缺标签")} {missingCount} 首 · 已入库 {total}  {t("首")}</span>
+            <span>{t("缺标签")} {missingCount} {t("首")} · {t("已入库")} {total}  {t("首")}</span>
             <span className="spacer" />
             <span>{t("选中行点标题可编辑")}</span>
           </div>

@@ -199,8 +199,8 @@ export function TrackPage() {
     );
   }
   const idx = Math.max((data?.tags?.track_no ?? 1) - 1, 0);
-  const title = live ? draft.title || "（无标题）" : "晴天";
-  const albumTitle = live ? draft.album || "未命名专辑" : "叶惠美";
+  const title = live ? draft.title || t("（无标题）") : "晴天";
+  const albumTitle = live ? draft.album || t("未命名专辑") : "叶惠美";
   const lyricText = data?.tags?.lyrics ?? (live ? "" : DEMO_LYRICS);
 
   return (
@@ -421,7 +421,7 @@ export function TrackPage() {
                   <span className="tl-op">{live ? t("扫描入库") : "刮削 MusicBrainz"}</span>
                   <span className="tl-ts">{live ? t("刚刚") : "14:02"}</span>
                 </div>
-                <div className="tl-meta">{live ? `${data?.versions ?? 0} 个版本` : "3 个字段"}</div>
+                <div className="tl-meta">{live ? t("{n} 个版本", { n: data?.versions ?? 0 }) : "3 个字段"}</div>
               </div>
             </div>
             <div className="tl-item">
@@ -451,7 +451,7 @@ export function TrackPage() {
         left={
           <>
             <span>
-              第 {idx + 1} 首 / 共 {live ? 1 : TRACKS.length}  {t("首")}
+              {t("第 {a} 首 / 共 {b} 首", { a: idx + 1, b: live ? 1 : TRACKS.length })}
             </span>
             <span className="sep" />
             <span className="hide-sm">{t("保存前可随时放弃")}</span>

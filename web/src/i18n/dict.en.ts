@@ -781,3 +781,20 @@ Object.assign(EN, {
   "本地 NFO / mt.json": "Local NFO / mt.json",
   "{n} 份 · {size} MB": "{n} copies · {size} MB"
 });
+
+Object.assign(EN, {
+  "停用": "Disabled",
+  "切换": "Toggle",
+  "未启用": "Not enabled"
+});
+
+Object.assign(EN, {
+  "已入库": "in library",
+  "未超过 2000 的上限": "Within the 2000 cap",
+  "目标路径校验通过": "Target path validated"
+});
+
+Object.assign(EN, {
+  "第 {a} 首 / 共 {b} 首": "Track {a} / {b}",
+  "{artist} · {year} · {dur} · 曲目 #{id}": "{artist} · {year} · {dur} · track #{id}"
+});

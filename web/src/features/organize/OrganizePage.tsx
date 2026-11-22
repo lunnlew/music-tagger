@@ -10,7 +10,7 @@ const CHECKS: [string, string][] = [
   ["绝对路径", "目标都是绝对路径，没有相对解析"],
   ["库根白名单", "全部落在已注册的库根之下"],
   ["无占位符残留", "模板变量已全部替换"],
-  ["单批 488 首", "未超过 2000 的上限"],
+  ["单批上限 2000 首", "未超过 2000 的上限"],
 ];
 
 const statusCls = (s: string) => (s === "ok" ? "ok" : s === "skip-exists" ? "wait" : "fail");
@@ -201,8 +201,8 @@ export function OrganizePage() {
                   </svg>
                 </span>
                 <div className="ru-body">
-                  <b>{b}</b>
-                  <span>{s}</span>
+                  <b>{t(b)}</b>
+                  <span>{t(s)}</span>
                 </div>
               </div>
             ))}
@@ -240,7 +240,7 @@ export function OrganizePage() {
           <>
             <span>{t("预演模式 · 不会移动文件")}</span>
             <span className="sep" />
-            <span className="hide-sm">{msg ?? "目标库：主库 · D:\\Music"}</span>
+            <span className="hide-sm">{msg ?? t("目标路径校验通过")}</span>
           </>
         }
         right={<a className="link" href="/jobs">{t("任务中心 →")}</a>}

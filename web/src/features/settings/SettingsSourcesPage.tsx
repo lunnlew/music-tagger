@@ -39,7 +39,7 @@ export function SettingsSourcesPage() {
             {live ? (
               list.map((s) => (
                 <div className="kpi" key={s.id}>
-                  <span>{s.name}</span>
+                  <span>{t(s.name)}</span>
                   <b>{s.enabled ? `${(s.trust * 100).toFixed(1)}%` : t("未启用")}</b>
                 </div>
               ))
@@ -86,17 +86,17 @@ export function SettingsSourcesPage() {
           <div className={`src-item${s.enabled ? " on" : ""}`} key={s.id}>
             <span className="src-ico">{s.id === "musicbrainz" ? "MB" : "NFO"}</span>
             <div>
-              <div className="src-name">{s.name}</div>
+              <div className="src-name">{t(s.name)}</div>
               <div className="src-sub">
                 
-                {t("内置 ·")} {s.kind === "api" ? "1 请求/秒 · 无需凭据" : t("读取本地 .nfo / mt.json")}
+                {t("内置 ·")} {s.kind === "api" ? t("1 请求/秒 · 无需凭据") : t("读取本地 .nfo / mt.json")}
               </div>
             </div>
             <span className="src-score">{`${(s.trust * 100).toFixed(1)}%`}</span>
             <button
               className={`switch${s.enabled ? " on" : ""}`}
               style={{ border: 0, padding: 0, background: "none", cursor: "pointer" }}
-              aria-label={`切换 ${s.name}`}
+              aria-label={`${t("切换")} ${t(s.name)}`}
               onClick={() => void toggle(s.id)}
             />
           </div>

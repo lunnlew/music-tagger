@@ -781,3 +781,20 @@ Object.assign(ZH_HANT, {
   "本地 NFO / mt.json": "本地 NFO / mt.json",
   "{n} 份 · {size} MB": "{n} 份 · {size} MB"
 });
+
+Object.assign(ZH_HANT, {
+  "停用": "停用",
+  "切换": "切換",
+  "未启用": "未啟用"
+});
+
+Object.assign(ZH_HANT, {
+  "已入库": "已入庫",
+  "未超过 2000 的上限": "未超過 2000 的上限",
+  "目标路径校验通过": "目標路徑校驗通過"
+});
+
+Object.assign(ZH_HANT, {
+  "第 {a} 首 / 共 {b} 首": "第 {a} 首 / 共 {b} 首",
+  "{artist} · {year} · {dur} · 曲目 #{id}": "{artist} · {year} · {dur} · 曲目 #{id}"
+});

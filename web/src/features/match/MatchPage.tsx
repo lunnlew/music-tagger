@@ -150,7 +150,7 @@ export function MatchPage() {
               <h1>{tags?.title || t("未选择曲目")}</h1>
               <div className="meta">
                 {tags
-                  ? `${tags.artist ?? "未知艺术家"} · ${tags.year ?? t("年份未知")} · ${fmtDur(detail.data?.track.duration_sec ?? 0)} · 曲目 #${trackId}`
+                  ? t("{artist} · {year} · {dur} · 曲目 #{id}", { artist: tags.artist ?? t("未知艺术家"), year: tags.year ?? t("年份未知"), dur: fmtDur(detail.data?.track.duration_sec ?? 0), id: trackId })
                   : empty
                     ? t("还没有库，先到设置里建库")
                     : "正在加载曲目…"}
@@ -258,7 +258,7 @@ export function MatchPage() {
         left={
           <>
             <span>
-              曲目 #{trackId || "—"}  {t("· 候选")} <b>{cands.length}</b>
+              {t("曲目 #{n}", { n: trackId || "—" })}  {t("· 候选")} <b>{cands.length}</b>
             </span>
             <span className="sep" />
             <span className="hide-sm">{t("来自 /api/match（MusicBrainz）")}</span>
