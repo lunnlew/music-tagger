@@ -42,6 +42,7 @@ export function QueueBar() {
 
   const accept = async () => {
     if (!cur) return;
+    // 先写入，成功才标记已处理：写入失败却 dismiss，会让建议静默消失
     try {
       await tracksApi.patch({
         track_id: cur.track_id,
@@ -49,6 +50,11 @@ export function QueueBar() {
         source: { kind: "User" },
         request_id: `queue-${cur.track_id}-${Date.now()}`,
       });
+    } catch (e) {
+      setMsg(e instanceof ApiError ? `写入失败：HTTP ${e.status}（建议已保留）` : "写入失败：后端不可达（建议已保留）");
+      return;
+    }
+    try {
       await scrapeApi.dismiss(cur.track_id);
       setMsg(`已写入 ${cur.proposals.length} 个字段，下一条`);
       advance();
