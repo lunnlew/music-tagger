@@ -290,7 +290,7 @@ fn norm_rel(rel: &str, remap: &Option<(String, String)>) -> String {
         let from = from_owned.trim_end_matches('/');
         let to = to_owned.trim_end_matches('/');
         if rel.starts_with(from) && !from.is_empty() {
-            return format!("{to}/{}", &rel[from.len()..].trim_start_matches('/'));
+            return format!("{to}/{}", rel[from.len()..].trim_start_matches('/'));
         }
     }
     rel

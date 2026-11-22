@@ -255,7 +255,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS track_fts USING fts5(
 INSERT INTO track_fts (title, artist, album, rel_path, track_id)
 SELECT COALESCE(g.title,''), COALESCE(g.artist,''), COALESCE(g.album,''), t.rel_path, t.id
 FROM track t LEFT JOIN tag g ON g.track_id = t.id
-WHERE t.id NOT IN (SELECT track_id FROM track_fts);
+WHERE t.id > (SELECT COALESCE(MAX(track_id), 0) FROM track_fts);
 
 CREATE TRIGGER IF NOT EXISTS trg_tag_fts_ai AFTER INSERT ON tag BEGIN
   DELETE FROM track_fts WHERE track_id = new.track_id;
