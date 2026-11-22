@@ -136,3 +136,13 @@
   .wb-groups { grid-template-columns: 1fr; }
   .wb-panel-head span { display: none; }
 }
+.wb-hint {
+  margin: 10px 4px 0;
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  background: var(--tint-warning);
+  color: var(--warning-ink);
+  font-size: var(--t-xs);
+  line-height: 1.6;
+}
+.wb-dep { color: var(--primary); font-style: normal; margin-left: 3px; font-weight: 700; }

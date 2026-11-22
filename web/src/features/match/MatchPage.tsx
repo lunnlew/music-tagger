@@ -96,25 +96,25 @@ export function MatchPage() {
         <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>{t("title.match", lang)}</div>
         <div className="spacer" />
         <button className="btn btn-ghost hide-mobile" onClick={() => void match.refetch()} disabled={match.isFetching || trackId === 0}>
-          {match.isFetching ? "查询中…" : "换候选"}
+          {match.isFetching ? t("match.queryingShort", lang) : t("match.refresh", lang)}
         </button>
         <button className="btn btn-primary" onClick={() => void adopt()} disabled={!sel || busy || !tags}>
-          {busy ? "写入中…" : "确认对齐"}
+          {busy ? t("act.saving", lang) : t("match.confirm", lang)}
         </button>
       </Appbar>
 
       <div className="shell shell-review">
         <aside className="panel">
           <div className="side-scroll">
-            <div className="side-title">候选 release（{cands.length}）</div>
+            <div className="side-title">{t("match.candidates", lang)}（{cands.length}）</div>
             {msg && <div className="side-note" style={{ margin: "0 8px 8px" }}>{msg}</div>}
             {cands.length === 0 && (
               <div className="side-note" style={{ margin: "0 8px" }}>
                 {match.isLoading
-                  ? "正在查询 MusicBrainz…"
+                  ? t("match.querying", lang)
                   : match.isError
-                    ? "查询失败：后端不可达或未登录"
-                    : "MusicBrainz 没有返回候选（标题/艺术家可能太独特或源已禁用）"}
+                    ? t("match.failed", lang)
+                    : t("match.none", lang)}
               </div>
             )}
             {cands.map((c, i) => (
@@ -137,10 +137,9 @@ export function MatchPage() {
             ))}
 
             <div className="side-divider" />
-            <div className="side-title">对齐方式</div>
+            <div className="side-title">{t("match.alignHow", lang)}</div>
             <div style={{ padding: "0 8px", fontSize: "var(--t-xs)", color: "var(--muted)", lineHeight: 1.8 }}>
-              当前只取候选级信息（专辑名/艺术家/年份）。逐轨对齐需要 release 详情（recordings），
-              接口尚未接入——所以这里显示的是真实候选，不是编造的逐轨状态。
+              {t("match.alignNote", lang)}
             </div>
           </div>
         </aside>
@@ -193,7 +192,7 @@ export function MatchPage() {
         </main>
 
         <aside className="panel" style={{ overflow: "auto" }}>
-          <div className="section-title" style={{ margin: "14px 12px 8px" }}>对齐结果</div>
+          <div className="section-title" style={{ margin: "14px 12px 8px" }}>{t("match.result", lang)}</div>
           <div style={{ padding: "0 12px" }}>
             <div className="al-card">
               <div className="al-head">
@@ -201,7 +200,7 @@ export function MatchPage() {
                   {sel ? Math.round(sel.score * 100) : 0}
                   <span>/100</span>
                 </span>
-                <span className={`badge ${sel ? "ok" : "none"}`}>{sel ? "候选分数" : "暂无候选"}</span>
+                <span className={`badge ${sel ? "ok" : "none"}`}>{sel ? t("match.score", lang) : t("match.noCands", lang)}</span>
               </div>
               <div className="al-bar">
                 <i style={{ width: `${sel ? Math.round(sel.score * 100) : 0}%` }} />
@@ -219,36 +218,36 @@ export function MatchPage() {
             </div>
           </div>
 
-          <div className="section-title" style={{ margin: "14px 0 4px" }}>偏差项</div>
+          <div className="section-title" style={{ margin: "14px 0 4px" }}>{t("match.deviation", lang)}</div>
           <div className="side-note" style={{ margin: "0 12px" }}>
-            逐轨偏差需要 release 详情，当前接口只到候选级。
+            {t("match.deviationNote", lang)}
           </div>
 
           <div style={{ padding: "0 12px" }}>
             <div className="kv" style={{ marginTop: 8 }}>
-              <span>候选数</span>
+              <span>{t("match.count", lang)}</span>
               <b>{cands.length}</b>
             </div>
             <div className="kv">
-              <span>源</span>
+              <span>{t("match.source", lang)}</span>
               <b>{sel?.source ?? "—"}</b>
             </div>
           </div>
 
           <div className="side-note" style={{ padding: "10px 12px 0", margin: 0 }}>
-            确认对齐会把候选的专辑名/艺术家/年份写入本地标签，并生成一条版本记录，可回退。
+            {t("match.adoptNote", lang)}
           </div>
 
           <div className="actions" style={{ padding: "0 12px", marginTop: 12 }}>
             <button className="btn btn-primary" onClick={() => void adopt()} disabled={!sel || busy}>
-              确认对齐并复核
+              {t("match.confirmReview", lang)}
             </button>
             <button
               className="btn btn-ghost"
               disabled={cands.length < 2}
               onClick={() => setPicked((p) => (cands.length ? (p + 1) % cands.length : 0))}
             >
-              换一个 release
+              {t("match.changeRelease", lang)}
             </button>
           </div>
         </aside>
@@ -264,7 +263,7 @@ export function MatchPage() {
             <span className="hide-sm">来自 /api/match（MusicBrainz）</span>
           </>
         }
-        right={<a className="link" href="/review">去复核 →</a>}
+        right={<a className="link" href="/review">{t("act.goReview", lang)}</a>}
       />
     </>
   );

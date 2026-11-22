@@ -1,19 +1,26 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, useLocation } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
+import { tracksApi } from "../api/client";
+import { useLibrary } from "../state/library";
 
-type Item = { to: string; label: string; note?: string };
+type Item = { to: string; label: string; note: string; needsTrack?: boolean };
 type Group = { title: string; items: Item[] };
 
-/** 全站导航地图：21 条路由按用户任务分组，任何页面一键直达。 */
+/**
+ * 全站导航地图。
+ * needsTrack 的页面（单曲/匹配/历史）不能盲跳：必须有真实曲目 id，
+ * 否则会被跳到 /track/0 这类坏状态。点击时由 resolveTo 解析当前库第一首曲目。
+ */
 const GROUPS: Group[] = [
   {
     title: "曲库作业",
     items: [
       { to: "/library", label: "曲库", note: "浏览与管理曲目" },
-      { to: "/match", label: "匹配", note: "查源对齐元数据" },
+      { to: "/match", label: "匹配", note: "查源对齐元数据", needsTrack: true },
       { to: "/review", label: "复核", note: "处理低置信结果" },
-      { to: "/track/0", label: "单曲编辑", note: "手动改标签与歌词" },
-      { to: "/history", label: "历史版本", note: "查看与回退版本" },
+      { to: "/track/0", label: "单曲编辑", note: "手动改标签与歌词", needsTrack: true },
+      { to: "/history", label: "历史版本", note: "查看与回退版本", needsTrack: true },
     ],
   },
   {
@@ -63,11 +70,23 @@ function currentLabel(pathname: string) {
   return "工作台";
 }
 
-/** 顶栏全局导航入口：四组任务地图，任何页面一键直达。 */
+/** 顶栏全局导航：区分直接可达与依赖曲目上下文，避免跳到坏页面。 */
 export function WorkbenchNav() {
   const loc = useLocation();
+  const nav = useNavigate();
+  const { current } = useLibrary();
   const [open, setOpen] = useState(false);
+  const [hint, setHint] = useState<string | null>(null);
   const ref = useRef<HTMLDivElement>(null);
+
+  // 只为「需要曲目」的分组准备第一首真实曲目（打开面板时才查，开销小）
+  const tracks = useQuery({
+    queryKey: ["tracks", current.id, 0, 1],
+    queryFn: () => tracksApi.list(current.id, 0, 1),
+    enabled: open && current.id > 0,
+    retry: 0,
+  });
+  const firstId = tracks.data?.items[0]?.id;
 
   useEffect(() => {
     if (!open) return;
@@ -82,6 +101,39 @@ export function WorkbenchNav() {
       document.removeEventListener("keydown", onKey);
     };
   }, [open]);
+
+  const resolveTo = (it: Item) => {
+    if (!it.needsTrack) return it.to;
+    if (!current.id) {
+      return "/onboarding";
+    }
+    if (tracks.isLoading) {
+      return null; // 还在查，稍后重试
+    }
+    if (!firstId) {
+      return null; // 库是空的，不跳坏页
+    }
+    if (it.to === "/track/0") return `/track/${firstId}`;
+    if (it.to === "/match") return `/match?track=${firstId}`;
+    if (it.to === "/history") return `/history?track=${firstId}`;
+    return it.to;
+  };
+
+  const go = (it: Item) => {
+    const to = resolveTo(it);
+    if (to === null) {
+      setHint(
+        current.id
+          ? "当前库还没有曲目，请先点顶栏「扫描」入库，或用「导入」填充。"
+          : "还没有库，先添加音乐库并扫描。",
+      );
+      return;
+    }
+    setHint(null);
+    setOpen(false);
+    // 带来源，页面里的「返回」能回到这里
+    nav(to, { state: { from: loc.pathname + loc.search } });
+  };
 
   return (
     <div className="wb-wrap" ref={ref}>
@@ -108,8 +160,9 @@ export function WorkbenchNav() {
         <div className="wb-panel" role="menu">
           <div className="wb-panel-head">
             <b>工作台</b>
-            <span>所有功能一键直达 · Esc 关闭</span>
+            <span>按任务分组 · 带 · 的会先选一首曲目 · Esc 关闭</span>
           </div>
+          {hint && <div className="wb-hint">{hint}</div>}
           <div className="wb-groups">
             {GROUPS.map((g) => (
               <div className="wb-group" key={g.title}>
@@ -122,15 +175,17 @@ export function WorkbenchNav() {
                         ? loc.pathname.startsWith("/plugins")
                         : loc.pathname === it.to || loc.pathname.startsWith(it.to + "/");
                     return (
-                      <Link
+                      <button
                         key={it.to}
-                        to={it.to}
                         className={`wb-item${active ? " on" : ""}`}
-                        onClick={() => setOpen(false)}
+                        onClick={() => go(it)}
+                        title={it.needsTrack ? "会打开当前库的第一首曲目" : undefined}
                       >
-                        <span className="wb-item-label">{it.label}</span>
+                        <span className="wb-item-label">
+                          {it.label}{it.needsTrack && <i className="wb-dep" title="需要曲目上下文">·</i>}
+                        </span>
                         <span className="wb-item-note">{it.note}</span>
-                      </Link>
+                      </button>
                     );
                   })}
                 </div>
