@@ -52,7 +52,7 @@ export function ExportPage() {
         <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>{t("title.export", lang)}</div>
         <div className="spacer" />
         <button className="btn btn-primary" onClick={run} disabled={busy}>
-          {busy ? "导出中…" : `导出 ${total.toLocaleString()} 首`}
+          {busy ? t("act.saving", lang) : `${t("act.export", lang)} ${total.toLocaleString()} ${t("exp.tracks", lang)}`}
         </button>
       </Appbar>
 
@@ -64,7 +64,7 @@ export function ExportPage() {
             <div className="wiz-step"><b>2</b><div><b>选择字段</b>只对 CSV / JSON 生效</div></div>
             <div className="wiz-step"><b>3</b><div><b>完成</b>生成文件并打开目录</div></div>
             <div className="side-divider" />
-            <div className="side-title">保存到</div>
+            <div className="side-title">{t("exp.saveTo", lang)}</div>
             <div style={{ padding: "0 8px" }}>
               <div className="field mono" style={{ height: 32 }}>
                 <input value="C:\\Users\\me\\Downloads" aria-label="保存目录" readOnly />
@@ -74,7 +74,7 @@ export function ExportPage() {
                 style={{ width: "100%", justifyContent: "center", marginTop: 8 }}
                 onClick={() => setMsg("保存位置由浏览器下载设置决定；服务端只负责生成内容")}
               >
-                浏览…
+                {t("exp.browse", lang)}
               </button>
             </div>
           </div>
@@ -133,32 +133,32 @@ export function ExportPage() {
         </main>
 
         <aside className="panel" style={{ overflow: "auto" }}>
-          <div className="section-title" style={{ margin: "14px 12px 8px" }}>范围</div>
+          <div className="section-title" style={{ margin: "14px 12px 8px" }}>{t("exp.range", lang)}</div>
           <div style={{ padding: "0 12px" }}>
             <div className="opt-row on">
               <span className="opt-radio" />
-              <div className="opt-body"><b>当前库全部</b><span>{total.toLocaleString()} 首</span></div>
+              <div className="opt-body"><b>{t("exp.allInLib", lang)}</b><span>{total.toLocaleString()} 首</span></div>
             </div>
             <div className="opt-row">
               <span className="opt-radio" />
-              <div className="opt-body"><b>当前筛选结果</b><span>—</span></div>
+              <div className="opt-body"><b>{t("exp.filtered", lang)}</b><span>—</span></div>
             </div>
             <div className="opt-row">
               <span className="opt-radio" />
-              <div className="opt-body"><b>选中的专辑</b><span>—</span></div>
+              <div className="opt-body"><b>{t("exp.selectedAlbums", lang)}</b><span>—</span></div>
             </div>
           </div>
 
-          <div className="section-title" style={{ margin: "14px 12px 6px" }}>汇总</div>
+          <div className="section-title" style={{ margin: "14px 12px 6px" }}>{t("exp.summary", lang)}</div>
           <div style={{ padding: "0 12px" }}>
-            <div className="kv"><span>行数</span><b>{total.toLocaleString()}</b></div>
-            <div className="kv"><span>预计大小</span><b>导出时由后端计算</b></div>
-            <div className="kv"><span>文件名</span><b style={{ fontFamily: "var(--mono)", fontSize: "var(--t-xs)" }}>music-tagger-export-20261121.csv</b></div>
+            <div className="kv"><span>{t("exp.rows", lang)}</span><b>{total.toLocaleString()}</b></div>
+            <div className="kv"><span>{t("exp.size", lang)}</span><b>{t("exp.computed", lang)}</b></div>
+            <div className="kv"><span>{t("exp.fileName", lang)}</span><b style={{ fontFamily: "var(--mono)", fontSize: "var(--t-xs)" }}>music-tagger-export-20261121.csv</b></div>
           </div>
 
           <div className="actions" style={{ padding: "0 12px", marginTop: 14 }}>
             <button className="btn btn-primary" onClick={() => void run()} disabled={busy}>
-              导出
+              {t("act.export", lang)}
             </button>
             <button
               className="btn btn-ghost"
@@ -173,7 +173,7 @@ export function ExportPage() {
                 }
               }}
             >
-              先预览前 20 行
+              {t("exp.preview", lang)}
             </button>
           </div>
         </aside>
