@@ -2673,7 +2673,7 @@ dependencies = [
 
 [[package]]
 name = "mt-api"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "ts-rs",
@@ -2681,7 +2681,7 @@ dependencies = [
 
 [[package]]
 name = "mt-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "mt-server",
  "serde",
@@ -2694,7 +2694,7 @@ dependencies = [
 
 [[package]]
 name = "mt-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2706,7 +2706,7 @@ dependencies = [
 
 [[package]]
 name = "mt-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "pinyin",
  "serde",
@@ -2716,7 +2716,7 @@ dependencies = [
 
 [[package]]
 name = "mt-db"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "mt-core",
  "rusqlite",
@@ -2727,7 +2727,7 @@ dependencies = [
 
 [[package]]
 name = "mt-eval"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2739,7 +2739,7 @@ dependencies = [
 
 [[package]]
 name = "mt-scan"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "jwalk",
  "mt-core",
@@ -2749,7 +2749,7 @@ dependencies = [
 
 [[package]]
 name = "mt-server"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -2773,7 +2773,7 @@ dependencies = [
 
 [[package]]
 name = "mt-sidecar"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "atomicwrites",
  "mt-core",
@@ -2782,7 +2782,7 @@ dependencies = [
 
 [[package]]
 name = "mt-sources"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "mt-core",
  "quick-xml 0.36.2",
@@ -2794,7 +2794,7 @@ dependencies = [
 
 [[package]]
 name = "mt-tagger"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "atomicwrites",
  "encoding_rs",
@@ -2807,7 +2807,7 @@ dependencies = [
 
 [[package]]
 name = "mt-vol"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "windows-sys 0.59.0",
 ]

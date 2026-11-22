@@ -725,6 +725,21 @@ fn mime_of(path: &Path) -> &'static str {
     }
 }
 
+/// 目录可写探测：创建并删除临时探针文件（不存在的目录直接判不可写）。
+pub fn dir_writable(p: &std::path::Path) -> bool {
+    if !p.is_dir() {
+        return false;
+    }
+    let probe = p.join(".mt-write-probe");
+    match std::fs::write(&probe, b"probe") {
+        Ok(()) => {
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
 pub async fn run_server(
     addr: SocketAddr,
     data_dir: PathBuf,
@@ -733,6 +748,19 @@ pub async fn run_server(
     dist: PathBuf,
 ) -> anyhow::Result<()> {
     std::fs::create_dir_all(&data_dir)?;
+    // spec §30.4：音乐目录只读挂载时自动降级为只读，别让写入一路报错
+    let read_only = if read_only {
+        true
+    } else if let Some(m) = &music_dir {
+        if !dir_writable(m) {
+            tracing::warn!(dir = %m.display(), "音乐目录不可写，自动降级为只读模式");
+            true
+        } else {
+            false
+        }
+    } else {
+        false
+    };
     let db_path = data_dir.join("music-shelf.db");
     let conn = mt_db::open_migrated(&db_path)?;
 
@@ -1130,6 +1158,18 @@ mod tests {
                 .unwrap();
             assert_eq!(resp.status(), want, "根 {path}");
         }
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[tokio::test]
+    async fn dir_writable_detects_missing_and_writable() {
+        let d = std::env::current_dir()
+            .unwrap()
+            .join("target/tmp-test/mt-writable");
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        assert!(dir_writable(&d));
+        assert!(!dir_writable(&d.join("nope")));
         let _ = std::fs::remove_dir_all(d);
     }
 

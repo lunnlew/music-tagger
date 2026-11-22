@@ -15,7 +15,9 @@ services:
       - ${MUSIC_DIR:-./fixtures/music}:/music:ro
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "/usr/local/bin/mt-server", "--help"]
+      # distroless 没有 curl/wget：用二进制自带的 --probe 打 /healthz
+      test: ["CMD", "/usr/local/bin/mt-server", "--probe"]
       interval: 30s
       timeout: 5s
       retries: 3
+      start_period: 10s

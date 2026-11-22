@@ -1,0 +1,9 @@
+﻿{
+  "sc": "SC8",
+  "mode": "docker compose up -d（0.2.0 镜像）",
+  "health": "Up (healthy) —— healthcheck CMD mt-server --probe（distroless 无 curl）",
+  "healthz": { "ok": true, "version": "0.2.0", "read_only": true },
+  "readonly_auto_degrade": "日志：音乐目录不可写，自动降级为只读模式 dir=/music（compose 挂载 :ro 触发）",
+  "ports": "0.0.0.0:8080->8080/tcp",
+  "note": "第一次 compose up 因旧容器占用 8080 且复用了未映射端口的容器；down 后重建即正常——记进坑：端口冲突会让 compose 保留旧容器配置"
+}

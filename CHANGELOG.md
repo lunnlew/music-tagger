@@ -36,6 +36,11 @@
 - `mt-cli`：`version` / `scan`（扩展名直方图）/ `tags`（只读 dry-run 抽样）/ `eval-gate` / `watch`
 - 真实库（NAS 只读、零写入）：99,128 文件盘点；抽样 600 首缺专辑 2.5%、无 U+FFFD、58 个读失败（56 invalid frame）
 
+### 容器与部署
+- 新增 `mt-server --probe`：二进制自己打 `/healthz`（distroless 无 curl/wget），compose healthcheck 改用它
+- 音乐目录只读挂载（`:ro`）或不可写时**自动降级只读模式**并记 warn（spec §30.4）
+- `/healthz` 返回 `read_only` 字段，可据此判断当前是否可写
+
 ### 其它
 - 三处版本升到 0.2.0（`scripts/check-versions.ps1` 门禁通过）
 - `docs/ACCEPTANCE.md`：SC1–SC11 全映射（SC9 需真实桌面点击）

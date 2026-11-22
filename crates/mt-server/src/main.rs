@@ -26,6 +26,31 @@ struct Cli {
     /// 前端产物目录
     #[arg(long, default_value = "web/dist")]
     dist: PathBuf,
+
+    /// 健康检查模式：探测本机 /healthz，供容器 healthcheck 用
+    #[arg(long, default_value_t = false)]
+    probe: bool,
+}
+
+/// 极简 HTTP GET：只读第一行，200 即健康（distroless 里没有 curl/wget）。
+fn probe(bind: &str) -> anyhow::Result<()> {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+
+    let host = bind.rsplit_once(':').map(|(h, _)| h).unwrap_or("127.0.0.1");
+    let host = if host == "0.0.0.0" { "127.0.0.1" } else { host };
+    let port = bind.rsplit_once(':').map(|(_, p)| p).unwrap_or("8080");
+    let mut s = TcpStream::connect(format!("{host}:{port}"))?;
+    s.set_read_timeout(Some(std::time::Duration::from_secs(3)))?;
+    s.write_all(b"GET /healthz HTTP/1.0\r\nHost: localhost\r\n\r\n")?;
+    let mut buf = [0u8; 64];
+    let n = s.read(&mut buf)?;
+    let head = String::from_utf8_lossy(&buf[..n]);
+    if head.contains("200") {
+        Ok(())
+    } else {
+        anyhow::bail!("healthz 非 200: {}", head.lines().next().unwrap_or(""))
+    }
 }
 
 #[tokio::main]
@@ -38,6 +63,9 @@ async fn main() -> anyhow::Result<()> {
         .init();
 
     let cli = Cli::parse();
+    if cli.probe {
+        return probe(&cli.bind);
+    }
     let addr: SocketAddr = cli.bind.parse()?;
     mt_server::run_server(addr, cli.data, cli.music, cli.read_only, cli.dist).await
 }
