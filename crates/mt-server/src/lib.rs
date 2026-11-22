@@ -3313,6 +3313,7 @@ pub async fn run_server(
         elapsed_ms = __t0.elapsed().as_millis() as u64,
         "启动计时: 后台线程已启动"
     );
+    let worker_db_path = state.data_dir.join("music-shelf.db");
     let app = router_with_static(state, dist);
     tracing::info!(
         elapsed_ms = __t0.elapsed().as_millis() as u64,
