@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { ApiError, librariesApi, scanApi } from "../../api/client";
 import { useNavigate } from "react-router-dom";
 import { Appbar } from "../../components/Appbar";
 
@@ -9,6 +10,22 @@ export function OnboardingPage() {
   const [name, setName] = useState("主库");
   const [mode, setMode] = useState<"watch" | "timer" | "manual">("watch");
   const [level, setLevel] = useState<"safe" | "std" | "bold">("std");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const start = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      const lib = await librariesApi.create(name, dir);
+      await scanApi.run({ library_id: lib.id });
+      localStorage.setItem("mt.library", String(lib.id));
+      nav("/library", { replace: true });
+    } catch (e) {
+      setErr(e instanceof ApiError ? `建库/扫描失败：HTTP ${e.status}` : "建库失败：后端不可达");
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
     <>
@@ -101,12 +118,14 @@ export function OnboardingPage() {
               </div>
             </div>
 
+            {err && <div className="err-banner">{err}</div>}
             <button
               className="btn btn-primary"
               style={{ width: "100%", height: 40, justifyContent: "center" }}
-              onClick={() => nav("/jobs")}
+              onClick={() => void start()}
+              disabled={busy}
             >
-              开始扫描 {dir} →
+              {busy ? "建库并扫描中…" : `开始扫描 ${dir} →`}
             </button>
             <div
               style={{
