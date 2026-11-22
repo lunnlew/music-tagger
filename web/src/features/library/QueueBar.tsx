@@ -30,6 +30,21 @@ export function QueueBar() {
   const items = useMemo(() => q.data?.items ?? [], [q.data]);
   const cur = items[idx] ?? null;
 
+  // 整队交后台：不把上万条 ID 塞进请求体，服务端按 status 自己挑
+  const acceptAllInBackground = async () => {
+    try {
+      const r = await scrapeApi.applyAll();
+      setMsg(
+        r.queued === 0
+          ? "没有待处理建议"
+          : `已入队 ${r.queued} 首，后台执行中（进度见任务中心）`,
+      );
+      refresh();
+    } catch (e) {
+      setMsg(e instanceof ApiError ? `入队失败：HTTP ${e.status}` : "入队失败：后端不可达");
+    }
+  };
+
   const advance = () => {
     setIdx((i) => (i + 1 < items.length ? i + 1 : Math.max(0, items.length - 1)));
   };
@@ -141,6 +156,13 @@ export function QueueBar() {
         </button>
         <button className="btn btn-ghost" onClick={() => void ignore()}>
           {t("忽略 I")}
+        </button>
+        <button
+          className="btn btn-ghost"
+          title={t("整队交给后台任务逐首写入，可在任务中心暂停或取消")}
+          onClick={() => void acceptAllInBackground()}
+        >
+          {t("全部接受（后台）")}
         </button>
         {msg && <span className="queue-msg">{msg}</span>}
       </div>
