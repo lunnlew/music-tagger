@@ -997,6 +997,7 @@ async fn api_scrape_apply_all(State(st): State<AppState>) -> Response {
                     })
                     .unwrap_or_default();
 
+            let mut write_ok = false;
             let res = {
                 let Ok(conn) = db.lock() else { break };
                 let req = mt_api::PatchRequest {
@@ -1009,6 +1010,7 @@ async fn api_scrape_apply_all(State(st): State<AppState>) -> Response {
             };
             match res {
                 Ok(_) => {
+                    write_ok = true;
                     done += 1;
                     tracing::info!(track_id, "scrape-apply item ok");
                 }
@@ -1025,9 +1027,9 @@ async fn api_scrape_apply_all(State(st): State<AppState>) -> Response {
                 })
                 .to_string();
                 let _ = conn.execute(
-                    "UPDATE scrape_proposal SET status = 'applied', updated_at = unixepoch()
+                    "UPDATE scrape_proposal SET status = ?2, updated_at = unixepoch()
                      WHERE track_id = ?1",
-                    params![track_id],
+                    params![track_id, if write_ok { "applied" } else { "failed" }],
                 );
                 let _ = marker;
                 let _ = conn.execute(
