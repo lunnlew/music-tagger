@@ -78,6 +78,39 @@ export const exportApi = {
   },
 };
 
+export interface DuplicateGroup {
+  title: string;
+  artist: string;
+  count: number;
+  total_bytes: number;
+  paths: string[];
+}
+
+export const duplicatesApi = {
+  get: () =>
+    api<{ groups: DuplicateGroup[]; total: number }>("/api/duplicates"),
+};
+
+export interface ReviewItem {
+  id: number;
+  track_id: number;
+  kind: string;
+  reason: string | null;
+  state: string;
+}
+
+export const reviewApi = {
+  get: () =>
+    api<{ items: ReviewItem[]; open: number; budget: number; over_budget: boolean }>(
+      "/api/review",
+    ),
+  resolve: (id: number, state: string) =>
+    api<void>(`/api/review/${id}/resolve`, {
+      method: "POST",
+      body: JSON.stringify({ state }),
+    }),
+};
+
 export const jobsApi = {
   get: (id: number) => api<JobDto>(`/api/jobs/${id}`),
 };

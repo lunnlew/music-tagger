@@ -1,7 +1,10 @@
+import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Appbar } from "../../components/Appbar";
 import { Statusbar } from "../../components/Statusbar";
+import { duplicatesApi } from "../../api/client";
 
-const GROUPS = [
+const GROUPS: [string, string][] = [
   ["叶惠美 · 01", "2"],
   ["寓言 · 03", "2"],
   ["In Rainbows · 01", "3"],
@@ -19,6 +22,14 @@ const SPECS: [string, string][] = [
 
 /** 重复文件（对照 design/duplicates.html）。 */
 export function DuplicatesPage() {
+  const q = useQuery({ queryKey: ["duplicates"], queryFn: duplicatesApi.get, retry: 1 });
+  const groups = q.data?.groups ?? [];
+  const live = groups.length > 0;
+  const [sel, setSel] = useState(0);
+  const cur = groups[Math.min(sel, Math.max(groups.length - 1, 0))];
+  const side: [string, string][] = live
+    ? groups.slice(0, 8).map((g) => [`${g.title}`, String(g.count)] as [string, string])
+    : GROUPS;
   return (
     <>
       <Appbar>
@@ -32,7 +43,7 @@ export function DuplicatesPage() {
           重复文件
         </div>
         <span className="hide-mobile" style={{ fontSize: "var(--t-xs)", color: "var(--muted)" }}>
-          34 组 · 只报告，不自动删
+          {live ? `${groups.length} 组 · 只报告，不自动删` : "34 组 · 只报告，不自动删"}
         </span>
         <div className="spacer" />
         <button className="btn btn-ghost">按指纹重扫</button>
@@ -42,8 +53,8 @@ export function DuplicatesPage() {
         <aside className="panel">
           <div className="side-scroll">
             <div className="side-title">重复组</div>
-            {GROUPS.map(([name, n], i) => (
-              <a className={`nav-item${i === 0 ? " active" : ""}`} href="#/duplicates" key={name} onClick={(e) => e.preventDefault()}>
+            {side.map(([name, n], i) => (
+              <a className={`nav-item${i === sel ? " active" : ""}`} href="#/duplicates" key={`${name}-${i}`} onClick={(e) => { e.preventDefault(); setSel(i); }}>
                 {name}
                 <span className="count">{n}</span>
               </a>
@@ -60,8 +71,12 @@ export function DuplicatesPage() {
 
         <main className="panel panel-solid" style={{ display: "flex", flexDirection: "column", overflow: "auto" }}>
           <div className="report-head">
-            <h1>以父之名 · 2 个版本</h1>
-            <div className="meta">指纹一致（AcoustID 命中），时长差 0 秒；差异在格式与标签完整度。</div>
+            <h1>{live && cur ? `${cur.title} · ${cur.count} 个版本` : "以父之名 · 2 个版本"}</h1>
+            <div className="meta">
+              {live && cur
+                ? `元数据候选组（待音频指纹确认）· ${cur.artist || "未知艺术家"} · 合计 ${(cur.total_bytes / 1048576).toFixed(1)} MB`
+                : "指纹一致（AcoustID 命中），时长差 0 秒；差异在格式与标签完整度。"}
+            </div>
           </div>
 
           <div className="dup-group">
@@ -122,7 +137,7 @@ export function DuplicatesPage() {
       <Statusbar
         left={
           <>
-            <span>第 1 组 / 共 34 组</span>
+            <span>{live ? `${Math.min(sel + 1, groups.length)} / 共 ${groups.length} 组` : "第 1 组 / 共 34 组"}</span>
             <span className="sep" />
             <span className="hide-sm">按指纹判定，不看文件名</span>
           </>

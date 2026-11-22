@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { reviewApi } from "../../api/client";
 import { Appbar } from "../../components/Appbar";
 import { Statusbar } from "../../components/Statusbar";
 
@@ -35,6 +37,8 @@ const BARS: [string, number, number, boolean?][] = [
 export function ReviewPage() {
   const [idx, setIdx] = useState(0);
   const [last, setLast] = useState<string>("");
+  const q = useQuery({ queryKey: ["review"], queryFn: reviewApi.get, retry: 1 });
+  const open = q.data?.open ?? 0;
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -64,7 +68,7 @@ export function ReviewPage() {
           复核队列
         </div>
         <span className="hide-mobile" style={{ fontSize: "var(--t-xs)", color: "var(--muted)" }}>
-          第 6 张 / 共 87
+          {q.data ? `第 ${Math.min(idx + 1, QUEUE.length)} 张 / 待处理 ${open}` : "第 6 张 / 共 87"}
         </span>
         <div className="spacer" />
         <button className="btn btn-subtle hide-mobile">
