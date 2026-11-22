@@ -3,7 +3,7 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { tracksApi } from "../api/client";
 import { useLibrary } from "../state/library";
-import { WORKBENCH_GROUPS as GROUPS, pageNameOf, resolvePageTo, type NavItem as Item } from "../nav";
+import { WORKBENCH_GROUPS as GROUPS, iconOf, pageNameOf, resolvePageTo, type NavItem as Item } from "../nav";
 
 /** 顶栏全局导航：区分直接可达与依赖曲目上下文，避免跳到坏页面。 */
 export function WorkbenchNav() {
@@ -140,12 +140,17 @@ export function WorkbenchNav() {
                         key={it.to}
                         className={`wb-item${active ? " on" : ""}`}
                         onClick={() => go(it)}
-                        title={it.needsTrack ? "会打开当前库的第一首曲目" : undefined}
+                        title={it.needsTrack ? "会打开当前库的第一首曲目" : it.note}
                       >
-                        <span className="wb-item-label">
-                          {it.label}{it.needsTrack && <i className="wb-dep" title="需要曲目上下文">·</i>}
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round">
+                          <path d={iconOf(it.to)} />
+                        </svg>
+                        <span>
+                          <span className="wb-item-label">
+                            {it.label}{it.needsTrack && <i className="wb-dep" title="需要曲目上下文">·</i>}
+                          </span>
+                          <span className="wb-item-note">{it.note}</span>
                         </span>
-                        <span className="wb-item-note">{it.note}</span>
                       </button>
                     );
                   })}

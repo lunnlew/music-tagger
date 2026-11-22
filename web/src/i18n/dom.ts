@@ -16,12 +16,39 @@ function norm(s: string): string {
   return s.replace(/\s+/g, " ").trim();
 }
 
+
+/** 带数字/变量、无法整串匹配的模板文本：正则 + 替换（$1 保留变量）。 */
+const PATTERNS: [RegExp, string][] = [
+  [/^(\d+) 个字段疑似编码错误$/, "$1 fields look mis-encoded"],
+  [/^(\d+) 个任务进行中$/, "$1 jobs running"],
+  [/^全部 (\d+) 个文件$/, "All $1 files"],
+  [/^库 ID (\d+) · 来自 \/api\/tracks$/, "Library ID $1 · from /api/tracks"],
+  [/^(\d+) 条版本历史$/, "$1 versions"],
+  [/^(\d+) 个文件 · 合计 ([\d.]+) MB$/, "$1 files · $2 MB total"],
+  [/^(\d+) 个锁$/, "$1 locks"],
+  [/^全部 (\d+)$/, "All $1"],
+  [/^第 (\d+) \/ (\d+) 张 · 待处理 (\d+)$/, "Item $1 / $2 · $3 open"],
+  [/^(\d+) 个候选$/, "$1 candidates"],
+  [/^导出 (\d+) 首$/, "Export $1 tracks"],
+  [/^导入 (\d+) 行$/, "Import $1 rows"],
+  [/^当前 v(.+)$/, "Current v$1"],
+  [/^(\d+) 份 · ([\d.]+) MB · 最新 (.+)$/, "$1 copies · $2 MB · latest $3"],
+  [/^创建 · (\w+) · (\d+)\/(\d+)$/, "Created · $1 · $2/$3"],
+];
 function translateTextNode(node: Text) {
   const raw = node.nodeValue;
   if (!raw) return;
   const key = norm(raw);
   if (!key) return;
-  const en = EN_PHRASES[key];
+  let en = EN_PHRASES[key];
+  if (!en) {
+    for (const [re, rep] of PATTERNS) {
+      if (re.test(key)) {
+        en = key.replace(re, rep);
+        break;
+      }
+    }
+  }
   if (!en) return;
   if (!originals.has(node)) originals.set(node, raw);
   const lead = raw.match(/^\s*/)?.[0] ?? "";

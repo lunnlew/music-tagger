@@ -95,3 +95,30 @@ export function parentOf(pathname: string, search: string): { to: string; label:
   }
   return { to: "/library", label: "曲库" };
 }
+
+/** 每个功能页一条线性图标路径（24 网格，stroke 1.75），供工作台与命令面板共用。 */
+export const PAGE_ICON: Record<string, string> = {
+  "/library": "M4 19V6a2 2 0 0 1 2-2h9l5 5v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2ZM8 13h8M8 17h5",
+  "/match": "m12 3 1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9Z",
+  "/review": "M5 12.5 10 17.5 19 7",
+  "/track": "M9 18V6l10-2v12M9 18a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm10-2a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z",
+  "/history": "M3 12a9 9 0 1 0 3-6.7M3 5v5h5M12 8v4l3 2",
+  "/encoding": "M4 7h16M4 12h10M4 17h13",
+  "/organize": "M3 7h7l2 3h9v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z",
+  "/duplicates": "M8 3v6M16 3v6M5 9h14l-1.2 9.6A2 2 0 0 1 15.8 21H8.2a2 2 0 0 1-2-1.4Z",
+  "/locks": "M6 11V8a6 6 0 0 1 12 0v3M5 11h14v9a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1Z",
+  "/import": "M12 3v10m0 0 4-4m-4 4-4-4M4 17v3h16v-3",
+  "/export": "M12 15V5m0 0 4 4m-4-4-4 4M4 17v3h16v-3",
+  "/jobs": "M4 5h16M4 12h16M4 19h10",
+  "/trash": "M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13",
+  "/onboarding": "M12 5v14M5 12h14",
+  "/settings": "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm7.4 0a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z",
+  "/plugins": "M10 4h4v3a2 2 0 1 0 4 0V4h2v6h-3a2 2 0 1 0 0 4h3v6h-6v-3a2 2 0 1 0-4 0v3H4v-6h3a2 2 0 1 0 0-4H4V4h6Z",
+};
+
+export function iconOf(path: string) {
+  if (path.startsWith("/track")) return PAGE_ICON["/track"];
+  if (path.startsWith("/plugins")) return PAGE_ICON["/plugins"];
+  if (path.startsWith("/settings-")) return PAGE_ICON["/settings"];
+  return PAGE_ICON[path] ?? PAGE_ICON["/library"];
+}

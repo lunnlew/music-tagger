@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { tracksApi } from "../api/client";
 import { useLibrary } from "../state/library";
-import { WORKBENCH_GROUPS, resolvePageTo } from "../nav";
+import { WORKBENCH_GROUPS, iconOf, resolvePageTo } from "../nav";
 
 type Row =
   | { kind: "track"; id: number; title: string; artist: string; album: string; path: string }
@@ -139,41 +139,59 @@ export function CommandPalette() {
           )}
           {rows.map((row, i) => {
             const active = i === idx;
+            const prevKind = i > 0 ? rows[i - 1].kind : null;
+            const section = prevKind !== row.kind ? (
+              <div className="cmdk-section" key={`sec-${row.kind}-${i}`}>
+                {row.kind === "track" ? `曲目 · 全库命中 ${total}` : "功能"}
+              </div>
+            ) : null;
             if (row.kind === "track") {
               return (
+                <Fragment key={`sec-t-${row.id}`}>
+                  {section}
+                  <button
+                    data-row={i}
+                    className={`cmdk-row${active ? " on" : ""}`}
+                    onMouseEnter={() => setIdx(i)}
+                    onClick={() => choose(row)}
+                  >
+                    <span className="cmdk-ico">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M9 18V6l10-2v12M9 18a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm10-2a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z" />
+                      </svg>
+                    </span>
+                    <span className="cmdk-main">
+                      <span className="cmdk-title">{row.title}</span>
+                      <span className="cmdk-sub">
+                        {[row.artist, row.album].filter(Boolean).join(" · ") || row.path}
+                      </span>
+                    </span>
+                    <span className="cmdk-tag">曲目</span>
+                  </button>
+                </Fragment>
+              );
+            }
+            return (
+              <Fragment key={`sec-p-${row.to}`}>
+                {section}
                 <button
-                  key={`t-${row.id}`}
                   data-row={i}
                   className={`cmdk-row${active ? " on" : ""}`}
                   onMouseEnter={() => setIdx(i)}
                   onClick={() => choose(row)}
                 >
-                  <span className="cmdk-ico">♪</span>
-                  <span className="cmdk-main">
-                    <span className="cmdk-title">{row.title}</span>
-                    <span className="cmdk-sub">
-                      {[row.artist, row.album].filter(Boolean).join(" · ") || row.path}
-                    </span>
+                  <span className="cmdk-ico">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round">
+                      <path d={iconOf(row.to)} />
+                    </svg>
                   </span>
-                  <span className="cmdk-tag">曲目</span>
+                  <span className="cmdk-main">
+                    <span className="cmdk-title">{row.label}</span>
+                    <span className="cmdk-sub">{row.note}</span>
+                  </span>
+                  <span className="cmdk-tag">{row.group}</span>
                 </button>
-              );
-            }
-            return (
-              <button
-                key={`p-${row.to}`}
-                data-row={i}
-                className={`cmdk-row${active ? " on" : ""}`}
-                onMouseEnter={() => setIdx(i)}
-                onClick={() => choose(row)}
-              >
-                <span className="cmdk-ico">→</span>
-                <span className="cmdk-main">
-                  <span className="cmdk-title">{row.label}</span>
-                  <span className="cmdk-sub">{row.note}</span>
-                </span>
-                <span className="cmdk-tag">{row.group}</span>
-              </button>
+              </Fragment>
             );
           })}
         </div>

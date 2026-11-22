@@ -13,6 +13,7 @@ import "./styles/responsive.css"; // 必须最后引入（handoff 坑 #2）
 
 import { App } from "./App";
 import { bootTheme } from "./theme";
+import { applyDomI18n } from "./i18n/dom";
 import { LibraryProvider } from "./state/library";
 
 const queryClient = new QueryClient({
@@ -22,6 +23,8 @@ const queryClient = new QueryClient({
 });
 
 bootTheme();
+applyDomI18n();
+window.addEventListener("mt-lang", () => applyDomI18n());
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

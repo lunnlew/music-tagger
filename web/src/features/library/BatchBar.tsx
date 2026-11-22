@@ -72,6 +72,7 @@ export function BatchBar({
       </span>
       {msg && <span className="batch-msg">{msg}</span>}
       <span className="spacer" />
+      <span className="batch-sep" />
       <button
         className="btn btn-ghost"
         disabled={busy}
