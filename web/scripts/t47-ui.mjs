@@ -1,0 +1,20 @@
+﻿import { chromium } from "playwright";
+const BASE = "http://127.0.0.1:8084";
+const browser = await chromium.launch();
+const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+const page = await ctx.newPage();
+await page.addInitScript(() => { if (!localStorage.getItem("mt.lang")) localStorage.setItem("mt.lang", "en"); });
+await page.goto(BASE + "/login", { waitUntil: "networkidle" });
+await page.fill("input[type='password']", "music");
+await page.click("button:has-text('Sign in')");
+await page.waitForTimeout(2000);
+await page.goto(BASE + "/settings-automation", { waitUntil: "networkidle" });
+await page.waitForTimeout(1200);
+const info = await page.evaluate(() => {
+  const h2 = Array.from(document.querySelectorAll("h2")).map((h) => h.textContent);
+  const rows = Array.from(document.querySelectorAll(".form-section .row")).map((r) => r.textContent.replace(/\s+/g, " ").trim()).filter(Boolean);
+  return { h2, rows: rows.slice(0, 12) };
+});
+console.log(JSON.stringify(info, null, 1));
+await page.screenshot({ path: "D:/workspace/music-tagger/research/responsive/t47-automation.png" });
+await browser.close();
