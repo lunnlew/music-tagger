@@ -293,6 +293,11 @@ export const automationApi = {
 
 export const locksApi = {
   list: () => api<{ items: LockRow[] }>("/api/locks"),
+  create: (kind: string, scope: string, target: string) =>
+    api<{ ok: boolean }>("/api/locks", {
+      method: "POST",
+      body: JSON.stringify({ kind, scope, target_key: target, owner: "ui", ttl_ms: null }),
+    }),
   release: (id: number, owner = "ui") =>
     api<void>(`/api/locks/${id}/release`, {
       method: "POST",

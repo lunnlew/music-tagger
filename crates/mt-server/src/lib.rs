@@ -1001,6 +1001,39 @@ async fn api_locks_list(State(st): State<AppState>) -> Response {
 }
 
 #[derive(Debug, Deserialize)]
+struct AcquireLockReq {
+    kind: String,
+    scope: String,
+    target_key: Option<String>,
+    owner: String,
+    ttl_ms: Option<i64>,
+}
+
+async fn api_lock_acquire(
+    State(st): State<AppState>,
+    Json(req): Json<AcquireLockReq>,
+) -> Response {
+    use locks::{LockKind, LockScope};
+    let kind = match req.kind.as_str() {
+        "business" => LockKind::Business,
+        "engine" => LockKind::Engine,
+        "selfprotect" => LockKind::SelfProtect,
+        _ => return api_err(StatusCode::BAD_REQUEST, 2, "未知锁类型"),
+    };
+    let scope = match req.scope.as_str() {
+        "library" => LockScope::Library,
+        "track" => LockScope::Track,
+        _ => return api_err(StatusCode::BAD_REQUEST, 2, "未知锁范围"),
+    };
+    let conn = st.db.lock().unwrap();
+    match locks::acquire(&conn, kind, scope, req.target_key.as_deref(), &req.owner, req.ttl_ms) {
+        Ok(true) => (StatusCode::CREATED, Json(serde_json::json!({ "ok": true }))).into_response(),
+        Ok(false) => api_err(StatusCode::CONFLICT, 2, "同目标已有锁"),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
 struct ReleaseLockReq {
     owner: String,
 }
@@ -1119,7 +1152,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/sources", get(api_sources_get).put(api_sources_put))
         .route("/api/match", post(api_match))
         .route("/api/encoding/scan", post(api_encoding_scan))
-        .route("/api/locks", get(api_locks_list))
+        .route("/api/locks", get(api_locks_list).post(api_lock_acquire))
         .route("/api/locks/{id}/release", post(api_lock_release))
         .route("/api/jobs", get(api_jobs_list).post(create_job))
         .route("/api/jobs/{id}", get(get_job))

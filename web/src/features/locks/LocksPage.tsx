@@ -50,7 +50,19 @@ export function LocksPage() {
         </a>
         <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>锁</div>
         <div className="spacer" />
-        <button className="btn btn-ghost">新建锁</button>
+        <button className="btn btn-ghost" onClick={async () => {
+          const target = window.prompt("锁定的目标（曲目 id 或库名）");
+          if (!target) return;
+          const kind = window.prompt("锁类型：business / engine / selfprotect", "business");
+          if (!kind) return;
+          try {
+            await locksApi.create(kind, "track", target);
+            setMsg(`已创建锁：${target}`);
+            void qc.invalidateQueries({ queryKey: ["locks"] });
+          } catch {
+            setMsg("创建锁失败（同目标已有锁或后端不可达）");
+          }
+        }}>新建锁</button>
       </Appbar>
 
       <div className="shell shell-review">
