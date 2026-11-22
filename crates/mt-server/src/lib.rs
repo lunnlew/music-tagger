@@ -3357,9 +3357,28 @@ pub async fn run_server(
         });
     }
 
+/// 读文件头部用于解析标签：绝大多数格式的元数据都在开头几 MB，
+/// 整个文件读下来（动辄 25MB）在网络盘上是主要带宽成本。
+fn read_head(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    const HEAD: u64 = 4 * 1024 * 1024;
+    let mut f = std::fs::File::open(path)?;
+    let size = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let mut buf = Vec::with_capacity(size.min(HEAD) as usize);
+    if size <= HEAD {
+        f.read_to_end(&mut buf)?;
+    } else {
+        buf.resize(HEAD as usize, 0);
+        f.read_exact(&mut buf)?;
+    }
+    Ok(buf)
+}
+
     // 6) 标签补全 worker：快速扫描只把文件入库，标题/艺术家/专辑/时长在这里补。
-    // 网络盘上读标签是主要成本（单文件 open+读 ~86ms，SMB 上实测更慢），
-    // 所以必须并行——串行时实测只有 10~70 首/分钟，4.5 万首要几十小时。
+    //
+    // 结构：N 个读线程（读文件 + 解析，纯 CPU/网络）→ channel → 1 个写线程批量入库。
+    // 之前让每个线程各自写库，6 个线程抢同一把 SQLite 写锁 + FTS 触发器，
+    // 实测只有 76 首/分钟；多线程读、单线程写才是对的。
     {
         let wdb = wdb_path.clone();
         std::thread::spawn(move || {
@@ -3369,17 +3388,18 @@ pub async fn run_server(
             {
                 return;
             }
-            tracing::info!("tag backfill worker started");
             let threads: usize = std::env::var("MT_TAG_THREADS")
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .filter(|n: &usize| *n > 0)
-                .unwrap_or(6);
-            // 文件本身没有标签的曲目会一直满足查询条件，不记住就会在同一批上打转
+                .unwrap_or(8);
+            // 文件读不出（wma、伪装成 mp3 的残件等）会一直满足查询条件，
+            // 进程内记住它们，避免每轮重读；同时写进 extras 持久化标记
             let mut skip: std::collections::HashSet<i64> = std::collections::HashSet::new();
+            tracing::info!(threads, "tag backfill worker started");
 
             loop {
-                std::thread::sleep(std::time::Duration::from_secs(1));
+                std::thread::sleep(std::time::Duration::from_millis(500));
                 let batch: Vec<(i64, String, String)> = {
                     let Ok(conn) = mt_db::open_migrated(&wdb) else {
                         continue;
@@ -3391,7 +3411,7 @@ pub async fn run_server(
                          WHERE (g.track_id IS NULL
                                 OR coalesce(g.extras_json,'') LIKE '%InferredFrom%')
                            AND coalesce(g.extras_json,'') NOT LIKE '%UnreadableFormat%'
-                         ORDER BY t.id LIMIT 256",
+                         ORDER BY t.id LIMIT 512",
                     ) else {
                         continue;
                     };
@@ -3401,97 +3421,88 @@ pub async fn run_server(
                             .unwrap_or_default();
                     rows.into_iter()
                         .filter(|(id, _, _)| !skip.contains(id))
-                        .take(threads * 8)
+                        .take(threads * 12)
                         .collect()
                 };
                 if batch.is_empty() {
                     skip.clear();
-                    std::thread::sleep(std::time::Duration::from_secs(10));
+                    std::thread::sleep(std::time::Duration::from_secs(5));
                     continue;
                 }
 
-                let failed: std::sync::Mutex<Vec<i64>> = std::sync::Mutex::new(Vec::new());
-                let okc = std::sync::atomic::AtomicUsize::new(0);
-                let logged = std::sync::atomic::AtomicUsize::new(0);
+                let total = batch.len();
+                let mut written = 0usize;
+                let mut bad = 0usize;
+                let (tx, rx) = std::sync::mpsc::channel::<(i64, String, Result<mt_tagger::ReadResult, String>)>();
                 std::thread::scope(|sc| {
                     for k in 0..threads {
-                        let wdb = wdb.clone();
+                        let tx = tx.clone();
                         let chunk: Vec<(i64, String, String)> =
                             batch.iter().skip(k).step_by(threads).cloned().collect();
                         if chunk.is_empty() {
                             continue;
                         }
-                        let failed = &failed;
-                        let okc = &okc;
-                        let logged = &logged;
                         sc.spawn(move || {
-                            // 并发迁移会撞 SQLITE_BUSY：重试几次，失败就退出去下一轮
-                            let mut conn = None;
-                            for _ in 0..3 {
-                                if let Ok(c) = mt_db::open_migrated(&wdb) {
-                                    conn = Some(c);
-                                    break;
-                                }
-                                std::thread::sleep(std::time::Duration::from_millis(300));
-                            }
-                            let Some(conn) = conn else {
-                                tracing::warn!("tag backfill: cannot open db");
-                                return;
-                            };
                             for (id, root, rel) in chunk {
                                 let path = std::path::Path::new(&root).join(&rel);
-                                // 网络盘上先整块读（顺序读很快），再从内存解析；
-                                // 直接用 read_file 会走几十次小随机读，单文件 11 秒
-                                let parsed = std::fs::read(&path)
+                                // 网络盘：先整块顺序读（快），再从内存解析
+                                let parsed = read_head(&path)
                                     .map_err(|e| format!("读取文件失败: {e}"))
                                     .and_then(|bytes| {
                                         mt_tagger::read_bytes(bytes).map_err(|e| e.to_string())
                                     });
-                                match parsed {
-                                    Ok(r) => {
-                                        if r.duration_sec > 0 {
-                                            let _ = conn.execute(
-                                                "UPDATE track SET duration_sec = ?2 \
-                                                 WHERE id = ?1 AND duration_sec = 0",
-                                                params![id, r.duration_sec],
-                                            );
-                                        }
-                                        okc.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                                        if let Err(e) = crate::scanim::upsert_tag(&conn, id, &r.tags) {
-                                            tracing::warn!(track_id = id, error = %e, "tag backfill upsert failed");
-                                        }
-                                    }
-                                    Err(e) => {
-                                        // 只打前几条，避免刷屏；没有错误文本就没法定性
-                                        if logged.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 3 {
-                                            tracing::warn!(
-                                                track_id = id,
-                                                path = %path.display(),
-                                                error = %e,
-                                                "tag backfill read failed"
-                                            );
-                                        }
-                                        // 该文件的格式 lofty 读不了（整批 wma 常见）：
-                                        // 用推断标签兜底并打标记，下一轮不再反复读它
-                                        let mut t = crate::scanim::inferred_tags(&rel);
-                                        t.extras.insert(
-                                            "UnreadableFormat".to_string(),
-                                            e.to_string(),
-                                        );
-                                        let _ = crate::scanim::upsert_tag(&conn, id, &t);
-                                        failed.lock().unwrap().push(id)
-                                    }
+                                if tx.send((id, rel, parsed)).is_err() {
+                                    break;
                                 }
                             }
                         });
                     }
+                    drop(tx);
+
+                    let Ok(conn) = mt_db::open_migrated(&wdb) else {
+                        for _ in rx { /* 读线程会自然结束 */ }
+                        return;
+                    };
+                    let _ = conn.execute_batch("BEGIN");
+                    for (id, rel, parsed) in rx {
+                        match parsed {
+                            Ok(r) => {
+                                if r.duration_sec > 0 {
+                                    let _ = conn.execute(
+                                        "UPDATE track SET duration_sec = ?2 \
+                                         WHERE id = ?1 AND duration_sec = 0",
+                                        params![id, r.duration_sec],
+                                    );
+                                }
+                                if crate::scanim::upsert_tag(&conn, id, &r.tags).is_ok() {
+                                    written += 1;
+                                }
+                            }
+                            Err(e) => {
+                                // 读不出：用推断标签兜底并打标记，下轮不再重读
+                                if bad < 3 {
+                                    tracing::warn!(
+                                        track_id = id,
+                                        rel = %rel,
+                                        error = %e,
+                                        "tag backfill read failed"
+                                    );
+                                    bad += 1;
+                                }
+                                let mut t = crate::scanim::inferred_tags(&rel);
+                                t.extras.insert("UnreadableFormat".to_string(), e);
+                                let _ = crate::scanim::upsert_tag(&conn, id, &t);
+                                skip.insert(id);
+                            }
+                        }
+                        if (written + bad) % 50 == 0 {
+                            let _ = conn.execute_batch("COMMIT");
+                            let _ = conn.execute_batch("BEGIN");
+                        }
+                    }
+                    let _ = conn.execute_batch("COMMIT");
                 });
-                tracing::info!(ok = okc.load(std::sync::atomic::Ordering::Relaxed), bad = failed.lock().unwrap().len(), total = batch.len(), "tag backfill batch");
-                let done = batch.len();
-                tracing::debug!(done, "tag backfill batch");
-                for id in failed.into_inner().unwrap_or_default() {
-                    skip.insert(id);
-                }
+                tracing::info!(total, written, bad, "tag backfill batch");
             }
         });
     }

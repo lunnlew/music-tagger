@@ -40,7 +40,9 @@ pub fn read_file(path: impl AsRef<Path>) -> Result<ReadResult, ReadError> {
 /// 网络盘（SMB）上 `Probe::open(path)` 会做几十次小随机读，每次一个网络往返，
 /// 单文件实测 11 秒；改成一次性读进内存再从 `Cursor` 解析，单文件降到 0.2 秒。
 pub fn read_bytes(bytes: Vec<u8>) -> Result<ReadResult, ReadError> {
-    let tagged: TaggedFile = Probe::new(std::io::Cursor::new(bytes)).read()?;
+    let tagged: TaggedFile = Probe::new(std::io::Cursor::new(bytes))
+        .guess_file_type()?
+        .read()?;
     into_result(tagged)
 }
 
