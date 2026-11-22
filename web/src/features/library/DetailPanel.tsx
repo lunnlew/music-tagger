@@ -1,6 +1,6 @@
 import { t } from "../../i18n";
 import { Btn } from "../../components/ui";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 
 export interface DetailTrack {
   id: number;
@@ -17,6 +17,7 @@ const fmtDur = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2
 
 /** 曲库右栏：真实曲目信息 / 待补字段 / 去匹配入口。 */
 export function DetailPanel({ track }: { track?: DetailTrack | null }) {
+  const nav = useNavigate();
   const trk = track ?? null;
   if (!trk) {
     return (
@@ -159,7 +160,7 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
         <div className="actions">
           {trk ? (
             <>
-              <Btn variant="primary">{t("查询候选")}</Btn>
+              <Btn variant="primary" onClick={() => nav(`/match?track=${trk.id}`)}>\n                {t("查询候选")}\n              </Btn>
               <Link className="btn btn-ghost" to={`/track/${trk.id}`} style={{ textDecoration: "none" }}>
                 
                 {t("打开单曲编辑")}
