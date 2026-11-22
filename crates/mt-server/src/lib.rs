@@ -4,6 +4,7 @@
 
 mod auth;
 mod automation;
+mod duplicates;
 mod io;
 mod jobs;
 mod library_rules;
@@ -257,6 +258,17 @@ async fn events(
         Err(_) => None,
     });
     axum::response::sse::Sse::new(stream).keep_alive(axum::response::sse::KeepAlive::default())
+}
+
+async fn api_duplicates(State(st): State<AppState>) -> Response {
+    let conn = st.db.lock().unwrap();
+    match duplicates::groups(&conn, 200) {
+        Ok(g) => {
+            let total: i64 = g.iter().map(|x| x.count).sum();
+            Json(serde_json::json!({ "groups": g, "total": total })).into_response()
+        }
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
 }
 
 async fn list_review(State(st): State<AppState>) -> Response {
@@ -519,6 +531,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/jobs/{id}/cancel", post(job_cancel))
         .route("/api/events", get(events))
         .route("/api/review", get(list_review))
+        .route("/api/duplicates", get(api_duplicates))
         .route("/api/review/{id}/resolve", post(resolve_review))
         .route("/api/automation/state", get(automation_state))
         .route("/api/export", post(api_export))
