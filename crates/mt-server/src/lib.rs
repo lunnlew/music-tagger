@@ -1136,7 +1136,9 @@ struct DismissReq {
 
 /// 后台刮削状态：多少首还没跑过、多少首有建议待确认
 async fn api_scrape_state(State(st): State<AppState>) -> Response {
-    let conn = st.db.lock().unwrap();
+    let Some(conn) = st.read_conn() else {
+        return api_err(StatusCode::SERVICE_UNAVAILABLE, 1, "数据库暂时不可用");
+    };
     let total: i64 = conn
         .query_row(
             "SELECT count(*) FROM fingerprint WHERE kind = 'chromaprint'",
@@ -1693,7 +1695,9 @@ async fn api_library_stats(
     State(st): State<AppState>,
     axum::extract::Path(id): axum::extract::Path<i64>,
 ) -> Response {
-    let conn = st.db.lock().unwrap();
+    let Some(conn) = st.read_conn() else {
+        return api_err(StatusCode::SERVICE_UNAVAILABLE, 1, "数据库暂时不可用");
+    };
     let total: i64 = conn
         .query_row(
             "SELECT count(*) FROM track WHERE library_id = ?1",
@@ -1758,12 +1762,22 @@ async fn api_scrape_retry_failed(State(st): State<AppState>) -> Response {
     }
 }
 
+impl AppState {
+    /// 只读查询用独立连接：全局那把 `Mutex<Connection>` 一旦被慢查询或后台写入拖住，
+    /// 会让所有 HTTP 接口排队（实测 20 个请求里 10 个超时）。
+    fn read_conn(&self) -> Option<rusqlite::Connection> {
+        mt_db::open(self.data_dir.join("music-shelf.db")).ok()
+    }
+}
+
 /// 侧栏所需的全部计数，一次请求返回（原来是 4~7 个独立请求，10 万库下就是多轮扫描）。
 async fn api_library_counts(
     State(st): State<AppState>,
     axum::extract::Path(id): axum::extract::Path<i64>,
 ) -> Response {
-    let conn = st.db.lock().unwrap();
+    let Some(conn) = st.read_conn() else {
+        return api_err(StatusCode::SERVICE_UNAVAILABLE, 1, "数据库暂时不可用");
+    };
     let one = |sql: &str| -> i64 { conn.query_row(sql, params![id], |r| r.get(0)).unwrap_or(0) };
     let total = one("SELECT count(*) FROM track WHERE library_id = ?1");
     let missing = one(
