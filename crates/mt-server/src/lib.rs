@@ -814,7 +814,7 @@ async fn api_scrape_recheck(State(st): State<AppState>) -> Response {
     let total = todo.len() as i64;
     let min_score = scrape_min_score();
     std::thread::spawn(move || {
-            if std::env::var("MT_NO_WORKERS").is_ok() {
+            if std::env::var("MT_NO_WORKERS").map(|v| v.split(',').any(|x| x.trim() == "all" || x.trim() == "1")).unwrap_or(false) {
                 return;
             }
         let job_id = {
@@ -916,7 +916,7 @@ async fn api_scrape_apply_all(State(st): State<AppState>) -> Response {
     let data_dir = st.data_dir.clone();
     let music_dir = st.music_dir.clone();
     std::thread::spawn(move || {
-            if std::env::var("MT_NO_WORKERS").is_ok() {
+            if std::env::var("MT_NO_WORKERS").map(|v| v.split(',').any(|x| x.trim() == "all" || x.trim() == "2")).unwrap_or(false) {
                 return;
             }
         let job_id = {
@@ -2085,7 +2085,7 @@ fn start_scan_job(st: &AppState, req: &ScanReq) -> Result<i64, Response> {
         let lib = req.library_id;
         let roots_owned = roots.clone();
         std::thread::spawn(move || {
-            if std::env::var("MT_NO_WORKERS").is_ok() {
+            if std::env::var("MT_NO_WORKERS").map(|v| v.split(',').any(|x| x.trim() == "all" || x.trim() == "3")).unwrap_or(false) {
                 return;
             }
             let mut reports = Vec::new();
@@ -2999,6 +2999,7 @@ pub async fn run_server(
         false
     };
     let db_path = data_dir.join("music-shelf.db");
+    let wdb_path = db_path.clone();
     let conn = mt_db::open_migrated(&db_path)?;
 
     let token = std::env::var("MT_TOKEN").ok().filter(|s| !s.is_empty());
@@ -3085,16 +3086,21 @@ pub async fn run_server(
     {
         let db = state.db.clone();
         let music = state.music_dir.clone();
+        let wdb_path = wdb_path.clone();
         std::thread::spawn(move || {
-            if std::env::var("MT_NO_WORKERS").is_ok() {
+            if std::env::var("MT_NO_WORKERS").map(|v| v.split(',').any(|x| x.trim() == "all" || x.trim() == "4")).unwrap_or(false) {
                 return;
             }
             let mut job_id: Option<i64> = None;
             loop {
                 let batch = {
-                    let conn = match db.lock() {
+                    // 关键：run_batch 里要对 50 个文件跑 fpcalc（每首约 1 秒），
+                    // 之前是持着全局 DB 锁跑的，10 万库下 HTTP 请求会被彻底饿死。
+                    // 这里用独立连接，HTTP 走的主连接不再被占用。
+                    let conn = match mt_db::open_migrated(&wdb_path) {
                         Ok(c) => c,
-                        Err(_) => {
+                        Err(e) => {
+                            tracing::warn!(error = %e, "fingerprint worker: 打开独立连接失败");
                             std::thread::sleep(std::time::Duration::from_secs(5));
                             continue;
                         }
@@ -3156,7 +3162,7 @@ pub async fn run_server(
     {
         let db = state.db.clone();
         std::thread::spawn(move || {
-            if std::env::var("MT_NO_WORKERS").is_ok() {
+            if std::env::var("MT_NO_WORKERS").map(|v| v.split(',').any(|x| x.trim() == "all" || x.trim() == "5")).unwrap_or(false) {
                 return;
             }
             loop {
