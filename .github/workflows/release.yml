@@ -61,7 +61,7 @@ jobs:
             Music Shelf ${{ github.ref_name }}
 
             - 桌面端：Windows (.msi / .exe)、macOS (aarch64 .dmg)、Linux (.AppImage / .deb)
-            - 服务端镜像：ghcr.io/${{ github.repository }}/music-tagger:${{ github.ref_name }}
+            - 服务端镜像：ghcr.io/${{ github.repository }}/music-shelf:${{ github.ref_name }}
             - 构建未签名：Windows SmartScreen / macOS Gatekeeper 需手动允许；本地使用无需证书
             - 数据目录：%LOCALAPPDATA%\\MusicShelf（Windows）、~/.local/share/MusicShelf（Linux）、~/Library/Application Support/MusicShelf（macOS）
           releaseDraft: false
@@ -82,7 +82,7 @@ jobs:
       - uses: docker/metadata-action@v5
         id: meta
         with:
-          images: ghcr.io/${{ github.repository }}/music-tagger
+          images: ghcr.io/${{ github.repository }}/music-shelf
           tags: |
             type=ref,event=tag
             type=sha
