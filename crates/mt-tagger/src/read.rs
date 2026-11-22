@@ -63,7 +63,14 @@ pub fn map_tag(tag: &Tag) -> TagSet {
             ItemKey::AlbumTitle => set.album = Some(text),
             ItemKey::TrackNumber => set.track_no = parse_leading_u32(&text),
             ItemKey::DiscNumber => set.disc_no = parse_leading_u32(&text),
-            ItemKey::Year => set.year = text.trim().parse::<i32>().ok(),
+            // ID3v2 下 lofty 把年份写到 TDRC（读回为 RecordingDate），两处都要收；TDRC 可能是 "2003-04-01" 只取年前 4 位
+            ItemKey::Year | ItemKey::RecordingDate => {
+                let t = text.trim();
+                set.year = t
+                    .parse::<i32>()
+                    .ok()
+                    .or_else(|| t.get(..4).and_then(|y| y.parse().ok()));
+            }
             ItemKey::Genre => set.genre = Some(text),
             ItemKey::Composer => set.composer = Some(text),
             ItemKey::Lyricist => set.lyricist = Some(text),

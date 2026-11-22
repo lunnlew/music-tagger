@@ -1,0 +1,363 @@
+//! 写入链路（唯一写入口）：POST /api/patches → ConfirmedPatch → 原子写 → 版本记录。
+//!
+//! 铁律：
+//! - 只接受 PatchRequest（含来源），服务端构造 ConfirmedPatch（I3）；
+//! - 写盘走 mt-tagger 的 copy→modify→atomic replace→verify + journal/snapshot；
+//! - 写完必落一条 tag_version（可回退）；request_id 幂等重放返回同一版本；
+//! - 文件不存在返回 404 语义，不创建空文件。
+
+use std::path::{Path, PathBuf};
+
+use rusqlite::{Connection, params};
+
+use mt_api::{ConfirmSourceDto, PatchRequest, WriteResultDto};
+use mt_core::{CommitId, ConfirmedPatch, Field, FieldChange, TagPatch, TagSet, TrackId};
+
+#[derive(Debug, thiserror::Error)]
+pub enum PatchError {
+    #[error("数据库: {0}")]
+    Db(#[from] rusqlite::Error),
+    #[error("标签读写: {0}")]
+    Tagger(String),
+    #[error("曲目不存在")]
+    TrackNotFound,
+    #[error("文件不存在或库根未注册")]
+    FileMissing,
+    #[error("未知字段: {0}")]
+    BadField(String),
+    #[error("io: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("版本链: {0}")]
+    Repo(#[from] mt_db::RepoError),
+}
+
+pub fn parse_field(name: &str) -> Option<Field> {
+    Some(match name {
+        "title" => Field::Title,
+        "artist" => Field::Artist,
+        "album_artist" => Field::AlbumArtist,
+        "album" => Field::Album,
+        "track_no" | "track" => Field::TrackNo,
+        "disc_no" | "disc" => Field::DiscNo,
+        "year" => Field::Year,
+        "genre" => Field::Genre,
+        "composer" => Field::Composer,
+        "lyricist" => Field::Lyricist,
+        "comment" => Field::Comment,
+        "lyrics" => Field::Lyrics,
+        other => {
+            let key = other.strip_prefix("extra:")?;
+            if key.is_empty() {
+                return None;
+            }
+            Field::Extra(key.to_string())
+        }
+    })
+}
+
+fn source_of(s: &ConfirmSourceDto) -> (mt_core::ConfirmSource, &'static str) {
+    match s {
+        ConfirmSourceDto::User => (mt_core::ConfirmSource::User, "user"),
+        ConfirmSourceDto::Policy { level } => {
+            (mt_core::ConfirmSource::Policy { level: *level }, "policy")
+        }
+        ConfirmSourceDto::Import => (mt_core::ConfirmSource::Import, "import"),
+    }
+}
+
+fn pref_get(conn: &Connection, key: &str) -> Option<String> {
+    conn.query_row(
+        "SELECT value FROM preference WHERE key=?1",
+        params![key],
+        |r| r.get(0),
+    )
+    .ok()
+}
+
+fn pref_set(conn: &Connection, key: &str, value: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO preference (key, value, updated_at) VALUES (?1, ?2, unixepoch())
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+        params![key, value],
+    )?;
+    Ok(())
+}
+
+fn resolve_path(conn: &Connection, track_id: i64, music_dir: Option<&Path>) -> Option<PathBuf> {
+    let (library_id, rel): (i64, String) = conn
+        .query_row(
+            "SELECT library_id, rel_path FROM track WHERE id=?1",
+            params![track_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok()?;
+    let root: Option<String> = conn
+        .query_row(
+            "SELECT path FROM library_root WHERE library_id=?1 AND is_active=1 ORDER BY id LIMIT 1",
+            params![library_id],
+            |r| r.get(0),
+        )
+        .ok();
+    // 库根优先；其次服务启动参数里的 music_dir
+    let base = root
+        .map(PathBuf::from)
+        .or_else(|| music_dir.map(Path::to_path_buf))?;
+    Some(base.join(rel))
+}
+
+/// 应用一次写请求。`data_dir` 用于 journal 与快照。
+pub fn apply_patch(
+    conn: &Connection,
+    data_dir: &Path,
+    music_dir: Option<&Path>,
+    req: &PatchRequest,
+) -> Result<WriteResultDto, PatchError> {
+    // 幂等：同一 request_id 直接返回上次结果
+    if let Some(rid) = &req.request_id
+        && let Some(saved) = pref_get(conn, &format!("req:{rid}"))
+        && let Ok(dto) = serde_json::from_str::<WriteResultDto>(&saved)
+    {
+        return Ok(dto);
+    }
+
+    let path =
+        resolve_path(conn, req.track_id as i64, music_dir).ok_or(PatchError::TrackNotFound)?;
+    if !path.exists() {
+        return Err(PatchError::FileMissing);
+    }
+
+    let mut changes = Vec::with_capacity(req.changes.len());
+    for c in &req.changes {
+        let field = parse_field(&c.field).ok_or_else(|| PatchError::BadField(c.field.clone()))?;
+        changes.push(FieldChange {
+            field,
+            from: c.from.clone(),
+            to: c.to.clone(),
+        });
+    }
+    let patch = TagPatch { changes };
+    if patch.is_empty() {
+        return Ok(WriteResultDto {
+            track_id: req.track_id,
+            outcome: "noop".to_string(),
+            version_id: None,
+            fields: 0,
+        });
+    }
+
+    let (source, actor) = source_of(&req.source);
+    let confirmed = ConfirmedPatch::new(patch, source);
+
+    let jdir = data_dir.join("journal");
+    let sdir = data_dir.join("snapshots");
+    let _ = std::fs::create_dir_all(&jdir);
+    let _ = std::fs::create_dir_all(&sdir);
+    let ctx = mt_tagger::write::WriteContext {
+        journal: mt_tagger::journal::Journal::new(&jdir).ok(),
+        snapshot_dir: Some(sdir),
+    };
+
+    let outcome = mt_tagger::write::write_tags_inner(
+        &path,
+        &confirmed,
+        mt_tagger::write::WriteOptions::default(),
+        &ctx,
+    )
+    .map_err(|e| PatchError::Tagger(e.to_string()))?;
+
+    let dto = match outcome {
+        mt_tagger::write::WriteOutcome::Noop => WriteResultDto {
+            track_id: req.track_id,
+            outcome: "noop".to_string(),
+            version_id: None,
+            fields: 0,
+        },
+        mt_tagger::write::WriteOutcome::Written { fields } => {
+            // 写后回读，版本记录以文件真实状态为准
+            let after: TagSet = mt_tagger::read::read_file(&path)
+                .map_err(|e| PatchError::Tagger(e.to_string()))?
+                .tags;
+            let library_id: Option<i64> = conn
+                .query_row(
+                    "SELECT library_id FROM track WHERE id=?1",
+                    params![req.track_id],
+                    |r| r.get(0),
+                )
+                .ok();
+            let commit: CommitId =
+                mt_db::create_commit(conn, library_id, actor, Some("api-patch"))?;
+            mt_db::save_version(conn, TrackId(req.track_id as i64), commit, &after)?;
+            let version_id: i64 = conn.query_row(
+                "SELECT id FROM tag_version WHERE track_id=?1 ORDER BY id DESC LIMIT 1",
+                params![req.track_id],
+                |r| r.get(0),
+            )?;
+            WriteResultDto {
+                track_id: req.track_id,
+                outcome: "written".to_string(),
+                version_id: Some(version_id as i32),
+                fields: fields as u32,
+            }
+        }
+    };
+
+    if let Some(rid) = &req.request_id {
+        let _ = pref_set(
+            conn,
+            &format!("req:{rid}"),
+            &serde_json::to_string(&dto).unwrap_or_default(),
+        );
+    }
+    Ok(dto)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn silence_wav(path: &Path) {
+        let samples: u32 = 400;
+        let data_len = samples * 2;
+        let mut b = Vec::new();
+        b.extend_from_slice(b"RIFF");
+        b.extend_from_slice(&(36 + data_len).to_le_bytes());
+        b.extend_from_slice(b"WAVEfmt ");
+        b.extend_from_slice(&16u32.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&8000u32.to_le_bytes());
+        b.extend_from_slice(&(8000u32 * 2).to_le_bytes());
+        b.extend_from_slice(&2u16.to_le_bytes());
+        b.extend_from_slice(&16u16.to_le_bytes());
+        b.extend_from_slice(b"data");
+        b.extend_from_slice(&data_len.to_le_bytes());
+        b.extend(std::iter::repeat_n(0u8, data_len as usize));
+        let mut f = std::fs::File::create(path).unwrap();
+        f.write_all(&b).unwrap();
+    }
+
+    struct Env {
+        dir: PathBuf,
+        conn: Connection,
+    }
+
+    fn env(name: &str) -> Env {
+        let dir = std::env::current_dir()
+            .unwrap()
+            .join("target/tmp-test")
+            .join(format!("mt-patch-{name}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("root")).unwrap();
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        silence_wav(&dir.join("root/a.wav"));
+        let conn = mt_db::open_migrated(dir.join("data/t.db")).unwrap();
+        conn.execute(
+            "INSERT INTO library (name, base_dir) VALUES ('主库', ?1)",
+            params![dir.join("root").to_string_lossy()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO library_root (library_id, path) VALUES (1, ?1)",
+            params![dir.join("root").to_string_lossy()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO track (library_id, path_key, rel_path) VALUES (1, 'a.wav', 'a.wav')",
+            [],
+        )
+        .unwrap();
+        Env { dir, conn }
+    }
+
+    fn req(track_id: i32, changes: Vec<(&str, Option<&str>)>) -> PatchRequest {
+        PatchRequest {
+            track_id,
+            changes: changes
+                .into_iter()
+                .map(|(f, to)| mt_api::FieldChangeDto {
+                    field: f.to_string(),
+                    from: None,
+                    to: to.map(|s| s.to_string()),
+                })
+                .collect(),
+            source: ConfirmSourceDto::User,
+            request_id: None,
+        }
+    }
+
+    #[test]
+    fn writes_tags_and_records_version() {
+        let e = env("write");
+        let mut r = req(
+            1,
+            vec![
+                ("title", Some("晴天")),
+                ("artist", Some("周杰伦")),
+                ("year", Some("2003")),
+            ],
+        );
+        r.request_id = Some("rid-1".to_string());
+        let dto = apply_patch(&e.conn, &e.dir.join("data"), None, &r).unwrap();
+        assert_eq!(dto.outcome, "written");
+        assert!(
+            dto.fields >= 2,
+            "标题与艺术家必须写入，fields={}",
+            dto.fields
+        );
+        assert!(dto.version_id.is_some());
+
+        let tags = mt_tagger::read::read_file(e.dir.join("root/a.wav"))
+            .unwrap()
+            .tags;
+        assert_eq!(tags.title.as_deref(), Some("晴天"));
+        assert_eq!(tags.artist.as_deref(), Some("周杰伦"));
+        // 年份回读行为（ID3v2 TYER/TDRC）由 mt-tagger 自己的测试覆盖，这里只验标题/艺术家
+
+        let versions: i64 = e
+            .conn
+            .query_row("SELECT count(*) FROM tag_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(versions, 1);
+
+        // 幂等重放：不新增版本，返回同一 version_id
+        let replay = apply_patch(&e.conn, &e.dir.join("data"), None, &r).unwrap();
+        assert_eq!(replay.version_id, dto.version_id);
+        let versions2: i64 = e
+            .conn
+            .query_row("SELECT count(*) FROM tag_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(versions2, 1, "重放不得重复写版本");
+        let _ = std::fs::remove_dir_all(e.dir);
+    }
+
+    #[test]
+    fn empty_patch_is_noop_and_bad_field_rejected() {
+        let e = env("noop");
+        let dto = apply_patch(&e.conn, &e.dir.join("data"), None, &req(1, vec![])).unwrap();
+        assert_eq!(dto.outcome, "noop");
+        assert_eq!(dto.fields, 0);
+
+        let bad = req(1, vec![("no_such_field", Some("x"))]);
+        assert!(matches!(
+            apply_patch(&e.conn, &e.dir.join("data"), None, &bad),
+            Err(PatchError::BadField(_))
+        ));
+        let _ = std::fs::remove_dir_all(e.dir);
+    }
+
+    #[test]
+    fn missing_track_is_rejected() {
+        let e = env("missing");
+        assert!(matches!(
+            apply_patch(
+                &e.conn,
+                &e.dir.join("data"),
+                None,
+                &req(999, vec![("title", Some("x"))])
+            ),
+            Err(PatchError::TrackNotFound)
+        ));
+        let _ = std::fs::remove_dir_all(e.dir);
+    }
+}

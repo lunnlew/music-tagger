@@ -2465,6 +2465,7 @@ dependencies = [
  "mt-api",
  "mt-core",
  "mt-db",
+ "mt-tagger",
  "rusqlite",
  "serde",
  "serde_json",

@@ -21,6 +21,7 @@ uuid.workspace = true
 tower.workspace = true
 rusqlite.workspace = true
 mt-core = { path = "../mt-core" }
+mt-tagger = { path = "../mt-tagger" }
 mt-db = { path = "../mt-db" }
 mt-api = { path = "../mt-api" }
 

@@ -9,6 +9,7 @@ mod jobs;
 mod library_rules;
 mod locks;
 mod notify;
+mod patches;
 mod policy;
 mod review;
 mod trash;
@@ -43,6 +44,7 @@ pub use notify::{
     list as notify_list, mark_read as notify_mark_read, push as notify_push,
     unread_count as notify_unread,
 };
+pub use patches::{PatchError, apply_patch};
 pub use policy::{Action, Level, PolicyInput, decide};
 pub use review::{ReviewError, add as add_review, budget_for};
 pub use trash::{
@@ -411,6 +413,27 @@ async fn api_add_root(
     }
 }
 
+async fn api_patches(
+    State(st): State<AppState>,
+    Json(req): Json<mt_api::PatchRequest>,
+) -> Response {
+    if st.read_only {
+        return api_err(StatusCode::FORBIDDEN, 3, "当前为只读模式，拒绝写入");
+    }
+    let conn = st.db.lock().unwrap();
+    match patches::apply_patch(&conn, &st.data_dir, st.music_dir.as_deref(), &req) {
+        Ok(dto) => Json(dto).into_response(),
+        Err(patches::PatchError::TrackNotFound) => api_err(StatusCode::NOT_FOUND, 1, "曲目不存在"),
+        Err(patches::PatchError::FileMissing) => {
+            api_err(StatusCode::CONFLICT, 2, "文件不存在或库根未注册")
+        }
+        Err(patches::PatchError::BadField(f)) => {
+            api_err(StatusCode::BAD_REQUEST, 2, format!("未知字段 {f}"))
+        }
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
 /// 鉴权中间件：静态页公开；`/api/*` 需要 Bearer 或会话 Cookie。
 async fn require_auth(State(st): State<AppState>, req: Request, next: Next) -> Response {
     let path = req.uri().path().to_string();
@@ -453,6 +476,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/notifications/{id}/read", post(api_read_notification))
         .route("/api/trash", get(api_list_trash))
         .route("/api/libraries/{id}/roots", post(api_add_root))
+        .route("/api/patches", post(api_patches))
         .layer(middleware::from_fn_with_state(state.clone(), require_auth))
         .with_state(state)
 }

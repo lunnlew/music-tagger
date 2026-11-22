@@ -76,7 +76,12 @@ pub fn item_key(field: &Field) -> ItemKey {
 pub fn apply_patch_to_tag(tag: &mut Tag, patch: &TagPatch) -> usize {
     let mut changed = 0usize;
     for ch in &patch.changes {
-        let key = item_key(&ch.field);
+        // ID3v2 系（含 WAV 里的 ID3 chunk）：年份必须写 TDRC（RecordingDate），
+        // 写 ItemKey::Year 会被 lofty 在保存时静默丢弃（回读校验会抓到）。
+        let key = match (&ch.field, tag.tag_type()) {
+            (Field::Year, TagType::Id3v2) => ItemKey::RecordingDate,
+            _ => item_key(&ch.field),
+        };
         match &ch.to {
             Some(v) => {
                 let item = TagItem::new(key.clone(), ItemValue::Text(v.clone()));
