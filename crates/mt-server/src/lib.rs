@@ -3357,9 +3357,9 @@ pub async fn run_server(
         });
     }
 
-    // 6) 标签补全 worker：快速扫描（MT_SCAN_NO_PROBE）只把文件入库，
-    // 标题/艺术家/专辑/时长都在这里慢慢补。网络盘上读标签是主要成本
-    // （单文件 open+读 ~86ms），所以放后台、小批量、可长期跑。
+    // 6) 标签补全 worker：快速扫描只把文件入库，标题/艺术家/专辑/时长在这里补。
+    // 网络盘上读标签是主要成本（单文件 open+读 ~86ms，SMB 上实测更慢），
+    // 所以必须并行——串行时实测只有 10~70 首/分钟，4.5 万首要几十小时。
     {
         let wdb = wdb_path.clone();
         std::thread::spawn(move || {
@@ -3369,58 +3369,99 @@ pub async fn run_server(
             {
                 return;
             }
-            // 文件本身没有标签的曲目会一直匹配查询条件，
-            // 不记住它们就会在同一批上无限打转（实测卡在 8 首不再前进）
+            tracing::info!("tag backfill worker started");
+            let threads: usize = std::env::var("MT_TAG_THREADS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .filter(|n: &usize| *n > 0)
+                .unwrap_or(6);
+            // 文件本身没有标签的曲目会一直满足查询条件，不记住就会在同一批上打转
             let mut skip: std::collections::HashSet<i64> = std::collections::HashSet::new();
+
             loop {
-                std::thread::sleep(std::time::Duration::from_secs(2));
-                let Ok(conn) = mt_db::open_migrated(&wdb) else {
-                    continue;
-                };
-                let rows: Vec<(i64, String, String)> = {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                let batch: Vec<(i64, String, String)> = {
+                    let Ok(conn) = mt_db::open_migrated(&wdb) else {
+                        continue;
+                    };
                     let Ok(mut stmt) = conn.prepare(
                         "SELECT t.id, r.path, t.rel_path FROM track t
                          JOIN library_root r ON r.library_id = t.library_id
                          LEFT JOIN tag g ON g.track_id = t.id
                          WHERE g.track_id IS NULL
                             OR coalesce(g.extras_json,'') LIKE '%InferredFrom%'
-                         ORDER BY t.id LIMIT 64",
+                         ORDER BY t.id LIMIT 256",
                     ) else {
                         continue;
                     };
-                    stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-                        .map(|it| it.filter_map(Result::ok).collect())
-                        .unwrap_or_default()
+                    let rows: Vec<(i64, String, String)> =
+                        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                            .map(|it| it.filter_map(Result::ok).collect())
+                            .unwrap_or_default();
+                    rows.into_iter()
+                        .filter(|(id, _, _)| !skip.contains(id))
+                        .take(threads * 8)
+                        .collect()
                 };
-                let rows: Vec<(i64, String, String)> =
-                    rows.into_iter().filter(|(id, _, _)| !skip.contains(id)).take(8).collect();
-                if rows.is_empty() {
-                    // 全被黑名单挡住：清空重来，给后来补上的文件一个机会
+                if batch.is_empty() {
                     skip.clear();
                     std::thread::sleep(std::time::Duration::from_secs(10));
                     continue;
                 }
-                for (id, root, rel) in rows {
-                    let mut had_tag = false;
-                    let path = std::path::Path::new(&root).join(&rel);
-                    let tags = match mt_tagger::read_file(&path) {
-                        Ok(r) => {
-                            if r.duration_sec > 0 {
-                                let _ = conn.execute(
-                                    "UPDATE track SET duration_sec = ?2 WHERE id = ?1 AND duration_sec = 0",
-                                    params![id, r.duration_sec],
-                                );
-                            }
-                            r.tags
-                        }
-                        // 文件本身没标签（或读不了）：保留已有的推断结果，不要每轮重写
-                        Err(_) => {
-                            skip.insert(id);
-                            had_tag = true;
+
+                let failed: std::sync::Mutex<Vec<i64>> = std::sync::Mutex::new(Vec::new());
+                let okc = std::sync::atomic::AtomicUsize::new(0);
+                std::thread::scope(|sc| {
+                    for k in 0..threads {
+                        let wdb = wdb.clone();
+                        let chunk: Vec<(i64, String, String)> =
+                            batch.iter().skip(k).step_by(threads).cloned().collect();
+                        if chunk.is_empty() {
                             continue;
                         }
-                    };
-                    let _ = crate::scanim::upsert_tag(&conn, id, &tags);
+                        let failed = &failed;
+                        let okc = &okc;
+                        sc.spawn(move || {
+                            // 并发迁移会撞 SQLITE_BUSY：重试几次，失败就退出去下一轮
+                            let mut conn = None;
+                            for _ in 0..3 {
+                                if let Ok(c) = mt_db::open_migrated(&wdb) {
+                                    conn = Some(c);
+                                    break;
+                                }
+                                std::thread::sleep(std::time::Duration::from_millis(300));
+                            }
+                            let Some(conn) = conn else {
+                                tracing::warn!("tag backfill: cannot open db");
+                                return;
+                            };
+                            for (id, root, rel) in chunk {
+                                let path = std::path::Path::new(&root).join(&rel);
+                                match mt_tagger::read_file(&path) {
+                                    Ok(r) => {
+                                        if r.duration_sec > 0 {
+                                            let _ = conn.execute(
+                                                "UPDATE track SET duration_sec = ?2 \
+                                                 WHERE id = ?1 AND duration_sec = 0",
+                                                params![id, r.duration_sec],
+                                            );
+                                        }
+                                        okc.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                        if let Err(e) = crate::scanim::upsert_tag(&conn, id, &r.tags) {
+                                            tracing::warn!(track_id = id, error = %e, "tag backfill upsert failed");
+                                        }
+                                    }
+                                    Err(_) => failed.lock().unwrap().push(id),
+                                }
+                            }
+                        });
+                    }
+                });
+                tracing::info!(ok = okc.load(std::sync::atomic::Ordering::Relaxed), bad = failed.lock().unwrap().len(), total = batch.len(), "tag backfill batch");
+                let done = batch.len();
+                tracing::debug!(done, "tag backfill batch");
+                for id in failed.into_inner().unwrap_or_default() {
+                    skip.insert(id);
                 }
             }
         });
