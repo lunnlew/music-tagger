@@ -221,6 +221,23 @@ CREATE TABLE IF NOT EXISTS scrape_proposal (
 );
 CREATE INDEX IF NOT EXISTS idx_scrape_proposal_status
   ON scrape_proposal(status, score DESC);
+-- 把 preference 里的历史建议搬进来（applied/dismissed 标记也一起识别）
+INSERT OR IGNORE INTO scrape_proposal (track_id, status, score, payload, reason, updated_at)
+SELECT CAST(substr(key, 13) AS INTEGER),
+       CASE
+         WHEN value LIKE '%"applied":true%' THEN 'applied'
+         WHEN value LIKE '%"dismissed":true%' THEN 'dismissed'
+         WHEN COALESCE(json_extract(value, '$.ok'), 0) = 0 THEN 'failed'
+         ELSE 'pending'
+       END,
+       json_extract(value, '$.score'),
+       value,
+       json_extract(value, '$.reason'),
+       updated_at
+FROM preference
+WHERE key LIKE 'scrape.prop.%'
+  AND CAST(substr(key, 13) AS INTEGER) IN (SELECT id FROM track);
+DELETE FROM preference WHERE key LIKE 'scrape.prop.%';
 "#;
 
 #[derive(Debug, thiserror::Error)]

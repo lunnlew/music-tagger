@@ -837,11 +837,14 @@ async fn api_scrape_recheck(State(st): State<AppState>) -> Response {
                 }
             };
             if let Ok(conn) = db0.lock() {
-                let key = format!("scrape.prop.{track_id}");
+                let status = if payload.contains("\"ok\":false") { "failed" } else { "pending" };
                 let _ = conn.execute(
-                    "INSERT INTO preference (key, value, updated_at) VALUES (?1, ?2, unixepoch())
-                     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = unixepoch()",
-                    params![key, payload],
+                    "INSERT INTO scrape_proposal (track_id, status, payload, updated_at)
+                     VALUES (?1, ?2, ?3, unixepoch())
+                     ON CONFLICT(track_id) DO UPDATE SET
+                       status = excluded.status, payload = excluded.payload,
+                       updated_at = unixepoch()",
+                    params![track_id, status, payload],
                 );
                 done += 1;
                 let _ = conn.execute(
@@ -872,7 +875,7 @@ async fn api_scrape_apply_all(State(st): State<AppState>) -> Response {
     let total: i64 = {
         let conn = st.db.lock().unwrap();
         conn.query_row(
-            "SELECT count(*) FROM preference WHERE key LIKE 'scrape.prop.%' AND json_array_length(value, '$.proposals') > 0",
+            "SELECT count(*) FROM scrape_proposal WHERE status = 'pending'",
             [],
             |r| r.get(0),
         )
@@ -911,9 +914,9 @@ async fn api_scrape_apply_all(State(st): State<AppState>) -> Response {
                 let mut list = Vec::new();
                 if st == "running"
                     && let Ok(mut stmt) = conn.prepare(
-                        "SELECT key, value FROM preference
-                         WHERE key LIKE 'scrape.prop.%' AND json_array_length(value, '$.proposals') > 0
-                         ORDER BY key LIMIT 1",
+                        "SELECT track_id, payload FROM scrape_proposal
+                         WHERE status = 'pending' AND payload IS NOT NULL
+                         ORDER BY score DESC LIMIT 1",
                     )
                         && let Ok(rows) = stmt
                             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
@@ -1004,46 +1007,37 @@ async fn api_scrape_apply_all(State(st): State<AppState>) -> Response {
 async fn api_scrape_proposals(State(st): State<AppState>) -> Response {
     let conn = st.db.lock().unwrap();
     let mut stmt = match conn.prepare(
-        "SELECT p.key, p.value, t.id, COALESCE(tg.title,''), COALESCE(tg.artist,''), COALESCE(tg.album,'')
-         FROM preference p
-         JOIN track t ON t.id = CAST(substr(p.key, 13) AS INTEGER)
+        "SELECT sp.track_id, sp.score, sp.payload,
+                COALESCE(tg.title,''), COALESCE(tg.artist,''), COALESCE(tg.album,'')
+         FROM scrape_proposal sp
+         JOIN track t ON t.id = sp.track_id
          LEFT JOIN tag tg ON tg.track_id = t.id
-         WHERE p.key LIKE 'scrape.prop.%'
-         ORDER BY t.id
+         WHERE sp.status = 'pending'
+         ORDER BY sp.score DESC, sp.track_id
          LIMIT 200",
     ) {
         Ok(s) => s,
         Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     };
-    let rows: Vec<(String, String, i64, String, String, String)> = stmt
+    let rows: Vec<(i64, Option<f64>, Option<String>, String, String, String)> = stmt
         .query_map([], |r| {
-            Ok((
-                r.get(0)?,
-                r.get(1)?,
-                r.get(2)?,
-                r.get(3)?,
-                r.get(4)?,
-                r.get(5)?,
-            ))
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
         })
         .and_then(|it| it.collect::<Result<Vec<_>, _>>())
         .unwrap_or_default();
     let mut items = Vec::new();
-    for (_key, value, track_id, title, artist, album) in rows {
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(&value) else {
-            continue;
-        };
-        let props = v
-            .get("proposals")
-            .and_then(|p| p.as_array())
-            .cloned()
+    for (track_id, score, payload, title, artist, album) in rows {
+        let props = payload
+            .as_deref()
+            .and_then(|p| serde_json::from_str::<serde_json::Value>(p).ok())
+            .and_then(|v| v.get("proposals").and_then(|x| x.as_array()).cloned())
             .unwrap_or_default();
         if props.is_empty() {
             continue;
         }
         items.push(serde_json::json!({
             "track_id": track_id,
-            "score": v.get("score"),
+            "score": score,
             "current": { "title": title, "artist": artist, "album": album },
             "proposals": props,
         }));
@@ -1051,22 +1045,15 @@ async fn api_scrape_proposals(State(st): State<AppState>) -> Response {
     Json(serde_json::json!({ "items": items, "total": items.len() })).into_response()
 }
 
-/// 忽略某首的建议（删除记录，后台不会立刻重算，除非重新入队）
-async fn api_scrape_dismiss(State(st): State<AppState>, Json(req): Json<DismissReq>) -> Response {
+async fn api_scrape_dismiss(
+    State(st): State<AppState>,
+    Json(req): Json<DismissReq>,
+) -> Response {
     let conn = st.db.lock().unwrap();
-    let key = format!("scrape.prop.{}", req.track_id);
-    // 标记为已忽略而不是删除：否则后台 worker 会立刻把这首重新算一遍又冒出来
-    let marker = serde_json::json!({
-        "ok": true, "proposals": [], "dismissed": true,
-        "at": std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs()).unwrap_or(0),
-    })
-    .to_string();
     match conn.execute(
-        "INSERT INTO preference (key, value, updated_at) VALUES (?1, ?2, unixepoch())
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = unixepoch()",
-        params![key, marker],
+        "UPDATE scrape_proposal SET status = 'dismissed', updated_at = unixepoch()
+         WHERE track_id = ?1",
+        params![req.track_id],
     ) {
         Ok(_) => Json(serde_json::json!({ "ok": true })).into_response(),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
@@ -1090,14 +1077,14 @@ async fn api_scrape_state(State(st): State<AppState>) -> Response {
         .unwrap_or(0);
     let done: i64 = conn
         .query_row(
-            "SELECT count(*) FROM preference WHERE key LIKE 'scrape.prop.%'",
+            "SELECT count(*) FROM scrape_proposal",
             [],
             |r| r.get(0),
         )
         .unwrap_or(0);
     let with_props: i64 = conn
         .query_row(
-            "SELECT count(*) FROM preference WHERE key LIKE 'scrape.prop.%' AND json_array_length(value, '$.proposals') > 0",
+            "SELECT count(*) FROM scrape_proposal WHERE status = 'pending' AND payload IS NOT NULL AND json_array_length(payload, '$.proposals') > 0",
             [],
             |r| r.get(0),
         )

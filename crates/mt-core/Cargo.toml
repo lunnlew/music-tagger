@@ -9,4 +9,5 @@ description = "Domain model, scoring, templates, version semantics. spec/SPEC-m-
 thiserror.workspace = true
 serde.workspace = true
 pinyin.workspace = true
-zhconv.workspace = true
+ferrous-opencc.workspace = true
+zhconv = "0.4.2"
