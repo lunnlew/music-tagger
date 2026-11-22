@@ -135,7 +135,7 @@ export function TrashPage() {
           <div className="report-head">
             <h1>{flt === "all" ? `全部 ${shown.length} 个文件` : `${flt} · ${shown.length} 个文件`}</h1>
             <div className="meta">
-              {msg ?? `合计 ${(totalBytes / 1024 / 1024).toFixed(1)} MB · 保留 30 天 · 可用「整批恢复」一次拿回`}
+              {msg ?? t("trash.meta", lang).replace("{size}", (totalBytes / 1024 / 1024).toFixed(1))}
             </div>
           </div>
 
@@ -161,19 +161,19 @@ export function TrashPage() {
 
         <aside className="panel">
           <div className="help-card">
-            <h3>回收区规则</h3>
-            <p>删除先进回收区，保留 30 天；过期后由「清理过期」释放。恢复会回到原路径，重名自动加后缀。</p>
+            <h3>{t("trash.rulesTitle", lang)}</h3>
+            <p>{t("trash.rulesBody", lang)}</p>
           </div>
           <div className="help-card">
-            <h3>整批恢复</h3>
-            <p>只恢复当前筛选里的条目；单条失败不会中断其他恢复。</p>
+            <h3>{t("trash.restoreTitle", lang)}</h3>
+            <p>{t("trash.restoreBody", lang)}</p>
           </div>
         </aside>
       </div>
 
       <Statusbar
-        left={<><span>回收区 {items.length} 个文件</span><span className="sep" /><span className="hide-sm">来自 /api/trash（含删除时间与到期时间）</span></>}
-        right={<a className="link" href="/duplicates">去重页 →</a>}
+        left={<><span>{t("trash.statusLeft", lang).replace("{n}", String(items.length))}</span><span className="sep" /><span className="hide-sm">{t("trash.statusSub", lang)}</span></>}
+        right={<a className="link" href="/duplicates">{t("trash.toDuplicates", lang)}</a>}
       />
     </>
   );

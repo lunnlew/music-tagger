@@ -7,10 +7,10 @@ import { Statusbar } from "../../components/Statusbar";
 import { encodingApi, tracksApi, type EncRow } from "../../api/client";
 
 const RULES: [string, string][] = [
-  ["多编码打分", "GB18030 / BIG5 / Shift-JIS / cp1252 分别解码，取最高分"],
-  ["歧义不写", "前两名分差 < 0.15 时保留原值，标为待确认"],
-  ["西文保护", "已是合法 UTF-8 或含重音字母的标签不动"],
-  ["整批可退", "记为一条 fix_encoding 版本，可一键退回"],
+  ["enc.r1", "enc.r1d"],
+  ["enc.r2", "enc.r2d"],
+  ["enc.r3", "enc.r3d"],
+  ["enc.r4", "enc.r4d"],
 ];
 
 const baseName = (p: string) => p.split("/").pop() ?? p;
@@ -130,7 +130,7 @@ export function EncodingPage() {
               <div className="side-note" style={{ padding: "10px 0 0", margin: 0 }}>
                 {live
                   ? `${t("enc.scanned", lang).replace("{n}", String(q.data?.scanned ?? 0))}`
-                  : "命中率 14%。歧义样本不会被自动修改。"}
+                  : t("enc.ambiguousNote", lang)}
               </div>
             </div>
 
@@ -153,7 +153,7 @@ export function EncodingPage() {
             <h1>{rows.length} 个字段疑似编码错误</h1>
             <div className="meta">
               {msg ??
-                "按 GB18030 / BIG5 / Shift-JIS / cp1252 分别解码后打分；有歧义的不会自动改。"}
+                t("enc.hint", lang)}
             </div>
           </div>
 
@@ -192,23 +192,23 @@ export function EncodingPage() {
             </span>
             <span>{t("enc.skipAmbiguous", lang).replace("{n}", String(ambiguous))}</span>
             <span className="spacer" />
-            <span>执行前自动为每个文件写快照，可整批回退</span>
+            <span>{t("enc.snapshotHint", lang)}</span>
           </div>
         </main>
 
         <aside className="panel" style={{ overflow: "auto" }}>
           <div className="section-title" style={{ margin: "14px 12px 6px" }}>{t("enc.rules", lang)}</div>
           <div style={{ padding: "0 12px" }}>
-            {RULES.map(([b, s]) => (
-              <div className="ru-item" key={b}>
+            {RULES.map(([bk, sk]) => (
+              <div className="ru-item" key={bk}>
                 <span className="ru-ico">
                   <svg width={10} height={10} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={3.2} strokeLinecap="round" strokeLinejoin="round">
                     <path d="M5 12.5 10 17.5 19 7" />
                   </svg>
                 </span>
                 <div className="ru-body">
-                  <b>{b}</b>
-                  <span>{s}</span>
+                  <b>{t(bk, lang)}</b>
+                  <span>{t(sk, lang)}</span>
                 </div>
               </div>
             ))}
