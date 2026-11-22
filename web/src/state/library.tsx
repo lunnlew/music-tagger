@@ -1,52 +1,79 @@
 import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { librariesApi } from "../api/client";
 
 export interface LibraryInfo {
   id: number;
   name: string;
   count: string;
-  /** L0–L3 策略标签 */
   level: string;
   offline: boolean;
   offlineNote?: string;
+  roots: string[];
+  trackCount: number;
 }
-
-export const LIBRARIES: LibraryInfo[] = [
-  { id: 1, name: "主库", count: "12,480", level: "L1", offline: false },
-  { id: 2, name: "古典", count: "3,120", level: "L0", offline: false },
-  {
-    id: 3,
-    name: "老歌备份",
-    count: "8,900",
-    level: "L1",
-    offline: true,
-    offlineNote: "E: 未挂载 · 索引保留 28 天",
-  },
-];
 
 interface Ctx {
   current: LibraryInfo;
   switchTo: (id: number) => void;
   libraries: LibraryInfo[];
+  loading: boolean;
+  error: boolean;
+  reload: () => void;
 }
 
 const LibraryCtx = createContext<Ctx | null>(null);
 
+const EMPTY: LibraryInfo = {
+  id: 0,
+  name: "未建库",
+  count: "0",
+  level: "—",
+  offline: false,
+  roots: [],
+  trackCount: 0,
+};
+
 export function LibraryProvider({ children }: { children: ReactNode }) {
-  const [id, setId] = useState(() => {
-    const saved = Number(localStorage.getItem("mt.library") ?? "1");
-    return LIBRARIES.some((l) => l.id === saved) ? saved : 1;
+  const q = useQuery({ queryKey: ["libraries"], queryFn: librariesApi.list, retry: 1 });
+  const [pickedId, setPickedId] = useState<number | null>(() => {
+    const saved = Number(localStorage.getItem("mt.library") ?? "0");
+    return saved > 0 ? saved : null;
   });
+
+  const items = q.data ?? [];
+  const libraries: LibraryInfo[] = useMemo(
+    () =>
+      items.map((l) => ({
+        id: l.id,
+        name: l.name,
+        count: l.track_count.toLocaleString(),
+        level: "—",
+        offline: l.offline,
+        offlineNote: l.offline ? "当前离线" : undefined,
+        roots: l.roots,
+        trackCount: l.track_count,
+      })),
+    [items],
+  );
+
+  const current =
+    libraries.find((l) => l.id === pickedId) ?? libraries[0] ?? EMPTY;
+
   const value = useMemo<Ctx>(
     () => ({
-      libraries: LIBRARIES,
-      current: LIBRARIES.find((l) => l.id === id) ?? LIBRARIES[0],
+      current,
+      libraries,
+      loading: q.isLoading,
+      error: q.isError,
+      reload: () => void q.refetch(),
       switchTo: (next: number) => {
-        if (!LIBRARIES.some((l) => l.id === next)) return;
-        setId(next);
+        if (!libraries.some((l) => l.id === next)) return;
+        setPickedId(next);
         localStorage.setItem("mt.library", String(next));
       },
     }),
-    [id],
+    [current, libraries, pickedId, q.isLoading, q.isError, q],
   );
   return <LibraryCtx.Provider value={value}>{children}</LibraryCtx.Provider>;
 }

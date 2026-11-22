@@ -9,6 +9,7 @@ import { useLibrary } from "../../state/library";
 import { Appbar } from "../../components/Appbar";
 import { Statusbar } from "../../components/Statusbar";
 import { Btn } from "../../components/ui";
+import { useTransientMessage } from "../../components/useTransientMessage";
 import { DetailPanel } from "./DetailPanel";
 import { Sidebar } from "./Sidebar";
 import { TrackTable } from "./TrackTable";
@@ -56,7 +57,7 @@ export function LibraryPage() {
     .map(([name, count]) => ({ name, count }));
   const qc = useQueryClient();
   const navigate = useNavigate();
-  const [scanMsg, setScanMsg] = useState<string | null>(null);
+  const [scanMsg, setScanMsg] = useTransientMessage(4000);
   const [scanning, setScanning] = useState(false);
   const doScan = async () => {
     setScanning(true);
@@ -124,19 +125,19 @@ export function LibraryPage() {
           </svg>
           {scanning ? "扫描中…" : "扫描"}
         </Btn>
-        <Btn className="hide-mobile">
+        <Btn className="hide-mobile" onClick={() => navigate(realItems[0] ? `/match?track=${realItems[0].id}` : "/match")}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round">
             <path d="m12 3 1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9Z" />
           </svg>
           匹配
         </Btn>
-        <Btn variant="primary">
+        <Btn variant="primary" onClick={() => navigate("/review")}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
             <path d="M5 12.5 10 17.5 19 7" />
           </svg>
           写入
         </Btn>
-        <button className="icon-btn hide-mobile" aria-label="设置">
+        <button className="icon-btn hide-mobile" aria-label="设置" onClick={() => navigate("/settings")}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.7} strokeLinecap="round">
             <circle cx="12" cy="12" r="3" />
             <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.9 1.2 2 2 0 1 1-4 0 1.7 1.7 0 0 0-2.9-1.2l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.7 1.7 0 0 0 4.6 15a2 2 0 1 1 0-4 1.7 1.7 0 0 0 1.2-2.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 2.9-1.2 2 2 0 1 1 4 0 1.7 1.7 0 0 0 2.9 1.2l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0 1.2 2.9 2 2 0 0 1 0 4Z" />

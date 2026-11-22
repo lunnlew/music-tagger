@@ -6,7 +6,7 @@ import { SettingsShell } from "../../components/SettingsShell";
 
 /** 库与根设置（对照 design/settings-library.html）。 */
 export function SettingsLibraryPage() {
-  const { current } = useLibrary();
+  const { current, libraries } = useLibrary();
   const [rootsOpen, setRootsOpen] = useState(false);
   return (
     <SettingsShell
@@ -31,67 +31,37 @@ export function SettingsLibraryPage() {
         <h2>库</h2>
         <p className="desc">一个库可以有多个根目录（本地盘 + NAS + 移动硬盘）。同一个文件只会属于一个库。</p>
 
-        <div className="src-item on">
-          <span className="src-ico">主</span>
-          <div>
-            <div className="src-name">主库</div>
-            <div className="src-sub">2 个根 · 12,480 首 · 最近扫描 15:02</div>
+        {libraries.map((l) => (
+          <div className={`src-item${current.id === l.id ? " on" : ""}`} key={l.id}>
+            <span className="src-ico">{l.name.slice(0, 1)}</span>
+            <div>
+              <div className="src-name">{l.name}</div>
+              <div className="src-sub">{l.roots.length} 个根 · {l.count} 首</div>
+            </div>
+            <span className="src-score">{l.level}</span>
+            <span className={`badge ${l.offline ? "none" : "ok"}`}>{l.offline ? "离线" : "在线"}</span>
           </div>
-          <span className="src-score">L1</span>
-          <span className="badge ok">在线</span>
-        </div>
-
-        <div className="src-item">
-          <span className="src-ico">古</span>
-          <div>
-            <div className="src-name">古典</div>
-            <div className="src-sub">1 个根 · 3,120 首 · 策略独立</div>
-          </div>
-          <span className="src-score">L0</span>
-          <span className="badge ok">在线</span>
-        </div>
-
-        <div className="src-item">
-          <span className="src-ico off">老</span>
-          <div>
-            <div className="src-name">老歌备份</div>
-            <div className="src-sub">1 个根 · 8,900 首 · E: 未挂载</div>
-          </div>
-          <span className="src-score">L1</span>
-          <span className="badge none">离线</span>
-        </div>
+        ))}
+        {libraries.length === 0 && (
+          <div className="side-note">还没有库。用上方「添加根目录」登记第一个根，会自动建库。</div>
+        )}
       </div>
 
       <div className="form-section">
-        <h2>主库的根目录</h2>
+        <h2>{current.name} 的根目录</h2>
         <p className="desc">移动硬盘换盘符时会按卷指纹自动认出来。</p>
 
-        <div className="row">
-          <span className="label">D:\Music</span>
-          <div className="ctl" style={{ display: "flex", gap: 8, alignItems: "center" }}>
-            <span className="src-score">NTFS · 卷 8A2C-91F4</span>
-            <span className="badge ok">监听</span>
+        {current.roots.map((r) => (
+          <div className="row" key={r}>
+            <span className="label">{r}</span>
+            <div className="ctl" style={{ display: "flex", gap: 8, alignItems: "center" }}>
+              <span className="src-score">已登记根</span>
+              <span className="badge ok">监听</span>
+            </div>
+            <span className="val">—</span>
           </div>
-          <span className="val">12,140 首</span>
-        </div>
-
-        <div className="row">
-          <span className="label">\\nas\music</span>
-          <div className="ctl" style={{ display: "flex", gap: 8, alignItems: "center" }}>
-            <span className="src-score">SMB · nas:music</span>
-            <span className="badge ok">定时 6h</span>
-          </div>
-          <span className="val">340 首</span>
-        </div>
-
-        <div className="row">
-          <span className="label">E:\老歌</span>
-          <div className="ctl" style={{ display: "flex", gap: 8, alignItems: "center" }}>
-            <span className="src-score">exFAT · 卷 1B77-02E9</span>
-            <span className="badge none">未挂载</span>
-          </div>
-          <span className="val">8,900 首</span>
-        </div>
+        ))}
+        {current.roots.length === 0 && <div className="side-note">这个库还没有登记根目录。</div>}
       </div>
 
       <div className="form-section">

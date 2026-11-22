@@ -382,7 +382,7 @@
 .auth-logo svg { width: 30px; height: 30px; }
 .auth-card h1 { font-size: var(--t-xl); margin: 0 0 6px; letter-spacing: -.02em; }
 .auth-card .ob-sub { margin-bottom: 18px; }
-.err-banner { display: flex; gap: 8px; align-items: flex-start; padding: 10px 12px; border-radius: 10px; background: var(--tint-danger); color: var(--danger); font-size: var(--t-xs); line-height: 1.6; margin-bottom: 12px; }
+.err-banner { display: flex; gap: 8px; align-items: flex-start; padding: 10px 12px; border-radius: 10px; background: #fff; border: 1px solid rgba(179,38,30,.35); box-shadow: 0 8px 24px rgba(15,23,42,.10); color: var(--danger); font-size: var(--t-xs); line-height: 1.6; margin-bottom: 12px; position: relative; z-index: 5; }
 
 /* ---- field editor (track) ---- */
 .edit-row { display: grid; grid-template-columns: 84px minmax(0,1fr); gap: 10px; align-items: center; padding: 7px 0; border-bottom: 1px dashed rgba(213,222,232,.7); }

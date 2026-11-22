@@ -25,8 +25,12 @@ function NavItem({
       className={cls}
       to={to}
       onClick={(e) => {
-        e.preventDefault();
-        onClick?.();
+        if (onClick) {
+          e.preventDefault();
+          onClick();
+        } else if (to === "#") {
+          e.preventDefault();
+        }
       }}
     >
       <svg
@@ -61,34 +65,26 @@ export interface LibraryStats {
 
 /** 曲库左栏（对照 design/library.html 的 aside）：数字来自真实曲库统计。 */
 export function Sidebar({ stats }: { stats?: LibraryStats }) {
-  const { current, switchTo } = useLibrary();
+  const { current, switchTo, libraries } = useLibrary();
   const live = stats !== undefined;
   const artists = stats?.artists ?? [];
   return (
     <aside className="panel">
       <div className="side-scroll">
         <div className="side-title">库</div>
-        <NavItem
-          active={current.id === 1}
-          onClick={() => switchTo(1)}
-          icon={<><path d="M4 19V6a2 2 0 0 1 2-2h9l5 5v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z" /><path d="M8 13h8M8 17h5" /></>}
-          label={current.id === 1 ? current.name : "主库"}
-          count={live ? stats.total.toLocaleString() : "—"}
-        />
-        <NavItem
-          active={current.id === 2}
-          onClick={() => switchTo(2)}
-          icon={<><circle cx="12" cy="12" r="8" /><path d="M9 12h6" /></>}
-          label="古典"
-          count="—"
-        />
-        <NavItem
-          active={current.id === 3}
-          onClick={() => switchTo(3)}
-          icon={<><path d="M3 7h18v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" /><path d="M8 7V5h8v2" /></>}
-          label="老歌备份"
-          count="离线"
-        />
+        {libraries.map((l) => (
+          <NavItem
+            key={l.id}
+            active={current.id === l.id}
+            onClick={() => switchTo(l.id)}
+            icon={<><path d="M4 19V6a2 2 0 0 1 2-2h9l5 5v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z" /><path d="M8 13h8M8 17h5" /></>}
+            label={l.name}
+            count={l.offline ? "离线" : l.count}
+          />
+        ))}
+        {libraries.length === 0 && (
+          <div className="side-note" style={{ margin: 8 }}>还没有库，去设置里新建</div>
+        )}
 
         <div className="side-divider" />
 

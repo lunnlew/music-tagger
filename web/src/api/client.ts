@@ -177,6 +177,30 @@ export const organizeApi = {
   reverse: () => api<OrganizeReport>("/api/organize/reverse", { method: "POST" }),
 };
 
+export interface LibraryDto {
+  id: number;
+  name: string;
+  base_dir: string;
+  offline: boolean;
+  track_count: number;
+  root_count: number;
+  roots: string[];
+}
+
+export const librariesApi = {
+  list: () => api<LibraryDto[]>("/api/libraries"),
+  create: (name: string, base_dir: string) =>
+    api<{ id: number }>("/api/libraries", {
+      method: "POST",
+      body: JSON.stringify({ name, base_dir }),
+    }),
+  addRoot: (id: number, path: string) =>
+    api<void>(`/api/libraries/${id}/roots`, {
+      method: "POST",
+      body: JSON.stringify({ path }),
+    }),
+};
+
 export interface SourceInfo {
   id: string;
   name: string;
