@@ -726,6 +726,62 @@ struct AcoustidLookupReq {
     force: bool,
 }
 
+/// 待确认的刮削建议列表（后台 worker 产出的 scrape.prop.<id>）
+async fn api_scrape_proposals(State(st): State<AppState>) -> Response {
+    let conn = st.db.lock().unwrap();
+    let mut stmt = match conn.prepare(
+        "SELECT p.key, p.value, t.id, COALESCE(tg.title,''), COALESCE(tg.artist,''), COALESCE(tg.album,'')
+         FROM preference p
+         JOIN track t ON t.id = CAST(substr(p.key, 13) AS INTEGER)
+         LEFT JOIN tag tg ON tg.track_id = t.id
+         WHERE p.key LIKE 'scrape.prop.%'
+         ORDER BY t.id
+         LIMIT 200",
+    ) {
+        Ok(s) => s,
+        Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    };
+    let rows: Vec<(String, String, i64, String, String, String)> = stmt
+        .query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+        })
+        .and_then(|it| it.collect::<Result<Vec<_>, _>>())
+        .unwrap_or_default();
+    let mut items = Vec::new();
+    for (_key, value, track_id, title, artist, album) in rows {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&value) else { continue };
+        let props = v.get("proposals").and_then(|p| p.as_array()).cloned().unwrap_or_default();
+        if props.is_empty() {
+            continue;
+        }
+        items.push(serde_json::json!({
+            "track_id": track_id,
+            "score": v.get("score"),
+            "current": { "title": title, "artist": artist, "album": album },
+            "proposals": props,
+        }));
+    }
+    Json(serde_json::json!({ "items": items, "total": items.len() })).into_response()
+}
+
+/// 忽略某首的建议（删除记录，后台不会立刻重算，除非重新入队）
+async fn api_scrape_dismiss(
+    State(st): State<AppState>,
+    Json(req): Json<DismissReq>,
+) -> Response {
+    let conn = st.db.lock().unwrap();
+    let key = format!("scrape.prop.{}", req.track_id);
+    match conn.execute("DELETE FROM preference WHERE key = ?1", params![key]) {
+        Ok(_) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct DismissReq {
+    track_id: i64,
+}
+
 /// 后台刮削状态：多少首还没跑过、多少首有建议待确认
 async fn api_scrape_state(State(st): State<AppState>) -> Response {
     let conn = st.db.lock().unwrap();
@@ -855,11 +911,12 @@ async fn api_scrape_batch(
     }
     let db = st.db.clone();
     let min_score = req.min_score.unwrap_or(0.85);
+    let force = req.force;
     let out = tokio::task::spawn_blocking(move || {
         let conn = db.lock().unwrap();
         let mut items = Vec::new();
         for id in ids {
-            match propose_one(&conn, id, min_score) {
+            match propose_one(&conn, id, min_score, false) {
                 Ok((ok, score, props, reason)) => items.push(serde_json::json!({
                     "track_id": id, "ok": ok, "score": score,
                     "proposals": props, "reason": reason,
@@ -892,6 +949,9 @@ struct ProposeReq {
     /// 低于该分数不产出建议（AcoustID 置信度）
     #[serde(default)]
     min_score: Option<f64>,
+    /// 人工强制重查：忽略 AcoustID 本地缓存（含「没匹配到」）
+    #[serde(default)]
+    force: bool,
 }
 
 /// 刮削提案：AcoustID 查录音 → MusicBrainz 取元数据 → 与本地标签比对出建议。
@@ -900,9 +960,10 @@ async fn api_scrape_propose(State(st): State<AppState>, Json(req): Json<ProposeR
     let db = st.db.clone();
     let track_id = req.track_id;
     let min_score = req.min_score.unwrap_or(0.85);
+    let force = req.force;
     let out = tokio::task::spawn_blocking(move || {
         let conn = db.lock().unwrap();
-        let (ok, score, props, reason) = propose_one(&conn, track_id, min_score)?;
+        let (ok, score, props, reason) = propose_one(&conn, track_id, min_score, force)?;
         Ok::<_, String>(serde_json::json!({
             "ok": ok, "score": score, "proposals": props, "reason": reason,
         }))
@@ -2274,6 +2335,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/scrape/propose", post(api_scrape_propose))
         .route("/api/scrape/batch", post(api_scrape_batch))
         .route("/api/scrape/state", get(api_scrape_state))
+        .route("/api/scrape/proposals", get(api_scrape_proposals))
+        .route("/api/scrape/dismiss", post(api_scrape_dismiss))
         .route("/api/scrape/enqueue", post(api_scrape_enqueue))
         .route("/api/logs", get(api_logs))
         .route("/api/fingerprint/state", get(api_fp_state))
@@ -2625,7 +2688,7 @@ pub async fn run_server(
                         Ok(c) => c,
                         Err(_) => continue,
                     };
-                    propose_one(&conn, track_id, scrape_min_score())
+                    propose_one(&conn, track_id, scrape_min_score(), false)
                 };
                 let (payload, log_msg) = match outcome {
                     Ok((ok, score, props, reason)) => {

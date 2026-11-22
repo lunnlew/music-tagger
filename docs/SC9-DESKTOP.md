@@ -19,6 +19,36 @@ cargo build --release -p mt-app        # 产物：target/release/mt-app
 
 期望：构建成功；`dist/` 里有 `index.html` 与 assets。
 
+
+## 1b. 在普通 Windows 终端里构建（绕开沙箱限制）
+
+重要：不要通过 DSH Agent/受限 shell 跑 cargo build —— 该环境禁止子进程创建管道，
+cc-rs 恰好靠管道收集 cl 输出，会报 zstd-sys / libsqlite3-sys 编译失败（exit 2，
+无 stderr；手动用相同参数跑 cl 是成功的）。这是环境限制，不是代码问题。
+
+在你自己打开的 Windows 终端（cmd / Windows Terminal）里执行：
+
+    scripts\build-desktop.cmd
+
+或手动：
+
+    call "C:\Program Files\Microsoft Visual Studio\2022\Professional\VC\Auxiliary\Build\vcvars64.bat"
+    set TMP=C:\tmp ^&^& set TEMP=C:\tmp
+    cargo run -p mt-app
+
+预期：先构建 web/dist，再编译 Tauri 壳；弹出无边框窗口（decorations:false），
+顶栏整条可拖动，右上角自绘 最小化/最大化/关闭 按钮。
+本地构建与运行不需要证书；只有发布打包签名 / macOS 公证才需要。
+
+## 1c. 无边框窗口验收点（版本 0.2.0+）
+
+| 动作 | 预期 |
+|---|---|
+| 拖动顶栏空白区 | 窗口跟随移动（data-tauri-drag-region） |
+| 顶栏按钮点击 | 仍可正常点击（拖拽区不拦截子按钮） |
+| 右上角 — / □ / ✕ | 最小化 / 最大化切换 / 关闭 |
+| 关闭按钮红色悬停 | 红色高亮 |
+| 无系统标题栏 | 桌面顶部无 OS 标题栏与系统按钮 |
 ## 2. 启动窗口
 
 ```bash
