@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { reviewApi } from "../../api/client";
 import { Appbar } from "../../components/Appbar";
@@ -10,7 +10,9 @@ import { Statusbar } from "../../components/Statusbar";
 
 /** {t("人工复核", lang)}（对照 design/review.html）。 */
 export function ReviewPage() {
-  const lang = useLang();
+  
+  const nav = useNavigate();
+const lang = useLang();
 
   const [idx, setIdx] = useState(0);
   const [last, setLast] = useState<string>("");
@@ -109,7 +111,14 @@ export function ReviewPage() {
           </div>
           <div className="queue">
             {list.length === 0 && (
-              <div className="side-note" style={{ margin: 12 }}>{t("队列为空。匹配/写入产生冲突后会出现在这里。", lang)}</div>
+              <div className="side-note" style={{ margin: 12 }}>
+                {t("队列为空。匹配/写入产生冲突后会出现在这里。", lang)}
+                <div style={{ marginTop: 8 }}>
+                  <button className="btn btn-ghost" style={{ height: 26 }} onClick={() => nav("/match")}>
+                    {t("去匹配一首")}
+                  </button>
+                </div>
+              </div>
             )}
             {list.map((it, i) => (
               <a

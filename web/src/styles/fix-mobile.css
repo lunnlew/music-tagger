@@ -323,3 +323,4 @@
   .cmdk { max-height: calc(100vh - 32px); }
   .batch-bar { margin: 0 8px 6px; }
 }
+.batch-pre { color: var(--muted); font-size: var(--t-xs); }

@@ -56,7 +56,9 @@ export function BatchBar({
   const trashAll = async () => {
     const go = await confirmDialog({
       title: `把选中的 ${selected.length} 首移入回收区？`,
-      body: "文件会移到回收区保留 30 天，期间可以随时恢复。",
+      body:
+        `共 ${selected.length} 首会移到回收区，保留 30 天，期间可以随时恢复。` +
+        (alreadyLocked > 0 ? `\n其中 ${alreadyLocked} 首已加锁：锁不会阻止删除。` : ""),
       okText: "移入回收区",
       danger: true,
     });
@@ -90,6 +92,9 @@ export function BatchBar({
       <span className="batch-count">
         
         {t("已选")} <b>{selected.length}</b>  {t("首")}
+        {alreadyLocked > 0 && (
+          <span className="batch-pre">（其中 {alreadyLocked} 首已加锁）</span>
+        )}
       </span>
       {msg && <span className="batch-msg">{msg}</span>}
       <span className="spacer" />
@@ -110,8 +115,13 @@ export function BatchBar({
         
         {t("匹配")}
       </button>
-      <button className="btn btn-ghost" disabled={busy} onClick={() => void lockAll()}>
-        {busy ? "处理中…" : "批量加锁"}
+      <button
+        className="btn btn-ghost"
+        disabled={busy || willLock === 0}
+        onClick={() => void lockAll()}
+        title={willLock === 0 ? "选中的曲目都已加锁" : `将给 ${willLock} 首加锁`}
+      >
+        {busy ? "处理中…" : willLock === 0 ? "已全部加锁" : `批量加锁 ${willLock}`}
       </button>
       <button className="btn btn-ghost" disabled={busy} onClick={() => void trashAll()}>
         
