@@ -27,12 +27,21 @@ export function LibraryPage() {
   const { current } = useLibrary();
   const all = false;
   // 真实数据优先：/api/tracks?library_id；失败（未登录/开发环境）回退设计演示
+  const [query, setQuery] = useState("");
+  const [term, setTerm] = useState("");
+  // 搜索防抖：输入停下 300ms 后才查全库（服务端 q 参数），避免每个字符一个请求
+  useEffect(() => {
+    const t = window.setTimeout(() => setTerm(query.trim()), 300);
+    return () => window.clearTimeout(t);
+  }, [query]);
+
   const q = useQuery({
-    queryKey: ["tracks", current.id],
-    queryFn: () => tracksApi.list(current.id, 0, 500),
+    queryKey: ["tracks", current.id, term],
+    queryFn: () => tracksApi.list(current.id, 0, 500, term || undefined),
     retry: 1,
     // 库列表还没回来时 current.id=0，先别发请求，避免 library_id=0 的无效调用
     enabled: current.id > 0,
+    placeholderData: (prev) => prev,
   });
   const real = q.data?.items ?? null;
   const tracks: MockTrack[] = real
@@ -49,19 +58,11 @@ export function LibraryPage() {
       : [];
   const live = q.data !== undefined;
   const total = q.data?.total ?? 0;
-  const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<"all" | "missing">("all");
   const [selected, setSelected] = useState<Set<number>>(() => new Set());
   const allItems = q.data?.items ?? [];
-  const realItems = allItems.filter((t) => {
-    const hit =
-      !query ||
-      (t.title ?? "").toLowerCase().includes(query.toLowerCase()) ||
-      (t.artist ?? "").toLowerCase().includes(query.toLowerCase()) ||
-      (t.album ?? "").toLowerCase().includes(query.toLowerCase());
-    const byFilter = filter === "all" || !t.title || !t.artist;
-    return hit && byFilter;
-  });
+  // 文本搜索由服务端完成（全库），这里只做「缺标签」视图筛选
+  const realItems = filter === "all" ? allItems : allItems.filter((t) => !t.title || !t.artist);
   const matchedCount = realItems.filter((t) => t.title && t.artist).length;
   const missingCount = Math.max(total - matchedCount, 0);
   const artistMap = new Map<string, number>();

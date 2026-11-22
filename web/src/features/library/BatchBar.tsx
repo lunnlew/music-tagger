@@ -1,6 +1,6 @@
 import { t } from "../../i18n";
 import { useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { ApiError, locksApi, tracksApi } from "../../api/client";
 import { confirmDialog } from "../../components/Dialog";
@@ -20,6 +20,13 @@ export function BatchBar({
   const nav = useNavigate();
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+  // 影响预览：选中项里已经加过锁的，执行时会被跳过
+  const locks = useQuery({ queryKey: ["locks"], queryFn: locksApi.list, retry: 0 });
+  const lockedTargets = new Set(
+    (locks.data?.items ?? []).map((l) => (l.target_key ?? "").trim()).filter(Boolean),
+  );
+  const alreadyLocked = selected.filter((id) => lockedTargets.has(String(id))).length;
+  const willLock = selected.length - alreadyLocked;
 
   if (selected.length === 0) return null;
 
@@ -28,7 +35,8 @@ export function BatchBar({
     setMsg(null);
     let ok = 0;
     let fail = 0;
-    for (const id of selected) {
+    const todo = selected.filter((id) => !lockedTargets.has(String(id)));
+    for (const id of todo) {
       try {
         await locksApi.create("business", "track", String(id));
         ok += 1;
@@ -37,7 +45,11 @@ export function BatchBar({
       }
     }
     setBusy(false);
-    setMsg(`已加锁 ${ok} 首${fail ? `，${fail} 首失败（已有锁或后端不可达）` : ""}`);
+    setMsg(
+      `已加锁 ${ok} 首` +
+        (alreadyLocked ? `，跳过 ${alreadyLocked} 首（已有锁）` : "") +
+        (fail ? `，${fail} 首失败（后端不可达）` : ""),
+    );
     void qc.invalidateQueries({ queryKey: ["locks"] });
   };
 
