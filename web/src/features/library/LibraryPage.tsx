@@ -29,6 +29,15 @@ export function LibraryPage() {
   // 真实数据优先：/api/tracks?library_id；失败（未登录/开发环境）回退设计演示
   const [query, setQuery] = useState("");
   const [term, setTerm] = useState("");
+  const [sortKey, setSortKey] = useState<string | null>(null);
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
+  const onSort = (key: string) => {
+    if (sortKey === key) setSortDir((d) => (d === "asc" ? "desc" : "asc"));
+    else {
+      setSortKey(key);
+      setSortDir("asc");
+    }
+  };
   // 搜索防抖：输入停下 300ms 后才查全库（服务端 q 参数），避免每个字符一个请求
   useEffect(() => {
     const t = window.setTimeout(() => setTerm(query.trim()), 300);
@@ -36,8 +45,9 @@ export function LibraryPage() {
   }, [query]);
 
   const q = useQuery({
-    queryKey: ["tracks", current.id, term],
-    queryFn: () => tracksApi.list(current.id, 0, 500, term || undefined),
+    queryKey: ["tracks", current.id, term, sortKey, sortDir],
+    queryFn: () =>
+      tracksApi.list(current.id, 0, 500, term || undefined, sortKey ?? undefined, sortDir),
     retry: 1,
     // 库列表还没回来时 current.id=0，先别发请求，避免 library_id=0 的无效调用
     enabled: current.id > 0,
@@ -210,6 +220,9 @@ export function LibraryPage() {
             tracks={tracks}
             selected={selected}
             onSelectionChange={setSelected}
+            sortKey={sortKey}
+            sortDir={sortDir}
+            onSort={onSort}
             onOpen={live ? (id) => navigate(`/track/${id}`, { state: { from: "/library" } }) : undefined}
           />
 

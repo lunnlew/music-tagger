@@ -481,3 +481,14 @@ button { font: inherit; color: inherit; }
 /* row lists: let filter chips wrap instead of clip; keep footers on one line */
 aside.panel > div:first-child { flex-wrap: wrap; }
 .table-foot > span { white-space: nowrap; }
+
+/* 音橱 · 表头排序 */
+.th-sort {
+  display: inline-flex; align-items: center; gap: 3px;
+  padding: 0; border: 0; background: none;
+  font: inherit; font-size: inherit; color: inherit;
+  cursor: pointer; white-space: nowrap;
+}
+.th-sort:hover { color: var(--text); }
+.th-sort.on { color: var(--text); font-weight: 600; }
+.th-arrow { color: var(--primary); font-size: 10px; min-width: 8px; }

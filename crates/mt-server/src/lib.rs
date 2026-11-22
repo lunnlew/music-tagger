@@ -123,6 +123,10 @@ struct TrackQuery {
     limit: Option<i32>,
     /// 全库搜索：标题 / 艺术家 / 专辑 / 相对路径，大小写不敏感
     q: Option<String>,
+    /// 排序字段（白名单）：title | artist | album | year | duration | track | added
+    sort: Option<String>,
+    /// asc | desc
+    dir: Option<String>,
 }
 
 fn to_track_dto(row: &rusqlite::Row<'_>) -> rusqlite::Result<TrackDto> {
@@ -158,6 +162,27 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
         format!("%{esc}%")
     });
 
+    // 排序：只允许白名单列，方向只认 desc，其它一律 asc
+    let order = match q.sort.as_deref() {
+        Some("title") => Some("COALESCE(g.title, '')"),
+        Some("artist") => Some("COALESCE(g.artist, '')"),
+        Some("album") => Some("COALESCE(g.album, '')"),
+        Some("year") => Some("COALESCE(g.year, 0)"),
+        Some("duration") => Some("t.duration_sec"),
+        Some("track") => Some("COALESCE(g.track_no, 0)"),
+        Some("added") => Some("t.id"),
+        _ => None,
+    };
+    let dir = if q.dir.as_deref() == Some("desc") {
+        "DESC"
+    } else {
+        "ASC"
+    };
+    let order_clause = match order {
+        Some(col) => format!("{col} {dir}, t.id"),
+        None => "g.artist, g.album, g.track_no, t.id".to_string(),
+    };
+
     let conn = st.db.lock().unwrap();
     let total: i64 = match conn.query_row(
         "SELECT count(*) FROM track t LEFT JOIN tag g ON g.track_id = t.id
@@ -174,19 +199,21 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
         Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     };
 
-    let sql = "SELECT t.id, t.library_id, t.rel_path, g.title, g.artist, g.album,
-                      g.track_no, g.disc_no, g.year, g.genre, t.duration_sec,
-                      t.status, t.tags_hash, t.fp_status
-               FROM track t LEFT JOIN tag g ON g.track_id = t.id
-               WHERE (?1 IS NULL OR t.library_id = ?1)
-                 AND (?2 IS NULL
-                      OR g.title LIKE ?2 ESCAPE '\\'
-                      OR g.artist LIKE ?2 ESCAPE '\\'
-                      OR g.album LIKE ?2 ESCAPE '\\'
-                      OR t.rel_path LIKE ?2 ESCAPE '\\')
-               ORDER BY g.artist, g.album, g.track_no, t.id
-               LIMIT ?3 OFFSET ?4";
-    let mut stmt = match conn.prepare(sql) {
+    let sql = format!(
+        "SELECT t.id, t.library_id, t.rel_path, g.title, g.artist, g.album,
+                g.track_no, g.disc_no, g.year, g.genre, t.duration_sec,
+                t.status, t.tags_hash, t.fp_status
+         FROM track t LEFT JOIN tag g ON g.track_id = t.id
+         WHERE (?1 IS NULL OR t.library_id = ?1)
+           AND (?2 IS NULL
+                OR g.title LIKE ?2 ESCAPE '\'
+                OR g.artist LIKE ?2 ESCAPE '\'
+                OR g.album LIKE ?2 ESCAPE '\'
+                OR t.rel_path LIKE ?2 ESCAPE '\')
+         ORDER BY {order_clause}
+         LIMIT ?3 OFFSET ?4"
+    );
+    let mut stmt = match conn.prepare(&sql) {
         Ok(s) => s,
         Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     };

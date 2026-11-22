@@ -78,13 +78,17 @@ interface Props {
   /** 受控勾选；不传则组件内部自管 */
   selected?: Set<number>;
   onSelectionChange?: (next: Set<number> | ((prev: Set<number>) => Set<number>)) => void;
+  /** 当前排序字段与方向 */
+  sortKey?: string | null;
+  sortDir?: "asc" | "desc";
+  onSort?: (key: string) => void;
 }
 
 /**
  * 曲库表格：桌面 ≥900px 用虚拟滚动（5 万行 60fps）；
  * ≤900px 按设计 responsive.css 切成双行卡片，必须流式渲染（卡片高度 auto）。
  */
-export function TrackTable({ tracks, onOpen, selected: selProp, onSelectionChange }: Props) {
+export function TrackTable({ tracks, onOpen, selected: selProp, onSelectionChange, sortKey, sortDir = "asc", onSort }: Props) {
   const lang = useLang();
   const data = tracks ?? [];
   const parentRef = useRef<HTMLDivElement>(null);
@@ -146,12 +150,22 @@ export function TrackTable({ tracks, onOpen, selected: selProp, onSelectionChang
           </button>
         </span>
         <span className="col">#</span>
-        <span className="col">{t("标题", lang)}</span>
-        <span className="col">{t("艺术家", lang)}</span>
-        <span className="col">{t("专辑", lang)}</span>
-        <span className="col" style={{ textAlign: "right" }}>
-          {t("时长", lang)}
-        </span>
+        {([
+          ["title", t("标题", lang)],
+          ["artist", t("艺术家", lang)],
+          ["album", t("专辑", lang)],
+          ["duration", t("时长", lang)],
+        ] as const).map(([key, label]) => (
+          <span className="col" key={key}>
+            <button
+              className={`th-sort${sortKey === key ? " on" : ""}`}
+              onClick={() => onSort?.(key)}
+            >
+              {label}
+              <span className="th-arrow">{sortKey === key ? (sortDir === "asc" ? "↑" : "↓") : ""}</span>
+            </button>
+          </span>
+        ))}
         <span className="col">{t("状态", lang)}</span>
         <span className="col">{t("来源", lang)}</span>
       </div>
