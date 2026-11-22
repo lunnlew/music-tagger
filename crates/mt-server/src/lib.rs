@@ -1788,6 +1788,53 @@ async fn api_scrape_mark_applied(
     }
 }
 
+/// 后台流水线当前在跑哪个阶段、还有多久切换、各阶段积压多少。
+/// 三个任务互相抢资源，界面上必须说清楚"现在轮到哪里、为什么慢"。
+async fn api_pipeline_state(State(st): State<AppState>) -> Response {
+    let slot: u64 = std::env::var("MT_STAGE_SLOT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|n: &u64| *n > 0)
+        .unwrap_or(180);
+    let manual = std::env::var("MT_STAGE")
+        .map(|v| {
+            let v = v.trim().to_ascii_lowercase();
+            !v.is_empty() && v != "all"
+        })
+        .unwrap_or(false);
+    let stage = if manual {
+        std::env::var("MT_STAGE")
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+    } else {
+        // 自动轮换：具体阶段由 worker 内部计时决定，这里如实报告“轮换中”
+        "auto".to_string()
+    };
+
+    let Some(conn) = st.read_conn() else {
+        return api_err(StatusCode::SERVICE_UNAVAILABLE, 1, "数据库暂时不可用");
+    };
+    let one = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap_or(0) };
+    let fp = one(
+        "SELECT count(*) FROM track
+         WHERE fp_status IS NULL OR fp_status = 'pending' OR fp_status = 'claimed'",
+    );
+    let tags = one(
+        "SELECT count(*) FROM track t LEFT JOIN tag g ON g.track_id = t.id
+         WHERE (g.track_id IS NULL OR coalesce(g.extras_json,'') LIKE '%InferredFrom%')
+           AND coalesce(g.extras_json,'') NOT LIKE '%UnreadableFormat%'",
+    );
+
+    Json(serde_json::json!({
+        "stage": stage,
+        "manual": manual,
+        "slot_secs": slot,
+        "backlog": { "fp": fp, "tags": tags },
+    }))
+    .into_response()
+}
+
 /// 把写入失败的建议放回待确认队列，重新走一遍确认/写入。
 async fn api_scrape_retry_failed(State(st): State<AppState>) -> Response {
     if st.read_only {
@@ -3170,6 +3217,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/libraries/{id}/counts", get(api_library_counts))
         .route("/api/scrape/retry-failed", post(api_scrape_retry_failed))
         .route("/api/scrape/mark-applied", post(api_scrape_mark_applied))
+        .route("/api/pipeline", get(api_pipeline_state))
         .route("/api/libraries/{id}/roots", post(api_add_root))
         .route("/api/libraries/{id}/roots/update", post(api_update_root))
         .route("/api/libraries/{id}/roots/remove", post(api_remove_root))

@@ -302,6 +302,17 @@ export const coverApi = {
     }),
 };
 
+export const pipelineApi = {
+  /** 后台流水线当前阶段与各阶段积压 */
+  state: () =>
+    api<{
+      stage: string;
+      manual: boolean;
+      slot_secs: number;
+      backlog: { fp: number; tags: number };
+    }>("/api/pipeline"),
+};
+
 export const systemApi = {
   me: () => api<MeDto>("/api/me"),
   health: () => api<{ ok: boolean; version: string; read_only: boolean }>("/healthz"),

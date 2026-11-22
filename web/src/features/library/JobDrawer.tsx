@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { t } from "../../i18n";
-import { jobsApi, type JobRow } from "../../api/client";
+import { jobsApi, pipelineApi, type JobRow } from "../../api/client";
 
 /**
  * 任务抽屉：右下角浮层，不离开当前页面就能看进度。
@@ -18,6 +18,21 @@ export function JobDrawer() {
     retry: 0,
   });
 
+  const pipe = useQuery({
+    queryKey: ["pipeline"],
+    queryFn: () => pipelineApi.state(),
+    refetchInterval: 15000,
+    retry: 0,
+  });
+  const stageLabel = (() => {
+    const st = pipe.data;
+    if (!st) return null;
+    if (st.manual) {
+      const m: Record<string, string> = { fp: "指纹", scrape: "刮削", tags: "标签" };
+      return `锁定阶段：${m[st.stage] ?? st.stage}`;
+    }
+    return "自动轮换（指纹 / 刮削 / 标签）";
+  })();
   const jobs = (q.data?.items ?? []).slice(0, 6);
   const running = jobs.filter((j: JobRow) => j.status === "running");
   const active = running[0];
@@ -59,6 +74,11 @@ export function JobDrawer() {
         <div className="job-panel">
           <div className="job-panel-head">
             <b>{t("最近任务")}</b>
+            {stageLabel && (
+              <span className="job-stage" title={t("三个后台任务共用网络与磁盘，自动轮换可让每个都推进")}>
+                {stageLabel}
+              </span>
+            )}
             <span className="spacer" />
             <button className="btn btn-ghost" style={{ height: 22, fontSize: 11 }} onClick={refresh}>
               {t("刷新")}
