@@ -65,7 +65,7 @@ export function LocksPage() {
           } catch {
             setMsg("创建锁失败（同目标已有锁或后端不可达）");
           }
-        }}>新建锁</button>
+        }}>{t("lock.new", lang)}</button>
       </Appbar>
 
       <div className="shell shell-review">
@@ -74,16 +74,16 @@ export function LocksPage() {
             {live && items.length === 0 && (
               <div className="side-note" style={{ margin: "0 8px 6px" }}>当前没有任何锁；自动任务可以直接写入。</div>
             )}
-            <div className="side-title">范围</div>
-            <button className={`nav-item${flt === "all" ? " active" : ""}`} style={{ width: "100%", border: 0, background: "none", textAlign: "left" }} onClick={() => setFlt("all")}>全部<span className="count">{items.length}</span></button>
-            {([["library", "库"], ["dir", "目录"], ["album", "专辑"], ["track", "曲目"], ["field", "字段"]] as const).map(([v, label]) => (
+            <div className="side-title">{t("lock.scope", lang)}</div>
+            <button className={`nav-item${flt === "all" ? " active" : ""}`} style={{ width: "100%", border: 0, background: "none", textAlign: "left" }} onClick={() => setFlt("all")}>{t("lock.all", lang)}<span className="count">{items.length}</span></button>
+            {([["library", t("lock.library", lang)], ["dir", t("lock.dir", lang)], ["album", t("lock.album", lang)], ["track", t("lock.track", lang)], ["field", t("lock.field", lang)]] as const).map(([v, label]) => (
               <button key={v} className={`nav-item${flt === v ? " active" : ""}`} style={{ width: "100%", border: 0, background: "none", textAlign: "left" }} onClick={() => setFlt(v)}>
                 {label}<span className="count">{items.filter((l) => l.scope === v).length}</span>
               </button>
             ))}
             <div className="side-divider" />
-            <div className="side-title">类型</div>
-            {([["business", "业务锁"], ["engine", "引擎锁"], ["selfprotect", "自保护锁"]] as const).map(([v, label]) => (
+            <div className="side-title">{t("lock.type", lang)}</div>
+            {([["business", t("lock.business", lang)], ["engine", t("lock.engine", lang)], ["selfprotect", t("lock.selfprotect", lang)]] as const).map(([v, label]) => (
               <button key={v} className={`nav-item${flt === v ? " active" : ""}`} style={{ width: "100%", border: 0, background: "none", textAlign: "left" }} onClick={() => setFlt(v)}>
                 {label}<span className="count">{items.filter((l) => l.kind === v).length}</span>
               </button>

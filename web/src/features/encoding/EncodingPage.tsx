@@ -86,17 +86,17 @@ export function EncodingPage() {
         </span>
         <div className="spacer" />
         <button className="btn btn-ghost" onClick={() => void q.refetch()} disabled={busy}>
-          重新体检
+          {t("enc.recheck", lang)}
         </button>
         <button className="btn btn-primary" onClick={() => void runFix()} disabled={busy}>
-          {busy ? "修复中…" : `执行修复 ${live ? repairRows.length : 268} 条`}
+          {busy ? "修复中…" : `${t("enc.runFix", lang)} ${repairRows.length}`}
         </button>
       </Appbar>
 
       <div className="shell shell-review">
         <aside className="panel">
           <div className="side-scroll">
-            <div className="side-title">检测结果</div>
+            <div className="side-title">{t("enc.results", lang)}</div>
             {rows.length === 0 && !q.isLoading && (
               <div className="side-note" style={{ margin: "0 8px 6px" }}>{t("enc.empty", lang)}</div>
             )}
@@ -133,7 +133,7 @@ export function EncodingPage() {
               </div>
               <div className="side-note" style={{ padding: "10px 0 0", margin: 0 }}>
                 {live
-                  ? `已体检 ${q.data?.scanned ?? 0} 首；歧义样本不会被自动修改。`
+                  ? `${t("enc.scanned", lang).replace("{n}", String(q.data?.scanned ?? 0))}`
                   : "命中率 14%。歧义样本不会被自动修改。"}
               </div>
             </div>
@@ -141,13 +141,13 @@ export function EncodingPage() {
             <div className="side-divider" />
             <div className="side-title">筛选</div>
             <a className={`nav-item${filter === "all" ? " active" : ""}`} href="/encoding" onClick={(e) => { e.preventDefault(); setFilter("all"); }}>
-              全部<span className="count">{rows.length}</span>
+              {t("common.all", lang)}<span className="count">{rows.length}</span>
             </a>
             <a className={`nav-item${filter === "repair" ? " active" : ""}`} href="/encoding" onClick={(e) => { e.preventDefault(); setFilter("repair"); }}>
-              高置信<span className="count">{repairRows.length}</span>
+              {t("enc.highConf", lang)}<span className="count">{repairRows.length}</span>
             </a>
             <a className={`nav-item warn${filter === "ambiguous" ? " active" : ""}`} href="/encoding" onClick={(e) => { e.preventDefault(); setFilter("ambiguous"); }}>
-              待确认<span className="count">{ambiguous}</span>
+              {t("nav.pending", lang)}<span className="count">{ambiguous}</span>
             </a>
           </div>
         </aside>
@@ -192,16 +192,16 @@ export function EncodingPage() {
 
           <div className="table-foot">
             <span>
-              将修改 <b style={{ color: "var(--text)" }}>{repairRows.length}</b> 条
+              {t("enc.willModify", lang).replace("{n}", String(repairRows.length))}
             </span>
-            <span>跳过 {ambiguous} 条（歧义）</span>
+            <span>{t("enc.skipAmbiguous", lang).replace("{n}", String(ambiguous))}</span>
             <span className="spacer" />
             <span>执行前自动为每个文件写快照，可整批回退</span>
           </div>
         </main>
 
         <aside className="panel" style={{ overflow: "auto" }}>
-          <div className="section-title" style={{ margin: "14px 12px 6px" }}>安全规则</div>
+          <div className="section-title" style={{ margin: "14px 12px 6px" }}>{t("enc.rules", lang)}</div>
           <div style={{ padding: "0 12px" }}>
             {RULES.map(([b, s]) => (
               <div className="ru-item" key={b}>
@@ -218,9 +218,9 @@ export function EncodingPage() {
             ))}
           </div>
 
-          <div className="section-title" style={{ margin: "16px 12px 6px" }}>执行后</div>
+          <div className="section-title" style={{ margin: "16px 12px 6px" }}>{t("enc.after", lang)}</div>
           <div style={{ padding: "0 12px" }}>
-            <div className="kv"><span>生成版本</span><b>每首 1 条</b></div>
+            <div className="kv"><span>{t("enc.versionPerTrack", lang)}</span><b>{t("enc.versionPerTrack", lang)}</b></div>
             <div className="kv"><span>可回退</span><b style={{ color: "var(--success)" }}>是</b></div>
             <div className="kv"><span>预计耗时</span><b>{live ? "随文件数增长" : "约 40 秒"}</b></div>
           </div>
