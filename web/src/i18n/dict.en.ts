@@ -834,3 +834,32 @@ Object.assign(EN, {
 Object.assign(EN, {
   "指纹计算完成": "Fingerprint scan finished"
 });
+
+Object.assign(EN, {
+  "音频指纹": "Fingerprints",
+  "内嵌 AcoustID": "Embedded AcoustID",
+  "内容指纹": "Content fingerprint",
+  "读不到文件": "File not readable",
+  "重新计算指纹": "Recompute fingerprints",
+  "后台持续处理：新入库的曲目会自动排队，不用手动触发。": "Runs continuously in the background; new tracks queue automatically, no manual trigger needed.",
+  "确定重复": "Confirmed duplicate",
+  "疑似重复": "Suspected duplicate",
+  "重新分组": "Regroup",
+  "已重新分组：确定重复按指纹，疑似重复按标题+艺术家": "Regrouped: exact duplicates by fingerprint, suspected duplicates by title+artist",
+  "按音频指纹聚合，字节完全相同": "Grouped by audio fingerprint, byte-identical",
+  "按音频指纹聚合：指纹完全相同才归为一组，可放心删除多余副本。": "Grouped by fingerprint: only byte-identical files group together; extra copies can be safely deleted.",
+  "指纹完全相同（确定重复）· 指纹 {fp} · 合计 {size} MB": "Fingerprint identical (confirmed) · fp {fp} · {size} MB total",
+  "按标题+艺术家聚合：可能是同一首的不同版本/不同编码，删除前请试听确认。": "Grouped by title+artist: could be different versions or encodings of the same song; audition before deleting.",
+  "AcoustID 指纹查询": "AcoustID lookup",
+  "保存 AcoustID 配置": "Save AcoustID config",
+  "还没配置 key：查询会直接返回「未配置」，不会静默失败。": "No key configured yet: lookups return \"not configured\" instead of failing silently.",
+  "归档": "Archive",
+  "最新": "Latest"
+});
+
+Object.assign(EN, {
+  "确定 {a} 组 · 疑似 {b} 组 · 只报告，不自动删": "Confirmed {a} · suspected {b} · report only, never auto-delete",
+  "删除永远走回收区，30 天内可恢复。": "Deletions always go to trash and are recoverable for 30 days.",
+  "只建议": "Suggest only",
+  "归档": "Archive"
+});

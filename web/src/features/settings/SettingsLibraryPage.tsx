@@ -116,7 +116,7 @@ export function SettingsLibraryPage() {
               <button key={l} className={level === l ? "on" : ""} onClick={() => saveLevel(l)}>{l}</button>
             ))}
           </span></div>
-          <span className="val">{level === "L0" ? "只建议" : level === "L1" ? t("只补空") : level === "L2" ? t("写入") : "归档"}</span>
+          <span className="val">{level === "L0" ? t("只建议") : level === "L1" ? t("只补空") : level === "L2" ? t("写入") : t("归档")}</span>
         </div>
         <div className="row">
           <span className="label">{t("只读", lang)}{t("不允许任何写入", lang)}</span>

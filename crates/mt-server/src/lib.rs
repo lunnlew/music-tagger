@@ -638,6 +638,8 @@ async fn api_acoustid_config_get(State(st): State<AppState>) -> Response {
     Json(serde_json::json!({
         "enabled": cfg.enabled,
         "has_key": !cfg.api_key.trim().is_empty(),
+        // env = 由环境变量提供（界面改动不会覆盖），db = 存在数据库里
+        "source": acoustid::config_source(),
         // 只回显尾部 4 位，避免密钥泄漏到前端日志
         "key_hint": if cfg.api_key.len() > 4 {
             format!("…{}", &cfg.api_key[cfg.api_key.len() - 4..])

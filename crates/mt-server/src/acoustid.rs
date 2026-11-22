@@ -42,11 +42,44 @@ fn set_pref(conn: &Connection, key: &str, value: &str) -> Result<(), rusqlite::E
     Ok(())
 }
 
+/// 环境变量（优先级高于数据库，便于容器/CI 部署）：
+/// - `MT_ACOUSTID_KEY`：API key
+/// - `MT_ACOUSTID_ENABLED`：1/0/true/false
+pub fn env_override() -> Option<Config> {
+    let key = std::env::var("MT_ACOUSTID_KEY").ok().filter(|s| !s.trim().is_empty());
+    let enabled = std::env::var("MT_ACOUSTID_ENABLED").ok();
+    if key.is_none() && enabled.is_none() {
+        return None;
+    }
+    let enabled = enabled
+        .as_deref()
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+        .unwrap_or(true); // 只给了 key 时默认视为启用
+    Some(Config {
+        enabled,
+        api_key: key.unwrap_or_default(),
+    })
+}
+
 pub fn load(conn: &Connection) -> Config {
-    Config {
+    let db = Config {
         enabled: get_pref(conn, KEY_ENABLED).as_deref() == Some("1"),
         api_key: get_pref(conn, KEY_KEY).unwrap_or_default(),
+    };
+    match env_override() {
+        // 环境变量给了 key：以它为准；没给 key 只给了开关，则沿用库里的 key
+        Some(env) if !env.api_key.is_empty() => env,
+        Some(env) => Config {
+            enabled: env.enabled,
+            api_key: db.api_key,
+        },
+        None => db,
     }
+}
+
+/// 配置来源：env 时界面应提示「由环境变量提供」，避免用户改了没生效
+pub fn config_source() -> &'static str {
+    if env_override().is_some() { "env" } else { "db" }
 }
 
 pub fn save(conn: &Connection, cfg: &Config) -> Result<(), rusqlite::Error> {
