@@ -7,7 +7,7 @@
 
 use rusqlite::Connection;
 
-pub const LATEST: i32 = 5;
+pub const LATEST: i32 = 6;
 
 fn migrations() -> Vec<&'static str> {
     vec![
@@ -16,6 +16,7 @@ fn migrations() -> Vec<&'static str> {
         M3_DURATION,
         M4_DELETE_NONOTIFY,
         M5_TAG_IDS,
+        M6_FINGERPRINT,
     ]
 }
 
@@ -169,6 +170,22 @@ CREATE TABLE preference (
 );
 "#;
 
+/// 音频指纹：后台持续性任务写入，供精确去重与「同一录音」判定。
+const M6_FINGERPRINT: &str = r#"
+CREATE TABLE IF NOT EXISTS fingerprint (
+  track_id INTEGER PRIMARY KEY REFERENCES track(id) ON DELETE CASCADE,
+  -- acoustid: 文件里已有的 AcoustID/Chromaprint；content: 本机算的内容指纹
+  kind TEXT NOT NULL,
+  fp TEXT NOT NULL,
+  source_bytes INTEGER NOT NULL DEFAULT 0,
+  computed_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+
+CREATE INDEX IF NOT EXISTS idx_fingerprint_fp ON fingerprint(fp);
+
+CREATE INDEX IF NOT EXISTS idx_track_fp_status ON track(fp_status);
+"#;
+
 #[derive(Debug, thiserror::Error)]
 pub enum MigrateError {
     #[error("数据库版本 {0} 高于程序支持的 {1}，需先升级程序")]
@@ -246,7 +263,7 @@ CREATE TABLE notification (
 CREATE INDEX idx_notification_read ON notification(read_at, id);
 "#;
 
-pub const ALL_TABLES: [&str; 17] = [
+pub const ALL_TABLES: [&str; 18] = [
     "library",
     "library_root",
     "track",
@@ -264,6 +281,7 @@ pub const ALL_TABLES: [&str; 17] = [
     "preference",
     "trash",
     "notification",
+    "fingerprint",
 ];
 
 #[cfg(test)]

@@ -4,7 +4,7 @@ import { Appbar } from "../../components/Appbar";
 import { SmartBack } from "../../components/SmartBack";
 import { t, useLang } from "../../i18n";
 import { Statusbar } from "../../components/Statusbar";
-import { ApiError, jobsApi, type JobRow } from "../../api/client";
+import { fingerprintApi, ApiError, jobsApi, type JobRow } from "../../api/client";
 const FILES: any[] = [];
 
 const fmtTime = (sec: number) => {
@@ -18,6 +18,13 @@ export function JobsPage() {
   const lang = useLang();
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["jobs"], queryFn: jobsApi.list, retry: 1 });
+  // 指纹后台任务进度（每 10s 刷新）
+  const fp = useQuery({
+    queryKey: ["fingerprint-state"],
+    queryFn: fingerprintApi.state,
+    refetchInterval: 10000,
+    retry: 0,
+  });
   const live = q.data !== undefined;
   const jobs: JobRow[] = q.data?.items ?? [];
   const [selId, setSelId] = useState<number | null>(null);
@@ -188,6 +195,38 @@ export function JobsPage() {
         </main>
 
         <aside className="panel">
+          <div className="section-title" style={{ margin: "12px 12px 6px" }}>{t("音频指纹", lang)}</div>
+          <div style={{ padding: "0 12px 6px" }}>
+            <div className="kv">
+              <span>{t("已完成", lang)}</span>
+              <b>{fp.data ? `${fp.data.done} / ${fp.data.done + fp.data.pending}` : "—"}</b>
+            </div>
+            <div className="kv">
+              <span>{t("内嵌 AcoustID", lang)}</span>
+              <b>{fp.data?.acoustid ?? "—"}</b>
+            </div>
+            <div className="kv">
+              <span>{t("内容指纹", lang)}</span>
+              <b>{fp.data?.content ?? "—"}</b>
+            </div>
+            <div className="kv">
+              <span>{t("读不到文件", lang)}</span>
+              <b>{fp.data?.missing ?? "—"}</b>
+            </div>
+            <button
+              className="btn btn-ghost"
+              style={{ width: "100%", justifyContent: "center", marginTop: 6, height: 26, fontSize: 12 }}
+              onClick={() => {
+                void fingerprintApi.rescan().then(() => void fp.refetch());
+              }}
+            >
+              {t("重新计算指纹", lang)}
+            </button>
+            <div className="side-note" style={{ marginTop: 6 }}>
+              {t("后台持续处理：新入库的曲目会自动排队，不用手动触发。", lang)}
+            </div>
+          </div>
+
           <div className="section-title" style={{ margin: "12px 12px 6px" }}>{t("本次任务", lang)}</div>
           <div style={{ padding: "0 12px" }}>
             <div className="kv"><span>{t("状态", lang)}</span><b>{live ? sel?.status ?? "—" : "running"}</b></div>

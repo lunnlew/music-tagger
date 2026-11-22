@@ -1,0 +1,311 @@
+//! 音频指纹：后台持续性任务。
+//!
+//! 两种指纹来源：
+//! - `acoustid`：文件里本来就带着 AcoustID / Chromaprint 指纹（真实库里不少 flac 有），
+//!   直接取用，不再重算；
+//! - `content`：本机算的内容指纹（文件头 256KB + 尾 256KB + 文件大小 的 FNV-1a 64）。
+//!   它不是声学指纹（没做解码/重采样），但足以判定「字节级同一录音」，用于精确去重。
+//!
+//! 明确的能力边界：没有实现 Chromaprint 声学指纹，因此「同一录音的不同编码」
+//! （如 flac 与 320k mp3）不会被 content 指纹判为同一首。
+
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+
+use rusqlite::{Connection, params};
+
+/// 内容指纹取样大小（头尾各取这么多字节）
+const SAMPLE: u64 = 256 * 1024;
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct FpState {
+    pub done: i64,
+    pub pending: i64,
+    pub missing: i64,
+    pub acoustid: i64,
+    pub content: i64,
+}
+
+#[derive(Debug, Default, Clone, serde::Serialize)]
+pub struct FpBatch {
+    pub computed: i64,
+    pub acoustid: i64,
+    pub content: i64,
+    pub missing: i64,
+}
+
+/// 当前指纹进度。
+pub fn state(conn: &Connection) -> Result<FpState, rusqlite::Error> {
+    let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap_or(0) };
+    Ok(FpState {
+        done: count("SELECT count(*) FROM fingerprint"),
+        pending: count(
+            "SELECT count(*) FROM track
+             WHERE fp_status IS NULL OR fp_status = 'pending' OR fp_status = 'none'",
+        ),
+        missing: count("SELECT count(*) FROM fingerprint WHERE kind = 'missing'"),
+        acoustid: count("SELECT count(*) FROM fingerprint WHERE kind = 'acoustid'"),
+        content: count("SELECT count(*) FROM fingerprint WHERE kind = 'content'"),
+    })
+}
+
+/// 把所有曲目重新标记为待算（用于「重新计算指纹」）。
+pub fn enqueue_all(conn: &Connection) -> Result<usize, rusqlite::Error> {
+    conn.execute("DELETE FROM fingerprint", [])?;
+    let n = conn.execute("UPDATE track SET fp_status = 'pending'", [])?;
+    Ok(n)
+}
+
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in bytes {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+/// 文件内容指纹：头尾取样 + 文件大小，避免整文件读取。
+fn content_fp(path: &Path) -> std::io::Result<(String, u64)> {
+    let mut f = std::fs::File::open(path)?;
+    let size = f.metadata()?.len();
+    let mut buf = Vec::with_capacity((SAMPLE * 2) as usize);
+    let head = size.min(SAMPLE);
+    let mut head_buf = vec![0u8; head as usize];
+    f.read_exact(&mut head_buf)?;
+    buf.extend_from_slice(&head_buf);
+    if size > SAMPLE * 2 {
+        f.seek(SeekFrom::Start(size - SAMPLE))?;
+        let mut tail = vec![0u8; SAMPLE as usize];
+        f.read_exact(&mut tail)?;
+        buf.extend_from_slice(&tail);
+    }
+    buf.extend_from_slice(&size.to_le_bytes());
+    Ok((format!("c:{:016x}", fnv1a64(&buf)), size))
+}
+
+/// 从已入库的标签里取 AcoustID / Chromaprint 指纹。
+fn tag_fingerprint(conn: &Connection, track_id: i64) -> Option<String> {
+    let extras: String = conn
+        .query_row(
+            "SELECT extras_json FROM tag WHERE track_id = ?1",
+            params![track_id],
+            |r| r.get(0),
+        )
+        .ok()?;
+    let v: serde_json::Value = serde_json::from_str(&extras).ok()?;
+    let obj = v.as_object()?;
+    for (k, val) in obj {
+        let key = k.to_ascii_uppercase();
+        if key.contains("ACOUSTID") || key.contains("CHROMAPRINT") || key.contains("FINGERPRINT") {
+            if let Some(s) = val.as_str() {
+                let s = s.trim();
+                // 忽略占位值
+                if s.len() >= 16 {
+                    return Some(format!("a:{:016x}", fnv1a64(s.as_bytes())));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn track_path(
+    conn: &Connection,
+    track_id: i64,
+    music_dir: Option<&Path>,
+) -> Option<(String, PathBuf)> {
+    let rel: String = conn
+        .query_row(
+            "SELECT rel_path FROM track WHERE id = ?1",
+            params![track_id],
+            |r| r.get(0),
+        )
+        .ok()?;
+    let base: String = conn
+        .query_row(
+            "SELECT l.base_dir FROM library l JOIN track t ON t.library_id = l.id WHERE t.id = ?1",
+            params![track_id],
+            |r| r.get(0),
+        )
+        .unwrap_or_else(|_| {
+            music_dir
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        });
+    if base.is_empty() {
+        return Some((rel.clone(), PathBuf::from(rel)));
+    }
+    Some((rel.clone(), Path::new(&base).join(rel)))
+}
+
+/// 处理一批待算指纹的曲目；返回本批统计。
+pub fn run_batch(
+    conn: &Connection,
+    music_dir: Option<&Path>,
+    limit: i64,
+) -> Result<FpBatch, rusqlite::Error> {
+    let ids: Vec<i64> = {
+        let mut stmt = conn.prepare(
+            "SELECT id FROM track
+             WHERE fp_status IS NULL OR fp_status = 'pending' OR fp_status = 'none'
+             ORDER BY id LIMIT ?1",
+        )?;
+        let it = stmt.query_map(params![limit], |r| r.get(0))?;
+        it.filter_map(Result::ok).collect()
+    };
+    let mut rep = FpBatch::default();
+    if ids.is_empty() {
+        return Ok(rep);
+    }
+
+    let tx = conn.unchecked_transaction()?;
+    for id in ids {
+        // 1) 文件里自带指纹优先
+        let (kind, fp, size) = match tag_fingerprint(&tx, id) {
+            Some(fp) => ("acoustid", fp, 0u64),
+            None => match track_path(&tx, id, music_dir) {
+                Some((_rel, path)) if path.exists() => match content_fp(&path) {
+                    Ok((fp, size)) => ("content", fp, size),
+                    Err(_) => ("missing", String::new(), 0),
+                },
+                _ => ("missing", String::new(), 0),
+            },
+        };
+        let status = match kind {
+            "acoustid" => "acoustid",
+            "content" => "content",
+            _ => "missing",
+        };
+        tx.execute(
+            "INSERT INTO fingerprint (track_id, kind, fp, source_bytes, computed_at)
+             VALUES (?1, ?2, ?3, ?4, unixepoch())
+             ON CONFLICT(track_id) DO UPDATE SET
+               kind = excluded.kind, fp = excluded.fp,
+               source_bytes = excluded.source_bytes, computed_at = excluded.computed_at",
+            params![id, kind, fp, size as i64],
+        )?;
+        tx.execute(
+            "UPDATE track SET fp_status = ?2 WHERE id = ?1",
+            params![id, status],
+        )?;
+        rep.computed += 1;
+        match kind {
+            "acoustid" => rep.acoustid += 1,
+            "content" => rep.content += 1,
+            _ => rep.missing += 1,
+        }
+    }
+    tx.commit()?;
+    Ok(rep)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::current_dir()
+            .unwrap()
+            .join("target")
+            .join("tmp-test")
+            .join(format!("fp-{name}"));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn setup(dir: &Path) -> Connection {
+        let conn = mt_db::open_migrated(dir.join("t.db")).unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', ?1)",
+            params![dir.to_string_lossy()],
+        )
+        .unwrap();
+        conn
+    }
+
+    #[test]
+    fn content_fingerprint_is_stable_and_distinct() {
+        let d = tmp("content");
+        let mut conn = setup(&d);
+        for (id, name, body) in [
+            (1, "a.flac", b"A".repeat(1000)),
+            (2, "b.flac", b"B".repeat(1000)),
+        ] {
+            let p = d.join(name);
+            let mut f = std::fs::File::create(&p).unwrap();
+            f.write_all(&body).unwrap();
+            conn.execute(
+                "INSERT INTO track (id, library_id, rel_path, path_key, file_size, mtime, duration_sec, last_seen_at)
+                 VALUES (?1, 1, ?2, ?2, ?3, 1, 0, 1)",
+                params![id, name, body.len() as i64],
+            )
+            .unwrap();
+        }
+        let rep = run_batch(&conn, Some(&d), 10).unwrap();
+        assert_eq!(rep.content, 2);
+        let fp = |id: i64| -> String {
+            conn.query_row(
+                "SELECT fp FROM fingerprint WHERE track_id=?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_ne!(fp(1), fp(2), "不同内容应得到不同指纹");
+        // 再算一次结果一致（幂等）
+        let before = fp(1);
+        enqueue_all(&conn).unwrap();
+        run_batch(&conn, Some(&d), 10).unwrap();
+        assert_eq!(before, fp(1));
+
+        let st = state(&conn).unwrap();
+        assert_eq!(st.done, 2);
+        assert_eq!(st.pending, 0);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn embedded_acoustid_is_preferred() {
+        let d = tmp("acoustid");
+        let mut conn = setup(&d);
+        conn.execute(
+            "INSERT INTO track (id, library_id, rel_path, path_key, file_size, mtime, duration_sec, last_seen_at)
+             VALUES (1, 1, 'a.flac', 'a.flac', 10, 1, 0, 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tag (track_id, title, extras_json, tags_hash)
+             VALUES (1, 'T', '{\"ACOUSTID_FINGERPRINT\":\"AQADtEmiSJKSKUlJSUlJSUlJSUlJ\"}', 'h')",
+            [],
+        )
+        .unwrap();
+        let rep = run_batch(&conn, Some(&d), 10).unwrap();
+        assert_eq!(rep.acoustid, 1);
+        let (kind, fp): (String, String) = conn
+            .query_row(
+                "SELECT kind, fp FROM fingerprint WHERE track_id=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(kind, "acoustid");
+        assert!(fp.starts_with("a:"));
+
+        // 文件不存在且没有内嵌指纹 → missing
+        conn.execute(
+            "INSERT INTO track (id, library_id, rel_path, path_key, file_size, mtime, duration_sec, last_seen_at)
+             VALUES (2, 1, 'gone.flac', 'gone.flac', 10, 1, 0, 1)",
+            [],
+        )
+        .unwrap();
+        let rep2 = run_batch(&conn, Some(&d), 10).unwrap();
+        assert_eq!(rep2.missing, 1);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(d);
+    }
+}

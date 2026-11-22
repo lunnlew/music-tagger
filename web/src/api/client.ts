@@ -530,6 +530,14 @@ export const reviewApi = {
     }),
 };
 
+export const fingerprintApi = {
+  state: () =>
+    api<{ done: number; pending: number; missing: number; acoustid: number; content: number }>(
+      "/api/fingerprint/state",
+    ),
+  rescan: () => api<{ ok: boolean; queued: number }>("/api/fingerprint/scan", { method: "POST" }),
+};
+
 export const jobsApi = {
   get: (id: number) => api<JobDto>(`/api/jobs/${id}`),
   list: () => api<{ items: JobRow[] }>("/api/jobs"),

@@ -6,6 +6,7 @@ mod auth;
 mod automation;
 mod duplicates;
 mod encoding_scan;
+mod fingerprint;
 mod io;
 mod jobs;
 mod libraries;
@@ -311,6 +312,9 @@ async fn job_resume(State(st): State<AppState>, AxumPath(id): AxumPath<i32>) -> 
 
 async fn job_cancel(State(st): State<AppState>, AxumPath(id): AxumPath<i32>) -> StatusCode {
     st.jobs.cancel(id);
+    if let Ok(conn) = st.db.lock() {
+        let _ = notify::push(&conn, "warn", "任务已取消", Some(&format!("任务 #{id}")));
+    }
     // 后台扫描线程每 20 个文件检查一次该标记，置位后尽快退出
     if let Some(flag) = st.cancel.lock().unwrap().get(&(id as i64)) {
         flag.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -609,6 +613,22 @@ async fn api_put_cover(
         "note": if note.is_empty() { serde_json::Value::Null } else { serde_json::Value::String(note) },
     }))
     .into_response()
+}
+
+async fn api_fp_state(State(st): State<AppState>) -> Response {
+    let conn = st.db.lock().unwrap();
+    match fingerprint::state(&conn) {
+        Ok(s) => Json(s).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+async fn api_fp_rescan(State(st): State<AppState>) -> Response {
+    let conn = st.db.lock().unwrap();
+    match fingerprint::enqueue_all(&conn) {
+        Ok(n) => Json(serde_json::json!({ "ok": true, "queued": n })).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -1889,6 +1909,8 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/tracks/{id}/cover/embed", post(api_embed_cover))
         .route("/api/tracks/{id}/cover/embedded", get(api_embedded_cover))
+        .route("/api/fingerprint/state", get(api_fp_state))
+        .route("/api/fingerprint/scan", post(api_fp_rescan))
         .route("/api/tracks/{id}/cover/history", get(api_cover_history))
         .route("/api/tracks/{id}/cover/restore", post(api_restore_cover))
         .route("/api/me", get(api_me))
@@ -2104,7 +2126,17 @@ pub async fn run_server(
                         library_id: None,
                     },
                 ) {
-                    Ok(job_id) => tracing::info!(job_id, "auto scan started"),
+                    Ok(job_id) => {
+                        tracing::info!(job_id, "auto scan started");
+                        if let Ok(conn) = st.db.lock() {
+                            let _ = notify::push(
+                                &conn,
+                                "info",
+                                "自动扫描已启动",
+                                Some(&format!("任务 #{job_id}")),
+                            );
+                        }
+                    }
                     Err(_) => tracing::warn!("auto scan could not start (no root?)"),
                 }
                 let conn = st.db.lock().unwrap();
@@ -2113,6 +2145,67 @@ pub async fn run_server(
                      ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
                     params![now.to_string()],
                 );
+            }
+        });
+    }
+
+    // 音频指纹后台任务：持续把待算曲目算完；空闲时低频轮询，不阻塞任何请求
+    {
+        let db = state.db.clone();
+        let music = state.music_dir.clone();
+        std::thread::spawn(move || {
+            let mut job_id: Option<i64> = None;
+            loop {
+                let batch = {
+                    let conn = match db.lock() {
+                        Ok(c) => c,
+                        Err(_) => {
+                            std::thread::sleep(std::time::Duration::from_secs(5));
+                            continue;
+                        }
+                    };
+                    fingerprint::run_batch(&conn, music.as_deref(), 50).ok()
+                };
+                let Some(batch) = batch else {
+                    std::thread::sleep(std::time::Duration::from_secs(5));
+                    continue;
+                };
+                if batch.computed == 0 {
+                    // 没有待处理项：把任务标记为已完成，休眠后再看有没有新曲目
+                    if let Some(id) = job_id.take() {
+                        if let Ok(conn) = db.lock() {
+                            let _ = conn.execute(
+                                "UPDATE job SET status='done', heartbeat_at=unixepoch() WHERE id=?1",
+                                params![id],
+                            );
+                        }
+                    }
+                    std::thread::sleep(std::time::Duration::from_secs(20));
+                    continue;
+                }
+                if let Ok(conn) = db.lock() {
+                    let st = fingerprint::state(&conn).ok();
+                    if let Some(st) = st {
+                        let id = match job_id {
+                            Some(id) => id,
+                            None => {
+                                let _ = conn.execute(
+                                    "INSERT INTO job (kind, status, progress, total, heartbeat_at)
+                                     VALUES ('fingerprint', 'running', 0, 0, unixepoch())",
+                                    [],
+                                );
+                                let id = conn.last_insert_rowid();
+                                job_id = Some(id);
+                                id
+                            }
+                        };
+                        let _ = conn.execute(
+                            "UPDATE job SET status='running', progress=?1, total=?2, heartbeat_at=unixepoch()
+                             WHERE id=?3",
+                            params![st.done, st.done + st.pending, id],
+                        );
+                    }
+                }
             }
         });
     }
