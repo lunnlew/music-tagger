@@ -100,15 +100,14 @@ fn tag_fingerprint(conn: &Connection, track_id: i64) -> Option<String> {
     let obj = v.as_object()?;
     for (k, val) in obj {
         let key = k.to_ascii_uppercase();
-        if key.contains("ACOUSTID") || key.contains("CHROMAPRINT") || key.contains("FINGERPRINT") {
-            if let Some(s) = val.as_str() {
+        if (key.contains("ACOUSTID") || key.contains("CHROMAPRINT") || key.contains("FINGERPRINT"))
+            && let Some(s) = val.as_str() {
                 let s = s.trim();
                 // 忽略占位值
                 if s.len() >= 16 {
                     return Some(format!("a:{:016x}", fnv1a64(s.as_bytes())));
                 }
             }
-        }
     }
     None
 }
@@ -199,6 +198,7 @@ fn chromaprint_fp(path: &Path) -> Option<(String, i64, i64)> {
 }
 
 /// 两个 Chromaprint 指纹的汉明距离比例（0..1）。AcoustID 判定同一录音一般 < 0.35。
+#[allow(dead_code)]
 fn cp_distance(a: &str, b: &str) -> Option<f32> {
     let av: Vec<u32> = a.split(',').filter_map(|x| x.parse().ok()).collect();
     let bv: Vec<u32> = b.split(',').filter_map(|x| x.parse().ok()).collect();
@@ -327,7 +327,7 @@ mod tests {
     #[test]
     fn content_fingerprint_is_stable_and_distinct() {
         let d = tmp("content");
-        let mut conn = setup(&d);
+        let conn = setup(&d);
         for (id, name, body) in [
             (1, "a.flac", b"A".repeat(1000)),
             (2, "b.flac", b"B".repeat(1000)),
@@ -369,7 +369,7 @@ mod tests {
     #[test]
     fn embedded_acoustid_is_preferred() {
         let d = tmp("acoustid");
-        let mut conn = setup(&d);
+        let conn = setup(&d);
         conn.execute(
             "INSERT INTO track (id, library_id, rel_path, path_key, file_size, mtime, duration_sec, last_seen_at)
              VALUES (1, 1, 'a.flac', 'a.flac', 10, 1, 0, 1)",

@@ -123,7 +123,9 @@ pub fn exact_groups(conn: &Connection, limit: i64) -> Result<Vec<ExactGroup>, ru
 /// 用标准 Chromaprint 指纹做「同一录音」判定：汉明距离比例 < 0.35 视为同一首。
 /// 这样 flac 与 320k mp3 也能被认出来（内容指纹做不到）。
 pub fn acoustic_groups(conn: &Connection, limit: i64) -> Result<Vec<ExactGroup>, rusqlite::Error> {
-    let rows: Vec<(i64, String, String, String, Option<String>, Option<String>)> = conn
+    // 一行：曲目 id、相对路径、指纹、指纹类型、标题、艺术家
+    type AcousticRow = (i64, String, String, String, Option<String>, Option<String>);
+    let rows: Vec<AcousticRow> = conn
         .prepare(
             "SELECT t.id, t.rel_path, f.fp, f.kind, g.title, g.artist
              FROM fingerprint f
@@ -213,7 +215,7 @@ pub fn acoustic_groups(conn: &Connection, limit: i64) -> Result<Vec<ExactGroup>,
             artist: rows[idxs[0]].5.clone().unwrap_or_default(),
         });
     }
-    out.sort_by(|a, b| b.count.cmp(&a.count));
+    out.sort_by_key(|x| std::cmp::Reverse(x.count));
     out.truncate(limit as usize);
     Ok(out)
 }
@@ -269,7 +271,7 @@ mod tests {
             .join("target/tmp-test/mt-dup-exact");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let mut conn = mt_db::open_migrated(dir.join("t.db")).unwrap();
+        let conn = mt_db::open_migrated(dir.join("t.db")).unwrap();
         conn.execute(
             "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/m')",
             [],

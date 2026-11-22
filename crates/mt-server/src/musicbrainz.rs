@@ -166,8 +166,8 @@ pub fn proposals(
 ) -> Vec<Proposal> {
     let mut out = Vec::new();
     let same = |a: Option<&str>, b: &str| a.map(|x| x.trim()) == Some(b.trim());
-    if let Some(t) = mb.title.as_deref().filter(|t| !t.trim().is_empty()) {
-        if !same(current_title, t) {
+    if let Some(t) = mb.title.as_deref().filter(|t| !t.trim().is_empty())
+        && !same(current_title, t) {
             out.push(Proposal {
                 field: "title".into(),
                 from: current_title.map(|s| s.to_string()),
@@ -175,9 +175,8 @@ pub fn proposals(
                 source: "musicbrainz".into(),
             });
         }
-    }
-    if let Some(a) = mb.artist.as_deref().filter(|t| !t.trim().is_empty()) {
-        if !same(current_artist, a) {
+    if let Some(a) = mb.artist.as_deref().filter(|t| !t.trim().is_empty())
+        && !same(current_artist, a) {
             out.push(Proposal {
                 field: "artist".into(),
                 from: current_artist.map(|s| s.to_string()),
@@ -185,9 +184,8 @@ pub fn proposals(
                 source: "musicbrainz".into(),
             });
         }
-    }
-    if let Some(al) = mb.album.as_deref().filter(|t| !t.trim().is_empty()) {
-        if !same(current_album, al) {
+    if let Some(al) = mb.album.as_deref().filter(|t| !t.trim().is_empty())
+        && !same(current_album, al) {
             out.push(Proposal {
                 field: "album".into(),
                 from: current_album.map(|s| s.to_string()),
@@ -195,9 +193,8 @@ pub fn proposals(
                 source: "musicbrainz".into(),
             });
         }
-    }
-    if let Some(y) = mb.year {
-        if current_year != Some(y) {
+    if let Some(y) = mb.year
+        && current_year != Some(y) {
             out.push(Proposal {
                 field: "year".into(),
                 from: current_year.map(|v| v.to_string()),
@@ -205,11 +202,11 @@ pub fn proposals(
                 source: "musicbrainz".into(),
             });
         }
-    }
     out
 }
 
 /// 供测试/诊断：缓存路径是否存在（避免误判"没缓存"）
+#[allow(dead_code)]
 pub fn cache_dir_hint(_data_dir: &Path) -> &'static str {
     "preference 表：mb.recording.<id>"
 }

@@ -306,15 +306,18 @@ pub fn cache_usable(cached: &Cached, fp_hash: &str, stored_fp_hash: &str, now: i
 }
 
 /// 结果缓存键（同一曲目只查一次，除非强制刷新）
+#[allow(dead_code)]
 fn result_key(track_id: i64) -> String {
     format!("acoustid.result.{track_id}")
 }
 
+#[allow(dead_code)]
 pub fn cached_result(conn: &Connection, track_id: i64) -> Option<LookupResult> {
-    let raw = get_pref(&conn, &result_key(track_id))?;
+    let raw = get_pref(conn, &result_key(track_id))?;
     serde_json::from_str(&raw).ok()
 }
 
+#[allow(dead_code)]
 pub fn store_result(
     conn: &Connection,
     track_id: i64,
@@ -327,6 +330,7 @@ pub fn store_result(
 /// AcoustID 的 fingerprint 参数只接受 fpcalc 默认输出的「压缩」格式，
 /// 不接受 -raw 的整数序列（会返回 invalid fingerprint）。
 /// 所以查询时对文件重跑一次 fpcalc（不带 -raw）。
+#[allow(dead_code)]
 fn fpcalc_compressed(path: &Path) -> Option<String> {
     let out = std::process::Command::new("fpcalc")
         .arg("-json")
@@ -345,6 +349,7 @@ fn fpcalc_compressed(path: &Path) -> Option<String> {
 }
 
 /// 曲目文件绝对路径（用于现场跑 fpcalc）
+#[allow(dead_code)]
 fn track_file(conn: &Connection, track_id: i64) -> Option<std::path::PathBuf> {
     let (rel, base): (String, String) = conn
         .query_row(
@@ -383,8 +388,8 @@ pub fn lookup(conn: &Connection, track_id: i64, force: bool) -> Result<LookupRes
         .unwrap_or(0);
 
     // 1) 本地缓存：指纹一致且未过期就直接复用，避免反复打第三方服务
-    if !force {
-        if let Some(cached) = cache_get(conn, track_id) {
+    if !force
+        && let Some(cached) = cache_get(conn, track_id) {
             let stored: String = conn
                 .query_row(
                     "SELECT fp_hash FROM acoustid_cache WHERE track_id = ?1",
@@ -395,11 +400,10 @@ pub fn lookup(conn: &Connection, track_id: i64, force: bool) -> Result<LookupRes
             if cache_usable(&cached, &fp_hash, &stored, now) {
                 match cached.status.as_str() {
                     "hit" => {
-                        if let Some(p) = cached.payload.as_deref() {
-                            if let Ok(hit) = serde_json::from_str::<LookupResult>(p) {
+                        if let Some(p) = cached.payload.as_deref()
+                            && let Ok(hit) = serde_json::from_str::<LookupResult>(p) {
                                 return Ok(hit);
                             }
-                        }
                     }
                     "miss" => {
                         return Err("AcoustID 没有匹配结果（已缓存，7 天内不重复请求）".into());
@@ -408,7 +412,6 @@ pub fn lookup(conn: &Connection, track_id: i64, force: bool) -> Result<LookupRes
                 }
             }
         }
-    }
 
     // 2) 真正请求（全局限流，防止把配额打光）
     // 压缩指纹在后台任务里已经算好并入库，这里只读，不再读音频文件
@@ -464,6 +467,7 @@ pub fn lookup(conn: &Connection, track_id: i64, force: bool) -> Result<LookupRes
     }
 }
 /// 只做网络查询，不碰数据库（供 async handler 在 spawn_blocking 里调用）。
+#[allow(clippy::result_large_err)]
 pub fn lookup_online(api_key: &str, fp: &str, duration: i64) -> Result<LookupResult, String> {
     let key = api_key.trim();
     if key.is_empty() {
@@ -587,7 +591,8 @@ mod tests {
     use super::*;
 
     fn conn() -> Connection {
-        let c = mt_db::open_migrated(":memory:")
+        
+        mt_db::open_migrated(":memory:")
             .or_else(|_| {
                 let d = std::env::current_dir()
                     .unwrap()
@@ -595,8 +600,7 @@ mod tests {
                 let _ = std::fs::remove_file(&d);
                 mt_db::open_migrated(d)
             })
-            .unwrap();
-        c
+            .unwrap()
     }
 
     #[test]

@@ -909,19 +909,17 @@ async fn api_scrape_apply_all(State(st): State<AppState>) -> Response {
                     )
                     .unwrap_or_else(|_| "running".to_string());
                 let mut list = Vec::new();
-                if st == "running" {
-                    if let Ok(mut stmt) = conn.prepare(
+                if st == "running"
+                    && let Ok(mut stmt) = conn.prepare(
                         "SELECT key, value FROM preference
                          WHERE key LIKE 'scrape.prop.%' AND json_array_length(value, '$.proposals') > 0
                          ORDER BY key LIMIT 1",
-                    ) {
-                        if let Ok(rows) = stmt
+                    )
+                        && let Ok(rows) = stmt
                             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
                         {
                             list = rows.filter_map(Result::ok).collect();
                         }
-                    }
-                }
                 (st, list)
             };
             if status != "running" {
@@ -1139,21 +1137,16 @@ fn scrape_min_score() -> f64 {
         .unwrap_or(0.95)
 }
 
+/// 单曲提案结果：(ok, score, proposals, reason)
+type ProposeOutcome = (bool, Option<f64>, Vec<musicbrainz::Proposal>, Option<String>);
+
 /// 单曲提案（供单点与批量共用）。返回 (ok, score, proposals, reason)
 fn propose_one(
     conn: &rusqlite::Connection,
     track_id: i64,
     min_score: f64,
     force: bool,
-) -> Result<
-    (
-        bool,
-        Option<f64>,
-        Vec<musicbrainz::Proposal>,
-        Option<String>,
-    ),
-    String,
-> {
+) -> Result<ProposeOutcome, String> {
     // force=true 绕过本地缓存（含「没匹配到」的否定缓存），供人工强制重查
     let hit = acoustid::lookup(conn, track_id, force)?;
     if hit.score < min_score {
@@ -1259,7 +1252,7 @@ async fn api_scrape_propose(State(st): State<AppState>, Json(req): Json<ProposeR
     let db = st.db.clone();
     let track_id = req.track_id;
     let min_score = req.min_score.unwrap_or(0.85);
-    let force = req.force;
+    let _force = req.force;
     let force = req.force;
     let out = tokio::task::spawn_blocking(move || {
         let conn = db.lock().unwrap();
@@ -1605,6 +1598,47 @@ struct RootPathReq {
 }
 
 /// 添加根目录（POST /api/libraries/{id}/roots 的请求体）
+/// 库统计：总曲目、缺标签数、艺术家分布。
+/// 侧栏用它渲染，不受当前筛选影响（之前用筛选后的结果统计，一筛就变）。
+async fn api_library_stats(
+    State(st): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<i64>,
+) -> Response {
+    let conn = st.db.lock().unwrap();
+    let total: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM track WHERE library_id = ?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let missing: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM track t LEFT JOIN tag g ON g.track_id = t.id
+             WHERE t.library_id = ?1
+               AND (g.title IS NULL OR g.title = '' OR g.artist IS NULL OR g.artist = '')",
+            params![id],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let mut artists: Vec<serde_json::Value> = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT COALESCE(g.artist, '') AS name, count(*) AS n
+         FROM track t LEFT JOIN tag g ON g.track_id = t.id
+         WHERE t.library_id = ?1 AND COALESCE(g.artist, '') <> ''
+         GROUP BY name ORDER BY n DESC, name LIMIT 20",
+    ) && let Ok(rows) = stmt.query_map(params![id], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+    }) {
+        artists = rows
+            .filter_map(Result::ok)
+            .map(|(name, n)| serde_json::json!({ "name": name, "count": n }))
+            .collect();
+    }
+    Json(serde_json::json!({ "total": total, "missing": missing, "artists": artists })).into_response()
+}
+
+/// 库统计（侧栏用）
 /// 导入 .mtlib：只注册库与根（幂等），不写任何音乐文件。
 async fn api_import_mtlib(State(st): State<AppState>, Json(req): Json<MtlibImportReq>) -> Response {
     let libs = match io::parse_mtlib(&req.content) {
@@ -2807,6 +2841,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/trash", get(api_list_trash))
         .route("/api/trash/{id}/restore", post(api_restore_trash))
         .route("/api/trash/purge", post(api_purge_trash))
+        .route("/api/libraries/{id}/stats", get(api_library_stats))
         .route("/api/libraries/{id}/roots", post(api_add_root))
         .route("/api/libraries/{id}/roots/update", post(api_update_root))
         .route("/api/libraries/{id}/roots/remove", post(api_remove_root))
@@ -3038,8 +3073,8 @@ pub async fn run_server(
                 };
                 if batch.computed == 0 {
                     // 没有待处理项：把任务标记为已完成，休眠后再看有没有新曲目
-                    if let Some(id) = job_id.take() {
-                        if let Ok(conn) = db.lock() {
+                    if let Some(id) = job_id.take()
+                        && let Ok(conn) = db.lock() {
                             let _ = conn.execute(
                                 "UPDATE job SET status='done', heartbeat_at=unixepoch() WHERE id=?1",
                                 params![id],
@@ -3050,7 +3085,6 @@ pub async fn run_server(
                                 .unwrap_or_default();
                             let _ = notify::push(&conn, "info", "指纹计算完成", Some(&body));
                         }
-                    }
                     std::thread::sleep(std::time::Duration::from_secs(20));
                     continue;
                 }

@@ -127,6 +127,7 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
 
         <div className="section-title">
           {trk ? `待补字段 ${missing.length} 项` : "将变更 3 项"}
+          {(!trk || missing.length > 3) && (
           <span
             className="link"
             style={{ fontWeight: 500, cursor: "pointer", userSelect: "none" }}
@@ -134,6 +135,7 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
           >
             {expandAll ? t("收起") : t("全部展开")}
           </span>
+          )}
         </div>
 
         {trk ? (

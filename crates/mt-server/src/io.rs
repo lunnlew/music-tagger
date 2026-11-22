@@ -533,7 +533,10 @@ fn default_level() -> String {
 }
 
 /// 解析 .mtlib（换机用的库定义包）：只取库名与根，不触碰音乐文件。
-pub fn parse_mtlib(content: &str) -> anyhow::Result<Vec<(String, String, String, Vec<String>)>> {
+/// .mtlib 中的一条库定义：(名称, 根目录, 归档等级, 排除目录)
+pub type MtlibEntry = (String, String, String, Vec<String>);
+
+pub fn parse_mtlib(content: &str) -> anyhow::Result<Vec<MtlibEntry>> {
     let b: MtlibBundle = serde_json::from_str(content)?;
     if b.app != "music-tagger" {
         anyhow::bail!("不是 Music Shelf 导出的 .mtlib 文件");
