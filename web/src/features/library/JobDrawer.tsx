@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { t } from "../../i18n";
 import { jobsApi, pipelineApi, type JobRow } from "../../api/client";
@@ -33,6 +33,24 @@ export function JobDrawer() {
     }
     return "自动轮换（指纹 / 刮削 / 标签）";
   })();
+  const scopeQ = useQuery({
+    queryKey: ["scope"],
+    queryFn: () => pipelineApi.scope(),
+    refetchInterval: 30000,
+    retry: 0,
+  });
+  const [scopeDraft, setScopeDraft] = useState<string | null>(null);
+  useEffect(() => {
+    if (scopeDraft === null && scopeQ.data) setScopeDraft(scopeQ.data.prefix);
+  }, [scopeQ.data, scopeDraft]);
+  const saveScope = async (value: string) => {
+    try {
+      await pipelineApi.setScope(value);
+      void scopeQ.refetch();
+    } catch {
+      /* 抽屉是辅助信息，失败不打断 */
+    }
+  };
   const jobs = (q.data?.items ?? []).slice(0, 6);
   const running = jobs.filter((j: JobRow) => j.status === "running");
   const active = running[0];
@@ -83,6 +101,32 @@ export function JobDrawer() {
             <button className="btn btn-ghost" style={{ height: 22, fontSize: 11 }} onClick={refresh}>
               {t("刷新")}
             </button>
+          </div>
+          <div className="job-scope">
+            <span className="job-scope-label">{t("处理范围")}</span>
+            <input
+              className="job-scope-input"
+              placeholder={t("留空 = 全库；或填目录前缀")}
+              value={scopeDraft ?? ""}
+              onChange={(e) => setScopeDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void saveScope(scopeDraft ?? "");
+              }}
+            />
+            <button className="job-scope-btn" onClick={() => void saveScope(scopeDraft ?? "")}>
+              {t("保存")}
+            </button>
+            {!!scopeQ.data?.prefix && (
+              <button
+                className="job-scope-btn"
+                onClick={() => {
+                  setScopeDraft("");
+                  void saveScope("");
+                }}
+              >
+                {t("清除")}
+              </button>
+            )}
           </div>
           {jobs.length === 0 && <div className="side-note" style={{ padding: 8 }}>{t("还没有任务")}</div>}
           {jobs.map((j) => (

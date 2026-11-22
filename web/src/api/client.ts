@@ -311,6 +311,13 @@ export const pipelineApi = {
       slot_secs: number;
       backlog: { fp: number; tags: number };
     }>("/api/pipeline"),
+  /** 处理范围（目录前缀），空字符串 = 全库 */
+  scope: () => api<{ prefix: string }>("/api/pipeline/scope"),
+  setScope: (prefix: string) =>
+    api<{ ok: boolean; prefix: string }>("/api/pipeline/scope", {
+      method: "POST",
+      body: JSON.stringify({ prefix }),
+    }),
 };
 
 export const systemApi = {
