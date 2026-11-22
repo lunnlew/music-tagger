@@ -114,7 +114,7 @@
   .diff-row2 .arrow { display: none; }
   .diff-row2 .now { flex: 1 1 55%; color: var(--none-ink); }
   .diff-row2 .to { flex: 1 1 100%; font-weight: 600; padding-left: 22px; }
-  .diff-row2 .now::after { content: " →"; color: #5F6E7E; }
+  .diff-row2 .now::after { content: " →"; color: var(--text-arrow); }
 
   .stats { grid-template-columns: 1fr; }
 }
@@ -259,7 +259,7 @@
 /* two-line diff: arrow belongs to the new value */
 @media (max-width: 640px) {
   .diff-row2 .now::after { content: none; }
-  .diff-row2 .to::before { content: "\2192  "; color: #5F6E7E; }
+  .diff-row2 .to::before { content: "\2192  "; color: var(--text-arrow); }
 }
 
 /* phone: the bottom status bar is desk-only; review/jobs keep theirs via .mbar sibling */

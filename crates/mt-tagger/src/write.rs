@@ -405,6 +405,33 @@ mod tests {
     }
 
     #[test]
+    fn writes_cover_picture_into_tag() {
+        use lofty::file::{TaggedFile, TaggedFileExt};
+        use lofty::probe::Probe;
+
+        let dir = fixture_dir("cover");
+        let path = dir.join("tone.wav");
+        silence_wav(&path).unwrap();
+        let png: Vec<u8> = vec![
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0xda, 0x63, 0xfc, 0xcf, 0xc0, 0x50, 0x0f, 0x00, 0x04, 0x85, 0x01, 0x80, 0x84, 0xa9,
+            0x8c, 0x21, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+        ];
+        set_cover(&path, png, "image/png").unwrap();
+        let back: TaggedFile = Probe::open(&path).unwrap().read().unwrap();
+        let tag = back.primary_tag().or_else(|| back.first_tag()).expect("tag");
+        assert!(
+            tag.pictures()
+                .iter()
+                .any(|p| p.pic_type() == lofty::picture::PictureType::CoverFront),
+            "应写入 CoverFront 图片"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn confirmed_patch_only_entry() {
         // 编译期：write_tags 只接受 ConfirmedPatch；此处验证构造途径
         let cp = ConfirmedPatch::new(patch(vec![("title", Some("x"))]), ConfirmSource::User);
