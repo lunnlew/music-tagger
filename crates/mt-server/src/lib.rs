@@ -3120,6 +3120,24 @@ pub fn router(state: AppState) -> Router {
         // 存活探针放在鉴权层之后注册：axum 的 layer 只作用于它之前的路由，
         // 因此 /healthz 不经过 require_auth，DB 再忙也能立刻响应
         .route("/healthz", get(healthz))
+        // 请求级耗时日志：只用来定位「浏览器请求挂起」这类问题，
+        // 看请求到底有没有进到 handler、卡在哪一步。
+        .layer(axum::middleware::from_fn(
+            |req: axum::extract::Request, next: axum::middleware::Next| async move {
+                let method = req.method().clone();
+                let path = req.uri().path().to_string();
+                let t0 = std::time::Instant::now();
+                let res = next.run(req).await;
+                tracing::info!(
+                    %method,
+                    path,
+                    status = res.status().as_u16(),
+                    ms = t0.elapsed().as_millis() as u64,
+                    "http request"
+                );
+                res
+            },
+        ))
         .with_state(state)
 }
 
