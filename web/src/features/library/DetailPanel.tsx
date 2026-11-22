@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { t } from "../../i18n";
 import { Btn } from "../../components/ui";
 import { ApiError, coverApi, scrapeApi, tracksApi } from "../../api/client";
+import { useReadOnly } from "./useReadOnly";
 
 export interface DetailTrack {
   id: number;
@@ -37,6 +38,7 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
   const trk = track ?? null;
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const readOnly = useReadOnly();
 
   const pendingQ = useQuery({
     queryKey: ["scrape-proposals", "detail", trk?.id],
@@ -172,7 +174,12 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
               ))}
             </div>
             <div className="detail-actions">
-              <Btn variant="primary" onClick={() => void accept()} disabled={busy}>
+              <Btn
+                variant="primary"
+                onClick={() => void accept()}
+                disabled={busy || readOnly}
+                title={readOnly ? t("只读模式：不能写入文件") : undefined}
+              >
                 {t("接受")}
               </Btn>
               <button className="btn btn-ghost" onClick={() => void ignore()} disabled={busy}>

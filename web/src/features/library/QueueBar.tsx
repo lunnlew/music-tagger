@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { t } from "../../i18n";
 import { ApiError, scrapeApi, tracksApi } from "../../api/client";
+import { useReadOnly } from "./useReadOnly";
 
 const FIELD_LABEL: Record<string, string> = {
   title: "标题",
@@ -29,6 +30,7 @@ export function QueueBar() {
   });
   const items = useMemo(() => q.data?.items ?? [], [q.data]);
   const cur = items[idx] ?? null;
+  const readOnly = useReadOnly();
   // 默认不改简繁用字：MusicBrainz 多为繁体，整库照改会把简体标签全变成繁体
   const realChanges = (cur?.proposals ?? []).filter((p) => !p.script_only);
   const scriptOnlyCount = (cur?.proposals.length ?? 0) - realChanges.length;
@@ -158,7 +160,12 @@ export function QueueBar() {
         </div>
       )}
       <div className="queue-actions">
-        <button className="btn btn-primary" onClick={() => void accept()}>
+        <button
+          className="btn btn-primary"
+          onClick={() => void accept()}
+          disabled={readOnly}
+          title={readOnly ? t("只读模式：不能写入文件，只能查看建议") : undefined}
+        >
           {t("接受 ⏎")}
         </button>
         <button className="btn btn-ghost" onClick={() => void ignore()}>
@@ -166,12 +173,16 @@ export function QueueBar() {
         </button>
         <button
           className="btn btn-ghost"
+          disabled={readOnly}
           title={t("整队交给后台任务逐首写入，可在任务中心暂停或取消")}
           onClick={() => void acceptAllInBackground()}
         >
           {t("全部接受（后台）")}
         </button>
-        {scriptOnlyCount > 0 && !msg && (
+        {readOnly && !msg && (
+          <span className="queue-msg">{t("只读模式：建议只能查看，接受会失败")}</span>
+        )}
+        {scriptOnlyCount > 0 && !msg && !readOnly && (
           <span className="queue-msg">{scriptOnlyCount} 项仅简繁差异，默认跳过</span>
         )}
         {msg && <span className="queue-msg">{msg}</span>}
