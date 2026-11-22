@@ -814,6 +814,9 @@ async fn api_scrape_recheck(State(st): State<AppState>) -> Response {
     let total = todo.len() as i64;
     let min_score = scrape_min_score();
     std::thread::spawn(move || {
+            if std::env::var("MT_NO_WORKERS").is_ok() {
+                return;
+            }
         let job_id = {
             let Ok(conn) = db0.lock() else { return };
             let _ = conn.execute(
@@ -913,6 +916,9 @@ async fn api_scrape_apply_all(State(st): State<AppState>) -> Response {
     let data_dir = st.data_dir.clone();
     let music_dir = st.music_dir.clone();
     std::thread::spawn(move || {
+            if std::env::var("MT_NO_WORKERS").is_ok() {
+                return;
+            }
         let job_id = {
             let Ok(conn) = db.lock() else { return };
             let _ = conn.execute(
@@ -2079,6 +2085,9 @@ fn start_scan_job(st: &AppState, req: &ScanReq) -> Result<i64, Response> {
         let lib = req.library_id;
         let roots_owned = roots.clone();
         std::thread::spawn(move || {
+            if std::env::var("MT_NO_WORKERS").is_ok() {
+                return;
+            }
             let mut reports = Vec::new();
             let processed = Arc::new(std::sync::atomic::AtomicI64::new(0));
             let mut added_total = 0i64;
@@ -3077,6 +3086,9 @@ pub async fn run_server(
         let db = state.db.clone();
         let music = state.music_dir.clone();
         std::thread::spawn(move || {
+            if std::env::var("MT_NO_WORKERS").is_ok() {
+                return;
+            }
             let mut job_id: Option<i64> = None;
             loop {
                 let batch = {
@@ -3144,6 +3156,9 @@ pub async fn run_server(
     {
         let db = state.db.clone();
         std::thread::spawn(move || {
+            if std::env::var("MT_NO_WORKERS").is_ok() {
+                return;
+            }
             loop {
                 if !scrape_enabled() {
                     std::thread::sleep(std::time::Duration::from_secs(60));
