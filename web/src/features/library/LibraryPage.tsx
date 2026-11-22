@@ -45,6 +45,8 @@ export function LibraryPage() {
       : [];
   const live = q.data !== undefined;
   const total = q.data?.total ?? 0;
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<"all" | "missing">("all");
   const allItems = q.data?.items ?? [];
   const realItems = allItems.filter((t) => {
     const hit =
@@ -67,8 +69,6 @@ export function LibraryPage() {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const [scanMsg, setScanMsg] = useTransientMessage(4000);
-  const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<"all" | "missing">("all");
   const [scanning, setScanning] = useState(false);
   const doScan = async () => {
     setScanning(true);
