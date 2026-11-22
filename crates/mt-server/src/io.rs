@@ -229,6 +229,10 @@ pub struct ImportRowPlan {
     pub matched: String, // exact | remap | fields | none
     pub action: String,  // update | create | skip-conflict | skip-no-fields
     pub fields: Vec<String>,
+    /// 命中到的曲目 id（apply 用）
+    pub track_id: Option<i64>,
+    /// CSV 里映射到字段的实际值
+    pub values: std::collections::HashMap<String, String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -337,8 +341,15 @@ pub fn plan_import(conn: &Connection, req: &CsvImportReq) -> anyhow::Result<Impo
             )
             .ok()
         });
-        let (local, matched, action) = match path_match {
-            Some(lp) => (Some(lp), "exact".to_string(), "update".to_string()),
+        let (local, matched, action, track_id) = match path_match {
+            Some(lp) => {
+                let id: Option<i64> = conn
+                    .query_row("SELECT id FROM track WHERE rel_path=?1", params![lp], |r| {
+                        r.get(0)
+                    })
+                    .ok();
+                (Some(lp), "exact".to_string(), "update".to_string(), id)
+            }
             None => {
                 // 字段匹配：title+artist+album 命中
                 let t = fields.get("title").and_then(|v| v.as_deref()).unwrap_or("");
@@ -357,11 +368,20 @@ pub fn plan_import(conn: &Connection, req: &CsvImportReq) -> anyhow::Result<Impo
                         )
                         .ok();
                     match hit {
-                        Some(lp) => (Some(lp), "fields".to_string(), "update".to_string()),
-                        None => (None, "none".to_string(), "create".to_string()),
+                        Some(lp) => {
+                            let id: Option<i64> = conn
+                                .query_row(
+                                    "SELECT id FROM track WHERE rel_path=?1",
+                                    params![lp],
+                                    |r| r.get(0),
+                                )
+                                .ok();
+                            (Some(lp), "fields".to_string(), "update".to_string(), id)
+                        }
+                        None => (None, "none".to_string(), "create".to_string(), None),
                     }
                 } else {
-                    (None, "none".to_string(), "create".to_string())
+                    (None, "none".to_string(), "create".to_string(), None)
                 }
             }
         };
@@ -373,6 +393,11 @@ pub fn plan_import(conn: &Connection, req: &CsvImportReq) -> anyhow::Result<Impo
                 matched: format!("{matched}-skip"),
                 action: "skip-conflict".to_string(),
                 fields: fields.keys().cloned().collect(),
+                track_id,
+                values: fields
+                    .iter()
+                    .filter_map(|(k, v)| v.clone().map(|v| (k.clone(), v)))
+                    .collect(),
             });
             continue;
         }
@@ -382,6 +407,11 @@ pub fn plan_import(conn: &Connection, req: &CsvImportReq) -> anyhow::Result<Impo
             matched,
             action: action.clone(),
             fields: fields.keys().cloned().collect(),
+            track_id,
+            values: fields
+                .iter()
+                .filter_map(|(k, v)| v.clone().map(|v| (k.clone(), v)))
+                .collect(),
         });
         match action.as_str() {
             "update" => plan.update += 1,
@@ -390,6 +420,81 @@ pub fn plan_import(conn: &Connection, req: &CsvImportReq) -> anyhow::Result<Impo
         }
     }
     Ok(plan)
+}
+
+/// 执行导入：只更新已命中的曲目（action=update）；新建条目需要文件校验，暂不落库。
+pub fn apply_import(
+    conn: &Connection,
+    data_dir: &std::path::Path,
+    music_dir: Option<&std::path::Path>,
+    req: &CsvImportReq,
+) -> anyhow::Result<ImportApplyReport> {
+    use mt_api::{ConfirmSourceDto, FieldChangeDto, PatchRequest};
+
+    let plan = plan_import(conn, req)?;
+    let mut report = ImportApplyReport {
+        updated: 0,
+        failed: 0,
+        skipped: 0,
+        errors: Vec::new(),
+    };
+    for (i, row) in plan.rows.iter().enumerate() {
+        if row.action != "update" {
+            report.skipped += 1;
+            continue;
+        }
+        let Some(track_id) = row.track_id else {
+            report.skipped += 1;
+            continue;
+        };
+        let changes: Vec<FieldChangeDto> = row
+            .values
+            .iter()
+            .filter(|(k, _)| k.as_str() != "path" && k.as_str() != "__skip")
+            .map(|(k, v)| FieldChangeDto {
+                field: k.clone(),
+                from: None,
+                to: Some(v.clone()),
+            })
+            .collect();
+        if changes.is_empty() {
+            report.skipped += 1;
+            continue;
+        }
+        let preq = PatchRequest {
+            track_id: track_id as i32,
+            changes,
+            source: ConfirmSourceDto::Import,
+            request_id: Some(format!("import-{}-{}-{i}", req.conflict, track_id)),
+        };
+        match crate::patches::apply_patch(conn, data_dir, music_dir, &preq) {
+            Ok(dto) => {
+                if dto.outcome == "written" {
+                    report.updated += 1;
+                } else {
+                    report.skipped += 1;
+                }
+            }
+            Err(e) => {
+                report.failed += 1;
+                if report.errors.len() < 10 {
+                    report.errors.push(format!(
+                        "{}: {e}",
+                        row.local_path.clone().unwrap_or_default()
+                    ));
+                }
+            }
+        }
+    }
+    Ok(report)
+}
+
+#[derive(Debug, Serialize)]
+pub struct ImportApplyReport {
+    pub updated: i64,
+    pub failed: i64,
+    pub skipped: i64,
+    pub errors: Vec<String>,
 }
 
 #[cfg(test)]

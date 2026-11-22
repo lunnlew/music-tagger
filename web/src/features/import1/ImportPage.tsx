@@ -1,21 +1,116 @@
+import { useMemo, useRef, useState } from "react";
 import { Appbar } from "../../components/Appbar";
 import { Statusbar } from "../../components/Statusbar";
+import { useTransientMessage } from "../../components/useTransientMessage";
+import { ApiError, importApi, type ImportPlan } from "../../api/client";
 
-const ROWS: [boolean, string, string, string, string][] = [
-  [true, "OPTIMIZED/周杰伦/叶惠美/01.flac", "D:\\Music\\周杰伦\\叶惠美\\01.flac", "ok", "精确匹配"],
-  [true, "OPTIMIZED/周杰伦/叶惠美/02.flac", "D:\\Music\\周杰伦\\叶惠美\\02.flac", "ok", "路径重映射"],
-  [true, "王菲 - 寓言 - 01.flac", "D:\\Music\\王菲\\寓言\\01 寒武纪.flac", "wait", "字段匹配"],
-  [false, "未知专辑/01.mp3", "—", "fail", "未匹配"],
-  [true, "五月天/后青春的诗/01.flac", "D:\\Music\\五月天\\后青春期的诗\\01.flac", "wait", "冲突"],
-  [true, "Radiohead/In Rainbows/01.flac", "D:\\Music\\Radiohead\\In Rainbows\\01.flac", "ok", "精确匹配"],
-];
+const ALIASES: Record<string, string> = {
+  path: "path",
+  file: "path",
+  "文件": "path",
+  "路径": "path",
+  title: "title",
+  name: "title",
+  "标题": "title",
+  "歌曲": "title",
+  artist: "artist",
+  "艺术家": "artist",
+  "歌手": "artist",
+  album: "album",
+  "专辑": "album",
+  album_artist: "album_artist",
+  "专辑艺术家": "album_artist",
+  year: "year",
+  "年份": "year",
+  date: "year",
+  track_no: "track_no",
+  track: "track_no",
+  "轨号": "track_no",
+  genre: "genre",
+  "流派": "genre",
+};
 
-/** 导入（对照 design/import.html）。 */
+const TARGETS = ["__skip", "path", "title", "artist", "album", "album_artist", "year", "track_no", "genre"];
+
+/** 导入（真实 /api/import/plan → /api/import/apply）。 */
 export function ImportPage() {
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [fileName, setFileName] = useState<string | null>(null);
+  const [content, setContent] = useState("");
+  const [map, setMap] = useState<Record<string, string>>({});
+  const [conflict, setConflict] = useState<"fill" | "skip" | "overwrite">("fill");
+  const [plan, setPlan] = useState<ImportPlan | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useTransientMessage(6000);
+
+  const header = useMemo(() => {
+    const first = content.trim().split(/\r?\n/)[0];
+    return first ? first.split(",").map((h) => h.replace(/^\uFEFF/, "").trim()) : [];
+  }, [content]);
+
+  const pick = async (f: File | null) => {
+    if (!f) return;
+    setFileName(f.name);
+    const text = await f.text();
+    setContent(text);
+    const heads = text.trim().split(/\r?\n/)[0]?.split(",").map((h) => h.replace(/^\uFEFF/, "").trim()) ?? [];
+    const next: Record<string, string> = {};
+    for (const h of heads) next[h] = ALIASES[h.toLowerCase()] ?? ALIASES[h] ?? "__skip";
+    setMap(next);
+    setPlan(null);
+  };
+
+  const autoMap = () => {
+    const next: Record<string, string> = {};
+    for (const h of header) next[h] = map[h] ?? ALIASES[h.toLowerCase()] ?? ALIASES[h] ?? "__skip";
+    setMap(next);
+    return next;
+  };
+
+  const runPlan = async () => {
+    if (!content.trim()) {
+      setMsg("先选择 CSV 文件或粘贴内容");
+      return;
+    }
+    setBusy(true);
+    try {
+      const m = autoMap();
+      const p = await importApi.plan(content, m, conflict);
+      setPlan(p);
+      setMsg(`预演完成：更新 ${p.update} 行 · 新建 ${p.create} 行 · 跳过 ${p.skip} 行`);
+    } catch (e) {
+      setMsg(e instanceof ApiError ? `预演失败：HTTP ${e.status}` : "预演失败：后端不可达");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const runApply = async () => {
+    if (!plan) {
+      setMsg("先预演再执行");
+      return;
+    }
+    if (!window.confirm(`执行导入：更新 ${plan.update} 行（会写文件并生成版本，可回退）？`)) return;
+    setBusy(true);
+    try {
+      const r = await importApi.apply(content, map, conflict);
+      setMsg(`导入完成：更新 ${r.updated} · 跳过 ${r.skipped} · 失败 ${r.failed}`);
+      if (r.errors.length) setMsg(`导入完成：更新 ${r.updated}，失败 ${r.failed}；首个错误：${r.errors[0]}`);
+    } catch (e) {
+      setMsg(
+        e instanceof ApiError
+          ? `执行失败：HTTP ${e.status}${e.status === 403 ? "（只读模式不允许写入）" : ""}`
+          : "执行失败：后端不可达",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <>
       <Appbar>
-        <a className="btn btn-ghost" href="#/library" style={{ textDecoration: "none" }}>
+        <a className="btn btn-ghost" href="/library" style={{ textDecoration: "none" }}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
             <path d="m14 6-6 6 6 6" />
           </svg>
@@ -25,97 +120,141 @@ export function ImportPage() {
           导入
         </div>
         <div className="spacer" />
-        <button className="btn btn-ghost hide-mobile">取消</button>
-        <button className="btn btn-primary">导入 2,180 首</button>
+        <button className="btn btn-ghost" onClick={() => { setContent(""); setPlan(null); setFileName(null); }}>
+          取消
+        </button>
+        <button className="btn btn-primary" onClick={() => void runApply()} disabled={busy || !plan}>
+          {busy ? "处理中…" : plan ? `导入 ${plan.update} 行` : "执行导入"}
+        </button>
       </Appbar>
 
       <div className="shell shell-review">
         <aside className="panel">
           <div className="side-scroll">
-            <div className="side-title">步骤</div>
-            <div className="wiz-step"><b>1</b><div><b>选择文件</b>music-library-20261121.csv</div></div>
-            <div className="wiz-step"><b>2</b><div><b>识别</b>2,204 行 · 字段 13 列 · <a className="link" href="#/import/map" style={{ fontSize: "inherit", whiteSpace: "nowrap" }}>列映射</a></div></div>
-            <div className="wiz-step on"><b>3</b><div><b>处理冲突</b>12 条需要决定</div></div>
-            <div className="wiz-step"><b>4</b><div><b>完成</b>生成导入报告</div></div>
+            <div className="side-title">1 · 选择文件</div>
+            <div style={{ padding: "0 8px" }}>
+              <input
+                ref={fileRef}
+                type="file"
+                accept=".csv,text/csv,text/plain"
+                style={{ display: "none" }}
+                onChange={(e) => void pick(e.target.files?.[0] ?? null)}
+              />
+              <button className="btn btn-ghost" style={{ width: "100%", justifyContent: "center" }} onClick={() => fileRef.current?.click()}>
+                浏览… 选择 CSV
+              </button>
+              <div className="side-note" style={{ padding: "8px 0 0", margin: 0 }}>
+                {fileName ? `已选：${fileName}` : "或直接在右侧粘贴 CSV 文本"}
+              </div>
+            </div>
+
             <div className="side-divider" />
-            <div className="side-title">来源</div>
-            <div style={{ padding: "0 8px", fontSize: "var(--t-xs)", color: "var(--muted)", lineHeight: 1.8 }}>
-              CSV · UTF-8 with BOM<br />
-              导出于 2026-11-20 22:14<br />
-              来自另一台机器
+            <div className="side-title">2 · 冲突策略</div>
+            <div style={{ padding: "0 8px" }}>
+              {([
+                ["fill", "仅补空（推荐）"],
+                ["skip", "跳过已存在"],
+                ["overwrite", "覆盖已有值"],
+              ] as const).map(([k, label]) => (
+                <button
+                  key={k}
+                  className={`nav-item${conflict === k ? " active" : ""}`}
+                  style={{ width: "100%", border: 0, background: "none", textAlign: "left" }}
+                  onClick={() => { setConflict(k); setPlan(null); }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <div className="side-divider" />
+            <div className="side-title">3 · 列映射</div>
+            <div style={{ padding: "0 8px" }}>
+              {header.length === 0 && <div className="side-note" style={{ margin: 0 }}>选择文件后显示列</div>}
+              {header.map((h) => (
+                <div key={h} style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 6 }}>
+                  <span style={{ flex: 1, fontSize: "var(--t-xs)", color: "var(--muted)" }}>{h}</span>
+                  <select
+                    className="chip"
+                    style={{ maxWidth: 110 }}
+                    value={map[h] ?? "__skip"}
+                    onChange={(e) => { setMap((m) => ({ ...m, [h]: e.target.value })); setPlan(null); }}
+                  >
+                    {TARGETS.map((t) => (
+                      <option key={t} value={t}>{t === "__skip" ? "不导入" : t}</option>
+                    ))}
+                  </select>
+                </div>
+              ))}
             </div>
           </div>
         </aside>
 
         <main className="panel panel-solid" style={{ display: "flex", flexDirection: "column" }}>
           <div className="report-head">
-            <h1>按路径重新关联</h1>
-            <div className="meta">优先按 path_key 精确匹配，其次根重映射，再退到「标题+艺术家+专辑+时长」。</div>
+            <h1>{plan ? `预演：更新 ${plan.update} · 新建 ${plan.create} · 跳过 ${plan.skip}` : "粘贴或选择 CSV"}</h1>
+            <div className="meta">{msg ?? "列名会自动识别（path/title/artist/album/year/track_no/…），可在左侧改映射。"}</div>
           </div>
 
-          <div style={{ flex: 1, overflow: "auto" }}>
-            <div className="report-row head">
-              <span></span><span>导入的数据</span><span></span><span>本地曲目</span><span>状态</span>
+          <div style={{ padding: "0 16px 8px" }}>
+            <textarea
+              value={content}
+              onChange={(e) => { setContent(e.target.value); setPlan(null); }}
+              placeholder={"path,title,artist,album,year\nmusic/01.flac,冲开一切,Beyond,黄家驹原作精选集,2005"}
+              style={{ width: "100%", minHeight: 90, fontFamily: "var(--mono)", fontSize: "var(--t-xs)", padding: 8, borderRadius: 8, border: "1px solid var(--line)" }}
+            />
+            <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+              <button className="btn btn-primary" onClick={() => void runPlan()} disabled={busy}>
+                预演前 200 行
+              </button>
+              <button className="btn btn-ghost" onClick={() => void runApply()} disabled={busy || !plan}>
+                执行导入
+              </button>
             </div>
-            {ROWS.map(([checked, src, dst, cls, label]) => (
-              <div className="report-row" key={src}>
-                <span><span className={`checkbox${checked ? " on" : ""}`} /></span>
-                <span className="p">{src}</span>
-                <span className="arrow">→</span>
-                <span className="p">{dst}</span>
-                <span><span className={`badge ${cls}`}>{label}</span></span>
+          </div>
+
+          <div style={{ flex: 1, overflow: "auto", borderTop: "1px solid var(--line)" }}>
+            <div className="align-head">
+              <span>CSV 路径</span><span>本地路径</span><span></span><span>匹配</span><span>动作</span><span>字段</span>
+            </div>
+            {(plan?.rows ?? []).slice(0, 200).map((r, i) => (
+              <div className="align-row" key={`${r.csv_path}-${i}`}>
+                <span className="t" style={{ fontSize: "var(--t-xs)" }}>{r.csv_path}</span>
+                <span className="n" style={{ fontSize: "var(--t-xs)" }}>{r.local_path ?? "—"}</span>
+                <span className="arrow" />
+                <span><span className="badge wait">{r.matched}</span></span>
+                <span>
+                  <span className={`badge ${r.action === "update" ? "ok" : r.action === "create" ? "wait" : "none"}`}>{r.action}</span>
+                </span>
+                <span style={{ fontSize: "var(--t-xs)", color: "var(--muted)" }}>{r.fields.join(", ")}</span>
               </div>
             ))}
+            {!plan && (
+              <div className="align-row">
+                <span className="t">—</span><span className="n">—</span><span className="arrow" />
+                <span><span className="badge none">无计划</span></span><span>—</span><span>—</span>
+              </div>
+            )}
           </div>
 
           <div className="table-foot">
-            <span>匹配 <b style={{ color: "var(--text)" }}>2,180</b></span>
-            <span>冲突 12</span>
-            <span>未匹配 12（会新建）</span>
+            <span>更新 {plan?.update ?? 0} 行</span>
+            <span>新建 {plan?.create ?? 0} 行（暂不落库）</span>
             <span className="spacer" />
-            <span>可导出本次导入报告</span>
+            <span>执行前每个文件写快照，可整批回退</span>
           </div>
         </main>
 
-        <aside className="panel" style={{ overflow: "auto" }}>
-          <div className="section-title" style={{ margin: "14px 12px 8px" }}>本地已有值时</div>
-          <div style={{ padding: "0 12px" }}>
-            <div className="opt-row">
-              <span className="opt-radio" />
-              <div className="opt-body"><b>跳过</b><span>保留本地值，这一条不导入</span></div>
-            </div>
-            <div className="opt-row on">
-              <span className="opt-radio" />
-              <div className="opt-body"><b>仅填空</b><span>只补空字段，不覆盖已有值</span></div>
-            </div>
-            <div className="opt-row danger">
-              <span className="opt-radio" />
-              <div className="opt-body"><b>覆盖</b><span>覆盖本地值，需二次确认并生成版本</span></div>
-            </div>
+        <aside className="panel">
+          <div className="section-title" style={{ margin: "14px 12px 6px" }}>说明</div>
+          <div className="side-note" style={{ margin: "0 12px" }}>
+            预演只读：不会写库或写文件。执行导入只更新已命中的曲目（path 或 标题+艺术家+专辑 匹配），
+            新建条目需要文件存在校验，暂不创建。
           </div>
-
-          <div className="section-title" style={{ margin: "16px 12px 8px" }}>本次导入</div>
-          <div style={{ padding: "0 12px" }}>
-            <div className="al-card">
-              <div className="al-head">
-                <span className="al-num">2,180<span>/2,204</span></span>
-                <span className="badge ok">将更新</span>
-              </div>
-              <div className="al-legend" style={{ marginTop: 8 }}>
-                <span><i className="dot ok" />更新 2,180</span>
-                <span><i className="dot none" />新建 12</span>
-                <span><i className="dot warn" />跳过 12</span>
-              </div>
-            </div>
-            <div className="kv" style={{ marginTop: 8 }}>
-              <span>可回退</span>
-              <b style={{ color: "var(--success)" }}>是（整批）</b>
-            </div>
-          </div>
-
-          <div className="actions" style={{ padding: "0 12px", marginTop: 14 }}>
-            <button className="btn btn-primary">执行导入</button>
-            <button className="btn btn-ghost">只导入无冲突的</button>
+          <div style={{ padding: "10px 12px 0" }}>
+            <div className="kv"><span>更新</span><b>{plan?.update ?? "—"}</b></div>
+            <div className="kv"><span>新建</span><b>{plan?.create ?? "—"}</b></div>
+            <div className="kv"><span>跳过</span><b>{plan?.skip ?? "—"}</b></div>
           </div>
         </aside>
       </div>
@@ -123,12 +262,12 @@ export function ImportPage() {
       <Statusbar
         left={
           <>
-            <span>预演 · 还没有写入</span>
+            <span>导入 · 真实 CSV 解析</span>
             <span className="sep" />
-            <span className="hide-sm">导入前自动备份数据库</span>
+            <span className="hide-sm">预演不落库；执行会写文件并生成版本</span>
           </>
         }
-        right={<a className="link" href="#/jobs">任务中心 →</a>}
+        right={<a className="link" href="/library">回曲库 →</a>}
       />
     </>
   );

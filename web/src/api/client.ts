@@ -201,6 +201,43 @@ export interface LibraryDto {
   roots: string[];
 }
 
+export interface ImportRowPlan {
+  csv_path: string;
+  local_path: string | null;
+  matched: string;
+  action: string;
+  fields: string[];
+  track_id: number | null;
+  values: Record<string, string>;
+}
+
+export interface ImportPlan {
+  rows: ImportRowPlan[];
+  update: number;
+  create: number;
+  skip: number;
+}
+
+export interface ImportApplyReport {
+  updated: number;
+  failed: number;
+  skipped: number;
+  errors: string[];
+}
+
+const importBody = (content: string, column_map: Record<string, string>, conflict = "fill") =>
+  JSON.stringify({ content, column_map, conflict, root_remap: null });
+
+export const importApi = {
+  plan: (content: string, column_map: Record<string, string>, conflict = "fill") =>
+    api<ImportPlan>("/api/import/plan", { method: "POST", body: importBody(content, column_map, conflict) }),
+  apply: (content: string, column_map: Record<string, string>, conflict = "fill") =>
+    api<ImportApplyReport>("/api/import/apply", {
+      method: "POST",
+      body: importBody(content, column_map, conflict),
+    }),
+};
+
 export const librariesApi = {
   list: () => api<LibraryDto[]>("/api/libraries"),
   create: (name: string, base_dir: string) =>

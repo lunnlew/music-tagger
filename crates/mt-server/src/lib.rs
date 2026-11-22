@@ -342,6 +342,20 @@ async fn api_export(State(st): State<AppState>, Json(req): Json<ExportReq>) -> R
     }
 }
 
+async fn api_import_apply(
+    State(st): State<AppState>,
+    Json(req): Json<io::CsvImportReq>,
+) -> Response {
+    if st.read_only {
+        return api_err(StatusCode::FORBIDDEN, 3, "只读模式不允许导入写入");
+    }
+    let conn = st.db.lock().unwrap();
+    match io::apply_import(&conn, &st.data_dir, st.music_dir.as_deref(), &req) {
+        Ok(rep) => Json(rep).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
 async fn api_import_plan(
     State(st): State<AppState>,
     Json(req): Json<io::CsvImportReq>,
@@ -1009,10 +1023,7 @@ struct AcquireLockReq {
     ttl_ms: Option<i64>,
 }
 
-async fn api_lock_acquire(
-    State(st): State<AppState>,
-    Json(req): Json<AcquireLockReq>,
-) -> Response {
+async fn api_lock_acquire(State(st): State<AppState>, Json(req): Json<AcquireLockReq>) -> Response {
     use locks::{LockKind, LockScope};
     let kind = match req.kind.as_str() {
         "business" => LockKind::Business,
@@ -1026,7 +1037,14 @@ async fn api_lock_acquire(
         _ => return api_err(StatusCode::BAD_REQUEST, 2, "未知锁范围"),
     };
     let conn = st.db.lock().unwrap();
-    match locks::acquire(&conn, kind, scope, req.target_key.as_deref(), &req.owner, req.ttl_ms) {
+    match locks::acquire(
+        &conn,
+        kind,
+        scope,
+        req.target_key.as_deref(),
+        &req.owner,
+        req.ttl_ms,
+    ) {
         Ok(true) => (StatusCode::CREATED, Json(serde_json::json!({ "ok": true }))).into_response(),
         Ok(false) => api_err(StatusCode::CONFLICT, 2, "同目标已有锁"),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
@@ -1170,6 +1188,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/export", post(api_export))
         .route("/api/import/plan", post(api_import_plan))
+        .route("/api/import/apply", post(api_import_apply))
         .route("/api/notifications", get(api_list_notifications))
         .route("/api/notifications/{id}/read", post(api_read_notification))
         .route("/api/trash", get(api_list_trash))
