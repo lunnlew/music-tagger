@@ -39,8 +39,8 @@ pub fn parse_nfo(xml: &str) -> Result<AlbumNfo, SourceError> {
             }
             Ok(Event::Text(t)) => {
                 let raw: &str = t.as_ref();
-                let text =
-                    quick_xml::escape::unescape(raw).map_err(|e| SourceError::Xml(e.to_string()))?;
+                let text = quick_xml::escape::unescape(raw)
+                    .map_err(|e| SourceError::Xml(e.to_string()))?;
                 let v = text.trim();
                 if v.is_empty() {
                     continue;

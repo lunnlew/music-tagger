@@ -9,7 +9,12 @@ targets = [
 [advisories]
 version = 2
 yanked = "deny"
-ignore = []
+ignore = [
+  # ruzstd 0.8.3（RUSTSEC-2026-0344 解压炸弹可 OOM）：由 zhconv 0.4.2 锁定 "^0.8"，
+  # 而修复版本 0.9.1 不兼容；zhconv 只解压其内置的简繁词典（可信数据），不处理外部输入，
+  # 实际不可被攻击者触发。上游 zhconv 升到 ruzstd 0.9 后移除本条。
+  "RUSTSEC-2026-0344",
+]
 
 [licenses]
 version = 2
