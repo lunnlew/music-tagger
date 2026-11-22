@@ -85,7 +85,7 @@ export function DuplicatesPage() {
             <h1>{live && cur ? `${cur.title} · ${cur.count} 个版本` : "以父之名 · 2 个版本"}</h1>
             <div className="meta">
               {live && cur
-                ? `元数据候选组（待音频指纹确认）· ${cur.artist || "未知艺术家"} · 合计 ${(cur.total_bytes / 1048576).toFixed(1)} MB`
+                ? t("元数据候选组（待音频指纹确认）· {artist} · 合计 {size} MB", { artist: cur.artist || t("未知艺术家"), size: (cur.total_bytes / 1048576).toFixed(1) })
                 : t("按标题+艺术家聚合的重复组：音频指纹尚未接入，这里只报告疑似重复，不做同曲判定。", lang)}
             </div>
             {msg && <div className="meta" style={{ marginTop: 6, color: "var(--text)" }}>{msg}</div>}

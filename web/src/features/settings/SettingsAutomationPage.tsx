@@ -64,7 +64,7 @@ export function SettingsAutomationPage() {
               style={{ textAlign: "left", background: "none" }}
               onClick={() => void pick(Number(n))}
             >
-              <b>{b}</b>
+              <b>{t(String(b))}</b>
               <span>{sub}</span>
             </button>
           ))}

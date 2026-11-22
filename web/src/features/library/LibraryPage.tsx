@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { ApiError, scanApi, tracksApi } from "../../api/client";
+import { ApiError, jobsApi, scanApi, tracksApi } from "../../api/client";
 import type { MockTrack } from "./mockTracks";
 import { LibrarySwitcher } from "../../components/LibrarySwitcher";
 import { OfflineBanner } from "../../components/OfflineBanner";
@@ -86,21 +86,78 @@ export function LibraryPage() {
   const navigate = useNavigate();
   const [scanMsg, setScanMsg] = useTransientMessage(4000);
   const [scanning, setScanning] = useState(false);
+  const [scanJob, setScanJob] = useState<{ id: number; done: number; total: number } | null>(null);
+  const pollRef = useRef<number | null>(null);
+  const stopPoll = () => {
+    if (pollRef.current !== null) {
+      window.clearInterval(pollRef.current);
+      pollRef.current = null;
+    }
+  };
+  useEffect(() => stopPoll, []);
+
+  // 扫描走后台任务：POST 拿 job_id，再轮询进度，可随时取消
   const doScan = async () => {
     setScanning(true);
     try {
       const r = await scanApi.run({ library_id: current.id });
-      const rep = r.reports?.[0]?.report;
-      setScanMsg(
-        rep
-          ? `扫描完成：音频 ${rep.audio}，新增 ${rep.added}，更新 ${rep.updated}，未变 ${rep.unchanged}，读失败 ${rep.read_failed}，用时 ${rep.elapsed_ms}ms`
-          : "扫描完成",
-      );
-      void qc.invalidateQueries({ queryKey: ["tracks", current.id] });
+      const jobId = r.job_id;
+      if (!jobId) throw new Error("no job id");
+      setScanJob({ id: jobId, done: 0, total: 0 });
+      setScanMsg("扫描已开始…");
+      stopPoll();
+      pollRef.current = window.setInterval(async () => {
+        try {
+          const job = await jobsApi.get(jobId);
+          setScanJob({ id: jobId, done: job.progress, total: job.total });
+          if (job.status === "running" || job.status === "queued") {
+            setScanMsg(
+              `扫描中 ${job.progress}${job.total ? `/${job.total}` : ""}` +
+                (job.total ? `（${Math.round((job.progress / job.total) * 100)}%）` : ""),
+            );
+            return;
+          }
+          stopPoll();
+          setScanning(false);
+          setScanJob(null);
+          if (job.status === "cancelled") {
+            setScanMsg(`扫描已取消（已处理 ${job.progress} 个文件）`);
+          } else if (job.status === "failed") {
+            setScanMsg(`扫描失败：${job.error ?? "未知错误"}`);
+          } else {
+            let rep: { audio?: number; added?: number; updated?: number; unchanged?: number; read_failed?: number; elapsed_ms?: number } | undefined;
+            try {
+              rep = JSON.parse(job.payload ?? "{}")?.reports?.[0]?.report;
+            } catch {
+              rep = undefined;
+            }
+            setScanMsg(
+              rep
+                ? `扫描完成：音频 ${rep.audio}，新增 ${rep.added}，更新 ${rep.updated}，未变 ${rep.unchanged}，读失败 ${rep.read_failed}，用时 ${rep.elapsed_ms}ms`
+                : "扫描完成",
+            );
+            void qc.invalidateQueries({ queryKey: ["tracks", current.id] });
+          }
+        } catch {
+          stopPoll();
+          setScanning(false);
+          setScanJob(null);
+          setScanMsg("扫描状态读取失败：后端不可达");
+        }
+      }, 600);
     } catch (e) {
       setScanMsg(e instanceof ApiError ? `扫描失败：HTTP ${e.status}` : "扫描失败：后端不可达");
-    } finally {
       setScanning(false);
+    }
+  };
+
+  const cancelScan = async () => {
+    if (!scanJob) return;
+    try {
+      await jobsApi.cancel(scanJob.id);
+      setScanMsg("正在取消…");
+    } catch {
+      setScanMsg("取消失败：后端不可达");
     }
   };
 
@@ -197,7 +254,14 @@ export function LibraryPage() {
       )}
 
       {scanMsg && (
-        <div className="err-banner" style={{ position: "fixed", top: 56, left: "50%", transform: "translateX(-50%)", zIndex: 40, maxWidth: 640, margin: 0, boxShadow: "0 6px 24px rgba(0,0,0,.12)" }}>{scanMsg}</div>
+        <div className="err-banner" style={{ position: "fixed", top: 56, left: "50%", transform: "translateX(-50%)", zIndex: 40, maxWidth: 640, margin: 0, boxShadow: "0 6px 24px rgba(0,0,0,.12)", display: "flex", alignItems: "center", gap: 10 }}>
+          <span style={{ flex: 1 }}>{scanMsg}</span>
+          {scanning && scanJob && (
+            <button className="btn btn-ghost" style={{ height: 24, flex: "none" }} onClick={() => void cancelScan()}>
+              取消扫描
+            </button>
+          )}
+        </div>
       )}
 
       <div className="shell">

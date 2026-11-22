@@ -101,7 +101,7 @@ export function ExportPage() {
                   <span className="fmt-ico">{ico}</span>
                   <div>
                     <b>{name}</b>
-                    <span dangerouslySetInnerHTML={{ __html: desc }} />
+                    <span dangerouslySetInnerHTML={{ __html: t(desc) }} />
                   </div>
                 </div>
               ))}

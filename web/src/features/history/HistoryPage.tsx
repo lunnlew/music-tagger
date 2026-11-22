@@ -100,7 +100,7 @@ export function HistoryPage() {
             <h1>{live ? `#${trackId}` : t("历史版本", lang)}</h1>
             <div className="meta">
               {live
-                ? `真实版本链：${items.length} 个版本（点击选中后可回退）`
+                ? t("真实版本链：{n} 个版本（点击选中后可回退）", { n: items.length })
                 : t("未选择曲目：从曲库进入单曲后查看版本链", lang)}
             </div>
           </div>
@@ -134,7 +134,7 @@ export function HistoryPage() {
           <div style={{ borderTop: "1px solid var(--line)", padding: "12px 16px 4px", fontSize: "var(--t-xs)", color: "var(--muted)" }}>
             {live
               ? chosen
-                ? `选中版本：V-${chosen.id} · ${fmtTs(chosen.created_at)}（${changed.length} 个字段与当前不同）`
+                ? t("选中版本：V-{id} · {ts}（{m} 个字段与当前不同）", { id: chosen.id, ts: fmtTs(chosen.created_at), m: changed.length })
                 : "该曲目还没有版本记录"
               : "未选择曲目"}
           </div>

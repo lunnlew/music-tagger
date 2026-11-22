@@ -47,7 +47,7 @@ kind: string,
 /**
  * queued | running | paused | done | failed | cancelled
  */
-status: string, progress: number, total: number, error: string | null, created_at: number, heartbeat_at: number, };
+status: string, progress: number, total: number, error: string | null, created_at: number, heartbeat_at: number, payload?: string | null, };
 
 export type SseEvent = { "type": "JobProgress", "data": { job_id: number, progress: number, total: number, message: string | null, } } | { "type": "JobDone", "data": { job_id: number, ok: boolean, error: string | null, } } | { "type": "ReviewAdded", "data": { count: number, } };
 

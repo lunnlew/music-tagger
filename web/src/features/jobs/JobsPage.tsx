@@ -141,7 +141,7 @@ export function JobsPage() {
             <div className="meta">
               {msg ??
                 (live && sel
-                  ? `${fmtTime(sel.created_at)} 创建 · ${sel.status} · ${sel.progress}/${sel.total}`
+                  ? t("{time} 创建 · {status} · {p}/{n}", { time: fmtTime(sel.created_at), status: sel.status, p: sel.progress, n: sel.total })
                   : "14:02 开始 · 已运行 4 分 12 秒 · 目标：/music/{album_artist}/{year} - {album}")}
             </div>
             <div className="big-track">

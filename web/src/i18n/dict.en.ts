@@ -724,3 +724,20 @@ Object.assign(EN, {
   "{n} 首": "{n} tracks",
   "第 {n} 字段": "{n} fields"
 });
+
+Object.assign(EN, {
+  "表格查看、Excel 编辑<br />有损：多值合并": "View in a spreadsheet, edit in Excel<br />Lossy: multi-values merged",
+  "脚本处理、备份<br />无损：保留全部字段": "Scripting and backups<br />Lossless: keeps every field",
+  "播放器导入<br />只有顺序与路径": "Player import<br />Order and paths only",
+  "换机用<br />策略 + 根 + 歌单": "Move between machines<br />Policy + roots + playlists",
+  "L0 只建议": "L0 Suggest only",
+  "L1 只补空": "L1 Fill blanks",
+  "L2 写入": "L2 Write tags",
+  "L3 归档": "L3 Archive",
+  "元数据候选组（待音频指纹确认）· {artist} · 合计 {size} MB": "Metadata candidate group (pending fingerprint) · {artist} · {size} MB total",
+  "{time} 创建 · {status} · {p}/{n}": "{time} · {status} · {p}/{n}",
+  "真实版本链：{n} 个版本（点击选中后可回退）": "Version chain: {n} versions (select one to revert)",
+  "选中版本：V-{id} · {ts}（{m} 个字段与当前不同）": "Selected: V-{id} · {ts} ({m} fields differ)",
+  "条版本历史": "versions",
+  "删除先进回收区，保留 30 天": "Deletions go to trash for 30 days"
+});

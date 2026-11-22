@@ -901,7 +901,9 @@ async fn api_scan(State(st): State<AppState>, Json(req): Json<ScanReq>) -> Respo
                         if rep.cancelled {
                             cancelled = true;
                         }
-                        reports.push(serde_json::json!({ "root": r.to_string_lossy(), "report": rep }));
+                        reports.push(
+                            serde_json::json!({ "root": r.to_string_lossy(), "report": rep }),
+                        );
                     }
                     Err(e) => {
                         let _ = conn.execute(
