@@ -24,6 +24,18 @@ enum Cmd {
     Gate,
     /// 出详细报告（训练 + holdout 都跑）
     Report,
+    /// 真机扫描基准：对目录跑 mt-scan，打印计数与耗时（SMB/NAS 效率测试用）
+    ScanDir {
+        /// 库根目录（如 NAS 挂载点）
+        #[arg(long)]
+        dir: String,
+        /// 上次扫描的 path_key->(size,mtime) JSON，用于验证「未变跳过」
+        #[arg(long)]
+        prev: Option<PathBuf>,
+        /// 把本次扫描结果写成上面格式的 JSON（供下次 --prev）
+        #[arg(long)]
+        save_prev: Option<PathBuf>,
+    },
     /// 阈值扫描：auto 阈值 vs 自动采纳量/命中/错判/漏自动（速度-准确权衡）
     Scan {
         /// auto 阈值起点
@@ -82,6 +94,41 @@ fn main() -> anyhow::Result<()> {
                     "  FAIL {} expected={} got={} exp_score={:.3} top={:.3}",
                     f.id, f.expected, f.got, f.expected_score, f.top_score
                 );
+            }
+            Ok(())
+        }
+        Cmd::ScanDir {
+            dir,
+            prev,
+            save_prev,
+        } => {
+            let root = std::path::PathBuf::from(&dir);
+            let previous: std::collections::HashMap<String, (u64, i64)> = match &prev {
+                Some(p) => {
+                    let raw = std::fs::read_to_string(p)?;
+                    serde_json::from_str(&raw)?
+                }
+                None => Default::default(),
+            };
+            let t = std::time::Instant::now();
+            let (entries, skipped, stats) =
+                mt_scan::scan(&root, &mt_scan::ScanRules::default(), &previous);
+            println!(
+                "scanned files={} audio={} unchanged={} skipped={} failed={} elapsed_ms={}",
+                stats.files,
+                stats.audio,
+                stats.unchanged,
+                skipped.len(),
+                stats.read_failed,
+                t.elapsed().as_millis()
+            );
+            if let Some(out) = &save_prev {
+                let map: std::collections::HashMap<String, (u64, i64)> = entries
+                    .iter()
+                    .map(|e| (e.path_key.clone(), (e.size, e.mtime)))
+                    .collect();
+                std::fs::write(out, serde_json::to_string(&map)?)?;
+                println!("saved prev: {}", out.display());
             }
             Ok(())
         }

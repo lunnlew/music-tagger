@@ -293,7 +293,15 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
     };
     let items: Result<Vec<TrackDto>, _> = stmt
         .query_map(
-            params![lib, like, limit, offset, only_missing, only_no_match, q.artist],
+            params![
+                lib,
+                like,
+                limit,
+                offset,
+                only_missing,
+                only_no_match,
+                q.artist
+            ],
             to_track_dto,
         )
         .and_then(|iter| iter.collect());
@@ -1712,9 +1720,7 @@ async fn api_library_counts(
     axum::extract::Path(id): axum::extract::Path<i64>,
 ) -> Response {
     let conn = st.db.lock().unwrap();
-    let one = |sql: &str| -> i64 {
-        conn.query_row(sql, params![id], |r| r.get(0)).unwrap_or(0)
-    };
+    let one = |sql: &str| -> i64 { conn.query_row(sql, params![id], |r| r.get(0)).unwrap_or(0) };
     let total = one("SELECT count(*) FROM track WHERE library_id = ?1");
     let missing = one(
         "SELECT count(*) FROM track t LEFT JOIN tag g ON g.track_id = t.id
@@ -1743,12 +1749,10 @@ async fn api_library_counts(
         "SELECT count(*) FROM scrape_proposal sp JOIN track t ON t.id = sp.track_id
          WHERE t.library_id = ?1 AND sp.status = 'failed'",
     );
-    let locked = one(
-        "SELECT count(*) FROM track t WHERE t.library_id = ?1
+    let locked = one("SELECT count(*) FROM track t WHERE t.library_id = ?1
            AND EXISTS (SELECT 1 FROM lock l WHERE l.scope = 'track'
                        AND l.target_key = CAST(t.id AS TEXT)
-                       AND (l.expires_at IS NULL OR l.expires_at > unixepoch()))",
-    );
+                       AND (l.expires_at IS NULL OR l.expires_at > unixepoch()))");
     Json(serde_json::json!({
         "total": total, "missing": missing, "suggested": suggested,
         "no_match": no_match, "duplicate": duplicate, "locked": locked, "failed": failed,
@@ -1764,7 +1768,10 @@ async fn api_artists(
 ) -> Response {
     let limit = q.limit.clamp(1, 500);
     let offset = q.offset.max(0);
-    let like = q.q.as_ref().filter(|v| !v.trim().is_empty()).map(|v| format!("%{}%", v.trim()));
+    let like =
+        q.q.as_ref()
+            .filter(|v| !v.trim().is_empty())
+            .map(|v| format!("%{}%", v.trim()));
     let conn = st.db.lock().unwrap();
 
     let total: i64 = conn

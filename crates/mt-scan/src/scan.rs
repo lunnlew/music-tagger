@@ -115,6 +115,41 @@ pub fn scan(
     (e, s, st)
 }
 
+/// 单文件在并行阶段的结果。
+enum Outcome {
+    /// 大小/mtime 与上轮一致：不读标签（省一次 SMB open）
+    Unchanged {
+        size: u64,
+        mtime: i64,
+    },
+    Tags {
+        size: u64,
+        mtime: i64,
+        duration_sec: u32,
+        tags: mt_core::TagSet,
+    },
+    NoTag {
+        size: u64,
+        mtime: i64,
+    },
+    Failed {
+        size: u64,
+        mtime: i64,
+        error: String,
+    },
+    /// stat 都失败了（元数据不可读）
+    StatFailed {
+        error: String,
+    },
+}
+
+struct Pending {
+    slot: usize,
+    path: std::path::PathBuf,
+    rel: String,
+    key: String,
+}
+
 fn scan_inner(
     root: &Path,
     rules: &ScanRules,
@@ -122,15 +157,20 @@ fn scan_inner(
     on_walk: &mut dyn FnMut(usize) -> bool,
 ) -> (Vec<ScanEntry>, Vec<(String, String)>, ScanStats, bool) {
     let mut stats = ScanStats::default();
-    let mut entries = Vec::new();
-    let mut skipped = Vec::new();
+    let mut skipped: Vec<(String, String)> = Vec::new();
+    // 按遍历顺序占位：None = 待并行处理，Some = 已确定（未变/无需读）
+    let mut slots: Vec<Option<ScanEntry>> = Vec::new();
+    let mut pending: Vec<Pending> = Vec::new();
 
     let mut tick = std::time::Instant::now();
     // 先报一次，避免"开始扫描后很久没有任何心跳"
     if !on_walk(0) {
-        return (entries, skipped, stats, true);
+        return (Vec::new(), skipped, stats, true);
     }
 
+    // —— 阶段 1：纯遍历（jwalk 并行枚举），不做任何 per-file I/O ——
+    // SMB 上 stat 一次 ~70ms、open+读标签 ~90ms；串行做这两步是主要瓶颈。
+    // 所以遍历阶段只收集候选路径，stat / 判变 / 读标签全部放进阶段 2 并行 worker。
     for dir_entry in jwalk::WalkDir::new(root)
         .follow_links(rules.follow_symlinks)
         .into_iter()
@@ -145,6 +185,7 @@ fn scan_inner(
         if tick.elapsed() >= std::time::Duration::from_millis(900) {
             tick = std::time::Instant::now();
             if !on_walk(stats.files as usize) {
+                let entries: Vec<ScanEntry> = slots.into_iter().flatten().collect();
                 return (entries, skipped, stats, true);
             }
         }
@@ -179,70 +220,169 @@ fn scan_inner(
             skipped.push((rel.clone(), "云占位文件".into()));
             continue;
         }
-        let Ok(meta) = path.symlink_metadata() else {
-            stats.skipped += 1;
-            skipped.push((rel.clone(), "元数据不可读".into()));
-            continue;
-        };
-        let mtime = meta
-            .modified()
-            .ok()
-            .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
-        let key = normalize_key(&rel);
-
-        if unchanged_meta(previous.get(&key).copied(), meta.len(), mtime) {
-            stats.unchanged += 1;
-            entries.push(ScanEntry {
-                rel_path: rel,
-                path_key: key,
-                size: meta.len(),
-                mtime,
-                duration_sec: 0,
-                tags: None,
-                read_error: None,
-            });
-            continue;
-        }
 
         stats.audio += 1;
-        match mt_tagger::read_file(&path) {
-            Ok(r) => entries.push(ScanEntry {
-                rel_path: rel,
-                path_key: key,
-                size: meta.len(),
-                mtime,
-                duration_sec: r.duration_sec,
-                tags: Some(r.tags),
-                read_error: None,
-            }),
-            // 没有标签不是错误（合法状态），只有真正读不了才记失败
-            Err(mt_tagger::ReadError::NoTag) => entries.push(ScanEntry {
-                rel_path: rel,
-                path_key: key,
-                size: meta.len(),
-                mtime,
-                duration_sec: 0,
-                tags: None,
-                read_error: None,
-            }),
-            Err(e) => {
-                stats.read_failed += 1;
-                entries.push(ScanEntry {
-                    rel_path: rel,
-                    path_key: key,
-                    size: meta.len(),
+        let slot = slots.len();
+        slots.push(None);
+        pending.push(Pending {
+            slot,
+            path: path.to_path_buf(),
+            rel: rel.clone(),
+            key: normalize_key(&rel),
+        });
+    }
+
+    // —— 阶段 2：并行 stat + 判变 + 读标签 ——
+    // 实测（SMB）：stat 串行 69ms/文件、4 并发 6ms/文件；open+读 86ms/文件、4 并发 24ms。
+    // 并行后单文件 I/O 成本 ≈ (stat + read) / 并发度。
+    if !pending.is_empty() {
+        let threads = scan_read_threads();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let mut outcomes: Vec<Option<Outcome>> = (0..pending.len()).map(|_| None).collect();
+
+        std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for _ in 0..threads.min(pending.len()) {
+                let pending = &pending;
+                let next = &next;
+                handles.push(scope.spawn(move || {
+                    let mut local: Vec<(usize, Outcome)> =
+                        Vec::with_capacity(pending.len() / threads + 1);
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if i >= pending.len() {
+                            break;
+                        }
+                        let item = &pending[i];
+                        local.push((i, read_one(&item.path, &item.key, previous)));
+                    }
+                    local
+                }));
+            }
+            for h in handles {
+                for (i, out) in h.join().unwrap_or_default() {
+                    outcomes[i] = Some(out);
+                }
+            }
+        });
+
+        for (i, p) in pending.iter().enumerate() {
+            let Some(outcome) = outcomes[i].take() else {
+                continue;
+            };
+            let entry = match outcome {
+                Outcome::Unchanged { size, mtime } => {
+                    stats.unchanged += 1;
+                    ScanEntry {
+                        rel_path: p.rel.clone(),
+                        path_key: p.key.clone(),
+                        size,
+                        mtime,
+                        duration_sec: 0,
+                        tags: None,
+                        read_error: None,
+                    }
+                }
+                Outcome::Tags {
+                    size,
+                    mtime,
+                    duration_sec,
+                    tags,
+                } => ScanEntry {
+                    rel_path: p.rel.clone(),
+                    path_key: p.key.clone(),
+                    size,
+                    mtime,
+                    duration_sec,
+                    tags: Some(tags),
+                    read_error: None,
+                },
+                Outcome::NoTag { size, mtime } => ScanEntry {
+                    rel_path: p.rel.clone(),
+                    path_key: p.key.clone(),
+                    size,
                     mtime,
                     duration_sec: 0,
                     tags: None,
-                    read_error: Some(e.to_string()),
-                });
-            }
+                    read_error: None,
+                },
+                Outcome::Failed { size, mtime, error } => {
+                    stats.read_failed += 1;
+                    ScanEntry {
+                        rel_path: p.rel.clone(),
+                        path_key: p.key.clone(),
+                        size,
+                        mtime,
+                        duration_sec: 0,
+                        tags: None,
+                        read_error: Some(error),
+                    }
+                }
+                Outcome::StatFailed { error } => {
+                    stats.skipped += 1;
+                    skipped.push((p.rel.clone(), format!("元数据不可读: {error}")));
+                    continue;
+                }
+            };
+            slots[p.slot] = Some(entry);
         }
     }
 
+    let entries: Vec<ScanEntry> = slots.into_iter().flatten().collect();
     (entries, skipped, stats, false)
+}
+
+/// 并行 worker 的单文件处理：stat → 判变 → （必要时）读标签。
+fn read_one(path: &Path, key: &str, previous: &HashMap<String, (u64, i64)>) -> Outcome {
+    match path.symlink_metadata() {
+        Err(e) => Outcome::StatFailed {
+            error: e.to_string(),
+        },
+        Ok(meta) => {
+            let size = meta.len();
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            if unchanged_meta(previous.get(key).copied(), size, mtime) {
+                return Outcome::Unchanged { size, mtime };
+            }
+            match mt_tagger::read_file(path) {
+                Ok(r) => Outcome::Tags {
+                    size,
+                    mtime,
+                    duration_sec: r.duration_sec,
+                    tags: r.tags,
+                },
+                // 没有标签不是错误（合法状态），只有真正读不了才记失败
+                Err(mt_tagger::ReadError::NoTag) => Outcome::NoTag { size, mtime },
+                Err(e) => Outcome::Failed {
+                    size,
+                    mtime,
+                    error: e.to_string(),
+                },
+            }
+        }
+    }
+}
+
+/// 并行 stat/读标签的线程数：SMB 上 4-8 最佳（实测收益 3.6x~11x 后趋于平台）。
+fn scan_read_threads() -> usize {
+    std::env::var("MT_SCAN_READ_THREADS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or_else(|| {
+            // 本地磁盘开 8 也安全；SMB 上同理（收益在 4-8 之间饱和）
+            8.min(
+                std::thread::available_parallelism()
+                    .map(|n| n.get())
+                    .unwrap_or(4),
+            )
+        })
+        .clamp(1, 64)
 }
 
 #[cfg(test)]
