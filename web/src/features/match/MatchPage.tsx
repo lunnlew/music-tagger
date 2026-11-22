@@ -147,12 +147,12 @@ export function MatchPage() {
           <div className="match-head">
             <div className="cover">{(tags?.album || tags?.title || "音").slice(0, 1)}</div>
             <div>
-              <h1>{tags?.title || "未选择曲目"}</h1>
+              <h1>{tags?.title || t("未选择曲目")}</h1>
               <div className="meta">
                 {tags
                   ? `${tags.artist ?? "未知艺术家"} · ${tags.year ?? t("年份未知")} · ${fmtDur(detail.data?.track.duration_sec ?? 0)} · 曲目 #${trackId}`
                   : empty
-                    ? "还没有库，先到设置里建库"
+                    ? t("还没有库，先到设置里建库")
                     : "正在加载曲目…"}
               </div>
             </div>
@@ -172,7 +172,7 @@ export function MatchPage() {
             </div>
             {tags ? (
               <div className="align-row">
-                <span className="t">{tags.title || "（无标题）"}</span>
+                <span className="t">{tags.title || t("（无标题）")}</span>
                 <span className="n">{fmtDur(detail.data?.track.duration_sec ?? 0)}</span>
                 <span className="arrow">↔</span>
                 <span className="t">{sel ? `${sel.title} — ${sel.artist}` : t("未选择候选")}</span>
@@ -212,7 +212,8 @@ export function MatchPage() {
                 </span>
                 <span>
                   <i className="dot warn" />
-                  选中 #{sel ? picked + 1 : 0}
+                  
+                  {t("选中 #")}{sel ? picked + 1 : 0}
                 </span>
               </div>
             </div>
@@ -257,7 +258,7 @@ export function MatchPage() {
         left={
           <>
             <span>
-              曲目 #{trackId || "—"} · 候选 <b>{cands.length}</b>
+              曲目 #{trackId || "—"}  {t("· 候选")} <b>{cands.length}</b>
             </span>
             <span className="sep" />
             <span className="hide-sm">{t("来自 /api/match（MusicBrainz）")}</span>

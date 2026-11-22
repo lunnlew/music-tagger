@@ -136,7 +136,7 @@ export function HistoryPage() {
               ? chosen
                 ? t("选中版本：V-{id} · {ts}（{m} 个字段与当前不同）", { id: chosen.id, ts: fmtTs(chosen.created_at), m: changed.length })
                 : t("该曲目还没有版本记录")
-              : "未选择曲目"}
+              : t("未选择曲目")}
           </div>
 
           <div className="diff-table" style={{ padding: "0 0 12px" }}>

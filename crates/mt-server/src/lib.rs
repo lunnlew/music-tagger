@@ -884,12 +884,14 @@ async fn api_scan(State(st): State<AppState>, Json(req): Json<ScanReq>) -> Respo
         std::thread::spawn(move || {
             let mut reports = Vec::new();
             let mut added_total = 0i64;
+            let processed = Arc::new(std::sync::atomic::AtomicI64::new(0));
             let mut audio_total = 0i64;
             let mut cancelled = false;
             for r in &roots_owned {
                 let conn = db.lock().unwrap();
                 let rep = scanim::import_root_controlled(&conn, r, lib, |done, total| {
                     // 每批回报进度；返回 false 表示用户取消
+                    processed.store(done as i64, std::sync::atomic::Ordering::Relaxed);
                     let _ = conn.execute(
                         "UPDATE job SET progress=?1, total=?2, heartbeat_at=unixepoch() WHERE id=?3",
                         params![done as i64, total as i64, job_id],
@@ -923,7 +925,9 @@ async fn api_scan(State(st): State<AppState>, Json(req): Json<ScanReq>) -> Respo
             }
             let payload = serde_json::json!({ "reports": &reports }).to_string();
             let status = if cancelled { "cancelled" } else { "done" };
-            let _ = conn_update_finished(&db, job_id, status, added_total, audio_total, payload);
+            let done_count = processed.load(std::sync::atomic::Ordering::Relaxed);
+            let progress = if cancelled { done_count } else { audio_total };
+            let _ = conn_update_finished(&db, job_id, status, progress, audio_total, payload);
             cancel.lock().unwrap().remove(&job_id);
         });
     }

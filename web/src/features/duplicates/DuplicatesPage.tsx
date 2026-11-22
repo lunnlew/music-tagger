@@ -99,7 +99,7 @@ export function DuplicatesPage() {
                     <span>{t("版本", lang)} {String.fromCharCode(65 + idx)}{idx === cur.paths.length - 1 ? ` · ${t("建议保留", lang)}` : ""}</span>
                     <span>{path}</span>
                   </div>
-                  <div className="t">{cur.title || "（无标题）"}</div>
+                  <div className="t">{cur.title || t("（无标题）")}</div>
                   <div className="spec"><span>{t("组内文件")}</span><b>{cur.count}</b></div>
                   <div className="spec"><span>{t("组总大小")}</span><b>{(cur.total_bytes / 1048576).toFixed(1)} MB</b></div>
                 </div>

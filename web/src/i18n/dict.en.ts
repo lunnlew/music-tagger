@@ -757,3 +757,27 @@ Object.assign(EN, {
   "{n} 个字段": "{n} fields",
   "{n} 首": "{n} tracks"
 });
+
+Object.assign(EN, {
+  "未建库": "No library yet",
+  "未命名专辑": "Untitled album",
+  "（无标题）": "(untitled)",
+  "（这个文件没有内嵌歌词）": "(no embedded lyrics)",
+  "{n} 个版本": "{n} versions",
+  "未选择曲目": "No track selected",
+  "还没有库，先到设置里建库": "No library yet; create one in settings",
+  "选中 #": "Selected #",
+  "· 候选": "· candidates",
+  "绝对路径": "Absolute paths",
+  "目标都是绝对路径，没有相对解析": "Targets are all absolute; no relative resolution",
+  "库根白名单": "Library root allowlist",
+  "全部落在已注册的库根之下": "Everything stays under registered roots",
+  "无占位符残留": "No unresolved placeholders",
+  "模板变量已全部替换": "All template variables replaced",
+  "单批上限 2000 首": "Up to 2000 tracks per batch",
+  "行（暂不落库）": "rows (not written yet)",
+  "删除先进回收区，保留 30 天": "Deletions go to trash for 30 days",
+  "1 请求/秒 · 无需凭据": "1 req/s · no credentials",
+  "本地 NFO / mt.json": "Local NFO / mt.json",
+  "{n} 份 · {size} MB": "{n} copies · {size} MB"
+});

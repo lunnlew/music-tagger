@@ -244,7 +244,7 @@ export function ImportPage() {
 
           <div className="table-foot">
             <span>{t("更新")} {plan?.update ?? 0}  {t("行")}</span>
-            <span>{t("新建")} {plan?.create ?? 0} 行（暂不落库）</span>
+            <span>{t("新建")} {plan?.create ?? 0}  {t("行（暂不落库）")}</span>
             <span className="spacer" />
             <span>{t("执行前每个文件写快照，可整批回退", lang)}</span>
           </div>

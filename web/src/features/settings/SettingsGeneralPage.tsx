@@ -214,7 +214,7 @@ export function SettingsGeneralPage() {
           <span className="label">{t("数据库备份", lang)}{t("保留 7 份", lang)}</span>
           <div className="ctl">
             <span style={{ fontSize: "var(--t-xs)", color: "var(--muted)" }}>
-              {backups.isLoading ? t("读取中…") : `${backups.data?.files.length ?? 0} 份 · ${(bytes / 1048576).toFixed(1)} MB${last ? ` · 最新 ${last.name}` : ""}`}
+              {backups.isLoading ? t("读取中…") : t("{n} 份 · {size} MB", { n: backups.data?.files.length ?? 0, size: (bytes / 1048576).toFixed(1) }) + (last ? ` · ${t("最新")} ${last.name}` : "")}
             </span>
           </div>
           <button

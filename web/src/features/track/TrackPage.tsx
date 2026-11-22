@@ -346,7 +346,7 @@ export function TrackPage() {
               />
             ) : (
               <div className="lyrics-box" style={{ whiteSpace: "pre-line" }}>
-                {lyricText || (live ? "（这个文件没有内嵌歌词）" : "")}
+                {lyricText || (live ? t("（这个文件没有内嵌歌词）") : "")}
               </div>
             )}
             {coverMsg && <div className="side-note" style={{ marginTop: 6 }}>{coverMsg}</div>}

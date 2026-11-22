@@ -47,7 +47,7 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
         <div className="album">
           <div className="cover">{trk ? (trk.album || trk.title || "音").slice(0, 1) : "叶"}</div>
           <div>
-            <h2>{trk ? trk.title || "（无标题）" : "叶惠美"}</h2>
+            <h2>{trk ? trk.title || t("（无标题）") : "叶惠美"}</h2>
             <div className="meta">
               {trk ? (
                 <>
