@@ -1,7 +1,5 @@
 @echo off
-rem Desktop build script (ASCII only: cmd.exe reads .bat in the system code page).
-rem Run this from YOUR OWN terminal, not through the agent shell.
-
+rem Desktop build script. ASCII only (cmd reads .bat in the system code page).
 setlocal
 set "ROOT=%~dp0.."
 cd /d "%ROOT%"
@@ -20,22 +18,24 @@ if not exist "%ROOT%\web\.tmp" mkdir "%ROOT%\web\.tmp"
 set "TMP=%ROOT%\web\.tmp"
 set "TEMP=%ROOT%\web\.tmp"
 
-echo [1/2] Building web frontend...
+echo [1/3] Building web frontend...
 pushd web
 call npm run build
 if errorlevel 1 goto :web_fail
 popd
 
-echo [2/2] Building and starting desktop shell...
+echo [2/3] Building desktop shell...
 taskkill /F /IM mt-app.exe >nul 2>&1
 cargo build -p mt-app
 if errorlevel 1 goto :build_fail
-rem 受限终端里 mt-app 被按只读对待，不要从这里 run。请用下面任意一种启动：
-echo  (1) 资源管理器里双击  target\debug\mt-app.exe
-echo  (2) 普通 Windows Terminal 里:  target\debug\mt-app.exe
-echo  (3) 本脚本自动用 explorer 拉起（若当前会话有桌面）：
+
+echo [3/3] mt-app.exe is ready.
+echo Do NOT run it from a restricted terminal (its file writes are denied there).
+echo Start it from a normal desktop instead:
+echo     (1) double-click  target\debug\mt-app.exe  in File Explorer
+echo     (2) run           target\debug\mt-app.exe  in a normal Windows Terminal
+echo     (3) or let this script launch it via Explorer:
 explorer "%~dp0..\target\debug\mt-app.exe"
-goto :eof
 goto :eof
 
 :no_vs
@@ -49,4 +49,8 @@ exit /b 1
 :web_fail
 popd
 echo [x] web build failed.
+exit /b 1
+
+:build_fail
+echo [x] mt-app build failed.
 exit /b 1

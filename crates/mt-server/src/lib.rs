@@ -738,6 +738,126 @@ struct AcoustidLookupReq {
     force: bool,
 }
 
+/// 批量接受建议：交给后台任务跑，避免几百首时同步请求超时。
+/// 进度写进 job（kind='scrape-apply'），可在任务中心暂停/取消。
+async fn api_scrape_apply_all(State(st): State<AppState>) -> Response {
+    if st.read_only {
+        return api_err(StatusCode::FORBIDDEN, 3, "当前为只读模式，拒绝写入");
+    }
+    let total: i64 = {
+        let conn = st.db.lock().unwrap();
+        conn.query_row(
+            "SELECT count(*) FROM preference WHERE key LIKE 'scrape.prop.%' AND value NOT LIKE '%\"proposals\":[]%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0)
+    };
+    if total == 0 {
+        return Json(serde_json::json!({ "ok": true, "queued": 0, "note": "没有待处理建议" }))
+            .into_response();
+    }
+
+    let db = st.db.clone();
+    let data_dir = st.data_dir.clone();
+    let music_dir = st.music_dir.clone();
+    std::thread::spawn(move || {
+        let job_id = {
+            let Ok(conn) = db.lock() else { return };
+            let _ = conn.execute(
+                "INSERT INTO job (kind, status, progress, total, heartbeat_at)
+                 VALUES ('scrape-apply', 'running', 0, ?1, unixepoch())",
+                params![total],
+            );
+            conn.last_insert_rowid()
+        };
+        let mut done = 0i64;
+        loop {
+            // 暂停/取消：读 job 状态
+            let (status, keys): (String, Vec<(String, String)>) = {
+                let Ok(conn) = db.lock() else { break };
+                let st = conn
+                    .query_row("SELECT status FROM job WHERE id = ?1", params![job_id], |r| r.get(0))
+                    .unwrap_or_else(|_| "running".to_string());
+                let mut list = Vec::new();
+                if st == "running" {
+                    if let Ok(mut stmt) = conn.prepare(
+                        "SELECT key, value FROM preference
+                         WHERE key LIKE 'scrape.prop.%' AND value NOT LIKE '%\"proposals\":[]%'
+                         ORDER BY key LIMIT 1",
+                    ) {
+                        if let Ok(rows) = stmt.query_map([], |r| {
+                            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                        }) {
+                            list = rows.filter_map(Result::ok).collect();
+                        }
+                    }
+                }
+                (st, list)
+            };
+            if status != "running" {
+                tracing::info!(job_id, status = %status, "scrape-apply stopped");
+                break;
+            }
+            let Some((key, value)) = keys.into_iter().next() else {
+                let Ok(conn) = db.lock() else { break };
+                let _ = conn.execute(
+                    "UPDATE job SET status = 'done', heartbeat_at = unixepoch() WHERE id = ?1",
+                    params![job_id],
+                );
+                break;
+            };
+            let Some(track_id) = key.rsplit('.').next().and_then(|v| v.parse::<i64>().ok()) else {
+                continue;
+            };
+            let changes: Vec<mt_api::FieldChangeDto> = serde_json::from_str::<serde_json::Value>(&value)
+                .ok()
+                .and_then(|v| v.get("proposals").and_then(|p| p.as_array()).cloned())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|p| {
+                            Some(mt_api::FieldChangeDto {
+                                field: p.get("field")?.as_str()?.to_string(),
+                                from: p.get("from").and_then(|f| f.as_str()).map(|s| s.to_string()),
+                                to: Some(p.get("to")?.as_str()?.to_string()),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let res = {
+                let Ok(conn) = db.lock() else { break };
+                let req = mt_api::PatchRequest {
+                    track_id: track_id as i32,
+                    changes,
+                    source: mt_api::ConfirmSourceDto::User,
+                    request_id: Some(format!("scrape-all-{track_id}")),
+                };
+                patches::apply_patch(&conn, &data_dir, music_dir.as_deref(), &req)
+            };
+            match res {
+                Ok(_) => {
+                    done += 1;
+                    tracing::info!(track_id, "scrape-apply item ok");
+                }
+                Err(e) => tracing::warn!(track_id, error = %e, "scrape-apply item failed"),
+            }
+            // 无论成败都删掉建议，避免死循环反复写同一首
+            if let Ok(conn) = db.lock() {
+                let _ = conn.execute("DELETE FROM preference WHERE key = ?1", params![key]);
+                let _ = conn.execute(
+                    "UPDATE job SET progress = ?2, heartbeat_at = unixepoch() WHERE id = ?1",
+                    params![job_id, done],
+                );
+            }
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        }
+    });
+
+    Json(serde_json::json!({ "ok": true, "queued": total, "job": "scrape-apply" })).into_response()
+}
+
 /// 待确认的刮削建议列表（后台 worker 产出的 scrape.prop.<id>）
 async fn api_scrape_proposals(State(st): State<AppState>) -> Response {
     let conn = st.db.lock().unwrap();
@@ -2383,6 +2503,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/scrape/state", get(api_scrape_state))
         .route("/api/scrape/proposals", get(api_scrape_proposals))
         .route("/api/scrape/dismiss", post(api_scrape_dismiss))
+        .route("/api/scrape/apply-all", post(api_scrape_apply_all))
         .route("/api/scrape/enqueue", post(api_scrape_enqueue))
         .route("/api/logs", get(api_logs))
         .route("/api/fingerprint/state", get(api_fp_state))
