@@ -174,6 +174,9 @@ fn urlencode(s: &str) -> String {
 /// 一条字段建议：当前值 → 建议值（相同时不产生建议）
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Proposal {
+    /// 只是繁体/简体写法不同（归一化后完全一致），不是真正的信息修正
+    #[serde(default)]
+    pub script_only: bool,
     pub field: String,
     pub from: Option<String>,
     pub to: String,
@@ -198,6 +201,7 @@ pub fn proposals(
             from: current_title.map(|s| s.to_string()),
             to: t.to_string(),
             source: "musicbrainz".into(),
+            script_only: false,
         });
     }
     if let Some(a) = mb.artist.as_deref().filter(|t| !t.trim().is_empty())
@@ -208,6 +212,7 @@ pub fn proposals(
             from: current_artist.map(|s| s.to_string()),
             to: a.to_string(),
             source: "musicbrainz".into(),
+            script_only: false,
         });
     }
     if let Some(al) = mb.album.as_deref().filter(|t| !t.trim().is_empty())
@@ -218,6 +223,7 @@ pub fn proposals(
             from: current_album.map(|s| s.to_string()),
             to: al.to_string(),
             source: "musicbrainz".into(),
+            script_only: false,
         });
     }
     if let Some(y) = mb.year
@@ -228,7 +234,15 @@ pub fn proposals(
             from: current_year.map(|v| v.to_string()),
             to: y.to_string(),
             source: "musicbrainz".into(),
+            script_only: false,
         });
+    }
+    // 源站（MusicBrainz）多为繁体，而本地标签常是简体：这种「差异」不是修正，
+    // 只是用字不同。标出来让用户自己决定要不要改，避免整库被无意义地改成繁体。
+    for p in out.iter_mut() {
+        if let Some(from) = p.from.as_deref() {
+            p.script_only = mt_core::search::normalized(from) == mt_core::search::normalized(&p.to);
+        }
     }
     out
 }
