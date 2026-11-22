@@ -1712,8 +1712,6 @@ async fn api_scrape_retry_failed(State(st): State<AppState>) -> Response {
     }
 }
 
-/// 把写入失败的建议放回待确认队列（占位）
-
 /// 侧栏所需的全部计数，一次请求返回（原来是 4~7 个独立请求，10 万库下就是多轮扫描）。
 async fn api_library_counts(
     State(st): State<AppState>,
@@ -3350,7 +3348,7 @@ pub async fn run_server(
                     conn.query_row(
                     "SELECT f.track_id FROM fingerprint f
                      WHERE f.kind = 'chromaprint'
-                       AND NOT EXISTS (SELECT 1 FROM preference p WHERE p.key = 'scrape.prop.' || f.track_id)
+                       AND NOT EXISTS (SELECT 1 FROM scrape_proposal sp WHERE sp.track_id = f.track_id)
                      ORDER BY f.track_id LIMIT 1",
                     [],
                     |r| r.get(0),
@@ -3412,11 +3410,7 @@ pub async fn run_server(
                 // 进度写进 job 表：任务中心能看到，暂停/取消也能通过现有接口生效
                 if let Ok(conn) = db.lock() {
                     let processed: i64 = conn
-                        .query_row(
-                            "SELECT count(*) FROM preference WHERE key LIKE 'scrape.prop.%'",
-                            [],
-                            |r| r.get(0),
-                        )
+                        .query_row("SELECT count(*) FROM scrape_proposal", [], |r| r.get(0))
                         .unwrap_or(0);
                     let total: i64 = conn
                         .query_row(
