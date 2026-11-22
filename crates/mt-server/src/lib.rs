@@ -2787,7 +2787,6 @@ async fn require_auth(State(st): State<AppState>, req: Request, next: Next) -> R
 
 pub fn router(state: AppState) -> Router {
     Router::new()
-        .route("/healthz", get(healthz))
         .route("/api/login", post(login))
         .route("/api/tracks", get(list_tracks))
         .route("/api/tracks/{id}", get(api_get_track))
@@ -2884,6 +2883,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/organize/apply", post(api_organize_apply))
         .route("/api/organize/reverse", post(api_organize_reverse))
         .layer(middleware::from_fn_with_state(state.clone(), require_auth))
+        // 存活探针放在鉴权层之后注册：axum 的 layer 只作用于它之前的路由，
+        // 因此 /healthz 不经过 require_auth，DB 再忙也能立刻响应
+        .route("/healthz", get(healthz))
         .with_state(state)
 }
 
