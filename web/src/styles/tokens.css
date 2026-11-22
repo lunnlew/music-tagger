@@ -1,19 +1,35 @@
-/* 音橱 · 设计变量（玻璃质感） */
+/* 音橱 · 设计变量（玻璃质感 · 昼夜双主题）
+ * 所有颜色都是语义变量；组件样式里只用 var(--…)，不写死色值。
+ * 浅色沿用设计稿基调；深色不是简单反色，而是重新调过的暗色层次。
+ */
 :root {
-  /* 颜色 */
+  /* ---- 表面与文字 ---- */
   --bg: #EAF0F6;
   --surface: #F7F9FC;
   --surface-solid: #FFFFFF;
+  --surface-2: #F4F7FA;
+  --field: #FFFFFF;
+  --hover: rgba(31, 41, 55, 0.06);
+  --hover-strong: rgba(31, 41, 55, 0.11);
   --text: #10151C;
   --muted: #4F5B69;
+  --placeholder: #6B7A89;
   --line: #D5DEE8;
+
+  /* ---- 主色 / 强调 / 语义色 ---- */
   --primary: #CC4520;
+  --primary-hover: #B93C19;
   --primary-ink: #FFFFFF;
   --primary-deep: #A93516;
   --accent: #2B6CB0;
   --success: #1F7A4D;
+  --success-ink: #14603C;
   --warning: #9A5B00;
+  --warning-ink: #7A4700;
   --danger: #B3261E;
+  --danger-ink: #B3261E;
+  --none-ink: #5C6B7A;
+  --none-bg: rgba(92, 107, 122, 0.10);
 
   --tint-primary: rgba(204, 69, 32, 0.10);
   --tint-accent: rgba(43, 108, 176, 0.09);
@@ -21,18 +37,30 @@
   --tint-warning: rgba(154, 91, 0, 0.12);
   --tint-danger: rgba(179, 38, 30, 0.10);
 
-  /* 玻璃 */
+  /* ---- 控件 / 选中态 ---- */
   --glass: rgba(255, 255, 255, 0.62);
-  --glass-strong: rgba(255, 255, 255, 0.78);
+  --glass-strong: rgba(255, 255, 255, 0.82);
   --glass-border: rgba(255, 255, 255, 0.72);
   --blur: blur(20px) saturate(1.4);
+  --active-bg: #10151C;
+  --active-ink: #FFFFFF;
+  --checkbox-bg: #FFFFFF;
+  --checkbox-border: #B8C4D2;
+  --track: rgba(16, 21, 28, 0.10);
+  --status-bg: rgba(234, 240, 246, 0.86);
+  --shadow-primary: 0 4px 14px rgba(204, 69, 32, 0.28);
+  --cover-ink: #FFF6EC;
 
-  /* 字体 */
+  /* ---- 背景光斑（柔光，不用紫蓝渐变） ---- */
+  --glow-1: rgba(255, 217, 199, 0.95);
+  --glow-2: rgba(201, 226, 255, 0.90);
+
+  /* ---- 字体 ---- */
   --font: "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Microsoft YaHei", system-ui, sans-serif;
   --font-num: "Inter", "PingFang SC", system-ui, sans-serif;
   --mono: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, monospace;
 
-  /* 字号 */
+  /* ---- 字号 ---- */
   --t-xs: 12px;
   --t-sm: 12px;
   --t-base: 13px;
@@ -41,7 +69,7 @@
   --t-xl: 22px;
   --t-2xl: 28px;
 
-  /* 间距 */
+  /* ---- 间距 ---- */
   --s1: 4px;
   --s2: 8px;
   --s3: 12px;
@@ -49,13 +77,13 @@
   --s5: 24px;
   --s6: 32px;
 
-  /* 圆角 */
+  /* ---- 圆角 ---- */
   --r-sm: 8px;
   --r-md: 12px;
   --r-lg: 18px;
   --r-full: 999px;
 
-  /* 阴影 */
+  /* ---- 阴影 ---- */
   --shadow: 0 10px 30px rgba(16, 21, 28, 0.10);
   --shadow-sm: 0 1px 2px rgba(16, 21, 28, 0.06);
   --shadow-float: 0 18px 40px rgba(16, 21, 28, 0.16);
@@ -64,22 +92,59 @@
   --dur: 180ms;
 }
 
-/* 深色主题（设置页可切换；跟随系统由 JS 解析后写入 data-theme） */
+/* 深色：重新调过的暗色层次，不是把浅色反相 */
 :root[data-theme="dark"] {
-  --bg: #0E141B;
-  --surface: #151C26;
-  --surface-solid: #1A2230;
-  --text: #E9EFF7;
-  --muted: #9AA7B6;
-  --line: #2A3543;
-  --glass: rgba(21, 28, 38, 0.66);
-  --glass-strong: rgba(26, 34, 48, 0.82);
-  --glass-border: rgba(255, 255, 255, 0.08);
-  --tint-primary: rgba(204, 69, 32, 0.20);
-  --tint-accent: rgba(43, 108, 176, 0.20);
-  --tint-success: rgba(31, 122, 77, 0.22);
-  --tint-warning: rgba(154, 91, 0, 0.24);
-  --tint-danger: rgba(179, 38, 30, 0.24);
+  --bg: #0F151C;
+  --surface: #18212C;
+  --surface-solid: #1B2430;
+  --surface-2: #212C3A;
+  --field: #232E3B;
+  --hover: rgba(255, 255, 255, 0.06);
+  --hover-strong: rgba(255, 255, 255, 0.11);
+  --text: #E8EDF4;
+  --muted: #A2B0C0;
+  --placeholder: #8191A4;
+  --line: #2E3A49;
+
+  --primary: #D6532C;
+  --primary-hover: #E4623A;
+  --primary-ink: #FFFFFF;
+  --primary-deep: #F29374;
+  --accent: #7FB4F0;
+  --success: #3DBE82;
+  --success-ink: #74E0A9;
+  --warning: #C99338;
+  --warning-ink: #E9BC6A;
+  --danger: #E86156;
+  --danger-ink: #F48B82;
+  --none-ink: #A2B0C0;
+  --none-bg: rgba(162, 176, 192, 0.12);
+
+  --tint-primary: rgba(214, 83, 44, 0.20);
+  --tint-accent: rgba(127, 180, 240, 0.15);
+  --tint-success: rgba(61, 190, 130, 0.16);
+  --tint-warning: rgba(201, 147, 56, 0.16);
+  --tint-danger: rgba(232, 97, 86, 0.16);
+
+  --glass: rgba(28, 38, 50, 0.74);
+  --glass-strong: rgba(35, 47, 61, 0.90);
+  --glass-border: rgba(255, 255, 255, 0.10);
+  --blur: blur(18px) saturate(1.15);
+  --active-bg: #7FB4F0;
+  --active-ink: #0F151C;
+  --checkbox-bg: #1B2430;
+  --checkbox-border: #536273;
+  --track: rgba(255, 255, 255, 0.10);
+  --status-bg: rgba(15, 21, 28, 0.90);
+  --shadow-primary: 0 4px 16px rgba(214, 83, 44, 0.34);
+  --cover-ink: #FCEFE4;
+
+  --glow-1: rgba(122, 68, 46, 0.30);
+  --glow-2: rgba(30, 66, 106, 0.34);
+
+  --shadow: 0 10px 30px rgba(0, 0, 0, 0.34);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.30);
+  --shadow-float: 0 18px 40px rgba(0, 0, 0, 0.46);
 }
 
 :root[data-density="compact"] {

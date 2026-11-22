@@ -1,15 +1,26 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { RootsDialog } from "../../components/RootsDialog";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLibrary } from "../../state/library";
-import { systemApi } from "../../api/client";
+import { ApiError, librariesApi, systemApi } from "../../api/client";
 import { SettingsShell } from "../../components/SettingsShell";
 
 /** 库与根设置（对照 design/settings-library.html）。 */
 export function SettingsLibraryPage() {
   const { current, libraries } = useLibrary();
+  const qc = useQueryClient();
   const me = useQuery({ queryKey: ["me"], queryFn: systemApi.me, retry: 1 });
+  const removeLib = async (id: number, name: string) => {
+    if (!window.confirm(`删除库「${name}」？只有空库可以删除，曲目不会被删除。`)) return;
+    try {
+      await librariesApi.remove(id);
+      setNotice(`已删除库「${name}」`);
+      await qc.invalidateQueries({ queryKey: ["libraries"] });
+    } catch (e) {
+      setNotice(e instanceof ApiError ? `删除失败：HTTP ${e.status}（库内还有曲目时不允许删除）` : "删除失败：后端不可达");
+    }
+  };
   const [level, setLevel] = useState(() => localStorage.getItem(`mt.level-${current.id}`) ?? "L1");
   const [excludes, setExcludes] = useState<string[]>(() => {
     try { return JSON.parse(localStorage.getItem(`mt.excludes-${current.id}`) ?? "[]"); } catch { return []; }
@@ -50,6 +61,7 @@ export function SettingsLibraryPage() {
             </div>
             <span className="src-score">{l.level}</span>
             <span className={`badge ${l.offline ? "none" : "ok"}`}>{l.offline ? "离线" : "在线"}</span>
+            <button className="btn btn-subtle" style={{ fontSize: 12 }} onClick={() => void removeLib(l.id, l.name)}>删除</button>
           </div>
         ))}
         {libraries.length === 0 && (

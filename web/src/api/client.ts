@@ -281,6 +281,7 @@ export const librariesApi = {
       method: "POST",
       body: JSON.stringify({ name, base_dir }),
     }),
+  remove: (id: number) => api<{ deleted: number }>(`/api/libraries/${id}`, { method: "DELETE" }),
   addRoot: (id: number, path: string) =>
     api<void>(`/api/libraries/${id}/roots`, {
       method: "POST",

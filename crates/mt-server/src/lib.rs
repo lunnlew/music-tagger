@@ -409,7 +409,6 @@ async fn api_backup_cleanup(State(st): State<AppState>) -> Response {
     Json(serde_json::json!({ "removed": removed, "kept": files.len().min(7) })).into_response()
 }
 
-
 fn cover_file(data_dir: &Path, id: i64) -> std::path::PathBuf {
     data_dir.join("covers").join(id.to_string())
 }
@@ -1228,6 +1227,39 @@ async fn api_jobs_list(State(st): State<AppState>) -> Response {
     }
 }
 
+async fn api_delete_library(State(st): State<AppState>, AxumPath(id): AxumPath<i64>) -> Response {
+    let conn = st.db.lock().unwrap();
+    let tracks: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM track WHERE library_id=?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    if tracks > 0 {
+        return api_err(
+            StatusCode::CONFLICT,
+            2,
+            format!("库里还有 {tracks} 首曲目：先删除或迁移后再删库"),
+        );
+    }
+    let tx = match conn.unchecked_transaction() {
+        Ok(t) => t,
+        Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    };
+    let a = tx.execute("DELETE FROM library_root WHERE library_id=?1", params![id]);
+    let b = tx.execute("DELETE FROM library WHERE id=?1", params![id]);
+    match (a, b) {
+        (Ok(_), Ok(0)) => api_err(StatusCode::NOT_FOUND, 2, "库不存在"),
+        (Ok(_), Ok(_)) => match tx.commit() {
+            Ok(()) => Json(serde_json::json!({ "deleted": id })).into_response(),
+            Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+        },
+        (_, Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+        (Err(e), _) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
 async fn api_delete_track(State(st): State<AppState>, AxumPath(id): AxumPath<i64>) -> Response {
     if st.read_only {
         return api_err(StatusCode::FORBIDDEN, 3, "当前为只读模式，拒绝删除");
@@ -1343,6 +1375,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/libraries",
             get(api_list_libraries).post(api_create_library),
+        )
+        .route(
+            "/api/libraries/{id}",
+            axum::routing::delete(api_delete_library),
         )
         .route("/api/patches", post(api_patches))
         .route("/api/organize/plan", post(api_organize_plan))
