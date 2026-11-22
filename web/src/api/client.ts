@@ -637,6 +637,14 @@ export const scrapeApi = {
     }),
 };
 
+export const countsApi = {
+  /** 侧栏全部计数一次拿回（10 万库下避免多轮扫描） */
+  get: (libraryId: number) =>
+    api<{ total: number; missing: number; suggested: number; no_match: number; duplicate: number; locked: number }>(
+      `/api/libraries/${libraryId}/counts`,
+    ),
+};
+
 export const artistsApi = {
   /** 艺术家分页列表（主区「按艺术家浏览」用） */
   list: (libraryId: number, q?: string, offset = 0, limit = 100) =>

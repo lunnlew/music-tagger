@@ -2,7 +2,7 @@ import { scrapeApi } from "../../api/client";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { ApiError, artistsApi, jobsApi, scanApi, tracksApi } from "../../api/client";
+import { ApiError, artistsApi, countsApi, jobsApi, scanApi, tracksApi } from "../../api/client";
 import type { MockTrack } from "./mockTracks";
 import { LibrarySwitcher } from "../../components/LibrarySwitcher";
 import { OfflineBanner } from "../../components/OfflineBanner";
@@ -116,13 +116,21 @@ export function LibraryPage() {
     retry: 0,
   });
 
+  const countsQ = useQuery({
+    queryKey: ["counts", current.id],
+    queryFn: () => countsApi.get(current.id),
+    enabled: current.id > 0,
+    staleTime: 30_000,
+    retry: 0,
+  });
+
   const noMatchQ = useQuery({
     queryKey: ["tracks-no-match-count", current.id],
     queryFn: () => tracksApi.list(current.id, 0, 1, undefined, undefined, undefined, undefined, true),
     enabled: current.id > 0,
     retry: 0,
   });
-  const noMatchCount = noMatchQ.data?.total ?? 0;
+  const noMatchCount = countsQ.data?.no_match ?? noMatchQ.data?.total ?? 0;
 
   const suggestQ = useQuery({
     queryKey: ["scrape-state"],
@@ -130,7 +138,7 @@ export function LibraryPage() {
     refetchInterval: 15000,
     retry: 0,
   });
-  const pendingSuggestions = suggestQ.data?.with_proposals ?? 0;
+  const pendingSuggestions = countsQ.data?.suggested ?? suggestQ.data?.with_proposals ?? 0;
 
   const missingQ = useQuery({
     queryKey: ["tracks-missing", current.id, term],

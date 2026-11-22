@@ -1687,6 +1687,52 @@ fn default_artists_limit() -> i64 {
     100
 }
 
+/// 侧栏所需的全部计数，一次请求返回（原来是 4~7 个独立请求，10 万库下就是多轮扫描）。
+async fn api_library_counts(
+    State(st): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<i64>,
+) -> Response {
+    let conn = st.db.lock().unwrap();
+    let one = |sql: &str| -> i64 {
+        conn.query_row(sql, params![id], |r| r.get(0)).unwrap_or(0)
+    };
+    let total = one("SELECT count(*) FROM track WHERE library_id = ?1");
+    let missing = one(
+        "SELECT count(*) FROM track t LEFT JOIN tag g ON g.track_id = t.id
+         WHERE t.library_id = ?1
+           AND (g.title IS NULL OR g.title = '' OR g.artist IS NULL OR g.artist = '')",
+    );
+    let suggested = one(
+        "SELECT count(*) FROM scrape_proposal sp JOIN track t ON t.id = sp.track_id
+         WHERE t.library_id = ?1 AND sp.status = 'pending'
+           AND sp.payload IS NOT NULL AND json_array_length(sp.payload, '$.proposals') > 0",
+    );
+    let no_match = one(
+        "SELECT count(*) FROM track t
+         WHERE t.library_id = ?1
+           AND NOT EXISTS (SELECT 1 FROM scrape_proposal sp WHERE sp.track_id = t.id
+                           AND sp.status IN ('pending','applied'))
+           AND NOT EXISTS (SELECT 1 FROM acoustid_cache c WHERE c.track_id = t.id AND c.status = 'hit')",
+    );
+    let duplicate = one(
+        "SELECT count(*) FROM track t JOIN fingerprint f ON f.track_id = t.id
+         WHERE t.library_id = ?1
+           AND EXISTS (SELECT 1 FROM fingerprint f2 WHERE f2.track_id <> t.id
+                       AND f2.kind = f.kind AND f2.fp = f.fp AND COALESCE(f.fp,'') <> '')",
+    );
+    let locked = one(
+        "SELECT count(*) FROM track t WHERE t.library_id = ?1
+           AND EXISTS (SELECT 1 FROM lock l WHERE l.scope = 'track'
+                       AND l.target_key = CAST(t.id AS TEXT)
+                       AND (l.expires_at IS NULL OR l.expires_at > unixepoch()))",
+    );
+    Json(serde_json::json!({
+        "total": total, "missing": missing, "suggested": suggested,
+        "no_match": no_match, "duplicate": duplicate, "locked": locked,
+    }))
+    .into_response()
+}
+
 /// 艺术家分页列表：侧栏放不下，主区做"按艺术家浏览"用。
 /// 返回每个艺术家的曲目数与已刮比例（有建议或已写入的都算已处理）。
 async fn api_artists(
@@ -2953,6 +2999,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/trash/purge", post(api_purge_trash))
         .route("/api/libraries/{id}/stats", get(api_library_stats))
         .route("/api/artists", get(api_artists))
+        .route("/api/libraries/{id}/counts", get(api_library_counts))
         .route("/api/libraries/{id}/roots", post(api_add_root))
         .route("/api/libraries/{id}/roots/update", post(api_update_root))
         .route("/api/libraries/{id}/roots/remove", post(api_remove_root))
