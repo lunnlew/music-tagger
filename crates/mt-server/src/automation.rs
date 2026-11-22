@@ -169,3 +169,41 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
+
+
+/// 自动扫描是否到期：关闭、从未扫描（last=0）或已超过间隔都返回 true。
+pub fn auto_scan_due(enabled: bool, last: i64, every_min: i64, now: i64) -> bool {
+    if !enabled {
+        return false;
+    }
+    let every = every_min.clamp(5, 24 * 60);
+    last <= 0 || now.saturating_sub(last) >= every * 60
+}
+
+#[cfg(test)]
+mod auto_scan_tests {
+    use super::auto_scan_due;
+
+    #[test]
+    fn disabled_never_due() {
+        assert!(!auto_scan_due(false, 0, 30, 1_000_000));
+    }
+
+    #[test]
+    fn first_run_is_due() {
+        assert!(auto_scan_due(true, 0, 30, 1_000_000));
+    }
+
+    #[test]
+    fn due_after_interval() {
+        assert!(!auto_scan_due(true, 1_000_000, 30, 1_000_000 + 60 * 29));
+        assert!(auto_scan_due(true, 1_000_000, 30, 1_000_000 + 60 * 30));
+    }
+
+    #[test]
+    fn interval_is_clamped() {
+        // 小于 5 分钟按 5 分钟算；首次（last=0）立刻到期已在 first_run_is_due 覆盖
+        assert!(!auto_scan_due(true, 1_000_000, 1, 1_000_000 + 60 * 5 - 1));
+        assert!(auto_scan_due(true, 1_000_000, 1, 1_000_000 + 60 * 5));
+    }
+}

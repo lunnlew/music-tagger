@@ -115,6 +115,73 @@ pub fn set_cover(path: &Path, data: Vec<u8>, mime: &str) -> Result<(), WriteErro
     Ok(())
 }
 
+/// 带快照的封面写入：先把原文件快照进 `snapshot_dir`（超限则跳过），
+/// 写入后回读校验封面确实存在。只读模式由调用方拦截。
+pub fn set_cover_protected(
+    path: &Path,
+    data: Vec<u8>,
+    mime: &str,
+    snapshot_dir: Option<&Path>,
+) -> Result<(), WriteError> {
+    if let Some(dir) = snapshot_dir {
+        // 快照失败不阻断写入，但会在日志里留下痕迹
+        let _ = crate::journal::snapshot(dir, path);
+    }
+    let before = embedded_cover_count(path).unwrap_or(0);
+    set_cover(path, data, mime)?;
+    let after = embedded_cover_count(path)?;
+    if after == 0 {
+        return Err(WriteError::Verify {
+            expected: format!("CoverFront >= 1（原 {before}）"),
+            actual: "0".to_string(),
+        });
+    }
+    Ok(())
+}
+
+/// 清掉文件里的 CoverFront 内嵌封面；返回清掉的张数。
+pub fn remove_cover(path: &Path, snapshot_dir: Option<&Path>) -> Result<usize, WriteError> {
+    use lofty::picture::PictureType;
+
+    let mut tagged: TaggedFile = Probe::open(path)?.read()?;
+    let Some(tag) = tagged.primary_tag_mut() else {
+        return Ok(0);
+    };
+    let before = tag
+        .pictures()
+        .iter()
+        .filter(|p| p.pic_type() == PictureType::CoverFront)
+        .count();
+    if before == 0 {
+        return Ok(0);
+    }
+    if let Some(dir) = snapshot_dir {
+        let _ = crate::journal::snapshot(dir, path);
+    }
+    tag.remove_picture_type(PictureType::CoverFront);
+
+    let tmp = temp_path_for(path);
+    fs::copy(path, &tmp)?;
+    let mut out = fs::OpenOptions::new().read(true).write(true).open(&tmp)?;
+    if let Err(e) = tagged.save_to(&mut out, LoftyWriteOptions::default()) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+    if let Err(e) = out.sync_all() {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+    let af = AtomicFile::new(path, AllowOverwrite);
+    let res = af.write(|f: &mut fs::File| -> io::Result<()> {
+        out.rewind()?;
+        std::io::copy(&mut out, f)?;
+        Ok(())
+    });
+    drop(out);
+    let _ = fs::remove_file(&tmp);
+    res.map_err(|e| WriteError::Replace(e.to_string()))?;
+    Ok(before)
+}
 /// 把 `Field` 映射到 lofty 的 `ItemKey`；未知扩展字段映射为 `Unknown`。
 pub fn item_key(field: &Field) -> ItemKey {
     match field {

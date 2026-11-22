@@ -152,6 +152,7 @@ export const exportApi = {
       body: JSON.stringify({ format }),
     });
     if (!res.ok) throw new ApiError(res.status, await res.text().catch(() => ""));
+    // 服务端会顺带把封面写进音频文件：embedded=false 时 note 说明原因（只读/文件缺失等）
     return res.text();
   },
   /** 请求导出并触发浏览器下载；返回字节数 */
@@ -166,6 +167,7 @@ export const exportApi = {
       body: JSON.stringify({ format }),
     });
     if (!res.ok) throw new ApiError(res.status, await res.text().catch(() => ""));
+    // 服务端会顺带把封面写进音频文件：embedded=false 时 note 说明原因（只读/文件缺失等）
     const text = await res.text();
     const blob = new Blob([text], { type: res.headers.get("Content-Type") ?? "text/plain" });
     const url = URL.createObjectURL(blob);
@@ -258,9 +260,20 @@ export const coverApi = {
     if (token) headers.set("Authorization", `Bearer ${token}`);
     const res = await fetch(`${base()}/api/tracks/${id}/cover`, { method: "POST", headers, body: file });
     if (!res.ok) throw new ApiError(res.status, await res.text().catch(() => ""));
-    return (await res.json()) as { ok: boolean; bytes: number };
+    // 服务端会顺带把封面写进音频文件：embedded=false 时 note 说明原因（只读/文件缺失等）
+    return (await res.json()) as {
+      ok: boolean;
+      bytes: number;
+      /** 是否已写进音频文件本身 */
+      embedded?: boolean;
+      /** embedded=false 时的原因（只读模式 / 文件缺失 / 写失败） */
+      note?: string | null;
+    };
   },
-  remove: (id: number) => api<{ removed: boolean }>(`/api/tracks/${id}/cover`, { method: "DELETE" }),
+  remove: (id: number) =>
+    api<{ removed: boolean; unembedded?: number; note?: string | null }>(`/api/tracks/${id}/cover`, {
+      method: "DELETE",
+    }),
   embedded: (id: number) => api<{ cover_front: number }>(`/api/tracks/${id}/cover/embedded`),
   embed: (id: number) =>
     api<{ ok: boolean; bytes_before: number; bytes_after: number }>(`/api/tracks/${id}/cover/embed`, {
@@ -375,13 +388,26 @@ export interface AutomationState {
   correct: number;
 }
 
+export interface AutomationCfg {
+  level: number;
+  auto_scan: boolean;
+  auto_scan_interval_min: number;
+  auto_scan_last: number;
+}
+
 export const automationApi = {
   state: () => api<AutomationState>("/api/automation/state"),
-  getLevel: () => api<{ level: number }>("/api/automation/config"),
+  getLevel: () => api<AutomationCfg>("/api/automation/config"),
   setLevel: (level: number) =>
-    api<{ level: number }>("/api/automation/config", {
+    api<{ ok: boolean }>("/api/automation/config", {
       method: "PUT",
       body: JSON.stringify({ level }),
+    }),
+  cfg: () => api<AutomationCfg>("/api/automation/config"),
+  save: (patch: Partial<AutomationCfg>) =>
+    api<{ ok: boolean }>("/api/automation/config", {
+      method: "PUT",
+      body: JSON.stringify(patch),
     }),
 };
 

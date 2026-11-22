@@ -38,7 +38,7 @@ use serde::{Deserialize, Serialize};
 
 pub use auth::{Auth, AuthError};
 pub use automation::{
-    AutomationSnapshot, force_suspend, record_manual_check, record_sample, state_after,
+    AutomationSnapshot, auto_scan_due, force_suspend, record_manual_check, record_sample, state_after,
 };
 pub use duplicates::{DuplicateGroup, groups as duplicate_groups};
 pub use io::{CsvImportReq, ExportFormat, plan_import};
@@ -513,10 +513,50 @@ async fn api_put_cover(
         let _ = std::fs::remove_file(cover_file(&st.data_dir, id).with_extension(old));
     }
     let path = cover_file(&st.data_dir, id).with_extension(ext);
-    match std::fs::write(&path, &body) {
-        Ok(()) => Json(serde_json::json!({ "ok": true, "bytes": body.len() })).into_response(),
-        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    if let Err(e) = std::fs::write(&path, &body) {
+        return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string());
     }
+
+    // 写回音频文件本身：换播放器、搬走文件后封面依然在。
+    // 只读模式只存封面库，不碰音频文件。
+    let mime = match ext {
+        "png" => "image/png",
+        "webp" => "image/webp",
+        _ => "image/jpeg",
+    };
+    let audio = {
+        let conn = st.db.lock().unwrap();
+        crate::patches::resolve_path(&conn, id, st.music_dir.as_deref())
+    };
+    let mut embedded = false;
+    let mut note = String::new();
+    match audio {
+        Some(audio_path) if audio_path.exists() => {
+            if st.read_only {
+                note = "只读模式：封面只存入封面库，未写入音频文件".into();
+            } else {
+                let snap = st.data_dir.join("snapshots");
+                let _ = std::fs::create_dir_all(&snap);
+                match mt_tagger::write::set_cover_protected(
+                    &audio_path,
+                    body.to_vec(),
+                    mime,
+                    Some(&snap),
+                ) {
+                    Ok(()) => embedded = true,
+                    Err(e) => note = format!("封面已入库，但写入音频文件失败：{e}"),
+                }
+            }
+        }
+        _ => note = "找不到音频文件，封面只存入封面库".into(),
+    }
+    Json(serde_json::json!({
+        "ok": true,
+        "bytes": body.len(),
+        "embedded": embedded,
+        "note": if note.is_empty() { serde_json::Value::Null } else { serde_json::Value::String(note) },
+    }))
+    .into_response()
 }
 
 async fn api_delete_cover(State(st): State<AppState>, AxumPath(id): AxumPath<i64>) -> Response {
@@ -526,7 +566,33 @@ async fn api_delete_cover(State(st): State<AppState>, AxumPath(id): AxumPath<i64
             removed = true;
         }
     }
-    Json(serde_json::json!({ "removed": removed })).into_response()
+    // 同步清掉音频文件里的内嵌封面
+    let audio = {
+        let conn = st.db.lock().unwrap();
+        crate::patches::resolve_path(&conn, id, st.music_dir.as_deref())
+    };
+    let mut unembedded = 0usize;
+    let mut note: Option<String> = None;
+    match audio {
+        Some(audio_path) if audio_path.exists() => {
+            if st.read_only {
+                note = Some("只读模式：未改动音频文件内嵌封面".into());
+            } else {
+                let snap = st.data_dir.join("snapshots");
+                match mt_tagger::write::remove_cover(&audio_path, Some(&snap)) {
+                    Ok(n) => unembedded = n,
+                    Err(e) => note = Some(format!("清理内嵌封面失败：{e}")),
+                }
+            }
+        }
+        _ => {}
+    }
+    Json(serde_json::json!({
+        "removed": removed,
+        "unembedded": unembedded,
+        "note": note,
+    }))
+    .into_response()
 }
 
 async fn api_import_apply(
@@ -816,7 +882,7 @@ struct ScanReq {
     library_id: Option<i64>,
 }
 
-async fn api_scan(State(st): State<AppState>, Json(req): Json<ScanReq>) -> Response {
+fn start_scan_job(st: &AppState, req: &ScanReq) -> Result<i64, Response> {
     let conn = st.db.lock().unwrap();
     let mut roots: Vec<std::path::PathBuf> = Vec::new();
     if let Some(p) = req.path.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
@@ -828,7 +894,7 @@ async fn api_scan(State(st): State<AppState>, Json(req): Json<ScanReq>) -> Respo
                     .prepare("SELECT path FROM library_root WHERE library_id=?1 AND is_active=1")
                 {
                     Ok(s) => s,
-                    Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+                    Err(e) => return Err(api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string())),
                 };
                 stmt.query_map(params![lib], |r| r.get(0))
                     .map(|it| it.filter_map(Result::ok).collect())
@@ -838,7 +904,7 @@ async fn api_scan(State(st): State<AppState>, Json(req): Json<ScanReq>) -> Respo
                     .prepare("SELECT DISTINCT path FROM library_root WHERE is_active=1")
                 {
                     Ok(s) => s,
-                    Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+                    Err(e) => return Err(api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string())),
                 };
                 stmt.query_map([], |r| r.get(0))
                     .map(|it| it.filter_map(Result::ok).collect())
@@ -856,7 +922,7 @@ async fn api_scan(State(st): State<AppState>, Json(req): Json<ScanReq>) -> Respo
         }
     }
     if roots.is_empty() {
-        return api_err(StatusCode::BAD_REQUEST, 2, "没有可扫描的根目录");
+        return Err(api_err(StatusCode::BAD_REQUEST, 2, "没有可扫描的根目录"));
     }
     // 释放读根目录用的连接锁：下面还要再锁一次（std Mutex 不可重入）
     drop(conn);
@@ -869,7 +935,7 @@ async fn api_scan(State(st): State<AppState>, Json(req): Json<ScanReq>) -> Respo
             params!["scan", "running"],
         ) {
             Ok(_) => conn.last_insert_rowid(),
-            Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+            Err(e) => return Err(api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string())),
         }
     };
 
@@ -932,7 +998,14 @@ async fn api_scan(State(st): State<AppState>, Json(req): Json<ScanReq>) -> Respo
         });
     }
 
-    Json(serde_json::json!({ "job_id": job_id })).into_response()
+    Ok(job_id)
+}
+
+async fn api_scan(State(st): State<AppState>, Json(req): Json<ScanReq>) -> Response {
+    match start_scan_job(&st, &req) {
+        Ok(job_id) => Json(serde_json::json!({ "job_id": job_id })).into_response(),
+        Err(resp) => resp,
+    }
 }
 
 /// 后台任务收尾：写状态、最终进度与结果 JSON。
@@ -1191,38 +1264,64 @@ async fn api_sources_put(State(st): State<AppState>, Json(req): Json<SourcesPutR
 
 #[derive(Debug, Deserialize)]
 struct AutomationCfgReq {
-    level: i64,
+    level: Option<i64>,
+    #[serde(default)]
+    auto_scan: Option<bool>,
+    #[serde(default)]
+    auto_scan_interval_min: Option<i64>,
 }
 
 async fn api_automation_cfg_get(State(st): State<AppState>) -> Response {
     let conn = st.db.lock().unwrap();
-    let level: i64 = conn
-        .query_row(
-            "SELECT value FROM preference WHERE key='automation_level'",
-            [],
+    let get = |key: &str, def: i64| -> i64 {
+        conn.query_row(
+            "SELECT value FROM preference WHERE key=?1",
+            params![key],
             |r| r.get::<_, String>(0),
         )
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or(1);
-    Json(serde_json::json!({ "level": level })).into_response()
+        .unwrap_or(def)
+    };
+    Json(serde_json::json!({
+        "level": get("automation_level", 1),
+        "auto_scan": get("auto_scan", 0) != 0,
+        "auto_scan_interval_min": get("auto_scan_interval_min", 30),
+        "auto_scan_last": get("auto_scan_last", 0),
+    }))
+    .into_response()
 }
 
 async fn api_automation_cfg_put(
     State(st): State<AppState>,
     Json(req): Json<AutomationCfgReq>,
 ) -> Response {
-    let level = req.level.clamp(0, 3);
     let conn = st.db.lock().unwrap();
-    let r = conn.execute(
-        "INSERT INTO preference (key, value, updated_at) VALUES ('automation_level', ?1, unixepoch())
-         ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
-        params![level.to_string()],
-    );
-    match r {
-        Ok(_) => Json(serde_json::json!({ "level": level })).into_response(),
-        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    let mut set = |key: &str, value: String| -> rusqlite::Result<()> {
+        conn.execute(
+            "INSERT INTO preference (key, value, updated_at) VALUES (?1, ?2, unixepoch())
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+            params![key, value],
+        )?;
+        Ok(())
+    };
+    if let Some(level) = req.level {
+        if let Err(e) = set("automation_level", level.clamp(0, 3).to_string()) {
+            return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string());
+        }
     }
+    if let Some(on) = req.auto_scan {
+        if let Err(e) = set("auto_scan", if on { "1".into() } else { "0".into() }) {
+            return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string());
+        }
+    }
+    if let Some(min) = req.auto_scan_interval_min {
+        let min = min.clamp(5, 24 * 60);
+        if let Err(e) = set("auto_scan_interval_min", min.to_string()) {
+            return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string());
+        }
+    }
+    Json(serde_json::json!({ "ok": true })).into_response()
 }
 
 #[derive(Debug, Deserialize)]
@@ -1720,6 +1819,58 @@ pub async fn run_server(
         jobs: JobHub::new(db),
         cancel: Arc::new(Mutex::new(std::collections::HashMap::new())),
     };
+
+    // T47 自动扫描：每分钟检查一次，到期就复用 start_scan_job（任务中心可见、可取消）
+    {
+        let st = state.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+            loop {
+                tick.tick().await;
+                let (enabled, every_min, last) = {
+                    let conn = st.db.lock().unwrap();
+                    let get = |key: &str, def: i64| -> i64 {
+                        conn.query_row(
+                            "SELECT value FROM preference WHERE key=?1",
+                            params![key],
+                            |r| r.get::<_, String>(0),
+                        )
+                        .ok()
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(def)
+                    };
+                    (
+                        get("auto_scan", 0) != 0,
+                        get("auto_scan_interval_min", 30).max(5),
+                        get("auto_scan_last", 0),
+                    )
+                };
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0);
+                if !auto_scan_due(enabled, last, every_min, now) {
+                    continue;
+                }
+                match start_scan_job(
+                    &st,
+                    &ScanReq {
+                        path: None,
+                        library_id: None,
+                    },
+                ) {
+                    Ok(job_id) => tracing::info!(job_id, "auto scan started"),
+                    Err(_) => tracing::warn!("auto scan could not start (no root?)"),
+                }
+                let conn = st.db.lock().unwrap();
+                let _ = conn.execute(
+                    "INSERT INTO preference (key, value, updated_at) VALUES ('auto_scan_last', ?1, unixepoch())
+                     ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+                    params![now.to_string()],
+                );
+            }
+        });
+    }
 
     let app = router_with_static(state, dist);
     let listener = tokio::net::TcpListener::bind(addr).await?;

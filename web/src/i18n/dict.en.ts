@@ -803,3 +803,13 @@ Object.assign(EN, {
   "简体中文": "Simplified Chinese",
   "繁體中文": "Traditional Chinese"
 });
+
+Object.assign(EN, {
+  "自动扫描": "Auto-scan",
+  "启用自动扫描": "Enable auto-scan",
+  "扫描间隔": "Scan interval",
+  "后台定时扫描已注册的库根，任务会记录到任务中心。": "Periodically scans registered library roots; jobs appear in the task center.",
+  "{n} 分钟": "{n} min",
+  "上次自动扫描：{time}": "Last auto-scan: {time}",
+  "尚未自动扫描过": "No auto-scan yet"
+});

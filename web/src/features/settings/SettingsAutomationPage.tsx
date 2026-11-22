@@ -8,9 +8,12 @@ import { automationApi } from "../../api/client";
 export function SettingsAutomationPage() {
   const lang = useLang();
   const qc = useQueryClient();
-  const cfg = useQuery({ queryKey: ["automation-cfg"], queryFn: automationApi.getLevel, retry: 1 });
+  const cfg = useQuery({ queryKey: ["automation-cfg"], queryFn: automationApi.cfg, retry: 1 });
   const st = useQuery({ queryKey: ["automation-state"], queryFn: automationApi.state, retry: 1 });
   const level = cfg.data?.level ?? 1;
+  const autoScan = cfg.data?.auto_scan ?? false;
+  const intervalMin = cfg.data?.auto_scan_interval_min ?? 30;
+  const lastScan = cfg.data?.auto_scan_last ?? 0;
   const pref = (k: string, d: string) => localStorage.getItem(k) ?? d;
   const [lb, setLb] = useState(() => Number(pref("mt.lb", "0.99")));
   const [twoSignals, setTwoSignals] = useState(() => pref("mt.two_signals", "1") === "1");
@@ -23,7 +26,7 @@ export function SettingsAutomationPage() {
   const [batch, setBatch] = useState(() => pref("mt.batch", "500"));
   const save = (k: string, v: string) => localStorage.setItem(k, v);
   const pick = async (n: number) => {
-    await automationApi.setLevel(n).catch(() => {});
+    await automationApi.save({ level: n }).catch(() => {});
     void qc.invalidateQueries({ queryKey: ["automation-cfg"] });
   };
   return (
@@ -137,6 +140,42 @@ export function SettingsAutomationPage() {
           </span></div>
         </div>
       </div>
+      <div className="form-section">
+        <h2>{t("自动扫描")}</h2>
+        <p className="desc">{t("后台定时扫描已注册的库根，任务会记录到任务中心。")}</p>
+        <div className="row">
+          <span className="label">{t("启用自动扫描")}</span>
+          <div className="ctl">
+            <button
+              className={"switch" + (autoScan ? " on" : "")}
+              style={{ border: 0, background: "none" }}
+              aria-label={t("启用自动扫描")}
+              onClick={() => {
+                const v = !autoScan;
+                void automationApi.save({ auto_scan: v }).then(() => void qc.invalidateQueries({ queryKey: ["automation-cfg"] }));
+              }}
+            />
+          </div>
+        </div>
+        <div className="row">
+          <span className="label">{t("扫描间隔")}</span>
+          <div className="ctl"><span className="seg">
+            {[15, 30, 60, 180].map((m) => (
+              <button
+                key={m}
+                className={intervalMin === m ? "on" : ""}
+                onClick={() => void automationApi.save({ auto_scan_interval_min: m }).then(() => void qc.invalidateQueries({ queryKey: ["automation-cfg"] }))}
+              >
+                {t("{n} 分钟", { n: m })}
+              </button>
+            ))}
+          </span></div>
+        </div>
+        <div className="side-note" style={{ margin: "8px 0 0" }}>
+          {lastScan > 0 ? t("上次自动扫描：{time}", { time: new Date(lastScan * 1000).toLocaleString() }) : t("尚未自动扫描过")}
+        </div>
+      </div>
+
     </SettingsShell>
   );
 }

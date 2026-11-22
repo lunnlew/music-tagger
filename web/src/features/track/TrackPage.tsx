@@ -175,7 +175,9 @@ export function TrackPage() {
     try {
       const r = await coverApi.upload(raw, f);
       setCoverVer((v) => v + 1);
-      setCoverMsg(`封面已保存（${(r.bytes / 1024).toFixed(0)} KB）`);
+      const size = r.bytes < 1024 ? `${r.bytes} B` : `${(r.bytes / 1024).toFixed(0)} KB`;
+      if (r.embedded) setCoverMsg(`封面已保存并写入音频文件（${size}）`);
+      else setCoverMsg(`封面已保存到封面库（${size}）${r.note ? ` · ${r.note}` : ""}`);
     } catch (e) {
       setCoverMsg(e instanceof ApiError ? `封面上传失败：HTTP ${e.status}` : "封面上传失败：后端不可达");
     }
@@ -184,7 +186,10 @@ export function TrackPage() {
     try {
       const r = await coverApi.remove(raw);
       setCoverVer((v) => v + 1);
-      setCoverMsg(r.removed ? "封面已移除" : "本来就没有封面");
+      const parts: string[] = [];
+      if (r.removed) parts.push("封面库已清空");
+      if (r.unembedded) parts.push(`已从音频文件移除 ${r.unembedded} 张内嵌封面`);
+      setCoverMsg(parts.length ? parts.join("；") : (r.note || "本来就没有封面"));
     } catch {
       setCoverMsg("移除失败：后端不可达");
     }
