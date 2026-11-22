@@ -3329,6 +3329,10 @@ pub async fn run_server(
             }
             let mut job_id: Option<i64> = None;
             loop {
+                if !stage_allows("fp") {
+                    std::thread::sleep(std::time::Duration::from_secs(5));
+                    continue;
+                }
                 let batch = {
                     // 多线程抢占：每条线程用独立连接领一小批，避免重复算同一首。
                     // fpcalc 在 SMB 上很慢（单首两次调用），串行完全跑不动。
@@ -3466,6 +3470,20 @@ pub async fn run_server(
 
 /// 读文件头部用于解析标签：绝大多数格式的元数据都在开头几 MB，
 /// 整个文件读下来（动辄 25MB）在网络盘上是主要带宽成本。
+/// 阶段开关：`MT_STAGE=fp|tags|scrape` 时只跑对应阶段，其余后台任务停手。
+///
+/// 三个后台任务都读同一块网络盘、共用同一条出口带宽，一起跑会互相抢：
+/// 实测指纹单独跑 115 首/分钟，三者同跑只有 16 首/分钟。
+fn stage_allows(stage: &str) -> bool {
+    match std::env::var("MT_STAGE") {
+        Ok(v) => {
+            let v = v.trim().to_ascii_lowercase();
+            v.is_empty() || v == "all" || v == stage
+        }
+        Err(_) => true,
+    }
+}
+
 fn read_head(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
     const HEAD: u64 = 1024 * 1024;
@@ -3566,6 +3584,21 @@ fn read_head(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
                     std::thread::sleep(std::time::Duration::from_secs(5));
                     continue;
                 }
+                // 指纹任务和补标签都在读同一块网络盘：并发跑会互相抢带宽，
+                // 实测指纹从 115 首/分钟掉到 10 首/分钟。指纹有积压时补标签让路。
+                let fp_backlog: i64 = mt_db::open_migrated(&wdb)
+                    .ok()
+                    .and_then(|c| {
+                        c.query_row(
+                            "SELECT count(*) FROM track
+                             WHERE fp_status IS NULL OR fp_status = 'pending' OR fp_status = 'claimed'",
+                            [],
+                            |r| r.get(0),
+                        )
+                        .ok()
+                    })
+                    .unwrap_or(0);
+                let threads = if fp_backlog > 200 { 2 } else { threads };
 
                 let total = batch.len();
                 let mut written = 0usize;
