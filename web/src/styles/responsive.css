@@ -370,3 +370,40 @@
 @media (max-width: 640px) {
   .ntf-panel { position: fixed; top: 52px; right: 8px; left: 8px; width: auto; }
 }
+
+
+/* —— 通知铃铛挤爆窄屏：再收紧一步 —— */
+@media (max-width: 640px) {
+  .appbar { gap: 4px; padding: 0 6px; }
+  .appbar > .btn,
+  .appbar > a.btn { padding: 0 6px; }
+  .ntf-wrap { margin-left: 0; }
+  .ntf-bell { width: 28px; height: 30px; }
+  .appbar .badge { display: none; }
+}
+
+
+/* —— 极窄屏：Appbar 允许多行，铃铛溢出时换行 —— */
+@media (max-width: 480px) {
+  .appbar { flex-wrap: wrap; row-gap: 4px; min-height: 52px; }
+  .appbar .spacer { flex: 1 1 100%; height: 0; }
+  .ntf-wrap { margin-left: auto; }
+}
+
+
+/* —— 匹配对齐行在窄屏换行，徽章不再溢出 —— */
+@media (max-width: 900px) {
+  .align-row { flex-wrap: wrap; row-gap: 4px; }
+  .align-row .align { min-width: 0; }
+}
+
+
+/* —— 匹配对齐行徽章列收缩为省略号，杜绝溢出 —— */
+@media (max-width: 900px) {
+  .align-row > span { min-width: 0; }
+  .align-row > span:last-child {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}

@@ -22,6 +22,7 @@ pub struct FpState {
     pub done: i64,
     pub pending: i64,
     pub missing: i64,
+    pub chromaprint: i64,
     pub acoustid: i64,
     pub content: i64,
 }
@@ -31,6 +32,7 @@ pub struct FpBatch {
     pub computed: i64,
     pub acoustid: i64,
     pub content: i64,
+    pub chromaprint: i64,
     pub missing: i64,
 }
 
@@ -46,6 +48,7 @@ pub fn state(conn: &Connection) -> Result<FpState, rusqlite::Error> {
         missing: count("SELECT count(*) FROM fingerprint WHERE kind = 'missing'"),
         acoustid: count("SELECT count(*) FROM fingerprint WHERE kind = 'acoustid'"),
         content: count("SELECT count(*) FROM fingerprint WHERE kind = 'content'"),
+        chromaprint: count("SELECT count(*) FROM fingerprint WHERE kind = 'chromaprint'"),
     })
 }
 
@@ -139,6 +142,40 @@ fn track_path(
     Some((rel.clone(), Path::new(&base).join(rel)))
 }
 
+/// 调标准实现 `fpcalc`（Chromaprint）算声学指纹。
+/// 输出是官方 raw 指纹（u32 序列），可与 AcoustID 生态、以及文件里自带的
+/// ACOUSTID_FINGERPRINT 互通，汉明距离比对即「同一录音」。
+fn chromaprint_fp(path: &Path) -> Option<(String, i64, i64)> {
+    let out = std::process::Command::new("fpcalc")
+        .args(["-raw", "-json"])
+        .arg(path)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    let fp = v.get("fingerprint")?.as_array()?;
+    let words: Vec<String> = fp.iter().filter_map(|x| x.as_u64()).map(|n| n.to_string()).collect();
+    if words.len() < 20 {
+        return None;
+    }
+    let duration = v.get("duration").and_then(|d| d.as_f64()).unwrap_or(0.0) as i64;
+    Some((words.join(","), words.len() as i64, duration))
+}
+
+/// 两个 Chromaprint 指纹的汉明距离比例（0..1）。AcoustID 判定同一录音一般 < 0.35。
+fn cp_distance(a: &str, b: &str) -> Option<f32> {
+    let av: Vec<u32> = a.split(',').filter_map(|x| x.parse().ok()).collect();
+    let bv: Vec<u32> = b.split(',').filter_map(|x| x.parse().ok()).collect();
+    let n = av.len().min(bv.len());
+    if n < 20 {
+        return None;
+    }
+    let bits: u32 = av.iter().zip(bv.iter()).map(|(x, y)| (x ^ y).count_ones()).sum();
+    Some(bits as f32 / (n as f32 * 32.0))
+}
+
 /// 处理一批待算指纹的曲目；返回本批统计。
 pub fn run_batch(
     conn: &Connection,
@@ -161,18 +198,27 @@ pub fn run_batch(
 
     let tx = conn.unchecked_transaction()?;
     for id in ids {
-        // 1) 文件里自带指纹优先
-        let (kind, fp, size) = match tag_fingerprint(&tx, id) {
-            Some(fp) => ("acoustid", fp, 0u64),
-            None => match track_path(&tx, id, music_dir) {
-                Some((_rel, path)) if path.exists() => match content_fp(&path) {
-                    Ok((fp, size)) => ("content", fp, size),
-                    Err(_) => ("missing", String::new(), 0),
+        // 1) 标准 Chromaprint（fpcalc）→ 2) 内嵌 AcoustID → 3) 内容指纹兜底
+        let path = track_path(&tx, id, music_dir).map(|(_, p)| p);
+        let (kind, fp, size) = match path.as_deref().filter(|p| p.exists()) {
+            Some(p) => match chromaprint_fp(p) {
+                Some((fp, words, dur)) => {
+                    let _ = words;
+                    let _ = dur;
+                    ("chromaprint", fp, 0u64)
+                }
+                None => match tag_fingerprint(&tx, id) {
+                    Some(fp) => ("acoustid", fp, 0u64),
+                    None => match content_fp(p) {
+                        Ok((fp, size)) => ("content", fp, size),
+                        Err(_) => ("missing", String::new(), 0),
+                    },
                 },
-                _ => ("missing", String::new(), 0),
             },
+            None => ("missing", String::new(), 0),
         };
         let status = match kind {
+            "chromaprint" => "chromaprint",
             "acoustid" => "acoustid",
             "content" => "content",
             _ => "missing",
@@ -191,6 +237,7 @@ pub fn run_batch(
         )?;
         rep.computed += 1;
         match kind {
+            "chromaprint" => rep.chromaprint += 1,
             "acoustid" => rep.acoustid += 1,
             "content" => rep.content += 1,
             _ => rep.missing += 1,

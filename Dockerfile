@@ -20,7 +20,12 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo build --release -p mt-server && cp target/release/mt-server /app/mt-server-bin
 
 # ---------- 运行时 ----------
-FROM gcr.io/distroless/cc-debian12:nonroot
+# 运行时用 debian-slim：需要 fpcalc（libchromaprint-tools）来算标准 Chromaprint 指纹。
+# distroless 装不了它，而自己实现一套私有指纹无法与 AcoustID 生态互通。
+FROM debian:trixie-slim
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libchromaprint-tools ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=rust /app/mt-server-bin /usr/local/bin/mt-server
 COPY --from=web /web/dist /app/web/dist

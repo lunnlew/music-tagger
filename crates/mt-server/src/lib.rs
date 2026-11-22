@@ -344,19 +344,25 @@ async fn api_duplicates(State(st): State<AppState>) -> Response {
     match (
         duplicates::groups(&conn, 200),
         duplicates::exact_groups(&conn, 200),
+        duplicates::acoustic_groups(&conn, 200),
     ) {
-        (Ok(g), Ok(exact)) => {
+        (Ok(g), Ok(exact), Ok(acoustic)) => {
             let total: i64 = g.iter().map(|x| x.count).sum();
             let exact_total: i64 = exact.iter().map(|x| x.count).sum();
+            let acoustic_total: i64 = acoustic.iter().map(|x| x.count).sum();
             Json(serde_json::json!({
                 "groups": g,
                 "total": total,
                 "exact": exact,
                 "exact_total": exact_total,
+                "acoustic": acoustic,
+                "acoustic_total": acoustic_total,
             }))
             .into_response()
         }
-        (Err(e), _) | (_, Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+        (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
+            api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string())
+        }
     }
 }
 

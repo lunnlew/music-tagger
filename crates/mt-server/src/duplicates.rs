@@ -120,6 +120,97 @@ pub fn exact_groups(conn: &Connection, limit: i64) -> Result<Vec<ExactGroup>, ru
     Ok(out)
 }
 
+/// 用标准 Chromaprint 指纹做「同一录音」判定：汉明距离比例 < 0.35 视为同一首。
+/// 这样 flac 与 320k mp3 也能被认出来（内容指纹做不到）。
+pub fn acoustic_groups(conn: &Connection, limit: i64) -> Result<Vec<ExactGroup>, rusqlite::Error> {
+    let rows: Vec<(i64, String, String, String, Option<String>, Option<String>)> = conn
+        .prepare(
+            "SELECT t.id, t.rel_path, f.fp, f.kind, g.title, g.artist
+             FROM fingerprint f
+             JOIN track t ON t.id = f.track_id
+             LEFT JOIN tag g ON g.track_id = t.id
+             WHERE f.kind = 'chromaprint'
+             ORDER BY t.id
+             LIMIT 2000",
+        )?
+        .query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+        })?
+        .collect::<Result<_, _>>()?;
+
+    let parse = |s: &str| -> Vec<u32> { s.split(',').filter_map(|x| x.parse().ok()).collect() };
+
+    // 并查集：两两比对（最多 2000 首，够用且不拖慢接口）
+    let n = rows.len();
+    let mut parent: Vec<usize> = (0..n).collect();
+    fn find(p: &mut Vec<usize>, x: usize) -> usize {
+        if p[x] != x {
+            let r = find(p, p[x]);
+            p[x] = r;
+        }
+        p[x]
+    }
+    let words: Vec<Vec<u32>> = rows.iter().map(|(_, _, fp, _, _, _)| parse(fp)).collect();
+    for i in 0..n {
+        for j in (i + 1)..n {
+            let m = words[i].len().min(words[j].len());
+            if m < 20 {
+                continue;
+            }
+            let bits: u32 = words[i]
+                .iter()
+                .zip(words[j].iter())
+                .map(|(a, b)| (a ^ b).count_ones())
+                .sum();
+            let ratio = bits as f32 / (m as f32 * 32.0);
+            if ratio < 0.35 {
+                let (a, b) = (find(&mut parent, i), find(&mut parent, j));
+                if a != b {
+                    parent[a] = b;
+                }
+            }
+        }
+    }
+
+    use std::collections::HashMap;
+    let mut buckets: HashMap<usize, Vec<usize>> = HashMap::new();
+    for i in 0..n {
+        let r = find(&mut parent, i);
+        buckets.entry(r).or_default().push(i);
+    }
+
+    let mut out = Vec::new();
+    for (_, idxs) in buckets {
+        if idxs.len() < 2 {
+            continue;
+        }
+        let bytes: i64 = idxs
+            .iter()
+            .filter_map(|i| {
+                conn.query_row(
+                    "SELECT file_size FROM track WHERE id = ?1",
+                    params![rows[*i].0],
+                    |r| r.get::<_, i64>(0),
+                )
+                .ok()
+            })
+            .sum();
+        out.push(ExactGroup {
+            fp: format!("cp:{}", rows[idxs[0]].0),
+            kind: "chromaprint".to_string(),
+            count: idxs.len() as i64,
+            total_bytes: bytes,
+            paths: idxs.iter().map(|i| rows[*i].1.clone()).collect(),
+            track_ids: idxs.iter().map(|i| rows[*i].0).collect(),
+            title: rows[idxs[0]].4.clone().unwrap_or_default(),
+            artist: rows[idxs[0]].5.clone().unwrap_or_default(),
+        });
+    }
+    out.sort_by(|a, b| b.count.cmp(&a.count));
+    out.truncate(limit as usize);
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

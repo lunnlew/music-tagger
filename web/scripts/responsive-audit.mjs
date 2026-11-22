@@ -31,6 +31,13 @@ for (const [w, h] of [[375, 667], [430, 932], [768, 1024], [1280, 800]]) {
         if (r.width === 0 || r.height === 0) continue;
         const st = getComputedStyle(el);
         if (st.position === "fixed" || st.visibility === "hidden" || st.display === "none") continue;
+        // 被 overflow 裁剪的溢出不算问题（页面无横向滚动即可）
+        let clipped = false;
+        for (let a = el.parentElement; a && !clipped; a = a.parentElement) {
+          const ast = getComputedStyle(a);
+          if ((ast.overflowX === "hidden" || ast.overflowX === "auto") && a.getBoundingClientRect().right <= vw + 1) clipped = true;
+        }
+        if (clipped) continue;
         if (r.right > vw + 2 || r.left < -2) {
           over.push({ tag: el.tagName, cls: (el.className || "").toString().slice(0, 60), left: Math.round(r.left), right: Math.round(r.right) });
         }
