@@ -1000,6 +1000,11 @@ async fn api_scrape_apply_all(State(st): State<AppState>) -> Response {
                     .and_then(|v| v.get("proposals").and_then(|p| p.as_array()).cloned())
                     .map(|arr| {
                         arr.iter()
+                            // 后台批量接受与界面保持一致：默认跳过「仅简繁差异」，
+                            // 否则界面上跳过了、后台却把整库改成繁体
+                            .filter(|p| {
+                                !p.get("script_only").and_then(|v| v.as_bool()).unwrap_or(false)
+                            })
                             .filter_map(|p| {
                                 Some(mt_api::FieldChangeDto {
                                     field: p.get("field")?.as_str()?.to_string(),
