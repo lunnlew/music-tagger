@@ -320,10 +320,15 @@ export function LibraryPage() {
           stats={{ total: libraryTotal, missing: missingCount, artists }}
           pendingSuggestions={pendingSuggestions}
           noMatchCount={noMatchCount}
-          recentActive={sortKey === "added" && sortDir === "desc"}
+          recentActive={sortKey === "added" && sortDir === "desc" && filter === "all"}
           activeFilter={filter}
           onFilter={(f) => {
             setFilter(f);
+            // 智能列表是单选：选其它项时清掉「最近导入」的排序
+            if (f !== "no_match") {
+              setSortKey(null);
+              setSortDir("asc");
+            }
             setPage(0);
           }}
           onRecent={() => {
