@@ -7,7 +7,7 @@
 
 use rusqlite::Connection;
 
-pub const LATEST: i32 = 6;
+pub const LATEST: i32 = 7;
 
 fn migrations() -> Vec<&'static str> {
     vec![
@@ -17,6 +17,7 @@ fn migrations() -> Vec<&'static str> {
         M4_DELETE_NONOTIFY,
         M5_TAG_IDS,
         M6_FINGERPRINT,
+        M7_ACOUSTID_CACHE,
     ]
 }
 
@@ -186,6 +187,19 @@ CREATE INDEX IF NOT EXISTS idx_fingerprint_fp ON fingerprint(fp);
 CREATE INDEX IF NOT EXISTS idx_track_fp_status ON track(fp_status);
 "#;
 
+/// AcoustID 查询缓存：避免反复请求第三方服务被限流。
+/// 命中缓存 30 天、未命中 7 天、错误 1 小时，指纹变化时自动失效（fp_hash 不同）。
+const M7_ACOUSTID_CACHE: &str = r#"
+CREATE TABLE IF NOT EXISTS acoustid_cache (
+  track_id INTEGER PRIMARY KEY REFERENCES track(id) ON DELETE CASCADE,
+  fp_hash TEXT NOT NULL,
+  -- hit: 查到录音；miss: 服务明确说没有；error: 网络/服务错误
+  status TEXT NOT NULL,
+  payload TEXT,
+  fetched_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+"#;
+
 #[derive(Debug, thiserror::Error)]
 pub enum MigrateError {
     #[error("数据库版本 {0} 高于程序支持的 {1}，需先升级程序")]
@@ -263,7 +277,7 @@ CREATE TABLE notification (
 CREATE INDEX idx_notification_read ON notification(read_at, id);
 "#;
 
-pub const ALL_TABLES: [&str; 18] = [
+pub const ALL_TABLES: [&str; 19] = [
     "library",
     "library_root",
     "track",
@@ -282,6 +296,7 @@ pub const ALL_TABLES: [&str; 18] = [
     "trash",
     "notification",
     "fingerprint",
+    "acoustid_cache",
 ];
 
 #[cfg(test)]

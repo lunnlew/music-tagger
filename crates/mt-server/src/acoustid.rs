@@ -128,6 +128,87 @@ pub fn save(conn: &Connection, cfg: &Config) -> Result<(), rusqlite::Error> {
     Ok(())
 }
 
+/// 限流：第三方服务通常允许 ~3 请求/秒，这里统一压到 <=2.5/s，
+/// 且同一进程内串行，避免并发点击把配额打光。
+static LAST_CALL: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+const MIN_INTERVAL_MS: u64 = 400;
+
+fn throttle() {
+    let mut last = LAST_CALL.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(prev) = *last {
+        let elapsed = prev.elapsed().as_millis() as u64;
+        if elapsed < MIN_INTERVAL_MS {
+            std::thread::sleep(std::time::Duration::from_millis(MIN_INTERVAL_MS - elapsed));
+        }
+    }
+    *last = Some(std::time::Instant::now());
+}
+
+fn hash_fp(fp: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in fp.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+/// 缓存有效期（秒）：命中 30 天、未命中 7 天、错误 1 小时
+fn ttl_for(status: &str) -> i64 {
+    match status {
+        "hit" => 30 * 24 * 3600,
+        "miss" => 7 * 24 * 3600,
+        _ => 3600,
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Cached {
+    pub status: String,
+    pub payload: Option<String>,
+    pub fetched_at: i64,
+}
+
+pub fn cache_get(conn: &Connection, track_id: i64) -> Option<Cached> {
+    conn.query_row(
+        "SELECT status, payload, fetched_at FROM acoustid_cache WHERE track_id = ?1",
+        params![track_id],
+        |r| {
+            Ok(Cached {
+                status: r.get(0)?,
+                payload: r.get(1)?,
+                fetched_at: r.get(2)?,
+            })
+        },
+    )
+    .ok()
+}
+
+fn cache_put(
+    conn: &Connection,
+    track_id: i64,
+    fp_hash: &str,
+    status: &str,
+    payload: Option<&str>,
+) -> Result<(), rusqlite::Error> {
+    conn.execute(
+        "INSERT INTO acoustid_cache (track_id, fp_hash, status, payload, fetched_at)
+         VALUES (?1, ?2, ?3, ?4, unixepoch())
+         ON CONFLICT(track_id) DO UPDATE SET
+           fp_hash = excluded.fp_hash, status = excluded.status,
+           payload = excluded.payload, fetched_at = excluded.fetched_at",
+        params![track_id, fp_hash, status, payload],
+    )?;
+    Ok(())
+}
+
+/// 纯函数：缓存是否还能用（指纹变了或过期就要重新请求）
+pub fn cache_usable(cached: &Cached, fp_hash: &str, stored_fp_hash: &str, now: i64) -> bool {
+    cached.status != "error"
+        && stored_fp_hash == fp_hash
+        && now - cached.fetched_at < ttl_for(&cached.status)
+}
+
 /// 结果缓存键（同一曲目只查一次，除非强制刷新）
 fn result_key(track_id: i64) -> String {
     format!("acoustid.result.{track_id}")
@@ -147,7 +228,7 @@ pub fn store_result(
     set_pref(conn, &result_key(track_id), &raw)
 }
 
-/// 查一次 AcoustID（带缓存）。返回 Err 时带上人能看懂的原因。
+/// 查一次 AcoustID（带本地缓存与限流）。返回 Err 时带上人能看懂的原因。
 pub fn lookup(conn: &Connection, track_id: i64, force: bool) -> Result<LookupResult, String> {
     let cfg = load(conn);
     if !cfg.enabled {
@@ -155,11 +236,6 @@ pub fn lookup(conn: &Connection, track_id: i64, force: bool) -> Result<LookupRes
     }
     if cfg.api_key.trim().is_empty() {
         return Err("没有配置 AcoustID API key（acoustid.org 免费申请）".into());
-    }
-    if !force {
-        if let Some(hit) = cached_result(conn, track_id) {
-            return Ok(hit);
-        }
     }
     let (fp, duration): (String, i64) = conn
         .query_row(
@@ -170,11 +246,62 @@ pub fn lookup(conn: &Connection, track_id: i64, force: bool) -> Result<LookupRes
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .map_err(|_| "这首还没有 Chromaprint 指纹（等后台指纹任务算完再试）".to_string())?;
-    let hit = lookup_online(cfg.api_key.trim(), &fp, duration)?;
-    let _ = store_result(conn, track_id, &hit);
-    Ok(hit)
-}
 
+    let fp_hash = hash_fp(&fp);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+
+    // 1) 本地缓存：指纹一致且未过期就直接复用，避免反复打第三方服务
+    if !force {
+        if let Some(cached) = cache_get(conn, track_id) {
+            let stored: String = conn
+                .query_row(
+                    "SELECT fp_hash FROM acoustid_cache WHERE track_id = ?1",
+                    params![track_id],
+                    |r| r.get(0),
+                )
+                .unwrap_or_default();
+            if cache_usable(&cached, &fp_hash, &stored, now) {
+                match cached.status.as_str() {
+                    "hit" => {
+                        if let Some(p) = cached.payload.as_deref() {
+                            if let Ok(hit) = serde_json::from_str::<LookupResult>(p) {
+                                return Ok(hit);
+                            }
+                        }
+                    }
+                    "miss" => {
+                        return Err("AcoustID 没有匹配结果（已缓存，7 天内不重复请求）".into());
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    // 2) 真正请求（全局限流，防止把配额打光）
+    throttle();
+    let result = lookup_online(cfg.api_key.trim(), &fp, duration);
+    match result {
+        Ok(hit) => {
+            let payload = serde_json::to_string(&hit).unwrap_or_default();
+            let _ = cache_put(conn, track_id, &fp_hash, "hit", Some(&payload));
+            Ok(hit)
+        }
+        Err(e) => {
+            // 区分「服务说没有」与「请求失败」，两者的缓存时长不同
+            let status = if e.contains("没有匹配结果") {
+                "miss"
+            } else {
+                "error"
+            };
+            let _ = cache_put(conn, track_id, &fp_hash, status, None);
+            Err(e)
+        }
+    }
+}
 /// 只做网络查询，不碰数据库（供 async handler 在 spawn_blocking 里调用）。
 pub fn lookup_online(api_key: &str, fp: &str, duration: i64) -> Result<LookupResult, String> {
     let key = api_key.trim();
@@ -290,6 +417,58 @@ mod tests {
         let got = load(&c);
         assert!(got.enabled);
         assert_eq!(got.api_key, "abc123");
+    }
+
+    #[test]
+    fn cache_ttl_and_fingerprint_invalidation() {
+        let now = 1_000_000i64;
+        let hit = Cached {
+            status: "hit".into(),
+            payload: Some("{}".into()),
+            fetched_at: now - 100,
+        };
+        assert!(cache_usable(&hit, "h1", "h1", now));
+        // 指纹变了 → 失效
+        assert!(!cache_usable(&hit, "h2", "h1", now));
+        // 过期（命中 30 天）
+        let old = Cached {
+            status: "hit".into(),
+            payload: None,
+            fetched_at: now - 31 * 24 * 3600,
+        };
+        assert!(!cache_usable(&old, "h1", "h1", now));
+        // 未命中缓存 7 天
+        let miss = Cached {
+            status: "miss".into(),
+            payload: None,
+            fetched_at: now - 6 * 24 * 3600,
+        };
+        assert!(cache_usable(&miss, "h1", "h1", now));
+        let miss_old = Cached {
+            status: "miss".into(),
+            payload: None,
+            fetched_at: now - 8 * 24 * 3600,
+        };
+        assert!(!cache_usable(&miss_old, "h1", "h1", now));
+        // 错误立即不复用
+        let err = Cached {
+            status: "error".into(),
+            payload: None,
+            fetched_at: now,
+        };
+        assert!(!cache_usable(&err, "h1", "h1", now));
+    }
+
+    #[test]
+    fn throttle_keeps_min_interval() {
+        let t0 = std::time::Instant::now();
+        throttle();
+        throttle();
+        let elapsed = t0.elapsed().as_millis() as u64;
+        assert!(
+            elapsed >= MIN_INTERVAL_MS,
+            "两次调用至少间隔 {MIN_INTERVAL_MS}ms，实际 {elapsed}ms"
+        );
     }
 
     #[test]
