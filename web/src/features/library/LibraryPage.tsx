@@ -25,10 +25,19 @@ import { BatchBar } from "./BatchBar";
 export function LibraryPage() {
   const lang = useLang();
   const [sp] = useSearchParams();
+  // 侧栏点艺术家 → /library?artist=Beyond，这里把它落成搜索词
+  const artistParam = sp.get("artist") ?? "";
   const { current } = useLibrary();
   const all = false;
   // 真实数据优先：/api/tracks?library_id；失败（未登录/开发环境）回退设计演示
   const [query, setQuery] = useState("");
+  // 参数变化时同步到搜索框（点不同艺术家要能看到变化）
+  useEffect(() => {
+    if (!artistParam) return;
+    setQuery(artistParam);
+    setFilter("all");
+    setPage(0);
+  }, [artistParam]);
   const [term, setTerm] = useState("");
   const [filter, setFilter] = useState<SmartFilter>("all");
   const [page, setPage] = useState(0);
