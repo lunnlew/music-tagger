@@ -45,6 +45,8 @@ export function LibraryPage() {
   // 主区视图：曲目表 / 按艺术家浏览（艺术家不进侧栏，数量会随库增长）
   const [view, setView] = useState<"tracks" | "artists">("tracks");
   const [artist, setArtist] = useState("");
+  // 按刮削状态看曲目：无需改动 / 失败 / 待确认
+  const [scrapeFilter, setScrapeFilter] = useState<"" | "noop" | "failed" | "pending">("");
   const [artistQuery, setArtistQuery] = useState("");
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState(200);
@@ -70,7 +72,7 @@ export function LibraryPage() {
   }, [current.id, term, sortKey, sortDir, filter]);
 
   const q = useQuery({
-    queryKey: ["tracks", current.id, term, sortKey, sortDir, page, pageSize, filter, artist],
+    queryKey: ["tracks", current.id, term, sortKey, sortDir, page, pageSize, filter, artist, scrapeFilter],
     queryFn: () =>
       tracksApi.list(
         current.id,
@@ -85,6 +87,7 @@ export function LibraryPage() {
           ? filter
           : undefined,
         artist || undefined,
+        scrapeFilter || undefined,
       ),
     retry: 1,
     // 库列表还没回来时 current.id=0，先别发请求，避免 library_id=0 的无效调用
@@ -430,9 +433,27 @@ export function LibraryPage() {
                 </button>
               )}
               {(countsQ.data?.noop ?? 0) > 0 && (
-                <span className="chip chip-muted" title={t("已匹配到 AcoustID，但没有需要修改的字段", lang)}>
+                <button
+                  className={`chip${scrapeFilter === "noop" ? " active" : ""}`}
+                  title={t("只看已匹配到 AcoustID、但没有需要修改字段的曲目", lang)}
+                  onClick={() => setScrapeFilter(scrapeFilter === "noop" ? "" : "noop")}
+                >
                   {t("无需改动", lang)} {countsQ.data?.noop}
-                </span>
+                </button>
+              )}
+              {failedCount > 0 && (
+                <button
+                  className={`chip${scrapeFilter === "failed" ? " active" : ""}`}
+                  title={t("只看刮削失败的曲目；再点一次取消", lang)}
+                  onClick={() => setScrapeFilter(scrapeFilter === "failed" ? "" : "failed")}
+                >
+                  {t("失败", lang)} {failedCount}
+                </button>
+              )}
+              {scrapeFilter === "failed" && failedCount > 0 && (
+                <button className="chip" onClick={() => void retryFailed()}>
+                  {t("重试失败", lang)}
+                </button>
               )}
               <button className="chip" onClick={() => navigate("/suggestions")}>
                 {t("待确认", lang)} {pendingSuggestions}

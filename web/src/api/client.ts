@@ -100,6 +100,7 @@ export const tracksApi = {
     noMatch?: boolean,
     smart?: "suggested" | "locked" | "duplicate",
     artist?: string,
+    scrape?: string,
   ) =>
     api<TrackPage>(
       `/api/tracks?library_id=${libraryId}&offset=${offset}&limit=${limit}` +
@@ -108,7 +109,8 @@ export const tracksApi = {
         (missing ? "&missing=true" : "") +
         (noMatch ? "&no_match=true" : "") +
         (smart ? `&smart=${smart}` : "") +
-        (artist ? `&artist=${encodeURIComponent(artist)}` : ""),
+        (artist ? `&artist=${encodeURIComponent(artist)}` : "") +
+        (scrape ? `&scrape=${encodeURIComponent(scrape)}` : ""),
     ),
   get: (id: number) => api<TrackDetailDto>(`/api/tracks/${id}`),
   versions: (id: number) => api<{ items: VersionDto[] }>(`/api/tracks/${id}/versions`),

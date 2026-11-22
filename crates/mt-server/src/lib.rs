@@ -143,6 +143,8 @@ struct TrackQuery {
     after: Option<i32>,
     /// 精确艺术家过滤（区别于模糊 q 搜索）
     artist: Option<String>,
+    /// 按刮削状态过滤：pending / noop / failed
+    scrape: Option<String>,
 }
 
 fn to_track_dto(row: &rusqlite::Row<'_>) -> rusqlite::Result<TrackDto> {
@@ -256,13 +258,16 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
                ))
            AND (?2 IS NULL OR {search_sql})
            AND (?7 IS NULL OR g.artist = ?7)
+           AND (?8 IS NULL OR EXISTS (
+                 SELECT 1 FROM scrape_proposal sp
+                 WHERE sp.track_id = t.id AND sp.status = ?8))
          {smart_sql}
          {keyset}"
     );
     let total: i64 = match conn.query_row(
         &count_sql,
         // 位置参数必须按 ?1..?6 全给上，否则绑定为 NULL 会静默过滤掉所有行
-        params![lib, like, 0i64, 0i64, only_missing, only_no_match, q.artist],
+        params![lib, like, 0i64, 0i64, only_missing, only_no_match, q.artist, q.scrape],
         |r| r.get(0),
     ) {
         Ok(v) => v,
@@ -282,6 +287,9 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
                ))
            AND (?2 IS NULL OR {search_sql})
            AND (?7 IS NULL OR g.artist = ?7)
+           AND (?8 IS NULL OR EXISTS (
+                 SELECT 1 FROM scrape_proposal sp
+                 WHERE sp.track_id = t.id AND sp.status = ?8))
          {smart_sql}
          {keyset}
          ORDER BY {order_clause}
@@ -300,7 +308,8 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
                 offset,
                 only_missing,
                 only_no_match,
-                q.artist
+                q.artist,
+                q.scrape
             ],
             to_track_dto,
         )
