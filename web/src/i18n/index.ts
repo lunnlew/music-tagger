@@ -328,6 +328,17 @@ const zhHans: Dict = {
   "lib.colStatus": "状态",
   "lib.colSource": "来源",
   "lib.statusLeft": "库内 {n} 首 · 来自 /api/tracks",
+  "set.dataLocationDesc": "索引、版本历史、备份都在数据目录；被替换的文件只在你添加的库里，不会被索引固化。",
+  "set.aboutUpdate": "关于更新",
+  "set.aboutUpdateDesc": "不会静默升级；新版本下载后需要你确认，重启后生效。网页版没有自动更新通道，桌面壳由 Tauri updater 负责。",
+  "src.trustTitle": "源的可信度",
+  "src.trustDesc": "每个源按「你抽检时接受的比例」打分，不按下量。低于 90% 会自动标黄。",
+  "src.permTitle": "插件权限",
+  "src.permDesc": "安装时会明确列出它会访问哪些域名、读取哪些凭据。",
+  "auto.last7": "最近 7 天",
+  "auto.whyFill": "为什么默认只补空？",
+  "auto.whyFillP1": "补空是「加法」，写错只是多个错值；覆盖是「减法」，会抹掉原本正确的信息。竞品最严重的数据事故都发生在覆盖式批量写入上。",
+  "auto.whyFillP2": "想放开到 L2，需要连续 2 批抽检精度 ≥ 99.5%。",
 
 };
 
@@ -652,6 +663,17 @@ const zhHant: Dict = {
   "lib.colStatus": "狀態",
   "lib.colSource": "來源",
   "lib.statusLeft": "庫內 {n} 首 · 來自 /api/tracks",
+  "set.dataLocationDesc": "索引、版本歷史、備份都在資料目錄；被替換的檔案只在你新增的庫裡，不會被索引固化。",
+  "set.aboutUpdate": "關於更新",
+  "set.aboutUpdateDesc": "不會靜默升級；新版本下載後需要你確認，重啟後生效。網頁版沒有自動更新通道，桌面殼由 Tauri updater 負責。",
+  "src.trustTitle": "來源的可信度",
+  "src.trustDesc": "每個來源依「你抽檢時接受的比例」評分，不按下載量。低於 90% 會自動標黃。",
+  "src.permTitle": "外掛權限",
+  "src.permDesc": "安裝時會明確列出它會存取哪些網域、讀取哪些憑證。",
+  "auto.last7": "最近 7 天",
+  "auto.whyFill": "為什麼預設只補空？",
+  "auto.whyFillP1": "補空是「加法」，寫錯只是多個錯值；覆寫是「減法」，會抹掉原本正確的資訊。競品最嚴重的資料事故都發生在覆寫式批量寫入上。",
+  "auto.whyFillP2": "想放開到 L2，需要連續 2 批抽檢精度 ≥ 99.5%。",
 
 };
 
@@ -975,6 +997,17 @@ const en: Dict = {
   "lib.colStatus": "Status",
   "lib.colSource": "Source",
   "lib.statusLeft": "{n} tracks · from /api/tracks",
+  "set.dataLocationDesc": "Index, version history and backups live in the data directory; replaced files stay in your libraries and are never frozen into the index.",
+  "set.aboutUpdate": "About updates",
+  "set.aboutUpdateDesc": "No silent upgrades: you confirm the download and it applies after restart. The web build has no auto-update channel; the desktop shell uses the Tauri updater.",
+  "src.trustTitle": "Source trust",
+  "src.trustDesc": "Each source is scored by the share you accept during sampling, not download volume. Below 90% is flagged.",
+  "src.permTitle": "Plugin permissions",
+  "src.permDesc": "Installation lists exactly which domains it contacts and which credentials it reads.",
+  "auto.last7": "Last 7 days",
+  "auto.whyFill": "Why fill blanks only by default?",
+  "auto.whyFillP1": "Filling is addition: a mistake just adds a wrong value. Overwriting is subtraction: it erases correct data. The worst data incidents happen in overwrite-style batch writes.",
+  "auto.whyFillP2": "Unlocking L2 requires two consecutive sampling batches at ≥ 99.5% accuracy.",
 
 };
 

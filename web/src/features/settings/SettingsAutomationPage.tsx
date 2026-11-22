@@ -33,7 +33,7 @@ export function SettingsAutomationPage() {
       aside={
         <>
           <div className="help-card">
-            <h3>最近 7 天</h3>
+            <h3>{t("auto.last7", lang)}</h3>
             <div className="kpi"><span>抽样数</span><b>{st.data?.samples ?? "—"}</b></div>
             <div className="kpi"><span>抽检精度</span><b style={{ color: "var(--success)" }}>{st.data?.lb != null ? `${(st.data.lb * 100).toFixed(1)}%` : "—"}</b></div>
             <div className="kpi"><span>正确数</span><b>{st.data?.correct ?? "—"}</b></div>
@@ -41,9 +41,9 @@ export function SettingsAutomationPage() {
             <div className="kpi"><span>当前级别</span><b>L{level}</b></div>
           </div>
           <div className="help-card">
-            <h3>为什么默认只补空？</h3>
-            <p>补空是「加法」，写错只是多个错值；覆盖是「减法」，会抹掉原本正确的信息。竞品最严重的数据事故都发生在覆盖式批量写入上。</p>
-            <p>想放开到 L2，需要连续 2 批抽检精度 ≥ 99.5%。</p>
+            <h3>{t("auto.whyFill", lang)}</h3>
+            <p>{t("auto.whyFillP1", lang)}</p>
+            <p>{t("auto.whyFillP2", lang)}</p>
           </div>
         </>
       }

@@ -71,13 +71,13 @@ export function SettingsGeneralPage() {
       aside={
         <>
           <div className="help-card">
-            <h3>数据存放位置</h3>
-            <p>索引、版本历史、备份都在数据目录；被替换的文件只在你添加的库里，不会被索引固化。</p>
+            <h3>{t("set.dataLocation", lang)}</h3>
+            <p>{t("set.dataLocationDesc", lang)}</p>
             {me.data && <div className="mono" style={{ fontSize: "var(--t-xs)", wordBreak: "break-all" }}>{me.data.data_dir}</div>}
           </div>
           <div className="help-card">
-            <h3>关于更新</h3>
-            <p>不会静默升级；新版本下载后需要你确认，重启后生效。网页版没有自动更新通道，桌面壳由 Tauri updater 负责。</p>
+            <h3>{t("set.aboutUpdate", lang)}</h3>
+            <p>{t("set.aboutUpdateDesc", lang)}</p>
           </div>
           {msg && <div className="help-card" style={{ color: "var(--text)" }}>{msg}</div>}
         </>
