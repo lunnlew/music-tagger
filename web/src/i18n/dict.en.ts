@@ -821,3 +821,12 @@ Object.assign(EN, {
   "已导入 {a} 个库，{b} 个已存在": "Imported {a} libraries, {b} already existed",
   "导入失败": "Import failed"
 });
+
+Object.assign(EN, {
+  "通知": "Notifications",
+  "暂无通知": "No notifications",
+  "全部已读": "Mark all read",
+  "扫描完成": "Scan finished",
+  "扫描已取消": "Scan cancelled",
+  "扫描失败": "Scan failed"
+});

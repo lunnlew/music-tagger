@@ -96,11 +96,13 @@ export const tracksApi = {
     q?: string,
     sort?: string,
     dir?: "asc" | "desc",
+    missing?: boolean,
   ) =>
     api<TrackPage>(
       `/api/tracks?library_id=${libraryId}&offset=${offset}&limit=${limit}` +
         (q && q.trim() ? `&q=${encodeURIComponent(q.trim())}` : "") +
-        (sort ? `&sort=${encodeURIComponent(sort)}&dir=${dir ?? "asc"}` : ""),
+        (sort ? `&sort=${encodeURIComponent(sort)}&dir=${dir ?? "asc"}` : "") +
+        (missing ? "&missing=true" : ""),
     ),
   get: (id: number) => api<TrackDetailDto>(`/api/tracks/${id}`),
   versions: (id: number) => api<{ items: VersionDto[] }>(`/api/tracks/${id}/versions`),
@@ -310,6 +312,21 @@ export const importApi = {
       "/api/import/mtlib",
       { method: "POST", body: JSON.stringify({ content }) },
     ),
+};
+
+export interface NotificationItem {
+  id: number;
+  sev: string;
+  title: string;
+  body: string | null;
+  created_at: number;
+  read_at: number | null;
+}
+
+export const notificationsApi = {
+  list: () => api<{ items: NotificationItem[] }>("/api/notifications"),
+  read: (id: number) =>
+    api<{ ok: boolean }>(`/api/notifications/${id}/read`, { method: "POST" }),
 };
 
 export const librariesApi = {

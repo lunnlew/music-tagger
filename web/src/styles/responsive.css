@@ -329,3 +329,44 @@
   .lvl button { min-width: 40px; min-height: 40px; }
   .statusbar a { min-height: 36px; display: inline-flex; align-items: center; }
 }
+
+/* —— 通知铃铛 —— */
+.ntf-wrap { position: relative; margin-left: 2px; }
+.ntf-bell {
+  position: relative; display: inline-flex; align-items: center; justify-content: center;
+  width: 34px; height: 34px; border-radius: 8px; border: 0; background: none; cursor: pointer;
+  color: var(--muted);
+}
+.ntf-bell:hover { background: var(--hover); color: var(--text); }
+.ntf-dot {
+  position: absolute; top: 3px; right: 2px; min-width: 15px; height: 15px; padding: 0 3px;
+  border-radius: 8px; background: var(--danger, #d3382f); color: #fff;
+  font-size: 10px; line-height: 15px; text-align: center;
+}
+.ntf-panel {
+  position: absolute; top: 40px; right: 0; z-index: 60; width: 300px; max-height: 380px;
+  display: flex; flex-direction: column; background: var(--glass-strong, #fff);
+  border: 1px solid var(--line, #e5e2dc); border-radius: 12px; box-shadow: var(--shadow, 0 8px 24px rgba(0,0,0,.12));
+}
+.ntf-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 12px; border-bottom: 1px solid var(--line, #e5e2dc); }
+.ntf-head b { font-size: var(--t-sm, 13px); }
+.ntf-readall { border: 0; background: none; color: var(--accent, #b5521f); font-size: var(--t-xs, 12px); cursor: pointer; }
+.ntf-list { overflow: auto; }
+.ntf-empty { padding: 18px; text-align: center; color: var(--muted); font-size: var(--t-sm, 13px); }
+.ntf-item {
+  display: flex; gap: 8px; width: 100%; padding: 9px 12px; border: 0; background: none;
+  text-align: left; cursor: pointer; border-bottom: 1px solid var(--line, #f0ede6);
+}
+.ntf-item:hover { background: var(--hover, rgba(0,0,0,.04)); }
+.ntf-item.unread { background: var(--accent-soft, rgba(181,82,31,.08)); }
+.ntf-sev { width: 8px; height: 8px; border-radius: 50%; margin-top: 5px; flex: 0 0 auto; }
+.ntf-sev.info { background: #3b82c4; }
+.ntf-sev.warn { background: #d98e1d; }
+.ntf-sev.error { background: #d3382f; }
+.ntf-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ntf-body b { font-size: var(--t-sm, 13px); }
+.ntf-body span { font-size: var(--t-xs, 12px); color: var(--muted); }
+.ntf-body small { font-size: 11px; color: var(--muted-soft, #a8a39a); }
+@media (max-width: 640px) {
+  .ntf-panel { position: fixed; top: 52px; right: 8px; left: 8px; width: auto; }
+}

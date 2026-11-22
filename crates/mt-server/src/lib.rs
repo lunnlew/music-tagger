@@ -130,6 +130,8 @@ struct TrackQuery {
     sort: Option<String>,
     /// asc | desc
     dir: Option<String>,
+    /// 只看缺标签（标题或艺术家为空）的曲目
+    missing: Option<bool>,
 }
 
 fn to_track_dto(row: &rusqlite::Row<'_>) -> rusqlite::Result<TrackDto> {
@@ -165,6 +167,7 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
         format!("%{esc}%")
     });
 
+    let only_missing: i64 = if q.missing.unwrap_or(false) { 1 } else { 0 };
     // 排序：只允许白名单列，方向只认 desc，其它一律 asc
     let order = match q.sort.as_deref() {
         Some("title") => Some("COALESCE(g.title, '')"),
@@ -190,12 +193,14 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
     let total: i64 = match conn.query_row(
         "SELECT count(*) FROM track t LEFT JOIN tag g ON g.track_id = t.id
          WHERE (?1 IS NULL OR t.library_id = ?1)
+           AND (?5 = 0 OR g.title IS NULL OR g.title = '' OR g.artist IS NULL OR g.artist = '')
            AND (?2 IS NULL
                 OR g.title LIKE ?2 ESCAPE '\\'
                 OR g.artist LIKE ?2 ESCAPE '\\'
                 OR g.album LIKE ?2 ESCAPE '\\'
                 OR t.rel_path LIKE ?2 ESCAPE '\\')",
-        params![lib, like],
+        // 位置参数必须按 ?1..?5 全给上，否则 ?5 绑定为 NULL 会静默过滤掉所有行
+        params![lib, like, 0i64, 0i64, only_missing],
         |r| r.get(0),
     ) {
         Ok(v) => v,
@@ -208,6 +213,7 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
                 t.status, t.tags_hash, t.fp_status
          FROM track t LEFT JOIN tag g ON g.track_id = t.id
          WHERE (?1 IS NULL OR t.library_id = ?1)
+           AND (?5 = 0 OR g.title IS NULL OR g.title = '' OR g.artist IS NULL OR g.artist = '')
            AND (?2 IS NULL
                 OR g.title LIKE ?2 ESCAPE '\\'
                 OR g.artist LIKE ?2 ESCAPE '\\'
@@ -221,7 +227,10 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
         Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     };
     let items: Result<Vec<TrackDto>, _> = stmt
-        .query_map(params![lib, like, limit, offset], to_track_dto)
+        .query_map(
+            params![lib, like, limit, offset, only_missing],
+            to_track_dto,
+        )
         .and_then(|iter| iter.collect());
     match items {
         Ok(items) => Json(TrackPage {
@@ -992,6 +1001,7 @@ fn start_scan_job(st: &AppState, req: &ScanReq) -> Result<i64, Response> {
         std::thread::spawn(move || {
             let mut reports = Vec::new();
             let processed = Arc::new(std::sync::atomic::AtomicI64::new(0));
+            let mut added_total = 0i64;
             let mut audio_total = 0i64;
             let mut cancelled = false;
             for r in &roots_owned {
@@ -1009,6 +1019,7 @@ fn start_scan_job(st: &AppState, req: &ScanReq) -> Result<i64, Response> {
                 });
                 match rep {
                     Ok(rep) => {
+                        added_total += rep.added as i64;
                         audio_total += rep.audio as i64;
                         if rep.cancelled {
                             cancelled = true;
@@ -1022,6 +1033,12 @@ fn start_scan_job(st: &AppState, req: &ScanReq) -> Result<i64, Response> {
                             let _ = conn.execute(
                                 "UPDATE job SET status='failed', error=?1, heartbeat_at=unixepoch() WHERE id=?2",
                                 params![format!("{}: {e}", r.display()), job_id],
+                            );
+                            let _ = notify::push(
+                                &conn,
+                                "error",
+                                "扫描失败",
+                                Some(&format!("{}: {e}", r.display())),
                             );
                         }
                         cancel.lock().unwrap().remove(&job_id);
@@ -1037,6 +1054,21 @@ fn start_scan_job(st: &AppState, req: &ScanReq) -> Result<i64, Response> {
             let done_count = processed.load(std::sync::atomic::Ordering::Relaxed);
             let progress = if cancelled { done_count } else { audio_total };
             let _ = conn_update_finished(&db, job_id, status, progress, audio_total, payload);
+            // 通知中心：扫描结束写一条（成功 / 取消）
+            {
+                let (sev, title, body) = if cancelled {
+                    ("warn", "扫描已取消", format!("已处理 {done_count} 个文件"))
+                } else {
+                    (
+                        "info",
+                        "扫描完成",
+                        format!("{audio_total} 个音频，新增 {added_total} 首"),
+                    )
+                };
+                if let Ok(c) = db.lock() {
+                    let _ = notify::push(&c, sev, title, Some(&body));
+                }
+            }
             cancel.lock().unwrap().remove(&job_id);
         });
     }
@@ -2342,6 +2374,67 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(purge.status(), StatusCode::OK);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[tokio::test]
+    async fn tracks_missing_filter_returns_only_untagged() {
+        let d = tmp("missing-filter");
+        let st = state(&d, Auth::new(None, None, true));
+        {
+            let conn = st.db.lock().unwrap();
+            conn.execute(
+                "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/m')",
+                [],
+            )
+            .unwrap();
+            for (id, rel) in [(1, "a.flac"), (2, "b.flac")] {
+                conn.execute(
+                    "INSERT INTO track (id, library_id, rel_path, path_key, file_size, mtime, duration_sec, last_seen_at)
+                     VALUES (?1, 1, ?2, ?2, 1, 1, 100, 1)",
+                    params![id, rel],
+                )
+                .unwrap();
+            }
+            conn.execute(
+                "INSERT INTO tag (track_id, title, artist, extras_json, tags_hash)
+                 VALUES (1, 'T', 'A', '{}', 'h')",
+                [],
+            )
+            .unwrap();
+        }
+        let app = router(st);
+
+        // 只看缺标签：应只命中没有 tag 行的第 2 首
+        let res = app
+            .clone()
+            .oneshot(
+                HttpRequest::get("/api/tracks?library_id=1&limit=10&missing=true")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = body_json(res).await;
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["total"], 1, "缺标签总数应为 1，实际 {body}");
+        assert_eq!(v["items"].as_array().unwrap().len(), 1);
+        assert_eq!(v["items"][0]["rel_path"], "b.flac");
+
+        // 不带该参数时两首都在（防止位置参数绑错导致静默过滤）
+        let res = app
+            .oneshot(
+                HttpRequest::get("/api/tracks?library_id=1&limit=10")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let body = body_json(res).await;
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["total"], 2, "默认应返回全部 2 首，实际 {body}");
+
         let _ = std::fs::remove_dir_all(d);
     }
 }

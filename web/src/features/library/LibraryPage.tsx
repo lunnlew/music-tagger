@@ -29,6 +29,9 @@ export function LibraryPage() {
   // 真实数据优先：/api/tracks?library_id；失败（未登录/开发环境）回退设计演示
   const [query, setQuery] = useState("");
   const [term, setTerm] = useState("");
+  const [filter, setFilter] = useState<"all" | "missing">("all");
+  const [page, setPage] = useState(0);
+  const [pageSize, setPageSize] = useState(200);
   const [sortKey, setSortKey] = useState<string | null>(null);
   const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
   const onSort = (key: string) => {
@@ -44,10 +47,24 @@ export function LibraryPage() {
     return () => window.clearTimeout(t);
   }, [query]);
 
+  // 换库/改搜索/改排序都回到第一页
+  useEffect(() => {
+    setPage(0);
+    setSelected(new Set());
+  }, [current.id, term, sortKey, sortDir, filter]);
+
   const q = useQuery({
-    queryKey: ["tracks", current.id, term, sortKey, sortDir],
+    queryKey: ["tracks", current.id, term, sortKey, sortDir, page, pageSize, filter],
     queryFn: () =>
-      tracksApi.list(current.id, 0, 500, term || undefined, sortKey ?? undefined, sortDir),
+      tracksApi.list(
+        current.id,
+        page * pageSize,
+        pageSize,
+        term || undefined,
+        sortKey ?? undefined,
+        sortDir,
+        filter === "missing",
+      ),
     retry: 1,
     // 库列表还没回来时 current.id=0，先别发请求，避免 library_id=0 的无效调用
     enabled: current.id > 0,
@@ -68,13 +85,24 @@ export function LibraryPage() {
       : [];
   const live = q.data !== undefined;
   const total = q.data?.total ?? 0;
-  const [filter, setFilter] = useState<"all" | "missing">("all");
   const [selected, setSelected] = useState<Set<number>>(() => new Set());
   const allItems = q.data?.items ?? [];
   // 文本搜索由服务端完成（全库），这里只做「缺标签」视图筛选
-  const realItems = filter === "all" ? allItems : allItems.filter((t) => !t.title || !t.artist);
-  const matchedCount = realItems.filter((t) => t.title && t.artist).length;
-  const missingCount = Math.max(total - matchedCount, 0);
+  const realItems = allItems;
+  // 缺标签数走服务端统计（只统计当前页会随分页漂移）
+  const missingQ = useQuery({
+    queryKey: ["tracks-missing", current.id, term],
+    queryFn: () => tracksApi.list(current.id, 0, 1, term || undefined, undefined, undefined, true),
+    enabled: current.id > 0,
+  });
+  const missingCount = missingQ.data?.total ?? 0;
+  // 全库总数：与当前筛选无关，避免「缺标签」视图里「共/已入库」跟着变成筛选命中数
+  const allTotalQ = useQuery({
+    queryKey: ["tracks-all-total", current.id],
+    queryFn: () => tracksApi.list(current.id, 0, 1),
+    enabled: current.id > 0,
+  });
+  const libraryTotal = allTotalQ.data?.total ?? total;
   const artistMap = new Map<string, number>();
   for (const t of realItems) {
     if (t.artist) artistMap.set(t.artist, (artistMap.get(t.artist) ?? 0) + 1);
@@ -238,8 +266,12 @@ export function LibraryPage() {
       <OfflineBanner />
 
       <div className="mchips">
-        <button className={`chip${filter === "all" ? " active" : ""}`} onClick={() => setFilter("all")}>{t("全部", lang)} {total.toLocaleString()}</button>
-        <button className="chip" onClick={() => setFilter("missing")}>{t("缺标签", lang)} {allItems.filter((t) => !t.title || !t.artist).length}</button>
+        <button className={`chip${filter === "all" ? " active" : ""}`} onClick={() => setFilter("all")}>
+          {t("全部", lang)} {libraryTotal.toLocaleString()}
+        </button>
+        <button className={`chip${filter === "missing" ? " active" : ""}`} onClick={() => setFilter("missing")}>
+          {t("缺标签", lang)} {missingCount.toLocaleString()}
+        </button>
       </div>
 
       {live && total === 0 && (
@@ -266,7 +298,7 @@ export function LibraryPage() {
       )}
 
       <div className="shell">
-        <Sidebar stats={{ total, missing: missingCount, artists }} />
+        <Sidebar stats={{ total: libraryTotal, missing: missingCount, artists }} />
 
         <main className="panel panel-solid">
           <div className="table-head">
@@ -275,8 +307,8 @@ export function LibraryPage() {
               <div className="sub">{live ? t("库 ID {n} · 来自 /api/tracks", { n: current.id }) : current.id > 0 ? t("正在读取当前库…") : t("去设置里添加一个根目录开始")}</div>
             </div>
             <div className="filters">
-              <button className={`chip${filter === "all" ? " active" : ""}`} onClick={() => setFilter("all")}>{t("全部", lang)} {total}</button>
-              <button className={`chip${filter === "missing" ? " active" : ""}`} onClick={() => setFilter("missing")}>{t("缺标签", lang)} {missingCount}</button>
+              <button className={`chip${filter === "all" ? " active" : ""}`} onClick={() => setFilter("all")}>{t("全部", lang)} {libraryTotal.toLocaleString()}</button>
+              <button className={`chip${filter === "missing" ? " active" : ""}`} onClick={() => setFilter("missing")}>{t("缺标签", lang)} {missingCount.toLocaleString()}</button>
               <button className="chip" disabled>{t("待确认", lang)} —</button>
             </div>
           </div>
@@ -295,11 +327,52 @@ export function LibraryPage() {
           <div className="table-foot">
             <span>
               
-              {t("共")} <b style={{ color: "var(--text)" }}>{total}</b>  {t("首")}
+              {filter === "missing" ? t("命中") : t("共")} <b style={{ color: "var(--text)" }}>{total}</b>  {t("首")}{filter === "missing" ? ` · ${t("全库")} ${libraryTotal} ${t("首")}` : ""}
             </span>
-            <span>{t("缺标签")} {missingCount} {t("首")} · {t("已入库")} {total}  {t("首")}</span>
+            <span>{t("缺标签")} {missingCount} {t("首")} · {t("已入库")} {libraryTotal}  {t("首")}</span>
             <span className="spacer" />
-            <span>{t("选中行点标题可编辑")}</span>
+            <div className="pager">
+              <select
+                className="pager-size"
+                value={pageSize}
+                onChange={(e) => {
+                  setPageSize(Number(e.target.value));
+                  setPage(0);
+                }}
+                aria-label={t("每页")}
+              >
+                {[100, 200, 500].map((n) => (
+                  <option key={n} value={n}>
+                    {n} / {t("页")}
+                  </option>
+                ))}
+              </select>
+              <button
+                className="btn btn-ghost pager-btn"
+                disabled={page === 0 || q.isFetching}
+                onClick={() => {
+                  setPage((v) => Math.max(0, v - 1));
+                  setSelected(new Set());
+                }}
+                aria-label={t("上一页")}
+              >
+                ‹
+              </button>
+              <span className="pager-info">
+                {page + 1} / {Math.max(1, Math.ceil(total / pageSize))}
+              </span>
+              <button
+                className="btn btn-ghost pager-btn"
+                disabled={(page + 1) * pageSize >= total || q.isFetching}
+                onClick={() => {
+                  setPage((v) => v + 1);
+                  setSelected(new Set());
+                }}
+                aria-label={t("下一页")}
+              >
+                ›
+              </button>
+            </div>
           </div>
         </main>
 
