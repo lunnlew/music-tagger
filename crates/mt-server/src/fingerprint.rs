@@ -146,6 +146,15 @@ fn track_path(
 /// 输出是官方 raw 指纹（u32 序列），可与 AcoustID 生态、以及文件里自带的
 /// ACOUSTID_FINGERPRINT 互通，汉明距离比对即「同一录音」。
 /// 压缩格式指纹（AcoustID 查询用）；与 raw 一起在后台算好，避免查询时读文件
+/// fpcalc 可执行文件：优先 MT_FPCALC，其次 PATH 上的 fpcalc。
+/// Windows 上 System32 里的那份就是官方 1.6.0，一般无需配置。
+pub fn fpcalc_bin() -> String {
+    std::env::var("MT_FPCALC")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| "fpcalc".to_string())
+}
+
 fn chromaprint_compressed(path: &Path) -> Option<String> {
     let out = std::process::Command::new("fpcalc")
         .arg("-json")
@@ -160,12 +169,19 @@ fn chromaprint_compressed(path: &Path) -> Option<String> {
 }
 
 fn chromaprint_fp(path: &Path) -> Option<(String, i64, i64)> {
-    let out = std::process::Command::new("fpcalc")
+    let out = std::process::Command::new(fpcalc_bin())
         .args(["-raw", "-json"])
         .arg(path)
         .output()
+        .map_err(|e| tracing::warn!(path = %path.display(), error = %e, "fpcalc 启动失败"))
         .ok()?;
     if !out.status.success() {
+        tracing::warn!(
+            path = %path.display(),
+            code = ?out.status.code(),
+            stderr = %String::from_utf8_lossy(&out.stderr).chars().take(200).collect::<String>(),
+            "fpcalc 返回非零（-raw）"
+        );
         return None;
     }
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
