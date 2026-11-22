@@ -70,15 +70,32 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
 
         <div className="section-title">
           
-          {t("匹配候选")} <span className="link" style={{ fontWeight: 500 }}>{trk ? t("去查询") : "换源"}</span>
+          {t("匹配候选")}{" "}
+          <span
+            className="link"
+            style={{ fontWeight: 500, cursor: trk ? "pointer" : "default" }}
+            onClick={() => trk && nav(`/match?track=${trk.id}`)}
+          >
+            {trk ? t("去查询") : "换源"}
+          </span>
         </div>
 
         {trk ? (
           <>
-            <div className="cand active">
+            <div
+              className="cand active"
+              role="button"
+              tabIndex={0}
+              style={{ cursor: "pointer" }}
+              onClick={() => nav(`/match?track=${trk.id}`)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") nav(`/match?track=${trk.id}`);
+              }}
+              title={t("点这里到匹配页查询候选")}
+            >
               <span className="name">{t("尚未查询候选")}</span>
               <span className="score">—</span>
-              <span className="from">{t("点「查询候选」会调用 /api/match 真查 MusicBrainz")}</span>
+              <span className="from">{t("点这里会调用 /api/match 真查 MusicBrainz")}</span>
             </div>
             <div className="side-note" style={{ margin: "8px 0 0" }}>
               
@@ -160,7 +177,9 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
         <div className="actions">
           {trk ? (
             <>
-              <Btn variant="primary" onClick={() => nav(`/match?track=${trk.id}`)}>\n                {t("查询候选")}\n              </Btn>
+              <Btn variant="primary" onClick={() => nav(`/match?track=${trk.id}`)}>
+                {t("查询候选")}
+              </Btn>
               <Link className="btn btn-ghost" to={`/track/${trk.id}`} style={{ textDecoration: "none" }}>
                 
                 {t("打开单曲编辑")}
