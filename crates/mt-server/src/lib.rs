@@ -1788,6 +1788,40 @@ async fn api_scrape_mark_applied(
     }
 }
 
+/// 读/写处理范围（目录前缀）。空字符串表示全库。
+async fn api_scope_get(State(st): State<AppState>) -> Response {
+    let Some(conn) = st.read_conn() else {
+        return api_err(StatusCode::SERVICE_UNAVAILABLE, 1, "数据库暂时不可用");
+    };
+    let prefix: String = conn
+        .query_row("SELECT value FROM preference WHERE key = 'scope.prefix'", [], |r| r.get(0))
+        .ok()
+        .filter(|v: &String| !v.trim().is_empty())
+        .unwrap_or_else(|| std::env::var("MT_SCOPE_PREFIX").unwrap_or_default());
+    Json(serde_json::json!({ "prefix": prefix })).into_response()
+}
+
+async fn api_scope_set(
+    State(st): State<AppState>,
+    Json(req): Json<serde_json::Value>,
+) -> Response {
+    let prefix = req
+        .get("prefix")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let conn = st.db.lock().unwrap();
+    match conn.execute(
+        "INSERT INTO preference (key, value, updated_at) VALUES ('scope.prefix', ?1, unixepoch())
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = unixepoch()",
+        params![prefix],
+    ) {
+        Ok(_) => Json(serde_json::json!({ "ok": true, "prefix": prefix })).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
 /// 后台流水线当前在跑哪个阶段、还有多久切换、各阶段积压多少。
 /// 三个任务互相抢资源，界面上必须说清楚"现在轮到哪里、为什么慢"。
 async fn api_pipeline_state(State(st): State<AppState>) -> Response {
@@ -3218,6 +3252,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/scrape/retry-failed", post(api_scrape_retry_failed))
         .route("/api/scrape/mark-applied", post(api_scrape_mark_applied))
         .route("/api/pipeline", get(api_pipeline_state))
+        .route("/api/pipeline/scope", get(api_scope_get).post(api_scope_set))
         .route("/api/libraries/{id}/roots", post(api_add_root))
         .route("/api/libraries/{id}/roots/update", post(api_update_root))
         .route("/api/libraries/{id}/roots/remove", post(api_remove_root))
@@ -3492,6 +3527,7 @@ pub async fn run_server(
                             continue;
                         }
                     };
+                    let scope = scope_prefix(&conn);
                     let claimed: Vec<i64> = {
                         let mut out = Vec::new();
                         if let Ok(mut stmt) = conn.prepare(
@@ -3510,7 +3546,7 @@ pub async fn run_server(
                                           LIMIT ?1)
                              RETURNING id",
                         ) {
-                            if let Ok(rows) = stmt.query_map(params![threads as i64 * 8, std::env::var("MT_SCOPE_PREFIX").unwrap_or_default()], |r| {
+                            if let Ok(rows) = stmt.query_map(params![threads as i64 * 8, scope], |r| {
                                 r.get::<_, i64>(0)
                             }) {
                                 out = rows.filter_map(Result::ok).collect();
@@ -3630,6 +3666,19 @@ pub async fn run_server(
 ///
 /// 三个后台任务都读同一块网络盘、共用同一条出口带宽，一起跑会互相抢：
 /// 实测指纹单独跑 115 首/分钟，三者同跑只有 16 首/分钟。
+/// 当前处理范围：优先用界面上设置的值（preference），其次环境变量。
+/// 空字符串表示全库。
+pub(crate) fn scope_prefix(conn: &rusqlite::Connection) -> String {
+    conn.query_row(
+        "SELECT value FROM preference WHERE key = 'scope.prefix'",
+        [],
+        |r| r.get::<_, String>(0),
+    )
+    .ok()
+    .filter(|v| !v.trim().is_empty())
+    .unwrap_or_else(|| std::env::var("MT_SCOPE_PREFIX").unwrap_or_default())
+}
+
 fn stage_allows(stage: &str) -> bool {
     match std::env::var("MT_STAGE") {
         Ok(v) => {
@@ -3896,6 +3945,7 @@ fn read_head(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
                             continue;
                         }
                     };
+                    let scope = scope_prefix(&conn);
                     conn.query_row(
                     "SELECT f.track_id FROM fingerprint f
                      JOIN track t ON t.id = f.track_id
@@ -3904,7 +3954,7 @@ fn read_head(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
                        AND (?3 = '' OR t.rel_path LIKE ?3 || '%')
                        AND NOT EXISTS (SELECT 1 FROM scrape_proposal sp WHERE sp.track_id = f.track_id)
                      ORDER BY f.track_id LIMIT 1",
-                    params![shards, shard, std::env::var("MT_SCOPE_PREFIX").unwrap_or_default()],
+                    params![shards, shard, scope],
                     |r| r.get(0),
                 )
                 .ok()
