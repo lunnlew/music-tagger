@@ -1,26 +1,91 @@
+import { useEffect, useState } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Appbar } from "../../components/Appbar";
 import { Statusbar } from "../../components/Statusbar";
+import { useTransientMessage } from "../../components/useTransientMessage";
+import { useLibrary } from "../../state/library";
+import { ApiError, matchApi, tracksApi } from "../../api/client";
 
-const ROWS: [string, string, string, string, string, string][] = [
-  ["01 以父之名", "5:42", "以父之名", "5:42", "ok", "已对齐"],
-  ["02 懦夫", "3:28", "懦夫", "3:28", "ok", "已对齐"],
-  ["03 晴天", "4:29", "晴天", "4:20", "wait", "差 9s"],
-  ["04 三年二班", "4:40", "三年二班", "4:40", "ok", "已对齐"],
-  ["05 东风破", "5:15", "东风破", "5:15", "ok", "已对齐"],
-  ["06 你听得到", "4:03", "你听得到", "4:03", "ok", "已对齐"],
-  ["07 同一种调调", "3:52", "同一种调调", "3:43", "wait", "差 9s"],
-  ["08 她的睫毛", "4:24", "她的睫毛", "4:24", "ok", "已对齐"],
-  ["09 爱情悬崖", "4:22", "爱情悬崖", "4:22", "ok", "已对齐"],
-  ["10 梯田", "4:13", "梯田", "4:13", "ok", "已对齐"],
-  ["11 双刀", "4:52", "双刀", "4:52", "ok", "已对齐"],
-];
+const fmtDur = (s: number) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}`;
 
-/** 专辑匹配（对照 design/match.html）。 */
+/** 专辑匹配（真实 /api/match → MusicBrainz 候选；确认对齐写标签）。 */
 export function MatchPage() {
+  const [sp] = useSearchParams();
+  const nav = useNavigate();
+  const qc = useQueryClient();
+  const { current } = useLibrary();
+  const paramId = Number(sp.get("track") ?? 0);
+
+  const list = useQuery({
+    queryKey: ["tracks-min", current.id],
+    queryFn: () => tracksApi.list(current.id, 0, 200),
+    enabled: current.id > 0,
+  });
+  const trackId = paramId > 0 ? paramId : list.data?.items[0]?.id ?? 0;
+  const detail = useQuery({
+    queryKey: ["track", trackId],
+    queryFn: () => tracksApi.get(trackId),
+    enabled: trackId > 0,
+  });
+  const match = useQuery({
+    queryKey: ["match", trackId],
+    queryFn: () => matchApi.run(trackId),
+    enabled: trackId > 0,
+    retry: 0,
+  });
+
+  const cands = match.data?.candidates ?? [];
+  const tags = detail.data?.tags;
+  const [picked, setPicked] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useTransientMessage(6000);
+  const sel = cands[Math.min(picked, Math.max(cands.length - 1, 0))];
+
+  useEffect(() => {
+    setPicked(0);
+  }, [trackId, match.dataUpdatedAt]);
+
+  const adopt = async () => {
+    if (!sel || !tags) return;
+    const ok = window.confirm(
+      `把曲目「${tags.title ?? "未命名"}」的专辑信息写成「${sel.title}」？\n来源：${sel.source}${sel.year ? ` · ${sel.year}` : ""}`,
+    );
+    if (!ok) return;
+    setBusy(true);
+    try {
+      const changes = [{ field: "album", from: tags.album ?? "", to: sel.title }];
+      if (sel.artist) changes.push({ field: "artist", from: tags.artist ?? "", to: sel.artist });
+      if (sel.year) {
+        const yearField = [{ field: "year", from: String(tags.year ?? ""), to: String(sel.year) }];
+        changes.push(...yearField);
+      }
+      await tracksApi.patch({
+        track_id: trackId,
+        changes,
+        source: { kind: "User" },
+        request_id: `match-${trackId}-${Date.now()}`,
+      });
+      setMsg("已写入标签，跳到复核");
+      void qc.invalidateQueries({ queryKey: ["track", trackId] });
+      nav("/review");
+    } catch (e) {
+      setMsg(
+        e instanceof ApiError
+          ? `写入失败：HTTP ${e.status}${e.status === 403 ? "（只读模式不允许写入）" : ""}`
+          : "写入失败：后端不可达",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const empty = !current.id;
+
   return (
     <>
       <Appbar>
-        <a className="btn btn-ghost" href="#/library" style={{ textDecoration: "none" }}>
+        <a className="btn btn-ghost" href="/library" style={{ textDecoration: "none" }} onClick={(e) => { e.preventDefault(); nav("/library"); }}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
             <path d="m14 6-6 6 6 6" />
           </svg>
@@ -30,83 +95,100 @@ export function MatchPage() {
           专辑匹配
         </div>
         <div className="spacer" />
-        <button className="btn btn-ghost hide-mobile">换候选</button>
-        <a className="btn btn-primary" href="#/review" style={{ textDecoration: "none" }}>
-          确认对齐 →
-        </a>
+        <button className="btn btn-ghost hide-mobile" onClick={() => void match.refetch()} disabled={match.isFetching || trackId === 0}>
+          {match.isFetching ? "查询中…" : "换候选"}
+        </button>
+        <button className="btn btn-primary" onClick={() => void adopt()} disabled={!sel || busy || !tags}>
+          {busy ? "写入中…" : "确认对齐"}
+        </button>
       </Appbar>
 
       <div className="shell shell-review">
         <aside className="panel">
           <div className="side-scroll">
-            <div className="side-title">候选 release</div>
-            <div className="cand active" style={{ marginBottom: 8 }}>
-              <span className="name">叶惠美 — 周杰伦</span>
-              <span className="score">91</span>
-              <span className="from">
-                MusicBrainz · 2003 · 11 首
-                <br />
-                时长向量吻合 · 2 处偏差
-              </span>
-            </div>
-            <div className="cand" style={{ marginBottom: 8 }}>
-              <span className="name">叶惠美 (2003)</span>
-              <span className="score">87</span>
-              <span className="from">
-                网易云音乐 · 年份缺失
-                <br />
-                3 处时长偏差 · 无封面
-              </span>
-            </div>
-            <div className="cand">
-              <span className="name">Yeh Hui-Mei</span>
-              <span className="score">71</span>
-              <span className="from">
-                Discogs · 罗马字标题
-                <br />
-                缺少 2 首 · 无曲序
-              </span>
-            </div>
+            <div className="side-title">候选 release（{cands.length}）</div>
+            {msg && <div className="side-note" style={{ margin: "0 8px 8px" }}>{msg}</div>}
+            {cands.length === 0 && (
+              <div className="side-note" style={{ margin: "0 8px" }}>
+                {match.isLoading
+                  ? "正在查询 MusicBrainz…"
+                  : match.isError
+                    ? "查询失败：后端不可达或未登录"
+                    : "MusicBrainz 没有返回候选（标题/艺术家可能太独特或源已禁用）"}
+              </div>
+            )}
+            {cands.map((c, i) => (
+              <button
+                key={`${c.source}-${c.release_id}`}
+                className={`cand${i === picked ? " active" : ""}`}
+                style={{ marginBottom: 8, width: "100%", textAlign: "left", background: "none", border: 0 }}
+                onClick={() => setPicked(i)}
+              >
+                <span className="name">
+                  {c.title} — {c.artist}
+                </span>
+                <span className="score">{Math.round(c.score * 100)}</span>
+                <span className="from">
+                  {c.source} · {c.year ?? "年份未知"} · {c.track_count} 首
+                  <br />
+                  release: {c.release_id}
+                </span>
+              </button>
+            ))}
 
             <div className="side-divider" />
             <div className="side-title">对齐方式</div>
             <div style={{ padding: "0 8px", fontSize: "var(--t-xs)", color: "var(--muted)", lineHeight: 1.8 }}>
-              按轨号优先、时长兜底做全局最优化分配，
-              <b style={{ color: "var(--text)" }}>不是逐首独立匹配</b>。
+              当前只取候选级信息（专辑名/艺术家/年份）。逐轨对齐需要 release 详情（recordings），
+              接口尚未接入——所以这里显示的是真实候选，不是编造的逐轨状态。
             </div>
           </div>
         </aside>
 
         <main className="panel panel-solid" style={{ display: "flex", flexDirection: "column" }}>
           <div className="match-head">
-            <div className="cover">叶</div>
+            <div className="cover">{(tags?.album || tags?.title || "音").slice(0, 1)}</div>
             <div>
-              <h1>叶惠美</h1>
-              <div className="meta">周杰伦 · 2003 · 11 首 · 匹配到 MusicBrainz 的 11 首版本</div>
+              <h1>{tags?.title || "未选择曲目"}</h1>
+              <div className="meta">
+                {tags
+                  ? `${tags.artist ?? "未知艺术家"} · ${tags.year ?? "年份未知"} · ${fmtDur(detail.data?.track.duration_sec ?? 0)} · 曲目 #${trackId}`
+                  : empty
+                    ? "还没有库，先到设置里建库"
+                    : "正在加载曲目…"}
+              </div>
             </div>
             <div className="cands">
-              <button className="cand-pill on"><b>MB</b><span>91</span></button>
-              <button className="cand-pill"><b>网易云</b><span>87</span></button>
-              <button className="cand-pill"><b>Discogs</b><span>71</span></button>
+              {cands.slice(0, 4).map((c, i) => (
+                <button key={`${c.release_id}-${i}`} className={`cand-pill${i === picked ? " on" : ""}`} onClick={() => setPicked(i)}>
+                  <b>{c.source === "musicbrainz" ? "MB" : c.source}</b>
+                  <span>{Math.round(c.score * 100)}</span>
+                </button>
+              ))}
             </div>
           </div>
 
           <div className="align">
             <div className="align-head">
-              <span>本地曲目</span><span>时长</span><span></span><span>源曲目</span><span>时长</span><span>状态</span>
+              <span>本地曲目</span><span>时长</span><span></span><span>源候选</span><span>年份</span><span>状态</span>
             </div>
-            {ROWS.map(([t1, n1, t2, n2, cls, label]) => (
-              <div className={`align-row${cls === "wait" ? " bad" : ""}`} key={t1}>
-                <span className="t">{t1}</span>
-                <span className="n">{n1}</span>
+            {tags ? (
+              <div className="align-row">
+                <span className="t">{tags.title || "（无标题）"}</span>
+                <span className="n">{fmtDur(detail.data?.track.duration_sec ?? 0)}</span>
                 <span className="arrow">↔</span>
-                <span className="t">{t2}</span>
-                <span className="n">{n2}</span>
+                <span className="t">{sel ? `${sel.title} — ${sel.artist}` : "未选择候选"}</span>
+                <span className="n">{sel?.year ?? "—"}</span>
                 <span>
-                  <span className={`badge ${cls}`}>{label}</span>
+                  <span className={`badge ${sel ? "ok" : "wait"}`}>{sel ? `${Math.round(sel.score * 100)} 分` : "无候选"}</span>
                 </span>
               </div>
-            ))}
+            ) : (
+              <div className="align-row">
+                <span className="t">—</span><span className="n">—</span><span className="arrow">↔</span>
+                <span className="t">—</span><span className="n">—</span><span><span className="badge wait">无数据</span></span>
+              </div>
+            )}
           </div>
         </main>
 
@@ -116,63 +198,58 @@ export function MatchPage() {
             <div className="al-card">
               <div className="al-head">
                 <span className="al-num">
-                  9<span>/11</span>
+                  {sel ? Math.round(sel.score * 100) : 0}
+                  <span>/100</span>
                 </span>
-                <span className="badge ok">82% 已对齐</span>
+                <span className={`badge ${sel ? "ok" : "none"}`}>{sel ? "候选分数" : "暂无候选"}</span>
               </div>
               <div className="al-bar">
-                <i style={{ width: "82%" }} />
+                <i style={{ width: `${sel ? Math.round(sel.score * 100) : 0}%` }} />
               </div>
               <div className="al-legend">
                 <span>
                   <i className="dot ok" />
-                  已对齐 9
+                  候选 {cands.length}
                 </span>
                 <span>
                   <i className="dot warn" />
-                  时长偏差 2
-                </span>
-                <span>
-                  <i className="dot none" />
-                  缺轨 0
+                  选中 #{sel ? picked + 1 : 0}
                 </span>
               </div>
             </div>
           </div>
 
           <div className="section-title" style={{ margin: "14px 0 4px" }}>偏差项</div>
-          {[
-            ["03 晴天", "4:29 ↔ 4:20", "+9s"],
-            ["07 同一种调调", "3:52 ↔ 3:43", "+9s"],
-          ].map(([t, d, v]) => (
-            <a className="dev-row" href="#/review" key={t} onClick={(e) => e.preventDefault()}>
-              <span className="dev-t">{t}</span>
-              <span className="dev-d">{d}</span>
-              <span className="dev-v">{v}</span>
-            </a>
-          ))}
+          <div className="side-note" style={{ margin: "0 12px" }}>
+            逐轨偏差需要 release 详情，当前接口只到候选级。
+          </div>
 
           <div style={{ padding: "0 12px" }}>
             <div className="kv" style={{ marginTop: 8 }}>
-              <span>专辑时长指纹</span>
-              <b>偏差 3.1s</b>
+              <span>候选数</span>
+              <b>{cands.length}</b>
             </div>
             <div className="kv">
-              <span>候选分差</span>
-              <b>0.04</b>
+              <span>源</span>
+              <b>{sel?.source ?? "—"}</b>
             </div>
           </div>
 
           <div className="side-note" style={{ padding: "10px 12px 0", margin: 0 }}>
-            时长偏差通常是母带不同（现场版、加长版）。可以保留本地时长，只取元数据。
+            确认对齐会把候选的专辑名/艺术家/年份写入本地标签，并生成一条版本记录，可回退。
           </div>
 
           <div className="actions" style={{ padding: "0 12px", marginTop: 12 }}>
-            <a className="btn btn-primary" href="#/review" style={{ textDecoration: "none" }}>
+            <button className="btn btn-primary" onClick={() => void adopt()} disabled={!sel || busy}>
               确认对齐并复核
-            </a>
-            <button className="btn btn-ghost">保留本地时长</button>
-            <button className="btn btn-subtle">换一个 release</button>
+            </button>
+            <button
+              className="btn btn-ghost"
+              disabled={cands.length < 2}
+              onClick={() => setPicked((p) => (cands.length ? (p + 1) % cands.length : 0))}
+            >
+              换一个 release
+            </button>
           </div>
         </aside>
       </div>
@@ -181,13 +258,13 @@ export function MatchPage() {
         left={
           <>
             <span>
-              专辑 <b>42</b> / 120 已匹配
+              曲目 #{trackId || "—"} · 候选 <b>{cands.length}</b>
             </span>
             <span className="sep" />
-            <span className="hide-sm">离开这个页面不会丢失进度</span>
+            <span className="hide-sm">来自 /api/match（MusicBrainz）</span>
           </>
         }
-        right={<a className="link" href="#/review">去复核 →</a>}
+        right={<a className="link" href="/review">去复核 →</a>}
       />
     </>
   );
