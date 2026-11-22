@@ -2104,6 +2104,7 @@ pub fn router(state: AppState) -> Router {
             get(api_acoustid_config_get).put(api_acoustid_config_put),
         )
         .route("/api/acoustid/lookup", post(api_acoustid_lookup))
+        .route("/api/logs", get(api_logs))
         .route("/api/fingerprint/state", get(api_fp_state))
         .route("/api/fingerprint/scan", post(api_fp_rescan))
         .route("/api/tracks/{id}/cover/history", get(api_cover_history))
@@ -2412,24 +2413,6 @@ pub async fn run_server(
                 }
             }
         });
-    }
-
-    // 统一日志落盘：data_dir/logs/mt-server.<date>.log，按天滚动。
-    // 容器里也能直接 docker cp 或挂载出来，排查"真实日志"不用靠 stdout 滚动。
-    {
-        let log_dir = state.data_dir.join("logs");
-        let _ = std::fs::create_dir_all(&log_dir);
-        let file_appender = tracing_appender::rolling::daily(&log_dir, "mt-server.log");
-        let (nb, guard) = tracing_appender::non_blocking(file_appender);
-        // guard 必须活到进程结束，否则尾部日志会丢
-        std::mem::forget(guard);
-        let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-            .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
-        let _ = tracing_subscriber::fmt()
-            .with_env_filter(filter)
-            .with_writer(nb)
-            .with_ansi(false)
-            .try_init();
     }
 
     let app = router_with_static(state, dist);

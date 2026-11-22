@@ -553,6 +553,11 @@ export const reviewApi = {
     }),
 };
 
+export const logsApi = {
+  tail: (lines = 300) =>
+    api<{ file: string | null; lines: string[]; note?: string }>(`/api/logs?lines=${lines}`),
+};
+
 export const acoustidApi = {
   config: () =>
     api<{ enabled: boolean; has_key: boolean; key_hint: string; source: "env" | "db" }>(

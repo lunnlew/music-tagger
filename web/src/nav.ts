@@ -32,6 +32,7 @@ export const WORKBENCH_GROUPS: NavGroup[] = [
       { to: "/import", label: "导入", note: "CSV 并入曲库" },
       { to: "/export", label: "导出", note: "CSV / JSON / M3U8" },
       { to: "/jobs", label: "任务中心", note: "进度与后台任务" },
+      { to: "/logs", label: "日志", note: "服务端真实日志" },
       { to: "/trash", label: "回收区", note: "恢复与清理" },
     ],
   },
@@ -51,7 +52,7 @@ export const WORKBENCH_GROUPS: NavGroup[] = [
 export const PAGE_NAME: Record<string, string> = {
   "/library": "曲库", "/match": "匹配", "/review": "复核", "/track": "单曲",
   "/history": "历史", "/encoding": "编码", "/organize": "整理", "/duplicates": "去重",
-  "/locks": "锁", "/import": "导入", "/export": "导出", "/jobs": "任务",
+  "/locks": "锁", "/import": "导入", "/export": "导出", "/jobs": "任务", "/logs": "日志",
   "/trash": "回收", "/onboarding": "建库", "/settings": "设置",
   "/settings-library": "库设置", "/settings-automation": "自动化", "/settings-sources": "数据源",
   "/plugins": "插件",

@@ -58,14 +58,27 @@ async fn main() -> anyhow::Result<()> {
     // 本地 .env：不覆盖已存在的真实环境变量（容器/CI 里设置的优先）
     // 只影响进程环境，不会写到数据库
     let _ = dotenvy::dotenv();
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "mt_server=info,tower_http=info".into()),
-        )
-        .init();
-
     let cli = Cli::parse();
+
+    // 统一日志：同时写 stdout 与 data/logs（按天滚动），便于事后查真实日志。
+    // 必须在 parse 之后初始化：需要知道 data 目录。
+    {
+        use tracing_subscriber::fmt::writer::MakeWriterExt;
+        let log_dir = cli.data.join("logs");
+        let _ = std::fs::create_dir_all(&log_dir);
+        let file = tracing_appender::rolling::daily(&log_dir, "mt-server.log");
+        let (nb, guard) = tracing_appender::non_blocking(file);
+        // guard 必须活到进程结束，否则尾部日志会丢
+        std::mem::forget(guard);
+        let writer = std::io::stdout.and(nb);
+        let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| "mt_server=info,tower_http=info".into());
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_writer(writer)
+            .with_ansi(false)
+            .try_init();
+    }
     if cli.probe {
         return probe(&cli.bind);
     }

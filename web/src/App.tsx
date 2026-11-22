@@ -18,6 +18,7 @@ import { DuplicatesPage } from "./features/duplicates/DuplicatesPage";
 import { TrashPage } from "./features/trash/TrashPage";
 import { SettingsGeneralPage } from "./features/settings/SettingsGeneralPage";
 import { SettingsAutomationPage } from "./features/settings/SettingsAutomationPage";
+import { LogsPage } from "./features/logs/LogsPage";
 import { SettingsSourcesPage } from "./features/settings/SettingsSourcesPage";
 import { SettingsLibraryPage } from "./features/settings/SettingsLibraryPage";
 import { PluginDetailPage } from "./features/plugins/PluginDetailPage";
@@ -53,10 +54,11 @@ export function App() {
       <Route path="/plugins/x" element={<PluginDetailPage />} />
       <Route path="/settings" element={<SettingsGeneralPage />} />
       <Route path="/settings-automation" element={<SettingsAutomationPage />} />
+      <Route path="/logs" element={<LogsPage />} />
       <Route path="/settings-sources" element={<SettingsSourcesPage />} />
       <Route path="/settings-library" element={<SettingsLibraryPage />} />
       {routes
-        .filter((r) => !["/library", "/login", "/onboarding", "/match", "/review", "/encoding", "/organize", "/history", "/jobs", "/import", "/import/map", "/export", "/locks", "/duplicates", "/trash", "/track/1", "/track/1", "/plugins/x", "/settings", "/settings-automation", "/settings-sources", "/settings-library"].includes(r.path))
+        .filter((r) => !["/library", "/login", "/onboarding", "/match", "/review", "/encoding", "/organize", "/history", "/jobs", "/import", "/import/map", "/export", "/locks", "/duplicates", "/trash", "/track/1", "/track/1", "/plugins/x", "/settings", "/settings-automation", "/settings-sources", "/settings-library", "/logs"].includes(r.path))
         .map((r) => (
           <Route
             key={r.path}
