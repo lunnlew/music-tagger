@@ -257,6 +257,12 @@ const zhHans: Dict = {
   "rev.actions": "操作",
   "rev.goMatch": "去匹配页看候选",
   "rev.openTrack": "打开曲目编辑",
+  "rev.conflict": "冲突",
+  "rev.sampling": "抽检",
+  "rev.fieldHint": "逐字段建议需要匹配引擎输出；当前队列项提供曲目、类型、原因与期望损失，可直接接受/拒绝。",
+  "rev.queued": "队列 {n} 张待确认",
+  "common.no": "否",
+  "common.yes2": "是",
 
 };
 
@@ -510,6 +516,12 @@ const zhHant: Dict = {
   "rev.actions": "操作",
   "rev.goMatch": "去匹配頁看候選",
   "rev.openTrack": "開啟曲目編輯",
+  "rev.conflict": "衝突",
+  "rev.sampling": "抽檢",
+  "rev.fieldHint": "逐欄位建議需要匹配引擎輸出；目前佇列項提供曲目、類型、原因與期望損失，可直接接受/拒絕。",
+  "rev.queued": "佇列 {n} 張待確認",
+  "common.no": "否",
+  "common.yes2": "是",
 
 };
 
@@ -762,6 +774,12 @@ const en: Dict = {
   "rev.actions": "Actions",
   "rev.goMatch": "Open candidates",
   "rev.openTrack": "Open track editor",
+  "rev.conflict": "Conflicts",
+  "rev.sampling": "Sampling",
+  "rev.fieldHint": "Per-field suggestions need matcher output; queued items expose track, kind, reason and expected loss, and can be accepted/rejected directly.",
+  "rev.queued": "Queue: {n} pending",
+  "common.no": "No",
+  "common.yes2": "Yes",
 
 };
 

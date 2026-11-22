@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Appbar } from "../../components/Appbar";
+import { SmartBack } from "../../components/SmartBack";
 import { t, useLang } from "../../i18n";
 import { Statusbar } from "../../components/Statusbar";
 import { duplicatesApi, tracksApi } from "../../api/client";
@@ -47,12 +48,8 @@ export function DuplicatesPage() {
   return (
     <>
       <Appbar>
-        <a className="btn btn-ghost" href="/library" style={{ textDecoration: "none" }}>
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
-            <path d="m14 6-6 6 6 6" />
-          </svg>
-          曲库
-        </a>
+        <SmartBack />
+
         <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>{t("title.duplicates", lang)}</div>
         <span className="hide-mobile" style={{ fontSize: "var(--t-xs)", color: "var(--muted)" }}>
           {live ? `${groups.length} 组 · 只报告，不自动删` : "34 组 · 只报告，不自动删"}

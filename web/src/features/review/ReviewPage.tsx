@@ -3,11 +3,14 @@ import { Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { reviewApi } from "../../api/client";
 import { Appbar } from "../../components/Appbar";
+import { t, useLang } from "../../i18n";
+import { SmartBack } from "../../components/SmartBack";
 
 import { Statusbar } from "../../components/Statusbar";
 
 /** {t("title.review", lang)}（对照 design/review.html）。 */
 export function ReviewPage() {
+  const lang = useLang();
 
   const [idx, setIdx] = useState(0);
   const [last, setLast] = useState<string>("");
@@ -62,12 +65,8 @@ export function ReviewPage() {
   return (
     <>
       <Appbar>
-        <a className="btn btn-ghost" href="/library" style={{ textDecoration: "none" }}>
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
-            <path d="m14 6-6 6 6 6" />
-          </svg>
-          曲库
-        </a>
+        <SmartBack />
+
         <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>
           复核队列
         </div>
@@ -79,11 +78,11 @@ export function ReviewPage() {
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
             <path d="m14 6-6 6 6 6" />
           </svg>
-          上一张
+          {t("rev.prev", lang)}
         </button>
-        <button className="btn btn-ghost" onClick={() => act("skip")}>跳过</button>
+        <button className="btn btn-ghost" onClick={() => act("skip")}>{t("rev.skip", lang)}</button>
         <button className="btn btn-ghost" onClick={() => setIdx((i) => Math.min(i + 1, Math.max(list.length - 1, 0)))}>
-          下一个
+          {t("rev.next", lang)}
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
             <path d="m10 6 6 6-6 6" />
           </svg>
@@ -91,25 +90,25 @@ export function ReviewPage() {
       </Appbar>
 
       <div className="mchips">
-        <button className={`chip${kindFilter === "all" ? " active" : ""}`} onClick={() => { setKindFilter("all"); setIdx(0); }}>全部 {allItems.length}</button>
-        <button className={`chip${kindFilter === "conflict" ? " active" : ""}`} onClick={() => { setKindFilter("conflict"); setIdx(0); }}>冲突 {allItems.filter((i) => i.kind.includes("conflict") || i.kind.includes("冲突")).length}</button>
-        <button className={`chip${kindFilter === "sampling" ? " active" : ""}`} onClick={() => { setKindFilter("sampling"); setIdx(0); }}>抽检 {allItems.filter((i) => i.kind.includes("sampling") || i.kind.includes("抽检")).length}</button>
+        <button className={`chip${kindFilter === "all" ? " active" : ""}`} onClick={() => { setKindFilter("all"); setIdx(0); }}>{t("common.all", lang)} {allItems.length}</button>
+        <button className={`chip${kindFilter === "conflict" ? " active" : ""}`} onClick={() => { setKindFilter("conflict"); setIdx(0); }}>{t("rev.conflict", lang)} {allItems.filter((i) => i.kind.includes("conflict") || i.kind.includes("冲突")).length}</button>
+        <button className={`chip${kindFilter === "sampling" ? " active" : ""}`} onClick={() => { setKindFilter("sampling"); setIdx(0); }}>{t("rev.sampling", lang)} {allItems.filter((i) => i.kind.includes("sampling") || i.kind.includes("抽检")).length}</button>
       </div>
 
       <div className="shell shell-review">
                 <aside className="panel">
           <div style={{ padding: "10px 12px 6px", display: "flex", gap: 6 }}>
-            <button className={`chip${kindFilter === "all" ? " active" : ""}`} onClick={() => { setKindFilter("all"); setIdx(0); }}>全部 {allItems.length}</button>
+            <button className={`chip${kindFilter === "all" ? " active" : ""}`} onClick={() => { setKindFilter("all"); setIdx(0); }}>{t("common.all", lang)} {allItems.length}</button>
             <button className={`chip${kindFilter === "conflict" ? " active" : ""}`} onClick={() => { setKindFilter("conflict"); setIdx(0); }}>
-              冲突 {allItems.filter((i) => i.kind.includes("conflict") || i.kind.includes("冲突")).length}
+              {t("rev.conflict", lang)} {allItems.filter((i) => i.kind.includes("conflict") || i.kind.includes("冲突")).length}
             </button>
             <button className={`chip${kindFilter === "sampling" ? " active" : ""}`} onClick={() => { setKindFilter("sampling"); setIdx(0); }}>
-              抽检 {allItems.filter((i) => i.kind.includes("sampling") || i.kind.includes("抽检")).length}
+              {t("rev.sampling", lang)} {allItems.filter((i) => i.kind.includes("sampling") || i.kind.includes("抽检")).length}
             </button>
           </div>
           <div className="queue">
             {list.length === 0 && (
-              <div className="side-note" style={{ margin: 12 }}>队列为空。匹配/写入产生冲突后会出现在这里。</div>
+              <div className="side-note" style={{ margin: 12 }}>{t("rev.queueEmpty", lang)}</div>
             )}
             {list.map((it, i) => (
               <a
@@ -148,12 +147,12 @@ export function ReviewPage() {
           </div>
 
           <div className="why">
-            <b>为什么进队列：</b>
+            <b>{t("rev.why", lang)}</b>
             {liveItem?.reason ?? "当前没有待复核项。匹配/写入产生的冲突会出现在这里。"}
           </div>
 
           <div className="side-note" style={{ margin: "0 16px 12px" }}>
-            逐字段建议需要匹配引擎输出；当前队列项提供曲目、类型、原因与期望损失，可直接接受/拒绝。
+            {t("rev.fieldHint", lang)}
           </div>
 
           <div className="keys">
@@ -165,23 +164,23 @@ export function ReviewPage() {
         </main>
 
                 <aside className="panel" style={{ overflow: "auto" }}>
-          <div className="section-title" style={{ margin: "14px 12px 8px" }}>队列概览</div>
+          <div className="section-title" style={{ margin: "14px 12px 8px" }}>{t("rev.queue", lang)}</div>
           <div style={{ padding: "0 12px" }}>
-            <div className="kv"><span>待处理</span><b>{q.data?.open ?? 0}</b></div>
-            <div className="kv"><span>每日预算</span><b>{q.data?.budget ?? "—"}</b></div>
-            <div className="kv"><span>超出预算</span><b>{q.data?.over_budget ? "是" : "否"}</b></div>
-            <div className="kv"><span>当前项</span><b>{liveItem ? `#${liveItem.id}` : "—"}</b></div>
+            <div className="kv"><span>{t("rev.pending", lang)}</span><b>{q.data?.open ?? 0}</b></div>
+            <div className="kv"><span>{t("rev.budget", lang)}</span><b>{q.data?.budget ?? "—"}</b></div>
+            <div className="kv"><span>{t("rev.over", lang)}</span><b>{q.data?.over_budget ? t("common.yes2", lang) : t("common.no", lang)}</b></div>
+            <div className="kv"><span>{t("rev.current", lang)}</span><b>{liveItem ? `#${liveItem.id}` : "—"}</b></div>
           </div>
-          <div className="section-title" style={{ margin: "14px 12px 6px" }}>操作</div>
+          <div className="section-title" style={{ margin: "14px 12px 6px" }}>{t("rev.actions", lang)}</div>
           <div style={{ padding: "0 12px", display: "flex", flexDirection: "column", gap: 8 }}>
-            <Link className="btn btn-ghost" to={liveItem ? `/match?track=${liveItem.track_id}` : "/match"}>去匹配页看候选</Link>
-            <Link className="btn btn-ghost" to={`/track/${liveItem?.track_id ?? 0}`}>打开曲目编辑</Link>
+            <Link className="btn btn-ghost" to={liveItem ? `/match?track=${liveItem.track_id}` : "/match"}>{t("rev.goMatch", lang)}</Link>
+            <Link className="btn btn-ghost" to={`/track/${liveItem?.track_id ?? 0}`}>{t("rev.openTrack", lang)}</Link>
           </div>
         </aside>
       </div>
 
       <div className="mbar">
-        <button className="btn btn-ghost" onClick={() => act("skip")}>跳过</button>
+        <button className="btn btn-ghost" onClick={() => act("skip")}>{t("rev.skip", lang)}</button>
 
         <button className="btn btn-primary" onClick={() => act("accept")}>接受此条</button>
       </div>
@@ -190,7 +189,7 @@ export function ReviewPage() {
         left={
           <>
             <span>
-              队列 <b>{open}</b> 张待确认
+              {t("rev.queued", lang).replace("{n}", String(open))}
             </span>
             <span className="sep" />
             <span>{last || "今日已处理 34 张 · 命中率 72%"}</span>
