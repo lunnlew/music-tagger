@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useMediaQuery } from "../../components/useMediaQuery";
 import type { MockTrack, TrackStatus } from "./mockTracks";
+import { t, useLang } from "../../i18n";
 
 
 const STATUS_META: Record<TrackStatus, { cls: string; label: string }> = {
@@ -81,6 +82,7 @@ interface Props {
  * ≤900px 按设计 responsive.css 切成双行卡片，必须流式渲染（卡片高度 auto）。
  */
 export function TrackTable({ tracks, onOpen }: Props) {
+  const lang = useLang();
   const data = tracks ?? [];
   const parentRef = useRef<HTMLDivElement>(null);
   const [rowH, setRowH] = useState(34);
@@ -120,14 +122,14 @@ export function TrackTable({ tracks, onOpen }: Props) {
           <span className="checkbox" />
         </span>
         <span className="col">#</span>
-        <span className="col">标题</span>
-        <span className="col">艺术家</span>
-        <span className="col">专辑</span>
+        <span className="col">{t("lib.colTitle", lang)}</span>
+        <span className="col">{t("lib.colArtist", lang)}</span>
+        <span className="col">{t("lib.colAlbum", lang)}</span>
         <span className="col" style={{ textAlign: "right" }}>
-          时长
+          {t("lib.colDuration", lang)}
         </span>
-        <span className="col">状态</span>
-        <span className="col">来源</span>
+        <span className="col">{t("lib.colStatus", lang)}</span>
+        <span className="col">{t("lib.colSource", lang)}</span>
       </div>
 
       <div className="table-scroll" ref={parentRef}>

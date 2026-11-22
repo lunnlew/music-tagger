@@ -89,9 +89,10 @@ export interface VersionDto {
 
 /** 类型化端点：签名全部来自 ts-rs 生成的契约。 */
 export const tracksApi = {
-  list: (libraryId: number, offset = 0, limit = 500) =>
+  list: (libraryId: number, offset = 0, limit = 500, q?: string) =>
     api<TrackPage>(
-      `/api/tracks?library_id=${libraryId}&offset=${offset}&limit=${limit}`,
+      `/api/tracks?library_id=${libraryId}&offset=${offset}&limit=${limit}` +
+        (q && q.trim() ? `&q=${encodeURIComponent(q.trim())}` : ""),
     ),
   get: (id: number) => api<TrackDetailDto>(`/api/tracks/${id}`),
   versions: (id: number) => api<{ items: VersionDto[] }>(`/api/tracks/${id}/versions`),

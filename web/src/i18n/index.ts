@@ -321,6 +321,13 @@ const zhHans: Dict = {
   "trash.statusSub": "来自 /api/trash（含删除时间与到期时间）",
   "trash.meta": "合计 {size} MB · 保留 30 天 · 可用「整批恢复」一次拿回",
   "trash.toDuplicates": "去重页 →",
+  "lib.colTitle": "标题",
+  "lib.colArtist": "艺术家",
+  "lib.colAlbum": "专辑",
+  "lib.colDuration": "时长",
+  "lib.colStatus": "状态",
+  "lib.colSource": "来源",
+  "lib.statusLeft": "库内 {n} 首 · 来自 /api/tracks",
 
 };
 
@@ -638,6 +645,13 @@ const zhHant: Dict = {
   "trash.statusSub": "來自 /api/trash（含刪除時間與到期時間）",
   "trash.meta": "合計 {size} MB · 保留 30 天 · 可用「整批還原」一次拿回",
   "trash.toDuplicates": "去重頁 →",
+  "lib.colTitle": "標題",
+  "lib.colArtist": "藝術家",
+  "lib.colAlbum": "專輯",
+  "lib.colDuration": "時長",
+  "lib.colStatus": "狀態",
+  "lib.colSource": "來源",
+  "lib.statusLeft": "庫內 {n} 首 · 來自 /api/tracks",
 
 };
 
@@ -954,6 +968,13 @@ const en: Dict = {
   "trash.statusSub": "From /api/trash (with delete and expiry times)",
   "trash.meta": "Total {size} MB · 30-day retention · Restore all brings them back at once",
   "trash.toDuplicates": "Duplicates →",
+  "lib.colTitle": "Title",
+  "lib.colArtist": "Artist",
+  "lib.colAlbum": "Album",
+  "lib.colDuration": "Duration",
+  "lib.colStatus": "Status",
+  "lib.colSource": "Source",
+  "lib.statusLeft": "{n} tracks · from /api/tracks",
 
 };
 

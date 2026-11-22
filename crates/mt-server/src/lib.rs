@@ -121,6 +121,8 @@ struct TrackQuery {
     library_id: Option<i32>,
     offset: Option<i32>,
     limit: Option<i32>,
+    /// 全库搜索：标题 / 艺术家 / 专辑 / 相对路径，大小写不敏感
+    q: Option<String>,
 }
 
 fn to_track_dto(row: &rusqlite::Row<'_>) -> rusqlite::Result<TrackDto> {
@@ -146,11 +148,26 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
     let offset = q.offset.unwrap_or(0).max(0);
     let limit = q.limit.unwrap_or(500).clamp(1, 500);
     let lib = q.library_id;
+    let term = q.q.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    // LIKE 模式：转义 % _ \，两端加通配
+    let like = term.map(|t| {
+        let esc = t
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_");
+        format!("%{esc}%")
+    });
 
     let conn = st.db.lock().unwrap();
     let total: i64 = match conn.query_row(
-        "SELECT count(*) FROM track WHERE (?1 IS NULL OR library_id = ?1)",
-        params![lib],
+        "SELECT count(*) FROM track t LEFT JOIN tag g ON g.track_id = t.id
+         WHERE (?1 IS NULL OR t.library_id = ?1)
+           AND (?2 IS NULL
+                OR g.title LIKE ?2 ESCAPE '\\'
+                OR g.artist LIKE ?2 ESCAPE '\\'
+                OR g.album LIKE ?2 ESCAPE '\\'
+                OR t.rel_path LIKE ?2 ESCAPE '\\')",
+        params![lib, like],
         |r| r.get(0),
     ) {
         Ok(v) => v,
@@ -162,14 +179,19 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
                       t.status, t.tags_hash, t.fp_status
                FROM track t LEFT JOIN tag g ON g.track_id = t.id
                WHERE (?1 IS NULL OR t.library_id = ?1)
+                 AND (?2 IS NULL
+                      OR g.title LIKE ?2 ESCAPE '\\'
+                      OR g.artist LIKE ?2 ESCAPE '\\'
+                      OR g.album LIKE ?2 ESCAPE '\\'
+                      OR t.rel_path LIKE ?2 ESCAPE '\\')
                ORDER BY g.artist, g.album, g.track_no, t.id
-               LIMIT ?2 OFFSET ?3";
+               LIMIT ?3 OFFSET ?4";
     let mut stmt = match conn.prepare(sql) {
         Ok(s) => s,
         Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     };
     let items: Result<Vec<TrackDto>, _> = stmt
-        .query_map(params![lib, limit, offset], to_track_dto)
+        .query_map(params![lib, like, limit, offset], to_track_dto)
         .and_then(|iter| iter.collect());
     match items {
         Ok(items) => Json(TrackPage {

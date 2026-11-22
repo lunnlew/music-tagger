@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { ApiError, api } from "../api/client";
+import { CommandPalette } from "./CommandPalette";
 
 /**
  * 登录态守卫：刷新/直链先探测 /api/me；
@@ -43,5 +44,10 @@ export function AuthGate() {
       </div>
     );
   }
-  return <Outlet />;
+  return (
+    <>
+      <Outlet />
+      <CommandPalette />
+    </>
+  );
 }

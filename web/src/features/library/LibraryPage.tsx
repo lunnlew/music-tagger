@@ -222,7 +222,7 @@ export function LibraryPage() {
         left={
           <>
             <span>
-              库内 <b>{total.toLocaleString()}</b> 首 · 来自 /api/tracks
+              {t("lib.statusLeft", lang).replace("{n}", total.toLocaleString())}
             </span>
             <span className="progress" style={live ? { display: "none" } : undefined}>
               <i />
