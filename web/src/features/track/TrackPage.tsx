@@ -106,6 +106,24 @@ export function TrackPage() {
   const [busy, setBusy] = useState(false);
   const [coverVer, setCoverVer] = useState(0);
   const [coverMsg, setCoverMsg] = useState<string | null>(null);
+  // 封面历史：每次覆盖前服务端会归档上一版，这里列出来可回退
+  const coverHist = useQuery({
+    queryKey: ["cover-history", raw, coverVer],
+    queryFn: () => coverApi.history(raw),
+    enabled: raw > 0,
+    retry: 0,
+  });
+  const restoreCover = async (version: string) => {
+    try {
+      const r = await coverApi.restore(raw, version);
+      setCoverVer((v) => v + 1);
+      const size = r.bytes < 1024 ? `${r.bytes} B` : `${(r.bytes / 1024).toFixed(0)} KB`;
+      if (r.embedded) setCoverMsg(`已恢复到历史封面并写入音频文件（${size}）`);
+      else setCoverMsg(`已恢复历史封面到封面库（${size}）${r.note ? ` · ${r.note}` : ""}`);
+    } catch (e) {
+      setCoverMsg(e instanceof ApiError ? `恢复失败：HTTP ${e.status}` : "恢复失败：后端不可达");
+    }
+  };
   const fileRef = useRef<HTMLInputElement>(null);
   const [lyricsEdit, setLyricsEdit] = useState(false);
   const originalLyrics = data?.tags?.lyrics ?? "";
@@ -409,6 +427,41 @@ export function TrackPage() {
                 {t("写入音频", lang)}
               </button>
             </div>
+
+            {(coverHist.data?.items.length ?? 0) > 0 && (
+              <>
+                <div className="section-title" style={{ margin: "12px 0 4px", fontSize: 11 }}>
+                  {t("封面历史")} · {coverHist.data?.items.length} {t("版")}
+                </div>
+                <div className="cover-hist">
+                  {coverHist.data?.items.map((it) => {
+                    const ms = Number(it.version.split(".")[0]);
+                    const when = Number.isFinite(ms) && ms > 0
+                      ? new Date(ms).toLocaleString(undefined, {
+                          month: "2-digit",
+                          day: "2-digit",
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        })
+                      : it.version;
+                    return (
+                      <div className="cover-hist-row" key={it.version}>
+                        <span className="cover-hist-when">{when}</span>
+                        <span className="cover-hist-size">
+                          {it.bytes < 1024 ? `${it.bytes} B` : `${(it.bytes / 1024).toFixed(0)} KB`}
+                        </span>
+                        <button
+                          className="btn btn-ghost cover-hist-btn"
+                          onClick={() => void restoreCover(it.version)}
+                        >
+                          {t("恢复")}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
           </div>
 
           <div className="section-title" style={{ margin: "14px 12px 6px" }}>{t("文件")}</div>

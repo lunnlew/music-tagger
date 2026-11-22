@@ -549,3 +549,15 @@
   .track-fields { max-height: none; }
   .track-lyrics { min-height: 200px; }
 }
+/* 音橱 · 封面历史 */
+.cover-hist { display: grid; gap: 4px; margin: 0 0 6px; }
+.cover-hist-row {
+  display: flex; align-items: center; gap: 8px;
+  padding: 5px 8px;
+  border: 1px solid var(--line); border-radius: var(--r-sm);
+  background: var(--surface-2);
+  font-size: var(--t-xs);
+}
+.cover-hist-when { flex: 1; color: var(--text); font-variant-numeric: tabular-nums; }
+.cover-hist-size { color: var(--muted); font-variant-numeric: tabular-nums; }
+.cover-hist-btn { height: 22px; padding: 0 8px; font-size: var(--t-xs); }

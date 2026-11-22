@@ -14,6 +14,7 @@ pub struct LibraryInfo {
     pub track_count: i64,
     pub root_count: i64,
     pub roots: Vec<String>,
+    pub level: String,
 }
 
 pub fn list(conn: &Connection) -> Result<Vec<LibraryInfo>, rusqlite::Error> {
@@ -30,6 +31,13 @@ pub fn list(conn: &Connection) -> Result<Vec<LibraryInfo>, rusqlite::Error> {
         .collect::<Result<_, _>>()?;
     let mut out = Vec::new();
     for (id, name, base_dir, offline, track_count, root_count) in rows {
+        let level: String = conn
+            .query_row(
+                "SELECT value FROM preference WHERE key=?1",
+                params![format!("lib_level_{id}")],
+                |r| r.get::<_, String>(0),
+            )
+            .unwrap_or_else(|_| "L1".into());
         let roots: Vec<String> = conn
             .prepare("SELECT path FROM library_root WHERE library_id=?1 ORDER BY id")?
             .query_map(params![id], |r| r.get::<_, String>(0))?
@@ -43,6 +51,7 @@ pub fn list(conn: &Connection) -> Result<Vec<LibraryInfo>, rusqlite::Error> {
             track_count,
             root_count,
             roots,
+            level,
         });
     }
     Ok(out)
@@ -80,6 +89,16 @@ pub fn create_if_absent(
         return Ok((id, false));
     }
     Ok((create(conn, name, base_dir)?, true))
+}
+
+/// 每库自动化级别（L0..L3），存入 preference（key=lib_level_{id}）。
+pub fn set_level(conn: &Connection, id: i64, level: &str) -> Result<(), rusqlite::Error> {
+    conn.execute(
+        "INSERT INTO preference (key, value, updated_at) VALUES (?1, ?2, unixepoch())
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+        params![format!("lib_level_{id}"), level],
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]

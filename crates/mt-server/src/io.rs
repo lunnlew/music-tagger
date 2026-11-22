@@ -169,9 +169,11 @@ pub fn export_m3u(conn: &Connection) -> rusqlite::Result<String> {
 
 /// .mtlib：库级打包（策略 + 根 + 歌单骨架），无损 JSON 容器。
 pub fn export_mtlib(conn: &Connection) -> anyhow::Result<String> {
-    let libs: Vec<(i64, String, String)> = {
-        let mut stmt = conn.prepare("SELECT id, name, base_dir FROM library ORDER BY id")?;
-        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    let libs: Vec<(i64, String, String, String)> = {
+        let mut stmt = conn.prepare(
+            "SELECT l.id, l.name, l.base_dir, COALESCE((SELECT value FROM preference WHERE key='lib_level_'||l.id), 'L1') FROM library l ORDER BY l.id"
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
         rows.collect::<Result<_, _>>()?
     };
     #[derive(Serialize)]
@@ -180,14 +182,16 @@ pub fn export_mtlib(conn: &Connection) -> anyhow::Result<String> {
         name: String,
         base_dir: String,
         roots: Vec<String>,
+        level: String,
     }
     let libs: Vec<Lib> = libs
         .into_iter()
-        .map(|(id, name, base_dir)| Lib {
+        .map(|(id, name, base_dir, level)| Lib {
             id,
             name,
             roots: vec![base_dir.clone()],
             base_dir,
+            level,
         })
         .collect();
     #[derive(Serialize)]
@@ -514,10 +518,16 @@ struct MtlibLib {
     base_dir: String,
     #[serde(default)]
     roots: Vec<String>,
+    #[serde(default = "default_level")]
+    level: String,
+}
+
+fn default_level() -> String {
+    "L1".into()
 }
 
 /// 解析 .mtlib（换机用的库定义包）：只取库名与根，不触碰音乐文件。
-pub fn parse_mtlib(content: &str) -> anyhow::Result<Vec<(String, String)>> {
+pub fn parse_mtlib(content: &str) -> anyhow::Result<Vec<(String, String, String)>> {
     let b: MtlibBundle = serde_json::from_str(content)?;
     if b.app != "music-tagger" {
         anyhow::bail!("不是 Music Shelf 导出的 .mtlib 文件");
@@ -525,17 +535,22 @@ pub fn parse_mtlib(content: &str) -> anyhow::Result<Vec<(String, String)>> {
     if b.version != 1 {
         anyhow::bail!("不支持的 .mtlib 版本：{}", b.version);
     }
-    let mut out: Vec<(String, String)> = Vec::new();
+    let mut out: Vec<(String, String, String)> = Vec::new();
     for l in b.libraries {
         let name = l.name.trim().to_string();
         let base = l.base_dir.trim().to_string();
+        let level = if ["L0", "L1", "L2", "L3"].contains(&l.level.as_str()) {
+            l.level.clone()
+        } else {
+            "L1".into()
+        };
         if name.is_empty() || base.is_empty() {
             continue;
         }
-        if out.iter().any(|(n, _)| n == &name) {
+        if out.iter().any(|(n, _, _)| n == &name) {
             continue;
         }
-        out.push((name, base));
+        out.push((name, base, level));
     }
     if out.is_empty() {
         anyhow::bail!(".mtlib 里没有可导入的库");

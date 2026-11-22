@@ -218,6 +218,7 @@ export interface LibraryDto {
   track_count: number;
   root_count: number;
   roots: string[];
+  level: string;
 }
 
 export interface ImportRowPlan {
@@ -276,6 +277,15 @@ export const coverApi = {
     api<{ removed: boolean; unembedded?: number; note?: string | null }>(`/api/tracks/${id}/cover`, {
       method: "DELETE",
     }),
+  history: (id: number) =>
+    api<{ items: { version: string; bytes: number; modified_at: number | null }[] }>(
+      `/api/tracks/${id}/cover/history`,
+    ),
+  restore: (id: number, version: string) =>
+    api<{ ok: boolean; bytes: number; embedded?: boolean; note?: string | null }>(
+      `/api/tracks/${id}/cover/restore`,
+      { method: "POST", body: JSON.stringify({ version }) },
+    ),
   embedded: (id: number) => api<{ cover_front: number }>(`/api/tracks/${id}/cover/embedded`),
   embed: (id: number) =>
     api<{ ok: boolean; bytes_before: number; bytes_after: number }>(`/api/tracks/${id}/cover/embed`, {
@@ -330,6 +340,11 @@ export const notificationsApi = {
 };
 
 export const librariesApi = {
+  setLevel: (id: number, level: string) =>
+    api<{ ok: boolean; level: string }>("/api/libraries/" + id + "/level", {
+      method: "PUT",
+      body: JSON.stringify({ level }),
+    }),
   list: () => api<LibraryDto[]>("/api/libraries"),
   create: (name: string, base_dir: string) =>
     api<{ id: number }>("/api/libraries", {

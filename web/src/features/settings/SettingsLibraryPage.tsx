@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { RootsDialog } from "../../components/RootsDialog";
 import { confirmDialog, formDialog } from "../../components/Dialog";
@@ -30,12 +30,19 @@ export function SettingsLibraryPage() {
       setNotice(e instanceof ApiError ? `删除失败：HTTP ${e.status}（库内还有曲目时不允许删除）` : "删除失败：后端不可达");
     }
   };
-  const [level, setLevel] = useState(() => localStorage.getItem(`mt.level-${current.id}`) ?? "L1");
+  const serverLevel = libraries.find((l) => l.id === current.id)?.level ?? "L1";
+  const [level, setLevel] = useState(serverLevel);
+  useEffect(() => {
+    setLevel(serverLevel);
+  }, [serverLevel]);
   const [excludes, setExcludes] = useState<string[]>(() => {
     try { return JSON.parse(localStorage.getItem(`mt.excludes-${current.id}`) ?? "[]"); } catch { return []; }
   });
   const [notice, setNotice] = useState<string | null>(null);
-  const saveLevel = (v: string) => { setLevel(v); localStorage.setItem(`mt.level-${current.id}`, v); };
+  const saveLevel = (v: string) => {
+    setLevel(v);
+    void librariesApi.setLevel(current.id, v).then(() => void qc.invalidateQueries({ queryKey: ["libraries"] }));
+  };
   const saveExcludes = (list: string[]) => { setExcludes(list); localStorage.setItem(`mt.excludes-${current.id}`, JSON.stringify(list)); };
   const [rootsOpen, setRootsOpen] = useState(false);
   return (
