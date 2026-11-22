@@ -362,9 +362,18 @@ pub fn run_batch(
 ) -> Result<FpBatch, rusqlite::Error> {
     let ids: Vec<i64> = {
         let mut stmt = conn.prepare(
-            "SELECT id FROM track
-             WHERE fp_status IS NULL OR fp_status = 'pending' OR fp_status = 'none'
-             ORDER BY id LIMIT ?1",
+            // 优先给「已有真实标签」的曲目算指纹：这些曲目能立刻进入刮削，
+            // 用户几小时内就能看到成果；只剩推断标签的先排后面。
+            "SELECT t.id FROM track t
+             LEFT JOIN tag g ON g.track_id = t.id
+             WHERE t.fp_status IS NULL OR t.fp_status = 'pending' OR t.fp_status = 'none'
+             ORDER BY
+               CASE WHEN g.track_id IS NOT NULL
+                     AND coalesce(g.extras_json,'') NOT LIKE '%InferredFrom%'
+                     AND coalesce(g.extras_json,'') NOT LIKE '%UnreadableFormat%'
+                    THEN 0 ELSE 1 END,
+               t.id
+             LIMIT ?1",
         )?;
         let it = stmt.query_map(params![limit], |r| r.get(0))?;
         it.filter_map(Result::ok).collect()
