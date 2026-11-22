@@ -1,0 +1,11 @@
+﻿{
+  "page": "/organize（容器 UI，真实数据）",
+  "plan": {
+    "h1": "将移动 12 首 · 共 12 条",
+    "rows": 12,
+    "sample": { "old": "Beyond - Bye-Bye.mp3", "new": "Beyond/1995 - 黄家驹原作精选集/-26 Bye-Bye.mp3", "badge": "将移动" },
+    "foot": "将移动 12 首 / 跳过 0 首"
+  },
+  "apply_in_readonly": "操作失败：HTTP 403（server 拒绝移动，NAS 零写入）",
+  "server_change": "album_artist 缺省时回退 artist（真实 FLAC 单艺人专辑就是缺的），否则默认模板会全跳过"
+}

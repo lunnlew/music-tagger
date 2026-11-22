@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::time::Instant;
 
-use rusqlite::{params, Connection};
+use rusqlite::{Connection, params};
 
 use mt_core::{TagSet, TrackId};
 
@@ -58,7 +58,12 @@ pub fn import_root(
     let mut rep = ScanImportReport::default();
     let lib = library_id
         .or_else(|| library_for_root(conn, root))
-        .or_else(|| conn.query_row("SELECT id FROM library ORDER BY id LIMIT 1", [], |r| r.get(0)).ok());
+        .or_else(|| {
+            conn.query_row("SELECT id FROM library ORDER BY id LIMIT 1", [], |r| {
+                r.get(0)
+            })
+            .ok()
+        });
     let Some(lib) = lib else {
         return Ok(rep);
     };
@@ -126,7 +131,11 @@ pub fn import_root(
 }
 
 /// 把 TagSet 写进 tag 表并回写 track.tags_hash；返回新的哈希（不建版本）。
-pub fn upsert_tag(conn: &Connection, track_id: i64, tags: &TagSet) -> Result<String, rusqlite::Error> {
+pub fn upsert_tag(
+    conn: &Connection,
+    track_id: i64,
+    tags: &TagSet,
+) -> Result<String, rusqlite::Error> {
     let json = mt_db::tags_json(tags).unwrap_or_default();
     let hash = mt_db::stable_hash(&json);
     let extras = serde_json::to_string(&tags.extras).unwrap_or_else(|_| "{}".into());
@@ -185,7 +194,8 @@ fn write_tags(
         .ok();
     let hash = upsert_tag(conn, track_id, tags)?;
     if old.as_deref() != Some(hash.as_str()) {
-        let commit = mt_db::create_commit(conn, Some(lib), "scan", Some("import")).map_err(repo_err)?;
+        let commit =
+            mt_db::create_commit(conn, Some(lib), "scan", Some("import")).map_err(repo_err)?;
         mt_db::save_version(conn, TrackId(track_id), commit, tags).ok();
         rep.versions += 1;
     }

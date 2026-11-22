@@ -69,9 +69,13 @@ pub fn plan_organize(conn: &Connection, template: &str) -> Result<Vec<PlanRow>, 
     };
     let mut out = Vec::new();
     for (tid, rel) in tracks {
-        let Some(tags) = mt_db::current_tags(conn, TrackId(tid))? else {
+        let Some(mut tags) = mt_db::current_tags(conn, TrackId(tid))? else {
             continue;
         };
+        // 标签惯例：单艺人专辑的 album_artist 常缺省，回退用 artist
+        if tags.album_artist.is_none() {
+            tags.album_artist = tags.artist.clone();
+        }
         let missing = tags.title.is_none() || tags.album_artist.is_none() || tags.album.is_none();
         let ext = Path::new(&rel).extension().and_then(|e| e.to_str());
         let mut rendered = tpl.render_file(&tags, ext);

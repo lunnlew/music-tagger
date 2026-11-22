@@ -148,6 +148,34 @@ export const exportApi = {
   },
 };
 
+export interface OrganizePlanRow {
+  track_id: number;
+  old_rel: string;
+  new_rel: string;
+  status: string;
+}
+
+export interface OrganizeReport {
+  moved: number;
+  failed: number;
+  failures: string[];
+  journal: string;
+}
+
+export const organizeApi = {
+  plan: (template?: string) =>
+    api<{ rows: OrganizePlanRow[]; ok: number }>("/api/organize/plan", {
+      method: "POST",
+      body: JSON.stringify({ template }),
+    }),
+  apply: (template?: string) =>
+    api<OrganizeReport>("/api/organize/apply", {
+      method: "POST",
+      body: JSON.stringify({ template }),
+    }),
+  reverse: () => api<OrganizeReport>("/api/organize/reverse", { method: "POST" }),
+};
+
 export interface DuplicateGroup {
   title: string;
   artist: string;

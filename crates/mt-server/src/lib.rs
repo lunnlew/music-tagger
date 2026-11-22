@@ -14,8 +14,8 @@ mod notify;
 mod organize;
 mod patches;
 mod policy;
-mod scanim;
 mod review;
+mod scanim;
 mod trash;
 mod watch;
 
@@ -51,9 +51,9 @@ pub use notify::{
     unread_count as notify_unread,
 };
 pub use patches::{PatchError, apply_patch};
-pub use scanim::{ScanImportReport, import_root};
 pub use policy::{Action, Level, PolicyInput, decide};
 pub use review::{ReviewError, add as add_review, budget_for};
+pub use scanim::{ScanImportReport, import_root};
 pub use trash::{
     delete_to_trash, list as trash_list, purge_expired as trash_purge, restore as trash_restore,
 };
@@ -549,20 +549,15 @@ fn trash_root_of(conn: &rusqlite::Connection, trash_id: i64) -> Option<std::path
     .map(std::path::PathBuf::from)
 }
 
-async fn api_restore_trash(
-    State(st): State<AppState>,
-    AxumPath(id): AxumPath<i64>,
-) -> Response {
+async fn api_restore_trash(State(st): State<AppState>, AxumPath(id): AxumPath<i64>) -> Response {
     if st.read_only {
         return api_err(StatusCode::FORBIDDEN, 3, "当前为只读模式，拒绝恢复");
     }
     let conn = st.db.lock().unwrap();
     let exists: bool = conn
-        .query_row(
-            "SELECT count(*) FROM trash WHERE id=?1",
-            params![id],
-            |r| r.get::<_, i64>(0),
-        )
+        .query_row("SELECT count(*) FROM trash WHERE id=?1", params![id], |r| {
+            r.get::<_, i64>(0)
+        })
         .map(|n| n > 0)
         .unwrap_or(false);
     if !exists {
@@ -585,13 +580,16 @@ async fn api_purge_trash(State(st): State<AppState>) -> Response {
     }
     let conn = st.db.lock().unwrap();
     let mut roots: Vec<std::path::PathBuf> = {
-        let mut stmt = match conn.prepare("SELECT DISTINCT path FROM library_root WHERE is_active=1")
-        {
-            Ok(s) => s,
-            Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
-        };
+        let mut stmt =
+            match conn.prepare("SELECT DISTINCT path FROM library_root WHERE is_active=1") {
+                Ok(s) => s,
+                Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+            };
         match stmt.query_map([], |r| r.get::<_, String>(0)) {
-            Ok(rows) => rows.filter_map(Result::ok).map(std::path::PathBuf::from).collect(),
+            Ok(rows) => rows
+                .filter_map(Result::ok)
+                .map(std::path::PathBuf::from)
+                .collect(),
             Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
         }
     };
@@ -642,11 +640,15 @@ async fn api_scan(State(st): State<AppState>, Json(req): Json<ScanReq>) -> Respo
                     .map(|it| it.filter_map(Result::ok).collect())
             }
         };
-        roots.extend(rows.unwrap_or_default().into_iter().map(std::path::PathBuf::from));
-        if roots.is_empty() {
-            if let Some(m) = &st.music_dir {
-                roots.push(m.clone());
-            }
+        roots.extend(
+            rows.unwrap_or_default()
+                .into_iter()
+                .map(std::path::PathBuf::from),
+        );
+        if roots.is_empty()
+            && let Some(m) = &st.music_dir
+        {
+            roots.push(m.clone());
         }
     }
     if roots.is_empty() {
@@ -655,9 +657,15 @@ async fn api_scan(State(st): State<AppState>, Json(req): Json<ScanReq>) -> Respo
     let mut reports = Vec::new();
     for r in &roots {
         match scanim::import_root(&conn, r, req.library_id) {
-            Ok(rep) => reports.push(serde_json::json!({ "root": r.to_string_lossy(), "report": rep })),
+            Ok(rep) => {
+                reports.push(serde_json::json!({ "root": r.to_string_lossy(), "report": rep }))
+            }
             Err(e) => {
-                return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, format!("{}: {e}", r.display()))
+                return api_err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    1,
+                    format!("{}: {e}", r.display()),
+                );
             }
         }
     }
@@ -872,7 +880,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/tracks", get(list_tracks))
         .route("/api/tracks/{id}", get(api_get_track))
         .route("/api/tracks/{id}/versions", get(api_track_versions))
-        .route("/api/tracks/{id}/revert/{version_id}", post(api_revert_track))
+        .route(
+            "/api/tracks/{id}/revert/{version_id}",
+            post(api_revert_track),
+        )
         .route("/api/scan", post(api_scan))
         .route("/api/jobs", post(create_job))
         .route("/api/jobs/{id}", get(get_job))

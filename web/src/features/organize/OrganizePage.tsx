@@ -1,5 +1,8 @@
+import { useMemo, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Appbar } from "../../components/Appbar";
 import { Statusbar } from "../../components/Statusbar";
+import { ApiError, organizeApi } from "../../api/client";
 
 const ROWS: [boolean, string, string, string, string][] = [
   [true, "下载/周杰伦/01.mp3", "周杰伦/2003 - 叶惠美/01-01.flac", "ok", "将移动"],
@@ -20,8 +23,48 @@ const CHECKS: [string, string][] = [
   ["单批 488 首", "未超过 2000 的上限"],
 ];
 
-/** 整理归档（对照 design/organize.html）。 */
+const statusCls = (s: string) => (s === "ok" ? "ok" : s === "skip-exists" ? "wait" : "fail");
+const statusLabel = (s: string) =>
+  s === "ok" ? "将移动" : s === "skip-exists" ? "已存在" : "缺字段";
+
+/** 整理归档（对照 design/organize.html）：预演/执行/反向全部走后端。 */
 export function OrganizePage() {
+  const qc = useQueryClient();
+  const [msg, setMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const q = useQuery({ queryKey: ["organize-plan"], queryFn: () => organizeApi.plan(), retry: 1 });
+  const plan = q.data?.rows ?? [];
+  const live = q.data !== undefined;
+  const okCount = useMemo(() => plan.filter((r) => r.status === "ok").length, [plan]);
+
+  const rows: [boolean, string, string, string, string][] = live
+    ? plan.map((r) => [
+        r.status === "ok",
+        r.old_rel,
+        r.status === "skip-missing-field" ? "— （缺少字段）" : r.new_rel,
+        statusCls(r.status),
+        statusLabel(r.status),
+      ])
+    : ROWS;
+
+  const run = async (kind: "apply" | "reverse") => {
+    setBusy(true);
+    try {
+      const r =
+        kind === "apply" ? await organizeApi.apply() : await organizeApi.reverse();
+      setMsg(
+        `${kind === "apply" ? "已移动" : "已恢复"} ${r.moved} 首` +
+          (r.failed > 0 ? `，失败 ${r.failed} 首（${r.failures.slice(0, 2).join("；")}）` : ""),
+      );
+      await qc.invalidateQueries({ queryKey: ["organize-plan"] });
+      void qc.invalidateQueries({ queryKey: ["tracks"] });
+    } catch (e) {
+      setMsg(e instanceof ApiError ? `操作失败：HTTP ${e.status}` : "操作失败：后端不可达或只读模式");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <>
       <Appbar>
@@ -38,8 +81,12 @@ export function OrganizePage() {
           预演 · 尚未移动
         </span>
         <div className="spacer" />
-        <button className="btn btn-ghost hide-mobile">恢复上次</button>
-        <button className="btn btn-primary">执行移动 488 首</button>
+        <button className="btn btn-ghost hide-mobile" onClick={() => void run("reverse")} disabled={busy}>
+          恢复上次
+        </button>
+        <button className="btn btn-primary" onClick={() => void run("apply")} disabled={busy || !live}>
+          执行移动 {live ? okCount : 488} 首
+        </button>
       </Appbar>
 
       <div className="shell shell-review">
@@ -75,24 +122,40 @@ export function OrganizePage() {
                 wordBreak: "break-all",
               }}
             >
-              周杰伦/2003 - 叶惠美/<br />01-01 以父之名.flac<br /><br />
-              周杰伦/2003 - 叶惠美/<br />01-02 懦夫.flac<br /><br />
-              王菲/2000 - 寓言/<br />01-03 寒武纪.flac
+              {(live ? plan.slice(0, 3) : []).length > 0
+                ? (live ? plan.slice(0, 3) : []).map((r) => (
+                    <div key={r.track_id}>
+                      {r.new_rel}
+                      <br />
+                      <br />
+                    </div>
+                  ))
+                : (
+                    <>
+                      周杰伦/2003 - 叶惠美/<br />01-01 以父之名.flac<br /><br />
+                      周杰伦/2003 - 叶惠美/<br />01-02 懦夫.flac<br /><br />
+                      王菲/2000 - 寓言/<br />01-03 寒武纪.flac
+                    </>
+                  )}
             </div>
           </div>
         </aside>
 
         <main className="panel panel-solid" style={{ display: "flex", flexDirection: "column" }}>
           <div className="report-head">
-            <h1>将移动 488 首 · 42 张专辑</h1>
-            <div className="meta">目标必须在已注册的库根之下；下面每一条都已通过路径校验。</div>
+            <h1>
+              {live ? `将移动 ${okCount} 首 · 共 ${plan.length} 条` : "将移动 488 首 · 42 张专辑"}
+            </h1>
+            <div className="meta">
+              {msg ?? "目标必须在已注册的库根之下；下面每一条都已通过路径校验。"}
+            </div>
           </div>
 
           <div style={{ flex: 1, overflow: "auto" }}>
             <div className="report-row head">
               <span></span><span>当前路径</span><span></span><span>目标路径</span><span>状态</span>
             </div>
-            {ROWS.map(([checked, oldP, newP, cls, label]) => (
+            {rows.map(([checked, oldP, newP, cls, label]) => (
               <div className="report-row" key={oldP}>
                 <span>
                   <span className={`checkbox${checked ? " on" : ""}`} />
@@ -109,9 +172,9 @@ export function OrganizePage() {
 
           <div className="table-foot">
             <span>
-              将移动 <b style={{ color: "var(--text)" }}>488</b> 首
+              将移动 <b style={{ color: "var(--text)" }}>{live ? okCount : 488}</b> 首
             </span>
-            <span>跳过 12 首（目标冲突 / 缺字段）</span>
+            <span>跳过 {live ? plan.length - okCount : 12} 首（目标冲突 / 缺字段）</span>
             <span className="spacer" />
             <span>预计释放 2 个目录层级</span>
           </div>
@@ -163,8 +226,12 @@ export function OrganizePage() {
           </div>
 
           <div className="actions panel-actions" style={{ padding: "0 12px", marginTop: 14 }}>
-            <button className="btn btn-primary">执行移动</button>
-            <button className="btn btn-ghost">只导出报告</button>
+            <button className="btn btn-primary" onClick={() => void run("apply")} disabled={busy || !live}>
+              执行移动
+            </button>
+            <button className="btn btn-ghost" onClick={() => void run("reverse")} disabled={busy}>
+              恢复上次
+            </button>
           </div>
 
           <div className="side-note" style={{ padding: "10px 12px 0", margin: 0 }}>
@@ -174,8 +241,12 @@ export function OrganizePage() {
       </div>
 
       <div className="mbar">
-        <button className="btn btn-ghost">只导出报告</button>
-        <button className="btn btn-primary">执行移动</button>
+        <button className="btn btn-ghost" onClick={() => void run("reverse")} disabled={busy}>
+          恢复上次
+        </button>
+        <button className="btn btn-primary" onClick={() => void run("apply")} disabled={busy || !live}>
+          执行移动
+        </button>
       </div>
 
       <Statusbar
@@ -183,7 +254,7 @@ export function OrganizePage() {
           <>
             <span>预演模式 · 不会移动文件</span>
             <span className="sep" />
-            <span className="hide-sm">目标库：主库 · D:\Music</span>
+            <span className="hide-sm">{msg ?? "目标库：主库 · D:\\Music"}</span>
           </>
         }
         right={<a className="link" href="#/jobs">任务中心 →</a>}
