@@ -278,6 +278,15 @@ const zhHans: Dict = {
   "org.applyShort": "执行移动",
   "org.levelsHint": "目标层级由模板决定",
   "act.back": "返回",
+  "dup.note": "按标题+艺术家聚合的重复组：音频指纹尚未接入，这里只报告疑似重复，不做同曲判定。",
+  "dup.noGroups": "没有重复组",
+  "dup.diff": "两版差异",
+  "dup.keepHint": "保留 <b>版本 B</b>（无损 + 标签完整），把版本 A 移到回收区。",
+  "dup.reclaim": "可回收空间",
+  "dup.others": "本组以外",
+  "dup.retention": "回收区保留",
+  "dup.criteriaHint": "按标题+艺术家判定，不看文件名",
+  "dup.days": "30 天",
 
 };
 
@@ -552,6 +561,15 @@ const zhHant: Dict = {
   "org.applyShort": "執行移動",
   "org.levelsHint": "目標層級由模板決定",
   "act.back": "返回",
+  "dup.note": "依標題+藝術家聚合的重複組：音訊指紋尚未接入，這裡只回報疑似重複，不做同曲判定。",
+  "dup.noGroups": "沒有重複組",
+  "dup.diff": "兩版差異",
+  "dup.keepHint": "保留 <b>版本 B</b>（無損 + 標籤完整），把版本 A 移到回收區。",
+  "dup.reclaim": "可回收空間",
+  "dup.others": "本組以外",
+  "dup.retention": "回收區保留",
+  "dup.criteriaHint": "依標題+藝術家判定，不看檔名",
+  "dup.days": "30 天",
 
 };
 
@@ -825,6 +843,15 @@ const en: Dict = {
   "org.applyShort": "Move",
   "org.levelsHint": "Depth is decided by the template",
   "act.back": "Back",
+  "dup.note": "Groups are aggregated by title+artist: audio fingerprints are not wired yet, so these are suspected duplicates, not confirmed.",
+  "dup.noGroups": "No duplicate groups",
+  "dup.diff": "Differences",
+  "dup.keepHint": "Keep <b>version B</b> (lossless, complete tags) and move version A to trash.",
+  "dup.reclaim": "Reclaimable",
+  "dup.others": "Other groups",
+  "dup.retention": "Trash retention",
+  "dup.criteriaHint": "Judged by title+artist, not file name",
+  "dup.days": "30 days",
 
 };
 
