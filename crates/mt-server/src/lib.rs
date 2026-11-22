@@ -843,9 +843,20 @@ async fn api_scrape_apply_all(State(st): State<AppState>) -> Response {
                 }
                 Err(e) => tracing::warn!(track_id, error = %e, "scrape-apply item failed"),
             }
-            // 无论成败都删掉建议，避免死循环反复写同一首
+            // 标记为已处理而不是删除：删掉 key 会让后台 worker 认为这首没刮过，
+            // 立刻重算一遍，形成"应用→重算→再应用"的循环。
             if let Ok(conn) = db.lock() {
-                let _ = conn.execute("DELETE FROM preference WHERE key = ?1", params![key]);
+                let marker = serde_json::json!({
+                    "ok": true, "proposals": [], "applied": true,
+                    "at": std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs()).unwrap_or(0),
+                })
+                .to_string();
+                let _ = conn.execute(
+                    "UPDATE preference SET value = ?2, updated_at = unixepoch() WHERE key = ?1",
+                    params![key, marker],
+                );
                 let _ = conn.execute(
                     "UPDATE job SET progress = ?2, heartbeat_at = unixepoch() WHERE id = ?1",
                     params![job_id, done],
@@ -913,7 +924,19 @@ async fn api_scrape_proposals(State(st): State<AppState>) -> Response {
 async fn api_scrape_dismiss(State(st): State<AppState>, Json(req): Json<DismissReq>) -> Response {
     let conn = st.db.lock().unwrap();
     let key = format!("scrape.prop.{}", req.track_id);
-    match conn.execute("DELETE FROM preference WHERE key = ?1", params![key]) {
+    // 标记为已忽略而不是删除：否则后台 worker 会立刻把这首重新算一遍又冒出来
+    let marker = serde_json::json!({
+        "ok": true, "proposals": [], "dismissed": true,
+        "at": std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs()).unwrap_or(0),
+    })
+    .to_string();
+    match conn.execute(
+        "INSERT INTO preference (key, value, updated_at) VALUES (?1, ?2, unixepoch())
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = unixepoch()",
+        params![key, marker],
+    ) {
         Ok(_) => Json(serde_json::json!({ "ok": true })).into_response(),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     }

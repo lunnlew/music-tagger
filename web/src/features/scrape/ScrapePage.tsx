@@ -73,32 +73,21 @@ export function ScrapePage() {
 
   const acceptAll = async () => {
     const go = await confirmDialog({
-      title: `接受全部 ${items.length} 首的建议？`,
+      title: `全部接受 ${items.length} 首？`,
       body:
-        `共 ${totalFields} 个字段会被写入，每个曲目都会生成版本记录（可在单曲历史回退）。` +
-        `建议保留源站原文，不会自动转简体。`,
+        `共 ${totalFields} 个字段会被写入，每首都生成版本记录可回退；` +
+        `交给后台任务逐首执行，可在任务中心暂停或取消。建议保留源站原文，不转简体。`,
       okText: "全部接受",
     });
     if (!go) return;
-    let ok = 0;
-    let fail = 0;
-    for (const it of items) {
-      try {
-        await tracksApi.patch({
-          track_id: it.track_id,
-          changes: it.proposals.map((p) => ({ field: p.field, from: p.from, to: p.to })),
-          source: { kind: "User" },
-          request_id: `suggest-all-${it.track_id}-${Date.now()}`,
-        });
-        await scrapeApi.dismiss(it.track_id);
-        ok += 1;
-      } catch {
-        fail += 1;
-      }
+    try {
+      const r = await scrapeApi.applyAll();
+      setMsg(`已入队 ${r.queued} 首，后台执行中；进度见任务中心，几秒后本页自动刷新`);
+      setTimeout(() => void qc.invalidateQueries({ queryKey: ["scrape-proposals"] }), 4000);
+      setTimeout(() => void qc.invalidateQueries({ queryKey: ["scrape-proposals"] }), 12000);
+    } catch (e) {
+      setMsg(e instanceof ApiError ? `入队失败：HTTP ${e.status}` : "入队失败：后端不可达");
     }
-    setMsg(`已接受 ${ok} 首${fail ? `，${fail} 首失败` : ""}`);
-    void qc.invalidateQueries({ queryKey: ["scrape-proposals"] });
-    void qc.invalidateQueries({ queryKey: ["tracks"] });
   };
 
   const recheck = async (trackId: number) => {

@@ -70,7 +70,9 @@ fn main() {
         .setup(|app| {
             // MT_NO_TRAY=1 跳过托盘（无 Explorer 会话下托盘创建会 Access denied）
             if std::env::var_os("MT_NO_TRAY").is_none() {
-                tray::setup(app)?;
+                if let Err(e) = tray::setup(app) {
+                    eprintln!("tray setup failed (continuing without tray): {e}");
+                }
             }
             Ok(())
         })

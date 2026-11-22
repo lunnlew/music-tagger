@@ -592,6 +592,9 @@ export const scrapeApi = {
       }[];
       total: number;
     }>("/api/scrape/proposals"),
+  /** 后台批量接受：入队后由服务端逐首写入，进度见任务中心 */
+  applyAll: () =>
+    api<{ ok: boolean; queued: number; note?: string }>("/api/scrape/apply-all", { method: "POST" }),
   /** 忽略某首的建议（只删建议，不改标签） */
   dismiss: (trackId: number) =>
     api<{ ok: boolean }>("/api/scrape/dismiss", {
