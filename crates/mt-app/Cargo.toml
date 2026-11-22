@@ -14,3 +14,4 @@ serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 mt-server = { path = "../mt-server" }
+tauri-plugin-single-instance = "2"

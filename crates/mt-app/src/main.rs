@@ -3,6 +3,8 @@
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 
+use tauri::Manager;
+
 /// 内嵌服务端口：本地回环，仅本机可访问。
 const EMBED_PORT: u16 = 18081;
 
@@ -23,6 +25,14 @@ fn main() {
         .expect("spawn embedded server");
 
     tauri::Builder::default()
+        // 单实例：再次启动时把已有窗口拉到前台，不新开进程
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.show();
+                let _ = w.unminimize();
+                let _ = w.set_focus();
+            }
+        }))
         .setup(|app| {
             tray::setup(app)?;
             Ok(())

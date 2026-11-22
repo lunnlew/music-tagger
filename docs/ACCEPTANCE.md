@@ -12,7 +12,7 @@
 | SC6 | 移动 500 文件零丢失，失败整批反向撤销 | `/api/organize/plan|apply|reverse`：模板渲染、冲突跳过、反向清单、倒序恢复 | ✔ 服务端 e2e（2026-11-22，3 测试：预演冲突/移动/反向）；UI 仍是预演展示 | mt-server organize 测试 |
 | SC7 | golden auto precision ≥99% / album exact ≥95% | `cargo run -p mt-eval -- gate`（阈值 auto recall ≥0.95，0 歧义误判） | ✔ total 21 / train 14 / recall 1.000 / 0 失败（含 6 条歧义边界） | `tasks/evidence/t43-golden-report.json` |
 | SC8 | 容器可拉起、healthcheck 通过、只读挂载自动降级 | `docker build` + 卷挂载 + curl healthz/401/深链 | ✔ 冒烟全过（2026-11-22） | `tasks/evidence/sc8-container-smoke.json` |
-| SC9 | 桌面三端窗口可启动、托盘/单实例正常 | 编译链：容器 `cargo build --release -p mt-app`（webkit2gtk）；窗口点击：真实桌面 ego/Tauri | ✔ release 构建 1m36s 绿（2026-11-22）；⏳ 窗口内点击验收（沙箱 WebView2 IPC 被拒，需桌面环境） | mt-app release + tauri-linux CI |
+| SC9 | 桌面三端窗口可启动、托盘/单实例正常 | 按 `docs/SC9-DESKTOP.md` 三端各做一遍；编译链容器已验 | 编译 ✔（release + clippy，含托盘与单实例插件）；⏳ 窗口/托盘点击需真实桌面 | `docs/SC9-DESKTOP.md` |
 | SC10 | 21 屏 compare_design <3%，路由与 HANDOFF 一致 | `compare_design` 逐屏 | ✔ 全部 <3%（10 屏 0.0%、曲库 0.1%、移动卡片 0.0%） | 每屏任务证据 + t33-routes.json |
 | SC11 | 12 模块均有实现与自动化测试；三形态核心链路可跑 | `cargo test --workspace` + 容器冒烟 + web build + ego 流程 | ✔ 后端 ~160 测试；浏览器/容器形态已跑通，桌面待 SC9 | CI（fmt/clippy/test/eval-gate/deny/web/docker） |
 

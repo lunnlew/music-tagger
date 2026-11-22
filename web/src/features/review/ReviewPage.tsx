@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { reviewApi } from "../../api/client";
 import { Appbar } from "../../components/Appbar";
 import { Statusbar } from "../../components/Statusbar";
@@ -39,19 +39,39 @@ export function ReviewPage() {
   const [last, setLast] = useState<string>("");
   const q = useQuery({ queryKey: ["review"], queryFn: reviewApi.get, retry: 1 });
   const open = q.data?.open ?? 0;
+  const qc = useQueryClient();
+  const liveItem = q.data?.items?.[Math.min(idx, Math.max((q.data?.items?.length ?? 1) - 1, 0))];
+
+  /// 真实采纳/拒绝：live 模式下调用 /api/review/{id}/resolve 并刷新队列
+  const act = (kind: "accept" | "reject" | "skip") => {
+    if (!liveItem || kind === "skip") {
+      setLast(kind === "accept" ? "已接受 · 生成一条版本记录" : kind === "reject" ? "已拒绝" : "已跳过");
+      if (kind === "skip") setIdx((i) => Math.min(i + 1, Math.max((q.data?.items?.length ?? QUEUE.length) - 1, 0)));
+      return;
+    }
+    const state = kind === "accept" ? "done" : "dismissed";
+    void reviewApi
+      .resolve(liveItem.id, state)
+      .then(() => {
+        setLast(kind === "accept" ? "已采纳（已写入评审结果）" : "已拒绝（已标记 dismissed）");
+        void qc.invalidateQueries({ queryKey: ["review"] });
+        setIdx(0);
+      })
+      .catch(() => setLast("操作失败：后端不可达或未登录"));
+  };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const k = e.key.toLowerCase();
-      if (k === "j") setIdx((i) => Math.min(i + 1, QUEUE.length - 1));
+      if (k === "j") setIdx((i) => Math.min(i + 1, Math.max((q.data?.items?.length ?? QUEUE.length) - 1, 0)));
       else if (k === "k") setIdx((i) => Math.max(i - 1, 0));
-      else if (k === "a") setLast("已接受 · 生成一条版本记录");
-      else if (k === "r") setLast("已拒绝");
-      else if (k === "s") setLast("已跳过");
+      else if (k === "a") act("accept");
+      else if (k === "r") act("reject");
+      else if (k === "s") act("skip");
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  });
 
   const cur = QUEUE[idx];
 
@@ -77,7 +97,7 @@ export function ReviewPage() {
           </svg>
           上一张
         </button>
-        <button className="btn btn-ghost">跳过</button>
+        <button className="btn btn-ghost" onClick={() => act("skip")}>跳过</button>
         <button className="btn btn-ghost">
           下一个
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
@@ -217,7 +237,7 @@ export function ReviewPage() {
           </div>
 
           <div className="actions panel-actions" style={{ padding: "0 12px" }}>
-            <button className="btn btn-primary" onClick={() => setLast("已接受 · 生成一条版本记录")}>
+            <button className="btn btn-primary" onClick={() => act("accept")}>
               接受全部 11 首
             </button>
             <button className="btn btn-ghost">只应用勾选的 6 项</button>
@@ -231,7 +251,7 @@ export function ReviewPage() {
       </div>
 
       <div className="mbar">
-        <button className="btn btn-ghost">跳过</button>
+        <button className="btn btn-ghost" onClick={() => act("skip")}>跳过</button>
         <button className="btn btn-ghost">勾选 6 项</button>
         <button className="btn btn-primary">接受 11 首</button>
       </div>
