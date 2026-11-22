@@ -342,6 +342,72 @@ async fn api_export(State(st): State<AppState>, Json(req): Json<ExportReq>) -> R
     }
 }
 
+#[derive(Serialize)]
+struct BackupFileDto {
+    name: String,
+    bytes: u64,
+}
+
+fn list_backups(data_dir: &Path) -> Vec<BackupFileDto> {
+    let dir = data_dir.join("backups");
+    let mut out: Vec<BackupFileDto> = std::fs::read_dir(&dir)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .filter_map(|e| {
+                    let p = e.path();
+                    let name = p.file_name()?.to_string_lossy().to_string();
+                    if !name.ends_with(".db") {
+                        return None;
+                    }
+                    let bytes = e.metadata().ok()?.len();
+                    Some(BackupFileDto { name, bytes })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    out.sort_by(|a, b| b.name.cmp(&a.name));
+    out
+}
+
+async fn api_backup_list(State(st): State<AppState>) -> Response {
+    Json(serde_json::json!({ "files": list_backups(&st.data_dir) })).into_response()
+}
+
+async fn api_backup_create(State(st): State<AppState>) -> Response {
+    let dir = st.data_dir.join("backups");
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string());
+    }
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let dest = dir.join(format!("mt-{secs}.db"));
+    let conn = st.db.lock().unwrap();
+    let sql = format!(
+        "VACUUM INTO '{}'",
+        dest.to_string_lossy().replace('\'', "''")
+    );
+    match conn.execute_batch(&sql) {
+        Ok(()) => {
+            let bytes = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+            Json(serde_json::json!({ "name": dest.file_name().map(|s| s.to_string_lossy().to_string()), "bytes": bytes })).into_response()
+        }
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+async fn api_backup_cleanup(State(st): State<AppState>) -> Response {
+    let files = list_backups(&st.data_dir);
+    let mut removed = 0;
+    for f in files.iter().skip(7) {
+        if std::fs::remove_file(st.data_dir.join("backups").join(&f.name)).is_ok() {
+            removed += 1;
+        }
+    }
+    Json(serde_json::json!({ "removed": removed, "kept": files.len().min(7) })).into_response()
+}
+
 async fn api_import_apply(
     State(st): State<AppState>,
     Json(req): Json<io::CsvImportReq>,
@@ -888,6 +954,7 @@ async fn api_me(State(st): State<AppState>) -> Response {
     Json(serde_json::json!({
         "ok": true,
         "read_only": st.read_only,
+        "data_dir": st.data_dir.to_string_lossy(),
     }))
     .into_response()
 }
@@ -1189,6 +1256,12 @@ pub fn router(state: AppState) -> Router {
         .route("/api/export", post(api_export))
         .route("/api/import/plan", post(api_import_plan))
         .route("/api/import/apply", post(api_import_apply))
+        .route(
+            "/api/backup",
+            get(api_backup_list)
+                .post(api_backup_create)
+                .delete(api_backup_cleanup),
+        )
         .route("/api/notifications", get(api_list_notifications))
         .route("/api/notifications/{id}/read", post(api_read_notification))
         .route("/api/trash", get(api_list_trash))

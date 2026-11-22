@@ -228,6 +228,28 @@ export interface ImportApplyReport {
 const importBody = (content: string, column_map: Record<string, string>, conflict = "fill") =>
   JSON.stringify({ content, column_map, conflict, root_remap: null });
 
+export interface MeDto {
+  ok: boolean;
+  read_only: boolean;
+  data_dir: string;
+}
+
+export const systemApi = {
+  me: () => api<MeDto>("/api/me"),
+  health: () => api<{ ok: boolean; version: string; read_only: boolean }>("/healthz"),
+};
+
+export interface BackupFile {
+  name: string;
+  bytes: number;
+}
+
+export const backupApi = {
+  list: () => api<{ files: BackupFile[] }>("/api/backup"),
+  create: () => api<{ name: string; bytes: number }>("/api/backup", { method: "POST" }),
+  cleanup: () => api<{ removed: number; kept: number }>("/api/backup", { method: "DELETE" }),
+};
+
 export const importApi = {
   plan: (content: string, column_map: Record<string, string>, conflict = "fill") =>
     api<ImportPlan>("/api/import/plan", { method: "POST", body: importBody(content, column_map, conflict) }),

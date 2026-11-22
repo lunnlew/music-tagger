@@ -63,3 +63,27 @@
   --ease: cubic-bezier(.2, .8, .2, 1);
   --dur: 180ms;
 }
+
+/* 深色主题（设置页可切换；跟随系统由 JS 解析后写入 data-theme） */
+:root[data-theme="dark"] {
+  --bg: #0E141B;
+  --surface: #151C26;
+  --surface-solid: #1A2230;
+  --text: #E9EFF7;
+  --muted: #9AA7B6;
+  --line: #2A3543;
+  --glass: rgba(21, 28, 38, 0.66);
+  --glass-strong: rgba(26, 34, 48, 0.82);
+  --glass-border: rgba(255, 255, 255, 0.08);
+  --tint-primary: rgba(204, 69, 32, 0.20);
+  --tint-accent: rgba(43, 108, 176, 0.20);
+  --tint-success: rgba(31, 122, 77, 0.22);
+  --tint-warning: rgba(154, 91, 0, 0.24);
+  --tint-danger: rgba(179, 38, 30, 0.24);
+}
+
+:root[data-density="compact"] {
+  --s4: 10px;
+  --s5: 16px;
+  --s6: 20px;
+}

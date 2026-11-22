@@ -11,6 +11,7 @@ import "./styles/views.css";
 import "./styles/responsive.css"; // 必须最后引入（handoff 坑 #2）
 
 import { App } from "./App";
+import { bootTheme } from "./theme";
 import { LibraryProvider } from "./state/library";
 
 const queryClient = new QueryClient({
@@ -18,6 +19,8 @@ const queryClient = new QueryClient({
     queries: { retry: 1, refetchOnWindowFocus: false },
   },
 });
+
+bootTheme();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
