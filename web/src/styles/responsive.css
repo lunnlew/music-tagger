@@ -112,7 +112,7 @@
   .diff-row2 > span:nth-child(1) { flex: none; width: 22px; }
   .diff-row2 > span:nth-child(2) { flex: none; width: 64px; }
   .diff-row2 .arrow { display: none; }
-  .diff-row2 .now { flex: 1 1 55%; color: #5C6B7A; }
+  .diff-row2 .now { flex: 1 1 55%; color: var(--none-ink); }
   .diff-row2 .to { flex: 1 1 100%; font-weight: 600; padding-left: 22px; }
   .diff-row2 .now::after { content: " →"; color: #5F6E7E; }
 

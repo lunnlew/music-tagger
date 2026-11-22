@@ -1,4 +1,4 @@
-﻿/* T42：≤900 固定底栏（mbar + statusbar 共 78px）下，右栏/主栏底部留白 */
+/* T42：≤900 固定底栏（mbar + statusbar 共 78px）下，右栏/主栏底部留白 */
 @media (max-width: 900px) {
   .shell-review aside.panel,
   .shell-jobs aside.panel,
@@ -23,7 +23,7 @@
   padding: 8px 10px; border: 0; border-radius: 8px; background: transparent;
   font: inherit; font-size: var(--t-sm); color: var(--text); cursor: pointer; text-align: left;
 }
-.lib-menu-item:hover { background: rgba(16,21,28,.05); }
+.lib-menu-item:hover { background: var(--hover); }
 .lib-menu-item.on { background: var(--tint-primary, rgba(204,69,32,.10)); font-weight: 600; }
 .lib-menu-item .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--success); }
 .lib-menu-item .dot.off { background: var(--warn, #B7791F); }

@@ -12,11 +12,11 @@
   border: 1px solid transparent;
   cursor: pointer;
 }
-.queue-item:hover { background: rgba(255,255,255,.6); }
+.queue-item:hover { background: var(--hover); }
 .queue-item.active {
-  background: #fff;
+  background: var(--field);
   border-color: var(--line);
-  box-shadow: 0 4px 14px rgba(16,21,28,.08);
+  box-shadow: var(--shadow);
 }
 .q-top { display: flex; align-items: center; gap: 6px; }
 .q-sev {
@@ -58,7 +58,7 @@
   padding: 10px 12px;
   max-width: 46em;
   border-radius: var(--r-md);
-  background: #FFF9F4;
+  background: var(--tint-primary);
   border: 1px solid rgba(204,69,32,.18);
   font-size: var(--t-sm);
   line-height: 1.65;
@@ -86,7 +86,7 @@
   font-size: var(--t-sm);
 }
 .diff-row2 .k { color: var(--muted); font-size: var(--t-xs); }
-.diff-row2 .now { color: #5C6B7A; }
+.diff-row2 .now { color: var(--none-ink); }
 .diff-row2 .to { font-weight: 500; }
 .diff-row2 .arrow { color: #5F6E7E; text-align: center; font-weight: 500; }
 .diff-row2.changed .to { color: var(--primary-deep); }
@@ -100,7 +100,7 @@
 .bars { padding: 0 var(--s3) var(--s3); }
 .bar-row { display: grid; grid-template-columns: 72px 1fr 36px; gap: 8px; align-items: center; margin-bottom: 8px; font-size: var(--t-xs); }
 .bar-row .lb { color: var(--muted); }
-.bar-track { display: block; height: 6px; border-radius: 999px; background: rgba(16,21,28,.10); overflow: hidden; }
+.bar-track { display: block; height: 6px; border-radius: 999px; background: var(--track); overflow: hidden; }
 .bar-fill { display: block; height: 100%; border-radius: 999px; background: var(--accent); }
 .bar-row.low .bar-fill { background: #C07600; }
 .bar-row .val { text-align: right; color: var(--text); font-variant-numeric: tabular-nums; font-weight: 600; }
@@ -115,7 +115,7 @@
 .keys kbd {
   font-family: var(--mono); font-size: 12px;
   border: 1px solid var(--line); border-radius: 4px;
-  padding: 1px 5px; background: #fff; color: var(--text);
+  padding: 1px 5px; background: var(--field); color: var(--text);
 }
 
 /* 任务中心 */
@@ -124,11 +124,11 @@
   text-decoration: none; color: inherit; margin-bottom: 6px;
   border: 1px solid transparent; cursor: pointer;
 }
-.task-item:hover { background: rgba(255,255,255,.6); }
-.task-item.active { background: #fff; border-color: var(--line); box-shadow: 0 4px 14px rgba(16,21,28,.08); }
+.task-item:hover { background: var(--hover); }
+.task-item.active { background: var(--field); border-color: var(--line); box-shadow: var(--shadow); }
 .task-item .tt { font-size: var(--t-sm); font-weight: 600; }
 .task-item .tm { font-size: var(--t-xs); color: var(--muted); margin-top: 4px; }
-.mini-track { height: 4px; border-radius: 999px; background: rgba(16,21,28,.08); margin-top: 8px; overflow: hidden; }
+.mini-track { height: 4px; border-radius: 999px; background: var(--track); margin-top: 8px; overflow: hidden; }
 .mini-track > i { display: block; height: 100%; border-radius: 999px; background: var(--accent); }
 .mini-track.done > i { background: var(--success); }
 .mini-track.fail > i { background: var(--danger); }
@@ -136,13 +136,13 @@
 .progress-head { padding: var(--s4); border-bottom: 1px solid var(--line); }
 .progress-head h1 { margin: 0 0 6px; font-size: var(--t-xl); letter-spacing: -.01em; }
 .progress-head .meta { font-size: var(--t-sm); color: var(--muted); }
-.big-track { height: 8px; border-radius: 999px; background: rgba(16,21,28,.08); margin-top: var(--s3); overflow: hidden; }
+.big-track { height: 8px; border-radius: 999px; background: var(--track); margin-top: var(--s3); overflow: hidden; }
 .big-track > i { display: block; height: 100%; width: 64%; border-radius: 999px; background: linear-gradient(90deg, var(--primary), #E07A4F); }
 
 .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--s2); padding: var(--s3); }
 .stat {
   padding: 10px; border-radius: var(--r-md);
-  background: rgba(255,255,255,.6); border: 1px solid var(--line);
+  background: var(--glass); border: 1px solid var(--line);
 }
 .stat .n { font-size: var(--t-xl); font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
 .stat .l { font-size: var(--t-xs); color: var(--muted); margin-top: 2px; }

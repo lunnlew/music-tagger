@@ -1,0 +1,7 @@
+{
+  "before": ["real-library 12 首", "主库 0 首", "主库 0 首（引导测试残留）"],
+  "delete_empty_ui": "点第一个空库「删除」→ 列表从 3 行变 2 行",
+  "delete_busy_api": "对 12 首的 real-library DELETE → 409 {\"code\":2,\"message\":\"库里还有 12 首曲目：先删除或迁移后再删库\"}",
+  "server_tests": "61 passed",
+  "docker": "BuildKit 缓存生效：二次构建 cargo 编译 1m43（依赖未重下）"
+}
