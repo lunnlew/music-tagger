@@ -1260,6 +1260,24 @@ async fn api_delete_library(State(st): State<AppState>, AxumPath(id): AxumPath<i
     }
 }
 
+async fn api_embedded_cover(State(st): State<AppState>, AxumPath(id): AxumPath<i64>) -> Response {
+    let path = {
+        let conn = st.db.lock().unwrap();
+        match patches::resolve_path(&conn, id, st.music_dir.as_deref()) {
+            Some(p) => p,
+            None => return api_err(StatusCode::NOT_FOUND, 2, "曲目文件不存在"),
+        }
+    };
+    let p2 = path.clone();
+    let res =
+        tokio::task::spawn_blocking(move || mt_tagger::write::embedded_cover_count(&p2)).await;
+    match res {
+        Ok(Ok(n)) => Json(serde_json::json!({ "cover_front": n })).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
 async fn api_embed_cover(State(st): State<AppState>, AxumPath(id): AxumPath<i64>) -> Response {
     if st.read_only {
         return api_err(StatusCode::FORBIDDEN, 3, "只读模式不允许写音频封面");
@@ -1381,6 +1399,7 @@ pub fn router(state: AppState) -> Router {
                 .delete(api_delete_cover),
         )
         .route("/api/tracks/{id}/cover/embed", post(api_embed_cover))
+        .route("/api/tracks/{id}/cover/embedded", get(api_embedded_cover))
         .route("/api/me", get(api_me))
         .route("/api/sources", get(api_sources_get).put(api_sources_put))
         .route("/api/match", post(api_match))

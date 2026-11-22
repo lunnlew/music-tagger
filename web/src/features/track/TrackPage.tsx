@@ -359,7 +359,11 @@ export function TrackPage() {
                 onClick={async () => {
                   try {
                     const r = await coverApi.embed(raw);
-                    setCoverMsg(`已写入音频封面：${(r.bytes_before / 1024).toFixed(0)} KB → ${(r.bytes_after / 1024).toFixed(0)} KB`);
+                    const v = await coverApi.embedded(raw).catch(() => null);
+                    setCoverMsg(
+                      `已写入音频封面：${(r.bytes_before / 1024).toFixed(0)} KB → ${(r.bytes_after / 1024).toFixed(0)} KB` +
+                        (v ? ` · 校验：内嵌 ${v.cover_front} 张 CoverFront` : ""),
+                    );
                   } catch (e) {
                     setCoverMsg(e instanceof ApiError ? `写入音频失败：HTTP ${e.status}${e.status === 403 ? "（只读模式）" : ""}` : "写入音频失败：后端不可达");
                   }

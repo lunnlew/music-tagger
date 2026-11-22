@@ -52,6 +52,25 @@ impl Default for WriteOptions {
     }
 }
 
+/// 读回音频内嵌的 CoverFront 图片数量（用于写入后校验）。
+pub fn embedded_cover_count(path: &Path) -> Result<usize, WriteError> {
+    use lofty::file::{TaggedFile, TaggedFileExt};
+    use lofty::picture::PictureType;
+    use lofty::probe::Probe;
+
+    let tagged: TaggedFile = Probe::open(path)?.read()?;
+    Ok(tagged
+        .primary_tag()
+        .or_else(|| tagged.first_tag())
+        .map(|t| {
+            t.pictures()
+                .iter()
+                .filter(|p| p.pic_type() == PictureType::CoverFront)
+                .count()
+        })
+        .unwrap_or(0))
+}
+
 /// 把封面写进音频文件的内嵌图片（CoverFront），原子替换；不改变其他标签。
 pub fn set_cover(path: &Path, data: Vec<u8>, mime: &str) -> Result<(), WriteError> {
     use lofty::picture::{MimeType, Picture, PictureType};
@@ -420,8 +439,16 @@ mod tests {
             0x8c, 0x21, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
         ];
         set_cover(&path, png, "image/png").unwrap();
+        assert_eq!(
+            embedded_cover_count(&path).unwrap(),
+            1,
+            "读回应有 1 张 CoverFront"
+        );
         let back: TaggedFile = Probe::open(&path).unwrap().read().unwrap();
-        let tag = back.primary_tag().or_else(|| back.first_tag()).expect("tag");
+        let tag = back
+            .primary_tag()
+            .or_else(|| back.first_tag())
+            .expect("tag");
         assert!(
             tag.pictures()
                 .iter()
