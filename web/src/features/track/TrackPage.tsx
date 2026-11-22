@@ -6,7 +6,7 @@ import { SmartBack } from "../../components/SmartBack";
 import { confirmLeave, installBeforeUnload, setDirty } from "../../guard";
 import { t, useLang } from "../../i18n";
 import { Statusbar } from "../../components/Statusbar";
-import { ApiError, coverApi, tracksApi, type TrackTagsDto } from "../../api/client";
+import { ApiError, coverApi, scrapeApi, tracksApi, type TrackTagsDto } from "../../api/client";
 
 const TRACKS = [
   "01 以父之名",
@@ -106,6 +106,47 @@ export function TrackPage() {
   const [busy, setBusy] = useState(false);
   const [coverVer, setCoverVer] = useState(0);
   const [coverMsg, setCoverMsg] = useState<string | null>(null);
+  // AcoustID 刮削建议（只提案，填入表单后由现有保存流程写入）
+  const [scrape, setScrape] = useState<{
+    busy: boolean;
+    msg: string | null;
+    score: number | null;
+    items: { field: string; from: string | null; to: string }[];
+  }>({ busy: false, msg: null, score: null, items: [] });
+  const runScrape = async () => {
+    setScrape((s) => ({ ...s, busy: true, msg: null }));
+    try {
+      const r = await scrapeApi.propose(raw);
+      if (!r.ok) {
+        setScrape({ busy: false, score: r.score ?? null, items: [], msg: r.message ?? "没有可用建议" });
+        return;
+      }
+      setScrape({
+        busy: false,
+        score: r.acoustid?.score ?? null,
+        items: r.proposals ?? [],
+        msg: (r.proposals ?? []).length === 0 ? "与 MusicBrainz 一致，无需修改" : null,
+      });
+    } catch (e) {
+      setScrape({
+        busy: false,
+        score: null,
+        items: [],
+        msg: e instanceof ApiError ? `查询失败：HTTP ${e.status}` : "查询失败：后端不可达",
+      });
+    }
+  };
+  const applyScrape = () => {
+    const upd: Partial<typeof draft> = {};
+    for (const it of scrape.items) {
+      if (it.field === "title") upd.title = it.to;
+      else if (it.field === "artist") upd.artist = it.to;
+      else if (it.field === "album") upd.album = it.to;
+      else if (it.field === "year") upd.year = it.to;
+    }
+    setDraft((d) => ({ ...d, ...upd }));
+    setScrape((s) => ({ ...s, items: [], msg: "已填入表单，检查后点「保存更改」写入（会生成版本记录）" }));
+  };
   // 封面历史：每次覆盖前服务端会归档上一版，这里列出来可回退
   const coverHist = useQuery({
     queryKey: ["cover-history", raw, coverVer],
@@ -460,6 +501,49 @@ export function TrackPage() {
                     );
                   })}
                 </div>
+              </>
+            )}
+          </div>
+
+          <div className="section-title" style={{ margin: "14px 12px 6px" }}>{t("AcoustID 刮削")}</div>
+          <div style={{ padding: "0 12px" }}>
+            <button
+              className="btn btn-ghost"
+              style={{ width: "100%", justifyContent: "center", height: 28, fontSize: 12 }}
+              onClick={() => void runScrape()}
+              disabled={scrape.busy}
+            >
+              {scrape.busy ? t("查询中…") : t("查询 AcoustID + MusicBrainz")}
+            </button>
+            {scrape.score !== null && (
+              <div className="side-note" style={{ marginTop: 6 }}>
+                {t("AcoustID 置信度")} {(scrape.score * 100).toFixed(1)}%
+              </div>
+            )}
+            {scrape.msg && (
+              <div className="side-note" style={{ marginTop: 6 }}>
+                {scrape.msg}
+              </div>
+            )}
+            {scrape.items.length > 0 && (
+              <>
+                <div className="scrape-list">
+                  {scrape.items.map((it) => (
+                    <div className="scrape-row" key={it.field}>
+                      <span className="scrape-field">{it.field}</span>
+                      <span className="scrape-from">{it.from || "—"}</span>
+                      <span className="scrape-arrow">→</span>
+                      <span className="scrape-to">{it.to}</span>
+                    </div>
+                  ))}
+                </div>
+                <button
+                  className="btn btn-primary"
+                  style={{ width: "100%", justifyContent: "center", height: 28, fontSize: 12, marginTop: 6 }}
+                  onClick={applyScrape}
+                >
+                  {t("填入表单并检查")}
+                </button>
               </>
             )}
           </div>

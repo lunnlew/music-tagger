@@ -726,6 +726,89 @@ struct AcoustidLookupReq {
     force: bool,
 }
 
+/// 单曲提案（供单点与批量共用）。返回 (ok, score, proposals, reason)
+fn propose_one(
+    conn: &rusqlite::Connection,
+    track_id: i64,
+    min_score: f64,
+) -> Result<(bool, Option<f64>, Vec<musicbrainz::Proposal>, Option<String>), String> {
+    let hit = acoustid::lookup(conn, track_id, false)?;
+    if hit.score < min_score {
+        return Ok((
+            false,
+            Some(hit.score),
+            Vec::new(),
+            Some(format!(
+                "AcoustID 置信度 {:.0}% 低于阈值 {:.0}%",
+                hit.score * 100.0,
+                min_score * 100.0
+            )),
+        ));
+    }
+    let Some(recording_id) = hit.recording_id.clone() else {
+        return Ok((false, Some(hit.score), Vec::new(), Some("没有 MusicBrainz recording id".into())));
+    };
+    let mb = musicbrainz::recording(conn, &recording_id)?;
+    let (title, artist, album, year): (Option<String>, Option<String>, Option<String>, Option<i32>) =
+        conn.query_row(
+            "SELECT title, artist, album, year FROM tag WHERE track_id = ?1",
+            params![track_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap_or((None, None, None, None));
+    let props = musicbrainz::proposals(
+        &mb,
+        title.as_deref(),
+        artist.as_deref(),
+        album.as_deref(),
+        year,
+    );
+    Ok((true, Some(hit.score), props, None))
+}
+
+/// 批量提案：只读，返回每首的建议；写入由前端逐首走补丁接口（带版本记录）。
+async fn api_scrape_batch(
+    State(st): State<AppState>,
+    Json(req): Json<BatchProposeReq>,
+) -> Response {
+    const MAX: usize = 10;
+    let ids: Vec<i64> = req.track_ids.into_iter().take(MAX).collect();
+    if ids.is_empty() {
+        return api_err(StatusCode::BAD_REQUEST, 2, "没有选中曲目");
+    }
+    let db = st.db.clone();
+    let min_score = req.min_score.unwrap_or(0.85);
+    let out = tokio::task::spawn_blocking(move || {
+        let conn = db.lock().unwrap();
+        let mut items = Vec::new();
+        for id in ids {
+            match propose_one(&conn, id, min_score) {
+                Ok((ok, score, props, reason)) => items.push(serde_json::json!({
+                    "track_id": id, "ok": ok, "score": score,
+                    "proposals": props, "reason": reason,
+                })),
+                Err(e) => items.push(serde_json::json!({
+                    "track_id": id, "ok": false, "score": null,
+                    "proposals": [], "reason": e,
+                })),
+            }
+        }
+        items
+    })
+    .await;
+    match out {
+        Ok(items) => Json(serde_json::json!({ "items": items, "limit": MAX })).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct BatchProposeReq {
+    track_ids: Vec<i64>,
+    #[serde(default)]
+    min_score: Option<f64>,
+}
+
 #[derive(Debug, Deserialize)]
 struct ProposeReq {
     track_id: i64,
@@ -736,49 +819,18 @@ struct ProposeReq {
 
 /// 刮削提案：AcoustID 查录音 → MusicBrainz 取元数据 → 与本地标签比对出建议。
 /// 只读，不写标签；确认由单曲页的现有补丁流程完成。
-async fn api_scrape_propose(State(st): State<AppState>, Json(req): Json<ProposeReq>) -> Response {
-    let min_score = req.min_score.unwrap_or(0.85);
+async fn api_scrape_propose(
+    State(st): State<AppState>,
+    Json(req): Json<ProposeReq>,
+) -> Response {
     let db = st.db.clone();
     let track_id = req.track_id;
-    let out = tokio::task::spawn_blocking(move || -> Result<serde_json::Value, String> {
+    let min_score = req.min_score.unwrap_or(0.85);
+    let out = tokio::task::spawn_blocking(move || {
         let conn = db.lock().unwrap();
-        // 1) AcoustID（带缓存/限流）
-        let hit = acoustid::lookup(&conn, track_id, false)?;
-        if hit.score < min_score {
-            return Ok(serde_json::json!({
-                "ok": false,
-                "reason": "low_score",
-                "score": hit.score,
-                "message": format!("AcoustID 置信度 {:.0}% 低于阈值 {:.0}%，不建议自动采用", hit.score * 100.0, min_score * 100.0),
-            }));
-        }
-        let recording_id = hit.recording_id.clone().ok_or_else(|| {
-            "AcoustID 匹配到了录音，但没有返回 MusicBrainz recording id".to_string()
-        })?;
-        // 2) MusicBrainz（带缓存/限流）
-        let mb = musicbrainz::recording(&conn, &recording_id)?;
-        // 3) 与本地标签比对
-        let (title, artist, album, year): (Option<String>, Option<String>, Option<String>, Option<i32>) =
-            conn.query_row(
-                "SELECT title, artist, album, year FROM tag WHERE track_id = ?1",
-                params![track_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .unwrap_or((None, None, None, None));
-        let props = musicbrainz::proposals(
-            &mb,
-            title.as_deref(),
-            artist.as_deref(),
-            album.as_deref(),
-            year,
-        );
-        Ok(serde_json::json!({
-            "ok": true,
-            "acoustid": { "id": hit.acoustid_id, "score": hit.score },
-            "recording_id": mb.recording_id,
-            "musicbrainz": { "title": mb.title, "artist": mb.artist, "album": mb.album, "year": mb.year },
-            "proposals": props,
-            "changed": !props.is_empty(),
+        let (ok, score, props, reason) = propose_one(&conn, track_id, min_score)?;
+        Ok::<_, String>(serde_json::json!({
+            "ok": ok, "score": score, "proposals": props, "reason": reason,
         }))
     })
     .await;
@@ -788,7 +840,6 @@ async fn api_scrape_propose(State(st): State<AppState>, Json(req): Json<ProposeR
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     }
 }
-
 async fn api_acoustid_lookup(
     State(st): State<AppState>,
     Json(req): Json<AcoustidLookupReq>,
@@ -2147,6 +2198,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/acoustid/lookup", post(api_acoustid_lookup))
         .route("/api/scrape/propose", post(api_scrape_propose))
+        .route("/api/scrape/batch", post(api_scrape_batch))
         .route("/api/logs", get(api_logs))
         .route("/api/fingerprint/state", get(api_fp_state))
         .route("/api/fingerprint/scan", post(api_fp_rescan))

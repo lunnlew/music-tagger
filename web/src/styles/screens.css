@@ -666,3 +666,18 @@
   .log-row { grid-template-columns: 60px 44px minmax(0, 1fr); }
   .log-target { display: none; }
 }
+/* 音橱 · 刮削建议 */
+.scrape-list { display: grid; gap: 4px; margin-top: 8px; }
+.scrape-row {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr) 12px minmax(0, 1fr);
+  gap: 6px; align-items: baseline;
+  padding: 4px 8px;
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  font-size: var(--t-xs);
+}
+.scrape-field { color: var(--muted); }
+.scrape-from { color: var(--muted); text-decoration: line-through; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scrape-arrow { color: var(--primary); text-align: center; }
+.scrape-to { color: var(--text); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

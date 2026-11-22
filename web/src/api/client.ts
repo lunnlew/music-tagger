@@ -553,6 +553,24 @@ export const reviewApi = {
     }),
 };
 
+export const scrapeApi = {
+  propose: (trackId: number, minScore?: number) =>
+    api<{
+      ok: boolean;
+      reason?: string;
+      message?: string;
+      score?: number;
+      acoustid?: { id: string; score: number };
+      recording_id?: string;
+      musicbrainz?: { title: string | null; artist: string | null; album: string | null; year: number | null };
+      proposals?: { field: string; from: string | null; to: string; source: string }[];
+      changed?: boolean;
+    }>("/api/scrape/propose", {
+      method: "POST",
+      body: JSON.stringify({ track_id: trackId, min_score: minScore }),
+    }),
+};
+
 export const logsApi = {
   tail: (lines = 300) =>
     api<{ file: string | null; lines: string[]; note?: string }>(`/api/logs?lines=${lines}`),
