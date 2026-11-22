@@ -1,26 +1,9 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { reviewApi } from "../../api/client";
 import { Appbar } from "../../components/Appbar";
 import { Statusbar } from "../../components/Statusbar";
-
-const QUEUE: [string, string, string, string][] = [
-  ["p1", "叶惠美", "11", "周杰伦 · 对齐不唯一"],
-  ["p1", "寓言", "10", "王菲 · 多源分歧"],
-  ["p2", "范特西", "10", "周杰伦 · 字段冲突 3 处"],
-  ["p2", "In Rainbows", "10", "Radiohead · 年份冲突"],
-  ["p3", "后青春期的诗", "12", "五月天 · 置信度 0.86"],
-  ["p3", "怪我更爱我自己", "1", "陈奕迅 · 仅标题命中"],
-  ["p4", "抽检样本", "12", "随机抽取 · 请确认无误"],
-];
-
-const BARS: [string, number, number, boolean?][] = [
-  ["标题", 94, 0.94],
-  ["艺术家", 100, 1.0],
-  ["时长", 62, 0.62, true],
-  ["轨号", 90, 0.9],
-  ["年份", 80, 0.8],
-];
 
 /** 人工复核（对照 design/review.html）。 */
 export function ReviewPage() {
@@ -29,13 +12,23 @@ export function ReviewPage() {
   const q = useQuery({ queryKey: ["review"], queryFn: reviewApi.get, retry: 1 });
   const open = q.data?.open ?? 0;
   const qc = useQueryClient();
-  const liveItem = q.data?.items?.[Math.min(idx, Math.max((q.data?.items?.length ?? 1) - 1, 0))];
+  const [kindFilter, setKindFilter] = useState<"all" | "conflict" | "sampling">("all");
+  const allItems = q.data?.items ?? [];
+  const list = allItems.filter((it) =>
+    kindFilter === "all" ? true : kindFilter === "conflict" ? it.kind.includes("conflict") || it.kind.includes("冲突") : it.kind.includes("sampling") || it.kind.includes("抽检"),
+  );
+  const safeIdx = Math.min(idx, Math.max(list.length - 1, 0));
+  const liveItem = list[safeIdx];
 
   /// 真实采纳/拒绝：live 模式下调用 /api/review/{id}/resolve 并刷新队列
   const act = (kind: "accept" | "reject" | "skip") => {
-    if (!liveItem || kind === "skip") {
-      setLast(kind === "accept" ? "已接受 · 生成一条版本记录" : kind === "reject" ? "已拒绝" : "已跳过");
-      if (kind === "skip") setIdx((i) => Math.min(i + 1, Math.max((q.data?.items?.length ?? QUEUE.length) - 1, 0)));
+    if (!liveItem) {
+      setLast(kind === "skip" ? "已跳过（队列为空）" : "队列为空，没有可处理的项");
+      return;
+    }
+    if (kind === "skip") {
+      setLast("已跳过");
+      setIdx((i) => Math.min(i + 1, Math.max(list.length - 1, 0)));
       return;
     }
     const state = kind === "accept" ? "done" : "dismissed";
@@ -52,7 +45,7 @@ export function ReviewPage() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const k = e.key.toLowerCase();
-      if (k === "j") setIdx((i) => Math.min(i + 1, Math.max((q.data?.items?.length ?? QUEUE.length) - 1, 0)));
+      if (k === "j") setIdx((i) => Math.min(i + 1, Math.max(list.length - 1, 0)));
       else if (k === "k") setIdx((i) => Math.max(i - 1, 0));
       else if (k === "a") act("accept");
       else if (k === "r") act("reject");
@@ -77,7 +70,7 @@ export function ReviewPage() {
           复核队列
         </div>
         <span className="hide-mobile" style={{ fontSize: "var(--t-xs)", color: "var(--muted)" }}>
-          {q.data ? `第 ${Math.min(idx + 1, QUEUE.length)} 张 / 待处理 ${open}` : "第 6 张 / 共 87"}
+          {`第 ${list.length ? Math.min(safeIdx + 1, list.length) : 0} / ${list.length} 张 · 待处理 ${open}`}
         </span>
         <div className="spacer" />
         <button className="btn btn-subtle hide-mobile" onClick={() => setIdx((i) => Math.max(i - 1, 0))}>
@@ -87,7 +80,7 @@ export function ReviewPage() {
           上一张
         </button>
         <button className="btn btn-ghost" onClick={() => act("skip")}>跳过</button>
-        <button className="btn btn-ghost" onClick={() => setIdx((i) => Math.min(i + 1, Math.max((q.data?.items?.length ?? 1) - 1, 0)))}>
+        <button className="btn btn-ghost" onClick={() => setIdx((i) => Math.min(i + 1, Math.max(list.length - 1, 0)))}>
           下一个
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
             <path d="m10 6 6 6-6 6" />
@@ -96,35 +89,42 @@ export function ReviewPage() {
       </Appbar>
 
       <div className="mchips">
-        <button className="chip active">全部 87</button>
-        <button className="chip">冲突 12</button>
-        <button className="chip">抽检 12</button>
+        <button className={`chip${kindFilter === "all" ? " active" : ""}`} onClick={() => { setKindFilter("all"); setIdx(0); }}>全部 {allItems.length}</button>
+        <button className={`chip${kindFilter === "conflict" ? " active" : ""}`} onClick={() => { setKindFilter("conflict"); setIdx(0); }}>冲突 {allItems.filter((i) => i.kind.includes("conflict") || i.kind.includes("冲突")).length}</button>
+        <button className={`chip${kindFilter === "sampling" ? " active" : ""}`} onClick={() => { setKindFilter("sampling"); setIdx(0); }}>抽检 {allItems.filter((i) => i.kind.includes("sampling") || i.kind.includes("抽检")).length}</button>
       </div>
 
       <div className="shell shell-review">
-        <aside className="panel">
+                <aside className="panel">
           <div style={{ padding: "10px 12px 6px", display: "flex", gap: 6 }}>
-            <button className="chip active">全部 87</button>
-            <button className="chip">冲突 12</button>
-            <button className="chip">抽检 12</button>
+            <button className={`chip${kindFilter === "all" ? " active" : ""}`} onClick={() => { setKindFilter("all"); setIdx(0); }}>全部 {allItems.length}</button>
+            <button className={`chip${kindFilter === "conflict" ? " active" : ""}`} onClick={() => { setKindFilter("conflict"); setIdx(0); }}>
+              冲突 {allItems.filter((i) => i.kind.includes("conflict") || i.kind.includes("冲突")).length}
+            </button>
+            <button className={`chip${kindFilter === "sampling" ? " active" : ""}`} onClick={() => { setKindFilter("sampling"); setIdx(0); }}>
+              抽检 {allItems.filter((i) => i.kind.includes("sampling") || i.kind.includes("抽检")).length}
+            </button>
           </div>
           <div className="queue">
-            {QUEUE.map(([sev, title, n, meta], i) => (
+            {list.length === 0 && (
+              <div className="side-note" style={{ margin: 12 }}>队列为空。匹配/写入产生冲突后会出现在这里。</div>
+            )}
+            {list.map((it, i) => (
               <a
-                className={`queue-item${i === idx ? " active" : ""}`}
+                className={`queue-item${i === safeIdx ? " active" : ""}`}
                 href="/review"
-                key={title}
+                key={it.id}
                 onClick={(e) => {
                   e.preventDefault();
                   setIdx(i);
                 }}
               >
                 <div className="q-top">
-                  <span className={`q-sev ${sev}`} />
-                  <span className="q-title">{title}</span>
-                  <span className="q-count">{n}</span>
+                  <span className="q-sev warn" />
+                  <span className="q-title">#{it.track_id} · {it.kind}</span>
+                  <span className="q-count">{it.state}</span>
                 </div>
-                <div className="q-meta">{meta}</div>
+                <div className="q-meta">{it.reason ?? "无原因说明"}</div>
               </a>
             ))}
           </div>
@@ -162,51 +162,18 @@ export function ReviewPage() {
           </div>
         </main>
 
-        <aside className="panel" style={{ overflow: "auto" }}>
-          <div className="section-title" style={{ margin: "12px 12px 6px" }}>打分构成</div>
-          <div className="bars">
-            {BARS.map(([label, w, v, low]) => (
-              <div className={`bar-row${low ? " low" : ""}`} key={label}>
-                <span className="lb">{label}</span>
-                <span className="bar-track">
-                  <i className="bar-fill" style={{ width: `${w}%` }} />
-                </span>
-                <span className="val">{v.toFixed(2)}</span>
-              </div>
-            ))}
-          </div>
-
-          <div className="section-title" style={{ margin: "0 12px 6px" }}>换候选</div>
+                <aside className="panel" style={{ overflow: "auto" }}>
+          <div className="section-title" style={{ margin: "14px 12px 8px" }}>队列概览</div>
           <div style={{ padding: "0 12px" }}>
-            <div className="cand active">
-              <span className="name">叶惠美 — 周杰伦</span>
-              <span className="score">91</span>
-              <span className="from">MusicBrainz · 2003 · 11 首</span>
-            </div>
-            <div className="cand">
-              <span className="name">叶惠美 (2003)</span>
-              <span className="score">87</span>
-              <span className="from">网易云音乐 · 2 首时长差 9s</span>
-            </div>
+            <div className="kv"><span>待处理</span><b>{q.data?.open ?? 0}</b></div>
+            <div className="kv"><span>每日预算</span><b>{q.data?.budget ?? "—"}</b></div>
+            <div className="kv"><span>超出预算</span><b>{q.data?.over_budget ? "是" : "否"}</b></div>
+            <div className="kv"><span>当前项</span><b>{liveItem ? `#${liveItem.id}` : "—"}</b></div>
           </div>
-
-          <div className="section-title" style={{ margin: "16px 12px 6px" }}>这次操作的影响</div>
-          <div style={{ padding: "0 12px" }}>
-            <div className="kv"><span>影响曲目</span><b>11 首</b></div>
-            <div className="kv"><span>字段变更</span><b>3 项 / 首</b></div>
-            <div className="kv"><span>可回退</span><b>是</b></div>
-          </div>
-
-          <div className="actions panel-actions" style={{ padding: "0 12px" }}>
-            <button className="btn btn-primary" onClick={() => act("accept")}>
-              接受全部 11 首
-            </button>
-            <button className="btn btn-ghost" onClick={() => act("accept")}>只应用勾选项</button>
-            <button className="btn btn-subtle" onClick={() => act("reject")}>忽略此类问题</button>
-          </div>
-
-          <div className="side-note" style={{ marginTop: 12 }}>
-            接受后会生成一条版本记录，可随时在「历史」里回退。
+          <div className="section-title" style={{ margin: "14px 12px 6px" }}>操作</div>
+          <div style={{ padding: "0 12px", display: "flex", flexDirection: "column", gap: 8 }}>
+            <Link className="btn btn-ghost" to={liveItem ? `/match?track=${liveItem.track_id}` : "/match"}>去匹配页看候选</Link>
+            <Link className="btn btn-ghost" to={`/track/${liveItem?.track_id ?? 0}`}>打开曲目编辑</Link>
           </div>
         </aside>
       </div>
@@ -221,7 +188,7 @@ export function ReviewPage() {
         left={
           <>
             <span>
-              队列 <b>87</b> 张待确认
+              队列 <b>{open}</b> 张待确认
             </span>
             <span className="sep" />
             <span>{last || "今日已处理 34 张 · 命中率 72%"}</span>
