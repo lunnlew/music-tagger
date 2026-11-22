@@ -238,6 +238,12 @@ fn scan_inner(
     // 并行后单文件 I/O 成本 ≈ (stat + read) / 并发度。
     if !pending.is_empty() {
         let threads = scan_read_threads();
+        // MT_SCAN_NO_PROBE=1：只 stat 不读标签。SMB 上读标签是主要成本
+        // （单文件 open+读 86ms），10 万首首扫要按小时算。快速模式先把文件
+        // 入库，标签/时长交给后续后台任务补。
+        let no_probe = std::env::var("MT_SCAN_NO_PROBE")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
         let next = std::sync::atomic::AtomicUsize::new(0);
         let mut outcomes: Vec<Option<Outcome>> = (0..pending.len()).map(|_| None).collect();
 
@@ -255,7 +261,14 @@ fn scan_inner(
                             break;
                         }
                         let item = &pending[i];
-                        local.push((i, read_one(&item.path, &item.key, previous)));
+                        local.push((
+                            i,
+                            if no_probe {
+                                read_meta_only(&item.path)
+                            } else {
+                                read_one(&item.path, &item.key, previous)
+                            },
+                        ));
                     }
                     local
                 }));
@@ -370,6 +383,23 @@ fn read_one(path: &Path, key: &str, previous: &HashMap<String, (u64, i64)>) -> O
 }
 
 /// 并行 stat/读标签的线程数：SMB 上 4-8 最佳（实测收益 3.6x~11x 后趋于平台）。
+/// 快速模式：只取 size/mtime，不解析音频标签。
+fn read_meta_only(path: &std::path::Path) -> Outcome {
+    match std::fs::metadata(path) {
+        Ok(m) => {
+            let size = m.len();
+            let mtime = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            Outcome::NoTag { size, mtime }
+        }
+        Err(_) => Outcome::NoTag { size: 0, mtime: 0 },
+    }
+}
+
 fn scan_read_threads() -> usize {
     std::env::var("MT_SCAN_READ_THREADS")
         .ok()
