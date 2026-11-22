@@ -3388,8 +3388,9 @@ pub async fn run_server(
                         "SELECT t.id, r.path, t.rel_path FROM track t
                          JOIN library_root r ON r.library_id = t.library_id
                          LEFT JOIN tag g ON g.track_id = t.id
-                         WHERE g.track_id IS NULL
-                            OR coalesce(g.extras_json,'') LIKE '%InferredFrom%'
+                         WHERE (g.track_id IS NULL
+                                OR coalesce(g.extras_json,'') LIKE '%InferredFrom%')
+                           AND coalesce(g.extras_json,'') NOT LIKE '%UnreadableFormat%'
                          ORDER BY t.id LIMIT 256",
                     ) else {
                         continue;
@@ -3411,6 +3412,7 @@ pub async fn run_server(
 
                 let failed: std::sync::Mutex<Vec<i64>> = std::sync::Mutex::new(Vec::new());
                 let okc = std::sync::atomic::AtomicUsize::new(0);
+                let logged = std::sync::atomic::AtomicUsize::new(0);
                 std::thread::scope(|sc| {
                     for k in 0..threads {
                         let wdb = wdb.clone();
@@ -3421,6 +3423,7 @@ pub async fn run_server(
                         }
                         let failed = &failed;
                         let okc = &okc;
+                        let logged = &logged;
                         sc.spawn(move || {
                             // 并发迁移会撞 SQLITE_BUSY：重试几次，失败就退出去下一轮
                             let mut conn = None;
@@ -3451,7 +3454,26 @@ pub async fn run_server(
                                             tracing::warn!(track_id = id, error = %e, "tag backfill upsert failed");
                                         }
                                     }
-                                    Err(_) => failed.lock().unwrap().push(id),
+                                    Err(e) => {
+                                        // 只打前几条，避免刷屏；没有错误文本就没法定性
+                                        if logged.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 3 {
+                                            tracing::warn!(
+                                                track_id = id,
+                                                path = %path.display(),
+                                                error = %e,
+                                                "tag backfill read failed"
+                                            );
+                                        }
+                                        // 该文件的格式 lofty 读不了（整批 wma 常见）：
+                                        // 用推断标签兜底并打标记，下一轮不再反复读它
+                                        let mut t = crate::scanim::inferred_tags(&rel);
+                                        t.extras.insert(
+                                            "UnreadableFormat".to_string(),
+                                            e.to_string(),
+                                        );
+                                        let _ = crate::scanim::upsert_tag(&conn, id, &t);
+                                        failed.lock().unwrap().push(id)
+                                    }
                                 }
                             }
                         });
