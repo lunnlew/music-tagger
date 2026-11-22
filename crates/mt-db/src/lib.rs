@@ -37,9 +37,16 @@ pub fn open(path: impl AsRef<Path>) -> Result<Connection, DbError> {
     }
     let conn = Connection::open(path)?;
     conn.busy_timeout(Duration::from_secs(5))?;
+    // journal_mode 只在不是 WAL 时才设置：设置它会取排他锁，
+    // 每个新连接都执行一次会在并发下互相等待（实测把接口拖到 20 秒超时）。
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .unwrap_or_default();
+    if !mode.eq_ignore_ascii_case("wal") {
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+    }
     conn.execute_batch(
-        "PRAGMA journal_mode = WAL;
-         PRAGMA synchronous = NORMAL;
+        "PRAGMA synchronous = NORMAL;
          PRAGMA foreign_keys = ON;
          PRAGMA temp_store = MEMORY;",
     )?;
