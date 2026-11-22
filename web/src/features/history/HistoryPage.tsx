@@ -81,9 +81,9 @@ export function HistoryPage() {
       <div className="shell shell-review">
         <aside className="panel">
           <div className="side-scroll">
-            <div className="side-title">{live ? t("曲目 #{n}", lang).replace("{n}", String(trackId)) : "—"}</div>
+            <div className="side-title">{live ? t("曲目 #{n}", { n: trackId }) : "—"}</div>
             {live ? (
-              <div className="nav-item active">曲目 #{trackId}<span className="count">{items.length}</span></div>
+              <div className="nav-item active">{t("曲目 #{n}", { n: trackId })}<span className="count">{items.length}</span></div>
             ) : (
               <div className="side-note" style={{ margin: 8 }}>{t("从曲库打开一首曲目再查看历史版本。", lang)}</div>
             )}
@@ -135,7 +135,7 @@ export function HistoryPage() {
             {live
               ? chosen
                 ? t("选中版本：V-{id} · {ts}（{m} 个字段与当前不同）", { id: chosen.id, ts: fmtTs(chosen.created_at), m: changed.length })
-                : "该曲目还没有版本记录"
+                : t("该曲目还没有版本记录")
               : "未选择曲目"}
           </div>
 
@@ -189,7 +189,7 @@ export function HistoryPage() {
 
             {msg && <div className="err-banner" style={{ marginTop: 8 }}>{msg}</div>}
 
-            <div className="kv"><span>{t("影响")}</span><b>1 首 · {live ? `${changed.length} 个字段` : "3 个字段"}</b></div>
+            <div className="kv"><span>{t("影响")}</span><b>{t("{n} 首", { n: 1 })} · {live ? t("{n} 个字段", { n: changed.length }) : "—"}</b></div>
             <div className="kv"><span>{t("文件快照")}</span><b style={{ color: "var(--success)" }}>{t("可用")}</b></div>
             <div className="kv"><span>{t("操作后")}</span><b>{t("新增一条记录，不删历史")}</b></div>
           </div>
@@ -210,10 +210,10 @@ export function HistoryPage() {
         left={
           <>
             <span className="hide-sm">
-              {live ? `共 ${items.length} 个版本` : "保留 20 个版本/首 · 最早可追溯 2026-10-01"}
+              {live ? t("共 {n} 个版本", { n: items.length }) : t("保留 20 个版本/首 · 最早可追溯 2026-10-01")}
             </span>
             <span className="sep" />
-            <span className="hide-sm">{live ? `曲目 #${trackId}` : "当前版本 V-1024"}</span>
+            <span className="hide-sm">{live ? t("曲目 #{n}", { n: trackId }) : "—"}</span>
           </>
         }
         right={<a className="link" href="/jobs">{t("任务中心 →")}</a>}

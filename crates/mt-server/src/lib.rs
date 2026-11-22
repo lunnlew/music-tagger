@@ -858,6 +858,8 @@ async fn api_scan(State(st): State<AppState>, Json(req): Json<ScanReq>) -> Respo
     if roots.is_empty() {
         return api_err(StatusCode::BAD_REQUEST, 2, "没有可扫描的根目录");
     }
+    // 释放读根目录用的连接锁：下面还要再锁一次（std Mutex 不可重入）
+    drop(conn);
     // 建任务行，交给后台线程跑；前端轮询 /api/jobs/{id} 看进度，可取消
     let job_id: i64 = {
         let conn = st.db.lock().unwrap();

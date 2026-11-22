@@ -82,7 +82,7 @@ export function DuplicatesPage() {
 
         <main className="panel panel-solid" style={{ display: "flex", flexDirection: "column", overflow: "auto" }}>
           <div className="report-head">
-            <h1>{live && cur ? `${cur.title} · ${cur.count} 个版本` : "以父之名 · 2 个版本"}</h1>
+            <h1>{live && cur ? t("{title} · {n} 个版本", { title: cur.title, n: cur.count }) : t("没有重复组")}</h1>
             <div className="meta">
               {live && cur
                 ? t("元数据候选组（待音频指纹确认）· {artist} · 合计 {size} MB", { artist: cur.artist || t("未知艺术家"), size: (cur.total_bytes / 1048576).toFixed(1) })
@@ -147,7 +147,7 @@ export function DuplicatesPage() {
       <Statusbar
         left={
           <>
-            <span>{live ? `${Math.min(sel + 1, groups.length)} / 共 ${groups.length} 组` : "第 1 组 / 共 34 组"}</span>
+            <span>{live ? t("{a} / 共 {b} 组", { a: Math.min(sel + 1, groups.length), b: groups.length }) : "0 / 0"}</span>
             <span className="sep" />
             <span className="hide-sm">{t("按标题+艺术家判定，不看文件名", lang)}</span>
           </>

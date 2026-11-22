@@ -741,3 +741,19 @@ Object.assign(EN, {
   "条版本历史": "versions",
   "删除先进回收区，保留 30 天": "Deletions go to trash for 30 days"
 });
+
+Object.assign(EN, {
+  "M3U8 歌单": "M3U8 playlist",
+  ".mtlib 库迁移": ".mtlib migration",
+  "{title} · {n} 个版本": "{title} · {n} versions",
+  "{a} / 共 {b} 组": "{a} / {b} groups",
+  "共 {n} 个版本": "{n} versions total",
+  "该曲目还没有版本记录": "No versions recorded for this track",
+  "1 首 ·": "1 track ·"
+});
+
+Object.assign(EN, {
+  "曲目 #{n}": "Track #{n}",
+  "{n} 个字段": "{n} fields",
+  "{n} 首": "{n} tracks"
+});
