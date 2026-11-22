@@ -198,6 +198,17 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
         _ => None,
     };
     let smart_sql = smart_clause.unwrap_or("");
+    // trigram 索引对 1–2 个字无效：短词回落 LIKE，长词走 FTS MATCH。
+    // 在 Rust 侧决定，避免把分支写进 SQL 让查询计划退化（实测慢 5 倍）。
+    let search_sql = if like
+        .as_deref()
+        .map(|l| l.trim_matches('%').chars().count() >= 3)
+        .unwrap_or(true)
+    {
+        "t.id IN (SELECT track_id FROM track_fts WHERE track_fts MATCH trim(?2, '%'))"
+    } else {
+        "(g.title LIKE ?2 ESCAPE '\\' OR g.artist LIKE ?2 ESCAPE '\\' OR g.album LIKE ?2 ESCAPE '\\' OR t.rel_path LIKE ?2 ESCAPE '\\')"
+    };
     // keyset 分页：仅对 id 序生效（默认顺序与「最近导入」都以 id 为最后一级键）
     let after_id = q.after.unwrap_or(0) as i64;
     let going_desc = q.dir.as_deref() == Some("desc");
@@ -241,18 +252,7 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
                  NOT EXISTS (SELECT 1 FROM preference p WHERE p.key = 'scrape.prop.' || t.id)
                  AND NOT EXISTS (SELECT 1 FROM acoustid_cache c WHERE c.track_id = t.id AND c.status = 'hit')
                ))
-           AND (?2 IS NULL OR (
-                CASE WHEN length(trim(?2, '%')) < 3
-                  THEN t.id IN (
-                    SELECT track_id FROM track_fts
-                    WHERE title LIKE ?2 ESCAPE '\\'
-                       OR artist LIKE ?2 ESCAPE '\\'
-                       OR album LIKE ?2 ESCAPE '\\'
-                       OR rel_path LIKE ?2 ESCAPE '\\')
-                  ELSE t.id IN (
-                    SELECT track_id FROM track_fts
-                    WHERE track_fts MATCH trim(?2, '%'))
-                END))
+           AND (?2 IS NULL OR {search_sql})
          {smart_sql}
          {keyset}"
     );
@@ -277,18 +277,7 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
                  NOT EXISTS (SELECT 1 FROM preference p WHERE p.key = 'scrape.prop.' || t.id)
                  AND NOT EXISTS (SELECT 1 FROM acoustid_cache c WHERE c.track_id = t.id AND c.status = 'hit')
                ))
-           AND (?2 IS NULL OR (
-                CASE WHEN length(trim(?2, '%')) < 3
-                  THEN t.id IN (
-                    SELECT track_id FROM track_fts
-                    WHERE title LIKE ?2 ESCAPE '\\'
-                       OR artist LIKE ?2 ESCAPE '\\'
-                       OR album LIKE ?2 ESCAPE '\\'
-                       OR rel_path LIKE ?2 ESCAPE '\\')
-                  ELSE t.id IN (
-                    SELECT track_id FROM track_fts
-                    WHERE track_fts MATCH trim(?2, '%'))
-                END))
+           AND (?2 IS NULL OR {search_sql})
          {smart_sql}
          {keyset}
          ORDER BY {order_clause}
