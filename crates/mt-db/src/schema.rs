@@ -7,7 +7,7 @@
 
 use rusqlite::Connection;
 
-pub const LATEST: i32 = 7;
+pub const LATEST: i32 = 8;
 
 fn migrations() -> Vec<&'static str> {
     vec![
@@ -18,6 +18,7 @@ fn migrations() -> Vec<&'static str> {
         M5_TAG_IDS,
         M6_FINGERPRINT,
         M7_ACOUSTID_CACHE,
+        M8_FP_COMPRESSED,
     ]
 }
 
@@ -198,6 +199,12 @@ CREATE TABLE IF NOT EXISTS acoustid_cache (
   payload TEXT,
   fetched_at INTEGER NOT NULL DEFAULT (unixepoch())
 );
+"#;
+
+/// AcoustID 只接受 fpcalc 的压缩格式指纹；本地比对需要 raw。
+/// 两个都存下来，查询时就不必再读音频文件。
+const M8_FP_COMPRESSED: &str = r#"
+ALTER TABLE fingerprint ADD COLUMN fp_compressed TEXT;
 "#;
 
 #[derive(Debug, thiserror::Error)]

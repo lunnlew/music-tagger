@@ -145,6 +145,20 @@ fn track_path(
 /// 调标准实现 `fpcalc`（Chromaprint）算声学指纹。
 /// 输出是官方 raw 指纹（u32 序列），可与 AcoustID 生态、以及文件里自带的
 /// ACOUSTID_FINGERPRINT 互通，汉明距离比对即「同一录音」。
+/// 压缩格式指纹（AcoustID 查询用）；与 raw 一起在后台算好，避免查询时读文件
+fn chromaprint_compressed(path: &Path) -> Option<String> {
+    let out = std::process::Command::new("fpcalc")
+        .arg("-json")
+        .arg(path)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    v.get("fingerprint")?.as_str().map(|s| s.trim().to_string())
+}
+
 fn chromaprint_fp(path: &Path) -> Option<(String, i64, i64)> {
     let out = std::process::Command::new("fpcalc")
         .args(["-raw", "-json"])
@@ -208,11 +222,13 @@ pub fn run_batch(
     for id in ids {
         // 1) 标准 Chromaprint（fpcalc）→ 2) 内嵌 AcoustID → 3) 内容指纹兜底
         let path = track_path(&tx, id, music_dir).map(|(_, p)| p);
+        let mut compressed: Option<String> = None;
         let (kind, fp, size) = match path.as_deref().filter(|p| p.exists()) {
             Some(p) => match chromaprint_fp(p) {
                 Some((fp, words, dur)) => {
                     let _ = words;
                     let _ = dur;
+                    compressed = chromaprint_compressed(p);
                     ("chromaprint", fp, 0u64)
                 }
                 None => match tag_fingerprint(&tx, id) {
@@ -236,12 +252,13 @@ pub fn run_batch(
             _ => "missing",
         };
         tx.execute(
-            "INSERT INTO fingerprint (track_id, kind, fp, source_bytes, computed_at)
-             VALUES (?1, ?2, ?3, ?4, unixepoch())
+            "INSERT INTO fingerprint (track_id, kind, fp, fp_compressed, source_bytes, computed_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, unixepoch())
              ON CONFLICT(track_id) DO UPDATE SET
                kind = excluded.kind, fp = excluded.fp,
+               fp_compressed = COALESCE(excluded.fp_compressed, fingerprint.fp_compressed),
                source_bytes = excluded.source_bytes, computed_at = excluded.computed_at",
-            params![id, kind, fp, size as i64],
+            params![id, kind, fp, compressed, size as i64],
         )?;
         tx.execute(
             "UPDATE track SET fp_status = ?2 WHERE id = ?1",

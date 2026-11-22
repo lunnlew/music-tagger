@@ -3,6 +3,8 @@
 //! 需要用户在设置里填 API key（https://acoustid.org/new-application 免费申请）。
 //! 未配置 key 时不发请求，直接返回明确原因，避免用户以为是"没匹配到"。
 
+use std::path::Path;
+
 use rusqlite::{Connection, params};
 
 pub const KEY_ENABLED: &str = "acoustid.enabled";
@@ -322,6 +324,39 @@ pub fn store_result(
     set_pref(conn, &result_key(track_id), &raw)
 }
 
+/// AcoustID 的 fingerprint 参数只接受 fpcalc 默认输出的「压缩」格式，
+/// 不接受 -raw 的整数序列（会返回 invalid fingerprint）。
+/// 所以查询时对文件重跑一次 fpcalc（不带 -raw）。
+fn fpcalc_compressed(path: &Path) -> Option<String> {
+    let out = std::process::Command::new("fpcalc")
+        .arg("-json")
+        .arg(path)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    let fp = v.get("fingerprint")?.as_str()?.trim().to_string();
+    if fp.len() < 16 {
+        return None;
+    }
+    Some(fp)
+}
+
+/// 曲目文件绝对路径（用于现场跑 fpcalc）
+fn track_file(conn: &Connection, track_id: i64) -> Option<std::path::PathBuf> {
+    let (rel, base): (String, String) = conn
+        .query_row(
+            "SELECT t.rel_path, l.base_dir FROM track t JOIN library l ON l.id = t.library_id
+             WHERE t.id = ?1",
+            params![track_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok()?;
+    Some(std::path::Path::new(&base).join(rel))
+}
+
 /// 查一次 AcoustID（带本地缓存与限流）。返回 Err 时带上人能看懂的原因。
 pub fn lookup(conn: &Connection, track_id: i64, force: bool) -> Result<LookupResult, String> {
     let cfg = load(conn);
@@ -376,6 +411,20 @@ pub fn lookup(conn: &Connection, track_id: i64, force: bool) -> Result<LookupRes
     }
 
     // 2) 真正请求（全局限流，防止把配额打光）
+    // 压缩指纹在后台任务里已经算好并入库，这里只读，不再读音频文件
+    let compressed: String = conn
+        .query_row(
+            "SELECT fp_compressed FROM fingerprint WHERE track_id = ?1 AND kind = 'chromaprint'",
+            params![track_id],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .ok()
+        .flatten()
+        .ok_or_else(|| {
+            "这首的指纹缺少 AcoustID 所需格式（后台任务会补；也可在任务中心点「重新计算指纹」）"
+                .to_string()
+        })?;
+
     acquire(conn)?;
     tracing::info!(
         track_id,
@@ -384,7 +433,7 @@ pub fn lookup(conn: &Connection, track_id: i64, force: bool) -> Result<LookupRes
         "acoustid lookup start"
     );
     let started = std::time::Instant::now();
-    let result = lookup_online(cfg.api_key.trim(), &fp, duration);
+    let result = lookup_online(cfg.api_key.trim(), &compressed, duration);
     match &result {
         Ok(hit) => tracing::info!(
             track_id,
