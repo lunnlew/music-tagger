@@ -1,0 +1,44 @@
+# Changelog
+
+## 0.2.0 — 2026-11-22
+
+### 写入链路（唯一写入口）
+- 新增 `POST /api/patches`：`PatchRequest → ConfirmedPatch → 原子写（copy→改→replace→回读校验）+ journal/snapshot → tag_version`
+- `request_id` 幂等：重放返回同一版本，不重复写盘；只读模式 403；未知字段 400；曲目/文件缺失分类错误
+- 修复：lofty 对 ID3v2（含 WAV 的 ID3 chunk）写 `ItemKey::Year` 会被保存时静默丢弃 → 改写入 `TDRC(RecordingDate)`，读侧同时映射 `Year | RecordingDate`（TDRC 带日期时取前 4 位）
+
+### 整理归档（SC6）
+- `POST /api/organize/plan|apply|reverse`：模板渲染预演、只移动 `ok` 行、逐条先写反向清单再 rename、倒序一键恢复
+- 修复：`render_file` 不补扩展名，由组织层追加 `.ext`
+
+### 多库（T48）
+- `GET/POST /api/libraries`（含根清单 / 曲目数 / 离线标记）；创建库自动登记 `base_dir` 为根
+- 根对话框接真校验：嵌套根 409 文案原样展示；后端明确拒绝不写本机
+- 修复：`RootsDialog` 的 `useState` 位于 `if (!open) return null` 之后 → 打开时 React 抛 "Rendered more hooks than during the previous render" 整树崩溃
+
+### 回收区 / 复核
+- `POST /api/trash/{id}/restore`（不存在先 404；缺库根 409）、`POST /api/trash/purge`（多根逐个清，只删 `.mt-trash` 内文件）
+- 复核页 A/R 接 `/api/review/{id}/resolve`（done / dismissed），成功后刷新队列
+- 修复：JSX 文本 `\\` 不转义，`D:\\Music\\.mt-trash` 被渲染成双反斜杠
+
+### 桌面壳
+- 托盘：显示/退出菜单 + 左键单击显示；关闭窗口收进托盘
+- 窗口直连内嵌服务 `http://127.0.0.1:18081`（修复 `tauri://` 页面下 `/api` 打不到后端）
+- 单实例插件：再次启动聚焦已有窗口
+- `docs/SC9-DESKTOP.md`：三端窗口/托盘/单实例验收清单
+
+### 增量扫描与基准（SC2）
+- `mt-cli watch`（notify RecommendedWatcher）：5 万文件树空闲 3s 零遍历，注册 1.68s，总 4.68s < 5s；写文件事件捕获正常
+- release 全量 5 万：冷缓存 38.4s（目标 90s）、热重扫 5.27s
+
+### 评测与工具
+- golden 增歧义样例 `ambiguous.jsonl`（4 review + 2 auto 边界）；门禁要求 0 失败
+- `mt-cli`：`version` / `scan`（扩展名直方图）/ `tags`（只读 dry-run 抽样）/ `eval-gate` / `watch`
+- 真实库（NAS 只读、零写入）：99,128 文件盘点；抽样 600 首缺专辑 2.5%、无 U+FFFD、58 个读失败（56 invalid frame）
+
+### 其它
+- 三处版本升到 0.2.0（`scripts/check-versions.ps1` 门禁通过）
+- `docs/ACCEPTANCE.md`：SC1–SC11 全映射（SC9 需真实桌面点击）
+
+## 0.1.0 — 早期
+- 设计 21 屏实现（compare_design 全部 <3%）、扫描/匹配/写入核心、版本链、回收区、容器与 Tauri 骨架。
