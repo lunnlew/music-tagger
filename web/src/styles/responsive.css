@@ -277,3 +277,27 @@
   .panel-actions { display: none; }
   .mbar .btn { flex: 1; justify-content: center; }
 }
+
+
+/* —— T42 手机顶栏：单行压缩，禁止溢出屏幕 —— */
+@media (max-width: 640px) {
+  .appbar { gap: 6px; padding: 0 8px; }
+  .brand small { display: none; }
+  .appbar > div { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .appbar > .btn,
+  .appbar > a.btn { padding: 0 8px; height: 30px; font-size: var(--t-sm); flex-shrink: 0; }
+  .appbar .btn svg { width: 14px; height: 14px; }
+  .lib-menu-wrap { min-width: 0; max-width: 48vw; }
+  .lib-switch { max-width: 48vw; }
+  .lib-switch .meta { display: none; }
+  .table-foot { flex-wrap: wrap; row-gap: 4px; }
+  .table-foot > span { white-space: normal; }
+}
+
+
+/* —— T42 窄屏（≤480）：顶栏只留导航与主操作，隐藏品牌 —— */
+@media (max-width: 480px) {
+  .appbar .brand { display: none; }
+  .appbar .wb-cur { max-width: 30vw; overflow: hidden; text-overflow: ellipsis; }
+  .appbar .btn { padding: 0 7px; }
+}

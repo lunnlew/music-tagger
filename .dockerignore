@@ -6,3 +6,13 @@ data/
 .gitignore
 *.log
 tasks/evidence/*.png
+
+# 开发期临时目录：ego/playwright 的浏览器 profile 会锁文件，绝不能进构建上下文
+web/.tmp
+web/test-results
+web/playwright-report
+research/ego
+target/tmp-test
+target/smoke-data
+target/realdata
+*.log

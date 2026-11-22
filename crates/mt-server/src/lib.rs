@@ -190,10 +190,10 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
         "SELECT count(*) FROM track t LEFT JOIN tag g ON g.track_id = t.id
          WHERE (?1 IS NULL OR t.library_id = ?1)
            AND (?2 IS NULL
-                OR g.title LIKE ?2 ESCAPE '\\'
-                OR g.artist LIKE ?2 ESCAPE '\\'
-                OR g.album LIKE ?2 ESCAPE '\\'
-                OR t.rel_path LIKE ?2 ESCAPE '\\')",
+                OR g.title LIKE ?2 ESCAPE '\'
+                OR g.artist LIKE ?2 ESCAPE '\'
+                OR g.album LIKE ?2 ESCAPE '\'
+                OR t.rel_path LIKE ?2 ESCAPE '\')",
         params![lib, like],
         |r| r.get(0),
     ) {
@@ -1004,11 +1004,44 @@ async fn api_get_track(State(st): State<AppState>, AxumPath(id): AxumPath<i64>) 
                     |r| r.get(0),
                 )
                 .unwrap_or(0);
-            Json(serde_json::json!({ "track": dto, "tags": tags, "versions": versions }))
+            // extras 瘦身：去掉音频指纹（同一段指纹常有 4 个别名，单首能占到 14KB），
+            // 并把 Unknown("X") 这种调试形状的键名还原成 X
+            let tags_val = tags.as_ref().map(slim_tags_json);
+            Json(serde_json::json!({ "track": dto, "tags": tags_val, "versions": versions }))
                 .into_response()
         }
         None => api_err(StatusCode::NOT_FOUND, 1, "曲目不存在"),
     }
+}
+
+/// 指纹类键：属于后台指纹子系统，不随标签详情返回。
+fn is_fingerprint_key(key: &str) -> bool {
+    let k = key.to_ascii_uppercase();
+    k.contains("FINGERPRINT") || k.contains("ACOUSTID") || k.contains("CHROMAPRINT")
+}
+
+/// 把 `Unknown("X")` 这类调试形状的 extras 键还原成 `X`，并顺手丢掉指纹。
+fn slim_tags_json(tags: &mt_core::TagSet) -> serde_json::Value {
+    let mut val = serde_json::to_value(tags).unwrap_or(serde_json::Value::Null);
+    if let Some(obj) = val.get_mut("extras").and_then(|v| v.as_object_mut()) {
+        let pairs: Vec<(String, serde_json::Value)> = obj
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        obj.clear();
+        for (k, v) in pairs {
+            let mut clean = k.as_str();
+            if let Some(rest) = clean.strip_prefix("Unknown(\"") {
+                clean = rest.strip_suffix("\")").unwrap_or(rest);
+            }
+            if is_fingerprint_key(clean) {
+                continue;
+            }
+            // 同名键保留第一个，避免别名互相覆盖
+            obj.entry(clean.to_string()).or_insert(v);
+        }
+    }
+    val
 }
 
 async fn api_track_versions(State(st): State<AppState>, AxumPath(id): AxumPath<i64>) -> Response {
