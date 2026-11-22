@@ -1206,10 +1206,12 @@ fn propose_one(
     }
     let Some(recording_id) = hit.recording_id.clone() else {
         return Ok((
-            false,
+            // 视为 ok：AcoustID 已经认出这首，只是 MusicBrainz 没有对应录音。
+            // 这属于"无需改动"，不是失败——否则真实库里大量冷门曲目会堆成 failed。
+            true,
             Some(hit.score),
             Vec::new(),
-            Some("没有 MusicBrainz recording id".into()),
+            Some("MusicBrainz 没有对应录音（已匹配 AcoustID）".into()),
         ));
     };
     let mb = musicbrainz::recording(conn, &recording_id)?;

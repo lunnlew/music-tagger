@@ -65,30 +65,54 @@ pub fn recording(conn: &Connection, recording_id: &str) -> Result<MbRecording, S
     if let Some(hit) = cached(conn, recording_id) {
         return Ok(hit);
     }
-    throttle();
     let url = format!(
         "https://musicbrainz.org/ws/2/recording/{}?inc=artist-credits+releases&fmt=json",
         urlencode(recording_id)
     );
-    let resp = ureq::get(&url)
-        .timeout(std::time::Duration::from_secs(20))
-        .set("User-Agent", UA)
-        .set("Accept", "application/json")
-        .set("Connection", "close")
-        .call();
-
-    let body = match resp {
-        Ok(r) => r
-            .into_string()
-            .map_err(|e| format!("读取 MusicBrainz 响应失败：{e}"))?,
-        Err(ureq::Error::Status(code, r)) => {
-            let text = r.into_string().unwrap_or_default();
-            tracing::warn!(status = code, body = %text.chars().take(200).collect::<String>(), "musicbrainz http error");
-            return Err(format!("MusicBrainz 返回 HTTP {code}"));
-        }
-        Err(e) => {
-            tracing::warn!(error = %e, "musicbrainz transport error");
-            return Err(format!("请求 MusicBrainz 失败：{e}"));
+    // MusicBrainz 对高频调用会返回 503/429。真实库动辄几万首，
+    // 不退避就会把整批标成 failed，看起来像"刮削坏了"。
+    let mut attempt = 0u32;
+    let body = loop {
+        attempt += 1;
+        throttle();
+        let resp = ureq::get(&url)
+            .timeout(std::time::Duration::from_secs(20))
+            .set("User-Agent", UA)
+            .set("Accept", "application/json")
+            .set("Connection", "close")
+            .call();
+        match resp {
+            Ok(r) => break r
+                .into_string()
+                .map_err(|e| format!("读取 MusicBrainz 响应失败：{e}"))?,
+            Err(ureq::Error::Status(code, r)) if (code == 503 || code == 429) && attempt < 4 => {
+                let text = r.into_string().unwrap_or_default();
+                let wait = match attempt { 1 => 3, 2 => 10, _ => 20 };
+                tracing::warn!(
+                    status = code,
+                    attempt,
+                    wait_sec = wait,
+                    body = %text.chars().take(160).collect::<String>(),
+                    "musicbrainz busy, backing off"
+                );
+                std::thread::sleep(std::time::Duration::from_secs(wait));
+            }
+            Err(ureq::Error::Status(code, r)) => {
+                let text = r.into_string().unwrap_or_default();
+                tracing::warn!(status = code, attempt, body = %text.chars().take(200).collect::<String>(), "musicbrainz http error");
+                return Err(format!("MusicBrainz 返回 HTTP {code}"));
+            }
+            Err(e) if attempt < 4 => {
+                // TLS 握手被对端断开、连接重置都很常见，重试通常就好了
+                tracing::warn!(error = %e, attempt, "musicbrainz transport error, retrying");
+                std::thread::sleep(std::time::Duration::from_secs(
+                    match attempt { 1 => 2, 2 => 5, _ => 10 },
+                ));
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, attempt, "musicbrainz transport error");
+                return Err(format!("请求 MusicBrainz 失败：{e}"));
+            }
         }
     };
 
