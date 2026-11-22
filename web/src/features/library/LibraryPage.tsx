@@ -429,6 +429,11 @@ export function LibraryPage() {
                   {t("失败", lang)} {failedCount} · {t("重试", lang)}
                 </button>
               )}
+              {(countsQ.data?.noop ?? 0) > 0 && (
+                <span className="chip chip-muted" title={t("已匹配到 AcoustID，但没有需要修改的字段", lang)}>
+                  {t("无需改动", lang)} {countsQ.data?.noop}
+                </span>
+              )}
               <button className="chip" onClick={() => navigate("/suggestions")}>
                 {t("待确认", lang)} {pendingSuggestions}
               </button>

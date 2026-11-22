@@ -1745,6 +1745,10 @@ async fn api_library_counts(
            AND EXISTS (SELECT 1 FROM fingerprint f2 WHERE f2.track_id <> t.id
                        AND f2.kind = f.kind AND f2.fp = f.fp AND COALESCE(f.fp,'') <> '')",
     );
+    let noop = one(
+        "SELECT count(*) FROM scrape_proposal sp JOIN track t ON t.id = sp.track_id
+         WHERE t.library_id = ?1 AND sp.status = 'noop'",
+    );
     let failed = one(
         "SELECT count(*) FROM scrape_proposal sp JOIN track t ON t.id = sp.track_id
          WHERE t.library_id = ?1 AND sp.status = 'failed'",
@@ -1755,7 +1759,7 @@ async fn api_library_counts(
                        AND (l.expires_at IS NULL OR l.expires_at > unixepoch()))");
     Json(serde_json::json!({
         "total": total, "missing": missing, "suggested": suggested,
-        "no_match": no_match, "duplicate": duplicate, "locked": locked, "failed": failed,
+        "no_match": no_match, "duplicate": duplicate, "locked": locked, "failed": failed, "noop": noop,
     }))
     .into_response()
 }

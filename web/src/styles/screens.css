@@ -821,3 +821,7 @@
 .job-actions { display: flex; gap: 4px; }
 .job-actions button { border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 10px; cursor: pointer; padding: 2px 4px; }
 .job-actions button:hover { color: var(--text); }
+
+/* 无需改动：信息性计数，不可点击 */
+.chip-muted { color: var(--muted); cursor: default; }
+.chip-muted:hover { background: transparent; }
