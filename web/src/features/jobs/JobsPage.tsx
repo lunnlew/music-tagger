@@ -20,6 +20,13 @@ export function JobsPage() {
   const [selId, setSelId] = useState<number | null>(null);
   const [statusFilter, setStatusFilter] = useState<"all" | "running" | "done" | "failed">("all");
   const [msg, setMsg] = useState<string | null>(null);
+  const [lastRefresh, setLastRefresh] = useState<string>("—");
+  useEffect(() => {
+    if (q.dataUpdatedAt) {
+      const d = new Date(q.dataUpdatedAt);
+      setLastRefresh(`${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}:${String(d.getSeconds()).padStart(2, "0")}`);
+    }
+  }, [q.dataUpdatedAt]);
   const [busy, setBusy] = useState(false);
   const sel = jobs.find((j) => j.id === selId) ?? jobs[0];
   useEffect(() => {
@@ -79,8 +86,8 @@ export function JobsPage() {
         </a>
         <div style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>任务中心</div>
         <div className="spacer" />
-        <button className="btn btn-ghost hide-mobile" onClick={() => void q.refetch()}>
-          刷新
+        <button className="btn btn-ghost hide-mobile" onClick={() => void q.refetch()} disabled={q.isFetching}>
+          {q.isFetching ? "刷新中…" : "刷新"}
         </button>
         <button className="btn btn-ghost" onClick={() => void ctl("pause")} disabled={busy}>
           暂停
@@ -100,6 +107,9 @@ export function JobsPage() {
             <button className={`chip${statusFilter === "done" ? " active" : ""}`} onClick={() => setStatusFilter("done")}>已完成 {done}</button>
             <button className={`chip${statusFilter === "failed" ? " active" : ""}`} onClick={() => setStatusFilter("failed")}>失败 {failed}</button>
           </div>
+          {filteredJobs.length === 0 && live && (
+            <div className="side-note" style={{ margin: 12 }}>没有符合条件的任务；点右上「刷新」或切换筛选。</div>
+          )}
           <div className="queue">
             {side.length === 0 && (
               <div className="task-item">
@@ -148,7 +158,7 @@ export function JobsPage() {
           </div>
 
           <div style={{ padding: "0 var(--s4) 8px", fontSize: "var(--t-xs)", color: "var(--muted)", display: "flex", gap: 8 }}>
-            <span>最近处理</span>
+            <span>{q.isFetching ? "刷新中…" : `最近刷新 ${lastRefresh}`}</span>
             <span style={{ marginLeft: "auto" }}>
               {live ? `${sel?.progress ?? 0} / ${sel?.total ?? 0}` : "320 / 500"}
             </span>

@@ -29,6 +29,11 @@ export function SettingsGeneralPage() {
   const pick = (l: Lang) => {
     setLang(l);
     setLangState(l);
+    if (l !== "zh-Hans") {
+      setMsg("界面翻译尚未覆盖全站：当前仍显示简体中文，已保存语言偏好");
+    } else {
+      setMsg("已切回简体中文");
+    }
   };
   const pickTheme = (t: ThemeMode) => {
     setTheme(t);
