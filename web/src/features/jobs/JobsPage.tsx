@@ -89,28 +89,28 @@ export function JobsPage() {
         <div style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>{t("title.jobs", lang)}</div>
         <div className="spacer" />
         <button className="btn btn-ghost hide-mobile" onClick={() => void q.refetch()} disabled={q.isFetching}>
-          {q.isFetching ? "刷新中…" : "刷新"}
+          {q.isFetching ? t("jobs.refreshing", lang) : t("jobs.refresh", lang)}
         </button>
         <button className="btn btn-ghost" onClick={() => void ctl("pause")} disabled={busy}>
-          暂停
+          {t("act.pause", lang)}
         </button>
       </Appbar>
 
       <div className="mchips">
-        <button className={`chip${statusFilter === "running" ? " active" : ""}`} onClick={() => setStatusFilter("running")}>进行中 {running}</button>
-        <button className={`chip${statusFilter === "done" ? " active" : ""}`} onClick={() => setStatusFilter("done")}>已完成 {done}</button>
-        <button className={`chip${statusFilter === "failed" ? " active" : ""}`} onClick={() => setStatusFilter("failed")}>失败 {failed}</button>
+        <button className={`chip${statusFilter === "running" ? " active" : ""}`} onClick={() => setStatusFilter("running")}>{t("jobs.running", lang)} {running}</button>
+        <button className={`chip${statusFilter === "done" ? " active" : ""}`} onClick={() => setStatusFilter("done")}>{t("jobs.done", lang)} {done}</button>
+        <button className={`chip${statusFilter === "failed" ? " active" : ""}`} onClick={() => setStatusFilter("failed")}>{t("jobs.failed", lang)} {failed}</button>
       </div>
 
       <div className="shell shell-jobs">
         <aside className="panel">
           <div style={{ padding: "10px 12px 6px", display: "flex", gap: 6 }}>
-            <button className={`chip${statusFilter === "running" ? " active" : ""}`} onClick={() => setStatusFilter("running")}>进行中 {running}</button>
-            <button className={`chip${statusFilter === "done" ? " active" : ""}`} onClick={() => setStatusFilter("done")}>已完成 {done}</button>
-            <button className={`chip${statusFilter === "failed" ? " active" : ""}`} onClick={() => setStatusFilter("failed")}>失败 {failed}</button>
+            <button className={`chip${statusFilter === "running" ? " active" : ""}`} onClick={() => setStatusFilter("running")}>{t("jobs.running", lang)} {running}</button>
+            <button className={`chip${statusFilter === "done" ? " active" : ""}`} onClick={() => setStatusFilter("done")}>{t("jobs.done", lang)} {done}</button>
+            <button className={`chip${statusFilter === "failed" ? " active" : ""}`} onClick={() => setStatusFilter("failed")}>{t("jobs.failed", lang)} {failed}</button>
           </div>
           {filteredJobs.length === 0 && live && (
-            <div className="side-note" style={{ margin: 12 }}>没有符合条件的任务；点右上「刷新」或切换筛选。</div>
+            <div className="side-note" style={{ margin: 12 }}>{t("jobs.noJobs", lang)}</div>
           )}
           <div className="queue">
             {side.length === 0 && (
@@ -154,13 +154,13 @@ export function JobsPage() {
           </div>
 
           <div className="stats">
-            <div className="stat ok"><div className="n">{live ? sel?.progress ?? 0 : 312}</div><div className="l">已处理</div></div>
-            <div className="stat warn"><div className="n">{live ? Math.max((sel?.total ?? 0) - (sel?.progress ?? 0), 0) : 6}</div><div className="l">待处理</div></div>
-            <div className="stat fail"><div className="n">{live ? (sel?.error ? 1 : 0) : 2}</div><div className="l">失败</div></div>
+            <div className="stat ok"><div className="n">{live ? sel?.progress ?? 0 : 312}</div><div className="l">{t("jobs.processed", lang)}</div></div>
+            <div className="stat warn"><div className="n">{live ? Math.max((sel?.total ?? 0) - (sel?.progress ?? 0), 0) : 6}</div><div className="l">{t("jobs.pending", lang)}</div></div>
+            <div className="stat fail"><div className="n">{live ? (sel?.error ? 1 : 0) : 2}</div><div className="l">{t("jobs.failed", lang)}</div></div>
           </div>
 
           <div style={{ padding: "0 var(--s4) 8px", fontSize: "var(--t-xs)", color: "var(--muted)", display: "flex", gap: 8 }}>
-            <span>{q.isFetching ? "刷新中…" : `最近刷新 ${lastRefresh}`}</span>
+            <span>{q.isFetching ? t("jobs.refreshing", lang) : `${t("jobs.lastRefresh", lang)} ${lastRefresh}`}</span>
             <span style={{ marginLeft: "auto" }}>
               {live ? `${sel?.progress ?? 0} / ${sel?.total ?? 0}` : "320 / 500"}
             </span>
@@ -192,20 +192,20 @@ export function JobsPage() {
         </main>
 
         <aside className="panel">
-          <div className="section-title" style={{ margin: "12px 12px 6px" }}>本次任务</div>
+          <div className="section-title" style={{ margin: "12px 12px 6px" }}>{t("jobs.thisJob", lang)}</div>
           <div style={{ padding: "0 12px" }}>
-            <div className="kv"><span>状态</span><b>{live ? sel?.status ?? "—" : "running"}</b></div>
-            <div className="kv"><span>总数</span><b>{live ? sel?.total ?? 0 : 500}</b></div>
-            <div className="kv"><span>已完成</span><b>{live ? sel?.progress ?? 0 : 320}</b></div>
-            <div className="kv"><span>创建时间</span><b>{live && sel ? fmtTime(sel.created_at) : "14:02"}</b></div>
-            <div className="kv"><span>可整体回退</span><b>{sel?.kind === "scan" ? "不涉及写入" : "是"}</b></div>
+            <div className="kv"><span>{t("jobs.status", lang)}</span><b>{live ? sel?.status ?? "—" : "running"}</b></div>
+            <div className="kv"><span>{t("jobs.total", lang)}</span><b>{live ? sel?.total ?? 0 : 500}</b></div>
+            <div className="kv"><span>{t("jobs.processedColon", lang)}</span><b>{live ? sel?.progress ?? 0 : 320}</b></div>
+            <div className="kv"><span>{t("jobs.created", lang)}</span><b>{live && sel ? fmtTime(sel.created_at) : "14:02"}</b></div>
+            <div className="kv"><span>{t("jobs.revertible", lang)}</span><b>{sel?.kind === "scan" ? t("jobs.noWrite", lang) : "是"}</b></div>
           </div>
 
-          <div className="section-title" style={{ margin: "16px 12px 6px" }}>失败原因</div>
+          <div className="section-title" style={{ margin: "16px 12px 6px" }}>{t("jobs.failureReason", lang)}</div>
           <div className="bars">
             {live ? (
               <div className="bar-row">
-                <span className="lb">{sel?.error ?? "无"}</span>
+                <span className="lb">{sel?.error ?? t("jobs.noFailures", lang)}</span>
                 <span className="bar-track"><i className="bar-fill" style={{ width: sel?.error ? "100%" : "0%" }} /></span>
                 <span className="val">{sel?.error ? 1 : 0}</span>
               </div>
@@ -220,10 +220,10 @@ export function JobsPage() {
 
           <div className="actions panel-actions" style={{ padding: "0 12px" }}>
             <button className="btn btn-ghost" onClick={() => void ctl("resume")} disabled={busy}>
-              恢复
+              {t("act.resume", lang)}
             </button>
             <button className="btn btn-subtle" onClick={() => void ctl("cancel")} disabled={busy}>
-              取消任务
+              {t("jobs.cancel", lang)}
             </button>
           </div>
 
@@ -235,10 +235,10 @@ export function JobsPage() {
 
       <div className="mbar">
         <button className="btn btn-ghost" onClick={() => void ctl("pause")} disabled={busy}>
-          暂停
+          {t("act.pause", lang)}
         </button>
         <button className="btn btn-primary" onClick={() => void ctl("cancel")} disabled={busy}>
-          取消任务
+          {t("jobs.cancel", lang)}
         </button>
       </div>
 
