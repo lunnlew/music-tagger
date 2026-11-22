@@ -1,0 +1,25 @@
+﻿import { chromium } from "playwright";
+const BASE = "http://127.0.0.1:8087";
+const browser = await chromium.launch();
+const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+const page = await ctx.newPage();
+await page.addInitScript(() => { if (!localStorage.getItem("mt.lang")) localStorage.setItem("mt.lang", "en"); });
+await page.goto(BASE + "/login", { waitUntil: "networkidle" });
+await page.fill("input[type='password']", "music");
+await page.click("button:has-text('Sign in')");
+await page.waitForTimeout(2000);
+await page.goto(BASE + "/library", { waitUntil: "networkidle" });
+await page.waitForTimeout(1500);
+const unreadBefore = await page.evaluate(() => document.querySelector(".ntf-dot")?.textContent ?? "0");
+await page.click(".ntf-bell");
+await page.waitForTimeout(500);
+const panel = await page.evaluate(() => {
+  const items = Array.from(document.querySelectorAll(".ntf-item")).map((i) => i.textContent.replace(/\s+/g, " ").trim());
+  return { count: items.length, first: items[0] ?? null, empty: !!document.querySelector(".ntf-empty") };
+});
+await page.screenshot({ path: "D:/workspace/music-tagger/research/responsive/t47-notifications.png" });
+await page.click(".ntf-item");
+await page.waitForTimeout(1500);
+const unreadAfter = await page.evaluate(() => document.querySelector(".ntf-dot")?.textContent ?? "0");
+console.log(JSON.stringify({ unreadBefore, panel, unreadAfter }, null, 1));
+await browser.close();
