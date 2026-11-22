@@ -226,11 +226,12 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
                  NOT EXISTS (SELECT 1 FROM preference p WHERE p.key = 'scrape.prop.' || t.id)
                  AND NOT EXISTS (SELECT 1 FROM acoustid_cache c WHERE c.track_id = t.id AND c.status = 'hit')
                ))
-           AND (?2 IS NULL
-                OR g.title LIKE ?2 ESCAPE '\\'
-                OR g.artist LIKE ?2 ESCAPE '\\'
-                OR g.album LIKE ?2 ESCAPE '\\'
-                OR t.rel_path LIKE ?2 ESCAPE '\\')
+           AND (?2 IS NULL OR t.id IN (
+                SELECT track_id FROM track_fts
+                WHERE title LIKE ?2 ESCAPE '\\'
+                   OR artist LIKE ?2 ESCAPE '\\'
+                   OR album LIKE ?2 ESCAPE '\\'
+                   OR rel_path LIKE ?2 ESCAPE '\\'))
          {smart_sql}"
     );
     let total: i64 = match conn.query_row(
@@ -254,11 +255,12 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
                  NOT EXISTS (SELECT 1 FROM preference p WHERE p.key = 'scrape.prop.' || t.id)
                  AND NOT EXISTS (SELECT 1 FROM acoustid_cache c WHERE c.track_id = t.id AND c.status = 'hit')
                ))
-           AND (?2 IS NULL
-                OR g.title LIKE ?2 ESCAPE '\\'
-                OR g.artist LIKE ?2 ESCAPE '\\'
-                OR g.album LIKE ?2 ESCAPE '\\'
-                OR t.rel_path LIKE ?2 ESCAPE '\\')
+           AND (?2 IS NULL OR t.id IN (
+                SELECT track_id FROM track_fts
+                WHERE title LIKE ?2 ESCAPE '\\'
+                   OR artist LIKE ?2 ESCAPE '\\'
+                   OR album LIKE ?2 ESCAPE '\\'
+                   OR rel_path LIKE ?2 ESCAPE '\\'))
          {smart_sql}
          ORDER BY {order_clause}
          LIMIT ?3 OFFSET ?4"

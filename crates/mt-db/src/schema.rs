@@ -7,7 +7,7 @@
 
 use rusqlite::Connection;
 
-pub const LATEST: i32 = 9;
+pub const LATEST: i32 = 10;
 
 fn migrations() -> Vec<&'static str> {
     vec![
@@ -20,6 +20,7 @@ fn migrations() -> Vec<&'static str> {
         M7_ACOUSTID_CACHE,
         M8_FP_COMPRESSED,
         M9_SCRAPE_PROPOSAL,
+        M10_TRACK_FTS,
     ]
 }
 
@@ -238,6 +239,48 @@ FROM preference
 WHERE key LIKE 'scrape.prop.%'
   AND CAST(substr(key, 13) AS INTEGER) IN (SELECT id FROM track);
 DELETE FROM preference WHERE key LIKE 'scrape.prop.%';
+"#;
+
+/// 曲目全文索引：trigram 分词支持 LIKE '%x%' 走索引（10 万行下搜索不再全表扫）。
+/// 用触发器保持同步，写入路径不必改。
+const M10_TRACK_FTS: &str = r#"
+CREATE VIRTUAL TABLE IF NOT EXISTS track_fts USING fts5(
+  title, artist, album, rel_path,
+  track_id UNINDEXED,
+  tokenize = 'trigram'
+);
+
+INSERT INTO track_fts (title, artist, album, rel_path, track_id)
+SELECT COALESCE(g.title,''), COALESCE(g.artist,''), COALESCE(g.album,''), t.rel_path, t.id
+FROM track t LEFT JOIN tag g ON g.track_id = t.id
+WHERE t.id NOT IN (SELECT track_id FROM track_fts);
+
+CREATE TRIGGER IF NOT EXISTS trg_tag_fts_ai AFTER INSERT ON tag BEGIN
+  DELETE FROM track_fts WHERE track_id = new.track_id;
+  INSERT INTO track_fts (title, artist, album, rel_path, track_id)
+  SELECT COALESCE(new.title,''), COALESCE(new.artist,''), COALESCE(new.album,''),
+         COALESCE((SELECT rel_path FROM track WHERE id = new.track_id),''), new.track_id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_tag_fts_au AFTER UPDATE ON tag BEGIN
+  DELETE FROM track_fts WHERE track_id = new.track_id;
+  INSERT INTO track_fts (title, artist, album, rel_path, track_id)
+  SELECT COALESCE(new.title,''), COALESCE(new.artist,''), COALESCE(new.album,''),
+         COALESCE((SELECT rel_path FROM track WHERE id = new.track_id),''), new.track_id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_tag_fts_ad AFTER DELETE ON tag BEGIN
+  DELETE FROM track_fts WHERE track_id = old.track_id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_track_fts_ai AFTER INSERT ON track BEGIN
+  INSERT INTO track_fts (title, artist, album, rel_path, track_id)
+  VALUES ('', '', '', new.rel_path, new.id);
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_track_fts_ad AFTER DELETE ON track BEGIN
+  DELETE FROM track_fts WHERE track_id = old.track_id;
+END;
 "#;
 
 #[derive(Debug, thiserror::Error)]
