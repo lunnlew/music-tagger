@@ -481,7 +481,7 @@ async fn api_get_cover(State(st): State<AppState>, AxumPath(id): AxumPath<i64>) 
             return ([(axum::http::header::CONTENT_TYPE, ctype)], bytes).into_response();
         }
     }
-    StatusCode::NOT_FOUND.into_response()
+    StatusCode::NO_CONTENT.into_response()
 }
 
 async fn api_put_cover(

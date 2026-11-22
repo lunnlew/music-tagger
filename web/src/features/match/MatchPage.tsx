@@ -112,7 +112,9 @@ export function MatchPage() {
                 {match.isLoading
                   ? t("正在查询 MusicBrainz…", lang)
                   : match.isError
-                    ? t("查询失败：后端不可达或未登录", lang)
+                    ? match.error instanceof ApiError
+                      ? t("查询失败：HTTP {status} · {msg}", { status: match.error.status, msg: match.error.body.slice(0, 120) })
+                      : t("查询失败：后端不可达或未登录", lang)
                     : t("MusicBrainz 没有返回候选（标题/艺术家可能太独特或源已禁用）", lang)}
               </div>
             )}

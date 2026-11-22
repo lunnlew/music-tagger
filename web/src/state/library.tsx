@@ -1,5 +1,6 @@
 import { t } from "../i18n";
 import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
+import { useLocation } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { librariesApi } from "../api/client";
 
@@ -36,7 +37,8 @@ const EMPTY: LibraryInfo = {
 };
 
 export function LibraryProvider({ children }: { children: ReactNode }) {
-  const q = useQuery({ queryKey: ["libraries"], queryFn: librariesApi.list, retry: 1 });
+  const loc = useLocation();
+  const q = useQuery({ queryKey: ["libraries"], queryFn: librariesApi.list, retry: 1, enabled: loc.pathname !== "/login" });
   const [pickedId, setPickedId] = useState<number | null>(() => {
     const saved = Number(localStorage.getItem("mt.library") ?? "0");
     return saved > 0 ? saved : null;

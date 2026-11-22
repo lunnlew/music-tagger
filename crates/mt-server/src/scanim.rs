@@ -123,13 +123,21 @@ pub fn import_root_controlled(
                     } else {
                         rep.unchanged += 1;
                     }
-                    continue;
+                    // 早期入库（如 wma）可能只有 track 行、没有 tag 行：这类要补写标签，
+                    // 否则曲库里永远显示「—」
+                    let has_tag: bool = conn
+                        .query_row("SELECT 1 FROM tag WHERE track_id=?1", params![id], |_| Ok(()))
+                        .is_ok();
+                    if has_tag {
+                        continue;
+                    }
+                } else {
+                    conn.execute(
+                        "UPDATE track SET rel_path=?2, file_size=?3, mtime=?4, duration_sec=?5, last_seen_at=unixepoch(), status='active' WHERE id=?1",
+                        params![id, e.rel_path, e.size as i64, e.mtime, e.duration_sec],
+                    )?;
+                    rep.updated += 1;
                 }
-                conn.execute(
-                    "UPDATE track SET rel_path=?2, file_size=?3, mtime=?4, duration_sec=?5, last_seen_at=unixepoch(), status='active' WHERE id=?1",
-                    params![id, e.rel_path, e.size as i64, e.mtime, e.duration_sec],
-                )?;
-                rep.updated += 1;
                 id
             }
             None => {
@@ -214,30 +222,16 @@ pub fn inferred_tags(rel: &str) -> TagSet {
         .unwrap_or(rel)
         .trim();
 
-    // 去掉前导曲号：`01.` / `01 -` / `1 ` / `01_`
-    let strip_no = |s: &str| -> String {
-        let mut it = s.char_indices();
-        let mut digits = 0usize;
-        for (_, c) in it.by_ref() {
-            if c.is_ascii_digit() && digits < 3 {
-                digits += 1;
-            } else {
-                break;
-            }
-        }
-        if digits == 0 {
-            return s.trim().to_string();
-        }
-        s[digits..]
-            .trim_start_matches(['.', '-', '_', ' ', '、'])
-            .trim()
-            .to_string()
+    // 先剥离开头的曲号（`01` `01.` `01 -` `1_`），避免把曲号当成艺术家
+    let (track_no, body) = split_leading_no(stem);
+    // 再拆 `艺术家 - 标题`
+    let (artist, raw_title) = match body.split_once(" - ") {
+        Some((a, t)) => (Some(a.trim().to_string()), t.trim().to_string()),
+        None => (None, body.to_string()),
     };
+    // 标题里可能还残留曲号（`周杰伦 - 01.可爱女人`）
+    let (inner_no, title) = split_leading_no(&raw_title);
 
-    let (artist, title) = match stem.split_once(" - ") {
-        Some((a, t)) => (Some(a.trim().to_string()), strip_no(t)),
-        None => (None, strip_no(stem)),
-    };
     let album = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -253,11 +247,26 @@ pub fn inferred_tags(rel: &str) -> TagSet {
         title: Some(title).filter(|s| !s.is_empty()),
         artist: artist.filter(|s| !s.is_empty()),
         album,
+        track_no: track_no.or(inner_no),
         extras,
         ..Default::default()
     }
 }
 
+/// 拆开头的曲号：`01.可爱女人` → (Some(1), "可爱女人")；没有数字前缀则 (None, 原文)。
+fn split_leading_no(s: &str) -> (Option<u32>, String) {
+    let digits: String = s.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() || digits.len() > 3 {
+        return (None, s.trim().to_string());
+    }
+    let rest = s[digits.len()..]
+        .trim_start_matches(['.', '-', '_', ' ', '、', '　'])
+        .trim();
+    if rest.is_empty() {
+        return (None, s.trim().to_string());
+    }
+    (digits.parse::<u32>().ok(), rest.to_string())
+}
 fn repo_err(e: mt_db::RepoError) -> rusqlite::Error {
     rusqlite::Error::ToSqlConversionFailure(Box::new(e))
 }
@@ -393,12 +402,14 @@ mod tests {
         let a = inferred_tags("周杰伦 - 01.可爱女人.wma");
         assert_eq!(a.artist.as_deref(), Some("周杰伦"));
         assert_eq!(a.title.as_deref(), Some("可爱女人"));
+        assert_eq!(a.track_no, Some(1));
         assert_eq!(a.extras.get("InferredFrom").map(String::as_str), Some("filename"));
 
         let b = inferred_tags("album/01 - 冲开一切.flac");
         assert_eq!(b.artist, None);
         assert_eq!(b.title.as_deref(), Some("冲开一切"));
         assert_eq!(b.album.as_deref(), Some("album"));
+        assert_eq!(b.track_no, Some(1));
 
         let c = inferred_tags("Bye-Bye.mp3");
         assert_eq!(c.title.as_deref(), Some("Bye-Bye"));

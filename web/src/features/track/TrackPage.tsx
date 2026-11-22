@@ -272,6 +272,12 @@ export function TrackPage() {
           </div>
 
           <div className="track-edit">
+            {data?.tags?.extras?.InferredFrom === "filename" && (
+              <div className="side-note" style={{ marginBottom: 8 }}>
+                这个文件里没有可读的标签（如 WMA），标题/艺术家/曲号是从文件名推断的；
+                保存改动会正常写入版本记录。
+              </div>
+            )}
             <div className="track-fields">
             {msg && <div className="err-banner" style={{ marginBottom: 8 }}>{msg}</div>}
             <div className="edit-row">
