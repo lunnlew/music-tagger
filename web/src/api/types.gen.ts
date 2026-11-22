@@ -47,7 +47,11 @@ kind: string,
 /**
  * queued | running | paused | done | failed | cancelled
  */
-status: string, progress: number, total: number, error: string | null, created_at: number, heartbeat_at: number, payload?: string | null, };
+status: string, progress: number, total: number, error: string | null, created_at: number, heartbeat_at: number, 
+/**
+ * 任务结果（JSON 字符串，扫描报告等）
+ */
+payload: string | null, };
 
 export type SseEvent = { "type": "JobProgress", "data": { job_id: number, progress: number, total: number, message: string | null, } } | { "type": "JobDone", "data": { job_id: number, ok: boolean, error: string | null, } } | { "type": "ReviewAdded", "data": { count: number, } };
 

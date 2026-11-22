@@ -38,7 +38,8 @@ use serde::{Deserialize, Serialize};
 
 pub use auth::{Auth, AuthError};
 pub use automation::{
-    AutomationSnapshot, auto_scan_due, force_suspend, record_manual_check, record_sample, state_after,
+    AutomationSnapshot, auto_scan_due, force_suspend, record_manual_check, record_sample,
+    state_after,
 };
 pub use duplicates::{DuplicateGroup, groups as duplicate_groups};
 pub use io::{CsvImportReq, ExportFormat, plan_import};
@@ -609,17 +610,13 @@ async fn api_import_apply(
     }
 }
 
-
 #[derive(serde::Deserialize)]
 struct MtlibImportReq {
     content: String,
 }
 
 /// 导入 .mtlib：只注册库与根（幂等），不写任何音乐文件。
-async fn api_import_mtlib(
-    State(st): State<AppState>,
-    Json(req): Json<MtlibImportReq>,
-) -> Response {
+async fn api_import_mtlib(State(st): State<AppState>, Json(req): Json<MtlibImportReq>) -> Response {
     let libs = match io::parse_mtlib(&req.content) {
         Ok(v) => v,
         Err(e) => return api_err(StatusCode::BAD_REQUEST, 2, e.to_string()),
@@ -922,6 +919,7 @@ struct ScanReq {
     library_id: Option<i64>,
 }
 
+#[allow(clippy::result_large_err)]
 fn start_scan_job(st: &AppState, req: &ScanReq) -> Result<i64, Response> {
     let conn = st.db.lock().unwrap();
     let mut roots: Vec<std::path::PathBuf> = Vec::new();
@@ -934,7 +932,9 @@ fn start_scan_job(st: &AppState, req: &ScanReq) -> Result<i64, Response> {
                     .prepare("SELECT path FROM library_root WHERE library_id=?1 AND is_active=1")
                 {
                     Ok(s) => s,
-                    Err(e) => return Err(api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string())),
+                    Err(e) => {
+                        return Err(api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()));
+                    }
                 };
                 stmt.query_map(params![lib], |r| r.get(0))
                     .map(|it| it.filter_map(Result::ok).collect())
@@ -944,7 +944,9 @@ fn start_scan_job(st: &AppState, req: &ScanReq) -> Result<i64, Response> {
                     .prepare("SELECT DISTINCT path FROM library_root WHERE is_active=1")
                 {
                     Ok(s) => s,
-                    Err(e) => return Err(api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string())),
+                    Err(e) => {
+                        return Err(api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()));
+                    }
                 };
                 stmt.query_map([], |r| r.get(0))
                     .map(|it| it.filter_map(Result::ok).collect())
@@ -989,7 +991,6 @@ fn start_scan_job(st: &AppState, req: &ScanReq) -> Result<i64, Response> {
         let roots_owned = roots.clone();
         std::thread::spawn(move || {
             let mut reports = Vec::new();
-            let mut added_total = 0i64;
             let processed = Arc::new(std::sync::atomic::AtomicI64::new(0));
             let mut audio_total = 0i64;
             let mut cancelled = false;
@@ -1008,7 +1009,6 @@ fn start_scan_job(st: &AppState, req: &ScanReq) -> Result<i64, Response> {
                 });
                 match rep {
                     Ok(rep) => {
-                        added_total += rep.added as i64;
                         audio_total += rep.audio as i64;
                         if rep.cancelled {
                             cancelled = true;
@@ -1340,7 +1340,7 @@ async fn api_automation_cfg_put(
     Json(req): Json<AutomationCfgReq>,
 ) -> Response {
     let conn = st.db.lock().unwrap();
-    let mut set = |key: &str, value: String| -> rusqlite::Result<()> {
+    let set = |key: &str, value: String| -> rusqlite::Result<()> {
         conn.execute(
             "INSERT INTO preference (key, value, updated_at) VALUES (?1, ?2, unixepoch())
              ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
@@ -1348,15 +1348,15 @@ async fn api_automation_cfg_put(
         )?;
         Ok(())
     };
-    if let Some(level) = req.level {
-        if let Err(e) = set("automation_level", level.clamp(0, 3).to_string()) {
-            return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string());
-        }
+    if let Some(level) = req.level
+        && let Err(e) = set("automation_level", level.clamp(0, 3).to_string())
+    {
+        return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string());
     }
-    if let Some(on) = req.auto_scan {
-        if let Err(e) = set("auto_scan", if on { "1".into() } else { "0".into() }) {
-            return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string());
-        }
+    if let Some(on) = req.auto_scan
+        && let Err(e) = set("auto_scan", if on { "1".into() } else { "0".into() })
+    {
+        return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string());
     }
     if let Some(min) = req.auto_scan_interval_min {
         let min = min.clamp(5, 24 * 60);

@@ -13,4 +13,6 @@ pub mod scan;
 pub use detect::{ChangeKind, IndexChange, PrevIndex, detect};
 pub use nested::is_nested;
 pub use offline::{OfflineCheck, OfflineState, offline_state};
-pub use scan::{ScanEntry, ScanRules, ScanStats, is_cloud_placeholder, normalize_key, scan};
+pub use scan::{
+    ScanEntry, ScanRules, ScanStats, is_cloud_placeholder, normalize_key, scan, scan_controlled,
+};

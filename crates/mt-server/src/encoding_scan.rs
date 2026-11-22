@@ -49,6 +49,7 @@ pub struct ScanResult {
     pub scanned: usize,
 }
 
+#[allow(clippy::type_complexity)]
 pub fn scan(conn: &Connection, limit: i64) -> Result<ScanResult, rusqlite::Error> {
     let rows: Vec<(i64, String, Option<String>, Option<String>, Option<String>)> = conn
         .prepare(

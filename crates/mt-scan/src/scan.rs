@@ -125,6 +125,12 @@ fn scan_inner(
     let mut entries = Vec::new();
     let mut skipped = Vec::new();
 
+    let mut tick = std::time::Instant::now();
+    // 先报一次，避免"开始扫描后很久没有任何心跳"
+    if !on_walk(0) {
+        return (entries, skipped, stats, true);
+    }
+
     for dir_entry in jwalk::WalkDir::new(root)
         .follow_links(rules.follow_symlinks)
         .into_iter()
@@ -134,9 +140,13 @@ fn scan_inner(
             continue;
         }
         stats.files += 1;
-        // 遍历阶段也报进度，并允许取消（大库过 SMB 能走几分钟）
-        if stats.files % 2000 == 0 && !on_walk(stats.files) {
-            return (entries, skipped, stats, true);
+        // 遍历阶段也报进度，并允许取消。按时间而不是按文件数回调：
+        // SMB 上目录列举很慢，按数量可能几十秒都到不了阈值，进度看起来是死的。
+        if tick.elapsed() >= std::time::Duration::from_millis(900) {
+            tick = std::time::Instant::now();
+            if !on_walk(stats.files as usize) {
+                return (entries, skipped, stats, true);
+            }
         }
         let path = dir_entry.path();
         let rel = path
@@ -232,7 +242,7 @@ fn scan_inner(
         }
     }
 
-    (entries, skipped, stats)
+    (entries, skipped, stats, false)
 }
 
 #[cfg(test)]

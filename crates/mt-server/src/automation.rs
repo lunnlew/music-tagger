@@ -170,7 +170,6 @@ mod tests {
     }
 }
 
-
 /// 自动扫描是否到期：关闭、从未扫描（last=0）或已超过间隔都返回 true。
 pub fn auto_scan_due(enabled: bool, last: i64, every_min: i64, now: i64) -> bool {
     if !enabled {

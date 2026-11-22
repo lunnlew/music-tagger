@@ -1,0 +1,29 @@
+{
+  "name": "prod-scale-100k",
+  "capturedAt": "2026-11-22T17:40:00+08:00",
+  "dataset": {
+    "kind": "synthetic matching real library row shape",
+    "tracks": 100000,
+    "tags": 100000,
+    "note": "真实库 99128 文件；此处用 10 万行贴合规模的合成数据，隔离 SMB 网络 I/O 干扰"
+  },
+  "server": { "bin": "target/release/mt-server.exe", "readOnly": true, "bind": "127.0.0.1:8090" },
+  "list": {
+    "firstPageMs": 56,
+    "deepOffset50000Ms": 198,
+    "sortedDurationDescMs": 51
+  },
+  "search": {
+    "cjkZhouJieLun": { "ms": 102, "hits": 6666 },
+    "asciiBeyond": { "ms": 99, "hits": 6665 },
+    "noMatch": { "ms": 112, "hits": 0 }
+  },
+  "detail": { "bytes": 502, "note": "封面/指纹瘦身后单首约 0.5KB" },
+  "librariesMs": 11,
+  "scan": {
+    "perFileLocking": "已改为每文件加锁；扫描期间 /api/jobs 可正常响应",
+    "walkProgress": "遍历阶段按 900ms 节流回报已发现文件数",
+    "realNasScanCompleted": false,
+    "note": "99k 经 SMB 的完整扫描未在本轮跑完：目录列举本身耗时以十分钟计，且首个目录列表返回前存在静默期"
+  }
+}

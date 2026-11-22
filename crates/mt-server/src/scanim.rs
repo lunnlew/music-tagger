@@ -92,7 +92,23 @@ pub fn import_root_controlled(
     };
 
     let prev: HashMap<String, (u64, i64)> = HashMap::new();
-    let (entries, _skipped, stats) = mt_scan::scan(root, &mt_scan::ScanRules::default(), &prev);
+    // 遍历阶段也回报进度：total=0 表示"还在数文件"，前端据此显示“正在遍历目录”
+    let cancelled_walk = std::cell::Cell::new(false);
+    let (entries, _skipped, stats, walk_cancelled) =
+        mt_scan::scan_controlled(root, &mt_scan::ScanRules::default(), &prev, |seen| {
+            let go = on_progress(seen, 0);
+            if !go {
+                cancelled_walk.set(true);
+            }
+            go
+        });
+    if walk_cancelled {
+        rep.cancelled = true;
+        rep.files = stats.files;
+        rep.audio = stats.audio;
+        rep.elapsed_ms = start.elapsed().as_millis() as u64;
+        return Ok(rep);
+    }
     rep.files = stats.files;
     rep.audio = stats.audio;
 
@@ -104,7 +120,7 @@ pub fn import_root_controlled(
         }
         done += 1;
         // 每 20 个回报一次进度；返回 false 就停下
-        if (done % 20 == 0 || done == total_audio) && !on_progress(done, total_audio) {
+        if (done.is_multiple_of(20) || done == total_audio) && !on_progress(done, total_audio) {
             rep.cancelled = true;
             break;
         }
@@ -136,7 +152,9 @@ pub fn import_root_controlled(
                     // 早期入库（如 wma）可能只有 track 行、没有 tag 行：这类要补写标签，
                     // 否则曲库里永远显示「—」
                     let has_tag: bool = conn
-                        .query_row("SELECT 1 FROM tag WHERE track_id=?1", params![id], |_| Ok(()))
+                        .query_row("SELECT 1 FROM tag WHERE track_id=?1", params![id], |_| {
+                            Ok(())
+                        })
                         .is_ok();
                     if has_tag {
                         continue;
@@ -339,16 +357,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("root/周杰伦/叶惠美")).unwrap();
         let conn = std::sync::Mutex::new(mt_db::open_migrated(dir.join("d.db")).unwrap());
-        conn.lock().unwrap().execute(
-            "INSERT INTO library (name, base_dir) VALUES ('主库', ?1)",
-            params![dir.join("root").to_string_lossy()],
-        )
-        .unwrap();
-        conn.lock().unwrap().execute(
-            "INSERT INTO library_root (library_id, path) VALUES (1, ?1)",
-            params![dir.join("root").to_string_lossy()],
-        )
-        .unwrap();
+        conn.lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO library (name, base_dir) VALUES ('主库', ?1)",
+                params![dir.join("root").to_string_lossy()],
+            )
+            .unwrap();
+        conn.lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO library_root (library_id, path) VALUES (1, ?1)",
+                params![dir.join("root").to_string_lossy()],
+            )
+            .unwrap();
         (dir, conn)
     }
 
@@ -415,7 +437,10 @@ mod tests {
         assert_eq!(a.artist.as_deref(), Some("周杰伦"));
         assert_eq!(a.title.as_deref(), Some("可爱女人"));
         assert_eq!(a.track_no, Some(1));
-        assert_eq!(a.extras.get("InferredFrom").map(String::as_str), Some("filename"));
+        assert_eq!(
+            a.extras.get("InferredFrom").map(String::as_str),
+            Some("filename")
+        );
 
         let b = inferred_tags("album/01 - 冲开一切.flac");
         assert_eq!(b.artist, None);
