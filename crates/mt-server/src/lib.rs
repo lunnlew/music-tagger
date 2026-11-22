@@ -1311,6 +1311,28 @@ async fn api_scrape_propose(State(st): State<AppState>, Json(req): Json<ProposeR
     let out = tokio::task::spawn_blocking(move || {
         let conn = db.lock().unwrap();
         let (ok, score, props, reason) = propose_one(&conn, track_id, min_score, force)?;
+        // 人工重查的结果也要落库：否则界面上还是旧状态（noop/failed），
+        // 用户"点了重查、什么都没变"，也无法在筛选里看到新结果。
+        let has_props = !props.is_empty();
+        let status = if !ok {
+            "failed"
+        } else if has_props {
+            "pending"
+        } else {
+            "noop"
+        };
+        let payload = serde_json::json!({
+            "ok": ok, "score": score, "proposals": props, "reason": reason,
+        })
+        .to_string();
+        let _ = conn.execute(
+            "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+             VALUES (?1, ?2, ?3, ?4, unixepoch())
+             ON CONFLICT(track_id) DO UPDATE SET
+               status = excluded.status, score = excluded.score,
+               payload = excluded.payload, updated_at = unixepoch()",
+            params![track_id, status, score, payload],
+        );
         Ok::<_, String>(serde_json::json!({
             "ok": ok, "score": score, "proposals": props, "reason": reason,
         }))
