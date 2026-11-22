@@ -23,13 +23,16 @@ pub fn record_sample(conn: &Connection, correct: bool) -> rusqlite::Result<Autom
 
 /// 由当前累计抽检与持久化状态计算最新快照，并把新状态写回。
 pub fn state_after(conn: &Connection) -> rusqlite::Result<AutomationSnapshot> {
-    let (correct, samples): (u64, u64) = conn.query_row(
+    // rusqlite 0.43 起 u64 不再实现 FromSql（SQLite 本身无无符号整数），先读 i64 再转。
+    let (correct, samples): (i64, i64) = conn.query_row(
         "SELECT
             (SELECT ifnull(sum(correct_count),0) FROM precision_stat),
             (SELECT ifnull(sum(sample_count),0) FROM precision_stat)",
         [],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
+    let correct = correct.max(0) as u64;
+    let samples = samples.max(0) as u64;
 
     let lb = wilson_lower(correct, samples);
     let stored = pref(conn, "circuit.state").unwrap_or_else(|| "Auto".to_string());

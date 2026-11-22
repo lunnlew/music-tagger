@@ -755,3 +755,11 @@
   .lib-layout { grid-template-columns: minmax(0, 1fr); }
   .lib-root { flex-wrap: wrap; }
 }
+
+/* 音橱 · 表格空状态 */
+.table-empty {
+  display: flex; align-items: center; justify-content: center;
+  padding: 40px 16px;
+  font-size: var(--t-sm); color: var(--muted);
+  text-align: center;
+}

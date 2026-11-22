@@ -295,11 +295,6 @@ export function LibraryPage() {
         </button>
       </div>
 
-      {live && total === 0 && (
-        <div className="err-banner" style={{ margin: "0 16px 8px" }}>
-          {t("当前库「{name}」还没有曲目：到设置里给它添加根目录并扫描，或点左上角切换其他库。", lang).replace("{name}", current.name)}
-        </div>
-      )}
       {q.isError && !all && (
         <div className="err-banner" style={{ position: "fixed", top: 56, left: "50%", transform: "translateX(-50%)", zIndex: 40, maxWidth: 640, margin: 0, boxShadow: "0 6px 24px rgba(0,0,0,.12)" }}>
           未登录或后端不可达 ·{" "}
@@ -379,6 +374,11 @@ export function LibraryPage() {
             </div>
           </div>
 
+          {live && total === 0 && (
+            <div className="table-empty">
+              {t("这个库还没有曲目。给它添加根目录并扫描后，曲目会出现在这里。", lang)}
+            </div>
+          )}
           <TrackTable
             tracks={tracks}
             selected={selected}

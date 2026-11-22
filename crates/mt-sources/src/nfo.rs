@@ -33,10 +33,14 @@ pub fn parse_nfo(xml: &str) -> Result<AlbumNfo, SourceError> {
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(e)) => {
-                cur = String::from_utf8_lossy(e.name().as_ref()).to_lowercase();
+                let qname = e.name();
+                let name: &str = qname.as_ref();
+                cur = name.to_lowercase();
             }
             Ok(Event::Text(t)) => {
-                let text = t.unescape().map_err(|e| SourceError::Xml(e.to_string()))?;
+                let raw: &str = t.as_ref();
+                let text =
+                    quick_xml::escape::unescape(raw).map_err(|e| SourceError::Xml(e.to_string()))?;
                 let v = text.trim();
                 if v.is_empty() {
                     continue;
