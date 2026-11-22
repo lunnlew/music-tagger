@@ -1200,7 +1200,15 @@ fn propose_one(
     force: bool,
 ) -> Result<ProposeOutcome, String> {
     // force=true 绕过本地缓存（含「没匹配到」的否定缓存），供人工强制重查
-    let hit = acoustid::lookup(conn, track_id, force)?;
+    let hit = match acoustid::lookup(conn, track_id, force) {
+        Ok(h) => h,
+        // AcoustID 不认识这首不是错误：冷门曲目、现场版、自制音频都查不到。
+        // 当成 noop 处理，否则真实库的 failed 会被这类正常结果淹没。
+        Err(e) if e.contains("没有匹配结果") => {
+            return Ok((true, None, Vec::new(), Some(e)));
+        }
+        Err(e) => return Err(e),
+    };
     if hit.score < min_score {
         return Ok((
             false,
