@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Appbar } from "../../components/Appbar";
+import { t, useLang } from "../../i18n";
 import { Statusbar } from "../../components/Statusbar";
 import { encodingApi, tracksApi, type EncRow } from "../../api/client";
 
@@ -15,6 +16,7 @@ const baseName = (p: string) => p.split("/").pop() ?? p;
 
 /** 编码修复（对照 design/encoding.html）：体检走 /api/encoding/scan，修复走 /api/patches。 */
 export function EncodingPage() {
+  const lang = useLang();
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["encoding-scan"], queryFn: () => encodingApi.scan(), retry: 1 });
   const [msg, setMsg] = useState<string | null>(null);
@@ -78,9 +80,7 @@ export function EncodingPage() {
           </svg>
           曲库
         </a>
-        <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>
-          编码修复
-        </div>
+        <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>{t("title.encoding", lang)}</div>
         <span className="hide-mobile" style={{ fontSize: "var(--t-xs)", color: "var(--muted)" }}>
           预演 · 尚未写入
         </span>

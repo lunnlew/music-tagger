@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Appbar } from "../../components/Appbar";
+import { t, useLang } from "../../i18n";
 import { Statusbar } from "../../components/Statusbar";
 import { useTransientMessage } from "../../components/useTransientMessage";
 import { useLibrary } from "../../state/library";
@@ -11,6 +12,7 @@ const fmtDur = (s: number) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)
 
 /** 专辑匹配（真实 /api/match → MusicBrainz 候选；确认对齐写标签）。 */
 export function MatchPage() {
+  const lang = useLang();
   const [sp] = useSearchParams();
   const nav = useNavigate();
   const qc = useQueryClient();
@@ -91,9 +93,7 @@ export function MatchPage() {
           </svg>
           曲库
         </a>
-        <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>
-          专辑匹配
-        </div>
+        <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>{t("title.match", lang)}</div>
         <div className="spacer" />
         <button className="btn btn-ghost hide-mobile" onClick={() => void match.refetch()} disabled={match.isFetching || trackId === 0}>
           {match.isFetching ? "查询中…" : "换候选"}

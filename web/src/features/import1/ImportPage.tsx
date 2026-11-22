@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState } from "react";
 import { Appbar } from "../../components/Appbar";
+import { t, useLang } from "../../i18n";
 import { Statusbar } from "../../components/Statusbar";
 import { useTransientMessage } from "../../components/useTransientMessage";
 import { ApiError, importApi, type ImportPlan } from "../../api/client";
@@ -34,6 +35,7 @@ const TARGETS = ["__skip", "path", "title", "artist", "album", "album_artist", "
 
 /** 导入（真实 /api/import/plan → /api/import/apply）。 */
 export function ImportPage() {
+  const lang = useLang();
   const fileRef = useRef<HTMLInputElement>(null);
   const [fileName, setFileName] = useState<string | null>(null);
   const [content, setContent] = useState("");
@@ -116,9 +118,7 @@ export function ImportPage() {
           </svg>
           曲库
         </a>
-        <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>
-          导入
-        </div>
+        <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>{t("title.import", lang)}</div>
         <div className="spacer" />
         <button className="btn btn-ghost" onClick={() => { setContent(""); setPlan(null); setFileName(null); }}>
           取消

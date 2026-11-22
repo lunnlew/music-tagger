@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Appbar } from "../../components/Appbar";
+import { t, useLang } from "../../i18n";
 import { Statusbar } from "../../components/Statusbar";
 import { ApiError, jobsApi, type JobRow } from "../../api/client";
 const FILES: any[] = [];
@@ -13,6 +14,7 @@ const fmtTime = (sec: number) => {
 
 /** 任务中心（对照 design/jobs.html）：任务列表/进度/控制全部走后端。 */
 export function JobsPage() {
+  const lang = useLang();
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["jobs"], queryFn: jobsApi.list, retry: 1 });
   const live = q.data !== undefined;
@@ -84,7 +86,7 @@ export function JobsPage() {
           </svg>
           曲库
         </a>
-        <div style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>任务中心</div>
+        <div style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>{t("title.jobs", lang)}</div>
         <div className="spacer" />
         <button className="btn btn-ghost hide-mobile" onClick={() => void q.refetch()} disabled={q.isFetching}>
           {q.isFetching ? "刷新中…" : "刷新"}

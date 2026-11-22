@@ -3,10 +3,12 @@ import { Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { reviewApi } from "../../api/client";
 import { Appbar } from "../../components/Appbar";
+import { t, useLang } from "../../i18n";
 import { Statusbar } from "../../components/Statusbar";
 
 /** 人工复核（对照 design/review.html）。 */
 export function ReviewPage() {
+  const lang = useLang();
   const [idx, setIdx] = useState(0);
   const [last, setLast] = useState<string>("");
   const q = useQuery({ queryKey: ["review"], queryFn: reviewApi.get, retry: 1 });

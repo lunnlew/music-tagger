@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Appbar } from "../../components/Appbar";
+import { t, useLang } from "../../i18n";
 import { Statusbar } from "../../components/Statusbar";
 import { ApiError, locksApi } from "../../api/client";
 
@@ -13,6 +14,7 @@ const LockIco = () => (
 
 /** 锁管理（对照 design/locks.html）。 */
 export function LocksPage() {
+  const lang = useLang();
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["locks"], queryFn: locksApi.list, retry: 1 });
   const live = q.data !== undefined;

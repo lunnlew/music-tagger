@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Appbar } from "../../components/Appbar";
+import { t, useLang } from "../../i18n";
 import { Statusbar } from "../../components/Statusbar";
 import { trashApi } from "../../api/client";
 
@@ -26,6 +27,7 @@ const daysLeft = (expires: number) => Math.max(Math.ceil((expires - Date.now() /
 
 /** 回收区（对照 design/trash.html）：按真实删除时间分组，可恢复/清理。 */
 export function TrashPage() {
+  const lang = useLang();
   const qc = useQueryClient();
   const [msg, setMsg] = useState<string | null>(null);
   const [flt, setFlt] = useState<string>("all");
@@ -91,7 +93,7 @@ export function TrashPage() {
           </svg>
           曲库
         </a>
-        <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>回收区</div>
+        <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>{t("title.trash", lang)}</div>
         <div className="spacer" />
         <button className="btn btn-ghost" onClick={() => void purge()}>清理过期</button>
         <button className="btn btn-ghost" onClick={() => void restoreAll()} disabled={shown.length === 0}>整批恢复</button>

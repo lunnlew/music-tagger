@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Appbar } from "../../components/Appbar";
+import { t, useLang } from "../../i18n";
 import { Statusbar } from "../../components/Statusbar";
 import { ApiError, organizeApi } from "../../api/client";
 
@@ -17,6 +18,7 @@ const statusLabel = (s: string) =>
 
 /** 整理归档（对照 design/organize.html）：预演/执行/反向全部走后端。 */
 export function OrganizePage() {
+  const lang = useLang();
   const qc = useQueryClient();
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -62,9 +64,7 @@ export function OrganizePage() {
           </svg>
           曲库
         </a>
-        <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>
-          整理归档
-        </div>
+        <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>{t("title.organize", lang)}</div>
         <span className="hide-mobile" style={{ fontSize: "var(--t-xs)", color: "var(--muted)" }}>
           预演 · 尚未移动
         </span>

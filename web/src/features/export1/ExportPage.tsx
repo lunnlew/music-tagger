@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useLibrary } from "../../state/library";
 import { Appbar } from "../../components/Appbar";
+import { t, useLang } from "../../i18n";
 import { Statusbar } from "../../components/Statusbar";
 import { exportApi } from "../../api/client";
 
@@ -19,6 +20,7 @@ const FIELDS: [string, boolean][] = [
 
 /** 导出（对照 design/export.html）。 */
 export function ExportPage() {
+  const lang = useLang();
   const { current } = useLibrary();
   const total = current.trackCount;
   const [fmt, setFmt] = useState("CSV");
@@ -47,9 +49,7 @@ export function ExportPage() {
           </svg>
           设置
         </a>
-        <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>
-          导出
-        </div>
+        <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>{t("title.export", lang)}</div>
         <div className="spacer" />
         <button className="btn btn-primary" onClick={run} disabled={busy}>
           {busy ? "导出中…" : `导出 ${total.toLocaleString()} 首`}

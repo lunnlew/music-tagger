@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
 import { Appbar } from "../../components/Appbar";
+import { t, useLang } from "../../i18n";
 import { Statusbar } from "../../components/Statusbar";
 import { ApiError, tracksApi, type TrackTagsDto } from "../../api/client";
 
@@ -29,6 +30,7 @@ function val(v: unknown) {
 
 /** 历史版本（对照 design/history.html）：?track=:id 时走真实版本链。 */
 export function HistoryPage() {
+  const lang = useLang();
   const [sp] = useSearchParams();
   const trackId = Number(sp.get("track") ?? 0) || 0;
   const live = trackId > 0;
@@ -75,9 +77,7 @@ export function HistoryPage() {
           </svg>
           曲库
         </a>
-        <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>
-          历史版本
-        </div>
+        <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>{t("title.history", lang)}</div>
         <div className="spacer" />
         <button className="btn btn-ghost hide-mobile" onClick={() => { if (items[1]) { setSelId(items[1].id); setMsg(`已选中 V-${items[1].id} 与当前版本对比`); } else { setMsg("至少需要两个版本才能对比"); } }}>对比任意两个版本</button>
       </Appbar>
