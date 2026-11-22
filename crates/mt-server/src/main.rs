@@ -55,6 +55,9 @@ fn probe(bind: &str) -> anyhow::Result<()> {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // 本地 .env：不覆盖已存在的真实环境变量（容器/CI 里设置的优先）
+    // 只影响进程环境，不会写到数据库
+    let _ = dotenvy::dotenv();
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()

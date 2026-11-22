@@ -863,3 +863,7 @@ Object.assign(ZH_HANT, {
   "只建议": "只建議",
   "归档": "歸檔"
 });
+
+Object.assign(ZH_HANT, {
+  "元数据候选组（标题+艺术家相同，待指纹确认）· {artist} · 合计 {size} MB": "元數據候選組（標題+藝術家相同，待指紋確認）· {artist} · 合計 {size} MB"
+});

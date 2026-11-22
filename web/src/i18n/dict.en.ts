@@ -863,3 +863,7 @@ Object.assign(EN, {
   "只建议": "Suggest only",
   "归档": "Archive"
 });
+
+Object.assign(EN, {
+  "元数据候选组（标题+艺术家相同，待指纹确认）· {artist} · 合计 {size} MB": "Metadata group (same title+artist, awaiting fingerprint) · {artist} · {size} MB total"
+});

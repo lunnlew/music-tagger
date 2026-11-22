@@ -46,8 +46,16 @@ fn set_pref(conn: &Connection, key: &str, value: &str) -> Result<(), rusqlite::E
 /// - `MT_ACOUSTID_KEY`：API key
 /// - `MT_ACOUSTID_ENABLED`：1/0/true/false
 pub fn env_override() -> Option<Config> {
-    let key = std::env::var("MT_ACOUSTID_KEY").ok().filter(|s| !s.trim().is_empty());
-    let enabled = std::env::var("MT_ACOUSTID_ENABLED").ok();
+    parse_env(
+        std::env::var("MT_ACOUSTID_KEY").ok(),
+        std::env::var("MT_ACOUSTID_ENABLED").ok(),
+    )
+}
+
+/// 纯函数：解析环境变量（便于单测，不用改全局 env）
+pub fn parse_env(key: Option<String>, enabled: Option<String>) -> Option<Config> {
+    let key = key.filter(|s| !s.trim().is_empty());
+    let enabled = enabled;
     if key.is_none() && enabled.is_none() {
         return None;
     }
@@ -57,7 +65,7 @@ pub fn env_override() -> Option<Config> {
         .unwrap_or(true); // 只给了 key 时默认视为启用
     Some(Config {
         enabled,
-        api_key: key.unwrap_or_default(),
+        api_key: key.map(|k| k.trim().to_string()).unwrap_or_default(),
     })
 }
 
@@ -250,6 +258,29 @@ mod tests {
         let got = load(&c);
         assert!(got.enabled);
         assert_eq!(got.api_key, "abc123");
+    }
+
+    #[test]
+    fn env_parsing_rules() {
+        // 什么都没给 → 不覆盖
+        assert!(parse_env(None, None).is_none());
+        // 只给 key → 默认启用
+        let c = parse_env(Some(" k1 ".into()), None).unwrap();
+        assert!(c.enabled);
+        assert_eq!(c.api_key, "k1");
+        // 只给开关不关 key → 不在 env 里覆盖 key
+        let c = parse_env(None, Some("false".into())).unwrap();
+        assert!(!c.enabled);
+        assert!(c.api_key.is_empty());
+        // 各种真值写法
+        for v in ["1", "true", "TRUE", "yes", "on"] {
+            assert!(parse_env(Some("k".into()), Some(v.into())).unwrap().enabled, "{v}");
+        }
+        for v in ["0", "false", "no", "off"] {
+            assert!(!parse_env(Some("k".into()), Some(v.into())).unwrap().enabled, "{v}");
+        }
+        // 空 key 视为没给
+        assert!(parse_env(Some("   ".into()), Some("1".into())).unwrap().api_key.is_empty());
     }
 
     #[test]
