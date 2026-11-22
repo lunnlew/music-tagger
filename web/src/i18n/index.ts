@@ -116,6 +116,12 @@ const zhHans: Dict = {
   "auto.stateCurrent": "当前状态",
   "auto.watchHint": "新文件自动入库",
   "set.noWrite": "不允许任何写入",
+  "common.all": "全部",
+  "common.missingTags": "缺标签",
+  "lib.search": "搜索 标题、艺术家、专辑…",
+  "lib.emptyHint": "当前库「{name}」还没有曲目：到设置里给它添加根目录并扫描，或点左上角切换其他库。",
+  "trash.empty": "回收区是空的",
+  "enc.empty": "没有检测到编码问题；改了标签后可点右上「重新体检」。",
 
 };
 
@@ -228,6 +234,12 @@ const zhHant: Dict = {
   "auto.stateCurrent": "當前狀態",
   "auto.watchHint": "新檔案自動入庫",
   "set.noWrite": "不允許任何寫入",
+  "common.all": "全部",
+  "common.missingTags": "缺標籤",
+  "lib.search": "搜尋 標題、藝術家、專輯…",
+  "lib.emptyHint": "目前庫「{name}」還沒有曲目：到設定裡給它新增根目錄並掃描，或點左上角切換其他庫。",
+  "trash.empty": "回收區是空的",
+  "enc.empty": "沒有偵測到編碼問題；改了標籤後可點右上「重新體檢」。",
 
 };
 
@@ -339,6 +351,12 @@ const en: Dict = {
   "auto.stateCurrent": "Current state",
   "auto.watchHint": "New files auto-imported",
   "set.noWrite": "No writes allowed",
+  "common.all": "All",
+  "common.missingTags": "Missing tags",
+  "lib.search": "Search title, artist, album…",
+  "lib.emptyHint": "Library \"{name}\" has no tracks yet: add a root and scan it in settings, or switch libraries at the top left.",
+  "trash.empty": "Trash is empty",
+  "enc.empty": "No encoding issues found. Re-scan after changing tags.",
 
 };
 

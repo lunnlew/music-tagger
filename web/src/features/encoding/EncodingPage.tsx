@@ -98,7 +98,7 @@ export function EncodingPage() {
           <div className="side-scroll">
             <div className="side-title">检测结果</div>
             {rows.length === 0 && !q.isLoading && (
-              <div className="side-note" style={{ margin: "0 8px 6px" }}>没有检测到编码问题；改了标签后可点右上「重新体检」。</div>
+              <div className="side-note" style={{ margin: "0 8px 6px" }}>{t("enc.empty", lang)}</div>
             )}
             <div style={{ padding: "0 8px" }}>
               <div className="al-card">

@@ -127,7 +127,7 @@ export function LibraryPage() {
             <path d="m20 20-3.2-3.2" />
           </svg>
           <input
-            placeholder="搜索 标题、艺术家、专辑…"
+            placeholder={t("lib.search", lang)}
             aria-label="搜索"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -167,13 +167,13 @@ export function LibraryPage() {
       <OfflineBanner />
 
       <div className="mchips">
-        <button className={`chip${filter === "all" ? " active" : ""}`} onClick={() => setFilter("all")}>全部 {total.toLocaleString()}</button>
-        <button className="chip" onClick={() => setFilter("missing")}>缺标签 {allItems.filter((t) => !t.title || !t.artist).length}</button>
+        <button className={`chip${filter === "all" ? " active" : ""}`} onClick={() => setFilter("all")}>{t("common.all", lang)} {total.toLocaleString()}</button>
+        <button className="chip" onClick={() => setFilter("missing")}>{t("common.missingTags", lang)} {allItems.filter((t) => !t.title || !t.artist).length}</button>
       </div>
 
       {live && total === 0 && (
         <div className="err-banner" style={{ margin: "0 16px 8px" }}>
-          当前库「{current.name}」还没有曲目：到设置里给它添加根目录并扫描，或点左上角切换其他库。
+          {t("lib.emptyHint", lang).replace("{name}", current.name)}
         </div>
       )}
       {q.isError && !all && (
@@ -197,9 +197,9 @@ export function LibraryPage() {
               <div className="sub">{live ? `库 ID ${current.id} · 来自 /api/tracks` : current.id > 0 ? "正在读取当前库…" : "去设置里添加一个根目录开始"}</div>
             </div>
             <div className="filters">
-              <button className="chip active">全部 {live ? total : 11}</button>
-              <button className="chip">待确认 {live ? "—" : "4"}</button>
-              <button className="chip">待确认 {live ? "—" : 2}</button>
+              <button className={`chip${filter === "all" ? " active" : ""}`} onClick={() => setFilter("all")}>{t("common.all", lang)} {total}</button>
+              <button className={`chip${filter === "missing" ? " active" : ""}`} onClick={() => setFilter("missing")}>{t("common.missingTags", lang)} {missingCount}</button>
+              <button className="chip" disabled>{t("nav.pending", lang)} —</button>
             </div>
           </div>
 

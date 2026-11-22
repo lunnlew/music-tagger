@@ -146,7 +146,7 @@ export function TrashPage() {
           <div style={{ flex: 1, overflow: "auto" }}>
             {shown.length === 0 && (
               <div className="trash-row">
-                <span className="p">回收区是空的</span>
+                <span className="p">{t("trash.empty", lang)}</span>
                 <span className="days">—</span>
                 <span className="days">—</span>
                 <span />
