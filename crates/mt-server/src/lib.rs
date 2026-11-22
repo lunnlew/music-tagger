@@ -2223,6 +2223,11 @@ pub async fn run_server(
                                 "UPDATE job SET status='done', heartbeat_at=unixepoch() WHERE id=?1",
                                 params![id],
                             );
+                            let st = fingerprint::state(&conn).ok();
+                            let body = st
+                                .map(|s| format!("{} 首已有指纹，{} 首缺失", s.done, s.missing))
+                                .unwrap_or_default();
+                            let _ = notify::push(&conn, "info", "指纹计算完成", Some(&body));
                         }
                     }
                     std::thread::sleep(std::time::Duration::from_secs(20));

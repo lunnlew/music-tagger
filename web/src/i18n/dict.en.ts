@@ -830,3 +830,7 @@ Object.assign(EN, {
   "扫描已取消": "Scan cancelled",
   "扫描失败": "Scan failed"
 });
+
+Object.assign(EN, {
+  "指纹计算完成": "Fingerprint scan finished"
+});

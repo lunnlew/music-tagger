@@ -830,3 +830,7 @@ Object.assign(ZH_HANT, {
   "扫描已取消": "掃描已取消",
   "扫描失败": "掃描失敗"
 });
+
+Object.assign(ZH_HANT, {
+  "指纹计算完成": "指紋計算完成"
+});

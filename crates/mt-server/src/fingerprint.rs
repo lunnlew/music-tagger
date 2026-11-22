@@ -156,7 +156,11 @@ fn chromaprint_fp(path: &Path) -> Option<(String, i64, i64)> {
     }
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
     let fp = v.get("fingerprint")?.as_array()?;
-    let words: Vec<String> = fp.iter().filter_map(|x| x.as_u64()).map(|n| n.to_string()).collect();
+    let words: Vec<String> = fp
+        .iter()
+        .filter_map(|x| x.as_u64())
+        .map(|n| n.to_string())
+        .collect();
     if words.len() < 20 {
         return None;
     }
@@ -172,7 +176,11 @@ fn cp_distance(a: &str, b: &str) -> Option<f32> {
     if n < 20 {
         return None;
     }
-    let bits: u32 = av.iter().zip(bv.iter()).map(|(x, y)| (x ^ y).count_ones()).sum();
+    let bits: u32 = av
+        .iter()
+        .zip(bv.iter())
+        .map(|(x, y)| (x ^ y).count_ones())
+        .sum();
     Some(bits as f32 / (n as f32 * 32.0))
 }
 
