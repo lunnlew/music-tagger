@@ -644,3 +644,47 @@ export const EN: Record<string, string> = {
   "补空是「加法」，写错只是多个错值；覆盖是「减法」，会抹掉原本正确的信息。竞品最严重的数据事故都发生在覆盖式批量写入上。": "Filling is addition: a mistake just adds a wrong value. Overwriting is subtraction: it erases correct data. The worst data incidents happen in overwrite-style batch writes.",
   "想放开到 L2，需要连续 2 批抽检精度 ≥ 99.5%。": "Unlocking L2 requires two consecutive sampling batches at ≥ 99.5% accuracy."
 };
+
+Object.assign(EN, {
+  "曲库作业": "Library work",
+  "整理与元数据": "Organizing & metadata",
+  "数据流转": "Data flow",
+  "系统": "System",
+  "浏览与管理曲目": "Browse and manage tracks",
+  "查源对齐元数据": "Align metadata with sources",
+  "处理低置信结果": "Handle low-confidence results",
+  "手动改标签与歌词": "Edit tags and lyrics manually",
+  "查看与回退版本": "View and revert versions",
+  "乱码检测与修复": "Detect and fix mojibake",
+  "按模板重命名移动": "Rename and move by template",
+  "找出重复曲目": "Find duplicate tracks",
+  "保护字段与文件": "Protect fields and files",
+  "CSV 并入曲库": "Merge CSV into library",
+  "进度与后台任务": "Progress and background jobs",
+  "恢复与清理": "Restore and purge",
+  "建库与首次扫描": "Create library and first scan",
+  "外观 / 语言 / 备份": "Appearance / language / backup",
+  "登记磁盘与 NAS": "Register disks and NAS",
+  "级别与阈值": "Levels and thresholds",
+  "开关与可信度": "Toggles and trust",
+  "内置源说明": "Built-in source notes",
+  "打开工作台导航": "Open workbench navigation",
+  "最近": "Recent",
+  "工作台": "Workbench"
+});
+
+Object.assign(EN, {
+  "整理": "Organize"
+});
+
+Object.assign(EN, {
+  "显示": "Show",
+  "登录": "Sign in",
+  "去查询": "Query",
+  "去匹配": "Match",
+  "去匹配一首": "Open a track to match",
+  "按文件实测": "Measured from file",
+  "见数据库": "From database",
+  "扫描入库": "Scanned in",
+  "刚刚": "just now"
+});

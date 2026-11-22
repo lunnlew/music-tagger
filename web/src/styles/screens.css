@@ -502,3 +502,50 @@
 .btn-danger { background: var(--danger); color: #fff; }
 .btn-danger:hover { filter: brightness(1.08); }
 .btn-danger { box-shadow: none; }
+/* 音橱 · 单曲编辑：字段区与歌词区各自滚动，整页不滚 */
+.track-edit {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 10px 16px 12px;
+}
+.track-fields {
+  flex: 0 0 auto;
+  min-height: 132px;
+  max-height: 45%;
+  overflow: auto;
+  padding-right: 4px;
+}
+.track-lyrics {
+  flex: 1 1 auto;
+  min-height: 152px;
+  display: flex;
+  flex-direction: column;
+  margin-top: 12px;
+}
+.track-lyrics > .section-title { flex: none; }
+.track-lyrics > .lyrics-box,
+.track-lyrics > .lyrics-edit {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+.lyrics-edit {
+  width: 100%;
+  resize: none;
+  font-family: inherit;
+  font-size: var(--t-sm);
+  line-height: 1.9;
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--line);
+  background: var(--field);
+  color: var(--text);
+  white-space: pre-wrap;
+}
+.lyrics-edit:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px var(--tint-primary); }
+@media (max-width: 900px) {
+  .track-fields { max-height: none; }
+  .track-lyrics { min-height: 200px; }
+}

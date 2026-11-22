@@ -223,7 +223,8 @@ export function TrackPage() {
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round">
             <path d="m12 3 1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9Z" />
           </svg>
-          去匹配
+          
+          {t("去匹配")}
         </button>
         <span className="badge wait hide-mobile" style={{ marginRight: 8 }}>{changedCount}  {t("处改动")}</span>
         <button className="btn btn-ghost hide-mobile" onClick={reset}>{t("放弃修改", lang)}</button>
@@ -270,7 +271,8 @@ export function TrackPage() {
             </div>
           </div>
 
-          <div style={{ flex: 1, minHeight: 0, overflow: "auto", padding: "10px 16px 16px" }}>
+          <div className="track-edit">
+            <div className="track-fields">
             {msg && <div className="err-banner" style={{ marginBottom: 8 }}>{msg}</div>}
             <div className="edit-row">
               <span className="k">{t("标题")}</span>
@@ -325,7 +327,10 @@ export function TrackPage() {
               </div>
             </div>
 
-            <div className="section-title" style={{ margin: "16px 0 8px" }}>
+            </div>
+
+            <div className="track-lyrics">
+              <div className="section-title" style={{ margin: "0 0 8px" }}>
               
               {t("歌词")}{" "}
               <span className="link" style={{ fontWeight: 500, cursor: "pointer" }} onClick={() => setLyricsEdit((v) => !v)}>
@@ -337,7 +342,7 @@ export function TrackPage() {
                 value={lyrics}
                 onChange={(e) => setLyrics(e.target.value)}
                 aria-label={t("歌词")}
-                style={{ width: "100%", minHeight: 160, fontFamily: "inherit", fontSize: "var(--t-sm)", padding: 8, borderRadius: 8, border: "1px solid var(--line)", whiteSpace: "pre-wrap" }}
+                className="lyrics-edit"
               />
             ) : (
               <div className="lyrics-box" style={{ whiteSpace: "pre-line" }}>
@@ -346,7 +351,8 @@ export function TrackPage() {
             )}
             {coverMsg && <div className="side-note" style={{ marginTop: 6 }}>{coverMsg}</div>}
 
-            <div className="side-note" style={{ margin: "14px 0 0" }}>{t("保存后生成一条版本记录，可回退；放弃则不留痕迹。")}</div>
+              <div className="side-note" style={{ margin: "10px 0 0" }}>{t("保存后生成一条版本记录，可回退；放弃则不留痕迹。")}</div>
+            </div>
           </div>
         </main>
 

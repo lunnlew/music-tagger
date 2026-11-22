@@ -84,7 +84,7 @@ export function WorkbenchNav() {
         className="wb-trigger"
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
-        aria-label="打开工作台导航"
+        aria-label={t("打开工作台导航")}
         title="工作台导航"
       >
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
@@ -93,7 +93,7 @@ export function WorkbenchNav() {
           <rect x="3" y="14" width="7" height="7" rx="1.5" />
           <rect x="14" y="14" width="7" height="7" rx="1.5" />
         </svg>
-        <span className="wb-cur">{pageNameOf(loc.pathname)}</span>
+        <span className="wb-cur">{t(pageNameOf(loc.pathname))}</span>
         <svg className="wb-caret" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
           <path d="m6 9 6 6 6-6" />
         </svg>
@@ -122,7 +122,7 @@ export function WorkbenchNav() {
                     }}
                     title={path}
                   >
-                    {label}
+                    {t(label)}
                   </button>
                 );
               })}
@@ -131,7 +131,7 @@ export function WorkbenchNav() {
           <div className="wb-groups">
             {GROUPS.map((g) => (
               <div className="wb-group" key={g.title}>
-                <div className="wb-group-title">{g.title}</div>
+                <div className="wb-group-title">{t(g.title)}</div>
                 <div className="wb-items">
                   {g.items.map((it) => {
                     const active = it.to === "/track/0"
@@ -151,9 +151,9 @@ export function WorkbenchNav() {
                         </svg>
                         <span>
                           <span className="wb-item-label">
-                            {it.label}{it.needsTrack && <i className="wb-dep" title="需要曲目上下文">·</i>}
+                            {t(it.label)}{it.needsTrack && <i className="wb-dep" title="需要曲目上下文">·</i>}
                           </span>
-                          <span className="wb-item-note">{it.note}</span>
+                          <span className="wb-item-note">{t(it.note)}</span>
                         </span>
                       </button>
                     );

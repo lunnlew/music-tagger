@@ -1,6 +1,7 @@
 import { useLocation, useNavigate } from "react-router-dom";
 import { parentOf } from "../nav";
 import { confirmLeave } from "../guard";
+import { t } from "../i18n";
 
 /**
  * 智能返回，优先级：
@@ -29,13 +30,13 @@ export function SmartBack({ fallback = "/library" }: { fallback?: string }) {
     <button
       className="btn btn-ghost"
       onClick={() => void go()}
-      aria-label={`返回${label}`}
-      title={`返回${label}`}
+      aria-label={`${t("返回")}${t(label)}`}
+      title={`${t("返回")}${t(label)}`}
     >
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
         <path d="m14 6-6 6 6 6" />
       </svg>
-      {label}
+      {t(label)}
     </button>
   );
 }
