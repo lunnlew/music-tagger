@@ -59,7 +59,13 @@ export function SettingsLibraryPage() {
         delete n[from];
         return n;
       });
-      setNotice(`根目录已改为 ${to}；建议随后重新扫描`);
+      // 改完路径立刻重扫：否则索引仍指向旧路径，曲目会被判定为文件缺失
+      try {
+        await scanApi.run({ library_id: lib.id });
+        setNotice(`根目录已改为 ${to}，已开始重新扫描（进度见任务中心）`);
+      } catch {
+        setNotice(`根目录已改为 ${to}；自动扫描未能启动，请手动点「扫描此库」`);
+      }
       refresh();
     } catch (e) {
       setNotice(e instanceof ApiError ? `改路径失败：HTTP ${e.status}` : "改路径失败：后端不可达");
