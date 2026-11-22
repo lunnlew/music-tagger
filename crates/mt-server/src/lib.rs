@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+mod acoustid;
 mod auth;
 mod automation;
 mod duplicates;
@@ -629,6 +630,110 @@ async fn api_put_cover(
         "note": if note.is_empty() { serde_json::Value::Null } else { serde_json::Value::String(note) },
     }))
     .into_response()
+}
+
+async fn api_acoustid_config_get(State(st): State<AppState>) -> Response {
+    let conn = st.db.lock().unwrap();
+    let cfg = acoustid::load(&conn);
+    Json(serde_json::json!({
+        "enabled": cfg.enabled,
+        "has_key": !cfg.api_key.trim().is_empty(),
+        // 只回显尾部 4 位，避免密钥泄漏到前端日志
+        "key_hint": if cfg.api_key.len() > 4 {
+            format!("…{}", &cfg.api_key[cfg.api_key.len() - 4..])
+        } else if cfg.api_key.is_empty() {
+            String::new()
+        } else {
+            "…".to_string()
+        },
+    }))
+    .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+struct AcoustidConfigReq {
+    enabled: bool,
+    /// 留空表示不修改已保存的 key
+    #[serde(default)]
+    api_key: String,
+}
+
+async fn api_acoustid_config_put(
+    State(st): State<AppState>,
+    Json(req): Json<AcoustidConfigReq>,
+) -> Response {
+    let conn = st.db.lock().unwrap();
+    let mut cfg = acoustid::load(&conn);
+    cfg.enabled = req.enabled;
+    if !req.api_key.trim().is_empty() {
+        cfg.api_key = req.api_key.trim().to_string();
+    }
+    match acoustid::save(&conn, &cfg) {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct AcoustidLookupReq {
+    track_id: i64,
+    #[serde(default)]
+    force: bool,
+}
+
+async fn api_acoustid_lookup(
+    State(st): State<AppState>,
+    Json(req): Json<AcoustidLookupReq>,
+) -> Response {
+    // 网络请求不能在持有 DB 锁时做：先取配置与指纹，释放锁，再请求
+    let (cfg_ok, fp_pair, api_key) = {
+        let conn = st.db.lock().unwrap();
+        let cfg = acoustid::load(&conn);
+        let cached = acoustid::cached_result(&conn, req.track_id);
+        if let Some(hit) = cached.filter(|_| !req.force) {
+            return Json(serde_json::json!({ "ok": true, "result": hit, "cached": true }))
+                .into_response();
+        }
+        let key = cfg.api_key.trim().to_string();
+        let fp: Option<(String, i64)> = conn
+            .query_row(
+                "SELECT f.fp, COALESCE(t.duration_sec,0) FROM fingerprint f
+                 JOIN track t ON t.id = f.track_id
+                 WHERE f.track_id = ?1 AND f.kind = 'chromaprint'",
+                params![req.track_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .ok();
+        ((cfg.enabled && !cfg.api_key.trim().is_empty()), fp, key)
+    };
+
+    if !cfg_ok {
+        return api_err(
+            StatusCode::PRECONDITION_FAILED,
+            2,
+            "AcoustID 未启用或没有 API key：到设置 → 数据源里配置",
+        );
+    }
+    let Some((fp, duration)) = fp_pair else {
+        return api_err(
+            StatusCode::CONFLICT,
+            2,
+            "这首还没有 Chromaprint 指纹，等后台指纹任务算完再试",
+        );
+    };
+
+    let res =
+        tokio::task::spawn_blocking(move || acoustid::lookup_online(&api_key, &fp, duration)).await;
+
+    match res {
+        Ok(Ok(hit)) => {
+            let conn = st.db.lock().unwrap();
+            let _ = acoustid::store_result(&conn, req.track_id, &hit);
+            Json(serde_json::json!({ "ok": true, "result": hit, "cached": false })).into_response()
+        }
+        Ok(Err(e)) => api_err(StatusCode::BAD_GATEWAY, 3, e),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
 }
 
 async fn api_fp_state(State(st): State<AppState>) -> Response {
@@ -1950,6 +2055,11 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/tracks/{id}/cover/embed", post(api_embed_cover))
         .route("/api/tracks/{id}/cover/embedded", get(api_embedded_cover))
+        .route(
+            "/api/acoustid/config",
+            get(api_acoustid_config_get).put(api_acoustid_config_put),
+        )
+        .route("/api/acoustid/lookup", post(api_acoustid_lookup))
         .route("/api/fingerprint/state", get(api_fp_state))
         .route("/api/fingerprint/scan", post(api_fp_rescan))
         .route("/api/tracks/{id}/cover/history", get(api_cover_history))

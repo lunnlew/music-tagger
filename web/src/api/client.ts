@@ -553,6 +553,21 @@ export const reviewApi = {
     }),
 };
 
+export const acoustidApi = {
+  config: () =>
+    api<{ enabled: boolean; has_key: boolean; key_hint: string }>("/api/acoustid/config"),
+  save: (enabled: boolean, apiKey: string) =>
+    api<{ ok: boolean }>("/api/acoustid/config", {
+      method: "PUT",
+      body: JSON.stringify({ enabled, api_key: apiKey }),
+    }),
+  lookup: (trackId: number, force = false) =>
+    api<{ ok: boolean; cached: boolean; result: { acoustid_id: string; score: number; recording_id: string | null; title: string | null; artist: string | null } }>(
+      "/api/acoustid/lookup",
+      { method: "POST", body: JSON.stringify({ track_id: trackId, force }) },
+    ),
+};
+
 export const fingerprintApi = {
   state: () =>
     api<{ done: number; pending: number; missing: number; acoustid: number; content: number }>(

@@ -26,6 +26,7 @@ mt-scan = { path = "../mt-scan" }
 mt-sources = { path = "../mt-sources" }
 mt-db = { path = "../mt-db" }
 mt-api = { path = "../mt-api" }
+ureq.workspace = true
 
 [dev-dependencies]
 tower = { workspace = true }

@@ -2,7 +2,8 @@ import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { SettingsShell } from "../../components/SettingsShell";
 import { t, useLang } from "../../i18n";
-import { ApiError, sourcesApi } from "../../api/client";
+import { useState } from "react";
+import { ApiError, acoustidApi, sourcesApi } from "../../api/client";
 
 /** 数据源设置（对照 design/settings-sources.html）：开关与可信度存后端。 */
 export function SettingsSourcesPage() {
@@ -10,6 +11,29 @@ export function SettingsSourcesPage() {
   const q = useQuery({ queryKey: ["sources"], queryFn: sourcesApi.get, retry: 1 });
   const live = q.data !== undefined;
   const list = q.data ?? [];
+
+  // AcoustID：需要用户自己的 API key（acoustid.org 免费申请）
+  const [aidEnabled, setAidEnabled] = useState(false);
+  const [aidKey, setAidKey] = useState("");
+  const [aidHint, setAidHint] = useState("");
+  const [aidMsg, setAidMsg] = useState<string | null>(null);
+  const aid = useQuery({ queryKey: ["acoustid-config"], queryFn: acoustidApi.config, retry: 0 });
+  const aidLoaded = aid.data !== undefined;
+  if (aidLoaded && aidMsg === null && aidHint === "" && aid.data!.key_hint) {
+    // 只在首次拿到数据时回填状态，避免覆盖用户正在输入的内容
+    setAidHint(aid.data!.key_hint);
+    setAidEnabled(aid.data!.enabled);
+  }
+  const saveAid = async () => {
+    try {
+      await acoustidApi.save(aidEnabled, aidKey);
+      setAidMsg("已保存");
+      setAidKey("");
+      void aid.refetch();
+    } catch (e) {
+      setAidMsg(e instanceof ApiError ? `保存失败：HTTP ${e.status}` : "保存失败：后端不可达");
+    }
+  };
 
   const toggle = async (id: string) => {
     if (!live) return;
@@ -33,6 +57,37 @@ export function SettingsSourcesPage() {
       }
       aside={
         <>
+          <div className="help-card">
+            <h3>{t("AcoustID 指纹查询", lang)}</h3>
+            <p>
+              {t("用标准 Chromaprint 指纹向 acoustid.org 查询 MusicBrainz 录音 ID。需要免费 API key。", lang)}
+            </p>
+            <label style={{ display: "flex", alignItems: "center", gap: 6, margin: "6px 0" }}>
+              <input
+                type="checkbox"
+                checked={aidEnabled}
+                onChange={(e) => setAidEnabled(e.target.checked)}
+              />
+              <span>{t("启用", lang)}</span>
+            </label>
+            <input
+              className="dlg-input"
+              style={{ width: "100%", marginBottom: 6 }}
+              placeholder={aidHint ? t("已保存 {h}，留空表示不修改", { h: aidHint }) : "API key"}
+              value={aidKey}
+              onChange={(e) => setAidKey(e.target.value)}
+            />
+            <button className="btn btn-ghost" style={{ width: "100%", height: 26 }} onClick={() => void saveAid()}>
+              {t("保存 AcoustID 配置", lang)}
+            </button>
+            {aidMsg && <div className="side-note" style={{ marginTop: 6 }}>{aidMsg}</div>}
+            {!aid.data?.has_key && (
+              <div className="side-note" style={{ marginTop: 6 }}>
+                {t("还没配置 key：查询会直接返回「未配置」，不会静默失败。", lang)}
+              </div>
+            )}
+          </div>
+
           <div className="help-card">
             <h3>{t("源的可信度", lang)}</h3>
             <p>{t("每个源按「你抽检时接受的比例」打分，不按下量。低于 90% 会自动标黄。", lang)}</p>
