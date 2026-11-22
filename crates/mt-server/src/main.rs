@@ -53,6 +53,45 @@ fn probe(bind: &str) -> anyhow::Result<()> {
     }
 }
 
+/// 同一数据目录只允许一个实例。
+///
+/// 多个实例同时打开同一个 SQLite 库会互相争锁，表现为接口超时、界面数据不更新，
+/// 而且从外部很难看出是多开导致的（这一条在文档里提醒过，但提醒挡不住误操作）。
+/// 做法：数据目录下放 `server.lock`，后台每 30 秒刷一次 mtime；
+/// 启动时若发现锁文件在 90 秒内被刷过，说明另一个实例活着，直接退出。
+fn guard_single_instance(data_dir: &std::path::Path) -> anyhow::Result<()> {
+    use std::time::{Duration, SystemTime};
+    let lock = data_dir.join("server.lock");
+    if let Ok(meta) = std::fs::metadata(&lock) {
+        let fresh = meta
+            .modified()
+            .ok()
+            .and_then(|t| SystemTime::now().duration_since(t).ok())
+            .map(|d| d.as_secs() < 90)
+            .unwrap_or(false);
+        if fresh {
+            let pid = std::fs::read_to_string(&lock).unwrap_or_default();
+            anyhow::bail!(
+                "数据目录 {} 已被另一个实例占用（{}）。同一目录只能跑一个服务；\
+                 确认没有其它 mt-server 在运行时，删除 {} 后重试。",
+                data_dir.display(),
+                pid.trim(),
+                lock.display()
+            );
+        }
+    }
+    std::fs::create_dir_all(data_dir)?;
+    std::fs::write(&lock, format!("pid={}\n", std::process::id()))?;
+    // 后台心跳：进程活着就持续刷新 mtime
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_secs(30));
+            let _ = std::fs::write(&lock, format!("pid={}\n", std::process::id()));
+        }
+    });
+    Ok(())
+}
+
 #[tokio::main(worker_threads = 16)]
 async fn main() -> anyhow::Result<()> {
     // 本地 .env：不覆盖已存在的真实环境变量（容器/CI 里设置的优先）
@@ -60,6 +99,10 @@ async fn main() -> anyhow::Result<()> {
     let _ = dotenvy::dotenv();
     let _t_start = std::time::Instant::now();
     let cli = Cli::parse();
+    // 同一数据目录只能有一个实例（多开会争抢 SQLite 锁）
+    if !cli.probe {
+        guard_single_instance(&cli.data)?;
+    }
 
     // 统一日志：同时写 stdout 与 data/logs（按天滚动），便于事后查真实日志。
     // 必须在 parse 之后初始化：需要知道 data 目录。
