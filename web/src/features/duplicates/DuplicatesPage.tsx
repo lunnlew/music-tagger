@@ -1,8 +1,8 @@
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Appbar } from "../../components/Appbar";
 import { Statusbar } from "../../components/Statusbar";
-import { duplicatesApi } from "../../api/client";
+import { duplicatesApi, tracksApi } from "../../api/client";
 
 const GROUPS: [string, string][] = [
   ["叶惠美 · 01", "2"],
@@ -22,11 +22,39 @@ const SPECS: [string, string][] = [
 
 /** 重复文件（对照 design/duplicates.html）。 */
 export function DuplicatesPage() {
+  const qc = useQueryClient();
   const q = useQuery({ queryKey: ["duplicates"], queryFn: duplicatesApi.get, retry: 1 });
   const groups = q.data?.groups ?? [];
   const live = groups.length > 0;
   const [sel, setSel] = useState(0);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   const cur = groups[Math.min(sel, Math.max(groups.length - 1, 0))];
+  const trashNonKept = async () => {
+    if (!cur) {
+      setMsg("演示数据：接上后端后可真实移入回收区");
+      return;
+    }
+    const ids = cur.track_ids.slice(0, -1); // 保留最后一个（建议保留）
+    if (ids.length === 0) {
+      setMsg("该组只有一个文件，无需删除");
+      return;
+    }
+    setBusy(true);
+    let ok = 0;
+    for (const id of ids) {
+      try {
+        await tracksApi.remove(id);
+        ok += 1;
+      } catch {
+        /* 单个失败继续 */
+      }
+    }
+    setBusy(false);
+    setMsg(`已移入回收区 ${ok} 个${ok < ids.length ? `，${ids.length - ok} 个失败（只读或文件不存在）` : ""}`);
+    void qc.invalidateQueries({ queryKey: ["duplicates"] });
+    void qc.invalidateQueries({ queryKey: ["trash"] });
+  };
   const side: [string, string][] = live
     ? groups.slice(0, 8).map((g) => [`${g.title}`, String(g.count)] as [string, string])
     : GROUPS;
@@ -77,6 +105,7 @@ export function DuplicatesPage() {
                 ? `元数据候选组（待音频指纹确认）· ${cur.artist || "未知艺术家"} · 合计 ${(cur.total_bytes / 1048576).toFixed(1)} MB`
                 : "指纹一致（AcoustID 命中），时长差 0 秒；差异在格式与标签完整度。"}
             </div>
+            {msg && <div className="meta" style={{ marginTop: 6, color: "var(--text)" }}>{msg}</div>}
           </div>
 
           <div className="dup-group">
@@ -124,7 +153,9 @@ export function DuplicatesPage() {
             <div className="kv"><span>回收区保留</span><b>30 天</b></div>
           </div>
           <div className="actions" style={{ padding: "0 12px", marginTop: 14 }}>
-            <button className="btn btn-primary">移到回收区</button>
+            <button className="btn btn-primary" onClick={() => void trashNonKept()} disabled={busy}>
+              {busy ? "处理中…" : "移到回收区"}
+            </button>
             <button className="btn btn-ghost">标记为不重复</button>
             <button className="btn btn-subtle">下一组</button>
           </div>

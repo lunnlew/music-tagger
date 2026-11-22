@@ -12,6 +12,7 @@ pub struct DuplicateGroup {
     pub count: i64,
     pub total_bytes: i64,
     pub paths: Vec<String>,
+    pub track_ids: Vec<i64>,
 }
 
 pub fn groups(conn: &Connection, limit: i64) -> Result<Vec<DuplicateGroup>, rusqlite::Error> {
@@ -31,21 +32,24 @@ pub fn groups(conn: &Connection, limit: i64) -> Result<Vec<DuplicateGroup>, rusq
         .collect::<Result<_, _>>()?;
     let mut out = Vec::new();
     for (title, artist, count, total_bytes) in rows {
-        let paths: Vec<String> = conn
+        let pairs: Vec<(i64, String)> = conn
             .prepare(
-                "SELECT tr.rel_path FROM tag t JOIN track tr ON tr.id=t.track_id
+                "SELECT tr.id, tr.rel_path FROM tag t JOIN track tr ON tr.id=t.track_id
                  WHERE lower(t.title)=lower(?1) AND lower(COALESCE(t.artist,''))=lower(?2)
                  ORDER BY tr.id",
             )?
-            .query_map(params![title, artist], |r| r.get::<_, String>(0))?
+            .query_map(params![title, artist], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<Result<_, _>>()
             .unwrap_or_default();
+        let paths: Vec<String> = pairs.iter().map(|(_, p)| p.clone()).collect();
+        let track_ids: Vec<i64> = pairs.iter().map(|(id, _)| *id).collect();
         out.push(DuplicateGroup {
             title,
             artist,
             count,
             total_bytes,
             paths,
+            track_ids,
         });
     }
     Ok(out)

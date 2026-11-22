@@ -5,17 +5,20 @@
 mod auth;
 mod automation;
 mod duplicates;
+mod encoding_scan;
 mod io;
 mod jobs;
 mod libraries;
 mod library_rules;
 mod locks;
+mod matcher;
 mod notify;
 mod organize;
 mod patches;
 mod policy;
 mod review;
 mod scanim;
+mod sources;
 mod trash;
 mod watch;
 
@@ -655,9 +658,13 @@ async fn api_scan(State(st): State<AppState>, Json(req): Json<ScanReq>) -> Respo
         return api_err(StatusCode::BAD_REQUEST, 2, "没有可扫描的根目录");
     }
     let mut reports = Vec::new();
+    let mut added_total = 0i64;
+    let mut audio_total = 0i64;
     for r in &roots {
         match scanim::import_root(&conn, r, req.library_id) {
             Ok(rep) => {
+                added_total += rep.added as i64;
+                audio_total += rep.audio as i64;
                 reports.push(serde_json::json!({ "root": r.to_string_lossy(), "report": rep }))
             }
             Err(e) => {
@@ -669,6 +676,13 @@ async fn api_scan(State(st): State<AppState>, Json(req): Json<ScanReq>) -> Respo
             }
         }
     }
+    // 记录成本次扫描任务，任务中心可见
+    let payload = serde_json::json!({ "reports": &reports }).to_string();
+    let _ = conn.execute(
+        "INSERT INTO job (kind, status, progress, total, payload_json)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params!["scan", "done", added_total, audio_total, payload],
+    );
     Json(serde_json::json!({ "reports": reports })).into_response()
 }
 
@@ -851,6 +865,213 @@ async fn api_revert_track(
     }
 }
 
+#[derive(Debug, Deserialize)]
+struct SourcesPutReq {
+    sources: Vec<sources::SourceInfo>,
+}
+
+async fn api_sources_get(State(st): State<AppState>) -> Response {
+    let conn = st.db.lock().unwrap();
+    Json(sources::load(&conn)).into_response()
+}
+
+async fn api_sources_put(State(st): State<AppState>, Json(req): Json<SourcesPutReq>) -> Response {
+    let conn = st.db.lock().unwrap();
+    match sources::save(&conn, &req.sources) {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct AutomationCfgReq {
+    level: i64,
+}
+
+async fn api_automation_cfg_get(State(st): State<AppState>) -> Response {
+    let conn = st.db.lock().unwrap();
+    let level: i64 = conn
+        .query_row(
+            "SELECT value FROM preference WHERE key='automation_level'",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1);
+    Json(serde_json::json!({ "level": level })).into_response()
+}
+
+async fn api_automation_cfg_put(
+    State(st): State<AppState>,
+    Json(req): Json<AutomationCfgReq>,
+) -> Response {
+    let level = req.level.clamp(0, 3);
+    let conn = st.db.lock().unwrap();
+    let r = conn.execute(
+        "INSERT INTO preference (key, value, updated_at) VALUES ('automation_level', ?1, unixepoch())
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+        params![level.to_string()],
+    );
+    match r {
+        Ok(_) => Json(serde_json::json!({ "level": level })).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct MatchReq {
+    track_id: i64,
+}
+
+async fn api_match(State(st): State<AppState>, Json(req): Json<MatchReq>) -> Response {
+    let q = {
+        let conn = st.db.lock().unwrap();
+        let enabled = sources::load(&conn)
+            .into_iter()
+            .any(|s| s.id == "musicbrainz" && s.enabled);
+        if !enabled {
+            return api_err(StatusCode::CONFLICT, 2, "MusicBrainz 源已在设置里禁用");
+        }
+        match matcher::query_for(&conn, req.track_id) {
+            Ok(q) => q,
+            Err(e) => return api_err(StatusCode::BAD_REQUEST, 2, e),
+        }
+    };
+    match tokio::task::spawn_blocking(move || matcher::search(&q)).await {
+        Ok(Ok(cands)) => Json(serde_json::json!({ "candidates": cands })).into_response(),
+        Ok(Err(e)) => api_err(StatusCode::BAD_GATEWAY, 1, format!("源请求失败：{e}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct EncScanReq {
+    limit: Option<i64>,
+}
+
+async fn api_encoding_scan(State(st): State<AppState>, Json(req): Json<EncScanReq>) -> Response {
+    let conn = st.db.lock().unwrap();
+    match encoding_scan::scan(&conn, req.limit.unwrap_or(2000)) {
+        Ok(res) => {
+            let repair = res.rows.iter().filter(|r| r.status == "repair").count();
+            let ambiguous = res.rows.iter().filter(|r| r.status == "ambiguous").count();
+            Json(serde_json::json!({
+                "rows": res.rows,
+                "scanned": res.scanned,
+                "repair": repair,
+                "ambiguous": ambiguous,
+            }))
+            .into_response()
+        }
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+async fn api_locks_list(State(st): State<AppState>) -> Response {
+    let conn = st.db.lock().unwrap();
+    let rows: Result<Vec<serde_json::Value>, rusqlite::Error> = (|| {
+        let mut stmt = conn.prepare(
+            "SELECT id, kind, scope, target_key, owner, expires_at FROM lock ORDER BY id",
+        )?;
+        let it = stmt.query_map([], |r| {
+            Ok(serde_json::json!({
+                "id": r.get::<_, i64>(0)?,
+                "kind": r.get::<_, String>(1)?,
+                "scope": r.get::<_, String>(2)?,
+                "target_key": r.get::<_, Option<String>>(3)?,
+                "owner": r.get::<_, String>(4)?,
+                "expires_at": r.get::<_, Option<i64>>(5)?,
+            }))
+        })?;
+        it.collect()
+    })();
+    match rows {
+        Ok(v) => Json(serde_json::json!({ "items": v })).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ReleaseLockReq {
+    owner: String,
+}
+
+async fn api_lock_release(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<i64>,
+    Json(req): Json<ReleaseLockReq>,
+) -> Response {
+    let conn = st.db.lock().unwrap();
+    match locks::release(&conn, id, &req.owner) {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => api_err(StatusCode::NOT_FOUND, 1, "锁不存在或 owner 不匹配"),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+async fn api_jobs_list(State(st): State<AppState>) -> Response {
+    let conn = st.db.lock().unwrap();
+    let rows: Result<Vec<serde_json::Value>, rusqlite::Error> = (|| {
+        let mut stmt = conn.prepare(
+            "SELECT id, kind, status, progress, total, error, created_at FROM job
+             ORDER BY id DESC LIMIT 100",
+        )?;
+        let it = stmt.query_map([], |r| {
+            Ok(serde_json::json!({
+                "id": r.get::<_, i64>(0)?,
+                "kind": r.get::<_, String>(1)?,
+                "status": r.get::<_, String>(2)?,
+                "progress": r.get::<_, i64>(3)?,
+                "total": r.get::<_, i64>(4)?,
+                "error": r.get::<_, Option<String>>(5)?,
+                "created_at": r.get::<_, i64>(6)?,
+            }))
+        })?;
+        it.collect()
+    })();
+    match rows {
+        Ok(v) => Json(serde_json::json!({ "items": v })).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+async fn api_delete_track(State(st): State<AppState>, AxumPath(id): AxumPath<i64>) -> Response {
+    if st.read_only {
+        return api_err(StatusCode::FORBIDDEN, 3, "当前为只读模式，拒绝删除");
+    }
+    let conn = st.db.lock().unwrap();
+    let lib: Option<i64> = conn
+        .query_row(
+            "SELECT library_id FROM track WHERE id=?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .ok();
+    let Some(lib) = lib else {
+        return api_err(StatusCode::NOT_FOUND, 1, "曲目不存在");
+    };
+    let root: Option<String> = conn
+        .query_row(
+            "SELECT path FROM library_root WHERE library_id=?1 AND is_active=1 ORDER BY id LIMIT 1",
+            params![lib],
+            |r| r.get(0),
+        )
+        .ok();
+    let Some(root) = root.or_else(|| {
+        st.music_dir
+            .as_ref()
+            .map(|m| m.to_string_lossy().into_owned())
+    }) else {
+        return api_err(StatusCode::CONFLICT, 2, "库根未注册");
+    };
+    match trash::delete_to_trash(&conn, std::path::Path::new(&root), lib, id, "ui") {
+        Ok(row) => Json(row).into_response(),
+        Err(trash::TrashError::NotFound) => api_err(StatusCode::NOT_FOUND, 1, "文件不存在"),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
 /// 鉴权中间件：静态页公开；`/api/*` 需要 Bearer 或会话 Cookie。
 async fn require_auth(State(st): State<AppState>, req: Request, next: Next) -> Response {
     let path = req.uri().path().to_string();
@@ -885,7 +1106,7 @@ pub fn router(state: AppState) -> Router {
             post(api_revert_track),
         )
         .route("/api/scan", post(api_scan))
-        .route("/api/jobs", post(create_job))
+        .route("/api/jobs", get(api_jobs_list).post(create_job))
         .route("/api/jobs/{id}", get(get_job))
         .route("/api/jobs/{id}/pause", post(job_pause))
         .route("/api/jobs/{id}/resume", post(job_resume))
@@ -895,6 +1116,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/duplicates", get(api_duplicates))
         .route("/api/review/{id}/resolve", post(resolve_review))
         .route("/api/automation/state", get(automation_state))
+        .route(
+            "/api/automation/config",
+            get(api_automation_cfg_get).put(api_automation_cfg_put),
+        )
         .route("/api/export", post(api_export))
         .route("/api/import/plan", post(api_import_plan))
         .route("/api/notifications", get(api_list_notifications))

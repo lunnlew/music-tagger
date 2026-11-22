@@ -1,7 +1,17 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { SettingsShell } from "../../components/SettingsShell";
+import { automationApi } from "../../api/client";
 
 /** 自动化设置（对照 design/settings-automation.html）。 */
 export function SettingsAutomationPage() {
+  const qc = useQueryClient();
+  const cfg = useQuery({ queryKey: ["automation-cfg"], queryFn: automationApi.getLevel, retry: 1 });
+  const st = useQuery({ queryKey: ["automation-state"], queryFn: automationApi.state, retry: 1 });
+  const level = cfg.data?.level ?? 1;
+  const pick = async (n: number) => {
+    await automationApi.setLevel(n).catch(() => {});
+    void qc.invalidateQueries({ queryKey: ["automation-cfg"] });
+  };
   return (
     <SettingsShell
       active="automation"
@@ -10,11 +20,11 @@ export function SettingsAutomationPage() {
         <>
           <div className="help-card">
             <h3>最近 7 天</h3>
-            <div className="kpi"><span>自动写入</span><b>8,420 首</b></div>
-            <div className="kpi"><span>抽检精度</span><b style={{ color: "var(--success)" }}>99.4%</b></div>
-            <div className="kpi"><span>复核命中率</span><b>72%</b></div>
-            <div className="kpi"><span>回退</span><b>3 次</b></div>
-            <div className="kpi"><span>熔断</span><b>0 次</b></div>
+            <div className="kpi"><span>抽样数</span><b>{st.data?.samples ?? "—"}</b></div>
+            <div className="kpi"><span>抽检精度</span><b style={{ color: "var(--success)" }}>{st.data?.lb != null ? `${(st.data.lb * 100).toFixed(1)}%` : "—"}</b></div>
+            <div className="kpi"><span>正确数</span><b>{st.data?.correct ?? "—"}</b></div>
+            <div className="kpi"><span>熔断状态</span><b>{st.data?.state ?? "—"}</b></div>
+            <div className="kpi"><span>当前级别</span><b>L{level}</b></div>
           </div>
           <div className="help-card">
             <h3>为什么默认只补空？</h3>
@@ -28,10 +38,22 @@ export function SettingsAutomationPage() {
         <h2>自动化级别</h2>
         <p className="desc">级别越高，自动做的事越多。L4（覆盖已有值）永远不会自动。</p>
         <div className="radio-cards rcards-4">
-          <div className="rcard"><b>L0 只建议</b><span>不动文件，全部进复核</span></div>
-          <div className="rcard on"><b>L1 只补空</b><span>推荐，只填空白字段</span></div>
-          <div className="rcard"><b>L2 写入</b><span>完整写标签，不动文件</span></div>
-          <div className="rcard"><b>L3 归档</b><span>写入 + 重命名移动</span></div>
+          {[
+            [0, "L0 只建议", "不动文件，全部进复核"],
+            [1, "L1 只补空", "推荐，只填空白字段"],
+            [2, "L2 写入", "完整写标签，不动文件"],
+            [3, "L3 归档", "写入 + 重命名移动"],
+          ].map(([n, b, sub]) => (
+            <button
+              key={String(n)}
+              className={`rcard${level === n ? " on" : ""}`}
+              style={{ textAlign: "left", background: "none" }}
+              onClick={() => void pick(Number(n))}
+            >
+              <b>{b}</b>
+              <span>{sub}</span>
+            </button>
+          ))}
         </div>
       </div>
 

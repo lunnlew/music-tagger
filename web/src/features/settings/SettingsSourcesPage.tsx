@@ -1,8 +1,25 @@
 import { Link } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
 import { SettingsShell } from "../../components/SettingsShell";
+import { ApiError, sourcesApi } from "../../api/client";
 
-/** 数据源设置（对照 design/settings-sources.html）。 */
+/** 数据源设置（对照 design/settings-sources.html）：开关与可信度存后端。 */
 export function SettingsSourcesPage() {
+  const q = useQuery({ queryKey: ["sources"], queryFn: sourcesApi.get, retry: 1 });
+  const live = q.data !== undefined;
+  const list = q.data ?? [];
+
+  const toggle = async (id: string) => {
+    if (!live) return;
+    const next = list.map((s) => (s.id === id ? { ...s, enabled: !s.enabled } : s));
+    try {
+      await sourcesApi.put(next);
+      await q.refetch();
+    } catch (e) {
+      alert(e instanceof ApiError ? `保存失败：HTTP ${e.status}` : "保存失败：后端不可达");
+    }
+  };
+
   return (
     <SettingsShell
       active="sources"
@@ -13,132 +30,98 @@ export function SettingsSourcesPage() {
       }
       aside={
         <>
-        <div className="help-card">
-          <h3>源的可信度</h3>
-          <p>每个源按「你抽检时接受的比例」打分，不按下载量。低于 90% 会自动标黄。</p>
-          <div className="kpi"><span>MusicBrainz</span><b>99.2%</b></div>
-          <div className="kpi"><span>网易云音乐</span><b>96.1%</b></div>
-          <div className="kpi"><span>Discogs</span><b>未启用</b></div>
-        </div>
-        <div className="help-card">
-          <h3>插件权限</h3>
-          <p>安装时会明确列出它会访问哪些域名、读取哪些凭据。</p>
-          <div
-            style={{
-              fontFamily: "var(--mono)",
-              fontSize: "var(--t-xs)",
-              lineHeight: 1.9,
-              color: "var(--muted)",
-              background: "rgba(255,255,255,.6)",
-              border: "1px solid var(--line)",
-              borderRadius: 10,
-              padding: "10px 12px",
-            }}
-          >
-            domains: music.163.com, *.126.net<br />
-            credentials: MUSIC_U<br />
-            filesystem: none
+          <div className="help-card">
+            <h3>源的可信度</h3>
+            <p>每个源按「你抽检时接受的比例」打分，不按下量。低于 90% 会自动标黄。</p>
+            {live ? (
+              list.map((s) => (
+                <div className="kpi" key={s.id}>
+                  <span>{s.name}</span>
+                  <b>{s.enabled ? `${(s.trust * 100).toFixed(1)}%` : "未启用"}</b>
+                </div>
+              ))
+            ) : (
+              <>
+                <div className="kpi"><span>MusicBrainz</span><b>99.2%</b></div>
+                <div className="kpi"><span>网易云音乐</span><b>96.1%</b></div>
+                <div className="kpi"><span>Discogs</span><b>未启用</b></div>
+              </>
+            )}
           </div>
-        </div>
+          <div className="help-card">
+            <h3>插件权限</h3>
+            <p>安装时会明确列出它会访问哪些域名、读取哪些凭据。</p>
+            <div
+              style={{
+                fontFamily: "var(--mono)",
+                fontSize: "var(--t-xs)",
+                lineHeight: 1.9,
+                color: "var(--muted)",
+                background: "rgba(255,255,255,.6)",
+                border: "1px solid var(--line)",
+                borderRadius: 10,
+                padding: "10px 12px",
+              }}
+            >
+              domains: musicbrainz.org<br />
+              credentials: none<br />
+              filesystem: none
+            </div>
+          </div>
         </>
       }
     >
       <div className="form-section">
         <h2>已启用的源</h2>
-        <p className="desc">每次匹配按源的可信度加权；精度来自你自己的抽检数据。</p>
+        <p className="desc">
+          每次匹配按源的可信度加权；精度来自你自己的抽检数据。
+          {live ? "（当前列表来自 /api/sources，开关即时保存）" : ""}
+        </p>
 
-        <div className="src-item on">
-          <span className="src-ico">MB</span>
-          <div>
-            <div className="src-name">MusicBrainz</div>
-            <div className="src-sub">内置 · 1 请求/秒 · 无需凭据</div>
+        {(live ? list : []).map((s) => (
+          <div className={`src-item${s.enabled ? " on" : ""}`} key={s.id}>
+            <span className="src-ico">{s.id === "musicbrainz" ? "MB" : "NFO"}</span>
+            <div>
+              <div className="src-name">{s.name}</div>
+              <div className="src-sub">
+                内置 · {s.kind === "api" ? "1 请求/秒 · 无需凭据" : "读取本地 .nfo / mt.json"}
+              </div>
+            </div>
+            <span className="src-score">{`${(s.trust * 100).toFixed(1)}%`}</span>
+            <button
+              className={`switch${s.enabled ? " on" : ""}`}
+              style={{ border: 0, padding: 0, background: "none", cursor: "pointer" }}
+              aria-label={`切换 ${s.name}`}
+              onClick={() => void toggle(s.id)}
+            />
           </div>
-          <span className="src-score">99.2%</span>
-          <span className="switch on" />
-        </div>
+        ))}
 
-        <div className="src-item">
-          <span className="src-ico">网</span>
-          <div>
-            <div className="src-name">网易云音乐</div>
-            <div className="src-sub">插件 · 社区版 · 需要 Cookie · 中文源</div>
-          </div>
-          <span className="src-score">96.1%</span>
-          <span className="switch on" />
-        </div>
+        {!live && (
+          <>
+            <div className="src-item on">
+              <span className="src-ico">MB</span>
+              <div>
+                <div className="src-name">MusicBrainz</div>
+                <div className="src-sub">内置 · 1 请求/秒 · 无需凭据</div>
+              </div>
+              <span className="src-score">99.2%</span>
+              <span className="switch on" />
+            </div>
+            <div className="src-item">
+              <span className="src-ico">NFO</span>
+              <div>
+                <div className="src-name">本地 NFO / mt.json</div>
+                <div className="src-sub">读取本地 .nfo / mt.json</div>
+              </div>
+              <span className="src-score">96.1%</span>
+              <span className="switch" />
+            </div>
+          </>
+        )}
 
-        <div className="src-item">
-          <span className="src-ico warn">D</span>
-          <div>
-            <div className="src-name">Discogs</div>
-            <div className="src-sub">内置 · 未填写 token · 60 请求/分钟</div>
-          </div>
-          <span className="src-score">—</span>
-          <span className="switch" />
-        </div>
-
-        <div className="src-item">
-          <span className="src-ico off">本</span>
-          <div>
-            <div className="src-name">本地 .mt.json</div>
-            <div className="src-sub">内置 · 从同目录 sidecar 恢复 · 无网络</div>
-          </div>
-          <span className="src-score">100%</span>
-          <span className="switch on" />
-        </div>
-      </div>
-
-      <div className="form-section">
-        <h2>凭据</h2>
-        <p className="desc">保存在系统钥匙串里，插件拿不到明文。</p>
-        <div className="row">
-          <span className="label">Discogs token</span>
-          <div className="ctl"><div className="field mono"><input type="password" value="••••••••••••••••" aria-label="Discogs token" /></div></div>
-          <div style={{ display: "flex", gap: 6 }}>
-            <button className="btn btn-ghost">测试连接</button>
-          </div>
-        </div>
-        <div className="row">
-          <span className="label">网易云 Cookie<small>MUSIC_U</small></span>
-          <div className="ctl"><div className="field mono"><input type="password" value="••••••••••••••••" aria-label="网易云 Cookie" /></div></div>
-          <div style={{ display: "flex", gap: 6 }}>
-            <button className="btn btn-ghost">重新授权</button>
-          </div>
-        </div>
-      </div>
-
-      <div className="form-section">
-        <h2>插件</h2>
-        <p className="desc">插件只返回数据：不联网（由宿主代理）、不碰文件、不参与打分。</p>
-
-        <div className="plugin-row">
-          <span className="src-ico">网</span>
-          <div style={{ flex: 1 }}>
-            <div className="src-name">netease 1.3.0</div>
-            <div className="src-sub">作者 someone · MIT</div>
-          </div>
-          <span className="plugin-badge">verified</span>
-          <span className="badge ok">已启用</span>
-        </div>
-
-        <div className="plugin-row">
-          <span className="src-ico">Q</span>
-          <div style={{ flex: 1 }}>
-            <div className="src-name">qqmusic 0.9.2</div>
-            <div className="src-sub">作者 another · MIT</div>
-          </div>
-          <span className="plugin-badge">community</span>
-          <span className="badge none">未启用</span>
-        </div>
-
-        <div className="plugin-row">
-          <span className="src-ico warn">♪</span>
-          <div style={{ flex: 1 }}>
-            <div className="src-name">genre-map 0.2.1</div>
-            <div className="src-sub">FieldEnricher · 流派归一</div>
-          </div>
-          <span className="plugin-badge">local</span>
-          <span className="badge ok">已启用</span>
+        <div className="side-note" style={{ marginTop: 14 }}>
+          关闭 MusicBrainz 后，/api/match 会直接告诉你「源已禁用」，不会静默返回空。
         </div>
       </div>
     </SettingsShell>

@@ -97,6 +97,7 @@ export const tracksApi = {
   versions: (id: number) => api<{ items: VersionDto[] }>(`/api/tracks/${id}/versions`),
   revert: (id: number, versionId: number) =>
     api<WriteResultDto>(`/api/tracks/${id}/revert/${versionId}`, { method: "POST" }),
+  remove: (id: number) => api<unknown>(`/api/tracks/${id}/delete`, { method: "POST" }),
   patch: (req: PatchRequest) =>
     api<WriteResultDto>("/api/patches", {
       method: "POST",
@@ -176,12 +177,108 @@ export const organizeApi = {
   reverse: () => api<OrganizeReport>("/api/organize/reverse", { method: "POST" }),
 };
 
+export interface SourceInfo {
+  id: string;
+  name: string;
+  kind: string;
+  trust: number;
+  enabled: boolean;
+}
+
+export const sourcesApi = {
+  get: () => api<SourceInfo[]>("/api/sources"),
+  put: (sources: SourceInfo[]) =>
+    api<{ ok: boolean }>("/api/sources", { method: "PUT", body: JSON.stringify({ sources }) }),
+};
+
+export interface MatchCand {
+  source: string;
+  release_id: string;
+  title: string;
+  artist: string | null;
+  year: number | null;
+  track_count: number | null;
+  score: number;
+}
+
+export const matchApi = {
+  run: (trackId: number) =>
+    api<{ candidates: MatchCand[] }>("/api/match", {
+      method: "POST",
+      body: JSON.stringify({ track_id: trackId }),
+    }),
+};
+
+export interface EncRow {
+  track_id: number;
+  path: string;
+  field: string;
+  current: string;
+  proposed: string | null;
+  status: string;
+  candidates: string[];
+}
+
+export const encodingApi = {
+  scan: (limit = 2000) =>
+    api<{ rows: EncRow[]; scanned: number; repair: number; ambiguous: number }>("/api/encoding/scan", {
+      method: "POST",
+      body: JSON.stringify({ limit }),
+    }),
+};
+
+export interface LockRow {
+  id: number;
+  kind: string;
+  scope: string;
+  target_key: string | null;
+  owner: string;
+  expires_at: number | null;
+}
+
+export interface AutomationState {
+  state: string;
+  lb: number | null;
+  samples: number;
+  correct: number;
+}
+
+export const automationApi = {
+  state: () => api<AutomationState>("/api/automation/state"),
+  getLevel: () => api<{ level: number }>("/api/automation/config"),
+  setLevel: (level: number) =>
+    api<{ level: number }>("/api/automation/config", {
+      method: "PUT",
+      body: JSON.stringify({ level }),
+    }),
+};
+
+export const locksApi = {
+  list: () => api<{ items: LockRow[] }>("/api/locks"),
+  release: (id: number, owner = "ui") =>
+    api<void>(`/api/locks/${id}/release`, {
+      method: "POST",
+      body: JSON.stringify({ owner }),
+    }),
+};
+
+export interface JobRow {
+  id: number;
+  kind: string;
+  status: string;
+  progress: number;
+  total: number;
+  error: string | null;
+  created_at: number;
+}
+
 export interface DuplicateGroup {
   title: string;
   artist: string;
   count: number;
   total_bytes: number;
   paths: string[];
+  track_ids: number[];
 }
 
 export interface TrashItem {
@@ -231,4 +328,8 @@ export const reviewApi = {
 
 export const jobsApi = {
   get: (id: number) => api<JobDto>(`/api/jobs/${id}`),
+  list: () => api<{ items: JobRow[] }>("/api/jobs"),
+  pause: (id: number) => api<unknown>(`/api/jobs/${id}/pause`, { method: "POST" }),
+  resume: (id: number) => api<unknown>(`/api/jobs/${id}/resume`, { method: "POST" }),
+  cancel: (id: number) => api<unknown>(`/api/jobs/${id}/cancel`, { method: "POST" }),
 };

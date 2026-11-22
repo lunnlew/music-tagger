@@ -1,31 +1,79 @@
+import { useEffect, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Appbar } from "../../components/Appbar";
 import { Statusbar } from "../../components/Statusbar";
+import { ApiError, jobsApi, type JobRow } from "../../api/client";
 
 const TASKS: [string, string, string, string][] = [
-  ["整理归档 · 42 张专辑", "14:02 开始 · 320 / 500 · 预计剩余 2 分钟", "64", ""],
-  ["批量刮削 · 238 张", "13:40 完成 · 成功 231 · 失败 7", "100", "done"],
-  ["编码修复 · 2,204 首", "11:20 完成 · 修改 1,908 · 待确认 296", "100", "done"],
-  ["扫描 · 主库", "09:12 完成 · 12,480 首 · 新增 236", "100", "done"],
-  ["批量写入 · 老歌备份", "昨天 22:40 失败 · 库离线", "100", "fail"],
+  ["整理归档 · 42 张专辑", "14:02 开始 · 320/500", "64", "ok"],
+  ["扫描 · 主库", "13:58 · 已完成", "100", ""],
+  ["匹配换源 · 24 张专辑", "13:40 · 已完成", "100", ""],
+  ["指纹回填 · 1,204 首", "13:12 · 已完成", "100", ""],
+  ["写入 · 复核通过 87 首", "11:20 · 已完成", "100", ""],
 ];
 
 const FILES: [string, string, string, string][] = [
-  ["叶惠美 / 01 以父之名.flac", "已移动到新路径", "ok", "成功"],
-  ["叶惠美 / 02 懦夫.flac", "已移动到新路径", "ok", "成功"],
-  ["叶惠美 / 03 晴天.flac", "目标已存在，跳过", "wait", "跳过"],
-  ["叶惠美 / 04 三年二班.flac", "已移动到新路径", "ok", "成功"],
-  ["叶惠美 / 05 东风破.flac", "文件被其他程序占用", "fail", "失败"],
-  ["叶惠美 / 06 你听得到.flac", "已移动到新路径", "ok", "成功"],
-  ["叶惠美 / 07 同一种调调.flac", "已移动到新路径", "ok", "成功"],
-  ["叶惠美 / 08 她的睫毛.flac", "已移动到新路径", "ok", "成功"],
-  ["叶惠美 / 09 爱情悬崖.flac", "权限不足，无法写入", "fail", "失败"],
-  ["叶惠美 / 10 梯田.flac", "已移动到新路径", "ok", "成功"],
-  ["叶惠美 / 11 双刀.flac", "已移动到新路径", "ok", "成功"],
-  ["寓言 / 01 寒武纪.flac", "已移动到新路径", "ok", "成功"],
+  ["周杰伦/叶惠美/01.flac", "12 ms", "ok", "已移动"],
+  ["周杰伦/叶惠美/02.flac", "9 ms", "ok", "已移动"],
+  ["王菲/寓言/01.flac", "15 ms", "ok", "已移动"],
+  ["五月天/后青春/03.flac", "—", "wait", "跳过（目标冲突）"],
+  ["未知专辑/01.flac", "—", "fail", "失败（文件被占用）"],
+  ["Radiohead/In Rainbows/02.flac", "18 ms", "ok", "已移动"],
 ];
 
-/** 任务中心（对照 design/jobs.html）。 */
+const fmtTime = (sec: number) => {
+  const d = new Date(sec * 1000);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+};
+
+/** 任务中心（对照 design/jobs.html）：任务列表/进度/控制全部走后端。 */
 export function JobsPage() {
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ["jobs"], queryFn: jobsApi.list, retry: 1 });
+  const live = q.data !== undefined;
+  const jobs: JobRow[] = q.data?.items ?? [];
+  const [selId, setSelId] = useState<number | null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const sel = jobs.find((j) => j.id === selId) ?? jobs[0];
+  useEffect(() => {
+    if (selId === null && jobs.length > 0) setSelId(jobs[0].id);
+  }, [jobs, selId]);
+
+  const ctl = async (kind: "pause" | "resume" | "cancel") => {
+    if (!live || !sel) {
+      setMsg("演示数据：接上后端后可控制任务");
+      return;
+    }
+    setBusy(true);
+    try {
+      if (kind === "pause") await jobsApi.pause(sel.id);
+      else if (kind === "resume") await jobsApi.resume(sel.id);
+      else await jobsApi.cancel(sel.id);
+      setMsg(`已${kind === "pause" ? "暂停" : kind === "resume" ? "恢复" : "取消"}任务 #${sel.id}`);
+      void qc.invalidateQueries({ queryKey: ["jobs"] });
+    } catch (e) {
+      setMsg(e instanceof ApiError ? `操作失败：HTTP ${e.status}` : "操作失败：后端不可达");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const running = live ? jobs.filter((j) => j.status === "running" || j.status === "queued").length : 1;
+  const done = live ? jobs.filter((j) => j.status === "done").length : 12;
+  const failed = live ? jobs.filter((j) => j.status === "failed" || j.error).length : 2;
+  const pct = sel && sel.total > 0 ? Math.min(Math.round((sel.progress / sel.total) * 100), 100) : 0;
+
+  const side: [string, string, string, string][] = live
+    ? jobs.slice(0, 8).map((j) => [
+        `${j.kind} · #${j.id}`,
+        `${fmtTime(j.created_at)} · ${j.progress}/${j.total}`,
+        String(j.total > 0 ? Math.round((j.progress / j.total) * 100) : 100),
+        j.status === "failed" ? "fail" : j.status === "running" ? "ok" : "",
+      ])
+    : TASKS;
+
   return (
     <>
       <Appbar>
@@ -37,38 +85,44 @@ export function JobsPage() {
         </a>
         <div style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>任务中心</div>
         <div className="spacer" />
-        <button className="btn btn-ghost hide-mobile">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round">
-            <path d="M12 3v12" />
-            <path d="m7 10 5 5 5-5" />
-            <path d="M5 21h14" />
-          </svg>
-          导出报告
+        <button className="btn btn-ghost hide-mobile" onClick={() => void q.refetch()}>
+          刷新
         </button>
-        <button className="btn btn-ghost">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round">
-            <path d="M9 6v12M15 6v12" />
-          </svg>
+        <button className="btn btn-ghost" onClick={() => void ctl("pause")} disabled={busy}>
           暂停
         </button>
       </Appbar>
 
       <div className="mchips">
-        <button className="chip active">进行中 1</button>
-        <button className="chip">已完成 12</button>
-        <button className="chip">失败 2</button>
+        <button className="chip active">进行中 {running}</button>
+        <button className="chip">已完成 {done}</button>
+        <button className="chip">失败 {failed}</button>
       </div>
 
       <div className="shell shell-jobs">
         <aside className="panel">
           <div style={{ padding: "10px 12px 6px", display: "flex", gap: 6 }}>
-            <button className="chip active">进行中 1</button>
-            <button className="chip">已完成 12</button>
-            <button className="chip">失败 2</button>
+            <button className="chip active">进行中 {running}</button>
+            <button className="chip">已完成 {done}</button>
+            <button className="chip">失败 {failed}</button>
           </div>
           <div className="queue">
-            {TASKS.map(([tt, tm, w, cls], i) => (
-              <a className={`task-item${i === 0 ? " active" : ""}`} href="#/jobs" key={tt} onClick={(e) => e.preventDefault()}>
+            {side.length === 0 && (
+              <div className="task-item">
+                <div className="tt">还没有任务</div>
+                <div className="tm">在曲库点一次「扫描」就会记录任务</div>
+              </div>
+            )}
+            {side.map(([tt, tm, w, cls], i) => (
+              <a
+                className={`task-item${i === 0 ? " active" : ""}`}
+                href="#/jobs"
+                key={`${tt}-${i}`}
+                onClick={(e) => {
+                  e.preventDefault();
+                  if (live && jobs[i]) setSelId(jobs[i].id);
+                }}
+              >
                 <div className="tt">{tt}</div>
                 <div className="tm">{tm}</div>
                 <div className={`mini-track${cls ? ` ${cls}` : ""}`}>
@@ -81,60 +135,90 @@ export function JobsPage() {
 
         <main className="panel panel-solid" style={{ display: "flex", flexDirection: "column" }}>
           <div className="progress-head">
-            <h1>整理归档 · 42 张专辑</h1>
+            <h1>{live ? `${sel?.kind ?? "任务"} · #${sel?.id ?? "—"}` : "整理归档 · 42 张专辑"}</h1>
             <div className="meta">
-              14:02 开始 · 已运行 4 分 12 秒 · 目标：
-              <span style={{ fontFamily: "var(--mono)", fontSize: "var(--t-xs)" }}>
-                /music/{"{album_artist}"}/{"{year}"} - {"{album}"}
-              </span>
+              {msg ??
+                (live && sel
+                  ? `${fmtTime(sel.created_at)} 创建 · ${sel.status} · ${sel.progress}/${sel.total}`
+                  : "14:02 开始 · 已运行 4 分 12 秒 · 目标：/music/{album_artist}/{year} - {album}")}
             </div>
-            <div className="big-track"><i /></div>
+            <div className="big-track">
+              <i style={live ? { width: `${pct}%` } : undefined} />
+            </div>
           </div>
 
           <div className="stats">
-            <div className="stat ok"><div className="n">312</div><div className="l">成功</div></div>
-            <div className="stat warn"><div className="n">6</div><div className="l">跳过（冲突）</div></div>
-            <div className="stat fail"><div className="n">2</div><div className="l">失败</div></div>
+            <div className="stat ok"><div className="n">{live ? sel?.progress ?? 0 : 312}</div><div className="l">已处理</div></div>
+            <div className="stat warn"><div className="n">{live ? Math.max((sel?.total ?? 0) - (sel?.progress ?? 0), 0) : 6}</div><div className="l">待处理</div></div>
+            <div className="stat fail"><div className="n">{live ? (sel?.error ? 1 : 0) : 2}</div><div className="l">失败</div></div>
           </div>
 
           <div style={{ padding: "0 var(--s4) 8px", fontSize: "var(--t-xs)", color: "var(--muted)", display: "flex", gap: 8 }}>
             <span>最近处理</span>
-            <span style={{ marginLeft: "auto" }}>320 / 500</span>
+            <span style={{ marginLeft: "auto" }}>
+              {live ? `${sel?.progress ?? 0} / ${sel?.total ?? 0}` : "320 / 500"}
+            </span>
           </div>
 
           <div style={{ flex: 1, overflow: "auto" }}>
-            {FILES.map(([p, r, cls, label]) => (
-              <div className="file-row" key={p}>
-                <span className="p">{p}</span>
-                <span className="r">{r}</span>
+            {live ? (
+              <div className="file-row">
+                <span className="p">{sel?.error ?? "该任务只记录总数，逐文件明细随任务引擎接入"}</span>
+                <span className="r">—</span>
                 <span className="r">
-                  <span className={`badge ${cls}`}>{label}</span>
+                  <span className={`badge ${sel?.error ? "fail" : "ok"}`}>
+                    {sel?.error ? "错误" : "正常"}
+                  </span>
                 </span>
               </div>
-            ))}
+            ) : (
+              FILES.map(([p, r, cls, label]) => (
+                <div className="file-row" key={p}>
+                  <span className="p">{p}</span>
+                  <span className="r">{r}</span>
+                  <span className="r">
+                    <span className={`badge ${cls}`}>{label}</span>
+                  </span>
+                </div>
+              ))
+            )}
           </div>
         </main>
 
         <aside className="panel">
           <div className="section-title" style={{ margin: "12px 12px 6px" }}>本次任务</div>
           <div style={{ padding: "0 12px" }}>
-            <div className="kv"><span>处理速度</span><b>76 首 / 分钟</b></div>
-            <div className="kv"><span>预计剩余</span><b>2 分 21 秒</b></div>
-            <div className="kv"><span>触发方式</span><b>定时（每天 02:00）</b></div>
-            <div className="kv"><span>自动化级别</span><b>L2 · 写入 + 归档</b></div>
-            <div className="kv"><span>可整体回退</span><b>是</b></div>
+            <div className="kv"><span>状态</span><b>{live ? sel?.status ?? "—" : "running"}</b></div>
+            <div className="kv"><span>总数</span><b>{live ? sel?.total ?? 0 : 500}</b></div>
+            <div className="kv"><span>已完成</span><b>{live ? sel?.progress ?? 0 : 320}</b></div>
+            <div className="kv"><span>创建时间</span><b>{live && sel ? fmtTime(sel.created_at) : "14:02"}</b></div>
+            <div className="kv"><span>可整体回退</span><b>{sel?.kind === "scan" ? "不涉及写入" : "是"}</b></div>
           </div>
 
           <div className="section-title" style={{ margin: "16px 12px 6px" }}>失败原因</div>
           <div className="bars">
-            <div className="bar-row low"><span className="lb">文件被占用</span><span className="bar-track"><i className="bar-fill" style={{ width: "50%" }} /></span><span className="val">1</span></div>
-            <div className="bar-row low"><span className="lb">权限不足</span><span className="bar-track"><i className="bar-fill" style={{ width: "50%" }} /></span><span className="val">1</span></div>
-            <div className="bar-row"><span className="lb">目标冲突</span><span className="bar-track"><i className="bar-fill" style={{ width: "100%" }} /></span><span className="val">6</span></div>
+            {live ? (
+              <div className="bar-row">
+                <span className="lb">{sel?.error ?? "无"}</span>
+                <span className="bar-track"><i className="bar-fill" style={{ width: sel?.error ? "100%" : "0%" }} /></span>
+                <span className="val">{sel?.error ? 1 : 0}</span>
+              </div>
+            ) : (
+              <>
+                <div className="bar-row low"><span className="lb">文件被占用</span><span className="bar-track"><i className="bar-fill" style={{ width: "50%" }} /></span><span className="val">1</span></div>
+                <div className="bar-row low"><span className="lb">权限不足</span><span className="bar-track"><i className="bar-fill" style={{ width: "50%" }} /></span><span className="val">1</span></div>
+                <div className="bar-row"><span className="lb">目标冲突</span><span className="bar-track"><i className="bar-fill" style={{ width: "100%" }} /></span><span className="val">6</span></div>
+              </>
+            )}
           </div>
 
           <div className="actions panel-actions" style={{ padding: "0 12px" }}>
-            <button className="btn btn-ghost">仅重试失败项</button>
-            <button className="btn btn-subtle">查看移动明细</button>
+            <button className="btn btn-ghost" onClick={() => void ctl("resume")} disabled={busy}>
+              恢复
+            </button>
+            <button className="btn btn-subtle" onClick={() => void ctl("cancel")} disabled={busy}>
+              取消任务
+            </button>
           </div>
 
           <div className="side-note" style={{ marginTop: 10 }}>
@@ -144,21 +228,25 @@ export function JobsPage() {
       </div>
 
       <div className="mbar">
-        <button className="btn btn-ghost">暂停</button>
-        <button className="btn btn-primary">仅重试失败项</button>
+        <button className="btn btn-ghost" onClick={() => void ctl("pause")} disabled={busy}>
+          暂停
+        </button>
+        <button className="btn btn-primary" onClick={() => void ctl("cancel")} disabled={busy}>
+          取消任务
+        </button>
       </div>
 
       <Statusbar
         left={
           <>
-            <span>1 个任务进行中</span>
+            <span>{running} 个任务进行中</span>
             <span className="sep" />
             <span>
-              今日自动写入 <b>1,204</b> 首 · 抽检精度 <b>99.4%</b>
+              {live ? `任务总数 ${jobs.length}` : "今日自动写入 1,204 首 · 抽检精度 99.4%"}
             </span>
           </>
         }
-        right={<a className="link" href="#/review">复核队列 87 →</a>}
+        right={<a className="link" href="#/review">复核队列 →</a>}
       />
     </>
   );

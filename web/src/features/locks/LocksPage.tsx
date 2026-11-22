@@ -1,5 +1,8 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 import { Appbar } from "../../components/Appbar";
 import { Statusbar } from "../../components/Statusbar";
+import { ApiError, locksApi } from "../../api/client";
 
 const LOCKS: [string, string, string][] = [
   ["主库 · D:\\Music", "只读", "整库保护 · 2026-10-02 起"],
@@ -19,6 +22,32 @@ const LockIco = () => (
 
 /** 锁管理（对照 design/locks.html）。 */
 export function LocksPage() {
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ["locks"], queryFn: locksApi.list, retry: 1 });
+  const live = q.data !== undefined;
+  const items = q.data?.items ?? [];
+  const [msg, setMsg] = useState<string | null>(null);
+  const rows: [string, string, string, number | null][] = live
+    ? items.map((l) => [
+        l.target_key ?? l.scope,
+        l.kind,
+        `owner ${l.owner}${l.expires_at ? "" : " · 永久"}`,
+        l.id,
+      ])
+    : LOCKS.map(([t, k, m]) => [t, k, m, null]);
+  const release = async (id: number | null) => {
+    if (id === null) {
+      setMsg("演示数据：接上后端后可解锁");
+      return;
+    }
+    try {
+      await locksApi.release(id);
+      setMsg(`已释放锁 #${id}`);
+      void qc.invalidateQueries({ queryKey: ["locks"] });
+    } catch (e) {
+      setMsg(e instanceof ApiError ? `释放失败：HTTP ${e.status}` : "释放失败：后端不可达");
+    }
+  };
   return (
     <>
       <Appbar>
@@ -53,20 +82,29 @@ export function LocksPage() {
 
         <main className="panel panel-solid" style={{ display: "flex", flexDirection: "column" }}>
           <div className="report-head">
-            <h1>24 个锁</h1>
+            <h1>{live ? `${items.length} 个锁` : "24 个锁"}{msg ? ` · ${msg}` : ""}</h1>
             <div className="meta">锁会阻止自动任务写入或移动；批量操作前会显示「将跳过 N 个已锁定项」。</div>
           </div>
 
           <div style={{ flex: 1, overflow: "auto" }}>
-            {LOCKS.map(([target, kind, meta]) => (
-              <div className="lock-row" key={target}>
+            {rows.map(([target, kind, meta, id], i) => (
+              <div className="lock-row" key={`${target}-${i}`}>
                 <span className="lock-ico"><LockIco /></span>
                 <span className="lock-target">{target}</span>
                 <span className="badge none">{kind}</span>
                 <span className="lock-meta">{meta}</span>
-                <button className="btn btn-subtle">解锁</button>
+                <button className="btn btn-subtle" onClick={() => void release(id)}>解锁</button>
               </div>
             ))}
+            {live && items.length === 0 && (
+              <div className="lock-row">
+                <span className="lock-ico"><LockIco /></span>
+                <span className="lock-target">当前没有锁</span>
+                <span className="badge ok">正常</span>
+                <span className="lock-meta">写入/移动不会被拦截</span>
+                <span />
+              </div>
+            )}
           </div>
 
           <div className="table-foot">
@@ -95,7 +133,7 @@ export function LocksPage() {
       <Statusbar
         left={
           <>
-            <span>24 个锁 · 18 个只读</span>
+            <span>{live ? `${items.length} 个锁` : "24 个锁 · 18 个只读"}</span>
             <span className="sep" />
             <span className="hide-sm">锁的增删都会进操作记录</span>
           </>
