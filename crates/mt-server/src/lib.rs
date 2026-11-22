@@ -3357,6 +3357,75 @@ pub async fn run_server(
         });
     }
 
+    // 6) 标签补全 worker：快速扫描（MT_SCAN_NO_PROBE）只把文件入库，
+    // 标题/艺术家/专辑/时长都在这里慢慢补。网络盘上读标签是主要成本
+    // （单文件 open+读 ~86ms），所以放后台、小批量、可长期跑。
+    {
+        let wdb = wdb_path.clone();
+        std::thread::spawn(move || {
+            if std::env::var("MT_NO_WORKERS")
+                .map(|v| v.split(',').any(|x| x.trim() == "all" || x.trim() == "6"))
+                .unwrap_or(false)
+            {
+                return;
+            }
+            // 文件本身没有标签的曲目会一直匹配查询条件，
+            // 不记住它们就会在同一批上无限打转（实测卡在 8 首不再前进）
+            let mut skip: std::collections::HashSet<i64> = std::collections::HashSet::new();
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                let Ok(conn) = mt_db::open_migrated(&wdb) else {
+                    continue;
+                };
+                let rows: Vec<(i64, String, String)> = {
+                    let Ok(mut stmt) = conn.prepare(
+                        "SELECT t.id, r.path, t.rel_path FROM track t
+                         JOIN library_root r ON r.library_id = t.library_id
+                         LEFT JOIN tag g ON g.track_id = t.id
+                         WHERE g.track_id IS NULL
+                            OR coalesce(g.extras_json,'') LIKE '%InferredFrom%'
+                         ORDER BY t.id LIMIT 64",
+                    ) else {
+                        continue;
+                    };
+                    stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                        .map(|it| it.filter_map(Result::ok).collect())
+                        .unwrap_or_default()
+                };
+                let rows: Vec<(i64, String, String)> =
+                    rows.into_iter().filter(|(id, _, _)| !skip.contains(id)).take(8).collect();
+                if rows.is_empty() {
+                    // 全被黑名单挡住：清空重来，给后来补上的文件一个机会
+                    skip.clear();
+                    std::thread::sleep(std::time::Duration::from_secs(10));
+                    continue;
+                }
+                for (id, root, rel) in rows {
+                    let mut had_tag = false;
+                    let path = std::path::Path::new(&root).join(&rel);
+                    let tags = match mt_tagger::read_file(&path) {
+                        Ok(r) => {
+                            if r.duration_sec > 0 {
+                                let _ = conn.execute(
+                                    "UPDATE track SET duration_sec = ?2 WHERE id = ?1 AND duration_sec = 0",
+                                    params![id, r.duration_sec],
+                                );
+                            }
+                            r.tags
+                        }
+                        // 文件本身没标签（或读不了）：保留已有的推断结果，不要每轮重写
+                        Err(_) => {
+                            skip.insert(id);
+                            had_tag = true;
+                            continue;
+                        }
+                    };
+                    let _ = crate::scanim::upsert_tag(&conn, id, &tags);
+                }
+            }
+        });
+    }
+
     // 后台刮削：持续挑选「有 chromaprint 指纹但还没跑过刮削」的曲目，
     // 产出字段建议存进 preference（scrape.prop.<id>），等人工确认后写入。
     // 建库/扫描完成后新曲目会自动进入这个队列，不依赖前台勾选。
