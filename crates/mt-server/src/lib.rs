@@ -2972,6 +2972,8 @@ pub async fn run_server(
     read_only: bool,
     dist: PathBuf,
 ) -> anyhow::Result<()> {
+    let __t0 = std::time::Instant::now();
+    tracing::info!(elapsed_ms = 0u64, "启动计时: run_server 开始");
     std::fs::create_dir_all(&data_dir)
         .map_err(|e| anyhow::anyhow!("create data dir {}: {e}", data_dir.display()))?;
     // spec §30.4：音乐目录只读挂载时自动降级为只读，别让写入一路报错
@@ -3292,7 +3294,15 @@ pub async fn run_server(
         });
     }
 
+    tracing::info!(
+        elapsed_ms = __t0.elapsed().as_millis() as u64,
+        "启动计时: 后台线程已启动"
+    );
     let app = router_with_static(state, dist);
+    tracing::info!(
+        elapsed_ms = __t0.elapsed().as_millis() as u64,
+        "启动计时: router 构建完成，准备 bind"
+    );
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .map_err(|e| anyhow::anyhow!("bind {addr}: {e}"))?;

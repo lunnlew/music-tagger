@@ -58,7 +58,7 @@ async fn main() -> anyhow::Result<()> {
     // 本地 .env：不覆盖已存在的真实环境变量（容器/CI 里设置的优先）
     // 只影响进程环境，不会写到数据库
     let _ = dotenvy::dotenv();
-    let t_start = std::time::Instant::now();
+    let _t_start = std::time::Instant::now();
     let cli = Cli::parse();
 
     // 统一日志：同时写 stdout 与 data/logs（按天滚动），便于事后查真实日志。
