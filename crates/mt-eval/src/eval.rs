@@ -189,6 +189,98 @@ pub fn evaluate(albums: &[GoldenAlbum]) -> GateReport {
     rep
 }
 
+/// 单个 auto 阈值下的表现：自动化率 vs 准确率。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ScanRow {
+    pub min_auto: f32,
+    /// 被判为 Auto 的专辑数（自动采纳量 ≈ 速度）
+    pub auto: usize,
+    /// 期望 auto 且真的落在正确候选上
+    pub auto_hit: usize,
+    /// 判了 Auto 但选错候选，或本该 review/none 却自动采纳（危险错误）
+    pub auto_wrong: usize,
+    /// 期望 auto 却被降级为 review / no-match（漏自动，人工成本）
+    pub missed_auto: usize,
+    pub expect_auto: usize,
+    /// auto_hit / expect_auto
+    pub auto_recall: f64,
+    /// auto_hit / auto（没有 auto 时为 null）
+    pub auto_precision: Option<f64>,
+}
+
+/// 扫描 auto 阈值：为每个阈值输出「自动采纳量 / 命中 / 错判 / 漏自动」。
+///
+/// 这是「速度与准确」的度量尺：阈值越高 → auto 越少（需要更多人工复核，慢但更稳）；
+/// 越低 → auto 越多（快）但错判风险上升。用于选阈值与回归对比。
+pub fn scan(
+    albums: &[GoldenAlbum],
+    from: f32,
+    to: f32,
+    step: f32,
+    review: f32,
+    margin: f32,
+) -> Vec<ScanRow> {
+    let mut rows = Vec::new();
+    if step <= 0.0 {
+        return rows;
+    }
+    let steps = ((to - from) / step).round() as i32;
+    for i in 0..=steps.max(0) {
+        let t = from + step * i as f32;
+        let w = Weights::default();
+        let mut row = ScanRow {
+            min_auto: t,
+            auto: 0,
+            auto_hit: 0,
+            auto_wrong: 0,
+            missed_auto: 0,
+            expect_auto: 0,
+            auto_recall: 0.0,
+            auto_precision: None,
+        };
+        for a in albums.iter().filter(|a| !is_holdout(a)) {
+            let expected = expected_of(a);
+            if matches!(expected, Expected::Auto) {
+                row.expect_auto += 1;
+            }
+            let local = crate::golden::to_local_meta(a);
+            let cands = candidates_for(a);
+            let scores: Vec<_> = cands
+                .iter()
+                .enumerate()
+                .map(|(i, c)| score_album(i, &local, c, &w))
+                .collect();
+            match decide(&scores, t, review, margin) {
+                mt_core::Decision::Auto(i) => {
+                    row.auto += 1;
+                    if matches!(expected, Expected::Auto) && i == 0 {
+                        row.auto_hit += 1;
+                    } else {
+                        row.auto_wrong += 1;
+                    }
+                }
+                _ => {
+                    if matches!(expected, Expected::Auto) {
+                        row.missed_auto += 1;
+                    }
+                }
+            }
+        }
+        row.auto_recall = if row.expect_auto > 0 {
+            row.auto_hit as f64 / row.expect_auto as f64
+        } else {
+            1.0
+        };
+        row.auto_precision = if row.auto > 0 {
+            Some(row.auto_hit as f64 / row.auto as f64)
+        } else {
+            None
+        };
+        rows.push(row);
+    }
+    rows
+}
+
 /// 门禁入口：满足阈值返回 Ok(rep)，否则 Err（打印报告后由 main 处理退出码）。
 /// known-good 算 auto recall；ambiguous 里的 review/auto 全部要求 0 失败。
 pub fn run_gate(golden_dir: &Path) -> anyhow::Result<GateReport> {

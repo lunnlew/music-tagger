@@ -3,7 +3,7 @@
 pub mod eval;
 pub mod golden;
 
-pub use eval::{GateReport, candidates_for, evaluate, run_gate};
+pub use eval::{GateReport, ScanRow, candidates_for, evaluate, run_gate, scan};
 pub use golden::{GoldenAlbum, to_local_meta};
 
 /// cargo test 冒烟：金标必须能加载（数量与非 holdout 划分）。
