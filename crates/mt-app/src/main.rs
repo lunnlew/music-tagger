@@ -90,7 +90,7 @@ fn app_root() -> PathBuf {
 }
 
 fn data_dir() -> PathBuf {
-    for key in ["APPDATA", "XDG_DATA_HOME", "HOME"] {
+    for key in ["LOCALAPPDATA", "APPDATA", "XDG_DATA_HOME", "HOME"] {
         if let Ok(base) = std::env::var(key) {
             return PathBuf::from(base).join("MusicShelf");
         }

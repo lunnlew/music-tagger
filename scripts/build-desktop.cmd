@@ -27,6 +27,7 @@ if errorlevel 1 goto :web_fail
 popd
 
 echo [2/2] Building and starting desktop shell...
+taskkill /F /IM mt-app.exe >nul 2>&1
 cargo run -p mt-app
 goto :eof
 
