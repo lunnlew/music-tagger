@@ -207,9 +207,9 @@ export function TrackPage() {
         </div>
         <div className="spacer" />
         <span className="badge wait hide-mobile" style={{ marginRight: 8 }}>{changedCount} 处改动</span>
-        <button className="btn btn-ghost hide-mobile" onClick={reset}>放弃修改</button>
+        <button className="btn btn-ghost hide-mobile" onClick={reset}>{t("act.discard", lang)}</button>
         <button className="btn btn-primary" onClick={() => void save()} disabled={busy}>
-          {busy ? "写入中…" : "保存更改"}
+          {busy ? t("act.saving", lang) : t("act.save", lang)}
         </button>
       </Appbar>
 
@@ -351,8 +351,8 @@ export function TrackPage() {
                 style={{ display: "none" }}
                 onChange={(e) => void uploadCover(e.target.files?.[0] ?? null)}
               />
-              <button className="btn btn-ghost" style={{ flex: 1, justifyContent: "center", fontSize: 12 }} onClick={() => fileRef.current?.click()}>更换封面</button>
-              <button className="btn btn-subtle" style={{ fontSize: 12 }} onClick={() => void removeCover()}>移除</button>
+              <button className="btn btn-ghost" style={{ flex: 1, justifyContent: "center", fontSize: 12 }} onClick={() => fileRef.current?.click()}>{t("act.changeCover", lang)}</button>
+              <button className="btn btn-subtle" style={{ fontSize: 12 }} onClick={() => void removeCover()}>{t("act.remove", lang)}</button>
               <button
                 className="btn btn-subtle"
                 style={{ fontSize: 12 }}
@@ -369,7 +369,7 @@ export function TrackPage() {
                   }
                 }}
               >
-                写入音频
+                {t("act.embedCover", lang)}
               </button>
             </div>
           </div>

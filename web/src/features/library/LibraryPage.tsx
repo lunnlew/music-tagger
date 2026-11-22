@@ -7,6 +7,7 @@ import { LibrarySwitcher } from "../../components/LibrarySwitcher";
 import { OfflineBanner } from "../../components/OfflineBanner";
 import { useLibrary } from "../../state/library";
 import { Appbar } from "../../components/Appbar";
+import { t, useLang } from "../../i18n";
 import { Statusbar } from "../../components/Statusbar";
 import { Btn } from "../../components/ui";
 import { useTransientMessage } from "../../components/useTransientMessage";
@@ -20,6 +21,7 @@ import { TrackTable } from "./TrackTable";
  * 默认展示设计稿的 11 首专辑；`?all=1` 载入 5 万行用于性能验收。
  */
 export function LibraryPage() {
+  const lang = useLang();
   const [sp] = useSearchParams();
   const { current } = useLibrary();
   const all = false;
@@ -140,19 +142,19 @@ export function LibraryPage() {
             <path d="M20 11a8 8 0 1 0-2.3 5.7" />
             <path d="M20 5v6h-6" />
           </svg>
-          {scanning ? "扫描中…" : "扫描"}
+          {scanning ? t("act.scanning", lang) : t("act.scan", lang)}
         </Btn>
         <Btn className="hide-mobile" onClick={() => navigate(realItems[0] ? `/match?track=${realItems[0].id}` : "/match")}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round">
             <path d="m12 3 1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9Z" />
           </svg>
-          匹配
+          {t("act.match", lang)}
         </Btn>
         <Btn variant="primary" onClick={() => navigate("/review")}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
             <path d="M5 12.5 10 17.5 19 7" />
           </svg>
-          写入
+          {t("act.write", lang)}
         </Btn>
         <button className="icon-btn hide-mobile" aria-label="设置" onClick={() => navigate("/settings")}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.7} strokeLinecap="round">

@@ -95,8 +95,8 @@ export function TrashPage() {
         </a>
         <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>{t("title.trash", lang)}</div>
         <div className="spacer" />
-        <button className="btn btn-ghost" onClick={() => void purge()}>清理过期</button>
-        <button className="btn btn-ghost" onClick={() => void restoreAll()} disabled={shown.length === 0}>整批恢复</button>
+        <button className="btn btn-ghost" onClick={() => void purge()}>{t("act.purge", lang)}</button>
+        <button className="btn btn-ghost" onClick={() => void restoreAll()} disabled={shown.length === 0}>{t("act.restoreAll", lang)}</button>
       </Appbar>
 
       <div className="shell shell-review">
@@ -157,7 +157,7 @@ export function TrashPage() {
                 <span className="p">{it.orig_path}</span>
                 <span className="days">{it.file_size > 0 ? `${(it.file_size / 1024 / 1024).toFixed(1)} MB` : "—"}</span>
                 <span className="days">{it.expires_at ? `还剩 ${daysLeft(it.expires_at)} 天` : "保留 30 天"}</span>
-                <button className="btn btn-subtle" onClick={() => void restore(it.id)}>恢复</button>
+                <button className="btn btn-subtle" onClick={() => void restore(it.id)}>{t("act.restore", lang)}</button>
               </div>
             ))}
           </div>

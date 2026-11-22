@@ -74,7 +74,17 @@ const zhHans: Dict = {
   "h2.strategy": "这个库的策略",
   "h2.import": "导入 / 导出",
 
-  "lib.rootsSuffix": "的根目录",
+  "lib.rootsSuffix": "的根目录",  "act.save": "保存更改",
+  "act.discard": "放弃修改",
+  "act.changeCover": "更换封面",
+  "act.embedCover": "写入音频",
+  "act.remove": "移除",
+  "act.restore": "恢复",
+  "act.restoreAll": "整批恢复",
+  "act.purge": "清理过期",
+  "act.scanning": "扫描中…",
+  "act.saving": "写入中…",
+
 };
 
 const zhHant: Dict = {
@@ -144,7 +154,17 @@ const zhHant: Dict = {
   "h2.strategy": "這個庫的策略",
   "h2.import": "匯入 / 匯出",
 
-  "lib.rootsSuffix": " 的根目錄",
+  "lib.rootsSuffix": " 的根目錄",  "act.save": "儲存變更",
+  "act.discard": "放棄修改",
+  "act.changeCover": "更換封面",
+  "act.embedCover": "寫入音檔",
+  "act.remove": "移除",
+  "act.restore": "還原",
+  "act.restoreAll": "整批還原",
+  "act.purge": "清理過期",
+  "act.scanning": "掃描中…",
+  "act.saving": "寫入中…",
+
 };
 
 const en: Dict = {
@@ -213,7 +233,17 @@ const en: Dict = {
   "h2.strategy": "Library policy",
   "h2.import": "Import / Export",
 
-  "lib.rootsSuffix": " roots",
+  "lib.rootsSuffix": " roots",  "act.save": "Save changes",
+  "act.discard": "Discard",
+  "act.changeCover": "Change cover",
+  "act.embedCover": "Write into file",
+  "act.remove": "Remove",
+  "act.restore": "Restore",
+  "act.restoreAll": "Restore all",
+  "act.purge": "Purge expired",
+  "act.scanning": "Scanning…",
+  "act.saving": "Saving…",
+
 };
 
 const DICTS: Record<Lang, Dict> = { "zh-Hans": zhHans, "zh-Hant": zhHant, en };
