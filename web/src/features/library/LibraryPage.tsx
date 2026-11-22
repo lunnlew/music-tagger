@@ -298,7 +298,20 @@ export function LibraryPage() {
       )}
 
       <div className="shell">
-        <Sidebar stats={{ total: libraryTotal, missing: missingCount, artists }} />
+        <Sidebar
+          stats={{ total: libraryTotal, missing: missingCount, artists }}
+          activeFilter={filter}
+          onFilter={(f) => {
+            setFilter(f);
+            setPage(0);
+          }}
+          onRecent={() => {
+            setSortKey("added");
+            setSortDir("desc");
+            setFilter("all");
+            setPage(0);
+          }}
+        />
 
         <main className="panel panel-solid">
           <div className="table-head">

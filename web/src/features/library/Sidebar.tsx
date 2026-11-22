@@ -65,7 +65,17 @@ export interface LibraryStats {
 }
 
 /** 曲库左栏（对照 design/library.html 的 aside）：数字来自真实曲库统计。 */
-export function Sidebar({ stats }: { stats?: LibraryStats }) {
+export function Sidebar({
+  stats,
+  onFilter,
+  onRecent,
+  activeFilter,
+}: {
+  stats?: LibraryStats;
+  onFilter?: (f: "all" | "missing") => void;
+  onRecent?: () => void;
+  activeFilter?: "all" | "missing";
+}) {
   const { current, switchTo, libraries } = useLibrary();
   const lang = useLang();
   const live = stats !== undefined;
@@ -91,25 +101,28 @@ export function Sidebar({ stats }: { stats?: LibraryStats }) {
         <div className="side-divider" />
 
         <div className="side-title">{t("智能列表", lang)}</div>
-        <NavItem icon={<path d="M4 6h16M4 12h16M4 18h10" />} label={t("全部曲目", lang)} count={live ? stats.total.toLocaleString() : "—"} />
-        <NavItem icon={<><circle cx="12" cy="12" r="8" /><path d="M12 8v4l3 2" /></>} label={t("最近导入", lang)} count="—" />
-        <NavItem icon={<><circle cx="12" cy="12" r="8" /><path d="M9 9h.01M15 9h.01M9 15c1.2-1 4.8-1 6 0" /></>} label={t("未匹配", lang)} count="—" />
+        <NavItem icon={<path d="M4 6h16M4 12h16M4 18h10" />} label={t("全部曲目", lang)} count={live ? stats.total.toLocaleString() : "—"} active={activeFilter === "all"} onClick={() => onFilter?.("all")} />
+        <NavItem icon={<><circle cx="12" cy="12" r="8" /><path d="M12 8v4l3 2" /></>} label={t("最近导入", lang)} count="—" onClick={() => onRecent?.()} />
+        <NavItem icon={<><circle cx="12" cy="12" r="8" /><path d="M9 9h.01M15 9h.01M9 15c1.2-1 4.8-1 6 0" /></>} label={t("未匹配", lang)} count="—" active={activeFilter === "missing"} onClick={() => onFilter?.("missing")} />
         <NavItem
           warn
           icon={<><path d="M12 3 2.5 20h19Z" /><path d="M12 9v5M12 17h.01" /></>}
           label={t("待确认", lang)}
           count={live ? stats.missing.toLocaleString() : "—"}
+          to="/review"
         />
         <NavItem
           warn
           icon={<><path d="M8 3v6M16 3v6M5 9h14l-1.2 9.6A2 2 0 0 1 15.8 21H8.2a2 2 0 0 1-2-1.4Z" /></>}
           label={t("冲突", lang)}
           count="—"
+          to="/locks"
         />
         <NavItem
           icon={<><rect x="8" y="8" width="12" height="12" rx="2" /><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" /></>}
           label={t("重复", lang)}
           count="—"
+          to="/duplicates"
         />
 
         <div className="side-divider" />
