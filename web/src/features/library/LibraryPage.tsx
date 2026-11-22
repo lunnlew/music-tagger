@@ -46,6 +46,16 @@ export function LibraryPage() {
       : DESIGN_ALBUM;
   const live = q.data !== undefined && !all;
   const total = q.data?.total ?? (all ? 50_000 : 11);
+  const realItems = q.data?.items ?? [];
+  const matchedCount = realItems.filter((t) => t.title && t.artist).length;
+  const missingCount = Math.max(total - matchedCount, 0);
+  const artistMap = new Map<string, number>();
+  for (const t of realItems) {
+    if (t.artist) artistMap.set(t.artist, (artistMap.get(t.artist) ?? 0) + 1);
+  }
+  const artists = [...artistMap.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .map(([name, count]) => ({ name, count }));
   const qc = useQueryClient();
   const navigate = useNavigate();
   const [scanMsg, setScanMsg] = useState<string | null>(null);
@@ -139,18 +149,25 @@ export function LibraryPage() {
       <OfflineBanner />
 
       <div className="mchips">
-        <button className="chip active">全部 12,480</button>
-        <button className="chip">最近导入 236</button>
-        <button className="chip">未匹配 1,204</button>
-        <button className="chip">待确认 87</button>
+        <button className="chip active">全部 {live ? total.toLocaleString() : "12,480"}</button>
+        <button className="chip">最近导入 {live ? "—" : "236"}</button>
+        <button className="chip">未匹配 {live ? "—" : "1,204"}</button>
+        <button className="chip">待确认 {live ? "—" : "87"}</button>
       </div>
 
+      {q.isError && !all && (
+        <div className="err-banner" style={{ position: "fixed", top: 56, left: "50%", transform: "translateX(-50%)", zIndex: 40, maxWidth: 640, margin: 0, boxShadow: "0 6px 24px rgba(0,0,0,.12)" }}>
+          未登录或后端不可达，当前显示的是设计演示数据 ·{" "}
+          <a className="link" href="/login">去登录</a>
+        </div>
+      )}
+
       {scanMsg && (
-        <div className="err-banner" style={{ margin: "0 16px 8px" }}>{scanMsg}</div>
+        <div className="err-banner" style={{ position: "fixed", top: 56, left: "50%", transform: "translateX(-50%)", zIndex: 40, maxWidth: 640, margin: 0, boxShadow: "0 6px 24px rgba(0,0,0,.12)" }}>{scanMsg}</div>
       )}
 
       <div className="shell">
-        <Sidebar />
+        <Sidebar stats={live ? { total, missing: missingCount, artists } : undefined} />
 
         <main className="panel panel-solid">
           <div className="table-head">
@@ -159,9 +176,9 @@ export function LibraryPage() {
               <div className="sub">{live ? `库 ID ${current.id} · 来自 /api/tracks` : "周杰伦 · 2003 · 11 首 · FLAC 16bit/44.1kHz"}</div>
             </div>
             <div className="filters">
-              <button className="chip active">全部 11</button>
-              <button className="chip">未匹配 4</button>
-              <button className="chip">待确认 2</button>
+              <button className="chip active">全部 {live ? total : 11}</button>
+              <button className="chip">待确认 {live ? "—" : "4"}</button>
+              <button className="chip">待确认 {live ? "—" : 2}</button>
             </div>
           </div>
 
@@ -172,29 +189,33 @@ export function LibraryPage() {
               共 <b style={{ color: "var(--text)" }}>{all ? "50,000" : live ? total : "11"}</b>{" "}
               {all ? "首" : live ? "首" : "首 · 47 分 12 秒"}
             </span>
-            <span>2 首待确认 · 1 首写入失败</span>
+            <span>{live ? `缺标签 ${missingCount} 首 · 已入库 ${total} 首` : "2 首待确认 · 1 首写入失败"}</span>
             <span className="spacer" />
-            <span>已选 3 首</span>
+            <span>{live ? "选中行点标题可编辑" : "已选 3 首"}</span>
           </div>
         </main>
 
-        <DetailPanel />
+        <DetailPanel track={live ? realItems[0] : undefined} />
       </div>
 
       <Statusbar
         left={
           <>
             <span>
-              扫描 <b>32,145</b> / 50,000
+              {live ? (
+                <>库内 <b>{total.toLocaleString()}</b> 首 · 来自 /api/tracks</>
+              ) : (
+                <>扫描 <b>32,145</b> / 50,000</>
+              )}
             </span>
-            <span className="progress">
+            <span className="progress" style={live ? { display: "none" } : undefined}>
               <i />
             </span>
-            <span>匹配 3 / 120</span>
+            <span style={live ? { display: "none" } : undefined}>匹配 3 / 120</span>
             <span className="sep" />
-            <span>队列 2 个任务</span>
+            <span style={live ? { display: "none" } : undefined}>队列 2 个任务</span>
             <span className="sep" />
-            <span>上次同步 15:02</span>
+            <span style={live ? { display: "none" } : undefined}>上次同步 15:02</span>
           </>
         }
         right={<a className="link" href="#/jobs">任务中心 →</a>}

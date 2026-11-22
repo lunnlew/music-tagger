@@ -46,16 +46,30 @@ function NavItem({
 }
 
 const Artist = ({ ch, name, n }: { ch: string; name: string; n: string }) => (
-  <Link className="nav-item artist-item" to="#" onClick={(e) => e.preventDefault()}>
+  <Link className="nav-item artist-item" to={`/library?artist=${encodeURIComponent(name)}`}>
     <span className="avatar">{ch}</span>
     {name}
     <span className="count">{n}</span>
   </Link>
 );
 
-/** 曲库左栏（对照 design/library.html 的 aside）。 */
-export function Sidebar() {
+export interface LibraryStats {
+  total: number;
+  missing: number;
+  artists: { name: string; count: number }[];
+}
+
+/** 曲库左栏（对照 design/library.html 的 aside）：数字来自真实曲库统计。 */
+export function Sidebar({ stats }: { stats?: LibraryStats }) {
   const { current, switchTo } = useLibrary();
+  const live = stats !== undefined;
+  const artists = stats?.artists ?? [
+    { name: "周杰伦", count: 428 },
+    { name: "王菲", count: 196 },
+    { name: "五月天", count: 312 },
+    { name: "陈奕迅", count: 240 },
+    { name: "Radiohead", count: 88 },
+  ];
   return (
     <aside className="panel">
       <div className="side-scroll">
@@ -64,15 +78,15 @@ export function Sidebar() {
           active={current.id === 1}
           onClick={() => switchTo(1)}
           icon={<><path d="M4 19V6a2 2 0 0 1 2-2h9l5 5v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z" /><path d="M8 13h8M8 17h5" /></>}
-          label="主库"
-          count="12,480"
+          label={current.id === 1 ? current.name : "主库"}
+          count={live ? stats.total.toLocaleString() : "12,480"}
         />
         <NavItem
           active={current.id === 2}
           onClick={() => switchTo(2)}
           icon={<><circle cx="12" cy="12" r="8" /><path d="M9 12h6" /></>}
           label="古典"
-          count="3,120"
+          count={live ? "—" : "3,120"}
         />
         <NavItem
           active={current.id === 3}
@@ -85,37 +99,25 @@ export function Sidebar() {
         <div className="side-divider" />
 
         <div className="side-title">智能列表</div>
-        <NavItem
-          icon={<path d="M4 6h16M4 12h16M4 18h10" />}
-          label="全部曲目"
-          count="12,480"
-        />
-        <NavItem
-          icon={<><circle cx="12" cy="12" r="8" /><path d="M12 8v4l3 2" /></>}
-          label="最近导入"
-          count="236"
-        />
-        <NavItem
-          icon={<><circle cx="12" cy="12" r="8" /><path d="M9 9h.01M15 9h.01M9 15c1.2-1 4.8-1 6 0" /></>}
-          label="未匹配"
-          count="1,204"
-        />
+        <NavItem icon={<path d="M4 6h16M4 12h16M4 18h10" />} label="全部曲目" count={live ? stats.total.toLocaleString() : "12,480"} />
+        <NavItem icon={<><circle cx="12" cy="12" r="8" /><path d="M12 8v4l3 2" /></>} label="最近导入" count={live ? "—" : "236"} />
+        <NavItem icon={<><circle cx="12" cy="12" r="8" /><path d="M9 9h.01M15 9h.01M9 15c1.2-1 4.8-1 6 0" /></>} label="未匹配" count={live ? "—" : "1,204"} />
         <NavItem
           warn
           icon={<><path d="M12 3 2.5 20h19Z" /><path d="M12 9v5M12 17h.01" /></>}
           label="待确认"
-          count="87"
+          count={live ? stats.missing.toLocaleString() : "87"}
         />
         <NavItem
           warn
           icon={<><path d="M8 3v6M16 3v6M5 9h14l-1.2 9.6A2 2 0 0 1 15.8 21H8.2a2 2 0 0 1-2-1.4Z" /></>}
           label="冲突"
-          count="12"
+          count={live ? "—" : "12"}
         />
         <NavItem
           icon={<><rect x="8" y="8" width="12" height="12" rx="2" /><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" /></>}
           label="重复"
-          count="34"
+          count={live ? "—" : "34"}
         />
 
         <div className="side-divider" />
@@ -126,11 +128,9 @@ export function Sidebar() {
             <path d="m6 9 6 6 6-6" />
           </svg>
         </div>
-        <Artist ch="周" name="周杰伦" n="428" />
-        <Artist ch="王" name="王菲" n="196" />
-        <Artist ch="五" name="五月天" n="312" />
-        <Artist ch="陈" name="陈奕迅" n="240" />
-        <Artist ch="R" name="Radiohead" n="88" />
+        {artists.slice(0, 5).map((a) => (
+          <Artist key={a.name} ch={a.name.slice(0, 1).toUpperCase()} name={a.name} n={String(a.count)} />
+        ))}
 
         <div className="side-divider" />
 
@@ -138,10 +138,12 @@ export function Sidebar() {
         <NavItem
           icon={<><path d="M3 12a9 9 0 1 0 3-6.7" /><path d="M3 5v5h5" /><path d="M12 8v4l3 2" /></>}
           label="历史版本"
+          to="/history"
         />
         <NavItem
           icon={<><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.9 1.2 2 2 0 1 1-4 0 1.7 1.7 0 0 0-2.9-1.2l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.7 1.7 0 0 0 4.6 15a2 2 0 1 1 0-4 1.7 1.7 0 0 0 1.2-2.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 2.9-1.2 2 2 0 1 1 4 0 1.7 1.7 0 0 0 2.9 1.2l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0 1.2 2.9 2 2 0 1 1 0 4Z" /></>}
           label="设置"
+          to="/settings"
         />
       </div>
     </aside>
