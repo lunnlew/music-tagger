@@ -1,0 +1,8 @@
+{
+  "flow": "容器 UI http://127.0.0.1:8080（MT_PASSWORD=music）",
+  "unauth_direct": "/library → 自动 replace 到 /login，无任何演示数据",
+  "wrong_password": "显示「密码不正确。连续 5 次失败会锁定 10 分钟。」",
+  "login_ok": "/library · 主库 · 12 首 · 第一行 冲开一切",
+  "refresh": "刷新后仍停 /library（AuthGate 用 /api/me 校验，登录后失效旧 401）",
+  "root_cause_fixed": "登录成功但立即被 AuthGate 的旧 401 缓存踢回 → 登录时 invalidate/refetch(me) + gate staleTime 0、refetchOnMount always、仅 401 才跳登录（网络错误显示重试）"
+}
