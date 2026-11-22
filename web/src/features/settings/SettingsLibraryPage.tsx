@@ -91,7 +91,7 @@ export function SettingsLibraryPage() {
       <div className="form-section">
         <h2>{t("h2.strategy", lang)}</h2>
         <div className="row">
-          <span className="label">自动化级别</span>
+          <span className="label">{t("set.level", lang)}</span>
           <div className="ctl"><span className="seg">
             {["L0", "L1", "L2", "L3"].map((l) => (
               <button key={l} className={level === l ? "on" : ""} onClick={() => saveLevel(l)}>{l}</button>
@@ -100,7 +100,7 @@ export function SettingsLibraryPage() {
           <span className="val">{level === "L0" ? "只建议" : level === "L1" ? "只补空" : level === "L2" ? "写入" : "归档"}</span>
         </div>
         <div className="row">
-          <span className="label">只读<small>不允许任何写入</small></span>
+          <span className="label">{t("set.readonly", lang)}{t("set.noWrite", lang)}</span>
           <div className="ctl">
             <button
               className={`switch${me.data?.read_only ? " on" : ""}`}
@@ -112,7 +112,7 @@ export function SettingsLibraryPage() {
         </div>
         {notice && <div className="side-note" style={{ marginTop: 6 }}>{notice}</div>}
         <div className="row">
-          <span className="label">排除目录</span>
+          <span className="label">{t("set.excludes", lang)}</span>
           <div className="ctl" style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
             {excludes.map((x) => (
               <button key={x} className="chip" title="点击移除" onClick={() => saveExcludes(excludes.filter((e) => e !== x))}>{x} ×</button>
