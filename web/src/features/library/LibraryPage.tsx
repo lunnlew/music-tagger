@@ -320,6 +320,7 @@ export function LibraryPage() {
           stats={{ total: libraryTotal, missing: missingCount, artists }}
           pendingSuggestions={pendingSuggestions}
           noMatchCount={noMatchCount}
+          recentActive={sortKey === "added" && sortDir === "desc"}
           activeFilter={filter}
           onFilter={(f) => {
             setFilter(f);
@@ -342,6 +343,19 @@ export function LibraryPage() {
             <div className="filters">
               <button className={`chip${filter === "all" ? " active" : ""}`} onClick={() => setFilter("all")}>{t("全部", lang)} {libraryTotal.toLocaleString()}</button>
               <button className={`chip${filter === "missing" ? " active" : ""}`} onClick={() => setFilter("missing")}>{t("缺标签", lang)} {missingCount.toLocaleString()}</button>
+              {sortKey === "added" && (
+                <button
+                  className="chip active"
+                  title={t("按入库时间倒序，点此恢复默认排序", lang)}
+                  onClick={() => {
+                    setSortKey(null);
+                    setSortDir("asc");
+                    setPage(0);
+                  }}
+                >
+                  {t("最近导入", lang)} ×
+                </button>
+              )}
               <button
                 className={`chip${filter === "no_match" ? " active" : ""}`}
                 onClick={() => {
