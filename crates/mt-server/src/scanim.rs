@@ -18,6 +18,9 @@ pub struct ScanImportReport {
     /// 被用户取消（未跑完）
     #[serde(default)]
     pub cancelled: bool,
+    /// 标签读不出来、用文件名推断的曲目数
+    #[serde(default)]
+    pub inferred: u64,
     pub files: u64,
     pub audio: u64,
     pub added: u64,
@@ -140,9 +143,15 @@ pub fn import_root_controlled(
             }
         };
 
-        let Some(tags) = e.tags else {
-            rep.read_failed += 1;
-            continue;
+        // 有内嵌标签就用真实标签；读不出来（如 wma）就用文件名推断，
+        // 并在 extras 里标注 InferredFrom，避免把推断值当真实标签
+        let tags = match e.tags {
+            Some(tags) => tags,
+            None => {
+                rep.read_failed += 1;
+                rep.inferred += 1;
+                inferred_tags(&e.rel_path)
+            }
         };
         write_tags(conn, lib, track_id, &tags, &mut rep)?;
     }
@@ -193,6 +202,60 @@ pub fn upsert_tag(
         params![track_id, hash],
     )?;
     Ok(hash)
+}
+
+/// 从相对路径推断标签：`Artist - 01. Title.flac` / `01 - Title.flac` / `Title.flac`。
+/// 专辑取父目录名（根目录下则为空）。推断结果会带 `InferredFrom=filename`。
+pub fn inferred_tags(rel: &str) -> TagSet {
+    let path = Path::new(rel);
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(rel)
+        .trim();
+
+    // 去掉前导曲号：`01.` / `01 -` / `1 ` / `01_`
+    let strip_no = |s: &str| -> String {
+        let mut it = s.char_indices();
+        let mut digits = 0usize;
+        for (_, c) in it.by_ref() {
+            if c.is_ascii_digit() && digits < 3 {
+                digits += 1;
+            } else {
+                break;
+            }
+        }
+        if digits == 0 {
+            return s.trim().to_string();
+        }
+        s[digits..]
+            .trim_start_matches(['.', '-', '_', ' ', '、'])
+            .trim()
+            .to_string()
+    };
+
+    let (artist, title) = match stem.split_once(" - ") {
+        Some((a, t)) => (Some(a.trim().to_string()), strip_no(t)),
+        None => (None, strip_no(stem)),
+    };
+    let album = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .and_then(|p| p.file_name())
+        .and_then(|s| s.to_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let mut extras = std::collections::BTreeMap::new();
+    extras.insert("InferredFrom".to_string(), "filename".to_string());
+
+    TagSet {
+        title: Some(title).filter(|s| !s.is_empty()),
+        artist: artist.filter(|s| !s.is_empty()),
+        album,
+        extras,
+        ..Default::default()
+    }
 }
 
 fn repo_err(e: mt_db::RepoError) -> rusqlite::Error {
@@ -323,5 +386,22 @@ mod tests {
         assert!(is_audio("x.MP3"));
         assert!(!is_audio("cover.jpg"));
         assert!(!is_audio("notes.txt"));
+    }
+
+    #[test]
+    fn inferred_from_filename() {
+        let a = inferred_tags("周杰伦 - 01.可爱女人.wma");
+        assert_eq!(a.artist.as_deref(), Some("周杰伦"));
+        assert_eq!(a.title.as_deref(), Some("可爱女人"));
+        assert_eq!(a.extras.get("InferredFrom").map(String::as_str), Some("filename"));
+
+        let b = inferred_tags("album/01 - 冲开一切.flac");
+        assert_eq!(b.artist, None);
+        assert_eq!(b.title.as_deref(), Some("冲开一切"));
+        assert_eq!(b.album.as_deref(), Some("album"));
+
+        let c = inferred_tags("Bye-Bye.mp3");
+        assert_eq!(c.title.as_deref(), Some("Bye-Bye"));
+        assert_eq!(c.album, None);
     }
 }

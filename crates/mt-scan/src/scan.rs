@@ -44,6 +44,9 @@ impl Default for ScanRules {
                 "ape".into(),
                 "wv".into(),
                 "mpc".into(),
+                // 真实库里有整批 wma：lofty 解不了标签，但仍要入库（时长/标签留空）
+                "wma".into(),
+                "dsf".into(),
             ],
         }
     }

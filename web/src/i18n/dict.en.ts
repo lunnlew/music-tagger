@@ -798,3 +798,8 @@ Object.assign(EN, {
   "第 {a} 首 / 共 {b} 首": "Track {a} / {b}",
   "{artist} · {year} · {dur} · 曲目 #{id}": "{artist} · {year} · {dur} · track #{id}"
 });
+
+Object.assign(EN, {
+  "简体中文": "Simplified Chinese",
+  "繁體中文": "Traditional Chinese"
+});

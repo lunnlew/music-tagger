@@ -798,3 +798,8 @@ Object.assign(ZH_HANT, {
   "第 {a} 首 / 共 {b} 首": "第 {a} 首 / 共 {b} 首",
   "{artist} · {year} · {dur} · 曲目 #{id}": "{artist} · {year} · {dur} · 曲目 #{id}"
 });
+
+Object.assign(ZH_HANT, {
+  "简体中文": "简体中文",
+  "繁體中文": "繁體中文"
+});
