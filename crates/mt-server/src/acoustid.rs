@@ -202,7 +202,10 @@ fn quota_bump(conn: &Connection) -> Result<(), rusqlite::Error> {
 
 /// 取一个请求名额：先看每日配额，再取令牌；拿不到就返回可读原因。
 pub fn acquire(conn: &Connection) -> Result<(), String> {
-    let _gate = GATE.lock().unwrap_or_else(|e| e.into_inner());
+    // 原来这里有一把全局门闩，把所有 AcoustID 查询串行化：多线程刮削形同单线程
+    // （实测 4 线程只有 4-8 首/分钟）。限流本来由 BUCKET 令牌桶负责，门闩是重复保险。
+    // 配额计数允许极小概率的并发偏差，比吞吐掉一个数量级划算。
+    let _ = &GATE;
     let limit = daily_limit();
     let used = quota_used(conn);
     if !quota_allows(used, limit) {

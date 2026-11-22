@@ -3795,6 +3795,7 @@ fn read_head(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
             .unwrap_or(4);
         for shard in 0..shards {
         let db = state.db.clone();
+        let wdb_path = wdb_path.clone();
         std::thread::spawn(move || {
             if std::env::var("MT_NO_WORKERS")
                 .map(|v| v.split(',').any(|x| x.trim() == "all" || x.trim() == "5"))
@@ -3838,9 +3839,15 @@ fn read_head(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
                     continue;
                 };
                 let outcome = {
-                    let conn = match db.lock() {
+                    // 用独立连接：propose_one 内部有网络请求（AcoustID 1-4s + MusicBrainz 1.1s），
+                    // 持着全局 Mutex 会把其它刮削线程和 HTTP 全卡住。
+                    let conn = match mt_db::open_migrated(&wdb_path) {
                         Ok(c) => c,
-                        Err(_) => continue,
+                        Err(e) => {
+                            tracing::warn!(error = %e, "scrape worker: open conn failed");
+                            std::thread::sleep(std::time::Duration::from_secs(5));
+                            continue;
+                        }
                     };
                     propose_one(&conn, track_id, scrape_min_score(), false)
                 };
