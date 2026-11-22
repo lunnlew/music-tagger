@@ -3583,10 +3583,9 @@ fn stage_allows(stage: &str) -> bool {
         // 没显式指定时自动调度：指纹和补标签轮流占用网络盘，
         // 刮削是纯网络请求（1.1 秒/次限流），不受磁盘带宽影响，始终放行。
         // 用户不该为了跑得动去研究环境变量。
-        Err(_) => match stage {
-            "scrape" => true,
-            other => auto_stage() == other,
-        },
+        // 三者一起跑会互相拖累（实测指纹从 116 降到 10-30 首/分钟，
+        // 刮削从 16 降到 0-8）：改成三段轮换，各自拿到独占时间片。
+        Err(_) => auto_stage() == stage,
     }
 }
 
@@ -3600,10 +3599,10 @@ fn auto_stage() -> &'static str {
         .filter(|n: &u64| *n > 0)
         .unwrap_or(180);
     let started = *START.get_or_init(std::time::Instant::now);
-    if (started.elapsed().as_secs() / slot) % 2 == 0 {
-        "fp"
-    } else {
-        "tags"
+    match (started.elapsed().as_secs() / slot) % 3 {
+        0 => "fp",
+        1 => "scrape",
+        _ => "tags",
     }
 }
 
