@@ -743,14 +743,27 @@ async fn api_scrape_proposals(State(st): State<AppState>) -> Response {
     };
     let rows: Vec<(String, String, i64, String, String, String)> = stmt
         .query_map([], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
         })
         .and_then(|it| it.collect::<Result<Vec<_>, _>>())
         .unwrap_or_default();
     let mut items = Vec::new();
     for (_key, value, track_id, title, artist, album) in rows {
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(&value) else { continue };
-        let props = v.get("proposals").and_then(|p| p.as_array()).cloned().unwrap_or_default();
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&value) else {
+            continue;
+        };
+        let props = v
+            .get("proposals")
+            .and_then(|p| p.as_array())
+            .cloned()
+            .unwrap_or_default();
         if props.is_empty() {
             continue;
         }
@@ -765,10 +778,7 @@ async fn api_scrape_proposals(State(st): State<AppState>) -> Response {
 }
 
 /// 忽略某首的建议（删除记录，后台不会立刻重算，除非重新入队）
-async fn api_scrape_dismiss(
-    State(st): State<AppState>,
-    Json(req): Json<DismissReq>,
-) -> Response {
+async fn api_scrape_dismiss(State(st): State<AppState>, Json(req): Json<DismissReq>) -> Response {
     let conn = st.db.lock().unwrap();
     let key = format!("scrape.prop.{}", req.track_id);
     match conn.execute("DELETE FROM preference WHERE key = ?1", params![key]) {
