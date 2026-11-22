@@ -24,5 +24,11 @@
     "patch_blocked": "403 当前为只读模式，拒绝写入",
     "history_ui": "/history?track=5 → 曲目 #5 / 真实版本链：1 个版本 / V-5"
   },
+  "container_ui_flow": {
+    "login": "真实 /api/login：密码 music → 跳 /library（不再 nav 假跳）",
+    "library": "主库 · 12 首；行 冲开一切 3:56 / 冲开一切 3:57（flac+mp3 真实重复）/ 交织千个心 5:49",
+    "track": "/track/5：01 冲开一切，#5 active Beyond - 冲开一切.flac，内嵌歌词读出",
+    "history": "/history?track=5：真实版本链 1 个版本，diffRows 1"
+  },
   "writes_to_nas": 0
 }

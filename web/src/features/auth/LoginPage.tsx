@@ -1,13 +1,37 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { ApiError, api } from "../../api/client";
 
 /** 登录（对照 design/login.html）。 */
 export function LoginPage() {
   const nav = useNavigate();
   const [user, setUser] = useState("admin");
-  const [pwd, setPwd] = useState("········");
+  const [pwd, setPwd] = useState("");
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const submit = async () => {
+    if (!pwd.trim()) {
+      setErr("请输入密码");
+      return;
+    }
+    setBusy(true);
+    try {
+      await api<{ ok: boolean }>("/api/login", {
+        method: "POST",
+        body: JSON.stringify({ password: pwd }),
+      });
+      nav("/library");
+    } catch (e) {
+      setErr(
+        e instanceof ApiError && e.status === 401
+          ? "密码不正确。连续 5 次失败会锁定 10 分钟。"
+          : "登录失败：后端不可达或未启用密码",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
   const [show, setShow] = useState(false);
-  const [fail] = useState(true); // 设计稿展示的是「密码不正确」状态
 
   return (
     <div className="auth">
@@ -42,7 +66,7 @@ export function LoginPage() {
           正在连接 <b style={{ color: "var(--text)" }}>music.local:8080</b>
         </p>
 
-        {fail && (
+        {err && (
           <div className="err-banner">
             <svg
               width={14}
@@ -57,7 +81,7 @@ export function LoginPage() {
               <circle cx="12" cy="12" r="9" />
               <path d="M12 8v5M12 17h.01" />
             </svg>
-            <span>密码不正确。连续 5 次失败会锁定 10 分钟。</span>
+            <span>{err}</span>
           </div>
         )}
 
@@ -79,6 +103,7 @@ export function LoginPage() {
               type={show ? "text" : "password"}
               value={pwd}
               aria-label="密码"
+              placeholder="输入容器日志里的管理员密码"
               onChange={(e) => setPwd(e.target.value)}
             />
             <button
@@ -118,9 +143,10 @@ export function LoginPage() {
         <button
           className="btn btn-primary"
           style={{ width: "100%", height: 40, justifyContent: "center" }}
-          onClick={() => nav("/library")}
+          onClick={() => void submit()}
+          disabled={busy}
         >
-          登录
+          {busy ? "登录中…" : "登录"}
         </button>
 
         <div className="field-hint" style={{ marginTop: 14, lineHeight: 1.7 }}>
