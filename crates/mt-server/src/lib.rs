@@ -9,6 +9,7 @@ mod jobs;
 mod library_rules;
 mod locks;
 mod notify;
+mod organize;
 mod patches;
 mod policy;
 mod review;
@@ -434,6 +435,56 @@ async fn api_patches(
     }
 }
 
+#[derive(Debug, Deserialize)]
+struct OrganizeReq {
+    template: Option<String>,
+}
+
+async fn api_organize_plan(State(st): State<AppState>, Json(req): Json<OrganizeReq>) -> Response {
+    let conn = st.db.lock().unwrap();
+    let tpl = req
+        .template
+        .as_deref()
+        .unwrap_or(organize::DEFAULT_TEMPLATE);
+    match organize::plan_organize(&conn, tpl) {
+        Ok(rows) => {
+            let ok = rows.iter().filter(|r| r.status == "ok").count();
+            Json(serde_json::json!({ "rows": rows, "ok": ok })).into_response()
+        }
+        Err(e) => api_err(StatusCode::BAD_REQUEST, 2, e.to_string()),
+    }
+}
+
+async fn api_organize_apply(State(st): State<AppState>, Json(req): Json<OrganizeReq>) -> Response {
+    if st.read_only {
+        return api_err(StatusCode::FORBIDDEN, 3, "当前为只读模式，拒绝移动");
+    }
+    let conn = st.db.lock().unwrap();
+    let tpl = req
+        .template
+        .as_deref()
+        .unwrap_or(organize::DEFAULT_TEMPLATE);
+    let rows = match organize::plan_organize(&conn, tpl) {
+        Ok(r) => r,
+        Err(e) => return api_err(StatusCode::BAD_REQUEST, 2, e.to_string()),
+    };
+    match organize::apply_organize(&conn, &st.data_dir, &rows) {
+        Ok(rep) => Json(rep).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+async fn api_organize_reverse(State(st): State<AppState>) -> Response {
+    if st.read_only {
+        return api_err(StatusCode::FORBIDDEN, 3, "当前为只读模式，拒绝移动");
+    }
+    let conn = st.db.lock().unwrap();
+    match organize::reverse_organize(&conn, &st.data_dir) {
+        Ok(rep) => Json(rep).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
 /// 鉴权中间件：静态页公开；`/api/*` 需要 Bearer 或会话 Cookie。
 async fn require_auth(State(st): State<AppState>, req: Request, next: Next) -> Response {
     let path = req.uri().path().to_string();
@@ -477,6 +528,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/trash", get(api_list_trash))
         .route("/api/libraries/{id}/roots", post(api_add_root))
         .route("/api/patches", post(api_patches))
+        .route("/api/organize/plan", post(api_organize_plan))
+        .route("/api/organize/apply", post(api_organize_apply))
+        .route("/api/organize/reverse", post(api_organize_reverse))
         .layer(middleware::from_fn_with_state(state.clone(), require_auth))
         .with_state(state)
 }

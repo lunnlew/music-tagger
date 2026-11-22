@@ -9,7 +9,7 @@
 | SC3 | 100 次随机写/回退后状态与版本链一致 | mt-db 集成测试（save_version/revert_to/prune 循环） | ✔ 核心循环有测试 | mt-db 14 测试绿 |
 | SC4 | 崩溃注入 100 次 0 损坏 0 不可恢复 | `mt-tagger` crash 注入测试（`MT_CRASH_AT`，退出码注入） | ✔ 原子写 + journal（23 测试，1 ignored 崩溃子进程） | mt-tagger 测试绿 |
 | SC5 | 编码修复误改率 = 0；歧义 100% 进复核 | 编码探测测试（AM B IGUITY_THRESHOLD）+ 歧义样本用例 | ✔ 歧义不写已测（encoding.rs：分差<0.15 保留原值） | mt-tagger encoding 测试 |
-| SC6 | 移动 500 文件零丢失，失败整批反向撤销 | organize 集成：原子 move + journal + 反向清单（sidecar/organize 相关测试） | ⏳ 整理落真后端时补端到端 | mt-sidecar 5 测试 |
+| SC6 | 移动 500 文件零丢失，失败整批反向撤销 | `/api/organize/plan|apply|reverse`：模板渲染、冲突跳过、反向清单、倒序恢复 | ✔ 服务端 e2e（2026-11-22，3 测试：预演冲突/移动/反向）；UI 仍是预演展示 | mt-server organize 测试 |
 | SC7 | golden auto precision ≥99% / album exact ≥95% | `cargo run -p mt-eval -- gate`（阈值 auto recall ≥0.95，0 歧义误判） | ✔ total 21 / train 14 / recall 1.000 / 0 失败（含 6 条歧义边界） | `tasks/evidence/t43-golden-report.json` |
 | SC8 | 容器可拉起、healthcheck 通过、只读挂载自动降级 | `docker build` + 卷挂载 + curl healthz/401/深链 | ✔ 冒烟全过（2026-11-22） | `tasks/evidence/sc8-container-smoke.json` |
 | SC9 | 桌面三端窗口可启动、托盘/单实例正常 | 编译链：容器 `cargo build --release -p mt-app`（webkit2gtk）；窗口点击：真实桌面 ego/Tauri | ✔ release 构建 1m36s 绿（2026-11-22）；⏳ 窗口内点击验收（沙箱 WebView2 IPC 被拒，需桌面环境） | mt-app release + tauri-linux CI |
