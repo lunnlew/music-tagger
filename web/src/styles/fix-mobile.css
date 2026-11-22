@@ -56,3 +56,83 @@
   backdrop-filter: blur(2px);
 }
 .modal-backdrop .panel { max-height: 86vh; overflow: auto; }
+
+/* 音橱 · 全局工作台导航（顶栏下拉，四组任务地图） */
+.wb-wrap { position: relative; flex: none; }
+
+.wb-trigger {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 32px; padding: 0 10px;
+  border-radius: var(--r-full);
+  border: 1px solid var(--glass-border);
+  background: var(--glass);
+  color: var(--text);
+  font: inherit; font-size: var(--t-sm);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease);
+}
+.wb-trigger:hover { background: var(--glass-strong); border-color: var(--primary); }
+.wb-trigger svg { width: 14px; height: 14px; }
+.wb-trigger .wb-cur { font-weight: 500; }
+.wb-trigger .wb-caret { color: var(--muted); }
+
+.wb-panel {
+  position: absolute; top: calc(100% + 8px); left: 0; z-index: 50;
+  width: min(680px, calc(100vw - 32px));
+  max-height: min(560px, calc(100vh - 100px));
+  overflow: auto;
+  padding: 12px;
+  border-radius: var(--r-lg);
+  border: 1px solid var(--line);
+  background: var(--surface-solid);
+  box-shadow: var(--shadow-float);
+}
+.wb-panel-head {
+  display: flex; align-items: baseline; gap: 10px;
+  padding: 2px 4px 10px;
+  border-bottom: 1px solid var(--line);
+}
+.wb-panel-head b { font-size: var(--t-md); font-weight: 600; }
+.wb-panel-head span { font-size: var(--t-xs); color: var(--muted); }
+
+.wb-groups {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  padding: 12px 0 4px;
+}
+.wb-group-title {
+  padding: 0 4px 6px;
+  font-size: var(--t-xs); font-weight: 600;
+  color: var(--muted); letter-spacing: .08em;
+}
+.wb-items { display: grid; gap: 2px; }
+.wb-item {
+  display: flex; flex-direction: column; gap: 1px;
+  padding: 7px 10px;
+  border-radius: var(--r-sm);
+  text-decoration: none;
+  color: var(--text);
+  transition: background var(--dur) var(--ease);
+}
+.wb-item:hover { background: var(--hover); }
+.wb-item.on { background: var(--tint-primary); }
+.wb-item-label { font-size: var(--t-sm); font-weight: 500; }
+.wb-item.on .wb-item-label { color: var(--primary-deep); }
+.wb-item-note { font-size: var(--t-xs); color: var(--muted); }
+
+.wb-panel-foot {
+  display: flex; justify-content: space-between;
+  padding: 10px 6px 2px;
+  margin-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.wb-panel-foot a { font-size: var(--t-xs); color: var(--accent); text-decoration: none; }
+.wb-panel-foot a:hover { text-decoration: underline; }
+
+@media (max-width: 900px) {
+  .wb-panel { position: fixed; top: 60px; left: 10px; right: 10px; width: auto; max-height: calc(100vh - 90px); }
+  .wb-groups { grid-template-columns: 1fr; }
+  .wb-panel-head span { display: none; }
+}

@@ -131,7 +131,7 @@ export function ImportPage() {
       <div className="shell shell-review">
         <aside className="panel">
           <div className="side-scroll">
-            <div className="side-title">1 · 选择文件</div>
+            <div className="side-title">{t("imp.pick", lang)}</div>
             <div style={{ padding: "0 8px" }}>
               <input
                 ref={fileRef}
@@ -141,20 +141,20 @@ export function ImportPage() {
                 onChange={(e) => void pick(e.target.files?.[0] ?? null)}
               />
               <button className="btn btn-ghost" style={{ width: "100%", justifyContent: "center" }} onClick={() => fileRef.current?.click()}>
-                浏览… 选择 CSV
+                {t("imp.browse", lang)}
               </button>
               <div className="side-note" style={{ padding: "8px 0 0", margin: 0 }}>
-                {fileName ? `已选：${fileName}` : "或直接在右侧粘贴 CSV 文本"}
+                {fileName ? `${t("imp.chosen", lang)}${fileName}` : t("imp.pasteHint", lang)}
               </div>
             </div>
 
             <div className="side-divider" />
-            <div className="side-title">2 · 冲突策略</div>
+            <div className="side-title">{t("imp.policy", lang)}</div>
             <div style={{ padding: "0 8px" }}>
               {([
-                ["fill", "仅补空（推荐）"],
-                ["skip", "跳过已存在"],
-                ["overwrite", "覆盖已有值"],
+                ["fill", t("imp.fill", lang)],
+                ["skip", t("imp.skip", lang)],
+                ["overwrite", t("imp.overwrite", lang)],
               ] as const).map(([k, label]) => (
                 <button
                   key={k}
@@ -168,9 +168,9 @@ export function ImportPage() {
             </div>
 
             <div className="side-divider" />
-            <div className="side-title">3 · 列映射</div>
+            <div className="side-title">{t("imp.mapping", lang)}</div>
             <div style={{ padding: "0 8px" }}>
-              {header.length === 0 && <div className="side-note" style={{ margin: 0 }}>选择文件后显示列</div>}
+              {header.length === 0 && <div className="side-note" style={{ margin: 0 }}>{t("imp.noColumns", lang)}</div>}
               {header.map((h) => (
                 <div key={h} style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 6 }}>
                   <span style={{ flex: 1, fontSize: "var(--t-xs)", color: "var(--muted)" }}>{h}</span>
@@ -180,8 +180,8 @@ export function ImportPage() {
                     value={map[h] ?? "__skip"}
                     onChange={(e) => { setMap((m) => ({ ...m, [h]: e.target.value })); setPlan(null); }}
                   >
-                    {TARGETS.map((t) => (
-                      <option key={t} value={t}>{t === "__skip" ? "不导入" : t}</option>
+                    {TARGETS.map((v) => (
+                      <option key={v} value={v}>{v === "__skip" ? t("imp.ignore", lang) : v}</option>
                     ))}
                   </select>
                 </div>
@@ -192,8 +192,8 @@ export function ImportPage() {
 
         <main className="panel panel-solid" style={{ display: "flex", flexDirection: "column" }}>
           <div className="report-head">
-            <h1>{plan ? `预演：更新 ${plan.update} · 新建 ${plan.create} · 跳过 ${plan.skip}` : "粘贴或选择 CSV"}</h1>
-            <div className="meta">{msg ?? "列名会自动识别（path/title/artist/album/year/track_no/…），可在左侧改映射。"}</div>
+            <h1>{plan ? `预演：更新 ${plan.update} · 新建 ${plan.create} · 跳过 ${plan.skip}` : t("imp.pasteOrPick", lang)}</h1>
+            <div className="meta">{msg ?? t("imp.autoHint", lang)}</div>
           </div>
 
           <div style={{ padding: "0 16px 8px" }}>
@@ -241,20 +241,20 @@ export function ImportPage() {
             <span>更新 {plan?.update ?? 0} 行</span>
             <span>新建 {plan?.create ?? 0} 行（暂不落库）</span>
             <span className="spacer" />
-            <span>执行前每个文件写快照，可整批回退</span>
+            <span>{t("imp.footerHint", lang)}</span>
           </div>
         </main>
 
         <aside className="panel">
-          <div className="section-title" style={{ margin: "14px 12px 6px" }}>说明</div>
+          <div className="section-title" style={{ margin: "14px 12px 6px" }}>{t("imp.note", lang)}</div>
           <div className="side-note" style={{ margin: "0 12px" }}>
             预演只读：不会写库或写文件。执行导入只更新已命中的曲目（path 或 标题+艺术家+专辑 匹配），
             新建条目需要文件存在校验，暂不创建。
           </div>
           <div style={{ padding: "10px 12px 0" }}>
-            <div className="kv"><span>更新</span><b>{plan?.update ?? "—"}</b></div>
-            <div className="kv"><span>新建</span><b>{plan?.create ?? "—"}</b></div>
-            <div className="kv"><span>跳过</span><b>{plan?.skip ?? "—"}</b></div>
+            <div className="kv"><span>{t("imp.update", lang)}</span><b>{plan?.update ?? "—"}</b></div>
+            <div className="kv"><span>{t("imp.create", lang)}</span><b>{plan?.create ?? "—"}</b></div>
+            <div className="kv"><span>{t("imp.skipCount", lang)}</span><b>{plan?.skip ?? "—"}</b></div>
           </div>
         </aside>
       </div>
