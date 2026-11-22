@@ -124,6 +124,17 @@ pub fn apply_patch(
         return Ok(dto);
     }
 
+    // 空变更集：什么都不用写。之前会照常建一条版本记录，
+    // 版本历史里就会出现「什么都没改」的噪音（刮削跳过简繁差异后很常见）。
+    if req.changes.is_empty() {
+        return Ok(WriteResultDto {
+            track_id: req.track_id,
+            outcome: "noop".into(),
+            version_id: None,
+            fields: 0,
+        });
+    }
+
     let path =
         resolve_path(conn, req.track_id as i64, music_dir).ok_or(PatchError::TrackNotFound)?;
     if !path.exists() {
