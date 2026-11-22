@@ -215,6 +215,71 @@ fn cp_distance(a: &str, b: &str) -> Option<f32> {
     Some(bits as f32 / (n as f32 * 32.0))
 }
 
+/// 处理单首曲目的指纹（供多线程 worker 使用，每线程独立连接）。
+pub fn run_one(
+    conn: &Connection,
+    music_dir: Option<&Path>,
+    id: i64,
+) -> Result<FpBatch, rusqlite::Error> {
+    let mut rep = FpBatch::default();
+    let tx = conn.unchecked_transaction()?;
+    let path = track_path(&tx, id, music_dir).map(|(_, p)| p);
+    let mut compressed: Option<String> = None;
+    let (kind, fp, size) = match path.as_deref().filter(|p| p.exists()) {
+        Some(p) => match chromaprint_fp(p) {
+            Some((fp, _words, dur)) => {
+                if dur > 0 {
+                    let _ = conn.execute(
+                        "UPDATE track SET duration_sec = ?2 WHERE id = ?1 AND COALESCE(duration_sec,0) = 0",
+                        rusqlite::params![id, dur],
+                    );
+                }
+                compressed = chromaprint_compressed(p);
+                ("chromaprint", fp, 0u64)
+            }
+            None => match tag_fingerprint(&tx, id) {
+                Some(fp) => ("acoustid", fp, 0u64),
+                None => match content_fp(p) {
+                    Ok((fp, size)) => ("content", fp, size),
+                    Err(_) => ("missing", String::new(), 0),
+                },
+            },
+        },
+        None => match tag_fingerprint(&tx, id) {
+            Some(fp) => ("acoustid", fp, 0u64),
+            None => ("missing", String::new(), 0),
+        },
+    };
+    let status = match kind {
+        "chromaprint" => "chromaprint",
+        "acoustid" => "acoustid",
+        "content" => "content",
+        _ => "missing",
+    };
+    tx.execute(
+        "INSERT INTO fingerprint (track_id, kind, fp, fp_compressed, source_bytes, computed_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, unixepoch())
+         ON CONFLICT(track_id) DO UPDATE SET
+           kind = excluded.kind, fp = excluded.fp,
+           fp_compressed = COALESCE(excluded.fp_compressed, fingerprint.fp_compressed),
+           source_bytes = excluded.source_bytes, computed_at = excluded.computed_at",
+        rusqlite::params![id, kind, fp, compressed, size as i64],
+    )?;
+    tx.execute(
+        "UPDATE track SET fp_status = ?2 WHERE id = ?1",
+        rusqlite::params![id, status],
+    )?;
+    tx.commit()?;
+    rep.computed = 1;
+    match kind {
+        "chromaprint" => rep.chromaprint = 1,
+        "acoustid" => rep.acoustid = 1,
+        "content" => rep.content = 1,
+        _ => rep.missing = 1,
+    }
+    Ok(rep)
+}
+
 /// 处理一批待算指纹的曲目；返回本批统计。
 pub fn run_batch(
     conn: &Connection,

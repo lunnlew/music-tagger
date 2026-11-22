@@ -3315,12 +3315,23 @@ pub async fn run_server(
                 return;
             }
             tracing::info!("fingerprint worker started");
+            let threads: usize = std::env::var("MT_FP_THREADS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .filter(|n: &usize| *n > 0)
+                .unwrap_or(4);
+            // 上次中断时被抢占但没算完的，启动时放回队列
+            if let Ok(c) = mt_db::open_migrated(&wdb_path) {
+                let _ = c.execute(
+                    "UPDATE track SET fp_status = 'pending' WHERE fp_status = 'claimed'",
+                    [],
+                );
+            }
             let mut job_id: Option<i64> = None;
             loop {
                 let batch = {
-                    // 关键：run_batch 里要对 50 个文件跑 fpcalc（每首约 1 秒），
-                    // 之前是持着全局 DB 锁跑的，10 万库下 HTTP 请求会被彻底饿死。
-                    // 这里用独立连接，HTTP 走的主连接不再被占用。
+                    // 多线程抢占：每条线程用独立连接领一小批，避免重复算同一首。
+                    // fpcalc 在 SMB 上很慢（单首两次调用），串行完全跑不动。
                     let conn = match mt_db::open_migrated(&wdb_path) {
                         Ok(c) => c,
                         Err(e) => {
@@ -3329,19 +3340,86 @@ pub async fn run_server(
                             continue;
                         }
                     };
-                    match fingerprint::run_batch(&conn, music.as_deref(), 50) {
-                        Ok(b) => Some(b),
-                        Err(e) => {
-                            tracing::warn!(error = %e, "fingerprint batch failed");
-                            None
+                    let claimed: Vec<i64> = {
+                        let mut out = Vec::new();
+                        if let Ok(mut stmt) = conn.prepare(
+                            "UPDATE track SET fp_status = 'claimed'
+                             WHERE id IN (SELECT id FROM track
+                                          WHERE fp_status IS NULL OR fp_status = 'pending'
+                                                OR fp_status = 'none'
+                                          ORDER BY id LIMIT ?1)
+                             RETURNING id",
+                        ) {
+                            if let Ok(rows) = stmt.query_map(params![threads as i64 * 8], |r| {
+                                r.get::<_, i64>(0)
+                            }) {
+                                out = rows.filter_map(Result::ok).collect();
+                            }
                         }
+                        out
+                    };
+                    if claimed.is_empty() {
+                        // 没活了：放回可能残留的抢占，等新曲目
+                        let _ = conn.execute(
+                            "UPDATE track SET fp_status = 'pending' WHERE fp_status = 'claimed'",
+                            [],
+                        );
+                        None
+                    } else {
+                        let results: std::sync::Mutex<Vec<(i64, fingerprint::FpBatch)>> =
+                            std::sync::Mutex::new(Vec::new());
+                        std::thread::scope(|sc| {
+                            for k in 0..threads {
+                                let wdb = wdb_path.clone();
+                                let music = music.clone();
+                                let chunk: Vec<i64> =
+                                    claimed.iter().skip(k).step_by(threads).copied().collect();
+                                let results = &results;
+                                if chunk.is_empty() {
+                                    continue;
+                                }
+                                sc.spawn(move || {
+                                    let Ok(c) = mt_db::open_migrated(&wdb) else {
+                                        return;
+                                    };
+                                    for id in chunk {
+                                        match fingerprint::run_one(&c, music.as_deref(), id) {
+                                            Ok(rep) => results.lock().unwrap().push((id, rep)),
+                                            Err(e) => {
+                                                tracing::warn!(track_id = id, error = %e, "fp one failed");
+                                                let _ = c.execute(
+                                                    "UPDATE track SET fp_status = 'pending' WHERE id = ?1",
+                                                    params![id],
+                                                );
+                                            }
+                                        }
+                                    }
+                                });
+                            }
+                        });
+                        let mut total = fingerprint::FpBatch::default();
+                        for (_, rep) in results.into_inner().unwrap_or_default() {
+                            total.computed += rep.computed;
+                            total.chromaprint += rep.chromaprint;
+                            total.acoustid += rep.acoustid;
+                            total.content += rep.content;
+                            total.missing += rep.missing;
+                        }
+                        tracing::info!(
+                            claimed = claimed.len(),
+                            computed = total.computed,
+                            chromaprint = total.chromaprint,
+                            db = %wdb_path.display(),
+                            "fp batch"
+                        );
+                        Some(total)
                     }
                 };
-                let Some(batch) = batch else {
-                    std::thread::sleep(std::time::Duration::from_secs(5));
-                    continue;
-                };
-                if batch.computed == 0 {
+            let Some(batch) = batch else {
+                std::thread::sleep(std::time::Duration::from_secs(5));
+                continue;
+            };
+            if batch.computed == 0 {
                     // 没有待处理项：把任务标记为已完成，休眠后再看有没有新曲目
                     if let Some(id) = job_id.take()
                         && let Ok(conn) = db.lock()
