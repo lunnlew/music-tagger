@@ -190,10 +190,10 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
         "SELECT count(*) FROM track t LEFT JOIN tag g ON g.track_id = t.id
          WHERE (?1 IS NULL OR t.library_id = ?1)
            AND (?2 IS NULL
-                OR g.title LIKE ?2 ESCAPE '\'
-                OR g.artist LIKE ?2 ESCAPE '\'
-                OR g.album LIKE ?2 ESCAPE '\'
-                OR t.rel_path LIKE ?2 ESCAPE '\')",
+                OR g.title LIKE ?2 ESCAPE '\\'
+                OR g.artist LIKE ?2 ESCAPE '\\'
+                OR g.album LIKE ?2 ESCAPE '\\'
+                OR t.rel_path LIKE ?2 ESCAPE '\\')",
         params![lib, like],
         |r| r.get(0),
     ) {
@@ -208,10 +208,10 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
          FROM track t LEFT JOIN tag g ON g.track_id = t.id
          WHERE (?1 IS NULL OR t.library_id = ?1)
            AND (?2 IS NULL
-                OR g.title LIKE ?2 ESCAPE '\'
-                OR g.artist LIKE ?2 ESCAPE '\'
-                OR g.album LIKE ?2 ESCAPE '\'
-                OR t.rel_path LIKE ?2 ESCAPE '\')
+                OR g.title LIKE ?2 ESCAPE '\\'
+                OR g.artist LIKE ?2 ESCAPE '\\'
+                OR g.album LIKE ?2 ESCAPE '\\'
+                OR t.rel_path LIKE ?2 ESCAPE '\\')
          ORDER BY {order_clause}
          LIMIT ?3 OFFSET ?4"
     );
@@ -1024,10 +1024,8 @@ fn is_fingerprint_key(key: &str) -> bool {
 fn slim_tags_json(tags: &mt_core::TagSet) -> serde_json::Value {
     let mut val = serde_json::to_value(tags).unwrap_or(serde_json::Value::Null);
     if let Some(obj) = val.get_mut("extras").and_then(|v| v.as_object_mut()) {
-        let pairs: Vec<(String, serde_json::Value)> = obj
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
+        let pairs: Vec<(String, serde_json::Value)> =
+            obj.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
         obj.clear();
         for (k, v) in pairs {
             let mut clean = k.as_str();

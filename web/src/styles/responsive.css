@@ -301,3 +301,31 @@
   .appbar .wb-cur { max-width: 30vw; overflow: hidden; text-overflow: ellipsis; }
   .appbar .btn { padding: 0 7px; }
 }
+
+
+/* —— T42 手机触控：可点元素抬到 ≥40px —— */
+@media (max-width: 640px) {
+  .btn,
+  .chip,
+  .nav-item,
+  .seg button { min-height: 40px; }
+  .appbar .btn,
+  .appbar > a.btn { height: 40px; }
+  .switch { min-width: 44px; min-height: 30px; }
+  .pill,
+  .badge { min-height: 24px; }
+  .wb-trigger { min-height: 40px; }
+  .snav a { min-height: 40px; }
+}
+
+
+/* —— T42 手机触控收尾：输入框/开关/分段按钮/状态栏链接 —— */
+@media (max-width: 640px) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  select,
+  textarea { min-height: 40px; }
+  .switch { min-height: 40px; }
+  .seg button,
+  .lvl button { min-width: 40px; min-height: 40px; }
+  .statusbar a { min-height: 36px; display: inline-flex; align-items: center; }
+}
