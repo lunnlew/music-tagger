@@ -3767,6 +3767,10 @@ fn read_head(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
 
             loop {
                 std::thread::sleep(std::time::Duration::from_millis(500));
+                if !stage_allows("tags") {
+                    std::thread::sleep(std::time::Duration::from_secs(3));
+                    continue;
+                }
                 // 扫描在跑时让路：SQLite 写锁是全局的，后台补标签持续写入会把
                 // 扫描拖到几乎停滞（实测 11 分钟里只前进 3 千首）。
                 if let Ok(c) = mt_db::open_migrated(&wdb) {
@@ -3928,6 +3932,10 @@ fn read_head(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
                 return;
             }
             loop {
+                if !stage_allows("scrape") {
+                    std::thread::sleep(std::time::Duration::from_secs(3));
+                    continue;
+                }
                 if !scrape_enabled() {
                     std::thread::sleep(std::time::Duration::from_secs(60));
                     continue;
