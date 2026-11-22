@@ -155,6 +155,32 @@ pub fn fpcalc_bin() -> String {
         .unwrap_or_else(|| "fpcalc".to_string())
 }
 
+/// 一次 fpcalc 同时拿到压缩指纹与时长。
+///
+/// 原来要想两样东西：`-raw -json` 取整数指纹和时长、再来一次 `-json` 取压缩指纹——
+/// 两次都会把整个文件读一遍。SMB 上这就是双倍 I/O，7 万首要跑几十小时。
+fn chromaprint_once(path: &Path) -> Option<(String, u32)> {
+    let out = std::process::Command::new(fpcalc_bin())
+        .arg("-json")
+        .arg(path)
+        .output()
+        .map_err(|e| tracing::warn!(path = %path.display(), error = %e, "fpcalc 启动失败"))
+        .ok()?;
+    if !out.status.success() {
+        tracing::warn!(
+            path = %path.display(),
+            code = ?out.status.code(),
+            stderr = %String::from_utf8_lossy(&out.stderr).chars().take(200).collect::<String>(),
+            "fpcalc 返回非零"
+        );
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    let fp = v.get("fingerprint")?.as_str()?.trim().to_string();
+    let dur = v.get("duration").and_then(|d| d.as_f64()).unwrap_or(0.0) as u32;
+    Some((fp, dur))
+}
+
 fn chromaprint_compressed(path: &Path) -> Option<String> {
     let out = std::process::Command::new("fpcalc")
         .arg("-json")
@@ -222,22 +248,21 @@ pub fn run_one(
     id: i64,
 ) -> Result<FpBatch, rusqlite::Error> {
     let mut rep = FpBatch::default();
-    let tx = conn.unchecked_transaction()?;
-    let path = track_path(&tx, id, music_dir).map(|(_, p)| p);
+    let path = track_path(conn, id, music_dir).map(|(_, p)| p);
     let mut compressed: Option<String> = None;
     let (kind, fp, size) = match path.as_deref().filter(|p| p.exists()) {
-        Some(p) => match chromaprint_fp(p) {
-            Some((fp, _words, dur)) => {
+        Some(p) => match chromaprint_once(p) {
+            Some((fp, dur)) => {
                 if dur > 0 {
                     let _ = conn.execute(
                         "UPDATE track SET duration_sec = ?2 WHERE id = ?1 AND COALESCE(duration_sec,0) = 0",
                         rusqlite::params![id, dur],
                     );
                 }
-                compressed = chromaprint_compressed(p);
+                compressed = Some(fp.clone());
                 ("chromaprint", fp, 0u64)
             }
-            None => match tag_fingerprint(&tx, id) {
+            None => match tag_fingerprint(conn, id) {
                 Some(fp) => ("acoustid", fp, 0u64),
                 None => match content_fp(p) {
                     Ok((fp, size)) => ("content", fp, size),
@@ -245,7 +270,7 @@ pub fn run_one(
                 },
             },
         },
-        None => match tag_fingerprint(&tx, id) {
+        None => match tag_fingerprint(conn, id) {
             Some(fp) => ("acoustid", fp, 0u64),
             None => ("missing", String::new(), 0),
         },
@@ -256,7 +281,7 @@ pub fn run_one(
         "content" => "content",
         _ => "missing",
     };
-    tx.execute(
+    conn.execute(
         "INSERT INTO fingerprint (track_id, kind, fp, fp_compressed, source_bytes, computed_at)
          VALUES (?1, ?2, ?3, ?4, ?5, unixepoch())
          ON CONFLICT(track_id) DO UPDATE SET
@@ -265,11 +290,10 @@ pub fn run_one(
            source_bytes = excluded.source_bytes, computed_at = excluded.computed_at",
         rusqlite::params![id, kind, fp, compressed, size as i64],
     )?;
-    tx.execute(
+    conn.execute(
         "UPDATE track SET fp_status = ?2 WHERE id = ?1",
         rusqlite::params![id, status],
     )?;
-    tx.commit()?;
     rep.computed = 1;
     match kind {
         "chromaprint" => rep.chromaprint = 1,
@@ -306,9 +330,8 @@ pub fn run_batch(
         let path = track_path(&tx, id, music_dir).map(|(_, p)| p);
         let mut compressed: Option<String> = None;
         let (kind, fp, size) = match path.as_deref().filter(|p| p.exists()) {
-            Some(p) => match chromaprint_fp(p) {
-                Some((fp, words, dur)) => {
-                    let _ = words;
+            Some(p) => match chromaprint_once(p) {
+                Some((fp, dur)) => {
                     // AcoustID 需要时长参与匹配；duration=0 会导致一直"没有匹配结果"
                     if dur > 0 {
                         let _ = conn.execute(
@@ -316,7 +339,7 @@ pub fn run_batch(
                             rusqlite::params![id, dur],
                         );
                     }
-                    compressed = chromaprint_compressed(p);
+                    compressed = Some(fp.clone());
                     ("chromaprint", fp, 0u64)
                 }
                 None => match tag_fingerprint(&tx, id) {
