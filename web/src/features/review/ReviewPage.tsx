@@ -180,7 +180,7 @@ export function ReviewPage() {
 
       <div className="mbar">
         <button className="btn btn-ghost" onClick={() => act("skip")}>跳过</button>
-        <button className="btn btn-ghost">勾选 6 项</button>
+
         <button className="btn btn-primary" onClick={() => act("accept")}>接受此条</button>
       </div>
 

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ApiError, librariesApi, scanApi } from "../../api/client";
+import { ApiError, automationApi, librariesApi, scanApi } from "../../api/client";
 import { Link, useNavigate } from "react-router-dom";
 import { Appbar } from "../../components/Appbar";
 
@@ -18,6 +18,7 @@ export function OnboardingPage() {
     try {
       const lib = await librariesApi.create(name, dir);
       await scanApi.run({ library_id: lib.id });
+      await automationApi.setLevel(level === "safe" ? 0 : level === "std" ? 1 : 2).catch(() => {});
       localStorage.setItem("mt.library", String(lib.id));
       nav("/library", { replace: true });
     } catch (e) {
@@ -74,7 +75,12 @@ export function OnboardingPage() {
                   <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />
                 </svg>
                 <input value={dir} aria-label="音乐目录" onChange={(e) => setDir(e.target.value)} />
-                <button className="btn btn-ghost">浏览…</button>
+                <button
+                  className="btn btn-ghost"
+                  onClick={() => setErr("浏览器内无法打开本机目录选择器：请直接输入绝对路径（桌面端才支持浏览目录）。")}
+                >
+                  浏览…
+                </button>
               </div>
             </div>
 

@@ -110,6 +110,7 @@ export function SettingsGeneralPage() {
             <button className={lang === "en" ? "on" : ""} onClick={() => pick("en")}>English</button>
           </span></div>
         </div>
+        <div className="side-note" style={{ margin: "0 0 8px" }}>界面翻译尚未覆盖全站文案；这里保存的是偏好，当前主要影响提示与日期格式。</div>
         <div className="row">
           <span className="label">源数据显示<small>写入标签时仍用原文</small></span>
           <div className="ctl">

@@ -34,6 +34,7 @@ export function TrashPage() {
     }
   };
   const live = q.data !== undefined;
+  const totalBytes = items.reduce((s2, t) => s2 + t.file_size, 0);
   const rows: [string, string][] = live
     ? (q.data?.items ?? []).map((t) => [
         t.orig_path,
@@ -57,25 +58,22 @@ export function TrashPage() {
       <div className="shell shell-review">
         <aside className="panel">
           <div className="side-scroll">
-            <div className="side-title">批次</div>
-            <a className="nav-item active" href="/trash" onClick={(e) => e.preventDefault()}>今天 · 重复清理<span className="count">12</span></a>
-            <a className="nav-item" href="/trash" onClick={(e) => e.preventDefault()}>11-20 · 整理回滚<span className="count">3</span></a>
-            <a className="nav-item" href="/trash" onClick={(e) => e.preventDefault()}>11-18 · 手工删除<span className="count">8</span></a>
-            <a className="nav-item" href="/trash" onClick={(e) => e.preventDefault()}>11-15 · 去重<span className="count">24</span></a>
+            <div className="side-title">回收区</div>
+            <div className="nav-item active">全部<span className="count">{items.length}</span></div>
             <div className="side-divider" />
             <div className="side-title">统计</div>
             <div style={{ padding: "0 8px" }}>
-              <div className="kv"><span>文件</span><b>47</b></div>
-              <div className="kv"><span>占用</span><b>2.1 GB</b></div>
-              <div className="kv"><span>最早到期</span><b>11-12</b></div>
+              <div className="kv"><span>文件</span><b>{items.length}</b></div>
+              <div className="kv"><span>占用</span><b>{(totalBytes / 1024 / 1024).toFixed(1)} MB</b></div>
+              <div className="kv"><span>保留期</span><b>30 天</b></div>
             </div>
           </div>
         </aside>
 
         <main className="panel panel-solid" style={{ display: "flex", flexDirection: "column" }}>
           <div className="report-head">
-            <h1>今天 · 重复清理 · 12 个文件</h1>
-            <div className="meta">来自「重复文件」的批量操作 · 2026-11-21 14:40 · 可整批恢复</div>
+            <h1>{items.length} 个文件 · 合计 {(totalBytes / 1024 / 1024).toFixed(1)} MB</h1>
+            <div className="meta">移入回收区后保留 30 天；可单条恢复或整批恢复，过期由「清空回收区」释放</div>
             {msg && <div className="meta" style={{ marginTop: 6, color: "var(--text)" }}>{msg}</div>}
           </div>
 
@@ -84,7 +82,7 @@ export function TrashPage() {
               <div className="trash-row" key={`${p}-${i}`}>
                 <span className="p">{p}</span>
                 <span className="days">{size}</span>
-                <span className="days">还剩 30 天</span>
+                <span className="days">保留 30 天</span>
                 <button className="btn btn-subtle" onClick={() => void restore(i)}>恢复</button>
               </div>
             ))}

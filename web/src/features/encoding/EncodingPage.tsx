@@ -23,9 +23,11 @@ export function EncodingPage() {
   const rows = q.data?.rows ?? [];
   const repairRows = useMemo(() => rows.filter((r) => r.status === "repair"), [rows]);
   const ambiguous = rows.filter((r) => r.status === "ambiguous").length;
+  const [filter, setFilter] = useState<"all" | "repair" | "ambiguous">("all");
+  const shown = filter === "all" ? rows : filter === "repair" ? repairRows : rows.filter((r) => r.status === "ambiguous");
 
   const display: [boolean, string, string, string, string, string][] = live
-    ? rows.map((r: EncRow) => [
+    ? shown.map((r: EncRow) => [
         r.status === "repair",
         baseName(r.path),
         r.current,
@@ -135,13 +137,13 @@ export function EncodingPage() {
 
             <div className="side-divider" />
             <div className="side-title">筛选</div>
-            <a className="nav-item active" href="/encoding" onClick={(e) => e.preventDefault()}>
+            <a className={`nav-item${filter === "all" ? " active" : ""}`} href="/encoding" onClick={(e) => { e.preventDefault(); setFilter("all"); }}>
               全部<span className="count">{rows.length}</span>
             </a>
-            <a className="nav-item" href="/encoding" onClick={(e) => e.preventDefault()}>
+            <a className={`nav-item${filter === "repair" ? " active" : ""}`} href="/encoding" onClick={(e) => { e.preventDefault(); setFilter("repair"); }}>
               高置信<span className="count">{repairRows.length}</span>
             </a>
-            <a className="nav-item warn" href="/encoding" onClick={(e) => e.preventDefault()}>
+            <a className={`nav-item warn${filter === "ambiguous" ? " active" : ""}`} href="/encoding" onClick={(e) => { e.preventDefault(); setFilter("ambiguous"); }}>
               待确认<span className="count">{ambiguous}</span>
             </a>
           </div>

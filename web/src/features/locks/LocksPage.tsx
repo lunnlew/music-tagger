@@ -18,8 +18,9 @@ export function LocksPage() {
   const live = q.data !== undefined;
   const items = q.data?.items ?? [];
   const [msg, setMsg] = useState<string | null>(null);
+  const [flt, setFlt] = useState<string>("all");
   const rows: [string, string, string, number | null][] = live
-    ? items.map((l) => [
+    ? items.filter((l) => flt === "all" || l.scope === flt || l.kind === flt).map((l) => [
         l.target_key ?? l.scope,
         l.kind,
         `owner ${l.owner}${l.expires_at ? "" : " · 永久"}`,
@@ -69,23 +70,25 @@ export function LocksPage() {
         <aside className="panel">
           <div className="side-scroll">
             <div className="side-title">范围</div>
-            <a className="nav-item active" href="/locks" onClick={(e) => e.preventDefault()}>全部<span className="count">24</span></a>
-            <a className="nav-item" href="/locks" onClick={(e) => e.preventDefault()}>库<span className="count">1</span></a>
-            <a className="nav-item" href="/locks" onClick={(e) => e.preventDefault()}>目录<span className="count">6</span></a>
-            <a className="nav-item" href="/locks" onClick={(e) => e.preventDefault()}>专辑<span className="count">9</span></a>
-            <a className="nav-item" href="/locks" onClick={(e) => e.preventDefault()}>曲目<span className="count">7</span></a>
-            <a className="nav-item" href="/locks" onClick={(e) => e.preventDefault()}>字段<span className="count">1</span></a>
+            <button className={`nav-item${flt === "all" ? " active" : ""}`} style={{ width: "100%", border: 0, background: "none", textAlign: "left" }} onClick={() => setFlt("all")}>全部<span className="count">{items.length}</span></button>
+            {([["library", "库"], ["dir", "目录"], ["album", "专辑"], ["track", "曲目"], ["field", "字段"]] as const).map(([v, label]) => (
+              <button key={v} className={`nav-item${flt === v ? " active" : ""}`} style={{ width: "100%", border: 0, background: "none", textAlign: "left" }} onClick={() => setFlt(v)}>
+                {label}<span className="count">{items.filter((l) => l.scope === v).length}</span>
+              </button>
+            ))}
             <div className="side-divider" />
             <div className="side-title">类型</div>
-            <a className="nav-item" href="/locks" onClick={(e) => e.preventDefault()}>只读<span className="count">18</span></a>
-            <a className="nav-item" href="/locks" onClick={(e) => e.preventDefault()}>禁止移动<span className="count">4</span></a>
-            <a className="nav-item" href="/locks" onClick={(e) => e.preventDefault()}>禁止覆盖<span className="count">2</span></a>
+            {([["business", "业务锁"], ["engine", "引擎锁"], ["selfprotect", "自保护锁"]] as const).map(([v, label]) => (
+              <button key={v} className={`nav-item${flt === v ? " active" : ""}`} style={{ width: "100%", border: 0, background: "none", textAlign: "left" }} onClick={() => setFlt(v)}>
+                {label}<span className="count">{items.filter((l) => l.kind === v).length}</span>
+              </button>
+            ))}
           </div>
         </aside>
 
         <main className="panel panel-solid" style={{ display: "flex", flexDirection: "column" }}>
           <div className="report-head">
-            <h1>{live ? `${items.length} 个锁` : "24 个锁"}{msg ? ` · ${msg}` : ""}</h1>
+            <h1>{`${items.length} 个锁`}{msg ? ` · ${msg}` : ""}</h1>
             <div className="meta">锁会阻止自动任务写入或移动；批量操作前会显示「将跳过 N 个已锁定项」。</div>
           </div>
 

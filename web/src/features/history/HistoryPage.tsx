@@ -4,21 +4,7 @@ import { useSearchParams } from "react-router-dom";
 import { Appbar } from "../../components/Appbar";
 import { Statusbar } from "../../components/Statusbar";
 import { ApiError, tracksApi, type TrackTagsDto } from "../../api/client";
-const TL: any[] = [];
 
-const TRACKS: [string, string][] = [
-  ["01 以父之名", "3"],
-  ["02 懦夫", "3"],
-  ["03 晴天", "5"],
-  ["04 三年二班", "2"],
-  ["05 东风破", "4"],
-  ["06 你听得到", "2"],
-  ["07 同一种调调", "1"],
-  ["08 她的睫毛", "2"],
-  ["09 爱情悬崖", "2"],
-  ["10 梯田", "1"],
-  ["11 双刀", "3"],
-];
 
 const FIELDS: [keyof TrackTagsDto, string][] = [
   ["title", "标题"],
@@ -99,18 +85,12 @@ export function HistoryPage() {
       <div className="shell shell-review">
         <aside className="panel">
           <div className="side-scroll">
-            <div className="side-title">{live ? `曲目 #${trackId}` : "叶惠美 · 11 首"}</div>
-            {(live ? [[`曲目 #${trackId}`, String(items.length)]] : TRACKS).map(([name, n], i) => (
-              <a
-                className={`nav-item${live ? i === 0 : name === "03 晴天" ? " active" : ""}`}
-                href="/history"
-                key={name}
-                onClick={(e) => e.preventDefault()}
-              >
-                {name}
-                <span className="count">{n}</span>
-              </a>
-            ))}
+            <div className="side-title">{live ? `曲目 #${trackId}` : "未选择曲目"}</div>
+            {live ? (
+              <div className="nav-item active">曲目 #{trackId}<span className="count">{items.length}</span></div>
+            ) : (
+              <div className="side-note" style={{ margin: 8 }}>从曲库打开一首曲目再查看历史版本。</div>
+            )}
             <div className="side-divider" />
             <div className="side-title">说明</div>
             <div style={{ padding: "0 8px", fontSize: "var(--t-xs)", color: "var(--muted)", lineHeight: 1.8 }}>
@@ -121,11 +101,11 @@ export function HistoryPage() {
 
         <main className="panel panel-solid" style={{ display: "flex", flexDirection: "column", overflow: "auto" }}>
           <div className="report-head">
-            <h1>{live ? `曲目 #${trackId}` : "03 晴天"}</h1>
+            <h1>{live ? `曲目 #${trackId}` : "历史版本"}</h1>
             <div className="meta">
               {live
                 ? `真实版本链：${items.length} 个版本（点击选中后可回退）`
-                : "当前：晴天 · 周杰伦 · 叶惠美 · 2003 · 5 个版本"}
+                : "未选择曲目：从曲库进入单曲后查看版本链"}
             </div>
           </div>
 
@@ -152,22 +132,7 @@ export function HistoryPage() {
                     </div>
                   </div>
                 ))
-              : TL.map(([dot, op, id, ts, bCls, bLabel, sel, reason]) => (
-                  <div className={`tl-item${sel ? " sel" : ""}`} key={id}>
-                    <span className={`tl-dot ${dot}`} />
-                    <div style={{ minWidth: 0 }}>
-                      <div className="tl-top">
-                        <span className="tl-op">{op}</span>
-                        <span className="tl-id">{id}</span>
-                        <span className="tl-ts">{ts}</span>
-                      </div>
-                      <div className="tl-meta">
-                        <span className={`badge ${bCls}`}>{bLabel}</span>
-                        {reason && <span className={`tl-reason${sel ? " warn" : ""}`}>{reason}</span>}
-                      </div>
-                    </div>
-                  </div>
-                ))}
+              : null}
           </div>
 
           <div style={{ borderTop: "1px solid var(--line)", padding: "12px 16px 4px", fontSize: "var(--t-xs)", color: "var(--muted)" }}>
@@ -175,7 +140,7 @@ export function HistoryPage() {
               ? chosen
                 ? `选中版本：V-${chosen.id} · ${fmtTs(chosen.created_at)}（${changed.length} 个字段与当前不同）`
                 : "该曲目还没有版本记录"
-              : "选中版本：2026-11-21 14:02 · 刮削 MusicBrainz"}
+              : "未选择曲目"}
           </div>
 
           <div className="diff-table" style={{ padding: "0 0 12px" }}>
