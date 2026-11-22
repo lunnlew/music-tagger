@@ -113,10 +113,10 @@ export function TrackPage() {
     score: number | null;
     items: { field: string; from: string | null; to: string }[];
   }>({ busy: false, msg: null, score: null, items: [] });
-  const runScrape = async () => {
+  const runScrape = async (force = false) => {
     setScrape((s) => ({ ...s, busy: true, msg: null }));
     try {
-      const r = await scrapeApi.propose(raw);
+      const r = await scrapeApi.propose(raw, undefined, force);
       if (!r.ok) {
         setScrape({ busy: false, score: r.score ?? null, items: [], msg: r.message ?? r.reason ?? "没有可用建议" });
         return;
@@ -510,10 +510,19 @@ export function TrackPage() {
             <button
               className="btn btn-ghost"
               style={{ width: "100%", justifyContent: "center", height: 28, fontSize: 12 }}
-              onClick={() => void runScrape()}
+              onClick={() => void runScrape(false)}
               disabled={scrape.busy}
             >
               {scrape.busy ? t("查询中…") : t("查询 AcoustID + MusicBrainz")}
+            </button>
+            <button
+              className="btn btn-ghost"
+              style={{ width: "100%", justifyContent: "center", height: 26, fontSize: 11, marginTop: 4 }}
+              onClick={() => void runScrape(true)}
+              disabled={scrape.busy}
+              title={t("忽略本地缓存（含「没匹配到」）重新请求 AcoustID")}
+            >
+              {t("强制重查（不走缓存）")}
             </button>
             {scrape.score !== null && (
               <div className="side-note" style={{ marginTop: 6 }}>

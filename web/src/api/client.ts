@@ -554,7 +554,7 @@ export const reviewApi = {
 };
 
 export const scrapeApi = {
-  propose: (trackId: number, minScore?: number) =>
+  propose: (trackId: number, minScore?: number, force = false) =>
     api<{
       ok: boolean;
       reason?: string;
@@ -567,7 +567,7 @@ export const scrapeApi = {
       changed?: boolean;
     }>("/api/scrape/propose", {
       method: "POST",
-      body: JSON.stringify({ track_id: trackId, min_score: minScore }),
+      body: JSON.stringify({ track_id: trackId, min_score: minScore, force }),
     }),
   /** 批量提案：最多 10 首，返回每首的建议（只读，写入由调用方逐首走补丁） */
   batch: (trackIds: number[], minScore?: number) =>

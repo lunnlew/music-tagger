@@ -846,6 +846,7 @@ fn propose_one(
     conn: &rusqlite::Connection,
     track_id: i64,
     min_score: f64,
+    force: bool,
 ) -> Result<
     (
         bool,
@@ -855,7 +856,8 @@ fn propose_one(
     ),
     String,
 > {
-    let hit = acoustid::lookup(conn, track_id, false)?;
+    // force=true 绕过本地缓存（含「没匹配到」的否定缓存），供人工强制重查
+    let hit = acoustid::lookup(conn, track_id, force)?;
     if hit.score < min_score {
         return Ok((
             false,
@@ -911,7 +913,6 @@ async fn api_scrape_batch(
     }
     let db = st.db.clone();
     let min_score = req.min_score.unwrap_or(0.85);
-    let force = req.force;
     let out = tokio::task::spawn_blocking(move || {
         let conn = db.lock().unwrap();
         let mut items = Vec::new();
@@ -961,6 +962,7 @@ async fn api_scrape_propose(State(st): State<AppState>, Json(req): Json<ProposeR
     let track_id = req.track_id;
     let min_score = req.min_score.unwrap_or(0.85);
     let force = req.force;
+    let force = req.force;
     let out = tokio::task::spawn_blocking(move || {
         let conn = db.lock().unwrap();
         let (ok, score, props, reason) = propose_one(&conn, track_id, min_score, force)?;
@@ -971,7 +973,29 @@ async fn api_scrape_propose(State(st): State<AppState>, Json(req): Json<ProposeR
     .await;
     match out {
         Ok(Ok(v)) => Json(v).into_response(),
-        Ok(Err(e)) => api_err(StatusCode::BAD_GATEWAY, 3, e),
+        // 按错误类型给状态码：没匹配到不是网关错误，前端要能区分
+        Ok(Err(e)) => {
+            let (code, reason) = if e.contains("没有匹配结果") {
+                (StatusCode::NOT_FOUND, "acoustid_no_match")
+            } else if e.contains("缺少 AcoustID") {
+                (StatusCode::CONFLICT, "fingerprint_not_ready")
+            } else if e.contains("未启用") || e.contains("API key") {
+                (StatusCode::PRECONDITION_FAILED, "acoustid_not_configured")
+            } else if e.contains("太频繁") || e.contains("上限") {
+                (StatusCode::TOO_MANY_REQUESTS, "rate_limited")
+            } else {
+                (StatusCode::BAD_GATEWAY, "upstream_error")
+            };
+            let mut body = serde_json::json!({
+                "code": 3, "message": e, "reason": reason, "ok": false,
+            });
+            if code == StatusCode::NOT_FOUND {
+                body["message"] = serde_json::json!(format!(
+                    "AcoustID 没有匹配到这首（{e}）——可在单曲页点「强制重查」再试一次"
+                ));
+            }
+            (code, Json(body)).into_response()
+        }
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     }
 }

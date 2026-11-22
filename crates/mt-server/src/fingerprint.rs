@@ -243,7 +243,13 @@ pub fn run_batch(
             Some(p) => match chromaprint_fp(p) {
                 Some((fp, words, dur)) => {
                     let _ = words;
-                    let _ = dur;
+                    // AcoustID 需要时长参与匹配；duration=0 会导致一直"没有匹配结果"
+                    if dur > 0 {
+                        let _ = conn.execute(
+                            "UPDATE track SET duration_sec = ?2 WHERE id = ?1 AND COALESCE(duration_sec,0) = 0",
+                            rusqlite::params![id, dur],
+                        );
+                    }
                     compressed = chromaprint_compressed(p);
                     ("chromaprint", fp, 0u64)
                 }
