@@ -83,7 +83,7 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
       return;
     }
     try {
-      await scrapeApi.dismiss(trk.id);
+      await scrapeApi.markApplied(trk.id);
       setMsg(`已写入 ${pending.proposals.length} 个字段`);
       refresh();
     } catch (e) {
@@ -96,7 +96,7 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
   const ignore = async () => {
     setBusy(true);
     try {
-      await scrapeApi.dismiss(trk.id);
+      await scrapeApi.markApplied(trk.id);
       setMsg("已忽略这条建议");
       refresh();
     } catch (e) {

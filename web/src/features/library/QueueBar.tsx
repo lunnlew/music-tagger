@@ -73,7 +73,7 @@ export function QueueBar() {
       return;
     }
     try {
-      await scrapeApi.dismiss(cur.track_id);
+      await scrapeApi.markApplied(cur.track_id);
       setMsg(
         scriptOnlyCount > 0
           ? `已写入 ${realChanges.length} 个字段（跳过 ${scriptOnlyCount} 项简繁差异），下一条`
@@ -89,7 +89,7 @@ export function QueueBar() {
   const ignore = async () => {
     if (!cur) return;
     try {
-      await scrapeApi.dismiss(cur.track_id);
+      await scrapeApi.markApplied(cur.track_id);
       setMsg("已忽略，下一条");
       advance();
       refresh();

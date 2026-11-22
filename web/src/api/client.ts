@@ -617,6 +617,12 @@ export const scrapeApi = {
   recheckAll: () =>
     api<{ ok: boolean; queued: number; note?: string }>("/api/scrape/recheck", { method: "POST" }),
   /** 忽略某首的建议（只删建议，不改标签） */
+  /** 交互式接受成功后标为已应用（区别于忽略） */
+  markApplied: (trackId: number) =>
+    api<{ ok: boolean }>("/api/scrape/mark-applied", {
+      method: "POST",
+      body: JSON.stringify({ track_id: trackId }),
+    }),
   dismiss: (trackId: number) =>
     api<{ ok: boolean }>("/api/scrape/dismiss", {
       method: "POST",

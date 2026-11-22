@@ -1746,6 +1746,29 @@ fn default_artists_limit() -> i64 {
     100
 }
 
+/// 交互式接受后的收尾：把建议标成 applied（而不是 dismissed）。
+/// 之前界面写完调的是 dismiss，导致「已应用」和「已忽略」混在一起。
+async fn api_scrape_mark_applied(
+    State(st): State<AppState>,
+    Json(req): Json<serde_json::Value>,
+) -> Response {
+    if st.read_only {
+        return api_err(StatusCode::FORBIDDEN, 3, "当前为只读模式，拒绝写入");
+    }
+    let Some(track_id) = req.get("track_id").and_then(|v| v.as_i64()) else {
+        return api_err(StatusCode::BAD_REQUEST, 2, "缺少 track_id");
+    };
+    let conn = st.db.lock().unwrap();
+    match conn.execute(
+        "UPDATE scrape_proposal SET status = 'applied', updated_at = unixepoch()
+         WHERE track_id = ?1",
+        params![track_id],
+    ) {
+        Ok(_) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
 /// 把写入失败的建议放回待确认队列，重新走一遍确认/写入。
 async fn api_scrape_retry_failed(State(st): State<AppState>) -> Response {
     if st.read_only {
@@ -3127,6 +3150,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/artists", get(api_artists))
         .route("/api/libraries/{id}/counts", get(api_library_counts))
         .route("/api/scrape/retry-failed", post(api_scrape_retry_failed))
+        .route("/api/scrape/mark-applied", post(api_scrape_mark_applied))
         .route("/api/libraries/{id}/roots", post(api_add_root))
         .route("/api/libraries/{id}/roots/update", post(api_update_root))
         .route("/api/libraries/{id}/roots/remove", post(api_remove_root))
