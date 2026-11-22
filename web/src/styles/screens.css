@@ -466,3 +466,22 @@
 .tl-item { min-height: 54px; }
 .tl-top { line-height: 20px; }
 .tl-meta { line-height: 20px; }
+
+/* 音橱 · 曲库批量操作条 */
+.checkbox-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 0; border: 0; background: none; cursor: pointer;
+  min-width: 20px; min-height: 20px;
+}
+.batch-bar {
+  display: flex; align-items: center; gap: 10px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--line);
+  background: var(--tint-primary);
+  font-size: var(--t-xs);
+  color: var(--text);
+  flex-wrap: wrap;
+}
+.batch-count b { font-weight: 600; color: var(--primary-deep); }
+.batch-msg { color: var(--muted); }
+.batch-bar .btn { height: 28px; }

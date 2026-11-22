@@ -14,6 +14,7 @@ import { useTransientMessage } from "../../components/useTransientMessage";
 import { DetailPanel } from "./DetailPanel";
 import { Sidebar } from "./Sidebar";
 import { TrackTable } from "./TrackTable";
+import { BatchBar } from "./BatchBar";
 
 
 /**
@@ -50,6 +51,7 @@ export function LibraryPage() {
   const total = q.data?.total ?? 0;
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<"all" | "missing">("all");
+  const [selected, setSelected] = useState<Set<number>>(() => new Set());
   const allItems = q.data?.items ?? [];
   const realItems = allItems.filter((t) => {
     const hit =
@@ -203,8 +205,14 @@ export function LibraryPage() {
             </div>
           </div>
 
-          <TrackTable tracks={tracks} onOpen={live ? (id) => navigate(`/track/${id}`, { state: { from: "/library" } }) : undefined} />
+          <TrackTable
+            tracks={tracks}
+            selected={selected}
+            onSelectionChange={setSelected}
+            onOpen={live ? (id) => navigate(`/track/${id}`, { state: { from: "/library" } }) : undefined}
+          />
 
+          <BatchBar selected={[...selected]} onClear={() => setSelected(new Set())} />
           <div className="table-foot">
             <span>
               共 <b style={{ color: "var(--text)" }}>{total}</b> 首

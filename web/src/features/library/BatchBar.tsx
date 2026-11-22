@@ -1,0 +1,101 @@
+import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "react-router-dom";
+import { ApiError, locksApi, tracksApi } from "../../api/client";
+
+/**
+ * 批量操作条：勾选多行后浮在曲库底部。
+ * 动作全部走真实接口；危险操作二次确认；只读模式下给明确失败原因。
+ */
+export function BatchBar({
+  selected,
+  onClear,
+}: {
+  selected: number[];
+  onClear: () => void;
+}) {
+  const qc = useQueryClient();
+  const nav = useNavigate();
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+
+  if (selected.length === 0) return null;
+
+  const lockAll = async () => {
+    setBusy(true);
+    setMsg(null);
+    let ok = 0;
+    let fail = 0;
+    for (const id of selected) {
+      try {
+        await locksApi.create("business", "track", String(id));
+        ok += 1;
+      } catch {
+        fail += 1;
+      }
+    }
+    setBusy(false);
+    setMsg(`已加锁 ${ok} 首${fail ? `，${fail} 首失败（已有锁或后端不可达）` : ""}`);
+    void qc.invalidateQueries({ queryKey: ["locks"] });
+  };
+
+  const trashAll = async () => {
+    if (!window.confirm(`把选中的 ${selected.length} 首移入回收区？\n保留 30 天，可恢复。`)) return;
+    setBusy(true);
+    setMsg(null);
+    let ok = 0;
+    let fail = 0;
+    for (const id of selected) {
+      try {
+        await tracksApi.remove(id);
+        ok += 1;
+      } catch (e) {
+        fail += 1;
+        if (e instanceof ApiError && e.status === 403) {
+          setBusy(false);
+          setMsg("只读模式不允许删除（服务端启动参数或音乐目录不可写）");
+          return;
+        }
+      }
+    }
+    setBusy(false);
+    setMsg(`已移入回收区 ${ok} 首${fail ? `，${fail} 首失败` : ""}`);
+    void qc.invalidateQueries({ queryKey: ["tracks"] });
+    void qc.invalidateQueries({ queryKey: ["trash"] });
+    onClear();
+  };
+
+  return (
+    <div className="batch-bar" role="region" aria-label="批量操作">
+      <span className="batch-count">
+        已选 <b>{selected.length}</b> 首
+      </span>
+      {msg && <span className="batch-msg">{msg}</span>}
+      <span className="spacer" />
+      <button
+        className="btn btn-ghost"
+        disabled={busy}
+        onClick={() => {
+          if (selected.length === 1) {
+            nav(`/match?track=${selected[0]}`, { state: { from: "/library" } });
+            return;
+          }
+          nav(`/match?track=${selected[0]}`, { state: { from: "/library" } });
+          setMsg("匹配按单首处理，已打开第一首；其余可逐首确认");
+        }}
+        title="匹配按单首处理"
+      >
+        匹配
+      </button>
+      <button className="btn btn-ghost" disabled={busy} onClick={() => void lockAll()}>
+        {busy ? "处理中…" : "批量加锁"}
+      </button>
+      <button className="btn btn-ghost" disabled={busy} onClick={() => void trashAll()}>
+        移入回收区
+      </button>
+      <button className="btn btn-subtle" disabled={busy} onClick={onClear}>
+        清除选择
+      </button>
+    </div>
+  );
+}

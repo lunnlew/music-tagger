@@ -1,0 +1,114 @@
+import { getLang, type Lang } from "./index";
+import { EN_PHRASES } from "./phrases.en";
+
+/**
+ * DOM 文本翻译层：把页面里未走 t() 的中文文本节点，按短语词典替换成英文。
+ * 只处理文本节点与 placeholder/title/aria-label 属性；切回中文时还原原文。
+ */
+
+const originals = new WeakMap<Text, string>();
+const origAttrs = new WeakMap<Element, Map<string, string>>();
+let observer: MutationObserver | null = null;
+
+const ATTRS = ["placeholder", "title", "aria-label"];
+
+function norm(s: string): string {
+  return s.replace(/\s+/g, " ").trim();
+}
+
+function translateTextNode(node: Text) {
+  const raw = node.nodeValue;
+  if (!raw) return;
+  const key = norm(raw);
+  if (!key) return;
+  const en = EN_PHRASES[key];
+  if (!en) return;
+  if (!originals.has(node)) originals.set(node, raw);
+  const lead = raw.match(/^\s*/)?.[0] ?? "";
+  const tail = raw.match(/\s*$/)?.[0] ?? "";
+  const next = lead + en + tail;
+  if (node.nodeValue !== next) node.nodeValue = next;
+}
+
+function restoreTextNode(node: Text) {
+  const o = originals.get(node);
+  if (o !== undefined) {
+    if (node.nodeValue !== o) node.nodeValue = o;
+    originals.delete(node);
+  }
+}
+
+function walk(root: Node, lang: Lang) {
+  if (root.nodeType === Node.TEXT_NODE) {
+    if (lang === "en") translateTextNode(root as Text);
+    else restoreTextNode(root as Text);
+    return;
+  }
+  if (!(root instanceof Element) && root.nodeType !== Node.DOCUMENT_NODE) return;
+  if (root instanceof Element) {
+    if (root.tagName === "SCRIPT" || root.tagName === "STYLE") return;
+    const saved = origAttrs.get(root);
+    for (const attr of ATTRS) {
+      const val = root.getAttribute(attr);
+      if (!val) continue;
+      const key = norm(val);
+      if (lang === "en") {
+        const en = EN_PHRASES[key];
+        if (!en) continue;
+        const map = saved ?? new Map<string, string>();
+        if (!map.has(attr)) map.set(attr, val);
+        origAttrs.set(root, map);
+        root.setAttribute(attr, en);
+      } else if (saved?.has(attr)) {
+        root.setAttribute(attr, saved.get(attr)!);
+      }
+    }
+  }
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  let n: Node | null = walker.nextNode();
+  while (n) {
+    if (lang === "en") translateTextNode(n as Text);
+    else restoreTextNode(n as Text);
+    n = walker.nextNode();
+  }
+}
+
+export function applyDomI18n() {
+  if (typeof document === "undefined") return;
+  const lang = getLang();
+  walk(document.body, lang);
+
+  if (!observer) {
+    observer = new MutationObserver((muts) => {
+      if (getLang() !== "en") return;
+      for (const m of muts) {
+        if (m.type === "childList") {
+          m.addedNodes.forEach((n) => walk(n, "en"));
+        } else if (m.type === "characterData") {
+          translateTextNode(m.target as Text);
+        }
+      }
+    });
+    observer.observe(document.body, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+    });
+  }
+}
+
+export function coverage(): { translated: number; total: number } {
+  let translated = 0;
+  let total = 0;
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  let n: Node | null = walker.nextNode();
+  while (n) {
+    const t = norm(n.nodeValue ?? "");
+    if (/[\u4e00-\u9fa5]/.test(t)) {
+      total += 1;
+      if (!/[\u4e00-\u9fa5]/.test(t) || EN_PHRASES[t]) translated += 1;
+    }
+    n = walker.nextNode();
+  }
+  return { translated, total };
+}

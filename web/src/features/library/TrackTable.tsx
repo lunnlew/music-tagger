@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useMediaQuery } from "../../components/useMediaQuery";
 import type { MockTrack, TrackStatus } from "./mockTracks";
@@ -75,18 +75,23 @@ const TrackRow = memo(function TrackRow({ t, isSel, top, height, flow, onToggle,
 interface Props {
   tracks?: MockTrack[];
   onOpen?: (id: number) => void;
+  /** 受控勾选；不传则组件内部自管 */
+  selected?: Set<number>;
+  onSelectionChange?: (next: Set<number> | ((prev: Set<number>) => Set<number>)) => void;
 }
 
 /**
  * 曲库表格：桌面 ≥900px 用虚拟滚动（5 万行 60fps）；
  * ≤900px 按设计 responsive.css 切成双行卡片，必须流式渲染（卡片高度 auto）。
  */
-export function TrackTable({ tracks, onOpen }: Props) {
+export function TrackTable({ tracks, onOpen, selected: selProp, onSelectionChange }: Props) {
   const lang = useLang();
   const data = tracks ?? [];
   const parentRef = useRef<HTMLDivElement>(null);
   const [rowH, setRowH] = useState(34);
-  const [selected, setSelected] = useState<Set<number>>(() => new Set([0]));
+  const [innerSel, setInnerSel] = useState<Set<number>>(() => new Set());
+  const selected = selProp ?? innerSel;
+  const setSelected = onSelectionChange ?? setInnerSel;
   const isNarrow = useMediaQuery("(max-width: 900px)");
   const virtualizer = useVirtualizer({
     count: data.length,
@@ -106,20 +111,39 @@ export function TrackTable({ tracks, onOpen }: Props) {
     return () => window.removeEventListener("resize", measure);
   }, []);
 
-  const toggle = useCallback((id: number) => {
+  const toggle = useCallback(
+    (id: number) => {
+      setSelected((prev) => {
+        const next = new Set(prev);
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+        return next;
+      });
+    },
+    [setSelected],
+  );
+
+  const allIds = useMemo(() => data.map((d) => d.id), [data]);
+  const allOn = allIds.length > 0 && allIds.every((id) => selected.has(id));
+  const toggleAll = useCallback(() => {
     setSelected((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
+      const on = allIds.length > 0 && allIds.every((id) => prev.has(id));
+      return on ? new Set<number>() : new Set(allIds);
     });
-  }, []);
+  }, [allIds, setSelected]);
 
   return (
     <>
       <div className="row-grid thead">
         <span>
-          <span className="checkbox" />
+          <button
+            className="checkbox-btn"
+            aria-label={allOn ? "取消全选" : "全选当前列表"}
+            title={allOn ? "取消全选" : "全选当前列表"}
+            onClick={toggleAll}
+          >
+            <span className={`checkbox${allOn ? " on" : ""}`} />
+          </button>
         </span>
         <span className="col">#</span>
         <span className="col">{t("lib.colTitle", lang)}</span>
