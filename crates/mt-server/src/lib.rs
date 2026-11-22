@@ -3414,6 +3414,21 @@ fn read_head(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
 
             loop {
                 std::thread::sleep(std::time::Duration::from_millis(500));
+                // 扫描在跑时让路：SQLite 写锁是全局的，后台补标签持续写入会把
+                // 扫描拖到几乎停滞（实测 11 分钟里只前进 3 千首）。
+                if let Ok(c) = mt_db::open_migrated(&wdb) {
+                    let scanning: i64 = c
+                        .query_row(
+                            "SELECT count(*) FROM job WHERE kind = 'scan' AND status = 'running'",
+                            [],
+                            |r| r.get(0),
+                        )
+                        .unwrap_or(0);
+                    if scanning > 0 {
+                        std::thread::sleep(std::time::Duration::from_secs(3));
+                        continue;
+                    }
+                }
                 let batch: Vec<(i64, String, String)> = {
                     let Ok(conn) = mt_db::open_migrated(&wdb) else {
                         continue;
