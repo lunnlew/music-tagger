@@ -50,6 +50,8 @@ export function SettingsLibraryPage() {
     void librariesApi.setExcludes(current.id, list).then(() => void qc.invalidateQueries({ queryKey: ["libraries"] }));
   };
   const [rootsOpen, setRootsOpen] = useState(false);
+  // 按库管理根目录：记录正在给哪个库添加根
+  const [rootsFor, setRootsFor] = useState<number | null>(null);
   return (
     <SettingsShell
       active="library"
@@ -82,6 +84,7 @@ export function SettingsLibraryPage() {
             </div>
             <span className="src-score">{l.level}</span>
             <span className={`badge ${l.offline ? "none" : "ok"}`}>{l.offline ? t("离线") : t("在线")}</span>
+            <button className="btn btn-subtle" style={{ fontSize: 12 }} onClick={() => setRootsFor(l.id)}>{t("根目录")}</button>
             <button className="btn btn-subtle" style={{ fontSize: 12 }} onClick={() => void removeLib(l.id, l.name)}>{t("删除")}</button>
           </div>
         ))}
@@ -106,6 +109,14 @@ export function SettingsLibraryPage() {
         ))}
         {current.roots.length === 0 && <div className="side-note">{t("这个库还没有登记根目录。")}</div>}
       </div>
+
+      {rootsFor !== null && (
+        <RootsDialog
+          open
+          libraryId={rootsFor}
+          onClose={() => setRootsFor(null)}
+        />
+      )}
 
       <div className="form-section">
         <h2>{t("这个库的策略", lang)}</h2>

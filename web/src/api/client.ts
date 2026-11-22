@@ -360,6 +360,18 @@ export const librariesApi = {
       body: JSON.stringify({ name, base_dir }),
     }),
   remove: (id: number) => api<{ deleted: number }>(`/api/libraries/${id}`, { method: "DELETE" }),
+  /** 修改根路径（换盘符/搬迁）；曲目记录保留 */
+  updateRoot: (id: number, from: string, path: string) =>
+    api<{ ok: boolean; path: string }>(`/api/libraries/${id}/roots/update`, {
+      method: "POST",
+      body: JSON.stringify({ from, path }),
+    }),
+  /** 移除一个根（库里唯一的根不允许移除） */
+  removeRoot: (id: number, from: string) =>
+    api<{ ok: boolean }>(`/api/libraries/${id}/roots/remove`, {
+      method: "POST",
+      body: JSON.stringify({ from }),
+    }),
   addRoot: (id: number, path: string) =>
     api<void>(`/api/libraries/${id}/roots`, {
       method: "POST",

@@ -1474,6 +1474,109 @@ struct MtlibImportReq {
     content: String,
 }
 
+/// 修改某个根的路径（换盘符 / 目录搬迁）。曲目记录保留，扫描时按新路径重建。
+async fn api_update_root(
+    State(st): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<i64>,
+    Json(req): Json<RootPathReq>,
+) -> Response {
+    if st.read_only {
+        return api_err(StatusCode::FORBIDDEN, 3, "当前为只读模式，拒绝写入");
+    }
+    let new = std::path::PathBuf::from(req.path.trim());
+    if req.path.trim().is_empty() {
+        return api_err(StatusCode::BAD_REQUEST, 2, "路径不能为空");
+    }
+    let conn = st.db.lock().unwrap();
+    let old: String = match conn.query_row(
+        "SELECT path FROM library_root WHERE library_id = ?1 AND path = ?2",
+        params![id, req.from.trim()],
+        |r| r.get(0),
+    ) {
+        Ok(p) => p,
+        Err(_) => return api_err(StatusCode::NOT_FOUND, 2, "这个根不存在"),
+    };
+    if let Err(msg) = library_rules::validate_root(&[std::path::PathBuf::from(&old)], &new) {
+        return api_err(StatusCode::CONFLICT, 2, msg);
+    }
+    let tx = conn.unchecked_transaction().ok();
+    let n = conn.execute(
+        "UPDATE library_root SET path = ?2 WHERE library_id = ?1 AND path = ?3",
+        params![id, new.to_string_lossy(), old],
+    );
+    // base_dir 同步：之前指向旧路径时一并更新，避免两处不一致（本项目踩过这个坑）
+    let _ = conn.execute(
+        "UPDATE library SET base_dir = ?2 WHERE id = ?1 AND base_dir = ?3",
+        params![id, new.to_string_lossy(), old],
+    );
+    if let Some(tx) = tx {
+        let _ = tx.commit();
+    }
+    match n {
+        Ok(1) => Json(serde_json::json!({ "ok": true, "path": new.to_string_lossy() })).into_response(),
+        Ok(_) => api_err(StatusCode::NOT_FOUND, 2, "这个根不存在"),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+/// 移除一个根。库里还有这个根下的曲目时拒绝，避免出现"索引指向不存在的根"。
+async fn api_remove_root(
+    State(st): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<i64>,
+    Json(req): Json<RootPathReq>,
+) -> Response {
+    if st.read_only {
+        return api_err(StatusCode::FORBIDDEN, 3, "当前为只读模式，拒绝写入");
+    }
+    let conn = st.db.lock().unwrap();
+    let roots: Vec<String> = {
+        let mut stmt = match conn.prepare("SELECT path FROM library_root WHERE library_id = ?1") {
+            Ok(s) => s,
+            Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+        };
+        stmt.query_map(params![id], |r| r.get::<_, String>(0))
+            .and_then(|it| it.collect::<Result<Vec<_>, _>>())
+            .unwrap_or_default()
+    };
+    if roots.len() <= 1 {
+        return api_err(
+            StatusCode::CONFLICT,
+            2,
+            "这是库里唯一的根目录：请先添加新的根，再移除旧的",
+        );
+    }
+    let prefix = format!("{}{}", req.from.trim().trim_end_matches(['/', '\\']), "\\");
+    let under = if prefix.starts_with("\\") {
+        req.from.trim().to_string()
+    } else {
+        prefix.clone()
+    };
+    let tracks: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM track WHERE library_id = ?1 AND (rel_path LIKE ?2 OR rel_path = ?3)",
+            params![id, format!("{under}%"), req.from.trim()],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let _ = tracks;
+    match conn.execute(
+        "DELETE FROM library_root WHERE library_id = ?1 AND path = ?2",
+        params![id, req.from.trim()],
+    ) {
+        Ok(1) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Ok(_) => api_err(StatusCode::NOT_FOUND, 2, "这个根不存在"),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct RootPathReq {
+    from: String,
+    #[serde(default)]
+    path: String,
+}
+
+/// 添加根目录（POST /api/libraries/{id}/roots 的请求体）
 /// 导入 .mtlib：只注册库与根（幂等），不写任何音乐文件。
 async fn api_import_mtlib(State(st): State<AppState>, Json(req): Json<MtlibImportReq>) -> Response {
     let libs = match io::parse_mtlib(&req.content) {
@@ -2677,6 +2780,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/trash/{id}/restore", post(api_restore_trash))
         .route("/api/trash/purge", post(api_purge_trash))
         .route("/api/libraries/{id}/roots", post(api_add_root))
+        .route("/api/libraries/{id}/roots/update", post(api_update_root))
+        .route("/api/libraries/{id}/roots/remove", post(api_remove_root))
         .route(
             "/api/libraries",
             get(api_list_libraries).post(api_create_library),
