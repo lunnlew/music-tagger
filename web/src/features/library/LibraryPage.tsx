@@ -15,6 +15,7 @@ import { useTransientMessage } from "../../components/useTransientMessage";
 import { DetailPanel } from "./DetailPanel";
 import { Sidebar, type SmartFilter } from "./Sidebar";
 import { TrackTable } from "./TrackTable";
+import { QueueBar } from "./QueueBar";
 import { BatchBar } from "./BatchBar";
 
 
@@ -360,6 +361,7 @@ export function LibraryPage() {
         />
 
         <main className="panel panel-solid">
+          {filter === "suggested" && <QueueBar />}
           <div className="table-head">
             <div>
               <h1>{live ? `${current.name} · ${t("{n} 首", { n: total })}` : current.id > 0 ? t("加载中…") : t("未建库")}</h1>

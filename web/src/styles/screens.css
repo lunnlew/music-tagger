@@ -792,3 +792,15 @@
 .diff-to { color: var(--text); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .detail-actions { display: flex; gap: 8px; padding: 0 12px; }
 .detail-actions .btn { flex: 1; justify-content: center; }
+
+/* 音橱 · 刮削队列条 */
+.queue-bar { border-bottom: 1px solid var(--line); background: var(--surface-2); padding: 8px 12px; }
+.queue-head { display: flex; align-items: center; gap: 10px; font-size: var(--t-xs); }
+.queue-hint { color: var(--muted); }
+.queue-body { margin-top: 6px; }
+.queue-track { font-size: var(--t-sm); font-weight: 600; margin-bottom: 4px; }
+.queue-sub { font-weight: 400; color: var(--muted); }
+.queue-actions { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.queue-actions .btn { height: 26px; font-size: 12px; }
+.queue-msg { font-size: var(--t-xs); color: var(--muted); }
+.queue-empty { font-size: var(--t-xs); color: var(--muted); }

@@ -1,0 +1,143 @@
+import { useEffect, useMemo, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { t } from "../../i18n";
+import { ApiError, scrapeApi, tracksApi } from "../../api/client";
+
+const FIELD_LABEL: Record<string, string> = {
+  title: "标题",
+  artist: "艺术家",
+  album: "专辑",
+  year: "年份",
+  track_no: "曲序",
+  disc_no: "碟号",
+  genre: "流派",
+};
+
+/**
+ * 队列条：筛选到「待确认」时浮在表格上方，键盘处理一条接一条。
+ * ↑↓ 切换 · ⏎ 接受并前进 · I 忽略并前进
+ */
+export function QueueBar() {
+  const qc = useQueryClient();
+  const [idx, setIdx] = useState(0);
+  const [msg, setMsg] = useState<string | null>(null);
+
+  const q = useQuery({
+    queryKey: ["scrape-proposals", "queue"],
+    queryFn: () => scrapeApi.proposals(),
+    retry: 0,
+  });
+  const items = useMemo(() => q.data?.items ?? [], [q.data]);
+  const cur = items[idx] ?? null;
+
+  const advance = () => {
+    setIdx((i) => (i + 1 < items.length ? i + 1 : Math.max(0, items.length - 1)));
+  };
+
+  const refresh = () => {
+    void q.refetch();
+    void qc.invalidateQueries({ queryKey: ["tracks"] });
+    void qc.invalidateQueries({ queryKey: ["counts"] });
+  };
+
+  const accept = async () => {
+    if (!cur) return;
+    try {
+      await tracksApi.patch({
+        track_id: cur.track_id,
+        changes: cur.proposals.map((p) => ({ field: p.field, from: p.from, to: p.to })),
+        source: { kind: "User" },
+        request_id: `queue-${cur.track_id}-${Date.now()}`,
+      });
+      await scrapeApi.dismiss(cur.track_id);
+      setMsg(`已写入 ${cur.proposals.length} 个字段，下一条`);
+      advance();
+      refresh();
+    } catch (e) {
+      setMsg(e instanceof ApiError ? `写入失败：HTTP ${e.status}` : "写入失败：后端不可达");
+    }
+  };
+
+  const ignore = async () => {
+    if (!cur) return;
+    try {
+      await scrapeApi.dismiss(cur.track_id);
+      setMsg("已忽略，下一条");
+      advance();
+      refresh();
+    } catch (e) {
+      setMsg(e instanceof ApiError ? `忽略失败：HTTP ${e.status}` : "忽略失败：后端不可达");
+    }
+  };
+
+  // 键盘流：只在队列条可见时生效
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA") return;
+      if (e.key === "ArrowDown" || e.key === "j") {
+        e.preventDefault();
+        setIdx((i) => Math.min(i + 1, Math.max(0, items.length - 1)));
+      } else if (e.key === "ArrowUp" || e.key === "k") {
+        e.preventDefault();
+        setIdx((i) => Math.max(0, i - 1));
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        void accept();
+      } else if (e.key === "i" || e.key === "I") {
+        e.preventDefault();
+        void ignore();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
+  if (items.length === 0) {
+    return (
+      <div className="queue-bar">
+        <span className="queue-empty">{t("没有待确认的建议")}</span>
+      </div>
+    );
+  }
+
+  return (
+    <div className="queue-bar">
+      <div className="queue-head">
+        <b>
+          {t("待确认")} {idx + 1} / {items.length}
+        </b>
+        <span className="queue-hint">↑↓ 切换 · ⏎ 接受并前进 · I 忽略</span>
+        <span className="spacer" />
+        {cur.score !== null && <span className="conf-badge">{(cur.score * 100).toFixed(0)}%</span>}
+      </div>
+      {cur && (
+        <div className="queue-body">
+          <div className="queue-track">
+            #{cur.track_id} {cur.current.title || t("(无标题)")}
+            <span className="queue-sub"> · {cur.current.artist || t("(无艺术家)")}</span>
+          </div>
+          <div className="diff-list" style={{ padding: 0 }}>
+            {cur.proposals.map((p) => (
+              <div className="diff-row" key={p.field}>
+                <span className="diff-k">{t(FIELD_LABEL[p.field] ?? p.field)}</span>
+                <span className="diff-now">{p.from || "—"}</span>
+                <span className="diff-arrow">→</span>
+                <span className="diff-to">{p.to}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+      <div className="queue-actions">
+        <button className="btn btn-primary" onClick={() => void accept()}>
+          {t("接受 ⏎")}
+        </button>
+        <button className="btn btn-ghost" onClick={() => void ignore()}>
+          {t("忽略 I")}
+        </button>
+        {msg && <span className="queue-msg">{msg}</span>}
+      </div>
+    </div>
+  );
+}
