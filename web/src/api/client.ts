@@ -234,6 +234,20 @@ export interface MeDto {
   data_dir: string;
 }
 
+export const coverApi = {
+  url: (id: number, v = 0) => `${base()}/api/tracks/${id}/cover?t=${v}`,
+  upload: async (id: number, file: File) => {
+    const headers = new Headers();
+    headers.set("Content-Type", file.type || "image/jpeg");
+    const token = window.__MT_TOKEN__;
+    if (token) headers.set("Authorization", `Bearer ${token}`);
+    const res = await fetch(`${base()}/api/tracks/${id}/cover`, { method: "POST", headers, body: file });
+    if (!res.ok) throw new ApiError(res.status, await res.text().catch(() => ""));
+    return (await res.json()) as { ok: boolean; bytes: number };
+  },
+  remove: (id: number) => api<{ removed: boolean }>(`/api/tracks/${id}/cover`, { method: "DELETE" }),
+};
+
 export const systemApi = {
   me: () => api<MeDto>("/api/me"),
   health: () => api<{ ok: boolean; version: string; read_only: boolean }>("/healthz"),

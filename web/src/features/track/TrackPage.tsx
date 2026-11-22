@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Appbar } from "../../components/Appbar";
 import { Statusbar } from "../../components/Statusbar";
-import { ApiError, tracksApi, type TrackTagsDto } from "../../api/client";
+import { ApiError, coverApi, tracksApi, type TrackTagsDto } from "../../api/client";
 
 const TRACKS = [
   "01 以父之名",
@@ -99,11 +99,20 @@ export function TrackPage() {
   }, [data]);
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [coverVer, setCoverVer] = useState(0);
+  const [coverMsg, setCoverMsg] = useState<string | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [lyricsEdit, setLyricsEdit] = useState(false);
+  const originalLyrics = data?.tags?.lyrics ?? "";
+  const [lyrics, setLyrics] = useState(originalLyrics);
+  useEffect(() => {
+    setLyrics(data?.tags?.lyrics ?? "");
+  }, [data]);
   const qc = useQueryClient();
 
   const base = useMemo(() => (live ? draftOf(data?.tags) : DEMO), [data, live]);
   const changes = useMemo(() => (live ? diffChanges(draft, base) : []), [draft, base, live]);
-  const changedCount = live ? changes.length : 1;
+  const changedCount = live ? changes.length + (lyrics !== originalLyrics ? 1 : 0) : 1;
 
   const set = (k: keyof Draft) => (e: React.ChangeEvent<HTMLInputElement>) =>
     setDraft((d) => ({ ...d, [k]: e.target.value }));
@@ -113,7 +122,12 @@ export function TrackPage() {
       setMsg("演示数据：接上后端后这里会真正写入并生成版本");
       return;
     }
-    if (changes.length === 0) {
+    const lyricChanges =
+      lyrics !== originalLyrics
+        ? [{ field: "lyrics", from: originalLyrics || null, to: lyrics || null }]
+        : [];
+    const allChanges = [...changes, ...lyricChanges];
+    if (allChanges.length === 0) {
       setMsg("没有改动");
       return;
     }
@@ -121,7 +135,7 @@ export function TrackPage() {
     try {
       const r = await tracksApi.patch({
         track_id: raw,
-        changes,
+        changes: allChanges,
         source: { kind: "User" },
         request_id: `ui-${raw}-${Date.now()}`,
       });
@@ -141,7 +155,28 @@ export function TrackPage() {
 
   const reset = () => {
     setDraft(live ? draftOf(data?.tags) : DEMO);
+    setLyrics(originalLyrics);
+    setLyricsEdit(false);
     setMsg(null);
+  };
+  const uploadCover = async (f: File | null) => {
+    if (!f) return;
+    try {
+      const r = await coverApi.upload(raw, f);
+      setCoverVer((v) => v + 1);
+      setCoverMsg(`封面已保存（${(r.bytes / 1024).toFixed(0)} KB）`);
+    } catch (e) {
+      setCoverMsg(e instanceof ApiError ? `封面上传失败：HTTP ${e.status}` : "封面上传失败：后端不可达");
+    }
+  };
+  const removeCover = async () => {
+    try {
+      const r = await coverApi.remove(raw);
+      setCoverVer((v) => v + 1);
+      setCoverMsg(r.removed ? "封面已移除" : "本来就没有封面");
+    } catch {
+      setCoverMsg("移除失败：后端不可达");
+    }
   };
 
   if (!live) {
@@ -270,11 +305,24 @@ export function TrackPage() {
             </div>
 
             <div className="section-title" style={{ margin: "16px 0 8px" }}>
-              歌词 <span className="link" style={{ fontWeight: 500 }}>编辑</span>
+              歌词{" "}
+              <span className="link" style={{ fontWeight: 500, cursor: "pointer" }} onClick={() => setLyricsEdit((v) => !v)}>
+                {lyricsEdit ? "完成" : "编辑"}
+              </span>
             </div>
-            <div className="lyrics-box" style={{ whiteSpace: "pre-line" }}>
-              {lyricText || (live ? "（这个文件没有内嵌歌词）" : "")}
-            </div>
+            {lyricsEdit ? (
+              <textarea
+                value={lyrics}
+                onChange={(e) => setLyrics(e.target.value)}
+                aria-label="歌词"
+                style={{ width: "100%", minHeight: 160, fontFamily: "inherit", fontSize: "var(--t-sm)", padding: 8, borderRadius: 8, border: "1px solid var(--line)", whiteSpace: "pre-wrap" }}
+              />
+            ) : (
+              <div className="lyrics-box" style={{ whiteSpace: "pre-line" }}>
+                {lyricText || (live ? "（这个文件没有内嵌歌词）" : "")}
+              </div>
+            )}
+            {coverMsg && <div className="side-note" style={{ marginTop: 6 }}>{coverMsg}</div>}
 
             <div className="side-note" style={{ margin: "14px 0 0" }}>保存后生成一条版本记录，可回退；放弃则不留痕迹。</div>
           </div>
@@ -282,12 +330,27 @@ export function TrackPage() {
 
         <aside className="panel" style={{ overflow: "auto" }}>
           <div style={{ padding: "14px 12px 0" }}>
-            <div className="cover" style={{ width: "100%", height: 150, fontSize: 44, borderRadius: 12 }}>
+            <div className="cover" style={{ width: "100%", height: 150, fontSize: 44, borderRadius: 12, overflow: "hidden", position: "relative" }}>
               {(draft.album || "叶").slice(0, 1)}
+              <img
+                src={coverApi.url(raw, coverVer)}
+                alt="封面"
+                style={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "cover" }}
+                onError={(e) => {
+                  (e.currentTarget as HTMLImageElement).style.display = "none";
+                }}
+              />
             </div>
             <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
-              <button className="btn btn-ghost" style={{ flex: 1, justifyContent: "center", fontSize: 12 }}>更换封面</button>
-              <button className="btn btn-subtle" style={{ fontSize: 12 }}>移除</button>
+              <input
+                ref={fileRef}
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                style={{ display: "none" }}
+                onChange={(e) => void uploadCover(e.target.files?.[0] ?? null)}
+              />
+              <button className="btn btn-ghost" style={{ flex: 1, justifyContent: "center", fontSize: 12 }} onClick={() => fileRef.current?.click()}>更换封面</button>
+              <button className="btn btn-subtle" style={{ fontSize: 12 }} onClick={() => void removeCover()}>移除</button>
             </div>
           </div>
 
