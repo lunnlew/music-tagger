@@ -53,6 +53,28 @@ fn probe(bind: &str) -> anyhow::Result<()> {
     }
 }
 
+/// 进程是否还活着（用于判定锁文件是不是崩溃残留）。
+fn pid_alive(pid: u32) -> bool {
+    #[cfg(windows)]
+    {
+        let out = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .output();
+        match out {
+            Ok(o) => String::from_utf8_lossy(&o.stdout).contains(&pid.to_string()),
+            Err(_) => true,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(true)
+    }
+}
+
 /// 同一数据目录只允许一个实例。
 ///
 /// 多个实例同时打开同一个 SQLite 库会互相争锁，表现为接口超时、界面数据不更新，
@@ -69,13 +91,23 @@ fn guard_single_instance(data_dir: &std::path::Path) -> anyhow::Result<()> {
             .and_then(|t| SystemTime::now().duration_since(t).ok())
             .map(|d| d.as_secs() < 90)
             .unwrap_or(false);
-        if fresh {
-            let pid = std::fs::read_to_string(&lock).unwrap_or_default();
+        let pid = std::fs::read_to_string(&lock)
+            .unwrap_or_default()
+            .lines()
+            .next()
+            .unwrap_or("")
+            .trim()
+            .trim_start_matches("pid=")
+            .parse::<u32>()
+            .ok();
+        // 只有「锁新鲜」且「那个 PID 真的还活着」才算被占用。
+        // 只看 mtime 会让崩溃后的重启被挡 90 秒，这正是最需要立刻重启的时候。
+        if fresh && pid.map(pid_alive).unwrap_or(true) {
             anyhow::bail!(
-                "数据目录 {} 已被另一个实例占用（{}）。同一目录只能跑一个服务；\
+                "数据目录 {} 已被另一个实例占用（pid={}）。同一目录只能跑一个服务；\
                  确认没有其它 mt-server 在运行时，删除 {} 后重试。",
                 data_dir.display(),
-                pid.trim(),
+                pid.unwrap_or(0),
                 lock.display()
             );
         }

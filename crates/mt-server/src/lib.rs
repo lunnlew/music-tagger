@@ -3509,6 +3509,14 @@ pub async fn run_server(
                     "UPDATE track SET fp_status = 'pending' WHERE fp_status = 'claimed'",
                     [],
                 );
+                // 单实例保证：能走到这里说明没有别的进程在跑，
+                // 于是任何遗留的 running 任务都属于已经死掉的进程。
+                let _ = c.execute(
+                    "UPDATE job SET status = 'failed', error = '进程中断（重启后清理）',
+                            heartbeat_at = unixepoch()
+                     WHERE status = 'running'",
+                    [],
+                );
             }
             // 复用一条连接：原来每轮都 open_migrated（含迁移检查），
             // 实测句柄数 121→172、吞吐随轮次衰减（104→36 首/分钟）。
