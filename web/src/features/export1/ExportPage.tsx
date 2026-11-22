@@ -137,22 +137,22 @@ export function ExportPage() {
           <div style={{ padding: "0 12px" }}>
             <div className="opt-row on">
               <span className="opt-radio" />
-              <div className="opt-body"><b>当前库全部</b><span>12,480 首</span></div>
+              <div className="opt-body"><b>当前库全部</b><span>{total.toLocaleString()} 首</span></div>
             </div>
             <div className="opt-row">
               <span className="opt-radio" />
-              <div className="opt-body"><b>当前筛选结果</b><span>未匹配 1,204 首</span></div>
+              <div className="opt-body"><b>当前筛选结果</b><span>—</span></div>
             </div>
             <div className="opt-row">
               <span className="opt-radio" />
-              <div className="opt-body"><b>选中的专辑</b><span>已选 3 张 / 34 首</span></div>
+              <div className="opt-body"><b>选中的专辑</b><span>—</span></div>
             </div>
           </div>
 
           <div className="section-title" style={{ margin: "14px 12px 6px" }}>汇总</div>
           <div style={{ padding: "0 12px" }}>
-            <div className="kv"><span>行数</span><b>12,480</b></div>
-            <div className="kv"><span>预计大小</span><b>约 2.1 MB</b></div>
+            <div className="kv"><span>行数</span><b>{total.toLocaleString()}</b></div>
+            <div className="kv"><span>预计大小</span><b>导出时由后端计算</b></div>
             <div className="kv"><span>文件名</span><b style={{ fontFamily: "var(--mono)", fontSize: "var(--t-xs)" }}>music-tagger-export-20261121.csv</b></div>
           </div>
 

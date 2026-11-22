@@ -169,9 +169,14 @@ export function LibraryPage() {
         <button className="chip" onClick={() => setFilter("missing")}>缺标签 {allItems.filter((t) => !t.title || !t.artist).length}</button>
       </div>
 
+      {live && total === 0 && (
+        <div className="err-banner" style={{ margin: "0 16px 8px" }}>
+          当前库「{current.name}」还没有曲目：到设置里给它添加根目录并扫描，或点左上角切换其他库。
+        </div>
+      )}
       {q.isError && !all && (
         <div className="err-banner" style={{ position: "fixed", top: 56, left: "50%", transform: "translateX(-50%)", zIndex: 40, maxWidth: 640, margin: 0, boxShadow: "0 6px 24px rgba(0,0,0,.12)" }}>
-          未登录或后端不可达，当前显示的是设计演示数据 ·{" "}
+          未登录或后端不可达 ·{" "}
           <a className="link" href="/login">去登录</a>
         </div>
       )}
@@ -186,8 +191,8 @@ export function LibraryPage() {
         <main className="panel panel-solid">
           <div className="table-head">
             <div>
-              <h1>{live ? `${current.name} · ${total} 首` : "叶惠美"}</h1>
-              <div className="sub">{live ? `库 ID ${current.id} · 来自 /api/tracks` : "周杰伦 · 2003 · 11 首 · FLAC 16bit/44.1kHz"}</div>
+              <h1>{live ? `${current.name} · ${total} 首` : current.id > 0 ? "加载中…" : "未建库"}</h1>
+              <div className="sub">{live ? `库 ID ${current.id} · 来自 /api/tracks` : current.id > 0 ? "正在读取当前库…" : "去设置里添加一个根目录开始"}</div>
             </div>
             <div className="filters">
               <button className="chip active">全部 {live ? total : 11}</button>

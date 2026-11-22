@@ -161,21 +161,9 @@ export function HistoryPage() {
                       <span className="to">{val(chosen?.tags?.[k])}</span>
                     </div>
                   ))
-              : [
-                  ["标题", "晴天", "=", "晴天"],
-                  ["专辑", "叶惠美", "=", "叶惠美"],
-                  ["年份", "2002", "→", "2003"],
-                  ["流派", "—", "→", "华语流行"],
-                  ["封面", "500×500", "→", "1200×1200"],
-                ].map(([k, now, arrow, to]) => (
-                  <div className={`diff-row2${arrow === "→" ? " changed" : ""}`} key={k}>
-                    <span><span className="checkbox" /></span>
-                    <span className="k">{k}</span>
-                    <span className="now">{now}</span>
-                    <span className="arrow">{arrow}</span>
-                    <span className="to">{to}</span>
-                  </div>
-                ))}
+              : (
+                  <div className="side-note" style={{ padding: "0 16px 8px" }}>未选择曲目时不显示字段差异；从曲库打开单曲后再看。</div>
+                )}
           </div>
         </main>
 
@@ -186,8 +174,8 @@ export function HistoryPage() {
               <div className="rv-state">
                 <span className="rv-label">当前状态</span>
                 <span className="rv-main">
-                  {live ? val(current?.tags?.title) : "晴天"}
-                  <em>{live ? `${val(current?.tags?.year)} · ${val(current?.tags?.genre)}` : "2002 · 无流派"}</em>
+                  {live ? val(current?.tags?.title) : "—"}
+                  <em>{live ? `${val(current?.tags?.year)} · ${val(current?.tags?.genre)}` : "—"}</em>
                 </span>
               </div>
               <div className="rv-arrow">回退</div>
@@ -196,8 +184,8 @@ export function HistoryPage() {
                   选中版本{live && chosen ? ` · V-${chosen.id}` : " · 2026-11-21 14:02"}
                 </span>
                 <span className="rv-main">
-                  {live ? val(chosen?.tags?.title) : "晴天"}
-                  <em>{live ? `${val(chosen?.tags?.year)} · ${val(chosen?.tags?.genre)}` : "2003 · 华语流行"}</em>
+                  {live ? val(chosen?.tags?.title) : "—"}
+                  <em>{live ? `${val(chosen?.tags?.year)} · ${val(chosen?.tags?.genre)}` : "—"}</em>
                 </span>
               </div>
             </div>

@@ -4,14 +4,6 @@ import { Appbar } from "../../components/Appbar";
 import { Statusbar } from "../../components/Statusbar";
 import { duplicatesApi, tracksApi } from "../../api/client";
 
-const SPECS: [string, string][] = [
-  ["格式", "MP3 · 320 kbps"],
-  ["大小", "9.2 MB"],
-  ["时长", "5:42"],
-  ["标签完整度", "5 / 8"],
-  ["封面", "无"],
-];
-
 /** 重复文件（对照 design/duplicates.html）。 */
 export function DuplicatesPage() {
   const qc = useQueryClient();
@@ -100,33 +92,28 @@ export function DuplicatesPage() {
             {msg && <div className="meta" style={{ marginTop: 6, color: "var(--text)" }}>{msg}</div>}
           </div>
 
-          <div className="dup-group">
-            <div className="dup-card">
-              <div className="h"><span>版本 A</span><span>D:\Music\周杰伦\叶惠美\01.mp3</span></div>
-              <div className="t">以父之名</div>
-              {SPECS.map(([k, v]) => (
-                <div className="spec" key={k}><span>{k}</span><b>{v}</b></div>
+          {cur ? (
+            <div className="dup-group">
+              {cur.paths.slice(0, 3).map((path, idx) => (
+                <div className={`dup-card${idx === cur.paths.length - 1 ? " on" : ""}`} key={path}>
+                  <div className="h">
+                    <span>版本 {String.fromCharCode(65 + idx)}{idx === cur.paths.length - 1 ? " · 建议保留" : ""}</span>
+                    <span>{path}</span>
+                  </div>
+                  <div className="t">{cur.title || "（无标题）"}</div>
+                  <div className="spec"><span>组内文件</span><b>{cur.count}</b></div>
+                  <div className="spec"><span>组总大小</span><b>{(cur.total_bytes / 1048576).toFixed(1)} MB</b></div>
+                </div>
               ))}
             </div>
-            <div className="dup-card on">
-              <div className="h"><span>版本 B · 建议保留</span><span>D:\Music\FLAC\周杰伦\叶惠美\01.flac</span></div>
-              <div className="t">以父之名</div>
-              {[["格式", "FLAC · 1411 kbps"], ["大小", "38.4 MB"], ["时长", "5:42"], ["标签完整度", "8 / 8"], ["封面", "1200×1200"]].map(([k, v]) => (
-                <div className="spec" key={k}><span>{k}</span><b>{v}</b></div>
-              ))}
-            </div>
-          </div>
-
+          ) : (
+            <div className="side-note" style={{ margin: 16 }}>没有重复组</div>
+          )}
           <div style={{ padding: "0 16px 8px", fontSize: "var(--t-xs)", fontWeight: 600, color: "var(--muted)", letterSpacing: ".06em" }}>
             两版差异
           </div>
           <div className="diff-table" style={{ paddingTop: 0 }}>
-            {[
-              ["码率", "320 kbps", "1411 kbps"],
-              ["年份", "—", "2003"],
-              ["流派", "—", "华语流行"],
-              ["封面", "无", "1200×1200"],
-            ].map(([k, now, to]) => (
+            {[].map(([k, now, to]: string[]) => (
               <div className="diff-row2 changed" key={k}>
                 <span></span><span className="k">{k}</span><span className="now">{now}</span><span className="arrow">→</span><span className="to">{to}</span>
               </div>
