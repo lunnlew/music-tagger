@@ -101,13 +101,14 @@ fn tag_fingerprint(conn: &Connection, track_id: i64) -> Option<String> {
     for (k, val) in obj {
         let key = k.to_ascii_uppercase();
         if (key.contains("ACOUSTID") || key.contains("CHROMAPRINT") || key.contains("FINGERPRINT"))
-            && let Some(s) = val.as_str() {
-                let s = s.trim();
-                // 忽略占位值
-                if s.len() >= 16 {
-                    return Some(format!("a:{:016x}", fnv1a64(s.as_bytes())));
-                }
+            && let Some(s) = val.as_str()
+        {
+            let s = s.trim();
+            // 忽略占位值
+            if s.len() >= 16 {
+                return Some(format!("a:{:016x}", fnv1a64(s.as_bytes())));
             }
+        }
     }
     None
 }

@@ -139,6 +139,8 @@ struct TrackQuery {
     no_match: Option<bool>,
     /// 智能列表（白名单）：suggested(待确认) | locked(冲突) | duplicate(重复)
     smart: Option<String>,
+    /// keyset 分页：上一页最后一行的 id（仅对按 id 排序生效，避免 OFFSET 深翻页）
+    after: Option<i32>,
 }
 
 fn to_track_dto(row: &rusqlite::Row<'_>) -> rusqlite::Result<TrackDto> {
@@ -196,6 +198,19 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
         _ => None,
     };
     let smart_sql = smart_clause.unwrap_or("");
+    // keyset 分页：仅对 id 序生效（默认顺序与「最近导入」都以 id 为最后一级键）
+    let after_id = q.after.unwrap_or(0) as i64;
+    let going_desc = q.dir.as_deref() == Some("desc");
+    let keyset_sql = if after_id > 0 && matches!(q.sort.as_deref(), None | Some("added")) {
+        Some(if going_desc {
+            format!("AND t.id < {after_id}")
+        } else {
+            format!("AND t.id > {after_id}")
+        })
+    } else {
+        None
+    };
+    let keyset = keyset_sql.as_deref().unwrap_or("");
     // 排序：只允许白名单列，方向只认 desc，其它一律 asc
     let order = match q.sort.as_deref() {
         Some("title") => Some("COALESCE(g.title, '')"),
@@ -232,7 +247,8 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
                    OR artist LIKE ?2 ESCAPE '\\'
                    OR album LIKE ?2 ESCAPE '\\'
                    OR rel_path LIKE ?2 ESCAPE '\\'))
-         {smart_sql}"
+         {smart_sql}
+         {keyset}"
     );
     let total: i64 = match conn.query_row(
         &count_sql,
@@ -262,6 +278,7 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
                    OR album LIKE ?2 ESCAPE '\\'
                    OR rel_path LIKE ?2 ESCAPE '\\'))
          {smart_sql}
+         {keyset}
          ORDER BY {order_clause}
          LIMIT ?3 OFFSET ?4"
     );
@@ -839,7 +856,11 @@ async fn api_scrape_recheck(State(st): State<AppState>) -> Response {
                 }
             };
             if let Ok(conn) = db0.lock() {
-                let status = if payload.contains("\"ok\":false") { "failed" } else { "pending" };
+                let status = if payload.contains("\"ok\":false") {
+                    "failed"
+                } else {
+                    "pending"
+                };
                 let _ = conn.execute(
                     "INSERT INTO scrape_proposal (track_id, status, payload, updated_at)
                      VALUES (?1, ?2, ?3, unixepoch())
@@ -920,11 +941,11 @@ async fn api_scrape_apply_all(State(st): State<AppState>) -> Response {
                          WHERE status = 'pending' AND payload IS NOT NULL
                          ORDER BY score DESC LIMIT 1",
                     )
-                        && let Ok(rows) = stmt
-                            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-                        {
-                            list = rows.filter_map(Result::ok).collect();
-                        }
+                    && let Ok(rows) =
+                        stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                {
+                    list = rows.filter_map(Result::ok).collect();
+                }
                 (st, list)
             };
             if status != "running" {
@@ -1021,9 +1042,18 @@ async fn api_scrape_proposals(State(st): State<AppState>) -> Response {
         Ok(s) => s,
         Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     };
-    let rows: Vec<(i64, Option<f64>, Option<String>, String, String, String)> = stmt
+    // 一行：track_id, score, payload, title, artist, album
+    type ProposalRow = (i64, Option<f64>, Option<String>, String, String, String);
+    let rows: Vec<ProposalRow> = stmt
         .query_map([], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
         })
         .and_then(|it| it.collect::<Result<Vec<_>, _>>())
         .unwrap_or_default();
@@ -1047,10 +1077,7 @@ async fn api_scrape_proposals(State(st): State<AppState>) -> Response {
     Json(serde_json::json!({ "items": items, "total": items.len() })).into_response()
 }
 
-async fn api_scrape_dismiss(
-    State(st): State<AppState>,
-    Json(req): Json<DismissReq>,
-) -> Response {
+async fn api_scrape_dismiss(State(st): State<AppState>, Json(req): Json<DismissReq>) -> Response {
     let conn = st.db.lock().unwrap();
     match conn.execute(
         "UPDATE scrape_proposal SET status = 'dismissed', updated_at = unixepoch()
@@ -1078,11 +1105,7 @@ async fn api_scrape_state(State(st): State<AppState>) -> Response {
         )
         .unwrap_or(0);
     let done: i64 = conn
-        .query_row(
-            "SELECT count(*) FROM scrape_proposal",
-            [],
-            |r| r.get(0),
-        )
+        .query_row("SELECT count(*) FROM scrape_proposal", [], |r| r.get(0))
         .unwrap_or(0);
     let with_props: i64 = conn
         .query_row(
@@ -1127,7 +1150,12 @@ fn scrape_min_score() -> f64 {
 }
 
 /// 单曲提案结果：(ok, score, proposals, reason)
-type ProposeOutcome = (bool, Option<f64>, Vec<musicbrainz::Proposal>, Option<String>);
+type ProposeOutcome = (
+    bool,
+    Option<f64>,
+    Vec<musicbrainz::Proposal>,
+    Option<String>,
+);
 
 /// 单曲提案（供单点与批量共用）。返回 (ok, score, proposals, reason)
 fn propose_one(
@@ -1624,7 +1652,8 @@ async fn api_library_stats(
             .map(|(name, n)| serde_json::json!({ "name": name, "count": n }))
             .collect();
     }
-    Json(serde_json::json!({ "total": total, "missing": missing, "artists": artists })).into_response()
+    Json(serde_json::json!({ "total": total, "missing": missing, "artists": artists }))
+        .into_response()
 }
 
 /// 库统计（侧栏用）
@@ -3063,17 +3092,18 @@ pub async fn run_server(
                 if batch.computed == 0 {
                     // 没有待处理项：把任务标记为已完成，休眠后再看有没有新曲目
                     if let Some(id) = job_id.take()
-                        && let Ok(conn) = db.lock() {
-                            let _ = conn.execute(
-                                "UPDATE job SET status='done', heartbeat_at=unixepoch() WHERE id=?1",
-                                params![id],
-                            );
-                            let st = fingerprint::state(&conn).ok();
-                            let body = st
-                                .map(|s| format!("{} 首已有指纹，{} 首缺失", s.done, s.missing))
-                                .unwrap_or_default();
-                            let _ = notify::push(&conn, "info", "指纹计算完成", Some(&body));
-                        }
+                        && let Ok(conn) = db.lock()
+                    {
+                        let _ = conn.execute(
+                            "UPDATE job SET status='done', heartbeat_at=unixepoch() WHERE id=?1",
+                            params![id],
+                        );
+                        let st = fingerprint::state(&conn).ok();
+                        let body = st
+                            .map(|s| format!("{} 首已有指纹，{} 首缺失", s.done, s.missing))
+                            .unwrap_or_default();
+                        let _ = notify::push(&conn, "info", "指纹计算完成", Some(&body));
+                    }
                     std::thread::sleep(std::time::Duration::from_secs(20));
                     continue;
                 }

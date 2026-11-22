@@ -167,41 +167,45 @@ pub fn proposals(
     let mut out = Vec::new();
     let same = |a: Option<&str>, b: &str| a.map(|x| x.trim()) == Some(b.trim());
     if let Some(t) = mb.title.as_deref().filter(|t| !t.trim().is_empty())
-        && !same(current_title, t) {
-            out.push(Proposal {
-                field: "title".into(),
-                from: current_title.map(|s| s.to_string()),
-                to: t.to_string(),
-                source: "musicbrainz".into(),
-            });
-        }
+        && !same(current_title, t)
+    {
+        out.push(Proposal {
+            field: "title".into(),
+            from: current_title.map(|s| s.to_string()),
+            to: t.to_string(),
+            source: "musicbrainz".into(),
+        });
+    }
     if let Some(a) = mb.artist.as_deref().filter(|t| !t.trim().is_empty())
-        && !same(current_artist, a) {
-            out.push(Proposal {
-                field: "artist".into(),
-                from: current_artist.map(|s| s.to_string()),
-                to: a.to_string(),
-                source: "musicbrainz".into(),
-            });
-        }
+        && !same(current_artist, a)
+    {
+        out.push(Proposal {
+            field: "artist".into(),
+            from: current_artist.map(|s| s.to_string()),
+            to: a.to_string(),
+            source: "musicbrainz".into(),
+        });
+    }
     if let Some(al) = mb.album.as_deref().filter(|t| !t.trim().is_empty())
-        && !same(current_album, al) {
-            out.push(Proposal {
-                field: "album".into(),
-                from: current_album.map(|s| s.to_string()),
-                to: al.to_string(),
-                source: "musicbrainz".into(),
-            });
-        }
+        && !same(current_album, al)
+    {
+        out.push(Proposal {
+            field: "album".into(),
+            from: current_album.map(|s| s.to_string()),
+            to: al.to_string(),
+            source: "musicbrainz".into(),
+        });
+    }
     if let Some(y) = mb.year
-        && current_year != Some(y) {
-            out.push(Proposal {
-                field: "year".into(),
-                from: current_year.map(|v| v.to_string()),
-                to: y.to_string(),
-                source: "musicbrainz".into(),
-            });
-        }
+        && current_year != Some(y)
+    {
+        out.push(Proposal {
+            field: "year".into(),
+            from: current_year.map(|v| v.to_string()),
+            to: y.to_string(),
+            source: "musicbrainz".into(),
+        });
+    }
     out
 }
 
