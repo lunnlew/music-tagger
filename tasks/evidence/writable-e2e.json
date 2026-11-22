@@ -1,0 +1,9 @@
+{
+  "container": "mt-rw :8081，/music 指向可写副本 target/realdata-rw（未触碰 NAS）",
+  "scan": "12 audio / 12 added",
+  "trash": "删除 track 5 → batch=ui，deleted_at/expires_at 真实；回收页显示「今天 1」「26.5 MB」「还剩 30 天」",
+  "restore": "恢复后 trash=0，track 5 status=active，文件回到原路径",
+  "cover_embed": "上传 70B PNG → POST /cover/embed ok；文件 9,518,535 → 9,500,203 字节；mt-tagger 单测回读 CoverFront 通过",
+  "i18n": "English 下侧栏 All tracks/Jobs、页面标题 Track editor/Encoding fix/Locks/Trash、设置导航 General/Automation/Sources/Libraries 与 h2 Appearance/Language 等已切换",
+  "docker_cache": "增量构建 1m11（仅重编 mt-tagger/mt-scan/mt-server），依赖不重下"
+}
