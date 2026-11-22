@@ -1779,9 +1779,11 @@ async fn api_library_counts(
     State(st): State<AppState>,
     axum::extract::Path(id): axum::extract::Path<i64>,
 ) -> Response {
+    let t_enter = std::time::Instant::now();
     let Some(conn) = st.read_conn() else {
         return api_err(StatusCode::SERVICE_UNAVAILABLE, 1, "数据库暂时不可用");
     };
+    tracing::warn!(conn_ms = t_enter.elapsed().as_millis() as u64, "counts: conn ready");
     let one = |sql: &str| -> i64 {
         let t0 = std::time::Instant::now();
         let out = conn.query_row(sql, params![id], |r| r.get(0));
@@ -1810,11 +1812,15 @@ async fn api_library_counts(
                            AND sp.status IN ('pending','applied'))
            AND NOT EXISTS (SELECT 1 FROM acoustid_cache c WHERE c.track_id = t.id AND c.status = 'hit')",
     );
+    // 原来用 EXISTS 自连接：70,736 首时每条 track 都要扫一遍 fingerprint，实测 31 秒，
+    // 把整个 counts 接口拖到超时（界面因此显示 0）。改成按 (kind, fp) 分组统计。
     let duplicate = one(
-        "SELECT count(*) FROM track t JOIN fingerprint f ON f.track_id = t.id
-         WHERE t.library_id = ?1
-           AND EXISTS (SELECT 1 FROM fingerprint f2 WHERE f2.track_id <> t.id
-                       AND f2.kind = f.kind AND f2.fp = f.fp AND COALESCE(f.fp,'') <> '')",
+        "SELECT COALESCE(SUM(n), 0) FROM (
+           SELECT count(*) AS n
+           FROM fingerprint f JOIN track t ON t.id = f.track_id
+           WHERE t.library_id = ?1 AND COALESCE(f.fp, '') <> ''
+           GROUP BY f.kind, f.fp
+           HAVING count(*) > 1)",
     );
     // 后台补标签队列：还没读到真实标签的曲目（含从文件名推断的）
     let tag_pending = one(
@@ -1841,6 +1847,7 @@ async fn api_library_counts(
            AND EXISTS (SELECT 1 FROM lock l WHERE l.scope = 'track'
                        AND l.target_key = CAST(t.id AS TEXT)
                        AND (l.expires_at IS NULL OR l.expires_at > unixepoch()))");
+    tracing::warn!(total_ms = t_enter.elapsed().as_millis() as u64, "counts: done");
     Json(serde_json::json!({
         "total": total, "missing": missing, "suggested": suggested,
         "no_match": no_match, "duplicate": duplicate, "locked": locked, "failed": failed, "noop": noop,
