@@ -83,7 +83,11 @@ fn pref_set(conn: &Connection, key: &str, value: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
-fn resolve_path(conn: &Connection, track_id: i64, music_dir: Option<&Path>) -> Option<PathBuf> {
+pub(crate) fn resolve_path(
+    conn: &Connection,
+    track_id: i64,
+    music_dir: Option<&Path>,
+) -> Option<PathBuf> {
     let (library_id, rel): (i64, String) = conn
         .query_row(
             "SELECT library_id, rel_path FROM track WHERE id=?1",

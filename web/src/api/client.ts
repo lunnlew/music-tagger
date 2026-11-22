@@ -246,6 +246,10 @@ export const coverApi = {
     return (await res.json()) as { ok: boolean; bytes: number };
   },
   remove: (id: number) => api<{ removed: boolean }>(`/api/tracks/${id}/cover`, { method: "DELETE" }),
+  embed: (id: number) =>
+    api<{ ok: boolean; bytes_before: number; bytes_after: number }>(`/api/tracks/${id}/cover/embed`, {
+      method: "POST",
+    }),
 };
 
 export const systemApi = {

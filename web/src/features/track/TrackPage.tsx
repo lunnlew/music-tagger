@@ -351,6 +351,20 @@ export function TrackPage() {
               />
               <button className="btn btn-ghost" style={{ flex: 1, justifyContent: "center", fontSize: 12 }} onClick={() => fileRef.current?.click()}>更换封面</button>
               <button className="btn btn-subtle" style={{ fontSize: 12 }} onClick={() => void removeCover()}>移除</button>
+              <button
+                className="btn btn-subtle"
+                style={{ fontSize: 12 }}
+                onClick={async () => {
+                  try {
+                    const r = await coverApi.embed(raw);
+                    setCoverMsg(`已写入音频封面：${(r.bytes_before / 1024).toFixed(0)} KB → ${(r.bytes_after / 1024).toFixed(0)} KB`);
+                  } catch (e) {
+                    setCoverMsg(e instanceof ApiError ? `写入音频失败：HTTP ${e.status}${e.status === 403 ? "（只读模式）" : ""}` : "写入音频失败：后端不可达");
+                  }
+                }}
+              >
+                写入音频
+              </button>
             </div>
           </div>
 

@@ -52,6 +52,50 @@ impl Default for WriteOptions {
     }
 }
 
+/// 把封面写进音频文件的内嵌图片（CoverFront），原子替换；不改变其他标签。
+pub fn set_cover(path: &Path, data: Vec<u8>, mime: &str) -> Result<(), WriteError> {
+    use lofty::picture::{MimeType, Picture, PictureType};
+
+    let mut tagged: TaggedFile = Probe::open(path)?.read()?;
+    if tagged.primary_tag().is_none() {
+        tagged.insert_tag(Tag::new(default_tag_type(path)));
+    }
+    let tag: &mut Tag = tagged.primary_tag_mut().expect("primary tag ensured");
+    tag.remove_picture_type(PictureType::CoverFront);
+    let mt = match mime {
+        "image/png" => MimeType::Png,
+        other => MimeType::Unknown(other.to_string()),
+    };
+    tag.push_picture(Picture::new_unchecked(
+        PictureType::CoverFront,
+        Some(mt),
+        None,
+        data,
+    ));
+
+    let tmp = temp_path_for(path);
+    fs::copy(path, &tmp)?;
+    let mut out = fs::OpenOptions::new().read(true).write(true).open(&tmp)?;
+    if let Err(e) = tagged.save_to(&mut out, LoftyWriteOptions::default()) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+    if let Err(e) = out.sync_all() {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+    let af = AtomicFile::new(path, AllowOverwrite);
+    let res = af.write(|f: &mut fs::File| -> io::Result<()> {
+        out.rewind()?;
+        std::io::copy(&mut out, f)?;
+        Ok(())
+    });
+    drop(out);
+    let _ = fs::remove_file(&tmp);
+    res.map_err(|e| WriteError::Replace(e.to_string()))?;
+    Ok(())
+}
+
 /// 把 `Field` 映射到 lofty 的 `ItemKey`；未知扩展字段映射为 `Unknown`。
 pub fn item_key(field: &Field) -> ItemKey {
     match field {
