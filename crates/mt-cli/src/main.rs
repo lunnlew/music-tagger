@@ -19,6 +19,16 @@ enum Cmd {
         dir: String,
     },
 
+    /// 监视目录变化（增量扫描的入口：空闲时零遍历，只收事件）
+    Watch {
+        /// 目录
+        #[arg(long)]
+        dir: String,
+        /// 观察时长（秒）
+        #[arg(long, default_value_t = 3)]
+        seconds: u64,
+    },
+
     /// 抽样读标签（只读 dry-run，零写入）
     Tags {
         /// 音频目录
@@ -57,6 +67,22 @@ fn main() -> anyhow::Result<()> {
                 entries.len()
             );
             println!("elapsed={:?}", t.elapsed());
+        }
+        Cmd::Watch { dir, seconds } => {
+            use notify::{RecursiveMode, Watcher};
+            let (tx, rx) = std::sync::mpsc::channel();
+            let mut w = notify::recommended_watcher(move |res| {
+                let _ = tx.send(res);
+            })?;
+            w.watch(std::path::Path::new(&dir), RecursiveMode::Recursive)?;
+            let start = std::time::Instant::now();
+            let mut events = 0usize;
+            while start.elapsed() < std::time::Duration::from_secs(seconds) {
+                if let Ok(Ok(_e)) = rx.recv_timeout(std::time::Duration::from_millis(150)) {
+                    events += 1;
+                }
+            }
+            println!("watched={}s events={} (idle cost: no tree walk)", seconds, events);
         }
         Cmd::Tags { dir, sample } => {
             // 边遍历边取前 sample 个音频（避免先全量扫 10 万文件）

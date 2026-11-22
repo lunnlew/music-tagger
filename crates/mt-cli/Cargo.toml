@@ -11,3 +11,4 @@ anyhow.workspace = true
 mt-eval = { path = "../mt-eval" }
 mt-scan = { path = "../mt-scan" }
 mt-tagger = { path = "../mt-tagger" }
+notify = "6"

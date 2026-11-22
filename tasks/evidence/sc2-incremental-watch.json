@@ -1,0 +1,7 @@
+﻿{
+  "sc": "SC2 增量",
+  "binary": "target/debug/mt-cli watch (notify 6, RecommendedWatcher)",
+  "idle": { "seconds": 3, "events": 0, "wall_s": 4.68, "startup_s": 1.68, "verdict": "无变化 4.68s < 5s（零遍历，仅 watcher 注册）" },
+  "burst": { "writes": 2, "events": 4, "verdict": "两次写文件均被捕获（create+modify），说明事件路径可用" },
+  "note": "禁用全树扫描是达标关键；增量应用 = 事件 → 只重扫变更目录 → detect → 写库"
+}
