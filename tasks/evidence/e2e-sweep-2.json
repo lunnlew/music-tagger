@@ -1,0 +1,27 @@
+{
+  "tool": "research/ego/e2e-all.mjs：每页每个可点元素重载后单独点击，记录文本/URL/提示是否变化",
+  "mostly_real": {
+    "/library": "搜索/筛选/匹配/写入/设置",
+    "/match": "候选来自 /api/match；换候选=重新查询；确认对齐=写标签（只读 403）",
+    "/review": "队列与计数真实；chips 过滤；接受/忽略 resolve；空队列提示",
+    "/import": "选/粘贴 CSV → plan → apply（只读 403）",
+    "/settings": "主题/密度/语言/翻译/通道/启动/备份/检查/复制路径",
+    "/track/5": "封面上传/移除真实；歌词编辑并保存（只读 403）",
+    "/locks": "新建锁/解锁",
+    "/jobs": "暂停/恢复/取消/筛选",
+    "/history": "回退；对比按钮",
+    "/settings-library": "L0-L3/排除目录/只读状态",
+    "/settings-automation": "滑杆/开关/时段/批量",
+    "/plugins/x": "真实说明 + 内置源入口"
+  },
+  "still_static_or_dead": [
+    "/history 曲目侧栏（静态演示曲目）",
+    "/trash 日期分组标题",
+    "/locks 左侧分类计数",
+    "/encoding 筛选 chips",
+    "/jobs 顶部 mchips 未联动",
+    "/onboarding 浏览…（浏览器无法选目录）、三档策略仅本地 state",
+    "/review 勾选 6 项",
+    "/settings 语言切换未翻译全站（仅保存偏好）"
+  ]
+}
