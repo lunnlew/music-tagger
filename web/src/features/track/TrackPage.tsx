@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Appbar } from "../../components/Appbar";
+import { t, useLang } from "../../i18n";
 import { Statusbar } from "../../components/Statusbar";
 import { ApiError, coverApi, tracksApi, type TrackTagsDto } from "../../api/client";
 
@@ -83,6 +84,7 @@ function diffChanges(draft: Draft, base: Draft) {
 
 /** 单曲编辑（对照 design/track.html）：/track/0 是设计演示，/track/:id 走真实数据。 */
 export function TrackPage() {
+  const lang = useLang();
   const { id } = useParams();
   const raw = parseInt(id || "0", 10) || 0;
   const live = raw > 0;
@@ -201,7 +203,7 @@ export function TrackPage() {
           曲库
         </Link>
         <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>
-          编辑曲目
+          {t("title.track", lang)}
         </div>
         <div className="spacer" />
         <span className="badge wait hide-mobile" style={{ marginRight: 8 }}>{changedCount} 处改动</span>

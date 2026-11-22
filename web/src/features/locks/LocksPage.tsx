@@ -12,7 +12,7 @@ const LockIco = () => (
   </svg>
 );
 
-/** 锁管理（对照 design/locks.html）。 */
+/** {t("title.locks", lang)}（对照 design/locks.html）。 */
 export function LocksPage() {
   const lang = useLang();
   const qc = useQueryClient();
@@ -51,7 +51,7 @@ export function LocksPage() {
           </svg>
           曲库
         </a>
-        <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>锁</div>
+        <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>{t("title.locks", lang)}</div>
         <div className="spacer" />
         <button className="btn btn-ghost" onClick={async () => {
           const target = window.prompt("锁定的目标（曲目 id 或库名）");
