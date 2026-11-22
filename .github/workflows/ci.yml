@@ -1,9 +1,13 @@
 name: CI
 
+# CI runs only when a v* tag is pushed, to save runner usage.
 on:
   push:
-    branches: [main]
-  pull_request:
+    tags: ["v*"]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
