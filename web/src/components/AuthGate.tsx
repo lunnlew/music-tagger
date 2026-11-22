@@ -3,6 +3,7 @@ import { Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { ApiError, api } from "../api/client";
 import { CommandPalette } from "./CommandPalette";
+import { DialogHost } from "./Dialog";
 
 /**
  * 登录态守卫：刷新/直链先探测 /api/me；
@@ -48,6 +49,7 @@ export function AuthGate() {
     <>
       <Outlet />
       <CommandPalette />
+      <DialogHost />
     </>
   );
 }

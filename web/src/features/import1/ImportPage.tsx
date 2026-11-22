@@ -5,6 +5,7 @@ import { t, useLang } from "../../i18n";
 import { Statusbar } from "../../components/Statusbar";
 import { useTransientMessage } from "../../components/useTransientMessage";
 import { ApiError, importApi, type ImportPlan } from "../../api/client";
+import { confirmDialog } from "../../components/Dialog";
 
 const ALIASES: Record<string, string> = {
   path: "path",
@@ -93,7 +94,12 @@ export function ImportPage() {
       setMsg("先预演再执行");
       return;
     }
-    if (!window.confirm(`执行导入：更新 ${plan.update} 行（会写文件并生成版本，可回退）？`)) return;
+    const go = await confirmDialog({
+      title: `执行导入：更新 ${plan.update} 行？`,
+      body: `会写入文件并生成版本记录，可整批回退。\n新建 ${plan.create} 行、跳过 ${plan.skip} 行。`,
+      okText: "开始写入",
+    });
+    if (!go) return;
     setBusy(true);
     try {
       const r = await importApi.apply(content, map, conflict);

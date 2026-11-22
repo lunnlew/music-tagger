@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { ApiError, locksApi, tracksApi } from "../../api/client";
+import { confirmDialog } from "../../components/Dialog";
 
 /**
  * 批量操作条：勾选多行后浮在曲库底部。
@@ -40,7 +41,13 @@ export function BatchBar({
   };
 
   const trashAll = async () => {
-    if (!window.confirm(`把选中的 ${selected.length} 首移入回收区？\n保留 30 天，可恢复。`)) return;
+    const go = await confirmDialog({
+      title: `把选中的 ${selected.length} 首移入回收区？`,
+      body: "文件会移到回收区保留 30 天，期间可以随时恢复。",
+      okText: "移入回收区",
+      danger: true,
+    });
+    if (!go) return;
     setBusy(true);
     setMsg(null);
     let ok = 0;

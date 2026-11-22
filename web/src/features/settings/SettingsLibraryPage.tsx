@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { RootsDialog } from "../../components/RootsDialog";
+import { confirmDialog, formDialog } from "../../components/Dialog";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLibrary } from "../../state/library";
 import { ApiError, librariesApi, systemApi } from "../../api/client";
@@ -14,7 +15,13 @@ export function SettingsLibraryPage() {
   const qc = useQueryClient();
   const me = useQuery({ queryKey: ["me"], queryFn: systemApi.me, retry: 1 });
   const removeLib = async (id: number, name: string) => {
-    if (!window.confirm(`删除库「${name}」？只有空库可以删除，曲目不会被删除。`)) return;
+    const ok = await confirmDialog({
+      title: `删除库「${name}」？`,
+      body: "只有空库可以删除；曲目文件不会被删除。",
+      okText: "删除库",
+      danger: true,
+    });
+    if (!ok) return;
     try {
       await librariesApi.remove(id);
       setNotice(`已删除库「${name}」`);
@@ -120,8 +127,24 @@ export function SettingsLibraryPage() {
             <button
               className="chip"
               onClick={() => {
-                const v = window.prompt("排除目录（支持通配，如 **/Classical/**）");
-                if (v) saveExcludes([...new Set([...excludes, v])]);
+                void (async () => {
+                  const r = await formDialog({
+                    title: "添加排除目录",
+                    body: "被排除的目录不会入库、也不会被整理移动。",
+                    fields: [
+                      {
+                        name: "path",
+                        label: "目录模式",
+                        type: "text",
+                        placeholder: "**/Classical/**",
+                        required: true,
+                        help: "支持通配符：* 匹配任意字符，** 匹配多级目录",
+                      },
+                    ],
+                    okText: "添加",
+                  });
+                  if (r?.path) saveExcludes([...new Set([...excludes, r.path])]);
+                })();
               }}
             >
               + 添加

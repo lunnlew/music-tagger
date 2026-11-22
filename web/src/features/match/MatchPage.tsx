@@ -51,9 +51,11 @@ export function MatchPage() {
 
   const adopt = async () => {
     if (!sel || !tags) return;
-    const ok = window.confirm(
-      `把曲目「${tags.title ?? "未命名"}」的专辑信息写成「${sel.title}」？\n来源：${sel.source}${sel.year ? ` · ${sel.year}` : ""}`,
-    );
+    const ok = await confirmDialog({
+      title: `把「${tags.title ?? "未命名"}」的专辑信息写成「${sel.title}」？`,
+      body: `来源：${sel.source}${sel.year ? ` · ${sel.year}` : ""}\n会写入专辑/艺术家/年份，并生成一条版本记录，可回退。`,
+      okText: "写入标签",
+    });
     if (!ok) return;
     setBusy(true);
     try {

@@ -192,7 +192,7 @@ export function ReviewPage() {
               {t("rev.queued", lang).replace("{n}", String(open))}
             </span>
             <span className="sep" />
-            <span>{last || "今日已处理 34 张 · 命中率 72%"}</span>
+            <span>{last || `队列 ${open} 张待确认`}</span>
           </>
         }
         right={<a className="link" href="/jobs">任务中心 →</a>}
