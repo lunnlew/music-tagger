@@ -106,10 +106,10 @@
   --placeholder: #8191A4;
   --line: #2E3A49;
 
-  --primary: #D6532C;
-  --primary-hover: #E4623A;
+  --primary: #C94822;
+  --primary-hover: #DA552B;
   --primary-ink: #FFFFFF;
-  --primary-deep: #F29374;
+  --primary-deep: #F4A98F;
   --accent: #7FB4F0;
   --success: #3DBE82;
   --success-ink: #74E0A9;
@@ -120,7 +120,15 @@
   --none-ink: #A2B0C0;
   --none-bg: rgba(162, 176, 192, 0.12);
 
-  --tint-primary: rgba(214, 83, 44, 0.20);
+  /* ---- 文字专用色（保证每类文字都有足够对比度） ---- */
+  --text-link: #FFFFFF;        /* 实色按钮上的文字 */
+  --text-arrow: #64748B;       /* 箭头 / 中性图标 */
+  --text-quiet: #7C8B9B;       /* 最弱提示（仅非关键） */
+  --text-quiet-2: #A9B6C4;
+  --text-on-primary: #FFFFFF;  /* 主色块上的文字 */
+  --text-emphasis: #A93516;    /* 强调正文（浅色） */
+
+  --tint-primary: rgba(201, 72, 34, 0.22);
   --tint-accent: rgba(127, 180, 240, 0.15);
   --tint-success: rgba(61, 190, 130, 0.16);
   --tint-warning: rgba(201, 147, 56, 0.16);
@@ -136,7 +144,7 @@
   --checkbox-border: #536273;
   --track: rgba(255, 255, 255, 0.10);
   --status-bg: rgba(15, 21, 28, 0.90);
-  --shadow-primary: 0 4px 16px rgba(214, 83, 44, 0.34);
+  --shadow-primary: 0 4px 16px rgba(201, 72, 34, 0.34);
   --cover-ink: #FCEFE4;
 
   --glow-1: rgba(122, 68, 46, 0.30);

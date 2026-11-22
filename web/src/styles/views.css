@@ -25,8 +25,8 @@
 .q-sev.p0 { background: var(--danger); }
 .q-sev.p1 { background: var(--primary); }
 .q-sev.p2 { background: var(--warning); }
-.q-sev.p3 { background: #7C8B9B; }
-.q-sev.p4 { background: #A9B6C4; }
+.q-sev.p3 { background: var(--text-quiet); }
+.q-sev.p4 { background: var(--text-quiet-2); }
 .q-title { font-size: var(--t-sm); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .q-meta { margin-top: 3px; padding-left: 12px; font-size: var(--t-xs); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .q-count { margin-left: auto; font-size: var(--t-xs); color: var(--muted); font-variant-numeric: tabular-nums; }
@@ -59,10 +59,10 @@
   max-width: 46em;
   border-radius: var(--r-md);
   background: var(--tint-primary);
-  border: 1px solid rgba(204,69,32,.18);
+  border: 1px solid var(--primary);
   font-size: var(--t-sm);
   line-height: 1.65;
-  color: #4A342A;
+  color: var(--text);
 }
 .why b { color: var(--primary-deep); font-weight: 600; }
 
@@ -88,7 +88,7 @@
 .diff-row2 .k { color: var(--muted); font-size: var(--t-xs); }
 .diff-row2 .now { color: var(--none-ink); }
 .diff-row2 .to { font-weight: 500; }
-.diff-row2 .arrow { color: #5F6E7E; text-align: center; font-weight: 500; }
+.diff-row2 .arrow { color: var(--text-arrow); text-align: center; font-weight: 500; }
 .diff-row2.changed .to { color: var(--primary-deep); }
 .diff-row2 .badge-mini {
   font-size: 12px; padding: 1px 7px; border-radius: 999px;
@@ -102,7 +102,7 @@
 .bar-row .lb { color: var(--muted); }
 .bar-track { display: block; height: 6px; border-radius: 999px; background: var(--track); overflow: hidden; }
 .bar-fill { display: block; height: 100%; border-radius: 999px; background: var(--accent); }
-.bar-row.low .bar-fill { background: #C07600; }
+.bar-row.low .bar-fill { background: var(--warning); }
 .bar-row .val { text-align: right; color: var(--text); font-variant-numeric: tabular-nums; font-weight: 600; }
 
 .side-note { padding: 0 var(--s3) var(--s3); font-size: var(--t-xs); color: var(--muted); line-height: 1.7; }

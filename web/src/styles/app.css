@@ -104,6 +104,7 @@ button { font: inherit; color: inherit; }
 .spacer { flex: 1; }
 
 .btn {
+  color: var(--text);
   height: 32px;
   padding: 0 12px;
   display: inline-flex;
@@ -120,6 +121,7 @@ button { font: inherit; color: inherit; }
 }
 .btn svg { width: 15px; height: 15px; }
 .btn-ghost {
+  color: var(--text);
   background: var(--glass);
   backdrop-filter: var(--blur);
   border-color: var(--glass-border);
@@ -222,7 +224,7 @@ button { font: inherit; color: inherit; }
   width: 20px; height: 20px; border-radius: 50%;
   display: grid; place-items: center;
   font-size: 12px; font-weight: 600; color: var(--primary-ink);
-  background: linear-gradient(135deg, #7A8CA0, #5B6B7C);
+  background: linear-gradient(135deg, var(--accent), var(--primary));
   flex: none;
 }
 
@@ -402,7 +404,7 @@ button { font: inherit; color: inherit; }
   transition: border-color var(--dur) var(--ease), background var(--dur) var(--ease);
 }
 .cand:hover { background: var(--glass-strong); }
-.cand.active { border-color: var(--primary); background: rgba(204,69,32,.05); box-shadow: 0 0 0 1px rgba(204,69,32,.25) inset; }
+.cand.active { border-color: var(--primary); background: var(--tint-primary); box-shadow: 0 0 0 1px var(--primary) inset; }
 .cand .name { font-size: var(--t-sm); font-weight: 500; }
 .cand .from { grid-column: 1 / -1; font-size: var(--t-xs); color: var(--muted); }
 .cand .score {
@@ -427,7 +429,7 @@ button { font: inherit; color: inherit; }
 .diff-row .k { color: var(--muted); }
 .diff-row .now { color: var(--muted); text-decoration: line-through; text-decoration-color: rgba(92,107,122,.5); }
 .diff-row .to { color: var(--text); font-weight: 500; }
-.diff-row .arrow { color: #5F6E7E; text-align: center; font-weight: 500; }
+.diff-row .arrow { color: var(--text-arrow); text-align: center; font-weight: 500; }
 .diff-row.same .now { text-decoration: none; }
 
 .actions { display: grid; gap: var(--s2); margin-top: var(--s4); }

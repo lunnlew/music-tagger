@@ -74,7 +74,7 @@ export function DuplicatesPage() {
             <div className="side-divider" />
             <div className="side-title">判定依据</div>
             <div style={{ padding: "0 8px", fontSize: "var(--t-xs)", color: "var(--muted)", lineHeight: 1.8 }}>
-              音频指纹相同 → 同曲；
+              按标题+艺术家聚合（指纹未接入）；
               <br />
               再按码率、标签完整度排序。
             </div>
@@ -87,7 +87,7 @@ export function DuplicatesPage() {
             <div className="meta">
               {live && cur
                 ? `元数据候选组（待音频指纹确认）· ${cur.artist || "未知艺术家"} · 合计 ${(cur.total_bytes / 1048576).toFixed(1)} MB`
-                : "指纹一致（AcoustID 命中），时长差 0 秒；差异在格式与标签完整度。"}
+                : "按标题+艺术家聚合的重复组：音频指纹尚未接入，这里只报告疑似重复，不做同曲判定。"}
             </div>
             {msg && <div className="meta" style={{ marginTop: 6, color: "var(--text)" }}>{msg}</div>}
           </div>
