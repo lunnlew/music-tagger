@@ -3512,6 +3512,7 @@ pub async fn run_server(
             }
             let mut job_id: Option<i64> = None;
             loop {
+                tracing::info!("fp loop tick");
                 if !stage_allows("fp") {
                     std::thread::sleep(std::time::Duration::from_secs(5));
                     continue;
