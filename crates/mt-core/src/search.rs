@@ -3,8 +3,16 @@
 //! 原则（用户决策）：**原始信息必须保留**。本模块只生成「索引用的派生键」，
 //! 绝不改写 `TagSet` 里的原值；写入侧把原值和派生键分别落库。
 
+use std::sync::OnceLock;
+
+use ferrous_opencc::{OpenCC, config::BuiltinConfig};
 use pinyin::ToPinyin;
-use zhconv::{Variant, zhconv};
+
+/// 繁 -> 简 转换器：OpenCC 词典加载较慢，进程内只初始化一次。
+fn t2s() -> &'static OpenCC {
+    static CC: OnceLock<OpenCC> = OnceLock::new();
+    CC.get_or_init(|| OpenCC::from_config(BuiltinConfig::T2s).expect("t2s converter"))
+}
 
 /// 一行曲目的搜索键（全部为派生值，可为空）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -20,7 +28,7 @@ pub struct SearchKeys {
 
 /// 简体归一化：简繁转换 + 小写 + 去标点空白，只保留字母/数字/CJK。
 pub fn normalized(s: &str) -> String {
-    let simp = zhconv(s, Variant::ZhCN).to_string();
+    let simp = t2s().convert(s);
     let mut out = String::with_capacity(simp.len());
     for c in simp.chars() {
         if c.is_alphanumeric() || is_cjk(c) {
@@ -32,7 +40,7 @@ pub fn normalized(s: &str) -> String {
 
 /// 拼音键：`首字母 + 全拼`（非中文原样保留），小写。
 pub fn pinyin_key(s: &str) -> String {
-    let simp = zhconv(s, Variant::ZhCN).to_string();
+    let simp = t2s().convert(s);
     let mut initials = String::new();
     let mut full = String::new();
     for c in simp.chars() {

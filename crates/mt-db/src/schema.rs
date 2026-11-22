@@ -7,7 +7,7 @@
 
 use rusqlite::Connection;
 
-pub const LATEST: i32 = 10;
+pub const LATEST: i32 = 11;
 
 fn migrations() -> Vec<&'static str> {
     vec![
@@ -21,6 +21,7 @@ fn migrations() -> Vec<&'static str> {
         M8_FP_COMPRESSED,
         M9_SCRAPE_PROPOSAL,
         M10_TRACK_FTS,
+        M11_FTS_TRIGGER_FIX,
     ]
 }
 
@@ -279,7 +280,16 @@ CREATE TRIGGER IF NOT EXISTS trg_track_fts_ai AFTER INSERT ON track BEGIN
 END;
 
 CREATE TRIGGER IF NOT EXISTS trg_track_fts_ad AFTER DELETE ON track BEGIN
-  DELETE FROM track_fts WHERE track_id = old.track_id;
+  DELETE FROM track_fts WHERE track_id = old.id;
+END;
+"#;
+
+/// 修正 M10 的 track 删除触发器（误用 old.track_id，track 表主键是 id）。
+/// 已迁移的库需要重建触发器才能生效。
+const M11_FTS_TRIGGER_FIX: &str = r#"
+DROP TRIGGER IF EXISTS trg_track_fts_ad;
+CREATE TRIGGER trg_track_fts_ad AFTER DELETE ON track BEGIN
+  DELETE FROM track_fts WHERE track_id = old.id;
 END;
 "#;
 
