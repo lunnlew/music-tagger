@@ -223,7 +223,11 @@ pub fn run_batch(
                     },
                 },
             },
-            None => ("missing", String::new(), 0),
+            // 文件不在了，但标签里带 AcoustID/Chromaprint 时仍然保留指纹
+            None => match tag_fingerprint(&tx, id) {
+                Some(fp) => ("acoustid", fp, 0u64),
+                None => ("missing", String::new(), 0),
+            },
         };
         let status = match kind {
             "chromaprint" => "chromaprint",
