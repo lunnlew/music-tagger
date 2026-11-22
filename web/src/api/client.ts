@@ -642,7 +642,7 @@ export const scrapeApi = {
 export const countsApi = {
   /** 侧栏全部计数一次拿回（10 万库下避免多轮扫描） */
   get: (libraryId: number) =>
-    api<{ total: number; missing: number; suggested: number; no_match: number; duplicate: number; locked: number; failed: number; noop: number }>(
+    api<{ total: number; missing: number; suggested: number; no_match: number; duplicate: number; locked: number; failed: number; noop: number; tag_pending: number; unreadable: number }>(
       `/api/libraries/${libraryId}/counts`,
     ),
   /** 把写入失败的建议放回待确认队列 */

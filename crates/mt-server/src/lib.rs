@@ -1776,6 +1776,19 @@ async fn api_library_counts(
            AND EXISTS (SELECT 1 FROM fingerprint f2 WHERE f2.track_id <> t.id
                        AND f2.kind = f.kind AND f2.fp = f.fp AND COALESCE(f.fp,'') <> '')",
     );
+    // 后台补标签队列：还没读到真实标签的曲目（含从文件名推断的）
+    let tag_pending = one(
+        "SELECT count(*) FROM track t
+         LEFT JOIN tag g ON g.track_id = t.id
+         WHERE t.library_id = ?1
+           AND (g.track_id IS NULL OR coalesce(g.extras_json,'') LIKE '%InferredFrom%')
+           AND coalesce(g.extras_json,'') NOT LIKE '%UnreadableFormat%'",
+    );
+    // 文件本身读不出标签（wav / 伪装成 mp3 的残件等）
+    let unreadable = one(
+        "SELECT count(*) FROM track t JOIN tag g ON g.track_id = t.id
+         WHERE t.library_id = ?1 AND coalesce(g.extras_json,'') LIKE '%UnreadableFormat%'",
+    );
     let noop = one(
         "SELECT count(*) FROM scrape_proposal sp JOIN track t ON t.id = sp.track_id
          WHERE t.library_id = ?1 AND sp.status = 'noop'",
@@ -1791,6 +1804,7 @@ async fn api_library_counts(
     Json(serde_json::json!({
         "total": total, "missing": missing, "suggested": suggested,
         "no_match": no_match, "duplicate": duplicate, "locked": locked, "failed": failed, "noop": noop,
+        "tag_pending": tag_pending, "unreadable": unreadable,
     }))
     .into_response()
 }

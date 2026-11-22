@@ -455,6 +455,16 @@ export function LibraryPage() {
                   {t("重试失败", lang)}
                 </button>
               )}
+              {(countsQ.data?.tag_pending ?? 0) > 0 && (
+                <span className="chip chip-muted" title={t("后台正在补这些曲目的标签（网络盘上较慢）", lang)}>
+                  {t("待补标签", lang)} {countsQ.data?.tag_pending}
+                </span>
+              )}
+              {(countsQ.data?.unreadable ?? 0) > 0 && (
+                <span className="chip chip-muted" title={t("文件本身没有可读标签（wav / 损坏文件），已用文件名推断", lang)}>
+                  {t("文件异常", lang)} {countsQ.data?.unreadable}
+                </span>
+              )}
               <button className="chip" onClick={() => navigate("/suggestions")}>
                 {t("待确认", lang)} {pendingSuggestions}
               </button>
