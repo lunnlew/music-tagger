@@ -17,6 +17,17 @@ const fmtDur = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2
 /** 曲库右栏：真实曲目信息 / 待补字段 / 去匹配入口。 */
 export function DetailPanel({ track }: { track?: DetailTrack | null }) {
   const t = track ?? null;
+  if (!t) {
+    return (
+      <aside className="panel">
+        <div className="detail-scroll">
+          <div className="side-note" style={{ margin: 16 }}>
+            还没有曲目。先在曲库点「扫描」，或到设置里添加库根。
+          </div>
+        </div>
+      </aside>
+    );
+  }
   const missing = t
     ? (
         [

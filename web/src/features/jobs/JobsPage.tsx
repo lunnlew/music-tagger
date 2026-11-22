@@ -3,23 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Appbar } from "../../components/Appbar";
 import { Statusbar } from "../../components/Statusbar";
 import { ApiError, jobsApi, type JobRow } from "../../api/client";
-
-const TASKS: [string, string, string, string][] = [
-  ["整理归档 · 42 张专辑", "14:02 开始 · 320/500", "64", "ok"],
-  ["扫描 · 主库", "13:58 · 已完成", "100", ""],
-  ["匹配换源 · 24 张专辑", "13:40 · 已完成", "100", ""],
-  ["指纹回填 · 1,204 首", "13:12 · 已完成", "100", ""],
-  ["写入 · 复核通过 87 首", "11:20 · 已完成", "100", ""],
-];
-
-const FILES: [string, string, string, string][] = [
-  ["周杰伦/叶惠美/01.flac", "12 ms", "ok", "已移动"],
-  ["周杰伦/叶惠美/02.flac", "9 ms", "ok", "已移动"],
-  ["王菲/寓言/01.flac", "15 ms", "ok", "已移动"],
-  ["五月天/后青春/03.flac", "—", "wait", "跳过（目标冲突）"],
-  ["未知专辑/01.flac", "—", "fail", "失败（文件被占用）"],
-  ["Radiohead/In Rainbows/02.flac", "18 ms", "ok", "已移动"],
-];
+const FILES: any[] = [];
 
 const fmtTime = (sec: number) => {
   const d = new Date(sec * 1000);
@@ -72,7 +56,7 @@ export function JobsPage() {
         String(j.total > 0 ? Math.round((j.progress / j.total) * 100) : 100),
         j.status === "failed" ? "fail" : j.status === "running" ? "ok" : "",
       ])
-    : TASKS;
+    : [];
 
   return (
     <>

@@ -870,6 +870,14 @@ struct SourcesPutReq {
     sources: Vec<sources::SourceInfo>,
 }
 
+async fn api_me(State(st): State<AppState>) -> Response {
+    Json(serde_json::json!({
+        "ok": true,
+        "read_only": st.read_only,
+    }))
+    .into_response()
+}
+
 async fn api_sources_get(State(st): State<AppState>) -> Response {
     let conn = st.db.lock().unwrap();
     Json(sources::load(&conn)).into_response()
@@ -1107,6 +1115,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/scan", post(api_scan))
         .route("/api/tracks/{id}/delete", post(api_delete_track))
+        .route("/api/me", get(api_me))
         .route("/api/sources", get(api_sources_get).put(api_sources_put))
         .route("/api/match", post(api_match))
         .route("/api/encoding/scan", post(api_encoding_scan))

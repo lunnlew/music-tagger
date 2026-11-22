@@ -4,14 +4,6 @@ import { Appbar } from "../../components/Appbar";
 import { Statusbar } from "../../components/Statusbar";
 import { duplicatesApi, tracksApi } from "../../api/client";
 
-const GROUPS: [string, string][] = [
-  ["叶惠美 · 01", "2"],
-  ["寓言 · 03", "2"],
-  ["In Rainbows · 01", "3"],
-  ["后青春的诗 · 02", "2"],
-  ["晴天（单曲）", "2"],
-];
-
 const SPECS: [string, string][] = [
   ["格式", "MP3 · 320 kbps"],
   ["大小", "9.2 MB"],
@@ -57,7 +49,7 @@ export function DuplicatesPage() {
   };
   const side: [string, string][] = live
     ? groups.slice(0, 8).map((g) => [`${g.title}`, String(g.count)] as [string, string])
-    : GROUPS;
+    : [];
   return (
     <>
       <Appbar>

@@ -4,18 +4,6 @@ import { Appbar } from "../../components/Appbar";
 import { Statusbar } from "../../components/Statusbar";
 import { ApiError, organizeApi } from "../../api/client";
 
-const ROWS: [boolean, string, string, string, string][] = [
-  [true, "下载/周杰伦/01.mp3", "周杰伦/2003 - 叶惠美/01-01.flac", "ok", "将移动"],
-  [true, "下载/周杰伦/02.mp3", "周杰伦/2003 - 叶惠美/01-02.flac", "ok", "将移动"],
-  [false, "下载/周杰伦/03.mp3", "周杰伦/2003 - 叶惠美/01-03.flac", "wait", "已存在"],
-  [true, "下载/王菲/01.flac", "王菲/2000 - 寓言/01-01.flac", "ok", "将移动"],
-  [true, "下载/王菲/02.flac", "王菲/2000 - 寓言/01-02.flac", "ok", "将移动"],
-  [false, "下载/未知专辑/01.flac", "— （缺少 album_artist）", "fail", "跳过"],
-  [true, "下载/五月天/CD1/01.flac", "五月天/2008 - 后青春/01-01.flac", "ok", "将移动"],
-  [false, "下载/五月天/CD1/02.flac", "五月天/2008 - 后青春/01-02.flac", "wait", "已存在"],
-  [true, "下载/Radiohead/01.mp3", "Radiohead/2007 - In Rainbows/01-01.flac", "ok", "将移动"],
-];
-
 const CHECKS: [string, string][] = [
   ["绝对路径", "目标都是绝对路径，没有相对解析"],
   ["库根白名单", "全部落在已注册的库根之下"],
@@ -45,7 +33,7 @@ export function OrganizePage() {
         statusCls(r.status),
         statusLabel(r.status),
       ])
-    : ROWS;
+    : [];
 
   const run = async (kind: "apply" | "reverse") => {
     setBusy(true);

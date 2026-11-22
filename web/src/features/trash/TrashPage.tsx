@@ -4,15 +4,6 @@ import { Appbar } from "../../components/Appbar";
 import { trashApi } from "../../api/client";
 import { Statusbar } from "../../components/Statusbar";
 
-const ROWS: [string, string][] = [
-  ["周杰伦/叶惠美/01.mp3", "9.2 MB"],
-  ["周杰伦/叶惠美/02.mp3", "8.8 MB"],
-  ["王菲/寓言/03.m4a", "11.4 MB"],
-  ["Radiohead/In Rainbows/01.mp3", "10.1 MB"],
-  ["五月天/后青春的诗/02.mp3", "9.7 MB"],
-  ["五月天/后青春的诗/03.mp3", "8.9 MB"],
-];
-
 /** 回收区（对照 design/trash.html）。 */
 export function TrashPage() {
   const qc = useQueryClient();
@@ -48,7 +39,7 @@ export function TrashPage() {
         t.orig_path,
         t.file_size > 0 ? `${(t.file_size / 1024 / 1024).toFixed(1)} MB` : "—",
       ])
-    : ROWS.slice(0, 6);
+    : [];
   return (
     <>
       <Appbar>

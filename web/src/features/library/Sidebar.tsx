@@ -63,13 +63,7 @@ export interface LibraryStats {
 export function Sidebar({ stats }: { stats?: LibraryStats }) {
   const { current, switchTo } = useLibrary();
   const live = stats !== undefined;
-  const artists = stats?.artists ?? [
-    { name: "周杰伦", count: 428 },
-    { name: "王菲", count: 196 },
-    { name: "五月天", count: 312 },
-    { name: "陈奕迅", count: 240 },
-    { name: "Radiohead", count: 88 },
-  ];
+  const artists = stats?.artists ?? [];
   return (
     <aside className="panel">
       <div className="side-scroll">
@@ -79,14 +73,14 @@ export function Sidebar({ stats }: { stats?: LibraryStats }) {
           onClick={() => switchTo(1)}
           icon={<><path d="M4 19V6a2 2 0 0 1 2-2h9l5 5v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z" /><path d="M8 13h8M8 17h5" /></>}
           label={current.id === 1 ? current.name : "主库"}
-          count={live ? stats.total.toLocaleString() : "12,480"}
+          count={live ? stats.total.toLocaleString() : "—"}
         />
         <NavItem
           active={current.id === 2}
           onClick={() => switchTo(2)}
           icon={<><circle cx="12" cy="12" r="8" /><path d="M9 12h6" /></>}
           label="古典"
-          count={live ? "—" : "3,120"}
+          count="—"
         />
         <NavItem
           active={current.id === 3}
@@ -99,25 +93,25 @@ export function Sidebar({ stats }: { stats?: LibraryStats }) {
         <div className="side-divider" />
 
         <div className="side-title">智能列表</div>
-        <NavItem icon={<path d="M4 6h16M4 12h16M4 18h10" />} label="全部曲目" count={live ? stats.total.toLocaleString() : "12,480"} />
-        <NavItem icon={<><circle cx="12" cy="12" r="8" /><path d="M12 8v4l3 2" /></>} label="最近导入" count={live ? "—" : "236"} />
-        <NavItem icon={<><circle cx="12" cy="12" r="8" /><path d="M9 9h.01M15 9h.01M9 15c1.2-1 4.8-1 6 0" /></>} label="未匹配" count={live ? "—" : "1,204"} />
+        <NavItem icon={<path d="M4 6h16M4 12h16M4 18h10" />} label="全部曲目" count={live ? stats.total.toLocaleString() : "—"} />
+        <NavItem icon={<><circle cx="12" cy="12" r="8" /><path d="M12 8v4l3 2" /></>} label="最近导入" count="—" />
+        <NavItem icon={<><circle cx="12" cy="12" r="8" /><path d="M9 9h.01M15 9h.01M9 15c1.2-1 4.8-1 6 0" /></>} label="未匹配" count="—" />
         <NavItem
           warn
           icon={<><path d="M12 3 2.5 20h19Z" /><path d="M12 9v5M12 17h.01" /></>}
           label="待确认"
-          count={live ? stats.missing.toLocaleString() : "87"}
+          count={live ? stats.missing.toLocaleString() : "—"}
         />
         <NavItem
           warn
           icon={<><path d="M8 3v6M16 3v6M5 9h14l-1.2 9.6A2 2 0 0 1 15.8 21H8.2a2 2 0 0 1-2-1.4Z" /></>}
           label="冲突"
-          count={live ? "—" : "12"}
+          count="—"
         />
         <NavItem
           icon={<><rect x="8" y="8" width="12" height="12" rx="2" /><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" /></>}
           label="重复"
-          count={live ? "—" : "34"}
+          count="—"
         />
 
         <div className="side-divider" />
@@ -134,7 +128,7 @@ export function Sidebar({ stats }: { stats?: LibraryStats }) {
 
         <div className="side-divider" />
 
-        <NavItem icon={<path d="M4 5h16M4 12h16M4 19h16" />} label="任务中心" count="2" />
+        <NavItem icon={<path d="M4 5h16M4 12h16M4 19h16" />} label="任务中心" count="—" />
         <NavItem
           icon={<><path d="M3 12a9 9 0 1 0 3-6.7" /><path d="M3 5v5h5" /><path d="M12 8v4l3 2" /></>}
           label="历史版本"

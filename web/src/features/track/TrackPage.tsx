@@ -93,7 +93,7 @@ export function TrackPage() {
     retry: 1,
   });
   const data = q.data;
-  const [draft, setDraft] = useState<Draft>(DEMO);
+  const [draft, setDraft] = useState<Draft>(draftOf(null));
   useEffect(() => {
     if (data) setDraft(draftOf(data.tags));
   }, [data]);
@@ -144,7 +144,14 @@ export function TrackPage() {
     setMsg(null);
   };
 
-  const idx = live ? Math.max((data?.tags?.track_no ?? 1) - 1, 0) : 2;
+  if (!live) {
+    return (
+      <div style={{ minHeight: "100vh", display: "grid", placeItems: "center", color: "var(--muted)" }}>
+        曲目不存在 · <Link to="/library" className="link">回到曲库</Link>
+      </div>
+    );
+  }
+  const idx = Math.max((data?.tags?.track_no ?? 1) - 1, 0);
   const title = live ? draft.title || "（无标题）" : "晴天";
   const albumTitle = live ? draft.album || "未命名专辑" : "叶惠美";
   const lyricText = data?.tags?.lyrics ?? (live ? "" : DEMO_LYRICS);

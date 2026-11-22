@@ -4,16 +4,6 @@ import { Appbar } from "../../components/Appbar";
 import { Statusbar } from "../../components/Statusbar";
 import { encodingApi, tracksApi, type EncRow } from "../../api/client";
 
-const ROWS: [boolean, string, string, string, string, string][] = [
-  [true, "01 以父之名.flac", "ÒÔ¸¸Ö®Ãû", "以父之名", "GB18030", "0.98"],
-  [true, "02 懦夫.flac", "Å³·ò", "懦夫", "GB18030", "0.97"],
-  [true, "05 东风破.flac", "¶«·çÆÆ", "东风破", "GB18030", "0.96"],
-  [false, "09 爱情悬崖.flac", "·­Òë", "爱情悬崖", "GB18030", "0.91"],
-  [false, "王菲 / 寓言 / 03.flac", "puzzlesΜ旅", "puzzles收藏", "BIG5", "0.88"],
-  [false, "Céline Dion / 01.flac", "C閘ine Dion", "Céline Dion", "cp1252", "0.84"],
-  [true, "五月天/后青春的诗/04.flac", "Ã÷Ìì", "明天", "GB18030", "0.99"],
-];
-
 const RULES: [string, string][] = [
   ["多编码打分", "GB18030 / BIG5 / Shift-JIS / cp1252 分别解码，取最高分"],
   ["歧义不写", "前两名分差 < 0.15 时保留原值，标为待确认"],
@@ -43,7 +33,7 @@ export function EncodingPage() {
         r.status === "repair" ? "自动识别" : "待确认",
         r.status === "repair" ? "—" : "—",
       ])
-    : ROWS;
+    : [];
 
   const runFix = async () => {
     if (!live) {
@@ -109,8 +99,8 @@ export function EncodingPage() {
               <div className="al-card">
                 <div className="al-head">
                   <span className="al-num">
-                    {live ? rows.length : 312}
-                    <span>/{live ? q.data?.scanned ?? 0 : "2,204"}</span>
+                    {rows.length}
+                    <span>/{q.data?.scanned ?? 0}</span>
                   </span>
                   <span className="badge wait">疑似乱码</span>
                 </div>
@@ -128,11 +118,11 @@ export function EncodingPage() {
                 <div className="al-legend">
                   <span>
                     <i className="dot ok" />
-                    可自动修 {live ? repairRows.length : 268}
+                    可自动修 {repairRows.length}
                   </span>
                   <span>
                     <i className="dot warn" />
-                    待确认 {live ? ambiguous : 44}
+                    待确认 {ambiguous}
                   </span>
                 </div>
               </div>
@@ -146,20 +136,20 @@ export function EncodingPage() {
             <div className="side-divider" />
             <div className="side-title">筛选</div>
             <a className="nav-item active" href="#/encoding" onClick={(e) => e.preventDefault()}>
-              全部<span className="count">{live ? rows.length : 312}</span>
+              全部<span className="count">{rows.length}</span>
             </a>
             <a className="nav-item" href="#/encoding" onClick={(e) => e.preventDefault()}>
-              高置信<span className="count">{live ? repairRows.length : 268}</span>
+              高置信<span className="count">{repairRows.length}</span>
             </a>
             <a className="nav-item warn" href="#/encoding" onClick={(e) => e.preventDefault()}>
-              待确认<span className="count">{live ? ambiguous : 44}</span>
+              待确认<span className="count">{ambiguous}</span>
             </a>
           </div>
         </aside>
 
         <main className="panel panel-solid" style={{ display: "flex", flexDirection: "column" }}>
           <div className="report-head">
-            <h1>{live ? `${rows.length} 个字段疑似编码错误` : "312 个文件疑似编码错误"}</h1>
+            <h1>{rows.length} 个字段疑似编码错误</h1>
             <div className="meta">
               {msg ??
                 "按 GB18030 / BIG5 / Shift-JIS / cp1252 分别解码后打分；有歧义的不会自动改。"}
@@ -197,9 +187,9 @@ export function EncodingPage() {
 
           <div className="table-foot">
             <span>
-              将修改 <b style={{ color: "var(--text)" }}>{live ? repairRows.length : 268}</b> 条
+              将修改 <b style={{ color: "var(--text)" }}>{repairRows.length}</b> 条
             </span>
-            <span>跳过 {live ? ambiguous : 44} 条（歧义）</span>
+            <span>跳过 {ambiguous} 条（歧义）</span>
             <span className="spacer" />
             <span>执行前自动为每个文件写快照，可整批回退</span>
           </div>

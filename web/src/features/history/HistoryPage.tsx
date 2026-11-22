@@ -4,6 +4,7 @@ import { useSearchParams } from "react-router-dom";
 import { Appbar } from "../../components/Appbar";
 import { Statusbar } from "../../components/Statusbar";
 import { ApiError, tracksApi, type TrackTagsDto } from "../../api/client";
+const TL: any[] = [];
 
 const TRACKS: [string, string][] = [
   ["01 以父之名", "3"],
@@ -17,14 +18,6 @@ const TRACKS: [string, string][] = [
   ["09 爱情悬崖", "2"],
   ["10 梯田", "1"],
   ["11 双刀", "3"],
-];
-
-const TL: [string, string, string, string, string, string, boolean, string?][] = [
-  ["scrape", "刮削 MusicBrainz", "V-1024", "2026-11-21 14:02", "wait", "3 字段变更", true, "与第 7 轨时长同时偏差"],
-  ["ext", "外部修改（Mp3tag）", "V-1023", "2026-11-20 09:11", "none", "2 字段变更", false, "非本工具写入，已记录"],
-  ["user", "手动编辑", "V-1022", "2026-11-19 22:40", "none", "1 字段变更", false, "专辑艺术家"],
-  ["fix", "编码修复", "V-1021", "2026-11-18 10:20", "none", "2 字段变更", false, "GB18030 → UTF-8"],
-  ["", "导入", "V-1020", "2026-11-15 18:03", "none", "首次入库", false, "来自 D:\\Downloads"],
 ];
 
 const FIELDS: [keyof TrackTagsDto, string][] = [

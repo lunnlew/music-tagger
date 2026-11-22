@@ -1,4 +1,5 @@
 import { Navigate, Route, Routes } from "react-router-dom";
+import { AuthGate } from "./components/AuthGate";
 import { Placeholder } from "./pages/Placeholder";
 import { LibraryPage } from "./features/library/LibraryPage";
 import { LoginPage } from "./features/auth/LoginPage";
@@ -31,9 +32,10 @@ function hasStatusbar(path: string) {
 export function App() {
   return (
     <Routes>
+      <Route path="/login" element={<LoginPage />} />
+      <Route element={<AuthGate />}>
       <Route path="/" element={<Navigate to="/library" replace />} />
       <Route path="/library" element={<LibraryPage />} />
-      <Route path="/login" element={<LoginPage />} />
       <Route path="/onboarding" element={<OnboardingPage />} />
       <Route path="/match" element={<MatchPage />} />
       <Route path="/review" element={<ReviewPage />} />
@@ -68,6 +70,7 @@ export function App() {
             }
           />
         ))}
+      </Route>
     </Routes>
   );
 }

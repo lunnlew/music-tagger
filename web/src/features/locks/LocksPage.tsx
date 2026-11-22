@@ -4,15 +4,6 @@ import { Appbar } from "../../components/Appbar";
 import { Statusbar } from "../../components/Statusbar";
 import { ApiError, locksApi } from "../../api/client";
 
-const LOCKS: [string, string, string][] = [
-  ["主库 · D:\\Music", "只读", "整库保护 · 2026-10-02 起"],
-  ["D:\\Music\\Classical", "只读", "古典目录不参与自动刮削"],
-  ["D:\\Music\\Live", "禁止移动", "播放器按目录索引"],
-  ["叶惠美 · 周杰伦", "禁止覆盖", "手工校对过年份与流派"],
-  ["03 晴天 · artist", "禁止覆盖", "字段级 · 只允许补空"],
-  ["老歌备份 · E:\\老歌", "只读", "离线时自动 · 24 小时后解除"],
-];
-
 const LockIco = () => (
   <svg width={13} height={13} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round">
     <rect x="5" y="11" width="14" height="9" rx="2" />
@@ -34,7 +25,7 @@ export function LocksPage() {
         `owner ${l.owner}${l.expires_at ? "" : " · 永久"}`,
         l.id,
       ])
-    : LOCKS.map(([t, k, m]) => [t, k, m, null]);
+    : [];
   const release = async (id: number | null) => {
     if (id === null) {
       setMsg("演示数据：接上后端后可解锁");

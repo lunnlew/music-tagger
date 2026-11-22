@@ -12,7 +12,7 @@ import { Btn } from "../../components/ui";
 import { DetailPanel } from "./DetailPanel";
 import { Sidebar } from "./Sidebar";
 import { TrackTable } from "./TrackTable";
-import { DESIGN_ALBUM, mockTracks } from "./mockTracks";
+
 
 /**
  * 曲库（对照 design/library.html）。
@@ -21,18 +21,16 @@ import { DESIGN_ALBUM, mockTracks } from "./mockTracks";
 export function LibraryPage() {
   const [sp] = useSearchParams();
   const { current } = useLibrary();
-  const all = sp.has("all");
+  const all = false;
   // 真实数据优先：/api/tracks?library_id；失败（未登录/开发环境）回退设计演示
   const q = useQuery({
     queryKey: ["tracks", current.id],
     queryFn: () => tracksApi.list(current.id, 0, 500),
     retry: 1,
-    enabled: !all,
+    enabled: true,
   });
   const real = q.data?.items ?? null;
-  const tracks: MockTrack[] = all
-    ? mockTracks(50_000)
-    : real
+  const tracks: MockTrack[] = real
       ? real.map((t, i) => ({
           id: t.id,
           title: t.title || "—",
@@ -43,9 +41,9 @@ export function LibraryPage() {
           status: t.title && t.artist ? ("matched" as const) : ("none" as const),
           source: "",
         }))
-      : DESIGN_ALBUM;
-  const live = q.data !== undefined && !all;
-  const total = q.data?.total ?? (all ? 50_000 : 11);
+      : [];
+  const live = q.data !== undefined;
+  const total = q.data?.total ?? 0;
   const realItems = q.data?.items ?? [];
   const matchedCount = realItems.filter((t) => t.title && t.artist).length;
   const missingCount = Math.max(total - matchedCount, 0);
@@ -149,10 +147,10 @@ export function LibraryPage() {
       <OfflineBanner />
 
       <div className="mchips">
-        <button className="chip active">全部 {live ? total.toLocaleString() : "12,480"}</button>
-        <button className="chip">最近导入 {live ? "—" : "236"}</button>
-        <button className="chip">未匹配 {live ? "—" : "1,204"}</button>
-        <button className="chip">待确认 {live ? "—" : "87"}</button>
+        <button className="chip active">全部 {total.toLocaleString()}</button>
+        <button className="chip">最近导入 —</button>
+        <button className="chip">未匹配 —</button>
+        <button className="chip">待确认 —</button>
       </div>
 
       {q.isError && !all && (
@@ -167,7 +165,7 @@ export function LibraryPage() {
       )}
 
       <div className="shell">
-        <Sidebar stats={live ? { total, missing: missingCount, artists } : undefined} />
+        <Sidebar stats={{ total, missing: missingCount, artists }} />
 
         <main className="panel panel-solid">
           <div className="table-head">
@@ -186,27 +184,22 @@ export function LibraryPage() {
 
           <div className="table-foot">
             <span>
-              共 <b style={{ color: "var(--text)" }}>{all ? "50,000" : live ? total : "11"}</b>{" "}
-              {all ? "首" : live ? "首" : "首 · 47 分 12 秒"}
+              共 <b style={{ color: "var(--text)" }}>{total}</b> 首
             </span>
-            <span>{live ? `缺标签 ${missingCount} 首 · 已入库 ${total} 首` : "2 首待确认 · 1 首写入失败"}</span>
+            <span>缺标签 {missingCount} 首 · 已入库 {total} 首</span>
             <span className="spacer" />
-            <span>{live ? "选中行点标题可编辑" : "已选 3 首"}</span>
+            <span>选中行点标题可编辑</span>
           </div>
         </main>
 
-        <DetailPanel track={live ? realItems[0] : undefined} />
+        <DetailPanel track={realItems[0]} />
       </div>
 
       <Statusbar
         left={
           <>
             <span>
-              {live ? (
-                <>库内 <b>{total.toLocaleString()}</b> 首 · 来自 /api/tracks</>
-              ) : (
-                <>扫描 <b>32,145</b> / 50,000</>
-              )}
+              库内 <b>{total.toLocaleString()}</b> 首 · 来自 /api/tracks
             </span>
             <span className="progress" style={live ? { display: "none" } : undefined}>
               <i />

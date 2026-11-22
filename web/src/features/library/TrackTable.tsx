@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useMediaQuery } from "../../components/useMediaQuery";
 import type { MockTrack, TrackStatus } from "./mockTracks";
-import { mockTracks } from "./mockTracks";
+
 
 const STATUS_META: Record<TrackStatus, { cls: string; label: string }> = {
   matched: { cls: "ok", label: "已匹配" },
@@ -81,9 +81,7 @@ interface Props {
  * ≤900px 按设计 responsive.css 切成双行卡片，必须流式渲染（卡片高度 auto）。
  */
 export function TrackTable({ tracks, onOpen }: Props) {
-  // 不能用 useRef 冻结首帧：真实数据是异步到达的，必须随 props 更新
-  const mockRef = useRef(mockTracks());
-  const data = tracks ?? mockRef.current;
+  const data = tracks ?? [];
   const parentRef = useRef<HTMLDivElement>(null);
   const [rowH, setRowH] = useState(34);
   const [selected, setSelected] = useState<Set<number>>(() => new Set([0]));
