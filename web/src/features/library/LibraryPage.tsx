@@ -1,3 +1,4 @@
+import { scrapeApi } from "../../api/client";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearchParams } from "react-router-dom";
@@ -29,7 +30,7 @@ export function LibraryPage() {
   // 真实数据优先：/api/tracks?library_id；失败（未登录/开发环境）回退设计演示
   const [query, setQuery] = useState("");
   const [term, setTerm] = useState("");
-  const [filter, setFilter] = useState<"all" | "missing">("all");
+  const [filter, setFilter] = useState<"all" | "missing" | "no_match">("all");
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState(200);
   const [sortKey, setSortKey] = useState<string | null>(null);
@@ -64,6 +65,7 @@ export function LibraryPage() {
         sortKey ?? undefined,
         sortDir,
         filter === "missing",
+        filter === "no_match",
       ),
     retry: 1,
     // 库列表还没回来时 current.id=0，先别发请求，避免 library_id=0 的无效调用
@@ -90,6 +92,22 @@ export function LibraryPage() {
   // 文本搜索由服务端完成（全库），这里只做「缺标签」视图筛选
   const realItems = allItems;
   // 缺标签数走服务端统计（只统计当前页会随分页漂移）
+  const noMatchQ = useQuery({
+    queryKey: ["tracks-no-match-count", current.id],
+    queryFn: () => tracksApi.list(current.id, 0, 1, undefined, undefined, undefined, undefined, true),
+    enabled: current.id > 0,
+    retry: 0,
+  });
+  const noMatchCount = noMatchQ.data?.total ?? 0;
+
+  const suggestQ = useQuery({
+    queryKey: ["scrape-state"],
+    queryFn: () => scrapeApi.state(),
+    refetchInterval: 15000,
+    retry: 0,
+  });
+  const pendingSuggestions = suggestQ.data?.with_proposals ?? 0;
+
   const missingQ = useQuery({
     queryKey: ["tracks-missing", current.id, term],
     queryFn: () => tracksApi.list(current.id, 0, 1, term || undefined, undefined, undefined, true),
@@ -300,6 +318,8 @@ export function LibraryPage() {
       <div className="shell">
         <Sidebar
           stats={{ total: libraryTotal, missing: missingCount, artists }}
+          pendingSuggestions={pendingSuggestions}
+          noMatchCount={noMatchCount}
           activeFilter={filter}
           onFilter={(f) => {
             setFilter(f);
@@ -322,7 +342,18 @@ export function LibraryPage() {
             <div className="filters">
               <button className={`chip${filter === "all" ? " active" : ""}`} onClick={() => setFilter("all")}>{t("全部", lang)} {libraryTotal.toLocaleString()}</button>
               <button className={`chip${filter === "missing" ? " active" : ""}`} onClick={() => setFilter("missing")}>{t("缺标签", lang)} {missingCount.toLocaleString()}</button>
-              <button className="chip" disabled>{t("待确认", lang)} —</button>
+              <button
+                className={`chip${filter === "no_match" ? " active" : ""}`}
+                onClick={() => {
+                  setFilter("no_match");
+                  setPage(0);
+                }}
+              >
+                {t("未匹配", lang)} {noMatchCount}
+              </button>
+              <button className="chip" onClick={() => navigate("/suggestions")}>
+                {t("待确认", lang)} {pendingSuggestions}
+              </button>
             </div>
           </div>
 

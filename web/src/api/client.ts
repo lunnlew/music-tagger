@@ -97,12 +97,14 @@ export const tracksApi = {
     sort?: string,
     dir?: "asc" | "desc",
     missing?: boolean,
+    noMatch?: boolean,
   ) =>
     api<TrackPage>(
       `/api/tracks?library_id=${libraryId}&offset=${offset}&limit=${limit}` +
         (q && q.trim() ? `&q=${encodeURIComponent(q.trim())}` : "") +
         (sort ? `&sort=${encodeURIComponent(sort)}&dir=${dir ?? "asc"}` : "") +
-        (missing ? "&missing=true" : ""),
+        (missing ? "&missing=true" : "") +
+        (noMatch ? "&no_match=true" : ""),
     ),
   get: (id: number) => api<TrackDetailDto>(`/api/tracks/${id}`),
   versions: (id: number) => api<{ items: VersionDto[] }>(`/api/tracks/${id}/versions`),
@@ -554,6 +556,16 @@ export const reviewApi = {
 };
 
 export const scrapeApi = {
+  /** 后台刮削状态：已处理/待处理/有建议的数量 */
+  state: () =>
+    api<{
+      enabled: boolean;
+      min_score: number;
+      total: number;
+      processed: number;
+      pending: number;
+      with_proposals: number;
+    }>('/api/scrape/state'),
   propose: (trackId: number, minScore?: number, force = false) =>
     api<{
       ok: boolean;

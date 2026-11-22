@@ -70,11 +70,15 @@ export function Sidebar({
   onFilter,
   onRecent,
   activeFilter,
+  pendingSuggestions,
+  noMatchCount,
 }: {
   stats?: LibraryStats;
-  onFilter?: (f: "all" | "missing") => void;
+  onFilter?: (f: "all" | "missing" | "no_match") => void;
   onRecent?: () => void;
-  activeFilter?: "all" | "missing";
+  activeFilter?: "all" | "missing" | "no_match";
+  pendingSuggestions?: number;
+  noMatchCount?: number;
 }) {
   const { current, switchTo, libraries } = useLibrary();
   const lang = useLang();
@@ -103,13 +107,13 @@ export function Sidebar({
         <div className="side-title">{t("智能列表", lang)}</div>
         <NavItem icon={<path d="M4 6h16M4 12h16M4 18h10" />} label={t("全部曲目", lang)} count={live ? stats.total.toLocaleString() : "—"} active={activeFilter === "all"} onClick={() => onFilter?.("all")} />
         <NavItem icon={<><circle cx="12" cy="12" r="8" /><path d="M12 8v4l3 2" /></>} label={t("最近导入", lang)} count="—" onClick={() => onRecent?.()} />
-        <NavItem icon={<><circle cx="12" cy="12" r="8" /><path d="M9 9h.01M15 9h.01M9 15c1.2-1 4.8-1 6 0" /></>} label={t("未匹配", lang)} count="—" active={activeFilter === "missing"} onClick={() => onFilter?.("missing")} />
+        <NavItem icon={<><circle cx="12" cy="12" r="8" /><path d="M9 9h.01M15 9h.01M9 15c1.2-1 4.8-1 6 0" /></>} label={t("未匹配", lang)} count={noMatchCount !== undefined ? noMatchCount.toLocaleString() : "—"} active={activeFilter === "no_match"} onClick={() => onFilter?.("no_match")} />
         <NavItem
           warn
           icon={<><path d="M12 3 2.5 20h19Z" /><path d="M12 9v5M12 17h.01" /></>}
           label={t("待确认", lang)}
-          count={live ? stats.missing.toLocaleString() : "—"}
-          to="/review"
+          count={pendingSuggestions !== undefined ? pendingSuggestions.toLocaleString() : "—"}
+          to="/suggestions"
         />
         <NavItem
           warn

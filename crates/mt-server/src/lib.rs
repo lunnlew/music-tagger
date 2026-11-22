@@ -135,6 +135,8 @@ struct TrackQuery {
     dir: Option<String>,
     /// 只看缺标签（标题或艺术家为空）的曲目
     missing: Option<bool>,
+    /// 只看从未匹配过的曲目（没有 AcoustID 命中，也没有刮削建议）
+    no_match: Option<bool>,
 }
 
 fn to_track_dto(row: &rusqlite::Row<'_>) -> rusqlite::Result<TrackDto> {
@@ -171,6 +173,8 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
     });
 
     let only_missing: i64 = if q.missing.unwrap_or(false) { 1 } else { 0 };
+    // 从未匹配过：既没有 AcoustID 命中，也没有刮削建议
+    let only_no_match: i64 = if q.no_match.unwrap_or(false) { 1 } else { 0 };
     // 排序：只允许白名单列，方向只认 desc，其它一律 asc
     let order = match q.sort.as_deref() {
         Some("title") => Some("COALESCE(g.title, '')"),
@@ -197,13 +201,17 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
         "SELECT count(*) FROM track t LEFT JOIN tag g ON g.track_id = t.id
          WHERE (?1 IS NULL OR t.library_id = ?1)
            AND (?5 = 0 OR g.title IS NULL OR g.title = '' OR g.artist IS NULL OR g.artist = '')
+           AND (?6 = 0 OR (
+                 NOT EXISTS (SELECT 1 FROM preference p WHERE p.key = 'scrape.prop.' || t.id)
+                 AND NOT EXISTS (SELECT 1 FROM acoustid_cache c WHERE c.track_id = t.id AND c.status = 'hit')
+               ))
            AND (?2 IS NULL
                 OR g.title LIKE ?2 ESCAPE '\\'
                 OR g.artist LIKE ?2 ESCAPE '\\'
                 OR g.album LIKE ?2 ESCAPE '\\'
                 OR t.rel_path LIKE ?2 ESCAPE '\\')",
-        // 位置参数必须按 ?1..?5 全给上，否则 ?5 绑定为 NULL 会静默过滤掉所有行
-        params![lib, like, 0i64, 0i64, only_missing],
+        // 位置参数必须按 ?1..?6 全给上，否则绑定为 NULL 会静默过滤掉所有行
+        params![lib, like, 0i64, 0i64, only_missing, only_no_match],
         |r| r.get(0),
     ) {
         Ok(v) => v,
@@ -217,6 +225,10 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
          FROM track t LEFT JOIN tag g ON g.track_id = t.id
          WHERE (?1 IS NULL OR t.library_id = ?1)
            AND (?5 = 0 OR g.title IS NULL OR g.title = '' OR g.artist IS NULL OR g.artist = '')
+           AND (?6 = 0 OR (
+                 NOT EXISTS (SELECT 1 FROM preference p WHERE p.key = 'scrape.prop.' || t.id)
+                 AND NOT EXISTS (SELECT 1 FROM acoustid_cache c WHERE c.track_id = t.id AND c.status = 'hit')
+               ))
            AND (?2 IS NULL
                 OR g.title LIKE ?2 ESCAPE '\\'
                 OR g.artist LIKE ?2 ESCAPE '\\'
@@ -231,7 +243,7 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
     };
     let items: Result<Vec<TrackDto>, _> = stmt
         .query_map(
-            params![lib, like, limit, offset, only_missing],
+            params![lib, like, limit, offset, only_missing, only_no_match],
             to_track_dto,
         )
         .and_then(|iter| iter.collect());
