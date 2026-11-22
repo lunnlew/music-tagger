@@ -1,0 +1,92 @@
+import { useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { t } from "../../i18n";
+import { jobsApi, type JobRow } from "../../api/client";
+
+/**
+ * 任务抽屉：右下角浮层，不离开当前页面就能看进度。
+ * 之前必须跳 /jobs，一有任务就丢失浏览位置。
+ */
+export function JobDrawer() {
+  const [open, setOpen] = useState(false);
+  const qc = useQueryClient();
+
+  const q = useQuery({
+    queryKey: ["jobs", "drawer"],
+    queryFn: jobsApi.list,
+    refetchInterval: open ? 3000 : 8000,
+    retry: 0,
+  });
+
+  const jobs = (q.data?.items ?? []).slice(0, 6);
+  const running = jobs.filter((j: JobRow) => j.status === "running");
+  const active = running[0];
+
+  const refresh = () => {
+    void q.refetch();
+    void qc.invalidateQueries({ queryKey: ["tracks"] });
+  };
+
+  const act = async (kind: "pause" | "resume" | "cancel", id: number) => {
+    try {
+      if (kind === "pause") await jobsApi.pause(id);
+      else if (kind === "resume") await jobsApi.resume(id);
+      else await jobsApi.cancel(id);
+      refresh();
+    } catch {
+      /* 抽屉是辅助信息，失败不打断操作 */
+    }
+  };
+
+  const pct = (j: JobRow) =>
+    j.total && j.total > 0 ? Math.min(100, Math.round((j.progress / j.total) * 100)) : null;
+
+  return (
+    <div className={`job-drawer${open ? " open" : ""}`}>
+      <button className="job-pill" onClick={() => setOpen((v) => !v)}>
+        <span className={`dot${active ? " on" : ""}`} />
+        {active ? (
+          <>
+            {t("任务")} {active.kind}
+            {pct(active) !== null && ` ${active.progress}/${active.total}`}
+          </>
+        ) : (
+          <>{t("任务")} · {t("空闲")}</>
+        )}
+      </button>
+
+      {open && (
+        <div className="job-panel">
+          <div className="job-panel-head">
+            <b>{t("最近任务")}</b>
+            <span className="spacer" />
+            <button className="btn btn-ghost" style={{ height: 22, fontSize: 11 }} onClick={refresh}>
+              {t("刷新")}
+            </button>
+          </div>
+          {jobs.length === 0 && <div className="side-note" style={{ padding: 8 }}>{t("还没有任务")}</div>}
+          {jobs.map((j) => (
+            <div className="job-row" key={j.id}>
+              <span className={`job-status ${j.status}`}>{j.status}</span>
+              <span className="job-kind">{j.kind}</span>
+              <span className="job-progress">
+                {pct(j) !== null ? `${j.progress}/${j.total}` : "—"}
+              </span>
+              <div className="job-actions">
+                {j.status === "running" && (
+                  <>
+                    <button onClick={() => void act("pause", j.id)}>{t("暂停")}</button>
+                    <button onClick={() => void act("cancel", j.id)}>{t("取消")}</button>
+                  </>
+                )}
+                {j.status === "paused" && (
+                  <button onClick={() => void act("resume", j.id)}>{t("继续")}</button>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
