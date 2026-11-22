@@ -12,6 +12,25 @@ export function WorkbenchNav() {
   const { current } = useLibrary();
   const [open, setOpen] = useState(false);
   const [hint, setHint] = useState<string | null>(null);
+  const [recent, setRecent] = useState<string[]>(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem("mt.recent") ?? "[]");
+      return Array.isArray(raw) ? raw.filter((x) => typeof x === "string").slice(0, 4) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  // 每次切页记录（只记功能页，不记单曲这类带 id 的页）
+  useEffect(() => {
+    const path = loc.pathname;
+    if (!path || path === "/login") return;
+    setRecent((prev) => {
+      const next = [path, ...prev.filter((x) => x !== path)].slice(0, 4);
+      localStorage.setItem("mt.recent", JSON.stringify(next));
+      return next;
+    });
+  }, [loc.pathname]);
   const ref = useRef<HTMLDivElement>(null);
 
   // 只为「需要曲目」的分组准备第一首真实曲目（打开面板时才查，开销小）
@@ -84,6 +103,27 @@ export function WorkbenchNav() {
             <span>按任务分组 · 带 · 的会先选一首曲目 · Esc 关闭</span>
           </div>
           {hint && <div className="wb-hint">{hint}</div>}
+          {recent.length > 0 && (
+            <div className="wb-recent">
+              <span className="wb-recent-label">最近</span>
+              {recent.map((path) => {
+                const label = pageNameOf(path);
+                return (
+                  <button
+                    key={path}
+                    className="wb-recent-chip"
+                    onClick={() => {
+                      setOpen(false);
+                      nav(path, { state: { from: loc.pathname + loc.search } });
+                    }}
+                    title={path}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
           <div className="wb-groups">
             {GROUPS.map((g) => (
               <div className="wb-group" key={g.title}>
