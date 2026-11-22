@@ -28,7 +28,8 @@ export function LibraryPage() {
     queryKey: ["tracks", current.id],
     queryFn: () => tracksApi.list(current.id, 0, 500),
     retry: 1,
-    enabled: true,
+    // 库列表还没回来时 current.id=0，先别发请求，避免 library_id=0 的无效调用
+    enabled: current.id > 0,
   });
   const real = q.data?.items ?? null;
   const tracks: MockTrack[] = real
