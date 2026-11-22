@@ -60,6 +60,30 @@ fn store(conn: &Connection, rec: &MbRecording) -> Result<(), rusqlite::Error> {
     Ok(())
 }
 
+
+/// MusicBrainz 繁忙熔断：连续 503 时整批任务暂停，而不是每首各退避 30 秒。
+/// 实测每首退避 3+10+20 秒，整批吞吐掉到 2 首/分钟。
+static BUSY_UNTIL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// 还需要等待多少秒（None 表示服务正常）。
+pub fn busy_remaining() -> Option<u64> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let until = BUSY_UNTIL.load(std::sync::atomic::Ordering::Relaxed);
+    if until > now { Some(until - now) } else { None }
+}
+
+fn mark_busy(secs: u64) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    BUSY_UNTIL.store(now + secs, std::sync::atomic::Ordering::Relaxed);
+    tracing::warn!(secs, "musicbrainz busy: pausing whole batch");
+}
+
 /// 查一个录音（带缓存与限流）。失败时给出可读原因。
 pub fn recording(conn: &Connection, recording_id: &str) -> Result<MbRecording, String> {
     if let Some(hit) = cached(conn, recording_id) {
@@ -82,9 +106,17 @@ pub fn recording(conn: &Connection, recording_id: &str) -> Result<MbRecording, S
             .set("Connection", "close")
             .call();
         match resp {
-            Ok(r) => break r
-                .into_string()
-                .map_err(|e| format!("读取 MusicBrainz 响应失败：{e}"))?,
+            Ok(r) => {
+                BUSY_UNTIL.store(0, std::sync::atomic::Ordering::Relaxed);
+                break r
+                    .into_string()
+                    .map_err(|e| format!("读取 MusicBrainz 响应失败：{e}"))?;
+            }
+            Err(ureq::Error::Status(code, r)) if (code == 503 || code == 429) && attempt == 1 => {
+                mark_busy(60);
+                let _ = r.into_string();
+                return Err(format!("MusicBrainz 繁忙（HTTP {code}），已暂停 60 秒"));
+            }
             Err(ureq::Error::Status(code, r)) if (code == 503 || code == 429) && attempt < 4 => {
                 let text = r.into_string().unwrap_or_default();
                 let wait = match attempt { 1 => 3, 2 => 10, _ => 20 };

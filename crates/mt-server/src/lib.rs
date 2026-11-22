@@ -3785,6 +3785,15 @@ fn read_head(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
     // 产出字段建议存进 preference（scrape.prop.<id>），等人工确认后写入。
     // 建库/扫描完成后新曲目会自动进入这个队列，不依赖前台勾选。
     {
+        // 刮削主体是网络等待（AcoustID ~1-4s + MusicBrainz 1.1s 限流），
+        // 单线程实测只有 2-4 首/分钟。按 track_id 取模分成 N 片并行，
+        // 每片互不重叠，不需要抢锁。
+        let shards: i64 = std::env::var("MT_SCRAPE_THREADS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .filter(|n: &i64| *n > 0)
+            .unwrap_or(4);
+        for shard in 0..shards {
         let db = state.db.clone();
         std::thread::spawn(move || {
             if std::env::var("MT_NO_WORKERS")
@@ -3798,6 +3807,12 @@ fn read_head(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
                     std::thread::sleep(std::time::Duration::from_secs(60));
                     continue;
                 }
+                // MusicBrainz 熔断期间整批暂停：每首单独退避会让吞吐掉到个位数
+                if let Some(secs) = musicbrainz::busy_remaining() {
+                    tracing::info!(secs, "scrape paused: musicbrainz busy");
+                    std::thread::sleep(std::time::Duration::from_secs(secs.min(60)));
+                    continue;
+                }
                 let next: Option<i64> = {
                     let conn = match db.lock() {
                         Ok(c) => c,
@@ -3809,9 +3824,10 @@ fn read_head(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
                     conn.query_row(
                     "SELECT f.track_id FROM fingerprint f
                      WHERE f.kind = 'chromaprint'
+                       AND f.track_id % ?1 = ?2
                        AND NOT EXISTS (SELECT 1 FROM scrape_proposal sp WHERE sp.track_id = f.track_id)
                      ORDER BY f.track_id LIMIT 1",
-                    [],
+                    params![shards, shard],
                     |r| r.get(0),
                 )
                 .ok()
@@ -3964,6 +3980,7 @@ fn read_head(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
                 }));
             }
         });
+        }
     }
 
     tracing::info!(
