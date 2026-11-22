@@ -632,6 +632,48 @@ async fn api_put_cover(
     .into_response()
 }
 
+/// 读日志尾部（默认 300 行）。统一入口，界面/脚本都走这里。
+async fn api_logs(
+    State(st): State<AppState>,
+    axum::extract::Query(q): axum::extract::Query<LogsQuery>,
+) -> Response {
+    let n = q.lines.unwrap_or(300).clamp(1, 5000) as usize;
+    let dir = st.data_dir.join("logs");
+    let mut newest: Option<(std::time::SystemTime, std::path::PathBuf)> = None;
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for e in rd.filter_map(Result::ok) {
+            let Ok(meta) = e.metadata() else { continue };
+            let Ok(mtime) = meta.modified() else { continue };
+            if newest.as_ref().map(|(t, _)| mtime > *t).unwrap_or(true) {
+                newest = Some((mtime, e.path()));
+            }
+        }
+    }
+    let Some((_, path)) = newest else {
+        return Json(serde_json::json!({ "file": null, "lines": [], "note": "还没有日志文件" }))
+            .into_response();
+    };
+    let body = tokio::fs::read_to_string(&path).await.unwrap_or_default();
+    let lines = tail_lines(&body, n);
+    Json(serde_json::json!({
+        "file": path.file_name().map(|f| f.to_string_lossy().into_owned()),
+        "lines": lines,
+    }))
+    .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+struct LogsQuery {
+    lines: Option<u32>,
+}
+
+/// 取最后 n 行（纯函数，便于测试）
+fn tail_lines(text: &str, n: usize) -> Vec<String> {
+    let all: Vec<&str> = text.lines().collect();
+    let start = all.len().saturating_sub(n);
+    all[start..].iter().map(|s| s.to_string()).collect()
+}
+
 async fn api_acoustid_config_get(State(st): State<AppState>) -> Response {
     let conn = st.db.lock().unwrap();
     let cfg = acoustid::load(&conn);
@@ -2372,6 +2414,24 @@ pub async fn run_server(
         });
     }
 
+    // 统一日志落盘：data_dir/logs/mt-server.<date>.log，按天滚动。
+    // 容器里也能直接 docker cp 或挂载出来，排查"真实日志"不用靠 stdout 滚动。
+    {
+        let log_dir = state.data_dir.join("logs");
+        let _ = std::fs::create_dir_all(&log_dir);
+        let file_appender = tracing_appender::rolling::daily(&log_dir, "mt-server.log");
+        let (nb, guard) = tracing_appender::non_blocking(file_appender);
+        // guard 必须活到进程结束，否则尾部日志会丢
+        std::mem::forget(guard);
+        let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_writer(nb)
+            .with_ansi(false)
+            .try_init();
+    }
+
     let app = router_with_static(state, dist);
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!(%addr, "mt-server listening");
@@ -2414,6 +2474,14 @@ mod tests {
     async fn body_json(res: Response) -> String {
         let b = to_bytes(res.into_body(), 1_000_000).await.unwrap();
         String::from_utf8_lossy(&b).into_owned()
+    }
+
+    #[test]
+    fn tail_lines_returns_last_n() {
+        let text = "a\nb\nc\nd\n";
+        assert_eq!(tail_lines(text, 2), vec!["c".to_string(), "d".to_string()]);
+        assert_eq!(tail_lines(text, 99).len(), 4);
+        assert!(tail_lines("", 5).is_empty());
     }
 
     #[tokio::test]

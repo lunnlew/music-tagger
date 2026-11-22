@@ -22,6 +22,9 @@ const queryClient = new QueryClient({
 });
 
 bootTheme();
+if (typeof window !== "undefined" && (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__) {
+  document.documentElement.classList.add("in-tauri");
+}
 
 
 createRoot(document.getElementById("root")!).render(

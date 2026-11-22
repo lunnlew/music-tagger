@@ -8,6 +8,35 @@ use tauri::Manager;
 /// 内嵌服务端口：本地回环，仅本机可访问。
 const EMBED_PORT: u16 = 18081;
 
+/// 无边框窗口控制：Web 侧通过 __TAURI_INTERNALS__.invoke 调用。
+#[tauri::command]
+fn win_minimize(app: tauri::AppHandle) -> tauri::Result<()> {
+    if let Some(w) = app.get_webview_window("main") {
+        w.minimize()?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn win_maximize(app: tauri::AppHandle) -> tauri::Result<()> {
+    if let Some(w) = app.get_webview_window("main") {
+        if w.is_maximized()? {
+            w.unmaximize()?;
+        } else {
+            w.maximize()?;
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn win_close(app: tauri::AppHandle) -> tauri::Result<()> {
+    if let Some(w) = app.get_webview_window("main") {
+        w.close()?;
+    }
+    Ok(())
+}
+
 fn main() {
     // 内嵌 mt-server：独立线程 + 自己的 tokio runtime，随进程启停。
     // 前端由 mt-server 直接服务（同源 API，避免 tauri:// 协议下 /api 打不到后端）。
@@ -33,6 +62,11 @@ fn main() {
                 let _ = w.set_focus();
             }
         }))
+        .invoke_handler(tauri::generate_handler![
+            win_minimize,
+            win_maximize,
+            win_close
+        ])
         .setup(|app| {
             tray::setup(app)?;
             Ok(())

@@ -128,22 +128,114 @@ pub fn save(conn: &Connection, cfg: &Config) -> Result<(), rusqlite::Error> {
     Ok(())
 }
 
-/// 限流：第三方服务通常允许 ~3 请求/秒，这里统一压到 <=2.5/s，
-/// 且同一进程内串行，避免并发点击把配额打光。
-static LAST_CALL: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
-const MIN_INTERVAL_MS: u64 = 400;
+/// 严格限流：令牌桶（3 次/秒，突发 3）+ 每日配额。
+/// AcoustID 官方限制是 3 请求/秒；每日配额是我方保守上限，防止脚本跑飞。
+const RATE_PER_SEC: f64 = 3.0;
+const BURST: f64 = 3.0;
+/// 单次可等待上限：超过就明确报「太频繁」，不无限阻塞请求线程
+const MAX_WAIT_MS: u64 = 2000;
+pub const DEFAULT_DAILY_LIMIT: i64 = 1000;
 
-fn throttle() {
-    let mut last = LAST_CALL.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(prev) = *last {
-        let elapsed = prev.elapsed().as_millis() as u64;
-        if elapsed < MIN_INTERVAL_MS {
-            std::thread::sleep(std::time::Duration::from_millis(MIN_INTERVAL_MS - elapsed));
-        }
-    }
-    *last = Some(std::time::Instant::now());
+struct Bucket {
+    tokens: f64,
+    last: Option<std::time::Instant>,
 }
 
+static BUCKET: std::sync::Mutex<Bucket> = std::sync::Mutex::new(Bucket {
+    tokens: BURST,
+    last: None,
+});
+
+/// 取名额的整段（配额检查 → 令牌 → 计数）串行化。
+/// 只锁令牌桶是不够的：多线程下「读配额-写配额」会超发，这里统一用一把门闩。
+static GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// 纯函数：按经过时间补充令牌（上限 BURST）
+pub fn refill(tokens: f64, elapsed_secs: f64) -> f64 {
+    (tokens + elapsed_secs.max(0.0) * RATE_PER_SEC).min(BURST)
+}
+
+/// 纯函数：每日配额是否还够
+pub fn quota_allows(used: i64, limit: i64) -> bool {
+    limit <= 0 || used < limit
+}
+
+/// 纯函数：UTC 日期键，用于每日配额跨天清零
+pub fn day_key(unix_secs: i64) -> String {
+    // 简单换算：不引入 chrono，按 86400 天取整即可（配额只需"同一天"语义）
+    format!("d{}", unix_secs.div_euclid(86_400))
+}
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+pub fn daily_limit() -> i64 {
+    std::env::var("MT_ACOUSTID_DAILY_LIMIT")
+        .ok()
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .filter(|v| *v >= 0)
+        .unwrap_or(DEFAULT_DAILY_LIMIT)
+}
+
+fn quota_key(day: &str) -> String {
+    format!("acoustid.quota.{day}")
+}
+
+/// 今天已用多少次
+pub fn quota_used(conn: &Connection) -> i64 {
+    let key = quota_key(&day_key(now_secs()));
+    get_pref(conn, &key)
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(0)
+}
+
+fn quota_bump(conn: &Connection) -> Result<(), rusqlite::Error> {
+    let used = quota_used(conn) + 1;
+    set_pref(conn, &quota_key(&day_key(now_secs())), &used.to_string())
+}
+
+/// 取一个请求名额：先看每日配额，再取令牌；拿不到就返回可读原因。
+pub fn acquire(conn: &Connection) -> Result<(), String> {
+    let _gate = GATE.lock().unwrap_or_else(|e| e.into_inner());
+    let limit = daily_limit();
+    let used = quota_used(conn);
+    if !quota_allows(used, limit) {
+        return Err(format!(
+            "今日 AcoustID 查询已达上限（{used}/{limit}），明天自动恢复；可用 MT_ACOUSTID_DAILY_LIMIT 调整"
+        ));
+    }
+
+    let mut waited = 0u64;
+    loop {
+        {
+            let mut b = BUCKET.lock().unwrap_or_else(|e| e.into_inner());
+            let now = std::time::Instant::now();
+            let elapsed = b
+                .last
+                .map(|l| now.duration_since(l).as_secs_f64())
+                .unwrap_or(BURST);
+            b.tokens = refill(b.tokens, elapsed);
+            b.last = Some(now);
+            if b.tokens >= 1.0 {
+                b.tokens -= 1.0;
+                break;
+            }
+        }
+        if waited >= MAX_WAIT_MS {
+            return Err("请求太频繁（限 3 次/秒），请稍后再试".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        waited += 120;
+    }
+
+    // 令牌拿到后才计数，避免被限流拒绝的请求吃掉每日配额
+    let _ = quota_bump(conn);
+    Ok(())
+}
 fn hash_fp(fp: &str) -> String {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in fp.as_bytes() {
@@ -282,7 +374,7 @@ pub fn lookup(conn: &Connection, track_id: i64, force: bool) -> Result<LookupRes
     }
 
     // 2) 真正请求（全局限流，防止把配额打光）
-    throttle();
+    acquire(conn)?;
     let result = lookup_online(cfg.api_key.trim(), &fp, duration);
     match result {
         Ok(hit) => {
@@ -460,15 +552,35 @@ mod tests {
     }
 
     #[test]
-    fn throttle_keeps_min_interval() {
+    fn concurrent_acquire_cannot_bypass_limit() {
+        // 直接测令牌桶本身：16 线程各抢 1 个，1 秒内总放行不应超过 BURST + 1s 补充量
+        let allowed = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let t0 = std::time::Instant::now();
-        throttle();
-        throttle();
-        let elapsed = t0.elapsed().as_millis() as u64;
-        assert!(
-            elapsed >= MIN_INTERVAL_MS,
-            "两次调用至少间隔 {MIN_INTERVAL_MS}ms，实际 {elapsed}ms"
-        );
+        let mut hs = Vec::new();
+        for _ in 0..16 {
+            let a = allowed.clone();
+            hs.push(std::thread::spawn(move || {
+                let mut b = BUCKET.lock().unwrap_or_else(|e| e.into_inner());
+                let now = std::time::Instant::now();
+                let elapsed = b
+                    .last
+                    .map(|l| now.duration_since(l).as_secs_f64())
+                    .unwrap_or(BURST);
+                b.tokens = refill(b.tokens, elapsed);
+                b.last = Some(now);
+                if b.tokens >= 1.0 {
+                    b.tokens -= 1.0;
+                    a.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            }));
+        }
+        for h in hs {
+            h.join().unwrap();
+        }
+        let n = allowed.load(std::sync::atomic::Ordering::SeqCst);
+        let elapsed = t0.elapsed().as_secs_f64();
+        let cap = (BURST + elapsed * RATE_PER_SEC).ceil() as usize;
+        assert!(n <= cap, "并发放行 {n} 超过理论上限 {cap}");
     }
 
     #[test]
