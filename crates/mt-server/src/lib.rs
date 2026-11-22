@@ -341,12 +341,22 @@ async fn events(
 
 async fn api_duplicates(State(st): State<AppState>) -> Response {
     let conn = st.db.lock().unwrap();
-    match duplicates::groups(&conn, 200) {
-        Ok(g) => {
+    match (
+        duplicates::groups(&conn, 200),
+        duplicates::exact_groups(&conn, 200),
+    ) {
+        (Ok(g), Ok(exact)) => {
             let total: i64 = g.iter().map(|x| x.count).sum();
-            Json(serde_json::json!({ "groups": g, "total": total })).into_response()
+            let exact_total: i64 = exact.iter().map(|x| x.count).sum();
+            Json(serde_json::json!({
+                "groups": g,
+                "total": total,
+                "exact": exact,
+                "exact_total": exact_total,
+            }))
+            .into_response()
         }
-        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+        (Err(e), _) | (_, Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     }
 }
 
@@ -795,10 +805,11 @@ async fn api_import_mtlib(State(st): State<AppState>, Json(req): Json<MtlibImpor
     let mut created = 0i64;
     let mut existed = 0i64;
     let mut ids = Vec::new();
-    for (name, base, level) in libs {
+    for (name, base, level, excludes) in libs {
         match libraries::create_if_absent(&conn, &name, &base) {
             Ok((id, is_new)) => {
                 let _ = libraries::set_level(&conn, id, &level);
+                let _ = libraries::set_excludes(&conn, id, &excludes);
                 ids.push(serde_json::json!({ "id": id, "name": name, "level": level }));
                 if is_new {
                     created += 1;
@@ -834,6 +845,30 @@ async fn api_set_library_level(
     let conn = st.db.lock().unwrap();
     match libraries::set_level(&conn, id, &lv) {
         Ok(()) => Json(serde_json::json!({ "ok": true, "level": lv })).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct LibraryExcludesReq {
+    excludes: Vec<String>,
+}
+
+async fn api_set_library_excludes(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<i64>,
+    Json(req): Json<LibraryExcludesReq>,
+) -> Response {
+    let mut seen = std::collections::HashSet::new();
+    let list: Vec<String> = req
+        .excludes
+        .into_iter()
+        .map(|e| e.trim().to_string())
+        .filter(|e| !e.is_empty() && !e.contains("..") && seen.insert(e.clone()))
+        .collect();
+    let conn = st.db.lock().unwrap();
+    match libraries::set_excludes(&conn, id, &list) {
+        Ok(()) => Json(serde_json::json!({ "ok": true, "excludes": list })).into_response(),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     }
 }
@@ -1960,6 +1995,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/api/libraries/{id}/level",
             axum::routing::put(api_set_library_level),
+        )
+        .route(
+            "/api/libraries/{id}/excludes",
+            axum::routing::put(api_set_library_excludes),
         )
         .route("/api/patches", post(api_patches))
         .route("/api/organize/plan", post(api_organize_plan))

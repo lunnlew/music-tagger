@@ -9,6 +9,8 @@ export interface LibraryInfo {
   name: string;
   count: string;
   level: string;
+  /** 排除目录（通配符），由服务端持久化 */
+  excludes: string[];
   offline: boolean;
   offlineNote?: string;
   roots: string[];
@@ -31,6 +33,7 @@ const EMPTY: LibraryInfo = {
   name: t("未建库"),
   count: "0",
   level: "—",
+  excludes: [],
   offline: false,
   roots: [],
   trackCount: 0,
@@ -51,7 +54,8 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
         id: l.id,
         name: l.name,
         count: l.track_count.toLocaleString(),
-        level: "—",
+        level: l.level ?? "—",
+        excludes: l.excludes ?? [],
         offline: l.offline,
         offlineNote: l.offline ? "当前离线" : undefined,
         roots: l.roots,

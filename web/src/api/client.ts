@@ -219,6 +219,7 @@ export interface LibraryDto {
   root_count: number;
   roots: string[];
   level: string;
+  excludes: string[];
 }
 
 export interface ImportRowPlan {
@@ -340,6 +341,11 @@ export const notificationsApi = {
 };
 
 export const librariesApi = {
+  setExcludes: (id: number, excludes: string[]) =>
+    api<{ ok: boolean; excludes: string[] }>("/api/libraries/" + id + "/excludes", {
+      method: "PUT",
+      body: JSON.stringify({ excludes }),
+    }),
   setLevel: (id: number, level: string) =>
     api<{ ok: boolean; level: string }>("/api/libraries/" + id + "/level", {
       method: "PUT",
@@ -505,9 +511,26 @@ export const rootsApi = {
     }),
 };
 
+export interface ExactGroup {
+  fp: string;
+  kind: string;
+  count: number;
+  total_bytes: number;
+  paths: string[];
+  track_ids: number[];
+  title: string;
+  artist: string;
+}
+
 export const duplicatesApi = {
   get: () =>
-    api<{ groups: DuplicateGroup[]; total: number }>("/api/duplicates"),
+    api<{
+      groups: DuplicateGroup[];
+      total: number;
+      /** 指纹完全相同的「确定重复」组 */
+      exact?: ExactGroup[];
+      exact_total?: number;
+    }>("/api/duplicates"),
 };
 
 export interface ReviewItem {

@@ -11,12 +11,18 @@ export function DuplicatesPage() {
   const lang = useLang();
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["duplicates"], queryFn: duplicatesApi.get, retry: 1 });
-  const groups = q.data?.groups ?? [];
-  const live = groups.length > 0;
+  const metaGroups = q.data?.groups ?? [];
+  const exactGroups = q.data?.exact ?? [];
+  // 默认先看「确定重复」（指纹相同），没有再看元数据候选
+  const [mode, setMode] = useState<"exact" | "meta">("exact");
+  const exactEmpty = exactGroups.length === 0;
+  const effMode: "exact" | "meta" = mode === "exact" && exactEmpty ? "meta" : mode;
+  const shown = effMode === "exact" ? exactGroups : metaGroups;
+  const live = metaGroups.length > 0 || exactGroups.length > 0;
   const [sel, setSel] = useState(0);
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const cur = groups[Math.min(sel, Math.max(groups.length - 1, 0))];
+  const cur = shown[Math.min(sel, Math.max(shown.length - 1, 0))];
   const trashNonKept = async () => {
     if (!cur) {
       setMsg("演示数据：接上后端后可真实移入回收区");
@@ -43,7 +49,7 @@ export function DuplicatesPage() {
     void qc.invalidateQueries({ queryKey: ["trash"] });
   };
   const side: [string, string][] = live
-    ? groups.slice(0, 8).map((g) => [`${g.title}`, String(g.count)] as [string, string])
+    ? shown.slice(0, 8).map((g) => [`${g.title}`, String(g.count)] as [string, string])
     : [];
   return (
     <>
@@ -52,10 +58,27 @@ export function DuplicatesPage() {
 
         <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>{t("重复文件", lang)}</div>
         <span className="hide-mobile" style={{ fontSize: "var(--t-xs)", color: "var(--muted)" }}>
-          {t("{n} 组 · 只报告，不自动删", { n: groups.length })}
+          {t("确定 {a} 组 · 疑似 {b} 组 · 只报告，不自动删", {
+            a: exactGroups.length,
+            b: metaGroups.length,
+          })}
         </span>
         <div className="spacer" />
-        <button className="btn btn-ghost" onClick={() => { void q.refetch(); setMsg("已按标题+艺术家重新分组（真实指纹任务尚未接入）"); }}>{t("重新分组", lang)}</button>
+        <button
+          className={`chip${effMode === "exact" ? " active" : ""}`}
+          onClick={() => { setMode("exact"); setSel(0); }}
+          title={t("按音频指纹判定，字节完全相同")}
+        >
+          {t("确定重复", lang)} {exactGroups.length}
+        </button>
+        <button
+          className={`chip${effMode === "meta" ? " active" : ""}`}
+          onClick={() => { setMode("meta"); setSel(0); }}
+          title={t("标题+艺术家相同，可能是不同版本")}
+        >
+          {t("疑似重复", lang)} {metaGroups.length}
+        </button>
+        <button className="btn btn-ghost" onClick={() => { void q.refetch(); setMsg("已重新分组：确定重复按指纹，疑似重复按标题+艺术家"); }}>{t("重新分组", lang)}</button>
       </Appbar>
 
       <div className="shell shell-review">
@@ -85,7 +108,9 @@ export function DuplicatesPage() {
             <h1>{live && cur ? t("{title} · {n} 个版本", { title: cur.title, n: cur.count }) : t("没有重复组")}</h1>
             <div className="meta">
               {live && cur
-                ? t("元数据候选组（待音频指纹确认）· {artist} · 合计 {size} MB", { artist: cur.artist || t("未知艺术家"), size: (cur.total_bytes / 1048576).toFixed(1) })
+                ? effMode === "exact"
+                  ? t("指纹完全相同（确定重复）· 指纹 {fp} · 合计 {size} MB", { fp: String((cur as { fp?: string }).fp ?? "").slice(0, 12), size: (cur.total_bytes / 1048576).toFixed(1) })
+                  : t("元数据候选组（标题+艺术家相同，待指纹确认）· {artist} · 合计 {size} MB", { artist: cur.artist || t("未知艺术家"), size: (cur.total_bytes / 1048576).toFixed(1) })
                 : t("按标题+艺术家聚合的重复组：音频指纹尚未接入，这里只报告疑似重复，不做同曲判定。", lang)}
             </div>
             {msg && <div className="meta" style={{ marginTop: 6, color: "var(--text)" }}>{msg}</div>}
@@ -127,15 +152,15 @@ export function DuplicatesPage() {
           </div>
           <div style={{ padding: "0 12px", marginTop: 10 }}>
             <div className="kv"><span>{t("可回收空间", lang)}</span><b>{cur ? `${((cur.total_bytes * (cur.count - 1)) / cur.count / 1048576).toFixed(1)} MB` : "—"}</b></div>
-            <div className="kv"><span>{t("本组以外", lang)}</span><b>{`${Math.max(groups.length - 1, 0)} / ${((groups.reduce((s2, g) => s2 + g.total_bytes, 0) - (cur?.total_bytes ?? 0)) / 1048576).toFixed(1)} MB`}</b></div>
+            <div className="kv"><span>{t("本组以外", lang)}</span><b>{`${Math.max(shown.length - 1, 0)} / ${((shown.reduce((s2, g) => s2 + g.total_bytes, 0) - (cur?.total_bytes ?? 0)) / 1048576).toFixed(1)} MB`}</b></div>
             <div className="kv"><span>{t("回收区保留", lang)}</span><b>{t("30 天", lang)}</b></div>
           </div>
           <div className="actions" style={{ padding: "0 12px", marginTop: 14 }}>
             <button className="btn btn-primary" onClick={() => void trashNonKept()} disabled={busy}>
               {busy ? t("处理中…", lang) : t("移到回收区", lang)}
             </button>
-            <button className="btn btn-ghost" onClick={() => { setSel((s) => Math.min(s + 1, Math.max(groups.length - 1, 0))); setMsg("已忽略本组并切到下一组"); }}>{t("忽略本组", lang)}</button>
-            <button className="btn btn-subtle" onClick={() => setSel((s) => (groups.length ? (s + 1) % groups.length : 0))}>{t("下一组", lang)}</button>
+            <button className="btn btn-ghost" onClick={() => { setSel((s) => Math.min(s + 1, Math.max(shown.length - 1, 0))); setMsg("已忽略本组并切到下一组"); }}>{t("忽略本组", lang)}</button>
+            <button className="btn btn-subtle" onClick={() => setSel((s) => (shown.length ? (s + 1) % shown.length : 0))}>{t("下一组", lang)}</button>
           </div>
           <div className="side-note" style={{ marginTop: 12, padding: "0 12px" }}>
             
@@ -147,7 +172,7 @@ export function DuplicatesPage() {
       <Statusbar
         left={
           <>
-            <span>{live ? t("{a} / 共 {b} 组", { a: Math.min(sel + 1, groups.length), b: groups.length }) : "0 / 0"}</span>
+            <span>{live ? t("{a} / 共 {b} 组", { a: Math.min(sel + 1, shown.length), b: shown.length }) : "0 / 0"}</span>
             <span className="sep" />
             <span className="hide-sm">{t("按标题+艺术家判定，不看文件名", lang)}</span>
           </>

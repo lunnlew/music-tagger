@@ -35,15 +35,20 @@ export function SettingsLibraryPage() {
   useEffect(() => {
     setLevel(serverLevel);
   }, [serverLevel]);
-  const [excludes, setExcludes] = useState<string[]>(() => {
-    try { return JSON.parse(localStorage.getItem(`mt.excludes-${current.id}`) ?? "[]"); } catch { return []; }
-  });
+  const serverExcludes = libraries.find((l) => l.id === current.id)?.excludes ?? [];
+  const [excludes, setExcludes] = useState<string[]>(serverExcludes);
+  useEffect(() => {
+    setExcludes(serverExcludes);
+  }, [serverExcludes]);
   const [notice, setNotice] = useState<string | null>(null);
   const saveLevel = (v: string) => {
     setLevel(v);
     void librariesApi.setLevel(current.id, v).then(() => void qc.invalidateQueries({ queryKey: ["libraries"] }));
   };
-  const saveExcludes = (list: string[]) => { setExcludes(list); localStorage.setItem(`mt.excludes-${current.id}`, JSON.stringify(list)); };
+  const saveExcludes = (list: string[]) => {
+    setExcludes(list);
+    void librariesApi.setExcludes(current.id, list).then(() => void qc.invalidateQueries({ queryKey: ["libraries"] }));
+  };
   const [rootsOpen, setRootsOpen] = useState(false);
   return (
     <SettingsShell

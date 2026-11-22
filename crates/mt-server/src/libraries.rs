@@ -15,6 +15,7 @@ pub struct LibraryInfo {
     pub root_count: i64,
     pub roots: Vec<String>,
     pub level: String,
+    pub excludes: Vec<String>,
 }
 
 pub fn list(conn: &Connection) -> Result<Vec<LibraryInfo>, rusqlite::Error> {
@@ -38,6 +39,15 @@ pub fn list(conn: &Connection) -> Result<Vec<LibraryInfo>, rusqlite::Error> {
                 |r| r.get::<_, String>(0),
             )
             .unwrap_or_else(|_| "L1".into());
+        let excludes: Vec<String> = conn
+            .query_row(
+                "SELECT value FROM preference WHERE key=?1",
+                params![format!("lib_excludes_{id}")],
+                |r| r.get::<_, String>(0),
+            )
+            .ok()
+            .and_then(|v| serde_json::from_str::<Vec<String>>(&v).ok())
+            .unwrap_or_default();
         let roots: Vec<String> = conn
             .prepare("SELECT path FROM library_root WHERE library_id=?1 ORDER BY id")?
             .query_map(params![id], |r| r.get::<_, String>(0))?
@@ -52,6 +62,7 @@ pub fn list(conn: &Connection) -> Result<Vec<LibraryInfo>, rusqlite::Error> {
             root_count,
             roots,
             level,
+            excludes,
         });
     }
     Ok(out)
@@ -97,6 +108,21 @@ pub fn set_level(conn: &Connection, id: i64, level: &str) -> Result<(), rusqlite
         "INSERT INTO preference (key, value, updated_at) VALUES (?1, ?2, unixepoch())
          ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
         params![format!("lib_level_{id}"), level],
+    )?;
+    Ok(())
+}
+
+/// 每库排除目录（相对路径），存 preference 的 JSON 数组。
+pub fn set_excludes(
+    conn: &Connection,
+    id: i64,
+    excludes: &[String],
+) -> Result<(), rusqlite::Error> {
+    let json = serde_json::to_string(excludes).unwrap_or_else(|_| "[]".into());
+    conn.execute(
+        "INSERT INTO preference (key, value, updated_at) VALUES (?1, ?2, unixepoch())
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+        params![format!("lib_excludes_{id}"), json],
     )?;
     Ok(())
 }

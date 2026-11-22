@@ -169,11 +169,13 @@ pub fn export_m3u(conn: &Connection) -> rusqlite::Result<String> {
 
 /// .mtlib：库级打包（策略 + 根 + 歌单骨架），无损 JSON 容器。
 pub fn export_mtlib(conn: &Connection) -> anyhow::Result<String> {
-    let libs: Vec<(i64, String, String, String)> = {
+    let libs: Vec<(i64, String, String, String, String)> = {
         let mut stmt = conn.prepare(
-            "SELECT l.id, l.name, l.base_dir, COALESCE((SELECT value FROM preference WHERE key='lib_level_'||l.id), 'L1') FROM library l ORDER BY l.id"
+            "SELECT l.id, l.name, l.base_dir, COALESCE((SELECT value FROM preference WHERE key='lib_level_'||l.id), 'L1'), COALESCE((SELECT value FROM preference WHERE key='lib_excludes_'||l.id), '[]') FROM library l ORDER BY l.id"
         )?;
-        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })?;
         rows.collect::<Result<_, _>>()?
     };
     #[derive(Serialize)]
@@ -183,15 +185,17 @@ pub fn export_mtlib(conn: &Connection) -> anyhow::Result<String> {
         base_dir: String,
         roots: Vec<String>,
         level: String,
+        excludes: Vec<String>,
     }
     let libs: Vec<Lib> = libs
         .into_iter()
-        .map(|(id, name, base_dir, level)| Lib {
+        .map(|(id, name, base_dir, level, excludes)| Lib {
             id,
             name,
             roots: vec![base_dir.clone()],
             base_dir,
             level,
+            excludes: serde_json::from_str(&excludes).unwrap_or_default(),
         })
         .collect();
     #[derive(Serialize)]
@@ -520,6 +524,8 @@ struct MtlibLib {
     roots: Vec<String>,
     #[serde(default = "default_level")]
     level: String,
+    #[serde(default)]
+    excludes: Vec<String>,
 }
 
 fn default_level() -> String {
@@ -527,7 +533,7 @@ fn default_level() -> String {
 }
 
 /// 解析 .mtlib（换机用的库定义包）：只取库名与根，不触碰音乐文件。
-pub fn parse_mtlib(content: &str) -> anyhow::Result<Vec<(String, String, String)>> {
+pub fn parse_mtlib(content: &str) -> anyhow::Result<Vec<(String, String, String, Vec<String>)>> {
     let b: MtlibBundle = serde_json::from_str(content)?;
     if b.app != "music-tagger" {
         anyhow::bail!("不是 Music Shelf 导出的 .mtlib 文件");
@@ -535,7 +541,7 @@ pub fn parse_mtlib(content: &str) -> anyhow::Result<Vec<(String, String, String)
     if b.version != 1 {
         anyhow::bail!("不支持的 .mtlib 版本：{}", b.version);
     }
-    let mut out: Vec<(String, String, String)> = Vec::new();
+    let mut out: Vec<(String, String, String, Vec<String>)> = Vec::new();
     for l in b.libraries {
         let name = l.name.trim().to_string();
         let base = l.base_dir.trim().to_string();
@@ -547,10 +553,16 @@ pub fn parse_mtlib(content: &str) -> anyhow::Result<Vec<(String, String, String)
         if name.is_empty() || base.is_empty() {
             continue;
         }
-        if out.iter().any(|(n, _, _)| n == &name) {
+        if out.iter().any(|(n, _, _, _)| n == &name) {
             continue;
         }
-        out.push((name, base, level));
+        let excludes: Vec<String> = l
+            .excludes
+            .into_iter()
+            .map(|e| e.trim().to_string())
+            .filter(|e| !e.is_empty())
+            .collect();
+        out.push((name, base, level, excludes));
     }
     if out.is_empty() {
         anyhow::bail!(".mtlib 里没有可导入的库");
