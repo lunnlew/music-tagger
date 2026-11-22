@@ -750,7 +750,8 @@ async fn api_scrape_recheck(State(st): State<AppState>) -> Response {
              JOIN fingerprint f ON f.track_id = t.id AND f.kind = 'chromaprint'
              WHERE NOT EXISTS (
                  SELECT 1 FROM preference p
-                 WHERE p.key = 'scrape.prop.' || t.id AND p.value NOT LIKE '%\\"proposals\\":[]%'
+                 WHERE p.key = 'scrape.prop.' || t.id
+                   AND COALESCE(json_extract(p.value, '$.ok'), 0) = 1
              )
              ORDER BY t.id LIMIT 200",
         ) {
@@ -781,8 +782,12 @@ async fn api_scrape_recheck(State(st): State<AppState>) -> Response {
         for track_id in todo {
             let status: String = {
                 let Ok(conn) = db0.lock() else { break };
-                conn.query_row("SELECT status FROM job WHERE id = ?1", params![job_id], |r| r.get(0))
-                    .unwrap_or_else(|_| "running".into())
+                conn.query_row(
+                    "SELECT status FROM job WHERE id = ?1",
+                    params![job_id],
+                    |r| r.get(0),
+                )
+                .unwrap_or_else(|_| "running".into())
             };
             if status != "running" {
                 break;
@@ -828,7 +833,8 @@ async fn api_scrape_recheck(State(st): State<AppState>) -> Response {
         }
         tracing::info!(job_id, done, "scrape-recheck finished");
     });
-    Json(serde_json::json!({ "ok": true, "queued": total, "job": "scrape-recheck" })).into_response()
+    Json(serde_json::json!({ "ok": true, "queued": total, "job": "scrape-recheck" }))
+        .into_response()
 }
 
 /// 批量接受建议：交给后台任务跑，避免几百首时同步请求超时。
@@ -840,7 +846,7 @@ async fn api_scrape_apply_all(State(st): State<AppState>) -> Response {
     let total: i64 = {
         let conn = st.db.lock().unwrap();
         conn.query_row(
-            "SELECT count(*) FROM preference WHERE key LIKE 'scrape.prop.%' AND value NOT LIKE '%\"proposals\":[]%'",
+            "SELECT count(*) FROM preference WHERE key LIKE 'scrape.prop.%' AND json_array_length(value, '$.proposals') > 0",
             [],
             |r| r.get(0),
         )
@@ -880,7 +886,7 @@ async fn api_scrape_apply_all(State(st): State<AppState>) -> Response {
                 if st == "running" {
                     if let Ok(mut stmt) = conn.prepare(
                         "SELECT key, value FROM preference
-                         WHERE key LIKE 'scrape.prop.%' AND value NOT LIKE '%\"proposals\":[]%'
+                         WHERE key LIKE 'scrape.prop.%' AND json_array_length(value, '$.proposals') > 0
                          ORDER BY key LIMIT 1",
                     ) {
                         if let Ok(rows) = stmt
@@ -1067,7 +1073,7 @@ async fn api_scrape_state(State(st): State<AppState>) -> Response {
         .unwrap_or(0);
     let with_props: i64 = conn
         .query_row(
-            "SELECT count(*) FROM preference WHERE key LIKE 'scrape.prop.%' AND value NOT LIKE '%\"proposals\":[]%'",
+            "SELECT count(*) FROM preference WHERE key LIKE 'scrape.prop.%' AND json_array_length(value, '$.proposals') > 0",
             [],
             |r| r.get(0),
         )

@@ -90,6 +90,29 @@ export function ScrapePage() {
     }
   };
 
+  const onRecheckAll = async () => {
+    const go = await confirmDialog({
+      title: "重查此前没匹配到的曲目？",
+      body:
+        "会忽略 AcoustID 本地缓存（含「没匹配到」的 7 天缓存）重新查询，并在后台逐首执行。" +
+        "已有建议或已处理的曲目不会重复查询。",
+      okText: "开始重查",
+    });
+    if (!go) return;
+    try {
+      const r = await scrapeApi.recheckAll();
+      setMsg(
+        r.queued === 0
+          ? "没有需要重查的曲目"
+          : `已入队 ${r.queued} 首，后台重查中；结果会作为新建议出现在列表里`,
+      );
+      setTimeout(() => void qc.invalidateQueries({ queryKey: ["scrape-proposals"] }), 6000);
+      setTimeout(() => void qc.invalidateQueries({ queryKey: ["scrape-proposals"] }), 20000);
+    } catch (e) {
+      setMsg(e instanceof ApiError ? `重查入队失败：HTTP ${e.status}` : "重查入队失败：后端不可达");
+    }
+  };
+
   const recheck = async (trackId: number) => {
     setBusy(trackId);
     try {
@@ -116,6 +139,9 @@ export function ScrapePage() {
         <div className="spacer" />
         <button className="btn btn-ghost" onClick={() => void q.refetch()}>
           {t("刷新", lang)}
+        </button>
+        <button className="btn btn-ghost" onClick={() => void onRecheckAll()}>
+          {t("重查无匹配", lang)}
         </button>
         <button className="btn btn-primary" disabled={items.length === 0} onClick={() => void acceptAll()}>
           {t("全部接受", lang)}

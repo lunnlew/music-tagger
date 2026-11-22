@@ -595,6 +595,9 @@ export const scrapeApi = {
   /** 后台批量接受：入队后由服务端逐首写入，进度见任务中心 */
   applyAll: () =>
     api<{ ok: boolean; queued: number; note?: string }>("/api/scrape/apply-all", { method: "POST" }),
+  /** 后台批量强制重查：把此前没匹配到的曲目忽略缓存再查一遍 */
+  recheckAll: () =>
+    api<{ ok: boolean; queued: number; note?: string }>("/api/scrape/recheck", { method: "POST" }),
   /** 忽略某首的建议（只删建议，不改标签） */
   dismiss: (trackId: number) =>
     api<{ ok: boolean }>("/api/scrape/dismiss", {
