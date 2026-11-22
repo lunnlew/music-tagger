@@ -3512,7 +3512,6 @@ pub async fn run_server(
             }
             let mut job_id: Option<i64> = None;
             loop {
-                tracing::info!("fp loop tick");
                 if !stage_allows("fp") {
                     std::thread::sleep(std::time::Duration::from_secs(5));
                     continue;
@@ -3529,7 +3528,6 @@ pub async fn run_server(
                         }
                     };
                     let scope = scope_prefix(&conn);
-                    tracing::info!("fp claim begin scope=[{}]", scope);
                     let claimed: Vec<i64> = {
                         let mut out = Vec::new();
                         if let Ok(mut stmt) = conn.prepare(
