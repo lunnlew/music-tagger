@@ -942,7 +942,7 @@ async fn api_scrape_apply_all(State(st): State<AppState>) -> Response {
         let mut done = 0i64;
         loop {
             // 暂停/取消：读 job 状态
-            let (status, keys): (String, Vec<(String, String)>) = {
+            let (status, keys): (String, Vec<(i64, String)>) = {
                 let Ok(conn) = db.lock() else { break };
                 let st = conn
                     .query_row(
@@ -959,7 +959,7 @@ async fn api_scrape_apply_all(State(st): State<AppState>) -> Response {
                          ORDER BY score DESC LIMIT 1",
                     )
                     && let Ok(rows) =
-                        stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                        stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
                 {
                     list = rows.filter_map(Result::ok).collect();
                 }
@@ -969,16 +969,13 @@ async fn api_scrape_apply_all(State(st): State<AppState>) -> Response {
                 tracing::info!(job_id, status = %status, "scrape-apply stopped");
                 break;
             }
-            let Some((key, value)) = keys.into_iter().next() else {
+            let Some((track_id, value)) = keys.into_iter().next() else {
                 let Ok(conn) = db.lock() else { break };
                 let _ = conn.execute(
                     "UPDATE job SET status = 'done', heartbeat_at = unixepoch() WHERE id = ?1",
                     params![job_id],
                 );
                 break;
-            };
-            let Some(track_id) = key.rsplit('.').next().and_then(|v| v.parse::<i64>().ok()) else {
-                continue;
             };
             let changes: Vec<mt_api::FieldChangeDto> =
                 serde_json::from_str::<serde_json::Value>(&value)
@@ -1028,9 +1025,11 @@ async fn api_scrape_apply_all(State(st): State<AppState>) -> Response {
                 })
                 .to_string();
                 let _ = conn.execute(
-                    "UPDATE preference SET value = ?2, updated_at = unixepoch() WHERE key = ?1",
-                    params![key, marker],
+                    "UPDATE scrape_proposal SET status = 'applied', updated_at = unixepoch()
+                     WHERE track_id = ?1",
+                    params![track_id],
                 );
+                let _ = marker;
                 let _ = conn.execute(
                     "UPDATE job SET progress = ?2, heartbeat_at = unixepoch() WHERE id = ?1",
                     params![job_id, done],
