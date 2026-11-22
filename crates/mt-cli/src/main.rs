@@ -82,7 +82,10 @@ fn main() -> anyhow::Result<()> {
                     events += 1;
                 }
             }
-            println!("watched={}s events={} (idle cost: no tree walk)", seconds, events);
+            println!(
+                "watched={}s events={} (idle cost: no tree walk)",
+                seconds, events
+            );
         }
         Cmd::Tags { dir, sample } => {
             // 边遍历边取前 sample 个音频（避免先全量扫 10 万文件）

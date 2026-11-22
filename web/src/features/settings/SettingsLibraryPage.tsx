@@ -1,10 +1,12 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { RootsDialog } from "../../components/RootsDialog";
+import { useLibrary } from "../../state/library";
 import { SettingsShell } from "../../components/SettingsShell";
 
 /** 库与根设置（对照 design/settings-library.html）。 */
 export function SettingsLibraryPage() {
+  const { current } = useLibrary();
   const [rootsOpen, setRootsOpen] = useState(false);
   return (
     <SettingsShell
@@ -124,7 +126,7 @@ export function SettingsLibraryPage() {
           <Link className="btn btn-ghost" to="/import" style={{ textDecoration: "none" }}>导入…</Link>
         </div>
       </div>
-      <RootsDialog open={rootsOpen} onClose={() => setRootsOpen(false)} />
+      <RootsDialog open={rootsOpen} onClose={() => setRootsOpen(false)} libraryId={current.id} />
     </SettingsShell>
   );
 }

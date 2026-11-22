@@ -31,7 +31,7 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
 export class ApiError extends Error {
   constructor(
     public status: number,
-    body: string,
+    public body: string,
   ) {
     super(`API ${status}: ${body.slice(0, 200)}`);
     this.name = "ApiError";
@@ -85,6 +85,14 @@ export interface DuplicateGroup {
   total_bytes: number;
   paths: string[];
 }
+
+export const rootsApi = {
+  add: (libraryId: number, path: string) =>
+    api<void>(`/api/libraries/${libraryId}/roots`, {
+      method: "POST",
+      body: JSON.stringify({ path }),
+    }),
+};
 
 export const duplicatesApi = {
   get: () =>

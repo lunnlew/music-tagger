@@ -1,7 +1,17 @@
 import { useState } from "react";
+import { ApiError, rootsApi } from "../api/client";
 
 /** 添加根目录对话框（T48）：设计稿的按钮是静态的，交互按 tokens 自建。 */
-export function RootsDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+export function RootsDialog({
+  open,
+  onClose,
+  libraryId,
+}: {
+  open: boolean;
+  onClose: () => void;
+  /** 有值时走后端校验（嵌套根会被 409 拒绝） */
+  libraryId?: number;
+}) {
   const [path, setPath] = useState("\\\\nas\\music2");
   const [roots, setRoots] = useState<string[]>(() => {
     try {
@@ -11,10 +21,17 @@ export function RootsDialog({ open, onClose }: { open: boolean; onClose: () => v
     }
   });
   const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
 
+  // 所有 hooks 必须在早退之前（否则 open 翻转会触发 Hooks 数量变化）
   if (!open) return null;
 
-  const add = () => {
+  const commit = (p: string) => {
+    const next = [...roots, p];
+    setRoots(next);
+    localStorage.setItem("mt.roots", JSON.stringify(next));
+  };
+  const add = async () => {
     const p = path.trim();
     if (!p) {
       setErr("根目录不能为空");
@@ -24,9 +41,33 @@ export function RootsDialog({ open, onClose }: { open: boolean; onClose: () => v
       setErr("这个根目录已经添加过了");
       return;
     }
-    const next = [...roots, p];
-    setRoots(next);
-    localStorage.setItem("mt.roots", JSON.stringify(next));
+    if (libraryId !== undefined) {
+      setBusy(true);
+      try {
+        await rootsApi.add(libraryId, p);
+        commit(p);
+        setErr("");
+      } catch (e) {
+        if (e instanceof ApiError) {
+          // 后端明确拒绝（如嵌套根）→ 展示服务端文案，不落本机
+          let msg = `添加失败（HTTP ${e.status}）`;
+          try {
+            msg = (JSON.parse(e.body) as { message?: string }).message ?? msg;
+          } catch {
+            /* 非 JSON 错误体 */
+          }
+          setErr(msg);
+        } else {
+          // 网络层失败：开发态降级为本机保存
+          commit(p);
+          setErr("后端不可达，已仅保存到本机");
+        }
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+    commit(p);
     setErr("");
   };
 
@@ -59,8 +100,8 @@ export function RootsDialog({ open, onClose }: { open: boolean; onClose: () => v
         </div>
         {err && <div className="err-banner" style={{ marginTop: 8 }}>{err}</div>}
         <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
-          <button className="btn btn-primary" onClick={add}>
-            添加
+          <button className="btn btn-primary" onClick={() => void add()} disabled={busy}>
+            {busy ? "添加中…" : "添加"}
           </button>
           <button className="btn btn-ghost" onClick={onClose}>
             完成

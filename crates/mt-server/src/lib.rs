@@ -7,6 +7,7 @@ mod automation;
 mod duplicates;
 mod io;
 mod jobs;
+mod libraries;
 mod library_rules;
 mod locks;
 mod notify;
@@ -34,8 +35,10 @@ pub use auth::{Auth, AuthError};
 pub use automation::{
     AutomationSnapshot, force_suspend, record_manual_check, record_sample, state_after,
 };
+pub use duplicates::{DuplicateGroup, groups as duplicate_groups};
 pub use io::{CsvImportReq, ExportFormat, plan_import};
 pub use jobs::{JobCtl, JobError, JobHub};
+pub use libraries::{LibraryInfo, create as library_create, list as library_list};
 pub use library_rules::{cross_lib_write_allowed, validate_root};
 pub use locks::{
     LockKind, LockRow, LockScope, acquire, can_release, disk_headroom_ok, effective_locks,
@@ -426,6 +429,37 @@ async fn api_add_root(
     }
 }
 
+#[derive(Debug, Deserialize)]
+struct CreateLibraryReq {
+    name: String,
+    base_dir: String,
+}
+
+async fn api_list_libraries(State(st): State<AppState>) -> Response {
+    let conn = st.db.lock().unwrap();
+    match libraries::list(&conn) {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+async fn api_create_library(
+    State(st): State<AppState>,
+    Json(req): Json<CreateLibraryReq>,
+) -> Response {
+    if st.read_only {
+        return api_err(StatusCode::FORBIDDEN, 3, "当前为只读模式，拒绝创建库");
+    }
+    if req.name.trim().is_empty() || req.base_dir.trim().is_empty() {
+        return api_err(StatusCode::BAD_REQUEST, 2, "库名与目录必填");
+    }
+    let conn = st.db.lock().unwrap();
+    match libraries::create(&conn, req.name.trim(), req.base_dir.trim()) {
+        Ok(id) => (StatusCode::CREATED, Json(serde_json::json!({ "id": id }))).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
 async fn api_patches(
     State(st): State<AppState>,
     Json(req): Json<mt_api::PatchRequest>,
@@ -540,6 +574,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/notifications/{id}/read", post(api_read_notification))
         .route("/api/trash", get(api_list_trash))
         .route("/api/libraries/{id}/roots", post(api_add_root))
+        .route(
+            "/api/libraries",
+            get(api_list_libraries).post(api_create_library),
+        )
         .route("/api/patches", post(api_patches))
         .route("/api/organize/plan", post(api_organize_plan))
         .route("/api/organize/apply", post(api_organize_apply))
@@ -956,6 +994,64 @@ mod tests {
             .unwrap();
         assert_eq!(post_no_origin.status(), StatusCode::FORBIDDEN);
 
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[tokio::test]
+    async fn libraries_create_list_and_nested_root_rejected() {
+        let d = std::env::current_dir()
+            .unwrap()
+            .join("target/tmp-test/mt-libs-http");
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let st = state(&d, Auth::new(Some("t".into()), None, false));
+        let app = router(st);
+        let create = app
+            .clone()
+            .oneshot(
+                HttpRequest::post("/api/libraries")
+                    .header("authorization", "Bearer t")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(
+                        r#"{"name":"古典","base_dir":"D:/Music/Classical"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(create.status(), StatusCode::CREATED);
+        let listed = app
+            .clone()
+            .oneshot(
+                HttpRequest::get("/api/libraries")
+                    .header("authorization", "Bearer t")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(listed.status(), StatusCode::OK);
+
+        // 创建库时 base_dir 已自动登记为根；再验证父/子目录都被拒
+        let cases = [
+            ("D:/Music", StatusCode::CONFLICT),
+            ("E:/Other", StatusCode::NO_CONTENT),
+            ("E:/Other/sub", StatusCode::CONFLICT),
+        ];
+        for (path, want) in cases {
+            let resp = app
+                .clone()
+                .oneshot(
+                    HttpRequest::post("/api/libraries/1/roots")
+                        .header("authorization", "Bearer t")
+                        .header("content-type", "application/json")
+                        .body(axum::body::Body::from(format!(r#"{{"path":"{path}"}}"#)))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), want, "根 {path}");
+        }
         let _ = std::fs::remove_dir_all(d);
     }
 }

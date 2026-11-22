@@ -1,0 +1,15 @@
+﻿{
+  "task": "T48 多库后端 + 嵌套根提示",
+  "backend": {
+    "create_library": 201,
+    "list": "[{\"id\":1,\"name\":\"古典\",\"root_count\":1,...}]",
+    "nested_parent_root": "409 {\"code\":2,\"message\":\"D:/Music 包含了已注册根 D:/Music/Classical，嵌套根会被拒\"}",
+    "new_root": 204
+  },
+  "ui": {
+    "dialog_opens": true,
+    "after_submit": "err banner 显示同一句服务端文案；本机根列表未新增（后端明确拒绝不落本机）"
+  },
+  "bug_fixed": "RootsDialog 的 busy useState 写在 if(!open) return null 之后 → 打开时 Hooks 数量变化导致 React 整树崩（Uncaught: Rendered more hooks than during the previous render）",
+  "fidelity": "settings-library compare_design 0.0%"
+}
