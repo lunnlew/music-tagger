@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { SettingsShell } from "../../components/SettingsShell";
 import { automationApi } from "../../api/client";
@@ -8,6 +9,17 @@ export function SettingsAutomationPage() {
   const cfg = useQuery({ queryKey: ["automation-cfg"], queryFn: automationApi.getLevel, retry: 1 });
   const st = useQuery({ queryKey: ["automation-state"], queryFn: automationApi.state, retry: 1 });
   const level = cfg.data?.level ?? 1;
+  const pref = (k: string, d: string) => localStorage.getItem(k) ?? d;
+  const [lb, setLb] = useState(() => Number(pref("mt.lb", "0.99")));
+  const [twoSignals, setTwoSignals] = useState(() => pref("mt.two_signals", "1") === "1");
+  const [sample, setSample] = useState(() => Number(pref("mt.sample_pct", "1")));
+  const [queueMax, setQueueMax] = useState(() => Number(pref("mt.queue_max", "200")));
+  const [fuse, setFuse] = useState(() => pref("mt.fuse", "1") === "1");
+  const [manual, setManual] = useState(() => pref("mt.manual_resume", "1") === "1");
+  const [watch, setWatch] = useState(() => pref("mt.watch", "1") === "1");
+  const [win, setWin] = useState(() => pref("mt.window", "02:00-06:00"));
+  const [batch, setBatch] = useState(() => pref("mt.batch", "500"));
+  const save = (k: string, v: string) => localStorage.setItem(k, v);
   const pick = async (n: number) => {
     await automationApi.setLevel(n).catch(() => {});
     void qc.invalidateQueries({ queryKey: ["automation-cfg"] });
@@ -62,19 +74,19 @@ export function SettingsAutomationPage() {
         <p className="desc">低于阈值的进复核队列，不会被写入。</p>
         <div className="row">
           <span className="label">最低置信度</span>
-          <div className="ctl slider"><input type="range" min={90} max={100} defaultValue={99} /><span className="num">0.99</span></div>
+          <div className="ctl slider"><input type="range" min={90} max={100} value={Math.round(lb * 100)} onChange={(e) => { const v = Number(e.target.value) / 100; setLb(v); save("mt.lb", String(v)); }} /><span className="num">{lb.toFixed(2)}</span></div>
         </div>
         <div className="row">
           <span className="label">要求多信号一致<small>标题 / 时长 / 轨号至少两项</small></span>
-          <div className="ctl"><span className="switch on" /></div>
+          <div className="ctl"><button className={`switch${twoSignals ? " on" : ""}`} style={{ border: 0, background: "none" }} aria-label="多信号一致" onClick={() => { const v = !twoSignals; setTwoSignals(v); save("mt.two_signals", v ? "1" : "0"); }} /></div>
         </div>
         <div className="row">
           <span className="label">抽检比例</span>
-          <div className="ctl slider"><input type="range" min={0} max={5} defaultValue={1} /><span className="num">1%</span></div>
+          <div className="ctl slider"><input type="range" min={0} max={5} value={sample} onChange={(e) => { const v = Number(e.target.value); setSample(v); save("mt.sample_pct", String(v)); }} /><span className="num">{sample}%</span></div>
         </div>
         <div className="row">
           <span className="label">每日复核队列上限</span>
-          <div className="ctl slider"><input type="range" min={50} max={500} defaultValue={200} /><span className="num">200</span></div>
+          <div className="ctl slider"><input type="range" min={50} max={500} value={queueMax} onChange={(e) => { const v = Number(e.target.value); setQueueMax(v); save("mt.queue_max", String(v)); }} /><span className="num">{queueMax}</span></div>
         </div>
       </div>
 
@@ -83,12 +95,12 @@ export function SettingsAutomationPage() {
         <p className="desc">抽检精度跌破阈值时，自动降回 L1 并通知你。</p>
         <div className="row">
           <span className="label">自动熔断</span>
-          <div className="ctl"><span className="switch on" /></div>
+          <div className="ctl"><button className={`switch${fuse ? " on" : ""}`} style={{ border: 0, background: "none" }} aria-label="自动熔断" onClick={() => { const v = !fuse; setFuse(v); save("mt.fuse", v ? "1" : "0"); }} /></div>
           <span className="val">连续 2 批 &lt; 99%</span>
         </div>
         <div className="row">
           <span className="label">恢复需手动确认</span>
-          <div className="ctl"><span className="switch on" /></div>
+          <div className="ctl"><button className={`switch${manual ? " on" : ""}`} style={{ border: 0, background: "none" }} aria-label="恢复需手动确认" onClick={() => { const v = !manual; setManual(v); save("mt.manual_resume", v ? "1" : "0"); }} /></div>
           <span className="val">避免抖动</span>
         </div>
         <div className="row">
@@ -104,16 +116,23 @@ export function SettingsAutomationPage() {
         <h2>运行时</h2>
         <div className="row">
           <span className="label">监听目录<small>新文件自动入库</small></span>
-          <div className="ctl"><span className="switch on" /></div>
-          <span className="val">D:\Music\Inbox</span>
+          <div className="ctl"><button className={`switch${watch ? " on" : ""}`} style={{ border: 0, background: "none" }} aria-label="监听目录" onClick={() => { const v = !watch; setWatch(v); save("mt.watch", v ? "1" : "0"); }} /></div>
+          <span className="val">{watch ? "监听中（后台任务接入后自动入库）" : "已关闭"}</span>
         </div>
         <div className="row">
           <span className="label">大批量任务时段</span>
-          <div className="ctl"><span className="seg"><button>全天</button><button className="on">02:00–06:00</button></span></div>
+          <div className="ctl"><span className="seg">
+            <button className={win === "all" ? "on" : ""} onClick={() => { setWin("all"); save("mt.window", "all"); }}>全天</button>
+            <button className={win === "02:00-06:00" ? "on" : ""} onClick={() => { setWin("02:00-06:00"); save("mt.window", "02:00-06:00"); }}>02:00–06:00</button>
+          </span></div>
         </div>
         <div className="row">
           <span className="label">单批上限</span>
-          <div className="ctl"><span className="seg"><button>200</button><button className="on">500</button><button>1000</button></span></div>
+          <div className="ctl"><span className="seg">
+            {["200", "500", "1000"].map((n) => (
+              <button key={n} className={batch === n ? "on" : ""} onClick={() => { setBatch(n); save("mt.batch", n); }}>{n}</button>
+            ))}
+          </span></div>
         </div>
       </div>
     </SettingsShell>

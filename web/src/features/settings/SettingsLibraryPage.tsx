@@ -1,12 +1,22 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { RootsDialog } from "../../components/RootsDialog";
+import { useQuery } from "@tanstack/react-query";
 import { useLibrary } from "../../state/library";
+import { systemApi } from "../../api/client";
 import { SettingsShell } from "../../components/SettingsShell";
 
 /** 库与根设置（对照 design/settings-library.html）。 */
 export function SettingsLibraryPage() {
   const { current, libraries } = useLibrary();
+  const me = useQuery({ queryKey: ["me"], queryFn: systemApi.me, retry: 1 });
+  const [level, setLevel] = useState(() => localStorage.getItem(`mt.level-${current.id}`) ?? "L1");
+  const [excludes, setExcludes] = useState<string[]>(() => {
+    try { return JSON.parse(localStorage.getItem(`mt.excludes-${current.id}`) ?? "[]"); } catch { return []; }
+  });
+  const [notice, setNotice] = useState<string | null>(null);
+  const saveLevel = (v: string) => { setLevel(v); localStorage.setItem(`mt.level-${current.id}`, v); };
+  const saveExcludes = (list: string[]) => { setExcludes(list); localStorage.setItem(`mt.excludes-${current.id}`, JSON.stringify(list)); };
   const [rootsOpen, setRootsOpen] = useState(false);
   return (
     <SettingsShell
@@ -68,19 +78,40 @@ export function SettingsLibraryPage() {
         <h2>这个库的策略</h2>
         <div className="row">
           <span className="label">自动化级别</span>
-          <div className="ctl"><span className="seg"><button>L0</button><button className="on">L1</button><button>L2</button><button>L3</button></span></div>
-          <span className="val">只补空</span>
+          <div className="ctl"><span className="seg">
+            {["L0", "L1", "L2", "L3"].map((l) => (
+              <button key={l} className={level === l ? "on" : ""} onClick={() => saveLevel(l)}>{l}</button>
+            ))}
+          </span></div>
+          <span className="val">{level === "L0" ? "只建议" : level === "L1" ? "只补空" : level === "L2" ? "写入" : "归档"}</span>
         </div>
         <div className="row">
           <span className="label">只读<small>不允许任何写入</small></span>
-          <div className="ctl"><span className="switch" /></div>
+          <div className="ctl">
+            <button
+              className={`switch${me.data?.read_only ? " on" : ""}`}
+              style={{ border: 0, background: "none" }}
+              aria-label="只读"
+              onClick={() => setNotice(me.data?.read_only ? "服务端当前是只读模式（启动参数或音乐目录不可写），请在服务端配置里改" : "服务端可写；只读由启动参数控制，这里只显示状态")}
+            />
+          </div>
         </div>
+        {notice && <div className="side-note" style={{ marginTop: 6 }}>{notice}</div>}
         <div className="row">
           <span className="label">排除目录</span>
           <div className="ctl" style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-            <span className="chip">**/Classical/**</span>
-            <span className="chip">**/Podcasts/**</span>
-            <span className="chip">+ 添加</span>
+            {excludes.map((x) => (
+              <button key={x} className="chip" title="点击移除" onClick={() => saveExcludes(excludes.filter((e) => e !== x))}>{x} ×</button>
+            ))}
+            <button
+              className="chip"
+              onClick={() => {
+                const v = window.prompt("排除目录（支持通配，如 **/Classical/**）");
+                if (v) saveExcludes([...new Set([...excludes, v])]);
+              }}
+            >
+              + 添加
+            </button>
           </div>
         </div>
       </div>
