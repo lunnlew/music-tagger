@@ -162,7 +162,7 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
           ) : (
             <>
               <Btn variant="primary">应用 3 项到 11 首</Btn>
-              <a className="btn btn-ghost" href="#/track/1" style={{ textDecoration: "none" }}>
+              <a className="btn btn-ghost" href="/track/1" style={{ textDecoration: "none" }}>
                 打开单曲编辑
               </a>
             </>

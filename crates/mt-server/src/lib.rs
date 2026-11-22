@@ -408,6 +408,71 @@ async fn api_backup_cleanup(State(st): State<AppState>) -> Response {
     Json(serde_json::json!({ "removed": removed, "kept": files.len().min(7) })).into_response()
 }
 
+
+fn cover_file(data_dir: &Path, id: i64) -> std::path::PathBuf {
+    data_dir.join("covers").join(id.to_string())
+}
+
+async fn api_get_cover(State(st): State<AppState>, AxumPath(id): AxumPath<i64>) -> Response {
+    for ext in ["jpg", "png", "webp", "img"] {
+        let p = cover_file(&st.data_dir, id).with_extension(ext);
+        if let Ok(bytes) = tokio::fs::read(&p).await {
+            let ctype = match ext {
+                "png" => "image/png",
+                "webp" => "image/webp",
+                _ => "image/jpeg",
+            };
+            return ([(axum::http::header::CONTENT_TYPE, ctype)], bytes).into_response();
+        }
+    }
+    StatusCode::NOT_FOUND.into_response()
+}
+
+async fn api_put_cover(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<i64>,
+    headers: axum::http::HeaderMap,
+    body: Bytes,
+) -> Response {
+    if body.is_empty() {
+        return api_err(StatusCode::BAD_REQUEST, 2, "封面内容为空");
+    }
+    if body.len() > 8 * 1024 * 1024 {
+        return api_err(StatusCode::PAYLOAD_TOO_LARGE, 2, "封面超过 8MB");
+    }
+    let ext = match headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+    {
+        "image/png" => "png",
+        "image/webp" => "webp",
+        _ => "jpg",
+    };
+    let dir = st.data_dir.join("covers");
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string());
+    }
+    for old in ["jpg", "png", "webp"] {
+        let _ = std::fs::remove_file(cover_file(&st.data_dir, id).with_extension(old));
+    }
+    let path = cover_file(&st.data_dir, id).with_extension(ext);
+    match std::fs::write(&path, &body) {
+        Ok(()) => Json(serde_json::json!({ "ok": true, "bytes": body.len() })).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+async fn api_delete_cover(State(st): State<AppState>, AxumPath(id): AxumPath<i64>) -> Response {
+    let mut removed = false;
+    for ext in ["jpg", "png", "webp", "img"] {
+        if std::fs::remove_file(cover_file(&st.data_dir, id).with_extension(ext)).is_ok() {
+            removed = true;
+        }
+    }
+    Json(serde_json::json!({ "removed": removed })).into_response()
+}
+
 async fn api_import_apply(
     State(st): State<AppState>,
     Json(req): Json<io::CsvImportReq>,
@@ -1233,6 +1298,12 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/scan", post(api_scan))
         .route("/api/tracks/{id}/delete", post(api_delete_track))
+        .route(
+            "/api/tracks/{id}/cover",
+            get(api_get_cover)
+                .post(api_put_cover)
+                .delete(api_delete_cover),
+        )
         .route("/api/me", get(api_me))
         .route("/api/sources", get(api_sources_get).put(api_sources_put))
         .route("/api/match", post(api_match))

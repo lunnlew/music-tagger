@@ -42,7 +42,7 @@ export function LocksPage() {
   return (
     <>
       <Appbar>
-        <a className="btn btn-ghost" href="#/library" style={{ textDecoration: "none" }}>
+        <a className="btn btn-ghost" href="/library" style={{ textDecoration: "none" }}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
             <path d="m14 6-6 6 6 6" />
           </svg>
@@ -69,17 +69,17 @@ export function LocksPage() {
         <aside className="panel">
           <div className="side-scroll">
             <div className="side-title">范围</div>
-            <a className="nav-item active" href="#/locks" onClick={(e) => e.preventDefault()}>全部<span className="count">24</span></a>
-            <a className="nav-item" href="#/locks" onClick={(e) => e.preventDefault()}>库<span className="count">1</span></a>
-            <a className="nav-item" href="#/locks" onClick={(e) => e.preventDefault()}>目录<span className="count">6</span></a>
-            <a className="nav-item" href="#/locks" onClick={(e) => e.preventDefault()}>专辑<span className="count">9</span></a>
-            <a className="nav-item" href="#/locks" onClick={(e) => e.preventDefault()}>曲目<span className="count">7</span></a>
-            <a className="nav-item" href="#/locks" onClick={(e) => e.preventDefault()}>字段<span className="count">1</span></a>
+            <a className="nav-item active" href="/locks" onClick={(e) => e.preventDefault()}>全部<span className="count">24</span></a>
+            <a className="nav-item" href="/locks" onClick={(e) => e.preventDefault()}>库<span className="count">1</span></a>
+            <a className="nav-item" href="/locks" onClick={(e) => e.preventDefault()}>目录<span className="count">6</span></a>
+            <a className="nav-item" href="/locks" onClick={(e) => e.preventDefault()}>专辑<span className="count">9</span></a>
+            <a className="nav-item" href="/locks" onClick={(e) => e.preventDefault()}>曲目<span className="count">7</span></a>
+            <a className="nav-item" href="/locks" onClick={(e) => e.preventDefault()}>字段<span className="count">1</span></a>
             <div className="side-divider" />
             <div className="side-title">类型</div>
-            <a className="nav-item" href="#/locks" onClick={(e) => e.preventDefault()}>只读<span className="count">18</span></a>
-            <a className="nav-item" href="#/locks" onClick={(e) => e.preventDefault()}>禁止移动<span className="count">4</span></a>
-            <a className="nav-item" href="#/locks" onClick={(e) => e.preventDefault()}>禁止覆盖<span className="count">2</span></a>
+            <a className="nav-item" href="/locks" onClick={(e) => e.preventDefault()}>只读<span className="count">18</span></a>
+            <a className="nav-item" href="/locks" onClick={(e) => e.preventDefault()}>禁止移动<span className="count">4</span></a>
+            <a className="nav-item" href="/locks" onClick={(e) => e.preventDefault()}>禁止覆盖<span className="count">2</span></a>
           </div>
         </aside>
 
@@ -141,7 +141,7 @@ export function LocksPage() {
             <span className="hide-sm">锁的增删都会进操作记录</span>
           </>
         }
-        right={<a className="link" href="#/settings-library">库设置 →</a>}
+        right={<a className="link" href="/settings-library">库设置 →</a>}
       />
     </>
   );

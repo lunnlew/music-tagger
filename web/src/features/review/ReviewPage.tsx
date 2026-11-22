@@ -78,7 +78,7 @@ export function ReviewPage() {
   return (
     <>
       <Appbar>
-        <a className="btn btn-ghost" href="#/library" style={{ textDecoration: "none" }}>
+        <a className="btn btn-ghost" href="/library" style={{ textDecoration: "none" }}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
             <path d="m14 6-6 6 6 6" />
           </svg>
@@ -123,7 +123,7 @@ export function ReviewPage() {
             {QUEUE.map(([sev, title, n, meta], i) => (
               <a
                 className={`queue-item${i === idx ? " active" : ""}`}
-                href="#/review"
+                href="/review"
                 key={title}
                 onClick={(e) => {
                   e.preventDefault();
@@ -266,7 +266,7 @@ export function ReviewPage() {
             <span>{last || "今日已处理 34 张 · 命中率 72%"}</span>
           </>
         }
-        right={<a className="link" href="#/jobs">任务中心 →</a>}
+        right={<a className="link" href="/jobs">任务中心 →</a>}
       />
     </>
   );

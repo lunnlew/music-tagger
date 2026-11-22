@@ -70,7 +70,7 @@ export function EncodingPage() {
   return (
     <>
       <Appbar>
-        <a className="btn btn-ghost" href="#/library" style={{ textDecoration: "none" }}>
+        <a className="btn btn-ghost" href="/library" style={{ textDecoration: "none" }}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
             <path d="m14 6-6 6 6 6" />
           </svg>
@@ -135,13 +135,13 @@ export function EncodingPage() {
 
             <div className="side-divider" />
             <div className="side-title">筛选</div>
-            <a className="nav-item active" href="#/encoding" onClick={(e) => e.preventDefault()}>
+            <a className="nav-item active" href="/encoding" onClick={(e) => e.preventDefault()}>
               全部<span className="count">{rows.length}</span>
             </a>
-            <a className="nav-item" href="#/encoding" onClick={(e) => e.preventDefault()}>
+            <a className="nav-item" href="/encoding" onClick={(e) => e.preventDefault()}>
               高置信<span className="count">{repairRows.length}</span>
             </a>
-            <a className="nav-item warn" href="#/encoding" onClick={(e) => e.preventDefault()}>
+            <a className="nav-item warn" href="/encoding" onClick={(e) => e.preventDefault()}>
               待确认<span className="count">{ambiguous}</span>
             </a>
           </div>
@@ -236,7 +236,7 @@ export function EncodingPage() {
             </span>
           </>
         }
-        right={<a className="link" href="#/jobs">任务中心 →</a>}
+        right={<a className="link" href="/jobs">任务中心 →</a>}
       />
     </>
   );

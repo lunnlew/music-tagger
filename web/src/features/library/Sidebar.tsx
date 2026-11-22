@@ -124,7 +124,7 @@ export function Sidebar({ stats }: { stats?: LibraryStats }) {
 
         <div className="side-divider" />
 
-        <NavItem icon={<path d="M4 5h16M4 12h16M4 19h16" />} label="任务中心" count="—" />
+        <NavItem icon={<path d="M4 5h16M4 12h16M4 19h16" />} label="任务中心" count="—" to="/jobs" />
         <NavItem
           icon={<><path d="M3 12a9 9 0 1 0 3-6.7" /><path d="M3 5v5h5" /><path d="M12 8v4l3 2" /></>}
           label="历史版本"

@@ -56,7 +56,7 @@ export function OrganizePage() {
   return (
     <>
       <Appbar>
-        <a className="btn btn-ghost" href="#/library" style={{ textDecoration: "none" }}>
+        <a className="btn btn-ghost" href="/library" style={{ textDecoration: "none" }}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
             <path d="m14 6-6 6 6 6" />
           </svg>
@@ -245,7 +245,7 @@ export function OrganizePage() {
             <span className="hide-sm">{msg ?? "目标库：主库 · D:\\Music"}</span>
           </>
         }
-        right={<a className="link" href="#/jobs">任务中心 →</a>}
+        right={<a className="link" href="/jobs">任务中心 →</a>}
       />
     </>
   );

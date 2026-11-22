@@ -227,7 +227,7 @@ export function LibraryPage() {
             <span style={live ? { display: "none" } : undefined}>上次同步 15:02</span>
           </>
         }
-        right={<a className="link" href="#/jobs">任务中心 →</a>}
+        right={<a className="link" href="/jobs">任务中心 →</a>}
       />
     </>
   );

@@ -53,7 +53,7 @@ export function DuplicatesPage() {
   return (
     <>
       <Appbar>
-        <a className="btn btn-ghost" href="#/library" style={{ textDecoration: "none" }}>
+        <a className="btn btn-ghost" href="/library" style={{ textDecoration: "none" }}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
             <path d="m14 6-6 6 6 6" />
           </svg>
@@ -74,7 +74,7 @@ export function DuplicatesPage() {
           <div className="side-scroll">
             <div className="side-title">重复组</div>
             {side.map(([name, n], i) => (
-              <a className={`nav-item${i === sel ? " active" : ""}`} href="#/duplicates" key={`${name}-${i}`} onClick={(e) => { e.preventDefault(); setSel(i); }}>
+              <a className={`nav-item${i === sel ? " active" : ""}`} href="/duplicates" key={`${name}-${i}`} onClick={(e) => { e.preventDefault(); setSel(i); }}>
                 {name}
                 <span className="count">{n}</span>
               </a>
@@ -165,7 +165,7 @@ export function DuplicatesPage() {
             <span className="hide-sm">按指纹判定，不看文件名</span>
           </>
         }
-        right={<a className="link" href="#/trash">回收区 →</a>}
+        right={<a className="link" href="/trash">回收区 →</a>}
       />
     </>
   );

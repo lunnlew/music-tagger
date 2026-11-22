@@ -13,7 +13,7 @@ export function OfflineBanner() {
       <span>
         <b>{current.name}</b> 当前离线，只读浏览；{current.offlineNote ?? "索引暂时保留"}
       </span>
-      <a className="link" href="#/settings-library">
+      <a className="link" href="/settings-library">
         查看根目录
       </a>
     </div>

@@ -41,7 +41,7 @@ export function ExportPage() {
   return (
     <>
       <Appbar>
-        <a className="btn btn-ghost" href="#/settings-library" style={{ textDecoration: "none" }}>
+        <a className="btn btn-ghost" href="/settings-library" style={{ textDecoration: "none" }}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
             <path d="m14 6-6 6 6 6" />
           </svg>
@@ -187,7 +187,7 @@ export function ExportPage() {
             <span className="hide-sm">文件写入后自动打开所在目录</span>
           </>
         }
-        right={<a className="link" href="#/import">导入 →</a>}
+        right={<a className="link" href="/import">导入 →</a>}
       />
     </>
   );

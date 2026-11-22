@@ -45,7 +45,7 @@ export function LibrarySwitcher() {
             </button>
           ))}
           <div className="lib-menu-foot">
-            <a className="link" href="#/settings-library">
+            <a className="link" href="/settings-library">
               管理库与根目录 →
             </a>
           </div>

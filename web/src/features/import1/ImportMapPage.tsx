@@ -17,7 +17,7 @@ export function ImportMapPage() {
   return (
     <>
       <Appbar>
-        <a className="btn btn-ghost" href="#/import" style={{ textDecoration: "none" }}>
+        <a className="btn btn-ghost" href="/import" style={{ textDecoration: "none" }}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
             <path d="m14 6-6 6 6 6" />
           </svg>
@@ -31,7 +31,7 @@ export function ImportMapPage() {
         </span>
         <div className="spacer" />
         <button className="btn btn-ghost hide-mobile">返回</button>
-        <a className="btn btn-primary" href="#/import" style={{ textDecoration: "none" }}>
+        <a className="btn btn-primary" href="/import" style={{ textDecoration: "none" }}>
           识别 2,204 行 →
         </a>
       </Appbar>
@@ -110,14 +110,14 @@ export function ImportMapPage() {
           </div>
 
           <div className="actions" style={{ padding: "0 12px", marginTop: 14 }}>
-            <a className="btn btn-primary" href="#/import" style={{ textDecoration: "none" }}>继续 →</a>
+            <a className="btn btn-primary" href="/import" style={{ textDecoration: "none" }}>继续 →</a>
           </div>
         </aside>
       </div>
 
       <Statusbar
         left={<span>第 2 步 / 共 4 步</span>}
-        right={<a className="link" href="#/import">返回导入 →</a>}
+        right={<a className="link" href="/import">返回导入 →</a>}
       />
     </>
   );

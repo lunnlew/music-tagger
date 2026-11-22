@@ -71,7 +71,7 @@ export function JobsPage() {
   return (
     <>
       <Appbar>
-        <a className="btn btn-ghost" href="#/library" style={{ textDecoration: "none" }}>
+        <a className="btn btn-ghost" href="/library" style={{ textDecoration: "none" }}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
             <path d="m14 6-6 6 6 6" />
           </svg>
@@ -110,7 +110,7 @@ export function JobsPage() {
             {side.map(([tt, tm, w, cls], i) => (
               <a
                 className={`task-item${i === 0 ? " active" : ""}`}
-                href="#/jobs"
+                href="/jobs"
                 key={`${tt}-${i}`}
                 onClick={(e) => {
                   e.preventDefault();
@@ -240,7 +240,7 @@ export function JobsPage() {
             </span>
           </>
         }
-        right={<a className="link" href="#/review">复核队列 →</a>}
+        right={<a className="link" href="/review">复核队列 →</a>}
       />
     </>
   );

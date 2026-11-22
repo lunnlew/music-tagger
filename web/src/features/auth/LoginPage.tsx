@@ -139,7 +139,7 @@ export function LoginPage() {
           >
             <span className="switch on" /> 记住这台设备
           </span>
-          <a className="link" href="#/login" style={{ fontSize: "var(--t-xs) " }}>
+          <a className="link" href="/login" style={{ fontSize: "var(--t-xs) " }}>
             忘记密码？
           </a>
         </div>

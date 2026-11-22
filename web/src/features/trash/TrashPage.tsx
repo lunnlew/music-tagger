@@ -43,7 +43,7 @@ export function TrashPage() {
   return (
     <>
       <Appbar>
-        <a className="btn btn-ghost" href="#/library" style={{ textDecoration: "none" }}>
+        <a className="btn btn-ghost" href="/library" style={{ textDecoration: "none" }}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
             <path d="m14 6-6 6 6 6" />
           </svg>
@@ -58,10 +58,10 @@ export function TrashPage() {
         <aside className="panel">
           <div className="side-scroll">
             <div className="side-title">批次</div>
-            <a className="nav-item active" href="#/trash" onClick={(e) => e.preventDefault()}>今天 · 重复清理<span className="count">12</span></a>
-            <a className="nav-item" href="#/trash" onClick={(e) => e.preventDefault()}>11-20 · 整理回滚<span className="count">3</span></a>
-            <a className="nav-item" href="#/trash" onClick={(e) => e.preventDefault()}>11-18 · 手工删除<span className="count">8</span></a>
-            <a className="nav-item" href="#/trash" onClick={(e) => e.preventDefault()}>11-15 · 去重<span className="count">24</span></a>
+            <a className="nav-item active" href="/trash" onClick={(e) => e.preventDefault()}>今天 · 重复清理<span className="count">12</span></a>
+            <a className="nav-item" href="/trash" onClick={(e) => e.preventDefault()}>11-20 · 整理回滚<span className="count">3</span></a>
+            <a className="nav-item" href="/trash" onClick={(e) => e.preventDefault()}>11-18 · 手工删除<span className="count">8</span></a>
+            <a className="nav-item" href="/trash" onClick={(e) => e.preventDefault()}>11-15 · 去重<span className="count">24</span></a>
             <div className="side-divider" />
             <div className="side-title">统计</div>
             <div style={{ padding: "0 8px" }}>
@@ -139,7 +139,7 @@ export function TrashPage() {
             <span className="hide-sm">位于 D:\Music\.mt-trash</span>
           </>
         }
-        right={<a className="link" href="#/settings-library">库设置 →</a>}
+        right={<a className="link" href="/settings-library">库设置 →</a>}
       />
     </>
   );

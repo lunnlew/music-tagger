@@ -83,7 +83,7 @@ export function HistoryPage() {
   return (
     <>
       <Appbar>
-        <a className="btn btn-ghost" href="#/library" style={{ textDecoration: "none" }}>
+        <a className="btn btn-ghost" href="/library" style={{ textDecoration: "none" }}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
             <path d="m14 6-6 6 6 6" />
           </svg>
@@ -103,7 +103,7 @@ export function HistoryPage() {
             {(live ? [[`曲目 #${trackId}`, String(items.length)]] : TRACKS).map(([name, n], i) => (
               <a
                 className={`nav-item${live ? i === 0 : name === "03 晴天" ? " active" : ""}`}
-                href="#/history"
+                href="/history"
                 key={name}
                 onClick={(e) => e.preventDefault()}
               >
@@ -265,7 +265,7 @@ export function HistoryPage() {
             <span className="hide-sm">{live ? `曲目 #${trackId}` : "当前版本 V-1024"}</span>
           </>
         }
-        right={<a className="link" href="#/jobs">任务中心 →</a>}
+        right={<a className="link" href="/jobs">任务中心 →</a>}
       />
     </>
   );
