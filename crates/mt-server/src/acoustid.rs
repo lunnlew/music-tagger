@@ -420,30 +420,54 @@ pub fn lookup_online(api_key: &str, fp: &str, duration: i64) -> Result<LookupRes
     if key.is_empty() {
         return Err("没有配置 AcoustID API key".into());
     }
-    let url = format!(
-        "https://api.acoustid.org/v2/lookup?client={}&meta=recordings+releasegroups&duration={}&fingerprint={}",
-        urlencode(key.trim()),
+    // 指纹是上千个整数，拼进 URL 会超过服务端的 URL 长度上限（直接 400）。
+    // AcoustID 官方支持 POST 表单，这里统一用 POST。
+    let fp_param = urlencode(fp);
+    let form = format!(
+        "client={}&meta=recordings+releasegroups&duration={}&fingerprint={}",
+        urlencode(key),
         duration.max(1),
-        urlencode(fp)
+        fp_param
     );
-    // 注意：错误信息里绝不能带上完整 URL（里面有 client=API key），
-    // 否则 key 会漏进日志、接口响应和用户截图里。
-    let body = match ureq::get(&url)
-        .timeout(std::time::Duration::from_secs(15))
-        .call()
-    {
-        Ok(resp) => resp
+    // 有些网络/中间设备会在长连接上直接断 TLS（rustls 报 close_notify），
+    // 这里显式关闭连接，并对传输层错误重试一次。
+    let send = || {
+        ureq::post("https://api.acoustid.org/v2/lookup")
+            .timeout(std::time::Duration::from_secs(20))
+            .set("Content-Type", "application/x-www-form-urlencoded")
+            .set("Connection", "close")
+            .send_string(&form)
+    };
+    let mut resp = send();
+    if matches!(&resp, Err(ureq::Error::Transport(_))) {
+        tracing::warn!("acoustid transport error, retrying once");
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        resp = send();
+    }
+
+    let body = match resp {
+        Ok(r) => r
             .into_string()
             .map_err(|e| format!("读取 AcoustID 响应失败：{e}"))?,
-        Err(e) => {
-            let kind = match &e {
-                ureq::Error::Status(code, _) => format!("HTTP {code}"),
-                ureq::Error::Transport(t) => format!("网络错误（{}）", t.kind()),
-            };
-            tracing::warn!(error = %kind, "acoustid http error");
-            return Err(format!("请求 AcoustID 失败：{kind}（密钥已隐藏）"));
+        Err(ureq::Error::Status(code, r)) => {
+            // 关键：把服务端返回的错误体读出来，否则只能看到 "HTTP 400"，
+            // 分不清是 key 无效、指纹非法还是参数写错
+            let text = r.into_string().unwrap_or_default();
+            tracing::warn!(status = code, body = %text.chars().take(300).collect::<String>(), "acoustid http error body");
+            let msg = serde_json::from_str::<serde_json::Value>(&text)
+                .ok()
+                .and_then(|v| {
+                    v.get("error")
+                        .and_then(|e| e.get("message"))
+                        .and_then(|m| m.as_str())
+                        .map(|s| s.to_string())
+                })
+                .unwrap_or_else(|| format!("HTTP {code}"));
+            return Err(format!("AcoustID 拒绝请求：{msg}"));
         }
+        Err(e) => return Err(format!("请求 AcoustID 失败：{e}")),
     };
+
     parse_response(&body)
 }
 
