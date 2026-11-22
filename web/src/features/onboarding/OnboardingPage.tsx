@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { ApiError, librariesApi, scanApi } from "../../api/client";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { Appbar } from "../../components/Appbar";
 
 /** 添加音乐库（对照 design/onboarding.html）。 */
@@ -30,9 +30,9 @@ export function OnboardingPage() {
   return (
     <>
       <Appbar>
-        <a className="btn btn-subtle" href="#/library" style={{ textDecoration: "none" }}>
+        <Link className="btn btn-subtle" to="/library" style={{ textDecoration: "none" }}>
           跳过，先看看 →
-        </a>
+        </Link>
       </Appbar>
 
       <div className="onboard">
