@@ -3314,6 +3314,10 @@ pub async fn run_server(
             {
                 return;
             }
+            if !stage_allows("fp") {
+                tracing::info!("fingerprint disabled by MT_STAGE");
+                return;
+            }
             tracing::info!("fingerprint worker started");
             let threads: usize = std::env::var("MT_FP_THREADS")
                 .ok()
@@ -3521,6 +3525,10 @@ fn read_head(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
             // 文件读不出（wma、伪装成 mp3 的残件等）会一直满足查询条件，
             // 进程内记住它们，避免每轮重读；同时写进 extras 持久化标记
             let mut skip: std::collections::HashSet<i64> = std::collections::HashSet::new();
+            if !stage_allows("tags") {
+                tracing::info!("tag backfill disabled by MT_STAGE");
+                return;
+            }
             tracing::info!(threads, "tag backfill worker started");
             // 上次进程被强杀时 job 会永远停在 running：这里按心跳清理一次，
             // 否则「扫描在跑」的判断永远为真，补标签会一直让路（实测卡死不动）

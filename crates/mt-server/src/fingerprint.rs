@@ -280,7 +280,9 @@ pub fn run_one(
     id: i64,
 ) -> Result<FpBatch, rusqlite::Error> {
     let mut rep = FpBatch::default();
+    let t_start = std::time::Instant::now();
     let path = track_path(conn, id, music_dir).map(|(_, p)| p);
+    let t_resolved = std::time::Instant::now();
     let mut compressed: Option<String> = None;
     let (kind, fp, size) = match path.as_deref().filter(|p| p.exists()) {
         Some(p) => match chromaprint_once(p) {
@@ -307,6 +309,7 @@ pub fn run_one(
             None => ("missing", String::new(), 0),
         },
     };
+    let t_calc = std::time::Instant::now();
     let status = match kind {
         "chromaprint" => "chromaprint",
         "acoustid" => "acoustid",
@@ -332,6 +335,21 @@ pub fn run_one(
         "acoustid" => rep.acoustid = 1,
         "content" => rep.content = 1,
         _ => rep.missing = 1,
+    }
+    // 采样打点：搞清时间花在读文件还是写库（基准 136 首/分钟，应用只有 20）
+    {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        if SEQ.fetch_add(1, Ordering::Relaxed) % 5 == 0 {
+            tracing::info!(
+                track_id = id,
+                resolve_ms = (t_resolved - t_start).as_millis() as u64,
+                calc_ms = (t_calc - t_resolved).as_millis() as u64,
+                db_ms = (t_calc.elapsed()).as_millis() as u64,
+                kind,
+                "fp timing"
+            );
+        }
     }
     Ok(rep)
 }
