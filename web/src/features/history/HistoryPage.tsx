@@ -93,7 +93,7 @@ export function HistoryPage() {
           历史版本
         </div>
         <div className="spacer" />
-        <button className="btn btn-ghost hide-mobile">对比任意两个版本</button>
+        <button className="btn btn-ghost hide-mobile" onClick={() => { if (items[1]) { setSelId(items[1].id); setMsg(`已选中 V-${items[1].id} 与当前版本对比`); } else { setMsg("至少需要两个版本才能对比"); } }}>对比任意两个版本</button>
       </Appbar>
 
       <div className="shell shell-review">

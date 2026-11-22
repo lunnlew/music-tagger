@@ -18,6 +18,7 @@ export function JobsPage() {
   const live = q.data !== undefined;
   const jobs: JobRow[] = q.data?.items ?? [];
   const [selId, setSelId] = useState<number | null>(null);
+  const [statusFilter, setStatusFilter] = useState<"all" | "running" | "done" | "failed">("all");
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const sel = jobs.find((j) => j.id === selId) ?? jobs[0];
@@ -49,8 +50,17 @@ export function JobsPage() {
   const failed = live ? jobs.filter((j) => j.status === "failed" || j.error).length : 2;
   const pct = sel && sel.total > 0 ? Math.min(Math.round((sel.progress / sel.total) * 100), 100) : 0;
 
+  const filteredJobs = jobs.filter((j) =>
+    statusFilter === "all"
+      ? true
+      : statusFilter === "running"
+        ? j.status === "running" || j.status === "queued"
+        : statusFilter === "failed"
+          ? j.status === "failed" || !!j.error
+          : j.status === "done",
+  );
   const side: [string, string, string, string][] = live
-    ? jobs.slice(0, 8).map((j) => [
+    ? filteredJobs.slice(0, 8).map((j) => [
         `${j.kind} · #${j.id}`,
         `${fmtTime(j.created_at)} · ${j.progress}/${j.total}`,
         String(j.total > 0 ? Math.round((j.progress / j.total) * 100) : 100),
@@ -78,17 +88,17 @@ export function JobsPage() {
       </Appbar>
 
       <div className="mchips">
-        <button className="chip active">进行中 {running}</button>
-        <button className="chip">已完成 {done}</button>
-        <button className="chip">失败 {failed}</button>
+        <button className={`chip${statusFilter === "running" ? " active" : ""}`} onClick={() => setStatusFilter("running")}>进行中 {running}</button>
+        <button className={`chip${statusFilter === "done" ? " active" : ""}`} onClick={() => setStatusFilter("done")}>已完成 {done}</button>
+        <button className={`chip${statusFilter === "failed" ? " active" : ""}`} onClick={() => setStatusFilter("failed")}>失败 {failed}</button>
       </div>
 
       <div className="shell shell-jobs">
         <aside className="panel">
           <div style={{ padding: "10px 12px 6px", display: "flex", gap: 6 }}>
-            <button className="chip active">进行中 {running}</button>
-            <button className="chip">已完成 {done}</button>
-            <button className="chip">失败 {failed}</button>
+            <button className={`chip${statusFilter === "running" ? " active" : ""}`} onClick={() => setStatusFilter("running")}>进行中 {running}</button>
+            <button className={`chip${statusFilter === "done" ? " active" : ""}`} onClick={() => setStatusFilter("done")}>已完成 {done}</button>
+            <button className={`chip${statusFilter === "failed" ? " active" : ""}`} onClick={() => setStatusFilter("failed")}>失败 {failed}</button>
           </div>
           <div className="queue">
             {side.length === 0 && (
