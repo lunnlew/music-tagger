@@ -7,7 +7,7 @@
 
 use rusqlite::Connection;
 
-pub const LATEST: i32 = 8;
+pub const LATEST: i32 = 9;
 
 fn migrations() -> Vec<&'static str> {
     vec![
@@ -19,6 +19,7 @@ fn migrations() -> Vec<&'static str> {
         M6_FINGERPRINT,
         M7_ACOUSTID_CACHE,
         M8_FP_COMPRESSED,
+        M9_SCRAPE_PROPOSAL,
     ]
 }
 
@@ -207,6 +208,21 @@ const M8_FP_COMPRESSED: &str = r#"
 ALTER TABLE fingerprint ADD COLUMN fp_compressed TEXT;
 "#;
 
+/// 刮削建议独立成表：preference 键值对在数万条时查询靠 LIKE 拼接，太慢。
+const M9_SCRAPE_PROPOSAL: &str = r#"
+CREATE TABLE IF NOT EXISTS scrape_proposal (
+  track_id INTEGER PRIMARY KEY REFERENCES track(id) ON DELETE CASCADE,
+  -- pending: 待确认；applied: 已写入；dismissed: 已忽略；failed: 查询失败
+  status TEXT NOT NULL DEFAULT 'pending',
+  score REAL,
+  payload TEXT,
+  reason TEXT,
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+CREATE INDEX IF NOT EXISTS idx_scrape_proposal_status
+  ON scrape_proposal(status, score DESC);
+"#;
+
 #[derive(Debug, thiserror::Error)]
 pub enum MigrateError {
     #[error("数据库版本 {0} 高于程序支持的 {1}，需先升级程序")]
@@ -284,7 +300,7 @@ CREATE TABLE notification (
 CREATE INDEX idx_notification_read ON notification(read_at, id);
 "#;
 
-pub const ALL_TABLES: [&str; 19] = [
+pub const ALL_TABLES: [&str; 20] = [
     "library",
     "library_root",
     "track",
@@ -304,6 +320,7 @@ pub const ALL_TABLES: [&str; 19] = [
     "notification",
     "fingerprint",
     "acoustid_cache",
+    "scrape_proposal",
 ];
 
 #[cfg(test)]
