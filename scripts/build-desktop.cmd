@@ -28,7 +28,14 @@ popd
 
 echo [2/2] Building and starting desktop shell...
 taskkill /F /IM mt-app.exe >nul 2>&1
-cargo run -p mt-app
+cargo build -p mt-app
+if errorlevel 1 goto :build_fail
+rem 受限终端里 mt-app 被按只读对待，不要从这里 run。请用下面任意一种启动：
+echo  (1) 资源管理器里双击  target\debug\mt-app.exe
+echo  (2) 普通 Windows Terminal 里:  target\debug\mt-app.exe
+echo  (3) 本脚本自动用 explorer 拉起（若当前会话有桌面）：
+explorer "%~dp0..\target\debug\mt-app.exe"
+goto :eof
 goto :eof
 
 :no_vs
