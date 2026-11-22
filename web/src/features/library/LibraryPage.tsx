@@ -141,6 +141,18 @@ export function LibraryPage() {
     retry: 0,
   });
   const pendingSuggestions = countsQ.data?.suggested ?? suggestQ.data?.with_proposals ?? 0;
+  // 写入失败的建议：放回队列重走一遍
+  const failedCount = countsQ.data?.failed ?? 0;
+  const retryFailed = async () => {
+    try {
+      const r = await countsApi.retryFailed();
+      alert(`已把 ${r.requeued} 首放回待确认队列`);
+      void countsQ.refetch();
+      void qc.invalidateQueries({ queryKey: ["tracks"] });
+    } catch {
+      alert("重试失败：后端不可达");
+    }
+  };
 
   const missingQ = useQuery({
     queryKey: ["tracks-missing", current.id, term],
@@ -408,6 +420,15 @@ export function LibraryPage() {
               >
                 {t("未匹配", lang)} {noMatchCount}
               </button>
+              {failedCount > 0 && (
+                <button
+                  className="chip"
+                  title={t("把写入失败的建议放回待确认队列", lang)}
+                  onClick={() => void retryFailed()}
+                >
+                  {t("失败", lang)} {failedCount} · {t("重试", lang)}
+                </button>
+              )}
               <button className="chip" onClick={() => navigate("/suggestions")}>
                 {t("待确认", lang)} {pendingSuggestions}
               </button>
