@@ -2,12 +2,14 @@ import { useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Appbar } from "../../components/Appbar";
+import { confirmDialog } from "../../components/Dialog";
 import { SmartBack } from "../../components/SmartBack";
 import { t, useLang } from "../../i18n";
 import { Statusbar } from "../../components/Statusbar";
 import { useTransientMessage } from "../../components/useTransientMessage";
 import { useLibrary } from "../../state/library";
 import { ApiError, matchApi, tracksApi } from "../../api/client";
+import { confirmDialog } from "../../components/Dialog";
 
 const fmtDur = (s: number) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}`;
 
