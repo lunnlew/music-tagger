@@ -56,7 +56,7 @@ mod tests {
 
     #[test]
     fn windows_paths_case_insensitive() {
-        let roots = vec![PathBuf::from("D:\\Music")];
-        assert!(is_nested(Path::new("d:\\music\\A\\t.flac"), &roots));
+        let roots = vec![PathBuf::from("D:/Music")];
+        assert!(is_nested(Path::new("d:/music/A/t.flac"), &roots));
     }
 }
