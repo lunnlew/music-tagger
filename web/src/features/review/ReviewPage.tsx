@@ -14,17 +14,6 @@ const QUEUE: [string, string, string, string][] = [
   ["p4", "抽检样本", "12", "随机抽取 · 请确认无误"],
 ];
 
-const DIFF: [string, string, string, string, boolean, string?][] = [
-  ["标题", "晴天", "→", "晴天", true, "同名 3 个版本"],
-  ["艺术家", "周杰伦", "=", "周杰伦", false],
-  ["专辑", "叶惠美", "=", "叶惠美", false],
-  ["轨号", "03", "=", "03", false],
-  ["时长", "4:29", "→", "4:20", true, "差 9s"],
-  ["年份", "2002", "→", "2003", true],
-  ["流派", "—", "→", "华语流行", false],
-  ["封面", "现有（500×500）", "→", "1200×1200", false],
-];
-
 const BARS: [string, number, number, boolean?][] = [
   ["标题", 94, 0.94],
   ["艺术家", 100, 1.0],
@@ -73,7 +62,7 @@ export function ReviewPage() {
     return () => window.removeEventListener("keydown", onKey);
   });
 
-  const cur = QUEUE[idx];
+
 
   return (
     <>
@@ -141,63 +130,35 @@ export function ReviewPage() {
           </div>
         </aside>
 
-        <main className="panel panel-solid" style={{ display: "flex", flexDirection: "column" }}>
+                <main className="panel panel-solid" style={{ display: "flex", flexDirection: "column" }}>
           <div className="review-head">
-            <div className="cover">叶</div>
+            <div className="cover">{liveItem ? String(liveItem.track_id).slice(-1) : "—"}</div>
             <div style={{ flex: 1, minWidth: 0 }}>
-              <h1>{cur[1]}</h1>
+              <h1>{liveItem ? `曲目 #${liveItem.track_id}` : "没有待复核项"}</h1>
               <div className="meta">
-                周杰伦 · 2003 · 11 首 · FLAC 16bit/44.1kHz ·{" "}
-                <span style={{ color: "var(--muted)" }}>/music/周杰伦/叶惠美</span>
+                {liveItem ? `${liveItem.kind} · ${liveItem.state} · 队列项 #${liveItem.id}` : "队列为空时这里不显示任何演示内容"}
               </div>
               <div className="reason-row">
-                <span className="reason hot">
-                  <svg width={11} height={11} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.4} strokeLinecap="round">
-                    <path d="M12 8v5M12 17h.01" />
-                    <circle cx="12" cy="12" r="9" />
-                  </svg>
-                  对齐不唯一
-                </span>
-                <span className="reason">第 3、7 轨时长差 9s</span>
-                <span className="reason info">源：网易云 0.87</span>
-                <span className="reason info">候选分差 0.04</span>
+                <span className="reason hot">{liveItem ? liveItem.kind : "—"}</span>
+                <span className="reason">{liveItem?.reason ?? "无原因说明"}</span>
               </div>
             </div>
           </div>
 
           <div className="why">
-            <b>为什么进队列：</b>这张专辑有 2 个候选的分差只有 0.04（MusicBrainz 0.91 / 网易云
-            0.87），且第 3 轨《晴天》与第 7 轨《同一种调调》的时长与源相差 9 秒以上——更可能是「同名不同版本」，需要你确认用哪个
-            release。
+            <b>为什么进队列：</b>
+            {liveItem?.reason ?? "当前没有待复核项。匹配/写入产生的冲突会出现在这里。"}
           </div>
 
-          <div className="diff-table">
-            <div className="dh">
-              <span></span><span>字段</span><span>当前</span><span></span><span>建议</span>
-            </div>
-            {DIFF.map(([k, now, arrow, to, changed, badge]) => (
-              <div className={`diff-row2${changed ? " changed" : ""}`} key={k}>
-                <span>
-                  <span className={`checkbox${k === "封面" ? "" : " on"}`} />
-                </span>
-                <span className="k">{k}</span>
-                <span className="now">{now}</span>
-                <span className="arrow">{arrow}</span>
-                <span className="to">
-                  {to}
-                  {badge && <span className="badge-mini">{badge}</span>}
-                </span>
-              </div>
-            ))}
+          <div className="side-note" style={{ margin: "0 16px 12px" }}>
+            逐字段建议需要匹配引擎输出；当前队列项提供曲目、类型、原因与期望损失，可直接接受/拒绝。
           </div>
 
           <div className="keys">
             <span><kbd>J</kbd><kbd>K</kbd> 切换</span>
-            <span><kbd>A</kbd> 接受整张</span>
+            <span><kbd>A</kbd> 接受</span>
             <span><kbd>R</kbd> 拒绝</span>
             <span><kbd>S</kbd> 跳过</span>
-            <span><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd> 换候选</span>
-            <span><kbd>Z</kbd> 撤销</span>
           </div>
         </main>
 
