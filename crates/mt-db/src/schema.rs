@@ -7,7 +7,7 @@
 
 use rusqlite::Connection;
 
-pub const LATEST: i32 = 14;
+pub const LATEST: i32 = 15;
 
 fn migrations() -> Vec<&'static str> {
     vec![
@@ -25,6 +25,7 @@ fn migrations() -> Vec<&'static str> {
         M12_SCAN_HOT_INDEX,
         M13_COUNTS_INDEX,
         M14_PROPOSAL_RETRY,
+        M15_TRACK_COVER,
     ]
 }
 
@@ -308,6 +309,13 @@ const M14_PROPOSAL_RETRY: &str = r#"
 ALTER TABLE scrape_proposal ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE scrape_proposal ADD COLUMN next_retry_at INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS idx_proposal_status_retry ON scrape_proposal(status, next_retry_at);
+"#;
+
+/// 封面是否已存在不该每次扫目录：`cover_at` 记住"这张有封面"以及版本号（秒）。
+/// 索引撑起「缺封面」筛选与计数（按库过滤）。
+const M15_TRACK_COVER: &str = r#"
+ALTER TABLE track ADD COLUMN cover_at INTEGER;
+CREATE INDEX IF NOT EXISTS idx_track_cover ON track(library_id, cover_at);
 "#;
 
 /// counts 的重复检测按 (kind, fp) 分组：没有索引就只能全表扫 fingerprint

@@ -315,23 +315,36 @@ groups_detail[]`。`groups_detail` 每张专辑给出 `tracks / need / source / 
 
 实测：13 行里 1 行有图（500×504 真实加载），12 行是占位；控制台 0 错误。
 
-### 8.8 「缺封面」筛选（2026-11-23）
+### 8.8 封面状态入库索引（2026-11-23，取代早期的扫目录方案）
 
-`GET /api/tracks?smart=no_cover` + 侧栏「缺封面 N」。
+**问题**：封面文件在数据目录里，早期为了列表显示和「缺封面」筛选，
+每次请求都要扫一遍 `covers/` 目录、再把 id 以 JSON 传进 SQL —— 请求越频繁越亏，
+而且库大了之后「有封面」这个事实本该是 DB 里的一条记录。
 
-难点：封面在**数据目录**里而不在库里，所以 SQL 没法直接过滤。做法：
+**做法**：迁移 `M15`：`ALTER TABLE track ADD COLUMN cover_at INTEGER` +
+`CREATE INDEX idx_track_cover ON track(library_id, cover_at)`。
 
-1. 先把 `covers/` 扫一遍拿到有封面的 id 列表；
-2. 以 JSON 数组作为 `?9` 传进 SQL：`AND (?9 IS NULL OR t.id NOT IN (SELECT value FROM json_each(?9)))`；
-   - 用 `json_each` 而不是拼接 `IN (...)`：上千封面时 SQL 文本不会爆，
-     也避免 sqlite 表达式长度限制；
-   - **始终引用 ?9**（NULL 时空操作）——条件拼接会让绑定参数个数与占位符对不上，
-     直接报 "Wrong number of parameters"（踩过一次）。
-3. `counts` 同样用 `json_each` 一次算出 `no_cover`，侧栏直接显示数字。
+- `cover_at` 既是「有没有封面」，也是版本号（文件 mtime 秒），做图片 URL 的 `?t=`；
+- 所有写路径同步维护索引：上传封面、`cover/from-url`、批量 `fill`、删除封面；
+- `list_tracks` / 单曲详情直接读 `t.cover_at`，**不再扫目录**；
+- `smart=no_cover` 变成一句 `AND t.cover_at IS NULL`（走索引），
+  `counts.no_cover` 也是普通 `count(*)`；
+- 启动对账 `reconcile_covers`：目录有文件但库里没记 → 补记（老库升级），
+  库里记了但文件没了 → 清掉；只扫一次 `covers/`，代价与封面数成正比，不随曲库规模增长。
 
-实测：库 13 首、其中 1 首有封面 → `counts.no_cover=12`，
-`smart=no_cover` 返回 12 行且**不含**那首有封面的（`ids` 里没有 5）；
-界面从 13 行切到 12 行，全部显示占位，控制台 0 错误。
+**验证**（用老数据升级，库里原来有 `covers/5.jpg` 但没有 `cover_at` 列）：
+
+| 步骤 | 结果 |
+|---|---|
+| 启动迁移 + 对账 | track 5 自动补记 `cover_at=1795408896`（与该文件 mtime 一致） |
+| `counts.no_cover` | 12（13 首里 1 首有封面） |
+| `smart=no_cover` | 12 行，`ids` 不含 5 |
+| `DELETE /tracks/5/cover` | `has_cover` 立刻变 false；3 秒 counts 缓存过期后 `no_cover=13`、筛选 13 行 |
+| 单测 | `cover_index_reconcile_syncs_db_with_disk`：补记 2、清理 1、再跑幂等 (0,0) |
+
+**踩过的坑**：早期用 `json_each(?9)` 把 id 列表传进 SQL 时，子句写成条件拼接
+（不筛选就不引用 `?9`），导致绑定参数个数与占位符不一致，
+直接报 `Wrong number of parameters`。现在不需要这个技巧了——这正是「索引入库」的收益。
 
 ### 8.9 仍然没做
 

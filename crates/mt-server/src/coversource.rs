@@ -238,6 +238,54 @@ pub fn cover_index(data_dir: &Path) -> std::collections::HashMap<i64, i64> {
     out
 }
 
+/// 记下/清掉「有封面」。`at` 是版本号（封面文件 mtime 秒），同时用来做 URL 缓存。
+pub fn set_cover_at(
+    conn: &rusqlite::Connection,
+    track_id: i64,
+    at: Option<i64>,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE track SET cover_at = ?2 WHERE id = ?1",
+        rusqlite::params![track_id, at],
+    )?;
+    Ok(())
+}
+
+/// 启动时对齐一次：目录里有封面但库里没记 → 补记（老库升级）；库里记了但文件没了 → 清掉。
+///
+/// 只扫一遍 covers/ 目录，代价与封面数成正比，不随曲库规模增长。
+pub fn reconcile_covers(conn: &rusqlite::Connection, data_dir: &Path) -> (usize, usize) {
+    let index = cover_index(data_dir);
+    let mut added = 0usize;
+    for (id, ver) in &index {
+        added += conn
+            .execute(
+                "UPDATE track SET cover_at = ?2 WHERE id = ?1 AND cover_at IS NULL",
+                rusqlite::params![id, ver],
+            )
+            .unwrap_or(0);
+    }
+    let mut cleared = 0usize;
+    let ids: Vec<i64> = conn
+        .prepare("SELECT id FROM track WHERE cover_at IS NOT NULL")
+        .and_then(|mut st| {
+            st.query_map([], |r| r.get(0))
+                .map(|it| it.flatten().collect())
+        })
+        .unwrap_or_default();
+    for id in ids {
+        if !index.contains_key(&id) {
+            cleared += conn
+                .execute(
+                    "UPDATE track SET cover_at = NULL WHERE id = ?1",
+                    rusqlite::params![id],
+                )
+                .unwrap_or(0);
+        }
+    }
+    (added, cleared)
+}
+
 /// 曲目是否已经有封面文件（本地数据目录里）。
 pub fn has_cover(data_dir: &Path, track_id: i64) -> bool {
     ["jpg", "png", "webp", "gif"].iter().any(|ext| {
@@ -419,6 +467,14 @@ pub fn fill(
             match store_bytes(data_dir, *id, &bytes, &mime) {
                 Ok(_) => {
                     rep.applied += 1;
+                    // 索引里记下「有封面」，列表/筛选就不用再扫目录
+                    let ver = std::fs::metadata(data_dir.join("covers").join(id.to_string()))
+                        .ok()
+                        .and_then(|m| m.modified().ok())
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_secs() as i64)
+                        .unwrap_or(0);
+                    let _ = set_cover_at(conn, *id, Some(ver));
                     if embed
                         && let Some(track_path) = crate::patches::resolve_path(conn, *id, None)
                         && let Err(e) =
@@ -487,6 +543,65 @@ mod tests {
             .unwrap();
         }
         c
+    }
+
+    /// 只有 track.cover_at 的极简库，用来验证索引与目录对账。
+    fn mem_with_cover_at(rows: &[(i64, Option<i64>)]) -> rusqlite::Connection {
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE track(id INTEGER PRIMARY KEY, library_id INTEGER, status TEXT, cover_at INTEGER);",
+        )
+        .unwrap();
+        for (id, cover_at) in rows {
+            c.execute(
+                "INSERT INTO track(id, library_id, status, cover_at) VALUES (?1, 1, 'active', ?2)",
+                rusqlite::params![id, cover_at],
+            )
+            .unwrap();
+        }
+        c
+    }
+
+    #[test]
+    fn cover_index_reconcile_syncs_db_with_disk() {
+        let dir = std::env::current_dir()
+            .unwrap()
+            .join("target")
+            .join("tmp-test")
+            .join("cover-reconcile");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("covers")).unwrap();
+        // 磁盘上：1.jpg、2.png 有封面；3 没有
+        std::fs::write(dir.join("covers").join("1.jpg"), b"a").unwrap();
+        std::fs::write(dir.join("covers").join("2.png"), b"b").unwrap();
+
+        // 库里：1 未记（应补记）、2 未记（应补记）、3 记了但没有文件（应清掉）
+        let c = mem_with_cover_at(&[(1, None), (2, None), (3, Some(123))]);
+        let (added, cleared) = reconcile_covers(&c, &dir);
+        assert_eq!(added, 2, "目录里有、库里没记的应补记");
+        assert_eq!(cleared, 1, "库里记了、文件没了的应清掉");
+
+        let cover_at = |id: i64| -> Option<i64> {
+            c.query_row("SELECT cover_at FROM track WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .unwrap()
+        };
+        assert!(cover_at(1).is_some());
+        assert!(cover_at(2).is_some());
+        assert_eq!(cover_at(3), None);
+
+        // 再跑一次应当没有变化（幂等）
+        let (added2, cleared2) = reconcile_covers(&c, &dir);
+        assert_eq!((added2, cleared2), (0, 0), "对账必须幂等");
+
+        // set_cover_at 双向
+        set_cover_at(&c, 3, Some(999)).unwrap();
+        assert_eq!(cover_at(3), Some(999));
+        set_cover_at(&c, 3, None).unwrap();
+        assert_eq!(cover_at(3), None);
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

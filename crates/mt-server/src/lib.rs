@@ -178,7 +178,7 @@ pub struct AppState {
 /// 启动时的崩溃恢复。必须在任何后台线程启动之前同步执行：
 /// 这些清理原来写在指纹 worker 里，`MT_NO_WORKERS` 一配就整段跳过，
 /// `claimed` 与僵尸 job 会永久残留。
-fn startup_recovery(conn: &rusqlite::Connection) {
+fn startup_recovery(conn: &rusqlite::Connection, data_dir: &std::path::Path) {
     // 上次被抢占但没算完的指纹，放回队列
     let claimed = conn
         .execute(
@@ -234,12 +234,23 @@ fn startup_recovery(conn: &rusqlite::Connection) {
             trash_fixed += trash::reconcile(conn, p, lib_id);
         }
     }
-    if claimed > 0 || stale > 0 || tmp_removed > 0 || trash_fixed > 0 {
+    // 封面索引对账：老库升级后目录里有封面但库里没记 → 补记；
+    // 文件被手工删掉但库里还记着 → 清掉。「缺封面」筛选才可信。
+    let (cover_added, cover_cleared) = coversource::reconcile_covers(conn, data_dir);
+    if claimed > 0
+        || stale > 0
+        || tmp_removed > 0
+        || trash_fixed > 0
+        || cover_added > 0
+        || cover_cleared > 0
+    {
         tracing::info!(
             claimed_reset = claimed,
             stale_jobs = stale,
             temp_removed = tmp_removed,
             trash_fixed,
+            cover_added,
+            cover_cleared,
             "startup recovery"
         );
     }
@@ -414,9 +425,9 @@ fn to_track_dto(row: &rusqlite::Row<'_>) -> rusqlite::Result<TrackDto> {
         status: row.get(11)?,
         tags_hash: row.get(12)?,
         fp_status: row.get(13)?,
-        // 由调用方用目录扫描结果回填（见 list_tracks / api_get_track）
-        has_cover: false,
-        cover_ver: 0,
+        // 封面索引存在库里（track.cover_at），不用扫目录
+        has_cover: row.get::<_, Option<i64>>(14)?.is_some(),
+        cover_ver: row.get::<_, Option<i64>>(14)?.unwrap_or(0) as u32,
     })
 }
 
@@ -459,16 +470,12 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
         _ => None,
     };
     let smart_sql = smart_clause.unwrap_or("");
-    // 封面存在数据目录里（covers/<id>.<ext>），不在库里，所以「缺封面」要先把
-    // 有封面的 id 扫出来，再以 JSON 数组传进 SQL（json_each 展开，避免超长 IN 列表）。
-    let no_cover_json: Option<String> = if q.smart.as_deref() == Some("no_cover") {
-        let ids: Vec<i64> = coversource::cover_index(&st.data_dir).into_keys().collect();
-        Some(serde_json::to_string(&ids).unwrap_or_else(|_| "[]".to_string()))
+    // 「缺封面」直接查索引列 cover_at（走 idx_track_cover），不再扫目录、不再拼 JSON
+    let no_cover_sql = if q.smart.as_deref() == Some("no_cover") {
+        "AND t.cover_at IS NULL"
     } else {
-        None
+        ""
     };
-    // 始终引用 ?9：NULL 时是空操作。不写成条件拼接，否则参数个数与占位符不一致
-    let no_cover_sql = "AND (?9 IS NULL OR t.id NOT IN (SELECT value FROM json_each(?9)))";
     // trigram 索引对 1–2 个字无效：短词回落 LIKE，长词走 FTS MATCH。
     // 在 Rust 侧决定，避免把分支写进 SQL 让查询计划退化（实测慢 5 倍）。
     let search_sql = if like
@@ -547,8 +554,7 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
             only_missing,
             only_no_match,
             q.artist,
-            q.scrape,
-            no_cover_json.clone()
+            q.scrape
         ],
         |r| r.get(0),
     ) {
@@ -559,7 +565,7 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
     let sql = format!(
         "SELECT t.id, t.library_id, t.rel_path, g.title, g.artist, g.album,
                 g.track_no, g.disc_no, g.year, g.genre, t.duration_sec,
-                t.status, t.tags_hash, t.fp_status
+                t.status, t.tags_hash, t.fp_status, t.cover_at
          FROM track t LEFT JOIN tag g ON g.track_id = t.id
          WHERE (?1 IS NULL OR t.library_id = ?1)
            AND (?5 = 0 OR g.title IS NULL OR g.title = '' OR g.artist IS NULL OR g.artist = '')
@@ -592,30 +598,19 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
                 only_missing,
                 only_no_match,
                 q.artist,
-                q.scrape,
-                no_cover_json
+                q.scrape
             ],
             to_track_dto,
         )
         .and_then(|iter| iter.collect());
     match items {
-        Ok(mut items) => {
-            // 一次扫 covers/ 目录，把「有没有封面 + 版本号」回填到每行
-            let covers = coversource::cover_index(&st.data_dir);
-            for it in &mut items {
-                if let Some(ver) = covers.get(&(it.id as i64)) {
-                    it.has_cover = true;
-                    it.cover_ver = *ver as u32;
-                }
-            }
-            Json(TrackPage {
-                items,
-                total: total as i32,
-                offset,
-                limit,
-            })
-            .into_response()
-        }
+        Ok(items) => Json(TrackPage {
+            items,
+            total: total as i32,
+            offset,
+            limit,
+        })
+        .into_response(),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     }
 }
@@ -967,6 +962,17 @@ async fn api_put_cover(
     let path = cover_file(&st.data_dir, id).with_extension(ext);
     if let Err(e) = std::fs::write(&path, &body) {
         return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string());
+    }
+    // 索引：记下「有封面」+ 版本号（mtime 秒）
+    {
+        let ver = std::fs::metadata(&path)
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = coversource::set_cover_at(&conn, id, Some(ver));
     }
 
     // 写回音频文件本身：换播放器、搬走文件后封面依然在。
@@ -2126,6 +2132,11 @@ async fn api_delete_cover(State(st): State<AppState>, AxumPath(id): AxumPath<i64
             removed = true;
         }
     }
+    {
+        // 索引同步清掉，「缺封面」筛选立刻能看到它
+        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = coversource::set_cover_at(&conn, id, None);
+    }
     // 同步清掉音频文件里的内嵌封面
     let audio = {
         let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
@@ -2569,18 +2580,11 @@ async fn api_library_counts(
         "SELECT count(*) FROM scrape_proposal sp JOIN track t ON t.id = sp.track_id
          WHERE t.library_id = ?1 AND sp.status = 'failed'",
     );
-    // 缺封面：封面不在库里而在数据目录，先把有封面的 id 扫出来再用 json_each 排除
-    let cover_json = serde_json::to_string(
-        &coversource::cover_index(&st.data_dir)
-            .into_keys()
-            .collect::<Vec<i64>>(),
-    )
-    .unwrap_or_else(|_| "[]".to_string());
+    // 缺封面：直接走 idx_track_cover，不再扫目录
     let no_cover: i64 = conn
         .query_row(
-            "SELECT count(*) FROM track t WHERE t.library_id = ?1
-               AND t.id NOT IN (SELECT value FROM json_each(?2))",
-            params![id, cover_json],
+            "SELECT count(*) FROM track WHERE library_id = ?1 AND cover_at IS NULL",
+            params![id],
             |r| r.get(0),
         )
         .unwrap_or(0);
@@ -3213,7 +3217,7 @@ async fn api_get_track(State(st): State<AppState>, AxumPath(id): AxumPath<i64>) 
         .query_row(
             "SELECT t.id, t.library_id, t.rel_path, g.title, g.artist, g.album,
                     g.track_no, g.disc_no, g.year, g.genre, t.duration_sec,
-                    t.status, t.tags_hash, t.fp_status
+                    t.status, t.tags_hash, t.fp_status, t.cover_at
              FROM track t LEFT JOIN tag g ON g.track_id = t.id
              WHERE t.id = ?1",
             params![id],
@@ -3221,12 +3225,7 @@ async fn api_get_track(State(st): State<AppState>, AxumPath(id): AxumPath<i64>) 
         )
         .ok();
     match dto {
-        Some(mut dto) => {
-            dto.has_cover = coversource::has_cover(&st.data_dir, id);
-            dto.cover_ver = coversource::cover_index(&st.data_dir)
-                .get(&id)
-                .copied()
-                .unwrap_or(0) as u32;
+        Some(dto) => {
             let tags = mt_db::current_tags(&conn, mt_core::TrackId(id))
                 .ok()
                 .flatten()
@@ -3857,6 +3856,17 @@ async fn api_cover_from_url(
         Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     };
     let bytes = std::fs::metadata(&stored).map(|m| m.len()).unwrap_or(0);
+    // 索引：记下「有封面」+ 版本号，列表/筛选不必再扫目录
+    {
+        let ver = std::fs::metadata(&stored)
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = coversource::set_cover_at(&conn, id, Some(ver));
+    }
     if !req.embed {
         return Json(serde_json::json!({
             "ok": true,
@@ -4259,7 +4269,7 @@ pub async fn run_server(
     let wdb_path = db_path.clone();
     let conn = mt_db::open_migrated(&db_path)?;
     // 崩溃恢复必须在后台线程之前完成（见 startup_recovery 的注释）
-    startup_recovery(&conn);
+    startup_recovery(&conn, &data_dir);
 
     let token = std::env::var("MT_TOKEN").ok().filter(|s| !s.is_empty());
     let password = std::env::var("MT_PASSWORD").ok().filter(|s| !s.is_empty());
