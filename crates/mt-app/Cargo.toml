@@ -13,7 +13,7 @@ tauri.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
-mt-server = { path = "../mt-server", version = "0.2.0" }
-mt-core = { path = "../mt-core", version = "0.2.0" }
+mt-server = { path = "../mt-server", version = "0.2.1" }
+mt-core = { path = "../mt-core", version = "0.2.1" }
 tauri-plugin-single-instance = "2"
 tauri-plugin-updater = "2"

@@ -12,4 +12,4 @@ atomicwrites.workspace = true
 encoding_rs.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-mt-core = { path = "../mt-core", version = "0.2.0" }
+mt-core = { path = "../mt-core", version = "0.2.1" }

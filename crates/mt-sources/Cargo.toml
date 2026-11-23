@@ -11,4 +11,4 @@ serde.workspace = true
 serde_json.workspace = true
 ureq.workspace = true
 quick-xml.workspace = true
-mt-core = { path = "../mt-core", version = "0.2.0" }
+mt-core = { path = "../mt-core", version = "0.2.1" }

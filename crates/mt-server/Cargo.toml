@@ -20,12 +20,12 @@ clap.workspace = true
 uuid.workspace = true
 tower.workspace = true
 rusqlite.workspace = true
-mt-core = { path = "../mt-core", version = "0.2.0" }
-mt-tagger = { path = "../mt-tagger", version = "0.2.0" }
-mt-scan = { path = "../mt-scan", version = "0.2.0" }
-mt-sources = { path = "../mt-sources", version = "0.2.0" }
-mt-db = { path = "../mt-db", version = "0.2.0" }
-mt-api = { path = "../mt-api", version = "0.2.0" }
+mt-core = { path = "../mt-core", version = "0.2.1" }
+mt-tagger = { path = "../mt-tagger", version = "0.2.1" }
+mt-scan = { path = "../mt-scan", version = "0.2.1" }
+mt-sources = { path = "../mt-sources", version = "0.2.1" }
+mt-db = { path = "../mt-db", version = "0.2.1" }
+mt-api = { path = "../mt-api", version = "0.2.1" }
 ureq.workspace = true
 dotenvy = "0.15.7"
 tracing-appender = "0.2.5"
