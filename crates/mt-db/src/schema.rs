@@ -7,7 +7,7 @@
 
 use rusqlite::Connection;
 
-pub const LATEST: i32 = 13;
+pub const LATEST: i32 = 14;
 
 fn migrations() -> Vec<&'static str> {
     vec![
@@ -24,6 +24,7 @@ fn migrations() -> Vec<&'static str> {
         M11_FTS_TRIGGER_FIX,
         M12_SCAN_HOT_INDEX,
         M13_COUNTS_INDEX,
+    M14_PROPOSAL_RETRY,
     ]
 }
 
@@ -299,6 +300,14 @@ END;
 const M12_SCAN_HOT_INDEX: &str = r#"
 CREATE INDEX IF NOT EXISTS idx_fingerprint_kind ON fingerprint(kind, track_id);
 CREATE INDEX IF NOT EXISTS idx_track_library ON track(library_id, id);
+"#;
+
+/// 刮削失败原来是一次性的：写 failed 之后领取条件（NOT EXISTS 任何建议行）
+/// 会把这批曲目永久排除，等于静默丢结果。这里加退避重试所需的两列。
+const M14_PROPOSAL_RETRY: &str = r#"
+ALTER TABLE scrape_proposal ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE scrape_proposal ADD COLUMN next_retry_at INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS idx_proposal_status_retry ON scrape_proposal(status, next_retry_at);
 "#;
 
 /// counts 的重复检测按 (kind, fp) 分组：没有索引就只能全表扫 fingerprint

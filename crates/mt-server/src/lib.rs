@@ -4291,7 +4291,14 @@ pub async fn run_server(
                      WHERE f.kind = 'chromaprint'
                        AND f.track_id % ?1 = ?2
                        AND (?3 = '' OR t.rel_path LIKE ?3 || '%')
-                       AND NOT EXISTS (SELECT 1 FROM scrape_proposal sp WHERE sp.track_id = f.track_id)
+                       AND (
+                         NOT EXISTS (SELECT 1 FROM scrape_proposal sp WHERE sp.track_id = f.track_id)
+                         OR EXISTS (SELECT 1 FROM scrape_proposal sp
+                                    WHERE sp.track_id = f.track_id
+                                      AND sp.status = 'failed'
+                                      AND sp.retry_count < 5
+                                      AND sp.next_retry_at <= unixepoch())
+                       )
                      ORDER BY f.track_id LIMIT 1",
                     params![shards, shard, scope],
                     |r| r.get(0),
@@ -4372,13 +4379,40 @@ pub async fn run_server(
                         } else {
                             "noop"
                         };
+                        // 失败要能重试：按 1 分钟起、翻倍、最多 1 小时退避；
+                        // 配额耗尽直接等到第二天零点，避免把整个队列刷成 failed。
+                        let backoff: i64 = if status == "failed" {
+                            let prev: i64 = conn
+                                .query_row(
+                                    "SELECT coalesce(retry_count, 0) FROM scrape_proposal WHERE track_id = ?1",
+                                    params![track_id],
+                                    |r| r.get(0),
+                                )
+                                .unwrap_or(0);
+                            if log_msg.contains("已达上限") || log_msg.contains("quota") {
+                                let now = std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .map(|d| d.as_secs() as i64)
+                                    .unwrap_or(0);
+                                let tomorrow = (now / 86_400 + 1) * 86_400;
+                                (tomorrow - now).max(60)
+                            } else {
+                                (60i64 << prev.min(6)).min(3600)
+                            }
+                        } else {
+                            0
+                        };
                         let _ = conn.execute(
-                        "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
-                         VALUES (?1, ?2, ?3, ?4, unixepoch())
+                        "INSERT INTO scrape_proposal (track_id, status, score, payload, retry_count, next_retry_at, updated_at)
+                         VALUES (?1, ?2, ?3, ?4, 0, 0, unixepoch())
                          ON CONFLICT(track_id) DO UPDATE SET
                            status = excluded.status, score = excluded.score,
-                           payload = excluded.payload, updated_at = unixepoch()",
-                        params![track_id, status, score, payload],
+                           payload = excluded.payload,
+                           retry_count = CASE WHEN excluded.status = 'failed'
+                                              THEN scrape_proposal.retry_count + 1 ELSE 0 END,
+                           next_retry_at = ?5,
+                           updated_at = unixepoch()",
+                        params![track_id, status, score, payload, backoff],
                     );
                     }
                     tracing::info!(track_id, result = %log_msg, "scrape item done");

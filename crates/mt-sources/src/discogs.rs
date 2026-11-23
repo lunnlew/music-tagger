@@ -505,8 +505,7 @@ mod tests {
     #[test]
     fn second_call_hits_cache() {
         let url = "https://dg.test/database/search?q=X&type=release&per_page=10";
-        let mut f = client_with(url, r#"{"results":[{"id":1,"title":"A - X"}]}"#);
-        // 第一次之后把响应清空：若还去请求就会失败
+        // 只装一份响应：第二次若还去请求就拿不到数据（缓存命中才可能成功）
         let dg = Discogs::with_client(
             Box::new(client_with(
                 url,
@@ -530,7 +529,6 @@ mod tests {
             })
             .unwrap();
         assert_eq!(a, b);
-        f.calls.store(0, std::sync::atomic::Ordering::SeqCst);
     }
 
     #[test]
