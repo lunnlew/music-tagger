@@ -400,6 +400,9 @@ fn to_track_dto(row: &rusqlite::Row<'_>) -> rusqlite::Result<TrackDto> {
         status: row.get(11)?,
         tags_hash: row.get(12)?,
         fp_status: row.get(13)?,
+        // 由调用方用目录扫描结果回填（见 list_tracks / api_get_track）
+        has_cover: false,
+        cover_ver: 0,
     })
 }
 
@@ -568,13 +571,23 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
         )
         .and_then(|iter| iter.collect());
     match items {
-        Ok(items) => Json(TrackPage {
-            items,
-            total: total as i32,
-            offset,
-            limit,
-        })
-        .into_response(),
+        Ok(mut items) => {
+            // 一次扫 covers/ 目录，把「有没有封面 + 版本号」回填到每行
+            let covers = coversource::cover_index(&st.data_dir);
+            for it in &mut items {
+                if let Some(ver) = covers.get(&(it.id as i64)) {
+                    it.has_cover = true;
+                    it.cover_ver = *ver;
+                }
+            }
+            Json(TrackPage {
+                items,
+                total: total as i32,
+                offset,
+                limit,
+            })
+            .into_response()
+        }
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     }
 }
@@ -3151,7 +3164,12 @@ async fn api_get_track(State(st): State<AppState>, AxumPath(id): AxumPath<i64>) 
         )
         .ok();
     match dto {
-        Some(dto) => {
+        Some(mut dto) => {
+            dto.has_cover = coversource::has_cover(&st.data_dir, id as i64);
+            dto.cover_ver = coversource::cover_index(&st.data_dir)
+                .get(&(id as i64))
+                .copied()
+                .unwrap_or(0);
             let tags = mt_db::current_tags(&conn, mt_core::TrackId(id))
                 .ok()
                 .flatten()
@@ -4295,9 +4313,18 @@ pub async fn run_server(
                     return;
                 }
             };
+            // 目录可达性每轮重判：共享盘可能中途掉线，而掉线时每首都会"读不到"
+            let music_root = music.clone();
             let mut job_id: Option<i64> = None;
             loop {
                 beat("fp");
+                // 音乐目录整体不可达（网络盘掉线）时，任何一首都会"读不到"，
+                // 再跑下去就是把整库打成 missing 并永久排除。先停下等着。
+                if music_root.as_deref().map(|p| !p.exists()).unwrap_or(false) {
+                    tracing::warn!("fingerprint worker: 音乐目录不可达，暂停");
+                    std::thread::sleep(std::time::Duration::from_secs(60));
+                    continue;
+                }
                 if shutting_down() {
                     tracing::info!("fingerprint worker: 收到退出信号，收尾");
                     return;
