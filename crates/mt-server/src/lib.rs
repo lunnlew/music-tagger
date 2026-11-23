@@ -1001,7 +1001,13 @@ async fn api_put_cover(
                     mime,
                     Some(&snap),
                 ) {
-                    Ok(()) => embedded = true,
+                    Ok(()) => {
+                        embedded = true;
+                        // 刚写入一张前缀封面：缓存记 1，后续 /cover/embedded 不必读文件
+                        if let Ok(conn) = st.db.lock() {
+                            let _ = coversource::set_embedded(&conn, id, Some(1));
+                        }
+                    }
                     Err(e) => note = format!("封面已入库，但写入音频文件失败：{e}"),
                 }
             }
@@ -2252,7 +2258,12 @@ async fn api_restore_cover(
                 let snap = st.data_dir.join("snapshots");
                 let _ = std::fs::create_dir_all(&snap);
                 match mt_tagger::write::set_cover_protected(&p, bytes.clone(), mime, Some(&snap)) {
-                    Ok(()) => embedded = true,
+                    Ok(()) => {
+                        embedded = true;
+                        if let Ok(conn) = st.db.lock() {
+                            let _ = coversource::set_embedded(&conn, id, Some(1));
+                        }
+                    }
                     Err(e) => note = Some(format!("已恢复到封面库，写入音频失败：{e}")),
                 }
             }
@@ -2279,6 +2290,8 @@ async fn api_delete_cover(State(st): State<AppState>, AxumPath(id): AxumPath<i64
         // 索引同步清掉，「缺封面」筛选立刻能看到它
         let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
         let _ = coversource::set_cover_at(&conn, id, None);
+        // 内嵌封面也一并移除了（下面会 unembed），缓存记 0
+        let _ = coversource::set_embedded(&conn, id, Some(0));
     }
     // 同步清掉音频文件里的内嵌封面
     let audio = {
@@ -3840,7 +3853,26 @@ async fn api_delete_library(State(st): State<AppState>, AxumPath(id): AxumPath<i
     }
 }
 
-async fn api_embedded_cover(State(st): State<AppState>, AxumPath(id): AxumPath<i64>) -> Response {
+#[derive(Debug, Deserialize)]
+struct EmbeddedQuery {
+    /// 强制重新读一次音频文件（外部工具改过封面时用）
+    #[serde(default)]
+    refresh: Option<u8>,
+}
+
+/// 内嵌封面张数：默认读缓存（`track.cover_embedded`），未检测过或 refresh=1 才读文件。
+async fn api_embedded_cover(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<i64>,
+    Query(q): Query<EmbeddedQuery>,
+) -> Response {
+    let force = q.refresh.unwrap_or(0) != 0;
+    if !force {
+        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = coversource::embedded_cached(&conn, id) {
+            return Json(serde_json::json!({ "cover_front": n, "cached": true })).into_response();
+        }
+    }
     let path = {
         let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
         match patches::resolve_path(&conn, id, st.music_dir.as_deref()) {
@@ -3852,7 +3884,13 @@ async fn api_embedded_cover(State(st): State<AppState>, AxumPath(id): AxumPath<i
     let res =
         tokio::task::spawn_blocking(move || mt_tagger::write::embedded_cover_count(&p2)).await;
     match res {
-        Ok(Ok(n)) => Json(serde_json::json!({ "cover_front": n })).into_response(),
+        Ok(Ok(n)) => {
+            // 回填缓存：下次直接命中
+            if let Ok(conn) = st.db.lock() {
+                let _ = coversource::set_embedded(&conn, id, Some(n as i32));
+            }
+            Json(serde_json::json!({ "cover_front": n, "cached": false })).into_response()
+        }
         Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     }
@@ -3879,7 +3917,6 @@ struct CoverFillReq {
     limit: Option<u32>,
 }
 
-/// 批量补封面：按专辑归组，同专辑只查一次、只下载一次再分发。
 async fn api_covers_fill(State(st): State<AppState>, Json(req): Json<CoverFillReq>) -> Response {
     let ids: Vec<i64> = match req.track_ids {
         Some(mut v) if !v.is_empty() => {
@@ -4050,6 +4087,9 @@ async fn api_cover_from_url(
     match res {
         Ok(Ok(())) => {
             let after = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            if let Ok(conn) = st.db.lock() {
+                let _ = coversource::set_embedded(&conn, id, Some(1));
+            }
             Json(serde_json::json!({
                 "ok": true,
                 "bytes": bytes,
@@ -4099,6 +4139,9 @@ async fn api_embed_cover(State(st): State<AppState>, AxumPath(id): AxumPath<i64>
     match res {
         Ok(Ok(())) => {
             let after = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            if let Ok(conn) = st.db.lock() {
+                let _ = coversource::set_embedded(&conn, id, Some(1));
+            }
             Json(serde_json::json!({ "ok": true, "bytes_before": before, "bytes_after": after }))
                 .into_response()
         }

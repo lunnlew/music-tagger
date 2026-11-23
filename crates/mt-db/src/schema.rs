@@ -7,7 +7,7 @@
 
 use rusqlite::Connection;
 
-pub const LATEST: i32 = 15;
+pub const LATEST: i32 = 16;
 
 fn migrations() -> Vec<&'static str> {
     vec![
@@ -26,6 +26,7 @@ fn migrations() -> Vec<&'static str> {
         M13_COUNTS_INDEX,
         M14_PROPOSAL_RETRY,
         M15_TRACK_COVER,
+        M16_COVER_EMBEDDED,
     ]
 }
 
@@ -316,6 +317,12 @@ CREATE INDEX IF NOT EXISTS idx_proposal_status_retry ON scrape_proposal(status, 
 const M15_TRACK_COVER: &str = r#"
 ALTER TABLE track ADD COLUMN cover_at INTEGER;
 CREATE INDEX IF NOT EXISTS idx_track_cover ON track(library_id, cover_at);
+"#;
+
+/// 内嵌封面状态：NULL = 从未检测过（需要时才读文件），0/1 = 已确认有几张前缀封面。
+/// 有了它，列表/详情不必每次打开音频文件（大文件上很贵）。
+const M16_COVER_EMBEDDED: &str = r#"
+ALTER TABLE track ADD COLUMN cover_embedded INTEGER;
 "#;
 
 /// counts 的重复检测按 (kind, fp) 分组：没有索引就只能全表扫 fingerprint

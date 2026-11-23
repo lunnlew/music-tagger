@@ -375,6 +375,20 @@ track 5 `/cover/embedded` 返回 1；`fill-embed-check.mjs` 5 项全 PASS。
 踩坑：检查脚本用 Playwright 的 `page.request` 删封面时被 CSRF 拦成 403——
 Cookie 鉴权的写请求必须带 `Origin`。
 
+### 8.12 内嵌封面状态入库（T54，2026-11-23）
+
+`/cover/embedded` 以前每次调用都打开音频文件数一遍封面（单文件 20–40MB，很贵）。
+现在和 `cover_at` 同一思路：
+
+- 迁移 M16：`track.cover_embedded INTEGER`，**NULL = 从未检测**，0/1 = 已确认张数；
+- 6 处写入路径同步维护：上传封面、历史恢复、写入音频、`from-url`、批量 `fill`、删除封面；
+- 端点默认读缓存（返回 `cached: true`），值为 NULL 才读文件并回填；
+- `?refresh=1` 强制重读——外部工具改过封面时用它纠正；
+- 返回值多一个 `cached` 字段，调用方可以判断是否真的读了盘。
+
+实测（track 5，40MB FLAC）：首次 20ms（`cached:false`）→ 二次 6ms（`cached:true`）
+→ `refresh=1` 10ms；删除封面后缓存立刻变 0，`refresh=1` 与缓存一致。
+
 ### 8.9 仍然没做
 
 - 封面**自动**应用：现在列表出来后需用户点一下（符合「写操作要显式确认」的约定）；

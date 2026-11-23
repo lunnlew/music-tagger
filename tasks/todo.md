@@ -247,7 +247,11 @@
 - [ ] CI 11/11 全绿
 
 ### Phase 2 · 索引化续作
-- [ ] T54 内嵌封面状态入库（M16 cover_embedded_at + 懒校验 + refresh=1）
+- [x] T54 内嵌封面状态入库（M16 `cover_embedded` + 懒校验 + refresh=1）
+  - 已完成：NULL=从未检测 → 首次读文件并回填；本应用写入/移除封面后直接写 0/1
+  - 6 处写入路径全部同步：上传、历史恢复、写入音频、from-url、批量 fill、删除封面
+  - 实测：首次 20ms（读文件）→ 二次 6ms（命中缓存）→ refresh=1 重读；删除后缓存变 0
+  - 证据：单测 `embedded_state_is_cached_in_db`；容器内 4 组请求
 - [ ] T55 列表缩略图预生成（可选，需引入 image 依赖）
 
 ### Checkpoint：Phase 2

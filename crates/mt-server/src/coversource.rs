@@ -286,6 +286,30 @@ pub fn reconcile_covers(conn: &rusqlite::Connection, data_dir: &Path) -> (usize,
     (added, cleared)
 }
 
+/// 读「内嵌封面张数」的缓存值；`None` 表示从未检测过（调用方才需要读文件）。
+pub fn embedded_cached(conn: &rusqlite::Connection, track_id: i64) -> Option<i32> {
+    conn.query_row(
+        "SELECT cover_embedded FROM track WHERE id = ?1",
+        rusqlite::params![track_id],
+        |r| r.get::<_, Option<i32>>(0),
+    )
+    .ok()
+    .flatten()
+}
+
+/// 记下内嵌封面张数（本应用写入/移除封面后调用，或读文件后的回填）。
+pub fn set_embedded(
+    conn: &rusqlite::Connection,
+    track_id: i64,
+    count: Option<i32>,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE track SET cover_embedded = ?2 WHERE id = ?1",
+        rusqlite::params![track_id, count],
+    )?;
+    Ok(())
+}
+
 /// 曲目是否已经有封面文件（本地数据目录里）。
 pub fn has_cover(data_dir: &Path, track_id: i64) -> bool {
     ["jpg", "png", "webp", "gif"].iter().any(|ext| {
@@ -480,7 +504,10 @@ pub fn fill(
                     if embed && let Some(track_path) = crate::patches::resolve_path(conn, *id, None)
                     {
                         match mt_tagger::write::set_cover(&track_path, bytes.clone(), &mime) {
-                            Ok(()) => rep.embedded += 1,
+                            Ok(()) => {
+                                rep.embedded += 1;
+                                let _ = set_embedded(conn, *id, Some(1));
+                            }
                             Err(e) if rep.errors.len() < 20 => {
                                 rep.errors.push(format!("曲目 {id} 写入音频失败：{e}"));
                             }
@@ -553,7 +580,7 @@ mod tests {
     fn mem_with_cover_at(rows: &[(i64, Option<i64>)]) -> rusqlite::Connection {
         let c = rusqlite::Connection::open_in_memory().unwrap();
         c.execute_batch(
-            "CREATE TABLE track(id INTEGER PRIMARY KEY, library_id INTEGER, status TEXT, cover_at INTEGER);",
+            "CREATE TABLE track(id INTEGER PRIMARY KEY, library_id INTEGER, status TEXT, cover_at INTEGER, cover_embedded INTEGER);",
         )
         .unwrap();
         for (id, cover_at) in rows {
@@ -606,6 +633,17 @@ mod tests {
         assert_eq!(cover_at(3), None);
 
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn embedded_state_is_cached_in_db() {
+        let c = mem_with_cover_at(&[(1, None)]);
+        // 从未检测过 → None（调用方才知道该去读文件）
+        assert_eq!(embedded_cached(&c, 1), None);
+        set_embedded(&c, 1, Some(1)).unwrap();
+        assert_eq!(embedded_cached(&c, 1), Some(1), "写过封面后应记住 1 张");
+        set_embedded(&c, 1, Some(0)).unwrap();
+        assert_eq!(embedded_cached(&c, 1), Some(0), "移除封面后应记住 0 张");
     }
 
     #[test]
