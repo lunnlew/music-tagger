@@ -5396,6 +5396,30 @@ mod tests {
         assert_eq!(calls, 1, "取消后不应再打一次");
     }
 
+#[test]
+    fn busy_retry_cancel_is_prompt_during_wait() {
+        // 冷却 30 秒时，用户点暂停不应等到 30 秒后才停。
+        // 这里让 sleep 只累计不真睡，模拟「切片等待」：
+        // 若实现是「一次睡满 30 秒再检查」，累计就是 30（红）。
+        let mut polls = 0;
+        let mut slept_total = 0u64;
+        let out = with_busy_retry(
+            || Err::<i32, String>("MusicBrainz 繁忙".to_string()),
+            |secs| slept_total += secs,
+            || {
+                polls += 1;
+                polls <= 2 // 第 3 次检查时已暂停
+            },
+            |_| {},
+            600,
+        );
+        assert_eq!(out, None, "暂停后应返回 None");
+        assert!(
+            slept_total <= 3,
+            "取消应在几秒内生效，实际等了 {slept_total} 秒（说明只在整个冷却后才检查状态）"
+        );
+    }
+
     #[test]
     fn busy_retry_gives_up_after_budget() {
         let mut calls = 0;
