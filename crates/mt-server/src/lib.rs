@@ -189,6 +189,13 @@ fn startup_recovery(conn: &rusqlite::Connection, data_dir: &std::path::Path) {
             [],
         )
         .unwrap_or(0);
+    // 中断在"正在应用"状态的建议：放回 pending，否则这一首永远没人处理
+    let applying = conn
+        .execute(
+            "UPDATE scrape_proposal SET status = 'pending' WHERE status = 'applying'",
+            [],
+        )
+        .unwrap_or(0);
     // 单实例保证生效时，任何 running 任务都属于已经死掉的进程
     let stale = conn
         .execute(
@@ -252,6 +259,7 @@ fn startup_recovery(conn: &rusqlite::Connection, data_dir: &std::path::Path) {
             stale_jobs = stale,
             temp_removed = tmp_removed,
             trash_fixed,
+            applying,
             cover_added,
             cover_cleared,
             "startup recovery"
@@ -1483,6 +1491,7 @@ async fn api_scrape_apply_all(State(st): State<AppState>) -> Response {
             conn.last_insert_rowid()
         };
         let mut done = 0i64;
+        let mut failed_items = 0i64;
         loop {
             // 暂停/取消：读 job 状态
             let (status, keys): (String, Vec<(i64, String)>) = {
@@ -1513,13 +1522,43 @@ async fn api_scrape_apply_all(State(st): State<AppState>) -> Response {
                 break;
             }
             let Some((track_id, value)) = keys.into_iter().next() else {
+                // 队列跑空：只有全部成功才算完成，有失败就如实标记 failed
                 let Ok(conn) = db.lock() else { break };
+                let final_status = if failed_items > 0 { "failed" } else { "done" };
                 let _ = conn.execute(
-                    "UPDATE job SET status = 'done', heartbeat_at = unixepoch() WHERE id = ?1",
-                    params![job_id],
+                    "UPDATE job SET status = ?2, total = ?3, error = ?4, heartbeat_at = unixepoch()
+                     WHERE id = ?1",
+                    params![
+                        job_id,
+                        final_status,
+                        done + failed_items,
+                        if failed_items > 0 {
+                            format!("{failed_items} 首写入失败")
+                        } else {
+                            String::new()
+                        }
+                    ],
                 );
+                if failed_items > 0 {
+                    tracing::warn!(job_id, failed_items, "scrape-apply 有失败项，任务标记为 failed");
+                }
                 break;
             };
+            // 先抢占再写：原来直接写，两个线程可能同时处理同一首
+            // （双击"全部接受"就会重复写文件、重复建版本）。
+            {
+                let Ok(conn) = db.lock() else { break };
+                let taken = conn
+                    .execute(
+                        "UPDATE scrape_proposal SET status = 'applying', updated_at = unixepoch()
+                         WHERE track_id = ?1 AND status = 'pending'",
+                        params![track_id],
+                    )
+                    .unwrap_or(0);
+                if taken == 0 {
+                    continue; // 已被别的线程抢走
+                }
+            }
             let changes: Vec<mt_api::FieldChangeDto> =
                 serde_json::from_str::<serde_json::Value>(&value)
                     .ok()
@@ -1564,7 +1603,10 @@ async fn api_scrape_apply_all(State(st): State<AppState>) -> Response {
                     done += 1;
                     tracing::info!(track_id, "scrape-apply item ok");
                 }
-                Err(e) => tracing::warn!(track_id, error = %e, "scrape-apply item failed"),
+                Err(e) => {
+                    failed_items += 1;
+                    tracing::warn!(track_id, error = %e, "scrape-apply item failed");
+                }
             }
             // 标记为已处理而不是删除：删掉 key 会让后台 worker 认为这首没刮过，
             // 立刻重算一遍，形成"应用→重算→再应用"的循环。
