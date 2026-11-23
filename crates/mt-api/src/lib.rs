@@ -129,6 +129,9 @@ pub struct JobDto {
     /// 任务结果（JSON 字符串，扫描报告等）
     #[serde(default)]
     pub payload: Option<String>,
+    /// 当前在做什么（人话）：进度是数字，这条是消息
+    #[serde(default)]
+    pub message: Option<String>,
 }
 
 /// SSE 事件（进度流）。

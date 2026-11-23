@@ -7,7 +7,7 @@
 
 use rusqlite::Connection;
 
-pub const LATEST: i32 = 16;
+pub const LATEST: i32 = 17;
 
 fn migrations() -> Vec<&'static str> {
     vec![
@@ -27,6 +27,7 @@ fn migrations() -> Vec<&'static str> {
         M14_PROPOSAL_RETRY,
         M15_TRACK_COVER,
         M16_COVER_EMBEDDED,
+        M17_JOB_MESSAGE,
     ]
 }
 
@@ -317,6 +318,11 @@ CREATE INDEX IF NOT EXISTS idx_proposal_status_retry ON scrape_proposal(status, 
 const M15_TRACK_COVER: &str = r#"
 ALTER TABLE track ADD COLUMN cover_at INTEGER;
 CREATE INDEX IF NOT EXISTS idx_track_cover ON track(library_id, cover_at);
+"#;
+
+/// 任务的「当前在做什么」：进度是数字，这条是人话（"正在下载封面…"）。
+const M17_JOB_MESSAGE: &str = r#"
+ALTER TABLE job ADD COLUMN message TEXT;
 "#;
 
 /// 内嵌封面状态：NULL = 从未检测过（需要时才读文件），0/1 = 已确认有几张前缀封面。

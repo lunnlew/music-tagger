@@ -59,7 +59,11 @@ status: string, progress: number, total: number, error: string | null, created_a
 /**
  * 任务结果（JSON 字符串，扫描报告等）
  */
-payload: string | null, };
+payload: string | null, 
+/**
+ * 当前在做什么（人话）：进度是数字，这条是消息
+ */
+message: string | null, };
 
 export type SseEvent = { "type": "JobProgress", "data": { job_id: number, progress: number, total: number, message: string | null, } } | { "type": "JobDone", "data": { job_id: number, ok: boolean, error: string | null, } } | { "type": "ReviewAdded", "data": { count: number, } };
 

@@ -618,7 +618,8 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
 async fn get_job(State(st): State<AppState>, AxumPath(id): AxumPath<i32>) -> Response {
     let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     let row = conn.query_row(
-        "SELECT id, kind, status, progress, total, error, created_at, heartbeat_at, payload_json
+        "SELECT id, kind, status, progress, total, error, created_at, heartbeat_at, payload_json,
+                message
          FROM job WHERE id = ?1",
         params![id],
         |r| {
@@ -632,6 +633,7 @@ async fn get_job(State(st): State<AppState>, AxumPath(id): AxumPath<i32>) -> Res
                 created_at: r.get(6)?,
                 heartbeat_at: r.get(7)?,
                 payload: r.get(8)?,
+                message: r.get(9)?,
             })
         },
     );
@@ -2381,7 +2383,8 @@ async fn api_import_apply(
             &req,
             |done, total| {
                 ctx.progress(done as i64, total as i64);
-                !ctx.cancelled()
+                ctx.message(&format!("正在写入标签（{done}/{total} 行）"));
+                matches!(ctx.tick(), JobFlow::Continue)
             },
         );
         match res {
@@ -3244,7 +3247,8 @@ async fn api_purge_trash(State(st): State<AppState>) -> Response {
         let mut purged = 0usize;
         let mut errors: Vec<String> = Vec::new();
         for (i, r) in roots.iter().enumerate() {
-            if ctx.cancelled() {
+            ctx.message(&format!("正在清理 {}/{}", i + 1, roots.len()));
+            if matches!(ctx.tick(), JobFlow::Cancelled) {
                 let payload = serde_json::json!({ "purged": purged, "cancelled": true });
                 ctx.finish("cancelled", &payload.to_string());
                 return;
@@ -3324,116 +3328,82 @@ fn start_scan_job(st: &AppState, req: &ScanReq) -> Result<i64, Response> {
     }
     // 释放读根目录用的连接锁：下面还要再锁一次（std Mutex 不可重入）
     drop(conn);
-    // 建任务行，交给后台线程跑；前端轮询 /api/jobs/{id} 看进度，可取消
-    let job_id: i64 = {
-        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
-        match conn.execute(
-            "INSERT INTO job (kind, status, progress, total, heartbeat_at)
-             VALUES (?1, ?2, 0, 0, unixepoch())",
-            params!["scan", "running"],
-        ) {
-            Ok(_) => conn.last_insert_rowid(),
-            Err(e) => return Err(api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string())),
+    // 建任务行 + 起后台线程：和其他耗时任务同一套（进度/暂停/取消/消息）
+    let db = st.db.clone();
+    let lib = req.library_id;
+    let roots_owned = roots.clone();
+    let job_id = spawn_job(st, "scan", 0, move |ctx| {
+        if std::env::var("MT_NO_WORKERS")
+            .map(|v| v.split(',').any(|x| x.trim() == "all" || x.trim() == "3"))
+            .unwrap_or(false)
+        {
+            return;
         }
-    };
-
-    let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    st.cancel
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(job_id, flag.clone());
-
-    {
-        let db = st.db.clone();
-        let cancel = st.cancel.clone();
-        let lib = req.library_id;
-        let roots_owned = roots.clone();
-        std::thread::spawn(move || {
-            if std::env::var("MT_NO_WORKERS")
-                .map(|v| v.split(',').any(|x| x.trim() == "all" || x.trim() == "3"))
-                .unwrap_or(false)
-            {
-                return;
-            }
-            let mut reports = Vec::new();
-            let processed = Arc::new(std::sync::atomic::AtomicI64::new(0));
-            let mut added_total = 0i64;
-            let mut audio_total = 0i64;
-            let mut cancelled = false;
-            for r in &roots_owned {
-                let rep = scanim::import_root_controlled(&db, r, lib, |done, total| {
-                    // 每批回报进度；返回 false 表示用户取消。
-                    // 这里只短暂加锁写进度，不会和扫描本身的逐文件锁冲突。
-                    processed.store(done as i64, std::sync::atomic::Ordering::Relaxed);
+        let mut reports = Vec::new();
+        let processed = Arc::new(std::sync::atomic::AtomicI64::new(0));
+        let mut added_total = 0i64;
+        let mut audio_total = 0i64;
+        let mut cancelled = false;
+        for r in &roots_owned {
+            let rep = scanim::import_root_controlled(&db, r, lib, |done, total| {
+                // 每批回报进度 + 当前在做什么；tick 负责暂停/取消
+                processed.store(done as i64, std::sync::atomic::Ordering::Relaxed);
+                ctx.progress(done as i64, total as i64);
+                ctx.message(&format!("正在收录 {done} 个文件"));
+                matches!(ctx.tick(), JobFlow::Continue)
+            });
+            match rep {
+                Ok(rep) => {
+                    added_total += rep.added as i64;
+                    audio_total += rep.audio as i64;
+                    if rep.cancelled {
+                        cancelled = true;
+                    }
+                    reports.push(serde_json::json!({ "root": r.to_string_lossy(), "report": rep }));
+                }
+                Err(e) => {
+                    ctx.note(&format!("{}: {e}", r.display()));
                     if let Ok(conn) = db.lock() {
-                        let _ = conn.execute(
-                            "UPDATE job SET progress=?1, total=?2, heartbeat_at=unixepoch() WHERE id=?3",
-                            params![done as i64, total as i64, job_id],
+                        let _ = notify::push(
+                            &conn,
+                            "error",
+                            "扫描失败",
+                            Some(&format!("{}: {e}", r.display())),
                         );
                     }
-                    !flag.load(std::sync::atomic::Ordering::Relaxed)
-                });
-                match rep {
-                    Ok(rep) => {
-                        added_total += rep.added as i64;
-                        audio_total += rep.audio as i64;
-                        if rep.cancelled {
-                            cancelled = true;
-                        }
-                        reports.push(
-                            serde_json::json!({ "root": r.to_string_lossy(), "report": rep }),
-                        );
-                    }
-                    Err(e) => {
-                        if let Ok(conn) = db.lock() {
-                            let _ = conn.execute(
-                                "UPDATE job SET status='failed', error=?1, heartbeat_at=unixepoch() WHERE id=?2",
-                                params![format!("{}: {e}", r.display()), job_id],
-                            );
-                            let _ = notify::push(
-                                &conn,
-                                "error",
-                                "扫描失败",
-                                Some(&format!("{}: {e}", r.display())),
-                            );
-                        }
-                        cancel
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .remove(&job_id);
-                        return;
-                    }
-                }
-                if cancelled {
-                    break;
+                    ctx.finish("failed", "{}");
+                    return;
                 }
             }
-            let payload = serde_json::json!({ "reports": &reports }).to_string();
-            let status = if cancelled { "cancelled" } else { "done" };
-            let done_count = processed.load(std::sync::atomic::Ordering::Relaxed);
-            let progress = if cancelled { done_count } else { audio_total };
-            let _ = conn_update_finished(&db, job_id, status, progress, audio_total, payload);
-            // 通知中心：扫描结束写一条（成功 / 取消）
-            {
-                let (sev, title, body) = if cancelled {
-                    ("warn", "扫描已取消", format!("已处理 {done_count} 个文件"))
-                } else {
-                    (
-                        "info",
-                        "扫描完成",
-                        format!("{audio_total} 个音频，新增 {added_total} 首"),
-                    )
-                };
-                if let Ok(c) = db.lock() {
-                    let _ = notify::push(&c, sev, title, Some(&body));
-                }
+            if cancelled {
+                break;
             }
-            cancel
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&job_id);
-        });
-    }
+        }
+        let payload = serde_json::json!({ "reports": &reports }).to_string();
+        let status = if cancelled { "cancelled" } else { "done" };
+        let done_count = processed.load(std::sync::atomic::Ordering::Relaxed);
+        ctx.progress(
+            if cancelled { done_count } else { audio_total },
+            audio_total,
+        );
+        ctx.finish(status, &payload);
+        // 通知中心：扫描结束写一条（成功 / 取消）
+        {
+            let (sev, title, body) = if cancelled {
+                ("warn", "扫描已取消", format!("已处理 {done_count} 个文件"))
+            } else {
+                (
+                    "info",
+                    "扫描完成",
+                    format!("{audio_total} 个音频，新增 {added_total} 首"),
+                )
+            };
+            if let Ok(c) = db.lock() {
+                let _ = notify::push(&c, sev, title, Some(&body));
+            }
+        }
+    })
+    .map_err(|b| *b)?;
 
     Ok(job_id)
 }
@@ -3443,6 +3413,15 @@ async fn api_scan(State(st): State<AppState>, Json(req): Json<ScanReq>) -> Respo
         Ok(job_id) => Json(serde_json::json!({ "job_id": job_id })).into_response(),
         Err(resp) => resp,
     }
+}
+
+/// 任务的下一步动作：由 job 表里的 status 决定，任务只管照做。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobFlow {
+    /// 继续干活
+    Continue,
+    /// 用户取消（或标记已置位）：尽快收尾
+    Cancelled,
 }
 
 /// 后台任务句柄：进度写库、取消标志、收尾，三件事都收在这里。
@@ -3482,6 +3461,59 @@ impl JobCtx {
 
     pub fn cancelled(&self) -> bool {
         self.flag.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// 写一条"当前在做什么"的人话（进度是数字，这条是消息）。
+    pub fn message(&self, msg: &str) {
+        if let Ok(conn) = self.db.lock() {
+            let _ = conn.execute(
+                "UPDATE job SET message=?2, heartbeat_at=unixepoch() WHERE id=?1",
+                params![self.job_id, msg],
+            );
+        }
+    }
+
+    /// 每一步都该问一次：把 job 表的 status 与取消标志合成一个动作。
+    ///
+    /// - `running` → Continue
+    /// - `paused`  → **原地等待**（期间持续写心跳），恢复后继续；被取消则 Cancelled
+    /// - `cancelled` / 标志置位 → Cancelled
+    ///
+    /// 这样"暂停/恢复/取消"对所有任务一致生效，不用每个任务自己写一套。
+    pub fn tick(&self) -> JobFlow {
+        loop {
+            if self.cancelled() {
+                return JobFlow::Cancelled;
+            }
+            let status: String = self
+                .db
+                .lock()
+                .ok()
+                .and_then(|conn| {
+                    conn.query_row(
+                        "SELECT status FROM job WHERE id=?1",
+                        params![self.job_id],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .ok()
+                })
+                .unwrap_or_else(|| "running".to_string());
+            match status.as_str() {
+                "paused" => {
+                    // 暂停中：保持心跳，等恢复或取消
+                    if let Ok(conn) = self.db.lock() {
+                        let _ = conn.execute(
+                            "UPDATE job SET heartbeat_at=unixepoch() WHERE id=?1",
+                            params![self.job_id],
+                        );
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
+                "cancelled" => return JobFlow::Cancelled,
+                // done/failed 之后还调 tick：当作继续（调用方马上会 finish）
+                _ => return JobFlow::Continue,
+            }
+        }
     }
 
     /// 收尾：done / cancelled / failed。
@@ -3556,23 +3588,6 @@ where
             .remove(&job_id);
     });
     Ok(job_id)
-}
-
-/// 后台任务收尾：写状态、最终进度与结果 JSON。
-fn conn_update_finished(
-    db: &Arc<Mutex<Connection>>,
-    job_id: i64,
-    status: &str,
-    progress: i64,
-    total: i64,
-    payload: String,
-) -> rusqlite::Result<()> {
-    let conn = db.lock().unwrap_or_else(|e| e.into_inner());
-    conn.execute(
-        "UPDATE job SET status=?1, progress=?2, total=?3, payload_json=?4, heartbeat_at=unixepoch() WHERE id=?5",
-        params![status, progress, total, payload, job_id],
-    )?;
-    Ok(())
 }
 
 async fn api_get_track(State(st): State<AppState>, AxumPath(id): AxumPath<i64>) -> Response {
@@ -4012,7 +4027,7 @@ async fn api_jobs_list(State(st): State<AppState>) -> Response {
         let mut stmt = conn.prepare(
             // 带 payload（截断 4KB）：任务中心要显示结果摘要
             "SELECT id, kind, status, progress, total, error, created_at,
-                    substr(coalesce(payload_json, ''), 1, 4000) FROM job
+                    substr(coalesce(payload_json, ''), 1, 4000), message FROM job
              ORDER BY id DESC LIMIT 100",
         )?;
         let it = stmt.query_map([], |r| {
@@ -4025,6 +4040,7 @@ async fn api_jobs_list(State(st): State<AppState>) -> Response {
                 "error": r.get::<_, Option<String>>(5)?,
                 "created_at": r.get::<_, i64>(6)?,
                 "payload": r.get::<_, Option<String>>(7)?,
+                "message": r.get::<_, Option<String>>(8)?,
             }))
         })?;
         it.collect()
@@ -4220,7 +4236,8 @@ async fn api_covers_fill(State(st): State<AppState>, Json(req): Json<CoverFillRe
             embed,
             |done, total| {
                 ctx.progress(done as i64, total as i64);
-                !ctx.cancelled()
+                ctx.message(&format!("正在补封面（{done}/{total} 个专辑）"));
+                matches!(ctx.tick(), JobFlow::Continue)
             },
         );
         let status = if rep.cancelled { "cancelled" } else { "done" };
@@ -5568,6 +5585,100 @@ mod tests {
 
     /// 多源合并：MusicBrainz 优先，Discogs 只补缺。
     /// 繁忙时的等待策略：等得起就等，等不起就明确收工。
+    /// 任务生命周期：tick() 必须跟着 job 表的 status 走。
+    /// running → 继续；cancelled → 退出；paused → 原地等，恢复后继续。
+    #[test]
+    fn job_tick_follows_status_lifecycle() {
+        let dir = std::env::current_dir()
+            .unwrap()
+            .join("target/tmp-test/job-tick");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Arc::new(Mutex::new(mt_db::open_migrated(dir.join("d.db")).unwrap()));
+        let job_id = {
+            let conn = db.lock().unwrap();
+            conn.execute(
+                "INSERT INTO job (kind, status, progress, total, heartbeat_at)
+                 VALUES ('test', 'running', 0, 0, unixepoch())",
+                [],
+            )
+            .unwrap();
+            conn.last_insert_rowid()
+        };
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let ctx = JobCtx {
+            db: db.clone(),
+            job_id,
+            flag: flag.clone(),
+        };
+
+        // running → 继续
+        assert_eq!(ctx.tick(), JobFlow::Continue);
+
+        // 消息能写进库
+        ctx.message("正在测试");
+        let msg: Option<String> = db
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT message FROM job WHERE id=?1",
+                params![job_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(msg.as_deref(), Some("正在测试"));
+
+        // paused → 阻塞等待；另一个线程 300ms 后恢复
+        db.lock()
+            .unwrap()
+            .execute(
+                "UPDATE job SET status='paused' WHERE id=?1",
+                params![job_id],
+            )
+            .unwrap();
+        let db2 = db.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            db2.lock()
+                .unwrap()
+                .execute(
+                    "UPDATE job SET status='running' WHERE id=?1",
+                    params![job_id],
+                )
+                .unwrap();
+        });
+        let t0 = std::time::Instant::now();
+        assert_eq!(ctx.tick(), JobFlow::Continue, "恢复后应继续");
+        assert!(
+            t0.elapsed() >= std::time::Duration::from_millis(250),
+            "暂停期间应真的等待（实际 {:?}）",
+            t0.elapsed()
+        );
+
+        // cancelled → 退出
+        db.lock()
+            .unwrap()
+            .execute(
+                "UPDATE job SET status='cancelled' WHERE id=?1",
+                params![job_id],
+            )
+            .unwrap();
+        assert_eq!(ctx.tick(), JobFlow::Cancelled);
+
+        // 取消标志置位也要退出（即使状态还是 running）
+        db.lock()
+            .unwrap()
+            .execute(
+                "UPDATE job SET status='running' WHERE id=?1",
+                params![job_id],
+            )
+            .unwrap();
+        flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(ctx.tick(), JobFlow::Cancelled);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn busy_action_waits_then_gives_up() {
         // 冷却还剩 30 秒、本轮还没等过、预算 600 → 等 30 秒

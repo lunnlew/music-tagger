@@ -220,6 +220,11 @@ export function JobsPage() {
                     {fmtTime(j.created_at)} · {t(statusLabel(j.status))}
                     {j.total > 0 ? ` · ${j.progress}/${j.total}` : ""}
                   </div>
+                  {j.message && isActive(j) && (
+                    <div className="tm" style={{ opacity: 0.75 }}>
+                      {j.message}
+                    </div>
+                  )}
                   <div className={`mini-track${cls ? ` ${cls}` : ""}`}>
                     <i style={{ width: `${j.total > 0 ? p : isActive(j) ? 30 : 100}%` }} />
                   </div>
@@ -237,7 +242,7 @@ export function JobsPage() {
                 (sel
                   ? `${fmtTime(sel.created_at)} · ${t(statusLabel(sel.status))} · ${
                       sel.total > 0 ? `${sel.progress}/${sel.total}` : t("总数待统计")
-                    }`
+                    }${sel.message && isActive(sel) ? ` · ${sel.message}` : ""}`
                   : t("左侧选一个任务看详情"))}
             </div>
             <div

@@ -571,6 +571,8 @@ export const locksApi = {
 
 export interface JobRow {
   payload?: string | null;
+  /** 当前在做什么（人话）：进度是数字，这条是消息 */
+  message?: string | null;
   id: number;
   kind: string;
   status: string;
