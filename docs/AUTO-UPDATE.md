@@ -142,6 +142,36 @@ npx http-server ./dist-manifest -p 8099
 注意：`latest.json` 里的签名必须与 `pubkey` 配对，手写假清单会在验签阶段被拒——
 这条路径就是用来验证「假清单进不来」的。
 
+## 已知限制：仓库是私有的，更新通道暂不可用（2026-11-23）
+
+当前仓库是 **private**，这直接决定了自动更新能不能用：
+
+| 请求 | 结果 |
+|---|---|
+| 匿名访问 `github.com/.../releases/tag/v0.2.1` | **404** |
+| 匿名访问 `.../releases/latest/download/latest.json` | **404** |
+| 用 token 访问路径式下载 | **404**（HTML 端点不认 Bearer） |
+| 用 token 访问 API asset 端点 | 200 ✅ |
+
+桌面应用是匿名请求的，因此**私有仓库下的 GitHub Releases 不能作为更新通道**。
+v0.2.1 的产物、`latest.json`、签名本身都是正确的（已用配置公钥做过 Ed25519 验签），
+只是应用取不到。
+
+### 决定（用户，2026-11-23）
+
+> 「不用处理，等后续可能放开」
+
+因此**不做改动**：配置里的 endpoint 保持 GitHub 原样。
+一旦仓库转为 public（或另开一个 public 的 releases-only 仓库并把 endpoint 指过去），
+这条链路会立刻生效——**不需要改代码、不需要重发版**（已发布版本里烧的 URL 到时候就通了）。
+
+### 如果以后要放开，检查清单
+
+1. 仓库 Settings → 改成 public（或建 public 的 releases-only 仓库 + PAT，把 tauri-action 的 release 发到那边）
+2. 确认 `latest.json` 能匿名取到：`curl -L .../releases/latest/download/latest.json` 返回 200
+3. 用旧版本装一次，点「检查更新」，应看到版本号
+4. 装完在设置页确认版本变了（验签失败会明确报错，不会静默装坏包）
+
 ## 已知限制
 
 - 只有桌面壳能自动更新；服务端镜像靠 `docker pull`。
