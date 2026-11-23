@@ -62,11 +62,28 @@ pub struct MusicBrainz {
     ua: String,
 }
 
+/// 规范化 base URL：去空白、去尾部斜杠；空的/纯空白回落官方地址。
+///
+/// 单独抽出来是为了可测——``set_var`` 在 Rust 2024 里是 unsafe，
+/// 而这个 crate 禁止 unsafe，所以测试只覆盖纯逻辑。
+fn normalize_base(raw: Option<&str>) -> String {
+    raw.map(str::trim)
+        .map(|v| v.trim_end_matches('/'))
+        .filter(|v| !v.is_empty())
+        .unwrap_or("https://musicbrainz.org")
+        .to_string()
+}
+
+/// 默认 base：可用 `MT_MB_BASE` 覆盖（测试打桩 / 自建镜像用）。
+pub fn default_base() -> String {
+    normalize_base(std::env::var("MT_MB_BASE").ok().as_deref())
+}
+
 impl Default for MusicBrainz {
     fn default() -> Self {
         Self::with_client(
             Box::new(UreqClient::default()),
-            "https://musicbrainz.org".to_string(),
+            default_base(),
             MB_USER_AGENT.to_string(),
         )
     }
@@ -150,6 +167,25 @@ impl From<HttpError> for SourceError {
 mod tests {
     use super::*;
     use crate::http::FakeClient;
+
+    #[test]
+    fn mb_base_normalization() {
+        // 未设置 -> 官方地址
+        assert_eq!(normalize_base(None), "https://musicbrainz.org");
+        // 设置 -> 采用，并去掉尾斜杠
+        assert_eq!(
+            normalize_base(Some("http://127.0.0.1:9999/")),
+            "http://127.0.0.1:9999"
+        );
+        // 多余空白
+        assert_eq!(
+            normalize_base(Some("  http://stub:8080  ")),
+            "http://stub:8080"
+        );
+        // 空串/纯空白 -> 回落官方地址，避免拼出坏 URL
+        assert_eq!(normalize_base(Some("")), "https://musicbrainz.org");
+        assert_eq!(normalize_base(Some("   ")), "https://musicbrainz.org");
+    }
 
     #[test]
     fn builds_mb_query_with_escaping() {
