@@ -1,0 +1,236 @@
+//! QQ 音乐搜索（文本检索）：中文流行曲目的元数据兜底源。
+//!
+//! 为什么需要它：真实库 7 万首里 MusicBrainz 只匹配到约 0.4%
+//! （no_match 70,446 / total 70,736）——中文曲目在 MB 里覆盖极差。
+//!
+//! 实测要点（2026-11）：
+//! - `GET https://c.y.qq.com/soso/fcgi-bin/client_search_cp?w=<词>&format=json&n=<条数>&cr=1`
+//! - **必须带 `Referer: https://y.qq.com/`**，否则返回空；
+//! - 带 `format=json` 时响应是标准 JSON（不是 JSONP）；
+//! - 每条结果含 `songname / songmid / singer[].name / albumname / albummid /
+//!   interval（秒）/ pubtime（发行年）`，正好够补标题、艺术家、专辑、年份、
+//!   时长与"站内 id"（写进 external_ids 便于日后回查）；
+//! - 检索是模糊的：`周杰伦 稻香` 首条可能是翻唱（如"稻香(治愈版)"），
+//!   调用方必须按标题/艺术家/时长相似度打分，不能取第一条。
+
+use std::time::Duration;
+
+use serde::Deserialize;
+
+use crate::SourceError;
+use crate::cache::TtlCache;
+use crate::http::{HttpGet, UreqClient};
+use crate::rate::RateLimiter;
+use crate::retry::{RetryPolicy, run_isolated};
+
+pub const QQ_USER_AGENT: &str = "MusicShelf/0.2 +https://github.com/lunnlew/music-tagger";
+
+/// 一条 QQ 音乐搜索结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackHit {
+    pub song_mid: Option<String>,
+    pub title: String,
+    pub artists: Vec<String>,
+    pub album: Option<String>,
+    pub album_mid: Option<String>,
+    /// 发行年份（QQ 叫 pubtime，只给年份）
+    pub year: Option<i32>,
+    /// 时长（秒）
+    pub duration_sec: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SearchResp {
+    #[serde(default)]
+    data: Option<SearchData>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SearchData {
+    #[serde(default)]
+    song: Option<SongBlock>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SongBlock {
+    #[serde(default)]
+    list: Vec<RawSong>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawSong {
+    #[serde(default)]
+    songname: Option<String>,
+    #[serde(default)]
+    songmid: Option<String>,
+    #[serde(default)]
+    albumname: Option<String>,
+    #[serde(default)]
+    albummid: Option<String>,
+    #[serde(default)]
+    interval: Option<u32>,
+    #[serde(default)]
+    pubtime: Option<i32>,
+    #[serde(default)]
+    singer: Vec<RawSinger>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawSinger {
+    #[serde(default)]
+    name: Option<String>,
+}
+
+pub struct QQMusic {
+    client: Box<dyn HttpGet>,
+    rate: RateLimiter,
+    cache: TtlCache,
+    base: String,
+    ua: String,
+}
+
+impl Default for QQMusic {
+    fn default() -> Self {
+        Self::with_client(
+            Box::new(UreqClient::default()),
+            "https://c.y.qq.com".to_string(),
+            QQ_USER_AGENT.to_string(),
+        )
+    }
+}
+
+impl QQMusic {
+    pub fn with_client(client: Box<dyn HttpGet>, base: String, ua: String) -> Self {
+        Self {
+            client,
+            // 非官方接口：保守 1.5 次/秒，避免触发风控
+            rate: RateLimiter::new(1.5),
+            cache: TtlCache::new(Duration::from_hours(24 * 7)),
+            base,
+            ua: ua.trim().to_string(),
+        }
+    }
+
+    /// 按「标题 + 艺术家」搜曲目。调用方需自行打分择优。
+    pub fn search_tracks(&self, term: &str, limit: u32) -> Result<Vec<TrackHit>, SourceError> {
+        let term = term.trim();
+        if term.is_empty() {
+            return Ok(Vec::new());
+        }
+        let limit = limit.clamp(1, 30);
+        let url = format!(
+            "{}/soso/fcgi-bin/client_search_cp?w={}&format=json&n={}&cr=1&t=0",
+            self.base,
+            urlencode(term),
+            limit
+        );
+        let body = match self.cache.get(&url) {
+            Some(b) => b,
+            None => {
+                let b = run_isolated(RetryPolicy::default(), || {
+                    self.rate.wait();
+                    self.client.get(
+                        &url,
+                        &[
+                            ("User-Agent", self.ua.as_str()),
+                            ("Referer", "https://y.qq.com/"),
+                            ("Accept", "application/json"),
+                        ],
+                    )
+                })
+                .map_err(SourceError::from)?;
+                self.cache.put(&url, b.clone());
+                b
+            }
+        };
+        parse_search(body.as_bytes())
+    }
+}
+
+/// 解析搜索响应。抽成纯函数便于用固定样本做单测（不联网）。
+pub fn parse_search(body: &[u8]) -> Result<Vec<TrackHit>, SourceError> {
+    let text = String::from_utf8_lossy(body);
+    // 少数情况下会带 JSONP 包装：callback({...})，剥掉外壳
+    let json = if text.trim_start().starts_with('{') {
+        text.to_string()
+    } else if let (Some(a), Some(b)) = (text.find('('), text.rfind(')')) {
+        text[a + 1..b].to_string()
+    } else {
+        text.to_string()
+    };
+    let resp: SearchResp = serde_json::from_str(&json)
+        .map_err(|e| SourceError::Unavailable(format!("QQ 音乐响应解析失败：{e}")))?;
+    let list = resp
+        .data
+        .and_then(|d| d.song)
+        .map(|s| s.list)
+        .unwrap_or_default();
+    Ok(list
+        .into_iter()
+        .filter_map(|s| {
+            let title = s.songname?;
+            Some(TrackHit {
+                song_mid: s.songmid,
+                title,
+                artists: s.singer.into_iter().filter_map(|a| a.name).collect(),
+                album: s.albumname.clone().filter(|v| !v.is_empty()),
+                album_mid: s.albummid.filter(|v| !v.is_empty()),
+                year: s.pubtime,
+                duration_sec: s.interval.filter(|v| *v > 0),
+            })
+        })
+        .collect())
+}
+
+fn urlencode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() * 3);
+    for b in s.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*b as char)
+            }
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = r#"{
+      "code": 0,
+      "data": {
+        "song": {
+          "list": [
+            {"songname": "稻香", "songmid": "003aAYrm3GE0Ac", "albumname": "魔杰座",
+             "albummid": "002a1b3K3PU4v6", "interval": 223, "pubtime": 2008,
+             "singer": [{"name": "周杰伦"}]},
+            {"songname": "稻香(治愈版)", "songmid": "004Xyz", "albumname": "终究意难平",
+             "interval": 200, "pubtime": 2023, "singer": [{"name": "周杰伦."}, {"name": "街道办GDC"}]}
+          ]
+        }
+      }
+    }"#;
+
+    #[test]
+    fn parses_songs_with_year_and_artist() {
+        let hits = parse_search(SAMPLE.as_bytes()).unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].title, "稻香");
+        assert_eq!(hits[0].artists, vec!["周杰伦".to_string()]);
+        assert_eq!(hits[0].album.as_deref(), Some("魔杰座"));
+        assert_eq!(hits[0].year, Some(2008));
+        assert_eq!(hits[0].duration_sec, Some(223));
+        assert_eq!(hits[0].song_mid.as_deref(), Some("003aAYrm3GE0Ac"));
+    }
+
+    #[test]
+    fn tolerates_jsonp_wrapper_and_empty() {
+        let wrapped = format!("callback({SAMPLE})");
+        assert_eq!(parse_search(wrapped.as_bytes()).unwrap().len(), 2);
+        assert!(parse_search(b"{\"code\":0}").unwrap().is_empty());
+    }
+}

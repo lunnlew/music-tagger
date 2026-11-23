@@ -12,12 +12,14 @@ pub mod itunes;
 pub mod musicbrainz;
 pub mod nfo;
 pub mod provider;
+pub mod qqmusic;
 pub mod rate;
 pub mod retry;
 
 use std::collections::HashMap;
 
 pub use coverart::{CAA_USER_AGENT, CoverArtArchive, CoverImage};
+pub use qqmusic::{QQMusic, QQ_USER_AGENT, TrackHit as QQTrackHit};
 pub use discogs::{DISCOGS_USER_AGENT, Discogs, DiscogsImage, DiscogsQuery, DiscogsRelease};
 pub use http::{HttpGet, UreqClient};
 pub use itunes::{AlbumHit, ITUNES_USER_AGENT, ITunes};
