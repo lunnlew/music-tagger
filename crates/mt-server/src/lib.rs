@@ -137,6 +137,25 @@ pub fn beats_age() -> serde_json::Value {
     serde_json::Value::Object(out)
 }
 
+/// 网络盘瞬断 vs 文件真损坏。
+/// 判别错了代价很大：把瞬断当成损坏，会给成千上万首打上 UnreadableFormat
+/// 并且永久不再重读（实测整块共享盘掉线时会这样）。
+fn is_transient_io(err: &str) -> bool {
+    let e = err.to_ascii_lowercase();
+    const MARKERS: [&str; 9] = [
+        "os error 5",    // access denied（共享掉线时常见）
+        "os error 53",   // network path not found
+        "os error 64",   // network name deleted
+        "os error 121",  // semaphore timeout
+        "os error 1231", // network unavailable
+        "network",
+        "unreachable",
+        "timed out",
+        "timeout",
+    ];
+    MARKERS.iter().any(|m| e.contains(m))
+}
+
 fn shutting_down() -> bool {
     SHUTTING_DOWN.load(std::sync::atomic::Ordering::Relaxed)
 }
@@ -4639,6 +4658,7 @@ pub async fn run_server(
                         return;
                     }
                     let mut tx_broken = false;
+                    let mut transient = 0usize;
                     for (id, rel, parsed) in rx {
                         match parsed {
                             Ok(r) => {
@@ -4654,6 +4674,17 @@ pub async fn run_server(
                                 }
                             }
                             Err(e) => {
+                                // 网络盘瞬断不能当损坏处理：打标记会永久放弃这些曲目
+                                if is_transient_io(&e) {
+                                    transient += 1;
+                                    if transient <= 3 {
+                                        tracing::warn!(
+                                            track_id = id, rel = %rel, error = %e,
+                                            "tag backfill: 瞬态读取失败，保留待办"
+                                        );
+                                    }
+                                    continue;
+                                }
                                 // 读不出：用推断标签兜底并打标记，下轮不再重读
                                 if bad < 3 {
                                     tracing::warn!(
