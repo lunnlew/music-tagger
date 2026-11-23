@@ -7,7 +7,7 @@
 
 use rusqlite::Connection;
 
-pub const LATEST: i32 = 17;
+pub const LATEST: i32 = 18;
 
 fn migrations() -> Vec<&'static str> {
     vec![
@@ -28,6 +28,7 @@ fn migrations() -> Vec<&'static str> {
         M15_TRACK_COVER,
         M16_COVER_EMBEDDED,
         M17_JOB_MESSAGE,
+    M18_FP_RETRY,
     ]
 }
 
@@ -329,6 +330,12 @@ ALTER TABLE job ADD COLUMN message TEXT;
 /// 有了它，列表/详情不必每次打开音频文件（大文件上很贵）。
 const M16_COVER_EMBEDDED: &str = r#"
 ALTER TABLE track ADD COLUMN cover_embedded INTEGER;
+"#;
+
+/// 指纹的瞬时失败计数：网络盘抖一下就把曲目打成 missing 并永久排除，
+/// 太亏。这里记录重试次数，超过上限才判定为"确实不行"。
+const M18_FP_RETRY: &str = r#"
+ALTER TABLE track ADD COLUMN fp_retry INTEGER NOT NULL DEFAULT 0;
 "#;
 
 /// counts 的重复检测按 (kind, fp) 分组：没有索引就只能全表扫 fingerprint

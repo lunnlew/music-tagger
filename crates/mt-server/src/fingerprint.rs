@@ -309,11 +309,36 @@ pub fn run_one(
         },
     };
     let t_calc = std::time::Instant::now();
+    // 文件本身不在 → 确实没了（永久）；文件在但算不出指纹 → 可能是网络盘抖动，
+    // 先留 pending 重试，超过 5 次才判定为 missing。
+    let file_gone = path.as_deref().map(|p| !p.exists()).unwrap_or(true);
+    let failed = kind == "missing";
+    let prev_retry: i64 = conn
+        .query_row(
+            "SELECT coalesce(fp_retry, 0) FROM track WHERE id = ?1",
+            rusqlite::params![id],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let max_retry = 5i64;
     let status = match kind {
         "chromaprint" => "chromaprint",
         "acoustid" => "acoustid",
         "content" => "content",
-        _ => "missing",
+        _ => {
+            if !file_gone && prev_retry + 1 < max_retry {
+                "pending" // 瞬时失败：留待重试
+            } else {
+                "missing"
+            }
+        }
+    };
+    let retry_after = if failed && status == "pending" {
+        prev_retry + 1
+    } else if failed {
+        prev_retry
+    } else {
+        0
     };
     conn.execute(
         "INSERT INTO fingerprint (track_id, kind, fp, fp_compressed, source_bytes, computed_at)
@@ -325,8 +350,8 @@ pub fn run_one(
         rusqlite::params![id, kind, fp, compressed, size as i64],
     )?;
     conn.execute(
-        "UPDATE track SET fp_status = ?2 WHERE id = ?1",
-        rusqlite::params![id, status],
+        "UPDATE track SET fp_status = ?2, fp_retry = ?3 WHERE id = ?1",
+        rusqlite::params![id, status, retry_after],
     )?;
     rep.computed = 1;
     match kind {

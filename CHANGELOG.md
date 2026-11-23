@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.2.3 — 2026-11-24
+
+修一个**装完打不开**的问题。
+
+### 桌面端：启动后窗口是「找不到此 127.0.0.1 页 / HTTP ERROR 404」
+
+根因有三层，缺一层都不会犯：
+
+1. 安装包没带前端（`tauri.conf.json` 没有 `bundle.resources`）；
+2. 运行时只找 `<exe 同级>/web/dist` 或工作目录下的 `web/dist`，安装后两处都不存在；
+3. 内嵌服务的静态资源 fallback 在 `dist/index.html` 不存在时**整个不注册**，于是 `/` 直接 404。
+
+改法：桌面端不再依赖安装目录布局 —— Tauri 本来就会把 `frontendDist` 编进二进制，
+运行时用 `asset_resolver()` 取出来交给内嵌服务。
+
+- mt-server：新增 `AssetProvider`（宿主注入的内存资源）与 `router_with_assets` /
+  `run_server_with_assets`；磁盘目录仍可用于 Docker / 开发
+- mt-app：内嵌资源交给内嵌服务；窗口比 `setup()` 先创建，第一次请求可能早到，
+  provider 会等资源解析器就绪（最多 10 秒）
+- 新增 `MT_CHECK_ASSETS=1` 自检：打印内嵌前端能否取到，取不到直接退出码 1
+- 发布流水线在 `tauri-action` **之前**跑这个自检 —— 坏包发不出去
+
+### 其它
+
+- `rust-version` 改为 1.91（代码用了 `Duration::from_hours`，之前声明 1.85 与实际不符）
+- 新增 `docs/TROUBLESHOOTING.md`：白屏 / 404 的排查步骤
+- 任务中心：繁忙判定改看消息，不再受进程全局冷却影响
+
 ## 0.2.2 — 2026-11-23
 
 这一版主要解决**大库（NAS/SMB）慢**和**任务中心不听话**两件事。

@@ -5057,6 +5057,7 @@ pub async fn run_server_with_assets(
                                                  OR t.fp_status = 'none')
                                             AND (?2 = '' OR t.rel_path LIKE ?2 || '%')
                                           ORDER BY
+                                            coalesce(t.fp_retry, 0),
                                             CASE WHEN EXISTS (
                                               SELECT 1 FROM tag g WHERE g.track_id = t.id
                                                 AND coalesce(g.extras_json,'') NOT LIKE '%InferredFrom%'
