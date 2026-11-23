@@ -2,6 +2,7 @@
 name = "mt-tagger"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 description = "Tag read/write, encoding fix, atomic write. spec/SPEC-m-tagger.md"
 

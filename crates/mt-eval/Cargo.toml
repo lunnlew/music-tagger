@@ -2,6 +2,7 @@
 name = "mt-eval"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 description = "Golden-set evaluation. spec/SPEC-m-tooling.md"
 
