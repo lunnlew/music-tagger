@@ -83,7 +83,7 @@ export function LibraryPage() {
         sortDir,
         filter === "missing",
         filter === "no_match",
-        filter === "suggested" || filter === "locked" || filter === "duplicate"
+        filter === "suggested" || filter === "locked" || filter === "duplicate" || filter === "no_cover"
           ? filter
           : undefined,
         artist || undefined,
@@ -480,6 +480,7 @@ export function LibraryPage() {
           stats={{ total: libraryTotal, missing: missingCount }}
           pendingSuggestions={pendingSuggestions}
           noMatchCount={noMatchCount}
+          noCoverCount={countsQ.data?.no_cover ?? 0}
           recentActive={sortKey === "added" && sortDir === "desc" && filter === "all"}
           activeFilter={filter}
           onFilter={(f) => {

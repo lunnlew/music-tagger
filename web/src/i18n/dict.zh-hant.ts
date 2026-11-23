@@ -922,3 +922,7 @@ Object.assign(ZH_HANT, {
 Object.assign(ZH_HANT, {
   "另有 {m} 张专辑没找到封面": "另有 {m} 張專輯沒找到封面"
 });
+
+Object.assign(ZH_HANT, {
+  "缺封面": "缺封面"
+});

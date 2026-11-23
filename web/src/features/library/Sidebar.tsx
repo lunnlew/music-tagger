@@ -4,7 +4,7 @@ import { t, useLang } from "../../i18n";
 import type { ReactNode } from "react";
 
 /** 智能列表筛选：全部/缺标签/未匹配/待确认/冲突/重复，都在曲库内原地筛选 */
-export type SmartFilter = "all" | "missing" | "no_match" | "suggested" | "locked" | "duplicate";
+export type SmartFilter = "all" | "missing" | "no_match" | "suggested" | "locked" | "duplicate" | "no_cover";
 
 function NavItem({
   icon,
@@ -67,6 +67,7 @@ export function Sidebar({
   activeFilter,
   pendingSuggestions,
   noMatchCount,
+  noCoverCount,
   recentActive,
 }: {
   stats?: LibraryStats;
@@ -75,6 +76,7 @@ export function Sidebar({
   activeFilter?: SmartFilter;
   pendingSuggestions?: number;
   noMatchCount?: number;
+  noCoverCount?: number;
   recentActive?: boolean;
 }) {
   const { current, switchTo, libraries } = useLibrary();
@@ -104,6 +106,13 @@ export function Sidebar({
         <NavItem icon={<path d="M4 6h16M4 12h16M4 18h10" />} label={t("全部曲目", lang)} count={live ? stats.total.toLocaleString() : "—"} active={activeFilter === "all" && !recentActive} onClick={() => onFilter?.("all")} />
         <NavItem icon={<><circle cx="12" cy="12" r="8" /><path d="M12 8v4l3 2" /></>} label={t("最近导入", lang)} count="—" active={recentActive} onClick={() => onRecent?.()} />
         <NavItem icon={<><circle cx="12" cy="12" r="8" /><path d="M9 9h.01M15 9h.01M9 15c1.2-1 4.8-1 6 0" /></>} label={t("未匹配", lang)} count={noMatchCount !== undefined ? noMatchCount.toLocaleString() : "—"} active={activeFilter === "no_match"} onClick={() => onFilter?.("no_match")} />
+        <NavItem
+          icon={<><rect x="3" y="4" width="18" height="16" rx="2" /><path d="m3 16 5-5 4 4 3-3 6 6" /><circle cx="9" cy="9" r="1.4" /></>}
+          label={t("缺封面", lang)}
+          count={noCoverCount !== undefined ? noCoverCount.toLocaleString() : "—"}
+          active={activeFilter === "no_cover"}
+          onClick={() => onFilter?.("no_cover")}
+        />
         <NavItem
           warn
           icon={<><path d="M12 3 2.5 20h19Z" /><path d="M12 9v5M12 17h.01" /></>}

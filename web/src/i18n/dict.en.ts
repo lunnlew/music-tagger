@@ -922,3 +922,7 @@ Object.assign(EN, {
 Object.assign(EN, {
   "另有 {m} 张专辑没找到封面": "{m} more albums had no cover found"
 });
+
+Object.assign(EN, {
+  "缺封面": "Missing cover"
+});

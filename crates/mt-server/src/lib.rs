@@ -459,6 +459,16 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
         _ => None,
     };
     let smart_sql = smart_clause.unwrap_or("");
+    // 封面存在数据目录里（covers/<id>.<ext>），不在库里，所以「缺封面」要先把
+    // 有封面的 id 扫出来，再以 JSON 数组传进 SQL（json_each 展开，避免超长 IN 列表）。
+    let no_cover_json: Option<String> = if q.smart.as_deref() == Some("no_cover") {
+        let ids: Vec<i64> = coversource::cover_index(&st.data_dir).into_keys().collect();
+        Some(serde_json::to_string(&ids).unwrap_or_else(|_| "[]".to_string()))
+    } else {
+        None
+    };
+    // 始终引用 ?9：NULL 时是空操作。不写成条件拼接，否则参数个数与占位符不一致
+    let no_cover_sql = "AND (?9 IS NULL OR t.id NOT IN (SELECT value FROM json_each(?9)))";
     // trigram 索引对 1–2 个字无效：短词回落 LIKE，长词走 FTS MATCH。
     // 在 Rust 侧决定，避免把分支写进 SQL 让查询计划退化（实测慢 5 倍）。
     let search_sql = if like
@@ -523,6 +533,7 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
                  SELECT 1 FROM scrape_proposal sp
                  WHERE sp.track_id = t.id AND sp.status = ?8))
          {smart_sql}
+         {no_cover_sql}
          {keyset}"
     );
     let total: i64 = match conn.query_row(
@@ -536,7 +547,8 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
             only_missing,
             only_no_match,
             q.artist,
-            q.scrape
+            q.scrape,
+            no_cover_json.clone()
         ],
         |r| r.get(0),
     ) {
@@ -561,6 +573,7 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
                  SELECT 1 FROM scrape_proposal sp
                  WHERE sp.track_id = t.id AND sp.status = ?8))
          {smart_sql}
+         {no_cover_sql}
          {keyset}
          ORDER BY {order_clause}
          LIMIT ?3 OFFSET ?4"
@@ -579,7 +592,8 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
                 only_missing,
                 only_no_match,
                 q.artist,
-                q.scrape
+                q.scrape,
+                no_cover_json
             ],
             to_track_dto,
         )
@@ -2555,6 +2569,21 @@ async fn api_library_counts(
         "SELECT count(*) FROM scrape_proposal sp JOIN track t ON t.id = sp.track_id
          WHERE t.library_id = ?1 AND sp.status = 'failed'",
     );
+    // 缺封面：封面不在库里而在数据目录，先把有封面的 id 扫出来再用 json_each 排除
+    let cover_json = serde_json::to_string(
+        &coversource::cover_index(&st.data_dir)
+            .into_keys()
+            .collect::<Vec<i64>>(),
+    )
+    .unwrap_or_else(|_| "[]".to_string());
+    let no_cover: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM track t WHERE t.library_id = ?1
+               AND t.id NOT IN (SELECT value FROM json_each(?2))",
+            params![id, cover_json],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
     let locked = one("SELECT count(*) FROM track t WHERE t.library_id = ?1
            AND EXISTS (SELECT 1 FROM lock l WHERE l.scope = 'track'
                        AND l.target_key = CAST(t.id AS TEXT)
@@ -2566,7 +2595,7 @@ async fn api_library_counts(
     let payload = serde_json::json!({
         "total": total, "missing": missing, "suggested": suggested,
         "no_match": no_match, "duplicate": duplicate, "locked": locked, "failed": failed, "noop": noop,
-        "tag_pending": tag_pending, "unreadable": unreadable,
+        "tag_pending": tag_pending, "unreadable": unreadable, "no_cover": no_cover,
     });
     counts_cache_store(id, &payload);
     Json(payload).into_response()
