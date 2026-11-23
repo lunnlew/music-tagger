@@ -272,160 +272,176 @@ fn walk_parallel(
         for _ in 0..threads.max(1) {
             let shared = &shared;
             let cv = &cv;
-            scope.spawn(move || {
-                let mut local_files: Vec<Found> = Vec::new();
-                let mut local_skipped: Vec<(String, String)> = Vec::new();
-                let mut local_seen = 0usize;
+            std::thread::Builder::new()
+                .stack_size(64 * 1024 * 1024)
+                .spawn_scoped(scope, move || {
+                    let mut local_files: Vec<Found> = Vec::new();
+                    let mut local_skipped: Vec<(String, String)> = Vec::new();
+                    let mut local_seen = 0usize;
 
-                'work: loop {
-                    // —— 领一个目录；没有就退出 ——
-                    let job = {
-                        let mut guard = shared.lock().unwrap_or_else(|e| e.into_inner());
-                        loop {
-                            if guard.cancelled {
-                                break 'work;
+                    'work: loop {
+                        // —— 领一个目录；没有就退出 ——
+                        let job = {
+                            let mut guard = shared.lock().unwrap_or_else(|e| e.into_inner());
+                            loop {
+                                if guard.cancelled {
+                                    break 'work;
+                                }
+                                if let Some(d) = guard.dirs.pop() {
+                                    guard.active += 1;
+                                    break Some(d);
+                                }
+                                if guard.active == 0 {
+                                    break 'work;
+                                }
+                                guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
                             }
-                            if let Some(d) = guard.dirs.pop() {
-                                guard.active += 1;
-                                break Some(d);
-                            }
-                            if guard.active == 0 {
-                                break 'work;
-                            }
-                            guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
-                        }
-                    };
-                    let Some((dir, rel_base)) = job else {
-                        break 'work;
-                    };
+                        };
+                        let Some((dir, rel_base)) = job else {
+                            break 'work;
+                        };
 
-                    // —— 读目录 ——
-                    let trace = std::env::var("MT_SCAN_TRACE_DIRS").is_ok();
-                    let t_dir = std::time::Instant::now();
-                    let mut children: Vec<(std::path::PathBuf, String)> = Vec::new();
-                    let mut n_entries = 0usize;
-                    match std::fs::read_dir(&dir) {
-                        Err(e) => {
-                            let rel = if rel_base.is_empty() {
-                                dir.to_string_lossy()
-                                    .replace(std::path::MAIN_SEPARATOR, "/")
-                            } else {
-                                rel_base.clone()
-                            };
-                            local_skipped.push((rel, format!("目录不可读: {e}")));
-                        }
-                        Ok(entries) => {
-                            for entry in entries.flatten() {
-                                n_entries += 1;
-                                let name = entry.file_name();
-                                let child_rel = if rel_base.is_empty() {
-                                    name.to_string_lossy().to_string()
+                        // —— 读目录 ——
+                        let trace = std::env::var("MT_SCAN_TRACE_DIRS").is_ok();
+                        let t_dir = std::time::Instant::now();
+                        let mut children: Vec<(std::path::PathBuf, String)> = Vec::new();
+                        let mut n_entries = 0usize;
+                        match std::fs::read_dir(&dir) {
+                            Err(e) => {
+                                let rel = if rel_base.is_empty() {
+                                    dir.to_string_lossy()
+                                        .replace(std::path::MAIN_SEPARATOR, "/")
                                 } else {
-                                    format!("{rel_base}/{}", name.to_string_lossy())
+                                    rel_base.clone()
                                 };
-                                let ft = match entry.file_type() {
-                                    Ok(t) => t,
-                                    Err(e) => {
-                                        local_skipped.push((child_rel, format!("类型不可读: {e}")));
-                                        continue;
-                                    }
-                                };
-                                if ft.is_dir() {
-                                    // 隐藏目录（.git / .mt-trash / .stfolder …）一律不进入：
-                                    // 与旧 jwalk 默认一致，也避免把回收站/版本控制当音乐库
-                                    if name.to_string_lossy().starts_with('.') {
-                                        local_skipped.push((child_rel, "隐藏目录".into()));
-                                        continue;
-                                    }
-                                    if rules.exclude_dirs.iter().any(|d| {
-                                        child_rel.split('/').any(|seg| seg.eq_ignore_ascii_case(d))
-                                    }) {
-                                        local_skipped.push((child_rel, "排除目录".into()));
-                                        continue;
-                                    }
-                                    children.push((entry.path(), child_rel));
-                                    continue;
-                                }
-                                if !ft.is_file() {
-                                    continue;
-                                }
-                                local_seen += 1;
-                                if !rules
-                                    .audio_exts
-                                    .iter()
-                                    .any(|e| child_rel.to_lowercase().ends_with(e))
-                                {
-                                    local_skipped.push((child_rel, "非音频格式".into()));
-                                    continue;
-                                }
-                                if rules.skip_cloud_placeholders
-                                    && is_cloud_placeholder(&entry.path())
-                                {
-                                    local_skipped.push((child_rel, "云占位文件".into()));
-                                    continue;
-                                }
-                                // 大小/时间：默认**不取**（SMB 上每个文件一次网络往返）。
-                                // 需要判变时才取——由 rules.fetch_metadata 控制。
-                                let (size, mtime) = if rules.fetch_metadata {
-                                    match entry.metadata() {
-                                        Ok(meta) => {
-                                            let mtime = meta
-                                                .modified()
-                                                .ok()
-                                                .and_then(|m| {
-                                                    m.duration_since(std::time::UNIX_EPOCH).ok()
-                                                })
-                                                .map(|d| d.as_secs() as i64)
-                                                .unwrap_or(0);
-                                            (meta.len(), mtime)
-                                        }
+                                local_skipped.push((rel, format!("目录不可读: {e}")));
+                            }
+                            Ok(entries) => {
+                                for entry in entries.flatten() {
+                                    n_entries += 1;
+                                    let name = entry.file_name();
+                                    let child_rel = if rel_base.is_empty() {
+                                        name.to_string_lossy().to_string()
+                                    } else {
+                                        format!("{rel_base}/{}", name.to_string_lossy())
+                                    };
+                                    let ft = match entry.file_type() {
+                                        Ok(t) => t,
                                         Err(e) => {
                                             local_skipped
-                                                .push((child_rel, format!("元数据不可读: {e}")));
+                                                .push((child_rel, format!("类型不可读: {e}")));
                                             continue;
                                         }
+                                    };
+                                    if ft.is_dir() {
+                                        // 隐藏目录（.git / .mt-trash / .stfolder …）一律不进入：
+                                        // 与旧 jwalk 默认一致，也避免把回收站/版本控制当音乐库
+                                        if name.to_string_lossy().starts_with('.') {
+                                            local_skipped.push((child_rel, "隐藏目录".into()));
+                                            continue;
+                                        }
+                                        if rules.exclude_dirs.iter().any(|d| {
+                                            child_rel
+                                                .split('/')
+                                                .any(|seg| seg.eq_ignore_ascii_case(d))
+                                        }) {
+                                            local_skipped.push((child_rel, "排除目录".into()));
+                                            continue;
+                                        }
+                                        children.push((entry.path(), child_rel));
+                                        continue;
                                     }
-                                } else {
-                                    (0, 0)
-                                };
-                                let key = normalize_key(&child_rel);
-                                local_files.push(Found {
-                                    path: entry.path(),
-                                    rel: child_rel,
-                                    key,
-                                    size,
-                                    mtime,
-                                });
+                                    if !ft.is_file() {
+                                        continue;
+                                    }
+                                    local_seen += 1;
+                                    if !rules
+                                        .audio_exts
+                                        .iter()
+                                        .any(|e| child_rel.to_lowercase().ends_with(e))
+                                    {
+                                        local_skipped.push((child_rel, "非音频格式".into()));
+                                        continue;
+                                    }
+                                    if rules.skip_cloud_placeholders
+                                        && is_cloud_placeholder(&entry.path())
+                                    {
+                                        local_skipped.push((child_rel, "云占位文件".into()));
+                                        continue;
+                                    }
+                                    // 大小/时间：默认**不取**（SMB 上每个文件一次网络往返）。
+                                    // 需要判变时才取——由 rules.fetch_metadata 控制。
+                                    let (size, mtime) = if rules.fetch_metadata {
+                                        match entry.metadata() {
+                                            Ok(meta) => {
+                                                let mtime = meta
+                                                    .modified()
+                                                    .ok()
+                                                    .and_then(|m| {
+                                                        m.duration_since(std::time::UNIX_EPOCH).ok()
+                                                    })
+                                                    .map(|d| d.as_secs() as i64)
+                                                    .unwrap_or(0);
+                                                (meta.len(), mtime)
+                                            }
+                                            Err(e) => {
+                                                local_skipped.push((
+                                                    child_rel,
+                                                    format!("元数据不可读: {e}"),
+                                                ));
+                                                continue;
+                                            }
+                                        }
+                                    } else {
+                                        (0, 0)
+                                    };
+                                    let key = normalize_key(&child_rel);
+                                    local_files.push(Found {
+                                        path: entry.path(),
+                                        rel: child_rel,
+                                        key,
+                                        size,
+                                        mtime,
+                                    });
+                                }
                             }
                         }
-                    }
 
-                    // 慢目录 / 超大目录告警：SMB 上这是吞吐塌陷的主因
-                    if trace {
-                        let ms = t_dir.elapsed().as_millis();
-                        if ms > 300 || n_entries > 1000 {
-                            eprintln!("[dir] {ms:>6}ms {n_entries:>6}项 {}", dir.to_string_lossy());
+                        // 慢目录 / 超大目录告警：SMB 上这是吞吐塌陷的主因
+                        if trace {
+                            let ms = t_dir.elapsed().as_millis();
+                            if ms > 300 || n_entries > 1000 {
+                                eprintln!(
+                                    "[dir] {ms:>6}ms {n_entries:>6}项 {}",
+                                    dir.to_string_lossy()
+                                );
+                            }
                         }
+                        let mut guard = shared.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.dirs.extend(children);
+                        guard.active -= 1;
+                        guard.dirs_done += 1;
+                        guard.read_dir_ms += t_dir.elapsed().as_millis() as u64;
+                        // 流式：攒够一批就先交出去，主线程立刻入库（用户能尽早看见数据）
+                        if local_files.len() >= 64 {
+                            guard.files.append(&mut local_files);
+                            // 计数也要跟着交出去。否则整段遍历期间 guard.seen 恒为 0
+                            // （只有线程退出时才 += local_seen），表现为
+                            // 「已入库 6 万首，任务还停在 0/0」。
+                            guard.seen += local_seen;
+                            local_seen = 0;
+                        }
+                        cv.notify_all();
                     }
-                    let mut guard = shared.lock().unwrap_or_else(|e| e.into_inner());
-                    guard.dirs.extend(children);
-                    guard.active -= 1;
-                    guard.dirs_done += 1;
-                    guard.read_dir_ms += t_dir.elapsed().as_millis() as u64;
-                    // 流式：攒够一批就先交出去，主线程立刻入库（用户能尽早看见数据）
-                    if local_files.len() >= 64 {
-                        guard.files.append(&mut local_files);
-                    }
-                    cv.notify_all();
-                }
 
-                // 线程收尾：把局部结果并入共享
-                let mut guard = shared.lock().unwrap_or_else(|e| e.into_inner());
-                guard.files.append(&mut local_files);
-                guard.skipped.append(&mut local_skipped);
-                guard.seen += local_seen;
-                cv.notify_all();
-            });
+                    // 线程收尾：把局部结果并入共享
+                    let mut guard = shared.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.files.append(&mut local_files);
+                    guard.skipped.append(&mut local_skipped);
+                    guard.seen += local_seen;
+                    cv.notify_all();
+                })
+                .expect("spawn scan worker");
         }
 
         // 主线程：定时回报进度，可取消
@@ -449,12 +465,15 @@ fn walk_parallel(
             if !guard.cancelled && guard.active == 0 && guard.dirs.is_empty() {
                 break;
             }
-            let (g, timeout) = cv
+            let (g, _timeout) = cv
                 .wait_timeout(guard, std::time::Duration::from_millis(250))
                 .unwrap_or_else(|e| e.into_inner());
             guard = g;
-            if timeout.timed_out() && last_report.elapsed() >= std::time::Duration::from_millis(900)
-            {
+            // 注意：不能只在"等待超时"时回报进度。遍历活跃时 worker 会不停
+            // notify_all，主循环几乎永远不会超时 → 进度几乎从不回报
+            // （真实 NAS 上表现为：已入库 6 万首，任务还停在 0/0）。
+            // 这里改成每次循环都检查时间，最多 900ms 回报一次。
+            if last_report.elapsed() >= std::time::Duration::from_millis(900) {
                 last_report = std::time::Instant::now();
                 let seen = guard.seen;
                 drop(guard);
@@ -577,18 +596,23 @@ fn scan_inner(
                 let todo = &todo;
                 let next = &next;
                 let chunk = threads.max(1);
-                handles.push(scope.spawn(move || {
-                    let mut local: Vec<(usize, Outcome)> =
-                        Vec::with_capacity(todo.len() / chunk + 1);
-                    loop {
-                        let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        if k >= todo.len() {
-                            break;
-                        }
-                        local.push((k, read_one(&found[todo[k]].path)));
-                    }
-                    local
-                }));
+                handles.push(
+                    std::thread::Builder::new()
+                        .stack_size(64 * 1024 * 1024)
+                        .spawn_scoped(scope, move || {
+                            let mut local: Vec<(usize, Outcome)> =
+                                Vec::with_capacity(todo.len() / chunk + 1);
+                            loop {
+                                let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                if k >= todo.len() {
+                                    break;
+                                }
+                                local.push((k, read_one(&found[todo[k]].path)));
+                            }
+                            local
+                        })
+                        .expect("spawn scan worker"),
+                );
             }
             for h in handles {
                 for (k, out) in h.join().unwrap_or_default() {
@@ -717,6 +741,56 @@ mod tests {
         std::fs::write(dir.join("album").join("cover.jpg"), b"jpg").unwrap();
         std::fs::write(dir.join(".mt-trash").join("junk.mp3"), b"x").unwrap();
         (dir, f)
+    }
+
+    /// 遍历进度必须**如实计数**：交接给主线程的文件也要计入 seen。
+    ///
+    /// 曾经的 bug：worker 攒够 64 个就 append 到共享队列，但计数只在
+    /// **线程退出时**才 `guard.seen += local_seen`，于是整段遍历期间
+    /// seen 恒为 0（真实 NAS 上：已入库 6 万首，任务还停在 0/0）。
+    ///
+    /// 这里只断言**确定性**的不变量（「遍历中途就能看到非零进度」依赖时间，
+    /// 由真实 NAS 的端到端测试覆盖，不放进单测以免偶发失败）：
+    /// - 回调值单调不减；
+    /// - 回调最大值不超过最终文件数（否则是重复计数）；
+    /// - 最终统计等于实际文件数。
+    #[test]
+    fn walk_progress_counts_files_handed_over_midway() {
+        let dir = std::env::current_dir()
+            .unwrap()
+            .join("target/tmp-test/walk-progress");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // 200 个文件，跨过 64 的流式阈值（会走 append 分支）
+        for i in 0..200 {
+            let sub = dir.join(format!("a{}", i % 8));
+            std::fs::create_dir_all(&sub).unwrap();
+            std::fs::write(sub.join(format!("f{i}.flac")), b"x").unwrap();
+        }
+
+        let prev = HashMap::new();
+        let mut reports: Vec<usize> = Vec::new();
+        let (_entries, _skipped, stats, cancelled) = scan_streaming(
+            &dir,
+            &ScanRules::default(),
+            &prev,
+            |_batch: &[ScanEntry]| true,
+            |seen| {
+                reports.push(seen);
+                true
+            },
+        );
+
+        assert!(!cancelled);
+        assert_eq!(stats.files, 200, "统计应等于实际文件数");
+        assert!(!reports.is_empty(), "至少要回报一次进度");
+        for w in reports.windows(2) {
+            assert!(w[0] <= w[1], "进度不应回退: {:?}", reports);
+        }
+        let max = *reports.iter().max().unwrap();
+        assert!(max <= 200, "计数超过文件总数（重复计数）: {max} > 200");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

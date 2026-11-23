@@ -1540,7 +1540,11 @@ async fn api_scrape_apply_all(State(st): State<AppState>) -> Response {
                     ],
                 );
                 if failed_items > 0 {
-                    tracing::warn!(job_id, failed_items, "scrape-apply 有失败项，任务标记为 failed");
+                    tracing::warn!(
+                        job_id,
+                        failed_items,
+                        "scrape-apply 有失败项，任务标记为 failed"
+                    );
                 }
                 break;
             };
@@ -3469,6 +3473,21 @@ async fn api_scan(State(st): State<AppState>, Json(req): Json<ScanReq>) -> Respo
     }
 }
 
+/// 后台工作线程统一入口：**必须给足栈**。
+///
+/// Rust 线程默认栈 2 MiB。实测在真实 NAS 曲库（11 万文件、4 千目录）上，
+/// 扫描/指纹线程会栈溢出；而 **Windows 上栈溢出是静默终止进程**——
+/// 没有 panic 信息、没有 stderr、没有事件日志，排查代价极高。
+pub fn spawn_worker<F>(name: &str, f: F) -> std::thread::JoinHandle<()>
+where
+    F: FnOnce() + Send + 'static,
+{
+    let mut b = std::thread::Builder::new().name(name.to_string());
+    b = b.stack_size(64 * 1024 * 1024);
+    b.spawn(f)
+        .unwrap_or_else(|e| panic!("spawn worker {name} failed: {e}"))
+}
+
 /// 任务的下一步动作：由 job 表里的 status 决定，任务只管照做。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JobFlow {
@@ -3495,7 +3514,10 @@ impl JobCtx {
 
     /// 写进度（done/total）。total=0 表示"还在数"，前端据此显示不确定进度。
     pub fn progress(&self, done: i64, total: i64) {
-        if let Ok(conn) = self.db.lock() {
+        // 毒化也要继续：std Mutex 一旦被毒化，`if let Ok` 会**静默跳过**更新，
+        // 表现为任务进度永远停在 0/0（真实 NAS 上踩过）。
+        {
+            let conn = self.db.lock().unwrap_or_else(|e| e.into_inner());
             let _ = conn.execute(
                 "UPDATE job SET progress=?2, total=?3, heartbeat_at=unixepoch() WHERE id=?1",
                 params![self.job_id, done, total],
@@ -3505,7 +3527,8 @@ impl JobCtx {
 
     /// 中途提示（不结束任务）：写在 error 字段，任务中心能看见。
     pub fn note(&self, msg: &str) {
-        if let Ok(conn) = self.db.lock() {
+        {
+            let conn = self.db.lock().unwrap_or_else(|e| e.into_inner());
             let _ = conn.execute(
                 "UPDATE job SET error=?2, heartbeat_at=unixepoch() WHERE id=?1",
                 params![self.job_id, msg],
@@ -3519,7 +3542,8 @@ impl JobCtx {
 
     /// 写一条"当前在做什么"的人话（进度是数字，这条是消息）。
     pub fn message(&self, msg: &str) {
-        if let Ok(conn) = self.db.lock() {
+        {
+            let conn = self.db.lock().unwrap_or_else(|e| e.into_inner());
             let _ = conn.execute(
                 "UPDATE job SET message=?2, heartbeat_at=unixepoch() WHERE id=?1",
                 params![self.job_id, msg],
@@ -3555,7 +3579,8 @@ impl JobCtx {
             match status.as_str() {
                 "paused" => {
                     // 暂停中：保持心跳，等恢复或取消
-                    if let Ok(conn) = self.db.lock() {
+                    {
+                        let conn = self.db.lock().unwrap_or_else(|e| e.into_inner());
                         let _ = conn.execute(
                             "UPDATE job SET heartbeat_at=unixepoch() WHERE id=?1",
                             params![self.job_id],
@@ -3629,7 +3654,7 @@ where
         .insert(job_id, flag.clone());
     let db = st.db.clone();
     let cancel = st.cancel.clone();
-    std::thread::spawn(move || {
+    spawn_worker(&format!("job-{kind}"), move || {
         let ctx = JobCtx {
             db: db.clone(),
             job_id,
@@ -3688,6 +3713,7 @@ async fn api_get_track(State(st): State<AppState>, AxumPath(id): AxumPath<i64>) 
                                 comment: r.get(10)?,
                                 lyrics: r.get(11)?,
                                 extras: serde_json::from_str(&extras).unwrap_or_default(),
+                                ..Default::default()
                             })
                         },
                     )

@@ -154,7 +154,9 @@ pub fn import_root_controlled(
         for (d, reason) in skipped_dirs.iter().take(50) {
             let idx = owned.len() + 3;
             let esc = d.replace('\\', "/").replace('%', "\\%").replace('_', "\\_");
-            clauses.push(format!("replace(rel_path, '\\', '/') NOT LIKE ?{idx} ESCAPE '\\'"));
+            clauses.push(format!(
+                "replace(rel_path, '\\', '/') NOT LIKE ?{idx} ESCAPE '\\'"
+            ));
             owned.push(format!("{esc}/%"));
             if !reason.contains("非音频") {
                 tracing::warn!(dir = %d, reason = %reason, "scan: 条目读不动，其下曲目不判定为消失");

@@ -13,7 +13,14 @@ tauri.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
-mt-server = { path = "../mt-server", version = "0.2.2" }
-mt-core = { path = "../mt-core", version = "0.2.2" }
+mt-server = { path = "../mt-server", version = "0.2.3" }
+mt-core = { path = "../mt-core", version = "0.2.3" }
 tauri-plugin-single-instance = "2"
 tauri-plugin-updater = "2"
+
+[features]
+# 生产构建：把前端资源编进二进制。
+# tauri 用这个 feature 区分 dev/prod（tauri/build.rs: dev = !custom-protocol），
+# 不带它的话资源表是空的 —— 装完启动就是 404。
+# `tauri build` / tauri-action 会自动带上；手工构建要显式加 --features custom-protocol。
+custom-protocol = ["tauri/custom-protocol"]

@@ -53,6 +53,17 @@ fn main() {
         let slash = context
             .assets
             .get(&tauri::utils::assets::AssetKey::from("/index.html"));
+        // 把资源表里的键打出来，方便判断是「没嵌入」还是「键名不对」
+        let mut keys: Vec<String> = Vec::new();
+        let mut total = 0usize;
+        for (k, v) in context.assets.iter() {
+            total += 1;
+            if keys.len() < 8 {
+                keys.push(format!("{} ({} B)", k, v.len()));
+            }
+        }
+        println!("ASSETS total = {total}");
+        println!("ASSETS keys = {keys:?}");
         println!("ASSETS index.html = {:?}", plain.as_ref().map(|b| b.len()));
         println!("ASSETS /index.html = {:?}", slash.as_ref().map(|b| b.len()));
         if plain.is_none() && slash.is_none() {
