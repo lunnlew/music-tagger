@@ -4410,7 +4410,8 @@ pub async fn run_server(
                            payload = excluded.payload,
                            retry_count = CASE WHEN excluded.status = 'failed'
                                               THEN scrape_proposal.retry_count + 1 ELSE 0 END,
-                           next_retry_at = ?5,
+                           next_retry_at = CASE WHEN excluded.status = 'failed'
+                                                THEN unixepoch() + ?5 ELSE 0 END,
                            updated_at = unixepoch()",
                         params![track_id, status, score, payload, backoff],
                     );
