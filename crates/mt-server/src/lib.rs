@@ -6,6 +6,7 @@ mod acoustid;
 mod albumsource;
 mod auth;
 mod automation;
+mod discogssource;
 mod duplicates;
 mod encoding_scan;
 mod fingerprint;
@@ -789,6 +790,113 @@ async fn api_acoustid_config_get(State(st): State<AppState>) -> Response {
 }
 
 #[derive(Debug, Deserialize)]
+struct DiscogsTestReq {
+    /// 要试查的专辑名
+    title: String,
+    #[serde(default)]
+    artist: Option<String>,
+}
+
+/// 测试连接：用给定标题/艺术家真查一次 Discogs，返回是否可用与首条结果。
+/// 设置页的「测试连接」按钮用它，避免用户只能靠批量刮削试错。
+async fn api_discogs_test(State(st): State<AppState>, Json(req): Json<DiscogsTestReq>) -> Response {
+    let cfg = {
+        let conn = st.db.lock().unwrap();
+        discogssource::load(&conn)
+    };
+    if !cfg.enabled {
+        return api_err(StatusCode::BAD_REQUEST, 2, "Discogs 未启用：先打开开关");
+    }
+    if cfg.token.trim().is_empty() {
+        return api_err(
+            StatusCode::BAD_REQUEST,
+            2,
+            "没有配置 Discogs token（在 .env 设 MT_DISCOGS_KEY，或到设置页填写）",
+        );
+    }
+    let out = tokio::task::spawn_blocking(move || {
+        let dg = mt_sources::Discogs::with_client(
+            Box::new(mt_sources::UreqClient::default()),
+            "https://api.discogs.com".to_string(),
+            mt_sources::DISCOGS_USER_AGENT.to_string(),
+            Some(cfg.token),
+        );
+        dg.search_release(&mt_sources::DiscogsQuery {
+            title: req.title,
+            artist: req.artist,
+        })
+    })
+    .await;
+    match out {
+        Ok(Ok(cands)) => {
+            let first = cands.first();
+            Json(serde_json::json!({
+                "ok": true,
+                "count": cands.len(),
+                "first": first.map(|c| serde_json::json!({
+                    "release_id": c.release_id,
+                    "title": c.title,
+                    "artist": c.artist,
+                    "year": c.year,
+                    "label": c.extra.get("label"),
+                    "country": c.extra.get("country"),
+                })),
+            }))
+            .into_response()
+        }
+        Ok(Err(e)) => api_err(StatusCode::BAD_GATEWAY, 3, e.to_string()),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+async fn api_discogs_config_get(State(st): State<AppState>) -> Response {
+    let conn = st.db.lock().unwrap();
+    let cfg = discogssource::load(&conn);
+    let token = cfg.token;
+    Json(serde_json::json!({
+        "enabled": cfg.enabled,
+        "has_key": !token.trim().is_empty(),
+        // env = 来自环境变量 MT_DISCOGS_KEY（界面填 key 会覆盖），db = 存在数据库
+        "source": discogssource::config_source(&conn),
+        // 只回显末尾 4 位
+        "key_hint": if token.len() > 4 {
+            format!("…{}", &token[token.len() - 4..])
+        } else if token.is_empty() {
+            String::new()
+        } else {
+            "…".to_string()
+        },
+        // 官方约定：User-Agent 必填；认证后 60 次/分钟
+        "rate_limit": "60/min（已认证）",
+    }))
+    .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+struct DiscogsConfigReq {
+    enabled: bool,
+    /// 留空表示不修改已保存的 token
+    #[serde(default)]
+    token: String,
+}
+
+async fn api_discogs_config_put(
+    State(st): State<AppState>,
+    Json(req): Json<DiscogsConfigReq>,
+) -> Response {
+    let conn = st.db.lock().unwrap();
+    let mut cfg = discogssource::load(&conn);
+    cfg.enabled = req.enabled;
+    if !req.token.trim().is_empty() {
+        cfg.token = req.token.trim().to_string();
+    }
+    match discogssource::save(&conn, &cfg) {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
 struct AcoustidConfigReq {
     enabled: bool,
     /// 留空表示不修改已保存的 key
@@ -1301,7 +1409,25 @@ fn album_level_proposals(conn: &rusqlite::Connection, track_id: i64) -> Vec<musi
     };
     match albumsource::lookup(conn, &album, artist.as_deref()) {
         Ok(Some(info)) => {
-            albumsource::proposals(&info, Some(album.as_str()), artist.as_deref(), year)
+            let mut out =
+                albumsource::proposals(&info, Some(album.as_str()), artist.as_deref(), year);
+            // Discogs 第二意见：只补 MusicBrainz 没覆盖到的字段（不覆盖已有建议）
+            let have: std::collections::HashSet<String> =
+                out.iter().map(|p| p.field.clone()).collect();
+            match discogssource::lookup(conn, &album, artist.as_deref()) {
+                Ok(Some(di)) => {
+                    for p in
+                        discogssource::proposals(&di, Some(album.as_str()), artist.as_deref(), year)
+                    {
+                        if !have.contains(&p.field) {
+                            out.push(p);
+                        }
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => tracing::debug!(track_id, error = %e, "Discogs 查询失败（忽略）"),
+            }
+            out
         }
         Ok(None) => Vec::new(),
         Err(e) => {
@@ -3326,6 +3452,11 @@ pub fn router(state: AppState) -> Router {
         .route("/api/tracks/{id}/cover/restore", post(api_restore_cover))
         .route("/api/me", get(api_me))
         .route("/api/sources", get(api_sources_get).put(api_sources_put))
+        .route(
+            "/api/discogs/config",
+            get(api_discogs_config_get).put(api_discogs_config_put),
+        )
+        .route("/api/discogs/test", post(api_discogs_test))
         .route("/api/match", post(api_match))
         .route("/api/encoding/scan", post(api_encoding_scan))
         .route("/api/locks", get(api_locks_list).post(api_lock_acquire))

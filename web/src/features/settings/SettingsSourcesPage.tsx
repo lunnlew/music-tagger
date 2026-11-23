@@ -2,8 +2,8 @@ import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { SettingsShell } from "../../components/SettingsShell";
 import { t, useLang } from "../../i18n";
-import { useState } from "react";
-import { ApiError, acoustidApi, sourcesApi } from "../../api/client";
+import { useEffect, useState } from "react";
+import { ApiError, acoustidApi, discogsApi, sourcesApi } from "../../api/client";
 
 /** 数据源设置（对照 design/settings-sources.html）：开关与可信度存后端。 */
 export function SettingsSourcesPage() {
@@ -32,6 +32,49 @@ export function SettingsSourcesPage() {
       void aid.refetch();
     } catch (e) {
       setAidMsg(e instanceof ApiError ? `保存失败：HTTP ${e.status}` : "保存失败：后端不可达");
+    }
+  };
+
+  // Discogs（M3 增强源）：token 来自 .env 的 MT_DISCOGS_KEY 或界面填写
+  const [dgEnabled, setDgEnabled] = useState(false);
+  const [dgToken, setDgToken] = useState("");
+  const [dgMsg, setDgMsg] = useState<string | null>(null);
+  const [dgTitle, setDgTitle] = useState("");
+  const [dgArtist, setDgArtist] = useState("");
+  const [dgTest, setDgTest] = useState<string | null>(null);
+  const [dgBusy, setDgBusy] = useState(false);
+  const dg = useQuery({ queryKey: ["discogs-config"], queryFn: discogsApi.config, retry: 0 });
+  // 配置到手后只回填一次开关，避免渲染期调用 setState（会触发 React #301 死循环）
+  const cfgEnabled = dg.data?.enabled;
+  useEffect(() => {
+    if (cfgEnabled !== undefined) setDgEnabled(cfgEnabled);
+  }, [cfgEnabled]);
+  const saveDg = async () => {
+    try {
+      await discogsApi.save(dgEnabled, dgToken);
+      setDgMsg(t("已保存"));
+      setDgToken("");
+      void dg.refetch();
+    } catch (e) {
+      setDgMsg(e instanceof ApiError ? `${t("保存失败")}：HTTP ${e.status}` : `${t("保存失败")}：${t("后端不可达")}`);
+    }
+  };
+  const runDgTest = async () => {
+    setDgBusy(true);
+    setDgTest(null);
+    try {
+      const r = await discogsApi.test(dgTitle, dgArtist);
+      if (!r.first) {
+        setDgTest(t("查询成功，但没有匹配结果（Discogs 对中文专辑名覆盖有限，建议填英文/原名）"));
+      } else {
+        setDgTest(
+          `${t("查到 {n} 条，首条：{t}").replace("{n}", String(r.count)).replace("{t}", `${r.first.artist ?? ""} - ${r.first.title}`)}${r.first.year ? `（${r.first.year}）` : ""}`,
+        );
+      }
+    } catch (e) {
+      setDgTest(e instanceof ApiError ? `${t("测试失败")}：HTTP ${e.status}` : `${t("测试失败")}：${t("后端不可达")}`);
+    } finally {
+      setDgBusy(false);
     }
   };
 
@@ -188,6 +231,76 @@ export function SettingsSourcesPage() {
         <div className="side-note" style={{ marginTop: 14 }}>
           
           {t("关闭 MusicBrainz 后，/api/match 会直接告诉你「源已禁用」，不会静默返回空。")}
+        </div>
+      </div>
+
+      <div className="form-section">
+        <h2>{t("Discogs（增强源）")}</h2>
+        <p className="desc">
+          {t("作为 MusicBrainz 之外的第二个数据源，只补 MB 没给出的字段（专辑/年份/艺术家），始终进「待确认」。")}
+          {dg.data ? ` ${t("限流")}：${dg.data.rate_limit}` : ""}
+        </p>
+        <label className="row-line" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <input
+            type="checkbox"
+            checked={dgEnabled}
+            onChange={(e) => setDgEnabled(e.target.checked)}
+          />
+          <span>{t("启用", lang)}</span>
+        </label>
+        <input
+          className="dlg-input"
+          style={{ width: "100%", marginBottom: 6 }}
+          placeholder={
+            dg.data?.key_hint
+              ? t("已保存 {h}，留空表示不修改", { h: dg.data.key_hint })
+              : t("个人 token（discogs.com → Settings → Developers）")
+          }
+          value={dgToken}
+          onChange={(e) => setDgToken(e.target.value)}
+        />
+        <button className="btn btn-ghost" style={{ width: "100%", height: 26 }} onClick={() => void saveDg()}>
+          {t("保存 Discogs 配置", lang)}
+        </button>
+        {dgMsg && <div className="side-note" style={{ marginTop: 6 }}>{dgMsg}</div>}
+        {dg.data?.source === "env" && (
+          <div className="side-note" style={{ marginTop: 6 }}>
+            {t("当前 token 来自环境变量/.env 预设；在这里填写并保存会以界面配置为准。", lang)}
+          </div>
+        )}
+        {dg.data && !dg.data.has_key && (
+          <div className="side-note" style={{ marginTop: 6 }}>
+            {t("还没配置 token：Discogs 会被跳过（不报错，也不会有建议）。", lang)}
+          </div>
+        )}
+
+        <div style={{ marginTop: 12, borderTop: "1px dashed var(--line)", paddingTop: 12 }}>
+          <div className="side-note" style={{ marginBottom: 6 }}>{t("测试连接")}</div>
+          <div style={{ display: "flex", gap: 6, marginBottom: 6 }}>
+            <input
+              className="dlg-input"
+              style={{ flex: 1 }}
+              placeholder={t("专辑名")}
+              value={dgTitle}
+              onChange={(e) => setDgTitle(e.target.value)}
+            />
+            <input
+              className="dlg-input"
+              style={{ flex: 1 }}
+              placeholder={t("艺术家")}
+              value={dgArtist}
+              onChange={(e) => setDgArtist(e.target.value)}
+            />
+          </div>
+          <button
+            className="btn btn-ghost"
+            style={{ width: "100%", height: 26 }}
+            disabled={dgBusy || !dgTitle.trim()}
+            onClick={() => void runDgTest()}
+          >
+            {dgBusy ? t("查询中…") : t("测试连接")}
+          </button>
+          {dgTest && <div className="side-note" style={{ marginTop: 6 }}>{dgTest}</div>}
         </div>
       </div>
     </SettingsShell>

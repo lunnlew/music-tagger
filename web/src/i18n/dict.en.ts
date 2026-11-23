@@ -867,3 +867,16 @@ Object.assign(EN, {
 Object.assign(EN, {
   "元数据候选组（标题+艺术家相同，待指纹确认）· {artist} · 合计 {size} MB": "Metadata group (same title+artist, awaiting fingerprint) · {artist} · {size} MB total"
 });
+
+Object.assign(EN, {
+  "Discogs（增强源）": "Discogs (secondary source)",
+  "作为 MusicBrainz 之外的第二个数据源，只补 MB 没给出的字段（专辑/年份/艺术家），始终进「待确认」。": "A second source beside MusicBrainz: only fills fields MB did not provide (album/year/artist), and always goes to review.",
+  "个人 token（discogs.com → Settings → Developers）": "Personal token (discogs.com → Settings → Developers)",
+  "保存 Discogs 配置": "Save Discogs config",
+  "当前 token 来自环境变量/.env 预设；在这里填写并保存会以界面配置为准。": "The token currently comes from the environment/.env preset; saving here overrides it.",
+  "还没配置 token：Discogs 会被跳过（不报错，也不会有建议）。": "No token configured: Discogs is skipped silently (no error, no suggestions).",
+  "专辑名": "Album title",
+  "查询成功，但没有匹配结果（Discogs 对中文专辑名覆盖有限，建议填英文/原名）": "Query succeeded but returned no match (Discogs has limited Chinese album coverage; try the English/original title).",
+  "查到 {n} 条，首条：{t}": "Found {n} results; first: {t}",
+  "测试失败": "Test failed"
+});

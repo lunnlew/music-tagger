@@ -867,3 +867,16 @@ Object.assign(ZH_HANT, {
 Object.assign(ZH_HANT, {
   "元数据候选组（标题+艺术家相同，待指纹确认）· {artist} · 合计 {size} MB": "元數據候選組（標題+藝術家相同，待指紋確認）· {artist} · 合計 {size} MB"
 });
+
+Object.assign(ZH_HANT, {
+  "Discogs（增强源）": "Discogs（增強源）",
+  "作为 MusicBrainz 之外的第二个数据源，只补 MB 没给出的字段（专辑/年份/艺术家），始终进「待确认」。": "作為 MusicBrainz 之外的第二個數據源，只補 MB 沒給出的字段（專輯/年份/藝術家），始終進「待確認」。",
+  "个人 token（discogs.com → Settings → Developers）": "個人 token（discogs.com → Settings → Developers）",
+  "保存 Discogs 配置": "保存 Discogs 配置",
+  "当前 token 来自环境变量/.env 预设；在这里填写并保存会以界面配置为准。": "當前 token 來自環境變量/.env 預設；在這裡填寫並保存會以界面配置為準。",
+  "还没配置 token：Discogs 会被跳过（不报错，也不会有建议）。": "還沒配置 token：Discogs 會被跳過（不報錯，也不會有建議）。",
+  "专辑名": "專輯名",
+  "查询成功，但没有匹配结果（Discogs 对中文专辑名覆盖有限，建议填英文/原名）": "查詢成功，但沒有匹配結果（Discogs 對中文專輯名覆蓋有限，建議填英文/原名）",
+  "查到 {n} 条，首条：{t}": "查到 {n} 條，首條：{t}",
+  "测试失败": "測試失敗"
+});

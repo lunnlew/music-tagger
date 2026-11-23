@@ -52,6 +52,15 @@ pub fn run<T>(
     run_guarded(policy, std::thread::sleep, &mut op, true)
 }
 
+/// 与 `run` 相同，但**不共用** MB 的全局忙碌冷却。
+/// 用于其它数据源（例如 Discogs）：MB 宕机不应该连带阻塞别的源。
+pub fn run_isolated<T>(
+    policy: RetryPolicy,
+    mut op: impl FnMut() -> Result<T, HttpError>,
+) -> Result<T, HttpError> {
+    run_guarded(policy, std::thread::sleep, &mut op, false)
+}
+
 /// 可注入 sleep 的版本（测试用，不真的等待）。
 pub fn run_with_sleep<T>(
     policy: RetryPolicy,

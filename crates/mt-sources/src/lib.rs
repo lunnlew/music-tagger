@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub mod cache;
+pub mod discogs;
 pub mod http;
 pub mod musicbrainz;
 pub mod nfo;
@@ -13,6 +14,7 @@ pub mod retry;
 
 use std::collections::HashMap;
 
+pub use discogs::{DISCOGS_USER_AGENT, Discogs, DiscogsQuery, DiscogsRelease};
 pub use http::{HttpGet, UreqClient};
 pub use musicbrainz::{MusicBrainz, ReleaseQuery};
 pub use nfo::{AlbumNfo, TRUST_MT_JSON, TRUST_NFO, parse_mt_json, parse_nfo};

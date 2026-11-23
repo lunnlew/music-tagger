@@ -693,6 +693,39 @@ export const logsApi = {
     api<{ file: string | null; lines: string[]; note?: string }>(`/api/logs?lines=${lines}`),
 };
 
+export const discogsApi = {
+  config: () =>
+    api<{
+      enabled: boolean;
+      has_key: boolean;
+      key_hint: string;
+      source: "env" | "db";
+      rate_limit: string;
+    }>("/api/discogs/config"),
+  save: (enabled: boolean, token: string) =>
+    api<{ ok: boolean }>("/api/discogs/config", {
+      method: "PUT",
+      body: JSON.stringify({ enabled, token }),
+    }),
+  /** 测试连接：真查一次 Discogs，返回命中数与首条结果 */
+  test: (title: string, artist: string) =>
+    api<{
+      ok: boolean;
+      count: number;
+      first: {
+        release_id: string;
+        title: string;
+        artist: string | null;
+        year: number | null;
+        label: string | null;
+        country: string | null;
+      } | null;
+    }>("/api/discogs/test", {
+      method: "POST",
+      body: JSON.stringify({ title, artist }),
+    }),
+};
+
 export const acoustidApi = {
   config: () =>
     api<{ enabled: boolean; has_key: boolean; key_hint: string; source: "env" | "db" }>(
