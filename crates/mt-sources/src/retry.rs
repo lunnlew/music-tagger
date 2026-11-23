@@ -191,6 +191,9 @@ mod tests {
         });
         assert!(out.is_err());
         assert_eq!(calls, 3, "最多尝试 attempts 次");
+        // 耗尽重试会置 30 秒全局冷却；不清掉会泄漏给同进程里并行跑的其它测试
+        // （表现为别的源突然报「繁忙」而失败）
+        clear_busy();
     }
 
     #[test]
