@@ -214,8 +214,7 @@ pub struct FusedProposal {
   华语库的实际收益主要来自拼音/英文原名标签的曲目。
 - **未接封面**：详情里的 `images[]` 已取到 `cover_url`，但还没接入封面写回链路
   （下一步与 CAA/iTunes 一起做）。
-- **曲序未用**：详情 `tracklist[]` 已解析成 `track_titles`，可据此推 `track_no`，
-  暂未生成建议。
+- **曲序**：详情 `tracklist[]` 已用于推 `track_no`（见 §8.5），只认归一化后唯一相等，不做模糊匹配。
 - Discogs ToS 限制批量抓取：默认关闭、仅用户显式启用；0.9/s 远低于 60/min 上限。
 
 ## 8. 已落地：封面来源（CAA + iTunes，2026-11-23）
@@ -345,6 +344,23 @@ groups_detail[]`。`groups_detail` 每张专辑给出 `tracks / need / source / 
 **踩过的坑**：早期用 `json_each(?9)` 把 id 列表传进 SQL 时，子句写成条件拼接
 （不筛选就不引用 `?9`），导致绑定参数个数与占位符不一致，
 直接报 `Wrong number of parameters`。现在不需要这个技巧了——这正是「索引入库」的收益。
+
+### 8.10 曲序建议（track_no，2026-11-23）
+
+Discogs 详情的 `tracklist[]` 本来就拿得到，但没有被用起来。现在：
+
+- `track_no_from_tracklist(title, &titles)`：先做简体归一化（简繁/大小写/标点），
+  **只认完全相等且全碟唯一**；两首同名（同名不同版本）直接放弃；
+- `track_no_proposal(info, current_title, current_track_no)`：序号已正确就不产生建议，
+  避免制造噪音；
+- 接在专辑级建议链路里，与 album/artist/year 一起进「待确认」，来源标 `discogs`，
+  **不额外发请求**（tracklist 随详情缓存 7 天）。
+
+实测（容器内，把一首临时改成 Discogs 认识的专辑）：建议 `track_no: "7" → "1"`、`source=discogs`，
+同批其它字段来自 MusicBrainz 不冲突。
+
+**刻意的取舍**：不做模糊匹配。`冲开一切 (Live)` 若模糊命中碟里的 `冲开一切`，
+会把现场版写成录音室版的序号——写错序号比不给建议更糟。
 
 ### 8.9 仍然没做
 

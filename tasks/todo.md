@@ -226,7 +226,10 @@
   - 剩余：下方各里程碑 Checkpoint 属于人工评审节点，保留未勾
 
 ### Phase 1 · 三个直接见效的增量（互相独立）
-- [ ] T51 曲序建议（Discogs tracklist → track_no，Review 级）
+- [x] T51 曲序建议（Discogs tracklist → track_no，Review 级）
+  - 已完成：`discogssource::track_no_from_tracklist`（归一化相等 + 唯一命中）+ `track_no_proposal`
+  - 刻意取舍：**只认归一化后完全相等**，不做模糊匹配（现场版指到录音室版会写错序号）
+  - 证据：单测 5 个；容器内实测 `track_no "7" -> "1"`，source=discogs
 - [ ] T52 「补封面」支持同时写入音频（默认关，只读模式禁用）
 - [ ] T53 冷却结束自动续跑（批量任务不再置 paused 等人工恢复）
 

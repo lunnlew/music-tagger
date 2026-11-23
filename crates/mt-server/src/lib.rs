@@ -1719,6 +1719,16 @@ fn is_busy_error(msg: &str) -> bool {
     msg.contains("繁忙") || mt_sources::retry::busy_remaining() > 0
 }
 
+/// 专辑级建议需要的曲目上下文。
+#[derive(Debug, Default)]
+struct TrackCtx {
+    album: Option<String>,
+    artist: Option<String>,
+    year: Option<i32>,
+    title: Option<String>,
+    track_no: Option<i32>,
+}
+
 /// 多源合并：以第一组为准，第二组只补第一组没有的字段（按 field 去重）。
 ///
 /// 顺序即优先级：MusicBrainz 在前、Discogs 在后。
@@ -1733,13 +1743,29 @@ fn merge_by_field(
 
 /// 专辑级建议：album（仅缺失时）/ artist / year，来自一次发行查询（按专辑缓存）。
 fn album_level_proposals(conn: &rusqlite::Connection, track_id: i64) -> Vec<musicbrainz::Proposal> {
-    let (album, artist, year): (Option<String>, Option<String>, Option<i32>) = conn
+    // 5 个字段用 5 元组会被 clippy 判「类型过复杂」，收进结构体
+    let ctx: TrackCtx = conn
         .query_row(
-            "SELECT album, artist, year FROM tag WHERE track_id = ?1",
+            "SELECT album, artist, year, title, track_no FROM tag WHERE track_id = ?1",
             params![track_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| {
+                Ok(TrackCtx {
+                    album: r.get(0)?,
+                    artist: r.get(1)?,
+                    year: r.get(2)?,
+                    title: r.get(3)?,
+                    track_no: r.get(4)?,
+                })
+            },
         )
-        .unwrap_or((None, None, None));
+        .unwrap_or_default();
+    let TrackCtx {
+        album,
+        artist,
+        year,
+        title,
+        track_no,
+    } = ctx;
     let Some(album) = album.filter(|a| !a.trim().is_empty()) else {
         return Vec::new();
     };
@@ -1750,7 +1776,19 @@ fn album_level_proposals(conn: &rusqlite::Connection, track_id: i64) -> Vec<musi
             // Discogs 第二意见：只补 MusicBrainz 没覆盖到的字段（不覆盖已有建议）
             let dg_props = match discogssource::lookup(conn, &album, artist.as_deref()) {
                 Ok(Some(di)) => {
-                    discogssource::proposals(&di, Some(album.as_str()), artist.as_deref(), year)
+                    let mut props = discogssource::proposals(
+                        &di,
+                        Some(album.as_str()),
+                        artist.as_deref(),
+                        year,
+                    );
+                    // 曲序：用碟内 tracklist 反推，命中唯一才建议
+                    if let Some(p) =
+                        discogssource::track_no_proposal(&di, title.as_deref(), track_no)
+                    {
+                        props.push(p);
+                    }
+                    props
                 }
                 Ok(None) => Vec::new(),
                 Err(e) => {

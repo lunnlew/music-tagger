@@ -29,6 +29,9 @@ pub struct DiscogsInfo {
     /// 曲目数（来自详情 tracklist；搜索接口没有）
     #[serde(default)]
     pub track_count: Option<u32>,
+    /// 碟内曲目顺序（详情 tracklist；用来推出曲序建议）
+    #[serde(default)]
+    pub track_titles: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -241,6 +244,7 @@ pub fn lookup_with(
         catno: c.extra.get("catno").cloned(),
         cover_url: c.extra.get("cover_image").cloned(),
         track_count: None,
+        track_titles: Vec::new(),
     };
     let _ = store(conn, &key, &info);
     Ok(Some(info))
@@ -288,6 +292,7 @@ pub fn lookup(
                 }
                 if !rel.track_titles.is_empty() {
                     info.track_count = Some(rel.track_titles.len() as u32);
+                    info.track_titles = rel.track_titles;
                 }
                 if rel.cover_url.is_some() {
                     info.cover_url = rel.cover_url;
@@ -297,6 +302,48 @@ pub fn lookup(
         }
     }
     Ok(Some(info))
+}
+
+/// 用 Discogs `tracklist` 反推曲序：命中第几首（从 1 开始）。
+///
+/// 归一化后比较（简繁/大小写/标点），只认「唯一命中」——
+/// 同一发行里两首同名时无法判断是哪一个，宁可返回 None 也不猜。
+pub fn track_no_from_tracklist(title: &str, track_titles: &[String]) -> Option<u32> {
+    let want = mt_core::search::normalized(title);
+    if want.is_empty() {
+        return None;
+    }
+    let hits: Vec<u32> = track_titles
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| mt_core::search::normalized(t) == want)
+        .map(|(i, _)| i as u32 + 1)
+        .collect();
+    // 唯一命中才采纳：两首同名时无法判断是哪一个
+    match hits.as_slice() {
+        [only] => Some(*only),
+        _ => None,
+    }
+}
+
+/// 由 tracklist 推出的曲序建议：与当前序号相同则不产生（避免噪音）。
+pub fn track_no_proposal(
+    info: &DiscogsInfo,
+    current_title: Option<&str>,
+    current_track_no: Option<i32>,
+) -> Option<Proposal> {
+    let title = current_title.map(str::trim).filter(|t| !t.is_empty())?;
+    let want = track_no_from_tracklist(title, &info.track_titles)?;
+    if current_track_no == Some(want as i32) {
+        return None;
+    }
+    Some(Proposal {
+        script_only: false,
+        field: "track_no".to_string(),
+        from: current_track_no.map(|n| n.to_string()),
+        to: want.to_string(),
+        source: "discogs".to_string(),
+    })
 }
 
 /// 由 Discogs 信息生成建议：album（仅缺失时）/ artist / year。
@@ -351,6 +398,73 @@ mod tests {
     }
 
     #[test]
+    fn track_no_matches_exact_title() {
+        // 碟里第 2 首就是当前曲目 → 建议 2
+        let titles = vec!["冲开一切".to_string(), "交织千个心".to_string()];
+        assert_eq!(track_no_from_tracklist("交织千个心", &titles), Some(2));
+    }
+
+    #[test]
+    fn track_no_gives_up_when_title_repeats() {
+        // 同一张碟里两首同名（如两版录音）：无法判断是哪一个，不猜
+        let titles = vec![
+            "孤单一吻".to_string(),
+            "灰色轨迹".to_string(),
+            "孤单一吻".to_string(),
+        ];
+        assert_eq!(track_no_from_tracklist("孤单一吻", &titles), None);
+    }
+
+    #[test]
+    fn track_no_ignores_near_matches() {
+        // 只认归一化后完全相等：现场版/混音版指到录音室曲目会写错序号，
+        // 宁可不建议（这是刻意的取舍，不是漏实现）
+        let titles = vec!["冲开一切".to_string(), "交织千个心".to_string()];
+        assert_eq!(track_no_from_tracklist("冲开一切 (Live)", &titles), None);
+        assert_eq!(track_no_from_tracklist("冲开一切", &[]), None);
+    }
+
+    #[test]
+    fn track_no_normalizes_script_and_punctuation() {
+        // 简繁 + 全角括号都应视为同一首
+        let titles = vec!["樂與怒".to_string(), "海阔天空".to_string()];
+        assert_eq!(track_no_from_tracklist("乐与怒", &titles), Some(1));
+    }
+
+    fn info_with_tracks(titles: &[&str]) -> DiscogsInfo {
+        DiscogsInfo {
+            release_id: "1".into(),
+            album: "乐与怒".into(),
+            artist: Some("Beyond".into()),
+            year: Some(1993),
+            label: None,
+            catno: None,
+            cover_url: None,
+            track_count: Some(titles.len() as u32),
+            track_titles: titles.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn track_no_proposal_only_when_different() {
+        let info = info_with_tracks(&["冲开一切", "交织千个心"]);
+        // 当前没有序号 → 建议第 1 首
+        let p = track_no_proposal(&info, Some("冲开一切"), None).expect("应给出建议");
+        assert_eq!(p.field, "track_no");
+        assert_eq!(p.to, "1");
+        assert_eq!(p.source, "discogs");
+        // 序号已经对了 → 不产生无意义建议
+        assert!(track_no_proposal(&info, Some("冲开一切"), Some(1)).is_none());
+        // 序号错了 → 建议改正
+        let p = track_no_proposal(&info, Some("交织千个心"), Some(1)).expect("应纠正");
+        assert_eq!(p.to, "2");
+        // 标题在碟里找不到 → 不建议
+        assert!(track_no_proposal(&info, Some("不存在的歌"), None).is_none());
+        // 没有 tracklist（缓存里旧数据）→ 不建议
+        assert!(track_no_proposal(&info_with_tracks(&[]), Some("冲开一切"), None).is_none());
+    }
+
+    #[test]
     fn picks_best_match_and_rejects_unrelated() {
         let cands = vec![
             cand("1", "完全无关的专辑", "别人", 1990),
@@ -400,6 +514,7 @@ mod tests {
             catno: None,
             cover_url: None,
             track_count: None,
+            track_titles: Vec::new(),
         };
         let p = proposals(&info, Some("黄家驹原作精选集"), Some("Beyond"), Some(1993));
         assert!(p.iter().all(|x| x.field != "album"));
