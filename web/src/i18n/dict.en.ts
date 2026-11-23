@@ -880,3 +880,11 @@ Object.assign(EN, {
   "查到 {n} 条，首条：{t}": "Found {n} results; first: {t}",
   "测试失败": "Test failed"
 });
+
+Object.assign(EN, {
+  "已保存 {h}，留空表示不修改": "Saved {h}; leave blank to keep it"
+});
+
+Object.assign(EN, {
+  "查到 {n} 条，但没有足够相似的（刮削时不会被采纳）": "Found {n} results, but none similar enough (they will not be applied)"
+});

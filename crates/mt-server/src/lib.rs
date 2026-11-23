@@ -253,7 +253,11 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
         None => "g.artist, g.album, g.track_no, t.id".to_string(),
     };
 
-    let conn = st.db.lock().unwrap();
+    // 只读连接：列表/详情/艺术家是界面首屏必经路径，
+    // 不能排在写锁（写标签、整理、导出）后面。
+    let Some(conn) = st.read_conn() else {
+        return api_err(StatusCode::SERVICE_UNAVAILABLE, 1, "数据库暂时不可用");
+    };
     let count_sql = format!(
         "SELECT count(*) FROM track t LEFT JOIN tag g ON g.track_id = t.id
          WHERE (?1 IS NULL OR t.library_id = ?1)
@@ -822,17 +826,24 @@ async fn api_discogs_test(State(st): State<AppState>, Json(req): Json<DiscogsTes
             Some(cfg.token),
         );
         dg.search_release(&mt_sources::DiscogsQuery {
-            title: req.title,
-            artist: req.artist,
+            title: req.title.clone(),
+            artist: req.artist.clone(),
+        })
+        .map(|cands| {
+            // 用与正式刮削相同的评分挑最佳，避免"第一条"误导用户
+            let best = discogssource::pick_best(&req.title, req.artist.as_deref(), &cands);
+            (cands, best)
         })
     })
     .await;
     match out {
-        Ok(Ok(cands)) => {
-            let first = cands.first();
+        Ok(Ok((cands, best))) => {
+            let first = best.as_ref().or_else(|| cands.first());
             Json(serde_json::json!({
                 "ok": true,
                 "count": cands.len(),
+                // best = 按标题/艺术家相似度评分后的最佳；无合格匹配时为 null
+                "best_matched": best.is_some(),
                 "first": first.map(|c| serde_json::json!({
                     "release_id": c.release_id,
                     "title": c.title,
@@ -1528,11 +1539,15 @@ async fn api_scrape_batch(
     if ids.is_empty() {
         return api_err(StatusCode::BAD_REQUEST, 2, "没有选中曲目");
     }
-    let db = st.db.clone();
+    // 批量最多 10 首 ×(AcoustID 1-4s + MB 1.1s)，持全局锁等于让整站停 30-60 秒。
+    let db_path = st.data_dir.join("music-shelf.db");
     let min_score = req.min_score.unwrap_or(0.85);
     let out = tokio::task::spawn_blocking(move || {
-        let conn = db.lock().unwrap();
-        let mut items = Vec::new();
+        let conn = match mt_db::open_migrated(&db_path) {
+            Ok(c) => c,
+            Err(e) => return vec![serde_json::json!({ "error": format!("打开数据库失败：{e}") })],
+        };
+        let mut items: Vec<serde_json::Value> = Vec::new();
         for id in ids {
             match propose_one(&conn, id, min_score, false) {
                 Ok((ok, score, props, reason)) => items.push(serde_json::json!({
@@ -1575,13 +1590,15 @@ struct ProposeReq {
 /// 刮削提案：AcoustID 查录音 → MusicBrainz 取元数据 → 与本地标签比对出建议。
 /// 只读，不写标签；确认由单曲页的现有补丁流程完成。
 async fn api_scrape_propose(State(st): State<AppState>, Json(req): Json<ProposeReq>) -> Response {
-    let db = st.db.clone();
+    // 同上：propose_one 连查 AcoustID + MusicBrainz（1.1 秒限流、503 退避可达数十秒），
+    // 不能持全局锁跑，否则整个界面跟着停。
+    let db_path = st.data_dir.join("music-shelf.db");
     let track_id = req.track_id;
     let min_score = req.min_score.unwrap_or(0.85);
     let _force = req.force;
     let force = req.force;
     let out = tokio::task::spawn_blocking(move || {
-        let conn = db.lock().unwrap();
+        let conn = mt_db::open_migrated(&db_path).map_err(|e| format!("打开数据库失败：{e}"))?;
         let (ok, score, props, reason) = propose_one(&conn, track_id, min_score, force)?;
         // 人工重查的结果也要落库：否则界面上还是旧状态（noop/failed），
         // 用户"点了重查、什么都没变"，也无法在筛选里看到新结果。
@@ -1643,11 +1660,13 @@ async fn api_acoustid_lookup(
     Json(req): Json<AcoustidLookupReq>,
 ) -> Response {
     // 统一走 acoustid::lookup：配置校验、指纹检查、本地缓存、限流、关键点日志都在里面
-    let db = st.db.clone();
+    // 独立连接：acoustid::lookup 内部有 HTTPS（最长 20 秒）与限流 sleep，
+    // 持着全局 Mutex 会让所有界面请求排在它后面——"点了没反应"就是这个。
+    let db_path = st.data_dir.join("music-shelf.db");
     let track_id = req.track_id;
     let force = req.force;
     let out = tokio::task::spawn_blocking(move || {
-        let conn = db.lock().unwrap();
+        let conn = mt_db::open_migrated(&db_path).map_err(|e| format!("打开数据库失败：{e}"))?;
         acoustid::lookup(&conn, track_id, force)
     })
     .await;
@@ -2230,7 +2249,11 @@ async fn api_artists(
         q.q.as_ref()
             .filter(|v| !v.trim().is_empty())
             .map(|v| format!("%{}%", v.trim()));
-    let conn = st.db.lock().unwrap();
+    // 只读连接：列表/详情/艺术家是界面首屏必经路径，
+    // 不能排在写锁（写标签、整理、导出）后面。
+    let Some(conn) = st.read_conn() else {
+        return api_err(StatusCode::SERVICE_UNAVAILABLE, 1, "数据库暂时不可用");
+    };
 
     let total: i64 = conn
         .query_row(
@@ -2808,7 +2831,11 @@ fn conn_update_finished(
 }
 
 async fn api_get_track(State(st): State<AppState>, AxumPath(id): AxumPath<i64>) -> Response {
-    let conn = st.db.lock().unwrap();
+    // 只读连接：列表/详情/艺术家是界面首屏必经路径，
+    // 不能排在写锁（写标签、整理、导出）后面。
+    let Some(conn) = st.read_conn() else {
+        return api_err(StatusCode::SERVICE_UNAVAILABLE, 1, "数据库暂时不可用");
+    };
     let dto = conn
         .query_row(
             "SELECT t.id, t.library_id, t.rel_path, g.title, g.artist, g.album,
@@ -3940,12 +3967,11 @@ pub async fn run_server(
                 let v = v.trim().to_ascii_lowercase();
                 v.is_empty() || v == "all" || v == stage
             }
-            // 没显式指定时自动调度：指纹和补标签轮流占用网络盘，
-            // 刮削是纯网络请求（1.1 秒/次限流），不受磁盘带宽影响，始终放行。
-            // 用户不该为了跑得动去研究环境变量。
-            // 三者一起跑会互相拖累（实测指纹从 116 降到 10-30 首/分钟，
-            // 刮削从 16 降到 0-8）：改成三段轮换，各自拿到独占时间片。
-            Err(_) => auto_stage() == stage,
+            // 自动调度：**只有会抢网络盘带宽的 fp / tags 轮流**。
+            // 刮削是纯网络请求（MusicBrainz 1 请求/秒限流），不占磁盘带宽，
+            // 始终放行——否则它只拿到 1/3 时间片，7 万首从 20 小时变 60 小时，
+            // 而后台"逐步提升完整度"正是靠它推进的。
+            Err(_) => stage == "scrape" || auto_stage() == stage,
         }
     }
 
@@ -3959,10 +3985,10 @@ pub async fn run_server(
             .filter(|n: &u64| *n > 0)
             .unwrap_or(180);
         let started = *START.get_or_init(std::time::Instant::now);
-        match (started.elapsed().as_secs() / slot) % 3 {
-            0 => "fp",
-            1 => "scrape",
-            _ => "tags",
+        if (started.elapsed().as_secs() / slot) % 2 == 0 {
+            "fp"
+        } else {
+            "tags"
         }
     }
 

@@ -712,6 +712,8 @@ export const discogsApi = {
     api<{
       ok: boolean;
       count: number;
+      /** 是否按标题/艺术家相似度找到合格匹配 */
+      best_matched: boolean;
       first: {
         release_id: string;
         title: string;

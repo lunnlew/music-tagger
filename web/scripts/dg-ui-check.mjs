@@ -18,17 +18,21 @@ const hasSection = await page.locator("h2", { hasText: "Discogs" }).count();
 console.log("Discogs 区块数:", hasSection);
 const placeholders = await page.locator("input.dlg-input").evaluateAll((els) => els.map((e) => e.getAttribute("placeholder")));
 console.log("输入框占位:", JSON.stringify(placeholders));
-const envNote = await page.getByText("当前 token 来自环境变量").count();
+const envNote = await page.getByText(/环境变量|environment/i).count();
 console.log("env 提示出现:", envNote);
 // 填写并测试
-const albumInput = page.locator("input[placeholder='专辑名']");
-const artistInput = page.locator("input[placeholder='艺术家']");
+// 语言无关：Discogs 卡片里前两个 dlg-input 就是专辑/艺术家
+const dgInputs = page.locator(".form-section").filter({ has: page.locator("h2", { hasText: "Discogs" }) }).locator("input.dlg-input");
+// 该区块里 dlg-input 顺序：0=token、1=专辑名、2=艺术家
+const albumInput = dgInputs.nth(1);
+const artistInput = dgInputs.nth(2);
 if (await albumInput.count()) {
+  await dgInputs.nth(0).fill("");
   await albumInput.fill("Abbey Road");
   await artistInput.fill("The Beatles");
-  await page.getByRole("button", { name: "测试连接" }).click();
-  await page.waitForTimeout(3500);
-  const notes = await page.locator(".side-note").evaluateAll((els) => els.map((e) => e.textContent?.trim()).filter((x) => x && (x.includes("查到") || x.includes("测试失败") || x.includes("没有匹配"))));
+  await page.locator(".form-section").filter({ has: page.locator("h2", { hasText: "Discogs" }) }).getByRole("button", { name: /测试连接|Test connection/ }).click();
+  await page.waitForTimeout(6000);
+  const notes = await page.locator(".side-note").evaluateAll((els) => els.map((e) => e.textContent?.trim()).filter((x) => x && /查到|Found|测试失败|Test failed|没有匹配|no match/i.test(x)));
   console.log("测试结果:", JSON.stringify(notes));
 } else {
   console.log("未找到测试输入框");

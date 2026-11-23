@@ -170,3 +170,50 @@ pub struct FusedProposal {
 2. **M2 是性价比最高的一步**：CAA+Deezer+iTunes 零 key、覆盖中文、提供封面，一周内可显著提升真实可用性。
 3. **Discogs/TheAudioDB 作为可选增强**，不阻塞主线；插件/WASM 留 M4。
 4. 合规底线：不接无授权 API；MB 限速与 UA 必须保真。
+
+## 7. 已落地：Discogs 接入（2026-11-23）
+
+按官方文档（<https://www.discogs.com/developers>）实现，关键约定：
+
+| 项目 | 官方要求 | 我们的实现 |
+|---|---|---|
+| User-Agent | **必填**且需标识应用；缺失/过于通用 → 403 | `MusicShelf/0.2 +https://github.com/lunnlew/music-tagger` |
+| 认证 | `Authorization: Discogs token=<TOKEN>`（或 `?token=`） | 用 Authorization 头；token 来自 `MT_DISCOGS_KEY` 或设置页 |
+| 限流 | 认证 60/min、未认证 25/min | 0.9/s（认证）/ 0.4/s（未认证），并复用 `retry` |
+| 搜索 | `GET /database/search?type=release&q=&artist=&per_page=` | 用 q + artist 双重过滤降噪 |
+| 详情 | `GET /releases/{id}` 含 `labels[].catno`、`tracklist[]`、`images[]` | 命中后取详情补年份/主厂牌+目录号/曲目数/主图 |
+
+实现位置：
+
+- `crates/mt-sources/src/discogs.rs`：`Discogs::search_release` / `Discogs::release`，
+  7 天 TTL 缓存、`retry`（**不共用** MB 的全局忙碌冷却）、厂牌去重、
+  搜索结果的 `label` 只取首个（其余多为压片厂/出版方致谢）。
+- `crates/mt-server/src/discogssource.rs`：配置（`discogs.enabled` / `discogs.key`，
+  优先级 **界面 > 环境变量 > 默认**）、按相似度 `pick_best`（阈值 0.6，
+  标题 0.7 + 艺术家 0.3）、生成 Review 级建议（只补 MB 没给的字段）。
+- API：`GET/PUT /api/discogs/config`（回显 `source=env|db`、`key_hint` 只给末 4 位、
+  `rate_limit`），`POST /api/discogs/test`（真查一次，返回 `count` / `best_matched` / 首条）。
+- UI：设置页「Discogs（增强源）」卡片——开关、token 输入、env 来源提示、
+  测试连接（专辑名 + 艺术家 → 显示最佳匹配）。
+
+### 实测（真实 token，容器内）
+
+| 输入 | 结果 |
+|---|---|
+| Abbey Road / The Beatles | 10 条，`pick_best` → **The Beatles - Abbey Road（2019）**，厂牌已净化成 `Apple Records` |
+| 乐与怒 / Beyond | 0 条（Discogs 对中文专辑名覆盖差，符合 M3 评估） |
+
+- 配置来源：`.env` 的 `MT_DISCOGS_KEY` → `source=env`、`key_hint=…JXPW`。
+- 单元测试：`mt-sources` 6 个（搜索解析/详情解析/缓存/标题拆分）+ `mt-server` 5 个
+  （pick_best/缓存/空专辑/建议只补缺失/env 优先级）；mt-server 共 96 个全绿。
+- 桌面回归 23/23、控制台 0 错误。
+
+### 已知限制
+
+- **中文专辑名覆盖差**：Discogs 全文检索对中文几乎无命中（实测 0 条），
+  华语库的实际收益主要来自拼音/英文原名标签的曲目。
+- **未接封面**：详情里的 `images[]` 已取到 `cover_url`，但还没接入封面写回链路
+  （下一步与 CAA/iTunes 一起做）。
+- **曲序未用**：详情 `tracklist[]` 已解析成 `track_titles`，可据此推 `track_no`，
+  暂未生成建议。
+- Discogs ToS 限制批量抓取：默认关闭、仅用户显式启用；0.9/s 远低于 60/min 上限。

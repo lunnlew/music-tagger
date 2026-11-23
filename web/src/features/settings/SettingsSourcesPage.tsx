@@ -66,6 +66,10 @@ export function SettingsSourcesPage() {
       const r = await discogsApi.test(dgTitle, dgArtist);
       if (!r.first) {
         setDgTest(t("查询成功，但没有匹配结果（Discogs 对中文专辑名覆盖有限，建议填英文/原名）"));
+      } else if (!r.best_matched) {
+        setDgTest(
+          t("查到 {n} 条，但没有足够相似的（刮削时不会被采纳）").replace("{n}", String(r.count)),
+        );
       } else {
         setDgTest(
           `${t("查到 {n} 条，首条：{t}").replace("{n}", String(r.count)).replace("{t}", `${r.first.artist ?? ""} - ${r.first.title}`)}${r.first.year ? `（${r.first.year}）` : ""}`,
