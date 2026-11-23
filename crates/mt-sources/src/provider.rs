@@ -1,0 +1,552 @@
+//! 统一数据源抽象（M1 第一片）：类型 + trait + 注册表 + 健康状态。
+//!
+//! 这一片是**纯重构**：把各源的「请求描述 + 解析」收敛到同一套类型，
+//! 现有调用路径暂时不动（迁移留给下一片）。
+//!
+//! 约束：provider 只做请求描述与解析，不碰文件系统、不持 DB 句柄；
+//! HTTP 一律走宿主注入的 `HttpGet`。
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+
+use crate::http::HttpGet;
+use crate::itunes::ITunes;
+use crate::musicbrainz::MusicBrainz;
+use crate::{Candidate, SourceError};
+
+// ---------------------------------------------------------------- 类型
+
+/// 源能提供什么。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SourceKind {
+    /// 元数据（标题/艺术家/专辑/曲序…）
+    Metadata,
+    /// 封面图片
+    Cover,
+    /// 音频指纹
+    Fingerprint,
+}
+
+/// 源的静态描述。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SourceDescriptor {
+    /// 稳定标识：`musicbrainz` / `itunes` / `discogs` / `coverart`
+    pub id: &'static str,
+    pub name: &'static str,
+    pub kind: SourceKind,
+    /// 是否需要凭据（token / key）
+    pub requires_key: bool,
+    /// 每秒请求上限，0 = 不限
+    pub rate_per_sec: f64,
+    pub homepage: &'static str,
+}
+
+/// 统一查询条件。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SearchQuery {
+    pub title: String,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub year: Option<i32>,
+    pub duration_ms: Option<u64>,
+    pub isrc: Option<String>,
+}
+
+/// 统一候选结果。
+#[derive(Debug, Clone, PartialEq)]
+pub struct SourceCandidate {
+    pub source_id: String,
+    /// 源侧的稳定 id（MB release id / iTunes collectionId…）
+    pub external_id: String,
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub year: Option<i32>,
+    pub track_count: Option<u32>,
+    pub isrc: Option<String>,
+    /// (url, 边长)，按边长降序更好用
+    pub cover_urls: Vec<(String, u32)>,
+    /// 源自评分（≤0.05 影响，见 SPEC §22.6）
+    pub score_hint: f32,
+    /// 原始片段，调试用
+    pub raw: serde_json::Value,
+}
+
+// ---------------------------------------------------------------- trait
+
+/// 元数据源。
+pub trait MetadataSource: Send + Sync {
+    fn descriptor(&self) -> &'static SourceDescriptor;
+    /// 是否可用（未启用 / 无 key 时为 false）
+    fn enabled(&self) -> bool {
+        true
+    }
+    fn search(&self, q: &SearchQuery) -> Result<Vec<SourceCandidate>, SourceError>;
+    /// 不可用时给出明确原因（给设置页显示）
+    fn unavailable_reason(&self) -> Option<String> {
+        None
+    }
+}
+
+// ---------------------------------------------------------------- 描述符
+
+pub const MUSICBRAINZ_DESCRIPTOR: SourceDescriptor = SourceDescriptor {
+    id: "musicbrainz",
+    name: "MusicBrainz",
+    kind: SourceKind::Metadata,
+    requires_key: false,
+    rate_per_sec: 1.0,
+    homepage: "https://musicbrainz.org",
+};
+
+pub const ITUNES_DESCRIPTOR: SourceDescriptor = SourceDescriptor {
+    id: "itunes",
+    name: "iTunes Search API",
+    kind: SourceKind::Metadata,
+    requires_key: false,
+    rate_per_sec: 0.4,
+    homepage: "https://performance-partners.apple.com",
+};
+
+pub const DISCOGS_DESCRIPTOR: SourceDescriptor = SourceDescriptor {
+    id: "discogs",
+    name: "Discogs",
+    kind: SourceKind::Metadata,
+    requires_key: true,
+    rate_per_sec: 0.9,
+    homepage: "https://www.discogs.com",
+};
+
+pub const COVERART_DESCRIPTOR: SourceDescriptor = SourceDescriptor {
+    id: "coverart",
+    name: "Cover Art Archive",
+    kind: SourceKind::Cover,
+    requires_key: false,
+    rate_per_sec: 0.4,
+    homepage: "https://coverartarchive.org",
+};
+
+/// 客户端工厂：`HttpGet` 不可克隆，所以适配器持有「能造出客户端」的闭包，
+/// 每次搜索取一个新实例（测试里就能塞进假客户端，生产用 UreqClient）。
+type ClientFactory = Box<dyn Fn() -> Box<dyn HttpGet> + Send + Sync>;
+
+// ---------------------------------------------------------------- 适配器
+
+/// MusicBrainz 适配器：把 `Candidate` 映射成统一的 `SourceCandidate`。
+pub struct MusicBrainzSource {
+    make_client: ClientFactory,
+    base: String,
+}
+
+impl MusicBrainzSource {
+    /// 用工厂注入 HTTP 客户端（测试用假客户端，生产用 UreqClient）。
+    pub fn with_factory(f: impl Fn() -> Box<dyn HttpGet> + Send + Sync + 'static) -> Self {
+        Self {
+            make_client: Box::new(f),
+            base: "https://musicbrainz.org".to_string(),
+        }
+    }
+
+    pub fn with_base(mut self, base: String) -> Self {
+        self.base = base;
+        self
+    }
+}
+
+impl MetadataSource for MusicBrainzSource {
+    fn descriptor(&self) -> &'static SourceDescriptor {
+        &MUSICBRAINZ_DESCRIPTOR
+    }
+
+    fn search(&self, q: &SearchQuery) -> Result<Vec<SourceCandidate>, SourceError> {
+        let mb = MusicBrainz::with_client(
+            (self.make_client)(),
+            self.base.clone(),
+            crate::musicbrainz::MB_USER_AGENT.to_string(),
+        );
+        let hits = mb.search_release(&crate::musicbrainz::ReleaseQuery {
+            title: q.title.clone(),
+            artist: q.artist.clone(),
+        })?;
+        Ok(hits
+            .iter()
+            .map(|c| candidate_from(c, MUSICBRAINZ_DESCRIPTOR.id))
+            .collect())
+    }
+}
+
+/// iTunes 适配器：专辑维度检索，封面 600×600。
+pub struct ITunesSource {
+    make_client: ClientFactory,
+}
+
+impl ITunesSource {
+    pub fn with_factory(f: impl Fn() -> Box<dyn HttpGet> + Send + Sync + 'static) -> Self {
+        Self {
+            make_client: Box::new(f),
+        }
+    }
+}
+
+impl MetadataSource for ITunesSource {
+    fn descriptor(&self) -> &'static SourceDescriptor {
+        &ITUNES_DESCRIPTOR
+    }
+
+    fn search(&self, q: &SearchQuery) -> Result<Vec<SourceCandidate>, SourceError> {
+        let term = match q.artist.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
+            Some(a) => format!("{} {}", q.title, a),
+            None => q.title.clone(),
+        };
+        let hits = ITunes::with_client(
+            (self.make_client)(),
+            "https://itunes.apple.com".to_string(),
+            crate::itunes::ITUNES_USER_AGENT.to_string(),
+        )
+        .search_albums(&term, 10)?;
+        Ok(hits
+            .iter()
+            .map(|h| SourceCandidate {
+                source_id: ITUNES_DESCRIPTOR.id.to_string(),
+                external_id: h.collection_id.map(|i| i.to_string()).unwrap_or_default(),
+                title: Some(h.album.clone()),
+                artist: Some(h.artist.clone()),
+                album: Some(h.album.clone()),
+                year: h.year,
+                track_count: h.track_count,
+                isrc: None,
+                cover_urls: cover_urls_from(h.artwork_600.as_deref(), h.artwork_100.as_deref()),
+                score_hint: 0.0,
+                raw: serde_json::Value::Null,
+            })
+            .collect())
+    }
+}
+
+/// Discogs 适配器。
+pub struct DiscogsSource {
+    make_client: ClientFactory,
+    base: String,
+    token: Option<String>,
+}
+
+impl DiscogsSource {
+    pub fn with_factory(f: impl Fn() -> Box<dyn HttpGet> + Send + Sync + 'static) -> Self {
+        Self {
+            make_client: Box::new(f),
+            base: "https://api.discogs.com".to_string(),
+            token: None,
+        }
+    }
+
+    pub fn with_token(mut self, token: Option<String>) -> Self {
+        self.token = token.filter(|t| !t.trim().is_empty());
+        self
+    }
+}
+
+impl MetadataSource for DiscogsSource {
+    fn descriptor(&self) -> &'static SourceDescriptor {
+        &DISCOGS_DESCRIPTOR
+    }
+
+    fn enabled(&self) -> bool {
+        self.token.is_some()
+    }
+
+    fn unavailable_reason(&self) -> Option<String> {
+        if self.token.is_some() {
+            None
+        } else {
+            Some("未配置 Discogs token".to_string())
+        }
+    }
+
+    fn search(&self, q: &SearchQuery) -> Result<Vec<SourceCandidate>, SourceError> {
+        let dg = crate::discogs::Discogs::with_client(
+            (self.make_client)(),
+            self.base.clone(),
+            crate::discogs::DISCOGS_USER_AGENT.to_string(),
+            self.token.clone(),
+        );
+        let hits = dg.search_release(&crate::discogs::DiscogsQuery {
+            title: q.title.clone(),
+            artist: q.artist.clone(),
+        })?;
+        Ok(hits
+            .iter()
+            .map(|c| candidate_from(c, DISCOGS_DESCRIPTOR.id))
+            .collect())
+    }
+}
+
+/// 把旧的 `Candidate` 映射成统一候选。
+fn candidate_from(c: &Candidate, source_id: &str) -> SourceCandidate {
+    SourceCandidate {
+        source_id: source_id.to_string(),
+        external_id: c.release_id.clone(),
+        title: Some(c.title.clone()).filter(|t| !t.is_empty()),
+        artist: c.artist.clone(),
+        album: None,
+        year: c.year,
+        track_count: c.track_count,
+        isrc: None,
+        cover_urls: c
+            .extra
+            .get("cover_image")
+            .map(|u| vec![(u.clone(), 0u32)])
+            .unwrap_or_default(),
+        score_hint: 0.0,
+        raw: serde_json::Value::Null,
+    }
+}
+
+/// 从大图/小图构造 cover_urls（边长按已知尺寸填）。
+fn cover_urls_from(big: Option<&str>, small: Option<&str>) -> Vec<(String, u32)> {
+    let mut out = Vec::new();
+    if let Some(u) = big {
+        out.push((u.to_string(), 600));
+    }
+    if let Some(u) = small {
+        out.push((u.to_string(), 100));
+    }
+    out
+}
+
+// ---------------------------------------------------------------- 健康
+
+/// 连续失败达到阈值后的状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HealthState {
+    Healthy,
+    /// 熔断中（仍可手动重试）
+    Degraded,
+}
+
+/// 单源健康。
+#[derive(Debug, Clone, Default)]
+pub struct Health {
+    pub consecutive_failures: u32,
+    /// 熔断截止时间
+    pub open_until: Option<Instant>,
+    pub last_error: Option<String>,
+}
+
+/// 连续失败几次后熔断。
+pub const FAILURE_THRESHOLD: u32 = 5;
+
+/// 熔断时长随失败次数递增：30s → 5min → 30min。
+pub fn backoff_for(failures: u32) -> Duration {
+    match failures {
+        0..=FAILURE_THRESHOLD => Duration::from_secs(30),
+        6..=8 => Duration::from_secs(300),
+        _ => Duration::from_secs(1800),
+    }
+}
+
+// ---------------------------------------------------------------- 注册表
+
+/// 源注册表 + 健康状态。
+pub struct SourceRegistry {
+    sources: Vec<Box<dyn MetadataSource>>,
+    health: HashMap<String, Health>,
+}
+
+impl Default for SourceRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SourceRegistry {
+    pub fn new() -> Self {
+        Self {
+            sources: Vec::new(),
+            health: HashMap::new(),
+        }
+    }
+
+    pub fn register(&mut self, src: Box<dyn MetadataSource>) {
+        self.health
+            .insert(src.descriptor().id.to_string(), Health::default());
+        self.sources.push(src);
+    }
+
+    /// 按注册顺序列出描述符。
+    pub fn descriptors(&self) -> Vec<&'static SourceDescriptor> {
+        self.sources.iter().map(|s| s.descriptor()).collect()
+    }
+
+    pub fn len(&self) -> usize {
+        self.sources.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.sources.is_empty()
+    }
+
+    /// 记录一次成功：清零失败数、解除熔断。
+    pub fn record_success(&mut self, id: &str) {
+        let h = self.health.entry(id.to_string()).or_default();
+        h.consecutive_failures = 0;
+        h.open_until = None;
+        h.last_error = None;
+    }
+
+    /// 记录一次失败；达到阈值则熔断。
+    pub fn record_failure(&mut self, id: &str, err: &str) {
+        let h = self.health.entry(id.to_string()).or_default();
+        h.consecutive_failures += 1;
+        h.last_error = Some(err.to_string());
+        if h.consecutive_failures >= FAILURE_THRESHOLD {
+            h.open_until = Some(Instant::now() + backoff_for(h.consecutive_failures));
+        }
+    }
+
+    /// 当前健康状态。
+    pub fn health_of(&self, id: &str) -> HealthState {
+        match self.health.get(id) {
+            Some(h) => match h.open_until {
+                Some(until) if Instant::now() < until => HealthState::Degraded,
+                _ => HealthState::Healthy,
+            },
+            None => HealthState::Healthy,
+        }
+    }
+
+    /// 健康快照（给 API / 设置页）。
+    pub fn health_snapshot(&self, id: &str) -> Option<&Health> {
+        self.health.get(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::http::FakeClient;
+
+    fn mb_client(body: &str) -> FakeClient {
+        let mut c = FakeClient::new();
+        c.responses.insert(
+            "https://musicbrainz.org/ws/2/release/?query=release%3A%22Abbey%20Road%22%20AND%20artist%3A%22The%20Beatles%22&fmt=json".to_string(),
+            body.to_string(),
+        );
+        c
+    }
+
+    #[test]
+    fn mb_adapter_maps_candidates() {
+        let body = r#"{"releases":[{"id":"r-1","title":"Abbey Road","artist-credit":[{"name":"The Beatles"}],"date":"1969-09-26","track-count":17}]}"#;
+        let src = MusicBrainzSource::with_factory(move || Box::new(mb_client(body)));
+        let q = SearchQuery {
+            title: "Abbey Road".into(),
+            artist: Some("The Beatles".into()),
+            ..Default::default()
+        };
+        let cands = src.search(&q).expect("搜索失败");
+        assert_eq!(cands.len(), 1);
+        let c = &cands[0];
+        assert_eq!(c.source_id, "musicbrainz");
+        assert_eq!(c.external_id, "r-1");
+        assert_eq!(c.title.as_deref(), Some("Abbey Road"));
+        assert_eq!(c.artist.as_deref(), Some("The Beatles"));
+        assert_eq!(c.year, Some(1969));
+        assert_eq!(c.track_count, Some(17));
+    }
+
+    #[test]
+    fn itunes_adapter_maps_cover_urls() {
+        let body = r#"{"resultCount":1,"results":[{
+          "collectionId":1440857781,"collectionName":"Abbey Road (Remastered)",
+          "artistName":"The Beatles",
+          "artworkUrl100":"https://is1.mzstatic.com/x/100x100bb.jpg",
+          "artworkUrl600":"https://is1.mzstatic.com/x/600x600bb.jpg",
+          "trackCount":17,"releaseDate":"1969-09-26T07:00:00Z"}]}"#;
+        let url =
+            "https://itunes.apple.com/search?term=Abbey+Road+The+Beatles&entity=album&limit=10";
+        let url = url.to_string();
+        let body = body.to_string();
+        let src = ITunesSource::with_factory(move || {
+            let mut client = FakeClient::new();
+            client.responses.insert(url.clone(), body.clone());
+            Box::new(client)
+        });
+        let q = SearchQuery {
+            title: "Abbey Road".into(),
+            artist: Some("The Beatles".into()),
+            ..Default::default()
+        };
+        let cands = src.search(&q).expect("搜索失败");
+        assert_eq!(cands.len(), 1);
+        let c = &cands[0];
+        assert_eq!(c.source_id, "itunes");
+        assert_eq!(c.external_id, "1440857781");
+        assert_eq!(c.album.as_deref(), Some("Abbey Road (Remastered)"));
+        assert_eq!(c.year, Some(1969));
+        assert_eq!(
+            c.cover_urls,
+            vec![
+                ("https://is1.mzstatic.com/x/600x600bb.jpg".to_string(), 600),
+                ("https://is1.mzstatic.com/x/100x100bb.jpg".to_string(), 100),
+            ],
+            "大图在前，小图在后"
+        );
+    }
+
+    #[test]
+    fn registry_lists_descriptors_in_order() {
+        let mut reg = SourceRegistry::new();
+        assert!(reg.is_empty());
+        reg.register(Box::new(MusicBrainzSource::with_factory(|| {
+            Box::new(FakeClient::new())
+        })));
+        reg.register(Box::new(ITunesSource::with_factory(|| {
+            Box::new(FakeClient::new())
+        })));
+        let ids: Vec<&str> = reg.descriptors().iter().map(|d| d.id).collect();
+        assert_eq!(ids, vec!["musicbrainz", "itunes"]);
+        assert_eq!(reg.len(), 2);
+        assert_eq!(reg.descriptors()[0].kind, SourceKind::Metadata);
+        assert_eq!(reg.descriptors()[1].rate_per_sec, 0.4);
+    }
+
+    #[test]
+    fn health_degrades_after_five_failures() {
+        let mut reg = SourceRegistry::new();
+        for _ in 0..4 {
+            reg.record_failure("musicbrainz", "503");
+        }
+        assert_eq!(reg.health_of("musicbrainz"), HealthState::Healthy);
+        reg.record_failure("musicbrainz", "503");
+        assert_eq!(reg.health_of("musicbrainz"), HealthState::Degraded);
+        let h = reg.health_snapshot("musicbrainz").unwrap();
+        assert_eq!(h.consecutive_failures, 5);
+        assert_eq!(h.last_error.as_deref(), Some("503"));
+        assert!(h.open_until.is_some());
+    }
+
+    #[test]
+    fn health_backoff_escalates_and_success_resets() {
+        let mut reg = SourceRegistry::new();
+        for _ in 0..5 {
+            reg.record_failure("itunes", "boom");
+        }
+        let first = reg.health_snapshot("itunes").unwrap().open_until.unwrap();
+        // 失败更多 → 熔断更久
+        for _ in 0..2 {
+            reg.record_failure("itunes", "boom");
+        }
+        let later = reg.health_snapshot("itunes").unwrap().open_until.unwrap();
+        assert!(later > first, "熔断时间应变长");
+
+        // 成功一次即清零
+        reg.record_success("itunes");
+        assert_eq!(reg.health_of("itunes"), HealthState::Healthy);
+        let h = reg.health_snapshot("itunes").unwrap();
+        assert_eq!(h.consecutive_failures, 0);
+        assert!(h.open_until.is_none());
+        assert!(h.last_error.is_none());
+    }
+}
