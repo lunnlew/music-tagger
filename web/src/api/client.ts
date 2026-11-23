@@ -290,7 +290,9 @@ export const coverApi = {
     api<{
       ok: boolean;
       truncated: boolean;
-      report: {
+      /** 非预览时返回：任务在后台跑，用 waitJob 拿结果 */
+      job_id?: number;
+      report?: {
         considered: number;
         groups: number;
         applied: number;
@@ -397,11 +399,14 @@ export const backupApi = {
 export const importApi = {
   plan: (content: string, column_map: Record<string, string>, conflict = "fill") =>
     api<ImportPlan>("/api/import/plan", { method: "POST", body: importBody(content, column_map, conflict) }),
-  apply: (content: string, column_map: Record<string, string>, conflict = "fill") =>
-    api<ImportApplyReport>("/api/import/apply", {
+  // 导入是后台任务：这里透明地等它跑完，调用方拿到的仍是报告
+  apply: async (content: string, column_map: Record<string, string>, conflict = "fill") => {
+    const r = await api<ImportApplyReport & { job_id?: number }>("/api/import/apply", {
       method: "POST",
       body: importBody(content, column_map, conflict),
-    }),
+    });
+    return r.job_id ? await waitJob<ImportApplyReport>(r.job_id) : r;
+  },
   mtlib: (content: string) =>
     api<{ created: number; existed: number; libraries: Array<{ id: number; name: string }> }>(
       "/api/import/mtlib",
@@ -810,6 +815,35 @@ export const fingerprintApi = {
     ),
   rescan: () => api<{ ok: boolean; queued: number }>("/api/fingerprint/scan", { method: "POST" }),
 };
+
+/**
+ * 等一个后台任务跑完，返回它的 payload（已解析）。
+ *
+ * 耗时操作（补封面、导入、编码扫描…）接口只回 `job_id`，
+ * 统一用这个函数轮询，进度回调给界面显示。
+ */
+export async function waitJob<T = unknown>(
+  jobId: number,
+  onProgress?: (done: number, total: number, status: string) => void,
+  intervalMs = 600,
+): Promise<T> {
+  for (;;) {
+    const job = await jobsApi.get(jobId);
+    onProgress?.(job.progress, job.total, job.status);
+    if (job.status !== "running" && job.status !== "queued") {
+      if (job.status === "failed") {
+        throw new Error(job.error ?? "后台任务失败");
+      }
+      if (!job.payload) return {} as T;
+      try {
+        return JSON.parse(job.payload) as T;
+      } catch {
+        return {} as T;
+      }
+    }
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
+}
 
 export const jobsApi = {
   get: (id: number) => api<JobDto>(`/api/jobs/${id}`),

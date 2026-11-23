@@ -2,7 +2,7 @@ import { scrapeApi } from "../../api/client";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { ApiError, artistsApi, countsApi, coverApi, jobsApi, scanApi, tracksApi } from "../../api/client";
+import { ApiError, artistsApi, countsApi, coverApi, jobsApi, scanApi, tracksApi, waitJob } from "../../api/client";
 import type { MockTrack } from "./mockTracks";
 import { LibrarySwitcher } from "../../components/LibrarySwitcher";
 import { OfflineBanner } from "../../components/OfflineBanner";
@@ -343,7 +343,8 @@ export function LibraryPage() {
             setCovBusy(true);
             try {
               const r = await coverApi.fill({ library_id: current?.id, only_missing: true, dry_run: true });
-              const p = r.report;
+              // 预览走同步返回，report 一定有
+              const p = r.report!;
               if (p.applied === 0) {
                 setCovMsg(t("没有需要补的封面（每一首都有封面或找不到来源）"));
                 setCovPreview(null);
@@ -463,7 +464,14 @@ export function LibraryPage() {
                   dry_run: false,
                   embed: covEmbed,
                 });
-                const p = r.report;
+                // 真跑是后台任务：轮询进度，界面能看见补到第几张
+                const done = r.job_id
+                  ? await waitJob<{ truncated: boolean; report: NonNullable<typeof r.report> }>(
+                      r.job_id,
+                      (d, total) => setCovMsg(t("正在补封面 {d}/{t}…").replace("{d}", String(d)).replace("{t}", String(total))),
+                    )
+                  : { truncated: r.truncated, report: r.report! };
+                const p = done.report;
                 // 把「没找到封面」的专辑列出来：用户才知道哪几张要手动处理
                 const miss = (p.groups_detail ?? [])
                   .filter((g) => g.source === null && g.need > 0)
@@ -479,7 +487,7 @@ export function LibraryPage() {
                     .replace("{s}", String(p.no_source)) +
                     (p.embedded > 0 ? ` · ${t("已写入音频 {n} 首").replace("{n}", String(p.embedded))}` : "") +
                     missNote +
-                    (r.truncated ? t("；本次达到上限，再点一次继续") : ""),
+                    (done.truncated ? t("；本次达到上限，再点一次继续") : ""),
                 );
                 setCovPreview(null);
                 void qc.invalidateQueries({ queryKey: ["tracks"] });

@@ -2361,11 +2361,34 @@ async fn api_import_apply(
     if st.read_only {
         return api_err(StatusCode::FORBIDDEN, 3, "只读模式不允许导入写入");
     }
-    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
-    match io::apply_import(&conn, &st.data_dir, st.music_dir.as_deref(), &req) {
-        Ok(rep) => Json(rep).into_response(),
-        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
-    }
+    // 导入要逐条写标签/文件，大表上几分钟——进后台任务，接口只回 job_id
+    let db_path = st.db_path.clone();
+    let data_dir = st.data_dir.clone();
+    let music_dir = st.music_dir.clone();
+    let job_id = match spawn_job(&st, "import-apply", 0, move |ctx| {
+        let conn = match rusqlite::Connection::open(&db_path) {
+            Ok(c) => c,
+            Err(e) => {
+                ctx.note(&format!("打开数据库失败: {e}"));
+                ctx.finish("failed", "{}");
+                return;
+            }
+        };
+        match io::apply_import(&conn, &data_dir, music_dir.as_deref(), &req) {
+            Ok(rep) => {
+                let payload = serde_json::to_string(&rep).unwrap_or_else(|_| "{}".into());
+                ctx.finish("done", &payload);
+            }
+            Err(e) => {
+                ctx.note(&e.to_string());
+                ctx.finish("failed", "{}");
+            }
+        }
+    }) {
+        Ok(id) => id,
+        Err(resp) => return *resp,
+    };
+    Json(serde_json::json!({ "ok": true, "job_id": job_id })).into_response()
 }
 
 #[derive(serde::Deserialize)]
@@ -3378,6 +3401,119 @@ async fn api_scan(State(st): State<AppState>, Json(req): Json<ScanReq>) -> Respo
     }
 }
 
+/// 后台任务句柄：进度写库、取消标志、收尾，三件事都收在这里。
+///
+/// 约定：耗时操作（扫描、批量补封面、导入、编码扫描…）一律走 `spawn_job`，
+/// 接口只返回 `{ job_id }`，前端轮询 `/api/jobs/{id}` 拿进度与最终 payload。
+pub struct JobCtx {
+    db: Arc<Mutex<Connection>>,
+    job_id: i64,
+    flag: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl JobCtx {
+    pub fn id(&self) -> i64 {
+        self.job_id
+    }
+
+    /// 写进度（done/total）。total=0 表示"还在数"，前端据此显示不确定进度。
+    pub fn progress(&self, done: i64, total: i64) {
+        if let Ok(conn) = self.db.lock() {
+            let _ = conn.execute(
+                "UPDATE job SET progress=?2, total=?3, heartbeat_at=unixepoch() WHERE id=?1",
+                params![self.job_id, done, total],
+            );
+        }
+    }
+
+    /// 中途提示（不结束任务）：写在 error 字段，任务中心能看见。
+    pub fn note(&self, msg: &str) {
+        if let Ok(conn) = self.db.lock() {
+            let _ = conn.execute(
+                "UPDATE job SET error=?2, heartbeat_at=unixepoch() WHERE id=?1",
+                params![self.job_id, msg],
+            );
+        }
+    }
+
+    pub fn cancelled(&self) -> bool {
+        self.flag.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// 收尾：done / cancelled / failed。
+    pub fn finish(self, status: &str, payload: &str) {
+        let conn_ok = self.db.lock().ok();
+        if let Some(conn) = conn_ok {
+            let total: i64 = conn
+                .query_row(
+                    "SELECT total FROM job WHERE id=?1",
+                    params![self.job_id],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            let progress: i64 = conn
+                .query_row(
+                    "SELECT progress FROM job WHERE id=?1",
+                    params![self.job_id],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            let _ = conn.execute(
+                "UPDATE job SET status=?2, progress=?3, total=?4, payload_json=?5,
+                 error=CASE WHEN ?2='done' THEN NULL ELSE error END,
+                 heartbeat_at=unixepoch() WHERE id=?1",
+                params![self.job_id, status, progress, total, payload],
+            );
+        }
+    }
+}
+
+/// 起一个后台任务，返回 `job_id`。`f` 在线程里跑，结束时负责 `ctx.finish(...)`。
+///
+/// 任务结束（无论成败）都会从取消表里摘掉，避免内存里留垃圾。
+pub fn spawn_job<F>(st: &AppState, kind: &str, total: i64, f: F) -> Result<i64, Box<Response>>
+where
+    F: FnOnce(JobCtx) + Send + 'static,
+{
+    let job_id: i64 = {
+        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+        match conn.execute(
+            "INSERT INTO job (kind, status, progress, total, heartbeat_at)
+             VALUES (?1, 'running', 0, ?2, unixepoch())",
+            params![kind, total],
+        ) {
+            Ok(_) => conn.last_insert_rowid(),
+            Err(e) => {
+                return Err(Box::new(api_err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    1,
+                    format!("建任务失败: {e}"),
+                )));
+            }
+        }
+    };
+    let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    st.cancel
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(job_id, flag.clone());
+    let db = st.db.clone();
+    let cancel = st.cancel.clone();
+    std::thread::spawn(move || {
+        let ctx = JobCtx {
+            db: db.clone(),
+            job_id,
+            flag,
+        };
+        f(ctx);
+        cancel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&job_id);
+    });
+    Ok(job_id)
+}
+
 /// 后台任务收尾：写状态、最终进度与结果 JSON。
 fn conn_update_finished(
     db: &Arc<Mutex<Connection>>,
@@ -3991,31 +4127,67 @@ async fn api_covers_fill(State(st): State<AppState>, Json(req): Json<CoverFillRe
     }
     let data_dir = st.data_dir.clone();
     let db_path = st.db_path.clone();
-    let out = tokio::task::spawn_blocking(move || {
-        let conn = rusqlite::Connection::open(&db_path).map_err(|e| e.to_string())?;
-        Ok::<_, String>(coversource::fill(
+
+    // 预览不下载，几毫秒就回，保持同步（界面要立刻看到"能补多少"）。
+    // 真跑要联网下载，大库上几分钟——一律进后台任务，接口只回 job_id。
+    if dry_run {
+        let out = tokio::task::spawn_blocking(move || {
+            let conn = rusqlite::Connection::open(&db_path).map_err(|e| e.to_string())?;
+            Ok::<_, String>(coversource::fill(
+                &data_dir,
+                &conn,
+                &ids,
+                only_missing,
+                true,
+                embed,
+            ))
+        })
+        .await;
+        return match out {
+            Ok(Ok(rep)) => Json(serde_json::json!({
+                "ok": true,
+                "truncated": truncated,
+                "report": rep,
+            }))
+            .into_response(),
+            Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e),
+            Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+        };
+    }
+
+    let job_id = match spawn_job(&st, "cover-fill", ids.len() as i64, move |ctx| {
+        let conn = match rusqlite::Connection::open(&db_path) {
+            Ok(c) => c,
+            Err(e) => {
+                ctx.note(&format!("打开数据库失败: {e}"));
+                ctx.finish("failed", "{}");
+                return;
+            }
+        };
+        let rep = coversource::fill_with(
             &data_dir,
             &conn,
             &ids,
             only_missing,
-            dry_run,
+            false,
             embed,
-        ))
-    })
-    .await;
-    match out {
-        Ok(Ok(rep)) => Json(serde_json::json!({
-            "ok": true,
-            "truncated": truncated,
-            "report": rep,
-        }))
-        .into_response(),
-        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e),
-        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
-    }
+            |done, total| {
+                ctx.progress(done as i64, total as i64);
+                !ctx.cancelled()
+            },
+        );
+        let status = if rep.cancelled { "cancelled" } else { "done" };
+        let payload = serde_json::json!({ "truncated": truncated, "report": rep });
+        ctx.finish(status, &payload.to_string());
+    }) {
+        Ok(id) => id,
+        Err(resp) => return *resp,
+    };
+    Json(serde_json::json!({ "ok": true, "job_id": job_id, "truncated": truncated }))
+        .into_response()
 }
 
-/// 列出可选的封面来源（iTunes + Cover Art Archive）。
+#[allow(dead_code)]
 async fn api_cover_candidates(State(st): State<AppState>, AxumPath(id): AxumPath<i64>) -> Response {
     // 网络请求不能持主锁：开一条独立只读连接（DB 是 WAL，多连接没问题）
     let db_path = st.db_path.clone();

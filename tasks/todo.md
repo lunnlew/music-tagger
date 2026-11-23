@@ -306,3 +306,19 @@
 - [x] 测试 `rows_are_visible_before_tags_are_read`（跑红过：阈值 256 对小库不生效 → 降到 64）
 - [x] 实测记录写进 `docs/design/scrape-accuracy-speed.md` §9
 - [ ] 后续：根目录按一级目录分片、标签阶段独立后台任务、两段进度分开显示
+
+## T61 耗时任务后台化（2026-11-23）
+
+目标：任何可能跑几分钟的操作都走后台任务（有进度、可取消、进任务中心），接口只回 `job_id`。
+
+- [x] 通用基础设施：`JobCtx`（progress / note / cancelled / finish）+ `spawn_job`（建 job 行、注册取消、起线程、结束摘除）
+- [x] 前端通用助手：`waitJob(jobId, onProgress)` + client 里的透明轮询
+- [x] `POST /api/covers/fill`：预览仍同步（毫秒级），真跑进后台任务（按专辑组回报进度、可取消）
+      - 单测 `fill_with_reports_progress_and_can_cancel`
+      - 容器实测：预览 ok+report；执行回 job_id；任务 done 2/2，payload 带报告
+- [x] `POST /api/import/apply`：进后台任务；client 透明轮询，调用方无需改动
+- [x] 已经是 job 的：`/api/scan`、`/api/scrape/{batch,apply-all,recheck}`、`/api/organize/{apply,reverse}`、指纹 worker
+- [ ] `POST /api/trash/purge`：删文件（SMB 上慢）——待改
+- [ ] `POST /api/import/mtlib`：纯 CPU/DB，暂不需要
+- [ ] `POST /api/export`：返回内容给下载，暂保持同步
+- [ ] `POST /api/encoding/scan`：只读数据库（毫秒级），不需要

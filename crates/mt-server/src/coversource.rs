@@ -370,6 +370,9 @@ pub fn has_cover(data_dir: &Path, track_id: i64) -> bool {
 /// 批量补封面的报告。
 #[derive(Debug, Default, serde::Serialize)]
 pub struct FillReport {
+    /// 用户中途取消（剩余专辑未处理）
+    #[serde(default)]
+    pub cancelled: bool,
     /// 参与处理的曲目数
     pub considered: u32,
     /// 按专辑合并后的组数（每组一次网络查询）
@@ -456,6 +459,30 @@ pub fn fill(
     dry_run: bool,
     embed: bool,
 ) -> FillReport {
+    fill_with(
+        data_dir,
+        conn,
+        track_ids,
+        only_missing,
+        dry_run,
+        embed,
+        |_, _| true,
+    )
+}
+
+/// 同 `fill`，但按专辑组回报进度；回调返回 false 表示取消。
+///
+/// 补封面要联网下载，大库上可能跑几分钟——接口层把它当后台任务跑，
+/// 进度与取消都通过这个回调接出去。
+pub fn fill_with(
+    data_dir: &Path,
+    conn: &rusqlite::Connection,
+    track_ids: &[i64],
+    only_missing: bool,
+    dry_run: bool,
+    embed: bool,
+    mut on_group: impl FnMut(u32, u32) -> bool,
+) -> FillReport {
     let mut rep = FillReport {
         considered: track_ids.len() as u32,
         dry_run,
@@ -468,7 +495,14 @@ pub fn fill(
     let grouped: u32 = groups.iter().map(|(_, _, ids)| ids.len() as u32).sum();
     rep.no_source += rep.considered.saturating_sub(grouped);
 
+    let total_groups = groups.len() as u32;
+    let mut done_groups = 0u32;
     for (album, artist, ids) in groups {
+        done_groups += 1;
+        if !on_group(done_groups, total_groups) {
+            rep.cancelled = true;
+            break;
+        }
         let need: Vec<i64> = ids
             .iter()
             .copied()
@@ -751,6 +785,39 @@ mod tests {
             vec!["coverartarchive", "discogs", "discogs", "itunes"],
             "CAA 最前，Discogs 居中，iTunes 最后"
         );
+    }
+
+    /// 后台任务需要两件事：按组回报进度、能中途取消。
+    #[test]
+    fn fill_with_reports_progress_and_can_cancel() {
+        let c = mem_with_tags(&[
+            (1, Some("专辑A"), Some("甲")),
+            (2, Some("专辑B"), Some("乙")),
+            (3, Some("专辑C"), Some("丙")),
+        ]);
+        let dir = std::env::current_dir()
+            .unwrap()
+            .join("target")
+            .join("tmp-test")
+            .join("cover-fill-progress");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("covers")).unwrap();
+
+        // dry_run=true：只判断"能不能找到封面"，不联网
+        let mut seen: Vec<(u32, u32)> = Vec::new();
+        let rep = fill_with(&dir, &c, &[1, 2, 3], false, true, false, |done, total| {
+            seen.push((done, total));
+            true
+        });
+        assert_eq!(seen.len(), 3, "三张专辑应回调三次：{seen:?}");
+        assert_eq!(seen.first(), Some(&(1, 3)), "第一次回调应为 1/3");
+        assert_eq!(seen.last(), Some(&(3, 3)), "最后一次回调应为 3/3");
+        assert!(!rep.cancelled);
+
+        // 第二次回调就返回 false → 标记取消，后面的组不再处理
+        let rep2 = fill_with(&dir, &c, &[1, 2, 3], false, true, false, |done, _| done < 2);
+        assert!(rep2.cancelled, "回调返回 false 后应标记为已取消");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
