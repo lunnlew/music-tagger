@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod acoustid;
+mod albumsource;
 mod auth;
 mod automation;
 mod duplicates;
@@ -1235,6 +1236,49 @@ type ProposeOutcome = (
 
 /// 单曲提案（供单点与批量共用）。返回 (ok, score, proposals, reason)
 fn propose_one(
+    conn: &rusqlite::Connection,
+    track_id: i64,
+    min_score: f64,
+    force: bool,
+) -> Result<ProposeOutcome, String> {
+    let mut out = propose_one_core(conn, track_id, min_score, force)?;
+    // 专辑级字段（album/year/artist）与曲目无关：一次发行查询服务整张专辑，
+    // 结果缓存 30 天。这里只补充曲目级路径没能给出的字段。
+    let extra = album_level_proposals(conn, track_id);
+    if !extra.is_empty() {
+        let have: std::collections::HashSet<String> =
+            out.2.iter().map(|p| p.field.clone()).collect();
+        out.2
+            .extend(extra.into_iter().filter(|p| !have.contains(&p.field)));
+    }
+    Ok(out)
+}
+
+/// 专辑级建议：album（仅缺失时）/ artist / year，来自一次发行查询（按专辑缓存）。
+fn album_level_proposals(conn: &rusqlite::Connection, track_id: i64) -> Vec<musicbrainz::Proposal> {
+    let (album, artist, year): (Option<String>, Option<String>, Option<i32>) = conn
+        .query_row(
+            "SELECT album, artist, year FROM tag WHERE track_id = ?1",
+            params![track_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap_or((None, None, None));
+    let Some(album) = album.filter(|a| !a.trim().is_empty()) else {
+        return Vec::new();
+    };
+    match albumsource::lookup(conn, &album, artist.as_deref()) {
+        Ok(Some(info)) => {
+            albumsource::proposals(&info, Some(album.as_str()), artist.as_deref(), year)
+        }
+        Ok(None) => Vec::new(),
+        Err(e) => {
+            tracing::debug!(track_id, error = %e, "专辑级查询失败（忽略）");
+            Vec::new()
+        }
+    }
+}
+
+fn propose_one_core(
     conn: &rusqlite::Connection,
     track_id: i64,
     min_score: f64,

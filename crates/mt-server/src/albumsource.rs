@@ -1,0 +1,250 @@
+//! 专辑级 MusicBrainz 发行查询（路线 B 的缓存基础）：
+//!
+//! 一张 13 首的专辑如果逐曲查 MB，受 1 rps 强限速约束 ≈ 14 s；
+//! 而 album/year 是**专辑级**字段，只需一次发行搜索就能服务整张专辑。
+//!
+//! 本模块把「专辑名 + 艺术家 → 发行信息」缓存进 preference 表
+//! （键 `mb.release.<hash>`，30 天有效），同一专辑内所有曲目共享一次网络请求。
+
+use rusqlite::{Connection, params};
+
+use crate::musicbrainz::Proposal;
+
+/// 一次发行查询的结果（只保留对建议有用的字段）。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+pub struct ReleaseInfo {
+    pub release_id: String,
+    pub album: String,
+    pub artist: Option<String>,
+    pub year: Option<i32>,
+    pub track_count: Option<u32>,
+}
+
+const TTL_SECS: i64 = 30 * 24 * 3600;
+
+fn cache_key(album: &str, artist: Option<&str>) -> String {
+    // 简单稳定 hash：FNV-1a 64，避免把长中文名拼进 preference 键
+    let mut h: u64 = 0xcbf29ce484222325;
+    let mut feed = |s: &str| {
+        for b in s.as_bytes() {
+            h ^= *b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+    };
+    feed(&normalize(album));
+    feed("\u{1}");
+    feed(&normalize(artist.unwrap_or("")));
+    format!("mb.release.{h:016x}")
+}
+
+/// 归一化：小写、去空白与标点，只留字母/数字/CJK（专辑名常有空格与括号差异）。
+fn normalize(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c.is_alphanumeric() {
+            out.extend(c.to_lowercase());
+        }
+    }
+    out
+}
+
+fn cached(conn: &Connection, key: &str) -> Option<ReleaseInfo> {
+    let (raw, updated): (String, i64) = conn
+        .query_row(
+            "SELECT value, updated_at FROM preference WHERE key = ?1",
+            params![key],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok()?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    if now - updated > TTL_SECS {
+        return None;
+    }
+    serde_json::from_str(&raw).ok()
+}
+
+fn store(conn: &Connection, key: &str, info: &ReleaseInfo) -> Result<(), rusqlite::Error> {
+    let raw = serde_json::to_string(info).unwrap_or_default();
+    conn.execute(
+        "INSERT INTO preference (key, value, updated_at) VALUES (?1, ?2, unixepoch())
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = unixepoch()",
+        params![key, raw],
+    )?;
+    Ok(())
+}
+
+/// 专辑级查询：先查缓存，再走 `search`（真网络由调用方注入）。
+/// 无专辑名时直接返回 Ok(None)（没有可查的键）。
+pub fn lookup_with(
+    conn: &Connection,
+    album: &str,
+    artist: Option<&str>,
+    search: impl FnOnce(
+        &mt_sources::musicbrainz::ReleaseQuery,
+    ) -> Result<Vec<mt_sources::Candidate>, String>,
+) -> Result<Option<ReleaseInfo>, String> {
+    let album = album.trim();
+    if album.is_empty() {
+        return Ok(None);
+    }
+    let key = cache_key(album, artist);
+    if let Some(hit) = cached(conn, &key) {
+        return Ok(Some(hit));
+    }
+    let q = mt_sources::musicbrainz::ReleaseQuery {
+        title: album.to_string(),
+        artist: artist.map(str::to_string),
+    };
+    let hits = search(&q)?;
+    let Some(c) = hits.into_iter().next() else {
+        return Ok(None);
+    };
+    let info = ReleaseInfo {
+        release_id: c.release_id,
+        album: c.title,
+        artist: c.artist,
+        year: c.year,
+        track_count: c.track_count,
+    };
+    let _ = store(conn, &key, &info);
+    Ok(Some(info))
+}
+
+/// 真实网络版本。
+pub fn lookup(
+    conn: &Connection,
+    album: &str,
+    artist: Option<&str>,
+) -> Result<Option<ReleaseInfo>, String> {
+    lookup_with(conn, album, artist, |q| {
+        mt_sources::MusicBrainz::default()
+            .search_release(q)
+            .map_err(|e| e.to_string())
+    })
+}
+
+/// 由发行信息生成**专辑级**建议：只出 album / year / artist。
+/// 复用 `musicbrainz::proposals`（含 script_only 判定），再按专辑级语义过滤。
+pub fn proposals(
+    info: &ReleaseInfo,
+    current_album: Option<&str>,
+    current_artist: Option<&str>,
+    current_year: Option<i32>,
+) -> Vec<Proposal> {
+    let mb = crate::musicbrainz::MbRecording {
+        recording_id: info.release_id.clone(),
+        // 只关心专辑级字段：title 传 None，避免产出曲目级 title 建议
+        title: None,
+        artist: info.artist.clone(),
+        album: Some(info.album.clone()),
+        year: info.year,
+    };
+    let album_missing = current_album.map(|a| a.trim().is_empty()).unwrap_or(true);
+    crate::musicbrainz::proposals(&mb, None, current_artist, current_album, current_year)
+        .into_iter()
+        // 已有专辑名时不改专辑：发行名可能是单曲/合集，误改代价高
+        .filter(|p| p.field != "album" || album_missing)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mem() -> Connection {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE preference(key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER);",
+        )
+        .unwrap();
+        c
+    }
+
+    fn cand(id: &str, title: &str) -> mt_sources::Candidate {
+        mt_sources::Candidate {
+            source: Some("musicbrainz".into()),
+            release_id: id.into(),
+            title: title.into(),
+            artist: Some("Beyond".into()),
+            year: Some(1993),
+            track_count: Some(13),
+            extra: Default::default(),
+        }
+    }
+
+    #[test]
+    fn second_lookup_hits_cache_without_network() {
+        let c = mem();
+        let mut calls = 0;
+        let first = lookup_with(&c, "乐与怒", Some("Beyond"), |q| {
+            calls += 1;
+            assert_eq!(q.title, "乐与怒");
+            Ok(vec![cand("rel-1", "乐与怒")])
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(first.year, Some(1993));
+        assert_eq!(calls, 1);
+
+        let second = lookup_with(&c, "乐与怒", Some("Beyond"), |_| {
+            panic!("第二次必须命中缓存，不应再发请求")
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(second, first);
+
+        // 归一化后同键：空格与大小写差异也算同一张专辑
+        let third = lookup_with(&c, " 乐与怒 ", Some("beyond"), |_| {
+            panic!("归一化后应命中缓存")
+        })
+        .unwrap();
+        assert!(third.is_some());
+    }
+
+    #[test]
+    fn empty_album_returns_none_without_network() {
+        let c = mem();
+        assert!(
+            lookup_with(&c, "   ", None, |_| panic!("不应查网络"))
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn no_hits_returns_none() {
+        let c = mem();
+        assert!(
+            lookup_with(&c, "不存在", None, |_| Ok(vec![]))
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn album_only_filled_when_missing() {
+        let info = ReleaseInfo {
+            release_id: "r1".into(),
+            album: "乐与怒".into(),
+            artist: Some("Beyond".into()),
+            year: Some(1993),
+            track_count: Some(13),
+        };
+        // 已有专辑名 → 不出 album 建议（避免把单曲名当专辑）
+        let p = super::proposals(&info, Some("黄家驹原作精选集"), Some("Beyond"), Some(1993));
+        assert!(
+            p.iter().all(|x| x.field != "album"),
+            "已有专辑名不应改：{p:?}"
+        );
+        // 专辑名缺失 → 补
+        let p = super::proposals(&info, Some(""), Some("Beyond"), None);
+        assert!(p.iter().any(|x| x.field == "album" && x.to == "乐与怒"));
+        assert!(p.iter().any(|x| x.field == "year" && x.to == "1993"));
+        // 全都一致 → 无建议
+        let p = super::proposals(&info, Some("乐与怒"), Some("Beyond"), Some(1993));
+        assert!(p.is_empty(), "一致不应有建议：{p:?}");
+    }
+}

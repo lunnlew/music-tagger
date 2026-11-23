@@ -87,14 +87,15 @@ impl MusicBrainz {
         let query = urlencode(&q.to_mb_query());
         let url = format!("{}/ws/2/release/?query={}&fmt=json", self.base, query);
 
-        self.rate.wait();
         let body = match self.cache.get(&url) {
             Some(b) => b,
             None => {
-                let b = self
-                    .client
-                    .get(&url, &[("User-Agent", self.ua.as_str())])
-                    .map_err(SourceError::from)?;
+                // 503/429/传输错误是瞬时的：退避重试，且每次尝试都过限速器（不超速）
+                let b = crate::retry::run(crate::retry::RetryPolicy::default(), || {
+                    self.rate.wait();
+                    self.client.get(&url, &[("User-Agent", self.ua.as_str())])
+                })
+                .map_err(SourceError::from)?;
                 // 404（无结果）不缓存空串，直接返回空
                 if b.is_empty() {
                     return Ok(Vec::new());

@@ -9,6 +9,7 @@ pub mod http;
 pub mod musicbrainz;
 pub mod nfo;
 pub mod rate;
+pub mod retry;
 
 use std::collections::HashMap;
 
