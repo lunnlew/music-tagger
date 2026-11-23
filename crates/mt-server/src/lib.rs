@@ -1271,8 +1271,14 @@ async fn api_scrape_recheck(State(st): State<AppState>) -> Response {
             conn.last_insert_rowid()
         };
         let mut done = 0i64;
-        // 源整体繁忙（MB 5xx）：暂停本轮，剩余曲目保持 pending
+        // 源整体繁忙（MB 5xx）：先等冷却结束再继续（不打断任务、不用人工恢复），
+        // 等超预算才收工置 paused。
         let mut busy = false;
+        let mut waited_secs: u64 = 0;
+        let budget = std::env::var("MT_SCRAPE_WAIT_SECS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(900);
         for track_id in todo {
             let status: String = {
                 let Ok(conn) = db0.lock() else { break };
@@ -1286,10 +1292,47 @@ async fn api_scrape_recheck(State(st): State<AppState>) -> Response {
             if status != "running" {
                 break;
             }
-            let outcome = {
-                let Ok(conn) = db0.lock() else { break };
-                propose_one(&conn, track_id, min_score, true)
+            // 繁忙时在同一个曲目上重试：等冷却结束再打，而不是整批退出
+            let Some(outcome) = with_busy_retry(
+                || {
+                    let Ok(conn) = db0.lock() else {
+                        return Err("数据库暂时不可用".to_string());
+                    };
+                    propose_one(&conn, track_id, min_score, true)
+                },
+                |secs| std::thread::sleep(std::time::Duration::from_secs(secs)),
+                || {
+                    db0.lock()
+                        .ok()
+                        .and_then(|conn| {
+                            conn.query_row(
+                                "SELECT status FROM job WHERE id = ?1",
+                                params![job_id],
+                                |r| r.get::<_, String>(0),
+                            )
+                            .ok()
+                        })
+                        .map(|st| st == "running")
+                        .unwrap_or(false)
+                },
+                |waited| {
+                    tracing::info!(track_id, waited, "scrape-recheck 源繁忙，等待冷却后重试");
+                    if let Ok(conn) = db0.lock() {
+                        let _ = conn.execute(
+                            "UPDATE job SET error = ?2, heartbeat_at = unixepoch() WHERE id = ?1",
+                            params![
+                                job_id,
+                                format!("数据源繁忙，等待冷却后继续（已等 {waited} 秒）")
+                            ],
+                        );
+                    }
+                },
+                budget,
+            ) else {
+                break;
             };
+            waited_secs = waited_secs.saturating_add(1);
+
             let payload = match outcome {
                 Ok((ok, score, props, reason)) => serde_json::json!({
                     "ok": ok, "score": score, "proposals": props, "reason": reason,
@@ -1346,15 +1389,16 @@ async fn api_scrape_recheck(State(st): State<AppState>) -> Response {
                 // 让用户/调度器看到原因，并可稍后继续
                 let _ = conn.execute(
                     "UPDATE job SET status = 'paused',
-                     error = 'MusicBrainz 繁忙，已暂停；恢复后重新运行本任务即可继续',
+                     error = 'MusicBrainz 繁忙，等待 ' || ?2 || ' 秒仍未恢复，已暂停；稍后重新运行本任务即可继续',
                      heartbeat_at = unixepoch() WHERE id = ?1",
-                    params![job_id],
+                    params![job_id, waited_secs as i64],
                 );
             } else {
                 let _ = conn.execute(
                     "UPDATE job SET status = CASE WHEN status = 'paused' THEN 'paused' ELSE 'done' END,
+                     error = CASE WHEN ?2 > 0 THEN NULL ELSE error END,
                      heartbeat_at = unixepoch() WHERE id = ?1",
-                    params![job_id],
+                    params![job_id, waited_secs as i64],
                 );
             }
         }
@@ -1717,6 +1761,67 @@ fn propose_one(
 /// 错误是否表示「数据源整体繁忙」——这类失败应重排而不是记为 failed。
 fn is_busy_error(msg: &str) -> bool {
     msg.contains("繁忙") || mt_sources::retry::busy_remaining() > 0
+}
+
+/// 繁忙时的处置：还要不要继续等？
+///
+/// 任务不该因为一次 503 就停下等人来点「恢复」，但也不能无限期挂着。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum BusyAction {
+    /// 再等这么多秒后重试同一首
+    Wait(u64),
+    /// 等待超出预算，收工（任务置 paused 并写明原因）
+    GiveUp,
+}
+
+/// 决定繁忙时等多久（纯函数，便于测试）。
+///
+/// - `waited`：本轮任务已经等过的秒数
+/// - `remaining`：服务端冷却还剩多少秒（`None`/`Some(0)` 表示冷却已结束）
+/// - `budget`：本轮最多愿意等多少秒
+fn busy_action(waited: u64, remaining: Option<u64>, budget: u64) -> BusyAction {
+    // 冷却已结束也要先睡 1 秒再重试：立刻重打会在 503 恢复瞬间形成尖峰。
+    // 因此比较预算时用「实际会等多久」，而不是原始的 remaining。
+    let wait = remaining.unwrap_or(0).max(1);
+    if waited.saturating_add(wait) > budget {
+        return BusyAction::GiveUp;
+    }
+    BusyAction::Wait(wait)
+}
+
+/// 繁忙时在同一个操作上重试，直到成功、出错或等待超预算。
+///
+/// 作用是把「等冷却 → 重试」的策略与真实的 sleep / 网络调用解耦，
+/// 这样策略本身可以被单测覆盖；生产路径传 `std::thread::sleep`。
+///
+/// 返回 `None` 表示等待期间任务被暂停/取消（调用方应停止本批）。
+fn with_busy_retry<T>(
+    mut op: impl FnMut() -> Result<T, String>,
+    mut sleep: impl FnMut(u64),
+    mut still_running: impl FnMut() -> bool,
+    mut on_wait: impl FnMut(u64),
+    budget: u64,
+) -> Option<Result<T, String>> {
+    let mut waited: u64 = 0;
+    loop {
+        match op() {
+            Err(e) if crate::is_busy_error(&e) || e.contains("503") => {
+                match busy_action(waited, Some(mt_sources::retry::busy_remaining()), budget) {
+                    BusyAction::Wait(secs) => {
+                        waited = waited.saturating_add(secs);
+                        on_wait(waited);
+                        sleep(secs);
+                        if !still_running() {
+                            return None;
+                        }
+                        continue;
+                    }
+                    BusyAction::GiveUp => return Some(Err(e)),
+                }
+            }
+            other => return Some(other),
+        }
+    }
 }
 
 /// 专辑级建议需要的曲目上下文。
@@ -5168,6 +5273,98 @@ mod tests {
     }
 
     /// 多源合并：MusicBrainz 优先，Discogs 只补缺。
+    /// 繁忙时的等待策略：等得起就等，等不起就明确收工。
+    #[test]
+    fn busy_action_waits_then_gives_up() {
+        // 冷却还剩 30 秒、本轮还没等过、预算 600 → 等 30 秒
+        assert_eq!(busy_action(0, Some(30), 600), BusyAction::Wait(30));
+        // 冷却已结束 → 至少等 1 秒，避免恢复瞬间的尖峰
+        assert_eq!(busy_action(0, Some(0), 600), BusyAction::Wait(1));
+        assert_eq!(busy_action(0, None, 600), BusyAction::Wait(1));
+        // 已等 500 + 剩余 200 超出预算 600 → 收工
+        assert_eq!(busy_action(500, Some(200), 600), BusyAction::GiveUp);
+        // 剩余本身就超过预算 → 直接收工，不白等
+        assert_eq!(busy_action(0, Some(900), 600), BusyAction::GiveUp);
+    }
+
+    #[test]
+    fn busy_retry_succeeds_after_cooldown_without_human() {
+        // 第一次繁忙、第二次成功：任务应自己继续，不需要任何人工恢复
+        let mut calls = 0;
+        let mut slept: Vec<u64> = Vec::new();
+        let out = with_busy_retry(
+            || {
+                calls += 1;
+                if calls == 1 {
+                    Err("MusicBrainz 繁忙（服务端 5xx），N 秒后自动重试".to_string())
+                } else {
+                    Ok(42)
+                }
+            },
+            |secs| slept.push(secs),
+            || true,
+            |_| {},
+            600,
+        );
+        assert_eq!(out, Some(Ok(42)));
+        assert_eq!(calls, 2, "失败一次后应重试");
+        assert!(!slept.is_empty(), "重试前必须真的等待");
+        assert!(slept[0] >= 1, "至少要等 1 秒，避免恢复瞬间尖峰");
+    }
+
+    #[test]
+    fn busy_retry_stops_when_cancelled_during_wait() {
+        // 等待期间用户暂停/取消 → 立刻结束，不再重试
+        let mut calls = 0;
+        let out = with_busy_retry(
+            || {
+                calls += 1;
+                Err::<i32, String>("繁忙".to_string())
+            },
+            |_| {},
+            || false, // 已经不在 running
+            |_| {},
+            600,
+        );
+        assert_eq!(out, None);
+        assert_eq!(calls, 1, "取消后不应再打一次");
+    }
+
+    #[test]
+    fn busy_retry_gives_up_after_budget() {
+        let mut calls = 0;
+        let out = with_busy_retry(
+            || {
+                calls += 1;
+                Err::<i32, String>("繁忙".to_string())
+            },
+            |_| {},
+            || true,
+            |_| {},
+            0, // 预算为 0：第一次就应放弃
+        );
+        assert!(matches!(out, Some(Err(_))), "超预算要带着原因返回");
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn busy_retry_passes_through_plain_errors() {
+        // 不是繁忙的失败不该重试
+        let mut calls = 0;
+        let out = with_busy_retry(
+            || {
+                calls += 1;
+                Err::<i32, String>("文件不存在".to_string())
+            },
+            |_| {},
+            || true,
+            |_| {},
+            600,
+        );
+        assert!(matches!(out, Some(Err(_))));
+        assert_eq!(calls, 1, "普通错误只尝试一次");
+    }
+
     #[test]
     fn merge_prefers_first_source_and_fills_gaps() {
         let p = |field: &str, to: &str, source: &str| musicbrainz::Proposal {

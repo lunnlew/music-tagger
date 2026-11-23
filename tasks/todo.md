@@ -234,7 +234,11 @@
   - 已完成：预览横幅加 `data-testid=fill-embed` 开关，默认关；只读模式禁用并给 tooltip
   - 报告新增 `embedded` 计数；界面显示「已写入音频 N 首」
   - 证据：`web/scripts/fill-embed-check.mjs` 5 项全 PASS；track 5 内嵌封面数 = 1
-- [ ] T53 冷却结束自动续跑（批量任务不再置 paused 等人工恢复）
+- [x] T53 冷却结束自动续跑（批量任务不再置 paused 等人工恢复）
+  - 已完成：`busy_action`（纯策略）+ `with_busy_retry`（可注入 sleep/取消检查）
+  - 行为：繁忙时等冷却后**重试同一首**；等待期间可暂停/取消；超出预算（默认 900s，`MT_SCRAPE_WAIT_SECS` 可调）才置 paused 并写明等了多久
+  - 证据：5 个单测（等到成功 / 取消即停 / 超预算收工 / 普通错误不重试 / 预算 0 立刻收工）
+  - 待补：真实 503 的端到端复现（MB 地址写死，需加 `MT_MB_BASE` 才方便打桩）
 
 ### Checkpoint：Phase 1
 - [ ] workspace 测试全绿 + clippy/fmt 干净
