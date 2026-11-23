@@ -1353,12 +1353,35 @@ async fn api_scrape_state(State(st): State<AppState>) -> Response {
 }
 
 /// 立即把全部曲目标记为待刮削（清掉已有建议记录）
-async fn api_scrape_enqueue(State(st): State<AppState>) -> Response {
+/// 把建议放回刮削队列等待重算。
+///
+/// 历史实现只 `DELETE FROM preference WHERE key LIKE 'scrape.prop.%'`——
+/// 那是 M9 之前的存储，早已没人写这些键，所以这个接口点了等于没反应。
+/// 现在改为重置 `scrape_proposal` 的重试状态，让后台 worker 重新领取。
+async fn api_scrape_enqueue(
+    State(st): State<AppState>,
+    body: Option<Json<serde_json::Value>>,
+) -> Response {
+    let scope = body
+        .and_then(|b| b.0.get("scope").and_then(|v| v.as_str()).map(str::to_string))
+        .unwrap_or_else(|| "failed".to_string());
     let conn = st.db.lock().unwrap();
-    match conn.execute("DELETE FROM preference WHERE key LIKE 'scrape.prop.%'", []) {
-        Ok(n) => Json(serde_json::json!({ "ok": true, "cleared": n })).into_response(),
-        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
-    }
+    let n = match conn.execute(
+        "UPDATE scrape_proposal
+            SET status = 'failed', retry_count = 0, next_retry_at = 0, updated_at = unixepoch()
+          WHERE status = 'failed'
+             OR (?1 = 'all' AND status IN ('noop', 'applied', 'dismissed'))",
+        params![scope],
+    ) {
+        Ok(n) => n,
+        Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    };
+    // 顺手清掉历史遗留键（M9 之前的存储，留着只会误导排查）
+    let cleared = conn
+        .execute("DELETE FROM preference WHERE key LIKE 'scrape.prop.%'", [])
+        .unwrap_or(0);
+    Json(serde_json::json!({ "ok": true, "queued": n, "cleared_legacy": cleared, "scope": scope }))
+        .into_response()
 }
 
 /// 刮削开关：MT_SCRAPE=0 可关闭（默认开启），阈值 MT_SCRAPE_MIN_SCORE（默认 0.95）
