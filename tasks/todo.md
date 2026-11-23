@@ -247,7 +247,12 @@
   - 已完成：`busy_action`（纯策略）+ `with_busy_retry`（可注入 sleep/取消检查）
   - 行为：繁忙时等冷却后**重试同一首**；等待期间可暂停/取消；超出预算（默认 900s，`MT_SCRAPE_WAIT_SECS` 可调）才置 paused 并写明等了多久
   - 证据：5 个单测（等到成功 / 取消即停 / 超预算收工 / 普通错误不重试 / 预算 0 立刻收工）
-  - 待补：真实 503 的端到端复现（MB 地址写死，需加 `MT_MB_BASE` 才方便打桩）
+  - 已补（2026-11-23）：加 `MT_MB_BASE` 打桩，容器里用 std-only 的 503 桩完整复现：
+    `running` +「已等 30/60 秒」→ 桩恢复后**自动** done 13/13，期间无任何人工操作
+  - 复现时抓到并修了两个真 bug：
+    1. 等待期间不可取消（一次睡满冷却）→ 改为 1 秒分片检查，暂停生效 90s → **0.26s**
+    2. `JobHub::pause/cancel` 对「裸 SQL 建行」的任务完全无效（scrape-recheck 就是）
+       → 没有控制块时也要落库；新增测试 `pause_and_cancel_work_for_unregistered_jobs`
 
 ### Checkpoint：Phase 1
 - [ ] workspace 测试全绿 + clippy/fmt 干净

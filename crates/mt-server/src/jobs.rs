@@ -136,22 +136,27 @@ impl JobHub {
     pub fn pause(&self, id: i32) {
         if let Some(c) = self.get(id) {
             c.pause.store(true, Ordering::Relaxed);
-            let _ = self.set_status(id, "paused");
         }
+        // 没注册进 hub 的任务（直接 SQL 建行的，如 scrape-recheck）没有控制块，
+        // 但用户点了暂停就必须生效 —— 状态落库，循环读库即可看到。
+        let _ = self.set_status(id, "paused");
     }
 
     pub fn resume(&self, id: i32) {
         if let Some(c) = self.get(id) {
             c.pause.store(false, Ordering::Relaxed);
-            let _ = self.set_status(id, "running");
         }
+        let _ = self.set_status(id, "running");
     }
 
     pub fn cancel(&self, id: i32) {
         if let Some(c) = self.get(id) {
             c.cancel.store(true, Ordering::Relaxed);
             c.pause.store(false, Ordering::Relaxed);
+            // 注册任务由 worker 自己收尾时写 cancelled，这里不抢先落库
+            return;
         }
+        let _ = self.set_status(id, "cancelled");
     }
 
     fn set_status(&self, id: i32, status: &str) -> rusqlite::Result<()> {
@@ -254,6 +259,36 @@ mod tests {
         let conn = hub.db.lock().unwrap_or_else(|e| e.into_inner());
         conn.query_row("SELECT status FROM job WHERE id=?1", [id], |r| r.get(0))
             .unwrap()
+    }
+
+    /// 用裸 SQL 建的任务（没注册进 hub）也必须能被暂停/取消。
+    ///
+    /// 真实事故：scrape-recheck 就是这么建的行，pause() 里
+    /// `if let Some(ctl)` 落空后什么都不做 —— 点了暂停毫无反应。
+    #[test]
+    fn pause_and_cancel_work_for_unregistered_jobs() {
+        let (hub, dir) = hub("unregistered");
+        let id = {
+            let conn = hub.db.lock().unwrap_or_else(|e| e.into_inner());
+            conn.execute(
+                "INSERT INTO job (kind, status, total, heartbeat_at) VALUES ('scrape-recheck', 'running', 13, unixepoch())",
+                [],
+            )
+            .unwrap();
+            conn.last_insert_rowid() as i32
+        };
+        assert_eq!(status(&hub, id), "running");
+
+        hub.pause(id);
+        assert_eq!(status(&hub, id), "paused", "未注册的任务暂停也要落库");
+
+        hub.resume(id);
+        assert_eq!(status(&hub, id), "running");
+
+        hub.cancel(id);
+        assert_eq!(status(&hub, id), "cancelled", "未注册的任务取消也要落库");
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

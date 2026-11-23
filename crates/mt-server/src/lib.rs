@@ -1356,6 +1356,7 @@ async fn api_scrape_recheck(State(st): State<AppState>) -> Response {
                         );
                     }
                 },
+                || mt_sources::retry::busy_remaining(),
                 budget,
             ) else {
                 break;
@@ -1829,19 +1830,27 @@ fn with_busy_retry<T>(
     mut sleep: impl FnMut(u64),
     mut still_running: impl FnMut() -> bool,
     mut on_wait: impl FnMut(u64),
+    remaining_secs: impl Fn() -> u64,
     budget: u64,
 ) -> Option<Result<T, String>> {
     let mut waited: u64 = 0;
     loop {
         match op() {
             Err(e) if crate::is_busy_error(&e) || e.contains("503") => {
-                match busy_action(waited, Some(mt_sources::retry::busy_remaining()), budget) {
+                match busy_action(waited, Some(remaining_secs()), budget) {
                     BusyAction::Wait(secs) => {
                         waited = waited.saturating_add(secs);
                         on_wait(waited);
-                        sleep(secs);
-                        if !still_running() {
-                            return None;
+                        // 分片等待：每秒检查一次是否还被允许继续。
+                        // 一次睡满整个冷却的话，暂停/取消最多要等 30 秒才生效。
+                        let mut left = secs;
+                        while left > 0 {
+                            let slice = left.min(1);
+                            sleep(slice);
+                            left -= slice;
+                            if !still_running() {
+                                return None;
+                            }
                         }
                         continue;
                     }
@@ -5370,6 +5379,7 @@ mod tests {
             |secs| slept.push(secs),
             || true,
             |_| {},
+            || 0,
             600,
         );
         assert_eq!(out, Some(Ok(42)));
@@ -5390,13 +5400,14 @@ mod tests {
             |_| {},
             || false, // 已经不在 running
             |_| {},
+            || 0,
             600,
         );
         assert_eq!(out, None);
         assert_eq!(calls, 1, "取消后不应再打一次");
     }
 
-#[test]
+    #[test]
     fn busy_retry_cancel_is_prompt_during_wait() {
         // 冷却 30 秒时，用户点暂停不应等到 30 秒后才停。
         // 这里让 sleep 只累计不真睡，模拟「切片等待」：
@@ -5411,6 +5422,7 @@ mod tests {
                 polls <= 2 // 第 3 次检查时已暂停
             },
             |_| {},
+            || 30, // 冷却还剩 30 秒
             600,
         );
         assert_eq!(out, None, "暂停后应返回 None");
@@ -5431,6 +5443,7 @@ mod tests {
             |_| {},
             || true,
             |_| {},
+            || 0,
             0, // 预算为 0：第一次就应放弃
         );
         assert!(matches!(out, Some(Err(_))), "超预算要带着原因返回");
@@ -5449,6 +5462,7 @@ mod tests {
             |_| {},
             || true,
             |_| {},
+            || 0,
             600,
         );
         assert!(matches!(out, Some(Err(_))));

@@ -136,6 +136,58 @@ min_auto  auto   hit  wrong  missed  precision
 **测试暴露的真 bug**：`busy_action` 原先用原始 `remaining`(0) 与预算比较，
 导致「预算 0」也会等 1 秒——改成拿「实际会等的秒数」比较。
 
+### 8.6 503 端到端复现（T53 收尾，2026-11-23）
+
+原来只有单测，没有真跑过 503。补上打桩开关后完整复现了一次。
+
+**打桩开关**：`MT_MB_BASE` 覆盖 MB 地址（默认官方）。
+`normalize_base` 是纯函数（去空白/去尾斜杠/空则回落），单独可测——
+Rust 2024 里 `set_var` 是 unsafe，而这个 crate 禁止 unsafe，所以测试只覆盖纯逻辑。
+
+**复现**：容器里同时起一个 std-only 的 503 桩（前 60 秒 503，之后返回合法 MB JSON），
+把 `MT_MB_BASE` 指向它，然后触发批量重查：
+
+```
+[0s]  status=running progress=0/13   error="数据源繁忙，等待冷却后继续（已等 30 秒）"
+[30s] status=running progress=0/13   error="数据源繁忙，等待冷却后继续（已等 60 秒）"
+[60s] status=done    progress=13/13  error=""
+```
+
+桩恢复后任务**自己继续**并跑完 13/13，全程没有任何人工操作。
+
+### 8.7 这一步抓到的两个真 bug
+
+**bug 1：等待期间不可取消（最多延迟一个冷却周期）**
+
+`with_busy_retry` 原来是「一次睡满 30 秒再检查状态」，用户点暂停要等 30 秒才停；
+叠加多次重试实测**90 秒**才停。改为**分片等待**：每 1 秒检查一次 `still_running`。
+实测暂停生效从 90 秒降到 **0.26 秒**。
+
+顺带把「剩余冷却秒数」做成注入参数（`remaining_secs: impl Fn() -> u64`），
+测试不再依赖全局原子量，也不需要在测试里改环境。
+
+**bug 2：这类任务点了暂停/取消完全没反应**
+
+`JobHub::pause/cancel` 原来是：
+
+```rust
+pub fn pause(&self, id: i32) {
+    if let Some(c) = self.get(id) {   // ← 没注册进 hub 就直接跳过
+        c.pause.store(true, ...);
+        let _ = self.set_status(id, "paused");
+    }
+}
+```
+
+而 `scrape-recheck` 是用**裸 SQL** 建的任务行，没经过 `JobHub::spawn`，
+所以既没有控制块、也**不会**写库 —— 这个任务从上线起就不理会暂停/取消。
+
+修法：没有控制块时也要落库（注册任务仍然由 worker 自己收尾写 cancelled，不抢先）。
+测试：`pause_and_cancel_work_for_unregistered_jobs`。
+
+> 教训：内存态（JobHub）与持久态（job 表）是两套状态源，读写方必须对齐。
+> 循环读库、控制台写内存，就会出这种「点了没反应」。
+
 ### 8.4 还能做什么（SMB 专项）
 
 - 刮削阶段：同专辑 N 首的 MB 查询聚合为 1 次（网络限速而非文件 I/O 主导后，刮削将成下一瓶颈）；
