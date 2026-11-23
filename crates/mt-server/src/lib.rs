@@ -866,6 +866,8 @@ async fn api_scrape_recheck(State(st): State<AppState>) -> Response {
             conn.last_insert_rowid()
         };
         let mut done = 0i64;
+        // 源整体繁忙（MB 5xx）：暂停本轮，剩余曲目保持 pending
+        let mut busy = false;
         for track_id in todo {
             let status: String = {
                 let Ok(conn) = db0.lock() else { break };
@@ -892,13 +894,26 @@ async fn api_scrape_recheck(State(st): State<AppState>) -> Response {
                         .map(|d| d.as_secs()).unwrap_or(0),
                 })
                 .to_string(),
+                Err(e) if is_busy_error(&e) => {
+                    // 源整体繁忙：这一首不是"刮削失败"，保持 pending 等恢复后重查，
+                    // 并跳出循环（继续打只会白等到冷却结束）。
+                    tracing::warn!(track_id, error = %e, "scrape-recheck 源繁忙，暂停本轮");
+                    busy = true;
+                    serde_json::json!({
+                        "ok": false, "proposals": [], "reason": e, "retryable": true
+                    })
+                    .to_string()
+                }
                 Err(e) => {
                     tracing::warn!(track_id, error = %e, "scrape-recheck item failed");
                     serde_json::json!({ "ok": false, "proposals": [], "reason": e }).to_string()
                 }
             };
             if let Ok(conn) = db0.lock() {
-                let status = if payload.contains("\"ok\":false") {
+                let status = if busy {
+                    // 繁忙导致的未完成：留在待确认队列，不算失败
+                    "pending"
+                } else if payload.contains("\"ok\":false") {
                     "failed"
                 } else {
                     "pending"
@@ -917,13 +932,26 @@ async fn api_scrape_recheck(State(st): State<AppState>) -> Response {
                     params![job_id, done],
                 );
             }
+            if busy {
+                break;
+            }
         }
         if let Ok(conn) = db0.lock() {
-            let _ = conn.execute(
-                "UPDATE job SET status = CASE WHEN status = 'paused' THEN 'paused' ELSE 'done' END,
-                 heartbeat_at = unixepoch() WHERE id = ?1",
-                params![job_id],
-            );
+            if busy {
+                // 让用户/调度器看到原因，并可稍后继续
+                let _ = conn.execute(
+                    "UPDATE job SET status = 'paused',
+                     error = 'MusicBrainz 繁忙，已暂停；恢复后重新运行本任务即可继续',
+                     heartbeat_at = unixepoch() WHERE id = ?1",
+                    params![job_id],
+                );
+            } else {
+                let _ = conn.execute(
+                    "UPDATE job SET status = CASE WHEN status = 'paused' THEN 'paused' ELSE 'done' END,
+                     heartbeat_at = unixepoch() WHERE id = ?1",
+                    params![job_id],
+                );
+            }
         }
         tracing::info!(job_id, done, "scrape-recheck finished");
     });
@@ -1252,6 +1280,11 @@ fn propose_one(
             .extend(extra.into_iter().filter(|p| !have.contains(&p.field)));
     }
     Ok(out)
+}
+
+/// 错误是否表示「数据源整体繁忙」——这类失败应重排而不是记为 failed。
+fn is_busy_error(msg: &str) -> bool {
+    msg.contains("繁忙") || mt_sources::retry::busy_remaining() > 0
 }
 
 /// 专辑级建议：album（仅缺失时）/ artist / year，来自一次发行查询（按专辑缓存）。
