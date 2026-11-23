@@ -197,7 +197,9 @@ pub fn item_key(field: &Field) -> ItemKey {
         Field::Lyricist => ItemKey::Lyricist,
         Field::Comment => ItemKey::Comment,
         Field::Lyrics => ItemKey::Lyrics,
-        Field::Extra(k) => ItemKey::Unknown(k.clone()),
+        // 扩展字段写到文件时用标准标签名（TXXX:LABEL / LABEL= / ----:LABEL），
+        // 读回时由 read::canonical_key 归一，保证往返一致。
+        Field::Extra(k) => ItemKey::Unknown(outer_key(k)),
     }
 }
 
@@ -231,6 +233,27 @@ pub fn apply_patch_to_tag(tag: &mut Tag, patch: &TagPatch) -> usize {
         }
     }
     changed
+}
+
+/// 我们的字段名 → 写进文件的标准标签名。
+fn outer_key(field: &str) -> String {
+    match field {
+        "label" | "publisher" => "LABEL",
+        "catalog_no" => "CATALOGNUMBER",
+        "barcode" => "BARCODE",
+        "isrc" => "ISRC",
+        "language" => "LANGUAGE",
+        "script" => "SCRIPT",
+        "media" => "MEDIA",
+        "bpm" => "BPM",
+        "initial_key" => "INITIALKEY",
+        "release_date" => "RELEASEDATE",
+        "release_country" => "RELEASECOUNTRY",
+        "disc_total" => "TOTALDISCS",
+        "track_total" => "TOTALTRACKS",
+        other => other,
+    }
+    .to_string()
 }
 
 fn temp_path_for(path: &Path) -> PathBuf {

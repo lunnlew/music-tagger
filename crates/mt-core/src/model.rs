@@ -57,6 +57,37 @@ pub struct TagSet {
     pub lyricist: Option<String>,
     pub comment: Option<String>,
     pub lyrics: Option<String>,
+    // ── 扩展字段（M19 起）──
+    /// 厂牌 / 出版商
+    pub label: Option<String>,
+    /// 发行编号（catalog number）
+    pub catalog_no: Option<String>,
+    /// 条形码
+    pub barcode: Option<String>,
+    /// 录音码 ISRC
+    pub isrc: Option<String>,
+    /// 语言
+    pub language: Option<String>,
+    /// 文字体系（简/繁/日…）
+    pub script: Option<String>,
+    /// 介质类型（CD / Digital / Vinyl）
+    pub media: Option<String>,
+    /// BPM
+    pub bpm: Option<i32>,
+    /// 调号
+    pub initial_key: Option<String>,
+    /// 总碟数
+    pub disc_total: Option<i32>,
+    /// 总曲目数
+    pub track_total: Option<i32>,
+    /// 完整发行日期（YYYY-MM-DD）
+    pub release_date: Option<String>,
+    /// 发行国家/地区
+    pub release_country: Option<String>,
+    /// 多风格（genre 只留第一个，其余进这里）
+    pub genres: Vec<String>,
+    /// 各数据源的曲目 id：mb / discogs / itunes / qq / deezer …
+    pub external_ids: BTreeMap<String, String>,
     pub extras: BTreeMap<String, String>,
 }
 

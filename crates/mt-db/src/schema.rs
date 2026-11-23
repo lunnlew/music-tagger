@@ -7,7 +7,7 @@
 
 use rusqlite::Connection;
 
-pub const LATEST: i32 = 18;
+pub const LATEST: i32 = 19;
 
 fn migrations() -> Vec<&'static str> {
     vec![
@@ -28,7 +28,8 @@ fn migrations() -> Vec<&'static str> {
         M15_TRACK_COVER,
         M16_COVER_EMBEDDED,
         M17_JOB_MESSAGE,
-    M18_FP_RETRY,
+        M18_FP_RETRY,
+        M19_RICH_FIELDS,
     ]
 }
 
@@ -336,6 +337,36 @@ ALTER TABLE track ADD COLUMN cover_embedded INTEGER;
 /// 太亏。这里记录重试次数，超过上限才判定为"确实不行"。
 const M18_FP_RETRY: &str = r#"
 ALTER TABLE track ADD COLUMN fp_retry INTEGER NOT NULL DEFAULT 0;
+"#;
+
+/// 扩展标签字段 + 字段级来源。
+///
+/// 目标：让"刮削管理"有数据可管——不仅知道字段值，还要知道
+/// **这个值来自哪个源、置信度多少**，这样冲突时才能让用户选，而不是覆盖。
+const M19_RICH_FIELDS: &str = r#"
+ALTER TABLE tag ADD COLUMN label TEXT;
+ALTER TABLE tag ADD COLUMN catalog_no TEXT;
+ALTER TABLE tag ADD COLUMN barcode TEXT;
+ALTER TABLE tag ADD COLUMN language TEXT;
+ALTER TABLE tag ADD COLUMN script TEXT;
+ALTER TABLE tag ADD COLUMN media TEXT;
+ALTER TABLE tag ADD COLUMN bpm INTEGER;
+ALTER TABLE tag ADD COLUMN initial_key TEXT;
+ALTER TABLE tag ADD COLUMN disc_total INTEGER;
+ALTER TABLE tag ADD COLUMN track_total INTEGER;
+ALTER TABLE tag ADD COLUMN release_date TEXT;
+ALTER TABLE tag ADD COLUMN release_country TEXT;
+ALTER TABLE tag ADD COLUMN genres_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE tag ADD COLUMN external_ids_json TEXT NOT NULL DEFAULT '{}';
+CREATE TABLE IF NOT EXISTS tag_field_source (
+  track_id INTEGER NOT NULL REFERENCES track(id) ON DELETE CASCADE,
+  field TEXT NOT NULL,
+  source TEXT NOT NULL,
+  confidence REAL,
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  PRIMARY KEY (track_id, field)
+);
+CREATE INDEX IF NOT EXISTS idx_tag_field_source_source ON tag_field_source(source);
 "#;
 
 /// counts 的重复检测按 (kind, fp) 分组：没有索引就只能全表扫 fingerprint

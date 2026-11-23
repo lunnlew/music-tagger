@@ -109,11 +109,57 @@ pub fn map_tag(tag: &Tag) -> TagSet {
             ItemKey::Comment => set.comment = Some(text),
             ItemKey::Lyrics => set.lyrics = Some(text),
             other => {
-                set.extras.insert(format!("{other:?}"), text);
+                // 扩展字段：lofty 用 Unknown("LABEL") 这类键表示非标准标签。
+                // 统一归一成规范名放进 extras（同时填到 TagSet 的强类型字段），
+                // 这样界面能直接显示"厂牌 / 发行编号 / ISRC"，而不是一串调试字符串。
+                let name = canonical_key(other);
+                match name.as_str() {
+                    "label" | "publisher" => set.label = Some(text.clone()),
+                    "catalog_no" => set.catalog_no = Some(text.clone()),
+                    "barcode" => set.barcode = Some(text.clone()),
+                    "isrc" => set.isrc = Some(text.clone()),
+                    "language" => set.language = Some(text.clone()),
+                    "script" => set.script = Some(text.clone()),
+                    "media" => set.media = Some(text.clone()),
+                    "initial_key" => set.initial_key = Some(text.clone()),
+                    "release_date" => set.release_date = Some(text.clone()),
+                    "release_country" => set.release_country = Some(text.clone()),
+                    "bpm" => set.bpm = text.trim().parse::<i32>().ok(),
+                    "disc_total" => set.disc_total = text.trim().parse::<i32>().ok(),
+                    "track_total" => set.track_total = text.trim().parse::<i32>().ok(),
+                    _ => {}
+                }
+                set.extras.insert(name, text);
             }
         }
     }
     set
+}
+
+/// 把 lofty 的标签键归一成我们的字段名。
+/// 标准键走 Debug 名，非标准键取 Unknown 里的原始串；都转小写。
+fn canonical_key(key: &ItemKey) -> String {
+    let raw = match key {
+        ItemKey::Unknown(s) => s.clone(),
+        other => format!("{other:?}"),
+    };
+    let up = raw.to_ascii_uppercase().replace(['_', ' ', '-'], "");
+    match up.as_str() {
+        "LABEL" | "PUBLISHER" | "ORGANIZATION" => "label".into(),
+        "CATALOGNUMBER" | "CATALOGNO" => "catalog_no".into(),
+        "BARCODE" | "UPN" => "barcode".into(),
+        "ISRC" => "isrc".into(),
+        "LANGUAGE" => "language".into(),
+        "SCRIPT" => "script".into(),
+        "MEDIA" | "MEDIATYPE" => "media".into(),
+        "BPM" | "TEMPO" => "bpm".into(),
+        "INITIALKEY" | "KEY" => "initial_key".into(),
+        "RELEASEDATE" | "DATE" => "release_date".into(),
+        "RELEASECOUNTRY" => "release_country".into(),
+        "TOTALDISCS" | "DISCTOTAL" => "disc_total".into(),
+        "TOTALTRACKS" | "TRACKTOTAL" => "track_total".into(),
+        _ => raw.to_ascii_lowercase(),
+    }
 }
 
 fn item_text(v: &ItemValue) -> Option<String> {
@@ -186,5 +232,43 @@ mod tests {
         assert_eq!(parse_leading_u32("A1"), None);
         assert_eq!(parse_leading_u32("07"), Some(7));
         assert_eq!(parse_leading_u32(" 12/2 "), Some(12));
+    }
+
+    #[test]
+    fn extended_fields_are_normalised() {
+        use lofty::tag::{Tag, TagItem};
+        let mut tag = Tag::new(lofty::tag::TagType::Id3v2);
+        for (k, v) in [
+            ("LABEL", "摩登天空"),
+            ("CATALOGNUMBER", "MDB-001"),
+            ("ISRC", "CN-A01-08-00001"),
+            ("BARCODE", "9787884000000"),
+            ("LANGUAGE", "zh"),
+            ("MEDIA", "CD"),
+            ("BPM", "128"),
+            ("INITIALKEY", "Am"),
+            ("TOTALDISCS", "2"),
+            ("TOTALTRACKS", "12"),
+            ("RELEASEDATE", "2008-10-15"),
+        ] {
+            tag.push_unchecked(TagItem::new(
+                ItemKey::Unknown(k.to_string()),
+                ItemValue::Text(v.to_string()),
+            ));
+        }
+        let set = map_tag(&tag);
+        assert_eq!(set.label.as_deref(), Some("摩登天空"));
+        assert_eq!(set.catalog_no.as_deref(), Some("MDB-001"));
+        assert_eq!(set.isrc.as_deref(), Some("CN-A01-08-00001"));
+        assert_eq!(set.barcode.as_deref(), Some("9787884000000"));
+        assert_eq!(set.language.as_deref(), Some("zh"));
+        assert_eq!(set.media.as_deref(), Some("CD"));
+        assert_eq!(set.bpm, Some(128));
+        assert_eq!(set.initial_key.as_deref(), Some("Am"));
+        assert_eq!(set.disc_total, Some(2));
+        assert_eq!(set.track_total, Some(12));
+        assert_eq!(set.release_date.as_deref(), Some("2008-10-15"));
+        // extras 里也保留规范名，便于未建列时先落库
+        assert_eq!(set.extras.get("label").map(String::as_str), Some("摩登天空"));
     }
 }
