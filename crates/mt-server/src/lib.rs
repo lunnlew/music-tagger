@@ -298,7 +298,7 @@ async fn healthz(
             workers
                 .get(**n)
                 .and_then(|v| v.as_u64())
-                .map(|age| age > 300)
+                .map(|age| age > stale_secs)
                 .unwrap_or(false)
         })
         .map(|n| n.to_string())

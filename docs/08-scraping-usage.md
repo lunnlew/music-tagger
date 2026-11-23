@@ -152,3 +152,20 @@ $env:MT_STAGE="scrape"
 
 **注意**：同一数据目录只能有一个服务实例。第二个实例启动时会直接报错退出并给占用者的 PID；
 如果进程被强杀留下了 server.lock，启动时会在 90 秒后自动接管（不需要手工删文件）。
+
+## 十二、健康检查与指标
+
+| 接口 | 用途 |
+|---|---|
+| GET /healthz | 浅探测，只说明进程还在（不碰数据库） |
+| GET /healthz?deep=1 | 深探测：1 秒超时查一次数据库 + 各后台线程最后活动时间；停滞或数据库慢返回 **503 + status: degraded** |
+| GET /api/metrics | AcoustID 配额（今日已用/上限）、MusicBrainz 熔断剩余秒数、建议状态分布、指纹类型分布 |
+
+深探测输出示例：
+
+`json
+{status:ok,db_ms:1,workers_age_secs:{fp:2,tags:1,scrape:0},stalled:[]}
+`
+
+stalled 里出现线程名说明它超过 5 分钟没动（阈值可用 MT_HEALTH_STALE_SECS 调整），
+此时 status 为 degraded、HTTP 503 —— 这是进程活着但没在干活的唯一可靠信号。
