@@ -61,7 +61,7 @@
       "endpoints": [
         "https://github.com/lunnlew/music-tagger/releases/latest/download/latest.json"
       ],
-      "pubkey": "RWQ779BF3Cv7KwI7bzMqkxuDP2iHJe/jC7+FBBOTizJxopbuHQo3fA6e",
+      "pubkey": "RWTGO9xtioUj7MmhuqQBWOPoXoTdaxwyhzTjWOP5U9TErJ08Uf6HY26i",
       "windows": {
         "installMode": "passive"
       }

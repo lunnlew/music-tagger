@@ -21,6 +21,25 @@ pub fn version_is_newer(latest: &str, current: &str) -> bool {
     }
 }
 
+/// 把自动更新插件的原始错误翻译成人话。
+///
+/// 更新通道最常见的失败其实是「还没发过版」——GitHub 上没有 Release 时
+/// 清单地址返回 404，用户看到的是一串英文��自己完全没法判断该做什么。
+pub fn describe_update_error(msg: &str) -> String {
+    let m = msg.to_ascii_lowercase();
+    if m.contains("404") || m.contains("not found") {
+        return "还没有发布过带签名清单的版本：GitHub 上还没有 Release，暂时没有可安装的更新"
+            .to_string();
+    }
+    if m.contains("signature") || m.contains("verify") {
+        return "签名校验没通过：这个更新包不是本项目发布的，或已损坏".to_string();
+    }
+    if m.contains("network") || m.contains("connection") || m.contains("timeout") {
+        return "连不上 GitHub：请检查网络或代理设置".to_string();
+    }
+    msg.to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::version_is_newer;
@@ -40,6 +59,22 @@ mod tests {
         // 后缀被忽略：0.2.0 与 0.2.0-beta.1 视为同版本
         assert!(!version_is_newer("0.2.0", "0.2.0-beta.1"));
         assert!(version_is_newer("0.2.1-beta.1", "0.2.0"));
+    }
+
+    #[test]
+    fn update_errors_are_translated() {
+        use super::describe_update_error;
+        // 还没发过版：最常见的失败，要说人话
+        assert!(
+            describe_update_error("failed to fetch manifest: HTTP 404").contains("还没有发布过")
+        );
+        assert!(describe_update_error("Not Found").contains("还没有发布过"));
+        // 签名不对
+        assert!(describe_update_error("signature verification failed").contains("签名校验"));
+        // 网络问题
+        assert!(describe_update_error("network connection timeout").contains("连不上"));
+        // 其它原样透传
+        assert_eq!(describe_update_error("boom"), "boom");
     }
 
     #[test]

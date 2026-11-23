@@ -30,4 +30,4 @@ pub use score::{
 };
 pub use search::{SearchKeys, normalized, pinyin_key, search_keys};
 pub use template::{Template, TemplateError, sanitize_component};
-pub use version::version_is_newer;
+pub use version::{describe_update_error, version_is_newer};

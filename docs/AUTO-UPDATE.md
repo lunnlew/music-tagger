@@ -35,27 +35,53 @@ GET https://github.com/lunnlew/music-tagger/releases/latest/download/latest.json
 
 签名私钥**不进仓库**，只放 GitHub Actions secret。
 
-1. 本机已生成本项目的密钥对（`minisign` 格式）：
+### 密钥长什么样
 
-   ```
-   target/updater/privkey.txt   ← 私钥（base64，作为 secret 的值）
-   target/updater/pubkey.txt    ← 公钥（已写入 tauri.conf.json）
-   ```
+```
+untrusted comment: rsign encrypted secret key
+RWRTY0Iy...（212 字符 base64）
+```
 
-   > `target/` 会被 `cargo clean` 清掉。**请把 `privkey.txt` 复制到仓库外的地方保存**
-   > （例如 `%LOCALAPPDATA%\MusicShelf\updater.key`），丢了就只能重新生成密钥，
-   > 代价是：老版本无法自动更新，用户需要手动装一次新包。
+**两行都要**。minisign 解析时需要那行注释来定位 key，
+只贴 base64 会报 `Missing encoded key in secret key`。
 
-2. 写入仓库 secret（也可在 GitHub 网页 Settings → Secrets 里加）：
+> 注释里的 "encrypted" 是这种密钥的固定措辞，但它确实带密码——
+> 所以必须同时配 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`，
+> 否则签名工具会尝试**交互式**索要密码，在 CI 里直接失败。
 
-   ```powershell
-   # 需要 gh 已登录
-   gh secret set TAURI_SIGNING_PRIVATE_KEY --repo lunnlew/music-tagger --body (Get-Content target/updater/privkey.txt -Raw).Trim()
-   ```
+### 本项目当前的密钥
 
-   如果私钥带密码，再加一个 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。
+| | 位置 |
+|---|---|
+| 私钥（两行） | `%LOCALAPPDATA%\MusicShelf\updater-private.key`（仓库外备份） |
+| 密码 | `%LOCALAPPDATA%\MusicShelf\updater-password.txt` |
+| 公钥 | `crates/mt-app/tauri.conf.json` → `plugins.updater.pubkey`（base64 单行，56 字符） |
 
-3. 确认 `tauri.conf.json` 里的 `pubkey` 与私钥配对（本次已写入，长度 56 字符，`RWQ...` 开头）。
+GitHub secrets（已设置）：
+
+- `TAURI_SIGNING_PRIVATE_KEY` = **整份私钥文件内容（含注释行）**
+- `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` = 密码
+
+重新设置：
+
+```powershell
+$dir = "$env:LOCALAPPDATA\MusicShelf"
+gh secret set TAURI_SIGNING_PRIVATE_KEY          --repo lunnlew/music-tagger --body (Get-Content "$dir\updater-private.key" -Raw).Trim()
+gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD --repo lunnlew/music-tagger --body (Get-Content "$dir\updater-password.txt" -Raw).Trim()
+```
+
+> **丢私钥或密码 = 再也签不出能自动升级的包**。老版本会拒装新包（验签失败），
+> 用户只能手动下载安装一次。请把这两个文件一起备份到密码管理器。
+
+### 已验证的输入形态（2026-11-23，minisign 0.7.9 实测）
+
+| 形态 | 结果 |
+|---|---|
+| 整份两行，LF | ✅ 解得开、签名、验签通过 |
+| 整份两行，CRLF | ✅ |
+| 整份两行 + 尾部换行 | ✅ |
+| 只有 base64 那行 | ❌ `Missing encoded key in secret key` |
+| 整份但缺密码 secret | ❌ 走交互式输入，CI 失败 |
 
 ## 发布流程
 
@@ -77,7 +103,8 @@ CI 会：三端打包 → 用私钥签名 → 生成 `latest.json` 挂到 Releas
 cargo tauri signer generate -w ~/.tauri/music-shelf.key
 ```
 
-然后把新公钥写回 `tauri.conf.json` 的 `plugins.updater.pubkey`，把新私钥放进 secret。
+然后把新公钥（**base64 单行**，`to_base64()` 的结果）写回 `tauri.conf.json` 的 `plugins.updater.pubkey`，
+把新私钥（**两行文本**，含注释行）与密码分别放进两个 secret。
 **换密钥后，用旧密钥签名的版本无法自动升级到新版本**，需要用户手动安装一次。
 
 ## 本地自测

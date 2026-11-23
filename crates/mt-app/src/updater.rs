@@ -5,7 +5,7 @@
 //! - 校验：minisign 签名，公钥写在 `tauri.conf.json` 的 `plugins.updater.pubkey`
 //! - 私钥只存在 GitHub Actions secret `TAURI_SIGNING_PRIVATE_KEY`，不进仓库
 
-use mt_core::version_is_newer;
+use mt_core::{describe_update_error, version_is_newer};
 use serde::Serialize;
 use tauri_plugin_updater::UpdaterExt;
 
@@ -23,7 +23,10 @@ pub struct UpdateInfo {
 pub async fn check_update(app: tauri::AppHandle) -> Result<Option<UpdateInfo>, String> {
     let current_version = app.package_info().version.to_string();
     let updater = app.updater().map_err(|e| e.to_string())?;
-    let update = updater.check().await.map_err(|e| e.to_string())?;
+    let update = updater
+        .check()
+        .await
+        .map_err(|e| describe_update_error(&e.to_string()))?;
     let Some(update) = update else {
         return Ok(None);
     };
@@ -46,7 +49,7 @@ pub async fn install_update(app: tauri::AppHandle) -> Result<(), String> {
     let update = updater
         .check()
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| describe_update_error(&e.to_string()))?
         .ok_or_else(|| "没有可安装的更新".to_string())?;
     // 下载进度/完成回调先留空：界面只显示「正在更新…」
     update
