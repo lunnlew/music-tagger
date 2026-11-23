@@ -221,11 +221,25 @@ fn startup_recovery(conn: &rusqlite::Connection) {
         removed = tmp_removed,
         "startup recovery: temp scan"
     );
-    if claimed > 0 || stale > 0 || tmp_removed > 0 {
+    // 回收区对账：修掉"文件已移动、库里没记账"的崩溃残留（只对可达的库根跑）
+    let mut trash_fixed = 0usize;
+    if let Ok(mut stmt) = conn.prepare("SELECT library_id, path FROM library_root")
+        && let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+    {
+        for (lib_id, root) in rows.flatten() {
+            let p = std::path::Path::new(&root);
+            if !p.exists() {
+                continue; // 网络盘不可达时不要在这里阻塞
+            }
+            trash_fixed += trash::reconcile(conn, p, lib_id);
+        }
+    }
+    if claimed > 0 || stale > 0 || tmp_removed > 0 || trash_fixed > 0 {
         tracing::info!(
             claimed_reset = claimed,
             stale_jobs = stale,
             temp_removed = tmp_removed,
+            trash_fixed,
             "startup recovery"
         );
     }
@@ -3179,9 +3193,9 @@ async fn api_get_track(State(st): State<AppState>, AxumPath(id): AxumPath<i64>) 
         .ok();
     match dto {
         Some(mut dto) => {
-            dto.has_cover = coversource::has_cover(&st.data_dir, id as i64);
+            dto.has_cover = coversource::has_cover(&st.data_dir, id);
             dto.cover_ver = coversource::cover_index(&st.data_dir)
-                .get(&(id as i64))
+                .get(&id)
                 .copied()
                 .unwrap_or(0) as u32;
             let tags = mt_db::current_tags(&conn, mt_core::TrackId(id))

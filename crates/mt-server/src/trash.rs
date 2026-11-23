@@ -182,6 +182,78 @@ pub fn list(conn: &Connection, limit: i64) -> Result<Vec<TrashRow>, TrashError> 
 }
 
 /// 清理超期：删文件、删行、删曲目记录。返回清理数。
+/// 启动对账：修掉"文件已进回收区、库里没记账"这类崩溃残留。
+///
+/// delete_to_trash 的顺序是 rename → INSERT trash → UPDATE track。
+/// 任何一步之间被强杀，就会留下：① 文件在 .mt-trash 里但 trash 表没行
+/// （purge 永远看不到，永久占盘）；② 行有了但 track 还是 active。
+pub fn reconcile(conn: &Connection, root: &Path, library_id: i64) -> usize {
+    let mut fixed = 0usize;
+
+    // ① 有回收记录但曲目状态没改
+    fixed += conn
+        .execute(
+            "UPDATE track SET status = 'trashed'
+             WHERE status <> 'trashed'
+               AND id IN (SELECT track_id FROM trash WHERE library_id = ?1 AND track_id IS NOT NULL)",
+            params![library_id],
+        )
+        .unwrap_or(0);
+
+    // ② 回收区里有文件但没记账：补登记，让它至少能被正常清理
+    let trash_root = root.join(TRASH_DIR);
+    if !trash_root.exists() {
+        return fixed;
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let expires = now + RETAIN_DAYS * 86400;
+    let Ok(batches) = std::fs::read_dir(&trash_root) else {
+        return fixed;
+    };
+    for batch in batches.flatten() {
+        let batch_name = batch.file_name().to_string_lossy().to_string();
+        let Ok(files) = std::fs::read_dir(batch.path()) else {
+            continue;
+        };
+        for f in files.flatten() {
+            let p = f.path();
+            if !p.is_file() {
+                continue;
+            }
+            let key = p.to_string_lossy().replace('\\', "/");
+            let exists: i64 = conn
+                .query_row(
+                    "SELECT count(*) FROM trash WHERE trash_path = ?1",
+                    params![key],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            if exists > 0 {
+                continue;
+            }
+            let size = std::fs::metadata(&p).map(|m| m.len() as i64).unwrap_or(0);
+            let name = p
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            if conn
+                .execute(
+                    "INSERT INTO trash (library_id, track_id, batch, orig_path, trash_path, file_size, expires_at)
+                     VALUES (?1, NULL, ?2, ?3, ?4, ?5, ?6)",
+                    params![library_id, batch_name, name, key, size, expires],
+                )
+                .is_ok()
+            {
+                fixed += 1;
+            }
+        }
+    }
+    fixed
+}
+
 pub fn purge_expired(conn: &Connection, root: &Path) -> Result<usize, TrashError> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
