@@ -17,6 +17,9 @@ enum Cmd {
         /// 库根目录
         #[arg(long)]
         dir: String,
+        /// 只走元数据（不读标签），用来量「多久能看到曲目」
+        #[arg(long)]
+        meta_only: bool,
     },
 
     /// 监视目录变化（增量扫描的入口：空闲时零遍历，只收事件）
@@ -54,8 +57,43 @@ fn main() -> anyhow::Result<()> {
             println!("music-tagger cli {}", env!("CARGO_PKG_VERSION"));
             println!("server {} · web {}", mt_server_version(), web_version());
         }
-        Cmd::Scan { dir } => {
+        Cmd::Scan { dir, meta_only } => {
             let root = std::path::PathBuf::from(&dir);
+            if meta_only {
+                // 只遍历、不读标签：给出「文件发现速度」和「首批可见延迟」
+                let t = std::time::Instant::now();
+                let mut seen = 0usize;
+                let mut first_batch: Option<std::time::Duration> = None;
+                let (entries, _skipped, stats, _cancelled) = mt_scan::scan_streaming(
+                    &root,
+                    &mt_scan::ScanRules::default(),
+                    &std::collections::HashMap::new(),
+                    |batch| {
+                        if first_batch.is_none() {
+                            first_batch = Some(t.elapsed());
+                        }
+                        seen += batch.len();
+                        if seen % 2000 < batch.len() {
+                            println!(
+                                "  {seen} 首 @ {:.1}s ({:.0} 首/s)",
+                                t.elapsed().as_secs_f64(),
+                                seen as f64 / t.elapsed().as_secs_f64()
+                            );
+                        }
+                        true
+                    },
+                    |_| true,
+                );
+                println!(
+                    "meta-only files={} audio={} entries={}",
+                    stats.files,
+                    stats.audio,
+                    entries.len()
+                );
+                println!("首批可见延迟={:?}", first_batch.unwrap_or_default());
+                println!("elapsed={:?}", t.elapsed());
+                return Ok(());
+            }
             let t = std::time::Instant::now();
             let prev = std::collections::HashMap::new();
             let (entries, skipped, stats) =

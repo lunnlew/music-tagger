@@ -215,14 +215,22 @@ export function LibraryPage() {
       setScanJob({ id: jobId, done: 0, total: 0 });
       setScanMsg("扫描已开始…");
       stopPoll();
+      let ticks = 0;
       pollRef.current = window.setInterval(async () => {
         try {
           const job = await jobsApi.get(jobId);
           setScanJob({ id: jobId, done: job.progress, total: job.total });
           if (job.status === "running" || job.status === "queued") {
+            // 遍历阶段就已经在写库了：每 5 拍刷一次列表，
+            // 用户能看着曲目一条条冒出来，而不是等整库扫完。
+            if (++ticks % 5 === 0) {
+              void qc.invalidateQueries({ queryKey: ["tracks", current.id] });
+              void qc.invalidateQueries({ queryKey: ["counts"] });
+            }
+            const found = job.total === 0 ? job.progress : job.total;
             setScanMsg(
               job.total === 0
-                ? "正在遍历目录（大库首次扫描会先统计文件数）…"
+                ? `正在收录曲目…已发现 ${found} 个文件（马上就能在列表里看到）`
                 : `扫描中 ${job.progress}/${job.total}（${Math.round((job.progress / job.total) * 100)}%）`,
             );
             return;

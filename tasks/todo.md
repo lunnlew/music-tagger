@@ -285,3 +285,13 @@
 ### Phase 4 · 需要人工或外部条件
 - [ ] T58 golden 扩容到 300 张（等标注来源确认）
 - [ ] T59 SMB 端到端复测（等 NAS 重新挂载）
+
+## T60 大库首屏：遍历即入库（2026-11-23）
+
+- [x] `mt_scan::scan_streaming`：遍历途中成批交付元数据（worker 每 64 条 / 主线程 250ms 排空）
+- [x] `scanim::upsert_meta_batch`：单事务批量 upsert，只写路径/大小/时间，不覆盖 size/mtime
+- [x] `ScanImportReport.indexed`；`added = indexed + 标签阶段补建`
+- [x] 界面：扫描中每 ~3 秒刷新曲目列表与计数
+- [x] 测试 `rows_are_visible_before_tags_are_read`（跑红过：阈值 256 对小库不生效 → 降到 64）
+- [x] 实测记录写进 `docs/design/scrape-accuracy-speed.md` §9
+- [ ] 后续：根目录按一级目录分片、标签阶段独立后台任务、两段进度分开显示

@@ -102,8 +102,28 @@ pub fn scan_controlled(
     previous: &HashMap<String, (u64, i64)>,
     mut on_walk: impl FnMut(usize) -> bool,
 ) -> (Vec<ScanEntry>, Vec<(String, String)>, ScanStats, bool) {
-    let (e, s, st, cancelled) = scan_inner(root, rules, previous, &mut on_walk);
+    let (e, s, st, cancelled) = scan_inner(
+        root,
+        rules,
+        previous,
+        &mut on_walk,
+        &mut |_: &[ScanEntry]| true,
+    );
     (e, s, st, cancelled)
+}
+
+/// 流式扫描：遍历时每发现一批就把元数据交出去（不含标签），
+/// 让调用方立刻入库、用户尽早看到曲目；标签仍在后面的阶段并行读取。
+///
+/// `on_meta` 返回 false 表示取消。
+pub fn scan_streaming(
+    root: &Path,
+    rules: &ScanRules,
+    previous: &HashMap<String, (u64, i64)>,
+    mut on_meta: impl FnMut(&[ScanEntry]) -> bool,
+    mut on_walk: impl FnMut(usize) -> bool,
+) -> (Vec<ScanEntry>, Vec<(String, String)>, ScanStats, bool) {
+    scan_inner(root, rules, previous, &mut on_walk, &mut on_meta)
 }
 
 pub fn scan(
@@ -111,7 +131,13 @@ pub fn scan(
     rules: &ScanRules,
     previous: &HashMap<String, (u64, i64)>,
 ) -> (Vec<ScanEntry>, Vec<(String, String)>, ScanStats) {
-    let (e, s, st, _) = scan_inner(root, rules, previous, &mut |_| true);
+    let (e, s, st, _) = scan_inner(
+        root,
+        rules,
+        previous,
+        &mut |_| true,
+        &mut |_: &[ScanEntry]| true,
+    );
     (e, s, st)
 }
 
@@ -160,6 +186,7 @@ fn walk_parallel(
     root: &Path,
     rules: &ScanRules,
     on_walk: &mut dyn FnMut(usize) -> bool,
+    on_batch: &mut dyn FnMut(&[Found]) -> bool,
 ) -> (Vec<Found>, Vec<(String, String)>, u64, bool) {
     use std::sync::{Condvar, Mutex};
 
@@ -174,6 +201,8 @@ fn walk_parallel(
     });
     let cv = Condvar::new();
 
+    // 已被流式回调交出去的文件（scope 结束后要合并回最终结果）
+    let mut all: Vec<Found> = Vec::new();
     std::thread::scope(|scope| {
         for _ in 0..threads.max(1) {
             let shared = &shared;
@@ -296,6 +325,10 @@ fn walk_parallel(
                     let mut guard = shared.lock().unwrap_or_else(|e| e.into_inner());
                     guard.dirs.extend(children);
                     guard.active -= 1;
+                    // 流式：攒够一批就先交出去，主线程立刻入库（用户能尽早看见数据）
+                    if local_files.len() >= 64 {
+                        guard.files.append(&mut local_files);
+                    }
                     cv.notify_all();
                 }
 
@@ -312,6 +345,20 @@ fn walk_parallel(
         let mut last_report = std::time::Instant::now();
         let mut guard = shared.lock().unwrap_or_else(|e| e.into_inner());
         loop {
+            // 把已发现但还没回调的文件交出去（每轮回调一次，最多 500 条）
+            if !guard.files.is_empty() {
+                let take = guard.files.len().min(500);
+                let batch: Vec<Found> = guard.files.drain(..take).collect();
+                drop(guard);
+                let keep = on_batch(&batch);
+                all.extend(batch);
+                guard = shared.lock().unwrap_or_else(|e| e.into_inner());
+                if !keep {
+                    guard.cancelled = true;
+                    cv.notify_all();
+                }
+                continue;
+            }
             if !guard.cancelled && guard.active == 0 && guard.dirs.is_empty() {
                 break;
             }
@@ -336,10 +383,12 @@ fn walk_parallel(
     });
 
     let mut guard = shared.into_inner().unwrap_or_else(|e| e.into_inner());
-    guard.files.sort_by(|a, b| a.rel.cmp(&b.rel));
+    let mut files = all;
+    files.append(&mut guard.files);
+    files.sort_by(|a, b| a.rel.cmp(&b.rel));
     guard.skipped.sort_by(|a, b| a.0.cmp(&b.0));
     let seen = guard.seen as u64;
-    (guard.files, guard.skipped, seen, guard.cancelled)
+    (files, guard.skipped, seen, guard.cancelled)
 }
 
 fn scan_inner(
@@ -347,6 +396,7 @@ fn scan_inner(
     rules: &ScanRules,
     previous: &HashMap<String, (u64, i64)>,
     on_walk: &mut dyn FnMut(usize) -> bool,
+    on_meta: &mut dyn FnMut(&[ScanEntry]) -> bool,
 ) -> (Vec<ScanEntry>, Vec<(String, String)>, ScanStats, bool) {
     // 先报一次，避免"开始扫描后很久没有任何心跳"
     if !on_walk(0) {
@@ -354,7 +404,23 @@ fn scan_inner(
     }
 
     // —— 阶段 1：并行遍历（size/mtime 由目录枚举顺带取得）——
-    let (found, skipped, files_seen, cancelled) = walk_parallel(root, rules, on_walk);
+    let (found, skipped, files_seen, cancelled) =
+        walk_parallel(root, rules, on_walk, &mut |batch: &[Found]| {
+            // 元数据先交出去：调用方立刻入库，标签稍后补
+            let metas: Vec<ScanEntry> = batch
+                .iter()
+                .map(|f| ScanEntry {
+                    rel_path: f.rel.clone(),
+                    path_key: f.key.clone(),
+                    size: f.size,
+                    mtime: f.mtime,
+                    duration_sec: 0,
+                    tags: None,
+                    read_error: None,
+                })
+                .collect();
+            on_meta(&metas)
+        });
     let mut stats = ScanStats {
         files: files_seen,
         skipped: skipped.len() as u64,

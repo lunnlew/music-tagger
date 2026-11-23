@@ -23,6 +23,9 @@ pub struct ScanImportReport {
     pub inferred: u64,
     pub files: u64,
     pub audio: u64,
+    /// 遍历阶段就写进库的曲目数（用户此时已能看到它们）
+    #[serde(default)]
+    pub indexed: u64,
     pub added: u64,
     pub updated: u64,
     pub unchanged: u64,
@@ -94,18 +97,30 @@ pub fn import_root_controlled(
     let prev: HashMap<String, (u64, i64)> = HashMap::new();
     // 遍历阶段也回报进度：total=0 表示"还在数文件"，前端据此显示“正在遍历目录”
     let cancelled_walk = std::cell::Cell::new(false);
-    let (entries, _skipped, stats, walk_cancelled) =
-        mt_scan::scan_controlled(root, &mt_scan::ScanRules::default(), &prev, |seen| {
+    // 遍历中就把元数据写库：用户不必等整棵树 + 全部标签读完才看见曲目
+    let mut indexed = 0i64;
+    let (entries, _skipped, stats, walk_cancelled) = mt_scan::scan_streaming(
+        root,
+        &mt_scan::ScanRules::default(),
+        &prev,
+        |batch: &[mt_scan::ScanEntry]| {
+            if let Ok(conn) = db.lock() {
+                indexed += upsert_meta_batch(&conn, lib, batch).unwrap_or(0);
+            }
+            true
+        },
+        |seen| {
             let go = on_progress(seen, 0);
             if !go {
                 cancelled_walk.set(true);
             }
             go
-        });
+        },
+    );
+    rep.indexed = indexed.max(0) as u64;
     if walk_cancelled {
         rep.cancelled = true;
         rep.files = stats.files;
-        rep.audio = stats.audio;
         rep.elapsed_ms = start.elapsed().as_millis() as u64;
         return Ok(rep);
     }
@@ -192,6 +207,8 @@ pub fn import_root_controlled(
         write_tags(&conn, lib, track_id, &tags, &mut rep)?;
     }
 
+    // 用户关心的「新增 N 首」= 遍历阶段已入库的 + 标签阶段补建的（后者通常为 0）
+    rep.added += rep.indexed;
     rep.elapsed_ms = start.elapsed().as_millis() as u64;
     Ok(rep)
 }
@@ -323,6 +340,52 @@ fn write_tags(
     Ok(())
 }
 
+/// 只写「文件存在」这一层事实（路径/大小/时间），不读标签。
+/// 用 ON CONFLICT 保持幂等；**不更新 size/mtime**——留给后面的标签阶段判定要不要重读。
+fn upsert_meta_batch(
+    conn: &Connection,
+    lib: i64,
+    batch: &[mt_scan::ScanEntry],
+) -> rusqlite::Result<i64> {
+    if batch.is_empty() {
+        return Ok(0);
+    }
+    let before: i64 = conn.query_row(
+        "SELECT count(*) FROM track WHERE library_id=?1",
+        params![lib],
+        |r| r.get(0),
+    )?;
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    let res = (|| -> rusqlite::Result<()> {
+        let mut stmt = conn.prepare_cached(
+            "INSERT INTO track (library_id, path_key, rel_path, file_size, mtime, last_seen_at, status)
+             VALUES (?1, ?2, ?3, ?4, ?5, unixepoch(), 'active')
+             ON CONFLICT(library_id, path_key) DO UPDATE SET
+               rel_path = excluded.rel_path,
+               last_seen_at = unixepoch()",
+        )?;
+        for e in batch {
+            stmt.execute(params![lib, e.path_key, e.rel_path, e.size as i64, e.mtime])?;
+        }
+        Ok(())
+    })();
+    match res {
+        Ok(()) => {
+            conn.execute_batch("COMMIT")?;
+            let after: i64 = conn.query_row(
+                "SELECT count(*) FROM track WHERE library_id=?1",
+                params![lib],
+                |r| r.get(0),
+            )?;
+            Ok(after - before)
+        }
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(e)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -374,6 +437,34 @@ mod tests {
         (dir, conn)
     }
 
+    /// 关键行为：元数据在**遍历阶段**就入库，标签是之后才补的。
+    /// 断言点：标签阶段一开始（第一个 total>0 的回调），所有行都已在库里。
+    #[test]
+    fn rows_are_visible_before_tags_are_read() {
+        let (dir, conn) = env("streaming");
+        for i in 0..6 {
+            silence_wav(&dir.join(format!("root/周杰伦/叶惠美/{i:02} 曲目.wav")));
+        }
+        let reader = mt_db::open_migrated(dir.join("d.db")).unwrap();
+        let obs = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(usize, usize, i64)>::new()));
+        let obs2 = obs.clone();
+        let _rep = import_root_controlled(&conn, &dir.join("root"), None, move |done, total| {
+            let n: i64 = reader
+                .query_row("SELECT count(*) FROM track", [], |r| r.get(0))
+                .unwrap_or(0);
+            obs2.lock().unwrap().push((done, total, n));
+            true
+        })
+        .unwrap();
+
+        let o = obs.lock().unwrap();
+        let first_tag_phase = o.iter().find(|(_, total, _)| *total > 0).copied();
+        let (done, total, rows) = first_tag_phase.expect("应当有标签阶段的进度回调");
+        assert_eq!(
+            rows, 6,
+            "标签阶段开始时 {rows} 行在库、应已 6 行（done={done} total={total}）——否则用户要等标签读完才看见数据"
+        );
+    }
     #[test]
     fn import_creates_tracks_tags_and_versions() {
         let (dir, conn) = env("import");
