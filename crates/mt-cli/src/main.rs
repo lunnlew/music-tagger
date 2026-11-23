@@ -17,9 +17,12 @@ enum Cmd {
         /// 库根目录
         #[arg(long)]
         dir: String,
-        /// 只走元数据（不读标签），用来量「多久能看到曲目」
+        /// 只走元数据（但仍读标签），用来量「多久能看到曲目」
         #[arg(long)]
         meta_only: bool,
+        /// 只走索引（连标签都不读），用来量索引阶段本身
+        #[arg(long)]
+        index_only: bool,
     },
 
     /// 监视目录变化（增量扫描的入口：空闲时零遍历，只收事件）
@@ -57,8 +60,46 @@ fn main() -> anyhow::Result<()> {
             println!("music-tagger cli {}", env!("CARGO_PKG_VERSION"));
             println!("server {} · web {}", mt_server_version(), web_version());
         }
-        Cmd::Scan { dir, meta_only } => {
+        Cmd::Scan {
+            dir,
+            meta_only,
+            index_only,
+        } => {
             let root = std::path::PathBuf::from(&dir);
+            if index_only {
+                // 只遍历目录：不 stat 每个文件、不打开文件
+                let t = std::time::Instant::now();
+                let mut seen = 0usize;
+                let mut first: Option<std::time::Duration> = None;
+                let (stats, _c) = mt_scan::walk_index(
+                    &root,
+                    &mt_scan::ScanRules::default(),
+                    |batch: &[mt_scan::ScanEntry]| {
+                        if first.is_none() {
+                            first = Some(t.elapsed());
+                        }
+                        seen += batch.len();
+                        if seen % 5000 < batch.len() {
+                            println!(
+                                "  {seen} 首 @ {:.1}s ({:.0} 首/s)",
+                                t.elapsed().as_secs_f64(),
+                                seen as f64 / t.elapsed().as_secs_f64()
+                            );
+                        }
+                        true
+                    },
+                );
+                println!("index-only files={} audio={}", stats.files, seen);
+                println!(
+                    "目录数={} read_dir累计={}ms 平均每目录={:.1}ms",
+                    stats.dirs_processed,
+                    stats.read_dir_ms,
+                    stats.read_dir_ms as f64 / stats.dirs_processed.max(1) as f64
+                );
+                println!("首批可见延迟={:?}", first.unwrap_or_default());
+                println!("elapsed={:?}", t.elapsed());
+                return Ok(());
+            }
             if meta_only {
                 // 只遍历、不读标签：给出「文件发现速度」和「首批可见延迟」
                 let t = std::time::Instant::now();
@@ -90,6 +131,12 @@ fn main() -> anyhow::Result<()> {
                     stats.audio,
                     entries.len()
                 );
+                println!(
+                    "目录数={} read_dir累计={}ms 平均每目录={:.1}ms",
+                    stats.dirs_processed,
+                    stats.read_dir_ms,
+                    stats.read_dir_ms as f64 / stats.dirs_processed.max(1) as f64
+                );
                 println!("首批可见延迟={:?}", first_batch.unwrap_or_default());
                 println!("elapsed={:?}", t.elapsed());
                 return Ok(());
@@ -103,6 +150,12 @@ fn main() -> anyhow::Result<()> {
                 stats.files,
                 skipped.len(),
                 entries.len()
+            );
+            println!(
+                "目录数={} read_dir累计={}ms 平均每目录={:.1}ms",
+                stats.dirs_processed,
+                stats.read_dir_ms,
+                stats.read_dir_ms as f64 / stats.dirs_processed.max(1) as f64
             );
             println!("elapsed={:?}", t.elapsed());
         }

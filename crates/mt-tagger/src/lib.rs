@@ -11,7 +11,7 @@ pub mod write;
 
 pub use encoding::{AMBIGUITY_THRESHOLD, EncCandidate, EncDecision, detect_and_fix};
 pub use journal::{Journal, JournalEntry, RecoveryReport, SNAPSHOT_LIMIT, snapshot};
-pub use read::{ReadError, ReadResult, map_tag, read_bytes, read_duration, read_file};
+pub use read::{ReadError, ReadResult, map_tag, read_bytes, read_duration, read_file, read_open};
 pub use write::{
     WriteContext, WriteError, WriteOptions, WriteOutcome, apply_patch_to_tag, describe, is_noop,
     item_key, write_tags, write_tags_inner,

@@ -20,6 +20,12 @@ pub struct ScanRules {
     pub skip_cloud_placeholders: bool,
     /// 支持读标签的扩展名（全小写）
     pub audio_exts: Vec<String>,
+    /// 遍历时是否取每个文件的大小/修改时间。
+    ///
+    /// 默认**否**：Windows 上 `DirEntry::metadata()` 会调 `GetFileAttributesEx`
+    /// SMB 上这是一次网络往返（实测约 255ms/文件），9.5 万文件就是 6.7 小时。
+    /// 需要判变（有上一轮索引）时才打开它。
+    pub fetch_metadata: bool,
 }
 
 impl Default for ScanRules {
@@ -32,6 +38,7 @@ impl Default for ScanRules {
             ],
             follow_symlinks: false,
             skip_cloud_placeholders: true,
+            fetch_metadata: false,
             audio_exts: vec![
                 "flac".into(),
                 "mp3".into(),
@@ -68,6 +75,10 @@ pub struct ScanEntry {
 #[derive(Debug, Default, Clone)]
 pub struct ScanStats {
     pub files: u64,
+    /// 走过的目录数（SMB 上主要成本是「每个目录一次往返」）
+    pub dirs_processed: u64,
+    /// 累计花在 read_dir 上的时间（毫秒）
+    pub read_dir_ms: u64,
     pub audio: u64,
     pub read_failed: u64,
     pub unchanged: u64,
@@ -112,6 +123,39 @@ pub fn scan_controlled(
     (e, s, st, cancelled)
 }
 
+/// 只走索引：遍历目录并成批交付元数据，**完全不读标签**。
+///
+/// 这是「大库首屏」的第一段：SMB 上不逐文件 stat、不开文件，
+/// 耗时基本只剩「每个目录一次 read_dir」。
+pub fn walk_index(
+    root: &Path,
+    rules: &ScanRules,
+    mut on_batch: impl FnMut(&[ScanEntry]) -> bool,
+) -> (ScanStats, bool) {
+    let w = walk_parallel(root, rules, &mut |_| true, &mut |batch: &[Found]| {
+        let metas: Vec<ScanEntry> = batch
+            .iter()
+            .map(|f| ScanEntry {
+                rel_path: f.rel.clone(),
+                path_key: f.key.clone(),
+                size: f.size,
+                mtime: f.mtime,
+                duration_sec: 0,
+                tags: None,
+                read_error: None,
+            })
+            .collect();
+        on_batch(&metas)
+    });
+    let stats = ScanStats {
+        files: w.seen_files,
+        dirs_processed: w.dirs_done,
+        read_dir_ms: w.read_dir_ms,
+        ..Default::default()
+    };
+    (stats, w.cancelled)
+}
+
 /// 流式扫描：遍历时每发现一批就把元数据交出去（不含标签），
 /// 让调用方立刻入库、用户尽早看到曲目；标签仍在后面的阶段并行读取。
 ///
@@ -147,8 +191,13 @@ enum Outcome {
         duration_sec: u32,
         // Box 掉 TagSet：它比其它变体大一个数量级（clippy large_enum_variant）
         tags: Box<mt_core::TagSet>,
+        size: u64,
+        mtime: i64,
     },
-    NoTag,
+    NoTag {
+        size: u64,
+        mtime: i64,
+    },
     Failed {
         error: String,
     },
@@ -163,6 +212,16 @@ struct Found {
     mtime: i64,
 }
 
+/// 遍历结果（字段多，用结构体而不是元组：可读性 + 过 clippy type_complexity）。
+struct WalkResult {
+    files: Vec<Found>,
+    skipped: Vec<(String, String)>,
+    seen_files: u64,
+    cancelled: bool,
+    dirs_done: u64,
+    read_dir_ms: u64,
+}
+
 /// 并行遍历的共享状态。
 struct WalkShared {
     /// 待访问目录：(绝对路径, 相对路径)
@@ -174,6 +233,10 @@ struct WalkShared {
     cancelled: bool,
     /// 收集结果
     files: Vec<Found>,
+    /// 已处理目录数
+    dirs_done: u64,
+    /// read_dir 累计耗时（毫秒）
+    read_dir_ms: u64,
     skipped: Vec<(String, String)>,
 }
 
@@ -187,7 +250,7 @@ fn walk_parallel(
     rules: &ScanRules,
     on_walk: &mut dyn FnMut(usize) -> bool,
     on_batch: &mut dyn FnMut(&[Found]) -> bool,
-) -> (Vec<Found>, Vec<(String, String)>, u64, bool) {
+) -> WalkResult {
     use std::sync::{Condvar, Mutex};
 
     let threads = scan_read_threads();
@@ -198,6 +261,8 @@ fn walk_parallel(
         cancelled: false,
         files: Vec::new(),
         skipped: Vec::new(),
+        dirs_done: 0,
+        read_dir_ms: 0,
     });
     let cv = Condvar::new();
 
@@ -299,27 +364,36 @@ fn walk_parallel(
                                     local_skipped.push((child_rel, "云占位文件".into()));
                                     continue;
                                 }
-                                // Windows：复用目录枚举结果，无额外 syscall
-                                let meta = match entry.metadata() {
-                                    Ok(m) => m,
-                                    Err(e) => {
-                                        local_skipped
-                                            .push((child_rel, format!("元数据不可读: {e}")));
-                                        continue;
+                                // 大小/时间：默认**不取**（SMB 上每个文件一次网络往返）。
+                                // 需要判变时才取——由 rules.fetch_metadata 控制。
+                                let (size, mtime) = if rules.fetch_metadata {
+                                    match entry.metadata() {
+                                        Ok(meta) => {
+                                            let mtime = meta
+                                                .modified()
+                                                .ok()
+                                                .and_then(|m| {
+                                                    m.duration_since(std::time::UNIX_EPOCH).ok()
+                                                })
+                                                .map(|d| d.as_secs() as i64)
+                                                .unwrap_or(0);
+                                            (meta.len(), mtime)
+                                        }
+                                        Err(e) => {
+                                            local_skipped
+                                                .push((child_rel, format!("元数据不可读: {e}")));
+                                            continue;
+                                        }
                                     }
+                                } else {
+                                    (0, 0)
                                 };
-                                let mtime = meta
-                                    .modified()
-                                    .ok()
-                                    .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
-                                    .map(|d| d.as_secs() as i64)
-                                    .unwrap_or(0);
                                 let key = normalize_key(&child_rel);
                                 local_files.push(Found {
                                     path: entry.path(),
                                     rel: child_rel,
                                     key,
-                                    size: meta.len(),
+                                    size,
                                     mtime,
                                 });
                             }
@@ -336,6 +410,8 @@ fn walk_parallel(
                     let mut guard = shared.lock().unwrap_or_else(|e| e.into_inner());
                     guard.dirs.extend(children);
                     guard.active -= 1;
+                    guard.dirs_done += 1;
+                    guard.read_dir_ms += t_dir.elapsed().as_millis() as u64;
                     // 流式：攒够一批就先交出去，主线程立刻入库（用户能尽早看见数据）
                     if local_files.len() >= 64 {
                         guard.files.append(&mut local_files);
@@ -398,8 +474,14 @@ fn walk_parallel(
     files.append(&mut guard.files);
     files.sort_by(|a, b| a.rel.cmp(&b.rel));
     guard.skipped.sort_by(|a, b| a.0.cmp(&b.0));
-    let seen = guard.seen as u64;
-    (files, guard.skipped, seen, guard.cancelled)
+    WalkResult {
+        files,
+        skipped: guard.skipped,
+        seen_files: guard.seen as u64,
+        cancelled: guard.cancelled,
+        dirs_done: guard.dirs_done,
+        read_dir_ms: guard.read_dir_ms,
+    }
 }
 
 fn scan_inner(
@@ -414,27 +496,38 @@ fn scan_inner(
         return (Vec::new(), Vec::new(), ScanStats::default(), true);
     }
 
-    // —— 阶段 1：并行遍历（size/mtime 由目录枚举顺带取得）——
+    // 有上一轮索引 = 需要判变 = 必须拿到 size/mtime（否则会误判成全变）
+    let mut walk_rules = rules.clone();
+    if !previous.is_empty() {
+        walk_rules.fetch_metadata = true;
+    }
+    let rules = &walk_rules;
+
+    // —— 阶段 1：并行遍历 ——
+    let walk = walk_parallel(root, rules, on_walk, &mut |batch: &[Found]| {
+        // 元数据先交出去：调用方立刻入库，标签稍后补
+        let metas: Vec<ScanEntry> = batch
+            .iter()
+            .map(|f| ScanEntry {
+                rel_path: f.rel.clone(),
+                path_key: f.key.clone(),
+                size: f.size,
+                mtime: f.mtime,
+                duration_sec: 0,
+                tags: None,
+                read_error: None,
+            })
+            .collect();
+        on_meta(&metas)
+    });
     let (found, skipped, files_seen, cancelled) =
-        walk_parallel(root, rules, on_walk, &mut |batch: &[Found]| {
-            // 元数据先交出去：调用方立刻入库，标签稍后补
-            let metas: Vec<ScanEntry> = batch
-                .iter()
-                .map(|f| ScanEntry {
-                    rel_path: f.rel.clone(),
-                    path_key: f.key.clone(),
-                    size: f.size,
-                    mtime: f.mtime,
-                    duration_sec: 0,
-                    tags: None,
-                    read_error: None,
-                })
-                .collect();
-            on_meta(&metas)
-        });
+        (walk.files, walk.skipped, walk.seen_files, walk.cancelled);
+    let (dirs_done, read_dir_ms) = (walk.dirs_done, walk.read_dir_ms);
     let mut stats = ScanStats {
         files: files_seen,
         skipped: skipped.len() as u64,
+        dirs_processed: dirs_done,
+        read_dir_ms,
         ..Default::default()
     };
     if cancelled {
@@ -500,20 +593,25 @@ fn scan_inner(
                 continue;
             };
             let entry = match outcome {
-                Outcome::Tags { duration_sec, tags } => ScanEntry {
+                Outcome::Tags {
+                    duration_sec,
+                    tags,
+                    size,
+                    mtime,
+                } => ScanEntry {
                     rel_path: f.rel.clone(),
                     path_key: f.key.clone(),
-                    size: f.size,
-                    mtime: f.mtime,
+                    size: if size > 0 { size } else { f.size },
+                    mtime: if mtime > 0 { mtime } else { f.mtime },
                     duration_sec,
                     tags: Some(*tags),
                     read_error: None,
                 },
-                Outcome::NoTag => ScanEntry {
+                Outcome::NoTag { size, mtime } => ScanEntry {
                     rel_path: f.rel.clone(),
                     path_key: f.key.clone(),
-                    size: f.size,
-                    mtime: f.mtime,
+                    size: if size > 0 { size } else { f.size },
+                    mtime: if mtime > 0 { mtime } else { f.mtime },
                     duration_sec: 0,
                     tags: None,
                     read_error: None,
@@ -541,13 +639,35 @@ fn scan_inner(
 
 /// 并行 worker 的单文件处理：只读标签（size/mtime 已在遍历阶段拿到）。
 fn read_one(path: &Path) -> Outcome {
-    match mt_tagger::read_file(path) {
-        Ok(r) => Outcome::Tags {
+    // 自己打开：大小/修改时间从**同一个句柄**取，不用再 stat（SMB 上 stat 是网络往返）
+    let file = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) => {
+            return Outcome::Failed {
+                error: e.to_string(),
+            };
+        }
+    };
+    let (size, mtime) = match file.metadata() {
+        Ok(meta) => (
+            meta.len(),
+            meta.modified()
+                .ok()
+                .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0),
+        ),
+        Err(_) => (0, 0),
+    };
+    match mt_tagger::read_open(file) {
+        Ok((r, _, _)) => Outcome::Tags {
             duration_sec: r.duration_sec,
             tags: Box::new(r.tags),
+            size,
+            mtime,
         },
         // 没有标签不是错误（合法状态），只有真正读不了才记失败
-        Err(mt_tagger::ReadError::NoTag) => Outcome::NoTag,
+        Err(mt_tagger::ReadError::NoTag) => Outcome::NoTag { size, mtime },
         Err(e) => Outcome::Failed {
             error: e.to_string(),
         },
@@ -701,14 +821,33 @@ mod tests {
             "排除目录不应进入条目"
         );
 
+        // 默认**不取**每个文件的大小/时间：
+        // Windows 上 DirEntry::metadata() 会调 GetFileAttributesEx，
+        // SMB 上那是每个文件一次网络往返（实测约 255ms/文件）。
+        assert!(
+            entries.iter().all(|e| e.size == 0 && e.mtime == 0),
+            "默认索引模式不应逐文件取元数据"
+        );
+
+        // 显式打开开关（需要判变时）才取，得到真实大小/时间
+        let rules = ScanRules {
+            fetch_metadata: true,
+            ..ScanRules::default()
+        };
+        let (entries_meta, _, _) = scan(&dir, &rules, &HashMap::new());
+        assert!(
+            entries_meta.iter().any(|e| e.size > 0),
+            "打开 fetch_metadata 后应拿到真实文件大小"
+        );
+
         // 第二轮：全部 unchanged，不再读标签
-        let prev: HashMap<String, (u64, i64)> = entries
+        let prev: HashMap<String, (u64, i64)> = entries_meta
             .iter()
             .map(|e| (e.path_key.clone(), (e.size, e.mtime)))
             .collect();
-        let (entries2, _, stats2) = scan(&dir, &ScanRules::default(), &prev);
+        let (entries2, _, stats2) = scan(&dir, &rules, &prev);
         assert_eq!(entries2.len(), 200);
-        assert_eq!(stats2.unchanged, 200, "size+mtime 应从目录枚举可靠取得");
+        assert_eq!(stats2.unchanged, 200, "size+mtime 未变应跳过读标签");
         assert_eq!(stats2.audio, 0, "未变化不应再读标签");
 
         let _ = std::fs::remove_dir_all(dir);

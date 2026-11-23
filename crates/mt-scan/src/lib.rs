@@ -15,5 +15,5 @@ pub use nested::is_nested;
 pub use offline::{OfflineCheck, OfflineState, offline_state};
 pub use scan::{
     ScanEntry, ScanRules, ScanStats, is_cloud_placeholder, normalize_key, scan, scan_controlled,
-    scan_streaming,
+    scan_streaming, walk_index,
 };

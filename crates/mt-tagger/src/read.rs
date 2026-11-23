@@ -46,6 +46,23 @@ pub fn read_bytes(bytes: Vec<u8>) -> Result<ReadResult, ReadError> {
     into_result(tagged)
 }
 
+/// 打开（已打开的）文件并解析标签，同时给出**文件大小与修改时间**。
+///
+/// 这两个值取自**同一个已打开的句柄**：SMB 上 open 的响应里就带着大小和时间，
+/// 不必再 stat 一次——`GetFileAttributesEx` 在 SMB 上是又一次网络往返（实测约 255ms/文件）。
+pub fn read_open(file: std::fs::File) -> Result<(ReadResult, u64, i64), ReadError> {
+    let meta = file.metadata()?;
+    let size = meta.len();
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let tagged: TaggedFile = Probe::new(file).guess_file_type()?.read()?;
+    Ok((into_result(tagged)?, size, mtime))
+}
+
 fn into_result(tagged: TaggedFile) -> Result<ReadResult, ReadError> {
     let duration = tagged.properties().duration();
     let tag = tagged
