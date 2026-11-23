@@ -137,7 +137,23 @@
 .progress-head h1 { margin: 0 0 6px; font-size: var(--t-xl); letter-spacing: -.01em; }
 .progress-head .meta { font-size: var(--t-sm); color: var(--muted); }
 .big-track { height: 8px; border-radius: 999px; background: var(--track); margin-top: var(--s3); overflow: hidden; }
-.big-track > i { display: block; height: 100%; width: 64%; border-radius: 999px; background: linear-gradient(90deg, var(--primary), var(--primary)); }
+.big-track > i { display: block; height: 100%; width: 64%; border-radius: 999px; background: var(--accent); }
+/* 状态语义与左侧小条一致：完成=绿，失败=红，进行中=蓝 */
+.big-track.done > i { background: var(--success); }
+.big-track.fail > i { background: var(--danger); }
+/* total=0（还在数）：进度不确定，用流动条纹代替百分比 */
+.big-track.indeterminate > i {
+  width: 40%;
+  background: linear-gradient(90deg, transparent, var(--primary), transparent);
+  animation: mt-indeterminate 1.2s ease-in-out infinite;
+}
+@keyframes mt-indeterminate {
+  0% { transform: translateX(-60%); }
+  100% { transform: translateX(260%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .big-track.indeterminate > i { animation: none; width: 100%; opacity: 0.4; }
+}
 
 .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--s2); padding: var(--s3); }
 .stat {

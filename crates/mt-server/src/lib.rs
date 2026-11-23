@@ -2374,10 +2374,22 @@ async fn api_import_apply(
                 return;
             }
         };
-        match io::apply_import(&conn, &data_dir, music_dir.as_deref(), &req) {
+        let res = io::apply_import(
+            &conn,
+            &data_dir,
+            music_dir.as_deref(),
+            &req,
+            |done, total| {
+                ctx.progress(done as i64, total as i64);
+                !ctx.cancelled()
+            },
+        );
+        match res {
             Ok(rep) => {
                 let payload = serde_json::to_string(&rep).unwrap_or_else(|_| "{}".into());
-                ctx.finish("done", &payload);
+                // 先算状态再 move ctx（finish 取 self）
+                let status = if ctx.cancelled() { "cancelled" } else { "done" };
+                ctx.finish(status, &payload);
             }
             Err(e) => {
                 ctx.note(&e.to_string());

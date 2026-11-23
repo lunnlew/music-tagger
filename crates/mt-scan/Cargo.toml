@@ -7,5 +7,5 @@ description = "Filesystem walk, incremental scan, dirty check. spec/SPEC-m-scan.
 
 [dependencies]
 serde_json.workspace = true
-mt-core = { path = "../mt-core", version = "0.2.1" }
-mt-tagger = { path = "../mt-tagger", version = "0.2.1" }
+mt-core = { path = "../mt-core", version = "0.2.2" }
+mt-tagger = { path = "../mt-tagger", version = "0.2.2" }

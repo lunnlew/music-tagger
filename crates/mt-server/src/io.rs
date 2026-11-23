@@ -431,11 +431,13 @@ pub fn plan_import(conn: &Connection, req: &CsvImportReq) -> anyhow::Result<Impo
 }
 
 /// 执行导入：只更新已命中的曲目（action=update）；新建条目需要文件校验，暂不落库。
+/// 导入并逐行回报进度；回调返回 false 表示取消。
 pub fn apply_import(
     conn: &Connection,
     data_dir: &std::path::Path,
     music_dir: Option<&std::path::Path>,
     req: &CsvImportReq,
+    mut on_row: impl FnMut(usize, usize) -> bool,
 ) -> anyhow::Result<ImportApplyReport> {
     use mt_api::{ConfirmSourceDto, FieldChangeDto, PatchRequest};
 
@@ -446,7 +448,12 @@ pub fn apply_import(
         skipped: 0,
         errors: Vec::new(),
     };
+    let total_rows = plan.rows.len();
     for (i, row) in plan.rows.iter().enumerate() {
+        // 每行都回报一次：导入可能几千行，进度条要动
+        if !on_row(i + 1, total_rows) {
+            break;
+        }
         if row.action != "update" {
             report.skipped += 1;
             continue;

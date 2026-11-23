@@ -945,3 +945,30 @@ Object.assign(EN, {
   "更新失败": "Update failed",
   "网页版没有自动更新；桌面版才有。": "Auto-update is only available in the desktop app."
 });
+
+Object.assign(EN, {
+  "已{act}任务 #{id}": "{act} job #{id}",
+  "操作失败": "Action failed",
+  "后端不可达": "backend unreachable",
+  "没有选中的任务": "No job selected",
+  "总数待统计": "Counting…",
+  "左侧选一个任务看详情": "Pick a job on the left to see details",
+  "进行中…": "In progress…",
+  "错误": "Error",
+  "待统计": "pending",
+  "结果": "Result",
+  "暂无结果": "No result yet",
+  "耗时操作都在后台跑：进度写库、可暂停/取消，关掉页面也会继续。": "Long tasks run in the background: progress is stored, can be paused or cancelled, and keeps running after you close the page."
+});
+
+Object.assign(EN, {
+  "扫描曲库": "Scan library",
+  "批量刮削": "Batch scrape",
+  "批量应用标签": "Apply tags in bulk",
+  "复核建议": "Recheck proposals",
+  "清理回收站": "Empty trash",
+  "撤销整理": "Undo organize",
+  "指纹计算": "Fingerprint",
+  "排队中": "Queued",
+  "已暂停": "Paused"
+});
