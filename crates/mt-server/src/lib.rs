@@ -1250,15 +1250,25 @@ fn propose_one(
         }
         // 未配置 key / 网络失败等 → MB 文本搜索兜底（Review 级，不掩盖原错误）
         Err(e) => {
-            if let Some((score, props, reason)) = textsource::maybe_fallback(conn, track_id) {
-                return Ok((false, Some(score as f64), props, Some(reason)));
+            use crate::textsource::Fallback;
+            match textsource::maybe_fallback(conn, track_id) {
+                Fallback::Hit(score, props, reason) => {
+                    return Ok((false, Some(score as f64), props, Some(reason)));
+                }
+                Fallback::NoTitle => return Err(format!("{e}；曲目缺少标题，无法用文本搜索兜底")),
+                Fallback::NoHit => return Err(format!("{e}；MusicBrainz 文本搜索无结果")),
+                Fallback::Failed(err) => {
+                    return Err(format!("{e}；MusicBrainz 文本搜索失败：{err}"));
+                }
+                Fallback::Disabled => return Err(e),
             }
-            return Err(e);
         }
     };
     if hit.score < min_score {
         // 指纹置信度不够，但文本搜索也许仍能给全字段 → 兜底（Review 级）
-        if let Some((score, props, reason)) = textsource::maybe_fallback(conn, track_id) {
+        if let crate::textsource::Fallback::Hit(score, props, reason) =
+            textsource::maybe_fallback(conn, track_id)
+        {
             return Ok((false, Some(score as f64), props, Some(reason)));
         }
         return Ok((

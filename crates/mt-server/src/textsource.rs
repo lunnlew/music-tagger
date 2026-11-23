@@ -48,9 +48,23 @@ pub fn candidate_to_proposals(
     )
 }
 
-/// 文本兜底：有 title 才值得查；任何失败都吞掉（不掩盖原指纹错误）。
-/// 返回 (score=0.5, proposals, reason)，props 为空时返回 None。
-pub fn maybe_fallback(conn: &Connection, track_id: i64) -> Option<(f32, Vec<Proposal>, String)> {
+/// 文本兜底的结果：区分「命中 / 无标题 / 无结果 / 搜索失败」，便于向用户解释。
+#[derive(Debug)]
+pub enum Fallback {
+    /// 命中：score 固定 0.5（Review 级），proposals 非空
+    Hit(f32, Vec<Proposal>, String),
+    /// 关闭（MT_TEXT_FALLBACK=0）
+    Disabled,
+    /// 曲目没有标题，无法文本搜索
+    NoTitle,
+    /// 搜索成功但没有可用候选 / 与当前标签无差异
+    NoHit,
+    /// 网络/搜索错误
+    Failed(String),
+}
+
+/// 文本兜底：有 title 才值得查；失败不掩盖原指纹错误，但结果可解释。
+pub fn maybe_fallback(conn: &Connection, track_id: i64) -> Fallback {
     maybe_fallback_with(conn, track_id, |q| {
         mt_sources::MusicBrainz::default()
             .search_release(q)
@@ -65,9 +79,9 @@ pub fn maybe_fallback_with(
     search: impl FnOnce(
         &mt_sources::musicbrainz::ReleaseQuery,
     ) -> Result<Vec<mt_sources::Candidate>, String>,
-) -> Option<(f32, Vec<Proposal>, String)> {
+) -> Fallback {
     if std::env::var("MT_TEXT_FALLBACK").ok().as_deref() == Some("0") {
-        return None;
+        return Fallback::Disabled;
     }
     let (title, artist, album, year): (
         Option<String>,
@@ -82,7 +96,9 @@ pub fn maybe_fallback_with(
         )
         .unwrap_or((None, None, None, None));
 
-    let title = title.filter(|t| !t.trim().is_empty())?;
+    let Some(title) = title.filter(|t| !t.trim().is_empty()) else {
+        return Fallback::NoTitle;
+    };
     let q = mt_sources::musicbrainz::ReleaseQuery {
         title: title.clone(),
         artist: artist.clone(),
@@ -91,12 +107,15 @@ pub fn maybe_fallback_with(
         Ok(h) => h,
         Err(e) => {
             tracing::warn!(track_id, error = %e, "MB 文本兜底搜索失败");
-            return None;
+            return Fallback::Failed(e);
         }
     };
-    let cand = hits.first()?;
+    let Some(cand) = hits.first() else {
+        return Fallback::NoHit;
+    };
 
-    let props = candidate_to_proposals(
+    // 文本搜索返回的 release 名常是单曲/合集名，当作专辑建议误改代价高：只推 title/artist/year。
+    let props: Vec<Proposal> = candidate_to_proposals(
         &TextCandidate {
             release_id: &cand.release_id,
             title: &cand.title,
@@ -109,15 +128,18 @@ pub fn maybe_fallback_with(
             album: album.as_deref(),
             year,
         },
-    );
+    )
+    .into_iter()
+    .filter(|p| p.field != "album")
+    .collect();
     if props.is_empty() {
-        return None;
+        return Fallback::NoHit;
     }
     let reason = format!(
         "AcoustID 不可用，已用 MusicBrainz 文本搜索兜底（候选「{}」，待人工确认）",
         cand.title
     );
-    Some((0.5, props, reason))
+    Fallback::Hit(0.5, props, reason)
 }
 
 #[cfg(test)]
@@ -167,6 +189,30 @@ mod tests {
     }
 
     #[test]
+    fn fallback_never_suggests_album() {
+        let conf = rusqlite::Connection::open_in_memory().unwrap();
+        conf.execute_batch(
+            "CREATE TABLE tag(track_id INTEGER, title TEXT, artist TEXT, album TEXT, year INTEGER);
+             INSERT INTO tag VALUES(3, '冲开一切', 'Beyond', '黄家驹原作精选集', 1993);",
+        )
+        .unwrap();
+        let hit = mt_sources::Candidate {
+            source: Some("musicbrainz".into()),
+            release_id: "rel-3".into(),
+            title: "衝開一切".into(),
+            artist: Some("Beyond".into()),
+            year: Some(1993),
+            track_count: Some(1),
+            extra: Default::default(),
+        };
+        let out = maybe_fallback_with(&conf, 3, move |_| Ok(vec![hit]));
+        let Fallback::Hit(_, props, _) = &out else {
+            panic!("应命中: {out:?}");
+        };
+        assert!(props.iter().all(|p| p.field != "album"), "不得建议改专辑");
+    }
+
+    #[test]
     fn fallback_builds_review_proposals_from_text_hit() {
         let conf = rusqlite::Connection::open_in_memory().unwrap();
         conf.execute_batch(
@@ -186,16 +232,21 @@ mod tests {
         let out = maybe_fallback_with(&conf, 1, move |q| {
             assert_eq!(q.title, "晴天");
             Ok(vec![hit])
-        })
-        .expect("应有兜底建议");
-        assert!(out.0 < 0.85, "兜底必须是 Review 级（低于 auto 阈值）");
+        });
+        let Fallback::Hit(score, props, reason) = &out else {
+            panic!("应有兜底建议: {out:?}");
+        };
+        assert!(*score < 0.85, "兜底必须是 Review 级（低于 auto 阈值）");
         assert!(
-            out.1
+            props
                 .iter()
                 .any(|x| x.field == "artist" && x.to == "周杰伦")
         );
-        assert!(out.1.iter().any(|x| x.field == "album" && x.to == "叶惠美"));
-        assert!(out.2.contains("文本搜索兜底"));
+        assert!(
+            props.iter().all(|x| x.field != "album"),
+            "release 名不作为专辑建议"
+        );
+        assert!(reason.contains("文本搜索兜底"));
     }
 
     #[test]
@@ -207,13 +258,16 @@ mod tests {
         )
         .unwrap();
         let out = maybe_fallback_with(&conf, 2, |_| Err("offline".into()));
-        assert!(out.is_none(), "搜索失败应静默返回 None");
+        assert!(
+            matches!(out, Fallback::Failed(_)),
+            "搜索失败应返回 Failed: {out:?}"
+        );
     }
 
     #[test]
     fn fallback_returns_none_without_title() {
         // 库里没有该曲目（无 title）→ 不应触发任何网络，直接 None
         let conf = rusqlite::Connection::open_in_memory().unwrap();
-        assert!(maybe_fallback(&conf, 1).is_none());
+        assert!(matches!(maybe_fallback(&conf, 1), Fallback::NoTitle));
     }
 }
