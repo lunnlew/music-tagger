@@ -471,7 +471,17 @@ fn walk_parallel(
 
     let mut guard = shared.into_inner().unwrap_or_else(|e| e.into_inner());
     let mut files = all;
-    files.append(&mut guard.files);
+    // 主循环 break 与 worker 把本地结果并回共享之间有窗口：落在窗口里的文件没走过
+    // on_batch，只会在最后的 files 里出现。这批要补交，否则它们在遍历阶段不入库，
+    // 要等标签阶段逐条 INSERT——用户得等标签读完才看见首批曲目，进度回调也会看到 n-1 行。
+    if !guard.files.is_empty() {
+        let batch: Vec<Found> = std::mem::take(&mut guard.files);
+        let keep = on_batch(batch.as_slice());
+        files.extend(batch);
+        if !keep {
+            guard.cancelled = true;
+        }
+    }
     files.sort_by(|a, b| a.rel.cmp(&b.rel));
     guard.skipped.sort_by(|a, b| a.0.cmp(&b.0));
     WalkResult {
