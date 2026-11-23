@@ -324,11 +324,21 @@
       - 单测 `fill_with_reports_progress_and_can_cancel`
       - 容器实测：预览 ok+report；执行回 job_id；任务 done 2/2，payload 带报告
 - [x] `POST /api/import/apply`：进后台任务；client 透明轮询，调用方无需改动
+      - 补**逐行进度**：`io::apply_import` 增加进度回调（返回 false 即取消）
+      - 实测：0/0 → 1/3 → 2/3 → 3/3 → done，payload {updated:3, failed:0}
 - [x] 已经是 job 的：`/api/scan`、`/api/scrape/{batch,apply-all,recheck}`、`/api/organize/{apply,reverse}`、指纹 worker
 - [x] `POST /api/trash/purge`：改后台任务（按根回报进度、可取消）；client 透明轮询
       - 容器实测：返回 job_id=11，任务 done 2/2，payload {purged, errors}
 - [ ] `POST /api/import/mtlib`：纯 CPU/DB，暂不需要
 - [ ] `POST /api/export`：返回内容给下载，暂保持同步
 - [x] 任务中心自动刷新：有 running/queued 时每 2 秒刷新（否则后台任务等于看不见）
-- [ ] 任务中心列表本身还是设计稿半成品（`FILES: any[] = []`）：缺 kind 中文名、缺 total=0 的进行中样式
+- [x] 任务中心列表做真（2026-11-23）：
+  - 去掉演示数据（`FILES: any[] = []` 与各处 "live ? … : 演示值"），全部走真实接口
+  - kind / status 中文名映射（后端是英文标识，界面不该露出）
+  - total=0（还在数）显示**不确定进度**（流动条纹 + "进行中…"），不再画假百分比
+  - 修掉选中错位：列表用筛选后的数组，之前拿 `jobs[i]` 会选错任务
+  - 详情区显示 payload 摘要（新增/更新/已补/失败…）与错误原文
+  - 进度条语义与左侧小条统一：完成=绿、失败=红、进行中=蓝
+  - 暂停/恢复/取消按状态启用；"全部"筛选
+  - 浏览器实测：11 条真实任务、中文类型名、进度 2/2、0 页面错误
 - [ ] `POST /api/encoding/scan`：只读数据库（毫秒级），不需要

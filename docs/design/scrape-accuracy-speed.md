@@ -388,3 +388,46 @@ MB 维护窗口会整片返回 503；一次抖动不应让整批作废，也不�
 - 目录级并行度：SMB 上 4–8 线程最佳（`MT_SCAN_READ_THREADS` 可调）
 - 根目录 9.5 万子项本身是瓶颈：可以先按一级目录分片入库，再逐片深挖
 - 标签阶段可放到后台任务里跑，让「收录」和「补标签」两个进度分开显示
+
+
+## 10. 耗时任务的后台化（2026-11-23）
+
+### 为什么
+
+NAS 上一次「补封面」可能跑几分钟、一次「导入」要逐条写标签。
+同步跑在 HTTP 请求里 = 界面卡住、超时、关页面就断。
+
+### 统一做法
+
+```
+接口只回 { job_id }  →  前端轮询 /api/jobs/{id}  →  任务中心看进度/暂停/取消
+```
+
+后端：
+
+- `JobCtx`：`progress(done,total)` / `note(msg)` / `cancelled()` / `finish(status,payload)`
+- `spawn_job(st, kind, total, f)`：建 job 行 → 注册取消标志 → 起线程 → 结束自动摘除
+- `total=0` 表示「还在数」，前端显示不确定进度（流动条纹）而不是假百分比
+
+前端：
+
+- `waitJob(jobId, onProgress)`：轮询到结束、解析 payload、失败抛错
+- client 里对「返回 job_id」的接口做**透明轮询**，调用方代码不用改
+
+### 已改造
+
+| 接口 | 说明 |
+|---|---|
+| `POST /api/covers/fill` | 预览同步（毫秒级）；真跑进任务，`coversource::fill_with` 按专辑组回报进度、可取消 |
+| `POST /api/import/apply` | 进任务；`io::apply_import` 逐行回报进度、可取消 |
+| `POST /api/trash/purge` | 进任务，按根回报进度、可取消 |
+
+已经是任务：`/api/scan`、`/api/scrape/{batch,apply-all,recheck}`、`/api/organize/{apply,reverse}`、指纹 worker。
+
+不需要改：`/api/encoding/scan`（只读数据库）、`/api/import/mtlib`（纯 CPU/DB）、`/api/export`（要把内容返回给浏览器下载）。
+
+### 任务中心页面
+
+原页面混着演示数据（`FILES: any[] = []`）、列表选中还会错位。现在全部走真实接口：
+kind/status 中文名、不确定进度、payload 摘要、错误原文、状态化的操作按钮；
+有任务在跑时每 2 秒自动刷新。
