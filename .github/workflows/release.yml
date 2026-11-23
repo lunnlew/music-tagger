@@ -57,8 +57,11 @@ jobs:
 # 自检：确认前端真的编进了二进制。
       # 真实事故：0.2.2 的安装包没带 web/dist，装完启动是「找不到此 127.0.0.1 页」。
       # 放在 tauri-action 之前：坏包不发出去。
+      # 注意 --features custom-protocol：tauri 用这个 feature 区分 dev/prod
+      # （tauri/build.rs: dev = !custom-protocol），不带它资源表是空的，
+      # 自检必然失败 —— 而 tauri-action 自己构建时会带上。
       - name: build app for asset check
-        run: cargo build --release -p mt-app
+        run: cargo build --release -p mt-app --features custom-protocol
 
       - name: verify embedded frontend assets
         shell: bash

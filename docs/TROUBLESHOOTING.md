@@ -38,6 +38,27 @@ MT_CHECK_ASSETS=1 ./target/release/mt-app
 发布流水线里已经加了这一步（`release.yml` 的 `verify embedded frontend assets`），
 以后再出现「装了没页面」会在发版前就被拦下。
 
+### 构建端的关键前提：`custom-protocol` feature
+
+Tauri 靠 **tauri crate 的 `custom-protocol` feature** 区分生产和开发
+（`tauri/build.rs` 里 `dev = !custom_protocol`）。不带这个 feature 的构建**不会把
+前端编进二进制**，资源表是空的：
+
+```bash
+# 正确（等价于 tauri build / tauri-action 的行为）
+cargo build --release -p mt-app --features custom-protocol
+
+# 错误：资源表为空，装完启动 404
+cargo build --release -p mt-app
+```
+
+`crates/mt-app/Cargo.toml` 里已声明：
+
+```toml
+[features]
+custom-protocol = ["tauri/custom-protocol"]
+```
+
 **如果还是白屏**：
 
 1. 看看是不是端口被占：内嵌服务固定监听 `127.0.0.1:18081`，被别的程序占了就会
