@@ -71,6 +71,38 @@ pub use trash::{
 };
 pub use watch::{PollWatcher, WatchCfg, WatchEvent};
 
+/// 收到退出信号后置位：后台线程在循环顶部看到它就收尾退出，
+/// 而不是被进程直接杀掉（那样在途批次与 job 状态都会烂掉）。
+pub static SHUTTING_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 等待退出信号。Windows 上同时接 Ctrl-C 与 Ctrl-Break：
+/// 用 Start-Process 起在后台的服务收不到 Ctrl-C，只能靠 Ctrl-Break 通知。
+async fn shutdown_signal() {
+    #[cfg(windows)]
+    {
+        let ctrl_c = async {
+            let _ = tokio::signal::ctrl_c().await;
+        };
+        let ctrl_break = async {
+            if let Ok(mut s) = tokio::signal::windows::ctrl_break() {
+                let _ = s.recv().await;
+            }
+        };
+        tokio::select! {
+            _ = ctrl_c => {},
+            _ = ctrl_break => {},
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+fn shutting_down() -> bool {
+    SHUTTING_DOWN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub data_dir: PathBuf,
@@ -3499,9 +3531,13 @@ async fn api_cover_from_url(
     AxumPath(id): AxumPath<i64>,
     Json(req): Json<CoverFromUrlReq>,
 ) -> Response {
-    let url = req.url.trim().to_string();
+    // 允许用户/源给 http://（CAA 常见），实际下载一律走 https
+    let url = match req.url.trim() {
+        u if u.starts_with("http://") => format!("https://{}", &u["http://".len()..]),
+        u => u.to_string(),
+    };
     if !url.starts_with("https://") {
-        return api_err(StatusCode::BAD_REQUEST, 2, "只接受 https 图片地址");
+        return api_err(StatusCode::BAD_REQUEST, 2, "只接受 http(s) 图片地址");
     }
     if req.embed && st.read_only {
         return api_err(StatusCode::FORBIDDEN, 3, "只读模式不允许写入音频封面");
@@ -4029,6 +4065,10 @@ pub async fn run_server(
             };
             let mut job_id: Option<i64> = None;
             loop {
+                if shutting_down() {
+                    tracing::info!("fingerprint worker: 收到退出信号，收尾");
+                    return;
+                }
                 if !stage_allows("fp") {
                     std::thread::sleep(std::time::Duration::from_secs(5));
                     continue;
@@ -4442,6 +4482,10 @@ pub async fn run_server(
                     return;
                 }
                 loop {
+                    if shutting_down() {
+                        tracing::info!("scrape worker: 收到退出信号，收尾");
+                        return;
+                    }
                     if !stage_allows("scrape") {
                         std::thread::sleep(std::time::Duration::from_secs(3));
                         continue;
@@ -4683,7 +4727,17 @@ pub async fn run_server(
         .await
         .map_err(|e| anyhow::anyhow!("bind {addr}: {e}"))?;
     tracing::info!(%addr, "mt-server listening");
-    axum::serve(listener, app).await?;
+    // 收到 Ctrl-C / SIGTERM 时停止接收新连接，让在途请求收尾，
+    // 并通知后台线程退出。之前直接 .await，进程被硬杀，
+    // 尾部日志与在途批次全丢（事后无法判断死在哪一步）。
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async {
+            shutdown_signal().await;
+            tracing::info!("收到退出信号，开始优雅关闭");
+            SHUTTING_DOWN.store(true, std::sync::atomic::Ordering::Relaxed);
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        })
+        .await?;
     Ok(())
 }
 

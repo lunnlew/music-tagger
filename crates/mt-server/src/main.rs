@@ -102,7 +102,12 @@ fn guard_single_instance(data_dir: &std::path::Path) -> anyhow::Result<()> {
             .ok();
         // 只有「锁新鲜」且「那个 PID 真的还活着」才算被占用。
         // 只看 mtime 会让崩溃后的重启被挡 90 秒，这正是最需要立刻重启的时候。
-        if fresh && pid.map(pid_alive).unwrap_or(true) {
+        //
+        // 特例：pid 等于自己时一定不是「另一个实例」——同一命名空间里活进程 pid 唯一。
+        // 容器重启就是这种情形：旧容器的 pid=1 与本次进程的 pid=1 相同，
+        // 若按「pid 活着」判断会把正常重启永久挡住，只能手删锁文件。
+        let same_pid = pid == Some(std::process::id());
+        if fresh && !same_pid && pid.map(pid_alive).unwrap_or(true) {
             anyhow::bail!(
                 "数据目录 {} 已被另一个实例占用（pid={}）。同一目录只能跑一个服务；\
                  确认没有其它 mt-server 在运行时，删除 {} 后重试。",
@@ -138,14 +143,16 @@ async fn main() -> anyhow::Result<()> {
 
     // 统一日志：同时写 stdout 与 data/logs（按天滚动），便于事后查真实日志。
     // 必须在 parse 之后初始化：需要知道 data 目录。
+    // guard 必须活到 main 结束：不再 mem::forget，改成显式 drop + 冲刷，
+    // 否则进程退出时最后几条日志（往往就是死因）会丢在缓冲里。
+    let log_guard;
     {
         use tracing_subscriber::fmt::writer::MakeWriterExt;
         let log_dir = cli.data.join("logs");
         let _ = std::fs::create_dir_all(&log_dir);
         let file = tracing_appender::rolling::daily(&log_dir, "mt-server.log");
         let (nb, guard) = tracing_appender::non_blocking(file);
-        // guard 必须活到进程结束，否则尾部日志会丢
-        std::mem::forget(guard);
+        log_guard = guard;
         let writer = std::io::stdout.and(nb);
         let filter = tracing_subscriber::EnvFilter::try_from_default_env()
             .unwrap_or_else(|_| "mt_server=info,tower_http=info".into());
@@ -159,5 +166,9 @@ async fn main() -> anyhow::Result<()> {
         return probe(&cli.bind);
     }
     let addr: SocketAddr = cli.bind.parse()?;
-    mt_server::run_server(addr, cli.data, cli.music, cli.read_only, cli.dist).await
+    let res = mt_server::run_server(addr, cli.data, cli.music, cli.read_only, cli.dist).await;
+    // 退出前把非阻塞日志写入器里剩下的内容刷出去
+    drop(log_guard);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    res
 }
