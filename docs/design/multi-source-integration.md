@@ -412,6 +412,31 @@ Discogs 之前只用了 `cover_image` 这个**小缩略图**字段，大图白�
 primary 592×600，排序后 primary 在最前。中文专辑 Discogs 覆盖仍差（`乐与怒` 搜不到），
 所以这条源主要补西方专辑。
 
+### 8.14 端到端冒烟进 CI（2026-11-23）
+
+之前 `web/scripts/*.mjs` 那堆检查脚本只在本机跑（依赖 `target/cov-music` 这份真实库副本），
+CI 里没有 UI 回归网 —— 改封面/列表这类改动只能靠人眼。
+
+现在有了确定性冒烟：
+
+- `fixtures/audio/`：4 个 ffmpeg 生成的 1 秒静音，共 ~23KB
+  （alpha01.flac / alpha02.flac 同专辑、beta01.mp3、gamma01.m4a → 3 张专辑、3 种容器）
+- `web/scripts/ci-smoke.mjs`：16 项断言，**全程不联网**
+  （封面用本地 1x1 PNG 上传，不走 CAA/iTunes/Discogs）
+  - 建库 → 扫描 → 4 首 / 3 张专辑
+  - 上传封面 → 列表 `has_cover` → 封面接口 `image/*` + `immutable` 缓存
+  - `no_cover` 计数 -1（**轮询等 3 秒 TTL**，顺带验证「3 秒内可见」这个承诺）
+  - `smart=no_cover` 排除该曲 → 删除封面 → 计数复原
+  - 浏览器打开列表：行数 ≥4、无 JS 错误
+- CI 挂在已有的 `docker` 任务后面（它本来就构建镜像），只多装 chromium + 跑一次冒烟
+
+踩到的两个坑（都是脚本写错，不是产品问题）：
+1. 上传封面是 `POST /api/tracks/{id}/cover`，不是 PUT（PUT 会 405）
+2. `counts` 有 3 秒 TTL 缓存，上传后立刻读会看到旧值 —— 必须轮询
+
+> 依赖外网的脚本（`fill-ui-check`、`dg-ui-check` 等）仍然只在本机跑，
+> 因为它们要打 CAA/iTunes/Discogs，放 CI 会因限流和抖动变红。
+
 ### 8.9 仍然没做
 
 - 封面**自动**应用：现在列表出来后需用户点一下（符合「写操作要显式确认」的约定）；

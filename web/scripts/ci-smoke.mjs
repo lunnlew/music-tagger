@@ -20,6 +20,18 @@ const H = { cookie, "content-type": "application/json", origin: B };
 const get = (p) => fetch(B + p, { headers: H });
 const jget = (p) => get(p).then((r) => r.json());
 
+// counts 有 3 秒 TTL 缓存（设计如此），写入后要轮询等它可见
+async function waitCounts(libId, want, timeoutMs = 8000) {
+  const t0 = Date.now();
+  let last = null;
+  while (Date.now() - t0 < timeoutMs) {
+    last = await jget(`/api/libraries/${libId}/counts`);
+    if (want(last)) return { ok: true, value: last, ms: Date.now() - t0 };
+    await new Promise((r) => setTimeout(r, 400));
+  }
+  return { ok: false, value: last, ms: Date.now() - t0 };
+}
+
 // 1) 库：服务端不会自动登记，冒烟自己建一个（CI 里 /music 指向 fixtures）
 const listOf = (x) => (Array.isArray(x) ? x : x.items || x.libraries || []);
 let libs = listOf(await jget("/api/libraries"));
@@ -68,7 +80,7 @@ const png = Buffer.from(
 );
 const t0 = tracks[0];
 const put = await fetch(B + `/api/tracks/${t0.id}/cover`, {
-  method: "PUT",
+  method: "POST",
   headers: { cookie, "content-type": "image/png", origin: B },
   body: png,
 });
@@ -85,8 +97,12 @@ check(cov.ok && (cov.headers.get("content-type") || "").startsWith("image/"), "�
 check(cc.includes("immutable"), "封面响应带 immutable 缓存", cc);
 
 // 6) 缺封面计数应减 1
-const counts1 = await jget(`/api/libraries/${lib.id}/counts`);
-check(counts1.no_cover === counts0.no_cover - 1, "缺封面计数 -1", `${counts0.no_cover} -> ${counts1.no_cover}`);
+const c1 = await waitCounts(lib.id, (c) => c.no_cover === counts0.no_cover - 1);
+check(
+  c1.ok,
+  "缺封面计数 -1（3 秒缓存内可见）",
+  `${counts0.no_cover} -> ${c1.value?.no_cover}，用时 ${c1.ms}ms`,
+);
 
 // 7) smart=no_cover 过滤不再包含该曲
 const filtered = await jget(`/api/tracks?library_id=${lib.id}&smart=no_cover&limit=50`);
@@ -96,8 +112,8 @@ check(!inFiltered, "「缺封面」筛选已排除该曲");
 // 8) 删除封面后计数复原
 const del = await fetch(B + `/api/tracks/${t0.id}/cover`, { method: "DELETE", headers: H });
 check(del.ok, "删除封面成功", `HTTP ${del.status}`);
-const counts2 = await jget(`/api/libraries/${lib.id}/counts`);
-check(counts2.no_cover === counts0.no_cover, "缺封面计数复原", `no_cover=${counts2.no_cover}`);
+const c2 = await waitCounts(lib.id, (c) => c.no_cover === counts0.no_cover);
+check(c2.ok, "缺封面计数复原", `no_cover=${c2.value?.no_cover}，用时 ${c2.ms}ms`);
 
 // 9) 浏览器里列表能渲染（占位/缩略图都算通过）
 const browser = await chromium.launch();
@@ -116,7 +132,8 @@ for (const b of await page.$$("button")) {
 await page.waitForTimeout(2000);
 await page.goto(B + "/library", { waitUntil: "networkidle" });
 await page.waitForTimeout(2000);
-const rows = await page.locator("tbody tr").count();
+// 行内封面槽位（有图或占位）数量 = 渲染出的曲目行数
+const rows = await page.locator(".row-cover, .row-cover-none").count();
 check(rows >= 4, "列表渲染出曲目行", `${rows} 行`);
 check(errs.length === 0, "页面无 JS 错误", errs.slice(0, 2).join(" | "));
 await browser.close();

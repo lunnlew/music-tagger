@@ -122,3 +122,38 @@ jobs:
           done
           docker logs mt
           exit 1
+
+      # 端到端冒烟：用 fixtures/audio 里 4 个极小音频（共 ~23KB），
+      # 覆盖「扫描 → 列表 → 上传封面 → 缩略图/缓存 → 缺封面计数 → 删除 → 浏览器渲染」。
+      # 全程不联网（封面用本地 1x1 PNG），所以不会因外部源抖动而红。
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: 安装依赖与 chromium
+        working-directory: web
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: 构建前端
+        working-directory: web
+        run: npm run build
+      - name: 端到端冒烟
+        run: |
+          DATA=$(mktemp -d)
+          docker rm -f mt-ci 2>/dev/null || true
+          docker run -d --name mt-ci -p 8092:8080 \
+            -v "$DATA:/data" \
+            -v "$PWD/fixtures/audio:/music:ro" \
+            -v "$PWD/web/dist:/app/web/dist:ro" \
+            -e MT_PASSWORD=music music-shelf:ci
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8092/healthz | grep -q '"ok":true'; then break; fi
+            sleep 2
+          done
+          docker logs mt-ci | tail -5
+          BASE=http://127.0.0.1:8092 MT_PASSWORD=music node web/scripts/ci-smoke.mjs
+      - name: 失败时导出容器日志
+        if: failure()
+        run: docker logs mt-ci || true
