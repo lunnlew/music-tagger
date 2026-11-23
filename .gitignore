@@ -31,7 +31,8 @@ Thumbs.db
 .vscode/
 
 research/
-design/
+# 只忽略仓库根的 UI 设计工作台；docs/design/ 是正式设计文档，必须入库
+/design/
 # Tauri 生成物
 crates/mt-app/gen/
 web/.tmp/

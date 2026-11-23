@@ -1,0 +1,172 @@
+# 多数据源集成接入 · 评估与设计
+
+Status: proposal · 2026-11-23 · 对应 SPEC-m-sources（draft）
+
+## TL;DR
+
+- **现状**：已接 MusicBrainz（录音/发行）、AcoustID（指纹）、本地 `.nfo` / `.mt.json`；提案模型 `Proposal{field, from, to, source}` 是**单源**的，无融合、无封面、无健康/熔断实现。
+- **建议路径**：先做 M1（trait 抽象 + 注册表 + 健康，纯重构不改行为）→ M2（Cover Art Archive + Deezer + iTunes，三者都**不需要 key**，中文/华语覆盖好，立刻可交付）→ M3（Discogs / TheAudioDB 需要 token，做增强）→ M4（声明式插件 / WASM / keyring）。
+- **明确不接**：网易云音乐、QQ 音乐（无官方公开 API、ToS 风险）；Last.fm（商用条款限制，价值主要在标签而非结构化字段）。
+
+## 1. 现状盘点（代码级）
+
+| 能力 | 现状 | 位置 | 缺口 |
+|---|---|---|---|
+| MB 录音查询（指纹→recording） | 已实现：UA、1100ms 串行、preference 30 天缓存 | `crates/mt-server/src/musicbrainz.rs` | 与 mt-sources 的 MB 客户端重复 |
+| MB 发行搜索（标题+艺术家） | 已实现：1 rps、内存 TTL 1h | `crates/mt-sources/src/musicbrainz.rs` | 未接入主流程（只给 Candidate） |
+| AcoustID | 已实现：key 配置、POST 查询、结果缓存 | `crates/mt-server/src/acoustid.rs` | 限流靠全局串行，无 per-source |
+| 本地来源 | `.nfo`、`.mt.json` | `crates/mt-sources/src/nfo.rs` | 无候选/融合概念 |
+| 提案 | `Proposal{field,from,to,source}`，单源 | `mt-server/musicbrainz.rs` | 多源冲突无表达、无置信度 |
+| 配置 | preference 表（`acoustid.enabled/key`）+ `GET/PUT /api/sources` 开关 | `lib.rs`、`SettingsSourcesPage.tsx` | 无优先级、无 key 管理、无测试连接 |
+| 批量刮削 | `scrape-recheck` 后台 worker，逐曲 proposal | `lib.rs`（job） | 单源串行，无分源重试/降权 |
+| 健康/降权/熔断 | SPEC 要求 ≥5 次失败标记 | 未实现 | 需要 per-source 状态机 |
+| 封面 | 已支持「封面写回音频内嵌」 | 前端/写入链路 | 无封面来源（CAA/Deezer/iTunes） |
+
+## 2. 候选数据源评估矩阵
+
+| 源 | 类型 | 认证 | 限流 | 华语/中文覆盖 | 封面 | 合规与稳定性 | 建议 |
+|---|---|---|---|---|---|---|---|
+| MusicBrainz | 元数据（发行/录音） | 无 key，**必须带 UA 联系方式** | 1 req/s 强制 | 一般（华语条目少但结构化好） | 无（用 CAA） | 开源、稳定、需守 UA/限速 | **核心（已有）** |
+| Cover Art Archive | 封面 | 无 key（跟随 MB release id） | 宽松 | 跟随 MB | ✅ 500/1200px | 开源项目 | **M2 必接** |
+| AcoustID | 指纹→录音 | 免费 key | ~3 req/s | 不适用（按指纹） | 无 | 开源 | 已有 |
+| Deezer API | 元数据+封面 | 无 key | ~50 req / 5 s | **较好**（华语曲库较全） | ✅ 500px | 公开 API，商用需确认条款 | **M2 推荐** |
+| iTunes Search API | 元数据+封面 | 无 key | 约 20 req/min（经验值） | **最好**（中文曲库最全） | ✅ 600px | 公开 API；仅搜索用途 | **M2 推荐** |
+| Discogs | 发行/厂牌/封面 | token（个人） | 25 rpm 匿名 / 60 rpm 认证 | 一般 | ✅ 质量高 | ToS 限制批量抓取；商用需许可 | M3 可选增强 |
+| TheAudioDB | 元数据+艺人图 | 免费 key（test key 可用） | 宽松 | 弱 | ✅ | 免费层稳定 | M3 可选 |
+| Last.fm | 标签/艺人画像 | api key | 5 rps | 一般 | 无 | 商用受限 | 不接（v1） |
+| 网易云音乐 / QQ 音乐 | 元数据+封面 | 无官方公开 API | — | 极好 | ✅ | **无授权接口，法务风险** | **不接** |
+| 本地 .nfo / .mt.json | 元数据 | 无 | — | 按用户文件 | 用户自带 | 无 | 已有 |
+
+**结论**：M2 的三个零 key 源（CAA / Deezer / iTunes）即可把「封面 + 中文标题/艺人/专辑」补齐，且不引入凭据与合规负担；Discogs/TheAudioDB 作为 key 增强留 M3。
+
+## 3. 架构设计
+
+### 3.1 统一抽象（mt-sources 新增 `provider.rs`）
+
+```rust
+pub enum SourceKind { Metadata, Cover, Fingerprint }
+
+pub struct SourceDescriptor {
+    pub id: &'static str,          // "musicbrainz" | "coverart" | "deezer" | "itunes" | "discogs"
+    pub name: &'static str,
+    pub kind: SourceKind,
+    pub requires_key: bool,
+    pub rate_per_sec: f64,         // 0 = 不限
+    pub homepage: &'static str,
+}
+
+pub struct SearchQuery {
+    pub title: String,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub year: Option<i32>,
+    pub duration_ms: Option<u64>,
+    pub isrc: Option<String>,
+}
+
+pub struct SourceCandidate {
+    pub source_id: String,
+    pub external_id: String,       // MB release id / deezer id / itunes trackId
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub year: Option<i32>,
+    pub track_count: Option<u32>,
+    pub isrc: Option<String>,
+    pub cover_urls: Vec<(String, u32)>, // (url, 边长)
+    pub score_hint: f32,           // 源自评分（≤0.05 影响，见 SPEC §22.6）
+    pub raw: serde_json::Value,    // 原始片段，调试用
+}
+
+pub trait MetadataSource: Send + Sync {
+    fn descriptor(&self) -> &SourceDescriptor;
+    fn enabled(&self) -> bool;
+    fn search(&self, q: &SearchQuery) -> Result<Vec<SourceCandidate>, SourceError>;
+    /// 无 key/未启用时返回明确原因
+    fn unavailable_reason(&self) -> Option<String>;
+}
+```
+
+**约束**：所有 HTTP 仍由宿主代理（`HttpGet`）；provider 只做「请求描述 + 解析」，不碰文件系统、不持 DB 句柄（缓存由宿主注入 `&dyn SourceCache`）。
+
+### 3.2 注册表与健康
+
+```rust
+pub struct SourceRegistry {
+    sources: Vec<Box<dyn MetadataSource>>,
+    health: HashMap<String, Health>,   // 连续失败计数、熔断截止时间
+}
+pub struct Health { pub consecutive_failures: u32, pub open_until: Option<Instant>, pub last_error: Option<String> }
+```
+
+- 失败 ≥5 次 → `degraded`（仍可手动重试），指数退避（30s→5min→30min），成功清零。
+- `health()` 暴露给 API 与设置页状态点。
+
+### 3.3 融合层（mt-server 新增 `fuse.rs`）
+
+输入：`Vec<SourceCandidate>` + 当前标签 → 输出：`FusedProposal`
+
+```rust
+pub struct FusedProposal {
+    pub field: String,             // title/artist/album/year/track_no...
+    pub value: String,             // 加权胜出值
+    pub from: Option<String>,
+    pub alternatives: Vec<(String, String)>, // (source_id, value)：不同源的不同值
+    pub sources: Vec<String>,      // 支持该值的源
+    pub confidence: f32,           // 0..1
+}
+```
+
+融合规则（可解释、可测试）：
+1. 每个源一个基础权重（MB 0.50、Discogs 0.45、Deezer 0.35、iTunes 0.35、CAA 封面专用）。
+2. 字段值归一化（简体、去空白、大小写）后分组；组权重 = Σ 源权重 × 源内置信度。
+3. **多数一致加成**：同一归一化值 ≥2 个源支持 → ×1.25（封顶 1.0）。
+4. 与当前标签一致的不产生 proposal（现有语义保留）。
+5. 阈值：`confidence ≥ 0.6` 才进「待确认」；低于阈值进「候选」区（只展示不采纳）。
+6. 冲突展示：同一字段不同值都保留在 `alternatives`，UI 让用户按源采纳。
+
+### 3.4 缓存 / 限流 / 凭据
+
+- **限流**：`mt-sources/src/rate.rs` 已有 `RateLimiter`，改为 `RateLimiter::per_source(f64)` 单例表；AcoustID 的全局串行改成 per-source。
+- **缓存两级**：内存 `TtlCache`（热查询）+ preference 表 JSON（跨重启，key 形如 `src.<source>.<query_hash>`）；TTL 按源：MB 30 天、Deezer/iTunes 7 天、Discogs 14 天、CAA 图片 30 天。
+- **凭据**：`CredentialStore` trait；v1 沿用 preference（现状），M3 迁 `keyring`（Windows Credential Manager / macOS Keychain / Linux Secret Service）；日志永不打印 key，UI 只显示 `key_hint`（现有 acoustid 已这样做）。
+- **配置**：`GET /api/sources` 返回 descriptor + enabled + requires_key + health；`PUT /api/sources` 保存启用与优先级（`src.priority`）；`PUT /api/sources/{id}/credentials`；`POST /api/sources/{id}/test`。
+
+### 3.5 任务与 API 变更
+
+- 批量 `scrape-recheck`：逐 track × 逐 enabled 源（受限流），结果落 `scrape_proposal.payload`，扩展为：
+  ```json
+  { "proposals": [...], "sources": [{"id":"musicbrainz","score":0.93,"external_id":"..."}] }
+  ```
+- 新增 `GET /api/tracks/{id}/candidates`：实时多源候选（进入单曲页「匹配」时按需拉取）。
+- 现有单源字段：`Proposal` 继续兼容（source 字段保留，新增 confidence 可选）。
+
+### 3.6 UI（settings-sources 改造）
+
+- 源卡片列表：图标、名称、状态点（绿/黄/红）、启用开关、是否需要 key（已配置显示 key_hint + 清除按钮）、优先级 ↑↓、测试连接、失败原因。
+- 单曲页匹配候选：每行显示源徽章（`MB` `DZ` `iT` `DC`）+ 置信度；可「按源采纳」或「全部采纳」；冲突字段展开 alternatives。
+- 空库/未配置时引导：先开零 key 源（MB/CAA/Deezer/iTunes）即可用。
+
+## 4. 实施路线
+
+| 里程碑 | 内容 | 验收 |
+|---|---|---|
+| **M1（1–2 天）** | `provider.rs` trait + registry + health；MB/AcoustID 适配；`/api/sources` 扩展字段；行为不变 | 现有 81 测试全绿；设置页显示健康状态；手动测试连接可用 |
+| **M2（2–3 天）** | CAA / Deezer / iTunes 适配器（零 key）；封面下载 + 写回（复用现有写回链路）；多源候选 API + UI 徽章 | 真实 NAS 数据上出现 Deezer/iTunes 候选与封面；下载图片校验尺寸/格式 |
+| **M3（3–5 天）** | Discogs（token）/ TheAudioDB（key）；凭据 UI；优先级排序；融合投票 + 冲突展示 + 阈值分源 | 多源冲突能正确展示；阈值可调；key 不明文日志 |
+| **M4（可选）** | YAML 声明式插件、wasmtime 沙箱、keyring | SPEC §22 全部验收项 |
+
+## 5. 风险与合规
+
+- **MusicBrainz**：UA 必须带联系邮箱（现用 `admin@example.invalid` 占位，发布前需改真实地址）；1 rps 强限速写入队列，违反会封 IP。
+- **Discogs**：ToS 明确限制批量抓取频率与再分发；默认关闭，仅用户显式启用；商用需单独许可。
+- **封面版权**：图片仅用于用户本地文件的展示/嵌入，不二次分发；iTunes/Deezer 图片直链可能随 CDN 变化，需缓存失败回退。
+- **网易云/QQ**：无官方 API，第三方逆向接口违反 ToS 且不稳定 → 不接。
+- **隐私**：key 明文存 preference 仅是过渡；M3 迁钥匙串；`/api/sources` 永不回显完整 key。
+
+## 6. 结论
+
+1. **先做 M1 抽象**：现在 MB 在 mt-sources 与 mt-server 两处重复实现，且 Proposal 单源；不抽象直接加源会失控。
+2. **M2 是性价比最高的一步**：CAA+Deezer+iTunes 零 key、覆盖中文、提供封面，一周内可显著提升真实可用性。
+3. **Discogs/TheAudioDB 作为可选增强**，不阻塞主线；插件/WASM 留 M4。
+4. 合规底线：不接无授权 API；MB 限速与 UA 必须保真。

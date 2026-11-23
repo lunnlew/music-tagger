@@ -1,0 +1,208 @@
+# 刮削准确率评估 · 速度与准确的平衡
+
+Status: assessed + exploration · 2026-11-23
+
+## 1. 结论摘要
+
+- **准确率现状达标**：golden v1 门禁 auto recall 1.000、0 failures（15 张：train 12 / holdout 3）；新增阈值扫描显示 auto 阈值 0.60–0.90 全部命中正确候选（precision 1.000），**0.92 处是悬崖**（得分集中 0.90±）。
+- **速度瓶颈不在打分，在网络环节**：逐曲串行（fpcalc + AcoustID + MB 1.1 s 限速），同专辑 13 首 ≈ 13 个 MB 请求。
+- **准确率覆盖缺口**：AcoustID 未配 key 时 `propose_one` 直接不可用（无任何建议），文本兜底未接入。
+- **平衡策略（按性价比排序）**：① 无 key 文本兜底（覆盖）→ ② 专辑级聚合 + 并行（速度）→ ③ 按源分档阈值（准确×速度，scan 工具支撑调参）→ ④ 扩容 golden 验证 0.90–0.95 区间。
+
+## 2. 准确率现状（代码 + 数据）
+
+### 2.1 双阈值决策（两条独立的「准」闸门）
+
+| 层级 | 位置 | 阈值 | 语义 |
+|---|---|---|---|
+| AcoustID 置信度 | `propose_one` → `scrape_min_score()` | 0.95（env 可调，批量 0.85） | 指纹命中分，低于则不出建议 |
+| 专辑匹配 | `mt_core::decide` | auto ≥ 0.80 / review ≥ 0.50 / margin 0.05 | 候选集合上选 release |
+
+- 门禁（CI 每跑）：`mt-eval gate`，train recall ≥ 0.95 且 failures == 0 → **当前全绿**。
+- 新增 `mt-eval scan`（本次交付的探索工具）：对 auto 阈值 0.60→0.98 输出 auto 数量/命中/错判/漏自动/precision，把「阈值 ↔ 自动化率（速度）↔ 误判（准确）」变成可查曲线。
+
+### 2.2 扫描结果（train 14 张 auto 期望）
+
+```
+min_auto  auto   hit  wrong  missed  precision
+  0.60     14    14    0      0       1.000
+  0.80     14    14    0      0       1.000   ← 当前 decide 默认
+  0.90     14    14    0      0       1.000
+  0.92      1     1    0     13       1.000   ← 悬崖：其余 13 张得分 < 0.92
+```
+
+- 0.60–0.90 全部自动命中、零错判 → **当前打分质量高、余量大**，阈值往 0.90 方向调也不会损失 precision。
+- 0.92 悬崖与「golden 仅 15 张」有关：样本太小，0.90–0.95 区间未覆盖，需按 README 待办扩容到 300 张再精调。
+- 结论：**准确率不是拦路虎；拦路的是覆盖（无 key）与速度（串行网络）**。
+
+## 3. 速度现状（链路逐环）
+
+| 环节 | 单曲成本 | 说明 |
+|---|---|---|
+| 指纹计算 fpcalc | ~0.5–2 s | 现场重跑（无 key 时白跑） |
+| AcoustID lookup | ≤ 20 s（超时上限），通常 1–3 s | 需要 key；结果按 fp_hash 缓存（`cache_usable`） |
+| MB recording | 1.1 s（全局串行 throttle） | 30 天缓存；同曲二次命中免请求 |
+| 批量 `propose_one` | 逐曲串行 | `api_scrape_batch` 上限 10；`scrape-recheck` 同样逐曲 |
+
+13 首专辑全量刮削估算：13×(fpcalc + AcoustID) + 13×1.1 s MB ≈ **30–50 s**；二次刮削因缓存 ≈ 0（除非指纹变化）。
+
+## 4. 兼顾速度与准确的方案（按性价比排序）
+
+### A. 无 key 文本兜底（覆盖优先；也提升准确）
+- `propose_one` 目前只有 AcoustID→MB recording 一条路；无 key 直接 `Err("没有配置 AcoustID API key")`。
+- 复用 `mt-sources::musicbrainz::search_release`（发行搜索，**不需要 key**，1 rps 已内置）：
+  - AcoustID 无 key 或 fingerprint 无命中 → 按 title+artist 做 MB 发行搜索，构造候选；
+  - 文本命中 **只能判 Review**（不进 Auto），把「有建议」保底，同时不降准确。
+- 验收：无 key 环境下 13 首全部产出建议（Review 级），有 key 环境行为不变。
+
+### B. 专辑级聚合 + 并行（速度优先）
+- 同专辑 N 曲只发 **1 次** MB release/recording 查询（按 album+artist 聚合，结果映射到各曲）→ 请求数 N → 1。
+- AcoustID 与 MB 是不同服务端点，可并行（各自限速器独立）；批量任务内按专辑并行度 ≤ 2。
+- 预估：13 首专辑从 30–50 s → **约 5–10 s**。
+
+### C. 阈值分档（准确 × 速度 显式调优）
+- 把「自动采纳」阈值按证据强度分档，而非一刀切：
+  - 指纹命中（AcoustID score ≥ 0.85 + MB 确认）→ auto
+  - 仅文本命中 → review
+  - `mt-eval scan` 提供回归工具：改档后立刻看到 auto 数 / precision / 错判变化。
+- current decide 0.80 保守；指纹路径可放宽 auto 阈值提速度，文本路径只走 review。
+
+### D. 扩容 golden（让 2 与 3 的结论站得住）
+- README 待办：300 张（known-good ≥ 120，ambiguous 边界 ≥ 20）；重点覆盖中文老歌、港台冷门、多碟。
+- 每补 20–40 张跑一次 `mt-eval scan` 记录曲线，纳入 `target/eval/scan.json` 基线。
+
+## 5. 风险
+
+- MB 文本兜底会放大 MB 流量：必须保持强 1 rps + 结果缓存；错误率高的查询（无结果）也要短缓存防风暴。
+- AcoustID 无 key 时 `fpcalc` 白跑：无 key 环境应跳过指纹计算，直接走文本。
+- 阈值放太宽的真实代价是「自动写错标签」——写回有版本记录与回收，可逆，但仍优先保守。
+
+## 6. 下一步（实施顺序）
+
+1. **A（半天）**：AcoustID 无 key / 无命中 → MB 发行搜索兜底（Review 级）。本机 e2e 数据验证「无 key 也有建议」。
+2. **B（1 天）**：批量刮削按专辑聚合 + MB/AcoustID 并行。
+3. **C（半天 + 调参）**：阈值分档上「指纹 auto / 文本 review」，`scan` 回归。
+4. **D（持续）**：补齐 golden，滚动校准。
+
+## 7. 交付物
+
+- `mt-eval scan` 子命令（本次新增）：阈值扫描表 + `target/eval/scan.json`。
+- 本文档（评估结论与路线）。
+## 8. SMB/NAS 效率（实测）
+
+### 8.1 瓶颈定位（代码级 + 微基准）
+
+真实数据源 \\192.168.3.10\usbshare1\backup-20261121\music（只读，SMB）：
+- 目录枚举：jwalk 并行，约 5 ms/文件（便宜）；
+- **stat 一次 ≈ 69 ms**（串行）、open+读标签 ≈ 86 ms —— 每文件两次 SMB 往返，是主要瓶颈；
+- 旧实现：阶段 1 串行 stat、阶段 2（jwalk 内）串行读标签 → 每文件 ≈ 155 ms。
+
+### 8.2 改动（mt-scan 两阶段重构）
+
+1. 阶段 1 只做 jwalk 并行遍历收集候选（不做任何 per-file I/O）；
+2. 阶段 2 用线程池（默认 8，可用 MT_SCAN_READ_THREADS 覆盖）并行执行
+   stat → 判变（size+mtime，命中跳过读标签）→ 读标签；
+3. 结果按遍历顺序填回，语义与测试保持不变（mt-scan 16 测试通过）。
+
+### 8.3 真实 NAS 实测（Beyond 专辑集 121 文件 / 75 音频）
+
+| 场景 | 耗时 | 加速 |
+|---|---|---|
+| 旧串行（threads=1） | 27.9 s | 1× |
+| 4 线程 | 5.4 s | 5.2× |
+| 8 线程 | 3.1 s | 9.0× |
+| 二次扫描（size+mtime 全命中，跳过读标签） | **41 ms** | ~680× |
+
+- 结果一致性：三次扫描均 files=121 audio=75 skipped=46 failed=0。
+- 全库约 9.5 万个文件：串行 ≈ 6 小时 → 8 线程 ≈ 40 分钟（仍未与 NAS 带宽解耦，见下）。
+
+### 8.4 还能做什么（SMB 专项）
+
+- 刮削阶段：同专辑 N 首的 MB 查询聚合为 1 次（网络限速而非文件 I/O 主导后，刮削将成下一瓶颈）；
+- 指纹（fpcalc）：整个文件读取在 SMB 上很贵，仅对需要刮削的曲目按需计算，并控制并发（2–4）；
+- 依赖网络盘符映射（本机 Z: = usbshare1）即可用 mt-eval scan-dir 复测：
+  `MT_SCAN_READ_THREADS=8 target/debug/mt-eval scan-dir --dir "Z:\backup-20261121\music\Beyond"`
+
+## 9. 路线 A 已落地：无 key 文本兜底（2026-11-23）
+
+### 9.1 改动
+
+- 新增 `crates/mt-server/src/textsource.rs`：AcoustID 不可用时用 MusicBrainz
+  发行搜索（不需要 key）按 title+artist 兜底。
+- 结果类型 `Fallback`：`Hit / Disabled / NoTitle / NoHit / Failed`，
+  失败原因直接拼进 API 的 `reason`，不再出现「只说不可用」的误导提示。
+- **命中固定 score = 0.5**（低于 auto 阈值 0.80）→ 永远只会进「待确认」，
+  不会自动写标签，准确率不受影响。
+- 不推 `album` 建议：release 搜索返回的名字常是单曲/合集名，误改代价高。
+- `MT_TEXT_FALLBACK=0` 可关闭。
+
+### 9.2 验证（无 key 容器，真实 8089 服务）
+
+| 曲目 | 结果 |
+|---|---|
+| track 6（冲开一切） | 命中 MB 候选「衝開一切」→ 1 条 title 建议（Review） |
+| track 3 / 11 | `MusicBrainz 文本搜索无结果`（真实：MB 无对应发行） |
+| track 4（交织千个心） | `MusicBrainz 文本搜索失败：... status code 503`（MB 真返回 503） |
+
+- 语义正确性：命中项 score=0.5、`ok=false`，不会被自动采纳。
+- 单测 6 个：命中 / 无标题 / 无结果 / 搜索失败 / album 过滤 / 一致时不产建议。
+
+### 9.3 仍待解决
+
+- MB 503 是外部限流：兜底失败时用户看到真实原因（已达成），但**没有重试**。
+  下一步可加「失败短退避 + 下次扫描重试」，避免一次抖动就放弃。
+- 文本兜底只覆盖 title/artist/year；专辑与曲序仍需 AcoustID 路径或人工。
+- 速度：兜底同样受 MB 1 rps 限制，批量时与指纹路径串行；路线 B（专辑聚合）
+  落地后应一起考虑。
+
+## 10. 路线 B 已落地：专辑级查询缓存 + 瞬时错误退避（2026-11-23）
+
+### 10.1 专辑级缓存（`crates/mt-server/src/albumsource.rs`）
+
+`album` / `year` / `artist` 是**专辑级**字段：整张专辑只需一次 MB 发行查询。
+
+- `lookup_with(conn, album, artist, search)`：先查 preference 缓存
+  （键 `mb.release.<fnv>`，30 天），未命中才 `search` 并回写。
+- 键做了归一化（小写、去空格标点），所以「乐与怒」「 乐与怒 」「beyond/"
+  Beyond」都命中同一缓存。
+- 只补**缺失**的专辑名：已有专辑名时不建议改（发行名可能是单曲/合集）。
+- `propose_one` 包装为 `propose_one_core` + `album_level_proposals`，
+  曲目级建议优先，专辑级只补空缺字段（按 field 去重）。
+
+净效果：13 首专辑的专辑级查询从最多 13 次降到 **1 次**（其余命中缓存）。
+
+### 10.2 瞬时错误退避 + 全局冷却（`crates/mt-sources/src/retry.rs`）
+
+MB 维护窗口会整片返回 503；一次抖动不应让整批作废，也不应变相 DDoS。
+
+- `RetryPolicy`：默认 3 次尝试，退避 1.2s → 2.4s（封顶 6s），
+  **每次尝试都先过限速器**（不超 1 rps）；只对 5xx / 429 / 传输错误重试，4xx 立即失败。
+- **全局忙碌冷却**：某次请求最终仍失败 → 标记 busy 30s；冷却期内的调用
+  **立即失败**（错误文案「MusicBrainz 繁忙（服务端 5xx），N 秒后自动重试」），
+  成功一次即清除。避免 10 首曲子各退避 3.6s（≈36s 白等）。
+
+### 10.3 实测（MB 真实宕机时段，无 key 容器）
+
+| 指标 | 结果 |
+|---|---|
+| 冷却生效 | 首次失败后，**7 个后续请求在 10 ms 内**快速失败（原每个 3.6 s） |
+| 单批节省 | ≈ 25 s（7 × 3.6 s） |
+| 命中仍可用 | 期间仍成功命中 2 首（MB 间歇可用），提案正常产出 |
+| 单元测试 | mt-sources 17 个（含重试/冷却/封顶 6 个）、mt-server 91 个全绿 |
+
+### 10.4 繁忙时自动暂停（已落地）
+
+早期实现里，源繁忙会让每首曲子都记成 `failed`，用户看到一片红且不知道为什么。
+
+- `scrape-recheck` 遇到「源繁忙」（错误文案含「繁忙」或全局冷却生效）时：
+  该曲目的提案保持 **pending**（不是 failed），并**立即跳出循环**；
+  任务状态置 **paused**，`error` 写「MusicBrainz 繁忙，已暂停；恢复后重新运行本任务即可继续」。
+- 实测（MB 真实宕机时段，13 首待重查）：任务停在 `progress=1/13`、`status=paused`，
+  只发起 1 次真实请求；若按旧逻辑会连打 13 次（每次退避 3.6 s ≈ 47 s 白等）。
+
+### 10.5 仍待解决
+
+- 冷却结束后**不会自动续跑**（需要用户点一次重查，或等下次批量）；
+  更理想是把 busy 状态暴露给调度器做延迟重排。
+- 专辑级缓存只解决「同一专辑多曲」；跨专辑仍需逐专辑查询（受 1 rps 约束）。
+- 曲序（track_no）目前两路都不给建议，需要发行 tracklist（MB release 展开）。
