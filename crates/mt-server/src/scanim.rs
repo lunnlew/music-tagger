@@ -141,18 +141,50 @@ pub fn import_root_controlled(
     // 之前完全不做这件事：文件被删/改名后记录永远停在 active，界面上一直显示。
     // 只有"一个目录都没读不动"才敢判定消失；
     // stats.skipped 统计的是被跳过的条目（含非音频文件），不能拿来当判据。
-    if skipped_dirs.is_empty()
-        && let Ok(conn) = db.lock()
-    {
-        let gone = conn
-            .execute(
-                "UPDATE track SET status = 'missing'
-                     WHERE library_id = ?1 AND status = 'active'
-                       AND COALESCE(last_seen_at, 0) < ?2",
-                rusqlite::params![lib, scan_started],
-            )
-            .unwrap_or(0);
+    if let Ok(conn) = db.lock() {
+        // 有目录读不动时，不能笼统地说"没看见就是没了"——
+        // 精确做法：把这些目录下的曲目排除掉，其余照常判定。
+        let mut clauses: Vec<String> = vec![
+            "library_id = ?1".to_string(),
+            "status = 'active'".to_string(),
+            "COALESCE(last_seen_at, 0) < ?2".to_string(),
+        ];
+        let mut owned: Vec<String> = Vec::new();
+        let mut params: Vec<&dyn rusqlite::ToSql> = vec![&lib, &scan_started];
+        for (d, reason) in skipped_dirs.iter().take(50) {
+            let idx = owned.len() + 3;
+            let esc = d.replace('\\', "/").replace('%', "\\%").replace('_', "\\_");
+            clauses.push(format!("replace(rel_path, '\\', '/') NOT LIKE ?{idx} ESCAPE '\\'"));
+            owned.push(format!("{esc}/%"));
+            if !reason.contains("非音频") {
+                tracing::warn!(dir = %d, reason = %reason, "scan: 条目读不动，其下曲目不判定为消失");
+            }
+        }
+        for o in &owned {
+            params.push(o);
+        }
+        let sql = format!(
+            "UPDATE track SET status = 'missing' WHERE {}",
+            clauses.join(" AND ")
+        );
+        let gone = conn.execute(&sql, params.as_slice()).unwrap_or(0);
         rep.missing = gone as u64;
+        let cand: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM track WHERE library_id = ?1 AND status = 'active'
+                    AND COALESCE(last_seen_at, 0) < ?2",
+                rusqlite::params![lib, scan_started],
+                |r| r.get(0),
+            )
+            .unwrap_or(-1);
+        tracing::info!(
+            lib,
+            scan_started,
+            skipped = skipped_dirs.len(),
+            cand,
+            gone,
+            "scan reconcile"
+        );
     }
 
     let total_audio = entries.iter().filter(|e| is_audio(&e.rel_path)).count();
