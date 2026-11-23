@@ -9,7 +9,10 @@
   - 实测：Playwright 无头 **59.3fps**（avg 16.87ms / max 33.3ms，视口渲染 32 行 / 共 5 万行）
   - 关键发现：不透明面板上的 `backdrop-filter` 是滚动主要开销（每帧 ~23ms），行 memo 无收益；已从 `.panel-solid` 移除
   - 证据：`tasks/evidence/t02-bench.json`；脚本：`web/scripts/bench-fps.mjs`
-- [ ] T03 Tauri 壳冒烟（内嵌 server + token + 三端窗口）
+- [x] T03 Tauri 壳冒烟（内嵌 server + token + 三端窗口）
+  - 已完成：`crates/mt-app` 内嵌 server + token；无边框窗口 + 自绘最小化/最大化/关闭已实机验证
+  - 证据：`docs/SC9-DESKTOP.md` §1c；托盘失败降级为 warning、`MT_NO_TRAY` 可关
+  - 注：三端（mac/Linux）只做过 CI 打包，未实机冒烟
 - [x] T04 axum 骨架 + /healthz + Docker 冒烟
   - 镜像已验证：docker run healthz 200 / index 200 / 静态 200
 
@@ -29,6 +32,8 @@
 - [x] T09 m-db 版本链写入与对账（I6）
   - 写入数==版本数、回退追加新版本、history 新→旧，容器内验证
 - [ ] T10 m-tagger 读取映射（10 格式 roundtrip 读侧）
+  - 现状：读侧统一走 lofty 通用解析（`read.rs::read_file`），只有 flac 在注释里点名
+  - 缺的是「10 格式 × 读回一致」的测试矩阵（不是功能缺失）
 - [x] T11 m-scan 冷扫与增量（5 万 <90s / 热扫 <5s）
   - 本地 4 测试通过；jwalk 默认跳过隐藏目录
   - 注：5 万首性能基准待 M1 checkpoint（fixtures 就绪后）
@@ -58,6 +63,8 @@
   - 当前 5 张手写夹具（精确/轨错位/歧义/无匹配/翻唱诱饵），跑出 precision 1.000 / coverage 0.600
   - 扩到真实 100 张需人工标注（T43），先以夹具验证管线
 - [ ] T18 对齐接入 + breakdown（50 张抽检 ≥90%）
+  - 现状：接入与 breakdown 已完成（`/api/match` 返回 `CandidateDto.breakdown`，`/match` 页可视化）
+  - 缺的是 50 张人工抽检结论 → 属于人工节点
 
 ### Checkpoint M2
 - [ ] golden 基线落定 · 抽检达标 · 打分构成可输出
@@ -148,8 +155,12 @@
   - /locks 0.0%（范围/类型筛选、锁列表、继承规则 help-card）
   - /duplicates 0.0%（A/B 版本对比卡、两版差异、指纹判定说明）
   - /trash 1.5%→已修（批次/统计、30 天规则、DELETE 二次确认）
-- [ ] T41 /settings ×4 + /plugin-detail
-- [ ] T42 响应式四档 + 移动端动作栏
+- [x] T41 /settings ×4 + /plugin-detail
+  - 已完成：`/settings`、`/settings-automation`、`/settings-sources`、`/settings-library`、`/plugins/x`（20 条路由）
+  - 证据：`web/src/App.tsx` 路由表；`research/routes.mjs` 输出
+- [x] T42 响应式四档 + 移动端动作栏
+  - 已完成：`web/src/styles/responsive.css` 覆盖 480/640/900/1080/1200 断点
+  - 证据：`web/scripts/mobile-e2e.mjs`、`web/scripts/responsive-audit.mjs`、`web/scripts/tap-targets.mjs`
 
 ### Checkpoint M5（本阶段最长，每 3 屏插一次复核）
 - [ ] 21 屏 compare_design <3% · 四档响应式 · 关键路径 E2E
@@ -158,20 +169,28 @@
 
 ## M6 · 评估与 CI（1 周）
 - [ ] T43 golden set v1（300 张分层 + holdout 30%）
+  - 现状：只有 15 张（硬编码在 `crates/mt-eval/src/golden.rs`），train 12 / holdout 3
+  - 阻塞：需要人工标注来源（见 `plan-phase2.md` T8 与 Open Questions）
 - [x] T44 mt-eval 完整（门禁可用）
   - 确定性干扰项（冒名合辑/现场版 1/3）+ score_album/decide 回放
   - 混淆矩阵报告 + 错误归因 Top20（期望分升序）；`gate` 子命令 CI 用
   - 教训：干扰项必须降 track 级元数据——评分有 track 时用 track 级 artist/title
   - 基线（v1 首批）：train 12 / holdout 3 / auto recall 1.000（确定性 / 报告 / 门禁拦截）
-- [ ] T45 CI 三端矩阵（clippy / deny / eval / 镜像）
+- [x] T45 CI 三端矩阵（clippy / deny / eval / 镜像）
+  - 已完成：`.github/workflows/ci.yml` 11 个 job（fmt/clippy/versions/deny/eval-gate/web/docker + ubuntu/windows/macos/tauri-linux）
+  - 证据：最近一次全绿 run `45122374015`（sha `a121075`）
 
 ### Checkpoint M6
 - [ ] 改坏阈值 CI 变红 · 三端全绿
 - [ ] **人工评审**
 
 ## M7 · 交换与运维（1.5 周）
-- [ ] T46 导入导出全套（CSV / JSON / M3U8 / .mtlib + 安全）
+- [x] T46 导入导出全套（CSV / JSON / M3U8 / .mtlib + 安全）
+  - 已完成：`crates/mt-server/src/io.rs` 的 export_csv/json/m3u/`mtlib` + `parse_mtlib` + `plan_import`/`apply_import`
+  - 证据：`tasks/evidence/t48-export-e2e.json`
 - [ ] T47 通知 / 托盘 / i18n / 回收区
+  - 已完成：托盘（`crates/mt-app/src/tray.rs`）、i18n（`t()` + zh-Hant/en 词典）、回收区（`crates/mt-server/src/trash.rs`）
+  - 未完成：**系统通知**（tray 只做常驻菜单，没有桌面通知）
 - [x] T48 多库 UI
   - LibraryProvider（localStorage 持久化）+ 切换器弹层 + 离线横幅
   - 侧栏库切换 active；ego 实测：切离线库横幅出现、切回消失、saved=3/1
@@ -184,9 +203,49 @@
 
 ## M8 · 发布（1 周）
 - [ ] T49 三端打包 / 自动更新 / 镜像发布
+  - 已完成：`release.yml` 三端 tauri-action 打包 + `ghcr.io/.../music-shelf` 镜像
+  - 未完成：**自动更新**（`tauri.conf.json` 里 `plugins` 为空、`createUpdaterArtifacts` 未开）
 - [ ] T50 文档与 SC1–SC11 总验收
+  - 现状：`docs/`（ACCEPTANCE/SMOKE/SC9-DESKTOP/design/*）已在库
+  - 缺的是逐条总验收结论 → 人工节点
 
 ### Checkpoint M8（完成）
 - [ ] SC1–SC11 全绿 · 三端安装包 + 镜像可用
 - [ ] ego-browser 连本地 server 走全链路（登录→接线→扫描→复核→应用→回退）留证
 - [ ] **交付评审**
+---
+
+## 第二阶段 · 封面闭环收尾与准确率增强
+
+详细计划（架构决策、验收标准、验证方式、风险）见 [plan-phase2.md](plan-phase2.md)。
+本节的勾选状态是第一手事实来源；plan 文档只描述「做什么 / 怎么算完成」。
+
+### Phase 0 · 清理历史状态
+- [ ] T0 审计本文件的历史未勾项（已完成项勾掉并补证据，未做项写明原因）
+  - 本次已处理：T03/T41/T42/T45/T46 勾掉；T10/T18/T43/T47/T49/T50 补原因
+  - 剩余：下方各里程碑 Checkpoint 属于人工评审节点，保留未勾
+
+### Phase 1 · 三个直接见效的增量（互相独立）
+- [ ] T51 曲序建议（Discogs tracklist → track_no，Review 级）
+- [ ] T52 「补封面」支持同时写入音频（默认关，只读模式禁用）
+- [ ] T53 冷却结束自动续跑（批量任务不再置 paused 等人工恢复）
+
+### Checkpoint：Phase 1
+- [ ] workspace 测试全绿 + clippy/fmt 干净
+- [ ] 桌面回归 23/23、控制台 0 错误
+- [ ] CI 11/11 全绿
+
+### Phase 2 · 索引化续作
+- [ ] T54 内嵌封面状态入库（M16 cover_embedded_at + 懒校验 + refresh=1）
+- [ ] T55 列表缩略图预生成（可选，需引入 image 依赖）
+
+### Checkpoint：Phase 2
+- [ ] 验收项全绿；文档 §8 更新实测数字；CI 全绿
+
+### Phase 3 · 多源扩展（可选）
+- [ ] T56 Discogs images 作为第三封面源
+- [ ] T57 统一 provider 抽象（设计文档 M1；须在 T51/T56 之后）
+
+### Phase 4 · 需要人工或外部条件
+- [ ] T58 golden 扩容到 300 张（等标注来源确认）
+- [ ] T59 SMB 端到端复测（等 NAS 重新挂载）
