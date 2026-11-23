@@ -318,7 +318,10 @@
       - 容器实测：预览 ok+report；执行回 job_id；任务 done 2/2，payload 带报告
 - [x] `POST /api/import/apply`：进后台任务；client 透明轮询，调用方无需改动
 - [x] 已经是 job 的：`/api/scan`、`/api/scrape/{batch,apply-all,recheck}`、`/api/organize/{apply,reverse}`、指纹 worker
-- [ ] `POST /api/trash/purge`：删文件（SMB 上慢）——待改
+- [x] `POST /api/trash/purge`：改后台任务（按根回报进度、可取消）；client 透明轮询
+      - 容器实测：返回 job_id=11，任务 done 2/2，payload {purged, errors}
 - [ ] `POST /api/import/mtlib`：纯 CPU/DB，暂不需要
 - [ ] `POST /api/export`：返回内容给下载，暂保持同步
+- [x] 任务中心自动刷新：有 running/queued 时每 2 秒刷新（否则后台任务等于看不见）
+- [ ] 任务中心列表本身还是设计稿半成品（`FILES: any[] = []`）：缺 kind 中文名、缺 total=0 的进行中样式
 - [ ] `POST /api/encoding/scan`：只读数据库（毫秒级），不需要

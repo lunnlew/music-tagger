@@ -601,7 +601,11 @@ export interface TrashItem {
 export const trashApi = {
   list: () => api<{ items: TrashItem[] }>("/api/trash"),
   restore: (id: number) => api<unknown>(`/api/trash/${id}/restore`, { method: "POST" }),
-  purge: () => api<{ purged: number }>("/api/trash/purge", { method: "POST" }),
+  // 真删文件是后台任务：透明地等它跑完，调用方拿到的仍是 { purged }
+  purge: async () => {
+    const r = await api<{ purged?: number; job_id?: number }>("/api/trash/purge", { method: "POST" });
+    return r.job_id ? await waitJob<{ purged: number }>(r.job_id) : (r as { purged: number });
+  },
 };
 
 export const rootsApi = {

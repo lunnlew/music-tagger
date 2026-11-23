@@ -3215,13 +3215,45 @@ async fn api_purge_trash(State(st): State<AppState>) -> Response {
     if let Some(m) = &st.music_dir {
         roots.push(m.clone());
     }
-    let mut purged = 0usize;
-    for r in &roots {
-        if let Ok(n) = trash::purge_expired(&conn, r) {
-            purged += n;
+    drop(conn);
+
+    // 真删文件，SMB 上可能很慢——进后台任务，按根回报进度、可取消
+    let db_path = st.db_path.clone();
+    let total_roots = roots.len() as i64;
+    let job_id = match spawn_job(&st, "trash-purge", total_roots, move |ctx| {
+        let conn = match rusqlite::Connection::open(&db_path) {
+            Ok(c) => c,
+            Err(e) => {
+                ctx.note(&format!("打开数据库失败: {e}"));
+                ctx.finish("failed", "{}");
+                return;
+            }
+        };
+        let mut purged = 0usize;
+        let mut errors: Vec<String> = Vec::new();
+        for (i, r) in roots.iter().enumerate() {
+            if ctx.cancelled() {
+                let payload = serde_json::json!({ "purged": purged, "cancelled": true });
+                ctx.finish("cancelled", &payload.to_string());
+                return;
+            }
+            match trash::purge_expired(&conn, r) {
+                Ok(n) => purged += n,
+                Err(e) => {
+                    if errors.len() < 10 {
+                        errors.push(format!("{}: {e}", r.display()));
+                    }
+                }
+            }
+            ctx.progress(i as i64 + 1, total_roots);
         }
-    }
-    Json(serde_json::json!({ "purged": purged })).into_response()
+        let payload = serde_json::json!({ "purged": purged, "errors": errors });
+        ctx.finish("done", &payload.to_string());
+    }) {
+        Ok(id) => id,
+        Err(resp) => return *resp,
+    };
+    Json(serde_json::json!({ "ok": true, "job_id": job_id })).into_response()
 }
 
 #[derive(Debug, Deserialize)]
