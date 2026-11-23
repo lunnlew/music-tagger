@@ -51,9 +51,14 @@ jobs:
       - run: npm run build
         working-directory: web
 
+      # 自动更新：tauri-action 会用下面的私钥给产物签名，并生成 latest.json
+      # 私钥来自仓库 secret TAURI_SIGNING_PRIVATE_KEY（与 tauri.conf.json 的 pubkey 配对）
+      # 没配 secret 时构建会失败——有意为之：未签名的更新包一律不发布
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: ${{ github.ref_name }}
           releaseName: "Music Shelf ${{ github.ref_name }}"
@@ -63,6 +68,7 @@ jobs:
             - 桌面端：Windows (.msi / .exe)、macOS (aarch64 .dmg)、Linux (.AppImage / .deb)
             - 服务端镜像：ghcr.io/${{ github.repository }}/music-shelf:${{ github.ref_name }}
             - 构建未签名：Windows SmartScreen / macOS Gatekeeper 需手动允许；本地使用无需证书
+            - 自动更新：应用内「检查更新」从本 Release 的 latest.json 拉取并做 minisign 验签
             - 数据目录：%LOCALAPPDATA%\\MusicShelf（Windows）、~/.local/share/MusicShelf（Linux）、~/Library/Application Support/MusicShelf（macOS）
           releaseDraft: false
           prerelease: false

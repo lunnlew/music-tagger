@@ -202,10 +202,14 @@
 - [ ] **人工评审**
 
 ## M8 · 发布（1 周）
-- [ ] T49 三端打包 / 自动更新 / 镜像发布
+- [x] T49 三端打包 / 自动更新 / 镜像发布
   - 已完成：`release.yml` 三端 tauri-action 打包 + `ghcr.io/.../music-shelf` 镜像
-  - 未完成：**自动更新**（`tauri.conf.json` 里 `plugins` 为空、`createUpdaterArtifacts` 未开）
-  - 方向已定：走 GitHub Releases endpoint（`/releases/latest/download/latest.json`），私钥进 Actions secret
+  - 自动更新（2026-11-23 完成）：`tauri-plugin-updater` 2.14 + `createUpdaterArtifacts` + 清单地址
+    `/releases/latest/download/latest.json`；minisign 密钥已生成（公钥进 `tauri.conf.json`，私钥进 Actions secret）
+  - 版本比较在 `mt_core::version_is_newer`（3 个单测：新版/同版/非法输入失败即保守）
+  - 界面：设置 → 常规 →「关于更新」卡片（仅桌面壳显示「检查更新/下载并安装」）
+  - 文档：`docs/AUTO-UPDATE.md`（含 secret 设置、发布流程、换密钥的代价）
+  - 注：代码签名（SmartScreen/Gatekeeper）仍未做——与自动更新是两件事
 - [ ] T50 文档与 SC1–SC11 总验收
   - 现状：`docs/`（ACCEPTANCE/SMOKE/SC9-DESKTOP/design/*）已在库
   - 缺的是逐条总验收结论 → 人工节点

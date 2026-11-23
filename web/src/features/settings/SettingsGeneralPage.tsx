@@ -6,6 +6,7 @@ import { useTransientMessage } from "../../components/useTransientMessage";
 import { getLang, setLang, type Lang } from "../../i18n";
 import { backupApi, systemApi } from "../../api/client";
 import { getDensity, getTheme, setDensity, setTheme, type Density, type ThemeMode } from "../../theme";
+import { inTauri, invokeTauri, type UpdateInfo } from "../../lib/tauri";
 
 const readPref = (k: string, fallback: string) => localStorage.getItem(k) ?? fallback;
 const writePref = (k: string, v: string) => localStorage.setItem(k, v);
@@ -27,6 +28,10 @@ export function SettingsGeneralPage() {
   const [autostart, setAutostart] = useState(() => readPref("mt.autostart", "0") === "1");
   const [tray, setTray] = useState(() => readPref("mt.tray", "1") === "1");
   const [single, setSingle] = useState(() => readPref("mt.single", "1") === "1");
+  // 自动更新：只在桌面壳里可用
+  const [upd, setUpd] = useState<UpdateInfo | null>(null);
+  const [updState, setUpdState] = useState<"idle" | "checking" | "updating" | "none" | "error">("idle");
+  const [updMsg, setUpdMsg] = useState<string>("");
 
   const pick = (l: Lang) => {
     setLang(l);
@@ -74,6 +79,62 @@ export function SettingsGeneralPage() {
           <div className="help-card">
             <h3>{t("关于更新", lang)}</h3>
             <p>{t("不会静默升级；新版本下载后需要你确认，重启后生效。网页版没有自动更新通道，桌面壳由 Tauri updater 负责。", lang)}</p>
+            {inTauri() ? (
+              <>
+                <button
+                  className="btn btn-ghost"
+                  style={{ width: "100%", height: 26 }}
+                  disabled={updState === "checking" || updState === "updating"}
+                  onClick={async () => {
+                    setUpdState("checking");
+                    setUpdMsg("");
+                    try {
+                      const r = await invokeTauri<UpdateInfo | null>("check_update");
+                      if (r) {
+                        setUpd(r);
+                        setUpdState("idle");
+                      } else {
+                        setUpd(null);
+                        setUpdState("none");
+                        setUpdMsg(t("已经是最新版本"));
+                      }
+                    } catch (e) {
+                      setUpdState("error");
+                      setUpdMsg(`${t("检查更新失败")}：${String(e).slice(0, 120)}`);
+                    }
+                  }}
+                >
+                  {updState === "checking" ? t("检查中…") : t("检查更新")}
+                </button>
+                {upd && (
+                  <div style={{ marginTop: 8 }}>
+                    <div style={{ fontSize: "var(--t-xs)", color: "var(--muted)" }}>
+                      {t("发现新版本 {v}（当前 {c}）").replace("{v}", upd.version).replace("{c}", upd.current_version)}
+                    </div>
+                    <button
+                      className="btn btn-ghost"
+                      style={{ width: "100%", height: 26, marginTop: 6 }}
+                      disabled={updState === "updating"}
+                      onClick={async () => {
+                        setUpdState("updating");
+                        setUpdMsg(t("正在下载并安装，完成后会自动重启…"));
+                        try {
+                          await invokeTauri("install_update");
+                        } catch (e) {
+                          setUpdState("error");
+                          setUpdMsg(`${t("更新失败")}：${String(e).slice(0, 120)}`);
+                        }
+                      }}
+                    >
+                      {updState === "updating" ? t("更新中…") : t("下载并安装")}
+                    </button>
+                  </div>
+                )}
+                {updMsg && <div className="side-note" style={{ marginTop: 6 }}>{updMsg}</div>}
+              </>
+            ) : (
+              <div className="side-note" style={{ marginTop: 6 }}>{t("网页版没有自动更新；桌面版才有。")}</div>
+            )}
           </div>
           {msg && <div className="help-card" style={{ color: "var(--text)" }}>{msg}</div>}
         </>

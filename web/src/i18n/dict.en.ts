@@ -933,3 +933,15 @@ Object.assign(EN, {
   "逐首把封面写进音频文件，比只存本地慢很多": "Writes the cover into each audio file — much slower than saving locally",
   "已写入音频 {n} 首": "wrote into {n} audio files"
 });
+
+Object.assign(EN, {
+  "检查中…": "Checking…",
+  "已经是最新版本": "Already up to date",
+  "检查更新失败": "Update check failed",
+  "发现新版本 {v}（当前 {c}）": "New version {v} available (current {c})",
+  "下载并安装": "Download and install",
+  "更新中…": "Updating…",
+  "正在下载并安装，完成后会自动重启…": "Downloading and installing; the app will restart when done…",
+  "更新失败": "Update failed",
+  "网页版没有自动更新；桌面版才有。": "Auto-update is only available in the desktop app."
+});

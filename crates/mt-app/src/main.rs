@@ -62,10 +62,14 @@ fn main() {
                 let _ = w.set_focus();
             }
         }))
+        // 自动更新：从 GitHub Releases 取清单，minisign 验签后下载安装
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             win_minimize,
             win_maximize,
-            win_close
+            win_close,
+            updater::check_update,
+            updater::install_update
         ])
         .setup(|app| {
             // MT_NO_TRAY=1 跳过托盘（无 Explorer 会话下托盘创建会 Access denied）
@@ -113,3 +117,4 @@ fn dist_dir() -> PathBuf {
 }
 
 mod tray;
+mod updater;

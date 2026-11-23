@@ -14,6 +14,7 @@ pub mod quality;
 pub mod score;
 pub mod search;
 pub mod template;
+pub mod version;
 
 pub use align::{AlignResult, MAX_DURATION_DIFF, align};
 pub use candidates::{AlbumScore, Decision, ReleaseCandidate, decide, query_variants, score_album};
@@ -29,3 +30,4 @@ pub use score::{
 };
 pub use search::{SearchKeys, normalized, pinyin_key, search_keys};
 pub use template::{Template, TemplateError, sanitize_component};
+pub use version::version_is_newer;

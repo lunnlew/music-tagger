@@ -45,11 +45,26 @@
     },
     "linux": {
       "deb": {
-        "depends": ["libwebkit2gtk-4.1-0", "libayatana-appindicator3-1"]
+        "depends": [
+          "libwebkit2gtk-4.1-0",
+          "libayatana-appindicator3-1"
+        ]
       }
     },
     "macOS": {
       "minimumSystemVersion": "10.15"
+    },
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": [
+        "https://github.com/lunnlew/music-tagger/releases/latest/download/latest.json"
+      ],
+      "pubkey": "RWQ779BF3Cv7KwI7bzMqkxuDP2iHJe/jC7+FBBOTizJxopbuHQo3fA6e",
+      "windows": {
+        "installMode": "passive"
+      }
     }
   }
 }
