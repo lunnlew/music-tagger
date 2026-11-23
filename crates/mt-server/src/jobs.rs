@@ -155,7 +155,7 @@ impl JobHub {
     }
 
     fn set_status(&self, id: i32, status: &str) -> rusqlite::Result<()> {
-        let conn = self.db.lock().unwrap();
+        let conn = self.db.lock().unwrap_or_else(|e| e.into_inner());
         conn.execute(
             "UPDATE job SET status=?2, updated_at=unixepoch() WHERE id=?1",
             rusqlite::params![id, status],
@@ -205,7 +205,7 @@ impl JobHub {
             };
             let _ = hub.set_status(id, status);
             {
-                let conn = hub.db.lock().unwrap();
+                let conn = hub.db.lock().unwrap_or_else(|e| e.into_inner());
                 let _ = conn.execute(
                     "UPDATE job SET error=?2, updated_at=unixepoch(), heartbeat_at=unixepoch() WHERE id=?1",
                     rusqlite::params![id, err],
@@ -216,7 +216,10 @@ impl JobHub {
                 ok,
                 error: err,
             });
-            hub.ctls.lock().unwrap().remove(&id);
+            hub.ctls
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&id);
         });
 
         Ok(id)
@@ -248,7 +251,7 @@ mod tests {
     }
 
     fn status(hub: &JobHub, id: i32) -> String {
-        let conn = hub.db.lock().unwrap();
+        let conn = hub.db.lock().unwrap_or_else(|e| e.into_inner());
         conn.query_row("SELECT status FROM job WHERE id=?1", [id], |r| r.get(0))
             .unwrap()
     }

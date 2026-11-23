@@ -9,6 +9,9 @@ param(
 )
 
 $proj = 'D:\workspace\music-tagger'
+# 清掉宿主上残留的测试库目录：容器内路径是 /app/...，宿主留下的同名目录
+# 会让容器里的 SQLite 打开时报 disk I/O error（实测 13 项测试因此失败）。
+Remove-Item -Recurse -Force (Join-Path $proj 'target\tmp-test') -ErrorAction SilentlyContinue
 $pkgArgs = @()
 foreach ($c in $Crates) { $pkgArgs += @('-p', $c) }
 

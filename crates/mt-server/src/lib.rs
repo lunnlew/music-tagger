@@ -577,7 +577,7 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
             for it in &mut items {
                 if let Some(ver) = covers.get(&(it.id as i64)) {
                     it.has_cover = true;
-                    it.cover_ver = *ver;
+                    it.cover_ver = *ver as u32;
                 }
             }
             Json(TrackPage {
@@ -593,7 +593,7 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
 }
 
 async fn get_job(State(st): State<AppState>, AxumPath(id): AxumPath<i32>) -> Response {
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     let row = conn.query_row(
         "SELECT id, kind, status, progress, total, error, created_at, heartbeat_at, payload_json
          FROM job WHERE id = ?1",
@@ -663,7 +663,12 @@ async fn job_cancel(State(st): State<AppState>, AxumPath(id): AxumPath<i32>) -> 
         let _ = notify::push(&conn, "warn", "任务已取消", Some(&format!("任务 #{id}")));
     }
     // 后台扫描线程每 20 个文件检查一次该标记，置位后尽快退出
-    if let Some(flag) = st.cancel.lock().unwrap().get(&(id as i64)) {
+    if let Some(flag) = st
+        .cancel
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&(id as i64))
+    {
         flag.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     StatusCode::NO_CONTENT
@@ -687,7 +692,7 @@ async fn events(
 }
 
 async fn api_duplicates(State(st): State<AppState>) -> Response {
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     match (
         duplicates::groups(&conn, 200),
         duplicates::exact_groups(&conn, 200),
@@ -714,7 +719,7 @@ async fn api_duplicates(State(st): State<AppState>) -> Response {
 }
 
 async fn list_review(State(st): State<AppState>) -> Response {
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     match review::open_list(&conn, 200) {
         Ok(dto) => Json(dto).into_response(),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
@@ -731,7 +736,7 @@ async fn resolve_review(
     AxumPath(id): AxumPath<i64>,
     Json(req): Json<ResolveReviewReq>,
 ) -> Response {
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     match review::resolve(&conn, id, &req.state) {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => api_err(StatusCode::NOT_FOUND, 1, "评审项不存在"),
@@ -743,7 +748,7 @@ async fn resolve_review(
 }
 
 async fn automation_state(State(st): State<AppState>) -> Response {
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     match automation::state_after(&conn) {
         Ok(snap) => Json(snap).into_response(),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
@@ -756,7 +761,7 @@ struct ExportReq {
 }
 
 async fn api_export(State(st): State<AppState>, Json(req): Json<ExportReq>) -> Response {
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     let body = match req.format.as_str() {
         "csv" => io::export_csv(&conn, io::CSV_FIELDS).map_err(|e| e.to_string()),
         "json" => io::export_json(&conn).map_err(|e| e.to_string()),
@@ -817,7 +822,7 @@ async fn api_backup_create(State(st): State<AppState>) -> Response {
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let dest = dir.join(format!("mt-{secs}.db"));
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     let sql = format!(
         "VACUUM INTO '{}'",
         dest.to_string_lossy().replace('\'', "''")
@@ -944,7 +949,7 @@ async fn api_put_cover(
         _ => "image/jpeg",
     };
     let audio = {
-        let conn = st.db.lock().unwrap();
+        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
         crate::patches::resolve_path(&conn, id, st.music_dir.as_deref())
     };
     let mut embedded = false;
@@ -1021,7 +1026,7 @@ fn tail_lines(text: &str, n: usize) -> Vec<String> {
 }
 
 async fn api_acoustid_config_get(State(st): State<AppState>) -> Response {
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     let cfg = acoustid::load(&conn);
     Json(serde_json::json!({
         "enabled": cfg.enabled,
@@ -1052,7 +1057,7 @@ struct DiscogsTestReq {
 /// 设置页的「测试连接」按钮用它，避免用户只能靠批量刮削试错。
 async fn api_discogs_test(State(st): State<AppState>, Json(req): Json<DiscogsTestReq>) -> Response {
     let cfg = {
-        let conn = st.db.lock().unwrap();
+        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
         discogssource::load(&conn)
     };
     if !cfg.enabled {
@@ -1108,7 +1113,7 @@ async fn api_discogs_test(State(st): State<AppState>, Json(req): Json<DiscogsTes
 }
 
 async fn api_discogs_config_get(State(st): State<AppState>) -> Response {
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     let cfg = discogssource::load(&conn);
     let token = cfg.token;
     Json(serde_json::json!({
@@ -1142,7 +1147,7 @@ async fn api_discogs_config_put(
     State(st): State<AppState>,
     Json(req): Json<DiscogsConfigReq>,
 ) -> Response {
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     let mut cfg = discogssource::load(&conn);
     cfg.enabled = req.enabled;
     if !req.token.trim().is_empty() {
@@ -1166,7 +1171,7 @@ async fn api_acoustid_config_put(
     State(st): State<AppState>,
     Json(req): Json<AcoustidConfigReq>,
 ) -> Response {
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     let mut cfg = acoustid::load(&conn);
     cfg.enabled = req.enabled;
     if !req.api_key.trim().is_empty() {
@@ -1190,7 +1195,7 @@ struct AcoustidLookupReq {
 async fn api_scrape_recheck(State(st): State<AppState>) -> Response {
     let db0 = st.db.clone();
     let todo: Vec<i64> = {
-        let conn = st.db.lock().unwrap();
+        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
         // 只挑"确实没匹配到"或还没有任何刮削记录的曲目，避免浪费配额
         let mut stmt = match conn.prepare(
             "SELECT t.id FROM track t
@@ -1332,7 +1337,7 @@ async fn api_scrape_apply_all(State(st): State<AppState>) -> Response {
         return api_err(StatusCode::FORBIDDEN, 3, "当前为只读模式，拒绝写入");
     }
     let total: i64 = {
-        let conn = st.db.lock().unwrap();
+        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
         conn.query_row(
             "SELECT count(*) FROM scrape_proposal WHERE status = 'pending'",
             [],
@@ -1478,7 +1483,7 @@ async fn api_scrape_apply_all(State(st): State<AppState>) -> Response {
 
 /// 待确认的刮削建议列表（后台 worker 产出的 scrape.prop.<id>）
 async fn api_scrape_proposals(State(st): State<AppState>) -> Response {
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     let mut stmt = match conn.prepare(
         "SELECT sp.track_id, sp.score, sp.payload,
                 COALESCE(tg.title,''), COALESCE(tg.artist,''), COALESCE(tg.album,'')
@@ -1528,7 +1533,7 @@ async fn api_scrape_proposals(State(st): State<AppState>) -> Response {
 }
 
 async fn api_scrape_dismiss(State(st): State<AppState>, Json(req): Json<DismissReq>) -> Response {
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     match conn.execute(
         "UPDATE scrape_proposal SET status = 'dismissed', updated_at = unixepoch()
          WHERE track_id = ?1",
@@ -1613,7 +1618,7 @@ async fn api_scrape_enqueue(
                 .map(str::to_string)
         })
         .unwrap_or_else(|| "failed".to_string());
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     let n = match conn.execute(
         "UPDATE scrape_proposal
             SET status = 'failed', retry_count = 0, next_retry_at = 0, updated_at = unixepoch()
@@ -1972,7 +1977,7 @@ async fn api_acoustid_lookup(
     }
 }
 async fn api_fp_state(State(st): State<AppState>) -> Response {
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     match fingerprint::state(&conn) {
         Ok(s) => Json(s).into_response(),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
@@ -1980,7 +1985,7 @@ async fn api_fp_state(State(st): State<AppState>) -> Response {
 }
 
 async fn api_fp_rescan(State(st): State<AppState>) -> Response {
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     match fingerprint::enqueue_all(&conn) {
         Ok(n) => Json(serde_json::json!({ "ok": true, "queued": n })).into_response(),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
@@ -2057,7 +2062,7 @@ async fn api_restore_cover(
 
     // 写回音频文件（只读模式跳过）
     let audio = {
-        let conn = st.db.lock().unwrap();
+        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
         crate::patches::resolve_path(&conn, id, st.music_dir.as_deref())
     };
     let mut embedded = false;
@@ -2095,7 +2100,7 @@ async fn api_delete_cover(State(st): State<AppState>, AxumPath(id): AxumPath<i64
     }
     // 同步清掉音频文件里的内嵌封面
     let audio = {
-        let conn = st.db.lock().unwrap();
+        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
         crate::patches::resolve_path(&conn, id, st.music_dir.as_deref())
     };
     let mut unembedded = 0usize;
@@ -2129,7 +2134,7 @@ async fn api_import_apply(
     if st.read_only {
         return api_err(StatusCode::FORBIDDEN, 3, "只读模式不允许导入写入");
     }
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     match io::apply_import(&conn, &st.data_dir, st.music_dir.as_deref(), &req) {
         Ok(rep) => Json(rep).into_response(),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
@@ -2154,7 +2159,7 @@ async fn api_update_root(
     if req.path.trim().is_empty() {
         return api_err(StatusCode::BAD_REQUEST, 2, "路径不能为空");
     }
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     let old: String = match conn.query_row(
         "SELECT path FROM library_root WHERE library_id = ?1 AND path = ?2",
         params![id, req.from.trim()],
@@ -2197,7 +2202,7 @@ async fn api_remove_root(
     if st.read_only {
         return api_err(StatusCode::FORBIDDEN, 3, "当前为只读模式，拒绝写入");
     }
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     let roots: Vec<String> = {
         let mut stmt = match conn.prepare("SELECT path FROM library_root WHERE library_id = ?1") {
             Ok(s) => s,
@@ -2315,7 +2320,7 @@ async fn api_scrape_mark_applied(
     let Some(track_id) = req.get("track_id").and_then(|v| v.as_i64()) else {
         return api_err(StatusCode::BAD_REQUEST, 2, "缺少 track_id");
     };
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     match conn.execute(
         "UPDATE scrape_proposal SET status = 'applied', updated_at = unixepoch()
          WHERE track_id = ?1",
@@ -2350,7 +2355,7 @@ async fn api_scope_set(State(st): State<AppState>, Json(req): Json<serde_json::V
         .unwrap_or_default()
         .trim()
         .to_string();
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     match conn.execute(
         "INSERT INTO preference (key, value, updated_at) VALUES ('scope.prefix', ?1, unixepoch())
          ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = unixepoch()",
@@ -2411,7 +2416,7 @@ async fn api_scrape_retry_failed(State(st): State<AppState>) -> Response {
     if st.read_only {
         return api_err(StatusCode::FORBIDDEN, 3, "当前为只读模式，拒绝写入");
     }
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     match conn.execute(
         "UPDATE scrape_proposal SET status = 'pending', updated_at = unixepoch()
          WHERE status = 'failed'",
@@ -2623,7 +2628,7 @@ async fn api_import_mtlib(State(st): State<AppState>, Json(req): Json<MtlibImpor
         Ok(v) => v,
         Err(e) => return api_err(StatusCode::BAD_REQUEST, 2, e.to_string()),
     };
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     let mut created = 0i64;
     let mut existed = 0i64;
     let mut ids = Vec::new();
@@ -2664,7 +2669,7 @@ async fn api_set_library_level(
     if !["L0", "L1", "L2", "L3"].contains(&lv.as_str()) {
         return api_err(StatusCode::BAD_REQUEST, 2, "级别必须是 L0-L3");
     }
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     match libraries::set_level(&conn, id, &lv) {
         Ok(()) => Json(serde_json::json!({ "ok": true, "level": lv })).into_response(),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
@@ -2688,7 +2693,7 @@ async fn api_set_library_excludes(
         .map(|e| e.trim().to_string())
         .filter(|e| !e.is_empty() && !e.contains("..") && seen.insert(e.clone()))
         .collect();
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     match libraries::set_excludes(&conn, id, &list) {
         Ok(()) => Json(serde_json::json!({ "ok": true, "excludes": list })).into_response(),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
@@ -2699,7 +2704,7 @@ async fn api_import_plan(
     State(st): State<AppState>,
     Json(req): Json<io::CsvImportReq>,
 ) -> Response {
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     match io::plan_import(&conn, &req) {
         Ok(plan) => Json(plan).into_response(),
         Err(e) => api_err(StatusCode::BAD_REQUEST, 1, e.to_string()),
@@ -2707,7 +2712,7 @@ async fn api_import_plan(
 }
 
 async fn api_list_notifications(State(st): State<AppState>) -> Response {
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     match notify::list(&conn, 100) {
         Ok(items) => Json(serde_json::json!({ "items": items })).into_response(),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
@@ -2718,7 +2723,7 @@ async fn api_read_notification(
     State(st): State<AppState>,
     AxumPath(id): AxumPath<i64>,
 ) -> Response {
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     match notify::mark_read(&conn, id) {
         Ok(_) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
@@ -2726,7 +2731,7 @@ async fn api_read_notification(
 }
 
 async fn api_list_trash(State(st): State<AppState>) -> Response {
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     match trash::list(&conn, 200) {
         Ok(items) => Json(serde_json::json!({ "items": items })).into_response(),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
@@ -2743,7 +2748,7 @@ async fn api_add_root(
     AxumPath(lib): AxumPath<i64>,
     Json(req): Json<AddRootReq>,
 ) -> Response {
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     let exists: bool = conn
         .query_row(
             "SELECT count(*) FROM library WHERE id=?1",
@@ -2794,7 +2799,7 @@ struct CreateLibraryReq {
 }
 
 async fn api_list_libraries(State(st): State<AppState>) -> Response {
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     match libraries::list(&conn) {
         Ok(v) => Json(v).into_response(),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
@@ -2809,7 +2814,7 @@ async fn api_create_library(
     if req.name.trim().is_empty() || req.base_dir.trim().is_empty() {
         return api_err(StatusCode::BAD_REQUEST, 2, "库名与目录必填");
     }
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     match libraries::create(&conn, req.name.trim(), req.base_dir.trim()) {
         Ok(id) => (StatusCode::CREATED, Json(serde_json::json!({ "id": id }))).into_response(),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
@@ -2823,7 +2828,7 @@ async fn api_patches(
     if st.read_only {
         return api_err(StatusCode::FORBIDDEN, 3, "当前为只读模式，拒绝写入");
     }
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     match patches::apply_patch(&conn, &st.data_dir, st.music_dir.as_deref(), &req) {
         Ok(dto) => Json(dto).into_response(),
         Err(patches::PatchError::TrackNotFound) => api_err(StatusCode::NOT_FOUND, 1, "曲目不存在"),
@@ -2843,7 +2848,7 @@ struct OrganizeReq {
 }
 
 async fn api_organize_plan(State(st): State<AppState>, Json(req): Json<OrganizeReq>) -> Response {
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     let tpl = req
         .template
         .as_deref()
@@ -2861,7 +2866,7 @@ async fn api_organize_apply(State(st): State<AppState>, Json(req): Json<Organize
     if st.read_only {
         return api_err(StatusCode::FORBIDDEN, 3, "当前为只读模式，拒绝移动");
     }
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     let tpl = req
         .template
         .as_deref()
@@ -2880,7 +2885,7 @@ async fn api_organize_reverse(State(st): State<AppState>) -> Response {
     if st.read_only {
         return api_err(StatusCode::FORBIDDEN, 3, "当前为只读模式，拒绝移动");
     }
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     match organize::reverse_organize(&conn, &st.data_dir) {
         Ok(rep) => Json(rep).into_response(),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
@@ -2909,7 +2914,7 @@ async fn api_restore_trash(State(st): State<AppState>, AxumPath(id): AxumPath<i6
     if st.read_only {
         return api_err(StatusCode::FORBIDDEN, 3, "当前为只读模式，拒绝恢复");
     }
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     let exists: bool = conn
         .query_row("SELECT count(*) FROM trash WHERE id=?1", params![id], |r| {
             r.get::<_, i64>(0)
@@ -2934,7 +2939,7 @@ async fn api_purge_trash(State(st): State<AppState>) -> Response {
     if st.read_only {
         return api_err(StatusCode::FORBIDDEN, 3, "当前为只读模式，拒绝清理");
     }
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     let mut roots: Vec<std::path::PathBuf> = {
         let mut stmt =
             match conn.prepare("SELECT DISTINCT path FROM library_root WHERE is_active=1") {
@@ -2970,7 +2975,7 @@ struct ScanReq {
 
 #[allow(clippy::result_large_err)]
 fn start_scan_job(st: &AppState, req: &ScanReq) -> Result<i64, Response> {
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     let mut roots: Vec<std::path::PathBuf> = Vec::new();
     if let Some(p) = req.path.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
         roots.push(std::path::PathBuf::from(p));
@@ -3019,7 +3024,7 @@ fn start_scan_job(st: &AppState, req: &ScanReq) -> Result<i64, Response> {
     drop(conn);
     // 建任务行，交给后台线程跑；前端轮询 /api/jobs/{id} 看进度，可取消
     let job_id: i64 = {
-        let conn = st.db.lock().unwrap();
+        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
         match conn.execute(
             "INSERT INTO job (kind, status, progress, total, heartbeat_at)
              VALUES (?1, ?2, 0, 0, unixepoch())",
@@ -3031,7 +3036,10 @@ fn start_scan_job(st: &AppState, req: &ScanReq) -> Result<i64, Response> {
     };
 
     let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    st.cancel.lock().unwrap().insert(job_id, flag.clone());
+    st.cancel
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(job_id, flag.clone());
 
     {
         let db = st.db.clone();
@@ -3087,7 +3095,10 @@ fn start_scan_job(st: &AppState, req: &ScanReq) -> Result<i64, Response> {
                                 Some(&format!("{}: {e}", r.display())),
                             );
                         }
-                        cancel.lock().unwrap().remove(&job_id);
+                        cancel
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .remove(&job_id);
                         return;
                     }
                 }
@@ -3115,7 +3126,10 @@ fn start_scan_job(st: &AppState, req: &ScanReq) -> Result<i64, Response> {
                     let _ = notify::push(&c, sev, title, Some(&body));
                 }
             }
-            cancel.lock().unwrap().remove(&job_id);
+            cancel
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&job_id);
         });
     }
 
@@ -3138,7 +3152,7 @@ fn conn_update_finished(
     total: i64,
     payload: String,
 ) -> rusqlite::Result<()> {
-    let conn = db.lock().unwrap();
+    let conn = db.lock().unwrap_or_else(|e| e.into_inner());
     conn.execute(
         "UPDATE job SET status=?1, progress=?2, total=?3, payload_json=?4, heartbeat_at=unixepoch() WHERE id=?5",
         params![status, progress, total, payload, job_id],
@@ -3169,7 +3183,7 @@ async fn api_get_track(State(st): State<AppState>, AxumPath(id): AxumPath<i64>) 
             dto.cover_ver = coversource::cover_index(&st.data_dir)
                 .get(&(id as i64))
                 .copied()
-                .unwrap_or(0);
+                .unwrap_or(0) as u32;
             let tags = mt_db::current_tags(&conn, mt_core::TrackId(id))
                 .ok()
                 .flatten()
@@ -3246,7 +3260,7 @@ fn slim_tags_json(tags: &mt_core::TagSet) -> serde_json::Value {
 }
 
 async fn api_track_versions(State(st): State<AppState>, AxumPath(id): AxumPath<i64>) -> Response {
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     let rows: Result<Vec<serde_json::Value>, rusqlite::Error> = (|| {
         let mut stmt = conn.prepare(
             "SELECT id, commit_id, tags_hash, tags_json, created_at FROM tag_version
@@ -3333,7 +3347,7 @@ async fn api_revert_track(
     if st.read_only {
         return api_err(StatusCode::FORBIDDEN, 3, "当前为只读模式，拒绝回退写入");
     }
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     let target: Option<mt_core::TagSet> = conn
         .query_row(
             "SELECT tags_json FROM tag_version WHERE id=?1 AND track_id=?2",
@@ -3380,12 +3394,12 @@ async fn api_me(State(st): State<AppState>) -> Response {
 }
 
 async fn api_sources_get(State(st): State<AppState>) -> Response {
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     Json(sources::load(&conn)).into_response()
 }
 
 async fn api_sources_put(State(st): State<AppState>, Json(req): Json<SourcesPutReq>) -> Response {
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     match sources::save(&conn, &req.sources) {
         Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
@@ -3402,7 +3416,7 @@ struct AutomationCfgReq {
 }
 
 async fn api_automation_cfg_get(State(st): State<AppState>) -> Response {
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     let get = |key: &str, def: i64| -> i64 {
         conn.query_row(
             "SELECT value FROM preference WHERE key=?1",
@@ -3426,7 +3440,7 @@ async fn api_automation_cfg_put(
     State(st): State<AppState>,
     Json(req): Json<AutomationCfgReq>,
 ) -> Response {
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     let set = |key: &str, value: String| -> rusqlite::Result<()> {
         conn.execute(
             "INSERT INTO preference (key, value, updated_at) VALUES (?1, ?2, unixepoch())
@@ -3461,7 +3475,7 @@ struct MatchReq {
 
 async fn api_match(State(st): State<AppState>, Json(req): Json<MatchReq>) -> Response {
     let q = {
-        let conn = st.db.lock().unwrap();
+        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
         let enabled = sources::load(&conn)
             .into_iter()
             .any(|s| s.id == "musicbrainz" && s.enabled);
@@ -3486,7 +3500,7 @@ struct EncScanReq {
 }
 
 async fn api_encoding_scan(State(st): State<AppState>, Json(req): Json<EncScanReq>) -> Response {
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     match encoding_scan::scan(&conn, req.limit.unwrap_or(2000)) {
         Ok(res) => {
             let repair = res.rows.iter().filter(|r| r.status == "repair").count();
@@ -3504,7 +3518,7 @@ async fn api_encoding_scan(State(st): State<AppState>, Json(req): Json<EncScanRe
 }
 
 async fn api_locks_list(State(st): State<AppState>) -> Response {
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     let rows: Result<Vec<serde_json::Value>, rusqlite::Error> = (|| {
         let mut stmt = conn.prepare(
             "SELECT id, kind, scope, target_key, owner, expires_at FROM lock ORDER BY id",
@@ -3549,7 +3563,7 @@ async fn api_lock_acquire(State(st): State<AppState>, Json(req): Json<AcquireLoc
         "track" => LockScope::Track,
         _ => return api_err(StatusCode::BAD_REQUEST, 2, "未知锁范围"),
     };
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     match locks::acquire(
         &conn,
         kind,
@@ -3574,7 +3588,7 @@ async fn api_lock_release(
     AxumPath(id): AxumPath<i64>,
     Json(req): Json<ReleaseLockReq>,
 ) -> Response {
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     match locks::release(&conn, id, &req.owner) {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => api_err(StatusCode::NOT_FOUND, 1, "锁不存在或 owner 不匹配"),
@@ -3583,7 +3597,7 @@ async fn api_lock_release(
 }
 
 async fn api_jobs_list(State(st): State<AppState>) -> Response {
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     let rows: Result<Vec<serde_json::Value>, rusqlite::Error> = (|| {
         let mut stmt = conn.prepare(
             "SELECT id, kind, status, progress, total, error, created_at FROM job
@@ -3609,7 +3623,7 @@ async fn api_jobs_list(State(st): State<AppState>) -> Response {
 }
 
 async fn api_delete_library(State(st): State<AppState>, AxumPath(id): AxumPath<i64>) -> Response {
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     let tracks: i64 = conn
         .query_row(
             "SELECT count(*) FROM track WHERE library_id=?1",
@@ -3643,7 +3657,7 @@ async fn api_delete_library(State(st): State<AppState>, AxumPath(id): AxumPath<i
 
 async fn api_embedded_cover(State(st): State<AppState>, AxumPath(id): AxumPath<i64>) -> Response {
     let path = {
-        let conn = st.db.lock().unwrap();
+        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
         match patches::resolve_path(&conn, id, st.music_dir.as_deref()) {
             Some(p) => p,
             None => return api_err(StatusCode::NOT_FOUND, 2, "曲目文件不存在"),
@@ -3696,7 +3710,7 @@ async fn api_covers_fill(State(st): State<AppState>, Json(req): Json<CoverFillRe
                     "要么给 track_ids，要么给 library_id",
                 );
             };
-            let conn = st.db.lock().unwrap();
+            let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
             let mut stmt = match conn.prepare(
                 "SELECT id FROM track WHERE library_id = ?1 AND status = 'active' ORDER BY id",
             ) {
@@ -3810,7 +3824,7 @@ async fn api_cover_from_url(
         .into_response();
     }
     let path = {
-        let conn = st.db.lock().unwrap();
+        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
         match patches::resolve_path(&conn, id, st.music_dir.as_deref()) {
             Some(p) => p,
             None => {
@@ -3876,7 +3890,7 @@ async fn api_embed_cover(State(st): State<AppState>, AxumPath(id): AxumPath<i64>
         return api_err(StatusCode::NOT_FOUND, 2, "先上传封面再写入音频");
     };
     let path = {
-        let conn = st.db.lock().unwrap();
+        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
         match patches::resolve_path(&conn, id, st.music_dir.as_deref()) {
             Some(p) => p,
             None => return api_err(StatusCode::NOT_FOUND, 2, "曲目文件不存在"),
@@ -3901,7 +3915,7 @@ async fn api_delete_track(State(st): State<AppState>, AxumPath(id): AxumPath<i64
     if st.read_only {
         return api_err(StatusCode::FORBIDDEN, 3, "当前为只读模式，拒绝删除");
     }
-    let conn = st.db.lock().unwrap();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     let lib: Option<i64> = conn
         .query_row(
             "SELECT library_id FROM track WHERE id=?1",
@@ -4231,7 +4245,7 @@ pub async fn run_server(
             loop {
                 tick.tick().await;
                 let (enabled, every_min, last) = {
-                    let conn = st.db.lock().unwrap();
+                    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
                     let get = |key: &str, def: i64| -> i64 {
                         conn.query_row(
                             "SELECT value FROM preference WHERE key=?1",
@@ -4275,7 +4289,7 @@ pub async fn run_server(
                     }
                     Err(_) => tracing::warn!("auto scan could not start (no root?)"),
                 }
-                let conn = st.db.lock().unwrap();
+                let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
                 let _ = conn.execute(
                     "INSERT INTO preference (key, value, updated_at) VALUES ('auto_scan_last', ?1, unixepoch())
                      ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
@@ -4388,7 +4402,7 @@ pub async fn run_server(
                                     };
                                     for id in chunk {
                                         match fingerprint::run_one(&c, music.as_deref(), id) {
-                                            Ok(rep) => results.lock().unwrap().push((id, rep)),
+                                            Ok(rep) => results.lock().unwrap_or_else(|e| e.into_inner()).push((id, rep)),
                                             Err(e) => {
                                                 tracing::warn!(track_id = id, error = %e, "fp one failed");
                                                 let _ = c.execute(
@@ -5190,7 +5204,7 @@ mod tests {
         // 直接入库两条（走同一个 db 文件）
         let st = state(&d, Auth::new(Some("t".into()), None, false));
         {
-            let conn = st.db.lock().unwrap();
+            let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
             conn.execute(
                 "INSERT INTO library (name, base_dir) VALUES ('主库','/music')",
                 [],
@@ -5504,7 +5518,7 @@ mod tests {
         let d = tmp("missing-filter");
         let st = state(&d, Auth::new(None, None, true));
         {
-            let conn = st.db.lock().unwrap();
+            let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
             conn.execute(
                 "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/m')",
                 [],

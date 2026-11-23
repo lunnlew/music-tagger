@@ -62,7 +62,13 @@ pub fn backup_before_upgrade(path: &Path) -> Result<Option<std::path::PathBuf>, 
         return Ok(None);
     }
     let bak = path.with_extension(format!("db.bak-v{cur}"));
-    std::fs::copy(path, &bak)?;
+    // 用 VACUUM INTO 而不是 fs::copy：直接拷主库文件会漏掉 -wal 里尚未
+    // checkpoint 的提交，备份看起来正常但实际缺最新数据——升级失败时
+    // 这份备份正是唯一的救命绳。
+    let conn = Connection::open(path)?;
+    let target = bak.to_string_lossy().replace('\'', "''");
+    conn.execute_batch(&format!("VACUUM INTO '{target}'"))?;
+    drop(conn);
     Ok(Some(bak))
 }
 
