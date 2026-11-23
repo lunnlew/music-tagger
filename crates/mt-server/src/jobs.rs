@@ -74,7 +74,7 @@ impl JobCtl {
         });
         if let Ok(conn) = self.db.lock() {
             let _ = conn.execute(
-                "UPDATE job SET progress=?2, total=?3, heartbeat_at=unixepoch()*1000 WHERE id=?1",
+                "UPDATE job SET progress=?2, total=?3, heartbeat_at=unixepoch() WHERE id=?1",
                 rusqlite::params![self.id, done, self.total()],
             );
         }
@@ -97,7 +97,7 @@ impl JobCtl {
     pub fn heartbeat(&self) {
         if let Ok(conn) = self.db.lock() {
             let _ = conn.execute(
-                "UPDATE job SET heartbeat_at=unixepoch()*1000 WHERE id=?1",
+                "UPDATE job SET heartbeat_at=unixepoch() WHERE id=?1",
                 rusqlite::params![self.id],
             );
         }
@@ -106,6 +106,9 @@ impl JobCtl {
 
 /// 任务中心：id → 控制块 + 事件广播。
 #[derive(Clone)]
+/// 心跳单位约定：**秒**（unixepoch()）。
+/// 曾经这里是毫秒，而 lib.rs 的清理判据按秒比较，
+/// 结果 JobHub 建的任务心跳永远新鲜，僵尸任务一条也清不掉。
 pub struct JobHub {
     ctls: Arc<Mutex<HashMap<i32, Arc<JobCtl>>>>,
     tx: broadcast::Sender<SseEvent>,
@@ -170,7 +173,7 @@ impl JobHub {
             let conn = self.db.lock().map_err(|e| JobError::Db(e.to_string()))?;
             conn.execute(
                 "INSERT INTO job (kind, status, total, heartbeat_at, updated_at)
-                 VALUES (?1, 'running', ?2, unixepoch()*1000, unixepoch())",
+                 VALUES (?1, 'running', ?2, unixepoch(), unixepoch())",
                 rusqlite::params![kind, total],
             )
             .map_err(|e| JobError::Db(e.to_string()))?;
@@ -204,7 +207,7 @@ impl JobHub {
             {
                 let conn = hub.db.lock().unwrap();
                 let _ = conn.execute(
-                    "UPDATE job SET error=?2, updated_at=unixepoch(), heartbeat_at=unixepoch()*1000 WHERE id=?1",
+                    "UPDATE job SET error=?2, updated_at=unixepoch(), heartbeat_at=unixepoch() WHERE id=?1",
                     rusqlite::params![id, err],
                 );
             }

@@ -3622,6 +3622,94 @@ async fn api_embedded_cover(State(st): State<AppState>, AxumPath(id): AxumPath<i
     }
 }
 
+#[derive(Debug, Deserialize)]
+struct CoverFillReq {
+    /// 明确指定曲目；不传则用 library_id 取该库全部曲目
+    #[serde(default)]
+    track_ids: Option<Vec<i64>>,
+    #[serde(default)]
+    library_id: Option<i64>,
+    /// 已有封面就跳过（默认 true）：重复点不会重复下载
+    #[serde(default)]
+    only_missing: Option<bool>,
+    /// 只预览能补多少，不下载不写盘
+    #[serde(default)]
+    dry_run: Option<bool>,
+    /// 是否顺便写进音频（默认 false：批量写 30MB 文件很慢，建议之后逐首确认）
+    #[serde(default)]
+    embed: Option<bool>,
+    /// 最多处理多少首（默认 200，防止误点整库）
+    #[serde(default)]
+    limit: Option<u32>,
+}
+
+/// 批量补封面：按专辑归组，同专辑只查一次、只下载一次再分发。
+async fn api_covers_fill(State(st): State<AppState>, Json(req): Json<CoverFillReq>) -> Response {
+    let ids: Vec<i64> = match req.track_ids {
+        Some(mut v) if !v.is_empty() => {
+            v.sort_unstable();
+            v.dedup();
+            v
+        }
+        _ => {
+            let Some(lib) = req.library_id else {
+                return api_err(
+                    StatusCode::BAD_REQUEST,
+                    2,
+                    "要么给 track_ids，要么给 library_id",
+                );
+            };
+            let conn = st.db.lock().unwrap();
+            let mut stmt = match conn.prepare(
+                "SELECT id FROM track WHERE library_id = ?1 AND status = 'active' ORDER BY id",
+            ) {
+                Ok(s) => s,
+                Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+            };
+            let rows = stmt.query_map(params![lib], |r| r.get::<_, i64>(0));
+            match rows {
+                Ok(it) => it.flatten().collect(),
+                Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+            }
+        }
+    };
+    let limit = req.limit.unwrap_or(200).clamp(1, 2000) as usize;
+    let mut ids = ids;
+    let truncated = ids.len() > limit;
+    ids.truncate(limit);
+
+    let only_missing = req.only_missing.unwrap_or(true);
+    let dry_run = req.dry_run.unwrap_or(false);
+    let embed = req.embed.unwrap_or(false);
+    if embed && st.read_only {
+        return api_err(StatusCode::FORBIDDEN, 3, "只读模式不允许写入音频封面");
+    }
+    let data_dir = st.data_dir.clone();
+    let db_path = st.db_path.clone();
+    let out = tokio::task::spawn_blocking(move || {
+        let conn = rusqlite::Connection::open(&db_path).map_err(|e| e.to_string())?;
+        Ok::<_, String>(coversource::fill(
+            &data_dir,
+            &conn,
+            &ids,
+            only_missing,
+            dry_run,
+            embed,
+        ))
+    })
+    .await;
+    match out {
+        Ok(Ok(rep)) => Json(serde_json::json!({
+            "ok": true,
+            "truncated": truncated,
+            "report": rep,
+        }))
+        .into_response(),
+        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
 /// 列出可选的封面来源（iTunes + Cover Art Archive）。
 async fn api_cover_candidates(State(st): State<AppState>, AxumPath(id): AxumPath<i64>) -> Response {
     // 网络请求不能持主锁：开一条独立只读连接（DB 是 WAL，多连接没问题）
@@ -3848,6 +3936,7 @@ pub fn router(state: AppState) -> Router {
                 .post(api_put_cover)
                 .delete(api_delete_cover),
         )
+        .route("/api/covers/fill", post(api_covers_fill))
         .route(
             "/api/tracks/{id}/cover/candidates",
             get(api_cover_candidates),
@@ -4541,7 +4630,15 @@ pub async fn run_server(
                         for _ in rx { /* 读线程会自然结束 */ }
                         return;
                     };
-                    let _ = conn.execute_batch("BEGIN");
+                    // BEGIN IMMEDIATE：这是明确的写事务。用 deferred 的话，
+                    // 事务里"先读后写"升级写锁失败会立刻返回 SQLITE_BUSY，
+                    // 而且失败被吞掉时事务会一直挂着——写锁分钟级不释放。
+                    if let Err(e) = conn.execute_batch("BEGIN IMMEDIATE") {
+                        tracing::warn!(error = %e, "tag backfill: BEGIN 失败");
+                        for _ in rx { /* 读线程会自然结束 */ }
+                        return;
+                    }
+                    let mut tx_broken = false;
                     for (id, rel, parsed) in rx {
                         match parsed {
                             Ok(r) => {
@@ -4574,11 +4671,25 @@ pub async fn run_server(
                             }
                         }
                         if (written + bad).is_multiple_of(50) {
-                            let _ = conn.execute_batch("COMMIT");
-                            let _ = conn.execute_batch("BEGIN");
+                            // COMMIT 失败必须 ROLLBACK：失败后事务仍处于活跃状态，
+                            // 继续 BEGIN 会失败、事务无限膨胀、写锁永不释放。
+                            if let Err(e) = conn.execute_batch("COMMIT") {
+                                tracing::warn!(error = %e, "tag backfill: COMMIT 失败，回滚");
+                                let _ = conn.execute_batch("ROLLBACK");
+                                tx_broken = true;
+                                break;
+                            }
+                            if let Err(e) = conn.execute_batch("BEGIN IMMEDIATE") {
+                                tracing::warn!(error = %e, "tag backfill: 重新 BEGIN 失败");
+                                tx_broken = true;
+                                break;
+                            }
                         }
                     }
-                    let _ = conn.execute_batch("COMMIT");
+                    if !tx_broken && let Err(e) = conn.execute_batch("COMMIT") {
+                        tracing::warn!(error = %e, "tag backfill: 收尾 COMMIT 失败，回滚");
+                        let _ = conn.execute_batch("ROLLBACK");
+                    }
                 });
                 tracing::info!(total, written, bad, "tag backfill batch");
             }
