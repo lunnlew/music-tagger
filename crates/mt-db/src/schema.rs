@@ -24,7 +24,7 @@ fn migrations() -> Vec<&'static str> {
         M11_FTS_TRIGGER_FIX,
         M12_SCAN_HOT_INDEX,
         M13_COUNTS_INDEX,
-    M14_PROPOSAL_RETRY,
+        M14_PROPOSAL_RETRY,
     ]
 }
 
