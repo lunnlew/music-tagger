@@ -915,15 +915,38 @@ fn archive_cover(data_dir: &Path, id: i64) {
 }
 
 async fn api_get_cover(State(st): State<AppState>, AxumPath(id): AxumPath<i64>) -> Response {
+    use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, ETAG};
     for ext in ["jpg", "png", "webp", "img"] {
         let p = cover_file(&st.data_dir, id).with_extension(ext);
-        if let Ok(bytes) = tokio::fs::read(&p).await {
+        if let Ok(meta) = tokio::fs::metadata(&p).await
+            && let Ok(bytes) = tokio::fs::read(&p).await
+        {
             let ctype = match ext {
                 "png" => "image/png",
                 "webp" => "image/webp",
                 _ => "image/jpeg",
             };
-            return ([(axum::http::header::CONTENT_TYPE, ctype)], bytes).into_response();
+            // 版本号已经拼在 URL 里（?t=mtime），所以可以放心长缓存：
+            // 换封面后 mtime 变、URL 变，浏览器自然会重新取。列表翻页/来回切视图
+            // 不再重复读同一个文件。
+            let ver = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            return (
+                [
+                    (CONTENT_TYPE, ctype.to_string()),
+                    (
+                        CACHE_CONTROL,
+                        "private, max-age=31536000, immutable".to_string(),
+                    ),
+                    (ETAG, format!("\"{id}-{ver}-{ext}\"")),
+                ],
+                bytes,
+            )
+                .into_response();
         }
     }
     StatusCode::NO_CONTENT.into_response()

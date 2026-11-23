@@ -252,7 +252,12 @@
   - 6 处写入路径全部同步：上传、历史恢复、写入音频、from-url、批量 fill、删除封面
   - 实测：首次 20ms（读文件）→ 二次 6ms（命中缓存）→ refresh=1 重读；删除后缓存变 0
   - 证据：单测 `embedded_state_is_cached_in_db`；容器内 4 组请求
-- [ ] T55 列表缩略图预生成（可选，需引入 image 依赖）
+- [~] T55 列表缩略图预生成 —— **暂缓**，改做零依赖的 HTTP 缓存（已完成）
+  - 重新评估：封面存在**本地** `{data_dir}/covers`，不在 NAS，浪费的是本地 I/O 不是网络
+  - 已替代：`GET /cover` 加 `Cache-Control: private, max-age=31536000, immutable` + `ETag`
+    （版本号本来就在 URL 的 `?t=` 里，换封面自然失效），来回切视图不再重复读文件
+  - 仍可做：真要缩略图再引入 `image`（jpeg/png/webp 特性），收益是内存与首屏，不是带宽
+  - 证据：容器内 `curl` 封面响应头 `cache-control: private, max-age=31536000, immutable`、`etag: "5-1795421567-jpg"`
 
 ### Checkpoint：Phase 2
 - [ ] 验收项全绿；文档 §8 更新实测数字；CI 全绿
