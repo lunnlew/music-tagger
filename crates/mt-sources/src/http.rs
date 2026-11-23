@@ -43,6 +43,84 @@ impl HttpGet for UreqClient {
     }
 }
 
+/// 下载二进制（封面图）：带大小上限与 Content-Type 校验。
+///
+/// 只给图片用：`max_bytes` 默认 8 MiB，超了就报错而不是把内存吃满；
+/// 返回 `(bytes, mime)`，mime 来自响应头，缺失时按魔数推断。
+pub fn fetch_bytes(
+    url: &str,
+    user_agent: &str,
+    max_bytes: usize,
+) -> Result<(Vec<u8>, String), HttpError> {
+    use std::io::Read;
+
+    let agent = ureq::AgentBuilder::new()
+        .timeout(std::time::Duration::from_secs(20))
+        .build();
+    let resp = agent
+        .get(url)
+        .set("User-Agent", user_agent)
+        .set("Accept", "image/*")
+        .call()
+        .map_err(|e| HttpError::Transport(e.to_string()))?;
+    let header_mime = resp
+        .header("content-type")
+        .unwrap_or("")
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let declared: u64 = resp
+        .header("content-length")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    if declared > max_bytes as u64 {
+        return Err(HttpError::Transport(format!(
+            "图片过大：声明 {declared} 字节，上限 {max_bytes}"
+        )));
+    }
+    let mut buf = Vec::with_capacity(declared.min(max_bytes as u64) as usize);
+    resp.into_reader()
+        .take(max_bytes as u64 + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| HttpError::Transport(e.to_string()))?;
+    if buf.len() > max_bytes {
+        return Err(HttpError::Transport(format!(
+            "图片过大：超过上限 {max_bytes} 字节"
+        )));
+    }
+    if buf.is_empty() {
+        return Err(HttpError::Transport("图片为空".to_string()));
+    }
+    let mime = if header_mime.starts_with("image/") {
+        header_mime.clone()
+    } else {
+        sniff_image_mime(&buf).to_string()
+    };
+    if mime == "application/octet-stream" {
+        return Err(HttpError::Transport(format!(
+            "不是可识别的图片（响应类型 {header_mime:?}）"
+        )));
+    }
+    Ok((buf, mime))
+}
+
+/// 按魔数识别 JPEG / PNG / WebP / GIF；认不出返回 octet-stream。
+pub fn sniff_image_mime(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        "image/jpeg"
+    } else if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        "image/png"
+    } else if bytes.len() > 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "image/webp"
+    } else if bytes.starts_with(b"GIF8") {
+        "image/gif"
+    } else {
+        "application/octet-stream"
+    }
+}
+
 /// 测试用假客户端：按 URL 返回预置内容，并计数。
 #[cfg(test)]
 pub struct FakeClient {

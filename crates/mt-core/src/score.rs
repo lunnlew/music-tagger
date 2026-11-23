@@ -91,6 +91,14 @@ pub fn normalize(s: &str) -> String {
 }
 
 /// 字符串相似度 0..=1：相等 1.0，包含 0.85，否则 bigram Jaccard。
+/// 跨简繁的相似度：先做简体归一化（OpenCC t2s）+ 去标点，再算 bigram。
+///
+/// 直接用 `similarity` 会把「樂與怒」和「乐与怒」当成完全不同的字符串，
+/// 而中文曲库简繁混用是常态。
+pub fn text_similarity(a: &str, b: &str) -> f32 {
+    similarity(&crate::search::normalized(a), &crate::search::normalized(b))
+}
+
 pub fn similarity(a: &str, b: &str) -> f32 {
     let (a, b) = (normalize(a), normalize(b));
     if a.is_empty() && b.is_empty() {
@@ -181,6 +189,20 @@ pub fn score(local: &TrackMeta, cand: &TrackMeta, w: &Weights) -> ScoreBreakdown
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_similarity_ignores_traditional_vs_simplified() {
+        assert_eq!(
+            text_similarity("樂與怒", "乐与怒"),
+            1.0,
+            "简繁应当视为同一专辑"
+        );
+        assert!(text_similarity("乐与怒", "完全无关") < 0.3);
+        assert_eq!(
+            text_similarity("Abbey Road", "abbey road (Remastered)"),
+            similarity("abbey road", "abbey road remastered")
+        );
+    }
 
     fn local() -> TrackMeta {
         TrackMeta {

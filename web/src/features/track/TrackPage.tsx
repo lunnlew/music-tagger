@@ -105,6 +105,8 @@ export function TrackPage() {
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [coverVer, setCoverVer] = useState(0);
+  const [covCands, setCovCands] = useState<{ source: string; url: string; thumb: string | null; album: string | null; artist: string | null; year: number | null }[] | null>(null);
+  const [covBusy, setCovBusy] = useState(false);
   const [coverMsg, setCoverMsg] = useState<string | null>(null);
   // AcoustID 刮削建议（只提案，填入表单后由现有保存流程写入）
   const [scrape, setScrape] = useState<{
@@ -485,6 +487,31 @@ export function TrackPage() {
                 onChange={(e) => void uploadCover(e.target.files?.[0] ?? null)}
               />
               <button className="btn btn-ghost" style={{ flex: 1, justifyContent: "center", fontSize: 12 }} onClick={() => fileRef.current?.click()}>{t("更换封面", lang)}</button>
+              <button
+                className="btn btn-subtle"
+                style={{ fontSize: 12 }}
+                disabled={covBusy}
+                onClick={async () => {
+                  setCovBusy(true);
+                  setCovCands(null);
+                  setCoverMsg(null);
+                  try {
+                    const r = await coverApi.candidates(raw);
+                    setCovCands(r.items.slice(0, 8));
+                    if (!r.items.length) setCoverMsg(t("两个来源都没找到封面：可以先用「更换封面」手动选一张"));
+                  } catch (e) {
+                    setCoverMsg(
+                      e instanceof ApiError
+                        ? `${t("查找封面失败")}：HTTP ${e.status}${e.status === 400 ? `（${t("需要先有专辑名")}）` : ""}`
+                        : `${t("查找封面失败")}：${t("后端不可达")}`,
+                    );
+                  } finally {
+                    setCovBusy(false);
+                  }
+                }}
+              >
+                {covBusy ? t("查找中…") : t("查找封面")}
+              </button>
               <button className="btn btn-subtle" style={{ fontSize: 12 }} onClick={() => void removeCover()}>{t("移除", lang)}</button>
               <button
                 className="btn btn-subtle"
@@ -505,6 +532,46 @@ export function TrackPage() {
                 {t("写入音频", lang)}
               </button>
             </div>
+
+            {covCands && covCands.length > 0 && (
+              <div className="cover-cand" style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 6, marginTop: 8 }}>
+                {covCands.map((c) => (
+                  <button
+                    key={c.url}
+                    title={`${c.source}${c.album ? " · " + c.album : ""}${c.year ? " (" + c.year + ")" : ""}`}
+                    style={{ padding: 0, border: "1px solid var(--line)", borderRadius: 8, overflow: "hidden", background: "none", cursor: "pointer", aspectRatio: "1" }}
+                    disabled={covBusy}
+                    onClick={async () => {
+                      setCovBusy(true);
+                      try {
+                        const r = await coverApi.fromUrl(raw, c.url, true);
+                        setCoverVer((v) => v + 1);
+                        setCoverMsg(
+                          `${t("已应用封面")} (${c.source}, ${(r.bytes / 1024).toFixed(0)} KB)` +
+                            (r.embedded ? ` · ${t("已写入音频")}` : ` · ${t("只保存未写入")}`),
+                        );
+                        setCovCands(null);
+                      } catch (e) {
+                        setCoverMsg(
+                          e instanceof ApiError
+                            ? `${t("应用封面失败")}：HTTP ${e.status}${e.status === 403 ? ` (${t("只读模式")})` : ""}`
+                            : `${t("应用封面失败")}：${t("后端不可达")}`,
+                        );
+                      } finally {
+                        setCovBusy(false);
+                      }
+                    }}
+                  >
+                    <img
+                      src={c.thumb ?? c.url}
+                      alt={c.album ?? "cover"}
+                      style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+                      loading="lazy"
+                    />
+                  </button>
+                ))}
+              </div>
+            )}
 
             {(coverHist.data?.items.length ?? 0) > 0 && (
               <>

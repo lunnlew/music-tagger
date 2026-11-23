@@ -888,3 +888,16 @@ Object.assign(EN, {
 Object.assign(EN, {
   "查到 {n} 条，但没有足够相似的（刮削时不会被采纳）": "Found {n} results, but none similar enough (they will not be applied)"
 });
+
+Object.assign(EN, {
+  "查找封面": "Find cover",
+  "查找中…": "Searching…",
+  "查找封面失败": "Cover search failed",
+  "需要先有专辑名": "album title required first",
+  "两个来源都没找到封面：可以先用「更换封面」手动选一张": "No cover found in either source. Use \"Change cover\" to pick one manually.",
+  "已应用封面": "Cover applied",
+  "已写入音频": "written into the audio file",
+  "只保存未写入": "saved only, not written",
+  "应用封面失败": "Applying cover failed",
+  "只读模式": "read-only mode"
+});

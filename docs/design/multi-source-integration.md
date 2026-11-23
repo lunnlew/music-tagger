@@ -217,3 +217,62 @@ pub struct FusedProposal {
 - **曲序未用**：详情 `tracklist[]` 已解析成 `track_titles`，可据此推 `track_no`，
   暂未生成建议。
 - Discogs ToS 限制批量抓取：默认关闭、仅用户显式启用；0.9/s 远低于 60/min 上限。
+
+## 8. 已落地：封面来源（CAA + iTunes，2026-11-23）
+
+两个源都**不需要 key**，直接接进既有封面链路
+（`{data_dir}/covers/{id}.jpg` → `POST /cover/embed` → `set_cover` 写音频）。
+
+### 8.1 Cover Art Archive
+
+| 项目 | 行为 |
+|---|---|
+| 列表 | `GET /release/{mbid}` → `images[]`（`front` / `types` / `image` / `thumbnails.250` / `approved`） |
+| 无封面 | 返回 **404**，按「没有」处理（`HttpGet` 把 404 映射成空串） |
+| URL 协议 | 返回的是 **`http://`**，必须升级成 `https://` 再下载（已自动升级） |
+| 排序 | 正面优先 → 已确认优先 |
+| 依赖 | 需要 MB 发行 id：复用 `albumsource` 的 30 天缓存查询 |
+
+### 8.2 iTunes Search
+
+实测踩到的坑（都已处理）：
+
+- `country=CN` 会让华语专辑**返回 0 条**（`Abbey Road The Beatles` 加 CN 也是 0）；
+  去掉 country 反而正常，所以**不传 country**。
+- 响应 `Content-Type` 是 `text/javascript`，按 JSON 解析即可。
+- 检索很模糊：`叶惠美 周杰伦` 会返回完全无关的古典专辑 →
+  必须用专辑/艺术家相似度过滤（阈值 0.6 / 0.5）。
+- 大图：把 `artworkUrl100` 里的 `100x100bb` 换成 `600x600bb`（同 CDN，无需额外请求）。
+- **中文覆盖好**：`乐与怒 Beyond` 能命中 Beyond - 樂與怒（Discogs 同查询 0 条）。
+
+### 8.3 简繁问题（顺带修的一个真 bug）
+
+`mt_core::score::similarity` 只做小写/去标点，不做简繁转换，于是
+「樂與怒」与「乐与怒」相似度极低 → iTunes 结果被误过滤。
+新增 `mt_core::score::text_similarity`（先 OpenCC t2s 归一化再比），
+封面与 Discogs 的匹配都改用它，并有测试
+`text_similarity_ignores_traditional_vs_simplified`。
+
+### 8.4 实测（真实数据，容器内，可写副本）
+
+| 步骤 | 结果 |
+|---|---|
+| `GET /api/tracks/{id}/cover/candidates` | **7 条**：CAA 6 张（正面排第一）+ iTunes 1 张 |
+| `POST /cover/from-url`（CAA 正面） | 下载 64013 B → 存 `covers/5.jpg` |
+| 写入音频 | 27,823,461 → 27,797,002 B，`/cover/embedded` 报 `cover_front: 1` |
+| UI 全流程 | 「查找封面」→ 7 张缩略图 → 点选 → “Cover applied (coverartarchive, 63 KB) · written into the audio file” |
+| 桌面回归 | 23/23，控制台 0 错误 |
+
+### 8.5 顺带修的可靠性问题：容器重启被锁死
+
+单实例锁用「锁新鲜（<90s）+ pid 存活」判断，但容器里旧实例的 `pid=1`
+与本次进程的 `pid=1` 相同，看起来永远「活着」，只能手删 `server.lock`。
+修法：`pid == 自己` 时一律视为陈旧锁（同命名空间活进程 pid 唯一）。
+验证：杀掉容器后**直接用旧锁启动成功**，不再需要手删。
+
+### 8.6 仍然没做
+
+- 封面**自动**应用：目前列表出来后需用户点一下（符合「写操作要显式确认」的约定）；
+- 批量补封面（整张专辑/整库）；
+- Discogs 详情里的 `images[]` 也可作为第三个来源（`cover_url` 已解析，未接）。
+

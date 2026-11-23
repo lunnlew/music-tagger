@@ -263,8 +263,34 @@ export interface MeDto {
   data_dir: string;
 }
 
+export interface CoverCandidate {
+  source: string;
+  url: string;
+  thumb: string | null;
+  album: string | null;
+  artist: string | null;
+  year: number | null;
+  front: boolean;
+}
+
 export const coverApi = {
   url: (id: number, v = 0) => `${base()}/api/tracks/${id}/cover?t=${v}`,
+  /** 从 iTunes / Cover Art Archive 找候选封面（网络请求，可能几秒） */
+  candidates: (id: number) =>
+    api<{ items: CoverCandidate[] }>(`/api/tracks/${id}/cover/candidates`),
+  /** 下载指定候选并写入音频（embed=false 只存不写） */
+  fromUrl: (id: number, url: string, embed = true) =>
+    api<{
+      ok: boolean;
+      bytes: number;
+      embedded: boolean;
+      stored?: string | null;
+      bytes_before?: number;
+      bytes_after?: number;
+    }>(`/api/tracks/${id}/cover/from-url`, {
+      method: "POST",
+      body: JSON.stringify({ url, embed }),
+    }),
   upload: async (id: number, file: File) => {
     const headers = new Headers();
     headers.set("Content-Type", file.type || "image/jpeg");

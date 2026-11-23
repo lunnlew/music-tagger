@@ -99,6 +99,44 @@ async fn shutdown_signal() {
     }
 }
 
+/// 后台线程最后活动时间（unix 秒）。用于让"卡死"和"没轮到"可区分。
+/// 必须是**模块级** static：放在函数里会让 beat() 和 beats_age() 各持一份。
+static WORKER_BEATS: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<&'static str, u64>>,
+> = std::sync::OnceLock::new();
+
+pub fn beat(name: &'static str) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if let Ok(mut g) = WORKER_BEATS
+        .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+        .lock()
+    {
+        g.insert(name, now);
+    }
+}
+
+/// 各后台线程距上次活动的秒数；从未活动过为 null（未启动）。
+pub fn beats_age() -> serde_json::Value {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let mut out = serde_json::Map::new();
+    for name in ["fp", "tags", "scrape"] {
+        let age = WORKER_BEATS
+            .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+            .lock()
+            .ok()
+            .and_then(|m| m.get(name).copied())
+            .map(|t| now.saturating_sub(t));
+        out.insert(name.to_string(), serde_json::json!(age));
+    }
+    serde_json::Value::Object(out)
+}
+
 fn shutting_down() -> bool {
     SHUTTING_DOWN.load(std::sync::atomic::Ordering::Relaxed)
 }
@@ -192,12 +230,92 @@ struct HealthDto {
     read_only: bool,
 }
 
-async fn healthz(State(st): State<AppState>) -> Json<HealthDto> {
-    Json(HealthDto {
-        ok: true,
-        version: env!("CARGO_PKG_VERSION"),
-        read_only: st.read_only,
-    })
+/// 运维视图：配额、熔断、建议状态分布、指纹分布。
+/// 长跑时“离配额/磁盘满还有多远”只能从这里看。
+async fn api_metrics(State(st): State<AppState>) -> Response {
+    let Some(conn) = st.read_conn() else {
+        return api_err(StatusCode::SERVICE_UNAVAILABLE, 1, "数据库暂时不可用");
+    };
+    let counts = |sql: &str| -> Vec<(String, i64)> {
+        let mut out = Vec::new();
+        // 指标查询失败不该影响整个 /api/metrics（例如迁移中途缺表）
+        if let Ok(mut stmt) = conn.prepare(sql)
+            && let Ok(rows) =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+        {
+            for row in rows.flatten() {
+                out.push(row);
+            }
+        }
+        out
+    };
+    let proposals = counts("SELECT status, count(*) FROM scrape_proposal GROUP BY status");
+    let fp_kinds = counts("SELECT kind, count(*) FROM fingerprint GROUP BY kind");
+    let quota_used = acoustid::quota_used(&conn);
+    let body = serde_json::json!({
+        "proposals_by_status": proposals.into_iter().collect::<std::collections::HashMap<_, _>>(),
+        "fingerprint_by_kind": fp_kinds.into_iter().collect::<std::collections::HashMap<_, _>>(),
+        "acoustid": { "used_today": quota_used, "daily_limit": acoustid::daily_limit() },
+        "musicbrainz_busy_secs": musicbrainz::busy_remaining(),
+        "workers_age_secs": beats_age(),
+        "shutting_down": shutting_down(),
+    });
+    Json(body).into_response()
+}
+
+async fn healthz(
+    State(st): State<AppState>,
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Response {
+    let deep = q.get("deep").map(|v| v == "1").unwrap_or(false);
+    if !deep {
+        return Json(HealthDto {
+            ok: true,
+            version: env!("CARGO_PKG_VERSION"),
+            read_only: st.read_only,
+        })
+        .into_response();
+    }
+    // 深度探测：真的碰一次数据库，并检查后台线程是否还在动。
+    // 原来恒返回 ok:true——DB 被占、线程死光，探针依然是绿的。
+    let t0 = std::time::Instant::now();
+    let db_ok = st
+        .read_conn()
+        .and_then(|c| c.query_row("SELECT 1", [], |r| r.get::<_, i64>(0)).ok())
+        .map(|v| v == 1)
+        .unwrap_or(false);
+    let db_ms = t0.elapsed().as_millis() as u64;
+    let workers = beats_age();
+    // 超过 5 分钟没动过的线程视为停滞（各阶段轮换周期是 180 秒）
+    let stalled: Vec<String> = ["fp", "tags", "scrape"]
+        .iter()
+        .filter(|n| {
+            workers
+                .get(**n)
+                .and_then(|v| v.as_u64())
+                .map(|age| age > 300)
+                .unwrap_or(false)
+        })
+        .map(|n| n.to_string())
+        .collect();
+    let ok = db_ok && db_ms < 1000 && stalled.is_empty();
+    let body = serde_json::json!({
+        "ok": ok,
+        "status": if ok { "ok" } else { "degraded" },
+        "version": env!("CARGO_PKG_VERSION"),
+        "read_only": st.read_only,
+        "db_ok": db_ok,
+        "db_ms": db_ms,
+        "workers_age_secs": workers,
+        "stalled": stalled,
+        "shutting_down": shutting_down(),
+    });
+    let status = if ok {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (status, Json(body)).into_response()
 }
 
 #[derive(Debug, Deserialize)]
@@ -3827,6 +3945,7 @@ pub fn router(state: AppState) -> Router {
         // 存活探针放在鉴权层之后注册：axum 的 layer 只作用于它之前的路由，
         // 因此 /healthz 不经过 require_auth，DB 再忙也能立刻响应
         .route("/healthz", get(healthz))
+        .route("/api/metrics", get(api_metrics))
         // 请求级耗时日志：只用来定位「浏览器请求挂起」这类问题，
         // 看请求到底有没有进到 handler、卡在哪一步。
         .layer(axum::middleware::from_fn(
@@ -4065,6 +4184,7 @@ pub async fn run_server(
             };
             let mut job_id: Option<i64> = None;
             loop {
+                beat("fp");
                 if shutting_down() {
                     tracing::info!("fingerprint worker: 收到退出信号，收尾");
                     return;
@@ -4482,6 +4602,7 @@ pub async fn run_server(
                     return;
                 }
                 loop {
+                    beat("scrape");
                     if shutting_down() {
                         tracing::info!("scrape worker: 收到退出信号，收尾");
                         return;

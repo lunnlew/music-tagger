@@ -192,12 +192,12 @@ pub fn pick_best(
 ) -> Option<mt_sources::Candidate> {
     let mut best: Option<(f32, mt_sources::Candidate)> = None;
     for c in cands {
-        let t = mt_core::score::similarity(album, &c.title);
+        let t = mt_core::score::text_similarity(album, &c.title);
         if t < 0.6 {
             continue;
         }
         let a = match (artist, c.artist.as_deref()) {
-            (Some(want), Some(got)) => mt_core::score::similarity(want, got),
+            (Some(want), Some(got)) => mt_core::score::text_similarity(want, got),
             // 艺术家未知时不奖不罚
             _ => 0.5,
         };

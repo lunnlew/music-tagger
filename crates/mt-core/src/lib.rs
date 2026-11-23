@@ -24,6 +24,8 @@ pub use model::{
     ConfirmSource, ConfirmedPatch, Field, FieldChange, TagPatch, TagSet, apply_confirmed,
 };
 pub use quality::{BreakCfg, CircuitState, next_state, wilson_lower};
-pub use score::{ScoreBreakdown, TrackMeta, Weights, normalize, score, similarity};
+pub use score::{
+    ScoreBreakdown, TrackMeta, Weights, normalize, score, similarity, text_similarity,
+};
 pub use search::{SearchKeys, normalized, pinyin_key, search_keys};
 pub use template::{Template, TemplateError, sanitize_component};
