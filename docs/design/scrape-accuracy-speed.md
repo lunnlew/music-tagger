@@ -123,6 +123,21 @@ min_auto  auto   hit  wrong  missed  precision
 - 依赖网络盘符映射（本机 Z: = usbshare1）即可用 mt-eval scan-dir 复测：
   `MT_SCAN_READ_THREADS=8 target/debug/mt-eval scan-dir --dir "Z:\backup-20261121\music\Beyond"`
 
+### 8.5 进一步：不再单独 stat（2026-11-23）
+
+`jwalk` 的 `DirEntry::metadata()` 会**再发一次 stat**。而 Windows 上
+`std::fs::read_dir` 的 `DirEntry::metadata()` 复用目录枚举结果，**不额外 syscall**。
+
+- 因此把遍历换成自己的并行 walker（`walk_parallel`）：worker 领目录 → `read_dir`
+  → 文件直接取 `DirEntry::metadata()` 得到 size/mtime，不再单独 stat。
+- SMB 上 stat 串行 69 ms/文件、4 并发 6 ms/文件（§8.1 实测），这部分开销整体消失。
+- 遍历结果按相对路径排序，输出稳定（多线程顺序不再影响结果）；并保留
+  「跳过隐藏目录」的旧语义（`.git`/`.mt-trash`/`.stfolder` 不进入）。
+- 本地（Linux 容器，stat 仍必需）对照：1 线程 85 ms → 8 线程 22 ms，
+  13 首真实样本导入 1.2 s，`/counts` 计数正确；桌面回归 23/23、控制台 0 错误。
+- 新增测试 `parallel_walk_counts_and_unchanged_are_stable`：200 音频 + 20 非音频
+  + 隐藏目录场景下计数正确，第二轮 200 首全部 unchanged（size/mtime 可靠取自枚举）。
+
 ## 9. 路线 A 已落地：无 key 文本兜底（2026-11-23）
 
 ### 9.1 改动

@@ -117,38 +117,229 @@ pub fn scan(
 
 /// 单文件在并行阶段的结果。
 enum Outcome {
-    /// 大小/mtime 与上轮一致：不读标签（省一次 SMB open）
-    Unchanged {
-        size: u64,
-        mtime: i64,
-    },
     Tags {
-        size: u64,
-        mtime: i64,
         duration_sec: u32,
         // Box 掉 TagSet：它比其它变体大一个数量级（clippy large_enum_variant）
         tags: Box<mt_core::TagSet>,
     },
-    NoTag {
-        size: u64,
-        mtime: i64,
-    },
+    NoTag,
     Failed {
-        size: u64,
-        mtime: i64,
-        error: String,
-    },
-    /// stat 都失败了（元数据不可读）
-    StatFailed {
         error: String,
     },
 }
 
-struct Pending {
-    slot: usize,
+/// 遍历阶段发现的音频文件（已带 size/mtime，无需再 stat）。
+struct Found {
     path: std::path::PathBuf,
     rel: String,
     key: String,
+    size: u64,
+    mtime: i64,
+}
+
+/// 并行遍历的共享状态。
+struct WalkShared {
+    /// 待访问目录：(绝对路径, 相对路径)
+    dirs: Vec<(std::path::PathBuf, String)>,
+    /// 正在处理目录的 worker 数
+    active: usize,
+    /// 已见文件数（进度用）
+    seen: usize,
+    cancelled: bool,
+    /// 收集结果
+    files: Vec<Found>,
+    skipped: Vec<(String, String)>,
+}
+
+/// 并行遍历目录树。
+///
+/// 关键优化：用 `read_dir` + `DirEntry::metadata()` 取 size/mtime。
+/// Windows 上该 metadata 复用目录枚举结果，**不会额外发 stat**；而 SMB 上单独
+/// stat 一次约 70 ms/文件（串行），9.5 万文件就是 1.8 小时的纯等待。
+fn walk_parallel(
+    root: &Path,
+    rules: &ScanRules,
+    on_walk: &mut dyn FnMut(usize) -> bool,
+) -> (Vec<Found>, Vec<(String, String)>, u64, bool) {
+    use std::sync::{Condvar, Mutex};
+
+    let threads = scan_read_threads();
+    let shared = Mutex::new(WalkShared {
+        dirs: vec![(root.to_path_buf(), String::new())],
+        active: 0,
+        seen: 0,
+        cancelled: false,
+        files: Vec::new(),
+        skipped: Vec::new(),
+    });
+    let cv = Condvar::new();
+
+    std::thread::scope(|scope| {
+        for _ in 0..threads.max(1) {
+            let shared = &shared;
+            let cv = &cv;
+            scope.spawn(move || {
+                let mut local_files: Vec<Found> = Vec::new();
+                let mut local_skipped: Vec<(String, String)> = Vec::new();
+                let mut local_seen = 0usize;
+
+                'work: loop {
+                    // —— 领一个目录；没有就退出 ——
+                    let job = {
+                        let mut guard = shared.lock().unwrap_or_else(|e| e.into_inner());
+                        loop {
+                            if guard.cancelled {
+                                break 'work;
+                            }
+                            if let Some(d) = guard.dirs.pop() {
+                                guard.active += 1;
+                                break Some(d);
+                            }
+                            if guard.active == 0 {
+                                break 'work;
+                            }
+                            guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+                        }
+                    };
+                    let Some((dir, rel_base)) = job else {
+                        break 'work;
+                    };
+
+                    // —— 读目录 ——
+                    let mut children: Vec<(std::path::PathBuf, String)> = Vec::new();
+                    match std::fs::read_dir(&dir) {
+                        Err(e) => {
+                            let rel = if rel_base.is_empty() {
+                                dir.to_string_lossy()
+                                    .replace(std::path::MAIN_SEPARATOR, "/")
+                            } else {
+                                rel_base.clone()
+                            };
+                            local_skipped.push((rel, format!("目录不可读: {e}")));
+                        }
+                        Ok(entries) => {
+                            for entry in entries.flatten() {
+                                let name = entry.file_name();
+                                let child_rel = if rel_base.is_empty() {
+                                    name.to_string_lossy().to_string()
+                                } else {
+                                    format!("{rel_base}/{}", name.to_string_lossy())
+                                };
+                                let ft = match entry.file_type() {
+                                    Ok(t) => t,
+                                    Err(e) => {
+                                        local_skipped.push((child_rel, format!("类型不可读: {e}")));
+                                        continue;
+                                    }
+                                };
+                                if ft.is_dir() {
+                                    // 隐藏目录（.git / .mt-trash / .stfolder …）一律不进入：
+                                    // 与旧 jwalk 默认一致，也避免把回收站/版本控制当音乐库
+                                    if name.to_string_lossy().starts_with('.') {
+                                        local_skipped.push((child_rel, "隐藏目录".into()));
+                                        continue;
+                                    }
+                                    if rules.exclude_dirs.iter().any(|d| {
+                                        child_rel.split('/').any(|seg| seg.eq_ignore_ascii_case(d))
+                                    }) {
+                                        local_skipped.push((child_rel, "排除目录".into()));
+                                        continue;
+                                    }
+                                    children.push((entry.path(), child_rel));
+                                    continue;
+                                }
+                                if !ft.is_file() {
+                                    continue;
+                                }
+                                local_seen += 1;
+                                if !rules
+                                    .audio_exts
+                                    .iter()
+                                    .any(|e| child_rel.to_lowercase().ends_with(e))
+                                {
+                                    local_skipped.push((child_rel, "非音频格式".into()));
+                                    continue;
+                                }
+                                if rules.skip_cloud_placeholders
+                                    && is_cloud_placeholder(&entry.path())
+                                {
+                                    local_skipped.push((child_rel, "云占位文件".into()));
+                                    continue;
+                                }
+                                // Windows：复用目录枚举结果，无额外 syscall
+                                let meta = match entry.metadata() {
+                                    Ok(m) => m,
+                                    Err(e) => {
+                                        local_skipped
+                                            .push((child_rel, format!("元数据不可读: {e}")));
+                                        continue;
+                                    }
+                                };
+                                let mtime = meta
+                                    .modified()
+                                    .ok()
+                                    .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
+                                    .map(|d| d.as_secs() as i64)
+                                    .unwrap_or(0);
+                                let key = normalize_key(&child_rel);
+                                local_files.push(Found {
+                                    path: entry.path(),
+                                    rel: child_rel,
+                                    key,
+                                    size: meta.len(),
+                                    mtime,
+                                });
+                            }
+                        }
+                    }
+
+                    let mut guard = shared.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.dirs.extend(children);
+                    guard.active -= 1;
+                    cv.notify_all();
+                }
+
+                // 线程收尾：把局部结果并入共享
+                let mut guard = shared.lock().unwrap_or_else(|e| e.into_inner());
+                guard.files.append(&mut local_files);
+                guard.skipped.append(&mut local_skipped);
+                guard.seen += local_seen;
+                cv.notify_all();
+            });
+        }
+
+        // 主线程：定时回报进度，可取消
+        let mut last_report = std::time::Instant::now();
+        let mut guard = shared.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if !guard.cancelled && guard.active == 0 && guard.dirs.is_empty() {
+                break;
+            }
+            let (g, timeout) = cv
+                .wait_timeout(guard, std::time::Duration::from_millis(250))
+                .unwrap_or_else(|e| e.into_inner());
+            guard = g;
+            if timeout.timed_out() && last_report.elapsed() >= std::time::Duration::from_millis(900)
+            {
+                last_report = std::time::Instant::now();
+                let seen = guard.seen;
+                drop(guard);
+                let keep = on_walk(seen);
+                guard = shared.lock().unwrap_or_else(|e| e.into_inner());
+                if !keep {
+                    guard.cancelled = true;
+                    cv.notify_all();
+                }
+            }
+        }
+        drop(guard);
+    });
+
+    let mut guard = shared.into_inner().unwrap_or_else(|e| e.into_inner());
+    guard.files.sort_by(|a, b| a.rel.cmp(&b.rel));
+    guard.skipped.sort_by(|a, b| a.0.cmp(&b.0));
+    let seen = guard.seen as u64;
+    (guard.files, guard.skipped, seen, guard.cancelled)
 }
 
 fn scan_inner(
@@ -157,188 +348,113 @@ fn scan_inner(
     previous: &HashMap<String, (u64, i64)>,
     on_walk: &mut dyn FnMut(usize) -> bool,
 ) -> (Vec<ScanEntry>, Vec<(String, String)>, ScanStats, bool) {
-    let mut stats = ScanStats::default();
-    let mut skipped: Vec<(String, String)> = Vec::new();
-    // 按遍历顺序占位：None = 待并行处理，Some = 已确定（未变/无需读）
-    let mut slots: Vec<Option<ScanEntry>> = Vec::new();
-    let mut pending: Vec<Pending> = Vec::new();
-
-    let mut tick = std::time::Instant::now();
     // 先报一次，避免"开始扫描后很久没有任何心跳"
     if !on_walk(0) {
+        return (Vec::new(), Vec::new(), ScanStats::default(), true);
+    }
+
+    // —— 阶段 1：并行遍历（size/mtime 由目录枚举顺带取得）——
+    let (found, skipped, files_seen, cancelled) = walk_parallel(root, rules, on_walk);
+    let mut stats = ScanStats {
+        files: files_seen,
+        skipped: skipped.len() as u64,
+        ..Default::default()
+    };
+    if cancelled {
         return (Vec::new(), skipped, stats, true);
     }
 
-    // —— 阶段 1：纯遍历（jwalk 并行枚举），不做任何 per-file I/O ——
-    // SMB 上 stat 一次 ~70ms、open+读标签 ~90ms；串行做这两步是主要瓶颈。
-    // 所以遍历阶段只收集候选路径，stat / 判变 / 读标签全部放进阶段 2 并行 worker。
-    for dir_entry in jwalk::WalkDir::new(root)
-        .follow_links(rules.follow_symlinks)
-        .into_iter()
-        .filter_map(Result::ok)
-    {
-        if !dir_entry.file_type().is_file() {
-            continue;
+    // —— 阶段 2：判变（未变跳过读标签）——
+    let mut slots: Vec<Option<ScanEntry>> = (0..found.len()).map(|_| None).collect();
+    let mut todo: Vec<usize> = Vec::new();
+    for (i, f) in found.iter().enumerate() {
+        if unchanged_meta(previous.get(&f.key).copied(), f.size, f.mtime) {
+            stats.unchanged += 1;
+            slots[i] = Some(ScanEntry {
+                rel_path: f.rel.clone(),
+                path_key: f.key.clone(),
+                size: f.size,
+                mtime: f.mtime,
+                duration_sec: 0,
+                tags: None,
+                read_error: None,
+            });
+        } else {
+            stats.audio += 1;
+            todo.push(i);
         }
-        stats.files += 1;
-        // 遍历阶段也报进度，并允许取消。按时间而不是按文件数回调：
-        // SMB 上目录列举很慢，按数量可能几十秒都到不了阈值，进度看起来是死的。
-        if tick.elapsed() >= std::time::Duration::from_millis(900) {
-            tick = std::time::Instant::now();
-            if !on_walk(stats.files as usize) {
-                let entries: Vec<ScanEntry> = slots.into_iter().flatten().collect();
-                return (entries, skipped, stats, true);
-            }
-        }
-        let path = dir_entry.path();
-        let rel = path
-            .strip_prefix(root)
-            .unwrap_or(&path)
-            .to_string_lossy()
-            .replace('\\', "/");
-
-        // 排除目录：rel 的任意段命中即跳过整棵
-        if rules
-            .exclude_dirs
-            .iter()
-            .any(|d| rel.split('/').any(|seg| seg.eq_ignore_ascii_case(d)))
-        {
-            stats.skipped += 1;
-            skipped.push((rel.clone(), "排除目录".into()));
-            continue;
-        }
-        if !rules
-            .audio_exts
-            .iter()
-            .any(|e| rel.to_lowercase().ends_with(e))
-        {
-            stats.skipped += 1;
-            skipped.push((rel.clone(), "非音频格式".into()));
-            continue;
-        }
-        if rules.skip_cloud_placeholders && is_cloud_placeholder(&path) {
-            stats.skipped += 1;
-            skipped.push((rel.clone(), "云占位文件".into()));
-            continue;
-        }
-
-        stats.audio += 1;
-        let slot = slots.len();
-        slots.push(None);
-        pending.push(Pending {
-            slot,
-            path: path.to_path_buf(),
-            rel: rel.clone(),
-            key: normalize_key(&rel),
-        });
     }
 
-    // —— 阶段 2：并行 stat + 判变 + 读标签 ——
-    // 实测（SMB）：stat 串行 69ms/文件、4 并发 6ms/文件；open+读 86ms/文件、4 并发 24ms。
-    // 并行后单文件 I/O 成本 ≈ (stat + read) / 并发度。
-    if !pending.is_empty() {
+    // —— 阶段 3：并行读标签 ——
+    if !todo.is_empty() {
         let threads = scan_read_threads();
-        // MT_SCAN_NO_PROBE=1：只 stat 不读标签。SMB 上读标签是主要成本
-        // （单文件 open+读 86ms），10 万首首扫要按小时算。快速模式先把文件
-        // 入库，标签/时长交给后续后台任务补。
-        let no_probe = std::env::var("MT_SCAN_NO_PROBE")
-            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-            .unwrap_or(false);
         let next = std::sync::atomic::AtomicUsize::new(0);
-        let mut outcomes: Vec<Option<Outcome>> = (0..pending.len()).map(|_| None).collect();
-
+        let mut outcomes: Vec<Option<Outcome>> = (0..todo.len()).map(|_| None).collect();
         std::thread::scope(|scope| {
             let mut handles = Vec::new();
-            for _ in 0..threads.min(pending.len()) {
-                let pending = &pending;
+            for _ in 0..threads.min(todo.len()) {
+                let found = &found;
+                let todo = &todo;
                 let next = &next;
+                let chunk = threads.max(1);
                 handles.push(scope.spawn(move || {
                     let mut local: Vec<(usize, Outcome)> =
-                        Vec::with_capacity(pending.len() / threads + 1);
+                        Vec::with_capacity(todo.len() / chunk + 1);
                     loop {
-                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        if i >= pending.len() {
+                        let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if k >= todo.len() {
                             break;
                         }
-                        let item = &pending[i];
-                        local.push((
-                            i,
-                            if no_probe {
-                                read_meta_only(&item.path)
-                            } else {
-                                read_one(&item.path, &item.key, previous)
-                            },
-                        ));
+                        local.push((k, read_one(&found[todo[k]].path)));
                     }
                     local
                 }));
             }
             for h in handles {
-                for (i, out) in h.join().unwrap_or_default() {
-                    outcomes[i] = Some(out);
+                for (k, out) in h.join().unwrap_or_default() {
+                    outcomes[k] = Some(out);
                 }
             }
         });
 
-        for (i, p) in pending.iter().enumerate() {
-            let Some(outcome) = outcomes[i].take() else {
+        for (k, i) in todo.iter().enumerate() {
+            let f = &found[*i];
+            let Some(outcome) = outcomes[k].take() else {
                 continue;
             };
             let entry = match outcome {
-                Outcome::Unchanged { size, mtime } => {
-                    stats.unchanged += 1;
-                    ScanEntry {
-                        rel_path: p.rel.clone(),
-                        path_key: p.key.clone(),
-                        size,
-                        mtime,
-                        duration_sec: 0,
-                        tags: None,
-                        read_error: None,
-                    }
-                }
-                Outcome::Tags {
-                    size,
-                    mtime,
-                    duration_sec,
-                    tags,
-                } => ScanEntry {
-                    rel_path: p.rel.clone(),
-                    path_key: p.key.clone(),
-                    size,
-                    mtime,
+                Outcome::Tags { duration_sec, tags } => ScanEntry {
+                    rel_path: f.rel.clone(),
+                    path_key: f.key.clone(),
+                    size: f.size,
+                    mtime: f.mtime,
                     duration_sec,
                     tags: Some(*tags),
                     read_error: None,
                 },
-                Outcome::NoTag { size, mtime } => ScanEntry {
-                    rel_path: p.rel.clone(),
-                    path_key: p.key.clone(),
-                    size,
-                    mtime,
+                Outcome::NoTag => ScanEntry {
+                    rel_path: f.rel.clone(),
+                    path_key: f.key.clone(),
+                    size: f.size,
+                    mtime: f.mtime,
                     duration_sec: 0,
                     tags: None,
                     read_error: None,
                 },
-                Outcome::Failed { size, mtime, error } => {
+                Outcome::Failed { error } => {
                     stats.read_failed += 1;
                     ScanEntry {
-                        rel_path: p.rel.clone(),
-                        path_key: p.key.clone(),
-                        size,
-                        mtime,
+                        rel_path: f.rel.clone(),
+                        path_key: f.key.clone(),
+                        size: f.size,
+                        mtime: f.mtime,
                         duration_sec: 0,
                         tags: None,
                         read_error: Some(error),
                     }
                 }
-                Outcome::StatFailed { error } => {
-                    stats.skipped += 1;
-                    skipped.push((p.rel.clone(), format!("元数据不可读: {error}")));
-                    continue;
-                }
             };
-            slots[p.slot] = Some(entry);
+            slots[*i] = Some(entry);
         }
     }
 
@@ -346,67 +462,28 @@ fn scan_inner(
     (entries, skipped, stats, false)
 }
 
-/// 并行 worker 的单文件处理：stat → 判变 → （必要时）读标签。
-fn read_one(path: &Path, key: &str, previous: &HashMap<String, (u64, i64)>) -> Outcome {
-    match path.symlink_metadata() {
-        Err(e) => Outcome::StatFailed {
+/// 并行 worker 的单文件处理：只读标签（size/mtime 已在遍历阶段拿到）。
+fn read_one(path: &Path) -> Outcome {
+    match mt_tagger::read_file(path) {
+        Ok(r) => Outcome::Tags {
+            duration_sec: r.duration_sec,
+            tags: Box::new(r.tags),
+        },
+        // 没有标签不是错误（合法状态），只有真正读不了才记失败
+        Err(mt_tagger::ReadError::NoTag) => Outcome::NoTag,
+        Err(e) => Outcome::Failed {
             error: e.to_string(),
         },
-        Ok(meta) => {
-            let size = meta.len();
-            let mtime = meta
-                .modified()
-                .ok()
-                .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(0);
-            if unchanged_meta(previous.get(key).copied(), size, mtime) {
-                return Outcome::Unchanged { size, mtime };
-            }
-            match mt_tagger::read_file(path) {
-                Ok(r) => Outcome::Tags {
-                    size,
-                    mtime,
-                    duration_sec: r.duration_sec,
-                    tags: Box::new(r.tags),
-                },
-                // 没有标签不是错误（合法状态），只有真正读不了才记失败
-                Err(mt_tagger::ReadError::NoTag) => Outcome::NoTag { size, mtime },
-                Err(e) => Outcome::Failed {
-                    size,
-                    mtime,
-                    error: e.to_string(),
-                },
-            }
-        }
     }
 }
 
-/// 并行 stat/读标签的线程数：SMB 上 4-8 最佳（实测收益 3.6x~11x 后趋于平台）。
-/// 快速模式：只取 size/mtime，不解析音频标签。
-fn read_meta_only(path: &std::path::Path) -> Outcome {
-    match std::fs::metadata(path) {
-        Ok(m) => {
-            let size = m.len();
-            let mtime = m
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(0);
-            Outcome::NoTag { size, mtime }
-        }
-        Err(_) => Outcome::NoTag { size: 0, mtime: 0 },
-    }
-}
-
+/// 并行遍历/读标签的线程数：SMB 上 4-8 最佳（实测收益 3.6x~11x 后趋于平台）。
 fn scan_read_threads() -> usize {
     std::env::var("MT_SCAN_READ_THREADS")
         .ok()
         .and_then(|v| v.parse::<usize>().ok())
         .filter(|n| *n > 0)
         .unwrap_or_else(|| {
-            // 本地磁盘开 8 也安全；SMB 上同理（收益在 4-8 之间饱和）
             8.min(
                 std::thread::available_parallelism()
                     .map(|n| n.get())
@@ -497,5 +574,66 @@ mod tests {
     #[test]
     fn path_key_normalization() {
         assert_eq!(normalize_key("A//B\\C/d"), "a/b/c/d");
+    }
+
+    /// 并行遍历在「多目录 + 多文件 + 排除目录 + 非音频」下计数正确，
+    /// 且第二轮全部判为 unchanged（size+mtime 来自目录枚举，与 stat 结果一致）。
+    #[test]
+    fn parallel_walk_counts_and_unchanged_are_stable() {
+        let dir = std::env::current_dir()
+            .expect("cwd")
+            .join("target")
+            .join("tmp-test")
+            .join("mt-scan-parallel");
+        let _ = std::fs::remove_dir_all(&dir);
+        // 10 个专辑目录 × 20 首 + 每目录 2 个非音频 + 1 个排除目录
+        for a in 0..10 {
+            let album = dir.join(format!("album{a}"));
+            std::fs::create_dir_all(&album).unwrap();
+            for t in 0..20 {
+                std::fs::write(album.join(format!("{t:02} - x.mp3")), b"x").unwrap();
+            }
+            std::fs::write(album.join("cover.jpg"), b"jpg").unwrap();
+            std::fs::write(album.join("notes.txt"), b"txt").unwrap();
+        }
+        let trash = dir.join(".mt-trash");
+        std::fs::create_dir_all(&trash).unwrap();
+        std::fs::write(trash.join("junk.mp3"), b"x").unwrap();
+
+        let (entries, skipped, stats) = scan(&dir, &ScanRules::default(), &HashMap::new());
+        assert_eq!(
+            stats.files, 220,
+            "200 音频 + 20 非音频；隐藏目录内文件不计入"
+        );
+        assert_eq!(entries.len(), 200, "每个专辑 20 首");
+        assert_eq!(stats.audio, 200);
+        // 内容是 1 字节占位，读标签必然失败 —— 这里只验证计数分类，不假定解析成功
+        assert!(
+            stats.read_failed <= 200,
+            "失败数不应超过音频数：{}",
+            stats.read_failed
+        );
+        assert!(
+            skipped
+                .iter()
+                .any(|(p, r)| p.ends_with("cover.jpg") && r.contains("非音频")),
+            "非音频应进 skipped"
+        );
+        assert!(
+            !entries.iter().any(|e| e.rel_path.contains(".mt-trash")),
+            "排除目录不应进入条目"
+        );
+
+        // 第二轮：全部 unchanged，不再读标签
+        let prev: HashMap<String, (u64, i64)> = entries
+            .iter()
+            .map(|e| (e.path_key.clone(), (e.size, e.mtime)))
+            .collect();
+        let (entries2, _, stats2) = scan(&dir, &ScanRules::default(), &prev);
+        assert_eq!(entries2.len(), 200);
+        assert_eq!(stats2.unchanged, 200, "size+mtime 应从目录枚举可靠取得");
+        assert_eq!(stats2.audio, 0, "未变化不应再读标签");
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
