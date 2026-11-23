@@ -4010,7 +4010,9 @@ async fn api_jobs_list(State(st): State<AppState>) -> Response {
     let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     let rows: Result<Vec<serde_json::Value>, rusqlite::Error> = (|| {
         let mut stmt = conn.prepare(
-            "SELECT id, kind, status, progress, total, error, created_at FROM job
+            // 带 payload（截断 4KB）：任务中心要显示结果摘要
+            "SELECT id, kind, status, progress, total, error, created_at,
+                    substr(coalesce(payload_json, ''), 1, 4000) FROM job
              ORDER BY id DESC LIMIT 100",
         )?;
         let it = stmt.query_map([], |r| {
@@ -4022,6 +4024,7 @@ async fn api_jobs_list(State(st): State<AppState>) -> Response {
                 "total": r.get::<_, i64>(4)?,
                 "error": r.get::<_, Option<String>>(5)?,
                 "created_at": r.get::<_, i64>(6)?,
+                "payload": r.get::<_, Option<String>>(7)?,
             }))
         })?;
         it.collect()
