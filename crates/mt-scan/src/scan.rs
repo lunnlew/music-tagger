@@ -235,7 +235,10 @@ fn walk_parallel(
                     };
 
                     // —— 读目录 ——
+                    let trace = std::env::var("MT_SCAN_TRACE_DIRS").is_ok();
+                    let t_dir = std::time::Instant::now();
                     let mut children: Vec<(std::path::PathBuf, String)> = Vec::new();
+                    let mut n_entries = 0usize;
                     match std::fs::read_dir(&dir) {
                         Err(e) => {
                             let rel = if rel_base.is_empty() {
@@ -248,6 +251,7 @@ fn walk_parallel(
                         }
                         Ok(entries) => {
                             for entry in entries.flatten() {
+                                n_entries += 1;
                                 let name = entry.file_name();
                                 let child_rel = if rel_base.is_empty() {
                                     name.to_string_lossy().to_string()
@@ -322,6 +326,13 @@ fn walk_parallel(
                         }
                     }
 
+                    // 慢目录 / 超大目录告警：SMB 上这是吞吐塌陷的主因
+                    if trace {
+                        let ms = t_dir.elapsed().as_millis();
+                        if ms > 300 || n_entries > 1000 {
+                            eprintln!("[dir] {ms:>6}ms {n_entries:>6}项 {}", dir.to_string_lossy());
+                        }
+                    }
                     let mut guard = shared.lock().unwrap_or_else(|e| e.into_inner());
                     guard.dirs.extend(children);
                     guard.active -= 1;

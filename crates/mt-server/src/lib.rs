@@ -1356,7 +1356,7 @@ async fn api_scrape_recheck(State(st): State<AppState>) -> Response {
                         );
                     }
                 },
-                || mt_sources::retry::busy_remaining(),
+                mt_sources::retry::busy_remaining,
                 budget,
             ) else {
                 break;
