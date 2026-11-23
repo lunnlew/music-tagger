@@ -11,36 +11,61 @@ use rusqlite::{Connection, params};
 
 use crate::musicbrainz::{MbRecording, Proposal};
 
+/// 文本搜索候选（用于生成建议）。
+pub struct TextCandidate<'a> {
+    pub release_id: &'a str,
+    pub title: &'a str,
+    pub artist: Option<&'a str>,
+    pub year: Option<i32>,
+}
+
+/// 当前本地标签（建议的对照基线）。
+pub struct CurrentTags<'a> {
+    pub title: Option<&'a str>,
+    pub artist: Option<&'a str>,
+    pub album: Option<&'a str>,
+    pub year: Option<i32>,
+}
+
 /// 供测试/诊断：候选 → 建议（纯函数，不碰网络）。
 pub fn candidate_to_proposals(
-    release_id: &str,
-    cand_title: &str,
-    cand_artist: Option<&str>,
-    cand_year: Option<i32>,
-    current_title: Option<&str>,
-    current_artist: Option<&str>,
-    current_album: Option<&str>,
-    current_year: Option<i32>,
+    cand: &TextCandidate<'_>,
+    current: &CurrentTags<'_>,
 ) -> Vec<Proposal> {
     let mb = MbRecording {
-        recording_id: release_id.to_string(),
-        title: Some(cand_title.to_string()),
-        artist: cand_artist.map(|s| s.to_string()),
-        album: Some(cand_title.to_string()),
-        year: cand_year,
+        recording_id: cand.release_id.to_string(),
+        title: Some(cand.title.to_string()),
+        artist: cand.artist.map(str::to_string),
+        album: Some(cand.title.to_string()),
+        year: cand.year,
     };
     crate::musicbrainz::proposals(
         &mb,
-        current_title,
-        current_artist,
-        current_album,
-        current_year,
+        current.title,
+        current.artist,
+        current.album,
+        current.year,
     )
 }
 
 /// 文本兜底：有 title 才值得查；任何失败都吞掉（不掩盖原指纹错误）。
 /// 返回 (score=0.5, proposals, reason)，props 为空时返回 None。
 pub fn maybe_fallback(conn: &Connection, track_id: i64) -> Option<(f32, Vec<Proposal>, String)> {
+    maybe_fallback_with(conn, track_id, |q| {
+        mt_sources::MusicBrainz::default()
+            .search_release(q)
+            .map_err(|e| e.to_string())
+    })
+}
+
+/// 可注入搜索器的版本（测试用 fake，避免真网络）。
+pub fn maybe_fallback_with(
+    conn: &Connection,
+    track_id: i64,
+    search: impl FnOnce(
+        &mt_sources::musicbrainz::ReleaseQuery,
+    ) -> Result<Vec<mt_sources::Candidate>, String>,
+) -> Option<(f32, Vec<Proposal>, String)> {
     if std::env::var("MT_TEXT_FALLBACK").ok().as_deref() == Some("0") {
         return None;
     }
@@ -58,12 +83,11 @@ pub fn maybe_fallback(conn: &Connection, track_id: i64) -> Option<(f32, Vec<Prop
         .unwrap_or((None, None, None, None));
 
     let title = title.filter(|t| !t.trim().is_empty())?;
-    let mb = mt_sources::MusicBrainz::default();
     let q = mt_sources::musicbrainz::ReleaseQuery {
         title: title.clone(),
         artist: artist.clone(),
     };
-    let hits = match mb.search_release(&q) {
+    let hits = match search(&q) {
         Ok(h) => h,
         Err(e) => {
             tracing::warn!(track_id, error = %e, "MB 文本兜底搜索失败");
@@ -73,14 +97,18 @@ pub fn maybe_fallback(conn: &Connection, track_id: i64) -> Option<(f32, Vec<Prop
     let cand = hits.first()?;
 
     let props = candidate_to_proposals(
-        &cand.release_id,
-        &cand.title,
-        cand.artist.as_deref(),
-        cand.year,
-        Some(title.as_str()),
-        artist.as_deref(),
-        album.as_deref(),
-        year,
+        &TextCandidate {
+            release_id: &cand.release_id,
+            title: &cand.title,
+            artist: cand.artist.as_deref(),
+            year: cand.year,
+        },
+        &CurrentTags {
+            title: Some(title.as_str()),
+            artist: artist.as_deref(),
+            album: album.as_deref(),
+            year,
+        },
     );
     if props.is_empty() {
         return None;
@@ -100,14 +128,18 @@ mod tests {
     fn text_candidate_generates_review_proposals() {
         // 当前标签缺艺术家/年份 → 应补建议
         let p = candidate_to_proposals(
-            "mb-1",
-            "乐与怒",
-            Some("Beyond"),
-            Some(1993),
-            Some("乐与怒"),
-            None,
-            None,
-            None,
+            &TextCandidate {
+                release_id: "mb-1",
+                title: "乐与怒",
+                artist: Some("Beyond"),
+                year: Some(1993),
+            },
+            &CurrentTags {
+                title: Some("乐与怒"),
+                artist: None,
+                album: None,
+                year: None,
+            },
         );
         assert!(p.iter().any(|x| x.field == "artist" && x.to == "Beyond"));
         assert!(p.iter().any(|x| x.field == "year" && x.to == "1993"));
@@ -117,17 +149,65 @@ mod tests {
     #[test]
     fn text_candidate_no_dup_when_identical() {
         let p = candidate_to_proposals(
-            "mb-2",
-            "乐与怒",
-            Some("Beyond"),
-            Some(1993),
-            Some("乐与怒"),
-            Some("Beyond"),
-            Some("乐与怒"),
-            Some(1993),
+            &TextCandidate {
+                release_id: "mb-2",
+                title: "乐与怒",
+                artist: Some("Beyond"),
+                year: Some(1993),
+            },
+            &CurrentTags {
+                title: Some("乐与怒"),
+                artist: Some("Beyond"),
+                album: Some("乐与怒"),
+                year: Some(1993),
+            },
         );
         // 与当前标签完全一致 → 无建议
         assert!(p.is_empty(), "一致不应产生建议，实际 {p:?}");
+    }
+
+    #[test]
+    fn fallback_builds_review_proposals_from_text_hit() {
+        let conf = rusqlite::Connection::open_in_memory().unwrap();
+        conf.execute_batch(
+            "CREATE TABLE tag(track_id INTEGER, title TEXT, artist TEXT, album TEXT, year INTEGER);
+             INSERT INTO tag VALUES(1, '晴天', NULL, NULL, NULL);",
+        )
+        .unwrap();
+        let hit = mt_sources::Candidate {
+            source: Some("musicbrainz".into()),
+            release_id: "rel-1".into(),
+            title: "叶惠美".into(),
+            artist: Some("周杰伦".into()),
+            year: Some(2003),
+            track_count: Some(11),
+            extra: Default::default(),
+        };
+        let out = maybe_fallback_with(&conf, 1, move |q| {
+            assert_eq!(q.title, "晴天");
+            Ok(vec![hit])
+        })
+        .expect("应有兜底建议");
+        assert!(out.0 < 0.85, "兜底必须是 Review 级（低于 auto 阈值）");
+        assert!(
+            out.1
+                .iter()
+                .any(|x| x.field == "artist" && x.to == "周杰伦")
+        );
+        assert!(out.1.iter().any(|x| x.field == "album" && x.to == "叶惠美"));
+        assert!(out.2.contains("文本搜索兜底"));
+    }
+
+    #[test]
+    fn fallback_returns_none_on_search_error() {
+        let conf = rusqlite::Connection::open_in_memory().unwrap();
+        conf.execute_batch(
+            "CREATE TABLE tag(track_id INTEGER, title TEXT, artist TEXT, album TEXT, year INTEGER);
+             INSERT INTO tag VALUES(2, '冷门曲', NULL, NULL, NULL);",
+        )
+        .unwrap();
+        let out = maybe_fallback_with(&conf, 2, |_| Err("offline".into()));
+        assert!(out.is_none(), "搜索失败应静默返回 None");
     }
 
     #[test]

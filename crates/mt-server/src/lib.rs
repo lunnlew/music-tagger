@@ -186,9 +186,12 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
     let only_no_match: i64 = if q.no_match.unwrap_or(false) { 1 } else { 0 };
     // 智能列表：白名单映射（不拼接用户输入），在曲库内原地筛选而不跳页
     let smart_clause = match q.smart.as_deref() {
+        // 建议已迁到 scrape_proposal（preference 时代结束），这里曾指着旧表，
+        // 导致「待确认」筛选永远返回 0 条。
         Some("suggested") => Some(
-            "AND EXISTS (SELECT 1 FROM preference p WHERE p.key = 'scrape.prop.' || t.id \
-             AND json_array_length(p.value, '$.proposals') > 0)",
+            "AND EXISTS (SELECT 1 FROM scrape_proposal sp WHERE sp.track_id = t.id \
+             AND sp.status = 'pending' AND sp.payload IS NOT NULL \
+             AND json_array_length(sp.payload, '$.proposals') > 0)",
         ),
         Some("locked") => Some(
             "AND EXISTS (SELECT 1 FROM lock l WHERE l.scope = 'track' \
@@ -3581,12 +3584,10 @@ pub async fn run_server(
                                             t.id
                                           LIMIT ?1)
                              RETURNING id",
-                        ) {
-                            if let Ok(rows) = stmt.query_map(params![threads as i64 * 8, scope], |r| {
-                                r.get::<_, i64>(0)
-                            }) {
-                                out = rows.filter_map(Result::ok).collect();
-                            }
+                        ) && let Ok(rows) = stmt.query_map(params![threads as i64 * 8, scope], |r| {
+                            r.get::<_, i64>(0)
+                        }) {
+                            out = rows.filter_map(Result::ok).collect();
                         }
                         out
                     };
@@ -3936,7 +3937,7 @@ pub async fn run_server(
                                 skip.insert(id);
                             }
                         }
-                        if (written + bad) % 50 == 0 {
+                        if (written + bad).is_multiple_of(50) {
                             let _ = conn.execute_batch("COMMIT");
                             let _ = conn.execute_batch("BEGIN");
                         }

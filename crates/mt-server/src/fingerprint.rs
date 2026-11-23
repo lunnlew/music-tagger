@@ -210,6 +210,7 @@ fn chromaprint_once(path: &Path) -> Option<(String, u32)> {
     Some((fp, dur))
 }
 
+#[allow(dead_code)]
 fn chromaprint_compressed(path: &Path) -> Option<String> {
     let out = std::process::Command::new("fpcalc")
         .arg("-json")
@@ -223,6 +224,7 @@ fn chromaprint_compressed(path: &Path) -> Option<String> {
     v.get("fingerprint")?.as_str().map(|s| s.trim().to_string())
 }
 
+#[allow(dead_code)]
 fn chromaprint_fp(path: &Path) -> Option<(String, i64, i64)> {
     let out = std::process::Command::new(fpcalc_bin())
         .args(["-raw", "-json"])
@@ -337,7 +339,7 @@ pub fn run_one(
     {
         use std::sync::atomic::{AtomicU64, Ordering};
         static SEQ: AtomicU64 = AtomicU64::new(0);
-        if SEQ.fetch_add(1, Ordering::Relaxed) % 5 == 0 {
+        if SEQ.fetch_add(1, Ordering::Relaxed).is_multiple_of(5) {
             tracing::info!(
                 track_id = id,
                 resolve_ms = (t_resolved - t_start).as_millis() as u64,
@@ -352,6 +354,7 @@ pub fn run_one(
 }
 
 /// 处理一批待算指纹的曲目；返回本批统计。
+#[allow(dead_code)]
 pub fn run_batch(
     conn: &Connection,
     music_dir: Option<&Path>,
