@@ -6,6 +6,7 @@ mod acoustid;
 mod albumsource;
 mod auth;
 mod automation;
+mod coversource;
 mod discogssource;
 mod duplicates;
 mod encoding_scan;
@@ -83,6 +84,62 @@ pub struct AppState {
     pub jobs: JobHub,
     /// 后台扫描任务的取消标记：job_id → flag
     pub cancel: Arc<Mutex<std::collections::HashMap<i64, Arc<std::sync::atomic::AtomicBool>>>>,
+}
+
+/// 启动时的崩溃恢复。必须在任何后台线程启动之前同步执行：
+/// 这些清理原来写在指纹 worker 里，`MT_NO_WORKERS` 一配就整段跳过，
+/// `claimed` 与僵尸 job 会永久残留。
+fn startup_recovery(conn: &rusqlite::Connection) {
+    // 上次被抢占但没算完的指纹，放回队列
+    let claimed = conn
+        .execute(
+            "UPDATE track SET fp_status = 'pending' WHERE fp_status = 'claimed'",
+            [],
+        )
+        .unwrap_or(0);
+    // 单实例保证生效时，任何 running 任务都属于已经死掉的进程
+    let stale = conn
+        .execute(
+            "UPDATE job SET status = 'failed', error = '进程中断（启动清理）',
+                    heartbeat_at = unixepoch()
+             WHERE status = 'running'",
+            [],
+        )
+        .unwrap_or(0);
+    // 指纹临时文件：chromaprint_once 的失败路径不会删 %TEMP%/mt-fp-*
+    let mut tmp_removed = 0usize;
+    let tmp_dir = std::env::temp_dir();
+    tracing::debug!(dir = %tmp_dir.display(), "startup recovery: scanning temp");
+    let mut scanned = 0usize;
+    let mut matched = 0usize;
+    if let Ok(rd) = std::fs::read_dir(&tmp_dir) {
+        for e in rd.flatten() {
+            scanned += 1;
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with("mt-fp-") {
+                matched += 1;
+                match std::fs::remove_file(e.path()) {
+                    Ok(()) => tmp_removed += 1,
+                    Err(err) => tracing::warn!(name = %name, error = %err, "temp cleanup failed"),
+                }
+            }
+        }
+    }
+    tracing::info!(
+        scanned,
+        matched,
+        removed = tmp_removed,
+        "startup recovery: temp scan"
+    );
+    if claimed > 0 || stale > 0 || tmp_removed > 0 {
+        tracing::info!(
+            claimed_reset = claimed,
+            stale_jobs = stale,
+            temp_removed = tmp_removed,
+            "startup recovery"
+        );
+    }
 }
 
 fn api_err(status: StatusCode, code: u32, msg: impl Into<String>) -> Response {
@@ -1363,7 +1420,11 @@ async fn api_scrape_enqueue(
     body: Option<Json<serde_json::Value>>,
 ) -> Response {
     let scope = body
-        .and_then(|b| b.0.get("scope").and_then(|v| v.as_str()).map(str::to_string))
+        .and_then(|b| {
+            b.0.get("scope")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+        })
         .unwrap_or_else(|| "failed".to_string());
     let conn = st.db.lock().unwrap();
     let n = match conn.execute(
@@ -3406,6 +3467,109 @@ async fn api_embedded_cover(State(st): State<AppState>, AxumPath(id): AxumPath<i
     }
 }
 
+/// 列出可选的封面来源（iTunes + Cover Art Archive）。
+async fn api_cover_candidates(State(st): State<AppState>, AxumPath(id): AxumPath<i64>) -> Response {
+    // 网络请求不能持主锁：开一条独立只读连接（DB 是 WAL，多连接没问题）
+    let db_path = st.db_path.clone();
+    let out = tokio::task::spawn_blocking(move || {
+        let conn = rusqlite::Connection::open(&db_path).map_err(|e| e.to_string())?;
+        coversource::lookup(&conn, id)
+    })
+    .await;
+    match out {
+        Ok(Ok(items)) => Json(serde_json::json!({ "items": items })).into_response(),
+        // 没有专辑名属于用户可修复的前提缺失，给 400 而不是网关错误
+        Ok(Err(e)) if e.contains("没有专辑名") => api_err(StatusCode::BAD_REQUEST, 2, e),
+        Ok(Err(e)) => api_err(StatusCode::BAD_GATEWAY, 3, e),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct CoverFromUrlReq {
+    url: String,
+    /// 是否顺便写入音频（只读模式会拒绝）
+    #[serde(default)]
+    embed: bool,
+}
+
+/// 从给定 URL 下载封面存到数据目录；可选直接写入音频。
+async fn api_cover_from_url(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<i64>,
+    Json(req): Json<CoverFromUrlReq>,
+) -> Response {
+    let url = req.url.trim().to_string();
+    if !url.starts_with("https://") {
+        return api_err(StatusCode::BAD_REQUEST, 2, "只接受 https 图片地址");
+    }
+    if req.embed && st.read_only {
+        return api_err(StatusCode::FORBIDDEN, 3, "只读模式不允许写入音频封面");
+    }
+    let data_dir = st.data_dir.clone();
+    let dl =
+        tokio::task::spawn_blocking(move || coversource::download_to_covers(&data_dir, id, &url))
+            .await;
+    let stored = match dl {
+        Ok(Ok(p)) => p,
+        Ok(Err(e)) => return api_err(StatusCode::BAD_GATEWAY, 3, e),
+        Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    };
+    let bytes = std::fs::metadata(&stored).map(|m| m.len()).unwrap_or(0);
+    if !req.embed {
+        return Json(serde_json::json!({
+            "ok": true,
+            "stored": stored.file_name().map(|f| f.to_string_lossy().to_string()),
+            "bytes": bytes,
+            "embedded": false,
+        }))
+        .into_response();
+    }
+    let path = {
+        let conn = st.db.lock().unwrap();
+        match patches::resolve_path(&conn, id, st.music_dir.as_deref()) {
+            Some(p) => p,
+            None => {
+                return api_err(
+                    StatusCode::NOT_FOUND,
+                    2,
+                    "曲目文件不存在，已保存封面但未写入",
+                );
+            }
+        }
+    };
+    let mime = match stored.extension().and_then(|e| e.to_str()) {
+        Some("png") => "image/png",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        _ => "image/jpeg",
+    }
+    .to_string();
+    let data = match std::fs::read(&stored) {
+        Ok(d) => d,
+        Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    };
+    let before = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    let p2 = path.clone();
+    let res =
+        tokio::task::spawn_blocking(move || mt_tagger::write::set_cover(&p2, data, &mime)).await;
+    match res {
+        Ok(Ok(())) => {
+            let after = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            Json(serde_json::json!({
+                "ok": true,
+                "bytes": bytes,
+                "embedded": true,
+                "bytes_before": before,
+                "bytes_after": after,
+            }))
+            .into_response()
+        }
+        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
 async fn api_embed_cover(State(st): State<AppState>, AxumPath(id): AxumPath<i64>) -> Response {
     if st.read_only {
         return api_err(StatusCode::FORBIDDEN, 3, "只读模式不允许写音频封面");
@@ -3525,6 +3689,11 @@ pub fn router(state: AppState) -> Router {
                 .post(api_put_cover)
                 .delete(api_delete_cover),
         )
+        .route(
+            "/api/tracks/{id}/cover/candidates",
+            get(api_cover_candidates),
+        )
+        .route("/api/tracks/{id}/cover/from-url", post(api_cover_from_url))
         .route("/api/tracks/{id}/cover/embed", post(api_embed_cover))
         .route("/api/tracks/{id}/cover/embedded", get(api_embedded_cover))
         .route(
@@ -3746,6 +3915,8 @@ pub async fn run_server(
     let db_path = data_dir.join("music-shelf.db");
     let wdb_path = db_path.clone();
     let conn = mt_db::open_migrated(&db_path)?;
+    // 崩溃恢复必须在后台线程之前完成（见 startup_recovery 的注释）
+    startup_recovery(&conn);
 
     let token = std::env::var("MT_TOKEN").ok().filter(|s| !s.is_empty());
     let password = std::env::var("MT_PASSWORD").ok().filter(|s| !s.is_empty());
@@ -3846,21 +4017,7 @@ pub async fn run_server(
                 .and_then(|v| v.parse().ok())
                 .filter(|n: &usize| *n > 0)
                 .unwrap_or(4);
-            // 上次中断时被抢占但没算完的，启动时放回队列
-            if let Ok(c) = mt_db::open_migrated(&wdb_path) {
-                let _ = c.execute(
-                    "UPDATE track SET fp_status = 'pending' WHERE fp_status = 'claimed'",
-                    [],
-                );
-                // 单实例保证：能走到这里说明没有别的进程在跑，
-                // 于是任何遗留的 running 任务都属于已经死掉的进程。
-                let _ = c.execute(
-                    "UPDATE job SET status = 'failed', error = '进程中断（重启后清理）',
-                            heartbeat_at = unixepoch()
-                     WHERE status = 'running'",
-                    [],
-                );
-            }
+            // claimed / 僵尸 job 的清理已收敛到 startup_recovery（启动时同步执行）
             // 复用一条连接：原来每轮都 open_migrated（含迁移检查），
             // 实测句柄数 121→172、吞吐随轮次衰减（104→36 首/分钟）。
             let fp_conn = match mt_db::open_migrated(&wdb_path) {
