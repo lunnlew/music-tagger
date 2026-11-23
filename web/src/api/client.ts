@@ -278,6 +278,37 @@ export const coverApi = {
   /** 从 iTunes / Cover Art Archive 找候选封面（网络请求，可能几秒） */
   candidates: (id: number) =>
     api<{ items: CoverCandidate[] }>(`/api/tracks/${id}/cover/candidates`),
+  /** 批量补封面：按专辑归组，同专辑只下载一次再分发 */
+  fill: (req: {
+    track_ids?: number[];
+    library_id?: number;
+    only_missing?: boolean;
+    dry_run?: boolean;
+    embed?: boolean;
+    limit?: number;
+  }) =>
+    api<{
+      ok: boolean;
+      truncated: boolean;
+      report: {
+        considered: number;
+        groups: number;
+        applied: number;
+        skipped_existing: number;
+        no_source: number;
+        failed: number;
+        dry_run: boolean;
+        errors: string[];
+        groups_detail: {
+          album: string;
+          artist: string | null;
+          tracks: number;
+          need: number;
+          source: string | null;
+          error: string | null;
+        }[];
+      };
+    }>("/api/covers/fill", { method: "POST", body: JSON.stringify(req) }),
   /** 下载指定候选并写入音频（embed=false 只存不写） */
   fromUrl: (id: number, url: string, embed = true) =>
     api<{

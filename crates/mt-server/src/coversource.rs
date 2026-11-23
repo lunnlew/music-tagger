@@ -159,40 +159,256 @@ pub fn track_album_artist(
     .unwrap_or((None, None))
 }
 
-/// 走真实网络拉候选：iTunes 总是查；CAA 需要有 MB 发行 id。
-pub fn lookup(conn: &rusqlite::Connection, track_id: i64) -> Result<Vec<CoverCandidate>, String> {
-    let (album, artist) = track_album_artist(conn, track_id);
-    let Some(album) = album.filter(|a| !a.trim().is_empty()) else {
-        return Err("曲目没有专辑名，无法找封面；先刮削或手动填写专辑".to_string());
-    };
+/// 按专辑拉候选：同一专辑只查一次网络，批量补封面时复用。
+///
+/// 顺序：CAA（跟着 MB 发行，最准）→ iTunes（覆盖中文）。
+pub fn group_candidates(
+    conn: &rusqlite::Connection,
+    album: &str,
+    artist: Option<&str>,
+) -> Vec<CoverCandidate> {
+    let album = album.trim();
+    if album.is_empty() {
+        return Vec::new();
+    }
     let mut out: Vec<CoverCandidate> = Vec::new();
 
     // CAA：先拿 MB 发行（走上游 30 天缓存），再取图片
-    if let Ok(Some(info)) = crate::albumsource::lookup(conn, &album, artist.as_deref()) {
+    if let Ok(Some(info)) = crate::albumsource::lookup(conn, album, artist) {
         let caa = mt_sources::CoverArtArchive::default();
         match caa.release_images(&info.release_id) {
             Ok(images) => {
-                out = candidates_from_caa(&images, Some(&info.album), artist.as_deref(), info.year);
+                out = candidates_from_caa(&images, Some(&info.album), artist, info.year);
             }
-            Err(e) => tracing::debug!(track_id, error = %e, "CAA 取图失败（忽略）"),
+            Err(e) => tracing::debug!(error = %e, "CAA 取图失败（忽略）"),
         }
     }
 
     // iTunes：不依赖 MB，覆盖中文
     let it = mt_sources::ITunes::default();
-    let term = match artist.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
+    let term = match artist.map(str::trim).filter(|a| !a.is_empty()) {
         Some(a) => format!("{album} {a}"),
-        None => album.clone(),
+        None => album.to_string(),
     };
     match it.search_albums(&term, 10) {
         Ok(hits) => {
-            let it_cands = candidates_from_itunes(&album, artist.as_deref(), &hits);
+            let it_cands = candidates_from_itunes(album, artist, &hits);
             out = merge_candidates(out, it_cands);
         }
-        Err(e) => tracing::debug!(track_id, error = %e, "iTunes 查询失败（忽略）"),
+        Err(e) => tracing::debug!(error = %e, "iTunes 查询失败（忽略）"),
     }
+    out
+}
 
-    Ok(out)
+/// 单曲候选：取专辑/艺术家后走 group_candidates。
+pub fn lookup(conn: &rusqlite::Connection, track_id: i64) -> Result<Vec<CoverCandidate>, String> {
+    let (album, artist) = track_album_artist(conn, track_id);
+    let Some(album) = album.filter(|a| !a.trim().is_empty()) else {
+        return Err("曲目没有专辑名，无法找封面；先刮削或手动填写专辑".to_string());
+    };
+    Ok(group_candidates(conn, &album, artist.as_deref()))
+}
+
+/// 曲目是否已经有封面文件（本地数据目录里）。
+pub fn has_cover(data_dir: &Path, track_id: i64) -> bool {
+    ["jpg", "png", "webp", "gif"].iter().any(|ext| {
+        data_dir
+            .join("covers")
+            .join(track_id.to_string())
+            .with_extension(ext)
+            .exists()
+    })
+}
+
+/// 批量补封面的报告。
+#[derive(Debug, Default, serde::Serialize)]
+pub struct FillReport {
+    /// 参与处理的曲目数
+    pub considered: u32,
+    /// 按专辑合并后的组数（每组一次网络查询）
+    pub groups: u32,
+    /// 实际写入封面文件的曲目数
+    pub applied: u32,
+    /// 本来就有封面而跳过
+    pub skipped_existing: u32,
+    /// 没有专辑名 / 源没结果
+    pub no_source: u32,
+    /// 下载或写盘失败
+    pub failed: u32,
+    pub dry_run: bool,
+    /// 失败明细（最多 20 条），便于定位
+    pub errors: Vec<String>,
+    /// 每个专辑组的处理结果（最多 50 条），界面用来显示「哪些专辑没找到封面」
+    pub groups_detail: Vec<GroupDetail>,
+}
+
+/// 一个专辑组的处理结果。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct GroupDetail {
+    pub album: String,
+    pub artist: Option<String>,
+    /// 组内曲目数
+    pub tracks: u32,
+    /// 需要补的曲目数（已有封面会被排除）
+    pub need: u32,
+    /// 用到哪个源的封面（itunes / coverartarchive），没找到为 None
+    pub source: Option<String>,
+    pub error: Option<String>,
+}
+
+/// 把曲目按 (专辑, 艺术家) 归组：同专辑只查一次、只下载一次。
+///
+/// 归一化用 mt_core::search::normalized（简繁 + 大小写 + 标点），
+/// 这样「樂與怒」和「乐与怒」会落到同一组。
+pub fn group_tracks(
+    conn: &rusqlite::Connection,
+    track_ids: &[i64],
+) -> Vec<(String, Option<String>, Vec<i64>)> {
+    let mut order: Vec<(String, Option<String>)> = Vec::new();
+    let mut map: std::collections::HashMap<(String, String), Vec<i64>> =
+        std::collections::HashMap::new();
+    for id in track_ids {
+        let (album, artist) = track_album_artist(conn, *id);
+        let Some(album) = album.filter(|a| !a.trim().is_empty()) else {
+            continue;
+        };
+        let key = (
+            mt_core::search::normalized(&album),
+            mt_core::search::normalized(artist.as_deref().unwrap_or("")),
+        );
+        if !map.contains_key(&key) {
+            order.push((album.clone(), artist.clone()));
+        }
+        map.entry(key).or_default().push(*id);
+    }
+    order
+        .into_iter()
+        .map(|(album, artist)| {
+            let key = (
+                mt_core::search::normalized(&album),
+                mt_core::search::normalized(artist.as_deref().unwrap_or("")),
+            );
+            let ids = map.remove(&key).unwrap_or_default();
+            (album, artist, ids)
+        })
+        .collect()
+}
+
+/// 批量补封面：同专辑下载一次，然后分发给组内每首。
+///
+/// - `only_missing`：已有封面文件的曲目跳过（默认行为，重复点不会重下）
+/// - `dry_run`：只统计能补多少、不下载不写盘
+/// - `embed`：是否顺便写进音频（大库建议关闭，逐首确认后再写）
+pub fn fill(
+    data_dir: &Path,
+    conn: &rusqlite::Connection,
+    track_ids: &[i64],
+    only_missing: bool,
+    dry_run: bool,
+    embed: bool,
+) -> FillReport {
+    let mut rep = FillReport {
+        considered: track_ids.len() as u32,
+        dry_run,
+        ..Default::default()
+    };
+    let groups = group_tracks(conn, track_ids);
+    rep.groups = groups.len() as u32;
+
+    // 没有专辑名的曲目计入 no_source
+    let grouped: u32 = groups.iter().map(|(_, _, ids)| ids.len() as u32).sum();
+    rep.no_source += rep.considered.saturating_sub(grouped);
+
+    for (album, artist, ids) in groups {
+        let need: Vec<i64> = ids
+            .iter()
+            .copied()
+            .filter(|id| !only_missing || !has_cover(data_dir, *id))
+            .collect();
+        rep.skipped_existing += (ids.len() as u32).saturating_sub(need.len() as u32);
+        let mut detail = GroupDetail {
+            album: album.clone(),
+            artist: artist.clone(),
+            tracks: ids.len() as u32,
+            need: need.len() as u32,
+            source: None,
+            error: None,
+        };
+        if need.is_empty() {
+            if rep.groups_detail.len() < 50 {
+                rep.groups_detail.push(detail);
+            }
+            continue;
+        }
+        let cands = group_candidates(conn, &album, artist.as_deref());
+        let Some(best) = cands.first() else {
+            rep.no_source += need.len() as u32;
+            detail.error = Some("没有找到封面".to_string());
+            if rep.groups_detail.len() < 50 {
+                rep.groups_detail.push(detail);
+            }
+            continue;
+        };
+        detail.source = Some(best.source.clone());
+        if dry_run {
+            // 预览：只确认「这个专辑能找到封面」，不下载
+            rep.applied += need.len() as u32;
+            if rep.groups_detail.len() < 50 {
+                rep.groups_detail.push(detail);
+            }
+            continue;
+        }
+        // 下载一次（复用既有下载函数，会校验大小与图片类型）
+        let (bytes, mime) = match mt_sources::http::fetch_bytes(
+            &best.url,
+            mt_sources::ITUNES_USER_AGENT,
+            8 << 20,
+        ) {
+            Ok(b) => b,
+            Err(e) => {
+                rep.failed += need.len() as u32;
+                if rep.errors.len() < 20 {
+                    rep.errors.push(format!("{album}: {e}"));
+                }
+                continue;
+            }
+        };
+        if bytes.len() < 1024 {
+            rep.failed += need.len() as u32;
+            if rep.errors.len() < 20 {
+                rep.errors
+                    .push(format!("{album}: 图片太小（{} 字节）", bytes.len()));
+            }
+            continue;
+        }
+        let mut detail_pushed = false;
+        for id in &need {
+            if !detail_pushed && rep.groups_detail.len() < 50 {
+                rep.groups_detail.push(detail.clone());
+                detail_pushed = true;
+            }
+            match store_bytes(data_dir, *id, &bytes, &mime) {
+                Ok(_) => {
+                    rep.applied += 1;
+                    if embed
+                        && let Some(track_path) = crate::patches::resolve_path(conn, *id, None)
+                        && let Err(e) =
+                            mt_tagger::write::set_cover(&track_path, bytes.clone(), &mime)
+                        && rep.errors.len() < 20
+                    {
+                        rep.errors.push(format!("曲目 {id} 写入音频失败：{e}"));
+                    }
+                }
+                Err(e) => {
+                    rep.failed += 1;
+                    if rep.errors.len() < 20 {
+                        rep.errors.push(format!("曲目 {id} 存封面失败：{e}"));
+                    }
+                }
+            }
+        }
+    }
+    rep
 }
 
 /// 下载并保存封面；`mime` 由响应头或魔数决定。
@@ -219,6 +435,61 @@ mod tests {
             track_count: Some(17),
             year: Some(1969),
         }
+    }
+
+    /// 建一个最小库：track + tag 两张表足够跑 group_tracks / has_cover。
+    fn mem_with_tags(rows: &[(i64, Option<&str>, Option<&str>)]) -> rusqlite::Connection {
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE track(id INTEGER PRIMARY KEY, library_id INTEGER, status TEXT);
+             CREATE TABLE tag(track_id INTEGER PRIMARY KEY, album TEXT, artist TEXT);",
+        )
+        .unwrap();
+        for (id, album, artist) in rows {
+            c.execute(
+                "INSERT INTO track(id, library_id, status) VALUES (?1, 1, 'active')",
+                [id],
+            )
+            .unwrap();
+            c.execute(
+                "INSERT INTO tag(track_id, album, artist) VALUES (?1, ?2, ?3)",
+                rusqlite::params![id, album, artist],
+            )
+            .unwrap();
+        }
+        c
+    }
+
+    #[test]
+    fn groups_by_album_with_script_normalization() {
+        let c = mem_with_tags(&[
+            (1, Some("乐与怒"), Some("Beyond")),
+            (2, Some("樂與怒"), Some("beyond")),
+            (3, Some("乐与怒"), Some("Beyond")),
+            (4, Some("另一个专辑"), Some("Beyond")),
+            (5, None, Some("周杰伦")),
+        ]);
+        let groups = group_tracks(&c, &[1, 2, 3, 4, 5]);
+        assert_eq!(groups.len(), 2, "简繁+大小写应归到同一组：{groups:?}");
+        let sizes: Vec<usize> = groups.iter().map(|(_, _, ids)| ids.len()).collect();
+        assert_eq!(sizes, vec![3, 1], "第一组 3 首（含简繁混合），第二组 1 首");
+        // 没有专辑名的曲目不进任何组
+        assert!(groups.iter().all(|(_, _, ids)| !ids.contains(&5)));
+    }
+
+    #[test]
+    fn has_cover_detects_any_extension() {
+        let dir = std::env::current_dir()
+            .unwrap()
+            .join("target")
+            .join("tmp-test")
+            .join("cover-has");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("covers")).unwrap();
+        assert!(!has_cover(&dir, 42));
+        std::fs::write(dir.join("covers").join("42.webp"), b"x").unwrap();
+        assert!(has_cover(&dir, 42), "webp 也要认");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

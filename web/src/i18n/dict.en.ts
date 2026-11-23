@@ -901,3 +901,24 @@ Object.assign(EN, {
   "应用封面失败": "Applying cover failed",
   "只读模式": "read-only mode"
 });
+
+Object.assign(EN, {
+  "先建一个库再补封面": "Create a library first",
+  "没有需要补的封面（每一首都有封面或找不到来源）": "Nothing to fill (every track already has a cover, or no source matched)",
+  "预览失败": "Preview failed",
+  "补封面": "Fill covers",
+  "可补 {n} 首（{g} 张专辑），已有封面跳过 {k} 首。只保存到本地，不写入音频。": "Can fill {n} tracks ({g} albums); {k} already have covers. Saved locally only — audio files are not modified.",
+  "已取消": "Cancelled",
+  "已补 {n} 首（失败 {f}，无来源 {s}）": "Filled {n} tracks (failed {f}, no source {s})",
+  "；本次达到上限，再点一次继续": "; hit this run's limit — click again to continue",
+  "补封面失败": "Filling covers failed"
+});
+
+Object.assign(EN, {
+  "没找到封面：{list}": "No cover found: {list}",
+  "等 {n} 张": "and {n} more"
+});
+
+Object.assign(EN, {
+  "另有 {m} 张专辑没找到封面": "{m} more albums had no cover found"
+});

@@ -270,9 +270,41 @@ pub struct FusedProposal {
 修法：`pid == 自己` 时一律视为陈旧锁（同命名空间活进程 pid 唯一）。
 验证：杀掉容器后**直接用旧锁启动成功**，不再需要手删。
 
-### 8.6 仍然没做
+### 8.6 批量补封面（2026-11-23）
 
-- 封面**自动**应用：目前列表出来后需用户点一下（符合「写操作要显式确认」的约定）；
-- 批量补封面（整张专辑/整库）；
-- Discogs 详情里的 `images[]` 也可作为第三个来源（`cover_url` 已解析，未接）。
+`POST /api/covers/fill`：**按专辑归组，同专辑只查一次、只下载一次再分发**。
+
+| 参数 | 含义 |
+|---|---|
+| `track_ids` / `library_id` | 二选一；给了库就取该库全部 active 曲目 |
+| `only_missing` | 默认 true：已有封面文件就跳过（重复点不会重下） |
+| `dry_run` | 只统计能补多少，不下载不写盘 |
+| `embed` | 是否顺便写进音频（默认 false：批量重写 30MB 文件很慢） |
+| `limit` | 单次上限，默认 200（防误点整库），超出返回 `truncated` |
+
+报告字段：`considered / groups / applied / skipped_existing / no_source / failed / errors /
+groups_detail[]`。`groups_detail` 每张专辑给出 `tracks / need / source / error`，
+界面据此显示「哪些专辑没找到封面」。
+
+实测（13 首真实数据、2 张专辑）：
+
+| 场景 | 结果 |
+|---|---|
+| dry-run（covers 目录清空） | `applied=1, groups=2, no_source=12` |
+| 执行 | 16.4 s，落地 `covers/5.jpg`（64013 B） |
+| 再执行一次 | `applied=0, skipped_existing=1`（幂等） |
+| UI 预览 | “Can fill 1 tracks (1 albums)… 1 more albums had no cover found” |
+| UI 执行 | “Filled 1 tracks (failed 0, no source 12) · No cover found: 黄家驹原作精选集” |
+
+**诚实的失败**：`黄家驹原作精选集` 是合辑，CAA/iTunes 都没有这张，
+所以 11 首被判「没找到封面」而不是随便配一张错图——这是刻意的取舍。
+同专辑简繁混写（`乐与怒` / `樂與怒`）会归到同一组，
+有单测 `groups_by_album_with_script_normalization` 锁定。
+
+### 8.7 仍然没做
+
+- 封面**自动**应用：现在列表出来后需用户点一下（符合「写操作要显式确认」的约定）；
+- 合辑/精选集的兜底策略（按曲名反查专辑会给出不一致的封面，暂不采用）；
+- Discogs 详情里的 `images[]` 作为第三个来源（`cover_url` 已解析，未接）；
+- 批量 `embed`（现在批量只存本地，写音频逐首做）。
 

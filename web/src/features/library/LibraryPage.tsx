@@ -2,7 +2,7 @@ import { scrapeApi } from "../../api/client";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { ApiError, artistsApi, countsApi, jobsApi, scanApi, tracksApi } from "../../api/client";
+import { ApiError, artistsApi, countsApi, coverApi, jobsApi, scanApi, tracksApi } from "../../api/client";
 import type { MockTrack } from "./mockTracks";
 import { LibrarySwitcher } from "../../components/LibrarySwitcher";
 import { OfflineBanner } from "../../components/OfflineBanner";
@@ -174,6 +174,10 @@ export function LibraryPage() {
   const navigate = useNavigate();
   const [scanMsg, setScanMsg] = useTransientMessage(4000);
   const [scanning, setScanning] = useState(false);
+  // 批量补封面：先 dry-run 预览，再确认执行
+  const [covBusy, setCovBusy] = useState(false);
+  const [covPreview, setCovPreview] = useState<{ applied: number; groups: number; skipped: number; missing: number } | null>(null);
+  const [covMsg, setCovMsg] = useTransientMessage(8000);
   const [scanJob, setScanJob] = useState<{ id: number; done: number; total: number } | null>(null);
   const pollRef = useRef<number | null>(null);
   const stopPoll = () => {
@@ -303,6 +307,49 @@ export function LibraryPage() {
           </svg>
           {scanning ? t("扫描中…", lang) : t("扫描", lang)}
         </Btn>
+        <Btn
+          className="hide-mobile"
+          disabled={covBusy}
+          onClick={async () => {
+            if (!current) {
+              setCovMsg(t("先建一个库再补封面"));
+              return;
+            }
+            setCovBusy(true);
+            try {
+              const r = await coverApi.fill({ library_id: current?.id, only_missing: true, dry_run: true });
+              const p = r.report;
+              if (p.applied === 0) {
+                setCovMsg(t("没有需要补的封面（每一首都有封面或找不到来源）"));
+                setCovPreview(null);
+              } else {
+                const fillable = (p.groups_detail ?? []).filter((g) => g.source !== null).length;
+                setCovPreview({
+                  applied: p.applied,
+                  groups: fillable,
+                  skipped: p.skipped_existing,
+                  missing: (p.groups_detail ?? []).filter((g) => g.source === null && g.need > 0).length,
+                });
+                setCovMsg(null);
+              }
+            } catch (e) {
+              setCovMsg(
+                e instanceof ApiError
+                  ? `${t("预览失败")}：HTTP ${e.status}`
+                  : `${t("预览失败")}：${t("后端不可达")}`,
+              );
+            } finally {
+              setCovBusy(false);
+            }
+          }}
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round">
+            <rect x="3" y="4" width="18" height="16" rx="2" />
+            <path d="m3 16 5-5 4 4 3-3 6 6" />
+            <circle cx="9" cy="9" r="1.4" />
+          </svg>
+          {covBusy ? t("处理中…") : t("补封面")}
+        </Btn>
         <Btn className="hide-mobile" onClick={() => navigate(realItems[0] ? `/match?track=${realItems[0].id}` : "/match", { state: { from: "/library" } })}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round">
             <path d="m12 3 1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9Z" />
@@ -338,6 +385,79 @@ export function LibraryPage() {
         <div className="err-banner" style={{ position: "fixed", top: 56, left: "50%", transform: "translateX(-50%)", zIndex: 40, maxWidth: 640, margin: 0, boxShadow: "0 6px 24px rgba(0,0,0,.12)" }}>
           未登录或后端不可达 ·{" "}
           <a className="link" href="/login">{t("去登录")}</a>
+        </div>
+      )}
+
+      {covPreview && (
+        <div className="err-banner" style={{ position: "fixed", top: 56, left: "50%", transform: "translateX(-50%)", zIndex: 41, maxWidth: 640, margin: 0, boxShadow: "0 6px 24px rgba(0,0,0,.12)", display: "flex", alignItems: "center", gap: 10 }}>
+          <span style={{ flex: 1 }}>
+            {t("可补 {n} 首（{g} 张专辑），已有封面跳过 {k} 首。只保存到本地，不写入音频。")
+              .replace("{n}", String(covPreview.applied))
+              .replace("{g}", String(covPreview.groups))
+              .replace("{k}", String(covPreview.skipped))}
+            {covPreview.missing > 0 && (
+              <span style={{ opacity: 0.75 }}>
+                {" "}
+                {t("另有 {m} 张专辑没找到封面").replace("{m}", String(covPreview.missing))}
+              </span>
+            )}
+          </span>
+          <button
+            className="btn btn-ghost"
+            style={{ height: 24, flex: "none" }}
+            onClick={() => {
+              setCovPreview(null);
+              setCovMsg(t("已取消"));
+            }}
+          >
+            {t("取消")}
+          </button>
+          <button
+            className="btn btn-ghost"
+            style={{ height: 24, flex: "none" }}
+            disabled={covBusy}
+            onClick={async () => {
+              setCovBusy(true);
+              try {
+                const r = await coverApi.fill({ library_id: current?.id, only_missing: true, dry_run: false });
+                const p = r.report;
+                // 把「没找到封面」的专辑列出来：用户才知道哪几张要手动处理
+                const miss = (p.groups_detail ?? [])
+                  .filter((g) => g.source === null && g.need > 0)
+                  .map((g) => g.album);
+                const missNote = miss.length
+                  ? ` · ${t("没找到封面：{list}").replace("{list}", miss.slice(0, 3).join("、"))}` +
+                    (miss.length > 3 ? ` ${t("等 {n} 张").replace("{n}", String(miss.length))}` : "")
+                  : "";
+                setCovMsg(
+                  t("已补 {n} 首（失败 {f}，无来源 {s}）")
+                    .replace("{n}", String(p.applied))
+                    .replace("{f}", String(p.failed))
+                    .replace("{s}", String(p.no_source)) +
+                    missNote +
+                    (r.truncated ? t("；本次达到上限，再点一次继续") : ""),
+                );
+                setCovPreview(null);
+                void qc.invalidateQueries({ queryKey: ["tracks"] });
+              } catch (e) {
+                setCovMsg(
+                  e instanceof ApiError
+                    ? `${t("补封面失败")}：HTTP ${e.status}`
+                    : `${t("补封面失败")}：${t("后端不可达")}`,
+                );
+              } finally {
+                setCovBusy(false);
+              }
+            }}
+          >
+            {t("执行")}
+          </button>
+        </div>
+      )}
+
+      {covMsg && (
+        <div className="err-banner" style={{ position: "fixed", top: 56, left: "50%", transform: "translateX(-50%)", zIndex: 41, maxWidth: 640, margin: 0, boxShadow: "0 6px 24px rgba(0,0,0,.12)" }}>
+          {covMsg}
         </div>
       )}
 
