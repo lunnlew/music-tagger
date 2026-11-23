@@ -32,6 +32,9 @@ pub struct DiscogsInfo {
     /// 碟内曲目顺序（详情 tracklist；用来推出曲序建议）
     #[serde(default)]
     pub track_titles: Vec<String>,
+    /// 全部图片（primary 优先、大图优先；封面候选的第三个来源）
+    #[serde(default)]
+    pub images: Vec<mt_sources::DiscogsImage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -245,6 +248,8 @@ pub fn lookup_with(
         cover_url: c.extra.get("cover_image").cloned(),
         track_count: None,
         track_titles: Vec::new(),
+        // 搜索接口没有图片；详情补齐
+        images: Vec::new(),
     };
     let _ = store(conn, &key, &info);
     Ok(Some(info))
@@ -296,6 +301,9 @@ pub fn lookup(
                 }
                 if rel.cover_url.is_some() {
                     info.cover_url = rel.cover_url;
+                }
+                if !rel.images.is_empty() {
+                    info.images = rel.images;
                 }
             }
             Err(e) => tracing::debug!(release_id = id, error = %e, "Discogs 详情失败（忽略）"),
@@ -442,6 +450,7 @@ mod tests {
             cover_url: None,
             track_count: Some(titles.len() as u32),
             track_titles: titles.iter().map(|s| s.to_string()).collect(),
+            images: Vec::new(),
         }
     }
 
@@ -515,6 +524,7 @@ mod tests {
             cover_url: None,
             track_count: None,
             track_titles: Vec::new(),
+            images: Vec::new(),
         };
         let p = proposals(&info, Some("黄家驹原作精选集"), Some("Beyond"), Some(1993));
         assert!(p.iter().all(|x| x.field != "album"));

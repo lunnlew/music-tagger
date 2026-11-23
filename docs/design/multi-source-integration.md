@@ -389,6 +389,29 @@ Cookie 鉴权的写请求必须带 `Origin`。
 实测（track 5，40MB FLAC）：首次 20ms（`cached:false`）→ 二次 6ms（`cached:true`）
 → `refresh=1` 10ms；删除封面后缓存立刻变 0，`refresh=1` 与缓存一致。
 
+### 8.13 Discogs 作第三封面源（T56，2026-11-23）
+
+封面原来只有两个来源：CAA（跟着 MusicBrainz 发行）和 iTunes（覆盖中文）。
+Discogs 之前只用了 `cover_image` 这个**小缩略图**字段，大图白白浪费。
+
+现在接上 `images[]`：
+
+- `mt_sources::DiscogsImage { uri, thumb, width, height, primary }`
+  - `uri` 是原图（实测 592×600 这类），`uri150` 只作缩略图
+  - `rank_images` 排序：`type == "primary"` 先，其次像素面积大的先，缺 `uri` 的直接丢
+- `DiscogsRelease.images` → `DiscogsInfo.images`（走已有的 7 天缓存，不额外请求）
+- `coversource::candidates_from_discogs` 会**再排一次序**：不依赖上游顺序，
+  任何人把原始数组传进来都能得到正确顺序
+- 合并优先级：**CAA > Discogs > iTunes**
+  - CAA 跟着 MB 发行走，最准
+  - Discogs 是「这张具体发行」的扫描图，同样可信
+  - iTunes 是通用数字封面（干净但可能不是同一版），放最后
+- 没配 token → `lookup` 返回 None → 静默跳过，不影响原有链路
+
+实测（真实 API，token 走 env）：`Abbey Road` release 14186441 有 5 张图，
+primary 592×600，排序后 primary 在最前。中文专辑 Discogs 覆盖仍差（`乐与怒` 搜不到），
+所以这条源主要补西方专辑。
+
 ### 8.9 仍然没做
 
 - 封面**自动**应用：现在列表出来后需用户点一下（符合「写操作要显式确认」的约定）；

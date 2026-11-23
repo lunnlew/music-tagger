@@ -93,6 +93,39 @@ pub fn candidates_from_caa(
         .collect()
 }
 
+/// 把 Discogs 图片转成候选。
+///
+/// Discogs 侧已经排好序（primary 优先、面积大的优先），这里只做映射：
+/// `front` 一律视为正面——Discogs 的 primary 就是封面，secondary 多是内页/背面，
+/// 但用户仍可手动挑，所以都保留。
+pub fn candidates_from_discogs(
+    images: &[mt_sources::DiscogsImage],
+    album: Option<&str>,
+    artist: Option<&str>,
+    year: Option<i32>,
+) -> Vec<CoverCandidate> {
+    // 不依赖上游顺序：primary 在前，其次面积大的在前（内页/缩略图排后面）
+    let mut sorted: Vec<&mt_sources::DiscogsImage> = images.iter().collect();
+    sorted.sort_by(|a, b| {
+        b.primary
+            .cmp(&a.primary)
+            .then((b.width as u64 * b.height as u64).cmp(&(a.width as u64 * a.height as u64)))
+            .then(a.uri.cmp(&b.uri))
+    });
+    sorted
+        .into_iter()
+        .map(|img| CoverCandidate {
+            source: "discogs".to_string(),
+            url: img.uri.clone(),
+            thumb: img.thumb.clone(),
+            album: album.map(str::to_string),
+            artist: artist.map(str::to_string),
+            year,
+            front: true,
+        })
+        .collect()
+}
+
 /// 合并两组候选：CAA 在前（跟着 MB 发行，最准），iTunes 补在后面；
 /// 同一个 URL 只保留一次。
 pub fn merge_candidates(
@@ -182,6 +215,19 @@ pub fn group_candidates(
             }
             Err(e) => tracing::debug!(error = %e, "CAA 取图失败（忽略）"),
         }
+    }
+
+    // Discogs：需要 token，没配会返回 None（静默跳过）。
+    // 放在 CAA 之后、iTunes 之前：同为「这张发行自己的图」，但 CAA 跟 MB 发行更准。
+    match crate::discogssource::lookup(conn, album, artist) {
+        Ok(Some(info)) => {
+            let dg = candidates_from_discogs(&info.images, Some(&info.album), artist, info.year);
+            if !dg.is_empty() {
+                out = merge_candidates(out, dg);
+            }
+        }
+        Ok(None) => {}
+        Err(e) => tracing::debug!(error = %e, "Discogs 取图失败（忽略）"),
     }
 
     // iTunes：不依赖 MB，覆盖中文
@@ -644,6 +690,67 @@ mod tests {
         assert_eq!(embedded_cached(&c, 1), Some(1), "写过封面后应记住 1 张");
         set_embedded(&c, 1, Some(0)).unwrap();
         assert_eq!(embedded_cached(&c, 1), Some(0), "移除封面后应记住 0 张");
+    }
+
+    #[test]
+    fn discogs_images_become_candidates_and_rank_after_caa() {
+        // Discogs 已按 primary/面积排好序；这里只负责转候选
+        let imgs = vec![
+            mt_sources::DiscogsImage {
+                uri: "https://i.discogs.com/b.jpg".into(),
+                thumb: Some("https://i.discogs.com/b150.jpg".into()),
+                width: 600,
+                height: 600,
+                primary: false,
+            },
+            mt_sources::DiscogsImage {
+                uri: "https://i.discogs.com/a.jpg".into(),
+                thumb: Some("https://i.discogs.com/a150.jpg".into()),
+                width: 1200,
+                height: 1200,
+                primary: true,
+            },
+        ];
+        let cands = candidates_from_discogs(&imgs, Some("Album"), Some("Artist"), Some(1993));
+        assert_eq!(cands.len(), 2);
+        assert_eq!(cands[0].source, "discogs");
+        assert_eq!(cands[0].url, "https://i.discogs.com/a.jpg");
+        assert!(cands[0].front, "Discogs 图片都当正面候选");
+        assert_eq!(
+            cands[0].thumb.as_deref(),
+            Some("https://i.discogs.com/a150.jpg")
+        );
+        assert_eq!(cands[0].year, Some(1993));
+
+        // 合并顺序：CAA（跟着 MB 发行）> Discogs（发行级扫描）> iTunes（通用图）
+        let caa = candidates_from_caa(
+            &[mt_sources::CoverImage {
+                image: "https://caa/1.jpg".into(),
+                thumb: None,
+                front: true,
+                types: vec!["Front".to_string()],
+                approved: true,
+            }],
+            Some("Album"),
+            Some("Artist"),
+            Some(1993),
+        );
+        let it = vec![CoverCandidate {
+            source: "itunes".to_string(),
+            url: "https://it/1.jpg".to_string(),
+            thumb: None,
+            album: None,
+            artist: None,
+            year: None,
+            front: true,
+        }];
+        let merged = merge_candidates(merge_candidates(caa, cands), it);
+        let order: Vec<&str> = merged.iter().map(|c| c.source.as_str()).collect();
+        assert_eq!(
+            order,
+            vec!["coverartarchive", "discogs", "discogs", "itunes"],
+            "CAA 最前，Discogs 居中，iTunes 最后"
+        );
     }
 
     #[test]

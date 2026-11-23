@@ -271,7 +271,15 @@
 - [ ] 验收项全绿；文档 §8 更新实测数字；CI 全绿
 
 ### Phase 3 · 多源扩展（可选）
-- [ ] T56 Discogs images 作为第三封面源
+- [x] T56 Discogs images 作为第三封面源
+  - 已完成：`mt_sources::DiscogsImage`（uri/uri150/width/height/primary）+ `rank_images`
+    （primary 优先、面积大优先，缺 uri 丢弃）；`DiscogsRelease.images` / `DiscogsInfo.images` 贯通
+  - 候选：`coversource::candidates_from_discogs`（自己再排一次序，不依赖上游顺序）
+  - 合并顺序：**CAA > Discogs > iTunes**（前两者都是「这张发行自己的图」，CAA 跟 MB 发行更准；
+    iTunes 是通用数字封面，放最后）
+  - 未配置 token 时 `discogssource::lookup` 返回 None，静默跳过（不影响原有两个源）
+  - 证据：单测 2 个（解析 / 候选与合并顺序）+ 真实网络测试 `live_release_images_have_primary`
+    （`--ignored`；实测 Abbey Road release 14186441：5 张图，首图 592×600，primary 排第一）
 - [ ] T57 统一 provider 抽象（设计文档 M1；须在 T51/T56 之后）
 
 ### Phase 4 · 需要人工或外部条件

@@ -72,8 +72,10 @@ pub struct DiscogsRelease {
     pub formats: Vec<String>,
     /// 曲目标题（按 tracklist 顺序，跳过 index/heading 等非曲目行）
     pub track_titles: Vec<String>,
-    /// 主图 URL（可能为空）
+    /// 主图 URL（可能为空；来自 `cover_image`，小图）
     pub cover_url: Option<String>,
+    /// 全部图片（primary 优先、大图优先），用于封面候选
+    pub images: Vec<DiscogsImage>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -123,6 +125,25 @@ struct Image {
     #[serde(rename = "type")]
     kind: Option<String>,
     uri: Option<String>,
+    uri150: Option<String>,
+    #[serde(default)]
+    width: u32,
+    #[serde(default)]
+    height: u32,
+}
+
+/// 一张发行图片（大图 + 缩略图 + 尺寸）。
+///
+/// Discogs 的 `uri` 是原始大小的图（数百到上千像素），`uri150` 是 150px 缩略图；
+/// 封面要的是 `uri`，缩略图只在界面预览时用。
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct DiscogsImage {
+    pub uri: String,
+    pub thumb: Option<String>,
+    pub width: u32,
+    pub height: u32,
+    /// `type == "primary"`：Discogs 标记的主图（通常是正面封面）
+    pub primary: bool,
 }
 
 pub struct Discogs {
@@ -319,8 +340,40 @@ impl Discogs {
             formats,
             track_titles,
             cover_url,
+            images: rank_images(&r.images),
         })
     }
+}
+
+/// 把 serde 出来的图片排好序：primary 在前，其次像素面积大的在前；
+/// 没有 `uri` 的（Discogs 偶尔给空）直接丢掉。
+fn rank_images(images: &[Image]) -> Vec<DiscogsImage> {
+    let mut out: Vec<DiscogsImage> = images
+        .iter()
+        .filter_map(|i| {
+            let uri = i.uri.as_deref().map(str::trim).filter(|u| !u.is_empty())?;
+            Some(DiscogsImage {
+                uri: uri.to_string(),
+                thumb: i
+                    .uri150
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|u| !u.is_empty())
+                    .map(str::to_string),
+                width: i.width,
+                height: i.height,
+                primary: i.kind.as_deref() == Some("primary"),
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        // primary 先；再按面积降序；面积相同时按 url 稳定排序
+        b.primary
+            .cmp(&a.primary)
+            .then((b.width as u64 * b.height as u64).cmp(&(a.width as u64 * a.height as u64)))
+            .then(a.uri.cmp(&b.uri))
+    });
+    out
 }
 
 /// Discogs 的搜索结果标题形如 `"Artist - Album"`；按第一个 `" - "` 拆分。
@@ -392,6 +445,93 @@ mod tests {
         let mut f = FakeClient::new();
         f.responses.insert(url.to_string(), body.to_string());
         f
+    }
+
+    /// Discogs images[]：要 uri（大图）而不是 uri150；primary 排前面；缺 uri 的跳过。
+    /// 真实网络：需要 MT_DISCOGS_KEY，默认忽略。
+    /// 跑法：`MT_DISCOGS_KEY=... cargo test -p mt-sources -- --ignored live_release`
+    ///
+    /// 验证的是「详情里的 images[] 能被解析成带 primary 的候选」——
+    /// 单测用的是手写 JSON，这里用真实响应兜住字段漂移。
+    #[test]
+    #[ignore = "需要网络与 MT_DISCOGS_KEY"]
+    fn live_release_images_have_primary() {
+        let Ok(token) = std::env::var("MT_DISCOGS_KEY") else {
+            eprintln!("跳过：没有 MT_DISCOGS_KEY");
+            return;
+        };
+        let dg = Discogs::with_client(
+            Box::new(crate::http::UreqClient::default()),
+            "https://api.discogs.com".to_string(),
+            DISCOGS_USER_AGENT.to_string(),
+            Some(token),
+        );
+        let hits = dg
+            .search_release(&DiscogsQuery {
+                title: "Abbey Road".into(),
+                artist: Some("The Beatles".into()),
+            })
+            .expect("搜索失败");
+        assert!(!hits.is_empty(), "应能搜到 Abbey Road");
+
+        // 依次看前几个发行，找到带图的
+        for hit in hits.iter().take(3) {
+            let id: i64 = hit.release_id.parse().expect("release id 应为数字");
+            let rel = dg.release(id).expect("详情失败");
+            if rel.images.is_empty() {
+                continue;
+            }
+            let first = &rel.images[0];
+            assert!(first.uri.starts_with("http"), "首图 uri 应是完整 URL");
+            assert!(
+                first.width > 0 && first.height > 0,
+                "真实数据应带尺寸，实际 {}x{}",
+                first.width,
+                first.height
+            );
+            assert!(rel.images.iter().any(|i| i.primary), "至少有一张 primary");
+            assert!(
+                rel.images[0].primary,
+                "排序后 primary 应在最前（实际首图 primary={}）",
+                rel.images[0].primary
+            );
+            eprintln!(
+                "实测 release {} ({}) images={} 首图 {}x{}",
+                id,
+                rel.title,
+                rel.images.len(),
+                first.width,
+                first.height
+            );
+            return;
+        }
+        panic!("前 3 个发行都没有图片");
+    }
+
+    #[test]
+    fn images_use_full_size_and_rank_primary_first() {
+        let v: serde_json::Value = serde_json::from_str(
+            r#"{"images":[
+                {"type":"secondary","uri":"https://i.discogs.com/b.jpg","uri150":"https://i.discogs.com/b150.jpg","width":600,"height":600},
+                {"type":"primary","uri":"https://i.discogs.com/a.jpg","uri150":"https://i.discogs.com/a150.jpg","width":1200,"height":1200},
+                {"type":"secondary"}
+            ]}"#,
+        )
+        .unwrap();
+        let resp: ReleaseResp = serde_json::from_value(v).unwrap();
+        let imgs = rank_images(&resp.images);
+        assert_eq!(imgs.len(), 2, "缺 uri 的应被跳过");
+        assert_eq!(
+            imgs[0].uri, "https://i.discogs.com/a.jpg",
+            "primary 应排第一"
+        );
+        assert!(imgs[0].primary);
+        assert_eq!(imgs[0].width, 1200);
+        assert_eq!(
+            imgs[0].thumb.as_deref(),
+            Some("https://i.discogs.com/a150.jpg")
+        );
+        assert_eq!(imgs[1].uri, "https://i.discogs.com/b.jpg");
     }
 
     #[test]
