@@ -29,6 +29,12 @@ pub struct TrackDto {
     pub tags_hash: Option<String>,
     /// pending | running | done | failed
     pub fp_status: String,
+    /// 数据目录里是否已存封面（covers/{id}.{ext}）；列表用它显示缩略图/「无封面」
+    #[serde(default)]
+    pub has_cover: bool,
+    /// 封面 mtime（秒），用作图片 URL 的缓存版本号
+    #[serde(default)]
+    pub cover_ver: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

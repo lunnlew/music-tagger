@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useMediaQuery } from "../../components/useMediaQuery";
 import type { MockTrack, TrackStatus } from "./mockTracks";
+import { coverApi } from "../../api/client";
 import { t, useLang } from "../../i18n";
 
 
@@ -57,9 +58,24 @@ const TrackRow = memo(function TrackRow({ t, isSel, top, height, flow, onToggle,
           e.stopPropagation();
           onOpen?.(t.id);
         }}
-        style={onOpen ? { cursor: "pointer" } : undefined}
+        style={onOpen ? { cursor: "pointer", display: "flex", alignItems: "center", gap: 8 } : { display: "flex", alignItems: "center", gap: 8 }}
       >
-        {t.title}
+        {/* 有封面显示缩略图，没有就用专辑首字占位（一眼看出哪些缺封面） */}
+        <span className="row-cover" aria-hidden="true">
+          {t.hasCover ? (
+            <img
+              src={coverApi.url(t.id, t.coverVer ?? 0)}
+              alt=""
+              loading="lazy"
+              onError={(e) => {
+                (e.currentTarget as HTMLImageElement).style.display = "none";
+              }}
+            />
+          ) : (
+            <span className="row-cover-none">{(t.album || t.title || "?").slice(0, 1)}</span>
+          )}
+        </span>
+        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t.title}</span>
       </span>
       <span className="muted">{t.artist}</span>
       <span className="muted">{t.album || "—"}</span>

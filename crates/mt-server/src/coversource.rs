@@ -209,6 +209,35 @@ pub fn lookup(conn: &rusqlite::Connection, track_id: i64) -> Result<Vec<CoverCan
     Ok(group_candidates(conn, &album, artist.as_deref()))
 }
 
+/// 一次扫目录拿到 track_id → 封面 mtime（秒）。
+///
+/// 列表页最多 500 行，逐行 stat 太浪费；`read_dir` 一次即可。
+/// mtime 同时用作浏览器缓存版本号：换封面后 URL 变了，列表缩略图才会更新。
+pub fn cover_index(data_dir: &Path) -> std::collections::HashMap<i64, i64> {
+    let mut out = std::collections::HashMap::new();
+    let Ok(rd) = std::fs::read_dir(data_dir.join("covers")) else {
+        return out;
+    };
+    for e in rd.flatten() {
+        let name = e.file_name();
+        let Some(id) = Path::new(&name)
+            .file_stem()
+            .and_then(|s| s.to_string_lossy().parse::<i64>().ok())
+        else {
+            continue;
+        };
+        let ver = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        out.insert(id, ver);
+    }
+    out
+}
+
 /// 曲目是否已经有封面文件（本地数据目录里）。
 pub fn has_cover(data_dir: &Path, track_id: i64) -> bool {
     ["jpg", "png", "webp", "gif"].iter().any(|ext| {

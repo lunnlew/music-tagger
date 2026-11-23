@@ -13,6 +13,10 @@ export interface MockTrack {
   durationSec: number;
   status: TrackStatus;
   source: string;
+  /** 数据目录里是否已有封面（列表显示缩略图用） */
+  hasCover?: boolean;
+  /** 封面 mtime：作为图片 URL 的缓存版本号 */
+  coverVer?: number;
 }
 
 const TITLES = [

@@ -9,7 +9,15 @@ status: string, tags_hash: string | null,
 /**
  * pending | running | done | failed
  */
-fp_status: string, };
+fp_status: string, 
+/**
+ * 数据目录里是否已存封面（covers/{id}.{ext}）；列表用它显示缩略图/「无封面」
+ */
+has_cover: boolean, 
+/**
+ * 封面 mtime（秒），用作图片 URL 的缓存版本号
+ */
+cover_ver: number, };
 
 export type TrackPage = { items: Array<TrackDto>, total: number, offset: number, limit: number, };
 

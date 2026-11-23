@@ -105,6 +105,8 @@ export function LibraryPage() {
           durationSec: t.duration_sec,
           status: t.title && t.artist ? ("matched" as const) : ("none" as const),
           source: "",
+          hasCover: t.has_cover,
+          coverVer: t.cover_ver,
         }))
       : [];
   const live = q.data !== undefined;
