@@ -230,7 +230,10 @@
   - 已完成：`discogssource::track_no_from_tracklist`（归一化相等 + 唯一命中）+ `track_no_proposal`
   - 刻意取舍：**只认归一化后完全相等**，不做模糊匹配（现场版指到录音室版会写错序号）
   - 证据：单测 5 个；容器内实测 `track_no "7" -> "1"`，source=discogs
-- [ ] T52 「补封面」支持同时写入音频（默认关，只读模式禁用）
+- [x] T52 「补封面」支持同时写入音频（默认关，只读模式禁用）
+  - 已完成：预览横幅加 `data-testid=fill-embed` 开关，默认关；只读模式禁用并给 tooltip
+  - 报告新增 `embedded` 计数；界面显示「已写入音频 N 首」
+  - 证据：`web/scripts/fill-embed-check.mjs` 5 项全 PASS；track 5 内嵌封面数 = 1
 - [ ] T53 冷却结束自动续跑（批量任务不再置 paused 等人工恢复）
 
 ### Checkpoint：Phase 1

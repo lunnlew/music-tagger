@@ -297,6 +297,7 @@ export const coverApi = {
         skipped_existing: number;
         no_source: number;
         failed: number;
+        embedded: number;
         dry_run: boolean;
         errors: string[];
         groups_detail: {

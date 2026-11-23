@@ -179,7 +179,22 @@ export function LibraryPage() {
   // 批量补封面：先 dry-run 预览，再确认执行
   const [covBusy, setCovBusy] = useState(false);
   const [covPreview, setCovPreview] = useState<{ applied: number; groups: number; skipped: number; missing: number } | null>(null);
+  // 同时写入音频：默认关（批量重写几十 GB 很慢，且要用户显式同意）
+  const [covEmbed, setCovEmbed] = useState(false);
+  const [covReadOnly, setCovReadOnly] = useState(false);
   const [covMsg, setCovMsg] = useTransientMessage(8000);
+  useEffect(() => {
+    let alive = true;
+    fetch("/api/me", { credentials: "include" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (alive && d) setCovReadOnly(Boolean(d.read_only));
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
   const [scanJob, setScanJob] = useState<{ id: number; done: number; total: number } | null>(null);
   const pollRef = useRef<number | null>(null);
   const stopPoll = () => {
@@ -404,6 +419,19 @@ export function LibraryPage() {
               </span>
             )}
           </span>
+          <label
+            style={{ display: "flex", alignItems: "center", gap: 4, flex: "none", fontSize: 12, opacity: covReadOnly ? 0.5 : 1 }}
+            title={covReadOnly ? t("只读模式：可以保存封面，但不能写入音频") : t("逐首把封面写进音频文件，比只存本地慢很多")}
+          >
+            <input
+              type="checkbox"
+              data-testid="fill-embed"
+              checked={covEmbed}
+              disabled={covReadOnly}
+              onChange={(e) => setCovEmbed(e.target.checked)}
+            />
+            {t("同时写入音频")}
+          </label>
           <button
             className="btn btn-ghost"
             style={{ height: 24, flex: "none" }}
@@ -421,7 +449,12 @@ export function LibraryPage() {
             onClick={async () => {
               setCovBusy(true);
               try {
-                const r = await coverApi.fill({ library_id: current?.id, only_missing: true, dry_run: false });
+                const r = await coverApi.fill({
+                  library_id: current?.id,
+                  only_missing: true,
+                  dry_run: false,
+                  embed: covEmbed,
+                });
                 const p = r.report;
                 // 把「没找到封面」的专辑列出来：用户才知道哪几张要手动处理
                 const miss = (p.groups_detail ?? [])
@@ -436,6 +469,7 @@ export function LibraryPage() {
                     .replace("{n}", String(p.applied))
                     .replace("{f}", String(p.failed))
                     .replace("{s}", String(p.no_source)) +
+                    (p.embedded > 0 ? ` · ${t("已写入音频 {n} 首").replace("{n}", String(p.embedded))}` : "") +
                     missNote +
                     (r.truncated ? t("；本次达到上限，再点一次继续") : ""),
                 );

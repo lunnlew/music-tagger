@@ -926,3 +926,10 @@ Object.assign(EN, {
 Object.assign(EN, {
   "缺封面": "Missing cover"
 });
+
+Object.assign(EN, {
+  "同时写入音频": "Also write into audio files",
+  "只读模式：可以保存封面，但不能写入音频": "Read-only: covers can be saved locally but not written into files",
+  "逐首把封面写进音频文件，比只存本地慢很多": "Writes the cover into each audio file — much slower than saving locally",
+  "已写入音频 {n} 首": "wrote into {n} audio files"
+});

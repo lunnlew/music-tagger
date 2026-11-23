@@ -312,6 +312,8 @@ pub struct FillReport {
     pub no_source: u32,
     /// 下载或写盘失败
     pub failed: u32,
+    /// 其中成功写进音频文件的曲目数（embed=true 时才有）
+    pub embedded: u32,
     pub dry_run: bool,
     /// 失败明细（最多 20 条），便于定位
     pub errors: Vec<String>,
@@ -475,13 +477,15 @@ pub fn fill(
                         .map(|d| d.as_secs() as i64)
                         .unwrap_or(0);
                     let _ = set_cover_at(conn, *id, Some(ver));
-                    if embed
-                        && let Some(track_path) = crate::patches::resolve_path(conn, *id, None)
-                        && let Err(e) =
-                            mt_tagger::write::set_cover(&track_path, bytes.clone(), &mime)
-                        && rep.errors.len() < 20
+                    if embed && let Some(track_path) = crate::patches::resolve_path(conn, *id, None)
                     {
-                        rep.errors.push(format!("曲目 {id} 写入音频失败：{e}"));
+                        match mt_tagger::write::set_cover(&track_path, bytes.clone(), &mime) {
+                            Ok(()) => rep.embedded += 1,
+                            Err(e) if rep.errors.len() < 20 => {
+                                rep.errors.push(format!("曲目 {id} 写入音频失败：{e}"));
+                            }
+                            Err(_) => {}
+                        }
                     }
                 }
                 Err(e) => {
