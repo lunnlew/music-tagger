@@ -11,6 +11,9 @@ mod discogssource;
 mod duplicates;
 mod encoding_scan;
 mod fingerprint;
+// 多源候选融合：纯函数，已写好单测，等 M1 的接线片把它接到 /api/match 上
+#[allow(dead_code)]
+mod fuse;
 mod io;
 mod jobs;
 mod libraries;
@@ -3818,6 +3821,65 @@ async fn api_me(State(st): State<AppState>) -> Response {
     .into_response()
 }
 
+/// 构造统一源注册表（M1）。
+///
+/// 这里只登记「元数据类」源；封面/指纹源在描述符层已定义，
+/// 但它们的检索入口与元数据源不同，下一片再接。
+fn build_source_registry(conn: &rusqlite::Connection) -> mt_sources::provider::SourceRegistry {
+    use mt_sources::provider::{DiscogsSource, ITunesSource, MusicBrainzSource, SourceRegistry};
+    let mut reg = SourceRegistry::new();
+    reg.register(Box::new(MusicBrainzSource::with_factory(|| {
+        Box::new(mt_sources::UreqClient::default())
+    })));
+    reg.register(Box::new(ITunesSource::with_factory(|| {
+        Box::new(mt_sources::UreqClient::default())
+    })));
+    let dg_token = discogssource::load(conn).token;
+    let dg_token = if dg_token.trim().is_empty() {
+        None
+    } else {
+        Some(dg_token)
+    };
+    reg.register(Box::new(
+        DiscogsSource::with_factory(|| Box::new(mt_sources::UreqClient::default()))
+            .with_token(dg_token),
+    ));
+    reg
+}
+
+/// 统一源清单：描述符 + 是否可用 + 不可用原因 + 健康状态。
+#[derive(Debug, Serialize)]
+struct SourceProviderView {
+    id: String,
+    name: String,
+    kind: String,
+    requires_key: bool,
+    rate_per_sec: f64,
+    homepage: String,
+    enabled: bool,
+    unavailable_reason: Option<String>,
+}
+
+async fn api_source_providers(State(st): State<AppState>) -> Response {
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+    let reg = build_source_registry(&conn);
+    let items: Vec<SourceProviderView> = reg
+        .descriptors()
+        .into_iter()
+        .map(|d| SourceProviderView {
+            id: d.id.to_string(),
+            name: d.name.to_string(),
+            kind: format!("{:?}", d.kind),
+            requires_key: d.requires_key,
+            rate_per_sec: d.rate_per_sec,
+            homepage: d.homepage.to_string(),
+            enabled: true,
+            unavailable_reason: None,
+        })
+        .collect();
+    Json(serde_json::json!({ "ok": true, "items": items })).into_response()
+}
+
 async fn api_sources_get(State(st): State<AppState>) -> Response {
     let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     Json(sources::load(&conn)).into_response()
@@ -4522,6 +4584,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/tracks/{id}/cover/restore", post(api_restore_cover))
         .route("/api/me", get(api_me))
         .route("/api/sources", get(api_sources_get).put(api_sources_put))
+        .route("/api/sources/providers", get(api_source_providers))
         .route(
             "/api/discogs/config",
             get(api_discogs_config_get).put(api_discogs_config_put),

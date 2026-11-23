@@ -1,0 +1,339 @@
+//! 多源候选融合（M1 第三片）：把各源的候选合成一条带置信度的建议。
+//!
+//! 设计见 `docs/design/multi-source-integration.md` §3.3。
+//! 这一片是纯函数：输入候选与当前标签，输出建议，不碰网络与数据库。
+//!
+//! 取舍规则（刻意简单，便于解释与测试）：
+//! 1. **票数优先**：同意的源越多越可信；
+//! 2. **源优先级次之**：票数相同时，按「谁更权威」——MusicBrainz 的发行数据 >
+//!    Discogs 的具体发行 > iTunes 的通用数字版；
+//! 3. **不同值一律留作备选**，不静默丢弃——用户要能看到分歧。
+
+use mt_sources::provider::SourceCandidate;
+
+/// (字段名, 取值函数, 当前值) —— 融合时逐字段比对的表
+type FieldGetter<'a> = (
+    &'static str,
+    fn(&SourceCandidate) -> Option<String>,
+    Option<&'a str>,
+);
+
+/// 当前标签（用来判断「值是否真的变了」）。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Current {
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub year: Option<i32>,
+}
+
+/// 一条融合后的建议。
+#[derive(Debug, Clone, PartialEq)]
+pub struct FusedProposal {
+    pub field: String,
+    pub value: String,
+    /// 采纳值来自哪个源
+    pub from: Option<String>,
+    /// 其它源给出的不同值：(source_id, value)
+    pub alternatives: Vec<(String, String)>,
+    /// 支持该值的源（按优先级排序）
+    pub sources: Vec<String>,
+    /// 0..1
+    pub confidence: f32,
+}
+
+/// 源的权威度：数字越小越权威。
+fn priority(source_id: &str) -> u8 {
+    match source_id {
+        "musicbrainz" => 0,
+        "discogs" => 1,
+        "itunes" => 2,
+        "coverart" => 3,
+        _ => 9,
+    }
+}
+
+/// 归一化比较：大小写、空白、简繁都不算差异。
+fn norm(s: &str) -> String {
+    mt_core::score::normalize(s)
+}
+
+/// 一个字段的取值集合。
+struct Group {
+    value: String,
+    sources: Vec<String>,
+}
+
+/// 融合候选，按字段产出建议（只产出「与现值不同」的字段）。
+pub fn fuse_candidates(cands: &[SourceCandidate], cur: &Current) -> Vec<FusedProposal> {
+    let mut out = Vec::new();
+
+    let fields: [FieldGetter<'_>; 4] = [
+        ("title", |c| c.title.clone(), cur.title.as_deref()),
+        ("artist", |c| c.artist.clone(), cur.artist.as_deref()),
+        ("album", |c| c.album.clone(), cur.album.as_deref()),
+        (
+            "year",
+            |c| c.year.map(|y| y.to_string()),
+            None, // year 单独处理
+        ),
+    ];
+
+    for (field, getter, current) in fields {
+        // 收集 (source, value)，按值归一化分组，保持首次出现顺序
+        let mut groups: Vec<(String, Group)> = Vec::new();
+        for c in cands {
+            let Some(raw) = getter(c) else { continue };
+            let value = raw.trim();
+            if value.is_empty() {
+                continue;
+            }
+            let key = norm(value);
+            match groups.iter_mut().find(|(k, _)| *k == key) {
+                Some((_, g)) => {
+                    if !g.sources.contains(&c.source_id) {
+                        g.sources.push(c.source_id.clone());
+                    }
+                }
+                None => groups.push((
+                    key,
+                    Group {
+                        value: value.to_string(),
+                        sources: vec![c.source_id.clone()],
+                    },
+                )),
+            }
+        }
+        if groups.is_empty() {
+            continue;
+        }
+
+        // 票数优先，其次源优先级
+        groups.sort_by(|a, b| {
+            let by_votes = b.1.sources.len().cmp(&a.1.sources.len());
+            if by_votes != std::cmp::Ordering::Equal {
+                return by_votes;
+            }
+            let pa = a.1.sources.iter().map(|s| priority(s)).min().unwrap_or(9);
+            let pb = b.1.sources.iter().map(|s| priority(s)).min().unwrap_or(9);
+            pa.cmp(&pb)
+        });
+
+        let (win_key, winner) = &groups[0];
+
+        // 与现值相同就不提
+        let same_as_current = match field {
+            "year" => match cur.year {
+                Some(y) => y.to_string() == winner.value,
+                None => false,
+            },
+            _ => current.map(|c| norm(c) == *win_key).unwrap_or(false),
+        };
+        if same_as_current {
+            continue;
+        }
+
+        let total: usize = groups.iter().map(|(_, g)| g.sources.len()).sum();
+        let support = winner.sources.len();
+        // 满信心必须「至少两个源且全部一致」：单源自己说自己对，不算笃定
+        let confidence = if support == total && total >= 2 {
+            1.0
+        } else if support >= 2 {
+            0.8
+        } else {
+            0.5
+        };
+
+        let mut sources = winner.sources.clone();
+        sources.sort_by_key(|s| priority(s));
+
+        out.push(FusedProposal {
+            field: field.to_string(),
+            value: winner.value.clone(),
+            from: sources.first().cloned(),
+            alternatives: groups
+                .iter()
+                .skip(1)
+                .filter_map(|(_, g)| g.sources.first().map(|s| (s.clone(), g.value.clone())))
+                .collect(),
+            sources,
+            confidence,
+        });
+    }
+
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mt_sources::provider::SourceCandidate;
+
+    fn cand(source_id: &str, title: &str, artist: &str, album: &str, year: i32) -> SourceCandidate {
+        SourceCandidate {
+            source_id: source_id.to_string(),
+            external_id: format!("{source_id}-1"),
+            title: Some(title.to_string()),
+            artist: Some(artist.to_string()),
+            album: Some(album.to_string()),
+            year: Some(year),
+            track_count: None,
+            isrc: None,
+            cover_urls: Vec::new(),
+            score_hint: 0.0,
+            raw: serde_json::Value::Null,
+        }
+    }
+
+    #[test]
+    fn single_source_proposal_is_moderate_confidence() {
+        let cands = vec![cand(
+            "itunes",
+            "Abbey Road",
+            "The Beatles",
+            "Abbey Road",
+            1969,
+        )];
+        let out = fuse_candidates(&cands, &Current::default());
+        // 现值为空 -> 四个字段都会给出建议
+        assert_eq!(
+            out.len(),
+            4,
+            "实际字段: {:?}",
+            out.iter().map(|p| &p.field).collect::<Vec<_>>()
+        );
+        let p = out.iter().find(|p| p.field == "title").unwrap();
+        assert_eq!(p.value, "Abbey Road");
+        assert_eq!(p.from.as_deref(), Some("itunes"));
+        // 只有一个源 -> 不能算笃定
+        assert!(
+            p.confidence < 1.0,
+            "单源置信度应低于 1.0，实际 {}",
+            p.confidence
+        );
+    }
+
+    #[test]
+    fn agreeing_sources_give_full_confidence() {
+        let cands = vec![
+            cand(
+                "musicbrainz",
+                "Abbey Road",
+                "The Beatles",
+                "Abbey Road",
+                1969,
+            ),
+            cand("discogs", "Abbey Road", "The Beatles", "Abbey Road", 1969),
+            cand("itunes", "Abbey Road", "The Beatles", "Abbey Road", 1969),
+        ];
+        let out = fuse_candidates(&cands, &Current::default());
+        let title = out.iter().find(|p| p.field == "title").unwrap();
+        assert_eq!(title.value, "Abbey Road");
+        assert_eq!(title.confidence, 1.0, "三方一致应满信心");
+        assert_eq!(title.sources.len(), 3);
+        assert!(title.alternatives.is_empty(), "一致时没有备选");
+    }
+
+    #[test]
+    fn conflicting_sources_pick_by_priority_and_keep_alternatives() {
+        let cands = vec![
+            // MB 排在最前（发行权威）
+            cand(
+                "musicbrainz",
+                "Abbey Road",
+                "The Beatles",
+                "Abbey Road",
+                1969,
+            ),
+            // iTunes 说另一回事
+            cand(
+                "itunes",
+                "Abbey Road (Remastered)",
+                "The Beatles",
+                "Abbey Road",
+                1969,
+            ),
+        ];
+        let out = fuse_candidates(&cands, &Current::default());
+        let title = out.iter().find(|p| p.field == "title").unwrap();
+        assert_eq!(title.value, "Abbey Road", "应按源优先级选 MB 的值");
+        assert_eq!(title.from.as_deref(), Some("musicbrainz"));
+        assert_eq!(title.confidence, 0.5, "两源冲突、只有一票 -> 0.5");
+        assert_eq!(
+            title.alternatives,
+            vec![("itunes".to_string(), "Abbey Road (Remastered)".to_string())],
+            "冲突值要留作备选，不能悄悄丢掉"
+        );
+    }
+
+    #[test]
+    fn majority_wins_over_priority() {
+        let cands = vec![
+            cand(
+                "musicbrainz",
+                "Abbey Road",
+                "The Beatles",
+                "Abbey Road",
+                1969,
+            ),
+            cand("discogs", "Abbey Road", "The Beatles", "Abbey Road", 1969),
+            cand(
+                "itunes",
+                "Abbey Road (Remastered)",
+                "The Beatles",
+                "Abbey Road",
+                1969,
+            ),
+        ];
+        let out = fuse_candidates(&cands, &Current::default());
+        let title = out.iter().find(|p| p.field == "title").unwrap();
+        assert_eq!(title.value, "Abbey Road", "两票胜过一票");
+        assert_eq!(title.confidence, 0.8, "两票对一票但不完全一致 -> 0.8");
+    }
+
+    #[test]
+    fn same_value_as_current_is_not_a_proposal() {
+        let cands = vec![cand(
+            "itunes",
+            "Abbey Road",
+            "The Beatles",
+            "Abbey Road",
+            1969,
+        )];
+        let cur = Current {
+            title: Some("Abbey Road".into()),
+            artist: Some("The Beatles".into()),
+            album: Some("Abbey Road".into()),
+            year: Some(1969),
+        };
+        let out = fuse_candidates(&cands, &cur);
+        assert!(out.is_empty(), "与现值相同就不该提建议，实际 {:?}", out);
+    }
+
+    #[test]
+    fn empty_candidates_produce_nothing() {
+        assert!(fuse_candidates(&[], &Current::default()).is_empty());
+    }
+
+    #[test]
+    fn normalization_ignores_case_and_spacing() {
+        let cands = vec![cand(
+            "itunes",
+            "  abbey   road ",
+            "The Beatles",
+            "Abbey Road",
+            1969,
+        )];
+        let cur = Current {
+            title: Some("Abbey Road".into()),
+            ..Default::default()
+        };
+        // 值只是大小写/空格不同 -> 不提建议
+        let out = fuse_candidates(&cands, &cur);
+        assert!(
+            out.iter().all(|p| p.field != "title"),
+            "归一化后相同就不该提 title 建议，实际 {:?}",
+            out
+        );
+    }
+}

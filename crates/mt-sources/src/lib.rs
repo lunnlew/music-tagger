@@ -11,6 +11,7 @@ pub mod http;
 pub mod itunes;
 pub mod musicbrainz;
 pub mod nfo;
+pub mod provider;
 pub mod rate;
 pub mod retry;
 
@@ -22,6 +23,10 @@ pub use http::{HttpGet, UreqClient};
 pub use itunes::{AlbumHit, ITUNES_USER_AGENT, ITunes};
 pub use musicbrainz::{MusicBrainz, ReleaseQuery};
 pub use nfo::{AlbumNfo, TRUST_MT_JSON, TRUST_NFO, parse_mt_json, parse_nfo};
+pub use provider::{
+    DiscogsSource, Health, HealthState, ITunesSource, MetadataSource, MusicBrainzSource,
+    SearchQuery, SourceCandidate, SourceDescriptor, SourceKind, SourceRegistry,
+};
 
 /// 一个候选 release（来自任何源）。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
