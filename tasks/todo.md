@@ -205,6 +205,7 @@
 - [ ] T49 三端打包 / 自动更新 / 镜像发布
   - 已完成：`release.yml` 三端 tauri-action 打包 + `ghcr.io/.../music-shelf` 镜像
   - 未完成：**自动更新**（`tauri.conf.json` 里 `plugins` 为空、`createUpdaterArtifacts` 未开）
+  - 方向已定：走 GitHub Releases endpoint（`/releases/latest/download/latest.json`），私钥进 Actions secret
 - [ ] T50 文档与 SC1–SC11 总验收
   - 现状：`docs/`（ACCEPTANCE/SMOKE/SC9-DESKTOP/design/*）已在库
   - 缺的是逐条总验收结论 → 人工节点

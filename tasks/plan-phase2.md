@@ -145,6 +145,12 @@
    只读模式下开关禁用。
 3. **任务编号**：与 `tasks/todo.md` 的「第二阶段」一致，本文件用 T51–T59。
 
+## 已确认（2026-11-23 追加）
+
+4. **自动更新源 = GitHub Releases**（用户确认「可以连 github」）：
+   T49 接 `tauri-plugin-updater`，endpoint 指 `https://github.com/lunnlew/music-tagger/releases/latest/download/latest.json`，
+   `createUpdaterArtifacts: true`，私钥放 Actions secret。
+
 ## 仍需你定（不阻塞 Phase 1）
 
 - **T58 golden 标注来源**：你自己听/看，还是从某个已有曲库导出？决定了我能否批量灌数据。
