@@ -166,10 +166,7 @@ fn chromaprint_once(path: &Path) -> Option<(String, u32)> {
         use std::sync::atomic::{AtomicU64, Ordering};
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let n = SEQ.fetch_add(1, Ordering::Relaxed);
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("bin");
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("bin");
         std::env::temp_dir().join(format!(
             "mt-fp-{}-{}-{}.{}",
             std::process::id(),

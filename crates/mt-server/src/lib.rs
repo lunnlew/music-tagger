@@ -22,6 +22,7 @@ mod policy;
 mod review;
 mod scanim;
 mod sources;
+mod textsource;
 mod trash;
 mod watch;
 
@@ -267,7 +268,16 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
     let total: i64 = match conn.query_row(
         &count_sql,
         // 位置参数必须按 ?1..?6 全给上，否则绑定为 NULL 会静默过滤掉所有行
-        params![lib, like, 0i64, 0i64, only_missing, only_no_match, q.artist, q.scrape],
+        params![
+            lib,
+            like,
+            0i64,
+            0i64,
+            only_missing,
+            only_no_match,
+            q.artist,
+            q.scrape
+        ],
         |r| r.get(0),
     ) {
         Ok(v) => v,
@@ -1003,7 +1013,9 @@ async fn api_scrape_apply_all(State(st): State<AppState>) -> Response {
                             // 后台批量接受与界面保持一致：默认跳过「仅简繁差异」，
                             // 否则界面上跳过了、后台却把整库改成繁体
                             .filter(|p| {
-                                !p.get("script_only").and_then(|v| v.as_bool()).unwrap_or(false)
+                                !p.get("script_only")
+                                    .and_then(|v| v.as_bool())
+                                    .unwrap_or(false)
                             })
                             .filter_map(|p| {
                                 Some(mt_api::FieldChangeDto {
@@ -1233,9 +1245,19 @@ fn propose_one(
         Err(e) if e.contains("没有匹配结果") => {
             return Ok((true, None, Vec::new(), Some(e)));
         }
-        Err(e) => return Err(e),
+        // 未配置 key / 网络失败等 → MB 文本搜索兜底（Review 级，不掩盖原错误）
+        Err(e) => {
+            if let Some((score, props, reason)) = textsource::maybe_fallback(conn, track_id) {
+                return Ok((false, Some(score as f64), props, Some(reason)));
+            }
+            return Err(e);
+        }
     };
     if hit.score < min_score {
+        // 指纹置信度不够，但文本搜索也许仍能给全字段 → 兜底（Review 级）
+        if let Some((score, props, reason)) = textsource::maybe_fallback(conn, track_id) {
+            return Ok((false, Some(score as f64), props, Some(reason)));
+        }
         return Ok((
             false,
             Some(hit.score),
@@ -1794,17 +1816,18 @@ async fn api_scope_get(State(st): State<AppState>) -> Response {
         return api_err(StatusCode::SERVICE_UNAVAILABLE, 1, "数据库暂时不可用");
     };
     let prefix: String = conn
-        .query_row("SELECT value FROM preference WHERE key = 'scope.prefix'", [], |r| r.get(0))
+        .query_row(
+            "SELECT value FROM preference WHERE key = 'scope.prefix'",
+            [],
+            |r| r.get(0),
+        )
         .ok()
         .filter(|v: &String| !v.trim().is_empty())
         .unwrap_or_else(|| std::env::var("MT_SCOPE_PREFIX").unwrap_or_default());
     Json(serde_json::json!({ "prefix": prefix })).into_response()
 }
 
-async fn api_scope_set(
-    State(st): State<AppState>,
-    Json(req): Json<serde_json::Value>,
-) -> Response {
+async fn api_scope_set(State(st): State<AppState>, Json(req): Json<serde_json::Value>) -> Response {
     let prefix = req
         .get("prefix")
         .and_then(|v| v.as_str())
@@ -1850,10 +1873,8 @@ async fn api_pipeline_state(State(st): State<AppState>) -> Response {
         return api_err(StatusCode::SERVICE_UNAVAILABLE, 1, "数据库暂时不可用");
     };
     let one = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap_or(0) };
-    let fp = one(
-        "SELECT count(*) FROM track
-         WHERE fp_status IS NULL OR fp_status = 'pending' OR fp_status = 'claimed'",
-    );
+    let fp = one("SELECT count(*) FROM track
+         WHERE fp_status IS NULL OR fp_status = 'pending' OR fp_status = 'claimed'");
     let tags = one(
         "SELECT count(*) FROM track t LEFT JOIN tag g ON g.track_id = t.id
          WHERE (g.track_id IS NULL OR coalesce(g.extras_json,'') LIKE '%InferredFrom%')
@@ -1906,7 +1927,10 @@ async fn api_library_counts(
     let Some(conn) = st.read_conn() else {
         return api_err(StatusCode::SERVICE_UNAVAILABLE, 1, "数据库暂时不可用");
     };
-    tracing::warn!(conn_ms = t_enter.elapsed().as_millis() as u64, "counts: conn ready");
+    tracing::warn!(
+        conn_ms = t_enter.elapsed().as_millis() as u64,
+        "counts: conn ready"
+    );
     let one = |sql: &str| -> i64 {
         let t0 = std::time::Instant::now();
         let out = conn.query_row(sql, params![id], |r| r.get(0));
@@ -1937,22 +1961,18 @@ async fn api_library_counts(
     );
     // 原来用 EXISTS 自连接：70,736 首时每条 track 都要扫一遍 fingerprint，实测 31 秒，
     // 把整个 counts 接口拖到超时（界面因此显示 0）。改成按 (kind, fp) 分组统计。
-    let duplicate = one(
-        "SELECT COALESCE(SUM(n), 0) FROM (
+    let duplicate = one("SELECT COALESCE(SUM(n), 0) FROM (
            SELECT count(*) AS n
            FROM fingerprint f JOIN track t ON t.id = f.track_id
            WHERE t.library_id = ?1 AND COALESCE(f.fp, '') <> ''
            GROUP BY f.kind, f.fp
-           HAVING count(*) > 1)",
-    );
+           HAVING count(*) > 1)");
     // 后台补标签队列：还没读到真实标签的曲目（含从文件名推断的）
-    let tag_pending = one(
-        "SELECT count(*) FROM track t
+    let tag_pending = one("SELECT count(*) FROM track t
          LEFT JOIN tag g ON g.track_id = t.id
          WHERE t.library_id = ?1
            AND (g.track_id IS NULL OR coalesce(g.extras_json,'') LIKE '%InferredFrom%')
-           AND coalesce(g.extras_json,'') NOT LIKE '%UnreadableFormat%'",
-    );
+           AND coalesce(g.extras_json,'') NOT LIKE '%UnreadableFormat%'");
     // 文件本身读不出标签（wav / 伪装成 mp3 的残件等）
     let unreadable = one(
         "SELECT count(*) FROM track t JOIN tag g ON g.track_id = t.id
@@ -1970,7 +1990,10 @@ async fn api_library_counts(
            AND EXISTS (SELECT 1 FROM lock l WHERE l.scope = 'track'
                        AND l.target_key = CAST(t.id AS TEXT)
                        AND (l.expires_at IS NULL OR l.expires_at > unixepoch()))");
-    tracing::warn!(total_ms = t_enter.elapsed().as_millis() as u64, "counts: done");
+    tracing::warn!(
+        total_ms = t_enter.elapsed().as_millis() as u64,
+        "counts: done"
+    );
     Json(serde_json::json!({
         "total": total, "missing": missing, "suggested": suggested,
         "no_match": no_match, "duplicate": duplicate, "locked": locked, "failed": failed, "noop": noop,
@@ -3252,7 +3275,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/scrape/retry-failed", post(api_scrape_retry_failed))
         .route("/api/scrape/mark-applied", post(api_scrape_mark_applied))
         .route("/api/pipeline", get(api_pipeline_state))
-        .route("/api/pipeline/scope", get(api_scope_get).post(api_scope_set))
+        .route(
+            "/api/pipeline/scope",
+            get(api_scope_get).post(api_scope_set),
+        )
         .route("/api/libraries/{id}/roots", post(api_add_root))
         .route("/api/libraries/{id}/roots/update", post(api_update_root))
         .route("/api/libraries/{id}/roots/remove", post(api_remove_root))
@@ -3621,11 +3647,11 @@ pub async fn run_server(
                         Some(total)
                     }
                 };
-            let Some(batch) = batch else {
-                std::thread::sleep(std::time::Duration::from_secs(5));
-                continue;
-            };
-            if batch.computed == 0 {
+                let Some(batch) = batch else {
+                    std::thread::sleep(std::time::Duration::from_secs(5));
+                    continue;
+                };
+                if batch.computed == 0 {
                     // 没有待处理项：把任务标记为已完成，休眠后再看有没有新曲目
                     if let Some(id) = job_id.take()
                         && let Ok(conn) = db.lock()
@@ -3670,71 +3696,71 @@ pub async fn run_server(
         });
     }
 
-/// 读文件头部用于解析标签：绝大多数格式的元数据都在开头几 MB，
-/// 整个文件读下来（动辄 25MB）在网络盘上是主要带宽成本。
-/// 阶段开关：`MT_STAGE=fp|tags|scrape` 时只跑对应阶段，其余后台任务停手。
-///
-/// 三个后台任务都读同一块网络盘、共用同一条出口带宽，一起跑会互相抢：
-/// 实测指纹单独跑 115 首/分钟，三者同跑只有 16 首/分钟。
-/// 当前处理范围：优先用界面上设置的值（preference），其次环境变量。
-/// 空字符串表示全库。
-pub(crate) fn scope_prefix(conn: &rusqlite::Connection) -> String {
-    conn.query_row(
-        "SELECT value FROM preference WHERE key = 'scope.prefix'",
-        [],
-        |r| r.get::<_, String>(0),
-    )
-    .ok()
-    .filter(|v| !v.trim().is_empty())
-    .unwrap_or_else(|| std::env::var("MT_SCOPE_PREFIX").unwrap_or_default())
-}
-
-fn stage_allows(stage: &str) -> bool {
-    match std::env::var("MT_STAGE") {
-        Ok(v) => {
-            let v = v.trim().to_ascii_lowercase();
-            v.is_empty() || v == "all" || v == stage
-        }
-        // 没显式指定时自动调度：指纹和补标签轮流占用网络盘，
-        // 刮削是纯网络请求（1.1 秒/次限流），不受磁盘带宽影响，始终放行。
-        // 用户不该为了跑得动去研究环境变量。
-        // 三者一起跑会互相拖累（实测指纹从 116 降到 10-30 首/分钟，
-        // 刮削从 16 降到 0-8）：改成三段轮换，各自拿到独占时间片。
-        Err(_) => auto_stage() == stage,
-    }
-}
-
-/// 每 `MT_STAGE_SLOT` 秒（默认 180）在 fp / tags 之间切换一次。
-fn auto_stage() -> &'static str {
-    use std::sync::OnceLock;
-    static START: OnceLock<std::time::Instant> = OnceLock::new();
-    let slot: u64 = std::env::var("MT_STAGE_SLOT")
+    /// 读文件头部用于解析标签：绝大多数格式的元数据都在开头几 MB，
+    /// 整个文件读下来（动辄 25MB）在网络盘上是主要带宽成本。
+    /// 阶段开关：`MT_STAGE=fp|tags|scrape` 时只跑对应阶段，其余后台任务停手。
+    ///
+    /// 三个后台任务都读同一块网络盘、共用同一条出口带宽，一起跑会互相抢：
+    /// 实测指纹单独跑 115 首/分钟，三者同跑只有 16 首/分钟。
+    /// 当前处理范围：优先用界面上设置的值（preference），其次环境变量。
+    /// 空字符串表示全库。
+    pub(crate) fn scope_prefix(conn: &rusqlite::Connection) -> String {
+        conn.query_row(
+            "SELECT value FROM preference WHERE key = 'scope.prefix'",
+            [],
+            |r| r.get::<_, String>(0),
+        )
         .ok()
-        .and_then(|v| v.parse().ok())
-        .filter(|n: &u64| *n > 0)
-        .unwrap_or(180);
-    let started = *START.get_or_init(std::time::Instant::now);
-    match (started.elapsed().as_secs() / slot) % 3 {
-        0 => "fp",
-        1 => "scrape",
-        _ => "tags",
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| std::env::var("MT_SCOPE_PREFIX").unwrap_or_default())
     }
-}
 
-fn read_head(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
-    use std::io::Read;
-    const HEAD: u64 = 1024 * 1024;
-    let mut f = std::fs::File::open(path)?;
-    let size = f.metadata().map(|m| m.len()).unwrap_or(0);
-    let mut buf = Vec::with_capacity(size.min(HEAD) as usize);
-    if size <= HEAD {
-        f.read_to_end(&mut buf)?;
-    } else {
-        buf.resize(HEAD as usize, 0);
-        f.read_exact(&mut buf)?;
+    fn stage_allows(stage: &str) -> bool {
+        match std::env::var("MT_STAGE") {
+            Ok(v) => {
+                let v = v.trim().to_ascii_lowercase();
+                v.is_empty() || v == "all" || v == stage
+            }
+            // 没显式指定时自动调度：指纹和补标签轮流占用网络盘，
+            // 刮削是纯网络请求（1.1 秒/次限流），不受磁盘带宽影响，始终放行。
+            // 用户不该为了跑得动去研究环境变量。
+            // 三者一起跑会互相拖累（实测指纹从 116 降到 10-30 首/分钟，
+            // 刮削从 16 降到 0-8）：改成三段轮换，各自拿到独占时间片。
+            Err(_) => auto_stage() == stage,
+        }
     }
-    Ok(buf)
-}
+
+    /// 每 `MT_STAGE_SLOT` 秒（默认 180）在 fp / tags 之间切换一次。
+    fn auto_stage() -> &'static str {
+        use std::sync::OnceLock;
+        static START: OnceLock<std::time::Instant> = OnceLock::new();
+        let slot: u64 = std::env::var("MT_STAGE_SLOT")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .filter(|n: &u64| *n > 0)
+            .unwrap_or(180);
+        let started = *START.get_or_init(std::time::Instant::now);
+        match (started.elapsed().as_secs() / slot) % 3 {
+            0 => "fp",
+            1 => "scrape",
+            _ => "tags",
+        }
+    }
+
+    fn read_head(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+        use std::io::Read;
+        const HEAD: u64 = 1024 * 1024;
+        let mut f = std::fs::File::open(path)?;
+        let size = f.metadata().map(|m| m.len()).unwrap_or(0);
+        let mut buf = Vec::with_capacity(size.min(HEAD) as usize);
+        if size <= HEAD {
+            f.read_to_end(&mut buf)?;
+        } else {
+            buf.resize(HEAD as usize, 0);
+            f.read_exact(&mut buf)?;
+        }
+        Ok(buf)
+    }
 
     // 6) 标签补全 worker：快速扫描只把文件入库，标题/艺术家/专辑/时长在这里补。
     //
@@ -3811,10 +3837,10 @@ fn read_head(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
                     ) else {
                         continue;
                     };
-                    let rows: Vec<(i64, String, String)> =
-                        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-                            .map(|it| it.filter_map(Result::ok).collect())
-                            .unwrap_or_default();
+                    let rows: Vec<(i64, String, String)> = stmt
+                        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                        .map(|it| it.filter_map(Result::ok).collect())
+                        .unwrap_or_default();
                     rows.into_iter()
                         .filter(|(id, _, _)| !skip.contains(id))
                         .take(threads * 12)
@@ -3844,7 +3870,11 @@ fn read_head(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
                 let total = batch.len();
                 let mut written = 0usize;
                 let mut bad = 0usize;
-                let (tx, rx) = std::sync::mpsc::channel::<(i64, String, Result<mt_tagger::ReadResult, String>)>();
+                let (tx, rx) = std::sync::mpsc::channel::<(
+                    i64,
+                    String,
+                    Result<mt_tagger::ReadResult, String>,
+                )>();
                 std::thread::scope(|sc| {
                     for k in 0..threads {
                         let tx = tx.clone();
@@ -3931,40 +3961,40 @@ fn read_head(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
             .filter(|n: &i64| *n > 0)
             .unwrap_or(4);
         for shard in 0..shards {
-        let db = state.db.clone();
-        let wdb_path = wdb_path.clone();
-        std::thread::spawn(move || {
-            if std::env::var("MT_NO_WORKERS")
-                .map(|v| v.split(',').any(|x| x.trim() == "all" || x.trim() == "5"))
-                .unwrap_or(false)
-            {
-                return;
-            }
-            loop {
-                if !stage_allows("scrape") {
-                    std::thread::sleep(std::time::Duration::from_secs(3));
-                    continue;
+            let db = state.db.clone();
+            let wdb_path = wdb_path.clone();
+            std::thread::spawn(move || {
+                if std::env::var("MT_NO_WORKERS")
+                    .map(|v| v.split(',').any(|x| x.trim() == "all" || x.trim() == "5"))
+                    .unwrap_or(false)
+                {
+                    return;
                 }
-                if !scrape_enabled() {
-                    std::thread::sleep(std::time::Duration::from_secs(60));
-                    continue;
-                }
-                // MusicBrainz 熔断期间整批暂停：每首单独退避会让吞吐掉到个位数
-                if let Some(secs) = musicbrainz::busy_remaining() {
-                    tracing::info!(secs, "scrape paused: musicbrainz busy");
-                    std::thread::sleep(std::time::Duration::from_secs(secs.min(60)));
-                    continue;
-                }
-                let next: Option<i64> = {
-                    let conn = match db.lock() {
-                        Ok(c) => c,
-                        Err(_) => {
-                            std::thread::sleep(std::time::Duration::from_secs(10));
-                            continue;
-                        }
-                    };
-                    let scope = scope_prefix(&conn);
-                    conn.query_row(
+                loop {
+                    if !stage_allows("scrape") {
+                        std::thread::sleep(std::time::Duration::from_secs(3));
+                        continue;
+                    }
+                    if !scrape_enabled() {
+                        std::thread::sleep(std::time::Duration::from_secs(60));
+                        continue;
+                    }
+                    // MusicBrainz 熔断期间整批暂停：每首单独退避会让吞吐掉到个位数
+                    if let Some(secs) = musicbrainz::busy_remaining() {
+                        tracing::info!(secs, "scrape paused: musicbrainz busy");
+                        std::thread::sleep(std::time::Duration::from_secs(secs.min(60)));
+                        continue;
+                    }
+                    let next: Option<i64> = {
+                        let conn = match db.lock() {
+                            Ok(c) => c,
+                            Err(_) => {
+                                std::thread::sleep(std::time::Duration::from_secs(10));
+                                continue;
+                            }
+                        };
+                        let scope = scope_prefix(&conn);
+                        conn.query_row(
                     "SELECT f.track_id FROM fingerprint f
                      JOIN track t ON t.id = f.track_id
                      WHERE f.kind = 'chromaprint'
@@ -3976,82 +4006,82 @@ fn read_head(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
                     |r| r.get(0),
                 )
                 .ok()
-                };
-                let Some(track_id) = next else {
-                    // 没有待处理项：低频轮询，等新的扫描结果
-                    std::thread::sleep(std::time::Duration::from_secs(20));
-                    continue;
-                };
-                let outcome = {
-                    // 用独立连接：propose_one 内部有网络请求（AcoustID 1-4s + MusicBrainz 1.1s），
-                    // 持着全局 Mutex 会把其它刮削线程和 HTTP 全卡住。
-                    let conn = match mt_db::open_migrated(&wdb_path) {
-                        Ok(c) => c,
+                    };
+                    let Some(track_id) = next else {
+                        // 没有待处理项：低频轮询，等新的扫描结果
+                        std::thread::sleep(std::time::Duration::from_secs(20));
+                        continue;
+                    };
+                    let outcome = {
+                        // 用独立连接：propose_one 内部有网络请求（AcoustID 1-4s + MusicBrainz 1.1s），
+                        // 持着全局 Mutex 会把其它刮削线程和 HTTP 全卡住。
+                        let conn = match mt_db::open_migrated(&wdb_path) {
+                            Ok(c) => c,
+                            Err(e) => {
+                                tracing::warn!(error = %e, "scrape worker: open conn failed");
+                                std::thread::sleep(std::time::Duration::from_secs(5));
+                                continue;
+                            }
+                        };
+                        propose_one(&conn, track_id, scrape_min_score(), false)
+                    };
+                    let (payload, log_msg) = match outcome {
+                        Ok((ok, score, props, reason)) => {
+                            let v = serde_json::json!({
+                                "ok": ok,
+                                "score": score,
+                                "proposals": props,
+                                "reason": reason,
+                                "at": std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .map(|d| d.as_secs())
+                                    .unwrap_or(0),
+                            });
+                            (
+                                v.to_string(),
+                                format!(
+                                    "ok={ok} props={}",
+                                    v["proposals"].as_array().map(|a| a.len()).unwrap_or(0)
+                                ),
+                            )
+                        }
                         Err(e) => {
-                            tracing::warn!(error = %e, "scrape worker: open conn failed");
-                            std::thread::sleep(std::time::Duration::from_secs(5));
-                            continue;
+                            tracing::warn!(track_id, error = %e, "scrape item failed");
+                            // 记录失败原因，避免同一首反复重试打第三方
+                            (
+                                serde_json::json!({ "ok": false, "reason": e, "proposals": [] })
+                                    .to_string(),
+                                e,
+                            )
                         }
                     };
-                    propose_one(&conn, track_id, scrape_min_score(), false)
-                };
-                let (payload, log_msg) = match outcome {
-                    Ok((ok, score, props, reason)) => {
-                        let v = serde_json::json!({
-                            "ok": ok,
-                            "score": score,
-                            "proposals": props,
-                            "reason": reason,
-                            "at": std::time::SystemTime::now()
-                                .duration_since(std::time::UNIX_EPOCH)
-                                .map(|d| d.as_secs())
-                                .unwrap_or(0),
-                        });
-                        (
-                            v.to_string(),
-                            format!(
-                                "ok={ok} props={}",
-                                v["proposals"].as_array().map(|a| a.len()).unwrap_or(0)
-                            ),
-                        )
-                    }
-                    Err(e) => {
-                        tracing::warn!(track_id, error = %e, "scrape item failed");
-                        // 记录失败原因，避免同一首反复重试打第三方
-                        (
-                            serde_json::json!({ "ok": false, "reason": e, "proposals": [] })
-                                .to_string(),
-                            e,
-                        )
-                    }
-                };
-                if let Ok(conn) = db.lock() {
-                    // 写新表：preference 时代已结束（M9 迁移）
-                    // status 三态：failed（写入/查询失败）/ pending（有建议待确认）/ noop（匹配到了但无需改动）
-                    let parsed = serde_json::from_str::<serde_json::Value>(&payload).ok();
-                    let ok = parsed
-                        .as_ref()
-                        .and_then(|v| v.get("ok"))
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(false);
-                    let has_props = parsed
-                        .as_ref()
-                        .and_then(|v| v.get("proposals"))
-                        .and_then(|v| v.as_array())
-                        .map(|a| !a.is_empty())
-                        .unwrap_or(false);
-                    let score = parsed
-                        .as_ref()
-                        .and_then(|v| v.get("score"))
-                        .and_then(|v| v.as_f64());
-                    let status = if !ok {
-                        "failed"
-                    } else if has_props {
-                        "pending"
-                    } else {
-                        "noop"
-                    };
-                    let _ = conn.execute(
+                    if let Ok(conn) = db.lock() {
+                        // 写新表：preference 时代已结束（M9 迁移）
+                        // status 三态：failed（写入/查询失败）/ pending（有建议待确认）/ noop（匹配到了但无需改动）
+                        let parsed = serde_json::from_str::<serde_json::Value>(&payload).ok();
+                        let ok = parsed
+                            .as_ref()
+                            .and_then(|v| v.get("ok"))
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                        let has_props = parsed
+                            .as_ref()
+                            .and_then(|v| v.get("proposals"))
+                            .and_then(|v| v.as_array())
+                            .map(|a| !a.is_empty())
+                            .unwrap_or(false);
+                        let score = parsed
+                            .as_ref()
+                            .and_then(|v| v.get("score"))
+                            .and_then(|v| v.as_f64());
+                        let status = if !ok {
+                            "failed"
+                        } else if has_props {
+                            "pending"
+                        } else {
+                            "noop"
+                        };
+                        let _ = conn.execute(
                         "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
                          VALUES (?1, ?2, ?3, ?4, unixepoch())
                          ON CONFLICT(track_id) DO UPDATE SET
@@ -4059,78 +4089,78 @@ fn read_head(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
                            payload = excluded.payload, updated_at = unixepoch()",
                         params![track_id, status, score, payload],
                     );
-                }
-                tracing::info!(track_id, result = %log_msg, "scrape item done");
+                    }
+                    tracing::info!(track_id, result = %log_msg, "scrape item done");
 
-                // 进度写进 job 表：任务中心能看到，暂停/取消也能通过现有接口生效
-                if let Ok(conn) = db.lock() {
-                    let processed: i64 = conn
-                        .query_row("SELECT count(*) FROM scrape_proposal", [], |r| r.get(0))
-                        .unwrap_or(0);
-                    let total: i64 = conn
-                        .query_row(
-                            "SELECT count(*) FROM fingerprint WHERE kind = 'chromaprint'",
+                    // 进度写进 job 表：任务中心能看到，暂停/取消也能通过现有接口生效
+                    if let Ok(conn) = db.lock() {
+                        let processed: i64 = conn
+                            .query_row("SELECT count(*) FROM scrape_proposal", [], |r| r.get(0))
+                            .unwrap_or(0);
+                        let total: i64 = conn
+                            .query_row(
+                                "SELECT count(*) FROM fingerprint WHERE kind = 'chromaprint'",
+                                [],
+                                |r| r.get(0),
+                            )
+                            .unwrap_or(0);
+                        // 复用同一条 scrape 任务（没有就建），避免每首新建一行
+                        let job_id: i64 = match conn.query_row(
+                            "SELECT id FROM job WHERE kind = 'scrape' ORDER BY id DESC LIMIT 1",
                             [],
                             |r| r.get(0),
-                        )
-                        .unwrap_or(0);
-                    // 复用同一条 scrape 任务（没有就建），避免每首新建一行
-                    let job_id: i64 = match conn.query_row(
-                        "SELECT id FROM job WHERE kind = 'scrape' ORDER BY id DESC LIMIT 1",
-                        [],
-                        |r| r.get(0),
-                    ) {
-                        Ok(id) => id,
-                        Err(_) => {
-                            let _ = conn.execute(
-                                "INSERT INTO job (kind, status, progress, total, heartbeat_at)
+                        ) {
+                            Ok(id) => id,
+                            Err(_) => {
+                                let _ = conn.execute(
+                                    "INSERT INTO job (kind, status, progress, total, heartbeat_at)
                              VALUES ('scrape', 'running', 0, 0, unixepoch())",
-                                [],
-                            );
-                            conn.last_insert_rowid()
-                        }
-                    };
-                    let _ = conn.execute(
-                        "UPDATE job SET
+                                    [],
+                                );
+                                conn.last_insert_rowid()
+                            }
+                        };
+                        let _ = conn.execute(
+                            "UPDATE job SET
                         status = CASE WHEN status = 'paused' THEN 'paused' ELSE 'running' END,
                         progress = ?2, total = ?3, heartbeat_at = unixepoch()
                      WHERE id = ?1",
-                        params![job_id, processed, total],
-                    );
-                    // 队列跑空时收尾，任务中心显示为已完成
-                    if processed >= total {
-                        let _ = conn.execute(
+                            params![job_id, processed, total],
+                        );
+                        // 队列跑空时收尾，任务中心显示为已完成
+                        if processed >= total {
+                            let _ = conn.execute(
                         "UPDATE job SET status = CASE WHEN status = 'paused' THEN 'paused' ELSE 'done' END,
                          heartbeat_at = unixepoch() WHERE id = ?1",
                         params![job_id],
                     );
+                        }
+                        // 暂停：等用户恢复（现有 /api/jobs/{id}/pause|resume）
+                        let paused: bool = conn
+                            .query_row(
+                                "SELECT status = 'paused' FROM job WHERE id = ?1",
+                                params![job_id],
+                                |r| r.get(0),
+                            )
+                            .unwrap_or(false);
+                        drop(conn);
+                        if paused {
+                            std::thread::sleep(std::time::Duration::from_secs(5));
+                            continue;
+                        }
                     }
-                    // 暂停：等用户恢复（现有 /api/jobs/{id}/pause|resume）
-                    let paused: bool = conn
-                        .query_row(
-                            "SELECT status = 'paused' FROM job WHERE id = ?1",
-                            params![job_id],
-                            |r| r.get(0),
-                        )
-                        .unwrap_or(false);
-                    drop(conn);
-                    if paused {
-                        std::thread::sleep(std::time::Duration::from_secs(5));
-                        continue;
-                    }
-                }
 
-                // 让出配额：成功时 800ms；失败时退避 20s，避免反复打第三方
-                let failed = log_msg.contains("http")
-                    || log_msg.contains("失败")
-                    || log_msg.contains("Network");
-                std::thread::sleep(std::time::Duration::from_millis(if failed {
-                    20_000
-                } else {
-                    800
-                }));
-            }
-        });
+                    // 让出配额：成功时 800ms；失败时退避 20s，避免反复打第三方
+                    let failed = log_msg.contains("http")
+                        || log_msg.contains("失败")
+                        || log_msg.contains("Network");
+                    std::thread::sleep(std::time::Duration::from_millis(if failed {
+                        20_000
+                    } else {
+                        800
+                    }));
+                }
+            });
         }
     }
 

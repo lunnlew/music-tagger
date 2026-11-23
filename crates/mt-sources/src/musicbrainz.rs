@@ -10,7 +10,7 @@ use crate::http::{HttpError, HttpGet, UreqClient};
 use crate::rate::RateLimiter;
 use crate::{Candidate, SourceError};
 
-pub const MB_USER_AGENT: &str = "music-shelf/0.1 (desktop metadata manager; admin@example.invalid)";
+pub const MB_USER_AGENT: &str = "MusicShelf/0.2 ( https://github.com/lunnlew/music-tagger )";
 
 /// release 搜索查询。
 #[derive(Debug, Clone, Default)]

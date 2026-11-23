@@ -60,7 +60,6 @@ fn store(conn: &Connection, rec: &MbRecording) -> Result<(), rusqlite::Error> {
     Ok(())
 }
 
-
 /// MusicBrainz 繁忙熔断：连续 503 时整批任务暂停，而不是每首各退避 30 秒。
 /// 实测每首退避 3+10+20 秒，整批吞吐掉到 2 首/分钟。
 static BUSY_UNTIL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -119,7 +118,11 @@ pub fn recording(conn: &Connection, recording_id: &str) -> Result<MbRecording, S
             }
             Err(ureq::Error::Status(code, r)) if (code == 503 || code == 429) && attempt < 4 => {
                 let text = r.into_string().unwrap_or_default();
-                let wait = match attempt { 1 => 3, 2 => 10, _ => 20 };
+                let wait = match attempt {
+                    1 => 3,
+                    2 => 10,
+                    _ => 20,
+                };
                 tracing::warn!(
                     status = code,
                     attempt,
@@ -137,9 +140,11 @@ pub fn recording(conn: &Connection, recording_id: &str) -> Result<MbRecording, S
             Err(e) if attempt < 4 => {
                 // TLS 握手被对端断开、连接重置都很常见，重试通常就好了
                 tracing::warn!(error = %e, attempt, "musicbrainz transport error, retrying");
-                std::thread::sleep(std::time::Duration::from_secs(
-                    match attempt { 1 => 2, 2 => 5, _ => 10 },
-                ));
+                std::thread::sleep(std::time::Duration::from_secs(match attempt {
+                    1 => 2,
+                    2 => 5,
+                    _ => 10,
+                }));
             }
             Err(e) => {
                 tracing::warn!(error = %e, attempt, "musicbrainz transport error");

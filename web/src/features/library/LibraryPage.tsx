@@ -465,7 +465,11 @@ export function LibraryPage() {
                   {t("文件异常", lang)} {countsQ.data?.unreadable}
                 </span>
               )}
-              <button className="chip" onClick={() => navigate("/suggestions")}>
+              <button
+                className={`chip${filter === "suggested" ? " active" : ""}`}
+                title={t("只看有建议待确认的曲目；再点一次取消", lang)}
+                onClick={() => setFilter(filter === "suggested" ? "all" : "suggested")}
+              >
                 {t("待确认", lang)} {pendingSuggestions}
               </button>
               {suggestQ.data?.eta_minutes ? (
