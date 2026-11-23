@@ -286,7 +286,12 @@ async fn healthz(
         .unwrap_or(false);
     let db_ms = t0.elapsed().as_millis() as u64;
     let workers = beats_age();
-    // 超过 5 分钟没动过的线程视为停滞（各阶段轮换周期是 180 秒）
+    // 默认超过 5 分钟没动视为停滞（阶段轮换周期 180 秒）；可用环境变量收紧，便于自测
+    let stale_secs: u64 = std::env::var("MT_HEALTH_STALE_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|v: &u64| *v > 0)
+        .unwrap_or(300);
     let stalled: Vec<String> = ["fp", "tags", "scrape"]
         .iter()
         .filter(|n| {
@@ -4432,6 +4437,7 @@ pub async fn run_server(
             }
 
             loop {
+                beat("tags");
                 std::thread::sleep(std::time::Duration::from_millis(500));
                 if !stage_allows("tags") {
                     std::thread::sleep(std::time::Duration::from_secs(3));

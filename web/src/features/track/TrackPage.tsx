@@ -478,7 +478,8 @@ export function TrackPage() {
                 }}
               />
             </div>
-            <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+            {/* 面板只有 ~260px 宽：4 个按钮横排会溢出被裁，改成 2×2 网格 */}
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6, marginTop: 8 }}>
               <input
                 ref={fileRef}
                 type="file"
@@ -486,7 +487,7 @@ export function TrackPage() {
                 style={{ display: "none" }}
                 onChange={(e) => void uploadCover(e.target.files?.[0] ?? null)}
               />
-              <button className="btn btn-ghost" style={{ flex: 1, justifyContent: "center", fontSize: 12 }} onClick={() => fileRef.current?.click()}>{t("更换封面", lang)}</button>
+              <button className="btn btn-ghost" style={{ justifyContent: "center", fontSize: 12 }} onClick={() => fileRef.current?.click()}>{t("更换封面", lang)}</button>
               <button
                 className="btn btn-subtle"
                 style={{ fontSize: 12 }}
