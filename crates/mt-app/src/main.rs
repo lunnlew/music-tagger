@@ -2,6 +2,7 @@
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use tauri::Manager;
 
@@ -38,6 +39,53 @@ fn win_close(app: tauri::AppHandle) -> tauri::Result<()> {
 }
 
 fn main() {
+    // Tauri 上下文（含内嵌前端资源）只生成一次：自检与正常运行共用
+    let context = tauri::generate_context!();
+
+    // 自检：内嵌前端资源在不在。
+    // 真实事故：安装后的桌面端没带 web/dist，服务直接 404，窗口里是
+    // 「找不到此 127.0.0.1 页」。这个开关让 CI/本地能直接验证资源可取。
+    if std::env::var("MT_CHECK_ASSETS").is_ok() {
+        // AssetKey 会自动补上根路径（"index.html" -> "/index.html"）
+        let plain = context
+            .assets
+            .get(&tauri::utils::assets::AssetKey::from("index.html"));
+        let slash = context
+            .assets
+            .get(&tauri::utils::assets::AssetKey::from("/index.html"));
+        println!("ASSETS index.html = {:?}", plain.as_ref().map(|b| b.len()));
+        println!("ASSETS /index.html = {:?}", slash.as_ref().map(|b| b.len()));
+        if plain.is_none() && slash.is_none() {
+            eprintln!("ASSETS_MISSING：内嵌前端取不到，窗口会白屏/404");
+            std::process::exit(1);
+        }
+        println!("ASSETS_OK");
+        return;
+    }
+
+    // 内嵌前端：Tauri 会把 frontendDist 编译进二进制，装到任何目录都能取到。
+    //
+    // 真实事故：安装后的桌面端没带 web/dist，服务直接 404，窗口里是
+    // 「找不到此 127.0.0.1 页」。改成直接从二进制取资源，不依赖安装目录布局。
+    //
+    // 窗口比 setup() 先创建，第一次请求可能早于资源解析器就绪 -> 这里等一下。
+    let resolver_slot: Arc<std::sync::OnceLock<mt_server::AssetProvider>> =
+        Arc::new(std::sync::OnceLock::new());
+    let slot_for_server = resolver_slot.clone();
+    let assets: mt_server::AssetProvider = Arc::new(move |rel: &str| {
+        let mut waited_ms = 0u32;
+        loop {
+            if let Some(p) = slot_for_server.get() {
+                return p(rel);
+            }
+            if waited_ms >= 10_000 {
+                return None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            waited_ms += 50;
+        }
+    });
+
     // 内嵌 mt-server：独立线程 + 自己的 tokio runtime，随进程启停。
     // 前端由 mt-server 直接服务（同源 API，避免 tauri:// 协议下 /api 打不到后端）。
     std::thread::Builder::new()
@@ -47,11 +95,20 @@ fn main() {
             let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, EMBED_PORT));
             let data = data_dir();
             let dist = dist_dir();
-            if let Err(e) = rt.block_on(mt_server::run_server(addr, data, None, false, dist)) {
+            if let Err(e) = rt.block_on(mt_server::run_server_with_assets(
+                addr,
+                data,
+                None,
+                false,
+                dist,
+                Some(assets),
+            )) {
                 eprintln!("embedded mt-server failed: {e}");
             }
         })
         .expect("spawn embedded server");
+
+    let resolver_slot_for_setup = resolver_slot.clone();
 
     tauri::Builder::default()
         // 单实例：再次启动时把已有窗口拉到前台，不新开进程
@@ -71,7 +128,20 @@ fn main() {
             updater::check_update,
             updater::install_update
         ])
-        .setup(|app| {
+        .setup(move |app| {
+            // 把「二进制内嵌前端」的解析器交给内嵌服务（窗口比 setup 先创建，
+            // 所以第一次请求可能稍晚一点到，服务端那边会等）
+            let handle = app.handle().clone();
+            let _ = resolver_slot_for_setup.set(Arc::new(move |rel: &str| {
+                let resolver = handle.asset_resolver();
+                // 内嵌资源的键名在不同 Tauri 版本里可能是 "index.html" 或 "/index.html"，
+                // 两种都试一次，省得因为一个前导斜杠就白屏。
+                resolver
+                    .get(rel.to_string())
+                    .or_else(|| resolver.get(format!("/{rel}")))
+                    .map(|asset| asset.bytes().to_vec())
+            }));
+
             // MT_NO_TRAY=1 跳过托盘（无 Explorer 会话下托盘创建会 Access denied）
             if std::env::var_os("MT_NO_TRAY").is_none()
                 && let Err(e) = tray::setup(app)
@@ -87,7 +157,7 @@ fn main() {
                 let _ = window.hide();
             }
         })
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running tauri application");
 }
 

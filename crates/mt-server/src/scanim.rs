@@ -26,6 +26,9 @@ pub struct ScanImportReport {
     /// 遍历阶段就写进库的曲目数（用户此时已能看到它们）
     #[serde(default)]
     pub indexed: u64,
+    /// 这次扫描发现已经不存在的曲目数（标记为 missing，不再当 active）
+    #[serde(default)]
+    pub missing: u64,
     pub added: u64,
     pub updated: u64,
     pub unchanged: u64,
@@ -95,11 +98,17 @@ pub fn import_root_controlled(
     };
 
     let prev: HashMap<String, (u64, i64)> = HashMap::new();
+    // 用于事后判断"哪些曲目这次没被看见"：扫描期间被看见的都会把
+    // last_seen_at 刷成本次时间点，没看见的仍旧是旧值。
+    let scan_started: i64 = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
     // 遍历阶段也回报进度：total=0 表示"还在数文件"，前端据此显示“正在遍历目录”
     let cancelled_walk = std::cell::Cell::new(false);
     // 遍历中就把元数据写库：用户不必等整棵树 + 全部标签读完才看见曲目
     let mut indexed = 0i64;
-    let (entries, _skipped, stats, walk_cancelled) = mt_scan::scan_streaming(
+    let (entries, skipped_dirs, stats, walk_cancelled) = mt_scan::scan_streaming(
         root,
         &mt_scan::ScanRules::default(),
         &prev,
@@ -126,6 +135,25 @@ pub fn import_root_controlled(
     }
     rep.files = stats.files;
     rep.audio = stats.audio;
+
+    // 对账：这次扫描覆盖的是整条库根，且遍历没有因为权限/IO 跳过目录，
+    // 那么"没被看见且状态仍 active"的曲目就是真的不在了。
+    // 之前完全不做这件事：文件被删/改名后记录永远停在 active，界面上一直显示。
+    // 只有"一个目录都没读不动"才敢判定消失；
+    // stats.skipped 统计的是被跳过的条目（含非音频文件），不能拿来当判据。
+    if skipped_dirs.is_empty()
+        && let Ok(conn) = db.lock()
+    {
+        let gone = conn
+            .execute(
+                "UPDATE track SET status = 'missing'
+                     WHERE library_id = ?1 AND status = 'active'
+                       AND COALESCE(last_seen_at, 0) < ?2",
+                rusqlite::params![lib, scan_started],
+            )
+            .unwrap_or(0);
+        rep.missing = gone as u64;
+    }
 
     let total_audio = entries.iter().filter(|e| is_audio(&e.rel_path)).count();
     let mut done = 0usize;

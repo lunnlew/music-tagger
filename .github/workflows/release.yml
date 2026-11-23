@@ -75,6 +75,17 @@ jobs:
           projectPath: crates/mt-app
           args: --target ${{ matrix.target }}
 
+      # 自检：确认前端真的编进了二进制。
+      # 真实事故：0.2.2 的安装包没带 web/dist，装完启动是「找不到此 127.0.0.1 页」。
+      # 这一步让同样的问题在发布前就被拦下。
+      - name: verify embedded frontend assets
+        shell: bash
+        run: |
+          BIN=./target/release/mt-app
+          if [ -f "$BIN.exe" ]; then BIN="$BIN.exe"; fi
+          if [ ! -x "$BIN" ]; then echo "找不到可执行文件 $BIN"; exit 1; fi
+          MT_CHECK_ASSETS=1 "$BIN"
+
   docker:
     runs-on: ubuntu-latest
     steps:

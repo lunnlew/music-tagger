@@ -1841,7 +1841,7 @@ fn with_busy_retry<T>(
     let mut waited: u64 = 0;
     loop {
         match op() {
-            Err(e) if crate::is_busy_error(&e) || e.contains("503") => {
+            Err(e) if is_busy_message(&e) => {
                 match busy_action(waited, Some(remaining_secs()), budget) {
                     BusyAction::Wait(secs) => {
                         waited = waited.saturating_add(secs);
@@ -1865,6 +1865,15 @@ fn with_busy_retry<T>(
             other => return Some(other),
         }
     }
+}
+
+/// 判断错误是否表示「数据源繁忙」——**只看消息**。
+///
+/// 不能用 `mt_sources::retry::busy_remaining()`（进程全局冷却）来判断：
+/// 那是**跨任务共享**的状态，一个任务刚被 503 会让所有任务把普通错误都当成繁忙去重试。
+/// 全局冷却只用来决定「等多久」。
+fn is_busy_message(msg: &str) -> bool {
+    msg.contains("繁忙") || msg.contains("503") || msg.contains("5xx")
 }
 
 /// 专辑级建议需要的曲目上下文。
@@ -4682,33 +4691,96 @@ pub fn router(state: AppState) -> Router {
         .with_state(state)
 }
 
+/// 静态资源来源：由宿主提供（桌面端用 Tauri 内嵌资源，Docker 用磁盘目录）。
+///
+/// 入参是相对 dist 根的路径（如 `index.html`、`assets/index-abc.js`）。
+pub type AssetProvider = std::sync::Arc<dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync>;
+
 /// 带静态资源与 SPA 回退（/library 等深链统一回 index.html）。
-pub fn router_with_static(state: AppState, dist: impl AsRef<Path>) -> Router {
-    let dist = dist.as_ref().to_path_buf();
-    if !dist.join("index.html").exists() {
+///
+/// 两种来源二选一（或都给了，优先宿主资源）：
+/// - `assets`：内存里的资源（桌面端：前端已编译进二进制，不依赖安装目录布局）
+/// - `dist`：磁盘目录（Docker / 开发）
+pub fn router_with_assets(
+    state: AppState,
+    dist: Option<std::path::PathBuf>,
+    assets: Option<AssetProvider>,
+) -> Router {
+    let dist = dist.map(|d| d.to_path_buf());
+    let have_dir = dist
+        .as_ref()
+        .map(|d| d.join("index.html").exists())
+        .unwrap_or(false);
+    if assets.is_none() && !have_dir {
+        // 没有任何静态资源：保持原行为（直接 404）
         return router(state);
     }
     let app = router(state);
     app.fallback_service(tower::service_fn(move |req: Request| {
         let dist = dist.clone();
+        let assets = assets.clone();
         async move {
             let rel = req.uri().path().trim_start_matches('/').to_string();
+            // 1) 宿主注入的资源（桌面端）
+            if let Some(assets) = assets.clone() {
+                // provider 可能要等宿主就绪，放到阻塞线程里，别占着 runtime
+                let rel2 = rel.clone();
+                let got = tokio::task::spawn_blocking(move || {
+                    let direct = assets(&rel2);
+                    if direct.is_some() {
+                        direct
+                    } else {
+                        assets("index.html")
+                    }
+                })
+                .await
+                .unwrap_or(None);
+                return Ok::<_, std::convert::Infallible>(match got {
+                    Some(bytes) => {
+                        serve_bytes(if rel.is_empty() { "index.html" } else { &rel }, bytes)
+                    }
+                    None => StatusCode::NOT_FOUND.into_response(),
+                });
+            }
+            // 2) 磁盘目录（Docker / 开发）
             let resp = if rel.is_empty() {
-                serve_index(&dist).await
+                serve_index(dist.as_deref().unwrap_or(std::path::Path::new("/"))).await
             } else {
-                let candidate = dist.join(&rel);
+                let candidate = dist
+                    .as_ref()
+                    .map(|d| d.join(&rel))
+                    .unwrap_or_else(|| std::path::PathBuf::from(&rel));
                 match tokio::fs::read(&candidate).await {
                     Ok(bytes) => (
                         [(axum::http::header::CONTENT_TYPE, mime_of(&candidate))],
                         bytes,
                     )
                         .into_response(),
-                    Err(_) => serve_index(&dist).await,
+                    Err(_) => {
+                        serve_index(dist.as_deref().unwrap_or(std::path::Path::new("/"))).await
+                    }
                 }
             };
             Ok::<_, std::convert::Infallible>(resp)
         }
     }))
+}
+
+/// 按扩展名给内存资源配 Content-Type。
+fn serve_bytes(path: &str, bytes: Vec<u8>) -> Response {
+    (
+        [(
+            axum::http::header::CONTENT_TYPE,
+            mime_of(std::path::Path::new(path)),
+        )],
+        bytes,
+    )
+        .into_response()
+}
+
+/// 带静态资源与 SPA 回退（/library 等深链统一回 index.html）。
+pub fn router_with_static(state: AppState, dist: impl AsRef<Path>) -> Router {
+    router_with_assets(state, Some(dist.as_ref().to_path_buf()), None)
 }
 
 async fn serve_index(dist: &Path) -> Response {
@@ -4764,6 +4836,18 @@ pub async fn run_server(
     music_dir: Option<PathBuf>,
     read_only: bool,
     dist: PathBuf,
+) -> anyhow::Result<()> {
+    run_server_with_assets(addr, data_dir, music_dir, read_only, dist, None).await
+}
+
+/// 同 `run_server`，但可注入静态资源来源（桌面端用二进制内嵌的前端）。
+pub async fn run_server_with_assets(
+    addr: SocketAddr,
+    data_dir: PathBuf,
+    music_dir: Option<PathBuf>,
+    read_only: bool,
+    dist: PathBuf,
+    assets: Option<AssetProvider>,
 ) -> anyhow::Result<()> {
     let __t0 = std::time::Instant::now();
     tracing::info!(elapsed_ms = 0u64, "启动计时: run_server 开始");
@@ -5598,7 +5682,7 @@ pub async fn run_server(
         elapsed_ms = __t0.elapsed().as_millis() as u64,
         "启动计时: 后台线程已启动"
     );
-    let app = router_with_static(state, dist);
+    let app = router_with_assets(state, Some(dist), assets);
     tracing::info!(
         elapsed_ms = __t0.elapsed().as_millis() as u64,
         "启动计时: router 构建完成，准备 bind"
@@ -6121,6 +6205,70 @@ mod tests {
         assert_eq!(res.status(), StatusCode::OK);
         let body = body_json(res).await;
         assert!(body.contains("index"), "{body}");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// 静态资源可以由宿主提供（桌面端：前端编译进二进制）。
+    ///
+    /// 真实事故：安装后的桌面端没带 web/dist，服务直接 404，窗口里是
+    /// 「找不到此页」。这个用例盯住「宿主注入资源」这条路。
+    #[tokio::test]
+    async fn static_assets_can_come_from_host_provider() {
+        let d = tmp("assets-provider");
+        let provider: AssetProvider = Arc::new(|rel: &str| match rel {
+            "index.html" => Some(b"<html>embedded</html>".to_vec()),
+            "assets/app.js" => Some(b"console.log(1)".to_vec()),
+            _ => None,
+        });
+        // 没有磁盘 dist，只有宿主资源
+        let app = router_with_assets(
+            state(&d, Auth::new(None, None, false)),
+            None,
+            Some(provider),
+        );
+
+        // 根路径 -> index.html
+        let res = app
+            .clone()
+            .oneshot(
+                HttpRequest::get("/")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let ct = res.headers().get("content-type").unwrap().to_str().unwrap();
+        assert!(ct.starts_with("text/html"), "{ct}");
+        assert!(body_json(res).await.contains("embedded"));
+
+        // 深链 -> SPA 回退到 index.html
+        let res = app
+            .clone()
+            .oneshot(
+                HttpRequest::get("/library")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(body_json(res).await.contains("embedded"));
+
+        // 真实资源按路径命中
+        let res = app
+            .clone()
+            .oneshot(
+                HttpRequest::get("/assets/app.js")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let ct = res.headers().get("content-type").unwrap().to_str().unwrap();
+        assert!(ct.contains("javascript"), "{ct}");
+
         let _ = std::fs::remove_dir_all(d);
     }
 
