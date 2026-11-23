@@ -73,6 +73,9 @@ pub use watch::{PollWatcher, WatchCfg, WatchEvent};
 #[derive(Clone)]
 pub struct AppState {
     pub data_dir: PathBuf,
+    /// 实际使用的数据库文件。read_conn / 独立连接都用它，
+    /// 而不是 data_dir.join("music-shelf.db")——测试与非默认布局下两者不等。
+    pub db_path: PathBuf,
     pub music_dir: Option<PathBuf>,
     pub read_only: bool,
     pub db: Arc<Mutex<Connection>>,
@@ -1406,6 +1409,18 @@ fn is_busy_error(msg: &str) -> bool {
     msg.contains("繁忙") || mt_sources::retry::busy_remaining() > 0
 }
 
+/// 多源合并：以第一组为准，第二组只补第一组没有的字段（按 field 去重）。
+///
+/// 顺序即优先级：MusicBrainz 在前、Discogs 在后。
+fn merge_by_field(
+    mut first: Vec<musicbrainz::Proposal>,
+    second: Vec<musicbrainz::Proposal>,
+) -> Vec<musicbrainz::Proposal> {
+    let have: std::collections::HashSet<String> = first.iter().map(|p| p.field.clone()).collect();
+    first.extend(second.into_iter().filter(|p| !have.contains(&p.field)));
+    first
+}
+
 /// 专辑级建议：album（仅缺失时）/ artist / year，来自一次发行查询（按专辑缓存）。
 fn album_level_proposals(conn: &rusqlite::Connection, track_id: i64) -> Vec<musicbrainz::Proposal> {
     let (album, artist, year): (Option<String>, Option<String>, Option<i32>) = conn
@@ -1420,25 +1435,20 @@ fn album_level_proposals(conn: &rusqlite::Connection, track_id: i64) -> Vec<musi
     };
     match albumsource::lookup(conn, &album, artist.as_deref()) {
         Ok(Some(info)) => {
-            let mut out =
+            let mb_props =
                 albumsource::proposals(&info, Some(album.as_str()), artist.as_deref(), year);
             // Discogs 第二意见：只补 MusicBrainz 没覆盖到的字段（不覆盖已有建议）
-            let have: std::collections::HashSet<String> =
-                out.iter().map(|p| p.field.clone()).collect();
-            match discogssource::lookup(conn, &album, artist.as_deref()) {
+            let dg_props = match discogssource::lookup(conn, &album, artist.as_deref()) {
                 Ok(Some(di)) => {
-                    for p in
-                        discogssource::proposals(&di, Some(album.as_str()), artist.as_deref(), year)
-                    {
-                        if !have.contains(&p.field) {
-                            out.push(p);
-                        }
-                    }
+                    discogssource::proposals(&di, Some(album.as_str()), artist.as_deref(), year)
                 }
-                Ok(None) => {}
-                Err(e) => tracing::debug!(track_id, error = %e, "Discogs 查询失败（忽略）"),
-            }
-            out
+                Ok(None) => Vec::new(),
+                Err(e) => {
+                    tracing::debug!(track_id, error = %e, "Discogs 查询失败（忽略）");
+                    Vec::new()
+                }
+            };
+            merge_by_field(mb_props, dg_props)
         }
         Ok(None) => Vec::new(),
         Err(e) => {
@@ -1540,7 +1550,7 @@ async fn api_scrape_batch(
         return api_err(StatusCode::BAD_REQUEST, 2, "没有选中曲目");
     }
     // 批量最多 10 首 ×(AcoustID 1-4s + MB 1.1s)，持全局锁等于让整站停 30-60 秒。
-    let db_path = st.data_dir.join("music-shelf.db");
+    let db_path = st.db_path.clone();
     let min_score = req.min_score.unwrap_or(0.85);
     let out = tokio::task::spawn_blocking(move || {
         let conn = match mt_db::open_migrated(&db_path) {
@@ -1592,7 +1602,7 @@ struct ProposeReq {
 async fn api_scrape_propose(State(st): State<AppState>, Json(req): Json<ProposeReq>) -> Response {
     // 同上：propose_one 连查 AcoustID + MusicBrainz（1.1 秒限流、503 退避可达数十秒），
     // 不能持全局锁跑，否则整个界面跟着停。
-    let db_path = st.data_dir.join("music-shelf.db");
+    let db_path = st.db_path.clone();
     let track_id = req.track_id;
     let min_score = req.min_score.unwrap_or(0.85);
     let _force = req.force;
@@ -1662,7 +1672,7 @@ async fn api_acoustid_lookup(
     // 统一走 acoustid::lookup：配置校验、指纹检查、本地缓存、限流、关键点日志都在里面
     // 独立连接：acoustid::lookup 内部有 HTTPS（最长 20 秒）与限流 sleep，
     // 持着全局 Mutex 会让所有界面请求排在它后面——"点了没反应"就是这个。
-    let db_path = st.data_dir.join("music-shelf.db");
+    let db_path = st.db_path.clone();
     let track_id = req.track_id;
     let force = req.force;
     let out = tokio::task::spawn_blocking(move || {
@@ -2145,7 +2155,7 @@ impl AppState {
     /// 只读查询用独立连接：全局那把 `Mutex<Connection>` 一旦被慢查询或后台写入拖住，
     /// 会让所有 HTTP 接口排队（实测 20 个请求里 10 个超时）。
     fn read_conn(&self) -> Option<rusqlite::Connection> {
-        let c = mt_db::open(self.data_dir.join("music-shelf.db")).ok()?;
+        let c = mt_db::open(&self.db_path).ok()?;
         // 只读连接不做 checkpoint、不开事务写：WAL 很大时首次读会尝试 checkpoint，
         // 那需要拿锁，能把一次只读请求拖到几十秒。
         let _ = c.execute_batch("PRAGMA wal_autocheckpoint = 0; PRAGMA query_only = ON;");
@@ -2154,11 +2164,45 @@ impl AppState {
 }
 
 /// 侧栏所需的全部计数，一次请求返回（原来是 4~7 个独立请求，10 万库下就是多轮扫描）。
+/// counts 的短 TTL 缓存：键是 library_id，值是 (写入时刻, JSON 文本)。
+/// 它是最热的读接口（首屏必用），但内容 3 秒内变化对用户没有意义。
+type CountsCache = std::sync::Mutex<std::collections::HashMap<i64, (std::time::Instant, String)>>;
+
+fn counts_cache() -> &'static CountsCache {
+    static C: std::sync::OnceLock<CountsCache> = std::sync::OnceLock::new();
+    C.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn counts_cache_hit(id: i64) -> Option<String> {
+    let g = counts_cache().lock().ok()?;
+    let (at, body) = g.get(&id)?;
+    (at.elapsed() < std::time::Duration::from_secs(3)).then(|| body.clone())
+}
+
+fn counts_cache_store(id: i64, payload: &serde_json::Value) {
+    if let Ok(mut g) = counts_cache().lock() {
+        // 顺手清过期条目，库多了也不会无限增长
+        g.retain(|_, (at, _)| at.elapsed() < std::time::Duration::from_secs(30));
+        g.insert(id, (std::time::Instant::now(), payload.to_string()));
+    }
+}
+
 async fn api_library_counts(
     State(st): State<AppState>,
     axum::extract::Path(id): axum::extract::Path<i64>,
 ) -> Response {
     let t_enter = std::time::Instant::now();
+    // 首屏同时要 tracks 与 counts，而 counts 是 10 个聚合（实测 1.3 秒）。
+    // 每次切视图都重算，界面就一直"慢半拍"。给 3 秒 TTL：
+    // 后台写入 3 秒内可见，连续翻页/切换全部命中缓存。
+    if let Some(body) = counts_cache_hit(id) {
+        tracing::debug!(library_id = id, "counts: cache hit");
+        return (
+            [(axum::http::header::CONTENT_TYPE, "application/json")],
+            body,
+        )
+            .into_response();
+    }
     let Some(conn) = st.read_conn() else {
         return api_err(StatusCode::SERVICE_UNAVAILABLE, 1, "数据库暂时不可用");
     };
@@ -2229,12 +2273,13 @@ async fn api_library_counts(
         total_ms = t_enter.elapsed().as_millis() as u64,
         "counts: done"
     );
-    Json(serde_json::json!({
+    let payload = serde_json::json!({
         "total": total, "missing": missing, "suggested": suggested,
         "no_match": no_match, "duplicate": duplicate, "locked": locked, "failed": failed, "noop": noop,
         "tag_pending": tag_pending, "unreadable": unreadable,
-    }))
-    .into_response()
+    });
+    counts_cache_store(id, &payload);
+    Json(payload).into_response()
 }
 
 /// 艺术家分页列表：侧栏放不下，主区做"按艺术家浏览"用。
@@ -3689,6 +3734,7 @@ pub async fn run_server(
     let db = Arc::new(Mutex::new(conn));
     let state = AppState {
         data_dir,
+        db_path: db_path.clone(),
         music_dir,
         read_only,
         db: db.clone(),
@@ -3985,7 +4031,7 @@ pub async fn run_server(
             .filter(|n: &u64| *n > 0)
             .unwrap_or(180);
         let started = *START.get_or_init(std::time::Instant::now);
-        if (started.elapsed().as_secs() / slot) % 2 == 0 {
+        if (started.elapsed().as_secs() / slot).is_multiple_of(2) {
             "fp"
         } else {
             "tags"
@@ -4434,10 +4480,14 @@ mod tests {
     use tower::ServiceExt;
 
     fn state(dir: &Path, auth: Auth) -> AppState {
-        let conn = mt_db::open_migrated(dir.join("t.db")).unwrap();
+        let db_path = dir.join("t.db");
+        let conn = mt_db::open_migrated(&db_path).unwrap();
         let db = Arc::new(Mutex::new(conn));
         AppState {
             data_dir: dir.to_path_buf(),
+            // 测试用独立 db 文件：与 data_dir/music-shelf.db 不同，正是为了覆盖
+            // 「非默认布局」这条路（read_conn 等必须用 db_path 而不是拼 data_dir）
+            db_path,
             music_dir: None,
             read_only: false,
             db: db.clone(),
@@ -4445,6 +4495,34 @@ mod tests {
             jobs: JobHub::new(db),
             cancel: Arc::new(Mutex::new(std::collections::HashMap::new())),
         }
+    }
+
+    /// 多源合并：MusicBrainz 优先，Discogs 只补缺。
+    #[test]
+    fn merge_prefers_first_source_and_fills_gaps() {
+        let p = |field: &str, to: &str, source: &str| musicbrainz::Proposal {
+            script_only: false,
+            field: field.into(),
+            from: None,
+            to: to.into(),
+            source: source.into(),
+        };
+        let mb = vec![p("year", "1993", "musicbrainz")];
+        let dg = vec![
+            // 与 MB 同字段 → 应被丢弃（不覆盖 MB）
+            p("year", "1994", "discogs"),
+            // MB 没有的字段 → 保留
+            p("artist", "Beyond", "discogs"),
+        ];
+        let out = merge_by_field(mb, dg);
+        assert_eq!(out.len(), 2, "同字段不重复：{out:?}");
+        let year = out.iter().find(|x| x.field == "year").unwrap();
+        assert_eq!(year.to, "1993", "同字段以第一组为准");
+        assert_eq!(year.source, "musicbrainz");
+        assert!(
+            out.iter()
+                .any(|x| x.field == "artist" && x.source == "discogs")
+        );
     }
 
     fn tmp(name: &str) -> PathBuf {

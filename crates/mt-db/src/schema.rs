@@ -7,7 +7,7 @@
 
 use rusqlite::Connection;
 
-pub const LATEST: i32 = 12;
+pub const LATEST: i32 = 13;
 
 fn migrations() -> Vec<&'static str> {
     vec![
@@ -23,6 +23,7 @@ fn migrations() -> Vec<&'static str> {
         M10_TRACK_FTS,
         M11_FTS_TRIGGER_FIX,
         M12_SCAN_HOT_INDEX,
+        M13_COUNTS_INDEX,
     ]
 }
 
@@ -298,6 +299,12 @@ END;
 const M12_SCAN_HOT_INDEX: &str = r#"
 CREATE INDEX IF NOT EXISTS idx_fingerprint_kind ON fingerprint(kind, track_id);
 CREATE INDEX IF NOT EXISTS idx_track_library ON track(library_id, id);
+"#;
+
+/// counts 的重复检测按 (kind, fp) 分组：没有索引就只能全表扫 fingerprint
+/// 再排序，实测 1.3 秒，是首屏最慢的一环。
+const M13_COUNTS_INDEX: &str = r#"
+CREATE INDEX IF NOT EXISTS idx_fingerprint_kind_fp ON fingerprint(kind, fp);
 "#;
 
 #[derive(Debug, thiserror::Error)]
