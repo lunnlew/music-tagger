@@ -35,17 +35,33 @@ GET https://github.com/lunnlew/music-tagger/releases/latest/download/latest.json
 
 签名私钥**不进仓库**，只放 GitHub Actions secret。
 
-### 密钥长什么样
+### 密钥长什么样（重点：两层 base64）
+
+minisign 的密钥是**两行文本文件**，而 Tauri 的 CLI/插件都要求这些文本再**整体 base64 一次**：
 
 ```
-untrusted comment: rsign encrypted secret key
-RWRTY0Iy...（212 字符 base64）
+私钥文件（2 行）：
+  untrusted comment: rsign encrypted secret key
+  RWRTY0Iy...（212 字符）
+
+secret 里放的是：base64(上面整个 2 行文件，含换行)   → 约 344 字符
 ```
 
-**两行都要**。minisign 解析时需要那行注释来定位 key，
-只贴 base64 会报 `Missing encoded key in secret key`。
+同理：
 
-> 注释里的 "encrypted" 是这种密钥的固定措辞，但它确实带密码——
+```
+公钥文件（2 行）：
+  untrusted comment: minisign public key: <16 位 HEX>
+  RWTX...（56 字符）
+
+tauri.conf.json 的 plugins.updater.pubkey 放的是：base64(上面整个 2 行文件)   → 152 字符
+```
+
+**千万不要**把裸的 `RW...` 行直接放进 pubkey 或 secret：
+base64 解码出的是二进制（不是 UTF-8 文本），CI 会报
+`failed to convert base64 to utf8: invalid utf-8 sequence of 1 bytes from index 2`。
+
+> 注释里的 "encrypted" 是密钥文件的固定措辞，但它确实带密码——
 > 所以必须同时配 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`，
 > 否则签名工具会尝试**交互式**索要密码，在 CI 里直接失败。
 
@@ -77,11 +93,15 @@ gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD --repo lunnlew/music-tagger --b
 
 | 形态 | 结果 |
 |---|---|
-| 整份两行，LF | ✅ 解得开、签名、验签通过 |
-| 整份两行，CRLF | ✅ |
-| 整份两行 + 尾部换行 | ✅ |
-| 只有 base64 那行 | ❌ `Missing encoded key in secret key` |
-| 整份但缺密码 secret | ❌ 走交互式输入，CI 失败 |
+| 私钥 secret = base64(私钥文件全文) | ✅ 构建签名成功（实测，2026-11-23 v0.2.1） |
+| 私钥 secret = 私钥原文 | ❌ 报告 `failed to decode base64 key: Invalid symbol 32`（空格在第 9 位） |
+| 公钥 = base64(公钥文件全文) | ✅ CLI/运行时插件都接受 |
+| 公钥 = 裸 `RW...` | ❌ `invalid utf-8 sequence of 1 bytes from index 2` |
+| 私钥 base64 但缺密码 secret | ❌ 交互式索要密码 / 解不开 |
+| 丢公钥/私钥配对 | ❌ 用户手机上更新验签失败拒装 |
+
+> 2026-11-23 排错实录：第一次发布三端全挂，就是这两层 base64 的坑——
+> 私钥塞了原文（空格炸了）、公钥塞了裸行（二进制不是 UTF-8）。
 
 ## 发布流程
 
