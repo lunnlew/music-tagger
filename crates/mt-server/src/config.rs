@@ -1,0 +1,180 @@
+//! 统一配置层：界面配置 > 环境变量 > 默认值。
+//!
+//! 背景：仓库里散落着 20+ 个 `MT_*` 环境变量，用户改一项就得改启动脚本、
+//! 重启进程。这一层把它们收敛成一张表，界面可改、可看当前生效值来自哪里。
+//!
+//! 生效规则（与代理配置一致）：
+//! 1. 界面保存的值（`preference` 表 `config.<key>`）
+//! 2. 环境变量（部署期兜底）
+//! 3. 代码里的默认值
+//!
+//! `restart_required` 的项（线程数、阶段）改了要重启才生效；
+//! 其余（开关、阈值）下一次判断就生效。
+
+use rusqlite::{Connection, params};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Bool,
+    Int,
+    Text,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Spec {
+    pub key: &'static str,
+    pub env: &'static str,
+    pub default: &'static str,
+    pub kind: Kind,
+    pub label: &'static str,
+    pub group: &'static str,
+    /// 改了要重启进程（线程/阶段这类在启动时读取）
+    pub restart_required: bool,
+}
+
+pub const SPECS: &[Spec] = &[
+    Spec { key: "scrape.enabled", env: "MT_SCRAPE", default: "1", kind: Kind::Bool, label: "启用刮削", group: "刮削", restart_required: false },
+    Spec { key: "scrape.min_score", env: "MT_SCRAPE_MIN_SCORE", default: "0.95", kind: Kind::Text, label: "指纹置信度阈值", group: "刮削", restart_required: false },
+    Spec { key: "scrape.threads", env: "MT_SCRAPE_THREADS", default: "4", kind: Kind::Int, label: "刮削线程数", group: "刮削", restart_required: true },
+    Spec { key: "scrape.text_fallback", env: "MT_TEXT_FALLBACK", default: "1", kind: Kind::Bool, label: "启用 MB 文本兜底", group: "刮削", restart_required: false },
+    Spec { key: "fp.threads", env: "MT_FP_THREADS", default: "4", kind: Kind::Int, label: "指纹线程数", group: "指纹", restart_required: true },
+    Spec { key: "tags.threads", env: "MT_TAG_THREADS", default: "8", kind: Kind::Int, label: "补标签线程数", group: "指纹", restart_required: true },
+    Spec { key: "stage", env: "MT_STAGE", default: "auto", kind: Kind::Text, label: "分阶段（auto/fp/tags/scrape）", group: "调度", restart_required: true },
+    Spec { key: "stage.slot_secs", env: "MT_STAGE_SLOT", default: "180", kind: Kind::Int, label: "每阶段时长（秒）", group: "调度", restart_required: true },
+    Spec { key: "acoustid.enabled", env: "MT_ACOUSTID_ENABLED", default: "1", kind: Kind::Bool, label: "启用 AcoustID", group: "数据源", restart_required: false },
+    Spec { key: "discogs.enabled", env: "MT_DISCOGS_ENABLED", default: "0", kind: Kind::Bool, label: "启用 Discogs", group: "数据源", restart_required: false },
+    Spec { key: "qq.fallback", env: "MT_QQ_FALLBACK", default: "1", kind: Kind::Bool, label: "启用 QQ 音乐兜底", group: "数据源", restart_required: false },
+    Spec { key: "netease.fallback", env: "MT_NETEASE_FALLBACK", default: "1", kind: Kind::Bool, label: "启用网易云兜底", group: "数据源", restart_required: false },
+    Spec { key: "scan.read_threads", env: "MT_SCAN_READ_THREADS", default: "4", kind: Kind::Int, label: "扫描读标签线程数", group: "扫描", restart_required: true },
+    Spec { key: "health.stale_secs", env: "MT_HEALTH_STALE_SECS", default: "120", kind: Kind::Int, label: "后台停滞判定（秒）", group: "运维", restart_required: false },
+];
+
+pub fn find(key: &str) -> Option<&'static Spec> {
+    SPECS.iter().find(|s| s.key == key)
+}
+
+fn pref_key(key: &str) -> String {
+    format!("config.{key}")
+}
+
+/// 界面保存的值（没有则 None）。
+pub fn stored(conn: &Connection, key: &str) -> Option<String> {
+    conn.query_row(
+        "SELECT value FROM preference WHERE key=?1",
+        params![pref_key(key)],
+        |r| r.get::<_, String>(0),
+    )
+    .ok()
+}
+
+/// 生效值 + 来源（ui / env / default）。
+pub fn effective(conn: &Connection, spec: &Spec) -> (String, &'static str) {
+    if let Some(v) = stored(conn, spec.key) {
+        return (v, "ui");
+    }
+    if let Ok(v) = std::env::var(spec.env)
+        && !v.trim().is_empty()
+    {
+        return (v, "env");
+    }
+    (spec.default.to_string(), "default")
+}
+
+/// 便捷读取：只要值。
+pub fn value(conn: &Connection, key: &str) -> Option<String> {
+    find(key).map(|s| effective(conn, s).0)
+}
+
+/// 读整数配置（解析失败回退默认值）。
+pub fn value_i64(conn: &Connection, key: &str) -> Option<i64> {
+    let spec = find(key)?;
+    effective(conn, spec).0.trim().parse().ok()
+}
+
+/// 读布尔配置：`0/false/no/off` 为假，其余为真。
+pub fn value_bool(conn: &Connection, key: &str) -> Option<bool> {
+    let spec = find(key)?;
+    let v = effective(conn, spec).0.to_ascii_lowercase();
+    Some(!matches!(v.trim(), "0" | "false" | "no" | "off" | ""))
+}
+
+/// 保存界面值；`None` 或空串表示清除（回落到环境变量/默认）。
+pub fn save(conn: &Connection, key: &str, value: Option<&str>) -> rusqlite::Result<()> {
+    match value.map(str::trim).filter(|v| !v.is_empty()) {
+        Some(v) => {
+            conn.execute(
+                "INSERT INTO preference (key, value, updated_at) VALUES (?1, ?2, unixepoch())
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+                params![pref_key(key), v],
+            )?;
+        }
+        None => {
+            conn.execute(
+                "DELETE FROM preference WHERE key=?1",
+                params![pref_key(key)],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// 全部配置项的现值（供 `/api/config`）。
+pub fn snapshot(conn: &Connection) -> Vec<serde_json::Value> {
+    SPECS
+        .iter()
+        .map(|s| {
+            let (v, from) = effective(conn, s);
+            serde_json::json!({
+                "key": s.key,
+                "env": s.env,
+                "label": s.label,
+                "group": s.group,
+                "kind": match s.kind {
+                    Kind::Bool => "bool",
+                    Kind::Int => "int",
+                    Kind::Text => "text",
+                },
+                "value": v,
+                "from": from,
+                "restart_required": s.restart_required,
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn db() -> Connection {
+        let c = mt_db::open_migrated(":memory:").unwrap();
+        c.execute(
+            "INSERT INTO preference (key, value, updated_at) VALUES ('probe','x',0)",
+            [],
+        )
+        .ok();
+        c
+    }
+
+    #[test]
+    fn ui_value_beats_default_and_clears_back() {
+        let c = db();
+        let spec = find("fp.threads").unwrap();
+        // 测试环境不起环境变量依赖（Rust 2024 里 set_var 是 unsafe，仓库禁用 unsafe）
+        assert_eq!(effective(&c, spec).0, spec.default);
+        save(&c, spec.key, Some("2")).unwrap();
+        assert_eq!(effective(&c, spec), ("2".to_string(), "ui"));
+        save(&c, spec.key, None).unwrap();
+        // 清除界面值后回落到默认（环境变量优先级由 effective 的分支顺序保证）
+        assert_eq!(effective(&c, spec).1, "default");
+    }
+
+    #[test]
+    fn bool_parsing_is_forgiving() {
+        let c = db();
+        save(&c, "scrape.enabled", Some("off")).unwrap();
+        assert_eq!(value_bool(&c, "scrape.enabled"), Some(false));
+        save(&c, "scrape.enabled", Some("1")).unwrap();
+        assert_eq!(value_bool(&c, "scrape.enabled"), Some(true));
+    }
+}

@@ -1,4 +1,4 @@
-﻿//! mt-server: axum 路由、鉴权、静态资源与容器形态。spec/SPEC-m-server.md / T27
+//! mt-server: axum 路由、鉴权、静态资源与容器形态。spec/SPEC-m-server.md / T27
 
 #![forbid(unsafe_code)]
 
@@ -30,6 +30,7 @@ mod scanim;
 mod sources;
 mod textsource;
 mod qqsource;
+mod config;
 mod trash;
 mod watch;
 
@@ -4115,6 +4116,37 @@ async fn api_source_providers(State(st): State<AppState>) -> Response {
     Json(serde_json::json!({ "ok": true, "items": items })).into_response()
 }
 
+/// 全部配置项现值（含来源 ui/env/default）。
+async fn api_config_get(State(st): State<AppState>) -> Response {
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+    Json(serde_json::json!({ "items": config::snapshot(&conn) })).into_response()
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct ConfigPutReq {
+    key: String,
+    /// null / 空串 = 清除界面值，回落环境变量或默认
+    #[serde(default)]
+    value: Option<String>,
+}
+
+async fn api_config_put(State(st): State<AppState>, Json(req): Json<ConfigPutReq>) -> Response {
+    if config::find(&req.key).is_none() {
+        return api_err(StatusCode::BAD_REQUEST, 2, format!("未知配置项: {}", req.key));
+    }
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+    match config::save(&conn, &req.key, req.value.as_deref()) {
+        Ok(()) => {
+            let spec = config::find(&req.key).unwrap();
+            let (v, from) = config::effective(&conn, spec);
+            tracing::info!(target: "mt_server::config", key = %req.key, value = %v, from,
+                "config: 已更新");
+            Json(serde_json::json!({ "ok": true, "value": v, "from": from })).into_response()
+        }
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
 async fn api_sources_get(State(st): State<AppState>) -> Response {
     let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     Json(sources::load(&conn)).into_response()
@@ -4820,6 +4852,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/scrape/recheck", post(api_scrape_recheck))
         .route("/api/scrape/enqueue", post(api_scrape_enqueue))
         .route("/api/logs", get(api_logs))
+        .route("/api/config", get(api_config_get).put(api_config_put))
         .route("/api/fingerprint/state", get(api_fp_state))
         .route("/api/tags/backfill/state", get(api_tag_backfill_state))
         .route("/api/fingerprint/scan", post(api_fp_rescan))
