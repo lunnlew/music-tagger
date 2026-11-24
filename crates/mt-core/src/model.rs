@@ -108,7 +108,12 @@ impl Field {
 }
 
 /// 一首曲目的完整标签状态（与 DB 的 `tag` 行对应）。
+///
+/// `serde(default)`：字段增删后，**旧快照仍要能读**。
+/// 没有它，缺 `genres`/`external_ids` 的历史版本反序列化直接失败——
+/// 回退功能会报「版本不存在」，历史版本链实际上不可用。
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct TagSet {
     pub title: Option<String>,
     pub artist: Option<String>,

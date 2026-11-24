@@ -2229,8 +2229,8 @@ async fn api_scrape_propose(State(st): State<AppState>, Json(req): Json<ProposeR
     let force = req.force;
     let out = tokio::task::spawn_blocking(move || {
         let conn = mt_db::open_migrated(&db_path).map_err(|e| format!("打开数据库失败：{e}"))?;
-        // 启动即加载界面里保存的每源代理配置（界面优先，环境变量兜底）
-        sources::apply_proxy(&sources::load(&conn));
+        // 人工重查用的独立连接：也把界面里保存的代理配置带上
+        config::apply_proxy(&conn);
         let (ok, score, props, reason) = propose_one(&conn, track_id, min_score, force)?;
         // 人工重查的结果也要落库：否则界面上还是旧状态（noop/failed），
         // 用户"点了重查、什么都没变"，也无法在筛选里看到新结果。
@@ -3960,6 +3960,7 @@ fn patch_between(from: &mt_core::TagSet, to: &mt_core::TagSet) -> mt_core::TagPa
     cmp!(Field::Composer, from.composer, to.composer);
     cmp!(Field::Lyricist, from.lyricist, to.lyricist);
     cmp!(Field::Comment, from.comment, to.comment);
+    cmp!(Field::Lyrics, from.lyrics, to.lyrics);
     if from.track_no != to.track_no {
         changes.push(FieldChange {
             field: Field::TrackNo,
@@ -3981,15 +3982,16 @@ fn patch_between(from: &mt_core::TagSet, to: &mt_core::TagSet) -> mt_core::TagPa
             to: to.year.map(|v| v.to_string()),
         });
     }
-    for (k, v) in &to.extras {
-        if from.extras.get(k) != Some(v) {
-            changes.push(FieldChange {
-                field: Field::Extra(k.clone()),
-                from: from.extras.get(k).cloned(),
-                to: Some(v.clone()),
-            });
-        }
-    }
+    // 只回退**用户字段**，不回退 `extras`。
+    //
+    // extras 里装的是指纹、编码器信息、格式特有项（MOOD 等）——派生数据，
+    // 而且键名形状不稳定（快照里可能是 `Unknown("ACOUSTID_FINGERPRINT")`，
+    // 读回来会规范化成 `acoustid`）。把它写回去会：
+    // ① 在文件里造出无意义的标签项；
+    // ② 写后回读校验必然失败（期望与实际的 extras 键名对不上），
+    //    于是**每一次回退都报「回读校验失败」**。
+    //
+    // 用户真正在意的字段（标题/艺术家/专辑/年份/流派/词曲/歌词…）照常回退。
     mt_core::TagPatch { changes }
 }
 
@@ -4122,6 +4124,51 @@ async fn api_source_providers(State(st): State<AppState>) -> Response {
     Json(serde_json::json!({ "ok": true, "items": items })).into_response()
 }
 
+/// 每源代理配置（界面优先于环境变量）。
+async fn api_proxy_get(State(st): State<AppState>) -> Response {
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+    let items: Vec<serde_json::Value> = config::PROXY_SOURCES
+        .iter()
+        .map(|(id, name)| {
+            serde_json::json!({
+                "id": id,
+                "name": name,
+                "proxy": config::proxy_of(&conn, id),
+            })
+        })
+        .collect();
+    Json(serde_json::json!({ "items": items })).into_response()
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct ProxyPutReq {
+    id: String,
+    /// null / 空串 = 清除，回落环境变量
+    #[serde(default)]
+    proxy: Option<String>,
+}
+
+async fn api_proxy_put(State(st): State<AppState>, Json(req): Json<ProxyPutReq>) -> Response {
+    if !config::PROXY_SOURCES.iter().any(|(id, _)| *id == req.id) {
+        return api_err(
+            StatusCode::BAD_REQUEST,
+            2,
+            format!("未知数据源: {}", req.id),
+        );
+    }
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+    match config::save_proxy(&conn, &req.id, req.proxy.as_deref()) {
+        Ok(()) => {
+            config::apply_proxy(&conn);
+            tracing::info!(target: "mt_server::config", source = %req.id,
+                proxy = ?req.proxy, "proxy: 已更新");
+            Json(serde_json::json!({ "ok": true, "proxy": config::proxy_of(&conn, &req.id) }))
+                .into_response()
+        }
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
 /// 全部配置项现值（含来源 ui/env/default）。
 async fn api_config_get(State(st): State<AppState>) -> Response {
     let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
@@ -4168,8 +4215,6 @@ async fn api_sources_get(State(st): State<AppState>) -> Response {
 
 async fn api_sources_put(State(st): State<AppState>, Json(req): Json<SourcesPutReq>) -> Response {
     let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
-    // 保存后立刻生效：新配置注入运行时，下一次请求就用新代理
-    sources::apply_proxy(&req.sources);
     match sources::save(&conn, &req.sources) {
         Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
@@ -4867,6 +4912,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/scrape/enqueue", post(api_scrape_enqueue))
         .route("/api/logs", get(api_logs))
         .route("/api/config", get(api_config_get).put(api_config_put))
+        .route("/api/proxy", get(api_proxy_get).put(api_proxy_put))
         .route("/api/fingerprint/state", get(api_fp_state))
         .route("/api/tags/backfill/state", get(api_tag_backfill_state))
         .route("/api/fingerprint/scan", post(api_fp_rescan))
@@ -5154,7 +5200,7 @@ pub async fn run_server_with_assets(
     startup_recovery(&conn, &data_dir);
     // 启动即加载界面里保存的配置与每源代理（界面优先，环境变量兜底）
     config::reload(&conn);
-    sources::apply_proxy(&sources::load(&conn));
+    config::apply_proxy(&conn);
 
     let token = std::env::var("MT_TOKEN").ok().filter(|s| !s.is_empty());
     let password = std::env::var("MT_PASSWORD").ok().filter(|s| !s.is_empty());

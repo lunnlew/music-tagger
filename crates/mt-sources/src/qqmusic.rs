@@ -229,7 +229,7 @@ impl crate::textsearch::TextHit for TrackHit {
     }
 }
 
-/// 在候选里挑最好的那条：返回 (下标, 分数)。打分逻辑在 	extsearch，各源共用。
+/// 在候选里挑最好的那条：返回 (下标, 分数)。打分逻辑在   extsearch，各源共用。
 pub fn pick_best(
     title: &str,
     artist: Option<&str>,

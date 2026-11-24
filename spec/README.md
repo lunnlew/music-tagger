@@ -20,6 +20,7 @@ SPECIFY ──→ PLAN ──→ TASKS ──→ IMPLEMENT
 | 文件 | 作用 | 状态 |
 |---|---|---|
 | [capability-map.md](capability-map.md) | 12 个模块、依赖方向、构建顺序 | approved |
+| [capability-map-library-governance.md](capability-map-library-governance.md) | **横切能力地图**：写入准入/锁台/撤销/批量编辑/命名解析/库完整性/监听 | approved |
 | [SPEC-v1.md](SPEC-v1.md) | 项目级规格：目标、命令、结构、风格、测试、边界、验收 | approved |
 | [SPEC-m-core.md](SPEC-m-core.md) | 领域模型、打分、版本语义、不变量 | draft |
 | [SPEC-m-db.md](SPEC-m-db.md) | schema、版本链、多库 | draft |
@@ -33,6 +34,9 @@ SPECIFY ──→ PLAN ──→ TASKS ──→ IMPLEMENT
 | [SPEC-m-web.md](SPEC-m-web.md) | 21 屏、路由、共享组件、验收 | draft |
 | [SPEC-m-app.md](SPEC-m-app.md) | Tauri 壳、托盘、更新 | draft |
 | [SPEC-m-tooling.md](SPEC-m-tooling.md) | CLI、mt-eval、CI 门禁 | draft |
+| [SPEC-write-guard.md](SPEC-write-guard.md) | 写入准入：锁 + 分级自动化真正生效 | approved |
+| [SPEC-lock-console.md](SPEC-lock-console.md) | 锁的可见性与操作界面 | approved |
+| [SPEC-revert.md](SPEC-revert.md) | 撤销标签写入（恢复到历史版本） | approved |
 
 ## 与其它目录的关系
 

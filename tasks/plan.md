@@ -343,3 +343,49 @@ Source spec: [spec/SPEC-v1.md](../spec/SPEC-v1.md) + 12 份 SPEC-m-*.md；能力
 ## Open Questions
 
 来自 [SPEC-v1 Open Questions](../spec/SPEC-v1.md)（#1 拼音搜索、#2 简繁、#3 指纹查重、#4 版本压缩语义、#5 国内源首发、#6 索引托管、#7 匿名上报）。不影响脚手架启动的（#6/#7）可后置，影响 schema/扫描的（#1–#4）建议在 M1 结束前定。
+
+## Phase 9 · 库治理与安全（2026-11-24 起）
+
+> 起因：核对发现一类系统性问题——**引擎写好了、测试也齐，但没接到关键路径上**。
+> 业务锁、分级自动化 L0–L3、版本回退、文件监听，四项都是「设了不生效」。
+> 这是数据丢失类问题，优先级高于任何新功能。
+>
+> 能力地图：[../spec/capability-map-library-governance.md](../spec/capability-map-library-governance.md)
+> 规格：[SPEC-write-guard](../spec/SPEC-write-guard.md) · [SPEC-lock-console](../spec/SPEC-lock-console.md) · [SPEC-revert](../spec/SPEC-revert.md)
+
+### 顺序与依赖
+
+```
+write-guard ──┬─→ lock-console
+              ├─→ revert
+              └─→ batch-edit
+
+name-to-tag / lib-integrity / auto-watch（各自独立，auto-watch 最后）
+```
+
+- `lock-console` 依赖 `write-guard`：界面显示「已锁定」之前，锁必须**真的锁得住**
+- `revert` 依赖 `write-guard`：回退本身是一次写入，必须也过闸门
+- `batch-edit` 依赖 `write-guard`：批量写走同一条 `apply_patch`，闸门接好即自动受保护
+
+### 本阶段的完成定义
+
+不是「代码写完」，而是**每项都能指出「谁在调用它」**：
+
+| 能力 | 调用点必须是 |
+|---|---|
+| write-guard | `patches::apply_patch` 内部单点（所有写路径自动覆盖） |
+| lock-console | `locksApi` 在 `web/src/**/*.tsx` 有真实调用（当前 0 处） |
+| revert | `repo::revert_to` 有外部调用点 + API + 界面按钮（当前 0 处） |
+
+### 风险
+
+| 风险 | 缓解 |
+|---|---|
+| 闸门接上后**现有自动化行为变严**，大批建议转为待复核 | `automation_level` 默认 L1（只补空字段），与设计 §19 默认一致；先在只读库验证 |
+| 手动编辑与自动写的边界判断错，误挡用户 | 语义统一为「锁挡自动、不挡手动」；单测覆盖两条 |
+| 跳过原因塞进写入结果会破坏既有响应契约 | `WriteResultDto` 新增**可选**字段，不改既有字段语义；前端按可选读 |
+
+### 与其它阶段的关系
+
+Phase 9 不动 m-core 的决策规则、m-db 的 schema（`lock` 表已有）、m-tagger 的写入实现。
+只在 `m-server` 的写入入口与 `m-web` 的界面上接线。

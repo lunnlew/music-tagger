@@ -193,11 +193,13 @@ pub fn effective(conn: &Connection, spec: &Spec) -> (String, &'static str) {
 }
 
 /// 便捷读取：只要值。
+#[allow(dead_code)]
 pub fn value(conn: &Connection, key: &str) -> Option<String> {
     find(key).map(|s| effective(conn, s).0)
 }
 
 /// 读整数配置（解析失败回退默认值）。
+#[allow(dead_code)]
 pub fn value_i64(conn: &Connection, key: &str) -> Option<i64> {
     let spec = find(key)?;
     effective(conn, spec).0.trim().parse().ok()
@@ -278,6 +280,66 @@ pub fn cached_bool(key: &str) -> bool {
         ),
         None => false,
     }
+}
+
+/// 可配代理的网络源（每源独立）。
+pub const PROXY_SOURCES: &[(&str, &str)] = &[
+    ("musicbrainz", "MusicBrainz"),
+    ("acoustid", "AcoustID"),
+    ("qq", "QQ 音乐"),
+    ("netease", "网易云音乐"),
+    ("itunes", "iTunes"),
+    ("coverart", "Cover Art Archive"),
+    ("discogs", "Discogs"),
+];
+
+fn proxy_pref_key(id: &str) -> String {
+    format!("proxy.{id}")
+}
+
+/// 某源当前配置的代理（None = 未配置 → 走默认）。
+pub fn proxy_of(conn: &Connection, id: &str) -> Option<String> {
+    conn.query_row(
+        "SELECT value FROM preference WHERE key=?1",
+        params![proxy_pref_key(id)],
+        |r| r.get::<_, String>(0),
+    )
+    .ok()
+    .map(|v| v.trim().to_string())
+    .filter(|v| !v.is_empty())
+}
+
+/// 保存某源的代理；`None` 或空串 = 清除（回落环境变量/直连）。
+pub fn save_proxy(conn: &Connection, id: &str, value: Option<&str>) -> rusqlite::Result<()> {
+    match value.map(str::trim).filter(|v| !v.is_empty()) {
+        Some(v) => {
+            conn.execute(
+                "INSERT INTO preference (key, value, updated_at) VALUES (?1, ?2, unixepoch())
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+                params![proxy_pref_key(id), v],
+            )?;
+        }
+        None => {
+            conn.execute(
+                "DELETE FROM preference WHERE key=?1",
+                params![proxy_pref_key(id)],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// 把界面里配置的每源代理注入运行时（界面优先于环境变量）。
+pub fn apply_proxy(conn: &Connection) -> usize {
+    let mut map = std::collections::HashMap::new();
+    for (id, _) in PROXY_SOURCES {
+        if let Some(v) = proxy_of(conn, id) {
+            map.insert((*id).to_string(), v);
+        }
+    }
+    let n = map.len();
+    mt_sources::proxy::set_overrides(map);
+    n
 }
 
 /// 全部配置项的现值（供 `/api/config`）。

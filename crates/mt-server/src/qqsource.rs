@@ -13,7 +13,7 @@ use crate::musicbrainz::Proposal;
 use crate::textsource::Fallback;
 
 /// 各源候选归一后的形状，供 `textsearch::pick_best` 统一打分。
-struct Cand {
+pub struct Cand {
     title: String,
     artists: Vec<String>,
     album: Option<String>,

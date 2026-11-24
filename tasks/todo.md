@@ -401,3 +401,70 @@
       counts 的 locked 桶可点开；批量操作前提示「将跳过 N 个已锁定项」）
 - [ ] **S0-3**：锁的增删进 `op_log`；补「因锁跳过率」统计
 - [ ] **S0-4**（可选）：字段级锁（`lock` 表加 `field` 列，与 `tag_field_source` 对齐）
+
+
+## Phase 9 · 库治理与安全（2026-11-24）
+
+> 规格：`spec/SPEC-write-guard.md` · `spec/SPEC-lock-console.md` · `spec/SPEC-revert.md`
+> 地图：`spec/capability-map-library-governance.md`
+> 核对依据：`docs/design/lock-wiring-gap.md`
+
+### P9-1 write-guard · 写入准入闸门（阻塞项）
+
+- [ ] T66 `patches::apply_patch` 接入准入判断（锁 + 分级自动化）
+  - 验收：加业务锁 → 自动写回被跳过且 `skip_reason="locked:<scope>"`；文件标签未变
+  - 验收：`automation_level=0` → 自动写回不落盘，转建议；手动 `/api/patches` 仍写入成功
+  - 验收：库级锁覆盖曲目级；手动动作不受锁阻挡
+  - 验证：`cargo test -p mt-server`；新单测 `write_guard_*`
+  - 文件：`crates/mt-server/src/patches.rs`、`crates/mt-server/src/lib.rs`、`crates/mt-api/src/lib.rs`
+- [ ] T67 写入结果带跳过原因（`WriteResultDto` 可选字段 `skipped: [{field, reason}]`）
+  - 验收：锁住字段被跳过时，结果里能看到字段名与原因；既有字段语义不变
+  - 验证：`cargo test -p mt-api`（ts-rs 生成类型同步）
+  - 文件：`crates/mt-api/src/lib.rs`、`crates/mt-server/src/patches.rs`
+- [ ] T68 自动写回转建议（`Action::Suggest` → 复核队列）
+  - 验收：L0 下自动建议不写盘，出现在 `/api/review`；用户可一键应用
+  - 验证：`cargo test -p mt-server`；容器 E2E
+  - 文件：`crates/mt-server/src/lib.rs`
+- [ ] T69 因锁跳过写审计（`op_log`）
+  - 验收：因锁跳过在 `/api/logs` 能查到（谁、何时、哪首、哪个 scope）
+  - 验证：`cargo test -p mt-server`
+  - 文件：`crates/mt-server/src/patches.rs`、`crates/mt-server/src/lib.rs`
+- [ ] T70 write-guard 全量验收
+  - 验收：workspace 测试 0 失败；clippy `-D warnings` 干净；桌面回归 23/23、控制台 0 错误
+  - 证据：`tasks/evidence/t70-write-guard.md`
+  - **Checkpoint P9-1**：人工评审（锁真的挡住了吗？分级真的生效吗？）
+
+### P9-2 lock-console · 锁的界面（依赖 P9-1）
+
+- [ ] T71 曲目页锁定态与加解锁按钮
+  - 验收：加锁后曲目页显示 🔒 + 范围 + 时间；解锁后自动流程确实能覆盖了
+  - 验证：设计工作台实测 + 桌面回归
+  - 文件：`web/src/features/track/`、`web/src/api/client.ts`
+- [ ] T72 曲库列表锁定标识 + `locked` 桶可点开
+  - 验收：列表里被锁曲目有**可读出**的标识（不能只有颜色）；桶能点开看清单
+  - 文件：`web/src/features/library/`
+- [ ] T73 批量操作前提示「将跳过 N 个已锁定项」
+  - 验收：对 10 首批量写回、3 首被锁 → 提示并可展开看是哪 3 首
+  - 文件：`web/src/features/library/`、批量操作相关组件
+- [ ] T74 锁列表（抽屉）+ 按库筛选 + 释放
+  - 文件：`web/src/features/library/` 或新增抽屉组件
+
+### P9-3 revert · 撤销（依赖 P9-1）
+
+- [ ] T75 回退 API（恢复历史版本 → 写回文件 → 记新版本 → 审计）
+  - 验收：回退后**音频文件**的标签真的回到旧值（用 `read_file` 读回断言，不只查库）
+  - 验收：版本链 +1；`commit_log` 有 `reason="revert"`
+  - 文件：`crates/mt-server/src/lib.rs`、`crates/mt-server/src/patches.rs`
+- [ ] T76 曲目页历史版本列表 + 「恢复到这次」+ 差异预览
+  - 验收：能看到历史版本（时间 + 变更摘要）；回退前显示将被改动 N 个字段
+  - 文件：`web/src/features/track/`
+- [ ] T77 字段来源追溯（`repo::blame` 上界面）
+  - 验收：能看到「标题来自 MusicBrainz（置信度 0.95，2026-11-23 写入）」
+  - 文件：`web/src/features/track/`、`crates/mt-server/src/lib.rs`
+
+### P9-4 后续（各自独立，另起规格）
+
+- [ ] T78 batch-edit · 批量文本动作 + 动作组（规格待写）
+- [ ] T79 name-to-tag · 文件名 → 标签解析（规格待写）
+- [ ] T80 lib-integrity · 缺失专辑/曲目追踪（规格待写）
+- [ ] T81 auto-watch · 服务端文件监听（规格待写；`watch.rs::PollWatcher` 已有但未接线）
