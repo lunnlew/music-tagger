@@ -182,10 +182,19 @@ pub fn write_admission(
     }
 
     // ① 锁：库级锁覆盖曲目级（locks::effective_locks 已实现继承）
-    if let Ok(locks) = crate::locks::effective_locks(conn, track_id, 0) {
-        if let Some(l) = locks.first() {
-            return Admission::Blocked(format!("locked:{}", l.scope.as_str()));
-        }
+    //    注意要传**曲目所属的库 id**——库级锁按 library_id 匹配，
+    //    传 0 会漏掉库级锁（库级锁不生效，等于没有库级保护）。
+    if let Some(library_id) = conn
+        .query_row(
+            "SELECT library_id FROM track WHERE id=?1",
+            params![track_id],
+            |r| r.get::<_, i64>(0),
+        )
+        .ok()
+        && let Ok(locks) = crate::locks::effective_locks(conn, track_id, library_id)
+        && let Some(l) = locks.first()
+    {
+        return Admission::Blocked(format!("locked:{}", l.scope.as_str()));
     }
 
     // ② 分级：L0 只读不写
@@ -635,29 +644,60 @@ mod write_guard_tests {
     use super::*;
     use mt_api::{ConfirmSourceDto, FieldChangeDto};
 
-    fn env(name: &str) -> (std::path::PathBuf, rusqlite::Connection) {
+    /// 造一个带标签的 wav（与 tests 模块里的同名助手等价，这里独立一份避免跨模块耦合）。
+    fn silence_wav(path: &Path) {
+        use std::io::Write;
+        let samples: u32 = 400;
+        let data_len = samples * 2;
+        let mut b = Vec::new();
+        b.extend_from_slice(b"RIFF");
+        b.extend_from_slice(&(36 + data_len).to_le_bytes());
+        b.extend_from_slice(b"WAVEfmt ");
+        b.extend_from_slice(&16u32.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&8000u32.to_le_bytes());
+        b.extend_from_slice(&(8000u32 * 2).to_le_bytes());
+        b.extend_from_slice(&2u16.to_le_bytes());
+        b.extend_from_slice(&16u16.to_le_bytes());
+        b.extend_from_slice(b"data");
+        b.extend_from_slice(&data_len.to_le_bytes());
+        b.extend(std::iter::repeat_n(0u8, data_len as usize));
+        let mut f = std::fs::File::create(path).unwrap();
+        f.write_all(&b).unwrap();
+    }
+
+    struct Env {
+        dir: PathBuf,
+        conn: Connection,
+    }
+
+    fn env(name: &str) -> Env {
         let dir = std::env::current_dir()
             .unwrap()
             .join("target/tmp-test")
-            .join(name);
+            .join(format!("mt-guard-{name}"));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let conn = mt_db::open_migrated(dir.join("d.db")).unwrap();
-        (dir, conn)
-    }
-
-    fn add_track(conn: &rusqlite::Connection, id: i64, lib: i64) {
+        std::fs::create_dir_all(dir.join("root")).unwrap();
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        silence_wav(&dir.join("root/a.wav"));
+        let conn = mt_db::open_migrated(dir.join("data/t.db")).unwrap();
         conn.execute(
-            "INSERT INTO library (id, name, base_dir) VALUES (?1, 'L', '/x')",
-            params![lib],
+            "INSERT INTO library (name, base_dir) VALUES ('主库', ?1)",
+            params![dir.join("root").to_string_lossy()],
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO track (id, library_id, path_key, rel_path, status)
-             VALUES (?1, ?2, ?3, ?4, 'active')",
-            params![id, lib, format!("k{id}"), format!("a{id}.flac")],
+            "INSERT INTO library_root (library_id, path) VALUES (1, ?1)",
+            params![dir.join("root").to_string_lossy()],
         )
         .unwrap();
+        conn.execute(
+            "INSERT INTO track (library_id, path_key, rel_path) VALUES (1, 'a.wav', 'a.wav')",
+            [],
+        )
+        .unwrap();
+        Env { dir, conn }
     }
 
     fn add_lock(conn: &rusqlite::Connection, scope: &str, key: Option<&str>) {
@@ -668,15 +708,27 @@ mod write_guard_tests {
         .unwrap();
     }
 
+    fn policy_req(confidence: Option<f32>) -> PatchRequest {
+        PatchRequest {
+            track_id: 1,
+            changes: vec![FieldChangeDto {
+                field: "title".into(),
+                from: None,
+                to: Some("自动改的".into()),
+            }],
+            source: ConfirmSourceDto::Policy { level: 1 },
+            request_id: None,
+            confidence,
+        }
+    }
+
     /// 业务锁：被锁的曲目，自动写回必须被跳过。
     #[test]
     fn locked_track_blocks_automatic_write() {
-        let (_dir, conn) = env("wg-locked");
-        add_track(&conn, 1, 1);
-        add_lock(&conn, "track", Some("1"));
-
+        let e = env("locked");
+        add_lock(&e.conn, "track", Some("1"));
         let a = write_admission(
-            &conn,
+            &e.conn,
             1,
             &ConfirmSourceDto::Policy { level: 1 },
             Some(0.99),
@@ -688,12 +740,11 @@ mod write_guard_tests {
     /// 库级锁覆盖曲目级。
     #[test]
     fn library_lock_blocks_any_track() {
-        let (_dir, conn) = env("wg-liblock");
-        add_track(&conn, 1, 1);
-        add_lock(&conn, "library", None);
-
+        let e = env("liblock");
+        // 库级锁按 library_id 匹配：target_key 存库 id
+        add_lock(&e.conn, "library", Some("1"));
         let a = write_admission(
-            &conn,
+            &e.conn,
             1,
             &ConfirmSourceDto::Policy { level: 1 },
             Some(0.99),
@@ -705,12 +756,10 @@ mod write_guard_tests {
     /// 手动写入（用户自己改）不被锁与分级挡住。
     #[test]
     fn manual_write_is_always_allowed() {
-        let (_dir, conn) = env("wg-manual");
-        add_track(&conn, 1, 1);
-        add_lock(&conn, "track", Some("1"));
-
+        let e = env("manual");
+        add_lock(&e.conn, "track", Some("1"));
         let a = write_admission(
-            &conn,
+            &e.conn,
             1,
             &ConfirmSourceDto::User,
             None,
@@ -722,10 +771,9 @@ mod write_guard_tests {
     /// CSV 导入是用户显式给的值 → 放行（不被 L1「只补空」挡住）。
     #[test]
     fn import_is_allowed() {
-        let (_dir, conn) = env("wg-import");
-        add_track(&conn, 1, 1);
+        let e = env("import");
         let a = write_admission(
-            &conn,
+            &e.conn,
             1,
             &ConfirmSourceDto::Import,
             Some(1.0),
@@ -737,10 +785,9 @@ mod write_guard_tests {
     /// L0（只读）下自动写回必须被拦下。
     #[test]
     fn level_l0_blocks_automatic_write() {
-        let (_dir, conn) = env("wg-l0");
-        add_track(&conn, 1, 1);
+        let e = env("l0");
         let a = write_admission(
-            &conn,
+            &e.conn,
             1,
             &ConfirmSourceDto::Policy { level: 0 },
             Some(0.99),
@@ -752,10 +799,9 @@ mod write_guard_tests {
     /// 自动写入没带置信度 → 不写（证明不了精度就别写）。
     #[test]
     fn automatic_write_without_confidence_is_blocked() {
-        let (_dir, conn) = env("wg-noconf");
-        add_track(&conn, 1, 1);
+        let e = env("noconf");
         let a = write_admission(
-            &conn,
+            &e.conn,
             1,
             &ConfirmSourceDto::Policy { level: 1 },
             None,
@@ -767,21 +813,21 @@ mod write_guard_tests {
     /// 生效等级取小：全局更保守时要听全局的。
     #[test]
     fn effective_level_takes_the_smaller_one() {
-        let (_dir, conn) = env("wg-level");
-        add_track(&conn, 1, 1);
+        let e = env("level");
         assert_eq!(
-            effective_automation_level(&conn, &ConfirmSourceDto::Policy { level: 3 }),
+            effective_automation_level(&e.conn, &ConfirmSourceDto::Policy { level: 3 }),
             crate::policy::Level::L1,
             "全局更保守时要听全局的"
         );
-        conn.execute(
-            "INSERT INTO preference (key, value) VALUES ('automation_level','0')
-             ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            [],
-        )
-        .unwrap();
+        e.conn
+            .execute(
+                "INSERT INTO preference (key, value) VALUES ('automation_level','0')
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                [],
+            )
+            .unwrap();
         assert_eq!(
-            effective_automation_level(&conn, &ConfirmSourceDto::Policy { level: 3 }),
+            effective_automation_level(&e.conn, &ConfirmSourceDto::Policy { level: 3 }),
             crate::policy::Level::L0,
             "全局 L0 时请求不能放宽"
         );
@@ -834,57 +880,62 @@ mod write_guard_tests {
         assert_eq!(skipped.len(), 1);
     }
 
-    /// 被锁时，apply_patch 真的不写文件，并回报原因。
+    /// 端到端：被锁时，apply_patch **真的不写文件**，并回报原因。
+    ///
+    /// 这是闸门最要紧的一条：不是「不调用」，是「文件没变」。
     #[test]
     fn apply_patch_skips_locked_track_and_reports_reason() {
-        let (dir, conn) = env("wg-apply");
-        add_track(&conn, 1, 1);
-        add_lock(&conn, "track", Some("1"));
-        let audio = dir.join("a1.flac");
-        mt_tagger::write::write_tags(
-            &audio,
-            &mt_core::ConfirmedPatch::new(
-                mt_core::TagPatch {
-                    changes: vec![FieldChange {
-                        field: mt_core::Field::Title,
-                        from: None,
-                        to: Some("原标题".into()),
-                    }],
-                },
-                mt_core::ConfirmSource::User,
-            ),
-            &Default::default(),
-        )
-        .unwrap();
+        let e = env("locked-apply");
+        add_lock(&e.conn, "track", Some("1"));
 
-        let req = PatchRequest {
+        // 先手动写一个标题（手动不受锁阻挡）
+        let manual = PatchRequest {
             track_id: 1,
             changes: vec![FieldChangeDto {
                 field: "title".into(),
                 from: None,
-                to: Some("自动改的".into()),
+                to: Some("原标题".into()),
             }],
-            source: ConfirmSourceDto::Policy { level: 1 },
+            source: ConfirmSourceDto::User,
             request_id: None,
-            confidence: Some(0.99),
+            confidence: None,
         };
-        // 路径解析需要 library_root；这里直接断言准入结果，文件写入路径由上面覆盖
-        let a = write_admission(
-            &conn,
-            1,
-            &req.source,
-            req.confidence,
-            effective_automation_level(&conn, &req.source),
-        );
-        assert_eq!(a, Admission::Blocked("locked:track".into()));
+        let r1 = apply_patch(&e.conn, &e.dir.join("data"), None, &manual).unwrap();
+        assert_eq!(r1.outcome, "written");
 
-        // 文件内容没被动过
-        let back = mt_tagger::read::read_file(&audio).unwrap();
+        // 自动写回（Policy）必须被锁挡下
+        let r2 = apply_patch(&e.conn, &e.dir.join("data"), None, &policy_req(Some(0.99))).unwrap();
+        assert_eq!(r2.outcome, "skipped", "被锁应跳过");
+        assert!(
+            r2.skipped.iter().any(|s| s.reason == "locked:track"),
+            "应回报 locked:track，实际 {:?}",
+            r2.skipped
+        );
+
+        // 文件内容没被改
+        let back = mt_tagger::read::read_file(&e.dir.join("root/a.wav")).unwrap();
         assert_eq!(
             back.tags.title.as_deref(),
             Some("原标题"),
-            "被锁的文件不应被改"
+            "被锁的文件不应被自动流程改写"
         );
-        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(&e.dir);
+    }
+
+    /// 端到端：L0 时自动写回不落盘，回报 skipped。
+    #[test]
+    fn apply_patch_l0_does_not_write() {
+        let e = env("l0-apply");
+        e.conn
+            .execute(
+                "INSERT INTO preference (key, value) VALUES ('automation_level','0')
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                [],
+            )
+            .unwrap();
+        let r = apply_patch(&e.conn, &e.dir.join("data"), None, &policy_req(Some(0.99))).unwrap();
+        assert_eq!(r.outcome, "skipped");
+        assert!(r.skipped.iter().any(|s| s.reason == "policy:L0"));
+        let _ = std::fs::remove_dir_all(&e.dir);
     }
 }
