@@ -551,9 +551,17 @@ export interface MatchCand {
   score: number;
 }
 
+/** 后端已经算好的「哪个候选最像」——含分差与「不确定」判定。
+ *  前端必须用它：光看分数会把「两个都很像」误当成「第一名就是答案」。 */
+export interface MatchPick {
+  best: number | null;
+  ambiguous: boolean;
+  margin: number;
+}
+
 export const matchApi = {
   run: (trackId: number) =>
-    api<{ candidates: MatchCand[] }>("/api/match", {
+    api<{ candidates: MatchCand[]; pick?: MatchPick }>("/api/match", {
       method: "POST",
       body: JSON.stringify({ track_id: trackId }),
     }),

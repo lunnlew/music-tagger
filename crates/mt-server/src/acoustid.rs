@@ -89,7 +89,9 @@ pub fn resolve(
     env: Option<Config>,
 ) -> (Config, &'static str) {
     let db = Config {
-        enabled: db_enabled == Some("1"),
+        // 界面里可能存的是 "1"/"0"，也可能是 "true"/"false"（通用配置接口写什么就存什么），
+        // 只认 "1" 会把 "true" 当成关闭
+        enabled: parse_bool(db_enabled).unwrap_or(false),
         api_key: db_key.unwrap_or_default().trim().to_string(),
     };
     if !db.api_key.is_empty() {
@@ -113,12 +115,25 @@ pub fn resolve(
 }
 
 pub fn load(conn: &Connection) -> Config {
+    // 「启用 AcoustID」与调优页里的开关现在**是同一个键**
+    // （`preference.acoustid.enabled`；早期版本两边各存一份，
+    //  见 config.rs 里 `migrate_legacy_keys` 的说明）。
     resolve(
         get_pref(conn, KEY_ENABLED).as_deref(),
         get_pref(conn, KEY_KEY),
         env_override(),
     )
     .0
+}
+
+/// 「1/true/yes/on」为真，「0/false/no/off/空」为假；无法解析返回 None。
+fn parse_bool(v: Option<&str>) -> Option<bool> {
+    v.map(|s| {
+        !matches!(
+            s.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "no" | "off" | ""
+        )
+    })
 }
 /// 配置来源：env 表示 key 来自环境变量预设（界面里填 key 就会覆盖它）
 pub fn config_source(conn: &Connection) -> &'static str {
@@ -133,6 +148,13 @@ pub fn config_source(conn: &Connection) -> &'static str {
 pub fn save(conn: &Connection, cfg: &Config) -> Result<(), rusqlite::Error> {
     set_pref(conn, KEY_ENABLED, if cfg.enabled { "1" } else { "0" })?;
     set_pref(conn, KEY_KEY, cfg.api_key.trim())?;
+    // 同步到调优页用的配置表，两个页面的开关显示同一个值
+    let _ = crate::config::save(
+        conn,
+        "acoustid.enabled",
+        Some(if cfg.enabled { "1" } else { "0" }),
+    );
+    let _ = crate::config::reload(conn);
     Ok(())
 }
 

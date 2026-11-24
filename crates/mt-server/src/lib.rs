@@ -6254,6 +6254,11 @@ pub async fn run_server_with_assets(
     // 崩溃恢复必须在后台线程之前完成（见 startup_recovery 的注释）
     startup_recovery(&conn, &data_dir);
     // 启动即加载界面里保存的配置与每源代理（界面优先，环境变量兜底）
+    // 先把历史遗留的 `config.<key>` 键搬到裸键：一张表、一个命名空间
+    let moved = config::migrate_legacy_keys(&conn);
+    if moved > 0 {
+        tracing::info!(moved, "config: 已迁移旧配置键");
+    }
     config::reload(&conn);
     config::apply_proxy(&conn);
 

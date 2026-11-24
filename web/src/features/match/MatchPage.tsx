@@ -42,12 +42,20 @@ export function MatchPage() {
   const cands = match.data?.candidates ?? [];
   const tags = detail.data?.tags;
   const [picked, setPicked] = useState(0);
+  // 用户是否**显式**选过候选。后端说「不确定」时，第一个候选不再是默认答案，
+  // 必须让人自己选一次，否则等于把猜测当结果写进标签。
+  const [chosen, setChosen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useTransientMessage(6000);
-  const sel = cands[Math.min(picked, Math.max(cands.length - 1, 0))];
+  const pickInfo = match.data?.pick;
+  const ambiguous = pickInfo?.ambiguous === true;
+  const needChoice = ambiguous && !chosen;
+  const activeIdx = needChoice ? -1 : Math.min(picked, Math.max(cands.length - 1, 0));
+  const sel = activeIdx >= 0 ? cands[activeIdx] : undefined;
 
   useEffect(() => {
     setPicked(0);
+    setChosen(false);
   }, [trackId, match.dataUpdatedAt]);
 
   const adopt = async () => {
@@ -120,12 +128,22 @@ export function MatchPage() {
                     : t("MusicBrainz 没有返回候选（标题/艺术家可能太独特或源已禁用）", lang)}
               </div>
             )}
+            {ambiguous && (
+              <div className="side-note" style={{ margin: "0 0 8px" }}>
+                {t("两个候选分数接近（差 {m} 分），系统不能确定是哪一个——请先手动选一个", {
+                  m: (pickInfo?.margin ?? 0).toFixed(2),
+                })}
+              </div>
+            )}
             {cands.map((c, i) => (
               <button
                 key={`${c.source}-${c.release_id}`}
-                className={`cand${i === picked ? " active" : ""}`}
+                className={`cand${i === activeIdx ? " active" : ""}`}
                 style={{ marginBottom: 8, width: "100%", textAlign: "left", background: "none", border: 0 }}
-                onClick={() => setPicked(i)}
+                onClick={() => {
+                  setPicked(i);
+                  setChosen(true);
+                }}
               >
                 <span className="name">
                   {c.title} — {c.artist}
@@ -162,7 +180,14 @@ export function MatchPage() {
             </div>
             <div className="cands">
               {cands.slice(0, 4).map((c, i) => (
-                <button key={`${c.release_id}-${i}`} className={`cand-pill${i === picked ? " on" : ""}`} onClick={() => setPicked(i)}>
+                <button
+                  key={`${c.release_id}-${i}`}
+                  className={`cand-pill${i === activeIdx ? " on" : ""}`}
+                  onClick={() => {
+                    setPicked(i);
+                    setChosen(true);
+                  }}
+                >
                   <b>{c.source === "musicbrainz" ? "MB" : c.source}</b>
                   <span>{Math.round(c.score * 100)}</span>
                 </button>
@@ -179,7 +204,9 @@ export function MatchPage() {
                 <span className="t">{tags.title || t("（无标题）")}</span>
                 <span className="n">{fmtDur(detail.data?.track.duration_sec ?? 0)}</span>
                 <span className="arrow">↔</span>
-                <span className="t">{sel ? `${sel.title} — ${sel.artist}` : t("未选择候选")}</span>
+                <span className="t">
+                  {sel ? `${sel.title} — ${sel.artist}` : needChoice ? t("请先选一个候选") : t("未选择候选")}
+                </span>
                 <span className="n">{sel?.year ?? "—"}</span>
                 <span>
                   <span className={`badge ${sel ? "ok" : "wait"}`}>{sel ? `${Math.round(sel.score * 100)} 分` : t("无候选")}</span>
@@ -247,10 +274,18 @@ export function MatchPage() {
             <button className="btn btn-primary" onClick={() => void adopt()} disabled={!sel || busy}>
               {t("确认对齐并复核", lang)}
             </button>
+            {needChoice && (
+              <div className="side-note" style={{ margin: "8px 12px 0" }}>
+                {t("系统不确定最像哪一个，先选一个候选再写入")}
+              </div>
+            )}
             <button
               className="btn btn-ghost"
               disabled={cands.length < 2}
-              onClick={() => setPicked((p) => (cands.length ? (p + 1) % cands.length : 0))}
+              onClick={() => {
+                setPicked((p) => (cands.length ? (p + 1) % cands.length : 0));
+                setChosen(true);
+              }}
             >
               {t("换一个 release", lang)}
             </button>

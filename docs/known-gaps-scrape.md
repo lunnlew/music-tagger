@@ -16,15 +16,14 @@
 
 ## P1（用户能用，但会绕）
 
-1. **「不确定」被丢掉**：`/api/match` 已返回 `pick{ambiguous,margin}`，但前端类型里没有 `pick`，`MatchPage.tsx` 只取 `candidates` 且默认勾选第一名 → 同名不同版会被当成唯一答案。
-   改：`web/src/api/client.ts` 类型 → `MatchPage.tsx` 读 `pick` → 候选行加「不确定」徽标且**不默认勾选**。
+1. **「不确定」被丢掉** ~~已修~~：`/api/match` 的 `pick{ambiguous,margin}` 现在接到界面上了——类型（`client.ts`）、页面（`MatchPage.tsx`）都读它；两个候选分数接近时**不再默认勾选第一个**，必须手动选一个才让写入，顶部还会给出「差多少分」的说明。
 2. **接受与「全部接受」语义不同**：交互式用 `source=User`（绕过分级与锁、写全部字段），后台用 `source=Policy{level:1}`（只补空字段、锁生效）。同一句话两个结果。
 3. **队列硬上限 200 且无分页**：`/api/scrape/proposals` `LIMIT 200`；侧栏显示真实数，队列条显示 `/200`，超出部分既不能接受也不能忽略。
 4. **重查无入口**：`/api/scrape/recheck` 与 `/api/scrape/enqueue` 前端没有入口（`client.ts` 有封装但无人调用）→ 对 46% 识别不出的曲目，用户没有任何界面手段重跑。
 5. **任务中心看不到刮削进度**：概览只有「待补标签」「指纹」两个胶囊。
 6. **「失败」chip 出现两次**（一个带重试、一个带筛选，功能重叠）。
 7. **`/api/sources/providers` 是占位**：`enabled` 恒 true、`unavailable_reason` 恒 null。
-8. **`acoustid.enabled` 两套存储**：调优页写 `config.acoustid.enabled`，数据源页写 `acoustid.enabled`，后者优先 → 调优页的开关在已存 key 时无效。
+8. ~~**`acoustid.enabled` 两套存储**~~ — **已修**：根因是配置值存在两个命名空间（`config.acoustid.enabled` 与 `acoustid.enabled`）。现在配置项统一用**裸键**存 `preference` 表，旧键在启动时一次性迁移（`config::migrate_legacy_keys`）。
 9. **进度口径错位**：`/api/scrape/state` 的 `total` 是指纹行数、`processed` 是 `scrape_proposal` 行数，后者还混有非指纹来源 → 可能 `processed > total`、ETA 失真。
 
 ## P2（能力缺口，按收益排序）

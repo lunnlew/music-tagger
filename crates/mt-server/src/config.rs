@@ -4,9 +4,13 @@
 //! 重启进程。这一层把它们收敛成一张表，界面可改、可看当前生效值来自哪里。
 //!
 //! 生效规则（与代理配置一致）：
-//! 1. 界面保存的值（`preference` 表 `config.<key>`）
+//! 1. 界面保存的值（`preference` 表，键就是配置项名本身）
 //! 2. 环境变量（部署期兜底）
 //! 3. 代码里的默认值
+//!
+//! 表只有一张、命名空间只有一套：早期版本给配置项的键加了 `config.` 前缀，
+//! 于是同一开关出现两个键（`config.acoustid.enabled` 与 `acoustid.enabled`），
+//! 两处各写各的。现在统一用裸键，旧键在启动时迁移一次。
 //!
 //! 生效时机用 `Apply` 精确描述，不是一句"需重启"：
 //! - `Immediate`：改完下一次判断就用新值
@@ -236,18 +240,61 @@ pub fn find(key: &str) -> Option<&'static Spec> {
     SPECS.iter().find(|s| s.key == key)
 }
 
+/// 配置项在 `preference` 表里的键：**裸键，不加前缀**——一张表、一个命名空间。
+///
+/// 历史上这里写成 `config.<key>`，于是同一个开关出现了两个键
+/// （`config.acoustid.enabled` 与 `acoustid.enabled`）：两处各写各的，
+/// 「启用 AcoustID」在调优页改了完全不起作用。现在统一用裸键，
+/// 旧键在启动时一次性迁移（`migrate_legacy_keys`）。
 fn pref_key(key: &str) -> String {
+    key.to_string()
+}
+
+/// 旧键名（只用于迁移）。
+fn legacy_pref_key(key: &str) -> String {
     format!("config.{key}")
 }
 
-/// 界面保存的值（没有则 None）。
-pub fn stored(conn: &Connection, key: &str) -> Option<String> {
+fn read_pref(conn: &Connection, key: &str) -> Option<String> {
     conn.query_row(
         "SELECT value FROM preference WHERE key=?1",
-        params![pref_key(key)],
+        params![key],
         |r| r.get::<_, String>(0),
     )
     .ok()
+}
+
+/// 界面保存的值（没有则 None）。
+/// 裸键没有、旧键还在时回落到旧键（迁移前的兼容读）。
+pub fn stored(conn: &Connection, key: &str) -> Option<String> {
+    if let Some(v) = read_pref(conn, &pref_key(key)) {
+        return Some(v);
+    }
+    read_pref(conn, &legacy_pref_key(key))
+}
+
+/// 把历史上 `config.<key>` 的值搬到裸键（幂等，可在启动时反复调用）。
+///
+/// 裸键已有值时**以裸键为准**——那是真正生效的那个（数据源页写的），
+/// 旧键直接删掉，免得两个命名空间再次分叉。
+pub fn migrate_legacy_keys(conn: &Connection) -> usize {
+    let mut moved = 0;
+    for spec in SPECS {
+        let legacy = legacy_pref_key(spec.key);
+        let Some(v) = read_pref(conn, &legacy) else {
+            continue;
+        };
+        if read_pref(conn, spec.key).is_none() {
+            let _ = conn.execute(
+                "INSERT INTO preference (key, value, updated_at) VALUES (?1, ?2, unixepoch())
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+                params![spec.key, v],
+            );
+            moved += 1;
+        }
+        let _ = conn.execute("DELETE FROM preference WHERE key=?1", params![legacy]);
+    }
+    moved
 }
 
 /// 生效值 + 来源（ui / env / default）。
@@ -301,6 +348,11 @@ pub fn save(conn: &Connection, key: &str, value: Option<&str>) -> rusqlite::Resu
             )?;
         }
     }
+    // 旧键一起清掉：两个命名空间并存过一次，久了必然分叉
+    let _ = conn.execute(
+        "DELETE FROM preference WHERE key=?1",
+        params![legacy_pref_key(key)],
+    );
     Ok(())
 }
 
@@ -466,6 +518,75 @@ mod tests {
         save(&c, spec.key, None).unwrap();
         // 清除界面值后回落到默认（环境变量优先级由 effective 的分支顺序保证）
         assert_eq!(effective(&c, spec).1, "default");
+    }
+
+    #[test]
+    fn keys_live_in_one_namespace() {
+        let c = db();
+        let key = "scrape.min_score";
+        save(&c, key, Some("0.88")).unwrap();
+        // 裸键就是唯一的存储位置
+        let raw: Option<String> = c
+            .query_row(
+                "SELECT value FROM preference WHERE key=?1",
+                params![key],
+                |r| r.get(0),
+            )
+            .ok();
+        assert_eq!(raw.as_deref(), Some("0.88"));
+        // 旧键不该被写出来
+        let legacy: Option<String> = c
+            .query_row(
+                "SELECT value FROM preference WHERE key=?1",
+                params![format!("config.{key}")],
+                |r| r.get(0),
+            )
+            .ok();
+        assert!(legacy.is_none(), "不该再写 config. 前缀的键");
+        assert_eq!(stored(&c, key).as_deref(), Some("0.88"));
+    }
+
+    #[test]
+    fn legacy_prefixed_keys_are_migrated_once() {
+        let c = db();
+        let key = "scrape.threads";
+        // 老版本：值存在 config.<key> 里
+        c.execute(
+            "INSERT INTO preference (key, value, updated_at) VALUES (?1, '4', 0)",
+            params![format!("config.{key}")],
+        )
+        .unwrap();
+        // 迁移前也能读到（旧键回落）
+        assert_eq!(stored(&c, key).as_deref(), Some("4"));
+
+        assert_eq!(migrate_legacy_keys(&c), 1);
+        // 值搬到裸键，旧键删除
+        assert_eq!(stored(&c, key).as_deref(), Some("4"));
+        let legacy_left: i64 = c
+            .query_row(
+                "SELECT count(*) FROM preference WHERE key=?1",
+                params![format!("config.{key}")],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(legacy_left, 0);
+        // 再跑一次没有可搬的了（幂等）
+        assert_eq!(migrate_legacy_keys(&c), 0);
+    }
+
+    #[test]
+    fn bare_key_wins_over_legacy_key() {
+        let c = db();
+        let key = "acoustid.enabled";
+        // 裸键是「数据源页」写的、真正生效的那个
+        save(&c, key, Some("0")).unwrap();
+        c.execute(
+            "INSERT INTO preference (key, value, updated_at) VALUES (?1, '1', 0)",
+            params![format!("config.{key}")],
+        )
+        .unwrap();
+        assert_eq!(migrate_legacy_keys(&c), 0, "裸键已有值就不搬");
+        assert_eq!(stored(&c, key).as_deref(), Some("0"));
     }
 
     #[test]
