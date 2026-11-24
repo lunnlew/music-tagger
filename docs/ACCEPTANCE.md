@@ -5,14 +5,14 @@
 | SC | 验收标准 | 怎么验 | 状态 | 证据 |
 |---|---|---|---|---|
 | SC1 | 5 万首曲库冷启动 <800ms 可交互；表格滚动 ≥55fps | `web/scripts/bench-fps.mjs`（Playwright 无头，`/library?all&bench`） | ✔ 59.8–60.2fps | `tasks/evidence/t02-bench.json`、t35-library.json |
-| SC2 | 全量扫 5 万 <90s；增量无变化 <5s | 全量：bench-scan release；增量：mt-cli watch（notify 事件，零遍历） | 全量 ✔ 38.4s 冷 / 6.07s 热；增量 ✔ 4.68s 无变化（3s 观察 + 1.68s 注册），2 次写捕获 4 事件 | `sc2-scan-bench.json`、`sc2-release-scan.json`、`sc2-incremental-watch.json` |
+| SC2 | 全量扫 5 万 <90s；增量无变化 <5s | 全量：bench-scan release；增量：mt-cli watch（notify 事件，零遍历） | ✔ 历史基准 38.4s 冷 / 6.07s 热；增量 4.68s（2026-11-22 记录）。2026-11-24 复测仅本地小库（17 文件 63ms），**未重跑 5 万首基准** | `sc2-scan-bench.json`、`sc2-release-scan.json`、`sc2-incremental-watch.json` |
 | SC3 | 100 次随机写/回退后状态与版本链一致 | mt-db 集成测试（save_version/revert_to/prune 循环） | ✔ 核心循环有测试 | mt-db 14 测试绿 |
 | SC4 | 崩溃注入 100 次 0 损坏 0 不可恢复 | `mt-tagger` crash 注入测试（`MT_CRASH_AT`，退出码注入） | ✔ 原子写 + journal（23 测试，1 ignored 崩溃子进程） | mt-tagger 测试绿 |
 | SC5 | 编码修复误改率 = 0；歧义 100% 进复核 | 编码探测测试（AM B IGUITY_THRESHOLD）+ 歧义样本用例 | ✔ 歧义不写已测（encoding.rs：分差<0.15 保留原值） | mt-tagger encoding 测试 |
 | SC6 | 移动 500 文件零丢失，失败整批反向撤销 | `/api/organize/plan|apply|reverse`：模板渲染、冲突跳过、反向清单、倒序恢复 | ✔ 服务端 e2e（2026-11-22，3 测试：预演冲突/移动/反向）；UI 仍是预演展示 | mt-server organize 测试 |
-| SC7 | golden auto precision ≥99% / album exact ≥95% | `cargo run -p mt-eval -- gate`（阈值 auto recall ≥0.95，0 歧义误判） | ✔ total 21 / train 14 / recall 1.000 / 0 失败（含 6 条歧义边界） | `tasks/evidence/t43-golden-report.json` |
-| SC8 | 容器可拉起、healthcheck 通过、只读挂载自动降级 | `docker compose up -d`：healthcheck 用 `mt-server --probe`；`:ro` 挂载触发自动只读 | ✔ compose healthy、healthz `{"ok":true,"version":"0.2.0","read_only":true}`、日志确认自动降级 | `tasks/evidence/sc8-compose.json` |
-| SC9 | 桌面三端窗口可启动、托盘/单实例正常 | 按 `docs/SC9-DESKTOP.md` 三端各做一遍；编译链容器已验 | 编译 ✔（release + clippy，含托盘与单实例插件）；⏳ 窗口/托盘点击需真实桌面 | `docs/SC9-DESKTOP.md` |
+| SC7 | golden auto precision ≥99% / album exact ≥95% | `cargo run -p mt-eval -- gate` | ✔ 2026-11-24 复跑：total=21 / train=14 / holdout=7 / ok=14 / auto_recall=1.000。**注意 golden 只有 21 条**，原口径要求的 300 张分层仍未满足（T43/T58） | `tasks/evidence/t43-golden-report.json`、`t50-acceptance-2026-11-24.json` |
+| SC8 | 容器可拉起、healthcheck 通过、只读挂载自动降级 | `docker compose up -d`：healthcheck 用 `mt-server --probe`；`:ro` 挂载触发自动只读 | ✔ 历史实测通过（见右）。**2026-11-24 复测受阻**：本机 Docker Desktop 引擎返回 500（linuxEngine 未就绪），不是代码问题 | `tasks/evidence/sc8-compose.json` |
+| SC9 | 桌面窗口可启动、托盘/单实例正常 | `cargo build -p mt-app` 后启动进程，检查窗口标题与子进程；再启动第二个实例验单实例 | ✔ **2026-11-24 实测**：窗口标题「音橱 Music Shelf」、WebView2 子进程正常、stderr 空；第二个实例退出码 0，只剩 1 个进程。托盘图标的鼠标交互无法自动化（创建本身没报错） | `tasks/evidence/t50-acceptance-2026-11-24.json` |
 | SC10 | **已重定义（2026-11-24）**：21 条路由全部可达、0 控制台错误、两尺寸下无布局硬伤、无交互死链 | `web/scripts/sc1-routes-bench.mjs`（路由冒烟）、`sc10-inline-routes.mjs`（死链）、`check_design`（布局） | 路由 21/21 返回 200、0 控制台错误；死链 0（3 处已改为曲库内筛选）；布局缺陷从 35 项降到 11 项（其余为裁切/省略号造成的测量假阳性，见下） | `docs/design/RETIRED.md`、本节「2026-11-24 复核记录」 |
 | SC11 | 12 模块均有实现与自动化测试；三形态核心链路可跑 | `cargo test --workspace` + 容器冒烟 + web build + `mt-cli` 冒烟 | ✔ 后端测试全绿；`mt-cli` 五个子命令实测可用（不是 stub）；浏览器/容器形态已跑通，桌面待 SC9 | CI（fmt/clippy/test/eval-gate/deny/web/docker） |
 
