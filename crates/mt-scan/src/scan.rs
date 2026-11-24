@@ -94,6 +94,64 @@ pub struct ScanStats {
     pub read_failed: u64,
     pub unchanged: u64,
     pub skipped: u64,
+    /// 同一目录下「名字只差大小写、实际是同一个目录」的条目数。
+    /// 典型场景：库里同时有 `BEYOND` 和 `Beyond`，Windows 端解析到同一处。
+    pub case_aliases: u64,
+    /// 收尾串行补扫补回来的文件数
+    pub retried_files: u64,
+    /// 串行补扫仍然失败的目录数
+    pub retried_failed: u64,
+}
+
+/// 同一目录下「名字只差大小写」的子目录去重。
+///
+/// 真实案例：库里同时有 `BEYOND` 和 `Beyond`，Windows 端两个名字解析到同一处——
+/// 走两遍会重复计数（实测多算 108 个文件），第二个名字下的子路径还会解析失败、
+/// 整目录被当成「不可读」。判据必须用 `canon` 证明指向同一处：有些 NAS 是
+/// 大小写敏感的，那种情况下它们是真的两个目录，都得走。
+///
+struct DedupedDirs {
+    kept: Vec<(std::path::PathBuf, String)>,
+    skipped: Vec<(String, String)>,
+    aliases: u64,
+}
+
+/// 返回：(保留的目录, 跳过的记录, 去重个数)
+fn dedupe_case_aliases(
+    dir_names: Vec<(String, std::path::PathBuf, String)>,
+    same_dir: impl Fn(&Path, &Path) -> bool,
+) -> DedupedDirs {
+    let mut first_by_lower: std::collections::HashMap<String, (std::path::PathBuf, String)> =
+        std::collections::HashMap::new();
+    let mut kept = Vec::new();
+    let mut skipped = Vec::new();
+    let mut aliases = 0u64;
+
+    for (lower, path, rel) in dir_names {
+        match first_by_lower.get(&lower) {
+            None => {
+                first_by_lower.insert(lower, (path.clone(), rel.clone()));
+                kept.push((path, rel));
+            }
+            Some((first_path, first_rel)) => {
+                let same = same_dir(&path, first_path);
+                if same {
+                    aliases += 1;
+                    skipped.push((
+                        rel,
+                        format!("大小写重复目录（与 {first_rel} 是同一个，已跳过）"),
+                    ));
+                } else {
+                    kept.push((path, rel));
+                }
+            }
+        }
+    }
+    DedupedDirs {
+        kept,
+        skipped,
+        aliases,
+    }
 }
 
 /// path_key：小写 + 反斜杠归一 + 压缩连续分隔符。
@@ -205,6 +263,9 @@ pub fn walk_index_detailed(
         dirs_processed: w.dirs_done,
         read_dir_ms: w.read_dir_ms,
         skipped: w.skipped.len() as u64,
+        case_aliases: w.case_aliases,
+        retried_files: w.retried_files,
+        retried_failed: w.retried_failed,
         ..Default::default()
     };
     (stats, w.cancelled, w.skipped)
@@ -281,6 +342,7 @@ enum Outcome {
 }
 
 /// 遍历阶段发现的音频文件（已带 size/mtime，无需再 stat）。
+#[derive(Debug, Clone)]
 struct Found {
     path: std::path::PathBuf,
     rel: String,
@@ -294,6 +356,10 @@ struct WalkResult {
     files: Vec<Found>,
     skipped: Vec<(String, String)>,
     seen_files: u64,
+    case_aliases: u64,
+    retried_files: u64,
+    retried_failed: u64,
+    stubborn: Vec<(std::path::PathBuf, String)>,
     cancelled: bool,
     dirs_done: u64,
     read_dir_ms: u64,
@@ -309,6 +375,14 @@ struct WalkShared {
     dirs: Vec<(std::path::PathBuf, String, u32)>,
     /// 正在处理目录的 worker 数
     active: usize,
+    /// 大小写重复目录计数（供界面提示「这个库里有重复目录」）
+    case_aliases: u64,
+    /// 重排多次仍读不到的目录：收尾时串行补扫（此时没有并发压力）
+    stubborn: Vec<(std::path::PathBuf, String)>,
+    /// 串行补扫补回来的文件数
+    retried_files: u64,
+    /// 串行补扫仍然失败的目录数
+    retried_failed: u64,
     /// 已经彻底收尾（含交出尾批）的 worker 数。
     ///
     /// 主循环不能只看 `active == 0` 就退出：worker 是「先减 active、再交尾批」，
@@ -339,6 +413,20 @@ fn walk_parallel(
     on_walk: &mut dyn FnMut(usize) -> bool,
     on_batch: &mut dyn FnMut(&[Found]) -> bool,
 ) -> WalkResult {
+    walk_parallel_inner(root, rules, threads_override, on_walk, on_batch, true)
+}
+
+/// 同上；`retry_pass` 为 true 时，收尾会对着「并发期间读不到的目录」串行补扫一轮。
+///
+/// 补扫必须串行：这些目录正是在并发压力下读失败的，再用多线程重试通常还是失败。
+fn walk_parallel_inner(
+    root: &Path,
+    rules: &ScanRules,
+    threads_override: Option<usize>,
+    on_walk: &mut dyn FnMut(usize) -> bool,
+    on_batch: &mut dyn FnMut(&[Found]) -> bool,
+    retry_pass: bool,
+) -> WalkResult {
     use std::sync::{Condvar, Mutex};
 
     let threads = scan_read_threads(threads_override);
@@ -346,6 +434,10 @@ fn walk_parallel(
         dirs: vec![(root.to_path_buf(), String::new(), 0)],
         active: 0,
         workers_done: 0,
+        case_aliases: 0,
+        stubborn: Vec::new(),
+        retried_files: 0,
+        retried_failed: 0,
         seen: 0,
         cancelled: false,
         files: Vec::new(),
@@ -366,6 +458,7 @@ fn walk_parallel(
                 .spawn_scoped(scope, move || {
                     let mut local_files: Vec<Found> = Vec::new();
                     let mut local_skipped: Vec<(String, String)> = Vec::new();
+                    let mut local_stubborn: Vec<(std::path::PathBuf, String)> = Vec::new();
                     let mut local_seen = 0usize;
 
                     'work: loop {
@@ -394,6 +487,8 @@ fn walk_parallel(
                         let trace = std::env::var("MT_SCAN_TRACE_DIRS").is_ok();
                         let t_dir = std::time::Instant::now();
                         let mut children: Vec<(std::path::PathBuf, String, u32)> = Vec::new();
+                        // 本目录下的子目录名（小写归一），用于识别「大小写不同但其实同一个目录」
+                        let mut dir_names: Vec<(String, std::path::PathBuf, String)> = Vec::new();
                         let mut n_entries = 0usize;
                         // SMB 上并发读目录会因会话/句柄压力瞬时失败。先就地重试一次，
                         // 再失败就把目录排回队尾（错峰，等别的目录跑完资源就松了）；
@@ -408,7 +503,7 @@ fn walk_parallel(
                             result
                         };
                         match opened {
-                            Err(e) => {
+                            Err(_e) => {
                                 if attempts < 4 {
                                     // 排回队尾，等下一轮（顺带错峰）
                                     std::thread::sleep(Duration::from_millis(
@@ -422,7 +517,8 @@ fn walk_parallel(
                                     } else {
                                         rel_base.clone()
                                     };
-                                    local_skipped.push((rel, format!("目录不可读: {e}")));
+                                    // 先记下来：收尾时串行补扫一遍，还读不到才算真失败
+                                    local_stubborn.push((dir.clone(), rel));
                                 }
                             }
                             Ok(entries) => {
@@ -470,7 +566,15 @@ fn walk_parallel(
                                             local_skipped.push((child_rel, "排除目录".into()));
                                             continue;
                                         }
-                                        children.push((entry.path(), child_rel, 0));
+                                        // 同一目录下「大小写不同」的名字要当心：Windows 端
+                                        // 会把它们解析到同一个目录，走两遍就重复计数，第二个
+                                        // 名字下的子路径还可能解析失败（报「目录不可读」）。
+                                        // 先记下来，读完这个目录再统一去重。
+                                        dir_names.push((
+                                            name.to_string_lossy().to_lowercase(),
+                                            entry.path(),
+                                            child_rel,
+                                        ));
                                         continue;
                                     }
                                     if !ft.is_file() {
@@ -529,6 +633,17 @@ fn walk_parallel(
                             }
                         }
 
+                        // 大小写去重：同一目录下名字仅大小写不同的，先按小写归组。
+                        let deduped = dedupe_case_aliases(dir_names, |a, b| {
+                            // same-file 走文件句柄（Windows: 卷序列号 + 文件索引），
+                            // 名字只差大小写时也能认出「其实是同一个目录」。
+                            same_file::is_same_file(a, b).unwrap_or(false)
+                        });
+                        let (kept, alias_skipped, aliases) =
+                            (deduped.kept, deduped.skipped, deduped.aliases);
+                        children.extend(kept.into_iter().map(|(p, r)| (p, r, 0)));
+                        local_skipped.extend(alias_skipped);
+
                         // 慢目录 / 超大目录告警：SMB 上这是吞吐塌陷的主因
                         if trace {
                             let ms = t_dir.elapsed().as_millis();
@@ -540,6 +655,8 @@ fn walk_parallel(
                             }
                         }
                         let mut guard = shared.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.case_aliases += aliases;
+                        guard.stubborn.append(&mut local_stubborn);
                         guard.dirs.extend(children);
                         guard.active -= 1;
                         guard.dirs_done += 1;
@@ -618,6 +735,53 @@ fn walk_parallel(
         drop(guard);
     });
 
+    // —— 收尾补扫 ——
+    // 并发期间始终读不到的目录（SMB 会话/句柄压力），等所有 worker 停了再串行试一遍。
+    // 此时没有并发压力，基本都能读到；补回来的文件和正常遍历一样走 on_batch。
+    if retry_pass
+        && !{
+            let g = shared.lock().unwrap_or_else(|e| e.into_inner());
+            g.stubborn.is_empty()
+        }
+    {
+        let pending: Vec<(std::path::PathBuf, String)> = {
+            let mut g = shared.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::take(&mut g.stubborn)
+        };
+        // 剪枝：如果某个待补扫目录的祖先也在名单里，它会被祖先那一次补扫覆盖，
+        // 不必再单独走一遍（否则同一棵子树被反复遍历，实测把总耗时从 60s 拖到 145s）。
+        let mut pending: Vec<(std::path::PathBuf, String)> = pending;
+        pending.sort_by_key(|(p, _)| p.as_os_str().len());
+        let mut pruned: Vec<(std::path::PathBuf, String)> = Vec::new();
+        for (dir, rel) in pending {
+            if pruned.iter().any(|(root, _)| dir.starts_with(root)) {
+                continue;
+            }
+            pruned.push((dir, rel));
+        }
+
+        for (dir, _rel) in pruned {
+            let mut sink = |batch: &[Found]| {
+                all.extend_from_slice(batch);
+                on_batch(batch)
+            };
+            let sub = walk_parallel_inner(&dir, rules, Some(1), &mut |_| true, &mut sink, false);
+            let mut g = shared.lock().unwrap_or_else(|e| e.into_inner());
+            g.seen += sub.seen_files as usize;
+            g.dirs_done += sub.dirs_done;
+            g.read_dir_ms += sub.read_dir_ms;
+            g.case_aliases += sub.case_aliases;
+            g.skipped.extend(sub.skipped);
+            g.retried_files += sub.seen_files;
+            // 补扫后仍未收尾的（理论上只有自身读失败）记成真失败
+            for (_, r) in &sub.stubborn {
+                g.retried_failed += 1;
+                g.skipped
+                    .push((r.clone(), "目录不可读（收尾串行补扫仍失败）".into()));
+            }
+        }
+    }
+
     let mut guard = shared.into_inner().unwrap_or_else(|e| e.into_inner());
     let mut files = all;
     // 主循环 break 与 worker 把本地结果并回共享之间有窗口：落在窗口里的文件没走过
@@ -637,6 +801,10 @@ fn walk_parallel(
         files,
         skipped: guard.skipped,
         seen_files: guard.seen as u64,
+        case_aliases: guard.case_aliases,
+        retried_files: guard.retried_files,
+        retried_failed: guard.retried_failed,
+        stubborn: guard.stubborn,
         cancelled: guard.cancelled,
         dirs_done: guard.dirs_done,
         read_dir_ms: guard.read_dir_ms,
@@ -867,7 +1035,9 @@ fn read_one(path: &Path) -> Outcome {
                 // read_bytes 只给 ReadResult；大小/时间上面已从同一句柄取到
                 .map(|r| (r, size, mtime))
         } else {
-            mt_tagger::read_open(file)
+            // 大文件也别整块读：标签只在文件头或文件尾，
+            // read_head_tail 是常数成本（1 MB 头 + 256 KB 尾）
+            mt_tagger::read_head_tail_open(file).map(|r| (r, size, mtime))
         };
     match parsed {
         Ok((r, _, _)) => Outcome::Tags {
@@ -976,8 +1146,62 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// 回归：并行遍历曾在 worker 交出尾批之前就退出，导致每线程最多 63 个文件丢失。
-    ///
+    #[test]
+    fn case_only_sibling_dirs_that_are_the_same_are_deduped() {
+        // 真实案例：BEYOND / Beyond 指向同一个目录
+        let names = vec![
+            (
+                "beyond".to_string(),
+                std::path::PathBuf::from("/music/BEYOND"),
+                "BEYOND".to_string(),
+            ),
+            (
+                "beyond".to_string(),
+                std::path::PathBuf::from("/music/Beyond"),
+                "Beyond".to_string(),
+            ),
+            (
+                "bts".to_string(),
+                std::path::PathBuf::from("/music/BTS"),
+                "BTS".to_string(),
+            ),
+        ];
+        // 两个 Beyond 变体是同一个目录
+        let same = |a: &Path, b: &Path| {
+            a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+        };
+        let r = dedupe_case_aliases(names, same);
+        let (kept, skipped, aliases) = (r.kept, r.skipped, r.aliases);
+        assert_eq!(kept.len(), 2, "只应保留 BEYOND 和 BTS: {kept:?}");
+        assert_eq!(aliases, 1);
+        assert_eq!(skipped.len(), 1);
+        assert!(skipped[0].1.contains("大小写重复目录"), "{:?}", skipped[0]);
+    }
+
+    #[test]
+    fn case_only_sibling_dirs_that_are_distinct_are_both_kept() {
+        // 大小写敏感的服务端：真的是两个目录，都得走
+        let names = vec![
+            (
+                "beyond".to_string(),
+                std::path::PathBuf::from("/music/BEYOND"),
+                "BEYOND".to_string(),
+            ),
+            (
+                "beyond".to_string(),
+                std::path::PathBuf::from("/music/Beyond"),
+                "Beyond".to_string(),
+            ),
+        ];
+        let same = |a: &Path, b: &Path| a == b;
+        let r = dedupe_case_aliases(names, same);
+        let (kept, skipped, aliases) = (r.kept, r.skipped, r.aliases);
+        assert_eq!(kept.len(), 2, "不同目录都要保留");
+        assert_eq!(aliases, 0);
+        assert!(skipped.is_empty());
+    }
+
+    /// 回归：并行遍历曾在 worker 交出尾批之前就退出，导致每线程最多 63 个文件丢失。    ///
     /// 真实 NAS 上表现得很隐蔽——同一个库连续跑三次，文件数是
     /// 114756 / 114848 / 114956（独立枚举恒为 114956）。丢的是「不到 64 个、
     /// 还没触发流式 flush」的那一小撮，播放器里就是几个专辑永远扫不到。

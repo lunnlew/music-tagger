@@ -9,3 +9,5 @@ description = "Filesystem walk, incremental scan, dirty check. spec/SPEC-m-scan.
 serde_json.workspace = true
 mt-core = { path = "../mt-core", version = "0.2.2" }
 mt-tagger = { path = "../mt-tagger", version = "0.2.2" }
+# 判断两个路径是不是同一个目录（Windows 上名字只差大小写时 canonicalize 不解析）
+same-file = "1.0"

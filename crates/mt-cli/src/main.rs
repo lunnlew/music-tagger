@@ -51,11 +51,36 @@ enum Cmd {
         #[arg(long, default_value = "tests/golden/v1")]
         set: String,
     },
+
+    /// 按扩展名分组抽样读标签，报告每个格式的字段覆盖情况
+    Formats {
+        /// 库根目录
+        #[arg(long)]
+        dir: String,
+        /// 每个扩展名最多抽几个
+        #[arg(long, default_value_t = 20)]
+        per_ext: usize,
+        /// 每个扩展名最多找几个（找到即停，不遍历全部）
+        #[arg(long, default_value_t = 400)]
+        scan_per_ext: usize,
+        /// 输出 JSON（便于存证据）
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     match cli.cmd {
+        Cmd::Formats {
+            dir,
+            per_ext,
+            scan_per_ext,
+            json,
+        } => {
+            cmd_formats(&dir, per_ext, scan_per_ext, json)?;
+            return Ok(());
+        }
         Cmd::Version => {
             println!("music-tagger cli {}", env!("CARGO_PKG_VERSION"));
             println!("server {} · web {}", mt_server_version(), web_version());
@@ -91,8 +116,13 @@ fn main() -> anyhow::Result<()> {
                     },
                 );
                 println!(
-                    "index-only files={} audio={} skipped={}",
-                    stats.files, seen, stats.skipped
+                    "index-only files={} audio={} skipped={} 大小写重复={} 补扫回={} 补扫失败={}",
+                    stats.files,
+                    seen,
+                    stats.skipped,
+                    stats.case_aliases,
+                    stats.retried_files,
+                    stats.retried_failed
                 );
                 for (what, why) in skipped.iter().take(3) {
                     println!("  跳过: {what} -> {why}");
@@ -290,15 +320,16 @@ fn main() -> anyhow::Result<()> {
 }
 
 fn is_audio(p: &std::path::Path) -> bool {
-    p.extension()
-        .and_then(|x| x.to_str())
-        .map(|x| {
-            matches!(
-                x.to_lowercase().as_str(),
-                "flac" | "mp3" | "m4a" | "wma" | "ogg" | "opus" | "wav"
-            )
-        })
-        .unwrap_or(false)
+    // 清单只应有一份：扫描器的 ScanRules。
+    //
+    // 这里原本手写了 7 种（flac/mp3/m4a/wma/ogg/opus/wav），比 ScanRules 少了
+    // ape/aiff/wv/dsf/mp4 —— 实测 NAS 上有 60 个 .ape 和 3 个 .mp4，
+    // 用这份清单抽样时会被静默跳过，报告就缺了两个格式。
+    let Some(ext) = p.extension().and_then(|x| x.to_str()) else {
+        return false;
+    };
+    let rules = mt_scan::ScanRules::default();
+    rules.audio_exts.iter().any(|x| x.eq_ignore_ascii_case(ext))
 }
 
 fn mt_server_version() -> &'static str {
@@ -307,4 +338,173 @@ fn mt_server_version() -> &'static str {
 
 fn web_version() -> &'static str {
     option_env!("MT_WEB_VERSION").unwrap_or("(dev)")
+}
+
+/// 按扩展名分组抽样读标签。
+///
+/// 目的：回答「这个库里的每种格式，到底能读出哪些字段」。
+/// 用 read_bytes（读进内存再解析）而不是 read_file：SMB 上后者单文件十来秒。
+fn cmd_formats(dir: &str, per_ext: usize, scan_per_ext: usize, json: bool) -> anyhow::Result<()> {
+    use std::collections::BTreeMap;
+
+    struct Stat {
+        found: usize,
+        sampled: usize,
+        ok: usize,
+        no_tag: usize,
+        errors: Vec<String>,
+        formats: std::collections::BTreeSet<String>,
+        tag_types: std::collections::BTreeSet<String>,
+        // 字段 -> 非空个数
+        fields: BTreeMap<&'static str, usize>,
+        // 有封面
+        cover: usize,
+    }
+    impl Stat {
+        fn new() -> Self {
+            Self {
+                found: 0,
+                sampled: 0,
+                ok: 0,
+                no_tag: 0,
+                errors: Vec::new(),
+                formats: Default::default(),
+                tag_types: Default::default(),
+                fields: Default::default(),
+                cover: 0,
+            }
+        }
+    }
+
+    let root = std::path::PathBuf::from(dir);
+    let mut by_ext: BTreeMap<String, Stat> = BTreeMap::new();
+    let mut stack = vec![root.clone()];
+    let t0 = std::time::Instant::now();
+
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if p.is_dir() {
+                stack.push(p);
+                continue;
+            }
+            if !is_audio(&p) {
+                continue;
+            }
+            let Some(ext) = p
+                .extension()
+                .and_then(|x| x.to_str())
+                .map(|x| x.to_lowercase())
+            else {
+                continue;
+            };
+            let st = by_ext.entry(ext).or_insert_with(Stat::new);
+            st.found += 1;
+            // 没有标签的文件在读之前不知道，所以按「找到数」封顶
+            if st.found > scan_per_ext || st.sampled >= per_ext {
+                continue;
+            }
+            st.sampled += 1;
+            // 只读头尾（标签在文件头或尾）：网络盘上比整块读省掉 O(大小) 的传输
+            match mt_tagger::read::read_head_tail(&p) {
+                Ok(r) => {
+                    st.ok += 1;
+                    st.formats.insert(r.format.clone());
+                    if let Some(t) = r.tag_type {
+                        st.tag_types.insert(format!("{t:?}"));
+                    }
+                    let t = &r.tags;
+                    let mut hit = |name: &'static str, present: bool| {
+                        if present {
+                            *st.fields.entry(name).or_insert(0) += 1;
+                        }
+                    };
+                    let has = |v: &Option<String>| {
+                        v.as_ref().map(|s| !s.trim().is_empty()).unwrap_or(false)
+                    };
+                    hit("title", has(&t.title));
+                    hit("artist", has(&t.artist));
+                    hit("album_artist", has(&t.album_artist));
+                    hit("album", has(&t.album));
+                    hit("track_no", t.track_no.is_some());
+                    hit("disc_no", t.disc_no.is_some());
+                    hit("year", t.year.is_some());
+                    hit("genre", has(&t.genre));
+                    hit("composer", has(&t.composer));
+                    hit("lyricist", has(&t.lyricist));
+                    hit("comment", has(&t.comment));
+                    hit("lyrics", has(&t.lyrics));
+                    hit("extras", !t.extras.is_empty());
+                }
+                Err(mt_tagger::read::ReadError::NoTag) => st.no_tag += 1,
+                Err(e) => st.errors.push(format!("{}: {e}", p.display())),
+            }
+        }
+    }
+
+    if json {
+        let mut out = serde_json::Map::new();
+        for (ext, st) in &by_ext {
+            out.insert(
+                ext.clone(),
+                serde_json::json!({
+                    "found": st.found,
+                    "sampled": st.sampled,
+                    "ok": st.ok,
+                    "no_tag": st.no_tag,
+                    "errors": st.errors,
+                    "formats": st.formats,
+                    "tag_types": st.tag_types,
+                    "fields": st.fields,
+                    "cover": st.cover,
+                }),
+            );
+        }
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "root": dir,
+                "elapsed_sec": t0.elapsed().as_secs(),
+                "by_ext": out,
+            }))?
+        );
+        return Ok(());
+    }
+
+    println!(
+        "根目录 {dir}\n用时 {}s，共 {} 种扩展名\n",
+        t0.elapsed().as_secs(),
+        by_ext.len()
+    );
+    for (ext, st) in &by_ext {
+        println!(
+            ".{ext}: 找到 {} 抽样 {} 成功 {} 无标签 {} 失败 {}",
+            st.found,
+            st.sampled,
+            st.ok,
+            st.no_tag,
+            st.errors.len()
+        );
+        if !st.formats.is_empty() {
+            println!(
+                "    容器: {:?}  标签: {:?}",
+                st.formats.iter().collect::<Vec<_>>(),
+                st.tag_types.iter().collect::<Vec<_>>()
+            );
+        }
+        if st.ok > 0 {
+            let mut line = String::new();
+            for (f, n) in &st.fields {
+                line.push_str(&format!("{f}={n} "));
+            }
+            println!("    字段命中（共 {} 首）: {}", st.ok, line.trim_end());
+        }
+        for e in st.errors.iter().take(3) {
+            println!("    错误: {e}");
+        }
+    }
+    Ok(())
 }

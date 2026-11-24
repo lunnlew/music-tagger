@@ -12,3 +12,4 @@ mt-eval = { path = "../mt-eval", version = "0.2.2" }
 mt-scan = { path = "../mt-scan", version = "0.2.2" }
 mt-tagger = { path = "../mt-tagger", version = "0.2.2" }
 notify = "6"
+serde_json.workspace = true

@@ -2,6 +2,7 @@
 //!
 //! 未映射的 item 全部进 `extras`（格式特有字段，I5 的读侧一半）。
 
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use lofty::file::{AudioFile, TaggedFile, TaggedFileExt};
@@ -9,6 +10,12 @@ use lofty::probe::Probe;
 use lofty::tag::{ItemKey, ItemValue, Tag, TagType};
 
 use mt_core::TagSet;
+
+/// 只读头尾时读多少：标签要么在文件头（FLAC/ID3v2/ASF），要么在文件尾
+/// （ID3v1 128 字节、APE/ID3v2.4 footer）。1 MB + 256 KB 足够覆盖，
+/// 且把「读整个文件」的成本从 O(大小) 降到常数。
+const HEAD_BYTES: u64 = 1 << 20;
+const TAIL_BYTES: u64 = 256 << 10;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ReadError {
@@ -61,6 +68,131 @@ pub fn read_open(file: std::fs::File) -> Result<(ReadResult, u64, i64), ReadErro
         .unwrap_or(0);
     let tagged: TaggedFile = Probe::new(file).guess_file_type()?.read()?;
     Ok((into_result(tagged)?, size, mtime))
+}
+
+/// 只读「头 + 尾」拿标签：网络盘上决定成败的一步。
+///
+/// 为什么：SMB 上 `Probe::open` 是几十次小随机读（实测 11 秒/文件），
+/// 整文件读进内存则是 O(大小)（7 MB 的假 mp3 要 3 秒）。而标签其实只在
+/// 文件头（FLAC 元数据块 / ID3v2 / ASF Header）或文件尾（ID3v1 128 字节），
+/// 所以读 1 MB 头 + 256 KB 尾就够——单文件成本变成常数。
+pub fn read_head_tail(path: impl AsRef<Path>) -> Result<ReadResult, ReadError> {
+    let file = std::fs::File::open(path.as_ref())?;
+    read_head_tail_open(file)
+}
+
+/// 同上，复用调用方已打开的句柄（遍历阶段本来就要 open，不再多一次往返）。
+pub fn read_head_tail_open(mut file: std::fs::File) -> Result<ReadResult, ReadError> {
+    let size = file.metadata()?.len();
+    let mut head: Vec<u8> = Vec::with_capacity(HEAD_BYTES.min(size) as usize);
+    (&mut file).take(HEAD_BYTES).read_to_end(&mut head)?;
+
+    // 头没读完整个文件时，再取一段尾巴（ID3v1 在最后 128 字节）
+    let mut tail: Vec<u8> = Vec::new();
+    if size > head.len() as u64 {
+        let tail_start = size.saturating_sub(TAIL_BYTES).max(head.len() as u64);
+        file.seek(SeekFrom::Start(tail_start))?;
+        (&mut file).take(size - tail_start).read_to_end(&mut tail)?;
+    }
+
+    // 1) 先让 lofty 吃「头」：FLAC 元数据块、ID3v2 都在开头
+    if let Ok(probe) = Probe::new(std::io::Cursor::new(&head[..])).guess_file_type()
+        && let Ok(tagged) = probe.read()
+        && let Ok(r) = into_result(tagged)
+    {
+        return Ok(r);
+    }
+
+    // 2) ASF / WMA：lofty 不支持，自己解析（头里就够）
+    if head.len() >= 16
+        && head[..16] == crate::asf::ASF_HEADER_GUID
+        && let Ok(a) = crate::asf::parse(&head)
+        && a.tags != TagSet::default()
+    {
+        return Ok(ReadResult {
+            tags: a.tags,
+            duration_sec: a.duration_sec,
+            format: "ASF".to_string(),
+            tag_type: None,
+        });
+    }
+
+    // 3) ID3v1：文件尾 128 字节
+    let tail_for_v1: &[u8] = if tail.len() >= 128 { &tail } else { &head };
+    if let Some(tags) = parse_id3v1(tail_for_v1) {
+        return Ok(ReadResult {
+            tags,
+            duration_sec: 0,
+            format: "MP3(ID3v1)".to_string(),
+            tag_type: Some(TagType::Id3v1),
+        });
+    }
+
+    // 4) 兜底：小文件整块再试一次，保证「以前能读的现在还能读」
+    if size <= 8 * 1024 * 1024 {
+        let mut all = head;
+        all.extend_from_slice(&tail);
+        if all.len() as u64 >= size {
+            return read_bytes(all);
+        }
+        let mut whole = Vec::with_capacity(size as usize);
+        file.seek(SeekFrom::Start(0))?;
+        file.read_to_end(&mut whole)?;
+        return read_bytes(whole);
+    }
+
+    Err(ReadError::NoTag)
+}
+
+/// ID3v1（最后 128 字节）。编码通常是 Latin-1，中文条目常见 GBK。
+fn parse_id3v1(buf: &[u8]) -> Option<TagSet> {
+    if buf.len() < 128 {
+        return None;
+    }
+    let t = &buf[buf.len() - 128..];
+    if &t[..3] != b"TAG" {
+        return None;
+    }
+    let field = |range: std::ops::Range<usize>| -> Option<String> {
+        let raw = &t[range];
+        let end = raw.iter().position(|b| *b == 0).unwrap_or(raw.len());
+        let raw = &raw[..end];
+        if raw.is_empty() {
+            return None;
+        }
+        // 先按 UTF-8（现代中文工具会这么写），再按 GBK，最后 Latin-1
+        if let Ok(s) = std::str::from_utf8(raw) {
+            let s = s.trim();
+            return (!s.is_empty()).then(|| s.to_string());
+        }
+        let (s, _, had_errors) = encoding_rs::GBK.decode(raw);
+        let s = s.trim().to_string();
+        (!had_errors && !s.is_empty()).then_some(s)
+    };
+    let mut tags = TagSet {
+        title: field(3..33),
+        artist: field(33..63),
+        album: field(63..93),
+        ..Default::default()
+    };
+    // 年份 4 字节 ASCII
+    let year_raw = &t[93..97];
+    if let Ok(y) = std::str::from_utf8(year_raw)
+        .unwrap_or("")
+        .trim()
+        .parse::<i32>()
+    {
+        tags.year = Some(y);
+    }
+    // ID3v1.1：comment 的第 29 字节为 0、第 30 字节是音轨号
+    if t[125] == 0 && t[126] != 0 {
+        tags.track_no = Some(u32::from(t[126]));
+    }
+    if tags == TagSet::default() {
+        None
+    } else {
+        Some(tags)
+    }
 }
 
 fn into_result(tagged: TaggedFile) -> Result<ReadResult, ReadError> {
@@ -185,6 +317,99 @@ mod tests {
             t.push_unchecked(it); // push() 会按 TagType 重映射，无映射时静默丢弃
         }
         t
+    }
+
+    /// 只读头尾必须能拿到「只在文件尾」的 ID3v1 标签。
+    ///
+    /// 真实场景：一堆老 mp3 只写 ID3v1（文件最后 128 字节），整文件读要几十 MB
+    /// 的网络传输，只读头尾就够。
+    #[test]
+    fn head_tail_reads_id3v1_from_tail() {
+        let dir = std::env::current_dir()
+            .unwrap()
+            .join("target/tmp-test/head-tail-id3v1");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("old.mp3");
+
+        // 300 KB 的「音频体」+ 末尾 128 字节 ID3v1
+        let mut bytes = vec![0u8; 300 * 1024];
+        let mut tag = [0u8; 128];
+        tag[..3].copy_from_slice(b"TAG");
+        tag[3..3 + 9].copy_from_slice(b"Old Title");
+        tag[33..33 + 10].copy_from_slice(b"Old Artist");
+        tag[63..63 + 9].copy_from_slice(b"Old Album");
+        tag[93..97].copy_from_slice(b"1998");
+        bytes.extend_from_slice(&tag);
+        std::fs::write(&p, &bytes).unwrap();
+
+        let r = read_head_tail(&p).expect("应能从尾部读到 ID3v1");
+        assert_eq!(r.tags.title.as_deref(), Some("Old Title"));
+        assert_eq!(r.tags.artist.as_deref(), Some("Old Artist"));
+        assert_eq!(r.tags.album.as_deref(), Some("Old Album"));
+        assert_eq!(r.tags.year, Some(1998));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 只读头尾必须能读 WMA（lofty 不支持 ASF，走自己写的解析器）。
+    #[test]
+    fn head_tail_reads_wma_via_asf_parser() {
+        let dir = std::env::current_dir()
+            .unwrap()
+            .join("target/tmp-test/head-tail-wma");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("song.wma");
+
+        let bytes = crate::asf::tests_support::asf_with(
+            "Mojito",
+            "周杰伦",
+            &[("WM/AlbumTitle", "Mojito"), ("WM/Year", "2020")],
+        );
+        let mut padded = bytes.clone();
+        padded.resize(bytes.len() + 2 * 1024 * 1024, 0); // 后面还有 2 MB 音频
+        std::fs::write(&p, &padded).unwrap();
+
+        let r = read_head_tail(&p).expect("应能解析 WMA 头");
+        assert_eq!(r.tags.title.as_deref(), Some("Mojito"));
+        assert_eq!(r.tags.artist.as_deref(), Some("周杰伦"));
+        assert_eq!(r.tags.album.as_deref(), Some("Mojito"));
+        assert_eq!(r.tags.year, Some(2020));
+        assert_eq!(r.format, "ASF");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 大文件不能被整个读进内存：造一个 200 MB 的稀疏文件，
+    /// 只在前 1 MB 放 ASF 头，读标签必须仍然成功（说明只读了头尾）。
+    #[test]
+    fn head_tail_does_not_read_whole_large_file() {
+        let dir = std::env::current_dir()
+            .unwrap()
+            .join("target/tmp-test/head-tail-large");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("big.wma");
+
+        let head = crate::asf::tests_support::asf_with("Big", "Someone", &[]);
+        {
+            use std::io::Write;
+            let mut f = std::fs::File::create(&p).unwrap();
+            f.write_all(&head).unwrap();
+            f.set_len(200 * 1024 * 1024).unwrap(); // 200 MB，不真写数据
+        }
+
+        let t0 = std::time::Instant::now();
+        let r = read_head_tail(&p).expect("大文件也应只读头尾就拿到标签");
+        let dt = t0.elapsed();
+        assert_eq!(r.tags.title.as_deref(), Some("Big"));
+        assert!(
+            dt < std::time::Duration::from_secs(5),
+            "读 200MB 文件的标签不该花 {dt:?}（说明读了整个文件）"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 两条读路径必须给出**同样的结果**：

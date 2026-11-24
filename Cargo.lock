@@ -2742,6 +2742,7 @@ dependencies = [
  "mt-scan",
  "mt-tagger",
  "notify",
+ "serde_json",
 ]
 
 [[package]]
@@ -2784,6 +2785,7 @@ version = "0.2.3"
 dependencies = [
  "mt-core",
  "mt-tagger",
+ "same-file",
  "serde_json",
 ]
 

@@ -6423,21 +6423,6 @@ pub async fn run_server_with_assets(
         }
     }
 
-    fn read_head(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
-        use std::io::Read;
-        const HEAD: u64 = 1024 * 1024;
-        let mut f = std::fs::File::open(path)?;
-        let size = f.metadata().map(|m| m.len()).unwrap_or(0);
-        let mut buf = Vec::with_capacity(size.min(HEAD) as usize);
-        if size <= HEAD {
-            f.read_to_end(&mut buf)?;
-        } else {
-            buf.resize(HEAD as usize, 0);
-            f.read_exact(&mut buf)?;
-        }
-        Ok(buf)
-    }
-
     // 6) 标签补全 worker：快速扫描只把文件入库，标题/艺术家/专辑/时长在这里补。
     //
     // 结构：N 个读线程（读文件 + 解析，纯 CPU/网络）→ channel → 1 个写线程批量入库。
@@ -6562,11 +6547,10 @@ pub async fn run_server_with_assets(
                             for (id, root, rel) in chunk {
                                 let path = std::path::Path::new(&root).join(&rel);
                                 // 网络盘：先整块顺序读（快），再从内存解析
-                                let parsed = read_head(&path)
-                                    .map_err(|e| format!("读取文件失败: {e}"))
-                                    .and_then(|bytes| {
-                                        mt_tagger::read_bytes(bytes).map_err(|e| e.to_string())
-                                    });
+                                // 只读头尾：WMA 走 ASF 解析、mp3 的 ID3v1 从尾部读；
+                                // 比整块读省掉 O(文件大小) 的网络传输
+                                let parsed =
+                                    mt_tagger::read_head_tail(&path).map_err(|e| e.to_string());
                                 if tx.send((id, rel, parsed)).is_err() {
                                     break;
                                 }
