@@ -88,6 +88,31 @@ impl TagSet {
 }
 
 impl Field {
+    /// 从字段名还原（`title` / `album_artist` / `extra:MOOD`）。
+    ///
+    /// 与 `key()` 互为逆运算。放在 mt-core 是为了让批量动作、文件名解析、
+    /// 服务端补丁三处共用同一份映射——各写一份迟早对不上。
+    pub fn from_key(name: &str) -> Option<Field> {
+        if let Some(rest) = name.strip_prefix("extra:") {
+            return (!rest.is_empty()).then(|| Field::Extra(rest.to_string()));
+        }
+        Some(match name {
+            "title" => Field::Title,
+            "artist" => Field::Artist,
+            "album_artist" => Field::AlbumArtist,
+            "album" => Field::Album,
+            "track_no" | "track" => Field::TrackNo,
+            "disc_no" | "disc" => Field::DiscNo,
+            "year" => Field::Year,
+            "genre" => Field::Genre,
+            "composer" => Field::Composer,
+            "lyricist" => Field::Lyricist,
+            "comment" => Field::Comment,
+            "lyrics" => Field::Lyrics,
+            _ => return None,
+        })
+    }
+
     pub fn key(&self) -> String {
         match self {
             Field::Title => "title".into(),

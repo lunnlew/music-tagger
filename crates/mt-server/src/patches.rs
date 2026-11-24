@@ -32,41 +32,9 @@ pub enum PatchError {
 }
 
 pub fn parse_field(name: &str) -> Option<Field> {
-    Some(match name {
-        "title" => Field::Title,
-        "artist" => Field::Artist,
-        "album_artist" => Field::AlbumArtist,
-        "album" => Field::Album,
-        "track_no" | "track" => Field::TrackNo,
-        "disc_no" | "disc" => Field::DiscNo,
-        "year" => Field::Year,
-        "genre" => Field::Genre,
-        "composer" => Field::Composer,
-        "lyricist" => Field::Lyricist,
-        "comment" => Field::Comment,
-        "lyrics" => Field::Lyrics,
-        // M19 扩展字段：对外直接用规范名，内部仍走 Extra(key)
-        "label" | "publisher" => Field::Extra("label".into()),
-        "catalog_no" => Field::Extra("catalog_no".into()),
-        "barcode" => Field::Extra("barcode".into()),
-        "isrc" => Field::Extra("isrc".into()),
-        "language" => Field::Extra("language".into()),
-        "script" => Field::Extra("script".into()),
-        "media" => Field::Extra("media".into()),
-        "bpm" => Field::Extra("bpm".into()),
-        "initial_key" => Field::Extra("initial_key".into()),
-        "disc_total" => Field::Extra("disc_total".into()),
-        "track_total" => Field::Extra("track_total".into()),
-        "release_date" => Field::Extra("release_date".into()),
-        "release_country" => Field::Extra("release_country".into()),
-        other => {
-            let key = other.strip_prefix("extra:")?;
-            if key.is_empty() {
-                return None;
-            }
-            Field::Extra(key.to_string())
-        }
-    })
+    // 映射只有一份：mt-core 的 Field::from_key。
+    // 之前这里手写了一遍，与别处迟早对不上。
+    Field::from_key(name)
 }
 
 fn source_of(s: &ConfirmSourceDto) -> (mt_core::ConfirmSource, &'static str) {

@@ -2,8 +2,8 @@ import { t } from "../../i18n";
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
-import { ApiError, locksApi, nametagApi, scrapeApi, tracksApi } from "../../api/client";
-import { confirmDialog } from "../../components/Dialog";
+import { ApiError, batchApi, locksApi, nametagApi, scrapeApi, tracksApi, type BatchOp } from "../../api/client";
+import { confirmDialog, formDialog } from "../../components/Dialog";
 
 /**
  * 批量操作条：勾选多行后浮在曲库底部。
@@ -53,6 +53,137 @@ export function BatchBar({
     void qc.invalidateQueries({ queryKey: ["locks"] });
   };
 
+
+
+  /**
+   * 批量文本动作（T78）。
+   *
+   * 动作定义在服务端，前端只负责收集参数——否则「替换规则」两边各写一份，
+   * 迟早对不上。执行走 apply_patch，所以每首一个版本、字段锁照样拦。
+   */
+  const batchAction = async () => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const meta = await batchApi.actions();
+      if (selected.length > meta.max_tracks) {
+        setMsg(`一次最多 ${meta.max_tracks} 首（选了 ${selected.length} 首），请分批`);
+        return;
+      }
+
+      const step1 = await formDialog({
+        title: `批量动作 · ${selected.length} 首`,
+        body: "选一个操作。执行时逐首写入，每首生成一条版本记录，可回退。",
+        fields: [
+          {
+            name: "op",
+            label: "操作",
+            type: "select",
+            required: true,
+            options: meta.ops.map((o) => ({ value: o.op, label: o.label })),
+          },
+          {
+            name: "field",
+            label: "目标字段",
+            type: "select",
+            options: [
+              { value: "", label: "（所有文本字段）" },
+              ...meta.fields.map((f) => ({ value: f.key, label: f.label })),
+            ],
+            help: "「替换」「设为」「清空」必须指定字段；「改大小写」「去空白」留空表示所有文本字段",
+          },
+        ],
+        okText: "下一步",
+      });
+      if (!step1) return;
+
+      const op = meta.ops.find((o) => o.op === step1.op);
+      const field = step1.field || undefined;
+      if (!op) return;
+      if (op.needs_field && !field) {
+        setMsg("这个操作必须指定字段");
+        return;
+      }
+
+      // 第二步：参数（有的操作没有参数）
+      const action: Record<string, unknown> = { op: op.op };
+      if (field) action.field = field;
+      if (op.params.length > 0) {
+        const step2 = await formDialog({
+          title: op.label,
+          body: field ? `作用于：${field}` : "作用于所有非空文本字段",
+          fields: op.params.map((p) => {
+            if (p === "mode") {
+              return {
+                name: "mode",
+                label: "模式",
+                type: "select" as const,
+                options: (op.modes || []).map((m) => ({ value: m, label: m })),
+              };
+            }
+            if (p === "collapse_spaces") {
+              return {
+                name: "collapse_spaces",
+                label: "同时把连续空格折成一个",
+                type: "select" as const,
+                options: [
+                  { value: "false", label: "否" },
+                  { value: "true", label: "是" },
+                ],
+              };
+            }
+            return {
+              name: p,
+              label: p === "from" ? "查找" : p === "to" ? "替换为" : "值",
+              type: "text" as const,
+              required: p === "from",
+            };
+          }),
+          okText: "预览",
+        });
+        if (!step2) return;
+        for (const [k, v] of Object.entries(step2)) {
+          action[k] = k === "collapse_spaces" ? v === "true" : v;
+        }
+      }
+
+      const actions = [action as unknown as BatchOp];
+      const pv = await batchApi.preview(selected, actions);
+      if (pv.will_change === 0) {
+        setMsg("这些曲目上没有会产生变化的字段");
+        return;
+      }
+      const sample = pv.samples
+        .slice(0, 3)
+        .map(
+          (s) =>
+            `${s.rel_path}\n    ` +
+            s.changes
+              .map((ch) => `${ch.field}: ${ch.from ?? "—"} → ${ch.to ?? "—"}`)
+              .join("\n    "),
+        )
+        .join("\n\n");
+      const go = await confirmDialog({
+        title: `对 ${pv.will_change} 首执行？共 ${pv.total_changes} 处改动`,
+        body: `先看前几首的结果：\n\n${sample}`,
+        okText: "执行",
+      });
+      if (!go) return;
+
+      const r = await batchApi.run(selected, actions);
+      setMsg(
+        `已改 ${r.applied} 首` +
+          (r.skipped ? `，跳过 ${r.skipped} 首` : "") +
+          (r.locked_fields ? `（其中 ${r.locked_fields} 个字段被锁）` : "") +
+          (r.failed ? `，${r.failed} 首失败` : ""),
+      );
+      void qc.invalidateQueries({ queryKey: ["tracks"] });
+    } catch (e) {
+      setMsg(e instanceof ApiError ? `批量动作失败：HTTP ${e.status}` : "批量动作失败：后端不可达");
+    } finally {
+      setBusy(false);
+    }
+  };
 
   /** 按文件名补空字段：解析是猜的，所以只补**空**的，不动已有值。 */
   const nameToTag = async () => {
@@ -235,6 +366,14 @@ export function BatchBar({
         title="AcoustID + MusicBrainz 批量刮削（每次最多 10 首）"
       >
         批量刮削
+      </button>
+      <button
+        className="btn btn-ghost"
+        disabled={busy}
+        onClick={() => void batchAction()}
+        title="对选中的曲目做批量文本动作（替换/大小写/去空白/设为/清空/按文件名）"
+      >
+        批量动作
       </button>
       <button
         className="btn btn-ghost"

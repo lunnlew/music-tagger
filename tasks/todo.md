@@ -538,7 +538,13 @@
 
 ### P9-4 后续（各自独立，另起规格）
 
-- [ ] T78 batch-edit · 批量文本动作 + 动作组（规格待写）
+- [x] T78 batch-edit · 批量文本动作（动作组持久化未做）
+  - 验收：六种操作可选、先预览再执行、只返回真会变的字段、字段锁拦得住
+  - **证据（2026-11-24）**：`mt_core::batch` 单测 10 条 + 端到端 9/9 + 界面 6/6
+  - 修掉真 bug：`request_id` 用「曲目id+动作数」会撞幂等缓存，导致批量报成功却没写
+  - 偏差：只做字面替换（不做正则）、动作组未持久化，均写在规格的「实现状态」
+  - 文件：`crates/mt-core/src/batch.rs`、`crates/mt-server/src/lib.rs`、
+    `web/src/features/library/BatchBar.tsx`
 - [x] T79 name-to-tag · 文件名 → 标签解析
   - **证据（2026-11-24）**：解析核心 `mt_core::nametag::parse` + 单测 9 条；
     预览/采纳两个接口；批量条「按文件名补全」入口；

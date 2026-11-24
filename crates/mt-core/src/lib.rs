@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub mod align;
+pub mod batch;
 pub mod candidates;
 pub mod diff;
 pub mod hash;

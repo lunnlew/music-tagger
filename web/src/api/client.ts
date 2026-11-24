@@ -622,6 +622,52 @@ export const automationApi = {
     }),
 };
 
+export type BatchOp = { op: string } & Record<string, unknown>;
+
+export const batchApi = {
+  /** 可选操作与字段（界面渲染表单用，避免前端硬编码选项） */
+  actions: () =>
+    api<{
+      fields: { key: string; label: string }[];
+      ops: {
+        op: string;
+        label: string;
+        needs_field: boolean;
+        params: string[];
+        modes?: string[];
+      }[];
+      max_tracks: number;
+    }>("/api/batch/actions"),
+  /** 只算不给：返回会影响多少首、前几首的样例 */
+  preview: (track_ids: number[], actions: BatchOp[]) =>
+    api<{
+      selected: number;
+      will_change: number;
+      total_changes: number;
+      samples: {
+        track_id: number;
+        rel_path: string;
+        changes: { field: string; from: string | null; to: string | null }[];
+      }[];
+      errors: { track_id: number; error: string }[];
+    }>("/api/batch/preview", {
+      method: "POST",
+      body: JSON.stringify({ track_ids, actions }),
+    }),
+  run: (track_ids: number[], actions: BatchOp[]) =>
+    api<{
+      ok: boolean;
+      applied: number;
+      skipped: number;
+      failed: number;
+      locked_fields: number;
+      errors: { track_id: number; error: string }[];
+    }>("/api/batch/run", {
+      method: "POST",
+      body: JSON.stringify({ track_ids, actions }),
+    }),
+};
+
 export type GapKind =
   | "no_cover"
   | "no_album"
