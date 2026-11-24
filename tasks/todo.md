@@ -515,9 +515,15 @@
   - 验收：能看到「标题来自 MusicBrainz（置信度 0.95，2026-11-23 写入）」
   - 文件：`web/src/features/track/`、`crates/mt-server/src/lib.rs`
 
+  - 验收：开启后能发现新增/丢失；临时文件不误报；库根掉线不刷「全部丢失」
+  - **证据（2026-11-24）**：单测 4 条 + 端到端 4 项（新增 / 丢失 / 忽略 .part / 确认）
+    + 界面 6/6；V1 只做「新增 / 丢失」，修改与改名的偏差见规格的「实现状态」表
+  - 文件：crates/mt-server/src/watch.rs、lib.rs、crates/mt-db/src/schema.rs（M20）、
+    web/src/features/settings/WatchPanel.tsx
+
 ### P9-4 后续（各自独立，另起规格）
 
 - [ ] T78 batch-edit · 批量文本动作 + 动作组（规格待写）
 - [ ] T79 name-to-tag · 文件名 → 标签解析（规格待写）
 - [ ] T80 lib-integrity · 缺失专辑/曲目追踪（规格待写）
-- [ ] T81 auto-watch · 服务端文件监听（规格待写；`watch.rs::PollWatcher` 已有但未接线）
+- [x] T81 auto-watch · 服务端文件监听（接上已有 PollWatcher）
