@@ -119,6 +119,27 @@ fn main() {
         })
         .expect("spawn embedded server");
 
+    // 等内嵌服务真的在监听，再开窗口。
+    // 否则窗口会先加载 http://127.0.0.1:18081/，拿到的是「无法连接」，
+    // 而且窗口不会自动刷新 —— 用户看到的就是一个打不开的页面。
+    {
+        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, EMBED_PORT));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let mut ready = false;
+        while std::time::Instant::now() < deadline {
+            if std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(200))
+                .is_ok()
+            {
+                ready = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        if !ready {
+            eprintln!("内嵌服务 30 秒内没有监听 {addr}，窗口可能会打不开");
+        }
+    }
+
     let resolver_slot_for_setup = resolver_slot.clone();
 
     tauri::Builder::default()
