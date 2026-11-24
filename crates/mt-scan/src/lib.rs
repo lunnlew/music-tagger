@@ -16,5 +16,5 @@ pub use offline::{OfflineCheck, OfflineState, offline_state};
 pub use scan::{
     ScanEntry, ScanRules, ScanStats, is_cloud_placeholder, normalize_key, scan, scan_controlled,
     scan_controlled_with, scan_streaming, scan_streaming_with, scan_with, walk_index,
-    walk_index_with,
+    walk_index_detailed, walk_index_with,
 };

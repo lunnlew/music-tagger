@@ -71,9 +71,10 @@ fn main() -> anyhow::Result<()> {
                 let t = std::time::Instant::now();
                 let mut seen = 0usize;
                 let mut first: Option<std::time::Duration> = None;
-                let (stats, _c) = mt_scan::walk_index(
+                let (stats, _c, skipped) = mt_scan::walk_index_detailed(
                     &root,
                     &mt_scan::ScanRules::default(),
+                    None,
                     |batch: &[mt_scan::ScanEntry]| {
                         if first.is_none() {
                             first = Some(t.elapsed());
@@ -89,7 +90,29 @@ fn main() -> anyhow::Result<()> {
                         true
                     },
                 );
-                println!("index-only files={} audio={}", stats.files, seen);
+                println!(
+                    "index-only files={} audio={} skipped={}",
+                    stats.files, seen, stats.skipped
+                );
+                for (what, why) in skipped.iter().take(3) {
+                    println!("  跳过: {what} -> {why}");
+                }
+                // 读不了的目录单独列出来：这类跳过是真问题（文件会整目录消失），
+                // 不能和「非音频格式」混在一起被忽略
+                for (what, why) in skipped.iter().filter(|(_, w)| w.starts_with("目录不可读"))
+                {
+                    println!("  !! {what} -> {why}");
+                }
+                // 按原因归类：先看「有多少不是正常过滤」，别被 lrc/jpg 的非音频噪声淹没
+                let mut by_reason: std::collections::BTreeMap<&str, usize> =
+                    std::collections::BTreeMap::new();
+                for (_, why) in &skipped {
+                    let key = why.split(':').next().unwrap_or(why).trim();
+                    *by_reason.entry(key).or_insert(0) += 1;
+                }
+                for (why, n) in &by_reason {
+                    println!("  跳过原因: {why} x{n}");
+                }
                 println!(
                     "目录数={} read_dir累计={}ms 平均每目录={:.1}ms",
                     stats.dirs_processed,

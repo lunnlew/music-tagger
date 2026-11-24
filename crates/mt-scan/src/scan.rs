@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::time::Duration;
 
 use mt_core::TagSet;
 
@@ -162,30 +163,51 @@ pub fn walk_index_with(
     root: &Path,
     rules: &ScanRules,
     threads: Option<usize>,
-    mut on_batch: impl FnMut(&[ScanEntry]) -> bool,
+    on_batch: impl FnMut(&[ScanEntry]) -> bool,
 ) -> (ScanStats, bool) {
-    let w = walk_parallel(root, rules, threads, &mut |_| true, &mut |batch: &[Found]| {
-        let metas: Vec<ScanEntry> = batch
-            .iter()
-            .map(|f| ScanEntry {
-                rel_path: f.rel.clone(),
-                path_key: f.key.clone(),
-                size: f.size,
-                mtime: f.mtime,
-                duration_sec: 0,
-                tags: None,
-                read_error: None,
-            })
-            .collect();
-        on_batch(&metas)
-    });
+    let (stats, cancelled, _skipped) = walk_index_detailed(root, rules, threads, on_batch);
+    (stats, cancelled)
+}
+
+/// 同 `walk_index_with`，但把「跳过了什么、为什么」也带回来。
+///
+/// 以前跳过项只在内部计数里，命令行看不到；排查「每次遍历文件数都不一样」时
+/// 完全无从下手——实际上就是网络盘上 `read_dir` 偶发失败导致整目录被跳过。
+pub fn walk_index_detailed(
+    root: &Path,
+    rules: &ScanRules,
+    threads: Option<usize>,
+    mut on_batch: impl FnMut(&[ScanEntry]) -> bool,
+) -> (ScanStats, bool, Vec<(String, String)>) {
+    let w = walk_parallel(
+        root,
+        rules,
+        threads,
+        &mut |_| true,
+        &mut |batch: &[Found]| {
+            let metas: Vec<ScanEntry> = batch
+                .iter()
+                .map(|f| ScanEntry {
+                    rel_path: f.rel.clone(),
+                    path_key: f.key.clone(),
+                    size: f.size,
+                    mtime: f.mtime,
+                    duration_sec: 0,
+                    tags: None,
+                    read_error: None,
+                })
+                .collect();
+            on_batch(&metas)
+        },
+    );
     let stats = ScanStats {
         files: w.seen_files,
         dirs_processed: w.dirs_done,
         read_dir_ms: w.read_dir_ms,
+        skipped: w.skipped.len() as u64,
         ..Default::default()
     };
-    (stats, w.cancelled)
+    (stats, w.cancelled, w.skipped)
 }
 
 /// 流式扫描：遍历时每发现一批就把元数据交出去（不含标签），
@@ -279,10 +301,20 @@ struct WalkResult {
 
 /// 并行遍历的共享状态。
 struct WalkShared {
-    /// 待访问目录：(绝对路径, 相对路径)
-    dirs: Vec<(std::path::PathBuf, String)>,
+    /// 待访问目录：(绝对路径, 相对路径, 已重排次数)
+    ///
+    /// 网络盘上 `read_dir` 会因会话/句柄压力瞬时失败。失败就整目录跳过的话，
+    /// 文件会凭空消失（实测同一个库每次少 19~200 个）。改成排回队尾重试：
+    /// 错峰之后基本都能读成功。
+    dirs: Vec<(std::path::PathBuf, String, u32)>,
     /// 正在处理目录的 worker 数
     active: usize,
+    /// 已经彻底收尾（含交出尾批）的 worker 数。
+    ///
+    /// 主循环不能只看 `active == 0` 就退出：worker 是「先减 active、再交尾批」，
+    /// 中间那段空窗里主循环一旦醒来就会走人，尾批（每线程最多 63 个文件）再没人收。
+    /// 真实 NAS 上表现为同一个库连跑三次文件数都不同（114756 / 114848 / 114956）。
+    workers_done: usize,
     /// 已见文件数（进度用）
     seen: usize,
     cancelled: bool,
@@ -311,8 +343,9 @@ fn walk_parallel(
 
     let threads = scan_read_threads(threads_override);
     let shared = Mutex::new(WalkShared {
-        dirs: vec![(root.to_path_buf(), String::new())],
+        dirs: vec![(root.to_path_buf(), String::new(), 0)],
         active: 0,
+        workers_done: 0,
         seen: 0,
         cancelled: false,
         files: Vec::new(),
@@ -353,27 +386,60 @@ fn walk_parallel(
                                 guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
                             }
                         };
-                        let Some((dir, rel_base)) = job else {
+                        let Some((dir, rel_base, attempts)) = job else {
                             break 'work;
                         };
 
                         // —— 读目录 ——
                         let trace = std::env::var("MT_SCAN_TRACE_DIRS").is_ok();
                         let t_dir = std::time::Instant::now();
-                        let mut children: Vec<(std::path::PathBuf, String)> = Vec::new();
+                        let mut children: Vec<(std::path::PathBuf, String, u32)> = Vec::new();
                         let mut n_entries = 0usize;
-                        match std::fs::read_dir(&dir) {
+                        // SMB 上并发读目录会因会话/句柄压力瞬时失败。先就地重试一次，
+                        // 再失败就把目录排回队尾（错峰，等别的目录跑完资源就松了）；
+                        // 连续 4 轮都读不到才算真失败，记进 skipped 让人看得见。
+                        // 以前一次失败就静默整目录跳过：文件凭空消失，还查不出原因。
+                        let opened = {
+                            let mut result = std::fs::read_dir(&dir);
+                            if result.is_err() {
+                                std::thread::sleep(Duration::from_millis(50));
+                                result = std::fs::read_dir(&dir);
+                            }
+                            result
+                        };
+                        match opened {
                             Err(e) => {
-                                let rel = if rel_base.is_empty() {
-                                    dir.to_string_lossy()
-                                        .replace(std::path::MAIN_SEPARATOR, "/")
+                                if attempts < 4 {
+                                    // 排回队尾，等下一轮（顺带错峰）
+                                    std::thread::sleep(Duration::from_millis(
+                                        50 * u64::from(attempts + 1),
+                                    ));
+                                    children.push((dir.clone(), rel_base.clone(), attempts + 1));
                                 } else {
-                                    rel_base.clone()
-                                };
-                                local_skipped.push((rel, format!("目录不可读: {e}")));
+                                    let rel = if rel_base.is_empty() {
+                                        dir.to_string_lossy()
+                                            .replace(std::path::MAIN_SEPARATOR, "/")
+                                    } else {
+                                        rel_base.clone()
+                                    };
+                                    local_skipped.push((rel, format!("目录不可读: {e}")));
+                                }
                             }
                             Ok(entries) => {
-                                for entry in entries.flatten() {
+                                for entry in entries {
+                                    // 网络盘上单条目录项也可能读失败（SMB 瞬时错误）。
+                                    // 以前用 .flatten() 直接吞掉：文件既不计数也不进 skipped，
+                                    // 表现就是「每次遍历的文件数都少几个，且查不出原因」。
+                                    let entry = match entry {
+                                        Ok(e) => e,
+                                        Err(err) => {
+                                            local_skipped.push((
+                                                rel_base.clone(),
+                                                format!("目录项不可读: {err}"),
+                                            ));
+                                            continue;
+                                        }
+                                    };
                                     n_entries += 1;
                                     let name = entry.file_name();
                                     let child_rel = if rel_base.is_empty() {
@@ -404,7 +470,7 @@ fn walk_parallel(
                                             local_skipped.push((child_rel, "排除目录".into()));
                                             continue;
                                         }
-                                        children.push((entry.path(), child_rel));
+                                        children.push((entry.path(), child_rel, 0));
                                         continue;
                                     }
                                     if !ft.is_file() {
@@ -495,6 +561,8 @@ fn walk_parallel(
                     guard.files.append(&mut local_files);
                     guard.skipped.append(&mut local_skipped);
                     guard.seen += local_seen;
+                    // 尾批已经交出去了，这时才算「这个 worker 真的收尾」
+                    guard.workers_done += 1;
                     cv.notify_all();
                 })
                 .expect("spawn scan worker");
@@ -518,7 +586,13 @@ fn walk_parallel(
                 }
                 continue;
             }
-            if !guard.cancelled && guard.active == 0 && guard.dirs.is_empty() {
+            // 退出必须等「所有 worker 都交完尾批」：
+            // 只看 active==0 会在 worker 减完计数、还没 append 尾批的空窗里误判走人。
+            if !guard.cancelled
+                && guard.active == 0
+                && guard.dirs.is_empty()
+                && guard.workers_done >= threads
+            {
                 break;
             }
             let (g, _timeout) = cv
@@ -590,22 +664,28 @@ fn scan_inner(
     let rules = &walk_rules;
 
     // —— 阶段 1：并行遍历 ——
-    let walk = walk_parallel(root, rules, threads_override, on_walk, &mut |batch: &[Found]| {
-        // 元数据先交出去：调用方立刻入库，标签稍后补
-        let metas: Vec<ScanEntry> = batch
-            .iter()
-            .map(|f| ScanEntry {
-                rel_path: f.rel.clone(),
-                path_key: f.key.clone(),
-                size: f.size,
-                mtime: f.mtime,
-                duration_sec: 0,
-                tags: None,
-                read_error: None,
-            })
-            .collect();
-        on_meta(&metas)
-    });
+    let walk = walk_parallel(
+        root,
+        rules,
+        threads_override,
+        on_walk,
+        &mut |batch: &[Found]| {
+            // 元数据先交出去：调用方立刻入库，标签稍后补
+            let metas: Vec<ScanEntry> = batch
+                .iter()
+                .map(|f| ScanEntry {
+                    rel_path: f.rel.clone(),
+                    path_key: f.key.clone(),
+                    size: f.size,
+                    mtime: f.mtime,
+                    duration_sec: 0,
+                    tags: None,
+                    read_error: None,
+                })
+                .collect();
+            on_meta(&metas)
+        },
+    );
     let (found, skipped, files_seen, cancelled) =
         (walk.files, walk.skipped, walk.seen_files, walk.cancelled);
     let (dirs_done, read_dir_ms) = (walk.dirs_done, walk.read_dir_ms);
@@ -892,6 +972,52 @@ mod tests {
         }
         let max = *reports.iter().max().unwrap();
         assert!(max <= 200, "计数超过文件总数（重复计数）: {max} > 200");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 回归：并行遍历曾在 worker 交出尾批之前就退出，导致每线程最多 63 个文件丢失。
+    ///
+    /// 真实 NAS 上表现得很隐蔽——同一个库连续跑三次，文件数是
+    /// 114756 / 114848 / 114956（独立枚举恒为 114956）。丢的是「不到 64 个、
+    /// 还没触发流式 flush」的那一小撮，播放器里就是几个专辑永远扫不到。
+    #[test]
+    fn parallel_walk_never_loses_the_tail_batch() {
+        let dir = std::env::current_dir()
+            .unwrap()
+            .join("target/tmp-test/walk-tail");
+        let _ = std::fs::remove_dir_all(&dir);
+        // 40 个目录 × 15 个文件 = 600：每个目录的产出都凑不满 64，尾批只能等线程收尾时交
+        for d in 0..40 {
+            let sub = dir.join(format!("d{d:02}"));
+            std::fs::create_dir_all(&sub).unwrap();
+            for f in 0..15 {
+                std::fs::write(sub.join(format!("{f:02}.flac")), b"x").unwrap();
+            }
+        }
+
+        let mut counts: Vec<(u64, usize)> = Vec::new();
+        for _ in 0..25 {
+            let prev = HashMap::new();
+            let (entries, _skipped, stats, cancelled) = scan_streaming(
+                &dir,
+                &ScanRules::default(),
+                &prev,
+                |_b: &[ScanEntry]| true,
+                |_s| true,
+            );
+            assert!(!cancelled);
+            counts.push((stats.files, entries.len()));
+        }
+
+        let bad: Vec<_> = counts
+            .iter()
+            .filter(|(stat, got)| *stat != 600 || *got != 600)
+            .collect();
+        assert!(
+            bad.is_empty(),
+            "每次遍历都必须是 600 个文件（丢了尾批）：{counts:?}"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
