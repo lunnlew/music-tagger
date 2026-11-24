@@ -99,7 +99,10 @@ pub const SPECS: &[Spec] = &[
     Spec {
         key: "scrape.min_score",
         env: "MT_SCRAPE_MIN_SCORE",
-        default: "0.95",
+        // 实测 200 首抽样：AcoustID 命中 108 首，其中 ≥0.95 的 91 首、≥0.90 的 97 首。
+        // 0.95 会把 6 首已识别（且多为正确）的结果丢掉；这些提案本来就要人工确认，
+        // 不值得为了「更稳」牺牲 3% 的覆盖率。beets 对同一件事用的是 0.5。
+        default: "0.90",
         kind: Kind::Text,
         label: "指纹置信度阈值",
         group: "刮削",

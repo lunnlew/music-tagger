@@ -230,8 +230,26 @@ fn moov_in_head(bytes: &[u8]) -> bool {
 
 /// 估算「前 120 秒音频」大约占多少字节（含余量），并夹到安全区间。
 ///
-/// 时长取不到就没法估，返回 None（走整份拷贝）。
+/// 返回 `None` 表示**不要截断**——按格式区分，这是实测出来的：
+///
+/// | 格式 | 截断后 fpcalc 失败率 | 期望传输 |
+/// |---|---|---|
+/// | mp3 | **0%**（9 个样本） | 0.65×（省 35%） |
+/// | wav | 13%（15 个样本） | 0.78×（仍值得截） |
+/// | **flac** | **50%**（14 个样本） | **1.15×（反而更差）** |
+///
+/// flac/ape/wv 是带帧校验的格式，砍在帧中间会被解码器判为损坏；而每次失败都要
+/// 整份重拷一次（1.65×），所以对它们截断是负收益。mp3 逐帧流式解码，砍哪都不报错。
 fn head_bytes_for_fpclac(path: &Path, size: u64, duration_sec: Option<u32>) -> Option<u64> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if matches!(ext.as_str(), "flac" | "ape" | "wv" | "dff" | "dsf") {
+        return None;
+    }
+
     const FPCALC_SECONDS: u64 = 120;
     // 有总时长就按比例算（最准）：120 秒 + 15 秒余量，再留 15% 波动。
     // 实测 251 秒 / 25.7 MB 的 flac 估出 15.9 MB，正好是「指纹与整份一致」的最小安全点
@@ -247,11 +265,6 @@ fn head_bytes_for_fpclac(path: &Path, size: u64, duration_sec: Option<u32>) -> O
     }
 
     // 没有时长信息：按扩展名的典型码率兜底
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
     // 典型码率（kbps）：flac 实测约 1000（25.7MB/251s），mp3 按 320 封顶
     let kbps: u64 = match ext.as_str() {
         "flac" => 1100,
@@ -695,6 +708,27 @@ mod tests {
         assert_eq!(st.pending, 0);
         drop(conn);
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn truncation_only_for_formats_that_tolerate_it() {
+        // mp3 逐帧解码，砍哪都不报错 → 可以截断
+        let mp3 = Path::new("a.mp3");
+        let n = head_bytes_for_fpclac(mp3, 10 * 1024 * 1024, Some(240)).expect("mp3 应可截断");
+        assert!(n < 10 * 1024 * 1024, "mp3 应少于整份: {n}");
+
+        // flac 带帧校验，实测一半概率报错，失败还要整份重拷 → 不如不截
+        for ext in ["flac", "ape", "wv"] {
+            let p = Path::new("a.flac");
+            let with_ext = p.with_extension(ext);
+            assert!(
+                head_bytes_for_fpclac(&with_ext, 30 * 1024 * 1024, Some(240)).is_none(),
+                "{ext} 不应截断"
+            );
+        }
+
+        // 无时长也要能给出保守估计（mp3 走码率兜底）
+        assert!(head_bytes_for_fpclac(mp3, 10 * 1024 * 1024, None).is_some());
     }
 
     #[test]
