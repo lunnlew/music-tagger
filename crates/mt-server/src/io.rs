@@ -477,6 +477,8 @@ pub fn apply_import(
             continue;
         }
         let preq = PatchRequest {
+            // CSV 导入是用户显式给的值，不是机器推断 → 置信度 1.0
+            confidence: Some(1.0),
             track_id: track_id as i32,
             changes,
             source: ConfirmSourceDto::Import,

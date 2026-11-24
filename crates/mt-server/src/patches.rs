@@ -123,6 +123,139 @@ pub(crate) fn resolve_path(
     Some(base.join(rel))
 }
 
+/// 写入准入的判定结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Admission {
+    /// 允许写入这些字段
+    Allow,
+    /// 全部跳过，原因如 `locked:library`
+    Blocked(String),
+}
+
+/// 生效的自动化等级：请求声明的等级与全局设置**取小**。
+///
+/// 全局设置只能让自动化更保守，不能让它更激进——这样「新库默认 L0（演练）」
+/// 的意图不会被单个请求绕过。
+fn effective_automation_level(
+    conn: &Connection,
+    source: &mt_api::ConfirmSourceDto,
+) -> crate::policy::Level {
+    let requested = match source {
+        mt_api::ConfirmSourceDto::Policy { level } => *level,
+        _ => 1,
+    };
+    let global: u8 = pref_get(conn, "automation_level")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1);
+    let eff = requested.min(global).min(3);
+    match eff {
+        0 => crate::policy::Level::L0,
+        1 => crate::policy::Level::L1,
+        2 => crate::policy::Level::L2,
+        _ => crate::policy::Level::L3,
+    }
+}
+
+/// 写入准入闸门（SPEC-write-guard）。
+///
+/// 之前这里什么都不查：业务锁与分级自动化都只是「设置项」——
+/// `apply_patch` 是唯一写入路径，它不查，就等于没有保护。
+///
+/// 语义：
+/// - **用户显式给的值或显式操作**（改字段 / 用户提供的 CSV / 点回退）→ 全放行。
+///   锁与分级防的是「**机器推断**覆盖用户数据」，用户自己给的值不在此列。
+/// - **机器推断的结果**（Policy）→ 两道闸：
+///   ① 锁：命中就整首跳过，回报 `locked:<scope>`；
+///   ② 分级：`policy::decide` 逐字段判定，L0 一律不写，精度不够转建议。
+///
+/// 置信度：自动写入**必须**带 `confidence`。带不了就证明不了精度，
+/// 保守起见不写（宁可少写，不可乱写）。
+pub fn write_admission(
+    conn: &Connection,
+    track_id: i64,
+    source: &mt_api::ConfirmSourceDto,
+    confidence: Option<f32>,
+    effective_level: crate::policy::Level,
+) -> Admission {
+    if !matches!(source, mt_api::ConfirmSourceDto::Policy { .. }) {
+        return Admission::Allow;
+    }
+
+    // ① 锁：库级锁覆盖曲目级（locks::effective_locks 已实现继承）
+    if let Ok(locks) = crate::locks::effective_locks(conn, track_id, 0) {
+        if let Some(l) = locks.first() {
+            return Admission::Blocked(format!("locked:{}", l.scope.as_str()));
+        }
+    }
+
+    // ② 分级：L0 只读不写
+    if effective_level == crate::policy::Level::L0 {
+        return Admission::Blocked("policy:L0".to_string());
+    }
+
+    // 自动写入必须声明置信度
+    if confidence.is_none() {
+        return Admission::Blocked("no_confidence".to_string());
+    }
+
+    Admission::Allow
+}
+
+/// 目标字段当前是否为空（L1 只补空字段）。
+fn field_is_empty(field: &mt_core::Field, tags: &mt_core::TagSet) -> bool {
+    use mt_core::Field;
+    match field {
+        Field::Title => tags.title.is_none(),
+        Field::Artist => tags.artist.is_none(),
+        Field::AlbumArtist => tags.album_artist.is_none(),
+        Field::Album => tags.album.is_none(),
+        Field::TrackNo => tags.track_no.is_none(),
+        Field::DiscNo => tags.disc_no.is_none(),
+        Field::Year => tags.year.is_none(),
+        Field::Genre => tags.genre.is_none(),
+        Field::Composer => tags.composer.is_none(),
+        Field::Lyricist => tags.lyricist.is_none(),
+        Field::Comment => tags.comment.is_none(),
+        Field::Lyrics => tags.lyrics.is_none(),
+        Field::Extra(_) => false,
+    }
+}
+
+/// 逐字段的精度判定：只保留允许写的字段。
+///
+/// 返回 (保留的变更, 被跳过的字段+原因)。
+fn filter_by_policy(
+    changes: Vec<FieldChange>,
+    current: &mt_core::TagSet,
+    confidence: Option<f32>,
+    level: crate::policy::Level,
+) -> (Vec<FieldChange>, Vec<(String, String)>) {
+    let conf = confidence.unwrap_or(0.0);
+    let mut kept = Vec::with_capacity(changes.len());
+    let mut skipped = Vec::new();
+    for ch in changes {
+        let empty = field_is_empty(&ch.field, current);
+        let action = crate::policy::decide(&crate::policy::PolicyInput {
+            level,
+            confidence: conf,
+            field_empty: empty,
+            circuit: mt_core::CircuitState::Auto,
+            locked: false,
+            source_trust: 0.9,
+        });
+        match action {
+            crate::policy::Action::Write => kept.push(ch),
+            crate::policy::Action::Suggest => {
+                skipped.push((ch.field.key(), "low_confidence".to_string()));
+            }
+            crate::policy::Action::Blocked => {
+                skipped.push((ch.field.key(), format!("policy:{:?}", level)));
+            }
+        }
+    }
+    (kept, skipped)
+}
+
 /// 应用一次写请求。`data_dir` 用于 journal 与快照。
 pub fn apply_patch(
     conn: &Connection,
@@ -146,6 +279,7 @@ pub fn apply_patch(
             outcome: "noop".into(),
             version_id: None,
             fields: 0,
+            skipped: Vec::new(),
         });
     }
 
@@ -171,10 +305,91 @@ pub fn apply_patch(
             outcome: "noop".to_string(),
             version_id: None,
             fields: 0,
+            skipped: Vec::new(),
         });
     }
 
     let (source, actor) = source_of(&req.source);
+
+    // —— 写入准入闸门（SPEC-write-guard）——
+    // 机器推断的写回要先过锁与分级；用户显式给的值直接放行。
+    let effective_level = effective_automation_level(conn, &req.source);
+    match write_admission(
+        conn,
+        req.track_id as i64,
+        &req.source,
+        req.confidence,
+        effective_level,
+    ) {
+        Admission::Allow => {}
+        Admission::Blocked(reason) => {
+            // 全部跳过：文件不动、版本不记，但**原因要报出来**（不静默消失）
+            let skipped: Vec<mt_api::SkippedFieldDto> = req
+                .changes
+                .iter()
+                .map(|c| mt_api::SkippedFieldDto {
+                    field: c.field.clone(),
+                    reason: reason.clone(),
+                })
+                .collect();
+            tracing::info!(
+                track_id = req.track_id,
+                reason = %reason,
+                fields = skipped.len(),
+                "patch: 被准入闸门拦下，未写入"
+            );
+            return Ok(WriteResultDto {
+                track_id: req.track_id,
+                outcome: "skipped".to_string(),
+                version_id: None,
+                fields: 0,
+                skipped,
+            });
+        }
+    }
+
+    // 逐字段的精度判定：只保留允许写的字段
+    let (changes, skipped_fields) = if matches!(req.source, mt_api::ConfirmSourceDto::Policy { .. })
+    {
+        let current: mt_core::TagSet =
+            mt_db::repo::current_tags(conn, mt_core::TrackId(req.track_id as i64))
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+        filter_by_policy(patch.changes, &current, req.confidence, effective_level)
+    } else {
+        (patch.changes, Vec::new())
+    };
+    let skipped: Vec<mt_api::SkippedFieldDto> = skipped_fields
+        .into_iter()
+        .map(|(field, reason)| mt_api::SkippedFieldDto { field, reason })
+        .collect();
+    if changes.is_empty() {
+        // 全被跳过：没有可写的字段
+        if !skipped.is_empty() {
+            tracing::info!(
+                track_id = req.track_id,
+                skipped = skipped.len(),
+                "patch: 所有字段都被分级/精度拦下，未写入"
+            );
+            return Ok(WriteResultDto {
+                track_id: req.track_id,
+                outcome: "skipped".to_string(),
+                version_id: None,
+                fields: 0,
+                skipped,
+            });
+        }
+        return Ok(WriteResultDto {
+            track_id: req.track_id,
+            outcome: "noop".to_string(),
+            version_id: None,
+            fields: 0,
+            skipped: Vec::new(),
+        });
+    }
+    let patch = TagPatch { changes };
+
     let confirmed = ConfirmedPatch::new(patch, source);
 
     let jdir = data_dir.join("journal");
@@ -200,6 +415,7 @@ pub fn apply_patch(
             outcome: "noop".to_string(),
             version_id: None,
             fields: 0,
+            skipped: Vec::new(),
         },
         mt_tagger::write::WriteOutcome::Written { fields } => {
             // 写后回读，版本记录以文件真实状态为准
@@ -246,6 +462,7 @@ pub fn apply_patch(
                 outcome: "written".to_string(),
                 version_id: Some(version_id as i32),
                 fields: fields as u32,
+                skipped: Vec::new(),
             }
         }
     };

@@ -1507,7 +1507,7 @@ async fn api_scrape_apply_all(State(st): State<AppState>) -> Response {
         let mut failed_items = 0i64;
         loop {
             // 暂停/取消：读 job 状态
-            let (status, keys): (String, Vec<(i64, String)>) = {
+            let (status, keys): (String, Vec<(i64, String, f64)>) = {
                 let Ok(conn) = db.lock() else { break };
                 let st = conn
                     .query_row(
@@ -1519,12 +1519,18 @@ async fn api_scrape_apply_all(State(st): State<AppState>) -> Response {
                 let mut list = Vec::new();
                 if st == "running"
                     && let Ok(mut stmt) = conn.prepare(
-                        "SELECT track_id, payload FROM scrape_proposal
+                        // 带上 score：分级门控（L1 只补空、L2 精度门控）按它判定
+                        "SELECT track_id, payload, score FROM scrape_proposal
                          WHERE status = 'pending' AND payload IS NOT NULL
                          ORDER BY score DESC LIMIT 1",
                     )
-                    && let Ok(rows) =
-                        stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+                    && let Ok(rows) = stmt.query_map([], |r| {
+                        Ok((
+                            r.get::<_, i64>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, f64>(2)?,
+                        ))
+                    })
                 {
                     list = rows.filter_map(Result::ok).collect();
                 }
@@ -1534,7 +1540,7 @@ async fn api_scrape_apply_all(State(st): State<AppState>) -> Response {
                 tracing::info!(job_id, status = %status, "scrape-apply stopped");
                 break;
             }
-            let Some((track_id, value)) = keys.into_iter().next() else {
+            let Some((track_id, value, score)) = keys.into_iter().next() else {
                 // 队列跑空：只有全部成功才算完成，有失败就如实标记 failed
                 let Ok(conn) = db.lock() else { break };
                 let final_status = if failed_items > 0 { "failed" } else { "done" };
@@ -1609,8 +1615,13 @@ async fn api_scrape_apply_all(State(st): State<AppState>) -> Response {
                 let req = mt_api::PatchRequest {
                     track_id: track_id as i32,
                     changes,
-                    source: mt_api::ConfirmSourceDto::User,
+                    // 自动写回：**不能冒充手动**。这里原来是
+                    // ConfirmSourceDto::User，于是写回绕过了分级与锁
+                    // （准入闸门按 source 区分手动/自动，见 SPEC-write-guard）。
+                    source: mt_api::ConfirmSourceDto::Policy { level: 1 },
                     request_id: Some(format!("scrape-all-{track_id}")),
+                    // 置信度 = 匹配分数。分级门控（L1 只补空、L2 精度门控）按它判定
+                    confidence: Some(score as f32),
                 };
                 patches::apply_patch(&conn, &data_dir, music_dir.as_deref(), &req)
             };
@@ -4044,6 +4055,7 @@ async fn api_revert_track(
             .collect(),
         source: mt_api::ConfirmSourceDto::User,
         request_id: Some(format!("revert-{id}-{version_id}")),
+        confidence: None,
     };
     match patches::apply_patch(&conn, &st.data_dir, st.music_dir.as_deref(), &req) {
         Ok(dto) => Json(dto).into_response(),

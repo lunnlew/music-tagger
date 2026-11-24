@@ -74,15 +74,35 @@ pub struct PatchRequest {
     pub source: ConfirmSourceDto,
     /// 幂等键：重放同一请求不会重复写入
     pub request_id: Option<String>,
+    /// 自动写入时的置信度（0–1）。
+    ///
+    /// 分级自动化（L1 只补空 / L2 精度门控）按它判断能不能写。
+    /// **自动写入必须带上**：没有置信度就无法证明精度，自动流程一律不写。
+    /// 手动写入（`ConfirmSourceDto::User`）不需要——它绕过分级。
+    #[serde(default)]
+    pub confidence: Option<f32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct WriteResultDto {
     pub track_id: i32,
-    /// noop | written
+    /// noop | written | skipped
     pub outcome: String,
     pub version_id: Option<i32>,
     pub fields: u32,
+    /// 被跳过的字段与原因（被锁 / 精度不足 / 分级不允许）。
+    /// 不静默消失——设计 §20.6 要求跳过原因出现在报告里。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<SkippedFieldDto>,
+}
+
+/// 一个被跳过的字段。
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct SkippedFieldDto {
+    /// 字段名（`title` / `album_artist` …）
+    pub field: String,
+    /// 原因：`locked:<scope>`（被锁）、`policy:<level>`（分级不允许）、`low_confidence`
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
