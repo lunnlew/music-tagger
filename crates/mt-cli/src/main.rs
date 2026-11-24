@@ -56,6 +56,12 @@ enum Cmd {
         /// 置信度低于此值的不算「可采纳」
         #[arg(long, default_value_t = 0.6)]
         min_confidence: f32,
+        /// 输出 JSON（每条样本一行，便于拿真实库做规则回归）
+        #[arg(long)]
+        json: bool,
+        /// 不读标签，只按路径推断（网络盘上快得多，用来跑规则）
+        #[arg(long)]
+        no_read: bool,
     },
 
     /// 跑金标门禁（等价 mt-eval gate）
@@ -261,6 +267,8 @@ fn main() -> anyhow::Result<()> {
             dir,
             sample,
             min_confidence,
+            json,
+            no_read,
         } => {
             // 只读预览：抽样读标签 → 没标签的用路径推断 → 报告会变成什么样
             let root = std::path::PathBuf::from(&dir);
@@ -301,7 +309,12 @@ fn main() -> anyhow::Result<()> {
                     .unwrap_or(path)
                     .to_string_lossy()
                     .replace('\\', "/");
-                let read = mt_tagger::read_head_tail(path);
+                // --no-read：不碰文件，只跑推断规则（网络盘上快几十倍）
+                let read = if no_read {
+                    Err(mt_tagger::ReadError::NoTag)
+                } else {
+                    mt_tagger::read_head_tail(path)
+                };
                 let has_tags = match &read {
                     Ok(r) => {
                         let t = &r.tags;
@@ -331,11 +344,35 @@ fn main() -> anyhow::Result<()> {
                     "{} → title={:?} artist={:?} album={:?} track={:?} year={:?} conf={:.2}",
                     rel, t.title, t.artist, t.album, t.track_no, t.year, inf.confidence
                 );
+                if json {
+                    let rec = serde_json::json!({
+                        "rel": rel,
+                        "has_tags": false,
+                        "title": t.title,
+                        "artist": t.artist,
+                        "album": t.album,
+                        "track_no": t.track_no,
+                        "year": t.year,
+                        "comment": t.comment,
+                        "confidence": inf.confidence,
+                        "adoptable": ok,
+                        "fields": inf.fields,
+                    });
+                    println!("{rec}");
+                }
                 if ok && examples.len() < 8 {
                     examples.push(line);
                 } else if !ok && weak_examples.len() < 3 {
                     weak_examples.push(line);
                 }
+            }
+
+            if json {
+                eprintln!(
+                    "抽样 {}（有标签 {with_tags} / 无标签 {no_tags}，可采纳 {adoptable}）",
+                    picked.len()
+                );
+                return Ok(());
             }
 
             println!("抽样 {} 个音频（候选池 {}）", picked.len(), audio.len());

@@ -95,6 +95,27 @@ pub fn from_rel_path(rel: &str) -> Inferred {
     tags.title = Some(title_clean.to_string());
     conf.push(("title", title_conf));
 
+    // —— 2b) 合作艺人 `feat. XXX` / `prod.by XXX` → 挪到注释 ——
+    // 真实库里的写法五花八门：`冰feat.魏彤德莱`、`Faith _feat. Laura White_`、
+    // `Cry For Me (feat. Ami)`。留在标题里会让人搜「冰」搜不到。
+    if let Some(feat) = split_feat(tags.title.as_deref().unwrap_or("")) {
+        tags.title = Some(feat.0);
+        if tags.comment.is_none() {
+            tags.comment = Some(feat.1);
+            conf.push(("comment", 0.55));
+        }
+    }
+
+    // —— 2c) 标题两端的残留分隔符（`_` `-` 空格）——
+    if let Some(t) = tags.title.take() {
+        let t = t
+            .trim()
+            .trim_matches(['_', '-', ' ', '.'])
+            .trim()
+            .to_string();
+        tags.title = if t.is_empty() { None } else { Some(t) };
+    }
+
     // —— 3) 副标题 `-《…》` / `(Live)` 之类，单独放 comment ——
     if let Some((main, sub)) = split_subtitle(tags.title.as_deref().unwrap_or("")) {
         tags.title = Some(main);
@@ -211,6 +232,12 @@ fn looks_like_id(stem: &str) -> bool {
     let digits = chars.iter().filter(|c| c.is_ascii_digit()).count();
     let letters = chars.iter().filter(|c| c.is_alphabetic()).count();
 
+    // 十六进制哈希（32/40 位，如 0a914ad0b8985d99e2b8a5a298b9c274.mp3）
+    let hex_like = chars.len() >= 16 && chars.iter().all(|c| c.is_ascii_hexdigit());
+    if hex_like && chars.len().is_multiple_of(8) {
+        return true;
+    }
+
     // 连续 10 位以上数字 = 雪花 ID / 时间戳（`1754827482118493005_video`）
     let mut run = 0usize;
     let mut max_run = 0usize;
@@ -227,6 +254,44 @@ fn looks_like_id(stem: &str) -> bool {
     }
     // 六成以上是数字、字母不超过 3 个 → 也当成 ID
     digits * 10 >= chars.len() * 6 && letters <= 3
+}
+
+/// 把「合作艺人」从标题里摘出来：`冰feat.魏彤德莱` → ("冰", "feat.魏彤德莱")
+///
+/// 只在标题中段（不是开头）出现时才拆，避免把 `Feat. 某某` 这种本来就叫这名的
+/// 曲目拆成空标题。
+fn split_feat(title: &str) -> Option<(String, String)> {
+    let lower = title.to_lowercase();
+    const MARKERS: &[&str] = &[
+        "feat.",
+        "feat ",
+        "featuring",
+        "prod.by",
+        "prod. by",
+        "(with ",
+        "（with ",
+    ];
+    let mut best: Option<usize> = None;
+    for m in MARKERS {
+        if let Some(i) = lower.find(m)
+            && i > 0
+        {
+            best = Some(best.map_or(i, |b: usize| b.min(i)));
+        }
+    }
+    let i = best?;
+    let main = title[..i]
+        .trim()
+        .trim_matches(['_', '-', ' ', '(', '（'])
+        .trim();
+    let feat = title[i..]
+        .trim()
+        .trim_matches(['_', '-', ' ', '(', '（', ')', '）'])
+        .trim();
+    if main.is_empty() || feat.is_empty() {
+        return None;
+    }
+    Some((main.to_string(), feat.to_string()))
 }
 
 /// 拆「艺术家 - 标题」。宁可返回整体标题，也不瞎拆。
@@ -482,6 +547,33 @@ mod tests {
         assert!(inf.tags.title.is_none(), "ID 型文件名不该当标题");
         assert_eq!(inf.confidence, 0.0);
         assert!(inf.fields.is_empty());
+    }
+
+    #[test]
+    fn feat_goes_to_comment() {
+        // 真实库里的几种写法
+        let a = t("S1NK_魏彤德莱 - 冰feat.魏彤德莱.mp3");
+        assert_eq!(a.title.as_deref(), Some("冰"));
+        assert_eq!(a.comment.as_deref(), Some("feat.魏彤德莱"));
+        assert_eq!(a.artist.as_deref(), Some("S1NK_魏彤德莱"));
+
+        let b = t("ChiliChill - 山遥路远 _Feat 乐正绫_.flac");
+        assert_eq!(b.title.as_deref(), Some("山遥路远"));
+        assert_eq!(b.comment.as_deref(), Some("Feat 乐正绫"));
+    }
+
+    #[test]
+    fn hash_like_filenames_are_not_inferred() {
+        let inf = from_rel_path("0a914ad0b8985d99e2b8a5a298b9c274.mp3");
+        assert!(inf.tags.title.is_none(), "32 位十六进制哈希不是歌名");
+        assert_eq!(inf.confidence, 0.0);
+    }
+
+    #[test]
+    fn trailing_separators_are_trimmed() {
+        let tags = t("Ariel _ie - 剪辑20250915_上午212_1_.mp3");
+        assert_eq!(tags.title.as_deref(), Some("剪辑20250915_上午212_1"));
+        assert!(!tags.title.unwrap().ends_with('_'));
     }
 
     #[test]
