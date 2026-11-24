@@ -478,12 +478,52 @@ export interface SourceInfo {
   kind: string;
   trust: number;
   enabled: boolean;
+  /** 每源独立代理：空/未填 = 直连；`http://host:port` = 走该代理；`direct` = 显式直连 */
+  proxy?: string | null;
 }
 
 export const sourcesApi = {
   get: () => api<SourceInfo[]>("/api/sources"),
   put: (sources: SourceInfo[]) =>
     api<{ ok: boolean }>("/api/sources", { method: "PUT", body: JSON.stringify({ sources }) }),
+};
+
+/** 一条配置项（界面配置 > 环境变量 > 默认）。 */
+export interface ConfigItem {
+  key: string;
+  env: string;
+  label: string;
+  group: string;
+  kind: "bool" | "int" | "text";
+  value: string;
+  /** ui = 界面设置的；env = 环境变量；default = 代码默认值 */
+  from: "ui" | "env" | "default";
+  restart_required: boolean;
+}
+
+export const configApi = {
+  list: () => api<{ items: ConfigItem[] }>("/api/config"),
+  set: (key: string, value: string | null) =>
+    api<{ ok: boolean; value: string; from: string; restart_required: boolean }>("/api/config", {
+      method: "PUT",
+      body: JSON.stringify({ key, value }),
+    }),
+};
+
+export interface ProxyItem {
+  id: string;
+  name: string;
+  /** 空 = 未配置（直连或环境变量兜底） */
+  proxy: string | null;
+}
+
+export const proxyApi = {
+  list: () => api<{ items: ProxyItem[] }>("/api/proxy"),
+  set: (id: string, proxy: string | null) =>
+    api<{ ok: boolean; proxy: string | null }>("/api/proxy", {
+      method: "PUT",
+      body: JSON.stringify({ id, proxy }),
+    }),
 };
 
 export interface MatchCand {

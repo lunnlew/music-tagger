@@ -20,6 +20,11 @@ const ITEMS: [string, string, ReactNode][] = [
     <><circle cx="12" cy="12" r="8" /><path d="M4 12h16M12 4a14 14 0 0 1 0 16M12 4a14 14 0 0 0 0 16" /></>,
   ],
   [
+    "tuning",
+    "调优",
+    <><path d="M12 3v18M3 12h18" /><circle cx="12" cy="12" r="3" /></>,
+  ],
+  [
     "library",
     "库与根",
     <><path d="M4 19V6a2 2 0 0 1 2-2h9l5 5v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z" /></>,
@@ -31,7 +36,7 @@ const ITEMS: [string, string, ReactNode][] = [
   ],
 ];
 
-type Active = "general" | "automation" | "sources" | "library";
+type Active = "general" | "automation" | "sources" | "tuning" | "library";
 
 /** 设置页共用壳：appbar + snav 侧栏 + 主表单 + 可选右栏（照 design/settings-*.html）。 */
 export function SettingsShell({

@@ -846,3 +846,26 @@
 .tag-ext-v { flex: 0 1 auto; min-width: 0; max-width: 62%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tag-ext-badge { flex: none; font-size: 10px; padding: 0 6px; border-radius: var(--r-full); background: var(--surface-2); color: var(--text); opacity: 0.75; }
 .tag-ext-unknown { opacity: 0.45; }
+
+/* 设置页：每源代理 + 运行参数 */
+.settings-section { margin-bottom: 18px; }
+.settings-section h2 { font-size: var(--t-md); margin: 0 0 4px; }
+.cfg-list { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+.cfg-row { display: flex; align-items: center; gap: 8px; font-size: var(--t-sm); }
+.cfg-k { flex: none; width: 132px; color: var(--text); }
+.cfg-src {
+  flex: none;
+  font-size: 10px;
+  padding: 0 6px;
+  border-radius: var(--r-full);
+  background: var(--surface-2);
+  color: var(--muted);
+}
+.cfg-restart {
+  flex: none;
+  font-size: 10px;
+  padding: 0 6px;
+  border-radius: var(--r-full);
+  background: var(--warn-bg, var(--surface-2));
+  color: var(--warn, var(--muted));
+}

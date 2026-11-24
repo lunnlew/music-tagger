@@ -37,13 +37,26 @@ export type PatchRequest = { track_id: number, changes: Array<FieldChangeDto>, s
 /**
  * 幂等键：重放同一请求不会重复写入
  */
-request_id: string | null, };
+request_id: string | null, 
+/**
+ * 自动写入时的置信度（0–1）。
+ *
+ * 分级自动化（L1 只补空 / L2 精度门控）按它判断能不能写。
+ * **自动写入必须带上**：没有置信度就无法证明精度，自动流程一律不写。
+ * 手动写入（`ConfirmSourceDto::User`）不需要——它绕过分级。
+ */
+confidence: number | null, };
 
 export type WriteResultDto = { track_id: number, 
 /**
- * noop | written
+ * noop | written | skipped
  */
-outcome: string, version_id: number | null, fields: number, };
+outcome: string, version_id: number | null, fields: number, 
+/**
+ * 被跳过的字段与原因（被锁 / 精度不足 / 分级不允许）。
+ * 不静默消失——设计 §20.6 要求跳过原因出现在报告里。
+ */
+skipped: Array<SkippedFieldDto>, };
 
 export type TrackMetaDto = { title: string | null, artist: string | null, album: string | null, duration_sec: number, track_no: number | null, year: number | null, source_trust: number, };
 

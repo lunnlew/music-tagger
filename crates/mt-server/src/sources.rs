@@ -9,9 +9,6 @@ pub struct SourceInfo {
     pub kind: String,
     pub trust: f64,
     pub enabled: bool,
-    /// None/空 = 直连；`http://host:port` = 走该代理；`direct` = 显式直连
-    #[serde(default)]
-    pub proxy: Option<String>,
 }
 
 pub fn defaults() -> Vec<SourceInfo> {
@@ -22,7 +19,6 @@ pub fn defaults() -> Vec<SourceInfo> {
             kind: "api".into(),
             trust: 0.65,
             enabled: true,
-            proxy: None,
         },
         SourceInfo {
             id: "nfo".into(),
@@ -30,7 +26,6 @@ pub fn defaults() -> Vec<SourceInfo> {
             kind: "file".into(),
             trust: 0.95,
             enabled: true,
-            proxy: None,
         },
     ]
 }
@@ -57,21 +52,6 @@ pub fn save(conn: &Connection, list: &[SourceInfo]) -> rusqlite::Result<()> {
         params![KEY, json],
     )?;
     Ok(())
-}
-
-/// 把界面里保存的代理配置注入运行时（每源独立）。
-pub fn apply_proxy(list: &[SourceInfo]) {
-    let map: std::collections::HashMap<String, String> = list
-        .iter()
-        .filter_map(|s| {
-            s.proxy
-                .as_deref()
-                .map(str::trim)
-                .filter(|v| !v.is_empty())
-                .map(|v| (s.id.clone(), v.to_string()))
-        })
-        .collect();
-    mt_sources::proxy::set_overrides(map);
 }
 
 #[cfg(test)]

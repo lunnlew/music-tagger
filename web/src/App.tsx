@@ -17,6 +17,7 @@ import { SettingsGeneralPage } from "./features/settings/SettingsGeneralPage";
 import { SettingsAutomationPage } from "./features/settings/SettingsAutomationPage";
 import { LogsPage } from "./features/logs/LogsPage";
 import { SettingsSourcesPage } from "./features/settings/SettingsSourcesPage";
+import { SettingsTuningPage } from "./features/settings/SettingsTuningPage";
 import { SettingsLibraryPage } from "./features/settings/SettingsLibraryPage";
 import { PluginDetailPage } from "./features/plugins/PluginDetailPage";
 import { TrackPage } from "./features/track/TrackPage";
@@ -50,6 +51,7 @@ export function App() {
       <Route path="/settings-automation" element={<SettingsAutomationPage />} />
       <Route path="/logs" element={<LogsPage />} />
       <Route path="/settings-sources" element={<SettingsSourcesPage />} />
+      <Route path="/settings-tuning" element={<SettingsTuningPage />} />
       <Route path="/settings-library" element={<SettingsLibraryPage />} />
       {routes
         .filter((r) => !["/library", "/login", "/onboarding", "/match", "/encoding", "/organize", "/history", "/jobs", "/import", "/import/map", "/export", "/trash", "/track/1", "/track/1", "/plugins/x", "/settings", "/settings-automation", "/settings-sources", "/settings-library", "/logs"].includes(r.path))
