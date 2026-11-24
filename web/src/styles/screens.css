@@ -838,3 +838,11 @@
 .job-scope-input { flex: 1; min-width: 0; height: 22px; padding: 0 6px; font-size: 11px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--surface); color: var(--text); }
 .job-scope-btn { border: 0; background: transparent; color: var(--primary-deep); font: inherit; font-size: 10px; cursor: pointer; padding: 2px 4px; }
 .job-scope-btn:hover { text-decoration: underline; }
+
+/* 检查器：扩展字段 + 来源徽章（tag-ext- 前缀，避开已有 .field-row） */
+.tag-ext { padding: 0 12px 8px; display: flex; flex-direction: column; gap: 3px; }
+.tag-ext-row { display: flex; align-items: baseline; gap: 8px; font-size: 11px; line-height: 18px; }
+.tag-ext-k { flex: none; width: 68px; color: var(--muted); }
+.tag-ext-v { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tag-ext-badge { flex: none; font-size: 10px; padding: 0 6px; border-radius: var(--r-full); background: var(--surface-2); color: var(--text); opacity: 0.75; }
+.tag-ext-unknown { opacity: 0.45; }

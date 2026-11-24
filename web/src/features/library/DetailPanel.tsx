@@ -202,25 +202,25 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
             {t("这位曲目还没有扩展字段（厂牌 / ISRC / 调号等）。刮削命中后会显示在这里。")}
           </div>
         ) : (
-          <div className="field-list">
+          <div className="tag-ext">
             {extNonEmpty.map(([k, label, v]) => {
               const src = srcMap.get(k);
               return (
-                <div className="field-row" key={k}>
-                  <span className="field-k">{t(label)}</span>
-                  <span className="field-v" title={v}>
+                <div className="tag-ext-row" key={k}>
+                  <span className="tag-ext-k">{t(label)}</span>
+                  <span className="tag-ext-v" title={v}>
                     {v}
                   </span>
                   {src ? (
                     <span
-                      className="src-badge"
+                      className="tag-ext-badge"
                       title={`${src.source} · ${src.confidence === null ? "—" : (src.confidence * 100).toFixed(0) + "%"} · ${new Date(src.updated_at * 1000).toLocaleString()}`}
                     >
                       {src.source}
                       {src.confidence !== null ? ` ${(src.confidence * 100).toFixed(0)}%` : ""}
                     </span>
                   ) : (
-                    <span className="src-badge src-unknown">—</span>
+                    <span className="tag-ext-badge tag-ext-unknown">—</span>
                   )}
                 </div>
               );
