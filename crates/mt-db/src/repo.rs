@@ -42,6 +42,110 @@ pub fn tags_json(tags: &TagSet) -> Result<String, RepoError> {
     Ok(serde_json::to_string(tags)?)
 }
 
+/// 写一行 tag（含 M19 扩展字段）。repo 与 scanim 共用，避免两处 SQL 漂移。
+pub fn upsert_tag_row(
+    conn: &Connection,
+    track_id: i64,
+    tags: &TagSet,
+    extras: &str,
+    hash: &str,
+) -> rusqlite::Result<()> {
+    let genres = serde_json::to_string(&tags.genres).unwrap_or_else(|_| "[]".into());
+    let ext_ids = serde_json::to_string(&tags.external_ids).unwrap_or_else(|_| "{}".into());
+    conn.execute(
+        "INSERT INTO tag (
+            track_id, title, artist, album_artist, album, track_no, disc_no, year,
+            genre, composer, lyricist, comment, lyrics,
+            label, catalog_no, barcode, isrc, language, script, media, bpm, initial_key,
+            disc_total, track_total, release_date, release_country, genres_json,
+            external_ids_json, extras_json, tags_hash, updated_at
+         ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,
+                   ?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30, unixepoch())
+         ON CONFLICT(track_id) DO UPDATE SET
+            title=excluded.title, artist=excluded.artist, album_artist=excluded.album_artist,
+            album=excluded.album, track_no=excluded.track_no, disc_no=excluded.disc_no,
+            year=excluded.year, genre=excluded.genre, composer=excluded.composer,
+            lyricist=excluded.lyricist, comment=excluded.comment, lyrics=excluded.lyrics,
+            label=excluded.label, catalog_no=excluded.catalog_no, barcode=excluded.barcode,
+            isrc=excluded.isrc, language=excluded.language, script=excluded.script,
+            media=excluded.media, bpm=excluded.bpm, initial_key=excluded.initial_key,
+            disc_total=excluded.disc_total, track_total=excluded.track_total,
+            release_date=excluded.release_date, release_country=excluded.release_country,
+            genres_json=excluded.genres_json, external_ids_json=excluded.external_ids_json,
+            extras_json=excluded.extras_json, tags_hash=excluded.tags_hash,
+            updated_at=unixepoch()",
+        params![
+            track_id,
+            tags.title,
+            tags.artist,
+            tags.album_artist,
+            tags.album,
+            tags.track_no,
+            tags.disc_no,
+            tags.year,
+            tags.genre,
+            tags.composer,
+            tags.lyricist,
+            tags.comment,
+            tags.lyrics,
+            tags.label,
+            tags.catalog_no,
+            tags.barcode,
+            tags.isrc,
+            tags.language,
+            tags.script,
+            tags.media,
+            tags.bpm,
+            tags.initial_key,
+            tags.disc_total,
+            tags.track_total,
+            tags.release_date,
+            tags.release_country,
+            genres,
+            ext_ids,
+            extras,
+            hash
+        ],
+    )?;
+    Ok(())
+}
+
+/// 记录「某个字段的值来自哪个源、置信度多少」。
+/// 这是刮削管理的基础：冲突时能说清每个值的出处，而不是谁后写谁覆盖。
+pub fn record_field_source(
+    conn: &Connection,
+    track_id: i64,
+    field: &str,
+    source: &str,
+    confidence: f64,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO tag_field_source (track_id, field, source, confidence, updated_at)
+         VALUES (?1, ?2, ?3, ?4, unixepoch())
+         ON CONFLICT(track_id, field) DO UPDATE SET
+           source = excluded.source,
+           confidence = excluded.confidence,
+           updated_at = unixepoch()",
+        params![track_id, field, source, confidence],
+    )?;
+    Ok(())
+}
+
+/// 字段来源一行：(field, source, confidence, updated_at)
+pub type FieldSourceRow = (String, String, Option<f64>, i64);
+
+/// 读某首曲目的字段来源：field → (source, confidence, updated_at)。
+pub fn field_sources(conn: &Connection, track_id: i64) -> rusqlite::Result<Vec<FieldSourceRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT field, source, confidence, updated_at FROM tag_field_source
+         WHERE track_id = ?1 ORDER BY field",
+    )?;
+    let rows = stmt.query_map(params![track_id], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+    })?;
+    rows.collect()
+}
+
 pub fn tags_hash(tags: &TagSet) -> Result<String, RepoError> {
     Ok(stable_hash(&tags_json(tags)?))
 }
@@ -71,36 +175,7 @@ pub fn save_version(
     let extras = serde_json::to_string(&tags.extras)?;
     let tx = conn.unchecked_transaction()?;
 
-    tx.execute(
-        "INSERT INTO tag (
-            track_id, title, artist, album_artist, album, track_no, disc_no, year,
-            genre, composer, lyricist, comment, lyrics, extras_json, tags_hash, updated_at
-         ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15, unixepoch())
-         ON CONFLICT(track_id) DO UPDATE SET
-            title=excluded.title, artist=excluded.artist, album_artist=excluded.album_artist,
-            album=excluded.album, track_no=excluded.track_no, disc_no=excluded.disc_no,
-            year=excluded.year, genre=excluded.genre, composer=excluded.composer,
-            lyricist=excluded.lyricist, comment=excluded.comment, lyrics=excluded.lyrics,
-            extras_json=excluded.extras_json, tags_hash=excluded.tags_hash,
-            updated_at=excluded.updated_at",
-        params![
-            track_id.get(),
-            tags.title,
-            tags.artist,
-            tags.album_artist,
-            tags.album,
-            tags.track_no,
-            tags.disc_no,
-            tags.year,
-            tags.genre,
-            tags.composer,
-            tags.lyricist,
-            tags.comment,
-            tags.lyrics,
-            extras,
-            hash
-        ],
-    )?;
+    upsert_tag_row(&tx, track_id.get(), tags, &extras, &hash)?;
 
     tx.execute(
         "INSERT INTO tag_version (track_id, commit_id, tags_hash, tags_json)

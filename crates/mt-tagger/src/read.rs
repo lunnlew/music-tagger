@@ -194,6 +194,37 @@ mod tests {
         t
     }
 
+    /// 两条读路径必须给出**同样的结果**：
+    /// - `read_open`：把已打开的句柄交给 lofty，lofty 在句柄上做几十次小随机 seek
+    /// - `read_bytes`：一次性顺序读入内存再从 Cursor 解析
+    ///
+    /// 网络盘（SMB）上前者每个 seek 都是一次网络往返（实测单文件 11 秒），
+    /// 后者一次顺序传输（实测 0.2 秒）。所以扫描应当走后者——
+    /// 这个测试就是它的安全网：两侧标签/时长/格式必须完全一致。
+    #[test]
+    fn read_bytes_matches_read_open_on_fixtures() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/audio");
+        let mut checked = 0;
+        for name in ["alpha01.flac", "beta01.mp3", "gamma01.m4a"] {
+            let path = dir.join(name);
+            if !path.exists() {
+                continue;
+            }
+            let via_bytes = read_bytes(std::fs::read(&path).unwrap()).unwrap();
+            let file = std::fs::File::open(&path).unwrap();
+            let (via_open, size, _mtime) = read_open(file).unwrap();
+            assert_eq!(via_open.tags, via_bytes.tags, "{name} 标签不一致");
+            assert_eq!(
+                via_open.duration_sec, via_bytes.duration_sec,
+                "{name} 时长不一致"
+            );
+            assert_eq!(via_open.format, via_bytes.format, "{name} 格式不一致");
+            assert!(size > 0, "{name} 大小应从同一句柄拿到");
+            checked += 1;
+        }
+        assert!(checked >= 2, "至少验证两个 fixture（实际 {checked}）");
+    }
+
     #[test]
     fn maps_common_fields() {
         let tag = tag_with(vec![
@@ -269,6 +300,9 @@ mod tests {
         assert_eq!(set.track_total, Some(12));
         assert_eq!(set.release_date.as_deref(), Some("2008-10-15"));
         // extras 里也保留规范名，便于未建列时先落库
-        assert_eq!(set.extras.get("label").map(String::as_str), Some("摩登天空"));
+        assert_eq!(
+            set.extras.get("label").map(String::as_str),
+            Some("摩登天空")
+        );
     }
 }

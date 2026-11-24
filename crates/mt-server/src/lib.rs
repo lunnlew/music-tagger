@@ -3764,6 +3764,32 @@ fn slim_tags_json(tags: &mt_core::TagSet) -> serde_json::Value {
     val
 }
 
+/// 某首曲目的字段来源：每个字段的值来自哪个源、置信度多少。
+/// 刮削管理的基础数据——冲突时能说清每个值的出处。
+async fn api_track_field_sources(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<i64>,
+) -> Response {
+    let Some(conn) = st.read_conn() else {
+        return api_err(StatusCode::SERVICE_UNAVAILABLE, 1, "数据库暂时不可用");
+    };
+    match mt_db::repo::field_sources(&conn, id) {
+        Ok(rows) => {
+            let items: Vec<serde_json::Value> = rows
+                .into_iter()
+                .map(|(field, source, confidence, updated_at)| {
+                    serde_json::json!({
+                        "field": field, "source": source,
+                        "confidence": confidence, "updated_at": updated_at
+                    })
+                })
+                .collect();
+            Json(serde_json::json!({ "track_id": id, "items": items })).into_response()
+        }
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
 async fn api_track_versions(State(st): State<AppState>, AxumPath(id): AxumPath<i64>) -> Response {
     let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     let rows: Result<Vec<serde_json::Value>, rusqlite::Error> = (|| {
@@ -4621,6 +4647,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/tracks", get(list_tracks))
         .route("/api/tracks/{id}", get(api_get_track))
         .route("/api/tracks/{id}/versions", get(api_track_versions))
+        .route(
+            "/api/tracks/{id}/field-sources",
+            get(api_track_field_sources),
+        )
         .route(
             "/api/tracks/{id}/revert/{version_id}",
             post(api_revert_track),
@@ -5672,6 +5702,32 @@ pub async fn run_server_with_assets(
                            updated_at = unixepoch()",
                         params![track_id, status, score, payload, backoff],
                     );
+                        // 字段级来源：每条形如 {field, from, to, source, script_only}。
+                        // 只记有实际提案的字段；score 作为该字段的置信度。
+                        if status == "pending"
+                            && let Some(arr) = parsed
+                                .as_ref()
+                                .and_then(|v| v.get("proposals"))
+                                .and_then(|a| a.as_array())
+                        {
+                            for p in arr {
+                                let (Some(field), src) = (
+                                    p.get("field").and_then(|v| v.as_str()),
+                                    p.get("source")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("unknown"),
+                                ) else {
+                                    continue;
+                                };
+                                let _ = mt_db::repo::record_field_source(
+                                    &conn,
+                                    track_id,
+                                    field,
+                                    src,
+                                    score.unwrap_or(0.0),
+                                );
+                            }
+                        }
                     }
                     tracing::info!(track_id, result = %log_msg, "scrape item done");
 

@@ -672,9 +672,17 @@ fn scan_inner(
 }
 
 /// 并行 worker 的单文件处理：只读标签（size/mtime 已在遍历阶段拿到）。
+/// 一次性读入整个文件（SMB 上顺序传输远快于多次小随机读）。
+fn read_all(file: &mut std::fs::File, size: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut buf = Vec::with_capacity(size as usize);
+    file.read_to_end(&mut buf)?;
+    Ok(buf)
+}
+
 fn read_one(path: &Path) -> Outcome {
     // 自己打开：大小/修改时间从**同一个句柄**取，不用再 stat（SMB 上 stat 是网络往返）
-    let file = match std::fs::File::open(path) {
+    let mut file = match std::fs::File::open(path) {
         Ok(f) => f,
         Err(e) => {
             return Outcome::Failed {
@@ -693,7 +701,21 @@ fn read_one(path: &Path) -> Outcome {
         ),
         Err(_) => (0, 0),
     };
-    match mt_tagger::read_open(file) {
+    // 走"一次读入"路径：SMB 上 lofty 在句柄上做几十次小随机 seek，
+    // 每次一个网络往返（单文件实测 11 秒）；一次顺序读入内存再解析只要 0.2 秒。
+    // 超大文件退回句柄解析，避免并发线程把内存顶爆。
+    const MAX_INMEM: u64 = 64 * 1024 * 1024;
+    let parsed: Result<(mt_tagger::ReadResult, u64, i64), mt_tagger::ReadError> =
+        if size <= MAX_INMEM {
+            read_all(&mut file, size)
+                .map_err(mt_tagger::ReadError::Io)
+                .and_then(mt_tagger::read_bytes)
+                // read_bytes 只给 ReadResult；大小/时间上面已从同一句柄取到
+                .map(|r| (r, size, mtime))
+        } else {
+            mt_tagger::read_open(file)
+        };
+    match parsed {
         Ok((r, _, _)) => Outcome::Tags {
             duration_sec: r.duration_sec,
             tags: Box::new(r.tags),
