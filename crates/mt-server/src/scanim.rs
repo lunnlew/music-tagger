@@ -267,11 +267,16 @@ pub fn import_root_controlled(
         };
 
         // 有内嵌标签就用真实标签；读不出来（如 wma）就用文件名推断，
-        // 并在 extras 里标注 InferredFrom，避免把推断值当真实标签
+        // 并在 extras 里标注 InferredFrom，避免把推断值当真实标签。
+        //
+        // 注意：`read_tags=false` 时这里是"还没读"而不是"读失败"——别记成
+        // read_failed，否则报告里会出现「4 首读取失败」的假警报。
         let tags = match e.tags {
             Some(tags) => tags,
             None => {
-                rep.read_failed += 1;
+                if read_tags {
+                    rep.read_failed += 1;
+                }
                 rep.inferred += 1;
                 inferred_tags(&e.rel_path)
             }

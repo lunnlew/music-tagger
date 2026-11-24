@@ -4,7 +4,7 @@ import { Appbar } from "../../components/Appbar";
 import { SmartBack } from "../../components/SmartBack";
 import { t, useLang } from "../../i18n";
 import { Statusbar } from "../../components/Statusbar";
-import { fingerprintApi, ApiError, jobsApi, type JobRow } from "../../api/client";
+import { fingerprintApi, ApiError, jobsApi, tagsApi, type JobRow } from "../../api/client";
 
 const fmtTime = (sec: number) => {
   const d = new Date(sec * 1000);
@@ -89,6 +89,16 @@ export function JobsPage() {
     queryKey: ["fingerprint-state"],
     queryFn: fingerprintApi.state,
     refetchInterval: 10000,
+    retry: 0,
+  });
+  // 标签补全进度：扫描只建索引，标签由后台 worker 补
+  const tb = useQuery({
+    queryKey: ["tags-backfill"],
+    queryFn: tagsApi.state,
+    refetchInterval: (query) => {
+      const d = query.state.data as { pending?: number } | undefined;
+      return (d?.pending ?? 0) > 0 ? 3000 : 15000;
+    },
     retry: 0,
   });
 
@@ -301,6 +311,36 @@ export function JobsPage() {
         </main>
 
         <aside className="panel">
+          <div className="section-title" style={{ margin: "12px 12px 6px" }}>
+            {t("标签补全", lang)}
+          </div>
+          <div style={{ padding: "0 12px 6px" }}>
+            <div className="kv">
+              <span>{t("已有标签", lang)}</span>
+              <b>
+                {tb.data ? `${tb.data.done} / ${tb.data.total}` : "—"}
+              </b>
+            </div>
+            <div className="kv">
+              <span>{t("待补", lang)}</span>
+              <b>{tb.data?.pending ?? "—"}</b>
+            </div>
+            <div className="mini-track ok" style={{ marginTop: 6 }}>
+              <i
+                style={{
+                  width: `${
+                    tb.data && tb.data.total > 0
+                      ? Math.round((tb.data.done / tb.data.total) * 100)
+                      : 0
+                  }%`,
+                }}
+              />
+            </div>
+            <div className="side-note" style={{ marginTop: 6 }}>
+              {t("扫描只建索引，标签由后台 8 线程补；新入库的会自动排队。", lang)}
+            </div>
+          </div>
+
           <div className="section-title" style={{ margin: "12px 12px 6px" }}>
             {t("音频指纹", lang)}
           </div>

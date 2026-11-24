@@ -821,6 +821,12 @@ export const fingerprintApi = {
     ),
   rescan: () => api<{ ok: boolean; queued: number }>("/api/fingerprint/scan", { method: "POST" }),
 };
+/** 后台补标签进度：曲库扫描只建索引，标签由 worker 在后台补。 */
+export const tagsApi = {
+  state: () =>
+    api<{ total: number; pending: number; done: number }>("/api/tags/backfill/state"),
+};
+
 
 /**
  * 等一个后台任务跑完，返回它的 payload（已解析）。

@@ -26,6 +26,13 @@ pub struct ScanRules {
     /// SMB 上这是一次网络往返（实测约 255ms/文件），9.5 万文件就是 6.7 小时。
     /// 需要判变（有上一轮索引）时才打开它。
     pub fetch_metadata: bool,
+    /// 是否在扫描里直接读标签。
+    ///
+    /// 默认**是**（CLI、测试、导出这类一次性动作要完整结果）。
+    /// 服务端的曲库扫描改成否：索引阶段只把文件写进库，用户立刻能看到曲目；
+    /// 标签由后台 backfill worker 用 8 线程慢慢补——否则一次 7 万首的库
+    /// 要串在扫描里等两小时，期间界面上一片「待补」却谁也动不了。
+    pub read_tags: bool,
 }
 
 impl Default for ScanRules {
@@ -39,6 +46,7 @@ impl Default for ScanRules {
             follow_symlinks: false,
             skip_cloud_placeholders: true,
             fetch_metadata: false,
+            read_tags: true,
             audio_exts: vec![
                 "flac".into(),
                 "mp3".into(),
@@ -77,6 +85,8 @@ pub struct ScanStats {
     pub files: u64,
     /// 走过的目录数（SMB 上主要成本是「每个目录一次往返」）
     pub dirs_processed: u64,
+    /// 推迟到后台补全的标签数（read_tags=false 时 = 待读文件数）
+    pub tags_deferred: u64,
     /// 累计花在 read_dir 上的时间（毫秒）
     pub read_dir_ms: u64,
     pub audio: u64,
@@ -584,7 +594,24 @@ fn scan_inner(
         }
     }
 
-    // —— 阶段 3：并行读标签 ——
+    // —— 阶段 3：并行读标签（可按规则跳过，交给后台补全）——
+    if !rules.read_tags {
+        for (k, i) in todo.iter().enumerate() {
+            let f = &found[*i];
+            slots[*i] = Some(ScanEntry {
+                rel_path: f.rel.clone(),
+                path_key: f.key.clone(),
+                size: f.size,
+                mtime: f.mtime,
+                duration_sec: 0,
+                tags: None,
+                read_error: None,
+            });
+            let _ = k;
+        }
+        stats.tags_deferred = todo.len() as u64;
+        todo.clear();
+    }
     if !todo.is_empty() {
         let threads = scan_read_threads();
         let next = std::sync::atomic::AtomicUsize::new(0);

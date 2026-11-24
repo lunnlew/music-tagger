@@ -2261,11 +2261,14 @@ async fn api_tag_backfill_state(State(st): State<AppState>) -> Response {
     let total: i64 = conn
         .query_row("SELECT count(*) FROM track", [], |r| r.get(0))
         .unwrap_or(0);
+    // 口径与 backfill worker 的取活条件一致：没有 tag 行，或只有文件名推断，
+    // 且不是已知读不出标签的格式（UnreadableFormat 会被 worker 永久跳过）。
     let pending: i64 = conn
         .query_row(
             "SELECT count(*) FROM track t
              LEFT JOIN tag g ON g.track_id = t.id
-             WHERE g.track_id IS NULL",
+             WHERE (g.track_id IS NULL OR coalesce(g.extras_json,'') LIKE '%InferredFrom%')
+               AND coalesce(g.extras_json,'') NOT LIKE '%UnreadableFormat%'",
             [],
             |r| r.get(0),
         )
@@ -5308,10 +5311,13 @@ pub async fn run_server_with_assets(
             .filter(|n: &u64| *n > 0)
             .unwrap_or(180);
         let started = *START.get_or_init(std::time::Instant::now);
+        // 第一片给**标签**，不是指纹：扫描刚结束的那几分钟，用户最关心
+        // 标题/艺术家有没有出来；指纹是锦上添花，可以等下一片。
+        // （曲库扫描现在只建索引，标签补全就是紧接着用户操作的那一步。）
         if (started.elapsed().as_secs() / slot).is_multiple_of(2) {
-            "fp"
-        } else {
             "tags"
+        } else {
+            "fp"
         }
     }
 
