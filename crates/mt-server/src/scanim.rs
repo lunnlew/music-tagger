@@ -36,6 +36,9 @@ pub struct ScanImportReport {
     pub updated: u64,
     pub unchanged: u64,
     pub read_failed: u64,
+    /// 同名但大小写不同、实际是同一个目录的条目数（遍历只走了一份）
+    #[serde(default)]
+    pub case_aliases: u64,
     pub versions: u64,
     pub elapsed_ms: u64,
 }
@@ -139,6 +142,9 @@ pub fn import_root_controlled(
     );
     rep.indexed = indexed.max(0) as u64;
     rep.tags_deferred = stats.tags_deferred;
+    // 同名但大小写不同的目录（如 BEYOND / Beyond）：遍历只走了一份、跳过了重复那份，
+    // 计数带出去让界面能提示「库里有重复目录」，而不是静默少算。
+    rep.case_aliases = stats.case_aliases;
     if walk_cancelled {
         rep.cancelled = true;
         rep.files = stats.files;

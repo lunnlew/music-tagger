@@ -863,11 +863,13 @@ fn scan_inner(
     let (found, skipped, files_seen, cancelled) =
         (walk.files, walk.skipped, walk.seen_files, walk.cancelled);
     let (dirs_done, read_dir_ms) = (walk.dirs_done, walk.read_dir_ms);
+    let case_aliases = walk.case_aliases;
     let mut stats = ScanStats {
         files: files_seen,
         skipped: skipped.len() as u64,
         dirs_processed: dirs_done,
         read_dir_ms,
+        case_aliases,
         ..Default::default()
     };
     if cancelled {
