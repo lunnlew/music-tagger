@@ -25,6 +25,18 @@ pub enum ReadError {
     Io(#[from] std::io::Error),
     #[error("文件没有可识别的标签")]
     NoTag,
+    /// 自写的 ASF/WMA 解析器失败（lofty 不支持 ASF，见 `crate::asf`）
+    #[error("ASF/WMA 解析失败: {0}")]
+    Asf(#[from] crate::asf::AsfError),
+}
+
+/// 是不是 ASF/WMA 容器。
+///
+/// lofty 0.22 没有 ASF 处理器，且它的 `guess_file_type` 会把 ASF 猜成 Mpeg，
+/// 于是报出「Mpeg: File contains an invalid frame」——听起来像文件坏了。
+/// 我们自己有 `crate::asf` 解析器，所以先认出来，别交给 lofty 猜。
+fn is_asf(head: &[u8]) -> bool {
+    head.len() >= 16 && head[..16] == crate::asf::ASF_HEADER_GUID
 }
 
 #[derive(Debug, Clone)]
@@ -38,6 +50,34 @@ pub struct ReadResult {
 }
 
 pub fn read_file(path: impl AsRef<Path>) -> Result<ReadResult, ReadError> {
+    // ASF/WMA：lofty 不认识它，会猜成 Mpeg 并报「invalid frame」。
+    // 这里先自己认出来交给 asf 解析器。
+    //
+    // 其余格式仍然走 Probe::open（随机访问整个文件）——**不要**改成
+    // read_head_tail：那条路只读头 1MB + 尾 256KB，大 MP4 的 moov 在尾部、
+    // 中间又超过 8MB 时会读不出标签。而 read_file 是写入后回读校验用的
+    // （patches.rs 的 readback），校验误判会把成功的写入报成失败。
+    {
+        use std::io::Read;
+        if let Ok(mut f) = std::fs::File::open(path.as_ref()) {
+            // 32KB 足够容下 ASF 头里的 Content Description 与属性名
+            let mut head = vec![0u8; 32 * 1024];
+            let n = f.read(&mut head).unwrap_or(0);
+            head.truncate(n);
+            if is_asf(&head) {
+                let a = crate::asf::parse(&head)?;
+                if a.tags == TagSet::default() {
+                    return Err(ReadError::NoTag);
+                }
+                return Ok(ReadResult {
+                    tags: a.tags,
+                    duration_sec: a.duration_sec,
+                    format: "ASF".to_string(),
+                    tag_type: None,
+                });
+            }
+        }
+    }
     let tagged: TaggedFile = Probe::open(path.as_ref())?.read()?;
     into_result(tagged)
 }
@@ -47,6 +87,19 @@ pub fn read_file(path: impl AsRef<Path>) -> Result<ReadResult, ReadError> {
 /// 网络盘（SMB）上 `Probe::open(path)` 会做几十次小随机读，每次一个网络往返，
 /// 单文件实测 11 秒；改成一次性读进内存再从 `Cursor` 解析，单文件降到 0.2 秒。
 pub fn read_bytes(bytes: Vec<u8>) -> Result<ReadResult, ReadError> {
+    // ASF/WMA：lofty 不认识，别让它猜成 Mpeg 再报「invalid frame」
+    if is_asf(&bytes) {
+        let a = crate::asf::parse(&bytes)?;
+        if a.tags == TagSet::default() {
+            return Err(ReadError::NoTag);
+        }
+        return Ok(ReadResult {
+            tags: a.tags,
+            duration_sec: a.duration_sec,
+            format: "ASF".to_string(),
+            tag_type: None,
+        });
+    }
     let tagged: TaggedFile = Probe::new(std::io::Cursor::new(bytes))
         .guess_file_type()?
         .read()?;
@@ -57,7 +110,40 @@ pub fn read_bytes(bytes: Vec<u8>) -> Result<ReadResult, ReadError> {
 ///
 /// 这两个值取自**同一个已打开的句柄**：SMB 上 open 的响应里就带着大小和时间，
 /// 不必再 stat 一次——`GetFileAttributesEx` 在 SMB 上是又一次网络往返（实测约 255ms/文件）。
-pub fn read_open(file: std::fs::File) -> Result<(ReadResult, u64, i64), ReadError> {
+pub fn read_open(mut file: std::fs::File) -> Result<(ReadResult, u64, i64), ReadError> {
+    // ASF/WMA 我们自己解析（头里就够），同样要先认出来再决定交给谁
+    {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut head = [0u8; 16];
+        let n = file.read(&mut head).unwrap_or(0);
+        file.seek(SeekFrom::Start(0))?;
+        if n == 16 && is_asf(&head) {
+            let mut buf = Vec::new();
+            use std::io::Read as _;
+            (&mut file).take(HEAD_BYTES).read_to_end(&mut buf)?;
+            let a = crate::asf::parse(&buf)?;
+            if a.tags == TagSet::default() {
+                return Err(ReadError::NoTag);
+            }
+            let meta = file.metadata()?;
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            return Ok((
+                ReadResult {
+                    tags: a.tags,
+                    duration_sec: a.duration_sec,
+                    format: "ASF".to_string(),
+                    tag_type: None,
+                },
+                meta.len(),
+                mtime,
+            ));
+        }
+    }
     let meta = file.metadata()?;
     let size = meta.len();
     let mtime = meta
@@ -536,5 +622,59 @@ mod tests {
         assert_eq!(set.genre.as_deref(), Some("流行"));
         // 全部（去重）收进 genres
         assert_eq!(set.genres, vec!["流行".to_string(), "摇滚".to_string()]);
+    }
+}
+
+#[cfg(test)]
+mod asf_routing_tests {
+    use super::*;
+
+    /// ASF/WMA 必须走我们自己的解析器，不能被 lofty 猜成 Mpeg。
+    ///
+    /// 之前 `read_bytes` / `read_file` 直接交给 lofty，结果同一份 WMA
+    /// 在扫描路径（走 read_head_tail_open）能读出标签，在 CLI 和回读校验里
+    /// 却报「Mpeg: File contains an invalid frame」——听起来像文件坏了。
+    /// 实测 NAS 上 434 个 .wma 全走这条错路。
+    #[test]
+    fn asf_routes_through_own_parser() {
+        let bytes = crate::asf::tests_support::asf_with(
+            "冲开一切",
+            "Beyond",
+            &[("WM/AlbumTitle", "秘密警察"), ("WM/Year", "1988")],
+        );
+
+        // 内存入口
+        let r = read_bytes(bytes.clone()).expect("read_bytes 应能解析 ASF");
+        assert_eq!(r.format, "ASF");
+        assert_eq!(r.tags.title.as_deref(), Some("冲开一切"));
+        assert_eq!(r.tags.artist.as_deref(), Some("Beyond"));
+        assert_eq!(r.tags.album.as_deref(), Some("秘密警察"));
+        assert_eq!(r.tags.year, Some(1988));
+
+        // 文件入口（write 路径的回读校验用的就是这个）
+        let dir = std::env::temp_dir().join(format!("mt-asf-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.wma");
+        std::fs::write(&path, &bytes).unwrap();
+        let r2 = read_file(&path).expect("read_file 应能解析 ASF");
+        assert_eq!(r2.format, "ASF");
+        assert_eq!(r2.tags.title.as_deref(), Some("冲开一切"));
+
+        // 句柄入口
+        let f = std::fs::File::open(&path).unwrap();
+        let (r3, size, _) = read_open(f).expect("read_open 应能解析 ASF");
+        assert_eq!(r3.tags.artist.as_deref(), Some("Beyond"));
+        assert_eq!(size as usize, bytes.len());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 空 ASF（只有 SDK 版本串这类无内容属性）要报「无标签」，
+    /// 不能报成解析失败——实测 NAS 上那批 WMA 就是这种。
+    #[test]
+    fn asf_without_metadata_is_no_tag() {
+        let bytes = crate::asf::tests_support::asf_with("", "", &[("WMFSDKVersion", "12.0")]);
+        let e = read_bytes(bytes).unwrap_err();
+        assert!(matches!(e, ReadError::NoTag), "应为 NoTag，实际 {e:?}");
     }
 }

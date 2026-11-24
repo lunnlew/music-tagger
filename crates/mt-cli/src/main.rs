@@ -54,18 +54,28 @@ enum Cmd {
 
     /// 按扩展名分组抽样读标签，报告每个格式的字段覆盖情况
     Formats {
-        /// 库根目录
-        #[arg(long)]
+        /// 库根目录（不给 --file 时遍历它）
+        #[arg(long, default_value = "")]
         dir: String,
+        /// 直接指定文件（可重复）。网络盘上定点读几个样例比遍历整棵树快得多
+        #[arg(long = "file")]
+        files: Vec<String>,
         /// 每个扩展名最多抽几个
         #[arg(long, default_value_t = 20)]
         per_ext: usize,
-        /// 每个扩展名最多找几个（找到即停，不遍历全部）
-        #[arg(long, default_value_t = 400)]
-        scan_per_ext: usize,
+        /// 遍历时最多进多少目录（网络盘上必须设上限）
+        #[arg(long, default_value_t = 2000)]
+        max_dirs: usize,
+        /// 遍历时最多用多少秒
+        #[arg(long, default_value_t = 90)]
+        max_sec: u64,
         /// 输出 JSON（便于存证据）
         #[arg(long)]
         json: bool,
+        /// 对每个样本做「写哨兵值 → 读回比对」的往返校验。
+        /// 会把文件拷到本地临时目录再改，绝不动原文件。
+        #[arg(long)]
+        roundtrip: bool,
     },
 }
 
@@ -74,11 +84,14 @@ fn main() -> anyhow::Result<()> {
     match cli.cmd {
         Cmd::Formats {
             dir,
+            files,
             per_ext,
-            scan_per_ext,
+            max_dirs,
+            max_sec,
             json,
+            roundtrip,
         } => {
-            cmd_formats(&dir, per_ext, scan_per_ext, json)?;
+            cmd_formats(&dir, &files, per_ext, max_dirs, max_sec, json, roundtrip)?;
             return Ok(());
         }
         Cmd::Version => {
@@ -340,114 +353,150 @@ fn web_version() -> &'static str {
     option_env!("MT_WEB_VERSION").unwrap_or("(dev)")
 }
 
-/// 按扩展名分组抽样读标签。
+/// 单格式统计。
+struct FmtStat {
+    found: usize,
+    sampled: usize,
+    ok: usize,
+    no_tag: usize,
+    errors: Vec<String>,
+    formats: std::collections::BTreeSet<String>,
+    tag_types: std::collections::BTreeSet<String>,
+    /// 字段 -> 非空个数
+    fields: std::collections::BTreeMap<&'static str, usize>,
+    /// 往返校验：通过 / 失败 / 写不支持
+    rt_ok: usize,
+    rt_fail: usize,
+    rt_unsupported: usize,
+    rt_errors: Vec<String>,
+}
+
+impl FmtStat {
+    fn new() -> Self {
+        Self {
+            found: 0,
+            sampled: 0,
+            ok: 0,
+            no_tag: 0,
+            errors: Vec::new(),
+            formats: Default::default(),
+            tag_types: Default::default(),
+            fields: Default::default(),
+            rt_ok: 0,
+            rt_fail: 0,
+            rt_unsupported: 0,
+            rt_errors: Vec::new(),
+        }
+    }
+}
+
+/// 读一个文件并累加到统计里。
 ///
-/// 目的：回答「这个库里的每种格式，到底能读出哪些字段」。
-/// 用 read_bytes（读进内存再解析）而不是 read_file：SMB 上后者单文件十来秒。
-fn cmd_formats(dir: &str, per_ext: usize, scan_per_ext: usize, json: bool) -> anyhow::Result<()> {
-    use std::collections::BTreeMap;
+/// 用 read_bytes（一次读进内存再解析）而不是 read_file：SMB 上后者
+/// 每做一次小随机读就是一次网络往返，单文件实测十来秒。
+/// 往返校验：拷到本地 → 写一组哨兵值 → 读回比对。
+///
+/// 用 WriteOptions{verify:true}：写入路径自己就会回读校验，
+/// 校验不过会返回 Err，所以 Ok 就等于「读回一致」。
+/// 只动本地临时副本，原文件（可能在 NAS 上）不会被改。
+fn roundtrip_one(src: &std::path::Path, tmpdir: &std::path::Path, n: usize) -> Roundtrip {
+    use mt_core::{ConfirmSource, ConfirmedPatch, Field, FieldChange, TagPatch};
 
-    struct Stat {
-        found: usize,
-        sampled: usize,
-        ok: usize,
-        no_tag: usize,
-        errors: Vec<String>,
-        formats: std::collections::BTreeSet<String>,
-        tag_types: std::collections::BTreeSet<String>,
-        // 字段 -> 非空个数
-        fields: BTreeMap<&'static str, usize>,
-        // 有封面
-        cover: usize,
+    let ext = src
+        .extension()
+        .and_then(|x| x.to_str())
+        .unwrap_or("bin")
+        .to_lowercase();
+    // ASF/WMA：我们只有解析器，没有写入器
+    if ext == "wma" || ext == "asf" {
+        return Roundtrip::Unsupported;
     }
-    impl Stat {
-        fn new() -> Self {
-            Self {
-                found: 0,
-                sampled: 0,
-                ok: 0,
-                no_tag: 0,
-                errors: Vec::new(),
-                formats: Default::default(),
-                tag_types: Default::default(),
-                fields: Default::default(),
-                cover: 0,
-            }
+    let dst = tmpdir.join(format!("rt-{n}.{ext}"));
+    if let Err(e) = std::fs::copy(src, &dst) {
+        return Roundtrip::Failed(format!("拷贝失败: {e}"));
+    }
+    let sentinel = |f: Field, v: &str| FieldChange {
+        field: f,
+        from: None,
+        to: Some(v.to_string()),
+    };
+    let patch = TagPatch {
+        changes: vec![
+            sentinel(Field::Title, "往返测试标题"),
+            sentinel(Field::Artist, "往返测试艺术家"),
+            sentinel(Field::Album, "往返测试专辑"),
+            sentinel(Field::Year, "1999"),
+            sentinel(Field::TrackNo, "7"),
+            sentinel(Field::Genre, "Rock"),
+        ],
+    };
+    let cp = ConfirmedPatch::new(patch, ConfirmSource::User);
+    let r =
+        mt_tagger::write::write_tags(&dst, &cp, mt_tagger::write::WriteOptions { verify: true });
+    let _ = std::fs::remove_file(&dst);
+    match r {
+        Ok(_) => Roundtrip::Ok,
+        Err(e) => Roundtrip::Failed(e.to_string()),
+    }
+}
+
+enum Roundtrip {
+    Ok,
+    Failed(String),
+    Unsupported,
+}
+
+fn read_one(p: &std::path::Path, st: &mut FmtStat) {
+    let bytes = match std::fs::read(p) {
+        Ok(b) => b,
+        Err(e) => {
+            st.errors.push(format!("{}: io {e}", p.display()));
+            return;
         }
-    }
-
-    let root = std::path::PathBuf::from(dir);
-    let mut by_ext: BTreeMap<String, Stat> = BTreeMap::new();
-    let mut stack = vec![root.clone()];
-    let t0 = std::time::Instant::now();
-
-    while let Some(d) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&d) else {
-            continue;
-        };
-        for ent in rd.flatten() {
-            let p = ent.path();
-            if p.is_dir() {
-                stack.push(p);
-                continue;
+    };
+    match mt_tagger::read::read_bytes(bytes) {
+        Ok(r) => {
+            st.ok += 1;
+            st.formats.insert(r.format.clone());
+            if let Some(t) = r.tag_type {
+                st.tag_types.insert(format!("{t:?}"));
             }
-            if !is_audio(&p) {
-                continue;
-            }
-            let Some(ext) = p
-                .extension()
-                .and_then(|x| x.to_str())
-                .map(|x| x.to_lowercase())
-            else {
-                continue;
-            };
-            let st = by_ext.entry(ext).or_insert_with(Stat::new);
-            st.found += 1;
-            // 没有标签的文件在读之前不知道，所以按「找到数」封顶
-            if st.found > scan_per_ext || st.sampled >= per_ext {
-                continue;
-            }
-            st.sampled += 1;
-            // 只读头尾（标签在文件头或尾）：网络盘上比整块读省掉 O(大小) 的传输
-            match mt_tagger::read::read_head_tail(&p) {
-                Ok(r) => {
-                    st.ok += 1;
-                    st.formats.insert(r.format.clone());
-                    if let Some(t) = r.tag_type {
-                        st.tag_types.insert(format!("{t:?}"));
-                    }
-                    let t = &r.tags;
-                    let mut hit = |name: &'static str, present: bool| {
-                        if present {
-                            *st.fields.entry(name).or_insert(0) += 1;
-                        }
-                    };
-                    let has = |v: &Option<String>| {
-                        v.as_ref().map(|s| !s.trim().is_empty()).unwrap_or(false)
-                    };
-                    hit("title", has(&t.title));
-                    hit("artist", has(&t.artist));
-                    hit("album_artist", has(&t.album_artist));
-                    hit("album", has(&t.album));
-                    hit("track_no", t.track_no.is_some());
-                    hit("disc_no", t.disc_no.is_some());
-                    hit("year", t.year.is_some());
-                    hit("genre", has(&t.genre));
-                    hit("composer", has(&t.composer));
-                    hit("lyricist", has(&t.lyricist));
-                    hit("comment", has(&t.comment));
-                    hit("lyrics", has(&t.lyrics));
-                    hit("extras", !t.extras.is_empty());
+            let t = &r.tags;
+            let has =
+                |v: &Option<String>| v.as_ref().map(|s| !s.trim().is_empty()).unwrap_or(false);
+            let mut hit = |name: &'static str, present: bool| {
+                if present {
+                    *st.fields.entry(name).or_insert(0) += 1;
                 }
-                Err(mt_tagger::read::ReadError::NoTag) => st.no_tag += 1,
-                Err(e) => st.errors.push(format!("{}: {e}", p.display())),
-            }
+            };
+            hit("title", has(&t.title));
+            hit("artist", has(&t.artist));
+            hit("album_artist", has(&t.album_artist));
+            hit("album", has(&t.album));
+            hit("track_no", t.track_no.is_some());
+            hit("disc_no", t.disc_no.is_some());
+            hit("year", t.year.is_some());
+            hit("genre", has(&t.genre));
+            hit("composer", has(&t.composer));
+            hit("lyricist", has(&t.lyricist));
+            hit("comment", has(&t.comment));
+            hit("lyrics", has(&t.lyrics));
+            hit("extras", !t.extras.is_empty());
         }
+        Err(mt_tagger::read::ReadError::NoTag) => st.no_tag += 1,
+        Err(e) => st.errors.push(format!("{}: {e}", p.display())),
     }
+}
 
+fn report_formats(
+    by_ext: &std::collections::BTreeMap<String, FmtStat>,
+    root: &str,
+    elapsed: std::time::Duration,
+    json: bool,
+) -> anyhow::Result<()> {
     if json {
         let mut out = serde_json::Map::new();
-        for (ext, st) in &by_ext {
+        for (ext, st) in by_ext {
             out.insert(
                 ext.clone(),
                 serde_json::json!({
@@ -459,27 +508,31 @@ fn cmd_formats(dir: &str, per_ext: usize, scan_per_ext: usize, json: bool) -> an
                     "formats": st.formats,
                     "tag_types": st.tag_types,
                     "fields": st.fields,
-                    "cover": st.cover,
+                    "roundtrip": {
+                        "ok": st.rt_ok,
+                        "failed": st.rt_fail,
+                        "unsupported": st.rt_unsupported,
+                        "errors": st.rt_errors,
+                    },
                 }),
             );
         }
         println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
-                "root": dir,
-                "elapsed_sec": t0.elapsed().as_secs(),
+                "root": root,
+                "elapsed_sec": elapsed.as_secs(),
                 "by_ext": out,
             }))?
         );
         return Ok(());
     }
-
     println!(
-        "根目录 {dir}\n用时 {}s，共 {} 种扩展名\n",
-        t0.elapsed().as_secs(),
+        "根目录 {root}\n用时 {}s，共 {} 种扩展名\n",
+        elapsed.as_secs(),
         by_ext.len()
     );
-    for (ext, st) in &by_ext {
+    for (ext, st) in by_ext {
         println!(
             ".{ext}: 找到 {} 抽样 {} 成功 {} 无标签 {} 失败 {}",
             st.found,
@@ -502,9 +555,128 @@ fn cmd_formats(dir: &str, per_ext: usize, scan_per_ext: usize, json: bool) -> an
             }
             println!("    字段命中（共 {} 首）: {}", st.ok, line.trim_end());
         }
+        if st.rt_ok + st.rt_fail + st.rt_unsupported > 0 {
+            println!(
+                "    往返: 通过 {} 失败 {} 写不支持 {}",
+                st.rt_ok, st.rt_fail, st.rt_unsupported
+            );
+            for e in st.rt_errors.iter().take(3) {
+                println!("    往返错误: {e}");
+            }
+        }
         for e in st.errors.iter().take(3) {
             println!("    错误: {e}");
         }
     }
     Ok(())
+}
+
+/// 按扩展名分组抽样读标签。
+///
+/// 目的：回答「这个库里的每种格式，到底能读出哪些字段」。
+/// 网络盘上请用 --file 定点读几个样例；遍历整棵树要先 --max-dirs/--max-sec 封顶。
+fn cmd_formats(
+    dir: &str,
+    files: &[String],
+    per_ext: usize,
+    max_dirs: usize,
+    max_sec: u64,
+    json: bool,
+    roundtrip: bool,
+) -> anyhow::Result<()> {
+    use std::collections::BTreeMap;
+
+    let mut by_ext: BTreeMap<String, FmtStat> = BTreeMap::new();
+    let t0 = std::time::Instant::now();
+    let mut rt_seq = 0usize;
+    let tmpdir = std::env::temp_dir().join(format!("mt-roundtrip-{}", std::process::id()));
+    if roundtrip {
+        std::fs::create_dir_all(&tmpdir)?;
+        println!("往返校验的副本放在 {}（不动原文件）", tmpdir.display());
+    }
+
+    // 定点模式：只读指定的这几个文件，完全不遍历
+    if !files.is_empty() {
+        for f in files {
+            let p = std::path::PathBuf::from(f);
+            let Some(ext) = p
+                .extension()
+                .and_then(|x| x.to_str())
+                .map(|x| x.to_lowercase())
+            else {
+                continue;
+            };
+            let st = by_ext.entry(ext).or_insert_with(FmtStat::new);
+            st.found += 1;
+            st.sampled += 1;
+            read_one(&p, st);
+            if roundtrip {
+                match roundtrip_one(&p, &tmpdir, rt_seq) {
+                    Roundtrip::Ok => st.rt_ok += 1,
+                    Roundtrip::Failed(e) => {
+                        st.rt_fail += 1;
+                        if st.rt_errors.len() < 4 {
+                            st.rt_errors.push(format!("{}: {e}", p.display()));
+                        }
+                    }
+                    Roundtrip::Unsupported => st.rt_unsupported += 1,
+                }
+                rt_seq += 1;
+            }
+        }
+        return report_formats(&by_ext, dir, t0.elapsed(), json);
+    }
+
+    let root = std::path::PathBuf::from(dir);
+    let mut stack = vec![root.clone()];
+    let mut dirs_done = 0usize;
+
+    while let Some(d) = stack.pop() {
+        if dirs_done >= max_dirs || t0.elapsed().as_secs() >= max_sec {
+            break;
+        }
+        dirs_done += 1;
+        let Ok(rd) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if p.is_dir() {
+                stack.push(p);
+                continue;
+            }
+            if !is_audio(&p) {
+                continue;
+            }
+            let Some(ext) = p
+                .extension()
+                .and_then(|x| x.to_str())
+                .map(|x| x.to_lowercase())
+            else {
+                continue;
+            };
+            let st = by_ext.entry(ext).or_insert_with(FmtStat::new);
+            st.found += 1;
+            if st.sampled >= per_ext {
+                continue;
+            }
+            st.sampled += 1;
+            read_one(&p, st);
+            if roundtrip {
+                match roundtrip_one(&p, &tmpdir, rt_seq) {
+                    Roundtrip::Ok => st.rt_ok += 1,
+                    Roundtrip::Failed(e) => {
+                        st.rt_fail += 1;
+                        if st.rt_errors.len() < 4 {
+                            st.rt_errors.push(format!("{}: {e}", p.display()));
+                        }
+                    }
+                    Roundtrip::Unsupported => st.rt_unsupported += 1,
+                }
+                rt_seq += 1;
+            }
+        }
+    }
+
+    report_formats(&by_ext, dir, t0.elapsed(), json)
 }

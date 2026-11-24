@@ -213,17 +213,28 @@ pub fn item_key(field: &Field) -> ItemKey {
     }
 }
 
+/// 字段 + 标签类型 → 实际要写的 `ItemKey`。
+///
+/// 有些标签类型写 `ItemKey::Year` 会被 lofty 在保存时**静默丢弃**，
+/// 必须改写 `RecordingDate`（ID3v2 的 TDRC / MP4 的 ©day）。读侧
+/// `read.rs` 对 `Year | RecordingDate` 都收，所以读回仍然一致。
+///
+/// 这条是「读回一致矩阵」用**真实文件**跑出来的：ape / flac / mp3 / wav 都通过，
+/// mp4 与 m4a 是「除 year 之外全对」。原来只特判了 Id3v2，漏了 Mp4Ilst，
+/// 而 m4a 是最常见的格式之一。
+pub fn key_for(field: &Field, tag_type: TagType) -> ItemKey {
+    match (field, tag_type) {
+        (Field::Year, TagType::Id3v2 | TagType::Mp4Ilst) => ItemKey::RecordingDate,
+        _ => item_key(field),
+    }
+}
+
 /// 在现有 `Tag` 上应用补丁；返回实际变更的项数。
 /// 未涉及的项（含未知帧）保持不变。
 pub fn apply_patch_to_tag(tag: &mut Tag, patch: &TagPatch) -> usize {
     let mut changed = 0usize;
     for ch in &patch.changes {
-        // ID3v2 系（含 WAV 里的 ID3 chunk）：年份必须写 TDRC（RecordingDate），
-        // 写 ItemKey::Year 会被 lofty 在保存时静默丢弃（回读校验会抓到）。
-        let key = match (&ch.field, tag.tag_type()) {
-            (Field::Year, TagType::Id3v2) => ItemKey::RecordingDate,
-            _ => item_key(&ch.field),
-        };
+        let key = key_for(&ch.field, tag.tag_type());
         match &ch.to {
             Some(v) => {
                 let item = TagItem::new(key.clone(), ItemValue::Text(v.clone()));
@@ -817,5 +828,42 @@ mod tests {
             }
         }
         assert!(runs >= 100, "至少 100 次注入，实际 {runs}");
+    }
+}
+
+#[cfg(test)]
+mod key_for_tests {
+    use super::*;
+
+    /// 年份在 ID3v2 与 Mp4Ilst 下必须写 RecordingDate。
+    ///
+    /// 回归用：真实 NAS 文件跑往返时，mp4/m4a 每首都是「除 year 全对」——
+    /// lofty 把 ItemKey::Year 静默丢了，回读校验抓到的差异只有 year。
+    #[test]
+    fn year_uses_recording_date_where_year_is_dropped() {
+        for tt in [TagType::Id3v2, TagType::Mp4Ilst] {
+            assert_eq!(
+                key_for(&Field::Year, tt),
+                ItemKey::RecordingDate,
+                "{tt:?} 下年份必须写 RecordingDate"
+            );
+        }
+        // 其它标签类型写 Year 是好的（ape/flac/wav 实测通过），不要顺手改
+        for tt in [TagType::Ape, TagType::VorbisComments, TagType::Id3v1] {
+            assert_eq!(key_for(&Field::Year, tt), ItemKey::Year, "{tt:?}");
+        }
+    }
+
+    #[test]
+    fn other_fields_are_unaffected() {
+        assert_eq!(
+            key_for(&Field::Title, TagType::Mp4Ilst),
+            ItemKey::TrackTitle
+        );
+        assert_eq!(
+            key_for(&Field::TrackNo, TagType::Mp4Ilst),
+            ItemKey::TrackNumber
+        );
+        assert_eq!(key_for(&Field::Album, TagType::Id3v2), ItemKey::AlbumTitle);
     }
 }

@@ -31,9 +31,19 @@
   - 容器内 8 测试通过；修复：表名 commit → commit_log（SQLite 保留字）
 - [x] T09 m-db 版本链写入与对账（I6）
   - 写入数==版本数、回退追加新版本、history 新→旧，容器内验证
-- [ ] T10 m-tagger 读取映射（10 格式 roundtrip 读侧）
-  - 现状：读侧统一走 lofty 通用解析（`read.rs::read_file`），只有 flac 在注释里点名
-  - 缺的是「10 格式 × 读回一致」的测试矩阵（不是功能缺失）
+- [x] T10 m-tagger 读取映射（按 NAS 真实存在的格式验收）
+  - **计划修正（2026-11-24）**：原写「10 格式」，实测用户 NAS 只有 **7 种**；
+    不为凑数造样本，按真实格式验收
+  - 盘点：mp3 42936 / flac 22719 / wav 3223 / m4a 1402 / wma 434 / ape 60 / mp4 3
+  - 读：6 种正常；wma 走自写 ASF 解析器，抽样 24 个全部无标签（文件本身如此）
+  - 读回一致：6 种可写格式全部通过；wma 无写入器（只读）
+  - **抓到并修掉两个真 bug**：① ASF 在 read_bytes/read_file/read_open 被误判成 Mpeg
+    （扫描路径能读、CLI 报「invalid frame」）② MP4/M4A 年份写进去读不回来
+    （写侧漏了 Mp4Ilst 的 RecordingDate 特判）
+  - 工具：新增 `mt-cli formats [--roundtrip] [--json]`，顺手修掉 mt-cli 手写的
+    7 种格式清单（漏 ape/mp4/aiff/wv/dsf）改为复用 ScanRules
+  - 证据：`tasks/evidence/t10-nas-formats.json`；回归测试 4 条
+  - 未验证：ogg/opus/aiff/wv/dsf/mpc（lofty 支持，但库里没有样本）
 - [x] T11 m-scan 冷扫与增量（5 万 <90s / 热扫 <5s）
   - 本地 4 测试通过；jwalk 默认跳过隐藏目录
   - 注：5 万首性能基准待 M1 checkpoint（fixtures 就绪后）

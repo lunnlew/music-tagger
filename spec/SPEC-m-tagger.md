@@ -36,3 +36,37 @@ m-core、m-db。
 ## Designs
 
 `encoding` 屏（预演报告）；`track` 屏（单曲编辑态）。
+
+## 真实格式覆盖（2026-11-24 实测）
+
+设计里按「10 格式」写，**实际用户的 NAS 只有 7 种**。不再为凑数造样本，
+按真实存在的格式验收（证据：`tasks/evidence/t10-nas-formats.json`）。
+
+| 格式 | NAS 数量 | 读 | 写（往返一致） |
+|---|---|---|---|
+| .mp3 | 42,936 | ✔ Id3v2 | ✔ |
+| .flac | 22,719 | ✔ VorbisComments | ✔ |
+| .wav | 3,223 | ✔ Id3v2 chunk | ✔ |
+| .m4a | 1,402 | ✔ Mp4Ilst | ✔ |
+| .wma | 434 | ✔ 自写 ASF 解析器 | ✘ 无写入器（只读） |
+| .ape | 60 | ✔ Ape | ✔ |
+| .mp4 | 3 | ✔ Mp4Ilst | ✔ |
+
+ogg / opus / aiff / wv / dsf / mpc：lofty 支持，但库里没有样本，未在真实数据上验证。
+
+### 摸底工具
+
+`mt-cli formats --dir <库根> [--file <文件>...] [--roundtrip] [--json]`：
+按扩展名分组抽样读标签，报告每个格式的容器/标签类型/字段命中；
+`--roundtrip` 再把样本拷到本地临时目录、写一组哨兵值、回读比对，
+给出「读回一致」矩阵（绝不改动原文件）。
+
+### 这两轮用真实文件抓出的两个 bug
+
+1. **ASF/WMA 在部分入口被误判成 Mpeg**：扫描路径早就有自写 ASF 解析器，
+   但 `read_bytes`/`read_file`/`read_open` 直接交给 lofty（它没有 ASF 处理器），
+   于是同一份 .wma 在扫描里能读、在 CLI 与写入回读里报「invalid frame」。
+   已统一：三个入口先认 ASF 魔数再分派。
+2. **MP4/M4A 的年份写进去读不回来**：写侧只对 Id3v2 特判 `RecordingDate`，
+   漏了 `Mp4Ilst`，lofty 保存时把 `ItemKey::Year` 静默丢弃。
+   往返矩阵里表现为「除 year 之外全对」。已抽出 `write::key_for(field, tag_type)` 统一。

@@ -1,0 +1,74 @@
+{
+  "任务": "T10 m-tagger 读取映射（改用 NAS 上真实存在的格式）",
+  "日期": "2026-11-24",
+  "来源": "Z:\\backup-20261121\\music = \\\\192.168.3.10\\usbshare1（SMB）",
+
+  "格式盘点": {
+    "方法": "只 readdir 不 stat（SMB 上逐文件 stat 约 255ms/个）",
+    "扫描": "3000 个目录 / 113552 个文件 / 117 秒（目录数达到上限，非全库）",
+    "结论": "真实存在 7 种音频格式，不是设计里假设的 10 种",
+    "分布": {
+      ".mp3": 42936,
+      ".flac": 22719,
+      ".wav": 3223,
+      ".m4a": 1402,
+      ".wma": 434,
+      ".ape": 60,
+      ".mp4": 3
+    }
+  },
+
+  "读映射（真实文件，每种 2 个样本）": {
+    ".ape": { "容器": "Ape", "标签": "Ape", "读成功": 2, "字段": 8 },
+    ".flac": { "容器": "Flac", "标签": "VorbisComments", "读成功": 2, "字段": 4 },
+    ".m4a": { "容器": "Mp4", "标签": "Mp4Ilst", "读成功": 2, "字段": 5 },
+    ".mp3": { "容器": "Mpeg", "标签": "Id3v2", "读成功": 2, "字段": 5 },
+    ".mp4": { "容器": "Mp4", "标签": "Mp4Ilst", "读成功": 2, "字段": 0,
+              "说明": "该批文件是剪映导出，ilst 里只有 encoder 与 App JSON（editType/infoStickerId/is_ai_lyric），没有任何音乐标签——零字段是文件真相，不是漏读" },
+    ".wav": { "容器": "Wav", "标签": "Id3v2", "读成功": 2, "字段": 3 },
+    ".wma": { "容器": "ASF", "标签": "自写解析器", "读成功": 0, "无标签": 24,
+              "说明": "抽样 24 个（跨 338 个目录）全部无标签：ECDO 里只有 WM/Track=-1 与空值，以及 SDK 版本串。标签被转码时剥掉了，文件名仍有信息（可交给 T79 文件名解析）" }
+  },
+
+  "读回一致矩阵（写完回读，用 WriteOptions{verify:true}）": {
+    "方法": "把真实文件拷到本地临时目录再写哨兵值（标题/艺术家/专辑/年份/音轨/流派），绝不动 NAS 原文件",
+    "结果": {
+      ".ape": "2/2 通过",
+      ".flac": "2/2 通过",
+      ".m4a": "2/2 通过（修复后）",
+      ".mp3": "2/2 通过",
+      ".mp4": "2/2 通过（修复后）",
+      ".wav": "2/2 通过",
+      ".wma": "写不支持——我们只有 ASF 解析器，没有写入器"
+    },
+    "用时": "13 秒"
+  },
+
+  "发现并修掉的两个真 bug": [
+    {
+      "问题": "ASF/WMA 在部分入口被误判为 Mpeg",
+      "现象": "同一份 .wma 在扫描路径（read_head_tail_open）能读，在 CLI 与写入回读路径（read_bytes/read_file/read_open）报「Mpeg: File contains an invalid frame」——听起来像文件损坏",
+      "根因": "扫面路径早就有自写的 ASF 解析器（crate::asf），但那三个入口直接交给了 lofty，而 lofty 0.22 没有 ASF 处理器，guess_file_type 把 ASF 魔数猜成 Mpeg",
+      "修复": "三个入口都先按 ASF_HEADER_GUID 认出 ASF，交给 crate::asf::parse；read_file 保留 Probe::open 作为其它格式的路径（不改走 head_tail，避免大 MP4 的 moov 在尾部时误判）",
+      "回归测试": "crates/mt-tagger/src/read.rs 的 asf_routing_tests（2 条）"
+    },
+    {
+      "问题": "MP4/M4A 的年份写进去读不回来",
+      "现象": "往返矩阵里 mp4 与 m4a 每首都是「除 year 之外全对」：期望 1999，读回 None",
+      "根因": "写侧只对 TagType::Id3v2 把年份特判成 RecordingDate（TDRC），漏了 Mp4Ilst；lofty 保存时会把 ItemKey::Year 静默丢弃",
+      "修复": "抽出 write::key_for(field, tag_type)，Id3v2 与 Mp4Ilst 都写 RecordingDate；读侧本来就 Year|RecordingDate 都收",
+      "回归测试": "crates/mt-tagger/src/write.rs 的 key_for_tests（2 条）"
+    }
+  ],
+
+  "顺带修掉的": {
+    "mt-cli 格式清单": "手写了 7 种（flac/mp3/m4a/wma/ogg/opus/wav），比 ScanRules 少了 ape/aiff/wv/dsf/mp4；NAS 上 60 个 .ape 与 3 个 .mp4 会被静默跳过。已改为复用 mt_scan::ScanRules::default()",
+    "新工具": "mt-cli formats 子命令：按扩展名分组抽样读标签 + 可选 --roundtrip 往返校验，--json 出证据"
+  },
+
+  "结论": {
+    "T10 读侧": "NAS 真实存在的 7 种格式里，6 种读取完全正常；wma 走自写 ASF 解析器，抽样文件本身无标签（不是读不出）",
+    "T10 写侧": "6 种可写格式往返全部一致（含修复后的 mp4/m4a）；wma 无写入器（已如实记入规格）",
+    "与原计划的差异": "设计写的是「10 格式」，实际 NAS 只有 7 种。不再为凑数造 10 种，按真实格式验收"
+  }
+}

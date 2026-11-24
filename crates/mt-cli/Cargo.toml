@@ -9,6 +9,7 @@ description = "Headless entrypoint. spec/SPEC-m-tooling.md"
 clap.workspace = true
 anyhow.workspace = true
 mt-eval = { path = "../mt-eval", version = "0.2.2" }
+mt-core = { path = "../mt-core", version = "0.2.2" }
 mt-scan = { path = "../mt-scan", version = "0.2.2" }
 mt-tagger = { path = "../mt-tagger", version = "0.2.2" }
 notify = "6"
