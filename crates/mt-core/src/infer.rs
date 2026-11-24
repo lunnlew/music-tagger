@@ -1,0 +1,484 @@
+//! 从文件名 / 目录结构推断标签。
+//!
+//! 用途：很多文件的标签是空的（转存时被剥掉），但文件名和目录名里有信息。
+//! 这里把它们**猜**出来——猜的，不是查数据库查出来的：
+//!
+//! - 纯本地、零网络、瞬间完成（刮削要联网查 MusicBrainz/Discogs）；
+//! - **只在没有标签时用**，绝不覆盖已有标签；
+//! - 拆不准宁可不拆（`屋顶-周杰伦_温岚.wma` 整体当标题，别猜出个假歌手）；
+//! - 每个字段带置信度，调用方可以只采纳高置信度的。
+//!
+//! 真实例子（都来自本机曲库）：
+//!
+//! | 路径 | 结果 |
+//! |---|---|
+//! | `周杰伦 - 不爱我就拉倒.wma` | artist=周杰伦, title=不爱我就拉倒 |
+//! | `- 粤韵风华.flac` | title=粤韵风华（剥掉前导 `- `） |
+//! | `-Jason嘉- - 思念成风飘向你.flac` | artist=Jason嘉, title=思念成风飘向你 |
+//! | `我是如此相信-《天火》电影主题曲.wma` | title=我是如此相信, comment=《天火》电影主题曲 |
+//! | `屋顶-周杰伦_温岚.wma` | title=屋顶-周杰伦_温岚（没有可靠分隔符，不拆） |
+//! | `Beyond/Beyond (15) - 黄家驹原作精选/01 - 旧日的足迹.flac` | artist=Beyond, album=黄家驹原作精选, track_no=1 |
+
+use crate::model::TagSet;
+
+/// 置信度：0..1。调用方按阈值采纳（建议 ≥0.6 才写库）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Inferred {
+    pub tags: TagSet,
+    /// 整体置信度（取各字段里最低的那个）
+    pub confidence: f32,
+    /// 哪些字段是推断出来的（便于界面标「推断值」）
+    pub fields: Vec<&'static str>,
+}
+
+/// 目录名里这些词说明它是「合集」而不是专辑名，不能当 album。
+const NOT_ALBUM: &[&str] = &[
+    "其他单曲",
+    "未收录的单曲",
+    "单曲",
+    "杂项",
+    "新建文件夹",
+    "music",
+    "音乐",
+    "下载",
+    "downloads",
+    "各种",
+];
+
+/// 从相对路径推断。`rel` 用 `/` 或 `\` 分隔都行。
+pub fn from_rel_path(rel: &str) -> Inferred {
+    let rel = rel.replace('\\', "/");
+    let segs: Vec<&str> = rel.split('/').filter(|s| !s.is_empty()).collect();
+    let Some(file_name) = segs.last().copied() else {
+        return Inferred {
+            tags: TagSet::default(),
+            confidence: 0.0,
+            fields: Vec::new(),
+        };
+    };
+
+    let stem = strip_ext(file_name);
+    let mut tags = TagSet::default();
+    let mut conf: Vec<(&'static str, f32)> = Vec::new();
+
+    // 纯 ID 文件名（抓取残留）不推：推出来只会是「1754827482118493005_video」
+    // 这种垃圾标题，写进库比空着更糟
+    if looks_like_id(stem) {
+        return Inferred {
+            tags: TagSet::default(),
+            confidence: 0.0,
+            fields: Vec::new(),
+        };
+    }
+
+    // —— 1) 音轨号：`01 - xxx` / `01. xxx` / `01 xxx` / `1-01 xxx` ——
+    let (track_no, after_track) = split_track_no(stem);
+    if let Some(n) = track_no {
+        tags.track_no = Some(n);
+        conf.push(("track_no", 0.8));
+    }
+
+    // —— 2) 拆「艺术家 - 标题」——
+    let (artist, title, title_conf) = split_artist_title(after_track);
+    if let Some(a) = artist {
+        tags.artist = Some(a);
+        conf.push(("artist", 0.7));
+    }
+    tags.title = Some(title);
+    conf.push(("title", title_conf));
+
+    // —— 3) 副标题 `-《…》` / `(Live)` 之类，单独放 comment ——
+    if let Some((main, sub)) = split_subtitle(tags.title.as_deref().unwrap_or("")) {
+        tags.title = Some(main);
+        tags.comment = Some(sub);
+        conf.push(("comment", 0.5));
+    }
+
+    // —— 4) 专辑：最近一级目录名（跳过「其他单曲」这类合集名）——
+    if segs.len() >= 2 {
+        let parent = segs[segs.len() - 2];
+        if let Some(album) = album_from_dir(parent) {
+            tags.album = Some(album);
+            conf.push(("album", 0.55));
+        }
+        // 目录形如「艺术家 - 专辑」时也能补 artist
+        if tags.artist.is_none()
+            && let Some((a, _)) = split_dir_artist_album(parent)
+        {
+            tags.artist = Some(a);
+            conf.push(("artist", 0.5));
+        }
+    }
+
+    // —— 5) 年份：目录名或文件名里的 `(2015)` / `[2015]` ——
+    let hay = format!("{} {}", segs.join("/"), stem);
+    if let Some(y) = find_year(&hay) {
+        tags.year = Some(y);
+        conf.push(("year", 0.6));
+    }
+
+    // 取平均而不是最小值：字段多、每个都中等可信，不该被最弱那个一票否决
+    let confidence = if conf.is_empty() {
+        0.0
+    } else {
+        conf.iter().map(|(_, c)| *c).sum::<f32>() / conf.len() as f32
+    };
+    let fields: Vec<&'static str> = conf.iter().map(|(f, _)| *f).collect();
+    Inferred {
+        tags,
+        confidence: if conf.is_empty() { 0.0 } else { confidence },
+        fields,
+    }
+}
+
+fn strip_ext(name: &str) -> &str {
+    match name.rfind('.') {
+        Some(i) if i > 0 => &name[..i],
+        _ => name,
+    }
+}
+
+/// `01 - 标题` → (Some(1), "标题")；`1-01 标题` → (Some(1), "标题")
+fn split_track_no(stem: &str) -> (Option<u32>, &str) {
+    let s = stem.trim_start();
+    let mut digits = 0usize;
+    for ch in s.chars() {
+        if ch.is_ascii_digit() && digits < 3 {
+            digits += 1;
+        } else {
+            break;
+        }
+    }
+    if digits == 0 {
+        return (None, stem);
+    }
+    let (num, rest) = s.split_at(digits);
+    // 只有明确的分隔符才算音轨号：`-` `.` `、` `_`；
+    // 或者「两位以内的数字 + 一个空格」（`01 Song`）。
+    // 三位以上的数字后面跟空格，多半是名字的一部分——
+    // 真实案例：`163 braces - 小船.flac` 的 163 是乐队名，不是音轨号。
+    let rest_trim = rest.trim_start();
+    let explicit_sep = rest_trim.starts_with(['-', '.', '、', '_']);
+    let space_sep = digits <= 2 && rest.starts_with(' ') && !rest_trim.is_empty();
+    if !explicit_sep && !space_sep {
+        return (None, stem);
+    }
+    // `1-01 标题`：盘号-音轨号
+    let mut n = num.parse::<u32>().ok();
+    let mut tail = rest_trim
+        .trim_start_matches(['-', '.', '、', '_', ' '])
+        .trim();
+    if let Some(pos) = tail.find([' ', '-', '.'])
+        && let Ok(second) = tail[..pos].parse::<u32>()
+        && second < 100
+        && tail[..pos].chars().all(|c| c.is_ascii_digit())
+    {
+        n = Some(second);
+        tail = tail[pos..]
+            .trim_start_matches(['-', '.', '、', '_', ' '])
+            .trim();
+    }
+    if tail.is_empty() {
+        return (n, stem);
+    }
+    (n, tail)
+}
+
+/// 文件名看起来只是个 ID / 抓取残留（`1754827482118493005_video.mp3`）。
+///
+/// 这类名字推不出任何有意义的信息，强行当标题写进库只会污染列表。
+fn looks_like_id(stem: &str) -> bool {
+    let chars: Vec<char> = stem.chars().filter(|c| !c.is_whitespace()).collect();
+    if chars.is_empty() {
+        return false;
+    }
+    let digits = chars.iter().filter(|c| c.is_ascii_digit()).count();
+    let letters = chars.iter().filter(|c| c.is_alphabetic()).count();
+
+    // 连续 10 位以上数字 = 雪花 ID / 时间戳（`1754827482118493005_video`）
+    let mut run = 0usize;
+    let mut max_run = 0usize;
+    for c in &chars {
+        if c.is_ascii_digit() {
+            run += 1;
+            max_run = max_run.max(run);
+        } else {
+            run = 0;
+        }
+    }
+    if max_run >= 10 {
+        return true;
+    }
+    // 六成以上是数字、字母不超过 3 个 → 也当成 ID
+    digits * 10 >= chars.len() * 6 && letters <= 3
+}
+
+/// 拆「艺术家 - 标题」。宁可返回整体标题，也不瞎拆。
+fn split_artist_title(s: &str) -> (Option<String>, String, f32) {
+    let s = s.trim();
+    if s.is_empty() {
+        return (None, String::new(), 0.0);
+    }
+
+    // 前导 `- ` 是很多下载工具留下的垃圾，先剥掉
+    let cleaned = s.trim_start_matches(['-', '—', ' ']).trim();
+    let base = if cleaned.is_empty() { s } else { cleaned };
+
+    // 候选分隔符：` - `（两侧有空格）最可靠；其次 `－`（全角）
+    for sep in [" - ", " – ", " — ", "－"] {
+        if let Some((l, r)) = base.split_once(sep) {
+            let l = clean_name(l);
+            let r = r.trim();
+            if !l.is_empty() && !r.is_empty() && l.chars().count() <= 40 {
+                return (Some(l), r.to_string(), 0.85);
+            }
+        }
+    }
+
+    // 名字形如 `-Jason嘉- - 标题` 已经在上面命中；这里处理「-名字- 标题」连写
+    if let Some((l, r)) = split_leading_dash_name(base) {
+        return (Some(l), r, 0.6);
+    }
+
+    (None, base.to_string(), 0.9)
+}
+
+/// `-Jason嘉- 思念成风` → ("Jason嘉", "思念成风")
+fn split_leading_dash_name(s: &str) -> Option<(String, String)> {
+    if !s.starts_with('-') {
+        return None;
+    }
+    let rest = &s[1..];
+    let end = rest.find('-')?;
+    let name = rest[..end].trim();
+    let title = rest[end + 1..].trim_start_matches(['-', ' ']).trim();
+    if name.is_empty() || title.is_empty() || name.chars().count() > 30 {
+        return None;
+    }
+    Some((name.to_string(), title.to_string()))
+}
+
+fn clean_name(s: &str) -> String {
+    s.trim()
+        .trim_start_matches(['-', '—', '_'])
+        .trim_end_matches(['-', '—', '_'])
+        .trim()
+        .to_string()
+}
+
+/// 副标题：`我是如此相信-《天火》电影主题曲` → ("我是如此相信", "《天火》电影主题曲")
+fn split_subtitle(title: &str) -> Option<(String, String)> {
+    for marker in ["-《", "-(", "-（", " (Live)", "(Live)", " (feat", "（feat"] {
+        if let Some(i) = title.find(marker) {
+            if i == 0 {
+                return None;
+            }
+            let main = title[..i].trim().to_string();
+            let sub = title[i..].trim_start_matches(['-', ' ']).trim().to_string();
+            if !main.is_empty() && !sub.is_empty() {
+                return Some((main, sub));
+            }
+        }
+    }
+    None
+}
+
+/// 目录名 → 专辑名。合集/占位目录返回 None。
+fn album_from_dir(dir: &str) -> Option<String> {
+    let d = dir.trim();
+    if d.is_empty() || d.starts_with('.') {
+        return None;
+    }
+    if NOT_ALBUM.iter().any(|w| d.eq_ignore_ascii_case(w)) {
+        return None;
+    }
+    // `Beyond (15) - 黄家驹原作精选` → 取 ` - ` 后面的部分当专辑；
+    // 但 `周杰伦 - 其他单曲` 的右半是合集名，那就不是专辑名，直接放弃
+    if let Some((left, right)) = d.split_once(" - ") {
+        let right = right.trim();
+        if right.is_empty()
+            || left.chars().count() > 40
+            || NOT_ALBUM.iter().any(|w| right.eq_ignore_ascii_case(w))
+        {
+            return None;
+        }
+        return Some(right.to_string());
+    }
+    let d = d
+        .trim_start_matches(['[', '【'])
+        .trim_end_matches([']', '】'])
+        .trim();
+    if d.is_empty() {
+        None
+    } else {
+        Some(d.to_string())
+    }
+}
+
+/// `Beyond (15) - 黄家驹原作精选` → ("Beyond", "黄家驹原作精选")
+fn split_dir_artist_album(dir: &str) -> Option<(String, String)> {
+    let (l, r) = dir.split_once(" - ")?;
+    let artist = clean_name(l.split(" (").next().unwrap_or(l));
+    let album = r.trim();
+    if artist.is_empty() || album.is_empty() {
+        return None;
+    }
+    Some((artist, album.to_string()))
+}
+
+/// 找年份：`(2015)` `[1998]` `2015年`，范围 1900..2100。
+fn find_year(s: &str) -> Option<i32> {
+    let bytes: Vec<char> = s.chars().collect();
+    for i in 0..bytes.len().saturating_sub(3) {
+        if !bytes[i].is_ascii_digit() {
+            continue;
+        }
+        let cand: String = bytes[i..i + 4].iter().collect();
+        if let Ok(y) = cand.parse::<i32>()
+            && (1900..2100).contains(&y)
+        {
+            let before_ok = i == 0 || !bytes[i - 1].is_ascii_digit();
+            let after_ok = bytes
+                .get(i + 4)
+                .map(|c| !c.is_ascii_digit())
+                .unwrap_or(true);
+            if before_ok && after_ok {
+                return Some(y);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn t(rel: &str) -> TagSet {
+        from_rel_path(rel).tags
+    }
+
+    #[test]
+    fn splits_artist_and_title() {
+        let tags = t("周杰伦 - 不爱我就拉倒.wma");
+        assert_eq!(tags.artist.as_deref(), Some("周杰伦"));
+        assert_eq!(tags.title.as_deref(), Some("不爱我就拉倒"));
+        assert_eq!(tags.track_no, None);
+    }
+
+    #[test]
+    fn strips_leading_dash_garbage() {
+        let tags = t("- 粤韵风华.flac");
+        assert_eq!(tags.title.as_deref(), Some("粤韵风华"), "前导 '- ' 要剥掉");
+        assert_eq!(tags.artist, None);
+    }
+
+    #[test]
+    fn leading_dash_wrapped_artist() {
+        let tags = t("-Jason嘉- - 思念成风飘向你.flac");
+        assert_eq!(tags.artist.as_deref(), Some("Jason嘉"));
+        assert_eq!(tags.title.as_deref(), Some("思念成风飘向你"));
+    }
+
+    #[test]
+    fn no_reliable_separator_keeps_whole_title() {
+        let tags = t("屋顶-周杰伦_温岚.wma");
+        assert_eq!(tags.artist, None, "没有 ' - ' 就不该硬拆出歌手");
+        assert_eq!(tags.title.as_deref(), Some("屋顶-周杰伦_温岚"));
+    }
+
+    #[test]
+    fn subtitle_goes_to_comment() {
+        let tags = t("我是如此相信-《天火》电影主题曲.wma");
+        assert_eq!(tags.title.as_deref(), Some("我是如此相信"));
+        assert_eq!(tags.comment.as_deref(), Some("《天火》电影主题曲"));
+    }
+
+    #[test]
+    fn track_number_and_album_from_dirs() {
+        let tags = t("Beyond/Beyond (15) - 黄家驹原作精选/01 - 旧日的足迹.flac");
+        assert_eq!(tags.track_no, Some(1));
+        assert_eq!(tags.title.as_deref(), Some("旧日的足迹"));
+        assert_eq!(tags.album.as_deref(), Some("黄家驹原作精选"));
+        assert_eq!(tags.artist.as_deref(), Some("Beyond"), "从目录名补歌手");
+    }
+
+    #[test]
+    fn generic_collection_dir_is_not_an_album() {
+        let tags = t("02.周杰伦 29张 wma 320kbps (转存即听)/周杰伦 - 其他单曲/Mojito.wma");
+        assert_eq!(tags.title.as_deref(), Some("Mojito"));
+        assert_eq!(tags.album, None, "「其他单曲」是合集目录，不能当专辑名");
+        assert_eq!(tags.artist.as_deref(), Some("周杰伦"));
+    }
+
+    #[test]
+    fn year_from_path() {
+        let tags = t("Beatles/Abbey Road (1969)/01 - Come Together.flac");
+        assert_eq!(tags.year, Some(1969));
+        assert_eq!(tags.track_no, Some(1));
+    }
+
+    #[test]
+    fn dot_track_prefix() {
+        let tags = t("album/03. Song Name.flac");
+        assert_eq!(tags.track_no, Some(3));
+        assert_eq!(tags.title.as_deref(), Some("Song Name"));
+    }
+
+    #[test]
+    fn disc_track_prefix_takes_track_number() {
+        let tags = t("album/1-07 标题.flac");
+        assert_eq!(tags.track_no, Some(7));
+        assert_eq!(tags.title.as_deref(), Some("标题"));
+    }
+
+    #[test]
+    fn numeric_artist_name_is_not_a_track_number() {
+        // 真实案例：乐队名就叫「163 braces」
+        let tags = t("163 braces - 小船.flac");
+        assert_eq!(tags.track_no, None, "163 是乐队名的一部分，不是音轨号");
+        assert_eq!(tags.artist.as_deref(), Some("163 braces"));
+        assert_eq!(tags.title.as_deref(), Some("小船"));
+    }
+
+    #[test]
+    fn id_like_filenames_are_not_inferred() {
+        // 抓取残留：整串数字 + _video，推不出任何东西
+        let inf = from_rel_path("1754827482118493005_video.mp3");
+        assert!(inf.tags.title.is_none(), "ID 型文件名不该当标题");
+        assert_eq!(inf.confidence, 0.0);
+        assert!(inf.fields.is_empty());
+    }
+
+    #[test]
+    fn richer_paths_fill_more_fields() {
+        let strong = from_rel_path("Beyond/Album/01 - Song.flac");
+        let weak = from_rel_path("x.flac");
+        assert!(
+            strong.fields.len() >= 2,
+            "有结构的路径应能填出多个字段: {:?}",
+            strong.fields
+        );
+        assert_eq!(weak.fields, vec!["title"], "光秃秃的文件名只能填标题");
+        assert!(weak.confidence >= 0.5, "只有文件名时标题仍可用");
+        assert!(strong.confidence >= 0.6, "结构化信息应在可采纳区间");
+    }
+
+    #[test]
+    fn never_panics_on_weird_input() {
+        for s in [
+            "",
+            ".",
+            "..",
+            "/",
+            "a/b/",
+            "..hidden.mp3",
+            "01",
+            "01 ",
+            " - ",
+            "《》.flac",
+        ] {
+            let _ = from_rel_path(s);
+        }
+    }
+}

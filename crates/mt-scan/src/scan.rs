@@ -9,6 +9,12 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
+/// 「按文件名推断」的采纳下限。
+///
+/// 低于这个值宁可不填：`1754827482118493005_video.mp3` 这种推出来是垃圾，
+/// 写进库比空着更糟。阈值来自 `mt-core::infer` 的字段置信度平均。
+const INFER_MIN_CONFIDENCE: f32 = 0.6;
+
 use mt_core::TagSet;
 
 #[derive(Debug, Clone)]
@@ -963,15 +969,29 @@ fn scan_inner(
                     tags: Some(*tags),
                     read_error: None,
                 },
-                Outcome::NoTag { size, mtime } => ScanEntry {
-                    rel_path: f.rel.clone(),
-                    path_key: f.key.clone(),
-                    size: if size > 0 { size } else { f.size },
-                    mtime: if mtime > 0 { mtime } else { f.mtime },
-                    duration_sec: 0,
-                    tags: None,
-                    read_error: None,
-                },
+                Outcome::NoTag { size, mtime } => {
+                    // 没有标签，但文件名/目录名里可能有信息（转存时标签被剥掉很常见）。
+                    // 按路径推断填上，并把来源写进 read_error——界面上一眼能看出
+                    // 这是「猜的」，刮削成功后会被真实值覆盖。
+                    let inf = mt_core::infer::from_rel_path(&f.rel);
+                    let usable = inf.confidence >= INFER_MIN_CONFIDENCE
+                        && (inf.tags.title.is_some()
+                            || inf.tags.artist.is_some()
+                            || inf.tags.album.is_some());
+                    ScanEntry {
+                        rel_path: f.rel.clone(),
+                        path_key: f.key.clone(),
+                        size: if size > 0 { size } else { f.size },
+                        mtime: if mtime > 0 { mtime } else { f.mtime },
+                        duration_sec: 0,
+                        tags: if usable { Some(inf.tags) } else { None },
+                        read_error: if usable {
+                            Some("无标签：按文件名推断".to_string())
+                        } else {
+                            None
+                        },
+                    }
+                }
                 Outcome::Failed { error } => {
                     stats.read_failed += 1;
                     ScanEntry {
@@ -1241,6 +1261,52 @@ mod tests {
         assert!(
             bad.is_empty(),
             "每次遍历都必须是 600 个文件（丢了尾批）：{counts:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn untagged_files_get_inferred_tags_with_provenance() {
+        // 没有标签的文件，按文件名/目录推断，并把来源写进 read_error
+        let dir = std::env::current_dir()
+            .unwrap()
+            .join("target/tmp-test/scan-infer");
+        let _ = std::fs::remove_dir_all(&dir);
+        let album = dir.join("Albums");
+        std::fs::create_dir_all(&album).unwrap();
+
+        // 造一个合法但无标签的 WAV（静音）
+        let mut wav = Vec::new();
+        let samples: u32 = 800;
+        let data_len = samples * 2;
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes()); // fmt chunk size
+        wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+        wav.extend_from_slice(&8000u32.to_le_bytes()); // sample rate
+        wav.extend_from_slice(&16000u32.to_le_bytes()); // byte rate
+        wav.extend_from_slice(&2u16.to_le_bytes()); // block align
+        wav.extend_from_slice(&16u16.to_le_bytes()); // bits
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_len.to_le_bytes());
+        wav.extend(std::iter::repeat_n(0u8, data_len as usize));
+        std::fs::write(album.join("Adele - Rolling in the Deep.wav"), &wav).unwrap();
+
+        let (entries, _skipped, _stats) = scan(&dir, &ScanRules::default(), &HashMap::new());
+        let e = entries
+            .iter()
+            .find(|e| e.rel_path.ends_with("Rolling in the Deep.wav"))
+            .expect("应扫到该文件");
+        let tags = e.tags.as_ref().expect("无标签时应填推断值");
+        assert_eq!(tags.title.as_deref(), Some("Rolling in the Deep"));
+        assert_eq!(tags.artist.as_deref(), Some("Adele"));
+        assert!(
+            e.read_error.as_deref().unwrap_or("").contains("推断"),
+            "来源要说清楚，不能冒充真标签: {:?}",
+            e.read_error
         );
 
         let _ = std::fs::remove_dir_all(&dir);

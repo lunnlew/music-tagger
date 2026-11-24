@@ -45,6 +45,19 @@ enum Cmd {
         sample: usize,
     },
 
+    /// 预览「文件名推断」：哪些文件没标签、推断能填出什么（只读，零写入）
+    Infer {
+        /// 音频目录
+        #[arg(long)]
+        dir: String,
+        /// 抽样上限（读标签较慢，默认 400）
+        #[arg(long, default_value_t = 400)]
+        sample: usize,
+        /// 置信度低于此值的不算「可采纳」
+        #[arg(long, default_value_t = 0.6)]
+        min_confidence: f32,
+    },
+
     /// 跑金标门禁（等价 mt-eval gate）
     EvalGate {
         /// golden 目录
@@ -244,6 +257,114 @@ fn main() -> anyhow::Result<()> {
                 seconds, events
             );
         }
+        Cmd::Infer {
+            dir,
+            sample,
+            min_confidence,
+        } => {
+            // 只读预览：抽样读标签 → 没标签的用路径推断 → 报告会变成什么样
+            let root = std::path::PathBuf::from(&dir);
+            let mut audio: Vec<std::path::PathBuf> = Vec::new();
+            let mut stack = vec![root.clone()];
+            'walk: while let Some(dir_p) = stack.pop() {
+                let Ok(rd) = std::fs::read_dir(&dir_p) else {
+                    continue;
+                };
+                for ent in rd.flatten() {
+                    let p = ent.path();
+                    if p.is_dir() {
+                        stack.push(p);
+                    } else if is_audio(&p) {
+                        audio.push(p);
+                        if audio.len() >= sample * 8 {
+                            break 'walk;
+                        }
+                    }
+                }
+            }
+
+            // 均匀抽样：避免只抽到同一张专辑
+            let step = (audio.len() / sample.max(1)).max(1);
+            let picked: Vec<&std::path::PathBuf> =
+                audio.iter().step_by(step).take(sample).collect();
+
+            let mut with_tags = 0usize;
+            let mut no_tags = 0usize;
+            let mut adoptable = 0usize;
+            let mut fields_hit = std::collections::BTreeMap::<&'static str, usize>::new();
+            let mut examples: Vec<String> = Vec::new();
+            let mut weak_examples: Vec<String> = Vec::new();
+
+            for path in &picked {
+                let rel = path
+                    .strip_prefix(&root)
+                    .unwrap_or(path)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                let read = mt_tagger::read_head_tail(path);
+                let has_tags = match &read {
+                    Ok(r) => {
+                        let t = &r.tags;
+                        t.title.is_some()
+                            || t.artist.is_some()
+                            || t.album.is_some()
+                            || t.track_no.is_some()
+                            || t.year.is_some()
+                    }
+                    Err(_) => false,
+                };
+                if has_tags {
+                    with_tags += 1;
+                    continue;
+                }
+                no_tags += 1;
+                let inf = mt_core::infer::from_rel_path(&rel);
+                let ok = inf.confidence >= min_confidence;
+                if ok {
+                    adoptable += 1;
+                }
+                for f in &inf.fields {
+                    *fields_hit.entry(f).or_insert(0) += 1;
+                }
+                let t = &inf.tags;
+                let line = format!(
+                    "{} → title={:?} artist={:?} album={:?} track={:?} year={:?} conf={:.2}",
+                    rel, t.title, t.artist, t.album, t.track_no, t.year, inf.confidence
+                );
+                if ok && examples.len() < 8 {
+                    examples.push(line);
+                } else if !ok && weak_examples.len() < 3 {
+                    weak_examples.push(line);
+                }
+            }
+
+            println!("抽样 {} 个音频（候选池 {}）", picked.len(), audio.len());
+            println!(
+                "有标签 {} | 无标签 {}（其中推断可采纳 {}，阈值 {:.2}）",
+                with_tags, no_tags, adoptable, min_confidence
+            );
+            if no_tags > 0 {
+                print!("推断能填的字段: ");
+                let mut parts: Vec<String> =
+                    fields_hit.iter().map(|(f, n)| format!("{f} {n}")).collect();
+                parts.sort();
+                println!("{}", parts.join(" | "));
+            }
+            if !examples.is_empty() {
+                println!("\n可采纳的例子:");
+                for e in &examples {
+                    println!("  {e}");
+                }
+            }
+            if !weak_examples.is_empty() {
+                println!("\n置信度不足（不写库）:");
+                for e in &weak_examples {
+                    println!("  {e}");
+                }
+            }
+            return Ok(());
+        }
+
         Cmd::Tags { dir, sample } => {
             // 边遍历边取前 sample 个音频（避免先全量扫 10 万文件）
             let root = std::path::PathBuf::from(&dir);
