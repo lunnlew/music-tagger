@@ -8,9 +8,20 @@ import { t, useLang } from "../../i18n";
 import { Statusbar } from "../../components/Statusbar";
 import { useTransientMessage } from "../../components/useTransientMessage";
 import { useLibrary } from "../../state/library";
-import { ApiError, matchApi, tracksApi } from "../../api/client";
+import { ApiError, matchApi, tracksApi, type ScoreBreakdown } from "../../api/client";
 
 const fmtDur = (s: number) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}`;
+
+/** 后端 ScoringWeights 的默认值（合计 1.0）：界面按同一套解释分数 */
+const WEIGHTS: { key: keyof ScoreBreakdown; w: number; label: string }[] = [
+  { key: "title", w: 0.32, label: "标题" },
+  { key: "artist", w: 0.18, label: "艺术家" },
+  { key: "album", w: 0.14, label: "专辑" },
+  { key: "duration", w: 0.16, label: "时长" },
+  { key: "track", w: 0.1, label: "曲序" },
+  { key: "trust", w: 0.06, label: "源可信度" },
+  { key: "year", w: 0.04, label: "年份" },
+];
 
 /** 专辑匹配（真实 /api/match → MusicBrainz 候选；确认对齐写标签）。 */
 export function MatchPage() {
@@ -249,6 +260,31 @@ export function MatchPage() {
               </div>
             </div>
           </div>
+
+          {sel?.breakdown && (
+            <>
+              <div className="section-title" style={{ margin: "14px 0 4px" }}>
+                {t("为什么是它", lang)}
+              </div>
+              <div style={{ padding: "0 12px" }}>
+                {WEIGHTS.map(({ key, w, label }) => {
+                  const v = sel.breakdown?.[key] ?? 0;
+                  return (
+                    <div className="kv" key={key} title={`${label}：相似度 ${v.toFixed(2)} × 权重 ${w}`}>
+                      <span>{t(label, lang)}</span>
+                      <b style={{ opacity: v === 0.5 ? 0.45 : 1 }}>
+                        {(v * w).toFixed(2)}
+                        <span style={{ opacity: 0.5, fontSize: "var(--t-xs)" }}> / {w}</span>
+                      </b>
+                    </div>
+                  );
+                })}
+                <div className="side-note" style={{ padding: "6px 0 0", margin: 0 }}>
+                  {t("半透明 = 这一项没有可比的信息（按中性计，不奖不罚）", lang)}
+                </div>
+              </div>
+            </>
+          )}
 
           <div className="section-title" style={{ margin: "14px 0 4px" }}>{t("偏差项", lang)}</div>
           <div className="side-note" style={{ margin: "0 12px" }}>

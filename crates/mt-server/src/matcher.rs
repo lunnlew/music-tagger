@@ -4,6 +4,7 @@
 
 use rusqlite::{Connection, params};
 
+use mt_core::score::{ScoreBreakdown, TrackMeta, Weights, score as core_score};
 use mt_sources::{HttpGet, MusicBrainz, ReleaseQuery, UreqClient};
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -18,6 +19,15 @@ pub struct MatchCand {
     pub year: Option<i32>,
     pub track_count: Option<u32>,
     pub score: f64,
+    /// 时长（文本源有；MusicBrainz 的 release 候选没有）
+    #[serde(default)]
+    pub duration_sec: Option<u32>,
+    /// 曲序
+    #[serde(default)]
+    pub track_no: Option<u32>,
+    /// 打分逐项构成：界面要能回答「为什么是它」（可解释性是硬要求）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub breakdown: Option<ScoreBreakdown>,
 }
 
 const MB_BASE: &str = "https://musicbrainz.org";
@@ -92,25 +102,142 @@ fn norm(s: &str) -> String {
         .collect()
 }
 
-pub fn score(title: &str, artist: Option<&str>, q: &ReleaseQuery) -> f64 {
-    let qt = norm(&q.title);
-    let ct = norm(title);
-    let mut s: f64 = if qt == ct {
-        0.6
-    } else if ct.contains(&qt) || qt.contains(&ct) {
-        0.35
-    } else {
-        0.0
-    };
-    if let (Some(a), Some(b)) = (q.artist.as_deref(), artist) {
-        let (na, nb) = (norm(a), norm(b));
-        if !na.is_empty() && na == nb {
-            s += 0.35;
-        } else if !na.is_empty() && (na.contains(&nb) || nb.contains(&na)) {
-            s += 0.15;
+/// 文档 §7.3 的七维权重（标题/艺术家/专辑/时长/曲序/源信任/年份）。
+///
+/// 以前服务侧另写了一套只有「标题 0.6 + 艺术家 0.35」的简化打分，
+/// 文档写的公式、代码的实际行为、`matcher` 自己的实现三处对不上；
+/// 现在统一到 mt-core 的那一份（专辑级对齐与候选评分共用同一套）。
+fn weights() -> Weights {
+    Weights::default()
+}
+
+/// 把七维加权和归一化到「已知维度」上。
+///
+/// 为什么要归一化：mt-core 的公式里，某维度任一侧缺值按 **0.5（中性）** 计，
+/// 于是「标题和艺术家都对上」的原始分只有 0.77——直接拿来比，全库的阈值
+/// （0.6 采纳、0.85 默认勾选）全部失准。
+///
+/// 归一化规则：只把**两边都有值**的维度计入分母（信任度恒有值）。
+/// 这样「凡是知道的都对上」≈ 1.0，与旧尺度可比；而时长/专辑/年份这些
+/// 新信号只在双方都有值时才参与——有证据时更准，没证据时不瞎猜。
+fn normalized_total(local: &TrackMeta, cand: &TrackMeta, b: &ScoreBreakdown, w: &Weights) -> f64 {
+    let dims: [(f32, f32, bool); 7] = [
+        (
+            w.title,
+            b.title,
+            local.title.is_some() && cand.title.is_some(),
+        ),
+        (
+            w.artist,
+            b.artist,
+            local.artist.is_some() && cand.artist.is_some(),
+        ),
+        (
+            w.album,
+            b.album,
+            local.album.is_some() && cand.album.is_some(),
+        ),
+        (
+            w.duration,
+            b.duration,
+            local.duration_sec > 0 && cand.duration_sec > 0,
+        ),
+        (
+            w.track,
+            b.track,
+            local.track_no.is_some() && cand.track_no.is_some(),
+        ),
+        (w.trust, b.trust, true),
+        (w.year, b.year, local.year.is_some() && cand.year.is_some()),
+    ];
+    let mut num = 0.0f32;
+    let mut den = 0.0f32;
+    for (weight, value, known) in dims {
+        if known {
+            num += weight * value;
+            den += weight;
         }
     }
-    s.clamp(0.0, 1.0)
+    if den <= 0.0 {
+        return 0.0;
+    }
+    (num / den).clamp(0.0, 1.0) as f64
+}
+
+/// 发行级打分：本地只有「专辑名 + 艺术家」，候选是 MusicBrainz 的 release。
+///
+/// 候选的专辑维度留空 → 该维度按「未知」记 0.5（中性），不奖不罚。
+pub fn score_detail(
+    title: &str,
+    artist: Option<&str>,
+    cand_year: Option<i32>,
+    q: &ReleaseQuery,
+) -> (f64, ScoreBreakdown) {
+    let local = TrackMeta {
+        title: Some(q.title.clone()),
+        artist: q.artist.clone(),
+        album: None,
+        duration_sec: 0,
+        track_no: None,
+        year: None,
+        source_trust: 1.0,
+    };
+    let cand = TrackMeta {
+        title: Some(title.to_string()),
+        artist: artist.map(|s| s.to_string()),
+        album: None,
+        duration_sec: 0,
+        track_no: None,
+        year: cand_year,
+        // MusicBrainz 的可信度（比本地推断高，比指纹低）
+        source_trust: 0.9,
+    };
+    let mut b = core_score(&local, &cand, &weights());
+    b.total = normalized_total(&local, &cand, &b, &weights()) as f32;
+    (b.total as f64, b)
+}
+
+pub fn score(title: &str, artist: Option<&str>, q: &ReleaseQuery) -> f64 {
+    score_detail(title, artist, None, q).0
+}
+
+/// 曲目级打分：本地有完整标签（标题/艺术家/专辑/时长/曲序/年份），
+/// 候选来自文本源（网易云 / QQ），时长与专辑这时是真信号。
+pub fn score_track(local: &TrackMeta, cand: &TrackMeta) -> (f64, ScoreBreakdown) {
+    let mut b = core_score(local, cand, &weights());
+    b.total = normalized_total(local, cand, &b, &weights()) as f32;
+    (b.total as f64, b)
+}
+
+/// 从库里取本地曲目的元数据（打分的「本地」一侧）。
+pub fn local_meta(conn: &Connection, track_id: i64) -> TrackMeta {
+    let (title, artist, album, year, track_no, duration) = conn
+        .query_row(
+            "SELECT g.title, g.artist, g.album, g.year, g.track_no, t.duration_sec
+             FROM track t LEFT JOIN tag g ON g.track_id = t.id
+             WHERE t.id = ?1",
+            params![track_id],
+            |r| {
+                Ok((
+                    r.get::<_, Option<String>>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, Option<i32>>(3)?,
+                    r.get::<_, Option<u32>>(4)?,
+                    r.get::<_, Option<u32>>(5)?,
+                ))
+            },
+        )
+        .unwrap_or((None, None, None, None, None, None));
+    TrackMeta {
+        title,
+        artist,
+        album,
+        duration_sec: duration.unwrap_or(0),
+        track_no,
+        year,
+        source_trust: 1.0,
+    }
 }
 
 pub fn search(q: &ReleaseQuery) -> Result<Vec<MatchCand>, String> {
@@ -122,15 +249,21 @@ pub fn search(q: &ReleaseQuery) -> Result<Vec<MatchCand>, String> {
     let cands = mb.search_release(q).map_err(|e| e.to_string())?;
     let mut out: Vec<MatchCand> = cands
         .into_iter()
-        .map(|c| MatchCand {
-            source: c.source.unwrap_or_else(|| "musicbrainz".into()),
-            score: score(&c.title, c.artist.as_deref(), q),
-            release_id: c.release_id,
-            title: c.title,
-            artist: c.artist,
-            album: None,
-            year: c.year,
-            track_count: c.track_count,
+        .map(|c| {
+            let (s, breakdown) = score_detail(&c.title, c.artist.as_deref(), c.year, q);
+            MatchCand {
+                source: c.source.unwrap_or_else(|| "musicbrainz".into()),
+                score: s,
+                release_id: c.release_id,
+                title: c.title,
+                artist: c.artist,
+                album: None,
+                year: c.year,
+                track_count: c.track_count,
+                duration_sec: None,
+                track_no: None,
+                breakdown: Some(breakdown),
+            }
         })
         .collect();
     out.sort_by(|a, b| b.score.total_cmp(&a.score));
@@ -201,6 +334,11 @@ pub fn fingerprint_cand(conn: &Connection, track_id: i64) -> Option<MatchCand> {
         year,
         track_count: None,
         score: hit.score,
+        duration_sec: None,
+        track_no: None,
+        // 指纹候选的分数是 AcoustID 的置信度，不是这套公式算出来的，
+        // 硬凑一个 breakdown 反而会误导人 → 不给
+        breakdown: None,
     })
 }
 
@@ -212,15 +350,23 @@ pub fn fingerprint_cand(conn: &Connection, track_id: i64) -> Option<MatchCand> {
 ///
 /// 返回的候选 `source` 标 `netease` / `qq`，界面据此显示来源；
 /// `release_id` 放站内 id（没有就是空串），不会和 MusicBrainz 的 release 混淆。
+/// 没有本地完整标签时的入口（只有标题/艺术家）。
+#[allow(dead_code)]
 pub fn search_text(title: &str, artist: Option<&str>) -> Vec<MatchCand> {
+    let local = TrackMeta {
+        title: Some(title.to_string()),
+        artist: artist.map(|s| s.to_string()),
+        ..Default::default()
+    };
+    search_text_against(&local, title, artist)
+}
+
+/// 文本源兜底候选：用**本地曲目的完整标签**打分（时长、专辑这时是真信号）。
+pub fn search_text_against(local: &TrackMeta, title: &str, artist: Option<&str>) -> Vec<MatchCand> {
     let title = title.trim();
     if title.is_empty() {
         return Vec::new();
     }
-    let q = ReleaseQuery {
-        title: title.to_string(),
-        artist: artist.map(|s| s.to_string()),
-    };
     let mut term = title.to_string();
     if let Some(a) = artist.filter(|a| !a.trim().is_empty()) {
         term.push(' ');
@@ -237,6 +383,17 @@ pub fn search_text(title: &str, artist: Option<&str>) -> Vec<MatchCand> {
         if let Ok(hits) = mt_sources::NetEase::default().search_tracks(&term, 8) {
             for h in hits {
                 let artist_joined = h.artists.join(" & ");
+                let cand = TrackMeta {
+                    title: Some(h.title.clone()),
+                    artist: Some(artist_joined.clone()),
+                    album: h.album.clone(),
+                    duration_sec: h.duration_sec.unwrap_or(0),
+                    track_no: None,
+                    year: None,
+                    // 文本源不如指纹可信
+                    source_trust: 0.8,
+                };
+                let (s, breakdown) = score_track(local, &cand);
                 out.push(MatchCand {
                     source: "netease".into(),
                     release_id: h.song_id.unwrap_or_default(),
@@ -245,7 +402,10 @@ pub fn search_text(title: &str, artist: Option<&str>) -> Vec<MatchCand> {
                     album: h.album.clone(),
                     year: None,
                     track_count: None,
-                    score: score(&h.title, Some(&artist_joined), &q),
+                    score: s,
+                    duration_sec: h.duration_sec,
+                    track_no: None,
+                    breakdown: Some(breakdown),
                 });
             }
         }
@@ -258,15 +418,28 @@ pub fn search_text(title: &str, artist: Option<&str>) -> Vec<MatchCand> {
     if !netease_good && let Ok(hits) = mt_sources::QQMusic::default().search_tracks(&term, 8) {
         for h in hits {
             let artist_joined = h.artists.join(" & ");
+            let cand = TrackMeta {
+                title: Some(h.title.clone()),
+                artist: Some(artist_joined.clone()),
+                album: h.album.clone(),
+                duration_sec: h.duration_sec.unwrap_or(0),
+                track_no: None,
+                year: None,
+                source_trust: 0.8,
+            };
+            let (s, breakdown) = score_track(local, &cand);
             out.push(MatchCand {
                 source: "qq".into(),
                 release_id: String::new(),
                 title: h.title.clone(),
                 artist: Some(artist_joined.clone()),
                 album: h.album.clone(),
-                year: h.year,
+                year: None,
                 track_count: None,
-                score: score(&h.title, Some(&artist_joined), &q),
+                score: s,
+                duration_sec: h.duration_sec,
+                track_no: None,
+                breakdown: Some(breakdown),
             });
         }
     }
@@ -357,9 +530,15 @@ mod tests {
             title: "叶惠美".into(),
             artist: Some("周杰伦".into()),
         };
-        assert!(score("叶惠美", Some("周杰伦"), &q) > 0.9);
-        assert!(score("叶惠美", Some("王菲"), &q) < 0.7);
-        assert!(score("范特西", Some("周杰伦"), &q) < 0.5);
+        // 七维公式：标题 0.32 + 艺术家 0.18 + 其余中性项约 0.2，
+        // 所以「都对」约 0.77，「只对标题」约 0.59，「都不对」约 0.36
+        let exact = score("叶惠美", Some("周杰伦"), &q);
+        let wrong_artist = score("叶惠美", Some("王菲"), &q);
+        let other_album = score("范特西", Some("周杰伦"), &q);
+        assert!(exact > 0.7, "exact={exact}");
+        assert!(wrong_artist < exact, "{wrong_artist} < {exact}");
+        assert!(other_album < wrong_artist, "{other_album} < {wrong_artist}");
+        assert!(other_album < 0.5, "other={other_album}");
     }
 
     fn cand(id: &str, title: &str, artist: &str, sc: f64) -> MatchCand {
@@ -372,6 +551,9 @@ mod tests {
             year: None,
             track_count: None,
             score: sc,
+            duration_sec: None,
+            track_no: None,
+            breakdown: None,
         }
     }
 
@@ -449,6 +631,74 @@ mod tests {
             failures.len(),
             failures.join("\n")
         );
+    }
+
+    fn meta(title: &str, artist: &str, album: &str, dur: u32, no: u32, year: i32) -> TrackMeta {
+        TrackMeta {
+            title: Some(title.into()),
+            artist: Some(artist.into()),
+            album: Some(album.into()),
+            duration_sec: dur,
+            track_no: Some(no),
+            year: Some(year),
+            source_trust: 0.8,
+        }
+    }
+
+    /// 接上七维公式的意义：标题和艺术家一样时，**时长能把版本分开**。
+    /// 旧实现只比标题+艺术家，同名不同版（Live / 加长版）永远打平。
+    #[test]
+    fn duration_breaks_ties_between_same_title_and_artist() {
+        let local = TrackMeta {
+            source_trust: 1.0,
+            ..meta("晴天", "周杰伦", "叶惠美", 269, 3, 2003)
+        };
+        let right = meta("晴天", "周杰伦", "叶惠美", 270, 3, 2003);
+        let wrong_len = meta("晴天", "周杰伦", "叶惠美", 400, 3, 2003);
+        let (a, _) = score_track(&local, &right);
+        let (b, _) = score_track(&local, &wrong_len);
+        assert!(a > b, "时长对上的应该更高：{a} vs {b}");
+        assert!(a > 0.95, "全都对上应接近 1.0：{a}");
+    }
+
+    /// 专辑名不同（同名单曲 vs 合辑）应当扣分。
+    #[test]
+    fn album_mismatch_lowers_score() {
+        let local = TrackMeta {
+            source_trust: 1.0,
+            ..meta("晴天", "周杰伦", "叶惠美", 269, 3, 2003)
+        };
+        let right = meta("晴天", "周杰伦", "叶惠美", 269, 3, 2003);
+        let other = meta("晴天", "周杰伦", "全部精选", 269, 3, 2003);
+        assert!(score_track(&local, &right).0 > score_track(&local, &other).0);
+    }
+
+    /// 本地缺专辑/年份时，不该被「中性 0.5」把分数拉低——
+    /// 否则 86% 平铺、没有专辑信息的库会被系统性低估。
+    #[test]
+    fn unknown_dimensions_do_not_dilute() {
+        let local = TrackMeta {
+            title: Some("晴天".into()),
+            artist: Some("周杰伦".into()),
+            album: None,
+            duration_sec: 0,
+            track_no: None,
+            year: None,
+            source_trust: 1.0,
+        };
+        let cand = TrackMeta {
+            title: Some("晴天".into()),
+            artist: Some("周杰伦".into()),
+            album: None,
+            duration_sec: 0,
+            track_no: None,
+            year: None,
+            source_trust: 0.9,
+        };
+        let (s, b) = score_track(&local, &cand);
+        assert!(s > 0.95, "已知项都对上应接近 1.0，实际 {s}");
+        assert_eq!(b.title, 1.0);
+        assert_eq!(b.artist, 1.0);
     }
 
     #[test]

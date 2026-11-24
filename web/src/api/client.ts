@@ -541,14 +541,30 @@ export const proxyApi = {
     }),
 };
 
+/** 七维打分的逐项构成（0..1），界面据此解释「为什么是它」 */
+export interface ScoreBreakdown {
+  title: number;
+  artist: number;
+  album: number;
+  duration: number;
+  track: number;
+  trust: number;
+  year: number;
+  total: number;
+}
+
 export interface MatchCand {
   source: string;
   release_id: string;
   title: string;
   artist: string | null;
+  album?: string | null;
   year: number | null;
   track_count: number | null;
   score: number;
+  duration_sec?: number | null;
+  track_no?: number | null;
+  breakdown?: ScoreBreakdown | null;
 }
 
 /** 后端已经算好的「哪个候选最像」——含分差与「不确定」判定。

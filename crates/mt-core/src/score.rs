@@ -42,7 +42,7 @@ impl Default for Weights {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ScoreBreakdown {
     pub title: f32,
     pub artist: f32,
