@@ -30,6 +30,11 @@ export function LibraryPage() {
   const [sp] = useSearchParams();
   // 侧栏点艺术家 → /library?artist=Beyond，这里把它落成搜索词
   const artistParam = sp.get("artist") ?? "";
+  // ?smart= 让「复核 / 重复 / 已锁定」能有直达链接。
+  // 这三个功能本来就是曲库内的原地筛选（见 Sidebar 注释），
+  // 不需要单独的页面——之前 /review、/duplicates、/locks 是占位页，
+  // 任务中心、回收区、匹配页里指向它们的链接点进去就是死路。
+  const smartParam = sp.get("smart") ?? "";
   const { current } = useLibrary();
   const all = false;
   // 真实数据优先：/api/tracks?library_id；失败（未登录/开发环境）回退设计演示
@@ -41,6 +46,22 @@ export function LibraryPage() {
     setFilter("all");
     setPage(0);
   }, [artistParam]);
+  // ?smart= 只接受白名单里的值，别让乱写的参数把列表筛空
+  useEffect(() => {
+    const ok: SmartFilter[] = [
+      "all",
+      "missing",
+      "no_match",
+      "suggested",
+      "locked",
+      "duplicate",
+      "no_cover",
+    ];
+    if (!smartParam) return;
+    if (!ok.includes(smartParam as SmartFilter)) return;
+    setFilter(smartParam as SmartFilter);
+    setPage(0);
+  }, [smartParam]);
   const [term, setTerm] = useState("");
   const [filter, setFilter] = useState<SmartFilter>("all");
   // 主区视图：曲目表 / 按艺术家浏览（艺术家不进侧栏，数量会随库增长）

@@ -55,8 +55,13 @@ export function App() {
       <Route path="/settings-sources" element={<SettingsSourcesPage />} />
       <Route path="/settings-tuning" element={<SettingsTuningPage />} />
       <Route path="/settings-library" element={<SettingsLibraryPage />} />
+      {/* 复核 / 重复 / 已锁定：这三个功能是曲库内的原地筛选，
+          没有独立页面。重定向过去，别让指向它们的链接落到占位页上。 */}
+      <Route path="/review" element={<Navigate to="/library?smart=suggested" replace />} />
+      <Route path="/duplicates" element={<Navigate to="/library?smart=duplicate" replace />} />
+      <Route path="/locks" element={<Navigate to="/library?smart=locked" replace />} />
       {routes
-        .filter((r) => !["/library", "/login", "/onboarding", "/match", "/encoding", "/organize", "/history", "/jobs", "/import", "/import/map", "/export", "/trash", "/track/1", "/track/1", "/plugins/x", "/settings", "/settings-automation", "/settings-sources", "/settings-library", "/logs"].includes(r.path))
+        .filter((r) => !["/library", "/login", "/onboarding", "/match", "/encoding", "/organize", "/history", "/jobs", "/import", "/import/map", "/export", "/trash", "/review", "/duplicates", "/locks", "/track/1", "/track/1", "/plugins/x", "/settings", "/settings-automation", "/settings-sources", "/settings-library", "/logs"].includes(r.path))
         .map((r) => (
           <Route
             key={r.path}

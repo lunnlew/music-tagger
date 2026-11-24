@@ -453,8 +453,54 @@ html.in-tauri .win-controls { display: flex; }
   display: block;
 }
 .row-cover-none {
-  font-size: 10px;
+  /* 10px 太小吃不消（也是无障碍下限 12px 的问题），这个是缩略图占位里的首字 */
+  font-size: 12px;
   line-height: 1;
   color: var(--muted);
   font-weight: 500;
+}
+
+/* 任务中心在窄屏：两列挤在 390px 里会互相压字。
+   真正的原因不是列宽，而是 **队列撑破了它所在的面板**：
+   .queue 实测 919px 高，而 aside 只有 354px（.panel 的 height:100%），
+   aside 又是 overflow:visible，于是队列直接画到下面的详情面板上。
+   窄屏让面板高度跟内容走、队列不再内部滚动。 */
+@media (max-width: 480px) {
+  .shell-jobs {
+    height: auto;
+    display: block;
+    overflow: visible;
+  }
+  .shell-jobs > aside.panel,
+  .shell-jobs > main.panel,
+  .shell-jobs > .panel {
+    height: auto;
+    min-height: 0;
+    overflow: visible;
+  }
+  /* 列表面板本来就被 views.css 限高 42vh（.shell.shell-jobs > aside:nth-of-type(1)
+     { max-height: 42vh }，实测 354px），但 overflow 是 visible，
+     919px 的队列直接画到下面的详情面板上。
+     让列表面板自己内部滚动——这才是「列表 → 详情 → 后台卡」的本意。
+     选择器要带上 .shell 才能压过 views.css 的三类名写法。 */
+  .shell.shell-jobs > aside.panel:nth-of-type(1) {
+    overflow: auto;
+    max-height: 42vh;
+  }
+  .shell-jobs .queue {
+    max-height: none;
+    overflow: visible;
+  }
+}
+
+/* 配置项里的复选框本身 13×13，远低于 24×24 的点击区下限。
+   直接做到 24×24（勾选框在设置列表里稍大一点无妨），
+   用 accent-color 跟随主色，不自己做样式。 */
+.cfg-row input[type="checkbox"] {
+  width: 24px;
+  height: 24px;
+  flex: none;
+  margin: 0;
+  accent-color: var(--primary);
+  cursor: pointer;
 }

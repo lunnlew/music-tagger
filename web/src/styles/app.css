@@ -305,6 +305,10 @@ button { font: inherit; color: inherit; }
 .trow:hover { background: var(--hover); }
 .trow.selected { background: var(--tint-accent); box-shadow: inset 2px 0 0 var(--accent); }
 .trow .title { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* title 里还会嵌一层 span（封面占位 + 文本）。外层的 ellipsis 管不到内层，
+   长标题会直接画到相邻的「艺术家」格上（实测 UNLOCKED_TITLE_… 压住 Beyond）。 */
+.trow .title > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trow .title > span:first-child { flex: none; overflow: visible; }
 .trow .muted { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .trow .num { color: var(--muted); font-variant-numeric: tabular-nums; font-size: var(--t-xs); }
 .trow .time { color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; padding-right: 4px; }

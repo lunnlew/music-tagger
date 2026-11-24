@@ -40,15 +40,34 @@
   align-items: flex-start;
 }
 .review-head .cover { width: 76px; height: 76px; font-size: 28px; }
-.review-head h1 { margin: 0 0 6px; font-size: var(--t-xl); line-height: 1.2; letter-spacing: -.01em; }
+.review-head h1 {
+  margin: 0 0 6px;
+  font-size: var(--t-xl);
+  line-height: 1.2;
+  letter-spacing: -.01em;
+  /* 标题可能很长（实测 UNLOCKED_TITLE_… 在 390px 下整条顶出屏幕） */
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .review-head .meta { font-size: var(--t-sm); color: var(--muted); }
 .reason-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+/* .review-head 是 flex 行（封面 + 文字列）。文字列作为 flex 子项默认
+   min-width:auto，长标题会把这一列撑到超出面板，把原因标签挤到屏幕外
+   （实测 390px 下 h1 整条顶出、「520 条版本历史」被切掉 75px）。
+   给它 min-width:0 才能让 h1 的 ellipsis 真正生效。 */
+.review-head > div { min-width: 0; }
+.review-head .meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .reason {
   display: inline-flex; align-items: center; gap: 5px;
   height: 22px; padding: 0 8px;
   border-radius: var(--r-full);
   font-size: var(--t-xs); font-weight: 500;
   background: var(--tint-warning); color: var(--warning);
+  /* 窄屏时被挤成 3-4 行「520 条 / 版本历 / 史」并溢出框；
+     标签本来就是短状态词，永远不该折行，宁可整行换行（reason-row 已有 wrap）。 */
+  white-space: nowrap; flex: none;
 }
 .reason.hot { background: var(--tint-danger); color: var(--danger); }
 .reason.info { background: var(--tint-accent); color: var(--accent); }

@@ -82,7 +82,7 @@ export function LocksDrawer({ libraryId }: { libraryId?: number }) {
   const total = items.length;
 
   return (
-    <div className={`job-drawer${open ? " open" : ""}`}>
+    <div className={`job-drawer locks-drawer${open ? " open" : ""}`}>
       <button className="job-pill" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
         <span className={`dot${total > 0 ? " on" : ""}`} />
         {t("锁", lang)} {q.isLoading ? "…" : total}
