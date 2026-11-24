@@ -1,36 +1,97 @@
-//! QQ 音乐兜底：MusicBrainz 文本搜索没结果时，用中文源再试一次。
+//! 文本源兜底：MusicBrainz 没结果时，用中文源（QQ 音乐 / 网易云）再试。
 //!
 //! 为什么需要它：真实库 70,736 首里 MB 只匹配到约 0.4%，中文流行在 MB 里
-//! 覆盖极差。QQ 音乐不需要 key、检索质量高（首条常是原版且带发行年）。
+//! 覆盖极差。QQ 与网易云都不需要 key，且各返回标题/艺术家/专辑/时长。
 //!
 //! 与 `textsource` 一致：只产出 **Review 级** 提案（不自动写盘），
-//! 分数来自候选打分；每条提案的 `source` 都标 `qq`，写进
-//! `tag_field_source` 后界面能看出这条是中文源给的。
+//! 分数来自 `textsearch::pick_best` 的打分；每条提案的 `source` 标明
+//! `qq` 或 `netease`，写进 `tag_field_source` 后界面能看出是哪个源给的。
 
 use rusqlite::{Connection, params};
 
 use crate::musicbrainz::Proposal;
 use crate::textsource::Fallback;
 
-/// 用 QQ 音乐给一首曲目生成兜底提案。
+/// 各源候选归一后的形状，供 `textsearch::pick_best` 统一打分。
+struct Cand {
+    title: String,
+    artists: Vec<String>,
+    album: Option<String>,
+    year: Option<i32>,
+    duration_sec: Option<u32>,
+}
+
+impl mt_sources::textsearch::TextHit for Cand {
+    fn hit_title(&self) -> &str {
+        &self.title
+    }
+    fn hit_artists(&self) -> &[String] {
+        &self.artists
+    }
+    fn hit_duration_sec(&self) -> Option<u32> {
+        self.duration_sec
+    }
+}
+
+/// QQ 音乐兜底。
 pub fn maybe(conn: &Connection, track_id: i64) -> Fallback {
-    maybe_with(conn, track_id, |q, limit| {
+    if !enabled("MT_QQ_FALLBACK", track_id, "qq") {
+        return Fallback::Disabled;
+    }
+    maybe_with(conn, track_id, "qq", |q, limit| {
         mt_sources::QQMusic::default()
             .search_tracks(q, limit)
+            .map(|hits| {
+                hits.into_iter()
+                    .map(|h| Cand {
+                        title: h.title,
+                        artists: h.artists,
+                        album: h.album,
+                        year: h.year,
+                        duration_sec: h.duration_sec,
+                    })
+                    .collect()
+            })
             .map_err(|e| e.to_string())
     })
 }
 
-/// 可注入搜索器的版本（测试用 fake，避免真网络）。
-pub fn maybe_with(
-    conn: &Connection,
-    track_id: i64,
-    search: impl FnOnce(&str, u32) -> Result<Vec<mt_sources::QQTrackHit>, String>,
-) -> Fallback {
-    if std::env::var("MT_QQ_FALLBACK").ok().as_deref() == Some("0") {
-        tracing::debug!(target: "mt_server::qqsource", track_id, "qq fallback: 已关闭(MT_QQ_FALLBACK=0)");
+/// 网易云兜底（搜索接口不给年份，只补标题/艺术家/专辑）。
+pub fn maybe_netease(conn: &Connection, track_id: i64) -> Fallback {
+    if !enabled("MT_NETEASE_FALLBACK", track_id, "netease") {
         return Fallback::Disabled;
     }
+    maybe_with(conn, track_id, "netease", |q, limit| {
+        mt_sources::NetEase::default()
+            .search_tracks(q, limit)
+            .map(|hits| {
+                hits.into_iter()
+                    .map(|h| Cand {
+                        title: h.title,
+                        artists: h.artists,
+                        album: h.album,
+                        year: None,
+                        duration_sec: h.duration_sec,
+                    })
+                    .collect()
+            })
+            .map_err(|e| e.to_string())
+    })
+}
+
+fn enabled(env: &str, track_id: i64, label: &str) -> bool {
+    if std::env::var(env).ok().as_deref() == Some("0") {
+        tracing::debug!(target: "mt_server::fallback", track_id, source = label,
+            "fallback: 已关闭");
+        return false;
+    }
+    true
+}
+
+pub fn maybe_with<F>(conn: &Connection, track_id: i64, label: &'static str, search: F) -> Fallback
+where
+    F: FnOnce(&str, u32) -> Result<Vec<Cand>, String>,
+{
     let (title, artist, album, year, duration): (
         Option<String>,
         Option<String>,
@@ -47,7 +108,8 @@ pub fn maybe_with(
         .unwrap_or((None, None, None, None, None));
 
     let Some(title) = title.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
-        tracing::info!(target: "mt_server::qqsource", track_id, "qq fallback: 曲目没有标题，跳过");
+        tracing::info!(target: "mt_server::fallback", track_id, source = label,
+            "fallback: 曲目没有标题，跳过");
         return Fallback::NoTitle;
     };
     // 去掉「(Remastered)」「[Live]」这类后缀，检索命中率明显更高
@@ -60,26 +122,25 @@ pub fn maybe_with(
     let hits = match search(&query, 10) {
         Ok(h) => h,
         Err(e) => {
-            tracing::warn!(target: "mt_server::qqsource", track_id, query = %query, error = %e,
-                "qq fallback: 搜索失败");
+            tracing::warn!(target: "mt_server::fallback", track_id, source = label,
+                query = %query, error = %e, "fallback: 搜索失败");
             return Fallback::Failed(e);
         }
     };
-    tracing::debug!(target: "mt_server::qqsource", track_id, query = %query, hits = hits.len(),
-        "qq fallback: 搜索返回");
-    let Some((idx, score)) = mt_sources::qqmusic::pick_best(
-        &query_title,
-        artist.as_deref(),
-        duration,
-        &hits,
-    ) else {
-        tracing::info!(target: "mt_server::qqsource", track_id, query = %query, hits = hits.len(),
-            "qq fallback: 无可用候选");
+    tracing::debug!(target: "mt_server::fallback", track_id, source = label,
+        query = %query, hits = hits.len(), "fallback: 搜索返回");
+
+    let Some((idx, score)) =
+        mt_sources::textsearch::pick_best(&query_title, artist.as_deref(), duration, &hits)
+    else {
+        tracing::info!(target: "mt_server::fallback", track_id, source = label,
+            query = %query, hits = hits.len(), "fallback: 无可用候选");
         return Fallback::NoHit;
     };
     let hit = &hits[idx];
-    tracing::info!(target: "mt_server::qqsource", track_id, query = %query, hit = %hit.title,
-        artist = ?hit.artists.first(), score = score, "qq fallback: 命中");
+    tracing::info!(target: "mt_server::fallback", track_id, source = label,
+        query = %query, hit = %hit.title, artist = ?hit.artists.first(), score = score,
+        "fallback: 命中");
 
     let mut props = Vec::new();
     let mut push = |field: &str, from: Option<&str>, to: &str| {
@@ -91,12 +152,16 @@ pub fn maybe_with(
             field: field.to_string(),
             from: from.map(str::to_string),
             to: to.to_string(),
-            source: "qq".to_string(),
+            source: label.to_string(),
             script_only: is_script_only(from, to),
         });
     };
     push("title", Some(title), &hit.title);
-    push("artist", artist.as_deref(), hit.artists.first().map(String::as_str).unwrap_or(""));
+    push(
+        "artist",
+        artist.as_deref(),
+        hit.artists.first().map(String::as_str).unwrap_or(""),
+    );
     if let Some(a) = hit.album.as_deref() {
         push("album", album.as_deref(), a);
     }
@@ -104,13 +169,21 @@ pub fn maybe_with(
         push("year", year.map(|v| v.to_string()).as_deref(), &y.to_string());
     }
     if props.is_empty() {
-        tracing::info!(target: "mt_server::qqsource", track_id, hit = %hit.title,
-            "qq fallback: 命中但与现有标签无差异");
+        tracing::info!(target: "mt_server::fallback", track_id, source = label,
+            hit = %hit.title, "fallback: 命中但与现有标签无差异");
         return Fallback::NoHit;
     }
-    tracing::info!(target: "mt_server::qqsource", track_id, fields = props.len(),
-        sources = "qq", "qq fallback: 产出提案");
-    Fallback::Hit(score, props, format!("QQ 音乐：{} 分 {:.2}", hit.title, score))
+    tracing::info!(target: "mt_server::fallback", track_id, source = label,
+        fields = props.len(), "fallback: 产出提案");
+    Fallback::Hit(score, props, format!("{}：{} 分 {:.2}", label_name(label), hit.title, score))
+}
+
+fn label_name(label: &str) -> &str {
+    match label {
+        "qq" => "QQ 音乐",
+        "netease" => "网易云音乐",
+        other => other,
+    }
 }
 
 /// 只是繁体/简体写法不同（归一化后完全一致），不是真正的信息修正。
@@ -119,7 +192,7 @@ fn is_script_only(from: Option<&str>, to: &str) -> bool {
         Some(f) => {
             let a = mt_core::search::normalized(f.trim());
             let b = mt_core::search::normalized(to.trim());
-            // 只有真正的简繁差异才算 script_only：Beyond→BEYOND 只是大小写，
+            // 只有真正的简繁差异才算：`Beyond`→`BEYOND` 只是大小写，
             // 标成 script_only 会让界面默认跳过它，等于丢了一次修正。
             !a.is_empty()
                 && a == b
@@ -166,43 +239,52 @@ mod tests {
         conn
     }
 
-    fn hit(title: &str, artist: &str, album: Option<&str>, year: Option<i32>, dur: u32) -> mt_sources::QQTrackHit {
-        mt_sources::QQTrackHit {
-            song_mid: Some("mid".into()),
+    fn cand(title: &str, artist: &str, album: Option<&str>, year: Option<i32>) -> Cand {
+        Cand {
             title: title.into(),
             artists: vec![artist.into()],
             album: album.map(str::to_string),
-            album_mid: None,
             year,
-            duration_sec: Some(dur),
+            duration_sec: Some(223),
         }
     }
 
     #[test]
-    fn produces_qq_sourced_proposals() {
+    fn produces_proposals_tagged_with_source() {
         let conn = db_with("稻香", "周杰伦");
-        let f = maybe_with(&conn, 1, |_q, _n| {
-            Ok(vec![hit("稻香", "周杰伦", Some("魔杰座"), Some(2008), 223)])
+        let f = maybe_with(&conn, 1, "qq", |_q, _n| {
+            Ok(vec![cand("稻香", "周杰伦", Some("魔杰座"), Some(2008))])
         });
-        let f_dbg = format!("{f:?}");
         let Fallback::Hit(score, props, reason) = f else {
-            panic!("应命中，实际 {f_dbg}");
+            panic!("应命中");
         };
-        assert!(score > 0.9, "分数 {score}");
-        assert!(reason.contains("QQ 音乐"));
-        let album = props.iter().find(|p| p.field == "album").expect("应补专辑");
+        assert!(score > 0.9);
+        assert!(reason.contains("QQ"));
+        let album = props.iter().find(|p| p.field == "album").unwrap();
         assert_eq!(album.to, "魔杰座");
         assert_eq!(album.source, "qq");
-        // 年份从 1992 纠正为 2008
-        let year = props.iter().find(|p| p.field == "year").expect("应补年份");
+        let year = props.iter().find(|p| p.field == "year").unwrap();
         assert_eq!(year.to, "2008");
+    }
+
+    #[test]
+    fn source_label_is_carried_for_netease() {
+        let conn = db_with("稻香", "周杰伦");
+        let f = maybe_with(&conn, 1, "netease", |_q, _n| {
+            Ok(vec![cand("稻香", "周杰伦", Some("魔杰座"), None)])
+        });
+        let Fallback::Hit(_, props, reason) = f else {
+            panic!("应命中");
+        };
+        assert!(reason.contains("网易云"));
+        assert!(props.iter().all(|p| p.source == "netease"));
     }
 
     #[test]
     fn no_hit_when_candidate_unrelated() {
         let conn = db_with("稻香", "周杰伦");
-        let f = maybe_with(&conn, 1, |_q, _n| {
-            Ok(vec![hit("完全无关", "别人", None, None, 100)])
+        let f = maybe_with(&conn, 1, "qq", |_q, _n| {
+            Ok(vec![cand("完全无关", "别人", None, None)])
         });
         assert!(matches!(&f, Fallback::NoHit), "实际 {f:?}");
     }
@@ -210,8 +292,14 @@ mod tests {
     #[test]
     fn search_error_is_reported() {
         let conn = db_with("稻香", "周杰伦");
-        let f = maybe_with(&conn, 1, |_q, _n| Err("网络错误: 超时".into()));
+        let f = maybe_with(&conn, 1, "qq", |_q, _n| Err("网络错误: 超时".into()));
         assert!(matches!(&f, Fallback::Failed(e) if e.contains("超时")), "实际 {f:?}");
+    }
+
+    #[test]
+    fn case_only_difference_is_not_script_only() {
+        assert!(!is_script_only(Some("Beyond"), "BEYOND"));
+        assert!(is_script_only(Some("為了你"), "为了你"));
     }
 
     #[test]
@@ -219,11 +307,5 @@ mod tests {
         assert_eq!(strip_brackets("稻香 (Live)"), "稻香");
         assert_eq!(strip_brackets("光辉岁月【现场版】"), "光辉岁月");
         assert_eq!(strip_brackets("普通标题"), "普通标题");
-    }
-
-    #[test]
-    fn case_only_difference_is_not_script_only() {
-        assert!(!is_script_only(Some("Beyond"), "BEYOND"));
-        assert!(is_script_only(Some("為了你"), "为了你"));
     }
 }

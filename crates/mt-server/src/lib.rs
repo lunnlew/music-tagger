@@ -2081,20 +2081,20 @@ fn propose_one_core(
                 Fallback::NoTitle => return Err(format!("{e}；曲目缺少标题，无法用文本搜索兜底")),
                 // MB 没结果时用中文源再试一次：真实库 99.6% 的曲目在 MB 里查不到
             Fallback::NoHit => {
-                if let Fallback::Hit(score, props, reason) =
-                    crate::qqsource::maybe(conn, track_id)
-                {
-                    return Ok((false, Some(score as f64), props, Some(reason)));
+                for src in [crate::qqsource::maybe, crate::qqsource::maybe_netease] {
+                    if let Fallback::Hit(score, props, reason) = src(conn, track_id) {
+                        return Ok((false, Some(score as f64), props, Some(reason)));
+                    }
                 }
                 return Err(format!("{e}；MusicBrainz 文本搜索无结果"));
             }
             // MB 文本搜索失败（多半是 503 繁忙）不该挡住中文源：
             // 两个源各自独立，一个挂了另一个照样能用。
             Fallback::Failed(err) => {
-                if let Fallback::Hit(score, props, reason) =
-                    crate::qqsource::maybe(conn, track_id)
-                {
-                    return Ok((false, Some(score as f64), props, Some(reason)));
+                for src in [crate::qqsource::maybe, crate::qqsource::maybe_netease] {
+                    if let Fallback::Hit(score, props, reason) = src(conn, track_id) {
+                        return Ok((false, Some(score as f64), props, Some(reason)));
+                    }
                 }
                 return Err(format!("{e}；MusicBrainz 文本搜索失败：{err}"));
             }
@@ -2109,11 +2109,11 @@ fn propose_one_core(
         {
             return Ok((false, Some(score as f64), props, Some(reason)));
         }
-        // 文本搜索也没命中，交给中文源
-        if let crate::textsource::Fallback::Hit(score, props, reason) =
-            crate::qqsource::maybe(conn, track_id)
-        {
-            return Ok((false, Some(score as f64), props, Some(reason)));
+        // 文本搜索也没命中，交给中文源（QQ 先、网易云后）
+        for src in [crate::qqsource::maybe, crate::qqsource::maybe_netease] {
+            if let crate::textsource::Fallback::Hit(score, props, reason) = src(conn, track_id) {
+                return Ok((false, Some(score as f64), props, Some(reason)));
+            }
         }
         return Ok((
             false,

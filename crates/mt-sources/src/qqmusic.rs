@@ -217,103 +217,26 @@ pub fn hit_to_fields(hit: &TrackHit) -> Vec<(String, String)> {
     out
 }
 
-/// 在候选里挑最好的那条：返回 (下标, 分数)。
-///
-/// 打分 = 0.60·标题相似 + 0.25·艺术家相似 + 0.15·时长接近度。
-/// 标题相似低于 0.5 直接淘汰——QQ 的检索很宽，稻香 会带回
-/// 稻香(治愈版) 这类翻唱，光看艺术家会把翻唱当原版。
+impl crate::textsearch::TextHit for TrackHit {
+    fn hit_title(&self) -> &str {
+        &self.title
+    }
+    fn hit_artists(&self) -> &[String] {
+        &self.artists
+    }
+    fn hit_duration_sec(&self) -> Option<u32> {
+        self.duration_sec
+    }
+}
+
+/// 在候选里挑最好的那条：返回 (下标, 分数)。打分逻辑在 	extsearch，各源共用。
 pub fn pick_best(
     title: &str,
     artist: Option<&str>,
     duration_sec: Option<u32>,
     hits: &[TrackHit],
 ) -> Option<(usize, f32)> {
-    let q_title = normalize(title);
-    if q_title.is_empty() {
-        return None;
-    }
-    let q_artist = artist.map(normalize).filter(|s| !s.is_empty());
-    let mut best: Option<(usize, f32)> = None;
-    for (i, h) in hits.iter().enumerate() {
-        let t_sim = similarity(&q_title, &normalize(&h.title));
-        if t_sim < 0.5 {
-            continue;
-        }
-        let a_sim = match (&q_artist, h.artists.is_empty()) {
-            (Some(q), false) => best_artist_similarity(q, &h.artists),
-            (Some(_), true) => 0.0,
-            (None, _) => 1.0,
-        };
-        // 标题一致也可能是同名不同人：艺术家完全不搭就淘汰。
-        // 没有艺术家信息的曲目不受这条限制（否则冷门曲目永远匹配不上）。
-        if q_artist.is_some() && !h.artists.is_empty() && a_sim < 0.35 {
-            continue;
-        }
-        let d_sim = match (duration_sec, h.duration_sec) {
-            (Some(a), Some(b)) => 1.0 - ((a as f32 - b as f32).abs() / 60.0).min(1.0),
-            _ => 0.5,
-        };
-        let score = 0.60 * t_sim + 0.25 * a_sim + 0.15 * d_sim;
-        if score >= 0.60 && best.is_none_or(|(_, b)| score > b) {
-            best = Some((i, score));
-        }
-    }
-    best
-}
-
-/// QQ 把合唱写成「甲;乙;丙」这种一整串，直接整串比相似度会误杀。
-/// 先按分隔符拆成单个艺术家，再取最相似的那个。
-fn best_artist_similarity(query: &str, artists: &[String]) -> f32 {
-    let mut best = 0.0f32;
-    for raw in artists {
-        for token in raw.split([';', '；', '/', '、', ',', '，', '&']) {
-            let t = normalize(token);
-            if t.is_empty() {
-                continue;
-            }
-            let sim = similarity(query, &t);
-            // 一方包含另一方（如「周杰伦」vs「周杰伦乐队」）也算强匹配
-            let sim = if t.contains(query) || query.contains(&t) {
-                sim.max(0.9)
-            } else {
-                sim
-            };
-            best = best.max(sim);
-        }
-    }
-    best
-}
-
-/// 归一化：小写、只保留字母数字与汉字。
-fn normalize(s: &str) -> String {
-    s.chars()
-        .filter(|c| c.is_alphanumeric())
-        .flat_map(|c| c.to_lowercase())
-        .collect()
-}
-
-/// 相似度 = 1 - 编辑距离/较长长度。
-fn similarity(a: &str, b: &str) -> f32 {
-    if a.is_empty() && b.is_empty() {
-        return 1.0;
-    }
-    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
-    let (n, m) = (a.len(), b.len());
-    if n == 0 || m == 0 {
-        return 0.0;
-    }
-    let mut prev: Vec<usize> = (0..=m).collect();
-    let mut cur = vec![0usize; m + 1];
-    for i in 1..=n {
-        cur[0] = i;
-        for j in 1..=m {
-            let cost = if a[i - 1] == b[j - 1] { 0 } else { 1 };
-            cur[j] = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + cost);
-        }
-        std::mem::swap(&mut prev, &mut cur);
-    }
-    let dist = prev[m] as f32;
-    1.0 - dist / n.max(m) as f32
+    crate::textsearch::pick_best(title, artist, duration_sec, hits)
 }
 
 /// QQ 的 pubtime 有时是年份（2008），有时是秒级时间戳（820425600）。

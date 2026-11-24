@@ -10,8 +10,10 @@ pub mod discogs;
 pub mod http;
 pub mod itunes;
 pub mod musicbrainz;
+pub mod netease;
 pub mod nfo;
 pub mod provider;
+pub mod textsearch;
 pub mod qqmusic;
 pub mod rate;
 pub mod retry;
@@ -19,7 +21,6 @@ pub mod retry;
 use std::collections::HashMap;
 
 pub use coverart::{CAA_USER_AGENT, CoverArtArchive, CoverImage};
-pub use qqmusic::{QQMusic, QQ_USER_AGENT, TrackHit as QQTrackHit};
 pub use discogs::{DISCOGS_USER_AGENT, Discogs, DiscogsImage, DiscogsQuery, DiscogsRelease};
 pub use http::{HttpGet, UreqClient};
 pub use itunes::{AlbumHit, ITUNES_USER_AGENT, ITunes};
@@ -29,6 +30,8 @@ pub use provider::{
     DiscogsSource, Health, HealthState, ITunesSource, MetadataSource, MusicBrainzSource,
     SearchQuery, SourceCandidate, SourceDescriptor, SourceKind, SourceRegistry,
 };
+pub use netease::{NetEase, NETEASE_USER_AGENT, NetEaseHit};
+pub use qqmusic::{QQ_USER_AGENT, QQMusic, TrackHit as QQTrackHit};
 
 /// 一个候选 release（来自任何源）。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
