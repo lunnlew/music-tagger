@@ -1830,6 +1830,30 @@ type ProposeOutcome = (
 );
 
 /// 单曲提案（供单点与批量共用）。返回 (ok, score, proposals, reason)
+/// 由刮削结果决定提案状态。
+///
+/// 之前是 `if !ok { failed }`，把「Review 级提案」（文本兜底、QQ 兜底）
+/// 全判成失败：它们的 ok 是 false（不是高置信匹配），但 proposals 是有内容的。
+/// 结果就是这些提案永远进不了「待确认」，还会被当成失败反复重试。
+fn proposal_status(payload: &serde_json::Value) -> &'static str {
+    let errored = payload
+        .get("error")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let has_props = payload
+        .get("proposals")
+        .and_then(|v| v.as_array())
+        .map(|a| !a.is_empty())
+        .unwrap_or(false);
+    if errored {
+        "failed"
+    } else if has_props {
+        "pending"
+    } else {
+        "noop"
+    }
+}
+
 fn propose_one(
     conn: &rusqlite::Connection,
     track_id: i64,
@@ -5738,7 +5762,7 @@ pub async fn run_server_with_assets(
                             tracing::warn!(track_id, error = %e, "scrape item failed");
                             // 记录失败原因，避免同一首反复重试打第三方
                             (
-                                serde_json::json!({ "ok": false, "reason": e, "proposals": [] })
+                                serde_json::json!({ "ok": false, "error": true, "reason": e, "proposals": [] })
                                     .to_string(),
                                 e,
                             )
@@ -5763,13 +5787,10 @@ pub async fn run_server_with_assets(
                             .as_ref()
                             .and_then(|v| v.get("score"))
                             .and_then(|v| v.as_f64());
-                        let status = if !ok {
-                            "failed"
-                        } else if has_props {
-                            "pending"
-                        } else {
-                            "noop"
-                        };
+                        let status = proposal_status(
+                            parsed.as_ref().unwrap_or(&serde_json::Value::Null),
+                        );
+                        let _ = (ok, has_props, score);
                         // 失败要能重试：按 1 分钟起、翻倍、最多 1 小时退避；
                         // 配额耗尽直接等到第二天零点，避免把整个队列刷成 failed。
                         let backoff: i64 = if status == "failed" {
@@ -6734,5 +6755,23 @@ mod tests {
         assert_eq!(v["total"], 2, "默认应返回全部 2 首，实际 {body}");
 
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn review_level_proposals_are_pending_not_failed() {
+        // 文本/中文源兜底：ok=false 但有提案 → 应进待确认
+        let p = serde_json::json!({ "ok": false, "score": 0.995,
+            "proposals": [{"field": "album", "to": "x", "source": "qq"}], "reason": "qq" });
+        assert_eq!(proposal_status(&p), "pending");
+    }
+
+    #[test]
+    fn errors_are_failed_and_empty_is_noop() {
+        let e = serde_json::json!({ "ok": false, "error": true, "proposals": [] });
+        assert_eq!(proposal_status(&e), "failed");
+        let n = serde_json::json!({ "ok": true, "proposals": [] });
+        assert_eq!(proposal_status(&n), "noop");
+        let n2 = serde_json::json!({ "ok": false, "proposals": [] });
+        assert_eq!(proposal_status(&n2), "noop");
     }
 }
