@@ -157,7 +157,9 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
   const ignore = async () => {
     setBusy(true);
     try {
-      await scrapeApi.markApplied(trk.id);
+      // 「忽略」= 用户不要这条建议 → dismissed；
+      // mark-applied 会把它算成「已刮削成功」，还会把曲目移出「未匹配」计数
+      await scrapeApi.dismiss(trk.id);
       setMsg("已忽略这条建议");
       refresh();
     } catch (e) {

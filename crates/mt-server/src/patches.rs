@@ -319,7 +319,9 @@ fn queue_for_review(
            payload = excluded.payload,
            reason = excluded.reason,
            updated_at = excluded.updated_at
-         WHERE scrape_proposal.status = 'pending'",
+         -- 'applying' 也要能写：批量接受时行已被抢占成 applying，
+         -- 原来只允许 'pending' → 建议被静默丢弃（一个字节没写却记 applied）
+         WHERE scrape_proposal.status IN ('pending', 'applying')",
         params![
             track_id,
             confidence.unwrap_or(0.0) as f64,

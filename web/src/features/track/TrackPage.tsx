@@ -313,20 +313,27 @@ export function TrackPage() {
     retry: 0,
   });
   const pending = (pendingQ.data?.items ?? []).find((it) => it.track_id === raw) ?? null;
+  // 只简繁差异的建议默认跳过：一次点击不该把整库的简体标签改成繁体
+  const realPending = (pending?.proposals ?? []).filter((p) => !p.script_only);
   const acceptPending = async () => {
     if (!pending) return;
+    if (realPending.length === 0) {
+      setMsg("只有简繁差异，默认跳过");
+      return;
+    }
     setBusy(true);
     try {
       await tracksApi.patch({
         track_id: raw,
-        changes: pending.proposals.map((p) => ({ field: p.field, from: p.from, to: p.to })),
+        changes: realPending.map((p) => ({ field: p.field, from: p.from, to: p.to })),
         source: { kind: "User" },
         request_id: `track-accept-${raw}-${Date.now()}`,
         // 手动写入：不走分级自动化，置信度不适用
         confidence: null,
       });
-      await scrapeApi.dismiss(raw);
-      setMsg(`已写入 ${pending.proposals.length} 个字段（可到历史回退）`);
+      // 写成功了才标 applied；dismiss 的语义是「用户忽略了它」
+      await scrapeApi.markApplied(raw);
+      setMsg(`已写入 ${realPending.length} 个字段（可到历史回退）`);
       void pendingQ.refetch();
       void qc.invalidateQueries({ queryKey: ["track", raw] });
     } catch (e) {

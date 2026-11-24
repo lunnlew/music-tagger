@@ -93,7 +93,9 @@ export function QueueBar() {
   const ignore = async () => {
     if (!cur) return;
     try {
-      await scrapeApi.markApplied(cur.track_id);
+      // 「忽略」是「用户不要这条建议」，语义是 dismissed；
+      // mark-applied 会把它算成「已刮削成功」，还会把曲目移出「未匹配」计数
+      await scrapeApi.dismiss(cur.track_id);
       setMsg("已忽略，下一条");
       advance();
       refresh();

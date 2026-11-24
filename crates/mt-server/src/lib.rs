@@ -1629,6 +1629,9 @@ async fn api_scrape_apply_all(State(st): State<AppState>) -> Response {
                     .unwrap_or_default();
 
             let mut write_ok = false;
+            // 真正写下去的才算「已应用」；被分级/精度拦下的要**留在待确认**，
+            // 一个字节没写却记 applied，等于把这首的建议永久丢掉
+            let mut kept_for_review = false;
             let res = {
                 let Ok(conn) = db.lock() else { break };
                 let req = mt_api::PatchRequest {
@@ -1645,10 +1648,24 @@ async fn api_scrape_apply_all(State(st): State<AppState>) -> Response {
                 patches::apply_patch(&conn, &data_dir, music_dir.as_deref(), &req)
             };
             match res {
-                Ok(_) => {
+                Ok(w) if w.outcome == "written" => {
                     write_ok = true;
                     done += 1;
                     tracing::info!(track_id, "scrape-apply item ok");
+                }
+                Ok(w) if w.outcome == "skipped" => {
+                    // 所有字段都被分级/精度拦下：没有写入，**不能记 applied**，
+                    // 状态留 pending 让它回到复核队列
+                    kept_for_review = true;
+                    tracing::info!(
+                        track_id,
+                        skipped = w.skipped.len(),
+                        "scrape-apply: 全部字段被拦下，保留待确认"
+                    );
+                }
+                Ok(_) => {
+                    // noop：本来就没有要改的字段
+                    tracing::debug!(track_id, "scrape-apply: 无需改动");
                 }
                 Err(e) => {
                     failed_items += 1;
@@ -1659,16 +1676,23 @@ async fn api_scrape_apply_all(State(st): State<AppState>) -> Response {
             // 立刻重算一遍，形成"应用→重算→再应用"的循环。
             if let Ok(conn) = db.lock() {
                 let marker = serde_json::json!({
-                    "ok": true, "proposals": [], "applied": true,
+                    "ok": true, "proposals": [], "applied": write_ok,
                     "at": std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map(|d| d.as_secs()).unwrap_or(0),
                 })
                 .to_string();
+                let status = if write_ok {
+                    "applied"
+                } else if kept_for_review {
+                    "pending"
+                } else {
+                    "failed"
+                };
                 let _ = conn.execute(
                     "UPDATE scrape_proposal SET status = ?2, updated_at = unixepoch()
                      WHERE track_id = ?1",
-                    params![track_id, if write_ok { "applied" } else { "failed" }],
+                    params![track_id, status],
                 );
                 let _ = marker;
                 let _ = conn.execute(
@@ -1848,7 +1872,9 @@ fn scrape_min_score() -> f64 {
     config::cached("scrape.min_score")
         .and_then(|v| v.trim().parse::<f64>().ok())
         .filter(|v| (0.0..=1.0).contains(v))
-        .unwrap_or(0.95)
+        // 兜底值要和 config.rs 里的默认一致（0.90），否则「用户填错值」时
+        // 会悄悄换成另一个阈值，而配置界面里看不出来
+        .unwrap_or(0.90)
 }
 
 /// 单曲提案结果：(ok, score, proposals, reason)
@@ -2274,7 +2300,9 @@ async fn api_scrape_propose(State(st): State<AppState>, Json(req): Json<ProposeR
     // 不能持全局锁跑，否则整个界面跟着停。
     let db_path = st.db_path.clone();
     let track_id = req.track_id;
-    let min_score = req.min_score.unwrap_or(0.85);
+    // 手动查询也用设置里的阈值：原来这里写死 0.85，导致用户调了
+    // 「指纹置信度阈值」对手动查询毫无影响（两处阈值并存）。
+    let min_score = req.min_score.unwrap_or_else(scrape_min_score);
     let _force = req.force;
     let force = req.force;
     let out = tokio::task::spawn_blocking(move || {
@@ -2284,14 +2312,15 @@ async fn api_scrape_propose(State(st): State<AppState>, Json(req): Json<ProposeR
         let (ok, score, props, reason) = propose_one(&conn, track_id, min_score, force)?;
         // 人工重查的结果也要落库：否则界面上还是旧状态（noop/failed），
         // 用户"点了重查、什么都没变"，也无法在筛选里看到新结果。
-        let has_props = !props.is_empty();
-        let status = if !ok {
-            "failed"
-        } else if has_props {
-            "pending"
-        } else {
-            "noop"
-        };
+        let _has_props = !props.is_empty();
+        // 状态判定要和 worker 用**同一个**函数（proposal_status）：
+        // 原来这里用旧逻辑「ok=false → failed」，而 Review 级兜底建议
+        // （文本搜索/QQ/网易云）恰好是 ok=false 但 proposals 非空 →
+        // 被标成 failed → 界面只列 pending，用户点了「查询」像什么都没发生，
+        // 还会把「失败」计数刷上去。
+        let status = proposal_status(&serde_json::json!({
+            "ok": ok, "score": score, "proposals": props, "reason": reason,
+        }));
         let payload = serde_json::json!({
             "ok": ok, "score": score, "proposals": props, "reason": reason,
         })
