@@ -3724,13 +3724,21 @@ async fn api_get_track(State(st): State<AppState>, AxumPath(id): AxumPath<i64>) 
                 .ok()
                 .flatten()
                 .or_else(|| {
+                    // 没有版本记录时（刚扫描、还没写过盘）直接读 tag 行。
+                    // 这里必须把 M19 的扩展列一并读出来，否则界面会把
+                    // 厂牌/ISRC/调号这些明明存在的字段显示成空。
                     conn.query_row(
                         "SELECT title, artist, album_artist, album, track_no, disc_no, year,
-                                genre, composer, lyricist, comment, lyrics, extras_json
+                                genre, composer, lyricist, comment, lyrics, extras_json,
+                                label, catalog_no, barcode, isrc, language, script, media, bpm,
+                                initial_key, disc_total, track_total, release_date,
+                                release_country, genres_json, external_ids_json
                          FROM tag WHERE track_id=?1",
                         params![id],
                         |r| {
                             let extras: String = r.get(12)?;
+                            let genres: String = r.get(26)?;
+                            let ext_ids: String = r.get(27)?;
                             Ok(mt_core::TagSet {
                                 title: r.get(0)?,
                                 artist: r.get(1)?,
@@ -3745,7 +3753,21 @@ async fn api_get_track(State(st): State<AppState>, AxumPath(id): AxumPath<i64>) 
                                 comment: r.get(10)?,
                                 lyrics: r.get(11)?,
                                 extras: serde_json::from_str(&extras).unwrap_or_default(),
-                                ..Default::default()
+                                label: r.get(13)?,
+                                catalog_no: r.get(14)?,
+                                barcode: r.get(15)?,
+                                isrc: r.get(16)?,
+                                language: r.get(17)?,
+                                script: r.get(18)?,
+                                media: r.get(19)?,
+                                bpm: r.get(20)?,
+                                initial_key: r.get(21)?,
+                                disc_total: r.get(22)?,
+                                track_total: r.get(23)?,
+                                release_date: r.get(24)?,
+                                release_country: r.get(25)?,
+                                genres: serde_json::from_str(&genres).unwrap_or_default(),
+                                external_ids: serde_json::from_str(&ext_ids).unwrap_or_default(),
                             })
                         },
                     )
