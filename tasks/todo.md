@@ -481,7 +481,7 @@
 - [x] T76 历史版本列表 + 「恢复到这次」+ 差异预览（原已存在，本轮验证可用）
   - 验收：能看到历史版本（时间 + 变更摘要）；回退前显示将被改动 N 个字段
   - 文件：`web/src/features/track/`
-- [ ] T77 字段来源追溯（`/api/tracks/{id}/field-sources` 有，界面 0 调用）
+- [x] T77 字段来源追溯（`/api/tracks/{id}/field-sources` 有，界面 0 调用）
   - 验收：能看到「标题来自 MusicBrainz（置信度 0.95，2026-11-23 写入）」
   - 文件：`web/src/features/track/`、`crates/mt-server/src/lib.rs`
 
