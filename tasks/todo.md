@@ -463,7 +463,18 @@
 - [x] T73 批量操作前提示「将跳过 N 个已锁定项」
   - 验收：对 10 首批量写回、3 首被锁 → 提示并可展开看是哪 3 首
   - 文件：`web/src/features/library/`、批量操作相关组件
-- [ ] T74 锁列表（抽屉）+ 按库筛选 + 释放
+- [x] T82 字段级锁（SPEC-field-lock）——只锁一个字段，不锁整首
+  - 验收：锁住 title → 自动与手动写都跳过该字段（`locked:field`），同批的 album 照写
+  - 验收：界面该字段输入框只读 + 锁图标高亮；解锁后立即可写
+  - 验收：字段锁**不进**复核队列；因字段锁跳过写 `op_log`
+  - **证据（2026-11-24）**：单测 6/6（`field_lock_tests`）；浏览器实测 10/10；
+    存储零迁移（`scope='field'` + `target_key='<曲目id>:<字段>'`）
+  - 文件：`crates/mt-server/src/locks.rs`、`patches.rs`、`web/src/features/track/TrackPage.tsx`
+- [x] T83 `op_log` 接上读取接口（原来只写不读）
+  - 验收：`GET /api/tracks/{id}/ops` 返回操作记录；曲目页侧栏显示「最近被跳过」
+  - **证据**：接口返回 `{"op":"write_skipped","detail":{"reason":"locked:field"}}`；
+    浏览器确认侧栏区块出现
+- [ ] T74 锁列表（抽屉）+ 按库筛选 + 释放（字段锁也应在列表里可筛）
   - 文件：`web/src/features/library/` 或新增抽屉组件
 
 ### P9-3 revert · 撤销（依赖 P9-1）

@@ -41,6 +41,7 @@ SPECIFY ──→ PLAN ──→ TASKS ──→ IMPLEMENT
 | [SPEC-name-to-tag.md](SPEC-name-to-tag.md) | 文件名 → 标签解析 | draft |
 | [SPEC-lib-integrity.md](SPEC-lib-integrity.md) | 曲库完整性：缺口分类与孤儿处理 | draft |
 | [SPEC-auto-watch.md](SPEC-auto-watch.md) | 服务端文件监听（轮询，接上已有 PollWatcher） | draft |
+| [SPEC-field-lock.md](SPEC-field-lock.md) | 字段级锁：只锁一个字段，不锁整首 | approved |
 
 ## 与其它目录的关系
 
