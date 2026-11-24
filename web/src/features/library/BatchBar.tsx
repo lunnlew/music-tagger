@@ -55,12 +55,25 @@ export function BatchBar({
 
   /** 批量刮削：先取建议，再逐首走补丁接口（带版本记录，可回退） */
   const scrapeAll = async () => {
-    const ids = selected.slice(0, 10);
+    // 锁定的曲目不参与批量刮削（SPEC-lock-console / T73）。
+    //
+    // 之前这里直接用 source:{kind:"User"} 逐首写入——而手动写入**绕过**写准入闸门，
+    // 于是界面上说「已锁定会被跳过」，实际却照样把标签改了。
+    // 现在在提交前就把锁定的剔掉，并在确认框里说清跳过几首。
+    const candidates = selected.slice(0, 10);
+    const locked = candidates.filter((id) => lockedTargets.has(String(id)));
+    const ids = candidates.filter((id) => !lockedTargets.has(String(id)));
+    if (ids.length === 0) {
+      setMsg(`选中的 ${candidates.length} 首都已被锁定，未执行`);
+      return;
+    }
     const go = await confirmDialog({
       title: `批量刮削 ${ids.length} 首？`,
       body:
         "会用 AcoustID + MusicBrainz 查询，只保留置信度 ≥85% 的建议；" +
-        "每首写入都会生成版本记录，可在单曲历史里回退。最多一次 10 首。",
+        "每首写入都会生成版本记录，可在单曲历史里回退。最多一次 10 首。" +
+        (locked.length ? `\n\n将跳过 ${locked.length} 首已锁定项。` : "") +
+        (selected.length > 10 ? `\n本次只处理前 10 首，其余请分批。` : ""),
       okText: "开始查询",
     });
     if (!go) return;
@@ -94,6 +107,7 @@ export function BatchBar({
         `已刮削 ${applied} 首` +
           (skipped ? `，跳过 ${skipped} 首（无建议或置信度不足）` : "") +
           (failed ? `，${failed} 首写入失败` : "") +
+          (locked.length ? `；另有 ${locked.length} 首已锁定未动` : "") +
           (selected.length > 10 ? `；每次最多 10 首，其余请分批` : ""),
       );
       void qc.invalidateQueries({ queryKey: ["tracks"] });
