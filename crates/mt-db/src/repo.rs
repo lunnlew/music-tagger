@@ -134,6 +134,24 @@ pub fn record_field_source(
 /// 字段来源一行：(field, source, confidence, updated_at)
 pub type FieldSourceRow = (String, String, Option<f64>, i64);
 
+/// 只在还没有来源时写入。
+/// 扫描记录 file 来源时用它：重扫不该把用户确认/刮削来源冲掉。
+pub fn record_field_source_if_absent(
+    conn: &Connection,
+    track_id: i64,
+    field: &str,
+    source: &str,
+    confidence: f64,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO tag_field_source (track_id, field, source, confidence, updated_at)
+         VALUES (?1, ?2, ?3, ?4, unixepoch())
+         ON CONFLICT(track_id, field) DO NOTHING",
+        params![track_id, field, source, confidence],
+    )?;
+    Ok(())
+}
+
 /// 读某首曲目的字段来源：field → (source, confidence, updated_at)。
 pub fn field_sources(conn: &Connection, track_id: i64) -> rusqlite::Result<Vec<FieldSourceRow>> {
     let mut stmt = conn.prepare(

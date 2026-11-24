@@ -366,6 +366,51 @@ fn repo_err(e: mt_db::RepoError) -> rusqlite::Error {
     rusqlite::Error::ToSqlConversionFailure(Box::new(e))
 }
 
+/// 记录这些字段的值来自文件本身。
+///
+/// 扫描读到的标签是后续一切刮削的基线：没有它，界面上的核心字段
+/// （标题/艺术家/专辑/年份）来源列永远是空的，用户看不出值是哪来的。
+/// 只记**有值**的字段，空值不算来源。
+pub fn record_file_sources(
+    conn: &Connection,
+    track_id: i64,
+    tags: &TagSet,
+) -> Result<(), rusqlite::Error> {
+    let mut pairs: Vec<(&str, bool)> = vec![
+        ("title", tags.title.is_some()),
+        ("artist", tags.artist.is_some()),
+        ("album_artist", tags.album_artist.is_some()),
+        ("album", tags.album.is_some()),
+        ("track_no", tags.track_no.is_some()),
+        ("disc_no", tags.disc_no.is_some()),
+        ("year", tags.year.is_some()),
+        ("genre", tags.genre.is_some()),
+        ("genres", !tags.genres.is_empty()),
+        ("composer", tags.composer.is_some()),
+        ("lyricist", tags.lyricist.is_some()),
+        ("label", tags.label.is_some()),
+        ("catalog_no", tags.catalog_no.is_some()),
+        ("barcode", tags.barcode.is_some()),
+        ("isrc", tags.isrc.is_some()),
+        ("language", tags.language.is_some()),
+        ("script", tags.script.is_some()),
+        ("media", tags.media.is_some()),
+        ("bpm", tags.bpm.is_some()),
+        ("initial_key", tags.initial_key.is_some()),
+        ("disc_total", tags.disc_total.is_some()),
+        ("track_total", tags.track_total.is_some()),
+        ("release_date", tags.release_date.is_some()),
+        ("release_country", tags.release_country.is_some()),
+        ("lyrics", tags.lyrics.is_some()),
+        ("comment", tags.comment.is_some()),
+    ];
+    pairs.retain(|(_, present)| *present);
+    for (field, _) in pairs {
+        mt_db::repo::record_field_source_if_absent(conn, track_id, field, "file", 1.0)?;
+    }
+    Ok(())
+}
+
 fn write_tags(
     conn: &Connection,
     lib: i64,
@@ -381,6 +426,8 @@ fn write_tags(
         )
         .ok();
     let hash = upsert_tag(conn, track_id, tags)?;
+    // 扫描写入的字段来源记为 file：刮削/人工之后会覆盖成各自来源
+    record_file_sources(conn, track_id, tags)?;
     if old.as_deref() != Some(hash.as_str()) {
         let commit =
             mt_db::create_commit(conn, Some(lib), "scan", Some("import")).map_err(repo_err)?;
@@ -635,5 +682,72 @@ mod tests {
         let c = inferred_tags("Bye-Bye.mp3");
         assert_eq!(c.title.as_deref(), Some("Bye-Bye"));
         assert_eq!(c.album, None);
+    }
+
+    #[test]
+    fn records_file_sources_for_non_empty_fields_only() {
+        let conn = mt_db::open_migrated(":memory:").unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 't', '/m')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO track (id, library_id, rel_path, path_key, status) VALUES (1, 1, 'a.flac', 'k1', 'active')",
+            [],
+        )
+        .unwrap();
+        let tags = TagSet {
+            title: Some("晴天".into()),
+            artist: Some("周杰伦".into()),
+            album: Some("叶惠美".into()),
+            year: Some(2003),
+            genre: None, // 空值不该产生来源
+            label: Some("阿尔发".into()),
+            ..Default::default()
+        };
+        record_file_sources(&conn, 1, &tags).unwrap();
+        let rows = mt_db::repo::field_sources(&conn, 1).unwrap();
+        let mut got: Vec<(String, String)> =
+            rows.into_iter().map(|(f, s, _c, _t)| (f, s)).collect();
+        got.sort();
+        assert_eq!(
+            got,
+            vec![
+                ("album".to_string(), "file".to_string()),
+                ("artist".to_string(), "file".to_string()),
+                ("label".to_string(), "file".to_string()),
+                ("title".to_string(), "file".to_string()),
+                ("year".to_string(), "file".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn file_sources_do_not_overwrite_user_source() {
+        let conn = mt_db::open_migrated(":memory:").unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 't', '/m')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO track (id, library_id, rel_path, path_key, status) VALUES (1, 1, 'a.flac', 'k1', 'active')",
+            [],
+        )
+        .unwrap();
+        // 用户先确认过标题
+        mt_db::repo::record_field_source(&conn, 1, "title", "user", 1.0).unwrap();
+        let tags = TagSet {
+            title: Some("新标题".into()),
+            artist: Some("某人".into()),
+            ..Default::default()
+        };
+        record_file_sources(&conn, 1, &tags).unwrap();
+        let rows = mt_db::repo::field_sources(&conn, 1).unwrap();
+        let title = rows.iter().find(|(f, ..)| f == "title").unwrap();
+        assert_eq!(title.1, "user", "重扫不能把用户来源盖成 file");
+        let artist = rows.iter().find(|(f, ..)| f == "artist").unwrap();
+        assert_eq!(artist.1, "file");
     }
 }
