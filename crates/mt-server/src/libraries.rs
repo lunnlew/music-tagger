@@ -32,13 +32,15 @@ pub fn list(conn: &Connection) -> Result<Vec<LibraryInfo>, rusqlite::Error> {
         .collect::<Result<_, _>>()?;
     let mut out = Vec::new();
     for (id, name, base_dir, offline, track_count, root_count) in rows {
+        // 没设过 = 跟随全局（空串），不要硬编码成 L1——
+        // 否则「这个库跟全局走」和「这个库固定 L1」分不清
         let level: String = conn
             .query_row(
                 "SELECT value FROM preference WHERE key=?1",
                 params![format!("lib_level_{id}")],
                 |r| r.get::<_, String>(0),
             )
-            .unwrap_or_else(|_| "L1".into());
+            .unwrap_or_default();
         let excludes: Vec<String> = conn
             .query_row(
                 "SELECT value FROM preference WHERE key=?1",
@@ -104,12 +106,45 @@ pub fn create_if_absent(
 
 /// 每库自动化级别（L0..L3），存入 preference（key=lib_level_{id}）。
 pub fn set_level(conn: &Connection, id: i64, level: &str) -> Result<(), rusqlite::Error> {
+    let level = level.trim();
+    if level.is_empty() {
+        // 空 = 跟随全局：删掉这一项，读取时回落到全局设置
+        conn.execute(
+            "DELETE FROM preference WHERE key=?1",
+            params![format!("lib_level_{id}")],
+        )?;
+        return Ok(());
+    }
     conn.execute(
         "INSERT INTO preference (key, value, updated_at) VALUES (?1, ?2, unixepoch())
          ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
         params![format!("lib_level_{id}"), level],
     )?;
     Ok(())
+}
+
+/// 这个库显式设置的自动化级别；没设过（跟随全局）返回 None。
+pub fn level_of(conn: &Connection, id: i64) -> Option<String> {
+    let v: String = conn
+        .query_row(
+            "SELECT value FROM preference WHERE key=?1",
+            params![format!("lib_level_{id}")],
+            |r| r.get(0),
+        )
+        .ok()?;
+    let v = v.trim().to_string();
+    if v.is_empty() { None } else { Some(v) }
+}
+
+/// "L2" → 2；认不出来返回 None。
+pub fn level_value(v: &str) -> Option<u8> {
+    match v.trim().to_ascii_uppercase().as_str() {
+        "L0" => Some(0),
+        "L1" => Some(1),
+        "L2" => Some(2),
+        "L3" => Some(3),
+        _ => None,
+    }
 }
 
 /// 每库排除目录（相对路径），存 preference 的 JSON 数组。

@@ -100,22 +100,37 @@ pub enum Admission {
     Blocked(String),
 }
 
-/// 生效的自动化等级：请求声明的等级与全局设置**取小**。
+/// 生效的自动化等级：请求声明的等级与**当前库设置的等级**取小。
 ///
-/// 全局设置只能让自动化更保守，不能让它更激进——这样「新库默认 L0（演练）」
-/// 的意图不会被单个请求绕过。
+/// 等级来源优先级：曲目所属库显式设置的级别 > 全局 `automation_level`。
+/// 以前只读全局值，于是「每库自动化级别」被写入并回显、却**从不参与判定**——
+/// 用户在这个库设了 L0（只建议），实际照写。
+///
+/// 全局与每库都只能让自动化更保守，不能更激进：请求声明的等级永远封顶。
 fn effective_automation_level(
     conn: &Connection,
     source: &mt_api::ConfirmSourceDto,
+    track_id: i64,
 ) -> crate::policy::Level {
     let requested = match source {
         mt_api::ConfirmSourceDto::Policy { level } => *level,
         _ => 1,
     };
+    // 这个库显式设过级别就用它（更具体的设置优先），没设过才用全局
+    let per_lib: Option<u8> = conn
+        .query_row(
+            "SELECT library_id FROM track WHERE id=?1",
+            params![track_id],
+            |r| r.get::<_, i64>(0),
+        )
+        .ok()
+        .and_then(|library_id| crate::libraries::level_of(conn, library_id))
+        .and_then(|v| crate::libraries::level_value(&v));
     let global: u8 = pref_get(conn, "automation_level")
         .and_then(|v| v.parse().ok())
         .unwrap_or(1);
-    let eff = requested.min(global).min(3);
+    let base = per_lib.unwrap_or(global);
+    let eff = requested.min(base).min(3);
     match eff {
         0 => crate::policy::Level::L0,
         1 => crate::policy::Level::L1,
@@ -388,7 +403,7 @@ pub fn apply_patch(
 
     // —— 写入准入闸门（SPEC-write-guard）——
     // 机器推断的写回要先过锁与分级；用户显式给的值直接放行。
-    let effective_level = effective_automation_level(conn, &req.source);
+    let effective_level = effective_automation_level(conn, &req.source, req.track_id as i64);
     match write_admission(
         conn,
         req.track_id as i64,
@@ -949,12 +964,69 @@ mod write_guard_tests {
         assert_eq!(a, Admission::Blocked("no_confidence".into()));
     }
 
+    /// 每库级别以前只写不读：这个库设了 L0（只建议），实际照写。
+    #[test]
+    fn per_library_level_takes_effect() {
+        let e = env("lib-level");
+        // 全局放开到 L3
+        e.conn
+            .execute(
+                "INSERT INTO preference (key, value) VALUES ('automation_level','3')
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                [],
+            )
+            .unwrap();
+        let track_id: i64 = e
+            .conn
+            .query_row("SELECT id FROM track LIMIT 1", [], |r| r.get(0))
+            .unwrap();
+
+        // 没设每库级别 → 跟全局（L3）
+        assert_eq!(
+            effective_automation_level(&e.conn, &ConfirmSourceDto::Policy { level: 3 }, track_id),
+            crate::policy::Level::L3,
+            "没设每库级别时应跟全局"
+        );
+
+        // 这个库显式设成 L0 → 只建议
+        crate::libraries::set_level(&e.conn, 1, "L0").unwrap();
+        assert_eq!(
+            effective_automation_level(&e.conn, &ConfirmSourceDto::Policy { level: 3 }, track_id),
+            crate::policy::Level::L0,
+            "每库级别必须真的参与判定"
+        );
+
+        // 设成 L2 → 覆盖已有字段的级别
+        crate::libraries::set_level(&e.conn, 1, "L2").unwrap();
+        assert_eq!(
+            effective_automation_level(&e.conn, &ConfirmSourceDto::Policy { level: 3 }, track_id),
+            crate::policy::Level::L2,
+            "每库级别应覆盖全局"
+        );
+
+        // 留空 = 跟随全局
+        crate::libraries::set_level(&e.conn, 1, "").unwrap();
+        assert_eq!(
+            effective_automation_level(&e.conn, &ConfirmSourceDto::Policy { level: 3 }, track_id),
+            crate::policy::Level::L3,
+            "留空应回到全局"
+        );
+
+        // 请求声明的等级永远封顶：每库 L3 也只能按请求的来
+        crate::libraries::set_level(&e.conn, 1, "L3").unwrap();
+        assert_eq!(
+            effective_automation_level(&e.conn, &ConfirmSourceDto::Policy { level: 1 }, track_id),
+            crate::policy::Level::L1,
+            "请求声明的等级应封顶"
+        );
+    }
+
     /// 生效等级取小：全局更保守时要听全局的。
     #[test]
     fn effective_level_takes_the_smaller_one() {
         let e = env("level");
         assert_eq!(
-            effective_automation_level(&e.conn, &ConfirmSourceDto::Policy { level: 3 }),
+            effective_automation_level(&e.conn, &ConfirmSourceDto::Policy { level: 3 }, 0),
             crate::policy::Level::L1,
             "全局更保守时要听全局的"
         );
@@ -966,7 +1038,7 @@ mod write_guard_tests {
             )
             .unwrap();
         assert_eq!(
-            effective_automation_level(&e.conn, &ConfirmSourceDto::Policy { level: 3 }),
+            effective_automation_level(&e.conn, &ConfirmSourceDto::Policy { level: 3 }, 0),
             crate::policy::Level::L0,
             "全局 L0 时请求不能放宽"
         );

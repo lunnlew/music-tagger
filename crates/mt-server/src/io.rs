@@ -171,7 +171,7 @@ pub fn export_m3u(conn: &Connection) -> rusqlite::Result<String> {
 pub fn export_mtlib(conn: &Connection) -> anyhow::Result<String> {
     let libs: Vec<(i64, String, String, String, String)> = {
         let mut stmt = conn.prepare(
-            "SELECT l.id, l.name, l.base_dir, COALESCE((SELECT value FROM preference WHERE key='lib_level_'||l.id), 'L1'), COALESCE((SELECT value FROM preference WHERE key='lib_excludes_'||l.id), '[]') FROM library l ORDER BY l.id"
+            "SELECT l.id, l.name, l.base_dir, COALESCE((SELECT value FROM preference WHERE key='lib_level_'||l.id), ''), COALESCE((SELECT value FROM preference WHERE key='lib_excludes_'||l.id), '[]') FROM library l ORDER BY l.id"
         )?;
         let rows = stmt.query_map([], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))

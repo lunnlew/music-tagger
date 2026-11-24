@@ -1,7 +1,20 @@
 //! 自动化策略（§19.2 / T31）：L0–L3 分级与决策。
 //!
 //! 铁律：L4（完全自动、无人工）永远不存在。
-//! L1 只补空字段；覆盖非空字段必须 L2 且精度门控通过。
+//!
+//! 级别 = **机器能替人做多少事**，必须单调：越高做的事越多、门槛越松。
+//! 之前的定义是反的（L2 覆盖阈值 0.85 比 L3 的 0.95 更松），
+//! 用户读「L3」以为是「更自动」，实际更保守——现在按单调重排：
+//!
+//! | 级别 | 允许写什么 | 置信度门槛 |
+//! |---|---|---|
+//! | L0 | 只生成建议 | — |
+//! | L1 | 只补空字段 | ≥ 0.90 |
+//! | L2 | 可覆盖已有字段 | ≥ 0.90 |
+//! | L3 | 可覆盖已有字段 | ≥ 0.85（更松 = 自动化更多） |
+//!
+//! L1 不许覆盖已有值：补空是「加法」，写错只是多个错值；覆盖是「减法」，
+//! 会抹掉原本正确的信息——竞品最严重的数据事故都出在覆盖式批量写入上。
 
 use mt_core::CircuitState;
 
@@ -11,9 +24,9 @@ pub enum Level {
     L0,
     /// 只补空字段，置信度 ≥ 0.90
     L1,
-    /// 可在精度门控下覆盖非空字段，≥ 0.85
+    /// 可覆盖非空字段，置信度 ≥ 0.90
     L2,
-    /// 保守覆盖 + 更严阈值，≥ 0.95
+    /// 可覆盖非空字段，置信度 ≥ 0.85（门槛更松，自动化更多）
     L3,
 }
 
@@ -52,8 +65,9 @@ pub fn decide(i: &PolicyInput) -> Action {
     let threshold = match i.level {
         Level::L0 => return Action::Suggest,
         Level::L1 => 0.90,
-        Level::L2 => 0.85,
-        Level::L3 => 0.95,
+        Level::L2 => 0.90,
+        // L3 门槛更松：级别越高，机器能替人做越多事
+        Level::L3 => 0.85,
     };
     if i.confidence < threshold {
         return Action::Suggest;
@@ -97,14 +111,17 @@ mod tests {
 
     #[test]
     fn l2_can_overwrite_above_threshold() {
-        assert_eq!(decide(&input(Level::L2, 0.86, false)), Action::Write);
-        assert_eq!(decide(&input(Level::L2, 0.80, false)), Action::Suggest);
+        assert_eq!(decide(&input(Level::L2, 0.91, false)), Action::Write);
+        assert_eq!(decide(&input(Level::L2, 0.89, false)), Action::Suggest);
     }
 
     #[test]
-    fn l3_needs_very_high_confidence() {
+    fn l3_is_more_permissive_than_l2() {
+        // 级别越高做的事越多、门槛越松：L3 能在 L2 够不着的分数上写入
+        assert_eq!(decide(&input(Level::L3, 0.86, false)), Action::Write);
+        assert_eq!(decide(&input(Level::L2, 0.86, false)), Action::Suggest);
+        assert_eq!(decide(&input(Level::L3, 0.84, false)), Action::Suggest);
         assert_eq!(decide(&input(Level::L3, 0.96, false)), Action::Write);
-        assert_eq!(decide(&input(Level::L3, 0.90, false)), Action::Suggest);
     }
 
     #[test]

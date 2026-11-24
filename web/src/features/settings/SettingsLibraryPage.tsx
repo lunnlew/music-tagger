@@ -261,20 +261,22 @@ export function SettingsLibraryPage() {
           <div className="lib-row">
             <span className="lib-row-label">{t("自动化级别", lang)}</span>
             <span className="seg">
-              {["L0", "L1", "L2", "L3"].map((l) => (
-                <button key={l} className={level === l ? "on" : ""} onClick={() => saveLevel(l)}>
-                  {l}
+              {["", "L0", "L1", "L2", "L3"].map((l) => (
+                <button key={l || "auto"} className={level === l ? "on" : ""} onClick={() => saveLevel(l)}>
+                  {l || t("全局", lang)}
                 </button>
               ))}
             </span>
             <span className="lib-row-val">
-              {level === "L0"
-                ? t("只建议", lang)
-                : level === "L1"
-                  ? t("只补空", lang)
-                  : level === "L2"
-                    ? t("写入", lang)
-                    : t("归档", lang)}
+              {level === ""
+                ? t("跟随全局设置", lang)
+                : level === "L0"
+                  ? t("只建议", lang)
+                  : level === "L1"
+                    ? t("只补空", lang)
+                    : level === "L2"
+                      ? t("写入（覆盖已有值）", lang)
+                      : t("批量写（门槛更松）", lang)}
             </span>
           </div>
 

@@ -3217,9 +3217,19 @@ async fn api_set_library_level(
     AxumPath(id): AxumPath<i64>,
     Json(req): Json<LibraryLevelReq>,
 ) -> Response {
+    // 空串 = 跟随全局：删掉这个库的级别，读取时回落到全局设置
     let lv = req.level.trim().to_string();
-    if !["L0", "L1", "L2", "L3"].contains(&lv.as_str()) {
-        return api_err(StatusCode::BAD_REQUEST, 2, "级别必须是 L0-L3");
+    let lv = if lv.is_empty() || lv.eq_ignore_ascii_case("global") {
+        String::new()
+    } else {
+        lv
+    };
+    if !lv.is_empty() && !["L0", "L1", "L2", "L3"].contains(&lv.as_str()) {
+        return api_err(
+            StatusCode::BAD_REQUEST,
+            2,
+            "级别必须是 L0-L3（留空 = 跟随全局）",
+        );
     }
     let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     match libraries::set_level(&conn, id, &lv) {
