@@ -304,10 +304,7 @@ mod tests {
         use lofty::tag::{Tag, TagItem};
         let mut tag = Tag::new(lofty::tag::TagType::Id3v2);
         for g in ["流行", "摇滚", "摇滚"] {
-            tag.push_unchecked(TagItem::new(
-                ItemKey::Genre,
-                ItemValue::Text(g.to_string()),
-            ));
+            tag.push_unchecked(TagItem::new(ItemKey::Genre, ItemValue::Text(g.to_string())));
         }
         let set = map_tag(&tag);
         // 第一个仍是主 genre（旧行为不变）
