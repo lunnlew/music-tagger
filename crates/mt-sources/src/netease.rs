@@ -167,10 +167,7 @@ pub fn parse_search(body: &[u8]) -> Result<Vec<NetEaseHit>, SourceError> {
     };
     let resp: SearchResp = serde_json::from_str(&json)
         .map_err(|e| SourceError::Unavailable(format!("网易云响应解析失败：{e}")))?;
-    let songs = resp
-        .result
-        .map(|r| r.songs)
-        .unwrap_or_default();
+    let songs = resp.result.map(|r| r.songs).unwrap_or_default();
     Ok(songs
         .into_iter()
         .filter_map(|s| {
@@ -179,7 +176,11 @@ pub fn parse_search(body: &[u8]) -> Result<Vec<NetEaseHit>, SourceError> {
                 song_id: s.id.map(|v| v.to_string()),
                 title,
                 artists: s.artists.into_iter().filter_map(|a| a.name).collect(),
-                album: s.album.as_ref().and_then(|a| a.name.clone()).filter(|v| !v.is_empty()),
+                album: s
+                    .album
+                    .as_ref()
+                    .and_then(|a| a.name.clone())
+                    .filter(|v| !v.is_empty()),
                 album_id: s.album.and_then(|a| a.id).map(|v| v.to_string()),
                 duration_sec: s.duration.map(|ms| (ms / 1000) as u32).filter(|v| *v > 0),
             })

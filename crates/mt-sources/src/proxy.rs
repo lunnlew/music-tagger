@@ -53,8 +53,9 @@ pub fn resolve(per_source: Option<&str>, global: Option<&str>) -> ProxyChoice {
 
 /// 界面里配置的每源代理（存 preference，启动/保存时注入）。
 /// 环境变量优先级更高：运维要能临时压过界面设置。
-static OVERRIDES: std::sync::OnceLock<std::sync::RwLock<std::collections::HashMap<String, String>>> =
-    std::sync::OnceLock::new();
+static OVERRIDES: std::sync::OnceLock<
+    std::sync::RwLock<std::collections::HashMap<String, String>>,
+> = std::sync::OnceLock::new();
 
 fn overrides() -> &'static std::sync::RwLock<std::collections::HashMap<String, String>> {
     OVERRIDES.get_or_init(|| std::sync::RwLock::new(std::collections::HashMap::new()))
@@ -80,7 +81,10 @@ pub fn for_source(name: &str) -> ProxyChoice {
     if let Some(v) = stored_for(name) {
         return resolve(Some(&v), None);
     }
-    let key = format!("MT_PROXY_{}", name.to_ascii_uppercase().replace(['-', '.'], "_"));
+    let key = format!(
+        "MT_PROXY_{}",
+        name.to_ascii_uppercase().replace(['-', '.'], "_")
+    );
     if let Ok(v) = std::env::var(&key)
         && !v.trim().is_empty()
     {
@@ -100,7 +104,10 @@ mod tests {
             resolve(Some("http://a:1"), Some("http://b:2")),
             ProxyChoice::Url("http://a:1".into())
         );
-        assert_eq!(resolve(None, Some("http://b:2")), ProxyChoice::Url("http://b:2".into()));
+        assert_eq!(
+            resolve(None, Some("http://b:2")),
+            ProxyChoice::Url("http://b:2".into())
+        );
     }
 
     #[test]
@@ -118,7 +125,10 @@ mod tests {
     #[test]
     fn empty_values_count_as_unset() {
         assert_eq!(resolve(Some("  "), None), ProxyChoice::Direct);
-        assert_eq!(resolve(Some(""), Some("http://b:2")), ProxyChoice::Url("http://b:2".into()));
+        assert_eq!(
+            resolve(Some(""), Some("http://b:2")),
+            ProxyChoice::Url("http://b:2".into())
+        );
     }
 
     #[test]

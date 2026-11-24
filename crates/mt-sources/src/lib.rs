@@ -14,10 +14,10 @@ pub mod netease;
 pub mod nfo;
 pub mod provider;
 pub mod proxy;
-pub mod textsearch;
 pub mod qqmusic;
 pub mod rate;
 pub mod retry;
+pub mod textsearch;
 
 use std::collections::HashMap;
 
@@ -26,12 +26,12 @@ pub use discogs::{DISCOGS_USER_AGENT, Discogs, DiscogsImage, DiscogsQuery, Disco
 pub use http::{HttpGet, UreqClient};
 pub use itunes::{AlbumHit, ITUNES_USER_AGENT, ITunes};
 pub use musicbrainz::{MusicBrainz, ReleaseQuery};
+pub use netease::{NETEASE_USER_AGENT, NetEase, NetEaseHit};
 pub use nfo::{AlbumNfo, TRUST_MT_JSON, TRUST_NFO, parse_mt_json, parse_nfo};
 pub use provider::{
     DiscogsSource, Health, HealthState, ITunesSource, MetadataSource, MusicBrainzSource,
     SearchQuery, SourceCandidate, SourceDescriptor, SourceKind, SourceRegistry,
 };
-pub use netease::{NetEase, NETEASE_USER_AGENT, NetEaseHit};
 pub use qqmusic::{QQ_USER_AGENT, QQMusic, TrackHit as QQTrackHit};
 
 /// 一个候选 release（来自任何源）。

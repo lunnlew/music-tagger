@@ -22,7 +22,10 @@ pub struct UreqClient {
 
 impl Default for UreqClient {
     fn default() -> Self {
-        Self { timeout_ms: 10_000, proxy: None }
+        Self {
+            timeout_ms: 10_000,
+            proxy: None,
+        }
     }
 }
 
@@ -41,8 +44,8 @@ impl UreqClient {
     }
 
     fn agent(&self) -> ureq::Agent {
-        let mut b = ureq::AgentBuilder::new()
-            .timeout(std::time::Duration::from_millis(self.timeout_ms));
+        let mut b =
+            ureq::AgentBuilder::new().timeout(std::time::Duration::from_millis(self.timeout_ms));
         if let Some(p) = &self.proxy
             && let Ok(proxy) = ureq::Proxy::new(p)
         {

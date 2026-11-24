@@ -156,7 +156,10 @@ mod tests {
 
     #[test]
     fn duration_breaks_ties() {
-        let hits = vec![h("光辉岁月", &["Beyond"], 200), h("光辉岁月", &["Beyond"], 300)];
+        let hits = vec![
+            h("光辉岁月", &["Beyond"], 200),
+            h("光辉岁月", &["Beyond"], 300),
+        ];
         let (idx, _) = pick_best("光辉岁月", Some("Beyond"), Some(302), &hits).unwrap();
         assert_eq!(idx, 1);
     }

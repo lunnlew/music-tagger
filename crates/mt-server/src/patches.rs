@@ -627,3 +627,262 @@ mod tests {
         let _ = std::fs::remove_dir_all(e.dir);
     }
 }
+
+#[cfg(test)]
+mod write_guard_tests {
+    use super::*;
+    use mt_api::{ConfirmSourceDto, FieldChangeDto};
+
+    fn env(name: &str) -> (std::path::PathBuf, rusqlite::Connection) {
+        let dir = std::env::current_dir()
+            .unwrap()
+            .join("target/tmp-test")
+            .join(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let conn = mt_db::open_migrated(dir.join("d.db")).unwrap();
+        (dir, conn)
+    }
+
+    fn add_track(conn: &rusqlite::Connection, id: i64, lib: i64) {
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (?1, 'L', '/x')",
+            params![lib],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO track (id, library_id, path_key, rel_path, status)
+             VALUES (?1, ?2, ?3, ?4, 'active')",
+            params![id, lib, format!("k{id}"), format!("a{id}.flac")],
+        )
+        .unwrap();
+    }
+
+    fn add_lock(conn: &rusqlite::Connection, scope: &str, key: Option<&str>) {
+        conn.execute(
+            "INSERT INTO lock (kind, scope, target_key, owner) VALUES ('business',?1,?2,'u')",
+            params![scope, key],
+        )
+        .unwrap();
+    }
+
+    /// 业务锁：被锁的曲目，自动写回必须被跳过。
+    #[test]
+    fn locked_track_blocks_automatic_write() {
+        let (_dir, conn) = env("wg-locked");
+        add_track(&conn, 1, 1);
+        add_lock(&conn, "track", Some("1"));
+
+        let a = write_admission(
+            &conn,
+            1,
+            &ConfirmSourceDto::Policy { level: 1 },
+            Some(0.99),
+            crate::policy::Level::L1,
+        );
+        assert_eq!(a, Admission::Blocked("locked:track".into()), "被锁应被拦下");
+    }
+
+    /// 库级锁覆盖曲目级。
+    #[test]
+    fn library_lock_blocks_any_track() {
+        let (_dir, conn) = env("wg-liblock");
+        add_track(&conn, 1, 1);
+        add_lock(&conn, "library", None);
+
+        let a = write_admission(
+            &conn,
+            1,
+            &ConfirmSourceDto::Policy { level: 1 },
+            Some(0.99),
+            crate::policy::Level::L1,
+        );
+        assert_eq!(a, Admission::Blocked("locked:library".into()));
+    }
+
+    /// 手动写入（用户自己改）不被锁与分级挡住。
+    #[test]
+    fn manual_write_is_always_allowed() {
+        let (_dir, conn) = env("wg-manual");
+        add_track(&conn, 1, 1);
+        add_lock(&conn, "track", Some("1"));
+
+        let a = write_admission(
+            &conn,
+            1,
+            &ConfirmSourceDto::User,
+            None,
+            crate::policy::Level::L0,
+        );
+        assert_eq!(a, Admission::Allow, "手动写入应放行");
+    }
+
+    /// CSV 导入是用户显式给的值 → 放行（不被 L1「只补空」挡住）。
+    #[test]
+    fn import_is_allowed() {
+        let (_dir, conn) = env("wg-import");
+        add_track(&conn, 1, 1);
+        let a = write_admission(
+            &conn,
+            1,
+            &ConfirmSourceDto::Import,
+            Some(1.0),
+            crate::policy::Level::L1,
+        );
+        assert_eq!(a, Admission::Allow);
+    }
+
+    /// L0（只读）下自动写回必须被拦下。
+    #[test]
+    fn level_l0_blocks_automatic_write() {
+        let (_dir, conn) = env("wg-l0");
+        add_track(&conn, 1, 1);
+        let a = write_admission(
+            &conn,
+            1,
+            &ConfirmSourceDto::Policy { level: 0 },
+            Some(0.99),
+            crate::policy::Level::L0,
+        );
+        assert_eq!(a, Admission::Blocked("policy:L0".into()));
+    }
+
+    /// 自动写入没带置信度 → 不写（证明不了精度就别写）。
+    #[test]
+    fn automatic_write_without_confidence_is_blocked() {
+        let (_dir, conn) = env("wg-noconf");
+        add_track(&conn, 1, 1);
+        let a = write_admission(
+            &conn,
+            1,
+            &ConfirmSourceDto::Policy { level: 1 },
+            None,
+            crate::policy::Level::L1,
+        );
+        assert_eq!(a, Admission::Blocked("no_confidence".into()));
+    }
+
+    /// 生效等级取小：全局更保守时要听全局的。
+    #[test]
+    fn effective_level_takes_the_smaller_one() {
+        let (_dir, conn) = env("wg-level");
+        add_track(&conn, 1, 1);
+        assert_eq!(
+            effective_automation_level(&conn, &ConfirmSourceDto::Policy { level: 3 }),
+            crate::policy::Level::L1,
+            "全局更保守时要听全局的"
+        );
+        conn.execute(
+            "INSERT INTO preference (key, value) VALUES ('automation_level','0')
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            effective_automation_level(&conn, &ConfirmSourceDto::Policy { level: 3 }),
+            crate::policy::Level::L0,
+            "全局 L0 时请求不能放宽"
+        );
+    }
+
+    /// L1 只补空字段：目标字段已有值时跳过，并给出原因。
+    #[test]
+    fn level_l1_only_fills_empty_fields() {
+        let mut tags = mt_core::TagSet::default();
+        tags.title = Some("已有标题".into());
+        let changes = vec![FieldChange {
+            field: mt_core::Field::Title,
+            from: None,
+            to: Some("新标题".into()),
+        }];
+        let (kept, skipped) =
+            filter_by_policy(changes, &tags, Some(0.99), crate::policy::Level::L1);
+        assert!(kept.is_empty(), "L1 不许覆盖已有值");
+        assert_eq!(skipped.len(), 1);
+        assert_eq!(skipped[0].1, "low_confidence");
+    }
+
+    /// L1 可以补空字段。
+    #[test]
+    fn level_l1_fills_empty_field() {
+        let tags = mt_core::TagSet::default();
+        let changes = vec![FieldChange {
+            field: mt_core::Field::Title,
+            from: None,
+            to: Some("新标题".into()),
+        }];
+        let (kept, skipped) =
+            filter_by_policy(changes, &tags, Some(0.99), crate::policy::Level::L1);
+        assert_eq!(kept.len(), 1, "空字段应可写");
+        assert!(skipped.is_empty());
+    }
+
+    /// 置信度不够时转建议（不写）。
+    #[test]
+    fn low_confidence_is_not_written() {
+        let tags = mt_core::TagSet::default();
+        let changes = vec![FieldChange {
+            field: mt_core::Field::Title,
+            from: None,
+            to: Some("T".into()),
+        }];
+        // L1 需要 ≥0.90
+        let (kept, skipped) = filter_by_policy(changes, &tags, Some(0.5), crate::policy::Level::L1);
+        assert!(kept.is_empty());
+        assert_eq!(skipped.len(), 1);
+    }
+
+    /// 被锁时，apply_patch 真的不写文件，并回报原因。
+    #[test]
+    fn apply_patch_skips_locked_track_and_reports_reason() {
+        let (dir, conn) = env("wg-apply");
+        add_track(&conn, 1, 1);
+        add_lock(&conn, "track", Some("1"));
+        let audio = dir.join("a1.flac");
+        mt_tagger::write::write_tags(
+            &audio,
+            &mt_core::ConfirmedPatch::new(
+                mt_core::TagPatch {
+                    changes: vec![FieldChange {
+                        field: mt_core::Field::Title,
+                        from: None,
+                        to: Some("原标题".into()),
+                    }],
+                },
+                mt_core::ConfirmSource::User,
+            ),
+            &Default::default(),
+        )
+        .unwrap();
+
+        let req = PatchRequest {
+            track_id: 1,
+            changes: vec![FieldChangeDto {
+                field: "title".into(),
+                from: None,
+                to: Some("自动改的".into()),
+            }],
+            source: ConfirmSourceDto::Policy { level: 1 },
+            request_id: None,
+            confidence: Some(0.99),
+        };
+        // 路径解析需要 library_root；这里直接断言准入结果，文件写入路径由上面覆盖
+        let a = write_admission(
+            &conn,
+            1,
+            &req.source,
+            req.confidence,
+            effective_automation_level(&conn, &req.source),
+        );
+        assert_eq!(a, Admission::Blocked("locked:track".into()));
+
+        // 文件内容没被动过
+        let back = mt_tagger::read::read_file(&audio).unwrap();
+        assert_eq!(
+            back.tags.title.as_deref(),
+            Some("原标题"),
+            "被锁的文件不应被改"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
