@@ -622,6 +622,30 @@ export const automationApi = {
     }),
 };
 
+export type GapKind =
+  | "no_cover"
+  | "no_album"
+  | "no_album_artist"
+  | "no_year"
+  | "no_genre"
+  | "no_tags"
+  | "orphan_track"
+  | "orphan_file";
+
+export const gapsApi = {
+  counts: (libraryId: number) =>
+    api<{ library_id: number; total: number; counts: Record<string, number> }>(
+      `/api/libraries/${libraryId}/gaps`,
+    ),
+  items: (libraryId: number, kind: GapKind, limit = 200) =>
+    api<{
+      items: { track_id: number; rel_path: string; title: string | null; kind: string }[];
+    }>(`/api/libraries/${libraryId}/gaps/${kind}?limit=${limit}`),
+  /** 标记「文件已失」——只改状态，不删记录 */
+  markMissing: (trackId: number) =>
+    api<{ ok: boolean }>(`/api/tracks/${trackId}/mark-missing`, { method: "POST" }),
+};
+
 export const nametagApi = {
   /** 预览：只算不给，解析结果是猜的 */
   preview: (track_ids: number[]) =>

@@ -542,5 +542,9 @@
     端到端 3/3（清空 artist → 预览可补 → 采纳补回 → 再预览为空）
   - 文件：`crates/mt-core/src/nametag.rs`、`crates/mt-server/src/lib.rs`、
     `web/src/features/library/BatchBar.tsx`
-- [ ] T80 lib-integrity · 缺失专辑/曲目追踪（规格待写）
+- [x] T80 lib-integrity · 缺失专辑/曲目追踪
+  - 验收：八类缺口有计数、可展开清单、孤儿记录可标记、孤儿文件有处置指引
+  - **证据（2026-11-24）**：端到端 7/7 + 界面 9/9 + 设计工作台 0 问题
+  - 孤儿两类**复用 T81 的 watch_event**，不重复遍历磁盘（同一件事只算一次）
+  - 文件：`crates/mt-server/src/lib.rs`、`web/src/features/library/GapsPage.tsx`
 - [x] T81 auto-watch · 服务端文件监听（接上已有 PollWatcher）

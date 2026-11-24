@@ -13,6 +13,7 @@ import { ImportPage } from "./features/import1/ImportPage";
 import { ImportMapPage } from "./features/import1/ImportMapPage";
 import { ExportPage } from "./features/export1/ExportPage";
 import { TrashPage } from "./features/trash/TrashPage";
+import { GapsPage } from "./features/library/GapsPage";
 import { SettingsGeneralPage } from "./features/settings/SettingsGeneralPage";
 import { SettingsAutomationPage } from "./features/settings/SettingsAutomationPage";
 import { LogsPage } from "./features/logs/LogsPage";
@@ -45,6 +46,7 @@ export function App() {
       <Route path="/import/map" element={<ImportMapPage />} />
       <Route path="/export" element={<ExportPage />} />
       <Route path="/trash" element={<TrashPage />} />
+      <Route path="/gaps" element={<GapsPage />} />
       <Route path="/track/:id" element={<TrackPage />} />
       <Route path="/plugins/x" element={<PluginDetailPage />} />
       <Route path="/settings" element={<SettingsGeneralPage />} />
