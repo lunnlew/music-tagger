@@ -447,6 +447,7 @@ fn to_track_dto(row: &rusqlite::Row<'_>) -> rusqlite::Result<TrackDto> {
         tags_hash: row.get(12)?,
         fp_status: row.get(13)?,
         // 封面索引存在库里（track.cover_at），不用扫目录
+        source: row.get(15)?,
         has_cover: row.get::<_, Option<i64>>(14)?.is_some(),
         cover_ver: row.get::<_, Option<i64>>(14)?.unwrap_or(0) as u32,
     })
@@ -586,7 +587,10 @@ async fn list_tracks(State(st): State<AppState>, Query(q): Query<TrackQuery>) ->
     let sql = format!(
         "SELECT t.id, t.library_id, t.rel_path, g.title, g.artist, g.album,
                 g.track_no, g.disc_no, g.year, g.genre, t.duration_sec,
-                t.status, t.tags_hash, t.fp_status, t.cover_at
+                t.status, t.tags_hash, t.fp_status, t.cover_at,
+                (SELECT f.source FROM tag_field_source f
+                  WHERE f.track_id = t.id
+                  ORDER BY f.updated_at DESC, f.field LIMIT 1)
          FROM track t LEFT JOIN tag g ON g.track_id = t.id
          WHERE (?1 IS NULL OR t.library_id = ?1)
            AND (?5 = 0 OR g.title IS NULL OR g.title = '' OR g.artist IS NULL OR g.artist = '')
@@ -3780,7 +3784,10 @@ async fn api_get_track(State(st): State<AppState>, AxumPath(id): AxumPath<i64>) 
         .query_row(
             "SELECT t.id, t.library_id, t.rel_path, g.title, g.artist, g.album,
                     g.track_no, g.disc_no, g.year, g.genre, t.duration_sec,
-                    t.status, t.tags_hash, t.fp_status, t.cover_at
+                    t.status, t.tags_hash, t.fp_status, t.cover_at,
+                (SELECT f.source FROM tag_field_source f
+                  WHERE f.track_id = t.id
+                  ORDER BY f.updated_at DESC, f.field LIMIT 1)
              FROM track t LEFT JOIN tag g ON g.track_id = t.id
              WHERE t.id = ?1",
             params![id],

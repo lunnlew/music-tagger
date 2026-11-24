@@ -27,6 +27,9 @@ pub struct TrackDto {
     /// active | offline | gone
     pub status: String,
     pub tags_hash: Option<String>,
+    /// 最近一次记录来源的字段来自哪个源（file / musicbrainz / qq / user …）
+    #[serde(default)]
+    pub source: Option<String>,
     /// pending | running | done | failed
     pub fp_status: String,
     /// 数据目录里是否已存封面（covers/{id}.{ext}）；列表用它显示缩略图/「无封面」
@@ -101,7 +104,6 @@ pub struct ScoreItemDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct CandidateDto {
-    pub source: Option<String>,
     pub release_id: String,
     pub title: String,
     pub artist: Option<String>,
