@@ -2251,6 +2251,33 @@ async fn api_acoustid_lookup(
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     }
 }
+/// 后台补标签的进度：曲目总数、已有标签数、还差多少。
+///
+/// 曲库扫描只建索引，标签由 backfill worker 在后台补——用户要能看见这一段。
+async fn api_tag_backfill_state(State(st): State<AppState>) -> Response {
+    let Some(conn) = st.read_conn() else {
+        return api_err(StatusCode::SERVICE_UNAVAILABLE, 1, "数据库暂时不可用");
+    };
+    let total: i64 = conn
+        .query_row("SELECT count(*) FROM track", [], |r| r.get(0))
+        .unwrap_or(0);
+    let pending: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM track t
+             LEFT JOIN tag g ON g.track_id = t.id
+             WHERE g.track_id IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    Json(serde_json::json!({
+        "total": total,
+        "pending": pending,
+        "done": (total - pending).max(0),
+    }))
+    .into_response()
+}
+
 async fn api_fp_state(State(st): State<AppState>) -> Response {
     let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     match fingerprint::state(&conn) {
@@ -3403,11 +3430,13 @@ fn start_scan_job(st: &AppState, req: &ScanReq) -> Result<i64, Response> {
         let mut audio_total = 0i64;
         let mut cancelled = false;
         for r in &roots_owned {
-            let rep = scanim::import_root_controlled(&db, r, lib, |done, total| {
+            // 服务端扫描只建索引：标签交给后台 backfill worker，
+            // 否则 7 万首的库要串在扫描里等两小时，期间谁也动不了
+            let rep = scanim::import_root_controlled(&db, r, lib, false, |done, total| {
                 // 每批回报进度 + 当前在做什么；tick 负责暂停/取消
                 processed.store(done as i64, std::sync::atomic::Ordering::Relaxed);
                 ctx.progress(done as i64, total as i64);
-                ctx.message(&format!("正在收录 {done} 个文件"));
+                ctx.message(&format!("正在收录 {done} 个文件（标签后台补全）"));
                 matches!(ctx.tick(), JobFlow::Continue)
             });
             match rep {
@@ -4686,6 +4715,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/scrape/enqueue", post(api_scrape_enqueue))
         .route("/api/logs", get(api_logs))
         .route("/api/fingerprint/state", get(api_fp_state))
+        .route("/api/tags/backfill/state", get(api_tag_backfill_state))
         .route("/api/fingerprint/scan", post(api_fp_rescan))
         .route("/api/tracks/{id}/cover/history", get(api_cover_history))
         .route("/api/tracks/{id}/cover/restore", post(api_restore_cover))

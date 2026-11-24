@@ -109,27 +109,9 @@ pub fn map_tag(tag: &Tag) -> TagSet {
             ItemKey::Comment => set.comment = Some(text),
             ItemKey::Lyrics => set.lyrics = Some(text),
             other => {
-                // 扩展字段：lofty 用 Unknown("LABEL") 这类键表示非标准标签。
-                // 统一归一成规范名放进 extras（同时填到 TagSet 的强类型字段），
-                // 这样界面能直接显示"厂牌 / 发行编号 / ISRC"，而不是一串调试字符串。
-                let name = canonical_key(other);
-                match name.as_str() {
-                    "label" | "publisher" => set.label = Some(text.clone()),
-                    "catalog_no" => set.catalog_no = Some(text.clone()),
-                    "barcode" => set.barcode = Some(text.clone()),
-                    "isrc" => set.isrc = Some(text.clone()),
-                    "language" => set.language = Some(text.clone()),
-                    "script" => set.script = Some(text.clone()),
-                    "media" => set.media = Some(text.clone()),
-                    "initial_key" => set.initial_key = Some(text.clone()),
-                    "release_date" => set.release_date = Some(text.clone()),
-                    "release_country" => set.release_country = Some(text.clone()),
-                    "bpm" => set.bpm = text.trim().parse::<i32>().ok(),
-                    "disc_total" => set.disc_total = text.trim().parse::<i32>().ok(),
-                    "track_total" => set.track_total = text.trim().parse::<i32>().ok(),
-                    _ => {}
-                }
-                set.extras.insert(name, text);
+                // 扩展字段统一走 TagSet::set_extra：强类型字段与 extras 一起写，
+                // 保证"打补丁后的期望值"与"从文件读回的值"完全一致。
+                set.set_extra(&canonical_key(other), Some(text));
             }
         }
     }

@@ -26,6 +26,9 @@ pub struct ScanImportReport {
     /// 遍历阶段就写进库的曲目数（用户此时已能看到它们）
     #[serde(default)]
     pub indexed: u64,
+    /// 推迟到后台补全的标签数（服务端扫描 = 不阻塞等标签）
+    #[serde(default)]
+    pub tags_deferred: u64,
     /// 这次扫描发现已经不存在的曲目数（标记为 missing，不再当 active）
     #[serde(default)]
     pub missing: u64,
@@ -66,7 +69,8 @@ pub fn import_root(
     root: &Path,
     library_id: Option<i64>,
 ) -> Result<ScanImportReport, rusqlite::Error> {
-    import_root_controlled(db, root, library_id, |_, _| true)
+    // 一次性动作（测试/CLI/导出）要完整结果：扫描里直接读标签
+    import_root_controlled(db, root, library_id, true, |_, _| true)
 }
 
 /// 带进度与取消的扫描：`on_progress(已处理, 总数)` 返回 false 表示取消。
@@ -78,6 +82,7 @@ pub fn import_root_controlled(
     db: &std::sync::Mutex<Connection>,
     root: &Path,
     library_id: Option<i64>,
+    read_tags: bool,
     mut on_progress: impl FnMut(usize, usize) -> bool,
 ) -> Result<ScanImportReport, rusqlite::Error> {
     let start = Instant::now();
@@ -108,9 +113,13 @@ pub fn import_root_controlled(
     let cancelled_walk = std::cell::Cell::new(false);
     // 遍历中就把元数据写库：用户不必等整棵树 + 全部标签读完才看见曲目
     let mut indexed = 0i64;
+    let rules = mt_scan::ScanRules {
+        read_tags,
+        ..Default::default()
+    };
     let (entries, skipped_dirs, stats, walk_cancelled) = mt_scan::scan_streaming(
         root,
-        &mt_scan::ScanRules::default(),
+        &rules,
         &prev,
         |batch: &[mt_scan::ScanEntry]| {
             if let Ok(conn) = db.lock() {
@@ -127,6 +136,7 @@ pub fn import_root_controlled(
         },
     );
     rep.indexed = indexed.max(0) as u64;
+    rep.tags_deferred = stats.tags_deferred;
     if walk_cancelled {
         rep.cancelled = true;
         rep.files = stats.files;
@@ -284,34 +294,7 @@ pub fn upsert_tag(
     let json = mt_db::tags_json(tags).unwrap_or_default();
     let hash = mt_db::stable_hash(&json);
     let extras = serde_json::to_string(&tags.extras).unwrap_or_else(|_| "{}".into());
-    conn.execute(
-        "INSERT INTO tag (track_id, title, artist, album_artist, album, track_no, disc_no, year,
-                          genre, composer, lyricist, comment, lyrics, extras_json, tags_hash)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)
-         ON CONFLICT(track_id) DO UPDATE SET
-           title=excluded.title, artist=excluded.artist, album_artist=excluded.album_artist,
-           album=excluded.album, track_no=excluded.track_no, disc_no=excluded.disc_no,
-           year=excluded.year, genre=excluded.genre, composer=excluded.composer,
-           lyricist=excluded.lyricist, comment=excluded.comment, lyrics=excluded.lyrics,
-           extras_json=excluded.extras_json, tags_hash=excluded.tags_hash, updated_at=unixepoch()",
-        params![
-            track_id,
-            tags.title,
-            tags.artist,
-            tags.album_artist,
-            tags.album,
-            tags.track_no,
-            tags.disc_no,
-            tags.year,
-            tags.genre,
-            tags.composer,
-            tags.lyricist,
-            tags.comment,
-            tags.lyrics,
-            extras,
-            hash
-        ],
-    )?;
+    mt_db::repo::upsert_tag_row(conn, track_id, tags, &extras, &hash)?;
     conn.execute(
         "UPDATE track SET tags_hash=?2 WHERE id=?1",
         params![track_id, hash],
@@ -499,6 +482,48 @@ mod tests {
         (dir, conn)
     }
 
+    /// 服务端扫描只建索引，标签推迟到后台补全。
+    ///
+    /// 这是「先看见数据」的产品决策：7 万首的库读标签要两小时，
+    /// 不能把用户挡在门外两小时。
+    #[test]
+    fn scan_can_defer_tags_to_background() {
+        let (dir, conn) = env("defer");
+        for i in 0..3 {
+            silence_wav(&dir.join(format!("root/周杰伦/叶惠美/{i:02} 曲目.wav")));
+        }
+        let rep =
+            import_root_controlled(&conn, &dir.join("root"), None, false, |_, _| true).unwrap();
+        assert_eq!(rep.indexed, 3, "索引阶段应写入 3 行");
+        assert_eq!(rep.tags_deferred, 3, "标签应全部推迟");
+        {
+            let r = mt_db::open_migrated(dir.join("d.db")).unwrap();
+            let tracks: i64 = r
+                .query_row("SELECT count(*) FROM track", [], |x| x.get(0))
+                .unwrap();
+            assert_eq!(tracks, 3, "扫描一结束就该看见 3 首");
+            // 不读标签时，行上的标签只是「文件名推断」（InferredFrom 标记），
+            // 真实标签留给后台补全——backfill worker 正是按这个标记挑活儿的。
+            let real: i64 = r
+                .query_row(
+                    "SELECT count(*) FROM tag WHERE coalesce(extras_json,'') NOT LIKE '%InferredFrom%'",
+                    [],
+                    |x| x.get(0),
+                )
+                .unwrap();
+            assert_eq!(real, 0, "扫描阶段不该读真实标签（应全部是推断值）");
+        }
+        // 后台补全：再扫一次并读标签（生产里由 backfill worker 承担）
+        let rep2 =
+            import_root_controlled(&conn, &dir.join("root"), None, true, |_, _| true).unwrap();
+        assert_eq!(rep2.tags_deferred, 0, "读标签时不应再有推迟");
+        let r = mt_db::open_migrated(dir.join("d.db")).unwrap();
+        let tags: i64 = r
+            .query_row("SELECT count(*) FROM tag", [], |x| x.get(0))
+            .unwrap();
+        assert!(tags >= 3, "补全后每首都要有标签行（实际 {tags}）");
+    }
+
     /// 关键行为：元数据在**遍历阶段**就入库，标签是之后才补的。
     /// 断言点：标签阶段一开始（第一个 total>0 的回调），所有行都已在库里。
     #[test]
@@ -510,14 +535,15 @@ mod tests {
         let reader = mt_db::open_migrated(dir.join("d.db")).unwrap();
         let obs = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(usize, usize, i64)>::new()));
         let obs2 = obs.clone();
-        let _rep = import_root_controlled(&conn, &dir.join("root"), None, move |done, total| {
-            let n: i64 = reader
-                .query_row("SELECT count(*) FROM track", [], |r| r.get(0))
-                .unwrap_or(0);
-            obs2.lock().unwrap().push((done, total, n));
-            true
-        })
-        .unwrap();
+        let _rep =
+            import_root_controlled(&conn, &dir.join("root"), None, true, move |done, total| {
+                let n: i64 = reader
+                    .query_row("SELECT count(*) FROM track", [], |r| r.get(0))
+                    .unwrap_or(0);
+                obs2.lock().unwrap().push((done, total, n));
+                true
+            })
+            .unwrap();
 
         let o = obs.lock().unwrap();
         let first_tag_phase = o.iter().find(|(_, total, _)| *total > 0).copied();

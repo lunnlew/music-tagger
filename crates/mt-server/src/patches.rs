@@ -45,6 +45,20 @@ pub fn parse_field(name: &str) -> Option<Field> {
         "lyricist" => Field::Lyricist,
         "comment" => Field::Comment,
         "lyrics" => Field::Lyrics,
+        // M19 扩展字段：对外直接用规范名，内部仍走 Extra(key)
+        "label" | "publisher" => Field::Extra("label".into()),
+        "catalog_no" => Field::Extra("catalog_no".into()),
+        "barcode" => Field::Extra("barcode".into()),
+        "isrc" => Field::Extra("isrc".into()),
+        "language" => Field::Extra("language".into()),
+        "script" => Field::Extra("script".into()),
+        "media" => Field::Extra("media".into()),
+        "bpm" => Field::Extra("bpm".into()),
+        "initial_key" => Field::Extra("initial_key".into()),
+        "disc_total" => Field::Extra("disc_total".into()),
+        "track_total" => Field::Extra("track_total".into()),
+        "release_date" => Field::Extra("release_date".into()),
+        "release_country" => Field::Extra("release_country".into()),
         other => {
             let key = other.strip_prefix("extra:")?;
             if key.is_empty() {
@@ -204,6 +218,22 @@ pub fn apply_patch(
             // 写盘成功后同步 tag 表（列表/详情立刻能读到新值）
             crate::scanim::upsert_tag(conn, req.track_id as i64, &after)?;
             mt_db::save_version(conn, TrackId(req.track_id as i64), commit, &after)?;
+            // 字段级来源：人工确认的字段置信度记 1.0，
+            // 策略/导入分别标注，界面据此显示"这个值从哪来"。
+            let (src_label, conf) = match &req.source {
+                mt_api::ConfirmSourceDto::User => ("user".to_string(), 1.0),
+                mt_api::ConfirmSourceDto::Policy { level } => (format!("policy-L{level}"), 0.9),
+                mt_api::ConfirmSourceDto::Import => ("import".to_string(), 0.8),
+            };
+            for ch in &req.changes {
+                let _ = mt_db::repo::record_field_source(
+                    conn,
+                    req.track_id as i64,
+                    &ch.field,
+                    &src_label,
+                    conf,
+                );
+            }
             let version_id: i64 = conn.query_row(
                 "SELECT id FROM tag_version WHERE track_id=?1 ORDER BY id DESC LIMIT 1",
                 params![req.track_id],

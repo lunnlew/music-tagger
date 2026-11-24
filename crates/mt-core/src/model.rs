@@ -22,6 +22,54 @@ pub enum Field {
     Extra(String),
 }
 
+impl TagSet {
+    /// 写入一个扩展字段：既进 `extras`（保证不丢），也填强类型字段（便于展示与建列）。
+    /// 读文件与打补丁都必须走这里，否则两边的 TagSet 不相等，
+    /// 写入后的"回读校验"会失败（实测就是这样暴出来的）。
+    pub fn set_extra(&mut self, key: &str, value: Option<String>) {
+        match value {
+            Some(v) => {
+                match key {
+                    "label" | "publisher" => self.label = Some(v.clone()),
+                    "catalog_no" => self.catalog_no = Some(v.clone()),
+                    "barcode" => self.barcode = Some(v.clone()),
+                    "isrc" => self.isrc = Some(v.clone()),
+                    "language" => self.language = Some(v.clone()),
+                    "script" => self.script = Some(v.clone()),
+                    "media" => self.media = Some(v.clone()),
+                    "initial_key" => self.initial_key = Some(v.clone()),
+                    "release_date" => self.release_date = Some(v.clone()),
+                    "release_country" => self.release_country = Some(v.clone()),
+                    "bpm" => self.bpm = v.trim().parse::<i32>().ok(),
+                    "disc_total" => self.disc_total = v.trim().parse::<i32>().ok(),
+                    "track_total" => self.track_total = v.trim().parse::<i32>().ok(),
+                    _ => {}
+                }
+                self.extras.insert(key.to_string(), v);
+            }
+            None => {
+                match key {
+                    "label" | "publisher" => self.label = None,
+                    "catalog_no" => self.catalog_no = None,
+                    "barcode" => self.barcode = None,
+                    "isrc" => self.isrc = None,
+                    "language" => self.language = None,
+                    "script" => self.script = None,
+                    "media" => self.media = None,
+                    "bpm" => self.bpm = None,
+                    "initial_key" => self.initial_key = None,
+                    "release_date" => self.release_date = None,
+                    "release_country" => self.release_country = None,
+                    "disc_total" => self.disc_total = None,
+                    "track_total" => self.track_total = None,
+                    _ => {}
+                }
+                self.extras.remove(key);
+            }
+        }
+    }
+}
+
 impl Field {
     pub fn key(&self) -> String {
         match self {

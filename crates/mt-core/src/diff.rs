@@ -115,14 +115,7 @@ pub fn apply(before: &TagSet, patch: &TagPatch) -> Result<TagSet, ApplyError> {
             Field::Lyricist => out.lyricist = ch.to.clone(),
             Field::Comment => out.comment = ch.to.clone(),
             Field::Lyrics => out.lyrics = ch.to.clone(),
-            Field::Extra(k) => match &ch.to {
-                Some(v) => {
-                    out.extras.insert(k.clone(), v.clone());
-                }
-                None => {
-                    out.extras.remove(k);
-                }
-            },
+            Field::Extra(k) => out.set_extra(k, ch.to.clone()),
         }
     }
     Ok(out)
