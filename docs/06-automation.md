@@ -263,6 +263,33 @@ PROBATION ──(任一批失败)──> SUSPENDED
 **文本源到底能补多少，目前仍是未知数**：唯一一次测量撞上限流。
 要得到可信数字，得在限流解除后用「1.2 秒间隔 + 探针熔断」重测一次。
 
+#### 竞品用哪些源，以及哪些值得加
+
+查了几个成熟项目的元数据源清单：
+
+| 项目 | 识别源 |
+|---|---|
+| **beets** | MusicBrainz（主）、**Discogs / Spotify / Deezer / Beatport / Bandcamp**（插件）、AcoustID（chroma） |
+| **Picard** | MusicBrainz（主）、AcoustID、Cover Art Archive、Discogs（插件） |
+| **Lidarr** | MusicBrainz（主）、**TheAudioDB**（回退）、Discogs、fanart.tv |
+| **OneTagger** | Beatport / Traxsource / Juno / Discogs / MusicBrainz / Spotify（多源并列） |
+| **minim / yutipy** | iTunes、Qobuz、Spotify、TIDAL、Deezer、Musixmatch |
+
+我们已有的：MusicBrainz、AcoustID、Discogs、iTunes（只用于封面）、QQ、网易云。
+
+**实测了免 key 的两个候选源**（对 AcoustID 认不出的 18 首）：
+
+| 源 | 可用性 | 结果 |
+|---|---|---|
+| **iTunes Search** | 可用（957 ms/次），但限流约 **20 次/分钟** → 全库 7 万首要 58 小时，**无法用于批量** | ≥0.9 分 2/18，其中 1 首是**错配**（「等我不再想你」→「不再想你了/Baoxin Lin」） |
+| **Deezer** | 可达，但中文查询普遍返回 0 条（CN 曲库缺口或查询语法不合） | 0/18 |
+
+结论：**剩下的缺口不是「缺一个数据源」**。那些认不出的曲目（DJ 混音、翻唱、
+听书、哈希名）在任何目录里都不存在，加源主要带来的是**误配**而不是覆盖。
+
+顺带一个坑：iTunes 的 `country=CN` 会让中文查询全部返回 0 条，去掉默认（US）
+反而有结果——最初就是这样把自己测成了「iTunes 没用」。
+
 #### 三个已经踩过的坑
 
 1. **MB 的 1 请求/秒是曾经的天花板**：AcoustID 的响应里本来就有 `releasegroups`，
