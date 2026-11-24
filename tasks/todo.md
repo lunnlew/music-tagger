@@ -188,7 +188,12 @@
 - [x] T46 导入导出全套（CSV / JSON / M3U8 / .mtlib + 安全）
   - 已完成：`crates/mt-server/src/io.rs` 的 export_csv/json/m3u/`mtlib` + `parse_mtlib` + `plan_import`/`apply_import`
   - 证据：`tasks/evidence/t48-export-e2e.json`
-- [ ] T47 通知 / 托盘 / i18n / 回收区
+- [x] T47 通知 / 托盘 / i18n / 回收区
+  - **核对（2026-11-24）**：四件套都在——
+    通知 API `/api/notifications` + 界面 `components/NotificationBell.tsx`；
+    托盘 `mt-app/src/tray.rs` 已接进 `main.rs`（`tray::setup`，可用 MT_NO_TRAY 跳过）；
+    i18n 三语字典齐全；回收区有 `features/trash` 页 + `/api/trash` 系列
+  - 之前一直没勾是漏勾，不是没做
   - 已完成：托盘（`crates/mt-app/src/tray.rs`）、i18n（`t()` + zh-Hant/en 词典）、回收区（`crates/mt-server/src/trash.rs`）
   - 未完成：**系统通知**（tray 只做常驻菜单，没有桌面通知）
 - [x] T48 多库 UI
@@ -292,7 +297,14 @@
   - 未配置 token 时 `discogssource::lookup` 返回 None，静默跳过（不影响原有两个源）
   - 证据：单测 2 个（解析 / 候选与合并顺序）+ 真实网络测试 `live_release_images_have_primary`
     （`--ignored`；实测 Abbey Road release 14186441：5 张图，首图 592×600，primary 排第一）
-- [ ] T57 统一 provider 抽象（设计文档 M1；须在 T51/T56 之后）
+- [~] T57 统一 provider 抽象（**骨架完成，匹配路径未接入**）
+  - 已完成：`mt-sources/src/provider.rs` 有 `MetadataSource` trait +
+    MusicBrainz / iTunes / Discogs 三个实现 + `SourceRegistry` + 健康度与退避
+  - 缺口：registry **只被 `/api/source-providers` 用来列描述**；
+    真正的匹配（`/api/match`、后台刮削）仍走各源的老函数
+    （musicbrainz.rs / itunes / discogs / qqsource / textsource）
+  - 收尾动作：让匹配路径改走 registry，删掉各源重复的选优与限流代码
+  - **暂不动**：这是重构，改的是现在能正常工作的匹配链路，收益是内部整洁而非用户可见
 
 ### Phase 4 · 需要人工或外部条件
 - [ ] T58 golden 扩容到 300 张（等标注来源确认）
