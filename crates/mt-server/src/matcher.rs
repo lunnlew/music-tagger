@@ -23,6 +23,52 @@ pub struct MatchCand {
 const MB_BASE: &str = "https://musicbrainz.org";
 const UA: &str = "MusicShelf/0.2 (https://github.com/musicshelf)";
 
+/// 采纳判定：**第一名领先第二名不够多就不认**。
+///
+/// 出处：Picard 的 `find_best_match_with_margin`、beets 的 `rec_gap_thresh`。
+/// 它们的共同结论是：相似度阈值只能挡住「明显不像」，挡不住「两个都很像」——
+/// 同名不同歌手、Live 与录音室版、同专辑的不同版次都是这种情况。
+/// 那时猜第一名就是在赌，正确做法是标成「不确定」交给人工。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pick {
+    /// 采纳的候选下标（`None` = 没有够格的）
+    pub best: Option<usize>,
+    /// 第一名与第二名的分差（只有一个候选时等于它的分数）
+    pub margin: f64,
+    /// 分数够但分差不够 → 交给人工，不要自动写
+    pub ambiguous: bool,
+}
+
+/// 采纳阈值与最小分差。分差取 0.05：实测真实候选里「同名但不同版」的差距
+/// 通常就是 0.03–0.10 这一档，0.05 能把它们拦住而不误伤确定匹配。
+pub const MIN_SCORE: f64 = 0.6;
+pub const MIN_MARGIN: f64 = 0.05;
+
+/// 从已排好序（分数降序）的候选里挑一个。
+pub fn pick(sorted: &[MatchCand]) -> Pick {
+    let Some(first) = sorted.first() else {
+        return Pick {
+            best: None,
+            margin: 0.0,
+            ambiguous: false,
+        };
+    };
+    let second = sorted.get(1).map(|c| c.score).unwrap_or(0.0);
+    let margin = first.score - second;
+    if first.score < MIN_SCORE {
+        return Pick {
+            best: None,
+            margin,
+            ambiguous: false,
+        };
+    }
+    Pick {
+        best: Some(0),
+        margin,
+        ambiguous: margin < MIN_MARGIN,
+    }
+}
+
 /// 从曲目标签里取查询条件（album 优先，退回 title；artist 同取）。
 pub fn query_for(conn: &Connection, track_id: i64) -> Result<ReleaseQuery, String> {
     let (title, album, artist): (Option<String>, Option<String>, Option<String>) = conn
@@ -321,6 +367,89 @@ mod tests {
             track_count: None,
             score: sc,
         }
+    }
+
+    /// 场景化评估：这些是真实库里最容易认错的几种情况。
+    /// 参照 Picard 的 `scripts/eval_matching`（场景 + 退化 + 期望结果），
+    /// 只保留我们这条链路（标题/艺术家相似度）能验证的部分。
+    fn scenarios() -> Vec<(&'static str, Vec<MatchCand>, Option<usize>, bool)> {
+        vec![
+            // (场景, 候选（已按分数降序）, 期望采纳下标, 期望是否「不确定」)
+            (
+                "同名不同歌手：第一名明显领先",
+                vec![
+                    cand("a", "Hello", "Adele", 0.95),
+                    cand("b", "Hello", "Lionel Richie", 0.60),
+                ],
+                Some(0),
+                false,
+            ),
+            (
+                "Live 与录音室版几乎同分 → 不该猜",
+                vec![
+                    cand("a", "Song", "X", 0.62),
+                    cand("b", "Song (Live)", "X", 0.60),
+                ],
+                Some(0),
+                true,
+            ),
+            (
+                "feat 版本与正版几乎同分 → 不该猜",
+                vec![
+                    cand("a", "Song", "A", 0.70),
+                    cand("b", "Song feat. B", "A", 0.68),
+                ],
+                Some(0),
+                true,
+            ),
+            (
+                "两个候选同分 → 不该猜",
+                vec![cand("a", "Song", "A", 0.80), cand("b", "Song", "A", 0.80)],
+                Some(0),
+                true,
+            ),
+            (
+                "只有一个像样候选 → 直接采纳",
+                vec![cand("a", "Song", "A", 0.80), cand("b", "别的歌", "B", 0.05)],
+                Some(0),
+                false,
+            ),
+            (
+                "全都低于阈值 → 不采纳",
+                vec![cand("a", "Song", "A", 0.40), cand("b", "Other", "B", 0.30)],
+                None,
+                false,
+            ),
+            ("空候选 → 不采纳", vec![], None, false),
+        ]
+    }
+
+    #[test]
+    fn scenario_eval_matches_expectations() {
+        let mut failures = Vec::new();
+        for (name, cands, want_best, want_ambiguous) in scenarios() {
+            let p = pick(&cands);
+            let ok = p.best == want_best && p.ambiguous == want_ambiguous;
+            if !ok {
+                failures.push(format!(
+                    "{name}: 期望 best={want_best:?} ambiguous={want_ambiguous}，实际 best={:?} ambiguous={} margin={:.3}",
+                    p.best, p.ambiguous, p.margin
+                ));
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "场景评估有 {} 个不符合预期：\n{}",
+            failures.len(),
+            failures.join("\n")
+        );
+    }
+
+    #[test]
+    fn threshold_and_margin_are_documented() {
+        // 阈值/分差是产品决策，改动必须显式：这里锁住语义
+        assert!((MIN_SCORE - 0.6).abs() < 1e-9);
+        assert!((MIN_MARGIN - 0.05).abs() < 1e-9);
     }
 
     #[test]

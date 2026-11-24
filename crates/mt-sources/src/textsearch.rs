@@ -21,12 +21,27 @@ pub fn pick_best<H: TextHit>(
     duration_sec: Option<u32>,
     hits: &[H],
 ) -> Option<(usize, f32)> {
+    pick_best_with_margin(title, artist, duration_sec, hits).map(|(i, s, _)| (i, s))
+}
+
+/// 同 `pick_best`，但把**第一名与第二名的分差**一起返回。
+///
+/// 为什么需要：分数阈值只能挡住「明显不像」，挡不住「两个都很像」——
+/// 同名不同歌手、Live 与录音室版、feat 版本都是这种情况，那时按第一名写就是在赌。
+/// 出处：Picard 的 `find_best_match_with_margin`、beets 的 `rec_gap_thresh`。
+pub fn pick_best_with_margin<H: TextHit>(
+    title: &str,
+    artist: Option<&str>,
+    duration_sec: Option<u32>,
+    hits: &[H],
+) -> Option<(usize, f32, f32)> {
     let q_title = normalize(title);
     if q_title.is_empty() {
         return None;
     }
     let q_artist = artist.map(normalize).filter(|s| !s.is_empty());
     let mut best: Option<(usize, f32)> = None;
+    let mut second: f32 = 0.0;
     for (i, h) in hits.iter().enumerate() {
         let t_sim = similarity(&q_title, &normalize(h.hit_title()));
         if t_sim < 0.5 {
@@ -46,11 +61,19 @@ pub fn pick_best<H: TextHit>(
             _ => 0.5,
         };
         let score = 0.60 * t_sim + 0.25 * a_sim + 0.15 * d_sim;
-        if score >= 0.60 && best.is_none_or(|(_, b)| score > b) {
-            best = Some((i, score));
+        if score < 0.60 {
+            continue;
+        }
+        match best {
+            Some((_, b)) if score > b => {
+                second = b;
+                best = Some((i, score));
+            }
+            Some(_) => second = second.max(score),
+            None => best = Some((i, score)),
         }
     }
-    best
+    best.map(|(i, s)| (i, s, s - second))
 }
 
 /// QQ 把合唱写成「甲;乙;丙」这种一整串，直接整串比相似度会误杀。
@@ -127,6 +150,37 @@ mod tests {
 
     fn h(t: &'static str, a: &[&str], d: u32) -> H {
         H(t, a.iter().map(|s| s.to_string()).collect(), Some(d))
+    }
+
+    #[test]
+    fn margin_separates_clear_wins_from_ties() {
+        // 明显赢：原版 vs 治愈版，分差应该够大
+        let clear = vec![
+            h("稻香(治愈版)", &["周杰伦."], 200),
+            h("稻香", &["周杰伦"], 223),
+        ];
+        let (idx, score, margin) =
+            pick_best_with_margin("稻香", Some("周杰伦"), Some(223), &clear).unwrap();
+        assert_eq!(idx, 1);
+        assert!(score > 0.9, "原版应拿高分: {score}");
+        assert!(margin > 0.05, "与原版差距应明显: {margin}");
+
+        // 真平局：同名同歌手的两条不同记录（同一首歌收录在两张专辑里）
+        // 注：`稻香(Live)` 这种后缀在文本相似度里已经掉到 0.5 以下被过滤，
+        // 所以文本源里真正需要 margin 拦的是「完全同分」这种情况。
+        let tie = vec![h("稻香", &["周杰伦"], 223), h("稻香", &["周杰伦"], 223)];
+        let (_, _, margin_tie) =
+            pick_best_with_margin("稻香", Some("周杰伦"), Some(223), &tie).unwrap();
+        assert!(margin_tie < 0.05, "同分时 margin 应为 0: {margin_tie}");
+    }
+
+    #[test]
+    fn single_hit_has_full_margin() {
+        let hits = vec![h("稻香", &["周杰伦"], 223)];
+        let (idx, score, margin) =
+            pick_best_with_margin("稻香", Some("周杰伦"), Some(223), &hits).unwrap();
+        assert_eq!(idx, 0);
+        assert!((margin - score).abs() < 1e-6, "只有一个候选时分差等于分数");
     }
 
     #[test]

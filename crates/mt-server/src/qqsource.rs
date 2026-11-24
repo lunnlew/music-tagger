@@ -152,13 +152,25 @@ where
     tracing::debug!(target: "mt_server::fallback", track_id, source = label,
         query = %query, hits = hits.len(), "fallback: 搜索返回");
 
-    let Some((idx, score)) =
-        mt_sources::textsearch::pick_best(&query_title, artist.as_deref(), duration, &hits)
-    else {
+    let Some((idx, score, margin)) = mt_sources::textsearch::pick_best_with_margin(
+        &query_title,
+        artist.as_deref(),
+        duration,
+        &hits,
+    ) else {
         tracing::info!(target: "mt_server::fallback", track_id, source = label,
             query = %query, hits = hits.len(), "fallback: 无可用候选");
         return Fallback::NoHit;
     };
+    // 分差太小说明还有一条几乎同样像的候选（同名不同版、Live 与录音室、feat 版本）。
+    // 这时按第一名写下去就是在赌，宁可不给建议，交给人看。
+    // 阈值 0.05 与 matcher::MIN_MARGIN 一致。
+    if margin < 0.05 {
+        tracing::info!(target: "mt_server::fallback", track_id, source = label,
+            query = %query, hit = %hits[idx].title, score, margin,
+            "fallback: 两个候选太接近，判为不确定");
+        return Fallback::NoHit;
+    }
     let hit = &hits[idx];
     tracing::info!(target: "mt_server::fallback", track_id, source = label,
         query = %query, hit = %hit.title, artist = ?hit.artists.first(), score = score,

@@ -4447,7 +4447,17 @@ async fn api_match(State(st): State<AppState>, Json(req): Json<MatchReq>) -> Res
     })
     .await
     {
-        Ok(Ok(cands)) => Json(serde_json::json!({ "candidates": cands })).into_response(),
+        Ok(Ok(cands)) => {
+            // 把「第一名领先第二名多少」一并给前端：分差太小说明有几乎同分的候选
+            // （同名不同版、Live 与录音室），界面应当提示「不确定」而不是让用户
+            // 以为第一名就是答案。判定逻辑与自动流程一致（matcher::pick）。
+            let p = matcher::pick(&cands);
+            Json(serde_json::json!({
+                "candidates": cands,
+                "pick": { "best": p.best, "ambiguous": p.ambiguous, "margin": p.margin },
+            }))
+            .into_response()
+        }
         Ok(Err(e)) => api_err(StatusCode::BAD_GATEWAY, 1, format!("源请求失败：{e}")),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     }
