@@ -29,6 +29,7 @@ mod review;
 mod scanim;
 mod sources;
 mod textsource;
+mod qqsource;
 mod trash;
 mod watch;
 
@@ -2031,7 +2032,15 @@ fn propose_one_core(
                     return Ok((false, Some(score as f64), props, Some(reason)));
                 }
                 Fallback::NoTitle => return Err(format!("{e}；曲目缺少标题，无法用文本搜索兜底")),
-                Fallback::NoHit => return Err(format!("{e}；MusicBrainz 文本搜索无结果")),
+                // MB 没结果时用中文源再试一次：真实库 99.6% 的曲目在 MB 里查不到
+            Fallback::NoHit => {
+                if let Fallback::Hit(score, props, reason) =
+                    crate::qqsource::maybe(conn, track_id)
+                {
+                    return Ok((false, Some(score as f64), props, Some(reason)));
+                }
+                return Err(format!("{e}；MusicBrainz 文本搜索无结果"));
+            }
                 Fallback::Failed(err) => {
                     return Err(format!("{e}；MusicBrainz 文本搜索失败：{err}"));
                 }
@@ -2043,6 +2052,12 @@ fn propose_one_core(
         // 指纹置信度不够，但文本搜索也许仍能给全字段 → 兜底（Review 级）
         if let crate::textsource::Fallback::Hit(score, props, reason) =
             textsource::maybe_fallback(conn, track_id)
+        {
+            return Ok((false, Some(score as f64), props, Some(reason)));
+        }
+        // 文本搜索也没命中，交给中文源
+        if let crate::textsource::Fallback::Hit(score, props, reason) =
+            crate::qqsource::maybe(conn, track_id)
         {
             return Ok((false, Some(score as f64), props, Some(reason)));
         }
@@ -4246,7 +4261,7 @@ async fn api_jobs_list(State(st): State<AppState>) -> Response {
         let mut stmt = conn.prepare(
             // 带 payload（截断 4KB）：任务中心要显示结果摘要
             "SELECT id, kind, status, progress, total, error, created_at,
-                    substr(coalesce(payload_json, ''), 1, 4000), message FROM job
+                    substr(coalesce(payload_json, ''), 1, 4000), message, heartbeat_at FROM job
              ORDER BY id DESC LIMIT 100",
         )?;
         let it = stmt.query_map([], |r| {
@@ -4260,6 +4275,7 @@ async fn api_jobs_list(State(st): State<AppState>) -> Response {
                 "created_at": r.get::<_, i64>(6)?,
                 "payload": r.get::<_, Option<String>>(7)?,
                 "message": r.get::<_, Option<String>>(8)?,
+                "heartbeat_at": r.get::<_, Option<i64>>(9)?,
             }))
         })?;
         it.collect()

@@ -38,11 +38,13 @@ export function setLang(lang: Lang) {
 
 type Vars = Record<string, string | number>;
 
-export function t(key: string, lang?: Lang | Vars): string {
+export function t(key: string, lang?: Lang | Vars, forceLang?: Lang): string {
   let lang2: Lang = getLang();
   let vars: Vars | undefined;
   if (typeof lang === "object" && lang !== null) vars = lang;
   else if (typeof lang === "string") lang2 = lang;
+  // 第三个参数：既带变量、又要指定语言时用 t(key, vars, lang)
+  if (forceLang) lang2 = forceLang;
   let out = DICTS[lang2][key] ?? key;
   if (vars) for (const [k, v] of Object.entries(vars)) out = out.split("{" + k + "}").join(String(v));
   return out;

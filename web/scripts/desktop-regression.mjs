@@ -9,6 +9,11 @@ const page = await ctx.newPage();
 const errors = [];
 page.on("console", (m) => { if (m.type() === "error") errors.push(m.text().slice(0, 180)); });
 page.on("pageerror", (e) => errors.push("pageerror: " + String(e).slice(0, 180)));
+// 4xx/5xx 也记下来（带 URL）：console 里只有 "400 (Bad Request)" 时无法定位
+const badRequests = [];
+page.on("response", (r) => {
+  if (r.status() >= 400) badRequests.push(`${r.status()} ${r.request().method()} ${new URL(r.url()).pathname}`);
+});
 const results = [];
 const step = async (name, fn) => {
   const before = errors.length;
@@ -65,4 +70,5 @@ console.log("steps", results.length, "failed", failed.length);
 for (const f of failed) console.log("FAIL", f.name, f.error);
 const errCount = results.reduce((n, r) => n + (r.errors?.length ?? 0), 0);
 console.log("console errors", errCount);
+  for (const b of [...new Set(badRequests)].slice(0, 8)) console.log("  bad:", b);
 for (const e of errors.slice(0, 8)) console.log("  ", e);

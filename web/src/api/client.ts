@@ -579,6 +579,8 @@ export interface JobRow {
   payload?: string | null;
   /** 当前在做什么（人话）：进度是数字，这条是消息 */
   message?: string | null;
+  /** 最后一次心跳：判断任务是不是卡住了 */
+  heartbeat_at?: number | null;
   id: number;
   kind: string;
   status: string;

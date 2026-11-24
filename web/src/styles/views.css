@@ -178,3 +178,534 @@
 .file-row .p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
 .file-row .p span { color: var(--muted); font-size: var(--t-xs); }
 .file-row .r { font-size: var(--t-xs); color: var(--muted); text-align: right; }
+
+/* —— 任务中心：概览条 / 分组列表 / 任务详情 / 后台卡 ——
+   改造前：三列里最中间一列几乎全空（只放一行摘要），右栏把「本次任务」
+   和中间重复堆了五段。现在中间是真正的详情（进度/消息/结果分解），
+   右栏只留两张后台任务卡。 */
+
+/* 概览条占一条高度，shell 相应减掉，避免整页超出视口 */
+.jobs-overview {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  height: 46px;
+  padding: 0 var(--s4);
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+  overflow-x: auto;
+}
+.jobs-ov {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 3px 11px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--field);
+  white-space: nowrap;
+  flex-shrink: 0;
+  font: inherit;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.jobs-ov:hover {
+  background: var(--hover);
+}
+.jobs-ov.active {
+  border-color: var(--text);
+  background: var(--hover);
+}
+.jobs-ov.active b {
+  color: var(--text);
+}
+.jobs-ov.static {
+  cursor: default;
+}
+.jobs-ov.static:hover {
+  background: var(--field);
+}
+.jobs-ov.run b {
+  color: var(--accent);
+}
+.jobs-ov b {
+  font-size: var(--t-md);
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+.jobs-ov span {
+  font-size: var(--t-xs);
+  color: var(--muted);
+}
+.jobs-ov.ok b {
+  color: var(--success);
+}
+.jobs-ov.fail b {
+  color: var(--danger);
+}
+.jobs-chips {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.shell-jobs {
+  height: calc(100vh - 56px - 30px - 46px);
+}
+/* 列表要真的被框住：不给 min-height:0 时，grid 子项会被内容撑高，
+   队尾会画到状态栏底下（实测 1280×800 最后一行与「N 个任务进行中」叠字）。 */
+.shell-jobs > aside.panel,
+.shell-jobs > .panel {
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* —— 左侧：按状态分组 —— */
+/* 任务中心列表 */
+.shell-jobs .queue {
+  padding-bottom: 10px;
+}
+/* 列表底部渐隐：最后一行被面板边界裁掉时是「淡出」，不是被状态栏切断 */
+.shell-jobs > aside.panel {
+  position: relative;
+}
+.shell-jobs > aside.panel::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 18px;
+  background: linear-gradient(to bottom, transparent, var(--panel));
+  pointer-events: none;
+}
+.job-group {
+  padding: 10px 12px 4px;
+  font-size: var(--t-xs);
+  color: var(--muted);
+  letter-spacing: 0.02em;
+}
+.task-row {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 9px 10px 8px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+}
+.task-row:hover {
+  background: var(--hover);
+}
+.task-row.active {
+  background: var(--field);
+  border-color: var(--line);
+  box-shadow: var(--shadow);
+}
+.task-row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.row-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.row-kind {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--t-base);
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.row-time {
+  flex-shrink: 0;
+  font-size: var(--t-xs);
+  color: var(--muted);
+}
+.row-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-top: 3px;
+  font-size: var(--t-xs);
+  color: var(--muted);
+}
+.row-meta .num {
+  font-variant-numeric: tabular-nums;
+}
+.row-meta .err {
+  color: var(--danger);
+}
+
+/* 状态点：全站统一的语义色 */
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--muted);
+}
+.dot.running {
+  background: var(--accent);
+}
+.dot.done {
+  background: var(--success);
+}
+.dot.fail {
+  background: var(--danger);
+}
+.dot.paused {
+  background: var(--warning);
+}
+.dot.cancelled {
+  background: var(--muted);
+}
+
+/* —— 中间：任务详情 —— */
+.jobs-detail {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.detail-head {
+  padding: var(--s4) var(--s4) var(--s2);
+}
+.detail-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.detail-title h1 {
+  margin: 0;
+  font-size: var(--t-lg);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.detail-title .id {
+  font-size: var(--t-xs);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.detail-sub {
+  margin-top: 6px;
+  font-size: var(--t-xs);
+  color: var(--muted);
+}
+.pill {
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: var(--t-xs);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  background: var(--field);
+}
+.pill.done {
+  color: var(--success-ink);
+  border-color: color-mix(in oklab, var(--success) 30%, var(--line));
+}
+.pill.fail {
+  color: var(--danger-ink);
+  border-color: color-mix(in oklab, var(--danger) 30%, var(--line));
+}
+.pill.running {
+  color: var(--accent);
+  border-color: color-mix(in oklab, var(--accent) 30%, var(--line));
+}
+.pill.paused {
+  color: var(--warning-ink);
+  border-color: color-mix(in oklab, var(--warning) 30%, var(--line));
+}
+
+.detail-progress {
+  padding: var(--s2) var(--s4) var(--s3);
+}
+.pp-num {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.pp-num b {
+  font-size: var(--t-2xl);
+  font-weight: 600;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+}
+.pp-num span {
+  font-size: var(--t-sm);
+  color: var(--muted);
+}
+.pp-num em {
+  margin-left: auto;
+  font-style: normal;
+  font-size: var(--t-sm);
+  color: var(--muted);
+}
+.detail-msg {
+  margin-top: 8px;
+  font-size: var(--t-sm);
+  color: var(--muted);
+  min-height: 18px;
+}
+
+.result-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+  gap: 8px;
+  padding: var(--s2) var(--s4) var(--s3);
+}
+.result-cell {
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--field);
+}
+.result-cell b {
+  display: block;
+  font-size: var(--t-lg);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.result-cell span {
+  font-size: var(--t-xs);
+  color: var(--muted);
+}
+
+.detail-error {
+  margin: 0 var(--s4) var(--s3);
+  padding: 10px 12px;
+  border: 1px solid color-mix(in oklab, var(--danger) 35%, var(--line));
+  border-radius: 10px;
+  background: color-mix(in oklab, var(--danger) 8%, var(--field));
+  font-size: var(--t-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.detail-error b {
+  color: var(--danger-ink);
+  font-size: var(--t-xs);
+}
+.detail-error span {
+  color: var(--text);
+  word-break: break-word;
+}
+
+.detail-actions {
+  display: flex;
+  gap: 8px;
+  padding: var(--s2) var(--s4) var(--s4);
+  margin-top: auto;
+}
+
+/* 详情两栏：左内容、右信息/操作。宽屏并排，窄屏堆叠，这样中间一列不会空成一片 */
+.detail-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 232px;
+  gap: var(--s4);
+  padding: 0 var(--s4) var(--s4);
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.detail-main {
+  min-width: 0;
+}
+.detail-side {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  align-self: start;
+  padding: 10px 12px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--field);
+}
+.detail-side-head {
+  font-size: var(--t-xs);
+  font-weight: 600;
+  color: var(--muted);
+  padding-bottom: 4px;
+}
+.detail-kv {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 0;
+  font-size: var(--t-xs);
+  border-bottom: 1px dashed var(--line);
+}
+.detail-kv span {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.detail-kv b {
+  font-weight: 600;
+  color: var(--text);
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.detail-side .detail-actions {
+  margin-top: var(--s3);
+  padding: 0;
+  flex-direction: column;
+}
+.detail-side .detail-actions .btn {
+  width: 100%;
+  justify-content: center;
+}
+.detail-hint {
+  padding: 4px 0;
+  font-size: var(--t-sm);
+  color: var(--muted);
+}
+
+@media (max-width: 1100px) {
+  .detail-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .detail-side {
+    align-self: stretch;
+  }
+  .detail-side .detail-actions {
+    flex-direction: row;
+  }
+}
+
+
+/* —— 右侧：后台任务卡 —— */
+.jobs-bg {
+  padding: var(--s3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+  overflow: auto;
+}
+.bg-card {
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--field);
+}
+.bg-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--t-sm);
+  font-weight: 600;
+}
+.bg-head b {
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  font-weight: 600;
+}
+.bg-note {
+  margin-top: 8px;
+  font-size: var(--t-xs);
+  line-height: 1.55;
+  color: var(--muted);
+}
+
+/* —— 空状态 —— */
+.jobs-empty {
+  padding: 28px 16px;
+  text-align: center;
+  color: var(--muted);
+}
+.jobs-empty .tt {
+  font-size: var(--t-base);
+  font-weight: 600;
+  color: var(--text);
+}
+.jobs-empty .tm {
+  margin-top: 4px;
+  font-size: var(--t-xs);
+}
+
+@media (max-width: 900px) {
+  .jobs-overview {
+    height: auto;
+    padding: 8px 12px;
+    flex-wrap: wrap;
+  }
+  /* 窄屏堆叠：列表 → 详情 → 后台卡。
+     通用规则会把第一个 aside（列表）隐藏，那样小屏就没法切换任务了。 */
+  .shell-jobs {
+    height: auto;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .shell.shell-jobs > aside.panel:nth-of-type(1) {
+    display: block;
+    order: 1;
+    max-height: 42vh;
+  }
+  .shell.shell-jobs > .panel:nth-of-type(2) {
+    order: 2;
+  }
+  .shell.shell-jobs > aside.panel:nth-of-type(3) {
+    order: 3;
+  }
+  .shell.shell-jobs > .panel {
+    margin-bottom: 12px;
+  }
+  .detail-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* 同类任务最近几次：任务中心里最常问「上次跑成什么样」 */
+.same-kind {
+  margin-top: var(--s3);
+  border-top: 1px solid var(--line);
+  padding-top: var(--s3);
+}
+.same-kind-head {
+  font-size: var(--t-xs);
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+.same-kind-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.same-kind-row:hover {
+  background: var(--hover);
+}
+.sk-time {
+  font-size: var(--t-xs);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+.sk-state {
+  font-size: var(--t-xs);
+  color: var(--text);
+}
+.sk-num {
+  margin-left: auto;
+  font-size: var(--t-xs);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
