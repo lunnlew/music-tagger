@@ -5,7 +5,7 @@ import { Appbar } from "../../components/Appbar";
 import { SmartBack } from "../../components/SmartBack";
 import { t, useLang, type Lang } from "../../i18n";
 import { Statusbar } from "../../components/Statusbar";
-import { fingerprintApi, ApiError, jobsApi, tagsApi, type JobRow } from "../../api/client";
+import { fingerprintApi, ApiError, jobsApi, scrapeApi, tagsApi, type JobRow } from "../../api/client";
 
 const fmtTime = (sec: number) => {
   const d = new Date(sec * 1000);
@@ -118,6 +118,17 @@ export function JobsPage() {
     refetchInterval: 10000,
     retry: 0,
   });
+  // 刮削进度：概览原来只有「待补标签」「指纹」两个胶囊，
+  // 刮削跑不跑、跑到哪了完全看不见
+  const sr = useQuery({
+    queryKey: ["scrape-state"],
+    queryFn: scrapeApi.state,
+    refetchInterval: (query) => {
+      const d = query.state.data as { processed?: number; total?: number } | undefined;
+      return (d?.processed ?? 0) < (d?.total ?? 0) ? 5000 : 30000;
+    },
+    retry: 0,
+  });
   const tb = useQuery({
     queryKey: ["tags-backfill"],
     queryFn: tagsApi.state,
@@ -129,6 +140,8 @@ export function JobsPage() {
   });
 
   const jobs: JobRow[] = q.data?.items ?? [];
+  const scrapeTotal = sr.data?.total ?? 0;
+  const scrapeDone = sr.data?.processed ?? 0;
   // 深链：通知中心点「任务失败」→ /jobs?job=12 直接定位到那一条
   const [params, setParams] = useSearchParams();
   const deepJob = Number(params.get("job")) || null;
@@ -273,6 +286,10 @@ export function JobsPage() {
         <div className="jobs-ov static">
           <b>{fpTotal > 0 ? `${fp.data?.done} / ${fpTotal}` : "—"}</b>
           <span>{t("指纹", lang)}</span>
+        </div>
+        <div className="jobs-ov static">
+          <b>{scrapeTotal > 0 ? `${scrapeDone} / ${scrapeTotal}` : "—"}</b>
+          <span>{t("刮削", lang)}</span>
         </div>
       </div>
 

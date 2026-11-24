@@ -42,7 +42,7 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
 
   const pendingQ = useQuery({
     queryKey: ["scrape-proposals", "detail", trk?.id],
-    queryFn: () => scrapeApi.proposals(),
+    queryFn: () => scrapeApi.proposals({ trackId: trk!.id }),
     enabled: !!trk,
     retry: 0,
   });

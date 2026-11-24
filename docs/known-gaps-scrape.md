@@ -18,9 +18,9 @@
 
 1. **「不确定」被丢掉** ~~已修~~：`/api/match` 的 `pick{ambiguous,margin}` 现在接到界面上了——类型（`client.ts`）、页面（`MatchPage.tsx`）都读它；两个候选分数接近时**不再默认勾选第一个**，必须手动选一个才让写入，顶部还会给出「差多少分」的说明。
 2. **接受与「全部接受」语义不同**：交互式用 `source=User`（绕过分级与锁、写全部字段），后台用 `source=Policy{level:1}`（只补空字段、锁生效）。同一句话两个结果。
-3. **队列硬上限 200 且无分页**：`/api/scrape/proposals` `LIMIT 200`；侧栏显示真实数，队列条显示 `/200`，超出部分既不能接受也不能忽略。
-4. **重查无入口**：`/api/scrape/recheck` 与 `/api/scrape/enqueue` 前端没有入口（`client.ts` 有封装但无人调用）→ 对 46% 识别不出的曲目，用户没有任何界面手段重跑。
-5. **任务中心看不到刮削进度**：概览只有「待补标签」「指纹」两个胶囊。
+3. ~~**队列硬上限 200 且无分页**~~ — **已修**：接口支持 `limit`/`offset`/`track_id`，并返回**真实总数**（原来 `total` 是本页条数，和侧栏数字对不上）；队列条按页加载、显示「已加载 N / 总数」；详情面板与单曲页改用按曲目过滤，不再拉全量再本地 find。
+4. ~~**重查无入口**~~ — **已修**：曲库页「未匹配」旁加了「强制重查」按钮，调用一直存在但没人用的 `/api/scrape/recheck`（最多 200 首，进度在任务中心）。
+5. ~~**任务中心看不到刮削进度**~~ — **已修**：概览加了「刮削 done/total」胶囊。
 6. **「失败」chip 出现两次**（一个带重试、一个带筛选，功能重叠）。
 7. **`/api/sources/providers` 是占位**：`enabled` 恒 true、`unavailable_reason` 恒 null。
 8. ~~**`acoustid.enabled` 两套存储**~~ — **已修**：根因是配置值存在两个命名空间（`config.acoustid.enabled` 与 `acoustid.enabled`）。现在配置项统一用**裸键**存 `preference` 表，旧键在启动时一次性迁移（`config::migrate_legacy_keys`）。

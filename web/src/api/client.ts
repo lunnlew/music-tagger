@@ -877,7 +877,38 @@ export const reviewApi = {
     }),
 };
 
+export interface ScrapeProposalItem {
+  track_id: number;
+  score: number | null;
+  current: { title: string; artist: string; album: string };
+  proposals: {
+    field: string;
+    from: string | null;
+    to: string;
+    source?: string;
+    script_only?: boolean;
+    origin?: string;
+  }[];
+}
+
 export const scrapeApi = {
+  /** 待确认的刮削建议。
+   * 原来硬 LIMIT 200 且没有分页——第 201 条起既不能接受也不能忽略，
+   * 而侧栏显示的是真实待确认数，两边对不上。 */
+  proposals: (p?: { limit?: number; offset?: number; trackId?: number }) => {
+    const q = new URLSearchParams();
+    if (p?.limit != null) q.set("limit", String(p.limit));
+    if (p?.offset != null) q.set("offset", String(p.offset));
+    if (p?.trackId != null) q.set("track_id", String(p.trackId));
+    const qs = q.toString();
+    return api<{
+      items: ScrapeProposalItem[];
+      total: number;
+      limit: number;
+      offset: number;
+      has_more: boolean;
+    }>("/api/scrape/proposals" + (qs ? "?" + qs : ""));
+  },
   /** 后台刮削状态：已处理/待处理/有建议的数量 */
   state: () =>
     api<{
@@ -905,17 +936,6 @@ export const scrapeApi = {
       method: "POST",
       body: JSON.stringify({ track_id: trackId, min_score: minScore, force }),
     }),
-  /** 后台 worker 产出的待确认建议 */
-  proposals: () =>
-    api<{
-      items: {
-        track_id: number;
-        score: number | null;
-        current: { title: string; artist: string; album: string };
-        proposals: { field: string; from: string | null; to: string; source: string; script_only?: boolean }[];
-      }[];
-      total: number;
-    }>("/api/scrape/proposals"),
   /** 后台批量接受：入队后由服务端逐首写入，进度见任务中心 */
   applyAll: () =>
     api<{ ok: boolean; queued: number; note?: string }>("/api/scrape/apply-all", { method: "POST" }),

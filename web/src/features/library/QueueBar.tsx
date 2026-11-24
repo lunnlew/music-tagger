@@ -23,12 +23,16 @@ export function QueueBar() {
   const [idx, setIdx] = useState(0);
   const [msg, setMsg] = useState<string | null>(null);
 
+  // 队列原来一次拉 200 条就没了：第 201 条起既不能接受也不能忽略，
+  // 而侧栏显示的是真实待确认数。现在按页加载，显示「已加载 N / 总数」。
+  const [limit, setLimit] = useState(100);
   const q = useQuery({
-    queryKey: ["scrape-proposals", "queue"],
-    queryFn: () => scrapeApi.proposals(),
+    queryKey: ["scrape-proposals", "queue", limit],
+    queryFn: () => scrapeApi.proposals({ limit }),
     retry: 0,
   });
   const items = useMemo(() => q.data?.items ?? [], [q.data]);
+  const total = q.data?.total ?? items.length;
   const cur = items[idx] ?? null;
   const readOnly = useReadOnly();
   // 默认不改简繁用字：MusicBrainz 多为繁体，整库照改会把简体标签全变成繁体
@@ -141,6 +145,11 @@ export function QueueBar() {
         <b>
           {t("待确认")} {idx + 1} / {items.length}
         </b>
+        {total > items.length && (
+          <button className="btn btn-ghost" onClick={() => setLimit((n) => n + 100)}>
+            {t("加载更多")}（{total - items.length}）
+          </button>
+        )}
         <span className="queue-hint">↑↓ 切换 · ⏎ 接受并前进 · I 忽略</span>
         <span className="spacer" />
         {cur.score !== null && <span className="conf-badge">{(cur.score * 100).toFixed(0)}%</span>}
@@ -188,6 +197,11 @@ export function QueueBar() {
         )}
         {scriptOnlyCount > 0 && !msg && !readOnly && (
           <span className="queue-msg">{scriptOnlyCount} 项仅简繁差异，默认跳过</span>
+        )}
+        {total > items.length && !msg && (
+          <span className="queue-msg">
+            {t("已加载 {n} / {total} 条待确认", { n: items.length, total })}
+          </span>
         )}
         {msg && <span className="queue-msg">{msg}</span>}
       </div>

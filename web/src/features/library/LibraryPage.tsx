@@ -168,6 +168,27 @@ export function LibraryPage() {
     retry: 0,
   });
   const pendingSuggestions = countsQ.data?.suggested ?? suggestQ.data?.with_proposals ?? 0;
+  // 强制重查：把此前没匹配到的曲目忽略缓存再查一遍。
+  // 后端一直有这个接口（/api/scrape/recheck），但界面没有入口——
+  // 识别不出的那批曲目，用户没有任何办法再试一次。
+  const [rechecking, setRechecking] = useState(false);
+  const recheckAll = async () => {
+    setRechecking(true);
+    try {
+      const r = await scrapeApi.recheckAll();
+      alert(
+        r.queued > 0
+          ? `已把 ${r.queued} 首放回重查队列（进度见任务中心）`
+          : (r.note ?? "没有需要重查的曲目"),
+      );
+      void countsQ.refetch();
+      void qc.invalidateQueries({ queryKey: ["tracks"] });
+    } catch {
+      alert("重查失败：后端不可达");
+    } finally {
+      setRechecking(false);
+    }
+  };
   // 写入失败的建议：放回队列重走一遍
   const failedCount = countsQ.data?.failed ?? 0;
   const retryFailed = async () => {
@@ -627,6 +648,16 @@ export function LibraryPage() {
               >
                 {t("未匹配", lang)} {noMatchCount}
               </button>
+              {noMatchCount > 0 && (
+                <button
+                  className="chip"
+                  disabled={rechecking}
+                  title={t("把没匹配到的曲目忽略缓存再查一遍（最多 200 首，进度见任务中心）", lang)}
+                  onClick={() => void recheckAll()}
+                >
+                  {rechecking ? t("重查中…", lang) : t("强制重查", lang)}
+                </button>
+              )}
               {failedCount > 0 && (
                 <button
                   className="chip"

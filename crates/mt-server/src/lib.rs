@@ -1708,8 +1708,42 @@ async fn api_scrape_apply_all(State(st): State<AppState>) -> Response {
 }
 
 /// 待确认的刮削建议列表（后台 worker 产出的 scrape.prop.<id>）
-async fn api_scrape_proposals(State(st): State<AppState>) -> Response {
+///
+/// 原来硬 `LIMIT 200` 且没有分页：第 201 条起既不能接受也不能忽略，
+/// 而侧栏显示的是真实待确认数——两边对不上。现在支持 limit/offset，
+/// 并返回**真实总数**。
+#[derive(Debug, serde::Deserialize)]
+struct ProposalsQuery {
+    limit: Option<i64>,
+    offset: Option<i64>,
+    /// 只看某首（详情面板/单曲页用，省得拉全量再本地找）
+    track_id: Option<i64>,
+}
+
+async fn api_scrape_proposals(
+    State(st): State<AppState>,
+    Query(q): Query<ProposalsQuery>,
+) -> Response {
     let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+    let limit = q.limit.unwrap_or(100).clamp(1, 500);
+    let offset = q.offset.unwrap_or(0).max(0);
+    // 「待确认」= pending 且确实带着建议（payload 可能是坏 JSON，用 CASE 兜住）
+    let count_sql = "SELECT count(*) FROM scrape_proposal sp
+                     WHERE sp.status = 'pending'
+                       AND CASE WHEN json_valid(sp.payload)
+                                THEN coalesce(json_array_length(sp.payload, '$.proposals'), 0)
+                                ELSE 0 END > 0";
+    let total: i64 = match q.track_id {
+        Some(tid) => conn
+            .query_row(
+                &format!("{count_sql} AND sp.track_id = ?1"),
+                params![tid],
+                |r| r.get(0),
+            )
+            .unwrap_or(0),
+        None => conn.query_row(count_sql, [], |r| r.get(0)).unwrap_or(0),
+    };
+
     let mut stmt = match conn.prepare(
         "SELECT sp.track_id, sp.score, sp.payload,
                 COALESCE(tg.title,''), COALESCE(tg.artist,''), COALESCE(tg.album,'')
@@ -1717,8 +1751,12 @@ async fn api_scrape_proposals(State(st): State<AppState>) -> Response {
          JOIN track t ON t.id = sp.track_id
          LEFT JOIN tag tg ON tg.track_id = t.id
          WHERE sp.status = 'pending'
+           AND CASE WHEN json_valid(sp.payload)
+                    THEN coalesce(json_array_length(sp.payload, '$.proposals'), 0)
+                    ELSE 0 END > 0
+           AND (?1 IS NULL OR sp.track_id = ?1)
          ORDER BY sp.score DESC, sp.track_id
-         LIMIT 200",
+         LIMIT ?2 OFFSET ?3",
     ) {
         Ok(s) => s,
         Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
@@ -1726,7 +1764,7 @@ async fn api_scrape_proposals(State(st): State<AppState>) -> Response {
     // 一行：track_id, score, payload, title, artist, album
     type ProposalRow = (i64, Option<f64>, Option<String>, String, String, String);
     let rows: Vec<ProposalRow> = stmt
-        .query_map([], |r| {
+        .query_map(params![q.track_id, limit, offset], |r| {
             Ok((
                 r.get(0)?,
                 r.get(1)?,
@@ -1755,7 +1793,16 @@ async fn api_scrape_proposals(State(st): State<AppState>) -> Response {
             "proposals": props,
         }));
     }
-    Json(serde_json::json!({ "items": items, "total": items.len() })).into_response()
+    // total 用真实待确认数（原来返回 items.len()，和侧栏显示的数字对不上）
+    let has_more = (offset + items.len() as i64) < total;
+    Json(serde_json::json!({
+        "items": items,
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "has_more": has_more,
+    }))
+    .into_response()
 }
 
 async fn api_scrape_dismiss(State(st): State<AppState>, Json(req): Json<DismissReq>) -> Response {
@@ -7493,6 +7540,90 @@ mod tests {
         assert_eq!(tail_lines(text, 2), vec!["c".to_string(), "d".to_string()]);
         assert_eq!(tail_lines(text, 99).len(), 4);
         assert!(tail_lines("", 5).is_empty());
+    }
+
+    #[tokio::test]
+    async fn proposals_endpoint_paginates_and_counts_truly() {
+        // 队列原来硬 LIMIT 200 且 total 返回的是本页条数：
+        // 侧栏显示真实待确认数、队列条显示 200，两边对不上；
+        // 第 201 条起还既不能接受也不能忽略。
+        let d = tmp("proposals-page");
+        let app = router(state(&d, Auth::new(Some("t".into()), None, false)));
+        {
+            let conn = mt_db::open_migrated(d.join("t.db")).unwrap();
+            conn.execute(
+                "INSERT INTO library (id, name, base_dir, created_at) VALUES (1, 'L', '/m', 0)",
+                [],
+            )
+            .unwrap();
+            for i in 1..=5i64 {
+                conn.execute(
+                    "INSERT INTO track (id, library_id, rel_path, path_key, file_size, mtime,
+                                        duration_sec, last_seen_at)
+                     VALUES (?1, 1, ?2, ?2, 10, 1, 100, 1)",
+                    params![i, format!("t{i}.flac")],
+                )
+                .unwrap();
+            }
+            // 3 条待确认且带建议；1 条 pending 但没有建议（不该算进去）
+            for i in 1..=3i64 {
+                conn.execute(
+                    "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+                     VALUES (?1, 'pending', ?2, ?3, 0)",
+                    params![
+                        i,
+                        100 - i,
+                        r#"{"ok":true,"proposals":[{"field":"title","from":"a","to":"b"}]}"#
+                    ],
+                )
+                .unwrap();
+            }
+            conn.execute(
+                r#"INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+                   VALUES (4, 'pending', 50, '{"ok":true,"proposals":[]}', 0)"#,
+                [],
+            )
+            .unwrap();
+        }
+
+        let get = |qs: &'static str| {
+            let app = app.clone();
+            async move {
+                let res = app
+                    .oneshot(
+                        HttpRequest::get(format!("/api/scrape/proposals{qs}"))
+                            .header("authorization", "Bearer t")
+                            .body(axum::body::Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                body_json(res).await
+            }
+        };
+
+        let all: serde_json::Value = serde_json::from_str(&get("").await).unwrap();
+        assert_eq!(all["total"], 3, "total 应是真实待确认数，不是本页条数");
+        assert_eq!(all["items"].as_array().unwrap().len(), 3);
+        assert_eq!(all["has_more"], false);
+
+        let page: serde_json::Value = serde_json::from_str(&get("?limit=2").await).unwrap();
+        assert_eq!(page["items"].as_array().unwrap().len(), 2);
+        assert_eq!(page["total"], 3);
+        assert_eq!(page["has_more"], true, "还有更多没加载出来");
+        assert_eq!(page["limit"], 2);
+
+        let page2: serde_json::Value =
+            serde_json::from_str(&get("?limit=2&offset=2").await).unwrap();
+        assert_eq!(page2["items"].as_array().unwrap().len(), 1);
+        assert_eq!(page2["has_more"], false);
+
+        // 按曲目过滤：详情面板/单曲页用它，不必拉全量
+        let one: serde_json::Value = serde_json::from_str(&get("?track_id=2").await).unwrap();
+        assert_eq!(one["items"].as_array().unwrap().len(), 1);
+        assert_eq!(one["items"][0]["track_id"], 2);
+        assert_eq!(one["total"], 1);
+        let _ = std::fs::remove_dir_all(d);
     }
 
     #[tokio::test]

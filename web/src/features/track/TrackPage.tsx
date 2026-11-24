@@ -309,7 +309,7 @@ export function TrackPage() {
   // 后台 worker 已经产出的建议：直接展示并可处置，不用重新查询
   const pendingQ = useQuery({
     queryKey: ["scrape-proposals", "track", raw],
-    queryFn: () => scrapeApi.proposals(),
+    queryFn: () => scrapeApi.proposals({ trackId: raw }),
     retry: 0,
   });
   const pending = (pendingQ.data?.items ?? []).find((it) => it.track_id === raw) ?? null;
