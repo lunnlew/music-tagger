@@ -64,6 +64,17 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
   const tags = (fieldsQ.data as { tags?: Record<string, unknown> } | undefined)?.tags ?? {};
   const srcMap = new Map((srcQ.data?.items ?? []).map((it) => [it.field, it]));
   const extRows: [string, string][] = [
+    // 核心字段与扩展字段合成一张表：原「当前标签」区块已并入这里，
+    // 避免同一首曲子出现两个内容重叠的「当前标签」。
+    ["title", "标题"],
+    ["artist", "艺术家"],
+    ["album_artist", "专辑艺术家"],
+    ["album", "专辑"],
+    ["year", "年份"],
+    ["track_no", "曲序"],
+    ["disc_no", "碟号"],
+    ["genre", "流派"],
+    ["composer", "作曲"],
     ["label", "厂牌"],
     ["catalog_no", "发行编号"],
     ["isrc", "ISRC"],
@@ -288,25 +299,6 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
             {msg}
           </div>
         )}
-
-        <div className="section-title" style={{ margin: "16px 12px 6px" }}>
-          {t("当前标签")}
-        </div>
-        <div className="diff-list">
-          {[
-            ["标题", trk.title],
-            ["艺术家", trk.artist],
-            ["专辑", trk.album],
-            ["年份", trk.year],
-          ].map(([k, v]) => (
-            <div className="diff-row" key={String(k)}>
-              <span className="diff-k">{t(String(k))}</span>
-              <span className="diff-now" style={{ gridColumn: "2 / -1" }}>
-                {(v === null || v === "" ? "—" : String(v)) as string}
-              </span>
-            </div>
-          ))}
-        </div>
 
         <div className="detail-actions" style={{ marginTop: 12 }}>
           <Link
