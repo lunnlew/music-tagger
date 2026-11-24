@@ -682,7 +682,7 @@ export function TrackPage() {
 
             {(coverHist.data?.items.length ?? 0) > 0 && (
               <>
-                <div className="section-title" style={{ margin: "12px 0 4px", fontSize: 11 }}>
+                <div className="section-title" style={{ margin: "12px 0 4px", fontSize: 12 }}>
                   {t("封面历史")} · {coverHist.data?.items.length} {t("版")}
                 </div>
                 <div className="cover-hist">
@@ -735,7 +735,7 @@ export function TrackPage() {
               <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
                 <button
                   className="btn btn-primary"
-                  style={{ flex: 1, justifyContent: "center", height: 26, fontSize: 11 }}
+                  style={{ flex: 1, justifyContent: "center", height: 26, fontSize: 12 }}
                   disabled={busy}
                   onClick={() => void acceptPending()}
                 >
@@ -743,7 +743,7 @@ export function TrackPage() {
                 </button>
                 <button
                   className="btn btn-ghost"
-                  style={{ flex: 1, justifyContent: "center", height: 26, fontSize: 11 }}
+                  style={{ flex: 1, justifyContent: "center", height: 26, fontSize: 12 }}
                   onClick={() => void dismissPending()}
                 >
                   {t("忽略", lang)}
@@ -762,7 +762,7 @@ export function TrackPage() {
             </button>
             <button
               className="btn btn-ghost"
-              style={{ width: "100%", justifyContent: "center", height: 26, fontSize: 11, marginTop: 4 }}
+              style={{ width: "100%", justifyContent: "center", height: 26, fontSize: 12, marginTop: 4 }}
               onClick={() => void runScrape(true)}
               disabled={scrape.busy}
               title={t("忽略本地缓存（含「没匹配到」）重新请求 AcoustID")}

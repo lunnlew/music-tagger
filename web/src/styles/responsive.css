@@ -384,9 +384,16 @@
 
 
 /* —— 极窄屏：Appbar 允许多行，铃铛溢出时换行 —— */
+/* —— 极窄屏：Appbar 保持单行 ——
+   原来是 `flex-wrap: wrap` + `.spacer { flex: 1 1 100% }` 强制换行，
+   但 `.appbar` 仍是固定 52px、`.shell` 也按 52px 算高度，
+   第二排按钮直接溢出压住下方标题（实测 390px 下「保存更改」压住 h1 21px）。
+   实测 390px 一行本来放得下（约 336px），所以改成单行 + 允许压缩。 */
 @media (max-width: 480px) {
-  .appbar { flex-wrap: wrap; row-gap: 4px; min-height: 52px; }
-  .appbar .spacer { flex: 1 1 100%; height: 0; }
+  .appbar { flex-wrap: nowrap; min-height: 52px; }
+  .appbar .spacer { flex: 1 1 auto; height: auto; min-width: 0; }
+  .appbar > .btn,
+  .appbar > a.btn { min-width: 0; }
   .ntf-wrap { margin-left: auto; }
 }
 
