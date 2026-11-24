@@ -1,4 +1,4 @@
-//! mt-server: axum 路由、鉴权、静态资源与容器形态。spec/SPEC-m-server.md / T27
+﻿//! mt-server: axum 路由、鉴权、静态资源与容器形态。spec/SPEC-m-server.md / T27
 
 #![forbid(unsafe_code)]
 
@@ -2029,6 +2029,14 @@ fn propose_one_core(
             use crate::textsource::Fallback;
             match textsource::maybe_fallback(conn, track_id) {
                 Fallback::Hit(score, props, reason) => {
+                    // MB 文本搜索命中固定 0.5，属于弱猜测。中文曲目先看 QQ：
+                    // 它的分数是真相似度，≥0.75 时明显比 MB 的模糊命中可靠。
+                    if let Fallback::Hit(qs, qprops, qreason) =
+                        crate::qqsource::maybe(conn, track_id)
+                        && qs >= 0.75
+                    {
+                        return Ok((false, Some(qs as f64), qprops, Some(qreason)));
+                    }
                     return Ok((false, Some(score as f64), props, Some(reason)));
                 }
                 Fallback::NoTitle => return Err(format!("{e}；曲目缺少标题，无法用文本搜索兜底")),
@@ -2041,10 +2049,17 @@ fn propose_one_core(
                 }
                 return Err(format!("{e}；MusicBrainz 文本搜索无结果"));
             }
-                Fallback::Failed(err) => {
-                    return Err(format!("{e}；MusicBrainz 文本搜索失败：{err}"));
+            // MB 文本搜索失败（多半是 503 繁忙）不该挡住中文源：
+            // 两个源各自独立，一个挂了另一个照样能用。
+            Fallback::Failed(err) => {
+                if let Fallback::Hit(score, props, reason) =
+                    crate::qqsource::maybe(conn, track_id)
+                {
+                    return Ok((false, Some(score as f64), props, Some(reason)));
                 }
-                Fallback::Disabled => return Err(e),
+                return Err(format!("{e}；MusicBrainz 文本搜索失败：{err}"));
+            }
+            Fallback::Disabled => return Err(e),
             }
         }
     };
