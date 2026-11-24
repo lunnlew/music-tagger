@@ -82,6 +82,7 @@ function resultItems(job: JobRow): ResultItem[] {
     push("写入音频", "embedded");
     push("已清理", "purged");
     push("待补标签", "tags_deferred");
+    push("重复目录", "case_aliases");
     // 「失败 0」本身是信息：用户会专门找这一项
     const zeroOk: [string, string][] = [
       ["失败", "failed"],

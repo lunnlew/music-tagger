@@ -1028,5 +1028,7 @@ Object.assign(EN, {
   "撤销整理": "Undo organize",
   "指纹计算": "Fingerprint",
   "排队中": "Queued",
-  "已暂停": "Paused"
+  "已暂停": "Paused",
+  "库里有 {n} 对同名但大小写不同的目录（只算了一份）":
+    "{n} folder pair(s) differ only by letter case (counted once)"
 });

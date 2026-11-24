@@ -265,15 +265,22 @@ export function LibraryPage() {
           } else if (job.status === "failed") {
             setScanMsg(`扫描失败：${job.error ?? "未知错误"}`);
           } else {
-            let rep: { audio?: number; added?: number; updated?: number; unchanged?: number; read_failed?: number; elapsed_ms?: number } | undefined;
+            let rep: { audio?: number; added?: number; updated?: number; unchanged?: number; read_failed?: number; elapsed_ms?: number; case_aliases?: number } | undefined;
             try {
               rep = JSON.parse(job.payload ?? "{}")?.reports?.[0]?.report;
             } catch {
               rep = undefined;
             }
+            // 同名但大小写不同的目录：遍历只算了一份，得让用户知道，
+            // 否则「文件数比资源管理器少」永远是个谜
+            const aliasWarn =
+              rep?.case_aliases && rep.case_aliases > 0
+                ? ` · ${t("库里有 {n} 对同名但大小写不同的目录（只算了一份）").replace("{n}", String(rep.case_aliases))}`
+                : "";
             setScanMsg(
               rep
-                ? `扫描完成：音频 ${rep.audio}，新增 ${rep.added}，更新 ${rep.updated}，未变 ${rep.unchanged}，读失败 ${rep.read_failed}，用时 ${rep.elapsed_ms}ms`
+                ? `扫描完成：音频 ${rep.audio}，新增 ${rep.added}，更新 ${rep.updated}，未变 ${rep.unchanged}，读失败 ${rep.read_failed}，用时 ${rep.elapsed_ms}ms` +
+                    aliasWarn
                 : "扫描完成",
             );
             void qc.invalidateQueries({ queryKey: ["tracks", current.id] });

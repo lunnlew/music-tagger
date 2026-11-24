@@ -157,7 +157,7 @@ export const scanApi = {
       job_id?: number;
       reports?: Array<{
         root: string;
-        report: { audio: number; added: number; updated: number; unchanged: number; read_failed: number; elapsed_ms: number };
+        report: { audio: number; added: number; updated: number; unchanged: number; read_failed: number; elapsed_ms: number; case_aliases?: number };
       }>;
     }>("/api/scan", {
       method: "POST",
