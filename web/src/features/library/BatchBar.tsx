@@ -82,6 +82,8 @@ export function BatchBar({
             changes: it.proposals.map((p) => ({ field: p.field, from: p.from, to: p.to })),
             source: { kind: "User" },
             request_id: `scrape-${it.track_id}-${Date.now()}`,
+            // 手动写入：不走分级自动化，置信度不适用
+            confidence: null,
           });
           applied += 1;
         } catch {

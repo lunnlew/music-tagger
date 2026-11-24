@@ -131,6 +131,8 @@ export function TrackPage() {
         changes: pending.proposals.map((p) => ({ field: p.field, from: p.from, to: p.to })),
         source: { kind: "User" },
         request_id: `track-accept-${raw}-${Date.now()}`,
+        // 手动写入：不走分级自动化，置信度不适用
+        confidence: null,
       });
       await scrapeApi.dismiss(raw);
       setMsg(`已写入 ${pending.proposals.length} 个字段（可到历史回退）`);
@@ -247,6 +249,8 @@ export function TrackPage() {
         changes: allChanges,
         source: { kind: "User" },
         request_id: `ui-${raw}-${Date.now()}`,
+        // 手动写入：不走分级自动化，置信度不适用
+        confidence: null,
       });
       setMsg(
         r.outcome === "noop"

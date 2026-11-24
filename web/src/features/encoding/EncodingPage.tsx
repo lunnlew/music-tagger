@@ -60,6 +60,8 @@ export function EncodingPage() {
           changes: [{ field: r.field, from: r.current, to: r.proposed }],
           source: { kind: "User" },
           request_id: `enc-${r.track_id}-${r.field}-${r.proposed?.length ?? 0}`,
+          // 手动写入：不走分级自动化，置信度不适用
+          confidence: null,
         });
         ok += 1;
       } catch {

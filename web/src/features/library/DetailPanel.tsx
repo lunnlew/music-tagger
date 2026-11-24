@@ -135,6 +135,8 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
         changes: realChanges.map((p) => ({ field: p.field, from: p.from, to: p.to })),
         source: { kind: "User" },
         request_id: `detail-${trk.id}-${Date.now()}`,
+        // 手动写入：不走分级自动化，置信度不适用
+        confidence: null,
       });
     } catch (e) {
       setMsg(e instanceof ApiError ? `写入失败：HTTP ${e.status}（建议已保留）` : "写入失败：后端不可达（建议已保留）");

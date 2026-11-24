@@ -55,8 +55,21 @@ outcome: string, version_id: number | null, fields: number,
 /**
  * 被跳过的字段与原因（被锁 / 精度不足 / 分级不允许）。
  * 不静默消失——设计 §20.6 要求跳过原因出现在报告里。
+ *
+ * 空时也照常序列化（不用 `skip_serializing_if`）：契约里它是必有字段，
+ * 前端读 `skipped` 不用判空；ts-rs 也解析不了那个属性。
  */
 skipped: Array<SkippedFieldDto>, };
+
+export type SkippedFieldDto = { 
+/**
+ * 字段名（`title` / `album_artist` …）
+ */
+field: string, 
+/**
+ * 原因：`locked:<scope>`（被锁）、`policy:<level>`（分级不允许）、`low_confidence`
+ */
+reason: string, };
 
 export type TrackMetaDto = { title: string | null, artist: string | null, album: string | null, duration_sec: number, track_no: number | null, year: number | null, source_trust: number, };
 

@@ -254,11 +254,25 @@ fn filter_by_policy(
         });
         match action {
             crate::policy::Action::Write => kept.push(ch),
-            crate::policy::Action::Suggest => {
-                skipped.push((ch.field.key(), "low_confidence".to_string()));
-            }
-            crate::policy::Action::Blocked => {
-                skipped.push((ch.field.key(), format!("policy:{:?}", level)));
+            crate::policy::Action::Suggest | crate::policy::Action::Blocked => {
+                // 理由要说准：「精度不够」和「L1 只许补空」是两回事，
+                // 混成一句话会让人以为调高置信度就能解决。
+                let threshold = match level {
+                    crate::policy::Level::L0 => 1.0,
+                    crate::policy::Level::L1 => 0.90,
+                    crate::policy::Level::L2 => 0.85,
+                    crate::policy::Level::L3 => 0.95,
+                };
+                let reason = if conf < threshold {
+                    "low_confidence".to_string()
+                } else if !empty && level == crate::policy::Level::L1 {
+                    "policy:L1_fill_only".to_string()
+                } else if !empty {
+                    "policy:overwrite_not_allowed".to_string()
+                } else {
+                    format!("policy:{:?}", level)
+                };
+                skipped.push((ch.field.key(), reason));
             }
         }
     }
@@ -847,7 +861,7 @@ mod write_guard_tests {
             filter_by_policy(changes, &tags, Some(0.99), crate::policy::Level::L1);
         assert!(kept.is_empty(), "L1 不许覆盖已有值");
         assert_eq!(skipped.len(), 1);
-        assert_eq!(skipped[0].1, "low_confidence");
+        assert_eq!(skipped[0].1, "policy:L1_fill_only");
     }
 
     /// L1 可以补空字段。

@@ -71,6 +71,8 @@ export function MatchPage() {
         changes,
         source: { kind: "User" },
         request_id: `match-${trackId}-${Date.now()}`,
+        // 手动写入：不走分级自动化，置信度不适用
+        confidence: null,
       });
       setMsg("已写入标签，跳到复核");
       void qc.invalidateQueries({ queryKey: ["track", trackId] });

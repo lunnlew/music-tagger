@@ -92,7 +92,10 @@ pub struct WriteResultDto {
     pub fields: u32,
     /// 被跳过的字段与原因（被锁 / 精度不足 / 分级不允许）。
     /// 不静默消失——设计 §20.6 要求跳过原因出现在报告里。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    ///
+    /// 空时也照常序列化（不用 `skip_serializing_if`）：契约里它是必有字段，
+    /// 前端读 `skipped` 不用判空；ts-rs 也解析不了那个属性。
+    #[serde(default)]
     pub skipped: Vec<SkippedFieldDto>,
 }
 
@@ -223,6 +226,7 @@ mod tests {
             ("ConfirmSourceDto", ConfirmSourceDto::decl()),
             ("PatchRequest", PatchRequest::decl()),
             ("WriteResultDto", WriteResultDto::decl()),
+            ("SkippedFieldDto", SkippedFieldDto::decl()),
             ("TrackMetaDto", TrackMetaDto::decl()),
             ("ScoreItemDto", ScoreItemDto::decl()),
             ("CandidateDto", CandidateDto::decl()),
