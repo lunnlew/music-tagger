@@ -237,29 +237,56 @@ export function TrackPage() {
     return m;
   }, [srcQ.data]);
 
-  /** 字段来源小标：「MusicBrainz 95%」这样的短标签。 */
-  const SrcNote = ({ field }: { field: string }) => {
-    const v = srcMap.get(field);
-    if (!v) return null;
-    const label =
-      v.source === "user"
-        ? t("手动", lang)
-        : v.source.startsWith("policy")
-          ? t("自动", lang)
-          : v.source === "import"
-            ? t("导入", lang)
-            : v.source === "filename"
-              ? t("文件名", lang)
-              : v.source;
-    const conf = v.confidence == null ? "" : ` ${Math.round(v.confidence * 100)}%`;
+  /** 字段来源：**只在悬停时出现**，不占横向空间。
+   *
+   * 手动填写是绝大多数字段的常态，行内每行都挂「源：手动 100%」是纯噪音
+   * （而且手动置信度恒为 1.0，百分比也不带信息）。真正需要知道的是
+   * 「这个值不是我自己填的」。所以：
+   * - 行内不显示任何来源文字；
+   * - 悬停字段标签看完整来源（含置信度与写入日期）；
+   * - 机器来源的标签加一条点状下划线，暗示「这里可以悬停看更多」。
+   */
+  const srcInfo = (fields: string[]) => {
+    for (const f of fields) {
+      const v = srcMap.get(f);
+      if (v) return { v, field: f };
+    }
+    return null;
+  };
+
+  const srcTitle = (fields: string[]): string | undefined => {
+    const hit = srcInfo(fields);
+    if (!hit) return undefined;
+    const { v } = hit;
+    const isManual = v.source === "user" || v.source === "manual";
+    const level = v.source.startsWith("policy-L") ? v.source.slice("policy-L".length) : "";
+    const label = isManual
+      ? t("手动确认", lang)
+      : v.source.startsWith("policy")
+        ? level
+          ? t("自动 L{n}", { n: level }, lang)
+          : t("自动", lang)
+        : v.source === "import"
+          ? t("导入", lang)
+          : v.source === "filename"
+            ? t("文件名", lang)
+            : v.source;
+    // 手动恒为满分，不报百分比（报也等于没说）
+    const pct =
+      !isManual && v.confidence != null && v.confidence < 0.999
+        ? ` · ${Math.round(v.confidence * 100)}%`
+        : "";
     const when = v.updated_at
-      ? new Date(v.updated_at * 1000).toLocaleDateString()
+      ? ` · ${new Date(v.updated_at * 1000).toLocaleDateString()}`
       : "";
-    return (
-      <span className="edit-note" title={`${v.source}${conf}${when ? ` · ${when}` : ""}`}>
-        {t("源：")}{label}{conf}
-      </span>
-    );
+    return t("来源：{s}", { s: `${label}${pct}${when}` }, lang);
+  };
+
+  /** 机器来源才加下划线提示（手动的没必要——没什么可看的）。 */
+  const isMachineSrc = (fields: string[]): boolean => {
+    const hit = srcInfo(fields);
+    if (!hit) return false;
+    return hit.v.source !== "user" && hit.v.source !== "manual";
   };
 
   const [draft, setDraft] = useState<Draft>(draftOf(null));
@@ -577,33 +604,59 @@ export function TrackPage() {
             <div className="track-fields">
             {msg && <div className="err-banner" style={{ marginBottom: 8 }}>{msg}</div>}
             <div className="edit-row">
-              <span className="k">{t("标题")}</span>
+              <span
+                className={`k${isMachineSrc(["title"]) ? " has-src" : ""}`}
+                title={srcTitle(["title"])}
+              >
+                {t("标题")}
+              </span>
               <div className="v">
                 <LockedInput className="dup" field="title" value={draft.title} onChange={set("title")} aria-label={t("标题")} />
-                <SrcNote field="title" />
-                {!srcMap.get("title") && (
-                  <span className="edit-note">{t("源：")}{base.title || "—"}</span>
-                )}
               </div>
             </div>
             <div className="edit-row">
-              <span className="k">{t("艺术家")}</span>
-              <div className="v"><LockedInput field="artist" value={draft.artist} onChange={set("artist")} aria-label={t("艺术家")} /><SrcNote field="artist" /></div>
+              <span
+                className={`k${isMachineSrc(["artist"]) ? " has-src" : ""}`}
+                title={srcTitle(["artist"])}
+              >
+                {t("艺术家")}
+              </span>
+              <div className="v"><LockedInput field="artist" value={draft.artist} onChange={set("artist")} aria-label={t("艺术家")} /></div>
             </div>
             <div className="edit-row">
-              <span className="k">{t("专辑")}</span>
-              <div className="v"><LockedInput field="album" value={draft.album} onChange={set("album")} aria-label={t("专辑")} /><SrcNote field="album" /></div>
+              <span
+                className={`k${isMachineSrc(["album"]) ? " has-src" : ""}`}
+                title={srcTitle(["album"])}
+              >
+                {t("专辑")}
+              </span>
+              <div className="v"><LockedInput field="album" value={draft.album} onChange={set("album")} aria-label={t("专辑")} /></div>
             </div>
             <div className="edit-row">
-              <span className="k">{t("专辑艺术家")}</span>
-              <div className="v"><LockedInput field="album_artist" value={draft.album_artist} onChange={set("album_artist")} aria-label={t("专辑艺术家")} /><SrcNote field="album_artist" /></div>
+              <span
+                className={`k${isMachineSrc(["album_artist"]) ? " has-src" : ""}`}
+                title={srcTitle(["album_artist"])}
+              >
+                {t("专辑艺术家")}
+              </span>
+              <div className="v"><LockedInput field="album_artist" value={draft.album_artist} onChange={set("album_artist")} aria-label={t("专辑艺术家")} /></div>
             </div>
             <div className="edit-row">
-              <span className="k">{t("年份")}</span>
-              <div className="v"><LockedInput field="year" value={draft.year} onChange={set("year")} aria-label={t("年份")} maxWidth={96} /><SrcNote field="year" /></div>
+              <span
+                className={`k${isMachineSrc(["year"]) ? " has-src" : ""}`}
+                title={srcTitle(["year"])}
+              >
+                {t("年份")}
+              </span>
+              <div className="v"><LockedInput field="year" value={draft.year} onChange={set("year")} aria-label={t("年份")} maxWidth={96} /></div>
             </div>
             <div className="edit-row">
-              <span className="k">{t("轨号 / 碟号")}</span>
+              <span
+                className={`k${isMachineSrc(["track_no", "disc_no"]) ? " has-src" : ""}`}
+                title={srcTitle(["track_no", "disc_no"])}
+              >
+                {t("轨号 / 碟号")}
+              </span>
               <div className="v">
                 <LockedInput field="track_no" value={draft.track_no} onChange={set("track_no")} aria-label="轨号" maxWidth={72} />
                 <span style={{ color: "var(--muted)" }}>/</span>
@@ -613,11 +666,21 @@ export function TrackPage() {
               </div>
             </div>
             <div className="edit-row">
-              <span className="k">{t("流派")}</span>
+              <span
+                className={`k${isMachineSrc(["genre"]) ? " has-src" : ""}`}
+                title={srcTitle(["genre"])}
+              >
+                {t("流派")}
+              </span>
               <div className="v"><LockedInput field="genre" value={draft.genre} onChange={set("genre")} aria-label={t("流派")} /></div>
             </div>
             <div className="edit-row">
-              <span className="k">{t("作曲")}</span>
+              <span
+                className={`k${isMachineSrc(["composer"]) ? " has-src" : ""}`}
+                title={srcTitle(["composer"])}
+              >
+                {t("作曲")}
+              </span>
               <div className="v"><LockedInput field="composer" value={draft.composer} onChange={set("composer")} aria-label={t("作曲")} /></div>
             </div>
             <div className="edit-row">

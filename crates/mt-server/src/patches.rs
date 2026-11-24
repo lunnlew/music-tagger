@@ -1488,4 +1488,36 @@ mod field_lock_tests {
         assert_eq!(left, 0);
         let _ = std::fs::remove_dir_all(&e.dir);
     }
+
+    /// 回归：Policy 写流派必须真的落盘并能通过回读校验。
+    ///
+    /// 之前必失败——apply 只更新了 genre，而读侧会把 GENRE 帧拆成
+    /// genre + genres，两者对不上，写后回读校验永远报「回读校验失败」。
+    /// 结果就是**自动补流派一次都没成功过**。
+    #[test]
+    fn policy_write_fills_empty_genre() {
+        let e = env("policy-write");
+        let req = PatchRequest {
+            track_id: 1,
+            changes: vec![FieldChangeDto {
+                field: "genre".into(),
+                from: None,
+                to: Some("摇滚".into()),
+            }],
+            source: ConfirmSourceDto::Policy { level: 1 },
+            request_id: None,
+            confidence: Some(0.95),
+        };
+        let r = apply_patch(&e.conn, &e.dir.join("data"), None, &req).unwrap();
+        assert_eq!(
+            r.outcome, "written",
+            "Policy 高置信度写空字段应成功：{:?}",
+            r.skipped
+        );
+        let t = mt_tagger::read::read_file(e.dir.join("root/a.wav"))
+            .unwrap()
+            .tags;
+        assert_eq!(t.genre.as_deref(), Some("摇滚"));
+        let _ = std::fs::remove_dir_all(&e.dir);
+    }
 }

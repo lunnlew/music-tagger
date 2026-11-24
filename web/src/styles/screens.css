@@ -393,6 +393,15 @@
 .edit-row input.dup { border-color: rgba(204,69,32,.55); background: rgba(204,69,32,.04); }
 .edit-note { font-size: var(--t-xs); color: var(--muted); margin-top: 2px; }
 
+/* 字段来源只在悬停时出现（见 TrackPage 的 srcTitle）。
+   机器给的值的标签加一条点状下划线：不占额外空间，只暗示「这里可以看来源」。 */
+.edit-row .k.has-src {
+  text-decoration: underline dotted;
+  text-decoration-color: var(--line);
+  text-underline-offset: 3px;
+  cursor: help;
+}
+
 /* —— 字段级锁（SPEC-field-lock）——
    锁是字段自己的属性，所以做成**贴在输入框右端内侧**的图标按钮，
    而不是行尾另起一个控件：省一行宽度，也不用让用户自己把「锁」和「字段」对上号。

@@ -110,7 +110,25 @@ pub fn apply(before: &TagSet, patch: &TagPatch) -> Result<TagSet, ApplyError> {
             Field::TrackNo => out.track_no = parse_num(&ch.field, &ch.to)?,
             Field::DiscNo => out.disc_no = parse_num(&ch.field, &ch.to)?,
             Field::Year => out.year = parse_num(&ch.field, &ch.to)?,
-            Field::Genre => out.genre = ch.to.clone(),
+            Field::Genre => {
+                // 读侧把一个 GENRE 帧按 `/` 拆成多风格：`genre` 取第一段，
+                // `genres` 收全部。`apply` 必须做**完全一样**的事，
+                // 否则不变量「apply(before, patch) == 从文件读回的值」会断——
+                // 写后回读校验会把每一次写流派都判成失败。
+                let parts: Vec<String> = ch
+                    .to
+                    .as_deref()
+                    .map(|v| {
+                        v.split('/')
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                out.genre = parts.first().cloned();
+                out.genres = parts;
+            }
             Field::Composer => out.composer = ch.to.clone(),
             Field::Lyricist => out.lyricist = ch.to.clone(),
             Field::Comment => out.comment = ch.to.clone(),
@@ -156,6 +174,10 @@ mod tests {
         after.title = Some("晴天 (Live)".into());
         after.track_no = Some(4);
         after.genre = Some("Pop".into());
+        // `genres` 是 `genre` 的派生视图，必须一致——否则构造的是
+        // 一个现实中不存在的状态（有 genre 但 genres 为空），
+        // apply 无从还原它。
+        after.genres = vec!["Pop".into()];
         after.extras.insert("MOOD".into(), "warm".into());
 
         let patch = diff(&before, &after);
@@ -204,5 +226,50 @@ mod tests {
             apply(&before, &patch),
             Err(ApplyError::BadNumber(_, _))
         ));
+    }
+
+    /// genres 是 genre 的派生视图：打补丁时必须同步。
+    ///
+    /// 不同步的后果不是「显示不一致」，而是写后回读校验必然失败
+    /// （期望 genres=[]、实际 genres=[...]），写流派一次都不会成功。
+    #[test]
+    fn genre_patch_keeps_genres_in_sync() {
+        let before = TagSet::default();
+
+        // 单流派
+        let patch = TagPatch {
+            changes: vec![FieldChange {
+                field: Field::Genre,
+                from: None,
+                to: Some("摇滚".into()),
+            }],
+        };
+        let after = apply(&before, &patch).unwrap();
+        assert_eq!(after.genre.as_deref(), Some("摇滚"));
+        assert_eq!(after.genres, vec!["摇滚".to_string()]);
+
+        // 多流派（读侧按 / 拆分，第一个是主 genre）
+        let patch2 = TagPatch {
+            changes: vec![FieldChange {
+                field: Field::Genre,
+                from: None,
+                to: Some("流行 / 摇滚".into()),
+            }],
+        };
+        let after2 = apply(&before, &patch2).unwrap();
+        assert_eq!(after2.genre.as_deref(), Some("流行"));
+        assert_eq!(after2.genres, vec!["流行".to_string(), "摇滚".to_string()]);
+
+        // 清空：两边都要清
+        let patch3 = TagPatch {
+            changes: vec![FieldChange {
+                field: Field::Genre,
+                from: Some("摇滚".into()),
+                to: None,
+            }],
+        };
+        let after3 = apply(&after, &patch3).unwrap();
+        assert_eq!(after3.genre, None);
+        assert!(after3.genres.is_empty());
     }
 }
