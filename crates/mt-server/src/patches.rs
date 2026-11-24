@@ -238,7 +238,7 @@ fn filter_by_policy(
     current: &mt_core::TagSet,
     confidence: Option<f32>,
     level: crate::policy::Level,
-) -> (Vec<FieldChange>, Vec<(String, String)>) {
+) -> (Vec<FieldChange>, Vec<(FieldChange, String)>) {
     let conf = confidence.unwrap_or(0.0);
     let mut kept = Vec::with_capacity(changes.len());
     let mut skipped = Vec::new();
@@ -272,11 +272,93 @@ fn filter_by_policy(
                 } else {
                     format!("policy:{:?}", level)
                 };
-                skipped.push((ch.field.key(), reason));
+                skipped.push((ch, reason));
             }
         }
     }
     (kept, skipped)
+}
+
+/// 记一条「因准入被跳过」的审计。
+///
+/// `op_log.op` 用 `write_skipped`，`detail` 里放原因与字段——
+/// 这样 `/api/logs` 能查到「谁在什么时候想改哪首、因为什么被挡下」。
+fn log_skip(conn: &Connection, track_id: i64, reason: &str, fields: &[String]) {
+    let detail = serde_json::json!({
+        "reason": reason,
+        "fields": fields,
+    })
+    .to_string();
+    let _ = conn.execute(
+        "INSERT INTO op_log (track_id, op, detail) VALUES (?1, 'write_skipped', ?2)",
+        params![track_id, detail],
+    );
+}
+
+/// 把被分级/精度拦下的字段写进复核队列（`scrape_proposal`，status='pending'）。
+///
+/// 表以 track_id 为主键，所以一首歌一条记录；已有 pending 记录时**合并**提案，
+/// 不覆盖用户还没处理的内容。
+///
+/// `proposed` 里带**待写的值**——复核页要能显示「建议把 X 改成 Y」，
+/// 只记字段名没有意义。
+fn queue_for_review(
+    conn: &Connection,
+    track_id: i64,
+    proposed: &[(FieldChange, String)],
+    confidence: Option<f32>,
+) {
+    // 读现有 pending 提案（可能是上一次自动流程留下的）
+    let existing: Option<String> = conn
+        .query_row(
+            "SELECT payload FROM scrape_proposal WHERE track_id=?1 AND status='pending'",
+            params![track_id],
+            |r| r.get(0),
+        )
+        .ok();
+
+    let mut proposals: Vec<serde_json::Value> = existing
+        .as_deref()
+        .and_then(|j| serde_json::from_str::<serde_json::Value>(j).ok())
+        .and_then(|v| v.get("proposals").and_then(|p| p.as_array()).cloned())
+        .unwrap_or_default();
+
+    for (ch, reason) in proposed {
+        let field = ch.field.key();
+        // 同一字段已有提案就不重复加
+        if proposals
+            .iter()
+            .any(|p| p.get("field").and_then(|f| f.as_str()) == Some(field.as_str()))
+        {
+            continue;
+        }
+        proposals.push(serde_json::json!({
+            "field": field,
+            "from": ch.from,
+            "to": ch.to,
+            "reason": reason,
+            "score": confidence,
+            // 让前端知道这条是「分级不许写」而不是「源返回的候选」
+            "origin": "automation",
+        }));
+    }
+
+    let payload = serde_json::json!({ "proposals": proposals }).to_string();
+    let _ = conn.execute(
+        "INSERT INTO scrape_proposal (track_id, status, score, payload, reason, updated_at)
+         VALUES (?1, 'pending', ?2, ?3, ?4, unixepoch())
+         ON CONFLICT(track_id) DO UPDATE SET
+           payload = excluded.payload,
+           reason = excluded.reason,
+           updated_at = excluded.updated_at
+         WHERE scrape_proposal.status = 'pending'",
+        params![
+            track_id,
+            confidence.unwrap_or(0.0) as f64,
+            payload,
+            format!("automation:{}", proposed.len())
+        ],
+    );
 }
 
 /// 应用一次写请求。`data_dir` 用于 journal 与快照。
@@ -361,6 +443,14 @@ pub fn apply_patch(
                 fields = skipped.len(),
                 "patch: 被准入闸门拦下，未写入"
             );
+            // 审计：因锁/分级被跳过也是一次「发生过的事」。
+            // 不记的话，用户会疑惑「我明明点了应用，怎么什么都没变」。
+            log_skip(
+                conn,
+                req.track_id as i64,
+                &reason,
+                &skipped.iter().map(|s| s.field.clone()).collect::<Vec<_>>(),
+            );
             return Ok(WriteResultDto {
                 track_id: req.track_id,
                 outcome: "skipped".to_string(),
@@ -383,9 +473,21 @@ pub fn apply_patch(
     } else {
         (patch.changes, Vec::new())
     };
+
+    // 被分级/精度拦下的字段**转入复核队列**，而不是静默丢弃。
+    //
+    // 设计 §19.2：自动流程拿不准的时候应当「建议」，让人来看。
+    // 之前这些字段直接消失，用户既不知道有更好的值，也没机会接受它。
+    if !skipped_fields.is_empty() {
+        queue_for_review(conn, req.track_id as i64, &skipped_fields, req.confidence);
+    }
+
     let skipped: Vec<mt_api::SkippedFieldDto> = skipped_fields
         .into_iter()
-        .map(|(field, reason)| mt_api::SkippedFieldDto { field, reason })
+        .map(|(ch, reason)| mt_api::SkippedFieldDto {
+            field: ch.field.key(),
+            reason,
+        })
         .collect();
     if changes.is_empty() {
         // 全被跳过：没有可写的字段
@@ -394,6 +496,12 @@ pub fn apply_patch(
                 track_id = req.track_id,
                 skipped = skipped.len(),
                 "patch: 所有字段都被分级/精度拦下，未写入"
+            );
+            log_skip(
+                conn,
+                req.track_id as i64,
+                "policy",
+                &skipped.iter().map(|s| s.field.clone()).collect::<Vec<_>>(),
             );
             return Ok(WriteResultDto {
                 track_id: req.track_id,
@@ -950,6 +1058,148 @@ mod write_guard_tests {
         let r = apply_patch(&e.conn, &e.dir.join("data"), None, &policy_req(Some(0.99))).unwrap();
         assert_eq!(r.outcome, "skipped");
         assert!(r.skipped.iter().any(|s| s.reason == "policy:L0"));
+        let _ = std::fs::remove_dir_all(&e.dir);
+    }
+
+    /// T68：被分级拦下的字段要**进复核队列**，不能静默丢弃。
+    #[test]
+    fn skipped_fields_go_to_review_queue() {
+        let e = env("review-queue");
+
+        // 先手动写一个标题，让字段非空
+        let manual = PatchRequest {
+            track_id: 1,
+            changes: vec![FieldChangeDto {
+                field: "title".into(),
+                from: None,
+                to: Some("原标题".into()),
+            }],
+            source: ConfirmSourceDto::User,
+            request_id: None,
+            confidence: None,
+        };
+        apply_patch(&e.conn, &e.dir.join("data"), None, &manual).unwrap();
+
+        // 自动写（L1，标题非空 → 被拦）
+        let r = apply_patch(&e.conn, &e.dir.join("data"), None, &policy_req(Some(0.99))).unwrap();
+        assert_eq!(r.outcome, "skipped");
+        assert!(r.skipped.iter().any(|s| s.reason == "policy:L1_fill_only"));
+
+        // 复核队列里要有这条，而且带**待写的值**
+        let payload: String = e
+            .conn
+            .query_row(
+                "SELECT payload FROM scrape_proposal WHERE track_id=1 AND status='pending'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("被拦下的字段应进复核队列");
+
+        let v: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        let arr = v.get("proposals").and_then(|p| p.as_array()).unwrap();
+        assert_eq!(arr.len(), 1, "应有一条提案：{payload}");
+        let p0 = &arr[0];
+        assert_eq!(p0.get("field").and_then(|x| x.as_str()), Some("title"));
+        assert_eq!(p0.get("to").and_then(|x| x.as_str()), Some("自动改的"));
+        assert_eq!(
+            p0.get("origin").and_then(|x| x.as_str()),
+            Some("automation")
+        );
+        assert_eq!(
+            p0.get("reason").and_then(|x| x.as_str()),
+            Some("policy:L1_fill_only")
+        );
+
+        let _ = std::fs::remove_dir_all(&e.dir);
+    }
+
+    /// 复核队列不覆盖已有 pending 提案，只合并新字段。
+    #[test]
+    fn review_queue_merges_and_does_not_duplicate_field() {
+        let e = env("review-merge");
+        let manual = PatchRequest {
+            track_id: 1,
+            changes: vec![FieldChangeDto {
+                field: "title".into(),
+                from: None,
+                to: Some("原标题".into()),
+            }],
+            source: ConfirmSourceDto::User,
+            request_id: None,
+            confidence: None,
+        };
+        apply_patch(&e.conn, &e.dir.join("data"), None, &manual).unwrap();
+
+        // 同一字段被拦两次：队列里只应有一条
+        apply_patch(&e.conn, &e.dir.join("data"), None, &policy_req(Some(0.99))).unwrap();
+        apply_patch(&e.conn, &e.dir.join("data"), None, &policy_req(Some(0.99))).unwrap();
+
+        let payload: String = e
+            .conn
+            .query_row(
+                "SELECT payload FROM scrape_proposal WHERE track_id=1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        let arr = v.get("proposals").and_then(|p| p.as_array()).unwrap();
+        assert_eq!(arr.len(), 1, "同一字段不该重复进队列：{payload}");
+        let _ = std::fs::remove_dir_all(&e.dir);
+    }
+
+    /// T69：因锁跳过要留审计，否则用户不知道「为什么点了没变」。
+    #[test]
+    fn locked_skip_is_audited() {
+        let e = env("audit-skip");
+        add_lock(&e.conn, "track", Some("1"));
+
+        let r = apply_patch(&e.conn, &e.dir.join("data"), None, &policy_req(Some(0.99))).unwrap();
+        assert_eq!(r.outcome, "skipped");
+
+        let (op, detail): (String, String) = e
+            .conn
+            .query_row(
+                "SELECT op, detail FROM op_log WHERE track_id=1 ORDER BY id DESC LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .expect("应留下审计");
+        assert_eq!(op, "write_skipped");
+        assert!(detail.contains("locked:track"), "审计要写明原因：{detail}");
+        assert!(detail.contains("title"), "审计要写明字段：{detail}");
+
+        let _ = std::fs::remove_dir_all(&e.dir);
+    }
+
+    /// T69：全被分级拦下也要留审计。
+    #[test]
+    fn policy_skip_is_audited() {
+        let e = env("audit-policy");
+        // 先让标题非空
+        let manual = PatchRequest {
+            track_id: 1,
+            changes: vec![FieldChangeDto {
+                field: "title".into(),
+                from: None,
+                to: Some("原标题".into()),
+            }],
+            source: ConfirmSourceDto::User,
+            request_id: None,
+            confidence: None,
+        };
+        apply_patch(&e.conn, &e.dir.join("data"), None, &manual).unwrap();
+        apply_patch(&e.conn, &e.dir.join("data"), None, &policy_req(Some(0.99))).unwrap();
+
+        let n: i64 = e
+            .conn
+            .query_row(
+                "SELECT count(*) FROM op_log WHERE track_id=1 AND op='write_skipped'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(n >= 1, "分级拦下应留审计，实际 {n} 条");
         let _ = std::fs::remove_dir_all(&e.dir);
     }
 }
