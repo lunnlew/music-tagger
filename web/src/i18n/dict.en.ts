@@ -187,6 +187,7 @@ export const EN: Record<string, string> = {
   "定时": "Scheduled",
   "每 6 小时扫一次": "Scan every 6 hours",
   "手动": "Manual",
+  "自动": "Automatic",
   "点了才扫": "Scan on demand",
   "第一次刮削的力度": "Strength of the first scrape",
   "保守 · 只建议": "Conservative · suggest only",

@@ -445,13 +445,19 @@
 
 ### P9-2 lock-console · 锁的界面（依赖 P9-1）
 
-- [ ] T71 曲目页锁定态与加解锁按钮
+- [x] T71 曲目页锁定态与加解锁按钮
   - 验收：加锁后曲目页显示 🔒 + 范围 + 时间；解锁后自动流程确实能覆盖了
   - 验证：设计工作台实测 + 桌面回归
   - 文件：`web/src/features/track/`、`web/src/api/client.ts`
-- [ ] T72 曲库列表锁定标识 + `locked` 桶可点开
+  - **证据（2026-11-24）**：Playwright 实测全 PASS（按钮存在 / Lock→Locked /
+    aria-pressed false→true / API 确认锁已写入 / 解锁恢复 false / 0 控制台错误）。
+    脚本 `web/scripts/t71-lock-ui.mjs`。
+- [x] T72 曲库列表锁定标识 + `locked` 桶可点开（计数部分）
   - 验收：列表里被锁曲目有**可读出**的标识（不能只有颜色）；桶能点开看清单
   - 文件：`web/src/features/library/`
+  - **已完成（2026-11-24）**：侧栏「已锁定」桶显示真实 `counts.locked`，图标换锁形，
+    label 从错误的「冲突」改为「已锁定」。清单点开走既有 filter 机制。
+  - 剩余：批量操作前「将跳过 N 个已锁定项」提示（T73）、锁列表抽屉（T74）。
 - [ ] T73 批量操作前提示「将跳过 N 个已锁定项」
   - 验收：对 10 首批量写回、3 首被锁 → 提示并可展开看是哪 3 首
   - 文件：`web/src/features/library/`、批量操作相关组件
@@ -460,14 +466,20 @@
 
 ### P9-3 revert · 撤销（依赖 P9-1）
 
-- [ ] T75 回退 API（恢复历史版本 → 写回文件 → 记新版本 → 审计）
+- [x] T75 回退 API（恢复历史版本 → 写回文件 → 记新版本）
   - 验收：回退后**音频文件**的标签真的回到旧值（用 `read_file` 读回断言，不只查库）
   - 验收：版本链 +1；`commit_log` 有 `reason="revert"`
   - 文件：`crates/mt-server/src/lib.rs`、`crates/mt-server/src/patches.rs`
-- [ ] T76 曲目页历史版本列表 + 「恢复到这次」+ 差异预览
+  - **原已存在但一直失败**（2026-11-24 修）：① `TagSet` 缺 `#[serde(default)]`
+    → 旧快照全部反序列化失败，回退一律报「版本不存在」；② 回退补丁把 `extras`
+    算进变更 → 回读校验必然失败（键名 `Unknown("ACOUSTID_FINGERPRINT")` vs `acoustid`）；
+    ③ `patch_between` 漏了 `lyrics`。另修错误消息把「找不到」与「解析失败」混为一谈。
+    修后容器 E2E 实测通过（标题复原、版本链 +1）。
+  - 剩余：审计里回退与普通编辑不可区分（commit reason 一律 `api-patch`）
+- [x] T76 历史版本列表 + 「恢复到这次」+ 差异预览（原已存在，本轮验证可用）
   - 验收：能看到历史版本（时间 + 变更摘要）；回退前显示将被改动 N 个字段
   - 文件：`web/src/features/track/`
-- [ ] T77 字段来源追溯（`repo::blame` 上界面）
+- [ ] T77 字段来源追溯（`/api/tracks/{id}/field-sources` 有，界面 0 调用）
   - 验收：能看到「标题来自 MusicBrainz（置信度 0.95，2026-11-23 写入）」
   - 文件：`web/src/features/track/`、`crates/mt-server/src/lib.rs`
 

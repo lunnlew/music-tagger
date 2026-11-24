@@ -134,6 +134,45 @@ export function TrackPage() {
     }
   };
 
+  // 字段级来源（T77）：每个字段的值来自哪个源、置信度多少、什么时候写的。
+  // 之前这个 API 只有定义、界面 0 调用——用户看不到「这个标题是谁写的」。
+  const srcQ = useQuery({
+    queryKey: ["fieldSources", raw],
+    queryFn: () => tracksApi.fieldSources(raw),
+    enabled: live,
+    retry: 1,
+  });
+  const srcMap = useMemo(() => {
+    const m = new Map<string, { source: string; confidence: number | null; updated_at: number }>();
+    for (const it of srcQ.data?.items ?? []) m.set(it.field, it);
+    return m;
+  }, [srcQ.data]);
+
+  /** 字段来源小标：「MusicBrainz 95%」这样的短标签。 */
+  const SrcNote = ({ field }: { field: string }) => {
+    const v = srcMap.get(field);
+    if (!v) return null;
+    const label =
+      v.source === "user"
+        ? t("手动", lang)
+        : v.source.startsWith("policy")
+          ? t("自动", lang)
+          : v.source === "import"
+            ? t("导入", lang)
+            : v.source === "filename"
+              ? t("文件名", lang)
+              : v.source;
+    const conf = v.confidence == null ? "" : ` ${Math.round(v.confidence * 100)}%`;
+    const when = v.updated_at
+      ? new Date(v.updated_at * 1000).toLocaleDateString()
+      : "";
+    return (
+      <span className="edit-note" title={`${v.source}${conf}${when ? ` · ${when}` : ""}`}>
+        {t("源：")}{label}{conf}
+      </span>
+    );
+  };
+
   const [draft, setDraft] = useState<Draft>(draftOf(null));
   useEffect(() => {
     if (data) setDraft(draftOf(data.tags));
@@ -451,24 +490,27 @@ export function TrackPage() {
               <span className="k">{t("标题")}</span>
               <div className="v">
                 <input className="dup" value={draft.title} onChange={set("title")} aria-label={t("标题")} />
-                <span className="edit-note">{t("源：")}{base.title || "—"}</span>
+                <SrcNote field="title" />
+                {!srcMap.get("title") && (
+                  <span className="edit-note">{t("源：")}{base.title || "—"}</span>
+                )}
               </div>
             </div>
             <div className="edit-row">
               <span className="k">{t("艺术家")}</span>
-              <div className="v"><input value={draft.artist} onChange={set("artist")} aria-label={t("艺术家")} /></div>
+              <div className="v"><input value={draft.artist} onChange={set("artist")} aria-label={t("艺术家")} /><SrcNote field="artist" /></div>
             </div>
             <div className="edit-row">
               <span className="k">{t("专辑")}</span>
-              <div className="v"><input value={draft.album} onChange={set("album")} aria-label={t("专辑")} /></div>
+              <div className="v"><input value={draft.album} onChange={set("album")} aria-label={t("专辑")} /><SrcNote field="album" /></div>
             </div>
             <div className="edit-row">
               <span className="k">{t("专辑艺术家")}</span>
-              <div className="v"><input value={draft.album_artist} onChange={set("album_artist")} aria-label={t("专辑艺术家")} /></div>
+              <div className="v"><input value={draft.album_artist} onChange={set("album_artist")} aria-label={t("专辑艺术家")} /><SrcNote field="album_artist" /></div>
             </div>
             <div className="edit-row">
               <span className="k">{t("年份")}</span>
-              <div className="v"><input value={draft.year} onChange={set("year")} aria-label={t("年份")} style={{ maxWidth: 96 }} /></div>
+              <div className="v"><input value={draft.year} onChange={set("year")} aria-label={t("年份")} style={{ maxWidth: 96 }} /><SrcNote field="year" /></div>
             </div>
             <div className="edit-row">
               <span className="k">{t("轨号 / 碟号")}</span>
