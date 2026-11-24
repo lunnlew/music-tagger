@@ -13,6 +13,7 @@ pub mod musicbrainz;
 pub mod netease;
 pub mod nfo;
 pub mod provider;
+pub mod proxy;
 pub mod textsearch;
 pub mod qqmusic;
 pub mod rate;

@@ -68,7 +68,7 @@ pub struct ITunes {
 impl Default for ITunes {
     fn default() -> Self {
         Self::with_client(
-            Box::new(UreqClient::default()),
+            Box::new(UreqClient::for_source("itunes")),
             "https://itunes.apple.com".to_string(),
             ITUNES_USER_AGENT.to_string(),
         )

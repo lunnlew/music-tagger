@@ -100,7 +100,7 @@ pub struct NetEase {
 impl Default for NetEase {
     fn default() -> Self {
         Self::with_client(
-            Box::new(UreqClient::default()),
+            Box::new(UreqClient::for_source("netease")),
             "https://music.163.com".to_string(),
             NETEASE_USER_AGENT.to_string(),
         )

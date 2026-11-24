@@ -1162,7 +1162,7 @@ async fn api_discogs_test(State(st): State<AppState>, Json(req): Json<DiscogsTes
     }
     let out = tokio::task::spawn_blocking(move || {
         let dg = mt_sources::Discogs::with_client(
-            Box::new(mt_sources::UreqClient::default()),
+            Box::new(mt_sources::UreqClient::for_source("musicbrainz")),
             "https://api.discogs.com".to_string(),
             mt_sources::DISCOGS_USER_AGENT.to_string(),
             Some(cfg.token),
@@ -4062,7 +4062,7 @@ fn build_source_registry(conn: &rusqlite::Connection) -> mt_sources::provider::S
     use mt_sources::provider::{DiscogsSource, ITunesSource, MusicBrainzSource, SourceRegistry};
     let mut reg = SourceRegistry::new();
     reg.register(Box::new(MusicBrainzSource::with_factory(|| {
-        Box::new(mt_sources::UreqClient::default())
+        Box::new(mt_sources::UreqClient::for_source("coverart"))
     })));
     reg.register(Box::new(ITunesSource::with_factory(|| {
         Box::new(mt_sources::UreqClient::default())

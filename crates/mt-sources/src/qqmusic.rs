@@ -92,7 +92,7 @@ pub struct QQMusic {
 impl Default for QQMusic {
     fn default() -> Self {
         Self::with_client(
-            Box::new(UreqClient::default()),
+            Box::new(UreqClient::for_source("qq")),
             "https://c.y.qq.com".to_string(),
             QQ_USER_AGENT.to_string(),
         )

@@ -104,7 +104,7 @@ export function LibraryPage() {
           track: t.track_no || i + 1,
           durationSec: t.duration_sec,
           status: t.title && t.artist ? ("matched" as const) : ("none" as const),
-          source: "",
+          source: t.source ?? "",
           hasCover: t.has_cover,
           coverVer: t.cover_ver,
         }))

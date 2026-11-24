@@ -158,7 +158,7 @@ pub struct Discogs {
 impl Default for Discogs {
     fn default() -> Self {
         Self::with_client(
-            Box::new(UreqClient::default()),
+            Box::new(UreqClient::for_source("discogs")),
             "https://api.discogs.com".to_string(),
             DISCOGS_USER_AGENT.to_string(),
             None,
@@ -461,7 +461,7 @@ mod tests {
             return;
         };
         let dg = Discogs::with_client(
-            Box::new(crate::http::UreqClient::default()),
+            Box::new(crate::http::UreqClient::for_source("discogs")),
             "https://api.discogs.com".to_string(),
             DISCOGS_USER_AGENT.to_string(),
             Some(token),

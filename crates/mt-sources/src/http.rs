@@ -16,20 +16,45 @@ pub trait HttpGet: Send + Sync {
 /// 默认实现：ureq（阻塞、rustls）。
 pub struct UreqClient {
     timeout_ms: u64,
+    /// None = 直连；Some = 走该代理（按源解析，见 crate::proxy）
+    proxy: Option<String>,
 }
 
 impl Default for UreqClient {
     fn default() -> Self {
-        Self { timeout_ms: 10_000 }
+        Self { timeout_ms: 10_000, proxy: None }
+    }
+}
+
+impl UreqClient {
+    /// 按数据源名解析代理配置：MT_PROXY_<SOURCE> 优先，其次 MT_PROXY。
+    pub fn for_source(name: &str) -> Self {
+        Self {
+            timeout_ms: 10_000,
+            proxy: crate::proxy::for_source(name).url().map(str::to_string),
+        }
+    }
+
+    /// 显式指定代理（测试用）。
+    pub fn with_proxy(timeout_ms: u64, proxy: Option<String>) -> Self {
+        Self { timeout_ms, proxy }
+    }
+
+    fn agent(&self) -> ureq::Agent {
+        let mut b = ureq::AgentBuilder::new()
+            .timeout(std::time::Duration::from_millis(self.timeout_ms));
+        if let Some(p) = &self.proxy
+            && let Ok(proxy) = ureq::Proxy::new(p)
+        {
+            b = b.proxy(proxy);
+        }
+        b.build()
     }
 }
 
 impl HttpGet for UreqClient {
     fn get(&self, url: &str, headers: &[(&str, &str)]) -> Result<String, HttpError> {
-        let mut req = ureq::AgentBuilder::new()
-            .timeout(std::time::Duration::from_millis(self.timeout_ms))
-            .build()
-            .get(url);
+        let mut req = self.agent().get(url);
         for (k, v) in headers {
             req = req.set(k, v);
         }

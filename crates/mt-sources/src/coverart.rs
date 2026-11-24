@@ -73,7 +73,7 @@ pub struct CoverArtArchive {
 impl Default for CoverArtArchive {
     fn default() -> Self {
         Self::with_client(
-            Box::new(UreqClient::default()),
+            Box::new(UreqClient::for_source("coverart")),
             "https://coverartarchive.org".to_string(),
             CAA_USER_AGENT.to_string(),
         )

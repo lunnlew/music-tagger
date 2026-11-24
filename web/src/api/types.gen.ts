@@ -7,6 +7,10 @@ export type TrackDto = { id: number, library_id: number, rel_path: string, title
  */
 status: string, tags_hash: string | null, 
 /**
+ * 最近一次记录来源的字段来自哪个源（file / musicbrainz / qq / user …）
+ */
+source: string | null, 
+/**
  * pending | running | done | failed
  */
 fp_status: string, 
@@ -45,7 +49,7 @@ export type TrackMetaDto = { title: string | null, artist: string | null, album:
 
 export type ScoreItemDto = { label: string, value: number, };
 
-export type CandidateDto = { source: string | null, release_id: string, title: string, artist: string | null, year: number | null, track_count: number | null, score: number, breakdown: Array<ScoreItemDto>, tracks: Array<TrackMetaDto>, };
+export type CandidateDto = { release_id: string, title: string, artist: string | null, year: number | null, track_count: number | null, score: number, breakdown: Array<ScoreItemDto>, tracks: Array<TrackMetaDto>, };
 
 export type JobDto = { id: number, 
 /**
