@@ -14,17 +14,44 @@
 | SC8 | 容器可拉起、healthcheck 通过、只读挂载自动降级 | `docker compose up -d`：healthcheck 用 `mt-server --probe`；`:ro` 挂载触发自动只读 | ✔ compose healthy、healthz `{"ok":true,"version":"0.2.0","read_only":true}`、日志确认自动降级 | `tasks/evidence/sc8-compose.json` |
 | SC9 | 桌面三端窗口可启动、托盘/单实例正常 | 按 `docs/SC9-DESKTOP.md` 三端各做一遍；编译链容器已验 | 编译 ✔（release + clippy，含托盘与单实例插件）；⏳ 窗口/托盘点击需真实桌面 | `docs/SC9-DESKTOP.md` |
 | SC10 | 21 屏 compare_design <3%，路由与 HANDOFF 一致 | `compare_design` 逐屏 | ✔ 全部 <3%（10 屏 0.0%、曲库 0.1%、移动卡片 0.0%） | 每屏任务证据 + t33-routes.json |
-| SC11 | 12 模块均有实现与自动化测试；三形态核心链路可跑 | `cargo test --workspace` + 容器冒烟 + web build + ego 流程 | ✔ 后端 ~160 测试；浏览器/容器形态已跑通，桌面待 SC9 | CI（fmt/clippy/test/eval-gate/deny/web/docker） |
+| SC11 | 12 模块均有实现与自动化测试；三形态核心链路可跑 | `cargo test --workspace` + 容器冒烟 + web build + `mt-cli` 冒烟 | ✔ 后端测试全绿；`mt-cli` 五个子命令实测可用（不是 stub）；浏览器/容器形态已跑通，桌面待 SC9 | CI（fmt/clippy/test/eval-gate/deny/web/docker） |
 
 ## 导出链路（补充证据）
 - 导出页接真实 `/api/export`：四格式下载（ego 实测：已请求导出 71 字节）；证据 `t48-export-e2e.json`
 - 注意：浏览器 cookie 会话的写请求有 CSRF Origin 校验，Vite 代理端口不一致会 403；开发用 Bearer token，生产桌面端本就走 Bearer
 
-## 需要继续补的工单
-- SC2：基准任务（5 万文件样例 + 计时脚本）——M8 前置
-- SC6：organize 落真后端后的端到端移动/反向撤销测试
-- SC9：Tauri 托盘编译验证（进行中）→ 真实窗口验收记录
-- SC11：`mt-cli` 仍是 stub，至少补 `mt-cli --version`/`scan --help` 冒烟
+## 需要继续补的工单（2026-11-24 复核后）
+- **SC9**：窗口/托盘需要真实桌面点一遍。这是唯一必须人来的项，自动化替代不了
+- **SC10**：21 屏的 `compare_design` 需要**重跑**——文档写成之后新增了界面
+  （`/gaps` 曲库缺口页、调优页的「文件监听」面板、曲库页的「锁」抽屉），
+  屏数已经不再是 21
+- SC2/SC6：原工单已完成，可关
+
+## 2026-11-24 复核记录
+
+本轮把能自动验证的都重跑了一遍：
+
+| 项 | 结果 |
+|---|---|
+| `cargo test --workspace --exclude mt-app` | 全绿 |
+| `cargo clippy --workspace --all-targets -- -D warnings` | 0 error |
+| `cd web && npm run build`（tsc + vite） | 通过 |
+| `mt-cli --version` / `version` / `scan --help` / `scan --index-only` | 全部可用 |
+
+**改正一处过期结论**：原写「SC11：`mt-cli` 仍是 stub」——实际它有 311 行、
+五个子命令（version / scan / watch / tags / eval-gate），只是文档没跟着更新。
+又一次印证：文档里的「没做」也要核实，可能只是没勾。
+
+**本轮新增的能力面**（不在原文档里，会影响 SC10 与 SC11 的口径）：
+
+| 能力 | 影响 |
+|---|---|
+| 写入准入闸门（锁 + 分级真正生效） | SC3/SC7 相关（写入与精度判定） |
+| 字段级锁 + 锁列表抽屉 | 新增界面，SC10 需重跑 |
+| 撤销修好（三处真 bug） | SC3（版本链一致性）相关 |
+| 文件监听 | 新增界面与迁移，SC11 模块面 |
+| 文件名 → 标签 | 新增接口与批量入口 |
+| 曲库缺口 | 新增页面 `/gaps`，SC10 需重跑 |
 
 ## 判定规则
 - 全 ✔ 才可交付评审；⏳ 项必须有对应工单编号与负责人（单人项目即「下一任务」）。
