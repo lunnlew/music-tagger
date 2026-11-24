@@ -180,6 +180,25 @@ pub struct AppState {
     pub cancel: Arc<Mutex<std::collections::HashMap<i64, Arc<std::sync::atomic::AtomicBool>>>>,
 }
 
+/// 「大概率不是单曲」的排序权重（0 = 先跑，1 = 排最后）。
+///
+/// 依据实测：普通歌曲 AcoustID 识别率 62%，DJ/串烧 14%，现场 17%，
+/// 听书类几乎为 0。先把歌曲跑完，用户几小时内就能看到有意义的结果。
+/// 误判的代价只是「排后面」，不会丢任务，所以规则可以放宽。
+pub(crate) const NON_MUSIC_RANK_SQL: &str = "CASE WHEN (
+    t.rel_path LIKE '%DJ%' OR lower(t.rel_path) LIKE '%dj%'
+    OR t.rel_path LIKE '%串烧%' OR t.rel_path LIKE '%慢摇%'
+    OR t.rel_path LIKE '%舞曲%' OR t.rel_path LIKE '%车载%'
+    OR t.rel_path LIKE '%伴奏%' OR t.rel_path LIKE '%纯音乐%'
+    OR t.rel_path LIKE '%听书%' OR t.rel_path LIKE '%有声%'
+    OR t.rel_path LIKE '%相声%' OR t.rel_path LIKE '%评书%'
+    OR t.rel_path LIKE '%演唱会%' OR t.rel_path LIKE '%现场%'
+    OR t.rel_path LIKE '%串烧版%' OR t.rel_path LIKE '%喊麦%'
+    -- 现场版：`%live%` 会误伤 Olive / Delivery，所以只认带空格或括号的形式
+    OR lower(t.rel_path) LIKE '% live%'
+    OR lower(t.rel_path) LIKE '%live)%' OR lower(t.rel_path) LIKE '%live]%'
+  ) THEN 1 ELSE 0 END";
+
 /// 启动时的崩溃恢复。必须在任何后台线程启动之前同步执行：
 /// 这些清理原来写在指纹 worker 里，`MT_NO_WORKERS` 一配就整段跳过，
 /// `claimed` 与僵尸 job 会永久残留。
@@ -6341,27 +6360,38 @@ pub async fn run_server_with_assets(
                     // fpcalc 在 SMB 上很慢（单首两次调用），串行完全跑不动。
                     let conn = &fp_conn;
                     let scope = scope_prefix(conn);
+                    // 排队的第三顺位：**不是单曲的内容放最后**。
+                    // 实测识别率差异很大（普通歌曲 62%、DJ/串烧 14%、现场 17%），
+                    // 先跑完歌曲意味着用户几小时内就能看到有意义的识别结果，
+                    // 而不是干等整轮跑完才发现一半是听书和串烧。
+                    // 误判的代价只是「这首歌排后面」，不会丢，所以规则可以放宽。
+                    let claim_sql = format!(
+                        "UPDATE track SET fp_status = 'claimed'
+                         WHERE id IN (SELECT t.id FROM track t
+                                      WHERE (t.fp_status IS NULL OR t.fp_status = 'pending'
+                                             OR t.fp_status = 'none')
+                                        AND (?2 = '' OR t.rel_path LIKE ?2 || '%')
+                                      ORDER BY
+                                        coalesce(t.fp_retry, 0),
+                                        {},
+                                        CASE WHEN EXISTS (
+                                          SELECT 1 FROM tag g WHERE g.track_id = t.id
+                                            AND coalesce(g.extras_json,'') NOT LIKE '%InferredFrom%'
+                                            AND coalesce(g.extras_json,'') NOT LIKE '%UnreadableFormat%'
+                                        ) THEN 0 ELSE 1 END,
+                                        t.id
+                                      LIMIT ?1)
+                         RETURNING id",
+                        NON_MUSIC_RANK_SQL
+                    );
                     let claimed: Vec<i64> = {
                         let mut out = Vec::new();
-                        if let Ok(mut stmt) = conn.prepare(
-                            "UPDATE track SET fp_status = 'claimed'
-                             WHERE id IN (SELECT t.id FROM track t
-                                          WHERE (t.fp_status IS NULL OR t.fp_status = 'pending'
-                                                 OR t.fp_status = 'none')
-                                            AND (?2 = '' OR t.rel_path LIKE ?2 || '%')
-                                          ORDER BY
-                                            coalesce(t.fp_retry, 0),
-                                            CASE WHEN EXISTS (
-                                              SELECT 1 FROM tag g WHERE g.track_id = t.id
-                                                AND coalesce(g.extras_json,'') NOT LIKE '%InferredFrom%'
-                                                AND coalesce(g.extras_json,'') NOT LIKE '%UnreadableFormat%'
-                                            ) THEN 0 ELSE 1 END,
-                                            t.id
-                                          LIMIT ?1)
-                             RETURNING id",
-                        ) && let Ok(rows) = stmt.query_map(params![threads as i64 * 8, scope], |r| {
-                            r.get::<_, i64>(0)
-                        }) {
+                        if let Ok(mut stmt) = conn.prepare(&claim_sql)
+                            && let Ok(rows) = stmt
+                                .query_map(params![threads as i64 * 8, scope], |r| {
+                                    r.get::<_, i64>(0)
+                                })
+                        {
                             out = rows.filter_map(Result::ok).collect();
                         }
                         out
@@ -7349,6 +7379,62 @@ mod tests {
             out.iter()
                 .any(|x| x.field == "artist" && x.source == "discogs")
         );
+    }
+
+    #[test]
+    fn non_music_paths_queue_last() {
+        // 用真实 schema 验证排序：普通歌曲 → 排在 DJ/听书/现场 前面
+        let d = tmp("non-music-rank");
+        let conn = mt_db::open_migrated(d.join("t.db")).unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir, created_at) VALUES (1, 'L', '/m', 0)",
+            [],
+        )
+        .unwrap();
+        let paths = [
+            "周杰伦/叶惠美/01 - 以父之名.flac", // 普通歌曲
+            "DJ慢摇串烧 2024.mp3",              // DJ/串烧
+            "有声书/三国演义 第001集.mp3",      // 听书
+            "Beyond - 海阔天空 (Live).flac",    // 现场
+            "陈奕迅 - 富士山下.flac",           // 普通歌曲
+        ];
+        for (i, p) in paths.iter().enumerate() {
+            conn.execute(
+                "INSERT INTO track (id, library_id, rel_path, path_key, file_size, mtime,
+                                    duration_sec, last_seen_at, fp_status)
+                 VALUES (?1, 1, ?2, ?2, 10, 1, 0, 1, 'pending')",
+                params![i as i64 + 1, p],
+            )
+            .unwrap();
+        }
+        let sql = format!(
+            "SELECT rel_path FROM track t ORDER BY coalesce(t.fp_retry, 0), {}, t.id",
+            NON_MUSIC_RANK_SQL
+        );
+        let mut stmt = conn.prepare(&sql).unwrap();
+        let order: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect();
+
+        let first_two = &order[..2];
+        assert!(
+            first_two
+                .iter()
+                .all(|p| p.contains("以父之名") || p.contains("富士山下")),
+            "前两首应该是普通歌曲，实际：{first_two:?}"
+        );
+        assert_eq!(order.len(), 5);
+        assert!(
+            order[2..].iter().any(|p| p.contains("DJ")),
+            "DJ 应排在歌曲之后：{order:?}"
+        );
+        assert!(
+            order[2..].iter().any(|p| p.contains("三国演义")),
+            "听书应排在歌曲之后：{order:?}"
+        );
+        let _ = std::fs::remove_dir_all(d);
     }
 
     fn tmp(name: &str) -> PathBuf {
