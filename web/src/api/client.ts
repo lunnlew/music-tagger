@@ -622,6 +622,36 @@ export const automationApi = {
     }),
 };
 
+export const nametagApi = {
+  /** 预览：只算不给，解析结果是猜的 */
+  preview: (track_ids: number[]) =>
+    api<{
+      items: {
+        track_id: number;
+        rel_path: string;
+        parsed: {
+          artist: string | null;
+          album: string | null;
+          title: string | null;
+          track_no: number | null;
+          rule: string;
+          raw: string;
+        };
+        fillable: { field: string; from: null; to: string }[];
+        conflicts: { field: string; from: string; to: string; differs: boolean }[];
+      }[];
+    }>("/api/name-to-tag/preview", {
+      method: "POST",
+      body: JSON.stringify({ track_ids }),
+    }),
+  /** 采纳：默认只补空字段 */
+  apply: (track_ids: number[], overwrite = false) =>
+    api<{ ok: boolean; applied: number; skipped: number; failed: number }>(
+      "/api/name-to-tag/apply",
+      { method: "POST", body: JSON.stringify({ track_ids, overwrite }) },
+    ),
+};
+
 export interface WatchEventRow {
   id: number;
   library_id: number;

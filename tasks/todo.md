@@ -536,6 +536,11 @@
 ### P9-4 后续（各自独立，另起规格）
 
 - [ ] T78 batch-edit · 批量文本动作 + 动作组（规格待写）
-- [ ] T79 name-to-tag · 文件名 → 标签解析（规格待写）
+- [x] T79 name-to-tag · 文件名 → 标签解析
+  - **证据（2026-11-24）**：解析核心 `mt_core::nametag::parse` + 单测 9 条；
+    预览/采纳两个接口；批量条「按文件名补全」入口；
+    端到端 3/3（清空 artist → 预览可补 → 采纳补回 → 再预览为空）
+  - 文件：`crates/mt-core/src/nametag.rs`、`crates/mt-server/src/lib.rs`、
+    `web/src/features/library/BatchBar.tsx`
 - [ ] T80 lib-integrity · 缺失专辑/曲目追踪（规格待写）
 - [x] T81 auto-watch · 服务端文件监听（接上已有 PollWatcher）

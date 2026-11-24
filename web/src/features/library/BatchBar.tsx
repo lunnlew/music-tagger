@@ -2,7 +2,7 @@ import { t } from "../../i18n";
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
-import { ApiError, locksApi, scrapeApi, tracksApi } from "../../api/client";
+import { ApiError, locksApi, nametagApi, scrapeApi, tracksApi } from "../../api/client";
 import { confirmDialog } from "../../components/Dialog";
 
 /**
@@ -51,6 +51,54 @@ export function BatchBar({
         (fail ? `，${fail} 首失败（后端不可达）` : ""),
     );
     void qc.invalidateQueries({ queryKey: ["locks"] });
+  };
+
+
+  /** 按文件名补空字段：解析是猜的，所以只补**空**的，不动已有值。 */
+  const nameToTag = async () => {
+    setBusy(true);
+    setMsg("正在解析文件名…");
+    try {
+      const pv = await nametagApi.preview(selected);
+      const withFill = pv.items.filter((i) => i.fillable.length > 0);
+      if (withFill.length === 0) {
+        const conflicts = pv.items.filter((i) => i.conflicts.length > 0).length;
+        setMsg(
+          conflicts > 0
+            ? `没有可补的空字段（${conflicts} 首的文件名与现有值不同，未改）`
+            : "没有可从文件名推断出的字段",
+        );
+        return;
+      }
+      const totalFields = withFill.reduce((n, i) => n + i.fillable.length, 0);
+      const sample = withFill
+        .slice(0, 3)
+        .map((i) => `#${i.track_id} ${i.fillable.map((f) => f.field).join("/")}`)
+        .join("；");
+      const go = await confirmDialog({
+        title: `按文件名补 ${withFill.length} 首的空字段？`,
+        body:
+          `会把文件名推断出的值写入标签（共 ${totalFields} 个字段），` +
+          "每首都会生成一条版本记录，可回退。只补**空**字段，不覆盖已有值。" +
+          `\n\n例如：${sample}`,
+        okText: "开始补齐",
+      });
+      if (!go) {
+        setMsg(null);
+        return;
+      }
+      const r = await nametagApi.apply(withFill.map((i) => i.track_id));
+      setMsg(
+        `已补 ${r.applied} 首` +
+          (r.skipped ? `，跳过 ${r.skipped} 首` : "") +
+          (r.failed ? `，${r.failed} 首失败` : ""),
+      );
+      void qc.invalidateQueries({ queryKey: ["tracks"] });
+    } catch (e) {
+      setMsg(e instanceof ApiError ? `解析失败：HTTP ${e.status}` : "解析失败：后端不可达");
+    } finally {
+      setBusy(false);
+    }
   };
 
   /** 批量刮削：先取建议，再逐首走补丁接口（带版本记录，可回退） */
@@ -187,6 +235,14 @@ export function BatchBar({
         title="AcoustID + MusicBrainz 批量刮削（每次最多 10 首）"
       >
         批量刮削
+      </button>
+      <button
+        className="btn btn-ghost"
+        disabled={busy}
+        onClick={() => void nameToTag()}
+        title="用文件名推断缺失字段（只补空字段，不覆盖已有值）"
+      >
+        按文件名补全
       </button>
       <button
         className="btn btn-ghost"

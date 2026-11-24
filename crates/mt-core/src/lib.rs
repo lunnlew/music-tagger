@@ -10,6 +10,7 @@ pub mod diff;
 pub mod hash;
 pub mod ids;
 pub mod model;
+pub mod nametag;
 pub mod quality;
 pub mod score;
 pub mod search;
