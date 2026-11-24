@@ -21,6 +21,12 @@ use mt_core::TagSet;
 pub struct ScanRules {
     /// 目录名命中即整棵跳过（任意层级）
     pub exclude_dirs: Vec<String>,
+    /// 按**相对路径**排除（相对扫描根，`/` 分隔）。
+    ///
+    /// 与 `exclude_dirs` 的区别：那个比的是目录名（任意层级同名都排除），
+    /// 这个比的是完整相对路径——「专辑合集/2020」只排除那一条路径。
+    /// 每库的排除目录就是走这条（设置 → 库 → 排除目录）。
+    pub exclude_paths: Vec<String>,
     /// 是否跟随符号链接（默认否）
     pub follow_symlinks: bool,
     /// 是否跳过云占位文件，默认是
@@ -50,6 +56,7 @@ impl Default for ScanRules {
                 ".mt-backup".into(),
                 "node_modules".into(),
             ],
+            exclude_paths: Vec::new(),
             follow_symlinks: false,
             skip_cloud_placeholders: true,
             fetch_metadata: false,
@@ -176,6 +183,32 @@ fn unchanged_meta(prev: Option<(u64, i64)>, size: u64, mtime: i64) -> bool {
 
 pub fn is_cloud_placeholder(path: &Path) -> bool {
     path.to_string_lossy().to_lowercase().ends_with(".partial")
+}
+
+/// 相对路径是否命中排除规则。
+///
+/// 规则可以是目录（「合集/2020」→ 整棵跳过）或具体文件（「合集/2020/x.flac」）。
+/// 比较时忽略大小写（Windows 路径不区分大小写），并且要求按**路径段**对齐：
+/// 「合集/20」不能命中「合集/2020」。
+pub fn path_excluded(rel: &str, rule: &str) -> bool {
+    let rel = rel.replace('\\', "/");
+    let rel = rel.trim_matches('/');
+    let rule = rule.trim().replace('\\', "/");
+    let rule = rule.trim_start_matches("./").trim_matches('/');
+    if rule.is_empty() {
+        return false;
+    }
+    if rel.eq_ignore_ascii_case(rule) {
+        return true;
+    }
+    // 目录前缀：rel 以 "rule/" 开头。
+    // 注意**不能**按字节切片比较——中文路径是 UTF-8 多字节，
+    // 在字符中间切会 panic（曾经的 bug：扫描 worker 挂死）。
+    rel.len() > rule.len()
+        && rel.as_bytes()[rule.len()] == b'/'
+        && rel
+            .get(..rule.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(rule))
 }
 
 /// 执行扫描。`previous` 为 `path_key -> (size, mtime)` 的上一轮索引。
@@ -453,6 +486,24 @@ fn walk_parallel_inner(
     });
     let cv = Condvar::new();
 
+    // 「正在处理中的目录数」的 RAII 守卫。
+    //
+    // worker 领到目录时 active += 1，处理完才 -= 1。中途 panic（比如某个
+    // 路径处理里切错了 UTF-8 边界）会让 active 永远大于 0，其它 worker
+    // 在条件变量上死等 → **整个扫描永久挂死**，界面上只剩「扫描中」。
+    // 用守卫保证无论正常结束还是 panic，计数都还回去。
+    struct ActiveGuard<'a> {
+        shared: &'a Mutex<WalkShared>,
+        cv: &'a Condvar,
+    }
+    impl Drop for ActiveGuard<'_> {
+        fn drop(&mut self) {
+            let mut guard = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+            guard.active = guard.active.saturating_sub(1);
+            self.cv.notify_all();
+        }
+    }
+
     // 已被流式回调交出去的文件（scope 结束后要合并回最终结果）
     let mut all: Vec<Found> = Vec::new();
     std::thread::scope(|scope| {
@@ -488,6 +539,8 @@ fn walk_parallel_inner(
                         let Some((dir, rel_base, attempts)) = job else {
                             break 'work;
                         };
+                        // 处理期间（含 panic）都要把 active 还回去
+                        let _active_guard = ActiveGuard { shared, cv };
 
                         // —— 读目录 ——
                         let trace = std::env::var("MT_SCAN_TRACE_DIRS").is_ok();
@@ -572,6 +625,15 @@ fn walk_parallel_inner(
                                             local_skipped.push((child_rel, "排除目录".into()));
                                             continue;
                                         }
+                                        // 按相对路径排除：命中就整棵跳过
+                                        if rules
+                                            .exclude_paths
+                                            .iter()
+                                            .any(|p| path_excluded(&child_rel, p))
+                                        {
+                                            local_skipped.push((child_rel, "排除路径".into()));
+                                            continue;
+                                        }
                                         // 同一目录下「大小写不同」的名字要当心：Windows 端
                                         // 会把它们解析到同一个目录，走两遍就重复计数，第二个
                                         // 名字下的子路径还可能解析失败（报「目录不可读」）。
@@ -584,6 +646,15 @@ fn walk_parallel_inner(
                                         continue;
                                     }
                                     if !ft.is_file() {
+                                        continue;
+                                    }
+                                    // 排除路径也能指到具体文件
+                                    if rules
+                                        .exclude_paths
+                                        .iter()
+                                        .any(|p| path_excluded(&child_rel, p))
+                                    {
+                                        local_skipped.push((child_rel, "排除路径".into()));
                                         continue;
                                     }
                                     local_seen += 1;
@@ -664,7 +735,6 @@ fn walk_parallel_inner(
                         guard.case_aliases += aliases;
                         guard.stubborn.append(&mut local_stubborn);
                         guard.dirs.extend(children);
-                        guard.active -= 1;
                         guard.dirs_done += 1;
                         guard.read_dir_ms += t_dir.elapsed().as_millis() as u64;
                         // 流式：攒够一批就先交出去，主线程立刻入库（用户能尽早看见数据）
@@ -1139,6 +1209,66 @@ mod tests {
         std::fs::write(dir.join("album").join("cover.jpg"), b"jpg").unwrap();
         std::fs::write(dir.join(".mt-trash").join("junk.mp3"), b"x").unwrap();
         (dir, f)
+    }
+
+    /// 每库排除目录以前只存不读：设置里排除了某个目录，扫描照扫不误。
+    #[test]
+    fn exclude_paths_skips_matching_subtree() {
+        let dir = std::env::current_dir()
+            .unwrap()
+            .join("target/tmp-test/exclude-paths");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("keep")).unwrap();
+        std::fs::create_dir_all(dir.join("skip").join("deep")).unwrap();
+        std::fs::write(dir.join("keep").join("a.flac"), b"x").unwrap();
+        std::fs::write(dir.join("skip").join("b.flac"), b"x").unwrap();
+        std::fs::write(dir.join("skip").join("deep").join("c.flac"), b"x").unwrap();
+
+        let rules = ScanRules {
+            exclude_paths: vec!["skip".into()],
+            ..Default::default()
+        };
+        let (entries, _skipped, _stats) = scan(&dir, &rules, &HashMap::new());
+        let rels: Vec<String> = entries.iter().map(|e| e.rel_path.clone()).collect();
+        assert!(
+            rels.iter().any(|r| r.contains("keep")),
+            "未排除的目录应在结果里: {rels:?}"
+        );
+        assert!(
+            !rels.iter().any(|r| r.contains("skip")),
+            "被排除的目录不该出现: {rels:?}"
+        );
+
+        // 规则也可以指向具体文件
+        let rules2 = ScanRules {
+            exclude_paths: vec!["keep/a.flac".into()],
+            ..Default::default()
+        };
+        let (entries2, _s2, _st2) = scan(&dir, &rules2, &HashMap::new());
+        let rels2: Vec<String> = entries2.iter().map(|e| e.rel_path.clone()).collect();
+        assert!(
+            !rels2.iter().any(|r| r.ends_with("a.flac")),
+            "被排除的文件不该出现: {rels2:?}"
+        );
+        assert!(
+            rels2.iter().any(|r| r.contains("skip")),
+            "其它文件应在结果里: {rels2:?}"
+        );
+    }
+
+    #[test]
+    fn path_excluded_matches_on_segment_boundary() {
+        assert!(path_excluded("合集/2020/x.flac", "合集/2020"));
+        assert!(path_excluded("合集/2020", "合集/2020"));
+        assert!(path_excluded("合集/2020/x.flac", "合集/2020/x.flac"));
+        assert!(path_excluded("合集/2020/x.flac", "/合集/2020/"));
+        assert!(path_excluded("合集/2020/x.flac", "合集\\2020"));
+        // 段边界：不能把「合集/20」当成「合集/2020」
+        assert!(!path_excluded("合集/2020/x.flac", "合集/20"));
+        // 别的目录不受影响
+        assert!(!path_excluded("其它/x.flac", "合集/2020"));
+        // 空规则不排除任何东西
+        assert!(!path_excluded("任意/x.flac", ""));
     }
 
     /// 遍历进度必须**如实计数**：交接给主线程的文件也要计入 seen。

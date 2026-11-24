@@ -36,3 +36,6 @@ research/
 # Tauri 生成物
 crates/mt-app/gen/
 web/.tmp/
+
+# 并行会话抢构建锁时的备用编译目录
+target-alt/

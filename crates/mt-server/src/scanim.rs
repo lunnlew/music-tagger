@@ -118,6 +118,11 @@ pub fn import_root_controlled(
     let mut indexed = 0i64;
     let rules = mt_scan::ScanRules {
         read_tags,
+        // 每库的排除目录：以前只存不读，扫描时完全不生效
+        exclude_paths: {
+            let conn = db.lock().unwrap();
+            crate::libraries::excludes_of(&conn, lib)
+        },
         ..Default::default()
     };
     let (entries, skipped_dirs, stats, walk_cancelled) = mt_scan::scan_streaming_with(
@@ -499,6 +504,38 @@ mod tests {
             )
             .unwrap();
         (dir, conn)
+    }
+
+    /// 每库排除目录以前只存不读：设置里排了目录，扫描照扫不误。
+    #[test]
+    fn library_excludes_are_applied_while_scanning() {
+        let (dir, conn) = env("excludes");
+        std::fs::create_dir_all(dir.join("root/临时备份")).unwrap();
+        silence_wav(&dir.join("root/周杰伦/叶惠美/01.wav"));
+        silence_wav(&dir.join("root/临时备份/02.wav"));
+        // 库里给这个库设一条排除路径
+        crate::libraries::set_excludes(&conn.lock().unwrap(), 1, &["临时备份".to_string()])
+            .unwrap();
+
+        import_root(&conn, &dir.join("root"), Some(1)).unwrap();
+
+        let rels: Vec<String> = conn
+            .lock()
+            .unwrap()
+            .prepare("SELECT rel_path FROM track ORDER BY rel_path")
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect();
+        assert!(
+            rels.iter().any(|r| r.contains("周杰伦")),
+            "未排除的目录应入库: {rels:?}"
+        );
+        assert!(
+            !rels.iter().any(|r| r.contains("临时备份")),
+            "被排除的目录不该入库: {rels:?}"
+        );
     }
 
     /// 服务端扫描只建索引，标签推迟到后台补全。

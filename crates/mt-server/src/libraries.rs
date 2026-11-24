@@ -162,6 +162,24 @@ pub fn set_excludes(
     Ok(())
 }
 
+/// 这个库排除的相对路径（设置 → 库 → 排除目录）。
+///
+/// 以前只写不读：界面能存、库里也有，扫描时**完全不生效**。
+pub fn excludes_of(conn: &Connection, id: i64) -> Vec<String> {
+    conn.query_row(
+        "SELECT value FROM preference WHERE key=?1",
+        params![format!("lib_excludes_{id}")],
+        |r| r.get::<_, String>(0),
+    )
+    .ok()
+    .and_then(|v| serde_json::from_str::<Vec<String>>(&v).ok())
+    .unwrap_or_default()
+    .into_iter()
+    .map(|s| s.trim().replace('\\', "/").trim_matches('/').to_string())
+    .filter(|s| !s.is_empty())
+    .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

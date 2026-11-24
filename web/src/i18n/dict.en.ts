@@ -603,6 +603,11 @@ export const EN: Record<string, string> = {
   "跟随全局设置": "Follow the global setting",
   "写入（覆盖已有值）": "Write (overwrite existing)",
   "批量写（门槛更松）": "Batch write (looser bar)",
+  "相对库根的路径，一行一个（下次扫描生效）": "Paths relative to the library root, one per line (applies on next scan)",
+  "保存": "Save",
+  "未保存": "Unsaved",
+  "已排除 {n} 条路径，下次扫描生效": "Excluded {n} path(s); applies on the next scan",
+  "已清空排除目录": "Excluded paths cleared",
   "换一个 release": "Try another release",
   "对齐结果": "Result",
   "候选分数": "Score",
@@ -744,8 +749,6 @@ Object.assign(EN, {
   "开关与可信度": "Toggles and trust",
   "内置源说明": "Built-in source notes",
   "打开工作台导航": "Open workbench navigation",
-  "最近": "Recent",
-  "工作台": "Workbench"
 });
 
 Object.assign(EN, {
@@ -784,18 +787,8 @@ Object.assign(EN, {
 });
 
 Object.assign(EN, {
-  "随文件数增长": "Scales with file count",
-  "正常": "OK",
   "永久": "permanent",
   "owner": "owner",
-  "队列 {n} 张待确认": "Queue: {n} pending",
-  "没有待复核项": "No items to review",
-  "队列为空时这里不显示任何演示内容": "Nothing is shown when the queue is empty",
-  "无原因说明": "No reason",
-  "当前没有待复核项。匹配/写入产生的冲突会出现在这里。": "No items pending. Conflicts from matching/writing appear here.",
-  "已匹配": "Matched",
-  "该任务只记录总数，逐文件明细随任务引擎接入": "This job only records totals; per-file details arrive with the job engine",
-  "创建": "Created",
   "{n} 首": "{n} tracks",
   "第 {n} 字段": "{n} fields"
 });
@@ -805,21 +798,14 @@ Object.assign(EN, {
   "脚本处理、备份<br />无损：保留全部字段": "Scripting and backups<br />Lossless: keeps every field",
   "播放器导入<br />只有顺序与路径": "Player import<br />Order and paths only",
   "换机用<br />策略 + 根 + 歌单": "Move between machines<br />Policy + roots + playlists",
-  "L0 只建议": "L0 Suggest only",
-  "L1 只补空": "L1 Fill blanks",
-  "L2 写入": "L2 Write tags",
-  "L3 归档": "L3 Archive",
   "元数据候选组（待音频指纹确认）· {artist} · 合计 {size} MB": "Metadata candidate group (pending fingerprint) · {artist} · {size} MB total",
   "{time} 创建 · {status} · {p}/{n}": "{time} · {status} · {p}/{n}",
   "真实版本链：{n} 个版本（点击选中后可回退）": "Version chain: {n} versions (select one to revert)",
   "选中版本：V-{id} · {ts}（{m} 个字段与当前不同）": "Selected: V-{id} · {ts} ({m} fields differ)",
   "条版本历史": "versions",
-  "删除先进回收区，保留 30 天": "Deletions go to trash for 30 days"
 });
 
 Object.assign(EN, {
-  "M3U8 歌单": "M3U8 playlist",
-  ".mtlib 库迁移": ".mtlib migration",
   "{title} · {n} 个版本": "{title} · {n} versions",
   "{a} / 共 {b} 组": "{a} / {b} groups",
   "共 {n} 个版本": "{n} versions total",
@@ -828,9 +814,7 @@ Object.assign(EN, {
 });
 
 Object.assign(EN, {
-  "曲目 #{n}": "Track #{n}",
   "{n} 个字段": "{n} fields",
-  "{n} 首": "{n} tracks"
 });
 
 Object.assign(EN, {
@@ -851,16 +835,11 @@ Object.assign(EN, {
   "模板变量已全部替换": "All template variables replaced",
   "单批上限 2000 首": "Up to 2000 tracks per batch",
   "行（暂不落库）": "rows (not written yet)",
-  "删除先进回收区，保留 30 天": "Deletions go to trash for 30 days",
-  "1 请求/秒 · 无需凭据": "1 req/s · no credentials",
-  "本地 NFO / mt.json": "Local NFO / mt.json",
   "{n} 份 · {size} MB": "{n} copies · {size} MB"
 });
 
 Object.assign(EN, {
   "停用": "Disabled",
-  "切换": "Toggle",
-  "未启用": "Not enabled"
 });
 
 Object.assign(EN, {
@@ -875,8 +854,6 @@ Object.assign(EN, {
 });
 
 Object.assign(EN, {
-  "简体中文": "Simplified Chinese",
-  "繁體中文": "Traditional Chinese"
 });
 
 Object.assign(EN, {
@@ -919,7 +896,6 @@ Object.assign(EN, {
   "后台持续处理：新入库的曲目会自动排队，不用手动触发。": "Runs continuously in the background; new tracks queue automatically, no manual trigger needed.",
   "确定重复": "Confirmed duplicate",
   "疑似重复": "Suspected duplicate",
-  "重新分组": "Regroup",
   "已重新分组：确定重复按指纹，疑似重复按标题+艺术家": "Regrouped: exact duplicates by fingerprint, suspected duplicates by title+artist",
   "按音频指纹聚合，字节完全相同": "Grouped by audio fingerprint, byte-identical",
   "按音频指纹聚合：指纹完全相同才归为一组，可放心删除多余副本。": "Grouped by fingerprint: only byte-identical files group together; extra copies can be safely deleted.",
@@ -936,7 +912,6 @@ Object.assign(EN, {
   "确定 {a} 组 · 疑似 {b} 组 · 只报告，不自动删": "Confirmed {a} · suspected {b} · report only, never auto-delete",
   "删除永远走回收区，30 天内可恢复。": "Deletions always go to trash and are recoverable for 30 days.",
   "只建议": "Suggest only",
-  "归档": "Archive"
 });
 
 Object.assign(EN, {

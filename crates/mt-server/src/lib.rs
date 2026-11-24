@@ -3626,6 +3626,8 @@ fn start_scan_job(st: &AppState, req: &ScanReq) -> Result<i64, Response> {
             .map(|v| v.split(',').any(|x| x.trim() == "all" || x.trim() == "3"))
             .unwrap_or(false)
         {
+            // 扫描 worker 被禁用：任务已建，必须给出终态而不是永远 running
+            ctx.fail("扫描 worker 已被 MT_NO_WORKERS 禁用（去掉 3 或 all 才能扫描）");
             return;
         }
         let mut reports = Vec::new();
@@ -3771,6 +3773,21 @@ impl JobCtx {
 
     pub fn cancelled(&self) -> bool {
         self.flag.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// 任务失败并写明原因。
+    ///
+    /// 任务一旦建出来就必须有终态：停在 `running` 会让任务中心永远显示
+    /// "进行中"，而实际上没有任何线程会再来推进它（真实 NAS 验证踩到：
+    /// `MT_NO_WORKERS` 禁用了扫描 worker，任务建好后立刻返回 → 永远 running）。
+    pub fn fail(&self, msg: &str) {
+        {
+            let conn = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = conn.execute(
+                "UPDATE job SET status='failed', error=?2, heartbeat_at=unixepoch() WHERE id=?1",
+                params![self.job_id, msg],
+            );
+        }
     }
 
     /// 写一条"当前在做什么"的人话（进度是数字，这条是消息）。

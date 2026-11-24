@@ -129,6 +129,29 @@ export function SettingsLibraryPage() {
     void librariesApi.setLevel(lib.id, v).then(refresh);
   };
 
+  // 排除目录：相对库根的路径，一行一个（也可用逗号分隔）。
+  // 这个设置以前只存不读——扫描时完全不生效，所以这里也标清楚。
+  const [exclText, setExclText] = useState((lib.excludes ?? []).join("\n"));
+  const [exclDirty, setExclDirty] = useState(false);
+  const saveExcludes = async () => {
+    const list = exclText
+      .split(/[\n,]/)
+      .map((x) => x.trim())
+      .filter(Boolean);
+    try {
+      await librariesApi.setExcludes(lib.id, list);
+      setExclDirty(false);
+      setNotice(
+        list.length
+          ? `已排除 ${list.length} 条路径，下次扫描生效`
+          : "已清空排除目录",
+      );
+      refresh();
+    } catch (e) {
+      setNotice(e instanceof ApiError ? `保存失败：HTTP ${e.status}` : "保存失败：后端不可达");
+    }
+  };
+
   return (
     <SettingsShell
       active="library"
@@ -278,6 +301,32 @@ export function SettingsLibraryPage() {
                       ? t("写入（覆盖已有值）", lang)
                       : t("批量写（门槛更松）", lang)}
             </span>
+          </div>
+
+          <div className="section-title" style={{ margin: "20px 0 8px" }}>
+            {t("排除目录", lang)}
+          </div>
+          <div className="lib-row" style={{ display: "block" }}>
+            <div className="lib-row-label" style={{ marginBottom: 6 }}>
+              {t("相对库根的路径，一行一个（下次扫描生效）", lang)}
+            </div>
+            <textarea
+              className="input"
+              rows={3}
+              style={{ width: "100%", resize: "vertical" }}
+              placeholder={"合集/2020\n临时备份"}
+              value={exclText}
+              onChange={(e) => {
+                setExclText(e.target.value);
+                setExclDirty(true);
+              }}
+            />
+            <div style={{ marginTop: 8, display: "flex", gap: 8 }}>
+              <button className="btn btn-primary" disabled={!exclDirty} onClick={() => void saveExcludes()}>
+                {t("保存", lang)}
+              </button>
+              {exclDirty && <span className="lib-row-val">{t("未保存", lang)}</span>}
+            </div>
           </div>
 
           <div className="section-title" style={{ margin: "20px 0 8px" }}>
