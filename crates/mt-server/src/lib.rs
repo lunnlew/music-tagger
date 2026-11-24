@@ -4346,12 +4346,19 @@ async fn api_match(State(st): State<AppState>, Json(req): Json<MatchReq>) -> Res
         if !enabled {
             return api_err(StatusCode::CONFLICT, 2, "MusicBrainz 源已在设置里禁用");
         }
+        // 曲目路径：一次查询不行时，用它从文件名生成别的读法再查
+        let rel = matcher::rel_path_of(&conn, req.track_id);
         match matcher::query_for(&conn, req.track_id) {
-            Ok(q) => q,
+            Ok(q) => (q, rel),
             Err(e) => return api_err(StatusCode::BAD_REQUEST, 2, e),
         }
     };
-    match tokio::task::spawn_blocking(move || matcher::search(&q)).await {
+    let (q, rel) = q;
+    match tokio::task::spawn_blocking(move || {
+        matcher::search_multi(&q, &rel, &|qq| matcher::search(qq))
+    })
+    .await
+    {
         Ok(Ok(cands)) => Json(serde_json::json!({ "candidates": cands })).into_response(),
         Ok(Err(e)) => api_err(StatusCode::BAD_GATEWAY, 1, format!("源请求失败：{e}")),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),

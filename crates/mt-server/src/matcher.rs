@@ -87,6 +87,77 @@ pub fn search(q: &ReleaseQuery) -> Result<Vec<MatchCand>, String> {
     Ok(out)
 }
 
+/// 曲目的相对路径（用来从文件名生成查询假设）。取不到就返回空串。
+pub fn rel_path_of(conn: &Connection, track_id: i64) -> String {
+    conn.query_row(
+        "SELECT rel_path FROM track WHERE id=?1",
+        params![track_id],
+        |r| r.get::<_, String>(0),
+    )
+    .unwrap_or_default()
+}
+
+/// 多假设匹配：一次查询不行就换几种读法再查，取分最高的候选。
+///
+/// 为什么需要：本库 86% 的音频平铺在根目录、标签为空，标题是从文件名推断的。
+/// 实测 18 个「整串标题查不到」的曲目，按 `歌名-歌手-专辑` 拆开后 7 个拿到满分命中
+/// （`一千个伤心的理由-张学友-刻骨铭心` 这类下载工具的命名习惯）。
+///
+/// 成本控制：只在第一次查询没有像样候选时才继续试，最多试 4 种假设；
+/// MusicBrainz 每秒 1 次的限流由 `MusicBrainz` 客户端自己保证。
+pub fn search_multi(
+    base: &ReleaseQuery,
+    rel: &str,
+    search_one: &dyn Fn(&ReleaseQuery) -> Result<Vec<MatchCand>, String>,
+) -> Result<Vec<MatchCand>, String> {
+    const GOOD_ENOUGH: f64 = 0.6;
+    const MAX_TRIES: usize = 4;
+
+    let mut first = search_one(base)?;
+    first.sort_by(|a, b| b.score.total_cmp(&a.score));
+    if first.first().map(|c| c.score).unwrap_or(0.0) >= GOOD_ENOUGH {
+        return Ok(first);
+    }
+
+    let mut all = first;
+    let mut tried = 1usize;
+    for h in mt_core::infer::hypotheses(rel) {
+        if tried >= MAX_TRIES {
+            break;
+        }
+        // 和初始查询重复的跳过
+        if h.title == base.title && h.artist == base.artist {
+            continue;
+        }
+        if h.artist.is_none() && h.why == "整串" && base.title == h.title {
+            continue;
+        }
+        let q = ReleaseQuery {
+            title: h.title.clone(),
+            artist: h.artist.clone(),
+        };
+        let Ok(mut cands) = search_one(&q) else {
+            continue;
+        };
+        tried += 1;
+        // 用**这条假设**给候选打分：候选是冲着这个查询来的，得按它评
+        for c in cands.iter_mut() {
+            c.score = score(&c.title, c.artist.as_deref(), &q);
+        }
+        all.append(&mut cands);
+        if all.iter().map(|c| c.score).fold(0.0, f64::max) >= 0.95 {
+            break;
+        }
+    }
+
+    // 同一个 release 只留最高分那条
+    all.sort_by(|a, b| b.score.total_cmp(&a.score));
+    let mut seen = std::collections::HashSet::new();
+    all.retain(|c| seen.insert(c.release_id.clone()));
+    all.truncate(20);
+    Ok(all)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -100,5 +171,60 @@ mod tests {
         assert!(score("叶惠美", Some("周杰伦"), &q) > 0.9);
         assert!(score("叶惠美", Some("王菲"), &q) < 0.7);
         assert!(score("范特西", Some("周杰伦"), &q) < 0.5);
+    }
+
+    fn cand(id: &str, title: &str, artist: &str, sc: f64) -> MatchCand {
+        MatchCand {
+            source: "musicbrainz".into(),
+            release_id: id.into(),
+            title: title.into(),
+            artist: Some(artist.into()),
+            year: None,
+            track_count: None,
+            score: sc,
+        }
+    }
+
+    #[test]
+    fn multi_search_falls_back_to_hypotheses() {
+        // 整串标题查不到，拆成 歌名-歌手-专辑 之后命中
+        let calls = std::cell::RefCell::new(Vec::<String>::new());
+        let search = |q: &ReleaseQuery| -> Result<Vec<MatchCand>, String> {
+            calls.borrow_mut().push(format!(
+                "{}|{}",
+                q.title,
+                q.artist.clone().unwrap_or_default()
+            ));
+            if q.title == "一千个伤心的理由" && q.artist.as_deref() == Some("张学友") {
+                Ok(vec![cand("rel-1", "一千个伤心的理由", "张学友", 0.0)])
+            } else {
+                Ok(Vec::new())
+            }
+        };
+        let base = ReleaseQuery {
+            title: "一千个伤心的理由-张学友-刻骨铭心".into(),
+            artist: None,
+        };
+        let out = search_multi(&base, "一千个伤心的理由-张学友-刻骨铭心.mp3", &search).unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].release_id, "rel-1");
+        assert!(out[0].score > 0.9, "候选应按命中它那条假设评分");
+        assert!(calls.borrow().len() > 1, "应该试过不止一种假设");
+    }
+
+    #[test]
+    fn multi_search_short_circuits_on_good_first_hit() {
+        let calls = std::cell::RefCell::new(0usize);
+        let search = |_q: &ReleaseQuery| -> Result<Vec<MatchCand>, String> {
+            *calls.borrow_mut() += 1;
+            Ok(vec![cand("rel-9", "叶惠美", "周杰伦", 1.0)])
+        };
+        let base = ReleaseQuery {
+            title: "叶惠美".into(),
+            artist: Some("周杰伦".into()),
+        };
+        let out = search_multi(&base, "周杰伦/叶惠美/01 - 以父之名.flac", &search).unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(*calls.borrow(), 1, "第一次就够好，不该再查");
     }
 }

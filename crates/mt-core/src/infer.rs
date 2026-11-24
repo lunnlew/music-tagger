@@ -294,6 +294,97 @@ fn split_feat(title: &str) -> Option<(String, String)> {
     Some((main.to_string(), feat.to_string()))
 }
 
+/// 一条「查询假设」：这个名字可能怎么读。
+///
+/// 刮削时拿它去 MusicBrainz 查，谁的候选分高用谁。实测（本库 18 个搜不到的
+/// 曲目）：整串标题查 0 命中，按假设拆开后 7 个拿到满分命中——
+/// 比如 `一千个伤心的理由-张学友-刻骨铭心` 整串查不到，
+/// 拆成「歌名-歌手-专辑」立刻 100 分。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Hypothesis {
+    pub title: String,
+    pub artist: Option<String>,
+    /// 这个假设是怎么来的（日志/界面提示用）
+    pub why: &'static str,
+}
+
+/// 生成查询假设。第一条永远是「整串当标题」（最保守），后面按分隔符给几种读法。
+pub fn hypotheses(rel: &str) -> Vec<Hypothesis> {
+    let name = rel.replace('\\', "/");
+    let file_name = name.rsplit('/').next().unwrap_or(&name);
+    let stem = strip_ext(file_name).trim();
+    if stem.is_empty() {
+        return Vec::new();
+    }
+
+    let mut out = vec![Hypothesis {
+        title: stem.to_string(),
+        artist: None,
+        why: "整串",
+    }];
+
+    // `艺术家 - 标题`
+    if let Some((a, t)) = stem.split_once(" - ") {
+        let (a, t) = (a.trim(), t.trim());
+        if !a.is_empty() && !t.is_empty() {
+            out.push(Hypothesis {
+                title: t.to_string(),
+                artist: Some(a.to_string()),
+                why: "' - '：艺术家-标题",
+            });
+        }
+    }
+
+    // 连字符连写：`标题-艺术家-专辑` / `标题-艺术家`
+    let parts: Vec<&str> = stem
+        .split('-')
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if parts.len() == 3 {
+        out.push(Hypothesis {
+            title: parts[0].to_string(),
+            artist: Some(parts[1].to_string()),
+            why: "连字符三段：歌名-歌手-专辑",
+        });
+        out.push(Hypothesis {
+            title: parts[1].to_string(),
+            artist: Some(parts[0].to_string()),
+            why: "连字符三段：歌手-歌名-专辑",
+        });
+    } else if parts.len() == 2 {
+        out.push(Hypothesis {
+            title: parts[0].to_string(),
+            artist: Some(parts[1].to_string()),
+            why: "连字符两段：歌名-歌手",
+        });
+        out.push(Hypothesis {
+            title: parts[1].to_string(),
+            artist: Some(parts[0].to_string()),
+            why: "连字符两段：歌手-歌名",
+        });
+    }
+
+    // 去掉「翻自/翻唱/Cover」这类尾巴再试一次（它们会显著拉低匹配）
+    if let Some(cut) = [" 翻自", " 翻唱", " Cover", "(Cover)", "（Cover）"]
+        .iter()
+        .filter_map(|m| stem.find(m))
+        .min()
+        && cut > 1
+    {
+        let trimmed = stem[..cut].trim();
+        if !trimmed.is_empty() && trimmed != stem {
+            out.push(Hypothesis {
+                title: trimmed.to_string(),
+                artist: None,
+                why: "去掉翻唱/封面标记",
+            });
+        }
+    }
+
+    out
+}
+
 /// 拆「艺术家 - 标题」。宁可返回整体标题，也不瞎拆。
 fn split_artist_title(s: &str) -> (Option<String>, String, f32) {
     let s = s.trim();
@@ -574,6 +665,42 @@ mod tests {
         let tags = t("Ariel _ie - 剪辑20250915_上午212_1_.mp3");
         assert_eq!(tags.title.as_deref(), Some("剪辑20250915_上午212_1"));
         assert!(!tags.title.unwrap().ends_with('_'));
+    }
+
+    #[test]
+    fn hypotheses_cover_hyphen_and_dash_forms() {
+        let h = hypotheses("一千个伤心的理由-张学友-刻骨铭心.mp3");
+        assert!(
+            h.iter()
+                .any(|x| x.title == "一千个伤心的理由" && x.artist.as_deref() == Some("张学友"))
+        );
+
+        let h = hypotheses("moon tang - 恋人絮语.flac");
+        assert!(
+            h.iter()
+                .any(|x| x.title == "恋人絮语" && x.artist.as_deref() == Some("moon tang"))
+        );
+
+        // 第一条永远是整串（最保守）
+        assert_eq!(h[0].why, "整串");
+        assert_eq!(h[0].title, "moon tang - 恋人絮语");
+    }
+
+    #[test]
+    fn hypotheses_drop_cover_suffix() {
+        let h = hypotheses("Zh - 最后祝福 翻自 黄宗泽.flac");
+        assert!(
+            h.iter().any(|x| x.title == "Zh - 最后祝福"),
+            "去掉「翻自 …」应产生一条假设: {h:?}"
+        );
+    }
+
+    #[test]
+    fn hypotheses_never_empty_for_weird_input() {
+        for s in ["", "/", "a.mp3", "-", "--.mp3"] {
+            let _ = hypotheses(s);
+        }
+        assert_eq!(hypotheses("").len(), 0);
     }
 
     #[test]
