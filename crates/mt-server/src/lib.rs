@@ -2233,6 +2233,8 @@ async fn api_scrape_propose(State(st): State<AppState>, Json(req): Json<ProposeR
     let force = req.force;
     let out = tokio::task::spawn_blocking(move || {
         let conn = mt_db::open_migrated(&db_path).map_err(|e| format!("打开数据库失败：{e}"))?;
+        // 启动即加载界面里保存的每源代理配置（界面优先，环境变量兜底）
+        sources::apply_proxy(&sources::load(&conn));
         let (ok, score, props, reason) = propose_one(&conn, track_id, min_score, force)?;
         // 人工重查的结果也要落库：否则界面上还是旧状态（noop/failed），
         // 用户"点了重查、什么都没变"，也无法在筛选里看到新结果。
@@ -4120,6 +4122,8 @@ async fn api_sources_get(State(st): State<AppState>) -> Response {
 
 async fn api_sources_put(State(st): State<AppState>, Json(req): Json<SourcesPutReq>) -> Response {
     let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+        // 保存后立刻生效：新配置注入运行时，下一次请求就用新代理
+        sources::apply_proxy(&req.sources);
     match sources::save(&conn, &req.sources) {
         Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),

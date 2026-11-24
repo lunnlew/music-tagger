@@ -3,7 +3,8 @@
 //! 需求：不同源可能要走不同的出口——MusicBrainz 直连更稳、QQ/网易云需要代理，
 //! Deezer 在部分地区不通。所以代理是**每个源独立**的开关，而不是全局一刀切。
 //!
-//! 规则（env 优先，便于部署时不改库）：
+//! 优先级：**界面配置 > 环境变量 > 默认直连**。
+//! - 界面配置：存 `preference` 表（`/api/sources` 的 `proxy` 字段），改完立刻生效
 //! - `MT_PROXY_<SOURCE>`：该源专用，如 `MT_PROXY_QQ=http://127.0.0.1:7890`
 //! - `MT_PROXY`：未单独配置时的默认值
 //! - 取值为 `direct` / `off` / `none` / 空 → 明确不走代理（覆盖默认值）
@@ -50,12 +51,43 @@ pub fn resolve(per_source: Option<&str>, global: Option<&str>) -> ProxyChoice {
     }
 }
 
-/// 该源的实际配置（读环境变量）。
+/// 界面里配置的每源代理（存 preference，启动/保存时注入）。
+/// 环境变量优先级更高：运维要能临时压过界面设置。
+static OVERRIDES: std::sync::OnceLock<std::sync::RwLock<std::collections::HashMap<String, String>>> =
+    std::sync::OnceLock::new();
+
+fn overrides() -> &'static std::sync::RwLock<std::collections::HashMap<String, String>> {
+    OVERRIDES.get_or_init(|| std::sync::RwLock::new(std::collections::HashMap::new()))
+}
+
+/// 用数据库里的配置替换当前 overrides（值为 `direct` 表示该源直连）。
+pub fn set_overrides(map: std::collections::HashMap<String, String>) {
+    if let Ok(mut w) = overrides().write() {
+        *w = map;
+    }
+}
+
+/// 界面配置里该源的取值。
+pub fn stored_for(name: &str) -> Option<String> {
+    overrides().read().ok().and_then(|m| m.get(name).cloned())
+}
+
+/// 该源的实际配置：**界面配置 > 环境变量 > 默认直连**。
+///
+/// 界面优先是因为它就在用户眼前、改完立刻生效；环境变量作为部署期兜底，
+/// 没有界面配置（或换机器部署）时才起作用。
 pub fn for_source(name: &str) -> ProxyChoice {
+    if let Some(v) = stored_for(name) {
+        return resolve(Some(&v), None);
+    }
     let key = format!("MT_PROXY_{}", name.to_ascii_uppercase().replace(['-', '.'], "_"));
-    let per = std::env::var(&key).ok();
+    if let Ok(v) = std::env::var(&key)
+        && !v.trim().is_empty()
+    {
+        return resolve(Some(&v), None);
+    }
     let global = std::env::var("MT_PROXY").ok();
-    resolve(per.as_deref(), global.as_deref())
+    resolve(None, global.as_deref())
 }
 
 #[cfg(test)]
