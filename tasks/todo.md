@@ -474,6 +474,19 @@
   - 验收：`GET /api/tracks/{id}/ops` 返回操作记录；曲目页侧栏显示「最近被跳过」
   - **证据**：接口返回 `{"op":"write_skipped","detail":{"reason":"locked:field"}}`；
     浏览器确认侧栏区块出现
+- [x] T84 修：写流派从未成功过（apply 与读侧的 genre/genres 不一致）
+  - 现象：写 genre 后写后回读校验必然失败，自动补流派 100% 不落盘
+  - 根因：`apply` 只更新 `genre`，读侧把 GENRE 帧按 `/` 拆成
+    `genre`（首段）+ `genres`（全部），不变量 `apply == read` 断裂
+  - **证据（2026-11-24）**：mt-core 不变量测试（单/多风格/清空）通过；
+    mt-server 端到端 `policy_write_fills_empty_genre` 通过；
+    容器实测 Policy 写空流派 → written
+  - 文件：`crates/mt-core/src/diff.rs`、`crates/mt-server/src/patches.rs`
+- [x] T85 字段来源改为悬停显示（不占横向空间）
+  - 行内不再出现「源：手动 100%」；悬停字段标签看完整来源
+  - 机器来源的标签加点状下划线，手动字段不加装饰
+  - **证据**：浏览器实测 6/6（无行内来源文字、title 带来源、下划线生效、
+    仅 1/9 字段有标记）
 - [ ] T74 锁列表（抽屉）+ 按库筛选 + 释放（字段锁也应在列表里可筛）
   - 文件：`web/src/features/library/` 或新增抽屉组件
 
