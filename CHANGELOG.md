@@ -2,6 +2,23 @@
 
 ## 未发布
 
+### 指纹：只拷需要的字节 + AcoustID 已有专辑就不查 MusicBrainz
+
+按机制确认后改的两处（不是试出来的）：
+
+- **Chromaprint 只吃「已解码的原始音频」**（fpcalc 用 FFmpeg 解码，取开头 120 秒）。
+  实测 25.7 MB 的 flac 拷 16 / 20 / 24 MB 与整份算出的指纹**逐位相同**，
+  多余字节纯属白传。现在按「(120+15) 秒 ÷ 总时长 × 1.15」估算拷贝量，最少 6 MB，
+  失败自动退回整份。容器有例外：MP4/M4A 的 `moov` 可能在**尾部**（ffmpeg 默认
+  `mdat` 在前），实测 88.9 MB 的 `泼天富贵 - 郭德纲.m4a` moov 在偏移 92,119,738，
+  截断后 fpcalc 直接「Invalid data」——现在先扫前 1 MB 找 `moov`，找不到就不截断。
+- **AcoustID 的响应本来就带 releasegroup**，以前解析时丢掉，然后每首再去
+  MusicBrainz 查专辑；而 MB 是 **1 请求/秒**的硬限流，7 万首 = 19.7 小时。
+  现在直接用 releasegroup 的专辑/首发年份，只有 AcoustID 没给专辑时才回退查 MB。
+
+实测：4 个文件（含 88.9 MB 的 m4a）全部算出 chromaprint；`一千个伤心的理由`
+AcoustID 直接给出专辑「永遠的歌神 50首金曲」。
+
 ### 识别：MusicBrainz 不可用时，「匹配」按钮改走网易云
 
 之前 `/api/match` 只查 MusicBrainz。它整站 503 或连不上时，按钮直接返回 502，
