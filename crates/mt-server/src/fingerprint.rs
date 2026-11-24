@@ -159,14 +159,123 @@ pub fn fpcalc_bin() -> String {
 ///
 /// 原来要想两样东西：`-raw -json` 取整数指纹和时长、再来一次 `-json` 取压缩指纹——
 /// 两次都会把整个文件读一遍。SMB 上这就是双倍 I/O，7 万首要跑几十小时。
-fn chromaprint_once(path: &Path) -> Option<(String, u32)> {
+fn chromaprint_once(path: &Path, duration_sec: Option<u32>) -> Option<(String, u32)> {
     // SMB 上直接让 fpcalc 读原文件要 2.5 秒（它按自己的方式随机读）；
     // 先顺序拷到本地临时盘（1.3 秒）再算（0.14 秒）反而快一倍。
+    //
+    // 而且**不必拷整份**：fpcalc 只用开头 120 秒的音频。实测 25.7 MB 的 flac，
+    // 拷 100% / 78% / 62% 算出来的指纹完全一致（长度、时长、AcoustID 命中都相同）。
+    // 截断点太高会切坏容器（47% 时 fpcalc 报 invalid data），所以这里按
+    // 「120 秒占全曲的比例 + 余量」估算，失败再整份重试。
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("bin");
+    let full = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+
+    // 先试截断版，失败再整份
+    let mut sizes: Vec<u64> = Vec::new();
+    // 容器允许从头顺序解码时才截断。MP4/M4A 的索引（moov）可能在文件**尾部**
+    // ——实测 88.9MB 的 `泼天富贵 - 郭德纲.m4a`，moov 在偏移 92,119,738，
+    // 截断后 fpcalc 直接「Invalid data found」。这类文件必须先看 moov 在哪。
+    if container_streams_from_head(path, full)
+        && let Some(n) = head_bytes_for_fpclac(path, full, duration_sec)
+        && n < full
+    {
+        sizes.push(n);
+    }
+    sizes.push(full);
+
+    for size in sizes {
+        if let Some(r) = run_fpcalc(path, ext, size) {
+            return Some(r);
+        }
+    }
+    None
+}
+
+/// 这个容器能不能「只给前半段就解码」。
+///
+/// 大多数格式可以：mp3/flac/wav/ogg/ape/asf 都是从头往后顺序解码的流。
+/// MP4 系（m4a/mp4/m4b/mov）例外——它的索引 `moov` 可能被放在**文件尾部**
+/// （ffmpeg 的默认写出顺序就是 mdat 在前、moov 在后；只有 faststart 过才会前移）。
+/// 索引在尾部的文件被截断后连打开都失败，所以这里先看一眼前 1 MB 里有没有 `moov`：
+/// 有就认为可以截断，没有就老老实实拷整份。
+fn container_streams_from_head(path: &Path, size: u64) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !matches!(ext.as_str(), "m4a" | "mp4" | "m4b" | "mov") {
+        return true;
+    }
+    const PROBE: u64 = 1024 * 1024;
+    let n = size.min(PROBE);
+    if size <= PROBE {
+        return true; // 整个文件还不到 1 MB，截不截断都无所谓
+    }
+    use std::io::Read;
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut buf = vec![0u8; n as usize];
+    if f.read_exact(&mut buf).is_err() {
+        return false;
+    }
+    moov_in_head(&buf)
+}
+
+/// 前若干字节里找 `moov` 盒子。
+fn moov_in_head(bytes: &[u8]) -> bool {
+    bytes.windows(4).any(|w| w == b"moov")
+}
+
+/// 估算「前 120 秒音频」大约占多少字节（含余量），并夹到安全区间。
+///
+/// 时长取不到就没法估，返回 None（走整份拷贝）。
+fn head_bytes_for_fpclac(path: &Path, size: u64, duration_sec: Option<u32>) -> Option<u64> {
+    const FPCALC_SECONDS: u64 = 120;
+    // 有总时长就按比例算（最准）：120 秒 + 15 秒余量，再留 15% 波动。
+    // 实测 251 秒 / 25.7 MB 的 flac 估出 15.9 MB，正好是「指纹与整份一致」的最小安全点
+    // （12 MB 时 fpcalc 报 invalid data，16 MB 时正常）。
+    if let Some(d) = duration_sec
+        .map(u64::from)
+        .filter(|d| *d > FPCALC_SECONDS + 15)
+    {
+        let ratio = (FPCALC_SECONDS + 15) as f64 / d as f64;
+        let need = (size as f64 * ratio * 1.15) as u64;
+        let need = need.max(6 * 1024 * 1024);
+        return Some(need.min(size));
+    }
+
+    // 没有时长信息：按扩展名的典型码率兜底
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    // 典型码率（kbps）：flac 实测约 1000（25.7MB/251s），mp3 按 320 封顶
+    let kbps: u64 = match ext.as_str() {
+        "flac" => 1100,
+        "wav" => 1411,
+        "ape" => 1100,
+        "wv" => 1100,
+        "mp3" => 320,
+        "m4a" | "aac" => 320,
+        "wma" => 320,
+        "ogg" | "opus" => 160,
+        _ => 320,
+    };
+    // 120 秒的字节数 + 30% 余量（容器头、可变码率波动）
+    let need = kbps * 1000 / 8 * FPCALC_SECONDS * 130 / 100;
+    let need = need.max(6 * 1024 * 1024);
+    Some(need.min(size))
+}
+
+/// 把前 `size` 字节拷到临时盘再跑 fpcalc；返回 (指纹, 时长秒)。
+fn run_fpcalc(path: &Path, ext: &str, size: u64) -> Option<(String, u32)> {
     let tmp = {
         use std::sync::atomic::{AtomicU64, Ordering};
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let n = SEQ.fetch_add(1, Ordering::Relaxed);
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("bin");
         std::env::temp_dir().join(format!(
             "mt-fp-{}-{}-{}.{}",
             std::process::id(),
@@ -178,11 +287,43 @@ fn chromaprint_once(path: &Path) -> Option<(String, u32)> {
             ext
         ))
     };
-    let source: &Path = if std::fs::copy(path, &tmp).is_ok() {
-        &tmp
-    } else {
-        path
+
+    // 只拷贝前 size 字节（size 可能等于整份）
+    let copied = {
+        use std::io::{Read, Write};
+        let src = std::fs::File::open(path);
+        match src {
+            Ok(mut src) => match std::fs::File::create(&tmp) {
+                Ok(mut dst) => {
+                    let mut buf = vec![0u8; 1 << 20];
+                    let mut left = size;
+                    let mut ok = true;
+                    while left > 0 {
+                        let want = (buf.len() as u64).min(left) as usize;
+                        match src.read(&mut buf[..want]) {
+                            Ok(0) => break,
+                            Ok(n) => {
+                                left -= n as u64;
+                                if dst.write_all(&buf[..n]).is_err() {
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                            Err(_) => {
+                                ok = false;
+                                break;
+                            }
+                        }
+                    }
+                    ok
+                }
+                Err(_) => false,
+            },
+            Err(_) => false,
+        }
     };
+    let source: &Path = if copied { &tmp } else { path };
+
     let out = std::process::Command::new(fpcalc_bin())
         .arg("-json")
         .arg(source)
@@ -272,6 +413,19 @@ fn cp_distance(a: &str, b: &str) -> Option<f32> {
     Some(bits as f32 / (n as f32 * 32.0))
 }
 
+/// 曲目已入库的时长（秒）。用来估算「前 120 秒」占多少字节，
+/// 从而少拷一截文件——fpcalc 只用得到开头那段。
+fn track_duration(conn: &Connection, id: i64) -> Option<u32> {
+    conn.query_row(
+        "SELECT duration_sec FROM track WHERE id = ?1",
+        rusqlite::params![id],
+        |r| r.get::<_, i64>(0),
+    )
+    .ok()
+    .filter(|d| *d > 0)
+    .map(|d| d as u32)
+}
+
 /// 处理单首曲目的指纹（供多线程 worker 使用，每线程独立连接）。
 pub fn run_one(
     conn: &Connection,
@@ -284,7 +438,7 @@ pub fn run_one(
     let t_resolved = std::time::Instant::now();
     let mut compressed: Option<String> = None;
     let (kind, fp, size) = match path.as_deref().filter(|p| p.exists()) {
-        Some(p) => match chromaprint_once(p) {
+        Some(p) => match chromaprint_once(p, track_duration(conn, id)) {
             Some((fp, dur)) => {
                 if dur > 0 {
                     let _ = conn.execute(
@@ -418,7 +572,7 @@ pub fn run_batch(
         let path = track_path(&tx, id, music_dir).map(|(_, p)| p);
         let mut compressed: Option<String> = None;
         let (kind, fp, size) = match path.as_deref().filter(|p| p.exists()) {
-            Some(p) => match chromaprint_once(p) {
+            Some(p) => match chromaprint_once(p, track_duration(&tx, id)) {
                 Some((fp, dur)) => {
                     // AcoustID 需要时长参与匹配；duration=0 会导致一直"没有匹配结果"
                     if dur > 0 {
@@ -541,6 +695,27 @@ mod tests {
         assert_eq!(st.pending, 0);
         drop(conn);
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn moov_detection() {
+        // iTunes 写出的 m4a：ftyp + moov 在头部
+        let mut head = Vec::new();
+        head.extend_from_slice(&32u32.to_be_bytes());
+        head.extend_from_slice(b"ftypM4A ");
+        head.extend_from_slice(&[0u8; 24]);
+        head.extend_from_slice(&8u32.to_be_bytes());
+        head.extend_from_slice(b"moov");
+        assert!(moov_in_head(&head), "头部有 moov 应判定为可截断");
+
+        // ffmpeg 默认写出顺序：mdat 先，moov 在尾部
+        let mut tail_moov = Vec::new();
+        tail_moov.extend_from_slice(&32u32.to_be_bytes());
+        tail_moov.extend_from_slice(b"ftypisom");
+        tail_moov.extend_from_slice(&[0u8; 24]);
+        tail_moov.extend_from_slice(&8u32.to_be_bytes());
+        tail_moov.extend_from_slice(b"mdat");
+        assert!(!moov_in_head(&tail_moov), "moov 不在头部时应判定为不可截断");
     }
 
     #[test]

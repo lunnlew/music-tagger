@@ -2147,7 +2147,27 @@ fn propose_one_core(
             Some("MusicBrainz 没有对应录音（已匹配 AcoustID）".into()),
         ));
     };
-    let mb = musicbrainz::recording(conn, &recording_id)?;
+    // AcoustID 的响应里已经带了 releasegroup（专辑 + 首次发行年份），
+    // 有就不用再查 MusicBrainz —— MB 是 1 请求/秒的硬限流，7 万首要 19.7 小时，
+    // 而这里省下来的每一首都等于白赚。只有 AcoustID 没给专辑时才回退查 MB。
+    let mb = if hit.album.is_some() {
+        None
+    } else {
+        match musicbrainz::recording(conn, &recording_id) {
+            Ok(m) => Some(m),
+            Err(e) => {
+                tracing::debug!(track_id, error = %e, "按需查 MusicBrainz 失败，改用 AcoustID 已有字段");
+                None
+            }
+        }
+    };
+    let mb = mb.unwrap_or_else(|| musicbrainz::MbRecording {
+        recording_id: recording_id.clone(),
+        title: hit.title.clone(),
+        artist: hit.artist.clone(),
+        album: hit.album.clone(),
+        year: hit.year,
+    });
     let (title, artist, album, year): (
         Option<String>,
         Option<String>,
@@ -4355,7 +4375,21 @@ async fn api_match(State(st): State<AppState>, Json(req): Json<MatchReq>) -> Res
         }
     };
     let (q, rel, title, artist) = q;
+    let db_path = st.db_path.clone();
+    let track_id = req.track_id;
     match tokio::task::spawn_blocking(move || {
+        // 0) 指纹：按声音认歌，最准。独立连接（AcoustID 可能走网络几秒，
+        //    不能占着全局那把锁）。
+        let fp = mt_db::open(&db_path)
+            .ok()
+            .and_then(|c| matcher::fingerprint_cand(&c, track_id));
+        if let Some(ref c) = fp
+            && c.score >= 0.9
+        {
+            // 已经 0.9 以上，没必要再花 8 秒问文本源
+            return Ok(vec![c.clone()]);
+        }
+
         // MusicBrainz 已知繁忙/不可达时直接走文本源：否则光等它超时就要 35 秒以上，
         // 而网易云 150ms 就能给出结果。
         let mb_busy = crate::musicbrainz::busy_remaining().is_some();
@@ -4386,8 +4420,8 @@ async fn api_match(State(st): State<AppState>, Json(req): Json<MatchReq>) -> Res
             }
         };
         let good = |c: &[matcher::MatchCand]| c.first().map(|x| x.score).unwrap_or(0.0) >= 0.6;
-        match mb {
-            Ok(c) if good(&c) => Ok(c),
+        let mut merged = match mb {
+            Ok(c) if good(&c) => c,
             // MusicBrainz 连不上，或它没有像样候选 → 用免 key 的中文源兜底。
             // MB 整站 503 是常态，这条兜底决定「匹配」按钮还能不能用。
             other => {
@@ -4396,15 +4430,20 @@ async fn api_match(State(st): State<AppState>, Json(req): Json<MatchReq>) -> Res
                     .as_deref()
                     .map(|t| matcher::search_text(t, artist.as_deref()))
                     .unwrap_or_default();
-                if text.is_empty() {
+                if text.is_empty() && fp.is_none() {
                     return other;
                 }
                 cands.extend(text);
-                cands.sort_by(|a, b| b.score.total_cmp(&a.score));
-                cands.truncate(20);
-                Ok(cands)
+                cands
             }
+        };
+        // 指纹候选放最前（分数也是最高的那档）
+        if let Some(c) = fp {
+            merged.push(c);
         }
+        merged.sort_by(|a, b| b.score.total_cmp(&a.score));
+        merged.truncate(20);
+        Ok(merged)
     })
     .await
     {

@@ -12,6 +12,9 @@ pub struct MatchCand {
     pub release_id: String,
     pub title: String,
     pub artist: Option<String>,
+    /// 专辑（只有指纹/MusicBrainz 那条链路拿得到，文本源没有）
+    #[serde(default)]
+    pub album: Option<String>,
     pub year: Option<i32>,
     pub track_count: Option<u32>,
     pub score: f64,
@@ -79,6 +82,7 @@ pub fn search(q: &ReleaseQuery) -> Result<Vec<MatchCand>, String> {
             release_id: c.release_id,
             title: c.title,
             artist: c.artist,
+            album: None,
             year: c.year,
             track_count: c.track_count,
         })
@@ -105,6 +109,53 @@ pub fn tag_of(conn: &Connection, track_id: i64) -> (Option<String>, Option<Strin
         |r| Ok((r.get(0)?, r.get(1)?)),
     )
     .unwrap_or((None, None))
+}
+
+/// 指纹候选：**按声音认歌**，是整条链路里最准的一层。
+///
+/// 实测（真实曲目、已配 AcoustID key）：两首分别拿到 0.98 / 0.99 分，
+/// 而且文件名怎么写都不影响——「一千个伤心的理由-张学友-刻骨铭心.mp3」
+/// 这种整串文件名，文本搜索一条都查不到，指纹直接认出「一千個傷心的理由 / 張學友」。
+///
+/// 有 `recording_id` 时再用 MusicBrainz 补专辑/年份（AcoustID 只给标题和艺术家，
+/// 且常是繁体）。MB 不可达就退回 AcoustID 自己给的那两个字段。
+pub fn fingerprint_cand(conn: &Connection, track_id: i64) -> Option<MatchCand> {
+    let hit = crate::acoustid::lookup(conn, track_id, false).ok()?;
+    if hit.score < 0.5 {
+        return None;
+    }
+    let mut title = hit.title.clone().unwrap_or_default();
+    let mut artist = hit.artist.clone();
+    let mut album = hit.album.clone();
+    let mut year = hit.year;
+
+    // AcoustID 已经给了专辑就不查 MusicBrainz（MB 1 请求/秒，一次几秒）。
+    // 它没给时才回退查一次，补专辑/年份。
+    if album.is_none()
+        && let Some(rid) = hit.recording_id.as_deref()
+        && let Ok(mb) = crate::musicbrainz::recording(conn, rid)
+    {
+        if let Some(t) = mb.title.clone().filter(|t| !t.trim().is_empty()) {
+            title = t;
+        }
+        artist = mb.artist.clone().or(artist);
+        album = mb.album.clone();
+        year = mb.year;
+    }
+    if title.trim().is_empty() {
+        return None;
+    }
+
+    Some(MatchCand {
+        source: "acoustid".into(),
+        release_id: hit.recording_id.unwrap_or_default(),
+        title,
+        artist,
+        album,
+        year,
+        track_count: None,
+        score: hit.score,
+    })
 }
 
 /// 文本源兜底候选：MusicBrainz 连不上或没结果时，用**免 key** 的中文源。
@@ -140,6 +191,7 @@ pub fn search_text(title: &str, artist: Option<&str>) -> Vec<MatchCand> {
                 release_id: h.song_id.unwrap_or_default(),
                 title: h.title.clone(),
                 artist: Some(artist_joined.clone()),
+                album: h.album.clone(),
                 year: None,
                 track_count: None,
                 score: score(&h.title, Some(&artist_joined), &q),
@@ -159,6 +211,7 @@ pub fn search_text(title: &str, artist: Option<&str>) -> Vec<MatchCand> {
                 release_id: String::new(),
                 title: h.title.clone(),
                 artist: Some(artist_joined.clone()),
+                album: h.album.clone(),
                 year: h.year,
                 track_count: None,
                 score: score(&h.title, Some(&artist_joined), &q),
@@ -263,6 +316,7 @@ mod tests {
             release_id: id.into(),
             title: title.into(),
             artist: Some(artist.into()),
+            album: None,
             year: None,
             track_count: None,
             score: sc,

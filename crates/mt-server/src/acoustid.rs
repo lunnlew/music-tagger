@@ -24,6 +24,12 @@ pub struct LookupResult {
     pub recording_id: Option<String>,
     pub title: Option<String>,
     pub artist: Option<String>,
+    /// 专辑（来自 releasegroups，无需再查 MusicBrainz）
+    #[serde(default)]
+    pub album: Option<String>,
+    /// 首次发行年份
+    #[serde(default)]
+    pub year: Option<i32>,
 }
 
 fn get_pref(conn: &Connection, key: &str) -> Option<String> {
@@ -547,6 +553,13 @@ fn parse_response(body: &str) -> Result<LookupResult, String> {
         .get("recordings")
         .and_then(|r| r.as_array())
         .and_then(|a| a.first());
+    // 专辑/年份就在这里：请求里带了 `meta=releasegroups`，AcoustID 已经返回了，
+    // 以前解析时丢掉，然后每首再去 MusicBrainz 查一次——而 MB 是 1 请求/秒的硬限流，
+    // 7 万首就是 19.7 小时。这里直接用，能省掉几乎全部 MB 调用。
+    let releasegroup = recording
+        .and_then(|r| r.get("releasegroups"))
+        .and_then(|a| a.as_array())
+        .and_then(|a| a.first());
     let res = LookupResult {
         acoustid_id: first
             .get("id")
@@ -569,6 +582,17 @@ fn parse_response(body: &str) -> Result<LookupResult, String> {
             .and_then(|a| a.get("name"))
             .and_then(|x| x.as_str())
             .map(|s| s.to_string()),
+        album: releasegroup
+            .and_then(|g| g.get("title"))
+            .and_then(|x| x.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
+        year: releasegroup
+            .and_then(|g| g.get("first-release-date"))
+            .and_then(|x| x.as_str())
+            .and_then(|s| s.get(..4))
+            .and_then(|y| y.parse::<i32>().ok())
+            .filter(|y| (1900..2100).contains(y)),
     };
     if res.acoustid_id.is_empty() {
         return Err("AcoustID 返回了空结果".into());
