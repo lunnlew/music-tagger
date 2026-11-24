@@ -68,6 +68,7 @@ export function Sidebar({
   pendingSuggestions,
   noMatchCount,
   noCoverCount,
+  lockedCount,
   recentActive,
 }: {
   stats?: LibraryStats;
@@ -77,6 +78,7 @@ export function Sidebar({
   pendingSuggestions?: number;
   noMatchCount?: number;
   noCoverCount?: number;
+  lockedCount?: number;
   recentActive?: boolean;
 }) {
   const { current, switchTo, libraries } = useLibrary();
@@ -122,10 +124,9 @@ export function Sidebar({
           onClick={() => onFilter?.("suggested")}
         />
         <NavItem
-          warn
-          icon={<><path d="M8 3v6M16 3v6M5 9h14l-1.2 9.6A2 2 0 0 1 15.8 21H8.2a2 2 0 0 1-2-1.4Z" /></>}
-          label={t("冲突", lang)}
-          count="—"
+          icon={<><rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></>}
+          label={t("已锁定", lang)}
+          count={lockedCount !== undefined ? lockedCount.toLocaleString() : "—"}
           active={activeFilter === "locked"}
           onClick={() => onFilter?.("locked")}
         />

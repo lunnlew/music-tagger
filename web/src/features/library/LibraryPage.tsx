@@ -531,6 +531,7 @@ export function LibraryPage() {
           pendingSuggestions={pendingSuggestions}
           noMatchCount={noMatchCount}
           noCoverCount={countsQ.data?.no_cover ?? 0}
+          lockedCount={countsQ.data?.locked ?? 0}
           recentActive={sortKey === "added" && sortDir === "desc" && filter === "all"}
           activeFilter={filter}
           onFilter={(f) => {
