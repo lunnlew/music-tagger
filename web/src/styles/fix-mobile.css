@@ -283,7 +283,8 @@
 .checkbox-btn {
   display: inline-flex; align-items: center; justify-content: center;
   padding: 0; border: 0; background: none; cursor: pointer;
-  min-width: 20px; min-height: 20px;
+  /* 命中区至少 24x24（可点性下限），视觉尺寸仍由内部图标决定 */
+  min-width: 24px; min-height: 24px;
 }
 .batch-bar {
   display: flex; align-items: center; gap: 6px; flex-wrap: wrap;

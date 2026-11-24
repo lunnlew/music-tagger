@@ -488,7 +488,8 @@ aside.panel > div:first-child { flex-wrap: wrap; }
 /* 音橱 · 表头排序 */
 .th-sort {
   display: inline-flex; align-items: center; gap: 3px;
-  padding: 0; border: 0; background: none;
+  /* 纵向 padding 把命中区撑到 24px（可点性下限），视觉上表头高度基本不变 */
+  padding: 4px 0; margin: -4px 0; border: 0; background: none;
   font: inherit; font-size: inherit; color: inherit;
   cursor: pointer; white-space: nowrap;
 }
