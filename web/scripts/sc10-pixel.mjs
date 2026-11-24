@@ -2,7 +2,7 @@
 // 用 pngjs 解码后逐像素比，阈值 24（每通道）以忽略抗锯齿差异。
 import { chromium } from "playwright";
 import { PNG } from "pngjs";
-import { readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 
 const B = process.env.MT_BASE || "http://127.0.0.1:8093";
 const SIZE = { width: 1440, height: 900 };
@@ -47,6 +47,12 @@ function diffPct(a, b) {
     if (d > THRESHOLD * 3) bad++;
   }
   return { pct: Math.round((bad / total) * 1000) / 10 };
+}
+
+// 设计稿只在开发机本地（.gitignore 里有 /design/），不在就跳过
+if (!existsSync("../design")) {
+  console.log("design/ 不在本地，跳过像素比对；见 docs/design/RETIRED.md");
+  process.exit(0);
 }
 
 const browser = await chromium.launch({ headless: true });

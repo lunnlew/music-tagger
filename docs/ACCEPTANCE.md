@@ -13,7 +13,7 @@
 | SC7 | golden auto precision ≥99% / album exact ≥95% | `cargo run -p mt-eval -- gate`（阈值 auto recall ≥0.95，0 歧义误判） | ✔ total 21 / train 14 / recall 1.000 / 0 失败（含 6 条歧义边界） | `tasks/evidence/t43-golden-report.json` |
 | SC8 | 容器可拉起、healthcheck 通过、只读挂载自动降级 | `docker compose up -d`：healthcheck 用 `mt-server --probe`；`:ro` 挂载触发自动只读 | ✔ compose healthy、healthz `{"ok":true,"version":"0.2.0","read_only":true}`、日志确认自动降级 | `tasks/evidence/sc8-compose.json` |
 | SC9 | 桌面三端窗口可启动、托盘/单实例正常 | 按 `docs/SC9-DESKTOP.md` 三端各做一遍；编译链容器已验 | 编译 ✔（release + clippy，含托盘与单实例插件）；⏳ 窗口/托盘点击需真实桌面 | `docs/SC9-DESKTOP.md` |
-| SC10 | **已重定义（2026-11-24）**：21 条路由全部可达、0 控制台错误、两尺寸下无布局硬伤、无交互死链 | `web/scripts/sc1-routes-bench.mjs`（路由冒烟）、`sc10-inline-routes.mjs`（死链）、`check_design`（布局） | 路由 21/21 返回 200、0 控制台错误；死链 0（3 处已改为曲库内筛选）；布局缺陷从 35 项降到 11 项（其余为裁切/省略号造成的测量假阳性，见下） | `design/RETIRED.md`、本节「2026-11-24 复核记录」 |
+| SC10 | **已重定义（2026-11-24）**：21 条路由全部可达、0 控制台错误、两尺寸下无布局硬伤、无交互死链 | `web/scripts/sc1-routes-bench.mjs`（路由冒烟）、`sc10-inline-routes.mjs`（死链）、`check_design`（布局） | 路由 21/21 返回 200、0 控制台错误；死链 0（3 处已改为曲库内筛选）；布局缺陷从 35 项降到 11 项（其余为裁切/省略号造成的测量假阳性，见下） | `docs/design/RETIRED.md`、本节「2026-11-24 复核记录」 |
 | SC11 | 12 模块均有实现与自动化测试；三形态核心链路可跑 | `cargo test --workspace` + 容器冒烟 + web build + `mt-cli` 冒烟 | ✔ 后端测试全绿；`mt-cli` 五个子命令实测可用（不是 stub）；浏览器/容器形态已跑通，桌面待 SC9 | CI（fmt/clippy/test/eval-gate/deny/web/docker） |
 
 ## 导出链路（补充证据）
@@ -61,7 +61,7 @@
 
 实测偏离（1440×900，脚本 `web/scripts/sc10-pixel.mjs`）：21 屏平均 **6.1%**，
 只有 2 屏 <3%（export 2.7%、trash 2.6%），最远的是 review 10%、library 9.1%。
-逐屏数字见 `design/RETIRED.md`。设计稿保留作历史参考，不再作为门禁。
+逐屏数字见 `docs/design/RETIRED.md`。设计稿保留作历史参考，不再作为门禁。
 
 ### 本轮实测（2026-11-24）
 
