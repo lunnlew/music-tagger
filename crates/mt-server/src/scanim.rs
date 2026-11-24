@@ -312,58 +312,17 @@ pub fn upsert_tag(
 /// 从相对路径推断标签：`Artist - 01. Title.flac` / `01 - Title.flac` / `Title.flac`。
 /// 专辑取父目录名（根目录下则为空）。推断结果会带 `InferredFrom=filename`。
 pub fn inferred_tags(rel: &str) -> TagSet {
-    let path = Path::new(rel);
-    let stem = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or(rel)
-        .trim();
-
-    // 先剥离开头的曲号（`01` `01.` `01 -` `1_`），避免把曲号当成艺术家
-    let (track_no, body) = split_leading_no(stem);
-    // 再拆 `艺术家 - 标题`
-    let (artist, raw_title) = match body.split_once(" - ") {
-        Some((a, t)) => (Some(a.trim().to_string()), t.trim().to_string()),
-        None => (None, body.to_string()),
-    };
-    // 标题里可能还残留曲号（`周杰伦 - 01.可爱女人`）
-    let (inner_no, title) = split_leading_no(&raw_title);
-
-    let album = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .and_then(|p| p.file_name())
-        .and_then(|s| s.to_str())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-
-    let mut extras = std::collections::BTreeMap::new();
-    extras.insert("InferredFrom".to_string(), "filename".to_string());
-
-    TagSet {
-        title: Some(title).filter(|s| !s.is_empty()),
-        artist: artist.filter(|s| !s.is_empty()),
-        album,
-        track_no: track_no.or(inner_no),
-        extras,
-        ..Default::default()
+    // 统一走 mt-core::infer：那里有完整规则（副标题、年份、合集目录、
+    // 纯 ID 文件名拒绝）和单测；这里只负责把「推断」标出来（InferredFrom），
+    // 全库的 SQL 靠它判断哪些曲目还需要刮削。
+    let inf = mt_core::infer::from_rel_path(rel);
+    if inf.confidence >= 0.6 {
+        inf.tags
+    } else {
+        TagSet::default()
     }
 }
 
-/// 拆开头的曲号：`01.可爱女人` → (Some(1), "可爱女人")；没有数字前缀则 (None, 原文)。
-fn split_leading_no(s: &str) -> (Option<u32>, String) {
-    let digits: String = s.chars().take_while(|c| c.is_ascii_digit()).collect();
-    if digits.is_empty() || digits.len() > 3 {
-        return (None, s.trim().to_string());
-    }
-    let rest = s[digits.len()..]
-        .trim_start_matches(['.', '-', '_', ' ', '、', '　'])
-        .trim();
-    if rest.is_empty() {
-        return (None, s.trim().to_string());
-    }
-    (digits.parse::<u32>().ok(), rest.to_string())
-}
 fn repo_err(e: mt_db::RepoError) -> rusqlite::Error {
     rusqlite::Error::ToSqlConversionFailure(Box::new(e))
 }

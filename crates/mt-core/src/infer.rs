@@ -84,7 +84,15 @@ pub fn from_rel_path(rel: &str) -> Inferred {
         tags.artist = Some(a);
         conf.push(("artist", 0.7));
     }
-    tags.title = Some(title);
+    // 标题里可能还残留曲号：`周杰伦 - 01.可爱女人`（艺术家在前、曲号在后）
+    let (inner_no, title_clean) = split_track_no(&title);
+    if tags.track_no.is_none()
+        && let Some(n) = inner_no
+    {
+        tags.track_no = Some(n);
+        conf.push(("track_no", 0.8));
+    }
+    tags.title = Some(title_clean.to_string());
     conf.push(("title", title_conf));
 
     // —— 3) 副标题 `-《…》` / `(Live)` 之类，单独放 comment ——
@@ -123,6 +131,14 @@ pub fn from_rel_path(rel: &str) -> Inferred {
     } else {
         conf.iter().map(|(_, c)| *c).sum::<f32>() / conf.len() as f32
     };
+
+    // 来源标记：全库的 SQL 靠 `extras_json LIKE '%InferredFrom%'` 判断
+    // 「这条是推断的、还没被刮削」。少了它，推断值会被当成真实标签，
+    // 「谁需要刮削」的查询就会漏掉这些曲目。
+    if tags.title.is_some() || tags.artist.is_some() || tags.album.is_some() {
+        tags.extras
+            .insert("InferredFrom".to_string(), "filename".to_string());
+    }
     let fields: Vec<&'static str> = conf.iter().map(|(f, _)| *f).collect();
     Inferred {
         tags,
@@ -323,7 +339,25 @@ fn split_dir_artist_album(dir: &str) -> Option<(String, String)> {
     if artist.is_empty() || album.is_empty() {
         return None;
     }
+    // 左边是日期或纯数字时不是歌手——真实案例：
+    // `2007.08.13 - 不能说的秘密 原声带` 的 2007.08.13 是发行日期
+    if looks_like_date_or_number(&artist) {
+        return None;
+    }
     Some((artist, album.to_string()))
+}
+
+/// 形如 `2007.08.13` / `2011-11-11` / `1998` / 纯数字：不是歌手名。
+fn looks_like_date_or_number(s: &str) -> bool {
+    let digits = s.chars().filter(|c| c.is_ascii_digit()).count();
+    let others = s.chars().filter(|c| !c.is_ascii_digit()).count();
+    if others == 0 {
+        return true; // 纯数字
+    }
+    // 数字占多数、且其余只有日期分隔符
+    digits >= 4
+        && s.chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '/' | '年' | '月' | '日'))
 }
 
 /// 找年份：`(2015)` `[1998]` `2015年`，范围 1900..2100。
@@ -448,6 +482,25 @@ mod tests {
         assert!(inf.tags.title.is_none(), "ID 型文件名不该当标题");
         assert_eq!(inf.confidence, 0.0);
         assert!(inf.fields.is_empty());
+    }
+
+    #[test]
+    fn date_prefixed_dir_is_not_an_artist() {
+        // 真实案例：`2007.08.13 - 不能说的秘密 原声带`
+        let inf = from_rel_path("2007.08.13 - 不能说的秘密 原声带/Angel.wma");
+        assert_eq!(inf.tags.artist, None, "2007.08.13 是日期，不是歌手");
+        assert_eq!(inf.tags.album.as_deref(), Some("不能说的秘密 原声带"));
+        assert_eq!(inf.tags.title.as_deref(), Some("Angel"));
+    }
+
+    #[test]
+    fn inferred_tags_are_marked_with_inferred_from() {
+        // 少这个标记，推断值会被当成真标签，「谁需要刮削」的查询就会漏掉它们
+        let tags = t("Adele - Rolling in the Deep.flac");
+        assert_eq!(
+            tags.extras.get("InferredFrom").map(String::as_str),
+            Some("filename")
+        );
     }
 
     #[test]

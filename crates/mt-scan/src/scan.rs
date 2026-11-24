@@ -994,14 +994,26 @@ fn scan_inner(
                 }
                 Outcome::Failed { error } => {
                     stats.read_failed += 1;
+                    // 读失败也照样按路径推断：WMA 这类「lofty 不认识的格式」会走到
+                    // 这里（报 No format could be determined），但文件名里有信息。
+                    // 保留原始错误，并注明已推断，界面上两者都能看到。
+                    let inf = mt_core::infer::from_rel_path(&f.rel);
+                    let usable = inf.confidence >= INFER_MIN_CONFIDENCE
+                        && (inf.tags.title.is_some()
+                            || inf.tags.artist.is_some()
+                            || inf.tags.album.is_some());
                     ScanEntry {
                         rel_path: f.rel.clone(),
                         path_key: f.key.clone(),
                         size: f.size,
                         mtime: f.mtime,
                         duration_sec: 0,
-                        tags: None,
-                        read_error: Some(error),
+                        tags: if usable { Some(inf.tags) } else { None },
+                        read_error: Some(if usable {
+                            format!("{error}（已按文件名推断）")
+                        } else {
+                            error
+                        }),
                     }
                 }
             };
