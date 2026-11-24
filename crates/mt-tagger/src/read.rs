@@ -173,15 +173,8 @@ pub fn read_head_tail_open(mut file: std::fs::File) -> Result<ReadResult, ReadEr
     let mut head: Vec<u8> = Vec::with_capacity(HEAD_BYTES.min(size) as usize);
     (&mut file).take(HEAD_BYTES).read_to_end(&mut head)?;
 
-    // 头没读完整个文件时，再取一段尾巴（ID3v1 在最后 128 字节）
-    let mut tail: Vec<u8> = Vec::new();
-    if size > head.len() as u64 {
-        let tail_start = size.saturating_sub(TAIL_BYTES).max(head.len() as u64);
-        file.seek(SeekFrom::Start(tail_start))?;
-        (&mut file).take(size - tail_start).read_to_end(&mut tail)?;
-    }
-
-    // 1) 先让 lofty 吃「头」：FLAC 元数据块、ID3v2 都在开头
+    // 1) 先只用「头」：FLAC 元数据块、ID3v2、ASF Header 都在开头，绝大多数文件
+    //    到这一步就结束——省掉一次 seek + 一次尾读（网络盘上就是两次往返）。
     if let Ok(probe) = Probe::new(std::io::Cursor::new(&head[..])).guess_file_type()
         && let Ok(tagged) = probe.read()
         && let Ok(r) = into_result(tagged)
@@ -201,6 +194,14 @@ pub fn read_head_tail_open(mut file: std::fs::File) -> Result<ReadResult, ReadEr
             format: "ASF".to_string(),
             tag_type: None,
         });
+    }
+
+    // —— 头里没读到标签，这时才值得读尾巴（ID3v1 在最后 128 字节）——
+    let mut tail: Vec<u8> = Vec::new();
+    if size > head.len() as u64 {
+        let tail_start = size.saturating_sub(TAIL_BYTES).max(head.len() as u64);
+        file.seek(SeekFrom::Start(tail_start))?;
+        (&mut file).take(size - tail_start).read_to_end(&mut tail)?;
     }
 
     // 3) ID3v1：文件尾 128 字节
@@ -403,6 +404,40 @@ mod tests {
             t.push_unchecked(it); // push() 会按 TagType 重映射，无映射时静默丢弃
         }
         t
+    }
+
+    /// 只读头尾必须和整读给出同样的结果（标签/时长/格式全一致）。
+    ///
+    /// 扫描现在默认走头尾（常数成本），整读只剩兜底。两者结果一旦分叉，
+    /// 就意味着「同一首歌在扫描里和在补标签里显示得不一样」。
+    #[test]
+    fn head_tail_matches_full_read_on_fixtures() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/audio");
+        let mut checked = 0;
+        for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+            let p = entry.path();
+            if !p.is_file() {
+                continue;
+            }
+            let full = match std::fs::read(&p).map(read_bytes) {
+                Ok(Ok(r)) => r,
+                _ => continue,
+            };
+            let ht = match read_head_tail(&p) {
+                Ok(r) => r,
+                Err(e) => panic!("{:?} 头尾读失败但整读成功: {e}", p.file_name()),
+            };
+            assert_eq!(ht.tags, full.tags, "{:?} 标签不一致", p.file_name());
+            assert_eq!(ht.format, full.format, "{:?} 格式不一致", p.file_name());
+            assert_eq!(
+                ht.duration_sec,
+                full.duration_sec,
+                "{:?} 时长不一致",
+                p.file_name()
+            );
+            checked += 1;
+        }
+        assert!(checked > 0, "fixtures/audio 下应有样本文件");
     }
 
     /// 只读头尾必须能拿到「只在文件尾」的 ID3v1 标签。

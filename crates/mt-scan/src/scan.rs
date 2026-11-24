@@ -1036,7 +1036,7 @@ fn read_all(file: &mut std::fs::File, size: u64) -> std::io::Result<Vec<u8>> {
 
 fn read_one(path: &Path) -> Outcome {
     // 自己打开：大小/修改时间从**同一个句柄**取，不用再 stat（SMB 上 stat 是网络往返）
-    let mut file = match std::fs::File::open(path) {
+    let file = match std::fs::File::open(path) {
         Ok(f) => f,
         Err(e) => {
             return Outcome::Failed {
@@ -1055,22 +1055,33 @@ fn read_one(path: &Path) -> Outcome {
         ),
         Err(_) => (0, 0),
     };
-    // 走"一次读入"路径：SMB 上 lofty 在句柄上做几十次小随机 seek，
-    // 每次一个网络往返（单文件实测 11 秒）；一次顺序读入内存再解析只要 0.2 秒。
-    // 超大文件退回句柄解析，避免并发线程把内存顶爆。
+    // 一律先只读头尾（1 MB 头 + 256 KB 尾）：标签只在文件头或文件尾，
+    // 成本是常数，跟文件多大无关。
+    //
+    // 以前的策略是「≤64 MB 就整读进内存」——对 10~40 MB 的 flac 来说，
+    // 每首都要传几十 MB，网络盘上这是标签阶段的主要成本（实测 200 ms/首）。
     const MAX_INMEM: u64 = 64 * 1024 * 1024;
-    let parsed: Result<(mt_tagger::ReadResult, u64, i64), mt_tagger::ReadError> =
-        if size <= MAX_INMEM {
-            read_all(&mut file, size)
-                .map_err(mt_tagger::ReadError::Io)
-                .and_then(mt_tagger::read_bytes)
-                // read_bytes 只给 ReadResult；大小/时间上面已从同一句柄取到
-                .map(|r| (r, size, mtime))
-        } else {
-            // 大文件也别整块读：标签只在文件头或文件尾，
-            // read_head_tail 是常数成本（1 MB 头 + 256 KB 尾）
-            mt_tagger::read_head_tail_open(file).map(|r| (r, size, mtime))
-        };
+    let mut parsed: Result<(mt_tagger::ReadResult, u64, i64), mt_tagger::ReadError> =
+        mt_tagger::read_head_tail_open(file).map(|r| (r, size, mtime));
+
+    // 兜底：头尾没解析出来（极少见：标签存在文件中间），且文件不算太大时，
+    // 退回整读——保证「以前能读出来的现在还能读出来」，只是慢一点。
+    //
+    // 注意排除 NoTag：那是「解析成功、只是没有标签」，整读一遍也变不出标签，
+    // 只会把几十 MB 重新读一次（WMA 全是这种情况，浪费会很明显）。
+    let worth_retry = matches!(
+        &parsed,
+        Err(e) if !matches!(e, mt_tagger::ReadError::NoTag)
+    );
+    if worth_retry && size <= MAX_INMEM {
+        let retry = std::fs::File::open(path)
+            .map_err(mt_tagger::ReadError::Io)
+            .and_then(|mut f| read_all(&mut f, size).map_err(mt_tagger::ReadError::Io))
+            .and_then(mt_tagger::read_bytes);
+        if let Ok(r) = retry {
+            parsed = Ok((r, size, mtime));
+        }
+    }
     match parsed {
         Ok((r, _, _)) => Outcome::Tags {
             duration_sec: r.duration_sec,
