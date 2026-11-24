@@ -69,8 +69,7 @@ pub fn env_override() -> Option<Config> {
     if token.trim().is_empty() {
         return None;
     }
-    let enabled = std::env::var("MT_DISCOGS_ENABLED")
-        .ok()
+    let enabled = crate::config::cached("discogs.enabled")
         .map(|v| {
             matches!(
                 v.trim().to_ascii_lowercase().as_str(),

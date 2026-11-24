@@ -33,20 +33,132 @@ pub struct Spec {
 }
 
 pub const SPECS: &[Spec] = &[
-    Spec { key: "scrape.enabled", env: "MT_SCRAPE", default: "1", kind: Kind::Bool, label: "启用刮削", group: "刮削", restart_required: false },
-    Spec { key: "scrape.min_score", env: "MT_SCRAPE_MIN_SCORE", default: "0.95", kind: Kind::Text, label: "指纹置信度阈值", group: "刮削", restart_required: false },
-    Spec { key: "scrape.threads", env: "MT_SCRAPE_THREADS", default: "4", kind: Kind::Int, label: "刮削线程数", group: "刮削", restart_required: true },
-    Spec { key: "scrape.text_fallback", env: "MT_TEXT_FALLBACK", default: "1", kind: Kind::Bool, label: "启用 MB 文本兜底", group: "刮削", restart_required: false },
-    Spec { key: "fp.threads", env: "MT_FP_THREADS", default: "4", kind: Kind::Int, label: "指纹线程数", group: "指纹", restart_required: true },
-    Spec { key: "tags.threads", env: "MT_TAG_THREADS", default: "8", kind: Kind::Int, label: "补标签线程数", group: "指纹", restart_required: true },
-    Spec { key: "stage", env: "MT_STAGE", default: "auto", kind: Kind::Text, label: "分阶段（auto/fp/tags/scrape）", group: "调度", restart_required: true },
-    Spec { key: "stage.slot_secs", env: "MT_STAGE_SLOT", default: "180", kind: Kind::Int, label: "每阶段时长（秒）", group: "调度", restart_required: true },
-    Spec { key: "acoustid.enabled", env: "MT_ACOUSTID_ENABLED", default: "1", kind: Kind::Bool, label: "启用 AcoustID", group: "数据源", restart_required: false },
-    Spec { key: "discogs.enabled", env: "MT_DISCOGS_ENABLED", default: "0", kind: Kind::Bool, label: "启用 Discogs", group: "数据源", restart_required: false },
-    Spec { key: "qq.fallback", env: "MT_QQ_FALLBACK", default: "1", kind: Kind::Bool, label: "启用 QQ 音乐兜底", group: "数据源", restart_required: false },
-    Spec { key: "netease.fallback", env: "MT_NETEASE_FALLBACK", default: "1", kind: Kind::Bool, label: "启用网易云兜底", group: "数据源", restart_required: false },
-    Spec { key: "scan.read_threads", env: "MT_SCAN_READ_THREADS", default: "4", kind: Kind::Int, label: "扫描读标签线程数", group: "扫描", restart_required: true },
-    Spec { key: "health.stale_secs", env: "MT_HEALTH_STALE_SECS", default: "120", kind: Kind::Int, label: "后台停滞判定（秒）", group: "运维", restart_required: false },
+    Spec {
+        key: "scrape.enabled",
+        env: "MT_SCRAPE",
+        default: "1",
+        kind: Kind::Bool,
+        label: "启用刮削",
+        group: "刮削",
+        restart_required: false,
+    },
+    Spec {
+        key: "scrape.min_score",
+        env: "MT_SCRAPE_MIN_SCORE",
+        default: "0.95",
+        kind: Kind::Text,
+        label: "指纹置信度阈值",
+        group: "刮削",
+        restart_required: false,
+    },
+    Spec {
+        key: "scrape.threads",
+        env: "MT_SCRAPE_THREADS",
+        default: "4",
+        kind: Kind::Int,
+        label: "刮削线程数",
+        group: "刮削",
+        restart_required: true,
+    },
+    Spec {
+        key: "scrape.text_fallback",
+        env: "MT_TEXT_FALLBACK",
+        default: "1",
+        kind: Kind::Bool,
+        label: "启用 MB 文本兜底",
+        group: "刮削",
+        restart_required: false,
+    },
+    Spec {
+        key: "fp.threads",
+        env: "MT_FP_THREADS",
+        default: "4",
+        kind: Kind::Int,
+        label: "指纹线程数",
+        group: "指纹",
+        restart_required: true,
+    },
+    Spec {
+        key: "tags.threads",
+        env: "MT_TAG_THREADS",
+        default: "8",
+        kind: Kind::Int,
+        label: "补标签线程数",
+        group: "指纹",
+        restart_required: true,
+    },
+    Spec {
+        key: "stage",
+        env: "MT_STAGE",
+        default: "auto",
+        kind: Kind::Text,
+        label: "分阶段（auto/fp/tags/scrape）",
+        group: "调度",
+        restart_required: true,
+    },
+    Spec {
+        key: "stage.slot_secs",
+        env: "MT_STAGE_SLOT",
+        default: "180",
+        kind: Kind::Int,
+        label: "每阶段时长（秒）",
+        group: "调度",
+        restart_required: true,
+    },
+    Spec {
+        key: "acoustid.enabled",
+        env: "MT_ACOUSTID_ENABLED",
+        default: "1",
+        kind: Kind::Bool,
+        label: "启用 AcoustID",
+        group: "数据源",
+        restart_required: false,
+    },
+    Spec {
+        key: "discogs.enabled",
+        env: "MT_DISCOGS_ENABLED",
+        default: "0",
+        kind: Kind::Bool,
+        label: "启用 Discogs",
+        group: "数据源",
+        restart_required: false,
+    },
+    Spec {
+        key: "qq.fallback",
+        env: "MT_QQ_FALLBACK",
+        default: "1",
+        kind: Kind::Bool,
+        label: "启用 QQ 音乐兜底",
+        group: "数据源",
+        restart_required: false,
+    },
+    Spec {
+        key: "netease.fallback",
+        env: "MT_NETEASE_FALLBACK",
+        default: "1",
+        kind: Kind::Bool,
+        label: "启用网易云兜底",
+        group: "数据源",
+        restart_required: false,
+    },
+    Spec {
+        key: "scan.read_threads",
+        env: "MT_SCAN_READ_THREADS",
+        default: "4",
+        kind: Kind::Int,
+        label: "扫描读标签线程数",
+        group: "扫描",
+        restart_required: true,
+    },
+    Spec {
+        key: "health.stale_secs",
+        env: "MT_HEALTH_STALE_SECS",
+        default: "120",
+        kind: Kind::Int,
+        label: "后台停滞判定（秒）",
+        group: "运维",
+        restart_required: false,
+    },
 ];
 
 pub fn find(key: &str) -> Option<&'static Spec> {
@@ -116,6 +228,56 @@ pub fn save(conn: &Connection, key: &str, value: Option<&str>) -> rusqlite::Resu
         }
     }
     Ok(())
+}
+
+/// 运行期缓存：worker 线程读配置时拿不到连接，也不该每次查库。
+/// 启动时与界面保存后 `reload` 一次即可。
+static CACHE: std::sync::OnceLock<std::sync::RwLock<std::collections::HashMap<String, String>>> =
+    std::sync::OnceLock::new();
+
+fn cache() -> &'static std::sync::RwLock<std::collections::HashMap<String, String>> {
+    CACHE.get_or_init(|| std::sync::RwLock::new(std::collections::HashMap::new()))
+}
+
+/// 把当前生效值装进缓存（界面保存后调用）。
+pub fn reload(conn: &Connection) -> usize {
+    let mut map = std::collections::HashMap::new();
+    for spec in SPECS {
+        map.insert(spec.key.to_string(), effective(conn, spec).0);
+    }
+    let n = map.len();
+    if let Ok(mut w) = cache().write() {
+        *w = map;
+    }
+    n
+}
+
+/// 读缓存值；缓存没初始化时退回环境变量/默认值（保证首次启动也对）。
+pub fn cached(key: &str) -> Option<String> {
+    if let Some(v) = cache().read().ok().and_then(|m| m.get(key).cloned()) {
+        return Some(v);
+    }
+    let spec = find(key)?;
+    if let Ok(v) = std::env::var(spec.env)
+        && !v.trim().is_empty()
+    {
+        return Some(v);
+    }
+    Some(spec.default.to_string())
+}
+
+pub fn cached_i64(key: &str) -> Option<i64> {
+    cached(key)?.trim().parse().ok()
+}
+
+pub fn cached_bool(key: &str) -> bool {
+    match cached(key) {
+        Some(v) => !matches!(
+            v.to_ascii_lowercase().as_str(),
+            "0" | "false" | "no" | "off" | ""
+        ),
+        None => false,
+    }
 }
 
 /// 全部配置项的现值（供 `/api/config`）。

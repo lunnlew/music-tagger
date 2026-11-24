@@ -46,11 +46,11 @@ fn set_pref(conn: &Connection, key: &str, value: &str) -> Result<(), rusqlite::E
 
 /// 环境变量（仅作**预设**：数据库里没有配置时才用，界面里改过的优先）：
 /// - `MT_ACOUSTID_KEY`：API key
-/// - `MT_ACOUSTID_ENABLED`：1/0/true/false
+/// - `MT_ACOUSTID_ENABLED`：1/0/true/false（界面 `acoustid.enabled` 优先）
 pub fn env_override() -> Option<Config> {
     parse_env(
         std::env::var("MT_ACOUSTID_KEY").ok(),
-        std::env::var("MT_ACOUSTID_ENABLED").ok(),
+        crate::config::cached("acoustid.enabled"),
     )
 }
 

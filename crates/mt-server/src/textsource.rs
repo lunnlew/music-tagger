@@ -80,7 +80,7 @@ pub fn maybe_fallback_with(
         &mt_sources::musicbrainz::ReleaseQuery,
     ) -> Result<Vec<mt_sources::Candidate>, String>,
 ) -> Fallback {
-    if std::env::var("MT_TEXT_FALLBACK").ok().as_deref() == Some("0") {
+    if !crate::config::cached_bool("scrape.text_fallback") {
         return Fallback::Disabled;
     }
     let (title, artist, album, year): (

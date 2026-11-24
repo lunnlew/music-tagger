@@ -35,7 +35,7 @@ impl mt_sources::textsearch::TextHit for Cand {
 
 /// QQ 音乐兜底。
 pub fn maybe(conn: &Connection, track_id: i64) -> Fallback {
-    if !enabled("MT_QQ_FALLBACK", track_id, "qq") {
+    if !enabled("MT_QQ_FALLBACK", "qq.fallback", track_id, "qq") {
         return Fallback::Disabled;
     }
     maybe_with(conn, track_id, "qq", |q, limit| {
@@ -58,7 +58,12 @@ pub fn maybe(conn: &Connection, track_id: i64) -> Fallback {
 
 /// 网易云兜底（搜索接口不给年份，只补标题/艺术家/专辑）。
 pub fn maybe_netease(conn: &Connection, track_id: i64) -> Fallback {
-    if !enabled("MT_NETEASE_FALLBACK", track_id, "netease") {
+    if !enabled(
+        "MT_NETEASE_FALLBACK",
+        "netease.fallback",
+        track_id,
+        "netease",
+    ) {
         return Fallback::Disabled;
     }
     maybe_with(conn, track_id, "netease", |q, limit| {
@@ -79,7 +84,21 @@ pub fn maybe_netease(conn: &Connection, track_id: i64) -> Fallback {
     })
 }
 
-fn enabled(env: &str, track_id: i64, label: &str) -> bool {
+/// 该源是否启用：界面配置 > 环境变量 > 默认开。
+/// `env` 只是兜底（界面对应项清空时用），`key` 是配置表里的键。
+fn enabled(env: &str, key: &str, track_id: i64, label: &str) -> bool {
+    if let Some(v) = crate::config::cached(key) {
+        let on = !matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "off" | "no"
+        );
+        if !on {
+            tracing::debug!(target: "mt_server::fallback", track_id, source = label,
+                "fallback: 已关闭");
+            return false;
+        }
+        return true;
+    }
     if std::env::var(env).ok().as_deref() == Some("0") {
         tracing::debug!(target: "mt_server::fallback", track_id, source = label,
             "fallback: 已关闭");
@@ -166,7 +185,11 @@ where
         push("album", album.as_deref(), a);
     }
     if let Some(y) = hit.year {
-        push("year", year.map(|v| v.to_string()).as_deref(), &y.to_string());
+        push(
+            "year",
+            year.map(|v| v.to_string()).as_deref(),
+            &y.to_string(),
+        );
     }
     if props.is_empty() {
         tracing::info!(target: "mt_server::fallback", track_id, source = label,
@@ -175,7 +198,11 @@ where
     }
     tracing::info!(target: "mt_server::fallback", track_id, source = label,
         fields = props.len(), "fallback: 产出提案");
-    Fallback::Hit(score, props, format!("{}：{} 分 {:.2}", label_name(label), hit.title, score))
+    Fallback::Hit(
+        score,
+        props,
+        format!("{}：{} 分 {:.2}", label_name(label), hit.title, score),
+    )
 }
 
 fn label_name(label: &str) -> &str {
@@ -224,7 +251,11 @@ mod tests {
 
     fn db_with(title: &str, artist: &str) -> Connection {
         let conn = mt_db::open_migrated(":memory:").unwrap();
-        conn.execute("INSERT INTO library (id, name, base_dir) VALUES (1,'t','/m')", []).unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1,'t','/m')",
+            [],
+        )
+        .unwrap();
         conn.execute(
             "INSERT INTO track (id, library_id, rel_path, path_key, status, duration_sec)
              VALUES (1,1,'a.flac','k1','active',223)",
@@ -293,7 +324,10 @@ mod tests {
     fn search_error_is_reported() {
         let conn = db_with("稻香", "周杰伦");
         let f = maybe_with(&conn, 1, "qq", |_q, _n| Err("网络错误: 超时".into()));
-        assert!(matches!(&f, Fallback::Failed(e) if e.contains("超时")), "实际 {f:?}");
+        assert!(
+            matches!(&f, Fallback::Failed(e) if e.contains("超时")),
+            "实际 {f:?}"
+        );
     }
 
     #[test]

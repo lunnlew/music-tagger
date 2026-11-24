@@ -12,6 +12,7 @@ mod duplicates;
 mod encoding_scan;
 mod fingerprint;
 // 多源候选融合：纯函数，已写好单测，等 M1 的接线片把它接到 /api/match 上
+mod config;
 #[allow(dead_code)]
 mod fuse;
 mod io;
@@ -25,12 +26,11 @@ mod notify;
 mod organize;
 mod patches;
 mod policy;
+mod qqsource;
 mod review;
 mod scanim;
 mod sources;
 mod textsource;
-mod qqsource;
-mod config;
 mod trash;
 mod watch;
 
@@ -352,12 +352,10 @@ async fn healthz(
         .unwrap_or(false);
     let db_ms = t0.elapsed().as_millis() as u64;
     let workers = beats_age();
-    // 默认超过 5 分钟没动视为停滞（阶段轮换周期 180 秒）；可用环境变量收紧，便于自测
-    let stale_secs: u64 = std::env::var("MT_HEALTH_STALE_SECS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .filter(|v: &u64| *v > 0)
-        .unwrap_or(300);
+    // 默认超过 5 分钟没动视为停滞（阶段轮换周期 180 秒）；可在界面收紧，便于自测
+    let stale_secs: u64 = config::cached_i64("health.stale_secs")
+        .filter(|v| *v > 0)
+        .unwrap_or(300) as u64;
     let stalled: Vec<String> = ["fp", "tags", "scrape"]
         .iter()
         .filter(|n| {
@@ -1811,17 +1809,14 @@ async fn api_scrape_enqueue(
         .into_response()
 }
 
-/// 刮削开关：MT_SCRAPE=0 可关闭（默认开启），阈值 MT_SCRAPE_MIN_SCORE（默认 0.95）
+/// 刮削开关：界面 `scrape.enabled`（默认开），阈值 `scrape.min_score`（默认 0.95）
 fn scrape_enabled() -> bool {
-    std::env::var("MT_SCRAPE")
-        .map(|v| !matches!(v.trim(), "0" | "false" | "off" | "no"))
-        .unwrap_or(true)
+    config::cached_bool("scrape.enabled")
 }
 
 fn scrape_min_score() -> f64 {
-    std::env::var("MT_SCRAPE_MIN_SCORE")
-        .ok()
-        .and_then(|v| v.parse::<f64>().ok())
+    config::cached("scrape.min_score")
+        .and_then(|v| v.trim().parse::<f64>().ok())
         .filter(|v| (0.0..=1.0).contains(v))
         .unwrap_or(0.95)
 }
@@ -2085,25 +2080,25 @@ fn propose_one_core(
                 }
                 Fallback::NoTitle => return Err(format!("{e}；曲目缺少标题，无法用文本搜索兜底")),
                 // MB 没结果时用中文源再试一次：真实库 99.6% 的曲目在 MB 里查不到
-            Fallback::NoHit => {
-                for src in [crate::qqsource::maybe, crate::qqsource::maybe_netease] {
-                    if let Fallback::Hit(score, props, reason) = src(conn, track_id) {
-                        return Ok((false, Some(score as f64), props, Some(reason)));
+                Fallback::NoHit => {
+                    for src in [crate::qqsource::maybe, crate::qqsource::maybe_netease] {
+                        if let Fallback::Hit(score, props, reason) = src(conn, track_id) {
+                            return Ok((false, Some(score as f64), props, Some(reason)));
+                        }
                     }
+                    return Err(format!("{e}；MusicBrainz 文本搜索无结果"));
                 }
-                return Err(format!("{e}；MusicBrainz 文本搜索无结果"));
-            }
-            // MB 文本搜索失败（多半是 503 繁忙）不该挡住中文源：
-            // 两个源各自独立，一个挂了另一个照样能用。
-            Fallback::Failed(err) => {
-                for src in [crate::qqsource::maybe, crate::qqsource::maybe_netease] {
-                    if let Fallback::Hit(score, props, reason) = src(conn, track_id) {
-                        return Ok((false, Some(score as f64), props, Some(reason)));
+                // MB 文本搜索失败（多半是 503 繁忙）不该挡住中文源：
+                // 两个源各自独立，一个挂了另一个照样能用。
+                Fallback::Failed(err) => {
+                    for src in [crate::qqsource::maybe, crate::qqsource::maybe_netease] {
+                        if let Fallback::Hit(score, props, reason) = src(conn, track_id) {
+                            return Ok((false, Some(score as f64), props, Some(reason)));
+                        }
                     }
+                    return Err(format!("{e}；MusicBrainz 文本搜索失败：{err}"));
                 }
-                return Err(format!("{e}；MusicBrainz 文本搜索失败：{err}"));
-            }
-            Fallback::Disabled => return Err(e),
+                Fallback::Disabled => return Err(e),
             }
         }
     };
@@ -2798,22 +2793,16 @@ async fn api_scope_set(State(st): State<AppState>, Json(req): Json<serde_json::V
 /// 后台流水线当前在跑哪个阶段、还有多久切换、各阶段积压多少。
 /// 三个任务互相抢资源，界面上必须说清楚"现在轮到哪里、为什么慢"。
 async fn api_pipeline_state(State(st): State<AppState>) -> Response {
-    let slot: u64 = std::env::var("MT_STAGE_SLOT")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .filter(|n: &u64| *n > 0)
-        .unwrap_or(180);
-    let manual = std::env::var("MT_STAGE")
-        .map(|v| {
-            let v = v.trim().to_ascii_lowercase();
-            !v.is_empty() && v != "all"
-        })
-        .unwrap_or(false);
+    let slot: u64 = config::cached_i64("stage.slot_secs")
+        .filter(|n| *n > 0)
+        .unwrap_or(180) as u64;
+    let manual_stage = config::cached("stage")
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let manual = !manual_stage.is_empty() && manual_stage != "all" && manual_stage != "auto";
     let stage = if manual {
-        std::env::var("MT_STAGE")
-            .unwrap_or_default()
-            .trim()
-            .to_ascii_lowercase()
+        manual_stage
     } else {
         // 自动轮换：具体阶段由 worker 内部计时决定，这里如实报告“轮换中”
         "auto".to_string()
@@ -4012,16 +4001,33 @@ async fn api_revert_track(
         return api_err(StatusCode::FORBIDDEN, 3, "当前为只读模式，拒绝回退写入");
     }
     let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
-    let target: Option<mt_core::TagSet> = conn
+    // 两种失败要分开报：找不到行 vs 快照反序列化失败。
+    // 之前一律说「版本不存在」，字段增删后旧快照读不出来时会把用户引向错误方向。
+    let raw: Option<String> = conn
         .query_row(
             "SELECT tags_json FROM tag_version WHERE id=?1 AND track_id=?2",
             params![version_id, id],
             |r| r.get::<_, String>(0),
         )
-        .ok()
-        .and_then(|j| serde_json::from_str(&j).ok());
-    let Some(target) = target else {
+        .ok();
+    let Some(raw) = raw else {
         return api_err(StatusCode::NOT_FOUND, 1, "版本不存在");
+    };
+    let target: mt_core::TagSet = match serde_json::from_str(&raw) {
+        Ok(t) => t,
+        Err(e) => {
+            tracing::warn!(
+                track_id = id,
+                version_id,
+                error = %e,
+                "revert: 版本快照无法解析"
+            );
+            return api_err(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                2,
+                format!("版本 #{version_id} 的数据无法解析：{e}"),
+            );
+        }
     };
     let req = mt_api::PatchRequest {
         track_id: id as i32,
@@ -4132,16 +4138,24 @@ struct ConfigPutReq {
 
 async fn api_config_put(State(st): State<AppState>, Json(req): Json<ConfigPutReq>) -> Response {
     if config::find(&req.key).is_none() {
-        return api_err(StatusCode::BAD_REQUEST, 2, format!("未知配置项: {}", req.key));
+        return api_err(
+            StatusCode::BAD_REQUEST,
+            2,
+            format!("未知配置项: {}", req.key),
+        );
     }
     let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     match config::save(&conn, &req.key, req.value.as_deref()) {
         Ok(()) => {
+            // 立刻刷新运行期缓存：非"需重启"的项下一次判断就生效
+            config::reload(&conn);
             let spec = config::find(&req.key).unwrap();
             let (v, from) = config::effective(&conn, spec);
             tracing::info!(target: "mt_server::config", key = %req.key, value = %v, from,
-                "config: 已更新");
-            Json(serde_json::json!({ "ok": true, "value": v, "from": from })).into_response()
+                restart_required = spec.restart_required, "config: 已更新");
+            Json(serde_json::json!({ "ok": true, "value": v, "from": from,
+                "restart_required": spec.restart_required }))
+            .into_response()
         }
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     }
@@ -4154,8 +4168,8 @@ async fn api_sources_get(State(st): State<AppState>) -> Response {
 
 async fn api_sources_put(State(st): State<AppState>, Json(req): Json<SourcesPutReq>) -> Response {
     let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
-        // 保存后立刻生效：新配置注入运行时，下一次请求就用新代理
-        sources::apply_proxy(&req.sources);
+    // 保存后立刻生效：新配置注入运行时，下一次请求就用新代理
+    sources::apply_proxy(&req.sources);
     match sources::save(&conn, &req.sources) {
         Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
@@ -5138,6 +5152,9 @@ pub async fn run_server_with_assets(
     let conn = mt_db::open_migrated(&db_path)?;
     // 崩溃恢复必须在后台线程之前完成（见 startup_recovery 的注释）
     startup_recovery(&conn, &data_dir);
+    // 启动即加载界面里保存的配置与每源代理（界面优先，环境变量兜底）
+    config::reload(&conn);
+    sources::apply_proxy(&sources::load(&conn));
 
     let token = std::env::var("MT_TOKEN").ok().filter(|s| !s.is_empty());
     let password = std::env::var("MT_PASSWORD").ok().filter(|s| !s.is_empty());
@@ -5233,11 +5250,9 @@ pub async fn run_server_with_assets(
                 return;
             }
             tracing::info!("fingerprint worker started");
-            let threads: usize = std::env::var("MT_FP_THREADS")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .filter(|n: &usize| *n > 0)
-                .unwrap_or(4);
+            let threads: usize = config::cached_i64("fp.threads")
+                .filter(|n| *n > 0)
+                .unwrap_or(4) as usize;
             // claimed / 僵尸 job 的清理已收敛到 startup_recovery（启动时同步执行）
             // 复用一条连接：原来每轮都 open_migrated（含迁移检查），
             // 实测句柄数 121→172、吞吐随轮次衰减（104→36 首/分钟）。
@@ -5424,28 +5439,31 @@ pub async fn run_server_with_assets(
     }
 
     fn stage_allows(stage: &str) -> bool {
-        match std::env::var("MT_STAGE") {
-            Ok(v) => {
-                let v = v.trim().to_ascii_lowercase();
-                v.is_empty() || v == "all" || v == stage
-            }
+        let v = config::cached("stage")
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        if v.is_empty() || v == "all" {
+            return true;
+        }
+        if v == "auto" {
             // 自动调度：**只有会抢网络盘带宽的 fp / tags 轮流**。
             // 刮削是纯网络请求（MusicBrainz 1 请求/秒限流），不占磁盘带宽，
             // 始终放行——否则它只拿到 1/3 时间片，7 万首从 20 小时变 60 小时，
             // 而后台"逐步提升完整度"正是靠它推进的。
-            Err(_) => stage == "scrape" || auto_stage() == stage,
+            return stage == "scrape" || auto_stage() == stage;
         }
+        // 指定了具体阶段：只有它放行
+        v == stage
     }
 
-    /// 每 `MT_STAGE_SLOT` 秒（默认 180）在 fp / tags 之间切换一次。
+    /// 每 `stage.slot_secs` 秒（默认 180）在 fp / tags 之间切换一次。
     fn auto_stage() -> &'static str {
         use std::sync::OnceLock;
         static START: OnceLock<std::time::Instant> = OnceLock::new();
-        let slot: u64 = std::env::var("MT_STAGE_SLOT")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .filter(|n: &u64| *n > 0)
-            .unwrap_or(180);
+        let slot: u64 = config::cached_i64("stage.slot_secs")
+            .filter(|n| *n > 0)
+            .unwrap_or(180) as u64;
         let started = *START.get_or_init(std::time::Instant::now);
         // 第一片给**标签**，不是指纹：扫描刚结束的那几分钟，用户最关心
         // 标题/艺术家有没有出来；指纹是锦上添花，可以等下一片。
@@ -5486,11 +5504,9 @@ pub async fn run_server_with_assets(
             {
                 return;
             }
-            let threads: usize = std::env::var("MT_TAG_THREADS")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .filter(|n: &usize| *n > 0)
-                .unwrap_or(8);
+            let threads: usize = config::cached_i64("tags.threads")
+                .filter(|n| *n > 0)
+                .unwrap_or(8) as usize;
             // 文件读不出（wma、伪装成 mp3 的残件等）会一直满足查询条件，
             // 进程内记住它们，避免每轮重读；同时写进 extras 持久化标记
             let mut skip: std::collections::HashSet<i64> = std::collections::HashSet::new();
@@ -5700,10 +5716,8 @@ pub async fn run_server_with_assets(
         // 刮削主体是网络等待（AcoustID ~1-4s + MusicBrainz 1.1s 限流），
         // 单线程实测只有 2-4 首/分钟。按 track_id 取模分成 N 片并行，
         // 每片互不重叠，不需要抢锁。
-        let shards: i64 = std::env::var("MT_SCRAPE_THREADS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .filter(|n: &i64| *n > 0)
+        let shards: i64 = config::cached_i64("scrape.threads")
+            .filter(|n| *n > 0)
             .unwrap_or(4);
         for shard in 0..shards {
             let db = state.db.clone();
@@ -5831,9 +5845,8 @@ pub async fn run_server_with_assets(
                             .as_ref()
                             .and_then(|v| v.get("score"))
                             .and_then(|v| v.as_f64());
-                        let status = proposal_status(
-                            parsed.as_ref().unwrap_or(&serde_json::Value::Null),
-                        );
+                        let status =
+                            proposal_status(parsed.as_ref().unwrap_or(&serde_json::Value::Null));
                         let _ = (ok, has_props, score);
                         // 失败要能重试：按 1 分钟起、翻倍、最多 1 小时退避；
                         // 配额耗尽直接等到第二天零点，避免把整个队列刷成 failed。
