@@ -307,10 +307,19 @@ async fn api_metrics(State(st): State<AppState>) -> Response {
     };
     let proposals = counts("SELECT status, count(*) FROM scrape_proposal GROUP BY status");
     let fp_kinds = counts("SELECT kind, count(*) FROM fingerprint GROUP BY kind");
+    // 提案按来源分布：用来回答「中文源到底补了多少」，
+    // 关注 AcoustID 失败集里的占比，而不是总量。
+    let proposal_sources = counts(
+        "SELECT coalesce(json_extract(payload, '$.proposals[0].source'), 'unknown'), count(*)
+         FROM scrape_proposal GROUP BY 1",
+    );
+    let field_sources = counts("SELECT source, count(*) FROM tag_field_source GROUP BY source");
     let quota_used = acoustid::quota_used(&conn);
     let body = serde_json::json!({
         "proposals_by_status": proposals.into_iter().collect::<std::collections::HashMap<_, _>>(),
         "fingerprint_by_kind": fp_kinds.into_iter().collect::<std::collections::HashMap<_, _>>(),
+        "proposal_sources": proposal_sources.into_iter().collect::<std::collections::HashMap<_, _>>(),
+        "field_sources": field_sources.into_iter().collect::<std::collections::HashMap<_, _>>(),
         "acoustid": { "used_today": quota_used, "daily_limit": acoustid::daily_limit() },
         "musicbrainz_busy_secs": musicbrainz::busy_remaining(),
         "workers_age_secs": beats_age(),

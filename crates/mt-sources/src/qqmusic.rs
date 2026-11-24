@@ -240,14 +240,15 @@ pub fn pick_best(
             continue;
         }
         let a_sim = match (&q_artist, h.artists.is_empty()) {
-            (Some(q), false) => h
-                .artists
-                .iter()
-                .map(|a| similarity(q, &normalize(a)))
-                .fold(0.0f32, f32::max),
+            (Some(q), false) => best_artist_similarity(q, &h.artists),
             (Some(_), true) => 0.0,
             (None, _) => 1.0,
         };
+        // 标题一致也可能是同名不同人：艺术家完全不搭就淘汰。
+        // 没有艺术家信息的曲目不受这条限制（否则冷门曲目永远匹配不上）。
+        if q_artist.is_some() && !h.artists.is_empty() && a_sim < 0.35 {
+            continue;
+        }
         let d_sim = match (duration_sec, h.duration_sec) {
             (Some(a), Some(b)) => 1.0 - ((a as f32 - b as f32).abs() / 60.0).min(1.0),
             _ => 0.5,
@@ -255,6 +256,29 @@ pub fn pick_best(
         let score = 0.60 * t_sim + 0.25 * a_sim + 0.15 * d_sim;
         if score >= 0.60 && best.is_none_or(|(_, b)| score > b) {
             best = Some((i, score));
+        }
+    }
+    best
+}
+
+/// QQ 把合唱写成「甲;乙;丙」这种一整串，直接整串比相似度会误杀。
+/// 先按分隔符拆成单个艺术家，再取最相似的那个。
+fn best_artist_similarity(query: &str, artists: &[String]) -> f32 {
+    let mut best = 0.0f32;
+    for raw in artists {
+        for token in raw.split([';', '；', '/', '、', ',', '，', '&']) {
+            let t = normalize(token);
+            if t.is_empty() {
+                continue;
+            }
+            let sim = similarity(query, &t);
+            // 一方包含另一方（如「周杰伦」vs「周杰伦乐队」）也算强匹配
+            let sim = if t.contains(query) || query.contains(&t) {
+                sim.max(0.9)
+            } else {
+                sim
+            };
+            best = best.max(sim);
         }
     }
     best
@@ -476,5 +500,40 @@ mod tests {
         assert_eq!(normalize_year(Some(820_425_600)), Some(1996));
         assert_eq!(normalize_year(Some(0)), None);
         assert_eq!(normalize_year(None), None);
+    }
+
+    #[test]
+    fn rejects_same_title_different_artist() {
+        // 标题完全一致但艺术家毫不相干：不能只凭标题就认定命中
+        let hits = vec![TrackHit {
+            song_mid: None,
+            title: "波爷".into(),
+            artists: vec!["完全不同的歌手".into()],
+            album: None,
+            album_mid: None,
+            year: Some(2020),
+            duration_sec: Some(223),
+        }];
+        assert!(
+            pick_best("波爷", Some("周杰伦"), Some(223), &hits).is_none(),
+            "艺术家不匹配应淘汰"
+        );
+    }
+
+    #[test]
+    fn accepts_multi_artist_hit_when_one_matches() {
+        // QQ 常把合唱写成 "甲;乙;丙"，拆开后只要有一个对上就算匹配
+        let hits = vec![TrackHit {
+            song_mid: None,
+            title: "波爷".into(),
+            artists: vec!["周杰伦;曾志伟;麦烝玮(MAI MAI)".into()],
+            album: Some("天台".into()),
+            album_mid: None,
+            year: Some(2013),
+            duration_sec: Some(223),
+        }];
+        let (idx, score) = pick_best("波爷", Some("周杰伦"), Some(223), &hits).expect("应命中");
+        assert_eq!(idx, 0);
+        assert!(score > 0.9, "分数 {score}");
     }
 }
