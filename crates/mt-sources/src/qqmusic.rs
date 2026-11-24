@@ -182,6 +182,36 @@ pub fn parse_search(body: &[u8]) -> Result<Vec<TrackHit>, SourceError> {
         .collect())
 }
 
+/// 把一条 QQ 命中映射成「字段名 → 值」，供刮削层生成提案。
+///
+/// 只输出**确定可用**的值：
+/// - 空标题、空专辑、空艺术家不出；
+/// - 年份 < 1900 视为脏数据（QQ 有些条目给 0）；
+/// - 多个艺术家用 / 连接（与现有 artist 字段约定一致）。
+pub fn hit_to_fields(hit: &TrackHit) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let title = hit.title.trim();
+    if !title.is_empty() {
+        out.push(("title".to_string(), title.to_string()));
+    }
+    let artists: Vec<&str> = hit
+        .artists
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if !artists.is_empty() {
+        out.push(("artist".to_string(), artists.join("/")));
+    }
+    if let Some(album) = hit.album.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        out.push(("album".to_string(), album.to_string()));
+    }
+    if let Some(y) = hit.year.filter(|y| *y >= 1900) {
+        out.push(("year".to_string(), y.to_string()));
+    }
+    out
+}
+
 fn urlencode(s: &str) -> String {
     let mut out = String::with_capacity(s.len() * 3);
     for b in s.as_bytes() {
@@ -232,5 +262,43 @@ mod tests {
         let wrapped = format!("callback({SAMPLE})");
         assert_eq!(parse_search(wrapped.as_bytes()).unwrap().len(), 2);
         assert!(parse_search(b"{\"code\":0}").unwrap().is_empty());
+    }
+
+    fn hit(title: &str, artists: &[&str], album: Option<&str>, year: Option<i32>) -> TrackHit {
+        TrackHit {
+            song_mid: Some("mid-1".into()),
+            title: title.to_string(),
+            artists: artists.iter().map(|s| s.to_string()).collect(),
+            album: album.map(str::to_string),
+            album_mid: None,
+            year,
+            duration_sec: Some(200),
+        }
+    }
+
+    #[test]
+    fn maps_clean_hit_to_tag_fields() {
+        let h = hit("稻香", &["周杰伦"], Some("魔杰座"), Some(2008));
+        let f = hit_to_fields(&h);
+        assert!(f.contains(&("title".to_string(), "稻香".to_string())));
+        assert!(f.contains(&("artist".to_string(), "周杰伦".to_string())));
+        assert!(f.contains(&("album".to_string(), "魔杰座".to_string())));
+        assert!(f.contains(&("year".to_string(), "2008".to_string())));
+        assert_eq!(f.len(), 4);
+    }
+
+    #[test]
+    fn drops_dirty_values() {
+        // 年份 0、空专辑、没有艺术家：都不应产出字段
+        let h = hit("某曲", &[], Some(""), Some(0));
+        let f = hit_to_fields(&h);
+        assert_eq!(f, vec![("title".to_string(), "某曲".to_string())]);
+    }
+
+    #[test]
+    fn joins_multiple_artists() {
+        let h = hit("合唱歌", &["甲", "乙"], None, None);
+        let f = hit_to_fields(&h);
+        assert!(f.contains(&("artist".to_string(), "甲/乙".to_string())));
     }
 }

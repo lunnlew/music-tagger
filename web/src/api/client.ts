@@ -114,6 +114,12 @@ export const tracksApi = {
     ),
   get: (id: number) => api<TrackDetailDto>(`/api/tracks/${id}`),
   versions: (id: number) => api<{ items: VersionDto[] }>(`/api/tracks/${id}/versions`),
+  /** 字段级来源：每个字段的值来自哪个源、置信度多少 */
+  fieldSources: (id: number) =>
+    api<{
+      track_id: number;
+      items: { field: string; source: string; confidence: number | null; updated_at: number }[];
+    }>(`/api/tracks/${id}/field-sources`),
   revert: (id: number, versionId: number) =>
     api<WriteResultDto>(`/api/tracks/${id}/revert/${versionId}`, { method: "POST" }),
   remove: (id: number) => api<unknown>(`/api/tracks/${id}/delete`, { method: "POST" }),

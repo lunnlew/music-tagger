@@ -199,7 +199,17 @@ pub fn item_key(field: &Field) -> ItemKey {
         Field::Lyrics => ItemKey::Lyrics,
         // 扩展字段写到文件时用标准标签名（TXXX:LABEL / LABEL= / ----:LABEL），
         // 读回时由 read::canonical_key 归一，保证往返一致。
-        Field::Extra(k) => ItemKey::Unknown(outer_key(k)),
+        // 这些字段在 ID3v2 有标准帧（TSRC/TBPM/TKEY/TLAN/TMED），
+        // 写成 TXXX 会被 lofty 判为非法帧直接失败（实测 ISRC 就是这样暴的）。
+        Field::Extra(k) => match k.as_str() {
+            "isrc" => ItemKey::Isrc,
+            // TBPM 在 lofty 保存时会被丢掉（与 Year 同类问题），退回 TXXX:BPM
+            "bpm" => ItemKey::Unknown("BPM".to_string()),
+            "initial_key" => ItemKey::InitialKey,
+            "language" => ItemKey::Language,
+            "media" => ItemKey::Unknown("MEDIA".to_string()),
+            _ => ItemKey::Unknown(outer_key(k)),
+        },
     }
 }
 
@@ -808,4 +818,6 @@ mod tests {
         }
         assert!(runs >= 100, "至少 100 次注入，实际 {runs}");
     }
+
+
 }

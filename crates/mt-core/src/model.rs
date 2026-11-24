@@ -30,6 +30,19 @@ impl TagSet {
         match value {
             Some(v) => {
                 match key {
+                    "genres" => {
+                        self.genres = v
+                            .split([';', '；', '、', '/'])
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .collect();
+                        if self.genre.is_none() {
+                            self.genre = self.genres.first().cloned();
+                        }
+                        // 注意：这里**不**写 extras——文件里它落到 GENRE 帧，
+                        // 读回时也进 genres，若两边都存就会让回读校验不相等。
+                        return;
+                    }
                     "label" | "publisher" => self.label = Some(v.clone()),
                     "catalog_no" => self.catalog_no = Some(v.clone()),
                     "barcode" => self.barcode = Some(v.clone()),
@@ -49,6 +62,10 @@ impl TagSet {
             }
             None => {
                 match key {
+                    "genres" => {
+                        self.genres.clear();
+                        return;
+                    }
                     "label" | "publisher" => self.label = None,
                     "catalog_no" => self.catalog_no = None,
                     "barcode" => self.barcode = None,

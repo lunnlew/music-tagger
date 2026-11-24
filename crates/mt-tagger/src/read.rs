@@ -103,7 +103,18 @@ pub fn map_tag(tag: &Tag) -> TagSet {
                     .ok()
                     .or_else(|| t.get(..4).and_then(|y| y.parse().ok()));
             }
-            ItemKey::Genre => set.genre = Some(text),
+            ItemKey::Genre => {
+                // 多风格：写的时候按 ID3 惯例用 "/" 合并成一个值，这里拆回来。
+                // 第一个仍是主 genre（旧行为不变）。
+                for g in text.split('/').map(str::trim).filter(|s| !s.is_empty()) {
+                    if set.genre.is_none() {
+                        set.genre = Some(g.to_string());
+                    }
+                    if !set.genres.iter().any(|x| x == g) {
+                        set.genres.push(g.to_string());
+                    }
+                }
+            }
             ItemKey::Composer => set.composer = Some(text),
             ItemKey::Lyricist => set.lyricist = Some(text),
             ItemKey::Comment => set.comment = Some(text),
@@ -286,5 +297,22 @@ mod tests {
             set.extras.get("label").map(String::as_str),
             Some("摩登天空")
         );
+    }
+
+    #[test]
+    fn collects_all_genres_and_keeps_first_as_primary() {
+        use lofty::tag::{Tag, TagItem};
+        let mut tag = Tag::new(lofty::tag::TagType::Id3v2);
+        for g in ["流行", "摇滚", "摇滚"] {
+            tag.push_unchecked(TagItem::new(
+                ItemKey::Genre,
+                ItemValue::Text(g.to_string()),
+            ));
+        }
+        let set = map_tag(&tag);
+        // 第一个仍是主 genre（旧行为不变）
+        assert_eq!(set.genre.as_deref(), Some("流行"));
+        // 全部（去重）收进 genres
+        assert_eq!(set.genres, vec!["流行".to_string(), "摇滚".to_string()]);
     }
 }

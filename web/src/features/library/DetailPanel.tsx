@@ -47,6 +47,52 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
     retry: 0,
   });
   const pending = (pendingQ.data?.items ?? []).find((it) => it.track_id === trk?.id) ?? null;
+
+  // 扩展字段 + 来源：让用户看见"每个值从哪来、多可信"。
+  const fieldsQ = useQuery({
+    queryKey: ["track-fields", trk?.id],
+    queryFn: () => tracksApi.get(trk!.id),
+    enabled: !!trk,
+    retry: 0,
+  });
+  const srcQ = useQuery({
+    queryKey: ["field-sources", trk?.id],
+    queryFn: () => tracksApi.fieldSources(trk!.id),
+    enabled: !!trk,
+    retry: 0,
+  });
+  const tags = (fieldsQ.data as { tags?: Record<string, unknown> } | undefined)?.tags ?? {};
+  const srcMap = new Map((srcQ.data?.items ?? []).map((it) => [it.field, it]));
+  const extRows: [string, string][] = [
+    ["label", "厂牌"],
+    ["catalog_no", "发行编号"],
+    ["isrc", "ISRC"],
+    ["barcode", "条码"],
+    ["language", "语言"],
+    ["script", "文字"],
+    ["media", "介质"],
+    ["bpm", "BPM"],
+    ["initial_key", "调号"],
+    ["disc_total", "总碟数"],
+    ["track_total", "总曲目数"],
+    ["release_date", "发行日期"],
+    ["release_country", "发行地区"],
+    ["genres", "风格"],
+    ["external_ids", "外部 id"],
+  ];
+  const fmtVal = (v: unknown): string => {
+    if (v === null || v === undefined || v === "") return "";
+    if (Array.isArray(v)) return v.join(" / ");
+    if (typeof v === "object") {
+      return Object.entries(v as Record<string, string>)
+        .map(([k, val]) => `${k}:${val}`)
+        .join(" ");
+    }
+    return String(v);
+  };
+  const extNonEmpty = extRows
+    .map(([k, label]) => [k, label, fmtVal(tags[k])] as [string, string, string])
+    .filter(([, , v]) => v !== "");
   // 默认不改简繁用字（源站多为繁体，照改会把简体标签全变繁体）
   const realChanges = (pending?.proposals ?? []).filter((p) => !p.script_only);
 
@@ -147,6 +193,40 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
             <div className="detail-path">{trk.rel_path}</div>
           </div>
         </div>
+
+        <div className="section-title" style={{ margin: "12px 12px 6px" }}>
+          {t("当前标签 · 含来源")}
+        </div>
+        {extNonEmpty.length === 0 ? (
+          <div className="side-note" style={{ padding: "0 12px 6px" }}>
+            {t("这位曲目还没有扩展字段（厂牌 / ISRC / 调号等）。刮削命中后会显示在这里。")}
+          </div>
+        ) : (
+          <div className="field-list">
+            {extNonEmpty.map(([k, label, v]) => {
+              const src = srcMap.get(k);
+              return (
+                <div className="field-row" key={k}>
+                  <span className="field-k">{t(label)}</span>
+                  <span className="field-v" title={v}>
+                    {v}
+                  </span>
+                  {src ? (
+                    <span
+                      className="src-badge"
+                      title={`${src.source} · ${src.confidence === null ? "—" : (src.confidence * 100).toFixed(0) + "%"} · ${new Date(src.updated_at * 1000).toLocaleString()}`}
+                    >
+                      {src.source}
+                      {src.confidence !== null ? ` ${(src.confidence * 100).toFixed(0)}%` : ""}
+                    </span>
+                  ) : (
+                    <span className="src-badge src-unknown">—</span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
 
         <div className="section-title" style={{ margin: "12px 12px 6px" }}>
           {t("刮削建议")}
