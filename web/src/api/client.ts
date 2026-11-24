@@ -114,6 +114,16 @@ export const tracksApi = {
     ),
   get: (id: number) => api<TrackDetailDto>(`/api/tracks/${id}`),
   versions: (id: number) => api<{ items: VersionDto[] }>(`/api/tracks/${id}/versions`),
+  /** 操作审计（op_log）：被锁/分级跳过的记录都在这里 */
+  ops: (id: number) =>
+    api<{
+      items: {
+        id: number;
+        op: string;
+        detail: { reason?: string; fields?: string[] } | string;
+        created_at: number;
+      }[];
+    }>(`/api/tracks/${id}/ops`),
   /** 字段级来源：每个字段的值来自哪个源、置信度多少 */
   fieldSources: (id: number) =>
     api<{

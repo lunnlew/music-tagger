@@ -3949,6 +3949,41 @@ async fn api_track_versions(State(st): State<AppState>, AxumPath(id): AxumPath<i
     }
 }
 
+/// 曲目的操作审计（`op_log`）。
+///
+/// `op_log` 之前是**只写不读**的：写入闸门会记 `write_skipped`，
+/// 但没有任何接口能查出来，等于「留了痕但没人看得见」。
+/// 这个接口把痕迹接到界面上（曲目页的「操作记录」）。
+async fn api_track_ops(State(st): State<AppState>, AxumPath(id): AxumPath<i64>) -> Response {
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+    let rows: Result<Vec<serde_json::Value>, rusqlite::Error> = (|| {
+        let mut stmt = conn.prepare(
+            "SELECT id, op, detail, created_at FROM op_log
+             WHERE track_id=?1 ORDER BY id DESC LIMIT 50",
+        )?;
+        let it = stmt.query_map(params![id], |r| {
+            let detail: Option<String> = r.get(2)?;
+            // detail 可能是 JSON（如 write_skipped 的 {reason, fields}），
+            // 解析失败就原样当字符串返回，不让界面因为脏数据整页报错。
+            let parsed = detail
+                .as_deref()
+                .and_then(|d| serde_json::from_str::<serde_json::Value>(d).ok())
+                .unwrap_or_else(|| serde_json::Value::String(detail.clone().unwrap_or_default()));
+            Ok(serde_json::json!({
+                "id": r.get::<_, i64>(0)?,
+                "op": r.get::<_, String>(1)?,
+                "detail": parsed,
+                "created_at": r.get::<_, i64>(3)?,
+            }))
+        })?;
+        it.collect()
+    })();
+    match rows {
+        Ok(v) => Json(serde_json::json!({ "items": v })).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
 fn patch_between(from: &mt_core::TagSet, to: &mt_core::TagSet) -> mt_core::TagPatch {
     use mt_core::{Field, FieldChange};
     let mut changes = Vec::new();
@@ -4390,14 +4425,53 @@ async fn api_lock_acquire(State(st): State<AppState>, Json(req): Json<AcquireLoc
     let scope = match req.scope.as_str() {
         "library" => LockScope::Library,
         "track" => LockScope::Track,
+        // 字段级锁（SPEC-field-lock）：target_key 必须是 `<track_id>:<field>`
+        "field" => LockScope::Field,
         _ => return api_err(StatusCode::BAD_REQUEST, 2, "未知锁范围"),
     };
     let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+
+    // 字段级锁的 target_key 必须能解析成 `<曲目id>:<字段>`。
+    //
+    // 不校验的话，一条格式不对的 key（`title`、`1:`、`abc:title`）会造出
+    // **永远匹配不上任何曲目**的锁——用户以为锁住了，其实一点作用都没有，
+    // 比没有锁更糟（虚假的安全感）。
+    // 另外用 `locks::field_key` 重建，避免 `1:title` 与 `01:title`
+    // 被当成两条不同的锁。
+    let normalized_key: Option<String> = match scope {
+        LockScope::Field => {
+            let Some(key) = req.target_key.as_deref() else {
+                return api_err(StatusCode::BAD_REQUEST, 2, "字段锁必须指定 target_key");
+            };
+            let Some((tid, field)) = key.split_once(':') else {
+                return api_err(
+                    StatusCode::BAD_REQUEST,
+                    2,
+                    "字段锁的 target_key 应为「曲目id:字段」",
+                );
+            };
+            let Ok(tid) = tid.parse::<i64>() else {
+                return api_err(StatusCode::BAD_REQUEST, 2, "字段锁的曲目 id 不是数字");
+            };
+            if field.trim().is_empty() {
+                return api_err(StatusCode::BAD_REQUEST, 2, "字段锁缺少字段名");
+            }
+            let exists: bool = conn
+                .query_row("SELECT 1 FROM track WHERE id=?1", params![tid], |_| Ok(()))
+                .is_ok();
+            if !exists {
+                return api_err(StatusCode::NOT_FOUND, 1, "曲目不存在");
+            }
+            Some(locks::field_key(tid, field))
+        }
+        _ => req.target_key.clone(),
+    };
+
     match locks::acquire(
         &conn,
         kind,
         scope,
-        req.target_key.as_deref(),
+        normalized_key.as_deref(),
         &req.owner,
         req.ttl_ms,
     ) {
@@ -4887,6 +4961,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/tracks", get(list_tracks))
         .route("/api/tracks/{id}", get(api_get_track))
         .route("/api/tracks/{id}/versions", get(api_track_versions))
+        .route("/api/tracks/{id}/ops", get(api_track_ops))
         .route(
             "/api/tracks/{id}/field-sources",
             get(api_track_field_sources),

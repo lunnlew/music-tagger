@@ -277,6 +277,9 @@ pub fn purge_expired(conn: &Connection, root: &Path) -> Result<usize, TrashError
         }
         conn.execute("DELETE FROM trash WHERE id = ?1", params![id])?;
         if let Some(tid) = track_id {
+            // 先清锁再删曲目：lock 表对 track 没有外键，
+            // 不显式清理会留下孤儿锁，曲目 id 复用时新曲目会被莫名锁住。
+            let _ = crate::locks::purge_for_track(conn, tid);
             conn.execute("DELETE FROM track WHERE id = ?1", params![tid])?;
         }
         n += 1;

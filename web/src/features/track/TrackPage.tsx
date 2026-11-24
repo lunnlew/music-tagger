@@ -134,6 +134,95 @@ export function TrackPage() {
     }
   };
 
+  // 字段级锁（SPEC-field-lock）：target_key 编码为 `<track_id>:<field>`。
+  // 这是「这个值是定稿」——对任何来源的写入都生效（包括手动），
+  // 所以锁定字段的输入框要置为只读，否则用户会以为能改。
+  const fieldLocks = useMemo(() => {
+    const m = new Map<string, number>();
+    const prefix = `${raw}:`;
+    for (const l of lockQ.data?.items ?? []) {
+      if (l.kind === "business" && l.scope === "field" && l.target_key?.startsWith(prefix)) {
+        m.set(l.target_key.slice(prefix.length), l.id);
+      }
+    }
+    return m;
+  }, [lockQ.data, raw]);
+
+  // 操作审计（op_log）：被锁/分级跳过的记录。这张表之前**只写不读**，
+  // 用户「点了保存却没变」时无从查起。
+  const opsQ = useQuery({
+    queryKey: ["trackOps", raw],
+    queryFn: () => tracksApi.ops(raw),
+    enabled: live,
+    retry: 1,
+  });
+  const skippedOps = useMemo(
+    () => (opsQ.data?.items ?? []).filter((o) => o.op === "write_skipped").slice(0, 5),
+    [opsQ.data],
+  );
+
+  const toggleFieldLock = async (field: string, lockId?: number) => {
+    setLockBusy(true);
+    try {
+      if (lockId) {
+        await locksApi.release(lockId);
+        setMsg(t("已解锁字段 · 自动流程可以改它了", lang));
+      } else {
+        await locksApi.create("business", "field", `${raw}:${field}`);
+        setMsg(t("已锁定字段 · 任何写入都会跳过它", lang));
+      }
+      await lockQ.refetch();
+    } catch (e) {
+      setMsg(e instanceof ApiError ? `字段锁操作失败：HTTP ${e.status}` : "字段锁操作失败：后端不可达");
+    } finally {
+      setLockBusy(false);
+    }
+  };
+
+  // 带字段锁的输入框：右侧贴一个锁图标按钮，锁定时输入框只读。
+  const LockedInput = ({
+    field,
+    maxWidth,
+    className,
+    ...rest
+  }: { field: string; maxWidth?: number; className?: string } & Omit<
+    React.InputHTMLAttributes<HTMLInputElement>,
+    "className" | "style"
+  >) => {
+    const lockId = fieldLocks.get(field);
+    const locked = !!lockId;
+    return (
+      <span className="field-lock-wrap" style={maxWidth ? { maxWidth } : undefined}>
+        <input
+          {...rest}
+          className={className}
+          readOnly={locked || rest.readOnly}
+          aria-readonly={locked || undefined}
+        />
+        <button
+          type="button"
+          className={`field-lock${locked ? " on" : ""}`}
+          aria-pressed={locked}
+          disabled={lockBusy}
+          onClick={() => void toggleFieldLock(field, lockId)}
+          title={
+            locked
+              ? t("已锁定：任何写入都会跳过这个字段，点此解锁", lang)
+              : t("锁定这个字段：自动流程与批量操作都不会改它", lang)
+          }
+          aria-label={
+            locked ? t("解锁字段 {f}", { f: field }, lang) : t("锁定字段 {f}", { f: field }, lang)
+          }
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
+            <rect x="5" y="11" width="14" height="10" rx="2" />
+            {locked ? <path d="M8 11V7a4 4 0 0 1 8 0v4" /> : <path d="M8 11V7a4 4 0 0 1 7.5-2" />}
+          </svg>
+        </button>
+      </span>
+    );
+  };
+
   // 字段级来源（T77）：每个字段的值来自哪个源、置信度多少、什么时候写的。
   // 之前这个 API 只有定义、界面 0 调用——用户看不到「这个标题是谁写的」。
   const srcQ = useQuery({
@@ -334,6 +423,7 @@ export function TrackPage() {
       );
       await q.refetch();
       void qc.invalidateQueries({ queryKey: ["tracks"] });
+      void qc.invalidateQueries({ queryKey: ["trackOps", raw] });
     } catch (e) {
       setMsg(e instanceof ApiError ? `写入失败：HTTP ${e.status}` : "写入失败：后端不可达");
     } finally {
@@ -489,7 +579,7 @@ export function TrackPage() {
             <div className="edit-row">
               <span className="k">{t("标题")}</span>
               <div className="v">
-                <input className="dup" value={draft.title} onChange={set("title")} aria-label={t("标题")} />
+                <LockedInput className="dup" field="title" value={draft.title} onChange={set("title")} aria-label={t("标题")} />
                 <SrcNote field="title" />
                 {!srcMap.get("title") && (
                   <span className="edit-note">{t("源：")}{base.title || "—"}</span>
@@ -498,37 +588,37 @@ export function TrackPage() {
             </div>
             <div className="edit-row">
               <span className="k">{t("艺术家")}</span>
-              <div className="v"><input value={draft.artist} onChange={set("artist")} aria-label={t("艺术家")} /><SrcNote field="artist" /></div>
+              <div className="v"><LockedInput field="artist" value={draft.artist} onChange={set("artist")} aria-label={t("艺术家")} /><SrcNote field="artist" /></div>
             </div>
             <div className="edit-row">
               <span className="k">{t("专辑")}</span>
-              <div className="v"><input value={draft.album} onChange={set("album")} aria-label={t("专辑")} /><SrcNote field="album" /></div>
+              <div className="v"><LockedInput field="album" value={draft.album} onChange={set("album")} aria-label={t("专辑")} /><SrcNote field="album" /></div>
             </div>
             <div className="edit-row">
               <span className="k">{t("专辑艺术家")}</span>
-              <div className="v"><input value={draft.album_artist} onChange={set("album_artist")} aria-label={t("专辑艺术家")} /><SrcNote field="album_artist" /></div>
+              <div className="v"><LockedInput field="album_artist" value={draft.album_artist} onChange={set("album_artist")} aria-label={t("专辑艺术家")} /><SrcNote field="album_artist" /></div>
             </div>
             <div className="edit-row">
               <span className="k">{t("年份")}</span>
-              <div className="v"><input value={draft.year} onChange={set("year")} aria-label={t("年份")} style={{ maxWidth: 96 }} /><SrcNote field="year" /></div>
+              <div className="v"><LockedInput field="year" value={draft.year} onChange={set("year")} aria-label={t("年份")} maxWidth={96} /><SrcNote field="year" /></div>
             </div>
             <div className="edit-row">
               <span className="k">{t("轨号 / 碟号")}</span>
               <div className="v">
-                <input value={draft.track_no} onChange={set("track_no")} aria-label="轨号" style={{ maxWidth: 72 }} />
+                <LockedInput field="track_no" value={draft.track_no} onChange={set("track_no")} aria-label="轨号" maxWidth={72} />
                 <span style={{ color: "var(--muted)" }}>/</span>
                 <input value={live ? "" : String(TRACKS.length)} readOnly aria-label="轨号总数" style={{ maxWidth: 72 }} />
                 <span style={{ color: "var(--muted)", margin: "0 4px" }}>·</span>
-                <input value={draft.disc_no} onChange={set("disc_no")} aria-label="碟号" style={{ maxWidth: 72 }} />
+                <LockedInput field="disc_no" value={draft.disc_no} onChange={set("disc_no")} aria-label="碟号" maxWidth={72} />
               </div>
             </div>
             <div className="edit-row">
               <span className="k">{t("流派")}</span>
-              <div className="v"><input value={draft.genre} onChange={set("genre")} aria-label={t("流派")} /></div>
+              <div className="v"><LockedInput field="genre" value={draft.genre} onChange={set("genre")} aria-label={t("流派")} /></div>
             </div>
             <div className="edit-row">
               <span className="k">{t("作曲")}</span>
-              <div className="v"><input value={draft.composer} onChange={set("composer")} aria-label={t("作曲")} /></div>
+              <div className="v"><LockedInput field="composer" value={draft.composer} onChange={set("composer")} aria-label={t("作曲")} /></div>
             </div>
             <div className="edit-row">
               <span className="k">ISRC</span>
@@ -834,6 +924,50 @@ export function TrackPage() {
               </div>
             </div>
           </div>
+
+          {skippedOps.length > 0 && (
+            <div style={{ padding: "0 12px", marginTop: 10 }}>
+              <div className="section-title" style={{ margin: "8px 0 4px", fontSize: 12 }}>
+                {t("最近被跳过", lang)}
+              </div>
+              {skippedOps.map((o) => {
+                const d = typeof o.detail === "object" && o.detail ? o.detail : {};
+                const reason = (d as { reason?: string }).reason ?? "";
+                const fields = ((d as { fields?: string[] }).fields ?? []).join(" / ");
+                const label = reason.startsWith("locked:field")
+                  ? t("字段已锁定", lang)
+                  : reason.startsWith("locked")
+                    ? t("曲目已锁定", lang)
+                    : reason === "low_confidence"
+                      ? t("置信度不足", lang)
+                      : reason === "no_confidence"
+                        ? t("未带置信度", lang)
+                        : reason.startsWith("policy")
+                          ? t("被分级拦下", lang)
+                          : reason || o.op;
+                return (
+                  <div
+                    key={o.id}
+                    className="side-note"
+                    style={{ display: "flex", gap: 6, marginBottom: 2 }}
+                    title={fields || label}
+                  >
+                    <span style={{ color: "var(--primary)", flex: "none" }}>{label}</span>
+                    <span
+                      style={{
+                        minWidth: 0,
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {fields || "—"}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
 
           <div className="actions" style={{ padding: "0 12px", marginTop: 8 }}>
             <Link

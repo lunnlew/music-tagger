@@ -32,6 +32,13 @@ impl LockKind {
 pub enum LockScope {
     Library,
     Track,
+    /// 字段级：只锁「这首曲目的这个字段」（SPEC-field-lock）。
+    ///
+    /// `target_key` 编码为 `<track_id>:<field_key>`，`field_key` 与
+    /// `mt_core::Field::key()` 一致（`title` / `album_artist` / `extra:MOOD`）。
+    /// 之所以编码而不加列：`UNIQUE(kind, scope, target_key)` 已经很合适，
+    /// 加列要为唯一约束重建表，编码零迁移。
+    Field,
 }
 
 impl LockScope {
@@ -39,8 +46,36 @@ impl LockScope {
         match self {
             LockScope::Library => "library",
             LockScope::Track => "track",
+            LockScope::Field => "field",
         }
     }
+}
+
+/// 字段级锁的 `target_key`：`<track_id>:<field>`。
+pub fn field_key(track_id: i64, field: &str) -> String {
+    format!("{track_id}:{field}")
+}
+
+/// 某曲目被字段级锁住的字段（`(lock_id, field_key)`）。
+///
+/// 只查 `scope='field'`，不掺库级/曲目级——那两个是「整首」语义，
+/// 由 `effective_locks` 负责。字段锁与它们的区别见 `SPEC-field-lock.md`。
+pub fn field_locks(conn: &Connection, track_id: i64) -> rusqlite::Result<Vec<(i64, String)>> {
+    let prefix = format!("{track_id}:");
+    let mut stmt = conn.prepare(
+        "SELECT id, target_key FROM lock
+         WHERE scope = 'field' AND target_key LIKE ?1
+         ORDER BY id",
+    )?;
+    let rows = stmt
+        .query_map(params![format!("{prefix}%")], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(id, key)| key.strip_prefix(&prefix).map(|f| (id, f.to_string())))
+        .collect())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,6 +153,20 @@ pub fn effective_locks(
 /// 是否被锁（任意一类）。
 pub fn is_locked(conn: &Connection, track_id: i64, library_id: i64) -> rusqlite::Result<bool> {
     Ok(!effective_locks(conn, track_id, library_id)?.is_empty())
+}
+
+/// 曲目被彻底删除时，清掉它身上的锁（曲目级与字段级）。
+///
+/// `lock` 表没有对 `track` 的外键，不显式清理就会留孤儿锁；
+/// 曲目 id 被复用时，新曲目会莫名继承旧锁。
+pub fn purge_for_track(conn: &Connection, track_id: i64) -> rusqlite::Result<usize> {
+    let n = conn.execute(
+        "DELETE FROM lock
+         WHERE (scope = 'track' AND target_key = ?1)
+            OR (scope = 'field' AND target_key LIKE ?2)",
+        params![track_id.to_string(), format!("{track_id}:%")],
+    )?;
+    Ok(n)
 }
 
 /// 解锁请求：库级锁存在时，曲目级解锁一律拒绝（继承只收紧）。

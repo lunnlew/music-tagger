@@ -461,29 +461,71 @@ pub fn apply_patch(
         }
     }
 
+    // —— 字段级锁（SPEC-field-lock）——
+    //
+    // 与曲目锁**故意不同**：字段锁对**任何来源**都生效，包括手动写入。
+    // 曲目锁是「别让机器动这首」，用户手动编辑是自己的事；
+    // 字段锁是「这个值是定稿」——半自动批量（用户点了接受、值是机器给的）
+    // 同样会改到它，那正是要防的事故。界面把锁定字段置为只读，
+    // 所以不会出现「用户改了却没生效」的困惑。
+    let locked_fields: std::collections::HashSet<String> =
+        crate::locks::field_locks(conn, req.track_id as i64)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(_, f)| f)
+            .collect();
+    let (unlocked, locked_changes): (Vec<FieldChange>, Vec<FieldChange>) = patch
+        .changes
+        .into_iter()
+        .partition(|ch| !locked_fields.contains(&ch.field.key()));
+    let locked_skipped: Vec<(FieldChange, String)> = locked_changes
+        .into_iter()
+        .map(|ch| (ch, "locked:field".to_string()))
+        .collect();
+
     // 逐字段的精度判定：只保留允许写的字段
-    let (changes, skipped_fields) = if matches!(req.source, mt_api::ConfirmSourceDto::Policy { .. })
+    let (changes, policy_skipped) = if matches!(req.source, mt_api::ConfirmSourceDto::Policy { .. })
     {
         let current: mt_core::TagSet =
             mt_db::repo::current_tags(conn, mt_core::TrackId(req.track_id as i64))
                 .ok()
                 .flatten()
                 .unwrap_or_default();
-        filter_by_policy(patch.changes, &current, req.confidence, effective_level)
+        filter_by_policy(unlocked, &current, req.confidence, effective_level)
     } else {
-        (patch.changes, Vec::new())
+        (unlocked, Vec::new())
     };
+
+    // 因字段锁跳过的：记审计，但**不进复核队列**——
+    // 用户说「不要改它」就是不要改，再提建议是噪音。
+    if !locked_skipped.is_empty() {
+        tracing::info!(
+            track_id = req.track_id,
+            fields = locked_skipped.len(),
+            "patch: 字段级锁命中，跳过这些字段"
+        );
+        log_skip(
+            conn,
+            req.track_id as i64,
+            "locked:field",
+            &locked_skipped
+                .iter()
+                .map(|(ch, _)| ch.field.key())
+                .collect::<Vec<_>>(),
+        );
+    }
 
     // 被分级/精度拦下的字段**转入复核队列**，而不是静默丢弃。
     //
     // 设计 §19.2：自动流程拿不准的时候应当「建议」，让人来看。
     // 之前这些字段直接消失，用户既不知道有更好的值，也没机会接受它。
-    if !skipped_fields.is_empty() {
-        queue_for_review(conn, req.track_id as i64, &skipped_fields, req.confidence);
+    if !policy_skipped.is_empty() {
+        queue_for_review(conn, req.track_id as i64, &policy_skipped, req.confidence);
     }
 
-    let skipped: Vec<mt_api::SkippedFieldDto> = skipped_fields
+    let skipped: Vec<mt_api::SkippedFieldDto> = locked_skipped
         .into_iter()
+        .chain(policy_skipped)
         .map(|(ch, reason)| mt_api::SkippedFieldDto {
             field: ch.field.key(),
             reason,
@@ -540,7 +582,7 @@ pub fn apply_patch(
     )
     .map_err(|e| PatchError::Tagger(e.to_string()))?;
 
-    let dto = match outcome {
+    let mut dto = match outcome {
         mt_tagger::write::WriteOutcome::Noop => WriteResultDto {
             track_id: req.track_id,
             outcome: "noop".to_string(),
@@ -597,6 +639,11 @@ pub fn apply_patch(
             }
         }
     };
+
+    // 部分字段被跳过（字段锁 / 分级）但其余写成功时，**跳过原因也要带出去**。
+    // 之前成功路径写死 `skipped: Vec::new()`，用户只看到「已写入 1 个字段」，
+    // 不知道还有字段被锁挡住——那是最容易误以为「锁没生效」的地方。
+    dto.skipped = skipped;
 
     if let Some(rid) = &req.request_id {
         let _ = pref_set(
@@ -1202,6 +1249,243 @@ mod write_guard_tests {
             )
             .unwrap();
         assert!(n >= 1, "分级拦下应留审计，实际 {n} 条");
+        let _ = std::fs::remove_dir_all(&e.dir);
+    }
+}
+
+#[cfg(test)]
+mod field_lock_tests {
+    use super::*;
+    use mt_api::{ConfirmSourceDto, FieldChangeDto};
+
+    /// 与其它测试模块同款的 wav 生成（各模块独立一份，避免跨模块耦合）。
+    fn silence_wav(path: &Path) {
+        use std::io::Write;
+        let samples: u32 = 400;
+        let data_len = samples * 2;
+        let mut b = Vec::new();
+        b.extend_from_slice(b"RIFF");
+        b.extend_from_slice(&(36 + data_len).to_le_bytes());
+        b.extend_from_slice(b"WAVEfmt ");
+        b.extend_from_slice(&16u32.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&8000u32.to_le_bytes());
+        b.extend_from_slice(&(8000u32 * 2).to_le_bytes());
+        b.extend_from_slice(&2u16.to_le_bytes());
+        b.extend_from_slice(&16u16.to_le_bytes());
+        b.extend_from_slice(b"data");
+        b.extend_from_slice(&data_len.to_le_bytes());
+        b.extend(std::iter::repeat_n(0u8, data_len as usize));
+        let mut f = std::fs::File::create(path).unwrap();
+        f.write_all(&b).unwrap();
+    }
+
+    struct Env {
+        dir: PathBuf,
+        conn: Connection,
+    }
+
+    fn env(name: &str) -> Env {
+        let dir = std::env::current_dir()
+            .unwrap()
+            .join("target/tmp-test")
+            .join(format!("mt-fieldlock-{name}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("root")).unwrap();
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        silence_wav(&dir.join("root/a.wav"));
+        let conn = mt_db::open_migrated(dir.join("data/t.db")).unwrap();
+        conn.execute(
+            "INSERT INTO library (name, base_dir) VALUES ('主库', ?1)",
+            params![dir.join("root").to_string_lossy()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO library_root (library_id, path) VALUES (1, ?1)",
+            params![dir.join("root").to_string_lossy()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO track (library_id, path_key, rel_path) VALUES (1, 'a.wav', 'a.wav')",
+            [],
+        )
+        .unwrap();
+        Env { dir, conn }
+    }
+
+    fn lock_field(conn: &rusqlite::Connection, field: &str) {
+        let key = crate::locks::field_key(1, field);
+        conn.execute(
+            "INSERT INTO lock (kind, scope, target_key, owner) VALUES ('business','field',?1,'u')",
+            params![key],
+        )
+        .unwrap();
+    }
+
+    fn manual(title: &str, album: Option<&str>) -> PatchRequest {
+        let mut changes = vec![FieldChangeDto {
+            field: "title".into(),
+            from: None,
+            to: Some(title.into()),
+        }];
+        if let Some(a) = album {
+            changes.push(FieldChangeDto {
+                field: "album".into(),
+                from: None,
+                to: Some(a.into()),
+            });
+        }
+        PatchRequest {
+            track_id: 1,
+            changes,
+            source: ConfirmSourceDto::User,
+            request_id: None,
+            confidence: None,
+        }
+    }
+
+    /// 锁住 title：**手动**写 title 也被跳过，but 同批的 album 照写。
+    ///
+    /// 这是字段锁与曲目锁的**故意差异**：字段锁是「这个值是定稿」，
+    /// 对任何来源都生效。
+    #[test]
+    fn field_lock_blocks_manual_write_for_that_field_only() {
+        let e = env("manual");
+        lock_field(&e.conn, "title");
+
+        let r = apply_patch(
+            &e.conn,
+            &e.dir.join("data"),
+            None,
+            &manual("新标题", Some("新专辑")),
+        )
+        .unwrap();
+
+        assert_eq!(r.outcome, "written", "album 应照写");
+        assert_eq!(r.fields, 1, "只写 album 一个字段");
+        assert!(
+            r.skipped
+                .iter()
+                .any(|s| s.field == "title" && s.reason == "locked:field"),
+            "title 应报 locked:field，实际 {:?}",
+            r.skipped
+        );
+
+        let t = mt_tagger::read::read_file(e.dir.join("root/a.wav"))
+            .unwrap()
+            .tags;
+        assert_ne!(t.title.as_deref(), Some("新标题"), "锁定字段不该被改");
+        assert_eq!(t.album.as_deref(), Some("新专辑"), "未锁字段应写入");
+        let _ = std::fs::remove_dir_all(&e.dir);
+    }
+
+    /// 锁住 title：自动写回同样被跳过。
+    #[test]
+    fn field_lock_blocks_automatic_write() {
+        let e = env("auto");
+        lock_field(&e.conn, "title");
+        let req = PatchRequest {
+            track_id: 1,
+            changes: vec![FieldChangeDto {
+                field: "title".into(),
+                from: None,
+                to: Some("机器给的标题".into()),
+            }],
+            source: ConfirmSourceDto::Policy { level: 2 },
+            request_id: None,
+            confidence: Some(0.99),
+        };
+        let r = apply_patch(&e.conn, &e.dir.join("data"), None, &req).unwrap();
+        assert_eq!(r.outcome, "skipped");
+        assert!(r.skipped.iter().any(|s| s.reason == "locked:field"));
+
+        // 字段锁**不进**复核队列（用户说不要改就是不要改）
+        let n: i64 = e
+            .conn
+            .query_row(
+                "SELECT count(*) FROM scrape_proposal WHERE track_id=1 AND status='pending'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 0, "字段锁不该产生复核提案");
+        let _ = std::fs::remove_dir_all(&e.dir);
+    }
+
+    /// 两个字段各锁一次 → 两条独立记录，互不影响。
+    #[test]
+    fn multiple_field_locks_are_independent() {
+        let e = env("multi");
+        lock_field(&e.conn, "title");
+        lock_field(&e.conn, "album");
+
+        let got = crate::locks::field_locks(&e.conn, 1).unwrap();
+        assert_eq!(got.len(), 2, "应有两条字段锁，实际 {got:?}");
+        let fields: Vec<&str> = got.iter().map(|(_, f)| f.as_str()).collect();
+        assert!(fields.contains(&"title"));
+        assert!(fields.contains(&"album"));
+        let _ = std::fs::remove_dir_all(&e.dir);
+    }
+
+    /// 字段锁只属于这一首：别的曲目同名位置不受影响。
+    #[test]
+    fn field_lock_is_scoped_to_one_track() {
+        let e = env("scope");
+        e.conn
+            .execute(
+                "INSERT INTO track (id, library_id, path_key, rel_path) VALUES (2,1,'b.wav','b.wav')",
+                [],
+            )
+            .unwrap();
+        lock_field(&e.conn, "title");
+
+        assert_eq!(crate::locks::field_locks(&e.conn, 1).unwrap().len(), 1);
+        assert_eq!(crate::locks::field_locks(&e.conn, 2).unwrap().len(), 0);
+        let _ = std::fs::remove_dir_all(&e.dir);
+    }
+
+    /// 解锁后立刻能写。
+    #[test]
+    fn unlocking_restores_write() {
+        let e = env("unlock");
+        lock_field(&e.conn, "title");
+        let r1 = apply_patch(&e.conn, &e.dir.join("data"), None, &manual("想写的", None)).unwrap();
+        assert_eq!(r1.outcome, "skipped");
+
+        e.conn
+            .execute("DELETE FROM lock WHERE scope='field'", [])
+            .unwrap();
+
+        let r2 = apply_patch(&e.conn, &e.dir.join("data"), None, &manual("想写的", None)).unwrap();
+        assert_eq!(r2.outcome, "written");
+        let t = mt_tagger::read::read_file(e.dir.join("root/a.wav"))
+            .unwrap()
+            .tags;
+        assert_eq!(t.title.as_deref(), Some("想写的"));
+        let _ = std::fs::remove_dir_all(&e.dir);
+    }
+
+    /// 曲目被彻底删除时，字段锁与曲目锁一并清掉（避免 id 复用误锁）。
+    #[test]
+    fn deleting_track_purges_its_locks() {
+        let e = env("purge");
+        lock_field(&e.conn, "title");
+        e.conn
+            .execute(
+                "INSERT INTO lock (kind, scope, target_key, owner) VALUES ('business','track','1','u')",
+                [],
+            )
+            .unwrap();
+
+        let n = crate::locks::purge_for_track(&e.conn, 1).unwrap();
+        assert_eq!(n, 2, "应清掉曲目锁与字段锁各一条");
+
+        let left: i64 = e
+            .conn
+            .query_row("SELECT count(*) FROM lock", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 0);
         let _ = std::fs::remove_dir_all(&e.dir);
     }
 }

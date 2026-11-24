@@ -392,6 +392,48 @@
 .edit-row input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--tint-accent); }
 .edit-row input.dup { border-color: rgba(204,69,32,.55); background: rgba(204,69,32,.04); }
 .edit-note { font-size: var(--t-xs); color: var(--muted); margin-top: 2px; }
+
+/* —— 字段级锁（SPEC-field-lock）——
+   锁是字段自己的属性，所以做成**贴在输入框右端内侧**的图标按钮，
+   而不是行尾另起一个控件：省一行宽度，也不用让用户自己把「锁」和「字段」对上号。
+   未锁时常驻 45% 透明度（保证可发现），悬停/聚焦才变实；锁定后常亮主色。 */
+.field-lock-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+}
+.field-lock-wrap > input {
+  flex: 1;
+  min-width: 0;
+  /* 给右端的按钮让位，避免文字压到图标下面 */
+  padding-right: 30px;
+}
+.field-lock {
+  position: absolute;
+  right: 2px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+  opacity: 0.45;
+  transition: opacity 0.12s ease, color 0.12s ease, background 0.12s ease;
+}
+.field-lock:hover { opacity: 1; color: var(--text); background: var(--hover); }
+.field-lock:focus-visible { opacity: 1; outline: 2px solid var(--accent); outline-offset: 1px; }
+.field-lock.on { opacity: 1; color: var(--primary); }
+.field-lock.on:hover { background: var(--tint-primary); }
+.field-lock svg { width: 14px; height: 14px; }
+/* 锁定字段：输入框视觉上「冻结」，避免用户以为还能改 */
+.field-lock-wrap > input:read-only { background: var(--hover); color: var(--muted); cursor: default; }
 .lyrics-box { border: 1px solid var(--line); border-radius: var(--r-md); background: var(--field); padding: 10px 12px; font-size: var(--t-sm); line-height: 2; color: var(--muted); }
 
 /* ---- select / map rows ---- */
