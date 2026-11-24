@@ -549,6 +549,8 @@ mod tests {
                 .collect(),
             source: ConfirmSourceDto::User,
             request_id: None,
+            // 手动写入：不需要置信度（绕过分级）
+            confidence: None,
         }
     }
 
