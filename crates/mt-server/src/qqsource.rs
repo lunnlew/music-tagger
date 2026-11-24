@@ -75,7 +75,16 @@ pub fn maybe_netease(conn: &Connection, track_id: i64) -> Fallback {
     ) {
         return Fallback::Disabled;
     }
-    maybe_with(conn, track_id, "netease", |q, limit| {
+    // 被限流时**不能**当成「无匹配」：那会把成千上万首记成 failed/skip，
+    // 而且永远不知道是源不可用。实测网易云连续请求约 25 次后开始返回空结果
+    // （HTTP 200 + songs=[]），没有任何错误码。
+    if let Some(left) = rate_guard::cooling_secs("netease") {
+        tracing::debug!(target: "mt_server::fallback", track_id, left,
+            "fallback: 源在冷却中，跳过");
+        return Fallback::Failed(format!("网易云暂时不可用（疑似限流），{left} 秒后重试"));
+    }
+    rate_guard::pace("netease");
+    let out = maybe_with(conn, track_id, "netease", |q, limit| {
         mt_sources::NetEase::default()
             .search_tracks(q, limit)
             .map(|hits| {
@@ -90,7 +99,188 @@ pub fn maybe_netease(conn: &Connection, track_id: i64) -> Fallback {
                     .collect()
             })
             .map_err(|e| e.to_string())
-    })
+    });
+    // 空结果可能是「真没有」也可能是「被限流」。连续空到阈值就发一条**已知能搜到的**
+    // 查询做探针：探针也空 → 判定为限流，进冷却；探针有结果 → 只是这首歌没有。
+    if matches!(out, Fallback::NoHit) && rate_guard::note_empty("netease") {
+        if rate_guard::canary_blocked("netease") {
+            rate_guard::set_cooldown("netease", rate_guard::default_cooldown_secs());
+            tracing::warn!(target: "mt_server::fallback", track_id,
+                "fallback: 探针也搜不到，判定网易云被限流，冷却 15 分钟");
+            return Fallback::Failed("网易云疑似被限流，已暂停 15 分钟".into());
+        }
+        rate_guard::reset_empty("netease");
+    } else if matches!(out, Fallback::Hit(..)) {
+        rate_guard::reset_empty("netease");
+    }
+    out
+}
+
+/// 文本源的节奏与熔断：限流保护。
+///
+/// 网易云与 QQ 都不公开限流规则，实测网易云在连续约 25 次请求后开始返回
+/// 「HTTP 200 + 空结果」，与「这首歌真的不存在」无法从响应体区分——只能靠探针。
+/// 不加这层保护的后果：整轮刮削把几万首记成「无匹配」，而且看起来一切正常。
+pub(crate) mod rate_guard {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    /// 同一源两次请求的最小间隔（网易云约 0.8 次/秒也够用，太快必被限）
+    const MIN_INTERVAL: Duration = Duration::from_millis(1200);
+    /// 连续空结果达到这个数就发探针
+    const EMPTY_PROBE_AT: u32 = 8;
+    /// 冷却时长
+    const COOLDOWN: Duration = Duration::from_secs(900);
+
+    struct State {
+        last_call: Option<Instant>,
+        empties: u32,
+        cool_until: Option<Instant>,
+    }
+
+    fn state() -> &'static Mutex<HashMap<&'static str, State>> {
+        static S: std::sync::OnceLock<Mutex<HashMap<&'static str, State>>> =
+            std::sync::OnceLock::new();
+        S.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    fn with<R>(src: &'static str, f: impl FnOnce(&mut State) -> R) -> R {
+        let mut m = state().lock().unwrap_or_else(|e| e.into_inner());
+        f(m.entry(src).or_insert(State {
+            last_call: None,
+            empties: 0,
+            cool_until: None,
+        }))
+    }
+
+    /// 等到允许发下一个请求。
+    pub fn pace(src: &'static str) {
+        let wait = with(src, |s| {
+            let now = Instant::now();
+            let wait = s
+                .last_call
+                .map(|t| MIN_INTERVAL.saturating_sub(now.duration_since(t)))
+                .filter(|d| !d.is_zero())
+                .unwrap_or_default();
+            s.last_call = Some(now + wait);
+            wait
+        });
+        if !wait.is_zero() {
+            std::thread::sleep(wait);
+        }
+    }
+
+    /// 还剩多少秒冷却时间。到期的顺手清掉——调用方不需要额外维护状态。
+    pub fn cooling_secs(src: &'static str) -> Option<u64> {
+        with(src, |s| {
+            let left = s.cool_until.and_then(|t| {
+                t.checked_duration_since(Instant::now())
+                    .map(|d| d.as_secs().max(1))
+            });
+            if left.is_none() {
+                s.cool_until = None;
+            }
+            left
+        })
+    }
+
+    /// 默认冷却时长（秒）
+    pub fn default_cooldown_secs() -> u64 {
+        COOLDOWN.as_secs()
+    }
+
+    pub fn set_cooldown(src: &'static str, secs: u64) {
+        with(src, |s| {
+            s.cool_until = Some(Instant::now() + Duration::from_secs(secs));
+            s.empties = 0;
+        });
+    }
+
+    /// 记一次空结果；返回「是否该发探针」。
+    pub fn note_empty(src: &'static str) -> bool {
+        with(src, |s| {
+            s.empties += 1;
+            s.empties >= EMPTY_PROBE_AT
+        })
+    }
+
+    pub fn reset_empty(src: &'static str) {
+        with(src, |s| s.empties = 0);
+    }
+
+    /// 探针：用一个**几乎必然有结果**的查询去问源。返回 true 表示源已不可用。
+    pub fn canary_blocked(src: &'static str) -> bool {
+        pace(src);
+        // 中文流行里覆盖最广的几首之一，正常时一定有结果
+        let empty = match src {
+            "netease" => mt_sources::NetEase::default()
+                .search_tracks("周杰伦 稻香", 3)
+                .map(|h| h.is_empty()),
+            _ => mt_sources::QQMusic::default()
+                .search_tracks("周杰伦 稻香", 3)
+                .map(|h| h.is_empty()),
+        };
+        // 网络错误不算「被限流」，交给上层当失败处理
+        matches!(empty, Ok(true))
+    }
+
+    #[cfg(test)]
+    pub fn reset_all() {
+        state().lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
+    #[cfg(test)]
+    pub fn empties_of(src: &'static str) -> u32 {
+        with(src, |s| s.empties)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn probe_triggers_after_eight_empties() {
+            reset_all();
+            for i in 1..EMPTY_PROBE_AT {
+                assert!(!note_empty("t-probe"), "第 {i} 次空结果不该触发探针");
+            }
+            assert!(note_empty("t-probe"), "第 {EMPTY_PROBE_AT} 次应触发探针");
+            reset_empty("t-probe");
+            assert_eq!(
+                empties_of("t-probe"),
+                0,
+                "探针判定为「只是这首歌没有」后应清零"
+            );
+        }
+
+        #[test]
+        fn cooldown_blocks_then_expires() {
+            reset_all();
+            assert!(cooling_secs("t-cool").is_none(), "初始不该在冷却");
+            set_cooldown("t-cool", 60);
+            let left = cooling_secs("t-cool").unwrap_or(0);
+            assert!((59..=60).contains(&left), "应剩余约 60 秒，实际 {left}");
+            assert!(cooling_secs("t-cool").is_some(), "未到期不该放行");
+            // 到期：冷却时长设 0，下一秒就是过去时
+            set_cooldown("t-cool", 0);
+            assert!(cooling_secs("t-cool").is_none(), "到期应放行");
+        }
+
+        #[test]
+        fn cooldown_resets_empty_counter() {
+            reset_all();
+            for _ in 0..EMPTY_PROBE_AT {
+                note_empty("t-reset");
+            }
+            set_cooldown("t-reset", 60);
+            assert_eq!(
+                empties_of("t-reset"),
+                0,
+                "进冷却时计数器要清零，否则解除后立刻又触发"
+            );
+        }
+    }
 }
 
 /// 该源是否启用：界面配置 > 环境变量 > 默认开。

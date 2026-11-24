@@ -229,19 +229,25 @@ pub fn search_text(title: &str, artist: Option<&str>) -> Vec<MatchCand> {
 
     let mut out: Vec<MatchCand> = Vec::new();
 
-    if let Ok(hits) = mt_sources::NetEase::default().search_tracks(&term, 8) {
-        for h in hits {
-            let artist_joined = h.artists.join(" & ");
-            out.push(MatchCand {
-                source: "netease".into(),
-                release_id: h.song_id.unwrap_or_default(),
-                title: h.title.clone(),
-                artist: Some(artist_joined.clone()),
-                album: h.album.clone(),
-                year: None,
-                track_count: None,
-                score: score(&h.title, Some(&artist_joined), &q),
-            });
+    // 与刮削路径共用同一套节奏/熔断：手动点「匹配」也是打同一个源。
+    // 被限流时宁可少给候选，也不能把「源不可用」当成「没有这个人」。
+    let netease_ok = crate::qqsource::rate_guard::cooling_secs("netease").is_none();
+    if netease_ok {
+        crate::qqsource::rate_guard::pace("netease");
+        if let Ok(hits) = mt_sources::NetEase::default().search_tracks(&term, 8) {
+            for h in hits {
+                let artist_joined = h.artists.join(" & ");
+                out.push(MatchCand {
+                    source: "netease".into(),
+                    release_id: h.song_id.unwrap_or_default(),
+                    title: h.title.clone(),
+                    artist: Some(artist_joined.clone()),
+                    album: h.album.clone(),
+                    year: None,
+                    track_count: None,
+                    score: score(&h.title, Some(&artist_joined), &q),
+                });
+            }
         }
     }
     out.sort_by(|a, b| b.score.total_cmp(&a.score));
