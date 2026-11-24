@@ -7,7 +7,7 @@
 
 use rusqlite::Connection;
 
-pub const LATEST: i32 = 19;
+pub const LATEST: i32 = 20;
 
 fn migrations() -> Vec<&'static str> {
     vec![
@@ -30,8 +30,32 @@ fn migrations() -> Vec<&'static str> {
         M17_JOB_MESSAGE,
         M18_FP_RETRY,
         M19_RICH_FIELDS,
+        M20_WATCH_EVENT,
     ]
 }
+
+/// 文件监听发现的变化（SPEC-auto-watch / T81）。
+///
+/// 默认**只报告不改库**：文件监听天然会误报（正在下载的半个文件、
+/// 临时文件、网络盘抖动），自动改库的风险远大于收益。
+const M20_WATCH_EVENT: &str = r#"
+CREATE TABLE IF NOT EXISTS watch_event (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  library_id INTEGER NOT NULL,
+  rel_path TEXT NOT NULL,
+  -- new: 磁盘上有、库里没有；missing: 库里有、磁盘上没了
+  kind TEXT NOT NULL,
+  size INTEGER,
+  mtime INTEGER,
+  -- open: 待处理；acked: 用户已确认（不再提示）
+  status TEXT NOT NULL DEFAULT 'open',
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  -- 同一变化只记一条：重复轮询不该刷屏
+  UNIQUE(library_id, rel_path, kind)
+);
+CREATE INDEX IF NOT EXISTS idx_watch_event_open
+  ON watch_event(status, created_at DESC);
+"#;
 
 const M1_INIT: &str = r#"
 CREATE TABLE library (

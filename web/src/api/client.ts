@@ -622,6 +622,43 @@ export const automationApi = {
     }),
 };
 
+export interface WatchEventRow {
+  id: number;
+  library_id: number;
+  rel_path: string;
+  /** new：磁盘上有、库里没有；missing：库里有、磁盘上没了 */
+  kind: "new" | "missing";
+  size: number | null;
+  mtime: number | null;
+  status: "open" | "acked";
+  created_at: number;
+}
+
+export const watchApi = {
+  status: () =>
+    api<{
+      enabled: boolean;
+      interval_sec: number;
+      last_run: number | null;
+      open: number;
+      new: number;
+      missing: number;
+    }>("/api/watch/status"),
+  config: (patch: { enabled?: boolean; interval_sec?: number }) =>
+    api<{ ok: boolean }>("/api/watch/config", {
+      method: "PUT",
+      body: JSON.stringify(patch),
+    }),
+  events: (status: "open" | "all" = "open") =>
+    api<{ items: WatchEventRow[] }>(`/api/watch/events?status=${status}`),
+  ack: (id: number) =>
+    api<void>(`/api/watch/events/${id}/ack`, { method: "POST" }),
+  ackAll: () =>
+    api<{ ok: boolean; acked: number }>("/api/watch/events/ack-all", {
+      method: "POST",
+    }),
+};
+
 export const locksApi = {
   list: (libraryId?: number) =>
     api<{ items: LockRow[] }>(

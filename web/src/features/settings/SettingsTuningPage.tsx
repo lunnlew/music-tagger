@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { SettingsShell } from "../../components/SettingsShell";
 import { t, useLang, type Lang } from "../../i18n";
 import { ApiError, configApi, proxyApi, type ConfigItem } from "../../api/client";
+import { WatchPanel } from "./WatchPanel";
 
 /** 调优设置：每源代理 + 运行参数。生效优先级：界面 > 环境变量 > 默认。 */
 export function SettingsTuningPage() {
@@ -111,7 +112,8 @@ export function SettingsTuningPage() {
         </div>
       </section>
 
-      {groups.map((g) => (
+      <WatchPanel />
+        {groups.map((g) => (
         <section className="settings-section" key={g}>
           <h2>{g}</h2>
           <div className="cfg-list">

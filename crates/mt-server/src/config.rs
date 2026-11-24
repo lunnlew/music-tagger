@@ -66,6 +66,28 @@ pub struct Spec {
 
 pub const SPECS: &[Spec] = &[
     Spec {
+        key: "watch.enabled",
+        env: "MT_WATCH",
+        // 默认关闭：文件监听天然会误报（下载中的半成品、网络盘抖动），
+        // 而且轮询要真的去读目录，用户得知道自己在开什么。
+        default: "0",
+        kind: Kind::Bool,
+        label: "启用文件监听",
+        group: "文件监听",
+        apply: Apply::Immediate,
+    },
+    Spec {
+        key: "watch.interval_sec",
+        env: "MT_WATCH_INTERVAL",
+        // 默认 5 分钟：一轮要遍历所有库根目录，NAS 上不便宜。
+        // 轮询靠 readdir 不 stat 单个文件，但目录多了仍然要时间。
+        default: "300",
+        kind: Kind::Int,
+        label: "轮询间隔（秒）",
+        group: "文件监听",
+        apply: Apply::Immediate,
+    },
+    Spec {
         key: "scrape.enabled",
         env: "MT_SCRAPE",
         default: "1",

@@ -161,3 +161,215 @@ mod tests {
         );
     }
 }
+
+// ============================================================================
+// 落地到曲库：把「磁盘上有什么」和「库里记了什么」对上（T81）
+// ============================================================================
+
+use rusqlite::{Connection, params};
+use std::collections::HashSet;
+use std::path::Path;
+
+/// 应该忽略的条目名：下载中的半成品与系统垃圾。
+///
+/// 不忽略的话，正在复制的文件会在每一轮轮询里被报成「新增」，
+/// 用户看到的就是一串自己刚拖进去还没拷完的文件名。
+pub fn ignored_name(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    // 应用自己的目录（回收区/备份区），扫描器也不进去
+    if n == ".mt-trash" || n == ".mt-backup" {
+        return true;
+    }
+    n.ends_with(".tmp")
+        || n.ends_with(".part")
+        || n.ends_with(".crdownload")
+        || n.ends_with(".download")
+        || n.ends_with(".!qb")
+        || n.ends_with(".partial")
+        || n == ".ds_store"
+        || n == "thumbs.db"
+        || n == "desktop.ini"
+        // Windows 临时文件 / Office 锁文件
+        || n.starts_with("~$")
+}
+
+fn is_audio(name: &str, exts: &[String]) -> bool {
+    Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| {
+            let low = e.to_ascii_lowercase();
+            exts.iter().any(|x| x.eq_ignore_ascii_case(&low))
+        })
+        .unwrap_or(false)
+}
+
+/// 只读目录项扫一遍根目录，拿到**相对路径**集合。不 stat 每个文件。
+///
+/// 为什么只 readdir：7 万首的库逐个 stat 在 NAS 上要一两分钟，
+/// 每分钟跑一遍等于把网络盘打满。新增/丢失只看文件名集合就够了；
+/// 「就地改内容」（大小/mtime 变但路径没变）需要 stat，V1 不做。
+pub fn snapshot_root(root: &Path, exts: &[String]) -> HashSet<String> {
+    let mut out = HashSet::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.filter_map(Result::ok) {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if ignored_name(name) {
+                continue;
+            }
+            let Ok(ft) = entry.file_type() else { continue };
+            if ft.is_dir() {
+                stack.push(entry.path());
+            } else if ft.is_file()
+                && is_audio(name, exts)
+                && let Ok(rel) = entry.path().strip_prefix(root)
+            {
+                // 统一用正斜杠，与数据库里的 rel_path 保持一致
+                let rel = rel
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy().to_string())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                out.insert(rel);
+            }
+        }
+    }
+    out
+}
+
+/// 库里这个库当前记着的文件（相对路径）。
+pub fn db_paths(conn: &Connection, library_id: i64) -> HashSet<String> {
+    let mut out = HashSet::new();
+    let Ok(mut stmt) = conn.prepare("SELECT rel_path FROM track WHERE library_id=?1") else {
+        return out;
+    };
+    if let Ok(rows) = stmt.query_map(params![library_id], |r| r.get::<_, String>(0)) {
+        for r in rows.flatten() {
+            out.insert(r);
+        }
+    }
+    out
+}
+
+/// 一次对比的结果。
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct DirDiff {
+    /// 磁盘上有、库里没有
+    pub added: Vec<String>,
+    /// 库里有、磁盘上没了
+    pub missing: Vec<String>,
+}
+
+/// 对比磁盘与库。disk 为空时**直接返回空**——根目录没挂上（NAS 掉线）
+/// 不能当成「所有文件都没了」，否则一次掉线会刷出几万条误报。
+pub fn diff(disk: &HashSet<String>, db: &HashSet<String>) -> DirDiff {
+    if disk.is_empty() {
+        return DirDiff::default();
+    }
+    let mut added: Vec<String> = disk.difference(db).cloned().collect();
+    let mut missing: Vec<String> = db.difference(disk).cloned().collect();
+    added.sort();
+    missing.sort();
+    DirDiff { added, missing }
+}
+
+/// 把一次对比结果写进 watch_event。返回新记录的条数。
+///
+/// UNIQUE(library_id, rel_path, kind) + INSERT OR IGNORE：
+/// 同一变化重复轮询不会刷屏。
+pub fn record(
+    conn: &Connection,
+    library_id: i64,
+    root: &Path,
+    d: &DirDiff,
+) -> rusqlite::Result<usize> {
+    let mut n = 0;
+    for rel in &d.added {
+        // 只 stat 新增的这几个（数量少），拿 size/mtime 方便界面展示
+        let meta = std::fs::metadata(root.join(rel)).ok();
+        n += conn.execute(
+            "INSERT OR IGNORE INTO watch_event (library_id, rel_path, kind, size, mtime)
+             VALUES (?1, ?2, 'new', ?3, ?4)",
+            params![
+                library_id,
+                rel,
+                meta.as_ref().map(|m| m.len() as i64),
+                meta.as_ref()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs() as i64),
+            ],
+        )?;
+    }
+    for rel in &d.missing {
+        n += conn.execute(
+            "INSERT OR IGNORE INTO watch_event (library_id, rel_path, kind) VALUES (?1, ?2, 'missing')",
+            params![library_id, rel],
+        )?;
+    }
+    Ok(n)
+}
+
+#[cfg(test)]
+mod tests_landing {
+    use super::*;
+
+    fn names(v: &[&str]) -> HashSet<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn ignores_temp_and_junk_names() {
+        for n in [
+            "a.tmp",
+            "b.part",
+            "c.crdownload",
+            "d.!qb",
+            ".DS_Store",
+            "Thumbs.db",
+            "desktop.ini",
+            "~$doc.docx",
+            ".mt-trash",
+            ".mt-backup",
+        ] {
+            assert!(ignored_name(n), "{n} 应被忽略");
+        }
+        for n in ["a.flac", "Beyond - 冲开一切.mp3", "cover.jpg"] {
+            assert!(!ignored_name(n), "{n} 不该被忽略");
+        }
+    }
+
+    #[test]
+    fn empty_disk_never_reports_everything_missing() {
+        // 根目录没挂上（NAS 掉线）：不能当成全库文件都没了
+        let d = diff(&HashSet::new(), &names(&["a.flac", "b.flac"]));
+        assert_eq!(d, DirDiff::default());
+    }
+
+    #[test]
+    fn finds_added_and_missing() {
+        let d = diff(&names(&["a.flac", "c.flac"]), &names(&["a.flac", "b.flac"]));
+        assert_eq!(d.added, vec!["c.flac".to_string()]);
+        assert_eq!(d.missing, vec!["b.flac".to_string()]);
+    }
+
+    #[test]
+    fn records_are_idempotent() {
+        let dir = std::env::temp_dir().join(format!("mt-watch-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let conn = mt_db::open_migrated(dir.join("w.db")).unwrap();
+        let d = DirDiff {
+            added: vec!["x.flac".into()],
+            missing: vec!["y.flac".into()],
+        };
+        assert_eq!(record(&conn, 1, &dir, &d).unwrap(), 2);
+        // 再跑一遍：同一条变化不重复记
+        assert_eq!(record(&conn, 1, &dir, &d).unwrap(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
