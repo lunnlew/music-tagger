@@ -175,7 +175,7 @@ pub fn parse_search(body: &[u8]) -> Result<Vec<TrackHit>, SourceError> {
                 artists: s.singer.into_iter().filter_map(|a| a.name).collect(),
                 album: s.albumname.clone().filter(|v| !v.is_empty()),
                 album_mid: s.albummid.filter(|v| !v.is_empty()),
-                year: s.pubtime,
+                year: normalize_year(s.pubtime),
                 duration_sec: s.interval.filter(|v| *v > 0),
             })
         })
@@ -203,13 +203,122 @@ pub fn hit_to_fields(hit: &TrackHit) -> Vec<(String, String)> {
     if !artists.is_empty() {
         out.push(("artist".to_string(), artists.join("/")));
     }
-    if let Some(album) = hit.album.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(album) = hit
+        .album
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         out.push(("album".to_string(), album.to_string()));
     }
     if let Some(y) = hit.year.filter(|y| *y >= 1900) {
         out.push(("year".to_string(), y.to_string()));
     }
     out
+}
+
+/// 在候选里挑最好的那条：返回 (下标, 分数)。
+///
+/// 打分 = 0.60·标题相似 + 0.25·艺术家相似 + 0.15·时长接近度。
+/// 标题相似低于 0.5 直接淘汰——QQ 的检索很宽，稻香 会带回
+/// 稻香(治愈版) 这类翻唱，光看艺术家会把翻唱当原版。
+pub fn pick_best(
+    title: &str,
+    artist: Option<&str>,
+    duration_sec: Option<u32>,
+    hits: &[TrackHit],
+) -> Option<(usize, f32)> {
+    let q_title = normalize(title);
+    if q_title.is_empty() {
+        return None;
+    }
+    let q_artist = artist.map(normalize).filter(|s| !s.is_empty());
+    let mut best: Option<(usize, f32)> = None;
+    for (i, h) in hits.iter().enumerate() {
+        let t_sim = similarity(&q_title, &normalize(&h.title));
+        if t_sim < 0.5 {
+            continue;
+        }
+        let a_sim = match (&q_artist, h.artists.is_empty()) {
+            (Some(q), false) => h
+                .artists
+                .iter()
+                .map(|a| similarity(q, &normalize(a)))
+                .fold(0.0f32, f32::max),
+            (Some(_), true) => 0.0,
+            (None, _) => 1.0,
+        };
+        let d_sim = match (duration_sec, h.duration_sec) {
+            (Some(a), Some(b)) => 1.0 - ((a as f32 - b as f32).abs() / 60.0).min(1.0),
+            _ => 0.5,
+        };
+        let score = 0.60 * t_sim + 0.25 * a_sim + 0.15 * d_sim;
+        if score >= 0.60 && best.is_none_or(|(_, b)| score > b) {
+            best = Some((i, score));
+        }
+    }
+    best
+}
+
+/// 归一化：小写、只保留字母数字与汉字。
+fn normalize(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(|c| c.to_lowercase())
+        .collect()
+}
+
+/// 相似度 = 1 - 编辑距离/较长长度。
+fn similarity(a: &str, b: &str) -> f32 {
+    if a.is_empty() && b.is_empty() {
+        return 1.0;
+    }
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let (n, m) = (a.len(), b.len());
+    if n == 0 || m == 0 {
+        return 0.0;
+    }
+    let mut prev: Vec<usize> = (0..=m).collect();
+    let mut cur = vec![0usize; m + 1];
+    for i in 1..=n {
+        cur[0] = i;
+        for j in 1..=m {
+            let cost = if a[i - 1] == b[j - 1] { 0 } else { 1 };
+            cur[j] = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + cost);
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    let dist = prev[m] as f32;
+    1.0 - dist / n.max(m) as f32
+}
+
+/// QQ 的 pubtime 有时是年份（2008），有时是秒级时间戳（820425600）。
+/// 统一成公历年；认不出来就当没有。
+fn normalize_year(raw: Option<i32>) -> Option<i32> {
+    let v = raw?;
+    if (1900..=2100).contains(&v) {
+        return Some(v);
+    }
+    if v <= 100_000_000 {
+        return None;
+    }
+    Some(civil_year_from_unix(v as i64))
+}
+
+/// 时间戳 → 年份（Howard Hinnant 的 civil_from_days）。
+fn civil_year_from_unix(ts: i64) -> i32 {
+    // QQ 的时间戳是北京时间当天零点：按 UTC 算会掉到前一年
+    // （820425600 = 1996-01-01 北京 = 1995-12-31 UTC），所以先加 8 小时。
+    let days = (ts + 8 * 3600).div_euclid(86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if m <= 2 { y + 1 } else { y }) as i32
 }
 
 fn urlencode(s: &str) -> String {
@@ -300,5 +409,72 @@ mod tests {
         let h = hit("合唱歌", &["甲", "乙"], None, None);
         let f = hit_to_fields(&h);
         assert!(f.contains(&("artist".to_string(), "甲/乙".to_string())));
+    }
+
+    #[test]
+    fn pick_best_skips_cover_versions() {
+        // 实测：搜「周杰伦 稻香」首条常是翻唱「稻香(治愈版)」
+        let hits = vec![
+            TrackHit {
+                song_mid: None,
+                title: "稻香(治愈版)".into(),
+                artists: vec!["周杰伦.".into(), "街道办GDC".into()],
+                album: Some("终究意难平".into()),
+                album_mid: None,
+                year: Some(2023),
+                duration_sec: Some(200),
+            },
+            TrackHit {
+                song_mid: None,
+                title: "稻香".into(),
+                artists: vec!["周杰伦".into()],
+                album: Some("魔杰座".into()),
+                album_mid: None,
+                year: Some(2008),
+                duration_sec: Some(223),
+            },
+        ];
+        let (idx, score) = pick_best("稻香", Some("周杰伦"), Some(223), &hits).expect("应命中");
+        assert_eq!(idx, 1, "应选原版而不是翻唱");
+        assert!(score > 0.9, "原版分数应很高，实际 {score}");
+    }
+
+    #[test]
+    fn pick_best_rejects_unrelated() {
+        let hits = vec![TrackHit {
+            song_mid: None,
+            title: "完全无关的歌".into(),
+            artists: vec!["别的歌手".into()],
+            album: None,
+            album_mid: None,
+            year: None,
+            duration_sec: Some(180),
+        }];
+        assert!(pick_best("稻香", Some("周杰伦"), Some(223), &hits).is_none());
+    }
+
+    #[test]
+    fn pick_best_prefers_duration_match_when_titles_tie() {
+        let mk = |dur: u32, year: i32| TrackHit {
+            song_mid: None,
+            title: "光辉岁月".into(),
+            artists: vec!["Beyond".into()],
+            album: Some("命运派对".into()),
+            album_mid: None,
+            year: Some(year),
+            duration_sec: Some(dur),
+        };
+        let hits = vec![mk(200, 2010), mk(300, 1990)];
+        let (idx, _) = pick_best("光辉岁月", Some("Beyond"), Some(302), &hits).unwrap();
+        assert_eq!(idx, 1, "时长接近的那条应胜出");
+    }
+
+    #[test]
+    fn normalises_year_and_timestamp_pubtime() {
+        assert_eq!(normalize_year(Some(2008)), Some(2008));
+        // QQ 有时给秒级时间戳
+        assert_eq!(normalize_year(Some(820_425_600)), Some(1996));
+        assert_eq!(normalize_year(Some(0)), None);
+        assert_eq!(normalize_year(None), None);
     }
 }
