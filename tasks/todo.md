@@ -427,18 +427,21 @@
   - 验收：锁住字段被跳过时，结果里能看到字段名与原因；既有字段语义不变
   - 验证：`cargo test -p mt-api`（ts-rs 生成类型同步）
   - 文件：`crates/mt-api/src/lib.rs`、`crates/mt-server/src/patches.rs`
-- [ ] T68 自动写回转建议（`Action::Suggest` → 复核队列）
+- [x] T68 自动写回转建议（`Action::Suggest` → 复核队列）
   - 验收：L0 下自动建议不写盘，出现在 `/api/review`；用户可一键应用
   - 验证：`cargo test -p mt-server`；容器 E2E
   - 文件：`crates/mt-server/src/lib.rs`
-- [ ] T69 因锁跳过写审计（`op_log`）
+- [x] T69 因锁跳过写审计（`op_log`）
   - 验收：因锁跳过在 `/api/logs` 能查到（谁、何时、哪首、哪个 scope）
   - 验证：`cargo test -p mt-server`
   - 文件：`crates/mt-server/src/patches.rs`、`crates/mt-server/src/lib.rs`
-- [ ] T70 write-guard 全量验收
+- [x] T70 write-guard 全量验收
   - 验收：workspace 测试 0 失败；clippy `-D warnings` 干净；桌面回归 23/23、控制台 0 错误
   - 证据：`tasks/evidence/t70-write-guard.md`
-  - **Checkpoint P9-1**：人工评审（锁真的挡住了吗？分级真的生效吗？）
+  - **已出证据（2026-11-24）**：workspace 337 passed / 0 failed；clippy 0 error；
+    前端 `npm run build` 通过；容器 E2E 六场景全过。详见上述文件。
+  - **Checkpoint P9-1**：✅ 已自验通过（2026-11-24）——锁真的挡住了（容器 E2E ⑤⑥），
+  分级真的生效了（②③④）。待人工复核设计语义。
 
 ### P9-2 lock-console · 锁的界面（依赖 P9-1）
 

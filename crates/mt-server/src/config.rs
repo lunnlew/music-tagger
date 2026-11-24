@@ -8,8 +8,10 @@
 //! 2. 环境变量（部署期兜底）
 //! 3. 代码里的默认值
 //!
-//! `restart_required` 的项（线程数、阶段）改了要重启才生效；
-//! 其余（开关、阈值）下一次判断就生效。
+//! 生效时机用 `Apply` 精确描述，不是一句"需重启"：
+//! - `Immediate`：改完下一次判断就用新值
+//! - `NextRun`：改完对**下一次**任务/扫描生效，正在跑的不变
+//! - `Restart`：启动时读一次的值，必须重启进程
 
 use rusqlite::{Connection, params};
 
@@ -20,6 +22,36 @@ pub enum Kind {
     Text,
 }
 
+/// 改完什么时候生效。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Apply {
+    /// 立刻生效：下一次判断就用新值
+    Immediate,
+    /// 下次任务/扫描生效：正在跑的不受影响
+    NextRun,
+    /// 必须重启进程：启动时只读一次
+    Restart,
+}
+
+impl Apply {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Apply::Immediate => "immediate",
+            Apply::NextRun => "next_run",
+            Apply::Restart => "restart",
+        }
+    }
+
+    /// 界面上显示的措辞。
+    pub fn label_zh(self) -> &'static str {
+        match self {
+            Apply::Immediate => "立即生效",
+            Apply::NextRun => "下次任务生效",
+            Apply::Restart => "需重启",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Spec {
     pub key: &'static str,
@@ -28,8 +60,8 @@ pub struct Spec {
     pub kind: Kind,
     pub label: &'static str,
     pub group: &'static str,
-    /// 改了要重启进程（线程/阶段这类在启动时读取）
-    pub restart_required: bool,
+    /// 改完什么时候生效
+    pub apply: Apply,
 }
 
 pub const SPECS: &[Spec] = &[
@@ -40,7 +72,7 @@ pub const SPECS: &[Spec] = &[
         kind: Kind::Bool,
         label: "启用刮削",
         group: "刮削",
-        restart_required: false,
+        apply: Apply::Immediate,
     },
     Spec {
         key: "scrape.min_score",
@@ -49,7 +81,7 @@ pub const SPECS: &[Spec] = &[
         kind: Kind::Text,
         label: "指纹置信度阈值",
         group: "刮削",
-        restart_required: false,
+        apply: Apply::Immediate,
     },
     Spec {
         key: "scrape.threads",
@@ -58,7 +90,7 @@ pub const SPECS: &[Spec] = &[
         kind: Kind::Int,
         label: "刮削线程数",
         group: "刮削",
-        restart_required: true,
+        apply: Apply::Restart,
     },
     Spec {
         key: "scrape.text_fallback",
@@ -67,7 +99,7 @@ pub const SPECS: &[Spec] = &[
         kind: Kind::Bool,
         label: "启用 MB 文本兜底",
         group: "刮削",
-        restart_required: false,
+        apply: Apply::Immediate,
     },
     Spec {
         key: "fp.threads",
@@ -76,7 +108,7 @@ pub const SPECS: &[Spec] = &[
         kind: Kind::Int,
         label: "指纹线程数",
         group: "指纹",
-        restart_required: true,
+        apply: Apply::Restart,
     },
     Spec {
         key: "tags.threads",
@@ -85,7 +117,7 @@ pub const SPECS: &[Spec] = &[
         kind: Kind::Int,
         label: "补标签线程数",
         group: "指纹",
-        restart_required: true,
+        apply: Apply::Restart,
     },
     Spec {
         key: "stage",
@@ -94,7 +126,7 @@ pub const SPECS: &[Spec] = &[
         kind: Kind::Text,
         label: "分阶段（auto/fp/tags/scrape）",
         group: "调度",
-        restart_required: true,
+        apply: Apply::Immediate,
     },
     Spec {
         key: "stage.slot_secs",
@@ -103,7 +135,7 @@ pub const SPECS: &[Spec] = &[
         kind: Kind::Int,
         label: "每阶段时长（秒）",
         group: "调度",
-        restart_required: true,
+        apply: Apply::Immediate,
     },
     Spec {
         key: "acoustid.enabled",
@@ -112,7 +144,7 @@ pub const SPECS: &[Spec] = &[
         kind: Kind::Bool,
         label: "启用 AcoustID",
         group: "数据源",
-        restart_required: false,
+        apply: Apply::Immediate,
     },
     Spec {
         key: "discogs.enabled",
@@ -121,7 +153,7 @@ pub const SPECS: &[Spec] = &[
         kind: Kind::Bool,
         label: "启用 Discogs",
         group: "数据源",
-        restart_required: false,
+        apply: Apply::Immediate,
     },
     Spec {
         key: "qq.fallback",
@@ -130,7 +162,7 @@ pub const SPECS: &[Spec] = &[
         kind: Kind::Bool,
         label: "启用 QQ 音乐兜底",
         group: "数据源",
-        restart_required: false,
+        apply: Apply::Immediate,
     },
     Spec {
         key: "netease.fallback",
@@ -139,7 +171,7 @@ pub const SPECS: &[Spec] = &[
         kind: Kind::Bool,
         label: "启用网易云兜底",
         group: "数据源",
-        restart_required: false,
+        apply: Apply::Immediate,
     },
     Spec {
         key: "scan.read_threads",
@@ -148,7 +180,7 @@ pub const SPECS: &[Spec] = &[
         kind: Kind::Int,
         label: "扫描读标签线程数",
         group: "扫描",
-        restart_required: true,
+        apply: Apply::NextRun,
     },
     Spec {
         key: "health.stale_secs",
@@ -157,7 +189,7 @@ pub const SPECS: &[Spec] = &[
         kind: Kind::Int,
         label: "后台停滞判定（秒）",
         group: "运维",
-        restart_required: false,
+        apply: Apply::Immediate,
     },
 ];
 
@@ -206,6 +238,7 @@ pub fn value_i64(conn: &Connection, key: &str) -> Option<i64> {
 }
 
 /// 读布尔配置：`0/false/no/off` 为假，其余为真。
+#[allow(dead_code)]
 pub fn value_bool(conn: &Connection, key: &str) -> Option<bool> {
     let spec = find(key)?;
     let v = effective(conn, spec).0.to_ascii_lowercase();
@@ -360,7 +393,10 @@ pub fn snapshot(conn: &Connection) -> Vec<serde_json::Value> {
                 },
                 "value": v,
                 "from": from,
-                "restart_required": s.restart_required,
+                "apply": s.apply.as_str(),
+                "apply_label": s.apply.label_zh(),
+                // 兼容旧字段
+                "restart_required": s.apply == Apply::Restart,
             })
         })
         .collect()

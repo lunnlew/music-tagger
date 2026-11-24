@@ -9,6 +9,15 @@
 
 use rusqlite::{Connection, params};
 
+// clippy::type_complexity：五元组在本文件多处出现，抽别名
+type CandidateTuple = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<i32>,
+    Option<u32>,
+);
+
 use crate::musicbrainz::Proposal;
 use crate::textsource::Fallback;
 
@@ -111,13 +120,7 @@ pub fn maybe_with<F>(conn: &Connection, track_id: i64, label: &'static str, sear
 where
     F: FnOnce(&str, u32) -> Result<Vec<Cand>, String>,
 {
-    let (title, artist, album, year, duration): (
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<i32>,
-        Option<u32>,
-    ) = conn
+    let (title, artist, album, year, duration): CandidateTuple = conn
         .query_row(
             "SELECT g.title, g.artist, g.album, g.year, CAST(t.duration_sec AS INTEGER)
              FROM track t LEFT JOIN tag g ON g.track_id = t.id WHERE t.id = ?1",

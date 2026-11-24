@@ -958,8 +958,10 @@ mod write_guard_tests {
     /// L1 只补空字段：目标字段已有值时跳过，并给出原因。
     #[test]
     fn level_l1_only_fills_empty_fields() {
-        let mut tags = mt_core::TagSet::default();
-        tags.title = Some("已有标题".into());
+        let tags = mt_core::TagSet {
+            title: Some("已有标题".into()),
+            ..Default::default()
+        };
         let changes = vec![FieldChange {
             field: mt_core::Field::Title,
             from: None,
@@ -1035,7 +1037,7 @@ mod write_guard_tests {
         );
 
         // 文件内容没被改
-        let back = mt_tagger::read::read_file(&e.dir.join("root/a.wav")).unwrap();
+        let back = mt_tagger::read::read_file(e.dir.join("root/a.wav")).unwrap();
         assert_eq!(
             back.tags.title.as_deref(),
             Some("原标题"),
