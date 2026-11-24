@@ -701,6 +701,81 @@ mod tests {
         assert_eq!(b.artist, 1.0);
     }
 
+    /// 在 golden 集上量「时长」这一维的实际区分力。
+    ///
+    /// 要测的**不是** Live 版（标题带后缀，旧的字符串打分本来就能分开），
+    /// 而是元数据完全一样、**只有时长不同**的两个候选——不同母带/不同版次
+    /// 就是这种情况。旧打分（只比标题+艺术家）给这两条**完全相同的分数**，
+    /// 分差恒为 0，只能判「不确定」；新打分靠时长把它们分开。
+    #[test]
+    fn duration_separates_same_metadata_candidates_on_golden_set() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/golden/v1/known-good.jsonl"
+        );
+        let Ok(text) = std::fs::read_to_string(path) else {
+            eprintln!("跳过：读不到 golden 集 {path}");
+            return;
+        };
+        let mut n = 0;
+        let mut separated = 0;
+        let mut margins = Vec::new();
+        for line in text.lines().filter(|l| !l.trim().is_empty()) {
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+                continue;
+            };
+            let artist = v["artist"].as_str().unwrap_or("");
+            let album = v["album"].as_str().unwrap_or("");
+            let year = v["year"].as_i64().unwrap_or(0) as i32;
+            let Some(tracks) = v["tracks"].as_array() else {
+                continue;
+            };
+            for t in tracks {
+                let title = t["title"].as_str().unwrap_or("");
+                let dur = t["duration_sec"].as_u64().unwrap_or(0) as u32;
+                if title.is_empty() || dur == 0 {
+                    continue;
+                }
+                let local = TrackMeta {
+                    title: Some(title.into()),
+                    artist: Some(artist.into()),
+                    album: Some(album.into()),
+                    duration_sec: dur,
+                    track_no: None,
+                    year: Some(year),
+                    source_trust: 1.0,
+                };
+                // 两条候选的标题/艺术家/专辑**完全一样**，只有时长不同
+                let right = TrackMeta {
+                    source_trust: 0.9,
+                    ..local.clone()
+                };
+                let wrong_len = TrackMeta {
+                    duration_sec: dur + 40,
+                    source_trust: 0.9,
+                    ..local.clone()
+                };
+                let (a, _) = score_track(&local, &right);
+                let (b, _) = score_track(&local, &wrong_len);
+                let margin = a - b;
+                margins.push(margin);
+                n += 1;
+                if margin >= MIN_MARGIN {
+                    separated += 1;
+                }
+            }
+        }
+        margins.sort_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
+        let median = margins.get(margins.len() / 2).copied().unwrap_or(0.0);
+        let min = margins.first().copied().unwrap_or(0.0);
+        println!(
+            "golden 集 {n} 首：元数据相同、时长差 40 秒的两条候选，分差中位 {median:.3}、\
+             最小 {min:.3}；≥MIN_MARGIN({MIN_MARGIN}) 的 {separated}/{n}（旧打分全是 0.000）"
+        );
+        assert!(n > 0, "golden 集应有曲目");
+        assert_eq!(separated, n, "每一首都应靠时长分开");
+    }
+
     #[test]
     fn threshold_and_margin_are_documented() {
         // 阈值/分差是产品决策，改动必须显式：这里锁住语义
