@@ -1,4 +1,10 @@
 export const EN: Record<string, string> = {
+  "已锁定": "Locked",
+  "锁定": "Lock",
+  "已解锁 · 自动流程现在可以更新这首": "Unlocked · automation can update this track again",
+  "已锁定 · 自动流程将跳过这首": "Locked · automation will skip this track",
+  "解锁后自动流程可继续更新这首": "Unlock to let automation update this track again",
+  "锁定后自动刮削会跳过这首，手动编辑不受影响": "When locked, automatic scraping skips this track; manual edits are unaffected",
   "任务中心 →": "Task Center →",
   "匹配": "Match",
   "空": "Empty",

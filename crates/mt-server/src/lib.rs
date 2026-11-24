@@ -4211,9 +4211,11 @@ async fn api_config_put(State(st): State<AppState>, Json(req): Json<ConfigPutReq
             let spec = config::find(&req.key).unwrap();
             let (v, from) = config::effective(&conn, spec);
             tracing::info!(target: "mt_server::config", key = %req.key, value = %v, from,
-                restart_required = spec.restart_required, "config: 已更新");
+                apply = spec.apply.as_str(), "config: 已更新");
             Json(serde_json::json!({ "ok": true, "value": v, "from": from,
-                "restart_required": spec.restart_required }))
+                "apply": spec.apply.as_str(),
+                "apply_label": spec.apply.label_zh(),
+                "restart_required": spec.apply == config::Apply::Restart }))
             .into_response()
         }
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),

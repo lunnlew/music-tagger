@@ -6,7 +6,7 @@ import { SmartBack } from "../../components/SmartBack";
 import { confirmLeave, installBeforeUnload, setDirty } from "../../guard";
 import { t, useLang } from "../../i18n";
 import { Statusbar } from "../../components/Statusbar";
-import { ApiError, coverApi, scrapeApi, tracksApi, type TrackTagsDto } from "../../api/client";
+import { ApiError, coverApi, locksApi, scrapeApi, tracksApi, type TrackTagsDto } from "../../api/client";
 
 const TRACKS = [
   "01 以父之名",
@@ -98,6 +98,42 @@ export function TrackPage() {
     retry: 1,
   });
   const data = q.data;
+
+  // 锁状态（SPEC-lock-console / T71）：曲目页要显示🔒，并支持加解锁。
+  // 业务锁挡的是自动流程，不挡用户自己——所以这里加解锁不影响手动保存。
+  const lockQ = useQuery({
+    queryKey: ["locks"],
+    queryFn: () => locksApi.list(),
+    enabled: live,
+    retry: 1,
+  });
+  const ownLock = useMemo(
+    () =>
+      (lockQ.data?.items ?? []).find(
+        (l) => l.kind === "business" && l.scope === "track" && l.target_key === String(raw),
+      ),
+    [lockQ.data, raw],
+  );
+  const [lockBusy, setLockBusy] = useState(false);
+
+  const toggleLock = async () => {
+    setLockBusy(true);
+    try {
+      if (ownLock) {
+        await locksApi.release(ownLock.id);
+        setMsg(t("已解锁 · 自动流程现在可以更新这首", lang));
+      } else {
+        await locksApi.create("business", "track", String(raw));
+        setMsg(t("已锁定 · 自动流程将跳过这首", lang));
+      }
+      await lockQ.refetch();
+    } catch (e) {
+      setMsg(e instanceof ApiError ? `锁操作失败：HTTP ${e.status}` : "锁操作失败：后端不可达");
+    } finally {
+      setLockBusy(false);
+    }
+  };
+
   const [draft, setDraft] = useState<Draft>(draftOf(null));
   useEffect(() => {
     if (data) setDraft(draftOf(data.tags));
@@ -319,6 +355,30 @@ export function TrackPage() {
           {t("单曲编辑", lang)}
         </div>
         <div className="spacer" />
+        {live && (
+          <button
+            className={`btn ${ownLock ? "btn-primary" : "btn-ghost"} hide-mobile`}
+            onClick={() => void toggleLock()}
+            disabled={lockBusy}
+            title={ownLock ? t("解锁后自动流程可继续更新这首" , lang) : t("锁定后自动刮削会跳过这首，手动编辑不受影响", lang)}
+            aria-pressed={!!ownLock}
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" width="16" height="16">
+              {ownLock ? (
+                <>
+                  <rect x="5" y="11" width="14" height="10" rx="2" />
+                  <path d="M8 11V7a4 4 0 0 1 7.5-2" />
+                </>
+              ) : (
+                <>
+                  <rect x="5" y="11" width="14" height="10" rx="2" />
+                  <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+                </>
+              )}
+            </svg>
+            {ownLock ? t("已锁定", lang) : t("锁定", lang)}
+          </button>
+        )}
         <button
           className="btn btn-ghost hide-mobile"
           onClick={async () => {

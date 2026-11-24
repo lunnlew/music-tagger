@@ -208,9 +208,9 @@ function ConfigRow({
       <span className="cfg-src" title={`${item.env}`}>
         {fromLabel}
       </span>
-      {item.restart_required && (
-        <span className="cfg-restart">{t("需重启", lang)}</span>
-      )}
+      <span className={"cfg-apply apply-" + item.apply} title={item.env}>
+        {item.apply_label || t("需重启", lang)}
+      </span>
       {item.kind !== "bool" && (
         <button
           className="btn btn-ghost"

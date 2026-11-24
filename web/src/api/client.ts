@@ -498,6 +498,11 @@ export interface ConfigItem {
   value: string;
   /** ui = 界面设置的；env = 环境变量；default = 代码默认值 */
   from: "ui" | "env" | "default";
+  /** immediate | next_run | restart */
+  apply: "immediate" | "next_run" | "restart";
+  /** 界面上的中文措辞：立即生效 / 下次任务生效 / 需重启 */
+  apply_label: string;
+  /** 兼容旧字段：apply === "restart" */
   restart_required: boolean;
 }
 
