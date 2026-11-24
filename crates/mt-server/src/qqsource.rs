@@ -28,6 +28,7 @@ pub fn maybe_with(
     search: impl FnOnce(&str, u32) -> Result<Vec<mt_sources::QQTrackHit>, String>,
 ) -> Fallback {
     if std::env::var("MT_QQ_FALLBACK").ok().as_deref() == Some("0") {
+        tracing::debug!(target: "mt_server::qqsource", track_id, "qq fallback: 已关闭(MT_QQ_FALLBACK=0)");
         return Fallback::Disabled;
     }
     let (title, artist, album, year, duration): (
@@ -46,6 +47,7 @@ pub fn maybe_with(
         .unwrap_or((None, None, None, None, None));
 
     let Some(title) = title.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        tracing::info!(target: "mt_server::qqsource", track_id, "qq fallback: 曲目没有标题，跳过");
         return Fallback::NoTitle;
     };
     // 去掉「(Remastered)」「[Live]」这类后缀，检索命中率明显更高
@@ -57,17 +59,27 @@ pub fn maybe_with(
 
     let hits = match search(&query, 10) {
         Ok(h) => h,
-        Err(e) => return Fallback::Failed(e),
+        Err(e) => {
+            tracing::warn!(target: "mt_server::qqsource", track_id, query = %query, error = %e,
+                "qq fallback: 搜索失败");
+            return Fallback::Failed(e);
+        }
     };
+    tracing::debug!(target: "mt_server::qqsource", track_id, query = %query, hits = hits.len(),
+        "qq fallback: 搜索返回");
     let Some((idx, score)) = mt_sources::qqmusic::pick_best(
         &query_title,
         artist.as_deref(),
         duration,
         &hits,
     ) else {
+        tracing::info!(target: "mt_server::qqsource", track_id, query = %query, hits = hits.len(),
+            "qq fallback: 无可用候选");
         return Fallback::NoHit;
     };
     let hit = &hits[idx];
+    tracing::info!(target: "mt_server::qqsource", track_id, query = %query, hit = %hit.title,
+        artist = ?hit.artists.first(), score = score, "qq fallback: 命中");
 
     let mut props = Vec::new();
     let mut push = |field: &str, from: Option<&str>, to: &str| {
@@ -92,8 +104,12 @@ pub fn maybe_with(
         push("year", year.map(|v| v.to_string()).as_deref(), &y.to_string());
     }
     if props.is_empty() {
+        tracing::info!(target: "mt_server::qqsource", track_id, hit = %hit.title,
+            "qq fallback: 命中但与现有标签无差异");
         return Fallback::NoHit;
     }
+    tracing::info!(target: "mt_server::qqsource", track_id, fields = props.len(),
+        sources = "qq", "qq fallback: 产出提案");
     Fallback::Hit(score, props, format!("QQ 音乐：{} 分 {:.2}", hit.title, score))
 }
 

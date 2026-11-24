@@ -139,6 +139,8 @@ pub fn maybe_fallback_with(
         "AcoustID 不可用，已用 MusicBrainz 文本搜索兜底（候选「{}」，待人工确认）",
         cand.title
     );
+    tracing::info!(target: "mt_server::textsource", track_id, fields = props.len(),
+        "textsource: MB 文本搜索命中");
     Fallback::Hit(0.5, props, reason)
 }
 

@@ -239,6 +239,8 @@ pub fn apply_patch(
                 params![req.track_id],
                 |r| r.get(0),
             )?;
+            tracing::info!(target: "mt_server::patches", track_id = req.track_id,
+                fields, version_id, source = ?req.source, "patch: 已写入");
             WriteResultDto {
                 track_id: req.track_id,
                 outcome: "written".to_string(),

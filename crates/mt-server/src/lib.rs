@@ -1828,6 +1828,12 @@ fn propose_one(
     force: bool,
 ) -> Result<ProposeOutcome, String> {
     let mut out = propose_one_core(conn, track_id, min_score, force)?;
+    {
+        let sources: Vec<&str> = out.2.iter().map(|p| p.source.as_str()).collect();
+        tracing::info!(target: "mt_server::propose", track_id, ok = out.0,
+            score = out.1, fields = out.2.len(), sources = ?sources,
+            reason = out.3.as_deref().unwrap_or(""), "propose: 完成");
+    }
     // 专辑级字段（album/year/artist）与曲目无关：一次发行查询服务整张专辑，
     // 结果缓存 30 天。这里只补充曲目级路径没能给出的字段。
     let extra = album_level_proposals(conn, track_id);
