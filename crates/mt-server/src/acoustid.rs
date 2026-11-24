@@ -140,9 +140,13 @@ pub fn save(conn: &Connection, cfg: &Config) -> Result<(), rusqlite::Error> {
 /// AcoustID 官方限制是 3 请求/秒；每日配额是我方保守上限，防止脚本跑飞。
 const RATE_PER_SEC: f64 = 3.0;
 const BURST: f64 = 3.0;
-/// 单次可等待上限：超过就明确报「太频繁」，不无限阻塞请求线程
-const MAX_WAIT_MS: u64 = 2000;
-pub const DEFAULT_DAILY_LIMIT: i64 = 1000;
+/// 单次可等待上限：超过就明确报「太频繁」，不无限阻塞请求线程。
+///
+/// 必须大于「线程数 ÷ 每秒令牌数」：8 个刮削线程抢 3 个令牌/秒，
+/// 最倒霉的那个要等 ~2.7 秒；原来设 2 秒会把它误判成「太频繁」，
+/// 曲目被记成失败再重试，白跑一趟。
+const MAX_WAIT_MS: u64 = 5000;
+pub const DEFAULT_DAILY_LIMIT: i64 = 100_000;
 
 struct Bucket {
     tokens: f64,
@@ -182,9 +186,14 @@ fn now_secs() -> i64 {
 }
 
 pub fn daily_limit() -> i64 {
-    std::env::var("MT_ACOUSTID_DAILY_LIMIT")
-        .ok()
-        .and_then(|v| v.trim().parse::<i64>().ok())
+    // 优先读设置（界面上能改，走 config::cached_i64 的「偏好 > 环境变量 > 默认」），
+    // 读不到再退回环境变量/默认值。
+    crate::config::cached_i64("acoustid.daily_limit")
+        .or_else(|| {
+            std::env::var("MT_ACOUSTID_DAILY_LIMIT")
+                .ok()
+                .and_then(|v| v.trim().parse::<i64>().ok())
+        })
         .filter(|v| *v >= 0)
         .unwrap_or(DEFAULT_DAILY_LIMIT)
 }
@@ -716,6 +725,22 @@ mod tests {
         let elapsed = t0.elapsed().as_secs_f64();
         let cap = (BURST + elapsed * RATE_PER_SEC).ceil() as usize;
         assert!(n <= cap, "并发放行 {n} 超过理论上限 {cap}");
+    }
+
+    #[test]
+    fn default_daily_limit_covers_a_full_library() {
+        // 真实库 70,772 首。默认上限必须够跑完一次全库——原来默认 1000，
+        // 等于把全库识别静默拖成 70 天，而且只藏在环境变量里。
+        assert!(
+            super::quota_allows(70_772, super::DEFAULT_DAILY_LIMIT),
+            "默认每日上限 {} 不足以覆盖一次全库（70,772 首）",
+            super::DEFAULT_DAILY_LIMIT
+        );
+        // 仍然保留上限语义：用到上限就该停
+        assert!(!super::quota_allows(
+            super::DEFAULT_DAILY_LIMIT,
+            super::DEFAULT_DAILY_LIMIT
+        ));
     }
 
     #[test]

@@ -108,7 +108,9 @@ pub const SPECS: &[Spec] = &[
     Spec {
         key: "scrape.threads",
         env: "MT_SCRAPE_THREADS",
-        default: "4",
+        // 4 线程 × 每次查询 2.5 秒 ≈ 1.6 次/秒，喂不满 AcoustID 允许的 3 次/秒；
+        // 提到 8 之后由令牌桶（3/秒）兜底，多出来的线程只会排队。
+        default: "8",
         kind: Kind::Int,
         label: "刮削线程数",
         group: "刮削",
@@ -120,6 +122,18 @@ pub const SPECS: &[Spec] = &[
         default: "1",
         kind: Kind::Bool,
         label: "启用 MB 文本兜底",
+        group: "刮削",
+        apply: Apply::Immediate,
+    },
+    Spec {
+        key: "acoustid.daily_limit",
+        env: "MT_ACOUSTID_DAILY_LIMIT",
+        // 之前只有环境变量、默认 1000：7 万首的库按每天 1000 次要 70 天，
+        // 而 AcoustID 官方只限「3 请求/秒」，没有每日上限。默认放到 10 万，
+        // 保留这个开关是防跑飞，不是限制日常使用。
+        default: "100000",
+        kind: Kind::Int,
+        label: "AcoustID 每日查询上限",
         group: "刮削",
         apply: Apply::Immediate,
     },
