@@ -97,6 +97,90 @@ pub fn rel_path_of(conn: &Connection, track_id: i64) -> String {
     .unwrap_or_default()
 }
 
+/// 曲目标题与艺术家（文本源兜底用）。
+pub fn tag_of(conn: &Connection, track_id: i64) -> (Option<String>, Option<String>) {
+    conn.query_row(
+        "SELECT title, artist FROM tag WHERE track_id=?1",
+        params![track_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .unwrap_or((None, None))
+}
+
+/// 文本源兜底候选：MusicBrainz 连不上或没结果时，用**免 key** 的中文源。
+///
+/// 为什么重要：MusicBrainz 对中文流行覆盖极差（本库实测只匹配到 0.4%），
+/// 而且它本身会整站 503/不可达。网易云搜索实测 146ms 就能精确命中
+/// （「万疆 / 李玉刚 / 万疆」），QQ 音乐接口目前返回 500，所以两者都试、谁通用谁。
+///
+/// 返回的候选 `source` 标 `netease` / `qq`，界面据此显示来源；
+/// `release_id` 放站内 id（没有就是空串），不会和 MusicBrainz 的 release 混淆。
+pub fn search_text(title: &str, artist: Option<&str>) -> Vec<MatchCand> {
+    let title = title.trim();
+    if title.is_empty() {
+        return Vec::new();
+    }
+    let q = ReleaseQuery {
+        title: title.to_string(),
+        artist: artist.map(|s| s.to_string()),
+    };
+    let mut term = title.to_string();
+    if let Some(a) = artist.filter(|a| !a.trim().is_empty()) {
+        term.push(' ');
+        term.push_str(a.trim());
+    }
+
+    let mut out: Vec<MatchCand> = Vec::new();
+
+    if let Ok(hits) = mt_sources::NetEase::default().search_tracks(&term, 8) {
+        for h in hits {
+            let artist_joined = h.artists.join(" & ");
+            out.push(MatchCand {
+                source: "netease".into(),
+                release_id: h.song_id.unwrap_or_default(),
+                title: h.title.clone(),
+                artist: Some(artist_joined.clone()),
+                year: None,
+                track_count: None,
+                score: score(&h.title, Some(&artist_joined), &q),
+            });
+        }
+    }
+    out.sort_by(|a, b| b.score.total_cmp(&a.score));
+
+    // 网易云已经给出像样答案就不必再等 QQ：QQ 的搜索接口目前返回 500，
+    // 每次都要走完重试才放弃，白白拖几秒。
+    let netease_good = out.first().map(|c| c.score).unwrap_or(0.0) >= 0.6;
+    if !netease_good && let Ok(hits) = mt_sources::QQMusic::default().search_tracks(&term, 8) {
+        for h in hits {
+            let artist_joined = h.artists.join(" & ");
+            out.push(MatchCand {
+                source: "qq".into(),
+                release_id: String::new(),
+                title: h.title.clone(),
+                artist: Some(artist_joined.clone()),
+                year: h.year,
+                track_count: None,
+                score: score(&h.title, Some(&artist_joined), &q),
+            });
+        }
+    }
+
+    out.sort_by(|a, b| b.score.total_cmp(&a.score));
+    // 同一首歌会被不同站内 id 重复返回（伴奏/翻唱除外，标题不同自然留得下）
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|c| {
+        let key = format!(
+            "{}|{}",
+            norm(&c.title),
+            norm(c.artist.as_deref().unwrap_or_default())
+        );
+        seen.insert(key)
+    });
+    out.truncate(12);
+    out
+}
+
 /// 多假设匹配：一次查询不行就换几种读法再查，取分最高的候选。
 ///
 /// 为什么需要：本库 86% 的音频平铺在根目录、标签为空，标题是从文件名推断的。

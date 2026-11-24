@@ -4348,14 +4348,63 @@ async fn api_match(State(st): State<AppState>, Json(req): Json<MatchReq>) -> Res
         }
         // 曲目路径：一次查询不行时，用它从文件名生成别的读法再查
         let rel = matcher::rel_path_of(&conn, req.track_id);
+        let (title, artist) = matcher::tag_of(&conn, req.track_id);
         match matcher::query_for(&conn, req.track_id) {
-            Ok(q) => (q, rel),
+            Ok(q) => (q, rel, title, artist),
             Err(e) => return api_err(StatusCode::BAD_REQUEST, 2, e),
         }
     };
-    let (q, rel) = q;
+    let (q, rel, title, artist) = q;
     match tokio::task::spawn_blocking(move || {
-        matcher::search_multi(&q, &rel, &|qq| matcher::search(qq))
+        // MusicBrainz 已知繁忙/不可达时直接走文本源：否则光等它超时就要 35 秒以上，
+        // 而网易云 150ms 就能给出结果。
+        let mb_busy = crate::musicbrainz::busy_remaining().is_some();
+        let mb = if mb_busy {
+            Err("MusicBrainz 繁忙（跳过）".to_string())
+        } else {
+            // 硬预算 8 秒：MB 不可达时它的重试能拖到 80 秒，不能让它把请求拖死。
+            // 超时后那个线程自己会结束（结果没人收），这里直接转文本源。
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (q2, rel2) = (q.clone(), rel.clone());
+            std::thread::spawn(move || {
+                let _ = tx.send(matcher::search_multi(&q2, &rel2, &|qq| matcher::search(qq)));
+            });
+            match rx.recv_timeout(std::time::Duration::from_secs(8)) {
+                Ok(Ok(c)) => Ok(c),
+                Ok(Err(e)) => {
+                    // 连不上不算「没结果」：标一段时间繁忙，后续请求直接走文本源，
+                    // 免得每个曲目都白等一次超时
+                    if !e.contains("无结果") && !e.contains("no result") {
+                        crate::musicbrainz::mark_busy(120);
+                    }
+                    Err(e)
+                }
+                Err(_) => {
+                    crate::musicbrainz::mark_busy(120);
+                    Err("MusicBrainz 超时（8 秒）".to_string())
+                }
+            }
+        };
+        let good = |c: &[matcher::MatchCand]| c.first().map(|x| x.score).unwrap_or(0.0) >= 0.6;
+        match mb {
+            Ok(c) if good(&c) => Ok(c),
+            // MusicBrainz 连不上，或它没有像样候选 → 用免 key 的中文源兜底。
+            // MB 整站 503 是常态，这条兜底决定「匹配」按钮还能不能用。
+            other => {
+                let mut cands = other.as_ref().ok().cloned().unwrap_or_default();
+                let text = title
+                    .as_deref()
+                    .map(|t| matcher::search_text(t, artist.as_deref()))
+                    .unwrap_or_default();
+                if text.is_empty() {
+                    return other;
+                }
+                cands.extend(text);
+                cands.sort_by(|a, b| b.score.total_cmp(&a.score));
+                cands.truncate(20);
+                Ok(cands)
+            }
+        }
     })
     .await
     {
