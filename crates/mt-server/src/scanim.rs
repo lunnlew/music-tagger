@@ -117,10 +117,12 @@ pub fn import_root_controlled(
         read_tags,
         ..Default::default()
     };
-    let (entries, skipped_dirs, stats, walk_cancelled) = mt_scan::scan_streaming(
+    let (entries, skipped_dirs, stats, walk_cancelled) = mt_scan::scan_streaming_with(
         root,
         &rules,
         &prev,
+        // 线程数来自界面配置（界面 > 环境变量 > 默认）
+        crate::config::cached_i64("scan.read_threads").map(|n| n.max(1) as usize),
         |batch: &[mt_scan::ScanEntry]| {
             if let Ok(conn) = db.lock() {
                 indexed += upsert_meta_batch(&conn, lib, batch).unwrap_or(0);

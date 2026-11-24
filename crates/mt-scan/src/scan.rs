@@ -121,12 +121,24 @@ pub fn scan_controlled(
     root: &Path,
     rules: &ScanRules,
     previous: &HashMap<String, (u64, i64)>,
+    on_walk: impl FnMut(usize) -> bool,
+) -> (Vec<ScanEntry>, Vec<(String, String)>, ScanStats, bool) {
+    scan_controlled_with(root, rules, previous, None, on_walk)
+}
+
+/// 同上，但线程数可由调用方指定（界面配置的 `scan.read_threads`）。
+pub fn scan_controlled_with(
+    root: &Path,
+    rules: &ScanRules,
+    previous: &HashMap<String, (u64, i64)>,
+    threads: Option<usize>,
     mut on_walk: impl FnMut(usize) -> bool,
 ) -> (Vec<ScanEntry>, Vec<(String, String)>, ScanStats, bool) {
     let (e, s, st, cancelled) = scan_inner(
         root,
         rules,
         previous,
+        threads,
         &mut on_walk,
         &mut |_: &[ScanEntry]| true,
     );
@@ -140,9 +152,19 @@ pub fn scan_controlled(
 pub fn walk_index(
     root: &Path,
     rules: &ScanRules,
+    on_batch: impl FnMut(&[ScanEntry]) -> bool,
+) -> (ScanStats, bool) {
+    walk_index_with(root, rules, None, on_batch)
+}
+
+/// 同上，但线程数可由调用方指定（界面配置的 `scan.read_threads`）。
+pub fn walk_index_with(
+    root: &Path,
+    rules: &ScanRules,
+    threads: Option<usize>,
     mut on_batch: impl FnMut(&[ScanEntry]) -> bool,
 ) -> (ScanStats, bool) {
-    let w = walk_parallel(root, rules, &mut |_| true, &mut |batch: &[Found]| {
+    let w = walk_parallel(root, rules, threads, &mut |_| true, &mut |batch: &[Found]| {
         let metas: Vec<ScanEntry> = batch
             .iter()
             .map(|f| ScanEntry {
@@ -174,10 +196,22 @@ pub fn scan_streaming(
     root: &Path,
     rules: &ScanRules,
     previous: &HashMap<String, (u64, i64)>,
+    on_meta: impl FnMut(&[ScanEntry]) -> bool,
+    on_walk: impl FnMut(usize) -> bool,
+) -> (Vec<ScanEntry>, Vec<(String, String)>, ScanStats, bool) {
+    scan_streaming_with(root, rules, previous, None, on_meta, on_walk)
+}
+
+/// 同上，但线程数可由调用方指定（界面配置的 `scan.read_threads`）。
+pub fn scan_streaming_with(
+    root: &Path,
+    rules: &ScanRules,
+    previous: &HashMap<String, (u64, i64)>,
+    threads: Option<usize>,
     mut on_meta: impl FnMut(&[ScanEntry]) -> bool,
     mut on_walk: impl FnMut(usize) -> bool,
 ) -> (Vec<ScanEntry>, Vec<(String, String)>, ScanStats, bool) {
-    scan_inner(root, rules, previous, &mut on_walk, &mut on_meta)
+    scan_inner(root, rules, previous, threads, &mut on_walk, &mut on_meta)
 }
 
 pub fn scan(
@@ -185,10 +219,21 @@ pub fn scan(
     rules: &ScanRules,
     previous: &HashMap<String, (u64, i64)>,
 ) -> (Vec<ScanEntry>, Vec<(String, String)>, ScanStats) {
+    scan_with(root, rules, previous, None)
+}
+
+/// 同上，但线程数可由调用方指定（界面配置的 `scan.read_threads`）。
+pub fn scan_with(
+    root: &Path,
+    rules: &ScanRules,
+    previous: &HashMap<String, (u64, i64)>,
+    threads: Option<usize>,
+) -> (Vec<ScanEntry>, Vec<(String, String)>, ScanStats) {
     let (e, s, st, _) = scan_inner(
         root,
         rules,
         previous,
+        threads,
         &mut |_| true,
         &mut |_: &[ScanEntry]| true,
     );
@@ -258,12 +303,13 @@ struct WalkShared {
 fn walk_parallel(
     root: &Path,
     rules: &ScanRules,
+    threads_override: Option<usize>,
     on_walk: &mut dyn FnMut(usize) -> bool,
     on_batch: &mut dyn FnMut(&[Found]) -> bool,
 ) -> WalkResult {
     use std::sync::{Condvar, Mutex};
 
-    let threads = scan_read_threads();
+    let threads = scan_read_threads(threads_override);
     let shared = Mutex::new(WalkShared {
         dirs: vec![(root.to_path_buf(), String::new())],
         active: 0,
@@ -527,6 +573,7 @@ fn scan_inner(
     root: &Path,
     rules: &ScanRules,
     previous: &HashMap<String, (u64, i64)>,
+    threads_override: Option<usize>,
     on_walk: &mut dyn FnMut(usize) -> bool,
     on_meta: &mut dyn FnMut(&[ScanEntry]) -> bool,
 ) -> (Vec<ScanEntry>, Vec<(String, String)>, ScanStats, bool) {
@@ -543,7 +590,7 @@ fn scan_inner(
     let rules = &walk_rules;
 
     // —— 阶段 1：并行遍历 ——
-    let walk = walk_parallel(root, rules, on_walk, &mut |batch: &[Found]| {
+    let walk = walk_parallel(root, rules, threads_override, on_walk, &mut |batch: &[Found]| {
         // 元数据先交出去：调用方立刻入库，标签稍后补
         let metas: Vec<ScanEntry> = batch
             .iter()
@@ -613,7 +660,7 @@ fn scan_inner(
         todo.clear();
     }
     if !todo.is_empty() {
-        let threads = scan_read_threads();
+        let threads = scan_read_threads(threads_override);
         let next = std::sync::atomic::AtomicUsize::new(0);
         let mut outcomes: Vec<Option<Outcome>> = (0..todo.len()).map(|_| None).collect();
         std::thread::scope(|scope| {
@@ -758,11 +805,18 @@ fn read_one(path: &Path) -> Outcome {
 }
 
 /// 并行遍历/读标签的线程数：SMB 上 4-8 最佳（实测收益 3.6x~11x 后趋于平台）。
-fn scan_read_threads() -> usize {
-    std::env::var("MT_SCAN_READ_THREADS")
-        .ok()
-        .and_then(|v| v.parse::<usize>().ok())
+///
+/// 优先级：**调用方传入的覆盖值 > `MT_SCAN_READ_THREADS` > 按 CPU 数自动**。
+/// 服务端从设置界面读到的值就是那个覆盖值（界面 > 环境变量 > 默认）。
+fn scan_read_threads(override_threads: Option<usize>) -> usize {
+    override_threads
         .filter(|n| *n > 0)
+        .or_else(|| {
+            std::env::var("MT_SCAN_READ_THREADS")
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok())
+                .filter(|n| *n > 0)
+        })
         .unwrap_or_else(|| {
             8.min(
                 std::thread::available_parallelism()
@@ -984,5 +1038,14 @@ mod tests {
         assert_eq!(stats2.audio, 0, "未变化不应再读标签");
 
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn explicit_thread_count_overrides_env() {
+        // 界面配置传进来的值必须压过环境变量
+        assert_eq!(scan_read_threads(Some(3)), 3);
+        // 没有覆盖值时按环境变量/自动来
+        let auto = scan_read_threads(None);
+        assert!(auto > 0);
     }
 }
