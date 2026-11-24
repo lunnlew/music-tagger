@@ -17,6 +17,7 @@ import { Sidebar, type SmartFilter } from "./Sidebar";
 import { TrackTable } from "./TrackTable";
 import { QueueBar } from "./QueueBar";
 import { JobDrawer } from "./JobDrawer";
+import { LocksDrawer } from "./LocksDrawer";
 import { BatchBar } from "./BatchBar";
 
 
@@ -526,6 +527,7 @@ export function LibraryPage() {
 
       <div className="shell">
         <JobDrawer />
+        <LocksDrawer libraryId={current.id} />
         <Sidebar
           stats={{ total: libraryTotal, missing: missingCount }}
           pendingSuggestions={pendingSuggestions}

@@ -580,10 +580,16 @@ export const encodingApi = {
 export interface LockRow {
   id: number;
   kind: string;
+  /** library | track | field */
   scope: string;
+  /** track → 曲目 id；field → "<曲目id>:<字段>"；library → 库 id */
   target_key: string | null;
   owner: string;
   expires_at: number | null;
+  /** 服务端 join 出来的曲目信息（库级锁没有） */
+  track_id?: number | null;
+  library_id?: number | null;
+  track_title?: string | null;
 }
 
 export interface AutomationState {
@@ -617,7 +623,10 @@ export const automationApi = {
 };
 
 export const locksApi = {
-  list: () => api<{ items: LockRow[] }>("/api/locks"),
+  list: (libraryId?: number) =>
+    api<{ items: LockRow[] }>(
+      libraryId ? `/api/locks?library_id=${libraryId}` : "/api/locks",
+    ),
   create: (kind: string, scope: string, target: string) =>
     api<{ ok: boolean }>("/api/locks", {
       method: "POST",

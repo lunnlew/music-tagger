@@ -4381,13 +4381,35 @@ async fn api_encoding_scan(State(st): State<AppState>, Json(req): Json<EncScanRe
     }
 }
 
-async fn api_locks_list(State(st): State<AppState>) -> Response {
+/// 锁列表。可选 `?library_id=N` 只看这个库相关的锁。
+///
+/// 顺带把曲目 id 与标题带出来：锁列表要能让人看懂「锁了哪首歌」，
+/// 只给一个 target_key 数字没有意义。
+async fn api_locks_list(
+    State(st): State<AppState>,
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Response {
+    let library_id: Option<i64> = q.get("library_id").and_then(|v| v.parse().ok());
     let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     let rows: Result<Vec<serde_json::Value>, rusqlite::Error> = (|| {
+        // track/field 两种 scope 的 target_key 都指向曲目：
+        //   track → 就是曲目 id
+        //   field → "<曲目id>:<字段>"，取冒号前那段
         let mut stmt = conn.prepare(
-            "SELECT id, kind, scope, target_key, owner, expires_at FROM lock ORDER BY id",
+            "SELECT l.id, l.kind, l.scope, l.target_key, l.owner, l.expires_at,
+                    t.id AS track_id, t.library_id AS track_lib, g.title
+             FROM lock l
+             LEFT JOIN track t
+               ON (l.scope = 'track' AND CAST(t.id AS TEXT) = l.target_key)
+               OR (l.scope = 'field'
+                   AND CAST(t.id AS TEXT) = substr(l.target_key, 1, instr(l.target_key, ':') - 1))
+             LEFT JOIN tag g ON g.track_id = t.id
+             WHERE ?1 IS NULL
+                OR (l.scope = 'library' AND l.target_key = CAST(?1 AS TEXT))
+                OR (t.library_id = ?1)
+             ORDER BY l.id DESC",
         )?;
-        let it = stmt.query_map([], |r| {
+        let it = stmt.query_map(params![library_id], |r| {
             Ok(serde_json::json!({
                 "id": r.get::<_, i64>(0)?,
                 "kind": r.get::<_, String>(1)?,
@@ -4395,6 +4417,9 @@ async fn api_locks_list(State(st): State<AppState>) -> Response {
                 "target_key": r.get::<_, Option<String>>(3)?,
                 "owner": r.get::<_, String>(4)?,
                 "expires_at": r.get::<_, Option<i64>>(5)?,
+                "track_id": r.get::<_, Option<i64>>(6)?,
+                "library_id": r.get::<_, Option<i64>>(7)?,
+                "track_title": r.get::<_, Option<String>>(8)?,
             }))
         })?;
         it.collect()

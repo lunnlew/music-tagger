@@ -21,7 +21,7 @@ export function BatchBar({
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   // 影响预览：选中项里已经加过锁的，执行时会被跳过
-  const locks = useQuery({ queryKey: ["locks"], queryFn: locksApi.list, retry: 0 });
+  const locks = useQuery({ queryKey: ["locks"], queryFn: () => locksApi.list(), retry: 0 });
   const lockedTargets = new Set(
     (locks.data?.items ?? []).map((l) => (l.target_key ?? "").trim()).filter(Boolean),
   );
