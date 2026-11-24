@@ -37,6 +37,10 @@ SPECIFY ──→ PLAN ──→ TASKS ──→ IMPLEMENT
 | [SPEC-write-guard.md](SPEC-write-guard.md) | 写入准入：锁 + 分级自动化真正生效 | approved |
 | [SPEC-lock-console.md](SPEC-lock-console.md) | 锁的可见性与操作界面 | approved |
 | [SPEC-revert.md](SPEC-revert.md) | 撤销标签写入（恢复到历史版本） | approved |
+| [SPEC-batch-edit.md](SPEC-batch-edit.md) | 批量文本动作（服务端执行，非前端循环） | draft |
+| [SPEC-name-to-tag.md](SPEC-name-to-tag.md) | 文件名 → 标签解析 | draft |
+| [SPEC-lib-integrity.md](SPEC-lib-integrity.md) | 曲库完整性：缺口分类与孤儿处理 | draft |
+| [SPEC-auto-watch.md](SPEC-auto-watch.md) | 服务端文件监听（轮询，接上已有 PollWatcher） | draft |
 
 ## 与其它目录的关系
 

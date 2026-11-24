@@ -411,13 +411,19 @@
 
 ### P9-1 write-guard · 写入准入闸门（阻塞项）
 
-- [ ] T66 `patches::apply_patch` 接入准入判断（锁 + 分级自动化）
+- [x] T66 `patches::apply_patch` 接入准入判断（锁 + 分级自动化）
   - 验收：加业务锁 → 自动写回被跳过且 `skip_reason="locked:<scope>"`；文件标签未变
   - 验收：`automation_level=0` → 自动写回不落盘，转建议；手动 `/api/patches` 仍写入成功
   - 验收：库级锁覆盖曲目级；手动动作不受锁阻挡
   - 验证：`cargo test -p mt-server`；新单测 `write_guard_*`
   - 文件：`crates/mt-server/src/patches.rs`、`crates/mt-server/src/lib.rs`、`crates/mt-api/src/lib.rs`
-- [ ] T67 写入结果带跳过原因（`WriteResultDto` 可选字段 `skipped: [{field, reason}]`）
+  - **证据（已完成，2026-11-24）**：12 条单测 `write_guard_tests` 全绿；mt-server 158/158；
+    容器 E2E 六场景实测：手动写→written；自动写(L1,标题非空)→skipped/low_confidence 且**文件未变**；
+    自动写(L1,补空字段)→written；自动写(无置信度)→skipped/no_confidence；
+    曲目锁→skipped/locked:track，但手动写仍 written；库级锁→skipped/locked:library
+  - 注：刮削自动写回原先冒充 `ConfirmSourceDto::User`（正是闸门失效的原因之一），
+    已改为 `Policy{level:1}` 并带上 proposal 的 score 作置信度
+- [x] T67 写入结果带跳过原因（`WriteResultDto.skipped`）
   - 验收：锁住字段被跳过时，结果里能看到字段名与原因；既有字段语义不变
   - 验证：`cargo test -p mt-api`（ts-rs 生成类型同步）
   - 文件：`crates/mt-api/src/lib.rs`、`crates/mt-server/src/patches.rs`
