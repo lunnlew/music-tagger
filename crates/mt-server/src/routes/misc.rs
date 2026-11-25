@@ -466,3 +466,24 @@ pub(crate) async fn api_match(State(st): State<AppState>, Json(req): Json<MatchR
 pub(crate) struct EncScanReq {
     pub(crate) limit: Option<i64>,
 }
+
+pub(crate) async fn api_encoding_scan(
+    State(st): State<AppState>,
+    Json(req): Json<EncScanReq>,
+) -> Response {
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+    match encoding_scan::scan(&conn, req.limit.unwrap_or(2000)) {
+        Ok(res) => {
+            let repair = res.rows.iter().filter(|r| r.status == "repair").count();
+            let ambiguous = res.rows.iter().filter(|r| r.status == "ambiguous").count();
+            Json(serde_json::json!({
+                "rows": res.rows,
+                "scanned": res.scanned,
+                "repair": repair,
+                "ambiguous": ambiguous,
+            }))
+            .into_response()
+        }
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}

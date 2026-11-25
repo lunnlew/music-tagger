@@ -217,6 +217,12 @@ impl AppState {
 }
 
 /// 运维视图：配额、熔断、建议状态分布、指纹分布。
+/// scoped 版本：和 `spawn_worker` 用同样的栈大小。
+///
+/// 真实事故：服务端补读标签 / 算指纹用的是 `sc.spawn(...)`（默认 2 MiB），
+/// 而 CLI 的扫描线程是 64 MiB —— 这就是「CLI 不死、服务端在 NAS 扫描期间
+/// 静默死亡」的差异。Windows 上栈溢出不产生 panic/stderr/事件日志，
+/// 排查代价极高，所以把 scoped 路径也统一收口到这里。
 pub fn spawn_scoped_worker<'scope, 'env, F, T>(
     scope: &'scope std::thread::Scope<'scope, 'env>,
     f: F,

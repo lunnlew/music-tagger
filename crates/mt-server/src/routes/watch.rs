@@ -13,6 +13,9 @@ use crate::AppState;
 use crate::api_err;
 use rusqlite::Connection;
 
+/// 跑一轮文件监听：每个库根 readdir 一遍，与库里的记录比对。
+///
+/// 返回新记录的事件数。只写 watch_event，不动 track 表。
 pub(crate) fn watch_tick(db: &Arc<std::sync::Mutex<Connection>>, exts: &[String]) -> usize {
     let roots: Vec<(i64, String)> = {
         let Ok(conn) = db.lock() else { return 0 };

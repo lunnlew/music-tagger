@@ -85,9 +85,9 @@ use crate::routes::library::{
 };
 use crate::routes::locks::{api_lock_acquire, api_lock_release, api_locks_list};
 use crate::routes::misc::{
-    EncScanReq, api_automation_cfg_get, api_automation_cfg_put, api_export, api_list_notifications,
-    api_match, api_me, api_metrics, api_pipeline_state, api_read_notification, api_scope_get,
-    api_scope_set, api_scrape_retry_failed, healthz, login,
+    api_automation_cfg_get, api_automation_cfg_put, api_encoding_scan, api_export,
+    api_list_notifications, api_match, api_me, api_metrics, api_pipeline_state,
+    api_read_notification, api_scope_get, api_scope_set, api_scrape_retry_failed, healthz, login,
 };
 use crate::routes::nametag::{api_nametag_apply, api_nametag_preview};
 use crate::routes::ops::{api_backup_cleanup, api_backup_create, api_backup_list, api_logs};
@@ -101,6 +101,9 @@ use crate::routes::review::{
 };
 use crate::routes::scan::{
     ScanReq, WORKER_STACK_BYTES, api_scan, init_phase_marker, mark_phase, start_scan_job,
+};
+use crate::routes::static_assets::{
+    WindowControl, api_window_control, dir_writable, mime_of, serve_bytes, serve_index,
 };
 use crate::routes::tracks::{
     api_artists, api_get_track, api_revert_track, api_track_field_sources, api_track_ops,
@@ -164,33 +167,6 @@ where
         .unwrap_or_else(|e| panic!("spawn worker {name} failed: {e}"))
 }
 
-/// scoped 版本：和 `spawn_worker` 用同样的栈大小。
-///
-/// 真实事故：服务端补读标签 / 算指纹用的是 `sc.spawn(...)`（默认 2 MiB），
-/// 而 CLI 的扫描线程是 64 MiB —— 这就是「CLI 不死、服务端在 NAS 扫描期间
-/// 静默死亡」的差异。Windows 上栈溢出不产生 panic/stderr/事件日志，
-/// 排查代价极高，所以把 scoped 路径也统一收口到这里。
-async fn api_encoding_scan(State(st): State<AppState>, Json(req): Json<EncScanReq>) -> Response {
-    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
-    match encoding_scan::scan(&conn, req.limit.unwrap_or(2000)) {
-        Ok(res) => {
-            let repair = res.rows.iter().filter(|r| r.status == "repair").count();
-            let ambiguous = res.rows.iter().filter(|r| r.status == "ambiguous").count();
-            Json(serde_json::json!({
-                "rows": res.rows,
-                "scanned": res.scanned,
-                "repair": repair,
-                "ambiguous": ambiguous,
-            }))
-            .into_response()
-        }
-        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
-    }
-}
-
-/// 跑一轮文件监听：每个库根 readdir 一遍，与库里的记录比对。
-///
-/// 返回新记录的事件数。只写 watch_event，不动 track 表。
 async fn require_auth(State(st): State<AppState>, req: Request, next: Next) -> Response {
     let path = req.uri().path().to_string();
     if path == "/healthz" || path == "/api/login" || !path.starts_with("/api") {
@@ -434,6 +410,11 @@ fn cors_layer() -> tower_http::cors::CorsLayer {
 pub type AssetProvider = std::sync::Arc<dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync>;
 
 /// 带静态资源与 SPA 回退（/library 等深链统一回 index.html）。
+pub fn router_with_static(state: AppState, dist: impl AsRef<Path>) -> Router {
+    router_with_assets(state, Some(dist.as_ref().to_path_buf()), None)
+}
+
+/// 带静态资源与 SPA 回退（/library 等深链统一回 index.html）。
 ///
 /// 两种来源二选一（或都给了，优先宿主资源）：
 /// - `assets`：内存里的资源（桌面端：前端已编译进二进制，不依赖安装目录布局）
@@ -445,14 +426,6 @@ pub fn router_with_assets(
 ) -> Router {
     router_with_hooks(state, dist, assets, None)
 }
-
-/// 宿主提供的窗口控制：动作名（minimize/maximize/close）-> 是否成功。
-///
-/// 为什么走 HTTP 而不是 Tauri IPC：桌面端的前端由内嵌服务提供
-/// （http://127.0.0.1:18081），不是 Tauri 自己的协议，
-/// 那边的 IPC 请求会被 ACL 按来源拒掉 —— 标题栏的缩小/放大/关闭就点了没反应。
-/// 同源请求没有这个问题。
-pub type WindowControl = std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 /// 同 `router_with_assets`，但允许宿主接管窗口操作。
 pub fn router_with_hooks(
@@ -526,87 +499,6 @@ pub fn router_with_hooks(
             Ok::<_, std::convert::Infallible>(resp)
         }
     }))
-}
-
-/// 按扩展名给内存资源配 Content-Type。
-fn serve_bytes(path: &str, bytes: Vec<u8>) -> Response {
-    (
-        [(
-            axum::http::header::CONTENT_TYPE,
-            mime_of(std::path::Path::new(path)),
-        )],
-        bytes,
-    )
-        .into_response()
-}
-
-/// 带静态资源与 SPA 回退（/library 等深链统一回 index.html）。
-pub fn router_with_static(state: AppState, dist: impl AsRef<Path>) -> Router {
-    router_with_assets(state, Some(dist.as_ref().to_path_buf()), None)
-}
-
-/// 窗口控制端点：POST /__app/window/{minimize|maximize|close}
-async fn api_window_control(
-    axum::Extension(ctl): axum::Extension<WindowControl>,
-    axum::extract::Path(action): axum::extract::Path<String>,
-) -> Response {
-    match action.as_str() {
-        "minimize" | "maximize" | "close" => {
-            if ctl(&action) {
-                Json(serde_json::json!({ "ok": true })).into_response()
-            } else {
-                api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, "窗口操作失败")
-            }
-        }
-        _ => api_err(StatusCode::BAD_REQUEST, 1, "未知动作"),
-    }
-}
-
-async fn serve_index(dist: &Path) -> Response {
-    match tokio::fs::read(dist.join("index.html")).await {
-        Ok(bytes) => (
-            [(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
-            bytes,
-        )
-            .into_response(),
-        Err(_) => StatusCode::NOT_FOUND.into_response(),
-    }
-}
-
-fn mime_of(path: &Path) -> &'static str {
-    match path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.to_ascii_lowercase())
-        .as_deref()
-    {
-        Some("html") => "text/html; charset=utf-8",
-        Some("js") | Some("mjs") => "text/javascript; charset=utf-8",
-        Some("css") => "text/css; charset=utf-8",
-        Some("json") => "application/json",
-        Some("svg") => "image/svg+xml",
-        Some("png") => "image/png",
-        Some("jpg") | Some("jpeg") => "image/jpeg",
-        Some("webp") => "image/webp",
-        Some("ico") => "image/x-icon",
-        Some("woff2") => "font/woff2",
-        _ => "application/octet-stream",
-    }
-}
-
-/// 目录可写探测：创建并删除临时探针文件（不存在的目录直接判不可写）。
-pub fn dir_writable(p: &std::path::Path) -> bool {
-    if !p.is_dir() {
-        return false;
-    }
-    let probe = p.join(".mt-write-probe");
-    match std::fs::write(&probe, b"probe") {
-        Ok(()) => {
-            let _ = std::fs::remove_file(&probe);
-            true
-        }
-        Err(_) => false,
-    }
 }
 
 pub async fn run_server(
