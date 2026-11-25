@@ -1,0 +1,191 @@
+//! 扫描（scan）域：启动扫描任务、手动触发、阶段标记。
+//!
+//! 从 lib.rs 原样搬迁（T98）：函数体逐字未动。
+
+use std::sync::Arc;
+
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Json, Response};
+use rusqlite::params;
+use serde::Deserialize;
+
+use crate::AppState;
+use crate::api_err;
+use crate::notify;
+use crate::scanim;
+use crate::{JobFlow, spawn_job};
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct ScanReq {
+    pub(crate) path: Option<String>,
+    pub(crate) library_id: Option<i64>,
+}
+
+#[allow(clippy::result_large_err)]
+pub(crate) fn start_scan_job(st: &AppState, req: &ScanReq) -> Result<i64, Response> {
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+    let mut roots: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(p) = req.path.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+        roots.push(std::path::PathBuf::from(p));
+    } else {
+        let rows: Result<Vec<String>, _> = match req.library_id {
+            Some(lib) => {
+                let mut stmt = match conn
+                    .prepare("SELECT path FROM library_root WHERE library_id=?1 AND is_active=1")
+                {
+                    Ok(s) => s,
+                    Err(e) => {
+                        return Err(api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()));
+                    }
+                };
+                stmt.query_map(params![lib], |r| r.get(0))
+                    .map(|it| it.filter_map(Result::ok).collect())
+            }
+            None => {
+                let mut stmt = match conn
+                    .prepare("SELECT DISTINCT path FROM library_root WHERE is_active=1")
+                {
+                    Ok(s) => s,
+                    Err(e) => {
+                        return Err(api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()));
+                    }
+                };
+                stmt.query_map([], |r| r.get(0))
+                    .map(|it| it.filter_map(Result::ok).collect())
+            }
+        };
+        roots.extend(
+            rows.unwrap_or_default()
+                .into_iter()
+                .map(std::path::PathBuf::from),
+        );
+        if roots.is_empty()
+            && let Some(m) = &st.music_dir
+        {
+            roots.push(m.clone());
+        }
+    }
+    if roots.is_empty() {
+        return Err(api_err(StatusCode::BAD_REQUEST, 2, "没有可扫描的根目录"));
+    }
+    // 释放读根目录用的连接锁：下面还要再锁一次（std Mutex 不可重入）
+    drop(conn);
+    // 建任务行 + 起后台线程：和其他耗时任务同一套（进度/暂停/取消/消息）
+    let db = st.db.clone();
+    let lib = req.library_id;
+    let roots_owned = roots.clone();
+    let job_id = spawn_job(st, "scan", 0, move |ctx| {
+        if std::env::var("MT_NO_WORKERS")
+            .map(|v| v.split(',').any(|x| x.trim() == "all" || x.trim() == "3"))
+            .unwrap_or(false)
+        {
+            // 扫描 worker 被禁用：任务已建，必须给出终态而不是永远 running
+            ctx.fail("扫描 worker 已被 MT_NO_WORKERS 禁用（去掉 3 或 all 才能扫描）");
+            return;
+        }
+        let mut reports = Vec::new();
+        let processed = Arc::new(std::sync::atomic::AtomicI64::new(0));
+        let mut added_total = 0i64;
+        let mut audio_total = 0i64;
+        let mut cancelled = false;
+        for r in &roots_owned {
+            // 服务端扫描只建索引：标签交给后台 backfill worker，
+            // 否则 7 万首的库要串在扫描里等两小时，期间谁也动不了
+            let rep = scanim::import_root_controlled(&db, r, lib, false, |done, total| {
+                // 每批回报进度 + 当前在做什么；tick 负责暂停/取消
+                processed.store(done as i64, std::sync::atomic::Ordering::Relaxed);
+                ctx.progress(done as i64, total as i64);
+                ctx.message(&format!("正在收录 {done} 个文件（标签后台补全）"));
+                matches!(ctx.tick(), JobFlow::Continue)
+            });
+            match rep {
+                Ok(rep) => {
+                    added_total += rep.added as i64;
+                    audio_total += rep.audio as i64;
+                    if rep.cancelled {
+                        cancelled = true;
+                    }
+                    reports.push(serde_json::json!({ "root": r.to_string_lossy(), "report": rep }));
+                }
+                Err(e) => {
+                    ctx.note(&format!("{}: {e}", r.display()));
+                    if let Ok(conn) = db.lock() {
+                        let _ = notify::push(
+                            &conn,
+                            "error",
+                            "扫描失败",
+                            Some(&format!("{}: {e}", r.display())),
+                        );
+                    }
+                    ctx.finish("failed", "{}");
+                    return;
+                }
+            }
+            if cancelled {
+                break;
+            }
+        }
+        let payload = serde_json::json!({ "reports": &reports }).to_string();
+        let status = if cancelled { "cancelled" } else { "done" };
+        let done_count = processed.load(std::sync::atomic::Ordering::Relaxed);
+        ctx.progress(
+            if cancelled { done_count } else { audio_total },
+            audio_total,
+        );
+        ctx.finish(status, &payload);
+        // 通知中心：扫描结束写一条（成功 / 取消）
+        {
+            let (sev, title, body) = if cancelled {
+                ("warn", "扫描已取消", format!("已处理 {done_count} 个文件"))
+            } else {
+                (
+                    "info",
+                    "扫描完成",
+                    format!("{audio_total} 个音频，新增 {added_total} 首"),
+                )
+            };
+            if let Ok(c) = db.lock() {
+                let _ = notify::push(&c, sev, title, Some(&body));
+            }
+        }
+    })
+    .map_err(|b| *b)?;
+
+    Ok(job_id)
+}
+
+pub(crate) async fn api_scan(State(st): State<AppState>, Json(req): Json<ScanReq>) -> Response {
+    match start_scan_job(&st, &req) {
+        Ok(job_id) => Json(serde_json::json!({ "job_id": job_id })).into_response(),
+        Err(resp) => resp,
+    }
+}
+
+/// 后台工作线程统一入口：**必须给足栈**。
+///
+/// Rust 线程默认栈 2 MiB。实测在真实 NAS 曲库（11 万文件、4 千目录）上，
+/// 扫描/指纹线程会栈溢出；而 **Windows 上栈溢出是静默终止进程**——
+/// 没有 panic 信息、没有 stderr、没有事件日志，排查代价极高。
+/// 进程静默死亡取证。
+///
+/// 主日志走 tracing 的非阻塞 writer，进程被栈溢出/原生崩溃直接终止时，
+/// 缓冲区里最后几行会丢 —— 而「死在哪一步」恰恰是唯一有用的线索。
+/// 阶段标记用 `std::fs::write` **同步**落一个小文件，每次覆盖，
+/// 崩溃后读 `<data>/phase.txt` 就知道最后走到哪一步。
+static PHASE_FILE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// 在 `run_server` 启动时调用，指向 `<data>/phase.txt`。
+pub fn init_phase_marker(data_dir: &std::path::Path) {
+    let _ = PHASE_FILE.set(data_dir.join("phase.txt"));
+}
+
+/// 同步写阶段标记（失败就静默：取证不能反过来影响主流程）。
+pub fn mark_phase(phase: &str) {
+    let Some(path) = PHASE_FILE.get() else {
+        return;
+    };
+    let _ = std::fs::write(path, format!("{phase}\n"));
+}
+
+pub const WORKER_STACK_BYTES: usize = 64 * 1024 * 1024;
