@@ -544,7 +544,14 @@
     算进变更 → 回读校验必然失败（键名 `Unknown("ACOUSTID_FINGERPRINT")` vs `acoustid`）；
     ③ `patch_between` 漏了 `lyrics`。另修错误消息把「找不到」与「解析失败」混为一谈。
     修后容器 E2E 实测通过（标题复原、版本链 +1）。
-  - 剩余：审计里回退与普通编辑不可区分（commit reason 一律 `api-patch`）
+  - ~~剩余：审计里回退与普通编辑不可区分~~ → **已完成（2026-11-25）**
+  - `patches::apply_patch_with_origin(.., origin)`：origin 同时进 `commit_log.reason`
+    与 `tag_version.decision_json.origin`；`apply_patch` 原签名内部转调（origin=None），
+    20 处既有调用与测试一字未改
+  - 五个来源可分：None（手工）/ `revert:<版本>` / `batch` / `name-to-tag` / `scrape`
+  - 界面：`/history` 版本条目显示来源徽标（回退显示「回退自 V-42」）
+  - 证据：单测 2 条（`origin_audit_tests`）+ 端到端 4 项（实测序列
+    `["name-to-tag", null, "batch", "revert:6"]`）
 - [x] T76 历史版本列表 + 「恢复到这次」+ 差异预览（原已存在，本轮验证可用）
   - 验收：能看到历史版本（时间 + 变更摘要）；回退前显示将被改动 N 个字段
   - 文件：`web/src/features/track/`
