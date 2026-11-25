@@ -431,17 +431,6 @@ fn write_tags_inner(
     Ok(old.as_deref() != Some(hash.as_str()))
 }
 
-/// 单曲入口（CLI / 测试用）：批量接口的一元素版本。
-fn write_tags(
-    conn: &Connection,
-    lib: i64,
-    track_id: i64,
-    tags: &TagSet,
-    rep: &mut ScanImportReport,
-) -> Result<(), rusqlite::Error> {
-    write_tags_batch(conn, lib, &[(track_id, tags.clone())], rep).map(|_| ())
-}
-
 /// 批量写标签：一批共用一个事务；推断值不建版本，真实标签按批一个 commit。
 ///
 /// 为什么：原 write_tags 每首 `create_commit` + `save_version`，真实 7 万首上
@@ -481,8 +470,8 @@ fn write_tags_batch(
     // 版本在事务外建：create_commit 内部可能用独立事务，嵌套会失败。
     // 一批一个 commit；真实标签逐首进版本链。
     if !real.is_empty() {
-        let commit = mt_db::create_commit(conn, Some(lib), "scan", Some("import"))
-            .map_err(repo_err)?;
+        let commit =
+            mt_db::create_commit(conn, Some(lib), "scan", Some("import")).map_err(repo_err)?;
         for (id, tags) in &real {
             mt_db::save_version(conn, TrackId(*id), commit, tags).ok();
             rep.versions += 1;
@@ -538,6 +527,7 @@ fn upsert_meta_batch(
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use std::io::Write;

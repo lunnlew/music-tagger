@@ -3,6 +3,7 @@
 //! 依赖规则：本 crate 不依赖 IO / DB / HTTP / UI。
 
 #![forbid(unsafe_code)]
+#![cfg_attr(test, allow(clippy::unwrap_used))]
 
 pub mod align;
 pub mod batch;

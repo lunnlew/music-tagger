@@ -39,9 +39,10 @@ impl Auth {
             return None;
         }
         let tok = uuid::Uuid::new_v4().to_string();
+        // 锁毒化后取回内部值继续：签发会话不该因别处 panic 而全线失败
         self.sessions
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .insert(tok.clone(), Instant::now());
         Some(tok)
     }
@@ -70,7 +71,7 @@ impl Auth {
         if let Some(cookie) = headers.get("cookie").and_then(|v| v.to_str().ok()) {
             for part in cookie.split(';') {
                 if let Some(val) = part.trim().strip_prefix("mt_session=") {
-                    let mut s = self.sessions.lock().unwrap();
+                    let mut s = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
                     s.retain(|_, at| at.elapsed() < self.ttl);
                     if s.contains_key(val) {
                         let is_write =

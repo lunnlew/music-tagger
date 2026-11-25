@@ -770,6 +770,7 @@ pub fn apply_patch(
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use std::io::Write;
@@ -923,6 +924,7 @@ mod tests {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod write_guard_tests {
     use super::*;
     use mt_api::{ConfirmSourceDto, FieldChangeDto};
@@ -1578,6 +1580,7 @@ mod write_guard_tests {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod field_lock_tests {
     use super::*;
     use mt_api::{ConfirmSourceDto, FieldChangeDto};

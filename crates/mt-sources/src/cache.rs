@@ -18,14 +18,15 @@ impl TtlCache {
     }
 
     pub fn get(&self, key: &str) -> Option<String> {
-        let mut map = self.map.lock().unwrap();
+        // 锁毒化后取回内部值继续：缓存读不到不致命，panic 才致命
+        let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
         map.retain(|_, v| now.duration_since(v.0) < self.ttl);
         map.get(key).map(|(_, body)| body.clone())
     }
 
     pub fn put(&self, key: &str, body: String) {
-        let mut map = self.map.lock().unwrap();
+        let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
         map.insert(key.to_string(), (Instant::now(), body));
     }
 }

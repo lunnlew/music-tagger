@@ -7,6 +7,7 @@
 //! 该决定记入 docs/01-architecture.md 的依赖规则例外。
 
 #![deny(unsafe_code)]
+#![cfg_attr(test, allow(clippy::unwrap_used))]
 
 use std::path::Path;
 

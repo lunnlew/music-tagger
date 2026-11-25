@@ -6,6 +6,7 @@
 //! - 同一 album 目录的防抖由调用方（server）控制，这里只保证单次幂等。
 
 #![forbid(unsafe_code)]
+#![cfg_attr(test, allow(clippy::unwrap_used))]
 
 use std::collections::HashMap;
 use std::io::{self, Write};

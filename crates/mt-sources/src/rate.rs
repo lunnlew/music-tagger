@@ -20,7 +20,7 @@ impl RateLimiter {
     /// 阻塞直到允许下一个请求。
     pub fn wait(&self) {
         loop {
-            let mut last = self.last.lock().unwrap();
+            let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
             match *last {
                 None => {
                     *last = Some(Instant::now());

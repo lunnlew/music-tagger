@@ -1,6 +1,7 @@
 //! mt-server: axum 路由、鉴权、静态资源与容器形态。spec/SPEC-m-server.md / T27
 
 #![forbid(unsafe_code)]
+#![cfg_attr(test, allow(clippy::unwrap_used))]
 
 mod acoustid;
 mod albumsource;
@@ -4029,11 +4030,7 @@ struct JobGuard(JobCtx);
 impl Drop for JobGuard {
     fn drop(&mut self) {
         // 先把标志拿走：正常 finish/fail 已置位时什么都不做
-        if !self
-            .0
-            .done
-            .swap(true, std::sync::atomic::Ordering::AcqRel)
-        {
+        if !self.0.done.swap(true, std::sync::atomic::Ordering::AcqRel) {
             self.0.fail("任务线程意外退出（未写终态）");
         }
     }
@@ -4559,7 +4556,14 @@ async fn api_config_put(State(st): State<AppState>, Json(req): Json<ConfigPutReq
         Ok(()) => {
             // 立刻刷新运行期缓存：非"需重启"的项下一次判断就生效
             config::reload(&conn);
-            let spec = config::find(&req.key).unwrap();
+            // 前面已校验过 key 存在，这里不再 unwrap：拿不到说明保存与查询不一致
+            let Some(spec) = config::find(&req.key) else {
+                return api_err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    1,
+                    format!("配置项保存后无法读取: {}", req.key),
+                );
+            };
             let (v, from) = config::effective(&conn, spec);
             tracing::info!(target: "mt_server::config", key = %req.key, value = %v, from,
                 apply = spec.apply.as_str(), "config: 已更新");
@@ -7552,6 +7556,8 @@ pub async fn run_server_with_hooks(
 }
 
 #[cfg(test)]
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
     use axum::body::to_bytes;

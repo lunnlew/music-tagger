@@ -1,5 +1,6 @@
 //! mt-eval：golden 金标回放与门禁（spec/SPEC-m-tooling.md / T43–T44）。
 
+#![cfg_attr(test, allow(clippy::unwrap_used))]
 pub mod eval;
 pub mod golden;
 

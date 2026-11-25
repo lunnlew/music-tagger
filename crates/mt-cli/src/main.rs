@@ -1,3 +1,4 @@
+#![cfg_attr(test, allow(clippy::unwrap_used))]
 use clap::{Parser, Subcommand};
 
 /// 音橱命令行（M8 冒烟用；更多子命令随切片补齐）

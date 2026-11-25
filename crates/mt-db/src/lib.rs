@@ -1,6 +1,7 @@
 //! mt-db: SQLite schema、仓储与版本链。spec/SPEC-m-db.md
 
 #![forbid(unsafe_code)]
+#![cfg_attr(test, allow(clippy::unwrap_used))]
 
 pub mod repo;
 pub mod schema;

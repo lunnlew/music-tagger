@@ -3,6 +3,7 @@
 //! 原则：不写坏文件是最高优先级；任何不确定的情况宁可不写。
 
 #![forbid(unsafe_code)]
+#![cfg_attr(test, allow(clippy::unwrap_used))]
 
 pub mod asf;
 pub mod encoding;

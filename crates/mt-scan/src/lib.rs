@@ -4,6 +4,7 @@
 //! 持久化与对账由调用方（mt-server / mt-db）负责。
 
 #![forbid(unsafe_code)]
+#![cfg_attr(test, allow(clippy::unwrap_used))]
 
 pub mod detect;
 pub mod nested;

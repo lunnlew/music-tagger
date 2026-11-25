@@ -605,7 +605,7 @@
 - [ ] T89 ingest-perf · 扫描入库批量事务（基线 36.5 首/s → 目标 ≥500）
 - [ ] T90 ingest-perf · 推断值不建版本，真实标签按批建版本
 - [ ] T91 ingest-perf · 真实 NAS 只读复测，证据 	asks/evidence/nas-20261125.json
-- [ ] T92 unwrap-hygiene · 热路径清理 + clippy 门禁
+- [x] T92 unwrap-hygiene · 热路径清理 + clippy 门禁（2026-11-25：CI 双门禁 -D clippy::unwrap_used 全绿；生产 unwrap 清零：mt-sources cache/rate、mt-server auth、scanim 死代码垫片移除；测试模块 crate 级 cfg_attr 豁免）
 - [ ] T93 progress-phase · /api/jobs 增 phase，进度文案不倒退
 - [ ] T94 doc-freshness · ACCEPTANCE 状态与当期证据对齐（SC7 如实标为未验证，无人工标注集）
 - [ ] T97 lib-modularize · 路由模块搬迁第一步（config + jobs）

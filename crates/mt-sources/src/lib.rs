@@ -3,6 +3,7 @@
 //! 约束（§22）：所有出网都在宿主侧；插件只能提交请求描述（L3 沙箱在 T47 后接）。
 
 #![forbid(unsafe_code)]
+#![cfg_attr(test, allow(clippy::unwrap_used))]
 
 pub mod cache;
 pub mod coverart;

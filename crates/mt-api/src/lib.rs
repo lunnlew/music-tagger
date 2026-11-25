@@ -6,6 +6,7 @@
 //! - 写接口只收 `PatchRequest`（含来源），服务端据此构造 ConfirmedPatch。
 
 #![forbid(unsafe_code)]
+#![cfg_attr(test, allow(clippy::unwrap_used))]
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
