@@ -42,7 +42,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
-use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, Query, Request, State};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::middleware::{self, Next};
@@ -57,6 +56,9 @@ use crate::routes::config::{
     api_config_get, api_config_put, api_proxy_get, api_proxy_put, api_source_providers,
     api_sources_get, api_sources_put,
 };
+use crate::routes::cover::{
+    api_cover_history, api_delete_cover, api_get_cover, api_put_cover, api_restore_cover,
+};
 use crate::routes::jobs::{
     api_jobs_list, create_job, events, get_job, job_cancel, job_pause, job_resume,
 };
@@ -64,6 +66,11 @@ use crate::routes::library::{
     OrganizeReq, api_add_root, api_create_library, api_import_apply, api_import_mtlib,
     api_import_plan, api_library_counts, api_library_stats, api_list_libraries, api_patches,
     api_remove_root, api_set_library_excludes, api_set_library_level, api_update_root,
+};
+use crate::routes::ops::{api_backup_cleanup, api_backup_create, api_backup_list, api_logs};
+use crate::routes::review::{
+    ExportReq, api_audit_pending, api_audit_verdict, api_duplicates, automation_state, list_review,
+    resolve_review,
 };
 use crate::routes::tracks::{
     api_artists, api_get_track, api_revert_track, api_track_field_sources, api_track_ops,
@@ -454,104 +461,6 @@ async fn login(State(st): State<AppState>, Json(req): Json<LoginRequest>) -> Res
     }
 }
 
-async fn api_duplicates(State(st): State<AppState>) -> Response {
-    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
-    match (
-        duplicates::groups(&conn, 200),
-        duplicates::exact_groups(&conn, 200),
-        duplicates::acoustic_groups(&conn, 200),
-    ) {
-        (Ok(g), Ok(exact), Ok(acoustic)) => {
-            let total: i64 = g.iter().map(|x| x.count).sum();
-            let exact_total: i64 = exact.iter().map(|x| x.count).sum();
-            let acoustic_total: i64 = acoustic.iter().map(|x| x.count).sum();
-            Json(serde_json::json!({
-                "groups": g,
-                "total": total,
-                "exact": exact,
-                "exact_total": exact_total,
-                "acoustic": acoustic,
-                "acoustic_total": acoustic_total,
-            }))
-            .into_response()
-        }
-        (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
-            api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string())
-        }
-    }
-}
-
-async fn list_review(State(st): State<AppState>) -> Response {
-    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
-    match review::open_list(&conn, 200) {
-        Ok(dto) => Json(dto).into_response(),
-        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
-    }
-}
-
-#[derive(Debug, Deserialize)]
-struct ResolveReviewReq {
-    state: String,
-}
-
-async fn resolve_review(
-    State(st): State<AppState>,
-    AxumPath(id): AxumPath<i64>,
-    Json(req): Json<ResolveReviewReq>,
-) -> Response {
-    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
-    match review::resolve(&conn, id, &req.state) {
-        Ok(true) => StatusCode::NO_CONTENT.into_response(),
-        Ok(false) => api_err(StatusCode::NOT_FOUND, 1, "评审项不存在"),
-        Err(ReviewError::BadState(s)) => {
-            api_err(StatusCode::BAD_REQUEST, 2, format!("非法状态 {s}"))
-        }
-        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
-    }
-}
-
-async fn automation_state(State(st): State<AppState>) -> Response {
-    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
-    match automation::state_after(&conn) {
-        Ok(snap) => Json(snap).into_response(),
-        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
-    }
-}
-
-/// 待抽检列表：自动写入里被抽中的那些曲目，人工判「对/错」。
-///
-/// 闭环：自动写入（每 N 次抽一条）→ 这里列出 → 用户判定 →
-/// precision_stat → Wilson 下界 → 熔断状态机 → 反过来拦住自动写入。
-async fn api_audit_pending(State(st): State<AppState>) -> Response {
-    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
-    let items = automation::pending_audit(&conn);
-    let snap = automation::state_after(&conn).ok();
-    Json(serde_json::json!({ "items": items, "state": snap })).into_response()
-}
-
-#[derive(Debug, Deserialize)]
-struct AuditVerdictReq {
-    track_id: i64,
-    /// true = 这条自动写入是对的
-    correct: bool,
-}
-
-async fn api_audit_verdict(
-    State(st): State<AppState>,
-    Json(req): Json<AuditVerdictReq>,
-) -> Response {
-    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
-    match automation::judge(&conn, req.track_id, req.correct) {
-        Ok(snap) => Json(serde_json::json!({ "ok": true, "state": snap })).into_response(),
-        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
-    }
-}
-
-#[derive(Debug, Deserialize)]
-struct ExportReq {
-    format: String,
-}
-
 async fn api_export(State(st): State<AppState>, Json(req): Json<ExportReq>) -> Response {
     let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     let body = match req.format.as_str() {
@@ -571,290 +480,6 @@ async fn api_export(State(st): State<AppState>, Json(req): Json<ExportReq>) -> R
         Ok(text) => ([(axum::http::header::CONTENT_TYPE, ctype)], text).into_response(),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e),
     }
-}
-
-#[derive(Serialize)]
-struct BackupFileDto {
-    name: String,
-    bytes: u64,
-}
-
-fn list_backups(data_dir: &Path) -> Vec<BackupFileDto> {
-    let dir = data_dir.join("backups");
-    let mut out: Vec<BackupFileDto> = std::fs::read_dir(&dir)
-        .map(|rd| {
-            rd.filter_map(|e| e.ok())
-                .filter_map(|e| {
-                    let p = e.path();
-                    let name = p.file_name()?.to_string_lossy().to_string();
-                    if !name.ends_with(".db") {
-                        return None;
-                    }
-                    let bytes = e.metadata().ok()?.len();
-                    Some(BackupFileDto { name, bytes })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    out.sort_by(|a, b| b.name.cmp(&a.name));
-    out
-}
-
-async fn api_backup_list(State(st): State<AppState>) -> Response {
-    Json(serde_json::json!({ "files": list_backups(&st.data_dir) })).into_response()
-}
-
-async fn api_backup_create(State(st): State<AppState>) -> Response {
-    let dir = st.data_dir.join("backups");
-    if let Err(e) = std::fs::create_dir_all(&dir) {
-        return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string());
-    }
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let dest = dir.join(format!("mt-{secs}.db"));
-    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
-    let sql = format!(
-        "VACUUM INTO '{}'",
-        dest.to_string_lossy().replace('\'', "''")
-    );
-    match conn.execute_batch(&sql) {
-        Ok(()) => {
-            let bytes = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
-            Json(serde_json::json!({ "name": dest.file_name().map(|s| s.to_string_lossy().to_string()), "bytes": bytes })).into_response()
-        }
-        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
-    }
-}
-
-async fn api_backup_cleanup(State(st): State<AppState>) -> Response {
-    let files = list_backups(&st.data_dir);
-    let mut removed = 0;
-    for f in files.iter().skip(7) {
-        if std::fs::remove_file(st.data_dir.join("backups").join(&f.name)).is_ok() {
-            removed += 1;
-        }
-    }
-    Json(serde_json::json!({ "removed": removed, "kept": files.len().min(7) })).into_response()
-}
-
-fn cover_file(data_dir: &Path, id: i64) -> std::path::PathBuf {
-    data_dir.join("covers").join(id.to_string())
-}
-
-fn cover_history_dir(data_dir: &Path, id: i64) -> std::path::PathBuf {
-    data_dir.join("covers").join("history").join(id.to_string())
-}
-
-/// 覆盖前把上一版封面归档，最多保留 10 版（超出按时间淘汰）。
-/// 封面写进音频文件后原图就没了，没有这一步就再也回不去。
-fn archive_cover(data_dir: &Path, id: i64) {
-    let mut current: Option<(std::path::PathBuf, String)> = None;
-    for ext in ["jpg", "png", "webp"] {
-        let p = cover_file(data_dir, id).with_extension(ext);
-        if p.exists() {
-            current = Some((p, ext.to_string()));
-            break;
-        }
-    }
-    let Some((path, ext)) = current else { return };
-    let dir = cover_history_dir(data_dir, id);
-    if std::fs::create_dir_all(&dir).is_err() {
-        return;
-    }
-    let ts = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
-    let dst = dir.join(format!("{ts}.{ext}"));
-    let _ = std::fs::copy(&path, &dst);
-
-    // 只留最近 10 版
-    let mut entries: Vec<_> = std::fs::read_dir(&dir)
-        .map(|it| it.filter_map(Result::ok).collect())
-        .unwrap_or_default();
-    entries.sort_by_key(|e| e.file_name());
-    while entries.len() > 10 {
-        if let Some(old) = entries.first() {
-            let _ = std::fs::remove_file(old.path());
-            entries.remove(0);
-        }
-    }
-}
-
-async fn api_get_cover(State(st): State<AppState>, AxumPath(id): AxumPath<i64>) -> Response {
-    use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, ETAG};
-    for ext in ["jpg", "png", "webp", "img"] {
-        let p = cover_file(&st.data_dir, id).with_extension(ext);
-        if let Ok(meta) = tokio::fs::metadata(&p).await
-            && let Ok(bytes) = tokio::fs::read(&p).await
-        {
-            let ctype = match ext {
-                "png" => "image/png",
-                "webp" => "image/webp",
-                _ => "image/jpeg",
-            };
-            // 版本号已经拼在 URL 里（?t=mtime），所以可以放心长缓存：
-            // 换封面后 mtime 变、URL 变，浏览器自然会重新取。列表翻页/来回切视图
-            // 不再重复读同一个文件。
-            let ver = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            return (
-                [
-                    (CONTENT_TYPE, ctype.to_string()),
-                    (
-                        CACHE_CONTROL,
-                        "private, max-age=31536000, immutable".to_string(),
-                    ),
-                    (ETAG, format!("\"{id}-{ver}-{ext}\"")),
-                ],
-                bytes,
-            )
-                .into_response();
-        }
-    }
-    StatusCode::NO_CONTENT.into_response()
-}
-
-async fn api_put_cover(
-    State(st): State<AppState>,
-    AxumPath(id): AxumPath<i64>,
-    headers: axum::http::HeaderMap,
-    body: Bytes,
-) -> Response {
-    if body.is_empty() {
-        return api_err(StatusCode::BAD_REQUEST, 2, "封面内容为空");
-    }
-    if body.len() > 8 * 1024 * 1024 {
-        return api_err(StatusCode::PAYLOAD_TOO_LARGE, 2, "封面超过 8MB");
-    }
-    let ext = match headers
-        .get(axum::http::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-    {
-        "image/png" => "png",
-        "image/webp" => "webp",
-        _ => "jpg",
-    };
-    let dir = st.data_dir.join("covers");
-    if let Err(e) = std::fs::create_dir_all(&dir) {
-        return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string());
-    }
-    // 覆盖前先归档旧封面，方便回退
-    archive_cover(&st.data_dir, id);
-    for old in ["jpg", "png", "webp"] {
-        let _ = std::fs::remove_file(cover_file(&st.data_dir, id).with_extension(old));
-    }
-    let path = cover_file(&st.data_dir, id).with_extension(ext);
-    if let Err(e) = std::fs::write(&path, &body) {
-        return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string());
-    }
-    // 索引：记下「有封面」+ 版本号（mtime 秒）
-    {
-        let ver = std::fs::metadata(&path)
-            .ok()
-            .and_then(|m| m.modified().ok())
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
-        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = coversource::set_cover_at(&conn, id, Some(ver));
-    }
-
-    // 写回音频文件本身：换播放器、搬走文件后封面依然在。
-    // 只读模式只存封面库，不碰音频文件。
-    let mime = match ext {
-        "png" => "image/png",
-        "webp" => "image/webp",
-        _ => "image/jpeg",
-    };
-    let audio = {
-        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
-        crate::patches::resolve_path(&conn, id, st.music_dir.as_deref())
-    };
-    let mut embedded = false;
-    let mut note = String::new();
-    match audio {
-        Some(audio_path) if audio_path.exists() => {
-            if st.read_only {
-                note = "只读模式：封面只存入封面库，未写入音频文件".into();
-            } else {
-                let snap = st.data_dir.join("snapshots");
-                let _ = std::fs::create_dir_all(&snap);
-                match mt_tagger::write::set_cover_protected(
-                    &audio_path,
-                    body.to_vec(),
-                    mime,
-                    Some(&snap),
-                ) {
-                    Ok(()) => {
-                        embedded = true;
-                        // 刚写入一张前缀封面：缓存记 1，后续 /cover/embedded 不必读文件
-                        if let Ok(conn) = st.db.lock() {
-                            let _ = coversource::set_embedded(&conn, id, Some(1));
-                        }
-                    }
-                    Err(e) => note = format!("封面已入库，但写入音频文件失败：{e}"),
-                }
-            }
-        }
-        _ => note = "找不到音频文件，封面只存入封面库".into(),
-    }
-    Json(serde_json::json!({
-        "ok": true,
-        "bytes": body.len(),
-        "embedded": embedded,
-        "note": if note.is_empty() { serde_json::Value::Null } else { serde_json::Value::String(note) },
-    }))
-    .into_response()
-}
-
-/// 读日志尾部（默认 300 行）。统一入口，界面/脚本都走这里。
-async fn api_logs(
-    State(st): State<AppState>,
-    axum::extract::Query(q): axum::extract::Query<LogsQuery>,
-) -> Response {
-    let n = q.lines.unwrap_or(300).clamp(1, 5000) as usize;
-    let dir = st.data_dir.join("logs");
-    let mut newest: Option<(std::time::SystemTime, std::path::PathBuf)> = None;
-    if let Ok(rd) = std::fs::read_dir(&dir) {
-        for e in rd.filter_map(Result::ok) {
-            let Ok(meta) = e.metadata() else { continue };
-            let Ok(mtime) = meta.modified() else { continue };
-            if newest.as_ref().map(|(t, _)| mtime > *t).unwrap_or(true) {
-                newest = Some((mtime, e.path()));
-            }
-        }
-    }
-    let Some((_, path)) = newest else {
-        return Json(serde_json::json!({ "file": null, "lines": [], "note": "还没有日志文件" }))
-            .into_response();
-    };
-    let body = tokio::fs::read_to_string(&path).await.unwrap_or_default();
-    let lines = tail_lines(&body, n);
-    Json(serde_json::json!({
-        "file": path.file_name().map(|f| f.to_string_lossy().into_owned()),
-        "lines": lines,
-    }))
-    .into_response()
-}
-
-#[derive(Debug, Deserialize)]
-struct LogsQuery {
-    lines: Option<u32>,
-}
-
-/// 取最后 n 行（纯函数，便于测试）
-fn tail_lines(text: &str, n: usize) -> Vec<String> {
-    let all: Vec<&str> = text.lines().collect();
-    let start = all.len().saturating_sub(n);
-    all[start..].iter().map(|s| s.to_string()).collect()
 }
 
 async fn api_acoustid_config_get(State(st): State<AppState>) -> Response {
@@ -1059,153 +684,6 @@ async fn api_fp_rescan(State(st): State<AppState>) -> Response {
         Ok(n) => Json(serde_json::json!({ "ok": true, "queued": n })).into_response(),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     }
-}
-
-#[derive(Debug, Deserialize)]
-struct CoverRestoreReq {
-    /// 历史版本文件名（时间戳.扩展名），来自 history 列表
-    version: String,
-}
-
-async fn api_cover_history(State(st): State<AppState>, AxumPath(id): AxumPath<i64>) -> Response {
-    let dir = cover_history_dir(&st.data_dir, id);
-    let mut items: Vec<serde_json::Value> = Vec::new();
-    if let Ok(rd) = std::fs::read_dir(&dir) {
-        for e in rd.filter_map(Result::ok) {
-            let name = e.file_name().to_string_lossy().into_owned();
-            let Ok(meta) = e.metadata() else { continue };
-            items.push(serde_json::json!({
-                "version": name,
-                "bytes": meta.len(),
-                "modified_at": meta.modified().ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map(|d| d.as_secs() as i64),
-            }));
-        }
-    }
-    // 新到旧
-    items.sort_by(|a, b| {
-        b["version"]
-            .as_str()
-            .unwrap_or("")
-            .cmp(a["version"].as_str().unwrap_or(""))
-    });
-    Json(serde_json::json!({ "items": items })).into_response()
-}
-
-async fn api_restore_cover(
-    State(st): State<AppState>,
-    AxumPath(id): AxumPath<i64>,
-    Json(req): Json<CoverRestoreReq>,
-) -> Response {
-    // 只认本曲目历史目录里的文件名，避免路径穿越
-    let name = req.version.trim();
-    if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains("..") {
-        return api_err(StatusCode::BAD_REQUEST, 2, "非法的历史版本名");
-    }
-    let dir = cover_history_dir(&st.data_dir, id);
-    let src = dir.join(name);
-    let Ok(bytes) = std::fs::read(&src) else {
-        return api_err(StatusCode::NOT_FOUND, 2, "历史封面不存在");
-    };
-    let ext = std::path::Path::new(name)
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("jpg")
-        .to_string();
-    let mime = match ext.as_str() {
-        "png" => "image/png",
-        "webp" => "image/webp",
-        _ => "image/jpeg",
-    };
-
-    // 当前封面先归档，恢复本身也可再回退
-    archive_cover(&st.data_dir, id);
-    for old in ["jpg", "png", "webp"] {
-        let _ = std::fs::remove_file(cover_file(&st.data_dir, id).with_extension(old));
-    }
-    let dst = cover_file(&st.data_dir, id).with_extension(&ext);
-    if let Err(e) = std::fs::write(&dst, &bytes) {
-        return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string());
-    }
-
-    // 写回音频文件（只读模式跳过）
-    let audio = {
-        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
-        crate::patches::resolve_path(&conn, id, st.music_dir.as_deref())
-    };
-    let mut embedded = false;
-    let mut note: Option<String> = None;
-    match audio {
-        Some(p) if p.exists() => {
-            if st.read_only {
-                note = Some("只读模式：封面已恢复到封面库，未写入音频文件".into());
-            } else {
-                let snap = st.data_dir.join("snapshots");
-                let _ = std::fs::create_dir_all(&snap);
-                match mt_tagger::write::set_cover_protected(&p, bytes.clone(), mime, Some(&snap)) {
-                    Ok(()) => {
-                        embedded = true;
-                        if let Ok(conn) = st.db.lock() {
-                            let _ = coversource::set_embedded(&conn, id, Some(1));
-                        }
-                    }
-                    Err(e) => note = Some(format!("已恢复到封面库，写入音频失败：{e}")),
-                }
-            }
-        }
-        _ => note = Some("找不到音频文件，封面只恢复到封面库".into()),
-    }
-    Json(serde_json::json!({
-        "ok": true,
-        "bytes": bytes.len(),
-        "embedded": embedded,
-        "note": note,
-    }))
-    .into_response()
-}
-
-async fn api_delete_cover(State(st): State<AppState>, AxumPath(id): AxumPath<i64>) -> Response {
-    let mut removed = false;
-    for ext in ["jpg", "png", "webp", "img"] {
-        if std::fs::remove_file(cover_file(&st.data_dir, id).with_extension(ext)).is_ok() {
-            removed = true;
-        }
-    }
-    {
-        // 索引同步清掉，「缺封面」筛选立刻能看到它
-        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = coversource::set_cover_at(&conn, id, None);
-        // 内嵌封面也一并移除了（下面会 unembed），缓存记 0
-        let _ = coversource::set_embedded(&conn, id, Some(0));
-    }
-    // 同步清掉音频文件里的内嵌封面
-    let audio = {
-        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
-        crate::patches::resolve_path(&conn, id, st.music_dir.as_deref())
-    };
-    let mut unembedded = 0usize;
-    let mut note: Option<String> = None;
-    match audio {
-        Some(audio_path) if audio_path.exists() => {
-            if st.read_only {
-                note = Some("只读模式：未改动音频文件内嵌封面".into());
-            } else {
-                let snap = st.data_dir.join("snapshots");
-                match mt_tagger::write::remove_cover(&audio_path, Some(&snap)) {
-                    Ok(n) => unembedded = n,
-                    Err(e) => note = Some(format!("清理内嵌封面失败：{e}")),
-                }
-            }
-        }
-        _ => {}
-    }
-    Json(serde_json::json!({
-        "removed": removed,
-        "unembedded": unembedded,
-        "note": note,
-    }))
-    .into_response()
 }
 
 /// 交互式接受后的收尾：把建议标成 applied（而不是 dismissed）。
@@ -4878,6 +4356,8 @@ mod tests {
     use axum::body::to_bytes;
     use axum::http::Request as HttpRequest;
     use tower::ServiceExt;
+    // tail_lines 已搬到 routes/ops.rs（仅测试用）
+    use crate::routes::ops::tail_lines;
 
     fn job_status(db: &Arc<Mutex<rusqlite::Connection>>, id: i64) -> (String, String) {
         let conn = db.lock().unwrap_or_else(|e| e.into_inner());
