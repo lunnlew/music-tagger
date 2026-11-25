@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Appbar } from "../../components/Appbar";
 import { SmartBack } from "../../components/SmartBack";
@@ -141,15 +142,15 @@ export function EncodingPage() {
 
             <div className="side-divider" />
             <div className="side-title">{t("筛选")}</div>
-            <a className={`nav-item${filter === "all" ? " active" : ""}`} href="/encoding" onClick={(e) => { e.preventDefault(); setFilter("all"); }}>
+            <Link className={`nav-item${filter === "all" ? " active" : ""}`} to="/encoding" onClick={(e) => { e.preventDefault(); setFilter("all"); }}>
               {t("全部", lang)}<span className="count">{rows.length}</span>
-            </a>
-            <a className={`nav-item${filter === "repair" ? " active" : ""}`} href="/encoding" onClick={(e) => { e.preventDefault(); setFilter("repair"); }}>
+            </Link>
+            <Link className={`nav-item${filter === "repair" ? " active" : ""}`} to="/encoding" onClick={(e) => { e.preventDefault(); setFilter("repair"); }}>
               {t("高置信", lang)}<span className="count">{repairRows.length}</span>
-            </a>
-            <a className={`nav-item warn${filter === "ambiguous" ? " active" : ""}`} href="/encoding" onClick={(e) => { e.preventDefault(); setFilter("ambiguous"); }}>
+            </Link>
+            <Link className={`nav-item warn${filter === "ambiguous" ? " active" : ""}`} to="/encoding" onClick={(e) => { e.preventDefault(); setFilter("ambiguous"); }}>
               {t("待确认", lang)}<span className="count">{ambiguous}</span>
-            </a>
+            </Link>
           </div>
         </aside>
 
@@ -243,7 +244,7 @@ export function EncodingPage() {
             </span>
           </>
         }
-        right={<a className="link" href="/jobs">{t("任务中心 →")}</a>}
+        right={<Link className="link" to="/jobs">{t("任务中心 →")}</Link>}
       />
     </>
   );

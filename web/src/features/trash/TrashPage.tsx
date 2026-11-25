@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Appbar } from "../../components/Appbar";
 import { SmartBack } from "../../components/SmartBack";
@@ -174,7 +175,7 @@ export function TrashPage() {
 
       <Statusbar
         left={<><span>{t("回收区 {n} 个文件", lang).replace("{n}", String(items.length))}</span><span className="sep" /><span className="hide-sm">{t("来自 /api/trash（含删除时间与到期时间）", lang)}</span></>}
-        right={<a className="link" href="/duplicates">{t("去重页 →", lang)}</a>}
+        right={<Link className="link" to="/duplicates">{t("去重页 →", lang)}</Link>}
       />
     </>
   );

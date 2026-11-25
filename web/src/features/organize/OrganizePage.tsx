@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Appbar } from "../../components/Appbar";
 import { SmartBack } from "../../components/SmartBack";
@@ -243,7 +244,7 @@ export function OrganizePage() {
             <span className="hide-sm">{msg ?? t("目标路径校验通过")}</span>
           </>
         }
-        right={<a className="link" href="/jobs">{t("任务中心 →")}</a>}
+        right={<Link className="link" to="/jobs">{t("任务中心 →")}</Link>}
       />
     </>
   );

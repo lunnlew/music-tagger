@@ -1,5 +1,6 @@
 import { t } from "../i18n";
 import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { useLibrary } from "../state/library";
 
 /** 库切换器：appbar 里的 .lib-switch + 弹出菜单（设计 token 风格自建）。 */
@@ -46,10 +47,12 @@ export function LibrarySwitcher() {
             </button>
           ))}
           <div className="lib-menu-foot">
-            <a className="link" href="/settings-library">
-              
+            {/* 必须是 <Link>：原生 <a href> 会被 WebView 当真实路径请求，
+                桌面端（tauri:// 资源协议）对 /settings-library 返回 400，
+                表现为「点了页面闪一下、不跳转」。 */}
+            <Link className="link" to="/settings-library" onClick={() => setOpen(false)}>
               {t("管理库与根目录 →")}
-            </a>
+            </Link>
           </div>
         </div>
       )}

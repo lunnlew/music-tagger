@@ -1,7 +1,7 @@
 import { scrapeApi } from "../../api/client";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useNavigate, useSearchParams, Link } from "react-router-dom";
 import { ApiError, artistsApi, countsApi, coverApi, jobsApi, scanApi, tracksApi, waitJob } from "../../api/client";
 import type { MockTrack } from "./mockTracks";
 import { LibrarySwitcher } from "../../components/LibrarySwitcher";
@@ -460,7 +460,7 @@ export function LibraryPage() {
       {q.isError && !all && (
         <div className="err-banner" style={{ position: "fixed", top: 56, left: "50%", transform: "translateX(-50%)", zIndex: 40, maxWidth: 640, margin: 0, boxShadow: "0 6px 24px rgba(0,0,0,.12)" }}>
           未登录或后端不可达 ·{" "}
-          <a className="link" href="/login">{t("去登录")}</a>
+          <Link className="link" to="/login">{t("去登录")}</Link>
         </div>
       )}
 
@@ -837,7 +837,7 @@ export function LibraryPage() {
             <span style={live ? { display: "none" } : undefined}>{t("上次同步 15:02")}</span>
           </>
         }
-        right={<a className="link" href="/jobs">{t("任务中心 →")}</a>}
+        right={<Link className="link" to="/jobs">{t("任务中心 →")}</Link>}
       />
     </>
   );

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { useLibrary } from "../../state/library";
 import { Appbar } from "../../components/Appbar";
 import { t, useLang } from "../../i18n";
@@ -43,13 +44,13 @@ export function ExportPage() {
   return (
     <>
       <Appbar>
-        <a className="btn btn-ghost" href="/settings-library" style={{ textDecoration: "none" }}>
+        <Link className="btn btn-ghost" to="/settings-library" style={{ textDecoration: "none" }}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
             <path d="m14 6-6 6 6 6" />
           </svg>
           
           {t("设置")}
-        </a>
+        </Link>
         <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>{t("导出", lang)}</div>
         <div className="spacer" />
         <button className="btn btn-primary" onClick={run} disabled={busy}>
@@ -188,7 +189,7 @@ export function ExportPage() {
             <span className="hide-sm">{t("文件写入后自动打开所在目录")}</span>
           </>
         }
-        right={<a className="link" href="/import">{t("导入 →")}</a>}
+        right={<Link className="link" to="/import">{t("导入 →")}</Link>}
       />
     </>
   );

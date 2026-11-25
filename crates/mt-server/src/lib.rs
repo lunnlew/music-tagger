@@ -110,8 +110,10 @@ use crate::routes::scan::{
     ScanReq, WORKER_STACK_BYTES, api_scan, init_phase_marker, mark_phase, start_scan_job,
 };
 use crate::routes::static_assets::{
-    WindowControl, api_window_control, dir_writable, mime_of, serve_bytes, serve_index,
+    api_window_control, dir_writable, mime_of, serve_bytes, serve_index,
 };
+// mt-app（桌面壳）通过 crate 根使用这个类型，必须 re-export
+pub use crate::routes::static_assets::WindowControl;
 use crate::routes::tracks::{
     api_artists, api_get_track, api_revert_track, api_track_field_sources, api_track_ops,
     api_track_versions, list_tracks,

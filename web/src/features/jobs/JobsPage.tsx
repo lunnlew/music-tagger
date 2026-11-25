@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useSearchParams, Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Appbar } from "../../components/Appbar";
 import { SmartBack } from "../../components/SmartBack";
@@ -529,9 +529,9 @@ export function JobsPage() {
           </>
         }
         right={
-          <a className="link" href="/review">
+          <Link className="link" to="/review">
             {t("复核队列 →")}
-          </a>
+          </Link>
         }
       />
     </>

@@ -1,4 +1,5 @@
 import { t } from "../i18n";
+import { Link } from "react-router-dom";
 import { useLibrary } from "../state/library";
 
 /** 离线横幅：当前库不可达时提示「只读，可浏览」；索引保留期。 */
@@ -14,10 +15,10 @@ export function OfflineBanner() {
       <span>
         <b>{current.name}</b> 当前离线，只读浏览；{current.offlineNote ?? "索引暂时保留"}
       </span>
-      <a className="link" href="/settings-library">
-        
+      {/* 原生 <a href> 桌面端会 400（见 Brand/LibrarySwitcher） */}
+      <Link className="link" to="/settings-library">
         {t("查看根目录")}
-      </a>
+      </Link>
     </div>
   );
 }

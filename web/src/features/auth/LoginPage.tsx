@@ -1,6 +1,6 @@
 import { t } from "../../i18n";
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, Link } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { ApiError, api } from "../../api/client";
 
@@ -141,10 +141,10 @@ export function LoginPage() {
           >
             <span className="switch on" />  {t("记住这台设备")}
           </span>
-          <a className="link" href="/login" style={{ fontSize: "var(--t-xs) " }}>
+          <Link className="link" to="/login" style={{ fontSize: "var(--t-xs) " }}>
             
             {t("忘记密码？")}
-          </a>
+          </Link>
         </div>
 
         <button

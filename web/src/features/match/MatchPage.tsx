@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useNavigate, useSearchParams, Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Appbar } from "../../components/Appbar";
 import { confirmDialog } from "../../components/Dialog";
@@ -339,7 +339,7 @@ export function MatchPage() {
             <span className="hide-sm">{t("来自 /api/match（MusicBrainz）")}</span>
           </>
         }
-        right={<a className="link" href="/review">{t("去复核 →", lang)}</a>}
+        right={<Link className="link" to="/review">{t("去复核 →", lang)}</Link>}
       />
     </>
   );

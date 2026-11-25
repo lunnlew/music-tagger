@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { Appbar } from "../../components/Appbar";
 import { SmartBack } from "../../components/SmartBack";
@@ -306,7 +307,7 @@ export function ImportPage() {
             <span className="hide-sm">{t("预演不落库；执行会写文件并生成版本")}</span>
           </>
         }
-        right={<a className="link" href="/library">{t("回曲库 →")}</a>}
+        right={<Link className="link" to="/library">{t("回曲库 →")}</Link>}
       />
     </>
   );

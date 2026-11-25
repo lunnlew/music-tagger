@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useSearchParams } from "react-router-dom";
+import { useSearchParams, Link } from "react-router-dom";
 import { Appbar } from "../../components/Appbar";
 import { SmartBack } from "../../components/SmartBack";
 import { t, useLang } from "../../i18n";
@@ -262,7 +262,7 @@ export function HistoryPage() {
             <span className="hide-sm">{live ? t("曲目 #{n}", { n: trackId }) : "—"}</span>
           </>
         }
-        right={<a className="link" href="/jobs">{t("任务中心 →")}</a>}
+        right={<Link className="link" to="/jobs">{t("任务中心 →")}</Link>}
       />
     </>
   );
