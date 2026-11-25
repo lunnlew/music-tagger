@@ -79,6 +79,46 @@ pub fn pick(sorted: &[MatchCand]) -> Pick {
     }
 }
 
+/// 复核队列的风险分：越大越该先看。
+///
+/// 复核队列原来按 `score DESC` 排——**置信度高的排最前面**，也就是最安全的排最前，
+/// 用户要先淌过几千条「补个空字段」才碰到真正有风险的条目。改成按风险排：
+///
+/// | 因素 | 风险 |
+/// |---|---|
+/// | 置信度低 | 高（1 − score） |
+/// | 覆盖已有非空值 | 显著更高（写错就抹掉原本正确的信息） |
+/// | 来源是文本源（网易云/QQ） | 更高（没有指纹背书） |
+/// | 已在待确认里标记过「不确定」 | 更高 |
+///
+/// 分数落在 0..1，便于排序与展示优先级。
+pub fn review_risk(score: Option<f64>, proposals: &[serde_json::Value], ambiguous: bool) -> f64 {
+    let base = 1.0 - score.unwrap_or(0.0).clamp(0.0, 1.0);
+    let mut risk = base * 0.6;
+    let overwrites = proposals.iter().any(|p| {
+        p.get("from")
+            .and_then(|f| f.as_str())
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false)
+    });
+    if overwrites {
+        risk += 0.25;
+    }
+    let from_text_source = proposals.iter().any(|p| {
+        matches!(
+            p.get("source").and_then(|s| s.as_str()),
+            Some("netease") | Some("qq")
+        )
+    });
+    if from_text_source {
+        risk += 0.1;
+    }
+    if ambiguous {
+        risk += 0.15;
+    }
+    risk.clamp(0.0, 1.0)
+}
+
 /// 从曲目标签里取查询条件（album 优先，退回 title；artist 同取）。
 pub fn query_for(conn: &Connection, track_id: i64) -> Result<ReleaseQuery, String> {
     let (title, album, artist): (Option<String>, Option<String>, Option<String>) = conn
@@ -774,6 +814,39 @@ mod tests {
         );
         assert!(n > 0, "golden 集应有曲目");
         assert_eq!(separated, n, "每一首都应靠时长分开");
+    }
+
+    /// 复核队列的风险分：覆盖已有值 + 低置信度 → 风险更高（排更前）。
+    #[test]
+    fn review_risk_prefers_overwriting_low_confidence() {
+        let fill_empty =
+            vec![serde_json::json!({ "field": "album", "from": null, "to": "叶惠美" })];
+        let overwrite = vec![
+            serde_json::json!({ "field": "album", "from": "叶惠美", "to": "叶惠美（ remastered ）" }),
+        ];
+
+        let safe = review_risk(Some(0.95), &fill_empty, false);
+        let risky = review_risk(Some(0.72), &overwrite, false);
+        assert!(risky > safe, "风险 {risky} 应大于安全 {safe}");
+
+        // 同样的分数下，覆盖已有值更危险
+        let fill2 = review_risk(Some(0.8), &fill_empty, false);
+        let over2 = review_risk(Some(0.8), &overwrite, false);
+        assert!(over2 > fill2);
+
+        // 文本源没有指纹背书 → 再加一点风险
+        let text_src = vec![
+            serde_json::json!({ "field": "album", "from": null, "to": "x", "source": "netease" }),
+        ];
+        assert!(review_risk(Some(0.8), &text_src, false) > fill2);
+
+        // 「不确定」也算风险
+        assert!(review_risk(Some(0.8), &fill_empty, true) > fill2);
+
+        // 分数在 0..1
+        for r in [safe, risky] {
+            assert!((0.0..=1.0).contains(&r), "风险分应在 0..1：{r}");
+        }
     }
 
     #[test]

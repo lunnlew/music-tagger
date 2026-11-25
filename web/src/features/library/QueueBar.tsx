@@ -152,6 +152,14 @@ export function QueueBar() {
         )}
         <span className="queue-hint">↑↓ 切换 · ⏎ 接受并前进 · I 忽略</span>
         <span className="spacer" />
+        {cur.priority && (
+          <span
+            className={"conf-badge" + (cur.priority === "P0" ? " danger" : "")}
+            title={t("优先级：P0 最急（置信度低还要覆盖已有值）")}
+          >
+            {cur.priority}
+          </span>
+        )}
         {cur.score !== null && <span className="conf-badge">{(cur.score * 100).toFixed(0)}%</span>}
       </div>
       {cur && (

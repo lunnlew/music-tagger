@@ -941,6 +941,10 @@ export const reviewApi = {
 export interface ScrapeProposalItem {
   track_id: number;
   score: number | null;
+  /** 风险分（越大越该先看）：低置信 + 覆盖已有值 + 文本源 = 更危险 */
+  risk?: number;
+  /** 优先级标签 P0（最急）… P3 */
+  priority?: string;
   current: { title: string; artist: string; album: string };
   proposals: {
     field: string;

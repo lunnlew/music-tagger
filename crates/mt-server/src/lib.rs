@@ -1784,6 +1784,8 @@ async fn api_scrape_proposals(
         .min(500);
     let limit = q.limit.unwrap_or(100).clamp(1, 500).min(queue_max);
     let offset = q.offset.unwrap_or(0).max(0);
+    // 风险排序要在 Rust 里算（要看 payload 里改了哪些字段），所以先把候选全取出来。
+    let fetch = queue_max.max(limit + offset);
     // 「待确认」= pending 且确实带着建议（payload 可能是坏 JSON，用 CASE 兜住）
     let count_sql = "SELECT count(*) FROM scrape_proposal sp
                      WHERE sp.status = 'pending'
@@ -1812,8 +1814,7 @@ async fn api_scrape_proposals(
                     THEN coalesce(json_array_length(sp.payload, '$.proposals'), 0)
                     ELSE 0 END > 0
            AND (?1 IS NULL OR sp.track_id = ?1)
-         ORDER BY sp.score DESC, sp.track_id
-         LIMIT ?2 OFFSET ?3",
+         LIMIT ?2",
     ) {
         Ok(s) => s,
         Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
@@ -1821,7 +1822,7 @@ async fn api_scrape_proposals(
     // 一行：track_id, score, payload, title, artist, album
     type ProposalRow = (i64, Option<f64>, Option<String>, String, String, String);
     let rows: Vec<ProposalRow> = stmt
-        .query_map(params![q.track_id, limit, offset], |r| {
+        .query_map(params![q.track_id, fetch], |r| {
             Ok((
                 r.get(0)?,
                 r.get(1)?,
@@ -1843,13 +1844,36 @@ async fn api_scrape_proposals(
         if props.is_empty() {
             continue;
         }
+        // 风险：低置信度 + 覆盖已有值 + 文本源 → 越危险越该先看。
+        // 原来按 score DESC 排，最安全的排最前面，用户要淌过几千条安全项才碰到危险项。
+        let risk = matcher::review_risk(score, &props, false);
         items.push(serde_json::json!({
             "track_id": track_id,
             "score": score,
+            "risk": risk,
+            "priority": priority_label(risk),
             "current": { "title": title, "artist": artist, "album": album },
             "proposals": props,
         }));
     }
+    // 风险高的在前；同样风险时置信度高���前（更可能是对的，先确认掉）
+    items.sort_by(|a, b| {
+        let ra = a["risk"].as_f64().unwrap_or(0.0);
+        let rb = b["risk"].as_f64().unwrap_or(0.0);
+        rb.partial_cmp(&ra)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| {
+                let sa = a["score"].as_f64().unwrap_or(0.0);
+                let sb = b["score"].as_f64().unwrap_or(0.0);
+                sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal)
+            })
+    });
+    // 分页在排序之后切
+    let items: Vec<serde_json::Value> = items
+        .into_iter()
+        .skip(offset as usize)
+        .take(limit as usize)
+        .collect();
     // total 用真实待确认数（原来返回 items.len()，和侧栏显示的数字对不上）
     let has_more = (offset + items.len() as i64) < total;
     Json(serde_json::json!({
@@ -1860,6 +1884,23 @@ async fn api_scrape_proposals(
         "has_more": has_more,
     }))
     .into_response()
+}
+
+/// 风险 → 优先级标签（P0 最急）。
+///
+/// 阈值按实际分布标定：风险分大致落在 0.03（高置信 + 只补空）到 0.95
+/// （零置信 + 覆盖已有值 + 文本源）。P0 = 覆盖已有值且置信度明显不足，
+/// P3 = 只是补个空字段。
+fn priority_label(risk: f64) -> &'static str {
+    if risk >= 0.45 {
+        "P0"
+    } else if risk >= 0.30 {
+        "P1"
+    } else if risk >= 0.15 {
+        "P2"
+    } else {
+        "P3"
+    }
 }
 
 async fn api_scrape_dismiss(State(st): State<AppState>, Json(req): Json<DismissReq>) -> Response {
@@ -7644,6 +7685,64 @@ mod tests {
         assert_eq!(tail_lines(text, 2), vec!["c".to_string(), "d".to_string()]);
         assert_eq!(tail_lines(text, 99).len(), 4);
         assert!(tail_lines("", 5).is_empty());
+    }
+
+    /// 复核队列要按**风险**排序：置信度低又要覆盖已有值的条目排最前。
+    #[tokio::test]
+    async fn proposals_are_ordered_by_risk() {
+        let d = tmp("proposals-risk");
+        let app = router(state(&d, Auth::new(Some("t".into()), None, false)));
+        {
+            let conn = mt_db::open_migrated(d.join("t.db")).unwrap();
+            conn.execute(
+                "INSERT INTO library (id, name, base_dir, created_at) VALUES (1, 'L', '/m', 0)",
+                [],
+            )
+            .unwrap();
+            for i in 1..=2i64 {
+                conn.execute(
+                    "INSERT INTO track (id, library_id, rel_path, path_key, file_size, mtime,
+                                        duration_sec, last_seen_at)
+                     VALUES (?1, 1, ?2, ?2, 10, 1, 100, 1)",
+                    params![i, format!("t{i}.flac")],
+                )
+                .unwrap();
+            }
+            // 1 号：置信度高、只补空 → 安全
+            conn.execute(
+                "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+                 VALUES (1, 'pending', 0.97, ?1, 0)",
+                params![r#"{"ok":true,"proposals":[{"field":"album","from":null,"to":"叶惠美"}]}"#],
+            )
+            .unwrap();
+            // 2 号：置信度低、要覆盖已有值 → 危险
+            conn.execute(
+                "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+                 VALUES (2, 'pending', 0.62, ?1, 0)",
+                params![r#"{"ok":true,"proposals":[{"field":"album","from":"叶惠美","to":"叶惠美（Live）"}]}"#],
+            )
+            .unwrap();
+        }
+
+        let res = app
+            .oneshot(
+                HttpRequest::get("/api/scrape/proposals")
+                    .header("authorization", "Bearer t")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_str(&body_json(res).await).unwrap();
+        let items = body["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(
+            items[0]["track_id"], 2,
+            "危险条目（低置信 + 覆盖已有值）应排最前：{items:?}"
+        );
+        assert!(items[0]["risk"].as_f64().unwrap() > items[1]["risk"].as_f64().unwrap());
+        assert_eq!(items[0]["priority"], "P0");
+        let _ = std::fs::remove_dir_all(d);
     }
 
     #[tokio::test]
