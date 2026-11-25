@@ -864,6 +864,8 @@ export interface JobRow {
   message?: string | null;
   /** 最后一次心跳：判断任务是不是卡住了 */
   heartbeat_at?: number | null;
+  /** 扫描阶段：walk=遍历目录，ingest=入库；其它任务为 null */
+  phase?: "walk" | "ingest" | null;
   id: number;
   kind: string;
   status: string;

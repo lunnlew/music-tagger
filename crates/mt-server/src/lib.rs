@@ -3877,10 +3877,13 @@ pub enum JobFlow {
 ///
 /// 约定：耗时操作（扫描、批量补封面、导入、编码扫描…）一律走 `spawn_job`，
 /// 接口只返回 `{ job_id }`，前端轮询 `/api/jobs/{id}` 拿进度与最终 payload。
+#[derive(Clone)]
 pub struct JobCtx {
     db: Arc<Mutex<Connection>>,
     job_id: i64,
     flag: Arc<std::sync::atomic::AtomicBool>,
+    /// 任务是否已写过终态（done/failed）。`JobGuard` 用它决定要不要补写 failed。
+    done: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl JobCtx {
@@ -3922,6 +3925,7 @@ impl JobCtx {
     /// "进行中"，而实际上没有任何线程会再来推进它（真实 NAS 验证踩到：
     /// `MT_NO_WORKERS` 禁用了扫描 worker，任务建好后立刻返回 → 永远 running）。
     pub fn fail(&self, msg: &str) {
+        self.done.store(true, std::sync::atomic::Ordering::Release);
         {
             let conn = self.db.lock().unwrap_or_else(|e| e.into_inner());
             let _ = conn.execute(
@@ -3988,6 +3992,7 @@ impl JobCtx {
 
     /// 收尾：done / cancelled / failed。
     pub fn finish(self, status: &str, payload: &str) {
+        self.done.store(true, std::sync::atomic::Ordering::Release);
         let conn_ok = self.db.lock().ok();
         if let Some(conn) = conn_ok {
             let total: i64 = conn
@@ -4010,6 +4015,26 @@ impl JobCtx {
                  heartbeat_at=unixepoch() WHERE id=?1",
                 params![self.job_id, status, progress, total, payload],
             );
+        }
+    }
+}
+
+/// 任务终态守卫：线程退出（含 panic unwind）时若还没写过终态，补写 failed。
+///
+/// 为什么需要：任务行在 `spawn_job` 里就建成 `running`，如果线程早退
+/// （如 `MT_NO_WORKERS` 禁用 worker）或 panic，没人写终态 → 任务中心永远
+/// 显示「进行中」。`fail()` 由业务显式调用，`JobGuard` 是最后一道保险。
+struct JobGuard(JobCtx);
+
+impl Drop for JobGuard {
+    fn drop(&mut self) {
+        // 先把标志拿走：正常 finish/fail 已置位时什么都不做
+        if !self
+            .0
+            .done
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            self.0.fail("任务线程意外退出（未写终态）");
         }
     }
 }
@@ -4039,6 +4064,7 @@ where
         }
     };
     let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
     st.cancel
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -4050,7 +4076,10 @@ where
             db: db.clone(),
             job_id,
             flag,
+            done,
         };
+        // guard 在 f 之后析构：panic 时 unwind 也会走 Drop，补写 failed。
+        let _guard = JobGuard(ctx.clone());
         f(ctx);
         cancel
             .lock()
@@ -5688,6 +5717,17 @@ async fn api_jobs_list(State(st): State<AppState>) -> Response {
                 "payload": r.get::<_, Option<String>>(7)?,
                 "message": r.get::<_, Option<String>>(8)?,
                 "heartbeat_at": r.get::<_, Option<i64>>(9)?,
+                // 扫描阶段：total=0 表示还在遍历目录，>0 表示在入库。
+                // 前端据此换文案，避免把 113299/0 跳到 320/70772 误读成进度倒退。
+                "phase": if r.get::<_, String>(1)? == "scan" {
+                    if r.get::<_, i64>(4)? == 0 {
+                        Some("walk")
+                    } else {
+                        Some("ingest")
+                    }
+                } else {
+                    None::<&str>
+                },
             }))
         })?;
         it.collect()
@@ -7518,6 +7558,90 @@ mod tests {
     use axum::http::Request as HttpRequest;
     use tower::ServiceExt;
 
+    fn job_status(db: &Arc<Mutex<rusqlite::Connection>>, id: i64) -> (String, String) {
+        let conn = db.lock().unwrap_or_else(|e| e.into_inner());
+        conn.query_row(
+            "SELECT status, coalesce(error,'') FROM job WHERE id=?1",
+            rusqlite::params![id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+    }
+
+    fn job_test_dir(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "mt-job-guard-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn job_guard_writes_failed_when_task_panics() {
+        let dir = job_test_dir("panic");
+        let st = state(&dir, Auth::new(None, None, false));
+        let id = spawn_job(&st, "probe", 0, |_ctx| {
+            panic!("注入的任务 panic");
+        })
+        .unwrap();
+        for _ in 0..50 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            if job_status(&st.db, id).0 != "running" {
+                break;
+            }
+        }
+        let (status, err) = job_status(&st.db, id);
+        assert_eq!(status, "failed", "panic 后任务必须有终态");
+        assert!(err.contains("意外退出"), "错误信息应说明原因: {err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn job_guard_does_not_overwrite_normal_finish() {
+        let dir = job_test_dir("finish");
+        let st = state(&dir, Auth::new(None, None, false));
+        let id = spawn_job(&st, "probe", 0, |ctx| {
+            ctx.finish("done", "{}");
+        })
+        .unwrap();
+        for _ in 0..50 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            if job_status(&st.db, id).0 != "running" {
+                break;
+            }
+        }
+        let (status, err) = job_status(&st.db, id);
+        assert_eq!(status, "done", "正常完成不能被 guard 覆盖");
+        assert!(err.is_empty(), "done 不该带错误信息: {err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn job_guard_respects_explicit_fail() {
+        let dir = job_test_dir("fail");
+        let st = state(&dir, Auth::new(None, None, false));
+        let id = spawn_job(&st, "probe", 0, |ctx| {
+            ctx.fail("worker 已禁用");
+        })
+        .unwrap();
+        for _ in 0..50 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            if job_status(&st.db, id).0 != "running" {
+                break;
+            }
+        }
+        let (status, err) = job_status(&st.db, id);
+        assert_eq!(status, "failed");
+        assert_eq!(err, "worker 已禁用", "显式 fail 的原因不能被 guard 覆盖");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn state(dir: &Path, auth: Auth) -> AppState {
         let db_path = dir.join("t.db");
         let conn = mt_db::open_migrated(&db_path).unwrap();
@@ -7563,6 +7687,7 @@ mod tests {
             db: db.clone(),
             job_id,
             flag: flag.clone(),
+            done: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
 
         // running → 继续

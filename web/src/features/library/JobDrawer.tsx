@@ -81,7 +81,11 @@ export function JobDrawer() {
         {active ? (
           <>
             {t("任务")} {active.kind}
-            {pct(active) !== null && ` ${active.progress}/${active.total}`}
+            {active?.phase === "walk"
+              ? ` ${t("遍历中")} ${active.progress}`
+              : active?.phase === "ingest"
+                ? ` ${t("入库")} ${active.progress}/${active.total}`
+                : pct(active) !== null && ` ${active.progress}/${active.total}`}
           </>
         ) : (
           <>{t("任务")} · {t("空闲")}</>

@@ -592,3 +592,21 @@
     标题栏三按钮仍工作
   - 前置：仓库私有导致 GitHub Releases 匿名取不到（`docs/AUTO-UPDATE.md` 上一节），
     仓库转 public 或另开 public 的 releases-only 仓库
+
+## 2026-11-25 评审整改（T87–T98）
+
+来源：项目评审（spec/capability-map.md）+ 真实 NAS 验证。
+详细任务、验收与验证命令见 	asks/tasks-review-2026-11-25.md；
+计划与检查点见 	asks/plan-review-2026-11-25.md；
+规格见 spec/SPEC-*.md（按 capability-map 的模块 id 命名）。
+
+- [ ] T87 job-terminal · RAII 任务终态（panic / 早退 / 正常三路径）
+- [ ] T88 job-terminal · 三路径单测锁定
+- [ ] T89 ingest-perf · 扫描入库批量事务（基线 36.5 首/s → 目标 ≥500）
+- [ ] T90 ingest-perf · 推断值不建版本，真实标签按批建版本
+- [ ] T91 ingest-perf · 真实 NAS 只读复测，证据 	asks/evidence/nas-20261125.json
+- [ ] T92 unwrap-hygiene · 热路径清理 + clippy 门禁
+- [ ] T93 progress-phase · /api/jobs 增 phase，进度文案不倒退
+- [ ] T94 doc-freshness · ACCEPTANCE 状态与当期证据对齐（SC7 如实标为未验证，无人工标注集）
+- [ ] T97 lib-modularize · 路由模块搬迁第一步（config + jobs）
+- [ ] T98 lib-modularize · 其余路由与 worker 搬迁（lib.rs < 1200 行）

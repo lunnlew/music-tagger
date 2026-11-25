@@ -5,12 +5,12 @@
 | SC | 验收标准 | 怎么验 | 状态 | 证据 |
 |---|---|---|---|---|
 | SC1 | 5 万首曲库冷启动 <800ms 可交互；表格滚动 ≥55fps | `web/scripts/bench-fps.mjs`（Playwright 无头，`/library?all&bench`） | ✔ 59.8–60.2fps | `tasks/evidence/t02-bench.json`、t35-library.json |
-| SC2 | 全量扫 5 万 <90s；增量无变化 <5s | 全量：bench-scan release；增量：mt-cli watch（notify 事件，零遍历） | ✔ 历史基准 38.4s 冷 / 6.07s 热；增量 4.68s（2026-11-22 记录）。2026-11-24 复测仅本地小库（17 文件 63ms），**未重跑 5 万首基准** | `sc2-scan-bench.json`、`sc2-release-scan.json`、`sc2-incremental-watch.json` |
+| SC2 | 全量扫 5 万 <90s；增量无变化 <5s | 全量：bench-scan release；增量：mt-cli watch（notify 事件，零遍历） | **分两半（2026-11-25 真实 NAS 7 万首）**：① 遍历索引 ✔ 57.5s / 70,772 首（1,231 首/s，首批可见 40.5s）；② 服务端入库 🔴 36.5 首/s（约 32 分钟），2026-11-25 已改批量事务但复测时 NAS 不可达（blocked）。增量历史基准 4.68s（2026-11-22）。**不能以「历史 ✔」概括** | `tasks/evidence/nas-20261125.json`（blocked 记录）、`sc2-scan-bench.json` |
 | SC3 | 100 次随机写/回退后状态与版本链一致 | mt-db 集成测试（save_version/revert_to/prune 循环） | ✔ 核心循环有测试 | mt-db 14 测试绿 |
 | SC4 | 崩溃注入 100 次 0 损坏 0 不可恢复 | `mt-tagger` crash 注入测试（`MT_CRASH_AT`，退出码注入） | ✔ 原子写 + journal（23 测试，1 ignored 崩溃子进程） | mt-tagger 测试绿 |
 | SC5 | 编码修复误改率 = 0；歧义 100% 进复核 | 编码探测测试（AM B IGUITY_THRESHOLD）+ 歧义样本用例 | ✔ 歧义不写已测（encoding.rs：分差<0.15 保留原值） | mt-tagger encoding 测试 |
 | SC6 | 移动 500 文件零丢失，失败整批反向撤销 | `/api/organize/plan|apply|reverse`：模板渲染、冲突跳过、反向清单、倒序恢复 | ✔ 服务端 e2e（2026-11-22，3 测试：预演冲突/移动/反向）；UI 仍是预演展示 | mt-server organize 测试 |
-| SC7 | golden auto precision ≥99% / album exact ≥95% | `cargo run -p mt-eval -- gate` | ✔ 2026-11-24 复跑：total=21 / train=14 / holdout=7 / ok=14 / auto_recall=1.000。**注意 golden 只有 21 条**，原口径要求的 300 张分层仍未满足（T43/T58） | `tasks/evidence/t43-golden-report.json`、`t50-acceptance-2026-11-24.json` |
+| SC7 | golden auto precision ≥99% / album exact ≥95% | `cargo run -p mt-eval -- gate` | **⚠ 未验证（2026-11-25 决定）**：无人工标注集。历史跑过 21 条（auto_recall=1.000），但 n=21 的 Wilson 下界约 0.85，统计上无法支撑 ≥99% 断言；用户明确取消人工标注，不以模型生成标签冒充。**不以历史结果标 ✔** | `tasks/evidence/t43-golden-report.json`（仅供历史参考） |
 | SC8 | 容器可拉起、healthcheck 通过、只读挂载自动降级 | `docker compose up -d`：healthcheck 用 `mt-server --probe`；`:ro` 挂载触发自动只读 | ✔ 历史实测通过（见右）。**2026-11-24 复测受阻**：本机 Docker Desktop 引擎返回 500（linuxEngine 未就绪），不是代码问题 | `tasks/evidence/sc8-compose.json` |
 | SC9 | 桌面窗口可启动、托盘/单实例正常 | `cargo build -p mt-app` 后启动进程，检查窗口标题与子进程；再启动第二个实例验单实例 | ✔ **2026-11-24 实测**：窗口标题「音橱 Music Shelf」、WebView2 子进程正常、stderr 空；第二个实例退出码 0，只剩 1 个进程。托盘图标的鼠标交互无法自动化（创建本身没报错） | `tasks/evidence/t50-acceptance-2026-11-24.json` |
 | SC10 | **已重定义（2026-11-24）**：21 条路由全部可达、0 控制台错误、两尺寸下无布局硬伤、无交互死链 | `web/scripts/sc1-routes-bench.mjs`（路由冒烟）、`sc10-inline-routes.mjs`（死链）、`check_design`（布局） | 路由 21/21 返回 200、0 控制台错误；死链 0（3 处已改为曲库内筛选）；布局缺陷从 35 项降到 11 项（其余为裁切/省略号造成的测量假阳性，见下） | `docs/design/RETIRED.md`、本节「2026-11-24 复核记录」 |
@@ -97,3 +97,15 @@
 ## 判定规则
 - 全 ✔ 才可交付评审；⏳ 项必须有对应工单编号与负责人（单人项目即「下一任务」）。
 - 任何一项失败都先写进 `tasks/todo.md` 再改代码，不许删测试掩盖。
+
+## 2026-11-25 复核补充（真实 NAS 7 万首）
+
+| 项 | 结果 | 证据 |
+|---|---|---|
+| 遍历索引 | ✔ 57.5s / 70,772 音频（1,231 首/s），首批可见 40.5s | 本轮 `mt-cli scan --index-only` 实测 |
+| 读标签成本 | ✔ 头读 130ms/首，与文件大小无关（<5MB 与 >15MB 均 ≈130ms，n≈5 万） | `research/ego/nas_tag_cost.py` |
+| API 延迟（7 万首库） | ✔ tracks p50 26ms、artists p50 38ms、counts p50 0ms、healthz_deep 1ms | 本轮 `/api/*` 各 5 次采样 |
+| 服务端入库 | 🔴 36.5 首/s（批量事务已实现，复测时 NAS 掉线 blocked） | `tasks/evidence/nas-20261125.json` |
+| 任务终态 | ✔ panic/早退/正常三路径有终态（209 项测试全绿） | `ctest.ps1 mt-server` |
+| 精度门禁 | ⚠ 未验证（无人工标注集） | SC7 行 |
+| clippy | 🔴 blocked：宿主 MSVC D8050，须在容器/CI 跑 | 本轮两次实测 |

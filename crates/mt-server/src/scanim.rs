@@ -91,7 +91,7 @@ pub fn import_root_controlled(
     let start = Instant::now();
     let mut rep = ScanImportReport::default();
     let lib = {
-        let conn = db.lock().unwrap();
+        let conn = db.lock().unwrap_or_else(|e| e.into_inner());
         library_id
             .or_else(|| library_for_root(&conn, root))
             .or_else(|| {
@@ -120,7 +120,7 @@ pub fn import_root_controlled(
         read_tags,
         // 每库的排除目录：以前只存不读，扫描时完全不生效
         exclude_paths: {
-            let conn = db.lock().unwrap();
+            let conn = db.lock().unwrap_or_else(|e| e.into_inner());
             crate::libraries::excludes_of(&conn, lib)
         },
         ..Default::default()
@@ -214,6 +214,10 @@ pub fn import_root_controlled(
 
     let total_audio = entries.iter().filter(|e| is_audio(&e.rel_path)).count();
     let mut done = 0usize;
+    // 每批 512 首：track 行仍逐首 upsert（轻量），tag 行与版本链按批落库。
+    // 真实 NAS 上每首一次 create_commit 是 36.5 首/s 的主因。
+    const TAG_BATCH: usize = 512;
+    let mut tag_batch: Vec<(i64, TagSet)> = Vec::with_capacity(TAG_BATCH);
     for e in entries {
         if !is_audio(&e.rel_path) {
             continue;
@@ -224,8 +228,14 @@ pub fn import_root_controlled(
             rep.cancelled = true;
             break;
         }
+        if tag_batch.len() >= TAG_BATCH {
+            // 持锁写一批：一次事务 + 一个 commit，而不是每首各来一次
+            let conn = db.lock().unwrap_or_else(|e| e.into_inner());
+            write_tags_batch(&conn, lib, &tag_batch, &mut rep)?;
+            tag_batch.clear();
+        }
         // 每个文件单独持锁，扫大库时不阻塞其它请求
-        let conn = db.lock().unwrap();
+        let conn = db.lock().unwrap_or_else(|e| e.into_inner());
 
         // 已有 track：比大小/时间
         let existing: Option<(i64, i64, i64, Option<String>, i64)> = conn
@@ -294,7 +304,13 @@ pub fn import_root_controlled(
                 inferred_tags(&e.rel_path)
             }
         };
-        write_tags(&conn, lib, track_id, &tags, &mut rep)?;
+        tag_batch.push((track_id, tags));
+    }
+    // 收尾：写掉不足一批的部分
+    if !tag_batch.is_empty() {
+        let conn = db.lock().unwrap_or_else(|e| e.into_inner());
+        write_tags_batch(&conn, lib, &tag_batch, &mut rep)?;
+        tag_batch.clear();
     }
 
     // 用户关心的「新增 N 首」= 遍历阶段已入库的 + 标签阶段补建的（后者通常为 0）
@@ -384,13 +400,13 @@ pub fn record_file_sources(
     Ok(())
 }
 
-fn write_tags(
+fn write_tags_inner(
     conn: &Connection,
-    lib: i64,
+    _lib: i64,
     track_id: i64,
     tags: &TagSet,
     rep: &mut ScanImportReport,
-) -> Result<(), rusqlite::Error> {
+) -> Result<bool, rusqlite::Error> {
     let old: Option<String> = conn
         .query_row(
             "SELECT tags_hash FROM tag WHERE track_id=?1",
@@ -410,13 +426,69 @@ fn write_tags(
         "file"
     };
     record_file_sources(conn, track_id, tags, source)?;
-    if old.as_deref() != Some(hash.as_str()) {
-        let commit =
-            mt_db::create_commit(conn, Some(lib), "scan", Some("import")).map_err(repo_err)?;
-        mt_db::save_version(conn, TrackId(track_id), commit, tags).ok();
-        rep.versions += 1;
+    // 版本链由 write_tags_batch 按批建；这里只负责 upsert 行与字段来源。
+    let _ = rep;
+    Ok(old.as_deref() != Some(hash.as_str()))
+}
+
+/// 单曲入口（CLI / 测试用）：批量接口的一元素版本。
+fn write_tags(
+    conn: &Connection,
+    lib: i64,
+    track_id: i64,
+    tags: &TagSet,
+    rep: &mut ScanImportReport,
+) -> Result<(), rusqlite::Error> {
+    write_tags_batch(conn, lib, &[(track_id, tags.clone())], rep).map(|_| ())
+}
+
+/// 批量写标签：一批共用一个事务；推断值不建版本，真实标签按批一个 commit。
+///
+/// 为什么：原 write_tags 每首 `create_commit` + `save_version`，真实 7 万首上
+/// 实测入库仅 36.5 首/秒（同 NAS 纯遍历 1231 首/秒），且 4 万个 commit 全是
+/// `InferredFrom=filename` 的推断值，版本链完全被灌水。
+///
+/// 返回的 Vec 是"真实标签"的 (track_id, tags)，供调用方在事务内建版本。
+fn write_tags_batch(
+    conn: &Connection,
+    lib: i64,
+    items: &[(i64, TagSet)],
+    rep: &mut ScanImportReport,
+) -> Result<Vec<(i64, TagSet)>, rusqlite::Error> {
+    if items.is_empty() {
+        return Ok(Vec::new());
     }
-    Ok(())
+    let mut real: Vec<(i64, TagSet)> = Vec::new();
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    let res = (|| -> rusqlite::Result<()> {
+        for (track_id, tags) in items {
+            let changed = write_tags_inner(conn, lib, *track_id, tags, rep)?;
+            // 只有「真实标签 + 内容真的变了」才进版本链：
+            // 推断值不建版本；未变化的真实标签重扫也不重复建（REVIEW 修正）。
+            if changed && !tags.extras.contains_key("InferredFrom") {
+                real.push((*track_id, tags.clone()));
+            }
+        }
+        Ok(())
+    })();
+    match res {
+        Ok(()) => conn.execute_batch("COMMIT")?,
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            return Err(e);
+        }
+    }
+    // 版本在事务外建：create_commit 内部可能用独立事务，嵌套会失败。
+    // 一批一个 commit；真实标签逐首进版本链。
+    if !real.is_empty() {
+        let commit = mt_db::create_commit(conn, Some(lib), "scan", Some("import"))
+            .map_err(repo_err)?;
+        for (id, tags) in &real {
+            mt_db::save_version(conn, TrackId(*id), commit, tags).ok();
+            rep.versions += 1;
+        }
+    }
+    Ok(real)
 }
 
 /// 只写「文件存在」这一层事实（路径/大小/时间），不读标签。

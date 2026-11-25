@@ -18,3 +18,4 @@ target/realdata
 *.log
 
 .codegraph
+artifacts

@@ -1,0 +1,12 @@
+{
+  "status": "blocked",
+  "reason": "NAS \\\\192.168.3.10\\usbshare1\\backup-20261121\\music 不可达（Test-Path=False，探测 69.5s 超时；服务端日志反复出现“音乐目录不可达，暂停”）",
+  "measured_at": "2026-11-25",
+  "baseline": {
+    "ingest_rate_per_sec": 36.5,
+    "walk_rate_per_sec": 1231,
+    "source": "2026-11-24 真实 NAS 实测"
+  },
+  "code_change": "T89 批量入库已实现（512 首/事务），待 NAS 恢复后复测",
+  "nas_mtime_unchanged": null
+}
