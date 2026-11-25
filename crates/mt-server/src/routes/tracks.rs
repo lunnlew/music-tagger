@@ -579,7 +579,15 @@ pub(crate) async fn api_revert_track(
         request_id: Some(format!("revert-{id}-{version_id}")),
         confidence: None,
     };
-    match patches::apply_patch(&conn, &st.data_dir, st.music_dir.as_deref(), &req) {
+    // 回退是一种**可区分的**写入：审计里要能看出「这条是回退来的」
+    let origin = format!("revert:{version_id}");
+    match patches::apply_patch_with_origin(
+        &conn,
+        &st.data_dir,
+        st.music_dir.as_deref(),
+        &req,
+        Some(&origin),
+    ) {
         Ok(dto) => Json(dto).into_response(),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     }

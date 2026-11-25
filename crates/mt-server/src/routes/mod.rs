@@ -6,6 +6,7 @@ pub(crate) mod cover;
 pub(crate) mod covers;
 pub(crate) mod fingerprint;
 pub(crate) mod gaps;
+pub(crate) mod infra;
 pub(crate) mod jobs;
 pub(crate) mod library;
 pub(crate) mod locks;

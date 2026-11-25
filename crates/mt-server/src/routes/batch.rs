@@ -213,7 +213,13 @@ pub(crate) async fn api_batch_run(
             confidence: None,
         };
         let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
-        match patches::apply_patch(&conn, &st.data_dir, st.music_dir.as_deref(), &preq) {
+        match patches::apply_patch_with_origin(
+            &conn,
+            &st.data_dir,
+            st.music_dir.as_deref(),
+            &preq,
+            Some("batch"),
+        ) {
             Ok(dto) => {
                 if dto.outcome == "written" {
                     applied += 1;

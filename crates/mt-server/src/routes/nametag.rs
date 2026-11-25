@@ -162,7 +162,13 @@ pub(crate) async fn api_nametag_apply(
             confidence: None,
         };
         let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
-        match patches::apply_patch(&conn, &st.data_dir, st.music_dir.as_deref(), &req) {
+        match patches::apply_patch_with_origin(
+            &conn,
+            &st.data_dir,
+            st.music_dir.as_deref(),
+            &req,
+            Some("name-to-tag"),
+        ) {
             Ok(dto) => {
                 if dto.outcome == "written" {
                     applied += 1;

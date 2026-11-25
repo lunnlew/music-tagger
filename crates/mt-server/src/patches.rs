@@ -233,6 +233,7 @@ pub fn decision_json(
     req: &mt_api::PatchRequest,
     level: crate::policy::Level,
     fields: usize,
+    origin: Option<&str>,
 ) -> serde_json::Value {
     let requested_level = match &req.source {
         mt_api::ConfirmSourceDto::Policy { level } => Some(*level),
@@ -270,6 +271,9 @@ pub fn decision_json(
         "requested_level": requested_level,
         "confidence": req.confidence,
         "source": source,
+        // 谁发起的这次写入：None = 界面上手工改（老行为），
+        // 其余是 revert:123 / batch / name-to-tag / scrape
+        "origin": origin,
         "fields": fields,
         "changes": changes,
         "sampled": false,
@@ -450,6 +454,24 @@ pub fn apply_patch(
     data_dir: &Path,
     music_dir: Option<&Path>,
     req: &PatchRequest,
+) -> Result<WriteResultDto, PatchError> {
+    apply_patch_with_origin(conn, data_dir, music_dir, req, None)
+}
+
+/// 同上，但带上「这次写入是谁发起的」。
+///
+/// 之前所有写入在审计里都是一个样：`commit_log.reason` 硬编码 `"api-patch"`，
+/// `decision_json` 只有级别/置信度/来源，没有「回退 / 批量 / 文件名补全」的区别。
+/// 用户回退一版之后，历史里看不出那条是回退来的（能力地图里记的就是这个缺口）。
+///
+/// origin 形如 `revert:123` / `batch` / `name-to-tag` / `scrape`；
+/// 手工编辑不传（None → 沿用 `api-patch`，老行为不变）。
+pub fn apply_patch_with_origin(
+    conn: &Connection,
+    data_dir: &Path,
+    music_dir: Option<&Path>,
+    req: &PatchRequest,
+    origin: Option<&str>,
 ) -> Result<WriteResultDto, PatchError> {
     // 幂等：同一 request_id 直接返回上次结果
     if let Some(rid) = &req.request_id
@@ -685,8 +707,8 @@ pub fn apply_patch(
                     |r| r.get(0),
                 )
                 .ok();
-            let commit: CommitId =
-                mt_db::create_commit(conn, library_id, actor, Some("api-patch"))?;
+            let reason = origin.unwrap_or("api-patch");
+            let commit: CommitId = mt_db::create_commit(conn, library_id, actor, Some(reason))?;
             // 写盘成功后同步 tag 表（列表/详情立刻能读到新值）
             crate::scanim::upsert_tag(conn, req.track_id as i64, &after)?;
             mt_db::save_version(conn, TrackId(req.track_id as i64), commit, &after)?;
@@ -713,7 +735,7 @@ pub fn apply_patch(
             )?;
             // 决策审计：把「当时凭什么这么写」记进版本行。
             // 用户后来在抽检里判「错了」时，要能看到系统当时的依据。
-            let decision = decision_json(conn, req, effective_level, fields);
+            let decision = decision_json(conn, req, effective_level, fields, origin);
             let _ = conn.execute(
                 "UPDATE tag_version SET decision_json=?1 WHERE id=?2",
                 params![decision.to_string(), version_id],
