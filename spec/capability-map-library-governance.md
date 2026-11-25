@@ -79,3 +79,25 @@ auto-watch       （独立，但最后做：先有稳定的写准入再谈全自
 - 涉及界面的能力，设计工作台实测（`check_design` + `look_design`）无问题项
 - **能力被调用**：每个能力都要能指出「谁在调用它」——只有定义和单测不算完成
   （这条来自 `docs/design/lock-wiring-gap.md` §5 的教训）
+
+## 交付状态（2026-11-25）
+
+七个模块全部落地，每个都有规格、实现、自动化测试与端到端验证。
+
+| 模块 | 规格 | 状态 | 关键验证 |
+|---|---|---|---|
+| write-guard | `SPEC-write-guard.md` | 已交付 | 闸门在**唯一写入路径** `apply_patch` 内（锁 → 分级 → 置信度 → 复核入队）；29 条单测（含写入准入 19、字段锁 7、来源审计 2） |
+| lock-console | `SPEC-lock-console.md`、`SPEC-field-lock.md` | 已交付 | 曲目页锁定徽标与字段级锁、锁抽屉、批量前跳过已锁定；字段锁对**所有来源**生效（含手工） |
+| revert | `SPEC-revert.md` | 已交付 | 三处真 bug 已修；**审计可区分**：`origin=revert:<版本>` 同时进 `commit_log.reason` 与 `decision_json`，历史页显示「回退自 V-N」 |
+| batch-edit | `SPEC-batch-edit.md` | 已交付（V1） | 六种操作在服务端；只返回真会变的字段；逐首走 `apply_patch`，字段锁照样拦 |
+| name-to-tag | `SPEC-name-to-tag.md` | 已交付（V1） | 九条解析单测 + 端到端；默认只补空字段 |
+| lib-integrity | `SPEC-lib-integrity.md` | 已交付（V1） | 八类缺口；孤儿两类复用文件监听的发现结果，不重复遍历磁盘 |
+| auto-watch | `SPEC-auto-watch.md` | 已交付（V1） | 接上原本没有调用点的 `PollWatcher`；只报告不改库 |
+
+各模块显式推迟的增强（V1.1）写在各规格的「未做」里，不属于本图范围。
+
+### 这个 initiative 学到的一条规律
+
+七个模块里有五个在动手前都是「引擎写好了、测试也齐，但没接到关键路径上」
+（锁、L0–L3 分级、回退、文件监听、`op_log` 读回）。所以验收一律以
+**「有没有调用点，且在不在关键路径上」** 为准，不以「有没有实现」为准。
