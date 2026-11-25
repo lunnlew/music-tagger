@@ -41,6 +41,8 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use crate::routes::scan::worker_conn;
+
 use axum::Router;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, Method, StatusCode};
@@ -476,10 +478,12 @@ pub async fn run_server_with_hooks(
             // claimed / 僵尸 job 的清理已收敛到 startup_recovery（启动时同步执行）
             // 复用一条连接：原来每轮都 open_migrated（含迁移检查），
             // 实测句柄数 121→172、吞吐随轮次衰减（104→36 首/分钟）。
-            let fp_conn = match mt_db::open_migrated(&wdb_path) {
-                Ok(c) => c,
-                Err(e) => {
-                    tracing::warn!(error = %e, "fingerprint worker: 无法打开数据库");
+            // 30 秒 busy_timeout：这个连接负责「抢占」（UPDATE ... RETURNING），
+            // 是长事务 + 大量行锁；默认 5 秒会让它自己撞上扫描的写事务。
+            let fp_conn = match worker_conn(&wdb_path) {
+                Some(c) => c,
+                None => {
+                    tracing::warn!("fingerprint worker: 无法打开数据库");
                     return;
                 }
             };
@@ -566,7 +570,7 @@ pub async fn run_server_with_hooks(
                                     continue;
                                 }
                                 spawn_scoped_worker(sc, move || {
-                                    let Ok(c) = mt_db::open_migrated(&wdb) else {
+                                    let Some(c) = worker_conn(&wdb) else {
                                         return;
                                     };
                                     for id in chunk {
@@ -576,7 +580,21 @@ pub async fn run_server_with_hooks(
                                                 .unwrap_or_else(|e| e.into_inner())
                                                 .push((id, rep)),
                                             Err(e) => {
-                                                tracing::warn!(track_id = id, error = %e, "fp one failed");
+                                                // 带上 SQLite 错误码：BUSY(5) 是库级写锁
+                                                // 竞争（等不到/超时），LOCKED(6) 是别的问题
+                                                // （表锁/死锁），两者修法不同。
+                                                let code = match &e {
+                                                    rusqlite::Error::SqliteFailure(f, _) => {
+                                                        format!(" sqlite_code={}", f.extended_code)
+                                                    }
+                                                    _ => String::new(),
+                                                };
+                                                tracing::warn!(
+                                                    track_id = id,
+                                                    error = %e,
+                                                    code = %code,
+                                                    "fp one failed"
+                                                );
                                                 let _ = c.execute(
                                                     "UPDATE track SET fp_status = 'pending' WHERE id = ?1",
                                                     params![id],
@@ -733,7 +751,7 @@ pub async fn run_server_with_hooks(
             tracing::info!(threads, "tag backfill worker started");
             // 上次进程被强杀时 job 会永远停在 running：这里按心跳清理一次，
             // 否则「扫描在跑」的判断永远为真，补标签会一直让路（实测卡死不动）
-            if let Ok(c) = mt_db::open_migrated(&wdb) {
+            if let Some(c) = worker_conn(&wdb) {
                 let n = c
                     .execute(
                         "UPDATE job SET status = 'failed', error = '进程中断'
@@ -755,7 +773,7 @@ pub async fn run_server_with_hooks(
                 }
                 // 扫描在跑时让路：SQLite 写锁是全局的，后台补标签持续写入会把
                 // 扫描拖到几乎停滞（实测 11 分钟里只前进 3 千首）。
-                if let Ok(c) = mt_db::open_migrated(&wdb) {
+                if let Some(c) = worker_conn(&wdb) {
                     let scanning: i64 = c
                         .query_row(
                             "SELECT count(*) FROM job WHERE kind = 'scan' AND status = 'running'
@@ -770,7 +788,7 @@ pub async fn run_server_with_hooks(
                     }
                 }
                 let batch: Vec<(i64, String, String)> = {
-                    let Ok(conn) = mt_db::open_migrated(&wdb) else {
+                    let Some(conn) = worker_conn(&wdb) else {
                         continue;
                     };
                     let Ok(mut stmt) = conn.prepare(

@@ -212,6 +212,9 @@ impl AppState {
         // 只读连接不做 checkpoint、不开事务写：WAL 很大时首次读会尝试 checkpoint，
         // 那需要拿锁，能把一次只读请求拖到几十秒。
         let _ = c.execute_batch("PRAGMA wal_autocheckpoint = 0; PRAGMA query_only = ON;");
+        // 只读遇到写锁时**快失败**：干等 30 秒比立刻报错更糟（WAL 下读本不该被写阻塞，
+        // 真被阻塞说明有长事务，快失败能立刻暴露问题）。
+        let _ = c.busy_timeout(std::time::Duration::from_secs(2));
         Some(c)
     }
 }

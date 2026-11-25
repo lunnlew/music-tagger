@@ -132,8 +132,21 @@ pub fn import_root_controlled(
         // 线程数来自界面配置（界面 > 环境变量 > 默认）
         crate::config::cached_i64("scan.read_threads").map(|n| n.max(1) as usize),
         |batch: &[mt_scan::ScanEntry]| {
-            if let Ok(conn) = db.lock() {
-                indexed += upsert_meta_batch(&conn, lib, batch).unwrap_or(0);
+            // 锁被毒化也要继续（`if let Ok` 会静默跳过写入，表现为数据凭空消失）；
+            // 写失败要**留日志**：以前 `unwrap_or(0)` 把 `database is locked` 吞掉了，
+            // 现场只能看到指纹那边报错，看不出到底是谁在抢写锁。
+            {
+                let conn = db.lock().unwrap_or_else(|e| e.into_inner());
+                match upsert_meta_batch(&conn, lib, batch) {
+                    Ok(n) => indexed += n,
+                    Err(e) => {
+                        tracing::warn!(
+                            error = %e,
+                            batch = batch.len(),
+                            "scan: 入库批次失败（可能被其它写者占锁）"
+                        );
+                    }
+                }
             }
             true
         },

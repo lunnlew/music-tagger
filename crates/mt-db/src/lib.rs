@@ -37,7 +37,10 @@ pub fn open(path: impl AsRef<Path>) -> Result<Connection, DbError> {
         std::fs::create_dir_all(parent)?;
     }
     let conn = Connection::open(path).map_err(|e| with_path(e, path))?;
-    conn.busy_timeout(Duration::from_secs(5))?;
+    // 写连接要等得到：库级写锁是全局的，扫描的大事务、指纹的 claim 事务
+    // 都可能占着它。默认 5 秒顶不住，实测会出现 `database is locked`（code=5）。
+    // 只读连接另走 `read_conn`（那里会改成 2 秒快失败）。
+    conn.busy_timeout(Duration::from_secs(30))?;
     // journal_mode 只在不是 WAL 时才设置：设置它会取排他锁，
     // 每个新连接都执行一次会在并发下互相等待（实测把接口拖到 20 秒超时）。
     let mode: String = conn

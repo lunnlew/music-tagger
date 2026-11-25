@@ -2,6 +2,7 @@
 //!
 //! 从 lib.rs 原样搬迁（T98）：函数体逐字未动。
 
+use std::path::Path;
 use std::sync::Arc;
 
 use axum::extract::State;
@@ -189,3 +190,22 @@ pub fn mark_phase(phase: &str) {
 }
 
 pub const WORKER_STACK_BYTES: usize = 64 * 1024 * 1024;
+
+/// 后台 worker 专用的数据库连接。
+///
+/// 默认 busy_timeout 只有 5 秒；扫描入库的大写事务一超，指纹/补标签就会
+/// `database is locked` 失败重试 —— 重试还要**重算指纹**（很贵）。
+/// worker 的写操作都小，把等待上限放宽到 30 秒，让它们等而不是撞。
+pub(crate) fn worker_conn(path: &Path) -> Option<rusqlite::Connection> {
+    match mt_db::open_migrated(path) {
+        Ok(c) => {
+            let _ = c.busy_timeout(std::time::Duration::from_secs(30));
+            // 关自动 checkpoint：WAL 大时 commit 尾部的 checkpoint 需要所有
+            // 读者让位，被读连接一阻塞就报 BUSY（fp worker 因此整首重试、
+            // 还要重算指纹）。checkpoint 责任交给主写连接的空闲间隙。
+            let _ = c.execute_batch("PRAGMA wal_autocheckpoint = 0;");
+            Some(c)
+        }
+        Err(_) => None,
+    }
+}

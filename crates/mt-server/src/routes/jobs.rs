@@ -11,7 +11,11 @@ use serde::Deserialize;
 use crate::{AppState, api_err, notify};
 
 pub(crate) async fn get_job(State(st): State<AppState>, AxumPath(id): AxumPath<i32>) -> Response {
-    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+    // 只读查询走独立连接：全局那把 Mutex 被扫描/补标签的写事务占住时，
+    // 前端轮询任务会被拖到 3~11 秒（真实 NAS 复测踩过）；WAL 下读写本可并发。
+    let Some(conn) = st.read_conn() else {
+        return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, "数据库打不开");
+    };
     let row = conn.query_row(
         "SELECT id, kind, status, progress, total, error, created_at, heartbeat_at, payload_json,
                 message
@@ -124,7 +128,10 @@ pub(crate) async fn events(
 }
 
 pub(crate) async fn api_jobs_list(State(st): State<AppState>) -> Response {
-    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+    // 只读查询走独立连接（理由同 get_job）
+    let Some(conn) = st.read_conn() else {
+        return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, "数据库打不开");
+    };
     let rows: Result<Vec<serde_json::Value>, rusqlite::Error> = (|| {
         let mut stmt = conn.prepare(
             // 带 payload（截断 4KB）：任务中心要显示结果摘要
