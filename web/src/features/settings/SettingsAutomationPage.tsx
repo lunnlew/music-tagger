@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { SettingsShell } from "../../components/SettingsShell";
 import { t, useLang } from "../../i18n";
-import { automationApi } from "../../api/client";
+import { auditApi, automationApi } from "../../api/client";
 
 /** 自动化设置（对照 design/settings-automation.html）。 */
 export function SettingsAutomationPage() {
@@ -25,6 +25,27 @@ export function SettingsAutomationPage() {
   const [win, setWin] = useState(() => pref("mt.window", "02:00-06:00"));
   const [batch, setBatch] = useState(() => pref("mt.batch", "500"));
   const save = (k: string, v: string) => localStorage.setItem(k, v);
+  // 抽检待办：自动写入每 N 条抽一条，用户判「对/错」→ 精度统计 → 熔断
+  const audit = useQuery({
+    queryKey: ["audit-pending"],
+    queryFn: auditApi.pending,
+    retry: 0,
+  });
+  const [judging, setJudging] = useState<number | null>(null);
+  const [auditMsg, setAuditMsg] = useState<string | null>(null);
+  const judge = async (trackId: number, correct: boolean) => {
+    setJudging(trackId);
+    setAuditMsg(null);
+    try {
+      await auditApi.verdict(trackId, correct);
+      void audit.refetch();
+      void st.refetch();
+    } catch {
+      setAuditMsg(t("判定失败：后端不可达", lang));
+    } finally {
+      setJudging(null);
+    }
+  };
   const pick = async (n: number) => {
     await automationApi.save({ level: n }).catch(() => {});
     void qc.invalidateQueries({ queryKey: ["automation-cfg"] });
@@ -113,10 +134,66 @@ export function SettingsAutomationPage() {
         <div className="row">
           <span className="label">{t("当前状态")}</span>
           <div className="ctl" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <span className="badge ok">{t("正常")}</span>
-            <span style={{ fontSize: "var(--t-xs)", color: "var(--muted)" }}>{t("最近 30 天熔断 0 次")}</span>
+            <span className={"badge " + (st.data?.state === "Suspended" ? "warn" : "ok")}>
+              {st.data?.state === "Suspended"
+                ? t("已熔断")
+                : st.data?.state === "Probation"
+                  ? t("观察期")
+                  : t("正常")}
+            </span>
+            <span style={{ fontSize: "var(--t-xs)", color: "var(--muted)" }}>
+              {st.data?.samples
+                ? t("已抽检 {n} 条，正确 {c} 条", { n: st.data.samples, c: st.data.correct })
+                : t("还没有抽检样本")}
+            </span>
           </div>
         </div>
+      </div>
+
+      <div className="form-section">
+        <h2>{t("抽检待办")}</h2>
+        <p className="desc">
+          {t(
+            "自动写入的条目会按比例抽出来让你核对。判「错」会拉低抽检精度，精度跌破阈值就会自动熔断、暂停自动写入。",
+          )}
+        </p>
+        {auditMsg && (
+          <div className="side-note" style={{ padding: "0 0 6px" }}>
+            {auditMsg}
+          </div>
+        )}
+        {(audit.data?.items ?? []).length === 0 ? (
+          <div className="side-note" style={{ padding: "0 0 6px" }}>
+            {t("暂时没有待抽检的条目")}
+          </div>
+        ) : (
+          <div>
+            {(audit.data?.items ?? []).map((it) => (
+              <div className="row" key={it.track_id}>
+                <span className="label">
+                  {it.title || t("（无标题）")}
+                  {it.artist ? " · " + it.artist : ""}
+                </span>
+                <div className="ctl" style={{ display: "flex", gap: 6 }}>
+                  <button
+                    className="btn btn-ghost"
+                    disabled={judging === it.track_id}
+                    onClick={() => void judge(it.track_id, true)}
+                  >
+                    {t("对了")}
+                  </button>
+                  <button
+                    className="btn btn-ghost"
+                    disabled={judging === it.track_id}
+                    onClick={() => void judge(it.track_id, false)}
+                  >
+                    {t("错了")}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="form-section">

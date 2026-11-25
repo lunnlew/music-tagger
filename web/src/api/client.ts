@@ -575,6 +575,29 @@ export interface MatchPick {
   margin: number;
 }
 
+/** 抽检闭环：自动写入被抽中的条目 → 人工判对错 → 精度统计 → 熔断 */
+export const auditApi = {
+  pending: () =>
+    api<{
+      items: {
+        track_id: number;
+        version_id: number | null;
+        origin: string | null;
+        created_at: number;
+        title: string;
+        artist: string;
+        album: string;
+        rel_path: string;
+      }[];
+      state: { state: string; lb: number | null; samples: number; correct: number } | null;
+    }>("/api/audit/pending"),
+  verdict: (trackId: number, correct: boolean) =>
+    api<{ ok: boolean; state: { state: string; lb: number | null } }>("/api/audit/verdict", {
+      method: "POST",
+      body: JSON.stringify({ track_id: trackId, correct }),
+    }),
+};
+
 export const matchApi = {
   run: (trackId: number) =>
     api<{ candidates: MatchCand[]; pick?: MatchPick }>("/api/match", {

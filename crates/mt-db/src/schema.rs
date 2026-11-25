@@ -7,7 +7,7 @@
 
 use rusqlite::Connection;
 
-pub const LATEST: i32 = 20;
+pub const LATEST: i32 = 21;
 
 fn migrations() -> Vec<&'static str> {
     vec![
@@ -31,6 +31,7 @@ fn migrations() -> Vec<&'static str> {
         M18_FP_RETRY,
         M19_RICH_FIELDS,
         M20_WATCH_EVENT,
+        M21_AUDIT_SAMPLE,
     ]
 }
 
@@ -55,6 +56,27 @@ CREATE TABLE IF NOT EXISTS watch_event (
 );
 CREATE INDEX IF NOT EXISTS idx_watch_event_open
   ON watch_event(status, created_at DESC);
+"#;
+
+/// 自动写入的抽检待办（§19.7 抽检 → 熔断闭环）。
+///
+/// 背景：`precision_stat` 与熔断状态机早就实现了，也有测试，但**没有任何生产
+/// 路径调用 `record_sample`** → 抽检精度永远是空 → 熔断状态恒为 Auto，
+/// 界面上的「熔断状态」和「抽检精度」等于摆设。
+///
+/// 这张表是闭环的第一环：自动写入（Policy 来源）每 N 次挑一条进来，
+/// 用户在界面上判「对/错」→ 写 precision_stat → Wilson 下界 → 熔断状态机。
+const M21_AUDIT_SAMPLE: &str = r#"
+CREATE TABLE IF NOT EXISTS audit_sample (
+  track_id INTEGER PRIMARY KEY REFERENCES track(id) ON DELETE CASCADE,
+  -- 写盘产生的版本号，便于人工核对「当时写进去的是什么」
+  version_id INTEGER,
+  -- 抽到的这条是哪个批次/什么级别写的，追溯用
+  origin TEXT,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+CREATE INDEX IF NOT EXISTS idx_audit_sample_created
+  ON audit_sample(created_at DESC);
 "#;
 
 const M1_INIT: &str = r#"

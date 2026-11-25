@@ -124,6 +124,17 @@ priority = P(wrong) × impact(field) × blast_radius / effort
 
 ### 19.7 抽检与熔断
 
+**现状（已接线）**：自动写入（Policy 来源）每 `audit.sample_every` 次（默认 20）抽一条
+进 `audit_sample` → 设置 → 自动化页的「抽检待办」由用户判「对/错」→ 写
+`precision_stat` → Wilson 下界 → `mt-core::quality::next_state` 推进熔断状态 →
+`patches.rs` 的写准入读这个状态：**熔断期间任何自动写入都降级为建议**（不写盘）。
+
+熔断阈值来自 `mt-core/src/quality.rs` 的 `BreakCfg`（样本数下限 / 下界阈值 / 观察期次数），
+恢复需要人工确认（`record_manual_check`）。
+
+**仍缺的**：抽样没有按「源 × 置信度段 × 文件类型」分层（文档写的是分层抽样），
+现在是对自动写入整体等距抽样。
+
 **抽检是自动写入的安全阀**。没有它，就不该有 L2 以上。
 
 - **分层抽样**：按（源 × 置信度段 × 文件类型）分层，每层至少抽 1 条；总量 = `min(1% × 本批, 30)`。

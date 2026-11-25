@@ -823,6 +823,35 @@ async fn automation_state(State(st): State<AppState>) -> Response {
     }
 }
 
+/// 待抽检列表：自动写入里被抽中的那些曲目，人工判「对/错」。
+///
+/// 闭环：自动写入（每 N 次抽一条）→ 这里列出 → 用户判定 →
+/// precision_stat → Wilson 下界 → 熔断状态机 → 反过来拦住自动写入。
+async fn api_audit_pending(State(st): State<AppState>) -> Response {
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+    let items = automation::pending_audit(&conn);
+    let snap = automation::state_after(&conn).ok();
+    Json(serde_json::json!({ "items": items, "state": snap })).into_response()
+}
+
+#[derive(Debug, Deserialize)]
+struct AuditVerdictReq {
+    track_id: i64,
+    /// true = 这条自动写入是对的
+    correct: bool,
+}
+
+async fn api_audit_verdict(
+    State(st): State<AppState>,
+    Json(req): Json<AuditVerdictReq>,
+) -> Response {
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+    match automation::judge(&conn, req.track_id, req.correct) {
+        Ok(snap) => Json(serde_json::json!({ "ok": true, "state": snap })).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct ExportReq {
     format: String,
@@ -6074,6 +6103,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/duplicates", get(api_duplicates))
         .route("/api/review/{id}/resolve", post(resolve_review))
         .route("/api/automation/state", get(automation_state))
+        .route("/api/audit/pending", get(api_audit_pending))
+        .route("/api/audit/verdict", post(api_audit_verdict))
         .route(
             "/api/automation/config",
             get(api_automation_cfg_get).put(api_automation_cfg_put),

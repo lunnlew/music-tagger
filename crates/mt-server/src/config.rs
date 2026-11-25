@@ -133,6 +133,17 @@ pub const SPECS: &[Spec] = &[
         apply: Apply::Immediate,
     },
     Spec {
+        key: "audit.sample_every",
+        env: "MT_AUDIT_SAMPLE_EVERY",
+        // 每 N 次自动写入抽 1 条让人核对。抽检是熔断的输入，
+        // 没有它精度统计永远是空、熔断状态恒为 Auto。0 = 不抽检。
+        default: "20",
+        kind: Kind::Int,
+        label: "抽检比例（每 N 次自动写入抽 1 条）",
+        group: "刮削",
+        apply: Apply::Immediate,
+    },
+    Spec {
         key: "acoustid.daily_limit",
         env: "MT_ACOUSTID_DAILY_LIMIT",
         // 之前只有环境变量、默认 1000：7 万首的库按每天 1000 次要 70 天，

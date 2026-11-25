@@ -217,10 +217,25 @@ fn field_is_empty(field: &mt_core::Field, tags: &mt_core::TagSet) -> bool {
 ///
 /// 返回 (保留的变更, 被跳过的字段+原因)。
 fn filter_by_policy(
+    conn: &Connection,
     changes: Vec<FieldChange>,
     current: &mt_core::TagSet,
     confidence: Option<f32>,
     level: crate::policy::Level,
+) -> (Vec<FieldChange>, Vec<(FieldChange, String)>) {
+    // 熔断期间不允许任何自动写入：这里以前硬编码 Auto，
+    // 于是「熔断即降级」这条规则永远不会生效（状态机再准也白搭）
+    let circuit = crate::automation::circuit_state(conn);
+    filter_by_policy_with_circuit(changes, current, confidence, level, circuit)
+}
+
+/// 逐字段精度判定的纯逻辑（熔断状态由调用方给，方便单测）。
+fn filter_by_policy_with_circuit(
+    changes: Vec<FieldChange>,
+    current: &mt_core::TagSet,
+    confidence: Option<f32>,
+    level: crate::policy::Level,
+    circuit: mt_core::CircuitState,
 ) -> (Vec<FieldChange>, Vec<(FieldChange, String)>) {
     let conf = confidence.unwrap_or(0.0);
     let mut kept = Vec::with_capacity(changes.len());
@@ -231,7 +246,7 @@ fn filter_by_policy(
             level,
             confidence: conf,
             field_empty: empty,
-            circuit: mt_core::CircuitState::Auto,
+            circuit,
             locked: false,
             source_trust: 0.9,
         });
@@ -476,7 +491,7 @@ pub fn apply_patch(
                 .ok()
                 .flatten()
                 .unwrap_or_default();
-        filter_by_policy(unlocked, &current, req.confidence, effective_level)
+        filter_by_policy(conn, unlocked, &current, req.confidence, effective_level)
     } else {
         (unlocked, Vec::new())
     };
@@ -615,6 +630,21 @@ pub fn apply_patch(
             )?;
             tracing::info!(target: "mt_server::patches", track_id = req.track_id,
                 fields, version_id, source = ?req.source, "patch: 已写入");
+            // 自动写入要能被抽检：每 N 次挑一条进 audit_sample，
+            // 人工判「对/错」后写 precision_stat → Wilson 下界 → 熔断状态机。
+            // 这条链以前完全没接：抽检精度永远是空，熔断状态恒为 Auto。
+            if matches!(req.source, mt_api::ConfirmSourceDto::Policy { .. }) {
+                let every = crate::config::cached_i64("audit.sample_every")
+                    .filter(|n| *n >= 0)
+                    .unwrap_or(20) as u32;
+                let _ = crate::automation::note_auto_write(
+                    conn,
+                    req.track_id as i64,
+                    Some(version_id),
+                    "policy",
+                    every,
+                );
+            }
             WriteResultDto {
                 track_id: req.track_id,
                 outcome: "written".to_string(),
@@ -1021,6 +1051,54 @@ mod write_guard_tests {
         );
     }
 
+    /// 熔断期间**任何**自动写入都必须降级为建议。
+    ///
+    /// 以前 filter_by_policy 里把 circuit 硬编码成 Auto，
+    /// 于是状态机算得再准也拦不住写入。
+    #[test]
+    fn suspended_circuit_blocks_automatic_writes() {
+        let e = env("circuit");
+        e.conn
+            .execute(
+                "INSERT INTO preference (key, value) VALUES ('circuit.state','Suspended')
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                [],
+            )
+            .unwrap();
+        // 全局放到 L3、置信度满分、字段为空——正常情况下必写
+        e.conn
+            .execute(
+                "INSERT INTO preference (key, value) VALUES ('automation_level','3')
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                [],
+            )
+            .unwrap();
+        let r = apply_patch(
+            &e.conn,
+            &e.dir.join("data"),
+            Some(&e.dir.join("root")),
+            &PatchRequest {
+                track_id: 1,
+                changes: vec![mt_api::FieldChangeDto {
+                    field: "title".into(),
+                    from: None,
+                    to: Some("新标题".into()),
+                }],
+                source: ConfirmSourceDto::Policy { level: 3 },
+                request_id: Some("circuit-1".into()),
+                confidence: Some(0.99),
+            },
+        )
+        .unwrap();
+        assert_eq!(r.outcome, "skipped", "熔断期间不许自动写");
+        assert_eq!(r.fields, 0);
+        let title: Option<String> = e
+            .conn
+            .query_row("SELECT title FROM tag WHERE track_id=1", [], |r| r.get(0))
+            .ok();
+        assert!(title.is_none(), "标签不该被写入");
+    }
+
     /// 生效等级取小：全局更保守时要听全局的。
     #[test]
     fn effective_level_takes_the_smaller_one() {
@@ -1056,8 +1134,13 @@ mod write_guard_tests {
             from: None,
             to: Some("新标题".into()),
         }];
-        let (kept, skipped) =
-            filter_by_policy(changes, &tags, Some(0.99), crate::policy::Level::L1);
+        let (kept, skipped) = filter_by_policy_with_circuit(
+            changes,
+            &tags,
+            Some(0.99),
+            crate::policy::Level::L1,
+            mt_core::CircuitState::Auto,
+        );
         assert!(kept.is_empty(), "L1 不许覆盖已有值");
         assert_eq!(skipped.len(), 1);
         assert_eq!(skipped[0].1, "policy:L1_fill_only");
@@ -1072,8 +1155,13 @@ mod write_guard_tests {
             from: None,
             to: Some("新标题".into()),
         }];
-        let (kept, skipped) =
-            filter_by_policy(changes, &tags, Some(0.99), crate::policy::Level::L1);
+        let (kept, skipped) = filter_by_policy_with_circuit(
+            changes,
+            &tags,
+            Some(0.99),
+            crate::policy::Level::L1,
+            mt_core::CircuitState::Auto,
+        );
         assert_eq!(kept.len(), 1, "空字段应可写");
         assert!(skipped.is_empty());
     }
@@ -1088,7 +1176,13 @@ mod write_guard_tests {
             to: Some("T".into()),
         }];
         // L1 需要 ≥0.90
-        let (kept, skipped) = filter_by_policy(changes, &tags, Some(0.5), crate::policy::Level::L1);
+        let (kept, skipped) = filter_by_policy_with_circuit(
+            changes,
+            &tags,
+            Some(0.5),
+            crate::policy::Level::L1,
+            mt_core::CircuitState::Auto,
+        );
         assert!(kept.is_empty());
         assert_eq!(skipped.len(), 1);
     }

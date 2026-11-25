@@ -11,6 +11,91 @@ pub struct AutomationSnapshot {
     pub correct: u64,
 }
 
+/// 当前熔断状态（读持久化值，不推进状态机）。
+///
+/// 写盘准入必须用它——`patches.rs` 以前硬编码 `CircuitState::Auto`，
+/// 于是「熔断即降级」这条规则永远不会生效。
+pub fn circuit_state(conn: &Connection) -> CircuitState {
+    match pref(conn, "circuit.state")
+        .unwrap_or_else(|| "Auto".into())
+        .as_str()
+    {
+        "Suspended" => CircuitState::Suspended,
+        "Probation" => CircuitState::Probation,
+        _ => CircuitState::Auto,
+    }
+}
+
+/// 记一次自动写入，并按抽样率把它排进抽检待办。
+pub fn note_auto_write(
+    conn: &Connection,
+    track_id: i64,
+    version_id: Option<i64>,
+    origin: &str,
+    every: u32,
+) -> rusqlite::Result<bool> {
+    let n: i64 = pref(conn, "audit.writes")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0)
+        + 1;
+    set_pref(conn, "audit.writes", &n.to_string())?;
+    if every == 0 || n % every as i64 != 0 {
+        return Ok(false);
+    }
+    conn.execute(
+        "INSERT INTO audit_sample (track_id, version_id, origin, created_at)
+         VALUES (?1, ?2, ?3, unixepoch())
+         ON CONFLICT(track_id) DO UPDATE SET version_id=excluded.version_id,
+             origin=excluded.origin, created_at=excluded.created_at",
+        params![track_id, version_id, origin],
+    )?;
+    Ok(true)
+}
+
+/// 人工判定一条抽检结果：写统计 → 推进熔断状态 → 从待办里移除。
+pub fn judge(
+    conn: &Connection,
+    track_id: i64,
+    correct: bool,
+) -> rusqlite::Result<AutomationSnapshot> {
+    let snap = record_sample(conn, correct)?;
+    conn.execute(
+        "DELETE FROM audit_sample WHERE track_id=?1",
+        params![track_id],
+    )?;
+    Ok(snap)
+}
+
+/// 待抽检的条目（最新的在前，最多 50 条）。
+pub fn pending_audit(conn: &Connection) -> Vec<serde_json::Value> {
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT a.track_id, a.version_id, a.origin, a.created_at,
+                COALESCE(g.title,''), COALESCE(g.artist,''), COALESCE(g.album,''),
+                COALESCE(t.rel_path,'')
+         FROM audit_sample a
+         LEFT JOIN track t ON t.id = a.track_id
+         LEFT JOIN tag g ON g.track_id = a.track_id
+         ORDER BY a.created_at DESC
+         LIMIT 50",
+    ) else {
+        return Vec::new();
+    };
+    stmt.query_map([], |r| {
+        Ok(serde_json::json!({
+            "track_id": r.get::<_, i64>(0)?,
+            "version_id": r.get::<_, Option<i64>>(1)?,
+            "origin": r.get::<_, Option<String>>(2)?,
+            "created_at": r.get::<_, i64>(3)?,
+            "title": r.get::<_, String>(4)?,
+            "artist": r.get::<_, String>(5)?,
+            "album": r.get::<_, String>(6)?,
+            "rel_path": r.get::<_, String>(7)?,
+        }))
+    })
+    .map(|it| it.filter_map(Result::ok).collect())
+    .unwrap_or_default()
+}
+
 /// 记录一次抽检结果，并按 Wilson 下界推进熔断状态。
 pub fn record_sample(conn: &Connection, correct: bool) -> rusqlite::Result<AutomationSnapshot> {
     conn.execute(
@@ -157,6 +242,57 @@ mod tests {
         }
         let back = state_after(&conn).unwrap();
         assert_eq!(back.state, CircuitState::Suspended);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 抽检闭环第一环：每 N 次自动写入挑一条进待办。
+    #[test]
+    fn auto_writes_are_sampled_every_n() {
+        let (conn, dir) = db("sample");
+        // 建一首曲目（audit_sample 有外键）
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir, created_at) VALUES (1,'L','/m',0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO track (id, library_id, rel_path, path_key, file_size, mtime, duration_sec, last_seen_at)
+             VALUES (1,1,'a.flac','a.flac',10,1,100,1)",
+            [],
+        )
+        .unwrap();
+
+        // every=3：第 3 次才抽
+        assert!(!note_auto_write(&conn, 1, Some(1), "policy", 3).unwrap());
+        assert!(!note_auto_write(&conn, 1, Some(1), "policy", 3).unwrap());
+        assert!(note_auto_write(&conn, 1, Some(1), "policy", 3).unwrap());
+        assert_eq!(pending_audit(&conn).len(), 1, "抽中的应进待办");
+
+        // 判定后从待办移除，并计入统计
+        let snap = judge(&conn, 1, true).unwrap();
+        assert_eq!(snap.samples, 1);
+        assert_eq!(snap.correct, 1);
+        assert!(pending_audit(&conn).is_empty(), "判定后应从待办移除");
+
+        // every=0 关闭抽样
+        assert!(!note_auto_write(&conn, 1, Some(1), "policy", 0).unwrap());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 判定错了足够多次 → Wilson 下界跌破阈值 → 自动熔断。
+    #[test]
+    fn bad_judgements_suspend_the_circuit() {
+        let (conn, dir) = db("judge-bad");
+        for _ in 0..30 {
+            record_sample(&conn, false).unwrap();
+        }
+        let snap = state_after(&conn).unwrap();
+        assert_eq!(snap.state, CircuitState::Suspended);
+        assert_eq!(
+            circuit_state(&conn),
+            CircuitState::Suspended,
+            "状态要能读回来"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
