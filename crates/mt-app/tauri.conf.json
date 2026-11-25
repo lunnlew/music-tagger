@@ -11,7 +11,6 @@
     "windows": [
       {
         "title": "音橱 Music Shelf",
-        "url": "http://127.0.0.1:18081",
         "width": 1280,
         "height": 800,
         "minWidth": 1024,

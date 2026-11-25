@@ -253,18 +253,25 @@ fn main() {
                             continue;
                         };
                         let js = r#"(function(){
-                        try { document.title = 'EVAL_RAN'; } catch(e) {}
                         try {
-                            if (!window.__TAURI_INTERNALS__) {
-                                document.title = 'NO_INTERNALS';
+                            var btn = document.querySelector('.win-controls button[aria-label="最小化"]');
+                            if (!btn) {
+                                window.__TAURI_INTERNALS__.invoke('app_note', { msg: 'BUTTON_NOT_FOUND' });
                                 return;
                             }
-                            document.title = 'INVOKING';
-                            window.__TAURI_INTERNALS__.invoke('app_note', { msg: 'IPC_OK' })
-                                .then(function(){ document.title = 'IPC_DONE'; })
-                                .catch(function(e){ document.title = 'IPC_ERR:' + e; });
+                            // 用「用户级」事件序列：pointerdown -> mousedown -> mouseup -> click
+                            var r = btn.getBoundingClientRect();
+                            var opts = { bubbles: true, cancelable: true, view: window,
+                                         clientX: r.left + r.width/2, clientY: r.top + r.height/2 };
+                            btn.dispatchEvent(new PointerEvent('pointerdown', opts));
+                            btn.dispatchEvent(new MouseEvent('mousedown', opts));
+                            btn.dispatchEvent(new PointerEvent('pointerup', opts));
+                            btn.dispatchEvent(new MouseEvent('mouseup', opts));
+                            btn.click();
                         } catch(e) {
-                            document.title = 'THROW:' + e;
+                            try {
+                                window.__TAURI_INTERNALS__.invoke('app_note', { msg: 'CLICK_THROW:' + e });
+                            } catch(e2) {}
                         }
                     })()"#;
                         // 不管 eval 成功与否都继续重试：页面没加载完时 eval 会

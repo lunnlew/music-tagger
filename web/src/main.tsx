@@ -1,6 +1,6 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { BrowserRouter } from "react-router-dom";
+import { BrowserRouter, HashRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import "./styles/tokens.css";
@@ -22,19 +22,26 @@ const queryClient = new QueryClient({
 });
 
 bootTheme();
-if (typeof window !== "undefined" && (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__) {
+const inTauri =
+  typeof window !== "undefined" &&
+  (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ !== undefined;
+if (inTauri) {
   document.documentElement.classList.add("in-tauri");
 }
+
+// 桌面端的前端由 Tauri 协议提供（tauri://localhost），深链（/library）
+// 会被资源协议判成 404 —— 桌面端改用 hash 路由，浏览器端保持 path 路由。
+const Router = inTauri ? HashRouter : BrowserRouter;
 
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
-      <BrowserRouter>
+      <Router>
         <LibraryProvider>
         <App />
       </LibraryProvider>
-      </BrowserRouter>
+      </Router>
     </QueryClientProvider>
   </StrictMode>,
 );

@@ -6253,7 +6253,47 @@ pub fn router(state: AppState) -> Router {
                 res
             },
         ))
+        .layer(cors_layer())
         .with_state(state)
+}
+
+/// 放行桌面端的跨源 API 请求。
+///
+/// 路线 A 之后，桌面前端由 **Tauri 协议**提供（tauri://localhost），
+/// 而 API 在 http://127.0.0.1:18081 —— 两者不同源，必须放行，
+/// 否则页面能打开但所有接口都是跨源失败。
+///
+/// 只放行本机与 Tauri 协议来源；其它来源一律不放行。
+/// 不开 allow_credentials：桌面端走 Bearer/无鉴权，浏览器端是同源。
+fn cors_layer() -> tower_http::cors::CorsLayer {
+    use axum::http::header;
+    use axum::http::{HeaderValue, Method};
+    use tower_http::cors::CorsLayer;
+
+    CorsLayer::new()
+        .allow_origin(tower_http::cors::AllowOrigin::predicate(
+            move |origin: &HeaderValue, _parts: &axum::http::request::Parts| {
+                let s = origin.to_str().unwrap_or("");
+                let ok = matches!(
+                    s,
+                    "tauri://localhost" | "http://tauri.localhost" | "https://tauri.localhost"
+                ) || s
+                    .strip_prefix("http://")
+                    .map(|rest| rest.starts_with("127.0.0.1") || rest.starts_with("localhost"))
+                    .unwrap_or(false);
+                // tower-http 0.6 的谓词返回 bool：true 就回显这个 origin
+                ok
+            },
+        ))
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
+        .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE, header::ACCEPT])
+        .max_age(std::time::Duration::from_secs(600))
 }
 
 /// 静态资源来源：由宿主提供（桌面端用 Tauri 内嵌资源，Docker 用磁盘目录）。
@@ -8163,6 +8203,51 @@ mod tests {
     ///
     /// 真实事故：桌面端前端由内嵌服务提供，Tauri IPC 对这个来源不可用，
     /// 标题栏的缩小/放大/关闭点了毫无反应。改走同源 HTTP。
+    /// CORS：桌面端的前端来自 Tauri 协议，必须放行；陌生来源不放行。
+    ///
+    /// 路线 A 之后，桌面前端由 tauri://localhost 提供，API 在
+    /// http://127.0.0.1:18081 —— 不同源，不放行的话页面能开但接口全挂。
+    #[tokio::test]
+    async fn cors_allows_tauri_origin_and_refuses_foreign() {
+        let d = tmp("cors");
+        let app = router(state(&d, Auth::new(None, None, false)));
+
+        let res = app
+            .clone()
+            .oneshot(
+                HttpRequest::get("/api/libraries")
+                    .header("origin", "http://tauri.localhost")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let allow = res
+            .headers()
+            .get("access-control-allow-origin")
+            .map(|v| v.to_str().unwrap_or("").to_string());
+        assert_eq!(
+            allow.as_deref(),
+            Some("http://tauri.localhost"),
+            "Tauri 来源应被放行"
+        );
+
+        let res = app
+            .oneshot(
+                HttpRequest::get("/api/libraries")
+                    .header("origin", "https://evil.example")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            res.headers().get("access-control-allow-origin").is_none(),
+            "陌生来源不应被放行"
+        );
+        let _ = std::fs::remove_dir_all(d);
+    }
+
     #[tokio::test]
     async fn window_control_endpoint_calls_host_hook() {
         use std::sync::Arc;

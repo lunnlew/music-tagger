@@ -3,24 +3,36 @@ import { Brand } from "./Brand";
 import { WorkbenchNav } from "./WorkbenchNav";
 import { NotificationBell } from "./NotificationBell";
 
-const invokeTauri = (cmd: string) =>
-  (window as unknown as { __TAURI_INTERNALS__?: { invoke: (c: string) => Promise<unknown> } }).__TAURI_INTERNALS__?.invoke(cmd);
 const inTauri = typeof (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ !== "undefined";
 
 /**
- * 窗口控制走**同源 HTTP**（POST /__app/window/{action}）。
+ * 窗口控制。
  *
- * 为什么不用 Tauri IPC：桌面端的前端是内嵌服务提供的页面
- * （http://127.0.0.1:18081），不是 Tauri 自己的协议，
- * 那边的 IPC 请求会被 ACL 按来源拒掉 —— 按钮点了毫无反应。
- * 同源请求没有这个问题；Tauri 调用留作回退。
+ * 路线 A 之后桌面端的前端由 Tauri 协议提供（tauri://localhost），
+ * **Tauri 命令是可用的**，优先走它。
+ *
+ * 兜底走 HTTP 端点（POST /__app/window/{action}），且必须用**绝对**地址 ——
+ * 相对路径会打到资源协议上，静默 404（按钮点了没反应，就是这么来的）。
  */
+const apiBase = () =>
+  (window as unknown as { __MT_BASE__?: string }).__MT_BASE__ ??
+  (inTauri ? "http://127.0.0.1:18081" : "");
+
+const postWindowAction = (action: string) => {
+  void fetch(`${apiBase()}/__app/window/${action}`, { method: "POST" }).catch(() => {});
+};
+
 const windowAction = (action: "minimize" | "maximize" | "close") => {
-  void fetch(`/__app/window/${action}`, { method: "POST" }).catch(() => {
-    if (action === "minimize") void invokeTauri("win_minimize");
-    else if (action === "maximize") void invokeTauri("win_maximize");
-    else void invokeTauri("win_close");
-  });
+  const internals = (
+    window as unknown as {
+      __TAURI_INTERNALS__?: { invoke: (c: string) => Promise<unknown> };
+    }
+  ).__TAURI_INTERNALS__;
+  if (internals?.invoke) {
+    internals.invoke(`win_${action}`).catch(() => postWindowAction(action));
+    return;
+  }
+  postWindowAction(action);
 };
 
 /** 顶栏：品牌 + 动作槽位（按钮由页面自己放）。 */

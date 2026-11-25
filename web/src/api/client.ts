@@ -10,7 +10,20 @@ declare global {
   }
 }
 
-const base = () => window.__MT_BASE__ ?? "";
+/**
+ * API 基址。
+ *
+ * 桌面端的前端由 Tauri 协议提供（tauri://localhost），而 API 在
+ * http://127.0.0.1:18081 —— 不同源，所以要显式指过去。
+ * 浏览器端（Docker / 本地开发）仍是同源，用空基址。
+ *
+ * 端口与 crates/mt-app/src/main.rs 的 EMBED_PORT 对应（那边有单测盯着）。
+ */
+const DESKTOP_API_BASE = "http://127.0.0.1:18081";
+const inTauri =
+  typeof window !== "undefined" &&
+  (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ !== undefined;
+const base = () => window.__MT_BASE__ ?? (inTauri ? DESKTOP_API_BASE : "");
 
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
