@@ -1,0 +1,361 @@
+//! 封面（cover）域：嵌入/候选/URL/删除/库级填充。
+//!
+//! 从 lib.rs 原样搬迁（T98）：函数体逐字未动。
+
+use axum::extract::{Path as AxumPath, Query, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Json, Response};
+use rusqlite::params;
+use serde::Deserialize;
+
+use crate::AppState;
+use crate::api_err;
+use crate::{JobFlow, spawn_job};
+#[allow(unused_imports)]
+use crate::{
+    acoustid, albumsource, automation, config, coversource, discogssource, duplicates,
+    encoding_scan, fingerprint, io, jobs, libraries, library_rules, locks, matcher, musicbrainz,
+    notify, organize, patches, policy, qqsource, review, scanim, sources, textsource, trash, watch,
+};
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct EmbeddedQuery {
+    /// 强制重新读一次音频文件（外部工具改过封面时用）
+    #[serde(default)]
+    refresh: Option<u8>,
+}
+
+pub(crate) async fn api_embedded_cover(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<i64>,
+    Query(q): Query<EmbeddedQuery>,
+) -> Response {
+    let force = q.refresh.unwrap_or(0) != 0;
+    if !force {
+        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = coversource::embedded_cached(&conn, id) {
+            return Json(serde_json::json!({ "cover_front": n, "cached": true })).into_response();
+        }
+    }
+    let path = {
+        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+        match patches::resolve_path(&conn, id, st.music_dir.as_deref()) {
+            Some(p) => p,
+            None => return api_err(StatusCode::NOT_FOUND, 2, "曲目文件不存在"),
+        }
+    };
+    let p2 = path.clone();
+    let res =
+        tokio::task::spawn_blocking(move || mt_tagger::write::embedded_cover_count(&p2)).await;
+    match res {
+        Ok(Ok(n)) => {
+            // 回填缓存：下次直接命中
+            if let Ok(conn) = st.db.lock() {
+                let _ = coversource::set_embedded(&conn, id, Some(n as i32));
+            }
+            Json(serde_json::json!({ "cover_front": n, "cached": false })).into_response()
+        }
+        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct CoverFillReq {
+    /// 明确指定曲目；不传则用 library_id 取该库全部曲目
+    #[serde(default)]
+    track_ids: Option<Vec<i64>>,
+    #[serde(default)]
+    library_id: Option<i64>,
+    /// 已有封面就跳过（默认 true）：重复点不会重复下载
+    #[serde(default)]
+    only_missing: Option<bool>,
+    /// 只预览能补多少，不下载不写盘
+    #[serde(default)]
+    dry_run: Option<bool>,
+    /// 是否顺便写进音频（默认 false：批量写 30MB 文件很慢，建议之后逐首确认）
+    #[serde(default)]
+    embed: Option<bool>,
+    /// 最多处理多少首（默认 200，防止误点整库）
+    #[serde(default)]
+    limit: Option<u32>,
+}
+
+pub(crate) async fn api_covers_fill(
+    State(st): State<AppState>,
+    Json(req): Json<CoverFillReq>,
+) -> Response {
+    let ids: Vec<i64> = match req.track_ids {
+        Some(mut v) if !v.is_empty() => {
+            v.sort_unstable();
+            v.dedup();
+            v
+        }
+        _ => {
+            let Some(lib) = req.library_id else {
+                return api_err(
+                    StatusCode::BAD_REQUEST,
+                    2,
+                    "要么给 track_ids，要么给 library_id",
+                );
+            };
+            let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+            let mut stmt = match conn.prepare(
+                "SELECT id FROM track WHERE library_id = ?1 AND status = 'active' ORDER BY id",
+            ) {
+                Ok(s) => s,
+                Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+            };
+            let rows = stmt.query_map(params![lib], |r| r.get::<_, i64>(0));
+            match rows {
+                Ok(it) => it.flatten().collect(),
+                Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+            }
+        }
+    };
+    let limit = req.limit.unwrap_or(200).clamp(1, 2000) as usize;
+    let mut ids = ids;
+    let truncated = ids.len() > limit;
+    ids.truncate(limit);
+
+    let only_missing = req.only_missing.unwrap_or(true);
+    let dry_run = req.dry_run.unwrap_or(false);
+    let embed = req.embed.unwrap_or(false);
+    if embed && st.read_only {
+        return api_err(StatusCode::FORBIDDEN, 3, "只读模式不允许写入音频封面");
+    }
+    let data_dir = st.data_dir.clone();
+    let db_path = st.db_path.clone();
+
+    // 预览不下载，几毫秒就回，保持同步（界面要立刻看到"能补多少"）。
+    // 真跑要联网下载，大库上几分钟——一律进后台任务，接口只回 job_id。
+    if dry_run {
+        let out = tokio::task::spawn_blocking(move || {
+            let conn = rusqlite::Connection::open(&db_path).map_err(|e| e.to_string())?;
+            Ok::<_, String>(coversource::fill(
+                &data_dir,
+                &conn,
+                &ids,
+                only_missing,
+                true,
+                embed,
+            ))
+        })
+        .await;
+        return match out {
+            Ok(Ok(rep)) => Json(serde_json::json!({
+                "ok": true,
+                "truncated": truncated,
+                "report": rep,
+            }))
+            .into_response(),
+            Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e),
+            Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+        };
+    }
+
+    let job_id = match spawn_job(&st, "cover-fill", ids.len() as i64, move |ctx| {
+        let conn = match rusqlite::Connection::open(&db_path) {
+            Ok(c) => c,
+            Err(e) => {
+                ctx.note(&format!("打开数据库失败: {e}"));
+                ctx.finish("failed", "{}");
+                return;
+            }
+        };
+        let rep = coversource::fill_with(
+            &data_dir,
+            &conn,
+            &ids,
+            only_missing,
+            false,
+            embed,
+            |done, total| {
+                ctx.progress(done as i64, total as i64);
+                ctx.message(&format!("正在补封面（{done}/{total} 个专辑）"));
+                matches!(ctx.tick(), JobFlow::Continue)
+            },
+        );
+        let status = if rep.cancelled { "cancelled" } else { "done" };
+        let payload = serde_json::json!({ "truncated": truncated, "report": rep });
+        ctx.finish(status, &payload.to_string());
+    }) {
+        Ok(id) => id,
+        Err(resp) => return *resp,
+    };
+    Json(serde_json::json!({ "ok": true, "job_id": job_id, "truncated": truncated }))
+        .into_response()
+}
+
+#[allow(dead_code)]
+pub(crate) async fn api_cover_candidates(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<i64>,
+) -> Response {
+    // 网络请求不能持主锁：开一条独立只读连接（DB 是 WAL，多连接没问题）
+    let db_path = st.db_path.clone();
+    let out = tokio::task::spawn_blocking(move || {
+        let conn = rusqlite::Connection::open(&db_path).map_err(|e| e.to_string())?;
+        coversource::lookup(&conn, id)
+    })
+    .await;
+    match out {
+        Ok(Ok(items)) => Json(serde_json::json!({ "items": items })).into_response(),
+        // 没有专辑名属于用户可修复的前提缺失，给 400 而不是网关错误
+        Ok(Err(e)) if e.contains("没有专辑名") => api_err(StatusCode::BAD_REQUEST, 2, e),
+        Ok(Err(e)) => api_err(StatusCode::BAD_GATEWAY, 3, e),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct CoverFromUrlReq {
+    url: String,
+    /// 是否顺便写入音频（只读模式会拒绝）
+    #[serde(default)]
+    embed: bool,
+}
+
+/// 从给定 URL 下载封面存到数据目录；可选直接写入音频。
+pub(crate) async fn api_cover_from_url(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<i64>,
+    Json(req): Json<CoverFromUrlReq>,
+) -> Response {
+    // 允许用户/源给 http://（CAA 常见），实际下载一律走 https
+    let url = match req.url.trim() {
+        u if u.starts_with("http://") => format!("https://{}", &u["http://".len()..]),
+        u => u.to_string(),
+    };
+    if !url.starts_with("https://") {
+        return api_err(StatusCode::BAD_REQUEST, 2, "只接受 http(s) 图片地址");
+    }
+    if req.embed && st.read_only {
+        return api_err(StatusCode::FORBIDDEN, 3, "只读模式不允许写入音频封面");
+    }
+    let data_dir = st.data_dir.clone();
+    let dl =
+        tokio::task::spawn_blocking(move || coversource::download_to_covers(&data_dir, id, &url))
+            .await;
+    let stored = match dl {
+        Ok(Ok(p)) => p,
+        Ok(Err(e)) => return api_err(StatusCode::BAD_GATEWAY, 3, e),
+        Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    };
+    let bytes = std::fs::metadata(&stored).map(|m| m.len()).unwrap_or(0);
+    // 索引：记下「有封面」+ 版本号，列表/筛选不必再扫目录
+    {
+        let ver = std::fs::metadata(&stored)
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = coversource::set_cover_at(&conn, id, Some(ver));
+    }
+    if !req.embed {
+        return Json(serde_json::json!({
+            "ok": true,
+            "stored": stored.file_name().map(|f| f.to_string_lossy().to_string()),
+            "bytes": bytes,
+            "embedded": false,
+        }))
+        .into_response();
+    }
+    let path = {
+        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+        match patches::resolve_path(&conn, id, st.music_dir.as_deref()) {
+            Some(p) => p,
+            None => {
+                return api_err(
+                    StatusCode::NOT_FOUND,
+                    2,
+                    "曲目文件不存在，已保存封面但未写入",
+                );
+            }
+        }
+    };
+    let mime = match stored.extension().and_then(|e| e.to_str()) {
+        Some("png") => "image/png",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        _ => "image/jpeg",
+    }
+    .to_string();
+    let data = match std::fs::read(&stored) {
+        Ok(d) => d,
+        Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    };
+    let before = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    let p2 = path.clone();
+    let res =
+        tokio::task::spawn_blocking(move || mt_tagger::write::set_cover(&p2, data, &mime)).await;
+    match res {
+        Ok(Ok(())) => {
+            let after = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            if let Ok(conn) = st.db.lock() {
+                let _ = coversource::set_embedded(&conn, id, Some(1));
+            }
+            Json(serde_json::json!({
+                "ok": true,
+                "bytes": bytes,
+                "embedded": true,
+                "bytes_before": before,
+                "bytes_after": after,
+            }))
+            .into_response()
+        }
+        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+pub(crate) async fn api_embed_cover(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<i64>,
+) -> Response {
+    if st.read_only {
+        return api_err(StatusCode::FORBIDDEN, 3, "只读模式不允许写音频封面");
+    }
+    let dir = st.data_dir.join("covers");
+    let mut picked: Option<(Vec<u8>, String)> = None;
+    for ext in ["jpg", "png", "webp"] {
+        let p = dir.join(id.to_string()).with_extension(ext);
+        if let Ok(bytes) = std::fs::read(&p) {
+            let mime = match ext {
+                "png" => "image/png",
+                "webp" => "image/webp",
+                _ => "image/jpeg",
+            };
+            picked = Some((bytes, mime.to_string()));
+            break;
+        }
+    }
+    let Some((data, mime)) = picked else {
+        return api_err(StatusCode::NOT_FOUND, 2, "先上传封面再写入音频");
+    };
+    let path = {
+        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+        match patches::resolve_path(&conn, id, st.music_dir.as_deref()) {
+            Some(p) => p,
+            None => return api_err(StatusCode::NOT_FOUND, 2, "曲目文件不存在"),
+        }
+    };
+    let before = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    let p2 = path.clone();
+    let res =
+        tokio::task::spawn_blocking(move || mt_tagger::write::set_cover(&p2, data, &mime)).await;
+    match res {
+        Ok(Ok(())) => {
+            let after = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            if let Ok(conn) = st.db.lock() {
+                let _ = coversource::set_embedded(&conn, id, Some(1));
+            }
+            Json(serde_json::json!({ "ok": true, "bytes_before": before, "bytes_after": after }))
+                .into_response()
+        }
+        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}

@@ -1,0 +1,468 @@
+//! 杂项 HTTP handlers：metrics、healthz、login、me、scope、pipeline、match、encoding、export、通知。
+//!
+//! 从 lib.rs 原样搬迁（T98）：函数体逐字未动。
+
+use axum::extract::{Path as AxumPath, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Json, Response};
+use rusqlite::params;
+use serde::{Deserialize, Serialize};
+
+use crate::AppState;
+use crate::Auth;
+use crate::api_err;
+use crate::routes::review::ExportReq;
+#[allow(unused_imports)]
+use crate::{
+    acoustid, albumsource, automation, config, coversource, discogssource, duplicates,
+    encoding_scan, fingerprint, io, jobs, libraries, library_rules, locks, matcher, musicbrainz,
+    notify, organize, patches, policy, qqsource, review, scanim, sources, textsource, trash, watch,
+};
+use crate::{beats_age, shutting_down};
+
+pub(crate) async fn api_metrics(State(st): State<AppState>) -> Response {
+    let Some(conn) = st.read_conn() else {
+        return api_err(StatusCode::SERVICE_UNAVAILABLE, 1, "数据库暂时不可用");
+    };
+    let counts = |sql: &str| -> Vec<(String, i64)> {
+        let mut out = Vec::new();
+        // 指标查询失败不该影响整个 /api/metrics（例如迁移中途缺表）
+        if let Ok(mut stmt) = conn.prepare(sql)
+            && let Ok(rows) =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+        {
+            for row in rows.flatten() {
+                out.push(row);
+            }
+        }
+        out
+    };
+    let proposals = counts("SELECT status, count(*) FROM scrape_proposal GROUP BY status");
+    let fp_kinds = counts("SELECT kind, count(*) FROM fingerprint GROUP BY kind");
+    // 提案按来源分布：用来回答「中文源到底补了多少」，
+    // 关注 AcoustID 失败集里的占比，而不是总量。
+    let proposal_sources = counts(
+        "SELECT coalesce(json_extract(payload, '$.proposals[0].source'), 'unknown'), count(*)
+         FROM scrape_proposal GROUP BY 1",
+    );
+    let field_sources = counts("SELECT source, count(*) FROM tag_field_source GROUP BY source");
+    let quota_used = acoustid::quota_used(&conn);
+    let body = serde_json::json!({
+        "proposals_by_status": proposals.into_iter().collect::<std::collections::HashMap<_, _>>(),
+        "fingerprint_by_kind": fp_kinds.into_iter().collect::<std::collections::HashMap<_, _>>(),
+        "proposal_sources": proposal_sources.into_iter().collect::<std::collections::HashMap<_, _>>(),
+        "field_sources": field_sources.into_iter().collect::<std::collections::HashMap<_, _>>(),
+        "acoustid": { "used_today": quota_used, "daily_limit": acoustid::daily_limit() },
+        "musicbrainz_busy_secs": musicbrainz::busy_remaining(),
+        "workers_age_secs": beats_age(),
+        "shutting_down": shutting_down(),
+    });
+    Json(body).into_response()
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct HealthDto {
+    ok: bool,
+    version: &'static str,
+    read_only: bool,
+}
+
+pub(crate) async fn healthz(
+    State(st): State<AppState>,
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Response {
+    let deep = q.get("deep").map(|v| v == "1").unwrap_or(false);
+    if !deep {
+        return Json(HealthDto {
+            ok: true,
+            version: env!("CARGO_PKG_VERSION"),
+            read_only: st.read_only,
+        })
+        .into_response();
+    }
+    // 深度探测：真的碰一次数据库，并检查后台线程是否还在动。
+    // 原来恒返回 ok:true——DB 被占、线程死光，探针依然是绿的。
+    let t0 = std::time::Instant::now();
+    let db_ok = st
+        .read_conn()
+        .and_then(|c| c.query_row("SELECT 1", [], |r| r.get::<_, i64>(0)).ok())
+        .map(|v| v == 1)
+        .unwrap_or(false);
+    let db_ms = t0.elapsed().as_millis() as u64;
+    let workers = beats_age();
+    // 默认超过 5 分钟没动视为停滞（阶段轮换周期 180 秒）；可在界面收紧，便于自测
+    let stale_secs: u64 = config::cached_i64("health.stale_secs")
+        .filter(|v| *v > 0)
+        .unwrap_or(300) as u64;
+    let stalled: Vec<String> = ["fp", "tags", "scrape"]
+        .iter()
+        .filter(|n| {
+            workers
+                .get(**n)
+                .and_then(|v| v.as_u64())
+                .map(|age| age > stale_secs)
+                .unwrap_or(false)
+        })
+        .map(|n| n.to_string())
+        .collect();
+    let ok = db_ok && db_ms < 1000 && stalled.is_empty();
+    let body = serde_json::json!({
+        "ok": ok,
+        "status": if ok { "ok" } else { "degraded" },
+        "version": env!("CARGO_PKG_VERSION"),
+        "read_only": st.read_only,
+        "db_ok": db_ok,
+        "db_ms": db_ms,
+        "workers_age_secs": workers,
+        "stalled": stalled,
+        "shutting_down": shutting_down(),
+    });
+    let status = if ok {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (status, Json(body)).into_response()
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct LoginRequest {
+    password: String,
+}
+
+pub(crate) async fn login(State(st): State<AppState>, Json(req): Json<LoginRequest>) -> Response {
+    match st.auth.issue_session(&req.password) {
+        Some(tok) => (
+            StatusCode::OK,
+            [(axum::http::header::SET_COOKIE, Auth::cookie_header(&tok))],
+            Json(serde_json::json!({ "ok": true })),
+        )
+            .into_response(),
+        None => api_err(StatusCode::UNAUTHORIZED, 1, "密码不正确"),
+    }
+}
+
+pub(crate) async fn api_export(State(st): State<AppState>, Json(req): Json<ExportReq>) -> Response {
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+    let body = match req.format.as_str() {
+        "csv" => io::export_csv(&conn, io::CSV_FIELDS).map_err(|e| e.to_string()),
+        "json" => io::export_json(&conn).map_err(|e| e.to_string()),
+        "m3u8" => io::export_m3u(&conn).map_err(|e| e.to_string()),
+        "mtlib" => io::export_mtlib(&conn).map_err(|e| e.to_string()),
+        other => return api_err(StatusCode::BAD_REQUEST, 2, format!("未知格式 {other}")),
+    };
+    let ctype = match req.format.as_str() {
+        "csv" => "text/csv; charset=utf-8",
+        "json" | "mtlib" => "application/json",
+        "m3u8" => "audio/x-mpegurl",
+        _ => "application/octet-stream",
+    };
+    match body {
+        Ok(text) => ([(axum::http::header::CONTENT_TYPE, ctype)], text).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e),
+    }
+}
+
+pub(crate) async fn api_scope_get(State(st): State<AppState>) -> Response {
+    let Some(conn) = st.read_conn() else {
+        return api_err(StatusCode::SERVICE_UNAVAILABLE, 1, "数据库暂时不可用");
+    };
+    let prefix: String = conn
+        .query_row(
+            "SELECT value FROM preference WHERE key = 'scope.prefix'",
+            [],
+            |r| r.get(0),
+        )
+        .ok()
+        .filter(|v: &String| !v.trim().is_empty())
+        .unwrap_or_else(|| std::env::var("MT_SCOPE_PREFIX").unwrap_or_default());
+    Json(serde_json::json!({ "prefix": prefix })).into_response()
+}
+
+pub(crate) async fn api_scope_set(
+    State(st): State<AppState>,
+    Json(req): Json<serde_json::Value>,
+) -> Response {
+    let prefix = req
+        .get("prefix")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+    match conn.execute(
+        "INSERT INTO preference (key, value, updated_at) VALUES ('scope.prefix', ?1, unixepoch())
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = unixepoch()",
+        params![prefix],
+    ) {
+        Ok(_) => Json(serde_json::json!({ "ok": true, "prefix": prefix })).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+/// 后台流水线当前在跑哪个阶段、还有多久切换、各阶段积压多少。
+/// 三个任务互相抢资源，界面上必须说清楚"现在轮到哪里、为什么慢"。
+pub(crate) async fn api_pipeline_state(State(st): State<AppState>) -> Response {
+    let slot: u64 = config::cached_i64("stage.slot_secs")
+        .filter(|n| *n > 0)
+        .unwrap_or(180) as u64;
+    let manual_stage = config::cached("stage")
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let manual = !manual_stage.is_empty() && manual_stage != "all" && manual_stage != "auto";
+    let stage = if manual {
+        manual_stage
+    } else {
+        // 自动轮换：具体阶段由 worker 内部计时决定，这里如实报告“轮换中”
+        "auto".to_string()
+    };
+
+    let Some(conn) = st.read_conn() else {
+        return api_err(StatusCode::SERVICE_UNAVAILABLE, 1, "数据库暂时不可用");
+    };
+    let one = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap_or(0) };
+    let fp = one("SELECT count(*) FROM track
+         WHERE fp_status IS NULL OR fp_status = 'pending' OR fp_status = 'claimed'");
+    let tags = one(
+        "SELECT count(*) FROM track t LEFT JOIN tag g ON g.track_id = t.id
+         WHERE (g.track_id IS NULL OR coalesce(g.extras_json,'') LIKE '%InferredFrom%')
+           AND coalesce(g.extras_json,'') NOT LIKE '%UnreadableFormat%'",
+    );
+
+    Json(serde_json::json!({
+        "stage": stage,
+        "manual": manual,
+        "slot_secs": slot,
+        "backlog": { "fp": fp, "tags": tags },
+    }))
+    .into_response()
+}
+
+/// 把写入失败的建议放回待确认队列，重新走一遍确认/写入。
+pub(crate) async fn api_scrape_retry_failed(State(st): State<AppState>) -> Response {
+    if st.read_only {
+        return api_err(StatusCode::FORBIDDEN, 3, "当前为只读模式，拒绝写入");
+    }
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+    match conn.execute(
+        "UPDATE scrape_proposal SET status = 'pending', updated_at = unixepoch()
+         WHERE status = 'failed'",
+        [],
+    ) {
+        Ok(n) => Json(serde_json::json!({ "ok": true, "requeued": n })).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+pub(crate) async fn api_list_notifications(State(st): State<AppState>) -> Response {
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+    match notify::list(&conn, 100) {
+        Ok(items) => Json(serde_json::json!({ "items": items })).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+pub(crate) async fn api_read_notification(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<i64>,
+) -> Response {
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+    match notify::mark_read(&conn, id) {
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+#[allow(clippy::result_large_err)]
+pub(crate) async fn api_me(State(st): State<AppState>) -> Response {
+    Json(serde_json::json!({
+        "ok": true,
+        "read_only": st.read_only,
+        "data_dir": st.data_dir.to_string_lossy(),
+    }))
+    .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct AutomationCfgReq {
+    level: Option<i64>,
+    #[serde(default)]
+    auto_scan: Option<bool>,
+    #[serde(default)]
+    auto_scan_interval_min: Option<i64>,
+}
+
+pub(crate) async fn api_automation_cfg_get(State(st): State<AppState>) -> Response {
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+    let get = |key: &str, def: i64| -> i64 {
+        conn.query_row(
+            "SELECT value FROM preference WHERE key=?1",
+            params![key],
+            |r| r.get::<_, String>(0),
+        )
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(def)
+    };
+    Json(serde_json::json!({
+        "level": get("automation_level", 1),
+        "auto_scan": get("auto_scan", 0) != 0,
+        "auto_scan_interval_min": get("auto_scan_interval_min", 30),
+        "auto_scan_last": get("auto_scan_last", 0),
+    }))
+    .into_response()
+}
+
+pub(crate) async fn api_automation_cfg_put(
+    State(st): State<AppState>,
+    Json(req): Json<AutomationCfgReq>,
+) -> Response {
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+    let set = |key: &str, value: String| -> rusqlite::Result<()> {
+        conn.execute(
+            "INSERT INTO preference (key, value, updated_at) VALUES (?1, ?2, unixepoch())
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+            params![key, value],
+        )?;
+        Ok(())
+    };
+    if let Some(level) = req.level
+        && let Err(e) = set("automation_level", level.clamp(0, 3).to_string())
+    {
+        return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string());
+    }
+    if let Some(on) = req.auto_scan
+        && let Err(e) = set("auto_scan", if on { "1".into() } else { "0".into() })
+    {
+        return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string());
+    }
+    if let Some(min) = req.auto_scan_interval_min {
+        let min = min.clamp(5, 24 * 60);
+        if let Err(e) = set("auto_scan_interval_min", min.to_string()) {
+            return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string());
+        }
+    }
+    Json(serde_json::json!({ "ok": true })).into_response()
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct MatchReq {
+    track_id: i64,
+}
+
+pub(crate) async fn api_match(State(st): State<AppState>, Json(req): Json<MatchReq>) -> Response {
+    let q = {
+        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+        let enabled = sources::load(&conn)
+            .into_iter()
+            .any(|s| s.id == "musicbrainz" && s.enabled);
+        if !enabled {
+            return api_err(StatusCode::CONFLICT, 2, "MusicBrainz 源已在设置里禁用");
+        }
+        // 曲目路径：一次查询不行时，用它从文件名生成别的读法再查
+        let rel = matcher::rel_path_of(&conn, req.track_id);
+        let (title, artist) = matcher::tag_of(&conn, req.track_id);
+        match matcher::query_for(&conn, req.track_id) {
+            Ok(q) => (q, rel, title, artist),
+            Err(e) => return api_err(StatusCode::BAD_REQUEST, 2, e),
+        }
+    };
+    let (q, rel, title, artist) = q;
+    let db_path = st.db_path.clone();
+    let track_id = req.track_id;
+    match tokio::task::spawn_blocking(move || {
+        // 0) 指纹：按声音认歌，最准。独立连接（AcoustID 可能走网络几秒，
+        //    不能占着全局那把锁）。
+        let fp = mt_db::open(&db_path)
+            .ok()
+            .and_then(|c| matcher::fingerprint_cand(&c, track_id));
+        if let Some(ref c) = fp
+            && c.score >= 0.9
+        {
+            // 已经 0.9 以上，没必要再花 8 秒问文本源
+            return Ok(vec![c.clone()]);
+        }
+
+        // MusicBrainz 已知繁忙/不可达时直接走文本源：否则光等它超时就要 35 秒以上，
+        // 而网易云 150ms 就能给出结果。
+        let mb_busy = crate::musicbrainz::busy_remaining().is_some();
+        let mb = if mb_busy {
+            Err("MusicBrainz 繁忙（跳过）".to_string())
+        } else {
+            // 硬预算 8 秒：MB 不可达时它的重试能拖到 80 秒，不能让它把请求拖死。
+            // 超时后那个线程自己会结束（结果没人收），这里直接转文本源。
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (q2, rel2) = (q.clone(), rel.clone());
+            std::thread::spawn(move || {
+                let _ = tx.send(matcher::search_multi(&q2, &rel2, &|qq| matcher::search(qq)));
+            });
+            match rx.recv_timeout(std::time::Duration::from_secs(8)) {
+                Ok(Ok(c)) => Ok(c),
+                Ok(Err(e)) => {
+                    // 连不上不算「没结果」：标一段时间繁忙，后续请求直接走文本源，
+                    // 免得每个曲目都白等一次超时
+                    if !e.contains("无结果") && !e.contains("no result") {
+                        crate::musicbrainz::mark_busy(120);
+                    }
+                    Err(e)
+                }
+                Err(_) => {
+                    crate::musicbrainz::mark_busy(120);
+                    Err("MusicBrainz 超时（8 秒）".to_string())
+                }
+            }
+        };
+        let good = |c: &[matcher::MatchCand]| c.first().map(|x| x.score).unwrap_or(0.0) >= 0.6;
+        let mut merged = match mb {
+            Ok(c) if good(&c) => c,
+            // MusicBrainz 连不上，或它没有像样候选 → 用免 key 的中文源兜底。
+            // MB 整站 503 是常态，这条兜底决定「匹配」按钮还能不能用。
+            other => {
+                let mut cands = other.as_ref().ok().cloned().unwrap_or_default();
+                // 用本地曲目的**完整标签**打分（时长/专辑/年份这时是真信号），
+                // 不再只比标题和艺术家
+                let local = mt_db::open(&db_path)
+                    .map(|c| matcher::local_meta(&c, track_id))
+                    .unwrap_or_default();
+                let text = title
+                    .as_deref()
+                    .map(|t| matcher::search_text_against(&local, t, artist.as_deref()))
+                    .unwrap_or_default();
+                if text.is_empty() && fp.is_none() {
+                    return other;
+                }
+                cands.extend(text);
+                cands
+            }
+        };
+        // 指纹候选放最前（分数也是最高的那档）
+        if let Some(c) = fp {
+            merged.push(c);
+        }
+        merged.sort_by(|a, b| b.score.total_cmp(&a.score));
+        merged.truncate(20);
+        Ok(merged)
+    })
+    .await
+    {
+        Ok(Ok(cands)) => {
+            // 把「第一名领先第二名多少」一并给前端：分差太小说明有几乎同分的候选
+            // （同名不同版、Live 与录音室），界面应当提示「不确定」而不是让用户
+            // 以为第一名就是答案。判定逻辑与自动流程一致（matcher::pick）。
+            let p = matcher::pick(&cands);
+            Json(serde_json::json!({
+                "candidates": cands,
+                "pick": { "best": p.best, "ambiguous": p.ambiguous, "margin": p.margin },
+            }))
+            .into_response()
+        }
+        Ok(Err(e)) => api_err(StatusCode::BAD_GATEWAY, 1, format!("源请求失败：{e}")),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct EncScanReq {
+    pub(crate) limit: Option<i64>,
+}
