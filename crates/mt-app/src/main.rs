@@ -105,6 +105,7 @@ fn main() {
             let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
             let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, EMBED_PORT));
             let data = data_dir();
+            let data_for_msg = data.clone();
             let dist = dist_dir();
             if let Err(e) = rt.block_on(mt_server::run_server_with_assets(
                 addr,
@@ -115,6 +116,11 @@ fn main() {
                 Some(assets),
             )) {
                 eprintln!("embedded mt-server failed: {e}");
+                // 兜底：把失败原因直接显示在窗口里。
+                // 真实事故：安全软件按「程序所在位置」拦截未签名程序写 AppData，
+                // 数据库打不开 -> 窗口里只有「无法连接」，用户完全无从下手。
+                let html = error_page(&e.to_string(), &data_for_msg.display().to_string());
+                let _ = rt.block_on(serve_error_page(addr, html));
             }
         })
         .expect("spawn embedded server");
@@ -201,6 +207,13 @@ fn app_root() -> PathBuf {
 }
 
 fn data_dir() -> PathBuf {
+    // 显式指定数据目录（便携模式 / 数据目录被安全软件拦时的逃生口）
+    if let Ok(dir) = std::env::var("MT_DATA_DIR") {
+        let dir = dir.trim();
+        if !dir.is_empty() {
+            return PathBuf::from(dir);
+        }
+    }
     for key in ["LOCALAPPDATA", "APPDATA", "XDG_DATA_HOME", "HOME"] {
         if let Ok(base) = std::env::var(key) {
             return PathBuf::from(base).join("MusicShelf");
@@ -220,3 +233,64 @@ fn dist_dir() -> PathBuf {
 
 mod tray;
 mod updater;
+
+/// 兜底错误页：服务起不来时，至少让用户看见「为什么」和「怎么办」。
+fn error_page(err: &str, data_dir: &str) -> String {
+    let esc = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    };
+    format!(
+        r#"<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<title>Music Shelf 启动失败</title>
+<style>
+ body{{font:14px/1.7 system-ui,"Microsoft YaHei",sans-serif;margin:0;background:#f6f7f9;color:#1c1e21}}
+ .box{{max-width:760px;margin:48px auto;background:#fff;border:1px solid #e3e5e8;border-radius:12px;padding:28px 32px}}
+ h1{{font-size:19px;margin:0 0 14px}} code{{background:#f0f2f5;padding:2px 6px;border-radius:4px}}
+ pre{{background:#fff5f5;border:1px solid #ffd6d6;padding:12px 14px;border-radius:8px;overflow:auto;white-space:pre-wrap}}
+ li{{margin:6px 0}} .muted{{color:#65676b}}
+</style></head><body><div class="box">
+<h1>Music Shelf 没能启动内嵌服务</h1>
+<p class="muted">下面是具体原因和处理办法：</p>
+<pre>{}</pre>
+<p><b>常见原因</b></p>
+<ul>
+ <li><b>安全软件按「程序所在位置」拦截</b>：某些杀软会阻止未签名程序从工作区/下载目录往
+     <code>%LOCALAPPDATA%</code> 写数据。把程序放到用户目录下再运行即可
+     （例如 <code>C:\Users\&lt;用户名&gt;\AppData\Local\MusicShelf\</code>）。</li>
+ <li><b>数据目录不可写</b>：用环境变量 <code>MT_DATA_DIR</code> 指定一个可写目录，
+     例如 <code>MT_DATA_DIR=D:\MusicShelfData</code>。</li>
+ <li><b>数据库版本比程序新</b>：用新版本程序打开同一个数据目录即可（不要用旧版回退）。</li>
+</ul>
+<p class="muted">数据目录：<code>{}</code></p>
+</div></body></html>"#,
+        esc(err),
+        esc(data_dir)
+    )
+}
+
+/// 极简 HTTP 服务：只回一页 HTML（不引新依赖，够用即可）。
+async fn serve_error_page(addr: SocketAddr, html: String) -> std::io::Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    let body = html.into_bytes();
+    loop {
+        let Ok((mut sock, _)) = listener.accept().await else {
+            continue;
+        };
+        let body = body.clone();
+        tokio::spawn(async move {
+            let mut buf = [0u8; 2048];
+            let _ = sock.read(&mut buf).await;
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = sock.write_all(head.as_bytes()).await;
+            let _ = sock.write_all(&body).await;
+            let _ = sock.flush().await;
+        });
+    }
+}

@@ -35,7 +35,7 @@ pub fn open(path: impl AsRef<Path>) -> Result<Connection, DbError> {
     {
         std::fs::create_dir_all(parent)?;
     }
-    let conn = Connection::open(path)?;
+    let conn = Connection::open(path).map_err(|e| with_path(e, path))?;
     conn.busy_timeout(Duration::from_secs(5))?;
     // journal_mode 只在不是 WAL 时才设置：设置它会取排他锁，
     // 每个新连接都执行一次会在并发下互相等待（实测把接口拖到 20 秒超时）。
@@ -55,8 +55,10 @@ pub fn open(path: impl AsRef<Path>) -> Result<Connection, DbError> {
 
 /// 升级前自动备份（T49 验收：迁移前自动备份）：仅当旧库版本 0<v<LATEST。
 pub fn backup_before_upgrade(path: &Path) -> Result<Option<std::path::PathBuf>, DbError> {
-    let conn = Connection::open(path)?;
-    let cur: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    let conn = Connection::open(path).map_err(|e| with_path(e, path))?;
+    let cur: i32 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .map_err(|e| with_path(e, path))?;
     drop(conn);
     if cur <= 0 || cur >= LATEST {
         return Ok(None);
@@ -65,9 +67,10 @@ pub fn backup_before_upgrade(path: &Path) -> Result<Option<std::path::PathBuf>, 
     // 用 VACUUM INTO 而不是 fs::copy：直接拷主库文件会漏掉 -wal 里尚未
     // checkpoint 的提交，备份看起来正常但实际缺最新数据——升级失败时
     // 这份备份正是唯一的救命绳。
-    let conn = Connection::open(path)?;
+    let conn = Connection::open(path).map_err(|e| with_path(e, path))?;
     let target = bak.to_string_lossy().replace('\'', "''");
-    conn.execute_batch(&format!("VACUUM INTO '{target}'"))?;
+    conn.execute_batch(&format!("VACUUM INTO '{target}'"))
+        .map_err(|e| with_path(e, &bak))?;
     drop(conn);
     Ok(Some(bak))
 }
@@ -76,11 +79,24 @@ pub fn backup_before_upgrade(path: &Path) -> Result<Option<std::path::PathBuf>, 
 pub fn open_migrated(path: impl AsRef<Path>) -> Result<Connection, DbError> {
     let path = path.as_ref();
     if path.exists() {
-        let _ = backup_before_upgrade(path)?;
+        // 备份失败**不能**拦住启动：备份是保险，不是启动的前提。
+        // 以前这里用 `?` 直接抛出去，备份一失败（磁盘满、权限、旧文件已存在）
+        // 整个应用就起不来 —— 用户看到的是「打不开」，而不是「备份没成功」。
+        if let Err(e) = backup_before_upgrade(path) {
+            eprintln!("升级前备份失败（继续启动）：{} —— {}", path.display(), e);
+        }
     }
     let mut conn = open(path)?;
     migrate(&mut conn)?;
     Ok(conn)
+}
+
+/// 把 sqlite 错误带上路径：光看 "unable to open database file" 根本不知道是哪个文件。
+fn with_path(e: rusqlite::Error, path: &Path) -> DbError {
+    DbError::Io(std::io::Error::other(format!(
+        "{e}（路径 {}）",
+        path.display()
+    )))
 }
 
 #[cfg(test)]
