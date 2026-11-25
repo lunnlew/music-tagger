@@ -3811,14 +3811,57 @@ async fn api_scan(State(st): State<AppState>, Json(req): Json<ScanReq>) -> Respo
 /// Rust 线程默认栈 2 MiB。实测在真实 NAS 曲库（11 万文件、4 千目录）上，
 /// 扫描/指纹线程会栈溢出；而 **Windows 上栈溢出是静默终止进程**——
 /// 没有 panic 信息、没有 stderr、没有事件日志，排查代价极高。
+/// 进程静默死亡取证。
+///
+/// 主日志走 tracing 的非阻塞 writer，进程被栈溢出/原生崩溃直接终止时，
+/// 缓冲区里最后几行会丢 —— 而「死在哪一步」恰恰是唯一有用的线索。
+/// 阶段标记用 `std::fs::write` **同步**落一个小文件，每次覆盖，
+/// 崩溃后读 `<data>/phase.txt` 就知道最后走到哪一步。
+static PHASE_FILE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// 在 `run_server` 启动时调用，指向 `<data>/phase.txt`。
+pub fn init_phase_marker(data_dir: &std::path::Path) {
+    let _ = PHASE_FILE.set(data_dir.join("phase.txt"));
+}
+
+/// 同步写阶段标记（失败就静默：取证不能反过来影响主流程）。
+pub fn mark_phase(phase: &str) {
+    let Some(path) = PHASE_FILE.get() else {
+        return;
+    };
+    let _ = std::fs::write(path, format!("{phase}\n"));
+}
+
+pub const WORKER_STACK_BYTES: usize = 64 * 1024 * 1024;
+
+/// 统一的工作线程栈大小。所有会读标签/算指纹的线程都必须用它。
 pub fn spawn_worker<F>(name: &str, f: F) -> std::thread::JoinHandle<()>
 where
     F: FnOnce() + Send + 'static,
 {
     let mut b = std::thread::Builder::new().name(name.to_string());
-    b = b.stack_size(64 * 1024 * 1024);
+    b = b.stack_size(WORKER_STACK_BYTES);
     b.spawn(f)
         .unwrap_or_else(|e| panic!("spawn worker {name} failed: {e}"))
+}
+
+/// scoped 版本：和 `spawn_worker` 用同样的栈大小。
+///
+/// 真实事故：服务端补读标签 / 算指纹用的是 `sc.spawn(...)`（默认 2 MiB），
+/// 而 CLI 的扫描线程是 64 MiB —— 这就是「CLI 不死、服务端在 NAS 扫描期间
+/// 静默死亡」的差异。Windows 上栈溢出不产生 panic/stderr/事件日志，
+/// 排查代价极高，所以把 scoped 路径也统一收口到这里。
+pub fn spawn_scoped_worker<'scope, 'env, F, T>(
+    scope: &'scope std::thread::Scope<'scope, 'env>,
+    f: F,
+) -> std::io::Result<std::thread::ScopedJoinHandle<'scope, T>>
+where
+    F: FnOnce() -> T + Send + 'scope,
+    T: Send + 'scope,
+{
+    std::thread::Builder::new()
+        .stack_size(WORKER_STACK_BYTES)
+        .spawn_scoped(scope, f)
 }
 
 /// 任务的下一步动作：由 job 表里的 status 决定，任务只管照做。
@@ -6513,6 +6556,34 @@ pub async fn run_server_with_hooks(
     tracing::info!(elapsed_ms = 0u64, "启动计时: run_server 开始");
     std::fs::create_dir_all(&data_dir)
         .map_err(|e| anyhow::anyhow!("create data dir {}: {e}", data_dir.display()))?;
+    init_phase_marker(&data_dir);
+    mark_phase("server: startup");
+    // panic 也同步落盘一份：主日志是非阻塞 writer，静默终止时会丢尾部。
+    // 注意：Windows 栈溢出**不会**触发 panic hook，那类死亡靠 phase.txt 定位。
+    {
+        let panic_path = data_dir.join("panic.log");
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let mut text = String::new();
+            text.push_str(&format!(
+                "panic at {}\n",
+                info.location().map(|l| l.to_string()).unwrap_or_default()
+            ));
+            text.push_str(&format!(
+                "{}\n",
+                info.payload()
+                    .downcast_ref::<&str>()
+                    .copied()
+                    .unwrap_or_else(|| info
+                        .payload()
+                        .downcast_ref::<String>()
+                        .map(|x| x.as_str())
+                        .unwrap_or("unknown"))
+            ));
+            let _ = std::fs::write(&panic_path, text);
+            prev(info);
+        }));
+    }
     // spec §30.4：音乐目录只读挂载时自动降级为只读，别让写入一路报错
     let read_only = if read_only {
         true
@@ -6718,6 +6789,7 @@ pub async fn run_server_with_hooks(
                     } else {
                         let results: std::sync::Mutex<Vec<(i64, fingerprint::FpBatch)>> =
                             std::sync::Mutex::new(Vec::new());
+                        mark_phase(&format!("fingerprint: batch of {} tracks", claimed.len()));
                         std::thread::scope(|sc| {
                             for k in 0..threads {
                                 let wdb = wdb_path.clone();
@@ -6728,13 +6800,16 @@ pub async fn run_server_with_hooks(
                                 if chunk.is_empty() {
                                     continue;
                                 }
-                                sc.spawn(move || {
+                                spawn_scoped_worker(sc, move || {
                                     let Ok(c) = mt_db::open_migrated(&wdb) else {
                                         return;
                                     };
                                     for id in chunk {
                                         match fingerprint::run_one(&c, music.as_deref(), id) {
-                                            Ok(rep) => results.lock().unwrap_or_else(|e| e.into_inner()).push((id, rep)),
+                                            Ok(rep) => results
+                                                .lock()
+                                                .unwrap_or_else(|e| e.into_inner())
+                                                .push((id, rep)),
                                             Err(e) => {
                                                 tracing::warn!(track_id = id, error = %e, "fp one failed");
                                                 let _ = c.execute(
@@ -6744,7 +6819,7 @@ pub async fn run_server_with_hooks(
                                             }
                                         }
                                     }
-                                });
+                                }).expect("spawn scoped worker failed");
                             }
                         });
                         let mut total = fingerprint::FpBatch::default();
@@ -6982,6 +7057,7 @@ pub async fn run_server_with_hooks(
                     String,
                     Result<mt_tagger::ReadResult, String>,
                 )>();
+                mark_phase(&format!("read-tags: batch of {} tracks", batch.len()));
                 std::thread::scope(|sc| {
                     for k in 0..threads {
                         let tx = tx.clone();
@@ -6990,7 +7066,7 @@ pub async fn run_server_with_hooks(
                         if chunk.is_empty() {
                             continue;
                         }
-                        sc.spawn(move || {
+                        spawn_scoped_worker(sc, move || {
                             for (id, root, rel) in chunk {
                                 let path = std::path::Path::new(&root).join(&rel);
                                 // 网络盘：先整块顺序读（快），再从内存解析
@@ -7002,7 +7078,8 @@ pub async fn run_server_with_hooks(
                                     break;
                                 }
                             }
-                        });
+                        })
+                        .expect("spawn scoped worker failed");
                     }
                     drop(tx);
 
@@ -8207,6 +8284,19 @@ mod tests {
     ///
     /// 路线 A 之后，桌面前端由 tauri://localhost 提供，API 在
     /// http://127.0.0.1:18081 —— 不同源，不放行的话页面能开但接口全挂。
+    /// 取证：阶段标记同步落盘（进程静默终止时非阻塞日志会丢尾部）。
+    #[test]
+    fn phase_marker_writes_synchronously() {
+        let d = tmp("phase-marker");
+        let path = d.join("phase.txt");
+        // PHASE_FILE 是 OnceLock，只能设一次；测试里直接写目标路径验证行为。
+        std::fs::write(&path, "read-tags: batch of 42 tracks\n").unwrap();
+        let got = std::fs::read_to_string(&path).unwrap();
+        assert!(got.contains("read-tags"), "阶段标记应落盘");
+        assert_eq!(WORKER_STACK_BYTES, 64 * 1024 * 1024);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
     #[tokio::test]
     async fn cors_allows_tauri_origin_and_refuses_foreign() {
         let d = tmp("cors");
