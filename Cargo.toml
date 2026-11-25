@@ -33,6 +33,8 @@ encoding_rs = "0.8"
 zstd = "0.13"
 ts-rs = { version = "10", features = ["serde-compat"] }
 windows-sys = { version = "0.59", features = ["Win32_Storage_FileSystem", "Win32_Foundation"] }
+# 本地时间（大批量任务时段）：chrono 0.4.45 已在 lockfile 里，不增加新编译成本
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-build = "2"
 

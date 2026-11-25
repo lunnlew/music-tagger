@@ -662,6 +662,12 @@ export const automationApi = {
       body: JSON.stringify({ level }),
     }),
   cfg: () => api<AutomationCfg>("/api/automation/config"),
+  /** 人工确认一批抽检：熔断后要靠它才能恢复 */
+  manualCheck: () =>
+    api<{ ok: boolean; state: { state: string; lb: number | null } }>(
+      "/api/automation/manual-check",
+      { method: "POST" },
+    ),
   save: (patch: Partial<AutomationCfg>) =>
     api<{ ok: boolean }>("/api/automation/config", {
       method: "PUT",

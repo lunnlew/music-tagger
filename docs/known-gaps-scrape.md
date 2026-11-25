@@ -35,7 +35,7 @@
 5. **复核队列文档与实现是两回事**：`review_item` 表存在但 `review::add` 生产路径从不调用 → `/api/review` 永远返回空；实际的「复核」是 `scrape_proposal` 队列，按 `score DESC` 排，不是文档写的 expected_loss。
 6. **决策审计未实现**：文档的 `tag_version.decision_json`（policy_version / signals / top2_margin / sampled）全库零匹配；实际记的是 `op_log` 与 `tag_field_source`。
 7. **文档与实现的打分公式严重不一致**：`docs/04-matching.md` §7.3 的七项加权公式（含时长、专辑、轨号、年份、源信任度）在代码里只有标题(0.6/0.35)+艺术家(0.35/0.15)；`MatchCand` 连 duration 字段都没有；文档 §7.4 的五条消歧规则全部未实现。
-8. ~~**指标页是硬编码**~~ — **已修**：「当前状态」现在显示真实熔断状态（正常/观察期/已熔断）与真实抽检数，并新增「抽检待办」列表（可判对错）。该页**其余**控件（置信度、多信号一致、抽检比例、复核上限、自动熔断开关、恢复需确认、监听目录、任务时段、单批上限）仍然只写 localStorage，从不发后端——**未修**。
+8. ~~**指标页是硬编码**~~ — **已修**：「当前状态」显示真实熔断状态与真实抽检数，并新增「抽检待办」。该页 9 个控件全部接到 `/api/config`（后端真的会用）：最低置信度→`policy.min_confidence`、抽检比例→`audit.sample_every`、复核队列上限→`review.queue_max`、自动熔断→`circuit.enabled`、恢复需手动确认→`circuit.manual_required`、监听目录→`watch.enabled`、任务时段→`batch.quiet_hours`、单批上限→`batch.max_tracks`。**「要求多信号一致」被撤掉**：写盘路径拿不到逐项信号，这个开关无法实现——留着只会让人以为它生效。
 9. **每首重开数据库连接**：worker 每处理一首就 `mt_db::open_migrated`，连接 churn。
 10. **吞吐被 MB 的 1 rps 卡死**：MB 限流是进程级锁，8 个分片线程共用，等于单线程。
 

@@ -29,6 +29,7 @@ mod policy;
 mod qqsource;
 mod review;
 mod scanim;
+mod schedule;
 mod sources;
 mod textsource;
 mod trash;
@@ -1518,7 +1519,7 @@ async fn api_scrape_apply_all(State(st): State<AppState>) -> Response {
     if st.read_only {
         return api_err(StatusCode::FORBIDDEN, 3, "当前为只读模式，拒绝写入");
     }
-    let total: i64 = {
+    let pending: i64 = {
         let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
         conn.query_row(
             "SELECT count(*) FROM scrape_proposal WHERE status = 'pending'",
@@ -1527,10 +1528,25 @@ async fn api_scrape_apply_all(State(st): State<AppState>) -> Response {
         )
         .unwrap_or(0)
     };
-    if total == 0 {
+    if pending == 0 {
         return Json(serde_json::json!({ "ok": true, "queued": 0, "note": "没有待处理建议" }))
             .into_response();
     }
+    // 单批上限（自动化设置里可调）：一次别写太多，剩下的下次再来。
+    // 以前没有上限——点一次「全部接受」会一口气写掉整库的建议。
+    let cap = config::cached_i64("batch.max_tracks")
+        .filter(|n| *n > 0)
+        .unwrap_or(500)
+        .min(100_000);
+    let total = pending.min(cap);
+    let note = if total < pending {
+        Some(format!(
+            "本批只处理 {total} 首（还有 {n} 首，下次继续）",
+            n = pending - total
+        ))
+    } else {
+        None
+    };
 
     let db = st.db.clone();
     let data_dir = st.data_dir.clone();
@@ -1733,7 +1749,14 @@ async fn api_scrape_apply_all(State(st): State<AppState>) -> Response {
         }
     });
 
-    Json(serde_json::json!({ "ok": true, "queued": total, "job": "scrape-apply" })).into_response()
+    Json(serde_json::json!({
+        "ok": true,
+        "queued": total,
+        "job": "scrape-apply",
+        "pending_total": pending,
+        "note": note,
+    }))
+    .into_response()
 }
 
 /// 待确认的刮削建议列表（后台 worker 产出的 scrape.prop.<id>）
@@ -1754,7 +1777,12 @@ async fn api_scrape_proposals(
     Query(q): Query<ProposalsQuery>,
 ) -> Response {
     let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
-    let limit = q.limit.unwrap_or(100).clamp(1, 500);
+    // 复核队列上限（自动化设置里可调）：超过就不再往界面上堆
+    let queue_max = config::cached_i64("review.queue_max")
+        .filter(|n| *n > 0)
+        .unwrap_or(200)
+        .min(500);
+    let limit = q.limit.unwrap_or(100).clamp(1, 500).min(queue_max);
     let offset = q.offset.unwrap_or(0).max(0);
     // 「待确认」= pending 且确实带着建议（payload 可能是坏 JSON，用 CASE 兜住）
     let count_sql = "SELECT count(*) FROM scrape_proposal sp
@@ -6987,6 +7015,15 @@ pub async fn run_server_with_assets(
                     if !scrape_enabled() {
                         std::thread::sleep(std::time::Duration::from_secs(60));
                         continue;
+                    }
+                    // 大批量任务时段：窗口外不跑（设置 → 自动化 → 大批量任务时段）。
+                    // 以前这个开关只写 localStorage，后端完全不知道。
+                    {
+                        let win = config::cached("batch.quiet_hours").unwrap_or_default();
+                        if !schedule::in_window(&win, schedule::local_minutes_now()) {
+                            std::thread::sleep(std::time::Duration::from_secs(60));
+                            continue;
+                        }
                     }
                     // MusicBrainz 熔断期间整批暂停：每首单独退避会让吞吐掉到个位数
                     if let Some(secs) = musicbrainz::busy_remaining() {

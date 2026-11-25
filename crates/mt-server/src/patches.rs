@@ -213,6 +213,17 @@ fn field_is_empty(field: &mt_core::Field, tags: &mt_core::TagSet) -> bool {
     }
 }
 
+/// 自动写入的**总门槛**：分级阈值之外再加一道。
+///
+/// 以前只有分级里的固定阈值，把 L3 调松就等于放宽了所有级别。
+/// 现在可以在设置里单独调这条底线（policy.min_confidence，默认 0.90）。
+pub fn confidence_floor() -> f32 {
+    crate::config::cached("policy.min_confidence")
+        .and_then(|v| v.trim().parse::<f32>().ok())
+        .filter(|v| (0.0..=1.0).contains(v))
+        .unwrap_or(0.90)
+}
+
 /// 逐字段的精度判定：只保留允许写的字段。
 ///
 /// 返回 (保留的变更, 被跳过的字段+原因)。
@@ -226,7 +237,14 @@ fn filter_by_policy(
     // 熔断期间不允许任何自动写入：这里以前硬编码 Auto，
     // 于是「熔断即降级」这条规则永远不会生效（状态机再准也白搭）
     let circuit = crate::automation::circuit_state(conn);
-    filter_by_policy_with_circuit(changes, current, confidence, level, circuit)
+    filter_by_policy_with_circuit(
+        changes,
+        current,
+        confidence,
+        level,
+        circuit,
+        confidence_floor(),
+    )
 }
 
 /// 逐字段精度判定的纯逻辑（熔断状态由调用方给，方便单测）。
@@ -236,12 +254,19 @@ fn filter_by_policy_with_circuit(
     confidence: Option<f32>,
     level: crate::policy::Level,
     circuit: mt_core::CircuitState,
+    floor: f32,
 ) -> (Vec<FieldChange>, Vec<(FieldChange, String)>) {
     let conf = confidence.unwrap_or(0.0);
+    // 总门槛由调用方传入（不许低于它，不是把分数抬到门槛——抬高等于放行低分）
     let mut kept = Vec::with_capacity(changes.len());
     let mut skipped = Vec::new();
     for ch in changes {
         let empty = field_is_empty(&ch.field, current);
+        // 总门槛先判：低于它直接转建议（与分级无关）
+        if conf < floor {
+            skipped.push((ch, format!("policy:below_floor:{floor:.2}")));
+            continue;
+        }
         let action = crate::policy::decide(&crate::policy::PolicyInput {
             level,
             confidence: conf,
@@ -1051,6 +1076,47 @@ mod write_guard_tests {
         );
     }
 
+    /// 总门槛：置信度低于它就一律不自动写（哪怕级别是 L3）。
+    ///
+    /// 方向很重要：门槛是「不许低于」，**不是**把分数抬到门槛——
+    /// 抬高等于把低分放行（实现时踩过这个坑）。
+    #[test]
+    fn confidence_floor_blocks_low_scores() {
+        let tags = mt_core::TagSet::default();
+        let changes = vec![FieldChange {
+            field: mt_core::Field::Title,
+            from: None,
+            to: Some("T".into()),
+        }];
+        // 0.92 分：低于总门槛 0.95 → 不写
+        let (kept, skipped) = filter_by_policy_with_circuit(
+            changes.clone(),
+            &tags,
+            Some(0.92),
+            crate::policy::Level::L3,
+            mt_core::CircuitState::Auto,
+            0.95,
+        );
+        assert!(kept.is_empty(), "低于总门槛不该写");
+        assert!(
+            skipped[0].1.starts_with("policy:below_floor"),
+            "理由要说清是总门槛：{}",
+            skipped[0].1
+        );
+        // 0.97 分：过门槛 → 照常写
+        let (kept2, _) = filter_by_policy_with_circuit(
+            changes,
+            &tags,
+            Some(0.97),
+            crate::policy::Level::L3,
+            mt_core::CircuitState::Auto,
+            0.95,
+        );
+        assert_eq!(kept2.len(), 1);
+        // 默认门槛是 0.90
+        assert_eq!(confidence_floor(), 0.90);
+    }
+
     /// 熔断期间**任何**自动写入都必须降级为建议。
     ///
     /// 以前 filter_by_policy 里把 circuit 硬编码成 Auto，
@@ -1140,6 +1206,7 @@ mod write_guard_tests {
             Some(0.99),
             crate::policy::Level::L1,
             mt_core::CircuitState::Auto,
+            0.0,
         );
         assert!(kept.is_empty(), "L1 不许覆盖已有值");
         assert_eq!(skipped.len(), 1);
@@ -1161,6 +1228,7 @@ mod write_guard_tests {
             Some(0.99),
             crate::policy::Level::L1,
             mt_core::CircuitState::Auto,
+            0.0,
         );
         assert_eq!(kept.len(), 1, "空字段应可写");
         assert!(skipped.is_empty());
@@ -1182,6 +1250,7 @@ mod write_guard_tests {
             Some(0.5),
             crate::policy::Level::L1,
             mt_core::CircuitState::Auto,
+            0.0,
         );
         assert!(kept.is_empty());
         assert_eq!(skipped.len(), 1);

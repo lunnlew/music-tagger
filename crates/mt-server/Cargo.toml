@@ -20,6 +20,7 @@ clap.workspace = true
 uuid.workspace = true
 tower.workspace = true
 rusqlite.workspace = true
+chrono.workspace = true
 mt-core = { path = "../mt-core", version = "0.2.2" }
 mt-tagger = { path = "../mt-tagger", version = "0.2.2" }
 mt-scan = { path = "../mt-scan", version = "0.2.2" }

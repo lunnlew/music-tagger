@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { SettingsShell } from "../../components/SettingsShell";
 import { t, useLang } from "../../i18n";
-import { auditApi, automationApi } from "../../api/client";
+import { auditApi, automationApi, configApi } from "../../api/client";
 
 /** 自动化设置（对照 design/settings-automation.html）。 */
 export function SettingsAutomationPage() {
@@ -14,17 +14,21 @@ export function SettingsAutomationPage() {
   const autoScan = cfg.data?.auto_scan ?? false;
   const intervalMin = cfg.data?.auto_scan_interval_min ?? 30;
   const lastScan = cfg.data?.auto_scan_last ?? 0;
-  const pref = (k: string, d: string) => localStorage.getItem(k) ?? d;
-  const [lb, setLb] = useState(() => Number(pref("mt.lb", "0.99")));
-  const [twoSignals, setTwoSignals] = useState(() => pref("mt.two_signals", "1") === "1");
-  const [sample, setSample] = useState(() => Number(pref("mt.sample_pct", "1")));
-  const [queueMax, setQueueMax] = useState(() => Number(pref("mt.queue_max", "200")));
-  const [fuse, setFuse] = useState(() => pref("mt.fuse", "1") === "1");
-  const [manual, setManual] = useState(() => pref("mt.manual_resume", "1") === "1");
-  const [watch, setWatch] = useState(() => pref("mt.watch", "1") === "1");
-  const [win, setWin] = useState(() => pref("mt.window", "02:00-06:00"));
-  const [batch, setBatch] = useState(() => pref("mt.batch", "500"));
-  const save = (k: string, v: string) => localStorage.setItem(k, v);
+  // 这些控件以前只写 localStorage —— 后端完全不知道，用户设了等于没设。
+  // 现在全部接到 /api/config：读现值、改立即生效。
+  const cfgAll = useQuery({ queryKey: ["config-all"], queryFn: configApi.list, retry: 1 });
+  const val = (k: string, d: string) => cfgAll.data?.items.find((i) => i.key === k)?.value ?? d;
+  const on = (k: string, d: boolean) => val(k, d ? "1" : "0") !== "0";
+  const [cfgMsg, setCfgMsg] = useState<string | null>(null);
+  const setCfg = async (k: string, v: string) => {
+    try {
+      await configApi.set(k, v);
+      setCfgMsg(null);
+    } catch {
+      setCfgMsg(t("保存失败：后端不可达", lang));
+    }
+    void cfgAll.refetch();
+  };
   // 抽检待办：自动写入每 N 条抽一条，用户判「对/错」→ 精度统计 → 熔断
   const audit = useQuery({
     queryKey: ["audit-pending"],
@@ -102,20 +106,48 @@ export function SettingsAutomationPage() {
         <p className="desc">{t("低于阈值的进复核队列，不会被写入。")}</p>
         <div className="row">
           <span className="label">{t("最低置信度", lang)}</span>
-          <div className="ctl slider"><input type="range" min={90} max={100} value={Math.round(lb * 100)} onChange={(e) => { const v = Number(e.target.value) / 100; setLb(v); save("mt.lb", String(v)); }} /><span className="num">{lb.toFixed(2)}</span></div>
+          <div className="ctl slider">
+            <input
+              type="range"
+              min={70}
+              max={100}
+              value={Math.round(Number(val("policy.min_confidence", "0.9")) * 100)}
+              onChange={(e) => void setCfg("policy.min_confidence", String(Number(e.target.value) / 100))}
+            />
+            <span className="num">{Number(val("policy.min_confidence", "0.9")).toFixed(2)}</span>
+          </div>
         </div>
         <div className="row">
-          <span className="label">{t("要求多信号一致", lang)}{t("标题 / 时长 / 轨号至少两项", lang)}</span>
-          <div className="ctl"><button className={`switch${twoSignals ? " on" : ""}`} style={{ border: 0, background: "none" }} aria-label="多信号一致" onClick={() => { const v = !twoSignals; setTwoSignals(v); save("mt.two_signals", v ? "1" : "0"); }} /></div>
+          <span className="label">{t("抽检比例", lang)}{t("每 N 次自动写入抽 1 条", lang)}</span>
+          <div className="ctl slider">
+            <input
+              type="range"
+              min={1}
+              max={100}
+              value={Number(val("audit.sample_every", "20"))}
+              onChange={(e) => void setCfg("audit.sample_every", String(Number(e.target.value)))}
+            />
+            <span className="num">{val("audit.sample_every", "20")}</span>
+          </div>
         </div>
         <div className="row">
-          <span className="label">{t("抽检比例", lang)}</span>
-          <div className="ctl slider"><input type="range" min={0} max={5} value={sample} onChange={(e) => { const v = Number(e.target.value); setSample(v); save("mt.sample_pct", String(v)); }} /><span className="num">{sample}%</span></div>
+          <span className="label">{t("复核队列上限", lang)}</span>
+          <div className="ctl slider">
+            <input
+              type="range"
+              min={50}
+              max={500}
+              value={Number(val("review.queue_max", "200"))}
+              onChange={(e) => void setCfg("review.queue_max", String(Number(e.target.value)))}
+            />
+            <span className="num">{val("review.queue_max", "200")}</span>
+          </div>
         </div>
-        <div className="row">
-          <span className="label">{t("每日复核队列上限", lang)}</span>
-          <div className="ctl slider"><input type="range" min={50} max={500} value={queueMax} onChange={(e) => { const v = Number(e.target.value); setQueueMax(v); save("mt.queue_max", String(v)); }} /><span className="num">{queueMax}</span></div>
-        </div>
+        {cfgMsg && (
+          <div className="side-note" style={{ padding: "0 0 6px" }}>
+            {cfgMsg}
+          </div>
+        )}
       </div>
 
       <div className="form-section">
@@ -123,13 +155,55 @@ export function SettingsAutomationPage() {
         <p className="desc">{t("抽检精度跌破阈值时，自动降回 L1 并通知你。")}</p>
         <div className="row">
           <span className="label">{t("自动熔断", lang)}</span>
-          <div className="ctl"><button className={`switch${fuse ? " on" : ""}`} style={{ border: 0, background: "none" }} aria-label={t("自动熔断")} onClick={() => { const v = !fuse; setFuse(v); save("mt.fuse", v ? "1" : "0"); }} /></div>
-          <span className="val">{t("连续 2 批 &lt; 99%")}</span>
+          <div className="ctl">
+            <button
+              className={"switch" + (on("circuit.enabled", true) ? " on" : "")}
+              style={{ border: 0, background: "none" }}
+              aria-label={t("自动熔断", lang)}
+              onClick={() => void setCfg("circuit.enabled", on("circuit.enabled", true) ? "0" : "1")}
+            />
+          </div>
+          <span className="val">{t("抽检精度跌破阈值就暂停自动写入", lang)}</span>
         </div>
         <div className="row">
           <span className="label">{t("恢复需手动确认", lang)}</span>
-          <div className="ctl"><button className={`switch${manual ? " on" : ""}`} style={{ border: 0, background: "none" }} aria-label={t("恢复需手动确认")} onClick={() => { const v = !manual; setManual(v); save("mt.manual_resume", v ? "1" : "0"); }} /></div>
-          <span className="val">{t("避免抖动")}</span>
+          <div className="ctl">
+            <button
+              className={"switch" + (on("circuit.manual_required", true) ? " on" : "")}
+              style={{ border: 0, background: "none" }}
+              aria-label={t("恢复需手动确认", lang)}
+              onClick={() =>
+                void setCfg(
+                  "circuit.manual_required",
+                  on("circuit.manual_required", true) ? "0" : "1",
+                )
+              }
+            />
+          </div>
+          <span className="val">{t("避免抖动", lang)}</span>
+        </div>
+        <div className="row">
+          <span className="label">{t("确认一批抽检", lang)}</span>
+          <div className="ctl">
+            <button
+              className="btn btn-ghost"
+              disabled={judging !== null}
+              onClick={() => {
+                setJudging(-1);
+                void automationApi
+                  .manualCheck()
+                  .then(() => {
+                    void st.refetch();
+                    void audit.refetch();
+                  })
+                  .catch(() => setAuditMsg(t("确认失败：后端不可达", lang)))
+                  .finally(() => setJudging(null));
+              }}
+            >
+              {t("确认恢复资格", lang)}
+            </button>
+          </div>
+          <span className="val">{t("熔断后要靠它才能恢复", lang)}</span>
         </div>
         <div className="row">
           <span className="label">{t("当前状态")}</span>
@@ -200,23 +274,43 @@ export function SettingsAutomationPage() {
         <h2>{t("运行时", lang)}</h2>
         <div className="row">
           <span className="label">{t("监听目录", lang)}{t("新文件自动入库", lang)}</span>
-          <div className="ctl"><button className={`switch${watch ? " on" : ""}`} style={{ border: 0, background: "none" }} aria-label={t("监听目录")} onClick={() => { const v = !watch; setWatch(v); save("mt.watch", v ? "1" : "0"); }} /></div>
-          <span className="val">{watch ? t("监听中（后台任务接入后自动入库）") : "已关闭"}</span>
+          <div className="ctl">
+            <button
+              className={"switch" + (on("watch.enabled", false) ? " on" : "")}
+              style={{ border: 0, background: "none" }}
+              aria-label={t("监听目录", lang)}
+              onClick={() => void setCfg("watch.enabled", on("watch.enabled", false) ? "0" : "1")}
+            />
+          </div>
+          <span className="val">{on("watch.enabled", false) ? t("监听中", lang) : t("已关闭", lang)}</span>
         </div>
         <div className="row">
           <span className="label">{t("大批量任务时段", lang)}</span>
-          <div className="ctl"><span className="seg">
-            <button className={win === "all" ? "on" : ""} onClick={() => { setWin("all"); save("mt.window", "all"); }}>{t("全天")}</button>
-            <button className={win === "02:00-06:00" ? "on" : ""} onClick={() => { setWin("02:00-06:00"); save("mt.window", "02:00-06:00"); }}>02:00–06:00</button>
-          </span></div>
+          <div className="ctl">
+            <input
+              className="input"
+              style={{ width: 140 }}
+              placeholder="02:00-06:00"
+              value={val("batch.quiet_hours", "")}
+              onChange={(e) => void setCfg("batch.quiet_hours", e.target.value)}
+            />
+          </div>
+          <span className="val">{t("窗口外不跑批量任务（留空=不限）", lang)}</span>
         </div>
         <div className="row">
           <span className="label">{t("单批上限", lang)}</span>
-          <div className="ctl"><span className="seg">
-            {["200", "500", "1000"].map((n) => (
-              <button key={n} className={batch === n ? "on" : ""} onClick={() => { setBatch(n); save("mt.batch", n); }}>{n}</button>
-            ))}
-          </span></div>
+          <div className="ctl slider">
+            <input
+              type="range"
+              min={50}
+              max={2000}
+              step={50}
+              value={Number(val("batch.max_tracks", "500"))}
+              onChange={(e) => void setCfg("batch.max_tracks", String(Number(e.target.value)))}
+            />
+            <span className="num">{val("batch.max_tracks", "500")}</span>
+          </div>
+          <span className="val">{t("一次「全部接受」最多写多少首", lang)}</span>
         </div>
       </div>
       <div className="form-section">

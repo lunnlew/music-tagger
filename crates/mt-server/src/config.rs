@@ -133,6 +133,63 @@ pub const SPECS: &[Spec] = &[
         apply: Apply::Immediate,
     },
     Spec {
+        key: "policy.min_confidence",
+        env: "MT_POLICY_MIN_CONFIDENCE",
+        // 自动写入的**总门槛**：分级阈值之外再加一道，
+        // 免得把 L3 调松之后低分也能自动写。
+        default: "0.90",
+        kind: Kind::Text,
+        label: "自动写入最低置信度",
+        group: "自动化",
+        apply: Apply::Immediate,
+    },
+    Spec {
+        key: "circuit.enabled",
+        env: "MT_CIRCUIT_ENABLED",
+        default: "1",
+        kind: Kind::Bool,
+        label: "自动熔断",
+        group: "自动化",
+        apply: Apply::Immediate,
+    },
+    Spec {
+        key: "circuit.manual_required",
+        env: "MT_CIRCUIT_MANUAL_REQUIRED",
+        default: "1",
+        kind: Kind::Bool,
+        label: "恢复需手动确认",
+        group: "自动化",
+        apply: Apply::Immediate,
+    },
+    Spec {
+        key: "review.queue_max",
+        env: "MT_REVIEW_QUEUE_MAX",
+        default: "200",
+        kind: Kind::Int,
+        label: "复核队列上限",
+        group: "自动化",
+        apply: Apply::Immediate,
+    },
+    Spec {
+        key: "batch.quiet_hours",
+        env: "MT_BATCH_QUIET_HOURS",
+        // 大批量任务只在窗口内跑；留空 = 不限制。格式 "02:00-06:00"。
+        default: "",
+        kind: Kind::Text,
+        label: "大批量任务时段（留空=不限）",
+        group: "自动化",
+        apply: Apply::Immediate,
+    },
+    Spec {
+        key: "batch.max_tracks",
+        env: "MT_BATCH_MAX_TRACKS",
+        default: "500",
+        kind: Kind::Int,
+        label: "单批上限（首）",
+        group: "自动化",
+        apply: Apply::Immediate,
+    },
+    Spec {
         key: "audit.sample_every",
         env: "MT_AUDIT_SAMPLE_EVERY",
         // 每 N 次自动写入抽 1 条让人核对。抽检是熔断的输入，

@@ -131,7 +131,20 @@ pub fn state_after(conn: &Connection) -> rusqlite::Result<AutomationSnapshot> {
         _ => CircuitState::Auto,
     };
     let cfg = BreakCfg::default();
-    let next = next_state(cur, correct, samples, &cfg, manual as u32);
+    // 「自动熔断」关掉 → 永远不熔断（用户明确选择承担风险）
+    let breaker_on = crate::config::cached_bool("circuit.enabled");
+    // 「恢复需手动确认」关掉 → 直接放行恢复，不需要人工批次数
+    let manual_required = crate::config::cached_bool("circuit.manual_required");
+    let manual_eff = if manual_required {
+        manual as u32
+    } else {
+        u32::MAX
+    };
+    let next = if breaker_on {
+        next_state(cur, correct, samples, &cfg, manual_eff)
+    } else {
+        CircuitState::Auto
+    };
 
     let name = match next {
         CircuitState::Auto => "Auto",
