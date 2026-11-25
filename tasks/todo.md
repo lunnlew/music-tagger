@@ -579,7 +579,7 @@
   - 文件：`crates/mt-server/src/lib.rs`、`web/src/features/library/GapsPage.tsx`
 - [x] T81 auto-watch · 服务端文件监听（接上已有 PollWatcher）
 
-- [ ] T86 自动更新真正可用（updater 插件）+ 插件 API 恢复
+- [x] T86 自动更新真正可用（updater 插件）+ 插件 API 恢复 —— 插件 API 部分已完成（2026-11-25 路线 A）
   - **问题（2026-11-25 记录）**：桌面端前端由内嵌服务提供（`http://127.0.0.1:18081`），
     origin 不是 Tauri 协议 → **插件 API 全部不可用**（更新检查、同实例通知等）
   - 窗口按钮已先绕过去（同源 HTTP `POST /__app/window/{action}`，已实机验证），
