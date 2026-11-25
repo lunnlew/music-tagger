@@ -29,6 +29,7 @@ mod patches;
 mod policy;
 mod qqsource;
 mod review;
+mod routes;
 mod scanim;
 mod schedule;
 mod sources;
@@ -49,6 +50,13 @@ use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{get, post};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
+
+// T97：config/proxy/sources 的 handlers 已搬到 routes/config.rs，
+// 路由注册处引用的函数名不变，从这里 re-import。
+use crate::routes::config::{
+    api_config_get, api_config_put, api_proxy_get, api_proxy_put, api_source_providers,
+    api_sources_get, api_sources_put,
+};
 
 pub use auth::{Auth, AuthError};
 pub use automation::{
@@ -4411,11 +4419,6 @@ async fn api_revert_track(
     }
 }
 
-#[derive(Debug, Deserialize)]
-struct SourcesPutReq {
-    sources: Vec<sources::SourceInfo>,
-}
-
 async fn api_me(State(st): State<AppState>) -> Response {
     Json(serde_json::json!({
         "ok": true,
@@ -4423,171 +4426,6 @@ async fn api_me(State(st): State<AppState>) -> Response {
         "data_dir": st.data_dir.to_string_lossy(),
     }))
     .into_response()
-}
-
-/// 构造统一源注册表（M1）。
-///
-/// 这里只登记「元数据类」源；封面/指纹源在描述符层已定义，
-/// 但它们的检索入口与元数据源不同，下一片再接。
-fn build_source_registry(conn: &rusqlite::Connection) -> mt_sources::provider::SourceRegistry {
-    use mt_sources::provider::{DiscogsSource, ITunesSource, MusicBrainzSource, SourceRegistry};
-    let mut reg = SourceRegistry::new();
-    reg.register(Box::new(MusicBrainzSource::with_factory(|| {
-        Box::new(mt_sources::UreqClient::for_source("coverart"))
-    })));
-    reg.register(Box::new(ITunesSource::with_factory(|| {
-        Box::new(mt_sources::UreqClient::default())
-    })));
-    let dg_token = discogssource::load(conn).token;
-    let dg_token = if dg_token.trim().is_empty() {
-        None
-    } else {
-        Some(dg_token)
-    };
-    reg.register(Box::new(
-        DiscogsSource::with_factory(|| Box::new(mt_sources::UreqClient::default()))
-            .with_token(dg_token),
-    ));
-    reg
-}
-
-/// 统一源清单：描述符 + 是否可用 + 不可用原因 + 健康状态。
-#[derive(Debug, Serialize)]
-struct SourceProviderView {
-    id: String,
-    name: String,
-    kind: String,
-    requires_key: bool,
-    rate_per_sec: f64,
-    homepage: String,
-    enabled: bool,
-    unavailable_reason: Option<String>,
-}
-
-async fn api_source_providers(State(st): State<AppState>) -> Response {
-    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
-    let reg = build_source_registry(&conn);
-    let items: Vec<SourceProviderView> = reg
-        .descriptors()
-        .into_iter()
-        .map(|d| SourceProviderView {
-            id: d.id.to_string(),
-            name: d.name.to_string(),
-            kind: format!("{:?}", d.kind),
-            requires_key: d.requires_key,
-            rate_per_sec: d.rate_per_sec,
-            homepage: d.homepage.to_string(),
-            enabled: true,
-            unavailable_reason: None,
-        })
-        .collect();
-    Json(serde_json::json!({ "ok": true, "items": items })).into_response()
-}
-
-/// 每源代理配置（界面优先于环境变量）。
-async fn api_proxy_get(State(st): State<AppState>) -> Response {
-    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
-    let items: Vec<serde_json::Value> = config::PROXY_SOURCES
-        .iter()
-        .map(|(id, name)| {
-            serde_json::json!({
-                "id": id,
-                "name": name,
-                "proxy": config::proxy_of(&conn, id),
-            })
-        })
-        .collect();
-    Json(serde_json::json!({ "items": items })).into_response()
-}
-
-#[derive(Debug, serde::Deserialize)]
-struct ProxyPutReq {
-    id: String,
-    /// null / 空串 = 清除，回落环境变量
-    #[serde(default)]
-    proxy: Option<String>,
-}
-
-async fn api_proxy_put(State(st): State<AppState>, Json(req): Json<ProxyPutReq>) -> Response {
-    if !config::PROXY_SOURCES.iter().any(|(id, _)| *id == req.id) {
-        return api_err(
-            StatusCode::BAD_REQUEST,
-            2,
-            format!("未知数据源: {}", req.id),
-        );
-    }
-    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
-    match config::save_proxy(&conn, &req.id, req.proxy.as_deref()) {
-        Ok(()) => {
-            config::apply_proxy(&conn);
-            tracing::info!(target: "mt_server::config", source = %req.id,
-                proxy = ?req.proxy, "proxy: 已更新");
-            Json(serde_json::json!({ "ok": true, "proxy": config::proxy_of(&conn, &req.id) }))
-                .into_response()
-        }
-        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
-    }
-}
-
-/// 全部配置项现值（含来源 ui/env/default）。
-async fn api_config_get(State(st): State<AppState>) -> Response {
-    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
-    Json(serde_json::json!({ "items": config::snapshot(&conn) })).into_response()
-}
-
-#[derive(Debug, serde::Deserialize)]
-struct ConfigPutReq {
-    key: String,
-    /// null / 空串 = 清除界面值，回落环境变量或默认
-    #[serde(default)]
-    value: Option<String>,
-}
-
-async fn api_config_put(State(st): State<AppState>, Json(req): Json<ConfigPutReq>) -> Response {
-    if config::find(&req.key).is_none() {
-        return api_err(
-            StatusCode::BAD_REQUEST,
-            2,
-            format!("未知配置项: {}", req.key),
-        );
-    }
-    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
-    match config::save(&conn, &req.key, req.value.as_deref()) {
-        Ok(()) => {
-            // 立刻刷新运行期缓存：非"需重启"的项下一次判断就生效
-            config::reload(&conn);
-            // 前面已校验过 key 存在，这里不再 unwrap：拿不到说明保存与查询不一致
-            let Some(spec) = config::find(&req.key) else {
-                return api_err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    1,
-                    format!("配置项保存后无法读取: {}", req.key),
-                );
-            };
-            let (v, from) = config::effective(&conn, spec);
-            tracing::info!(target: "mt_server::config", key = %req.key, value = %v, from,
-                apply = spec.apply.as_str(), "config: 已更新");
-            Json(serde_json::json!({ "ok": true, "value": v, "from": from,
-                "apply": spec.apply.as_str(),
-                "apply_label": spec.apply.label_zh(),
-                "restart_required": spec.apply == config::Apply::Restart }))
-            .into_response()
-        }
-        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
-    }
-}
-
-async fn api_sources_get(State(st): State<AppState>) -> Response {
-    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
-    Json(sources::load(&conn)).into_response()
-}
-
-async fn api_sources_put(State(st): State<AppState>, Json(req): Json<SourcesPutReq>) -> Response {
-    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
-    match sources::save(&conn, &req.sources) {
-        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
-        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
-    }
 }
 
 #[derive(Debug, Deserialize)]
