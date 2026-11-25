@@ -1,4 +1,8 @@
 export const EN: Record<string, string> = {
+  "回退自 V-{v}": "Reverted from V-{v}",
+  "批量动作": "Batch action",
+  "按文件名补全": "Filled from filename",
+  "刮削写入": "Scrape write-back",
   "曲库缺口": "Library gaps",
   "缺专辑": "Missing album",
   "缺专辑艺术家": "Missing album artist",

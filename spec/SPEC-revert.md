@@ -17,7 +17,7 @@ Status: approved by directive · 2026-11-24
 
 - 包含：
   - **修回退失败**（2026-11-24 实测发现的三处，见下「实测发现」）
-  - 回退在审计里可区分（现在 commit reason 一律是 `api-patch`，回退与普通编辑不可分）
+  - 回退在审计里可区分 —— **已完成（2026-11-25）**，见下「审计可区分」
   - 界面：字段来源追溯（`repo::blame`）——「这个标题是谁写的、什么时候」
   - 版本列表可翻到更早（接口现在 `LIMIT 100`，但库里已有 500+ 版本时用户够不着更早的）
 - 不包含：
@@ -97,3 +97,42 @@ m-server（API + 审计）、m-web（界面）、m-api（DTO）。
 
 - 置信度从哪取？`scrape_proposal` payload 里带置信度，回退时不需要——回退用历史快照的完整
   `TagSet`，无需置信度。
+
+## 审计可区分（2026-11-25）
+
+之前**所有**写入在审计里长得一样：`commit_log.reason` 硬编码 `"api-patch"`，
+`decision_json` 只有级别/置信度/来源。用户回退一版之后，历史里看不出那条是回退来的。
+
+### 做法
+
+`patches::apply_patch_with_origin(conn, data_dir, music_dir, req, origin)`：
+多一个 `origin: Option<&str>`，落到两个地方——
+
+| 落到哪 | 内容 |
+|---|---|
+| `commit_log.reason` | `origin`，不传则沿用 `api-patch`（老行为不变） |
+| `tag_version.decision_json.origin` | 同值，随版本一起可查 |
+
+`apply_patch` 保留原签名、内部转调（`origin = None`），所以**20 处既有调用与测试一个字没改**。
+
+### 五个来源
+
+| origin | 谁写的 |
+|---|---|
+| `None` | 界面上手工改（历史里没有来源徽标） |
+| `revert:<版本 id>` | 回退 |
+| `batch` | 批量文本动作 |
+| `name-to-tag` | 按文件名补空字段 |
+| `scrape` | 刮削写回 |
+
+界面（`/history`）在「人工写入 / 自动写入 Lx」徽标旁多一个来源徽标，
+回退显示成「回退自 V-42」。
+
+### 验证
+
+- 单测 2 条：`origin_is_recorded_for_revert`（reason 与 decision 都带 `revert:42`）、
+  `manual_edit_keeps_default_reason`（不传 origin 时 reason 仍是 `api-patch`、decision.origin 为 null）
+- 端到端 4 项：回退后 `decision.origin = revert:6`、历史页显示「回退自 V-6」；
+  批量动作 → `batch`；文件名补全 → `name-to-tag`；实际观察到的序列 `["name-to-tag", null, "batch", "revert:6"]`
+
+## 判定规则

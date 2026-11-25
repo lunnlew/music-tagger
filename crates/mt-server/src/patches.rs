@@ -1870,3 +1870,161 @@ mod field_lock_tests {
         let _ = std::fs::remove_dir_all(&e.dir);
     }
 }
+
+#[cfg(test)]
+mod origin_audit_tests {
+    use super::*;
+    use mt_api::{ConfirmSourceDto, FieldChangeDto, PatchRequest};
+
+    /// 与其它测试模块同款的 wav 生成（各模块独立一份，文件里既有约定）。
+    fn silence_wav(path: &Path) {
+        use std::io::Write;
+        let samples: u32 = 400;
+        let data_len = samples * 2;
+        let mut b = Vec::new();
+        b.extend_from_slice(b"RIFF");
+        b.extend_from_slice(&(36 + data_len).to_le_bytes());
+        b.extend_from_slice(b"WAVEfmt ");
+        b.extend_from_slice(&16u32.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&8000u32.to_le_bytes());
+        b.extend_from_slice(&(8000u32 * 2).to_le_bytes());
+        b.extend_from_slice(&2u16.to_le_bytes());
+        b.extend_from_slice(&16u16.to_le_bytes());
+        b.extend_from_slice(b"data");
+        b.extend_from_slice(&data_len.to_le_bytes());
+        b.extend(std::iter::repeat_n(0u8, data_len as usize));
+        let mut f = std::fs::File::create(path).unwrap();
+        f.write_all(&b).unwrap();
+    }
+
+    struct Env {
+        dir: std::path::PathBuf,
+        conn: Connection,
+    }
+
+    fn env(name: &str) -> Env {
+        let dir = std::env::current_dir()
+            .unwrap()
+            .join("target/tmp-test")
+            .join(format!("mt-origin-{name}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("root")).unwrap();
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        silence_wav(&dir.join("root/a.wav"));
+        let conn = mt_db::open_migrated(dir.join("data/t.db")).unwrap();
+        conn.execute(
+            "INSERT INTO library (name, base_dir) VALUES ('主库', ?1)",
+            params![dir.join("root").to_string_lossy()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO library_root (library_id, path) VALUES (1, ?1)",
+            params![dir.join("root").to_string_lossy()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO track (library_id, path_key, rel_path) VALUES (1, 'a.wav', 'a.wav')",
+            [],
+        )
+        .unwrap();
+        Env { dir, conn }
+    }
+
+    /// 回退必须在审计里能认出来。
+    ///
+    /// 之前所有写入的 commit reason 都是硬编码 "api-patch"，decision 里也只有
+    /// 级别/置信度/来源——用户回退一版之后，历史里看不出那条是回退来的。
+    /// 这是「库治理与安全」能力地图里记的最后一个缺口。
+    #[test]
+    fn origin_is_recorded_for_revert() {
+        let e = env("revert");
+        let req = PatchRequest {
+            track_id: 1,
+            changes: vec![FieldChangeDto {
+                field: "title".into(),
+                from: None,
+                to: Some("回退后的标题".into()),
+            }],
+            source: ConfirmSourceDto::User,
+            request_id: Some("origin-revert".into()),
+            confidence: None,
+        };
+        let r = apply_patch_with_origin(
+            &e.conn,
+            &e.dir.join("data"),
+            Some(&e.dir.join("root")),
+            &req,
+            Some("revert:42"),
+        )
+        .unwrap();
+        assert_eq!(r.outcome, "written", "写入应成功");
+
+        let reason: String = e
+            .conn
+            .query_row(
+                "SELECT reason FROM commit_log ORDER BY id DESC LIMIT 1",
+                [],
+                |x| x.get(0),
+            )
+            .unwrap();
+        assert_eq!(reason, "revert:42", "commit reason 应记下回退来源");
+
+        let raw: String = e
+            .conn
+            .query_row(
+                "SELECT decision_json FROM tag_version ORDER BY id DESC LIMIT 1",
+                [],
+                |x| x.get(0),
+            )
+            .unwrap();
+        let d: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(d["origin"], "revert:42", "决策审计应带 origin");
+    }
+
+    /// 不传 origin（界面手工改）保持老行为：别把普通编辑也标成回退。
+    #[test]
+    fn manual_edit_keeps_default_reason() {
+        let e = env("manual");
+        let req = PatchRequest {
+            track_id: 1,
+            changes: vec![FieldChangeDto {
+                field: "artist".into(),
+                from: None,
+                to: Some("手工改的艺术家".into()),
+            }],
+            source: ConfirmSourceDto::User,
+            request_id: Some("origin-manual".into()),
+            confidence: None,
+        };
+        apply_patch(
+            &e.conn,
+            &e.dir.join("data"),
+            Some(&e.dir.join("root")),
+            &req,
+        )
+        .unwrap();
+
+        let reason: String = e
+            .conn
+            .query_row(
+                "SELECT reason FROM commit_log ORDER BY id DESC LIMIT 1",
+                [],
+                |x| x.get(0),
+            )
+            .unwrap();
+        assert_eq!(reason, "api-patch", "手工编辑沿用原 reason");
+
+        let raw: String = e
+            .conn
+            .query_row(
+                "SELECT decision_json FROM tag_version ORDER BY id DESC LIMIT 1",
+                [],
+                |x| x.get(0),
+            )
+            .unwrap();
+        let d: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert!(d["origin"].is_null(), "手工编辑的 origin 应为 null");
+    }
+}

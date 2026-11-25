@@ -15,7 +15,7 @@
 |---|---|---|
 | 业务锁 | `lock` 表 + `locks::*` + `/api/locks` | `patches::apply_patch` 零次查锁；前端零调用 |
 | 分级自动化 L0–L3 | `policy::decide`（含 `locked → Blocked`） | 只在自己的单测里被调用；`automation_level` 写入前从不读 |
-| 版本回退 | API + 界面**都已存在**，但**回退一直失败**（三处真 bug：`TagSet` 旧快照反序列化失败、`extras` 污染补丁、`lyrics` 漏回退） | 已修（见 `SPEC-revert.md`）；剩余：审计里回退与普通编辑不可区分 |
+| 版本回退 | API + 界面**都已存在**，但**回退一直失败**（三处真 bug：`TagSet` 旧快照反序列化失败、`extras` 污染补丁、`lyrics` 漏回退） | 已修（见 `SPEC-revert.md`）；审计区分也已完成（2026-11-25）：回退记为 `origin=revert:<版本>`，与手工编辑/批量/文件名补全/刮削可分 |
 | 文件监听 | `watch.rs::PollWatcher` | 只有 `mod watch;`，无路由、无后台线程 |
 
 **共性**：用户以为「设了就有保护」，实际没有。这是**数据丢失类**问题，优先级高于任何新功能。

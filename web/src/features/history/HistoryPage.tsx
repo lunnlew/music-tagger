@@ -30,6 +30,22 @@ function val(v: unknown) {
 }
 
 /** 历史版本（对照 design/history.html）：?track=:id 时走真实版本链。 */
+/** 写入来源徽标：让「回退」「批量」「按文件名」在历史里能一眼分开。 */
+function originLabel(
+  origin: string | null | undefined,
+  lang: ReturnType<typeof useLang>,
+): { text: string; tone: string } | null {
+  if (!origin) return null;
+  if (origin.startsWith("revert:")) {
+    const ver = origin.slice("revert:".length);
+    return { text: t("回退自 V-{v}", { v: ver }, lang), tone: "wait" };
+  }
+  if (origin === "batch") return { text: t("批量动作", lang), tone: "ok" };
+  if (origin === "name-to-tag") return { text: t("按文件名补全", lang), tone: "ok" };
+  if (origin === "scrape") return { text: t("刮削写入", lang), tone: "ok" };
+  return { text: origin, tone: "none" };
+}
+
 export function HistoryPage() {
   const lang = useLang();
   const [sp] = useSearchParams();
@@ -132,6 +148,12 @@ export function HistoryPage() {
                               ? t("人工写入", lang)
                               : t("自动写入 {lv}", { lv: v.decision.level_label ?? "" })}
                           </span>
+                          {(() => {
+                            const o = originLabel(v.decision.origin, lang);
+                            return o ? (
+                              <span className={"badge " + o.tone}>{o.text}</span>
+                            ) : null;
+                          })()}
                           {v.decision.confidence != null && (
                             <span className="tl-reason">
                               {t("置信度 {c}", {

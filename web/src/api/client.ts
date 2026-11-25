@@ -100,6 +100,8 @@ export interface DecisionDto {
   requested_level?: number | null;
   confidence?: number | null;
   source?: string;
+  /** 谁发起的这次写入：null = 界面上手工改；revert:42 / batch / name-to-tag / scrape */
+  origin?: string | null;
   fields?: number;
   changes?: { field: string; from?: string | null; to?: string | null }[];
   sampled?: boolean;
