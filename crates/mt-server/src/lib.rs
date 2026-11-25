@@ -6271,16 +6271,41 @@ pub fn router_with_assets(
     dist: Option<std::path::PathBuf>,
     assets: Option<AssetProvider>,
 ) -> Router {
+    router_with_hooks(state, dist, assets, None)
+}
+
+/// 宿主提供的窗口控制：动作名（minimize/maximize/close）-> 是否成功。
+///
+/// 为什么走 HTTP 而不是 Tauri IPC：桌面端的前端由内嵌服务提供
+/// （http://127.0.0.1:18081），不是 Tauri 自己的协议，
+/// 那边的 IPC 请求会被 ACL 按来源拒掉 —— 标题栏的缩小/放大/关闭就点了没反应。
+/// 同源请求没有这个问题。
+pub type WindowControl = std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// 同 `router_with_assets`，但允许宿主接管窗口操作。
+pub fn router_with_hooks(
+    state: AppState,
+    dist: Option<std::path::PathBuf>,
+    assets: Option<AssetProvider>,
+    window: Option<WindowControl>,
+) -> Router {
     let dist = dist.map(|d| d.to_path_buf());
     let have_dir = dist
         .as_ref()
         .map(|d| d.join("index.html").exists())
         .unwrap_or(false);
+    let app = router(state);
+    // 窗口控制端点跟静态资源无关：先注册，再决定要不要挂静态 fallback
+    let app = match window {
+        Some(ctl) => app
+            .route("/__app/window/{action}", post(api_window_control))
+            .layer(axum::Extension(ctl)),
+        None => app,
+    };
     if assets.is_none() && !have_dir {
         // 没有任何静态资源：保持原行为（直接 404）
-        return router(state);
+        return app;
     }
-    let app = router(state);
     app.fallback_service(tower::service_fn(move |req: Request| {
         let dist = dist.clone();
         let assets = assets.clone();
@@ -6348,6 +6373,23 @@ pub fn router_with_static(state: AppState, dist: impl AsRef<Path>) -> Router {
     router_with_assets(state, Some(dist.as_ref().to_path_buf()), None)
 }
 
+/// 窗口控制端点：POST /__app/window/{minimize|maximize|close}
+async fn api_window_control(
+    axum::Extension(ctl): axum::Extension<WindowControl>,
+    axum::extract::Path(action): axum::extract::Path<String>,
+) -> Response {
+    match action.as_str() {
+        "minimize" | "maximize" | "close" => {
+            if ctl(&action) {
+                Json(serde_json::json!({ "ok": true })).into_response()
+            } else {
+                api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, "窗口操作失败")
+            }
+        }
+        _ => api_err(StatusCode::BAD_REQUEST, 1, "未知动作"),
+    }
+}
+
 async fn serve_index(dist: &Path) -> Response {
     match tokio::fs::read(dist.join("index.html")).await {
         Ok(bytes) => (
@@ -6413,6 +6455,19 @@ pub async fn run_server_with_assets(
     read_only: bool,
     dist: PathBuf,
     assets: Option<AssetProvider>,
+) -> anyhow::Result<()> {
+    run_server_with_hooks(addr, data_dir, music_dir, read_only, dist, assets, None).await
+}
+
+/// 同 `run_server_with_assets`，并允许宿主接管窗口操作（桌面端标题栏用）。
+pub async fn run_server_with_hooks(
+    addr: SocketAddr,
+    data_dir: PathBuf,
+    music_dir: Option<PathBuf>,
+    read_only: bool,
+    dist: PathBuf,
+    assets: Option<AssetProvider>,
+    window: Option<WindowControl>,
 ) -> anyhow::Result<()> {
     let __t0 = std::time::Instant::now();
     tracing::info!(elapsed_ms = 0u64, "启动计时: run_server 开始");
@@ -7316,7 +7371,7 @@ pub async fn run_server_with_assets(
         elapsed_ms = __t0.elapsed().as_millis() as u64,
         "启动计时: 后台线程已启动"
     );
-    let app = router_with_assets(state, Some(dist), assets);
+    let app = router_with_hooks(state, Some(dist), assets, window);
     tracing::info!(
         elapsed_ms = __t0.elapsed().as_millis() as u64,
         "启动计时: router 构建完成，准备 bind"
@@ -8101,6 +8156,59 @@ mod tests {
         let ct = res.headers().get("content-type").unwrap().to_str().unwrap();
         assert!(ct.contains("javascript"), "{ct}");
 
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// 窗口控制端点：宿主给的回调要被调用（桌面端标题栏用）。
+    ///
+    /// 真实事故：桌面端前端由内嵌服务提供，Tauri IPC 对这个来源不可用，
+    /// 标题栏的缩小/放大/关闭点了毫无反应。改走同源 HTTP。
+    #[tokio::test]
+    async fn window_control_endpoint_calls_host_hook() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let hits: Arc<AtomicUsize> = Arc::new(AtomicUsize::new(0));
+        let hits2 = hits.clone();
+        let ctl: WindowControl = Arc::new(move |action: &str| {
+            if action == "minimize" {
+                hits2.fetch_add(1, Ordering::SeqCst);
+                true
+            } else {
+                false
+            }
+        });
+
+        let d = tmp("window-control");
+        let app = router_with_hooks(
+            state(&d, Auth::new(None, None, false)),
+            None,
+            None,
+            Some(ctl),
+        );
+
+        let res = app
+            .clone()
+            .oneshot(
+                HttpRequest::post("/__app/window/minimize")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(hits.load(Ordering::SeqCst), 1, "宿主回调应被调用一次");
+
+        // 未知动作要被拒
+        let res = app
+            .oneshot(
+                HttpRequest::post("/__app/window/explode")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
         let _ = std::fs::remove_dir_all(d);
     }
 

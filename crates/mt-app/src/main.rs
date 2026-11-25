@@ -30,6 +30,25 @@ fn win_maximize(app: tauri::AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+/// IPC 连通性自检用（MT_CHECK_IPC=1）：前端调用它，落一个文件。
+///
+/// 落地而不是只返回字符串：前端可能自己覆盖 document.title，
+/// 外部没法区分「没调通」和「被覆盖」。
+#[tauri::command]
+fn app_ping() -> String {
+    let path = std::env::temp_dir().join("mt-ipc-ping.txt");
+    let _ = std::fs::write(&path, format!("pong {}", std::process::id()));
+    "pong".to_string()
+}
+
+/// IPC 自检用：把前端看到的信息落盘（外部读不到 webview 控制台）。
+#[tauri::command]
+fn app_note(msg: String) -> String {
+    let path = std::env::temp_dir().join("mt-ipc-ping.txt");
+    let _ = std::fs::write(&path, msg);
+    "ok".to_string()
+}
+
 #[tauri::command]
 fn win_close(app: tauri::AppHandle) -> tauri::Result<()> {
     if let Some(w) = app.get_webview_window("main") {
@@ -82,6 +101,16 @@ fn main() {
     // 窗口比 setup() 先创建，第一次请求可能早于资源解析器就绪 -> 这里等一下。
     let resolver_slot: Arc<std::sync::OnceLock<mt_server::AssetProvider>> =
         Arc::new(std::sync::OnceLock::new());
+    // 窗口操作也走宿主回调：前端是内嵌服务提供的页面，Tauri IPC 对它不可用
+    let window_slot: Arc<std::sync::OnceLock<mt_server::WindowControl>> =
+        Arc::new(std::sync::OnceLock::new());
+    let window_slot_for_server = window_slot.clone();
+    let window_ctl: mt_server::WindowControl = Arc::new(move |action: &str| {
+        let Some(ctl) = window_slot_for_server.get() else {
+            return false;
+        };
+        ctl(action)
+    });
     let slot_for_server = resolver_slot.clone();
     let assets: mt_server::AssetProvider = Arc::new(move |rel: &str| {
         let mut waited_ms = 0u32;
@@ -107,13 +136,14 @@ fn main() {
             let data = data_dir();
             let data_for_msg = data.clone();
             let dist = dist_dir();
-            if let Err(e) = rt.block_on(mt_server::run_server_with_assets(
+            if let Err(e) = rt.block_on(mt_server::run_server_with_hooks(
                 addr,
                 data,
                 None,
                 false,
                 dist,
                 Some(assets),
+                Some(window_ctl),
             )) {
                 eprintln!("embedded mt-server failed: {e}");
                 // 兜底：把失败原因直接显示在窗口里。
@@ -164,9 +194,32 @@ fn main() {
             win_maximize,
             win_close,
             updater::check_update,
-            updater::install_update
+            updater::install_update,
+            app_ping,
+            app_note
         ])
         .setup(move |app| {
+            let handle_for_window = app.handle().clone();
+            // 把窗口操作接到内嵌服务：前端 POST /__app/window/{action}
+            let wctl = Arc::new(move |action: &str| -> bool {
+                let Some(w) = handle_for_window.get_webview_window("main") else {
+                    return false;
+                };
+                match action {
+                    "minimize" => w.minimize().is_ok(),
+                    "maximize" => {
+                        if w.is_maximized().unwrap_or(false) {
+                            w.unmaximize().is_ok()
+                        } else {
+                            w.maximize().is_ok()
+                        }
+                    }
+                    "close" => w.close().is_ok(),
+                    _ => false,
+                }
+            });
+            let _ = window_slot.set(wctl);
+
             // 把「二进制内嵌前端」的解析器交给内嵌服务（窗口比 setup 先创建，
             // 所以第一次请求可能稍晚一点到，服务端那边会等）
             let handle = app.handle().clone();
@@ -179,6 +232,54 @@ fn main() {
                     .or_else(|| resolver.get(format!("/{rel}")))
                     .map(|asset| asset.bytes().to_vec())
             }));
+
+            // IPC 自检：前端调用 app_ping，把结果写进窗口标题，便于外部确认
+            // 「窗口按钮点了没反应」到底是 IPC 没通还是命令本身的问题。
+            if std::env::var("MT_CHECK_IPC").is_ok() {
+                // setup() 里窗口刚建好，页面还没加载完 —— 这时候 eval 会被丢掉。
+                // 所以另起一个线程，等页面加载完再执行。
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    for attempt in 0..40 {
+                        std::thread::sleep(std::time::Duration::from_millis(500));
+                        let windows = handle.webview_windows();
+                        if attempt == 0 {
+                            eprintln!(
+                                "[ipc-probe] 窗口 label: {:?}",
+                                windows.keys().collect::<Vec<_>>()
+                            );
+                        }
+                        let Some(w) = windows.values().next() else {
+                            continue;
+                        };
+                        let js = r#"(function(){
+                        try { document.title = 'EVAL_RAN'; } catch(e) {}
+                        try {
+                            if (!window.__TAURI_INTERNALS__) {
+                                document.title = 'NO_INTERNALS';
+                                return;
+                            }
+                            document.title = 'INVOKING';
+                            window.__TAURI_INTERNALS__.invoke('app_note', { msg: 'IPC_OK' })
+                                .then(function(){ document.title = 'IPC_DONE'; })
+                                .catch(function(e){ document.title = 'IPC_ERR:' + e; });
+                        } catch(e) {
+                            document.title = 'THROW:' + e;
+                        }
+                    })()"#;
+                        // 不管 eval 成功与否都继续重试：页面没加载完时 eval 会
+                        // 「成功但什么也没做」，只试一次等于没试。
+                        if attempt % 6 == 0 {
+                            match w.eval(js) {
+                                Ok(()) => eprintln!("[ipc-probe] eval ok (attempt {attempt})"),
+                                Err(e) => eprintln!("[ipc-probe] eval 失败: {e}"),
+                            }
+                        } else {
+                            let _ = w.eval(js);
+                        }
+                    }
+                });
+            }
 
             // MT_NO_TRAY=1 跳过托盘（无 Explorer 会话下托盘创建会 Access denied）
             if std::env::var_os("MT_NO_TRAY").is_none()
