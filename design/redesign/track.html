@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="dsh-design" content="desktop windows" />
+<title>单曲 · 音橱</title>
+<link rel="stylesheet" href="tokens.css" />
+<link rel="stylesheet" href="app.css" />
+<style>
+  /* 单曲编辑 = 全应用唯一的「专业密集」页：
+     左字段面板 / 中三列对照 / 右操作台。参考 darktable 的信息密度。 */
+  .app { display: grid; grid-template-rows: var(--topbar-h) minmax(0, 1fr) var(--statusbar-h); grid-template-columns: 280px minmax(0, 1fr) 340px; height: 100vh; overflow: hidden; }
+  .fields { background: var(--surface); border-right: 1px solid var(--line); overflow-y: auto; }
+  .fgroup { padding: var(--s3) var(--s4) var(--s1); font-size: var(--f-xs); color: var(--muted); font-weight: 600; letter-spacing: .04em; }
+  .frow { display: grid; grid-template-columns: 84px minmax(0,1fr) 18px; align-items: center; gap: var(--s2); padding: 5px var(--s4); font-size: var(--f-sm); }
+  .frow:hover { background: var(--hover); }
+  .frow .fk { color: var(--muted); font-size: var(--f-xs); }
+  .frow .fv { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .frow .fv.empty { color: var(--placeholder); font-style: italic; }
+  .frow .mark { font-size: var(--f-2xs); color: var(--primary); }
+  .main { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; background: var(--surface); }
+  .head { padding: var(--s4) var(--s5); border-bottom: 1px solid var(--line); }
+  .head h1 { font-size: var(--f-xl); font-weight: 700; letter-spacing: -0.01em; }
+  .head .path { font-size: var(--f-xs); color: var(--muted); margin-top: 4px; font-family: var(--font-num); }
+  .cmpwrap { overflow-y: auto; padding: var(--s4) var(--s5); }
+  .cmpsection { margin-bottom: var(--s5); }
+  .cmpsection > .t { font-size: var(--f-xs); color: var(--muted); font-weight: 600; margin-bottom: var(--s2); letter-spacing: .04em; }
+  .cmprow { display: grid; grid-template-columns: 110px minmax(0, 1fr) 1fr; gap: var(--s3); align-items: baseline; padding: var(--s2) 0; border-bottom: 1px solid var(--line); font-size: var(--f-sm); }
+  .cmprow .k { color: var(--muted); font-size: var(--f-xs); }
+  .side { background: var(--surface); border-left: 1px solid var(--line); overflow-y: auto; }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="logo"><svg class="icon" viewBox="0 0 24 24"><path d="M9 18V6l10-2v12M9 18a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm10-2a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z"/></svg></div>
+    <div class="libpick"><span class="dot"></span><span>NAS 音乐库</span><span class="num muted">70,735</span><svg class="icon" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></div>
+    <div class="search" style="margin-left:var(--s2)"><svg class="icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><span>搜索曲目或功能</span><span class="spacer"></span><span class="num" style="font-size:11px">Ctrl K</span></div>
+    <span class="spacer"></span>
+    <button class="icon-btn" title="通知"><svg class="icon" viewBox="0 0 24 24"><path d="M18 8a6 6 0 1 0-12 0c0 6-2 7-2 7h16s-2-1-2-7M13.7 21a2 2 0 0 1-3.4 0"/></svg></button>
+    <button class="icon-btn" title="设置"><svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1A1.7 1.7 0 0 0 9 19.4a1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg></button>
+  </header>
+
+  <!-- 左：字段面板（darktable 式，左侧每项带来源标记） -->
+  <aside class="fields">
+    <div class="fgroup">基本</div>
+    <div class="frow"><span class="fk">标题</span><span class="fv">七里香</span><span class="mark">●</span></div>
+    <div class="frow"><span class="fk">艺术家</span><span class="fv">周杰伦</span><span class="mark">●</span></div>
+    <div class="frow"><span class="fk">专辑艺术家</span><span class="fv">周杰伦</span><span class="mark">●</span></div>
+    <div class="frow"><span class="fk">专辑</span><span class="fv">七里香</span><span class="mark">●</span></div>
+    <div class="frow"><span class="fk">年份</span><span class="fv num">2004</span><span class="mark">●</span></div>
+    <div class="frow"><span class="fk">音轨号</span><span class="fv num">1 / 12</span><span class="mark">●</span></div>
+    <div class="frow"><span class="fk">碟片号</span><span class="fv num">1 / 1</span><span class="mark">●</span></div>
+    <div class="fgroup">流派与描述</div>
+    <div class="frow"><span class="fk">流派</span><span class="fv">流行</span><span class="mark">●</span></div>
+    <div class="frow"><span class="fk">年份细分</span><span class="fv empty">未设置</span><span class="mark"></span></div>
+    <div class="frow"><span class="fk">语言</span><span class="fv empty">未设置</span><span class="mark"></span></div>
+    <div class="frow"><span class="fk">简介</span><span class="fv empty">未设置</span><span class="mark"></span></div>
+    <div class="fgroup">标识</div>
+    <div class="frow"><span class="fk">ISRC</span><span class="fv empty">未设置</span><span class="mark"></span></div>
+    <div class="frow"><span class="fk">厂牌</span><span class="fv">Sony Music</span><span class="mark">●</span></div>
+    <div class="frow"><span class="fk">MusicBrainz</span><span class="fv mono">a74b1b7e-…</span><span class="mark">●</span></div>
+    <div class="fgroup">文件</div>
+    <div class="frow"><span class="fk">格式</span><span class="fv num">MP3 · 320 kbps</span><span class="mark"></span></div>
+    <div class="frow"><span class="fk">时长</span><span class="fv num">5:04</span><span class="mark"></span></div>
+    <div class="frow"><span class="fk">大小</span><span class="fv num">9.4 MB</span><span class="mark"></span></div>
+    <div class="frow"><span class="fk">封面</span><span class="fv">已嵌入</span><span class="mark"></span></div>
+    <div class="frow"><span class="fk">歌词</span><span class="fv empty">未设置</span><span class="mark"></span></div>
+  </aside>
+
+  <!-- 中：三列对照（Picard 式） -->
+  <main class="main">
+    <div class="head">
+      <h1>七里香 <span class="pill pill-done">已匹配</span></h1>
+      <div class="path">\\192.168.3.10\usbshare1\backup-20261121\music\周杰伦\七里香\01-七里香.mp3</div>
+    </div>
+    <div class="cmpwrap">
+      <div class="cmpsection">
+        <div class="t">当前值 vs 建议值</div>
+        <div class="cmp-head"><span>字段</span><span>当前值</span><span>建议值</span></div>
+        <div class="cmprow"><span class="k">标题</span><span class="orig">—</span><span class="prop">七里香</span></div>
+        <div class="cmprow"><span class="k">艺术家</span><span class="orig">—</span><span class="prop">周杰伦</span></div>
+        <div class="cmprow"><span class="k">专辑</span><span class="orig">—</span><span class="prop">七里香</span></div>
+        <div class="cmprow"><span class="k">专辑艺术家</span><span class="orig">—</span><span class="prop">周杰伦</span></div>
+        <div class="cmprow"><span class="k">年份</span><span class="orig">—</span><span class="prop num">2004</span></div>
+        <div class="cmprow"><span class="k">音轨号</span><span class="orig">—</span><span class="prop num">1</span></div>
+        <div class="cmprow"><span class="k">流派</span><span class="orig">—</span><span class="prop">流行</span></div>
+        <div class="cmprow"><span class="k">厂牌</span><span class="orig">—</span><span class="prop">Sony Music</span></div>
+        <div class="cmprow"><span class="k">MusicBrainz</span><span class="orig">—</span><span class="prop mono">a74b1b7e-4c31-4f2a-9d3e-6a1c2b8e4f70</span></div>
+      </div>
+      <div class="cmpsection">
+        <div class="t">来源</div>
+        <div class="cmprow"><span class="k">来源</span><span></span><span class="prop">MusicBrainz <span class="src">AcoustID 指纹匹配</span></span></div>
+        <div class="cmprow"><span class="k">置信度</span><span></span><span class="prop"><span class="pill pill-ok num">98%</span></span></div>
+        <div class="cmprow"><span class="k">识别时间</span><span></span><span class="prop num">2026-11-25 21:52</span></div>
+      </div>
+    </div>
+  </main>
+
+  <!-- 右：操作台 -->
+  <aside class="side">
+    <div class="drawer-body" style="padding:var(--s4)">
+      <div class="tabs-inline" style="margin:0 calc(var(--s4) * -1);padding:0 var(--s4)">
+        <span class="ti on">操作</span>
+        <span class="ti">来源</span>
+        <span class="ti">文件</span>
+      </div>
+    </div>
+    <div style="padding:0 var(--s4) var(--s4);display:flex;flex-direction:column;gap:var(--s2)">
+      <button class="btn">接受全部建议值</button>
+      <button class="btn">只接受高置信度字段</button>
+      <button class="btn">重新匹配</button>
+      <button class="btn">手动编辑字段</button>
+      <div style="height:1px;background:var(--line);margin:var(--s2) 0"></div>
+      <button class="btn">查看历史版本</button>
+      <button class="btn">锁定这首（不再自动匹配）</button>
+      <div style="height:1px;background:var(--line);margin:var(--s2) 0"></div>
+      <button class="btn btn-danger">写入文件</button>
+      <p class="muted" style="font-size:var(--f-xs);line-height:1.5">写入前会先备份，可一键还原。目前改动只在数据库里。</p>
+    </div>
+  </aside>
+
+  <footer class="statusbar" style="gap:var(--s2);font-size:var(--f-xs)">
+    <a href="library.html">← 曲库</a>
+    <span class="spacer"></span>
+    <span>第 <span class="num">16</span> / <span class="num">70,735</span> 首</span>
+    <button class="btn btn-ghost" style="height:24px;font-size:var(--f-xs);padding:0 var(--s2)">下一首</button>
+  </footer>
+</div>
+</body>
+</html>

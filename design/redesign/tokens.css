@@ -16,6 +16,7 @@
   --hover-strong: rgba(15, 23, 42, 0.08);
   --text: #0F172A;
   --muted: #55657D;
+  --muted-strong: #4A5A70;   /* 白底上 6.2:1，用于需要强调的次要文字 */
   --placeholder: #5A6875;   /* 配 #F0F4F9 达 4.6:1（原 #8494A8 只有 2.8:1） */
   --line: #E2E8F0;
   --line-strong: #CBD5E1;

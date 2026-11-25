@@ -8,7 +8,7 @@
 <link rel="stylesheet" href="base.css" />
 <style>
   /* 方向 A：Mp3tag 式密集三栏 —— 左导航 / 中表格 / 右详情，操作在表格上方工具条 */
-  .app { grid-template-rows: var(--topbar-h) 1fr var(--statusbar-h); grid-template-columns: var(--nav-w) 1fr var(--panel-w); }
+  .app { grid-template-rows: var(--topbar-h) minmax(0, 1fr) var(--statusbar-h); grid-template-columns: var(--nav-w) minmax(0, 1fr) var(--panel-w); }
   .topbar { grid-column: 1 / -1; display: flex; align-items: center; gap: var(--s2); padding: 0 var(--s3); background: var(--surface); border-bottom: 1px solid var(--line); }
   .logo { width: 24px; height: 24px; border-radius: var(--r-sm); background: var(--primary); display: grid; place-items: center; color: #fff; }
   .libpick { display: flex; align-items: center; gap: var(--s2); height: 32px; padding: 0 var(--s2) 0 var(--s3); border: 1px solid var(--line-strong); border-radius: var(--r-md); background: var(--surface); font-size: var(--f-sm); }
@@ -22,7 +22,7 @@
   .nav-sep { height: 1px; background: var(--line); margin: var(--s2) var(--s1); }
   .nav-foot { margin-top: auto; }
 
-  .main { display: grid; grid-template-rows: auto var(--toolbar-h) 1fr; min-width: 0; }
+  .main { display: grid; grid-template-rows: auto var(--toolbar-h) minmax(0, 1fr); min-width: 0; }
   .viewtabs { display: flex; align-items: center; gap: var(--s1); padding: var(--s2) var(--s4) 0; background: var(--surface); border-bottom: 1px solid var(--line); }
   .vtab { height: 32px; padding: 0 var(--s3); display: inline-flex; align-items: center; gap: 6px; font-size: var(--f-sm); color: var(--muted); cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -1px; }
   .vtab.on { color: var(--primary); border-bottom-color: var(--primary); font-weight: 600; }
@@ -42,11 +42,11 @@
   td.file { font-family: var(--font-num); font-size: var(--f-xs); color: var(--muted); }
   td.title { font-weight: 500; }
   .filenm { color: var(--muted); font-family: var(--font-num); font-size: var(--f-xs); }
-  .cell2 { display: grid; grid-template-columns: 68px 1fr; align-items: center; gap: var(--s2); }
+  .cell2 { display: grid; grid-template-columns: 68px minmax(0, 1fr); align-items: center; gap: var(--s2); }
   .cover { width: 28px; height: 28px; border-radius: var(--r-sm); background: var(--surface-3); display: grid; place-items: center; font-size: var(--f-xs); color: var(--muted); font-weight: 600; flex: none; }
   .panel { background: var(--surface); border-left: 1px solid var(--line); overflow-y: auto; overflow-x: hidden; position: relative; z-index: 1; }
   .panel h3 { font-size: var(--f-md); padding: var(--s3) var(--s4) var(--s2); font-weight: 600; }
-  .kv { padding: var(--s2) var(--s4); display: grid; grid-template-columns: 68px 1fr; gap: var(--s2); font-size: var(--f-sm); align-items: baseline; }
+  .kv { padding: var(--s2) var(--s4); display: grid; grid-template-columns: 68px minmax(0, 1fr); gap: var(--s2); font-size: var(--f-sm); align-items: baseline; }
   .kv .k { color: var(--muted); font-size: var(--f-xs); }
   .kv .v { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .src { font-size: var(--f-2xs); color: var(--placeholder); border: 1px solid var(--line-strong); border-radius: var(--r-pill); padding: 0 5px; margin-left: 4px; }

@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="dsh-design" content="desktop windows" />
+<title>曲库 · 音橱</title>
+<link rel="stylesheet" href="tokens.css" />
+<link rel="stylesheet" href="app.css" />
+<style>
+  .app { display: grid; grid-template-rows: var(--topbar-h) minmax(0, 1fr) var(--statusbar-h); grid-template-columns: 240px minmax(0, 1fr); height: 100vh; overflow: hidden; }
+  /* 顶栏 / 底栏要横跨整窗：不加这两行会自动排进第一列（240px），把搜索框和状态栏挤到左栏里 */
+  .topbar, .statusbar { grid-column: 1 / -1; }
+  .main { display: grid; grid-template-rows: auto auto auto minmax(0, 1fr); }
+  .withdrawer { padding-right: 380px; }
+  a.stage { text-decoration: none; color: inherit; }
+  a.stage:hover { text-decoration: none; }
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- 顶栏：6 个元素（logo / 库切换 / 搜索 / 通知 / 设置），无页面下拉（与左栏重复） -->
+  <header class="topbar">
+    <div class="logo"><svg class="icon" viewBox="0 0 24 24"><path d="M9 18V6l10-2v12M9 18a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm10-2a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z"/></svg></div>
+    <div class="libpick"><span class="dot"></span><span>NAS 音乐库</span><span class="num muted">70,735</span><svg class="icon" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></div>
+    <div class="search" style="margin-left:var(--s2)"><svg class="icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><span>搜索曲目或功能</span><span class="spacer"></span><span class="num" style="font-size:11px">Ctrl K</span></div>
+    <span class="spacer"></span>
+    <button class="icon-btn" title="通知"><svg class="icon" viewBox="0 0 24 24"><path d="M18 8a6 6 0 1 0-12 0c0 6-2 7-2 7h16s-2-1-2-7M13.7 21a2 2 0 0 1-3.4 0"/></svg></button>
+    <button class="icon-btn" title="设置"><svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1A1.7 1.7 0 0 0 9 19.4a1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg></button>
+  </header>
+
+  <!-- 左栏：阶段流水线（我在第几步）+ 其他（不是页面导航混排） -->
+  <aside class="rail">
+    <div class="libcard">
+      <div class="nm"><span class="dot"></span>NAS 音乐库</div>
+      <div class="mt num">70,735 首 · 1 个根目录</div>
+    </div>
+    <div class="rail-title">处理流程</div>
+    <div class="stage done"><span class="ico">✓</span><div><div class="nm">扫描入库</div><div class="sub">已完成 · 11-25 21:44</div></div><span class="cnt num">70,735</span></div>
+    <div class="stage now"><span class="ico">2</span><div><div class="nm">匹配识别</div><div class="sub">正在运行 · 已完成 320</div></div><span class="cnt num">70,415</span></div>
+    <a class="stage" href="review.html"><span class="ico">3</span><div><div class="nm">复核确认</div><div class="sub">等待上一阶段</div></div><span class="cnt num">32</span></a>
+    <a class="stage" href="write.html"><span class="ico">4</span><div><div class="nm">写入文件</div><div class="sub">可选 · 默认不写</div></div></a>
+    <div class="rail-title">曲库</div>
+    <div class="nav-item on"><svg class="icon" viewBox="0 0 24 24"><path d="M4 19V6a2 2 0 0 1 2-2h9l5 5v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z"/></svg>全部曲目<span class="cnt num">70,735</span></div>
+    <div class="nav-item"><svg class="icon" viewBox="0 0 24 24"><path d="M3 7h7l2 3h9v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>整理归档</div>
+    <div class="nav-item"><svg class="icon" viewBox="0 0 24 24"><path d="M12 3v10m0 0 4-4m-4 4-4-4M4 17v3h16v-3"/></svg>导入导出</div>
+    <div class="nav-item"><svg class="icon" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7M3 5v5h5"/></svg>历史版本<span class="cnt num">198</span></div>
+    <div class="nav-item"><svg class="icon" viewBox="0 0 24 24"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/></svg>回收区<span class="cnt num">0</span></div>
+    <div class="rail-foot">
+      <div class="nav-item"><svg class="icon" viewBox="0 0 24 24"><path d="M4 5h16M4 12h16M4 19h10"/></svg>任务<span class="cnt num">2</span></div>
+      <div class="nav-item"><svg class="icon" viewBox="0 0 24 24"><path d="M4 5h16v14H4zM8 9h8M8 13h5"/></svg>日志</div>
+    </div>
+  </aside>
+
+  <!-- 中间：列表主体 -->
+  <main class="main withdrawer">
+    <!-- 视图 tabs（Notion 式：这张表的另一种看法，不是独立页面） -->
+    <div class="viewtabs">
+      <div class="tabs" style="flex:1 1 0;min-width:0;width:0;overflow-x:auto;padding-right:var(--s4)">
+        <div class="vtab on">全部<span class="n num">70,735</span></div>
+        <div class="vtab">待补标签<span class="n num">70,415</span></div>
+        <div class="vtab">待复核<span class="n num">32</span></div>
+        <div class="vtab">缺封面</div>
+        <div class="vtab">重复<span class="n num">1,204</span></div>
+        <div class="vtab">最近导入</div>
+      </div>
+    </div>
+
+    <!-- 待办条：唯一主数字 + 唯一主行动 -->
+    <div class="todo">
+      <div class="big num">70,415</div>
+      <div>
+        <div class="txt">首还没有标签</div>
+        <div class="sub" style="white-space:nowrap">已识别 <span class="num">320</span> · 待复核 <span class="num">32</span> · 重复 <span class="num">1,204</span></div>
+      </div>
+      <div class="acts">
+        <button class="btn btn-lg btn-primary">匹配并补标签</button>
+        <button class="btn btn-lg">扫描全部</button>
+        <button class="btn btn-ghost">排序：最近更新<svg class="icon" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
+      </div>
+    </div>
+
+    <!-- 操作行：范围常驻（darktable: "1 image (#8) selected of 20"） -->
+    <div class="ops">
+      <span class="range">对当前视图 <b>70,735</b> 首：</span>
+      <button class="btn">补封面</button>
+      <button class="btn">重新匹配</button>
+      <span class="sel">
+        <span class="range">已选 <b>3</b> 首 / 共 <b>70,735</b></span>
+        <button class="btn">写标签</button>
+        <button class="btn">锁定</button>
+      </span>
+    </div>
+
+    <div class="tablewrap">
+      <table>
+        <thead>
+          <tr>
+            <th style="width:32px"><input type="checkbox" /></th>
+            <th style="width:44px"></th>
+            <th style="width:26%">标题</th>
+            <th style="width:18%">艺术家</th>
+            <th style="width:20%">专辑</th>
+            <th style="width:64px">时长</th>
+            <th style="width:88px">状态</th>
+            <th class="fill">文件名</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr class="sel">
+            <td><input type="checkbox" checked /></td>
+            <td><span class="cover">周</span></td>
+            <td class="fill"><b>七里香</b></td><td>周杰伦</td><td>七里香</td><td class="num">5:04</td>
+            <td><span class="pill pill-done">已匹配</span></td><td class="fill mono">07-周杰伦 - 七里香.mp3</td>
+          </tr>
+          <tr>
+            <td><input type="checkbox" /></td>
+            <td><span class="cover">?</span></td>
+            <td class="fill mono" style="color:var(--text);font-size:var(--f-sm)">006588f595a5e510f4d6a2f5…</td>
+            <td class="muted">—</td><td class="muted">—</td><td class="num">4:29</td>
+            <td><span class="pill pill-pending">待匹配</span></td><td class="fill mono">006588f595a5e510f4d6a2f56b2d48f.mp3</td>
+          </tr>
+          <tr>
+            <td><input type="checkbox" /></td>
+            <td><span class="cover">?</span></td>
+            <td class="fill mono" style="color:var(--text);font-size:var(--f-sm)">0919-球球-0919</td>
+            <td class="muted">—</td><td class="muted">—</td><td class="num">3:34</td>
+            <td><span class="pill pill-pending">待匹配</span></td><td class="fill mono">0919-球球-0919.mp3</td>
+          </tr>
+          <tr>
+            <td><input type="checkbox" /></td>
+            <td><span class="cover">?</span></td>
+            <td class="fill mono" style="color:var(--text);font-size:var(--f-sm)">06.-308号房</td>
+            <td class="muted">—</td><td class="muted">—</td><td class="num">2:27</td>
+            <td><span class="pill pill-pending">待匹配</span></td><td class="fill mono">06.-308号房.mp3</td>
+          </tr>
+          <tr>
+            <td><input type="checkbox" checked /></td>
+            <td><span class="cover">陶</span></td>
+            <td class="fill"><b>普通朋友</b></td><td>陶喆</td><td>I'm OK</td><td class="num">4:18</td>
+            <td><span class="pill pill-ok">已确认</span></td><td class="fill mono">04-陶喆 - 普通朋友.mp3</td>
+          </tr>
+          <tr>
+            <td><input type="checkbox" checked /></td>
+            <td><span class="cover">?</span></td>
+            <td class="fill mono" style="color:var(--text);font-size:var(--f-sm)">1000-子子-1000</td>
+            <td class="muted">—</td><td class="muted">—</td><td class="num">6:15</td>
+            <td><span class="pill pill-pending">待匹配</span></td><td class="fill mono">1000-子子-1000.mp3</td>
+          </tr>
+          <tr>
+            <td><input type="checkbox" /></td>
+            <td><span class="cover">?</span></td>
+            <td class="fill mono" style="color:var(--text);font-size:var(--f-sm)">1756121172431942569</td>
+            <td class="muted">—</td><td class="muted">—</td><td class="num">4:03</td>
+            <td><span class="pill pill-none">未识别</span></td><td class="fill mono">1756121172431942569_video.mp3</td>
+          </tr>
+          <tr>
+            <td><input type="checkbox" /></td>
+            <td><span class="cover">孙</span></td>
+            <td class="fill"><b>晴天</b></td><td>周杰伦</td><td>叶惠美</td><td class="num">4:29</td>
+            <td><span class="pill pill-done">已匹配</span></td><td class="fill mono">03-周杰伦 - 晴天.mp3</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </main>
+
+  <!-- 抽屉：darktable 式「对选中项的操作」分页签 -->
+  <aside class="drawer">
+    <div class="drawer-head">
+      <span class="cover" style="width:32px;height:32px">周</span>
+      <div style="min-width:0">
+        <div style="font-weight:600">七里香</div>
+        <div class="muted" style="font-size:var(--f-xs)">周杰伦 · 七里香 · 2004</div>
+      </div>
+      <span class="spacer"></span>
+      <button class="icon-btn" title="关闭">✕</button>
+    </div>
+    <div class="tabs-inline">
+      <span class="ti on">曲目</span>
+      <span class="ti">来源</span>
+      <span class="ti">文件</span>
+    </div>
+    <div class="drawer-body">
+      <div class="kv"><span class="k">标题</span><span class="v">七里香 <span class="src">MusicBrainz</span></span></div>
+      <div class="kv"><span class="k">艺术家</span><span class="v">周杰伦 <span class="src">MusicBrainz</span></span></div>
+      <div class="kv"><span class="k">专辑</span><span class="v">七里香</span></div>
+      <div class="kv"><span class="k">专辑艺术家</span><span class="v">周杰伦</span></div>
+      <div class="kv"><span class="k">年份</span><span class="v num">2004</span></div>
+      <div class="kv"><span class="k">音轨号</span><span class="v num">1 / 12</span></div>
+      <div class="kv"><span class="k">时长</span><span class="v num">5:04</span></div>
+      <div class="kv"><span class="k">编码</span><span class="v num">MP3 · 320 kbps</span></div>
+      <div class="kv"><span class="k">状态</span><span class="v"><span class="pill pill-done">已匹配</span></span></div>
+      <div class="kv"><span class="k">文件</span><span class="v mono">07-周杰伦 - 七里香.mp3</span></div>
+    </div>
+    <div class="drawer-foot">
+      <button class="btn">重新匹配</button>
+      <button class="btn">编辑标签</button>
+      <button class="btn">查看历史版本</button>
+      <button class="btn btn-danger">写入文件</button>
+      <p class="muted" style="font-size:var(--f-xs);line-height:1.5">写入前会先备份，可一键还原。</p>
+    </div>
+  </aside>
+
+  <!-- 底栏：进度带动作 -->
+  <footer class="statusbar">
+    <span>正在匹配</span><span class="num">320 / 70,415</span>
+    <span class="prog"><i></i></span>
+    <button class="btn btn-ghost" style="height:24px;font-size:var(--f-xs);padding:0 var(--s2)">暂停</button>
+    <span class="spacer"></span>
+    <span class="num">70,735</span> 首曲目
+  </footer>
+</div>
+</body>
+</html>

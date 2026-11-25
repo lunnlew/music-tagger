@@ -9,7 +9,7 @@
 <style>
   /* 方向 B：单栏为主 —— 列表占满整个宽度，详情用右侧抽屉滑出
      参考 Superhuman / Linear：默认只给数据，操作按需展开 */
-  .app { grid-template-rows: var(--topbar-h) 1fr var(--statusbar-h); grid-template-columns: minmax(0, 1fr); }
+  .app { grid-template-rows: var(--topbar-h) minmax(0, 1fr) var(--statusbar-h); grid-template-columns: minmax(0, 1fr); }
   .topbar { display: flex; align-items: center; gap: var(--s2); padding: 0 var(--s4); background: var(--surface); border-bottom: 1px solid var(--line); }
   .logo { width: 24px; height: 24px; border-radius: var(--r-sm); background: var(--primary); display: grid; place-items: center; color: #fff; }
   .libpick { display: flex; align-items: center; gap: var(--s2); height: 32px; padding: 0 var(--s3); border: 1px solid var(--line-strong); border-radius: var(--r-md); font-size: var(--f-sm); }
@@ -49,7 +49,7 @@
   .drawer { position: fixed; top: var(--topbar-h); right: 0; bottom: var(--statusbar-h); width: 380px; z-index: 10; background: var(--surface); border-left: 1px solid var(--line); box-shadow: var(--shadow-2); display: flex; flex-direction: column; }
   .drawer-head { display: flex; align-items: center; gap: var(--s2); padding: var(--s3) var(--s4); border-bottom: 1px solid var(--line); }
   .drawer-body { flex: 1; overflow: auto; padding: var(--s3) var(--s4); }
-  .kv { display: grid; grid-template-columns: 72px 1fr; gap: var(--s2); font-size: var(--f-sm); padding: 5px 0; align-items: baseline; }
+  .kv { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: var(--s2); font-size: var(--f-sm); padding: 5px 0; align-items: baseline; }
   .kv .k { color: var(--muted); font-size: var(--f-xs); }
   .src { font-size: var(--f-2xs); color: var(--placeholder); border: 1px solid var(--line-strong); border-radius: var(--r-pill); padding: 0 5px; margin-left: 4px; }
   .drawer-foot { padding: var(--s3) var(--s4); border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: var(--s2); }

@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="dsh-design" content="desktop windows" />
+<title>任务 · 音橱</title>
+<link rel="stylesheet" href="tokens.css" />
+<link rel="stylesheet" href="app.css" />
+<style>
+  .app { display: grid; grid-template-rows: var(--topbar-h) minmax(0, 1fr) var(--statusbar-h); grid-template-columns: 240px minmax(0, 1fr); height: 100vh; overflow: hidden; }
+  .main { display: grid; grid-template-rows: auto minmax(0, 1fr); }
+  .result { padding: var(--s5) var(--s6); border-bottom: 1px solid var(--line); }
+  .result h1 { font-size: var(--f-xl); font-weight: 700; letter-spacing: -0.01em; display: flex; align-items: center; gap: var(--s3); }
+  .result .lead { font-size: var(--f-md); color: var(--muted); margin-top: var(--s2); }
+  .stats { display: flex; gap: var(--s6); margin-top: var(--s5); }
+  .stat .n { font-size: var(--f-2xl); font-weight: 700; font-family: var(--font-num); font-variant-numeric: tabular-nums; letter-spacing: -0.02em; line-height: 1.1; }
+  .stat .l { font-size: var(--f-sm); color: var(--muted); margin-top: 2px; }
+  .stat.ok .n { color: var(--success); }
+  .stat.fail .n { color: var(--danger); }
+  .stat.wait .n { color: var(--warning); }
+  .stat .n { color: var(--text); }
+  .tasks { display: grid; grid-template-columns: 300px minmax(0, 1fr); min-height: 0; }
+  .tasklist { border-right: 1px solid var(--line); overflow-y: auto; background: var(--surface); }
+  .tasklist .grp { font-size: var(--f-xs); color: var(--muted); font-weight: 600; padding: var(--s3) var(--s4) var(--s1); }
+  .task { padding: var(--s3) var(--s4); border-bottom: 1px solid var(--line); cursor: pointer; }
+  .task:hover { background: var(--hover); }
+  .task.on { background: var(--primary-soft); }
+  .task .nm { font-size: var(--f-sm); font-weight: 600; display: flex; align-items: center; gap: 6px; }
+  .task .mt { font-size: var(--f-xs); color: var(--muted); margin-top: 2px; }
+  .task.on .nm { color: var(--primary); }
+  .detail { overflow-y: auto; background: var(--surface); }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="logo"><svg class="icon" viewBox="0 0 24 24"><path d="M9 18V6l10-2v12M9 18a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm10-2a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z"/></svg></div>
+    <div class="libpick"><span class="dot"></span><span>NAS 音乐库</span><span class="num muted">70,735</span><svg class="icon" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></div>
+    <div class="search" style="margin-left:var(--s2)"><svg class="icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><span>搜索曲目或功能</span><span class="spacer"></span><span class="num" style="font-size:11px">Ctrl K</span></div>
+    <span class="spacer"></span>
+    <button class="icon-btn" title="通知"><svg class="icon" viewBox="0 0 24 24"><path d="M18 8a6 6 0 1 0-12 0c0 6-2 7-2 7h16s-2-1-2-7M13.7 21a2 2 0 0 1-3.4 0"/></svg></button>
+    <button class="icon-btn" title="设置"><svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1A1.7 1.7 0 0 0 9 19.4a1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg></button>
+  </header>
+
+  <aside class="rail">
+    <div class="libcard">
+      <div class="nm"><span class="dot"></span>NAS 音乐库</div>
+      <div class="mt num">70,735 首 · 1 个根目录</div>
+    </div>
+    <div class="rail-title">处理流程</div>
+    <div class="stage done"><span class="ico">✓</span><div><div class="nm">扫描入库</div><div class="sub">已完成 · 11-25 21:44</div></div><span class="cnt num">70,735</span></div>
+    <div class="stage now"><span class="ico">2</span><div><div class="nm">匹配识别</div><div class="sub">正在运行 · 已完成 320</div></div><span class="cnt num">70,415</span></div>
+    <div class="stage"><span class="ico">3</span><div><div class="nm">复核确认</div><div class="sub">等待上一阶段</div></div><span class="cnt num">32</span></div>
+    <div class="stage"><span class="ico">4</span><div><div class="nm">写入文件</div><div class="sub">可选 · 默认不写</div></div></div>
+    <div class="rail-title">曲库</div>
+    <div class="nav-item"><svg class="icon" viewBox="0 0 24 24"><path d="M4 19V6a2 2 0 0 1 2-2h9l5 5v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z"/></svg>全部曲目<span class="cnt num">70,735</span></div>
+    <div class="nav-item"><svg class="icon" viewBox="0 0 24 24"><path d="M3 7h7l2 3h9v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>整理归档</div>
+    <div class="nav-item"><svg class="icon" viewBox="0 0 24 24"><path d="M12 3v10m0 0 4-4m-4 4-4-4M4 17v3h16v-3"/></svg>导入导出</div>
+    <div class="nav-item"><svg class="icon" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7M3 5v5h5"/></svg>历史版本<span class="cnt num">198</span></div>
+    <div class="nav-item"><svg class="icon" viewBox="0 0 24 24"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/></svg>回收区<span class="cnt num">0</span></div>
+    <div class="rail-foot">
+      <div class="nav-item on"><svg class="icon" viewBox="0 0 24 24"><path d="M4 5h16M4 12h16M4 19h10"/></svg>任务<span class="cnt num">2</span></div>
+      <div class="nav-item"><svg class="icon" viewBox="0 0 24 24"><path d="M4 5h16v14H4zM8 9h8M8 13h5"/></svg>日志</div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <!-- 结果摘要：用人话，不用 32/32 100% -->
+    <div class="result">
+      <h1>匹配识别 <span class="pill pill-pending">进行中</span></h1>
+      <div class="lead" style="white-space:nowrap">这一批给 32 首曲目找标签。<b>结果只写进数据库，不会改动你的音频文件</b>。</div>
+      <div class="stats">
+        <div class="stat ok"><div class="n">30</div><div class="l">找到匹配</div></div>
+        <div class="stat fail"><div class="n">2</div><div class="l">没找到</div></div>
+        <div class="stat wait"><div class="n">70,415</div><div class="l">还在队列里</div></div>
+        <div class="stat"><div class="n">18</div><div class="l" style="white-space:nowrap">分钟 · 预计还要 42 分钟</div></div>
+      </div>
+    </div>
+
+    <div class="tasks">
+      <!-- 左：任务列表 -->
+      <div class="tasklist">
+        <div class="grp">进行中 · 1</div>
+        <div class="task on">
+          <div class="nm"><span class="dot"></span>匹配识别</div>
+          <div class="mt">已处理 320 / 70,415 · 18 分钟前开始</div>
+          <div class="prog" style="width:100%;margin-top:6px"><i style="width:0.5%"></i></div>
+        </div>
+        <div class="grp">已完成 · 1</div>
+        <div class="task">
+          <div class="nm">扫描入库</div>
+          <div class="mt">70,735 首 · 11-25 21:44 完成 · 用时 6 分钟</div>
+        </div>
+        <div class="grp">失败 · 0</div>
+        <div class="task" style="background:var(--surface-2);border-radius:var(--r-md)">
+          <div class="nm" style="color:#3F4E60 !important">没有失败的任务</div>
+        </div>
+      </div>
+
+      <!-- 右：选中任务的明细 -->
+      <div class="detail">
+        <div class="viewtabs">
+          <div class="tabs">
+            <div class="vtab on">已找到的 30 首</div>
+            <div class="vtab">没找到的 2 首</div>
+            <div class="vtab">原始日志</div>
+          </div>
+          <button class="btn">暂停</button>
+        </div>
+        <div class="ops">
+          <span class="range">这一批 <b>32</b> 首：</span>
+          <button class="btn">全部送去复核</button>
+          <button class="btn">只重试失败的 2 首</button>
+          <span class="sel">
+            <button class="btn btn-danger">取消任务</button>
+          </span>
+        </div>
+        <div class="tablewrap">
+          <table>
+            <thead>
+              <tr>
+                <th style="width:38%">曲目</th>
+                <th style="width:16%">来源</th>
+                <th style="width:10%">置信度</th>
+                <th class="fill">文件</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td><b>七里香</b> / 周杰伦</td><td>AcoustID</td><td><span class="pill pill-ok num">98%</span></td><td class="fill mono">07-周杰伦 - 七里香.mp3</td></tr>
+              <tr><td><b>普通朋友</b> / 陶喆</td><td>MusicBrainz</td><td><span class="pill pill-ok num">96%</span></td><td class="fill mono">04-陶喆 - 普通朋友.mp3</td></tr>
+              <tr><td><b>晴天</b> / 周杰伦</td><td>AcoustID</td><td><span class="pill pill-ok num">94%</span></td><td class="fill mono">03-周杰伦 - 晴天.mp3</td></tr>
+              <tr><td><b>青花瓷</b> / 周杰伦</td><td>MusicBrainz</td><td><span class="pill pill-ok num">91%</span></td><td class="fill mono">09-周杰伦 - 青花瓷.mp3</td></tr>
+              <tr><td><b>夜曲</b> / 周杰伦</td><td>Discogs</td><td><span class="pill pill-done num">88%</span></td><td class="fill mono">11-周杰伦 - 夜曲.mp3</td></tr>
+              <tr><td><b>轨迹</b> / 谭维维</td><td>MusicBrainz</td><td><span class="pill pill-done num">76%</span></td><td class="fill mono">22-谭维维 - 轨迹.mp3</td></tr>
+              <tr><td><b>简单爱</b> / 周杰伦</td><td>AcoustID</td><td><span class="pill pill-ok num">93%</span></td><td class="fill mono">06-周杰伦 - 简单爱.mp3</td></tr>
+              <tr><td><b>稻香</b> / 周杰伦</td><td>MusicBrainz</td><td><span class="pill pill-done num">89%</span></td><td class="fill mono">08-周杰伦 - 稻香.mp3</td></tr>
+              <tr><td class="muted">没有找到匹配</td><td class="muted">—</td><td><span class="pill pill-none">—</span></td><td class="fill mono">0919-球球-0919.mp3</td></tr>
+              <tr><td class="muted">没有找到匹配</td><td class="muted">—</td><td><span class="pill pill-none">—</span></td><td class="fill mono">1000-子子-1000.mp3</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <footer class="statusbar" style="gap:var(--s2);font-size:var(--f-xs)">
+    <span><span class="num">2</span> 个任务</span>
+    <span><span class="num">1</span> 进行中 · <span class="num">1</span> 已完成</span>
+    <span class="spacer"></span>
+    <a href="library.html" style="color:var(--primary)">回到曲库 →</a>
+  </footer>
+</div>
+</body>
+</html>

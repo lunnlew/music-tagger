@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="dsh-design" content="desktop windows" />
+<title>回收区 · 音橱</title>
+<link rel="stylesheet" href="tokens.css" />
+<link rel="stylesheet" href="app.css" />
+<style>
+  .app { display: grid; grid-template-rows: var(--topbar-h) minmax(0, 1fr) var(--statusbar-h); grid-template-columns: 240px minmax(0, 1fr); height: 100vh; overflow: hidden; }
+  .nav-item, .btn { text-decoration: none; }
+  /* min-height:0 —— 否则 .main 的自动最小尺寸（= 内容高度）会把 .app 的 1fr 行撑高，底栏被顶出屏幕 */
+  .main { grid-template-rows: auto minmax(0, 1fr); min-height: 0; overflow: hidden; }
+
+  .body2 { display: grid; grid-template-columns: 236px minmax(0, 1fr); min-height: 0; }
+  .tleft { background: var(--surface); border-right: 1px solid var(--line); overflow: auto; }
+  .tmain { overflow: auto; background: var(--surface); min-width: 0; }
+
+  /* ---- 左栏统计 ---- */
+  .scard { margin: var(--s3); border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--surface); overflow: hidden; }
+  .srow { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s2); padding: var(--s2) var(--s3); border-bottom: 1px solid var(--line); }
+  .srow:last-child { border-bottom: 0; }
+  .sk { font-size: var(--f-xs); color: var(--muted); }
+  .sv { font-size: var(--f-lg); font-weight: 600; }
+
+  /* ---- 筛选 ---- */
+  .fchips { display: flex; flex-direction: column; margin: 0 var(--s3); }
+  .fc { display: flex; align-items: center; justify-content: space-between; height: 30px; padding: 0 var(--s3); border-radius: var(--r-md); font-size: var(--f-sm); color: var(--muted); cursor: pointer; }
+  .fc:hover { background: var(--hover); color: var(--text); }
+  .fc.on { background: var(--primary-soft); color: var(--primary); font-weight: 600; }
+  .fc .c { font-family: var(--font-num); font-size: var(--f-xs); }
+
+  /* ---- 空状态教学 ---- */
+  .tmain td.emptycell { white-space: normal; padding: 0; }
+  .teach { padding: var(--s5) var(--s4) var(--s7); }
+  .teach .empty { height: auto; padding: 0; }
+  .teach .empty > * { margin-bottom: var(--s2); }
+  .teach .empty .t { font-size: var(--f-xl); }
+  .teach .empty .d { max-width: 520px; line-height: 1.7; }
+  .ttip { display: inline-flex; align-items: center; gap: 6px; margin: var(--s1) 0 var(--s3); padding: 6px var(--s3); border-radius: var(--r-md); background: var(--primary-soft); color: var(--primary); font-size: var(--f-sm); }
+  .teachico { color: var(--line-strong); }
+  .teachico .acc { stroke: var(--primary); }
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- 顶栏 -->
+  <header class="topbar">
+    <a class="logo" href="library.html" title="回到曲库"><svg class="icon" viewBox="0 0 24 24"><path d="M9 18V6l10-2v12M9 18a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm10-2a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z"/></svg></a>
+    <div class="libpick"><span class="dot"></span><span>NAS 音乐库</span><span class="num muted">70,735</span><svg class="icon" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></div>
+    <div class="search"><svg class="icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><span>搜索曲目或功能</span><span class="spacer"></span><span class="num" style="font-size:11px">Ctrl K</span></div>
+    <span class="spacer"></span>
+    <button class="icon-btn" title="通知"><svg class="icon" viewBox="0 0 24 24"><path d="M18 8a6 6 0 1 0-12 0c0 6-2 7-2 7h16s-2-1-2-7M13.7 21a2 2 0 0 1-3.4 0"/></svg></button>
+    <button class="icon-btn" title="设置"><svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1A1.7 1.7 0 0 0 9 19.4a1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0 .3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg></button>
+  </header>
+
+  <!-- 左栏 -->
+  <aside class="rail">
+    <div class="libcard">
+      <div class="nm"><span class="dot"></span>NAS 音乐库</div>
+      <div class="mt num">70,735 首 · 1 个根目录</div>
+    </div>
+    <div class="rail-title">处理流程</div>
+    <div class="stage done"><span class="ico">✓</span><div><div class="nm">扫描入库</div><div class="sub">已完成 · 11-25 21:44</div></div><span class="cnt num">70,735</span></div>
+    <div class="stage now"><span class="ico">2</span><div><div class="nm">匹配识别</div><div class="sub">正在运行 · 已完成 320</div></div><span class="cnt num">70,415</span></div>
+    <div class="stage"><span class="ico">3</span><div><div class="nm">复核确认</div><div class="sub">等待上一阶段</div></div><span class="cnt num">32</span></div>
+    <div class="stage"><span class="ico">4</span><div><div class="nm">写入文件</div><div class="sub">可选 · 默认不写</div></div></div>
+    <div class="rail-title">曲库</div>
+    <a class="nav-item" href="library.html"><svg class="icon" viewBox="0 0 24 24"><path d="M4 19V6a2 2 0 0 1 2-2h9l5 5v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z"/></svg>全部曲目<span class="cnt num">70,735</span></a>
+    <a class="nav-item" href="organize.html"><svg class="icon" viewBox="0 0 24 24"><path d="M3 7h7l2 3h9v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>整理归档</a>
+    <a class="nav-item" href="import.html"><svg class="icon" viewBox="0 0 24 24"><path d="M12 3v10m0 0 4-4m-4 4-4-4M4 17v3h16v-3"/></svg>导入导出</a>
+    <a class="nav-item" href="history.html"><svg class="icon" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7M3 5v5h5"/></svg>历史版本<span class="cnt num">198</span></a>
+    <a class="nav-item on" href="trash.html"><svg class="icon" viewBox="0 0 24 24"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/></svg>回收区<span class="cnt num">0</span></a>
+    <div class="rail-foot">
+      <div class="nav-item"><svg class="icon" viewBox="0 0 24 24"><path d="M4 5h16M4 12h16M4 19h10"/></svg>任务<span class="cnt num">2</span></div>
+      <div class="nav-item"><svg class="icon" viewBox="0 0 24 24"><path d="M4 5h16v14H4zM8 9h8M8 13h5"/></svg>日志</div>
+    </div>
+  </aside>
+
+  <!-- 中间 -->
+  <main class="main">
+    <!-- 顶部操作行 -->
+    <div class="ops">
+      <span class="label">回收区</span>
+      <span class="range">共 <b>0</b> 个文件 · 占用 <b>0 B</b></span>
+      <span class="spacer"></span>
+      <a class="btn" href="library.html">返回曲库</a>
+      <button class="btn btn-danger" title="删除超过 30 天、无法再恢复的文件">清空已过期项</button>
+    </div>
+
+    <div class="body2">
+      <!-- 左：统计 + 筛选 -->
+      <aside class="tleft">
+        <div class="rail-title">统计</div>
+        <div class="scard">
+          <div class="srow"><span class="sk">文件数</span><span class="sv num">0</span></div>
+          <div class="srow"><span class="sk">占用空间</span><span class="sv num">0 B</span></div>
+          <div class="srow"><span class="sk">保留天数</span><span class="sv num">30 天</span></div>
+        </div>
+
+        <div class="rail-title">按删除时间筛选</div>
+        <div class="fchips">
+          <div class="fc on">全部<span class="c num">0</span></div>
+          <div class="fc">今天<span class="c num">0</span></div>
+          <div class="fc">7 天内<span class="c num">0</span></div>
+          <div class="fc">30 天内<span class="c num">0</span></div>
+        </div>
+
+        <div class="rail-title">恢复方式</div>
+        <div class="scard">
+          <div class="srow"><span class="sk">默认恢复到</span><span class="sv" style="font-size:var(--f-sm)">原路径</span></div>
+          <div class="srow"><span class="sk">原路径已占用</span><span class="sv" style="font-size:var(--f-sm)">重命名为 _1</span></div>
+        </div>
+      </aside>
+
+      <!-- 右：表格（空时给出教学） -->
+      <div class="tmain">
+        <table>
+          <thead>
+            <tr>
+              <th class="fill">原路径</th>
+              <th style="width:150px">删除时间</th>
+              <th style="width:150px">过期时间</th>
+              <th style="width:92px">大小</th>
+              <th style="width:92px">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td colspan="5" class="emptycell">
+                <div class="teach">
+                  <div class="empty">
+                    <svg class="teachico" viewBox="0 0 120 120" width="120" height="120" fill="none">
+                      <circle cx="60" cy="60" r="46" fill="var(--surface-2)" stroke="var(--line)" stroke-width="2" />
+                      <g stroke="var(--line-strong)" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M46 46h28l-2.6 37a8 8 0 0 1-8 7.4h-6.8a8 8 0 0 1-8-7.4L46 46Z" />
+                        <path d="M41 46h38" />
+                        <path d="M54 46v-5a5 5 0 0 1 5-5h2a5 5 0 0 1 5 5v5" />
+                        <path d="M54 60v18M66 60v18" />
+                      </g>
+                      <g class="acc">
+                        <circle cx="86" cy="84" r="18" fill="var(--surface)" stroke="var(--primary)" stroke-width="2.5" />
+                        <path d="M95 84a9 9 0 1 1-3.6-7.2" fill="none" stroke="var(--primary)" stroke-width="2.4" stroke-linecap="round" />
+                        <path d="M91.6 71.2 93.4 77.6 87 76.2Z" fill="var(--primary)" />
+                      </g>
+                    </svg>
+                    <div class="t">回收区是空的</div>
+                    <div class="d">删除的文件会在这里保留 30 天，期间可以一键恢复原路径。</div>
+                    <div class="ttip">
+                      <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8.5v.5"/></svg>
+                      删除文件时不会真的删掉，只是移到回收区。
+                    </div>
+                    <div><a class="btn btn-primary" href="library.html">去曲库挑几首试试</a></div>
+                  </div>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </main>
+
+  <!-- 底栏 -->
+  <footer class="statusbar" style="grid-column:1/-1">
+    <span>回收区为空</span>
+    <span class="spacer"></span>
+    <span>删除的文件 30 天后自动清理</span>
+    <span>根目录 \\192.168.3.10\usbshare1\backup-20261121\music</span>
+  </footer>
+</div>
+</body>
+</html>

@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="dsh-design" content="desktop windows" />
+<title>导入 · 音橱</title>
+<link rel="stylesheet" href="tokens.css" />
+<link rel="stylesheet" href="app.css" />
+<style>
+  .app { display: grid; grid-template-rows: var(--topbar-h) minmax(0, 1fr) var(--statusbar-h); grid-template-columns: 240px minmax(0, 1fr); height: 100vh; overflow: hidden; }
+  .nav-item, .btn { text-decoration: none; }
+  /* min-height:0 —— 否则 .main 的自动最小尺寸（= 内容高度）会把 .app 的 1fr 行撑高，底栏被顶出屏幕 */
+  .main { grid-template-rows: auto minmax(0, 1fr) auto; min-height: 0; overflow: hidden; }
+
+  /* ---- 步骤条：一次只做一个决定 ---- */
+  .stepbar { display: flex; align-items: center; gap: var(--s2); padding: var(--s3) var(--s4); background: var(--surface-2); border-bottom: 1px solid var(--line); }
+  .sstep { display: inline-flex; align-items: center; gap: var(--s2); font-size: var(--f-sm); color: var(--muted); white-space: nowrap; }
+  .sstep .n { width: 22px; height: 22px; border-radius: 50%; border: 1.5px solid var(--line-strong); background: var(--surface); display: grid; place-items: center; font-size: var(--f-2xs); font-weight: 700; color: var(--muted); flex: none; }
+  .sstep.done .n { background: var(--success); border-color: var(--success); color: var(--primary-ink); }
+  .sstep.done .l { color: var(--text); }
+  .sstep.now .n { background: var(--primary); border-color: var(--primary); color: var(--primary-ink); }
+  .sstep.now .l { color: var(--primary); font-weight: 600; }
+  .sline { width: 36px; height: 1px; background: var(--line-strong); flex: none; }
+
+  /* ---- 两列：左＝第 1、2 步，右＝当前步骤 ---- */
+  .body2 { display: grid; grid-template-columns: 240px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); min-height: 0; }
+  .wiz { background: var(--surface); border-right: 1px solid var(--line); overflow: auto; padding-bottom: var(--s3); }
+  .wcard { margin: var(--s3); border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--surface); overflow: hidden; }
+  .wcard .wh { display: flex; align-items: center; gap: var(--s2); padding: var(--s2) var(--s3); background: var(--surface-2); border-bottom: 1px solid var(--line); }
+  .wcard .wn { font-size: var(--f-2xs); width: 18px; height: 18px; border-radius: 50%; background: var(--success); color: var(--primary-ink); display: grid; place-items: center; font-size: var(--f-2xs); font-weight: 700; flex: none; }
+  .wcard .wt { font-size: var(--f-sm); font-weight: 600; }
+  .wcard .wb { padding: var(--s3); display: flex; flex-direction: column; gap: var(--s2); }
+  .fname { font-family: var(--font-num); font-size: var(--f-sm); font-weight: 600; word-break: break-all; }
+  .wcard .kv { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: var(--s2); font-size: var(--f-xs); align-items: baseline; }
+  .wcard .kv .k { color: var(--muted); }
+  .wcard .kv .v { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .wnote { margin: 0 var(--s4); font-size: var(--f-xs); color: var(--muted); line-height: 1.6; }
+
+  /* ---- 右栏：当前步骤 ---- */
+  .pane { overflow: auto; padding: var(--s3) var(--s4); min-width: 0; }
+  .ph { display: flex; align-items: baseline; gap: var(--s3); margin-bottom: var(--s2); }
+  .ph .pt { font-size: var(--f-lg); font-weight: 600; }
+  .ph .pm { font-size: var(--f-xs); color: var(--muted); }
+  .ph2 { display: flex; align-items: baseline; gap: var(--s3); margin: var(--s3) 0 var(--s2); }
+  .ph2 .pt { font-size: var(--f-md); font-weight: 600; }
+
+  .map { width: 100%; border-collapse: collapse; font-size: var(--f-sm); }
+  .map th { text-align: left; font-size: var(--f-xs); color: var(--muted); font-weight: 600; height: 28px; padding: 0 var(--s2); border-bottom: 1px solid var(--line); white-space: nowrap; }
+  .map td { height: 30px; padding: 0 var(--s2); border-bottom: 1px solid var(--line); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .map td.fill { max-width: none; }
+  .map .ar { color: var(--muted); width: 28px; text-align: center; }
+  .prevfix { table-layout: fixed; }
+  .prevfix th { padding: 6px var(--s3); }
+  .prevfix td { padding: 4px var(--s3); }
+  /* 这一屏信息密度更高：行高压到 32，7 行映射 + 6 行预览一屏放得下 */
+  .map tbody tr, .prevfix tbody tr { height: 32px; }
+  .fsel { height: 28px; font: inherit; font-size: var(--f-sm); color: var(--text); background: var(--field); border: 1px solid var(--line-strong); border-radius: var(--r-md); padding: 0 var(--s2); }
+  .fsel:focus { outline: 2px solid var(--primary); outline-offset: 1px; }
+
+  /* ---- 底部统计条 ---- */
+  .stats { display: flex; align-items: center; gap: var(--s5); padding: var(--s2) var(--s4); background: var(--surface-2); border-top: 1px solid var(--line); flex-wrap: nowrap; overflow: hidden; }
+  .stats .st { flex: none; min-width: 0; }
+  .stats .st .v, .stats .st .k { white-space: nowrap; }
+  .st { display: flex; align-items: baseline; gap: var(--s2); }
+  .st .v { font-size: var(--f-xl); font-weight: 700; letter-spacing: -0.01em; }
+  .st .k { font-size: var(--f-xs); color: var(--muted); }
+  .st.upd .v { color: var(--primary); }
+  .st.new .v { color: var(--success); }
+  .st.skip .v { color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- 顶栏：与曲库屏一致 -->
+  <header class="topbar">
+    <a class="logo" href="library.html" title="回到曲库"><svg class="icon" viewBox="0 0 24 24"><path d="M9 18V6l10-2v12M9 18a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm10-2a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z"/></svg></a>
+    <div class="libpick"><span class="dot"></span><span>NAS 音乐库</span><span class="num muted">70,735</span><svg class="icon" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></div>
+    <div class="search"><svg class="icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><span>搜索曲目或功能</span><span class="spacer"></span><span class="num" style="font-size:11px">Ctrl K</span></div>
+    <span class="spacer"></span>
+    <button class="icon-btn" title="通知"><svg class="icon" viewBox="0 0 24 24"><path d="M18 8a6 6 0 1 0-12 0c0 6-2 7-2 7h16s-2-1-2-7M13.7 21a2 2 0 0 1-3.4 0"/></svg></button>
+    <button class="icon-btn" title="设置"><svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1A1.7 1.7 0 0 0 9 19.4a1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0 .3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg></button>
+  </header>
+
+  <!-- 左栏：全局导航（与曲库屏一致） -->
+  <aside class="rail">
+    <div class="libcard">
+      <div class="nm"><span class="dot"></span>NAS 音乐库</div>
+      <div class="mt num">70,735 首 · 1 个根目录</div>
+    </div>
+    <div class="rail-title">处理流程</div>
+    <div class="stage done"><span class="ico">✓</span><div><div class="nm">扫描入库</div><div class="sub">已完成 · 11-25 21:44</div></div><span class="cnt num">70,735</span></div>
+    <div class="stage now"><span class="ico">2</span><div><div class="nm">匹配识别</div><div class="sub">正在运行 · 已完成 320</div></div><span class="cnt num">70,415</span></div>
+    <div class="stage"><span class="ico">3</span><div><div class="nm">复核确认</div><div class="sub">等待上一阶段</div></div><span class="cnt num">32</span></div>
+    <div class="stage"><span class="ico">4</span><div><div class="nm">写入文件</div><div class="sub">可选 · 默认不写</div></div></div>
+    <div class="rail-title">曲库</div>
+    <a class="nav-item" href="library.html"><svg class="icon" viewBox="0 0 24 24"><path d="M4 19V6a2 2 0 0 1 2-2h9l5 5v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z"/></svg>全部曲目<span class="cnt num">70,735</span></a>
+    <a class="nav-item" href="organize.html"><svg class="icon" viewBox="0 0 24 24"><path d="M3 7h7l2 3h9v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>整理归档</a>
+    <a class="nav-item on" href="import.html"><svg class="icon" viewBox="0 0 24 24"><path d="M12 3v10m0 0 4-4m-4 4-4-4M4 17v3h16v-3"/></svg>导入导出</a>
+    <a class="nav-item" href="history.html"><svg class="icon" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7M3 5v5h5"/></svg>历史版本<span class="cnt num">198</span></a>
+    <a class="nav-item" href="trash.html"><svg class="icon" viewBox="0 0 24 24"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/></svg>回收区<span class="cnt num">0</span></a>
+    <div class="rail-foot">
+      <div class="nav-item"><svg class="icon" viewBox="0 0 24 24"><path d="M4 5h16M4 12h16M4 19h10"/></svg>任务<span class="cnt num">2</span></div>
+      <div class="nav-item"><svg class="icon" viewBox="0 0 24 24"><path d="M4 5h16v14H4zM8 9h8M8 13h5"/></svg>日志</div>
+    </div>
+  </aside>
+
+  <!-- 中间：分步向导 -->
+  <main class="main">
+    <!-- 步骤指示 -->
+    <div class="stepbar">
+      <div class="sstep done"><span class="n">✓</span><span class="l">1 选文件</span></div>
+      <span class="sline"></span>
+      <div class="sstep done"><span class="n">✓</span><span class="l">2 冲突策略</span></div>
+      <span class="sline"></span>
+      <div class="sstep now"><span class="n">3</span><span class="l">列映射</span></div>
+      <span class="sline"></span>
+      <div class="sstep"><span class="n">4</span><span class="l">预览写入</span></div>
+      <span class="spacer"></span>
+      <span class="pm muted" style="font-size:var(--f-xs)">第 3 步 / 共 4 步 · 第 1、2 步已确认，可随时回改</span>
+      <a class="btn btn-ghost" href="library.html">返回曲库</a>
+    </div>
+
+    <div class="body2">
+      <!-- 左：第 1、2 步（已完成，随时可改） -->
+      <aside class="wiz">
+        <div class="rail-title">已完成步骤</div>
+        <div class="wcard">
+          <div class="wh"><span class="wn">1</span><span class="wt">选择文件</span><span class="pill pill-ok">完成</span></div>
+          <div class="wb">
+            <div class="fname" title="D:\下载\mb_export_2026-11.csv">mb_export_2026-11.csv</div>
+            <div class="kv"><span class="k">位置</span><span class="v mono">D:\下载</span></div>
+            <div class="kv"><span class="k">大小</span><span class="v num">4.2 MB</span></div>
+            <div class="kv"><span class="k">数据行</span><span class="v num">1,252</span></div>
+            <div class="kv"><span class="k">编码</span><span class="v">UTF-8</span></div>
+            <button class="btn">更换文件</button>
+          </div>
+        </div>
+        <div class="wcard">
+          <div class="wh"><span class="wn">2</span><span class="wt">冲突策略</span><span class="pill pill-ok">完成</span></div>
+          <div class="wb">
+            <div class="kv"><span class="k">曲库已有标签</span><span class="v">跳过</span></div>
+            <div class="kv"><span class="k">同一文件多行</span><span class="v">取最后一行</span></div>
+            <div class="kv"><span class="k">空值字段</span><span class="v">保留原值</span></div>
+            <div class="kv"><span class="k">未知艺术家</span><span class="v">照原样导入</span></div>
+            <button class="btn">修改策略</button>
+          </div>
+        </div>
+      </aside>
+
+      <!-- 右：当前步骤（第 3 步 列映射） -->
+      <section class="pane">
+        <div class="ph">
+          <span class="pt">第 3 步 · 列映射</span>
+          <span class="pm">CSV 共 7 列，已映射 6 列；每列决定它落到曲库的哪个字段</span>
+        </div>
+        <table class="map">
+          <thead>
+            <tr>
+              <th style="width:140px">CSV 列</th>
+              <th class="fill">样例值</th>
+              <th style="width:28px"></th>
+              <th style="width:150px">曲库字段</th>
+              <th style="width:110px">状态</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="mono">Title</td><td class="fill">七里香</td>
+              <td class="ar"><svg class="icon" viewBox="0 0 24 24"><path d="M5 12h14m-5-5 5 5-5 5"/></svg></td>
+              <td><select class="fsel"><option selected>标题</option><option>艺术家</option><option>专辑</option><option>年份</option><option>音轨号</option><option>音轨总数</option><option>不导入</option></select></td>
+              <td><span class="pill pill-ok">已自动识别</span></td>
+            </tr>
+            <tr>
+              <td class="mono">Artist</td><td class="fill">周杰伦</td>
+              <td class="ar"><svg class="icon" viewBox="0 0 24 24"><path d="M5 12h14m-5-5 5 5-5 5"/></svg></td>
+              <td><select class="fsel"><option selected>艺术家</option><option>标题</option><option>专辑</option><option>年份</option><option>音轨号</option><option>音轨总数</option><option>不导入</option></select></td>
+              <td><span class="pill pill-ok">已自动识别</span></td>
+            </tr>
+            <tr>
+              <td class="mono">Album</td><td class="fill">七里香</td>
+              <td class="ar"><svg class="icon" viewBox="0 0 24 24"><path d="M5 12h14m-5-5 5 5-5 5"/></svg></td>
+              <td><select class="fsel"><option selected>专辑</option><option>标题</option><option>艺术家</option><option>年份</option><option>音轨号</option><option>音轨总数</option><option>不导入</option></select></td>
+              <td><span class="pill pill-ok">已自动识别</span></td>
+            </tr>
+            <tr>
+              <td class="mono">Date</td><td class="fill">2004-08-03</td>
+              <td class="ar"><svg class="icon" viewBox="0 0 24 24"><path d="M5 12h14m-5-5 5 5-5 5"/></svg></td>
+              <td><select class="fsel"><option selected>年份</option><option>标题</option><option>艺术家</option><option>专辑</option><option>音轨号</option><option>音轨总数</option><option>不导入</option></select></td>
+              <td><span class="pill pill-pending">需确认</span></td>
+            </tr>
+            <tr>
+              <td class="mono">Track</td><td class="fill">7</td>
+              <td class="ar"><svg class="icon" viewBox="0 0 24 24"><path d="M5 12h14m-5-5 5 5-5 5"/></svg></td>
+              <td><select class="fsel"><option selected>音轨号</option><option>标题</option><option>艺术家</option><option>专辑</option><option>年份</option><option>音轨总数</option><option>不导入</option></select></td>
+              <td><span class="pill pill-ok">已自动识别</span></td>
+            </tr>
+            <tr>
+              <td class="mono">TotalTracks</td><td class="fill">12</td>
+              <td class="ar"><svg class="icon" viewBox="0 0 24 24"><path d="M5 12h14m-5-5 5 5-5 5"/></svg></td>
+              <td><select class="fsel"><option selected>音轨总数</option><option>标题</option><option>艺术家</option><option>专辑</option><option>年份</option><option>音轨号</option><option>不导入</option></select></td>
+              <td><span class="pill pill-ok">已自动识别</span></td>
+            </tr>
+            <tr>
+              <td class="mono">Comments</td><td class="fill">导出自 MusicBrainz 2026-11</td>
+              <td class="ar"><svg class="icon" viewBox="0 0 24 24"><path d="M5 12h14m-5-5 5 5-5 5"/></svg></td>
+              <td><select class="fsel"><option selected>不导入</option><option>标题</option><option>艺术家</option><option>专辑</option><option>年份</option><option>音轨号</option><option>音轨总数</option></select></td>
+              <td><span class="pill pill-none">不导入</span></td>
+            </tr>
+          </tbody>
+        </table>
+
+        <div class="ph2">
+          <span class="pt">解析结果预览</span>
+          <span class="pm">前 200 行 · 只列出这次会动到的字段</span>
+        </div>
+        <table class="prev prevfix">
+          <thead>
+            <tr>
+              <th style="width:380px">文件</th>
+              <th style="width:105px">标题</th>
+              <th style="width:95px">艺术家</th>
+              <th style="width:65px">年份</th>
+              <th style="width:85px">变化</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="mono" title="\\192.168.3.10\usbshare1\backup-20261121\music\07-周杰伦 - 七里香.mp3">\\192.168.3.10\usbshare1\backup-20261121\music\07-周杰伦 - 七里香.mp3</td>
+              <td>七里香</td><td>周杰伦</td><td class="num">2004</td>
+              <td><span class="delta"><span class="add">+3</span> <span class="del">-1</span></span></td>
+            </tr>
+            <tr>
+              <td class="mono" title="\\192.168.3.10\usbshare1\backup-20261121\music\04-陶喆 - 普通朋友.mp3">\\192.168.3.10\usbshare1\backup-20261121\music\04-陶喆 - 普通朋友.mp3</td>
+              <td>普通朋友</td><td>陶喆</td><td class="num">2003</td>
+              <td><span class="delta"><span class="add">+4</span></span></td>
+            </tr>
+            <tr>
+              <td class="mono" title="\\192.168.3.10\usbshare1\backup-20261121\music\03-周杰伦 - 晴天.mp3">\\192.168.3.10\usbshare1\backup-20261121\music\03-周杰伦 - 晴天.mp3</td>
+              <td>晴天</td><td>周杰伦</td><td class="num">2003</td>
+              <td><span class="delta"><span class="add">+3</span> <span class="del">-1</span></span></td>
+            </tr>
+            <tr>
+              <td class="mono" title="\\192.168.3.10\usbshare1\backup-20261121\music\0919-球球-0919.mp3">\\192.168.3.10\usbshare1\backup-20261121\music\0919-球球-0919.mp3</td>
+              <td>0919</td><td>球球</td><td class="muted">—</td>
+              <td><span class="delta"><span class="add">+2</span></span></td>
+            </tr>
+            <tr>
+              <td class="mono" title="\\192.168.3.10\usbshare1\backup-20261121\music\06.-308号房.mp3">\\192.168.3.10\usbshare1\backup-20261121\music\06.-308号房.mp3</td>
+              <td>308号房</td><td class="muted">—</td><td class="muted">—</td>
+              <td><span class="delta"><span class="add">+1</span></span></td>
+            </tr>
+            <tr>
+              <td class="mono" title="\\192.168.3.10\usbshare1\backup-20261121\music\02-王菲 - 红豆.mp3">\\192.168.3.10\usbshare1\backup-20261121\music\02-王菲 - 红豆.mp3</td>
+              <td>红豆</td><td>王菲</td><td class="num">1998</td>
+              <td><span class="delta"><span class="add">+5</span> <span class="del">-2</span></span></td>
+            </tr>
+          </tbody>
+        </table>
+        <p class="wnote" style="margin:var(--s2) 0 0">预览共 200 行，此处显示前 6 行。「+」表示新增或改写的字段，「−」表示会被清空的字段。</p>
+      </section>
+    </div>
+
+    <!-- 底部统计 + 动作 -->
+    <div class="stats">
+      <div class="st upd"><span class="v num">1,204</span><span class="k">首将更新</span></div>
+      <div class="st new"><span class="v num">36</span><span class="k">首将新建</span></div>
+      <div class="st skip"><span class="v num">12</span><span class="k">首将跳过</span></div>
+      <div class="st"><span class="v num">1,252</span><span class="k">行已解析</span></div>
+      <span class="spacer"></span>
+      <span class="muted" style="font-size:var(--f-xs)">导入只写数据库，不修改音频文件</span>
+      <button class="btn">上一步</button>
+      <button class="btn btn-primary btn-lg">下一步：预览写入</button>
+    </div>
+  </main>
+
+  <!-- 底栏 -->
+  <footer class="statusbar">
+    <span>已解析</span><span class="num">1,252 / 1,252 行</span>
+    <span class="prog"><i style="width:100%"></i></span>
+    <span class="spacer"></span>
+    <span>根目录 \\192.168.3.10\usbshare1\backup-20261121\music</span>
+  </footer>
+</div>
+</body>
+</html>

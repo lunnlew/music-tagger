@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="dsh-design" content="desktop windows" />
+<title>添加音乐库 · 音橱</title>
+<link rel="stylesheet" href="tokens.css" />
+<link rel="stylesheet" href="app.css" />
+<style>
+  .app { display: grid; grid-template-rows: var(--topbar-h) minmax(0, 1fr); height: 100vh; overflow: hidden; background: var(--bg); }
+  .welcome { display: grid; place-items: center; height: 100%; overflow: auto; padding: var(--s6); }
+  .card { width: 100%; max-width: 620px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg); box-shadow: var(--shadow-1); }
+  .card-head { padding: var(--s6) var(--s6) var(--s4); }
+  .card-head h1 { font-size: var(--f-2xl); font-weight: 700; letter-spacing: -0.01em; }
+  .card-head p { font-size: var(--f-md); color: var(--muted); margin-top: var(--s2); }
+  .card-body { padding: 0 var(--s6) var(--s5); }
+  .field { margin-bottom: var(--s5); }
+  .field label { display: block; font-size: var(--f-sm); font-weight: 600; margin-bottom: var(--s2); }
+  .field .hint { font-size: var(--f-xs); color: var(--muted); margin-top: var(--s2); }
+  .picker { display: flex; gap: var(--s2); }
+  .picker input {
+    flex: 1; min-width: 0; height: 36px; padding: 0 var(--s3);
+    border: 1px solid var(--line-strong); border-radius: var(--r-md);
+    background: var(--field); font: inherit; font-size: var(--f-sm); color: var(--text);
+    font-family: var(--font-num);
+  }
+  .picker input:focus { outline: 2px solid var(--primary); outline-offset: -1px; border-color: var(--primary); }
+  .picker .btn { height: 36px; }
+  .promise {
+    display: flex; gap: var(--s3); padding: var(--s3) var(--s4);
+    background: var(--success-soft); border-radius: var(--r-md); margin-bottom: var(--s5);
+  }
+  .promise .t { font-size: var(--f-sm); font-weight: 600; color: var(--success); }
+  .promise .d { font-size: var(--f-xs); color: #1F6B4A; margin-top: 2px; line-height: 1.5; }
+  .card-foot { display: flex; align-items: center; gap: var(--s3); padding: var(--s4) var(--s6); border-top: 1px solid var(--line); background: var(--surface-2); border-radius: 0 0 var(--r-lg) var(--r-lg); }
+  .card-foot .spacer { flex: 1; }
+  .why { font-size: var(--f-xs); color: var(--muted); }
+  .why b { color: var(--text); font-weight: 600; }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="logo"><svg class="icon" viewBox="0 0 24 24"><path d="M9 18V6l10-2v12M9 18a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm10-2a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z"/></svg></div>
+    <div style="font-weight:600;font-size:var(--f-sm)">音橱 Music Shelf</div>
+    <span class="spacer"></span>
+  </header>
+
+  <div class="welcome">
+    <div class="card">
+      <div class="card-head">
+        <h1>把音乐文件夹交给音橱</h1>
+        <p>它会扫描你的音乐、补齐缺失的标题和专辑、下载封面。全部操作都可以撤销。</p>
+      </div>
+
+      <div class="card-body">
+        <!-- 承诺先行：普通用户最怕「会不会弄坏我的文件」 -->
+        <div class="promise">
+          <svg class="icon" viewBox="0 0 24 24" style="color:var(--success);margin-top:2px"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/></svg>
+          <div>
+            <div class="t">只读取这个目录，不会改动你的音频文件</div>
+            <div class="d">补标签的结果先写进音橱自己的数据库。你在「复核」页确认后，才可以选择写到文件里 —— 而且随时能一键还原。</div>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="dir">音乐文件夹</label>
+          <div class="picker">
+            <input id="dir" value="E:\Music" spellcheck="false" />
+            <button class="btn">浏览…</button>
+          </div>
+          <div class="hint">可以选一个或多个文件夹。子文件夹也会一起扫描。</div>
+        </div>
+
+        <div class="field">
+          <label for="name">库名称</label>
+          <div class="picker">
+            <input id="name" value="我的音乐" spellcheck="false" style="font-family:var(--font)" />
+          </div>
+          <div class="hint">只是给这个库起个名字，填什么都行，之后可以改。</div>
+        </div>
+      </div>
+
+      <div class="card-foot">
+        <span class="why">开始扫描后，你会看到<b>扫到了多少首、哪些没找到</b>。</span>
+        <span class="spacer"></span>
+        <a class="btn" href="library.html">取消</a>
+        <a class="btn btn-primary" href="library.html">开始扫描</a>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

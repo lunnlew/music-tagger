@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="dsh-design" content="desktop windows" />
+<title>写入文件 · 音橱</title>
+<link rel="stylesheet" href="tokens.css" />
+<link rel="stylesheet" href="app.css" />
+<style>
+  .app { display: grid; grid-template-rows: var(--topbar-h) minmax(0, 1fr) var(--statusbar-h); grid-template-columns: 240px minmax(0, 1fr); height: 100vh; overflow: hidden; }
+  .topbar, .statusbar { grid-column: 1 / -1; }
+  .main { grid-template-rows: auto auto minmax(0, 1fr) auto; }
+  .withdrawer { padding-right: 380px; }
+  a.stage { text-decoration: none; color: inherit; }
+  a.stage:hover { text-decoration: none; }
+
+  /* ---- 顶部红底警告条 ---- */
+  .topdanger { flex: none; }
+  .topdanger b { font-family: var(--font-num); font-weight: 700; }
+
+  /* ---- 筛选与统计 ---- */
+  .filters { display: flex; align-items: center; gap: var(--s2); padding: var(--s2) var(--s4); background: var(--surface-2); border-bottom: 1px solid var(--line); min-width: 0; flex: none; }
+  .filters .flabel { font-size: var(--f-xs); color: var(--muted); white-space: nowrap; flex: none; }
+  .fchip { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 var(--s2); border-radius: var(--r-pill); border: 1px solid var(--line-strong); background: var(--surface); font-size: var(--f-xs); color: var(--text); white-space: nowrap; flex: none; cursor: pointer; }
+  .fchip:hover { background: var(--surface-3); }
+  .fchip.on { border-color: var(--primary); background: var(--primary-soft); font-weight: 600; }
+  .fchip b { font-family: var(--font-num); font-weight: 700; }
+  .fchip b.danger { color: var(--danger); }
+  .fchip b.warn { color: var(--warning); }
+  .fchip b.muted { color: var(--muted); }
+  .fseg { display: inline-flex; align-items: center; height: 26px; padding: 0 var(--s2); border-radius: var(--r-sm); border: 1px solid var(--line-strong); background: var(--surface); font-size: var(--f-xs); color: var(--muted); white-space: nowrap; flex: none; cursor: pointer; }
+  .fseg.on { border-color: var(--primary); background: var(--primary-soft); color: var(--primary); font-weight: 600; }
+
+  /* ---- 预览表 ---- */
+  .ptable { table-layout: fixed; }
+  .ptable tbody tr { height: 48px; }
+  .ptable td { vertical-align: middle; }
+  .ptable tr.conflict { background: var(--warning-soft); }
+  .ptable tr.conflict:hover { background: var(--warning-soft); }
+  .ptable td.path { white-space: normal; overflow-wrap: anywhere; max-width: none; font-family: var(--font-num); font-size: var(--f-2xs); line-height: 1.5; color: var(--muted); }
+  .ptable td.dest { color: var(--text); }
+  .op { display: inline-flex; align-items: center; gap: 5px; font-size: var(--f-xs); font-weight: 500; white-space: nowrap; }
+  .op .dotop { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+  .op.write .dotop { background: var(--primary); }
+  .op.move .dotop { background: var(--accent); }
+  .op.del .dotop { background: var(--danger); }
+  .op.skip .dotop { background: var(--placeholder); }
+  .cf { font-size: var(--f-xs); color: var(--warning); font-weight: 600; white-space: nowrap; }
+  .cf a { display: inline-flex; align-items: center; height: 24px; padding: 0 var(--s1); color: var(--warning); }
+  .cf a:hover { text-decoration: underline; }
+  .tablewrap { min-height: 0; }
+
+  /* ---- 底部主操作区 ---- */
+  .writebar { display: flex; align-items: flex-end; gap: var(--s3); padding: var(--s3) var(--s4); background: var(--surface); border-top: 1px solid var(--line); min-width: 0; flex: none; }
+  .wb-col { display: flex; flex-direction: column; gap: var(--s1); }
+  .wb-btns { display: flex; gap: var(--s2); }
+  .wbnote { font-size: var(--f-xs); color: var(--muted); }
+  .wb-side { margin-left: auto; text-align: right; font-size: var(--f-xs); color: var(--muted); line-height: 1.6; }
+
+  /* ---- 抽屉：逐字段的写入前后对照 ---- */
+  .dr-meta { display: flex; align-items: center; gap: var(--s2); margin-bottom: var(--s3); flex-wrap: wrap; }
+  .dr-meta .mlabel { font-size: var(--f-xs); color: var(--muted); }
+  .fhead, .frow { display: grid; grid-template-columns: 72px minmax(0, 1fr) 1fr; gap: var(--s2); align-items: baseline; }
+  .fhead { font-size: var(--f-xs); color: var(--muted); font-weight: 600; padding: 0 0 var(--s1); border-bottom: 1px solid var(--line); margin-bottom: var(--s1); }
+  .fhead span:nth-child(3) { color: var(--danger); }
+  .frow { padding: 6px 0; border-bottom: 1px solid var(--line); font-size: var(--f-sm); }
+  .frow .fk { color: var(--muted); font-size: var(--f-xs); }
+  .frow .fo { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .frow .fn { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dr-path { font-family: var(--font-num); font-size: var(--f-2xs); color: var(--muted); overflow-wrap: anywhere; line-height: 1.5; margin-bottom: var(--s3); }
+  .dr-sec { font-size: var(--f-xs); color: var(--muted); font-weight: 600; margin: var(--s3) 0 var(--s2); letter-spacing: .04em; }
+  .notin { display: flex; gap: var(--s2); font-size: var(--f-xs); color: var(--muted); line-height: 1.7; }
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- 顶栏：6 个元素 -->
+  <header class="topbar">
+    <div class="logo"><svg class="icon" viewBox="0 0 24 24"><path d="M9 18V6l10-2v12M9 18a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm10-2a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z"/></svg></div>
+    <div class="libpick"><span class="dot"></span><span>NAS 音乐库</span><span class="num muted">70,735</span><svg class="icon" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></div>
+    <div class="search"><svg class="icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><span>搜索曲目或功能</span><span class="spacer"></span><span class="num" style="font-size:11px">Ctrl K</span></div>
+    <span class="spacer"></span>
+    <button class="icon-btn" title="通知"><svg class="icon" viewBox="0 0 24 24"><path d="M18 8a6 6 0 1 0-12 0c0 6-2 7-2 7h16s-2-1-2-7M13.7 21a2 2 0 1 1-3.4 0"/></svg></button>
+    <button class="icon-btn" title="设置"><svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1A1.7 1.7 0 0 0 9 19.4a1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l.1.1a1.7 1.7 0 0 0 .3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg></button>
+  </header>
+
+  <!-- 左栏：阶段流水线（第 4 步 = 写入文件） -->
+  <aside class="rail">
+    <div class="libcard">
+      <div class="nm"><span class="dot"></span>NAS 音乐库</div>
+      <div class="mt num">70,735 首 · 1 个根目录</div>
+    </div>
+    <div class="rail-title">处理流程</div>
+    <a class="stage done" href="library.html"><span class="ico">✓</span><div><div class="nm">扫描入库</div><div class="sub">已完成 · 11-25 21:44</div></div><span class="cnt num">70,735</span></a>
+    <a class="stage done" href="library.html"><span class="ico">✓</span><div><div class="nm">匹配识别</div><div class="sub">已完成 · 已识别 320</div></div><span class="cnt num">70,415</span></a>
+    <a class="stage done" href="review.html"><span class="ico">✓</span><div><div class="nm">复核确认</div><div class="sub">已完成 · 已接受 1,289</div></div><span class="cnt num">32</span></a>
+    <a class="stage on" href="write.html"><span class="ico">4</span><div><div class="nm">写入文件</div><div class="sub">待确认 · 将修改 1,240</div></div><span class="cnt num">1,240</span></a>
+    <div class="rail-title">曲库</div>
+    <div class="nav-item"><svg class="icon" viewBox="0 0 24 24"><path d="M4 19V6a2 2 0 0 1 2-2h9l5 5v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z"/></svg>全部曲目<span class="cnt num">70,735</span></div>
+    <div class="nav-item"><svg class="icon" viewBox="0 0 24 24"><path d="M3 7h7l2 3h9v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>整理归档</div>
+    <div class="nav-item"><svg class="icon" viewBox="0 0 24 24"><path d="M12 3v10m0 0 4-4m-4 4-4-4M4 17v3h16v-3"/></svg>导入导出</div>
+    <div class="nav-item"><svg class="icon" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7M3 5v5h5"/></svg>历史版本<span class="cnt num">198</span></div>
+    <div class="nav-item"><svg class="icon" viewBox="0 0 24 24"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/></svg>回收区<span class="cnt num">0</span></div>
+    <div class="rail-foot">
+      <div class="nav-item"><svg class="icon" viewBox="0 0 24 24"><path d="M4 5h16M4 12h16M4 19h10"/></svg>任务<span class="cnt num">2</span></div>
+      <div class="nav-item"><svg class="icon" viewBox="0 0 24 24"><path d="M4 5h16v14H4zM8 9h8M8 13h5"/></svg>日志</div>
+    </div>
+  </aside>
+
+  <!-- 中间：写入预览 -->
+  <main class="main withdrawer">
+    <!-- 红底警告条 -->
+    <div class="warnbar dangerbar topdanger">
+      <svg class="icon" viewBox="0 0 24 24"><path d="M12 9v4M12 17h.01M10.3 3.9 2.4 17.5A2 2 0 0 0 4.1 20.5h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/></svg>
+      <span>此操作会修改 <b>1,240</b> 个音频文件。写入前会自动创建快照，可一键还原。</span>
+    </div>
+
+    <!-- 筛选与统计 -->
+    <div class="filters">
+      <span class="flabel">筛选</span>
+      <span class="fchip on">将修改 <b class="num danger">1,240</b> 首</span>
+      <span class="fchip">冲突 <b class="num warn">12</b> 首</span>
+      <span class="fchip">跳过 <b class="num muted">37</b> 首</span>
+      <span class="spacer"></span>
+      <span class="flabel">冲突处理</span>
+      <span class="fseg on">跳过冲突</span>
+      <span class="fseg">逐个处理</span>
+    </div>
+
+    <!-- 预览表：Operation / Source / Destination -->
+    <div class="tablewrap">
+      <table class="prev ptable">
+        <thead>
+          <tr>
+            <th style="width:96px">操作</th>
+            <th>源路径</th>
+            <th>目标路径</th>
+            <th style="width:64px"></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr class="sel">
+            <td><span class="op write"><span class="dotop"></span>写入标签</span></td>
+            <td class="path">\\192.168.3.10\usbshare1\music\周杰伦\七里香\01-七里香.mp3</td>
+            <td class="path dest">\\192.168.3.10\usbshare1\music\周杰伦\七里香\01-七里香.mp3</td>
+            <td></td>
+          </tr>
+          <tr>
+            <td><span class="op move"><span class="dotop"></span>移动文件</span></td>
+            <td class="path">\\192.168.3.10\usbshare1\music\周杰伦\七里香\02-外婆.mp3</td>
+            <td class="path dest">\\192.168.3.10\usbshare1\backup-20261121\music\周杰伦\七里香\02-外婆.mp3</td>
+            <td></td>
+          </tr>
+          <tr>
+            <td><span class="op write"><span class="dotop"></span>写入标签</span></td>
+            <td class="path">\\192.168.3.10\usbshare1\music\陶喆\I'm OK\04-普通朋友.mp3</td>
+            <td class="path dest">\\192.168.3.10\usbshare1\music\陶喆\I'm OK\04-普通朋友.mp3</td>
+            <td></td>
+          </tr>
+          <tr>
+            <td><span class="op write"><span class="dotop"></span>写入标签</span></td>
+            <td class="path">\\192.168.3.10\usbshare1\music\周杰伦\叶惠美\03-晴天.mp3</td>
+            <td class="path dest">\\192.168.3.10\usbshare1\music\周杰伦\叶惠美\03-晴天.mp3</td>
+            <td></td>
+          </tr>
+          <tr>
+            <td><span class="op del"><span class="dotop"></span>删除封面</span></td>
+            <td class="path">\\192.168.3.10\usbshare1\music\陶喆\I'm OK\folder.jpg</td>
+            <td class="path dest">删除 · 不保留（移入回收区，7 天后清空）</td>
+            <td></td>
+          </tr>
+          <tr class="conflict">
+            <td><span class="op write"><span class="dotop"></span>写入标签</span></td>
+            <td class="path">\\192.168.3.10\usbshare1\music\王菲\寓言\01-寓言.mp3</td>
+            <td class="path dest">\\192.168.3.10\usbshare1\music\王菲\寓言\01-寓言.mp3</td>
+            <td><span class="cf"><a href="write.html">查看冲突</a></span></td>
+          </tr>
+          <tr>
+            <td><span class="op move"><span class="dotop"></span>移动文件</span></td>
+            <td class="path">\\192.168.3.10\usbshare1\music\谭维维\见性\22-轨迹.mp3</td>
+            <td class="path dest">\\192.168.3.10\usbshare1\backup-20261121\music\谭维维\见性\22-轨迹.mp3</td>
+            <td></td>
+          </tr>
+          <tr class="conflict">
+            <td><span class="op write"><span class="dotop"></span>写入标签</span></td>
+            <td class="path">\\192.168.3.10\usbshare1\music\周杰伦\范特西\09-青花瓷.mp3</td>
+            <td class="path dest">\\192.168.3.10\usbshare1\music\周杰伦\范特西\09-青花瓷.mp3</td>
+            <td><span class="cf"><a href="write.html">查看冲突</a></span></td>
+          </tr>
+          <tr>
+            <td><span class="op skip"><span class="dotop"></span>跳过</span></td>
+            <td class="path">\\192.168.3.10\usbshare1\music\1756121172431942569.mp3</td>
+            <td class="path dest">跳过 · 没有可写入的标签</td>
+            <td></td>
+          </tr>
+          <tr>
+            <td><span class="op write"><span class="dotop"></span>写入标签</span></td>
+            <td class="path">\\192.168.3.10\usbshare1\music\五月天\后青春期的诗\01-后青春期的诗.mp3</td>
+            <td class="path dest">\\192.168.3.10\usbshare1\music\五月天\后青春期的诗\01-后青春期的诗.mp3</td>
+            <td></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- 底部主操作区 -->
+    <div class="writebar">
+      <div class="wb-col">
+        <div class="wb-btns">
+          <button class="btn btn-danger btn-lg">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M12 3v12M7 8l5-5 5 5M5 21h14"/></svg>写入 <span class="num">1,240</span> 首
+          </button>
+          <button class="btn btn-lg">取消</button>
+        </div>
+        <div class="wbnote">写入后 7 天内可一键还原 · 快照保存在本机，预计占用 1.9 GB</div>
+      </div>
+      <div class="wb-side">
+        <div>将修改 <span class="num">1,240</span> 首 · 冲突 <span class="num">12</span> 首自动跳过</div>
+        <div>预计耗时 6 分钟 · 写入期间不要关闭 NAS 电源</div>
+      </div>
+    </div>
+  </main>
+
+  <!-- 抽屉：这一首会发生什么 -->
+  <aside class="drawer">
+    <div class="drawer-head">
+      <span class="cover" style="width:32px;height:32px">周</span>
+      <div style="min-width:0">
+        <div style="font-weight:600">七里香</div>
+        <div class="muted" style="font-size:var(--f-xs)">周杰伦 · 七里香 · 2004</div>
+      </div>
+      <span class="spacer"></span>
+      <button class="icon-btn" title="关闭"><svg class="icon" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+    </div>
+    <div class="tabs-inline">
+      <span class="ti on">将发生的变化</span>
+      <span class="ti">快照</span>
+      <span class="ti">日志</span>
+    </div>
+    <div class="drawer-body">
+      <div class="dr-meta">
+        <span class="op write"><span class="dotop"></span>写入标签</span>
+        <span class="mlabel">将重写 6 个字段</span>
+      </div>
+
+      <div class="dr-sec">目标文件</div>
+      <div class="dr-path">\\192.168.3.10\usbshare1\music\周杰伦\七里香\01-七里香.mp3</div>
+
+      <div class="dr-sec">字段变化</div>
+      <div class="fhead"><span>字段</span><span>当前标签</span><span>写入后</span></div>
+      <div class="frow"><span class="fk">标题</span><span class="fo">（空）</span><span class="fn">七里香</span></div>
+      <div class="frow"><span class="fk">艺术家</span><span class="fo">（空）</span><span class="fn">周杰伦</span></div>
+      <div class="frow"><span class="fk">专辑</span><span class="fo">（空）</span><span class="fn">七里香</span></div>
+      <div class="frow"><span class="fk">专辑艺术家</span><span class="fo">（空）</span><span class="fn">周杰伦</span></div>
+      <div class="frow"><span class="fk">年份</span><span class="fo">（空）</span><span class="fn">2004</span></div>
+      <div class="frow"><span class="fk">音轨号</span><span class="fo">（空）</span><span class="fn">01 / 12</span></div>
+      <div class="frow"><span class="fk">封面</span><span class="fo">无</span><span class="fn">七里香 1200×1200</span></div>
+
+      <div class="dr-sec">不会发生</div>
+      <div class="notin"><svg class="icon" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg><span>不移动文件、不改名、不改动音频数据</span></div>
+      <div class="notin"><svg class="icon" viewBox="0 0 24 24"><path d="M12 3 5 6v5.5c0 4.2 2.9 8.1 7 9.5 4.1-1.4 7-5.3 7-9.5V6Z"/></svg><span>写入前先备份原标签块到本机快照</span></div>
+    </div>
+    <div class="drawer-foot">
+      <button class="btn">从快照还原此项</button>
+      <button class="btn">打开所在文件夹</button>
+      <p class="muted" style="font-size:var(--f-xs);line-height:1.5">任何一项写入后都能单独还原，不影响其他文件。</p>
+    </div>
+  </aside>
+
+  <!-- 底栏 -->
+  <footer class="statusbar">
+    <span>写入计划 <span class="num">1,289</span> 项</span>
+    <span>已写入 <span class="num">0</span></span>
+    <span class="prog"><i style="width:0%"></i></span>
+    <span class="spacer"></span>
+    <span>快照目录 <span class="num">snapshots\20261126-2041</span></span>
+    <span>预计耗时 6 分钟</span>
+  </footer>
+</div>
+</body>
+</html>
