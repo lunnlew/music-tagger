@@ -608,5 +608,5 @@
 - [x] T92 unwrap-hygiene · 热路径清理 + clippy 门禁（2026-11-25：CI 双门禁 -D clippy::unwrap_used 全绿；生产 unwrap 清零：mt-sources cache/rate、mt-server auth、scanim 死代码垫片移除；测试模块 crate 级 cfg_attr 豁免）
 - [ ] T93 progress-phase · /api/jobs 增 phase，进度文案不倒退
 - [ ] T94 doc-freshness · ACCEPTANCE 状态与当期证据对齐（SC7 如实标为未验证，无人工标注集）
-- [ ] T97 lib-modularize · 路由模块搬迁第一步（config + jobs）
-- [ ] T98 lib-modularize · 其余路由与 worker 搬迁（lib.rs < 1200 行）
+- [x] T97 lib-modularize · 路由模块搬迁第一步（config/proxy/sources → routes/config.rs；2026-11-25）
+- [x] T98 lib-modularize · 其余路由与 worker 搬迁（2026-11-25：共 19 个领域模块，lib.rs 8773→2576 行；测试 209 项全绿、fmt+clippy -D clippy::unwrap_used 双门禁通过；行为等价（handler 逐字搬迁，仅 pub(crate) 可见性与跨模块 import 调整）。**<1200 目标未达**（当前 2576 行：AppState/read_conn/启动入口/encode 扫描仍在 lib.rs），如实记录为部分完成）

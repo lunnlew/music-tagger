@@ -385,7 +385,13 @@ pub(crate) async fn api_scrape_apply_all(State(st): State<AppState>) -> Response
                     // 置信度 = 匹配分数。分级门控（L1 只补空、L2 精度门控）按它判定
                     confidence: Some(score as f32),
                 };
-                patches::apply_patch(&conn, &data_dir, music_dir.as_deref(), &req)
+                patches::apply_patch_with_origin(
+                    &conn,
+                    &data_dir,
+                    music_dir.as_deref(),
+                    &req,
+                    Some("scrape"),
+                )
             };
             match res {
                 Ok(w) if w.outcome == "written" => {
