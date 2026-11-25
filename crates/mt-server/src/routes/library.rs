@@ -260,7 +260,10 @@ pub(crate) async fn api_library_counts(
     let Some(conn) = st.read_conn() else {
         return api_err(StatusCode::SERVICE_UNAVAILABLE, 1, "数据库暂时不可用");
     };
-    tracing::warn!(
+    // 曾用 warn 记每次连接耗时——正常请求一次各打一条，68 条 WARN 全是它，
+    // 把真正的告警淹了。降级为 debug：只在「慢」的时候（下面那个 one 闭包里）
+    // 才升级成 warn。
+    tracing::debug!(
         conn_ms = t_enter.elapsed().as_millis() as u64,
         "counts: conn ready"
     );
@@ -331,10 +334,13 @@ pub(crate) async fn api_library_counts(
            AND EXISTS (SELECT 1 FROM lock l WHERE l.scope = 'track'
                        AND l.target_key = CAST(t.id AS TEXT)
                        AND (l.expires_at IS NULL OR l.expires_at > unixepoch()))");
-    tracing::warn!(
-        total_ms = t_enter.elapsed().as_millis() as u64,
-        "counts: done"
-    );
+    // 慢才值得告警（见上）
+    let total_ms = t_enter.elapsed().as_millis() as u64;
+    if total_ms > 200 {
+        tracing::warn!(total_ms, "counts: slow");
+    } else {
+        tracing::debug!(total_ms, "counts: done");
+    }
     let payload = serde_json::json!({
         "total": total, "missing": missing, "suggested": suggested,
         "no_match": no_match, "duplicate": duplicate, "locked": locked, "failed": failed, "noop": noop,

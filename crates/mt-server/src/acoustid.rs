@@ -486,7 +486,16 @@ pub fn lookup(conn: &Connection, track_id: i64, force: bool) -> Result<LookupRes
             elapsed_ms = started.elapsed().as_millis() as u64,
             "acoustid lookup ok"
         ),
-        Err(e) => tracing::warn!(track_id, error = %e, "acoustid lookup failed"),
+        Err(e) => {
+            // 「服务说没有匹配结果」是正常业务结果（这首歌在 AcoustID 库里没有），
+            // 下游 propose 已按 ok=true 处理并缓存 7 天——用 info；
+            // 真正的请求失败（网络/限流）才值得 warn。
+            if e.contains("没有匹配结果") {
+                tracing::info!(track_id, error = %e, "acoustid lookup: 无匹配");
+            } else {
+                tracing::warn!(track_id, error = %e, "acoustid lookup failed");
+            }
+        }
     }
     match result {
         Ok(hit) => {
