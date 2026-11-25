@@ -1,0 +1,69 @@
+/* 共享骨架：三个方向共用的基础样式 */
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; }
+body {
+  font-family: var(--font);
+  font-size: var(--f-md);
+  line-height: 1.6;
+  color: var(--text);
+  background: var(--bg);
+  -webkit-font-smoothing: antialiased;
+}
+.num { font-family: var(--font-num); font-variant-numeric: tabular-nums; }
+.muted { color: var(--muted); }
+.btn {
+  font: inherit; font-size: var(--f-sm); font-weight: 500;
+  height: 32px; padding: 0 var(--s3);
+  border-radius: var(--r-md); border: 1px solid var(--line-strong);
+  background: var(--surface); color: var(--text);
+  display: inline-flex; align-items: center; gap: 6px; cursor: pointer;
+  white-space: nowrap;
+}
+.btn:hover { background: var(--surface-2); }
+.btn-primary { background: var(--primary); border-color: var(--primary); color: var(--primary-ink); }
+.btn-primary:hover { background: var(--primary-hover); }
+.btn-danger { background: var(--danger); border-color: var(--danger); color: var(--danger-ink); }
+.btn-danger:hover { background: var(--danger-hover); }
+.btn-ghost { border-color: transparent; background: transparent; color: var(--muted); }
+.btn-ghost:hover { background: var(--hover); color: var(--text); }
+.btn-lg { height: 38px; font-size: var(--f-md); padding: 0 var(--s4); }
+.icon-btn {
+  width: 32px; height: 32px; display: grid; place-items: center;
+  border-radius: var(--r-md); border: 1px solid transparent; background: transparent;
+  color: var(--muted); cursor: pointer;
+}
+.icon-btn:hover { background: var(--hover); color: var(--text); }
+.icon { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+.pill {
+  display: inline-flex; align-items: center; gap: 4px;
+  height: 20px; padding: 0 8px; border-radius: var(--r-pill);
+  font-size: var(--f-xs); font-weight: 500; white-space: nowrap;
+}
+.pill-pending { background: var(--warning-soft); color: var(--warning); }
+.pill-ok { background: var(--success-soft); color: var(--success); }
+.pill-done { background: var(--primary-soft); color: var(--primary); }
+.pill-none { background: var(--neutral-soft); color: var(--muted); }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--success); flex: none; }
+.dot.off { background: var(--placeholder); }
+.badge {
+  min-width: 18px; height: 18px; padding: 0 5px; border-radius: var(--r-pill);
+  background: var(--primary); color: #fff; font-size: 11px; font-weight: 600;
+  display: inline-grid; place-items: center; font-family: var(--font-num);
+}
+.app { display: grid; height: 100vh; overflow: hidden; }
+
+/* 复选框：视觉 16px，点击区 24×24（check_design 要求 ≥24） */
+input[type="checkbox"] {
+  appearance: none; width: 24px; height: 24px; margin: 0;
+  border-radius: var(--r-sm); border: 1.5px solid var(--line-strong);
+  background: var(--field); cursor: pointer; display: grid; place-items: center;
+  flex: none;
+}
+input[type="checkbox"]:checked { background: var(--primary); border-color: var(--primary); }
+input[type="checkbox"]:checked::after {
+  content: ""; width: 10px; height: 6px;
+  border-left: 2px solid #fff; border-bottom: 2px solid #fff;
+  transform: rotate(-45deg) translate(1px, -1px);
+}
+/* 顶栏右侧给 Windows 窗口按钮留位，否则按钮被盖住（真 bug，实测挡住 46px） */
+.topbar { padding-right: var(--winbtns-w) !important; }

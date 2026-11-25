@@ -1,0 +1,74 @@
+/* 音橱 · 重设计 V1 · 设计变量
+ * 风格：专业科技（冷灰蓝，数字清楚，信息密而对齐严格）
+ * 关键修正（相对现状）：
+ *   - primary 与 danger 色相拉开（现状差 10°，用户分不清主操作与危险操作）
+ *   - 数字用等宽 + 千分位
+ *   - 间距全部 4/8 倍数
+ */
+:root {
+  /* ---- 表面与文字 ---- */
+  --bg: #F5F7FB;
+  --surface: #FFFFFF;
+  --surface-2: #F0F4F9;
+  --surface-3: #E7EDF5;
+  --field: #FFFFFF;
+  --hover: rgba(15, 23, 42, 0.04);
+  --hover-strong: rgba(15, 23, 42, 0.08);
+  --text: #0F172A;
+  --muted: #55657D;
+  --placeholder: #5A6875;   /* 配 #F0F4F9 达 4.6:1（原 #8494A8 只有 2.8:1） */
+  --line: #E2E8F0;
+  --line-strong: #CBD5E1;
+
+  /* ---- 主色 / 强调 / 语义 ---- */
+  --primary: #2457F5;          /* 主操作：匹配、扫描、接受 */
+  --primary-hover: #1B45CE;
+  --primary-ink: #FFFFFF;
+  --primary-soft: #EAF0FF;
+  --accent: #0F8F8E;           /* 数字/图形点缀 */
+  --accent-soft: #E4F5F4;
+  --danger: #C2410C;           /* 危险操作：写盘 —— 与主色拉开 90+ 度 */
+  --danger-hover: #9A3412;
+  --danger-ink: #FFFFFF;
+  --danger-soft: #FFF1E7;
+  --success: #1F7A4D;
+  --success-soft: #E6F4EC;
+  --warning: #9A5B00;
+  --warning-soft: #FFF4E0;
+  --neutral-soft: #EEF2F7;
+
+  /* ---- 圆角 / 阴影 ---- */
+  --r-sm: 6px;
+  --r-md: 8px;
+  --r-lg: 12px;
+  --r-pill: 999px;
+  --shadow-1: 0 1px 3px rgba(15, 23, 42, 0.08);
+  --shadow-2: 0 4px 16px rgba(15, 23, 42, 0.10);
+
+  /* ---- 间距（4/8 倍数）---- */
+  --s1: 4px;  --s2: 8px;  --s3: 12px; --s4: 16px;
+  --s5: 24px; --s6: 32px; --s7: 48px; --s8: 64px;
+
+  /* ---- 字号阶梯（1.2 比例）---- */
+  --f-2xs: 11px;
+  --f-xs: 12px;
+  --f-sm: 13px;
+  --f-md: 15px;
+  --f-lg: 18px;
+  --f-xl: 22px;
+  --f-2xl: 28px;
+  --f-3xl: 34px;
+
+  --font: "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Microsoft YaHei", system-ui, sans-serif;
+  --font-num: "Inter", -apple-system, "Segoe UI", system-ui, sans-serif;
+
+  /* ---- 尺寸 ---- */
+  --nav-w: 200px;
+  --rail-w: 64px;
+  --panel-w: 320px;
+  --topbar-h: 44px;
+  --winbtns-w: 140px;   /* Windows 右上角最小化/最大化/关闭按钮占位 */
+  --toolbar-h: 44px;
+  --statusbar-h: 28px;
+  --row-h: 44px;
+}

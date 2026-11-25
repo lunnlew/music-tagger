@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="dsh-design" content="desktop windows" />
+<title>方向 B · 单栏列表 + 按需抽屉 · 音橱</title>
+<link rel="stylesheet" href="tokens.css" />
+<link rel="stylesheet" href="base.css" />
+<style>
+  /* 方向 B：单栏为主 —— 列表占满整个宽度，详情用右侧抽屉滑出
+     参考 Superhuman / Linear：默认只给数据，操作按需展开 */
+  .app { grid-template-rows: var(--topbar-h) 1fr var(--statusbar-h); grid-template-columns: minmax(0, 1fr); }
+  .topbar { display: flex; align-items: center; gap: var(--s2); padding: 0 var(--s4); background: var(--surface); border-bottom: 1px solid var(--line); }
+  .logo { width: 24px; height: 24px; border-radius: var(--r-sm); background: var(--primary); display: grid; place-items: center; color: #fff; }
+  .libpick { display: flex; align-items: center; gap: var(--s2); height: 32px; padding: 0 var(--s3); border: 1px solid var(--line-strong); border-radius: var(--r-md); font-size: var(--f-sm); }
+  .search { flex: 1; max-width: 520px; height: 32px; border: 1px solid var(--line-strong); border-radius: var(--r-md); background: var(--surface-2); display: flex; align-items: center; gap: var(--s2); padding: 0 var(--s3); color: var(--placeholder); font-size: var(--f-sm); }
+  .spacer { flex: 1; }
+  /* 视图切换做成顶栏下的一行 tabs（Notion 式） */
+  .headrow { display: flex; align-items: center; gap: var(--s2); padding: var(--s3) var(--s4) 0 var(--winbtns-w); background: var(--surface); border-bottom: 1px solid var(--line); min-width: 0; }
+  /* headrow 也在窗口按钮下方区域，让开右边 */
+  /* tabs 横向滚动、不换行 —— 挤不动就滚，不要折行（实测 7 个 tab 会折成 2~4 行） */
+  .tabs { display: flex; align-items: center; gap: var(--s1); overflow-x: auto; scrollbar-width: none; flex: 1 1 auto; min-width: 0; width: 0; }
+  .tabs::-webkit-scrollbar { display: none; }
+  .sortbtn { flex: none; }
+  .vtab { height: 32px; padding: 0 var(--s3); display: inline-flex; align-items: center; gap: 6px; font-size: var(--f-sm); color: var(--muted); cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap; flex: none; }
+  .vtab.on { color: var(--primary); border-bottom-color: var(--primary); font-weight: 600; }
+  .vtab .n { font-family: var(--font-num); font-size: var(--f-xs); color: var(--placeholder); }
+  .vtab.on .n { color: var(--primary); }
+  /* 待办条：唯一的主数字 + 主行动 */
+  .todo { display: flex; align-items: center; gap: var(--s4); padding: var(--s3) var(--s4); background: var(--surface); border-bottom: 1px solid var(--line); min-width: 0; }
+  .todo .big { font-size: var(--f-2xl); font-weight: 700; font-family: var(--font-num); font-variant-numeric: tabular-nums; letter-spacing: -0.02em; line-height: 1.1; }
+  .todo .txt { font-size: var(--f-md); white-space: nowrap; }
+  .todo .sub { font-size: var(--f-xs); color: var(--muted); white-space: nowrap; }
+  .todo .acts { display: flex; gap: var(--s2); margin-left: auto; }
+  /* 操作行：范围明确 */
+  .ops { display: flex; align-items: center; gap: var(--s2); padding: var(--s2) var(--s4); background: var(--surface); border-bottom: 1px solid var(--line); min-width: 0; }
+  .ops .label { font-size: var(--f-xs); color: var(--muted); white-space: nowrap; }
+  .tablewrap { overflow: auto; background: var(--surface); }
+  table { width: 100%; border-collapse: collapse; font-size: var(--f-sm); }
+  thead th { position: sticky; top: 0; background: var(--surface-2); text-align: left; font-weight: 600; color: var(--muted); font-size: var(--f-xs); height: 32px; padding: 0 var(--s3); border-bottom: 1px solid var(--line); white-space: nowrap; }
+  tbody tr { height: var(--row-h); cursor: pointer; }
+  tbody tr:hover { background: var(--hover); }
+  tbody tr.sel { background: var(--primary-soft); }
+  td { padding: 0 var(--s3); border-bottom: 1px solid var(--line); white-space: nowrap; }
+  .cover { width: 26px; height: 26px; border-radius: var(--r-sm); background: var(--surface-3); display: grid; place-items: center; font-size: 11px; color: var(--muted); font-weight: 600; }
+  .cell2 { display: flex; align-items: center; gap: var(--s2); }
+  .filenm { color: var(--muted); font-family: var(--font-num); font-size: var(--f-xs); }
+  /* 抽屉：默认不占位，滑出覆盖 */
+  .drawer { position: fixed; top: var(--topbar-h); right: 0; bottom: var(--statusbar-h); width: 380px; z-index: 10; background: var(--surface); border-left: 1px solid var(--line); box-shadow: var(--shadow-2); display: flex; flex-direction: column; }
+  .drawer-head { display: flex; align-items: center; gap: var(--s2); padding: var(--s3) var(--s4); border-bottom: 1px solid var(--line); }
+  .drawer-body { flex: 1; overflow: auto; padding: var(--s3) var(--s4); }
+  .kv { display: grid; grid-template-columns: 72px 1fr; gap: var(--s2); font-size: var(--f-sm); padding: 5px 0; align-items: baseline; }
+  .kv .k { color: var(--muted); font-size: var(--f-xs); }
+  .src { font-size: var(--f-2xs); color: var(--placeholder); border: 1px solid var(--line-strong); border-radius: var(--r-pill); padding: 0 5px; margin-left: 4px; }
+  .drawer-foot { padding: var(--s3) var(--s4); border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: var(--s2); }
+  .statusbar { display: flex; align-items: center; gap: var(--s3); padding: 0 var(--s4); background: var(--surface); border-top: 1px solid var(--line); font-size: var(--f-xs); color: var(--muted); min-width: 0; }
+  .statusbar span { white-space: nowrap; flex: none; }
+  .statusbar .spacer { flex: 1; min-width: 0; }
+  .prog { width: 160px; height: 4px; border-radius: 2px; background: var(--surface-3); overflow: hidden; }
+  .prog i { display: block; height: 100%; width: 32%; background: var(--primary); }
+  .hint { position: fixed; left: 50%; bottom: 48px; transform: translateX(-50%); background: rgba(15,23,42,.92); color: #fff; font-size: var(--f-xs); padding: 6px 12px; border-radius: var(--r-pill); }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="logo"><svg class="icon" viewBox="0 0 24 24"><path d="M9 18V6l10-2v12M9 18a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm10-2a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z"/></svg></div>
+    <div class="libpick"><span class="dot"></span><span>NAS 音乐库</span><span class="num muted">70,735</span><svg class="icon" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></div>
+    <div class="search"><svg class="icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><span>搜索曲目或功能</span><span class="spacer"></span><span class="num" style="font-size:11px">Ctrl K</span></div>
+    <span class="spacer"></span>
+    <button class="icon-btn" title="通知"><svg class="icon" viewBox="0 0 24 24"><path d="M18 8a6 6 0 1 0-12 0c0 6-2 7-2 7h16s-2-1-2-7M13.7 21a2 2 0 0 1-3.4 0"/></svg></button>
+    <button class="icon-btn" title="设置"><svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1A1.7 1.7 0 0 0 9 19.4a1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg></button>
+  </header>
+
+  <main style="min-width:0;padding-right:380px" class="with-drawer">
+    <!-- 视图 tabs -->
+    <div class="headrow">
+     <div class="tabs">
+      <div class="vtab on">全部<span class="n num">70,735</span></div>
+      <div class="vtab">待补标签<span class="n num">70,415</span></div>
+      <div class="vtab">待复核<span class="n num">32</span></div>
+      <div class="vtab">缺封面<span class="n num">70,735</span></div>
+      <div class="vtab">重复<span class="n num">1,204</span></div>
+      <div class="vtab">最近导入</div>
+     </div>
+    </div>
+
+    <!-- 待办条：唯一主数字 + 主行动 -->
+    <div class="todo">
+      <div>
+        <div class="big num">70,415</div>
+      </div>
+      <div>
+        <div class="txt">首还没有标签</div>
+        <div class="sub">已识别 <span class="num">320</span> · 待复核 <span class="num">32</span> · 重复 <span class="num">1,204</span></div>
+      </div>
+      <div class="acts">
+        <button class="btn btn-lg btn-primary">匹配并补标签</button>
+        <button class="btn btn-lg">扫描全部</button>
+        <button class="btn btn-ghost sortbtn">排序：最近更新<svg class="icon" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
+      </div>
+    </div>
+
+    <!-- 操作行 -->
+    <div class="ops">
+      <span class="label">对当前视图（70,735 首）：</span>
+      <button class="btn">补封面</button>
+      <button class="btn">重新匹配</button>
+      <span class="spacer"></span>
+      <span class="label">选中 0 首</span>
+    </div>
+
+    <div class="tablewrap">
+      <table>
+        <thead>
+          <tr>
+            <th style="width:28px"><input type="checkbox" /></th>
+            <th style="width:44px"></th>
+            <th style="width:26%">标题</th>
+            <th style="width:18%">艺术家</th>
+            <th style="width:20%">专辑</th>
+            <th style="width:70px">时长</th>
+            <th style="width:92px">状态</th>
+            <th style="padding-right:var(--s5)">文件名</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><input type="checkbox" /></td><td><span class="cover">周</span></td>
+            <td><b>七里香</b></td><td>周杰伦</td><td>七里香</td><td class="num">5:04</td>
+            <td><span class="pill pill-done">已匹配</span></td><td class="filenm">07-周杰伦 - 七里香.mp3</td>
+          </tr>
+          <tr>
+            <td><input type="checkbox" /></td><td><span class="cover">?</span></td>
+            <td class="filenm" style="font-size:13px;color:var(--text)">006588f595a5e510f4d6a2f5…</td>
+            <td class="muted">—</td><td class="muted">—</td><td class="num">4:29</td>
+            <td><span class="pill pill-pending">待匹配</span></td><td class="filenm">006588f595a5e510f4d6a2f56b2d48f.mp3</td>
+          </tr>
+          <tr>
+            <td><input type="checkbox" /></td><td><span class="cover">?</span></td>
+            <td class="filenm" style="font-size:13px;color:var(--text)">0919-球球-0919</td>
+            <td class="muted">—</td><td class="muted">—</td><td class="num">3:34</td>
+            <td><span class="pill pill-pending">待匹配</span></td><td class="filenm">0919-球球-0919.mp3</td>
+          </tr>
+          <tr>
+            <td><input type="checkbox" /></td><td><span class="cover">?</span></td>
+            <td class="filenm" style="font-size:13px;color:var(--text)">06.-308号房</td>
+            <td class="muted">—</td><td class="muted">—</td><td class="num">2:27</td>
+            <td><span class="pill pill-pending">待匹配</span></td><td class="filenm">06.-308号房.mp3</td>
+          </tr>
+          <tr>
+            <td><input type="checkbox" /></td><td><span class="cover">陶</span></td>
+            <td><b>普通朋友</b></td><td>陶喆</td><td>I'm OK</td><td class="num">4:18</td>
+            <td><span class="pill pill-ok">已确认</span></td><td class="filenm">04-陶喆 - 普通朋友.mp3</td>
+          </tr>
+          <tr>
+            <td><input type="checkbox" /></td><td><span class="cover">?</span></td>
+            <td class="filenm" style="font-size:13px;color:var(--text)">1000-子子-1000</td>
+            <td class="muted">—</td><td class="muted">—</td><td class="num">6:15</td>
+            <td><span class="pill pill-pending">待匹配</span></td><td class="filenm">1000-子子-1000.mp3</td>
+          </tr>
+          <tr>
+            <td><input type="checkbox" /></td><td><span class="cover">孙</span></td>
+            <td><b>晴天</b></td><td>周杰伦</td><td>叶惠美</td><td class="num">4:29</td>
+            <td><span class="pill pill-done">已匹配</span></td><td class="filenm">03-周杰伦 - 晴天.mp3</td>
+          </tr>
+          <tr>
+            <td><input type="checkbox" /></td><td><span class="cover">?</span></td>
+            <td class="filenm" style="font-size:13px;color:var(--text)">1756121172431942569</td>
+            <td class="muted">—</td><td class="muted">—</td><td class="num">4:03</td>
+            <td><span class="pill pill-none">未识别</span></td><td class="filenm">1756121172431942569_video.mp3</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </main>
+
+  <!-- 抽屉：按需滑出，不占常驻版面 -->
+  <aside class="drawer">
+    <div class="drawer-head">
+      <span class="cover" style="width:32px;height:32px">周</span>
+      <div>
+        <div style="font-weight:600">七里香</div>
+        <div class="muted" style="font-size:var(--f-xs)">周杰伦 · 七里香</div>
+      </div>
+      <span class="spacer"></span>
+      <button class="icon-btn">✕</button>
+    </div>
+    <div class="drawer-body">
+      <div class="kv"><span class="k">标题</span><span>七里香 <span class="src">MusicBrainz</span></span></div>
+      <div class="kv"><span class="k">艺术家</span><span>周杰伦 <span class="src">MusicBrainz</span></span></div>
+      <div class="kv"><span class="k">专辑</span><span>七里香</span></div>
+      <div class="kv"><span class="k">专辑艺术家</span><span>周杰伦</span></div>
+      <div class="kv"><span class="k">年份</span><span class="num">2004</span></div>
+      <div class="kv"><span class="k">音轨号</span><span class="num">1 / 12</span></div>
+      <div class="kv"><span class="k">时长</span><span class="num">5:04</span></div>
+      <div class="kv"><span class="k">编码</span><span class="num">MP3 · 320 kbps</span></div>
+      <div class="kv"><span class="k">文件</span><span class="filenm">07-周杰伦 - 七里香.mp3</span></div>
+    </div>
+    <div class="drawer-foot">
+      <button class="btn">重新匹配</button>
+      <button class="btn">编辑标签</button>
+      <button class="btn btn-danger">写入文件</button>
+      <p class="muted" style="font-size:var(--f-xs)">写入前会先备份，可一键还原。</p>
+    </div>
+  </aside>
+
+  <footer class="statusbar">
+    <span>正在补标签</span><span class="num">32 / 70,415</span>
+    <span class="prog"><i></i></span>
+    <button class="btn btn-ghost" style="height:24px;font-size:var(--f-xs);padding:0 var(--s2)">暂停</button>
+    <span class="spacer"></span>
+    <span class="num">70,735</span> 首曲目
+  </footer>
+  <div class="hint">点任意一行 → 右侧抽屉滑出（不挤占列表）</div>
+</div>
+</body>
+</html>
