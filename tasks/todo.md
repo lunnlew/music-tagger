@@ -11,6 +11,10 @@
   - 证据：`tasks/evidence/t02-bench.json`；脚本：`web/scripts/bench-fps.mjs`
 - [x] T03 Tauri 壳冒烟（内嵌 server + token + 三端窗口）
   - 已完成：`crates/mt-app` 内嵌 server + token；无边框窗口 + 自绘最小化/最大化/关闭已实机验证
+  - **更正（2026-11-25）**：上面那句「自绘按钮已实机验证」当时是**错的**——
+    三个按钮其实一直点不动（Tauri IPC 对内嵌服务提供的页面不可用，
+    表现为「控件在、调用被拒、无任何报错」）。已改走同源 HTTP
+    `POST /__app/window/{action}` 修好并实机验证；插件 API 仍不可用，见 T86
   - 证据：`docs/SC9-DESKTOP.md` §1c；托盘失败降级为 warning、`MT_NO_TRAY` 可关
   - 注：三端（mac/Linux）只做过 CI 打包，未实机冒烟
 - [x] T04 axum 骨架 + /healthz + Docker 冒烟
@@ -574,3 +578,16 @@
   - 孤儿两类**复用 T81 的 watch_event**，不重复遍历磁盘（同一件事只算一次）
   - 文件：`crates/mt-server/src/lib.rs`、`web/src/features/library/GapsPage.tsx`
 - [x] T81 auto-watch · 服务端文件监听（接上已有 PollWatcher）
+
+- [ ] T86 自动更新真正可用（updater 插件）+ 插件 API 恢复
+  - **问题（2026-11-25 记录）**：桌面端前端由内嵌服务提供（`http://127.0.0.1:18081`），
+    origin 不是 Tauri 协议 → **插件 API 全部不可用**（更新检查、同实例通知等）
+  - 窗口按钮已先绕过去（同源 HTTP `POST /__app/window/{action}`，已实机验证），
+    更新检查还没绕
+  - 方案见 `docs/AUTO-UPDATE.md`「已知限制二」：**倾向路线 A**
+    （前端改从 Tauri 协议加载 + API 绝对地址 + 服务端开 CORS），
+    路线 B 是后端自建更新通道
+  - 验收：更新检查能看到新版本；验签失败的包被拒；登录态不因跨域改造掉线；
+    标题栏三按钮仍工作
+  - 前置：仓库私有导致 GitHub Releases 匿名取不到（`docs/AUTO-UPDATE.md` 上一节），
+    仓库转 public 或另开 public 的 releases-only 仓库

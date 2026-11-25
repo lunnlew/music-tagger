@@ -172,6 +172,80 @@ v0.2.1 的产物、`latest.json`、签名本身都是正确的（已用配置公
 3. 用旧版本装一次，点「检查更新」，应看到版本号
 4. 装完在设置页确认版本变了（验签失败会明确报错，不会静默装坏包）
 
+## 已知限制二：前端不是从 Tauri 协议加载，插件 API 不可用（2026-11-25）
+
+这一条跟「仓库私有」是**两件独立的事**，就算仓库转公开也还在。
+
+### 现象
+
+- 应用内「检查更新」按钮点了没反应（与标题栏三个窗口按钮同样的症状）
+- 前端任何 Tauri 插件能力都用不了（updater / 单实例通知 / 托盘交互等）
+
+### 根因
+
+桌面端把前端交给**内嵌的 mt-server** 提供，窗口加载的是
+`http://127.0.0.1:18081`：
+
+```
+crates/mt-app/tauri.conf.json
+  app.windows[0].url = "http://127.0.0.1:18081"
+```
+
+这样做的初衷是**同源**：页面与 API 同源，不用处理 CORS，也不用处理
+`tauri://` 协议下的跨域。代价是**这个页面的 origin 不是 Tauri 自己的协议**，
+于是：
+
+- Tauri 的 IPC 桥虽然会注入（所以 `__TAURI_INTERNALS__` 存在，
+  前端也会据此渲染「桌面端专属」控件），但**插件 API 的调用会被按来源拒掉**；
+- 表现就是「控件在、调用发不出去、也没有任何报错」——极难自查。
+
+已经在 `crates/mt-app/capabilities/default.json` 里声明了
+`remote.urls: ["http://127.0.0.1:18081"]`，**单靠它没解决问题**；
+实测（2026-11-25）窗口按钮依然不响应。
+
+### 已经绕过去的那一半：窗口按钮（已修）
+
+窗口操作不需要插件，改为**同源 HTTP**：
+
+```
+POST /__app/window/{minimize|maximize|close}
+  -> mt-server 调宿主回调 -> mt-app 用 Tauri 窗口 API 执行
+```
+
+实现见 `crates/mt-server/src/lib.rs`（`WindowControl` / `router_with_hooks`）、
+`crates/mt-app/src/main.rs`、`web/src/components/Appbar.tsx`；
+单测 `window_control_endpoint_calls_host_hook`。
+
+### 还欠的一半：更新检查（待办 T86）
+
+要真正用上 Tauri 的 updater 插件，只有两条路：
+
+**路线 A：前端改从 Tauri 协议加载**（更正的做法）
+
+- 窗口去掉显式 `url`，改由 `frontendDist` 提供（`tauri://localhost`）
+- 前端 API 改成绝对地址：`http://127.0.0.1:18081`（`window.__MT_BASE__` 已支持）
+- 服务端为该 origin 开 CORS（含 `Access-Control-Allow-Credentials`，因为登录态是 cookie）
+- 好处：IPC、插件 API、`__TAURI_INTERNALS__` 全部按官方姿势工作，以后加插件不用再绕
+- 代价：动前端 API 基址 + 服务端 CORS + 登录 cookie 的跨域策略；要做回归（登录、扫描、写标签）
+
+**路线 B：更新检查不走插件，改成自建通道**
+
+- 应用内「检查更新」改成调用后端接口，后端带 token 去 GitHub API 拉 Release
+- 下载与验签仍在 Rust 侧做（minisign 公钥已有），只是不走 Tauri updater 插件
+- 好处：不碰前端 origin，改动面小
+- 代价：自己实现「下载 + 替换 + 重启」，比插件重；且仍是私有仓库就取不到（见上一节）
+
+**倾向**：路线 A。它一次解决「插件 API 全部不可用」这个更大的问题，
+而不是只补更新这一件事。代价是 CORS + 登录 cookie，需要实测。
+
+### 验收标准（做的时候照这个验）
+
+1. `window.__TAURI_INTERNALS__` 在页面里可用，且 `invoke('plugin:app|version')` 能返回版本
+2. 「检查更新」在有新版本时能看到版本号，没有时明确说「已是最新」
+3. 验签失败的包被拒（不能装坏包）
+4. 登录态在跨域改造后仍然有效（刷新不掉线）
+5. 标题栏三按钮仍工作（别把刚修好的东西改回去）
+
 ## 已知限制
 
 - 只有桌面壳能自动更新；服务端镜像靠 `docker pull`。
