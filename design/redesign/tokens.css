@@ -67,6 +67,7 @@
   --nav-w: 200px;
   --rail-w: 64px;
   --panel-w: 320px;
+  --drawer-w: 320px;   /* 复核页主区只剩 660px，320 比 380 宽 60px */
   --topbar-h: 44px;
   --winbtns-w: 140px;   /* Windows 右上角最小化/最大化/关闭按钮占位 */
   --toolbar-h: 44px;

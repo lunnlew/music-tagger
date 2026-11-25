@@ -10,7 +10,7 @@
   .app { display: grid; grid-template-rows: var(--topbar-h) 1fr var(--statusbar-h); grid-template-columns: 240px minmax(0, 1fr); height: 100vh; overflow: hidden; }
   .topbar, .statusbar { grid-column: 1 / -1; }
   .main { grid-template-rows: auto auto 1fr auto; }
-  .withdrawer { padding-right: 380px; }
+  .withdrawer { padding-right: var(--drawer-w, 320px); }
   a.stage { text-decoration: none; color: inherit; }
   a.stage:hover { text-decoration: none; }
 
@@ -30,7 +30,7 @@
   .rtable td:first-child, .rtable th:first-child { padding-left: var(--s2); padding-right: 0; }
   .rtable td .cell2 { min-width: 0; }
   .rtable td .diff { gap: var(--s2); }
-  .rtable td .src { margin-left: 0; margin-right: 0; vertical-align: middle; }
+  .rtable td .src { margin-left: var(--s1); margin-right: 0; vertical-align: middle; }
   .t2 { min-width: 0; line-height: 1.4; }
   .t2 > div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .t2 .sub2 { font-size: var(--f-xs); color: var(--muted); }
@@ -47,7 +47,10 @@
   /* ---- 抽屉里的逐字段对照：沿用 app.css 的 .cmp（原值 | 新值）---- */
   .dr-meta { display: flex; align-items: center; gap: var(--s2); margin-bottom: var(--s3); flex-wrap: wrap; }
   .dr-meta .mlabel { font-size: var(--f-xs); color: var(--muted); }
-  .frow { display: grid; grid-template-columns: 72px 1fr; gap: var(--s2); align-items: baseline; padding: 6px 0; border-bottom: 1px solid var(--line); font-size: var(--f-sm); }
+  /* GitLab 式变更量摘要：一眼看出这一首要改多少 */
+  .dr-delta { display: flex; align-items: baseline; gap: var(--s2); margin: 0 0 var(--s3); }
+  .dr-delta .muted { font-size: var(--f-xs); }
+  .frow { display: grid; grid-template-columns: 72px 1fr; gap: var(--s2); align-items: baseline; padding: 5px 0; border-bottom: 1px solid var(--line); font-size: var(--f-sm); }
   .frow .fk { color: var(--muted); font-size: var(--f-xs); }
   .frow .cmp .prop.same { font-weight: 400; color: var(--muted); }
   .frow .cmp .orig.same { text-decoration: none; }
@@ -269,6 +272,10 @@
         <span class="src">Discogs</span>
         <span class="src">AcoustID</span>
       </div>
+      <div class="dr-delta">
+        <span class="delta"><span class="add">+7</span> <span class="del">−0</span></span>
+        <span class="muted">7 个字段有变化，无字段被清空</span>
+      </div>
       <div class="frow fhead"><span class="fk">字段</span><div class="cmp"><span class="orig">原值</span><span class="prop">新值</span></div></div>
       <div class="frow"><span class="fk">标题</span><div class="cmp"><span class="orig">青花磁</span><span class="prop">青花瓷</span></div></div>
       <div class="frow"><span class="fk">艺术家</span><div class="cmp"><span class="orig">周杰伦</span><span class="prop same">周杰伦</span></div></div>
@@ -280,13 +287,12 @@
       <div class="frow"><span class="fk">时长</span><div class="cmp"><span class="orig">4:29</span><span class="prop same">4:28</span></div></div>
       <div class="frow"><span class="fk">封面</span><div class="cmp"><span class="orig">无</span><span class="prop">范特西 1200×1200</span></div></div>
       <div class="frow"><span class="fk">文件名</span><div class="cmp"><span class="orig same">02-周杰伦 - 青花磁.mp3</span><span class="prop same">02-周杰伦 - 青花磁.mp3</span></div></div>
-      <p class="muted" style="font-size:var(--f-xs);margin-top:var(--s3);line-height:1.6">文件名暂不改名——改文件名属于下一步「写入文件」里的移动操作，这里只确认标签内容。</p>
     </div>
     <div class="drawer-foot">
       <button class="btn">接受此项</button>
       <button class="btn">跳过</button>
       <button class="btn">手动编辑标签</button>
-      <p class="muted" style="font-size:var(--f-xs);line-height:1.5">接受只写入数据库，音频文件保持不变。</p>
+      <p class="muted" style="font-size:var(--f-xs);line-height:1.5">接受只写入数据库，音频文件保持不变。文件名暂不改名——改名属于下一步「写入文件」的移动操作。</p>
     </div>
   </aside>
 

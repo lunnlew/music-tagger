@@ -163,6 +163,7 @@ td.fill { max-width: none; }
 .filenm { font-family: var(--font-num); font-size: var(--f-xs); color: var(--muted); }
 
 /* ---- 抽屉 ---- */
+:root { --drawer-w: 320px; }   /* 复核页主区只剩 660px */
 .drawer { position: fixed; top: var(--topbar-h); right: 0; bottom: var(--statusbar-h); width: 380px; background: var(--surface); border-left: 1px solid var(--line); box-shadow: var(--shadow-2); display: flex; flex-direction: column; z-index: 10; }
 .drawer-head { display: flex; align-items: center; gap: var(--s3); padding: var(--s3) var(--s4); border-bottom: 1px solid var(--line); flex: none; }
 .drawer-body { flex: 1; overflow: auto; padding: var(--s3) var(--s4); }
@@ -191,7 +192,7 @@ td.fill { max-width: none; }
 .empty .t { font-size: var(--f-lg); font-weight: 600; margin-bottom: var(--s2); }
 .empty .d { font-size: var(--f-sm); color: var(--muted); max-width: 42ch; }
 
-﻿
+
 /* ---- 调研落地（2026-11-26）：三处关键借鉴 ---- */
 
 /* 1) Picard 式三列对照：Original Value | New Value

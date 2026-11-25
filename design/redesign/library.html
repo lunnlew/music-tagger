@@ -11,7 +11,7 @@
   /* 顶栏 / 底栏要横跨整窗：不加这两行会自动排进第一列（240px），把搜索框和状态栏挤到左栏里 */
   .topbar, .statusbar { grid-column: 1 / -1; }
   .main { display: grid; grid-template-rows: auto auto auto minmax(0, 1fr); }
-  .withdrawer { padding-right: 380px; }
+  .withdrawer { padding-right: var(--drawer-w, 320px); }
   a.stage { text-decoration: none; color: inherit; }
   a.stage:hover { text-decoration: none; }
 </style>
