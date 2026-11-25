@@ -2,9 +2,12 @@
 
 pub(crate) mod config;
 pub(crate) mod cover;
+pub(crate) mod fingerprint;
 pub(crate) mod jobs;
 pub(crate) mod library;
 pub(crate) mod ops;
+pub(crate) mod organize;
 pub(crate) mod review;
 pub(crate) mod scrape;
 pub(crate) mod tracks;
+pub(crate) mod watch;
