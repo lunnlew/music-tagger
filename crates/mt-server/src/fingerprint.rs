@@ -439,25 +439,36 @@ fn track_duration(conn: &Connection, id: i64) -> Option<u32> {
     .map(|d| d as u32)
 }
 
-/// 处理单首曲目的指纹（供多线程 worker 使用，每线程独立连接）。
-pub fn run_one(
-    conn: &Connection,
-    music_dir: Option<&Path>,
-    id: i64,
-) -> Result<FpBatch, rusqlite::Error> {
-    let mut rep = FpBatch::default();
+/// 并行阶段的产出：算好的指纹（**还未写库**）。
+///
+/// 拆分动机：8 个 fp worker 各自连库逐首写，写-写竞争出
+/// `database is locked`（code=5，实测 1 次/分钟），失败重试还要重算指纹。
+/// 改为「并行算 + 串行写」：计算阶段只读，写统一交给一条线程。
+#[derive(Debug, Clone)]
+pub struct FpOutcome {
+    pub id: i64,
+    pub kind: &'static str,
+    pub fp: String,
+    pub compressed: Option<String>,
+    pub size: u64,
+    /// chromaprint 顺带算出的时长（>0 时写线程补写 duration_sec）
+    pub new_duration: Option<i64>,
+    pub file_gone: bool,
+    pub prev_retry: i64,
+}
+
+/// 并行阶段：只读库 + 读文件 + 算指纹，**不写库**。
+pub fn compute_one(conn: &Connection, music_dir: Option<&Path>, id: i64) -> FpOutcome {
     let t_start = std::time::Instant::now();
     let path = track_path(conn, id, music_dir).map(|(_, p)| p);
     let t_resolved = std::time::Instant::now();
     let mut compressed: Option<String> = None;
+    let mut new_duration: Option<i64> = None;
     let (kind, fp, size) = match path.as_deref().filter(|p| p.exists()) {
         Some(p) => match chromaprint_once(p, track_duration(conn, id)) {
             Some((fp, dur)) => {
                 if dur > 0 {
-                    let _ = conn.execute(
-                        "UPDATE track SET duration_sec = ?2 WHERE id = ?1 AND COALESCE(duration_sec,0) = 0",
-                        rusqlite::params![id, dur],
-                    );
+                    new_duration = Some(dur as i64);
                 }
                 compressed = Some(fp.clone());
                 ("chromaprint", fp, 0u64)
@@ -476,10 +487,7 @@ pub fn run_one(
         },
     };
     let t_calc = std::time::Instant::now();
-    // 文件本身不在 → 确实没了（永久）；文件在但算不出指纹 → 可能是网络盘抖动，
-    // 先留 pending 重试，超过 5 次才判定为 missing。
     let file_gone = path.as_deref().map(|p| !p.exists()).unwrap_or(true);
-    let failed = kind == "missing";
     let prev_retry: i64 = conn
         .query_row(
             "SELECT coalesce(fp_retry, 0) FROM track WHERE id = ?1",
@@ -487,47 +495,7 @@ pub fn run_one(
             |r| r.get(0),
         )
         .unwrap_or(0);
-    let max_retry = 5i64;
-    let status = match kind {
-        "chromaprint" => "chromaprint",
-        "acoustid" => "acoustid",
-        "content" => "content",
-        _ => {
-            if !file_gone && prev_retry + 1 < max_retry {
-                "pending" // 瞬时失败：留待重试
-            } else {
-                "missing"
-            }
-        }
-    };
-    let retry_after = if failed && status == "pending" {
-        prev_retry + 1
-    } else if failed {
-        prev_retry
-    } else {
-        0
-    };
-    conn.execute(
-        "INSERT INTO fingerprint (track_id, kind, fp, fp_compressed, source_bytes, computed_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, unixepoch())
-         ON CONFLICT(track_id) DO UPDATE SET
-           kind = excluded.kind, fp = excluded.fp,
-           fp_compressed = COALESCE(excluded.fp_compressed, fingerprint.fp_compressed),
-           source_bytes = excluded.source_bytes, computed_at = excluded.computed_at",
-        rusqlite::params![id, kind, fp, compressed, size as i64],
-    )?;
-    conn.execute(
-        "UPDATE track SET fp_status = ?2, fp_retry = ?3 WHERE id = ?1",
-        rusqlite::params![id, status, retry_after],
-    )?;
-    rep.computed = 1;
-    match kind {
-        "chromaprint" => rep.chromaprint = 1,
-        "acoustid" => rep.acoustid = 1,
-        "content" => rep.content = 1,
-        _ => rep.missing = 1,
-    }
-    // 采样打点：搞清时间花在读文件还是写库（基准 136 首/分钟，应用只有 20）
+    // 采样打点：搞清时间花在读文件还是算指纹
     {
         use std::sync::atomic::{AtomicU64, Ordering};
         static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -536,11 +504,72 @@ pub fn run_one(
                 track_id = id,
                 resolve_ms = (t_resolved - t_start).as_millis() as u64,
                 calc_ms = (t_calc - t_resolved).as_millis() as u64,
-                db_ms = (t_calc.elapsed()).as_millis() as u64,
                 kind,
                 "fp timing"
             );
         }
+    }
+    FpOutcome {
+        id,
+        kind,
+        fp,
+        compressed,
+        size,
+        new_duration,
+        file_gone,
+        prev_retry,
+    }
+}
+
+/// 串行阶段：把算好的指纹写库（由**唯一**的写线程调用，写-写零竞争）。
+pub fn write_one(conn: &Connection, o: &FpOutcome) -> Result<FpBatch, rusqlite::Error> {
+    let mut rep = FpBatch::default();
+    let failed = o.kind == "missing";
+    let max_retry = 5i64;
+    let status = match o.kind {
+        "chromaprint" => "chromaprint",
+        "acoustid" => "acoustid",
+        "content" => "content",
+        _ => {
+            if !o.file_gone && o.prev_retry + 1 < max_retry {
+                "pending" // 瞬时失败：留待重试
+            } else {
+                "missing"
+            }
+        }
+    };
+    let retry_after = if failed && status == "pending" {
+        o.prev_retry + 1
+    } else if failed {
+        o.prev_retry
+    } else {
+        0
+    };
+    if let Some(dur) = o.new_duration {
+        let _ = conn.execute(
+            "UPDATE track SET duration_sec = ?2 WHERE id = ?1 AND COALESCE(duration_sec,0) = 0",
+            rusqlite::params![o.id, dur],
+        );
+    }
+    conn.execute(
+        "INSERT INTO fingerprint (track_id, kind, fp, fp_compressed, source_bytes, computed_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, unixepoch())
+         ON CONFLICT(track_id) DO UPDATE SET
+           kind = excluded.kind, fp = excluded.fp,
+           fp_compressed = COALESCE(excluded.fp_compressed, fingerprint.fp_compressed),
+           source_bytes = excluded.source_bytes, computed_at = excluded.computed_at",
+        rusqlite::params![o.id, o.kind, o.fp, o.compressed, o.size as i64],
+    )?;
+    conn.execute(
+        "UPDATE track SET fp_status = ?2, fp_retry = ?3 WHERE id = ?1",
+        rusqlite::params![o.id, status, retry_after],
+    )?;
+    rep.computed = 1;
+    match o.kind {
+        "chromaprint" => rep.chromaprint = 1,
+        "acoustid" => rep.acoustid = 1,
+        "content" => rep.content = 1,
+        _ => rep.missing = 1,
     }
     Ok(rep)
 }
