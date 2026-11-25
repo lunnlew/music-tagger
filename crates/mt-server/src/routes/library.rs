@@ -1,0 +1,558 @@
+//! 库（library）域：根目录管理、库增删改、统计与计数、导入。
+//!
+//! 从 lib.rs 原样搬迁（T98）：函数体逐字未动。
+
+use axum::extract::{Path as AxumPath, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Json, Response};
+use rusqlite::params;
+use serde::Deserialize;
+
+use crate::AppState;
+use crate::api_err;
+use crate::io;
+use crate::libraries;
+use crate::library_rules;
+use crate::patches;
+use crate::{JobFlow, spawn_job};
+
+pub(crate) async fn api_import_apply(
+    State(st): State<AppState>,
+    Json(req): Json<io::CsvImportReq>,
+) -> Response {
+    if st.read_only {
+        return api_err(StatusCode::FORBIDDEN, 3, "只读模式不允许导入写入");
+    }
+    // 导入要逐条写标签/文件，大表上几分钟——进后台任务，接口只回 job_id
+    let db_path = st.db_path.clone();
+    let data_dir = st.data_dir.clone();
+    let music_dir = st.music_dir.clone();
+    let job_id = match spawn_job(&st, "import-apply", 0, move |ctx| {
+        let conn = match rusqlite::Connection::open(&db_path) {
+            Ok(c) => c,
+            Err(e) => {
+                ctx.note(&format!("打开数据库失败: {e}"));
+                ctx.finish("failed", "{}");
+                return;
+            }
+        };
+        let res = io::apply_import(
+            &conn,
+            &data_dir,
+            music_dir.as_deref(),
+            &req,
+            |done, total| {
+                ctx.progress(done as i64, total as i64);
+                ctx.message(&format!("正在写入标签（{done}/{total} 行）"));
+                matches!(ctx.tick(), JobFlow::Continue)
+            },
+        );
+        match res {
+            Ok(rep) => {
+                let payload = serde_json::to_string(&rep).unwrap_or_else(|_| "{}".into());
+                // 先算状态再 move ctx（finish 取 self）
+                let status = if ctx.cancelled() { "cancelled" } else { "done" };
+                ctx.finish(status, &payload);
+            }
+            Err(e) => {
+                ctx.note(&e.to_string());
+                ctx.finish("failed", "{}");
+            }
+        }
+    }) {
+        Ok(id) => id,
+        Err(resp) => return *resp,
+    };
+    Json(serde_json::json!({ "ok": true, "job_id": job_id })).into_response()
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct MtlibImportReq {
+    content: String,
+}
+
+/// 修改某个根的路径（换盘符 / 目录搬迁）。曲目记录保留，扫描时按新路径重建。
+pub(crate) async fn api_update_root(
+    State(st): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<i64>,
+    Json(req): Json<RootPathReq>,
+) -> Response {
+    if st.read_only {
+        return api_err(StatusCode::FORBIDDEN, 3, "当前为只读模式，拒绝写入");
+    }
+    let new = std::path::PathBuf::from(req.path.trim());
+    if req.path.trim().is_empty() {
+        return api_err(StatusCode::BAD_REQUEST, 2, "路径不能为空");
+    }
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+    let old: String = match conn.query_row(
+        "SELECT path FROM library_root WHERE library_id = ?1 AND path = ?2",
+        params![id, req.from.trim()],
+        |r| r.get(0),
+    ) {
+        Ok(p) => p,
+        Err(_) => return api_err(StatusCode::NOT_FOUND, 2, "这个根不存在"),
+    };
+    if let Err(msg) = library_rules::validate_root(&[std::path::PathBuf::from(&old)], &new) {
+        return api_err(StatusCode::CONFLICT, 2, msg);
+    }
+    let tx = conn.unchecked_transaction().ok();
+    let n = conn.execute(
+        "UPDATE library_root SET path = ?2 WHERE library_id = ?1 AND path = ?3",
+        params![id, new.to_string_lossy(), old],
+    );
+    // base_dir 同步：之前指向旧路径时一并更新，避免两处不一致（本项目踩过这个坑）
+    let _ = conn.execute(
+        "UPDATE library SET base_dir = ?2 WHERE id = ?1 AND base_dir = ?3",
+        params![id, new.to_string_lossy(), old],
+    );
+    if let Some(tx) = tx {
+        let _ = tx.commit();
+    }
+    match n {
+        Ok(1) => {
+            Json(serde_json::json!({ "ok": true, "path": new.to_string_lossy() })).into_response()
+        }
+        Ok(_) => api_err(StatusCode::NOT_FOUND, 2, "这个根不存在"),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+/// 移除一个根。库里还有这个根下的曲目时拒绝，避免出现"索引指向不存在的根"。
+pub(crate) async fn api_remove_root(
+    State(st): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<i64>,
+    Json(req): Json<RootPathReq>,
+) -> Response {
+    if st.read_only {
+        return api_err(StatusCode::FORBIDDEN, 3, "当前为只读模式，拒绝写入");
+    }
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+    let roots: Vec<String> = {
+        let mut stmt = match conn.prepare("SELECT path FROM library_root WHERE library_id = ?1") {
+            Ok(s) => s,
+            Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+        };
+        stmt.query_map(params![id], |r| r.get::<_, String>(0))
+            .and_then(|it| it.collect::<Result<Vec<_>, _>>())
+            .unwrap_or_default()
+    };
+    if roots.len() <= 1 {
+        return api_err(
+            StatusCode::CONFLICT,
+            2,
+            "这是库里唯一的根目录：请先添加新的根，再移除旧的",
+        );
+    }
+    let prefix = format!("{}{}", req.from.trim().trim_end_matches(['/', '\\']), "\\");
+    let under = if prefix.starts_with("\\") {
+        req.from.trim().to_string()
+    } else {
+        prefix.clone()
+    };
+    let tracks: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM track WHERE library_id = ?1 AND (rel_path LIKE ?2 OR rel_path = ?3)",
+            params![id, format!("{under}%"), req.from.trim()],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let _ = tracks;
+    match conn.execute(
+        "DELETE FROM library_root WHERE library_id = ?1 AND path = ?2",
+        params![id, req.from.trim()],
+    ) {
+        Ok(1) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Ok(_) => api_err(StatusCode::NOT_FOUND, 2, "这个根不存在"),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct RootPathReq {
+    from: String,
+    #[serde(default)]
+    path: String,
+}
+
+/// 添加根目录（POST /api/libraries/{id}/roots 的请求体）
+/// 库统计：总曲目、缺标签数、艺术家分布。
+/// 侧栏用它渲染，不受当前筛选影响（之前用筛选后的结果统计，一筛就变）。
+pub(crate) async fn api_library_stats(
+    State(st): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<i64>,
+) -> Response {
+    let Some(conn) = st.read_conn() else {
+        return api_err(StatusCode::SERVICE_UNAVAILABLE, 1, "数据库暂时不可用");
+    };
+    let total: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM track WHERE library_id = ?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let missing: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM track t LEFT JOIN tag g ON g.track_id = t.id
+             WHERE t.library_id = ?1
+               AND (g.title IS NULL OR g.title = '' OR g.artist IS NULL OR g.artist = '')",
+            params![id],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let mut artists: Vec<serde_json::Value> = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT COALESCE(g.artist, '') AS name, count(*) AS n
+         FROM track t LEFT JOIN tag g ON g.track_id = t.id
+         WHERE t.library_id = ?1 AND COALESCE(g.artist, '') <> ''
+         GROUP BY name ORDER BY n DESC, name LIMIT 20",
+    ) && let Ok(rows) = stmt.query_map(params![id], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+    }) {
+        artists = rows
+            .filter_map(Result::ok)
+            .map(|(name, n)| serde_json::json!({ "name": name, "count": n }))
+            .collect();
+    }
+    Json(serde_json::json!({ "total": total, "missing": missing, "artists": artists }))
+        .into_response()
+}
+
+/// 侧栏所需的全部计数，一次请求返回（原来是 4~7 个独立请求，10 万库下就是多轮扫描）。
+/// counts 的短 TTL 缓存：键是 library_id，值是 (写入时刻, JSON 文本)。
+/// 它是最热的读接口（首屏必用），但内容 3 秒内变化对用户没有意义。
+pub(crate) fn counts_cache() -> &'static CountsCache {
+    static C: std::sync::OnceLock<CountsCache> = std::sync::OnceLock::new();
+    C.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+pub(crate) fn counts_cache_hit(id: i64) -> Option<String> {
+    let g = counts_cache().lock().ok()?;
+    let (at, body) = g.get(&id)?;
+    (at.elapsed() < std::time::Duration::from_secs(3)).then(|| body.clone())
+}
+
+pub(crate) fn counts_cache_store(id: i64, payload: &serde_json::Value) {
+    if let Ok(mut g) = counts_cache().lock() {
+        // 顺手清过期条目，库多了也不会无限增长
+        g.retain(|_, (at, _)| at.elapsed() < std::time::Duration::from_secs(30));
+        g.insert(id, (std::time::Instant::now(), payload.to_string()));
+    }
+}
+
+pub(crate) async fn api_library_counts(
+    State(st): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<i64>,
+) -> Response {
+    let t_enter = std::time::Instant::now();
+    // 首屏同时要 tracks 与 counts，而 counts 是 10 个聚合（实测 1.3 秒）。
+    // 每次切视图都重算，界面就一直"慢半拍"。给 3 秒 TTL：
+    // 后台写入 3 秒内可见，连续翻页/切换全部命中缓存。
+    if let Some(body) = counts_cache_hit(id) {
+        tracing::debug!(library_id = id, "counts: cache hit");
+        return (
+            [(axum::http::header::CONTENT_TYPE, "application/json")],
+            body,
+        )
+            .into_response();
+    }
+    let Some(conn) = st.read_conn() else {
+        return api_err(StatusCode::SERVICE_UNAVAILABLE, 1, "数据库暂时不可用");
+    };
+    tracing::warn!(
+        conn_ms = t_enter.elapsed().as_millis() as u64,
+        "counts: conn ready"
+    );
+    let one = |sql: &str| -> i64 {
+        let t0 = std::time::Instant::now();
+        let out = conn.query_row(sql, params![id], |r| r.get(0));
+        let ms = t0.elapsed().as_millis() as u64;
+        if ms > 200 || out.is_err() {
+            let head: String = sql.split_whitespace().take(6).collect::<Vec<_>>().join(" ");
+            tracing::warn!(ms, head = %head, err = ?out.as_ref().err().map(|e| e.to_string()), "counts query slow");
+        }
+        out.unwrap_or(0)
+    };
+    let total = one("SELECT count(*) FROM track WHERE library_id = ?1");
+    let missing = one(
+        "SELECT count(*) FROM track t LEFT JOIN tag g ON g.track_id = t.id
+         WHERE t.library_id = ?1
+           AND (g.title IS NULL OR g.title = '' OR g.artist IS NULL OR g.artist = '')",
+    );
+    let suggested = one(
+        "SELECT count(*) FROM scrape_proposal sp JOIN track t ON t.id = sp.track_id
+         WHERE t.library_id = ?1 AND sp.status = 'pending'
+           AND sp.payload IS NOT NULL AND json_array_length(sp.payload, '$.proposals') > 0",
+    );
+    let no_match = one(
+        "SELECT count(*) FROM track t
+         WHERE t.library_id = ?1
+           AND NOT EXISTS (SELECT 1 FROM scrape_proposal sp WHERE sp.track_id = t.id
+                           AND sp.status IN ('pending','applied'))
+           AND NOT EXISTS (SELECT 1 FROM acoustid_cache c WHERE c.track_id = t.id AND c.status = 'hit')",
+    );
+    // 原来用 EXISTS 自连接：70,736 首时每条 track 都要扫一遍 fingerprint，实测 31 秒，
+    // 把整个 counts 接口拖到超时（界面因此显示 0）。改成按 (kind, fp) 分组统计。
+    let duplicate = one("SELECT COALESCE(SUM(n), 0) FROM (
+           SELECT count(*) AS n
+           FROM fingerprint f JOIN track t ON t.id = f.track_id
+           WHERE t.library_id = ?1 AND COALESCE(f.fp, '') <> ''
+           GROUP BY f.kind, f.fp
+           HAVING count(*) > 1)");
+    // 后台补标签队列：还没读到真实标签的曲目（含从文件名推断的）
+    let tag_pending = one("SELECT count(*) FROM track t
+         LEFT JOIN tag g ON g.track_id = t.id
+         WHERE t.library_id = ?1
+           AND (g.track_id IS NULL OR coalesce(g.extras_json,'') LIKE '%InferredFrom%')
+           AND coalesce(g.extras_json,'') NOT LIKE '%UnreadableFormat%'");
+    // 文件本身读不出标签（wav / 伪装成 mp3 的残件等）
+    let unreadable = one(
+        "SELECT count(*) FROM track t JOIN tag g ON g.track_id = t.id
+         WHERE t.library_id = ?1 AND coalesce(g.extras_json,'') LIKE '%UnreadableFormat%'",
+    );
+    let noop = one(
+        "SELECT count(*) FROM scrape_proposal sp JOIN track t ON t.id = sp.track_id
+         WHERE t.library_id = ?1 AND sp.status = 'noop'",
+    );
+    let failed = one(
+        "SELECT count(*) FROM scrape_proposal sp JOIN track t ON t.id = sp.track_id
+         WHERE t.library_id = ?1 AND sp.status = 'failed'",
+    );
+    // 缺封面：直接走 idx_track_cover，不再扫目录
+    let no_cover: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM track WHERE library_id = ?1 AND cover_at IS NULL",
+            params![id],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let locked = one("SELECT count(*) FROM track t WHERE t.library_id = ?1
+           AND EXISTS (SELECT 1 FROM lock l WHERE l.scope = 'track'
+                       AND l.target_key = CAST(t.id AS TEXT)
+                       AND (l.expires_at IS NULL OR l.expires_at > unixepoch()))");
+    tracing::warn!(
+        total_ms = t_enter.elapsed().as_millis() as u64,
+        "counts: done"
+    );
+    let payload = serde_json::json!({
+        "total": total, "missing": missing, "suggested": suggested,
+        "no_match": no_match, "duplicate": duplicate, "locked": locked, "failed": failed, "noop": noop,
+        "tag_pending": tag_pending, "unreadable": unreadable, "no_cover": no_cover,
+    });
+    counts_cache_store(id, &payload);
+    Json(payload).into_response()
+}
+
+/// 导入 .mtlib：只注册库与根（幂等），不写任何音乐文件。
+pub(crate) async fn api_import_mtlib(
+    State(st): State<AppState>,
+    Json(req): Json<MtlibImportReq>,
+) -> Response {
+    let libs = match io::parse_mtlib(&req.content) {
+        Ok(v) => v,
+        Err(e) => return api_err(StatusCode::BAD_REQUEST, 2, e.to_string()),
+    };
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+    let mut created = 0i64;
+    let mut existed = 0i64;
+    let mut ids = Vec::new();
+    for (name, base, level, excludes) in libs {
+        match libraries::create_if_absent(&conn, &name, &base) {
+            Ok((id, is_new)) => {
+                let _ = libraries::set_level(&conn, id, &level);
+                let _ = libraries::set_excludes(&conn, id, &excludes);
+                ids.push(serde_json::json!({ "id": id, "name": name, "level": level }));
+                if is_new {
+                    created += 1;
+                } else {
+                    existed += 1;
+                }
+            }
+            Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+        }
+    }
+    Json(serde_json::json!({
+        "created": created,
+        "existed": existed,
+        "libraries": ids,
+    }))
+    .into_response()
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct LibraryLevelReq {
+    level: String,
+}
+
+pub(crate) async fn api_set_library_level(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<i64>,
+    Json(req): Json<LibraryLevelReq>,
+) -> Response {
+    // 空串 = 跟随全局：删掉这个库的级别，读取时回落到全局设置
+    let lv = req.level.trim().to_string();
+    let lv = if lv.is_empty() || lv.eq_ignore_ascii_case("global") {
+        String::new()
+    } else {
+        lv
+    };
+    if !lv.is_empty() && !["L0", "L1", "L2", "L3"].contains(&lv.as_str()) {
+        return api_err(
+            StatusCode::BAD_REQUEST,
+            2,
+            "级别必须是 L0-L3（留空 = 跟随全局）",
+        );
+    }
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+    match libraries::set_level(&conn, id, &lv) {
+        Ok(()) => Json(serde_json::json!({ "ok": true, "level": lv })).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct LibraryExcludesReq {
+    excludes: Vec<String>,
+}
+
+pub(crate) async fn api_set_library_excludes(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<i64>,
+    Json(req): Json<LibraryExcludesReq>,
+) -> Response {
+    let mut seen = std::collections::HashSet::new();
+    let list: Vec<String> = req
+        .excludes
+        .into_iter()
+        .map(|e| e.trim().to_string())
+        .filter(|e| !e.is_empty() && !e.contains("..") && seen.insert(e.clone()))
+        .collect();
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+    match libraries::set_excludes(&conn, id, &list) {
+        Ok(()) => Json(serde_json::json!({ "ok": true, "excludes": list })).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+pub(crate) async fn api_import_plan(
+    State(st): State<AppState>,
+    Json(req): Json<io::CsvImportReq>,
+) -> Response {
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+    match io::plan_import(&conn, &req) {
+        Ok(plan) => Json(plan).into_response(),
+        Err(e) => api_err(StatusCode::BAD_REQUEST, 1, e.to_string()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct AddRootReq {
+    path: String,
+}
+
+pub(crate) async fn api_add_root(
+    State(st): State<AppState>,
+    AxumPath(lib): AxumPath<i64>,
+    Json(req): Json<AddRootReq>,
+) -> Response {
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+    let exists: bool = conn
+        .query_row(
+            "SELECT count(*) FROM library WHERE id=?1",
+            params![lib],
+            |r| r.get::<_, i64>(0),
+        )
+        .map(|n| n > 0)
+        .unwrap_or(false);
+    if !exists {
+        return api_err(StatusCode::NOT_FOUND, 1, "库不存在");
+    }
+    let existing: Vec<std::path::PathBuf> = {
+        let mut stmt = match conn.prepare("SELECT path FROM library_root WHERE library_id=?1") {
+            Ok(s) => s,
+            Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+        };
+        let rows = stmt
+            .query_map(params![lib], |r| r.get::<_, String>(0))
+            .map(|iter| {
+                iter.filter_map(Result::ok)
+                    .map(std::path::PathBuf::from)
+                    .collect::<Vec<_>>()
+            });
+        match rows {
+            Ok(v) => v,
+            Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+        }
+    };
+    let new = std::path::PathBuf::from(&req.path);
+    if let Err(msg) = library_rules::validate_root(&existing, &new) {
+        return api_err(StatusCode::CONFLICT, 2, msg);
+    }
+    let n = conn.execute(
+        "INSERT OR IGNORE INTO library_root (library_id, path) VALUES (?1, ?2)",
+        params![lib, req.path],
+    );
+    match n {
+        Ok(1) => StatusCode::NO_CONTENT.into_response(),
+        Ok(_) => api_err(StatusCode::CONFLICT, 2, "根目录已存在"),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct CreateLibraryReq {
+    name: String,
+    base_dir: String,
+}
+
+pub(crate) async fn api_list_libraries(State(st): State<AppState>) -> Response {
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+    match libraries::list(&conn) {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+pub(crate) async fn api_create_library(
+    State(st): State<AppState>,
+    Json(req): Json<CreateLibraryReq>,
+) -> Response {
+    // 只读模式只拦「改音乐文件」的写操作；登记库/根属于本地元数据，允许
+    if req.name.trim().is_empty() || req.base_dir.trim().is_empty() {
+        return api_err(StatusCode::BAD_REQUEST, 2, "库名与目录必填");
+    }
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+    match libraries::create(&conn, req.name.trim(), req.base_dir.trim()) {
+        Ok(id) => (StatusCode::CREATED, Json(serde_json::json!({ "id": id }))).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+pub(crate) async fn api_patches(
+    State(st): State<AppState>,
+    Json(req): Json<mt_api::PatchRequest>,
+) -> Response {
+    if st.read_only {
+        return api_err(StatusCode::FORBIDDEN, 3, "当前为只读模式，拒绝写入");
+    }
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+    match patches::apply_patch(&conn, &st.data_dir, st.music_dir.as_deref(), &req) {
+        Ok(dto) => Json(dto).into_response(),
+        Err(patches::PatchError::TrackNotFound) => api_err(StatusCode::NOT_FOUND, 1, "曲目不存在"),
+        Err(patches::PatchError::FileMissing) => {
+            api_err(StatusCode::CONFLICT, 2, "文件不存在或库根未注册")
+        }
+        Err(patches::PatchError::BadField(f)) => {
+            api_err(StatusCode::BAD_REQUEST, 2, format!("未知字段 {f}"))
+        }
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct OrganizeReq {
+    pub(crate) template: Option<String>,
+}
+
+type CountsCache = std::sync::Mutex<std::collections::HashMap<i64, (std::time::Instant, String)>>;

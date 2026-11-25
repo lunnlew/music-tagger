@@ -595,6 +595,8 @@ pub(crate) struct ArtistsQuery {
     limit: i64,
 }
 
+/// 艺术家分页列表：侧栏放不下，主区做"按艺术家浏览"用。
+/// 返回每个艺术家的曲目数与已刮比例（有建议或已写入的都算已处理）。
 pub(crate) async fn api_artists(
     State(st): State<AppState>,
     axum::extract::Query(q): axum::extract::Query<ArtistsQuery>,
