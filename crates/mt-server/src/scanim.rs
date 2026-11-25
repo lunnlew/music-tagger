@@ -347,6 +347,7 @@ pub fn record_file_sources(
     conn: &Connection,
     track_id: i64,
     tags: &TagSet,
+    source: &str,
 ) -> Result<(), rusqlite::Error> {
     let mut pairs: Vec<(&str, bool)> = vec![
         ("title", tags.title.is_some()),
@@ -378,7 +379,7 @@ pub fn record_file_sources(
     ];
     pairs.retain(|(_, present)| *present);
     for (field, _) in pairs {
-        mt_db::repo::record_field_source_if_absent(conn, track_id, field, "file", 1.0)?;
+        mt_db::repo::record_field_source_if_absent(conn, track_id, field, source, 1.0)?;
     }
     Ok(())
 }
@@ -398,8 +399,17 @@ fn write_tags(
         )
         .ok();
     let hash = upsert_tag(conn, track_id, tags)?;
-    // 扫描写入的字段来源记为 file：刮削/人工之后会覆盖成各自来源
-    record_file_sources(conn, track_id, tags)?;
+    // 字段来源要分清两种"看起来都像文件里的值"：
+    // - file：真的从内嵌标签读出来的
+    // - filename：从文件名推断的（`InferredFrom` 标记）
+    // 混为一谈会让"这个值从哪来"失去意义——真实 NAS 验证发现 99.6% 的
+    // 曲目一开始只有推断值，却全被记成 file。
+    let source = if tags.extras.contains_key("InferredFrom") {
+        "filename"
+    } else {
+        "file"
+    };
+    record_file_sources(conn, track_id, tags, source)?;
     if old.as_deref() != Some(hash.as_str()) {
         let commit =
             mt_db::create_commit(conn, Some(lib), "scan", Some("import")).map_err(repo_err)?;
@@ -710,7 +720,7 @@ mod tests {
             label: Some("阿尔发".into()),
             ..Default::default()
         };
-        record_file_sources(&conn, 1, &tags).unwrap();
+        record_file_sources(&conn, 1, &tags, "file").unwrap();
         let rows = mt_db::repo::field_sources(&conn, 1).unwrap();
         let mut got: Vec<(String, String)> =
             rows.into_iter().map(|(f, s, _c, _t)| (f, s)).collect();
@@ -747,7 +757,7 @@ mod tests {
             artist: Some("某人".into()),
             ..Default::default()
         };
-        record_file_sources(&conn, 1, &tags).unwrap();
+        record_file_sources(&conn, 1, &tags, "file").unwrap();
         let rows = mt_db::repo::field_sources(&conn, 1).unwrap();
         let title = rows.iter().find(|(f, ..)| f == "title").unwrap();
         assert_eq!(title.1, "user", "重扫不能把用户来源盖成 file");

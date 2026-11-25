@@ -16,3 +16,5 @@ target/tmp-test
 target/smoke-data
 target/realdata
 *.log
+
+.codegraph
