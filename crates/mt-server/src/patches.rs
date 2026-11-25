@@ -224,6 +224,64 @@ pub fn confidence_floor() -> f32 {
         .unwrap_or(0.90)
 }
 
+/// 决策审计内容（§19.11）：当时凭什么这么写。
+///
+/// 记下来的东西：级别、置信度、来源、改了哪些字段、是否被抽检。
+/// 没记的：top2_margin（写盘时拿不到候选分差）、batch_id（请求里没有）。
+pub fn decision_json(
+    conn: &Connection,
+    req: &mt_api::PatchRequest,
+    level: crate::policy::Level,
+    fields: usize,
+) -> serde_json::Value {
+    let requested_level = match &req.source {
+        mt_api::ConfirmSourceDto::Policy { level } => Some(*level),
+        _ => None,
+    };
+    let effective = match level {
+        crate::policy::Level::L0 => 0,
+        crate::policy::Level::L1 => 1,
+        crate::policy::Level::L2 => 2,
+        crate::policy::Level::L3 => 3,
+    };
+    // 来源标签用**生效级别**：全局设置会把请求的级别压低（请求 L2、全局 L1 → 实际 L1），
+    // 标签写请求级别会跟 level 字段自相矛盾。
+    let source = match &req.source {
+        mt_api::ConfirmSourceDto::User => "user".to_string(),
+        mt_api::ConfirmSourceDto::Policy { .. } => format!("policy-L{effective}"),
+        mt_api::ConfirmSourceDto::Import => "import".to_string(),
+    };
+    let changes: Vec<serde_json::Value> = req
+        .changes
+        .iter()
+        .map(|c| {
+            serde_json::json!({
+                "field": c.field,
+                "from": c.from,
+                "to": c.to,
+            })
+        })
+        .collect();
+    let _ = conn;
+    serde_json::json!({
+        "policy_version": POLICY_VERSION,
+        "level": effective,
+        "level_label": format!("L{effective}"),
+        "requested_level": requested_level,
+        "confidence": req.confidence,
+        "source": source,
+        "fields": fields,
+        "changes": changes,
+        "sampled": false,
+        "at": std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs()).unwrap_or(0),
+    })
+}
+
+/// 策略版本号：改了分级/阈值规则就 +1，方便日后追溯「当时是按哪版规则写的」。
+pub const POLICY_VERSION: &str = "policy-v2";
+
 /// 逐字段的精度判定：只保留允许写的字段。
 ///
 /// 返回 (保留的变更, 被跳过的字段+原因)。
@@ -653,6 +711,13 @@ pub fn apply_patch(
                 params![req.track_id],
                 |r| r.get(0),
             )?;
+            // 决策审计：把「当时凭什么这么写」记进版本行。
+            // 用户后来在抽检里判「错了」时，要能看到系统当时的依据。
+            let decision = decision_json(conn, req, effective_level, fields);
+            let _ = conn.execute(
+                "UPDATE tag_version SET decision_json=?1 WHERE id=?2",
+                params![decision.to_string(), version_id],
+            );
             tracing::info!(target: "mt_server::patches", track_id = req.track_id,
                 fields, version_id, source = ?req.source, "patch: 已写入");
             // 自动写入要能被抽检：每 N 次挑一条进 audit_sample，
@@ -662,13 +727,22 @@ pub fn apply_patch(
                 let every = crate::config::cached_i64("audit.sample_every")
                     .filter(|n| *n >= 0)
                     .unwrap_or(20) as u32;
-                let _ = crate::automation::note_auto_write(
+                let sampled = crate::automation::note_auto_write(
                     conn,
                     req.track_id as i64,
                     Some(version_id),
                     "policy",
                     every,
-                );
+                )
+                .unwrap_or(false);
+                if sampled {
+                    let _ = conn.execute(
+                        "UPDATE tag_version SET decision_json=json_set(
+                            ifnull(decision_json,'{}'), '$.sampled', json('true'))
+                         WHERE id=?1",
+                        params![version_id],
+                    );
+                }
             }
             WriteResultDto {
                 track_id: req.track_id,
@@ -1074,6 +1148,51 @@ mod write_guard_tests {
             crate::policy::Level::L1,
             "请求声明的等级应封顶"
         );
+    }
+
+    /// 决策审计：写盘后版本行里要能回答「当时凭什么这么写」。
+    #[test]
+    fn decision_is_recorded_with_the_version() {
+        let e = env("decision");
+        let r = apply_patch(
+            &e.conn,
+            &e.dir.join("data"),
+            Some(&e.dir.join("root")),
+            &PatchRequest {
+                track_id: 1,
+                changes: vec![mt_api::FieldChangeDto {
+                    field: "title".into(),
+                    from: None,
+                    to: Some("新标题".into()),
+                }],
+                source: ConfirmSourceDto::Policy { level: 2 },
+                request_id: Some("decision-1".into()),
+                confidence: Some(0.93),
+            },
+        )
+        .unwrap();
+        assert_eq!(r.outcome, "written");
+
+        let decision: Option<String> = e
+            .conn
+            .query_row(
+                "SELECT decision_json FROM tag_version WHERE track_id=1 ORDER BY id DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .ok();
+        let d: serde_json::Value =
+            serde_json::from_str(&decision.expect("版本行应带决策记录")).unwrap();
+        // 全局默认 L1 → 请求的 L2 被压到 L1（生效级别以全局为准）
+        assert_eq!(d["source"], "policy-L1");
+        assert_eq!(d["level"], 1);
+        assert_eq!(d["requested_level"], 2, "请求级别要单独留着");
+        assert!((d["confidence"].as_f64().unwrap_or(0.0) - 0.93).abs() < 1e-6);
+        assert_eq!(d["policy_version"], POLICY_VERSION);
+        assert_eq!(d["fields"], 1);
+        assert_eq!(d["changes"][0]["field"], "title");
+        assert_eq!(d["changes"][0]["to"], "新标题");
+        assert_eq!(d["sampled"], false, "没被抽中时 sampled 应为 false");
     }
 
     /// 总门槛：置信度低于它就一律不自动写（哪怕级别是 L3）。

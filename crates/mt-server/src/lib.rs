@@ -4126,18 +4126,22 @@ async fn api_track_versions(State(st): State<AppState>, AxumPath(id): AxumPath<i
     let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     let rows: Result<Vec<serde_json::Value>, rusqlite::Error> = (|| {
         let mut stmt = conn.prepare(
-            "SELECT id, commit_id, tags_hash, tags_json, created_at FROM tag_version
-             WHERE track_id=?1 ORDER BY id DESC LIMIT 100",
+            "SELECT id, commit_id, tags_hash, tags_json, created_at, decision_json
+             FROM tag_version WHERE track_id=?1 ORDER BY id DESC LIMIT 100",
         )?;
         let it = stmt.query_map(params![id], |r| {
             let json: String = r.get(3)?;
             let tags: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
+            let decision: Option<String> = r.get(5)?;
             Ok(serde_json::json!({
                 "id": r.get::<_, i64>(0)?,
                 "commit_id": r.get::<_, Option<i64>>(1)?,
                 "tags_hash": r.get::<_, String>(2)?,
                 "tags": tags,
                 "created_at": r.get::<_, i64>(4)?,
+                // 决策审计：当时凭什么这么写（老版本没有这一列 → null）
+                "decision": decision
+                    .and_then(|d| serde_json::from_str::<serde_json::Value>(&d).ok()),
             }))
         })?;
         it.collect()

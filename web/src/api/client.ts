@@ -79,12 +79,28 @@ export interface TrackDetailDto {
   versions: number;
 }
 
+/** 决策审计：这次写入「当时凭什么这么写」 */
+export interface DecisionDto {
+  policy_version?: string;
+  level?: number;
+  level_label?: string;
+  requested_level?: number | null;
+  confidence?: number | null;
+  source?: string;
+  fields?: number;
+  changes?: { field: string; from?: string | null; to?: string | null }[];
+  sampled?: boolean;
+  at?: number;
+}
+
 export interface VersionDto {
   id: number;
   commit_id: number | null;
   tags_hash: string;
   tags: TrackTagsDto;
   created_at: number;
+  /** 老版本没有决策记录 → null */
+  decision?: DecisionDto | null;
 }
 
 /** 类型化端点：签名全部来自 ts-rs 生成的契约。 */

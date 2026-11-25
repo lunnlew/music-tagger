@@ -125,6 +125,30 @@ export function HistoryPage() {
                         <span className={`badge ${i === 0 ? "wait" : "none"}`}>{v.tags_hash.slice(0, 8)}</span>
                         <span className="tl-reason">commit {v.commit_id ?? "—"}</span>
                       </div>
+                      {v.decision && (
+                        <div className="tl-meta" style={{ marginTop: 4 }}>
+                          <span className={"badge " + (v.decision.source === "user" ? "none" : "ok")}>
+                            {v.decision.source === "user"
+                              ? t("人工写入", lang)
+                              : t("自动写入 {lv}", { lv: v.decision.level_label ?? "" })}
+                          </span>
+                          {v.decision.confidence != null && (
+                            <span className="tl-reason">
+                              {t("置信度 {c}", {
+                                c: (v.decision.confidence * 100).toFixed(0) + "%",
+                              })}
+                            </span>
+                          )}
+                          {v.decision.sampled && (
+                            <span className="tl-reason">{t("已进抽检", lang)}</span>
+                          )}
+                          {v.decision.changes && v.decision.changes.length > 0 && (
+                            <span className="tl-reason">
+                              {t("改了 {n} 个字段", { n: v.decision.changes.length })}
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </div>
                   </div>
                 ))

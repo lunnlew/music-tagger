@@ -7,7 +7,7 @@
 
 use rusqlite::Connection;
 
-pub const LATEST: i32 = 21;
+pub const LATEST: i32 = 22;
 
 fn migrations() -> Vec<&'static str> {
     vec![
@@ -32,6 +32,7 @@ fn migrations() -> Vec<&'static str> {
         M19_RICH_FIELDS,
         M20_WATCH_EVENT,
         M21_AUDIT_SAMPLE,
+        M22_DECISION_JSON,
     ]
 }
 
@@ -77,6 +78,14 @@ CREATE TABLE IF NOT EXISTS audit_sample (
 );
 CREATE INDEX IF NOT EXISTS idx_audit_sample_created
   ON audit_sample(created_at DESC);
+"#;
+
+/// 决策审计：每次写入都记下「当时凭什么这么写」（§19.11）。
+///
+/// 抽检是「事后看」，审计是「当时记」——没有审计，用户在抽检时根本不知道
+/// 系统当时依据什么（级别/置信度/来源/改了哪些字段）。
+const M22_DECISION_JSON: &str = r#"
+ALTER TABLE tag_version ADD COLUMN decision_json TEXT;
 "#;
 
 const M1_INIT: &str = r#"
