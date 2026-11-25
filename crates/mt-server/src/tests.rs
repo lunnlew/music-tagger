@@ -444,7 +444,7 @@ fn tail_lines_returns_last_n() {
 #[tokio::test]
 async fn proposals_are_ordered_by_risk() {
     let d = tmp("proposals-risk");
-    let app = router(state(&d, Auth::new(Some("t".into()), None, false)));
+    let app = crate::routes::build(state(&d, Auth::new(Some("t".into()), None, false)));
     {
         let conn = mt_db::open_migrated(d.join("t.db")).unwrap();
         conn.execute(
@@ -504,7 +504,7 @@ async fn proposals_endpoint_paginates_and_counts_truly() {
     // 侧栏显示真实待确认数、队列条显示 200，两边对不上；
     // 第 201 条起还既不能接受也不能忽略。
     let d = tmp("proposals-page");
-    let app = router(state(&d, Auth::new(Some("t".into()), None, false)));
+    let app = crate::routes::build(state(&d, Auth::new(Some("t".into()), None, false)));
     {
         let conn = mt_db::open_migrated(d.join("t.db")).unwrap();
         conn.execute(
@@ -584,7 +584,7 @@ async fn proposals_endpoint_paginates_and_counts_truly() {
 #[tokio::test]
 async fn healthz_is_public() {
     let d = tmp("healthz");
-    let app = router(state(&d, Auth::new(None, None, false)));
+    let app = crate::routes::build(state(&d, Auth::new(None, None, false)));
     let res = app
         .oneshot(
             HttpRequest::get("/healthz")
@@ -600,7 +600,7 @@ async fn healthz_is_public() {
 #[tokio::test]
 async fn api_requires_auth_by_default() {
     let d = tmp("auth-required");
-    let app = router(state(&d, Auth::new(None, None, false)));
+    let app = crate::routes::build(state(&d, Auth::new(None, None, false)));
     let res = app
         .oneshot(
             HttpRequest::get("/api/tracks")
@@ -616,7 +616,7 @@ async fn api_requires_auth_by_default() {
 #[tokio::test]
 async fn bearer_token_allows_listing() {
     let d = tmp("bearer");
-    let app = router(state(&d, Auth::new(Some("t0k".into()), None, false)));
+    let app = crate::routes::build(state(&d, Auth::new(Some("t0k".into()), None, false)));
     let res = app
         .oneshot(
             HttpRequest::get("/api/tracks?library_id=1")
@@ -636,7 +636,7 @@ async fn bearer_token_allows_listing() {
 async fn review_endpoint_lists_sorted_and_resolves() {
     let d = tmp("review-api");
     let auth = Auth::new(Some("t".into()), None, false);
-    let app = router(state(&d, auth));
+    let app = crate::routes::build(state(&d, auth));
 
     // 空队列
     let empty = app
@@ -706,7 +706,7 @@ async fn review_endpoint_lists_sorted_and_resolves() {
 #[tokio::test]
 async fn demo_job_runs_and_finishes() {
     let d = tmp("job");
-    let app = router(state(&d, Auth::new(Some("t".into()), None, false)));
+    let app = crate::routes::build(state(&d, Auth::new(Some("t".into()), None, false)));
 
     let created = app
         .clone()
@@ -754,7 +754,7 @@ async fn demo_job_runs_and_finishes() {
 #[tokio::test]
 async fn events_endpoint_is_sse() {
     let d = tmp("sse");
-    let app = router(state(&d, Auth::new(Some("t".into()), None, false)));
+    let app = crate::routes::build(state(&d, Auth::new(Some("t".into()), None, false)));
     let res = app
         .oneshot(
             HttpRequest::get("/api/events")
@@ -880,7 +880,7 @@ fn phase_marker_writes_synchronously() {
 #[tokio::test]
 async fn cors_allows_tauri_origin_and_refuses_foreign() {
     let d = tmp("cors");
-    let app = router(state(&d, Auth::new(None, None, false)));
+    let app = crate::routes::build(state(&d, Auth::new(None, None, false)));
 
     let res = app
         .clone()
@@ -970,7 +970,7 @@ async fn window_control_endpoint_calls_host_hook() {
 #[tokio::test]
 async fn login_issues_session_and_csrf_is_enforced() {
     let d = tmp("login");
-    let app = router(state(&d, Auth::new(None, Some("pw".into()), false)));
+    let app = crate::routes::build(state(&d, Auth::new(None, Some("pw".into()), false)));
 
     let wrong = app
         .clone()
@@ -1043,7 +1043,7 @@ async fn libraries_create_list_and_nested_root_rejected() {
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     let st = state(&d, Auth::new(Some("t".into()), None, false));
-    let app = router(st);
+    let app = crate::routes::build(st);
     let create = app
         .clone()
         .oneshot(
@@ -1113,7 +1113,7 @@ async fn trash_restore_and_purge_routes() {
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     let st = state(&d, Auth::new(Some("t".into()), None, false));
-    let app = router(st);
+    let app = crate::routes::build(st);
     // 不存在的条目 → 404（带 read_only=false）
     let missing = app
         .clone()
@@ -1167,7 +1167,7 @@ async fn tracks_missing_filter_returns_only_untagged() {
         )
         .unwrap();
     }
-    let app = router(st);
+    let app = crate::routes::build(st);
 
     // 只看缺标签：应只命中没有 tag 行的第 2 首
     let res = app
