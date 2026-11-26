@@ -122,6 +122,18 @@ pub fn maybe_fallback_with(
         return Fallback::NoHit;
     };
 
+    // 候选歌手与**已知歌手**矛盾时整条不采用。
+    // 实测错配：《屋顶-周杰伦_温岚》被建议成艺术家「溫嵐」（对唱的另一位），
+    // 而曲目本来就有歌手「周杰伦」——没有这条守卫，文本兜底会拿第一名硬写。
+    if let Some(known) = artist.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        && let Some(cand_artist) = cand.artist.as_deref().map(str::trim)
+        && !crate::qqsource::same_artist(known, cand_artist)
+    {
+        tracing::info!(track_id, known, cand = cand_artist, hit = %cand.title,
+            "MB 文本兜底：候选歌手与已知歌手不符，不采用");
+        return Fallback::NoHit;
+    }
+
     // 文本搜索返回的 release 名常是单曲/合集名，当作专辑建议误改代价高：只推 title/artist/year。
     let props: Vec<Proposal> = candidate_to_proposals(
         &TextCandidate {
