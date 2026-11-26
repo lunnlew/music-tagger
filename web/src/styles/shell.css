@@ -279,7 +279,15 @@ td.fill { max-width: none; }
    grid 的固定行数会把表格挤到隐式行、中间留出大片空白。flex 让表格永远占满剩余空间。*/
 .shell-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
 .shell-main > * { flex: none; }
-.shell-main > .table-scroll { flex: 1 1 auto; min-height: 0; }
+/* 内容体撑满剩余高度：表格页是 .table-scroll，S6 系列（导入/回收/历史/导出）是
+   .s6-body，三栏页（匹配/编码/日志/缺口）是 .shell / .shell-review。
+   之前只给 .table-scroll 加了 flex:1，其它页面容器仍是 flex:none，
+   高度塌成内容高，下方露出别的底色，看起来像渲染断了一截。 */
+.shell-main > .table-scroll,
+.shell-main > .s6-body,
+.shell-main > .shell,
+.shell-main > .shell-review,
+.shell-main > .rv-body { flex: 1 1 auto; min-height: 0; }
 .shell-main.only-table > * { flex: 1 1 auto; min-height: 0; }
 
 /* ============================================================

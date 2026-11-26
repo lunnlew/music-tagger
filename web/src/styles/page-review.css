@@ -578,6 +578,9 @@
   overflow: auto;
   min-height: 0;
   padding: 0 var(--s4) var(--s3);
+  /* 撑满剩余高度：整理页没有表格滚动容器，预览表要自己吃掉多余空间，
+     否则下半屏露出别的底色（实测 organize 页空白 305px） */
+  flex: 1 1 auto;
 }
 .og-prev {
   table-layout: fixed;
