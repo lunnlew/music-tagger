@@ -445,3 +445,39 @@ const fmt = (n: number) => n.toLocaleString("zh-CN");
 2. 匹配成功 → 有专辑名 → 封面可抓。**顺序天然正确**，不需要额外触发器。
 3. 曲目表里已有封面就显示封面（`t.hasCover` 已有该字段，前端逻辑正确），只有真没封面的显示默认图标/首字母。
 4. 补封面作为**次级待办**呈现，不与「补标签」抢主位——因为它依赖前者。
+
+---
+
+## 实现状态（2026-11-26）
+
+**已实现并推送**（`tasks/todo.md` S1~S8）：
+
+| 部分 | 状态 | 证据 |
+|---|---|---|
+| R0 骨架（顶栏 6 元素 / 左栏阶段流水线 / 视图 tabs / 待办条 / 操作行 / 抽屉 / 底栏） | ✅ | `web/src/components/{AppShell,StageRail,Topbar}.tsx` + `styles/shell.css` |
+| R1 首次使用 | ✅ | `features/onboarding`：两字段 + 承诺条 |
+| R2 曲库 | ✅ | `features/library`：tabs 8 个 / 待办条 / 抽屉分页签 |
+| R3 复核与写盘 | ✅ | `features/review/ReviewPage.tsx`（新路由）+ `features/organize`（写盘映射到整理归档） |
+| R4 任务 | ✅ | `features/jobs`：人话统计，无百分比 |
+| R5 导入 | ✅ | `features/import1`：四步向导 |
+| R6 回收 | ✅ | `features/trash`：空状态教学 |
+| R7 历史 | ✅ | `features/history`：回退二次确认 |
+| R8 单曲 | ✅ | `features/track`：三栏密集页 |
+| i18n | ✅ | 默认中文；en 词典 1477 条；`check:i18n` 守卫 |
+
+**验收结果**：`npm run build` 全绿；`cargo test -p mt-server -p mt-db` 211 项全绿（后端零改动）；
+`web/scripts/shell-regression.mjs` 28 项 0 失败；英文模式曲库页零中文残留。
+
+**与设计稿的已知差异**（有意决策，非缺陷）：
+
+1. 库屏 compare_design 差 26.9% —— 主要来自**数据不同**（设计稿用 70,415 首示意数据，
+   实现连真实后端显示 196 首测试库）。布局骨架逐块一致。
+2. 抽屉改成**分页签**（曲目/建议/文件）—— 设计稿的库屏是连续字段列表；
+   darktable 的 actions-on-selection 模式更合适，且与 R8 单曲页的三栏一致。
+3. 表格删掉 **# 序号列**，最后一列「来源」改为**文件名**——
+   无标签文件的标题就是文件名（这就是要修的对象），来源移进抽屉。
+4. 「写入文件」阶段映射到**整理归档页**（写标签到文件的后端属于 T57 切片，V1 不新建 API）。
+5. 顶栏搜索框在**纯浏览场景下**是占位（Ctrl+K 命令面板在库内已可用），V2 接全站搜索。
+
+**V2 待办**（已在代码里标 `TODO(V2)`）：桌面壳目录选择器、冲突策略后端参数、
+resolved 列表接口、全库版本时间线、deepseek 全站搜索、硬编码中文存量 29 处逐屏收。

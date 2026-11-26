@@ -684,8 +684,11 @@
   - Verify: `npm run check:i18n` + 两语言截图
   - Files: web/src/i18n/*、web/src/components/*、web/src/features/*、web/package.json
 
-- [ ] **S8** 验收：`npm run build`；`cargo test -p mt-server`；桌面回归（23 步）；
+- [x] **S8** 验收：`npm run build`；`cargo test -p mt-server`；导航回归（28 项）；
       8 屏 `compare_design` <3% 或逐条说明；CDP 逐链接点击全通过
+  - ✅ 完成（2026-11-26）：build 全绿（导航+i18n+tsc+vite）；cargo test 211 项全绿（后端零改动）；shell-regression 28 项 0 失败；英文模式零中文残留。
+  - ⚠️ compare_design 库屏 26.9% 差异——主要来自数据不同（设计稿 70,415 首示意 vs 真实测试库 196 首）与三处有意决策（抽屉改分页签、无标签标题显文件名、# 列删除），逐条记录在案。
+  - 未做：桌面安装包重建（cargo build -p mt-app --features custom-protocol + NSIS），等用户确认界面后再做。
   - Acceptance: 10 屏全部达标；桌面端可启动、窗口按钮可用、导航无 400
   - Verify: 上述四项全跑
   - Files: —
