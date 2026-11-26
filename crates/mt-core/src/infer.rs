@@ -409,6 +409,14 @@ fn split_artist_title(s: &str) -> (Option<String>, String, f32) {
             let l = clean_name(l);
             let r = r.trim();
             if !l.is_empty() && !r.is_empty() && l.chars().count() <= 40 {
+                // 方向判定：`05.怎么了 - 周杰伦 袁咏琳` 是「序号.歌名 - 歌手」，
+                // 左边歌名、右边一串合作歌手。只按「艺术家 - 标题」处理会把歌名
+                // 当成歌手（实测库里出现 artist=怎么了 / 我要夏天）。
+                // 只在很窄的形态上翻转：右边 2~4 个、每个 2~4 汉字的名字列表，
+                // 左边是短中文串。`周杰伦 - 稻香` 右边只有一个名字，不受影响。
+                if looks_like_artist_list(r) && is_short_cjk(&l) {
+                    return (Some(r.to_string()), l, 0.7);
+                }
                 return (Some(l), r.to_string(), 0.85);
             }
         }
@@ -420,6 +428,28 @@ fn split_artist_title(s: &str) -> (Option<String>, String, f32) {
     }
 
     (None, base.to_string(), 0.9)
+}
+
+/// 右边是不是「一串合作歌手」：`周杰伦 袁咏琳` / `周杰伦 梁心颐 杨瑞代`。
+///
+/// 判定要窄：2~4 个 token，每个 2~4 个汉字（或 2~20 位非汉字的名字）。
+/// 歌名极少长成这样，所以拿它当「方向翻转」的信号是安全的。
+fn looks_like_artist_list(s: &str) -> bool {
+    let toks: Vec<&str> = s.split_whitespace().collect();
+    if !(2..=4).contains(&toks.len()) {
+        return false;
+    }
+    toks.iter().all(|t| {
+        let n = t.chars().count();
+        let cjk = t.chars().all(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c));
+        (cjk && (2..=4).contains(&n)) || (!cjk && (2..=20).contains(&n))
+    })
+}
+
+/// 左边是不是「短中文串」（标题那侧）：1~10 个汉字，不含空白。
+fn is_short_cjk(s: &str) -> bool {
+    let n = s.chars().count();
+    (1..=10).contains(&n) && s.chars().all(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
 }
 
 /// `-Jason嘉- 思念成风` → ("Jason嘉", "思念成风")
@@ -783,6 +813,23 @@ mod tests {
         ] {
             let _ = from_rel_path(s);
         }
+    }
+
+    #[test]
+    fn title_first_filename_flips_artist_list() {
+        // 实测：库里 artist 变成了「怎么了」「我要夏天」（歌名被当成歌手）
+        let t = from_rel_path("2014.12.26 - 哎呦，不错哦/05.怎么了 - 周杰伦 袁咏琳.wma");
+        assert_eq!(t.tags.title.as_deref(), Some("怎么了"));
+        assert_eq!(t.tags.artist.as_deref(), Some("周杰伦 袁咏琳"));
+        let t2 = from_rel_path("x/07.我要夏天 - 周杰伦 杨瑞代.wma");
+        assert_eq!(t2.tags.artist.as_deref(), Some("周杰伦 杨瑞代"));
+        // 常规「艺术家 - 标题」不能被翻转
+        let t3 = from_rel_path("叶惠美/01. 周杰伦 - 稻香.flac");
+        assert_eq!(t3.tags.artist.as_deref(), Some("周杰伦"));
+        assert_eq!(t3.tags.title.as_deref(), Some("稻香"));
+        // 右边只有一个名字也不翻转
+        let t4 = from_rel_path("x/02. 晴天 - 一个歌手.wma");
+        assert_eq!(t4.tags.artist.as_deref(), Some("晴天"));
     }
 
     #[test]
