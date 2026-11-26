@@ -349,6 +349,57 @@ pub fn upsert_tag(
     Ok(hash)
 }
 
+/// 后台补标签（Q20）：是否要给这条真实标签补建**标签级版本**。
+///
+/// 条件：文件真实标签与 DB `tag` 不一致，且没有**待写盘**标记。
+/// 待写盘时库值领先于文件（ADR-0001），此时扫描/补标签都不许覆盖库值，
+/// 也就不该把文件旧值写进版本链——记一条冲突审计后跳过。
+pub fn should_backfill_tag(
+    conn: &Connection,
+    track_id: i64,
+    tags: &TagSet,
+) -> Result<bool, rusqlite::Error> {
+    let pending: i64 = conn
+        .query_row(
+            "SELECT pending_write FROM tag WHERE track_id=?1",
+            params![track_id],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    if pending == 1 {
+        let detail = serde_json::json!({"reason": "pending_write", "origin": "fill-backfill"}).to_string();
+        let _ = conn.execute(
+            "INSERT INTO op_log (track_id, op, detail) VALUES (?1, 'scan_conflict', ?2)",
+            params![track_id, detail],
+        );
+        return Ok(false);
+    }
+    let old = mt_db::repo::current_tags_from_tag_row(conn, TrackId(track_id))
+        .ok()
+        .flatten();
+    Ok(old.as_ref() != Some(tags))
+}
+
+/// 补建一条标签级版本（Q20）：`snapshot=NULL`，`commit.actor='scan'`，
+/// reason 明确写 `fill-backfill`，与写文件/扫描入库的版本区分开。
+pub fn record_backfill_version(
+    conn: &Connection,
+    track_id: i64,
+    library_id: Option<i64>,
+    tags: &TagSet,
+) -> Result<i64, rusqlite::Error> {
+    let commit = mt_db::create_commit(conn, library_id, "scan", Some("fill-backfill"))
+        .map_err(repo_err)?;
+    // 标签级版本：snapshot = NULL（没有写音频文件，零成本可撤销）
+    mt_db::save_version_with_snapshot(conn, TrackId(track_id), commit, tags, None)
+        .map_err(repo_err)?;
+    conn.query_row(
+        "SELECT id FROM tag_version WHERE track_id=?1 ORDER BY id DESC LIMIT 1",
+        params![track_id],
+        |r| r.get(0),
+    )
+}
+
 /// 从相对路径推断标签：`Artist - 01. Title.flac` / `01 - Title.flac` / `Title.flac`。
 /// 专辑取父目录名（根目录下则为空）。推断结果会带 `InferredFrom=filename`。
 pub fn inferred_tags(rel: &str) -> TagSet {
@@ -983,6 +1034,94 @@ mod tests {
                 "没有待写盘标记时仍以文件为准（决策 #2）"
             );
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Q20：后台补标签读到真实标签、且库里值不同时，除了同步 tag 行还要
+    /// 追加一条**标签级版本**（snapshot=NULL，commit.actor='scan'，reason=fill-backfill）。
+    #[test]
+    fn backfill_adds_tag_level_version() {
+        let (dir, conn) = env("q20-version");
+        let c = conn.lock().unwrap();
+        c.execute(
+            "INSERT INTO track (id, library_id, path_key, rel_path) VALUES (1,1,'a.wav','a.wav')",
+            [],
+        )
+        .unwrap();
+        upsert_tag(
+            &c,
+            1,
+            &TagSet {
+                title: Some("旧的推断标题".into()),
+                extras: std::collections::BTreeMap::from([(
+                    "InferredFrom".to_string(),
+                    "filename".to_string(),
+                )]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let real = TagSet {
+            title: Some("文件里的真实标题".into()),
+            artist: Some("周杰伦".into()),
+            ..Default::default()
+        };
+        assert!(should_backfill_tag(&c, 1, &real).unwrap());
+        upsert_tag(&c, 1, &real).unwrap();
+        let version_id = record_backfill_version(&c, 1, Some(1), &real).unwrap();
+
+        let (n, snap, actor, reason): (i64, Option<String>, String, Option<String>) = c
+            .query_row(
+                "SELECT count(*), v.snapshot, l.actor, l.reason
+                 FROM tag_version v LEFT JOIN commit_log l ON l.id=v.commit_id
+                 WHERE v.track_id=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(n, 1, "补标签应追加一条版本");
+        assert!(snap.is_none(), "标签级版本 snapshot 必须是 NULL");
+        assert_eq!(actor, "scan");
+        assert_eq!(reason.as_deref(), Some("fill-backfill"));
+        let _: i64 = version_id;
+        drop(c);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 待写盘时不补建版本（ADR-0001：扫描/补标签都不能覆盖库值）。
+    #[test]
+    fn backfill_skips_pending_write_track() {
+        let (dir, conn) = env("q20-pending");
+        let c = conn.lock().unwrap();
+        c.execute(
+            "INSERT INTO track (id, library_id, path_key, rel_path) VALUES (1,1,'a.wav','a.wav')",
+            [],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO tag (track_id, title, pending_write) VALUES (1,'库里的新标题',1)",
+            [],
+        )
+        .unwrap();
+        let file_tags = TagSet {
+            title: Some("文件里的旧标题".into()),
+            ..Default::default()
+        };
+        assert!(!should_backfill_tag(&c, 1, &file_tags).unwrap());
+        let n: i64 = c
+            .query_row("SELECT count(*) FROM tag_version WHERE track_id=1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0, "待写盘期间不能给文件旧值建版本");
+        let conflicts: i64 = c
+            .query_row(
+                "SELECT count(*) FROM op_log WHERE track_id=1 AND op='scan_conflict'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(conflicts, 1);
+        drop(c);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

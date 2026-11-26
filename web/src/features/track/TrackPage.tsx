@@ -165,7 +165,7 @@ export function TrackPage() {
         setMsg(t("已解锁字段 · 自动流程可以改它了", lang));
       } else {
         await locksApi.create("business", "field", `${raw}:${field}`);
-        setMsg(t("已锁定字段 · 任何写入都会跳过它", lang));
+        setMsg(t("已锁定字段 · 自动流程不会改它", lang));
       }
       await lockQ.refetch();
     } catch (e) {
@@ -175,7 +175,8 @@ export function TrackPage() {
     }
   };
 
-  // 带字段锁的输入框：右侧贴一个锁图标按钮，锁定时输入框只读。
+  // 带字段锁的输入框（Q14）：业务锁只挡自动流程，手动编辑照常可写，
+  // 因此这里不再把输入框设为只读；只有页面自身的只读模式才置 readOnly。
   const LockedInput = ({
     field,
     maxWidth,
@@ -192,8 +193,8 @@ export function TrackPage() {
         <input
           {...rest}
           className={className}
-          readOnly={locked || rest.readOnly}
-          aria-readonly={locked || undefined}
+          readOnly={rest.readOnly}
+          aria-readonly={rest.readOnly || undefined}
         />
         <button
           type="button"
@@ -203,7 +204,7 @@ export function TrackPage() {
           onClick={() => void toggleFieldLock(field, lockId)}
           title={
             locked
-              ? t("已锁定：任何写入都会跳过这个字段，点此解锁", lang)
+              ? t("已锁定：自动流程会跳过这个字段，点此解锁", lang)
               : t("锁定这个字段：自动流程与批量操作都不会改它", lang)
           }
           aria-label={locked ? t("解锁字段 {f}", { f: field }, lang) : t("锁定字段 {f}", { f: field }, lang)}

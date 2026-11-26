@@ -16,7 +16,135 @@
 //! L1 不许覆盖已有值：补空是「加法」，写错只是多个错值；覆盖是「减法」，
 //! 会抹掉原本正确的信息——竞品最严重的数据事故都出在覆盖式批量写入上。
 
+use std::collections::BTreeMap;
+
 use mt_core::CircuitState;
+
+/// 置信度段（§19.7 分层抽检）：≥0.99 / 0.95–0.99 / 0.90–0.95 / <0.90。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ConfidenceBand {
+    VeryHigh,
+    High,
+    Medium,
+    Low,
+}
+
+impl ConfidenceBand {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ConfidenceBand::VeryHigh => "ge0.99",
+            ConfidenceBand::High => "0.95-0.99",
+            ConfidenceBand::Medium => "0.90-0.95",
+            ConfidenceBand::Low => "lt0.90",
+        }
+    }
+}
+
+pub fn confidence_band(confidence: f32) -> ConfidenceBand {
+    if confidence >= 0.99 {
+        ConfidenceBand::VeryHigh
+    } else if confidence >= 0.95 {
+        ConfidenceBand::High
+    } else if confidence >= 0.90 {
+        ConfidenceBand::Medium
+    } else {
+        ConfidenceBand::Low
+    }
+}
+
+/// 文件类型（按扩展名归类，解码器类型与扩展名一一对应时等价）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum FileKind {
+    Flac,
+    Mp3,
+    Other,
+}
+
+impl FileKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            FileKind::Flac => "flac",
+            FileKind::Mp3 => "mp3",
+            FileKind::Other => "other",
+        }
+    }
+}
+
+pub fn file_kind(name_or_ext: &str) -> FileKind {
+    let ext = name_or_ext
+        .rsplit_once('.')
+        .map(|(_, e)| e)
+        .unwrap_or(name_or_ext)
+        .trim()
+        .trim_start_matches('.')
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "flac" => FileKind::Flac,
+        "mp3" => FileKind::Mp3,
+        _ => FileKind::Other,
+    }
+}
+
+/// 分层键：数据源 × 置信度段 × 文件类型。
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SampleKey {
+    pub source: String,
+    pub band: ConfidenceBand,
+    pub file: FileKind,
+}
+
+/// 一次自动写入的抽检上下文。
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AutoWrite {
+    pub track_id: i64,
+    pub version_id: Option<i64>,
+    /// 数据源（metadata source 或 policy/import 标签）
+    pub source: String,
+    pub confidence: f32,
+    /// 文件类型标签（flac / mp3 / other）
+    pub file_type: String,
+}
+
+impl AutoWrite {
+    pub fn sample_key(&self) -> SampleKey {
+        SampleKey {
+            source: self.source.clone(),
+            band: confidence_band(self.confidence),
+            file: file_kind(&self.file_type),
+        }
+    }
+}
+
+/// 分层抽样（§19.7）：每层至少 1 条；总量 = `min(ceil(1% × 本批), 30)`。
+///
+/// 层数是硬下限：1% 在小数量的批上可能不足一层一条，此时至少给每层留一条；
+/// 但总上限 30 永远不突破（层数 >30 时按层键排序取前 30 层）。
+/// 轮转选取保证「先覆盖所有层，再在同一层取第二条」，结果按索引升序返回。
+pub fn stratified_sample(items: &[AutoWrite]) -> Vec<usize> {
+    if items.is_empty() {
+        return Vec::new();
+    }
+    let mut groups: BTreeMap<SampleKey, Vec<usize>> = BTreeMap::new();
+    for (i, item) in items.iter().enumerate() {
+        groups.entry(item.sample_key()).or_default().push(i);
+    }
+    let one_percent = items.len().div_ceil(100);
+    let cap = one_percent.min(30).max(groups.len().min(30));
+    let max_depth = groups.values().map(Vec::len).max().unwrap_or(0);
+    let mut picked = Vec::with_capacity(cap);
+    'outer: for depth in 0..max_depth {
+        for idxs in groups.values() {
+            if let Some(&idx) = idxs.get(depth) {
+                picked.push(idx);
+                if picked.len() >= cap {
+                    break 'outer;
+                }
+            }
+        }
+    }
+    picked.sort_unstable();
+    picked
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
@@ -136,6 +264,63 @@ mod tests {
         let mut i = input(Level::L3, 0.99, true);
         i.locked = true;
         assert_eq!(decide(&i), Action::Blocked);
+    }
+
+    /// 分层抽检：三个维度都有样本时每个维度都至少被抽到一条。
+    #[test]
+    fn stratified_sample_covers_every_dimension() {
+        let mut items = Vec::new();
+        for i in 0..300 {
+            items.push(AutoWrite {
+                track_id: i,
+                version_id: None,
+                source: format!("source-{}", i % 3),
+                confidence: [0.995, 0.96, 0.91][(i % 3) as usize],
+                file_type: ["flac", "mp3", "other"][(i % 3) as usize].to_string(),
+            });
+        }
+        let picked = stratified_sample(&items);
+        assert_eq!(picked.len(), 3, "300 条 → 1% = 3 条");
+        let sources: std::collections::BTreeSet<_> =
+            picked.iter().map(|i| items[*i].source.as_str()).collect();
+        let bands: std::collections::BTreeSet<_> = picked
+            .iter()
+            .map(|i| confidence_band(items[*i].confidence))
+            .collect();
+        let files: std::collections::BTreeSet<_> =
+            picked.iter().map(|i| file_kind(&items[*i].file_type)).collect();
+        assert_eq!(sources.len(), 3, "每个数据源至少一条");
+        assert_eq!(bands.len(), 3, "每个置信度段至少一条");
+        assert_eq!(files.len(), 3, "每种文件类型至少一条");
+    }
+
+    #[test]
+    fn stratified_sample_respects_cap_and_empty_batch() {
+        assert!(stratified_sample(&[]).is_empty(), "空批不抽");
+        let items: Vec<AutoWrite> = (0..1000)
+            .map(|i| AutoWrite {
+                track_id: i,
+                version_id: None,
+                source: format!("s{}", i % 2),
+                confidence: [0.995, 0.91][((i / 2) % 2) as usize],
+                file_type: if i % 2 == 0 { "flac" } else { "mp3" }.to_string(),
+            })
+            .collect();
+        let picked = stratified_sample(&items);
+        assert_eq!(picked.len(), 10, "1000 条的 1% = 10，不超上限");
+    }
+
+    #[test]
+    fn confidence_bands_and_file_kinds_are_stable() {
+        assert_eq!(confidence_band(0.99), ConfidenceBand::VeryHigh);
+        assert_eq!(confidence_band(0.9899), ConfidenceBand::High);
+        assert_eq!(confidence_band(0.95), ConfidenceBand::High);
+        assert_eq!(confidence_band(0.9499), ConfidenceBand::Medium);
+        assert_eq!(confidence_band(0.90), ConfidenceBand::Medium);
+        assert_eq!(confidence_band(0.8999), ConfidenceBand::Low);
+        assert_eq!(file_kind("01.flac"), FileKind::Flac);
+        assert_eq!(file_kind("MP3"), FileKind::Mp3);
+        assert_eq!(file_kind("a.wav"), FileKind::Other);
     }
 
     #[test]

@@ -660,9 +660,11 @@ export const encodingApi = {
 export interface LockRow {
   id: number;
   kind: string;
-  /** library | track | field */
+  /** library | dir | album | track | field */
   scope: string;
-  /** track → 曲目 id；field → "<曲目id>:<字段>"；library → 库 id */
+  /** readonly | nooverwrite | nomove | nosidecar（ADR-0002） */
+  effect: string;
+  /** track → 曲目 id；field → "<曲目id>:<字段>"；dir → 相对库根的目录；album → album_key */
   target_key: string | null;
   owner: string;
   expires_at: number | null;
@@ -850,10 +852,17 @@ export const locksApi = {
     api<{ items: LockRow[] }>(
       libraryId ? `/api/locks?library_id=${libraryId}` : "/api/locks",
     ),
-  create: (kind: string, scope: string, target: string) =>
+  create: (kind: string, scope: string, target: string, effect = "readonly") =>
     api<{ ok: boolean }>("/api/locks", {
       method: "POST",
-      body: JSON.stringify({ kind, scope, target_key: target, owner: "ui", ttl_ms: null }),
+      body: JSON.stringify({
+        kind,
+        scope,
+        effect,
+        target_key: target,
+        owner: "ui",
+        ttl_ms: null,
+      }),
     }),
   release: (id: number, owner = "ui") =>
     api<void>(`/api/locks/${id}/release`, {

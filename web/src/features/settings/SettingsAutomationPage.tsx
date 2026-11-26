@@ -118,16 +118,17 @@ export function SettingsAutomationPage() {
           </div>
         </div>
         <div className="row">
-          <span className="label">{t("抽检比例", lang)}{t("每 N 次自动写入抽 1 条", lang)}</span>
+          <span className="label">{t("抽检批次", lang)}{t("每 N 次自动写入分层抽一批", lang)}</span>
           <div className="ctl slider">
             <input
               type="range"
-              min={1}
-              max={100}
-              value={Number(val("audit.sample_every", "20"))}
+              min={100}
+              max={5000}
+              step={100}
+              value={Number(val("audit.sample_every", "1000"))}
               onChange={(e) => void setCfg("audit.sample_every", String(Number(e.target.value)))}
             />
-            <span className="num">{val("audit.sample_every", "20")}</span>
+            <span className="num">{val("audit.sample_every", "1000")}</span>
           </div>
         </div>
         <div className="row">

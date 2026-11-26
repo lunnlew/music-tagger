@@ -19,7 +19,7 @@ pub struct PlanRow {
     pub track_id: i64,
     pub old_rel: String,
     pub new_rel: String,
-    pub status: String, // ok | skip-exists | skip-missing-field
+    pub status: String, // ok | skip-exists | skip-missing-field | skip-locked
 }
 
 #[derive(Debug, Default, serde::Serialize)]
@@ -87,7 +87,20 @@ pub fn plan_organize(conn: &Connection, template: &str) -> Result<Vec<PlanRow>, 
             }
         }
         let new_rel = rendered;
-        let status = if missing {
+        let locked = crate::locks::blocked_for_track(
+            conn,
+            tid,
+            crate::locks::library_of(conn, tid).unwrap_or(0),
+            false,
+            crate::locks::Op::Move,
+            None,
+            false,
+        )
+        .unwrap_or(None)
+        .is_some();
+        let status = if locked {
+            "skip-locked".to_string()
+        } else if missing {
             "skip-missing-field".to_string()
         } else if let Some(root) = root_of(conn, tid)? {
             if root.join(&new_rel).exists() {
@@ -139,6 +152,36 @@ pub fn apply_organize(
                 continue;
             }
         };
+        let library_id = match crate::locks::library_of(conn, row.track_id) {
+            Some(id) => id,
+            None => {
+                rep.failed += 1;
+                rep.failures.push(format!("{}: 无所属库", row.old_rel));
+                continue;
+            }
+        };
+        // nomove（以及 readonly / engine / selfprotect）拦整理归档的移动。
+        match crate::locks::blocked_for_track(
+            conn,
+            row.track_id,
+            library_id,
+            false,
+            crate::locks::Op::Move,
+            None,
+            false,
+        ) {
+            Ok(Some(reason)) => {
+                rep.failed += 1;
+                rep.failures.push(format!("{}: {reason}", row.old_rel));
+                continue;
+            }
+            Err(e) => {
+                rep.failed += 1;
+                rep.failures.push(format!("{}: 锁查询失败 {e}", row.old_rel));
+                continue;
+            }
+            Ok(None) => {}
+        }
         let src = root.join(&row.old_rel);
         let dst = root.join(&row.new_rel);
         if !src.exists() {
@@ -324,6 +367,30 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].new_rel, "周杰伦/2003 - 叶惠美/01-01 以父之名.flac");
         assert_eq!(rows[0].status, "skip-exists");
+        let _ = std::fs::remove_dir_all(e.dir);
+    }
+
+    /// nomove（business 也算）拦整理归档：预演标 skip-locked，执行不动文件。
+    #[test]
+    fn nomove_lock_blocks_organize() {
+        let e = env("nomove");
+        std::fs::write(e.dir.join("root/a.flac"), b"data").unwrap();
+        let tid = seed_track(&e.conn, "a.flac", "晴天", "周杰伦", "叶惠美", 2003);
+        e.conn
+            .execute(
+                "INSERT INTO lock (kind, effect, scope, target_key, owner)
+                 VALUES ('business','nomove','track',?1,'u')",
+                params![tid.to_string()],
+            )
+            .unwrap();
+
+        let mut rows = plan_organize(&e.conn, DEFAULT_TEMPLATE).unwrap();
+        assert_eq!(rows[0].status, "skip-locked");
+        // 即使调用方绕过预演强行传 ok，执行层也要再拦一次
+        rows[0].status = "ok".to_string();
+        let rep = apply_organize(&e.conn, &e.dir.join("data"), &rows).unwrap();
+        assert_eq!(rep.moved, 0, "nomove 必须拦住移动");
+        assert!(std::fs::metadata(e.dir.join("root/a.flac")).is_ok(), "源文件不能被移走");
         let _ = std::fs::remove_dir_all(e.dir);
     }
 

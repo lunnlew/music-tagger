@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { t, useLang } from "../../i18n";
 import { ApiError, locksApi, type LockRow } from "../../api/client";
 
-type Scope = "all" | "library" | "track" | "field";
+type Scope = "all" | "library" | "dir" | "album" | "track" | "field";
 
 /**
  * 锁列表抽屉（T74）。
@@ -38,7 +38,7 @@ export function LocksDrawer({ libraryId }: { libraryId?: number }) {
   );
 
   const counts = useMemo(() => {
-    const c: Record<string, number> = { library: 0, track: 0, field: 0 };
+    const c: Record<string, number> = { library: 0, dir: 0, album: 0, track: 0, field: 0 };
     for (const l of items) c[l.scope] = (c[l.scope] ?? 0) + 1;
     return c;
   }, [items]);
@@ -68,6 +68,8 @@ export function LocksDrawer({ libraryId }: { libraryId?: number }) {
   /** 行标题：库 / 曲目标题 / 「标题 · 字段名」。 */
   const rowLabel = (l: LockRow) => {
     if (l.scope === "library") return `${t("整个库", lang)} #${l.target_key ?? "?"}`;
+    if (l.scope === "dir") return l.target_key ?? "?";
+    if (l.scope === "album") return l.target_key ?? "?";
     const title = l.track_title || `${t("曲目", lang)} #${l.track_id ?? l.target_key ?? "?"}`;
     if (l.scope === "field") {
       const field = (l.target_key ?? "").split(":").slice(1).join(":");
@@ -77,7 +79,31 @@ export function LocksDrawer({ libraryId }: { libraryId?: number }) {
   };
 
   const scopeLabel = (s: string) =>
-    s === "library" ? t("库", lang) : s === "track" ? t("曲目", lang) : t("字段", lang);
+    s === "library"
+      ? t("库", lang)
+      : s === "dir"
+        ? t("目录", lang)
+        : s === "album"
+          ? t("专辑", lang)
+          : s === "track"
+            ? t("曲目", lang)
+            : t("字段", lang);
+
+  /** ADR-0002 的三个正交维度：谁持有 / 禁止什么 / 作用在哪。 */
+  const kindLabel = (k: string) =>
+    k === "business"
+      ? t("业务锁", lang)
+      : k === "engine"
+        ? t("引擎锁", lang)
+        : t("自保护锁", lang);
+  const effectLabel = (e: string) =>
+    e === "nooverwrite"
+      ? t("禁覆盖", lang)
+      : e === "nomove"
+        ? t("禁移动", lang)
+        : e === "nosidecar"
+          ? t("禁侧车", lang)
+          : t("只读", lang);
 
   const total = items.length;
 
@@ -103,7 +129,7 @@ export function LocksDrawer({ libraryId }: { libraryId?: number }) {
           </div>
 
           <div style={{ display: "flex", gap: 4, padding: "0 10px 8px", flexWrap: "wrap" }}>
-            {(["all", "library", "track", "field"] as Scope[]).map((s) => (
+            {(["all", "library", "dir", "album", "track", "field"] as Scope[]).map((s) => (
               <button
                 key={s}
                 className={`chip${scope === s ? " active" : ""}`}
@@ -132,23 +158,40 @@ export function LocksDrawer({ libraryId }: { libraryId?: number }) {
             </div>
           )}
 
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "62px 62px 1fr 42px",
+              gap: 6,
+              padding: "0 6px 4px",
+              fontSize: 11,
+              color: "var(--muted)",
+            }}
+          >
+            <span>{t("谁持有", lang)}</span>
+            <span>{t("禁止什么", lang)}</span>
+            <span>{t("作用在哪", lang)}</span>
+            <span />
+          </div>
           <div style={{ maxHeight: 300, overflow: "auto", padding: "0 6px 8px" }}>
             {shown.map((l) => (
               <div
                 key={l.id}
                 style={{
-                  display: "flex",
+                  display: "grid",
+                  gridTemplateColumns: "62px 62px 1fr 42px",
                   alignItems: "center",
                   gap: 6,
                   padding: "6px 6px",
                   borderBottom: "1px dashed var(--line)",
+                  fontSize: 12,
                 }}
               >
-                <span
-                  className="badge"
-                  style={{ flex: "none", fontSize: 11, color: "var(--muted)" }}
-                >
-                  {scopeLabel(l.scope)}
+                <span className="badge" title={l.kind} style={{ color: "var(--muted)" }}>
+                  {kindLabel(l.kind)}
+                </span>
+                <span className="badge" title={l.effect} style={{ color: "var(--muted)" }}>
+                  {effectLabel(l.effect)}
                 </span>
                 <button
                   className="link"
@@ -160,7 +203,6 @@ export function LocksDrawer({ libraryId }: { libraryId?: number }) {
                   }}
                   disabled={!l.track_id}
                   style={{
-                    flex: 1,
                     minWidth: 0,
                     textAlign: "left",
                     overflow: "hidden",
@@ -173,13 +215,13 @@ export function LocksDrawer({ libraryId }: { libraryId?: number }) {
                     color: "inherit",
                     padding: 0,
                   }}
-                  title={rowLabel(l)}
+                  title={`${scopeLabel(l.scope)} · ${rowLabel(l)}`}
                 >
-                  {rowLabel(l)}
+                  {scopeLabel(l.scope)} · {rowLabel(l)}
                 </button>
                 <button
                   className="btn btn-subtle"
-                  style={{ height: 22, fontSize: 12, flex: "none" }}
+                  style={{ height: 22, fontSize: 12 }}
                   disabled={busy === l.id}
                   onClick={() => void release(l)}
                 >

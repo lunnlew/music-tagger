@@ -927,6 +927,9 @@ pub async fn run_server_with_hooks(
                     }
                     let mut tx_broken = false;
                     let mut transient = 0usize;
+                    // Q20：事务里同步 tag 行，事务提交后逐条补建标签级版本。
+                    // save_version_with_snapshot 内部会开事务，不能嵌在 BEGIN IMMEDIATE 里。
+                    let mut versioned: Vec<(i64, mt_core::TagSet)> = Vec::new();
                     for (id, rel, parsed) in rx {
                         match parsed {
                             Ok(r) => {
@@ -937,8 +940,15 @@ pub async fn run_server_with_hooks(
                                         params![id, r.duration_sec],
                                     );
                                 }
+                                let needs_version =
+                                    crate::scanim::should_backfill_tag(&conn, id, &r.tags)
+                                        .unwrap_or(false);
                                 if crate::scanim::upsert_tag(&conn, id, &r.tags).is_ok() {
                                     written += 1;
+                                    if needs_version {
+                                        // 真实标签补进库 = 一次标签级变更，必须能回退（Q20）
+                                        versioned.push((id, r.tags.clone()));
+                                    }
                                 }
                             }
                             Err(e) => {
@@ -978,6 +988,14 @@ pub async fn run_server_with_hooks(
                                 tx_broken = true;
                                 break;
                             }
+                            // 版本在事务外补建（Q20）：一批一次 commit，逐首标签级版本。
+                            for (vid, tags) in versioned.drain(..) {
+                                if let Err(e) =
+                                    crate::scanim::record_backfill_version(&conn, vid, None, &tags)
+                                {
+                                    tracing::warn!(track_id = vid, error = %e, "tag backfill: 标签级版本补建失败");
+                                }
+                            }
                             if let Err(e) = conn.execute_batch("BEGIN IMMEDIATE") {
                                 tracing::warn!(error = %e, "tag backfill: 重新 BEGIN 失败");
                                 tx_broken = true;
@@ -988,6 +1006,15 @@ pub async fn run_server_with_hooks(
                     if !tx_broken && let Err(e) = conn.execute_batch("COMMIT") {
                         tracing::warn!(error = %e, "tag backfill: 收尾 COMMIT 失败，回滚");
                         let _ = conn.execute_batch("ROLLBACK");
+                    }
+                    if !tx_broken {
+                        for (vid, tags) in versioned.drain(..) {
+                            if let Err(e) =
+                                crate::scanim::record_backfill_version(&conn, vid, None, &tags)
+                            {
+                                tracing::warn!(track_id = vid, error = %e, "tag backfill: 标签级版本补建失败");
+                            }
+                        }
                     }
                 });
                 tracing::info!(total, written, bad, "tag backfill batch");

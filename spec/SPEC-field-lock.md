@@ -28,7 +28,8 @@
 ## Depends on
 
 - `lock` 表（已有；`scope`/`target_key` 是自由文本，**无需迁移**）
-- `write-guard`（已完成）：闸门在 `patches::apply_patch` 单点
+- `write-guard`（已完成）：闸门在 `accept_proposal` / `write_tags_to_file` 两条路径内
+- ADR-0002：字段锁是 `(kind, effect, scope=field)` 的组合，effect 决定拦什么
 - `Field::key()`（已有）
 
 ## Key decisions
@@ -36,15 +37,15 @@
 | 决定 | 理由 |
 |---|---|
 | 编码进 `target_key`，不加列 | 加列要为 `UNIQUE(kind,scope,target_key)` 重建表（SQLite 改不了约束）；编码零迁移、唯一约束天然生效 |
-| **字段锁对任何来源都生效**，包括手动写入 | 与曲目锁**故意不同**。曲目锁是「别让机器动这首」，手动编辑是自己的事；字段锁是「这个值是定稿」，语义更强。半自动的批量操作（用户点了接受、值是机器给的）也会改到它——那正是要防的事故 |
-| 界面把锁定字段置为只读 | 既然手动也挡，就必须让用户**看得见**为什么改不了，否则像 bug。解锁即可编辑 |
+| **业务字段锁只挡自动来源**（Q14 优先于本文件旧版） | 与曲目锁一致：手动编辑是用户自己的事，**放行**；`engine` / `selfprotect` 字段锁仍挡所有来源。`effect=nooverwrite` 只在覆盖非空值时生效，`readonly` 挡该字段的所有自动写入 | 半自动批量（用户点了接受、值是机器给的）里的机器值仍受挡；旧版「定稿=任何来源都不许改」已被 Q14 裁决推翻 |
+| 界面不因业务字段锁把输入框置只读 | 手动可编辑，只读会让用户以为出错；只有 `engine` / `selfprotect` 字段锁才需要视觉冻结（这两种不暴露给普通用户） |
 | 字段锁不进复核队列 | 用户说「不要改」就是不要改。曲目锁/精度不足进队列是因为「可能有更好的值」，语义不同 |
 | 一首歌可以有多个字段锁 | 每个字段一条 `lock` 行，`UNIQUE` 天然去重 |
 
 ## Acceptance
 
-- 锁住 `title` → 自动写回尝试改 `title` 被跳过（`locked:field`），同批的 `album` 照写
-- 锁住 `title` → 手动改 `title` 也被跳过；界面该输入框只读
+- 锁住 `title` → **手动**改 `title` 放行；自动写回尝试改 `title` 被跳过（`locked:field`），同批的 `album` 照写
+- 锁住 `title` 且 `kind=engine|selfprotect` → 手动改 `title` 也被跳过
 - 解锁后同一操作立即生效
 - 同一首的 `title` 与 `album` 各锁一次 → 两行独立记录，互不影响
 - 因字段锁跳过写 `op_log`（`op='write_skipped'`，`detail.reason='locked:field'`）
@@ -60,8 +61,9 @@
   - `field_locks(conn, track_id) -> Vec<(lock_id, field)>`
     （`WHERE scope='field' AND target_key LIKE '<id>:%'`）
 - `patches.rs`：
-  - 构造变更集后先按字段锁过滤（**不分来源**）
+  - 构造变更集后按字段锁过滤：业务锁只挡自动来源，engine/selfprotect 挡所有来源；
+    nooverwrite 只对覆盖非空值生效
   - 被锁字段记 `locked:field`，写审计，不进复核队列
-- API：`POST /api/locks` 接受 `scope="field"`；`target_key="<track_id>:<field>"`
-- 界面：`TrackPage` 每个 `.edit-row` 一个锁按钮；锁定时 `input readOnly`
+- API：`POST /api/locks` 接受 `scope="field"`、`effect`；`target_key="<track_id>:<field>"`
+- 界面：`TrackPage` 每个 `.edit-row` 一个锁按钮；业务锁不把输入框置只读
 - 清理：曲目删除时 `DELETE FROM lock WHERE scope='field' AND target_key LIKE '<id>:%'`

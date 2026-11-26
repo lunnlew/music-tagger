@@ -133,6 +133,18 @@ pub const SPECS: &[Spec] = &[
         apply: Apply::Immediate,
     },
     Spec {
+        key: "automation_level",
+        env: "MT_AUTOMATION_LEVEL",
+        // 规范策略键（旧文档里的别名已统一）：0=L0 只建议，3=L3 最松。
+        // 实际写入前判定由 patches::effective_automation_level 读取，
+        // 这里登记进统一配置注册表，避免再出现第二个键名。
+        default: "1",
+        kind: Kind::Int,
+        label: "自动化级别（L0–L3）",
+        group: "自动化",
+        apply: Apply::Immediate,
+    },
+    Spec {
         key: "policy.min_confidence",
         env: "MT_POLICY_MIN_CONFIDENCE",
         // 自动写入的**总门槛**：分级阈值之外再加一道，
@@ -192,11 +204,12 @@ pub const SPECS: &[Spec] = &[
     Spec {
         key: "audit.sample_every",
         env: "MT_AUDIT_SAMPLE_EVERY",
-        // 每 N 次自动写入抽 1 条让人核对。抽检是熔断的输入，
-        // 没有它精度统计永远是空、熔断状态恒为 Auto。0 = 不抽检。
-        default: "20",
+        // 一批攒多少条自动写入后做一次分层抽检（Q24）。
+        // 1% × 1000 = 10 条，足够覆盖「源 × 置信度段 × 文件类型」的主要层；
+        // 上限 30 条（§19.7）。0 = 不抽检。
+        default: "1000",
         kind: Kind::Int,
-        label: "抽检比例（每 N 次自动写入抽 1 条）",
+        label: "抽检批次大小（每 N 次自动写入分层抽一批）",
         group: "刮削",
         apply: Apply::Immediate,
     },

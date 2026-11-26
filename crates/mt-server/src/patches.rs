@@ -151,21 +151,34 @@ fn effective_automation_level(
     }
 }
 
-/// 写入准入闸门（SPEC-write-guard）。
-///
-/// 之前这里什么都不查：业务锁与分级自动化都只是「设置项」——
-/// `accept_proposal` / `write_tags_to_file` 是仅有的两条写入路径，它们不查，
-/// 就等于没有保护。
+/// 写入准入检查的上下文（ADR-0002 的 effect 判定需要知道动作与目标字段）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WriteCheck<'a> {
+    pub op: crate::locks::Op,
+    /// 字段级锁只对同名字段生效；整首级判定传 None。
+    pub field: Option<&'a str>,
+    /// 目标是已有非空值（nooverwrite 只拦这种覆盖）。
+    pub overwrite: bool,
+}
+
+impl Default for WriteCheck<'_> {
+    fn default() -> Self {
+        Self {
+            op: crate::locks::Op::WriteField,
+            field: None,
+            overwrite: false,
+        }
+    }
+}
+
+/// 写入准入闸门（SPEC-write-guard / ADR-0002）。
 ///
 /// 语义：
-/// - **用户显式给的值或显式操作**（改字段 / 用户提供的 CSV / 点回退）→ 全放行。
-///   锁与分级防的是「**机器推断**覆盖用户数据」，用户自己给的值不在此列。
-/// - **机器推断的结果**（Policy）→ 两道闸：
-///   ① 锁：命中就整首跳过，回报 `locked:<scope>`；
-///   ② 分级：`policy::decide` 逐字段判定，L0 一律不写，精度不够转建议。
-///
-/// 置信度：自动写入**必须**带 `confidence`。带不了就证明不了精度，
-/// 保守起见不写（宁可少写，不可乱写）。
+/// - **锁**按 (kind, effect, scope) 判定：业务锁只挡自动来源的字段写入，
+///   engine/selfprotect 挡一切；移动/侧车锁对手动也生效（Q14 只豁免字段编辑）；
+/// - 锁命中就整首跳过，回报 `locked:<scope>`；
+/// - **分级**只对 Policy 来源生效：L0 不写，精度不够转建议；
+/// - 自动写入必须带 `confidence`。带不了就证明不了精度，保守起见不写。
 pub fn write_admission(
     conn: &Connection,
     track_id: i64,
@@ -173,13 +186,20 @@ pub fn write_admission(
     confidence: Option<f32>,
     effective_level: crate::policy::Level,
 ) -> Admission {
-    if !matches!(source, mt_api::ConfirmSourceDto::Policy { .. }) {
-        return Admission::Allow;
-    }
+    write_admission_for(conn, track_id, source, confidence, effective_level, WriteCheck::default())
+}
 
-    // ① 锁：库级锁覆盖曲目级（locks::effective_locks 已实现继承）
-    //    注意要传**曲目所属的库 id**——库级锁按 library_id 匹配，
-    //    传 0 会漏掉库级锁（库级锁不生效，等于没有库级保护）。
+/// 带动作上下文的准入判定；两条写入路径与整理归档都走这里。
+pub fn write_admission_for(
+    conn: &Connection,
+    track_id: i64,
+    source: &mt_api::ConfirmSourceDto,
+    confidence: Option<f32>,
+    effective_level: crate::policy::Level,
+    check: WriteCheck<'_>,
+) -> Admission {
+    // 手动只有「用户显式编辑字段」这一种；Import 与 Policy 同属自动来源。
+    let manual = matches!(source, mt_api::ConfirmSourceDto::User);
     if let Some(library_id) = conn
         .query_row(
             "SELECT library_id FROM track WHERE id=?1",
@@ -187,13 +207,25 @@ pub fn write_admission(
             |r| r.get::<_, i64>(0),
         )
         .ok()
-        && let Ok(locks) = crate::locks::effective_locks(conn, track_id, library_id)
-        && let Some(l) = locks.first()
+        && let Ok(reason) = crate::locks::blocked_for_track(
+            conn,
+            track_id,
+            library_id,
+            manual,
+            check.op,
+            check.field,
+            check.overwrite,
+        )
+        && let Some(reason) = reason
     {
-        return Admission::Blocked(format!("locked:{}", l.scope.as_str()));
+        return Admission::Blocked(reason);
     }
 
-    // ② 分级：L0 只读不写
+    if !matches!(source, mt_api::ConfirmSourceDto::Policy { .. }) {
+        return Admission::Allow;
+    }
+
+    // 分级：L0 只读不写
     if effective_level == crate::policy::Level::L0 {
         return Admission::Blocked("policy:L0".to_string());
     }
@@ -513,13 +545,18 @@ fn parse_changes(req: &PatchRequest) -> Result<Vec<FieldChange>, PatchError> {
     Ok(changes)
 }
 
+/// `from` 里带值就说明这次是覆盖（L1/nooverwrite 都要看得见）。
+fn from_is_nonempty(from: Option<&str>) -> bool {
+    from.is_some_and(|v| !v.trim().is_empty())
+}
+
 /// 两条路径共用的「闸门 + 过滤」前置。
 ///
-/// 语义（SPEC-write-guard / SPEC-field-lock，ADR-0001 两条路径都必须过闸）：
-/// - **闸门只拦机器推断（Policy）的写入**：锁命中整首跳过、L0 不写、无置信度不写。
-///   用户显式给的值 / 显式操作放行——业务锁「挡自动流程，不挡用户自己」。
-/// - **字段锁对任何来源生效**（定稿语义）：命中字段单独跳过并留审计，
-///   半自动批量（用户点了接受、值是机器给的）同样拦。
+/// 语义（SPEC-write-guard / SPEC-field-lock / ADR-0002 / Q14）：
+/// - 闸门按 (kind, effect, scope) 判定；业务锁只拦自动来源的字段写入，
+///   **手动编辑放行**；engine/selfprotect 拦所有来源。
+/// - 字段级锁逐字段判定：命中字段单独跳过并留审计，其余字段照写；
+///   nooverwrite 只在覆盖非空值时生效。
 /// - 分级/精度拦下的字段转复核队列（`scrape_proposal`），不静默丢弃。
 ///
 /// 返回 (允许写入的变更, 被跳过的字段+原因)。
@@ -564,17 +601,35 @@ fn gate_and_filter(
         }
     }
 
-    // —— 字段级锁（SPEC-field-lock）——
-    let locked_fields: std::collections::HashSet<String> =
-        crate::locks::field_locks(conn, track_id)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(_, f)| f)
-            .collect();
+    // —— 字段级锁（SPEC-field-lock / Q14）——
+    // 业务锁只挡自动来源；engine/selfprotect 对手动也生效。
+    // 基线用 tag 表行（DB 真值）：版本链可能落后于 tag 行。
+    let current: mt_core::TagSet = mt_db::repo::current_tags_from_tag_row(
+        conn,
+        mt_core::TrackId(track_id),
+    )
+    .ok()
+    .flatten()
+    .unwrap_or_default();
+    let manual = matches!(req.source, mt_api::ConfirmSourceDto::User);
+    let field_locks = crate::locks::field_lock_rows(conn, track_id).unwrap_or_default();
     let (unlocked, locked_changes): (Vec<FieldChange>, Vec<FieldChange>) = patch
         .changes
         .into_iter()
-        .partition(|ch| !locked_fields.contains(&ch.field.key()));
+        .partition(|ch| {
+            let field = ch.field.key();
+            let overwrite = from_is_nonempty(ch.from.as_deref()) || !field_is_empty(&ch.field, &current);
+            !field_locks.iter().any(|l| {
+                crate::locks::blocking_reason(
+                    l,
+                    manual,
+                    crate::locks::Op::WriteField,
+                    Some(field.as_str()),
+                    overwrite,
+                )
+                .is_some()
+            })
+        });
     let locked_skipped: Vec<(FieldChange, String)> = locked_changes
         .into_iter()
         .map(|ch| (ch, "locked:field".to_string()))
@@ -584,13 +639,6 @@ fn gate_and_filter(
     // 基线用 tag 表行（DB 真值）：扫描为推断值写 tag 行但不建版本，
     // 版本链可能落后于 tag 行——分级判定要看到最新的库值。
     let (kept, policy_skipped) = if matches!(req.source, mt_api::ConfirmSourceDto::Policy { .. }) {
-        let current: mt_core::TagSet = mt_db::repo::current_tags_from_tag_row(
-            conn,
-            mt_core::TrackId(track_id),
-        )
-        .ok()
-        .flatten()
-        .unwrap_or_default();
         filter_by_policy(conn, unlocked, &current, req.confidence, effective_level)
     } else {
         (unlocked, Vec::new())
@@ -670,7 +718,7 @@ pub fn accept_proposal(
                 skipped = skipped.len(),
                 "patch: 所有字段都被闸门/字段锁/分级拦下，未写入"
             );
-            // 全被分级/精度拦下时留一条审计（旧 apply_patch 的行为，保持不变）
+            // 全被分级/精度拦下时留一条审计（沿用旧写入路径的行为，保持不变）
             if skipped.iter().any(|s| s.reason.starts_with("policy")) {
                 log_skip(
                     conn,
@@ -751,17 +799,38 @@ pub fn accept_proposal(
     tracing::info!(target: "mt_server::patches", track_id = req.track_id,
         fields = patch.changes.len(), version_id, source = ?req.source,
         "accept: 已接受（只写库，待写盘）");
-    // 自动流程的接受也要能被抽检：每 N 次挑一条进 audit_sample。
+    // Q24：自动流程的接受进分层抽检池（源 × 置信度段 × 文件类型）。
     if matches!(req.source, mt_api::ConfirmSourceDto::Policy { .. }) {
-        let every = crate::config::cached_i64("audit.sample_every")
-            .filter(|n| *n >= 0)
-            .unwrap_or(20) as u32;
+        let rel: String = conn
+            .query_row("SELECT rel_path FROM track WHERE id=?1", params![track_id], |r| r.get(0))
+            .unwrap_or_default();
+        let ext = std::path::Path::new(&rel)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let file_type = match ext.as_str() {
+            "flac" => "flac",
+            "mp3" => "mp3",
+            _ => "other",
+        };
+        // 数据源优先取字段来源（musicbrainz / acoustid / filename …），
+        // 没记过时退回来源标签，保证每个样本都有可分的源维度。
+        let source = conn
+            .query_row(
+                "SELECT source FROM tag_field_source WHERE track_id=?1 ORDER BY field LIMIT 1",
+                params![track_id],
+                |r| r.get::<_, String>(0),
+            )
+            .unwrap_or_else(|_| source_of(&req.source).1.to_string());
         let sampled = crate::automation::note_auto_write(
             conn,
             track_id,
             Some(version_id),
             "policy",
-            every,
+            &source,
+            req.confidence,
+            file_type,
         )
         .unwrap_or(false);
         if sampled {
@@ -839,16 +908,24 @@ pub fn write_tags_to_file(
     let db_tags: mt_core::TagSet =
         mt_db::repo::current_tags_from_tag_row(conn, TrackId(track_id))?.unwrap_or_default();
     let all = mt_core::diff(&file_tags, &db_tags);
-    let locked_fields: std::collections::HashSet<String> =
-        crate::locks::field_locks(conn, track_id)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(_, f)| f)
-            .collect();
+    let field_locks = crate::locks::field_lock_rows(conn, track_id).unwrap_or_default();
     let (unlocked, locked_changes): (Vec<FieldChange>, Vec<FieldChange>) = all
         .changes
         .into_iter()
-        .partition(|ch| !locked_fields.contains(&ch.field.key()));
+        .partition(|ch| {
+            let field = ch.field.key();
+            let overwrite = from_is_nonempty(ch.from.as_deref());
+            !field_locks.iter().any(|l| {
+                crate::locks::blocking_reason(
+                    l,
+                    true, // 写入文件是手动动作；业务锁按 Q14 放行
+                    crate::locks::Op::WriteField,
+                    Some(field.as_str()),
+                    overwrite,
+                )
+                .is_some()
+            })
+        });
     if !locked_changes.is_empty() {
         tracing::info!(track_id, fields = locked_changes.len(), "write-file: 字段级锁命中，跳过这些字段");
         log_skip(
@@ -965,23 +1042,13 @@ mod tests {
 
     /// 测试兼容垫片：旧用例里的「写入」现在就是**接受建议**（只写库，ADR-0001）。
     /// 文件路径参数保留是为了让旧用例少改（接受路径不再需要它们）。
-    fn apply_patch(
+    fn accept_for_test(
         conn: &Connection,
         _data_dir: &Path,
         _music_dir: Option<&Path>,
         req: &PatchRequest,
     ) -> Result<WriteResultDto, PatchError> {
         accept_proposal(conn, req, None)
-    }
-
-    fn apply_patch_with_origin(
-        conn: &Connection,
-        _data_dir: &Path,
-        _music_dir: Option<&Path>,
-        req: &PatchRequest,
-        origin: Option<&str>,
-    ) -> Result<WriteResultDto, PatchError> {
-        accept_proposal(conn, req, origin)
     }
 
     fn silence_wav(path: &Path) {
@@ -1254,13 +1321,13 @@ mod tests {
     #[test]
     fn empty_patch_is_noop_and_bad_field_rejected() {
         let e = env("noop");
-        let dto = apply_patch(&e.conn, &e.dir.join("data"), None, &req(1, vec![])).unwrap();
+        let dto = accept_for_test(&e.conn, &e.dir.join("data"), None, &req(1, vec![])).unwrap();
         assert_eq!(dto.outcome, "noop");
         assert_eq!(dto.fields, 0);
 
         let bad = req(1, vec![("no_such_field", Some("x"))]);
         assert!(matches!(
-            apply_patch(&e.conn, &e.dir.join("data"), None, &bad),
+            accept_for_test(&e.conn, &e.dir.join("data"), None, &bad),
             Err(PatchError::BadField(_))
         ));
         let _ = std::fs::remove_dir_all(e.dir);
@@ -1270,7 +1337,7 @@ mod tests {
     fn missing_track_is_rejected() {
         let e = env("missing");
         assert!(matches!(
-            apply_patch(
+            accept_for_test(
                 &e.conn,
                 &e.dir.join("data"),
                 None,
@@ -1289,7 +1356,7 @@ mod write_guard_tests {
     use mt_api::{ConfirmSourceDto, FieldChangeDto};
 
     /// 测试兼容垫片：见 tests 模块的同名函数（接受建议 = 只写库，ADR-0001）。
-    fn apply_patch(
+    fn accept_for_test(
         conn: &Connection,
         _data_dir: &Path,
         _music_dir: Option<&Path>,
@@ -1360,6 +1427,84 @@ mod write_guard_tests {
             params![scope, key],
         )
         .unwrap();
+    }
+
+    fn lock_with(conn: &rusqlite::Connection, kind: &str, effect: &str, scope: &str, key: Option<&str>) {
+        conn.execute(
+            "INSERT INTO lock (kind, effect, scope, target_key, owner)
+             VALUES (?1,?2,?3,?4,'u')",
+            params![kind, effect, scope, key],
+        )
+        .unwrap();
+    }
+
+    /// ADR-0002：四种 effect 在整套写入准入门上各自拦什么。
+    #[test]
+    fn effects_gate_admission() {
+        let e = env("effects");
+        let policy = ConfirmSourceDto::Policy { level: 2 };
+        // readonly：自动写入全拦
+        lock_with(&e.conn, "business", "readonly", "track", Some("1"));
+        assert!(matches!(
+            write_admission(&e.conn, 1, &policy, Some(0.99), crate::policy::Level::L2),
+            Admission::Blocked(_)
+        ));
+        e.conn.execute("DELETE FROM lock", []).unwrap();
+        // nooverwrite：不带覆盖上下文放行；带覆盖拦下
+        lock_with(&e.conn, "business", "nooverwrite", "field", Some("1:title"));
+        let fill = WriteCheck { field: Some("title"), overwrite: false, ..Default::default() };
+        let cover = WriteCheck { field: Some("title"), overwrite: true, ..Default::default() };
+        assert_eq!(
+            write_admission_for(&e.conn, 1, &policy, Some(0.99), crate::policy::Level::L2, fill),
+            Admission::Allow
+        );
+        assert_eq!(
+            write_admission_for(&e.conn, 1, &policy, Some(0.99), crate::policy::Level::L2, cover),
+            Admission::Blocked("locked:field".into())
+        );
+        e.conn.execute("DELETE FROM lock", []).unwrap();
+        // nomove / nosidecar 不影响字段写入，但拦对应动作
+        lock_with(&e.conn, "business", "nomove", "track", Some("1"));
+        let mv = WriteCheck { op: crate::locks::Op::Move, ..Default::default() };
+        assert_eq!(
+            write_admission_for(&e.conn, 1, &ConfirmSourceDto::User, None, crate::policy::Level::L0, mv),
+            Admission::Blocked("locked:track".into())
+        );
+        e.conn.execute("DELETE FROM lock", []).unwrap();
+        lock_with(&e.conn, "business", "nosidecar", "library", Some("1"));
+        let sc = WriteCheck { op: crate::locks::Op::Sidecar, ..Default::default() };
+        assert_eq!(
+            write_admission_for(&e.conn, 1, &ConfirmSourceDto::User, None, crate::policy::Level::L0, sc),
+            Admission::Blocked("locked:library".into())
+        );
+        let _ = std::fs::remove_dir_all(e.dir);
+    }
+
+    /// Q14：业务锁不挡手动写入，engine/selfprotect 挡。
+    #[test]
+    fn manual_write_bypasses_business_but_not_engine_locks() {
+        let e = env("manual-effects");
+        lock_with(&e.conn, "business", "readonly", "track", Some("1"));
+        assert_eq!(
+            write_admission(&e.conn, 1, &ConfirmSourceDto::User, None, crate::policy::Level::L0),
+            Admission::Allow,
+            "业务锁不挡手动"
+        );
+        e.conn.execute("DELETE FROM lock", []).unwrap();
+        lock_with(&e.conn, "engine", "readonly", "track", Some("1"));
+        assert_eq!(
+            write_admission(&e.conn, 1, &ConfirmSourceDto::User, None, crate::policy::Level::L0),
+            Admission::Blocked("locked:track".into()),
+            "工程锁挡手动"
+        );
+        e.conn.execute("DELETE FROM lock", []).unwrap();
+        lock_with(&e.conn, "selfprotect", "readonly", "library", Some("1"));
+        assert_eq!(
+            write_admission(&e.conn, 1, &ConfirmSourceDto::User, None, crate::policy::Level::L0),
+            Admission::Blocked("locked:library".into()),
+            "自保锁挡手动"
+        );
+        let _ = std::fs::remove_dir_all(e.dir);
     }
 
     fn policy_req(confidence: Option<f32>) -> PatchRequest {
@@ -1525,7 +1670,7 @@ mod write_guard_tests {
     #[test]
     fn decision_is_recorded_with_the_version() {
         let e = env("decision");
-        let r = apply_patch(
+        let r = accept_for_test(
             &e.conn,
             &e.dir.join("data"),
             Some(&e.dir.join("root")),
@@ -1629,7 +1774,7 @@ mod write_guard_tests {
                 [],
             )
             .unwrap();
-        let r = apply_patch(
+        let r = accept_for_test(
             &e.conn,
             &e.dir.join("data"),
             Some(&e.dir.join("root")),
@@ -1832,10 +1977,10 @@ mod write_guard_tests {
             request_id: None,
             confidence: None,
         };
-        apply_patch(&e.conn, &e.dir.join("data"), None, &manual).unwrap();
+        accept_for_test(&e.conn, &e.dir.join("data"), None, &manual).unwrap();
 
         // 自动写（L1，标题非空 → 被拦）
-        let r = apply_patch(&e.conn, &e.dir.join("data"), None, &policy_req(Some(0.99))).unwrap();
+        let r = accept_for_test(&e.conn, &e.dir.join("data"), None, &policy_req(Some(0.99))).unwrap();
         assert_eq!(r.outcome, "skipped");
         assert!(r.skipped.iter().any(|s| s.reason == "policy:L1_fill_only"));
 
@@ -1882,11 +2027,11 @@ mod write_guard_tests {
             request_id: None,
             confidence: None,
         };
-        apply_patch(&e.conn, &e.dir.join("data"), None, &manual).unwrap();
+        accept_for_test(&e.conn, &e.dir.join("data"), None, &manual).unwrap();
 
         // 同一字段被拦两次：队列里只应有一条
-        apply_patch(&e.conn, &e.dir.join("data"), None, &policy_req(Some(0.99))).unwrap();
-        apply_patch(&e.conn, &e.dir.join("data"), None, &policy_req(Some(0.99))).unwrap();
+        accept_for_test(&e.conn, &e.dir.join("data"), None, &policy_req(Some(0.99))).unwrap();
+        accept_for_test(&e.conn, &e.dir.join("data"), None, &policy_req(Some(0.99))).unwrap();
 
         let payload: String = e
             .conn
@@ -1908,7 +2053,7 @@ mod write_guard_tests {
         let e = env("audit-skip");
         add_lock(&e.conn, "track", Some("1"));
 
-        let r = apply_patch(&e.conn, &e.dir.join("data"), None, &policy_req(Some(0.99))).unwrap();
+        let r = accept_for_test(&e.conn, &e.dir.join("data"), None, &policy_req(Some(0.99))).unwrap();
         assert_eq!(r.outcome, "skipped");
 
         let (op, detail): (String, String) = e
@@ -1942,8 +2087,8 @@ mod write_guard_tests {
             request_id: None,
             confidence: None,
         };
-        apply_patch(&e.conn, &e.dir.join("data"), None, &manual).unwrap();
-        apply_patch(&e.conn, &e.dir.join("data"), None, &policy_req(Some(0.99))).unwrap();
+        accept_for_test(&e.conn, &e.dir.join("data"), None, &manual).unwrap();
+        accept_for_test(&e.conn, &e.dir.join("data"), None, &policy_req(Some(0.99))).unwrap();
 
         let n: i64 = e
             .conn
@@ -1965,7 +2110,7 @@ mod field_lock_tests {
     use mt_api::{ConfirmSourceDto, FieldChangeDto};
 
     /// 测试兼容垫片：见 tests 模块的同名函数（接受建议 = 只写库，ADR-0001）。
-    fn apply_patch(
+    fn accept_for_test(
         conn: &Connection,
         _data_dir: &Path,
         _music_dir: Option<&Path>,
@@ -2061,18 +2206,16 @@ mod field_lock_tests {
         }
     }
 
-    /// 锁住 title：**手动**写 title 也被跳过，but 同批的 album 照写。
-    ///
-    /// 这是字段锁与曲目锁的**故意差异**：字段锁是「这个值是定稿」，
-    /// 对任何来源都生效。
+    /// Q14：业务字段锁**不挡手动**——用户自己改标题照常写库；
+    /// 同批的 album 也照写，文件仍不被接受动作触碰（ADR-0001）。
     #[test]
-    fn field_lock_blocks_manual_write_for_that_field_only() {
+    fn business_field_lock_allows_manual_write() {
         let e = env("manual");
         lock_field(&e.conn, "title");
         // 留底：文件一个字节都不能变（接受建议不碰音频文件，ADR-0001）
         let bytes_before = std::fs::read(e.dir.join("root/a.wav")).unwrap();
 
-        let r = apply_patch(
+        let r = accept_for_test(
             &e.conn,
             &e.dir.join("data"),
             None,
@@ -2080,29 +2223,41 @@ mod field_lock_tests {
         )
         .unwrap();
 
-        assert_eq!(r.outcome, "written", "album 应照写");
-        assert_eq!(r.fields, 1, "只写 album 一个字段");
-        assert!(
-            r.skipped
-                .iter()
-                .any(|s| s.field == "title" && s.reason == "locked:field"),
-            "title 应报 locked:field，实际 {:?}",
-            r.skipped
-        );
+        assert_eq!(r.outcome, "written");
+        assert_eq!(r.fields, 2, "业务锁不挡手动，两字段都写入");
+        assert!(r.skipped.is_empty(), "实际 {:?}", r.skipped);
 
-        // ADR-0001：断言点是**库**——锁定字段没进库，未锁字段进库
         let db = mt_db::repo::current_tags_from_tag_row(&e.conn, TrackId(1))
             .unwrap()
             .unwrap();
-        assert_ne!(db.title.as_deref(), Some("新标题"), "锁定字段不该被写进库");
-        assert_eq!(db.album.as_deref(), Some("新专辑"), "未锁字段应写入");
-        // 文件保持原样（接受建议不碰音频文件）
+        assert_eq!(db.title.as_deref(), Some("新标题"));
+        assert_eq!(db.album.as_deref(), Some("新专辑"));
         assert_eq!(
             std::fs::read(e.dir.join("root/a.wav")).unwrap(),
             bytes_before,
             "文件不应被改动"
         );
         let _ = std::fs::remove_dir_all(&e.dir);
+    }
+
+    /// Q14：engine / selfprotect 的字段锁**挡手动**，业务锁不挡。
+    #[test]
+    fn engine_and_selfprotect_field_locks_block_manual_write() {
+        for kind in ["engine", "selfprotect"] {
+            let e = env(&format!("manual-{kind}"));
+            e.conn
+                .execute(
+                    "INSERT INTO lock (kind, effect, scope, target_key, owner)
+                     VALUES (?1,'readonly','field',?2,'sys')",
+                    params![kind, crate::locks::field_key(1, "title")],
+                )
+                .unwrap();
+            let r = accept_for_test(&e.conn, &e.dir.join("data"), None, &manual("新标题", None))
+                .unwrap();
+            assert_eq!(r.outcome, "skipped", "{kind} 锁必须挡手动");
+            assert!(r.skipped.iter().any(|s| s.reason == "locked:field"));
+            let _ = std::fs::remove_dir_all(&e.dir);
+        }
     }
 
     /// 锁住 title：自动写回同样被跳过。
@@ -2121,7 +2276,7 @@ mod field_lock_tests {
             request_id: None,
             confidence: Some(0.99),
         };
-        let r = apply_patch(&e.conn, &e.dir.join("data"), None, &req).unwrap();
+        let r = accept_for_test(&e.conn, &e.dir.join("data"), None, &req).unwrap();
         assert_eq!(r.outcome, "skipped");
         assert!(r.skipped.iter().any(|s| s.reason == "locked:field"));
 
@@ -2170,19 +2325,25 @@ mod field_lock_tests {
         let _ = std::fs::remove_dir_all(&e.dir);
     }
 
-    /// 解锁后立刻能写。
+    /// 解锁后立刻能写（engine 字段锁挡手动，解开后放行）。
     #[test]
     fn unlocking_restores_write() {
         let e = env("unlock");
-        lock_field(&e.conn, "title");
-        let r1 = apply_patch(&e.conn, &e.dir.join("data"), None, &manual("想写的", None)).unwrap();
+        e.conn
+            .execute(
+                "INSERT INTO lock (kind, effect, scope, target_key, owner)
+                 VALUES ('engine','readonly','field',?1,'sys')",
+                params![crate::locks::field_key(1, "title")],
+            )
+            .unwrap();
+        let r1 = accept_for_test(&e.conn, &e.dir.join("data"), None, &manual("想写的", None)).unwrap();
         assert_eq!(r1.outcome, "skipped");
 
         e.conn
             .execute("DELETE FROM lock WHERE scope='field'", [])
             .unwrap();
 
-        let r2 = apply_patch(&e.conn, &e.dir.join("data"), None, &manual("想写的", None)).unwrap();
+        let r2 = accept_for_test(&e.conn, &e.dir.join("data"), None, &manual("想写的", None)).unwrap();
         assert_eq!(r2.outcome, "written");
         let db = mt_db::repo::current_tags_from_tag_row(&e.conn, TrackId(1))
             .unwrap()
@@ -2233,7 +2394,7 @@ mod field_lock_tests {
             request_id: None,
             confidence: Some(0.95),
         };
-        let r = apply_patch(&e.conn, &e.dir.join("data"), None, &req).unwrap();
+        let r = accept_for_test(&e.conn, &e.dir.join("data"), None, &req).unwrap();
         assert_eq!(
             r.outcome, "written",
             "Policy 高置信度写空字段应成功：{:?}",
@@ -2258,7 +2419,7 @@ mod origin_audit_tests {
     use mt_api::{ConfirmSourceDto, FieldChangeDto, PatchRequest};
 
     /// 测试兼容垫片：见 tests 模块的同名函数（接受建议 = 只写库，ADR-0001）。
-    fn apply_patch(
+    fn accept_for_test(
         conn: &Connection,
         _data_dir: &Path,
         _music_dir: Option<&Path>,
@@ -2267,7 +2428,7 @@ mod origin_audit_tests {
         accept_proposal(conn, req, None)
     }
 
-    fn apply_patch_with_origin(
+    fn accept_for_test_with_origin(
         conn: &Connection,
         _data_dir: &Path,
         _music_dir: Option<&Path>,
@@ -2352,7 +2513,7 @@ mod origin_audit_tests {
             request_id: Some("origin-revert".into()),
             confidence: None,
         };
-        let r = apply_patch_with_origin(
+        let r = accept_for_test_with_origin(
             &e.conn,
             &e.dir.join("data"),
             Some(&e.dir.join("root")),
@@ -2399,7 +2560,7 @@ mod origin_audit_tests {
             request_id: Some("origin-manual".into()),
             confidence: None,
         };
-        apply_patch(
+        accept_for_test(
             &e.conn,
             &e.dir.join("data"),
             Some(&e.dir.join("root")),

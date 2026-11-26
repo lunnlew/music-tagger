@@ -27,8 +27,9 @@ pub(crate) async fn api_locks_list(
         // track/field 两种 scope 的 target_key 都指向曲目：
         //   track → 就是曲目 id
         //   field → "<曲目id>:<字段>"，取冒号前那段
+        // 只暴露业务锁（Q8）：工程锁/自保锁是内部概念，不与用户沟通。
         let mut stmt = conn.prepare(
-            "SELECT l.id, l.kind, l.scope, l.target_key, l.owner, l.expires_at,
+            "SELECT l.id, l.kind, l.scope, l.effect, l.target_key, l.owner, l.expires_at,
                     t.id AS track_id, t.library_id AS track_lib, g.title
              FROM lock l
              LEFT JOIN track t
@@ -36,9 +37,12 @@ pub(crate) async fn api_locks_list(
                OR (l.scope = 'field'
                    AND CAST(t.id AS TEXT) = substr(l.target_key, 1, instr(l.target_key, ':') - 1))
              LEFT JOIN tag g ON g.track_id = t.id
-             WHERE ?1 IS NULL
-                OR (l.scope = 'library' AND l.target_key = CAST(?1 AS TEXT))
-                OR (t.library_id = ?1)
+             WHERE l.kind = 'business'
+               AND (?1 IS NULL
+                    OR (l.scope = 'library' AND l.target_key = CAST(?1 AS TEXT))
+                    -- 目录/专辑键是跨库的稳定键，按库过滤时一并显示（条目本身仍按 key 精确生效）
+                    OR l.scope IN ('dir', 'album')
+                    OR (t.library_id = ?1))
              ORDER BY l.id DESC",
         )?;
         let it = stmt.query_map(params![library_id], |r| {
@@ -46,12 +50,13 @@ pub(crate) async fn api_locks_list(
                 "id": r.get::<_, i64>(0)?,
                 "kind": r.get::<_, String>(1)?,
                 "scope": r.get::<_, String>(2)?,
-                "target_key": r.get::<_, Option<String>>(3)?,
-                "owner": r.get::<_, String>(4)?,
-                "expires_at": r.get::<_, Option<i64>>(5)?,
-                "track_id": r.get::<_, Option<i64>>(6)?,
-                "library_id": r.get::<_, Option<i64>>(7)?,
-                "track_title": r.get::<_, Option<String>>(8)?,
+                "effect": r.get::<_, String>(3)?,
+                "target_key": r.get::<_, Option<String>>(4)?,
+                "owner": r.get::<_, String>(5)?,
+                "expires_at": r.get::<_, Option<i64>>(6)?,
+                "track_id": r.get::<_, Option<i64>>(7)?,
+                "library_id": r.get::<_, Option<i64>>(8)?,
+                "track_title": r.get::<_, Option<String>>(9)?,
             }))
         })?;
         it.collect()
@@ -66,6 +71,9 @@ pub(crate) async fn api_locks_list(
 pub(crate) struct AcquireLockReq {
     kind: String,
     scope: String,
+    /// 禁止什么（ADR-0002）；缺省 readonly 兼容存量调用方。
+    #[serde(default)]
+    effect: Option<String>,
     target_key: Option<String>,
     owner: String,
     ttl_ms: Option<i64>,
@@ -75,15 +83,23 @@ pub(crate) async fn api_lock_acquire(
     State(st): State<AppState>,
     Json(req): Json<AcquireLockReq>,
 ) -> Response {
-    use locks::{LockKind, LockScope};
-    let kind = match req.kind.as_str() {
-        "business" => LockKind::Business,
-        "engine" => LockKind::Engine,
-        "selfprotect" => LockKind::SelfProtect,
-        _ => return api_err(StatusCode::BAD_REQUEST, 2, "未知锁类型"),
+    use locks::{Effect, LockKind, LockScope};
+    let kind = match LockKind::parse(&req.kind) {
+        Some(k) => k,
+        None => return api_err(StatusCode::BAD_REQUEST, 2, "未知锁类型"),
+    };
+    // 未指定 effect 时按存量语义 readonly；写错则明确拒绝，不静默加严/放松。
+    let effect = match req.effect.as_deref() {
+        None | Some("") => Effect::Readonly,
+        Some(s) => match Effect::parse(s) {
+            Some(e) => e,
+            None => return api_err(StatusCode::BAD_REQUEST, 2, "未知锁效果"),
+        },
     };
     let scope = match req.scope.as_str() {
         "library" => LockScope::Library,
+        "dir" => LockScope::Dir,
+        "album" => LockScope::Album,
         "track" => LockScope::Track,
         // 字段级锁（SPEC-field-lock）：target_key 必须是 `<track_id>:<field>`
         "field" => LockScope::Field,
@@ -124,13 +140,36 @@ pub(crate) async fn api_lock_acquire(
             }
             Some(locks::field_key(tid, field))
         }
+        // 目录：只接受相对库根的目录路径，统一分隔符与首尾斜杠
+        LockScope::Dir => {
+            let key = req.target_key.as_deref().unwrap_or("");
+            let normalized = locks::dir_key(key);
+            if normalized.is_empty() {
+                return api_err(StatusCode::BAD_REQUEST, 2, "目录锁必须指定相对库根的目录路径");
+            }
+            Some(normalized)
+        }
+        // 专辑：接受 `专辑艺术家|专辑` 或单个专辑名，归一化为稳定 key
+        LockScope::Album => {
+            let key = req.target_key.as_deref().unwrap_or("");
+            if key.trim().is_empty() {
+                return api_err(StatusCode::BAD_REQUEST, 2, "专辑锁必须指定专辑");
+            }
+            let normalized = if let Some((a, b)) = key.split_once('\u{1f}').or_else(|| key.split_once('|')) {
+                locks::album_key(Some(a), Some(b))
+            } else {
+                locks::album_key(None, Some(key))
+            };
+            Some(normalized)
+        }
         _ => req.target_key.clone(),
     };
 
-    match locks::acquire(
+    match locks::acquire_with_effect(
         &conn,
         kind,
         scope,
+        effect,
         normalized_key.as_deref(),
         &req.owner,
         req.ttl_ms,

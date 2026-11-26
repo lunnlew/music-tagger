@@ -81,7 +81,7 @@ L2/L3 是**覆盖确认的门槛档**，不是独立能力——两者都要人�
 ```toml
 [library."/music/main"]
 preset        = "standard"      # conservative | standard | aggressive
-auto_level    = "L1"            # l0|l1|l2|l3，由熔断器动态调整
+automation_level = "L1"          # l0|l1|l2|l3，由熔断器动态调整
 allow_organize = false          # L3 开关
 # L4 永不存在：不存在「完全自动覆盖」这个级别（见 §19.2 与 policy.rs 铁律）
 min_confidence = 0.99
@@ -95,7 +95,7 @@ quiet_hours   = "02:00-06:00"   # 大批量任务只在此窗口跑
 
 三档预设的差别只在阈值与级别，不在能力：
 
-| 预设 | auto_level | min_confidence | 抽检率 | 适用 |
+| 预设 | automation_level | min_confidence | 抽检率 | 适用 |
 |---|---|---|---|---|
 | 保守 | L0 | 0.995 | 2% | 刚刚接入、库很珍贵 |
 | 标准 | L1 | 0.99 | 1% | 默认 |
@@ -126,21 +126,21 @@ quiet_hours   = "02:00-06:00"   # 大批量任务只在此窗口跑
 
 - 精确的 expected_loss（需要「这条建议错了会造成多大损失」的模型）；
 - 按专辑聚合（「另外 37 张专辑有同样问题」）；
-- 抽样分层（源 × 置信度段 × 文件类型）；
 - `top2_margin` 进入决策审计（写盘时拿不到候选分差）。
 
 ### 19.7 抽检与熔断
 
-**现状（已接线）**：自动写入（Policy 来源）每 `audit.sample_every` 次（默认 20）抽一条
-进 `audit_sample` → 设置 → 自动化页的「抽检待办」由用户判「对/错」→ 写
+**现状（已接线）**：自动写入（Policy 来源）先按 (数据源 × 置信度段 × 文件类型) 分层攒批
+（`audit.sample_every`，默认 1000 条一批），攒满后每层至少抽 1 条进 `audit_sample`
+→ 设置 → 自动化页的「抽检待办」由用户判「对/错」→ 写
 `precision_stat` → Wilson 下界 → `mt-core::quality::next_state` 推进熔断状态 →
 `patches.rs` 的写准入读这个状态：**熔断期间任何自动写入都降级为建议**（不写盘）。
 
 熔断阈值来自 `mt-core/src/quality.rs` 的 `BreakCfg`（样本数下限 / 下界阈值 / 观察期次数），
 恢复需要人工确认（`record_manual_check`）。
 
-**仍缺的**：抽样没有按「源 × 置信度段 × 文件类型」分层（文档写的是分层抽样），
-现在是对自动写入整体等距抽样。
+**已实现**：抽检按「源 × 置信度段 × 文件类型」分层（见 `policy::stratified_sample`）；
+置信度段为 ≥0.99 / 0.95–0.99 / 0.90–0.95 / <0.90，文件类型按扩展名归类 flac/mp3/其它。
 
 **抽检是自动写入的安全阀**。没有它，就不该有 L2 以上。
 

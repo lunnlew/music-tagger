@@ -7,7 +7,7 @@
 
 use rusqlite::Connection;
 
-pub const LATEST: i32 = 23;
+pub const LATEST: i32 = 24;
 
 fn migrations() -> Vec<&'static str> {
     vec![
@@ -34,6 +34,7 @@ fn migrations() -> Vec<&'static str> {
         M21_AUDIT_SAMPLE,
         M22_DECISION_JSON,
         M23_ACCEPT_DB_ONLY,
+        M24_LOCK_UNIQUE_EFFECT,
     ]
 }
 
@@ -64,6 +65,28 @@ UPDATE tag_version SET snapshot = 'file' WHERE snapshot IS NULL;
 ALTER TABLE lock ADD COLUMN effect TEXT NOT NULL DEFAULT 'readonly';
 DROP INDEX IF EXISTS idx_review_state;
 DROP TABLE IF EXISTS review_item;
+"#;
+
+/// ADR-0002：锁是 kind × effect × scope 三维，唯一约束必须含 effect——
+/// 否则同一目标上无法并存「禁覆盖」与「禁移动」两条业务锁。
+/// SQLite 改不了 UNIQUE 约束，只能重建表：先建新表 → 逐列搬数据 → 换名。
+/// 旧约束 (kind,scope,target_key) 比新约束严格，搬迁不可能撞唯一键。
+const M24_LOCK_UNIQUE_EFFECT: &str = r#"
+CREATE TABLE lock_new (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL,
+  effect TEXT NOT NULL DEFAULT 'readonly',
+  scope TEXT NOT NULL,
+  target_key TEXT,
+  owner TEXT NOT NULL,
+  acquired_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  expires_at INTEGER,
+  UNIQUE(kind, effect, scope, target_key)
+);
+INSERT INTO lock_new (id, kind, effect, scope, target_key, owner, acquired_at, expires_at)
+  SELECT id, kind, effect, scope, target_key, owner, acquired_at, expires_at FROM lock;
+DROP TABLE lock;
+ALTER TABLE lock_new RENAME TO lock;
 "#;
 
 /// 文件监听发现的变化（SPEC-auto-watch / T81）。
@@ -778,6 +801,53 @@ mod tests {
         assert_eq!(n_null, 0, "不能留下 NULL=文件级 的歧义");
         // 幂等：再 migrate 一次不报错、不重复
         migrate(&mut conn).unwrap();
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// ADR-0002：唯一约束必须含 effect，同一目标可并存不同效果，但同效果仍去重；
+    /// 重建表时存量锁行不能丢。
+    #[test]
+    fn m24_lock_unique_includes_effect() {
+        let (path, mut conn) = temp_db("lock-unique");
+        // 造一张刚过 M23 的库（v23，lock 已有 effect，但唯一约束仍是三列）
+        conn.execute_batch(
+            "CREATE TABLE lock (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL,
+               effect TEXT NOT NULL DEFAULT 'readonly', scope TEXT NOT NULL, target_key TEXT,
+               owner TEXT NOT NULL, acquired_at INTEGER NOT NULL DEFAULT 0, expires_at INTEGER,
+               UNIQUE(kind, scope, target_key));
+             INSERT INTO lock (kind, effect, scope, target_key, owner)
+               VALUES ('business','readonly','track','1','u');
+             PRAGMA user_version = 23;",
+        )
+        .unwrap();
+        migrate(&mut conn).unwrap();
+        // 存量行还在、effect 保留
+        let (k, e): (String, String) = conn
+            .query_row("SELECT kind, effect FROM lock WHERE id=1", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!(k, "business");
+        assert_eq!(e, "readonly", "存量锁的 effect 不能丢");
+        // 同一目标、不同 effect：可以并存
+        conn.execute(
+            "INSERT INTO lock (kind, effect, scope, target_key, owner) VALUES ('business','nomove','track','1','u')",
+            [],
+        )
+        .unwrap();
+        // 同一目标、相同 effect：仍被唯一约束挡住
+        let dup = conn.execute(
+            "INSERT INTO lock (kind, effect, scope, target_key, owner) VALUES ('business','readonly','track','1','u')",
+            [],
+        );
+        assert!(dup.is_err(), "相同三维组合必须去重");
+        let n: i64 = conn.query_row("SELECT count(*) FROM lock", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 2, "应恰好两条");
+        // 没有遗留的 lock_new 表
+        let leftover: i64 = conn
+            .query_row("SELECT count(*) FROM sqlite_master WHERE name='lock_new'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(leftover, 0);
+        migrate(&mut conn).unwrap(); // 幂等
         drop(conn);
         let _ = std::fs::remove_file(path);
     }
