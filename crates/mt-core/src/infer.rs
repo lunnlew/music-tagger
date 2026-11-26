@@ -125,7 +125,14 @@ pub fn from_rel_path(rel: &str) -> Inferred {
 
     // —— 4) 专辑：最近一级目录名（跳过「其他单曲」这类合集名）——
     if segs.len() >= 2 {
-        let parent = segs[segs.len() - 2];
+        // 分片目录（CD1 / Disc 2 / DVD1 / 第1碟）不是专辑名：再往上走一层。
+        // 否则多碟/现场专辑的 album 会变成「CD3」，专辑分组全乱，
+        // 刮削还会因为「专辑不可用」把源的录音室专辑盖上去。
+        let mut idx = segs.len() - 2;
+        while idx > 0 && is_disc_dir(segs[idx]) {
+            idx -= 1;
+        }
+        let parent = segs[idx];
         if let Some(album) = album_from_dir(parent) {
             tags.album = Some(album);
             conf.push(("album", 0.55));
@@ -456,6 +463,30 @@ fn split_subtitle(title: &str) -> Option<(String, String)> {
 }
 
 /// 目录名 → 专辑名。合集/占位目录返回 None。
+/// 分片目录名：CD1 / Disc 2 / Disk3 / DVD1 / 第1碟 / 碟2。
+///
+/// 这类名字是「一张多碟专辑的第几张」，不是专辑名。推断专辑时要跳过它们。
+pub fn is_disc_dir(dir: &str) -> bool {
+    let d: String = dir
+        .trim()
+        .to_lowercase()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    if d.is_empty() {
+        return false;
+    }
+    for prefix in ["cd", "disc", "disk", "dvd", "第", "碟"] {
+        if let Some(rest) = d.strip_prefix(prefix) {
+            let rest = rest.trim_end_matches('碟').trim_end_matches('.');
+            if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn album_from_dir(dir: &str) -> Option<String> {
     let d = dir.trim();
     if d.is_empty() || d.starts_with('.') {
@@ -752,5 +783,22 @@ mod tests {
         ] {
             let _ = from_rel_path(s);
         }
+    }
+
+    #[test]
+    fn disc_dirs_are_skipped_for_album() {
+        // 多碟专辑：专辑名是「演唱会 2CD」，不是「CD1」
+        let t = from_rel_path("2016.05.10 - 魔天伦世界巡回演唱会 2CD/CD1/01. 明明就.wma");
+        assert_eq!(t.tags.album.as_deref(), Some("魔天伦世界巡回演唱会 2CD"));
+        // 没有分片目录时行为不变
+        let t2 = from_rel_path("叶惠美/01. 以父之名.flac");
+        assert_eq!(t2.tags.album.as_deref(), Some("叶惠美"));
+        // 单曲目录仍按原样
+        assert!(!is_disc_dir("叶惠美"));
+        assert!(is_disc_dir("CD1"));
+        assert!(is_disc_dir("Disc 2"));
+        assert!(is_disc_dir("第1碟"));
+        assert!(is_disc_dir("dvd10"));
+        assert!(!is_disc_dir("CD"));
     }
 }

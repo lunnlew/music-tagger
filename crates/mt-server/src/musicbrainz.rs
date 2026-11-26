@@ -258,6 +258,9 @@ pub fn proposals(
     }
     if let Some(al) = mb.album.as_deref().filter(|t| !t.trim().is_empty())
         && !same(current_album, al)
+        // 现有专辑名可用时以它为准：现场/合辑/自建整理目录的专辑名就是权威，
+        // 源的录音室专辑盖上去会打乱分组（实测 18 条专辑建议全错）。
+        && crate::qqsource::album_needs_source(current_album)
     {
         out.push(Proposal {
             field: "album".into(),

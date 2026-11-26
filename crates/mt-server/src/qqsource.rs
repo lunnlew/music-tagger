@@ -472,6 +472,34 @@ fn label_name(label: &str) -> &str {
 /// 两个歌手名是否「同一个人」：简繁/大小写/标点归一后相等，或一方包含另一方。
 ///
 /// 用于「候选歌手与已知歌手矛盾 → 整条不采用」。空串一律放行（无法判断时不做限制）。
+/// 现有专辑名是否「不可用」，只有不可用才值得采用检索源的专辑。
+///
+/// 这条规矩是为了守住「专辑 = 这个文件所属的那张专辑」：
+/// 现场/合辑/自建整理目录的名字本身就是权威，源给的录音室专辑盖上去会打乱分组
+/// （实测 18 条专辑建议全是把演唱会目录改成了录音室专辑）。
+/// 真正的杂项目录（其他单曲/未分类）和只是分片名的 CD1/Disc 2 才算「不可用」。
+pub(crate) fn album_needs_source(current: Option<&str>) -> bool {
+    let Some(a) = current.map(str::trim).filter(|s| !s.is_empty()) else {
+        return true;
+    };
+    let lower = a.to_lowercase();
+    const CATCHALL: &[&str] = &[
+        "其他", "未分类", "单曲", "杂项", "未命名", "unknown", "undefined",
+    ];
+    if CATCHALL.iter().any(|k| lower.contains(k)) {
+        return true;
+    }
+    // 只是分片目录名：CD1 / Disc 2 / Disk3 / 第1碟
+    let compact: String = lower.chars().filter(|c| !c.is_whitespace()).collect();
+    let head_alpha: usize = compact.chars().take_while(|c| c.is_alphabetic()).count();
+    let disc =
+        (compact.starts_with("cd") || compact.starts_with("disc") || compact.starts_with("disk"))
+            && compact.chars().any(|c| c.is_ascii_digit())
+            && head_alpha <= 5
+            && compact.len() <= head_alpha + 3;
+    disc
+}
+
 pub(crate) fn same_artist(a: &str, b: &str) -> bool {
     let na = mt_core::search::normalized(a.trim());
     let nb = mt_core::search::normalized(b.trim());
@@ -650,5 +678,20 @@ mod tests {
         assert!(!looks_live_or_compilation(
             r"叶惠美\01. 以父之名.flac", "以父之名"),
             "正常录音室专辑不该被拦");
+    }
+
+    #[test]
+    fn album_needs_source_only_for_unusable_dirs() {
+        // 目录就是权威：现场专辑、合辑、自建整理目录都不能被源覆盖
+        assert!(!album_needs_source(Some("2015.08.18 - 魔天伦 3CD")));
+        assert!(!album_needs_source(Some("叶惠美")));
+        assert!(!album_needs_source(Some("我很忙")));
+        // 杂项 / 只是分片名 → 源的专辑更有用
+        assert!(album_needs_source(Some("周杰伦 - 其他单曲")));
+        assert!(album_needs_source(Some("未分类")));
+        assert!(album_needs_source(Some("CD1")));
+        assert!(album_needs_source(Some("Disc 2")));
+        assert!(album_needs_source(None));
+        assert!(album_needs_source(Some("  ")));
     }
 }
