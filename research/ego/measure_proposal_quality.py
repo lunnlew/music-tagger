@@ -43,7 +43,9 @@ TRUE_ARTIST = "周杰伦"
 def norm(s):
     if not s:
         return ""
-    return re.sub(r"[\s\-_·・．.,，、!！?？'\"“”‘’()（）\[\]【】/\\]+", "", str(s)).lower()
+    # 先简繁归一：库里的标签常是繁体（周杰倫），目录/真值是简体（周杰伦）。
+    # 不归一就会把「只是简繁写法不同」算成错配，错配率虚高。
+    return re.sub(r"[\s\-_·・．.,，、!！?？'\"“”‘’()（）\[\]【】/\\]+", "", simp(str(s))).lower()
 
 
 def strip_index(s):
