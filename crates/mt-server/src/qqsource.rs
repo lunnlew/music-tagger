@@ -339,18 +339,7 @@ where
         .unwrap_or((None, None, None, None, None, String::new(), None));
     // 库里没有歌手时的兜底线索：库根目录名往往就是歌手（`02.周杰伦 29张 wma…`）。
     // 没有它，绝大多数曲目（文件名只有曲名）就无从校验候选歌手，翻唱版会混进来。
-    let artist_hint: Option<String> = artist
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .or_else(|| {
-            root_path
-                .as_deref()
-                .and_then(|p| std::path::Path::new(p).file_name())
-                .and_then(|n| n.to_str())
-                .and_then(mt_core::infer::artist_hint_from_root)
-        });
+    let artist_hint: Option<String> = known_artist(conn, track_id);
 
     let Some(title) = title.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
         tracing::info!(target: "mt_server::fallback", track_id, source = label,
@@ -451,6 +440,12 @@ where
             tracing::info!(target: "mt_server::fallback", track_id, source = label,
                 hit_album = %a, rel = %rel_path,
                 "fallback: 现场/合辑文件，不使用检索源的录音室专辑");
+        } else if !album_needs_source(album.as_deref()) {
+            // 目录已经给了可信的专辑名（`魔天伦 3CD`、`叶惠美`）→ 以目录为准。
+            // 源给的是「这首歌的录音室专辑」，两者不是一回事（实测 2 条错配）。
+            tracing::info!(target: "mt_server::fallback", track_id, source = label,
+                hit_album = %a, current = ?album,
+                "fallback: 目录已有可信专辑名，不使用检索源的专辑");
         } else {
             push("album", album.as_deref(), a);
         }
@@ -488,6 +483,35 @@ fn label_name(label: &str) -> &str {
 /// 两个歌手名是否「同一个人」：简繁/大小写/标点归一后相等，或一方包含另一方。
 ///
 /// 用于「候选歌手与已知歌手矛盾 → 整条不采用」。空串一律放行（无法判断时不做限制）。
+/// 曲目的「已知歌手」：优先用库里存的，退到**库根目录**推出来的线索。
+///
+/// 刮削校验候选歌手时统一用它——所有建议路径（qq/netease/MB 文本/声学）都要
+/// 用同一套判断，否则总有几条路漏掉（实测 MB 路径漏了 7 条翻唱错配）。
+pub(crate) fn known_artist(conn: &Connection, track_id: i64) -> Option<String> {
+    let stored: Option<String> = conn
+        .query_row(
+            "SELECT g.artist FROM track t LEFT JOIN tag g ON g.track_id = t.id WHERE t.id = ?1",
+            params![track_id],
+            |r| r.get(0),
+        )
+        .unwrap_or(None);
+    if let Some(a) = stored.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        return Some(a);
+    }
+    let root: Option<String> = conn
+        .query_row(
+            "SELECT r.path FROM track t JOIN library_root r ON r.library_id = t.library_id \
+             WHERE t.id = ?1 LIMIT 1",
+            params![track_id],
+            |r| r.get(0),
+        )
+        .unwrap_or(None);
+    root.as_deref()
+        .and_then(|p| std::path::Path::new(p).file_name())
+        .and_then(|n| n.to_str())
+        .and_then(mt_core::infer::artist_hint_from_root)
+}
+
 /// 新歌手值是不是「现有歌手的一部分」——即这次改动会让信息**变少**。
 ///
 /// `周杰伦 袁咏琳` → `周杰伦`：合作者被抹掉，不该作为建议；

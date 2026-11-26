@@ -125,7 +125,9 @@ pub fn maybe_fallback_with(
     // 候选歌手与**已知歌手**矛盾时整条不采用。
     // 实测错配：《屋顶-周杰伦_温岚》被建议成艺术家「溫嵐」（对唱的另一位），
     // 而曲目本来就有歌手「周杰伦」——没有这条守卫，文本兜底会拿第一名硬写。
-    if let Some(known) = artist.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    // 已知歌手：库里存的，或库根目录推出来的（很多曲目文件名里没有歌手）
+    let known_artist = crate::qqsource::known_artist(conn, track_id);
+    if let Some(known) = known_artist.as_deref().map(str::trim).filter(|s| !s.is_empty())
         && let Some(cand_artist) = cand.artist.as_deref().map(str::trim)
         && !crate::qqsource::same_artist(known, cand_artist)
     {
