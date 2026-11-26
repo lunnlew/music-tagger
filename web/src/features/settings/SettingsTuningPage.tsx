@@ -90,7 +90,7 @@ export function SettingsTuningPage() {
               />
               <button
                 className="btn btn-ghost"
-                style={{ height: 26 }}
+                
                 onClick={() =>
                   void saveProxy(p.id, draft["proxy:" + p.id]?.trim() || null)
                 }
@@ -99,7 +99,7 @@ export function SettingsTuningPage() {
               </button>
               <button
                 className="btn btn-ghost"
-                style={{ height: 26 }}
+                
                 onClick={() => {
                   setDraft((d) => ({ ...d, ["proxy:" + p.id]: "" }));
                   void saveProxy(p.id, null);
@@ -216,7 +216,7 @@ function ConfigRow({
       {item.kind !== "bool" && (
         <button
           className="btn btn-ghost"
-          style={{ height: 24 }}
+          
           onClick={() => {
             setDraft((d) => ({ ...d, [key]: item.value }));
             void onSave(item.key, item.value);

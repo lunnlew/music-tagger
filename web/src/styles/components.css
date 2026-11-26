@@ -698,3 +698,24 @@ input[type="range"][disabled] { cursor: not-allowed; opacity: 0.5; }
   height: auto;
   max-height: 86vh;
 }
+
+/* ============ 16. 零散补齐 ============ */
+/* 操作行里的下拉不该撑满整行（整理页「跳过」策略） */
+.ops select,
+.ops .dlg-input {
+  width: auto;
+  min-width: 150px;
+  max-width: 260px;
+  flex: none;
+}
+/* 表单里的短输入不该撑满 */
+.form-section .row .ctl > input:not([type="checkbox"]):not([type="radio"]),
+.form-section .row .ctl > select {
+  max-width: 420px;
+}
+/* 行内小号按钮：替代各页面写死 style={{ height: 26 }} */
+.btn-xs {
+  height: 26px;
+  font-size: var(--f-xs);
+  padding: 0 var(--s2);
+}
