@@ -294,40 +294,46 @@ pub fn current_tags(conn: &Connection, track_id: TrackId) -> Result<Option<TagSe
 /// 与 `current_tags` 的区别：扫描为推断值写 tag 行但不建版本，两边可能不同步；
 /// 「只写库」路径必须以 tag 表为准，否则接受的基线会落后于扫描补的值。
 /// 含 M19 扩展列（与 routes/tracks.rs 详情兜底一致，SQL 只此一份）。
+/// `tag` 表一行的形状（顺序与下面的 SELECT 一一对应）。
+///
+/// 单独起别名不是为了好看：直接写这个元组会触发 clippy::type_complexity
+/// （CI 里是 `-D warnings`，会直接红）。
+type TagRow = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<i64>,
+    Option<i64>,
+    Option<i64>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<i64>,
+    Option<String>,
+    Option<i64>,
+    Option<i64>,
+    Option<String>,
+    Option<String>,
+    String,
+    String,
+);
+
 pub fn current_tags_from_tag_row(
     conn: &Connection,
     track_id: TrackId,
 ) -> Result<Option<TagSet>, RepoError> {
-    let row: Option<(
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<i64>,
-        Option<i64>,
-        Option<i64>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        String,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<i64>,
-        Option<String>,
-        Option<i64>,
-        Option<i64>,
-        Option<String>,
-        Option<String>,
-        String,
-        String,
-    )> = conn
+    let row: Option<TagRow> = conn
         .query_row(
             "SELECT title, artist, album_artist, album, track_no, disc_no, year,
                     genre, composer, lyricist, comment, lyrics, extras_json,
@@ -338,21 +344,67 @@ pub fn current_tags_from_tag_row(
             params![track_id.get()],
             |r| {
                 Ok((
-                    r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?,
-                    r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?, r.get(12)?,
-                    r.get(13)?, r.get(14)?, r.get(15)?, r.get(16)?, r.get(17)?, r.get(18)?,
-                    r.get(19)?, r.get(20)?, r.get(21)?, r.get(22)?, r.get(23)?, r.get(24)?,
-                    r.get(25)?, r.get(26)?, r.get(27)?,
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                    r.get(9)?,
+                    r.get(10)?,
+                    r.get(11)?,
+                    r.get(12)?,
+                    r.get(13)?,
+                    r.get(14)?,
+                    r.get(15)?,
+                    r.get(16)?,
+                    r.get(17)?,
+                    r.get(18)?,
+                    r.get(19)?,
+                    r.get(20)?,
+                    r.get(21)?,
+                    r.get(22)?,
+                    r.get(23)?,
+                    r.get(24)?,
+                    r.get(25)?,
+                    r.get(26)?,
+                    r.get(27)?,
                 ))
             },
         )
         .optional()?;
     let Some((
-        title, artist, album_artist, album, track_no, disc_no, year,
-        genre, composer, lyricist, comment, lyrics, extras,
-        label, catalog_no, barcode, isrc, language, script, media, bpm,
-        initial_key, disc_total, track_total, release_date, release_country,
-        genres, ext_ids,
+        title,
+        artist,
+        album_artist,
+        album,
+        track_no,
+        disc_no,
+        year,
+        genre,
+        composer,
+        lyricist,
+        comment,
+        lyrics,
+        extras,
+        label,
+        catalog_no,
+        barcode,
+        isrc,
+        language,
+        script,
+        media,
+        bpm,
+        initial_key,
+        disc_total,
+        track_total,
+        release_date,
+        release_country,
+        genres,
+        ext_ids,
     )) = row
     else {
         return Ok(None);
@@ -414,7 +466,10 @@ pub fn set_pending_write(
     if n == 0 {
         // 还没有 tag 行（刚入库、扫描未读到标签）：先补一行空标签再置位，
         // 否则「接受」产生的状态无处安放。
-        conn.execute("INSERT OR IGNORE INTO tag (track_id) VALUES (?1)", params![track_id.get()])?;
+        conn.execute(
+            "INSERT OR IGNORE INTO tag (track_id) VALUES (?1)",
+            params![track_id.get()],
+        )?;
         conn.execute(
             "UPDATE tag SET pending_write=?2 WHERE track_id=?1",
             params![track_id.get(), if pending { 1 } else { 0 }],
@@ -876,7 +931,10 @@ mod tests {
         assert_eq!(snaps[0].as_deref(), Some("file"), "写文件 = 文件级");
         assert!(snaps[1].is_none(), "只写库 = 标签级");
         // 标签级之后 current_tags 取的是最新版本
-        assert_eq!(current_tags(&conn, t).unwrap().unwrap().title.as_deref(), Some("标签级"));
+        assert_eq!(
+            current_tags(&conn, t).unwrap().unwrap().title.as_deref(),
+            Some("标签级")
+        );
         drop(conn);
         let _ = std::fs::remove_file(p);
     }

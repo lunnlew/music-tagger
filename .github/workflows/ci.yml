@@ -1,10 +1,24 @@
-﻿name: CI
+name: CI
 
-# CI runs only when a v* tag is pushed, to save runner usage.
+# 触发策略（省额度、也省等待）：
+#   - tag v*：发版，跑全量（含三端矩阵、桌面端构建、容器 + 端到端冒烟）
+#   - 手动 dispatch：默认 quick（只跑快门禁，约 5 分钟出结论），需要时选 full
+#
+# 注意：这个文件必须保持为**合法 YAML**。GitHub 遇到非法工作流会静默沿用
+# 上一次注册成功的定义——真实事故：一次 GBK/UTF-8 混编把一行注释和下一条
+# `- uses:` 拼到了同一行，导致 `on:` 里的 tag-only 触发器失效，此后每次
+# push 都在跑 CI，而手动 dispatch 反而报「没有 workflow_dispatch 触发器」。
+# 下面的 workflow-lint 任务就是为这类事故兜底的。
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      scope:
+        description: "跑哪些任务"
+        type: choice
+        options: [quick, full]
+        default: quick
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -13,8 +27,16 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
+  # CI 不需要调试符号：编译更快、产物更小、缓存上传/下载也更快
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_INCREMENTAL: 0
+  # 依赖必须锁在 Cargo.lock 上：CI 里不允许悄悄重解析
+  CARGO_NET_RETRY: 3
 
 jobs:
+  # ——— 快门禁：都在 ubuntu 上并行，几条加起来就是最快反馈 ———
+
   fmt:
     runs-on: ubuntu-latest
     steps:
@@ -24,6 +46,52 @@ jobs:
           components: rustfmt
       - run: cargo fmt --all -- --check
 
+  workflow-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 校验工作流
+        shell: bash
+        run: |
+          set -e
+          fail=0
+          # 1) 真实事故形态：一行注释把下一条步骤（以 "uses:"/"name:"/"run:" 开头的
+          #    列表项）吞掉，后面的 with: 就成了无主的映射 —— 整个 YAML 非法，
+          #    而 GitHub 会静默沿用上一次注册成功的定义（触发器跟着变旧）。
+          #    用 grep 兜底，不依赖任何第三方库。
+          #    注意：本说明刻意不写出那个列表项的样子，免得这条检查把自己命中。
+          if grep -rnE '^[[:space:]]*#.*[[:space:]]-[[:space:]]+(uses|name|run):' \
+               .github/workflows/*.yml; then
+            echo "::error::工作流里有步骤被注释吞掉了（注释行里出现了 - uses:/- name:/- run:）"
+            fail=1
+          fi
+          # 2) 有 ruby 就再做一次真解析（runner 镜像自带）
+          if command -v ruby >/dev/null 2>&1; then
+            ruby -ryaml -e '
+              bad = false
+              Dir[".github/workflows/*.yml"].sort.each do |f|
+                begin
+                  YAML.load_file(f)
+                  puts "ok   #{f}"
+                rescue => e
+                  warn "BAD  #{f}: #{e.message}"
+                  bad = true
+                end
+              end
+              exit 1 if bad
+            '
+          else
+            echo "没有 ruby，跳过 YAML 解析"
+          fi
+          exit $fail
+
+  versions:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # workspace / tauri / web 三处版本必须一致；发版时漏改一处会在这里红
+      - run: pwsh -File scripts/check-versions.ps1
+
   clippy:
     runs-on: ubuntu-latest
     steps:
@@ -32,22 +100,76 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      # mt-app锛圱auri锛夊湪 linux 涓婇渶瑕佺郴缁熷簱锛屽崟鐙湪 tauri-linux 浠诲姟閲岄獙
-      - run: cargo clippy --workspace --exclude mt-app --all-targets -- -D warnings -D clippy::unwrap_used
+        with:
+          shared-key: rust-ubuntu
+      # mt-app（Tauri）在 linux 上要系统库，单独在 tauri-linux 任务里验
+      - run: cargo clippy --locked --workspace --exclude mt-app --all-targets -- -D warnings -D clippy::unwrap_used
 
-  test:
+  test-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust-ubuntu
+      - run: cargo test --locked --workspace --exclude mt-app
+
+  eval-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust-ubuntu
+      - run: cargo run --locked -p mt-eval -- --set tests/golden/v1 --out target/eval gate
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: eval-report
+          path: target/eval/report.json
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --prefer-offline --no-audit
+        working-directory: web
+      - run: npm run build
+        working-directory: web
+
+  deny:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+
+  # ——— 重活：只在发版 / 手动 full 时跑 ———
+
+  # 跨平台测试：ubuntu 已在 test-linux 覆盖，这里只补另外两端
+  test-cross:
+    if: github.event_name == 'push' || github.event.inputs.scope == 'full'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace --exclude mt-app
+        with:
+          shared-key: rust-${{ matrix.os }}
+      - run: cargo test --locked --workspace --exclude mt-app
 
   tauri-linux:
+    if: github.event_name == 'push' || github.event.inputs.scope == 'full'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -61,49 +183,15 @@ jobs:
             curl wget file libxdo-dev libssl-dev \
             libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy -p mt-app --all-targets -- -D warnings -D clippy::unwrap_used
-      - run: cargo build -p mt-app
-
-  versions:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: pwsh -File scripts/check-versions.ps1
-
-  eval-gate:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo run -p mt-eval -- --set tests/golden/v1 --out target/eval gate
-      - uses: actions/upload-artifact@v4
-        if: always()
         with:
-          name: eval-report
-          path: target/eval/report.json
-
-  deny:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: EmbarkStudios/cargo-deny-action@v2
-
-  web:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-      - run: npm ci && npm run build
-        working-directory: web
+          shared-key: rust-ubuntu
+      - run: cargo clippy --locked -p mt-app --all-targets -- -D warnings -D clippy::unwrap_used
+      - run: cargo build --locked -p mt-app
 
   docker:
+    if: github.event_name == 'push' || github.event.inputs.scope == 'full'
     runs-on: ubuntu-latest
-    needs: [fmt, clippy, eval-gate]
+    needs: [clippy, eval-gate]
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
@@ -113,6 +201,9 @@ jobs:
           push: false
           load: true
           tags: music-shelf:ci
+          # 镜像层用 GitHub Actions 缓存：第二次起省掉 rust 依赖重编
+          cache-from: type=gha,scope=docker-ci
+          cache-to: type=gha,mode=max,scope=docker-ci
       - name: healthz smoke
         run: |
           docker run -d --name mt -p 18080:8080 music-shelf:ci
@@ -123,21 +214,24 @@ jobs:
           docker logs mt
           exit 1
 
-      # 绔埌绔啋鐑燂細鐢?fixtures/audio 閲?4 涓瀬灏忛煶棰戯紙鍏?~23KB锛夛紝
-      # 瑕嗙洊銆屾壂鎻?鈫?鍒楄〃 鈫?涓婁紶灏侀潰 鈫?缂╃暐鍥?缂撳瓨 鈫?缂哄皝闈㈣鏁?鈫?鍒犻櫎 鈫?娴忚鍣ㄦ覆鏌撱€嶃€?      # 鍏ㄧ▼涓嶈仈缃戯紙灏侀潰鐢ㄦ湰鍦?1x1 PNG锛夛紝鎵€浠ヤ笉浼氬洜澶栭儴婧愭姈鍔ㄨ€岀孩銆?      - uses: actions/setup-node@v4
+      # 端到端冒烟：用 fixtures/audio 里 4 个最小音频（约 23KB），
+      # 覆盖「扫描 → 列表 → 上传封面 → 忽略重复 → 缓存 → 封套 → 计数 → 删除 → 浏览器渲染检查」。
+      # 全程不联网（桌面用本地 1x1 PNG，拉取不会因为外部源抖动而失败）。
+      - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - name: 瀹夎渚濊禆涓?chromium
+      - name: 安装依赖与 chromium
         working-directory: web
         run: |
-          npm ci
+          npm ci --prefer-offline --no-audit
           npx playwright install --with-deps chromium
-      - name: 鏋勫缓鍓嶇
+      - name: 构建前端
         working-directory: web
         run: npm run build
-      - name: 绔埌绔啋鐑?        run: |
+      - name: 端到端冒烟
+        run: |
           DATA=$(mktemp -d)
           docker rm -f mt-ci 2>/dev/null || true
           docker run -d --name mt-ci -p 8092:8080 \
@@ -151,5 +245,6 @@ jobs:
           done
           docker logs mt-ci | tail -5
           BASE=http://127.0.0.1:8092 MT_PASSWORD=music node web/scripts/ci-smoke.mjs
-      - name: 澶辫触鏃跺鍑哄鍣ㄦ棩蹇?        if: failure()
+      - name: 失败时导出容器日志
+        if: failure()
         run: docker logs mt-ci || true

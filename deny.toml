@@ -9,7 +9,23 @@ targets = [
 [advisories]
 version = 2
 yanked = "deny"
-ignore = []
+# 只豁免「unmaintained（不再维护）」这一类，且全部是**我们无法直接控制的传递依赖**。
+# 有漏洞（vulnerability）的 advisory 一律不豁免——默认仍然 fail。
+#
+# 每一条都写清来源，避免豁免变成垃圾场；上游换掉之后应当删掉对应行。
+ignore = [
+  # lofty（我们的标签解析库）依赖的宏工具，已不再维护；无漏洞。
+  # 只有 lofty 换掉它才能消失。
+  "RUSTSEC-2024-0436",
+  # Linux 的 GTK 栈：tauri → gtk/glib → *_macros。仅 linux 目标可见。
+  "RUSTSEC-2024-0370",
+  # Linux 的 D-Bus 栈：tauri → zbus。仅 linux 目标可见，换不掉 tauri 的 D-Bus 实现。
+  "RUSTSEC-2026-0370",
+  "RUSTSEC-2026-0371",
+  "RUSTSEC-2026-0372",
+]
+# 注：chrono 曾经也在豁免名单的候选里，但它是 mt-server 的**直接依赖**，
+# 已在 2026-11-26 迁到 time（本地时区取分钟数），advisory 随之消失，不需要豁免。
 
 [licenses]
 version = 2

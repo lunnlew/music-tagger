@@ -31,6 +31,19 @@ pub fn circuit_state(conn: &Connection) -> CircuitState {
 /// 攒够 `audit.sample_every` 条（即「本批」）后做一次分层抽检：每层至少 1 条，
 /// 总量 `min(1% × 本批, 30)`（至少覆盖层数，硬上限 30）。
 /// 返回**当前这条**是否被抽中（供 decision_json.sampled 标记）。
+/// 一条待抽检的自动写入（进 note_auto_write_with 的入参打包）。
+///
+/// 打包是为了参数个数：散开就是 6 个 + conn + batch_size = 8 个，
+/// 超过 clippy::too_many_arguments 的上限 7（CI 里是 `-D warnings`，会直接红）。
+struct AutoWriteEntry<'a> {
+    track_id: i64,
+    version_id: Option<i64>,
+    origin: &'a str,
+    source: &'a str,
+    confidence: Option<f32>,
+    file_type: &'a str,
+}
+
 pub fn note_auto_write(
     conn: &Connection,
     track_id: i64,
@@ -43,12 +56,14 @@ pub fn note_auto_write(
     let batch_size = crate::config::cached_i64("audit.sample_every").unwrap_or(1000);
     note_auto_write_with(
         conn,
-        track_id,
-        version_id,
-        origin,
-        source,
-        confidence,
-        file_type,
+        AutoWriteEntry {
+            track_id,
+            version_id,
+            origin,
+            source,
+            confidence,
+            file_type,
+        },
         batch_size,
     )
 }
@@ -56,20 +71,22 @@ pub fn note_auto_write(
 /// 可注入批次大小的实现（测试用），生产由 note_auto_write 读配置。
 fn note_auto_write_with(
     conn: &Connection,
-    track_id: i64,
-    version_id: Option<i64>,
-    origin: &str,
-    source: &str,
-    confidence: Option<f32>,
-    file_type: &str,
+    entry: AutoWriteEntry<'_>,
     batch_size: i64,
 ) -> rusqlite::Result<bool> {
     if batch_size <= 0 {
         return Ok(false); // 0 = 关闭抽检
     }
+    let AutoWriteEntry {
+        track_id,
+        version_id,
+        origin,
+        source,
+        confidence,
+        file_type,
+    } = entry;
     let raw = pref(conn, "audit.batch").unwrap_or_default();
-    let mut batch: Vec<crate::policy::AutoWrite> =
-        serde_json::from_str(&raw).unwrap_or_default();
+    let mut batch: Vec<crate::policy::AutoWrite> = serde_json::from_str(&raw).unwrap_or_default();
     batch.push(crate::policy::AutoWrite {
         track_id,
         version_id,
@@ -78,7 +95,11 @@ fn note_auto_write_with(
         file_type: file_type.to_string(),
     });
     if (batch.len() as i64) < batch_size {
-        set_pref(conn, "audit.batch", &serde_json::to_string(&batch).unwrap_or_default())?;
+        set_pref(
+            conn,
+            "audit.batch",
+            &serde_json::to_string(&batch).unwrap_or_default(),
+        )?;
         return Ok(false);
     }
 
@@ -336,31 +357,39 @@ mod tests {
         ];
         for (i, (source, conf, kind)) in cases.iter().enumerate().take(3) {
             let tid = (i + 1) as i64;
-            assert!(!note_auto_write_with(
-                &conn,
-                tid,
-                Some(tid),
-                "policy",
-                source,
-                Some(*conf),
-                kind,
-                4,
-            )
-            .unwrap());
+            assert!(
+                !note_auto_write_with(
+                    &conn,
+                    AutoWriteEntry {
+                        track_id: tid,
+                        version_id: Some(tid),
+                        origin: "policy",
+                        source,
+                        confidence: Some(*conf),
+                        file_type: kind,
+                    },
+                    4,
+                )
+                .unwrap()
+            );
         }
         // 第 4 条把批次填满，触发分层抽检；当前这条也在自己的层里，被抽中
         let (source, conf, kind) = cases[3];
-        assert!(note_auto_write_with(
-            &conn,
-            4,
-            Some(4),
-            "policy",
-            source,
-            Some(conf),
-            kind,
-            4,
-        )
-        .unwrap());
+        assert!(
+            note_auto_write_with(
+                &conn,
+                AutoWriteEntry {
+                    track_id: 4,
+                    version_id: Some(4),
+                    origin: "policy",
+                    source,
+                    confidence: Some(conf),
+                    file_type: kind,
+                },
+                4,
+            )
+            .unwrap()
+        );
         assert_eq!(pending_audit(&conn).len(), 4, "每层至少抽一条");
         let origins: Vec<String> = conn
             .prepare("SELECT origin FROM audit_sample ORDER BY track_id")
@@ -369,7 +398,10 @@ mod tests {
             .unwrap()
             .map(|r| r.unwrap())
             .collect();
-        assert!(origins.iter().all(|o| o.split('|').count() == 4), "origin 带分层信息");
+        assert!(
+            origins.iter().all(|o| o.split('|').count() == 4),
+            "origin 带分层信息"
+        );
 
         // 判定后从待办移除，并计入统计
         let snap = judge(&conn, 1, true).unwrap();
@@ -378,7 +410,21 @@ mod tests {
         assert_eq!(pending_audit(&conn).len(), 3, "判定后应从待办移除");
 
         // batch_size=0 关闭抽样
-        assert!(!note_auto_write_with(&conn, 1, Some(1), "policy", "x", Some(0.9), "flac", 0).unwrap());
+        assert!(
+            !note_auto_write_with(
+                &conn,
+                AutoWriteEntry {
+                    track_id: 1,
+                    version_id: Some(1),
+                    origin: "policy",
+                    source: "x",
+                    confidence: Some(0.9),
+                    file_type: "flac",
+                },
+                0,
+            )
+            .unwrap()
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

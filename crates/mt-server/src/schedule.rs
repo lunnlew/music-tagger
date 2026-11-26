@@ -46,12 +46,19 @@ pub fn in_window(spec: &str, now_minutes: u32) -> bool {
 
 /// 本地时间（自 00:00 起的分钟数）。
 ///
-/// 用 chrono 取系统本地时区——仓库禁用 unsafe，不能直接调 Win32 API；
-/// chrono 0.4 已在 lockfile 里（传递依赖），加进来不增加编译成本。
+/// 用 `time` 取本地时区（仓库禁用 unsafe，不能直接调 Win32 API）。
+///
+/// 之前用 chrono，但 chrono 已被标记 unmaintained（RUSTSEC-2026-0543，
+/// `cargo deny` 会把它判成 error）。`time` 本来就在依赖图里
+/// （cookie / tauri-plugin-updater / tracing-appender 都用它），
+/// 换成直接依赖不增加编译成本。
+///
+/// 取不到本地时区时（容器里没有 tzdata、TZ 未设）退回 UTC——
+/// 与 chrono 的 `Local` 在同样情况下的行为一致，不会静默给错时间。
 pub fn local_minutes_now() -> u32 {
-    use chrono::Timelike;
-    let now = chrono::Local::now();
-    now.hour() * 60 + now.minute()
+    use time::OffsetDateTime;
+    let now = OffsetDateTime::now_local().unwrap_or_else(|_| OffsetDateTime::now_utc());
+    u32::from(now.hour()) * 60 + u32::from(now.minute())
 }
 
 #[cfg(test)]
@@ -65,6 +72,13 @@ mod tests {
         assert_eq!(parse_window(""), None);
         assert_eq!(parse_window("abc"), None);
         assert_eq!(parse_window("25:00-06:00"), None);
+    }
+
+    /// 本地分钟数必须落在 [0, 1440)。换 time 之后防止时区/取整写错。
+    #[test]
+    fn local_minutes_is_within_a_day() {
+        let m = local_minutes_now();
+        assert!(m < 24 * 60, "分钟数越界: {m}");
     }
 
     #[test]
