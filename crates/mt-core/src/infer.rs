@@ -452,6 +452,62 @@ fn is_short_cjk(s: &str) -> bool {
     (1..=10).contains(&n) && s.chars().all(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
 }
 
+/// 从**库根目录名**推一个歌手线索：`02.周杰伦 29张 wma 320kbps (转存即听)` → `周杰伦`。
+///
+/// 用途：库里大量曲目的文件名/标签都没有歌手（`01. 明明就.wma`），刮削时
+/// 「候选歌手与已知歌手是否矛盾」这条校验就无从比较，翻唱版容易混进来。
+/// 库根目录名往往就是歌手名，可以当兜底线索。
+///
+/// 判定要保守——**推错比不推更糟**（会拦掉正确的建议），所以：
+/// - 先剥序号前缀、括号内容；
+/// - 取第一个词；
+/// - 汉字要求 2~6 字，非汉字要求 2~30 位；
+/// - 含格式/容量关键词（wma/mp3/flac/ape/无损/320kbps…）一律拒绝。
+pub fn artist_hint_from_root(root_basename: &str) -> Option<String> {
+    const FORMAT_WORDS: &[&str] = &[
+        "wma", "mp3", "flac", "ape", "m4a", "aac", "wav", "320", "128", "kbps", "无损",
+        "格式", "合集", "精选", "专辑", "cd", "disc",
+    ];
+    let mut s = root_basename.trim().to_string();
+    // 括号内容（`(转存即听)` / `【无损FLAC格式】`）先去掉
+    for (open, close) in [('(', ')'), ('（', '）'), ('[', ']'), ('【', '】')] {
+        while let (Some(a), Some(b)) = (s.find(open), s.rfind(close)) {
+            if b <= a {
+                break;
+            }
+            s = format!("{}{}", &s[..a], &s[b + close.len_utf8()..]);
+        }
+    }
+    // 序号前缀：`02.` / `02 ` / `02 - `
+    let s = s.trim();
+    let s = match s.find(|c: char| !c.is_ascii_digit()) {
+        Some(i) if i > 0 => s[i..].trim_start_matches(['.', '-', '_', ' ', '、']),
+        _ => s,
+    };
+    let first = s.split_whitespace().next()?.trim();
+    if first.is_empty() {
+        return None;
+    }
+    let lower = first.to_lowercase();
+    if FORMAT_WORDS.iter().any(|w| lower.contains(w)) {
+        return None;
+    }
+    // 纯数字（`12`、`320`）不是歌手名
+    if first.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let n = first.chars().count();
+    let all_cjk = first
+        .chars()
+        .all(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c));
+    let ok = if all_cjk {
+        (2..=6).contains(&n)
+    } else {
+        (2..=30).contains(&n) && !first.contains(['/', '\\', '|'])
+    };
+    if ok { Some(first.to_string()) } else { None }
+}
+
 /// `-Jason嘉- 思念成风` → ("Jason嘉", "思念成风")
 fn split_leading_dash_name(s: &str) -> Option<(String, String)> {
     if !s.starts_with('-') {
@@ -813,6 +869,22 @@ mod tests {
         ] {
             let _ = from_rel_path(s);
         }
+    }
+
+    #[test]
+    fn artist_hint_from_root_is_conservative() {
+        // 真实库根目录
+        assert_eq!(
+            artist_hint_from_root("02.周杰伦 29张 wma 320kbps (转存即听)").as_deref(),
+            Some("周杰伦")
+        );
+        assert_eq!(artist_hint_from_root("TFBOYS").as_deref(), Some("TFBOYS"));
+        assert_eq!(artist_hint_from_root("凤凰传奇").as_deref(), Some("凤凰传奇"));
+        assert_eq!(artist_hint_from_root("Z - 周杰伦（Jay Chou）"), None, "首词是单字母 Z，推错不如不推");
+        assert_eq!(artist_hint_from_root("【无损FLAC格式】美国Billboard专辑榜2024年年度TOP100专辑"), None);
+        assert_eq!(artist_hint_from_root("久石让经典作品无损合集"), None, "含『无损』『合集』不认识");
+        assert_eq!(artist_hint_from_root(""), None);
+        assert_eq!(artist_hint_from_root("01. 12"), None);
     }
 
     #[test]

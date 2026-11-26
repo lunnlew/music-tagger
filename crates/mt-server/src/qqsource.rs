@@ -318,9 +318,10 @@ pub fn maybe_with<F>(conn: &Connection, track_id: i64, label: &'static str, sear
 where
     F: FnOnce(&str, u32) -> Result<Vec<Cand>, String>,
 {
-    let (title, artist, album, year, duration, rel_path) = conn
+    let (title, artist, album, year, duration, rel_path, root_path) = conn
         .query_row(
-            "SELECT g.title, g.artist, g.album, g.year, CAST(t.duration_sec AS INTEGER), t.rel_path
+            "SELECT g.title, g.artist, g.album, g.year, CAST(t.duration_sec AS INTEGER), t.rel_path,
+                    (SELECT r.path FROM library_root r WHERE r.library_id = t.library_id LIMIT 1)
              FROM track t LEFT JOIN tag g ON g.track_id = t.id WHERE t.id = ?1",
             params![track_id],
             |r| {
@@ -331,10 +332,25 @@ where
                     r.get::<_, Option<i32>>(3)?,
                     r.get::<_, Option<u32>>(4)?,
                     r.get::<_, String>(5)?,
+                    r.get::<_, Option<String>>(6)?,
                 ))
             },
         )
-        .unwrap_or((None, None, None, None, None, String::new()));
+        .unwrap_or((None, None, None, None, None, String::new(), None));
+    // 库里没有歌手时的兜底线索：库根目录名往往就是歌手（`02.周杰伦 29张 wma…`）。
+    // 没有它，绝大多数曲目（文件名只有曲名）就无从校验候选歌手，翻唱版会混进来。
+    let artist_hint: Option<String> = artist
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            root_path
+                .as_deref()
+                .and_then(|p| std::path::Path::new(p).file_name())
+                .and_then(|n| n.to_str())
+                .and_then(mt_core::infer::artist_hint_from_root)
+        });
 
     let Some(title) = title.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
         tracing::info!(target: "mt_server::fallback", track_id, source = label,
@@ -397,7 +413,7 @@ where
     // 标题完全相同 → 仅看标题相似度会以 1.0 分当作正确匹配。
     // 只要曲目自己已经有歌手（来自标签或文件名/目录推断），就要求候选歌手与之
     // 在「简繁归一后」相符；不符则判无命中，交给人看。
-    if let Some(known) = artist.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    if let Some(known) = artist_hint.as_deref().map(str::trim).filter(|s| !s.is_empty())
         && let Some(cand_artist) = hit.artists.first()
         && !same_artist(known, cand_artist)
     {
