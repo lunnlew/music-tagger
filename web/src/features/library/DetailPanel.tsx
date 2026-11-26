@@ -17,6 +17,8 @@ export interface DetailTrack {
   status: string;
   genre?: string | null;
   track_no?: number | null;
+  has_cover?: boolean;
+  fp_status?: string;
 }
 
 const fmtDur = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
@@ -112,6 +114,25 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
     .filter(([, , v]) => v !== "");
   // 默认不改简繁用字（源站多为繁体，照改会把简体标签全变繁体）
   const realChanges = (pending?.proposals ?? []).filter((p) => !p.script_only);
+
+  // 文件信息（设计稿：右栏默认页签就是一张信息网格，不再留白）
+  const fileInfo = (() => {
+    const ext = (trk?.rel_path ?? "").split(".").pop()?.toUpperCase() || "—";
+    const versions = (fieldsQ.data as { versions?: number } | undefined)?.versions ?? 0;
+    const fpLabel: Record<string, string> = {
+      pending: t("待计算"), running: t("计算中"), done: t("已完成"), failed: t("失败"),
+    };
+    return {
+      format: ext,
+      cover: trk?.has_cover ? t("已缓存") : t("无"),
+      fingerprint: fpLabel[trk?.fp_status ?? "pending"] ?? t("待计算"),
+      versions,
+    };
+  })();
+  // 核心字段完整度：让「还差什么」一眼可见
+  const coreKeys = ["title", "artist", "album", "year", "genre", "track_no"];
+  const filledCore = coreKeys.filter((k) => fmtVal(tags[k]) !== "").length;
+  const completeness = Math.round((filledCore / coreKeys.length) * 100);
 
   // 抽屉分页签（设计稿 R0-d：按关注点分栏，不堆一起）
   // 注意：useState 必须在所有条件 return 之前（hooks 规则）
@@ -267,6 +288,22 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
       <div className="drawer-body">
         {tab === "fields" && (
           <>
+            <div className="file-info-block">
+              <div className="blk-t">{t("文件信息")}</div>
+              <div className="file-info-grid">
+                <div><span className="k">{t("格式")}</span><span className="v">{fileInfo.format}</span></div>
+                <div><span className="k">{t("时长")}</span><span className="v num">{fmtDur(trk.duration_sec)}</span></div>
+                <div><span className="k">{t("封面")}</span><span className="v">{fileInfo.cover}</span></div>
+                <div><span className="k">{t("指纹")}</span><span className="v">{fileInfo.fingerprint}</span></div>
+                <div><span className="k">{t("版本")}</span><span className="v num">{fileInfo.versions}</span></div>
+                <div><span className="k">{t("状态")}</span><span className="v">{trk.status}{pendingWrite ? ` · ${t("待写盘")}` : ""}</span></div>
+              </div>
+              <div className="completeness">
+                <span className="cb-track"><i style={{ width: `${completeness}%` }} /></span>
+                <span className="pct num">{completeness}%</span>
+              </div>
+              <div className="comp-note">{t("已填 {n} / {m} 个核心字段", { n: filledCore, m: coreKeys.length })}</div>
+            </div>
             {extNonEmpty.length === 0 ? (
               <div className="side-note">
                 {t("这首还没有扩展字段（厂牌 / ISRC / 调号等）。刮削命中后会显示在这里。")}
