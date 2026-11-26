@@ -25,6 +25,84 @@ pub(crate) struct EmbeddedQuery {
     refresh: Option<u8>,
 }
 
+/// 匹配收尾后的自动补封面（backlog「cover auto-start after match」）。
+///
+/// 由 scrape 批量接受完成时调用：只补这批曲目里**缺封面**的（`only_missing` 语义
+/// 由 coversource::fill 自带——有封面就跳过）。`cover.auto_after_match` 可关。
+/// 已有补封面任务在跑时不重复起（避免同一专辑下载两遍）。
+pub(crate) fn autofill_after_match(data_dir: &std::path::Path, db_path: &std::path::Path, ids: &[i64]) {
+    if ids.is_empty() {
+        return;
+    }
+    if config::cached_i64("cover.auto_after_match").unwrap_or(1) == 0 {
+        tracing::debug!("cover.auto_after_match=0，跳过自动补封面");
+        return;
+    }
+    let result: Result<(), String> = (|| {
+        let conn = rusqlite::Connection::open(db_path).map_err(|e| e.to_string())?;
+        let running: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM job WHERE kind='cover-fill' AND status='running'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if running > 0 {
+            tracing::info!(count = running, "已有补封面任务在跑，跳过自动补");
+            return Ok(());
+        }
+        // 只挑真正缺封面的，别为已有多余封面再查一次网
+        let missing: Vec<i64> = {
+            let mut stmt = conn.prepare(
+                "SELECT id FROM track WHERE cover_at IS NULL AND COALESCE(cover_embedded,0) = 0",
+            ).map_err(|e| e.to_string())?;
+            let all: Vec<i64> = stmt
+                .query_map([], |r| r.get(0))
+                .map_err(|e| e.to_string())?
+                .filter_map(Result::ok)
+                .collect();
+            all.into_iter().filter(|id| ids.contains(id)).collect()
+        };
+        if missing.is_empty() {
+            tracing::debug!("本批曲目不缺封面，跳过自动补");
+            return Ok(());
+        }
+        conn.execute(
+            "INSERT INTO job (kind, status, progress, total, heartbeat_at)
+             VALUES ('cover-fill', 'running', 0, ?1, unixepoch())",
+            params![missing.len() as i64],
+        )
+        .map_err(|e| e.to_string())?;
+        let job_id = conn.last_insert_rowid();
+        tracing::info!(job_id, tracks = missing.len(), "匹配收尾，自动补封面");
+        let rep = coversource::fill_with(
+            data_dir,
+            &conn,
+            &missing,
+            true,
+            false,
+            false,
+            |done, total| {
+                let _ = conn.execute(
+                    "UPDATE job SET progress=?2, message=?3, heartbeat_at=unixepoch() WHERE id=?1",
+                    rusqlite::params![job_id, done as i64, format!("自动补封面（{done}/{total} 个专辑）")],
+                );
+                true // 不响应暂停/取消以外的中断；任务行 status 由收尾写
+            },
+        );
+        let status = if rep.cancelled { "cancelled" } else { "done" };
+        conn.execute(
+            "UPDATE job SET status=?2, progress=?3, updated_at=unixepoch() WHERE id=?1",
+            rusqlite::params![job_id, status, missing.len() as i64],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+    if let Err(e) = result {
+        tracing::warn!("自动补封面失败: {e}");
+    }
+}
+
 pub(crate) async fn api_embedded_cover(
     State(st): State<AppState>,
     AxumPath(id): AxumPath<i64>,

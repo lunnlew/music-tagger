@@ -315,6 +315,15 @@ pub const SPECS: &[Spec] = &[
         group: "运维",
         apply: Apply::Immediate,
     },
+    Spec {
+        key: "cover.auto_after_match",
+        env: "MT_COVER_AUTO_AFTER_MATCH",
+        default: "1",
+        kind: Kind::Bool,
+        label: "匹配收尾后自动补封面",
+        group: "封面",
+        apply: Apply::Immediate,
+    },
 ];
 
 pub fn find(key: &str) -> Option<&'static Spec> {

@@ -245,6 +245,12 @@ pub(crate) async fn api_scrape_apply_all(State(st): State<AppState>) -> Response
     };
 
     let db = st.db.clone();
+    let data_dir = st.data_dir.clone();
+    let db_path = st.db_path.clone();
+    let run_started: i64 = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
     std::thread::spawn(move || {
         if std::env::var("MT_NO_WORKERS")
             .map(|v| v.split(',').any(|x| x.trim() == "all" || x.trim() == "2"))
@@ -444,6 +450,28 @@ pub(crate) async fn api_scrape_apply_all(State(st): State<AppState>) -> Response
             }
             std::thread::sleep(std::time::Duration::from_millis(150));
         }
+
+        // 匹配收尾（backlog「cover auto-start after match」）：给本批刚接受的曲目
+        // 自动补封面。只挑真缺封面的；已有补封面任务在跑则跳过（不重复下载）；
+        // 开关 cover.auto_after_match（默认开，可在设置里关）。
+        let accepted_ids: Vec<i64> = match db.lock() {
+            Ok(conn) => {
+                let mut stmt = match conn.prepare(
+                    "SELECT track_id FROM scrape_proposal
+                     WHERE status = 'accepted' AND updated_at >= ?1",
+                ) {
+                    Ok(s) => s,
+                    Err(_) => return,
+                };
+                stmt.query_map(params![run_started], |r| r.get(0))
+                    .map(|rows| rows.filter_map(Result::ok).collect())
+                    .unwrap_or_default()
+            }
+            Err(_) => Vec::new(),
+        };
+        if !accepted_ids.is_empty() {
+            crate::routes::covers::autofill_after_match(&data_dir, &db_path, &accepted_ids);
+        }
     });
 
     Json(serde_json::json!({
@@ -579,6 +607,85 @@ pub(crate) async fn api_scrape_proposals(
         "limit": limit,
         "offset": offset,
         "has_more": has_more,
+    }))
+    .into_response()
+}
+
+/// 已处理的建议（复核页「已处理」页签）。
+///
+/// 原来这个页签只读浏览器内存里的 Map —— 刷新一次就空了，用户看不到自己
+/// 处理过什么。这里从 `scrape_proposal` 的处置状态读真实记录：
+/// - `accepted`：已接受（写库，尚未写入文件）
+/// - `applied`：已写入文件
+/// - `dismissed`：已忽略
+#[derive(Debug, serde::Deserialize)]
+pub(crate) struct ResolvedQuery {
+    limit: Option<i64>,
+}
+
+pub(crate) async fn api_scrape_resolved(
+    State(st): State<AppState>,
+    Query(q): Query<ResolvedQuery>,
+) -> Response {
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+    let limit = q.limit.unwrap_or(50).clamp(1, 200);
+    let mut stmt = match conn.prepare(
+        "SELECT sp.track_id, sp.score, sp.payload, sp.status, sp.updated_at,
+                COALESCE(tg.title,''), COALESCE(tg.artist,''), COALESCE(tg.album,'')
+         FROM scrape_proposal sp
+         JOIN track t ON t.id = sp.track_id
+         LEFT JOIN tag tg ON tg.track_id = t.id
+         WHERE sp.status IN ('accepted','applied','dismissed')
+         ORDER BY sp.updated_at DESC, sp.track_id DESC
+         LIMIT ?1",
+    ) {
+        Ok(s) => s,
+        Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    };
+    type Row = (i64, Option<f64>, Option<String>, String, i64, String, String, String);
+    let rows: Vec<Row> = stmt
+        .query_map(params![limit], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+            ))
+        })
+        .and_then(|it| it.collect::<Result<Vec<_>, _>>())
+        .unwrap_or_default();
+    let items: Vec<serde_json::Value> = rows
+        .into_iter()
+        .map(|(track_id, score, payload, status, updated_at, title, artist, album)| {
+            let props = payload
+                .as_deref()
+                .and_then(|p| serde_json::from_str::<serde_json::Value>(p).ok())
+                .and_then(|v| v.get("proposals").and_then(|x| x.as_array()).cloned())
+                .unwrap_or_default();
+            serde_json::json!({
+                "track_id": track_id,
+                "score": score,
+                "current": { "title": title, "artist": artist, "album": album },
+                "proposals": props,
+                "resolution": status,
+                "resolved_at": updated_at,
+            })
+        })
+        .collect();
+    let total: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM scrape_proposal WHERE status IN ('accepted','applied','dismissed')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    Json(serde_json::json!({
+        "items": items,
+        "total": total,
     }))
     .into_response()
 }
