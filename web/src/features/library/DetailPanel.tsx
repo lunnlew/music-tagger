@@ -201,7 +201,8 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
   const writeNow = async () => {
     setBusy(true);
     try {
-      const r = await fileWriteApi.apply([trk.id]);
+      const jobId = (await fileWriteApi.apply([trk.id])).job_id;
+      const r = await fileWriteApi.wait(jobId);
       setMsg(
         r.written > 0
           ? t("已写入文件 {n} 首", { n: r.written })

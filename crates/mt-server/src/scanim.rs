@@ -380,24 +380,42 @@ pub fn should_backfill_tag(
     Ok(old.as_ref() != Some(tags))
 }
 
-/// 补建一条标签级版本（Q20）：`snapshot=NULL`，`commit.actor='scan'`，
-/// reason 明确写 `fill-backfill`，与写文件/扫描入库的版本区分开。
-pub fn record_backfill_version(
+/// 补建一批标签级版本（Q20）：**一个 commit**，N 条 `tag_version` 挂在它下面。
+///
+/// 为什么要批：docs/02-data.md §21.1「一次批量操作 = 一个 commit，含 N 个
+/// tag_version 条目」。逐首建 commit 时 500 首就是 500 个提交——版本链被灌水，
+/// 回退一次要退 500 条。
+///
+/// 标签级版本：`snapshot=NULL`（没有写音频文件，零成本可撤销），
+/// `commit.actor='scan'`，reason 写 `fill-backfill`，与写文件/扫描入库区分开。
+/// 返回新建的版本 id（与 `items` 同序）。单曲就是「一批里只有一首」。
+pub fn record_backfill_versions(
     conn: &Connection,
-    track_id: i64,
+    items: &[(i64, TagSet)],
     library_id: Option<i64>,
-    tags: &TagSet,
-) -> Result<i64, rusqlite::Error> {
-    let commit = mt_db::create_commit(conn, library_id, "scan", Some("fill-backfill"))
-        .map_err(repo_err)?;
-    // 标签级版本：snapshot = NULL（没有写音频文件，零成本可撤销）
-    mt_db::save_version_with_snapshot(conn, TrackId(track_id), commit, tags, None)
-        .map_err(repo_err)?;
-    conn.query_row(
-        "SELECT id FROM tag_version WHERE track_id=?1 ORDER BY id DESC LIMIT 1",
-        params![track_id],
-        |r| r.get(0),
-    )
+) -> Result<Vec<i64>, rusqlite::Error> {
+    if items.is_empty() {
+        return Ok(Vec::new());
+    }
+    // 一批一个 commit：N 条版本挂在它下面
+    let commit =
+        mt_db::create_commit(conn, library_id, "scan", Some("fill-backfill")).map_err(repo_err)?;
+    let payload: Vec<(TrackId, TagSet)> = items
+        .iter()
+        .map(|(id, tags)| (TrackId(*id), tags.clone()))
+        .collect();
+    mt_db::repo::save_versions_with_snapshot(conn, &payload, commit, None).map_err(repo_err)?;
+    // 版本 id（每首最后一条）：一次查询一首
+    let mut ids = Vec::with_capacity(items.len());
+    for (id, _) in items {
+        let vid: i64 = conn.query_row(
+            "SELECT id FROM tag_version WHERE track_id=?1 ORDER BY id DESC LIMIT 1",
+            params![id],
+            |r| r.get(0),
+        )?;
+        ids.push(vid);
+    }
+    Ok(ids)
 }
 
 /// 从相对路径推断标签：`Artist - 01. Title.flac` / `01 - Title.flac` / `Title.flac`。
@@ -1069,7 +1087,9 @@ mod tests {
         };
         assert!(should_backfill_tag(&c, 1, &real).unwrap());
         upsert_tag(&c, 1, &real).unwrap();
-        let version_id = record_backfill_version(&c, 1, Some(1), &real).unwrap();
+        // 单曲也是「一批里只有一首」：一个 commit、一条版本
+        let version_id = record_backfill_versions(&c, &[(1, real.clone())], Some(1)).unwrap();
+        assert_eq!(version_id.len(), 1, "单曲补标签应建一条版本");
 
         let (n, snap, actor, reason): (i64, Option<String>, String, Option<String>) = c
             .query_row(
@@ -1084,7 +1104,64 @@ mod tests {
         assert!(snap.is_none(), "标签级版本 snapshot 必须是 NULL");
         assert_eq!(actor, "scan");
         assert_eq!(reason.as_deref(), Some("fill-backfill"));
-        let _: i64 = version_id;
+        let _: Vec<i64> = version_id;
+        drop(c);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// F11：一次补标签批次 = **一个 commit**，N 条历史版本挂在它下面
+    /// （docs/02-data.md §21.1）。原来逐首建 commit，500 首就是 500 个提交。
+    #[test]
+    fn backfill_batch_uses_one_commit_for_many_versions() {
+        let (dir, conn) = env("q20-batch");
+        let c = conn.lock().unwrap();
+        for id in 1..=3i64 {
+            c.execute(
+                "INSERT INTO track (id, library_id, path_key, rel_path) VALUES (?1,1,?1,?1)",
+                params![id],
+            )
+            .unwrap();
+        }
+        let items: Vec<(i64, TagSet)> = (1..=3i64)
+            .map(|id| {
+                (
+                    id,
+                    TagSet {
+                        title: Some(format!("标题{id}")),
+                        artist: Some("周杰伦".into()),
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect();
+        let vids = record_backfill_versions(&c, &items, Some(1)).unwrap();
+        assert_eq!(vids.len(), 3, "每首一条版本");
+
+        let (commits, versions, distinct): (i64, i64, i64) = c
+            .query_row(
+                "SELECT (SELECT count(*) FROM commit_log),
+                        (SELECT count(*) FROM tag_version),
+                        (SELECT count(DISTINCT commit_id) FROM tag_version)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(commits, 1, "一个批次只建一个 commit");
+        assert_eq!(versions, 3, "N 条历史版本");
+        assert_eq!(distinct, 1, "N 条版本挂在同一个 commit 下");
+
+        // 版本仍是标签级（snapshot=NULL），actor/reason 与扫描入库区分得开
+        let (snap, actor, reason): (Option<String>, String, Option<String>) = c
+            .query_row(
+                "SELECT v.snapshot, l.actor, l.reason
+                 FROM tag_version v JOIN commit_log l ON l.id=v.commit_id LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert!(snap.is_none(), "标签级版本 snapshot 必须是 NULL");
+        assert_eq!(actor, "scan");
+        assert_eq!(reason.as_deref(), Some("fill-backfill"));
         drop(c);
         let _ = std::fs::remove_dir_all(dir);
     }

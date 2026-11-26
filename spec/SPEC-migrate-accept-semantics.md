@@ -29,7 +29,7 @@ Status: draft · 2026-11-26 · 待批准
 
 | 对象 | 现状 | 转换后 |
 |---|---|---|
-| `scrape_proposal.status` | pending / applied / dismissed / failed | 增加 **`accepted`**（已接受，写库未写盘）；`applied` 保留原义（文件已写入） |
+| `scrape_proposal.status` | pending / applied / dismissed / failed | 增加 **`accepted`**（已接受，写库未写盘）与 **`noop`**（无需改动，既不改库也不改文件）；`applied` 保留原义（文件已写入） |
 | `tag` 表 | 无偏差状态位 | 增加 **`pending_write`** INTEGER（0/1，默认 0） |
 | `tag_version` | 全是文件级 | 新写入分两类：`snapshot` 非空 = 文件级；NULL = 标签级（沿用既有字段语义） |
 | `lock` 表 | kind × scope | **kind × effect × scope**（ADR-0002），`effect` 默认 `readonly` |
@@ -67,6 +67,18 @@ Status: draft · 2026-11-26 · 待批准
 | 插件分层 L1/L2/L3 | 内置源 / 声明式插件 / 沙箱插件 | 文档 |
 
 其余标识符（`write_tags_inner` / `revert_to` / `Level::L1` / `tag_version` / `scrape_proposal` …）本就自洽，**不改**（依据：`docs/verification/terminology-audit.md`）。
+
+### 补记（2026-11-26 评审后）
+
+- **`cover.auto_after_match`**：匹配批量接受收尾后自动给本批曲目补封面。
+  这是 backlog 里既有的「cover auto-start after match」，本轮落地并登记在此：
+  - 开关 `cover.auto_after_match`（默认开，settings 的「封面」分组）；
+  - 只补**真缺封面**的曲目（有内嵌封面或已缓存的不重复下载）；
+  - 已有补封面任务在跑时跳过，避免同一专辑下载两遍；
+  - **不写音频文件**（`embed=false`）：只落数据目录的封面缓存并更新 `cover_at`，
+    因此不触碰「没有任何级别会不经确认就改文件」的红线。
+- **回退语义**：回退走**接受建议**同一条路径（只写库 + 置待写盘），
+  音频文件在随后的**写入文件**动作里被改回；回退仍产生新**历史版本**，不删历史（I8）。
 
 ## Success Criteria
 

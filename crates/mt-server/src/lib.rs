@@ -988,13 +988,13 @@ pub async fn run_server_with_hooks(
                                 tx_broken = true;
                                 break;
                             }
-                            // 版本在事务外补建（Q20）：一批一次 commit，逐首标签级版本。
-                            for (vid, tags) in versioned.drain(..) {
-                                if let Err(e) =
-                                    crate::scanim::record_backfill_version(&conn, vid, None, &tags)
-                                {
-                                    tracing::warn!(track_id = vid, error = %e, "tag backfill: 标签级版本补建失败");
-                                }
+                            // 版本在事务外补建（Q20）：**一批一个 commit**，
+                            // N 条标签级版本挂在同一个 commit 下（§21.1）。
+                            let items: Vec<(i64, mt_core::TagSet)> = std::mem::take(&mut versioned);
+                            if let Err(e) =
+                                crate::scanim::record_backfill_versions(&conn, &items, None)
+                            {
+                                tracing::warn!(count = items.len(), error = %e, "tag backfill: 标签级版本补建失败");
                             }
                             if let Err(e) = conn.execute_batch("BEGIN IMMEDIATE") {
                                 tracing::warn!(error = %e, "tag backfill: 重新 BEGIN 失败");
@@ -1008,12 +1008,11 @@ pub async fn run_server_with_hooks(
                         let _ = conn.execute_batch("ROLLBACK");
                     }
                     if !tx_broken {
-                        for (vid, tags) in versioned.drain(..) {
-                            if let Err(e) =
-                                crate::scanim::record_backfill_version(&conn, vid, None, &tags)
-                            {
-                                tracing::warn!(track_id = vid, error = %e, "tag backfill: 标签级版本补建失败");
-                            }
+                        // 收尾批次同样**一个 commit**（§21.1）
+                        let items: Vec<(i64, mt_core::TagSet)> = std::mem::take(&mut versioned);
+                        if let Err(e) = crate::scanim::record_backfill_versions(&conn, &items, None)
+                        {
+                            tracing::warn!(count = items.len(), error = %e, "tag backfill: 标签级版本补建失败");
                         }
                     }
                 });

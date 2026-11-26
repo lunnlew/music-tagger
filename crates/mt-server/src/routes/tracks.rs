@@ -83,6 +83,12 @@ pub(crate) async fn list_tracks(
     let only_missing: i64 = if q.missing.unwrap_or(false) { 1 } else { 0 };
     // 从未匹配过：既没有 AcoustID 命中，也没有刮削建议
     let only_no_match: i64 = if q.no_match.unwrap_or(false) { 1 } else { 0 };
+    // 刮削状态过滤：只认**实际存在**的状态（见 patches::PROPOSAL_STATUSES）。
+    // 未知值一律当作「不过滤」，不再静默返回 0 条。
+    let scrape_status = q
+        .scrape
+        .as_deref()
+        .filter(|s| patches::PROPOSAL_STATUSES.contains(s));
     // 智能列表：白名单映射（不拼接用户输入），在曲库内原地筛选而不跳页
     let smart_clause = match q.smart.as_deref() {
         // 建议已迁到 scrape_proposal（preference 时代结束），这里曾指着旧表，
@@ -103,15 +109,16 @@ pub(crate) async fn list_tracks(
              AND COALESCE(f1.fp, '') <> '')",
         ),
         // 待写盘（ADR-0001）：接受过的值还没落进音频文件（库领先于文件）
-        Some("pending_write") => Some(
-            "AND COALESCE((SELECT g.pending_write FROM tag g WHERE g.track_id = t.id), 0) = 1",
-        ),
+        Some("pending_write") => {
+            Some("AND COALESCE((SELECT g.pending_write FROM tag g WHERE g.track_id = t.id), 0) = 1")
+        }
         _ => None,
     };
     let smart_sql = smart_clause.unwrap_or("");
-    // 「缺封面」直接查索引列 cover_at（走 idx_track_cover），不再扫目录、不再拼 JSON
+    // 「缺封面」直接查索引列 cover_at（走 idx_track_cover），不再扫目录、不再拼 JSON。
+    // P0-6 口径统一：有内嵌封面不算缺，与 gaps::no_cover / counts 一致。
     let no_cover_sql = if q.smart.as_deref() == Some("no_cover") {
-        "AND t.cover_at IS NULL"
+        "AND t.cover_at IS NULL AND COALESCE(t.cover_embedded,0) = 0"
     } else {
         ""
     };
@@ -193,7 +200,7 @@ pub(crate) async fn list_tracks(
             only_missing,
             only_no_match,
             q.artist,
-            q.scrape
+            scrape_status
         ],
         |r| r.get(0),
     ) {
@@ -241,7 +248,7 @@ pub(crate) async fn list_tracks(
                 only_missing,
                 only_no_match,
                 q.artist,
-                q.scrape
+                scrape_status
             ],
             to_track_dto,
         )
@@ -291,51 +298,10 @@ pub(crate) async fn api_get_track(
                     // 没有版本记录时（刚扫描、还没写过盘）直接读 tag 行。
                     // 这里必须把 M19 的扩展列一并读出来，否则界面会把
                     // 厂牌/ISRC/调号这些明明存在的字段显示成空。
-                    conn.query_row(
-                        "SELECT title, artist, album_artist, album, track_no, disc_no, year,
-                                genre, composer, lyricist, comment, lyrics, extras_json,
-                                label, catalog_no, barcode, isrc, language, script, media, bpm,
-                                initial_key, disc_total, track_total, release_date,
-                                release_country, genres_json, external_ids_json
-                         FROM tag WHERE track_id=?1",
-                        params![id],
-                        |r| {
-                            let extras: String = r.get(12)?;
-                            let genres: String = r.get(26)?;
-                            let ext_ids: String = r.get(27)?;
-                            Ok(mt_core::TagSet {
-                                title: r.get(0)?,
-                                artist: r.get(1)?,
-                                album_artist: r.get(2)?,
-                                album: r.get(3)?,
-                                track_no: r.get(4)?,
-                                disc_no: r.get(5)?,
-                                year: r.get(6)?,
-                                genre: r.get(7)?,
-                                composer: r.get(8)?,
-                                lyricist: r.get(9)?,
-                                comment: r.get(10)?,
-                                lyrics: r.get(11)?,
-                                extras: serde_json::from_str(&extras).unwrap_or_default(),
-                                label: r.get(13)?,
-                                catalog_no: r.get(14)?,
-                                barcode: r.get(15)?,
-                                isrc: r.get(16)?,
-                                language: r.get(17)?,
-                                script: r.get(18)?,
-                                media: r.get(19)?,
-                                bpm: r.get(20)?,
-                                initial_key: r.get(21)?,
-                                disc_total: r.get(22)?,
-                                track_total: r.get(23)?,
-                                release_date: r.get(24)?,
-                                release_country: r.get(25)?,
-                                genres: serde_json::from_str(&genres).unwrap_or_default(),
-                                external_ids: serde_json::from_str(&ext_ids).unwrap_or_default(),
-                            })
-                        },
-                    )
-                    .ok()
+                    // SQL 只有一份：mt_db::repo::current_tags_from_tag_row。
+                    mt_db::repo::current_tags_from_tag_row(&conn, mt_core::TrackId(id))
+                        .ok()
+                        .flatten()
                 });
             let versions: i64 = conn
                 .query_row(
@@ -638,19 +604,24 @@ pub(crate) async fn api_artists(
         )
         .unwrap_or(0);
 
-    let mut stmt = match conn.prepare(
+    // 「已刮」= 有建议或已写入（状态集合只有一份，见 patches::PROPOSAL_STATUS_HANDLED）：
+    // pending 有建议待复核 / applying 处理中 / accepted 已接受（ADR-0001，值已进库，
+    // 等「写入文件」落盘）/ dismissed 已忽略 / noop 刮过但没差异；
+    // failed 不算（还要重试，曲目仍属于没匹配上）。
+    let handled = crate::patches::proposal_status_in(crate::patches::PROPOSAL_STATUS_HANDLED);
+    let mut stmt = match conn.prepare(&format!(
         "SELECT g.artist AS name, count(*) AS n,
                 sum(CASE WHEN EXISTS (
                         SELECT 1 FROM scrape_proposal sp
-                        WHERE sp.track_id = t.id AND sp.status IN ('pending','applied')) THEN 1 ELSE 0 END) AS scraped
+                        WHERE sp.track_id = t.id AND sp.status IN ({handled})) THEN 1 ELSE 0 END) AS scraped
          FROM track t JOIN tag g ON g.track_id = t.id
          WHERE (?1 IS NULL OR t.library_id = ?1)
            AND (?2 IS NULL OR g.artist LIKE ?2 ESCAPE '\\')
            AND COALESCE(g.artist,'') <> ''
          GROUP BY g.artist
          ORDER BY n DESC, name
-         LIMIT ?3 OFFSET ?4",
-    ) {
+         LIMIT ?3 OFFSET ?4"
+    )) {
         Ok(s) => s,
         Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     };

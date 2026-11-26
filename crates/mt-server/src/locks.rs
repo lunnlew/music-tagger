@@ -11,8 +11,12 @@
 //! - `business` 只挡自动来源的**字段写入**（Q14：手动编辑不受阻），
 //!   `engine` / `selfprotect` 挡一切；移动与侧车写入一律遵守锁；
 //! - 过期锁可回收；释放需 owner 匹配。
-
-use std::path::Path;
+//!
+//! 两条容易踩空的地方（代码评审 F8/F9）：
+//! - **TTL 真的会到期**：`expires_at` 是毫秒（与 `now_ms() + ttl_ms` 同单位），
+//!   取锁时一律过滤掉已过期的行；过期锁还在库里就会永远挡着写入。
+//! - **目录锁按前缀命中**：锁住 A 目录要管到 A/B 子目录（§20.1 继承链），
+//!   否则「锁住目录」对绝大多数曲目形同虚设。
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -47,9 +51,10 @@ impl LockKind {
 }
 
 /// 禁止什么（ADR-0002 的第二个维度）。存量行由 M23 统一映射为 `readonly`。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Effect {
     /// 一切写入与移动都拒绝
+    #[default]
     Readonly,
     /// 只拦覆盖非空字段
     NoOverwrite,
@@ -77,12 +82,6 @@ impl Effect {
             "nosidecar" => Some(Effect::NoSidecar),
             _ => None,
         }
-    }
-}
-
-impl Default for Effect {
-    fn default() -> Self {
-        Effect::Readonly
     }
 }
 
@@ -135,16 +134,53 @@ impl LockScope {
     }
 }
 
-/// 目录级锁的 `target_key`：相对库根的目录路径，统一 `/` 分隔、去首尾斜杠。
-pub fn dir_key(rel_path: &str) -> String {
-    let normalized = rel_path.replace('\\', "/");
-    let trimmed = normalized.trim().trim_start_matches("./");
-    let dir = Path::new(trimmed).parent().and_then(Path::to_str).unwrap_or("");
-    dir.trim_matches('/').to_string()
+/// 目录级锁的 `target_key`：相对库根的**目录**路径（如 `周杰伦/叶惠美`）。
+///
+/// 归一走 `path_key` 的同一套规则（`mt_scan::normalize_key`：反斜杠→斜杠、
+/// 压连续分隔符、转小写），只多去掉开头的 `./` 与首尾斜杠。
+/// 不另立一套规则：目录锁的 key 与曲目的 `path_key` 是同一类标识（相对库根的路径），
+/// 归一不一致就会让「同一个目录」分裂成两条锁，其中一条永远匹配不到任何曲目
+/// （虚假的安全感：用户以为锁住了，其实没锁住）。
+pub fn dir_key(dir_path: &str) -> String {
+    normalize_rel_path(dir_path)
+}
+
+/// 相对库根路径的归一：与 `path_key` 同规则（见 `dir_key`）。
+fn normalize_rel_path(rel: &str) -> String {
+    let trimmed = rel.trim().replace('\\', "/");
+    let trimmed = trimmed.trim_start_matches("./");
+    mt_scan::normalize_key(trimmed)
+}
+
+/// 曲目的**祖先目录**（归一后）：`a/b/c.flac` → `["a", "a/b"]`。
+///
+/// 目录作用域按**前缀**命中（§20.1 继承链）：锁住 A 目录必须管到 A/B 子目录。
+/// 按路径段对齐（不是字符串前缀），所以「合集/20」不会命中「合集/2020」。
+fn dir_ancestor_keys(rel_path: &str) -> Vec<String> {
+    let norm = normalize_rel_path(rel_path);
+    let parts: Vec<&str> = norm.split('/').filter(|s| !s.is_empty()).collect();
+    if parts.len() < 2 {
+        // 直接躺在库根下的文件：没有祖先目录
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(parts.len() - 1);
+    let mut acc = String::new();
+    for p in &parts[..parts.len() - 1] {
+        if !acc.is_empty() {
+            acc.push('/');
+        }
+        acc.push_str(p);
+        out.push(acc.clone());
+    }
+    out
 }
 
 fn normalize_part(s: &str) -> String {
-    s.trim().split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+    // `split_whitespace` 自己吃首尾空白，不必再 trim（clippy: trim_split_whitespace）
+    s.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
 }
 
 /// 专辑级锁的 `target_key`：album_artist + album 的稳定归一化。
@@ -183,15 +219,19 @@ pub fn field_locks(conn: &Connection, track_id: i64) -> rusqlite::Result<Vec<(i6
 }
 
 /// 字段级锁的完整行（含 kind/effect，Q14 后要按来源与效果判定）。
+///
+/// **过期锁不算**：TTL 到期后锁自动解除（§20.1「TTL 锁到期自动解除」），
+/// 还在库里就等于永远挡着写入。
 pub fn field_lock_rows(conn: &Connection, track_id: i64) -> rusqlite::Result<Vec<LockRow>> {
     let prefix = format!("{track_id}:");
     let mut stmt = conn.prepare(
         "SELECT id, kind, scope, effect, target_key, owner, expires_at FROM lock
          WHERE scope = 'field' AND target_key LIKE ?1
+           AND (expires_at IS NULL OR expires_at > ?2)
          ORDER BY id",
     )?;
     let rows = stmt
-        .query_map(params![format!("{prefix}%")], row_from_db)?
+        .query_map(params![format!("{prefix}%"), now_ms()], row_from_db)?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(rows
         .into_iter()
@@ -235,6 +275,9 @@ pub fn acquire(
 }
 
 /// 三维锁的加锁入口：成功 true，已被占用 false。
+///
+/// 先清一遍过期锁：**过期锁还占着 UNIQUE(kind, effect, scope, target_key) 的名额**，
+/// 不清的话同一条 TTL 锁到期后再也加不上（用户只能等重启）。
 pub fn acquire_with_effect(
     conn: &Connection,
     kind: LockKind,
@@ -244,6 +287,7 @@ pub fn acquire_with_effect(
     owner: &str,
     ttl_ms: Option<i64>,
 ) -> rusqlite::Result<bool> {
+    let _ = purge_expired_if_any(conn);
     let expires = ttl_ms.map(|t| now_ms() + t);
     let n = conn.execute(
         "INSERT OR IGNORE INTO lock (kind, effect, scope, target_key, owner, expires_at)
@@ -269,7 +313,11 @@ pub fn release(conn: &Connection, id: i64, owner: &str) -> rusqlite::Result<bool
     Ok(n > 0)
 }
 
-/// 清理过期锁。
+/// 清理过期锁（TTL 到期）。
+///
+/// `expires_at` 单位是**毫秒**（写入时是 `now_ms() + ttl_ms`）：
+/// 用秒级时钟（`unixepoch()`）去比会永远成立，过期锁就永远解不掉。
+/// 幂等，锁表很小。
 pub fn purge_expired(conn: &Connection) -> rusqlite::Result<usize> {
     conn.execute(
         "DELETE FROM lock WHERE expires_at IS NOT NULL AND expires_at <= ?1",
@@ -277,10 +325,33 @@ pub fn purge_expired(conn: &Connection) -> rusqlite::Result<usize> {
     )
 }
 
+/// 清理过期锁，但只在**真有东西要清**时才开写事务。
+///
+/// 为什么不是直接 DELETE：准入闸门是**每首曲目**都会走的路径（整理归档扫 7 万首），
+/// 无条件 DELETE 会把「读判定」变成「写事务」，还会跟扫描/指纹抢库级写锁。
+/// 先做一次只读的 EXISTS 检查，没有过期锁就直接返回（常态）。
+pub fn purge_expired_if_any(conn: &Connection) -> rusqlite::Result<usize> {
+    let has: i64 = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM lock WHERE expires_at IS NOT NULL AND expires_at <= ?1)",
+        params![now_ms()],
+        |r| r.get(0),
+    )?;
+    if has == 0 {
+        return Ok(0);
+    }
+    purge_expired(conn)
+}
+
 /// 某曲目当前生效的锁（含继承链：库 → 目录 → 专辑 → 曲目 → 字段）。
 ///
 /// `target_key` 的推导只依赖曲目行与 tag 行，不要求调用方知道目录/专辑名，
 /// 这样所有写入路径只要传 track_id + library_id 就会看到同一条继承链。
+///
+/// 两条判定规则：
+/// - **过期锁不算数**：TTL 到期即自动解除（§20.1）。`expires_at` 是毫秒。
+/// - **目录锁按前缀命中**：锁住 `周杰伦` 同样管到 `周杰伦/叶惠美/01 晴天.flac`
+///   （§20.1 继承链）。目录锁在 Rust 侧按归一后的祖先目录比对，
+///   按路径段对齐，「合集/20」不会命中「合集/2020」。
 pub fn effective_locks(
     conn: &Connection,
     track_id: i64,
@@ -294,17 +365,18 @@ pub fn effective_locks(
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
-    let (dir, album) = match chain {
-        Some((rel, aa, al)) => (dir_key(&rel), album_key(aa.as_deref(), al.as_deref())),
+    let (rel_path, album) = match chain {
+        Some((rel, aa, al)) => (rel, album_key(aa.as_deref(), al.as_deref())),
         None => (String::new(), String::new()),
     };
     let mut stmt = conn.prepare(
         "SELECT id, kind, scope, effect, target_key, owner, expires_at FROM lock
-         WHERE (scope='library' AND target_key=?1)
-            OR (scope='dir' AND target_key=?2)
-            OR (scope='album' AND target_key=?3)
-            OR (scope='track' AND target_key=?4)
-            OR (scope='field' AND target_key LIKE ?5)
+         WHERE (expires_at IS NULL OR expires_at > ?1)
+           AND ( (scope='library' AND target_key=?2)
+              OR (scope='dir')
+              OR (scope='album' AND target_key=?3)
+              OR (scope='track' AND target_key=?4)
+              OR (scope='field' AND target_key LIKE ?5) )
          ORDER BY CASE scope
              WHEN 'library' THEN 0 WHEN 'dir' THEN 1 WHEN 'album' THEN 2
              WHEN 'track' THEN 3 WHEN 'field' THEN 4 ELSE 5 END, id",
@@ -312,8 +384,8 @@ pub fn effective_locks(
     let rows = stmt
         .query_map(
             params![
+                now_ms(),
                 library_id.to_string(),
-                dir,
                 album,
                 track_id.to_string(),
                 format!("{track_id}:%")
@@ -321,7 +393,21 @@ pub fn effective_locks(
             row_from_db,
         )?
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(rows)
+    // 目录锁：曲目的相对路径落在锁定目录之下即命中（含多级子目录）。
+    let ancestors = dir_ancestor_keys(&rel_path);
+    Ok(rows
+        .into_iter()
+        .filter(|l| {
+            if l.scope != "dir" {
+                return true;
+            }
+            let Some(key) = l.target_key.as_deref() else {
+                return false;
+            };
+            let key = normalize_rel_path(key);
+            !key.is_empty() && ancestors.iter().any(|a| a == &key)
+        })
+        .collect())
 }
 
 /// 是否被锁（任意一类）。
@@ -365,10 +451,12 @@ pub fn can_release(
         return release(conn, id, owner);
     }
     // 任意父级锁在场就不许解子级锁（沿用「库级锁存在时曲目级解锁拒绝」并推广到继承链）。
+    // 过期锁不在场（TTL 到期即解除），否则一条到期的库锁会永久堵死子级解锁。
     let parent: i64 = conn
         .query_row(
-            "SELECT count(*) FROM lock WHERE scope='library' AND target_key=?1",
-            params![track_library.to_string()],
+            "SELECT count(*) FROM lock WHERE scope='library' AND target_key=?1
+             AND (expires_at IS NULL OR expires_at > ?2)",
+            params![track_library.to_string(), now_ms()],
             |r| r.get(0),
         )
         .unwrap_or(0);
@@ -452,6 +540,15 @@ pub fn library_of(conn: &Connection, track_id: i64) -> Option<i64> {
 }
 
 /// 便捷入口：查继承链并给出第一条拦下的原因（None = 放行）。
+///
+/// 这是**写入准入闸门**（`patches::write_admission`）与整理归档的判定入口，
+/// 所以过期锁的清理放在这里顺手做掉：
+/// - 选这里而不是后台 worker，是因为闸门是**唯一**「锁会不会挡住写入」说了算的地方，
+///   在这里清理能保证「锁挡住写入」与「锁已从库里消失」不会各说各话；
+/// - 清理是幂等的（先只读看一眼，有才删），常态下不产生写事务；
+/// - 不用再加一个后台线程（少一个要管生命周期的常驻任务）。
+///
+/// 清理失败也不影响判定：`effective_locks` 自己会过滤过期锁。
 pub fn blocked_for_track(
     conn: &Connection,
     track_id: i64,
@@ -461,6 +558,9 @@ pub fn blocked_for_track(
     field: Option<&str>,
     overwrite: bool,
 ) -> rusqlite::Result<Option<String>> {
+    if let Err(e) = purge_expired_if_any(conn) {
+        tracing::debug!(error = %e, "locks: 清理过期锁失败（不影响判定）");
+    }
     let locks = effective_locks(conn, track_id, library_id)?;
     Ok(locks
         .iter()
@@ -531,6 +631,12 @@ mod tests {
             row_from_db,
         )
         .unwrap()
+    }
+
+    /// 库里还剩多少条锁（用来验证过期锁有没有被清掉）。
+    fn lock_count(conn: &Connection) -> i64 {
+        conn.query_row("SELECT count(*) FROM lock", [], |r| r.get(0))
+            .unwrap()
     }
 
     #[test]
@@ -708,6 +814,162 @@ mod tests {
             )
             .unwrap()
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// F8：TTL 锁到期自动解除（§20.1）——过期的锁不再进入生效链、不再挡写入。
+    #[test]
+    fn expired_lock_does_not_block_writes() {
+        let (conn, dir) = db("ttl-expired");
+        track(&conn, 7, "周杰伦/叶惠美/01 晴天.flac", "周杰伦", "叶惠美");
+        acquire(
+            &conn,
+            LockKind::SelfProtect,
+            LockScope::Track,
+            Some("1"),
+            "upgrade",
+            Some(-1), // 已经到期
+        )
+        .unwrap();
+        assert!(
+            effective_locks(&conn, 1, 7).unwrap().is_empty(),
+            "过期锁不该进入生效链"
+        );
+        assert!(!is_locked(&conn, 1, 7).unwrap());
+        assert!(
+            blocked_for_track(&conn, 1, 7, false, Op::WriteField, None, false)
+                .unwrap()
+                .is_none(),
+            "过期锁不该挡住写入"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// F8：过期锁要有清理路径——准入闸门（写入判定入口）顺手清掉它。
+    #[test]
+    fn expired_lock_is_purged_at_the_admission_gate() {
+        let (conn, dir) = db("ttl-purge");
+        track(&conn, 7, "a.flac", "", "");
+        acquire(
+            &conn,
+            LockKind::SelfProtect,
+            LockScope::Track,
+            Some("1"),
+            "upgrade",
+            Some(-1),
+        )
+        .unwrap();
+        assert_eq!(lock_count(&conn), 1, "刚加的锁还在库里");
+        assert!(
+            blocked_for_track(&conn, 1, 7, false, Op::WriteField, None, false)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(lock_count(&conn), 0, "过期锁应在闸门处被清掉");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// F8：过期锁还占着 UNIQUE 的名额，不清就再也加不上同一把锁。
+    #[test]
+    fn expired_lock_can_be_reacquired() {
+        let (conn, dir) = db("ttl-reacquire");
+        track(&conn, 7, "a.flac", "", "");
+        acquire(
+            &conn,
+            LockKind::SelfProtect,
+            LockScope::Track,
+            Some("1"),
+            "upgrade",
+            Some(-1),
+        )
+        .unwrap();
+        assert!(
+            acquire(
+                &conn,
+                LockKind::SelfProtect,
+                LockScope::Track,
+                Some("1"),
+                "upgrade2",
+                None
+            )
+            .unwrap(),
+            "过期锁到期后应能被新锁接管"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// F8：字段级锁同样受 TTL 约束。
+    #[test]
+    fn expired_field_lock_is_ignored() {
+        let (conn, dir) = db("ttl-field");
+        track(&conn, 7, "a.flac", "", "");
+        acquire(
+            &conn,
+            LockKind::Business,
+            LockScope::Field,
+            Some(&field_key(1, "title")),
+            "u",
+            Some(-1),
+        )
+        .unwrap();
+        assert!(
+            field_lock_rows(&conn, 1).unwrap().is_empty(),
+            "过期字段锁不该生效"
+        );
+        assert!(field_locks(&conn, 1).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// F9：§20.1 继承链——锁住 A 目录必须管到 A/B 子目录里的曲目。
+    #[test]
+    fn dir_lock_covers_subdirectories() {
+        let (conn, dir) = db("dir-prefix");
+        track(&conn, 7, "周杰伦/叶惠美/01 晴天.flac", "周杰伦", "叶惠美");
+        lock(&conn, "business", "readonly", "dir", "周杰伦");
+        let got = effective_locks(&conn, 1, 7).unwrap();
+        assert_eq!(got.len(), 1, "锁住父目录应命中子目录里的曲目");
+        assert_eq!(got[0].scope, "dir");
+        // 锁到曲目所在目录本身同样命中
+        conn.execute("DELETE FROM lock", []).unwrap();
+        lock(&conn, "business", "readonly", "dir", "周杰伦/叶惠美");
+        assert_eq!(
+            effective_locks(&conn, 1, 7).unwrap().len(),
+            1,
+            "锁到曲目所在目录应命中"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// F9：按**路径段**对齐，不是字符串前缀——「合集/20」不该命中「合集/2020」。
+    #[test]
+    fn dir_lock_matches_by_path_segment() {
+        let (conn, dir) = db("dir-segments");
+        track(&conn, 7, "合集/2020/01.flac", "", "");
+        lock(&conn, "business", "readonly", "dir", "合集/20");
+        assert!(
+            effective_locks(&conn, 1, 7).unwrap().is_empty(),
+            "「合集/20」不该命中「合集/2020」"
+        );
+        conn.execute("DELETE FROM lock", []).unwrap();
+        lock(&conn, "business", "readonly", "dir", "合集/2020");
+        assert_eq!(effective_locks(&conn, 1, 7).unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// F9：目录锁的大小写/分隔符归一与 `path_key` 同规则。
+    #[test]
+    fn dir_lock_matching_uses_path_key_normalization() {
+        let (conn, dir) = db("dir-case");
+        track(&conn, 7, "BEYOND/张三/01.flac", "", "");
+        lock(&conn, "business", "readonly", "dir", "beyond");
+        assert_eq!(
+            effective_locks(&conn, 1, 7).unwrap().len(),
+            1,
+            "大小写不同应命中（与 path_key 同规则）"
+        );
+        assert_eq!(dir_key("A//B\\C/"), "a/b/c");
+        assert_eq!(dir_key("./A/B"), "a/b");
+        assert_eq!(dir_key("周杰伦/叶惠美"), "周杰伦/叶惠美");
         let _ = std::fs::remove_dir_all(dir);
     }
 

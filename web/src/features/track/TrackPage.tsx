@@ -351,7 +351,8 @@ export function TrackPage() {
     if (!live) return;
     setBusy(true);
     try {
-      const r = await fileWriteApi.apply([raw]);
+      const jobId = (await fileWriteApi.apply([raw])).job_id;
+      const r = await fileWriteApi.wait(jobId);
       setMsg(
         r.written > 0
           ? t("已写入文件 {n} 首", { n: r.written }, lang)

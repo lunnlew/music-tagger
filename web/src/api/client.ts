@@ -1068,18 +1068,24 @@ export const fileWriteApi = {
       method: "POST",
       body: JSON.stringify({ track_ids }),
     }),
-  /** 执行：逐首把库值刷进音频文件（写前快照，成功落文件级版本并清待写盘） */
+  /** 执行：把库值刷进音频文件（写前快照，成功落文件级版本并清待写盘）。
+   *  批量写文件是耗时动作（每首 fsync + 快照），走后端后台任务：
+   *  接口只回 job_id，结果由任务中心轮询。 */
   apply: (track_ids: number[]) =>
-    api<{
-      ok: boolean;
-      written: number;
-      noop: number;
-      failed: number;
-      errors: { track_id: number; error: string }[];
-    }>("/api/write-file/apply", {
+    api<{ ok: boolean; job_id: number }>("/api/write-file/apply", {
       method: "POST",
       body: JSON.stringify({ track_ids }),
     }),
+  /** 等后台任务跑完，返回其 payload（written/noop/skipped/failed/errors/skipped_items） */
+  wait: (job_id: number) =>
+    waitJob<{
+      written: number;
+      noop: number;
+      skipped: number;
+      failed: number;
+      errors: { track_id: number; error: string }[];
+      skipped_items: { track_id: number; reason: string }[];
+    }>(job_id),
 };
 
 export const countsApi = {

@@ -205,14 +205,50 @@ pub fn save_version_with_snapshot(
     tags: &TagSet,
     snapshot: Option<&str>,
 ) -> Result<String, RepoError> {
+    let tx = conn.unchecked_transaction()?;
+    let hash = write_version_row(&tx, track_id, commit, tags, snapshot)?;
+    tx.commit()?;
+    Ok(hash)
+}
+
+/// 批量写版本：**同一个 commit 下 N 条 `tag_version`**（docs/02-data.md §21.1
+/// 「一次批量操作 = 一个 commit，含 N 个 tag_version 条目」）。
+///
+/// 为什么单独一个批量入口：逐首 `save_version` 会开 N 个事务（N 次落盘），
+/// 而批量补标签动辄几百首——一个事务里写完，既快又保证「要么全成，要么全不成」。
+pub fn save_versions_with_snapshot(
+    conn: &Connection,
+    items: &[(TrackId, TagSet)],
+    commit: CommitId,
+    snapshot: Option<&str>,
+) -> Result<Vec<String>, RepoError> {
+    if items.is_empty() {
+        return Ok(Vec::new());
+    }
+    let tx = conn.unchecked_transaction()?;
+    let mut hashes = Vec::with_capacity(items.len());
+    for (track_id, tags) in items {
+        hashes.push(write_version_row(&tx, *track_id, commit, tags, snapshot)?);
+    }
+    tx.commit()?;
+    Ok(hashes)
+}
+
+/// 版本行的写入（**不含**事务）：tag 快照 + tag_version + 派生搜索键。
+fn write_version_row(
+    conn: &Connection,
+    track_id: TrackId,
+    commit: CommitId,
+    tags: &TagSet,
+    snapshot: Option<&str>,
+) -> Result<String, RepoError> {
     let json = tags_json(tags)?;
     let hash = stable_hash(&json);
     let extras = serde_json::to_string(&tags.extras)?;
-    let tx = conn.unchecked_transaction()?;
 
-    upsert_tag_row(&tx, track_id.get(), tags, &extras, &hash)?;
+    upsert_tag_row(conn, track_id.get(), tags, &extras, &hash)?;
 
-    tx.execute(
+    conn.execute(
         "INSERT INTO tag_version (track_id, commit_id, tags_hash, tags_json, snapshot)
          VALUES (?1, ?2, ?3, ?4, ?5)",
         params![track_id.get(), commit.get(), hash, json, snapshot],
@@ -220,7 +256,7 @@ pub fn save_version_with_snapshot(
 
     // 派生搜索键（拼音/简体）写到 track；原文仍在 tag/tag_version
     let keys = mt_core::search_keys(tags);
-    tx.execute(
+    conn.execute(
         "UPDATE track SET title_norm=?2, artist_norm=?3, album_norm=?4,
             title_py=?5, artist_py=?6, album_py=?7 WHERE id=?1",
         params![
@@ -234,7 +270,6 @@ pub fn save_version_with_snapshot(
         ],
     )?;
 
-    tx.commit()?;
     Ok(hash)
 }
 
@@ -842,6 +877,44 @@ mod tests {
         assert!(snaps[1].is_none(), "只写库 = 标签级");
         // 标签级之后 current_tags 取的是最新版本
         assert_eq!(current_tags(&conn, t).unwrap().unwrap().title.as_deref(), Some("标签级"));
+        drop(conn);
+        let _ = std::fs::remove_file(p);
+    }
+
+    /// §21.1：一次批量 = 一个 commit，N 条 `tag_version` 挂在它下面。
+    #[test]
+    fn batch_versions_share_one_commit() {
+        let (p, conn) = fixture("batch-versions");
+        let t1 = track(&conn);
+        conn.execute(
+            "INSERT INTO track (library_id, path_key, rel_path) VALUES (1, 'b.flac', 'b.flac')",
+            [],
+        )
+        .unwrap();
+        let t2 = TrackId(conn.last_insert_rowid());
+
+        let c = create_commit(&conn, None, "scan", Some("fill-backfill")).unwrap();
+        let items = vec![(t1, tags("A")), (t2, tags("B"))];
+        let hashes = save_versions_with_snapshot(&conn, &items, c, None).unwrap();
+        assert_eq!(hashes.len(), 2, "每首一条版本");
+
+        let (n, distinct): (i64, i64) = conn
+            .query_row(
+                "SELECT count(*), count(DISTINCT commit_id) FROM tag_version",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(n, 2, "两条版本");
+        assert_eq!(distinct, 1, "两条版本必须挂在同一个 commit 下");
+        let commit_ids: Vec<i64> = conn
+            .prepare("SELECT DISTINCT commit_id FROM tag_version")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(commit_ids, vec![c.get()]);
         drop(conn);
         let _ = std::fs::remove_file(p);
     }

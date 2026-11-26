@@ -25,6 +25,39 @@ pub(crate) struct EmbeddedQuery {
     refresh: Option<u8>,
 }
 
+/// 一批曲目 id → 只挑**真缺封面**的那些（`cover_at IS NULL` 且没有内嵌封面）。
+///
+/// 不做「先把整张 track 表读进内存再逐条过滤」：真实库 7 万首，整表读进来
+/// 既慢又占内存（docs/08-quality.md §12：禁止把全表读进内存再逐条处理），
+/// 再用 `ids.contains(id)` 过滤还是 O(N·M)。这里把 ids 变成 SQL 的
+/// `IN (...)`，让数据库自己过滤，并按 SQLite 的绑定变量上限分批。
+fn select_missing_cover_ids(
+    conn: &rusqlite::Connection,
+    ids: &[i64],
+) -> rusqlite::Result<Vec<i64>> {
+    /// 一批最多绑定多少个 id：SQLite 默认上限 999 个变量，留足余量。
+    const CHUNK: usize = 400;
+    let mut out = Vec::new();
+    for chunk in ids.chunks(CHUNK) {
+        let placeholders = std::iter::repeat_n("?", chunk.len())
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql = format!(
+            "SELECT id FROM track
+             WHERE cover_at IS NULL AND COALESCE(cover_embedded, 0) = 0
+               AND id IN ({placeholders})"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let params: Vec<&dyn rusqlite::ToSql> =
+            chunk.iter().map(|id| id as &dyn rusqlite::ToSql).collect();
+        let rows = stmt.query_map(params.as_slice(), |r| r.get::<_, i64>(0))?;
+        for r in rows {
+            out.push(r?);
+        }
+    }
+    Ok(out)
+}
+
 /// 匹配收尾后的自动补封面（backlog「cover auto-start after match」）。
 ///
 /// 由 scrape 批量接受完成时调用：只补这批曲目里**缺封面**的（`only_missing` 语义
@@ -52,17 +85,7 @@ pub(crate) fn autofill_after_match(data_dir: &std::path::Path, db_path: &std::pa
             return Ok(());
         }
         // 只挑真正缺封面的，别为已有多余封面再查一次网
-        let missing: Vec<i64> = {
-            let mut stmt = conn.prepare(
-                "SELECT id FROM track WHERE cover_at IS NULL AND COALESCE(cover_embedded,0) = 0",
-            ).map_err(|e| e.to_string())?;
-            let all: Vec<i64> = stmt
-                .query_map([], |r| r.get(0))
-                .map_err(|e| e.to_string())?
-                .filter_map(Result::ok)
-                .collect();
-            all.into_iter().filter(|id| ids.contains(id)).collect()
-        };
+        let missing = select_missing_cover_ids(&conn, ids).map_err(|e| e.to_string())?;
         if missing.is_empty() {
             tracing::debug!("本批曲目不缺封面，跳过自动补");
             return Ok(());
@@ -435,5 +458,56 @@ pub(crate) async fn api_embed_cover(
         }
         Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn db() -> rusqlite::Connection {
+        let conn = mt_db::open_migrated(":memory:").unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/m')",
+            [],
+        )
+        .unwrap();
+        conn
+    }
+
+    fn track(conn: &rusqlite::Connection, id: i64, cover_at: Option<i64>, embedded: Option<i64>) {
+        conn.execute(
+            "INSERT INTO track (id, library_id, path_key, rel_path, cover_at, cover_embedded)
+             VALUES (?1, 1, ?1, ?1, ?2, ?3)",
+            params![id, cover_at, embedded],
+        )
+        .unwrap();
+    }
+
+    /// F10：只挑「传入批次里 + 真缺封面」的曲目；全表其它曲目一律不碰。
+    #[test]
+    fn missing_cover_selection_only_returns_requested_and_really_missing() {
+        let conn = db();
+        track(&conn, 1, None, None); // 缺封面 → 要
+        track(&conn, 2, Some(1000), None); // 已有封面 → 不要
+        track(&conn, 3, None, Some(1)); // 有内嵌封面 → 不要
+        track(&conn, 4, None, None); // 缺封面，但不在本批 → 不要
+
+        let got = select_missing_cover_ids(&conn, &[1, 2, 3]).unwrap();
+        assert_eq!(got, vec![1], "只该返回本批里真缺封面的曲目");
+    }
+
+    /// F10：批次大于 SQLite 绑定变量上限时要分批，且不重不漏。
+    #[test]
+    fn missing_cover_selection_handles_large_batches() {
+        let conn = db();
+        for id in 1..=1000i64 {
+            track(&conn, id, None, None);
+        }
+        let ids: Vec<i64> = (1..=1000).collect();
+        let got = select_missing_cover_ids(&conn, &ids).unwrap();
+        let mut sorted = got.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, ids, "分批过滤后要一个不少");
     }
 }

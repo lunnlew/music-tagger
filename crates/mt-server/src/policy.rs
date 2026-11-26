@@ -181,6 +181,24 @@ pub struct PolicyInput {
     pub source_trust: f32,
 }
 
+/// 各级别的置信度门槛（**唯一来源**）。
+///
+/// 分级必须单调：级别越高、门槛越松（L1/L2 都是 0.90，L3 更松是 0.85）。
+///
+/// 以前这里与调用方各写一份映射，两份还正好相反（L2/L3 互换了），
+/// 于是「精度不够」的跳过原因标签在 L2/L3 上是错的。现在只此一份，
+/// `decide` 与调用方都从这里取。
+pub fn confidence_threshold(level: Level) -> f32 {
+    match level {
+        // L0 根本不写（decide 直接 Suggest），门槛给谁看都不生效，
+        // 但给个 1.0 让「永远不够」这件事在日志里也说得通。
+        Level::L0 => 1.0,
+        Level::L1 => 0.90,
+        Level::L2 => 0.90,
+        Level::L3 => 0.85,
+    }
+}
+
 pub fn decide(i: &PolicyInput) -> Action {
     if i.locked {
         return Action::Blocked;
@@ -192,10 +210,7 @@ pub fn decide(i: &PolicyInput) -> Action {
 
     let threshold = match i.level {
         Level::L0 => return Action::Suggest,
-        Level::L1 => 0.90,
-        Level::L2 => 0.90,
-        // L3 门槛更松：级别越高，机器能替人做越多事
-        Level::L3 => 0.85,
+        _ => confidence_threshold(i.level),
     };
     if i.confidence < threshold {
         return Action::Suggest;
@@ -287,8 +302,10 @@ mod tests {
             .iter()
             .map(|i| confidence_band(items[*i].confidence))
             .collect();
-        let files: std::collections::BTreeSet<_> =
-            picked.iter().map(|i| file_kind(&items[*i].file_type)).collect();
+        let files: std::collections::BTreeSet<_> = picked
+            .iter()
+            .map(|i| file_kind(&items[*i].file_type))
+            .collect();
         assert_eq!(sources.len(), 3, "每个数据源至少一条");
         assert_eq!(bands.len(), 3, "每个置信度段至少一条");
         assert_eq!(files.len(), 3, "每种文件类型至少一条");
@@ -321,6 +338,29 @@ mod tests {
         assert_eq!(file_kind("01.flac"), FileKind::Flac);
         assert_eq!(file_kind("MP3"), FileKind::Mp3);
         assert_eq!(file_kind("a.wav"), FileKind::Other);
+    }
+
+    #[test]
+    fn confidence_thresholds_are_monotonic_and_shared() {
+        // 分级必须单调：级别越高门槛越松
+        assert_eq!(confidence_threshold(Level::L1), 0.90);
+        assert_eq!(confidence_threshold(Level::L2), 0.90);
+        assert_eq!(confidence_threshold(Level::L3), 0.85);
+        assert!(confidence_threshold(Level::L3) < confidence_threshold(Level::L2));
+        // decide 与门槛表必须一致（以前两份映射是相反的）
+        for level in [Level::L1, Level::L2, Level::L3] {
+            let t = confidence_threshold(level);
+            assert_eq!(
+                decide(&input(level, t, true)),
+                Action::Write,
+                "{level:?} 刚好到门槛就该写"
+            );
+            assert_eq!(
+                decide(&input(level, t - 0.01, true)),
+                Action::Suggest,
+                "{level:?} 差一点点就不该写"
+            );
+        }
     }
 
     #[test]

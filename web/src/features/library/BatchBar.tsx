@@ -215,7 +215,8 @@ export function BatchBar({
         okText: t("执行"),
       });
       if (!go) return;
-      const r = await fileWriteApi.apply(selected);
+      const jobId = (await fileWriteApi.apply(selected)).job_id;
+      const r = await fileWriteApi.wait(jobId);
       setMsg(
         t("已写入文件 {n} 首", { n: r.written }) +
           (r.failed ? `，${t("写入失败 {n} 首", { n: r.failed })}` : ""),

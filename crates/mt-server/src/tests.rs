@@ -1151,3 +1151,143 @@ fn errors_are_failed_and_empty_is_noop() {
     let n2 = serde_json::json!({ "ok": false, "proposals": [] });
     assert_eq!(proposal_status(&n2), "noop");
 }
+
+/// **F4**：「写入文件」是后台任务——接口只回 job_id，不在请求里同步刷盘。
+///
+/// 以前在 async 处理器里持着全局写锁逐首读写音频文件（每次 fsync + 快照），
+/// 期间所有其它 API 都被阻塞，而且没有进度、没有取消。
+#[tokio::test]
+async fn write_file_apply_returns_job_id() {
+    let d = tmp("write-file-job");
+    let st = state(&d, Auth::new(None, None, true));
+    {
+        let conn = st.db.lock().unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/m')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO track (id, library_id, rel_path, path_key) VALUES (1, 1, 'a.flac', 'a.flac')",
+            [],
+        )
+        .unwrap();
+    }
+    let app = crate::routes::build(st.clone());
+    let res = app
+        .oneshot(
+            HttpRequest::post("/api/write-file/apply")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(r#"{"track_ids":[1]}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = body_json(res).await;
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let job_id = v["job_id"].as_i64().expect("接口应回 job_id");
+    assert!(job_id > 0, "job_id 要有效：{body}");
+
+    let conn = st.db.lock().unwrap();
+    let kind: String = conn
+        .query_row("SELECT kind FROM job WHERE id=?1", params![job_id], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(kind, "write-file", "任务类型要是 write-file");
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// **F5**：处置状态过滤要用**实际存在**的状态。
+///
+/// 以前写的是 `('pending','applied')`，而 `applied` 在新语义下不可达；
+/// 「已接受」才是新语义下的处置状态（ADR-0001）。
+#[tokio::test]
+async fn library_counts_use_reachable_proposal_statuses() {
+    let d = tmp("counts-status");
+    // 用一个冷门的库 id：counts 有 3 秒缓存，别撞上别的用例
+    let lib = 909_909i64;
+    let st = state(&d, Auth::new(None, None, true));
+    {
+        let conn = st.db.lock().unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (?1, 'L', '/m')",
+            params![lib],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO track (id, library_id, rel_path, path_key) VALUES (1, ?1, 'a.flac', 'a.flac')",
+            params![lib],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tag (track_id, title, artist) VALUES (1, 'T', 'A')",
+            [],
+        )
+        .unwrap();
+        // 已接受：值已写进库（ADR-0001），这首不再属于「从未匹配」
+        conn.execute(
+            "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+             VALUES (1, 'accepted', 0.9, '{}', 0)",
+            [],
+        )
+        .unwrap();
+    }
+    let app = crate::routes::build(st);
+    let res = app
+        .oneshot(
+            HttpRequest::get(format!("/api/libraries/{lib}/counts"))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = body_json(res).await;
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["no_match"], 0, "已接受的曲目不该再算「从未匹配」：{body}");
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// **F7**：曲目详情读 tag 行时用 `mt_db::repo::current_tags_from_tag_row`（SQL 只有一份），
+/// M19 的扩展列（厂牌/ISRC…）不能丢。
+#[tokio::test]
+async fn track_detail_includes_extension_columns_from_tag_row() {
+    let d = tmp("track-detail-tags");
+    let st = state(&d, Auth::new(None, None, true));
+    {
+        let conn = st.db.lock().unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/m')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO track (id, library_id, rel_path, path_key) VALUES (1, 1, 'a.flac', 'a.flac')",
+            [],
+        )
+        .unwrap();
+        // 只有 tag 行、没有版本行 → 详情走 tag 行兜底
+        conn.execute(
+            "INSERT INTO tag (track_id, title, artist, label, isrc) VALUES (1, 'T', 'A', 'Sony', 'JPX123')",
+            [],
+        )
+        .unwrap();
+    }
+    let app = crate::routes::build(st);
+    let res = app
+        .oneshot(
+            HttpRequest::get("/api/tracks/1")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = body_json(res).await;
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["tags"]["label"], "Sony", "扩展列不能丢：{body}");
+    assert_eq!(v["tags"]["isrc"], "JPX123", "扩展列不能丢：{body}");
+    let _ = std::fs::remove_dir_all(d);
+}

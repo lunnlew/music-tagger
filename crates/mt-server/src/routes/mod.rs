@@ -92,6 +92,7 @@ pub(crate) fn build(state: AppState) -> Router {
         .route("/api/scrape/batch", post(api_scrape_batch))
         .route("/api/scrape/state", get(api_scrape_state))
         .route("/api/scrape/proposals", get(api_scrape_proposals))
+        .route("/api/scrape/resolved", get(api_scrape_resolved))
         .route("/api/scrape/dismiss", post(api_scrape_dismiss))
         .route("/api/scrape/apply-all", post(api_scrape_apply_all))
         .route("/api/scrape/recheck", post(api_scrape_recheck))

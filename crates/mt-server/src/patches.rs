@@ -10,7 +10,9 @@
 //!   **文件级**历史版本（snapshot 非空）+ 清待写盘位。
 //!
 //! 铁律：
-//! - 两条路径都必须过 `write_admission` 写入闸门（锁 / 分级 / 置信度，Q19）；
+//! - 两条路径都要过写入闸门，但口径不同：「接受建议」走 `write_admission`
+//!   （锁 / 分级 / 置信度，Q19）；「写入文件」是**批量刷盘**，按 Q14/ADR-0002 的
+//!   批量口径走 `write_file_locks`（业务锁生效，被锁的曲目/字段跳过并回报原因）；
 //! - 每次写盘成功必落一条 tag_version（I6）；回退也产生新版本（I8）；
 //! - request_id 幂等重放返回同一结果；
 //! - 写文件时文件不存在返回 404 语义，不创建空文件。
@@ -47,6 +49,44 @@ pub fn parse_field(name: &str) -> Option<Field> {
     // 映射只有一份：mt-core 的 Field::from_key。
     // 之前这里手写了一遍，与别处迟早对不上。
     Field::from_key(name)
+}
+
+/// `scrape_proposal` 的处置状态（**实际存在的**取值集合）。
+///
+/// 以前各处的过滤写的是 `'applied'`——那个状态在新语义下**不可达**
+/// （「写入文件」那条路径还没把它标出来），过滤条件因此静默失准。
+/// 各状态的含义：
+/// - `pending`：有建议，等用户复核；
+/// - `applying`：自动流程/批量接受正在处理；
+/// - `accepted`：已接受（值已写进库，等「写入文件」落盘；ADR-0001）；
+/// - `dismissed`：已忽略（用户驳回）；
+/// - `noop`：刮过但没有可写差异；
+/// - `failed`：刮削失败（还会重试，不算已处理）。
+pub const PROPOSAL_STATUSES: &[&str] = &[
+    "pending",
+    "applying",
+    "accepted",
+    "dismissed",
+    "noop",
+    "failed",
+];
+
+/// 「已处理」的状态子集：有建议或已写入的都算处理过。
+///
+/// `failed` 不算——它还要重试，曲目仍属于「没匹配上」。
+pub const PROPOSAL_STATUS_HANDLED: &[&str] =
+    &["pending", "applying", "accepted", "dismissed", "noop"];
+
+/// 把状态集合拼成 SQL 的 `IN (...)` 字面量。
+///
+/// 状态全是上面的常量，拼出来没有注入风险；这样各处的过滤条件
+/// 只能有一份来源，不会再出现「某处还写着不可达的 applied」。
+pub fn proposal_status_in(statuses: &[&str]) -> String {
+    statuses
+        .iter()
+        .map(|s| format!("'{s}'"))
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 fn source_of(s: &ConfirmSourceDto) -> (mt_core::ConfirmSource, &'static str) {
@@ -186,7 +226,14 @@ pub fn write_admission(
     confidence: Option<f32>,
     effective_level: crate::policy::Level,
 ) -> Admission {
-    write_admission_for(conn, track_id, source, confidence, effective_level, WriteCheck::default())
+    write_admission_for(
+        conn,
+        track_id,
+        source,
+        confidence,
+        effective_level,
+        WriteCheck::default(),
+    )
 }
 
 /// 带动作上下文的准入判定；两条写入路径与整理归档都走这里。
@@ -387,12 +434,9 @@ fn filter_by_policy_with_circuit(
             crate::policy::Action::Suggest | crate::policy::Action::Blocked => {
                 // 理由要说准：「精度不够」和「L1 只许补空」是两回事，
                 // 混成一句话会让人以为调高置信度就能解决。
-                let threshold = match level {
-                    crate::policy::Level::L0 => 1.0,
-                    crate::policy::Level::L1 => 0.90,
-                    crate::policy::Level::L2 => 0.85,
-                    crate::policy::Level::L3 => 0.95,
-                };
+                // 门槛取自 policy 的**唯一一份**映射（以前这里自己抄了一份，
+                // 而且与 policy::decide 的 L2/L3 正好相反，跳过原因因此是错的）。
+                let threshold = crate::policy::confidence_threshold(level);
                 let reason = if conf < threshold {
                     "low_confidence".to_string()
                 } else if !empty && level == crate::policy::Level::L1 {
@@ -604,21 +648,18 @@ fn gate_and_filter(
     // —— 字段级锁（SPEC-field-lock / Q14）——
     // 业务锁只挡自动来源；engine/selfprotect 对手动也生效。
     // 基线用 tag 表行（DB 真值）：版本链可能落后于 tag 行。
-    let current: mt_core::TagSet = mt_db::repo::current_tags_from_tag_row(
-        conn,
-        mt_core::TrackId(track_id),
-    )
-    .ok()
-    .flatten()
-    .unwrap_or_default();
+    let current: mt_core::TagSet =
+        mt_db::repo::current_tags_from_tag_row(conn, mt_core::TrackId(track_id))
+            .ok()
+            .flatten()
+            .unwrap_or_default();
     let manual = matches!(req.source, mt_api::ConfirmSourceDto::User);
     let field_locks = crate::locks::field_lock_rows(conn, track_id).unwrap_or_default();
-    let (unlocked, locked_changes): (Vec<FieldChange>, Vec<FieldChange>) = patch
-        .changes
-        .into_iter()
-        .partition(|ch| {
+    let (unlocked, locked_changes): (Vec<FieldChange>, Vec<FieldChange>) =
+        patch.changes.into_iter().partition(|ch| {
             let field = ch.field.key();
-            let overwrite = from_is_nonempty(ch.from.as_deref()) || !field_is_empty(&ch.field, &current);
+            let overwrite =
+                from_is_nonempty(ch.from.as_deref()) || !field_is_empty(&ch.field, &current);
             !field_locks.iter().any(|l| {
                 crate::locks::blocking_reason(
                     l,
@@ -687,6 +728,9 @@ fn gate_and_filter(
 /// 3. 把该曲目标记为**待写盘**（`tag.pending_write = 1`——库值领先于文件）；
 /// 4. 记 `commit`（actor 按来源）。
 ///
+/// ①②③④ 在**同一个事务**里完成（I6）：中途崩溃不能留下「tag 行已改、
+/// 但没有 tag_version」的库值——那既不可回退也不可对账。
+///
 /// 要落到文件须经 `write_tags_to_file`（独立、显式的后续动作）。
 pub fn accept_proposal(
     conn: &Connection,
@@ -705,7 +749,9 @@ pub fn accept_proposal(
     let track_id = req.track_id as i64;
     // 曲目必须存在：只写库同样不许给不存在的曲目凭空建行
     let exists: Option<i64> = conn
-        .query_row("SELECT id FROM track WHERE id=?1", params![track_id], |r| r.get(0))
+        .query_row("SELECT id FROM track WHERE id=?1", params![track_id], |r| {
+            r.get(0)
+        })
         .ok();
     if exists.is_none() {
         return Err(PatchError::TrackNotFound);
@@ -736,8 +782,9 @@ pub fn accept_proposal(
     let (_, actor) = source_of(&req.source);
 
     // —— 只写库（ADR-0001）：把补丁应用到 DB 真值上 ——
-    let base: mt_core::TagSet = mt_db::repo::current_tags_from_tag_row(conn, mt_core::TrackId(track_id))?
-        .unwrap_or_default();
+    let base: mt_core::TagSet =
+        mt_db::repo::current_tags_from_tag_row(conn, mt_core::TrackId(track_id))?
+            .unwrap_or_default();
     let after = mt_core::apply(&base, &patch).map_err(|e| match e {
         mt_core::ApplyError::BadNumber(f, v) => PatchError::BadValue(f, v),
     })?;
@@ -754,14 +801,51 @@ pub fn accept_proposal(
         )
         .ok();
     let reason = origin.unwrap_or("api-patch");
-    let commit: CommitId = mt_db::create_commit(conn, library_id, actor, Some(reason))?;
 
-    // ① 同步 tag 表（列表/详情立刻能读到新值）
-    crate::scanim::upsert_tag(conn, track_id, &after)?;
-    // ② 标签级历史版本：snapshot = NULL（零成本可撤销，I6）
-    mt_db::save_version_with_snapshot(conn, TrackId(track_id), commit, &after, None)?;
-    // ③ 待写盘：库值领先于文件（ADR-0001）
-    mt_db::repo::set_pending_write(conn, TrackId(track_id), true)?;
+    // —— 落库：**一个事务**（I6）——
+    // tag 行、tag_version、待写盘位必须同生共死：
+    // 中途崩溃留下「tag 行已改但没有版本」的库值，既不可回退也不可对账。
+    //
+    // 为什么不用 mt_db::save_version_with_snapshot：它自带事务（`BEGIN DEFERRED`），
+    // 嵌在事务里会报「cannot start a transaction within a transaction」。
+    // 同一事务的要求是 I6 定死的，所以这里把三步写在同一个事务里。
+    let version_id: i64 = {
+        let tx = conn.unchecked_transaction()?;
+        // commit_log 与版本行同事务：审计断链比库值断链更难查
+        let commit: CommitId = mt_db::create_commit(&tx, library_id, actor, Some(reason))?;
+        let json = mt_db::tags_json(&after)?;
+        let hash = mt_db::stable_hash(&json);
+        let extras = serde_json::to_string(&after.extras).unwrap_or_else(|_| "{}".into());
+        // ① tag 表（列表/详情立刻能读到新值）
+        mt_db::repo::upsert_tag_row(&tx, track_id, &after, &extras, &hash)?;
+        // ② 标签级历史版本：snapshot = NULL（零成本可撤销，I6）
+        tx.execute(
+            "INSERT INTO tag_version (track_id, commit_id, tags_hash, tags_json, snapshot)
+             VALUES (?1, ?2, ?3, ?4, NULL)",
+            params![track_id, commit.get(), hash, json],
+        )?;
+        let version_id = tx.last_insert_rowid();
+        // ③ 派生搜索键 + track.tags_hash（列表/搜索立刻能读到新值）
+        let keys = mt_core::search_keys(&after);
+        tx.execute(
+            "UPDATE track SET title_norm=?2, artist_norm=?3, album_norm=?4,
+                title_py=?5, artist_py=?6, album_py=?7, tags_hash=?8 WHERE id=?1",
+            params![
+                track_id,
+                keys.title_norm,
+                keys.artist_norm,
+                keys.album_norm,
+                keys.title_py,
+                keys.artist_py,
+                keys.album_py,
+                hash
+            ],
+        )?;
+        // ④ 待写盘：库值领先于文件（ADR-0001）
+        mt_db::repo::set_pending_write(&tx, TrackId(track_id), true)?;
+        tx.commit()?;
+        version_id
+    };
 
     // 字段级来源：人工确认的字段置信度记 1.0，策略/导入分别标注。
     let (src_label, conf) = match &req.source {
@@ -770,21 +854,11 @@ pub fn accept_proposal(
         mt_api::ConfirmSourceDto::Import => ("import".to_string(), 0.8),
     };
     for ch in &req.changes {
-        let _ = mt_db::repo::record_field_source(
-            conn,
-            track_id,
-            &ch.field,
-            &src_label,
-            conf,
-        );
+        let _ = mt_db::repo::record_field_source(conn, track_id, &ch.field, &src_label, conf);
     }
 
-    let version_id: i64 = conn.query_row(
-        "SELECT id FROM tag_version WHERE track_id=?1 ORDER BY id DESC LIMIT 1",
-        params![track_id],
-        |r| r.get(0),
-    )?;
     // 决策审计：只写库的接受同样要能回答「当时凭什么这么写」。
+    // 版本 id 已在上面的事务里拿到（不必再「取最后一条」——那会取错行）。
     let decision = decision_json(
         conn,
         req,
@@ -802,7 +876,11 @@ pub fn accept_proposal(
     // Q24：自动流程的接受进分层抽检池（源 × 置信度段 × 文件类型）。
     if matches!(req.source, mt_api::ConfirmSourceDto::Policy { .. }) {
         let rel: String = conn
-            .query_row("SELECT rel_path FROM track WHERE id=?1", params![track_id], |r| r.get(0))
+            .query_row(
+                "SELECT rel_path FROM track WHERE id=?1",
+                params![track_id],
+                |r| r.get(0),
+            )
             .unwrap_or_default();
         let ext = std::path::Path::new(&rel)
             .extension()
@@ -854,6 +932,299 @@ pub fn accept_proposal(
     Ok(dto)
 }
 
+/// 目标标签集：DB 的标签，但 DB 为空的字段用**文件里的值**补上。
+///
+/// 为什么不能直接 `diff(文件, DB)`：`diff` 对「文件有值、DB 无值」的字段产出
+/// `to: None` 的变更——写进文件就是把该标签**清空**。而 DB 的 `tag` 行可能是稀疏的
+/// （`set_pending_write` 在没有 tag 行时会先建一行空的），所以这不是理论风险。
+///
+/// 规则（红线）：写入文件只写「DB 里有值」的字段；DB 里没有的字段**保持文件原值**。
+/// 显式清空某个字段请走单曲页的字段编辑（只写库），不要靠「DB 空 = 文件也空」实现。
+fn merge_target(file: &mt_core::TagSet, db: &mt_core::TagSet) -> mt_core::TagSet {
+    let mut target = db.clone();
+    macro_rules! keep_file {
+        ($f:ident) => {
+            if target.$f.is_none() {
+                target.$f = file.$f.clone();
+            }
+        };
+    }
+    keep_file!(title);
+    keep_file!(artist);
+    keep_file!(album_artist);
+    keep_file!(album);
+    keep_file!(track_no);
+    keep_file!(disc_no);
+    keep_file!(year);
+    keep_file!(genre);
+    keep_file!(composer);
+    keep_file!(lyricist);
+    keep_file!(comment);
+    keep_file!(lyrics);
+    // extras 按并集比较：DB 没有的键同样要保留文件原值，
+    // 否则「文件里有、DB 里没有」的扩展项也会被当成清除。
+    for (k, v) in &file.extras {
+        target.extras.entry(k.clone()).or_insert_with(|| v.clone());
+    }
+    target
+}
+
+/// 取某个字段的当前值（统一成字符串，与 `FieldChange` 的 from/to 一致）。
+fn field_value(tags: &mt_core::TagSet, field: &mt_core::Field) -> Option<String> {
+    match field {
+        mt_core::Field::Title => tags.title.clone(),
+        mt_core::Field::Artist => tags.artist.clone(),
+        mt_core::Field::AlbumArtist => tags.album_artist.clone(),
+        mt_core::Field::Album => tags.album.clone(),
+        mt_core::Field::TrackNo => tags.track_no.map(|v| v.to_string()),
+        mt_core::Field::DiscNo => tags.disc_no.map(|v| v.to_string()),
+        mt_core::Field::Year => tags.year.map(|v| v.to_string()),
+        mt_core::Field::Genre => tags.genre.clone(),
+        mt_core::Field::Composer => tags.composer.clone(),
+        mt_core::Field::Lyricist => tags.lyricist.clone(),
+        mt_core::Field::Comment => tags.comment.clone(),
+        mt_core::Field::Lyrics => tags.lyrics.clone(),
+        mt_core::Field::Extra(k) => tags.extras.get(k).cloned(),
+    }
+}
+
+/// 把某个字段设成给定值（`None` = 清空）。
+fn set_field_value(tags: &mut mt_core::TagSet, field: &mt_core::Field, value: Option<String>) {
+    match field {
+        mt_core::Field::Title => tags.title = value,
+        mt_core::Field::Artist => tags.artist = value,
+        mt_core::Field::AlbumArtist => tags.album_artist = value,
+        mt_core::Field::Album => tags.album = value,
+        mt_core::Field::TrackNo => tags.track_no = value.and_then(|v| v.parse().ok()),
+        mt_core::Field::DiscNo => tags.disc_no = value.and_then(|v| v.parse().ok()),
+        mt_core::Field::Year => tags.year = value.and_then(|v| v.parse().ok()),
+        mt_core::Field::Genre => tags.genre = value,
+        mt_core::Field::Composer => tags.composer = value,
+        mt_core::Field::Lyricist => tags.lyricist = value,
+        mt_core::Field::Comment => tags.comment = value,
+        mt_core::Field::Lyrics => tags.lyrics = value,
+        mt_core::Field::Extra(k) => match value {
+            Some(v) => {
+                tags.extras.insert(k.clone(), v);
+            }
+            None => {
+                tags.extras.remove(k);
+            }
+        },
+    }
+}
+
+/// 写后回写数据库时的合并：写过的字段取**文件里的真值**，
+/// 没写成的字段（被锁跳过）保留**库里的值**。
+///
+/// 不这样合并的后果：被锁跳过的字段会被文件旧值悄悄抹掉——
+/// 用户加锁正是为了保住那个值，锁却变成了「让机器覆盖它」的手段。
+fn merge_after_write(
+    db: &mt_core::TagSet,
+    after: &mt_core::TagSet,
+    written: &[FieldChange],
+) -> mt_core::TagSet {
+    let mut merged = db.clone();
+    for ch in written {
+        let value = field_value(after, &ch.field);
+        set_field_value(&mut merged, &ch.field, value);
+    }
+    merged
+}
+
+/// 锁判定结果：整首被拦下 + 逐字段被拦下。
+#[derive(Debug, Clone, Default)]
+pub struct WriteLocks {
+    /// 整首被拦下（库/目录/专辑/曲目级的只读锁）：曲目跳过，回报 `locked:<scope>`
+    pub track_block: Option<String>,
+    /// 逐字段被拦下（字段名 + 原因）
+    pub field_blocks: Vec<(String, String)>,
+}
+
+/// 记一条字段级拦截（同字段只记一次）。
+fn push_field_block(out: &mut WriteLocks, field: &str, reason: &str) {
+    if !out.field_blocks.iter().any(|(f, _)| f == field) {
+        out.field_blocks
+            .push((field.to_string(), reason.to_string()));
+    }
+}
+
+/// 「写入文件」的锁判定（**批量口径**：业务锁生效）。
+///
+/// Q14/ADR-0002 的分界线是**动作的形状**，不是谁点的：
+/// - 手动改**单个字段**（单曲页改一个字段）→ 业务锁放行；
+/// - 批量/机器驱动的写入（写入文件批量刷盘、批量接受、整理归档、自动流程）
+///   → 业务锁生效，曲目/字段被跳过并给出原因。
+///
+/// 「写入文件」是批量刷盘，所以按 `manual = false` 判定：engine/selfprotect 拦一切，
+/// business 也拦（用户加锁正是为了「别让机器改我的文件」）。
+///
+/// 作用域五档（库/目录/专辑/曲目/字段）都在继承链上生效：
+/// - `readonly`：整首跳过（字段级则只跳该字段）；
+/// - `nooverwrite`：只拦「覆盖非空值」的字段（文件里本来就有值）；
+/// - `nomove`/`nosidecar`：与字段写入无关，不管。
+pub fn write_file_locks(conn: &Connection, track_id: i64, changes: &[FieldChange]) -> WriteLocks {
+    let mut out = WriteLocks::default();
+    let Some(library_id) = crate::locks::library_of(conn, track_id) else {
+        return out;
+    };
+    let rows = crate::locks::effective_locks(conn, track_id, library_id).unwrap_or_default();
+    // 被锁住的字段名（字段级锁）：只管这几个字段，其余字段照写
+    let locked_fields: Vec<String> = crate::locks::field_locks(conn, track_id)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(_, f)| f)
+        .collect();
+    for l in &rows {
+        let Some(scope) = crate::locks::LockScope::parse(&l.scope) else {
+            continue;
+        };
+        let effect =
+            crate::locks::Effect::parse(&l.effect).unwrap_or(crate::locks::Effect::Readonly);
+        match scope {
+            crate::locks::LockScope::Field => {
+                // 字段级锁：只管这一个字段（blocking_reason 内部会比对字段名）
+                for ch in changes {
+                    let key = ch.field.key();
+                    if !locked_fields.iter().any(|f| f == &key) {
+                        continue;
+                    }
+                    let overwrite = from_is_nonempty(ch.from.as_deref());
+                    if crate::locks::blocking_reason(
+                        l,
+                        false,
+                        crate::locks::Op::WriteField,
+                        Some(key.as_str()),
+                        overwrite,
+                    )
+                    .is_some()
+                    {
+                        push_field_block(&mut out, &key, "locked:field");
+                    }
+                }
+            }
+            _ => {
+                // 整首级锁（库/目录/专辑/曲目）
+                if effect == crate::locks::Effect::Readonly {
+                    if crate::locks::blocking_reason(
+                        l,
+                        false,
+                        crate::locks::Op::WriteField,
+                        None,
+                        false,
+                    )
+                    .is_some()
+                    {
+                        out.track_block = Some(format!("locked:{}", scope.as_str()));
+                        break;
+                    }
+                } else if effect == crate::locks::Effect::NoOverwrite {
+                    // 禁覆盖：只拦「覆盖非空值」的字段（文件里本来就有值）
+                    for ch in changes {
+                        let key = ch.field.key();
+                        if !from_is_nonempty(ch.from.as_deref()) {
+                            continue;
+                        }
+                        if crate::locks::blocking_reason(
+                            l,
+                            false,
+                            crate::locks::Op::WriteField,
+                            Some(key.as_str()),
+                            true,
+                        )
+                        .is_some()
+                        {
+                            push_field_block(&mut out, &key, &format!("locked:{}", scope.as_str()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 「写入文件」的写入计划：目标标签集 + 待写字段 + 锁判定。
+///
+/// 预演与执行**共用这一份计算**（docs/08-quality.md §13）：
+/// 预演说「要写」的地方，执行就真会写；预演说「锁住跳过」的地方，执行就跳过。
+#[derive(Debug, Clone, Default)]
+pub struct WritePlan {
+    /// 文件路径（解析出来的实际文件）
+    pub path: PathBuf,
+    /// 数据库标签（`tag` 行真值）
+    pub db: mt_core::TagSet,
+    /// 全部字段变更（文件当前值 → 目标值，含被锁的）
+    pub changes: Vec<FieldChange>,
+    /// 可写的字段变更
+    pub writable: Vec<FieldChange>,
+    /// 被锁跳过的字段（字段名 + 原因）
+    pub locked: Vec<(String, String)>,
+    /// 整首被拦下的原因（库/目录/专辑/曲目级的只读锁）
+    pub track_block: Option<String>,
+}
+
+/// 写入计划算不出来时的原因（预演与执行共用同一套语义）。
+#[derive(Debug, thiserror::Error)]
+pub enum PlanError {
+    #[error("曲目不存在")]
+    TrackNotFound,
+    #[error("文件不存在或库根未注册")]
+    FileMissing,
+    #[error("读取标签失败: {0}")]
+    Read(String),
+    #[error("数据库: {0}")]
+    Db(#[from] mt_db::RepoError),
+}
+
+/// 算「写入文件」的计划：读文件 → 读库 → 目标标签集 → 锁判定。
+///
+/// 不写任何东西（纯读），所以预演可以放心地同步调用。
+pub fn plan_write_file(
+    conn: &Connection,
+    track_id: i64,
+    music_dir: Option<&Path>,
+) -> Result<WritePlan, PlanError> {
+    let path = resolve_path(conn, track_id, music_dir).ok_or(PlanError::TrackNotFound)?;
+    if !path.exists() {
+        return Err(PlanError::FileMissing);
+    }
+    // 无标签的文件（ReadError::NoTag）按「当前无标签」处理：
+    // 把库值整个刷进去正是这种文件最需要的事；解析失败等其它错误照常报错。
+    let file_tags: mt_core::TagSet = match mt_tagger::read::read_file(&path) {
+        Ok(r) => r.tags,
+        Err(mt_tagger::read::ReadError::NoTag) => mt_core::TagSet::default(),
+        Err(e) => return Err(PlanError::Read(e.to_string())),
+    };
+    let db_tags: mt_core::TagSet =
+        mt_db::repo::current_tags_from_tag_row(conn, TrackId(track_id))?.unwrap_or_default();
+    // 目标标签集：只写「DB 里有值」的字段，DB 没值的字段保持文件原值（F1）
+    let target = merge_target(&file_tags, &db_tags);
+    let all = mt_core::diff(&file_tags, &target).changes;
+    // 锁判定：批量口径，业务锁生效（F2）
+    let locks = write_file_locks(conn, track_id, &all);
+    let mut plan = WritePlan {
+        path,
+        db: db_tags,
+        changes: all,
+        writable: Vec::new(),
+        locked: Vec::new(),
+        track_block: locks.track_block,
+    };
+    if plan.track_block.is_some() {
+        // 整首被锁：没有可写字段（原因由 track_block 带出去）
+        return Ok(plan);
+    }
+    for ch in plan.changes.clone() {
+        let key = ch.field.key();
+        match locks.field_blocks.iter().find(|(f, _)| *f == key) {
+            Some((_, reason)) => plan.locked.push((key, reason.clone())),
+            None => plan.writable.push(ch),
+        }
+    }
+    Ok(plan)
+}
+
 /// **写入文件**（GLOSSARY）：把数据库的标签真值刷进音频文件。
 ///
 /// 独立、显式的动作（ADR-0001）：复用 mt-tagger 的原子替换 + 写前快照
@@ -864,6 +1235,12 @@ pub fn accept_proposal(
 ///
 /// 库与文件已经一致时是 noop（顺手清掉残留的待写盘标记）。
 /// `origin` 记进 commit reason（如 `write-file` / `batch`），便于审计区分。
+///
+/// 两条铁律：
+/// - **只写「DB 里有值」的字段**（红线，详见 `merge_target`）：DB 里没有的字段
+///   保持文件原值，绝不生成 `to: None` 的变更；
+/// - **锁按批量口径判定**（Q14/ADR-0002）：业务锁对批量刷盘生效，
+///   被锁的曲目/字段跳过并回报原因（`locked:track` / `locked:field` …）。
 pub fn write_tags_to_file(
     conn: &Connection,
     data_dir: &Path,
@@ -876,84 +1253,74 @@ pub fn write_tags_to_file(
         return Ok(cached);
     }
 
-    let path = resolve_path(conn, track_id, music_dir).ok_or(PatchError::TrackNotFound)?;
-    if !path.exists() {
-        return Err(PatchError::FileMissing);
-    }
+    // —— 写入计划（预演与执行**同一份计算**）——
+    // 目标标签集（F1）、待写字段、锁判定（F2）都在这里算好，
+    // 预演接口用的是同一个函数，所以「预演说要写」执行就真会写。
+    let plan = plan_write_file(conn, track_id, music_dir).map_err(|e| match e {
+        PlanError::TrackNotFound => PatchError::TrackNotFound,
+        PlanError::FileMissing => PatchError::FileMissing,
+        PlanError::Read(m) => PatchError::Tagger(m),
+        PlanError::Db(e) => PatchError::Repo(e),
+    })?;
 
-    // —— 写入准入闸门 ——
-    // 写文件是用户显式动作（把已接受的库值刷出去）：按 SPEC-write-guard，
-    // 用户操作放行闸门；字段锁在下面单独生效（定稿字段任何来源都不许改）。
-    // 这里仍然走一遍 write_admission：保证闸门在**这条**路径上也被调用，
-    // 不会因为新路径绕过闸门（ADR-0001 验收要求）。
-    let source = ConfirmSourceDto::User;
-    let effective_level = effective_automation_level(conn, &source, track_id);
-    match write_admission(conn, track_id, &source, None, effective_level) {
-        Admission::Allow => {}
-        Admission::Blocked(reason) => {
-            tracing::info!(track_id, reason = %reason, "write-file: 被准入闸门拦下");
-            log_skip(conn, track_id, &reason, &[]);
-            return Ok(skipped_dto(track_id as i32, Vec::new()));
-        }
-    }
-
-    // —— 组补丁：diff(文件当前值 → 库真值)，字段锁单独过滤 ——
-    // 无标签的文件（ReadError::NoTag）按「当前无标签」处理：
-    // 把库值整个刷进去正是这种文件最需要的事；解析失败等其它错误照常报错。
-    let file_tags: mt_core::TagSet = match mt_tagger::read::read_file(&path) {
-        Ok(r) => r.tags,
-        Err(mt_tagger::read::ReadError::NoTag) => mt_core::TagSet::default(),
-        Err(e) => return Err(PatchError::Tagger(e.to_string())),
-    };
-    let db_tags: mt_core::TagSet =
-        mt_db::repo::current_tags_from_tag_row(conn, TrackId(track_id))?.unwrap_or_default();
-    let all = mt_core::diff(&file_tags, &db_tags);
-    let field_locks = crate::locks::field_lock_rows(conn, track_id).unwrap_or_default();
-    let (unlocked, locked_changes): (Vec<FieldChange>, Vec<FieldChange>) = all
-        .changes
-        .into_iter()
-        .partition(|ch| {
-            let field = ch.field.key();
-            let overwrite = from_is_nonempty(ch.from.as_deref());
-            !field_locks.iter().any(|l| {
-                crate::locks::blocking_reason(
-                    l,
-                    true, // 写入文件是手动动作；业务锁按 Q14 放行
-                    crate::locks::Op::WriteField,
-                    Some(field.as_str()),
-                    overwrite,
-                )
-                .is_some()
-            })
-        });
-    if !locked_changes.is_empty() {
-        tracing::info!(track_id, fields = locked_changes.len(), "write-file: 字段级锁命中，跳过这些字段");
-        log_skip(
-            conn,
-            track_id,
-            "locked:field",
-            &locked_changes.iter().map(|ch| ch.field.key()).collect::<Vec<_>>(),
-        );
-    }
-    if unlocked.is_empty() {
-        // 库与文件一致（或差异全被字段锁挡住）：没有要写的字段；
-        // 库与文件一致时顺手清掉残留的待写盘标记。
-        if locked_changes.is_empty() {
-            let _ = mt_db::repo::set_pending_write(conn, TrackId(track_id), false);
-        }
-        let skipped: Vec<mt_api::SkippedFieldDto> = locked_changes
-            .into_iter()
+    // —— 锁（批量口径）：整首被锁 → 整首跳过，回报原因 ——
+    if let Some(reason) = &plan.track_block {
+        tracing::info!(track_id, reason = %reason, "write-file: 被锁跳过");
+        log_skip(conn, track_id, reason, &[]);
+        let skipped: Vec<mt_api::SkippedFieldDto> = plan
+            .changes
+            .iter()
             .map(|ch| mt_api::SkippedFieldDto {
                 field: ch.field.key(),
-                reason: "locked:field".to_string(),
+                reason: reason.clone(),
             })
             .collect();
         if skipped.is_empty() {
+            // 本来就没东西可写：锁不改变任何事实
             return Ok(noop_dto(track_id as i32));
         }
         return Ok(skipped_dto(track_id as i32, skipped));
     }
-    let patch = TagPatch { changes: unlocked };
+
+    // —— 字段级锁：命中的字段单独跳过并留审计，其余字段照写 ——
+    if !plan.locked.is_empty() {
+        tracing::info!(
+            track_id,
+            fields = plan.locked.len(),
+            "write-file: 字段级锁命中，跳过这些字段"
+        );
+        log_skip(
+            conn,
+            track_id,
+            "locked:field",
+            &plan
+                .locked
+                .iter()
+                .map(|(f, _)| f.clone())
+                .collect::<Vec<_>>(),
+        );
+    }
+    if plan.writable.is_empty() {
+        // 库与文件一致（或差异全被字段锁挡住）：没有要写的字段；
+        // 库与文件一致时顺手清掉残留的待写盘标记。
+        if plan.locked.is_empty() {
+            let _ = mt_db::repo::set_pending_write(conn, TrackId(track_id), false);
+            return Ok(noop_dto(track_id as i32));
+        }
+        let skipped: Vec<mt_api::SkippedFieldDto> = plan
+            .locked
+            .iter()
+            .map(|(field, reason)| mt_api::SkippedFieldDto {
+                field: field.clone(),
+                reason: reason.clone(),
+            })
+            .collect();
+        return Ok(skipped_dto(track_id as i32, skipped));
+    }
+    let patch = TagPatch {
+        changes: plan.writable.clone(),
+    };
+    let source = ConfirmSourceDto::User;
     let confirmed = ConfirmedPatch::new(patch, source_of(&source).0);
 
     let jdir = data_dir.join("journal");
@@ -966,7 +1333,7 @@ pub fn write_tags_to_file(
     };
 
     let outcome = mt_tagger::write::write_tags_inner(
-        &path,
+        &plan.path,
         &confirmed,
         mt_tagger::write::WriteOptions::default(),
         &ctx,
@@ -981,9 +1348,13 @@ pub fn write_tags_to_file(
         }
         mt_tagger::write::WriteOutcome::Written { fields } => {
             // 写后回读，版本记录以文件真实状态为准
-            let after: mt_core::TagSet = mt_tagger::read::read_file(&path)
+            let after: mt_core::TagSet = mt_tagger::read::read_file(&plan.path)
                 .map_err(|e| PatchError::Tagger(e.to_string()))?
                 .tags;
+            // 回写数据库：写过的字段取**文件里的真值**；
+            // 被锁跳过的字段保留**库里的值**——否则用户加锁保住的字段
+            // 会被文件旧值悄悄抹掉（锁反而成了覆盖的手段）。
+            let merged = merge_after_write(&plan.db, &after, &plan.writable);
             let library_id: Option<i64> = conn
                 .query_row(
                     "SELECT library_id FROM track WHERE id=?1",
@@ -993,11 +1364,23 @@ pub fn write_tags_to_file(
                 .ok();
             let reason = origin.unwrap_or("write-file");
             let commit: CommitId = mt_db::create_commit(conn, library_id, "user", Some(reason))?;
-            crate::scanim::upsert_tag(conn, track_id, &after)?;
+            crate::scanim::upsert_tag(conn, track_id, &merged)?;
             // 文件级历史版本：snapshot 非空（写文件留了快照/journal，ADR-0001）
-            mt_db::save_version_with_snapshot(conn, TrackId(track_id), commit, &after, Some("file"))?;
-            // 库与文件重新一致：清待写盘
-            mt_db::repo::set_pending_write(conn, TrackId(track_id), false)?;
+            mt_db::save_version_with_snapshot(
+                conn,
+                TrackId(track_id),
+                commit,
+                &merged,
+                Some("file"),
+            )?;
+            // 待写盘：被锁跳过的字段仍然有偏差 → 保留「待写盘」，不许假装一致
+            let still_ahead = plan.locked.iter().any(|(field, _)| {
+                let Some(f) = mt_core::Field::from_key(field) else {
+                    return false;
+                };
+                field_value(&plan.db, &f) != field_value(&after, &f)
+            });
+            mt_db::repo::set_pending_write(conn, TrackId(track_id), still_ahead)?;
             let version_id: i64 = conn.query_row(
                 "SELECT id FROM tag_version WHERE track_id=?1 ORDER BY id DESC LIMIT 1",
                 params![track_id],
@@ -1011,13 +1394,14 @@ pub fn write_tags_to_file(
                 request_id: None,
                 confidence: None,
             };
+            let effective_level = effective_automation_level(conn, &source, track_id);
             let decision = decision_json(conn, &audit_req, effective_level, fields, origin);
             let _ = conn.execute(
                 "UPDATE tag_version SET decision_json=?1 WHERE id=?2",
                 params![decision.to_string(), version_id],
             );
             tracing::info!(target: "mt_server::patches", track_id, fields,
-                version_id, "write-file: 已写入文件，待写盘已清");
+                version_id, pending = still_ahead, "write-file: 已写入文件");
             WriteResultDto {
                 track_id: track_id as i32,
                 outcome: "written".to_string(),
@@ -1318,6 +1702,78 @@ mod tests {
         let _ = std::fs::remove_dir_all(e.dir);
     }
 
+    /// F1 回归（红线）：**写入文件不得抹掉文件里有、数据库里没有的标签**。
+    ///
+    /// 曾经的 bug：写入文件用 `diff(file_tags, db_tags)` 组补丁，对「文件有值、
+    /// DB 无值」的字段产出 `to: None` —— 写进文件就是把该标签清空。
+    /// DB 的 tag 行稀疏时必然发生（扫描没读到标签、set_pending_write 建空行）。
+    /// 现在：只写 DB 里有的字段，DB 没有的字段保持文件原值。
+    #[test]
+    fn write_tags_to_file_keeps_fields_absent_in_db() {
+        let e = env("wf-sparse-db");
+        // 文件先带上标题与艺术家
+        let cp = mt_core::ConfirmedPatch::new(
+            mt_core::TagPatch {
+                changes: vec![
+                    mt_core::FieldChange {
+                        field: mt_core::Field::Title,
+                        from: None,
+                        to: Some("文件里的标题".to_string()),
+                    },
+                    mt_core::FieldChange {
+                        field: mt_core::Field::Artist,
+                        from: None,
+                        to: Some("文件里的艺术家".to_string()),
+                    },
+                ],
+            },
+            mt_core::ConfirmSource::User,
+        );
+        mt_tagger::write_tags(
+            &e.dir.join("root/a.wav"),
+            &cp,
+            mt_tagger::write::WriteOptions::default(),
+        )
+        .unwrap();
+        // DB 里只有 title（稀疏：artist 没有值），并且待写盘
+        e.conn
+            .execute(
+                "INSERT INTO tag (track_id, title) VALUES (1, '库里的标题')",
+                [],
+            )
+            .unwrap();
+        e.conn
+            .execute("UPDATE tag SET pending_write = 1 WHERE track_id = 1", [])
+            .unwrap();
+
+        let dto = write_tags_to_file(
+            &e.conn,
+            &e.dir.join("data"),
+            Some(&e.dir.join("root")),
+            1,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(dto.outcome, "written", "应该写入：文件标题与库标题不同");
+
+        // 读回文件：库里的 title 写进去了，但 artist 必须还在（DB 没有 ≠ 文件要清空）
+        let tags = mt_tagger::read::read_file(e.dir.join("root/a.wav"))
+            .unwrap()
+            .tags;
+        assert_eq!(
+            tags.title.as_deref(),
+            Some("库里的标题"),
+            "DB 里的 title 应写进文件"
+        );
+        assert_eq!(
+            tags.artist.as_deref(),
+            Some("文件里的艺术家"),
+            "DB 里没有的字段不得被清空（F1 红线）"
+        );
+        let _ = std::fs::remove_dir_all(e.dir);
+    }
+
     #[test]
     fn empty_patch_is_noop_and_bad_field_rejected() {
         let e = env("noop");
@@ -1429,7 +1885,13 @@ mod write_guard_tests {
         .unwrap();
     }
 
-    fn lock_with(conn: &rusqlite::Connection, kind: &str, effect: &str, scope: &str, key: Option<&str>) {
+    fn lock_with(
+        conn: &rusqlite::Connection,
+        kind: &str,
+        effect: &str,
+        scope: &str,
+        key: Option<&str>,
+    ) {
         conn.execute(
             "INSERT INTO lock (kind, effect, scope, target_key, owner)
              VALUES (?1,?2,?3,?4,'u')",
@@ -1452,29 +1914,71 @@ mod write_guard_tests {
         e.conn.execute("DELETE FROM lock", []).unwrap();
         // nooverwrite：不带覆盖上下文放行；带覆盖拦下
         lock_with(&e.conn, "business", "nooverwrite", "field", Some("1:title"));
-        let fill = WriteCheck { field: Some("title"), overwrite: false, ..Default::default() };
-        let cover = WriteCheck { field: Some("title"), overwrite: true, ..Default::default() };
+        let fill = WriteCheck {
+            field: Some("title"),
+            overwrite: false,
+            ..Default::default()
+        };
+        let cover = WriteCheck {
+            field: Some("title"),
+            overwrite: true,
+            ..Default::default()
+        };
         assert_eq!(
-            write_admission_for(&e.conn, 1, &policy, Some(0.99), crate::policy::Level::L2, fill),
+            write_admission_for(
+                &e.conn,
+                1,
+                &policy,
+                Some(0.99),
+                crate::policy::Level::L2,
+                fill
+            ),
             Admission::Allow
         );
         assert_eq!(
-            write_admission_for(&e.conn, 1, &policy, Some(0.99), crate::policy::Level::L2, cover),
+            write_admission_for(
+                &e.conn,
+                1,
+                &policy,
+                Some(0.99),
+                crate::policy::Level::L2,
+                cover
+            ),
             Admission::Blocked("locked:field".into())
         );
         e.conn.execute("DELETE FROM lock", []).unwrap();
         // nomove / nosidecar 不影响字段写入，但拦对应动作
         lock_with(&e.conn, "business", "nomove", "track", Some("1"));
-        let mv = WriteCheck { op: crate::locks::Op::Move, ..Default::default() };
+        let mv = WriteCheck {
+            op: crate::locks::Op::Move,
+            ..Default::default()
+        };
         assert_eq!(
-            write_admission_for(&e.conn, 1, &ConfirmSourceDto::User, None, crate::policy::Level::L0, mv),
+            write_admission_for(
+                &e.conn,
+                1,
+                &ConfirmSourceDto::User,
+                None,
+                crate::policy::Level::L0,
+                mv
+            ),
             Admission::Blocked("locked:track".into())
         );
         e.conn.execute("DELETE FROM lock", []).unwrap();
         lock_with(&e.conn, "business", "nosidecar", "library", Some("1"));
-        let sc = WriteCheck { op: crate::locks::Op::Sidecar, ..Default::default() };
+        let sc = WriteCheck {
+            op: crate::locks::Op::Sidecar,
+            ..Default::default()
+        };
         assert_eq!(
-            write_admission_for(&e.conn, 1, &ConfirmSourceDto::User, None, crate::policy::Level::L0, sc),
+            write_admission_for(
+                &e.conn,
+                1,
+                &ConfirmSourceDto::User,
+                None,
+                crate::policy::Level::L0,
+                sc
+            ),
             Admission::Blocked("locked:library".into())
         );
         let _ = std::fs::remove_dir_all(e.dir);
@@ -1486,21 +1990,39 @@ mod write_guard_tests {
         let e = env("manual-effects");
         lock_with(&e.conn, "business", "readonly", "track", Some("1"));
         assert_eq!(
-            write_admission(&e.conn, 1, &ConfirmSourceDto::User, None, crate::policy::Level::L0),
+            write_admission(
+                &e.conn,
+                1,
+                &ConfirmSourceDto::User,
+                None,
+                crate::policy::Level::L0
+            ),
             Admission::Allow,
             "业务锁不挡手动"
         );
         e.conn.execute("DELETE FROM lock", []).unwrap();
         lock_with(&e.conn, "engine", "readonly", "track", Some("1"));
         assert_eq!(
-            write_admission(&e.conn, 1, &ConfirmSourceDto::User, None, crate::policy::Level::L0),
+            write_admission(
+                &e.conn,
+                1,
+                &ConfirmSourceDto::User,
+                None,
+                crate::policy::Level::L0
+            ),
             Admission::Blocked("locked:track".into()),
             "工程锁挡手动"
         );
         e.conn.execute("DELETE FROM lock", []).unwrap();
         lock_with(&e.conn, "selfprotect", "readonly", "library", Some("1"));
         assert_eq!(
-            write_admission(&e.conn, 1, &ConfirmSourceDto::User, None, crate::policy::Level::L0),
+            write_admission(
+                &e.conn,
+                1,
+                &ConfirmSourceDto::User,
+                None,
+                crate::policy::Level::L0
+            ),
             Admission::Blocked("locked:library".into()),
             "自保锁挡手动"
         );
@@ -1929,7 +2451,11 @@ mod write_guard_tests {
         let db = mt_db::repo::current_tags_from_tag_row(&e.conn, TrackId(1))
             .unwrap()
             .unwrap();
-        assert_eq!(db.title.as_deref(), Some("原标题"), "被锁的自动接受不应改库");
+        assert_eq!(
+            db.title.as_deref(),
+            Some("原标题"),
+            "被锁的自动接受不应改库"
+        );
         assert_eq!(
             std::fs::read(e.dir.join("root/a.wav")).unwrap(),
             bytes_before,
@@ -1980,7 +2506,8 @@ mod write_guard_tests {
         accept_for_test(&e.conn, &e.dir.join("data"), None, &manual).unwrap();
 
         // 自动写（L1，标题非空 → 被拦）
-        let r = accept_for_test(&e.conn, &e.dir.join("data"), None, &policy_req(Some(0.99))).unwrap();
+        let r =
+            accept_for_test(&e.conn, &e.dir.join("data"), None, &policy_req(Some(0.99))).unwrap();
         assert_eq!(r.outcome, "skipped");
         assert!(r.skipped.iter().any(|s| s.reason == "policy:L1_fill_only"));
 
@@ -2053,7 +2580,8 @@ mod write_guard_tests {
         let e = env("audit-skip");
         add_lock(&e.conn, "track", Some("1"));
 
-        let r = accept_for_test(&e.conn, &e.dir.join("data"), None, &policy_req(Some(0.99))).unwrap();
+        let r =
+            accept_for_test(&e.conn, &e.dir.join("data"), None, &policy_req(Some(0.99))).unwrap();
         assert_eq!(r.outcome, "skipped");
 
         let (op, detail): (String, String) = e
@@ -2336,14 +2864,16 @@ mod field_lock_tests {
                 params![crate::locks::field_key(1, "title")],
             )
             .unwrap();
-        let r1 = accept_for_test(&e.conn, &e.dir.join("data"), None, &manual("想写的", None)).unwrap();
+        let r1 =
+            accept_for_test(&e.conn, &e.dir.join("data"), None, &manual("想写的", None)).unwrap();
         assert_eq!(r1.outcome, "skipped");
 
         e.conn
             .execute("DELETE FROM lock WHERE scope='field'", [])
             .unwrap();
 
-        let r2 = accept_for_test(&e.conn, &e.dir.join("data"), None, &manual("想写的", None)).unwrap();
+        let r2 =
+            accept_for_test(&e.conn, &e.dir.join("data"), None, &manual("想写的", None)).unwrap();
         assert_eq!(r2.outcome, "written");
         let db = mt_db::repo::current_tags_from_tag_row(&e.conn, TrackId(1))
             .unwrap()
@@ -2588,5 +3118,383 @@ mod origin_audit_tests {
             .unwrap();
         let d: serde_json::Value = serde_json::from_str(&raw).unwrap();
         assert!(d["origin"].is_null(), "手工编辑的 origin 应为 null");
+    }
+}
+
+/// 「写入文件」的安全性回归（F1/F2/F3/F5/F6）。
+///
+/// 这一组用例守的是**红线**：写入文件不得抹掉用户已有的标签、
+/// 不得绕过用户自己加的锁、不得留下「改了库却没有版本」的半截状态。
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod write_file_safety_tests {
+    use super::*;
+    use mt_api::FieldChangeDto;
+
+    /// 与其它测试模块同款的 wav 生成（各模块独立一份，避免跨模块耦合）。
+    fn silence_wav(path: &Path) {
+        use std::io::Write;
+        let samples: u32 = 400;
+        let data_len = samples * 2;
+        let mut b = Vec::new();
+        b.extend_from_slice(b"RIFF");
+        b.extend_from_slice(&(36 + data_len).to_le_bytes());
+        b.extend_from_slice(b"WAVEfmt ");
+        b.extend_from_slice(&16u32.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&8000u32.to_le_bytes());
+        b.extend_from_slice(&(8000u32 * 2).to_le_bytes());
+        b.extend_from_slice(&2u16.to_le_bytes());
+        b.extend_from_slice(&16u16.to_le_bytes());
+        b.extend_from_slice(b"data");
+        b.extend_from_slice(&data_len.to_le_bytes());
+        b.extend(std::iter::repeat_n(0u8, data_len as usize));
+        let mut f = std::fs::File::create(path).unwrap();
+        f.write_all(&b).unwrap();
+    }
+
+    struct Env {
+        dir: PathBuf,
+        conn: Connection,
+    }
+
+    fn env(name: &str) -> Env {
+        let dir = std::env::current_dir()
+            .unwrap()
+            .join("target/tmp-test")
+            .join(format!("mt-wfsafe-{name}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("root")).unwrap();
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        silence_wav(&dir.join("root/a.wav"));
+        let conn = mt_db::open_migrated(dir.join("data/t.db")).unwrap();
+        conn.execute(
+            "INSERT INTO library (name, base_dir) VALUES ('主库', ?1)",
+            params![dir.join("root").to_string_lossy()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO library_root (library_id, path) VALUES (1, ?1)",
+            params![dir.join("root").to_string_lossy()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO track (library_id, path_key, rel_path) VALUES (1, 'a.wav', 'a.wav')",
+            [],
+        )
+        .unwrap();
+        Env { dir, conn }
+    }
+
+    /// 给文件写一个标签（模拟「文件里本来就有值」）。
+    fn write_file_tag(path: &Path, field: mt_core::Field, value: &str) {
+        let cp = mt_core::ConfirmedPatch::new(
+            mt_core::TagPatch {
+                changes: vec![mt_core::FieldChange {
+                    field,
+                    from: None,
+                    to: Some(value.to_string()),
+                }],
+            },
+            mt_core::ConfirmSource::User,
+        );
+        mt_tagger::write_tags(path, &cp, mt_tagger::write::WriteOptions::default()).unwrap();
+    }
+
+    fn file_tags(path: &Path) -> mt_core::TagSet {
+        mt_tagger::read::read_file(path).unwrap().tags
+    }
+
+    fn write_file(env: &Env) -> Result<WriteResultDto, PatchError> {
+        write_tags_to_file(
+            &env.conn,
+            &env.dir.join("data"),
+            Some(&env.dir.join("root")),
+            1,
+            Some("write-file"),
+            None,
+        )
+    }
+
+    fn lock(conn: &Connection, kind: &str, effect: &str, scope: &str, key: Option<&str>) {
+        conn.execute(
+            "INSERT INTO lock (kind, effect, scope, target_key, owner)
+             VALUES (?1,?2,?3,?4,'u')",
+            params![kind, effect, scope, key],
+        )
+        .unwrap();
+    }
+
+    /// **F1 回归**：DB 没有 title、文件有 title 时，写入文件后文件的 title 仍在。
+    ///
+    /// 以前用 `diff(文件, DB)` 组补丁，DB 为空的字段会产出 `to: None` 的变更——
+    /// 写进文件就是**清空**那个标签。而 DB 的 tag 行本来就是稀疏的
+    /// （`set_pending_write` 没有 tag 行时会先建一行空的）。
+    #[test]
+    fn write_file_keeps_tags_the_db_does_not_have() {
+        let e = env("keep-file-tags");
+        let path = e.dir.join("root/a.wav");
+        // 文件里本来有标题
+        write_file_tag(&path, mt_core::Field::Title, "文件原标题");
+        // 库里只有艺术家（tag 行稀疏：title 为空）
+        e.conn
+            .execute(
+                "INSERT INTO tag (track_id, artist) VALUES (1, '周杰伦')",
+                [],
+            )
+            .unwrap();
+
+        let dto = write_file(&e).unwrap();
+        assert_eq!(dto.outcome, "written", "应写入艺术家：{:?}", dto.skipped);
+
+        let after = file_tags(&path);
+        assert_eq!(
+            after.title.as_deref(),
+            Some("文件原标题"),
+            "DB 没有 title，文件里的 title 不能被抹掉"
+        );
+        assert_eq!(
+            after.artist.as_deref(),
+            Some("周杰伦"),
+            "DB 有的值要写进文件"
+        );
+        let _ = std::fs::remove_dir_all(e.dir);
+    }
+
+    /// **F2**：业务锁（用户自己加的）对「写入文件」生效——曲目被跳过，文件不动。
+    ///
+    /// 以前这条路径按 `manual=true` 判定，业务锁被整批绕过：
+    /// 用户锁住的曲目照样被重写音频文件。
+    #[test]
+    fn write_file_skips_business_locked_track() {
+        let e = env("locked-track");
+        let path = e.dir.join("root/a.wav");
+        let bytes_before = std::fs::read(&path).unwrap();
+        e.conn
+            .execute("INSERT INTO tag (track_id, title) VALUES (1, '新标题')", [])
+            .unwrap();
+        // 用户加了业务锁：别让机器改这首
+        lock(&e.conn, "business", "readonly", "track", Some("1"));
+
+        let dto = write_file(&e).unwrap();
+        assert_eq!(dto.outcome, "skipped", "被业务锁的曲目必须跳过");
+        assert!(
+            dto.skipped.iter().any(|s| s.reason == "locked:track"),
+            "要回报原因：{:?}",
+            dto.skipped
+        );
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            bytes_before,
+            "被锁的曲目文件不能被改"
+        );
+        let _ = std::fs::remove_dir_all(e.dir);
+    }
+
+    /// **F2**：字段级锁只跳过那一个字段，其余字段照写；
+    /// 而且**被跳过的字段在库里的值不能被文件旧值抹掉**。
+    #[test]
+    fn write_file_field_lock_skips_only_that_field() {
+        let e = env("locked-field");
+        let path = e.dir.join("root/a.wav");
+        write_file_tag(&path, mt_core::Field::Title, "文件旧标题");
+        e.conn
+            .execute(
+                "INSERT INTO tag (track_id, title, artist) VALUES (1, '新标题', '周杰伦')",
+                [],
+            )
+            .unwrap();
+        // 标题被锁：机器不许覆盖
+        lock(
+            &e.conn,
+            "business",
+            "nooverwrite",
+            "field",
+            Some(&crate::locks::field_key(1, "title")),
+        );
+
+        let dto = write_file(&e).unwrap();
+        assert_eq!(dto.outcome, "written");
+        let after = file_tags(&path);
+        assert_eq!(
+            after.title.as_deref(),
+            Some("文件旧标题"),
+            "被锁的字段不能被改"
+        );
+        assert_eq!(after.artist.as_deref(), Some("周杰伦"), "没被锁的字段照写");
+        // 库里被锁字段的值要保住（不能被文件旧值回灌）
+        let db = mt_db::repo::current_tags_from_tag_row(&e.conn, TrackId(1))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            db.title.as_deref(),
+            Some("新标题"),
+            "被锁字段的库值不能被抹掉"
+        );
+        let _ = std::fs::remove_dir_all(e.dir);
+    }
+
+    /// **F2**：曲目级的 `nooverwrite`（禁覆盖）锁要能拦住「覆盖非空值」的写入。
+    ///
+    /// 以前只查 scope=field 的锁，库/目录/专辑/曲目级的禁覆盖锁**从不生效**。
+    #[test]
+    fn write_file_respects_track_level_nooverwrite_lock() {
+        let e = env("nooverwrite-track");
+        let path = e.dir.join("root/a.wav");
+        write_file_tag(&path, mt_core::Field::Title, "文件旧标题");
+        e.conn
+            .execute(
+                "INSERT INTO tag (track_id, title, album) VALUES (1, '新标题', '叶惠美')",
+                [],
+            )
+            .unwrap();
+        // 曲目级「禁覆盖」：文件里已有的值不许被覆盖
+        lock(&e.conn, "business", "nooverwrite", "track", Some("1"));
+
+        let dto = write_file(&e).unwrap();
+        assert_eq!(dto.outcome, "written");
+        let after = file_tags(&path);
+        assert_eq!(
+            after.title.as_deref(),
+            Some("文件旧标题"),
+            "禁覆盖：非空值不许被覆盖"
+        );
+        assert_eq!(
+            after.album.as_deref(),
+            Some("叶惠美"),
+            "禁覆盖只拦覆盖，空字段照写"
+        );
+        let _ = std::fs::remove_dir_all(e.dir);
+    }
+
+    /// **F2**：预演与执行必须是同一套判定——预演说「要写」，执行就真会写。
+    #[test]
+    fn preview_and_apply_agree() {
+        let e = env("preview-apply");
+        e.conn
+            .execute("INSERT INTO tag (track_id, title) VALUES (1, '新标题')", [])
+            .unwrap();
+        let plan = plan_write_file(&e.conn, 1, Some(&e.dir.join("root"))).unwrap();
+        assert_eq!(plan.writable.len(), 1, "预演应说要写标题");
+        assert!(plan.locked.is_empty(), "没有锁就不该有跳过项");
+        assert!(plan.track_block.is_none());
+
+        let dto = write_file(&e).unwrap();
+        assert_eq!(dto.outcome, "written");
+        assert_eq!(
+            file_tags(&e.dir.join("root/a.wav")).title.as_deref(),
+            Some("新标题")
+        );
+        let _ = std::fs::remove_dir_all(e.dir);
+    }
+
+    /// **F3（不变量 I6）**：接受建议的「tag 行 + 版本 + 待写盘位」必须**同一事务**。
+    ///
+    /// 用触发器让版本插入失败：整笔必须回滚，不能留下「tag 行已改、没有版本」
+    /// 的库值——那既不可回退也不可对账。
+    #[test]
+    fn accept_proposal_is_atomic() {
+        let e = env("accept-atomic");
+        e.conn
+            .execute(
+                "CREATE TRIGGER fail_version BEFORE INSERT ON tag_version
+                 BEGIN SELECT RAISE(ABORT, 'boom'); END",
+                [],
+            )
+            .unwrap();
+        let r = PatchRequest {
+            track_id: 1,
+            changes: vec![FieldChangeDto {
+                field: "title".into(),
+                from: None,
+                to: Some("新标题".into()),
+            }],
+            source: ConfirmSourceDto::User,
+            request_id: None,
+            confidence: None,
+        };
+        let res = accept_proposal(&e.conn, &r, None);
+        assert!(res.is_err(), "版本写不进去时整笔必须失败");
+
+        let title: Option<String> = e
+            .conn
+            .query_row("SELECT title FROM tag WHERE track_id=1", [], |x| x.get(0))
+            .ok();
+        assert!(title.is_none(), "回滚后不能留下改过的 tag 行");
+        assert!(
+            !mt_db::repo::pending_write(&e.conn, TrackId(1)).unwrap(),
+            "回滚后不能有「待写盘」位"
+        );
+        let n: i64 = e
+            .conn
+            .query_row("SELECT count(*) FROM tag_version", [], |x| x.get(0))
+            .unwrap();
+        assert_eq!(n, 0, "回滚后不能有版本行");
+        let _ = std::fs::remove_dir_all(e.dir);
+    }
+
+    /// **F6**：分级门槛只有一份（`policy::decide` 那份），跳过原因不能写反。
+    #[test]
+    fn policy_skip_reason_follows_policy_threshold() {
+        let tags = mt_core::TagSet {
+            title: Some("已有标题".into()),
+            ..Default::default()
+        };
+        let changes = vec![FieldChange {
+            field: mt_core::Field::Title,
+            from: None,
+            to: Some("新标题".into()),
+        }];
+        // L2 门槛 0.90：0.87 不够 → 原因是「精度不够」，不是「不许覆盖」
+        let (kept, skipped) = filter_by_policy_with_circuit(
+            changes.clone(),
+            &tags,
+            Some(0.87),
+            crate::policy::Level::L2,
+            mt_core::CircuitState::Auto,
+            0.0,
+        );
+        assert!(kept.is_empty());
+        assert_eq!(
+            skipped[0].1, "low_confidence",
+            "L2 的门槛是 0.90（以 policy::decide 为准）"
+        );
+        // L3 门槛更松（0.85）：0.87 该写
+        let (kept3, _) = filter_by_policy_with_circuit(
+            changes,
+            &tags,
+            Some(0.87),
+            crate::policy::Level::L3,
+            mt_core::CircuitState::Auto,
+            0.0,
+        );
+        assert_eq!(kept3.len(), 1, "L3 更松（0.85），0.87 该写");
+    }
+
+    /// **F5**：处置状态集合只有一份，且不含不可达的 `applied`。
+    #[test]
+    fn proposal_status_vocabulary_is_reachable() {
+        assert!(
+            PROPOSAL_STATUSES.contains(&"accepted"),
+            "已接受是新语义下的处置状态（ADR-0001）"
+        );
+        assert!(
+            !PROPOSAL_STATUSES.contains(&"applied"),
+            "`applied` 在新语义下不可达，不能进过滤条件"
+        );
+        for s in PROPOSAL_STATUS_HANDLED {
+            assert!(
+                PROPOSAL_STATUSES.contains(s),
+                "「已处理」集合必须是实际存在状态的子集：{s}"
+            );
+        }
+        assert!(
+            !PROPOSAL_STATUS_HANDLED.contains(&"failed"),
+            "刮削失败的曲目还要重试，不算已处理"
+        );
+        let clause = proposal_status_in(PROPOSAL_STATUS_HANDLED);
+        assert!(clause.contains("'accepted'"));
+        assert!(!clause.contains("'applied'"));
     }
 }

@@ -280,13 +280,19 @@ pub(crate) async fn api_library_counts(
          WHERE t.library_id = ?1 AND sp.status = 'pending'
            AND sp.payload IS NOT NULL AND json_array_length(sp.payload, '$.proposals') > 0",
     );
-    let no_match = one(
+    // 「从未匹配过」= 没有刮削处置记录，也没有 AcoustID 命中。
+    // 处置状态集合只有一份（patches::PROPOSAL_STATUS_HANDLED）：
+    // pending 有建议待复核 / applying 处理中 / accepted 已接受（ADR-0001）/
+    // dismissed 已忽略 / noop 刮过但没差异；failed 不算（还要重试，仍属没匹配上）。
+    // 以前这里写的是 ('pending','applied')，而 'applied' 在新语义下**不可达**。
+    let handled = patches::proposal_status_in(patches::PROPOSAL_STATUS_HANDLED);
+    let no_match = one(&format!(
         "SELECT count(*) FROM track t
          WHERE t.library_id = ?1
            AND NOT EXISTS (SELECT 1 FROM scrape_proposal sp WHERE sp.track_id = t.id
-                           AND sp.status IN ('pending','applied'))
-           AND NOT EXISTS (SELECT 1 FROM acoustid_cache c WHERE c.track_id = t.id AND c.status = 'hit')",
-    );
+                           AND sp.status IN ({handled}))
+           AND NOT EXISTS (SELECT 1 FROM acoustid_cache c WHERE c.track_id = t.id AND c.status = 'hit')"
+    ));
     // 原来用 EXISTS 自连接：70,736 首时每条 track 都要扫一遍 fingerprint，实测 31 秒，
     // 把整个 counts 接口拖到超时（界面因此显示 0）。改成按 (kind, fp) 分组统计。
     let duplicate = one("SELECT COALESCE(SUM(n), 0) FROM (
@@ -314,10 +320,11 @@ pub(crate) async fn api_library_counts(
         "SELECT count(*) FROM scrape_proposal sp JOIN track t ON t.id = sp.track_id
          WHERE t.library_id = ?1 AND sp.status = 'failed'",
     );
-    // 缺封面：直接走 idx_track_cover，不再扫目录
+    // 缺封面：直接走 idx_track_cover，不再扫目录。
+    // P0-6 口径统一：有内嵌封面（cover_embedded=1）不算缺，与 gaps::no_cover 一致。
     let no_cover: i64 = conn
         .query_row(
-            "SELECT count(*) FROM track WHERE library_id = ?1 AND cover_at IS NULL",
+            "SELECT count(*) FROM track WHERE library_id = ?1 AND cover_at IS NULL AND COALESCE(cover_embedded,0) = 0",
             params![id],
             |r| r.get(0),
         )
@@ -546,9 +553,11 @@ pub(crate) async fn api_patches(
         Err(patches::PatchError::BadField(f)) => {
             api_err(StatusCode::BAD_REQUEST, 2, format!("未知字段 {f}"))
         }
-        Err(patches::PatchError::BadValue(f, v)) => {
-            api_err(StatusCode::BAD_REQUEST, 2, format!("字段 {f} 的值不合法: {v}"))
-        }
+        Err(patches::PatchError::BadValue(f, v)) => api_err(
+            StatusCode::BAD_REQUEST,
+            2,
+            format!("字段 {f} 的值不合法: {v}"),
+        ),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     }
 }
