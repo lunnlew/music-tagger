@@ -668,3 +668,33 @@ input[type="range"][disabled] { cursor: not-allowed; opacity: 0.5; }
   flex: 1 1 auto;
   min-height: 0;
 }
+
+/* ============ 15. 模态遮罩 ============
+   三个弹窗各用了不同类名（.dlg-backdrop / .cmdk-backdrop / .modal-backdrop），
+   这里统一：
+   - 深色主题下 0.35 的黑遮罩跟底几乎同色，看不出有模态 → 加深 + 轻微模糊
+   - 面板高度按内容走，不要被 .panel 的 100% 高度撑满（实测弹窗下半截全空） */
+.dlg-backdrop,
+.cmdk-backdrop,
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: var(--s4);
+  background: rgba(16, 21, 28, 0.38);
+  backdrop-filter: blur(2px);
+  -webkit-backdrop-filter: blur(2px);
+}
+:root[data-theme="dark"] .dlg-backdrop,
+:root[data-theme="dark"] .cmdk-backdrop,
+:root[data-theme="dark"] .modal-backdrop {
+  background: rgba(4, 7, 11, 0.72);
+}
+.dlg-backdrop > .panel,
+.modal-backdrop > .panel,
+.cmdk-backdrop > .cmdk {
+  height: auto;
+  max-height: 86vh;
+}
