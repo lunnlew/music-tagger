@@ -25,8 +25,10 @@ const KEY = "mt.lang";
 export function getLang(): Lang {
   const saved = localStorage.getItem(KEY);
   if (saved === "zh-Hans" || saved === "zh-Hant" || saved === "en") return saved;
+  // 默认中文（D5）：浏览器语言只决定「繁体还是简体」，不决定中/英。
+  // 之前跟着 navigator 走 en-US，导致界面中英混排 —— 那是最糟的结果：
+  // 既不是中文界面，也不是完整英文界面。
   const nav = typeof navigator !== "undefined" ? navigator.language : "zh-Hans";
-  if (nav.startsWith("en")) return "en";
   if (nav.includes("Hant") || nav.includes("TW") || nav.includes("HK")) return "zh-Hant";
   return "zh-Hans";
 }

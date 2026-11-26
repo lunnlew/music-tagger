@@ -10,6 +10,7 @@ import "./styles/fix-mobile.css";
 import "./styles/screens.css";
 import "./styles/views.css";
 import "./styles/responsive.css"; // 必须最后引入（handoff 坑 #2）
+import "./styles/shell.css"; // 新外壳（界面重设计 V1）：必须最后，覆盖旧样式
 
 import { App } from "./App";
 import { bootTheme } from "./theme";

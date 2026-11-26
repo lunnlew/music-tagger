@@ -107,15 +107,17 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
   // 默认不改简繁用字（源站多为繁体，照改会把简体标签全变繁体）
   const realChanges = (pending?.proposals ?? []).filter((p) => !p.script_only);
 
+  // 抽屉分页签（设计稿 R0-d：按关注点分栏，不堆一起）
+  // 注意：useState 必须在所有条件 return 之前（hooks 规则）
+  const [tab, setTab] = useState<"fields" | "suggest" | "file">("fields");
+
   if (!trk) {
     return (
-      <aside className="panel">
-        <div className="detail-scroll">
-          <div className="side-note" style={{ margin: 16 }}>
-            {t("还没有曲目。先在曲库点「扫描」，或到设置里添加库根。")}
-          </div>
+      <div className="drawer-inner">
+        <div className="drawer-body">
+          <div className="side-note">{t("在表格里点一首曲目，这里会显示它的标签、来源和建议。")}</div>
         </div>
-      </aside>
+      </div>
     );
   }
 
@@ -186,134 +188,154 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
       setBusy(false);
     }
   };
-
   return (
-    <aside className="panel">
-      <div className="detail-scroll">
-        <div className="detail-head">
-          <img
-            className="cover"
-            alt=""
-            src={coverApi.url(trk.id)}
-            onError={(e) => {
-              (e.currentTarget as HTMLImageElement).style.visibility = "hidden";
-            }}
-          />
-          <div style={{ minWidth: 0 }}>
-            <div className="detail-title">{trk.title || t("(无标题)")}</div>
-            <div className="detail-sub">
-              {trk.artist || t("(无艺术家)")}
-              {trk.year ? ` · ${trk.year}` : ""} · {fmtDur(trk.duration_sec)}
-            </div>
-            <div className="detail-path">{trk.rel_path}</div>
+    <div className="drawer-inner">
+      <div className="drawer-head">
+        <img
+          className="shell-cover"
+          alt=""
+          src={coverApi.url(trk.id)}
+          onError={(e) => {
+            (e.currentTarget as HTMLImageElement).style.visibility = "hidden";
+          }}
+        />
+        <div style={{ minWidth: 0, flex: 1 }}>
+          <div className="detail-title">{trk.title || t("(无标题)")}</div>
+          <div className="detail-sub">
+            {trk.artist || t("(无艺术家)")}
+            {trk.year ? ` · ${trk.year}` : ""} · {fmtDur(trk.duration_sec)}
           </div>
         </div>
+        {pending && (
+          <span className={`pill ${(pending.score ?? 0) >= 0.9 ? "pill-ok" : "pill-done"} num`}>
+            {((pending.score ?? 0) * 100).toFixed(0)}%
+          </span>
+        )}
+      </div>
 
-        <div className="section-title" style={{ margin: "12px 12px 6px" }}>
-          {t("当前标签 · 含来源")}
-        </div>
-        {extNonEmpty.length === 0 ? (
-          <div className="side-note" style={{ padding: "0 12px 6px" }}>
-            {t("这位曲目还没有扩展字段（厂牌 / ISRC / 调号等）。刮削命中后会显示在这里。")}
-          </div>
-        ) : (
-          <div className="tag-ext">
-            {extNonEmpty.map(([k, label, v]) => {
-              const src = srcMap.get(k);
-              return (
-                <div className="tag-ext-row" key={k}>
-                  <span className="tag-ext-k">{t(label)}</span>
-                  <span className="tag-ext-v" title={v}>
-                    {v}
-                  </span>
-                  {src ? (
-                    <span
-                      className="tag-ext-badge"
-                      title={`${src.source} · ${src.confidence === null ? "—" : (src.confidence * 100).toFixed(0) + "%"} · ${new Date(src.updated_at * 1000).toLocaleString()}`}
-                    >
-                      {src.source}
-                      {src.confidence !== null ? ` ${(src.confidence * 100).toFixed(0)}%` : ""}
+      <div className="tabs-inline">
+        <span className={`ti${tab === "fields" ? " on" : ""}`} onClick={() => setTab("fields")}>
+          {t("曲目")}
+        </span>
+        <span className={`ti${tab === "suggest" ? " on" : ""}`} onClick={() => setTab("suggest")}>
+          {t("建议")} {pending ? <span className="num">{realChanges.length}</span> : null}
+        </span>
+        <span className={`ti${tab === "file" ? " on" : ""}`} onClick={() => setTab("file")}>
+          {t("文件")}
+        </span>
+      </div>
+
+      <div className="drawer-body">
+        {tab === "fields" && (
+          <>
+            {extNonEmpty.length === 0 ? (
+              <div className="side-note">
+                {t("这首还没有扩展字段（厂牌 / ISRC / 调号等）。刮削命中后会显示在这里。")}
+              </div>
+            ) : (
+              <div>
+                {extNonEmpty.map(([k, label, v]) => {
+                  const src = srcMap.get(k);
+                  return (
+                    <div className="shell-kv" key={k}>
+                      <span className="k">{t(label)}</span>
+                      <span className="v" title={v}>
+                        {v}
+                        {src && (
+                          <span className="shell-src">
+                            {src.source}
+                            {src.confidence !== null ? ` ${(src.confidence * 100).toFixed(0)}%` : ""}
+                          </span>
+                        )}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            {msg && <div className="side-note" style={{ marginTop: 8 }}>{msg}</div>}
+          </>
+        )}
+
+        {tab === "suggest" && (
+          <>
+            {pending ? (
+              <>
+                <div className="diff-head" style={{ marginBottom: 6 }}>
+                  <span className="shell-src">MusicBrainz</span>
+                  {pending.score !== null && (
+                    <span className={`pill num ${(pending.score ?? 0) >= 0.9 ? "pill-ok" : "pill-done"}`}>
+                      {(pending.score * 100).toFixed(0)}%
                     </span>
-                  ) : (
-                    <span className="tag-ext-badge tag-ext-unknown">—</span>
                   )}
                 </div>
-              );
-            })}
-          </div>
-        )}
-
-        <div className="section-title" style={{ margin: "12px 12px 6px" }}>
-          {t("刮削建议")}
-        </div>
-
-        {pending ? (
-          <>
-            <div className="diff-head">
-              <span className="src-tag">MusicBrainz</span>
-              {pending.score !== null && (
-                <span className="conf-badge">{(pending.score * 100).toFixed(0)}%</span>
-              )}
-            </div>
-            <div className="diff-list">
-              {pending.proposals.map((p) => (
-                <div className="diff-row" key={p.field}>
-                  <span className="diff-k">{t(FIELD_LABEL[p.field] ?? p.field)}</span>
-                  <span className="diff-now">{p.from || "—"}</span>
-                  <span className="diff-arrow">→</span>
-                  <span className="diff-to">
-                    {p.to}
-                    {p.script_only && <span className="diff-script">{t("简繁")}</span>}
-                  </span>
+                <div>
+                  {realChanges.map((p) => (
+                    <div className="shell-kv" key={p.field}>
+                      <span className="k">{t(FIELD_LABEL[p.field] ?? p.field)}</span>
+                      <span className="v">
+                        <span style={{ color: "var(--muted)", textDecoration: "line-through" }}>
+                          {p.from || "—"}
+                        </span>
+                        {" → "}
+                        <b>{p.to}</b>
+                      </span>
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
-            <div className="detail-actions">
-              <Btn
-                variant="primary"
-                onClick={() => void accept()}
-                disabled={busy || readOnly}
-                title={readOnly ? t("只读模式：不能写入文件") : undefined}
-              >
-                {t("接受")}
-              </Btn>
-              <button className="btn btn-ghost" onClick={() => void ignore()} disabled={busy}>
-                {t("忽略")}
-              </button>
-            </div>
+                <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
+                  <Btn variant="primary" onClick={() => void accept()} disabled={busy || readOnly}>
+                    {t("接受")}
+                  </Btn>
+                  <button className="btn" onClick={() => void ignore()} disabled={busy}>
+                    {t("忽略")}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="side-note" style={{ marginBottom: 8 }}>
+                  {t("这首还没有建议。主动查一次（只提案，不自动写入）。")}
+                </div>
+                <button className="btn" style={{ width: "100%", justifyContent: "center" }} onClick={() => void query()} disabled={busy}>
+                  {busy ? t("查询中…") : t("查询 AcoustID + MusicBrainz")}
+                </button>
+              </>
+            )}
+            {msg && <div className="side-note" style={{ marginTop: 8 }}>{msg}</div>}
           </>
-        ) : (
-          <div style={{ padding: "0 12px" }}>
-            <div className="side-note" style={{ marginBottom: 8 }}>
-              {t("这首还没有建议。可以主动查一次（只提案，不会自动写入）。")}
+        )}
+
+        {tab === "file" && (
+          <div>
+            <div className="shell-kv">
+              <span className="k">{t("路径")}</span>
+              <span className="v mono" title={trk.rel_path}>{trk.rel_path}</span>
             </div>
-            <button
-              className="btn btn-ghost"
-              style={{ width: "100%", justifyContent: "center", height: 30 }}
-              onClick={() => void query()}
-              disabled={busy}
-            >
-              {busy ? t("查询中…") : t("查询 AcoustID + MusicBrainz")}
-            </button>
+            <div className="shell-kv">
+              <span className="k">{t("时长")}</span>
+              <span className="v num">{fmtDur(trk.duration_sec)}</span>
+            </div>
+            <div className="shell-kv">
+              <span className="k">{t("状态")}</span>
+              <span className="v">{trk.status}</span>
+            </div>
+            {msg && <div className="side-note" style={{ marginTop: 8 }}>{msg}</div>}
           </div>
         )}
-
-        {msg && (
-          <div className="side-note" style={{ margin: "8px 12px" }}>
-            {msg}
-          </div>
-        )}
-
-        <div className="detail-actions" style={{ marginTop: 12 }}>
-          <Link
-            className="btn btn-ghost"
-            to={`/track/${trk.id}`}
-            style={{ textDecoration: "none", justifyContent: "center" }}
-          >
-            {t("打开单曲编辑")}
-          </Link>
-        </div>
       </div>
-    </aside>
+
+      <div className="drawer-foot">
+        <Link className="btn" to={`/track/${trk.id}`} style={{ justifyContent: "center", textDecoration: "none" }}>
+          {t("打开单曲编辑")}
+        </Link>
+        <Link className="btn" to="/library?smart=suggested" style={{ justifyContent: "center", textDecoration: "none" }}>
+          {t("去复核队列")}
+        </Link>
+        <p className="side-note" style={{ textAlign: "center" }}>
+          {t("接受只写入数据库，不改动音频文件。")}
+        </p>
+      </div>
+    </div>
   );
 }

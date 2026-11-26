@@ -51,7 +51,6 @@ const TrackRow = memo(function TrackRow({ t, isSel, top, height, flow, onToggle,
       <span>
         <span className={`checkbox${isSel || t.checked ? " on" : ""}`} />
       </span>
-      <span className="num">{String(t.track).padStart(2, "0")}</span>
       <span
         className="title"
         onClick={(e) => {
@@ -83,7 +82,7 @@ const TrackRow = memo(function TrackRow({ t, isSel, top, height, flow, onToggle,
       <span>
         <span className={`badge ${meta.cls}`}>{meta.label}</span>
       </span>
-      <span className="src">{t.source || "—"}</span>
+      <span className="row-file mono">{t.file || "—"}</span>
     </div>
   );
 });
@@ -165,7 +164,6 @@ export function TrackTable({ tracks, onOpen, selected: selProp, onSelectionChang
             <span className={`checkbox${allOn ? " on" : ""}`} />
           </button>
         </span>
-        <span className="col">#</span>
         {([
           ["title", t("标题", lang)],
           ["artist", t("艺术家", lang)],
@@ -183,7 +181,7 @@ export function TrackTable({ tracks, onOpen, selected: selProp, onSelectionChang
           </span>
         ))}
         <span className="col">{t("状态", lang)}</span>
-        <span className="col">{t("来源", lang)}</span>
+        <span className="col">{t("文件名", lang)}</span>
       </div>
 
       <div className="table-scroll" ref={parentRef}>

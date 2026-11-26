@@ -10,6 +10,8 @@ export interface MockTrack {
   artist: string;
   album: string;
   track: number;
+  /** 文件名（未匹配时标题列显示它） */
+  file?: string;
   durationSec: number;
   status: TrackStatus;
   source: string;
