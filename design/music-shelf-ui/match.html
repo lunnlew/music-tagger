@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="dsh-design" content="desktop windows">
+<title>匹配 · 音橱 Music Shelf</title>
+<link rel="stylesheet" href="tokens.css">
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{height:100%}
+body{font-family:var(--font);font-size:var(--t-sm);color:var(--text);height:100vh;display:flex;flex-direction:column;overflow:hidden;
+  background-color:var(--bg);background-image:radial-gradient(circle at 18% 10%,var(--glow-1) 0,transparent 44%),radial-gradient(circle at 86% 76%,var(--glow-2) 0,transparent 48%);
+  background-attachment:fixed;-webkit-font-smoothing:antialiased}
+.num{font-variant-numeric:tabular-nums;font-family:var(--font-num)}
+svg{display:block}
+a{color:inherit;text-decoration:none}
+
+.top{height:var(--topbar-h);flex:none;display:flex;align-items:center;gap:var(--s3);padding:0 140px 0 var(--s4);
+  background:var(--glass-strong);border-bottom:1px solid var(--glass-border);backdrop-filter:var(--blur);-webkit-backdrop-filter:var(--blur)}
+.brand{display:flex;align-items:center;gap:9px;font-weight:600;font-size:16px}
+.brand .mark{width:26px;height:26px;border-radius:9px;display:grid;place-items:center;background:linear-gradient(145deg,#E0603A,#B93C19);color:#fff;box-shadow:0 3px 10px rgba(204,69,32,.30)}
+.brand .mark svg{width:14px;height:14px}
+.brand em{font-style:normal;font-size:11px;font-weight:600;color:var(--muted);letter-spacing:.16em}
+.search{position:relative;flex:1;max-width:380px;margin:0 auto;height:32px;display:flex;align-items:center;gap:8px;padding:0 11px;
+  background:var(--glass);border:1px solid var(--glass-border);border-radius:var(--r-md);box-shadow:var(--shadow-sm)}
+.search svg{width:15px;height:15px;color:var(--muted);flex:none}
+.search input{flex:1;min-width:0;height:100%;border:0;outline:0;background:transparent;font:inherit;font-size:13px;color:var(--text)}
+.search input::placeholder{color:var(--placeholder)}
+.search .kbd{font-size:11px;color:var(--muted);border:1px solid var(--line);border-radius:5px;padding:1px 5px;background:var(--surface-solid)}
+.libpick{display:flex;align-items:center;gap:8px;height:32px;padding:0 11px;background:var(--glass);border:1px solid var(--glass-border);
+  border-radius:var(--r-md);font-size:13px;cursor:pointer;box-shadow:var(--shadow-sm)}
+.libpick .dot{width:7px;height:7px;border-radius:50%;background:var(--success);box-shadow:0 0 0 3px var(--tint-success)}
+.libpick .m{color:var(--muted);font-size:12px}
+.libpick svg{width:12px;height:12px;color:var(--muted)}
+.top .right{margin-left:auto;display:flex;align-items:center;gap:9px}
+.btn{height:32px;padding:0 14px;border-radius:var(--r-md);border:1px solid transparent;font:inherit;font-size:13px;display:inline-flex;align-items:center;gap:7px;cursor:pointer;white-space:nowrap}
+.btn svg{width:14px;height:14px}
+.btn-p{background:var(--primary);color:var(--primary-ink);font-weight:600;box-shadow:var(--shadow-primary)}
+.btn-p:hover{background:var(--primary-hover)}
+.btn-g{background:var(--glass);border-color:var(--glass-border);color:var(--muted);box-shadow:var(--shadow-sm)}
+.btn-g:hover{color:var(--text);background:var(--glass-strong)}
+.iconbtn{width:32px;height:32px;border-radius:var(--r-md);border:1px solid var(--glass-border);background:var(--glass);color:var(--muted);display:grid;place-items:center;position:relative}
+.iconbtn svg{width:15px;height:15px}
+.iconbtn .bdg{position:absolute;top:-3px;right:-3px;min-width:15px;height:15px;border-radius:8px;background:var(--primary);color:#fff;font-size:11px;font-weight:700;display:grid;place-items:center;border:1.5px solid var(--surface)}
+
+.body{flex:1;display:flex;min-height:0}
+.side{width:var(--nav-w);flex:none;display:flex;flex-direction:column;background:var(--surface);border-right:1px solid var(--line)}
+.libcard{margin:12px;padding:12px 13px;border-radius:var(--r-md);background:linear-gradient(150deg,rgba(255,255,255,.9),rgba(244,247,250,.7));border:1px solid var(--line);box-shadow:var(--shadow-sm)}
+.libcard .nm{display:flex;align-items:center;gap:8px;font-size:14px;font-weight:600}
+.libcard .nm .dot{width:7px;height:7px;border-radius:50%;background:var(--success);box-shadow:0 0 0 3px var(--tint-success)}
+.libcard-row{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:10px;padding-top:10px;border-top:1px solid var(--line)}
+.libcard-row .st{min-width:0}
+.libcard-row .k{font-size:11px;color:var(--muted);white-space:nowrap}
+.libcard-row .v{font-size:14px;font-weight:600;margin-top:2px;overflow:hidden;text-overflow:ellipsis}
+.nav{flex:1;overflow-y:auto;padding:0 8px 8px}
+.nav-label{font-size:11px;font-weight:600;letter-spacing:.1em;color:var(--muted);padding:10px 10px 5px}
+.nav-item{display:flex;align-items:center;gap:9px;height:32px;padding:0 10px;border-radius:var(--r-sm);color:var(--muted);font-size:13px;cursor:pointer}
+.nav-item svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;opacity:.8;flex:none}
+.nav-item:hover{background:var(--hover);color:var(--text)}
+.nav-item.on{background:var(--primary-soft);color:var(--primary-deep);font-weight:600}
+.nav-item .n{margin-left:auto;font-family:var(--font-num);font-size:11px;color:var(--muted)}
+.nav-item.on .n{color:var(--primary-deep)}
+.nav-item .dotc{width:6px;height:6px;border-radius:50%;margin-left:auto;flex:none}
+.side-foot{padding:10px 12px;border-top:1px solid var(--line);background:var(--surface-2)}
+.side-foot .r{display:flex;align-items:center;gap:7px;font-size:11px;color:var(--muted);padding:3px 0}
+.side-foot .r svg{width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:1.9;flex:none}
+.side-foot .ro{color:var(--warning);font-weight:600}
+
+/* 中栏：候选 release 列表 */
+.mid{width:420px;flex:none;display:flex;flex-direction:column;background:var(--surface);border-right:1px solid var(--line)}
+.mid-h{padding:14px 16px;border-bottom:1px solid var(--line)}
+.mid-h .t{font-size:15px;font-weight:700}
+.mid-h .s{font-size:11px;color:var(--muted);margin-top:3px}
+.mid-h .sp{flex:1}
+.mid-list{flex:1;min-height:0;overflow-y:auto;padding:10px 12px;display:flex;flex-direction:column;gap:8px}
+.rel{background:var(--surface-solid);border:1px solid var(--line);border-radius:var(--r-md);padding:11px 13px;cursor:pointer;transition:box-shadow var(--dur) var(--ease)}
+.rel:hover{box-shadow:var(--shadow)}
+.rel.on{border-color:var(--primary);box-shadow:0 0 0 3px var(--primary-soft)}
+.rel .rh{display:flex;align-items:center;gap:8px;margin-bottom:6px}
+.rel .rt{flex:1;min-width:0;font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rel .sc{font-family:var(--font-num);font-size:12px;font-weight:700;color:var(--accent)}
+.rel .rm{font-size:11px;color:var(--muted);line-height:1.55}
+.rel .rm b{color:var(--text);font-weight:500}
+.rel .rb{display:flex;align-items:center;gap:7px;margin-top:7px}
+.rel .bdg{display:inline-flex;align-items:center;gap:5px;height:19px;padding:0 7px;border-radius:var(--r-full);font-size:11px;font-weight:600}
+.rel .bdg i{width:5px;height:5px;border-radius:50%}
+.s-ok{background:var(--success-soft);color:var(--success-ink)} .s-ok i{background:var(--success)}
+.s-wait{background:var(--warning-soft);color:var(--warning-ink)} .s-wait i{background:var(--warning)}
+.s-none{background:var(--none-bg);color:var(--none-ink)} .s-none i{background:var(--none-ink)}
+.s-conf{background:var(--danger-soft);color:var(--danger)} .s-conf i{background:var(--danger)}
+.note{padding:10px 12px;font-size:11px;color:var(--muted);line-height:1.6;background:var(--surface-2);border-top:1px solid var(--line)}
+
+/* 右栏 */
+.insp{flex:1;min-width:0;display:flex;flex-direction:column;overflow-y:auto;padding:16px 20px 30px}
+.insp-h{display:flex;align-items:flex-start;gap:14px;margin-bottom:16px}
+.cover{width:76px;height:76px;border-radius:var(--r-md);flex:none;position:relative;overflow:hidden;
+  background:linear-gradient(140deg,#C2542F,#7A2B18);box-shadow:0 6px 18px rgba(16,21,28,.22)}
+.cover::after{content:"";position:absolute;inset:0;background:linear-gradient(155deg,rgba(255,255,255,.22),transparent 58%)}
+.cover .sp{position:absolute;left:50%;top:50%;width:24px;height:24px;transform:translate(-50%,-50%);border-radius:50%;
+  background:rgba(255,246,236,.92);display:grid;place-items:center}
+.cover .sp::after{content:"";width:7px;height:7px;border-radius:50%;background:var(--surface-solid);box-shadow:inset 0 0 0 3px rgba(0,0,0,.16)}
+.cover .lbl{position:absolute;left:7px;bottom:6px;right:7px;font-size:11px;font-weight:700;color:#FFF6EC;text-shadow:0 1px 4px rgba(0,0,0,.45);line-height:1.2}
+.insp-t{font-size:16px;font-weight:600;line-height:1.28}
+.insp-s{font-size:12px;color:var(--muted);margin-top:3px}
+.score-card{background:var(--surface-solid);border:1px solid var(--line);border-radius:var(--r-lg);padding:18px 20px;margin-bottom:14px;box-shadow:var(--shadow-sm)}
+.score-card .row{display:flex;align-items:center;gap:16px;margin-bottom:12px}
+.score-card .big{font-family:var(--font-num);font-size:19px;font-weight:700;letter-spacing:-.02em;color:var(--primary-deep);line-height:1}
+.score-card .big small{font-size:13px;color:var(--muted);font-weight:500}
+.score-card .pill{display:inline-block;padding:4px 10px;border-radius:var(--r-full);background:var(--surface-2);border:1px solid var(--line);font-size:11px;color:var(--muted);font-weight:600}
+.score-card .bar{height:6px;border-radius:3px;background:var(--surface-3);overflow:hidden}
+.score-card .bar i{display:block;height:100%;border-radius:3px;background:var(--primary)}
+.score-card .legend{display:flex;gap:16px;font-size:11px;color:var(--muted);margin-top:9px}
+.score-card .legend i{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:5px;vertical-align:middle}
+.blk{background:var(--surface-solid);border:1px solid var(--line);border-radius:var(--r-lg);padding:14px 16px;margin-bottom:14px;box-shadow:var(--shadow-sm)}
+.blk-t{font-size:13px;font-weight:600;margin-bottom:10px;display:flex;justify-content:space-between;align-items:center}
+.blk-t a{font-size:11px;color:var(--accent);text-decoration:none;font-weight:500;cursor:pointer}
+.kv{display:grid;grid-template-columns:1fr 1fr;gap:9px 14px}
+.kv .kv-i{min-width:0}
+.kv .k{font-size:11px;color:var(--muted)}
+.kv .v{font-size:12px;font-weight:500;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kv .v.warn{color:var(--warning-ink)}
+.kv .v.ok{color:var(--success-ink)}
+.hint{font-size:11px;color:var(--muted);line-height:1.65;margin-top:10px}
+.acts{display:flex;gap:10px;margin-top:14px}
+.acts .btn{flex:1;justify-content:center;height:34px;font-size:13px}
+.acts .btn svg{width:15px;height:15px}
+
+.foot{height:var(--statusbar-h);flex:none;display:flex;align-items:center;gap:14px;padding:0 16px;background:var(--glass-strong);border-top:1px solid var(--glass-border);
+  backdrop-filter:var(--blur);-webkit-backdrop-filter:var(--blur);font-size:12px;color:var(--muted)}
+.foot .ft{display:flex;align-items:center;gap:7px;white-space:nowrap}
+.foot .ft b{color:var(--text);font-weight:600;font-family:var(--font-num)}
+.foot .sp{margin-left:auto}
+.foot a{color:var(--primary-deep);text-decoration:none;font-weight:600;display:inline-flex;align-items:center;min-height:24px;padding:0 6px}
+</style>
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><span class="mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M9 17V5l10-2v12"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="16.5" cy="15.5" r="2.5"/></svg></span>音橱 <em>MUSIC SHELF</em></div>
+    <div class="libpick"><span class="dot"></span>nas<span class="m">70,735 首</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="m6 9 6 6 6-6"/></svg></div>
+    <div class="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input placeholder="搜索曲目、艺术家、专辑"><span class="kbd">Ctrl K</span></div>
+    <div class="right">
+      <button class="btn btn-g">返回曲库</button>
+      <button class="btn btn-p"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="m5 12 5 5L20 7"/></svg>确认对齐</button>
+      <button class="iconbtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg><span class="bdg">3</span></button>
+    </div>
+  </header>
+
+  <div class="body">
+    <aside class="side">
+      <div class="libcard">
+        <div class="nm"><span class="dot"></span>nas</div>
+        <div class="libcard-row">
+          <div class="st"><div class="k">曲目</div><div class="v num">70,735</div></div>
+          <div class="st"><div class="k">待补标签</div><div class="v num" style="color:var(--warning-ink)">64,553</div></div>
+          <div class="st"><div class="k">待复核</div><div class="v num" style="color:var(--primary-deep)">412</div></div>
+        </div>
+      </div>
+      <nav class="nav">
+        <div class="nav-label">曲库</div>
+        <a class="nav-item" href="library.html"><svg viewBox="0 0 24 24"><path d="M4 19V6a2 2 0 0 1 2-2h9l5 5v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z"/></svg>全部曲目<span class="n">70,735</span></a>
+        <a class="nav-item" href="review.html"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="m9 12 2 2 4-4"/></svg>待复核<span class="n">412</span></a>
+        <a class="nav-item" href="library.html"><svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/></svg>待补标签<span class="dotc" style="background:var(--warning)"></span></a>
+        <a class="nav-item" href="library.html"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M8 12h8"/></svg>未匹配<span class="n">1,204</span></a>
+        <div class="nav-label">工具</div>
+        <a class="nav-item" href="settings.html"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0-.3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg>设置</a>
+      </nav>
+      <div class="side-foot"><div class="r"><svg viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg><span class="ro">只读挂载 · 索引写本地</span></div></div>
+    </aside>
+
+    <section class="mid">
+      <div class="mid-h">
+        <div class="t">候选 release</div>
+        <div class="s">MusicBrainz · 仅候选级（逐轨对齐需 release 详情，接口未接入）</div>
+        <div class="sp"></div>
+      </div>
+      <div class="mid-list">
+        <div class="rel on">
+          <div class="rh"><span class="rt">Jay Chou – 叶惠美 (2003)</span><span class="sc">0.92</span></div>
+          <div class="rm"><b>专辑</b>叶惠美 · <b>艺术家</b>Jay Chou · <b>年份</b>2003-07-31 · <b>流派</b>Mandopop</div>
+          <div class="rb"><span class="bdg s-ok"><i></i>高置信</span><span class="bdg s-wait"><i></i>1 项冲突</span></div>
+        </div>
+        <div class="rel">
+          <div class="rh"><span class="rt">周杰伦 – 叶惠美 (2003)</span><span class="sc">0.85</span></div>
+          <div class="rm"><b>专辑</b>叶惠美 · <b>艺术家</b>周杰伦 · <b>年份</b>2003-07-31 · <b>流派</b>Mandopop</div>
+          <div class="rb"><span class="bdg s-ok"><i></i>高置信</span></div>
+        </div>
+        <div class="rel">
+          <div class="rh"><span class="rt">Jay Chou – Ye Hui Mei (2003)</span><span class="sc">0.74</span></div>
+          <div class="rm"><b>专辑</b>Ye Hui Mei · <b>艺术家</b>Jay Chou · <b>年份</b>2003-07-31</div>
+          <div class="rb"><span class="bdg s-wait"><i></i>中置信</span></div>
+        </div>
+        <div class="rel">
+          <div class="rh"><span class="rt">周杰伦 – 叶惠美 (2003, 台湾版)</span><span class="sc">0.66</span></div>
+          <div class="rm"><b>专辑</b>叶惠美 · <b>艺术家</b>周杰伦 · <b>年份</b>2003-07-31</div>
+          <div class="rb"><span class="bdg s-wait"><i></i>中置信</span></div>
+        </div>
+      </div>
+      <div class="note">候选 release 只含专辑元数据（专辑名/艺术家/年份/流派），不包含 recordings。逐轨对齐需要 release 详情，接口未接入——这里展示的是真实候选，不是编造的逐轨状态。</div>
+    </section>
+
+    <section class="insp">
+      <div class="insp-h">
+        <div class="cover"><span class="sp"></span><span class="lbl">叶惠美</span></div>
+        <div>
+          <div class="insp-t">晴天</div>
+          <div class="insp-s">周杰伦 · 叶惠美 · 0:15 · 曲目 #4</div>
+        </div>
+      </div>
+
+      <div class="score-card">
+        <div class="row">
+          <div class="big">0.92 <small>/ 1.00</small></div>
+          <div class="sp"></div>
+          <span class="pill">高置信</span>
+        </div>
+        <div class="bar"><i style="width:92%"></i></div>
+        <div class="legend"><span><i style="background:var(--success)"></i>候选 1</span><span><i style="background:var(--warning)"></i>命中 #0</span></div>
+      </div>
+
+      <div class="blk">
+        <div class="blk-t"><span>偏差项</span><a>换候选</a></div>
+        <div class="kv">
+          <div class="kv-i"><div class="k">候选数</div><div class="v num">4</div></div>
+          <div class="kv-i"><div class="k">源</div><div class="v">MusicBrainz</div></div>
+          <div class="kv-i"><div class="k">冲突字段</div><div class="v warn">艺术家</div></div>
+          <div class="kv-i"><div class="k">状态</div><div class="v warn">未确认</div></div>
+        </div>
+        <div class="hint">确认对齐会把选中的专辑名/艺术家/年份写入本地标签，并生成一条版本记录，可回退。逐轨偏差需要 release 详情，当前接口只到候选级。</div>
+      </div>
+
+      <div class="blk">
+        <div class="blk-t"><span>对齐结果</span></div>
+        <div class="kv">
+          <div class="kv-i"><div class="k">专辑</div><div class="v">叶惠美</div></div>
+          <div class="kv-i"><div class="k">艺术家</div><div class="v warn">Jay Chou（冲突）</div></div>
+          <div class="kv-i"><div class="k">年份</div><div class="v ok">2003-07-31</div></div>
+          <div class="kv-i"><div class="k">流派</div><div class="v ok">Mandopop</div></div>
+        </div>
+      </div>
+
+      <div class="acts">
+        <button class="btn btn-p"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="m5 12 5 5L20 7"/></svg>确认对齐并复核</button>
+        <button class="btn btn-g">换一个 release</button>
+      </div>
+    </section>
+  </div>
+
+  <footer class="foot">
+    <span class="ft">曲目 #4 · 候选 4</span>
+    <span class="ft">来自 /api/match (MusicBrainz)</span>
+    <span class="sp"></span>
+    <a href="library.html">← 返回曲库</a>
+    <a href="review.html">去复核 →</a>
+  </footer>
+</body>
+</html>

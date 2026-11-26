@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="dsh-design" content="desktop windows">
+<title>设置 · 音橱 Music Shelf</title>
+<link rel="stylesheet" href="tokens.css">
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{height:100%}
+body{font-family:var(--font);font-size:var(--t-sm);color:var(--text);height:100vh;display:flex;flex-direction:column;overflow:hidden;
+  background-color:var(--bg);background-image:radial-gradient(circle at 18% 10%,var(--glow-1) 0,transparent 44%),radial-gradient(circle at 86% 76%,var(--glow-2) 0,transparent 48%);
+  background-attachment:fixed;-webkit-font-smoothing:antialiased}
+.num{font-variant-numeric:tabular-nums;font-family:var(--font-num)}
+svg{display:block}
+a{color:inherit;text-decoration:none}
+
+.top{height:var(--topbar-h);flex:none;display:flex;align-items:center;gap:var(--s3);padding:0 140px 0 var(--s4);
+  background:var(--glass-strong);border-bottom:1px solid var(--glass-border);backdrop-filter:var(--blur);-webkit-backdrop-filter:var(--blur)}
+.brand{display:flex;align-items:center;gap:9px;font-weight:600;font-size:16px}
+.brand .mark{width:26px;height:26px;border-radius:9px;display:grid;place-items:center;background:linear-gradient(145deg,#E0603A,#B93C19);color:#fff;box-shadow:0 3px 10px rgba(204,69,32,.30)}
+.brand .mark svg{width:14px;height:14px}
+.brand em{font-style:normal;font-size:11px;font-weight:600;color:var(--muted);letter-spacing:.16em}
+.top .right{margin-left:auto;display:flex;align-items:center;gap:9px}
+.btn{height:32px;padding:0 14px;border-radius:var(--r-md);border:1px solid transparent;font:inherit;font-size:13px;display:inline-flex;align-items:center;gap:7px;cursor:pointer}
+.btn-g{background:var(--glass);border-color:var(--glass-border);color:var(--muted);box-shadow:var(--shadow-sm)}
+.iconbtn{width:32px;height:32px;border-radius:var(--r-md);border:1px solid var(--glass-border);background:var(--glass);color:var(--muted);display:grid;place-items:center;position:relative}
+.iconbtn svg{width:15px;height:15px}
+.iconbtn .bdg{position:absolute;top:-3px;right:-3px;min-width:15px;height:15px;border-radius:8px;background:var(--primary);color:#fff;font-size:11px;font-weight:700;display:grid;place-items:center;border:1.5px solid var(--surface)}
+
+.body{flex:1;display:flex;min-height:0}
+.side{width:var(--nav-w);flex:none;background:var(--surface);border-right:1px solid var(--line);display:flex;flex-direction:column}
+.libcard{margin:12px;padding:12px 13px;border-radius:var(--r-md);background:linear-gradient(150deg,rgba(255,255,255,.9),rgba(244,247,250,.7));border:1px solid var(--line);box-shadow:var(--shadow-sm)}
+.libcard .nm{display:flex;align-items:center;gap:8px;font-size:14px;font-weight:600}
+.libcard .nm .dot{width:7px;height:7px;border-radius:50%;background:var(--success);box-shadow:0 0 0 3px var(--tint-success)}
+.libcard-row{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:10px;padding-top:10px;border-top:1px solid var(--line)}
+.libcard-row .st{min-width:0}
+.libcard-row .k{font-size:11px;color:var(--muted);white-space:nowrap}
+.libcard-row .v{font-size:14px;font-weight:600;margin-top:2px;overflow:hidden;text-overflow:ellipsis}
+.nav{flex:1;overflow-y:auto;padding:0 8px 8px}
+.nav-label{font-size:11px;font-weight:600;letter-spacing:.1em;color:var(--muted);padding:10px 10px 5px}
+.nav-item{display:flex;align-items:center;gap:9px;height:32px;padding:0 10px;border-radius:var(--r-sm);color:var(--muted);font-size:13px;cursor:pointer}
+.nav-item svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;opacity:.8;flex:none}
+.nav-item:hover{background:var(--hover);color:var(--text)}
+.nav-item.on{background:var(--primary-soft);color:var(--primary-deep);font-weight:600}
+.nav-item .n{margin-left:auto;font-family:var(--font-num);font-size:11px;color:var(--muted)}
+
+.settings{flex:1;min-width:0;min-height:0;overflow-y:auto;padding:18px 22px 30px}
+.title{font-size:18px;font-weight:700;margin-bottom:14px}
+.cols{display:grid;grid-template-columns:minmax(360px,1fr) 300px;gap:18px;align-items:start}
+.panel{background:var(--surface-solid);border:1px solid var(--line);border-radius:var(--r-lg);box-shadow:var(--shadow-sm);overflow:hidden}
+.section{padding:16px 18px;border-bottom:1px solid var(--line)}
+.section:last-child{border-bottom:none}
+.sec-t{font-size:14px;font-weight:600;margin-bottom:12px}
+.line{display:flex;align-items:center;gap:12px;padding:9px 0;border-bottom:1px dashed var(--line)}
+.line:last-child{border-bottom:none}
+.line .l{flex:0 0 42%;min-width:0}
+.line .lk{font-size:13px;font-weight:500}
+.line .ls{font-size:11px;color:var(--muted);margin-top:2px;line-height:1.45}
+.line .r{flex:1;display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.seg{display:inline-flex;gap:2px;padding:3px;background:var(--surface-2);border-radius:var(--r-md)}
+.seg span{padding:5px 11px;border-radius:var(--r-sm);font-size:12px;color:var(--muted);cursor:pointer}
+.seg span.on{background:var(--surface-solid);color:var(--text);font-weight:600;box-shadow:var(--shadow-sm)}
+.toggle{width:38px;height:21px;border-radius:11px;background:var(--line-strong);position:relative;cursor:pointer;flex:none}
+.toggle i{position:absolute;left:2px;top:2px;width:17px;height:17px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.18);transition:left var(--dur) var(--ease)}
+.toggle.on{background:var(--primary)}
+.toggle.on i{left:19px}
+.hint{font-size:11px;color:var(--muted);line-height:1.6}
+.link{color:var(--accent);text-decoration:none;cursor:pointer;display:inline-flex;align-items:center;min-height:24px;padding:0 4px}
+.info-card{background:var(--surface-solid);border:1px solid var(--line);border-radius:var(--r-lg);padding:16px 18px;margin-bottom:14px;box-shadow:var(--shadow-sm)}
+.info-card h3{font-size:13px;font-weight:600;margin-bottom:9px}
+.info-card p{font-size:12px;color:var(--muted);line-height:1.7}
+.info-card .path{font-family:var(--font-num);font-size:12px;color:var(--text);background:var(--surface-2);padding:7px 10px;border-radius:var(--r-sm);margin-top:7px;word-break:break-all}
+.badge-v{display:inline-block;font-size:11px;font-family:var(--font-num);background:var(--success-soft);color:var(--success-ink);padding:2px 8px;border-radius:var(--r-sm)}
+
+.foot{height:var(--statusbar-h);flex:none;display:flex;align-items:center;gap:14px;padding:0 16px;background:var(--glass-strong);border-top:1px solid var(--glass-border);
+  backdrop-filter:var(--blur);-webkit-backdrop-filter:var(--blur);font-size:12px;color:var(--muted)}
+.foot .sp{margin-left:auto}
+.foot a{color:var(--primary-deep);text-decoration:none;font-weight:600;display:inline-flex;align-items:center;min-height:24px;padding:0 6px}
+</style>
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><span class="mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M9 17V5l10-2v12"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="16.5" cy="15.5" r="2.5"/></svg></span>音橱 <em>MUSIC SHELF</em></div>
+    <div class="right">
+      <a class="btn btn-g" href="library.html">← 返回曲库</a>
+      <button class="iconbtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/></svg><span class="bdg">3</span></button>
+    </div>
+  </header>
+
+  <div class="body">
+    <aside class="side">
+      <div class="libcard">
+        <div class="nm"><span class="dot"></span>nas</div>
+        <div class="libcard-row">
+          <div class="st"><div class="k">曲目</div><div class="v num">70,735</div></div>
+          <div class="st"><div class="k">待补标签</div><div class="v num" style="color:var(--warning-ink)">64,553</div></div>
+          <div class="st"><div class="k">待复核</div><div class="v num" style="color:var(--primary-deep)">412</div></div>
+        </div>
+      </div>
+      <nav class="nav">
+        <div class="nav-label">曲库</div>
+        <a class="nav-item" href="library.html"><svg viewBox="0 0 24 24"><path d="M4 19V6a2 2 0 0 1 2-2h9l5 5v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z"/></svg>全部曲目<span class="n">70,735</span></a>
+        <a class="nav-item" href="review.html"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="m9 12 2 2 4-4"/></svg>待复核<span class="n">412</span></a>
+        <div class="nav-label">设置</div>
+        <a class="nav-item on" href="settings.html"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0-.3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg>通用</a>
+        <div class="nav-item"><svg viewBox="0 0 24 24"><path d="M12 3v18M3 12h18"/></svg>自动化</div>
+        <div class="nav-item"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg>数据源</div>
+        <div class="nav-item"><svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/></svg>库与根目录</div>
+      </nav>
+    </aside>
+
+    <main class="settings">
+      <div class="title">设置</div>
+      <div class="cols">
+        <div class="panel">
+          <div class="section">
+            <div class="sec-t">外观</div>
+            <div class="line"><div class="l"><div class="lk">主题</div><div class="ls">浅红玻璃风格，跟随系统或手动选择</div></div><div class="r"><div class="seg"><span class="on">浅色</span><span>深色</span><span>跟随系统</span></div></div></div>
+            <div class="line"><div class="l"><div class="lk">密度</div><div class="ls">表格行高与间距</div></div><div class="r"><div class="seg"><span>紧凑</span><span class="on">标准</span></div></div></div>
+          </div>
+          <div class="section">
+            <div class="sec-t">语言与显示</div>
+            <div class="line"><div class="l"><div class="lk">界面语言</div><div class="ls">翻译尚不完整时，未覆盖处保留原文</div></div><div class="r"><div class="seg"><span class="on">简体中文</span><span>繁體中文</span><span>English</span></div></div></div>
+            <div class="line"><div class="l"><div class="lk">源数据显示</div><div class="ls">写入标签时仍用原文，不改写简繁</div></div><div class="r"><div class="seg"><span class="on">原文优先</span><span>罗马字优先</span><span>翻译优先</span></div></div></div>
+          </div>
+          <div class="section">
+            <div class="sec-t">启动</div>
+            <div class="line"><div class="l"><div class="lk">开机启动桌面端</div><div class="ls">仅桌面端生效，网页版不适用</div></div><div class="r"><div class="toggle on"><i></i></div></div></div>
+            <div class="line"><div class="l"><div class="lk">关闭窗口时最小化到托盘</div><div class="ls">桌面端生效</div></div><div class="r"><div class="toggle"><i></i></div></div></div>
+            <div class="line"><div class="l"><div class="lk">单实例</div><div class="ls">第二次启动会唤醒已有窗口</div></div><div class="r"><div class="toggle on"><i></i></div></div></div>
+          </div>
+          <div class="section">
+            <div class="sec-t">更新</div>
+            <div class="line"><div class="l"><div class="lk">更新通道</div><div class="ls"><span class="badge-v">当前 v0.2.3</span></div></div><div class="r"><div class="seg"><span class="on">稳定</span><span>预览</span></div></div></div>
+            <div class="line"><div class="l"><div class="lk">检查更新</div><div class="ls">网页版只显示当前版本；桌面端由 updater 检查</div></div><div class="r"><a class="link">立即检查 →</a></div></div>
+          </div>
+          <div class="section">
+            <div class="sec-t">数据</div>
+            <div class="line"><div class="l"><div class="lk">备份数据库</div><div class="ls">索引、版本历史都在这里</div></div><div class="r"><a class="link">创建备份 →</a></div></div>
+            <div class="line"><div class="l"><div class="lk">回收区保留</div><div class="ls">被替换的文件只在你添加的库里，不会被索引固化</div></div><div class="r"><div class="seg"><span>7 天</span><span class="on">30 天</span><span>永久</span></div></div></div>
+          </div>
+        </div>
+
+        <aside>
+          <div class="info-card">
+            <h3>数据存放位置</h3>
+            <p>索引、版本历史、备份都在数据目录；被替换的文件只在你添加的库里，不会被索引固化。</p>
+            <div class="path">target/nas-verify</div>
+          </div>
+          <div class="info-card">
+            <h3>关于更新</h3>
+            <p>不会静默升级；新版本下载后需要你确认，重启后生效。网页版没有自动更新通道，桌面端由 Tauri updater 负责。</p>
+            <p style="margin-top:8px">网页版没有自动更新；桌面版才有。</p>
+          </div>
+          <div class="info-card">
+            <h3>当前库</h3>
+            <p>nas · 1 个根目录 · 只读挂载</p>
+            <div class="path">\\192.168.3.10\usbshare1\backup-20261121\music</div>
+          </div>
+        </aside>
+      </div>
+    </main>
+  </div>
+
+  <footer class="foot">
+    <span>音橱 v0.2.3 · 可写</span>
+    <span class="sp"></span>
+    <a href="library.html">← 返回曲库</a>
+  </footer>
+</body>
+</html>
