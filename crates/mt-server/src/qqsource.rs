@@ -472,6 +472,16 @@ fn label_name(label: &str) -> &str {
 /// 两个歌手名是否「同一个人」：简繁/大小写/标点归一后相等，或一方包含另一方。
 ///
 /// 用于「候选歌手与已知歌手矛盾 → 整条不采用」。空串一律放行（无法判断时不做限制）。
+/// 新歌手值是不是「现有歌手的一部分」——即这次改动会让信息**变少**。
+///
+/// `周杰伦 袁咏琳` → `周杰伦`：合作者被抹掉，不该作为建议；
+/// 反向（`周杰伦` → `周杰伦 袁咏琳`）是补全，允许。
+pub(crate) fn loses_artist_info(current: &str, new: &str) -> bool {
+    let cur = mt_core::search::normalized(current.trim());
+    let nw = mt_core::search::normalized(new.trim());
+    !cur.is_empty() && !nw.is_empty() && cur.len() > nw.len() && cur.contains(&nw)
+}
+
 /// 现有专辑名是否「不可用」，只有不可用才值得采用检索源的专辑。
 ///
 /// 这条规矩是为了守住「专辑 = 这个文件所属的那张专辑」：
@@ -678,6 +688,19 @@ mod tests {
         assert!(!looks_live_or_compilation(
             r"叶惠美\01. 以父之名.flac", "以父之名"),
             "正常录音室专辑不该被拦");
+    }
+
+    #[test]
+    fn loses_artist_info_detects_downgrade() {
+        // 合作歌手列表被主歌手覆盖 = 信息变少，不该建议
+        assert!(loses_artist_info("周杰伦 袁咏琳", "周杰倫"));
+        assert!(loses_artist_info("周杰伦 杨瑞代", "周杰伦"));
+        assert!(loses_artist_info("BEYOND 黄家驹", "Beyond"));
+        // 反向补全是允许的
+        assert!(!loses_artist_info("周杰伦", "周杰伦 袁咏琳"));
+        // 完全不同的名字不归这条管（由 same_artist 拦）
+        assert!(!loses_artist_info("周杰伦", "溫嵐"));
+        assert!(!loses_artist_info("", "周杰伦"));
     }
 
     #[test]

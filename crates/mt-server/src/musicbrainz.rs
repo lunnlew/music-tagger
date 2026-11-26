@@ -247,6 +247,20 @@ pub fn proposals(
     }
     if let Some(a) = mb.artist.as_deref().filter(|t| !t.trim().is_empty())
         && !same(current_artist, a)
+        // 与**已知歌手**矛盾时不采用这条建议。
+        // 实测：《屋顶-周杰伦_温岚》是周杰伦/温岚对唱，MB 返回的合作者「溫嵐」
+        // 被当成新的艺术家写进建议——曲目本来就有歌手，这条会把人带偏。
+        // 判定用同一套脚本归一（简繁/大小写/后缀），不做逐字比较。
+        && match current_artist.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(known) => {
+                // 还要排除「用主歌手覆盖合作歌手列表」：`周杰伦 袁咏琳` → `周杰倫`
+                // 归一后前者包含后者，same_artist 会放行，但这是**信息变少**，
+                // 不该作为建议（反向的补全才值得建议）。
+                crate::qqsource::same_artist(known, a)
+                    && !crate::qqsource::loses_artist_info(known, a)
+            }
+            None => true,
+        }
     {
         out.push(Proposal {
             field: "artist".into(),
