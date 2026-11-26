@@ -38,6 +38,9 @@
 /* ============================================================
  * 1. 首次使用 /onboarding —— 居中一张卡，承诺条最先看见
  * ============================================================ */
+/* no-rail 的外壳只有一列：.app-shell > .shell-main 写死了 grid-column: 2，
+ * 会被塞进隐式第二列，整屏内容偏右 —— 这里收回第一列 */
+.app-shell.no-rail > .shell-main { grid-column: 1; }
 .shell-main:has(> .onb-page) { grid-template-rows: minmax(0, 1fr); }
 .onb-page {
   height: 100%;
@@ -118,8 +121,8 @@
   border-radius: 0 0 var(--r-lg) var(--r-lg);
   min-width: 0;
 }
-.onb-foot .why { font-size: var(--f-xs); color: var(--muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.onb-foot .why b { color: var(--text); font-weight: 600; }
+.onb-foot .why, .onb-why { font-size: var(--f-xs); color: var(--muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; background: none; border: none; padding: 0; }
+.onb-foot .why b, .onb-why b { color: var(--text); font-weight: 600; }
 .onb-foot .spacer { flex: 1; min-width: 0; }
 
 /* ============================================================
@@ -189,6 +192,8 @@
 .jtask-none { padding: var(--s3) var(--s4); font-size: var(--f-sm); color: var(--muted); }
 
 .jobs-detail { overflow-y: auto; background: var(--surface); min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+/* 明细 tabs 用的是 <button>：去掉旧 app.css 的按钮边框，只留 vtab 本身的下划线态 */
+.jobs-detail .vtab { background: none; border: none; border-bottom: 2px solid transparent; font: inherit; }
 .jobs-detail .viewtabs { flex: none; }
 .jobs-detail .ops { flex: none; }
 .jobs-detail .tablewrap { flex: 1; min-height: 120px; }
@@ -323,6 +328,10 @@
 /* 右：操作台 */
 .tp-side { background: var(--surface); border-left: 1px solid var(--line); overflow-y: auto; min-height: 0; min-width: 0; }
 .tp-side-head { padding: var(--s4) var(--s4) 0; }
+/* tabs-inline 也支持 <button>：去掉按钮默认样式（shell.css 里只排了 span 版） */
+.tabs-inline .ti { background: none; border: none; font: inherit; }
+/* 对照区里的空态：不撑满整列，跟着内容走 */
+.tp-cmp .shell-empty { height: auto; padding: var(--s6) 0; }
 .tp-acts { padding: var(--s3) var(--s4) var(--s4); display: flex; flex-direction: column; gap: var(--s2); min-width: 0; }
 .tp-acts .btn { width: 100%; justify-content: flex-start; }
 .tp-div { height: 1px; background: var(--line); margin: var(--s2) 0; flex: none; }

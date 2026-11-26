@@ -22,6 +22,7 @@ import { SettingsTuningPage } from "./features/settings/SettingsTuningPage";
 import { SettingsLibraryPage } from "./features/settings/SettingsLibraryPage";
 import { PluginDetailPage } from "./features/plugins/PluginDetailPage";
 import { TrackPage } from "./features/track/TrackPage";
+import { ReviewPage } from "./features/review/ReviewPage";
 import { routes } from "./routes";
 
 /** 设置类页面按设计不显示状态栏；登录页无外壳（T34 替换）。 */
@@ -57,7 +58,8 @@ export function App() {
       <Route path="/settings-library" element={<SettingsLibraryPage />} />
       {/* 复核 / 重复 / 已锁定：这三个功能是曲库内的原地筛选，
           没有独立页面。重定向过去，别让指向它们的链接落到占位页上。 */}
-      <Route path="/review" element={<Navigate to="/library?smart=suggested" replace />} />
+      {/* 复核队列：S4a 独立页面（批量决策）；曲库页的「待复核」tab 保持原地筛选 */}
+      <Route path="/review" element={<ReviewPage />} />
       <Route path="/duplicates" element={<Navigate to="/library?smart=duplicate" replace />} />
       <Route path="/locks" element={<Navigate to="/library?smart=locked" replace />} />
       {routes

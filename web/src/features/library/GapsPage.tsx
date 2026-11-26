@@ -1,9 +1,7 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
-import { Appbar } from "../../components/Appbar";
-import { SmartBack } from "../../components/SmartBack";
-import { Statusbar } from "../../components/Statusbar";
+import { AppShell } from "../../components/AppShell";
 import { t, useLang } from "../../i18n";
 import { useLibrary } from "../../state/library";
 import { gapsApi } from "../../api/client";
@@ -74,17 +72,15 @@ export function GapsPage() {
   const items = listQ.data?.items ?? [];
 
   return (
-    <>
-      <Appbar>
-        <SmartBack />
-        <div style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>
-          {t("曲库缺口", lang)}
-        </div>
-        <div className="spacer" />
+    <AppShell
+      mainClassName="plain"
+      barRight={
         <button className="btn btn-ghost" onClick={() => void q.refetch()}>
           {t("刷新", lang)}
         </button>
-      </Appbar>
+      }
+      statusLeft={<span>{t("缺口", lang)}</span>}
+    >
 
       <div className="shell shell-review" style={{ display: "block" }}>
         <main className="panel panel-solid" style={{ padding: 16 }}>
@@ -119,7 +115,7 @@ export function GapsPage() {
                   aria-pressed={isOpen}
                 >
                   <div style={{ fontSize: 12, color: "var(--muted)" }}>{KIND_LABEL[k]}</div>
-                  <div style={{ fontSize: 20, fontWeight: 600 }}>{n}</div>
+                  <div style={{ fontSize: 20, fontWeight: 600 }} className="num">{n.toLocaleString("zh-CN")}</div>
                 </button>
               );
             })}
@@ -128,7 +124,7 @@ export function GapsPage() {
           {open && (
             <div style={{ marginTop: 16 }}>
               <div className="section-title" style={{ marginBottom: 8 }}>
-                {KIND_LABEL[open]} · {items.length}
+                {KIND_LABEL[open]} · <span className="num">{items.length.toLocaleString("zh-CN")}</span>
               </div>
               {listQ.isLoading && <div className="side-note">{t("加载中…", lang)}</div>}
               {!listQ.isLoading && items.length === 0 && (
@@ -209,8 +205,6 @@ export function GapsPage() {
           </div>
         </main>
       </div>
-
-      <Statusbar left={<>{t("缺口", lang)}</>} />
-    </>
+    </AppShell>
   );
 }

@@ -1,30 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Appbar } from "../../components/Appbar";
-import { SmartBack } from "../../components/SmartBack";
+import { AppShell } from "../../components/AppShell";
 import { confirmLeave, installBeforeUnload, setDirty } from "../../guard";
 import { t, useLang } from "../../i18n";
-import { Statusbar } from "../../components/Statusbar";
 import { ApiError, coverApi, locksApi, scrapeApi, tracksApi, type TrackTagsDto } from "../../api/client";
-
-const TRACKS = [
-  "01 以父之名",
-  "02 懦夫",
-  "03 晴天",
-  "04 三年二班",
-  "05 东风破",
-  "06 你听得到",
-  "07 同一种调调",
-  "08 她的睫毛",
-  "09 爱情悬崖",
-  "10 梯田",
-  "11 双刀",
-];
-
-const DEMO_LYRICS = `故事的小黄花 从出生那年就飘着
-童年的荡秋千 随记忆一直晃到现在
-吹着前奏望着天空 我想起花瓣试着掉落`;
 
 type Draft = {
   title: string;
@@ -36,18 +16,6 @@ type Draft = {
   disc_no: string;
   genre: string;
   composer: string;
-};
-
-const DEMO: Draft = {
-  title: "晴天",
-  artist: "周杰伦",
-  album: "叶惠美",
-  album_artist: "周杰伦",
-  year: "2003",
-  track_no: "3",
-  disc_no: "1",
-  genre: "华语流行",
-  composer: "周杰伦",
 };
 
 function draftOf(tags: TrackTagsDto | null | undefined): Draft {
@@ -76,6 +44,21 @@ const FIELDS: [keyof Draft, string][] = [
   ["composer", "composer"],
 ];
 
+/** 字段 key → 界面中文名（对照表 / 字段面板共用）。 */
+const FIELD_LABEL: Record<string, string> = {
+  title: "标题",
+  artist: "艺术家",
+  album: "专辑",
+  album_artist: "专辑艺术家",
+  year: "年份",
+  track_no: "音轨号",
+  disc_no: "碟片号",
+  genre: "流派",
+  composer: "作曲",
+  lyrics: "歌词",
+  comment: "简介",
+};
+
 function diffChanges(draft: Draft, base: Draft) {
   return FIELDS.filter(([k]) => draft[k] !== base[k]).map(([k]) => ({
     field: k,
@@ -84,12 +67,28 @@ function diffChanges(draft: Draft, base: Draft) {
   }));
 }
 
-/** 单曲编辑（对照 design/track.html）：/track/0 是设计演示，/track/:id 走真实数据。 */
+const fmtSec = (s: number) => {
+  const m = Math.floor(s / 60);
+  const r = Math.floor(s % 60);
+  return `${m}:${String(r).padStart(2, "0")}`;
+};
+
+/**
+ * 单曲编辑（对照 design/redesign/track.html）。
+ *
+ * 全应用唯一的「密集专业页」：darktable 式三栏 ——
+ *   左字段面板 280px（分组 + 来源标记 ●）
+ *   中三列对照（Picard 式：字段 / 当前值（删除线）/ 建议值（加粗））
+ *   右操作台 340px（分页签：操作/来源/文件）
+ * 底栏：← 回到曲库 · 第 N / M 首 · 下一首。
+ *
+ * 数据逻辑（q / lockQ / srcQ / pendingQ / scrape / cover…）与重排前一致，只动了 JSX。
+ */
 export function TrackPage() {
   const lang = useLang();
   const { id } = useParams();
   const nav = useNavigate();
-    const raw = parseInt(id || "0", 10) || 0;
+  const raw = parseInt(id || "0", 10) || 0;
   const live = raw > 0;
   const q = useQuery({
     queryKey: ["track", raw],
@@ -99,7 +98,7 @@ export function TrackPage() {
   });
   const data = q.data;
 
-  // 锁状态（SPEC-lock-console / T71）：曲目页要显示🔒，并支持加解锁。
+  // 锁状态（SPEC-lock-console / T71）：曲目页要显示锁定态，并支持加解锁。
   // 业务锁挡的是自动流程，不挡用户自己——所以这里加解锁不影响手动保存。
   const lockQ = useQuery({
     queryKey: ["locks"],
@@ -128,15 +127,13 @@ export function TrackPage() {
       }
       await lockQ.refetch();
     } catch (e) {
-      setMsg(e instanceof ApiError ? `锁操作失败：HTTP ${e.status}` : "锁操作失败：后端不可达");
+      setMsg(e instanceof ApiError ? t("锁操作失败：HTTP {s}", { s: e.status }, lang) : t("锁操作失败：后端不可达", lang));
     } finally {
       setLockBusy(false);
     }
   };
 
   // 字段级锁（SPEC-field-lock）：target_key 编码为 `<track_id>:<field>`。
-  // 这是「这个值是定稿」——对任何来源的写入都生效（包括手动），
-  // 所以锁定字段的输入框要置为只读，否则用户会以为能改。
   const fieldLocks = useMemo(() => {
     const m = new Map<string, number>();
     const prefix = `${raw}:`;
@@ -148,8 +145,7 @@ export function TrackPage() {
     return m;
   }, [lockQ.data, raw]);
 
-  // 操作审计（op_log）：被锁/分级跳过的记录。这张表之前**只写不读**，
-  // 用户「点了保存却没变」时无从查起。
+  // 操作审计（op_log）：被锁/分级跳过的记录。
   const opsQ = useQuery({
     queryKey: ["trackOps", raw],
     queryFn: () => tracksApi.ops(raw),
@@ -173,7 +169,7 @@ export function TrackPage() {
       }
       await lockQ.refetch();
     } catch (e) {
-      setMsg(e instanceof ApiError ? `字段锁操作失败：HTTP ${e.status}` : "字段锁操作失败：后端不可达");
+      setMsg(e instanceof ApiError ? t("字段锁操作失败：HTTP {s}", { s: e.status }, lang) : t("字段锁操作失败：后端不可达", lang));
     } finally {
       setLockBusy(false);
     }
@@ -210,9 +206,7 @@ export function TrackPage() {
               ? t("已锁定：任何写入都会跳过这个字段，点此解锁", lang)
               : t("锁定这个字段：自动流程与批量操作都不会改它", lang)
           }
-          aria-label={
-            locked ? t("解锁字段 {f}", { f: field }, lang) : t("锁定字段 {f}", { f: field }, lang)
-          }
+          aria-label={locked ? t("解锁字段 {f}", { f: field }, lang) : t("锁定字段 {f}", { f: field }, lang)}
         >
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
             <rect x="5" y="11" width="14" height="10" rx="2" />
@@ -224,7 +218,6 @@ export function TrackPage() {
   };
 
   // 字段级来源（T77）：每个字段的值来自哪个源、置信度多少、什么时候写的。
-  // 之前这个 API 只有定义、界面 0 调用——用户看不到「这个标题是谁写的」。
   const srcQ = useQuery({
     queryKey: ["fieldSources", raw],
     queryFn: () => tracksApi.fieldSources(raw),
@@ -237,15 +230,6 @@ export function TrackPage() {
     return m;
   }, [srcQ.data]);
 
-  /** 字段来源：**只在悬停时出现**，不占横向空间。
-   *
-   * 手动填写是绝大多数字段的常态，行内每行都挂「源：手动 100%」是纯噪音
-   * （而且手动置信度恒为 1.0，百分比也不带信息）。真正需要知道的是
-   * 「这个值不是我自己填的」。所以：
-   * - 行内不显示任何来源文字；
-   * - 悬停字段标签看完整来源（含置信度与写入日期）；
-   * - 机器来源的标签加一条点状下划线，暗示「这里可以悬停看更多」。
-   */
   const srcInfo = (fields: string[]) => {
     for (const f of fields) {
       const v = srcMap.get(f);
@@ -254,35 +238,32 @@ export function TrackPage() {
     return null;
   };
 
+  /** 来源名 → 界面文案；保留来源名（MusicBrainz 等）但配中文解释。 */
+  const srcLabel = (s?: string | null): string | null => {
+    if (!s) return null;
+    if (s === "user" || s === "manual") return t("手动确认", lang);
+    const level = s.startsWith("policy-L") ? s.slice("policy-L".length) : "";
+    if (s.startsWith("policy")) return level ? t("自动 L{n}", { n: level }, lang) : t("自动", lang);
+    if (s === "import") return t("导入", lang);
+    if (s === "filename") return t("文件名", lang);
+    return s;
+  };
+
   const srcTitle = (fields: string[]): string | undefined => {
     const hit = srcInfo(fields);
     if (!hit) return undefined;
     const { v } = hit;
     const isManual = v.source === "user" || v.source === "manual";
-    const level = v.source.startsWith("policy-L") ? v.source.slice("policy-L".length) : "";
-    const label = isManual
-      ? t("手动确认", lang)
-      : v.source.startsWith("policy")
-        ? level
-          ? t("自动 L{n}", { n: level }, lang)
-          : t("自动", lang)
-        : v.source === "import"
-          ? t("导入", lang)
-          : v.source === "filename"
-            ? t("文件名", lang)
-            : v.source;
-    // 手动恒为满分，不报百分比（报也等于没说）
+    const label = srcLabel(v.source) ?? v.source;
     const pct =
       !isManual && v.confidence != null && v.confidence < 0.999
         ? ` · ${Math.round(v.confidence * 100)}%`
         : "";
-    const when = v.updated_at
-      ? ` · ${new Date(v.updated_at * 1000).toLocaleDateString()}`
-      : "";
+    const when = v.updated_at ? ` · ${new Date(v.updated_at * 1000).toLocaleDateString()}` : "";
     return t("来源：{s}", { s: `${label}${pct}${when}` }, lang);
   };
 
-  /** 机器来源才加下划线提示（手动的没必要——没什么可看的）。 */
+  /** 机器来源才加 ● 标记（手动是常态，不用标）。 */
   const isMachineSrc = (fields: string[]): boolean => {
     const hit = srcInfo(fields);
     if (!hit) return false;
@@ -304,7 +285,7 @@ export function TrackPage() {
     busy: boolean;
     msg: string | null;
     score: number | null;
-    items: { field: string; from: string | null; to: string }[];
+    items: { field: string; from: string | null; to: string; source?: string }[];
   }>({ busy: false, msg: null, score: null, items: [] });
   // 后台 worker 已经产出的建议：直接展示并可处置，不用重新查询
   const pendingQ = useQuery({
@@ -314,18 +295,30 @@ export function TrackPage() {
   });
   const pending = (pendingQ.data?.items ?? []).find((it) => it.track_id === raw) ?? null;
   // 只简繁差异的建议默认跳过：一次点击不该把整库的简体标签改成繁体
-  const realPending = (pending?.proposals ?? []).filter((p) => !p.script_only);
+  const realPending = useMemo(
+    () => (pending?.proposals ?? []).filter((p) => !p.script_only),
+    [pending],
+  );
+  // ---- 对照行：后台建议 + 手动查询结果合并（按字段去重，后台建议优先） ----
+  const proposals = useMemo(() => {
+    const map = new Map<string, { field: string; from: string | null; to: string; source?: string }>();
+    for (const p of realPending) map.set(p.field, { field: p.field, from: p.from, to: p.to, source: p.source });
+    for (const it of scrape.items) if (!map.has(it.field)) map.set(it.field, { field: it.field, from: it.from, to: it.to, source: it.source });
+    return [...map.values()];
+  }, [realPending, scrape.items]);
+  const score = pending?.score ?? scrape.score;
+  const matchSource = srcLabel(proposals[0]?.source ?? null);
+
   const acceptPending = async () => {
-    if (!pending) return;
-    if (realPending.length === 0) {
-      setMsg("只有简繁差异，默认跳过");
+    if (proposals.length === 0) {
+      setMsg(t("没有可接受的建议", lang));
       return;
     }
     setBusy(true);
     try {
       await tracksApi.patch({
         track_id: raw,
-        changes: realPending.map((p) => ({ field: p.field, from: p.from, to: p.to })),
+        changes: proposals.map((p) => ({ field: p.field, from: p.from, to: p.to })),
         source: { kind: "User" },
         request_id: `track-accept-${raw}-${Date.now()}`,
         // 手动写入：不走分级自动化，置信度不适用
@@ -333,11 +326,11 @@ export function TrackPage() {
       });
       // 写成功了才标 applied；dismiss 的语义是「用户忽略了它」
       await scrapeApi.markApplied(raw);
-      setMsg(`已写入 ${realPending.length} 个字段（可到历史回退）`);
+      setMsg(t("已写入 {n} 个字段（可到历史回退）", { n: proposals.length }, lang));
       void pendingQ.refetch();
       void qc.invalidateQueries({ queryKey: ["track", raw] });
     } catch (e) {
-      setMsg(e instanceof ApiError ? `写入失败：HTTP ${e.status}` : "写入失败：后端不可达");
+      setMsg(e instanceof ApiError ? t("写入失败：HTTP {s}", { s: e.status }, lang) : t("写入失败：后端不可达", lang));
     } finally {
       setBusy(false);
     }
@@ -345,10 +338,10 @@ export function TrackPage() {
   const dismissPending = async () => {
     try {
       await scrapeApi.dismiss(raw);
-      setMsg("已忽略这条建议（不会再次出现）");
+      setMsg(t("已忽略这条建议（不会再次出现）", lang));
       void pendingQ.refetch();
     } catch (e) {
-      setMsg(e instanceof ApiError ? `忽略失败：HTTP ${e.status}` : "忽略失败：后端不可达");
+      setMsg(e instanceof ApiError ? t("忽略失败：HTTP {s}", { s: e.status }, lang) : t("忽略失败：后端不可达", lang));
     }
   };
 
@@ -357,40 +350,36 @@ export function TrackPage() {
     try {
       const r = await scrapeApi.propose(raw, undefined, force);
       if (!r.ok) {
-        setScrape({ busy: false, score: r.score ?? null, items: [], msg: r.message ?? r.reason ?? "没有可用建议" });
+        setScrape({ busy: false, score: r.score ?? null, items: [], msg: r.message ?? r.reason ?? t("没有可用建议", lang) });
         return;
       }
       setScrape({
         busy: false,
         score: r.acoustid?.score ?? null,
         items: r.proposals ?? [],
-        msg: (r.proposals ?? []).length === 0 ? "与 MusicBrainz 一致，无需修改" : null,
+        msg: (r.proposals ?? []).length === 0 ? t("与 MusicBrainz 一致，无需修改", lang) : null,
       });
     } catch (e) {
       setScrape({
         busy: false,
         score: null,
         items: [],
-        msg: e instanceof ApiError ? `查询失败：HTTP ${e.status}` : "查询失败：后端不可达",
+        msg: e instanceof ApiError ? t("查询失败：HTTP {s}", { s: e.status }, lang) : t("查询失败：后端不可达", lang),
       });
     }
-  };
-  const applyScrape = () => {
-    const upd: Partial<typeof draft> = {};
-    for (const it of scrape.items) {
-      if (it.field === "title") upd.title = it.to;
-      else if (it.field === "artist") upd.artist = it.to;
-      else if (it.field === "album") upd.album = it.to;
-      else if (it.field === "year") upd.year = it.to;
-    }
-    setDraft((d) => ({ ...d, ...upd }));
-    setScrape((s) => ({ ...s, items: [], msg: "已填入表单，检查后点「保存更改」写入（会生成版本记录）" }));
   };
   // 封面历史：每次覆盖前服务端会归档上一版，这里列出来可回退
   const coverHist = useQuery({
     queryKey: ["cover-history", raw, coverVer],
     queryFn: () => coverApi.history(raw),
-    enabled: raw > 0,
+    enabled: live,
+    retry: 0,
+  });
+  // 封面是否已嵌入（字段面板「文件」组用）
+  const embeddedQ = useQuery({
+    queryKey: ["cover-embedded", raw, coverVer],
+    queryFn: () => coverApi.embedded(raw),
+    enabled: live,
     retry: 0,
   });
   const restoreCover = async (version: string) => {
@@ -398,10 +387,10 @@ export function TrackPage() {
       const r = await coverApi.restore(raw, version);
       setCoverVer((v) => v + 1);
       const size = r.bytes < 1024 ? `${r.bytes} B` : `${(r.bytes / 1024).toFixed(0)} KB`;
-      if (r.embedded) setCoverMsg(`已恢复到历史封面并写入音频文件（${size}）`);
-      else setCoverMsg(`已恢复历史封面到封面库（${size}）${r.note ? ` · ${r.note}` : ""}`);
+      if (r.embedded) setCoverMsg(t("已恢复到历史封面并写入音频文件（{s}）", { s: size }, lang));
+      else setCoverMsg(t("已恢复历史封面到封面库（{s}）", { s: size }, lang) + (r.note ? ` · ${r.note}` : ""));
     } catch (e) {
-      setCoverMsg(e instanceof ApiError ? `恢复失败：HTTP ${e.status}` : "恢复失败：后端不可达");
+      setCoverMsg(e instanceof ApiError ? t("恢复失败：HTTP {s}", { s: e.status }, lang) : t("恢复失败：后端不可达", lang));
     }
   };
   const fileRef = useRef<HTMLInputElement>(null);
@@ -413,31 +402,28 @@ export function TrackPage() {
   }, [data]);
   const qc = useQueryClient();
 
-  const base = useMemo(() => (live ? draftOf(data?.tags) : DEMO), [data, live]);
-  const changes = useMemo(() => (live ? diffChanges(draft, base) : []), [draft, base, live]);
-  const changedCount = live ? changes.length + (lyrics !== originalLyrics ? 1 : 0) : 1;
+  const base = useMemo(() => draftOf(data?.tags), [data]);
+  const changes = useMemo(() => diffChanges(draft, base), [draft, base]);
+  const changedCount = changes.length + (lyrics !== originalLyrics ? 1 : 0);
   // 有未保存改动时，离开页面（返回/工作台/命令面板/刷新）都要拦一下
   useEffect(() => {
-    setDirty(changedCount > 0, `曲目「${draft.title || "未命名"}」还有 ${changedCount} 处修改未保存`);
+    setDirty(changedCount > 0, t("曲目「{t}」还有 {n} 处修改未保存", { t: draft.title || t("未命名"), n: changedCount }, lang));
     return () => setDirty(false);
-  }, [changedCount, draft.title]);
+  }, [changedCount, draft.title, lang]);
   useEffect(() => installBeforeUnload(), []);
 
   const set = (k: keyof Draft) => (e: React.ChangeEvent<HTMLInputElement>) =>
     setDraft((d) => ({ ...d, [k]: e.target.value }));
 
   const save = async () => {
-    if (!live || !data) {
-      setMsg("演示数据：接上后端后这里会真正写入并生成版本");
-      return;
-    }
+    if (!live || !data) return;
     const lyricChanges =
       lyrics !== originalLyrics
         ? [{ field: "lyrics", from: originalLyrics || null, to: lyrics || null }]
         : [];
     const allChanges = [...changes, ...lyricChanges];
     if (allChanges.length === 0) {
-      setMsg("没有改动");
+      setMsg(t("没有改动", lang));
       return;
     }
     setBusy(true);
@@ -452,21 +438,21 @@ export function TrackPage() {
       });
       setMsg(
         r.outcome === "noop"
-          ? "无变化（未写盘）"
-          : `已写入 ${r.fields} 个字段${r.version_id ? `（版本 #${r.version_id}）` : ""}`,
+          ? t("无变化（未写盘）", lang)
+          : t("已写入 {n} 个字段", { n: r.fields }, lang) + (r.version_id ? t("（版本 #{v}）", { v: r.version_id }, lang) : ""),
       );
       await q.refetch();
       void qc.invalidateQueries({ queryKey: ["tracks"] });
       void qc.invalidateQueries({ queryKey: ["trackOps", raw] });
     } catch (e) {
-      setMsg(e instanceof ApiError ? `写入失败：HTTP ${e.status}` : "写入失败：后端不可达");
+      setMsg(e instanceof ApiError ? t("写入失败：HTTP {s}", { s: e.status }, lang) : t("写入失败：后端不可达", lang));
     } finally {
       setBusy(false);
     }
   };
 
   const reset = () => {
-    setDraft(live ? draftOf(data?.tags) : DEMO);
+    setDraft(draftOf(data?.tags));
     setLyrics(originalLyrics);
     setLyricsEdit(false);
     setMsg(null);
@@ -477,10 +463,10 @@ export function TrackPage() {
       const r = await coverApi.upload(raw, f);
       setCoverVer((v) => v + 1);
       const size = r.bytes < 1024 ? `${r.bytes} B` : `${(r.bytes / 1024).toFixed(0)} KB`;
-      if (r.embedded) setCoverMsg(`封面已保存并写入音频文件（${size}）`);
-      else setCoverMsg(`封面已保存到封面库（${size}）${r.note ? ` · ${r.note}` : ""}`);
+      if (r.embedded) setCoverMsg(t("封面已保存并写入音频文件（{s}）", { s: size }, lang));
+      else setCoverMsg(t("封面已保存到封面库（{s}）", { s: size }, lang) + (r.note ? ` · ${r.note}` : ""));
     } catch (e) {
-      setCoverMsg(e instanceof ApiError ? `封面上传失败：HTTP ${e.status}` : "封面上传失败：后端不可达");
+      setCoverMsg(e instanceof ApiError ? t("封面上传失败：HTTP {s}", { s: e.status }, lang) : t("封面上传失败：后端不可达", lang));
     }
   };
   const removeCover = async () => {
@@ -488,583 +474,576 @@ export function TrackPage() {
       const r = await coverApi.remove(raw);
       setCoverVer((v) => v + 1);
       const parts: string[] = [];
-      if (r.removed) parts.push("封面库已清空");
-      if (r.unembedded) parts.push(`已从音频文件移除 ${r.unembedded} 张内嵌封面`);
-      setCoverMsg(parts.length ? parts.join("；") : (r.note || "本来就没有封面"));
+      if (r.removed) parts.push(t("封面库已清空", lang));
+      if (r.unembedded) parts.push(t("已从音频文件移除 {n} 张内嵌封面", { n: r.unembedded }, lang));
+      setCoverMsg(parts.length ? parts.join(t("；", lang)) : r.note || t("本来就没有封面", lang));
     } catch {
-      setCoverMsg("移除失败：后端不可达");
+      setCoverMsg(t("移除失败：后端不可达", lang));
     }
+  };
+
+  // 「手动编辑」展开区与右栏页签
+  const [editOpen, setEditOpen] = useState(false);
+  const [sideTab, setSideTab] = useState<"ops" | "src" | "file">("ops");
+
+  // 底栏「第 N / M 首 · 下一首」：从当前库的曲目列表里定位这首
+  // TODO(backend)：没有「单曲在库中的位置」接口，这里用首页 500 条近似；>500 首的库 N 可能显示 —
+  const posQ = useQuery({
+    queryKey: ["track-pos", data?.track.library_id],
+    queryFn: () => tracksApi.list(data!.track.library_id, 0, 500),
+    enabled: live && !!data,
+    retry: 0,
+  });
+  const listItems = posQ.data?.items ?? [];
+  const pos = listItems.findIndex((it) => it.id === raw);
+  const posN = pos >= 0 ? pos + 1 : null;
+  const totalN = posQ.data?.total ?? null;
+  const nextId = pos >= 0 && pos + 1 < listItems.length ? listItems[pos + 1].id : null;
+  const goNext = async () => {
+    if (!nextId) return;
+    if (await confirmLeave()) nav(`/track/${nextId}`);
   };
 
   if (!live) {
     return (
-      <div style={{ minHeight: "100vh", display: "grid", placeItems: "center", color: "var(--muted)" }}>
-        
-        {t("曲目不存在 ·")} <Link to="/library" className="link">{t("回到曲库")}</Link>
-      </div>
+      <AppShell rail={false}>
+        <div className="onb-page">
+          <div className="shell-empty">
+            <div>
+              <div className="t">{t("这首曲目不存在或还没有选中")}</div>
+              <div className="d">
+                {t("在曲库里点一首歌就能进来。这里会左右对照它的当前值和建议值，确认后再写进数据库。")}
+              </div>
+              <div style={{ marginTop: "var(--s3)" }}>
+                <Link className="btn btn-primary" to="/library" style={{ textDecoration: "none" }}>
+                  {t("← 回到曲库")}
+                </Link>
+              </div>
+            </div>
+          </div>
+        </div>
+      </AppShell>
     );
   }
-  const idx = Math.max((data?.tags?.track_no ?? 1) - 1, 0);
-  const title = live ? draft.title || t("（无标题）") : "晴天";
-  const albumTitle = live ? draft.album || t("未命名专辑") : "叶惠美";
-  const lyricText = data?.tags?.lyrics ?? (live ? "" : DEMO_LYRICS);
+
+  const title = draft.title || t("（无标题）");
+  const matched = !!draft.title && !!draft.artist;
+  const lyricText = data?.tags?.lyrics ?? "";
+  const relPath = data?.track.rel_path ?? "";
+  const embeddedN = embeddedQ.data?.cover_front ?? null;
+
+  /** 左栏字段行 */
+  const FRow = ({ k, v, fields, mono }: { k: string; v: string; fields: string[]; mono?: boolean }) => (
+    <div className="frow" title={srcTitle(fields)}>
+      <span className="fk">{k}</span>
+      <span className={`fv${v ? "" : " empty"}${mono ? " mono" : ""}`}>{v || t("未设置", lang)}</span>
+      <span className="mark">{isMachineSrc(fields) ? "●" : ""}</span>
+    </div>
+  );
 
   return (
-    <>
-      <Appbar>
-        <SmartBack />
-
-        <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>
-          {t("单曲编辑", lang)}
-        </div>
-        <div className="spacer" />
-        {live && (
-          <button
-            className={`btn ${ownLock ? "btn-primary" : "btn-ghost"} hide-mobile`}
-            onClick={() => void toggleLock()}
-            disabled={lockBusy}
-            title={ownLock ? t("解锁后自动流程可继续更新这首" , lang) : t("锁定后自动刮削会跳过这首，手动编辑不受影响", lang)}
-            aria-pressed={!!ownLock}
-          >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" width="16" height="16">
-              {ownLock ? (
-                <>
-                  <rect x="5" y="11" width="14" height="10" rx="2" />
-                  <path d="M8 11V7a4 4 0 0 1 7.5-2" />
-                </>
-              ) : (
-                <>
-                  <rect x="5" y="11" width="14" height="10" rx="2" />
-                  <path d="M8 11V7a4 4 0 0 1 8 0v4" />
-                </>
-              )}
-            </svg>
-            {ownLock ? t("已锁定", lang) : t("锁定", lang)}
-          </button>
-        )}
-        <button
-          className="btn btn-ghost hide-mobile"
-          onClick={async () => {
-            if (!(await confirmLeave())) return;
-            nav(`/match?track=${raw}`, { state: { from: `/track/${raw}` } });
-          }}
-          title="到匹配页查询候选并写入"
-        >
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round">
-            <path d="m12 3 1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9Z" />
-          </svg>
-          
-          {t("去匹配")}
+    <AppShell
+      statusLeft={
+        <>
+          <Link to="/library" style={{ textDecoration: "none" }}>
+            {t("← 回到曲库")}
+          </Link>
+          <span>
+            {t("第 {a} / {b} 首", { a: posN == null ? "—" : posN.toLocaleString("zh-CN"), b: totalN == null ? "—" : totalN.toLocaleString("zh-CN") }, lang)}
+          </span>
+          {msg ? <span className="truncate">{msg}</span> : null}
+        </>
+      }
+      statusRight={
+        <button className="btn btn-ghost" style={{ height: 24, fontSize: "var(--f-xs)" }} onClick={() => void goNext()} disabled={!nextId}>
+          {t("下一首", lang)}
         </button>
-        <span className="badge wait hide-mobile" style={{ marginRight: 8 }}>{changedCount}  {t("处改动")}</span>
-        <button className="btn btn-ghost hide-mobile" onClick={reset}>{t("放弃修改", lang)}</button>
-        <button className="btn btn-primary" onClick={() => void save()} disabled={busy}>
-          {busy ? t("写入中…", lang) : t("保存更改", lang)}
-        </button>
-      </Appbar>
-
-      <div className="shell shell-review">
-        <aside className="panel">
-          <div className="side-scroll">
-            <div className="side-title">
-              {albumTitle} · {live ? 1 : TRACKS.length}  {t("首")}
-            </div>
-            {(live ? [`${String(idx + 1).padStart(2, "0")} ${title}`] : TRACKS).map((t, i) => (
-              <Link
-                className={`nav-item${i === (live ? 0 : idx) ? " active" : ""}`}
-                to={live ? `/track/${raw}` : `/track/${i + 1}`}
-                key={t}
-              >
-                {t}
-              </Link>
-            ))}
-          </div>
+      }
+    >
+      <div className="track-page">
+        {/* 左：字段面板（darktable 式，每项带来源标记 ●） */}
+        <aside className="tp-fields">
+          <div className="fgroup">{t("基本", lang)}</div>
+          <FRow k={t("标题", lang)} v={draft.title} fields={["title"]} />
+          <FRow k={t("艺术家", lang)} v={draft.artist} fields={["artist"]} />
+          <FRow k={t("专辑艺术家", lang)} v={draft.album_artist} fields={["album_artist"]} />
+          <FRow k={t("专辑", lang)} v={draft.album} fields={["album"]} />
+          <FRow k={t("年份", lang)} v={draft.year} fields={["year"]} />
+          <FRow k={t("音轨号", lang)} v={draft.track_no} fields={["track_no", "disc_no"]} />
+          <FRow k={t("碟片号", lang)} v={draft.disc_no} fields={["track_no", "disc_no"]} />
+          <div className="fgroup">{t("流派与描述", lang)}</div>
+          <FRow k={t("流派", lang)} v={draft.genre} fields={["genre"]} />
+          <FRow k={t("作曲", lang)} v={draft.composer} fields={["composer"]} />
+          <FRow k={t("简介", lang)} v={data?.tags?.comment ?? ""} fields={["comment"]} />
+          <FRow k={t("歌词", lang)} v={lyricText ? t("有歌词", lang) : ""} fields={["lyrics"]} />
+          <div className="fgroup">{t("标识", lang)}</div>
+          <FRow k={t("ISRC", lang)} v={data?.tags?.isrc ?? ""} fields={["isrc"]} />
+          {/* TODO(backend)：厂牌（label）字段数据库暂未存，先显示未设置 */}
+          <FRow k={t("厂牌", lang)} v="" fields={["label"]} />
+          <FRow k={t("MusicBrainz", lang)} v={data?.tags?.mbid ?? ""} fields={["mbid"]} mono />
+          <div className="fgroup">{t("文件", lang)}</div>
+          {/* TODO(backend)：格式 / 大小在 TrackRowDto 里没有，先显示未设置 */}
+          <FRow k={t("格式", lang)} v="" fields={["format"]} />
+          <FRow k={t("时长", lang)} v={data && data.track.duration_sec > 0 ? fmtSec(data.track.duration_sec) : ""} fields={["duration"]} />
+          <FRow k={t("大小", lang)} v="" fields={["size"]} />
+          <FRow
+            k={t("封面", lang)}
+            v={embeddedN == null ? "" : embeddedN > 0 ? t("已嵌入", lang) : t("未嵌入", lang)}
+            fields={["cover"]}
+          />
         </aside>
 
-        <main className="panel panel-solid" style={{ display: "flex", flexDirection: "column" }}>
-          <div className="review-head" style={{ padding: "14px 16px", borderBottom: "1px solid var(--line)", alignItems: "center" }}>
-            <div>
-              <h1 style={{ fontSize: "var(--t-lg)", marginBottom: 2 }}>
-                {String(idx + 1).padStart(2, "0")} {title}
-              </h1>
-              <div className="meta">
-                {live && data
-                  ? `#${data.track.id} · ${data.track.status} · ${data.track.rel_path}`
-                  : "FLAC · 44.1 kHz / 16 bit · 5:42 · 38.4 MB"}
-              </div>
-            </div>
-            <div className="reason-row" style={{ marginLeft: "auto" }}>
-              <span className="reason info">
-                {live ? t("{n} 条版本历史", { n: data?.versions ?? 0 }) : t("1 个字段与源不一致")}
-              </span>
-              <span className="reason">{t("已锁定：封面")}</span>
-            </div>
+        {/* 中：三列对照（Picard 式） */}
+        <main className="tp-main">
+          <div className="tp-head">
+            <h1>
+              <span className="truncate">{title}</span>
+              {ownLock ? (
+                <span className="pill pill-warn">{t("已锁定", lang)}</span>
+              ) : (
+                <span className={`pill ${matched ? "pill-ok" : "pill-pending"}`}>
+                  {matched ? t("已匹配", lang) : t("未匹配", lang)}
+                </span>
+              )}
+            </h1>
+            <div className="path">{relPath}</div>
           </div>
 
-          <div className="track-edit">
-            {data?.tags?.extras?.InferredFrom === "filename" && (
-              <div className="side-note" style={{ marginBottom: 8 }}>
-                这个文件里没有可读的标签（如 WMA），标题/艺术家/曲号是从文件名推断的；
-                保存改动会正常写入版本记录。
-              </div>
-            )}
-            <div className="track-fields">
-            {msg && <div className="err-banner" style={{ marginBottom: 8 }}>{msg}</div>}
-            <div className="edit-row">
-              <span
-                className={`k${isMachineSrc(["title"]) ? " has-src" : ""}`}
-                title={srcTitle(["title"])}
-              >
-                {t("标题")}
-              </span>
-              <div className="v">
-                <LockedInput className="dup" field="title" value={draft.title} onChange={set("title")} aria-label={t("标题")} />
-              </div>
-            </div>
-            <div className="edit-row">
-              <span
-                className={`k${isMachineSrc(["artist"]) ? " has-src" : ""}`}
-                title={srcTitle(["artist"])}
-              >
-                {t("艺术家")}
-              </span>
-              <div className="v"><LockedInput field="artist" value={draft.artist} onChange={set("artist")} aria-label={t("艺术家")} /></div>
-            </div>
-            <div className="edit-row">
-              <span
-                className={`k${isMachineSrc(["album"]) ? " has-src" : ""}`}
-                title={srcTitle(["album"])}
-              >
-                {t("专辑")}
-              </span>
-              <div className="v"><LockedInput field="album" value={draft.album} onChange={set("album")} aria-label={t("专辑")} /></div>
-            </div>
-            <div className="edit-row">
-              <span
-                className={`k${isMachineSrc(["album_artist"]) ? " has-src" : ""}`}
-                title={srcTitle(["album_artist"])}
-              >
-                {t("专辑艺术家")}
-              </span>
-              <div className="v"><LockedInput field="album_artist" value={draft.album_artist} onChange={set("album_artist")} aria-label={t("专辑艺术家")} /></div>
-            </div>
-            <div className="edit-row">
-              <span
-                className={`k${isMachineSrc(["year"]) ? " has-src" : ""}`}
-                title={srcTitle(["year"])}
-              >
-                {t("年份")}
-              </span>
-              <div className="v"><LockedInput field="year" value={draft.year} onChange={set("year")} aria-label={t("年份")} maxWidth={96} /></div>
-            </div>
-            <div className="edit-row">
-              <span
-                className={`k${isMachineSrc(["track_no", "disc_no"]) ? " has-src" : ""}`}
-                title={srcTitle(["track_no", "disc_no"])}
-              >
-                {t("轨号 / 碟号")}
-              </span>
-              <div className="v">
-                <LockedInput field="track_no" value={draft.track_no} onChange={set("track_no")} aria-label="轨号" maxWidth={72} />
-                <span style={{ color: "var(--muted)" }}>/</span>
-                <input value={live ? "" : String(TRACKS.length)} readOnly aria-label="轨号总数" style={{ maxWidth: 72 }} />
-                <span style={{ color: "var(--muted)", margin: "0 4px" }}>·</span>
-                <LockedInput field="disc_no" value={draft.disc_no} onChange={set("disc_no")} aria-label="碟号" maxWidth={72} />
-              </div>
-            </div>
-            <div className="edit-row">
-              <span
-                className={`k${isMachineSrc(["genre"]) ? " has-src" : ""}`}
-                title={srcTitle(["genre"])}
-              >
-                {t("流派")}
-              </span>
-              <div className="v"><LockedInput field="genre" value={draft.genre} onChange={set("genre")} aria-label={t("流派")} /></div>
-            </div>
-            <div className="edit-row">
-              <span
-                className={`k${isMachineSrc(["composer"]) ? " has-src" : ""}`}
-                title={srcTitle(["composer"])}
-              >
-                {t("作曲")}
-              </span>
-              <div className="v"><LockedInput field="composer" value={draft.composer} onChange={set("composer")} aria-label={t("作曲")} /></div>
-            </div>
-            <div className="edit-row">
-              <span className="k">ISRC</span>
-              <div className="v">
-                <input
-                  value={data?.tags?.isrc ?? (live ? "" : "TW-A21-03-00003")}
-                  readOnly
-                  aria-label="ISRC"
-                  style={{ fontFamily: "var(--mono)", fontSize: 12 }}
-                />
-              </div>
-            </div>
-
-            </div>
-
-            <div className="track-lyrics">
-              <div className="section-title" style={{ margin: "0 0 8px" }}>
-              
-              {t("歌词")}{" "}
-              <span className="link" style={{ fontWeight: 500, cursor: "pointer" }} onClick={() => setLyricsEdit((v) => !v)}>
-                {lyricsEdit ? t("完成") : t("编辑")}
-              </span>
-            </div>
-            {lyricsEdit ? (
-              <textarea
-                value={lyrics}
-                onChange={(e) => setLyrics(e.target.value)}
-                aria-label={t("歌词")}
-                className="lyrics-edit"
-              />
-            ) : (
-              <div className="lyrics-box" style={{ whiteSpace: "pre-line" }}>
-                {lyricText || (live ? t("（这个文件没有内嵌歌词）") : "")}
-              </div>
-            )}
-            {coverMsg && <div className="side-note" style={{ marginTop: 6 }}>{coverMsg}</div>}
-
-              <div className="side-note" style={{ margin: "10px 0 0" }}>{t("保存后生成一条版本记录，可回退；放弃则不留痕迹。")}</div>
-            </div>
-          </div>
-        </main>
-
-        <aside className="panel" style={{ overflow: "auto" }}>
-          <div style={{ padding: "14px 12px 0" }}>
-            <div className="cover" style={{ width: "100%", height: 150, fontSize: 44, borderRadius: 12, overflow: "hidden", position: "relative" }}>
-              {(draft.album || "叶").slice(0, 1)}
-              <img
-                src={coverApi.url(raw, coverVer)}
-                alt="封面"
-                style={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "cover" }}
-                onError={(e) => {
-                  (e.currentTarget as HTMLImageElement).style.display = "none";
-                }}
-              />
-            </div>
-            {/* 面板只有 ~260px 宽：4 个按钮横排会溢出被裁，改成 2×2 网格 */}
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6, marginTop: 8 }}>
-              <input
-                ref={fileRef}
-                type="file"
-                accept="image/jpeg,image/png,image/webp"
-                style={{ display: "none" }}
-                onChange={(e) => void uploadCover(e.target.files?.[0] ?? null)}
-              />
-              <button className="btn btn-ghost" style={{ justifyContent: "center", fontSize: 12 }} onClick={() => fileRef.current?.click()}>{t("更换封面", lang)}</button>
-              <button
-                className="btn btn-subtle"
-                style={{ fontSize: 12 }}
-                disabled={covBusy}
-                onClick={async () => {
-                  setCovBusy(true);
-                  setCovCands(null);
-                  setCoverMsg(null);
-                  try {
-                    const r = await coverApi.candidates(raw);
-                    setCovCands(r.items.slice(0, 8));
-                    if (!r.items.length) setCoverMsg(t("两个来源都没找到封面：可以先用「更换封面」手动选一张"));
-                  } catch (e) {
-                    setCoverMsg(
-                      e instanceof ApiError
-                        ? `${t("查找封面失败")}：HTTP ${e.status}${e.status === 400 ? `（${t("需要先有专辑名")}）` : ""}`
-                        : `${t("查找封面失败")}：${t("后端不可达")}`,
-                    );
-                  } finally {
-                    setCovBusy(false);
-                  }
-                }}
-              >
-                {covBusy ? t("查找中…") : t("查找封面")}
-              </button>
-              <button className="btn btn-subtle" style={{ fontSize: 12 }} onClick={() => void removeCover()}>{t("移除", lang)}</button>
-              <button
-                className="btn btn-subtle"
-                style={{ fontSize: 12 }}
-                onClick={async () => {
-                  try {
-                    const r = await coverApi.embed(raw);
-                    const v = await coverApi.embedded(raw).catch(() => null);
-                    setCoverMsg(
-                      `已写入音频封面：${(r.bytes_before / 1024).toFixed(0)} KB → ${(r.bytes_after / 1024).toFixed(0)} KB` +
-                        (v ? ` · 校验：内嵌 ${v.cover_front} 张 CoverFront` : ""),
-                    );
-                  } catch (e) {
-                    setCoverMsg(e instanceof ApiError ? `写入音频失败：HTTP ${e.status}${e.status === 403 ? "（只读模式）" : ""}` : "写入音频失败：后端不可达");
-                  }
-                }}
-              >
-                {t("写入音频", lang)}
-              </button>
-            </div>
-
-            {covCands && covCands.length > 0 && (
-              <div className="cover-cand" style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 6, marginTop: 8 }}>
-                {covCands.map((c) => (
-                  <button
-                    key={c.url}
-                    title={`${c.source}${c.album ? " · " + c.album : ""}${c.year ? " (" + c.year + ")" : ""}`}
-                    style={{ padding: 0, border: "1px solid var(--line)", borderRadius: 8, overflow: "hidden", background: "none", cursor: "pointer", aspectRatio: "1" }}
-                    disabled={covBusy}
-                    onClick={async () => {
-                      setCovBusy(true);
-                      try {
-                        const r = await coverApi.fromUrl(raw, c.url, true);
-                        setCoverVer((v) => v + 1);
-                        setCoverMsg(
-                          `${t("已应用封面")} (${c.source}, ${(r.bytes / 1024).toFixed(0)} KB)` +
-                            (r.embedded ? ` · ${t("已写入音频")}` : ` · ${t("只保存未写入")}`),
-                        );
-                        setCovCands(null);
-                      } catch (e) {
-                        setCoverMsg(
-                          e instanceof ApiError
-                            ? `${t("应用封面失败")}：HTTP ${e.status}${e.status === 403 ? ` (${t("只读模式")})` : ""}`
-                            : `${t("应用封面失败")}：${t("后端不可达")}`,
-                        );
-                      } finally {
-                        setCovBusy(false);
-                      }
-                    }}
-                  >
-                    <img
-                      src={c.thumb ?? c.url}
-                      alt={c.album ?? "cover"}
-                      style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
-                      loading="lazy"
-                    />
-                  </button>
-                ))}
-              </div>
-            )}
-
-            {(coverHist.data?.items.length ?? 0) > 0 && (
-              <>
-                <div className="section-title" style={{ margin: "12px 0 4px", fontSize: 12 }}>
-                  {t("封面历史")} · {coverHist.data?.items.length} {t("版")}
+          <div className="tp-cmp">
+            <div className="tp-section">
+              <div className="t">{t("当前值 vs 建议值", lang)}</div>
+              {proposals.length === 0 ? (
+                <div className="shell-empty">
+                  <div>
+                    <div className="t">{t("还没有建议值")}</div>
+                    <div className="d">
+                      {t("点右侧的「重新匹配」，音橱会为这首找一次标签建议；也可以打开「手动编辑字段」自己填。")}
+                    </div>
+                  </div>
                 </div>
-                <div className="cover-hist">
-                  {coverHist.data?.items.map((it) => {
-                    const ms = Number(it.version.split(".")[0]);
-                    const when = Number.isFinite(ms) && ms > 0
-                      ? new Date(ms).toLocaleString(undefined, {
-                          month: "2-digit",
-                          day: "2-digit",
-                          hour: "2-digit",
-                          minute: "2-digit",
-                        })
-                      : it.version;
+              ) : (
+                <>
+                  <div className="tp-cmphead">
+                    <span>{t("字段", lang)}</span>
+                    <span>{t("当前值", lang)}</span>
+                    <span>{t("建议值", lang)}</span>
+                  </div>
+                  {proposals.map((p) => {
+                    const cur = p.from ?? (draft as Record<string, string>)[p.field] ?? "";
                     return (
-                      <div className="cover-hist-row" key={it.version}>
-                        <span className="cover-hist-when">{when}</span>
-                        <span className="cover-hist-size">
-                          {it.bytes < 1024 ? `${it.bytes} B` : `${(it.bytes / 1024).toFixed(0)} KB`}
-                        </span>
-                        <button
-                          className="btn btn-ghost cover-hist-btn"
-                          onClick={() => void restoreCover(it.version)}
-                        >
-                          {t("恢复")}
-                        </button>
+                      <div className="tp-row" key={p.field}>
+                        <span className="k">{t(FIELD_LABEL[p.field] ?? p.field, lang)}</span>
+                        <span className="orig">{cur || t("—", lang)}</span>
+                        <span className="prop">{p.to}</span>
                       </div>
                     );
                   })}
+                </>
+              )}
+            </div>
+
+            <div className="tp-section">
+              <div className="t">{t("来源与置信度", lang)}</div>
+              <div className="tp-row">
+                <span className="k">{t("来源", lang)}</span>
+                <span className="none">{t("—", lang)}</span>
+                <span className="prop">{matchSource ?? t("—", lang)}</span>
+              </div>
+              <div className="tp-row">
+                <span className="k">{t("置信度", lang)}</span>
+                <span className="none">{t("—", lang)}</span>
+                <span className="prop">
+                  {score != null ? (
+                    <span className="pill pill-ok num">{Math.round(score * 100)}%</span>
+                  ) : (
+                    t("—", lang)
+                  )}
+                </span>
+              </div>
+              <div className="tp-row">
+                <span className="k">{t("识别时间", lang)}</span>
+                <span className="none">{t("—", lang)}</span>
+                {/* TODO(backend)：建议的产出时间接口没带，先显示 — */}
+                <span className="prop">{t("—", lang)}</span>
+              </div>
+            </div>
+
+            {editOpen && (
+              <div className="tp-edit">
+                <div className="edit-actions">
+                  <button className="btn btn-primary" onClick={() => void save()} disabled={busy}>
+                    {busy ? t("写入中…", lang) : t("保存更改", lang)}
+                  </button>
+                  <button className="btn btn-ghost" onClick={reset}>
+                    {t("放弃修改", lang)}
+                  </button>
                 </div>
-              </>
+                {msg && (
+                  <div className="onb-err" style={{ marginBottom: "var(--s3)" }} role="status">
+                    {msg}
+                  </div>
+                )}
+                <div className="tp-row" style={{ borderBottom: "none", paddingBottom: 0 }}>
+                  <span className="k">{t("标题", lang)}</span>
+                  <span className="prop" style={{ gridColumn: "2 / 4" }}>
+                    <LockedInput field="title" value={draft.title} onChange={set("title")} aria-label={t("标题", lang)} />
+                  </span>
+                </div>
+                <div className="tp-row" style={{ borderBottom: "none" }}>
+                  <span className="k">{t("艺术家", lang)}</span>
+                  <span className="prop" style={{ gridColumn: "2 / 4" }}>
+                    <LockedInput field="artist" value={draft.artist} onChange={set("artist")} aria-label={t("艺术家", lang)} />
+                  </span>
+                </div>
+                <div className="tp-row" style={{ borderBottom: "none" }}>
+                  <span className="k">{t("专辑", lang)}</span>
+                  <span className="prop" style={{ gridColumn: "2 / 4" }}>
+                    <LockedInput field="album" value={draft.album} onChange={set("album")} aria-label={t("专辑", lang)} />
+                  </span>
+                </div>
+                <div className="tp-row" style={{ borderBottom: "none" }}>
+                  <span className="k">{t("专辑艺术家", lang)}</span>
+                  <span className="prop" style={{ gridColumn: "2 / 4" }}>
+                    <LockedInput field="album_artist" value={draft.album_artist} onChange={set("album_artist")} aria-label={t("专辑艺术家", lang)} />
+                  </span>
+                </div>
+                <div className="tp-row" style={{ borderBottom: "none" }}>
+                  <span className="k">{t("年份", lang)}</span>
+                  <span className="prop" style={{ gridColumn: "2 / 4" }}>
+                    <LockedInput field="year" value={draft.year} onChange={set("year")} aria-label={t("年份", lang)} maxWidth={96} />
+                  </span>
+                </div>
+                <div className="tp-row" style={{ borderBottom: "none" }}>
+                  <span className="k">{t("音轨号 / 碟片号", lang)}</span>
+                  <span className="prop" style={{ gridColumn: "2 / 4", display: "flex", gap: "var(--s2)", alignItems: "center" }}>
+                    <LockedInput field="track_no" value={draft.track_no} onChange={set("track_no")} aria-label={t("音轨号", lang)} maxWidth={72} />
+                    <span style={{ color: "var(--muted)" }}>/</span>
+                    <LockedInput field="disc_no" value={draft.disc_no} onChange={set("disc_no")} aria-label={t("碟片号", lang)} maxWidth={72} />
+                  </span>
+                </div>
+                <div className="tp-row" style={{ borderBottom: "none" }}>
+                  <span className="k">{t("流派", lang)}</span>
+                  <span className="prop" style={{ gridColumn: "2 / 4" }}>
+                    <LockedInput field="genre" value={draft.genre} onChange={set("genre")} aria-label={t("流派", lang)} />
+                  </span>
+                </div>
+                <div className="tp-row" style={{ borderBottom: "none" }}>
+                  <span className="k">{t("作曲", lang)}</span>
+                  <span className="prop" style={{ gridColumn: "2 / 4" }}>
+                    <LockedInput field="composer" value={draft.composer} onChange={set("composer")} aria-label={t("作曲", lang)} />
+                  </span>
+                </div>
+
+                <div className="tp-lyrics">
+                  <div className="t" style={{ fontSize: "var(--f-xs)", color: "var(--muted)", fontWeight: 600, marginBottom: "var(--s2)" }}>
+                    {t("歌词", lang)}{" "}
+                    <span
+                      className="link"
+                      style={{ cursor: "pointer", fontWeight: 500 }}
+                      onClick={() => setLyricsEdit((v) => !v)}
+                    >
+                      {lyricsEdit ? t("完成", lang) : t("编辑", lang)}
+                    </span>
+                  </div>
+                  {lyricsEdit ? (
+                    <textarea value={lyrics} onChange={(e) => setLyrics(e.target.value)} aria-label={t("歌词", lang)} />
+                  ) : (
+                    <div className="lyrics-box">{lyricText || t("（这个文件没有内嵌歌词）", lang)}</div>
+                  )}
+                  {coverMsg && <div className="tp-note" style={{ marginTop: "var(--s2)" }}>{coverMsg}</div>}
+                  <div className="tp-note" style={{ marginTop: "var(--s2)" }}>
+                    {t("保存后生成一条版本记录，可回退；放弃则不留痕迹。", lang)}
+                  </div>
+                </div>
+              </div>
             )}
           </div>
+        </main>
 
-          <div className="section-title" style={{ margin: "14px 12px 6px" }}>{t("AcoustID 刮削")}</div>
-          {pending && (
-            <div style={{ padding: "0 12px 8px" }}>
-              <div className="side-note" style={{ marginBottom: 6 }}>
-                {t("后台已为这首产出建议（不必重查）：", lang)}
-              </div>
-              <div className="scrape-list">
-                {pending.proposals.map((p) => (
-                  <div className="scrape-row" key={p.field}>
-                    <span className="scrape-field">{p.field}</span>
-                    <span className="scrape-from">{p.from || "—"}</span>
-                    <span className="scrape-arrow">→</span>
-                    <span className="scrape-to">{p.to}</span>
-                  </div>
-                ))}
-              </div>
-              <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
-                <button
-                  className="btn btn-primary"
-                  style={{ flex: 1, justifyContent: "center", height: 26, fontSize: 12 }}
-                  disabled={busy}
-                  onClick={() => void acceptPending()}
-                >
-                  {t("接受建议", lang)}
+        {/* 右：操作台（分页签：操作 / 来源 / 文件） */}
+        <aside className="tp-side">
+          <div className="tp-side-head">
+            <div className="tabs-inline">
+              <button className={`ti${sideTab === "ops" ? " on" : ""}`} onClick={() => setSideTab("ops")}>
+                {t("操作", lang)}
+              </button>
+              <button className={`ti${sideTab === "src" ? " on" : ""}`} onClick={() => setSideTab("src")}>
+                {t("来源", lang)}
+              </button>
+              <button className={`ti${sideTab === "file" ? " on" : ""}`} onClick={() => setSideTab("file")}>
+                {t("文件", lang)}
+              </button>
+            </div>
+          </div>
+
+          {sideTab === "ops" && (
+            <div className="tp-acts">
+              <button className="btn" onClick={() => void acceptPending()} disabled={busy || realPending.length === 0}>
+                {t("接受全部建议值", lang)}
+              </button>
+              {pending && (
+                <button className="btn btn-ghost" onClick={() => void dismissPending()} disabled={busy}>
+                  {t("忽略这条建议", lang)}
                 </button>
-                <button
-                  className="btn btn-ghost"
-                  style={{ flex: 1, justifyContent: "center", height: 26, fontSize: 12 }}
-                  onClick={() => void dismissPending()}
-                >
-                  {t("忽略", lang)}
-                </button>
-              </div>
+              )}
+              <button
+                className="btn"
+                disabled={busy || realPending.length === 0 || score == null || score < 0.9}
+                title={score != null && score < 0.9 ? t("这条建议置信度不够高，先看一眼再决定更稳妥。", lang) : undefined}
+                onClick={() => void acceptPending()}
+              >
+                {t("只接受高置信度字段", lang)}
+                {/* TODO(backend)：置信度按字段粒度给出后，这里改为只接受 ≥0.9 的字段 */}
+              </button>
+              <button className="btn" onClick={() => void runScrape(false)} disabled={scrape.busy}>
+                {scrape.busy ? t("查询中…", lang) : t("重新匹配", lang)}
+              </button>
+              <button
+                className="btn"
+                onClick={() => void runScrape(true)}
+                disabled={scrape.busy}
+                title={t("忽略本地缓存（含「没匹配到」）重新请求 AcoustID", lang)}
+              >
+                {t("强制重查（不走缓存）", lang)}
+              </button>
+              <div className="tp-div" />
+              <button className="btn" aria-pressed={editOpen} onClick={() => setEditOpen((v) => !v)}>
+                {editOpen ? t("收起手动编辑", lang) : t("手动编辑字段", lang)}
+              </button>
+              <Link className="btn" to={`/history?track=${raw}`} state={{ from: `/track/${raw}` }} style={{ textDecoration: "none" }}>
+                {t("查看历史版本", lang)}
+              </Link>
+              <button className="btn" onClick={() => void toggleLock()} disabled={lockBusy} aria-pressed={!!ownLock}>
+                {ownLock ? t("解锁这首（自动流程可更新）", lang) : t("锁定这首（不再自动匹配）", lang)}
+              </button>
+              <div className="tp-div" />
+              {/* TODO(backend)：写文件走复核确认流程（SPEC-write-guard）；单曲页暂只写数据库 */}
+              <button
+                className="btn btn-danger"
+                disabled
+                title={t("写入文件在「复核」页确认后进行；这里的改动目前只写进数据库。", lang)}
+              >
+                {t("写入文件", lang)}
+              </button>
+              <p className="tp-note">
+                {t("写入前会先备份，可一键还原。目前改动只在数据库里。", lang)}
+              </p>
             </div>
           )}
-          <div style={{ padding: "0 12px" }}>
-            <button
-              className="btn btn-ghost"
-              style={{ width: "100%", justifyContent: "center", height: 28, fontSize: 12 }}
-              onClick={() => void runScrape(false)}
-              disabled={scrape.busy}
-            >
-              {scrape.busy ? t("查询中…") : t("查询 AcoustID + MusicBrainz")}
-            </button>
-            <button
-              className="btn btn-ghost"
-              style={{ width: "100%", justifyContent: "center", height: 26, fontSize: 12, marginTop: 4 }}
-              onClick={() => void runScrape(true)}
-              disabled={scrape.busy}
-              title={t("忽略本地缓存（含「没匹配到」）重新请求 AcoustID")}
-            >
-              {t("强制重查（不走缓存）")}
-            </button>
-            {scrape.score !== null && (
-              <div className="side-note" style={{ marginTop: 6 }}>
-                {t("AcoustID 置信度")} {(scrape.score * 100).toFixed(1)}%
-              </div>
-            )}
-            {scrape.msg && (
-              <div className="side-note" style={{ marginTop: 6 }}>
-                {scrape.msg}
-              </div>
-            )}
-            {scrape.items.length > 0 && (
-              <>
-                <div className="scrape-list">
-                  {scrape.items.map((it) => (
-                    <div className="scrape-row" key={it.field}>
-                      <span className="scrape-field">{it.field}</span>
-                      <span className="scrape-from">{it.from || "—"}</span>
-                      <span className="scrape-arrow">→</span>
-                      <span className="scrape-to">{it.to}</span>
-                    </div>
-                  ))}
-                </div>
-                <button
-                  className="btn btn-primary"
-                  style={{ width: "100%", justifyContent: "center", height: 28, fontSize: 12, marginTop: 6 }}
-                  onClick={applyScrape}
-                >
-                  {t("填入表单并检查")}
-                </button>
-              </>
-            )}
-          </div>
 
-          <div className="section-title" style={{ margin: "14px 12px 6px" }}>{t("文件")}</div>
-          <div style={{ padding: "0 12px" }}>
-            <div className="kv"><span>{t("格式")}</span><b>{live ? t("按文件实测") : "FLAC 16/44.1"}</b></div>
-            <div className="kv"><span>{t("大小")}</span><b>{live ? t("见数据库") : "38.4 MB"}</b></div>
-            <div className="kv">
-              <span>{t("路径")}</span>
-              <b style={{ fontFamily: "var(--mono)", fontSize: "var(--t-xs)" }}>
-                {live ? data?.track.rel_path ?? "—" : "周杰伦/叶惠美/03.flac"}
-              </b>
-            </div>
-          </div>
-
-          <div className="section-title" style={{ margin: "14px 12px 6px" }}>{t("最近修改")}</div>
-          <div className="timeline" style={{ padding: "0 12px" }}>
-            <div className="tl-item" style={{ paddingBottom: 12 }}>
-              <span className="tl-dot scrape" />
-              <div>
-                <div className="tl-top">
-                  <span className="tl-op">{live ? t("扫描入库") : "刮削 MusicBrainz"}</span>
-                  <span className="tl-ts">{live ? t("刚刚") : "14:02"}</span>
-                </div>
-                <div className="tl-meta">{live ? t("{n} 个版本", { n: data?.versions ?? 0 }) : "3 个字段"}</div>
-              </div>
-            </div>
-            <div className="tl-item">
-              <span className="tl-dot ext" />
-              <div>
-                <div className="tl-top"><span className="tl-op">{t("外部修改")}</span><span className="tl-ts">{t("昨天")}</span></div>
-                <div className="tl-meta">{t("2 个字段")}</div>
-              </div>
-            </div>
-          </div>
-
-          {skippedOps.length > 0 && (
-            <div style={{ padding: "0 12px", marginTop: 10 }}>
-              <div className="section-title" style={{ margin: "8px 0 4px", fontSize: 12 }}>
-                {t("最近被跳过", lang)}
-              </div>
-              {skippedOps.map((o) => {
-                const d = typeof o.detail === "object" && o.detail ? o.detail : {};
-                const reason = (d as { reason?: string }).reason ?? "";
-                const fields = ((d as { fields?: string[] }).fields ?? []).join(" / ");
-                const label = reason.startsWith("locked:field")
-                  ? t("字段已锁定", lang)
-                  : reason.startsWith("locked")
-                    ? t("曲目已锁定", lang)
-                    : reason === "low_confidence"
-                      ? t("置信度不足", lang)
-                      : reason === "no_confidence"
-                        ? t("未带置信度", lang)
-                        : reason.startsWith("policy")
-                          ? t("被分级拦下", lang)
-                          : reason || o.op;
+          {sideTab === "src" && (
+            <div className="tp-block">
+              <div className="t">{t("字段来源", lang)}</div>
+              {(srcQ.data?.items ?? []).length === 0 && (
+                <p className="tp-note">{t("还没有来源记录。识别或手动保存后，这里会显示每个字段来自哪里。", lang)}</p>
+              )}
+              {(srcQ.data?.items ?? []).map((it) => {
+                const manual = it.source === "user" || it.source === "manual";
                 return (
-                  <div
-                    key={o.id}
-                    className="side-note"
-                    style={{ display: "flex", gap: 6, marginBottom: 2 }}
-                    title={fields || label}
-                  >
-                    <span style={{ color: "var(--primary)", flex: "none" }}>{label}</span>
-                    <span
-                      style={{
-                        minWidth: 0,
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        whiteSpace: "nowrap",
-                      }}
-                    >
-                      {fields || "—"}
+                  <div className="shell-kv" key={it.field}>
+                    <span className="k">{t(FIELD_LABEL[it.field] ?? it.field, lang)}</span>
+                    <span className="v">
+                      {srcLabel(it.source) ?? it.source}
+                      {!manual && it.confidence != null ? (
+                        <span className="num"> · {Math.round(it.confidence * 100)}%</span>
+                      ) : null}
+                      {it.updated_at ? (
+                        <span className="num mono"> · {new Date(it.updated_at * 1000).toLocaleDateString()}</span>
+                      ) : null}
                     </span>
                   </div>
                 );
               })}
+
+              {skippedOps.length > 0 && (
+                <>
+                  <div className="t" style={{ marginTop: "var(--s4)" }}>{t("最近被跳过", lang)}</div>
+                  {skippedOps.map((o) => {
+                    const d = typeof o.detail === "object" && o.detail ? o.detail : {};
+                    const reason = (d as { reason?: string }).reason ?? "";
+                    const fields = ((d as { fields?: string[] }).fields ?? []).join(" / ");
+                    const label = reason.startsWith("locked:field")
+                      ? t("字段已锁定", lang)
+                      : reason.startsWith("locked")
+                        ? t("曲目已锁定", lang)
+                        : reason === "low_confidence"
+                          ? t("置信度不足", lang)
+                          : reason === "no_confidence"
+                            ? t("未带置信度", lang)
+                            : reason.startsWith("policy")
+                              ? t("被分级拦下", lang)
+                              : reason || o.op;
+                    return (
+                      <div key={o.id} className="tp-note" style={{ display: "flex", gap: "var(--s2)" }} title={fields || label}>
+                        <span style={{ color: "var(--primary)", flex: "none" }}>{label}</span>
+                        <span className="truncate">{fields || t("—", lang)}</span>
+                      </div>
+                    );
+                  })}
+                </>
+              )}
             </div>
           )}
 
-          <div className="actions" style={{ padding: "0 12px", marginTop: 8 }}>
-            <Link
-              className="btn btn-ghost"
-              to={live ? `/history?track=${raw}` : "/history"}
-              state={{ from: `/track/${raw}` }}
-              style={{ textDecoration: "none" }}
-            >
-              
-              {t("查看完整历史")}
-            </Link>
-          </div>
+          {sideTab === "file" && (
+            <div className="tp-block">
+              <div className="t">{t("封面", lang)}</div>
+              <div className="tp-cover">
+                {(draft.album || "?").slice(0, 1)}
+                <img
+                  src={coverApi.url(raw, coverVer)}
+                  alt={t("封面", lang)}
+                  onError={(e) => {
+                    (e.currentTarget as HTMLImageElement).style.display = "none";
+                  }}
+                />
+              </div>
+              <div className="tp-btn2">
+                <input
+                  ref={fileRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  style={{ display: "none" }}
+                  onChange={(e) => void uploadCover(e.target.files?.[0] ?? null)}
+                />
+                <button className="btn btn-ghost" onClick={() => fileRef.current?.click()}>
+                  {t("更换封面", lang)}
+                </button>
+                <button
+                  className="btn"
+                  disabled={covBusy}
+                  onClick={async () => {
+                    setCovBusy(true);
+                    setCovCands(null);
+                    setCoverMsg(null);
+                    try {
+                      const r = await coverApi.candidates(raw);
+                      setCovCands(r.items.slice(0, 8));
+                      if (!r.items.length) setCoverMsg(t("两个来源都没找到封面：可以先用「更换封面」手动选一张", lang));
+                    } catch (e) {
+                      setCoverMsg(
+                        e instanceof ApiError
+                          ? `${t("查找封面失败", lang)}：HTTP ${e.status}${e.status === 400 ? `（${t("需要先有专辑名", lang)}）` : ""}`
+                          : `${t("查找封面失败", lang)}：${t("后端不可达", lang)}`,
+                      );
+                    } finally {
+                      setCovBusy(false);
+                    }
+                  }}
+                >
+                  {covBusy ? t("查找中…", lang) : t("查找封面", lang)}
+                </button>
+                <button className="btn" onClick={() => void removeCover()}>
+                  {t("移除", lang)}
+                </button>
+                <button
+                  className="btn"
+                  onClick={async () => {
+                    try {
+                      const r = await coverApi.embed(raw);
+                      const v = await coverApi.embedded(raw).catch(() => null);
+                      setCoverMsg(
+                        `${t("已写入音频封面", lang)}：${(r.bytes_before / 1024).toFixed(0)} KB → ${(r.bytes_after / 1024).toFixed(0)} KB` +
+                          (v ? ` · ${t("校验：内嵌 {n} 张封面", { n: v.cover_front }, lang)}` : ""),
+                      );
+                      setCoverVer((x) => x + 1);
+                    } catch (e) {
+                      setCoverMsg(
+                        e instanceof ApiError
+                          ? `${t("写入音频失败", lang)}：HTTP ${e.status}${e.status === 403 ? `（${t("只读模式", lang)}）` : ""}`
+                          : t("写入音频失败：后端不可达", lang),
+                      );
+                    }
+                  }}
+                >
+                  {t("写入音频", lang)}
+                </button>
+              </div>
+
+              {covCands && covCands.length > 0 && (
+                <div className="tp-cover-grid">
+                  {covCands.map((cd) => (
+                    <button
+                      key={cd.url}
+                      title={`${cd.source}${cd.album ? " · " + cd.album : ""}${cd.year ? " (" + cd.year + ")" : ""}`}
+                      disabled={covBusy}
+                      onClick={async () => {
+                        setCovBusy(true);
+                        try {
+                          const r = await coverApi.fromUrl(raw, cd.url, true);
+                          setCoverVer((v) => v + 1);
+                          setCoverMsg(
+                            `${t("已应用封面", lang)} (${cd.source}, ${(r.bytes / 1024).toFixed(0)} KB)` +
+                              (r.embedded ? ` · ${t("已写入音频", lang)}` : ` · ${t("只保存未写入", lang)}`),
+                          );
+                          setCovCands(null);
+                        } catch (e) {
+                          setCoverMsg(
+                            e instanceof ApiError
+                              ? `${t("应用封面失败", lang)}：HTTP ${e.status}${e.status === 403 ? `（${t("只读模式", lang)}）` : ""}`
+                              : `${t("应用封面失败", lang)}：${t("后端不可达", lang)}`,
+                          );
+                        } finally {
+                          setCovBusy(false);
+                        }
+                      }}
+                    >
+                      <img src={cd.thumb ?? cd.url} alt={cd.album ?? "cover"} loading="lazy" />
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {(coverHist.data?.items.length ?? 0) > 0 && (
+                <>
+                  <div className="t" style={{ marginTop: "var(--s4)" }}>
+                    {t("封面历史", lang)} · {coverHist.data?.items.length} {t("版", lang)}
+                  </div>
+                  {coverHist.data?.items.map((it) => {
+                    const ms = Number(it.version.split(".")[0]);
+                    const when =
+                      Number.isFinite(ms) && ms > 0
+                        ? new Date(ms).toLocaleString(undefined, { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })
+                        : it.version;
+                    return (
+                      <div className="shell-kv" key={it.version}>
+                        <span className="k num">{when}</span>
+                        <span className="v num">
+                          {it.bytes < 1024 ? `${it.bytes} B` : `${(it.bytes / 1024).toFixed(0)} KB`}
+                          <button className="btn btn-ghost" style={{ height: 22, fontSize: "var(--f-2xs)", marginLeft: "var(--s2)" }} onClick={() => void restoreCover(it.version)}>
+                            {t("恢复", lang)}
+                          </button>
+                        </span>
+                      </div>
+                    );
+                  })}
+                </>
+              )}
+
+              <div className="t" style={{ marginTop: "var(--s4)" }}>{t("文件", lang)}</div>
+              <div className="shell-kv">
+                <span className="k">{t("路径", lang)}</span>
+                <span className="v mono truncate">{relPath || t("—", lang)}</span>
+              </div>
+              <div className="shell-kv">
+                <span className="k">{t("时长", lang)}</span>
+                <span className="v num">
+                  {data && data.track.duration_sec > 0 ? fmtSec(data.track.duration_sec) : t("—", lang)}
+                </span>
+              </div>
+              <div className="shell-kv">
+                <span className="k">{t("格式", lang)}</span>
+                {/* TODO(backend)：格式 / 大小在 DTO 里暂缺 */}
+                <span className="v">{t("—", lang)}</span>
+              </div>
+              <div className="shell-kv">
+                <span className="k">{t("大小", lang)}</span>
+                <span className="v">{t("—", lang)}</span>
+              </div>
+            </div>
+          )}
         </aside>
       </div>
-
-      <Statusbar
-        left={
-          <>
-            <span>
-              {t("第 {a} 首 / 共 {b} 首", { a: idx + 1, b: live ? 1 : TRACKS.length })}
-            </span>
-            <span className="sep" />
-            <span className="hide-sm">{t("保存前可随时放弃")}</span>
-          </>
-        }
-        right={<Link className="link" to="/review">{t("逐首核对 →")}</Link>}
-      />
-    </>
+    </AppShell>
   );
 }

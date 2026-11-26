@@ -1,251 +1,259 @@
 import { useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Appbar } from "../../components/Appbar";
-import { SmartBack } from "../../components/SmartBack";
-import { t, useLang } from "../../i18n";
-import { Statusbar } from "../../components/Statusbar";
+import { AppShell } from "../../components/AppShell";
+import { t } from "../../i18n";
 import { ApiError, organizeApi } from "../../api/client";
+import { useLibrary } from "../../state/library";
 
-const CHECKS: [string, string][] = [
-  ["绝对路径", "目标都是绝对路径，没有相对解析"],
-  ["库根白名单", "全部落在已注册的库根之下"],
-  ["无占位符残留", "模板变量已全部替换"],
-  ["单批上限 2000 首", "未超过 2000 的上限"],
-];
+/**
+ * 整理归档（S4b，照 design/redesign/organize.html）。
+ *
+ * 数据逻辑不变：organizeApi.plan(template) 预演 / apply(template) 执行 /
+ * reverse() 反向移动回原路径。只重排布局：
+ *   - 冲突策略从「三选一 radio 前置」降为一个默认「跳过」的下拉（R5）
+ *   - 预览表每行先看得见会发生什么（foobar2000 File Operations 模式）
+ *   - 主按钮改用 danger 色（改文件是危险操作）
+ */
 
-const statusCls = (s: string) => (s === "ok" ? "ok" : s === "skip-exists" ? "wait" : "fail");
-const statusLabel = (s: string) =>
-  s === "ok" ? "将移动" : s === "skip-exists" ? "已存在" : "缺字段";
+/** 后端 DEFAULT_TEMPLATE（crates/mt-server/src/organize.rs），保持数据逻辑一致 */
+const DEFAULT_TEMPLATE = "{album_artist}/{year} - {album}/{disc:02}-{track:02} {title}";
+const VARS = ["{album_artist}", "{album}", "{year}", "{disc}", "{track}", "{title}", "{genre}"];
 
-/** 整理归档（对照 design/organize.html）：预演/执行/反向全部走后端。 */
+const fmt = (n: number) => n.toLocaleString("zh-CN");
+
+const statusPill = (s: string) =>
+  s === "ok"
+    ? { cls: "pill-ok", label: t("可移动") }
+    : s === "skip-exists"
+      ? { cls: "pill-pending", label: t("冲突") }
+      : { cls: "pill-none", label: t("跳过") };
+
 export function OrganizePage() {
-  const lang = useLang();
   const qc = useQueryClient();
-  const [msg, setMsg] = useState<string | null>(null);
+  const navigate = useNavigate();
+  const { current } = useLibrary();
+  const [template, setTemplate] = useState(DEFAULT_TEMPLATE);
+  // 冲突策略：默认「跳过」（R5）。后端目前只实现跳过——其它选项如实告知不生效
+  // TODO(V2): 后端 organize/apply 支持策略参数后接通
+  const [strategy, setStrategy] = useState("skip");
   const [busy, setBusy] = useState(false);
-  const q = useQuery({ queryKey: ["organize-plan"], queryFn: () => organizeApi.plan(), retry: 1 });
-  const plan = q.data?.rows ?? [];
-  const live = q.data !== undefined;
-  const okCount = useMemo(() => plan.filter((r) => r.status === "ok").length, [plan]);
+  const [msg, setMsg] = useState<string | null>(null);
 
-  const rows: [boolean, string, string, string, string][] = live
-    ? plan.map((r) => [
-        r.status === "ok",
-        r.old_rel,
-        r.status === "skip-missing-field" ? "— （缺少字段）" : r.new_rel,
-        statusCls(r.status),
-        statusLabel(r.status),
-      ])
-    : [];
+  const planQ = useQuery({
+    queryKey: ["organize-plan", template],
+    queryFn: () => organizeApi.plan(template),
+    enabled: current.id > 0,
+    retry: 1,
+  });
+  const live = planQ.data !== undefined;
+  const plan = planQ.data?.rows ?? [];
+  const okCount = useMemo(() => plan.filter((r) => r.status === "ok").length, [plan]);
+  const conflictCount = useMemo(() => plan.filter((r) => r.status === "skip-exists").length, [plan]);
+  const skipCount = plan.length - okCount - conflictCount;
+  const root = current.roots[0] ?? "";
+  const sample = plan.find((r) => r.status === "ok")?.new_rel ?? null;
 
   const run = async (kind: "apply" | "reverse") => {
     setBusy(true);
     try {
       const r =
-        kind === "apply" ? await organizeApi.apply() : await organizeApi.reverse();
+        kind === "apply" ? await organizeApi.apply(template) : await organizeApi.reverse();
       setMsg(
-        `${kind === "apply" ? "已移动" : "已恢复"} ${r.moved} 首` +
-          (r.failed > 0 ? `，失败 ${r.failed} 首（${r.failures.slice(0, 2).join("；")}）` : ""),
+        kind === "apply"
+          ? `${t("已移动 {n} 首", { n: r.moved })}` +
+              (r.failed > 0
+                ? ` · ${t("失败 {n} 首：{list}", { n: r.failed, list: r.failures.slice(0, 2).join("；") })}`
+                : "")
+          : `${t("已恢复 {n} 首", { n: r.moved })}` +
+              (r.failed > 0 ? ` · ${t("失败 {n} 首", { n: r.failed })}` : ""),
       );
       await qc.invalidateQueries({ queryKey: ["organize-plan"] });
       void qc.invalidateQueries({ queryKey: ["tracks"] });
+      void qc.invalidateQueries({ queryKey: ["counts"] });
     } catch (e) {
-      setMsg(e instanceof ApiError ? `操作失败：HTTP ${e.status}` : "操作失败：后端不可达或只读模式");
+      setMsg(
+        e instanceof ApiError
+          ? `${t("操作失败")}：HTTP ${e.status}`
+          : `${t("操作失败")}：${t("后端不可达或只读模式")}`,
+      );
     } finally {
       setBusy(false);
     }
   };
 
+  const appendVar = (v: string) => setTemplate((s) => s + v);
+
   return (
-    <>
-      <Appbar>
-        <SmartBack />
-        <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>{t("整理归档", lang)}</div>
-        <span className="hide-mobile" style={{ fontSize: "var(--t-xs)", color: "var(--muted)" }}>
-          {t("预演 · 尚未移动", lang)}
-        </span>
-        <div className="spacer" />
-        <button className="btn btn-ghost hide-mobile" onClick={() => void run("reverse")} disabled={busy}>
-          {t("恢复上次", lang)}
-        </button>
-        <button className="btn btn-primary" onClick={() => void run("apply")} disabled={busy || !live}>
-          {t("执行移动 {n} 首", lang).replace("{n}", String(live ? okCount : 0))}
-        </button>
-      </Appbar>
-
-      <div className="shell shell-review">
-        <aside className="panel">
-          <div className="side-scroll">
-            <div className="side-title">{t("目标结构模板", lang)}</div>
-            <div className="tpl" style={{ marginBottom: 10 }}>
-              {"{album_artist}"}/<br />
-              <b>{"{year}"}</b> - {"{album}"}/<br />
-              <b>{"{disc:02}"}</b>-<b>{"{track:02}"}</b> {"{title}"}
-            </div>
-
-            <div className="side-title">{t("可用变量", lang)}</div>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 6, padding: "0 8px" }}>
-              {["{album_artist}", "{album}", "{year}", "{disc}", "{track}", "{title}", "{genre}"].map(
-                (v) => (
-                  <span className="chip" key={v}>
-                    {v}
-                  </span>
-                ),
-              )}
-            </div>
-
-            <div className="side-divider" />
-            <div className="side-title">{t("预览（前 3 条）", lang)}</div>
-            <div
-              style={{
-                padding: "0 8px",
-                fontFamily: "var(--mono)",
-                fontSize: "var(--t-xs)",
-                color: "var(--muted)",
-                lineHeight: 1.9,
-                wordBreak: "break-all",
-              }}
-            >
-              {(live ? plan.slice(0, 3) : []).length > 0
-                ? (live ? plan.slice(0, 3) : []).map((r) => (
-                    <div key={r.track_id}>
-                      {r.new_rel}
-                      <br />
-                      <br />
-                    </div>
-                  ))
-                : (
-                    <>
-                      {t("没有可整理的条目", lang)}
-                    </>
-                  )}
-            </div>
-          </div>
-        </aside>
-
-        <main className="panel panel-solid" style={{ display: "flex", flexDirection: "column" }}>
-          <div className="report-head">
-            <h1>
-              {t("将移动 {n} 首", lang).replace("{n}", String(live ? okCount : 0))}
-            </h1>
-            <div className="meta">
-              {msg ?? t("目标必须在已注册的库根之下；下面每一条都已通过路径校验。", lang)}
-            </div>
-          </div>
-
-          <div style={{ flex: 1, overflow: "auto" }}>
-            <div className="report-row head">
-              <span></span><span>{t("当前路径", lang)}</span><span></span><span>{t("目标路径", lang)}</span><span>{t("状态")}</span>
-            </div>
-            {rows.map(([checked, oldP, newP, cls, label]) => (
-              <div className="report-row" key={oldP}>
-                <span>
-                  <span className={`checkbox${checked ? " on" : ""}`} />
-                </span>
-                <span className="p old">{oldP}</span>
-                <span className="arrow">→</span>
-                <span className="p">{newP}</span>
-                <span>
-                  <span className={`badge ${cls}`}>{label}</span>
-                </span>
-              </div>
+    <AppShell
+      statusLeft={
+        <>
+          <span>
+            {msg ??
+              (live
+                ? `${t("预览已生成")} · ${t("{n} 首受影响", { n: plan.length })}`
+                : t("预演模式 · 尚未移动文件"))}
+          </span>
+          {root && <span className="truncate">{t("根目录 {p}", { p: root })}</span>}
+        </>
+      }
+      statusRight={<Link to="/jobs">{t("任务中心 →")}</Link>}
+    >
+      {/* 模板编辑器：变量 chips + 模板串 + 生成结果预览 */}
+      <div className="og-tmpl">
+        <div>
+          <div className="og-tl">{t("变量")}</div>
+          <div className="chips">
+            {VARS.map((v) => (
+              <button className="chip" key={v} onClick={() => appendVar(v)} title={t("点变量插到模板串末尾")}>
+                {v}
+              </button>
             ))}
           </div>
+          <p className="og-thint">{t("点变量插到模板串末尾。分隔符 / · 非法字符自动替换为 _")}</p>
+        </div>
 
-          <div className="table-foot">
-            <span>
-              {t("将移动 {n} 首", lang).replace("{n}", String(live ? okCount : 0))}
+        <div>
+          <div className="og-tl">{t("路径模板")}</div>
+          <input
+            className="og-tbox"
+            value={template}
+            onChange={(e) => setTemplate(e.target.value)}
+            aria-label={t("路径模板")}
+            spellCheck={false}
+          />
+          <div className="og-trow">
+            <span className="muted">
+              {t("每个变量替换成曲目的标签值；留空的字段会跳过那一首")}
             </span>
-            <span>{t("跳过 {n} 首（目标冲突 / 缺字段）", lang).replace("{n}", String(live ? plan.length - okCount : 0))}</span>
-            <span className="spacer" />
-            <span>{t("目标层级由模板决定", lang)}</span>
           </div>
-        </main>
+        </div>
 
-        <aside className="panel" style={{ overflow: "auto" }}>
-          <div className="section-title" style={{ margin: "14px 12px 8px" }}>{t("冲突处理")}</div>
-          <div style={{ padding: "0 12px" }}>
-            <div className="opt-row on">
-              <span className="opt-radio" />
-              <div className="opt-body">
-                <b>{t("跳过", lang)}</b>
-                <span>{t("保留原文件，冲突项写进报告")}</span>
-              </div>
-            </div>
-            <div className="opt-row">
-              <span className="opt-radio" />
-              <div className="opt-body">
-                <b>{t("加后缀")}</b>
-                <span>{t("新文件重命名为「标题 (2).flac」")}</span>
-              </div>
-            </div>
-            <div className="opt-row danger">
-              <span className="opt-radio" />
-              <div className="opt-body">
-                <b>{t("覆盖")}</b>
-                <span>{t("需二次确认，并先备份被覆盖的文件")}</span>
-              </div>
-            </div>
+        <div>
+          <div className="og-tl">{t("生成结果")}</div>
+          <div className="og-opath">
+            {root ? `${root}${template ? (root.endsWith("/") || root.endsWith("\\") ? "" : "\\") : ""}${template}` : template}
           </div>
-
-          <div className="section-title" style={{ margin: "16px 12px 6px" }}>
-            
-            {t("安全校验")} <span className="badge ok">{t("4 / 4 通过")}</span>
+          <div className="og-osample">
+            {t("示例：")} <span className="mono">{sample ?? t("（预览生成后显示第一条）")}</span>
           </div>
-          <div style={{ padding: "0 12px" }}>
-            {CHECKS.map(([b, s]) => (
-              <div className="ru-item" key={b}>
-                <span className="ru-ico">
-                  <svg width={10} height={10} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={3.2} strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M5 12.5 10 17.5 19 7" />
-                  </svg>
-                </span>
-                <div className="ru-body">
-                  <b>{t(b)}</b>
-                  <span>{t(s)}</span>
-                </div>
-              </div>
-            ))}
-          </div>
-
-          <div className="actions panel-actions" style={{ padding: "0 12px", marginTop: 14 }}>
-            <button className="btn btn-primary" onClick={() => void run("apply")} disabled={busy || !live}>
-              
-              {t("执行移动")}
-            </button>
-            <button className="btn btn-ghost" onClick={() => void run("reverse")} disabled={busy}>
-              {t("恢复上次", lang)}
-            </button>
-          </div>
-
-          <div className="side-note" style={{ padding: "10px 12px 0", margin: 0 }}>
-            
-            {t("移动后逐条回读校验；整批失败可一键反向移动回原路径。")}
-          </div>
-        </aside>
+        </div>
       </div>
 
-      <div className="mbar">
-        <button className="btn btn-ghost" onClick={() => void run("reverse")} disabled={busy}>
-          {t("恢复上次", lang)}
-        </button>
-        <button className="btn btn-primary" onClick={() => void run("apply")} disabled={busy || !live}>
-          
-          {t("执行移动")}
-        </button>
+      {/* 冲突提示（黄）：N 首目标位置已有同名文件 */}
+      <div className="warnbar">
+        <svg className="icon" viewBox="0 0 24 24">
+          <path d="M12 4 2.5 20h19L12 4Z" />
+          <path d="M12 10v4m0 3v.5" />
+        </svg>
+        <span>
+          {conflictCount > 0
+            ? t("目标位置已经有同名文件的有 {n} 首，按当前策略「跳过」处理，不会覆盖已有文件。", {
+                n: conflictCount,
+              })
+            : t("没有发现同名文件冲突，按当前策略「跳过」处理，不会覆盖已有文件。")}
+        </span>
       </div>
 
-      <Statusbar
-        left={
-          <>
-            <span>{t("预演模式 · 不会移动文件")}</span>
-            <span className="sep" />
-            <span className="hide-sm">{msg ?? t("目标路径校验通过")}</span>
-          </>
-        }
-        right={<Link className="link" to="/jobs">{t("任务中心 →")}</Link>}
-      />
-    </>
+      {/* 统计条 + 冲突策略 */}
+      <div className="ops">
+        <span className="mstat mov">
+          <b className="num">{fmt(okCount)}</b> {t("首将移动")}
+        </span>
+        <span className="mstat cft">
+          <b className="num">{fmt(conflictCount)}</b> {t("首冲突")}
+        </span>
+        <span className="mstat skp">
+          <b className="num">{fmt(skipCount)}</b> {t("首跳过")}
+        </span>
+        <span className="shell-spacer" />
+        <span className="range">
+          {t("共")} <b>{fmt(plan.length)}</b> {t("首受影响")}
+        </span>
+        <span className="label">{t("目标已存在时")}</span>
+        <select
+          className="fsel"
+          title={t("冲突策略")}
+          value={strategy}
+          onChange={(e) => setStrategy(e.target.value)}
+          aria-label={t("冲突策略")}
+        >
+          <option value="skip">{t("跳过")}</option>
+          <option value="overwrite">{t("覆盖")}</option>
+          <option value="keep-both">{t("保留两份")}</option>
+        </select>
+        {strategy !== "skip" && (
+          <span className="label" style={{ color: "var(--warning)" }}>
+            {t("当前版本只支持「跳过」，选择不会改变移动行为")}
+          </span>
+        )}
+      </div>
+
+      {/* 预览表：每行先看得见会发生什么（foobar2000 模式） */}
+      <div className="og-prevwrap">
+        {live && plan.length === 0 ? (
+          <div className="shell-empty">
+            <div className="t">{t("没有可整理的条目")}</div>
+            <div className="d">{t("所有曲目都已符合当前模板，或库里还没有曲目。")}</div>
+          </div>
+        ) : (
+          <table className="prev og-prev">
+            <thead>
+              <tr>
+                <th style={{ width: "42%" }}>{t("当前路径")}</th>
+                <th style={{ width: "47%" }}>{t("将变成")}</th>
+                <th style={{ width: 96 }}>{t("状态")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {plan.map((r) => {
+                const pill = statusPill(r.status);
+                return (
+                  <tr key={`${r.track_id}-${r.old_rel}`}>
+                    <td className="old mono">{r.old_rel}</td>
+                    <td className={`now mono${r.status === "skip-missing-field" ? " muted" : ""}`}>
+                      {r.status === "skip-missing-field"
+                        ? `— ${t("缺字段，无法生成目录")}`
+                        : r.new_rel}
+                    </td>
+                    <td>
+                      <span className={`pill ${pill.cls}`}>{pill.label}</span>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
+      </div>
+
+      {/* 底部动作条：危险色主按钮 + 可撤销说明 */}
+      <div className="actbar">
+        <div>
+          <div className="abrow">
+            <button
+              className="btn btn-danger btn-lg"
+              disabled={busy || !live || okCount === 0}
+              title={t("移动会改动文件的所在目录；移动后 7 天内可一键还原")}
+              onClick={() => void run("apply")}
+            >
+              {t("移动 {n} 首", { n: okCount })}
+            </button>
+            <button className="btn btn-lg" onClick={() => navigate("/library")}>
+              {t("取消")}
+            </button>
+            <button className="btn btn-ghost btn-lg" disabled={busy} onClick={() => void run("reverse")}>
+              {t("恢复上次")}
+            </button>
+          </div>
+          <div className="abnote">{t("移动后 7 天内可一键还原")}</div>
+        </div>
+        <span className="shell-spacer" />
+        <div className="ab-side">
+          <div>{t("先创建快照，再逐个移动；中途失败不会留下半截文件")}</div>
+          <div>{t("不改动音频内容，只调整文件名与所在目录")}</div>
+        </div>
+      </div>
+    </AppShell>
   );
 }

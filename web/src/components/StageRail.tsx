@@ -47,6 +47,14 @@ export function StageRail() {
   // 匹配阶段的待办 = 还没被识别（no_match）的曲目；suggested 是识别完待复核的
   const pendingMatch = c?.no_match ?? 0;
 
+  // 当前阶段由路由决定：用户在哪一屏，左栏就指哪一步
+  // （只靠 job 状态判断会有歧义：任务跑完了但人还在复核页）
+  const currentStage =
+    loc.pathname === "/review" ? "review"
+    : loc.pathname === "/organize" ? "write"
+    : loc.pathname === "/library" ? "match"
+    : null;
+
   const stages = [
     {
       key: "scan",
@@ -74,7 +82,7 @@ export function StageRail() {
       sub: t("等待上一阶段"),
       state: "idle",
       count: c?.suggested ?? 0,
-      to: "/library?smart=suggested",
+      to: "/review",
     },
     {
       key: "write",
@@ -103,7 +111,7 @@ export function StageRail() {
         <Link
           key={st.key}
           to={st.to}
-          className={`stage ${st.state}${st.state === "now" ? " now" : ""}`}
+          className={`stage ${st.state}${st.state === "now" || st.key === currentStage ? " now" : ""}`}
         >
           <span className="ico">{st.state === "done" ? "✓" : i + 1}</span>
           <div>

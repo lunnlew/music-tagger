@@ -1,11 +1,9 @@
 import { useEffect, useState } from "react";
 import { useNavigate, useSearchParams, Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Appbar } from "../../components/Appbar";
+import { AppShell } from "../../components/AppShell";
 import { confirmDialog } from "../../components/Dialog";
-import { SmartBack } from "../../components/SmartBack";
 import { t, useLang } from "../../i18n";
-import { Statusbar } from "../../components/Statusbar";
 import { useTransientMessage } from "../../components/useTransientMessage";
 import { useLibrary } from "../../state/library";
 import { ApiError, matchApi, tracksApi, type ScoreBreakdown } from "../../api/client";
@@ -110,23 +108,34 @@ export function MatchPage() {
   const empty = !current.id;
 
   return (
-    <>
-      <Appbar>
-        <SmartBack />
-        <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>{t("专辑匹配", lang)}</div>
-        <div className="spacer" />
-        <button className="btn btn-ghost hide-mobile" onClick={() => void match.refetch()} disabled={match.isFetching || trackId === 0}>
-          {match.isFetching ? t("查询中…", lang) : t("换候选", lang)}
-        </button>
-        <button className="btn btn-primary" onClick={() => void adopt()} disabled={!sel || busy || !tags}>
-          {busy ? t("写入中…", lang) : t("确认对齐", lang)}
-        </button>
-      </Appbar>
+    <AppShell
+      mainClassName="plain"
+      barRight={
+        <>
+          <button className="btn btn-ghost hide-mobile" onClick={() => void match.refetch()} disabled={match.isFetching || trackId === 0}>
+            {match.isFetching ? t("查询中…", lang) : t("换候选", lang)}
+          </button>
+          <button className="btn btn-primary" onClick={() => void adopt()} disabled={!sel || busy || !tags}>
+            {busy ? t("写入中…", lang) : t("确认对齐", lang)}
+          </button>
+        </>
+      }
+      statusLeft={
+        <>
+          <span>
+            {t("曲目 #{n}", { n: trackId || "—" })}  {t("· 候选")} <b className="num">{cands.length.toLocaleString("zh-CN")}</b>
+          </span>
+          <span className="sep" />
+          <span className="hide-sm">{t("来自 /api/match（MusicBrainz）")}</span>
+        </>
+      }
+      statusRight={<Link className="link" to="/review">{t("去复核 →", lang)}</Link>}
+    >
 
       <div className="shell shell-review">
         <aside className="panel">
           <div className="side-scroll">
-            <div className="side-title">{t("候选 release", lang)}（{cands.length}）</div>
+            <div className="side-title">{t("候选 release", lang)}（<span className="num">{cands.length.toLocaleString("zh-CN")}</span>）</div>
             {msg && <div className="side-note" style={{ margin: "0 8px 8px" }}>{msg}</div>}
             {cands.length === 0 && (
               <div className="side-note" style={{ margin: "0 8px" }}>
@@ -238,7 +247,7 @@ export function MatchPage() {
             <div className="al-card">
               <div className="al-head">
                 <span className="al-num">
-                  {sel ? Math.round(sel.score * 100) : 0}
+                  {sel ? Math.round(sel.score * 100).toLocaleString("zh-CN") : 0}
                   <span>/100</span>
                 </span>
                 <span className={`badge ${sel ? "ok" : "none"}`}>{sel ? t("候选分数", lang) : t("暂无候选", lang)}</span>
@@ -250,12 +259,12 @@ export function MatchPage() {
                 <span>
                   <i className="dot ok" />
                   
-                  {t("候选")} {cands.length}
+                  {t("候选")} <span className="num">{cands.length.toLocaleString("zh-CN")}</span>
                 </span>
                 <span>
                   <i className="dot warn" />
                   
-                  {t("选中 #")}{sel ? picked + 1 : 0}
+                  {t("选中 #")}<span className="num">{(sel ? picked + 1 : 0).toLocaleString("zh-CN")}</span>
                 </span>
               </div>
             </div>
@@ -294,7 +303,7 @@ export function MatchPage() {
           <div style={{ padding: "0 12px" }}>
             <div className="kv" style={{ marginTop: 8 }}>
               <span>{t("候选数", lang)}</span>
-              <b>{cands.length}</b>
+              <b className="num">{cands.length.toLocaleString("zh-CN")}</b>
             </div>
             <div className="kv">
               <span>{t("源", lang)}</span>
@@ -328,19 +337,6 @@ export function MatchPage() {
           </div>
         </aside>
       </div>
-
-      <Statusbar
-        left={
-          <>
-            <span>
-              {t("曲目 #{n}", { n: trackId || "—" })}  {t("· 候选")} <b>{cands.length}</b>
-            </span>
-            <span className="sep" />
-            <span className="hide-sm">{t("来自 /api/match（MusicBrainz）")}</span>
-          </>
-        }
-        right={<Link className="link" to="/review">{t("去复核 →", lang)}</Link>}
-      />
-    </>
+    </AppShell>
   );
 }

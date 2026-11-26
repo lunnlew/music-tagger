@@ -1,12 +1,9 @@
 import { useMemo, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useSearchParams, Link } from "react-router-dom";
-import { Appbar } from "../../components/Appbar";
-import { SmartBack } from "../../components/SmartBack";
+import { AppShell } from "../../components/AppShell";
 import { t, useLang } from "../../i18n";
-import { Statusbar } from "../../components/Statusbar";
-import { ApiError, tracksApi, type TrackTagsDto } from "../../api/client";
-
+import { ApiError, tracksApi, type TrackTagsDto, type VersionDto } from "../../api/client";
 
 const FIELDS: [keyof TrackTagsDto, string][] = [
   ["title", "标题"],
@@ -19,251 +16,349 @@ const FIELDS: [keyof TrackTagsDto, string][] = [
   ["composer", "作曲"],
 ];
 
-function fmtTs(sec: number) {
+const fmtTs = (sec: number) => {
   const d = new Date(sec * 1000);
   const p = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
-}
+};
 
-function val(v: unknown) {
-  return v == null || v === "" ? "—" : String(v);
-}
+const fmtShort = (sec: number) => {
+  const d = new Date(sec * 1000);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+};
 
-/** 历史版本（对照 design/history.html）：?track=:id 时走真实版本链。 */
-/** 写入来源徽标：让「回退」「批量」「按文件名」在历史里能一眼分开。 */
-function originLabel(
-  origin: string | null | undefined,
+const val = (v: unknown) => (v == null || v === "" ? "—" : String(v));
+
+/** 写入来源 → pill（界面不露出英文标识）。 */
+function originPill(
+  v: VersionDto,
   lang: ReturnType<typeof useLang>,
-): { text: string; tone: string } | null {
-  if (!origin) return null;
-  if (origin.startsWith("revert:")) {
-    const ver = origin.slice("revert:".length);
-    return { text: t("回退自 V-{v}", { v: ver }, lang), tone: "wait" };
+): { text: string; tone: string } {
+  const origin = v.decision?.origin ?? null;
+  if (origin?.startsWith("revert:")) {
+    return { text: t("回退自 V-{v}", { v: origin.slice("revert:".length) }, lang), tone: "pill-warn" };
   }
-  if (origin === "batch") return { text: t("批量动作", lang), tone: "ok" };
-  if (origin === "name-to-tag") return { text: t("按文件名补全", lang), tone: "ok" };
-  if (origin === "scrape") return { text: t("刮削写入", lang), tone: "ok" };
-  return { text: origin, tone: "none" };
+  if (origin === "batch") return { text: t("批量操作", lang), tone: "pill-pending" };
+  if (origin === "name-to-tag") return { text: t("按文件名补全", lang), tone: "pill-done" };
+  if (origin === "scrape") return { text: t("匹配写入", lang), tone: "pill-done" };
+  return { text: t("手动编辑", lang), tone: "pill-none" };
 }
 
+/** 历史版本（保留 /history 路由与逻辑）：
+ *  左＝该曲目的版本链（倒序）；右＝选中版本的变更明细（旧值/新值）+ 回退二次确认。
+ *  TODO(V2): 设计稿是全库版本时间线（198 条）；后端只有单曲版本链
+ *  （tracksApi.versions(trackId)），要出全库列表需要新的全局版本接口。 */
 export function HistoryPage() {
   const lang = useLang();
   const [sp] = useSearchParams();
   const trackId = Number(sp.get("track") ?? 0) || 0;
   const live = trackId > 0;
   const qc = useQueryClient();
+
   const q = useQuery({
     queryKey: ["versions", trackId],
     queryFn: () => tracksApi.versions(trackId),
     enabled: live,
     retry: 1,
   });
+  const info = useQuery({
+    queryKey: ["track", trackId],
+    queryFn: () => tracksApi.get(trackId),
+    enabled: live,
+    retry: 1,
+  });
+
   const items = useMemo(() => q.data?.items ?? [], [q.data]);
   const [selId, setSelId] = useState<number | null>(null);
+  const [confirmOpen, setConfirmOpen] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
-  const chosen = items.find((v) => v.id === selId) ?? items[0];
+
+  // 默认选中最新一条（当前版本）；点列表里任意一条可切换
+  const chosen = items.find((v) => v.id === selId) ?? items[0] ?? null;
   const current = items[0];
+  const chosenIdx = chosen ? items.indexOf(chosen) : -1;
+  // 「旧值」取它上一版（时间更早的一条）的标签
+  const older = chosenIdx >= 0 ? items[chosenIdx + 1] : undefined;
+  const isCurrent = chosen != null && chosen.id === current?.id;
+
+  const changed = useMemo(() => {
+    if (!live || !chosen || !older) return [];
+    return FIELDS.filter(([k]) => val(chosen.tags[k]) !== val(older.tags[k]));
+  }, [live, chosen, older]);
+
+  const armRevert = (v: VersionDto) => {
+    setSelId(v.id);
+    setConfirmOpen(v.id !== current?.id);
+  };
 
   const revert = async () => {
-    if (!live || !chosen) {
-      setMsg("演示数据：接上后端后这里会真正回退");
-      return;
-    }
+    if (!live || !chosen) return;
     try {
       const r = await tracksApi.revert(trackId, chosen.id);
-      setMsg(r.outcome === "noop" ? "无变化（文件已是该版本内容）" : `已回退到版本 #${chosen.id}`);
+      setMsg(
+        r.outcome === "noop"
+          ? t("无变化（文件已是该版本内容）", lang)
+          : t("已回退到 {ts} 的状态；这次回退已记为新版本", { ts: fmtTs(chosen.created_at) }, lang),
+      );
+      setConfirmOpen(false);
       setSelId(null);
       await q.refetch();
       void qc.invalidateQueries({ queryKey: ["track", trackId] });
       void qc.invalidateQueries({ queryKey: ["tracks"] });
     } catch (e) {
-      setMsg(e instanceof ApiError ? `回退失败：HTTP ${e.status}` : "回退失败：后端不可达");
+      setMsg(e instanceof ApiError ? `${t("回退失败", lang)}：HTTP ${e.status}` : `${t("回退失败", lang)}：${t("后端不可达", lang)}`);
     }
   };
 
-  const changed = live
-    ? FIELDS.filter(([k]) => val(current?.tags?.[k]) !== val(chosen?.tags?.[k]))
-    : [];
+  const groupName = info.data?.track.rel_path ?? `#${trackId}`;
+  const trackTitle = info.data?.track.title ?? info.data?.tags?.title ?? null;
 
   return (
-    <>
-      <Appbar>
-        <SmartBack />
-        <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>{t("历史版本", lang)}</div>
-        <div className="spacer" />
-        <button className="btn btn-ghost hide-mobile" onClick={() => { if (items[1]) { setSelId(items[1].id); setMsg(`已选中 V-${items[1].id} 与当前版本对比`); } else { setMsg(t("至少需要两个版本才能对比", lang)); } }}>{t("对比任意两个版本", lang)}</button>
-      </Appbar>
-
-      <div className="shell shell-review">
-        <aside className="panel">
-          <div className="side-scroll">
-            <div className="side-title">{live ? t("曲目 #{n}", { n: trackId }) : "—"}</div>
-            {live ? (
-              <div className="nav-item active">{t("曲目 #{n}", { n: trackId })}<span className="count">{items.length}</span></div>
-            ) : (
-              <div className="side-note" style={{ margin: 8 }}>{t("从曲库打开一首曲目再查看历史版本。", lang)}</div>
-            )}
-            <div className="side-divider" />
-            <div className="side-title">{t("说明", lang)}</div>
-            <div style={{ padding: "0 8px", fontSize: "var(--t-xs)", color: "var(--muted)", lineHeight: 1.8 }}>
-              {t("回退不会删除历史，而是生成一条新的「回退」记录。", lang)}
-            </div>
-          </div>
-        </aside>
-
-        <main className="panel panel-solid" style={{ display: "flex", flexDirection: "column", overflow: "auto" }}>
-          <div className="report-head">
-            <h1>{live ? `#${trackId}` : t("历史版本", lang)}</h1>
-            <div className="meta">
-              {live
-                ? t("真实版本链：{n} 个版本（点击选中后可回退）", { n: items.length })
-                : t("未选择曲目：从曲库进入单曲后查看版本链", lang)}
-            </div>
-          </div>
-
-          <div className="timeline">
-            {live
-              ? items.map((v, i) => (
-                  <div
-                    className={`tl-item${chosen?.id === v.id ? " sel" : ""}`}
-                    key={v.id}
-                    onClick={() => setSelId(v.id)}
-                    style={{ cursor: "pointer" }}
-                  >
-                    <span className={`tl-dot ${i === 0 ? "scrape" : "user"}`} />
-                    <div style={{ minWidth: 0 }}>
-                      <div className="tl-top">
-                        <span className="tl-op">{i === 0 ? t("当前版本", lang) : t("历史版本", lang)}</span>
-                        <span className="tl-id">V-{v.id}</span>
-                        <span className="tl-ts">{fmtTs(v.created_at)}</span>
-                      </div>
-                      <div className="tl-meta">
-                        <span className={`badge ${i === 0 ? "wait" : "none"}`}>{v.tags_hash.slice(0, 8)}</span>
-                        <span className="tl-reason">commit {v.commit_id ?? "—"}</span>
-                      </div>
-                      {v.decision && (
-                        <div className="tl-meta" style={{ marginTop: 4 }}>
-                          <span className={"badge " + (v.decision.source === "user" ? "none" : "ok")}>
-                            {v.decision.source === "user"
-                              ? t("人工写入", lang)
-                              : t("自动写入 {lv}", { lv: v.decision.level_label ?? "" })}
-                          </span>
-                          {(() => {
-                            const o = originLabel(v.decision.origin, lang);
-                            return o ? (
-                              <span className={"badge " + o.tone}>{o.text}</span>
-                            ) : null;
-                          })()}
-                          {v.decision.confidence != null && (
-                            <span className="tl-reason">
-                              {t("置信度 {c}", {
-                                c: (v.decision.confidence * 100).toFixed(0) + "%",
-                              })}
-                            </span>
-                          )}
-                          {v.decision.sampled && (
-                            <span className="tl-reason">{t("已进抽检", lang)}</span>
-                          )}
-                          {v.decision.changes && v.decision.changes.length > 0 && (
-                            <span className="tl-reason">
-                              {t("改了 {n} 个字段", { n: v.decision.changes.length })}
-                            </span>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                ))
-              : null}
-          </div>
-
-          <div style={{ borderTop: "1px solid var(--line)", padding: "12px 16px 4px", fontSize: "var(--t-xs)", color: "var(--muted)" }}>
-            {live
-              ? chosen
-                ? t("选中版本：V-{id} · {ts}（{m} 个字段与当前不同）", { id: chosen.id, ts: fmtTs(chosen.created_at), m: changed.length })
-                : t("该曲目还没有版本记录")
-              : t("未选择曲目")}
-          </div>
-
-          <div className="diff-table" style={{ padding: "0 0 12px" }}>
-            {live
-              ? changed.length === 0
-                ? (
-                    <div className="diff-row2" key="none">
-                      <span /><span className="k">{t("无差异")}</span>
-                      <span className="now">—</span><span className="arrow">=</span><span className="to">—</span>
-                    </div>
-                  )
-                : changed.map(([k, label]) => (
-                    <div className="diff-row2 changed" key={k}>
-                      <span><span className="checkbox" /></span>
-                      <span className="k">{label}</span>
-                      <span className="now">{val(current?.tags?.[k])}</span>
-                      <span className="arrow">→</span>
-                      <span className="to">{val(chosen?.tags?.[k])}</span>
-                    </div>
-                  ))
-              : (
-                  <div className="side-note" style={{ padding: "0 16px 8px" }}>{t("未选择曲目时不显示字段差异；从曲库打开单曲后再看。", lang)}</div>
-                )}
-          </div>
-        </main>
-
-        <aside className="panel" style={{ overflow: "auto" }}>
-          <div className="section-title" style={{ margin: "14px 12px 8px" }}>{t("回退到选中版本", lang)}</div>
-          <div style={{ padding: "0 12px" }}>
-            <div className="rv-card">
-              <div className="rv-state">
-                <span className="rv-label">{t("当前状态")}</span>
-                <span className="rv-main">
-                  {live ? val(current?.tags?.title) : "—"}
-                  <em>{live ? `${val(current?.tags?.year)} · ${val(current?.tags?.genre)}` : "—"}</em>
-                </span>
-              </div>
-              <div className="rv-arrow">{t("回退")}</div>
-              <div className="rv-state target">
-                <span className="rv-label">
-                  
-                  {t("选中版本")}{live && chosen ? ` · V-${chosen.id}` : ""}
-                </span>
-                <span className="rv-main">
-                  {live ? val(chosen?.tags?.title) : "—"}
-                  <em>{live ? `${val(chosen?.tags?.year)} · ${val(chosen?.tags?.genre)}` : "—"}</em>
-                </span>
-              </div>
-            </div>
-
-            {msg && <div className="err-banner" style={{ marginTop: 8 }}>{msg}</div>}
-
-            <div className="kv"><span>{t("影响")}</span><b>{t("{n} 首", { n: 1 })} · {live ? t("{n} 个字段", { n: changed.length }) : "—"}</b></div>
-            <div className="kv"><span>{t("文件快照")}</span><b style={{ color: "var(--success)" }}>{t("可用")}</b></div>
-            <div className="kv"><span>{t("操作后")}</span><b>{t("新增一条记录，不删历史")}</b></div>
-          </div>
-
-          <div className="actions" style={{ padding: "0 12px", marginTop: 14 }}>
-            <button className="btn btn-primary" onClick={() => void revert()}>{t("回退到此版本", lang)}</button>
-            <button className="btn btn-ghost">{t("与当前版本对比", lang)}</button>
-          </div>
-
-          <div className="side-note" style={{ padding: "10px 12px 0", margin: 0 }}>
-            
-            {t("回退会生成一条")}<b>{t("新的")}</b>{t("版本记录，随时还能再回退；标签与文件都会还原到快照状态。")}
-          </div>
-        </aside>
+    <AppShell
+      barRight={
+        <Link className="btn btn-ghost" to="/library">
+          {t("返回曲库", lang)}
+        </Link>
+      }
+      statusLeft={
+        <>
+          <span>
+            {live && current ? t("已选版本 {ts}", { ts: fmtShort((chosen ?? current).created_at) }, lang) : t("未选择曲目", lang)}
+          </span>
+          <span className="sep" />
+          <span>{t("回退只写数据库，不改动音频文件", lang)}</span>
+        </>
+      }
+      statusRight={
+        <Link className="link" to="/library">
+          {t("去曲库 →", lang)}
+        </Link>
+      }
+    >
+      {/* 顶部：一行说明 + 范围 */}
+      <div className="ops">
+        <span className="label">{t("历史版本", lang)}</span>
+        <span className="muted" style={{ fontSize: "var(--f-sm)" }}>
+          {t("每次写入都会生成一条版本记录，可以回到任意一个历史状态", lang)}
+        </span>
+        <span className="spacer" />
+        <span className="range">
+          {live ? (
+            <>
+              {t("共", lang)} <b>{items.length.toLocaleString()}</b> {t("条记录 ·", lang)}{" "}
+              <b className="truncate" style={{ maxWidth: 200 }}>
+                {trackTitle ?? groupName}
+              </b>
+            </>
+          ) : (
+            t("从曲库选一首曲目后，这里显示它的版本链", lang)
+          )}
+        </span>
       </div>
 
-      <Statusbar
-        left={
-          <>
-            <span className="hide-sm">
-              {live ? t("共 {n} 个版本", { n: items.length }) : t("保留 20 个版本/首 · 最早可追溯 2026-10-01")}
-            </span>
-            <span className="sep" />
-            <span className="hide-sm">{live ? t("曲目 #{n}", { n: trackId }) : "—"}</span>
-          </>
-        }
-        right={<Link className="link" to="/jobs">{t("任务中心 →")}</Link>}
-      />
-    </>
+      {live && items.length > 0 ? (
+        <div className="s6-body">
+          {msg && <div className="warnbar">{msg}</div>}
+          <div className="s6-cols hi-cols">
+            {/* 左：版本列表（倒序，选中高亮） */}
+            <aside className="vlist">
+              <div className="rail-title">{t("版本记录 · 按时间倒序", lang)}</div>
+              {items.map((v) => {
+                const pill = originPill(v, lang);
+                return (
+                  <button
+                    key={v.id}
+                    type="button"
+                    className={`vitem${chosen?.id === v.id ? " on" : ""}`}
+                    onClick={() => {
+                      setSelId(v.id);
+                      setConfirmOpen(false);
+                    }}
+                  >
+                    <div className="vtop">
+                      <span className="vt num">{fmtShort(v.created_at)}</span>
+                      <span className={`pill ${pill.tone}`}>{pill.text}</span>
+                    </div>
+                    <div className="vsub">
+                      {v.id === current?.id
+                        ? t("当前版本", lang)
+                        : t("影响 {n} 个文件", { n: 1 }, lang)}
+                    </div>
+                    <div className="vacts">
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSelId(v.id);
+                          setConfirmOpen(false);
+                        }}
+                      >
+                        {t("对比", lang)}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={v.id === current?.id}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          armRevert(v);
+                        }}
+                      >
+                        {t("回退", lang)}
+                      </button>
+                    </div>
+                  </button>
+                );
+              })}
+            </aside>
+
+            {/* 右：该版本的变更明细 + 回退二次确认 */}
+            <section className="hi-detail">
+              {chosen ? (
+                <>
+                  <div className="dhead">
+                    <div style={{ minWidth: 0 }}>
+                      <div className="dt">
+                        <span className="num">{fmtShort(chosen.created_at)}</span> · {originPill(chosen, lang).text}
+                        {chosen.id === current?.id ? ` · ${t("当前版本", lang)}` : ""}
+                      </div>
+                      <div className="dm">
+                        {t("写入于 {ts} · 影响 {n} 个文件 · 之后的修改已记为新版本", { ts: fmtTs(chosen.created_at), n: 1 }, lang)}
+                      </div>
+                    </div>
+                    <span className="spacer" />
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => {
+                        if (current) {
+                          setSelId(current.id);
+                          setConfirmOpen(false);
+                        }
+                      }}
+                      disabled={isCurrent}
+                    >
+                      {t("对比当前状态", lang)}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-danger"
+                      onClick={() => setConfirmOpen(true)}
+                      disabled={isCurrent}
+                    >
+                      {t("回退到此版本", lang)}
+                    </button>
+                  </div>
+
+                  {isCurrent ? (
+                    <div className="dnote">
+                      {t("这是当前状态。选中更早的版本可以看到它与上一版之间的差异，并可以回退。", lang)}
+                    </div>
+                  ) : changed.length === 0 ? (
+                    <div className="dnote">{t("这个版本与它上一版之间没有字段差异。", lang)}</div>
+                  ) : (
+                    <>
+                      <table className="hcmp">
+                        <thead>
+                          <tr>
+                            <th style={{ width: 130 }}>{t("字段", lang)}</th>
+                            <th style={{ width: "38%" }}>{t("旧值", lang)}</th>
+                            <th>{t("新值", lang)}</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          <tr className="grp">
+                            <td colSpan={3} title={groupName}>
+                              {groupName}
+                            </td>
+                          </tr>
+                          {changed.map(([k, label]) => (
+                            <tr key={k}>
+                              <td className="fld">{t(label, lang)}</td>
+                              <td className="old">{val(older?.tags[k])}</td>
+                              <td className="new">{val(chosen.tags[k])}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                      <p className="dnote">
+                        {t("本次共改动 {n} 个文件；字段未变化的行已省略。", { n: 1 }, lang)}
+                      </p>
+                    </>
+                  )}
+
+                  {/* 回退二次确认（危险；不用浏览器 confirm） */}
+                  {confirmOpen && (
+                    <div className="hi-confirm">
+                      <svg className="icon" viewBox="0 0 24 24">
+                        <path d="M12 4 2.5 20h19L12 4Z" />
+                        <path d="M12 10v4m0 3v.5" />
+                      </svg>
+                      <div className="ctxt">
+                        <div className="ct">
+                          {t("回退会把 {n} 个文件恢复到 {ts} 的状态，之后的修改会记为新版本（不会丢失）。", { n: 1, ts: fmtTs(chosen.created_at) }, lang)}
+                        </div>
+                        <div className="cs">
+                          {t("当前状态会先存成一条版本记录，随时可以再回退回来；回退不会删除任何文件。", lang)}
+                        </div>
+                      </div>
+                      <span className="spacer" />
+                      <div className="acts">
+                        <button type="button" className="btn" onClick={() => setConfirmOpen(false)}>
+                          {t("取消", lang)}
+                        </button>
+                        <button type="button" className="btn btn-danger" onClick={() => void revert()} disabled={!chosen}>
+                          {t("确认回退", lang)}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className="dnote">{t("在左边选中一个版本查看它的变更明细。", lang)}</div>
+              )}
+            </section>
+          </div>
+        </div>
+      ) : (
+        <div className="s6-body">
+          {msg && <div className="warnbar">{msg}</div>}
+          {q.isError ? (
+            <div className="warnbar">
+              {t("版本记录加载失败（后端不可达）", lang)}
+            </div>
+          ) : null}
+          <div className="s6-cols">
+            <div className="shell-empty">
+              <svg className="teachico" viewBox="0 0 120 120" width="96" height="96" fill="none">
+                <circle cx="60" cy="60" r="46" fill="var(--surface-2)" stroke="var(--line)" strokeWidth="2" />
+                <g
+                  transform="translate(30 30) scale(2.5)"
+                  fill="none"
+                  stroke="var(--primary)"
+                  strokeWidth="1.3"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M12 5V1L7 6l5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6H4c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8" />
+                  <path d="M11 10v4l3.5 1.7" />
+                </g>
+              </svg>
+              <div className="t">{live ? t("这首曲目还没有版本记录", lang) : t("从曲库打开一首曲目再查看历史版本", lang)}</div>
+              <div className="d">
+                {t("每次写入（匹配、批量、手动编辑、回退）都会在这里留下一条记录；回退不会丢数据。", lang)}
+              </div>
+              <div>
+                <Link className="btn btn-primary" to="/library">
+                  {t("去曲库选一首", lang)}
+                </Link>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </AppShell>
   );
 }

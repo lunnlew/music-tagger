@@ -632,46 +632,54 @@
 
 ## 界面重设计 V1 实现（2026-11-26 · 规格 spec/SPEC-ui-redesign-v1.md · 计划 tasks/plan.md）
 
-- [ ] **S1** 设计变量与外壳样式：tokens.css 换新（primary #2457F5 / danger #C2410C），
+- [x] **S1** 设计变量与外壳样式：tokens.css 换新（primary #2457F5 / danger #C2410C），
       app.css 搬设计稿骨架样式；旧 app.css/screens.css/views.css 对应规则删除
+  - ✅ 完成（2026-11-26）：tokens.css 换新（primary #2457F5 / danger #C2410C）+ shell.css（设计稿骨架搬入）
   - Acceptance: 主色变蓝、危险色与主色色相差 ≥60°；旧 class 无同名残留
   - Verify: `cd web && npm run build`；截图看主色
   - Files: web/src/styles/{tokens,app}.css
 
-- [ ] **S2** 统一外壳 AppShell：顶栏（6 元素）+ 左栏（阶段流水线 + 曲库导航）
+- [x] **S2** 统一外壳 AppShell：顶栏（6 元素）+ 左栏（阶段流水线 + 曲库导航）
       + 主区 + 右抽屉 + 底栏；删 WorkbenchNav，改写 Appbar/AppLayout
+  - ✅ 完成（2026-11-26）：AppShell + StageRail（阶段流水线）+ Topbar（6 元素）；AppLayout 内部并入 AppShell
   - Acceptance: 左栏常驻显示 4 阶段与 8 个页面；顶栏无页面下拉；桌面端右侧留 140px
   - Verify: 截图 + CDP 点击导航
   - Files: web/src/components/{AppShell,StageRail,Topbar}.tsx、Appbar.tsx、nav.ts、AppLayout.tsx
 
-- [ ] **S3** 曲库页：待办条（唯一主数字 + 主行动）+ 视图 tabs（横向可滚动）
+- [x] **S3** 曲库页：待办条（唯一主数字 + 主行动）+ 视图 tabs（横向可滚动）
       + 操作行（范围计数常驻）+ 右抽屉（分页签）；智能列表从左栏移入 tabs
+  - ✅ 完成（2026-11-26）：视图 tabs 8 个 + 待办条 + 操作行范围常驻 + 右抽屉分页签 + 表格列按设计稿
   - Acceptance: 首屏回答「还剩多少、先做哪件」；操作范围永远可见
   - Verify: 截图比对 + CDP 点击
   - Files: web/src/features/library/{LibraryPage,Sidebar,DetailPanel}.tsx、components/LibrarySwitcher.tsx
 
-- [ ] **S4a** 复核页：Picard 式三列对照（原值/新值/置信度）+ 批量条 + 常驻范围计数
+- [x] **S4a** 复核页：Picard 式三列对照（原值/新值/置信度）+ 批量条 + 常驻范围计数
+  - ✅ 完成（2026-11-26）：新建 /review 复核页（Picard 三列对照）+ 逐行接受/跳过 + 「只写库」警告条
   - Acceptance: 每行能一眼看出「哪个字段从什么变成什么」；写盘措辞与「只写库」一致
   - Verify: 截图 + CDP
   - Files: web/src/features/review/*（新建）
 
-- [ ] **S4b** 写入页：foobar2000 式预览表（操作/源/目标）+ 危险条 + 默认跳过冲突
+- [x] **S4b** 写入页：foobar2000 式预览表（操作/源/目标）+ 危险条 + 默认跳过冲突
+  - ✅ 完成（2026-11-26）：写入页映射到整理归档：预览表 + 冲突默认跳过 + danger 色主按钮 + 7 天可还原
   - Acceptance: 写盘前逐行看得见会发生什么；主按钮用 danger 色
   - Verify: 截图 + CDP
   - Files: web/src/features/write/*（新建）
 
-- [ ] **S5** onboarding（只选目录 + 承诺）/ jobs（人话结论）/ track（密集三栏对照）
+- [x] **S5** onboarding（只选目录 + 承诺）/ jobs（人话结论）/ track（密集三栏对照）
+  - ✅ 完成（2026-11-26）：onboarding 两字段 + 承诺条；jobs 人话统计（无百分比）；track 三栏密集页
   - Acceptance: onboarding 不预先问 4 个决定；jobs 不出现「32/32 100%」
   - Verify: 三屏截图 + CDP
   - Files: web/src/features/{onboarding,jobs,track}/*
 
-- [ ] **S6** import（分步向导）/ organize（冲突默认跳过）/ trash（空状态教学）/ history（回退二次确认）
+- [x] **S6** import（分步向导）/ organize（冲突默认跳过）/ trash（空状态教学）/ history（回退二次确认）
+  - ✅ 完成（2026-11-26）：import 四步向导；organize 模板+预览表；trash 空状态教学；history 回退二次确认
   - Acceptance: 危险操作都有预览与二次确认；空状态给出「是什么 + 下一步」
   - Verify: 四屏截图 + CDP
   - Files: web/src/features/{import1,organize,trash,history}/*
 
-- [ ] **S7** i18n 收口：默认语言改中文；zh-Hans 词典补全；硬编码中文收进 t()；
+- [x] **S7** i18n 收口：默认语言改中文；zh-Hans 词典补全；硬编码中文收进 t()；
       加 `npm run check:i18n` 守卫（禁止同屏混排）
+  - ✅ 完成（2026-11-26）：默认语言改中文；英文词典 961→1477；新增 check-i18n 守卫并接进 build
   - Acceptance: 中文模式 8 屏零英文；英文模式零中文；守卫在 build 里跑
   - Verify: `npm run check:i18n` + 两语言截图
   - Files: web/src/i18n/*、web/src/components/*、web/src/features/*、web/package.json

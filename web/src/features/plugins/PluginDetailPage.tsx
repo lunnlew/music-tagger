@@ -1,7 +1,6 @@
 import { t } from "../../i18n";
 import { Link } from "react-router-dom";
-import { Appbar } from "../../components/Appbar";
-import { Statusbar } from "../../components/Statusbar";
+import { AppShell } from "../../components/AppShell";
 import { useQuery } from "@tanstack/react-query";
 import { sourcesApi } from "../../api/client";
 
@@ -12,15 +11,21 @@ import { sourcesApi } from "../../api/client";
 export function PluginDetailPage() {
   const sources = useQuery({ queryKey: ["sources"], queryFn: sourcesApi.get, retry: 1 });
   return (
-    <>
-      <Appbar>
+    <AppShell
+      mainClassName="plain"
+      barRight={
         <Link className="btn btn-ghost" to="/settings-sources" style={{ textDecoration: "none" }}>
-          
           {t("数据源设置")}
         </Link>
-        <div style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>{t("插件")}</div>
-        <div className="spacer" />
-      </Appbar>
+      }
+      statusLeft={
+        <>
+          <span>{t("插件系统未实现")}</span>
+          <span className="sep" />
+          <span className="hide-sm">{t("只有内置源可用")}</span>
+        </>
+      }
+    >
 
       <div className="shell shell-review">
         <main className="panel panel-solid" style={{ display: "flex", flexDirection: "column" }}>
@@ -61,8 +66,6 @@ export function PluginDetailPage() {
           </div>
         </main>
       </div>
-
-      <Statusbar left={<><span>{t("插件系统未实现")}</span><span className="sep" /><span className="hide-sm">{t("只有内置源可用")}</span></>} />
-    </>
+    </AppShell>
   );
 }

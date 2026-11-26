@@ -2,218 +2,136 @@ import { t } from "../../i18n";
 import { useState } from "react";
 import { ApiError, automationApi, librariesApi, scanApi } from "../../api/client";
 import { Link, useNavigate } from "react-router-dom";
-import { Appbar } from "../../components/Appbar";
+import { AppShell } from "../../components/AppShell";
 
-/** 添加音乐库（对照 design/onboarding.html）。 */
+/**
+ * 首次使用（对照 design/redesign/onboarding.html）。
+ *
+ * 重设计要点（SPEC R2）：
+ * - 首屏只做两件事：选目录 + 一句承诺；库名称保留（可选，默认「我的音乐」），
+ *   扫描方式 / 刮削力度删掉（用默认值，事后可在设置里改）。
+ * - rail={false}：这一屏不要左栏，居中一张卡。
+ * - 承诺条（success tint）最先看见 —— 普通用户最怕「会不会弄坏我的文件」。
+ */
 export function OnboardingPage() {
   const nav = useNavigate();
-  const [dir, setDir] = useState("D:\\Music");
-  const [name, setName] = useState("主库");
-  const [mode, setMode] = useState<"watch" | "timer" | "manual">("watch");
-  const [level, setLevel] = useState<"safe" | "std" | "bold">("std");
+  const [dir, setDir] = useState("");
+  const [name, setName] = useState("我的音乐");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  // 「浏览…」的提示：预览环境没有系统目录选择器
+  const [hint, setHint] = useState<string | null>(null);
+
   const start = async () => {
+    if (!dir.trim()) {
+      setErr(t("请先填写音乐文件夹的路径"));
+      return;
+    }
     setBusy(true);
     setErr(null);
     try {
-      const lib = await librariesApi.create(name, dir);
+      const lib = await librariesApi.create(name || "我的音乐", dir.trim());
       await scanApi.run({ library_id: lib.id });
-      await automationApi.setLevel(level === "safe" ? 0 : level === "std" ? 1 : 2).catch(() => {});
+      // 自动化档位不在首屏问了：沿用默认「标准 · 只补空」（与重设计前默认一致）
+      await automationApi.setLevel(1).catch(() => {});
       localStorage.setItem("mt.library", String(lib.id));
       nav("/library", { replace: true });
     } catch (e) {
-      setErr(e instanceof ApiError ? `建库/扫描失败：HTTP ${e.status}` : "建库失败：后端不可达");
+      setErr(e instanceof ApiError ? t("建库/扫描失败：HTTP {s}", { s: e.status }) : t("建库失败：后端不可达"));
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <>
-      <Appbar>
-        <Link className="btn btn-subtle" to="/library" style={{ textDecoration: "none" }}>
-          
-          {t("跳过，先看看 →")}
-        </Link>
-      </Appbar>
+    <AppShell rail={false}>
+      <div className="onb-page">
+        <div className="onb-card">
+          <div className="onb-head">
+            <h1>{t("把音乐文件夹交给音橱")}</h1>
+            <p>{t("它会扫描你的音乐、补齐缺失的标题和专辑、下载封面。全部操作都可以撤销。")}</p>
+          </div>
 
-      <div className="onboard">
-        <div className="panel onboard-card">
-          <div className="ob-left">
-            <div className="steps">
-              <span className="step on">
-                <b>1</b>{t("选择目录")}
-              </span>
-              <span className="step-sep" />
-              <span className="step">
-                <b>2</b>{t("扫描")}
-              </span>
-              <span className="step-sep" />
-              <span className="step">
-                <b>3</b>{t("复核")}
-              </span>
+          <div className="onb-body">
+            {/* 承诺先行：普通用户最怕「会不会弄坏我的文件」 */}
+            <div className="onb-promise">
+              <svg className="icon" viewBox="0 0 24 24" style={{ color: "var(--success)", marginTop: 2 }}>
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z" />
+                <path d="m9 12 2 2 4-4" />
+              </svg>
+              <div>
+                <div className="t">{t("只读取这个目录，不会改动你的音频文件")}</div>
+                <div className="d">
+                  {t(
+                    "补标签的结果先写进音橱自己的数据库。你在「复核」页确认后，才可以选择写到文件里 —— 而且随时能一键还原。",
+                  )}
+                </div>
+              </div>
             </div>
 
-            <h1 className="ob-title">
-              
-              {t("先告诉音橱，")}
-              <br />
-              
-              {t("你的音乐放在哪。")}
-            </h1>
-            <p className="ob-sub">{t("只读取这个目录，不会碰别的地方。之后所有改动都能回退。")}</p>
-
-            <div className="field-row">
-              <label className="field-label">{t("音乐目录")}</label>
-              <div className="field">
-                <svg
-                  width={15}
-                  height={15}
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth={1.8}
-                  strokeLinecap="round"
-                >
-                  <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />
-                </svg>
-                <input value={dir} aria-label={t("音乐目录")} onChange={(e) => setDir(e.target.value)} />
+            <div className="onb-field">
+              <label htmlFor="onb-dir">{t("音乐文件夹")}</label>
+              <div className="onb-picker">
+                <input
+                  id="onb-dir"
+                  value={dir}
+                  placeholder={"E:\\Music"}
+                  spellCheck={false}
+                  aria-label={t("音乐文件夹")}
+                  onChange={(e) => setDir(e.target.value)}
+                />
                 <button
-                  className="btn btn-ghost"
-                  onClick={() => setErr("浏览器内无法打开本机目录选择器：请直接输入绝对路径（桌面端才支持浏览目录）。")}
+                  className="btn"
+                  onClick={() =>
+                    setHint(
+                      t("网页预览里请直接粘贴路径；桌面端会打开系统目录选择器。"),
+                    )
+                  }
                 >
-                  
                   {t("浏览…")}
                 </button>
               </div>
+              <div className="onb-hint">{t("可以选一个或多个文件夹。子文件夹也会一起扫描。")}</div>
+              {hint && <div className="onb-note">{hint}</div>}
+              {/* TODO(P0-3)：桌面壳接入系统目录选择器后，这里改为调用 Tauri dialog */}
             </div>
 
-            <div className="field-row">
-              <label className="field-label">{t("库名称")}</label>
-              <div className="field">
-                <input value={name} aria-label={t("库名称")} onChange={(e) => setName(e.target.value)} />
+            <div className="onb-field">
+              <label htmlFor="onb-name">{t("库名称")}</label>
+              <div className="onb-picker">
+                <input
+                  id="onb-name"
+                  value={name}
+                  spellCheck={false}
+                  style={{ fontFamily: "var(--font)" }}
+                  aria-label={t("库名称")}
+                  onChange={(e) => setName(e.target.value)}
+                />
               </div>
+              <div className="onb-hint">{t("只是给这个库起个名字，填什么都行，之后可以改。")}</div>
             </div>
 
-            <div className="field-row">
-              <label className="field-label">{t("扫描方式")}</label>
-              <div className="radio-cards">
-                <div className={`rcard${mode === "watch" ? " on" : ""}`} onClick={() => setMode("watch")}>
-                  <b>{t("监听")}</b>
-                  <span>{t("新文件出现自动入库")}</span>
-                </div>
-                <div className={`rcard${mode === "timer" ? " on" : ""}`} onClick={() => setMode("timer")}>
-                  <b>{t("定时")}</b>
-                  <span>{t("每 6 小时扫一次")}</span>
-                </div>
-                <div className={`rcard${mode === "manual" ? " on" : ""}`} onClick={() => setMode("manual")}>
-                  <b>{t("手动")}</b>
-                  <span>{t("点了才扫")}</span>
-                </div>
+            {err && (
+              <div className="onb-err" role="alert">
+                {err}
               </div>
-            </div>
-
-            <div className="field-row" style={{ marginBottom: 20 }}>
-              <label className="field-label">{t("第一次刮削的力度")}</label>
-              <div className="seg">
-                <button className={level === "safe" ? "on" : ""} onClick={() => setLevel("safe")}>
-                  
-                  {t("保守 · 只建议")}
-                </button>
-                <button className={level === "std" ? "on" : ""} onClick={() => setLevel("std")}>
-                  
-                  {t("标准 · 只补空")}
-                </button>
-                <button className={level === "bold" ? "on" : ""} onClick={() => setLevel("bold")}>
-                  
-                  {t("激进 · 直接写")}
-                </button>
-              </div>
-            </div>
-
-            {err && <div className="err-banner">{err}</div>}
-            <button
-              className="btn btn-primary"
-              style={{ width: "100%", height: 40, justifyContent: "center" }}
-              onClick={() => void start()}
-              disabled={busy}
-            >
-              {busy ? t("建库并扫描中…") : t("开始扫描 {d} →", { d: dir })}
-            </button>
-            <div
-              style={{
-                fontSize: "var(--t-xs)",
-                color: "var(--muted)",
-                marginTop: 10,
-                textAlign: "center",
-              }}
-            >
-              
-              {t("数量以实际文件为准 · 扫描在后台执行")}
-            </div>
+            )}
           </div>
 
-          <div className="ob-right">
-            <div
-              style={{
-                fontSize: "var(--t-xs)",
-                fontWeight: 600,
-                color: "var(--muted)",
-                letterSpacing: ".08em",
-                marginBottom: 6,
-              }}
-            >
-              
-              {t("你会得到什么")}
-            </div>
-            <ul className="ob-list">
-              {[
-                [t("自动补全"), t("标题、艺术家、专辑、年份、封面、歌词")],
-                [t("只补空，不覆盖"), t("已有值默认不动，除非你逐条确认")],
-                [t("可核对、可回退"), t("低置信度的进复核队列，改错了一键退回")],
-                [t("不删除任何文件"), t("删除先进回收区，保留 30 天")],
-              ].map(([b, rest]) => (
-                <li key={b}>
-                  <svg
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth={2}
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    <path d="M5 12.5 10 17.5 19 7" />
-                  </svg>
-                  <div>
-                    <b>{b}</b>
-                    <br />
-                    {rest}
-                  </div>
-                </li>
-              ))}
-            </ul>
-
-            <div
-              style={{
-                marginTop: 18,
-                padding: "10px 12px",
-                borderRadius: "var(--r-md)",
-                background: "var(--glass)",
-                border: "1px solid var(--line)",
-                fontSize: "var(--t-xs)",
-                color: "var(--muted)",
-                lineHeight: 1.7,
-              }}
-            >
-              
-              {t("也可以先")}<span className="link">{t("添加一个空库")}</span>
-              
-              {t("，之后在设置里挂多个根目录（本地盘 + NAS）。")}
-            </div>
+          <div className="onb-foot">
+            <span className="onb-why">
+              {t("开始扫描后，你会看到")}<b>{t("扫到了多少首、哪些没找到")}</b>{t("。")}
+            </span>
+            <span className="spacer" />
+            <Link className="btn" to="/library" style={{ textDecoration: "none" }}>
+              {t("取消")}
+            </Link>
+            <button className="btn btn-primary" onClick={() => void start()} disabled={busy}>
+              {busy ? t("建库并扫描中…") : t("开始扫描")}
+            </button>
           </div>
         </div>
       </div>
-    </>
+    </AppShell>
   );
 }

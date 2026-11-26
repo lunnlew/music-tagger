@@ -116,6 +116,16 @@
   --s7: 48px;
   --s8: 64px;
 
+
+  /* ---- 语义底色（页面级 CSS 用；缺了会导致 pill 背景/边框透明）---- */
+  --primary-soft: #EAF0FF;
+  --success-soft: #E6F4EC;
+  --warning-soft: #FFF4E0;
+  --danger-soft: #FFF1E7;
+  --line-strong: #CBD5E1;
+  --r-pill: 999px;
+  --surface-3: #E7EDF5;
+
   --ease: cubic-bezier(.2, .8, .2, 1);
   --dur: 180ms;
 }
@@ -181,6 +191,15 @@
 
   --glow-1: rgba(122, 68, 46, 0.30);
   --glow-2: rgba(30, 66, 106, 0.34);
+
+
+  /* ---- 语义底色（深色）---- */
+  --primary-soft: rgba(91, 132, 247, 0.18);
+  --success-soft: rgba(61, 190, 130, 0.16);
+  --warning-soft: rgba(201, 147, 56, 0.18);
+  --danger-soft: rgba(249, 115, 22, 0.18);
+  --line-strong: #3A4757;
+  --surface-3: #26323F;
 
   --shadow: 0 10px 30px rgba(0, 0, 0, 0.34);
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.30);

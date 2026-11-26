@@ -1,10 +1,8 @@
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Appbar } from "../../components/Appbar";
-import { SmartBack } from "../../components/SmartBack";
+import { AppShell } from "../../components/AppShell";
 import { t, useLang } from "../../i18n";
-import { Statusbar } from "../../components/Statusbar";
 import { encodingApi, tracksApi, type EncRow } from "../../api/client";
 
 const RULES: [string, string][] = [
@@ -36,7 +34,7 @@ export function EncodingPage() {
         baseName(r.path),
         r.current,
         r.proposed ?? "—",
-        r.status === "repair" ? "自动识别" : "待确认",
+        r.status === "repair" ? t("自动识别", lang) : t("待确认", lang),
         r.status === "repair" ? "—" : "—",
       ])
     : [];
@@ -76,22 +74,29 @@ export function EncodingPage() {
   };
 
   return (
-    <>
-      <Appbar>
-        <SmartBack />
-        <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>{t("编码修复", lang)}</div>
-        <span className="hide-mobile" style={{ fontSize: "var(--t-xs)", color: "var(--muted)" }}>
-          
-          {t("预演 · 尚未写入")}
-        </span>
-        <div className="spacer" />
-        <button className="btn btn-ghost" onClick={() => void q.refetch()} disabled={busy}>
-          {t("重新体检", lang)}
-        </button>
-        <button className="btn btn-primary" onClick={() => void runFix()} disabled={busy}>
-          {busy ? "修复中…" : `${t("执行修复", lang)} ${repairRows.length}`}
-        </button>
-      </Appbar>
+    <AppShell
+      mainClassName="plain"
+      barRight={
+        <>
+          <button className="btn btn-ghost" onClick={() => void q.refetch()} disabled={busy}>
+            {t("重新体检", lang)}
+          </button>
+          <button className="btn btn-danger" onClick={() => void runFix()} disabled={busy}>
+            {busy ? t("修复中…", lang) : t("执行修复", lang)} <span className="num">{repairRows.length.toLocaleString("zh-CN")}</span>
+          </button>
+        </>
+      }
+      statusLeft={
+        <>
+          <span>{t("预演模式 · 不会写盘")}</span>
+          <span className="sep" />
+          <span className="hide-sm">
+            {live ? t("已体检 {n} 首 · 命中 {m}", { n: q.data?.scanned ?? 0, m: rows.length }) : t("尚未扫描")}
+          </span>
+        </>
+      }
+      statusRight={<Link className="link" to="/jobs">{t("任务中心 →")}</Link>}
+    >
 
       <div className="shell shell-review">
         <aside className="panel">
@@ -104,8 +109,8 @@ export function EncodingPage() {
               <div className="al-card">
                 <div className="al-head">
                   <span className="al-num">
-                    {rows.length}
-                    <span>/{q.data?.scanned ?? 0}</span>
+                    <span className="num">{rows.length.toLocaleString("zh-CN")}</span>
+                    <span>/{(q.data?.scanned ?? 0).toLocaleString("zh-CN")}</span>
                   </span>
                   <span className="badge wait">{t("疑似乱码")}</span>
                 </div>
@@ -124,12 +129,12 @@ export function EncodingPage() {
                   <span>
                     <i className="dot ok" />
                     
-                    {t("可自动修")} {repairRows.length}
+                    {t("可自动修")} <span className="num">{repairRows.length.toLocaleString("zh-CN")}</span>
                   </span>
                   <span>
                     <i className="dot warn" />
                     
-                    {t("待确认")} {ambiguous}
+                    {t("待确认")} <span className="num">{ambiguous.toLocaleString("zh-CN")}</span>
                   </span>
                 </div>
               </div>
@@ -143,20 +148,20 @@ export function EncodingPage() {
             <div className="side-divider" />
             <div className="side-title">{t("筛选")}</div>
             <Link className={`nav-item${filter === "all" ? " active" : ""}`} to="/encoding" onClick={(e) => { e.preventDefault(); setFilter("all"); }}>
-              {t("全部", lang)}<span className="count">{rows.length}</span>
+              {t("全部", lang)}<span className="count num">{rows.length.toLocaleString("zh-CN")}</span>
             </Link>
             <Link className={`nav-item${filter === "repair" ? " active" : ""}`} to="/encoding" onClick={(e) => { e.preventDefault(); setFilter("repair"); }}>
-              {t("高置信", lang)}<span className="count">{repairRows.length}</span>
+              {t("高置信", lang)}<span className="count num">{repairRows.length.toLocaleString("zh-CN")}</span>
             </Link>
             <Link className={`nav-item warn${filter === "ambiguous" ? " active" : ""}`} to="/encoding" onClick={(e) => { e.preventDefault(); setFilter("ambiguous"); }}>
-              {t("待确认", lang)}<span className="count">{ambiguous}</span>
+              {t("待确认", lang)}<span className="count num">{ambiguous.toLocaleString("zh-CN")}</span>
             </Link>
           </div>
         </aside>
 
         <main className="panel panel-solid" style={{ display: "flex", flexDirection: "column" }}>
           <div className="report-head">
-            <h1>{rows.length}  {t("个字段疑似编码错误")}</h1>
+            <h1><span className="num">{rows.length.toLocaleString("zh-CN")}</span>  {t("个字段疑似编码错误")}</h1>
             <div className="meta">
               {msg ??
                 t("按 GB18030 / BIG5 / Shift-JIS / cp1252 分别解码后打分；有歧义的不会自动改。", lang)}
@@ -194,9 +199,9 @@ export function EncodingPage() {
 
           <div className="table-foot">
             <span>
-              {t("将修改 {n} 条", lang).replace("{n}", String(repairRows.length))}
+              {t("将修改 {n} 条", lang).replace("{n}", repairRows.length.toLocaleString("zh-CN"))}
             </span>
-            <span>{t("跳过 {n} 条（歧义）", lang).replace("{n}", String(ambiguous))}</span>
+            <span>{t("跳过 {n} 条（歧义）", lang).replace("{n}", ambiguous.toLocaleString("zh-CN"))}</span>
             <span className="spacer" />
             <span>{t("执行前自动为每个文件写快照，可整批回退", lang)}</span>
           </div>
@@ -233,19 +238,6 @@ export function EncodingPage() {
           </div>
         </aside>
       </div>
-
-      <Statusbar
-        left={
-          <>
-            <span>{t("预演模式 · 不会写盘")}</span>
-            <span className="sep" />
-            <span className="hide-sm">
-              {live ? t("已体检 {n} 首 · 命中 {m}", { n: q.data?.scanned ?? 0, m: rows.length }) : t("尚未扫描")}
-            </span>
-          </>
-        }
-        right={<Link className="link" to="/jobs">{t("任务中心 →")}</Link>}
-      />
-    </>
+    </AppShell>
   );
 }

@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { Appbar } from "./Appbar";
+import { AppShell } from "./AppShell";
 import { t, useLang } from "../i18n";
 
 const ITEMS: [string, string, ReactNode][] = [
@@ -38,7 +38,7 @@ const ITEMS: [string, string, ReactNode][] = [
 
 type Active = "general" | "automation" | "sources" | "tuning" | "library";
 
-/** 设置页共用壳：appbar + snav 侧栏 + 主表单 + 可选右栏（照 design/settings-*.html）。 */
+/** 设置页共用壳：新外壳（顶栏/左栏由 AppShell 出）+ snav 侧栏 + 主表单 + 可选右栏（照 design/settings-*.html）。 */
 export function SettingsShell({
   active,
   rightExtra,
@@ -52,18 +52,20 @@ export function SettingsShell({
 }) {
   const lang = useLang();
   return (
-    <>
-      <Appbar>
-        <Link className="btn btn-ghost" to="/library" style={{ textDecoration: "none" }}>
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
-            <path d="m14 6-6 6 6 6" />
-          </svg>
-          {t("曲库", lang)}
-        </Link>
-        <div style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>{t("设置", lang)}</div>
-        <div className="spacer" />
-        {rightExtra}
-      </Appbar>
+    <AppShell
+      mainClassName="plain"
+      barRight={
+        <>
+          <Link className="btn btn-ghost" to="/library" style={{ textDecoration: "none" }}>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
+              <path d="m14 6-6 6 6 6" />
+            </svg>
+            {t("曲库", lang)}
+          </Link>
+          {rightExtra}
+        </>
+      }
+    >
 
       <div className="shell shell-settings">
         <aside className="panel">
@@ -89,6 +91,6 @@ export function SettingsShell({
         </main>
         {aside && <aside className="panel">{aside}</aside>}
       </div>
-    </>
+    </AppShell>
   );
 }

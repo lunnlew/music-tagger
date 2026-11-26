@@ -1,11 +1,17 @@
 import { useEffect, useMemo, useState } from "react";
 import { useSearchParams, Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Appbar } from "../../components/Appbar";
-import { SmartBack } from "../../components/SmartBack";
+import { AppShell } from "../../components/AppShell";
 import { t, useLang, type Lang } from "../../i18n";
-import { Statusbar } from "../../components/Statusbar";
-import { fingerprintApi, ApiError, jobsApi, scrapeApi, tagsApi, type JobRow } from "../../api/client";
+import {
+  countsApi,
+  jobsApi,
+  logsApi,
+  scrapeApi,
+  tagsApi,
+  type JobRow,
+} from "../../api/client";
+import { useLibrary } from "../../state/library";
 
 const fmtTime = (sec: number) => {
   const d = new Date(sec * 1000);
@@ -52,8 +58,8 @@ const statusLabel = (s: string) => STATUS_LABEL[s] ?? s;
 
 const isActive = (j: JobRow) => j.status === "running" || j.status === "queued";
 
-/** 状态点/进度的语义色：进行中=蓝，完成=绿，失败=红，暂停=黄。 */
-function stateClass(j: JobRow) {
+/** 状态点：进行中=蓝，完成=绿，失败=红，暂停=黄。 */
+function dotClass(j: JobRow) {
   if (j.status === "failed" || j.error) return "fail";
   if (j.status === "done") return "done";
   if (j.status === "paused") return "paused";
@@ -98,10 +104,32 @@ function resultItems(job: JobRow): ResultItem[] {
   }
 }
 
-/** 任务中心：概览 → 分组列表 → 任务详情 → 后台任务。数据全部来自后端。 */
+/** payload 里的原始 report 对象（找「已找到/没找到」用） */
+function payloadReport(job: JobRow | null | undefined): Record<string, unknown> | null {
+  if (!job?.payload) return null;
+  try {
+    const v = JSON.parse(job.payload);
+    return (v?.report ?? v?.reports?.[0]?.report ?? v) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+const numOr = (v: unknown): number | null => (typeof v === "number" ? v : null);
+
+/**
+ * 任务中心（对照 design/redesign/jobs.html）。
+ *
+ * 重设计要点（SPEC R4）：
+ * - 顶部结果区用人话：找到匹配 / 没找到 / 还在队列里 / 预计还要多久，
+ *   不再出现「32/32 100%」这种没人看得懂的展示。
+ * - 左：任务列表（进行中/已完成/失败 分组）；右：选中任务的明细 tabs。
+ * - 数据来自现有 jobsApi / countsApi / scrapeApi / tagsApi；算不出的显示「—」。
+ */
 export function JobsPage() {
   const lang = useLang();
   const qc = useQueryClient();
+  const { current } = useLibrary();
   const q = useQuery({
     queryKey: ["jobs"],
     queryFn: jobsApi.list,
@@ -112,14 +140,7 @@ export function JobsPage() {
       return items.some(isActive) ? 2000 : false;
     },
   });
-  const fp = useQuery({
-    queryKey: ["fingerprint-state"],
-    queryFn: fingerprintApi.state,
-    refetchInterval: 10000,
-    retry: 0,
-  });
-  // 刮削进度：概览原来只有「待补标签」「指纹」两个胶囊，
-  // 刮削跑不跑、跑到哪了完全看不见
+  // 刮削进度与队列：顶部四个统计的「还在队列里 / 预计还要」来自这里
   const sr = useQuery({
     queryKey: ["scrape-state"],
     queryFn: scrapeApi.state,
@@ -138,18 +159,27 @@ export function JobsPage() {
     },
     retry: 0,
   });
+  const countsQ = useQuery({
+    queryKey: ["counts", current.id],
+    queryFn: () => countsApi.get(current.id),
+    enabled: current.id > 0,
+    staleTime: 30_000,
+    retry: 0,
+  });
 
   const jobs: JobRow[] = q.data?.items ?? [];
-  const scrapeTotal = sr.data?.total ?? 0;
-  const scrapeDone = sr.data?.processed ?? 0;
+  // 顶部结果区跟随「当前最该看的任务」：优先进行中的，否则最近一条
+  const focus = useMemo(() => jobs.find(isActive) ?? jobs[0] ?? null, [jobs]);
+
   // 深链：通知中心点「任务失败」→ /jobs?job=12 直接定位到那一条
   const [params, setParams] = useSearchParams();
   const deepJob = Number(params.get("job")) || null;
   const [selId, setSelId] = useState<number | null>(deepJob);
-  const [filter, setFilter] = useState<"all" | "running" | "done" | "failed">("all");
+  const [tab, setTab] = useState<"found" | "miss" | "log">("found");
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  const sel = useMemo(() => jobs.find((j) => j.id === selId) ?? null, [jobs, selId]);
   const counts = useMemo(
     () => ({
       running: jobs.filter(isActive).length,
@@ -159,20 +189,22 @@ export function JobsPage() {
     [jobs],
   );
 
-  const filtered = jobs.filter((j) =>
-    filter === "all"
-      ? true
-      : filter === "running"
-        ? isActive(j)
-        : filter === "failed"
-          ? j.status === "failed" || !!j.error
-          : j.status === "done",
-  );
-  const sel = filtered.find((j) => j.id === selId) ?? filtered[0];
+  // 分组：进行中（含暂停）/ 已完成（含取消）/ 失败
+  const groups = useMemo(() => {
+    const act = jobs.filter((j) => isActive(j) || j.status === "paused");
+    const done = jobs.filter((j) => j.status === "done" || j.status === "cancelled");
+    const fail = jobs.filter((j) => j.status === "failed" || !!j.error);
+    const out: { key: string; label: string; items: JobRow[] }[] = [];
+    if (act.length) out.push({ key: "act", label: t("进行中", lang), items: act });
+    if (done.length) out.push({ key: "done", label: t("已完成", lang), items: done });
+    if (fail.length) out.push({ key: "fail", label: t("失败", lang), items: fail });
+    return out;
+  }, [jobs, lang]);
 
+  // 默认选中第一条（深链优先）
   useEffect(() => {
-    if (selId === null && filtered.length > 0) setSelId(filtered[0].id);
-  }, [filtered, selId]);
+    if (selId === null && jobs.length > 0) setSelId(jobs[0].id);
+  }, [jobs, selId]);
 
   // URL 里的 job 变了（比如从通知跳进来）就跟着选中
   useEffect(() => {
@@ -205,335 +237,291 @@ export function JobsPage() {
       const act = kind === "pause" ? t("暂停") : kind === "resume" ? t("恢复") : t("取消");
       setMsg(t("已{act}任务 #{id}", { act, id: sel.id }, lang));
       void qc.invalidateQueries({ queryKey: ["jobs"] });
-    } catch (e) {
-      setMsg(
-        e instanceof ApiError
-          ? `${t("操作失败")}：HTTP ${e.status}`
-          : `${t("操作失败")}：${t("后端不可达")}`,
-      );
+    } catch {
+      setMsg(`${t("操作失败")}：${t("后端不可达")}`);
     } finally {
       setBusy(false);
     }
   };
 
-  // 分组：进行中排最前，其余按时间
-  const groups = useMemo(() => {
-    const act = filtered.filter(isActive);
-    const rest = filtered.filter((j) => !isActive(j));
-    const out: { key: string; label: string; items: JobRow[] }[] = [];
-    if (act.length) out.push({ key: "act", label: t("进行中", lang), items: act });
-    if (rest.length) {
-      const label =
-        filter === "done" ? t("已完成", lang) : filter === "failed" ? t("失败", lang) : t("最近任务", lang);
-      out.push({ key: "rest", label, items: rest });
+  // 只重试失败的：把写入失败的建议放回待确认队列（现有接口）
+  const retryFailed = async () => {
+    setBusy(true);
+    try {
+      const r = await countsApi.retryFailed();
+      setMsg(t("已放回 {n} 条失败的建议，可到复核页处理", { n: r.requeued }, lang));
+    } catch {
+      setMsg(`${t("操作失败")}：${t("后端不可达")}`);
+    } finally {
+      setBusy(false);
     }
-    return out;
-  }, [filtered, lang, filter]);
+  };
 
-  const indeterminate = !!sel && sel.total === 0 && isActive(sel);
-  const pct = sel && sel.total > 0 ? Math.min(Math.round((sel.progress / sel.total) * 100), 100) : 0;
-  const results = sel ? resultItems(sel) : [];
-  // 同类型的其他任务（不含自己），最多 5 条：任务中心里最常问的是"上次跑成什么样"
-  const sameKind = sel
-    ? jobs.filter((j) => j.kind === sel.kind && j.id !== sel.id).slice(0, 5)
-    : [];
-  const tagPct = tb.data && tb.data.total > 0 ? Math.round((tb.data.done / tb.data.total) * 100) : 0;
-  const fpTotal = (fp.data?.done ?? 0) + (fp.data?.pending ?? 0);
-  const fpPct = fpTotal > 0 ? Math.round(((fp.data?.done ?? 0) / fpTotal) * 100) : 0;
+  // 原始日志 tab：tail 服务端日志（选中任务的相关行混在里面）
+  const logsQ = useQuery({
+    queryKey: ["logs-tail", "jobs"],
+    queryFn: () => logsApi.tail(200),
+    enabled: tab === "log",
+    retry: 0,
+  });
+
+  // ---- 顶部四个统计（人话，不是百分比） ----
+  const c = countsQ.data;
+  const foundN = c?.suggested ?? null; // 找到匹配 = 待复核建议数
+  const missN = c?.no_match ?? null; // 没找到
+  const queuedN = sr.data ? sr.data.pending : (tb.data?.pending ?? null); // 还在队列里
+  const etaN = sr.data?.eta_minutes ?? null; // TODO(backend)：扫描类任务没有 ETA，先显示 —
+  const fmt = (n: number | null) => (n == null ? "—" : n.toLocaleString("zh-CN"));
+
+  const lead = focus
+    ? focus.kind === "scan"
+      ? t("这一批扫描音乐文件夹入库。只读取文件，不会改动你的音频文件。")
+      : focus.kind.startsWith("scrape") || focus.kind === "fingerprint"
+        ? t(
+            "这一批给 {n} 首曲目找标签。结果只写进数据库，不会改动你的音频文件。",
+            { n: (focus.total || c?.missing || 0).toLocaleString("zh-CN") },
+            lang,
+          )
+        : t("结果只写进数据库，不会改动你的音频文件。")
+    : t("还没有任务。在曲库点一次「扫描」，任务就会出现在这里。");
+
+  // ---- 明细 tabs 的数量：payload 里能算的算，算不出显示 — ----
+  const rep = useMemo(() => payloadReport(sel), [sel]);
+  const selFoundN = numOr(rep?.["applied"]) ?? numOr(rep?.["updated"]) ?? numOr(rep?.["added"]);
+  const selMissN = numOr(rep?.["failed"]);
+  const cells = useMemo(() => (sel ? resultItems(sel) : []), [sel]);
 
   return (
-    <>
-      <Appbar>
-        <SmartBack />
-        <div style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>
-          {t("任务中心", lang)}
+    <AppShell
+      statusLeft={
+        <>
+          <span>
+            <span className="num">{jobs.length.toLocaleString("zh-CN")}</span> {t("个任务")}
+          </span>
+          <span>
+            {t("进行中")} <span className="num">{counts.running}</span> · {t("已完成")}{" "}
+            <span className="num">{counts.done}</span>
+            {counts.failed > 0 ? (
+              <>
+                {" · "}
+                {t("失败")} <span className="num">{counts.failed}</span>
+              </>
+            ) : null}
+          </span>
+          {msg ? <span className="truncate">{msg}</span> : null}
+        </>
+      }
+      statusRight={
+        <Link to="/library" style={{ textDecoration: "none" }}>
+          {t("回到曲库 →")}
+        </Link>
+      }
+    >
+      <div className="jobs-page">
+        {/* 结果摘要：用人话，不用 32/32 100% */}
+        <div className="jobs-result">
+          <h1>
+            <span className="truncate">{focus ? t(kindLabel(focus.kind), lang) : t("任务")}</span>
+            {focus && (
+              <span className={`pill ${dotClass(focus) === "fail" ? "pill-warn" : dotClass(focus) === "done" ? "pill-ok" : "pill-pending"}`}>
+                {t(statusLabel(focus.status), lang)}
+              </span>
+            )}
+          </h1>
+          <div className="jobs-lead">{lead}</div>
+          <div className="jobs-stats">
+            <div className="jobs-stat ok">
+              <div className="n num">{fmt(foundN)}</div>
+              <div className="l">{t("找到匹配")}</div>
+            </div>
+            <div className="jobs-stat fail">
+              <div className="n num">{fmt(missN)}</div>
+              <div className="l">{t("没找到")}</div>
+            </div>
+            <div className="jobs-stat wait">
+              <div className="n num">{fmt(queuedN)}</div>
+              <div className="l">{t("还在队列里")}</div>
+            </div>
+            <div className="jobs-stat">
+              <div className="n num">{fmt(etaN)}</div>
+              <div className="l">{t("预计还要（分钟）")}</div>
+            </div>
+          </div>
         </div>
-        <div className="spacer" />
-        <button
-          className="btn btn-ghost hide-mobile"
-          onClick={() => void q.refetch()}
-          disabled={q.isFetching}
-        >
-          {q.isFetching ? t("刷新中…", lang) : t("刷新", lang)}
-        </button>
-      </Appbar>
 
-      {/* 概览胶囊本身就是筛选器：避免「一行数字 + 一行同名 chip」重复 */}
-      <div className="jobs-overview">
-        {(
-          [
-            ["all", t("全部", lang), jobs.length, ""],
-            ["running", t("进行中", lang), counts.running, counts.running > 0 ? "run" : ""],
-            ["done", t("已完成", lang), counts.done, "ok"],
-            ["failed", t("失败", lang), counts.failed, counts.failed > 0 ? "fail" : ""],
-          ] as const
-        ).map(([k, label, n, tone]) => (
-          <button
-            key={k}
-            className={`jobs-ov${tone ? " " + tone : ""}${filter === k ? " active" : ""}`}
-            onClick={() => setFilter(k)}
-            aria-pressed={filter === k}
-          >
-            <b>{n}</b>
-            <span>{label}</span>
-          </button>
-        ))}
-        <div className="spacer" />
-        <div className="jobs-ov static">
-          <b>{tb.data?.pending ?? "—"}</b>
-          <span>{t("待补标签", lang)}</span>
-        </div>
-        <div className="jobs-ov static">
-          <b>{fpTotal > 0 ? `${fp.data?.done} / ${fpTotal}` : "—"}</b>
-          <span>{t("指纹", lang)}</span>
-        </div>
-        <div className="jobs-ov static">
-          <b>{scrapeTotal > 0 ? `${scrapeDone} / ${scrapeTotal}` : "—"}</b>
-          <span>{t("刮削", lang)}</span>
-        </div>
-      </div>
-
-      <div className="shell shell-jobs">
-        <aside className="panel">
-          <div className="queue">
-            {filtered.length === 0 && (
-              <div className="jobs-empty">
-                <div className="tt">{t("还没有任务", lang)}</div>
-                <div className="tm">{t("在曲库点一次「扫描」就会记录任务", lang)}</div>
+        <div className="jobs-cols">
+          {/* 左：任务列表 */}
+          <div className="jobs-list">
+            {jobs.length === 0 && (
+              <div className="shell-empty">
+                <div>
+                  <div className="t">{t("还没有任务")}</div>
+                  <div className="d">{t("在曲库点一次「扫描」就会记录任务。")}</div>
+                </div>
               </div>
             )}
             {groups.map((g) => (
               <div key={g.key}>
-                <div className="job-group">
+                <div className="jgrp">
                   {g.label} · {g.items.length}
                 </div>
                 {g.items.map((j) => {
-                  const cls = stateClass(j);
                   const p = j.total > 0 ? Math.min(Math.round((j.progress / j.total) * 100), 100) : 0;
+                  const cls = dotClass(j);
                   return (
                     <button
-                      className={`task-row${j.id === sel?.id ? " active" : ""}`}
+                      className={`jtask${j.id === sel?.id ? " on" : ""}`}
                       key={j.id}
                       data-job={j.id}
                       onClick={() => select(j.id)}
                     >
-                      <div className="row-top">
-                        <span className={`dot ${cls}`} />
-                        <span className="row-kind">{t(kindLabel(j.kind), lang)}</span>
-                        <span className="row-time">{fmtAgo(j.created_at, lang)}</span>
+                      <div className="nm">
+                        <span
+                          className={`dot${cls === "done" ? "" : cls === "fail" ? " off" : ""}`}
+                          style={
+                            cls === "fail"
+                              ? { background: "var(--danger)" }
+                              : cls === "paused"
+                                ? { background: "var(--warning)" }
+                                : cls === "running"
+                                  ? { background: "var(--primary)" }
+                                  : undefined
+                          }
+                        />
+                        <span className="truncate">{t(kindLabel(j.kind), lang)}</span>
                       </div>
-                      <div className="row-meta">
-                        <span>{t(statusLabel(j.status), lang)}</span>
-                        {j.total > 0 && (
-                          <span className="num">
-                            {j.progress}/{j.total}
-                          </span>
-                        )}
-                        {j.error && <span className="err">{t("有错误", lang)}</span>}
+                      <div className="mt">
+                        {j.total > 0
+                          ? `${t("已处理")} ${j.progress.toLocaleString("zh-CN")} / ${j.total.toLocaleString("zh-CN")} · ${fmtAgo(j.created_at, lang)}`
+                          : `${t(statusLabel(j.status), lang)} · ${fmtAgo(j.created_at, lang)}`}
                       </div>
-                      <div className={`mini-track ${cls === "done" ? "done" : cls === "fail" ? "fail" : ""}`}>
-                        <i style={{ width: `${j.total > 0 ? p : isActive(j) ? 30 : 100}%` }} />
-                      </div>
+                      {(isActive(j) || j.status === "paused") && (
+                        <div className="prog">
+                          <i style={j.total > 0 ? { width: `${p}%` } : undefined} />
+                        </div>
+                      )}
                     </button>
                   );
                 })}
               </div>
             ))}
           </div>
-        </aside>
 
-        <main className="panel panel-solid jobs-detail">
-          {!sel ? (
-            <div className="jobs-empty">
-              <div className="tt">{t("没有选中的任务", lang)}</div>
-              <div className="tm">{t("左侧选一个任务看详情", lang)}</div>
-            </div>
-          ) : (
-            <>
-              <header className="detail-head">
-                <div className="detail-title">
-                  <span className={`dot ${stateClass(sel)}`} />
-                  <h1>{t(kindLabel(sel.kind), lang)}</h1>
-                  <span className={`pill ${stateClass(sel)}`}>{t(t(statusLabel(sel.status), lang), lang)}</span>
-                  <span className="id">#{sel.id}</span>
+          {/* 右：选中任务的明细 */}
+          <div className="jobs-detail">
+            {!sel ? (
+              <div className="shell-empty">
+                <div>
+                  <div className="t">{t("没有选中的任务")}</div>
+                  <div className="d">{t("左侧选一个任务，看它扫到了多少、哪些没找到。")}</div>
                 </div>
-                <div className="detail-sub">
-                  {t("创建")} {fmtTime(sel.created_at)}
-                  {sel.heartbeat_at ? ` · ${t("最后活动")} ${fmtTime(sel.heartbeat_at)}` : ""}
-                  {msg ? ` · ${msg}` : ""}
-                </div>
-              </header>
-
-              <div className="detail-progress">
-                <div className="pp-num">
-                  <b>{sel.progress}</b>
-                  <span>/ {sel.total > 0 ? sel.total : t("待统计")}</span>
-                  {sel.total > 0 && <em>{pct}%</em>}
-                </div>
-                <div
-                  className={`big-track${indeterminate ? " indeterminate" : ""}${
-                    stateClass(sel) === "fail"
-                      ? " fail"
-                      : stateClass(sel) === "done"
-                        ? " done"
-                        : ""
-                  }`}
-                >
-                  <i style={indeterminate ? undefined : { width: `${pct}%` }} />
-                </div>
-                {(() => {
-                  const line = indeterminate
-                    ? sel.message || t("进行中…", lang)
-                    : sel.status === "paused"
-                      ? t("已暂停，进度保持不动", lang)
-                      : sel.message || "";
-                  return line ? <div className="detail-msg">{line}</div> : null;
-                })()}
               </div>
+            ) : (
+              <>
+                <div className="viewtabs">
+                  <div className="tabs">
+                    <button className={`vtab${tab === "found" ? " on" : ""}`} onClick={() => setTab("found")}>
+                      {t("已找到的 {n} 首", { n: selFoundN == null ? "—" : selFoundN.toLocaleString("zh-CN") }, lang)}
+                    </button>
+                    <button className={`vtab${tab === "miss" ? " on" : ""}`} onClick={() => setTab("miss")}>
+                      {t("没找到的 {n} 首", { n: selMissN == null ? "—" : selMissN.toLocaleString("zh-CN") }, lang)}
+                    </button>
+                    <button className={`vtab${tab === "log" ? " on" : ""}`} onClick={() => setTab("log")}>
+                      {t("原始日志", lang)}
+                    </button>
+                  </div>
+                  {(isActive(sel) || sel.status === "paused") && (
+                    <button
+                      className="btn"
+                      onClick={() => void ctl(sel.status === "paused" ? "resume" : "pause")}
+                      disabled={busy}
+                    >
+                      {sel.status === "paused" ? t("恢复", lang) : t("暂停", lang)}
+                    </button>
+                  )}
+                </div>
 
-              <div className="detail-grid">
-                <section className="detail-main">
-                  {results.length > 0 && (
-                    <div className="result-grid">
-                      {results.map((r) => (
-                        <div className="result-cell" key={r.label}>
-                          <b>{r.n}</b>
-                          <span>{r.label}</span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                  {sel.error && (
-                    <div className="detail-error">
-                      <b>{t("错误", lang)}</b>
-                      <span>{sel.error}</span>
-                    </div>
-                  )}
-                  {results.length === 0 && !sel.error && (
-                    <div className="detail-hint">
-                      {isActive(sel)
-                        ? t("任务正在跑，结束后这里会显示结果统计。", lang)
-                        : t("这个任务没有结果统计。", lang)}
-                    </div>
-                  )}
-
-                  {sameKind.length > 0 && (
-                    <div className="same-kind">
-                      <div className="same-kind-head">
-                        {t("同类任务最近 {n} 次", { n: sameKind.length }, lang)}
-                      </div>
-                      {sameKind.map((j) => (
-                        <button
-                          key={j.id}
-                          className="same-kind-row"
-                          onClick={() => select(j.id)}
-                        >
-                          <span className={`dot ${stateClass(j)}`} />
-                          <span className="sk-time">{fmtTime(j.created_at)}</span>
-                          <span className="sk-state">{t(statusLabel(j.status), lang)}</span>
-                          <span className="sk-num">
-                            {j.progress}/{j.total > 0 ? j.total : "—"}
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </section>
-
-                <aside className="detail-side">
-                  <div className="detail-side-head">{t("任务信息", lang)}</div>
-                  <div className="detail-kv">
-                    <span>{t("类型", lang)}</span>
-                    <b>{t(kindLabel(sel.kind), lang)}</b>
-                  </div>
-                  <div className="detail-kv">
-                    <span>{t("状态", lang)}</span>
-                    <b>{t(statusLabel(sel.status), lang)}</b>
-                  </div>
-                  <div className="detail-kv">
-                    <span>{t("进度", lang)}</span>
-                    <b>
-                      {sel.progress} / {sel.total > 0 ? sel.total : t("待统计", lang)}
-                    </b>
-                  </div>
-                  <div className="detail-kv">
-                    <span>{t("创建时间", lang)}</span>
-                    <b>{fmtTime(sel.created_at)}</b>
-                  </div>
-                  <div className="detail-actions">
+                <div className="ops">
+                  <span className="range">
+                    {t("这一批")} <b>{sel.total > 0 ? sel.total.toLocaleString("zh-CN") : "—"}</b> {t("首")}：
+                  </span>
+                  <Link className="btn" to="/review" style={{ textDecoration: "none" }}>
+                    {t("全部送去复核", lang)}
+                  </Link>
+                  <button
+                    className="btn"
+                    onClick={() => void retryFailed()}
+                    disabled={busy || selMissN == null || selMissN === 0}
+                  >
+                    {t("只重试失败的 {n} 首", { n: selMissN == null ? "—" : selMissN.toLocaleString("zh-CN") }, lang)}
+                  </button>
+                  <span className="sel">
                     {isActive(sel) && (
-                      <button className="btn btn-ghost" onClick={() => void ctl("pause")} disabled={busy}>
-                        {t("暂停", lang)}
-                      </button>
-                    )}
-                    {sel.status === "paused" && (
-                      <button className="btn btn-ghost" onClick={() => void ctl("resume")} disabled={busy}>
-                        {t("恢复", lang)}
-                      </button>
-                    )}
-                    {isActive(sel) && (
-                      <button className="btn btn-subtle" onClick={() => void ctl("cancel")} disabled={busy}>
+                      <button className="btn btn-danger" onClick={() => void ctl("cancel")} disabled={busy}>
                         {t("取消任务", lang)}
                       </button>
                     )}
-                  </div>
-                </aside>
-              </div>
-            </>
-          )}
-        </main>
+                  </span>
+                </div>
 
-        <aside className="panel jobs-bg">
-          <div className="bg-card">
-            <div className="bg-head">
-              <span>{t("标签补全", lang)}</span>
-              <b>
-                {tb.data ? `${tb.data.done} / ${tb.data.total}` : "—"}
-              </b>
-            </div>
-            <div className="mini-track done">
-              <i style={{ width: `${tagPct}%` }} />
-            </div>
-            <div className="bg-note">
-              {t("扫描只建索引，标签由后台线程补；新入库的自动排队。", lang)}
-            </div>
-          </div>
+                {tab === "found" && (
+                  cells.length > 0 ? (
+                    <div className="jobs-cells">
+                      {cells.map((r) => (
+                        <div className="jobs-cell" key={r.label}>
+                          <b>{r.n.toLocaleString("zh-CN")}</b>
+                          <span>{t(r.label, lang)}</span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="shell-empty">
+                      <div>
+                        <div className="t">
+                          {isActive(sel) ? t("任务正在跑，结束后这里会显示结果统计。") : t("这个任务没有结果统计。")}
+                        </div>
+                        <div className="d">{t("结果只写进数据库，不会改动你的音频文件。")}</div>
+                      </div>
+                    </div>
+                  )
+                )}
 
-          <div className="bg-card">
-            <div className="bg-head">
-              <span>{t("音频指纹", lang)}</span>
-              <b>{fpTotal > 0 ? `${fp.data?.done} / ${fpTotal}` : "—"}</b>
-            </div>
-            <div className="mini-track">
-              <i style={{ width: `${fpPct}%` }} />
-            </div>
-            <div className="bg-note">
-              {t("内嵌 AcoustID {a} · 内容指纹 {c} · 读不到 {m}", {
-                a: fp.data?.acoustid ?? 0,
-                c: fp.data?.content ?? 0,
-                m: fp.data?.missing ?? 0,
-              }, lang)}
-            </div>
+                {tab === "miss" && (
+                  sel.error ? (
+                    <div style={{ padding: "var(--s4)" }}>
+                      <div className="warnbar dangerbar" style={{ borderRadius: "var(--r-md)" }}>
+                        <b>{t("任务失败的原因")}</b>
+                      </div>
+                      <div className="jobs-log">{sel.error}</div>
+                    </div>
+                  ) : (
+                    <div className="shell-empty">
+                      <div>
+                        <div className="t">{t("没有失败的项目")}</div>
+                        <div className="d">
+                          {t("如果有曲目没匹配到或读不出来，原因会显示在这里，可以只重试失败的那部分。")}
+                        </div>
+                      </div>
+                    </div>
+                  )
+                )}
+
+                {tab === "log" &&
+                  (logsQ.data?.lines?.length ? (
+                    <pre className="jobs-log">{logsQ.data.lines.slice(-80).join("\n")}</pre>
+                  ) : (
+                    <div className="shell-empty">
+                      <div>
+                        <div className="t">{t("暂时没有日志")}</div>
+                        <div className="d">{t("任务运行时写下的记录会显示在这里。")}</div>
+                      </div>
+                    </div>
+                  ))}
+              </>
+            )}
           </div>
-        </aside>
+        </div>
       </div>
-
-      <Statusbar
-        left={
-          <>
-            <span>
-              {counts.running} {t("个任务进行中")}
-            </span>
-            <span className="sep" />
-            <span>{t("任务总数 {n}", { n: jobs.length })}</span>
-          </>
-        }
-        right={
-          <Link className="link" to="/review">
-            {t("复核队列 →")}
-          </Link>
-        }
-      />
-    </>
+    </AppShell>
   );
 }

@@ -1,8 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Appbar } from "../../components/Appbar";
-import { SmartBack } from "../../components/SmartBack";
-import { Statusbar } from "../../components/Statusbar";
+import { AppShell } from "../../components/AppShell";
 import { t, useLang } from "../../i18n";
 import { logsApi } from "../../api/client";
 
@@ -83,24 +81,29 @@ export function LogsPage() {
   const fileName = q.data?.file ?? null;
 
   return (
-    <>
-      <Appbar>
-        <SmartBack />
-        <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>
-          {t("日志", lang)}
-        </div>
-        <div className="spacer" />
-        <button className="btn btn-ghost" onClick={() => setPaused((v) => !v)}>
-          {paused ? t("继续", lang) : t("暂停", lang)}
-        </button>
-        <button className="btn btn-ghost hide-mobile" onClick={() => setFollow((v) => !v)}>
-          {follow ? t("跟随底部", lang) : t("自由滚动", lang)}
-        </button>
-        <button className="btn btn-primary" onClick={() => void copyAll()}>
-          {t("复制", lang)}
-        </button>
-      </Appbar>
-
+    <AppShell
+      mainClassName="plain"
+      barRight={
+        <>
+          <button className="btn btn-ghost" onClick={() => setPaused((v) => !v)}>
+            {paused ? t("继续", lang) : t("暂停", lang)}
+          </button>
+          <button className="btn btn-ghost hide-mobile" onClick={() => setFollow((v) => !v)}>
+            {follow ? t("跟随底部", lang) : t("自由滚动", lang)}
+          </button>
+          <button className="btn btn-primary" onClick={() => void copyAll()}>
+            {t("复制", lang)}
+          </button>
+        </>
+      }
+      statusLeft={
+        <span>
+          {paused ? t("已暂停自动刷新", lang) : t("每 2 秒自动刷新", lang)}
+          {" · "}
+          {t("来源：data/logs", lang)}
+        </span>
+      }
+    >
       {msg && (
         <div className="err-banner" style={{ margin: "8px 16px 0" }}>
           {msg}
@@ -167,15 +170,15 @@ export function LogsPage() {
           <div className="section-title" style={{ margin: "12px 0 8px" }}>{t("概览", lang)}</div>
           <div className="log-stats">
             <div className="log-stat">
-              <b>{counts.all}</b>
+              <b className="num">{counts.all.toLocaleString("zh-CN")}</b>
               <span>{t("行", lang)}</span>
             </div>
             <div className={`log-stat${counts.error ? " bad" : ""}`}>
-              <b>{counts.error}</b>
+              <b className="num">{counts.error.toLocaleString("zh-CN")}</b>
               <span>ERROR</span>
             </div>
             <div className={`log-stat${counts.warn ? " warn" : ""}`}>
-              <b>{counts.warn}</b>
+              <b className="num">{counts.warn.toLocaleString("zh-CN")}</b>
               <span>WARN</span>
             </div>
           </div>
@@ -198,16 +201,6 @@ export function LogsPage() {
           </div>
         </aside>
       </div>
-
-      <Statusbar
-        left={
-          <span>
-            {paused ? t("已暂停自动刷新", lang) : t("每 2 秒自动刷新", lang)}
-            {" · "}
-            {t("来源：data/logs", lang)}
-          </span>
-        }
-      />
-    </>
+    </AppShell>
   );
 }

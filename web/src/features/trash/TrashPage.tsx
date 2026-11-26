@@ -1,64 +1,77 @@
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Appbar } from "../../components/Appbar";
-import { SmartBack } from "../../components/SmartBack";
+import { AppShell } from "../../components/AppShell";
 import { t, useLang } from "../../i18n";
-import { Statusbar } from "../../components/Statusbar";
 import { trashApi } from "../../api/client";
-
-const dayLabel = (ts: number) => {
-  const d = new Date(ts * 1000);
-  const today = new Date();
-  const sameDay = (a: Date, b: Date) =>
-    a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
-  const y = new Date(today);
-  y.setDate(today.getDate() - 1);
-  if (sameDay(d, today)) return "今天";
-  if (sameDay(d, y)) return "昨天";
-  return `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-};
+import { confirmDialog } from "../../components/Dialog";
 
 const fmtDT = (ts: number) => {
   const d = new Date(ts * 1000);
   const p = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+};
+
+const fmtBytes = (n: number) => {
+  if (n >= 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${n} B`;
 };
 
 const daysLeft = (expires: number) => Math.max(Math.ceil((expires - Date.now() / 1000) / 86400), 0);
 
-/** 回收区（对照 design/trash.html）：按真实删除时间分组，可恢复/清理。 */
+/** 按删除时间分桶：全部 / 今天 / 7 天内 / 30 天内（设计稿 trash.html）。 */
+const buckets = [
+  { key: "all", label: "全部" },
+  { key: "today", label: "今天" },
+  { key: "7d", label: "7 天内" },
+  { key: "30d", label: "30 天内" },
+] as const;
+type BucketKey = (typeof buckets)[number]["key"];
+
+function inBucket(key: BucketKey, deletedAt: number | undefined): boolean {
+  if (key === "all") return true;
+  if (!deletedAt) return key === "today";
+  const age = Date.now() / 1000 - deletedAt;
+  if (key === "today") return age < 86400;
+  if (key === "7d") return age < 7 * 86400;
+  return age < 30 * 86400;
+}
+
+/** 回收区（保留 /trash 路由与逻辑）：左栏统计 + 恢复表；空状态给教学。 */
 export function TrashPage() {
   const lang = useLang();
   const qc = useQueryClient();
   const [msg, setMsg] = useState<string | null>(null);
-  const [flt, setFlt] = useState<string>("all");
+  const [flt, setFlt] = useState<BucketKey>("all");
   const q = useQuery({ queryKey: ["trash"], queryFn: trashApi.list, retry: 1 });
   const items = q.data?.items ?? [];
 
-  const groups = useMemo(() => {
-    const m = new Map<string, typeof items>();
+  const counts = useMemo(() => {
+    const m = new Map<BucketKey, number>();
+    for (const b of buckets) m.set(b.key, 0);
     for (const it of items) {
-      const k = dayLabel(it.deleted_at ?? Math.floor(Date.now() / 1000));
-      const cur = m.get(k) ?? [];
-      cur.push(it);
-      m.set(k, cur);
+      for (const b of buckets) {
+        if (inBucket(b.key, it.deleted_at)) m.set(b.key, (m.get(b.key) ?? 0) + 1);
+      }
     }
-    return [...m.entries()];
+    return m;
   }, [items]);
 
-  const shown = flt === "all" ? items : groups.find(([k]) => k === flt)?.[1] ?? [];
-  const totalBytes = shown.reduce((s, t) => s + t.file_size, 0);
+  const shown = items.filter((it) => inBucket(flt, it.deleted_at));
+  const allBytes = items.reduce((s, it) => s + it.file_size, 0);
+  // 保留期统一 30 天；后端没有逐条配置时这是产品规则（SPEC R6）
+  const RETAIN_DAYS = 30;
 
   const restore = async (id: number) => {
     const it = items.find((x) => x.id === id);
     if (!it) return;
     try {
       await trashApi.restore(id);
-      setMsg(`已恢复：${it.orig_path}`);
+      setMsg(t("已恢复：{path}", { path: it.orig_path }, lang));
       void qc.invalidateQueries({ queryKey: ["trash"] });
     } catch {
-      setMsg("恢复失败（后端不可达或文件已过期）");
+      setMsg(t("恢复失败（后端不可达或文件已过期）", lang));
     }
   };
 
@@ -72,111 +85,192 @@ export function TrashPage() {
         /* 单条失败继续 */
       }
     }
-    setMsg(`已恢复 ${ok} 个${ok < shown.length ? "，其余失败（只读或文件已过期）" : ""}`);
+    setMsg(
+      ok < shown.length
+        ? t("已恢复 {ok} 个，其余失败（只读或文件已过期）", { ok }, lang)
+        : t("已恢复 {n} 个", { n: ok }, lang),
+    );
     void qc.invalidateQueries({ queryKey: ["trash"] });
   };
 
   const purge = async () => {
+    const go = await confirmDialog({
+      title: t("清空已过期项？", lang),
+      body: t("会真删掉超过 {n} 天、无法再恢复的文件；30 天内的条目不受影响。", { n: RETAIN_DAYS }, lang),
+      okText: t("开始清理", lang),
+      danger: true,
+    });
+    if (!go) return;
     try {
       const r = await trashApi.purge();
-      setMsg(`已清理过期条目 ${r.purged} 个`);
+      setMsg(t("已清理过期条目 {n} 个", { n: r.purged }, lang));
       void qc.invalidateQueries({ queryKey: ["trash"] });
     } catch {
-      setMsg("清理失败（后端不可达）");
+      setMsg(t("清理失败（后端不可达）", lang));
     }
   };
 
   return (
-    <>
-      <Appbar>
-        <SmartBack />
-        <div className="hide-mobile" style={{ fontSize: "var(--t-md)", fontWeight: 600, marginLeft: 4 }}>{t("回收区", lang)}</div>
-        <div className="spacer" />
-        <button className="btn btn-ghost" onClick={() => void purge()}>{t("清理过期", lang)}</button>
-        <button className="btn btn-ghost" onClick={() => void restoreAll()} disabled={shown.length === 0}>{t("整批恢复", lang)}</button>
-      </Appbar>
-
-      <div className="shell shell-review">
-        <aside className="panel">
-          <div className="side-scroll">
-            <div className="side-title">{t("按删除日期")}</div>
-            <button
-              className={`nav-item${flt === "all" ? " active" : ""}`}
-              style={{ width: "100%", border: 0, background: "none", textAlign: "left" }}
-              onClick={() => setFlt("all")}
-            >
-              
-              {t("全部")}<span className="count">{items.length}</span>
-            </button>
-            {groups.map(([k, list]) => (
-              <button
-                key={k}
-                className={`nav-item${flt === k ? " active" : ""}`}
-                style={{ width: "100%", border: 0, background: "none", textAlign: "left" }}
-                onClick={() => setFlt(k)}
-              >
-                {k}<span className="count">{list.length}</span>
-              </button>
-            ))}
-            <div className="side-divider" />
-            <div className="side-title">{t("统计")}</div>
-            <div style={{ padding: "0 8px" }}>
-              <div className="kv"><span>{t("当前显示")}</span><b>{shown.length}</b></div>
-              <div className="kv"><span>{t("占用")}</span><b>{(totalBytes / 1024 / 1024).toFixed(1)} MB</b></div>
-              <div className="kv"><span>{t("保留期")}</span><b>{t("30 天")}</b></div>
-            </div>
-            {shown[0] && (
-              <div className="side-note" style={{ margin: "8px 8px 0" }}>
-                最早删除：{fmtDT(Math.min(...shown.map((x) => x.deleted_at ?? 0)))}
-              </div>
-            )}
-          </div>
-        </aside>
-
-        <main className="panel panel-solid" style={{ display: "flex", flexDirection: "column" }}>
-          <div className="report-head">
-            <h1>{flt === "all" ? t("全部 {n} 个文件", { n: shown.length }) : `${flt} · ${t("{n} 个文件", { n: shown.length })}`}</h1>
-            <div className="meta">
-              {msg ?? t("合计 {size} MB · 保留 30 天 · 可用「整批恢复」一次拿回", lang).replace("{size}", (totalBytes / 1024 / 1024).toFixed(1))}
-            </div>
-          </div>
-
-          <div style={{ flex: 1, overflow: "auto" }}>
-            {shown.length === 0 && (
-              <div className="trash-row">
-                <span className="p">{t("回收区是空的", lang)}</span>
-                <span className="days">—</span>
-                <span className="days">—</span>
-                <span />
-              </div>
-            )}
-            {shown.map((it) => (
-              <div className="trash-row" key={it.id}>
-                <span className="p">{it.orig_path}</span>
-                <span className="days">{it.file_size > 0 ? `${(it.file_size / 1024 / 1024).toFixed(1)} MB` : "—"}</span>
-                <span className="days">{it.expires_at ? `还剩 ${daysLeft(it.expires_at)} 天` : "保留 30 天"}</span>
-                <button className="btn btn-subtle" onClick={() => void restore(it.id)}>{t("恢复", lang)}</button>
-              </div>
-            ))}
-          </div>
-        </main>
-
-        <aside className="panel">
-          <div className="help-card">
-            <h3>{t("回收区规则", lang)}</h3>
-            <p>{t("删除先进回收区，保留 30 天；过期后由「清理过期」释放。恢复会回到原路径，重名自动加后缀。", lang)}</p>
-          </div>
-          <div className="help-card">
-            <h3>{t("整批恢复", lang)}</h3>
-            <p>{t("只恢复当前筛选里的条目；单条失败不会中断其他恢复。", lang)}</p>
-          </div>
-        </aside>
+    <AppShell
+      statusLeft={
+        <>
+          <span>
+            {t("回收区 {n} 个文件", { n: items.length.toLocaleString() }, lang)}
+          </span>
+          <span className="sep" />
+          <span>{t("删除的文件 {n} 天后自动清理", { n: RETAIN_DAYS }, lang)}</span>
+        </>
+      }
+      statusRight={
+        <Link className="link" to="/library">
+          {t("去曲库 →", lang)}
+        </Link>
+      }
+    >
+      {/* 操作行：范围永远可见 + 右上角危险操作 */}
+      <div className="ops">
+        <span className="label">{t("回收区", lang)}</span>
+        <span className="range">
+          {t("共", lang)} <b>{items.length.toLocaleString()}</b> {t("个文件 · 占用", lang)}{" "}
+          <b>{fmtBytes(allBytes)}</b>
+        </span>
+        <span className="spacer" />
+        <Link className="btn" to="/library">
+          {t("返回曲库", lang)}
+        </Link>
+        <button className="btn" onClick={() => void restoreAll()} disabled={shown.length === 0}>
+          {t("整批恢复", lang)}
+        </button>
+        <button
+          className="btn btn-danger"
+          title={t("删除超过 {n} 天、无法再恢复的文件", { n: RETAIN_DAYS }, lang)}
+          onClick={() => void purge()}
+        >
+          {t("清空已过期项", lang)}
+        </button>
       </div>
 
-      <Statusbar
-        left={<><span>{t("回收区 {n} 个文件", lang).replace("{n}", String(items.length))}</span><span className="sep" /><span className="hide-sm">{t("来自 /api/trash（含删除时间与到期时间）", lang)}</span></>}
-        right={<Link className="link" to="/duplicates">{t("去重页 →", lang)}</Link>}
-      />
-    </>
+      <div className="s6-body">
+        {msg && <div className="warnbar">{msg}</div>}
+
+        <div className="s6-cols tr-cols">
+          {/* 左栏：统计 + 按删除时间筛选 + 恢复方式 */}
+          <aside className="tr-left">
+            <div className="rail-title">{t("统计", lang)}</div>
+            <div className="scard">
+              <div className="srow">
+                <span className="sk">{t("文件数", lang)}</span>
+                <span className="sv num">{items.length.toLocaleString()}</span>
+              </div>
+              <div className="srow">
+                <span className="sk">{t("占用空间", lang)}</span>
+                <span className="sv num">{fmtBytes(allBytes)}</span>
+              </div>
+              <div className="srow">
+                <span className="sk">{t("保留天数", lang)}</span>
+                <span className="sv num">
+                  {RETAIN_DAYS} {t("天", lang)}
+                </span>
+              </div>
+            </div>
+
+            <div className="rail-title">{t("按删除时间筛选", lang)}</div>
+            <div className="fchips">
+              {buckets.map((b) => (
+                <button key={b.key} type="button" className={`fc${flt === b.key ? " on" : ""}`} onClick={() => setFlt(b.key)}>
+                  {t(b.label, lang)}
+                  <span className="c num">{(counts.get(b.key) ?? 0).toLocaleString()}</span>
+                </button>
+              ))}
+            </div>
+
+            <div className="rail-title">{t("恢复方式", lang)}</div>
+            <div className="scard">
+              <div className="srow">
+                <span className="sk">{t("默认恢复到", lang)}</span>
+                <span className="sv sm">{t("原路径", lang)}</span>
+              </div>
+              <div className="srow">
+                <span className="sk">{t("原路径已占用", lang)}</span>
+                <span className="sv sm">{t("重命名为 _1", lang)}</span>
+              </div>
+            </div>
+          </aside>
+
+          {/* 主表：恢复；空状态给教学（不放大段静态说明） */}
+          <div className="tr-main">
+            {items.length === 0 ? (
+              <div className="teach">
+                <div className="shell-empty">
+                  <svg className="teachico" viewBox="0 0 120 120" width="120" height="120" fill="none">
+                    <circle cx="60" cy="60" r="46" fill="var(--surface-2)" stroke="var(--line)" strokeWidth="2" />
+                    <g stroke="var(--line-strong)" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M46 46h28l-2.6 37a8 8 0 0 1-8 7.4h-6.8a8 8 0 0 1-8-7.4L46 46Z" />
+                      <path d="M41 46h38" />
+                      <path d="M54 46v-5a5 5 0 0 1 5-5h2a5 5 0 0 1 5 5v5" />
+                      <path d="M54 60v18M66 60v18" />
+                    </g>
+                    <g className="acc">
+                      <circle cx="86" cy="84" r="18" fill="var(--surface)" stroke="var(--primary)" strokeWidth="2.5" />
+                      <path d="M95 84a9 9 0 1 1-3.6-7.2" fill="none" stroke="var(--primary)" strokeWidth="2.4" strokeLinecap="round" />
+                      <path d="M91.6 71.2 93.4 77.6 87 76.2Z" fill="var(--primary)" />
+                    </g>
+                  </svg>
+                  <div className="t">{t("回收区是空的", lang)}</div>
+                  <div className="d">
+                    {t("删除的文件会在这里保留 {n} 天，期间可以一键恢复原路径。", { n: RETAIN_DAYS }, lang)}
+                  </div>
+                  <div className="ttip">
+                    <svg className="icon" viewBox="0 0 24 24">
+                      <circle cx="12" cy="12" r="9" />
+                      <path d="M12 11v5m0-8.5v.5" />
+                    </svg>
+                    {t("删除文件时不会真的删掉，只是移到回收区。", lang)}
+                  </div>
+                  <div>
+                    <Link className="btn btn-primary" to="/library">
+                      {t("去曲库挑几首试试", lang)}
+                    </Link>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <table className="prev prevfix">
+                <thead>
+                  <tr>
+                    <th style={{ width: "40%" }}>{t("原路径", lang)}</th>
+                    <th style={{ width: 150 }}>{t("删除时间", lang)}</th>
+                    <th style={{ width: 150 }}>{t("过期时间", lang)}</th>
+                    <th style={{ width: 92 }}>{t("大小", lang)}</th>
+                    <th style={{ width: 92 }}>{t("操作", lang)}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {shown.map((it) => (
+                    <tr key={it.id}>
+                      <td className="mono" title={it.orig_path}>
+                        {it.orig_path}
+                      </td>
+                      <td className="num">{it.deleted_at ? fmtDT(it.deleted_at) : "—"}</td>
+                      <td className="num">
+                        {it.expires_at
+                          ? `${t("还剩 {n} 天", { n: daysLeft(it.expires_at) }, lang)}`
+                          : t("保留 {n} 天", { n: RETAIN_DAYS }, lang)}
+                      </td>
+                      <td className="num">{it.file_size > 0 ? fmtBytes(it.file_size) : "—"}</td>
+                      <td>
+                        <button className="btn btn-sm" onClick={() => void restore(it.id)}>
+                          {t("恢复", lang)}
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </div>
+      </div>
+    </AppShell>
   );
 }
