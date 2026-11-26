@@ -388,16 +388,21 @@ button { font: inherit; color: inherit; }
 
 .cand {
   display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 2px 8px;
-  padding: 10px;
-  border-radius: var(--r-md);
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 2px var(--s2);
+  width: 100%;
+  text-align: left;
+  padding: 9px 11px;
+  margin-bottom: 6px;
+  background: var(--surface-solid);
   border: 1px solid var(--line);
-  background: var(--glass);
-  margin-bottom: var(--s2);
+  border-radius: var(--r-md);
   cursor: pointer;
-  transition: border-color var(--dur) var(--ease), background var(--dur) var(--ease);
+  transition: border-color var(--dur) var(--ease), background var(--dur) var(--ease),
+    box-shadow var(--dur) var(--ease);
 }
+.cand:hover { border-color: var(--primary); box-shadow: var(--shadow-sm); }
 .cand:hover { background: var(--glass-strong); }
 .cand.active { border-color: var(--primary); background: var(--tint-primary); box-shadow: 0 0 0 1px var(--primary) inset; }
 .cand .name { font-size: var(--t-sm); font-weight: 500; }

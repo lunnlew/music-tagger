@@ -135,7 +135,7 @@ export function MatchPage() {
       <div className="shell shell-review">
         <aside className="panel">
           <div className="side-scroll">
-            <div className="side-title">{t("候选 release", lang)}（<span className="num">{cands.length.toLocaleString("zh-CN")}</span>）</div>
+            <div className="side-title">{t("候选 release", lang)} <span className="num">{cands.length.toLocaleString("zh-CN")}</span></div>
             {msg && <div className="side-note" style={{ margin: "0 8px 8px" }}>{msg}</div>}
             {cands.length === 0 && (
               <div className="side-note" style={{ margin: "0 8px" }}>
@@ -159,7 +159,6 @@ export function MatchPage() {
               <button
                 key={`${c.source}-${c.release_id}`}
                 className={`cand${i === activeIdx ? " active" : ""}`}
-                style={{ marginBottom: 8, width: "100%", textAlign: "left", background: "none", border: 0 }}
                 onClick={() => {
                   setPicked(i);
                   setChosen(true);

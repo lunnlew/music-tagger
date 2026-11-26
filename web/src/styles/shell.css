@@ -529,3 +529,24 @@ td.fill { max-width: none; }
   flex-direction: column;
   padding: var(--s4);
 }
+
+/* 浏览视图（艺术家/专辑/文件夹）底部统计：列表项少时不用大片空白收尾 */
+.browse-foot {
+  position: sticky;
+  bottom: 0;
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  padding: 10px var(--s4);
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+  font-size: var(--f-xs);
+  color: var(--muted);
+}
+.browse-foot b { color: var(--text); font-weight: 600; }
+.browse-foot .sep {
+  width: 1px;
+  height: 12px;
+  background: var(--line);
+}

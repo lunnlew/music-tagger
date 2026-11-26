@@ -1,5 +1,5 @@
 import { scrapeApi } from "../../api/client";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearchParams, Link } from "react-router-dom";
 import { ApiError, albumsApi, artistsApi, countsApi, foldersApi, coverApi, jobsApi, scanApi, tracksApi, waitJob } from "../../api/client";
@@ -299,6 +299,43 @@ export function LibraryPage() {
   };
   useEffect(() => stopPoll, []);
 
+  // 刷新「与当前库相关的全部派生数据」。
+  //
+  // 真实事故：扫描结束时只 invalidate 了 ["tracks", id]，漏了 counts 与库列表 ——
+  // 列表里已经有 434 首，左栏还写着「曲目 0」、筛选徽标全是 0、顶栏「0 首」。
+  // 用户以为没扫到就去刷新页面，而 SPA 深链当时会被当文件下载，问题串成一条。
+  // 所以这里收敛成一个函数：改名册就要一起改，别再逐个漏。
+  const refreshLibraryData = useCallback(
+    (libId: number | undefined) => {
+      const keys: unknown[][] = [
+        ["counts"],
+        ["libraries"],
+        ["scrape-state"],
+        ["tracks-all-total"],
+        ["tracks-no-match-count"],
+        ["tracks-pending-write-count"],
+        ["tracks-missing"],
+      ];
+      if (libId !== undefined) {
+        keys.push(
+          ["tracks", libId],
+          ["albums", libId],
+          ["folders", libId],
+          ["artists", libId],
+          ["counts", libId],
+          ["tracks-all-total", libId],
+          ["tracks-no-match-count", libId],
+          ["tracks-pending-write-count", libId],
+          ["tracks-missing", libId],
+        );
+      }
+      for (const queryKey of keys) {
+        void qc.invalidateQueries({ queryKey });
+      }
+    },
+    [qc],
+  );
+
   // 扫描走后台任务：POST 拿 job_id，再轮询进度，可随时取消
   const doScan = async () => {
     setScanning(true);
@@ -318,8 +355,7 @@ export function LibraryPage() {
             // 遍历阶段就已经在写库了：每 5 拍刷一次列表，
             // 用户能看着曲目一条条冒出来，而不是等整库扫完。
             if (++ticks % 5 === 0) {
-              void qc.invalidateQueries({ queryKey: ["tracks", current.id] });
-              void qc.invalidateQueries({ queryKey: ["counts"] });
+              refreshLibraryData(current.id);
             }
             const found = job.total === 0 ? job.progress : job.total;
             setScanMsg(
@@ -355,8 +391,10 @@ export function LibraryPage() {
                     aliasWarn
                 : "扫描完成",
             );
-            void qc.invalidateQueries({ queryKey: ["tracks", current.id] });
           }
+          // 扫描结束（成功 / 取消 / 失败都一样）：counts、库列表、艺术家/专辑/文件夹
+          // 全部要重取。只刷 tracks 的后果就是「列表有数据、统计全是 0」。
+          refreshLibraryData(current.id);
         } catch {
           stopPoll();
           setScanning(false);
@@ -806,6 +844,15 @@ export function LibraryPage() {
           {(artistsQ.data?.items ?? []).length === 0 && (
             <div className="shell-empty">{t("没有匹配的艺术家", lang)}</div>
           )}
+          {(artistsQ.data?.items ?? []).length > 0 && (
+            <div className="browse-foot">
+              <span>
+                {t("共", lang)} <b className="num">{(artistsQ.data?.total ?? 0).toLocaleString()}</b> {t("位艺术家", lang)}
+              </span>
+              <span className="sep" />
+              <span>{t("点一位艺术家看他的曲目", lang)}</span>
+            </div>
+          )}
         </div>
       ) : view === "albums" ? (
         <div className="artist-list">
@@ -834,6 +881,15 @@ export function LibraryPage() {
           {(albumsQ.data?.items ?? []).length === 0 && (
             <div className="shell-empty">{t("没有匹配的专辑", lang)}</div>
           )}
+          {(albumsQ.data?.items ?? []).length > 0 && (
+            <div className="browse-foot">
+              <span>
+                {t("共", lang)} <b className="num">{(albumsQ.data?.total ?? 0).toLocaleString()}</b> {t("张专辑", lang)}
+              </span>
+              <span className="sep" />
+              <span>{t("点一张专辑看它的曲目", lang)}</span>
+            </div>
+          )}
         </div>
       ) : view === "folders" ? (
         <div className="artist-list">
@@ -860,6 +916,15 @@ export function LibraryPage() {
           ))}
           {(foldersQ.data?.items ?? []).length === 0 && (
             <div className="shell-empty">{t("没有匹配的文件夹", lang)}</div>
+          )}
+          {(foldersQ.data?.items ?? []).length > 0 && (
+            <div className="browse-foot">
+              <span>
+                {t("共", lang)} <b className="num">{(foldersQ.data?.total ?? 0).toLocaleString()}</b> {t("个文件夹", lang)}
+              </span>
+              <span className="sep" />
+              <span>{t("点一个文件夹看里面的曲目", lang)}</span>
+            </div>
           )}
         </div>
       ) : (
