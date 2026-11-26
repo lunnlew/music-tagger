@@ -1,0 +1,92 @@
+{
+  "任务": "修复 GitHub CI 失败",
+  "日期": "2026-11-26",
+  "提交": "a910869",
+
+  "根因": {
+    "一句话": "`.github/workflows/ci.yml` 的 YAML 是非法的，GitHub 于是静默沿用上一次注册成功的旧定义。",
+    "怎么坏的": "一行 GBK/UTF-8 混编的乱码注释，把下一条 `- uses: actions/setup-node@v4` 吞进了注释，后面的 `with:` 成了无主映射。",
+    "为什么没报错": "GitHub 遇到非法工作流不会拒绝保存，而是保留旧定义 —— 静默降级。",
+    "两个后果": [
+      "触发器停留在旧版的 `push: branches: [main]`：每次 push 都跑 CI（与当初为省额度改成 tag-only 相反），额度被白白烧掉",
+      "旧定义里没有 `workflow_dispatch`：手动触发被拒（`Workflow does not have 'workflow_dispatch' trigger`）"
+    ],
+    "旁证": "所有历史运行都是 `event=push / head_branch=main`、`jobs: []`、耗时 0s"
+  },
+
+  "第二重问题": {
+    "现象": "job 建出来了也不跑：runner 分配失败",
+    "证据": "手动 dispatch 的运行里，8 个 quick 档 job 全部 `completed/failure`，但 `runner_name` 为空、`steps` 为空、无日志",
+    "结论": "GitHub 额度/账单拦截（spending limit / payment failed），与代码无关，需要在 Billing & plans 处理"
+  },
+
+  "修掉的真 CI 失败": [
+    {
+      "项": "ci.yml YAML 非法",
+      "现象": "乱码注释吞掉一个步骤",
+      "处理": "重写文件、补回被吞的 setup-node 步骤、乱码注释改回正常中文、去掉 BOM"
+    },
+    {
+      "项": "clippy::type_complexity",
+      "位置": "crates/mt-db/src/repo.rs",
+      "现象": "`current_tags_from_tag_row` 里 28 列元组直接内联",
+      "处理": "抽 `type TagRow` 别名（列数由脚本从原文件自动生成，避免手抄出错）"
+    },
+    {
+      "项": "clippy::too_many_arguments",
+      "位置": "crates/mt-server/src/automation.rs",
+      "现象": "`note_auto_write_with` 8 个参数（上限 7）",
+      "处理": "入参打包成 `AutoWriteEntry`"
+    },
+    {
+      "项": "cargo deny advisories FAILED",
+      "现象": "6 条 unmaintained",
+      "处理": "chrono 是 mt-server 的直接依赖 → 迁到 time（真修，advisory 消失）；另 5 条是无法控制的传递依赖（lofty→paste；linux gtk/glib→proc-macro-error；linux zbus→zvariant/zbus_names/zvariant_derive），逐条定向豁免并写明来源"
+    },
+    {
+      "项": "versions job 版本不一致",
+      "现象": "发版时漏改 web/package.json（0.2.3 vs workspace 0.2.4）",
+      "处理": "web 与 lockfile 版本一并对齐"
+    }
+  ],
+
+  "CI 重构": {
+    "分档": {
+      "quick（手动 dispatch 默认）": ["fmt", "workflow-lint", "versions", "clippy", "test-linux", "eval-gate", "web", "deny"],
+      "full / 发版 tag": "quick + test-cross(windows+macos) + tauri-linux + docker"
+    },
+    "提速": [
+      "CARGO_PROFILE_DEV/TEST_DEBUG=0：不要调试符号，编译更快、缓存更小",
+      "CARGO_INCREMENTAL=0、cargo --locked：CI 不允许重解析依赖",
+      "Swatinem/rust-cache 的 shared-key: rust-<os>：同 OS 的 job 共享缓存",
+      "docker 镜像层 type=gha 缓存：第二次起省掉 rust 依赖重编",
+      "npm ci --prefer-offline --no-audit"
+    ],
+    "新增守卫": "workflow-lint：用 grep 抓「步骤被注释吞掉」的形态（零依赖），有 ruby 再补一次真 YAML 解析"
+  },
+
+  "验证": {
+    "本地逐项跑过": [
+      "cargo fmt --all -- --check",
+      "cargo clippy --locked --workspace --exclude mt-app --all-targets -- -D warnings -D clippy::unwrap_used",
+      "cargo clippy --locked -p mt-app --all-targets -- -D warnings -D clippy::unwrap_used",
+      "cargo test --locked --workspace --exclude mt-app",
+      "cargo run --locked -p mt-eval -- gate（recall 1.000）",
+      "cargo deny check（advisories/bans/licenses/sources 全 ok）",
+      "pwsh -File scripts/check-versions.ps1",
+      "npm ci --prefer-offline --no-audit && npm run build",
+      "两个工作流的 YAML 均可解析；自检模式对现有文件 0 误报、对坏样本能抓到"
+    ],
+    "GitHub 侧已验证": [
+      "push 到 main 不再触发 CI（tag-only 生效）",
+      "手动 dispatch 被接受（说明新定义已注册；此前被拒）",
+      "quick 档运行里 8 个 job 建立、3 个 full-only job 正确 skipped"
+    ],
+    "未能本地验证": [
+      "docker job（本机 Docker Desktop 引擎未就绪）",
+      "linux 上的 tauri-linux 构建"
+    ]
+  },
+
+  "仍需用户处理": "GitHub 额度/账单：Billing & plans 里恢复后，重新 dispatch 一次 CI 即可看到真实结果"
+}
