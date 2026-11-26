@@ -1,0 +1,519 @@
+/* 页面级样式（S4 复核+整理归档 批次专用；由对应批次追加，不要跨批修改） */
+
+/* ============================================================
+ * 0) 缺失的语义 token（补齐，别改 tokens.css）
+ * shell.css 的 pill / warnbar / .stage.on / 按钮边框引用了这些变量，
+ * tokens.css 里还没有定义 —— 不补的话背景全是透明、边框全变 currentColor。
+ * 取值来自定稿 design/redesign/tokens.css；深色回落到现有 tint。
+ * ============================================================ */
+:root {
+  --primary-soft: #eaf0ff;
+  --success-soft: #e6f4ec;
+  --warning-soft: #fff4e0;
+  --danger-soft: #fff1e7;
+  --neutral-soft: #eef2f7;
+  --line-strong: #cbd5e1;
+  --surface-3: #e7edf5;
+  --danger-hover: #9a3412;
+  --r-pill: 999px;
+  --shadow-2: 0 4px 16px rgba(15, 23, 42, 0.1);
+}
+:root[data-theme="dark"] {
+  --primary-soft: var(--tint-primary);
+  --success-soft: var(--tint-success);
+  --warning-soft: var(--tint-warning);
+  --danger-soft: var(--tint-danger);
+  --neutral-soft: var(--none-bg);
+  --line-strong: #3d4b5e;
+  --surface-3: #232e3b;
+  --danger-hover: #fb8a4c;
+  --shadow-2: 0 4px 16px rgba(0, 0, 0, 0.35);
+}
+
+/* ============================================================
+ * 1) 复核页 /review（照 design/redesign/review.html）
+ * ============================================================ */
+/* AppShell 不暴露 main 的 class：用 :has() 认出复核页的主区，改行模板
+   （视图 tabs / 批量条 / 表格 1fr —— 底部警告条放进中段容器，不占行） */
+.shell-main:has(> .rv-body) {
+  grid-template-rows: auto auto minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+}
+/* 中段容器：可选的警示条 + 表格 + 底部警告条（表格吃满剩余高度并自己滚动） */
+.rv-body {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+.rv-body > .warnbar {
+  flex: none;
+  border-bottom: 1px solid var(--line);
+}
+/* 底部警告条（设计稿 bottomwarn）：换行不断、上边线、不吃满宽 */
+.rv-body > .warnbar.rv-warn-bottom {
+  flex-wrap: wrap;
+  white-space: normal;
+  border-bottom: none;
+  border-top: 1px solid var(--line);
+}
+.rv-body > .warnbar.rv-warn-bottom span {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.rv-body > .warnbar.rv-warn-bottom a {
+  color: inherit;
+  font-weight: 600;
+}
+.rv-body > .shell-empty {
+  flex: 1;
+  min-height: 240px;
+}
+
+/* ---- 批量操作条：本屏唯一的批量入口 ---- */
+.batch {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  padding: var(--s3) var(--s4);
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  min-width: 0;
+  flex: none;
+}
+.batch .acts {
+  display: flex;
+  gap: var(--s2);
+  flex: none;
+}
+.batch .hint {
+  font-size: var(--f-xs);
+  color: var(--muted);
+  white-space: nowrap;
+  flex: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.batch .sel {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  flex: none;
+}
+
+/* ---- 三列对照表（Picard 式 Original | New）----
+   用 CSS Grid，不用 table-layout:fixed —— 固定表在内容超宽时会把
+   相邻列压扁（design/redesign/README.md 记过的坑）；每个格子自己省略 */
+.rv-table {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  background: var(--surface);
+}
+.rv-head,
+.rv-row {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 2fr) minmax(0, 1.4fr) minmax(0, 1.6fr) 72px 112px;
+  align-items: center;
+  min-width: 0;
+}
+.rv-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--line);
+  font-size: var(--f-xs);
+  font-weight: 600;
+  color: var(--muted);
+  height: 32px;
+  padding-left: var(--s2);
+}
+.rv-head > span,
+.rv-row > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 var(--s2);
+  min-width: 0;
+}
+.rv-row {
+  height: 52px;
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+  font-size: var(--f-sm);
+}
+.rv-row:hover {
+  background: var(--hover);
+}
+.rv-row.sel {
+  background: var(--tint-primary);
+}
+.rv-row > span:first-child {
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+/* 曲目格：封面占位 + 标题/副行 */
+.rv-row .t2 {
+  min-width: 0;
+  line-height: 1.4;
+}
+.rv-row .t2 > div {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rv-row .t2 .sub2 {
+  font-size: var(--f-xs);
+  color: var(--muted);
+}
+/* 原值/新值：一列最多两行字段，每行各自省略 */
+.rv-col {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  min-width: 0;
+}
+.rv-col .diff {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  gap: var(--s1);
+}
+.rv-col .src {
+  margin-left: var(--s1);
+  vertical-align: middle;
+}
+/* 行尾操作：小按钮 */
+.rowacts {
+  display: flex;
+  gap: var(--s1);
+  justify-content: flex-end;
+}
+.mini {
+  font: inherit;
+  font-size: var(--f-xs);
+  font-weight: 500;
+  height: 26px;
+  padding: 0 var(--s2);
+  border-radius: var(--r-md);
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+  white-space: nowrap;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.mini:hover {
+  background: var(--surface-2);
+}
+.mini.ok {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+.mini.ok:hover {
+  background: var(--primary-soft);
+}
+.mini.skip {
+  color: var(--muted);
+}
+.mini[disabled] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.mini[disabled]:hover {
+  background: var(--surface);
+}
+
+/* ---- 抽屉里的逐字段对照 ---- */
+.dr-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  margin-bottom: var(--s3);
+  flex-wrap: wrap;
+}
+.dr-meta .mlabel {
+  font-size: var(--f-xs);
+  color: var(--muted);
+}
+/* GitLab 式变更量摘要：一眼看出这一首要改多少 */
+.dr-delta {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s2);
+  margin: 0 0 var(--s3);
+}
+.dr-delta .muted {
+  font-size: var(--f-xs);
+}
+/* 复核抽屉的字段对照（shell-kv：k=字段名，v=原值→新值） */
+.rv-kv .v {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+}
+.rv-kv .v .old {
+  color: var(--muted);
+  text-decoration: line-through;
+  text-decoration-color: var(--line-strong);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rv-kv .v .new {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rv-kv .v.same .old {
+  text-decoration: none;
+}
+.rv-kv .v.same .new {
+  font-weight: 400;
+  color: var(--muted);
+}
+
+/* ---- 底部警告条：只写库、不碰文件 ---- */
+.rv-main > .warnbar {
+  flex-wrap: wrap;
+  white-space: normal;
+  border-bottom: none;
+  border-top: 1px solid var(--line);
+  flex: none;
+}
+.rv-main > .warnbar span {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.rv-main > .warnbar a {
+  color: inherit;
+  font-weight: 600;
+}
+
+/* ============================================================
+ * 2) 整理归档 /organize（照 design/redesign/organize.html）
+ * ============================================================ */
+.shell-main.og-main {
+  grid-template-rows: auto auto auto minmax(0, 1fr) auto;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* ---- 模板编辑器 ---- */
+.og-tmpl {
+  display: grid;
+  grid-template-columns: 208px minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--s4);
+  padding: var(--s4);
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  min-width: 0;
+}
+.og-tl {
+  font-size: var(--f-xs);
+  color: var(--muted);
+  font-weight: 600;
+  margin-bottom: var(--s2);
+}
+/* 变量 chips：只在模板编辑器里覆写旧 .chip 的胶囊样式 */
+.og-tmpl .chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 var(--s2);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  font-family: var(--font-num);
+  font-size: var(--f-xs);
+  color: var(--text);
+  cursor: pointer;
+}
+.og-tmpl .chip:hover {
+  background: var(--primary-soft);
+  border-color: var(--primary);
+  color: var(--primary);
+}
+.og-tmpl .chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+.og-thint {
+  margin: var(--s3) 0 0;
+  font-size: var(--f-xs);
+  color: var(--muted);
+  line-height: 1.6;
+}
+.og-tbox {
+  min-height: 46px;
+  padding: var(--s2) var(--s3);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-md);
+  background: var(--field);
+  font-family: var(--font-num);
+  font-size: var(--f-sm);
+  color: var(--text);
+  line-height: 1.6;
+  word-break: break-all;
+  width: 100%;
+}
+.og-tbox:focus {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+.og-trow {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  margin-top: var(--s2);
+  min-width: 0;
+}
+.og-trow .muted {
+  font-size: var(--f-xs);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.og-opath {
+  padding: var(--s2) var(--s3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-family: var(--font-num);
+  font-size: var(--f-xs);
+  line-height: 1.7;
+  word-break: break-all;
+  min-width: 0;
+}
+.og-osample {
+  margin-top: var(--s2);
+  font-size: var(--f-xs);
+  color: var(--muted);
+  line-height: 1.7;
+  word-break: break-all;
+}
+.og-osample .mono {
+  color: var(--text);
+}
+
+/* ---- 统计条 + 冲突策略 ---- */
+.mstat {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  font-size: var(--f-sm);
+  color: var(--muted);
+  white-space: nowrap;
+  flex: none;
+}
+.mstat b {
+  font-size: var(--f-lg);
+  font-weight: 700;
+  font-family: var(--font-num);
+  font-variant-numeric: tabular-nums;
+}
+.mstat.mov b {
+  color: var(--success);
+}
+.mstat.cft b {
+  color: var(--warning);
+}
+.mstat.skp b {
+  color: var(--muted);
+}
+.fsel {
+  height: 28px;
+  font: inherit;
+  font-size: var(--f-sm);
+  color: var(--text);
+  background: var(--field);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-md);
+  padding: 0 var(--s2);
+  flex: none;
+}
+.fsel:focus {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+
+/* ---- 预览表 ---- */
+.og-prevwrap {
+  overflow: auto;
+  min-height: 0;
+  padding: 0 var(--s4) var(--s3);
+}
+.og-prev {
+  table-layout: fixed;
+}
+.og-prev th {
+  padding: var(--s2) var(--s3);
+}
+.og-prev td {
+  padding: 5px var(--s3);
+  font-family: var(--font-num);
+  font-size: var(--f-xs);
+}
+.og-prev td.now {
+  color: var(--text);
+}
+.og-prev td.old {
+  color: var(--muted);
+}
+
+/* ---- 底部动作条 ---- */
+.actbar {
+  display: flex;
+  align-items: center;
+  gap: var(--s4);
+  padding: var(--s3) var(--s4);
+  background: var(--surface-2);
+  border-top: 1px solid var(--line);
+  min-width: 0;
+  flex-wrap: nowrap;
+  overflow: hidden;
+  position: relative;
+  z-index: 1;
+}
+.actbar .abrow {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  flex: none;
+}
+.abnote {
+  margin-top: 5px;
+  font-size: var(--f-xs);
+  color: var(--muted);
+}
+.actbar .ab-side {
+  font-size: var(--f-xs);
+  color: var(--muted);
+  text-align: right;
+  line-height: 1.7;
+  min-width: 0;
+}
+.actbar .ab-side > div {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.btn-danger.btn-lg {
+  font-size: var(--f-md);
+  font-weight: 600;
+}

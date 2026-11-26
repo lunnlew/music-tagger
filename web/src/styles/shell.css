@@ -374,3 +374,7 @@ td.fill { max-width: none; }
 .shell-main .badge.ok { background: var(--tint-success); color: var(--success); }
 .shell-main .badge.wait { background: var(--tint-primary); color: var(--primary); }
 .shell-main .badge.fail { background: var(--tint-danger); color: var(--danger); }
+
+/* 旧页面的主区：单块内容，自己管高度 */
+.shell-main.plain { display: block; overflow: auto; }
+.shell-main.plain > * { min-height: 0; }

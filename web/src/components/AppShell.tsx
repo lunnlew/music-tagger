@@ -16,6 +16,7 @@ export function AppShell({
   drawer,
   barRight,
   search,
+  mainClassName,
 }: {
   children: ReactNode;
   /** 顶栏搜索框 */
@@ -28,6 +29,12 @@ export function AppShell({
   drawer?: ReactNode;
   /** 顶栏右侧的上下文主操作 */
   barRight?: ReactNode;
+  /**
+   * 主区类名。
+   * 新页面用默认的 grid（视图 tabs / 待办条 / 操作行 / 内容 四行）；
+   * 旧页面传 "plain"（单块内容，自己管高度）。
+   */
+  mainClassName?: string;
 }) {
   return (
     <div
@@ -35,7 +42,7 @@ export function AppShell({
     >
       <Topbar search={search}>{barRight}</Topbar>
       {rail && <StageRail />}
-      <main className="shell-main">{children}</main>
+      <main className={`shell-main${mainClassName ? " " + mainClassName : ""}`}>{children}</main>
       {drawer && <aside className="drawer">{drawer}</aside>}
       {(statusLeft || statusRight) && (
         <footer className="shell-statusbar">

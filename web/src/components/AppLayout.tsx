@@ -1,8 +1,14 @@
 import type { ReactNode } from "react";
-import { Appbar } from "./Appbar";
+import { AppShell } from "./AppShell";
 import { Statusbar } from "./Statusbar";
 
-/** 页面外壳：顶栏 + 内容 + 状态栏（设置页不带状态栏）。 */
+/**
+ * 旧页面的外壳（过渡用）。
+ *
+ * 内部已经换成新外壳 AppShell —— 这样还没重排的页面（设置、匹配、编码…）
+ * 也自动获得「顶栏 6 元素 + 左栏 + 底栏」，不会出现新旧两套外壳并存。
+ * 新写的页面请直接用 AppShell。
+ */
 export function AppLayout({
   children,
   barRight,
@@ -15,10 +21,13 @@ export function AppLayout({
   statusLeft?: ReactNode;
 }) {
   return (
-    <>
-      <Appbar>{barRight}</Appbar>
+    <AppShell
+      barRight={barRight}
+      statusLeft={statusLeft}
+      statusRight={statusbar ? <Statusbar /> : undefined}
+      mainClassName="plain"
+    >
       {children}
-      {statusbar && <Statusbar left={statusLeft} />}
-    </>
+    </AppShell>
   );
 }

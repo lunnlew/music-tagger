@@ -8,9 +8,9 @@ import { t, useLang } from "../../i18n";
 
 const STATUS_META: Record<TrackStatus, { cls: string; label: string }> = {
   matched: { cls: "ok", label: t("已匹配") },
-  pending: { cls: "wait", label: "待确认" },
-  none: { cls: "none", label: "未匹配" },
-  failed: { cls: "fail", label: "写入失败" },
+  pending: { cls: "wait", label: t("待确认") },
+  none: { cls: "none", label: t("未匹配") },
+  failed: { cls: "fail", label: t("写入失败") },
 };
 
 function fmtDuration(sec: number) {

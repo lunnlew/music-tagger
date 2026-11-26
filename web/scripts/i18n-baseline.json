@@ -1,0 +1,15 @@
+{
+  "components/Appbar.tsx": 3,
+  "components/CommandPalette.tsx": 2,
+  "components/RootsDialog.tsx": 2,
+  "components/SettingsShell.tsx": 5,
+  "components/Topbar.tsx": 3,
+  "components/WorkbenchNav.tsx": 2,
+  "features/auth/LoginPage.tsx": 1,
+  "features/export1/ExportPage.tsx": 4,
+  "features/library/BatchBar.tsx": 8,
+  "features/library/LocksDrawer.tsx": 1,
+  "features/library/QueueBar.tsx": 1,
+  "features/settings/SettingsGeneralPage.tsx": 1,
+  "features/track/TrackPage.tsx": 6
+}
