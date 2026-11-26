@@ -99,14 +99,41 @@ counts 被漏掉；切库时也不会重新取 counts。
   wma 那批只有 67/427，因为文件名是 `01. xxx.wma`（没有艺术家）—— 属于**文件名信息缺失**，
   不是解析问题。
 
-## 四、仍然待办
+## 四、仍然待办（P0/P1 已修，见第五节）
 
-1. **P0 SPA 兜底的 MIME**（未修）：`/library`、`/settings` 等路由必须回 `text/html`。
-2. **P1 counts 不刷新**（未修）：扫描结束那一拍补 `invalidateQueries(["counts"])`；
-   切库时也重取。
+1. ~~**P0 SPA 兜底的 MIME**~~ —— **已修（8240b23）**，见第五节验证。
+2. ~~**P1 counts 不刷新**~~ —— **已修（随 5514083 一并入库）**。
 3. **内嵌服务在长跑后偶发「连接被拒」**：多目录复测里探测到多次（22s / 42s / 52s / 122s），
    但同一份数据已完整落库、日志无 panic。单独跑一次 150 秒的探针实验**全程健康**
    （`/healthz` 全 True）。暂时判断为**测量脚本/会话环境**问题而非应用缺陷，
    但需要在真实使用中继续观察。
-4. 桌面窗口标题显示成 `com.musicshelf.app-siw`（进程列表可见），不是 tauri.conf.json 里的
+4. 桌面窗口标题显示成 `com.musicshelf.app-swi`（进程列表可见），不是 tauri.conf.json 里的
    「音橱 Music Shelf」——待确认是否只在单实例插件介入时出现。
+
+## 五、P0 / P1 修复后的端到端验证
+
+### P0：SPA 深链 MIME（修在 `crates/mt-server/src/lib.rs`）
+
+兜底取的是 index.html 的字节，却用**请求路径**推 MIME。现在把「字节来自 index.html」
+一并带回来（`content_path_for`），MIME 按 index.html 走；并让未知 `/api/*` 回 404 JSON。
+
+| 请求 | 修前 | 修后 |
+|---|---|---|
+| `GET /` | text/html | text/html ✓ |
+| `GET /library` | **application/octet-stream** | **text/html; charset=utf-8** ✓ |
+| `GET /settings` | application/octet-stream | text/html; charset=utf-8 ✓ |
+| `GET /gaps`、`/organize` | application/octet-stream | text/html; charset=utf-8 ✓ |
+| `GET /assets/*.js` | text/javascript | text/javascript ✓ |
+| `GET /assets/*.css` | text/css | text/css ✓ |
+| `GET /api/nope` | 200 HTML（落进 SPA 兜底） | **404 application/json** ✓ |
+
+回归测试：`static_assets_can_come_from_host_provider` 补上了深链的 Content-Type 断言
+（以前只断言 body，正好漏掉这个 bug）。
+
+### P1：扫描后统计自动刷新（修在 `web/src/features/library/LibraryPage.tsx`）
+
+新增 `refreshLibraryData(libId)`，统一刷新 counts、库列表、艺术家/专辑/文件夹 total
+等派生数据；扫描进行中（每 5 拍）与**扫描结束（成功/取消/失败都一样）**都调用。
+
+浏览器实测（NAS 真实库 434 首，**全程不刷新页面**）：点「扫描全部」后 3 秒内
+曲目 0→**434**、全部 0→**434**、未匹配 0→**434**、顶栏 0 首→**434 首**。
