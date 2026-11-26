@@ -692,3 +692,29 @@
   - Acceptance: 10 屏全部达标；桌面端可启动、窗口按钮可用、导航无 400
   - Verify: 上述四项全跑
   - Files: —
+
+---
+
+## 2026-11-26 下午轮：/grill-with-docs 裁决落地（全部完成 ✅）
+
+grilling 会话 27 项裁决 → 词汇表/ADR/实现全部落地，提交 `e6242e4…5497412`。
+
+- [x] **G1** 领域词汇表 GLOSSARY.md（唯一来源，收编 README 术语表）+ 跨层术语审计表
+  - ✅ 完成（`e6242e4`）：领域概念 + 界面用词两栏、每条带 _Avoid_；审计表 ⚠️/❌ 8 条全清
+- [x] **G2** ADR-0001「接受建议只写数据库 + 待写盘」全链路
+  - ✅ 完成（`cc823b9`/`23fcd18`）：迁移 M23、`accept_proposal`/`write_tags_to_file` 两条路径、
+    `/api/write-file/preview|apply`、待写盘视图/徽标、扫描不覆盖待写盘、存量 snapshot 回填 'file'（Q27）
+  - 验证：Rust 246 项全绿；端到端「接受后文件 SHA256 前后一致」；ego 10/10
+- [x] **G3** ADR-0002 锁三维（kind × effect × scope，五档继承链）+ M24 唯一约束含 effect
+  - ✅ 完成（`d98c696`）：business 挡自动不挡手动（Q14，改 SPEC-field-lock 对齐）、
+    engine/selfprotect 拦所有、nomove/nosidecar/nooverwrite 按 effect 生效、父级锁在场拒绝子级解锁
+- [x] **G4** Q20 后台补标签建标签级版本（snapshot=NULL，actor=scan）；Q24 分层抽检
+  （源 × 置信度段 × 文件类型，每层至少 1 条，总量 min(1%×本批, 30)）
+- [x] **G5** 复核页真数据源修复（review_item 恒空 bug → scrape_proposal）+ 文案诚实化 +「查标签」改名
+  - ✅ 完成（`adeaea2`）：注入建议端到端验证通过
+- [x] **G6** 文档事实修正：四级自动化（删 L4）、插件三层改名、§18 已裁决项、「评审队列」→「复核」、
+  顶栏显示「库 › 根」（Q7）、方向 A 左栏采纳（并发会话实现，本轮验证采纳）
+  - ✅ 完成（`dfd3982`/`bcd9e92`/`dbac69f`）
+- [x] **G7** ego 真机复验两轮：round7 10/10（docs/verification/ego-verify-adr1-round7.md）、
+  round8 7/7（ego-verify-locks-round8.md，含并发会话卡片流改造后的复核）
+- [ ] **G8** 桌面安装包重出（等用户发话）—— UI 与后端都变了，旧安装包已过时
