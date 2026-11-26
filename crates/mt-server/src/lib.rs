@@ -246,23 +246,35 @@ pub fn router_with_hooks(
         let assets = assets.clone();
         async move {
             let rel = req.uri().path().trim_start_matches('/').to_string();
+            // 未知的 /api/* 一律 404 JSON：绝不能落进 SPA 兜底回 index.html。
+            // 否则前端写错一个接口名，拿到的是 200 + HTML，`res.json()` 抛错后
+            // 界面表现成「数据为空」，排查成本极高。
+            if rel.starts_with("api/") {
+                return Ok::<_, std::convert::Infallible>(
+                    crate::api_err(
+                        StatusCode::NOT_FOUND,
+                        1,
+                        format!("未知接口 /{rel}"),
+                    ),
+                );
+            }
             // 1) 宿主注入的资源（桌面端）
             if let Some(assets) = assets.clone() {
                 // provider 可能要等宿主就绪，放到阻塞线程里，别占着 runtime
                 let rel2 = rel.clone();
-                let got = tokio::task::spawn_blocking(move || {
-                    let direct = assets(&rel2);
-                    if direct.is_some() {
-                        direct
-                    } else {
-                        assets("index.html")
-                    }
+                // 一起带回「这份字节是不是 index.html」：SPA 深链（/library、/settings）
+                // 命中兜底时内容来自 index.html，MIME **必须**按 index.html 走
+                // （text/html）。原来用请求路径推 MIME，`/library` 没有扩展名 →
+                // application/octet-stream → 浏览器把页面当文件下载（刷新变下载）。
+                let got = tokio::task::spawn_blocking(move || match assets(&rel2) {
+                    Some(direct) => Some((direct, false)),
+                    None => assets("index.html").map(|idx| (idx, true)),
                 })
                 .await
                 .unwrap_or(None);
                 return Ok::<_, std::convert::Infallible>(match got {
-                    Some(bytes) => {
-                        serve_bytes(if rel.is_empty() { "index.html" } else { &rel }, bytes)
+                    Some((bytes, from_index)) => {
+                        serve_bytes(content_path_for(&rel, from_index), bytes)
                     }
                     None => StatusCode::NOT_FOUND.into_response(),
                 });
@@ -291,6 +303,19 @@ pub fn router_with_hooks(
     }))
 }
 
+/// SPA 深链命中兜底时，MIME 必须按 **index.html** 推导，而不是按请求路径。
+///
+/// 实测事故：`GET /library` 回的是 index.html 的字节，但 MIME 按 `/library`
+/// （无扩展名）推成 `application/octet-stream` → 浏览器把页面当文件下载，
+/// 用户「刷新一下就变成下载」。`/settings` 同理。
+fn content_path_for<'a>(rel: &'a str, from_index: bool) -> &'a str {
+    if from_index || rel.is_empty() {
+        "index.html"
+    } else {
+        rel
+    }
+}
+
 pub async fn run_server(
     addr: SocketAddr,
     data_dir: PathBuf,
@@ -298,8 +323,7 @@ pub async fn run_server(
     read_only: bool,
     dist: PathBuf,
 ) -> anyhow::Result<()> {
-    run_server_with_assets(addr, data_dir, music_dir, read_only, dist, None).await
-}
+    run_server_with_assets(addr, data_dir, music_dir, read_only, dist, None).await}
 
 /// 同 `run_server`，但可注入静态资源来源（桌面端用二进制内嵌的前端）。
 pub async fn run_server_with_assets(

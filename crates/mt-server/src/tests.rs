@@ -769,6 +769,15 @@ async fn static_assets_can_come_from_host_provider() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
+    // 关键：深链回的虽然是 index.html 的字节，MIME 必须按 index.html 走。
+    // 实测事故：原来按请求路径（/library 没有扩展名）推成
+    // application/octet-stream → 浏览器把页面当文件下载（刷新变下载）。
+    // 这个断言以前缺失，所以 bug 溜了过去。
+    let ct = res.headers().get("content-type").unwrap().to_str().unwrap();
+    assert!(
+        ct.starts_with("text/html"),
+        "SPA 深链必须是 text/html，实际 {ct}"
+    );
     assert!(body_json(res).await.contains("embedded"));
 
     // 真实资源按路径命中
