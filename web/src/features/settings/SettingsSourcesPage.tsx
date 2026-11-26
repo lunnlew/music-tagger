@@ -119,7 +119,7 @@ export function SettingsSourcesPage() {
             </label>
             <input
               className="dlg-input"
-              style={{ width: "100%", marginBottom: 6 }}
+              style={{ width: "100%", maxWidth: 420, marginBottom: 6 }}
               placeholder={aidHint ? t("已保存 {h}，留空表示不修改", { h: aidHint }) : "API key"}
               value={aidKey}
               onChange={(e) => setAidKey(e.target.value)}
@@ -254,7 +254,7 @@ export function SettingsSourcesPage() {
         </label>
         <input
           className="dlg-input"
-          style={{ width: "100%", marginBottom: 6 }}
+          style={{ width: "100%", maxWidth: 420, marginBottom: 6 }}
           placeholder={
             dg.data?.key_hint
               ? t("已保存 {h}，留空表示不修改", { h: dg.data.key_hint })
