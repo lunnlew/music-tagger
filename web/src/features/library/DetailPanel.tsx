@@ -333,7 +333,7 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
           {t("去复核队列")}
         </Link>
         <p className="side-note" style={{ textAlign: "center" }}>
-          {t("接受会把标签写入音频文件（每次写入都生成快照，可从历史版本回退）。")}
+          {t("接受会写入音频文件，可从历史版本回退。")}
         </p>
       </div>
     </div>

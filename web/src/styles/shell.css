@@ -130,7 +130,7 @@ input[type="checkbox"]:checked::after {
 /* ---- 主区 ---- */
 /* min-height:0 + overflow:hidden 必须有：.main 作为 grid item 的自动最小尺寸
    = 内容高度，内容一高就会把 .main 撑大、把底栏顶出屏幕（实测底部统计条被推出画面） */
-.main { display: grid; grid-template-rows: auto auto auto 1fr; min-width: 0; min-height: 0; overflow: hidden; background: var(--surface); }
+.main { display: grid; grid-template-rows: auto auto auto auto minmax(0, 1fr); min-width: 0; min-height: 0; overflow: hidden; background: var(--surface); }
 .viewtabs { display: flex; align-items: center; gap: var(--s2); padding: var(--s3) var(--s4) 0; background: var(--surface); border-bottom: 1px solid var(--line); min-width: 0; }
 .tabs { display: flex; align-items: center; gap: var(--s1); overflow-x: auto; scrollbar-width: none; flex: 1 1 0; min-width: 0; width: 0; }
 .tabs::-webkit-scrollbar { display: none; }
@@ -368,3 +368,16 @@ td.fill { max-width: none; }
 /* 旧页面的主区：单块内容，自己管高度 */
 .shell-main.plain { display: block; overflow: auto; }
 .shell-main.plain > * { min-height: 0; }
+
+/* 顶栏库切换器里的根（Q7：库 › 根） */
+.lib-switch .root,
+.lib-menu-item .root {
+  color: var(--muted);
+  font-size: var(--f-xs);
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: none;
+}
+.lib-switch .root-sep { color: var(--muted); opacity: .6; flex: none; }
