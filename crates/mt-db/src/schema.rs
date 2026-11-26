@@ -43,8 +43,9 @@ fn migrations() -> Vec<&'static str> {
 /// 1. `tag.pending_write` 位（待写盘）：旧语义下所有写路径都先写文件、DB 与文件恒等，
 ///    存量行一律 0（由列默认值给出），「库领先于文件」只可能由新语义的接受产生。
 /// 2. `tag_version.snapshot`：区分**文件级**（写文件时落的历史版本，非空）与
-///    **标签级**（只改库、零成本可撤销，NULL）。存量行不改——它们全是文件级，
-///    约定 NULL 且迁移前产生 = 文件级；NULL 且迁移后产生 = 标签级。
+///    **标签级**（只改库、零成本可撤销，NULL）。存量行**一次性回填 `'file'`**——
+///    它们全是旧语义（接受即写文件）的产物，本来就是文件级；回填后同一列两种
+///    NULL 的歧义消失（用户裁定 Q27）。
 /// 3. `lock.effect`：ADR-0002 的三维锁（kind × effect × scope）。存量行是最严的
 ///    「禁止自动写入」语义，统一映射为 `readonly`，不会漏拦。
 ///
@@ -57,6 +58,9 @@ fn migrations() -> Vec<&'static str> {
 const M23_ACCEPT_DB_ONLY: &str = r#"
 ALTER TABLE tag ADD COLUMN pending_write INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE tag_version ADD COLUMN snapshot TEXT;
+-- Q27：存量版本全是旧语义下写文件产生的，回填 'file' 消除「NULL 两种含义」的歧义。
+-- 新写入的版本由代码显式指定：标签级 NULL、文件级 'file'。
+UPDATE tag_version SET snapshot = 'file' WHERE snapshot IS NULL;
 ALTER TABLE lock ADD COLUMN effect TEXT NOT NULL DEFAULT 'readonly';
 DROP INDEX IF EXISTS idx_review_state;
 DROP TABLE IF EXISTS review_item;
@@ -703,7 +707,7 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
 
-    /// tag_version.snapshot 的两级语义：文件级非空、标签级 NULL（列存在即可写入）。
+    /// tag_version.snapshot 的两级语义：文件级非空（含存量回填 'file'）、标签级 NULL。
     #[test]
     fn tag_version_snapshot_column_exists() {
         let (path, mut conn) = temp_db("snap");
@@ -718,7 +722,7 @@ mod tests {
             [],
         )
         .unwrap();
-        // 不带 snapshot 的旧式插入仍然成立（NULL = 标签级）
+        // 不带 snapshot 的插入 = 标签级（NULL）
         conn.execute(
             "INSERT INTO tag_version (track_id, tags_hash, tags_json) VALUES (1,'h','{}')",
             [],
@@ -734,6 +738,46 @@ mod tests {
             .query_row("SELECT snapshot FROM tag_version ORDER BY id DESC LIMIT 1", [], |r| r.get(0))
             .unwrap();
         assert_eq!(snap.as_deref(), Some("file"), "文件级版本应带 snapshot 标记");
+        let tag_level: Option<String> = conn
+            .query_row("SELECT snapshot FROM tag_version ORDER BY id ASC LIMIT 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(tag_level, None, "新写入的标签级版本 snapshot 必须是 NULL");
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// Q27：存量版本（迁移前生成、snapshot 列为 NULL）必须被一次性回填 'file'。
+    /// 用「先建到 v22 的库 → 插入无 snapshot 列概念的版本 → 再 migrate 到 v23」模拟。
+    #[test]
+    fn m23_backfills_existing_versions_as_file_level() {
+        let (path, mut conn) = temp_db("snap-backfill");
+        // 直接造一张 v22 的库（跳过 M23）
+        conn.execute_batch(
+            "CREATE TABLE library (id INTEGER PRIMARY KEY, name TEXT NOT NULL, base_dir TEXT NOT NULL);
+             CREATE TABLE track (id INTEGER PRIMARY KEY, library_id INTEGER NOT NULL, path_key TEXT NOT NULL, rel_path TEXT NOT NULL);
+             CREATE TABLE tag (track_id INTEGER PRIMARY KEY);
+             CREATE TABLE tag_version (id INTEGER PRIMARY KEY, track_id INTEGER NOT NULL, tags_hash TEXT, tags_json TEXT, created_at INTEGER DEFAULT 0);
+             CREATE TABLE lock (id INTEGER PRIMARY KEY, kind TEXT, scope TEXT, target_key TEXT, owner TEXT, acquired_at INTEGER, expires_at INTEGER);
+             CREATE TABLE preference (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO library (id, name, base_dir) VALUES (1, '主库', '/music');
+             INSERT INTO track (id, library_id, path_key, rel_path) VALUES (1, 1, 'a.flac', 'a.flac');
+             INSERT INTO tag (track_id) VALUES (1);
+             INSERT INTO tag_version (id, track_id, tags_hash, tags_json) VALUES (1, 1, 'h', '{}');
+             INSERT INTO tag_version (id, track_id, tags_hash, tags_json) VALUES (2, 1, 'h2', '{}');
+             PRAGMA user_version = 22;",
+        )
+        .unwrap();
+        migrate(&mut conn).unwrap();
+        let n: i64 = conn
+            .query_row("SELECT count(*) FROM tag_version WHERE snapshot = 'file'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 2, "存量两条都应是文件级 'file'");
+        let n_null: i64 = conn
+            .query_row("SELECT count(*) FROM tag_version WHERE snapshot IS NULL", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n_null, 0, "不能留下 NULL=文件级 的歧义");
+        // 幂等：再 migrate 一次不报错、不重复
+        migrate(&mut conn).unwrap();
         drop(conn);
         let _ = std::fs::remove_file(path);
     }
