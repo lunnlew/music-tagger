@@ -507,3 +507,25 @@ td.fill { max-width: none; }
 .browse-head .spacer {
   flex: 1;
 }
+
+/* 单内容页容器（插件详情这类「说明 + 少量列表」的页面）：
+   之前借用 .shell-review 的三栏网格，只放一个 main 时会被塞进 292px 第一列，
+   右边整块空白，看着像渲染断了。这里给它一个居中、有上限的单栏。 */
+.shell-single {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  justify-content: center;
+  padding: var(--s3);
+  overflow-y: auto;
+}
+.shell-single > .panel {
+  width: 100%;
+  max-width: 780px;
+  min-height: 0;
+}
+.page-narrow {
+  display: flex;
+  flex-direction: column;
+  padding: var(--s4);
+}

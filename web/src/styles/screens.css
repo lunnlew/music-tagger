@@ -975,3 +975,122 @@
   line-height: 1.6;
   margin-top: 2px;
 }
+
+/* ============ 缺口页（/gaps） ============
+   原来整页用内联样式写死：8 个裸 button + 一堆 style={{}}，
+   看起来像静态卡片、点不动，而且下半屏整块空白。 */
+.gaps-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: var(--s3);
+}
+.gaps-main {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: var(--s4);
+  overflow-y: auto;
+}
+/* 没选中卡片时内容通常很少，垂直居中避免下半屏一大片死白 */
+.gaps-main-center { justify-content: center; }
+.gaps-intro {
+  font-size: var(--f-sm);
+  color: var(--muted);
+  margin-bottom: var(--s3);
+}
+.gaps-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(196px, 1fr));
+  gap: var(--s2);
+  flex: none;
+}
+/* 一张缺口卡片：标签 + 箭头 + 大数字，可点 */
+.gap-card {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: left;
+  padding: 11px 13px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--line);
+  background: var(--surface-solid);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+  transition: border-color var(--dur) var(--ease), background var(--dur) var(--ease),
+    box-shadow var(--dur) var(--ease), transform var(--dur) var(--ease);
+}
+.gap-card:hover {
+  border-color: var(--primary);
+  box-shadow: var(--shadow-sm);
+  transform: translateY(-1px);
+}
+.gap-card.on {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  box-shadow: 0 0 0 2px var(--primary-soft);
+}
+.gap-card:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.gc-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.gc-label {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--f-2xs);
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.gc-arrow {
+  width: 13px;
+  height: 13px;
+  color: var(--text-arrow);
+  flex: none;
+  transition: transform var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+.gap-card:hover .gc-arrow { color: var(--primary); transform: translateX(2px); }
+.gc-n {
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+}
+.gap-card.zero .gc-n { color: var(--none-ink); }
+.gc-unit { font-size: var(--f-2xs); color: var(--muted); }
+.gaps-list-wrap { margin-top: var(--s4); flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.gaps-list-h {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s2);
+  font-size: var(--f-sm);
+  font-weight: 600;
+  margin-bottom: var(--s2);
+}
+.gaps-list-h .num { color: var(--primary-deep); }
+.gaps-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+.gap-item {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  padding: 7px 2px;
+  border-bottom: 1px dashed var(--line);
+  font-size: var(--f-xs);
+}
+.gap-item:last-child { border-bottom: none; }
+.gi-path { flex: 1; min-width: 0; }
+.gi-p {
+  display: block;
+  font-family: var(--font-num);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.gi-t { color: var(--muted); }
+.gaps-note { margin-top: var(--s3); flex: none; }

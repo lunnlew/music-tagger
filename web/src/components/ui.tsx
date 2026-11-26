@@ -253,3 +253,50 @@ export function Field({
     </div>
   );
 }
+
+/** 下拉菜单：用 <details> 实现，不需要额外 state，Esc / 点外面都能关。
+ *  用途：筛选菜单、排序菜单这类「一组次要选项」的收口。 */
+export function Menu({
+  label,
+  children,
+  align = "left",
+  className = "",
+}: {
+  label: ReactNode;
+  children: ReactNode;
+  align?: "left" | "right";
+  className?: string;
+}) {
+  return (
+    // name 让同一组 <details> 互斥：同时只会展开一个菜单，不会两个叠在一起
+    <details name="dsh-menu" className={`menu ${align === "right" ? "menu-right" : ""} ${className}`.trim()}>
+      <summary className="vtab menu-summary">{label}</summary>
+      <div className="menu-panel">{children}</div>
+    </details>
+  );
+}
+
+/** 菜单里的一个选项。active 表示当前生效。 */
+export function MenuItem({
+  active,
+  onClick,
+  children,
+  count,
+}: {
+  active?: boolean;
+  onClick: () => void;
+  children: ReactNode;
+  count?: number | string;
+}) {
+  return (
+    <button type="button" className={`menu-item${active ? " on" : ""}`} onClick={onClick}>
+      <span className="mi-label">{children}</span>
+      {count !== undefined && <span className="mi-n num">{count}</span>}
+      {active && (
+        <svg className="mi-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.4} strokeLinecap="round">
+          <path d="m5 12 5 5L20 7" />
+        </svg>
+      )}
+    </button>
+  );
+}

@@ -19,6 +19,7 @@ const GROUPS: { label: string; items: { to: string; label: string; icon: string 
       { to: "/library", label: "全部曲目", icon: "M4 19V6a2 2 0 0 1 2-2h9l5 5v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z" },
       { to: "/review", label: "待复核", icon: "M3 12a9 9 0 1 0 3-6.7M3 5v5h5" },
       { to: "/organize", label: "整理归档", icon: "M3 7h7l2 3h9v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" },
+      { to: "/gaps", label: "缺口", icon: "M12 8v5m0 3h.01M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18Z" },
     ],
   },
   {

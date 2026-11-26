@@ -5,6 +5,7 @@ import { useNavigate, useSearchParams, Link } from "react-router-dom";
 import { ApiError, albumsApi, artistsApi, countsApi, foldersApi, coverApi, jobsApi, scanApi, tracksApi, waitJob } from "../../api/client";
 import type { MockTrack } from "./mockTracks";
 import { OfflineBanner } from "../../components/OfflineBanner";
+import { Menu, MenuItem } from "../../components/ui";
 import { useLibrary } from "../../state/library";
 import { AppShell } from "../../components/AppShell";
 import { t, useLang } from "../../i18n";
@@ -197,6 +198,18 @@ export function LibraryPage() {
     retry: 0,
   });
   const pendingWriteCount = pendingWriteQ.data?.total ?? 0;
+
+  // 次要筛选：不常用的收进「筛选」菜单，选中后会在 chips 里显示成可关掉的标签
+  const SECONDARY_FILTERS: { key: SmartFilter; label: string; count: () => number }[] = [
+    { key: "no_cover", label: "缺封面", count: () => countsQ.data?.no_cover ?? 0 },
+    { key: "duplicate", label: "重复", count: () => countsQ.data?.duplicate ?? 0 },
+    { key: "locked", label: "已锁定", count: () => countsQ.data?.locked ?? 0 },
+    { key: "pending_write", label: "待写盘", count: () => pendingWriteCount },
+  ];
+  const SORT_LABELS: { key: string; label: string }[] = [
+    { key: "default", label: "默认" },
+    { key: "added", label: "最近导入" },
+  ];
 
   const suggestQ = useQuery({
     queryKey: ["scrape-state"],
@@ -513,8 +526,9 @@ export function LibraryPage() {
       {/* 视图 chips 只在曲目表用；浏览视图不适用 */}
       {view === "tracks" && (
       <div className="viewtabs">
+        {/* 常用 4 个常显，其余收进「筛选」 */}
         <div className="tabs">
-          <button className={`vtab${filter === "all" ? " on" : ""}`} onClick={() => setFilter("all")}>
+          <button className={`vtab${filter === "all" && !scrapeFilter ? " on" : ""}`} onClick={() => { setFilter("all"); setScrapeFilter(""); }}>
             {t("全部", lang)}<span className="n num">{libraryTotal.toLocaleString()}</span>
           </button>
           <button className={`vtab${filter === "missing" ? " on" : ""}`} onClick={() => setFilter("missing")}>
@@ -532,67 +546,95 @@ export function LibraryPage() {
           >
             {t("未匹配", lang)}<span className="n num">{noMatchCount}</span>
           </button>
-          <button
-            className={`vtab${filter === "no_cover" ? " on" : ""}`}
-            onClick={() => setFilter(filter === "no_cover" ? "all" : "no_cover")}
-          >
-            {t("缺封面", lang)}<span className="n num">{countsQ.data?.no_cover ?? 0}</span>
-          </button>
-          <button
-            className={`vtab${filter === "duplicate" ? " on" : ""}`}
-            onClick={() => setFilter(filter === "duplicate" ? "all" : "duplicate")}
-          >
-            {t("重复", lang)}<span className="n num">{countsQ.data?.duplicate ?? 0}</span>
-          </button>
-          <button
-            className={`vtab${filter === "locked" ? " on" : ""}`}
-            onClick={() => setFilter(filter === "locked" ? "all" : "locked")}
-          >
-            {t("已锁定", lang)}<span className="n num">{countsQ.data?.locked ?? 0}</span>
-          </button>
-          <button
-            className={`vtab${filter === "pending_write" ? " on" : ""}`}
-            onClick={() => setFilter(filter === "pending_write" ? "all" : "pending_write")}
-            title={t("库里的标签值比音频文件新，尚未落到文件", lang)}
-          >
-            {t("待写盘", lang)}<span className="n num">{pendingWriteCount}</span>
-          </button>
-          <button
-            className={`vtab${sortKey === "added" ? " on" : ""}`}
-            onClick={() => {
-              if (sortKey === "added") {
-                setSortKey(null);
-                setSortDir("asc");
-              } else {
-                setSortKey("added");
-                setSortDir("desc");
-                setFilter("all");
-              }
-              setPage(0);
-            }}
-          >
-            {t("最近导入")}
-          </button>
-          {/* 这两个是视图筛选，不是批量动作 —— 放在操作行里会把主动作挤到第二行 */}
-          {(countsQ.data?.noop ?? 0) > 0 && (
-            <button
-              className={`vtab${scrapeFilter === "noop" ? " on" : ""}`}
-              title={t("只看已匹配、但没有需要修改字段的曲目", lang)}
-              onClick={() => setScrapeFilter(scrapeFilter === "noop" ? "" : "noop")}
-            >
-              {t("无需改动")}<span className="n num">{countsQ.data?.noop}</span>
-            </button>
+
+          {/* 已选中的次要筛选显示成可关掉的 chip，避免「我开了什么筛选」看不见 */}
+          {SECONDARY_FILTERS.map((f) =>
+            filter === f.key ? (
+              <button key={f.key} className="vtab on" onClick={() => setFilter("all")}>
+                {t(f.label, lang)}
+                <span className="n num">{f.count()}</span>
+                <svg className="vtab-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.4} strokeLinecap="round">
+                  <path d="M6 6l12 12M18 6 6 18" />
+                </svg>
+              </button>
+            ) : null,
           )}
-          {failedCount > 0 && (
-            <button
-              className={`vtab${scrapeFilter === "failed" ? " on" : ""}`}
-              title={t("只看刮削失败的曲目", lang)}
-              onClick={() => setScrapeFilter(scrapeFilter === "failed" ? "" : "failed")}
-            >
-              {t("只看失败")}<span className="n num">{failedCount}</span>
+          {scrapeFilter && (
+            <button className="vtab on" onClick={() => setScrapeFilter("")}>
+              {scrapeFilter === "noop" ? t("无需改动", lang) : t("只看失败", lang)}
+              <span className="n num">{scrapeFilter === "noop" ? (countsQ.data?.noop ?? 0) : failedCount}</span>
+              <svg className="vtab-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.4} strokeLinecap="round">
+                <path d="M6 6l12 12M18 6 6 18" />
+              </svg>
             </button>
           )}
         </div>
+
+          <Menu
+            align="right"
+            label={
+              <>
+                {t("筛选", lang)}
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round">
+                  <path d="m6 9 6 6 6-6" />
+                </svg>
+              </>
+            }
+          >
+            {SECONDARY_FILTERS.map((f) => (
+              <MenuItem
+                key={f.key}
+                active={filter === f.key}
+                count={f.count()}
+                onClick={() => setFilter(filter === f.key ? "all" : f.key)}
+              >
+                {t(f.label, lang)}
+              </MenuItem>
+            ))}
+            <div className="menu-sep" />
+            {(countsQ.data?.noop ?? 0) > 0 && (
+              <MenuItem active={scrapeFilter === "noop"} count={countsQ.data?.noop} onClick={() => setScrapeFilter(scrapeFilter === "noop" ? "" : "noop")}>
+                {t("无需改动", lang)}
+              </MenuItem>
+            )}
+            {failedCount > 0 && (
+              <MenuItem active={scrapeFilter === "failed"} count={failedCount} onClick={() => setScrapeFilter(scrapeFilter === "failed" ? "" : "failed")}>
+                {t("只看失败", lang)}
+              </MenuItem>
+            )}
+          </Menu>
+
+        {/* 排序：原来「最近导入」被当成一个视图 chip，它其实是排序 */}
+        <Menu
+          align="right"
+          label={
+            <>
+              {t("排序", lang)}：{SORT_LABELS.find((x) => x.key === (sortKey ?? "default")) ? t(SORT_LABELS.find((x) => x.key === (sortKey ?? "default"))!.label, lang) : t("默认", lang)}
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round">
+                <path d="m6 9 6 6 6-6" />
+              </svg>
+            </>
+          }
+        >
+          {SORT_LABELS.map((x) => (
+            <MenuItem
+              key={x.key}
+              active={(sortKey ?? "default") === x.key}
+              onClick={() => {
+                if (x.key === "default") {
+                  setSortKey(null);
+                  setSortDir("asc");
+                } else {
+                  setSortKey(x.key);
+                  setSortDir("desc");
+                }
+                setPage(0);
+              }}
+            >
+              {t(x.label, lang)}
+            </MenuItem>
+          ))}
+        </Menu>
       </div>
       )}
 

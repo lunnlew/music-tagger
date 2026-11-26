@@ -82,95 +82,61 @@ export function GapsPage() {
       statusLeft={<span>{t("缺口", lang)}</span>}
     >
 
-      <div className="shell shell-review" style={{ display: "block" }}>
-        <main className="panel panel-solid" style={{ padding: 16 }}>
-          <div className="side-note" style={{ marginBottom: 12 }}>
-            {t("这个库共 {n} 首；下面是各类缺口。点击查看清单。", { n: total }, lang)}
+      <div className="gaps-body">
+        <main className={`panel panel-solid gaps-main${open ? "" : " gaps-main-center"}`}>
+          <div className="gaps-intro">
+            {t("这个库共 {n} 首；下面是各类缺口。点一张卡片看清单。", { n: total }, lang)}
           </div>
 
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))",
-              gap: 8,
-            }}
-          >
+          <div className="gaps-grid">
             {kinds.map((k) => {
               const n = counts[k] ?? 0;
               const isOpen = open === k;
               return (
                 <button
                   key={k}
+                  className={`gap-card${isOpen ? " on" : ""}${n === 0 ? " zero" : ""}`}
                   onClick={() => setOpen(isOpen ? null : k)}
-                  style={{
-                    textAlign: "left",
-                    padding: "10px 12px",
-                    borderRadius: "var(--r-md)",
-                    border: `1px solid ${isOpen ? "var(--primary)" : "var(--line)"}`,
-                    background: isOpen ? "var(--tint-primary)" : "var(--field)",
-                    cursor: "pointer",
-                    font: "inherit",
-                    color: "inherit",
-                  }}
                   aria-pressed={isOpen}
                 >
-                  <div style={{ fontSize: 12, color: "var(--muted)" }}>{KIND_LABEL[k]}</div>
-                  <div style={{ fontSize: 20, fontWeight: 600 }} className="num">{n.toLocaleString("zh-CN")}</div>
+                  <span className="gc-top">
+                    <span className="gc-label">{KIND_LABEL[k]}</span>
+                    <svg className="gc-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round">
+                      <path d="m9 6 6 6-6 6" />
+                    </svg>
+                  </span>
+                  <span className="gc-n num">{n.toLocaleString("zh-CN")}</span>
+                  <span className="gc-unit">{t("首", lang)}</span>
                 </button>
               );
             })}
           </div>
 
           {open && (
-            <div style={{ marginTop: 16 }}>
-              <div className="section-title" style={{ marginBottom: 8 }}>
-                {KIND_LABEL[open]} · <span className="num">{items.length.toLocaleString("zh-CN")}</span>
+            <div className="gaps-list-wrap">
+              <div className="gaps-list-h">
+                <span>{KIND_LABEL[open]}</span>
+                <span className="num">{items.length.toLocaleString("zh-CN")}</span>
               </div>
               {listQ.isLoading && <div className="side-note">{t("加载中…", lang)}</div>}
               {!listQ.isLoading && items.length === 0 && (
                 <div className="side-note">{t("这一类没有缺口", lang)}</div>
               )}
-              <div style={{ maxHeight: 420, overflow: "auto" }}>
+              <div className="gaps-list">
                 {items.map((it) => (
-                  <div
-                    key={it.track_id || it.rel_path}
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 8,
-                      padding: "6px 0",
-                      borderBottom: "1px dashed var(--line)",
-                    }}
-                  >
-                    <span style={{ flex: 1, minWidth: 0, fontSize: 12 }}>
-                      <span
-                        style={{
-                          display: "block",
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                          whiteSpace: "nowrap",
-                        }}
-                        title={it.rel_path}
-                      >
-                        {it.rel_path}
-                      </span>
-                      {it.title && (
-                        <span style={{ color: "var(--muted)" }}>{it.title}</span>
-                      )}
+                  <div className="gap-item" key={it.track_id || it.rel_path}>
+                    <span className="gi-path" title={it.rel_path}>
+                      <span className="gi-p">{it.rel_path}</span>
+                      {it.title && <span className="gi-t">{it.title}</span>}
                     </span>
                     {it.track_id > 0 && (
                       <>
-                        <button
-                          className="btn btn-subtle"
-                          style={{ height: 22, fontSize: 12, flex: "none" }}
-                          onClick={() => nav(`/track/${it.track_id}`)}
-                        >
+                        <button className="btn btn-subtle btn-sm" onClick={() => nav(`/track/${it.track_id}`)}>
                           {t("打开", lang)}
                         </button>
                         {open === "orphan_track" && (
                           <button
-                            className="btn btn-ghost"
-                            style={{ height: 22, fontSize: 12, flex: "none" }}
+                            className="btn btn-ghost btn-sm"
                             disabled={busy === it.track_id}
                             onClick={() => void markMissing(it.track_id)}
                           >
@@ -197,7 +163,7 @@ export function GapsPage() {
             </div>
           )}
 
-          <div className="side-note" style={{ marginTop: 16 }}>
+          <div className="side-note gaps-note">
             {t(
               "「文件已失」只是标记，不会删除记录：文件可能在移动硬盘上，或挂载临时断了。",
               lang,

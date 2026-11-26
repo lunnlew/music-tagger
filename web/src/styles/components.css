@@ -591,3 +591,62 @@ input[type="range"][disabled] { cursor: not-allowed; opacity: 0.5; }
   outline: 2px solid var(--primary);
   outline-offset: 2px;
 }
+
+/* ============ 14. 下拉菜单（筛选 / 排序收口） ============ */
+.menu {
+  position: relative;
+  display: inline-block;
+}
+.menu-summary {
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+}
+.menu-summary::-webkit-details-marker { display: none; }
+.menu-summary::marker { content: ""; }
+.menu-summary svg {
+  width: 12px;
+  height: 12px;
+  transition: transform var(--dur) var(--ease);
+}
+.menu[open] .menu-summary {
+  background: var(--surface-solid);
+  border-color: var(--line);
+  color: var(--text);
+  box-shadow: var(--shadow-sm);
+}
+.menu[open] .menu-summary svg { transform: rotate(180deg); }
+.menu-panel {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 30;
+  min-width: 208px;
+  padding: 6px;
+  background: var(--surface-solid);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow);
+}
+.menu-right .menu-panel { left: auto; right: 0; }
+.menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--f-sm);
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.menu-item:hover { background: var(--hover); }
+.menu-item.on { color: var(--primary-deep); font-weight: 600; }
+.mi-label { flex: 1; min-width: 0; }
+.mi-n { color: var(--muted); font-size: var(--f-2xs); }
+.mi-check { width: 13px; height: 13px; color: var(--primary); flex: none; }

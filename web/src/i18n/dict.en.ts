@@ -943,6 +943,7 @@ Object.assign(EN, {
   "最近任务": "Recent jobs",
   "待补标签": "Missing tags",
   "已补标签": "Tags filled",
+  "这个库共 {n} 首；下面是各类缺口。点一张卡片看清单。": "This library has {n} tracks; below are the gaps by kind. Click a card to see the list.",
   "最小化到托盘": "Minimize to tray",
   "项": "items",
   "按艺术家浏览": "Browse by artist",

@@ -27,8 +27,8 @@ export function PluginDetailPage() {
       }
     >
 
-      <div className="shell shell-review">
-        <main className="panel panel-solid" style={{ display: "flex", flexDirection: "column" }}>
+      <div className="shell-single">
+        <main className="panel panel-solid page-narrow">
           <div className="report-head">
             <h1>{t("插件运行时尚未实现")}</h1>
             <div className="meta">
