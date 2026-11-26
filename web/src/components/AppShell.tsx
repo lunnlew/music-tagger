@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { ErrorBoundary } from "./ErrorBoundary";
 import { StageRail } from "./StageRail";
 import { Topbar } from "./Topbar";
 
@@ -42,7 +43,9 @@ export function AppShell({
     >
       <Topbar search={search}>{barRight}</Topbar>
       {rail && <StageRail />}
-      <main className={`shell-main${mainClassName ? " " + mainClassName : ""}`}>{children}</main>
+      <main className={`shell-main${mainClassName ? " " + mainClassName : ""}`}>
+        <ErrorBoundary>{children}</ErrorBoundary>
+      </main>
       {drawer && <aside className="drawer">{drawer}</aside>}
       {(statusLeft || statusRight) && (
         <footer className="shell-statusbar">

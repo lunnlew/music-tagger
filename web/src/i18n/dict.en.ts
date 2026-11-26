@@ -1213,4 +1213,7 @@ Object.assign(EN, {
   "库里有 {n} 对同名但大小写不同的目录（只算了一份）":
     "{n} folder pair(s) differ only by letter case (counted once)",
   "写入失败": "Write failed",
+"这一页出了点问题": "Something went wrong on this page",
+"你的数据没有丢，其它页面照常可用。": "Your data is safe — the other pages still work.",
+"技术细节": "Technical details",
 });
