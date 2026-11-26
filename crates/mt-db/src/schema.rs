@@ -693,9 +693,12 @@ mod tests {
             [],
         )
         .unwrap();
-        conn.execute("INSERT INTO tag (track_id) VALUES (1)", []).unwrap();
+        conn.execute("INSERT INTO tag (track_id) VALUES (1)", [])
+            .unwrap();
         let pending: i64 = conn
-            .query_row("SELECT pending_write FROM tag WHERE track_id=1", [], |r| r.get(0))
+            .query_row("SELECT pending_write FROM tag WHERE track_id=1", [], |r| {
+                r.get(0)
+            })
             .unwrap();
         assert_eq!(pending, 0, "存量行不得标待写盘");
 
@@ -723,7 +726,9 @@ mod tests {
         // ④ 幂等：再跑一次迁移不报错、不重复加列、行不变
         migrate(&mut conn).unwrap();
         let pending2: i64 = conn
-            .query_row("SELECT pending_write FROM tag WHERE track_id=1", [], |r| r.get(0))
+            .query_row("SELECT pending_write FROM tag WHERE track_id=1", [], |r| {
+                r.get(0)
+            })
             .unwrap();
         assert_eq!(pending2, 0);
         drop(conn);
@@ -758,11 +763,23 @@ mod tests {
         )
         .unwrap();
         let snap: Option<String> = conn
-            .query_row("SELECT snapshot FROM tag_version ORDER BY id DESC LIMIT 1", [], |r| r.get(0))
+            .query_row(
+                "SELECT snapshot FROM tag_version ORDER BY id DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
-        assert_eq!(snap.as_deref(), Some("file"), "文件级版本应带 snapshot 标记");
+        assert_eq!(
+            snap.as_deref(),
+            Some("file"),
+            "文件级版本应带 snapshot 标记"
+        );
         let tag_level: Option<String> = conn
-            .query_row("SELECT snapshot FROM tag_version ORDER BY id ASC LIMIT 1", [], |r| r.get(0))
+            .query_row(
+                "SELECT snapshot FROM tag_version ORDER BY id ASC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(tag_level, None, "新写入的标签级版本 snapshot 必须是 NULL");
         drop(conn);
@@ -792,11 +809,19 @@ mod tests {
         .unwrap();
         migrate(&mut conn).unwrap();
         let n: i64 = conn
-            .query_row("SELECT count(*) FROM tag_version WHERE snapshot = 'file'", [], |r| r.get(0))
+            .query_row(
+                "SELECT count(*) FROM tag_version WHERE snapshot = 'file'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(n, 2, "存量两条都应是文件级 'file'");
         let n_null: i64 = conn
-            .query_row("SELECT count(*) FROM tag_version WHERE snapshot IS NULL", [], |r| r.get(0))
+            .query_row(
+                "SELECT count(*) FROM tag_version WHERE snapshot IS NULL",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(n_null, 0, "不能留下 NULL=文件级 的歧义");
         // 幂等：再 migrate 一次不报错、不重复
@@ -824,7 +849,9 @@ mod tests {
         migrate(&mut conn).unwrap();
         // 存量行还在、effect 保留
         let (k, e): (String, String) = conn
-            .query_row("SELECT kind, effect FROM lock WHERE id=1", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .query_row("SELECT kind, effect FROM lock WHERE id=1", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
             .unwrap();
         assert_eq!(k, "business");
         assert_eq!(e, "readonly", "存量锁的 effect 不能丢");
@@ -840,11 +867,17 @@ mod tests {
             [],
         );
         assert!(dup.is_err(), "相同三维组合必须去重");
-        let n: i64 = conn.query_row("SELECT count(*) FROM lock", [], |r| r.get(0)).unwrap();
+        let n: i64 = conn
+            .query_row("SELECT count(*) FROM lock", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(n, 2, "应恰好两条");
         // 没有遗留的 lock_new 表
         let leftover: i64 = conn
-            .query_row("SELECT count(*) FROM sqlite_master WHERE name='lock_new'", [], |r| r.get(0))
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name='lock_new'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(leftover, 0);
         migrate(&mut conn).unwrap(); // 幂等

@@ -642,7 +642,16 @@ pub(crate) async fn api_scrape_resolved(
         Ok(s) => s,
         Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     };
-    type Row = (i64, Option<f64>, Option<String>, String, i64, String, String, String);
+    type Row = (
+        i64,
+        Option<f64>,
+        Option<String>,
+        String,
+        i64,
+        String,
+        String,
+        String,
+    );
     let rows: Vec<Row> = stmt
         .query_map(params![limit], |r| {
             Ok((
@@ -660,21 +669,23 @@ pub(crate) async fn api_scrape_resolved(
         .unwrap_or_default();
     let items: Vec<serde_json::Value> = rows
         .into_iter()
-        .map(|(track_id, score, payload, status, updated_at, title, artist, album)| {
-            let props = payload
-                .as_deref()
-                .and_then(|p| serde_json::from_str::<serde_json::Value>(p).ok())
-                .and_then(|v| v.get("proposals").and_then(|x| x.as_array()).cloned())
-                .unwrap_or_default();
-            serde_json::json!({
-                "track_id": track_id,
-                "score": score,
-                "current": { "title": title, "artist": artist, "album": album },
-                "proposals": props,
-                "resolution": status,
-                "resolved_at": updated_at,
-            })
-        })
+        .map(
+            |(track_id, score, payload, status, updated_at, title, artist, album)| {
+                let props = payload
+                    .as_deref()
+                    .and_then(|p| serde_json::from_str::<serde_json::Value>(p).ok())
+                    .and_then(|v| v.get("proposals").and_then(|x| x.as_array()).cloned())
+                    .unwrap_or_default();
+                serde_json::json!({
+                    "track_id": track_id,
+                    "score": score,
+                    "current": { "title": title, "artist": artist, "album": album },
+                    "proposals": props,
+                    "resolution": status,
+                    "resolved_at": updated_at,
+                })
+            },
+        )
         .collect();
     let total: i64 = conn
         .query_row(

@@ -367,7 +367,8 @@ pub fn should_backfill_tag(
         )
         .unwrap_or(0);
     if pending == 1 {
-        let detail = serde_json::json!({"reason": "pending_write", "origin": "fill-backfill"}).to_string();
+        let detail =
+            serde_json::json!({"reason": "pending_write", "origin": "fill-backfill"}).to_string();
         let _ = conn.execute(
             "INSERT INTO op_log (track_id, op, detail) VALUES (?1, 'scan_conflict', ?2)",
             params![track_id, detail],
@@ -1037,8 +1038,10 @@ mod tests {
         // 这里把 track.mtime 抹成 0 模拟「文件变了」，让第三次扫描重读标签。
         {
             let c = &mut conn.lock().unwrap();
-            c.execute("UPDATE tag SET pending_write=0 WHERE track_id=1", []).unwrap();
-            c.execute("UPDATE track SET mtime=0 WHERE id=1", []).unwrap();
+            c.execute("UPDATE tag SET pending_write=0 WHERE track_id=1", [])
+                .unwrap();
+            c.execute("UPDATE track SET mtime=0 WHERE id=1", [])
+                .unwrap();
         }
         import_root(&conn, &dir.join("root"), None).unwrap();
         {
@@ -1187,7 +1190,11 @@ mod tests {
         };
         assert!(!should_backfill_tag(&c, 1, &file_tags).unwrap());
         let n: i64 = c
-            .query_row("SELECT count(*) FROM tag_version WHERE track_id=1", [], |r| r.get(0))
+            .query_row(
+                "SELECT count(*) FROM tag_version WHERE track_id=1",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(n, 0, "待写盘期间不能给文件旧值建版本");
         let conflicts: i64 = c

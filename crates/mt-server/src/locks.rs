@@ -235,7 +235,11 @@ pub fn field_lock_rows(conn: &Connection, track_id: i64) -> rusqlite::Result<Vec
         .collect::<Result<Vec<_>, _>>()?;
     Ok(rows
         .into_iter()
-        .filter(|l| l.target_key.as_deref().is_some_and(|k| k.starts_with(&prefix)))
+        .filter(|l| {
+            l.target_key
+                .as_deref()
+                .is_some_and(|k| k.starts_with(&prefix))
+        })
         .collect())
 }
 
@@ -271,7 +275,15 @@ pub fn acquire(
     owner: &str,
     ttl_ms: Option<i64>,
 ) -> rusqlite::Result<bool> {
-    acquire_with_effect(conn, kind, scope, Effect::Readonly, target_key, owner, ttl_ms)
+    acquire_with_effect(
+        conn,
+        kind,
+        scope,
+        Effect::Readonly,
+        target_key,
+        owner,
+        ttl_ms,
+    )
 }
 
 /// 三维锁的加锁入口：成功 true，已被占用 false。
@@ -464,15 +476,18 @@ pub fn can_release(
         return Ok(false);
     }
     if scope == "track" || scope == "field" {
-        let tid = target
-            .as_deref()
-            .and_then(|k| if scope == "track" { k.parse::<i64>().ok() } else { k.split_once(':').and_then(|(t, _)| t.parse::<i64>().ok()) });
+        let tid = target.as_deref().and_then(|k| {
+            if scope == "track" {
+                k.parse::<i64>().ok()
+            } else {
+                k.split_once(':').and_then(|(t, _)| t.parse::<i64>().ok())
+            }
+        });
         if let Some(tid) = tid {
             let inherited = effective_locks(conn, tid, track_library)?;
-            if inherited
-                .iter()
-                .any(|l| LockScope::parse(&l.scope).is_some_and(|s| s.depth() < LockScope::Track.depth()))
-            {
+            if inherited.iter().any(|l| {
+                LockScope::parse(&l.scope).is_some_and(|s| s.depth() < LockScope::Track.depth())
+            }) {
                 return Ok(false);
             }
         }
@@ -730,9 +745,21 @@ mod tests {
         track(&conn, 7, "周杰伦/叶惠美/01 晴天.flac", "周杰伦", "叶惠美");
         lock(&conn, "business", "readonly", "library", "7");
         lock(&conn, "business", "nomove", "dir", "周杰伦/叶惠美");
-        lock(&conn, "business", "nooverwrite", "album", &album_key(Some("周杰伦"), Some("叶惠美")));
+        lock(
+            &conn,
+            "business",
+            "nooverwrite",
+            "album",
+            &album_key(Some("周杰伦"), Some("叶惠美")),
+        );
         lock(&conn, "business", "readonly", "track", "1");
-        lock(&conn, "business", "nooverwrite", "field", &field_key(1, "title"));
+        lock(
+            &conn,
+            "business",
+            "nooverwrite",
+            "field",
+            &field_key(1, "title"),
+        );
 
         let got = effective_locks(&conn, 1, 7).unwrap();
         let scopes: Vec<&str> = got.iter().map(|l| l.scope.as_str()).collect();
@@ -753,7 +780,13 @@ mod tests {
         let (conn, dir) = db("effects");
         track(&conn, 7, "a.flac", "", "");
         let ro = lock(&conn, "business", "readonly", "track", "1");
-        let now = lock(&conn, "business", "nooverwrite", "field", &field_key(1, "title"));
+        let now = lock(
+            &conn,
+            "business",
+            "nooverwrite",
+            "field",
+            &field_key(1, "title"),
+        );
         let nm = lock(&conn, "business", "nomove", "dir", "");
         let ns = lock(&conn, "business", "nosidecar", "album", "");
 
@@ -776,7 +809,13 @@ mod tests {
         track(&conn, 7, "a.flac", "", "");
         let biz = lock(&conn, "business", "readonly", "track", "1");
         let engine = lock(&conn, "engine", "readonly", "library", "7");
-        let selfp = lock(&conn, "selfprotect", "readonly", "field", &field_key(1, "title"));
+        let selfp = lock(
+            &conn,
+            "selfprotect",
+            "readonly",
+            "field",
+            &field_key(1, "title"),
+        );
 
         assert!(blocking_reason(&biz, true, Op::WriteField, None, false).is_none());
         assert!(blocking_reason(&biz, false, Op::WriteField, None, false).is_some());

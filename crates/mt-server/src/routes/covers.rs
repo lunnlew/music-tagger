@@ -63,7 +63,11 @@ fn select_missing_cover_ids(
 /// 由 scrape 批量接受完成时调用：只补这批曲目里**缺封面**的（`only_missing` 语义
 /// 由 coversource::fill 自带——有封面就跳过）。`cover.auto_after_match` 可关。
 /// 已有补封面任务在跑时不重复起（避免同一专辑下载两遍）。
-pub(crate) fn autofill_after_match(data_dir: &std::path::Path, db_path: &std::path::Path, ids: &[i64]) {
+pub(crate) fn autofill_after_match(
+    data_dir: &std::path::Path,
+    db_path: &std::path::Path,
+    ids: &[i64],
+) {
     if ids.is_empty() {
         return;
     }
@@ -108,7 +112,11 @@ pub(crate) fn autofill_after_match(data_dir: &std::path::Path, db_path: &std::pa
             |done, total| {
                 let _ = conn.execute(
                     "UPDATE job SET progress=?2, message=?3, heartbeat_at=unixepoch() WHERE id=?1",
-                    rusqlite::params![job_id, done as i64, format!("自动补封面（{done}/{total} 个专辑）")],
+                    rusqlite::params![
+                        job_id,
+                        done as i64,
+                        format!("自动补封面（{done}/{total} 个专辑）")
+                    ],
                 );
                 true // 不响应暂停/取消以外的中断；任务行 status 由收尾写
             },

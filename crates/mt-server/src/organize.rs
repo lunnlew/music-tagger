@@ -177,7 +177,8 @@ pub fn apply_organize(
             }
             Err(e) => {
                 rep.failed += 1;
-                rep.failures.push(format!("{}: 锁查询失败 {e}", row.old_rel));
+                rep.failures
+                    .push(format!("{}: 锁查询失败 {e}", row.old_rel));
                 continue;
             }
             Ok(None) => {}
@@ -390,7 +391,10 @@ mod tests {
         rows[0].status = "ok".to_string();
         let rep = apply_organize(&e.conn, &e.dir.join("data"), &rows).unwrap();
         assert_eq!(rep.moved, 0, "nomove 必须拦住移动");
-        assert!(std::fs::metadata(e.dir.join("root/a.flac")).is_ok(), "源文件不能被移走");
+        assert!(
+            std::fs::metadata(e.dir.join("root/a.flac")).is_ok(),
+            "源文件不能被移走"
+        );
         let _ = std::fs::remove_dir_all(e.dir);
     }
 

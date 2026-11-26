@@ -145,7 +145,11 @@ pub(crate) async fn api_lock_acquire(
             let key = req.target_key.as_deref().unwrap_or("");
             let normalized = locks::dir_key(key);
             if normalized.is_empty() {
-                return api_err(StatusCode::BAD_REQUEST, 2, "目录锁必须指定相对库根的目录路径");
+                return api_err(
+                    StatusCode::BAD_REQUEST,
+                    2,
+                    "目录锁必须指定相对库根的目录路径",
+                );
             }
             Some(normalized)
         }
@@ -155,11 +159,12 @@ pub(crate) async fn api_lock_acquire(
             if key.trim().is_empty() {
                 return api_err(StatusCode::BAD_REQUEST, 2, "专辑锁必须指定专辑");
             }
-            let normalized = if let Some((a, b)) = key.split_once('\u{1f}').or_else(|| key.split_once('|')) {
-                locks::album_key(Some(a), Some(b))
-            } else {
-                locks::album_key(None, Some(key))
-            };
+            let normalized =
+                if let Some((a, b)) = key.split_once('\u{1f}').or_else(|| key.split_once('|')) {
+                    locks::album_key(Some(a), Some(b))
+                } else {
+                    locks::album_key(None, Some(key))
+                };
             Some(normalized)
         }
         _ => req.target_key.clone(),
