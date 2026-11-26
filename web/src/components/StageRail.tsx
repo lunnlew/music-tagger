@@ -62,8 +62,26 @@ export function StageRail() {
           <span className={`dot${current.offline ? " off" : ""}`} />
           {current.name}
         </div>
+        <div className="libcard-row">
+          <div className="st">
+            <div className="k">{t("曲目")}</div>
+            <div className="v num">{(c?.total ?? current.trackCount).toLocaleString("zh-CN")}</div>
+          </div>
+          <div className="st">
+            <div className="k">{t("待补标签")}</div>
+            <div className="v num" style={{ color: "var(--warning-ink)" }}>
+              {(c?.missing ?? 0).toLocaleString("zh-CN")}
+            </div>
+          </div>
+          <div className="st">
+            <div className="k">{t("已识别")}</div>
+            <div className="v num" style={{ color: "var(--success-ink)" }}>
+              {Math.max(0, (c?.total ?? 0) - (c?.missing ?? 0) - (c?.no_match ?? 0)).toLocaleString("zh-CN")}
+            </div>
+          </div>
+        </div>
         <div className="mt num">
-          {current.trackCount.toLocaleString("zh-CN")} {t("首")} · {current.roots.length} {t("个根目录")}
+          {current.roots.length} {t("个根目录")} · {current.offline ? t("离线") : t("只读挂载")}
         </div>
       </div>
 

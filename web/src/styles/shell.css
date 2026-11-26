@@ -447,3 +447,10 @@ td.fill { max-width: none; }
 .cb-track i { display: block; height: 100%; border-radius: 3px; background: linear-gradient(90deg, var(--primary), #E0603A); }
 .completeness .pct { font-size: 12px; font-weight: 600; }
 .comp-note { font-size: 11px; color: var(--muted); margin-top: 7px; }
+
+/* 库卡三格统计（浅红玻璃风格） */
+.libcard { padding: 12px 13px; }
+.libcard-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.libcard-row .st { min-width: 0; }
+.libcard-row .k { font-size: 11px; color: var(--muted); white-space: nowrap; }
+.libcard-row .v { font-size: 14px; font-weight: 600; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; }
