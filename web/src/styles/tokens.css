@@ -1,88 +1,88 @@
-/* 音橱 · 设计变量（方向 A「表格台」· 专业科技 · 双主题）
- * 浅色为原生语言（冷灰蓝工作台）；深色是同族的暗色档（驾驶舱）。
- * 状态即颜色：--success 已匹配、--warning 待复核/冲突、--busy 进行中、--danger 危险。
- * 零渐变、零玻璃、零光斑。所有组件样式只用 var(--…)，不写死色值。
+/* 音橱 · 设计变量（浅红玻璃质感 · 昼夜双主题）
+ * 与 design/music-shelf-ui/tokens.css 同步；取自 882374e 风格。
+ * 所有组件样式只用 var(--…)，不写死色值。
  */
 :root {
-  /* ---- 表面与文字（浅色 · 冷灰蓝）---- */
-  --bg: #F4F6F9;
-  --surface: #FFFFFF;
+  /* ---- 表面与文字 ---- */
+  --bg: #EAF0F6;
+  --surface: #F7F9FC;
   --surface-solid: #FFFFFF;
-  --surface-2: #EDF1F6;
-  --surface-3: #E3E9F0;
+  --surface-2: #F4F7FA;
+  --surface-3: #E7EDF4;
   --field: #FFFFFF;
-  --hover: rgba(14, 20, 32, 0.05);
-  --hover-strong: rgba(14, 20, 32, 0.09);
-  --text: #0E1420;
-  --muted: #55606E;        /* 白底 6.0:1 */
-  --placeholder: #6B7686;
-  --text-quiet: #7A8593;
-  --text-quiet-2: #55606E;
-  --line: #DFE4EC;
-  --line-strong: #C9D1DC;
+  --hover: rgba(31, 41, 55, 0.06);
+  --hover-strong: rgba(31, 41, 55, 0.11);
+  --text: #10151C;
+  --muted: #4F5B69;
+  --placeholder: #6B7A89;
+  --text-quiet: #6B7A89;
+  --text-quiet-2: #4F5B69;
+  --line: #D5DEE8;
+  --line-strong: #C2CEDC;
 
-  /* ---- 主色 / 语义（方向 A：靛蓝主色 + 方角语义）---- */
-  --primary: #1D4ED8;
-  --primary-hover: #1740B4;
+  /* ---- 主色 / 强调 / 语义 ---- */
+  --primary: #CC4520;
+  --primary-hover: #B93C19;
   --primary-ink: #FFFFFF;
-  --primary-deep: #12368F;
-  --primary-soft: rgba(29, 78, 216, 0.08);
-  --accent: #0E7C86;       /* 进行中 / 图形点缀（青） */
-  --success: #0B7A4B;
-  --success-ink: #095F3B;
-  --success-soft: rgba(11, 122, 75, 0.10);
-  --warning: #A65E00;
-  --warning-ink: #7E4800;
-  --warning-soft: rgba(166, 94, 0, 0.10);
-  --danger: #C4361F;
+  --primary-deep: #A93516;
+  --primary-soft: rgba(204, 69, 32, 0.10);
+  --accent: #2B6CB0;
+  --success: #1F7A4D;
+  --success-ink: #14603C;
+  --success-soft: rgba(31, 122, 77, 0.10);
+  --warning: #9A5B00;
+  --warning-ink: #7A4700;
+  --warning-soft: rgba(154, 91, 0, 0.12);
+  --danger: #B3261E;
   --danger-ink: #FFFFFF;
-  --danger-soft: rgba(196, 54, 31, 0.09);
-  --busy: #0E7C86;         /* 匹配中（青，与成功色区分靠软底） */
-  --none-ink: #55606E;
-  --none-bg: rgba(85, 96, 110, 0.09);
+  --danger-soft: rgba(179, 38, 30, 0.10);
+  --busy: #2B6CB0;
+  --none-ink: #5C6B7A;
+  --none-bg: rgba(92, 107, 122, 0.10);
 
-  --tint-primary: rgba(29, 78, 216, 0.08);
-  --tint-accent: rgba(14, 124, 134, 0.10);
-  --tint-success: rgba(11, 122, 75, 0.10);
-  --tint-warning: rgba(166, 94, 0, 0.10);
-  --tint-danger: rgba(196, 54, 31, 0.09);
+  --tint-primary: rgba(204, 69, 32, 0.10);
+  --tint-accent: rgba(43, 108, 176, 0.09);
+  --tint-success: rgba(31, 122, 77, 0.10);
+  --tint-warning: rgba(154, 91, 0, 0.12);
+  --tint-danger: rgba(179, 38, 30, 0.10);
 
   /* ---- 文字专用色 ---- */
   --text-link: #FFFFFF;
   --text-arrow: #7A8593;
   --text-on-primary: #FFFFFF;
-  --text-emphasis: #7E4800;
+  --text-emphasis: #7A4700;
+
+  /* ---- 毛玻璃 ---- */
+  --glass: rgba(255, 255, 255, 0.62);
+  --glass-strong: rgba(255, 255, 255, 0.82);
+  --glass-border: rgba(255, 255, 255, 0.72);
+  --blur: blur(20px) saturate(1.4);
 
   /* ---- 控件 ---- */
-  --active-bg: #0E1420;
+  --active-bg: #10151C;
   --active-ink: #FFFFFF;
   --checkbox-bg: #FFFFFF;
-  --checkbox-border: #AAB4C2;
-  --track: rgba(14, 20, 32, 0.10);
-  --sb-thumb: rgba(14, 20, 32, 0.24);
-  --sb-thumb-hover: rgba(14, 20, 32, 0.40);
-  --sb-track: rgba(14, 20, 32, 0.05);
-  --status-bg: rgba(244, 246, 249, 0.94);
+  --checkbox-border: #B8C4D2;
+  --track: rgba(16, 21, 28, 0.10);
+  --sb-thumb: rgba(16, 21, 28, 0.22);
+  --sb-thumb-hover: rgba(16, 21, 28, 0.38);
+  --sb-track: rgba(16, 21, 28, 0.045);
+  --status-bg: rgba(234, 240, 246, 0.86);
+  --shadow-primary: 0 4px 14px rgba(204, 69, 32, 0.28);
+  --cover-ink: #FFF6EC;
 
-  /* ---- 玻璃/光斑退役：平面值，旧规则自然失效 ---- */
-  --glass: #FFFFFF;
-  --glass-strong: #FFFFFF;
-  --glass-border: var(--line);
-  --blur: none;
-  --glow-1: transparent;
-  --glow-2: transparent;
-
-  --shadow-primary: 0 2px 8px rgba(29, 78, 216, 0.20);
-  --cover-ink: #E7EDF4;
+  /* ---- 光斑 ---- */
+  --glow-1: rgba(255, 217, 199, 0.95);
+  --glow-2: rgba(201, 226, 255, 0.90);
 
   /* ---- 字体 ---- */
   --font: "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Microsoft YaHei", system-ui, sans-serif;
-  --font-num: "SF Mono", "Inter", "Cascadia Mono", Consolas, monospace;
+  --font-num: "Inter", "PingFang SC", system-ui, sans-serif;
   --mono: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, monospace;
 
   /* ---- 字号 ---- */
-  --t-xs: 12px;
-  --t-sm: 12px;
+  --t-xs: 11px;
+  --t-sm: 13px;
   --t-base: 13px;
   --t-md: 14px;
   --t-lg: 18px;
@@ -97,27 +97,27 @@
   --s5: 24px;
   --s6: 32px;
 
-  /* ---- 圆角（方向 A：方角语言）---- */
-  --r-sm: 3px;
-  --r-md: 6px;
-  --r-lg: 10px;
+  /* ---- 圆角（大圆角语言）---- */
+  --r-sm: 8px;
+  --r-md: 12px;
+  --r-lg: 18px;
   --r-full: 999px;
   --r-pill: 999px;
 
-  /* ---- 阴影（极轻，重边框轻投影）---- */
-  --shadow: 0 1px 3px rgba(14, 20, 32, 0.07);
-  --shadow-sm: 0 1px 2px rgba(14, 20, 32, 0.05);
-  --shadow-float: 0 8px 24px rgba(14, 20, 32, 0.12);
+  /* ---- 阴影 ---- */
+  --shadow: 0 10px 30px rgba(16, 21, 28, 0.10);
+  --shadow-sm: 0 1px 2px rgba(16, 21, 28, 0.06);
+  --shadow-float: 0 18px 40px rgba(16, 21, 28, 0.16);
 
   /* ---- 外壳尺寸 ---- */
-  --nav-w: 212px;
+  --nav-w: 224px;
   --rail-w: 64px;
-  --drawer-w: 344px;
+  --drawer-w: 360px;
   --winbtns-w: 140px;
-  --topbar-h: 48px;
-  --toolbar-h: 40px;
-  --statusbar-h: 32px;
-  --row-h: 34px;           /* 方向 A：34px 表格行 */
+  --topbar-h: 52px;
+  --toolbar-h: 44px;
+  --statusbar-h: 34px;
+  --row-h: 38px;
   --shell-gap: var(--s3);
 
   /* ---- 字号阶梯 ---- */
@@ -135,80 +135,79 @@
   --s8: 64px;
 
   --ease: cubic-bezier(.2, .8, .2, 1);
-  --dur: 160ms;
+  --dur: 180ms;
 }
 
-/* ============ 深色（同族暗色档 · 驾驶舱）============ */
+/* ============ 深色 ============ */
 :root[data-theme="dark"] {
-  --bg: #0D1117;
-  --surface: #141A22;
-  --surface-solid: #141A22;
-  --surface-2: #1B222C;
-  --surface-3: #232C38;
-  --field: #1B222C;
-  --hover: rgba(231, 237, 244, 0.05);
-  --hover-strong: rgba(231, 237, 244, 0.10);
-  --text: #E7EDF4;
-  --muted: #9AA7B6;        /* 深底 7.4:1 */
-  --placeholder: #8A97A6;
+  --bg: #0F151C;
+  --surface: #18212C;
+  --surface-solid: #1B2430;
+  --surface-2: #212C3A;
+  --surface-3: #26323F;
+  --field: #232E3B;
+  --hover: rgba(255, 255, 255, 0.06);
+  --hover-strong: rgba(255, 255, 255, 0.11);
+  --text: #E8EDF4;
+  --muted: #A2B0C0;
+  --placeholder: #8191A4;
   --text-quiet: #6C7A8B;
-  --text-quiet-2: #9AA7B6;
-  --line: #232C38;
-  --line-strong: #2E3947;
+  --text-quiet-2: #A2B0C0;
+  --line: #2E3A49;
+  --line-strong: #3A4757;
 
-  --primary: #4C9AF0;
-  --primary-hover: #6CACF5;
-  --primary-ink: #06121F;
-  --primary-deep: #8FC2F8;
-  --primary-soft: rgba(76, 154, 240, 0.13);
-  --accent: #3FD3B5;
-  --success: #3FD3B5;
-  --success-ink: #7DE4CF;
-  --success-soft: rgba(63, 211, 181, 0.13);
-  --warning: #FFB454;
-  --warning-ink: #FFC987;
-  --warning-soft: rgba(255, 180, 84, 0.13);
-  --danger: #FF7A6B;
-  --danger-ink: #2B0D0D;
-  --danger-soft: rgba(255, 122, 107, 0.13);
-  --busy: #8B7BFF;
-  --none-ink: #9AA7B6;
-  --none-bg: rgba(154, 167, 182, 0.10);
+  --primary: #E2613B;
+  --primary-hover: #F0714A;
+  --primary-ink: #FFFFFF;
+  --primary-deep: #F4A98F;
+  --primary-soft: rgba(226, 97, 59, 0.16);
+  --accent: #7FB4F0;
+  --success: #3DBE82;
+  --success-ink: #74E0A9;
+  --success-soft: rgba(61, 190, 130, 0.16);
+  --warning: #E0B05A;
+  --warning-ink: #E9BC6A;
+  --warning-soft: rgba(224, 176, 90, 0.16);
+  --danger: #F0736A;
+  --danger-soft: rgba(240, 115, 106, 0.16);
+  --busy: #7FB4F0;
+  --none-ink: #A2B0C0;
+  --none-bg: rgba(162, 176, 192, 0.12);
 
-  --tint-primary: rgba(76, 154, 240, 0.13);
-  --tint-accent: rgba(63, 211, 181, 0.13);
-  --tint-success: rgba(63, 211, 181, 0.13);
-  --tint-warning: rgba(255, 180, 84, 0.13);
-  --tint-danger: rgba(255, 122, 107, 0.13);
+  --tint-primary: rgba(226, 97, 59, 0.16);
+  --tint-accent: rgba(127, 180, 240, 0.14);
+  --tint-success: rgba(61, 190, 130, 0.16);
+  --tint-warning: rgba(224, 176, 90, 0.16);
+  --tint-danger: rgba(240, 115, 106, 0.16);
 
-  --text-link: #06121F;
+  --text-link: #0F151C;
   --text-arrow: #6C7A8B;
-  --text-on-primary: #06121F;
+  --text-on-primary: #0F151C;
   --text-emphasis: #FFC987;
 
-  --active-bg: #4C9AF0;
-  --active-ink: #06121F;
-  --checkbox-bg: #1B222C;
-  --checkbox-border: #46525F;
-  --track: rgba(231, 237, 244, 0.10);
-  --sb-thumb: rgba(231, 237, 244, 0.22);
-  --sb-thumb-hover: rgba(231, 237, 244, 0.38);
-  --sb-track: rgba(231, 237, 244, 0.05);
-  --status-bg: rgba(13, 17, 23, 0.94);
+  --glass: rgba(28, 38, 50, 0.74);
+  --glass-strong: rgba(35, 47, 61, 0.90);
+  --glass-border: rgba(255, 255, 255, 0.10);
+  --blur: blur(18px) saturate(1.15);
 
-  --glass: #141A22;
-  --glass-strong: #1B222C;
-  --glass-border: var(--line);
-  --blur: none;
-  --glow-1: transparent;
-  --glow-2: transparent;
+  --active-bg: #E2613B;
+  --active-ink: #0F151C;
+  --checkbox-bg: #1B2430;
+  --checkbox-border: #536273;
+  --track: rgba(255, 255, 255, 0.10);
+  --sb-thumb: rgba(255, 255, 255, 0.22);
+  --sb-thumb-hover: rgba(255, 255, 255, 0.38);
+  --sb-track: rgba(255, 255, 255, 0.05);
+  --status-bg: rgba(15, 21, 28, 0.90);
+  --shadow-primary: 0 4px 16px rgba(226, 97, 59, 0.34);
+  --cover-ink: #FCEFE4;
 
-  --shadow-primary: 0 2px 10px rgba(76, 154, 240, 0.28);
-  --cover-ink: #E7EDF4;
+  --glow-1: rgba(122, 68, 46, 0.30);
+  --glow-2: rgba(30, 66, 106, 0.34);
 
-  --shadow: 0 2px 8px rgba(0, 0, 0, 0.40);
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.36);
-  --shadow-float: 0 10px 28px rgba(0, 0, 0, 0.50);
+  --shadow: 0 10px 30px rgba(0, 0, 0, 0.34);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.30);
+  --shadow-float: 0 18px 40px rgba(0, 0, 0, 0.46);
 }
 
 :root[data-density="compact"] {

@@ -92,7 +92,8 @@ input[type="checkbox"]:checked::after {
   grid-column: 1 / -1 !important;
   height: var(--topbar-h); display: flex; align-items: center; gap: var(--s3);
   padding: 0 var(--s3) 0 var(--s4);
-  background: var(--surface); border-bottom: 1px solid var(--line);
+  background: var(--glass-strong); border-bottom: 1px solid var(--glass-border);
+  backdrop-filter: var(--blur); -webkit-backdrop-filter: var(--blur);
   /* 右侧给 Windows 最小化/最大化/关闭按钮留位，否则会被盖住（实测挡 46px） */
   padding-right: var(--winbtns-w);
 }

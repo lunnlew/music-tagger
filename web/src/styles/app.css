@@ -12,14 +12,21 @@ body {
   font-size: var(--t-base);
   color: var(--text);
   background-color: var(--bg);
+  /* 浅红玻璃质感：左上暖桃 + 右下浅蓝柔光 */
+  background-image:
+    radial-gradient(circle at 18% 10%, var(--glow-1) 0, transparent 44%),
+    radial-gradient(circle at 86% 76%, var(--glow-2) 0, transparent 48%);
+  background-attachment: fixed;
   -webkit-font-smoothing: antialiased;
 }
 
 button { font: inherit; color: inherit; }
 
-/* ---------- 顶栏（方向 A「工作站」：平、方、密）---------- */
+/* ---------- 顶栏（浅红玻璃质感：毛玻璃浮层）---------- */
 .appbar {
-  height: 44px;
+  height: var(--topbar-h);
+  backdrop-filter: var(--blur);
+  -webkit-backdrop-filter: var(--blur);
   display: flex;
   align-items: center;
   gap: var(--s3);

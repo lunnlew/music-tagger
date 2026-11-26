@@ -1,0 +1,174 @@
+/* 音橱 · 设计变量（浅红玻璃质感 · 昼夜双主题）
+ * 取自 882374e 版本：冰蓝底 #EAF0F6 + 砖红主色 #CC4520 + 桃红光斑 + 毛玻璃浮层。
+ * 所有颜色都是语义变量；组件里只用 var(--…)。
+ */
+:root {
+  /* ---- 表面与文字 ---- */
+  --bg: #EAF0F6;
+  --surface: #F7F9FC;
+  --surface-solid: #FFFFFF;
+  --surface-2: #F4F7FA;
+  --surface-3: #E7EDF4;
+  --field: #FFFFFF;
+  --hover: rgba(31, 41, 55, 0.06);
+  --hover-strong: rgba(31, 41, 55, 0.11);
+  --text: #10151C;
+  --muted: #4F5B69;
+  --placeholder: #6B7A89;
+  --line: #D5DEE8;
+  --line-strong: #C2CEDC;
+
+  /* ---- 主色 / 强调 / 语义 ---- */
+  --primary: #CC4520;
+  --primary-hover: #B93C19;
+  --primary-ink: #FFFFFF;
+  --primary-deep: #A93516;
+  --primary-soft: rgba(204, 69, 32, 0.10);
+  --accent: #2B6CB0;
+  --success: #1F7A4D;
+  --success-ink: #14603C;
+  --success-soft: rgba(31, 122, 77, 0.10);
+  --warning: #9A5B00;
+  --warning-ink: #7A4700;
+  --warning-soft: rgba(154, 91, 0, 0.12);
+  --danger: #B3261E;
+  --danger-soft: rgba(179, 38, 30, 0.10);
+  --none-ink: #5C6B7A;
+  --none-bg: rgba(92, 107, 122, 0.10);
+
+  --tint-primary: rgba(204, 69, 32, 0.10);
+  --tint-accent: rgba(43, 108, 176, 0.09);
+  --tint-success: rgba(31, 122, 77, 0.10);
+  --tint-warning: rgba(154, 91, 0, 0.12);
+  --tint-danger: rgba(179, 38, 30, 0.10);
+
+  /* ---- 毛玻璃 ---- */
+  --glass: rgba(255, 255, 255, 0.62);
+  --glass-strong: rgba(255, 255, 255, 0.82);
+  --glass-border: rgba(255, 255, 255, 0.72);
+  --blur: blur(20px) saturate(1.4);
+
+  /* ---- 控件 ---- */
+  --active-bg: #10151C;
+  --active-ink: #FFFFFF;
+  --checkbox-bg: #FFFFFF;
+  --checkbox-border: #B8C4D2;
+  --track: rgba(16, 21, 28, 0.10);
+  --sb-thumb: rgba(16, 21, 28, 0.22);
+  --sb-thumb-hover: rgba(16, 21, 28, 0.38);
+  --sb-track: rgba(16, 21, 28, 0.045);
+  --status-bg: rgba(234, 240, 246, 0.86);
+  --shadow-primary: 0 4px 14px rgba(204, 69, 32, 0.28);
+  --cover-ink: #FFF6EC;
+
+  /* ---- 背景光斑（暖桃 + 浅蓝，柔光）---- */
+  --glow-1: rgba(255, 217, 199, 0.95);
+  --glow-2: rgba(201, 226, 255, 0.90);
+
+  /* ---- 字体 ---- */
+  --font: "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Microsoft YaHei", system-ui, sans-serif;
+  --font-num: "Inter", "PingFang SC", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, monospace;
+
+  /* ---- 字号 ---- */
+  --t-xs: 12px;
+  --t-sm: 13px;
+  --t-base: 13px;
+  --t-md: 14px;
+  --t-lg: 18px;
+  --t-xl: 22px;
+  --t-2xl: 28px;
+
+  /* ---- 间距 ---- */
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 24px;
+  --s6: 32px;
+
+  /* ---- 圆角（大圆角语言）---- */
+  --r-sm: 8px;
+  --r-md: 12px;
+  --r-lg: 18px;
+  --r-full: 999px;
+
+  /* ---- 阴影 ---- */
+  --shadow: 0 10px 30px rgba(16, 21, 28, 0.10);
+  --shadow-sm: 0 1px 2px rgba(16, 21, 28, 0.06);
+  --shadow-float: 0 18px 40px rgba(16, 21, 28, 0.16);
+
+  /* ---- 外壳尺寸 ---- */
+  --nav-w: 224px;
+  --drawer-w: 360px;
+  --topbar-h: 52px;
+  --statusbar-h: 34px;
+  --row-h: 38px;
+
+  --ease: cubic-bezier(.2, .8, .2, 1);
+  --dur: 180ms;
+}
+
+/* 深色：重新调过的暗色层次（不是反相） */
+:root[data-theme="dark"] {
+  --bg: #0F151C;
+  --surface: #18212C;
+  --surface-solid: #1B2430;
+  --surface-2: #212C3A;
+  --surface-3: #26323F;
+  --field: #232E3B;
+  --hover: rgba(255, 255, 255, 0.06);
+  --hover-strong: rgba(255, 255, 255, 0.11);
+  --text: #E8EDF4;
+  --muted: #A2B0C0;
+  --placeholder: #8191A4;
+  --line: #2E3A49;
+  --line-strong: #3A4757;
+
+  --primary: #E2613B;
+  --primary-hover: #F0714A;
+  --primary-ink: #FFFFFF;
+  --primary-deep: #F4A98F;
+  --primary-soft: rgba(226, 97, 59, 0.16);
+  --accent: #7FB4F0;
+  --success: #3DBE82;
+  --success-ink: #74E0A9;
+  --success-soft: rgba(61, 190, 130, 0.16);
+  --warning: #E0B05A;
+  --warning-ink: #E9BC6A;
+  --warning-soft: rgba(224, 176, 90, 0.16);
+  --danger: #F0736A;
+  --danger-soft: rgba(240, 115, 106, 0.16);
+  --none-ink: #A2B0C0;
+  --none-bg: rgba(162, 176, 192, 0.12);
+
+  --tint-primary: rgba(226, 97, 59, 0.16);
+  --tint-accent: rgba(127, 180, 240, 0.14);
+  --tint-success: rgba(61, 190, 130, 0.16);
+  --tint-warning: rgba(224, 176, 90, 0.16);
+  --tint-danger: rgba(240, 115, 106, 0.16);
+
+  --glass: rgba(28, 38, 50, 0.74);
+  --glass-strong: rgba(35, 47, 61, 0.90);
+  --glass-border: rgba(255, 255, 255, 0.10);
+  --blur: blur(18px) saturate(1.15);
+
+  --active-bg: #E2613B;
+  --active-ink: #0F151C;
+  --checkbox-bg: #1B2430;
+  --checkbox-border: #536273;
+  --track: rgba(255, 255, 255, 0.10);
+  --sb-thumb: rgba(255, 255, 255, 0.22);
+  --sb-thumb-hover: rgba(255, 255, 255, 0.38);
+  --sb-track: rgba(255, 255, 255, 0.05);
+  --status-bg: rgba(15, 21, 28, 0.90);
+  --shadow-primary: 0 4px 16px rgba(226, 97, 59, 0.34);
+  --cover-ink: #FCEFE4;
+
+  --glow-1: rgba(122, 68, 46, 0.30);
+  --glow-2: rgba(30, 66, 106, 0.34);
+
+  --shadow: 0 10px 30px rgba(0, 0, 0, 0.34);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.30);
+  --shadow-float: 0 18px 40px rgba(0, 0, 0, 0.46);
+}
