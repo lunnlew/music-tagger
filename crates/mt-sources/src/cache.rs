@@ -1,7 +1,7 @@
 //! HTTP 响应缓存：内存 TTL（磁盘版接 http_cache 表，T28）。
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub struct TtlCache {
@@ -29,6 +29,20 @@ impl TtlCache {
         let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
         map.insert(key.to_string(), (Instant::now(), body));
     }
+}
+
+/// 进程级共享的响应缓存（按源名）。
+///
+/// 同一个源被多个线程/分片用时，共享缓存才有效：否则同一张专辑的几十首歌
+/// 各自查一次源，纯浪费配额（MB 尤其致命）。
+pub fn shared(name: &'static str, ttl: Duration) -> std::sync::Arc<TtlCache> {
+    static REG: OnceLock<Mutex<HashMap<&'static str, std::sync::Arc<TtlCache>>>> =
+        OnceLock::new();
+    let reg = REG.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut m = reg.lock().unwrap_or_else(|e| e.into_inner());
+    m.entry(name)
+        .or_insert_with(|| std::sync::Arc::new(TtlCache::new(ttl)))
+        .clone()
 }
 
 #[cfg(test)]

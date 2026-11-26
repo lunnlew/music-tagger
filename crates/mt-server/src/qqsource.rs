@@ -47,6 +47,14 @@ pub fn maybe(conn: &Connection, track_id: i64) -> Fallback {
     if !enabled("MT_QQ_FALLBACK", "qq.fallback", track_id, "qq") {
         return Fallback::Disabled;
     }
+    // QQ 在冷却中 → 直接跳过。QQ 的接口会整站返回 500（实测 2026-11-26），
+    // 没有冷却的话每首曲目都要白等一次超时，匹配吞吐直接塌掉。
+    if let Some(left) = rate_guard::cooling_secs("qq") {
+        tracing::debug!(target: "mt_server::fallback", track_id, left,
+            "fallback: QQ 源在冷却中，跳过");
+        return Fallback::Failed(format!("QQ 音乐暂时不可用，{left} 秒后重试"));
+    }
+    rate_guard::pace("qq");
     maybe_with(conn, track_id, "qq", |q, limit| {
         mt_sources::QQMusic::default()
             .search_tracks(q, limit)
@@ -336,6 +344,14 @@ where
         Err(e) => {
             tracing::warn!(target: "mt_server::fallback", track_id, source = label,
                 query = %query, error = %e, "fallback: 搜索失败");
+            // 源整站不可用（5xx）时进冷却：让后面的曲目直接换源，
+            // 而不是每首都去撞一次同样的错误。
+            if e.contains("status code 5") {
+                let secs = rate_guard::default_cooldown_secs();
+                rate_guard::set_cooldown(label, secs);
+                tracing::warn!(source = label, secs,
+                    "fallback: 源返回 5xx，进入冷却");
+            }
             return Fallback::Failed(e);
         }
     };

@@ -65,6 +65,14 @@ pub enum Fallback {
 
 /// 文本兜底：有 title 才值得查；失败不掩盖原指纹错误，但结果可解释。
 pub fn maybe_fallback(conn: &Connection, track_id: i64) -> Fallback {
+    // MB 熔断期间**直接跳过**，不要去撞一次 503 再等 28 秒退避：
+    // 实测 300 首抽样里 37 次 MB 文本搜索失败、每次都带「28 秒后自动重试」，
+    // 整条匹配链被一个正在限流的源拖住（同一时间 QQ 也在 500 → 几乎全灭）。
+    // 跳过之后立刻轮到下一个源（QQ / 网易云），源恢复后自动回到 MB。
+    if let Some(left) = crate::musicbrainz::busy_remaining() {
+        tracing::debug!(track_id, left, "MB 熔断中，跳过文本兜底");
+        return Fallback::Failed(format!("MusicBrainz 繁忙，{left} 秒后重试"));
+    }
     maybe_fallback_with(conn, track_id, |q| {
         mt_sources::MusicBrainz::default()
             .search_release(q)

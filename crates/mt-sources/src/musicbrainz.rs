@@ -56,10 +56,39 @@ struct MbResponse {
 
 pub struct MusicBrainz {
     client: Box<dyn HttpGet>,
-    rate: RateLimiter,
-    cache: TtlCache,
+    /// 限流器与缓存都是**进程级共享**的（见 `shared`）。
+    ///
+    /// 原来它们是实例字段，而 `MusicBrainz::default()` 每次调用都新建实例
+    /// → 每个实例的限流器都是全新的、第一个请求立即放行 → **限流等于没生效**：
+    /// 4 个刮削分片各自新建 client，对 MB 的实际速率远超 1 req/s → 503
+    /// → 触发全局熔断 → 全员跳过 MB（实测 300 首抽样只产出 5 条建议）。
+    /// 缓存同理失效：同一张专辑的几十首歌各查一次 MB，纯浪费配额。
+    rate: std::sync::Arc<RateLimiter>,
+    cache: std::sync::Arc<TtlCache>,
     base: String,
     ua: String,
+}
+
+/// 进程级共享的限流器与响应缓存。
+///
+/// MB 的 1 req/s 是**按 IP** 算的，所以整个进程（所有分片、所有线程）必须共用
+/// 一个限流器才有效。
+fn shared() -> (
+    std::sync::Arc<RateLimiter>,
+    std::sync::Arc<TtlCache>,
+) {
+    static SHARED: std::sync::OnceLock<(
+        std::sync::Arc<RateLimiter>,
+        std::sync::Arc<TtlCache>,
+    )> = std::sync::OnceLock::new();
+    SHARED
+        .get_or_init(|| {
+            (
+                std::sync::Arc::new(RateLimiter::new(1.0)), // MB 强制 1 req/s
+                std::sync::Arc::new(TtlCache::new(Duration::from_hours(1))),
+            )
+        })
+        .clone()
 }
 
 /// 规范化 base URL：去空白、去尾部斜杠；空的/纯空白回落官方地址。
@@ -81,20 +110,41 @@ pub fn default_base() -> String {
 
 impl Default for MusicBrainz {
     fn default() -> Self {
-        Self::with_client(
+        let (rate, cache) = shared();
+        Self::with_client_and_rate(
             Box::new(UreqClient::for_source("musicbrainz")),
             default_base(),
             MB_USER_AGENT.to_string(),
+            rate,
+            cache,
         )
     }
 }
 
 impl MusicBrainz {
+    /// 测试用的独立实例（自己的限流器与缓存，不影响全局）。
     pub fn with_client(client: Box<dyn HttpGet>, base: String, ua: String) -> Self {
+        Self::with_client_and_rate(
+            client,
+            base,
+            ua,
+            std::sync::Arc::new(RateLimiter::new(1.0)),
+            std::sync::Arc::new(TtlCache::new(Duration::from_hours(1))),
+        )
+    }
+
+    /// 指定共享限流器与缓存（生产路径）。
+    pub fn with_client_and_rate(
+        client: Box<dyn HttpGet>,
+        base: String,
+        ua: String,
+        rate: std::sync::Arc<RateLimiter>,
+        cache: std::sync::Arc<TtlCache>,
+    ) -> Self {
         Self {
             client,
-            rate: RateLimiter::new(1.0), // MB 强制 1 req/s
-            cache: TtlCache::new(Duration::from_hours(1)),
+            rate,
+            cache,
             base,
             ua,
         }

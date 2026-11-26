@@ -83,8 +83,8 @@ struct RawSinger {
 
 pub struct QQMusic {
     client: Box<dyn HttpGet>,
-    rate: RateLimiter,
-    cache: TtlCache,
+    rate: std::sync::Arc<RateLimiter>,
+    cache: std::sync::Arc<TtlCache>,
     base: String,
     ua: String,
 }
@@ -104,8 +104,9 @@ impl QQMusic {
         Self {
             client,
             // 非官方接口：保守 1.5 次/秒，避免触发风控
-            rate: RateLimiter::new(1.5),
-            cache: TtlCache::new(Duration::from_hours(24 * 7)),
+            // 进程级共享：限流与缓存必须跨实例共享才有效（见 rate::shared）
+            rate: crate::rate::shared("qq", 1.5),
+            cache: crate::cache::shared("qq", Duration::from_hours(24 * 7)),
             base,
             ua: ua.trim().to_string(),
         }
