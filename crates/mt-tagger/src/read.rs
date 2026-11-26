@@ -66,9 +66,12 @@ pub fn read_file(path: impl AsRef<Path>) -> Result<ReadResult, ReadError> {
             head.truncate(n);
             if is_asf(&head) {
                 let a = crate::asf::parse(&head)?;
-                if a.tags == TagSet::default() {
-                    return Err(ReadError::NoTag);
-                }
+                // 没有标签 ≠ 读不出。ASF 的时长在 File Properties 对象里，
+                // 与 Content Description 是否为空无关；原来这里直接 Err(NoTag)
+                // 会把已解析出的时长丢掉，上层还会据此把曲目标成
+                // UnreadableFormat（不可读）而永远不再重读。
+                // 实测真实库 434 个网易云 wma 标签全空（Content Description
+                // 长度为 0），但 Windows 能读出 3:56 —— 时长是真数据，必须带回去。
                 return Ok(ReadResult {
                     tags: a.tags,
                     duration_sec: a.duration_sec,
@@ -90,9 +93,7 @@ pub fn read_bytes(bytes: Vec<u8>) -> Result<ReadResult, ReadError> {
     // ASF/WMA：lofty 不认识，别让它猜成 Mpeg 再报「invalid frame」
     if is_asf(&bytes) {
         let a = crate::asf::parse(&bytes)?;
-        if a.tags == TagSet::default() {
-            return Err(ReadError::NoTag);
-        }
+        // 同上：标签为空时也要把时长带回去（详见 read_file 里的说明）。
         return Ok(ReadResult {
             tags: a.tags,
             duration_sec: a.duration_sec,
@@ -183,10 +184,10 @@ pub fn read_head_tail_open(mut file: std::fs::File) -> Result<ReadResult, ReadEr
     }
 
     // 2) ASF / WMA：lofty 不支持，自己解析（头里就够）
+    //    标签为空也要返回：File Properties 里的时长是真数据（详见 read_file 里的说明）。
     if head.len() >= 16
         && head[..16] == crate::asf::ASF_HEADER_GUID
         && let Ok(a) = crate::asf::parse(&head)
-        && a.tags != TagSet::default()
     {
         return Ok(ReadResult {
             tags: a.tags,
@@ -284,15 +285,21 @@ fn parse_id3v1(buf: &[u8]) -> Option<TagSet> {
 
 fn into_result(tagged: TaggedFile) -> Result<ReadResult, ReadError> {
     let duration = tagged.properties().duration();
-    let tag = tagged
+    // 没有标签 ≠ 读不出：容器已经解析成功，时长就是真数据。
+    // 原来这里 `.ok_or(ReadError::NoTag)?` 会把 duration 一起丢掉，
+    // 上层（补标签）再据此把这些曲目标成「不可读」并永久不再重读。
+    // 实测：NAS 上整张《周杰伦 29 张 wma》434 首网易云下载的 wma 标签全空，
+    // 但时长齐全；mp3/flac 里同样有一批「只有音频流、没有标签」的文件。
+    let tags = tagged
         .primary_tag()
         .or_else(|| tagged.first_tag())
-        .ok_or(ReadError::NoTag)?;
+        .map(map_tag)
+        .unwrap_or_default();
     Ok(ReadResult {
-        tags: map_tag(tag),
+        tags,
         duration_sec: duration.as_secs() as u32,
         format: format_file_type(tagged.file_type()),
-        tag_type: Some(tag.tag_type()),
+        tag_type: tagged.primary_tag().or_else(|| tagged.first_tag()).map(|t| t.tag_type()),
     })
 }
 
@@ -704,12 +711,15 @@ mod asf_routing_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// 空 ASF（只有 SDK 版本串这类无内容属性）要报「无标签」，
-    /// 不能报成解析失败——实测 NAS 上那批 WMA 就是这种。
+    /// 空 ASF（Content Description 全空，只有文件属性）**不是**读不出：
+    /// 实测 NAS 上那批网易云 wma 就是这种 —— 标签为空但时长齐全。
+    /// 原来这里返回 NoTag，上层据此把曲目标成「不可读」并丢掉时长。
     #[test]
-    fn asf_without_metadata_is_no_tag() {
-        let bytes = crate::asf::tests_support::asf_with("", "", &[("WMFSDKVersion", "12.0")]);
-        let e = read_bytes(bytes).unwrap_err();
-        assert!(matches!(e, ReadError::NoTag), "应为 NoTag，实际 {e:?}");
+    fn asf_without_metadata_still_reports_duration() {
+        let bytes = crate::asf::tests_support::asf_untagged_with_duration(236);
+        let r = read_bytes(bytes).expect("空标签的 ASF 也应可读");
+        assert_eq!(r.format, "ASF");
+        assert_eq!(r.tags, mt_core::TagSet::default(), "标签应为空");
+        assert_eq!(r.duration_sec, 236, "时长必须带回来");
     }
 }

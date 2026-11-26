@@ -298,6 +298,26 @@ pub(crate) mod tests_support {
         body.extend_from_slice(&ed);
         obj(GUID_HEADER, &body)
     }
+
+    /// 造一个**没有任何标签**、只有 File Properties（时长）的 ASF 头。
+    ///
+    /// 真实对应：网易云下载的 wma —— Content Description 全空（长度全是 0），
+    /// 但 File Properties 里有完整时长/码率。以前这种文件被判成「读不出」，
+    /// 连已经解析出来的时长一起丢掉（实测真实库 434 个 wma 全中）。
+    pub fn asf_untagged_with_duration(secs: u32) -> Vec<u8> {
+        let mut body = vec![0u8; 40];
+        body.extend_from_slice(&((secs as u64) * 10_000_000).to_le_bytes()); // play duration
+        body.extend_from_slice(&0u64.to_le_bytes()); // send duration
+        body.extend_from_slice(&0u64.to_le_bytes()); // preroll
+        let fp = obj(GUID_FILE_PROPERTIES, &body);
+
+        let mut hb = Vec::new();
+        hb.extend_from_slice(&1u32.to_le_bytes());
+        hb.push(1);
+        hb.push(2);
+        hb.extend_from_slice(&fp);
+        obj(GUID_HEADER, &hb)
+    }
 }
 
 #[cfg(test)]
