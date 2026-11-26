@@ -228,7 +228,11 @@ pub const SPECS: &[Spec] = &[
     Spec {
         key: "fp.threads",
         env: "MT_FP_THREADS",
-        default: "4",
+        // 这是**上限**，不是实际线程数：实际并发由 iogov 按实测带宽自适应
+        // （慢网自动降到 2~4，快网升到 32）。固定拍一个数必然错：
+        // NAS 实测大文件顺序读 8 线程就饱和（19.3→44.0→49.3→45.5 MB/s，
+        // 16 线程不升反降，每首 calc_ms 从 1.2s 涨到 14.6s）。
+        default: "32",
         kind: Kind::Int,
         label: "指纹线程数",
         group: "指纹",
@@ -237,7 +241,9 @@ pub const SPECS: &[Spec] = &[
     Spec {
         key: "tags.threads",
         env: "MT_TAG_THREADS",
-        default: "8",
+        // 同样是**上限**：实际并发由 iogov 自适应。补标签每首只读 1MB+64KB，
+        // 是延迟受限（单读 p50 126ms），并发收益大（1 线程 6.95 → 32 线程 42.3 首/秒）。
+        default: "32",
         kind: Kind::Int,
         label: "补标签线程数",
         group: "指纹",

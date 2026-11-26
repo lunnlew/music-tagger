@@ -159,7 +159,11 @@ pub fn fpcalc_bin() -> String {
 ///
 /// 原来要想两样东西：`-raw -json` 取整数指纹和时长、再来一次 `-json` 取压缩指纹——
 /// 两次都会把整个文件读一遍。SMB 上这就是双倍 I/O，7 万首要跑几十小时。
-fn chromaprint_once(path: &Path, duration_sec: Option<u32>) -> Option<(String, u32)> {
+fn chromaprint_once(
+    path: &Path,
+    duration_sec: Option<u32>,
+    gov: Option<&std::sync::Mutex<crate::iogov::IoGovernor>>,
+) -> Option<(String, u32)> {
     // SMB 上直接让 fpcalc 读原文件要 2.5 秒（它按自己的方式随机读）；
     // 先顺序拷到本地临时盘（1.3 秒）再算（0.14 秒）反而快一倍。
     //
@@ -184,7 +188,7 @@ fn chromaprint_once(path: &Path, duration_sec: Option<u32>) -> Option<(String, u
     sizes.push(full);
 
     for size in sizes {
-        if let Some(r) = run_fpcalc(path, ext, size) {
+        if let Some(r) = run_fpcalc(path, ext, size, gov) {
             return Some(r);
         }
     }
@@ -284,7 +288,12 @@ fn head_bytes_for_fpclac(path: &Path, size: u64, duration_sec: Option<u32>) -> O
 }
 
 /// 把前 `size` 字节拷到临时盘再跑 fpcalc；返回 (指纹, 时长秒)。
-fn run_fpcalc(path: &Path, ext: &str, size: u64) -> Option<(String, u32)> {
+fn run_fpcalc(
+    path: &Path,
+    ext: &str,
+    size: u64,
+    gov: Option<&std::sync::Mutex<crate::iogov::IoGovernor>>,
+) -> Option<(String, u32)> {
     let tmp = {
         use std::sync::atomic::{AtomicU64, Ordering};
         static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -335,6 +344,11 @@ fn run_fpcalc(path: &Path, ext: &str, size: u64) -> Option<(String, u32)> {
             Err(_) => false,
         }
     };
+    // 自适应并发的账本：上报这次真正搬了多少字节（拷贝失败时按 0 记，
+    // 因为没占带宽）。指纹每首要搬 ~16MB，按次数计会低估带宽压力。
+    if let Some(gov) = gov {
+        gov.lock().unwrap_or_else(|e| e.into_inner()).observe(if copied { size } else { 0 });
+    }
     let source: &Path = if copied { &tmp } else { path };
 
     let out = std::process::Command::new(fpcalc_bin())
@@ -458,14 +472,19 @@ pub struct FpOutcome {
 }
 
 /// 并行阶段：只读库 + 读文件 + 算指纹，**不写库**。
-pub fn compute_one(conn: &Connection, music_dir: Option<&Path>, id: i64) -> FpOutcome {
+pub fn compute_one(
+    conn: &Connection,
+    music_dir: Option<&Path>,
+    id: i64,
+    gov: Option<&std::sync::Mutex<crate::iogov::IoGovernor>>,
+) -> FpOutcome {
     let t_start = std::time::Instant::now();
     let path = track_path(conn, id, music_dir).map(|(_, p)| p);
     let t_resolved = std::time::Instant::now();
     let mut compressed: Option<String> = None;
     let mut new_duration: Option<i64> = None;
     let (kind, fp, size) = match path.as_deref().filter(|p| p.exists()) {
-        Some(p) => match chromaprint_once(p, track_duration(conn, id)) {
+        Some(p) => match chromaprint_once(p, track_duration(conn, id), gov) {
             Some((fp, dur)) => {
                 if dur > 0 {
                     new_duration = Some(dur as i64);
@@ -614,7 +633,7 @@ pub fn run_batch(
         let path = track_path(&tx, id, music_dir).map(|(_, p)| p);
         let mut compressed: Option<String> = None;
         let (kind, fp, size) = match path.as_deref().filter(|p| p.exists()) {
-            Some(p) => match chromaprint_once(p, track_duration(&tx, id)) {
+            Some(p) => match chromaprint_once(p, track_duration(&tx, id), None) {
                 Some((fp, dur)) => {
                     // AcoustID 需要时长参与匹配；duration=0 会导致一直"没有匹配结果"
                     if dur > 0 {

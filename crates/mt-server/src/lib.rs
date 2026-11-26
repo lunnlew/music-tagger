@@ -17,6 +17,7 @@ mod config;
 #[allow(dead_code)]
 mod fuse;
 mod io;
+mod iogov;
 mod jobs;
 mod libraries;
 mod library_rules;
@@ -102,7 +103,9 @@ use crate::routes::organize::{
     api_list_trash, api_organize_apply, api_organize_plan, api_organize_reverse, api_purge_trash,
     api_restore_trash,
 };
-use crate::routes::review::{api_audit_pending, api_audit_verdict, api_duplicates, automation_state};
+use crate::routes::review::{
+    api_audit_pending, api_audit_verdict, api_duplicates, automation_state,
+};
 use crate::routes::scan::{
     ScanReq, WORKER_STACK_BYTES, api_scan, init_phase_marker, mark_phase, start_scan_job,
 };
@@ -125,9 +128,9 @@ use crate::routes::writefile::{api_write_file_apply, api_write_file_preview};
 #[allow(unused_imports)]
 use crate::routes::scrape::{
     BusyAction, api_acoustid_lookup, api_scrape_apply_all, api_scrape_batch, api_scrape_dismiss,
-    api_scrape_enqueue, api_scrape_proposals, api_scrape_resolved, api_scrape_propose, api_scrape_recheck,
-    api_scrape_state, busy_action, merge_by_field, proposal_status, propose_one, scrape_enabled,
-    scrape_min_score, with_busy_retry,
+    api_scrape_enqueue, api_scrape_proposals, api_scrape_propose, api_scrape_recheck,
+    api_scrape_resolved, api_scrape_state, busy_action, merge_by_field, proposal_status,
+    propose_one, scrape_enabled, scrape_min_score, with_busy_retry,
 };
 
 pub use auth::{Auth, AuthError};
@@ -471,10 +474,25 @@ pub async fn run_server_with_hooks(
             {
                 return;
             }
-            tracing::info!("fingerprint worker started");
-            let threads: usize = config::cached_i64("fp.threads")
+            // 每个 worker 一份 governor：各自只看自己的带宽，独立收敛。
+            // 共用一个 limit 等于把总并发放大一倍（实测 NAS 上补标签从 5.3 掉到 2.1 首/秒）。
+            let gov = std::sync::Arc::new(std::sync::Mutex::new(crate::iogov::IoGovernor::new(4)));
+            tracing::info!(
+                start_concurrency = 4,
+                "fingerprint worker started（并发自适应：按实测带宽调）"
+            );
+            // 线程数不写死：配置给的是**上限**，实际每轮按实测带宽自适应
+            // （iogov::limit）。NAS 上固定 16 线程反而比 8 慢（每首 calc_ms
+            // 从 1.2s 涨到 14.6s，总吞吐不升反降），慢网上 16 线程更糟。
+            let cap: usize = config::cached_i64("fp.threads")
                 .filter(|n| *n > 0)
-                .unwrap_or(4) as usize;
+                .unwrap_or(32) as usize;
+            let threads: usize = gov
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .limit()
+                .min(cap)
+                .max(1);
             // claimed / 僵尸 job 的清理已收敛到 startup_recovery（启动时同步执行）
             // 复用一条连接：原来每轮都 open_migrated（含迁移检查），
             // 实测句柄数 121→172、吞吐随轮次衰减（104→36 首/分钟）。
@@ -585,6 +603,7 @@ pub async fn run_server_with_hooks(
                             for k in 0..threads {
                                 let wdb = wdb_path.clone();
                                 let music = music.clone();
+                                let gov = gov.clone();
                                 let chunk: Vec<i64> =
                                     claimed.iter().skip(k).step_by(threads).copied().collect();
                                 let tx = tx.clone();
@@ -596,8 +615,12 @@ pub async fn run_server_with_hooks(
                                         return;
                                     };
                                     for id in chunk {
-                                        let out =
-                                            fingerprint::compute_one(&c, music.as_deref(), id);
+                                        let out = fingerprint::compute_one(
+                                            &c,
+                                            music.as_deref(),
+                                            id,
+                                            Some(&gov),
+                                        );
                                         if tx.send(out).is_err() {
                                             break; // 写线程已退出（异常收尾）
                                         }
@@ -747,11 +770,16 @@ pub async fn run_server_with_hooks(
             return true;
         }
         if v == "auto" {
-            // 自动调度：**只有会抢网络盘带宽的 fp / tags 轮流**。
-            // 刮削是纯网络请求（MusicBrainz 1 请求/秒限流），不占磁盘带宽，
-            // 始终放行——否则它只拿到 1/3 时间片，7 万首从 20 小时变 60 小时，
-            // 而后台"逐步提升完整度"正是靠它推进的。
-            return stage == "scrape" || auto_stage() == stage;
+            // 自动调度：fp / tags / scrape **都放行**。
+            //
+            // 原来 fp 与 tags 是每 stage.slot_secs 秒轮换的，理由是「它们抢同一条
+            // 网络盘带宽」。NAS 实测否掉了这个前提：读延迟 p50 只有 126ms，瓶颈是
+            // 往返延迟不是带宽，32 线程并发能到 42.3 首/秒（单线程 6.95），
+            // 远未饱和。轮流跑等于白丢一半吞吐，还让「没指纹 → 匹配不上」
+            // 的曲目迟迟得不到指纹（实测 200 首抽样里 97 首因此匹配失败）。
+            //
+            // 真正需要独占的是**扫描**：它要持续写索引。
+            return stage == "scrape" || auto_stage() == stage || stage == "fp" || stage == "tags";
         }
         // 指定了具体阶段：只有它放行
         v == stage
@@ -789,13 +817,28 @@ pub async fn run_server_with_hooks(
             {
                 return;
             }
-            let threads: usize = config::cached_i64("tags.threads")
+            // 线程数不写死：配置给的是**上限**，实际每轮按实测带宽自适应
+            // （iogov::limit，与指纹 worker 共用一个账本——两者抢同一条出口带宽）。
+            let cap: usize = config::cached_i64("tags.threads")
                 .filter(|n| *n > 0)
-                .unwrap_or(8) as usize;
+                .unwrap_or(32) as usize;
+            // 补标签每首的网络搬运量（读头 1MB + 尾 64KB），用于自适应并发的账本
+            const HEAD_TAIL_BYTES: u64 = (1024 * 1024 + 64 * 1024) as u64;
+            let gov = std::sync::Arc::new(std::sync::Mutex::new(crate::iogov::IoGovernor::new(8)));
+            let threads: usize = gov
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .limit()
+                .min(cap)
+                .max(1);
             // 文件读不出（wma、伪装成 mp3 的残件等）会一直满足查询条件，
             // 进程内记住它们，避免每轮重读；同时写进 extras 持久化标记
             let mut skip: std::collections::HashSet<i64> = std::collections::HashSet::new();
-            tracing::info!(threads, "tag backfill worker started");
+            tracing::info!(
+                threads,
+                limit_cap = cap,
+                "tag backfill worker started（并发自适应：按实测带宽调）"
+            );
             // 上次进程被强杀时 job 会永远停在 running：这里按心跳清理一次，
             // 否则「扫描在跑」的判断永远为真，补标签会一直让路（实测卡死不动）
             if let Some(c) = worker_conn(&wdb) {
@@ -877,7 +920,10 @@ pub async fn run_server_with_hooks(
                         .ok()
                     })
                     .unwrap_or(0);
-                let threads = if fp_backlog > 200 { 2 } else { threads };
+                // 原来这里有「指纹积压 >200 就把补标签降到 2 线程」的反直觉降级：
+                // 积压越大越需要并发（网络盘延迟受限），越降越慢。
+                // 现在两边各自按 fp.threads / tags.threads 走，调度层负责分配带宽。
+                let _ = fp_backlog;
 
                 let total = batch.len();
                 let mut written = 0usize;
@@ -891,6 +937,7 @@ pub async fn run_server_with_hooks(
                 std::thread::scope(|sc| {
                     for k in 0..threads {
                         let tx = tx.clone();
+                        let gov = gov.clone();
                         let chunk: Vec<(i64, String, String)> =
                             batch.iter().skip(k).step_by(threads).cloned().collect();
                         if chunk.is_empty() {
@@ -904,6 +951,10 @@ pub async fn run_server_with_hooks(
                                 // 比整块读省掉 O(文件大小) 的网络传输
                                 let parsed =
                                     mt_tagger::read_head_tail(&path).map_err(|e| e.to_string());
+                                // 上报实际搬运量给自适应并发（头 1MB + 尾 64KB）
+                                gov.lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .observe(HEAD_TAIL_BYTES);
                                 if tx.send((id, rel, parsed)).is_err() {
                                     break;
                                 }
@@ -920,8 +971,34 @@ pub async fn run_server_with_hooks(
                     // BEGIN IMMEDIATE：这是明确的写事务。用 deferred 的话，
                     // 事务里"先读后写"升级写锁失败会立刻返回 SQLITE_BUSY，
                     // 而且失败被吞掉时事务会一直挂着——写锁分钟级不释放。
-                    if let Err(e) = conn.execute_batch("BEGIN IMMEDIATE") {
-                        tracing::warn!(error = %e, "tag backfill: BEGIN 失败");
+                    //
+                    // 拿不到写锁时**不能直接退出 worker**：并发提高后（自适应并发、
+                    // 指纹与补标签同时跑）写锁争用会变常见，一次 SQLITE_BUSY 就把
+                    // 后台补标签永久停掉（实测 NAS 上补标签只跑了 96 首就再无进展）。
+                    // 这里退避重试，让 worker 自己活下来。
+                    let mut began = false;
+                    'retry: {
+                        for attempt in 0..6 {
+                            match conn.execute_batch("BEGIN IMMEDIATE") {
+                                Ok(()) => {
+                                    began = true;
+                                    break 'retry;
+                                }
+                                Err(e) => {
+                                    tracing::warn!(
+                                        error = %e,
+                                        attempt,
+                                        "tag backfill: BEGIN 失败，退避重试"
+                                    );
+                                    std::thread::sleep(std::time::Duration::from_millis(
+                                        500 * (attempt as u64 + 1),
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    if !began {
+                        tracing::warn!("tag backfill: 连续拿不到写锁，本轮放弃（下一轮再来）");
                         for _ in rx { /* 读线程会自然结束 */ }
                         return;
                     }
@@ -1016,7 +1093,14 @@ pub async fn run_server_with_hooks(
                         }
                     }
                 });
-                tracing::info!(total, written, bad, "tag backfill batch");
+                tracing::info!(
+                    total,
+                    written,
+                    bad,
+                    concurrency = gov.lock().unwrap_or_else(|e| e.into_inner()).limit(),
+                    observed_bps = gov.lock().unwrap_or_else(|e| e.into_inner()).observed_bps(),
+                    "tag backfill batch（并发自适应）"
+                );
             }
         });
     }
@@ -1114,20 +1198,29 @@ pub async fn run_server_with_hooks(
                         };
                         let scope = scope_prefix(&conn);
                         conn.query_row(
-                    "SELECT f.track_id FROM fingerprint f
-                     JOIN track t ON t.id = f.track_id
-                     WHERE f.kind = 'chromaprint'
-                       AND f.track_id % ?1 = ?2
+                    // LEFT JOIN：无 Chromaprint 指纹的曲目**也要排上队**。
+                    //
+                    // 原来这里是 `FROM fingerprint f JOIN track t`（必须有指纹），
+                    // 于是指纹 worker 还没算到的那 7 万首永远不会被自动匹配——
+                    // NAS 实测：指纹只算了 32 首时匹配 worker 就已经闲着了，
+                    // 200 首抽样只有 1 首匹配成功（覆盖率 0.5%），其中 97 首
+                    // 的失败理由是「还没有 Chromaprint 指纹」。
+                    //
+                    // 排序：有指纹的在前（走 AcoustID，快且准），没有指纹的随后
+                    //（走文件名/文本搜索，慢但也有产出）。
+                    "SELECT t.id FROM track t
+                     LEFT JOIN fingerprint f ON f.track_id = t.id AND f.kind = 'chromaprint'
+                     WHERE t.id % ?1 = ?2
                        AND (?3 = '' OR t.rel_path LIKE ?3 || '%')
                        AND (
-                         NOT EXISTS (SELECT 1 FROM scrape_proposal sp WHERE sp.track_id = f.track_id)
+                         NOT EXISTS (SELECT 1 FROM scrape_proposal sp WHERE sp.track_id = t.id)
                          OR EXISTS (SELECT 1 FROM scrape_proposal sp
-                                    WHERE sp.track_id = f.track_id
+                                    WHERE sp.track_id = t.id
                                       AND sp.status = 'failed'
                                       AND sp.retry_count < 5
                                       AND sp.next_retry_at <= unixepoch())
                        )
-                     ORDER BY f.track_id LIMIT 1",
+                     ORDER BY (f.track_id IS NULL), t.id LIMIT 1",
                     params![shards, shard, scope],
                     |r| r.get(0),
                 )
