@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { t } from "../i18n";
+import { Brand } from "./Brand";
 import { LibrarySwitcher } from "./LibrarySwitcher";
 import { NotificationBell } from "./NotificationBell";
 
@@ -47,6 +48,7 @@ export function Topbar({
 }) {
   return (
     <header className="topbar shell-topbar" data-tauri-drag-region>
+      <Brand />
       <LibrarySwitcher />
       <div className="shell-search">
         <svg className="icon" viewBox="0 0 24 24">

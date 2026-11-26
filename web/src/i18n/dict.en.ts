@@ -1613,5 +1613,6 @@ Object.assign(EN, {
   "正在运行 · 已完成": "Running · done",
 
   "已写入音频文件，可从历史版本回退": "Written into the audio file — you can roll back from the version history",
+  "接受会写入音频文件，可从历史版本回退。": "Accepting writes the tags into the audio file — you can roll back from the version history.",
   "待复核 {n} 首，超过本批预算，自动化已暂停等待人工确认": "{n} tracks await review — over the batch budget, so automation is paused until you confirm",
 });

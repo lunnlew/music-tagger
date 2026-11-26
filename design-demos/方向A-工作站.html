@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>音橱 Music Shelf · 方向 A「工作站」</title>
+<style>
+  /* ============ 方向 A · 工作站 ============
+     借鉴对象：专业音频软件（Roon / Audirvāna / DAW）的密度与秩序
+     - 深色优先：夜间工作时长久盯屏不刺眼
+     - 高密度：行高 30px，一屏可见 18+ 首，7 万首库不荒
+     - 单色主调 + 精确语义色：状态即颜色，一眼分区
+     - 等宽数字：时长/大小/进度全部 tabular
+     教训 S3 规避：不做死白大留白；字号 ≥14px 正文 */
+  :root {
+    --bg: #14171C;          /* 底层 */
+    --panel: #1B2028;       /* 面板 */
+    --panel-2: #20262F;     /* 面板抬升 */
+    --line: #2C333D;
+    --line-soft: #262C35;
+    --text: #E6EAF0;
+    --muted: #9AA5B5;
+    --dim: #6B7686;
+    --primary: #4DA3FF;     /* 冰蓝：可交互 */
+    --primary-ink: #0B1016;
+    --accent: #35D0BA;      /* 青绿：完成/成功 */
+    --warn: #FFB454;        /* 琥珀：待确认 */
+    --danger: #FF6B6B;
+    --busy: #7C8CF8;
+    --row-h: 30px;
+    --radius: 6px;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    font-size: 14px; color: var(--text); background: var(--bg);
+    display: flex; flex-direction: column; height: 100vh; overflow: hidden;
+  }
+  .num { font-variant-numeric: tabular-nums; font-family: "SF Mono", "Cascadia Mono", Consolas, monospace; font-size: 13px; }
+
+  /* ---------- 顶栏 ---------- */
+  .topbar {
+    height: 44px; flex: none; display: flex; align-items: center; gap: 14px;
+    padding: 0 14px; background: var(--panel); border-bottom: 1px solid var(--line);
+  }
+  .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; letter-spacing: .5px; }
+  .brand .logo { width: 22px; height: 22px; border-radius: 6px; background: linear-gradient(135deg, var(--primary), var(--busy)); display: grid; place-items: center; font-size: 12px; color: var(--primary-ink); font-weight: 900; }
+  .brand small { color: var(--dim); font-weight: 500; font-size: 11px; letter-spacing: 1.5px; }
+  .lib-select { display: flex; align-items: center; gap: 6px; padding: 4px 10px; border: 1px solid var(--line); border-radius: var(--radius); color: var(--muted); font-size: 13px; }
+  .lib-select b { color: var(--text); }
+  .search { flex: 1; max-width: 460px; margin: 0 auto; position: relative; }
+  .search input {
+    width: 100%; height: 30px; padding: 0 60px 0 32px; border-radius: var(--radius);
+    border: 1px solid var(--line); background: var(--panel-2); color: var(--text); font-size: 13px;
+  }
+  .search .kbd { position: absolute; right: 8px; top: 6px; font-size: 11px; color: var(--dim); border: 1px solid var(--line); padding: 1px 6px; border-radius: 4px; }
+  .search .icon { position: absolute; left: 10px; top: 7px; color: var(--dim); }
+  .top-actions { display: flex; gap: 8px; align-items: center; }
+  .btn {
+    height: 30px; padding: 0 14px; border-radius: var(--radius); border: none; cursor: pointer;
+    font-size: 13px; display: inline-flex; align-items: center; gap: 6px;
+  }
+  .btn-primary { background: var(--primary); color: var(--primary-ink); font-weight: 600; }
+  .btn-ghost { background: transparent; color: var(--muted); border: 1px solid var(--line); }
+  .icon-btn { width: 30px; height: 30px; display: grid; place-items: center; border-radius: var(--radius); color: var(--muted); background: transparent; border: none; cursor: pointer; font-size: 15px; }
+
+  /* ---------- 主体三栏 ---------- */
+  .main { flex: 1; display: flex; min-height: 0; }
+  .sidebar { width: 224px; flex: none; background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; overflow-y: auto; }
+  .side-group { padding: 12px 10px 4px; }
+  .side-label { font-size: 11px; color: var(--dim); letter-spacing: 1.2px; padding: 0 8px 6px; font-weight: 600; }
+  .side-item {
+    display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 8px;
+    border-radius: var(--radius); color: var(--muted); font-size: 13px; cursor: pointer;
+  }
+  .side-item:hover { background: var(--panel-2); color: var(--text); }
+  .side-item.active { background: rgba(77,163,255,.13); color: var(--primary); font-weight: 600; }
+  .side-item .cnt { margin-left: auto; font-size: 11px; color: var(--dim); }
+  .side-item.active .cnt { color: var(--primary); }
+  .stage { display: flex; gap: 8px; align-items: center; padding: 5px 8px; }
+  .stage .dot { width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center; font-size: 10px; font-weight: 700; }
+  .dot.done { background: rgba(53,208,186,.15); color: var(--accent); }
+  .dot.now { background: var(--busy); color: #fff; }
+  .dot.wait { background: var(--panel-2); color: var(--dim); border: 1px dashed var(--line); }
+  .stage .st-name { font-size: 12.5px; }
+  .stage .st-sub { font-size: 11px; color: var(--dim); }
+
+  .lib-head { padding: 14px 12px 10px; border-bottom: 1px solid var(--line-soft); }
+  .lib-name { font-weight: 800; font-size: 15px; }
+  .lib-meta { font-size: 11.5px; color: var(--dim); margin-top: 2px; }
+
+  /* ---------- 中栏 ---------- */
+  .content { flex: 1; display: flex; flex-direction: column; min-width: 0; background: var(--bg); }
+  .filterbar { flex: none; display: flex; align-items: center; gap: 6px; padding: 10px 14px 8px; }
+  .chip {
+    height: 26px; padding: 0 12px; border-radius: 13px; font-size: 12.5px; display: inline-flex; align-items: center; gap: 6px;
+    color: var(--muted); border: 1px solid transparent; cursor: pointer; background: transparent;
+  }
+  .chip:hover { color: var(--text); background: var(--panel-2); }
+  .chip.on { background: var(--panel-2); color: var(--text); border-color: var(--line); }
+  .chip .n { font-size: 11px; }
+  .chip.on .n { color: var(--primary); }
+  .chip.warn-n .n { color: var(--warn); }
+  .sort { margin-left: auto; color: var(--dim); font-size: 12px; }
+
+  .table { flex: 1; overflow: auto; border-top: 1px solid var(--line-soft); }
+  table { width: 100%; border-collapse: collapse; }
+  thead th {
+    position: sticky; top: 0; background: var(--bg); z-index: 2;
+    font-size: 11px; color: var(--dim); font-weight: 600; text-align: left;
+    padding: 6px 10px; border-bottom: 1px solid var(--line); letter-spacing: .5px;
+  }
+  tbody td { height: var(--row-h); padding: 0 10px; border-bottom: 1px solid var(--line-soft); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  tbody tr:hover { background: var(--panel-2); }
+  tbody tr.sel { background: rgba(77,163,255,.10); box-shadow: inset 2px 0 0 var(--primary); }
+  .t-check { width: 30px; }
+  .t-check input { accent-color: var(--primary); }
+  .t-no { width: 34px; color: var(--dim); }
+  .t-title { color: var(--text); font-weight: 500; max-width: 220px; }
+  .t-title .feat { color: var(--dim); font-weight: 400; }
+  .t-artist, .t-album { color: var(--muted); max-width: 150px; }
+  .t-album { max-width: 140px; }
+  .t-dur, .t-size { color: var(--muted); width: 60px; }
+  .t-src { width: 40px; color: var(--dim); font-size: 11px; }
+
+  .badge { display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 8px; border-radius: 10px; font-size: 11px; }
+  .badge .b-dot { width: 6px; height: 6px; border-radius: 50%; }
+  .b-match { background: rgba(53,208,186,.12); color: var(--accent); } .b-match .b-dot { background: var(--accent); }
+  .b-pending { background: rgba(255,180,84,.12); color: var(--warn); } .b-pending .b-dot { background: var(--warn); }
+  .b-none { background: rgba(154,165,181,.10); color: var(--muted); } .b-none .b-dot { background: var(--muted); }
+  .b-conflict { background: rgba(255,107,107,.12); color: var(--danger); } .b-conflict .b-dot { background: var(--danger); }
+  .b-busy { background: rgba(124,140,248,.14); color: var(--busy); } .b-busy .b-dot { background: var(--busy); }
+
+  .pager { flex: none; display: flex; align-items: center; gap: 10px; padding: 8px 14px; border-top: 1px solid var(--line-soft); color: var(--dim); font-size: 12px; }
+  .pager .pg-btn { width: 24px; height: 24px; border: 1px solid var(--line); border-radius: 4px; display: grid; place-items: center; color: var(--muted); background: transparent; }
+  .pager select { background: var(--panel-2); color: var(--muted); border: 1px solid var(--line); border-radius: 4px; font-size: 12px; padding: 2px 6px; }
+  .sel-info { margin-left: auto; color: var(--primary); }
+
+  /* ---------- 右栏 详情 ---------- */
+  .detail { width: 340px; flex: none; background: var(--panel); border-left: 1px solid var(--line); display: flex; flex-direction: column; overflow-y: auto; }
+  .detail-head { padding: 16px 16px 12px; border-bottom: 1px solid var(--line-soft); }
+  .detail-tabs { display: flex; gap: 2px; background: var(--panel-2); padding: 3px; border-radius: var(--radius); margin-bottom: 14px; }
+  .dt { flex: 1; text-align: center; font-size: 12px; padding: 5px 0; border-radius: 4px; color: var(--muted); cursor: pointer; }
+  .dt.on { background: var(--panel); color: var(--text); font-weight: 600; box-shadow: 0 1px 3px rgba(0,0,0,.3); }
+  .cover-row { display: flex; gap: 14px; }
+  .cover { width: 96px; height: 96px; border-radius: 8px; flex: none; position: relative; overflow: hidden;
+    background: conic-gradient(from 210deg at 60% 40%, #2E4A73, #1B2C46, #456A9E, #2E4A73); }
+  .cover::after { content: ""; position: absolute; inset: 0; background: linear-gradient(160deg, rgba(255,255,255,.16), transparent 55%); }
+  .cover.vinyl::before { content: ""; position: absolute; width: 130%; height: 130%; left: 45%; top: -15%; border-radius: 50%;
+    background: repeating-radial-gradient(circle at center, #0D1117 0 3px, #151B23 3px 4px); opacity: .5; }
+  .cover .cover-label { position: absolute; left: 8px; bottom: 8px; right: 8px; font-size: 11px; font-weight: 700; color: #DCE8FA; text-shadow: 0 1px 4px rgba(0,0,0,.5); }
+  .d-meta { min-width: 0; }
+  .d-title { font-size: 16px; font-weight: 700; line-height: 1.3; }
+  .d-sub { color: var(--muted); font-size: 13px; margin-top: 3px; }
+  .d-tags { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+  .d-tag { font-size: 11px; color: var(--dim); border: 1px solid var(--line); padding: 1px 7px; border-radius: 10px; }
+
+  .diff { padding: 12px 16px; border-bottom: 1px solid var(--line-soft); }
+  .diff-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+  .diff-title { font-size: 12px; font-weight: 700; color: var(--text); letter-spacing: .5px; }
+  .diff-actions { display: flex; gap: 6px; font-size: 11px; }
+  .diff-actions a { color: var(--primary); text-decoration: none; }
+  .diff-row { display: grid; grid-template-columns: 64px 1fr 1fr 20px; gap: 8px; align-items: center; padding: 4px 0; font-size: 12.5px; }
+  .diff-row .f { color: var(--dim); }
+  .diff-row .old { color: var(--muted); text-decoration: none; padding: 1px 6px; border-radius: 4px; }
+  .diff-row .new { background: rgba(53,208,186,.10); color: var(--accent); padding: 1px 6px; border-radius: 4px; font-weight: 600; }
+  .diff-row.conflict .new { background: rgba(255,180,84,.10); color: var(--warn); }
+  .diff-row .ok { color: var(--accent); }
+  .diff-foot { display: flex; gap: 8px; margin-top: 10px; }
+  .btn-sm { height: 28px; padding: 0 12px; border-radius: var(--radius); font-size: 12px; border: none; cursor: pointer; }
+  .btn-accept { background: var(--accent); color: #08251F; font-weight: 700; }
+  .btn-outline { background: transparent; color: var(--muted); border: 1px solid var(--line); }
+
+  .score { padding: 12px 16px; }
+  .score-title { font-size: 12px; font-weight: 700; margin-bottom: 8px; letter-spacing: .5px; }
+  .score-row { display: flex; align-items: center; gap: 8px; font-size: 12px; margin-bottom: 6px; }
+  .score-row .s-name { width: 52px; color: var(--muted); }
+  .score-row .bar { flex: 1; height: 6px; border-radius: 3px; background: var(--panel-2); overflow: hidden; display: flex; }
+  .score-row .seg { height: 100%; }
+  .score-row .s-val { width: 34px; text-align: right; color: var(--text); }
+  .cand { border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 10px; margin-top: 8px; font-size: 12px; }
+  .cand.on { border-color: var(--primary); background: rgba(77,163,255,.06); }
+  .cand .c-head { display: flex; justify-content: space-between; margin-bottom: 4px; }
+  .cand .c-name { font-weight: 600; }
+  .cand .c-src { color: var(--dim); font-size: 11px; }
+
+  /* ---------- 底部任务条 ---------- */
+  .taskbar {
+    height: 40px; flex: none; background: var(--panel); border-top: 1px solid var(--line);
+    display: flex; align-items: center; gap: 16px; padding: 0 14px; font-size: 12.5px;
+  }
+  .task { display: flex; align-items: center; gap: 8px; }
+  .task .t-ico { color: var(--busy); }
+  .task .t-name { color: var(--text); }
+  .task .t-prog { color: var(--muted); }
+  .tbar { width: 110px; height: 4px; border-radius: 2px; background: var(--panel-2); overflow: hidden; }
+  .tbar i { display: block; height: 100%; background: var(--busy); border-radius: 2px; }
+  .tbar.teal i { background: var(--accent); }
+  .taskbar .right { margin-left: auto; display: flex; align-items: center; gap: 10px; }
+  .eta { color: var(--dim); }
+  .task-link { color: var(--primary); text-decoration: none; font-weight: 600; }
+</style>
+</head>
+<body>
+  <!-- 顶栏 -->
+  <div class="topbar">
+    <div class="brand"><span class="logo">♪</span>音橱 <small>MUSIC SHELF</small></div>
+    <div class="search"><span class="icon">⌕</span><input placeholder="搜索曲目、艺术家、专辑…"><span class="kbd">Ctrl K</span></div>
+    <div class="top-actions">
+      <button class="btn btn-primary">▶ 匹配并补标签</button>
+      <button class="icon-btn" title="通知">◆<sup style="font-size:9px;color:var(--danger)">3</sup></button>
+      <button class="icon-btn">⚙</button>
+    </div>
+  </div>
+
+  <div class="main">
+    <!-- 左栏 -->
+    <aside class="sidebar">
+      <div class="lib-head">
+        <div class="lib-name">nas</div>
+        <div class="lib-meta num">70,735 首 · 切换 ▾</div>
+      </div>
+      <div class="side-group">
+        <div class="side-label">智能列表</div>
+        <div class="side-item active">全部曲目 <span class="cnt num">70,735</span></div>
+        <div class="side-item">待补标签 <span class="cnt num">64,553</span></div>
+        <div class="side-item">待复核 <span class="cnt num" style="color:var(--warn)">412</span></div>
+        <div class="side-item">未匹配 <span class="cnt num">1,204</span></div>
+        <div class="side-item">缺封面 <span class="cnt num">2,881</span></div>
+        <div class="side-item">重复 <span class="cnt num" style="color:var(--danger)">38</span></div>
+        <div class="side-item">已锁定 <span class="cnt num">96</span></div>
+        <div class="side-item">最近导入 <span class="cnt num">322</span></div>
+      </div>
+      <div class="side-group">
+        <div class="side-label">浏览</div>
+        <div class="side-item">艺术家 <span class="cnt num">1,842</span></div>
+        <div class="side-item">专辑 <span class="cnt num">5,280</span></div>
+        <div class="side-item">文件夹 <span class="cnt num">312</span></div>
+      </div>
+    </aside>
+
+    <!-- 中栏 -->
+    <section class="content">
+      <div class="filterbar">
+        <span class="chip on">全部 <span class="n num">70,735</span></span>
+        <span class="chip warn-n">待补标签 <span class="n num">64,553</span></span>
+        <span class="chip warn-n">待复核 <span class="n num">412</span></span>
+        <span class="chip">未匹配 <span class="n num">1,204</span></span>
+        <span class="chip">缺封面 <span class="n num">2,881</span></span>
+        <span class="chip">重复 <span class="n num" style="color:var(--danger)">38</span></span>
+        <span class="chip">已锁定 <span class="n num">96</span></span>
+        <span class="chip">最近导入</span>
+        <span class="sort">排序：导入时间 ▾</span>
+      </div>
+      <div class="table">
+        <table>
+          <thead><tr>
+            <th class="t-check"><input type="checkbox"></th><th class="t-no">#</th><th>标题</th><th>艺术家</th><th>专辑</th><th>时长</th><th>状态</th><th>来源</th><th>大小</th>
+          </tr></thead>
+          <tbody>
+            <tr class="sel"><td class="t-check"><input type="checkbox" checked></td><td class="t-no num">1</td><td class="t-title">晴天</td><td class="t-artist">周杰伦</td><td class="t-album">叶惠美</td><td class="t-dur num">4:29</td><td><span class="badge b-pending"><i class="b-dot"></i>待复核</span></td><td class="t-src num">MB</td><td class="t-size num">9.8M</td></tr>
+            <tr><td class="t-check"><input type="checkbox"></td><td class="t-no num">2</td><td class="t-title">以父之名</td><td class="t-artist">周杰伦</td><td class="t-album">叶惠美</td><td class="t-dur num">5:42</td><td><span class="badge b-match"><i class="b-dot"></i>已匹配</span></td><td class="t-src num">MB</td><td class="t-size num">12.4M</td></tr>
+            <tr><td class="t-check"><input type="checkbox"></td><td class="t-no num">3</td><td class="t-title">Bohemian Rhapsody <span class="feat">(Remastered 2011)</span></td><td class="t-artist">Queen</td><td class="t-album">A Night at the Opera</td><td class="t-dur num">5:55</td><td><span class="badge b-match"><i class="b-dot"></i>已匹配</span></td><td class="t-src num">QQ</td><td class="t-size num">14.1M</td></tr>
+            <tr><td class="t-check"><input type="checkbox"></td><td class="t-no num">4</td><td class="t-title">Hotel California <span class="feat">(Live)</span></td><td class="t-artist">Eagles</td><td class="t-album">Hell Freezes Over</td><td class="t-dur num">7:12</td><td><span class="badge b-conflict"><i class="b-dot"></i>冲突</span></td><td class="t-src num">MB</td><td class="t-size num">16.8M</td></tr>
+            <tr><td class="t-check"><input type="checkbox"></td><td class="t-no num">5</td><td class="t-title">海阔天空</td><td class="t-artist">Beyond</td><td class="t-album">乐与怒</td><td class="t-dur num">5:24</td><td><span class="badge b-match"><i class="b-dot"></i>已匹配</span></td><td class="t-src num">QQ</td><td class="t-size num">11.2M</td></tr>
+            <tr><td class="t-check"><input type="checkbox"></td><td class="t-no num">6</td><td class="t-title">Viva la Vida</td><td class="t-artist">Coldplay</td><td class="t-album">Viva la Vida</td><td class="t-dur num">4:01</td><td><span class="badge b-busy"><i class="b-dot"></i>匹配中</span></td><td class="t-src num">—</td><td class="t-size num">9.3M</td></tr>
+            <tr><td class="t-check"><input type="checkbox"></td><td class="t-no num">7</td><td class="t-title">光辉岁月</td><td class="t-artist">Beyond</td><td class="t-album">命运派对</td><td class="t-dur num">4:45</td><td><span class="badge b-none"><i class="b-dot"></i>未匹配</span></td><td class="t-src num">—</td><td class="t-size num">10.6M</td></tr>
+            <tr><td class="t-check"><input type="checkbox"></td><td class="t-no num">8</td><td class="t-title">Rolling in the Deep</td><td class="t-artist">Adele</td><td class="t-album">21</td><td class="t-dur num">3:48</td><td><span class="badge b-match"><i class="b-dot"></i>已匹配</span></td><td class="t-src num">MB</td><td class="t-size num">8.9M</td></tr>
+            <tr><td class="t-check"><input type="checkbox"></td><td class="t-no num">9</td><td class="t-title">成都</td><td class="t-artist">赵雷</td><td class="t-album">无法长大</td><td class="t-dur num">5:28</td><td><span class="badge b-pending"><i class="b-dot"></i>待复核</span></td><td class="t-src num">NE</td><td class="t-size num">12.7M</td></tr>
+            <tr><td class="t-check"><input type="checkbox"></td><td class="t-no num">10</td><td class="t-title">Creep</td><td class="t-artist">Radiohead</td><td class="t-album">Pablo Honey</td><td class="t-dur num">3:56</td><td><span class="badge b-match"><i class="b-dot"></i>已匹配</span></td><td class="t-src num">MB</td><td class="t-size num">9.1M</td></tr>
+            <tr><td class="t-check"><input type="checkbox"></td><td class="t-no num">11</td><td class="t-title">平凡之路</td><td class="t-artist">朴树</td><td class="t-album">猎户星座</td><td class="t-dur num">5:01</td><td><span class="badge b-match"><i class="b-dot"></i>已匹配</span></td><td class="t-src num">QQ</td><td class="t-size num">11.8M</td></tr>
+            <tr><td class="t-check"><input type="checkbox"></td><td class="t-no num">12</td><td class="t-title">Yesterday</td><td class="t-artist">The Beatles</td><td class="t-album">Help!</td><td class="t-dur num">2:05</td><td><span class="badge b-none"><i class="b-dot"></i>未匹配</span></td><td class="t-src num">—</td><td class="t-size num">4.8M</td></tr>
+            <tr><td class="t-check"><input type="checkbox"></td><td class="t-no num">13</td><td class="t-title">突然好想你</td><td class="t-artist">五月天</td><td class="t-album">后青春期的诗</td><td class="t-dur num">4:32</td><td><span class="badge b-pending"><i class="b-dot"></i>待复核</span></td><td class="t-src num">NE</td><td class="t-size num">10.4M</td></tr>
+            <tr><td class="t-check"><input type="checkbox"></td><td class="t-no num">14</td><td class="t-title">Fix You</td><td class="t-artist">Coldplay</td><td class="t-album">X&amp;Y</td><td class="t-dur num">4:55</td><td><span class="badge b-match"><i class="b-dot"></i>已匹配</span></td><td class="t-src num">MB</td><td class="t-size num">11.5M</td></tr>
+            <tr><td class="t-check"><input type="checkbox"></td><td class="t-no num">15</td><td class="t-title">童年的回忆</td><td class="t-artist">理查德·克莱德曼</td><td class="t-album">水边的阿狄丽娜</td><td class="t-dur num">3:15</td><td><span class="badge b-none"><i class="b-dot"></i>未匹配</span></td><td class="t-src num">—</td><td class="t-size num">7.6M</td></tr>
+            <tr><td class="t-check"><input type="checkbox"></td><td class="t-no num">16</td><td class="t-title">Billie Jean</td><td class="t-artist">Michael Jackson</td><td class="t-album">Thriller</td><td class="t-dur num">4:54</td><td><span class="badge b-match"><i class="b-dot"></i>已匹配</span></td><td class="t-src num">MB</td><td class="t-size num">11.9M</td></tr>
+            <tr><td class="t-check"><input type="checkbox"></td><td class="t-no num">17</td><td class="t-title">夜曲</td><td class="t-artist">周杰伦</td><td class="t-album">十一月的萧邦</td><td class="t-dur num">3:46</td><td><span class="badge b-match"><i class="b-dot"></i>已匹配</span></td><td class="t-src num">QQ</td><td class="t-size num">8.8M</td></tr>
+            <tr><td class="t-check"><input type="checkbox"></td><td class="t-no num">18</td><td class="t-title">Lemon Tree</td><td class="t-artist">Fools Garden</td><td class="t-album">Dish of the Day</td><td class="t-dur num">3:07</td><td><span class="badge b-busy"><i class="b-dot"></i>匹配中</span></td><td class="t-src num">—</td><td class="t-size num">7.2M</td></tr>
+<tr><td class="t-check"><input type="checkbox"></td><td class="t-no num">19</td><td class="t-title">那些年</td><td class="t-artist">胡夏</td><td class="t-album">那些年，我们一起追的女孩</td><td class="t-dur num">4:33</td><td><span class="badge b-pending"><i class="b-dot"></i>待复核</span></td><td class="t-src num">NE</td><td class="t-size num">10.9M</td></tr>
+<tr><td class="t-check"><input type="checkbox"></td><td class="t-no num">20</td><td class="t-title">Counting Stars</td><td class="t-artist">OneRepublic</td><td class="t-album">Native</td><td class="t-dur num">4:17</td><td><span class="badge b-match"><i class="b-dot"></i>已匹配</span></td><td class="t-src num">MB</td><td class="t-size num">10.2M</td></tr>
+<tr><td class="t-check"><input type="checkbox"></td><td class="t-no num">21</td><td class="t-title">缘份一道桥</td><td class="t-artist">王力宏 / 谭维维</td><td class="t-album">长城 (电影原声)</td><td class="t-dur num">4:52</td><td><span class="badge b-conflict"><i class="b-dot"></i>冲突</span></td><td class="t-src num">QQ</td><td class="t-size num">11.6M</td></tr>
+<tr><td class="t-check"><input type="checkbox"></td><td class="t-no num">22</td><td class="t-title">Shape of You</td><td class="t-artist">Ed Sheeran</td><td class="t-album">÷ (Divide)</td><td class="t-dur num">3:53</td><td><span class="badge b-match"><i class="b-dot"></i>已匹配</span></td><td class="t-src num">MB</td><td class="t-size num">9.4M</td></tr>
+<tr><td class="t-check"><input type="checkbox"></td><td class="t-no num">23</td><td class="t-title">南山南</td><td class="t-artist">马頔</td><td class="t-album">孤岛</td><td class="t-dur num">5:38</td><td><span class="badge b-none"><i class="b-dot"></i>未匹配</span></td><td class="t-src num">—</td><td class="t-size num">13.4M</td></tr>
+<tr><td class="t-check"><input type="checkbox"></td><td class="t-no num">24</td><td class="t-title">Dancing Queen</td><td class="t-artist">ABBA</td><td class="t-album">Arrival</td><td class="t-dur num">3:51</td><td><span class="badge b-match"><i class="b-dot"></i>已匹配</span></td><td class="t-src num">MB</td><td class="t-size num">9.2M</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="pager">
+        <span>共 <b class="num">70,735</b> 首</span>
+        <button class="pg-btn">‹</button><span>1 / 3,537</span><button class="pg-btn">›</button>
+        <select><option>200 / 页</option></select>
+        <span class="sel-info">已选 1 首 · 可批量操作</span>
+      </div>
+    </section>
+
+    <!-- 右栏 -->
+    <aside class="detail">
+      <div class="detail-head">
+        <div class="detail-tabs"><span class="dt on">标签</span><span class="dt">候选</span><span class="dt">历史</span><span class="dt">文件</span></div>
+        <div class="cover-row">
+          <div class="cover vinyl"><span class="cover-label">叶惠美</span></div>
+          <div class="d-meta">
+            <div class="d-title">晴天</div>
+            <div class="d-sub">周杰伦 · 叶惠美</div>
+            <div class="d-tags"><span class="d-tag">2003</span><span class="d-tag">Pop</span><span class="d-tag num">4:29</span><span class="d-tag">track 3/11</span></div>
+          </div>
+        </div>
+      </div>
+      <div class="diff">
+        <div class="diff-head"><span class="diff-title">匹配建议 · MusicBrainz</span><span class="diff-actions"><a href="#">仅填空</a><a href="#">全选</a></span></div>
+        <div class="diff-row"><span class="f">专辑</span><span class="old">叶惠美</span><span class="new">叶惠美</span><span class="ok">✓</span></div>
+        <div class="diff-row conflict"><span class="f">艺术家</span><span class="old">周杰伦</span><span class="new">Jay Chou</span><span class="ok">⚠</span></div>
+        <div class="diff-row"><span class="f">年份</span><span class="old">—</span><span class="new num">2003-07-31</span><span class="ok">✓</span></div>
+        <div class="diff-row"><span class="f">流派</span><span class="old">—</span><span class="new">Mandopop</span><span class="ok">✓</span></div>
+        <div class="diff-row"><span class="f">ISRC</span><span class="old">—</span><span class="new num">TWA493002902</span><span class="ok">✓</span></div>
+        <div class="diff-foot">
+          <button class="btn-sm btn-accept">接受 4 项变更</button>
+          <button class="btn-sm btn-outline">忽略</button>
+          <button class="btn-sm btn-outline">锁定现值</button>
+        </div>
+      </div>
+      <div class="score">
+        <div class="score-title">候选与打分构成</div>
+        <div class="cand on">
+          <div class="c-head"><span class="c-name">Jay Chou – 叶惠美</span><span class="c-src num">MB · 0.92</span></div>
+          <div class="score-row"><span class="s-name">标题</span><span class="bar"><i class="seg" style="width:96%;background:var(--accent)"></i></span><span class="s-val num">0.96</span></div>
+          <div class="score-row"><span class="s-name">艺术家</span><span class="bar"><i class="seg" style="width:78%;background:var(--primary)"></i></span><span class="s-val num">0.78</span></div>
+          <div class="score-row"><span class="s-name">时长</span><span class="bar"><i class="seg" style="width:94%;background:var(--accent)"></i></span><span class="s-val num">0.94</span></div>
+          <div class="score-row"><span class="s-name">专辑</span><span class="bar"><i class="seg" style="width:100%;background:var(--accent)"></i></span><span class="s-val num">1.00</span></div>
+        </div>
+        <div class="cand">
+          <div class="c-head"><span class="c-name">周杰伦 – 叶惠美 (2003)</span><span class="c-src num">QQ · 0.85</span></div>
+          <div class="score-row"><span class="s-name">标题</span><span class="bar"><i class="seg" style="width:92%;background:var(--primary)"></i></span><span class="s-val num">0.92</span></div>
+          <div class="score-row"><span class="s-name">艺术家</span><span class="bar"><i class="seg" style="width:100%;background:var(--accent)"></i></span><span class="s-val num">1.00</span></div>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- 任务条 -->
+  <div class="taskbar">
+    <div class="task"><span class="t-ico">▶</span><span class="t-name">匹配识别</span><span class="t-prog num">6,180 / 70,735 · 23/分</span><span class="tbar"><i style="width:8.7%"></i></span></div>
+    <div class="task"><span class="t-ico">◍</span><span class="t-name" style="color:var(--muted)">指纹</span><span class="t-prog num">273 / 70,727</span><span class="tbar teal"><i style="width:.4%"></i></span></div>
+    <div class="task"><span class="t-ico">▤</span><span class="t-name" style="color:var(--muted)">补标签</span><span class="t-prog num">29,106 / 70,735</span><span class="tbar teal"><i style="width:41%"></i></span></div>
+    <div class="right">
+      <span class="eta">预计剩余 3.2 小时</span>
+      <button class="btn-ghost btn" style="height:26px">暂停</button>
+      <a class="task-link" href="#">任务中心 →</a>
+    </div>
+  </div>
+</body>
+</html>

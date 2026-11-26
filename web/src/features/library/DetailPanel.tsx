@@ -15,6 +15,8 @@ export interface DetailTrack {
   duration_sec: number;
   rel_path: string;
   status: string;
+  genre?: string | null;
+  track_no?: number | null;
 }
 
 const fmtDur = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
@@ -191,19 +193,30 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
   return (
     <div className="drawer-inner">
       <div className="drawer-head">
-        <img
-          className="shell-cover"
-          alt=""
-          src={coverApi.url(trk.id)}
-          onError={(e) => {
-            (e.currentTarget as HTMLImageElement).style.visibility = "hidden";
-          }}
-        />
+        <span className="shell-cover-box">
+          <span className="shell-cover-ph" aria-hidden="true">
+            {(trk.title || "?").slice(0, 1).toUpperCase()}
+          </span>
+          <img
+            className="shell-cover-img"
+            alt=""
+            src={coverApi.url(trk.id)}
+            onError={(e) => {
+              (e.currentTarget as HTMLImageElement).style.display = "none";
+            }}
+          />
+        </span>
         <div style={{ minWidth: 0, flex: 1 }}>
           <div className="detail-title">{trk.title || t("(无标题)")}</div>
           <div className="detail-sub">
             {trk.artist || t("(无艺术家)")}
-            {trk.year ? ` · ${trk.year}` : ""} · {fmtDur(trk.duration_sec)}
+            {trk.album ? ` · ${trk.album}` : ""}
+          </div>
+          <div className="detail-tags">
+            {trk.year ? <span className="dt-tag num">{trk.year}</span> : null}
+            {trk.genre ? <span className="dt-tag">{trk.genre}</span> : null}
+            <span className="dt-tag num">{fmtDur(trk.duration_sec)}</span>
+            {trk.track_no ? <span className="dt-tag num">track {trk.track_no}</span> : null}
           </div>
         </div>
         {pending && (
@@ -269,19 +282,18 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
                     </span>
                   )}
                 </div>
-                <div>
-                  {realChanges.map((p) => (
-                    <div className="shell-kv" key={p.field}>
-                      <span className="k">{t(FIELD_LABEL[p.field] ?? p.field)}</span>
-                      <span className="v">
-                        <span style={{ color: "var(--muted)", textDecoration: "line-through" }}>
-                          {p.from || "—"}
-                        </span>
-                        {" → "}
-                        <b>{p.to}</b>
-                      </span>
-                    </div>
-                  ))}
+                <div className="diff-rows">
+                  {realChanges.map((p) => {
+                    const conflict = !!p.from && p.from !== p.to;
+                    return (
+                      <div className={`diff-row${conflict ? " conflict" : ""}`} key={p.field}>
+                        <span className="f">{t(FIELD_LABEL[p.field] ?? p.field)}</span>
+                        <span className="old">{p.from || "—"}</span>
+                        <span className="new">{p.to}</span>
+                        <span className="mark">{conflict ? "⚠" : "✓"}</span>
+                      </div>
+                    );
+                  })}
                 </div>
                 <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
                   <Btn variant="primary" onClick={() => void accept()} disabled={busy || readOnly}>
