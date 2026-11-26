@@ -46,7 +46,40 @@
 3. **性能预算测试**（`docs/08-quality.md` §14 十二项）——本轮未补自动化测试。
 4. **国内文本源能补多少**——`docs/06-automation.md` §19 记着「仍是未知数」，需要限流解除后重测。
 
-## 修完后的验收
-- `cargo test -p mt-server -p mt-db`：0 失败（基线 224 + 21）
+## 修完后的验收（2026-11-26 已完成，提交 4c511e6）
+
+- `cargo test -p mt-server -p mt-db`：**248 + 22 全绿**（基线 224 + 21 → 新增 25 项测试）
+- `cargo build`：**零警告**
 - 前端 `npm run build`（含导航守卫 + i18n 守卫）全绿
-- 新增回归测试：DB 无值时写文件**不得**清空文件标签；锁住的曲目在批量写入时被跳过；预演与执行结论一致
+- `shell-regression` 29/29
+- 新增回归测试（节选）：
+  - `write_file_keeps_tags_the_db_does_not_have` / `write_tags_to_file_keeps_fields_absent_in_db`
+    —— DB 无值时写文件**不得**清空文件标签
+  - `accept_proposal_is_atomic` —— 失败整笔回滚，不留「改了库没有版本」的孤儿值
+  - `write_file_skips_business_locked_track` / `write_file_field_lock_skips_only_that_field`
+    / `write_file_respects_track_level_nooverwrite_lock` —— 锁住的曲目在批量写入时被跳过
+  - `preview_and_apply_agree` —— 预演与执行结论一致
+  - `expired_lock_does_not_block_writes` / `expired_lock_is_purged_at_the_admission_gate`
+    / `expired_lock_can_be_reacquired` —— 过期锁不再挡写入、也不再占唯一键名额
+  - `dir_lock_covers_subdirectories` / `dir_lock_matches_by_path_segment` —— 目录锁管得住子目录
+  - `proposal_status_vocabulary_is_reachable` —— 状态词表里没有不可达的 `applied`
+  - `confidence_thresholds_are_monotonic_and_shared` —— 分级门槛单一来源
+
+## 评审里没修、仍然缺口的（诚实记录）
+
+1. **准确率数字仍然不可信**：Golden Set 15 张 vs 要求的 300 张，Wilson 下界约 0.85，
+   撑不起 ≥99% 的断言。需要人工标注才能补，机器做不了。
+2. **CI 门禁 / 漂移监控 / 影子模式**（`docs/09-accuracy.md`）未实现。
+3. **性能预算测试**（`docs/08-quality.md` §14 十二项）本轮未补自动化测试；
+   本轮只修掉了两处明显回退（同步写文件阻塞全局 DB 锁、补封面全表读进内存）。
+4. **存量 dir 锁的语义差**：旧代码把目录锁的 target_key 存成父目录，
+   新语义是存该目录本身；旧行用户原意已不可恢复，只能记为已知偏差
+   （前缀命中下会比原意图更宽）。
+5. **文件名推断出的 extras 会被写进音频文件**（`InferredFrom=filename`）：
+   用户采纳过就写进去是合理的，但值得单开一条规格说明。
+6. **M19 扩展列（label/isrc…）永远写不进文件**：`mt_core::diff` 不覆盖它们，
+   库里能存、文件里没有。本轮只保证不被清空。
+7. **两处既有偶发失败**（与本次改动无关，基线 HEAD 上可复现）：
+   - `qqsource::rate_guard` 三个用例共用全局状态且都调 `reset_all()`，并行跑互相清零；
+   - `automation::tests::bad_precision_suspends_and_good_precision_recovers` 受
+     进程级全局 `config::CACHE` 污染 + Windows bind mount 的 SQLite I/O 抖动影响。
