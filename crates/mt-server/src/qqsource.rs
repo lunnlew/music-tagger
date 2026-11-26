@@ -318,14 +318,23 @@ pub fn maybe_with<F>(conn: &Connection, track_id: i64, label: &'static str, sear
 where
     F: FnOnce(&str, u32) -> Result<Vec<Cand>, String>,
 {
-    let (title, artist, album, year, duration): CandidateTuple = conn
+    let (title, artist, album, year, duration, rel_path) = conn
         .query_row(
-            "SELECT g.title, g.artist, g.album, g.year, CAST(t.duration_sec AS INTEGER)
+            "SELECT g.title, g.artist, g.album, g.year, CAST(t.duration_sec AS INTEGER), t.rel_path
              FROM track t LEFT JOIN tag g ON g.track_id = t.id WHERE t.id = ?1",
             params![track_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            |r| {
+                Ok((
+                    r.get::<_, Option<String>>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, Option<i32>>(3)?,
+                    r.get::<_, Option<u32>>(4)?,
+                    r.get::<_, String>(5)?,
+                ))
+            },
         )
-        .unwrap_or((None, None, None, None, None));
+        .unwrap_or((None, None, None, None, None, String::new()));
 
     let Some(title) = title.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
         tracing::info!(target: "mt_server::fallback", track_id, source = label,
@@ -382,6 +391,25 @@ where
         query = %query, hit = %hit.title, artist = ?hit.artists.first(), score = score,
         "fallback: 命中");
 
+    // 候选歌手与**已知歌手**矛盾时整条不采用。
+    //
+    // 实测错配：周杰伦《乌克丽丽》命中 QQ 上的翻唱《阿头-乌克丽丽》（艺术家「小心绪」），
+    // 标题完全相同 → 仅看标题相似度会以 1.0 分当作正确匹配。
+    // 只要曲目自己已经有歌手（来自标签或文件名/目录推断），就要求候选歌手与之
+    // 在「简繁归一后」相符；不符则判无命中，交给人看。
+    if let Some(known) = artist.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        && let Some(cand_artist) = hit.artists.first()
+        && !same_artist(known, cand_artist)
+    {
+        tracing::info!(target: "mt_server::fallback", track_id, source = label,
+            known, cand = %cand_artist, hit = %hit.title,
+            "fallback: 候选歌手与已知歌手不符，不采用");
+        return Fallback::NoHit;
+    }
+    // 现场 / 合辑 / 演唱会这类文件：检索源给的是「这首歌的录音室专辑」，
+    // 不是这个文件所属的专辑。写进去会破坏专辑分组（实测 36/36 条专辑建议全错）。
+    let skip_album = looks_live_or_compilation(&rel_path, title);
+
     let mut props = Vec::new();
     let mut push = |field: &str, from: Option<&str>, to: &str| {
         let to = to.trim();
@@ -403,7 +431,13 @@ where
         hit.artists.first().map(String::as_str).unwrap_or(""),
     );
     if let Some(a) = hit.album.as_deref() {
-        push("album", album.as_deref(), a);
+        if skip_album {
+            tracing::info!(target: "mt_server::fallback", track_id, source = label,
+                hit_album = %a, rel = %rel_path,
+                "fallback: 现场/合辑文件，不使用检索源的录音室专辑");
+        } else {
+            push("album", album.as_deref(), a);
+        }
     }
     if let Some(y) = hit.year {
         push(
@@ -435,6 +469,31 @@ fn label_name(label: &str) -> &str {
 }
 
 /// 只是繁体/简体写法不同（归一化后完全一致），不是真正的信息修正。
+/// 两个歌手名是否「同一个人」：简繁/大小写/标点归一后相等，或一方包含另一方。
+///
+/// 用于「候选歌手与已知歌手矛盾 → 整条不采用」。空串一律放行（无法判断时不做限制）。
+pub(crate) fn same_artist(a: &str, b: &str) -> bool {
+    let na = mt_core::search::normalized(a.trim());
+    let nb = mt_core::search::normalized(b.trim());
+    if na.is_empty() || nb.is_empty() {
+        return true;
+    }
+    na == nb || na.contains(&nb) || nb.contains(&na)
+}
+
+/// 这份文件是不是「现场 / 合辑 / 演唱会」这类。
+///
+/// 这类文件的专辑是**这台演出/这张合辑**，而检索源给的是「这首歌的录音室专辑」。
+/// 实测：434 首的库里 36 条专辑建议 36 条全错（《我很忙》《十二新作》写进了
+/// 魔天伦演唱会目录）——写进去会把专辑分组搞乱。
+pub(crate) fn looks_live_or_compilation(rel_path: &str, title: &str) -> bool {
+    const MARKERS: &[&str] = &[
+        "live", "concert", "演唱会", "现场", "合辑", "精选", "巡回", "纪念",
+    ];
+    let hay = format!("{rel_path} {title}").to_lowercase();
+    MARKERS.iter().any(|m| hay.contains(m))
+}
+
 fn is_script_only(from: Option<&str>, to: &str) -> bool {
     match from {
         Some(f) => {
@@ -562,5 +621,34 @@ mod tests {
         assert_eq!(strip_brackets("稻香 (Live)"), "稻香");
         assert_eq!(strip_brackets("光辉岁月【现场版】"), "光辉岁月");
         assert_eq!(strip_brackets("普通标题"), "普通标题");
+    }
+
+    #[test]
+    fn same_artist_tolerates_script_and_suffix() {
+        assert!(same_artist("周杰伦", "周杰伦"));
+        assert!(same_artist("周杰伦", "周杰倫"), "简繁差异是同一个人");
+        assert!(same_artist("周杰伦", "周杰伦 (Jay Chou)"), "带英文后缀仍是同一人");
+        assert!(same_artist("BEYOND", "Beyond"));
+        assert!(same_artist("", "某某"), "空串无法判断时不拦");
+    }
+
+    #[test]
+    fn same_artist_rejects_different_artist() {
+        // 实测错配：周杰伦《乌克丽丽》命中翻唱《阿头-乌克丽丽》（艺术家「小心绪」）
+        assert!(!same_artist("周杰伦", "小心绪"));
+        assert!(!same_artist("周杰伦", "G.E.M."));
+        assert!(!same_artist("周杰伦", "Swingamajig"));
+    }
+
+    #[test]
+    fn live_or_compilation_is_detected_from_path_and_title() {
+        assert!(looks_live_or_compilation(
+            r"2016.05.10 - 魔天伦世界巡回演唱会 2CD\CD1\05. 青花瓷(Live).wma",
+            "青花瓷"));
+        assert!(looks_live_or_compilation(r"合辑\某某.wma", "某某"));
+        assert!(looks_live_or_compilation(r"album\01. x.flac", "x (Live)"));
+        assert!(!looks_live_or_compilation(
+            r"叶惠美\01. 以父之名.flac", "以父之名"),
+            "正常录音室专辑不该被拦");
     }
 }
