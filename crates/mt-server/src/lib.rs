@@ -913,6 +913,9 @@ pub async fn run_server_with_hooks(
                          WHERE (g.track_id IS NULL
                                 OR coalesce(g.extras_json,'') LIKE '%InferredFrom%')
                            AND coalesce(g.extras_json,'') NOT LIKE '%UnreadableFormat%'
+                           -- 已经确认「文件没有内嵌标签」的不要再反复读：
+                           -- 这类曲目保留文件名推断值，没有新东西可读，读过一次就够。
+                           AND coalesce(g.extras_json,'') NOT LIKE '%NoEmbeddedTags%'
                          ORDER BY t.id LIMIT 512",
                     ) else {
                         continue;
@@ -1042,17 +1045,22 @@ pub async fn run_server_with_hooks(
                                         params![id, r.duration_sec],
                                     );
                                 }
-                                // 文件读成功、但文件里**本来就没有标签**（网易云 wma 这类：
-                                // ASF 的 Content Description 长度全为 0）。这种曲目绝对不能
-                                // 用空标签 upsert —— 那会把文件名推断出来的标题/专辑清掉；
-                                // 也不该留「不可读」标记（它是可读的，只是没有标签）。
+                                // 文件读成功、但文件里**本来就没有内嵌标签**（网易云 wma 这类：
+                                // ASF 的 Content Description 长度全为 0）。
+                                // 处理方式：保留文件名推断出来的标题/专辑，另记一个**准确**的
+                                // 标记 NoEmbeddedTags（不是「不可读」——文件是好的，只是没标签），
+                                // 并清掉历史上误标的 UnreadableFormat。
+                                // 必须落库：否则这些曲目永远满足批次条件，worker 会反复重读
+                                // 同一批（实测卡在第 96 首不动）。
                                 if r.tags == mt_core::TagSet::default() {
-                                    let _ = conn.execute(
-                                        "UPDATE tag SET extras_json = json_remove(extras_json, '$.UnreadableFormat') \
-                                         WHERE track_id = ?1 \
-                                           AND coalesce(extras_json,'') LIKE '%UnreadableFormat%'",
-                                        params![id],
+                                    let mut t = crate::scanim::inferred_tags(&rel);
+                                    t.extras.remove("UnreadableFormat");
+                                    t.extras.insert(
+                                        "NoEmbeddedTags".to_string(),
+                                        "文件没有内嵌标签（标签来自文件名）".to_string(),
                                     );
+                                    let _ = crate::scanim::upsert_tag(&conn, id, &t);
+                                    written += 1;
                                     continue;
                                 }
                                 let needs_version =
