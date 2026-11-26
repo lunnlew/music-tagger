@@ -108,22 +108,8 @@ button { font: inherit; color: inherit; }
 
 .spacer { flex: 1; }
 
-.btn {
-  color: var(--text);
-  height: 32px;
-  padding: 0 12px;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  border-radius: var(--r-sm);
-  border: 1px solid transparent;
-  background: transparent;
-  font-size: var(--t-sm);
-  font-weight: 500;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease);
-}
+/* .btn 的基础样式统一由 styles/components.css 定义（控件基准层），
+   这里只留变体，避免同一控件在三个文件里各有一份定义、互相覆盖。 */
 .btn svg { width: 15px; height: 15px; }
 .btn-ghost {
   color: var(--text);

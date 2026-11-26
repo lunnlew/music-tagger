@@ -159,7 +159,7 @@ export function SettingsAutomationPage() {
           <div className="ctl">
             <button
               className={"switch" + (on("circuit.enabled", true) ? " on" : "")}
-              style={{ border: 0, background: "none" }}
+             
               aria-label={t("自动熔断", lang)}
               onClick={() => void setCfg("circuit.enabled", on("circuit.enabled", true) ? "0" : "1")}
             />
@@ -171,7 +171,7 @@ export function SettingsAutomationPage() {
           <div className="ctl">
             <button
               className={"switch" + (on("circuit.manual_required", true) ? " on" : "")}
-              style={{ border: 0, background: "none" }}
+             
               aria-label={t("恢复需手动确认", lang)}
               onClick={() =>
                 void setCfg(
@@ -278,7 +278,7 @@ export function SettingsAutomationPage() {
           <div className="ctl">
             <button
               className={"switch" + (on("watch.enabled", false) ? " on" : "")}
-              style={{ border: 0, background: "none" }}
+             
               aria-label={t("监听目录", lang)}
               onClick={() => void setCfg("watch.enabled", on("watch.enabled", false) ? "0" : "1")}
             />
@@ -322,7 +322,7 @@ export function SettingsAutomationPage() {
           <div className="ctl">
             <button
               className={"switch" + (autoScan ? " on" : "")}
-              style={{ border: 0, background: "none" }}
+             
               aria-label={t("启用自动扫描")}
               onClick={() => {
                 const v = !autoScan;

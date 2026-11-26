@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="dsh-design" content="desktop windows">
+<title>组件 · 音橱 Music Shelf</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="components.css">
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{
+  font-family:var(--font);font-size:var(--f-sm);color:var(--text);
+  min-height:100vh;padding:28px 32px 56px;
+  background-color:var(--bg);
+  background-image:radial-gradient(circle at 18% 10%,var(--glow-1) 0,transparent 44%),radial-gradient(circle at 86% 76%,var(--glow-2) 0,transparent 48%);
+  background-attachment:fixed;-webkit-font-smoothing:antialiased;
+}
+.num{font-variant-numeric:tabular-nums;font-family:var(--font-num)}
+svg{display:block}
+
+.head{margin-bottom:28px;max-width:760px}
+.head h1{font-size:26px;font-weight:700;letter-spacing:-.01em}
+.head p{margin-top:8px;color:var(--muted);line-height:1.75;font-size:13px}
+.head code{font-family:var(--font-num);font-size:12px;background:rgba(16,21,28,.06);padding:1px 5px;border-radius:4px}
+
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;max-width:1180px}
+.grp{background:var(--surface-solid);border:1px solid var(--line);border-radius:var(--r-lg);box-shadow:var(--shadow-sm);overflow:hidden}
+.grp-h{padding:13px 16px 11px;border-bottom:1px solid var(--line);background:var(--surface-2)}
+.grp-h .t{font-size:14px;font-weight:600}
+.grp-h .c{font-size:11px;color:var(--muted);margin-top:2px;font-family:var(--font-num)}
+.grp-b{padding:16px}
+.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.row+.row{margin-top:14px}
+.row .cap{font-size:11px;color:var(--muted);width:100%;margin-bottom:-4px}
+.lbl{font-size:11px;color:var(--muted);width:64px;flex:none}
+.divider{height:1px;background:var(--line);margin:14px 0}
+.stack{display:flex;flex-direction:column;gap:10px}
+.stack .w-lbl{font-size:11px;color:var(--muted)}
+.chk{display:flex;align-items:center;gap:8px;font-size:13px}
+.w-switch{display:flex;align-items:center;gap:10px}
+.tbl{width:100%;border-collapse:collapse;font-size:13px}
+.tbl th{text-align:left;font-size:11px;font-weight:600;color:var(--muted);padding:7px 10px;border-bottom:1px solid var(--line);background:var(--surface-2)}
+.tbl td{padding:8px 10px;border-bottom:1px solid var(--line)}
+.tbl tr:last-child td{border-bottom:none}
+.cov{font-size:11px;color:var(--muted)}
+.empty{border:1px dashed var(--line-strong);border-radius:var(--r-md);padding:22px;text-align:center;background:var(--surface-2)}
+.empty .t{font-size:14px;font-weight:600}
+.empty .d{font-size:12px;color:var(--muted);margin-top:4px}
+.steps{display:flex;align-items:center;gap:0;font-size:12px}
+.steps .st{display:flex;align-items:center;gap:7px;color:var(--muted)}
+.steps .st .n{width:20px;height:20px;border-radius:50%;border:1.5px solid var(--line-strong);display:grid;place-items:center;font-size:11px;font-family:var(--font-num);background:var(--surface-solid)}
+.steps .st.on{color:var(--text);font-weight:600}
+.steps .st.on .n{background:var(--primary);border-color:var(--primary);color:#fff}
+.steps .st.done .n{background:var(--success-soft);border-color:var(--success);color:var(--success-ink)}
+.steps .ln{width:26px;height:1.5px;background:var(--line);margin:0 8px}
+.kbd-demo{font-family:var(--font-num);font-size:11px;color:var(--muted);border:1px solid var(--line);border-radius:5px;padding:1px 5px;background:var(--surface-solid)}
+</style>
+</head>
+<body>
+
+<div class="head">
+  <h1>组件样张 · 音橱 Music Shelf</h1>
+  <p>这一页是控件的设计基准。类名与实现里的类名一一对应（<code>.btn</code>、<code>.dlg-input</code>、<code>.seg</code>、<code>.switch</code>、<code>.pill</code>…），落地时直接照抄这份 CSS，不另起命名。</p>
+</div>
+
+<div class="grid">
+
+  <!-- 按钮 -->
+  <section class="grp">
+    <div class="grp-h"><div class="t">按钮</div><div class="c">.btn / .btn-primary / .btn-ghost / .btn-subtle / .btn-danger / .icon-btn</div></div>
+    <div class="grp-b">
+      <div class="row">
+        <span class="cap">主操作（一个页面只留一个）</span>
+        <button class="btn btn-primary"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="m12 3 1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9Z"/></svg>查标签</button>
+        <button class="btn btn-ghost">扫描全部</button>
+        <button class="btn btn-subtle">取消</button>
+        <button class="btn btn-danger">删除这批</button>
+      </div>
+      <div class="row">
+        <span class="cap">禁用与加载</span>
+        <button class="btn btn-primary" disabled>查标签</button>
+        <button class="btn btn-ghost" disabled>扫描全部</button>
+        <button class="btn btn-ghost">扫描中…</button>
+      </div>
+      <div class="row">
+        <span class="cap">图标按钮 · 迷你按钮</span>
+        <button class="icon-btn" aria-label="通知"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg></button>
+        <button class="icon-btn" aria-label="设置"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9 2 2 0 1 1-2.8 2.8 1.7 1.7 0 0 0-2.9 1.2V21a2 2 0 1 1-4 0v-.1A1.7 1.7 0 0 0 7 19.4a1.7 1.7 0 0 0-1.9.3 2 2 0 1 1-2.8-2.8A1.7 1.7 0 0 0 3 15a1.7 1.7 0 0 0-1.5-1H1a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 2.6 7a1.7 1.7 0 0 0-.3-1.9 2 2 0 1 1 2.8-2.8A1.7 1.7 0 0 0 7 3a1.7 1.7 0 0 0 1-1.5V1a2 2 0 1 1 4 0v.1A1.7 1.7 0 0 0 13 2.6a1.7 1.7 0 0 0 1.9-.3 2 2 0 1 1 2.8 2.8A1.7 1.7 0 0 0 19 7a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg><span class="bdg">3</span></button>
+        <button class="mini">跳过</button>
+        <button class="mini ok">接受 4 项</button>
+        <button class="mini" disabled>无改动</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 输入 -->
+  <section class="grp">
+    <div class="grp-h"><div class="t">输入框</div><div class="c">input[type=text|search|number] / textarea / .search-box</div></div>
+    <div class="grp-b">
+      <div class="stack">
+        <div class="row"><span class="lbl">文本</span><input type="text" placeholder="曲目标题" style="width:220px"></div>
+        <div class="row"><span class="lbl">数字</span><input type="number" value="200" style="width:120px"></div>
+        <div class="row"><span class="lbl">禁用</span><input type="text" value="只读挂载" disabled style="width:220px"></div>
+        <div class="row"><span class="lbl">搜索</span>
+          <div class="search-box" style="width:260px">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <input placeholder="搜索曲目、艺术家、专辑">
+            <span class="kbd">Ctrl K</span>
+          </div>
+        </div>
+        <div class="row" style="align-items:flex-start"><span class="lbl">文本域</span>
+          <textarea placeholder="把 CSV 内容粘贴到这里" style="width:280px;min-height:64px"></textarea>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 选择 -->
+  <section class="grp">
+    <div class="grp-h"><div class="t">下拉 · 分段 · 勾选 · 单选</div><div class="c">select / .seg / input[type=checkbox|radio]</div></div>
+    <div class="grp-b">
+      <div class="stack">
+        <div class="row"><span class="lbl">下拉</span>
+          <select style="width:180px">
+            <option>仅补空（推荐）</option>
+            <option>跳过已存在</option>
+            <option>覆盖已有值</option>
+          </select>
+        </div>
+        <div class="row"><span class="lbl">分段</span>
+          <div class="seg"><button class="on">浅色</button><button>深色</button><button>跟随系统</button></div>
+        </div>
+        <div class="row"><span class="lbl">分段小</span>
+          <div class="seg"><span>7 天</span><span class="on">30 天</span><span>永久</span></div>
+        </div>
+        <div class="row">
+          <span class="lbl">勾选</span>
+          <label class="chk"><input type="checkbox" checked>已选中</label>
+          <label class="chk"><input type="checkbox">未选中</label>
+          <label class="chk"><input type="checkbox" disabled>禁用</label>
+        </div>
+        <div class="row">
+          <span class="lbl">单选</span>
+          <label class="chk"><input type="radio" name="d" checked>MusicBrainz</label>
+          <label class="chk"><input type="radio" name="d">AcoustID</label>
+          <label class="chk"><input type="radio" name="d" disabled>禁用</label>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 开关与滑块 -->
+  <section class="grp">
+    <div class="grp-h"><div class="t">开关 · 滑块</div><div class="c">.switch / input[type=range]</div></div>
+    <div class="grp-b">
+      <div class="stack">
+        <div class="row">
+          <span class="lbl">开关</span>
+          <span class="w-switch"><button class="switch on" aria-label="开机自启"></button><span class="cov">开机自启</span></span>
+          <span class="w-switch"><button class="switch" aria-label="最小化到托盘"></button><span class="cov">最小化到托盘</span></span>
+          <span class="w-switch"><button class="switch" disabled aria-label="禁用"></button><span class="cov">禁用</span></span>
+        </div>
+        <div class="divider"></div>
+        <div class="row" style="align-items:flex-start">
+          <span class="lbl">滑块</span>
+          <div style="flex:1;min-width:220px;max-width:320px">
+            <div class="range-row">
+              <input type="range" min="0" max="100" value="70" style="--fill:70%">
+              <span class="rv-val num">70%</span>
+            </div>
+            <div class="range-scale"><span>0</span><span>50</span><span>100</span></div>
+          </div>
+        </div>
+        <div class="row" style="align-items:flex-start">
+          <span class="lbl">滑块 0</span>
+          <div style="flex:1;min-width:220px;max-width:320px">
+            <div class="range-row">
+              <input type="range" min="0" max="100" value="0" style="--fill:0%">
+              <span class="rv-val num">0%</span>
+            </div>
+          </div>
+        </div>
+        <div class="row" style="align-items:flex-start">
+          <span class="lbl">禁用</span>
+          <div style="flex:1;min-width:220px;max-width:320px">
+            <div class="range-row">
+              <input type="range" min="0" max="100" value="40" disabled style="--fill:40%">
+              <span class="rv-val num">40%</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 标签 -->
+  <section class="grp">
+    <div class="grp-h"><div class="t">状态标签 · 进度条</div><div class="c">.pill / .dot-state / .pbar</div></div>
+    <div class="grp-b">
+      <div class="stack">
+        <div class="row">
+          <span class="pill pill-ok"><i></i>已匹配</span>
+          <span class="pill pill-done"><i></i>待复核</span>
+          <span class="pill pill-none"><i></i>未匹配</span>
+          <span class="pill pill-busy"><i></i>处理中</span>
+        </div>
+        <div class="row">
+          <span class="dot-state ok"></span><span class="cov">已匹配</span>
+          <span class="dot-state wait"></span><span class="cov">待复核</span>
+          <span class="dot-state conflict"></span><span class="cov">多源冲突</span>
+          <span class="dot-state none"></span><span class="cov">未匹配</span>
+        </div>
+        <div class="row">
+          <span class="pbar"><i style="width:62%"></i></span><span class="cov num">62% 已补标签</span>
+        </div>
+        <div class="row">
+          <span class="pbar teal lg"><i style="width:41%"></i></span><span class="cov num">41% 已处理</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 表格行 -->
+  <section class="grp">
+    <div class="grp-h"><div class="t">表格行</div><div class="c">.trow 的一行（含状态点与标签）</div></div>
+    <div class="grp-b" style="padding:0">
+      <table class="tbl">
+        <thead><tr><th style="width:34px"></th><th>标题</th><th>艺术家</th><th>专辑</th><th style="width:74px">时长</th><th style="width:78px">状态</th></tr></thead>
+        <tbody>
+          <tr><td><input type="checkbox" checked></td><td>晴天</td><td>周杰伦</td><td>叶惠美</td><td class="num">4:29</td><td><span class="pill pill-done"><i></i>待复核</span></td></tr>
+          <tr><td><input type="checkbox"></td><td>Bohemian Rhapsody</td><td>Queen</td><td>A Night at the Opera</td><td class="num">5:55</td><td><span class="pill pill-ok"><i></i>已匹配</span></td></tr>
+          <tr><td><input type="checkbox"></td><td>Hotel California (Live)</td><td>Eagles</td><td>Hell Freezes Over</td><td class="num">7:12</td><td><span class="pill pill-none"><i></i>冲突</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 视图切换 -->
+  <section class="grp">
+    <div class="grp-h"><div class="t">视图切换 · 步骤条</div><div class="c">.vtab / .steps</div></div>
+    <div class="grp-b">
+      <div class="stack">
+        <div class="row">
+          <span class="vtab on">全部<span class="n">70,735</span></span>
+          <span class="vtab">待补标签<span class="n">64,553</span></span>
+          <span class="vtab">待复核<span class="n">412</span></span>
+          <span class="vtab">未匹配<span class="n">1,204</span></span>
+        </div>
+        <div class="divider"></div>
+        <div class="row">
+          <div class="steps">
+            <span class="st on"><span class="n">1</span>选文件</span>
+            <span class="ln"></span>
+            <span class="st"><span class="n">2</span>冲突策略</span>
+            <span class="ln"></span>
+            <span class="st"><span class="n">3</span>列映射</span>
+            <span class="ln"></span>
+            <span class="st"><span class="n">4</span>预览写入</span>
+          </div>
+        </div>
+        <div class="row">
+          <div class="steps">
+            <span class="st done"><span class="n">✓</span>扫描曲库</span>
+            <span class="ln"></span>
+            <span class="st done"><span class="n">✓</span>补标签</span>
+            <span class="ln"></span>
+            <span class="st on"><span class="n">3</span>人工复核</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 空态与提示 -->
+  <section class="grp">
+    <div class="grp-h"><div class="t">空态 · 提示条</div><div class="c">.shell-empty / .warnbar</div></div>
+    <div class="grp-b">
+      <div class="stack">
+        <div class="empty">
+          <div class="t">复核队列为空</div>
+          <div class="d">没有待确认的建议。匹配出新的建议后，它们会出现在这里。</div>
+        </div>
+        <div class="warnbar">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 9v4M12 17h.01M10.3 3.9 2.4 17.5A2 2 0 0 0 4.1 20.5h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/></svg>
+          <span>接受后只写入数据库，不改动音频文件。要写到文件请到下一步。</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+</div>
+</body>
+</html>

@@ -943,6 +943,7 @@ Object.assign(EN, {
   "最近任务": "Recent jobs",
   "待补标签": "Missing tags",
   "已补标签": "Tags filled",
+  "最小化到托盘": "Minimize to tray",
   "项": "items",
   "按艺术家浏览": "Browse by artist",
   "按专辑浏览": "Browse by album",

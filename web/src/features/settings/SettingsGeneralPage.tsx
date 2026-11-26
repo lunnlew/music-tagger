@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { SettingsShell } from "../../components/SettingsShell";
+import { Switch } from "../../components/ui";
 import { t } from "../../i18n";
 import { useTransientMessage } from "../../components/useTransientMessage";
 import { getLang, setLang, type Lang } from "../../i18n";
@@ -192,19 +193,19 @@ export function SettingsGeneralPage() {
         <div className="row">
           <span className="label">{t("开机自启", lang)}<small>{t("桌面端生效", lang)}</small></span>
           <div className="ctl">
-            <button className={`switch${autostart ? " on" : ""}`} aria-label={t("开机自启")} onClick={() => toggle("mt.autostart", !autostart, setAutostart)} />
+            <Switch on={autostart} label={t("开机自启")} onChange={(v) => toggle("mt.autostart", v, setAutostart)} />
           </div>
         </div>
         <div className="row">
           <span className="label">{t("关闭窗口时最小化到托盘", lang)}<small>{t("桌面端生效")}</small></span>
           <div className="ctl">
-            <button className={`switch${tray ? " on" : ""}`} aria-label="最小化到托盘" onClick={() => toggle("mt.tray", !tray, setTray)} />
+            <Switch on={tray} label={t("最小化到托盘")} onChange={(v) => toggle("mt.tray", v, setTray)} />
           </div>
         </div>
         <div className="row">
           <span className="label">{t("单实例", lang)}<small>{t("桌面端生效")}</small></span>
           <div className="ctl">
-            <button className={`switch${single ? " on" : ""}`} aria-label={t("单实例")} onClick={() => toggle("mt.single", !single, setSingle)} />
+            <Switch on={single} label={t("单实例")} onChange={(v) => toggle("mt.single", v, setSingle)} />
           </div>
           <span className="val">{t("第二次启动会唤醒已有窗口")}</span>
         </div>

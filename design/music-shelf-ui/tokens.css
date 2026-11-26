@@ -1,6 +1,6 @@
 /* 音橱 · 设计变量（浅红玻璃质感 · 昼夜双主题）
- * 取自 882374e 版本：冰蓝底 #EAF0F6 + 砖红主色 #CC4520 + 桃红光斑 + 毛玻璃浮层。
- * 所有颜色都是语义变量；组件里只用 var(--…)。
+ * 与 design/music-shelf-ui/tokens.css 同步；取自 882374e 风格。
+ * 所有组件样式只用 var(--…)，不写死色值。
  */
 :root {
   /* ---- 表面与文字 ---- */
@@ -15,6 +15,8 @@
   --text: #10151C;
   --muted: #4F5B69;
   --placeholder: #6B7A89;
+  --text-quiet: #6B7A89;
+  --text-quiet-2: #4F5B69;
   --line: #D5DEE8;
   --line-strong: #C2CEDC;
 
@@ -32,7 +34,9 @@
   --warning-ink: #7A4700;
   --warning-soft: rgba(154, 91, 0, 0.12);
   --danger: #B3261E;
+  --danger-ink: #FFFFFF;
   --danger-soft: rgba(179, 38, 30, 0.10);
+  --busy: #2B6CB0;
   --none-ink: #5C6B7A;
   --none-bg: rgba(92, 107, 122, 0.10);
 
@@ -41,6 +45,12 @@
   --tint-success: rgba(31, 122, 77, 0.10);
   --tint-warning: rgba(154, 91, 0, 0.12);
   --tint-danger: rgba(179, 38, 30, 0.10);
+
+  /* ---- 文字专用色 ---- */
+  --text-link: #FFFFFF;
+  --text-arrow: #7A8593;
+  --text-on-primary: #FFFFFF;
+  --text-emphasis: #7A4700;
 
   /* ---- 毛玻璃 ---- */
   --glass: rgba(255, 255, 255, 0.62);
@@ -61,7 +71,7 @@
   --shadow-primary: 0 4px 14px rgba(204, 69, 32, 0.28);
   --cover-ink: #FFF6EC;
 
-  /* ---- 背景光斑（暖桃 + 浅蓝，柔光）---- */
+  /* ---- 光斑 ---- */
   --glow-1: rgba(255, 217, 199, 0.95);
   --glow-2: rgba(201, 226, 255, 0.90);
 
@@ -71,13 +81,16 @@
   --mono: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, monospace;
 
   /* ---- 字号 ---- */
-  --t-xs: 12px;
-  --t-sm: 13px;
-  --t-base: 13px;
-  --t-md: 14px;
-  --t-lg: 18px;
-  --t-xl: 22px;
-  --t-2xl: 28px;
+  /* 字号只有一套阶梯（--f-*）。--t-* 是别名，指向同一组值，
+     这样代码里 200+ 处 var(--t-*) 和 100+ 处 var(--f-*) 永远一致，
+     不会再出现 11/12/13/14/15 混用导致的「字号太杂」。 */
+  --t-xs: var(--f-2xs);
+  --t-sm: var(--f-sm);
+  --t-base: var(--f-sm);
+  --t-md: var(--f-md);
+  --t-lg: var(--f-lg);
+  --t-xl: var(--f-xl);
+  --t-2xl: var(--f-2xl);
 
   /* ---- 间距 ---- */
   --s1: 4px;
@@ -92,6 +105,7 @@
   --r-md: 12px;
   --r-lg: 18px;
   --r-full: 999px;
+  --r-pill: 999px;
 
   /* ---- 阴影 ---- */
   --shadow: 0 10px 30px rgba(16, 21, 28, 0.10);
@@ -100,16 +114,34 @@
 
   /* ---- 外壳尺寸 ---- */
   --nav-w: 224px;
+  --rail-w: 64px;
   --drawer-w: 360px;
+  --winbtns-w: 140px;
   --topbar-h: 52px;
+  --toolbar-h: 44px;
   --statusbar-h: 34px;
   --row-h: 38px;
+  --shell-gap: var(--s3);
+
+  /* ---- 字号阶梯 ---- */
+  --f-2xs: 11px;
+  --f-xs: 12px;
+  --f-sm: 13px;
+  --f-md: 15px;
+  --f-lg: 18px;
+  --f-xl: 22px;
+  --f-2xl: 28px;
+  --f-3xl: 34px;
+
+  /* ---- 间距补充 ---- */
+  --s7: 48px;
+  --s8: 64px;
 
   --ease: cubic-bezier(.2, .8, .2, 1);
   --dur: 180ms;
 }
 
-/* 深色：重新调过的暗色层次（不是反相） */
+/* ============ 深色 ============ */
 :root[data-theme="dark"] {
   --bg: #0F151C;
   --surface: #18212C;
@@ -122,6 +154,8 @@
   --text: #E8EDF4;
   --muted: #A2B0C0;
   --placeholder: #8191A4;
+  --text-quiet: #6C7A8B;
+  --text-quiet-2: #A2B0C0;
   --line: #2E3A49;
   --line-strong: #3A4757;
 
@@ -139,6 +173,7 @@
   --warning-soft: rgba(224, 176, 90, 0.16);
   --danger: #F0736A;
   --danger-soft: rgba(240, 115, 106, 0.16);
+  --busy: #7FB4F0;
   --none-ink: #A2B0C0;
   --none-bg: rgba(162, 176, 192, 0.12);
 
@@ -147,6 +182,11 @@
   --tint-success: rgba(61, 190, 130, 0.16);
   --tint-warning: rgba(224, 176, 90, 0.16);
   --tint-danger: rgba(240, 115, 106, 0.16);
+
+  --text-link: #0F151C;
+  --text-arrow: #6C7A8B;
+  --text-on-primary: #0F151C;
+  --text-emphasis: #FFC987;
 
   --glass: rgba(28, 38, 50, 0.74);
   --glass-strong: rgba(35, 47, 61, 0.90);
@@ -171,4 +211,10 @@
   --shadow: 0 10px 30px rgba(0, 0, 0, 0.34);
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.30);
   --shadow-float: 0 18px 40px rgba(0, 0, 0, 0.46);
+}
+
+:root[data-density="compact"] {
+  --s4: 10px;
+  --s5: 16px;
+  --s6: 20px;
 }

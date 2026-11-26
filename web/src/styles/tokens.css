@@ -81,13 +81,16 @@
   --mono: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, monospace;
 
   /* ---- 字号 ---- */
-  --t-xs: 11px;
-  --t-sm: 13px;
-  --t-base: 13px;
-  --t-md: 14px;
-  --t-lg: 18px;
-  --t-xl: 22px;
-  --t-2xl: 28px;
+  /* 字号只有一套阶梯（--f-*）。--t-* 是别名，指向同一组值，
+     这样代码里 200+ 处 var(--t-*) 和 100+ 处 var(--f-*) 永远一致，
+     不会再出现 11/12/13/14/15 混用导致的「字号太杂」。 */
+  --t-xs: var(--f-2xs);
+  --t-sm: var(--f-sm);
+  --t-base: var(--f-sm);
+  --t-md: var(--f-md);
+  --t-lg: var(--f-lg);
+  --t-xl: var(--f-xl);
+  --t-2xl: var(--f-2xl);
 
   /* ---- 间距 ---- */
   --s1: 4px;

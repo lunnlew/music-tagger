@@ -75,3 +75,181 @@ export function AppLink({ to, children }: { to: string; children: ReactNode }) {
     </RouterLink>
   );
 }
+
+/* ============ 公共控件组件 ============
+ * 各页面不要各写一套控件：开关、分段、复选、滑块、空态、状态标签
+ * 都从这里取，样式统一由 styles/components.css 提供。
+ */
+
+export function Switch({
+  on,
+  onChange,
+  label,
+  disabled,
+  className = "",
+}: {
+  on: boolean;
+  onChange: (v: boolean) => void;
+  label?: string;
+  disabled?: boolean;
+  className?: string;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={on}
+      aria-label={label}
+      disabled={disabled}
+      className={`switch${on ? " on" : ""} ${className}`.trim()}
+      onClick={() => onChange(!on)}
+    />
+  );
+}
+
+export function Segmented<T extends string>({
+  value,
+  options,
+  onChange,
+}: {
+  value: T;
+  options: { value: T; label: string }[];
+  onChange: (v: T) => void;
+}) {
+  return (
+    <div className="seg" role="group">
+      {options.map((o) => (
+        <button
+          key={o.value}
+          type="button"
+          className={o.value === value ? "on" : ""}
+          aria-pressed={o.value === value}
+          onClick={() => onChange(o.value)}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function Check({
+  checked,
+  onChange,
+  label,
+  disabled,
+}: {
+  checked: boolean;
+  onChange: (v: boolean) => void;
+  label?: string;
+  disabled?: boolean;
+}) {
+  return (
+    <input
+      type="checkbox"
+      checked={checked}
+      disabled={disabled}
+      aria-label={label}
+      onChange={(e) => onChange(e.target.checked)}
+    />
+  );
+}
+
+/** 滑块：填充色跟随取值（用 --fill 变量给轨道上色）。 */
+export function Range({
+  value,
+  min = 0,
+  max = 100,
+  step = 1,
+  onChange,
+  label,
+  disabled,
+  format,
+}: {
+  value: number;
+  min?: number;
+  max?: number;
+  step?: number;
+  onChange: (v: number) => void;
+  label?: string;
+  disabled?: boolean;
+  format?: (v: number) => string;
+}) {
+  const pct = max === min ? 0 : ((value - min) / (max - min)) * 100;
+  return (
+    <div className="range-row">
+      <input
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        disabled={disabled}
+        aria-label={label}
+        style={{ ["--fill" as string]: `${pct}%` }}
+        onChange={(e) => onChange(Number(e.target.value))}
+      />
+      {format && <span className="rv-val num">{format(value)}</span>}
+    </div>
+  );
+}
+
+export function EmptyState({
+  title,
+  desc,
+  action,
+}: {
+  title: ReactNode;
+  desc?: ReactNode;
+  action?: ReactNode;
+}) {
+  return (
+    <div className="shell-empty">
+      <div>
+        <div className="t">{title}</div>
+        {desc && <div className="d">{desc}</div>}
+        {action}
+      </div>
+    </div>
+  );
+}
+
+export type PillTone = "ok" | "done" | "none" | "busy";
+
+export function StatusPill({
+  tone,
+  children,
+  dot = true,
+}: {
+  tone: PillTone;
+  children: ReactNode;
+  dot?: boolean;
+}) {
+  return (
+    <span className={`pill pill-${tone}`}>
+      {dot && <i />}
+      {children}
+    </span>
+  );
+}
+
+/** 表单行：标签 + 控件，说明文字跟在标签下面。 */
+export function Field({
+  label,
+  hint,
+  children,
+}: {
+  label: ReactNode;
+  hint?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <div className="row">
+      <span className="label">
+        {label}
+        {hint && <small>{hint}</small>}
+      </span>
+      <div className="ctl">{children}</div>
+    </div>
+  );
+}

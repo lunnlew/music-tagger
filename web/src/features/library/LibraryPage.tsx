@@ -573,6 +573,25 @@ export function LibraryPage() {
           >
             {t("最近导入")}
           </button>
+          {/* 这两个是视图筛选，不是批量动作 —— 放在操作行里会把主动作挤到第二行 */}
+          {(countsQ.data?.noop ?? 0) > 0 && (
+            <button
+              className={`vtab${scrapeFilter === "noop" ? " on" : ""}`}
+              title={t("只看已匹配、但没有需要修改字段的曲目", lang)}
+              onClick={() => setScrapeFilter(scrapeFilter === "noop" ? "" : "noop")}
+            >
+              {t("无需改动")}<span className="n num">{countsQ.data?.noop}</span>
+            </button>
+          )}
+          {failedCount > 0 && (
+            <button
+              className={`vtab${scrapeFilter === "failed" ? " on" : ""}`}
+              title={t("只看刮削失败的曲目", lang)}
+              onClick={() => setScrapeFilter(scrapeFilter === "failed" ? "" : "failed")}
+            >
+              {t("只看失败")}<span className="n num">{failedCount}</span>
+            </button>
+          )}
         </div>
       </div>
       )}
@@ -600,24 +619,7 @@ export function LibraryPage() {
             {t("失败")} {failedCount} · {t("重试", lang)}
           </button>
         )}
-        {(countsQ.data?.noop ?? 0) > 0 && (
-          <button
-            className={`btn${scrapeFilter === "noop" ? " btn-primary" : ""}`}
-            title={t("只看已匹配、但没有需要修改字段的曲目", lang)}
-            onClick={() => setScrapeFilter(scrapeFilter === "noop" ? "" : "noop")}
-          >
-            {t("无需改动")} {countsQ.data?.noop}
-          </button>
-        )}
-        {failedCount > 0 && (
-          <button
-            className={`btn${scrapeFilter === "failed" ? " btn-primary" : ""}`}
-            title={t("只看刮削失败的曲目", lang)}
-            onClick={() => setScrapeFilter(scrapeFilter === "failed" ? "" : "failed")}
-          >
-            {t("只看失败")} {failedCount}
-          </button>
-        )}
+
         <span className="sel">
           <span className="range">
             {t("已选")} <b>{selected.size}</b> {t("首")} / {t("共")} <b>{libraryTotal.toLocaleString()}</b>

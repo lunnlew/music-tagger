@@ -1,0 +1,593 @@
+/* 音橱 Music Shelf —— 组件样张（设计基准）
+ * 这一份里的类名与 web/src/styles/ 里的类名一一对应，
+ * 落地实现时直接拷贝即可，不要另起一套命名。
+ */
+
+/* ============ 1. 按钮 ============ */
+/* 按钮基准：默认是「实心描边」（次操作），变体只有三个：
+   .btn-primary 主操作（砖红）/ .btn-ghost 玻璃弱化 / .btn-subtle 纯文字。
+   以前 app.css / shell.css / components.css 各有一份 .btn，互相覆盖，
+   同一个按钮在不同页面长得不一样 —— 现在只有这一份定义。 */
+.btn {
+  color: var(--text);
+  height: 32px;
+  padding: 0 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  font-size: var(--f-sm);
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  flex: none;
+  transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease),
+    box-shadow var(--dur) var(--ease), transform var(--dur) var(--ease);
+}
+.btn:hover:not([disabled]) { background: var(--surface-2); }
+.btn svg { width: 15px; height: 15px; flex: none; }
+.btn:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+.btn:active { transform: translateY(0.5px); }
+.btn[disabled] {
+  opacity: 0.45;
+  cursor: not-allowed;
+  transform: none;
+}
+.btn-ghost {
+  color: var(--text);
+  background: var(--glass);
+  border-color: var(--glass-border);
+  box-shadow: var(--shadow-sm);
+}
+.btn-ghost:hover:not([disabled]) { background: var(--glass-strong); }
+.btn-primary {
+  background: var(--primary);
+  color: var(--primary-ink);
+  box-shadow: var(--shadow-primary);
+}
+.btn-primary:hover:not([disabled]) { background: var(--primary-hover); }
+.btn-subtle {
+  color: var(--muted);
+  background: transparent;
+  border-color: transparent;
+}
+.btn-subtle:hover:not([disabled]) { background: var(--hover); color: var(--text); }
+.btn-danger {
+  background: var(--danger);
+  color: var(--danger-ink);
+  font-weight: 600;
+}
+.btn-danger:hover:not([disabled]) { background: var(--danger-ink); }
+.btn-sm { height: 26px; font-size: var(--f-xs); padding: 0 var(--s2); }
+
+/* 图标按钮：圆形，视觉与文字按钮同族 */
+.icon-btn {
+  width: 32px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--r-full);
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  position: relative;
+  transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+.icon-btn:hover { background: var(--hover); color: var(--text); }
+.icon-btn:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+.icon-btn svg { width: 17px; height: 17px; }
+.icon-btn .bdg {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: var(--r-full);
+  background: var(--primary);
+  color: #fff;
+  font-size: var(--f-2xs);
+  font-weight: 700;
+  display: grid;
+  place-items: center;
+  border: 1.5px solid var(--surface-solid);
+}
+
+/* ============ 2. 输入框 ============ */
+/* 所有文本类输入统一：白底 + 一档边框 + 聚焦时主色描边 + 极淡光晕 */
+/* 注意：input:not([type]) 也要覆盖 —— HTML 里没写 type 的 input 默认是 text，
+   但 CSS 属性选择器 input[type="text"] 匹配不到它（实测自动化页的时间框、
+   顶栏搜索框都是裸的浏览器样式）。 */
+input:not([type]),
+input[type="text"],
+input[type="search"],
+input[type="number"],
+input[type="password"],
+input[type="email"],
+textarea,
+select,
+.dlg-input {
+  font: inherit;
+  font-size: var(--f-sm);
+  color: var(--text);
+  background: var(--field);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-sm);
+  padding: 0 var(--s2);
+  height: 32px;
+  width: 100%;
+  transition: border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease),
+    background var(--dur) var(--ease);
+}
+textarea {
+  height: auto;
+  min-height: 84px;
+  padding: var(--s2);
+  line-height: 1.6;
+  resize: vertical;
+}
+input::placeholder,
+textarea::placeholder { color: var(--placeholder); }
+input:not([type]):hover:not([disabled]),
+input[type="text"]:hover:not([disabled]),
+input[type="search"]:hover:not([disabled]),
+input[type="number"]:hover:not([disabled]),
+input[type="password"]:hover:not([disabled]),
+textarea:hover:not([disabled]),
+select:hover:not([disabled]) { border-color: var(--text-arrow); }
+input:not([type]):focus,
+input[type="text"]:focus,
+input[type="search"]:focus,
+input[type="number"]:focus,
+input[type="password"]:focus,
+textarea:focus,
+select:focus {
+  outline: none;
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px var(--primary-soft);
+}
+input[disabled],
+textarea[disabled],
+select[disabled] {
+  background: var(--surface-2);
+  color: var(--none-ink);
+  cursor: not-allowed;
+}
+/* 数字输入：去掉上下箭头（原生样式最刺眼的地方） */
+input[type="number"] { -moz-appearance: textfield; }
+input[type="number"]::-webkit-outer-spin-button,
+input[type="number"]::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+/* 下拉：自绘箭头，去掉原生外观 */
+select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 26px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%234F5B69' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 7px center;
+  background-size: 14px;
+  cursor: pointer;
+}
+
+/* 搜索框：左侧放大镜 + 右侧快捷键提示 */
+.search-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 10px;
+  background: var(--glass);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow-sm);
+  transition: border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
+}
+.search-box:focus-within {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px var(--primary-soft);
+}
+.search-box svg { width: 15px; height: 15px; color: var(--muted); flex: none; }
+.search-box input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  padding: 0;
+  box-shadow: none !important;
+}
+.search-box .kbd {
+  font-size: var(--f-2xs);
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 1px 5px;
+  background: var(--surface-solid);
+  flex: none;
+}
+
+/* ============ 3. 勾选 / 单选 ============ */
+/* 命中区做到 24×24（最小可点尺寸），视觉方框仍是 18px —— 画在 ::before 里，
+   input 本体透明无边框。这样既不显得笨重，又点得准。 */
+input[type="checkbox"],
+input[type="radio"] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 24px;
+  height: 24px;
+  margin: 0;
+  position: relative;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  flex: none;
+}
+input[type="checkbox"]::before,
+input[type="radio"]::before {
+  content: "";
+  position: absolute;
+  left: 3px;
+  top: 3px;
+  width: 18px;
+  height: 18px;
+  background: var(--checkbox-bg);
+  border: 1.5px solid var(--checkbox-border);
+  transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease);
+}
+input[type="checkbox"]::before { border-radius: 5px; }
+input[type="radio"]::before { border-radius: 50%; }
+input[type="checkbox"]:hover:not([disabled])::before,
+input[type="radio"]:hover:not([disabled])::before { border-color: var(--primary); }
+input[type="checkbox"]:checked::before,
+input[type="radio"]:checked::before {
+  background: var(--primary);
+  border-color: var(--primary);
+}
+input[type="checkbox"]:checked::after {
+  content: "";
+  position: absolute;
+  left: 9px;
+  top: 6px;
+  width: 5px;
+  height: 9px;
+  border: solid #fff;
+  border-width: 0 2px 2px 0;
+  transform: rotate(42deg);
+}
+input[type="radio"]:checked::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 7px;
+  height: 7px;
+  margin-left: -3.5px;
+  margin-top: -3.5px;
+  border-radius: 50%;
+  background: #fff;
+}
+input[type="checkbox"][disabled],
+input[type="radio"][disabled] { cursor: not-allowed; }
+input[type="checkbox"][disabled]::before,
+input[type="radio"][disabled]::before {
+  background: var(--surface-3);
+  border-color: var(--line);
+}
+input:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+
+/* ============ 4. 开关 ============ */
+/* 开关：按钮盒子 40×24（够最小点击尺寸），视觉轨道仍是 38×21 —— 轨道画在 ::before。
+   之前按钮本体只有 21px 高，点不中。 */
+.switch {
+  width: 40px;
+  height: 24px;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  position: relative;
+  cursor: pointer;
+  flex: none;
+  transition: opacity var(--dur) var(--ease);
+}
+.switch::before {
+  content: "";
+  position: absolute;
+  left: 1px;
+  top: 1.5px;
+  width: 38px;
+  height: 21px;
+  border-radius: var(--r-full);
+  background: var(--line-strong);
+  transition: background var(--dur) var(--ease);
+}
+.switch::after {
+  content: "";
+  position: absolute;
+  left: 3.5px;
+  top: 4.5px;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(16, 21, 28, 0.2);
+  transition: left var(--dur) var(--ease);
+}
+.switch.on::before { background: var(--primary); }
+.switch.on::after { left: 21.5px; }
+.switch[disabled] { opacity: 0.45; cursor: not-allowed; }
+.switch:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+
+
+/* ============ 5. 滑块（原生 appearance 的重灾区） ============ */
+input[type="range"] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 100%;
+  height: 24px;
+  background: transparent;
+  cursor: pointer;
+  margin: 0;
+}
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 5px;
+  border-radius: var(--r-full);
+  background: linear-gradient(
+    to right,
+    var(--primary) 0 var(--fill, 50%),
+    var(--track) var(--fill, 50%) 100%
+  );
+}
+input[type="range"]::-moz-range-track {
+  height: 5px;
+  border-radius: var(--r-full);
+  background: linear-gradient(
+    to right,
+    var(--primary) 0 var(--fill, 50%),
+    var(--track) var(--fill, 50%) 100%
+  );
+}
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 15px;
+  height: 15px;
+  margin-top: 2px;
+  border-radius: 50%;
+  background: #fff;
+  border: 2px solid var(--primary);
+  box-shadow: 0 1px 4px rgba(16, 21, 28, 0.22);
+  transition: transform var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
+}
+input[type="range"]::-moz-range-thumb {
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: #fff;
+  border: 2px solid var(--primary);
+  box-shadow: 0 1px 4px rgba(16, 21, 28, 0.22);
+}
+input[type="range"]:hover::-webkit-slider-thumb {
+  transform: scale(1.12);
+}
+input[type="range"]:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 4px var(--primary-soft);
+}
+input[type="range"]:focus-visible { outline: none; }
+input[type="range"][disabled] { cursor: not-allowed; opacity: 0.5; }
+
+/* 滑块带刻度与数值 */
+.range-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+}
+.range-row .rv-val {
+  font-family: var(--font-num);
+  font-size: var(--f-xs);
+  color: var(--muted);
+  min-width: 44px;
+  text-align: right;
+  flex: none;
+}
+.range-scale {
+  display: flex;
+  justify-content: space-between;
+  font-size: var(--f-2xs);
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+/* ============ 6. 分段控件 ============ */
+.seg {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  overflow: hidden;
+  background: var(--surface-2);
+}
+.seg > button,
+.seg > span {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: var(--f-xs);
+  color: var(--muted);
+  padding: 5px 11px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+.seg > button + button,
+.seg > span + span { border-left: 1px solid var(--line); }
+.seg > button:hover:not(.on),
+.seg > span:hover:not(.on) { background: var(--hover); color: var(--text); }
+.seg > button.on,
+.seg > span.on {
+  background: var(--surface-solid);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
+}
+
+/* ============ 7. 标签与徽章 ============ */
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: var(--r-full);
+  font-size: var(--f-2xs);
+  font-weight: 600;
+  white-space: nowrap;
+  border: 1px solid transparent;
+}
+.pill i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+}
+.pill-ok { background: var(--success-soft); color: var(--success-ink); }
+.pill-done { background: var(--warning-soft); color: var(--warning-ink); }
+.pill-none { background: var(--none-bg); color: var(--none-ink); }
+.pill-busy { background: var(--tint-accent); color: var(--accent); }
+
+/* 状态点（表格里用） */
+.dot-state {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  display: inline-block;
+  flex: none;
+}
+.dot-state.ok { background: var(--success); }
+.dot-state.wait { background: var(--warning); }
+.dot-state.conflict { background: var(--danger); }
+.dot-state.none { background: var(--none-ink); }
+
+/* ============ 8. 进度条 ============ */
+.pbar {
+  width: 96px;
+  height: 4px;
+  border-radius: var(--r-full);
+  background: var(--track);
+  overflow: hidden;
+  display: inline-block;
+}
+.pbar i {
+  display: block;
+  height: 100%;
+  background: var(--primary);
+  border-radius: var(--r-full);
+}
+.pbar.teal i { background: var(--accent); }
+.pbar.amber i { background: var(--warning); }
+.pbar.lg { height: 6px; }
+
+/* ============ 9. 提示条 ============ */
+.warnbar {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  padding: 9px var(--s4);
+  background: var(--warning-soft);
+  color: var(--warning-ink);
+  font-size: var(--f-xs);
+  border-bottom: 1px solid var(--line);
+}
+.warnbar svg { width: 15px; height: 15px; flex: none; }
+.warnbar a { color: var(--warning-ink); font-weight: 600; text-decoration: underline; }
+
+/* ============ 10. 视图 chips ============ */
+.vtab {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: var(--r-full);
+  border: 1px solid transparent;
+  background: transparent;
+  font: inherit;
+  font-size: var(--f-sm);
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  text-decoration: none;
+  transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+.vtab:hover { background: var(--hover); color: var(--text); }
+.vtab.on {
+  background: var(--surface-solid);
+  border-color: var(--line);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
+}
+.vtab .n {
+  font-family: var(--font-num);
+  font-size: var(--f-2xs);
+  color: var(--muted);
+}
+.vtab.on .n { color: var(--primary-deep); }
+
+/* ============ 11. 空态 ============ */
+.shell-empty {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  text-align: center;
+  padding: var(--s6);
+}
+.shell-empty .t { font-size: var(--f-lg); font-weight: 600; margin-bottom: var(--s2); }
+.shell-empty .d { font-size: var(--f-sm); color: var(--muted); max-width: 42ch; line-height: 1.7; }
+
+/* ============ 12. 迷你按钮（表格行内） ============ */
+.mini {
+  font: inherit;
+  font-size: var(--f-xs);
+  font-weight: 500;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+  white-space: nowrap;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease);
+}
+.mini:hover { background: var(--surface-2); }
+.mini.ok {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--primary-ink);
+  font-weight: 600;
+}
+.mini.ok:hover { background: var(--primary-hover); }
+.mini.skip { color: var(--muted); }
+.mini[disabled] { opacity: 0.45; cursor: not-allowed; }
+
+/* ============ 13. 焦点可见性（键盘可达） ============ */
+:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}

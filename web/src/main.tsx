@@ -13,7 +13,9 @@ import "./styles/responsive.css"; // 必须最后引入（handoff 坑 #2）
 import "./styles/shell.css";
 import "./styles/page-review.css"; // S4 复核+整理
 import "./styles/page-flow.css"; // S5 首次使用/任务/单曲
-import "./styles/page-misc.css"; // S6 导入/回收/历史 // 新外壳（界面重设计 V1）：必须最后，覆盖旧样式
+import "./styles/page-misc.css"; // S6 导入/回收/历史
+// 控件基准层：最后引入，统一所有页面的按钮/输入/选择/开关/滑块/标签样式
+import "./styles/components.css"; // 新外壳（界面重设计 V1）：必须最后，覆盖旧样式
 
 import { App } from "./App";
 import { bootTheme } from "./theme";
