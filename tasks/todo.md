@@ -717,4 +717,14 @@ grilling 会话 27 项裁决 → 词汇表/ADR/实现全部落地，提交 `e624
   - ✅ 完成（`dfd3982`/`bcd9e92`/`dbac69f`）
 - [x] **G7** ego 真机复验两轮：round7 10/10（docs/verification/ego-verify-adr1-round7.md）、
   round8 7/7（ego-verify-locks-round8.md，含并发会话卡片流改造后的复核）
+- [x] **U1** UI 重设计（浅红玻璃质感）：用户否决深色工作台方向，要求找回 `882374e` 的浅红风格
+  - ✅ 设计稿四屏：`design/music-shelf-ui/`（library / review / settings / match + tokens.css），
+    `check_design` 1280×800 全屏零问题、跳转全通
+  - ✅ 实现同步：tokens（冰蓝底 #EAF0F6 + 砖红主色 #CC4520 + 桃红/浅蓝光斑 + 毛玻璃）、
+    右栏文件信息网格 + 完整度、库卡三格真实计数、复核页卡片流（CSS 重排，数据逻辑未动）
+  - ✅ 布局修复：`.shell-main` 改 flex 后内容体没撑满 —— review/history/import/export/trash/organize
+    六页下半屏死白与底色断层，全部归零（`9d56e9a`）；空 `.sel` 容器不再露白方块（`6a23806`）
+  - ✅ 验证：浅色 + 深色双主题 20 个路由全量走查；mt-server 224 项测试全绿
+- [ ] **U2** NAS 7 万首真实库复测（与 T91 同一阻塞点：NAS 不可达）—— 走查用的是 7 首真实音频样本
+- [ ] **U3** 候选打分构成（多候选分字段打分）—— 后端目前只返回单候选分数，属功能缺口非样式缺口
 - [ ] **G8** 桌面安装包重出（等用户发话）—— UI 与后端都变了，旧安装包已过时
