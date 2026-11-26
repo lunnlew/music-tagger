@@ -94,3 +94,18 @@ Status: draft · 2026-11-26 · 待批准
 
 1. **`commit_log` 表名**：概念叫「提交」= commit，表叫 `commit_log`。改名（迁移）还是文档改口叫「操作日志」？
 2. **旧 `applied` 建议的展示**：历史/复核页要不要显式区分「已写入文件（旧语义）」与「已接受未写盘（新语义）」？还是统一显示为「已生效」？
+
+---
+
+## 实现状态（2026-11-26）
+
+全部落地，提交 `cc823b9`（核心）、`23fcd18`（Q27 回填）、`d98c696`（锁三维收尾）：
+
+- **迁移 M23**：`tag.pending_write`、`tag_version.snapshot`（存量回填 'file'，Q27）、`lock.effect`（默认 readonly）、DROP `review_item`；幂等（user_version 指针守卫）。
+- **迁移 M24**：lock 表重建，唯一约束扩到 (kind,effect,scope,target_key)，存量行保留。
+- **写路径**：`accept_proposal`（只写库）/ `write_tags_to_file`（写文件）两条路径，闸门共用；`apply_patch*` 零残留。
+- **接口**：`/api/write-file/preview|apply`（预演→执行）、`/api/scrape/mark-accepted`、`smart=pending_write` 筛选、`TrackDto.pending_write`。
+- **扫描**：待写盘曲目脏检查不覆盖库值，差异记 op_log（scan_conflict）。
+- **前端**：待写盘徽标（单曲页/详情/表格）、曲库「待写盘」智能视图、批量条「写入文件」、复核页「已接受，尚未写入文件」文案、LocksDrawer 三列（谁持有/禁止什么/作用在哪）。
+- **验证**：Rust 246 项全绿（基线 232 → 净增 14）；前端 build + 双守卫全绿；shell-regression 29/29；ego 真机 10/10（docs/verification/ego-verify-adr1-round7.md）+ 端到端「接受后文件 SHA256 前后一致」。
+- **遗留**：目录/专辑级锁的界面入口 V2；snapshot 只存标记 'file' 不存快照路径（回退吃 tags_json 不受影响；要按快照文件回滚需让 WriteOutcome 带出路径，留待需要时做）。

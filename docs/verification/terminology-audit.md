@@ -1,6 +1,8 @@
 # 跨层术语审计表 · Q16「一次全改」落地依据
 
 > 2026-11-26 · 扫 crates/*/src + web/src
+> **2026-11-26 已收尾**：表中 ⚠️/❌ 的 8 条已全部处理完——`apply_patch*` 拆分为 `accept_proposal`/`write_tags_to_file`（零残留）、`markApplied`→`mark_accepted`、`review_item`/`reviewApi` 删除、`auto_level`→`automation_level`、界面「匹配并补标签」→「查标签」、插件三层改名（文档）、`commit_log` 表名不改代码（GLOSSARY 已注明）。✅ 自洽的标识符本来就不需要改。
+
 > 判定含义：✅ 自洽（就是该概念的规范名）· ⚠️ 错配/需改名 · ❌ 废弃要删 · 🆕 需新增
 
 | 概念 | 规范英文标识符 | 现状变体 | 判定 | 出现处 |
