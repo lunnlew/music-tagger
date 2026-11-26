@@ -511,3 +511,8 @@ aside.panel > div:first-child { flex-wrap: wrap; }
 .pager-btn { height: 24px; min-width: 26px; padding: 0 6px; font-size: 14px; line-height: 1; }
 .pager-btn:disabled { opacity: .45; cursor: default; }
 .pager-info { font-size: var(--t-xs); color: var(--muted); font-variant-numeric: tabular-nums; min-width: 48px; text-align: center; }
+
+/* 空的选择/状态容器不显示：这些 span 只在有内容时才有意义，
+   空着却带着背景样式时，会在行尾露出一个莫名其妙的白方块（实测任务页）。 */
+.ops .sel:empty,
+.shell-statusbar .sel:empty { display: none; }

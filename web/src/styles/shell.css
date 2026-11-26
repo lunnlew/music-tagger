@@ -462,3 +462,8 @@ td.fill { max-width: none; }
 .libcard-row .st { min-width: 0; }
 .libcard-row .k { font-size: 11px; color: var(--muted); white-space: nowrap; }
 .libcard-row .v { font-size: 14px; font-weight: 600; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; }
+
+/* 空的选择/状态容器不显示：这些 span 只在有内容时才有意义，
+   空着却带着背景样式时，会在行尾露出一个莫名其妙的白方块（实测任务页）。 */
+.ops .sel:empty,
+.shell-statusbar .sel:empty { display: none; }
