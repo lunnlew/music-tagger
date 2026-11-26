@@ -445,7 +445,7 @@ export function LibraryPage() {
           <svg className="icon" viewBox="0 0 24 24">
             <path d="m12 3 1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9Z" />
           </svg>
-          {t("匹配并补标签", lang)}
+          {t("查标签", lang)}
         </button>
       }
       drawer={
@@ -549,7 +549,7 @@ export function LibraryPage() {
             onClick={() => navigate("/match", { state: { from: "/library" } })}
             disabled={!live || total === 0}
           >
-            {t("匹配并补标签", lang)}
+            {t("查标签", lang)}
           </button>
           <button className="btn btn-lg" onClick={() => void doScan()} disabled={scanning}>
             {scanning ? t("扫描中…", lang) : t("扫描全部", lang)}

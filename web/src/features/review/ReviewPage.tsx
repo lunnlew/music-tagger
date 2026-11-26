@@ -5,10 +5,8 @@ import { AppShell } from "../../components/AppShell";
 import { t } from "../../i18n";
 import {
   ApiError,
-  reviewApi,
   scrapeApi,
   tracksApi,
-  type ReviewItem,
   type ScrapeProposalItem,
 } from "../../api/client";
 import { useReadOnly } from "../library/useReadOnly";
@@ -16,18 +14,37 @@ import { useReadOnly } from "../library/useReadOnly";
 /**
  * 复核确认页（S4a，照 design/redesign/review.html）。
  *
- * 数据：reviewApi（评审队列：歧义/低置信/编码/外部修改）为主体，
- * scrapeApi.proposals（按曲目聚合的 旧值→新值 建议）做逐字段对照。
- * 接受 = 写入数据库补丁 + 标记建议已应用 + 评审项记 done；**不碰音频文件**（D2）。
+ * 数据源：**scrapeApi.proposals**（status='pending' 且带建议的行）——
+ * 这就是复核队列本身（docs/06 §19.6），后端已按风险排序并分页。
+ *
+ * 曾经的 bug：这里用 reviewApi（review_item 表）当主数据源，而那张表在生产
+ * 代码里无人写入、恒为空 → 队列有几百条建议时页面也显示「复核队列为空」。
+ * review_item 与 /api/review 已废弃（Q9 裁决）。
+ *
+ * 「接受」当前仍会写入音频文件（后端 apply_patch 的既有行为）；
+ * 「接受只写数据库」是 ADR-0001，落地后本文件的文案会随之改回。
  */
 
-/** 评审项 kind 的用户话术（后端是英文标识，界面不露出） */
-const KIND_LABEL: Record<string, string> = {
-  ambiguous: "候选歧义",
-  low_score: "低置信度",
-  encoding: "编码问题",
-  external: "文件被外部修改",
-};
+/** 建议的种类（由建议内容派生，界面不露后端标识） */
+type Kind = "conflict" | "changes" | "script";
+
+/** 多源冲突：同一字段给出了不同来源的值 */
+function conflictFields(p: ScrapeProposalItem): string[] {
+  const byField = new Map<string, Set<string>>();
+  for (const x of p.proposals) {
+    const set = byField.get(x.field) ?? new Set<string>();
+    set.add(x.origin ?? x.source ?? "");
+    byField.set(x.field, set);
+  }
+  return [...byField.entries()].filter(([, s]) => s.size > 1).map(([f]) => f);
+}
+
+/** 一条建议的种类：多源冲突 > 有实质改动 > 仅简繁差异 */
+function kindOf(p: ScrapeProposalItem): Kind {
+  if (conflictFields(p).length > 0) return "conflict";
+  if (realChanges(p).length > 0) return "changes";
+  return "script";
+}
 
 const FIELD_LABEL: Record<string, string> = {
   title: "标题",
@@ -45,7 +62,7 @@ const pct = (s: number | null | undefined) =>
 /** 简繁用字差异默认不改（MusicBrainz 多为繁体，照改会把简体标签全变繁体） */
 const realChanges = (p: ScrapeProposalItem) => p.proposals.filter((x) => !x.script_only);
 
-type Tab = "all" | "proposals" | "conflict" | "nomatch" | "handled";
+type Tab = "all" | "changes" | "conflict" | "script" | "handled";
 
 export function ReviewPage() {
   const qc = useQueryClient();
@@ -58,74 +75,66 @@ export function ReviewPage() {
   const [msg, setMsg] = useState<string | null>(null);
   // 本次会话已处理的项：「已处理」tab 与底栏计数用它（后端没有已处理列表接口）
   // TODO(V2): 后端提供 resolved 列表后改走真实接口
-  const [handled, setHandled] = useState<Map<number, { item: ReviewItem; how: "done" | "dismissed" }>>(
+  const [handled, setHandled] = useState<Map<number, { p: ScrapeProposalItem; how: "done" | "dismissed" }>>(
     () => new Map(),
   );
 
-  const revQ = useQuery({ queryKey: ["review"], queryFn: () => reviewApi.get(), retry: 0 });
-  const open = revQ.data?.open ?? 0;
-  const budget = revQ.data?.budget ?? 0;
-  const overBudget = revQ.data?.over_budget ?? false;
-  const items = useMemo(() => revQ.data?.items ?? [], [revQ.data]);
-
-  // 建议（旧值→新值）按曲目聚合，跟评审队列按 track_id 对上
+  // 复核队列 = 待确认且带建议的刮削建议（后端已按风险排序并分页）
   const propQ = useQuery({
     queryKey: ["scrape-proposals", "review-page"],
     queryFn: () => scrapeApi.proposals({ limit: 500 }),
     retry: 0,
   });
-  const propMap = useMemo(
-    () => new Map((propQ.data?.items ?? []).map((p) => [p.track_id, p])),
-    [propQ.data],
-  );
+  const items = useMemo(() => propQ.data?.items ?? [], [propQ.data]);
+  const open = propQ.data?.total ?? 0;
+  // 队列上限（review.queue_max）由后端裁剪 limit；总数超过上限说明队列爆了
+  const overBudget = (propQ.data?.total ?? 0) > (propQ.data?.limit ?? 0);
 
   const refresh = () => {
-    void revQ.refetch();
+    void propQ.refetch();
     void qc.invalidateQueries({ queryKey: ["tracks"] });
     void qc.invalidateQueries({ queryKey: ["counts"] });
   };
 
-  /** 接受一项：先写库（有建议时），成功才把评审项记 done —— 失败不能让建议消失 */
-  const acceptOne = async (it: ReviewItem) => {
-    const p = propMap.get(it.track_id);
-    if (p && realChanges(p).length > 0) {
+  /** 接受一条建议：写入标签补丁，成功才标记建议已应用 —— 失败不能让建议消失 */
+  const acceptOne = async (p: ScrapeProposalItem) => {
+    if (realChanges(p).length > 0) {
       await tracksApi.patch({
         track_id: p.track_id,
         changes: realChanges(p).map((x) => ({ field: x.field, from: x.from, to: x.to })),
         source: { kind: "User" },
-        request_id: `review-${it.id}-${Date.now()}`,
+        request_id: `review-${p.track_id}-${Date.now()}`,
         // 手动接受：不走分级自动化，置信度不适用
         confidence: null,
       });
-      await scrapeApi.markApplied(p.track_id);
     }
-    await reviewApi.resolve(it.id, "done");
+    await scrapeApi.markApplied(p.track_id);
   };
 
-  /** 跳过一项：这条结论用户不要 → dismissed，不改任何标签 */
-  const skipOne = async (it: ReviewItem) => {
-    await reviewApi.resolve(it.id, "dismissed");
+  /** 跳过一条建议：这条结论用户不要 → dismissed，不改任何标签 */
+  const skipOne = async (p: ScrapeProposalItem) => {
+    await scrapeApi.dismiss(p.track_id);
   };
 
-  const markHandled = (it: ReviewItem, how: "done" | "dismissed") => {
-    setHandled((m) => new Map(m).set(it.id, { item: it, how }));
+  const markHandled = (p: ScrapeProposalItem, how: "done" | "dismissed") => {
+    setHandled((m) => new Map(m).set(p.track_id, { p, how }));
   };
 
-  const accept = async (it: ReviewItem) => {
+  const accept = async (p: ScrapeProposalItem) => {
     try {
-      await acceptOne(it);
-      markHandled(it, "done");
-      setMsg(`${t("已接受")}：${t("只写入数据库，音频文件不变")}`);
+      await acceptOne(p);
+      markHandled(p, "done");
+      setMsg(`${t("已接受")}：${t("已写入音频文件，可从历史版本回退")}`);
       refresh();
     } catch (e) {
       setMsg(e instanceof ApiError ? `${t("写入失败")}：HTTP ${e.status}` : `${t("写入失败")}：${t("后端不可达")}`);
     }
   };
 
-  const skip = async (it: ReviewItem) => {
+  const skip = async (p: ScrapeProposalItem) => {
     try {
-      await skipOne(it);
-      markHandled(it, "dismissed");
+      await skipOne(p);
+      markHandled(p, "dismissed");
       setMsg(t("已跳过，这条建议不再打扰"));
       refresh();
     } catch (e) {
@@ -133,42 +142,29 @@ export function ReviewPage() {
     }
   };
 
-  /** 批量接受：写标签走后台任务（scrape/apply-all），评审项逐条记 done */
+  /** 批量接受：逐条接受（作用范围 = 勾选项，否则 = 当前视图全部） */
   const acceptAll = async () => {
     const target = targetItems();
     if (target.length === 0) return;
     setBusy(true);
     setMsg(t("正在接受…"));
-    try {
-      const withTags = target.filter((it) => {
-        const p = propMap.get(it.track_id);
-        return p && realChanges(p).length > 0;
-      });
-      if (withTags.length > 0) {
-        // 一次入队交给后台逐首写入，比前端循环发几百个补丁请求稳
-        const r = await scrapeApi.applyAll();
-        if (r.queued === 0) setMsg(t("没有需要写入的建议，直接处理评审项"));
+    let ok = 0;
+    let fail = 0;
+    for (const p of target) {
+      try {
+        await acceptOne(p);
+        markHandled(p, "done");
+        ok += 1;
+      } catch {
+        fail += 1; // 单条失败不中断整批
       }
-      let ok = 0;
-      for (const it of target) {
-        try {
-          await reviewApi.resolve(it.id, "done");
-          markHandled(it, "done");
-          ok += 1;
-        } catch {
-          // 单条失败不中断整批
-        }
-      }
-      setMsg(
-        `${t("已接受 {n} 项", { n: ok })}` +
-          (withTags.length > 0 ? ` · ${t("标签写入在后台进行，进度见任务中心")}` : ""),
-      );
-      refresh();
-    } catch (e) {
-      setMsg(e instanceof ApiError ? `${t("写入失败")}：HTTP ${e.status}` : `${t("写入失败")}：${t("后端不可达")}`);
-    } finally {
-      setBusy(false);
     }
+    setMsg(
+      `${t("已接受 {n} 项", { n: ok })}` +
+        (fail > 0 ? ` · ${t("{n} 项失败，建议已保留", { n: fail })}` : ""),
+    );
+    setBusy(false);
+    refresh();
   };
 
   const skipAll = async () => {
@@ -177,10 +173,10 @@ export function ReviewPage() {
     setBusy(true);
     setMsg(t("正在跳过…"));
     let ok = 0;
-    for (const it of target) {
+    for (const p of target) {
       try {
-        await skipOne(it);
-        markHandled(it, "dismissed");
+        await skipOne(p);
+        markHandled(p, "dismissed");
         ok += 1;
       } catch {
         // 单条失败不中断整批
@@ -193,9 +189,9 @@ export function ReviewPage() {
 
   /** 只接受高置信度（≥90%）：逐首写入（数量少，不用后台任务） */
   const acceptHigh = async () => {
-    const target = targetItems().filter((it) => {
-      const s = pct(propMap.get(it.track_id)?.score);
-      return s !== null && s >= 90;
+    const target = targetItems().filter((p) => {
+      const sc = pct(p.score);
+      return sc !== null && sc >= 90;
     });
     if (target.length === 0) {
       setMsg(t("当前队列里没有置信度 ≥90% 的项"));
@@ -205,10 +201,10 @@ export function ReviewPage() {
     setMsg(t("正在接受高置信度的 {n} 项…", { n: target.length }));
     let ok = 0;
     let fail = 0;
-    for (const it of target) {
+    for (const p of target) {
       try {
-        await acceptOne(it);
-        markHandled(it, "done");
+        await acceptOne(p);
+        markHandled(p, "done");
         ok += 1;
       } catch {
         fail += 1;
@@ -224,31 +220,26 @@ export function ReviewPage() {
   /** 批量条的作用范围：勾选了就作用于勾选的，否则作用于当前 tab 的全部 */
   const visibleItems = useMemo(() => {
     let list = items;
-    if (tab === "proposals") list = list.filter((it) => propMap.has(it.track_id));
-    else if (tab === "conflict") list = list.filter((it) => it.kind === "ambiguous");
-    else if (tab === "nomatch") list = list.filter((it) => !propMap.has(it.track_id));
-    else if (tab === "handled") list = [...handled.values()].map((h) => h.item);
+    if (tab === "changes") list = list.filter((p) => realChanges(p).length > 0);
+    else if (tab === "conflict") list = list.filter((p) => kindOf(p) === "conflict");
+    else if (tab === "script") list = list.filter((p) => kindOf(p) === "script");
+    else if (tab === "handled") list = [...handled.values()].map((h) => h.p);
     if (highFirst && tab !== "handled") {
-      list = [...list].sort((a, b) => {
-        const sa = pct(propMap.get(a.track_id)?.score) ?? -1;
-        const sb = pct(propMap.get(b.track_id)?.score) ?? -1;
-        return sb - sa;
-      });
+      list = [...list].sort((a, b) => (pct(b.score) ?? -1) - (pct(a.score) ?? -1));
     }
     return list;
     // handled 是 Map，内容变化时 items 引用不变 —— 显式依赖 handled
-  }, [items, tab, propMap, highFirst, handled]);
+  }, [items, tab, highFirst, handled]);
 
   const targetItems = () =>
-    checked.size > 0 ? visibleItems.filter((it) => checked.has(it.id)) : visibleItems;
+    checked.size > 0 ? visibleItems.filter((p) => checked.has(p.track_id)) : visibleItems;
 
-  const selItem = visibleItems.find((it) => it.id === selId) ?? null;
+  const selItem = visibleItems.find((p) => p.track_id === selId) ?? null;
 
   const drawer =
     selItem && tab !== "handled" ? (
       <ReviewDrawer
         item={selItem}
-        prop={propMap.get(selItem.track_id) ?? null}
         onClose={() => setSelId(null)}
         onAccept={() => void accept(selItem)}
         onSkip={() => void skip(selItem)}
@@ -259,9 +250,9 @@ export function ReviewPage() {
 
   const tabDef: { key: Tab; label: string; count: number }[] = [
     { key: "all", label: "全部", count: items.length },
-    { key: "proposals", label: "有建议值", count: items.filter((it) => propMap.has(it.track_id)).length },
-    { key: "conflict", label: "多源冲突", count: items.filter((it) => it.kind === "ambiguous").length },
-    { key: "nomatch", label: "没有匹配", count: items.filter((it) => !propMap.has(it.track_id)).length },
+    { key: "changes", label: "有改动", count: items.filter((p) => realChanges(p).length > 0).length },
+    { key: "conflict", label: "多源冲突", count: items.filter((p) => kindOf(p) === "conflict").length },
+    { key: "script", label: "仅简繁差异", count: items.filter((p) => kindOf(p) === "script").length },
     { key: "handled", label: "已处理", count: handled.size },
   ];
 
@@ -345,7 +336,7 @@ export function ReviewPage() {
         </div>
 
         <div className="rv-body">
-          {revQ.isError && (
+          {propQ.isError && (
             <div className="warnbar">
               <span>
                 {t("未登录或后端不可达")} ·{" "}
@@ -353,22 +344,19 @@ export function ReviewPage() {
               </span>
             </div>
           )}
-          {overBudget && !revQ.isError && (
+          {overBudget && !propQ.isError && (
             <div className="warnbar">
               <span>
-                {t("待复核 {n} 首，超过本批预算 {m}，自动化已暂停等待人工确认", {
-                  n: open,
-                  m: budget,
-                })}
+                {t("待复核 {n} 首，超过本批预算，自动化已暂停等待人工确认", { n: open })}
               </span>
             </div>
           )}
 
-          {revQ.isSuccess && open === 0 && handled.size === 0 ? (
+          {propQ.isSuccess && open === 0 && handled.size === 0 ? (
             <div className="shell-empty">
               <div>
                 <div className="t">{t("复核队列为空")}</div>
-                <div className="d">{t("所有建议都已处理。匹配新的曲目后，需要确认的建议会出现在这里。")}</div>
+                <div className="d">{t("没有待确认的建议。匹配出新的建议后，它们会出现在这里。")}</div>
               </div>
             </div>
           ) : tab === "handled" && handled.size === 0 ? (
@@ -385,12 +373,12 @@ export function ReviewPage() {
                   <input
                     type="checkbox"
                     aria-label={t("全选")}
-                    checked={visibleItems.length > 0 && visibleItems.every((it) => checked.has(it.id))}
+                    checked={visibleItems.length > 0 && visibleItems.every((p) => checked.has(p.track_id))}
                     onChange={(e) =>
                       setChecked(
                         e.target.checked
-                          ? new Set([...checked, ...visibleItems.map((it) => it.id)])
-                          : new Set([...checked].filter((id) => !visibleItems.some((it) => it.id === id))),
+                          ? new Set([...checked, ...visibleItems.map((p) => p.track_id)])
+                          : new Set([...checked].filter((id) => !visibleItems.some((p) => p.track_id === id))),
                       )
                     }
                   />
@@ -401,25 +389,24 @@ export function ReviewPage() {
                 <span>{t("置信度")}</span>
                 <span />
               </div>
-              {visibleItems.map((it) => (
+              {visibleItems.map((p) => (
                 <ReviewRow
-                  key={it.id}
-                  item={it}
-                  prop={propMap.get(it.track_id) ?? null}
-                  selected={selId === it.id}
-                  checked={checked.has(it.id)}
-                  resolved={handled.has(it.id)}
-                  onOpen={() => setSelId(it.id)}
+                  key={p.track_id}
+                  item={p}
+                  selected={selId === p.track_id}
+                  checked={checked.has(p.track_id)}
+                  resolved={handled.has(p.track_id)}
+                  onOpen={() => setSelId(p.track_id)}
                   onToggle={(on) =>
                     setChecked((s) => {
                       const next = new Set(s);
-                      if (on) next.add(it.id);
-                      else next.delete(it.id);
+                      if (on) next.add(p.track_id);
+                      else next.delete(p.track_id);
                       return next;
                     })
                   }
-                  onAccept={() => void accept(it)}
-                  onSkip={() => void skip(it)}
+                  onAccept={() => void accept(p)}
+                  onSkip={() => void skip(p)}
                   busy={busy}
                 />
               ))}
@@ -437,9 +424,8 @@ export function ReviewPage() {
               <path d="M12 9v4M12 17h.01M10.3 3.9 2.4 17.5A2 2 0 0 0 4.1 20.5h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z" />
             </svg>
             <span>
-              {t("接受后只写入数据库，不改动音频文件。要写到文件请到下一步")}{" "}
-              <Link to="/organize">{t("「写入文件」")}</Link>
-              {t("（整理归档）。")}
+              {t("接受会把标签写入音频文件（每次写入都生成快照，可从历史版本回退）。")}{" "}
+              {t("「只写数据库、稍后统一写盘」见 ADR-0001，尚未落地。")}
             </span>
           </div>
         </div>
@@ -451,7 +437,6 @@ export function ReviewPage() {
 
 function ReviewRow({
   item,
-  prop,
   selected,
   checked,
   resolved,
@@ -461,8 +446,7 @@ function ReviewRow({
   onSkip,
   busy,
 }: {
-  item: ReviewItem;
-  prop: ScrapeProposalItem | null;
+  item: ScrapeProposalItem;
   selected: boolean;
   checked: boolean;
   resolved: boolean;
@@ -472,16 +456,15 @@ function ReviewRow({
   onSkip: () => void;
   busy: boolean;
 }) {
-  // 评审项没有建议时拿不到曲目名：这一行自己拉一次详情（队列 ≤ 预算 200，量小）
+  // 行内只需要曲目的相对路径来兜底显示文件名：拉一次详情（队列 ≤ 预算 200，量小）
   const dq = useQuery({
     queryKey: ["track-detail", item.track_id],
     queryFn: () => tracksApi.get(item.track_id),
-    enabled: prop === null,
     retry: 0,
   });
   const track = dq.data?.track ?? null;
-  const title = prop?.current.title || track?.title || null;
-  const artist = prop?.current.artist || track?.artist || null;
+  const title = item.current.title || track?.title || null;
+  const artist = item.current.artist || track?.artist || null;
   // 曲库铁律（R1）：没有标题就显示文件名（用户认得），绝不露内部 ID
   const fileNm = track ? track.rel_path.split(/[\\/]/).pop() ?? "" : "";
   const titleNode = title ? (
@@ -491,11 +474,11 @@ function ReviewRow({
   ) : (
     <span className="muted">{dq.isLoading ? t("读取中…") : t("未知曲目")}</span>
   );
-  const changes = prop ? realChanges(prop) : [];
+  const changes = realChanges(item);
   const shown = changes.slice(0, 2);
-  const score = pct(prop?.score);
+  const score = pct(item.score);
   const pillCls = score === null ? "pill-none" : score >= 90 ? "pill-ok" : score >= 70 ? "pill-done" : "pill-none";
-  const coverChar = (title || artist || item.reason || "?").trim().charAt(0).toUpperCase() || "?";
+  const coverChar = (title || artist || "?").trim().charAt(0).toUpperCase() || "?";
 
   return (
     <div
@@ -522,7 +505,12 @@ function ReviewRow({
           <div className="t2">
             <div>{titleNode}</div>
             <div className="sub2">
-              {artist || t("文件名")} · {t(KIND_LABEL[item.kind] ?? item.kind)}
+              {artist || t("文件名")} ·{" "}
+              {kindOf(item) === "conflict"
+                ? t("多源冲突")
+                : kindOf(item) === "script"
+                  ? t("仅简繁差异")
+                  : t("有改动")}
             </div>
           </div>
         </div>
@@ -537,7 +525,7 @@ function ReviewRow({
             ))
           ) : (
             <div className="diff">
-              <span className="muted">{item.reason || "—"}</span>
+              <span className="muted">{t("没有需要修改的字段")}</span>
             </div>
           )}
         </div>
@@ -594,15 +582,13 @@ function ReviewRow({
 
 function ReviewDrawer({
   item,
-  prop,
   onClose,
   onAccept,
   onSkip,
   busy,
   readOnly,
 }: {
-  item: ReviewItem;
-  prop: ScrapeProposalItem | null;
+  item: ScrapeProposalItem;
   onClose: () => void;
   onAccept: () => void;
   onSkip: () => void;
@@ -616,11 +602,11 @@ function ReviewDrawer({
     retry: 0,
   });
   const track = detailQ.data?.track ?? null;
-  const changes = prop ? realChanges(prop) : [];
-  const score = pct(prop?.score);
+  const changes = realChanges(item);
+  const score = pct(item.score);
   const sources = [...new Set(changes.map((x) => x.source).filter(Boolean))] as string[];
   const fmtDur = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
-  const title = prop?.current.title || track?.title || t("(无标题)");
+  const title = item.current.title || track?.title || t("(无标题)");
 
   return (
     <div className="drawer-inner">
@@ -633,7 +619,7 @@ function ReviewDrawer({
             {title}
           </div>
           <div className="muted" style={{ fontSize: "var(--f-xs)" }}>
-            {[prop?.current.artist || track?.artist, prop?.current.album || track?.album, track?.year]
+            {[item.current.artist || track?.artist, item.current.album || track?.album, track?.year]
               .filter(Boolean)
               .join(" · ")}
           </div>
@@ -698,8 +684,7 @@ function ReviewDrawer({
               })
             ) : (
               <div className="side-note">
-                {t("这一项来自流程检查（{kind}），不附带字段建议。处理方式：确认后跳过或接受记录。",
-                  { kind: t(KIND_LABEL[item.kind] ?? item.kind) })}
+                {t("这一项没有实质字段改动（可能只是简繁用字差异）。可以直接跳过。")}
               </div>
             )}
           </>
@@ -735,8 +720,11 @@ function ReviewDrawer({
             <div className="shell-kv">
               <span className="k">{t("类型")}</span>
               <span className="v">
-                {t(KIND_LABEL[item.kind] ?? item.kind)}
-                {item.reason ? ` · ${item.reason}` : ""}
+                {kindOf(item) === "conflict"
+                  ? t("多源冲突")
+                  : kindOf(item) === "script"
+                    ? t("仅简繁差异")
+                    : t("有改动")}
               </span>
             </div>
           </div>
