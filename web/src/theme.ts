@@ -13,7 +13,7 @@ export function applyTheme(mode: ThemeMode) {
 
 export function getTheme(): ThemeMode {
   const v = localStorage.getItem("mt.theme");
-  return v === "dark" || v === "light" || v === "system" ? v : "light";
+  return v === "dark" || v === "light" || v === "system" ? v : "dark"; // 方向 A：深色为默认
 }
 
 export function setTheme(mode: ThemeMode) {

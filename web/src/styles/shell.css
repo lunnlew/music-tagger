@@ -115,28 +115,18 @@ input[type="checkbox"]:checked::after {
 .shell-search > span:first-of-type { overflow: hidden; text-overflow: ellipsis; }
 .shell-spacer { flex: 1; min-width: 0; }
 
-/* ---- 左栏：阶段流水线 + 其他 ---- */
-.rail { background: var(--surface); border-right: 1px solid var(--line); display: flex; flex-direction: column; overflow-y: auto; }
-.libcard { margin: var(--s3); padding: var(--s3); border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--surface-2); flex: none; }
-.libcard .nm { font-weight: 600; font-size: var(--f-sm); display: flex; align-items: center; gap: 6px; }
-.libcard .mt { font-size: var(--f-xs); color: var(--muted); margin-top: 2px; }
-.rail-title { font-size: var(--f-xs); color: var(--muted); padding: var(--s3) var(--s4) var(--s1); font-weight: 600; letter-spacing: .04em; flex: none; }
-.stage { display: flex; align-items: flex-start; gap: var(--s3); padding: var(--s2) var(--s4); cursor: pointer; border-left: 2px solid transparent; flex: none; }
-.stage:hover { background: var(--hover); }
-.stage.on { background: var(--primary-soft); border-left-color: var(--primary); }
-.stage .ico { width: 22px; height: 22px; border-radius: 50%; border: 1.5px solid var(--line-strong); display: grid; place-items: center; font-size: var(--f-2xs); font-weight: 700; color: var(--muted); flex: none; margin-top: 2px; }
-.stage.done .ico { background: var(--success); border-color: var(--success); color: #fff; }
-.stage.now .ico { background: var(--primary); border-color: var(--primary); color: #fff; }
-.stage .nm { font-size: var(--f-sm); font-weight: 500; white-space: nowrap; }
-.stage.on .nm { color: var(--primary); font-weight: 600; }
-.stage .sub { font-size: var(--f-xs); color: var(--muted); white-space: nowrap; }
-.stage .cnt { margin-left: auto; font-family: var(--font-num); font-size: var(--f-xs); color: var(--muted); flex: none; }
-.rail-foot { margin-top: auto; border-top: 1px solid var(--line); padding: var(--s1) 0; flex: none; }
-.rail-item { display: flex; align-items: center; gap: var(--s2); height: 34px; padding: 0 var(--s4); border-radius: 0; font-size: var(--f-sm); color: var(--muted); cursor: pointer; }
-.rail-item:hover { background: var(--hover); color: var(--text); }
-.rail-item.on { background: var(--primary-soft); color: var(--primary); font-weight: 600; }
-.rail-item .cnt { margin-left: auto; font-family: var(--font-num); font-size: var(--f-xs); color: var(--muted); }
-
+/* ---- 左栏（方向 A「工作站」）：库名头卡 + 纯导航 ---- */
+  .rail { background: var(--surface); border-right: 1px solid var(--line); display: flex; flex-direction: column; overflow-y: auto; }
+  .libcard { margin: 10px; padding: 12px; border-radius: var(--r-md); background: var(--surface-2); flex: none; }
+  .libcard .nm { font-weight: 700; font-size: var(--f-md); display: flex; align-items: center; gap: 6px; }
+  .libcard .mt { font-size: var(--f-xs); color: var(--muted); margin-top: 3px; }
+  .rail-foot { margin-top: auto; border-top: 1px solid var(--line); padding: var(--s1) 0; flex: none; }
+  .rail-item { display: flex; align-items: center; gap: var(--s2); height: 30px; padding: 0 12px; margin: 0 8px; border-radius: var(--r-md); font-size: var(--f-sm); color: var(--muted); cursor: pointer; }
+  .rail-item:hover { background: var(--hover); color: var(--text); }
+  .rail-item.on { background: var(--primary-soft); color: var(--primary); font-weight: 600; }
+  .rail-item .cnt { margin-left: auto; font-family: var(--font-num); font-size: var(--f-xs); color: var(--muted); }
+  .rail-item .cnt.running { color: var(--busy); font-weight: 600; }
+  
 /* ---- 主区 ---- */
 /* min-height:0 + overflow:hidden 必须有：.main 作为 grid item 的自动最小尺寸
    = 内容高度，内容一高就会把 .main 撑大、把底栏顶出屏幕（实测底部统计条被推出画面） */
@@ -319,7 +309,7 @@ td.fill { max-width: none; }
 .shell-main .trow:hover { background: var(--hover); }
 
 /* 状态徽章按设计稿的 pill 风格 */
-.shell-main .badge { border-radius: var(--r-full); padding: 1px 10px; font-size: var(--f-2xs); font-weight: 500; }
+.shell-main .badge { border-radius: var(--r-md); padding: 2px 8px; font-size: 11px; font-weight: 600; display: inline-flex; align-items: center; gap: 5px; }
 
 /* 表格底部分页 */
 .shell-main .table-foot { padding: var(--s2) var(--s4); border-top: 1px solid var(--line); }

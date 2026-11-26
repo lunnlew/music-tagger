@@ -107,7 +107,7 @@ export function TrackTable({ tracks, onOpen, selected: selProp, onSelectionChang
   const lang = useLang();
   const data = tracks ?? [];
   const parentRef = useRef<HTMLDivElement>(null);
-  const [rowH, setRowH] = useState(34);
+  const [rowH, setRowH] = useState(30);
   const [innerSel, setInnerSel] = useState<Set<number>>(() => new Set());
   const selected = selProp ?? innerSel;
   const setSelected = onSelectionChange ?? setInnerSel;
@@ -123,7 +123,7 @@ export function TrackTable({ tracks, onOpen, selected: selProp, onSelectionChang
   useEffect(() => {
     const measure = () => {
       const el = parentRef.current?.querySelector<HTMLElement>(".trow");
-      if (el) setRowH(Math.round(el.getBoundingClientRect().height) || 34);
+      if (el) setRowH(Math.round(el.getBoundingClientRect().height) || 30);
     };
     measure();
     window.addEventListener("resize", measure);
