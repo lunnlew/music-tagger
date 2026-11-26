@@ -4,25 +4,54 @@ import { countsApi, jobsApi } from "../api/client";
 import { t } from "../i18n";
 import { useLibrary } from "../state/library";
 
-/** 左栏分组（方向 A「表格台」）：曲库 / 工具，每项带线性图标。 */
+/** 左栏 = 唯一导航（2026-11-26 统一）。
+ *
+ * 规则：
+ * - 一个页面只在这里出现一次，页面内部不再有第二套导航。
+ * - 设置的各个分区也在这里列出（通用 / 自动化 / 数据源 / 调优 / 库与根），
+ *   设置页自己不再画子导航——同一份子导航在 5 个页面重复出现，
+ *   而且它把「导入导出」反向指回左栏已有的 /import。
+ */
 const GROUPS: { label: string; items: { to: string; label: string; icon: string }[] }[] = [
   {
     label: "曲库",
     items: [
       { to: "/library", label: "全部曲目", icon: "M4 19V6a2 2 0 0 1 2-2h9l5 5v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z" },
+      { to: "/review", label: "待复核", icon: "M3 12a9 9 0 1 0 3-6.7M3 5v5h5" },
       { to: "/organize", label: "整理归档", icon: "M3 7h7l2 3h9v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" },
-      { to: "/gaps", label: "缺口与重复", icon: "M12 8v5m0 3h.01M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18Z" },
     ],
   },
   {
-    label: "工具",
+    // 原设计 §10.1 的「浏览」分组：按维度看同一个曲库。
+    // 三个视图都落在曲库页（?view=），不是独立页面。
+    label: "浏览",
+    items: [
+      { to: "/library?view=artists", label: "艺术家", icon: "M12 8a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Zm-7 12c0-3.5 3-6 7-6s7 2.5 7 6" },
+      { to: "/library?view=albums", label: "专辑", icon: "M12 20a8 8 0 1 0 0-16 8 8 0 0 0 0 16Zm0-5.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z" },
+      { to: "/library?view=folders", label: "文件夹", icon: "M3 7h7l2 3h9v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" },
+    ],
+  },
+  {
+    label: "数据",
     items: [
       { to: "/import", label: "导入导出", icon: "M12 3v10m0 0 4-4m-4 4-4-4M4 17v3h16v-3" },
       { to: "/history", label: "历史版本", icon: "M3 12a9 9 0 1 0 3-6.7M3 5v5h5" },
       { to: "/trash", label: "回收区", icon: "M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13" },
-      { to: "/jobs", label: "任务", icon: "M4 5h16M4 12h16M4 19h10" },
+    ],
+  },
+  {
+    label: "运行",
+    items: [
+      { to: "/jobs", label: "任务", icon: "M4 6h16M4 12h16M4 18h10" },
       { to: "/logs", label: "日志", icon: "M4 5h16v14H4zM8 9h8M8 13h5" },
-      { to: "/settings", label: "设置", icon: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm7.4 0a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z" },
+    ],
+  },
+  {
+    // 设置的各个分区在设置页内部切换（同一套 tabs 视觉），
+    // 左栏只留一个入口 —— 否则同一个功能在两处出现。
+    label: "设置",
+    items: [
+      { to: "/settings", label: "设置", icon: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm7.4 0a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0-.3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z" },
     ],
   },
 ];
@@ -90,7 +119,10 @@ export function StageRail() {
           <div className="rail-group" key={g.label}>
             <div className="rail-label">{t(g.label)}</div>
             {g.items.map((it) => {
-              const active = loc.pathname === it.to || loc.pathname.startsWith(it.to + "/");
+              const [pathPart, queryPart] = it.to.split("?");
+              const active = queryPart
+                ? loc.pathname === pathPart && loc.search.includes(queryPart)
+                : (loc.pathname === pathPart || loc.pathname.startsWith(pathPart + "/")) && !loc.search.includes("view=");
               const cnt = it.to === "/library" && c ? c.total : undefined;
               return (
                 <Link key={it.to} to={it.to} className={`rail-item${active ? " on" : ""}`}>

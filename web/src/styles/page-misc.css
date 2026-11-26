@@ -34,7 +34,9 @@
 /* ============================================================
  * 1) 导入 /import（照 design/redesign/import.html：分步向导）
  * ============================================================ */
-.imp-cols { grid-template-columns: 240px minmax(0, 1fr); }
+/* 导入页：原来左侧还有一列「已完成步骤」卡片，和顶部的步骤条说的是同一件事。
+   两套步骤指示器是页面显得乱的根源，去掉左列，只留步骤条 + 当前步骤内容。 */
+.imp-cols { grid-template-columns: minmax(0, 1fr); }
 
 /* ---- 步骤条：一次只做一个决定 ---- */
 .stepbar {
@@ -439,3 +441,20 @@ button.sstep { cursor: pointer; }
 .fmt-card.on .fmt-ico { background: var(--primary); border-color: var(--primary); color: #fff; }
 .fmt-card .ft { font-size: var(--f-sm); font-weight: 600; }
 .fmt-card .fd { font-size: var(--f-xs); color: var(--muted); margin-top: 2px; line-height: 1.6; }
+
+/* 导入页：已选文件摘要（原左侧卡片的信息，挪到当前步骤顶部一行） */
+.imp-sel {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  padding: 8px var(--s4);
+  margin-bottom: var(--s3);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  font-size: var(--f-xs);
+  min-width: 0;
+}
+.imp-sel svg { width: 14px; height: 14px; color: var(--muted); flex: none; }
+.imp-sel .fname { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.imp-sel .meta { color: var(--muted); flex: none; }

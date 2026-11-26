@@ -1099,6 +1099,30 @@ export const countsApi = {
     api<{ ok: boolean; requeued: number }>('/api/scrape/retry-failed', { method: 'POST' }),
 };
 
+export const albumsApi = {
+  /** 专辑分页列表（左栏「浏览 → 专辑」用） */
+  list: (libraryId: number, q?: string, offset = 0, limit = 100) =>
+    api<{
+      items: { name: string; count: number; scraped: number; coverage: number }[];
+      total: number;
+    }>(
+      `/api/albums?library_id=${libraryId}&offset=${offset}&limit=${limit}` +
+        (q && q.trim() ? `&q=${encodeURIComponent(q.trim())}` : ""),
+    ),
+};
+
+export const foldersApi = {
+  /** 文件夹分页列表（左栏「浏览 → 文件夹」用；按曲目所在目录分组） */
+  list: (libraryId: number, q?: string, offset = 0, limit = 100) =>
+    api<{
+      items: { name: string; count: number }[];
+      total: number;
+    }>(
+      `/api/folders?library_id=${libraryId}&offset=${offset}&limit=${limit}` +
+        (q && q.trim() ? `&q=${encodeURIComponent(q.trim())}` : ""),
+    ),
+};
+
 export const artistsApi = {
   /** 艺术家分页列表（主区「按艺术家浏览」用） */
   list: (libraryId: number, q?: string, offset = 0, limit = 100) =>

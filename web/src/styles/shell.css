@@ -467,3 +467,39 @@ td.fill { max-width: none; }
    空着却带着背景样式时，会在行尾露出一个莫名其妙的白方块（实测任务页）。 */
 .ops .sel:empty,
 .shell-statusbar .sel:empty { display: none; }
+
+/* 操作行右侧的主动作（查标签 / 扫描）：整个页面只有这一处主动作 */
+.ops-primary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s2);
+  margin-left: var(--s4);
+  padding-left: var(--s4);
+  border-left: 1px solid var(--line);
+}
+.ops-primary .btn { height: 28px; }
+/* 视图 chips 行不再独占一行高：操作并入后它只承载筛选 */
+.viewtabs { padding: 8px var(--s4); }
+
+/* 浏览视图（艺术家/专辑/文件夹）的标题行：
+   这些视图不用曲目表的 chips 和批量操作，需要一行说明「现在看的是什么」+ 回去的路。 */
+.browse-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--s3);
+  padding: 10px var(--s4);
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+.browse-head .bh-t {
+  font-size: var(--f-md);
+  font-weight: 600;
+}
+.browse-head .bh-n {
+  font-size: var(--f-xs);
+  color: var(--muted);
+}
+.browse-head .spacer {
+  flex: 1;
+}

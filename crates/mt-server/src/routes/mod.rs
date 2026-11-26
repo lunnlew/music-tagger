@@ -148,6 +148,8 @@ pub(crate) fn build(state: AppState) -> Router {
         .route("/api/trash/purge", post(api_purge_trash))
         .route("/api/libraries/{id}/stats", get(api_library_stats))
         .route("/api/artists", get(api_artists))
+        .route("/api/albums", get(api_albums))
+        .route("/api/folders", get(api_folders))
         .route("/api/libraries/{id}/counts", get(api_library_counts))
         .route("/api/scrape/retry-failed", post(api_scrape_retry_failed))
         // ADR-0001：交互式接受后的收尾改记 **accepted**（已接受，写库未写盘）

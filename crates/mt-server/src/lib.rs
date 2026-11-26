@@ -115,7 +115,8 @@ use crate::routes::static_assets::{
 // mt-app（桌面壳）通过 crate 根使用这个类型，必须 re-export
 pub use crate::routes::static_assets::WindowControl;
 use crate::routes::tracks::{
-    api_artists, api_get_track, api_revert_track, api_track_field_sources, api_track_ops,
+    api_albums, api_artists, api_folders, api_get_track, api_revert_track,
+    api_track_field_sources, api_track_ops,
     api_track_versions, list_tracks,
 };
 use crate::routes::watch::{
@@ -1016,6 +1017,19 @@ pub async fn run_server_with_hooks(
                                          WHERE id = ?1 AND duration_sec = 0",
                                         params![id, r.duration_sec],
                                     );
+                                }
+                                // 文件读成功、但文件里**本来就没有标签**（网易云 wma 这类：
+                                // ASF 的 Content Description 长度全为 0）。这种曲目绝对不能
+                                // 用空标签 upsert —— 那会把文件名推断出来的标题/专辑清掉；
+                                // 也不该留「不可读」标记（它是可读的，只是没有标签）。
+                                if r.tags == mt_core::TagSet::default() {
+                                    let _ = conn.execute(
+                                        "UPDATE tag SET extras_json = json_remove(extras_json, '$.UnreadableFormat') \
+                                         WHERE track_id = ?1 \
+                                           AND coalesce(extras_json,'') LIKE '%UnreadableFormat%'",
+                                        params![id],
+                                    );
+                                    continue;
                                 }
                                 let needs_version =
                                     crate::scanim::should_backfill_tag(&conn, id, &r.tags)

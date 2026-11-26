@@ -2,7 +2,7 @@ import { scrapeApi } from "../../api/client";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearchParams, Link } from "react-router-dom";
-import { ApiError, artistsApi, countsApi, coverApi, jobsApi, scanApi, tracksApi, waitJob } from "../../api/client";
+import { ApiError, albumsApi, artistsApi, countsApi, foldersApi, coverApi, jobsApi, scanApi, tracksApi, waitJob } from "../../api/client";
 import type { MockTrack } from "./mockTracks";
 import { OfflineBanner } from "../../components/OfflineBanner";
 import { useLibrary } from "../../state/library";
@@ -22,7 +22,7 @@ import { BatchBar } from "./BatchBar";
  */
 export function LibraryPage() {
   const lang = useLang();
-  const [sp] = useSearchParams();
+  const [sp, setSp] = useSearchParams();
   // 侧栏点艺术家 → /library?artist=Beyond，这里把它落成搜索词
   const artistParam = sp.get("artist") ?? "";
   // ?smart= 让「复核 / 重复 / 已锁定」能有直达链接。
@@ -61,7 +61,18 @@ export function LibraryPage() {
   const [term, setTerm] = useState("");
   const [filter, setFilter] = useState<SmartFilter>("all");
   // 主区视图：曲目表 / 按艺术家浏览（艺术家不进侧栏，数量会随库增长）
-  const [view, setView] = useState<"tracks" | "artists">("tracks");
+    // 浏览视图：左栏「浏览 → 艺术家 / 专辑 / 文件夹」直达（?view=）；
+  // 三个视图都是曲库这张表的另一种看法，不是独立页面。
+  // 必须从 URL 派生而不是 useState 快照：左栏是 <Link>，只改 URL、不重挂组件。
+  const viewParam = sp.get("view");
+  const view: "tracks" | "artists" | "albums" | "folders" =
+    viewParam === "artists" || viewParam === "albums" || viewParam === "folders" ? viewParam : "tracks";
+  const setView = (v: "tracks" | "artists" | "albums" | "folders") => {
+    const next = new URLSearchParams(sp);
+    if (v === "tracks") next.delete("view");
+    else next.set("view", v);
+    setSp(next);
+  };
   const [artist, setArtist] = useState("");
   // 按刮削状态看曲目：无需改动 / 失败 / 待确认
   const [scrapeFilter, setScrapeFilter] = useState<"" | "noop" | "failed" | "pending">("");
@@ -141,6 +152,19 @@ export function LibraryPage() {
   // 文本搜索由服务端完成（全库），这里只做「缺标签」视图筛选
   const realItems = allItems;
   // 缺标签数走服务端统计（只统计当前页会随分页漂移）
+  const albumsQ = useQuery({
+    queryKey: ["albums", current.id, artistQuery],
+    queryFn: () => albumsApi.list(current.id, artistQuery, 0, 200),
+    enabled: view === "albums" && current.id > 0,
+    retry: 0,
+  });
+  const foldersQ = useQuery({
+    queryKey: ["folders", current.id, artistQuery],
+    queryFn: () => foldersApi.list(current.id, artistQuery, 0, 200),
+    enabled: view === "folders" && current.id > 0,
+    retry: 0,
+  });
+
   const artistsQ = useQuery({
     queryKey: ["artists", current.id, artistQuery],
     queryFn: () => artistsApi.list(current.id, artistQuery, 0, 200),
@@ -453,23 +477,7 @@ export function LibraryPage() {
   return (
     <AppShell
       search={{ value: query, onChange: setQuery }}
-      barRight={
-        <button
-          className="btn btn-primary"
-          onClick={() => navigate("/match", { state: { from: "/library" } })}
-          disabled={!live || total === 0}
-        >
-          <svg className="icon" viewBox="0 0 24 24">
-            <path d="m12 3 1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9Z" />
-          </svg>
-          {t("查标签", lang)}
-        </button>
-      }
-      drawer={
-        <>
-          <DetailPanel track={realItems[0]} />
-        </>
-      }
+      drawer={view === "tracks" ? <DetailPanel track={realItems[0]} /> : undefined}
       statusLeft={
         <>
           {/* 方向 A：底栏用进度条讲清「到哪一步了」，不用纯数字 */}
@@ -502,6 +510,8 @@ export function LibraryPage() {
       <OfflineBanner />
 
       {/* 视图 tabs：这��张表的另一种看法，不是独立页面（Notion 式）*/}
+      {/* 视图 chips 只在曲目表用；浏览视图不适用 */}
+      {view === "tracks" && (
       <div className="viewtabs">
         <div className="tabs">
           <button className={`vtab${filter === "all" ? " on" : ""}`} onClick={() => setFilter("all")}>
@@ -564,40 +574,12 @@ export function LibraryPage() {
             {t("最近导入")}
           </button>
         </div>
-        <button className="btn btn-ghost">
-          {t("排序")}：{sortKey === "added" ? t("最近更新") : t("默认")}
-          <svg className="icon" viewBox="0 0 24 24">
-            <path d="m6 9 6 6 6-6" />
-          </svg>
-        </button>
       </div>
-
-      {/* 待办条：唯一主数字 + 唯一主行动 */}
-      <div className="todo">
-        <div className="big num">{missingCount.toLocaleString()}</div>
-        <div>
-          <div className="txt">{t("首还没有标签", lang)}</div>
-          <div className="sub">
-            {t("已识别")} <span className="num">{pendingSuggestions}</span> ·{" "}
-            {t("待复核")} <span className="num">{pendingSuggestions}</span> ·{" "}
-            {t("重复")} <span className="num">{countsQ.data?.duplicate ?? 0}</span>
-          </div>
-        </div>
-        <div className="acts">
-          <button
-            className="btn btn-lg btn-primary"
-            onClick={() => navigate("/match", { state: { from: "/library" } })}
-            disabled={!live || total === 0}
-          >
-            {t("查标签", lang)}
-          </button>
-          <button className="btn btn-lg" onClick={() => void doScan()} disabled={scanning}>
-            {scanning ? t("扫描中…", lang) : t("扫描全部", lang)}
-          </button>
-        </div>
-      </div>
+      )}
 
       {/* 操作行：范围永远可见（darktable 模式）*/}
+      {/* 操作行：批量动作只对曲目表有意义，浏览视图下隐藏 */}
+      {view === "tracks" && (
       <div className="ops">
         <span className="range">
           {t("对当前视图")} <b>{libraryTotal.toLocaleString()}</b> {t("首：")}
@@ -641,7 +623,24 @@ export function LibraryPage() {
             {t("已选")} <b>{selected.size}</b> {t("首")} / {t("共")} <b>{libraryTotal.toLocaleString()}</b>
           </span>
         </span>
+        {/* 这一行的主动作：整个页面只有这一处「查标签」 */}
+        <span className="ops-primary">
+          <button className="btn" onClick={() => void doScan()} disabled={scanning}>
+            {scanning ? t("扫描中…", lang) : t("扫描全部", lang)}
+          </button>
+          <button
+            className="btn btn-primary"
+            onClick={() => navigate("/match", { state: { from: "/library" } })}
+            disabled={!live || total === 0}
+          >
+            <svg className="icon" viewBox="0 0 24 24">
+              <path d="m12 3 1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9Z" />
+            </svg>
+            {t("查标签", lang)}
+          </button>
+        </span>
       </div>
+      )}
 
       {/* 提示条 */}
       {q.isError && !all && (
@@ -713,6 +712,29 @@ export function LibraryPage() {
           {t("这个库还没有曲目。给它添加根目录并扫描后，曲目会出现在这里。", lang)}
         </div>
       )}
+      {view !== "tracks" && (
+        <div className="browse-head">
+          <span className="bh-t">
+            {view === "artists"
+              ? t("按艺术家浏览", lang)
+              : view === "albums"
+                ? t("按专辑浏览", lang)
+                : t("按文件夹浏览", lang)}
+          </span>
+          <span className="bh-n num">
+            {view === "artists"
+              ? (artistsQ.data?.total ?? 0)
+              : view === "albums"
+                ? (albumsQ.data?.total ?? 0)
+                : (foldersQ.data?.total ?? 0)}{" "}
+            {t("项", lang)}
+          </span>
+          <span className="spacer" />
+          <button className="btn btn-ghost" onClick={() => setView("tracks")}>
+            {t("返回曲目表", lang)}
+          </button>
+        </div>
+      )}
       {view === "artists" ? (
         <div className="artist-list">
           <input
@@ -739,6 +761,61 @@ export function LibraryPage() {
           ))}
           {(artistsQ.data?.items ?? []).length === 0 && (
             <div className="shell-empty">{t("没有匹配的艺术家", lang)}</div>
+          )}
+        </div>
+      ) : view === "albums" ? (
+        <div className="artist-list">
+          <input
+            className="dlg-input"
+            style={{ margin: "8px 12px", width: 260 }}
+            placeholder={t("搜索专辑", lang)}
+            value={artistQuery}
+            onChange={(e) => setArtistQuery(e.target.value)}
+          />
+          {(albumsQ.data?.items ?? []).map((a) => (
+            <button
+              key={a.name}
+              className="artist-row"
+              onClick={() => {
+                setQuery(a.name);
+                setView("tracks");
+                setPage(0);
+              }}
+            >
+              <span className="artist-name">{a.name}</span>
+              <span className="artist-count">{a.count} {t("首", lang)}</span>
+              <span className="artist-cov">{(a.coverage * 100).toFixed(0)}%</span>
+            </button>
+          ))}
+          {(albumsQ.data?.items ?? []).length === 0 && (
+            <div className="shell-empty">{t("没有匹配的专辑", lang)}</div>
+          )}
+        </div>
+      ) : view === "folders" ? (
+        <div className="artist-list">
+          <input
+            className="dlg-input"
+            style={{ margin: "8px 12px", width: 260 }}
+            placeholder={t("搜索文件夹", lang)}
+            value={artistQuery}
+            onChange={(e) => setArtistQuery(e.target.value)}
+          />
+          {(foldersQ.data?.items ?? []).map((f) => (
+            <button
+              key={f.name || "__root__"}
+              className="artist-row"
+              onClick={() => {
+                setQuery(f.name);
+                setView("tracks");
+                setPage(0);
+              }}
+            >
+              <span className="artist-name">{f.name || t("(根目录)", lang)}</span>
+              <span className="artist-count">{f.count} {t("首", lang)}</span>
+            </button>
+          ))}
+          {(foldersQ.data?.items ?? []).length === 0 && (
+            <div className="shell-empty">{t("没有匹配的文件夹", lang)}</div>
           )}
         </div>
       ) : (

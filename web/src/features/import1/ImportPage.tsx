@@ -294,74 +294,25 @@ export function ImportPage() {
         {msg && <div className="warnbar">{msg}</div>}
 
         <div className="s6-cols imp-cols">
-          {/* 左窄栏：已完成步骤的摘要（文件 + 已选策略） */}
-          <aside className="imp-wiz">
-            <div className="rail-title">{t("已完成步骤", lang)}</div>
-            <div className="wcard">
-              <div className="wh">
-                <span className="wn">1</span>
-                <span className="wt">{t("选择文件", lang)}</span>
-                <span className={`pill ${hasContent ? "pill-ok" : "pill-pending"}`}>
-                  {hasContent ? t("完成", lang) : t("待选择", lang)}
+
+          {/* 当前步骤的内容 */}
+          <section className="imp-pane">
+            {/* 已选文件摘要：原来显示在左侧「已完成步骤」卡片里，
+                那列删掉后信息不能丢，挪到当前步骤顶部一行。 */}
+            {hasContent && (
+              <div className="imp-sel">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9}>
+                  <path d="M14 3v5h5M6 3h9l5 5v13H6z" />
+                </svg>
+                <span className="fname" title={fileName ?? undefined}>
+                  {fileName ?? t("粘贴的 CSV 内容", lang)}
+                </span>
+                {fileSize > 0 && <span className="meta num">{fmtBytes(fileSize)}</span>}
+                <span className="meta num">
+                  {parsed.length.toLocaleString()} {t("行", lang)}
                 </span>
               </div>
-              <div className="wb">
-                {hasContent ? (
-                  <>
-                    <div className="fname" title={fileName ?? undefined}>
-                      {fileName ?? t("粘贴的 CSV 内容", lang)}
-                    </div>
-                    {fileSize > 0 && (
-                      <div className="kv">
-                        <span className="k">{t("大小", lang)}</span>
-                        <span className="v num">{fmtBytes(fileSize)}</span>
-                      </div>
-                    )}
-                    <div className="kv">
-                      <span className="k">{t("数据行", lang)}</span>
-                      <span className="v num">{parsed.length.toLocaleString()}</span>
-                    </div>
-                    <div className="kv">
-                      <span className="k">{t("编码", lang)}</span>
-                      <span className="v">UTF-8</span>
-                    </div>
-                    <button className="btn" onClick={() => fileRef.current?.click()}>
-                      {t("更换文件", lang)}
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    <div className="wnote" style={{ margin: 0 }}>
-                      {t("选择一个 CSV 文件，或直接在右边粘贴内容", lang)}
-                    </div>
-                    <button className="btn" onClick={() => fileRef.current?.click()}>
-                      {t("选择 CSV 文件", lang)}
-                    </button>
-                  </>
-                )}
-              </div>
-            </div>
-
-            <div className="wcard">
-              <div className="wh">
-                <span className="wn">2</span>
-                <span className="wt">{t("冲突策略", lang)}</span>
-                <span className="pill pill-ok">{t("完成", lang)}</span>
-              </div>
-              <div className="wb">
-                <div className="kv">
-                  <span className="k">{t("曲库已有标签", lang)}</span>
-                  <span className="v">{t(CONFLICTS.find((c) => c.key === conflict)!.title, lang)}</span>
-                </div>
-                <button className="btn" onClick={() => setStep(2)}>
-                  {t("修改策略", lang)}
-                </button>
-              </div>
-            </div>
-          </aside>
-
-          {/* 中栏：当前步骤的内容 */}
-          <section className="imp-pane">
+            )}
             {/* 第 1 步：选文件 */}
             {step === 1 && (
               <>

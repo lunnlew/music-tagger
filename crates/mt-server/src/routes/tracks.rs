@@ -641,6 +641,132 @@ pub(crate) async fn api_artists(
     Json(serde_json::json!({ "items": items, "total": total })).into_response()
 }
 
+/// 专辑分页列表：与 api_artists 同构，供左栏「浏览 → 专辑」用。
+/// 只列有专辑名的曲目；专辑的曲目数与已刮比例口径同艺术家。
+pub(crate) async fn api_albums(
+    State(st): State<AppState>,
+    axum::extract::Query(q): axum::extract::Query<ArtistsQuery>,
+) -> Response {
+    let limit = q.limit.clamp(1, 500);
+    let offset = q.offset.max(0);
+    let like = q
+        .q
+        .as_ref()
+        .filter(|v| !v.trim().is_empty())
+        .map(|v| format!("%{}%", v.trim()));
+    let Some(conn) = st.read_conn() else {
+        return api_err(StatusCode::SERVICE_UNAVAILABLE, 1, "数据库暂时不可用");
+    };
+
+    let total: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM (
+                SELECT g.album FROM track t JOIN tag g ON g.track_id = t.id
+                WHERE (?1 IS NULL OR t.library_id = ?1)
+                  AND (?2 IS NULL OR g.album LIKE ?2 ESCAPE '\\')
+                  AND COALESCE(g.album,'') <> ''
+                GROUP BY g.album)",
+            params![q.library_id, like],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+
+    let handled = crate::patches::proposal_status_in(crate::patches::PROPOSAL_STATUS_HANDLED);
+    let mut stmt = match conn.prepare(&format!(
+        "SELECT g.album AS name, count(*) AS n,
+                sum(CASE WHEN EXISTS (
+                        SELECT 1 FROM scrape_proposal sp
+                        WHERE sp.track_id = t.id AND sp.status IN ({handled})) THEN 1 ELSE 0 END) AS scraped
+         FROM track t JOIN tag g ON g.track_id = t.id
+         WHERE (?1 IS NULL OR t.library_id = ?1)
+           AND (?2 IS NULL OR g.album LIKE ?2 ESCAPE '\\')
+           AND COALESCE(g.album,'') <> ''
+         GROUP BY g.album
+         ORDER BY n DESC, name
+         LIMIT ?3 OFFSET ?4"
+    )) {
+        Ok(s) => s,
+        Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    };
+    let items: Vec<serde_json::Value> = stmt
+        .query_map(params![q.library_id, like, limit, offset], |r| {
+            let name: String = r.get(0)?;
+            let n: i64 = r.get(1)?;
+            let scraped: i64 = r.get(2)?;
+            Ok(serde_json::json!({
+                "name": name, "count": n, "scraped": scraped,
+                "coverage": if n > 0 { scraped as f64 / n as f64 } else { 0.0 },
+            }))
+        })
+        .and_then(|it| it.collect::<Result<Vec<_>, _>>())
+        .unwrap_or_default();
+
+    Json(serde_json::json!({ "items": items, "total": total })).into_response()
+}
+
+/// 文件夹分页列表：按曲目所在目录分组（NAS 库里 rel_path 用反斜杠，
+/// 本地库用正斜杠，两个都算）。没有父目录的曲目归到根目录。
+pub(crate) async fn api_folders(
+    State(st): State<AppState>,
+    axum::extract::Query(q): axum::extract::Query<ArtistsQuery>,
+) -> Response {
+    let limit = q.limit.clamp(1, 500);
+    let offset = q.offset.max(0);
+    let like = q
+        .q
+        .as_ref()
+        .filter(|v| !v.trim().is_empty())
+        .map(|v| format!("%{}%", v.trim()));
+    let Some(conn) = st.read_conn() else {
+        return api_err(StatusCode::SERVICE_UNAVAILABLE, 1, "数据库暂时不可用");
+    };
+
+    // 取 rel_path 最后一个分隔符之前的部分
+    let dir_expr = "CASE
+        WHEN instr(replace(t.rel_path, '\\', '/'), '/') > 0 THEN
+            substr(replace(t.rel_path, '\\', '/'), 1,
+                   length(replace(t.rel_path, '\\', '/'))
+                   - length(replace(replace(t.rel_path, '\\', '/'), '/', '')) - 1)
+        ELSE '' END";
+
+    let total: i64 = conn
+        .query_row(
+            &format!(
+                "SELECT count(*) FROM (
+                    SELECT {dir_expr} AS d FROM track t
+                    WHERE (?1 IS NULL OR t.library_id = ?1)
+                      AND (?2 IS NULL OR {dir_expr} LIKE ?2 ESCAPE '\\')
+                    GROUP BY d)"
+            ),
+            params![q.library_id, like],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+
+    let mut stmt = match conn.prepare(&format!(
+        "SELECT {dir_expr} AS name, count(*) AS n
+         FROM track t
+         WHERE (?1 IS NULL OR t.library_id = ?1)
+           AND (?2 IS NULL OR {dir_expr} LIKE ?2 ESCAPE '\\')
+         GROUP BY {dir_expr}
+         ORDER BY n DESC, name
+         LIMIT ?3 OFFSET ?4"
+    )) {
+        Ok(s) => s,
+        Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    };
+    let items: Vec<serde_json::Value> = stmt
+        .query_map(params![q.library_id, like, limit, offset], |r| {
+            let name: String = r.get(0)?;
+            let n: i64 = r.get(1)?;
+            Ok(serde_json::json!({ "name": name, "count": n }))
+        })
+        .and_then(|it| it.collect::<Result<Vec<_>, _>>())
+        .unwrap_or_default();
+
+    Json(serde_json::json!({ "items": items, "total": total })).into_response()
+}
+
 /// 库统计（侧栏用）
 pub(crate) fn default_artists_limit() -> i64 {
     100

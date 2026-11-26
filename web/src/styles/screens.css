@@ -74,7 +74,10 @@
 .ob-list b { font-weight: 600; }
 
 /* ---------- 设置 ---------- */
-.shell-settings { grid-template-columns: 196px minmax(0,1fr) 300px; }
+/* 设置页：子导航删掉后只剩内容一栏。
+   之前留着 196px 首列（原本给子导航），结果这 196px 被内容自己占掉，
+   表单被挤成一条窄柱、控件全被裁切。 */
+.shell-settings { grid-template-columns: minmax(0, 1fr); }
 .snav { padding: 10px 8px; overflow: auto; }
 .snav-title { font-size: var(--t-xs); color: var(--muted); font-weight: 600; letter-spacing: .08em; padding: 8px 8px 6px; }
 .snav a {
@@ -87,6 +90,12 @@
 .snav a.on { background: var(--tint-primary); color: var(--primary-deep); font-weight: 600; }
 .snav svg { width: 15px; height: 15px; color: var(--muted); }
 
+.form-title {
+  font-size: var(--f-lg);
+  font-weight: 600;
+  padding: 16px 20px 12px;
+  border-bottom: 1px solid var(--line);
+}
 .form-body { overflow: auto; padding: 4px 0 24px; }
 .form-section { padding: 16px 20px; border-bottom: 1px solid var(--line); }
 .form-section:last-child { border-bottom: 0; }
@@ -101,7 +110,14 @@
 .row:last-child { border-bottom: 0; }
 .row .label { width: 150px; flex: none; font-size: var(--t-sm); }
 .row .label small { display: block; font-size: var(--t-xs); color: var(--muted); }
-.row .ctl { flex: 1; min-width: 0; }
+/* 控件与它的当前值（.val）要紧邻，不要把值甩到行尾 ——
+   ctl 占满剩余宽度时，跟在后面的 .val 会跑到屏幕最右边，中间留一大片空。
+   只有真正的输入类控件才需要撑满。 */
+.row .ctl { flex: 0 1 auto; min-width: 0; }
+.row .ctl:has(input[type="text"]),
+.row .ctl:has(input:not([type])),
+.row .ctl:has(textarea),
+.row .ctl:has(select) { flex: 1 1 auto; }
 .row .val { font-size: var(--t-xs); color: var(--muted); font-variant-numeric: tabular-nums; }
 
 .seg { display: inline-flex; border: 1px solid var(--line); border-radius: var(--r-sm); overflow: hidden; background: var(--field); }
@@ -942,4 +958,20 @@
 .cfg-apply.apply-restart {
   background: var(--warn-bg, var(--surface-2));
   color: var(--warn, var(--muted));
+}
+
+/* 设置页：标签与控件成组，不再拉到屏幕两端 */
+.form-body-aside { border-top: 1px solid var(--line); background: var(--surface-2); }
+@media (max-width: 1100px) {
+  .row { flex-wrap: wrap; }
+  .row .label { width: 100%; }
+}
+
+/* 设置项的行内说明：跟在控件下面、与控件左对齐（不再横跨整行、也不挤在 220px 标签列里）。 */
+.row .note {
+  flex-basis: 100%;
+  font-size: var(--t-xs);
+  color: var(--muted);
+  line-height: 1.6;
+  margin-top: 2px;
 }

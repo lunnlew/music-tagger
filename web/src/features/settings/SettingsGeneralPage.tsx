@@ -190,21 +190,21 @@ export function SettingsGeneralPage() {
       <div className="form-section">
         <h2>{t("启动", lang)}</h2>
         <div className="row">
-          <span className="label">{t("开机自启", lang)}{t("桌面端生效", lang)}</span>
+          <span className="label">{t("开机自启", lang)}<small>{t("桌面端生效", lang)}</small></span>
           <div className="ctl">
-            <button className={`switch${autostart ? " on" : ""}`} style={{ border: 0, background: "none" }} aria-label={t("开机自启")} onClick={() => toggle("mt.autostart", !autostart, setAutostart)} />
+            <button className={`switch${autostart ? " on" : ""}`} aria-label={t("开机自启")} onClick={() => toggle("mt.autostart", !autostart, setAutostart)} />
           </div>
         </div>
         <div className="row">
           <span className="label">{t("关闭窗口时最小化到托盘", lang)}<small>{t("桌面端生效")}</small></span>
           <div className="ctl">
-            <button className={`switch${tray ? " on" : ""}`} style={{ border: 0, background: "none" }} aria-label="最小化到托盘" onClick={() => toggle("mt.tray", !tray, setTray)} />
+            <button className={`switch${tray ? " on" : ""}`} aria-label="最小化到托盘" onClick={() => toggle("mt.tray", !tray, setTray)} />
           </div>
         </div>
         <div className="row">
           <span className="label">{t("单实例", lang)}<small>{t("桌面端生效")}</small></span>
           <div className="ctl">
-            <button className={`switch${single ? " on" : ""}`} style={{ border: 0, background: "none" }} aria-label={t("单实例")} onClick={() => toggle("mt.single", !single, setSingle)} />
+            <button className={`switch${single ? " on" : ""}`} aria-label={t("单实例")} onClick={() => toggle("mt.single", !single, setSingle)} />
           </div>
           <span className="val">{t("第二次启动会唤醒已有窗口")}</span>
         </div>
