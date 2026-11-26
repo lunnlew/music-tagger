@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { Link } from "react-router-dom";
 import { useLibrary } from "../../state/library";
 import { AppShell } from "../../components/AppShell";
 import { t, useLang } from "../../i18n";
@@ -60,22 +59,12 @@ export function ExportPage() {
 
   return (
     <AppShell
-      barRight={
-        <button className="btn btn-primary" onClick={() => void run()} disabled={busy}>
-          {busy ? t("写入中…", lang) : t("导出 {n} 首", { n: total.toLocaleString() }, lang)}
-        </button>
-      }
       statusLeft={
         <>
           <span>{t("导出不会修改任何音乐文件", lang)}</span>
           <span className="sep" />
           <span>{t("导出 {cols} 列 × {rows} 行", { cols: picked, rows: total.toLocaleString() }, lang)}</span>
         </>
-      }
-      statusRight={
-        <Link className="link" to="/import">
-          {t("导入 →", lang)}
-        </Link>
       }
     >
       {/* 操作行 */}
@@ -101,32 +90,9 @@ export function ExportPage() {
         )}
 
         <div className="s6-cols ex-cols">
-          {/* 左：步骤 + 保存位置 */}
+          {/* 左：保存位置（步骤说明去掉：导入页已经没有左侧步骤列，
+              两页保持同一种结构；当前在哪一步由页面标题说明） */}
           <aside className="tr-left">
-            <div className="rail-title">{t("步骤", lang)}</div>
-            <div style={{ margin: "0 var(--s3)" }}>
-              <div className="ex-step on">
-                <b>1</b>
-                <div style={{ minWidth: 0 }}>
-                  <span className="ett">{t("选择格式", lang)}</span>
-                  <span className="ets">{t("CSV / JSON / M3U8 / .mtlib", lang)}</span>
-                </div>
-              </div>
-              <div className="ex-step">
-                <b>2</b>
-                <div style={{ minWidth: 0 }}>
-                  <span className="ett">{t("选择字段", lang)}</span>
-                  <span className="ets">{t("只对 CSV / JSON 生效", lang)}</span>
-                </div>
-              </div>
-              <div className="ex-step">
-                <b>3</b>
-                <div style={{ minWidth: 0 }}>
-                  <span className="ett">{t("完成", lang)}</span>
-                  <span className="ets">{t("生成文件并下载", lang)}</span>
-                </div>
-              </div>
-            </div>
             <div className="rail-title">{t("保存到", lang)}</div>
             <div className="scard">
               <div className="srow">

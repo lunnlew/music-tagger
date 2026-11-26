@@ -206,7 +206,7 @@ td.fill { max-width: none; }
 .diff .new { font-weight: 600; }
 
 /* ---- 空状态 ---- */
-.shell-empty { display: grid; place-items: center; height: 100%; text-align: center; padding: var(--s6); }
+
 .shell-empty .t { font-size: var(--f-lg); font-weight: 600; margin-bottom: var(--s2); }
 .shell-empty .d { font-size: var(--f-sm); color: var(--muted); max-width: 42ch; }
 

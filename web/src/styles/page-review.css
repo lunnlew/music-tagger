@@ -6,28 +6,8 @@
  * tokens.css 里还没有定义 —— 不补的话背景全是透明、边框全变 currentColor。
  * 取值来自定稿 design/redesign/tokens.css；深色回落到现有 tint。
  * ============================================================ */
-:root {
-  --primary-soft: #eaf0ff;
-  --success-soft: #e6f4ec;
-  --warning-soft: #fff4e0;
-  --danger-soft: #fff1e7;
-  --neutral-soft: #eef2f7;
-  --line-strong: #cbd5e1;
-  --surface-3: #e7edf5;
-  --danger-hover: #9a3412;
-  --r-pill: 999px;
-  --shadow-2: 0 4px 16px rgba(15, 23, 42, 0.1);
-}
+
 :root[data-theme="dark"] {
-  --primary-soft: var(--tint-primary);
-  --success-soft: var(--tint-success);
-  --warning-soft: var(--tint-warning);
-  --danger-soft: var(--tint-danger);
-  --neutral-soft: var(--none-bg);
-  --line-strong: #3d4b5e;
-  --surface-3: #232e3b;
-  --danger-hover: #fb8a4c;
-  --shadow-2: 0 4px 16px rgba(0, 0, 0, 0.35);
 }
 
 /* ============================================================

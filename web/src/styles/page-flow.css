@@ -12,27 +12,9 @@
 /* ---- token 兜底：设计稿 tokens.css 里有、web tokens.css 还没搬来的。
  *     值照抄设计稿（design/redesign/tokens.css），S1 收口后可整块删除 ---- */
 :root {
-  --line-strong: #CBD5E1;
-  --surface-3: #E7EDF5;
-  --primary-soft: #EAF0FF;
-  --success-soft: #E6F4EC;
-  --warning-soft: #FFF4E0;
-  --danger-soft: #FFF1E7;
-  --neutral-soft: #EEF2F7;
-  --r-pill: 999px;
   --shadow-1: 0 1px 3px rgba(15, 23, 42, 0.08);
-  --shadow-2: 0 4px 16px rgba(15, 23, 42, 0.10);
-  --danger-hover: #9A3412;
 }
 :root[data-theme="dark"] {
-  --line-strong: #3D4B5C;
-  --surface-3: #29354A;
-  --primary-soft: rgba(91, 132, 247, 0.22);
-  --success-soft: rgba(61, 190, 130, 0.16);
-  --warning-soft: rgba(201, 147, 56, 0.16);
-  --danger-soft: rgba(249, 115, 22, 0.16);
-  --neutral-soft: rgba(162, 176, 192, 0.12);
-  --danger-hover: #FB923C;
 }
 
 /* ============================================================
@@ -262,7 +244,17 @@
 .tp-head .path { font-size: var(--f-xs); color: var(--muted); margin-top: 4px; font-family: var(--font-num); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tp-cmp { overflow-y: auto; padding: var(--s4) var(--s5); min-height: 0; min-width: 0; }
 .tp-section { margin-bottom: var(--s5); min-width: 0; }
-.tp-section > .t { font-size: var(--f-xs); color: var(--muted); font-weight: 600; margin-bottom: var(--s2); letter-spacing: 0.04em; }
+.tp-section > .t {
+  font-size: var(--f-2xs);
+  color: var(--muted);
+  font-weight: 700;
+  margin-bottom: var(--s2);
+  letter-spacing: 0.08em;
+  padding-bottom: 5px;
+  border-bottom: 1px solid var(--line);
+}
+/* 第一组的分组标题上方不要顶到面板边缘 */
+.tp-section:first-child > .t { margin-top: 0; }
 .tp-cmphead {
   display: grid;
   grid-template-columns: 110px minmax(0, 1fr) minmax(0, 1fr);
