@@ -53,6 +53,8 @@ fn to_track_dto(row: &rusqlite::Row<'_>) -> rusqlite::Result<TrackDto> {
         duration_sec: row.get::<_, i64>(10)? as u32,
         status: row.get(11)?,
         tags_hash: row.get(12)?,
+        // **待写盘**（ADR-0001）：库值领先于文件，界面据此显示徽标
+        pending_write: row.get::<_, i64>(16)? != 0,
         fp_status: row.get(13)?,
         // 封面索引存在库里（track.cover_at），不用扫目录
         source: row.get(15)?,
@@ -99,6 +101,10 @@ pub(crate) async fn list_tracks(
             "AND EXISTS (SELECT 1 FROM fingerprint f2 JOIN fingerprint f1 ON f1.track_id = t.id \
              WHERE f2.track_id <> t.id AND f2.kind = f1.kind AND f2.fp = f1.fp \
              AND COALESCE(f1.fp, '') <> '')",
+        ),
+        // 待写盘（ADR-0001）：接受过的值还没落进音频文件（库领先于文件）
+        Some("pending_write") => Some(
+            "AND COALESCE((SELECT g.pending_write FROM tag g WHERE g.track_id = t.id), 0) = 1",
         ),
         _ => None,
     };
@@ -201,7 +207,8 @@ pub(crate) async fn list_tracks(
                 t.status, t.tags_hash, t.fp_status, t.cover_at,
                 (SELECT f.source FROM tag_field_source f
                   WHERE f.track_id = t.id
-                  ORDER BY f.updated_at DESC, f.field LIMIT 1)
+                  ORDER BY f.updated_at DESC, f.field LIMIT 1),
+                COALESCE(g.pending_write, 0)
          FROM track t LEFT JOIN tag g ON g.track_id = t.id
          WHERE (?1 IS NULL OR t.library_id = ?1)
            AND (?5 = 0 OR g.title IS NULL OR g.title = '' OR g.artist IS NULL OR g.artist = '')
@@ -267,7 +274,8 @@ pub(crate) async fn api_get_track(
                     t.status, t.tags_hash, t.fp_status, t.cover_at,
                 (SELECT f.source FROM tag_field_source f
                   WHERE f.track_id = t.id
-                  ORDER BY f.updated_at DESC, f.field LIMIT 1)
+                  ORDER BY f.updated_at DESC, f.field LIMIT 1),
+                COALESCE(g.pending_write, 0)
              FROM track t LEFT JOIN tag g ON g.track_id = t.id
              WHERE t.id = ?1",
             params![id],
@@ -579,15 +587,11 @@ pub(crate) async fn api_revert_track(
         request_id: Some(format!("revert-{id}-{version_id}")),
         confidence: None,
     };
-    // 回退是一种**可区分的**写入：审计里要能看出「这条是回退来的」
+    // 回退是一种**可区分的**写入：审计里要能看出「这条是回退来的」。
+    // ADR-0001：回退也是「把值写进数据库」——只写库 + 置待写盘，
+    // 库值被回退成旧版本后（若与文件不同）库再次领先于文件。
     let origin = format!("revert:{version_id}");
-    match patches::apply_patch_with_origin(
-        &conn,
-        &st.data_dir,
-        st.music_dir.as_deref(),
-        &req,
-        Some(&origin),
-    ) {
+    match patches::accept_proposal(&conn, &req, Some(&origin)) {
         Ok(dto) => Json(dto).into_response(),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     }

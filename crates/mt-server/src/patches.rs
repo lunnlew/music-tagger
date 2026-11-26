@@ -1,17 +1,26 @@
-//! 写入链路（唯一写入口）：POST /api/patches → ConfirmedPatch → 原子写 → 版本记录。
+//! 写入链路（唯一写入口）：接受建议 → 只写数据库；写入文件 → 刷库值进音频文件。
+//!
+//! ADR-0001 把原来「接受即写文件」的一条路径拆成两条：
+//!
+//! - `accept_proposal`（**接受建议**，GLOSSARY）：只更新 `tag` 表 + 落一条
+//!   **标签级**历史版本（`tag_version.snapshot` 为 NULL）+ 置**待写盘**位
+//!   （`tag.pending_write = 1`）。**绝不碰音频文件。**
+//! - `write_tags_to_file`（**写入文件**）：把数据库的标签真值刷进音频文件
+//!   （复用 mt-tagger 的原子替换 + 快照），成功后回读同步 `tag` 表 + 落
+//!   **文件级**历史版本（snapshot 非空）+ 清待写盘位。
 //!
 //! 铁律：
-//! - 只接受 PatchRequest（含来源），服务端构造 ConfirmedPatch（I3）；
-//! - 写盘走 mt-tagger 的 copy→modify→atomic replace→verify + journal/snapshot；
-//! - 写完必落一条 tag_version（可回退）；request_id 幂等重放返回同一版本；
-//! - 文件不存在返回 404 语义，不创建空文件。
+//! - 两条路径都必须过 `write_admission` 写入闸门（锁 / 分级 / 置信度，Q19）；
+//! - 每次写盘成功必落一条 tag_version（I6）；回退也产生新版本（I8）；
+//! - request_id 幂等重放返回同一结果；
+//! - 写文件时文件不存在返回 404 语义，不创建空文件。
 
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, params};
 
 use mt_api::{ConfirmSourceDto, PatchRequest, WriteResultDto};
-use mt_core::{CommitId, ConfirmedPatch, Field, FieldChange, TagPatch, TagSet, TrackId};
+use mt_core::{CommitId, ConfirmedPatch, Field, FieldChange, TagPatch, TrackId};
 
 #[derive(Debug, thiserror::Error)]
 pub enum PatchError {
@@ -25,6 +34,9 @@ pub enum PatchError {
     FileMissing,
     #[error("未知字段: {0}")]
     BadField(String),
+    /// 字段值不合法（如曲序给了 "three"）：只写库路径在 apply 补丁时发现。
+    #[error("字段 {0} 的值不合法: {1}")]
+    BadValue(String, String),
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
     #[error("版本链: {0}")]
@@ -142,7 +154,8 @@ fn effective_automation_level(
 /// 写入准入闸门（SPEC-write-guard）。
 ///
 /// 之前这里什么都不查：业务锁与分级自动化都只是「设置项」——
-/// `apply_patch` 是唯一写入路径，它不查，就等于没有保护。
+/// `accept_proposal` / `write_tags_to_file` 是仅有的两条写入路径，它们不查，
+/// 就等于没有保护。
 ///
 /// 语义：
 /// - **用户显式给的值或显式操作**（改字段 / 用户提供的 CSV / 点回退）→ 全放行。
@@ -448,57 +461,46 @@ fn queue_for_review(
     );
 }
 
-/// 应用一次写请求。`data_dir` 用于 journal 与快照。
-pub fn apply_patch(
-    conn: &Connection,
-    data_dir: &Path,
-    music_dir: Option<&Path>,
-    req: &PatchRequest,
-) -> Result<WriteResultDto, PatchError> {
-    apply_patch_with_origin(conn, data_dir, music_dir, req, None)
+/// 幂等：同一 request_id 直接返回上次结果（两条路径共用）。
+fn replay_cached(conn: &Connection, request_id: Option<&str>) -> Option<WriteResultDto> {
+    let rid = request_id?;
+    let saved = pref_get(conn, &format!("req:{rid}"))?;
+    serde_json::from_str(&saved).ok()
 }
 
-/// 同上，但带上「这次写入是谁发起的」。
-///
-/// 之前所有写入在审计里都是一个样：`commit_log.reason` 硬编码 `"api-patch"`，
-/// `decision_json` 只有级别/置信度/来源，没有「回退 / 批量 / 文件名补全」的区别。
-/// 用户回退一版之后，历史里看不出那条是回退来的（能力地图里记的就是这个缺口）。
-///
-/// origin 形如 `revert:123` / `batch` / `name-to-tag` / `scrape`；
-/// 手工编辑不传（None → 沿用 `api-patch`，老行为不变）。
-pub fn apply_patch_with_origin(
-    conn: &Connection,
-    data_dir: &Path,
-    music_dir: Option<&Path>,
-    req: &PatchRequest,
-    origin: Option<&str>,
-) -> Result<WriteResultDto, PatchError> {
-    // 幂等：同一 request_id 直接返回上次结果
-    if let Some(rid) = &req.request_id
-        && let Some(saved) = pref_get(conn, &format!("req:{rid}"))
-        && let Ok(dto) = serde_json::from_str::<WriteResultDto>(&saved)
-    {
-        return Ok(dto);
+/// 把结果写进幂等缓存。
+fn cache_result(conn: &Connection, request_id: Option<&str>, dto: &WriteResultDto) {
+    if let Some(rid) = request_id {
+        let _ = pref_set(
+            conn,
+            &format!("req:{rid}"),
+            &serde_json::to_string(dto).unwrap_or_default(),
+        );
     }
+}
 
-    // 空变更集：什么都不用写。之前会照常建一条版本记录，
-    // 版本历史里就会出现「什么都没改」的噪音（刮削跳过简繁差异后很常见）。
-    if req.changes.is_empty() {
-        return Ok(WriteResultDto {
-            track_id: req.track_id,
-            outcome: "noop".into(),
-            version_id: None,
-            fields: 0,
-            skipped: Vec::new(),
-        });
+fn noop_dto(track_id: i32) -> WriteResultDto {
+    WriteResultDto {
+        track_id,
+        outcome: "noop".into(),
+        version_id: None,
+        fields: 0,
+        skipped: Vec::new(),
     }
+}
 
-    let path =
-        resolve_path(conn, req.track_id as i64, music_dir).ok_or(PatchError::TrackNotFound)?;
-    if !path.exists() {
-        return Err(PatchError::FileMissing);
+fn skipped_dto(track_id: i32, skipped: Vec<mt_api::SkippedFieldDto>) -> WriteResultDto {
+    WriteResultDto {
+        track_id,
+        outcome: "skipped".to_string(),
+        version_id: None,
+        fields: 0,
+        skipped,
     }
+}
 
+/// 解析请求里的字段变更（字段名映射只有一份：mt_core::Field::from_key）。
+fn parse_changes(req: &PatchRequest) -> Result<Vec<FieldChange>, PatchError> {
     let mut changes = Vec::with_capacity(req.changes.len());
     for c in &req.changes {
         let field = parse_field(&c.field).ok_or_else(|| PatchError::BadField(c.field.clone()))?;
@@ -508,32 +510,35 @@ pub fn apply_patch_with_origin(
             to: c.to.clone(),
         });
     }
+    Ok(changes)
+}
+
+/// 两条路径共用的「闸门 + 过滤」前置。
+///
+/// 语义（SPEC-write-guard / SPEC-field-lock，ADR-0001 两条路径都必须过闸）：
+/// - **闸门只拦机器推断（Policy）的写入**：锁命中整首跳过、L0 不写、无置信度不写。
+///   用户显式给的值 / 显式操作放行——业务锁「挡自动流程，不挡用户自己」。
+/// - **字段锁对任何来源生效**（定稿语义）：命中字段单独跳过并留审计，
+///   半自动批量（用户点了接受、值是机器给的）同样拦。
+/// - 分级/精度拦下的字段转复核队列（`scrape_proposal`），不静默丢弃。
+///
+/// 返回 (允许写入的变更, 被跳过的字段+原因)。
+fn gate_and_filter(
+    conn: &Connection,
+    req: &PatchRequest,
+    track_id: i64,
+) -> Result<(Vec<FieldChange>, Vec<mt_api::SkippedFieldDto>), PatchError> {
+    let changes = parse_changes(req)?;
     let patch = TagPatch { changes };
     if patch.is_empty() {
-        return Ok(WriteResultDto {
-            track_id: req.track_id,
-            outcome: "noop".to_string(),
-            version_id: None,
-            fields: 0,
-            skipped: Vec::new(),
-        });
+        return Ok((Vec::new(), Vec::new()));
     }
 
-    let (source, actor) = source_of(&req.source);
-
-    // —— 写入准入闸门（SPEC-write-guard）——
-    // 机器推断的写回要先过锁与分级；用户显式给的值直接放行。
-    let effective_level = effective_automation_level(conn, &req.source, req.track_id as i64);
-    match write_admission(
-        conn,
-        req.track_id as i64,
-        &req.source,
-        req.confidence,
-        effective_level,
-    ) {
+    let effective_level = effective_automation_level(conn, &req.source, track_id);
+    match write_admission(conn, track_id, &req.source, req.confidence, effective_level) {
         Admission::Allow => {}
         Admission::Blocked(reason) => {
-            // 全部跳过：文件不动、版本不记，但**原因要报出来**（不静默消失）
+            // 全部跳过：库不动、版本不记，但**原因要报出来**（不静默消失）。
             let skipped: Vec<mt_api::SkippedFieldDto> = req
                 .changes
                 .iter()
@@ -543,38 +548,25 @@ pub fn apply_patch_with_origin(
                 })
                 .collect();
             tracing::info!(
-                track_id = req.track_id,
+                track_id,
                 reason = %reason,
                 fields = skipped.len(),
                 "patch: 被准入闸门拦下，未写入"
             );
             // 审计：因锁/分级被跳过也是一次「发生过的事」。
-            // 不记的话，用户会疑惑「我明明点了应用，怎么什么都没变」。
             log_skip(
                 conn,
-                req.track_id as i64,
+                track_id,
                 &reason,
                 &skipped.iter().map(|s| s.field.clone()).collect::<Vec<_>>(),
             );
-            return Ok(WriteResultDto {
-                track_id: req.track_id,
-                outcome: "skipped".to_string(),
-                version_id: None,
-                fields: 0,
-                skipped,
-            });
+            return Ok((Vec::new(), skipped));
         }
     }
 
     // —— 字段级锁（SPEC-field-lock）——
-    //
-    // 与曲目锁**故意不同**：字段锁对**任何来源**都生效，包括手动写入。
-    // 曲目锁是「别让机器动这首」，用户手动编辑是自己的事；
-    // 字段锁是「这个值是定稿」——半自动批量（用户点了接受、值是机器给的）
-    // 同样会改到它，那正是要防的事故。界面把锁定字段置为只读，
-    // 所以不会出现「用户改了却没生效」的困惑。
     let locked_fields: std::collections::HashSet<String> =
-        crate::locks::field_locks(conn, req.track_id as i64)
+        crate::locks::field_locks(conn, track_id)
             .unwrap_or_default()
             .into_iter()
             .map(|(_, f)| f)
@@ -588,14 +580,17 @@ pub fn apply_patch_with_origin(
         .map(|ch| (ch, "locked:field".to_string()))
         .collect();
 
-    // 逐字段的精度判定：只保留允许写的字段
-    let (changes, policy_skipped) = if matches!(req.source, mt_api::ConfirmSourceDto::Policy { .. })
-    {
-        let current: mt_core::TagSet =
-            mt_db::repo::current_tags(conn, mt_core::TrackId(req.track_id as i64))
-                .ok()
-                .flatten()
-                .unwrap_or_default();
+    // 逐字段的精度判定：只保留允许写的字段。
+    // 基线用 tag 表行（DB 真值）：扫描为推断值写 tag 行但不建版本，
+    // 版本链可能落后于 tag 行——分级判定要看到最新的库值。
+    let (kept, policy_skipped) = if matches!(req.source, mt_api::ConfirmSourceDto::Policy { .. }) {
+        let current: mt_core::TagSet = mt_db::repo::current_tags_from_tag_row(
+            conn,
+            mt_core::TrackId(track_id),
+        )
+        .ok()
+        .flatten()
+        .unwrap_or_default();
         filter_by_policy(conn, unlocked, &current, req.confidence, effective_level)
     } else {
         (unlocked, Vec::new())
@@ -605,13 +600,13 @@ pub fn apply_patch_with_origin(
     // 用户说「不要改它」就是不要改，再提建议是噪音。
     if !locked_skipped.is_empty() {
         tracing::info!(
-            track_id = req.track_id,
+            track_id,
             fields = locked_skipped.len(),
             "patch: 字段级锁命中，跳过这些字段"
         );
         log_skip(
             conn,
-            req.track_id as i64,
+            track_id,
             "locked:field",
             &locked_skipped
                 .iter()
@@ -620,12 +615,9 @@ pub fn apply_patch_with_origin(
         );
     }
 
-    // 被分级/精度拦下的字段**转入复核队列**，而不是静默丢弃。
-    //
-    // 设计 §19.2：自动流程拿不准的时候应当「建议」，让人来看。
-    // 之前这些字段直接消失，用户既不知道有更好的值，也没机会接受它。
+    // 被分级/精度拦下的字段**转入复核队列**（设计 §19.2）。
     if !policy_skipped.is_empty() {
-        queue_for_review(conn, req.track_id as i64, &policy_skipped, req.confidence);
+        queue_for_review(conn, track_id, &policy_skipped, req.confidence);
     }
 
     let skipped: Vec<mt_api::SkippedFieldDto> = locked_skipped
@@ -636,39 +628,256 @@ pub fn apply_patch_with_origin(
             reason,
         })
         .collect();
-    if changes.is_empty() {
-        // 全被跳过：没有可写的字段
+    Ok((kept, skipped))
+}
+
+/// **接受建议**（GLOSSARY / ADR-0001）：用户确认采纳一条建议的值。
+///
+/// 只把值写进**数据库**（`tag` 表），绝不碰音频文件：
+/// 1. 更新 `tag` 表与 `track.tags_hash`（曲库列表/详情立刻能读到新值）；
+/// 2. 落一条**标签级**历史版本（`tag_version.snapshot` 为 NULL，I6）；
+/// 3. 把该曲目标记为**待写盘**（`tag.pending_write = 1`——库值领先于文件）；
+/// 4. 记 `commit`（actor 按来源）。
+///
+/// 要落到文件须经 `write_tags_to_file`（独立、显式的后续动作）。
+pub fn accept_proposal(
+    conn: &Connection,
+    req: &PatchRequest,
+    origin: Option<&str>,
+) -> Result<WriteResultDto, PatchError> {
+    if let Some(cached) = replay_cached(conn, req.request_id.as_deref()) {
+        return Ok(cached);
+    }
+
+    // 空变更集：什么都不用写，也不产生版本（避免「什么都没改」的噪音版本）
+    if req.changes.is_empty() {
+        return Ok(noop_dto(req.track_id));
+    }
+
+    let track_id = req.track_id as i64;
+    // 曲目必须存在：只写库同样不许给不存在的曲目凭空建行
+    let exists: Option<i64> = conn
+        .query_row("SELECT id FROM track WHERE id=?1", params![track_id], |r| r.get(0))
+        .ok();
+    if exists.is_none() {
+        return Err(PatchError::TrackNotFound);
+    }
+    let (kept, skipped) = gate_and_filter(conn, req, track_id)?;
+    if kept.is_empty() {
         if !skipped.is_empty() {
             tracing::info!(
-                track_id = req.track_id,
+                track_id,
                 skipped = skipped.len(),
-                "patch: 所有字段都被分级/精度拦下，未写入"
+                "patch: 所有字段都被闸门/字段锁/分级拦下，未写入"
             );
-            log_skip(
-                conn,
-                req.track_id as i64,
-                "policy",
-                &skipped.iter().map(|s| s.field.clone()).collect::<Vec<_>>(),
-            );
-            return Ok(WriteResultDto {
-                track_id: req.track_id,
-                outcome: "skipped".to_string(),
-                version_id: None,
-                fields: 0,
-                skipped,
-            });
+            // 全被分级/精度拦下时留一条审计（旧 apply_patch 的行为，保持不变）
+            if skipped.iter().any(|s| s.reason.starts_with("policy")) {
+                log_skip(
+                    conn,
+                    track_id,
+                    "policy",
+                    &skipped.iter().map(|s| s.field.clone()).collect::<Vec<_>>(),
+                );
+            }
+            return Ok(skipped_dto(req.track_id, skipped));
         }
-        return Ok(WriteResultDto {
-            track_id: req.track_id,
-            outcome: "noop".to_string(),
-            version_id: None,
-            fields: 0,
-            skipped: Vec::new(),
-        });
+        return Ok(noop_dto(req.track_id));
     }
-    let patch = TagPatch { changes };
+    let patch = TagPatch { changes: kept };
 
-    let confirmed = ConfirmedPatch::new(patch, source);
+    let (_, actor) = source_of(&req.source);
+
+    // —— 只写库（ADR-0001）：把补丁应用到 DB 真值上 ——
+    let base: mt_core::TagSet = mt_db::repo::current_tags_from_tag_row(conn, mt_core::TrackId(track_id))?
+        .unwrap_or_default();
+    let after = mt_core::apply(&base, &patch).map_err(|e| match e {
+        mt_core::ApplyError::BadNumber(f, v) => PatchError::BadValue(f, v),
+    })?;
+    // 无变化写入不产生版本、不置待写盘（§4「无变化不触盘」口径）
+    if after == base {
+        return Ok(noop_dto(req.track_id));
+    }
+
+    let library_id: Option<i64> = conn
+        .query_row(
+            "SELECT library_id FROM track WHERE id=?1",
+            params![track_id],
+            |r| r.get(0),
+        )
+        .ok();
+    let reason = origin.unwrap_or("api-patch");
+    let commit: CommitId = mt_db::create_commit(conn, library_id, actor, Some(reason))?;
+
+    // ① 同步 tag 表（列表/详情立刻能读到新值）
+    crate::scanim::upsert_tag(conn, track_id, &after)?;
+    // ② 标签级历史版本：snapshot = NULL（零成本可撤销，I6）
+    mt_db::save_version_with_snapshot(conn, TrackId(track_id), commit, &after, None)?;
+    // ③ 待写盘：库值领先于文件（ADR-0001）
+    mt_db::repo::set_pending_write(conn, TrackId(track_id), true)?;
+
+    // 字段级来源：人工确认的字段置信度记 1.0，策略/导入分别标注。
+    let (src_label, conf) = match &req.source {
+        mt_api::ConfirmSourceDto::User => ("user".to_string(), 1.0),
+        mt_api::ConfirmSourceDto::Policy { level } => (format!("policy-L{level}"), 0.9),
+        mt_api::ConfirmSourceDto::Import => ("import".to_string(), 0.8),
+    };
+    for ch in &req.changes {
+        let _ = mt_db::repo::record_field_source(
+            conn,
+            track_id,
+            &ch.field,
+            &src_label,
+            conf,
+        );
+    }
+
+    let version_id: i64 = conn.query_row(
+        "SELECT id FROM tag_version WHERE track_id=?1 ORDER BY id DESC LIMIT 1",
+        params![track_id],
+        |r| r.get(0),
+    )?;
+    // 决策审计：只写库的接受同样要能回答「当时凭什么这么写」。
+    let decision = decision_json(
+        conn,
+        req,
+        effective_automation_level(conn, &req.source, track_id),
+        patch.changes.len(),
+        origin,
+    );
+    let _ = conn.execute(
+        "UPDATE tag_version SET decision_json=?1 WHERE id=?2",
+        params![decision.to_string(), version_id],
+    );
+    tracing::info!(target: "mt_server::patches", track_id = req.track_id,
+        fields = patch.changes.len(), version_id, source = ?req.source,
+        "accept: 已接受（只写库，待写盘）");
+    // 自动流程的接受也要能被抽检：每 N 次挑一条进 audit_sample。
+    if matches!(req.source, mt_api::ConfirmSourceDto::Policy { .. }) {
+        let every = crate::config::cached_i64("audit.sample_every")
+            .filter(|n| *n >= 0)
+            .unwrap_or(20) as u32;
+        let sampled = crate::automation::note_auto_write(
+            conn,
+            track_id,
+            Some(version_id),
+            "policy",
+            every,
+        )
+        .unwrap_or(false);
+        if sampled {
+            let _ = conn.execute(
+                "UPDATE tag_version SET decision_json=json_set(
+                    ifnull(decision_json,'{}'), '$.sampled', json('true'))
+                 WHERE id=?1",
+                params![version_id],
+            );
+        }
+    }
+
+    let dto = WriteResultDto {
+        track_id: req.track_id,
+        outcome: "written".to_string(),
+        version_id: Some(version_id as i32),
+        fields: patch.changes.len() as u32,
+        skipped,
+    };
+    cache_result(conn, req.request_id.as_deref(), &dto);
+    Ok(dto)
+}
+
+/// **写入文件**（GLOSSARY）：把数据库的标签真值刷进音频文件。
+///
+/// 独立、显式的动作（ADR-0001）：复用 mt-tagger 的原子替换 + 写前快照
+/// （`write_tags_inner`），成功后：
+/// 1. 回读文件标签并同步 `tag` 表；
+/// 2. 落一条**文件级**历史版本（`snapshot` 非空，I6）；
+/// 3. 清掉**待写盘**标记（库与文件重新一致）。
+///
+/// 库与文件已经一致时是 noop（顺手清掉残留的待写盘标记）。
+/// `origin` 记进 commit reason（如 `write-file` / `batch`），便于审计区分。
+pub fn write_tags_to_file(
+    conn: &Connection,
+    data_dir: &Path,
+    music_dir: Option<&Path>,
+    track_id: i64,
+    origin: Option<&str>,
+    request_id: Option<&str>,
+) -> Result<WriteResultDto, PatchError> {
+    if let Some(cached) = replay_cached(conn, request_id) {
+        return Ok(cached);
+    }
+
+    let path = resolve_path(conn, track_id, music_dir).ok_or(PatchError::TrackNotFound)?;
+    if !path.exists() {
+        return Err(PatchError::FileMissing);
+    }
+
+    // —— 写入准入闸门 ——
+    // 写文件是用户显式动作（把已接受的库值刷出去）：按 SPEC-write-guard，
+    // 用户操作放行闸门；字段锁在下面单独生效（定稿字段任何来源都不许改）。
+    // 这里仍然走一遍 write_admission：保证闸门在**这条**路径上也被调用，
+    // 不会因为新路径绕过闸门（ADR-0001 验收要求）。
+    let source = ConfirmSourceDto::User;
+    let effective_level = effective_automation_level(conn, &source, track_id);
+    match write_admission(conn, track_id, &source, None, effective_level) {
+        Admission::Allow => {}
+        Admission::Blocked(reason) => {
+            tracing::info!(track_id, reason = %reason, "write-file: 被准入闸门拦下");
+            log_skip(conn, track_id, &reason, &[]);
+            return Ok(skipped_dto(track_id as i32, Vec::new()));
+        }
+    }
+
+    // —— 组补丁：diff(文件当前值 → 库真值)，字段锁单独过滤 ——
+    // 无标签的文件（ReadError::NoTag）按「当前无标签」处理：
+    // 把库值整个刷进去正是这种文件最需要的事；解析失败等其它错误照常报错。
+    let file_tags: mt_core::TagSet = match mt_tagger::read::read_file(&path) {
+        Ok(r) => r.tags,
+        Err(mt_tagger::read::ReadError::NoTag) => mt_core::TagSet::default(),
+        Err(e) => return Err(PatchError::Tagger(e.to_string())),
+    };
+    let db_tags: mt_core::TagSet =
+        mt_db::repo::current_tags_from_tag_row(conn, TrackId(track_id))?.unwrap_or_default();
+    let all = mt_core::diff(&file_tags, &db_tags);
+    let locked_fields: std::collections::HashSet<String> =
+        crate::locks::field_locks(conn, track_id)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(_, f)| f)
+            .collect();
+    let (unlocked, locked_changes): (Vec<FieldChange>, Vec<FieldChange>) = all
+        .changes
+        .into_iter()
+        .partition(|ch| !locked_fields.contains(&ch.field.key()));
+    if !locked_changes.is_empty() {
+        tracing::info!(track_id, fields = locked_changes.len(), "write-file: 字段级锁命中，跳过这些字段");
+        log_skip(
+            conn,
+            track_id,
+            "locked:field",
+            &locked_changes.iter().map(|ch| ch.field.key()).collect::<Vec<_>>(),
+        );
+    }
+    if unlocked.is_empty() {
+        // 库与文件一致（或差异全被字段锁挡住）：没有要写的字段；
+        // 库与文件一致时顺手清掉残留的待写盘标记。
+        if locked_changes.is_empty() {
+            let _ = mt_db::repo::set_pending_write(conn, TrackId(track_id), false);
+        }
+        let skipped: Vec<mt_api::SkippedFieldDto> = locked_changes
+            .into_iter()
+            .map(|ch| mt_api::SkippedFieldDto {
+                field: ch.field.key(),
+                reason: "locked:field".to_string(),
+            })
+            .collect();
+        if skipped.is_empty() {
+            return Ok(noop_dto(track_id as i32));
+        }
+        return Ok(skipped_dto(track_id as i32, skipped));
+    }
+    let patch = TagPatch { changes: unlocked };
+    let confirmed = ConfirmedPatch::new(patch, source_of(&source).0);
 
     let jdir = data_dir.join("journal");
     let sdir = data_dir.join("snapshots");
@@ -687,87 +896,53 @@ pub fn apply_patch_with_origin(
     )
     .map_err(|e| PatchError::Tagger(e.to_string()))?;
 
-    let mut dto = match outcome {
-        mt_tagger::write::WriteOutcome::Noop => WriteResultDto {
-            track_id: req.track_id,
-            outcome: "noop".to_string(),
-            version_id: None,
-            fields: 0,
-            skipped: Vec::new(),
-        },
+    let dto = match outcome {
+        mt_tagger::write::WriteOutcome::Noop => {
+            // 库与文件一致：清待写盘，不产生版本（无写入不落版本，I6 口径）
+            let _ = mt_db::repo::set_pending_write(conn, TrackId(track_id), false);
+            noop_dto(track_id as i32)
+        }
         mt_tagger::write::WriteOutcome::Written { fields } => {
             // 写后回读，版本记录以文件真实状态为准
-            let after: TagSet = mt_tagger::read::read_file(&path)
+            let after: mt_core::TagSet = mt_tagger::read::read_file(&path)
                 .map_err(|e| PatchError::Tagger(e.to_string()))?
                 .tags;
             let library_id: Option<i64> = conn
                 .query_row(
                     "SELECT library_id FROM track WHERE id=?1",
-                    params![req.track_id],
+                    params![track_id],
                     |r| r.get(0),
                 )
                 .ok();
-            let reason = origin.unwrap_or("api-patch");
-            let commit: CommitId = mt_db::create_commit(conn, library_id, actor, Some(reason))?;
-            // 写盘成功后同步 tag 表（列表/详情立刻能读到新值）
-            crate::scanim::upsert_tag(conn, req.track_id as i64, &after)?;
-            mt_db::save_version(conn, TrackId(req.track_id as i64), commit, &after)?;
-            // 字段级来源：人工确认的字段置信度记 1.0，
-            // 策略/导入分别标注，界面据此显示"这个值从哪来"。
-            let (src_label, conf) = match &req.source {
-                mt_api::ConfirmSourceDto::User => ("user".to_string(), 1.0),
-                mt_api::ConfirmSourceDto::Policy { level } => (format!("policy-L{level}"), 0.9),
-                mt_api::ConfirmSourceDto::Import => ("import".to_string(), 0.8),
-            };
-            for ch in &req.changes {
-                let _ = mt_db::repo::record_field_source(
-                    conn,
-                    req.track_id as i64,
-                    &ch.field,
-                    &src_label,
-                    conf,
-                );
-            }
+            let reason = origin.unwrap_or("write-file");
+            let commit: CommitId = mt_db::create_commit(conn, library_id, "user", Some(reason))?;
+            crate::scanim::upsert_tag(conn, track_id, &after)?;
+            // 文件级历史版本：snapshot 非空（写文件留了快照/journal，ADR-0001）
+            mt_db::save_version_with_snapshot(conn, TrackId(track_id), commit, &after, Some("file"))?;
+            // 库与文件重新一致：清待写盘
+            mt_db::repo::set_pending_write(conn, TrackId(track_id), false)?;
             let version_id: i64 = conn.query_row(
                 "SELECT id FROM tag_version WHERE track_id=?1 ORDER BY id DESC LIMIT 1",
-                params![req.track_id],
+                params![track_id],
                 |r| r.get(0),
             )?;
-            // 决策审计：把「当时凭什么这么写」记进版本行。
-            // 用户后来在抽检里判「错了」时，要能看到系统当时的依据。
-            let decision = decision_json(conn, req, effective_level, fields, origin);
+            // 决策审计：写文件同样记「当时凭什么写」。
+            let audit_req = PatchRequest {
+                track_id: track_id as i32,
+                changes: Vec::new(),
+                source,
+                request_id: None,
+                confidence: None,
+            };
+            let decision = decision_json(conn, &audit_req, effective_level, fields, origin);
             let _ = conn.execute(
                 "UPDATE tag_version SET decision_json=?1 WHERE id=?2",
                 params![decision.to_string(), version_id],
             );
-            tracing::info!(target: "mt_server::patches", track_id = req.track_id,
-                fields, version_id, source = ?req.source, "patch: 已写入");
-            // 自动写入要能被抽检：每 N 次挑一条进 audit_sample，
-            // 人工判「对/错」后写 precision_stat → Wilson 下界 → 熔断状态机。
-            // 这条链以前完全没接：抽检精度永远是空，熔断状态恒为 Auto。
-            if matches!(req.source, mt_api::ConfirmSourceDto::Policy { .. }) {
-                let every = crate::config::cached_i64("audit.sample_every")
-                    .filter(|n| *n >= 0)
-                    .unwrap_or(20) as u32;
-                let sampled = crate::automation::note_auto_write(
-                    conn,
-                    req.track_id as i64,
-                    Some(version_id),
-                    "policy",
-                    every,
-                )
-                .unwrap_or(false);
-                if sampled {
-                    let _ = conn.execute(
-                        "UPDATE tag_version SET decision_json=json_set(
-                            ifnull(decision_json,'{}'), '$.sampled', json('true'))
-                         WHERE id=?1",
-                        params![version_id],
-                    );
-                }
-            }
+            tracing::info!(target: "mt_server::patches", track_id, fields,
+                version_id, "write-file: 已写入文件，待写盘已清");
             WriteResultDto {
-                track_id: req.track_id,
+                track_id: track_id as i32,
                 outcome: "written".to_string(),
                 version_id: Some(version_id as i32),
                 fields: fields as u32,
@@ -776,17 +951,8 @@ pub fn apply_patch_with_origin(
         }
     };
 
-    // 部分字段被跳过（字段锁 / 分级）但其余写成功时，**跳过原因也要带出去**。
-    // 之前成功路径写死 `skipped: Vec::new()`，用户只看到「已写入 1 个字段」，
-    // 不知道还有字段被锁挡住——那是最容易误以为「锁没生效」的地方。
-    dto.skipped = skipped;
-
-    if let Some(rid) = &req.request_id {
-        let _ = pref_set(
-            conn,
-            &format!("req:{rid}"),
-            &serde_json::to_string(&dto).unwrap_or_default(),
-        );
+    if let Some(rid) = request_id {
+        cache_result(conn, Some(rid), &dto);
     }
     Ok(dto)
 }
@@ -796,6 +962,27 @@ pub fn apply_patch_with_origin(
 mod tests {
     use super::*;
     use std::io::Write;
+
+    /// 测试兼容垫片：旧用例里的「写入」现在就是**接受建议**（只写库，ADR-0001）。
+    /// 文件路径参数保留是为了让旧用例少改（接受路径不再需要它们）。
+    fn apply_patch(
+        conn: &Connection,
+        _data_dir: &Path,
+        _music_dir: Option<&Path>,
+        req: &PatchRequest,
+    ) -> Result<WriteResultDto, PatchError> {
+        accept_proposal(conn, req, None)
+    }
+
+    fn apply_patch_with_origin(
+        conn: &Connection,
+        _data_dir: &Path,
+        _music_dir: Option<&Path>,
+        req: &PatchRequest,
+        origin: Option<&str>,
+    ) -> Result<WriteResultDto, PatchError> {
+        accept_proposal(conn, req, origin)
+    }
 
     fn silence_wav(path: &Path) {
         let samples: u32 = 400;
@@ -869,9 +1056,19 @@ mod tests {
         }
     }
 
+    /// ADR-0001 核心：**接受建议只写库**。
+    ///
+    /// 断言：文件 mtime 与内容不变、`tag` 表已更新、`pending_write=1`、
+    /// 落的是**标签级**版本（snapshot=NULL）、幂等重放不重复。
     #[test]
-    fn writes_tags_and_records_version() {
-        let e = env("write");
+    fn accept_writes_db_only_and_marks_pending() {
+        let e = env("accept-db");
+        let mtime_before = std::fs::metadata(e.dir.join("root/a.wav"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        let bytes_before = std::fs::read(e.dir.join("root/a.wav")).unwrap();
+
         let mut r = req(
             1,
             vec![
@@ -881,36 +1078,176 @@ mod tests {
             ],
         );
         r.request_id = Some("rid-1".to_string());
-        let dto = apply_patch(&e.conn, &e.dir.join("data"), None, &r).unwrap();
-        assert_eq!(dto.outcome, "written");
-        assert!(
-            dto.fields >= 2,
-            "标题与艺术家必须写入，fields={}",
-            dto.fields
-        );
+        let dto = accept_proposal(&e.conn, &r, None).unwrap();
+        assert_eq!(dto.outcome, "written", "接受成功：{:?}", dto.skipped);
+        assert_eq!(dto.fields, 3);
         assert!(dto.version_id.is_some());
 
+        // ① 音频文件一个字节都没变
+        assert_eq!(
+            std::fs::read(e.dir.join("root/a.wav")).unwrap(),
+            bytes_before,
+            "接受建议不得改动音频文件"
+        );
+        let mtime_after = std::fs::metadata(e.dir.join("root/a.wav"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert_eq!(mtime_before, mtime_after, "文件 mtime 不得变化");
+
+        // ② tag 表已更新
+        let tags = mt_db::repo::current_tags_from_tag_row(&e.conn, TrackId(1))
+            .unwrap()
+            .unwrap();
+        assert_eq!(tags.title.as_deref(), Some("晴天"));
+        assert_eq!(tags.artist.as_deref(), Some("周杰伦"));
+
+        // ③ 待写盘置位
+        assert!(
+            mt_db::repo::pending_write(&e.conn, TrackId(1)).unwrap(),
+            "接受后必须标待写盘"
+        );
+
+        // ④ 标签级版本：恰好一条，snapshot 为 NULL
+        let (n, snap): (i64, Option<String>) = e
+            .conn
+            .query_row(
+                "SELECT count(*), max(snapshot) FROM tag_version WHERE track_id=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(n, 1);
+        assert!(snap.is_none(), "只写库的版本是标签级（snapshot=NULL）");
+
+        // 幂等重放：不新增版本
+        let replay = accept_proposal(&e.conn, &r, None).unwrap();
+        assert_eq!(replay.version_id, dto.version_id);
+        let n2: i64 = e
+            .conn
+            .query_row("SELECT count(*) FROM tag_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n2, 1, "重放不得重复写版本");
+        let _ = std::fs::remove_dir_all(e.dir);
+    }
+
+    /// **写入文件**：把库里已接受的值刷进音频文件；成功后清待写盘、
+    /// 落一条**文件级**版本（snapshot 非空，I6）。
+    #[test]
+    fn write_tags_to_file_flushes_db_and_clears_pending() {
+        let e = env("write-file");
+        // 先接受（只写库）
+        let r = req(1, vec![("title", Some("晴天")), ("artist", Some("周杰伦"))]);
+        accept_proposal(&e.conn, &r, None).unwrap();
+        assert!(mt_db::repo::pending_write(&e.conn, TrackId(1)).unwrap());
+        let before = std::fs::read(e.dir.join("root/a.wav")).unwrap();
+
+        let dto = write_tags_to_file(
+            &e.conn,
+            &e.dir.join("data"),
+            Some(&e.dir.join("root")),
+            1,
+            Some("write-file"),
+            Some("wf-1"),
+        )
+        .unwrap();
+        assert_eq!(dto.outcome, "written", "写文件成功：{:?}", dto.skipped);
+        assert!(dto.version_id.is_some());
+
+        // ① 文件真的变了
+        let after = std::fs::read(e.dir.join("root/a.wav")).unwrap();
+        assert_ne!(before, after, "写文件必须改动音频文件");
         let tags = mt_tagger::read::read_file(e.dir.join("root/a.wav"))
             .unwrap()
             .tags;
         assert_eq!(tags.title.as_deref(), Some("晴天"));
         assert_eq!(tags.artist.as_deref(), Some("周杰伦"));
-        // 年份回读行为（ID3v2 TYER/TDRC）由 mt-tagger 自己的测试覆盖，这里只验标题/艺术家
 
-        let versions: i64 = e
+        // ② 待写盘已清
+        assert!(
+            !mt_db::repo::pending_write(&e.conn, TrackId(1)).unwrap(),
+            "写文件成功后必须清待写盘"
+        );
+
+        // ③ 版本：接受 1 条（标签级）+ 写文件 1 条（文件级），append-only
+        let (n, file_level): (i64, i64) = e
             .conn
-            .query_row("SELECT count(*) FROM tag_version", [], |r| r.get(0))
+            .query_row(
+                "SELECT count(*), count(snapshot) FROM tag_version WHERE track_id=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .unwrap();
-        assert_eq!(versions, 1);
+        assert_eq!(n, 2, "接受 + 写文件各一条版本（I6）");
+        assert_eq!(file_level, 1, "只有写文件落文件级版本（snapshot 非空）");
 
-        // 幂等重放：不新增版本，返回同一 version_id
-        let replay = apply_patch(&e.conn, &e.dir.join("data"), None, &r).unwrap();
+        // 幂等重放：返回同一结果、不新增版本
+        let replay = write_tags_to_file(
+            &e.conn,
+            &e.dir.join("data"),
+            Some(&e.dir.join("root")),
+            1,
+            Some("write-file"),
+            Some("wf-1"),
+        )
+        .unwrap();
         assert_eq!(replay.version_id, dto.version_id);
-        let versions2: i64 = e
+        let n2: i64 = e
             .conn
             .query_row("SELECT count(*) FROM tag_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(versions2, 1, "重放不得重复写版本");
+        assert_eq!(n2, 2, "重放不得重复写版本");
+        let _ = std::fs::remove_dir_all(e.dir);
+    }
+
+    /// 库与文件已经一致时，「写入文件」是 noop，并顺手清掉残留的待写盘标记。
+    #[test]
+    fn write_tags_to_file_is_noop_when_db_matches_file() {
+        let e = env("wf-noop");
+        // 文件先有标题，DB 与文件一致但 pending 位残留在 1
+        let r = req(1, vec![("title", Some("同步的标题"))]);
+        accept_proposal(&e.conn, &r, None).unwrap();
+        // 手动把 pending 位留在 1、把文件改成与库一致（模拟用户手工对齐）
+        let title: String = e
+            .conn
+            .query_row("SELECT title FROM tag WHERE track_id=1", [], |x| x.get(0))
+            .unwrap();
+        let cp = mt_core::ConfirmedPatch::new(
+            mt_core::TagPatch {
+                changes: vec![mt_core::FieldChange {
+                    field: mt_core::Field::Title,
+                    from: None,
+                    to: Some(title),
+                }],
+            },
+            mt_core::ConfirmSource::User,
+        );
+        mt_tagger::write_tags(
+            &e.dir.join("root/a.wav"),
+            &cp,
+            mt_tagger::write::WriteOptions::default(),
+        )
+        .unwrap();
+
+        let dto = write_tags_to_file(
+            &e.conn,
+            &e.dir.join("data"),
+            Some(&e.dir.join("root")),
+            1,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(dto.outcome, "noop");
+        assert!(
+            !mt_db::repo::pending_write(&e.conn, TrackId(1)).unwrap(),
+            "库与文件一致后待写盘应被清掉"
+        );
+        let n: i64 = e
+            .conn
+            .query_row("SELECT count(*) FROM tag_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 1, "无写入不落版本（I6 口径：只算成功写盘）");
         let _ = std::fs::remove_dir_all(e.dir);
     }
 
@@ -950,6 +1287,16 @@ mod tests {
 mod write_guard_tests {
     use super::*;
     use mt_api::{ConfirmSourceDto, FieldChangeDto};
+
+    /// 测试兼容垫片：见 tests 模块的同名函数（接受建议 = 只写库，ADR-0001）。
+    fn apply_patch(
+        conn: &Connection,
+        _data_dir: &Path,
+        _music_dir: Option<&Path>,
+        req: &PatchRequest,
+    ) -> Result<WriteResultDto, PatchError> {
+        accept_proposal(conn, req, None)
+    }
 
     /// 造一个带标签的 wav（与 tests 模块里的同名助手等价，这里独立一份避免跨模块耦合）。
     fn silence_wav(path: &Path) {
@@ -1399,15 +1746,17 @@ mod write_guard_tests {
         assert_eq!(skipped.len(), 1);
     }
 
-    /// 端到端：被锁时，apply_patch **真的不写文件**，并回报原因。
+    /// 端到端：被锁时，接受建议**真的不写库**，并回报原因。
     ///
-    /// 这是闸门最要紧的一条：不是「不调用」，是「文件没变」。
+    /// 这是闸门最要紧的一条：不是「不调用」，是「库和文件都没变」。
     #[test]
-    fn apply_patch_skips_locked_track_and_reports_reason() {
+    fn accept_skips_locked_track_and_reports_reason() {
         let e = env("locked-apply");
         add_lock(&e.conn, "track", Some("1"));
+        // 留底：文件一个字节都不能变（接受建议不碰音频文件，ADR-0001）
+        let bytes_before = std::fs::read(e.dir.join("root/a.wav")).unwrap();
 
-        // 先手动写一个标题（手动不受锁阻挡）
+        // 先手动接受一个标题（手动不受曲目锁阻挡，走库）
         let manual = PatchRequest {
             track_id: 1,
             changes: vec![FieldChangeDto {
@@ -1419,11 +1768,11 @@ mod write_guard_tests {
             request_id: None,
             confidence: None,
         };
-        let r1 = apply_patch(&e.conn, &e.dir.join("data"), None, &manual).unwrap();
+        let r1 = accept_proposal(&e.conn, &manual, None).unwrap();
         assert_eq!(r1.outcome, "written");
 
-        // 自动写回（Policy）必须被锁挡下
-        let r2 = apply_patch(&e.conn, &e.dir.join("data"), None, &policy_req(Some(0.99))).unwrap();
+        // 自动接受（Policy）必须被锁挡下
+        let r2 = accept_proposal(&e.conn, &policy_req(Some(0.99)), None).unwrap();
         assert_eq!(r2.outcome, "skipped", "被锁应跳过");
         assert!(
             r2.skipped.iter().any(|s| s.reason == "locked:track"),
@@ -1431,19 +1780,22 @@ mod write_guard_tests {
             r2.skipped
         );
 
-        // 文件内容没被改
-        let back = mt_tagger::read::read_file(e.dir.join("root/a.wav")).unwrap();
+        // 库值没被改（标题还是手动接受的那条），文件也没被动过
+        let db = mt_db::repo::current_tags_from_tag_row(&e.conn, TrackId(1))
+            .unwrap()
+            .unwrap();
+        assert_eq!(db.title.as_deref(), Some("原标题"), "被锁的自动接受不应改库");
         assert_eq!(
-            back.tags.title.as_deref(),
-            Some("原标题"),
+            std::fs::read(e.dir.join("root/a.wav")).unwrap(),
+            bytes_before,
             "被锁的文件不应被自动流程改写"
         );
         let _ = std::fs::remove_dir_all(&e.dir);
     }
 
-    /// 端到端：L0 时自动写回不落盘，回报 skipped。
+    /// 端到端：L0 时自动接受不写库（同样回报 skipped）。
     #[test]
-    fn apply_patch_l0_does_not_write() {
+    fn accept_l0_does_not_write() {
         let e = env("l0-apply");
         e.conn
             .execute(
@@ -1452,9 +1804,14 @@ mod write_guard_tests {
                 [],
             )
             .unwrap();
-        let r = apply_patch(&e.conn, &e.dir.join("data"), None, &policy_req(Some(0.99))).unwrap();
+        let r = accept_proposal(&e.conn, &policy_req(Some(0.99)), None).unwrap();
         assert_eq!(r.outcome, "skipped");
         assert!(r.skipped.iter().any(|s| s.reason == "policy:L0"));
+        let title: Option<String> = e
+            .conn
+            .query_row("SELECT title FROM tag WHERE track_id=1", [], |r| r.get(0))
+            .ok();
+        assert!(title.is_none() || title.as_deref() == Some(""));
         let _ = std::fs::remove_dir_all(&e.dir);
     }
 
@@ -1607,6 +1964,16 @@ mod field_lock_tests {
     use super::*;
     use mt_api::{ConfirmSourceDto, FieldChangeDto};
 
+    /// 测试兼容垫片：见 tests 模块的同名函数（接受建议 = 只写库，ADR-0001）。
+    fn apply_patch(
+        conn: &Connection,
+        _data_dir: &Path,
+        _music_dir: Option<&Path>,
+        req: &PatchRequest,
+    ) -> Result<WriteResultDto, PatchError> {
+        accept_proposal(conn, req, None)
+    }
+
     /// 与其它测试模块同款的 wav 生成（各模块独立一份，避免跨模块耦合）。
     fn silence_wav(path: &Path) {
         use std::io::Write;
@@ -1702,6 +2069,8 @@ mod field_lock_tests {
     fn field_lock_blocks_manual_write_for_that_field_only() {
         let e = env("manual");
         lock_field(&e.conn, "title");
+        // 留底：文件一个字节都不能变（接受建议不碰音频文件，ADR-0001）
+        let bytes_before = std::fs::read(e.dir.join("root/a.wav")).unwrap();
 
         let r = apply_patch(
             &e.conn,
@@ -1721,11 +2090,18 @@ mod field_lock_tests {
             r.skipped
         );
 
-        let t = mt_tagger::read::read_file(e.dir.join("root/a.wav"))
+        // ADR-0001：断言点是**库**——锁定字段没进库，未锁字段进库
+        let db = mt_db::repo::current_tags_from_tag_row(&e.conn, TrackId(1))
             .unwrap()
-            .tags;
-        assert_ne!(t.title.as_deref(), Some("新标题"), "锁定字段不该被改");
-        assert_eq!(t.album.as_deref(), Some("新专辑"), "未锁字段应写入");
+            .unwrap();
+        assert_ne!(db.title.as_deref(), Some("新标题"), "锁定字段不该被写进库");
+        assert_eq!(db.album.as_deref(), Some("新专辑"), "未锁字段应写入");
+        // 文件保持原样（接受建议不碰音频文件）
+        assert_eq!(
+            std::fs::read(e.dir.join("root/a.wav")).unwrap(),
+            bytes_before,
+            "文件不应被改动"
+        );
         let _ = std::fs::remove_dir_all(&e.dir);
     }
 
@@ -1808,10 +2184,10 @@ mod field_lock_tests {
 
         let r2 = apply_patch(&e.conn, &e.dir.join("data"), None, &manual("想写的", None)).unwrap();
         assert_eq!(r2.outcome, "written");
-        let t = mt_tagger::read::read_file(e.dir.join("root/a.wav"))
+        let db = mt_db::repo::current_tags_from_tag_row(&e.conn, TrackId(1))
             .unwrap()
-            .tags;
-        assert_eq!(t.title.as_deref(), Some("想写的"));
+            .unwrap();
+        assert_eq!(db.title.as_deref(), Some("想写的"), "解锁后库应能写入");
         let _ = std::fs::remove_dir_all(&e.dir);
     }
 
@@ -1863,10 +2239,15 @@ mod field_lock_tests {
             "Policy 高置信度写空字段应成功：{:?}",
             r.skipped
         );
-        let t = mt_tagger::read::read_file(e.dir.join("root/a.wav"))
+        // ADR-0001：断言点是库值（文件由「写入文件」动作刷）
+        let db = mt_db::repo::current_tags_from_tag_row(&e.conn, TrackId(1))
             .unwrap()
-            .tags;
-        assert_eq!(t.genre.as_deref(), Some("摇滚"));
+            .unwrap();
+        assert_eq!(db.genre.as_deref(), Some("摇滚"));
+        assert!(
+            mt_db::repo::pending_write(&e.conn, TrackId(1)).unwrap(),
+            "自动接受同样要置待写盘"
+        );
         let _ = std::fs::remove_dir_all(&e.dir);
     }
 }
@@ -1875,6 +2256,26 @@ mod field_lock_tests {
 mod origin_audit_tests {
     use super::*;
     use mt_api::{ConfirmSourceDto, FieldChangeDto, PatchRequest};
+
+    /// 测试兼容垫片：见 tests 模块的同名函数（接受建议 = 只写库，ADR-0001）。
+    fn apply_patch(
+        conn: &Connection,
+        _data_dir: &Path,
+        _music_dir: Option<&Path>,
+        req: &PatchRequest,
+    ) -> Result<WriteResultDto, PatchError> {
+        accept_proposal(conn, req, None)
+    }
+
+    fn apply_patch_with_origin(
+        conn: &Connection,
+        _data_dir: &Path,
+        _music_dir: Option<&Path>,
+        req: &PatchRequest,
+        origin: Option<&str>,
+    ) -> Result<WriteResultDto, PatchError> {
+        accept_proposal(conn, req, origin)
+    }
 
     /// 与其它测试模块同款的 wav 生成（各模块独立一份，文件里既有约定）。
     fn silence_wav(path: &Path) {

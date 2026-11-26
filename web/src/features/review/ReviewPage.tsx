@@ -21,8 +21,8 @@ import { useReadOnly } from "../library/useReadOnly";
  * 代码里无人写入、恒为空 → 队列有几百条建议时页面也显示「复核队列为空」。
  * review_item 与 /api/review 已废弃（Q9 裁决）。
  *
- * 「接受」当前仍会写入音频文件（后端 apply_patch 的既有行为）；
- * 「接受只写数据库」是 ADR-0001，落地后本文件的文案会随之改回。
+ * 「接受」只写入数据库（ADR-0001 已实现）：标签先进库并标「待写盘」，
+ * 要落到音频文件须经「写入文件」（曲库页的待写盘视图 / 单曲页的按钮）。
  */
 
 /** 建议的种类（由建议内容派生，界面不露后端标识） */
@@ -96,7 +96,7 @@ export function ReviewPage() {
     void qc.invalidateQueries({ queryKey: ["counts"] });
   };
 
-  /** 接受一条建议：写入标签补丁，成功才标记建议已应用 —— 失败不能让建议消失 */
+  /** 接受一条建议：只写数据库（ADR-0001），成功才标记建议已接受 —— 失败不能让建议消失 */
   const acceptOne = async (p: ScrapeProposalItem) => {
     if (realChanges(p).length > 0) {
       await tracksApi.patch({
@@ -108,7 +108,7 @@ export function ReviewPage() {
         confidence: null,
       });
     }
-    await scrapeApi.markApplied(p.track_id);
+    await scrapeApi.markAccepted(p.track_id);
   };
 
   /** 跳过一条建议：这条结论用户不要 → dismissed，不改任何标签 */
@@ -124,7 +124,7 @@ export function ReviewPage() {
     try {
       await acceptOne(p);
       markHandled(p, "done");
-      setMsg(`${t("已接受")}：${t("已写入音频文件，可从历史版本回退")}`);
+      setMsg(t("已接受，尚未写入文件"));
       refresh();
     } catch (e) {
       setMsg(e instanceof ApiError ? `${t("写入失败")}：HTTP ${e.status}` : `${t("写入失败")}：${t("后端不可达")}`);
@@ -418,14 +418,14 @@ export function ReviewPage() {
             </div>
           )}
 
-          {/* 底部警告条：只写库、不碰文件（D2） */}
+          {/* 底部警告条：接受只写库，不碰文件（ADR-0001 已落地） */}
           <div className="warnbar rv-warn-bottom">
             <svg className="icon" viewBox="0 0 24 24">
               <path d="M12 9v4M12 17h.01M10.3 3.9 2.4 17.5A2 2 0 0 0 4.1 20.5h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z" />
             </svg>
             <span>
-              {t("接受会把标签写入音频文件（每次写入都生成快照，可从历史版本回退）。")}{" "}
-              {t("「只写数据库、稍后统一写盘」见 ADR-0001，尚未落地。")}
+              {t("接受后只写入数据库，不改动音频文件。要写到文件请到下一步")}{" "}
+              <Link to="/library?smart=pending_write">{t("「写入文件」")}</Link>
             </span>
           </div>
         </div>

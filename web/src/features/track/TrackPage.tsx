@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AppShell } from "../../components/AppShell";
 import { confirmLeave, installBeforeUnload, setDirty } from "../../guard";
 import { t, useLang } from "../../i18n";
-import { ApiError, coverApi, locksApi, scrapeApi, tracksApi, type TrackTagsDto } from "../../api/client";
+import { ApiError, coverApi, fileWriteApi, locksApi, scrapeApi, tracksApi, type TrackTagsDto } from "../../api/client";
 
 type Draft = {
   title: string;
@@ -325,8 +325,8 @@ export function TrackPage() {
         confidence: null,
       });
       // 写成功了才标 applied；dismiss 的语义是「用户忽略了它」
-      await scrapeApi.markApplied(raw);
-      setMsg(t("已写入 {n} 个字段（可到历史回退）", { n: proposals.length }, lang));
+      await scrapeApi.markAccepted(raw);
+      setMsg(t("已接受 {n} 个字段（尚未写入文件）", { n: proposals.length }, lang));
       void pendingQ.refetch();
       void qc.invalidateQueries({ queryKey: ["track", raw] });
     } catch (e) {
@@ -342,6 +342,26 @@ export function TrackPage() {
       void pendingQ.refetch();
     } catch (e) {
       setMsg(e instanceof ApiError ? t("忽略失败：HTTP {s}", { s: e.status }, lang) : t("忽略失败：后端不可达", lang));
+    }
+  };
+
+  /** 写入文件（GLOSSARY）：把数据库的标签真值刷进音频文件 */
+  const writeNow = async () => {
+    if (!live) return;
+    setBusy(true);
+    try {
+      const r = await fileWriteApi.apply([raw]);
+      setMsg(
+        r.written > 0
+          ? t("已写入文件 {n} 首", { n: r.written }, lang)
+          : t("没有待写盘的改动：库与文件一致", lang),
+      );
+      await q.refetch();
+      void qc.invalidateQueries({ queryKey: ["tracks"] });
+    } catch (e) {
+      setMsg(e instanceof ApiError ? t("写入失败：HTTP {s}", { s: e.status }, lang) : t("写入失败：后端不可达", lang));
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -439,7 +459,7 @@ export function TrackPage() {
       setMsg(
         r.outcome === "noop"
           ? t("无变化（未写盘）", lang)
-          : t("已写入 {n} 个字段", { n: r.fields }, lang) + (r.version_id ? t("（版本 #{v}）", { v: r.version_id }, lang) : ""),
+          : t("已接受 {n} 个字段（尚未写入文件）", { n: r.fields }, lang) + (r.version_id ? t("（版本 #{v}）", { v: r.version_id }, lang) : ""),
       );
       await q.refetch();
       void qc.invalidateQueries({ queryKey: ["tracks"] });
@@ -601,9 +621,19 @@ export function TrackPage() {
               {ownLock ? (
                 <span className="pill pill-warn">{t("已锁定", lang)}</span>
               ) : (
-                <span className={`pill ${matched ? "pill-ok" : "pill-pending"}`}>
-                  {matched ? t("已匹配", lang) : t("未匹配", lang)}
-                </span>
+                <>
+                  <span className={`pill ${matched ? "pill-ok" : "pill-pending"}`}>
+                    {matched ? t("已匹配", lang) : t("未匹配", lang)}
+                  </span>
+                  {data?.track.pending_write && (
+                    <span
+                      className="pill pill-warn"
+                      title={t("库里的标签值比音频文件新，尚未落到文件", lang)}
+                    >
+                      {t("待写盘", lang)}
+                    </span>
+                  )}
+                </>
               )}
             </h1>
             <div className="path">{relPath}</div>
@@ -817,16 +847,21 @@ export function TrackPage() {
                 {ownLock ? t("解锁这首（自动流程可更新）", lang) : t("锁定这首（不再自动匹配）", lang)}
               </button>
               <div className="tp-div" />
-              {/* TODO(backend)：写文件走复核确认流程（SPEC-write-guard）；单曲页暂只写数据库 */}
+              {/* ADR-0001：写入文件是独立动作——把数据库的标签真值刷进音频文件 */}
               <button
-                className="btn btn-danger"
-                disabled
-                title={t("写入文件在「复核」页确认后进行；这里的改动目前只写进数据库。", lang)}
+                className="btn btn-primary"
+                disabled={busy || !data?.track.pending_write}
+                title={
+                  data?.track.pending_write
+                    ? t("把数据库里的标签真值刷进音频文件", lang)
+                    : t("没有待写盘的改动：库与文件一致", lang)
+                }
+                onClick={() => void writeNow()}
               >
                 {t("写入文件", lang)}
               </button>
               <p className="tp-note">
-                {t("写入前会先备份，可一键还原。目前改动只在数据库里。", lang)}
+                {t("接受只写数据库；点「写入文件」才会改动音频文件。写文件前会先留快照，可回退。", lang)}
               </p>
             </div>
           )}

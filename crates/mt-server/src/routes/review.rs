@@ -1,8 +1,9 @@
-//! 复核（review）域：待确认队列、重复项、自动化状态、抽检裁决。
+//! 复核（review）域：重复项、自动化状态、抽检裁决。
 //!
-//! 从 lib.rs 原样搬迁（T98）：函数体逐字未动。
+//! review_item 表与 /api/review 已删除（Q9 裁决：生产代码无人写入、恒空，
+//! 复核队列由 `scrape_proposal` 承担，见 SPEC-migrate-accept-semantics）。
 
-use axum::extract::{Path as AxumPath, State};
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json, Response};
 use serde::Deserialize;
@@ -11,8 +12,6 @@ use crate::AppState;
 use crate::api_err;
 use crate::automation;
 use crate::duplicates;
-use crate::review;
-use crate::review::ReviewError;
 
 pub(crate) async fn api_duplicates(State(st): State<AppState>) -> Response {
     let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
@@ -38,35 +37,6 @@ pub(crate) async fn api_duplicates(State(st): State<AppState>) -> Response {
         (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
             api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string())
         }
-    }
-}
-
-pub(crate) async fn list_review(State(st): State<AppState>) -> Response {
-    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
-    match review::open_list(&conn, 200) {
-        Ok(dto) => Json(dto).into_response(),
-        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
-    }
-}
-
-#[derive(Debug, Deserialize)]
-pub(crate) struct ResolveReviewReq {
-    state: String,
-}
-
-pub(crate) async fn resolve_review(
-    State(st): State<AppState>,
-    AxumPath(id): AxumPath<i64>,
-    Json(req): Json<ResolveReviewReq>,
-) -> Response {
-    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
-    match review::resolve(&conn, id, &req.state) {
-        Ok(true) => StatusCode::NO_CONTENT.into_response(),
-        Ok(false) => api_err(StatusCode::NOT_FOUND, 1, "评审项不存在"),
-        Err(ReviewError::BadState(s)) => {
-            api_err(StatusCode::BAD_REQUEST, 2, format!("非法状态 {s}"))
-        }
-        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     }
 }
 

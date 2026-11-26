@@ -23,10 +23,8 @@ pub(crate) async fn api_import_apply(
     if st.read_only {
         return api_err(StatusCode::FORBIDDEN, 3, "只读模式不允许导入写入");
     }
-    // 导入要逐条写标签/文件，大表上几分钟——进后台任务，接口只回 job_id
+    // 导入只写数据库（ADR-0001），大表上也要几分钟——进后台任务，接口只回 job_id
     let db_path = st.db_path.clone();
-    let data_dir = st.data_dir.clone();
-    let music_dir = st.music_dir.clone();
     let job_id = match spawn_job(&st, "import-apply", 0, move |ctx| {
         let conn = match rusqlite::Connection::open(&db_path) {
             Ok(c) => c,
@@ -36,17 +34,11 @@ pub(crate) async fn api_import_apply(
                 return;
             }
         };
-        let res = io::apply_import(
-            &conn,
-            &data_dir,
-            music_dir.as_deref(),
-            &req,
-            |done, total| {
-                ctx.progress(done as i64, total as i64);
-                ctx.message(&format!("正在写入标签（{done}/{total} 行）"));
-                matches!(ctx.tick(), JobFlow::Continue)
-            },
-        );
+        let res = io::apply_import(&conn, &req, |done, total| {
+            ctx.progress(done as i64, total as i64);
+            ctx.message(&format!("正在写入标签（{done}/{total} 行）"));
+            matches!(ctx.tick(), JobFlow::Continue)
+        });
         match res {
             Ok(rep) => {
                 let payload = serde_json::to_string(&rep).unwrap_or_else(|_| "{}".into());
@@ -543,7 +535,9 @@ pub(crate) async fn api_patches(
         return api_err(StatusCode::FORBIDDEN, 3, "当前为只读模式，拒绝写入");
     }
     let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
-    match patches::apply_patch(&conn, &st.data_dir, st.music_dir.as_deref(), &req) {
+    // ADR-0001：POST /api/patches = **接受建议**，只写数据库（不碰音频文件）。
+    // 要把库值刷进音频文件，走 /api/write-file/apply（写入文件）。
+    match patches::accept_proposal(&conn, &req, None) {
         Ok(dto) => Json(dto).into_response(),
         Err(patches::PatchError::TrackNotFound) => api_err(StatusCode::NOT_FOUND, 1, "曲目不存在"),
         Err(patches::PatchError::FileMissing) => {
@@ -551,6 +545,9 @@ pub(crate) async fn api_patches(
         }
         Err(patches::PatchError::BadField(f)) => {
             api_err(StatusCode::BAD_REQUEST, 2, format!("未知字段 {f}"))
+        }
+        Err(patches::PatchError::BadValue(f, v)) => {
+            api_err(StatusCode::BAD_REQUEST, 2, format!("字段 {f} 的值不合法: {v}"))
         }
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     }

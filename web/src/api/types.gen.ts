@@ -7,6 +7,11 @@ export type TrackDto = { id: number, library_id: number, rel_path: string, title
  */
 status: string, tags_hash: string | null, 
 /**
+ * **待写盘**（ADR-0001）：库里的标签值比音频文件新、尚未落到文件。
+ * 由「接受建议」置位；「写入文件」成功后清除。
+ */
+pending_write: boolean, 
+/**
  * 最近一次记录来源的字段来自哪个源（file / musicbrainz / qq / user …）
  */
 source: string | null, 
@@ -96,26 +101,6 @@ payload: string | null,
 message: string | null, };
 
 export type SseEvent = { "type": "JobProgress", "data": { job_id: number, progress: number, total: number, message: string | null, } } | { "type": "JobDone", "data": { job_id: number, ok: boolean, error: string | null, } } | { "type": "ReviewAdded", "data": { count: number, } };
-
-export type ReviewItemDto = { id: number, track_id: number, 
-/**
- * low_score | ambiguous | conflict | encoding | external
- */
-kind: string, reason: string | null, expected_loss: number, state: string, };
-
-export type ReviewListDto = { items: Array<ReviewItemDto>, 
-/**
- * 尚未处理的评审项总数
- */
-open: number, 
-/**
- * 噪声预算（5% 与 200 的较小者，下限 10）
- */
-budget: number, 
-/**
- * open > budget 时自动暂停自动化，需要人工清队列
- */
-over_budget: boolean, };
 
 export type ApiError = { 
 /**

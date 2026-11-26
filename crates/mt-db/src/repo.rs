@@ -188,6 +188,23 @@ pub fn save_version(
     commit: CommitId,
     tags: &TagSet,
 ) -> Result<String, RepoError> {
+    save_version_with_snapshot(conn, track_id, commit, tags, None)
+}
+
+/// 同 save_version，但可给版本行标 **snapshot**（ADR-0001）：
+///
+/// - `Some(..)` = **文件级**版本（写音频文件成功后落，快照/journal 已留档）；
+/// - `None` = **标签级**版本（只改库，零成本可撤销）。
+///
+/// 存量约定：迁移（M23）之前产生的行全是文件级——它们的 snapshot 是 NULL，
+/// 属于「迁移前 NULL = 文件级」的历史口径；迁移后 NULL 只由标签级版本产生。
+pub fn save_version_with_snapshot(
+    conn: &Connection,
+    track_id: TrackId,
+    commit: CommitId,
+    tags: &TagSet,
+    snapshot: Option<&str>,
+) -> Result<String, RepoError> {
     let json = tags_json(tags)?;
     let hash = stable_hash(&json);
     let extras = serde_json::to_string(&tags.extras)?;
@@ -196,9 +213,9 @@ pub fn save_version(
     upsert_tag_row(&tx, track_id.get(), tags, &extras, &hash)?;
 
     tx.execute(
-        "INSERT INTO tag_version (track_id, commit_id, tags_hash, tags_json)
-         VALUES (?1, ?2, ?3, ?4)",
-        params![track_id.get(), commit.get(), hash, json],
+        "INSERT INTO tag_version (track_id, commit_id, tags_hash, tags_json, snapshot)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![track_id.get(), commit.get(), hash, json, snapshot],
     )?;
 
     // 派生搜索键（拼音/简体）写到 track；原文仍在 tag/tag_version
@@ -235,6 +252,140 @@ pub fn current_tags(conn: &Connection, track_id: TrackId) -> Result<Option<TagSe
         Some(j) => Ok(Some(serde_json::from_str(&j)?)),
         None => Ok(None),
     }
+}
+
+/// 直接读 `tag` 表行作为标签真值（ADR-0001：DB 是「接受」的目标）。
+///
+/// 与 `current_tags` 的区别：扫描为推断值写 tag 行但不建版本，两边可能不同步；
+/// 「只写库」路径必须以 tag 表为准，否则接受的基线会落后于扫描补的值。
+/// 含 M19 扩展列（与 routes/tracks.rs 详情兜底一致，SQL 只此一份）。
+pub fn current_tags_from_tag_row(
+    conn: &Connection,
+    track_id: TrackId,
+) -> Result<Option<TagSet>, RepoError> {
+    let row: Option<(
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<i64>,
+        Option<String>,
+        Option<i64>,
+        Option<i64>,
+        Option<String>,
+        Option<String>,
+        String,
+        String,
+    )> = conn
+        .query_row(
+            "SELECT title, artist, album_artist, album, track_no, disc_no, year,
+                    genre, composer, lyricist, comment, lyrics, extras_json,
+                    label, catalog_no, barcode, isrc, language, script, media, bpm,
+                    initial_key, disc_total, track_total, release_date,
+                    release_country, genres_json, external_ids_json
+             FROM tag WHERE track_id=?1",
+            params![track_id.get()],
+            |r| {
+                Ok((
+                    r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?,
+                    r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?, r.get(12)?,
+                    r.get(13)?, r.get(14)?, r.get(15)?, r.get(16)?, r.get(17)?, r.get(18)?,
+                    r.get(19)?, r.get(20)?, r.get(21)?, r.get(22)?, r.get(23)?, r.get(24)?,
+                    r.get(25)?, r.get(26)?, r.get(27)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((
+        title, artist, album_artist, album, track_no, disc_no, year,
+        genre, composer, lyricist, comment, lyrics, extras,
+        label, catalog_no, barcode, isrc, language, script, media, bpm,
+        initial_key, disc_total, track_total, release_date, release_country,
+        genres, ext_ids,
+    )) = row
+    else {
+        return Ok(None);
+    };
+    Ok(Some(TagSet {
+        title,
+        artist,
+        album_artist,
+        album,
+        track_no: track_no.map(|v| v as u32),
+        disc_no: disc_no.map(|v| v as u32),
+        year: year.map(|v| v as i32),
+        genre,
+        composer,
+        lyricist,
+        comment,
+        lyrics,
+        extras: serde_json::from_str(&extras).unwrap_or_default(),
+        label,
+        catalog_no,
+        barcode,
+        isrc,
+        language,
+        script,
+        media,
+        bpm: bpm.map(|v| v as i32),
+        initial_key,
+        disc_total: disc_total.map(|v| v as i32),
+        track_total: track_total.map(|v| v as i32),
+        release_date,
+        release_country,
+        genres: serde_json::from_str(&genres).unwrap_or_default(),
+        external_ids: serde_json::from_str(&ext_ids).unwrap_or_default(),
+    }))
+}
+
+/// 读/置「待写盘」位（ADR-0001：库值领先于文件）。
+pub fn pending_write(conn: &Connection, track_id: TrackId) -> Result<bool, RepoError> {
+    let v: Option<i64> = conn
+        .query_row(
+            "SELECT pending_write FROM tag WHERE track_id=?1",
+            params![track_id.get()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(v.unwrap_or(0) != 0)
+}
+
+/// 置/清「待写盘」。接受建议置 1；写文件成功清 0。
+pub fn set_pending_write(
+    conn: &Connection,
+    track_id: TrackId,
+    pending: bool,
+) -> Result<(), RepoError> {
+    let n = conn.execute(
+        "UPDATE tag SET pending_write=?2 WHERE track_id=?1",
+        params![track_id.get(), if pending { 1 } else { 0 }],
+    )?;
+    if n == 0 {
+        // 还没有 tag 行（刚入库、扫描未读到标签）：先补一行空标签再置位，
+        // 否则「接受」产生的状态无处安放。
+        conn.execute("INSERT OR IGNORE INTO tag (track_id) VALUES (?1)", params![track_id.get()])?;
+        conn.execute(
+            "UPDATE tag SET pending_write=?2 WHERE track_id=?1",
+            params![track_id.get(), if pending { 1 } else { 0 }],
+        )?;
+    }
+    Ok(())
 }
 
 /// 历史（新→旧）。
@@ -661,6 +812,72 @@ mod tests {
         assert_eq!(b.get("title"), Some(&v2), "标题最后一次改动在 v2");
         assert_eq!(b.get("artist"), Some(&v3), "艺术家最后一次改动在 v3");
         assert_eq!(b.get("album"), Some(&v1), "从未变过的字段归属最早版本");
+        drop(conn);
+        let _ = std::fs::remove_file(p);
+    }
+
+    /// ADR-0001：标签级版本（snapshot=NULL）与文件级版本（非空）并存，
+    /// 二者都走 append-only（I6/I8 不变）。
+    #[test]
+    fn save_version_with_snapshot_records_both_levels() {
+        let (p, conn) = fixture("snapshot");
+        let t = track(&conn);
+
+        // 文件级（写文件成功）
+        let c1 = create_commit(&conn, None, "user", None).unwrap();
+        save_version_with_snapshot(&conn, t, c1, &tags("文件级"), Some("file")).unwrap();
+        // 标签级（接受建议只写库）
+        let c2 = create_commit(&conn, None, "user", None).unwrap();
+        save_version_with_snapshot(&conn, t, c2, &tags("标签级"), None).unwrap();
+
+        let snaps: Vec<Option<String>> = conn
+            .prepare("SELECT snapshot FROM tag_version ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(snaps.len(), 2, "I6：每次写入恰好一条版本");
+        assert_eq!(snaps[0].as_deref(), Some("file"), "写文件 = 文件级");
+        assert!(snaps[1].is_none(), "只写库 = 标签级");
+        // 标签级之后 current_tags 取的是最新版本
+        assert_eq!(current_tags(&conn, t).unwrap().unwrap().title.as_deref(), Some("标签级"));
+        drop(conn);
+        let _ = std::fs::remove_file(p);
+    }
+
+    /// 「待写盘」位：置位/清除；没有 tag 行时也能置位（补空行）。
+    #[test]
+    fn pending_write_roundtrip_without_tag_row() {
+        let (p, conn) = fixture("pending");
+        let t = track(&conn);
+        // 还没有任何 tag 行
+        assert!(!pending_write(&conn, t).unwrap());
+        set_pending_write(&conn, t, true).unwrap();
+        assert!(pending_write(&conn, t).unwrap(), "无 tag 行也应能置待写盘");
+        set_pending_write(&conn, t, false).unwrap();
+        assert!(!pending_write(&conn, t).unwrap());
+        drop(conn);
+        let _ = std::fs::remove_file(p);
+    }
+
+    /// 从 tag 表行读标签真值：含扩展字段，upsert 不应被 pending_write 影响。
+    #[test]
+    fn current_tags_from_tag_row_reads_rich_fields() {
+        let (p, conn) = fixture("tagrow");
+        let t = track(&conn);
+        conn.execute(
+            "INSERT INTO tag (track_id, title, artist, year, bpm, pending_write)
+             VALUES (?1, '晴天', '周杰伦', 2003, 96, 1)",
+            params![t.get()],
+        )
+        .unwrap();
+        let got = current_tags_from_tag_row(&conn, t).unwrap().unwrap();
+        assert_eq!(got.title.as_deref(), Some("晴天"));
+        assert_eq!(got.year, Some(2003));
+        assert_eq!(got.bpm, Some(96));
+        // 置待写盘不影响读值
+        assert!(pending_write(&conn, t).unwrap());
         drop(conn);
         let _ = std::fs::remove_file(p);
     }

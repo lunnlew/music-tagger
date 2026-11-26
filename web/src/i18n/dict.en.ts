@@ -934,6 +934,7 @@ Object.assign(EN, {
   "{n} 小时前": "{n} h ago",
   "最近任务": "Recent jobs",
   "待补标签": "Missing tags",
+  "已补标签": "Tags filled",
   "指纹": "Fingerprint",
   "有错误": "Has errors",
   "最后活动": "Last activity",
@@ -1615,4 +1616,24 @@ Object.assign(EN, {
   "已写入音频文件，可从历史版本回退": "Written into the audio file — you can roll back from the version history",
   "接受会写入音频文件，可从历史版本回退。": "Accepting writes the tags into the audio file — you can roll back from the version history.",
   "待复核 {n} 首，超过本批预算，自动化已暂停等待人工确认": "{n} tracks await review — over the batch budget, so automation is paused until you confirm",
+});
+
+// ---- ADR-0001：接受建议只写库 / 待写盘 / 写入文件 ----
+Object.assign(EN, {
+  "已接受，尚未写入文件": "Accepted — not written to files yet",
+  "已接受 {n} 个字段（尚未写入文件）": "Accepted {n} field(s) — not written to files yet",
+  "待写盘": "Pending write",
+  "库里的标签值比音频文件新，尚未落到文件": "The database has newer tag values than the audio file; they have not been written yet",
+  "已写入文件 {n} 首": "Written to {n} file(s)",
+  "没有待写盘的改动：库与文件一致": "Nothing pending: the database and the file already match",
+  "这些曲目没有待写盘的改动": "The selected tracks have no pending writes",
+  "把数据库里的标签真值刷进音频文件": "Flush the database's tag values into the audio file",
+  "写入失败 {n} 首": "{n} file(s) failed to write",
+  "正在写入文件…": "Writing files…",
+  "写入文件？共 {n} 首 {m} 处改动": "Write {n} file(s)? {m} field change(s) in total",
+  "接受只写数据库；点「写入文件」才会改动音频文件。写文件前会先留快照，可回退。":
+    "Accepting only writes to the database; audio files change only when you click “Write to files”. A snapshot is taken first and you can roll back.",
+  "勾选曲目后，在下方批量操作条点「写入文件」": "Select tracks, then click “Write to files” in the batch bar below",
+  "跳过简繁差异 {n} 项": "Skipped {n} simplified/traditional-only item(s)",
+  "下一条": "next one",
 });

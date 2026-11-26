@@ -124,7 +124,11 @@ input[type="checkbox"]:checked::after {
   .libcard .nm { font-weight: 700; font-size: var(--f-md); display: flex; align-items: center; gap: 6px; }
   .libcard .mt { font-size: var(--f-xs); color: var(--muted); margin-top: 3px; }
   .rail-foot { margin-top: auto; border-top: 1px solid var(--line); padding: var(--s1) 0; flex: none; }
-  .rail-item { display: flex; align-items: center; gap: var(--s2); height: 30px; padding: 0 12px; margin: 0 8px; border-radius: var(--r-md); font-size: var(--f-sm); color: var(--muted); cursor: pointer; }
+  .rail-nav { flex: 1; overflow-y: auto; padding: 6px 0 12px; }
+.rail-group { margin-bottom: 6px; }
+.rail-label { font-size: 10px; font-weight: 700; letter-spacing: .1em; color: var(--dim); padding: 8px 16px 4px; }
+.rail-item { display: flex; align-items: center; gap: 9px; height: 30px; padding: 0 12px; margin: 0 8px; border-radius: var(--r-md); font-size: var(--f-sm); color: var(--muted); cursor: pointer; }
+.rail-item .icon { width: 15px; height: 15px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; opacity: .85; }
   .rail-item:hover { background: var(--hover); color: var(--text); }
   .rail-item.on { background: var(--primary-soft); color: var(--primary); font-weight: 600; }
   .rail-item .cnt { margin-left: auto; font-family: var(--font-num); font-size: var(--f-xs); color: var(--muted); }
@@ -316,7 +320,7 @@ td.fill { max-width: none; }
 .shell-main .trow:hover { background: var(--hover); }
 
 /* 状态徽章按设计稿的 pill 风格 */
-.shell-main .badge { border-radius: var(--r-md); padding: 2px 8px; font-size: 11px; font-weight: 600; display: inline-flex; align-items: center; gap: 5px; }
+.shell-main .badge { border-radius: var(--r-sm); padding: 2px 7px; font-size: 10.5px; font-weight: 600; display: inline-flex; align-items: center; gap: 5px; height: 19px; }
 
 /* 表格底部分页 */
 .shell-main .table-foot { padding: var(--s2) var(--s4); border-top: 1px solid var(--line); }
@@ -368,9 +372,10 @@ td.fill { max-width: none; }
 
 /* 3) 状态徽章按设计的 pill 配色（浅底深字，不是实色块） */
 .shell-main .badge { background: var(--none-bg); color: var(--none-ink); border: none; }
-.shell-main .badge.ok { background: var(--tint-success); color: var(--success); }
-.shell-main .badge.wait { background: var(--tint-primary); color: var(--primary); }
-.shell-main .badge.fail { background: var(--tint-danger); color: var(--danger); }
+.shell-main .badge.ok { background: var(--success-soft); color: var(--success); }
+.shell-main .badge.wait { background: var(--warning-soft); color: var(--warning); }
+.shell-main .badge.fail { background: var(--danger-soft); color: var(--danger); }
+.shell-main .badge.busy { background: var(--tint-accent); color: var(--accent); }
 
 /* 旧页面的主区：单块内容，自己管高度 */
 .shell-main.plain { display: block; overflow: auto; }
@@ -420,3 +425,11 @@ td.fill { max-width: none; }
 .diff-row.conflict .new { background: var(--warning-soft); color: var(--warning); }
 .diff-row .mark { color: var(--success); font-size: 11px; text-align: center; }
 .diff-row.conflict .mark { color: var(--warning); }
+
+/* 底栏进度条（方向 A） */
+.shell-statusbar .ft { display: inline-flex; align-items: center; gap: 7px; margin-right: 16px; }
+.shell-statusbar .ft b { color: var(--text); font-weight: 600; }
+.shell-statusbar .pbar { width: 96px; height: 4px; border-radius: 2px; background: var(--surface-2); overflow: hidden; display: inline-block; }
+.shell-statusbar .pbar i { display: block; height: 100%; background: var(--primary); border-radius: 2px; }
+.shell-statusbar .pbar.teal i { background: var(--accent); }
+.shell-statusbar .pbar.amber i { background: var(--warning); }

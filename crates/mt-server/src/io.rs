@@ -432,10 +432,11 @@ pub fn plan_import(conn: &Connection, req: &CsvImportReq) -> anyhow::Result<Impo
 
 /// 执行导入：只更新已命中的曲目（action=update）；新建条目需要文件校验，暂不落库。
 /// 导入并逐行回报进度；回调返回 false 表示取消。
+///
+/// ADR-0001：导入 = 用户显式给值 → **接受建议**语义，只写数据库（不碰音频文件）；
+/// `data_dir`/`music_dir` 不再需要（写文件是独立的「写入文件」动作）。
 pub fn apply_import(
     conn: &Connection,
-    data_dir: &std::path::Path,
-    music_dir: Option<&std::path::Path>,
     req: &CsvImportReq,
     mut on_row: impl FnMut(usize, usize) -> bool,
 ) -> anyhow::Result<ImportApplyReport> {
@@ -484,7 +485,8 @@ pub fn apply_import(
             source: ConfirmSourceDto::Import,
             request_id: Some(format!("import-{}-{}-{i}", req.conflict, track_id)),
         };
-        match crate::patches::apply_patch(conn, data_dir, music_dir, &preq) {
+        // CSV 导入是用户显式给的值（ADR-0001：只写库，待写盘由写入文件动作刷出去）
+        match crate::patches::accept_proposal(conn, &preq, None) {
             Ok(dto) => {
                 if dto.outcome == "written" {
                     report.updated += 1;

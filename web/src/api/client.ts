@@ -84,6 +84,8 @@ export interface TrackRowDto {
   genre: string | null;
   duration_sec: number;
   status: string;
+  /** 待写盘（ADR-0001）：库值领先于文件，尚未写进音频文件 */
+  pending_write?: boolean;
 }
 
 export interface TrackDetailDto {
@@ -129,7 +131,7 @@ export const tracksApi = {
     dir?: "asc" | "desc",
     missing?: boolean,
     noMatch?: boolean,
-    smart?: "suggested" | "locked" | "duplicate" | "no_cover",
+    smart?: "suggested" | "locked" | "duplicate" | "no_cover" | "pending_write",
     artist?: string,
     scrape?: string,
   ) =>
@@ -935,25 +937,8 @@ export const duplicatesApi = {
     }>("/api/duplicates"),
 };
 
-export interface ReviewItem {
-  id: number;
-  track_id: number;
-  kind: string;
-  reason: string | null;
-  state: string;
-}
-
-export const reviewApi = {
-  get: () =>
-    api<{ items: ReviewItem[]; open: number; budget: number; over_budget: boolean }>(
-      "/api/review",
-    ),
-  resolve: (id: number, state: string) =>
-    api<void>(`/api/review/${id}/resolve`, {
-      method: "POST",
-      body: JSON.stringify({ state }),
-    }),
-};
+// reviewApi 与 review_item 表已删除（Q9 裁决 / SPEC-migrate-accept-semantics）：
+// 复核队列由 scrapeApi.proposals（scrape_proposal 表）承担。
 
 export interface ScrapeProposalItem {
   track_id: number;
@@ -1025,9 +1010,9 @@ export const scrapeApi = {
   recheckAll: () =>
     api<{ ok: boolean; queued: number; note?: string }>("/api/scrape/recheck", { method: "POST" }),
   /** 忽略某首的建议（只删建议，不改标签） */
-  /** 交互式接受成功后标为已应用（区别于忽略） */
-  markApplied: (trackId: number) =>
-    api<{ ok: boolean }>("/api/scrape/mark-applied", {
+  /** 交互式接受成功后标为已接受（ADR-0001：写库未写盘，区别于忽略） */
+  markAccepted: (trackId: number) =>
+    api<{ ok: boolean }>("/api/scrape/mark-accepted", {
       method: "POST",
       body: JSON.stringify({ track_id: trackId }),
     }),
@@ -1050,6 +1035,41 @@ export const scrapeApi = {
     }>("/api/scrape/batch", {
       method: "POST",
       body: JSON.stringify({ track_ids: trackIds, min_score: minScore }),
+    }),
+};
+
+/** 写入文件（GLOSSARY / ADR-0001）：把数据库的标签真值刷进音频文件。
+ *  接受建议只写库；这里是独立、显式的后续动作（预演 → 执行，批量）。 */
+export const fileWriteApi = {
+  /** 预演：返回每首将写哪些字段（不动任何东西） */
+  preview: (track_ids: number[]) =>
+    api<{
+      selected: number;
+      will_change: number;
+      total_changes: number;
+      items: {
+        track_id: number;
+        status: string;
+        pending_write?: boolean;
+        error?: string;
+        changes?: { field: string; from: string | null; to: string | null }[];
+        locked_fields?: string[];
+      }[];
+    }>("/api/write-file/preview", {
+      method: "POST",
+      body: JSON.stringify({ track_ids }),
+    }),
+  /** 执行：逐首把库值刷进音频文件（写前快照，成功落文件级版本并清待写盘） */
+  apply: (track_ids: number[]) =>
+    api<{
+      ok: boolean;
+      written: number;
+      noop: number;
+      failed: number;
+      errors: { track_id: number; error: string }[];
+    }>("/api/write-file/apply", {
+      method: "POST",
+      body: JSON.stringify({ track_ids }),
     }),
 };
 

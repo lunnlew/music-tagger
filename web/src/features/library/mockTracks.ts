@@ -19,6 +19,8 @@ export interface MockTrack {
   hasCover?: boolean;
   /** 封面 mtime：作为图片 URL 的缓存版本号 */
   coverVer?: number;
+  /** 待写盘（ADR-0001）：库里的标签值比文件新，尚未写进音频文件 */
+  pendingWrite?: boolean;
 }
 
 const TITLES = [

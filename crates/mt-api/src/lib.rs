@@ -28,6 +28,10 @@ pub struct TrackDto {
     /// active | offline | gone
     pub status: String,
     pub tags_hash: Option<String>,
+    /// **待写盘**（ADR-0001）：库里的标签值比音频文件新、尚未落到文件。
+    /// 由「接受建议」置位；「写入文件」成功后清除。
+    #[serde(default)]
+    pub pending_write: bool,
     /// 最近一次记录来源的字段来自哪个源（file / musicbrainz / qq / user …）
     #[serde(default)]
     pub source: Option<String>,
@@ -181,28 +185,6 @@ pub enum SseEvent {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-pub struct ReviewItemDto {
-    pub id: i32,
-    pub track_id: i32,
-    /// low_score | ambiguous | conflict | encoding | external
-    pub kind: String,
-    pub reason: Option<String>,
-    pub expected_loss: f64,
-    pub state: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-pub struct ReviewListDto {
-    pub items: Vec<ReviewItemDto>,
-    /// 尚未处理的评审项总数
-    pub open: i32,
-    /// 噪声预算（5% 与 200 的较小者，下限 10）
-    pub budget: i32,
-    /// open > budget 时自动暂停自动化，需要人工清队列
-    pub over_budget: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ApiError {
     /// 0 成功 / 1 有失败 / 2 配置错 / 3 库离线（§30.5 语义）
     pub code: u32,
@@ -233,8 +215,6 @@ mod tests {
             ("CandidateDto", CandidateDto::decl()),
             ("JobDto", JobDto::decl()),
             ("SseEvent", SseEvent::decl()),
-            ("ReviewItemDto", ReviewItemDto::decl()),
-            ("ReviewListDto", ReviewListDto::decl()),
             ("ApiError", ApiError::decl()),
         ] {
             out.push_str(&format!("export {};\n\n", decl.trim_end_matches(';')));

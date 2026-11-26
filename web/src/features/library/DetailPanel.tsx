@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { t } from "../../i18n";
 import { Btn } from "../../components/ui";
-import { ApiError, coverApi, scrapeApi, tracksApi } from "../../api/client";
+import { ApiError, coverApi, fileWriteApi, scrapeApi, tracksApi } from "../../api/client";
 import { useReadOnly } from "./useReadOnly";
 
 export interface DetailTrack {
@@ -64,6 +64,10 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
     retry: 0,
   });
   const tags = (fieldsQ.data as { tags?: Record<string, unknown> } | undefined)?.tags ?? {};
+  // 待写盘（ADR-0001）：接受过的值还没落进音频文件
+  const pendingWrite =
+    ((fieldsQ.data as { track?: { pending_write?: boolean } } | undefined)?.track?.pending_write ??
+      false) === true;
   const srcMap = new Map((srcQ.data?.items ?? []).map((it) => [it.field, it]));
   const extRows: [string, string][] = [
     // 核心字段与扩展字段合成一张表：原「当前标签」区块已并入这里，
@@ -148,8 +152,8 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
       return;
     }
     try {
-      await scrapeApi.markApplied(trk.id);
-      setMsg(`已写入 ${pending.proposals.length} 个字段`);
+      await scrapeApi.markAccepted(trk.id);
+      setMsg(t("已接受 {n} 个字段（尚未写入文件）", { n: pending.proposals.length }));
       refresh();
     } catch (e) {
       setMsg(e instanceof ApiError ? `写入失败：HTTP ${e.status}` : "写入失败：后端不可达");
@@ -161,13 +165,30 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
   const ignore = async () => {
     setBusy(true);
     try {
-      // 「忽略」= 用户不要这条建议 → dismissed；
-      // mark-applied 会把它算成「已刮削成功」，还会把曲目移出「未匹配」计数
+      // 「忽略」= 用户不要这条建议 → dismissed，不改任何标签
       await scrapeApi.dismiss(trk.id);
       setMsg("已忽略这条建议");
       refresh();
     } catch (e) {
       setMsg(e instanceof ApiError ? `忽略失败：HTTP ${e.status}` : "忽略失败：后端不可达");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** 写入文件（GLOSSARY）：把库值刷进音频文件；成功后待写盘标记清除 */
+  const writeNow = async () => {
+    setBusy(true);
+    try {
+      const r = await fileWriteApi.apply([trk.id]);
+      setMsg(
+        r.written > 0
+          ? t("已写入文件 {n} 首", { n: r.written })
+          : t("没有待写盘的改动：库与文件一致"),
+      );
+      refresh();
+    } catch (e) {
+      setMsg(e instanceof ApiError ? `写入失败：HTTP ${e.status}` : "写入失败：后端不可达");
     } finally {
       setBusy(false);
     }
@@ -222,6 +243,11 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
         {pending && (
           <span className={`pill ${(pending.score ?? 0) >= 0.9 ? "pill-ok" : "pill-done"} num`}>
             {((pending.score ?? 0) * 100).toFixed(0)}%
+          </span>
+        )}
+        {pendingWrite && (
+          <span className="pill pill-pending" title={t("库里的标签值比音频文件新，尚未落到文件")}>
+            {t("待写盘")}
           </span>
         )}
       </div>
@@ -330,8 +356,25 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
             </div>
             <div className="shell-kv">
               <span className="k">{t("状态")}</span>
-              <span className="v">{trk.status}</span>
+              <span className="v">
+                {trk.status}
+                {pendingWrite && ` · ${t("待写盘")}`}
+              </span>
             </div>
+            {/* 待写盘的曲目在这里就能写进文件（ADR-0001：写入文件是独立动作） */}
+            <button
+              className="btn btn-primary"
+              style={{ width: "100%", justifyContent: "center", marginTop: 12 }}
+              disabled={busy || readOnly || !pendingWrite}
+              title={
+                pendingWrite
+                  ? t("把数据库里的标签真值刷进音频文件")
+                  : t("没有待写盘的改动：库与文件一致")
+              }
+              onClick={() => void writeNow()}
+            >
+              {t("写入文件")}
+            </button>
             {msg && <div className="side-note" style={{ marginTop: 8 }}>{msg}</div>}
           </div>
         )}
@@ -345,7 +388,7 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
           {t("去复核队列")}
         </Link>
         <p className="side-note" style={{ textAlign: "center" }}>
-          {t("接受会写入音频文件，可从历史版本回退。")}
+          {t("接受后只写入数据库，不改动音频文件。要写到文件请到下一步")}
         </p>
       </div>
     </div>

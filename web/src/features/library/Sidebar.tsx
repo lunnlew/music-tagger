@@ -3,8 +3,8 @@ import { useLibrary } from "../../state/library";
 import { t, useLang } from "../../i18n";
 import type { ReactNode } from "react";
 
-/** 智能列表筛选：全部/缺标签/未匹配/待确认/冲突/重复，都在曲库内原地筛选 */
-export type SmartFilter = "all" | "missing" | "no_match" | "suggested" | "locked" | "duplicate" | "no_cover";
+/** 智能列表筛选：全部/缺标签/未匹配/待确认/冲突/重复/待写盘，都在曲库内原地筛选 */
+export type SmartFilter = "all" | "missing" | "no_match" | "suggested" | "locked" | "duplicate" | "no_cover" | "pending_write";
 
 function NavItem({
   icon,

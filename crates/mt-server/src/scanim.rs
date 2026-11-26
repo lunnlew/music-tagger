@@ -420,6 +420,49 @@ fn write_tags_inner(
     tags: &TagSet,
     rep: &mut ScanImportReport,
 ) -> Result<bool, rusqlite::Error> {
+    // —— 脏检查分方向（ADR-0001）——
+    //
+    // pending_write=1：**待写盘**——库值领先于文件（用户接受过建议、还没写盘）。
+    // 此时「文件与库不一致」是预期状态，不是外部改动：**保留库值，不覆盖**，
+    // 待写盘标记原样保留（要落库值须走「写入文件」动作）。
+    //
+    // 冲突语义（Q10 已否决时间戳自动判定方向，这里不猜）：
+    // 若文件后来又被外部改过，数据上与「只是库领先」无法区分——统一以库为准，
+    // 但把差异记进 op_log（op='scan_conflict'），界面/日志能看出
+    // 「待写盘期间文件也变过」，由用户决定接受哪个方向。
+    let pending: i64 = conn
+        .query_row(
+            "SELECT pending_write FROM tag WHERE track_id=?1",
+            params![track_id],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    if pending == 1 {
+        let old: Option<String> = conn
+            .query_row(
+                "SELECT tags_hash FROM tag WHERE track_id=?1",
+                params![track_id],
+                |r| r.get(0),
+            )
+            .ok();
+        let file_hash = mt_db::stable_hash(&mt_db::tags_json(tags).unwrap_or_default());
+        if old.as_deref() != Some(file_hash.as_str()) {
+            tracing::info!(
+                track_id,
+                "scan: 待写盘曲目文件与库不同——保留库值，不覆盖（ADR-0001）"
+            );
+            let detail = serde_json::json!({
+                "reason": "pending_write",
+                "file_hash": file_hash,
+            })
+            .to_string();
+            let _ = conn.execute(
+                "INSERT INTO op_log (track_id, op, detail) VALUES (?1, 'scan_conflict', ?2)",
+                params![track_id, detail],
+            );
+        }
+        return Ok(false);
+    }
     let old: Option<String> = conn
         .query_row(
             "SELECT tags_hash FROM tag WHERE track_id=?1",
@@ -838,5 +881,108 @@ mod tests {
         assert_eq!(title.1, "user", "重扫不能把用户来源盖成 file");
         let artist = rows.iter().find(|(f, ..)| f == "artist").unwrap();
         assert_eq!(artist.1, "file");
+    }
+
+    /// 脏检查分方向（ADR-0001）：待写盘曲目**不**被扫描覆盖。
+    ///
+    /// 库值领先于文件时，扫描遇到「文件 ≠ 库」应保留库值、保持待写盘标记，
+    /// 并留下冲突记录；同一情形在没有待写盘标记时仍以文件为准（外部改动）。
+    #[test]
+    fn pending_write_track_is_not_overwritten_by_scan() {
+        let (dir, conn) = env("pending-keep");
+        let wav = dir.join("root/周杰伦/叶惠美/01 曲目.wav");
+        silence_wav(&wav);
+        // 文件先有标签，扫描入库
+        {
+            use mt_core::{ConfirmSource, ConfirmedPatch, Field, FieldChange, TagPatch};
+            let patch = TagPatch {
+                changes: vec![FieldChange {
+                    field: Field::Title,
+                    from: None,
+                    to: Some("原标题".into()),
+                }],
+            };
+            let cp = ConfirmedPatch::new(patch, ConfirmSource::User);
+            mt_tagger::write_tags(&wav, &cp, mt_tagger::write::WriteOptions::default()).unwrap();
+        }
+        import_root(&conn, &dir.join("root"), None).unwrap();
+
+        // 模拟「接受建议只写库」：改库值 + 置待写盘（tags_hash 同步成库真值的哈希）
+        let accepted = TagSet {
+            title: Some("新标题（只写库）".into()),
+            artist: Some("周杰伦".into()),
+            ..Default::default()
+        };
+        let db_json = mt_db::tags_json(&accepted).unwrap();
+        {
+            let c = &mut conn.lock().unwrap();
+            c.execute(
+                "UPDATE tag SET title=?2, tags_hash=?3, pending_write=1 WHERE track_id=1",
+                rusqlite::params![1, accepted.title, mt_db::stable_hash(&db_json)],
+            )
+            .unwrap();
+        }
+
+        // 外部把文件标签改掉，再扫描
+        {
+            use mt_core::{ConfirmSource, ConfirmedPatch, Field, FieldChange, TagPatch};
+            let patch = TagPatch {
+                changes: vec![FieldChange {
+                    field: Field::Title,
+                    from: None,
+                    to: Some("外部改动".into()),
+                }],
+            };
+            let cp = ConfirmedPatch::new(patch, ConfirmSource::User);
+            mt_tagger::write_tags(&wav, &cp, mt_tagger::write::WriteOptions::default()).unwrap();
+        }
+        import_root(&conn, &dir.join("root"), None).unwrap();
+
+        {
+            let c = conn.lock().unwrap();
+            let (title, pending): (Option<String>, i64) = c
+                .query_row(
+                    "SELECT title, pending_write FROM tag WHERE track_id=1",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(
+                title.as_deref(),
+                Some("新标题（只写库）"),
+                "待写盘曲目的库值不得被扫描覆盖（ADR-0001）"
+            );
+            assert_eq!(pending, 1, "待写盘标记应保留");
+            let conflicts: i64 = c
+                .query_row(
+                    "SELECT count(*) FROM op_log WHERE track_id=1 AND op='scan_conflict'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(conflicts >= 1, "冲突要能被看出来（op_log 记录）");
+        }
+
+        // 对照：清掉待写盘标记后，同样的差异以文件为准（外部改动语义不变）。
+        // 扫描只在 size/mtime 变化时重读标签（mtime 是秒级粒度），
+        // 这里把 track.mtime 抹成 0 模拟「文件变了」，让第三次扫描重读标签。
+        {
+            let c = &mut conn.lock().unwrap();
+            c.execute("UPDATE tag SET pending_write=0 WHERE track_id=1", []).unwrap();
+            c.execute("UPDATE track SET mtime=0 WHERE id=1", []).unwrap();
+        }
+        import_root(&conn, &dir.join("root"), None).unwrap();
+        {
+            let c = conn.lock().unwrap();
+            let title: Option<String> = c
+                .query_row("SELECT title FROM tag WHERE track_id=1", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(
+                title.as_deref(),
+                Some("外部改动"),
+                "没有待写盘标记时仍以文件为准（决策 #2）"
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

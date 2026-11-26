@@ -208,7 +208,8 @@ pub(crate) async fn api_scrape_recheck(State(st): State<AppState>) -> Response {
         .into_response()
 }
 
-/// 批量接受建议：交给后台任务跑，避免几百首时同步请求超时。
+/// 批量接受建议（ADR-0001：只写数据库，不碰音频文件）。
+/// 交给后台任务跑，避免几百首时同步请求超时。
 /// 进度写进 job（kind='scrape-apply'），可在任务中心暂停/取消。
 pub(crate) async fn api_scrape_apply_all(State(st): State<AppState>) -> Response {
     if st.read_only {
@@ -244,8 +245,6 @@ pub(crate) async fn api_scrape_apply_all(State(st): State<AppState>) -> Response
     };
 
     let db = st.db.clone();
-    let data_dir = st.data_dir.clone();
-    let music_dir = st.music_dir.clone();
     std::thread::spawn(move || {
         if std::env::var("MT_NO_WORKERS")
             .map(|v| v.split(',').any(|x| x.trim() == "all" || x.trim() == "2"))
@@ -369,8 +368,8 @@ pub(crate) async fn api_scrape_apply_all(State(st): State<AppState>) -> Response
                     .unwrap_or_default();
 
             let mut write_ok = false;
-            // 真正写下去的才算「已应用」；被分级/精度拦下的要**留在待确认**，
-            // 一个字节没写却记 applied，等于把这首的建议永久丢掉
+            // 真正写下去的才算「已接受」；被分级/精度拦下的要**留在待确认**，
+            // 一个字节没写却记 accepted，等于把这首的建议永久丢掉
             let mut kept_for_review = false;
             let res = {
                 let Ok(conn) = db.lock() else { break };
@@ -385,13 +384,9 @@ pub(crate) async fn api_scrape_apply_all(State(st): State<AppState>) -> Response
                     // 置信度 = 匹配分数。分级门控（L1 只补空、L2 精度门控）按它判定
                     confidence: Some(score as f32),
                 };
-                patches::apply_patch_with_origin(
-                    &conn,
-                    &data_dir,
-                    music_dir.as_deref(),
-                    &req,
-                    Some("scrape"),
-                )
+                // ADR-0001：批量接受 = **接受建议**语义，只写数据库
+                //（每首落一条标签级版本 + 置待写盘；写文件走「写入文件」动作）
+                patches::accept_proposal(&conn, &req, Some("scrape"))
             };
             match res {
                 Ok(w) if w.outcome == "written" => {
@@ -400,7 +395,7 @@ pub(crate) async fn api_scrape_apply_all(State(st): State<AppState>) -> Response
                     tracing::info!(track_id, "scrape-apply item ok");
                 }
                 Ok(w) if w.outcome == "skipped" => {
-                    // 所有字段都被分级/精度拦下：没有写入，**不能记 applied**，
+                    // 所有字段都被分级/精度拦下：没有写入，**不能记 accepted**，
                     // 状态留 pending 让它回到复核队列
                     kept_for_review = true;
                     tracing::info!(
@@ -410,7 +405,8 @@ pub(crate) async fn api_scrape_apply_all(State(st): State<AppState>) -> Response
                     );
                 }
                 Ok(_) => {
-                    // noop：本来就没有要改的字段
+                    // noop：建议值与库值一致，本来就没有要改的字段 → 记 noop，
+                    // 不要标 failed（失败会让它被「重试失败」反复捞回来）
                     tracing::debug!(track_id, "scrape-apply: 无需改动");
                 }
                 Err(e) => {
@@ -421,26 +417,26 @@ pub(crate) async fn api_scrape_apply_all(State(st): State<AppState>) -> Response
             // 标记为已处理而不是删除：删掉 key 会让后台 worker 认为这首没刮过，
             // 立刻重算一遍，形成"应用→重算→再应用"的循环。
             if let Ok(conn) = db.lock() {
-                let marker = serde_json::json!({
-                    "ok": true, "proposals": [], "applied": write_ok,
+                let _ = serde_json::json!({
+                    "ok": true, "proposals": [], "accepted": write_ok,
                     "at": std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map(|d| d.as_secs()).unwrap_or(0),
-                })
-                .to_string();
+                });
+                // ADR-0001：接受只写库 → 状态是 **accepted**（已接受，写库未写盘）；
+                // applied 保留原义「文件已写入」（由「写入文件」动作标记）。
                 let status = if write_ok {
-                    "applied"
+                    "accepted"
                 } else if kept_for_review {
                     "pending"
                 } else {
-                    "failed"
+                    "noop"
                 };
                 let _ = conn.execute(
                     "UPDATE scrape_proposal SET status = ?2, updated_at = unixepoch()
                      WHERE track_id = ?1",
                     params![track_id, status],
                 );
-                let _ = marker;
                 let _ = conn.execute(
                     "UPDATE job SET progress = ?2, heartbeat_at = unixepoch() WHERE id = ?1",
                     params![job_id, done],

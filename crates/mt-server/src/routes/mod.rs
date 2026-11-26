@@ -28,6 +28,7 @@ pub(crate) mod scrape;
 pub(crate) mod static_assets;
 pub(crate) mod tracks;
 pub(crate) mod watch;
+pub(crate) mod writefile;
 
 pub(crate) fn build(state: AppState) -> Router {
     Router::new()
@@ -121,9 +122,7 @@ pub(crate) fn build(state: AppState) -> Router {
         .route("/api/jobs/{id}/resume", post(job_resume))
         .route("/api/jobs/{id}/cancel", post(job_cancel))
         .route("/api/events", get(events))
-        .route("/api/review", get(list_review))
         .route("/api/duplicates", get(api_duplicates))
-        .route("/api/review/{id}/resolve", post(resolve_review))
         .route("/api/automation/state", get(automation_state))
         .route("/api/audit/pending", get(api_audit_pending))
         .route("/api/audit/verdict", post(api_audit_verdict))
@@ -150,7 +149,11 @@ pub(crate) fn build(state: AppState) -> Router {
         .route("/api/artists", get(api_artists))
         .route("/api/libraries/{id}/counts", get(api_library_counts))
         .route("/api/scrape/retry-failed", post(api_scrape_retry_failed))
-        .route("/api/scrape/mark-applied", post(api_scrape_mark_applied))
+        // ADR-0001：交互式接受后的收尾改记 **accepted**（已接受，写库未写盘）
+        .route("/api/scrape/mark-accepted", post(api_scrape_mark_accepted))
+        // 写入文件（GLOSSARY）：预演 → 执行，把库值刷进音频文件
+        .route("/api/write-file/preview", post(api_write_file_preview))
+        .route("/api/write-file/apply", post(api_write_file_apply))
         .route("/api/pipeline", get(api_pipeline_state))
         .route(
             "/api/pipeline/scope",

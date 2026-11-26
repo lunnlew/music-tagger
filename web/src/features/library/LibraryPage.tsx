@@ -51,6 +51,7 @@ export function LibraryPage() {
       "locked",
       "duplicate",
       "no_cover",
+      "pending_write",
     ];
     if (!smartParam) return;
     if (!ok.includes(smartParam as SmartFilter)) return;
@@ -100,7 +101,11 @@ export function LibraryPage() {
         sortDir,
         filter === "missing",
         filter === "no_match",
-        filter === "suggested" || filter === "locked" || filter === "duplicate" || filter === "no_cover"
+        filter === "suggested" ||
+          filter === "locked" ||
+          filter === "duplicate" ||
+          filter === "no_cover" ||
+          filter === "pending_write"
           ? filter
           : undefined,
         artist || undefined,
@@ -126,6 +131,7 @@ export function LibraryPage() {
           source: t.source ?? "",
           hasCover: t.has_cover,
           coverVer: t.cover_ver,
+          pendingWrite: t.pending_write === true,
         }))
       : [];
   const live = q.data !== undefined;
@@ -158,12 +164,23 @@ export function LibraryPage() {
   });
   const noMatchCount = countsQ.data?.no_match ?? noMatchQ.data?.total ?? 0;
 
+  // 待写盘（ADR-0001）数量：接受过的值还没落进音频文件的曲目
+  const pendingWriteQ = useQuery({
+    queryKey: ["tracks-pending-write-count", current.id],
+    queryFn: () =>
+      tracksApi.list(current.id, 0, 1, undefined, undefined, undefined, undefined, undefined, "pending_write"),
+    enabled: current.id > 0,
+    retry: 0,
+  });
+  const pendingWriteCount = pendingWriteQ.data?.total ?? 0;
+
   const suggestQ = useQuery({
     queryKey: ["scrape-state"],
     queryFn: () => scrapeApi.state(),
     refetchInterval: 15000,
     retry: 0,
   });
+  const suggestedCount = suggestQ.data?.total ?? 0;
   const pendingSuggestions = countsQ.data?.suggested ?? suggestQ.data?.with_proposals ?? 0;
   // 强制重查：把此前没匹配到的曲目忽略缓存再查一遍。
   // 后端一直有这个接口（/api/scrape/recheck），但界面没有入口——
@@ -455,12 +472,28 @@ export function LibraryPage() {
       }
       statusLeft={
         <>
-          <span>
-            {t("曲库 {n} 首", { n: total.toLocaleString() }).replace("{n}", total.toLocaleString())}
+          {/* 方向 A：底栏用进度条讲清「到哪一步了」，不用纯数字 */}
+          <span className="ft">
+            <span className="pbar">
+              <i
+                style={{
+                  width: `${libraryTotal > 0 ? Math.min(100, ((libraryTotal - missingCount) / libraryTotal) * 100) : 0}%`,
+                }}
+              />
+            </span>
+            <b className="num">{(libraryTotal - missingCount).toLocaleString()}</b> / {libraryTotal.toLocaleString()} {t("已补标签")}
           </span>
-          <span className="sep" />
-          <span>
-            {t("待补标签")} {missingCount.toLocaleString()}
+          <span className="ft">
+            <span className="pbar teal">
+              <i style={{ width: `${libraryTotal > 0 ? Math.min(100, (noMatchCount / libraryTotal) * 100) : 0}%` }} />
+            </span>
+            <b className="num">{noMatchCount.toLocaleString()}</b> {t("未匹配")}
+          </span>
+          <span className="ft">
+            <span className="pbar amber">
+              <i style={{ width: `${libraryTotal > 0 ? Math.min(100, (suggestedCount / libraryTotal) * 100) : 0}%` }} />
+            </span>
+            <b className="num">{suggestedCount.toLocaleString()}</b> {t("待复核")}
           </span>
         </>
       }
@@ -506,6 +539,13 @@ export function LibraryPage() {
             onClick={() => setFilter(filter === "locked" ? "all" : "locked")}
           >
             {t("已锁定", lang)}<span className="n num">{countsQ.data?.locked ?? 0}</span>
+          </button>
+          <button
+            className={`vtab${filter === "pending_write" ? " on" : ""}`}
+            onClick={() => setFilter(filter === "pending_write" ? "all" : "pending_write")}
+            title={t("库里的标签值比音频文件新，尚未落到文件", lang)}
+          >
+            {t("待写盘", lang)}<span className="n num">{pendingWriteCount}</span>
           </button>
           <button
             className={`vtab${sortKey === "added" ? " on" : ""}`}
@@ -608,6 +648,15 @@ export function LibraryPage() {
         <div className="warnbar">
           {t("未登录或后端不可达")} ·{" "}
           <Link to="/login">{t("去登录")}</Link>
+        </div>
+      )}
+      {/* 待写盘视图：说明这个状态是什么、怎么落盘（ADR-0001） */}
+      {filter === "pending_write" && (
+        <div className="warnbar">
+          <span style={{ flex: 1 }}>
+            {t("接受后只写入数据库，不改动音频文件。要写到文件请到下一步")} ·{" "}
+            {t("勾选曲目后，在下方批量操作条点「写入文件」")}
+          </span>
         </div>
       )}
       {covMsg && (

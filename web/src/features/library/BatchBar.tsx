@@ -2,7 +2,7 @@ import { t } from "../../i18n";
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
-import { ApiError, batchApi, locksApi, nametagApi, scrapeApi, tracksApi, type BatchOp } from "../../api/client";
+import { ApiError, batchApi, fileWriteApi, locksApi, nametagApi, scrapeApi, tracksApi, type BatchOp } from "../../api/client";
 import { confirmDialog, formDialog } from "../../components/Dialog";
 
 /**
@@ -180,6 +180,49 @@ export function BatchBar({
       void qc.invalidateQueries({ queryKey: ["tracks"] });
     } catch (e) {
       setMsg(e instanceof ApiError ? `批量动作失败：HTTP ${e.status}` : "批量动作失败：后端不可达");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /**
+   * 写入文件（GLOSSARY / ADR-0001）：把库值刷进音频文件。
+   * 预演（返回将写哪些字段）→ 确认 → 执行；只对待写盘的曲目有效。
+   */
+  const writeFiles = async () => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const pv = await fileWriteApi.preview(selected);
+      if (pv.will_change === 0) {
+        setMsg(t("这些曲目没有待写盘的改动"));
+        return;
+      }
+      const sample = pv.items
+        .filter((it) => (it.changes?.length ?? 0) > 0)
+        .slice(0, 3)
+        .map(
+          (it) =>
+            `#${it.track_id}\n    ` +
+            (it.changes ?? [])
+              .map((ch) => `${ch.field}: ${ch.from ?? "—"} → ${ch.to ?? "—"}`)
+              .join("\n    "),
+        )
+        .join("\n\n");
+      const go = await confirmDialog({
+        title: t("写入文件？共 {n} 首 {m} 处改动", { n: pv.will_change, m: pv.total_changes }),
+        body: `先看前几首的结果：\n\n${sample}`,
+        okText: t("执行"),
+      });
+      if (!go) return;
+      const r = await fileWriteApi.apply(selected);
+      setMsg(
+        t("已写入文件 {n} 首", { n: r.written }) +
+          (r.failed ? `，${t("写入失败 {n} 首", { n: r.failed })}` : ""),
+      );
+      void qc.invalidateQueries({ queryKey: ["tracks"] });
+    } catch (e) {
+      setMsg(e instanceof ApiError ? `写入失败：HTTP ${e.status}` : "写入失败：后端不可达");
     } finally {
       setBusy(false);
     }
@@ -366,6 +409,14 @@ export function BatchBar({
         title="AcoustID + MusicBrainz 批量刮削（每次最多 10 首）"
       >
         批量刮削
+      </button>
+      <button
+        className="btn btn-ghost"
+        disabled={busy}
+        onClick={() => void writeFiles()}
+        title={t("把数据库里的标签真值刷进音频文件")}
+      >
+        {t("写入文件")}
       </button>
       <button
         className="btn btn-ghost"

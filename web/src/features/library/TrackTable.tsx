@@ -13,6 +13,9 @@ const STATUS_META: Record<TrackStatus, { cls: string; label: string }> = {
   failed: { cls: "fail", label: t("写入失败") },
 };
 
+/** 待写盘（ADR-0001）：接受过的值还没落进音频文件，库页要能看出来 */
+const PENDING_WRITE_LABEL = t("待写盘");
+
 function fmtDuration(sec: number) {
   const m = Math.floor(sec / 60);
   const s = sec % 60;
@@ -81,6 +84,11 @@ const TrackRow = memo(function TrackRow({ t, isSel, top, height, flow, onToggle,
       <span className="time">{fmtDuration(t.durationSec)}</span>
       <span>
         <span className={`badge ${meta.cls}`}>{meta.label}</span>
+        {t.pendingWrite && (
+          <span className="badge wait" style={{ marginLeft: 4 }} title={PENDING_WRITE_LABEL}>
+            {PENDING_WRITE_LABEL}
+          </span>
+        )}
       </span>
       <span className="row-file mono">{t.file || "—"}</span>
     </div>
@@ -107,7 +115,7 @@ export function TrackTable({ tracks, onOpen, selected: selProp, onSelectionChang
   const lang = useLang();
   const data = tracks ?? [];
   const parentRef = useRef<HTMLDivElement>(null);
-  const [rowH, setRowH] = useState(30);
+  const [rowH, setRowH] = useState(34);
   const [innerSel, setInnerSel] = useState<Set<number>>(() => new Set());
   const selected = selProp ?? innerSel;
   const setSelected = onSelectionChange ?? setInnerSel;
@@ -123,7 +131,7 @@ export function TrackTable({ tracks, onOpen, selected: selProp, onSelectionChang
   useEffect(() => {
     const measure = () => {
       const el = parentRef.current?.querySelector<HTMLElement>(".trow");
-      if (el) setRowH(Math.round(el.getBoundingClientRect().height) || 30);
+      if (el) setRowH(Math.round(el.getBoundingClientRect().height) || 34);
     };
     measure();
     window.addEventListener("resize", measure);

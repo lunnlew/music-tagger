@@ -86,9 +86,10 @@ pub(crate) async fn api_nametag_preview(
 
 /// 文件名 → 标签：采纳。
 ///
-/// 走 `apply_patch`（唯一的写入路径，I10），所以一样有版本记录、一样受
-/// 字段锁约束。`overwrite=false`（默认）时只补空字段——
+/// 走 `accept_proposal`（唯一写库入口，ADR-0001），所以一样有标签级版本记录、
+/// 一样受字段锁约束。`overwrite=false`（默认）时只补空字段——
 /// 文件名推断是低可信来源，不该覆盖用户已有的值。
+/// 只写库不碰音频文件（ADR-0001）；要落文件走「写入文件」。
 pub(crate) async fn api_nametag_apply(
     State(st): State<AppState>,
     Json(req): Json<serde_json::Value>,
@@ -162,13 +163,7 @@ pub(crate) async fn api_nametag_apply(
             confidence: None,
         };
         let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
-        match patches::apply_patch_with_origin(
-            &conn,
-            &st.data_dir,
-            st.music_dir.as_deref(),
-            &req,
-            Some("name-to-tag"),
-        ) {
+        match patches::accept_proposal(&conn, &req, Some("name-to-tag")) {
             Ok(dto) => {
                 if dto.outcome == "written" {
                     applied += 1;

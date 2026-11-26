@@ -66,8 +66,8 @@ use crate::routes::covers::{
 };
 use crate::routes::fingerprint::{
     api_acoustid_config_get, api_acoustid_config_put, api_discogs_config_get,
-    api_discogs_config_put, api_discogs_test, api_fp_rescan, api_fp_state, api_scrape_mark_applied,
-    api_tag_backfill_state,
+    api_discogs_config_put, api_discogs_test, api_fp_rescan, api_fp_state,
+    api_scrape_mark_accepted, api_tag_backfill_state,
 };
 use crate::routes::gaps::{
     api_delete_library, api_delete_track, api_library_gap_items, api_library_gaps,
@@ -102,10 +102,7 @@ use crate::routes::organize::{
     api_list_trash, api_organize_apply, api_organize_plan, api_organize_reverse, api_purge_trash,
     api_restore_trash,
 };
-use crate::routes::review::{
-    api_audit_pending, api_audit_verdict, api_duplicates, automation_state, list_review,
-    resolve_review,
-};
+use crate::routes::review::{api_audit_pending, api_audit_verdict, api_duplicates, automation_state};
 use crate::routes::scan::{
     ScanReq, WORKER_STACK_BYTES, api_scan, init_phase_marker, mark_phase, start_scan_job,
 };
@@ -122,6 +119,7 @@ use crate::routes::watch::{
     api_watch_ack, api_watch_ack_all, api_watch_config, api_watch_events, api_watch_status,
     watch_tick,
 };
+use crate::routes::writefile::{api_write_file_apply, api_write_file_preview};
 // scrape 域搬到 routes/scrape.rs：路由名不变；worker 与测试用到的
 // helper（propose_one / busy 重试 / proposal_status）从这里 re-import。
 #[allow(unused_imports)]
@@ -151,9 +149,9 @@ pub use notify::{
     list as notify_list, mark_read as notify_mark_read, push as notify_push,
     unread_count as notify_unread,
 };
-pub use patches::{PatchError, apply_patch};
+pub use patches::{PatchError, accept_proposal, write_tags_to_file};
 pub use policy::{Action, Level, PolicyInput, decide};
-pub use review::{ReviewError, add as add_review, budget_for};
+pub use review::budget_for;
 pub use scanim::{ScanImportReport, import_root};
 pub use trash::{
     delete_to_trash, list as trash_list, purge_expired as trash_purge, restore as trash_restore,

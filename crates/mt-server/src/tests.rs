@@ -632,76 +632,8 @@ async fn bearer_token_allows_listing() {
     let _ = std::fs::remove_dir_all(d);
 }
 
-#[tokio::test]
-async fn review_endpoint_lists_sorted_and_resolves() {
-    let d = tmp("review-api");
-    let auth = Auth::new(Some("t".into()), None, false);
-    let app = crate::routes::build(state(&d, auth));
-
-    // 空队列
-    let empty = app
-        .clone()
-        .oneshot(
-            HttpRequest::get("/api/review")
-                .header("authorization", "Bearer t")
-                .body(axum::body::Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(empty.status(), StatusCode::OK);
-    let body = body_json(empty).await;
-    assert!(body.contains("\"open\":0"), "{body}");
-    assert!(body.contains("\"over_budget\":false"), "{body}");
-
-    // 直接入库两条（走同一个 db 文件）
-    let st = state(&d, Auth::new(Some("t".into()), None, false));
-    {
-        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
-        conn.execute(
-            "INSERT INTO library (name, base_dir) VALUES ('主库','/music')",
-            [],
-        )
-        .unwrap();
-        conn.execute(
-            "INSERT INTO track (library_id, path_key, rel_path) VALUES (1,'a.flac','a.flac')",
-            [],
-        )
-        .unwrap();
-        super::review::add(&conn, 1, "ambiguous", None, 0.2, None).unwrap();
-        super::review::add(&conn, 1, "low_score", None, 0.8, None).unwrap();
-    }
-
-    let list = app
-        .clone()
-        .oneshot(
-            HttpRequest::get("/api/review")
-                .header("authorization", "Bearer t")
-                .body(axum::body::Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    let body = body_json(list).await;
-    let first = body.find("0.8").unwrap_or(usize::MAX);
-    let second = body.find("0.2").unwrap_or(usize::MAX);
-    assert!(first < second, "期望损失降序: {body}");
-
-    // 处理第一条
-    let resolve = app
-        .clone()
-        .oneshot(
-            HttpRequest::post("/api/review/1/resolve")
-                .header("authorization", "Bearer t")
-                .header("content-type", "application/json")
-                .body(axum::body::Body::from(r#"{"state":"done"}"#))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resolve.status(), StatusCode::NO_CONTENT);
-    let _ = std::fs::remove_dir_all(d);
-}
+// review_item 与 /api/review 已删除（Q9 裁决，SPEC-migrate-accept-semantics）：
+// 复核队列由 scrape_proposal 承担，原 review_endpoint_lists_sorted_and_resolves 一并移除。
 
 #[tokio::test]
 async fn demo_job_runs_and_finishes() {

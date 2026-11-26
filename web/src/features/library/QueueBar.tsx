@@ -81,11 +81,11 @@ export function QueueBar() {
       return;
     }
     try {
-      await scrapeApi.markApplied(cur.track_id);
+      await scrapeApi.markAccepted(cur.track_id);
       setMsg(
         scriptOnlyCount > 0
-          ? `已写入 ${realChanges.length} 个字段（跳过 ${scriptOnlyCount} 项简繁差异），下一条`
-          : `已写入 ${realChanges.length} 个字段，下一条`,
+          ? `${t("已接受 {n} 个字段（尚未写入文件）", { n: realChanges.length })} · ${t("跳过简繁差异 {n} 项", { n: scriptOnlyCount })}，${t("下一条")}`
+          : `${t("已接受 {n} 个字段（尚未写入文件）", { n: realChanges.length })}，${t("下一条")}`,
       );
       advance();
       refresh();
@@ -97,8 +97,7 @@ export function QueueBar() {
   const ignore = async () => {
     if (!cur) return;
     try {
-      // 「忽略」是「用户不要这条建议」，语义是 dismissed；
-      // mark-applied 会把它算成「已刮削成功」，还会把曲目移出「未匹配」计数
+      // 「忽略」是「用户不要这条建议」，语义是 dismissed，不改任何标签
       await scrapeApi.dismiss(cur.track_id);
       setMsg("已忽略，下一条");
       advance();

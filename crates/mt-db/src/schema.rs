@@ -7,7 +7,7 @@
 
 use rusqlite::Connection;
 
-pub const LATEST: i32 = 22;
+pub const LATEST: i32 = 23;
 
 fn migrations() -> Vec<&'static str> {
     vec![
@@ -33,8 +33,34 @@ fn migrations() -> Vec<&'static str> {
         M20_WATCH_EVENT,
         M21_AUDIT_SAMPLE,
         M22_DECISION_JSON,
+        M23_ACCEPT_DB_ONLY,
     ]
 }
+
+/// ADR-0001（SPEC-migrate-accept-semantics）：「接受建议只写库」语义的一次性转换。
+///
+/// 三件事（转换规则见 spec 的表格）：
+/// 1. `tag.pending_write` 位（待写盘）：旧语义下所有写路径都先写文件、DB 与文件恒等，
+///    存量行一律 0（由列默认值给出），「库领先于文件」只可能由新语义的接受产生。
+/// 2. `tag_version.snapshot`：区分**文件级**（写文件时落的历史版本，非空）与
+///    **标签级**（只改库、零成本可撤销，NULL）。存量行不改——它们全是文件级，
+///    约定 NULL 且迁移前产生 = 文件级；NULL 且迁移后产生 = 标签级。
+/// 3. `lock.effect`：ADR-0002 的三维锁（kind × effect × scope）。存量行是最严的
+///    「禁止自动写入」语义，统一映射为 `readonly`，不会漏拦。
+///
+/// 另外 `review_item` 整表删除（Q9 裁决：生产代码无人写入、恒空，复核队列已由
+/// `scrape_proposal` 承担）。`scrape_proposal.status` 的 `accepted` 是取值约定，
+/// 不需要改 schema。
+///
+/// 幂等性：迁移由 `user_version` 指针守卫，同一库只会执行一次；重复调用
+/// `migrate` 在版本已到 LATEST 时是空操作（见 tests::migrate_is_idempotent_*）。
+const M23_ACCEPT_DB_ONLY: &str = r#"
+ALTER TABLE tag ADD COLUMN pending_write INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tag_version ADD COLUMN snapshot TEXT;
+ALTER TABLE lock ADD COLUMN effect TEXT NOT NULL DEFAULT 'readonly';
+DROP INDEX IF EXISTS idx_review_state;
+DROP TABLE IF EXISTS review_item;
+"#;
 
 /// 文件监听发现的变化（SPEC-auto-watch / T81）。
 ///
@@ -507,7 +533,7 @@ CREATE TABLE notification (
 CREATE INDEX idx_notification_read ON notification(read_at, id);
 "#;
 
-pub const ALL_TABLES: [&str; 20] = [
+pub const ALL_TABLES: [&str; 19] = [
     "library",
     "library_root",
     "track",
@@ -518,7 +544,6 @@ pub const ALL_TABLES: [&str; 20] = [
     "job",
     "http_cache",
     "sidecar_state",
-    "review_item",
     "precision_stat",
     "lock",
     "blob",
@@ -620,6 +645,95 @@ mod tests {
             )
             .unwrap_err();
         assert!(err.to_string().contains("FOREIGN KEY"));
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// M23（ADR-0001 一次性转换）：存量行按规则表转换，且重复迁移不报错。
+    #[test]
+    fn m23_converts_legacy_rows_and_is_idempotent() {
+        let (path, mut conn) = temp_db("m23");
+        migrate(&mut conn).unwrap();
+
+        // ① 存量 tag 行 pending_write 一律 0（旧语义下 DB 与文件恒等）
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, '主库', '/music')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO track (id, library_id, path_key, rel_path) VALUES (1, 1, 'a.flac', 'a.flac')",
+            [],
+        )
+        .unwrap();
+        conn.execute("INSERT INTO tag (track_id) VALUES (1)", []).unwrap();
+        let pending: i64 = conn
+            .query_row("SELECT pending_write FROM tag WHERE track_id=1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(pending, 0, "存量行不得标待写盘");
+
+        // ② 存量 lock 行 effect='readonly'（旧锁语义 → 最严映射）
+        conn.execute(
+            "INSERT INTO lock (kind, scope, target_key, owner) VALUES ('business','track','1','u')",
+            [],
+        )
+        .unwrap();
+        let effect: String = conn
+            .query_row("SELECT effect FROM lock", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(effect, "readonly", "存量锁应映射为 readonly");
+
+        // ③ review_item 整表删除
+        let gone: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='review_item'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(gone, 0, "review_item 应已删除");
+
+        // ④ 幂等：再跑一次迁移不报错、不重复加列、行不变
+        migrate(&mut conn).unwrap();
+        let pending2: i64 = conn
+            .query_row("SELECT pending_write FROM tag WHERE track_id=1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(pending2, 0);
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// tag_version.snapshot 的两级语义：文件级非空、标签级 NULL（列存在即可写入）。
+    #[test]
+    fn tag_version_snapshot_column_exists() {
+        let (path, mut conn) = temp_db("snap");
+        migrate(&mut conn).unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, '主库', '/music')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO track (id, library_id, path_key, rel_path) VALUES (1, 1, 'a.flac', 'a.flac')",
+            [],
+        )
+        .unwrap();
+        // 不带 snapshot 的旧式插入仍然成立（NULL = 标签级）
+        conn.execute(
+            "INSERT INTO tag_version (track_id, tags_hash, tags_json) VALUES (1,'h','{}')",
+            [],
+        )
+        .unwrap();
+        // 文件级：snapshot 非空
+        conn.execute(
+            "INSERT INTO tag_version (track_id, tags_hash, tags_json, snapshot) VALUES (1,'h2','{}','file')",
+            [],
+        )
+        .unwrap();
+        let snap: Option<String> = conn
+            .query_row("SELECT snapshot FROM tag_version ORDER BY id DESC LIMIT 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(snap.as_deref(), Some("file"), "文件级版本应带 snapshot 标记");
         drop(conn);
         let _ = std::fs::remove_file(path);
     }

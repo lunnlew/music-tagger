@@ -220,9 +220,12 @@ pub(crate) async fn api_fp_rescan(State(st): State<AppState>) -> Response {
     }
 }
 
-/// 交互式接受后的收尾：把建议标成 applied（而不是 dismissed）。
-/// 之前界面写完调的是 dismiss，导致「已应用」和「已忽略」混在一起。
-pub(crate) async fn api_scrape_mark_applied(
+/// 交互式接受后的收尾：把建议标成 **accepted**（已接受，写库未写盘；区别于忽略）。
+///
+/// 之前叫 mark-applied 且记 `applied`——那是「接受即写文件」旧语义的产物。
+/// ADR-0001 之后：接受只写数据库，`applied` 保留原义「文件已写入」，
+/// 由「写入文件」动作（/api/write-file/apply）标记。
+pub(crate) async fn api_scrape_mark_accepted(
     State(st): State<AppState>,
     Json(req): Json<serde_json::Value>,
 ) -> Response {
@@ -234,7 +237,7 @@ pub(crate) async fn api_scrape_mark_applied(
     };
     let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     match conn.execute(
-        "UPDATE scrape_proposal SET status = 'applied', updated_at = unixepoch()
+        "UPDATE scrape_proposal SET status = 'accepted', updated_at = unixepoch()
          WHERE track_id = ?1",
         params![track_id],
     ) {

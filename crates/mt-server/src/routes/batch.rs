@@ -134,8 +134,8 @@ pub(crate) async fn api_batch_preview(
     .into_response()
 }
 
-/// 批量动作执行。逐首走 `apply_patch`（唯一写入路径），
-/// 所以每首一个版本、失败只影响那首、字段锁一样生效。
+/// 批量动作执行。逐首走 `accept_proposal`（唯一写库入口，ADR-0001），
+/// 所以每首一个标签级版本、失败只影响那首、字段锁一样生效。
 pub(crate) async fn api_batch_run(
     State(st): State<AppState>,
     Json(req): Json<serde_json::Value>,
@@ -150,7 +150,7 @@ pub(crate) async fn api_batch_run(
     // 每次调用一个唯一 token。
     //
     // 之前 request_id 写成 `batch-{曲目id}-{动作数}`，同一批曲目**第二次**执行
-    // 会撞上上一次的 key，命中 apply_patch 的幂等缓存 —— 直接返回上次结果，
+    // 会撞上上一次的 key，命中 accept_proposal 的幂等缓存 —— 直接返回上次结果，
     // 连写都不写。表现就是「批量说成功了，但一个字段都没变」，
     // 而且字段锁/分级拦截也被这个缓存绕过去了。
     static BATCH_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -213,13 +213,9 @@ pub(crate) async fn api_batch_run(
             confidence: None,
         };
         let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
-        match patches::apply_patch_with_origin(
-            &conn,
-            &st.data_dir,
-            st.music_dir.as_deref(),
-            &preq,
-            Some("batch"),
-        ) {
+        // 批量动作 = 用户显式发起 → **接受建议**语义：只写数据库（ADR-0001），
+        // 每首一个标签级版本、字段锁照样生效；要落文件再走「写入文件」。
+        match patches::accept_proposal(&conn, &preq, Some("batch")) {
             Ok(dto) => {
                 if dto.outcome == "written" {
                     applied += 1;
