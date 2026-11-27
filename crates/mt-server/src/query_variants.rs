@@ -159,6 +159,23 @@ pub fn build(
                     h_title,
                     artist.as_deref(),
                 );
+                // 无空格「歌名-歌手-专辑」：from_rel_path/split_artist_title 只认带空格
+                // 分隔符，拿不到歌手；用 infer::hypotheses 的连字符拆分补上（#20 H-4）。
+                for h in mt_core::infer::hypotheses(rel_path) {
+                    if out.len() >= MAX_VARIANTS {
+                        break;
+                    }
+                    if h.artist.is_none() {
+                        continue;
+                    }
+                    push_unique(
+                        &mut out,
+                        Some(&h.title),
+                        h.artist.as_deref(),
+                        Some(&h.title),
+                        h.artist.as_deref(),
+                    );
+                }
             }
         }
     }
@@ -202,6 +219,23 @@ mod tests {
         assert!(
             v.iter().any(|x| x.text.contains("晴天")),
             "只有怪异文件名时也要能召回：{v:?}"
+        );
+    }
+
+    #[test]
+    fn no_space_filename_hypotheses_are_kept() {
+        // 无空格「歌名-歌手-专辑」：from_rel_path/split_artist_title 只认带空格分隔符，
+        // 整串查不到时必须拆出 {title, artist} 假设，否则 MB 永远拿不到拆分查询（#20 H-4）。
+        let v = build(
+            Some("一千个伤心的理由-张学友-刻骨铭心"),
+            None,
+            None,
+            "一千个伤心的理由-张学友-刻骨铭心.mp3",
+        );
+        assert!(
+            v.iter().any(|x| x.release.title == "一千个伤心的理由"
+                && x.release.artist.as_deref() == Some("张学友")),
+            "无空格 歌名-歌手-专辑 应拆出假设：{v:?}"
         );
     }
 
