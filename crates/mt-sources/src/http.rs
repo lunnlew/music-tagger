@@ -25,6 +25,26 @@ pub trait HttpGetWithStatus: Send + Sync {
     fn get_status(&self, url: &str, headers: &[(&str, &str)]) -> Result<HttpReply, HttpError>;
 }
 
+/// POST 表单出网（AcoustID 指纹太长不能进 URL，只能 POST）。
+/// 与 `HttpGet` 一样可注入，默认实现按数据源解析代理。
+pub trait HttpPost: Send + Sync {
+    fn post_form(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        form: &str,
+    ) -> Result<String, PostError>;
+}
+
+/// POST 错误：区分传输故障（可重试）与服务端明确拒绝（含响应体，便于分辨原因）。
+#[derive(Debug, thiserror::Error)]
+pub enum PostError {
+    #[error("HTTP 请求失败: {0}")]
+    Transport(String),
+    #[error("HTTP 状态异常: {0}")]
+    Status(u16, String),
+}
+
 /// 默认实现：ureq（阻塞、rustls）。
 pub struct UreqClient {
     timeout_ms: u64,
@@ -47,7 +67,7 @@ impl UreqClient {
         Self::for_source_with_timeout(name, 10_000)
     }
 
-    /// 同 `for_source`，但显式指定超时（MusicBrainz 录音查询原有 20s）。
+    /// 同 `for_source`，但显式指定超时（MusicBrainz 录音查询与 AcoustID POST 原有 20s）。
     pub fn for_source_with_timeout(name: &str, timeout_ms: u64) -> Self {
         Self {
             timeout_ms,
@@ -112,6 +132,30 @@ impl HttpGetWithStatus for UreqClient {
                 body: resp.into_string().unwrap_or_default(),
             }),
             Err(e) => Err(HttpError::Transport(e.to_string())),
+        }
+    }
+}
+
+impl HttpPost for UreqClient {
+    fn post_form(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        form: &str,
+    ) -> Result<String, PostError> {
+        let mut req = self.agent().post(url);
+        for (k, v) in headers {
+            req = req.set(k, v);
+        }
+        match req.send_string(form) {
+            Ok(resp) => resp
+                .into_string()
+                .map_err(|e| PostError::Transport(e.to_string())),
+            Err(ureq::Error::Status(code, resp)) => Err(PostError::Status(
+                code,
+                resp.into_string().unwrap_or_default(),
+            )),
+            Err(e) => Err(PostError::Transport(e.to_string())),
         }
     }
 }
@@ -245,6 +289,23 @@ mod tests {
             UreqClient::for_source("musicbrainz").proxy(),
             Some("http://proxy.mb.test:1"),
             "MusicBrainz 出网客户端必须按源解析代理"
+        );
+        crate::proxy::set_overrides(std::collections::HashMap::new());
+    }
+
+    #[test]
+    fn for_source_resolves_acoustid_proxy() {
+        let mut map = std::collections::HashMap::new();
+        map.insert(
+            "acoustid".to_string(),
+            "http://proxy.acoustid.test:1".to_string(),
+        );
+        crate::proxy::set_overrides(map);
+        let client = UreqClient::for_source("acoustid");
+        assert_eq!(
+            client.proxy(),
+            Some("http://proxy.acoustid.test:1"),
+            "AcoustID 出网客户端必须按源解析代理"
         );
         crate::proxy::set_overrides(std::collections::HashMap::new());
     }
