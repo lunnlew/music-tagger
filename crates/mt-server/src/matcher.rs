@@ -561,6 +561,69 @@ pub fn search_multi(
     Ok(all)
 }
 
+/// 一个字段的来源证据（issue #7）：独立数据源之间的一致/冲突计数。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct FieldEvidence {
+    pub field: String,
+    pub agree: usize,
+    pub conflict: usize,
+}
+
+/// 统计 `selected` 每个字段在**其他数据源**里得到的一致/冲突票数。
+///
+/// - 同一来源的多个候选不是独立佐证（同一家重复返回不该算两票）；
+/// - 缺值既不证实也不反驳（不把「没人说」当成「大家都说」）；
+/// - 比较走 `norm`（与打分共用归一化），繁简/全半角差异不制造假冲突。
+pub fn field_evidence(selected: &MatchCand, all: &[MatchCand]) -> Vec<FieldEvidence> {
+    let fields: [(&str, Option<String>); 4] = [
+        ("title", Some(selected.title.clone())),
+        ("artist", selected.artist.clone()),
+        ("album", selected.album.clone()),
+        ("year", selected.year.map(|y| y.to_string())),
+    ];
+    let mut out = Vec::new();
+    for (field, value) in fields {
+        let Some(value) = value else { continue };
+        let key = norm(value.trim());
+        if key.is_empty() {
+            continue;
+        }
+        // 立场按**来源**归并：一家返回了多个值时，只要出现过冲突值就记这一家冲突，
+        // 不能同时进 agree 与 conflict（那等于把一家算成两票）。
+        let mut stances: std::collections::HashMap<&str, bool> = std::collections::HashMap::new();
+        for c in all {
+            if c.source == selected.source {
+                continue;
+            }
+            let other = match field {
+                "title" => Some(c.title.clone()),
+                "artist" => c.artist.clone(),
+                "album" => c.album.clone(),
+                "year" => c.year.map(|y| y.to_string()),
+                _ => None,
+            };
+            let Some(other) = other else { continue };
+            let other_key = norm(other.trim());
+            if other_key.is_empty() {
+                continue;
+            }
+            if other_key == key {
+                stances.entry(c.source.as_str()).or_insert(true);
+            } else {
+                stances.insert(c.source.as_str(), false);
+            }
+        }
+        let agree = stances.values().filter(|v| **v).count();
+        let conflict = stances.values().filter(|v| !**v).count();
+        out.push(FieldEvidence {
+            field: field.to_string(),
+            agree,
+            conflict,
+        });
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1046,5 +1109,90 @@ mod tests {
         assert_eq!(ranked[0].release_id, "traditional");
         assert!(ranked[0].score > ranked[1].score);
         assert!(ranked[0].breakdown.is_some(), "匹配页需要 breakdown");
+    }
+
+    fn evidence_cand(id: &str, source: &str, title: &str, artist: Option<&str>) -> MatchCand {
+        MatchCand {
+            source: source.into(),
+            release_id: id.into(),
+            title: title.into(),
+            artist: artist.map(str::to_string),
+            album: None,
+            year: None,
+            track_count: None,
+            score: 0.9,
+            duration_sec: None,
+            track_no: None,
+            breakdown: None,
+        }
+    }
+
+    /// issue #7：两个独立数据源给出同一值时，证据应显式记 agree，而不是把
+    /// 「只有一家说」的高分当成已被证实。
+    #[test]
+    fn evidence_counts_agreement_from_independent_sources() {
+        let mb = evidence_cand("mb", "musicbrainz", "晴天", Some("周杰伦"));
+        let qq = evidence_cand("qq", "qq", "晴天", Some("周杰伦"));
+        let netease = evidence_cand("ne", "netease", "晴天", Some("周杰伦"));
+        let all = vec![mb.clone(), qq, netease];
+        let ev = field_evidence(&mb, &all);
+        let title = ev.iter().find(|e| e.field == "title").expect("标题证据");
+        let artist = ev.iter().find(|e| e.field == "artist").expect("艺术家证据");
+        assert_eq!(title.agree, 2, "另外两个源都同意标题");
+        assert_eq!(title.conflict, 0);
+        assert_eq!(artist.agree, 2);
+        assert_eq!(artist.conflict, 0);
+    }
+
+    /// 冲突值不能被平均分掩盖：一个源说是 Live，界面必须看得到分歧。
+    #[test]
+    fn evidence_reports_conflicting_values() {
+        let mb = evidence_cand("mb", "musicbrainz", "晴天", Some("周杰伦"));
+        let qq = evidence_cand("qq", "qq", "晴天 Live", Some("周杰伦"));
+        let netease = evidence_cand("ne", "netease", "晴天", Some("周杰伦"));
+        let all = vec![mb.clone(), qq, netease];
+        let ev = field_evidence(&mb, &all);
+        let title = ev.iter().find(|e| e.field == "title").expect("标题证据");
+        assert_eq!(title.agree, 1);
+        assert_eq!(title.conflict, 1, "Live 版本应记为冲突而不是静默丢掉");
+    }
+
+    /// 同一源的多个候选不算独立佐证；缺值也不算冲突。
+    #[test]
+    fn evidence_ignores_same_source_and_missing_values() {
+        let mb = evidence_cand("mb", "musicbrainz", "晴天", Some("周杰伦"));
+        let same_source = evidence_cand("mb2", "musicbrainz", "晴天 Live", Some("别人"));
+        let other_empty = evidence_cand("qq", "qq", "", Some(""));
+        let all = vec![mb.clone(), same_source, other_empty];
+        let ev = field_evidence(&mb, &all);
+        assert!(
+            ev.iter().all(|e| e.agree == 0 && e.conflict == 0),
+            "没有独立证据时不能声称一致或冲突：{ev:?}"
+        );
+    }
+
+    /// 同一家返回了「晴天」和「晴天 Live」时只算这一家冲突，不能一票两用。
+    #[test]
+    fn evidence_counts_each_source_once_even_when_it_disagrees_with_itself() {
+        let mb = evidence_cand("mb", "musicbrainz", "晴天", Some("周杰伦"));
+        let same_source_hit = evidence_cand("qq1", "qq", "晴天", Some("周杰伦"));
+        let same_source_live = evidence_cand("qq2", "qq", "晴天 Live", Some("周杰伦"));
+        let all = vec![mb.clone(), same_source_hit, same_source_live];
+        let ev = field_evidence(&mb, &all);
+        let title = ev.iter().find(|e| e.field == "title").expect("标题证据");
+        assert_eq!(title.agree, 0, "同一家的同意票被自相矛盾抵消");
+        assert_eq!(title.conflict, 1, "这一家只算一票冲突");
+    }
+
+    /// 繁简写法不制造假冲突（复用统一归一化）。
+    #[test]
+    fn evidence_uses_shared_normalization() {
+        let mb = evidence_cand("mb", "musicbrainz", "晴天", Some("周杰伦"));
+        let traditional = evidence_cand("dg", "discogs", "晴天", Some("周杰倫"));
+        let all = vec![mb.clone(), traditional];
+        let ev = field_evidence(&mb, &all);
+        let artist = ev.iter().find(|e| e.field == "artist").expect("艺术家证据");
+        assert_eq!(artist.agree, 1, "繁简应视为同一值");
+        assert_eq!(artist.conflict, 0);
     }
 }

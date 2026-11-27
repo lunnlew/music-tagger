@@ -351,6 +351,33 @@ pub(crate) struct MatchReq {
     track_id: i64,
 }
 
+/// `/api/match` 的响应体（纯函数，便于契约测试）。
+///
+/// 每个候选除了逐项 breakdown，还带 `evidence`：哪些**独立数据源**支持同一字段、
+/// 哪些给了冲突值。缺字段时它是空数组，前端据此显示「无信号」而不是编造一致性。
+pub(crate) fn match_payload(cands: Vec<matcher::MatchCand>) -> serde_json::Value {
+    let pick = matcher::pick(&cands);
+    let evidence: Vec<_> = cands
+        .iter()
+        .map(|c| matcher::field_evidence(c, &cands))
+        .collect();
+    let mut items = Vec::with_capacity(cands.len());
+    for (cand, ev) in cands.into_iter().zip(evidence) {
+        let mut value = serde_json::to_value(cand).unwrap_or(serde_json::Value::Null);
+        if let serde_json::Value::Object(map) = &mut value {
+            map.insert(
+                "evidence".to_string(),
+                serde_json::to_value(ev).unwrap_or_default(),
+            );
+        }
+        items.push(value);
+    }
+    serde_json::json!({
+        "candidates": items,
+        "pick": { "best": pick.best, "ambiguous": pick.ambiguous, "margin": pick.margin },
+    })
+}
+
 pub(crate) async fn api_match(State(st): State<AppState>, Json(req): Json<MatchReq>) -> Response {
     let q = {
         let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
@@ -448,17 +475,7 @@ pub(crate) async fn api_match(State(st): State<AppState>, Json(req): Json<MatchR
     })
     .await
     {
-        Ok(Ok(cands)) => {
-            // 把「第一名领先第二名多少」一并给前端：分差太小说明有几乎同分的候选
-            // （同名不同版、Live 与录音室），界面应当提示「不确定」而不是让用户
-            // 以为第一名就是答案。判定逻辑与自动流程一致（matcher::pick）。
-            let p = matcher::pick(&cands);
-            Json(serde_json::json!({
-                "candidates": cands,
-                "pick": { "best": p.best, "ambiguous": p.ambiguous, "margin": p.margin },
-            }))
-            .into_response()
-        }
+        Ok(Ok(cands)) => Json(match_payload(cands)).into_response(),
         Ok(Err(e)) => api_err(StatusCode::BAD_GATEWAY, 1, format!("源请求失败：{e}")),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     }
@@ -487,5 +504,49 @@ pub(crate) async fn api_encoding_scan(
             .into_response()
         }
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cand(source: &str, id: &str, title: &str, score: f64) -> matcher::MatchCand {
+        matcher::MatchCand {
+            source: source.into(),
+            release_id: id.into(),
+            title: title.into(),
+            artist: Some("周杰伦".into()),
+            album: None,
+            year: None,
+            track_count: None,
+            score,
+            duration_sec: None,
+            track_no: None,
+            breakdown: None,
+        }
+    }
+
+    /// issue #7 契约：/api/match 的每个候选都带来源证据，pick 总带 margin。
+    #[test]
+    fn match_payload_exposes_evidence_and_margin() {
+        let cands = vec![
+            cand("musicbrainz", "mb1", "晴天", 0.92),
+            cand("qq", "qq1", "晴天", 0.81),
+        ];
+        let payload = match_payload(cands);
+        let items = payload["candidates"].as_array().expect("candidates 数组");
+        assert_eq!(items.len(), 2);
+        let evidence = items[0]["evidence"].as_array().expect("每个候选带证据");
+        assert!(
+            evidence
+                .iter()
+                .any(|e| e["field"] == "title" && e["agree"] == 1 && e["conflict"] == 0),
+            "标题被第二个源证实：{evidence:?}"
+        );
+        assert!(
+            payload["pick"]["margin"].is_number(),
+            "margin 必须始终可见，不只在不确定的时候"
+        );
     }
 }

@@ -1677,4 +1677,8 @@ Object.assign(EN, {
   "勾选曲目后，在下方批量操作条点「写入文件」": "Select tracks, then click “Write to files” in the batch bar below",
   "跳过简繁差异 {n} 项": "Skipped {n} simplified/traditional-only item(s)",
   "下一条": "next one",
+  "第一名领先第二名 {m} 分；分差越小越需要人工确认": "Top candidate leads by {m}; a smaller gap needs human confirmation",
+  "来源证据": "Source evidence",
+  "{a} 家一致 · {c} 家冲突": "{a} agree · {c} conflict",
+  "没有独立来源信号：高分只说明文字相似，不能当成已被证实": "No independent source signal: a high score only means the text looks similar, not that it was confirmed",
 });
