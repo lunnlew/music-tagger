@@ -24,29 +24,46 @@ pub(crate) struct AcoustidLookupReq {
     force: bool,
 }
 
+/// 重查选队：只挑需要重新评估的曲目。
+///
+/// 历史实现读的是已废弃的 `scrape.prop.<id>` preference key；当前主存储是
+/// `scrape_proposal`。选队口径与刮削 worker 一致：没有提案行、failed、或
+/// 未重排过的 fingerprint-miss noop。pending/accepted/dismissed 已有结论，
+/// 不再浪费配额。
+fn recheck_todo_ids(conn: &rusqlite::Connection) -> Result<Vec<i64>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT t.id FROM track t
+             JOIN fingerprint f ON f.track_id = t.id AND f.kind = 'chromaprint'
+             WHERE NOT EXISTS (
+                 SELECT 1 FROM scrape_proposal sp WHERE sp.track_id = t.id
+             ) OR EXISTS (
+                 SELECT 1 FROM scrape_proposal sp
+                 WHERE sp.track_id = t.id AND (
+                     sp.status = 'failed'
+                     OR (sp.status = 'noop'
+                         AND sp.fp_miss_retried = 0
+                         AND COALESCE(json_extract(sp.payload, '$.fingerprint_miss'), 0) = 1)
+                 )
+             )
+             ORDER BY t.id LIMIT 200",
+        )
+        .map_err(|e| e.to_string())?;
+    stmt.query_map([], |r| r.get::<_, i64>(0))
+        .and_then(|it| it.collect::<Result<Vec<_>, _>>())
+        .map_err(|e| e.to_string())
+}
+
 /// 批量强制重查：把此前「没匹配到」的曲目忽略缓存重新查一遍。
 /// 交给后台任务，避免逐首点击；结果照常写成建议记录。
 pub(crate) async fn api_scrape_recheck(State(st): State<AppState>) -> Response {
     let db0 = st.db.clone();
     let todo: Vec<i64> = {
         let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
-        // 只挑"确实没匹配到"或还没有任何刮削记录的曲目，避免浪费配额
-        let mut stmt = match conn.prepare(
-            "SELECT t.id FROM track t
-             JOIN fingerprint f ON f.track_id = t.id AND f.kind = 'chromaprint'
-             WHERE NOT EXISTS (
-                 SELECT 1 FROM preference p
-                 WHERE p.key = 'scrape.prop.' || t.id
-                   AND COALESCE(json_extract(p.value, '$.ok'), 0) = 1
-             )
-             ORDER BY t.id LIMIT 200",
-        ) {
-            Ok(s) => s,
-            Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
-        };
-        stmt.query_map([], |r| r.get::<_, i64>(0))
-            .and_then(|it| it.collect::<Result<Vec<_>, _>>())
-            .unwrap_or_default()
+        match recheck_todo_ids(&conn) {
+            Ok(v) => v,
+            Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e),
+        }
     };
     if todo.is_empty() {
         return Json(serde_json::json!({ "ok": true, "queued": 0, "note": "没有需要重查的曲目" }))
@@ -1740,5 +1757,54 @@ mod tests {
             ),
             Err(e) => panic!("配置缺失不是源故障，不应抛给 worker：{e}"),
         }
+    }
+
+    #[test]
+    fn recheck_selects_from_proposal_table_not_legacy_preference() {
+        let conn = mt_db::open_migrated(":memory:").expect("内存库应可迁移");
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/x')",
+            [],
+        )
+        .unwrap();
+        for id in 1..=6 {
+            conn.execute(
+                "INSERT INTO track (id, library_id, path_key, rel_path) VALUES (?1, 1, ?2, ?2)",
+                params![id, format!("t{id}.mp3")],
+            )
+            .unwrap();
+        }
+        // 6 号没有 chromaprint 指纹，重查队里不该出现
+        for id in 1..=5 {
+            conn.execute(
+                "INSERT INTO fingerprint (track_id, kind, fp) VALUES (?1, 'chromaprint', 'fp')",
+                params![id],
+            )
+            .unwrap();
+        }
+        // 旧 preference key 说 1/2/5 已经成功过；新表才是当前事实来源
+        for id in [1, 2, 5] {
+            conn.execute(
+                "INSERT INTO preference (key, value) VALUES (?1, '{\"ok\":true}')",
+                params![format!("scrape.prop.{id}")],
+            )
+            .unwrap();
+        }
+        // 1 已有结论；2 是未重排过的指纹 miss；3 已重排过一次；4 失败待重试；5 无记录
+        conn.execute(
+            "INSERT INTO scrape_proposal (track_id, status, payload, fp_miss_retried) VALUES
+             (1, 'accepted', '{}', 0),
+             (2, 'noop', '{\"fingerprint_miss\":true}', 0),
+             (3, 'noop', '{\"fingerprint_miss\":true}', 1),
+             (4, 'failed', '{}', 0)",
+            [],
+        )
+        .unwrap();
+
+        assert_eq!(
+            recheck_todo_ids(&conn).unwrap(),
+            vec![2, 4, 5],
+            "只按 scrape_proposal 当前状态选队，旧 preference key 不得影响，且指纹 miss 只重排一次"
+        );
     }
 }
