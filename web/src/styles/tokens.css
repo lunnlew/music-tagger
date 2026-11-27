@@ -3,6 +3,9 @@
  * 所有组件样式只用 var(--…)，不写死色值。
  */
 :root {
+  /* meta[name=color-scheme] 是原生 UI 的真值；作者 CSS 必须把 meta 映射回来，
+   * 否则只改 meta 会被这里的声明覆盖（指南：单独改 meta 是 no-op）。 */
+  color-scheme: light dark;
   /* ---- 表面与文字 ---- */
   --bg: #E6ECF4;
   --surface: #F3F7FB;
@@ -144,6 +147,9 @@
 }
 
 /* ============ 深色 ============ */
+:root:has(> head > meta[name="color-scheme"][content="dark"]) { color-scheme: dark; }
+:root:has(> head > meta[name="color-scheme"][content="light"]) { color-scheme: light; }
+
 :root[data-theme="dark"] {
   --bg: #0F151C;
   --surface: #18212C;

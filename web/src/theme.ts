@@ -7,8 +7,13 @@ export function resolveTheme(mode: ThemeMode): "light" | "dark" {
   return mode === "system" ? (mq().matches ? "dark" : "light") : mode;
 }
 
+const colorSchemeMeta = () => document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]');
+
 export function applyTheme(mode: ThemeMode) {
   document.documentElement.dataset.theme = resolveTheme(mode);
+  // meta 是原生 UI（滚动条/表单控件）的真值；system 让浏览器跟随系统偏好。
+  const meta = colorSchemeMeta();
+  if (meta) meta.content = mode === "system" ? "light dark" : mode;
 }
 
 export function getTheme(): ThemeMode {
@@ -40,6 +45,9 @@ export function setDensity(d: Density) {
 export function bootTheme() {
   applyTheme(getTheme());
   applyDensity(getDensity());
+  window.addEventListener?.("storage", (e) => {
+    if (e.key === "mt.theme" || e.key === null) applyTheme(getTheme());
+  });
   mq().addEventListener?.("change", () => {
     if (getTheme() === "system") applyTheme("system");
   });
