@@ -280,7 +280,7 @@ pub fn acquire(conn: &Connection) -> Result<(), String> {
     let _ = quota_bump(conn);
     Ok(())
 }
-fn hash_fp(fp: &str) -> String {
+pub(crate) fn hash_fp(fp: &str) -> String {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in fp.as_bytes() {
         h ^= *b as u64;
