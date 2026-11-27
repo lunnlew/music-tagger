@@ -3,6 +3,9 @@
 
 use std::collections::HashSet;
 
+use crate::disambiguate::{artist_set_similarity, version_markers};
+use crate::search::normalized;
+
 /// 参与打分的曲目元数据（本地或远端）。
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TrackMeta {
@@ -80,9 +83,13 @@ impl Default for ScoreBreakdown {
 /// 两侧都有值的维度。**只有这些维度参与归一化总分**；源可信度恒有值。
 pub(crate) fn known_dimensions(local: &TrackMeta, cand: &TrackMeta) -> [bool; 7] {
     let has_text = |v: &Option<String>| v.as_deref().is_some_and(|s| !s.trim().is_empty());
+    let artist_known = has_text(&local.artist)
+        && has_text(&cand.artist)
+        && !crate::disambiguate::is_variety_artist(local.artist.as_deref().unwrap_or(""))
+        && !crate::disambiguate::is_variety_artist(cand.artist.as_deref().unwrap_or(""));
     [
         has_text(&local.title) && has_text(&cand.title),
-        has_text(&local.artist) && has_text(&cand.artist),
+        artist_known,
         has_text(&local.album) && has_text(&cand.album),
         local.duration_sec > 0 && cand.duration_sec > 0,
         local.track_no.is_some() && cand.track_no.is_some(),
@@ -139,6 +146,31 @@ pub fn normalize(s: &str) -> String {
 ///    短标题靠编辑距离兜底（`晴天` vs `雨天` = 0.50，不再是 0），
 ///    长标题靠重叠度（词序无关的部分仍能匹配）。
 pub fn similarity(a: &str, b: &str) -> f32 {
+    // 录音版本标记先比：同一首歌的 Live/Remaster/Deluxe 版不能与录音室版同分。
+    let (ba, ma) = version_markers(a);
+    let (bb, mb) = version_markers(b);
+    if !ma.is_empty() || !mb.is_empty() {
+        let base_sim = if normalized(&ba).is_empty() || normalized(&bb).is_empty() {
+            0.0
+        } else {
+            similarity_plain(&ba, &bb)
+        };
+        if ma == mb {
+            return base_sim;
+        }
+        let factor = if ma.is_empty() || mb.is_empty() {
+            0.5 // 录音版本一侧为空（spec §6：0.5）
+        } else if ma.intersection(&mb).next().is_some() {
+            0.3 // 部分重叠
+        } else {
+            0.1 // 录音版本完全不同（spec §6：0.1）
+        };
+        return (base_sim * factor).clamp(0.0, 1.0);
+    }
+    similarity_plain(a, b)
+}
+
+fn similarity_plain(a: &str, b: &str) -> f32 {
     let (na, nb) = (normalize(a), normalize(b));
     if na.is_empty() || nb.is_empty() {
         return 0.0;
@@ -265,11 +297,21 @@ fn opt_sim(a: &Option<String>, b: &Option<String>) -> f32 {
     }
 }
 
+/// 艺术家维度用集合比较：feat./合作歌手不丢，VA 不按单人比。
+fn opt_artist_sim(a: &Option<String>, b: &Option<String>) -> f32 {
+    match (a.as_deref(), b.as_deref()) {
+        (Some(x), Some(y)) if !x.trim().is_empty() && !y.trim().is_empty() => {
+            artist_set_similarity(x, y)
+        }
+        _ => 0.5,
+    }
+}
+
 /// 单对曲目的打分。
 pub fn score(local: &TrackMeta, cand: &TrackMeta, w: &Weights) -> ScoreBreakdown {
     let mut b = ScoreBreakdown {
         title: opt_sim(&local.title, &cand.title),
-        artist: opt_sim(&local.artist, &cand.artist),
+        artist: opt_artist_sim(&local.artist, &cand.artist),
         album: opt_sim(&local.album, &cand.album),
         duration: duration_sim(local.duration_sec, cand.duration_sec),
         track: track_sim(local.track_no, cand.track_no),
@@ -333,8 +375,92 @@ mod tests {
         assert_eq!(normalize("ＨＥＬＬＯ　World"), "helloworld");
         // 归一化后相同 → 1.0
         assert_eq!(similarity("晴天 (Live)", "晴天 LIVE"), 1.0);
-        // 包含关系（未归一化时不等） → 0.85
-        assert_eq!(similarity("晴天", "晴天 Live"), 0.85);
+        // 错误录音版本要扣分：同为《晴天》，Live 版不能与录音室版同分。
+        let wrong_version = similarity("晴天", "晴天 Live");
+        assert!(wrong_version < 0.85, "错误录音版本应被扣分：{wrong_version}");
+        assert!(wrong_version >= 0.5, "仍是同一首歌，按 spec 给 0.5：{wrong_version}");
+    }
+
+    #[test]
+    fn version_and_artist_tables_prefer_correct_candidate() {
+        let local = TrackMeta {
+            title: Some("晴天".into()),
+            artist: Some("周杰伦".into()),
+            ..Default::default()
+        };
+        let w = Weights::default();
+        let cases = [
+            ("晴天", "晴天 (Live)"),
+            ("晴天", "晴天 (Remastered)"),
+            ("晴天", "晴天 (Deluxe)"),
+            ("晴天", "晴天 feat. 周杰伦"),
+        ];
+        for (right, wrong) in cases {
+            let good = score(
+                &local,
+                &TrackMeta {
+                    title: Some(right.into()),
+                    artist: Some("周杰伦".into()),
+                    source_trust: 1.0,
+                    ..Default::default()
+                },
+                &w,
+            );
+            let bad = score(
+                &local,
+                &TrackMeta {
+                    title: Some(wrong.into()),
+                    artist: Some("周杰伦".into()),
+                    source_trust: 1.0,
+                    ..Default::default()
+                },
+                &w,
+            );
+            assert!(good.total > bad.total, "{right} 应胜 {wrong}");
+        }
+
+        let va_local = TrackMeta {
+            title: Some("晴天".into()),
+            artist: Some("Various Artists".into()),
+            ..Default::default()
+        };
+        let va = score(
+            &va_local,
+            &TrackMeta {
+                title: Some("晴天".into()),
+                artist: Some("群星".into()),
+                source_trust: 1.0,
+                ..Default::default()
+            },
+            &w,
+        );
+        assert!(!va.known[1], "VA 的艺术家维度应视为 unknown");
+    }
+
+    #[test]
+    fn version_disambiguation_prefers_correct_version() {
+        let local = TrackMeta {
+            title: Some("晴天".into()),
+            artist: Some("周杰伦".into()),
+            ..Default::default()
+        };
+        let good = TrackMeta {
+            title: Some("晴天".into()),
+            artist: Some("周杰伦".into()),
+            source_trust: 1.0,
+            ..Default::default()
+        };
+        let bad = TrackMeta {
+            title: Some("晴天 (Live)".into()),
+            artist: Some("周杰伦".into()),
+            source_trust: 1.0,
+            ..Default::default()
+        };
+        let w = Weights::default();
+        let gb = score(&local, &good, &w);
+        let bb = score(&local, &bad, &w);
+        assert!(gb.title > bb.title, "正解标题分应更高：{} vs {}", gb.title, bb.title);
+        assert!(gb.total > bb.total);
     }
 
     #[test]

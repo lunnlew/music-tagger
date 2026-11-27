@@ -175,10 +175,11 @@ pub fn maybe_fallback_with(
     let known_artist = crate::qqsource::known_artist(conn, track_id);
     if let Some(known) = known_artist.as_deref().map(str::trim).filter(|s| !s.is_empty())
         && let Some(cand_artist) = cand.artist.as_deref().map(str::trim)
-        && !crate::qqsource::same_artist(known, cand_artist)
+        && (!crate::qqsource::same_artist(known, cand_artist)
+            || crate::qqsource::loses_artist_info(known, cand_artist))
     {
         tracing::info!(track_id, known, cand = cand_artist, hit = %cand.title,
-            "MB 文本兜底：候选歌手与已知歌手不符，不采用");
+            "MB 文本兜底：候选歌手不符或会抹掉合作歌手，不采用");
         return Fallback::NoHit;
     }
 

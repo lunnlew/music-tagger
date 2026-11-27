@@ -410,11 +410,11 @@ where
     // 在「简繁归一后」相符；不符则判无命中，交给人看。
     if let Some(known) = artist_hint.as_deref().map(str::trim).filter(|s| !s.is_empty())
         && let Some(cand_artist) = hit.artists.first()
-        && !same_artist(known, cand_artist)
+        && (!same_artist(known, cand_artist) || loses_artist_info(known, cand_artist))
     {
         tracing::info!(target: "mt_server::fallback", track_id, source = label,
             known, cand = %cand_artist, hit = %hit.title,
-            "fallback: 候选歌手与已知歌手不符，不采用");
+            "fallback: 候选歌手与已知歌手不符，或会抹掉合作歌手，不采用");
         return Fallback::NoHit;
     }
     // 现场 / 合辑 / 演唱会这类文件：检索源给的是「这首歌的录音室专辑」，
@@ -569,12 +569,11 @@ pub(crate) fn album_needs_source(current: Option<&str>) -> bool {
 }
 
 pub(crate) fn same_artist(a: &str, b: &str) -> bool {
-    let na = mt_core::search::normalized(a.trim());
-    let nb = mt_core::search::normalized(b.trim());
-    if na.is_empty() || nb.is_empty() {
+    if a.trim().is_empty() || b.trim().is_empty() {
         return true;
     }
-    na == nb || na.contains(&nb) || nb.contains(&na)
+    // 集合比较：feat./合作歌手不算矛盾；VA/群星单独处理（中性，不按单人比）。
+    mt_core::artist_set_similarity(a, b) >= 0.7
 }
 
 /// 这份文件是不是「现场 / 合辑 / 演唱会」这类。

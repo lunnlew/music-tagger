@@ -39,7 +39,9 @@ pub fn pick_best_with_margin<H: TextHit>(
     if q_title.is_empty() {
         return None;
     }
-    let q_artist = artist.map(normalize).filter(|s| !s.is_empty());
+    // 不能先把艺术家 normalize 成一整串：合作歌手的集合边界会丢，
+    // `周杰伦 & 费玉清` 会变成 `周杰伦费玉清`，与乱序的候选集合无法匹配。
+    let q_artist = artist.map(str::trim).filter(|s| !s.is_empty());
     let mut best: Option<(usize, f32)> = None;
     let mut second: f32 = 0.0;
     for (i, h) in hits.iter().enumerate() {
@@ -79,24 +81,8 @@ pub fn pick_best_with_margin<H: TextHit>(
 /// QQ 把合唱写成「甲;乙;丙」这种一整串，直接整串比相似度会误杀。
 /// 先按分隔符拆成单个艺术家，再取最相似的那个。
 fn best_artist_similarity(query: &str, artists: &[String]) -> f32 {
-    let mut best = 0.0f32;
-    for raw in artists {
-        for token in raw.split([';', '；', '/', '、', ',', '，', '&']) {
-            let t = normalize(token);
-            if t.is_empty() {
-                continue;
-            }
-            let sim = similarity(query, &t);
-            // 一方包含另一方（如「周杰伦」vs「周杰伦乐队」）也算强匹配
-            let sim = if t.contains(query) || query.contains(&t) {
-                sim.max(0.9)
-            } else {
-                sim
-            };
-            best = best.max(sim);
-        }
-    }
-    best
+    let cand = artists.join(" & ");
+    mt_core::artist_set_similarity(query, &cand)
 }
 
 /// 归一化：简繁统一（OpenCC t2s）+ 全角折半角 + 小写 + 只保留字母数字与汉字。
@@ -138,6 +124,32 @@ mod tests {
 
     fn h(t: &'static str, a: &[&str], d: u32) -> H {
         H(t, a.iter().map(|s| s.to_string()).collect(), Some(d))
+    }
+
+    #[test]
+    fn reversed_order_duet_is_not_killed() {
+        let hits = vec![h("稻香", &["费玉清", "周杰伦"], 223)];
+        let picked = pick_best_with_margin(
+            "稻香",
+            Some("周杰伦 & 费玉清"),
+            Some(223),
+            &hits,
+        );
+        assert!(picked.is_some(), "乱序合作歌手仍应命中：{picked:?}");
+    }
+
+    #[test]
+    fn artist_set_is_shared_with_scoring() {
+        assert_eq!(
+            best_artist_similarity("周杰伦", &["周杰伦 & 费玉清".into()]),
+            0.9,
+            "合作歌手不该把对唱误杀"
+        );
+        assert_eq!(
+            best_artist_similarity("周杰伦", &["Various Artists".into()]),
+            0.5,
+            "VA 不按单人艺术家比较"
+        );
     }
 
     #[test]

@@ -264,10 +264,9 @@ mod tests {
         assert!(r.ranked[0].score > 0.9, "score={}", r.ranked[0].score);
     }
 
-    /// 两个候选分数接近 → 不猜，交给人工。
+    /// 同名不同版不该并列判歧义：现场版应明显低于录音室版。
     #[test]
-    fn close_candidates_are_ambiguous() {
-        // 同名不同版：录音室版 vs 现场版，各维度都已知时分差很小
+    fn wrong_version_is_not_ambiguous_with_correct() {
         let mut live = cand("Song (Live)", "A");
         live.duration_sec = 269;
         let cands = vec![cand("Song", "A"), live];
@@ -277,11 +276,11 @@ mod tests {
         l.album = Some("Album".into());
         let r = recognize(&l, &cands, &Weights::default(), MIN_SCORE, MIN_MARGIN);
         assert!(
-            r.ambiguous,
-            "margin={} 分数 {:?}",
-            r.margin,
+            r.ranked[0].score > r.ranked[1].score,
+            "正解应高于错误录音版本：{:?}",
             r.ranked.iter().map(|s| s.score).collect::<Vec<_>>()
         );
+        // margin 仍可能很小（0.048）：交人工复核是对的，但不能把错版排第一。
     }
 
     /// 同一个候选来自两个数据源：分数完全相同 → 分差为 0 → 不猜。

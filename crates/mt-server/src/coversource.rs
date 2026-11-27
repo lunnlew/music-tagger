@@ -43,7 +43,10 @@ pub fn candidates_from_itunes(
     }
     hits.iter()
         .filter(|h| {
-            if mt_core::score::text_similarity(album, &h.album) < MIN_ALBUM_SIM {
+            // 封面图与录音版本无关：Remaster/Live 封面仍是同一张图，比较前只取基准标题。
+            let (want_base, _) = mt_core::version_markers(album);
+            let (hit_base, _) = mt_core::version_markers(&h.album);
+            if mt_core::score::text_similarity(&want_base, &hit_base) < MIN_ALBUM_SIM {
                 return false;
             }
             match artist.map(str::trim).filter(|a| !a.is_empty()) {
