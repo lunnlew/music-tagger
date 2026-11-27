@@ -947,6 +947,29 @@ pub(crate) fn propose_one(
     Ok(out)
 }
 
+/// AcoustID 错误三类：确实没匹配 / 本地配置或前置条件不足 / 真正的源故障。
+/// 只有第三类要向上抛给 worker（配额次日恢复、源故障重排）；前两类继续文本召回。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AcoustidErrorKind {
+    NoMatch,
+    Unavailable,
+    Fault,
+}
+
+fn acoustid_error_kind(msg: &str) -> AcoustidErrorKind {
+    if msg.contains("没有匹配结果") || msg.contains("空结果") {
+        AcoustidErrorKind::NoMatch
+    } else if msg.contains("未启用")
+        || msg.contains("API key")
+        || msg.contains("Chromaprint")
+        || msg.contains("所需格式")
+    {
+        AcoustidErrorKind::Unavailable
+    } else {
+        AcoustidErrorKind::Fault
+    }
+}
+
 /// 错误是否表示「数据源整体繁忙」——这类失败应重排而不是记为 failed。
 fn is_busy_error(msg: &str) -> bool {
     msg.contains("繁忙") || mt_sources::retry::busy_remaining() > 0
@@ -1327,25 +1350,16 @@ fn propose_one_core(
                 false,
             ))
         }
-        // AcoustID 不认识这首：以前直接 noop，现在必须继续文本召回。
-        Err(e) if e.contains("没有匹配结果") => {
-            let hits = text_recall(conn, track_id, true);
-            Ok(outcome_from_hits(
-                &local,
-                hits,
-                Some(format!("AcoustID 没有匹配结果，已转文本召回：{e}")),
-                true,
-            ))
-        }
-        // 未配置 key / 网络失败：同样转文本召回，但保留原始原因便于排查。
         Err(e) => {
+            // 配额/限流/网络等真正故障必须保持 Err：worker 靠错误文本设次日
+            // next_retry_at；吞成 noop 会让源恢复后永久跳过。配置缺失与没匹配
+            // 不是故障，继续文本召回（指纹未算完的曲目本来就该走文本路径）。
+            if acoustid_error_kind(&e) == AcoustidErrorKind::Fault {
+                return Err(e);
+            }
             let hits = text_recall(conn, track_id, true);
-            Ok(outcome_from_hits(
-                &local,
-                hits,
-                Some(format!("AcoustID 不可用，已转文本召回：{e}")),
-                true,
-            ))
+            let reason = format!("AcoustID 无匹配/暂不可用，已转文本召回：{e}");
+            Ok(outcome_from_hits(&local, hits, Some(reason), true))
         }
     }
 }
@@ -1628,5 +1642,35 @@ mod tests {
         let payload = out.to_payload();
         assert_eq!(payload["fingerprint_miss"], true);
         assert_eq!(proposal_status(&payload), "noop");
+    }
+
+    #[test]
+    fn acoustid_error_kind_separates_faults_from_no_match_and_preconditions() {
+        use AcoustidErrorKind::*;
+        assert_eq!(
+            acoustid_error_kind("今日 AcoustID 查询已达上限（100000/100000），明天自动恢复"),
+            Fault
+        );
+        assert_eq!(acoustid_error_kind("远程证书错误：连接超时"), Fault);
+        assert_eq!(acoustid_error_kind("AcoustID 没有匹配结果（已缓存）"), NoMatch);
+        assert_eq!(acoustid_error_kind("AcoustID 返回了空结果"), NoMatch);
+        assert_eq!(acoustid_error_kind("AcoustID 未启用"), Unavailable);
+        assert_eq!(acoustid_error_kind("这首还没有 Chromaprint 指纹"), Unavailable);
+    }
+
+    #[test]
+    fn benign_acoustid_condition_still_uses_text_recall() {
+        let conn = mt_db::open_migrated(":memory:").expect("内存库应可迁移");
+        // 默认配置未启用 AcoustID：这不是配额/源故障，仍应文本召回而不是记 failed。
+        match propose_one_core(&conn, 1, 0.85, false) {
+            Ok(out) => assert!(
+                out.reason
+                    .as_deref()
+                    .is_some_and(|r| r.contains("已转文本召回")),
+                "应保留文本召回原因：{:?}",
+                out.reason
+            ),
+            Err(e) => panic!("配置缺失不是源故障，不应抛给 worker：{e}"),
+        }
     }
 }
