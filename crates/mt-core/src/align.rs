@@ -3,8 +3,11 @@
 
 use crate::score::{TrackMeta, Weights, score};
 
-/// 时长差超过该值不允许配对（硬约束）。
-pub const MAX_DURATION_DIFF: u32 = 10;
+/// 时长差超过该值不参与配对（软约束：只是极差，不是硬归零）。
+///
+/// issue #6：旧的 10s 硬禁配把跨版次（差 11s）整张归零；
+/// 评分函数已有分级软否决（超差接近 0），这里放宽到 20s 只挡明显不是同一录音的。
+pub const MAX_DURATION_DIFF: u32 = 20;
 
 const FORBIDDEN_COST: f64 = 1_000_000.0;
 const PAD_COST: f64 = 100.0;
@@ -36,6 +39,8 @@ pub fn align(local: &[TrackMeta], remote: &[TrackMeta], w: &Weights) -> AlignRes
                 || remote[j].duration_sec == 0
                 || local[i].duration_sec.abs_diff(remote[j].duration_sec) <= MAX_DURATION_DIFF;
             cost[i][j] = if dur_ok {
+                // 保留 raw score 的尺度：Golden 门禁按此标定，切换归一化会改动阈值含义。
+                // issue #6 的时长/碟号/年份字段处理已在 score() 内部生效。
                 let s = score(&local[i], &remote[j], w).total;
                 (1.0 - s as f64) * 100.0
             } else {
@@ -131,6 +136,7 @@ mod tests {
 
     fn track(title: &str, no: u32, dur: u32) -> TrackMeta {
         TrackMeta {
+            disc_no: None,
             title: Some(title.into()),
             artist: Some("周杰伦".into()),
             album: Some("叶惠美".into()),

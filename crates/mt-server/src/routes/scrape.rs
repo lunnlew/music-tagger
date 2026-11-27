@@ -1236,6 +1236,7 @@ fn acoustid_hit(
         proposals: props,
         reason: format!("AcoustID 指纹命中 {:.0}%", hit.score * 100.0),
         meta: TrackMeta {
+            disc_no: None,
             title: hit.title,
             artist: hit.artist,
             album: hit.album,
@@ -1528,6 +1529,7 @@ mod tests {
 
     fn local() -> TrackMeta {
         TrackMeta {
+            disc_no: None,
             title: Some("晴天".into()),
             artist: Some("周杰伦".into()),
             album: Some("叶惠美".into()),
@@ -1550,6 +1552,7 @@ mod tests {
             proposals: Vec::new(),
             reason: source.into(),
             meta: TrackMeta {
+                disc_no: None,
                 title: Some(title.into()),
                 artist: Some(artist.into()),
                 album: Some("叶惠美".into()),

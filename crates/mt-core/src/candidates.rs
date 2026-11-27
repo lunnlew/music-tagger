@@ -74,6 +74,7 @@ pub fn score_album(
 ) -> AlbumScore {
     let (total, pairs) = if cand.tracks.is_empty() {
         let meta = TrackMeta {
+            disc_no: None,
             title: cand.title.clone(),
             artist: cand.artist.clone(),
             album: cand.title.clone(),
@@ -141,6 +142,7 @@ mod tests {
 
     fn track(title: &str, no: u32, dur: u32) -> TrackMeta {
         TrackMeta {
+            disc_no: None,
             title: Some(title.into()),
             artist: Some("周杰伦".into()),
             album: Some("叶惠美".into()),

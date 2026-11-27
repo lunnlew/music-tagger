@@ -217,6 +217,7 @@ pub fn maybe_fallback_with(
         proposals: props,
         reason,
         meta: TrackMeta {
+            disc_no: None,
             title: Some(cand.title.clone()),
             artist: cand.artist.clone(),
             album: None,

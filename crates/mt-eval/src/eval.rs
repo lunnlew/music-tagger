@@ -26,6 +26,7 @@ fn cand_tracks_of(album: &GoldenAlbum, source_trust: f32) -> Vec<TrackMeta> {
         .iter()
         .enumerate()
         .map(|(i, t)| TrackMeta {
+            disc_no: None,
             title: t.title.clone(),
             artist: Some(album.artist.clone()),
             album: Some(album.album.clone()),

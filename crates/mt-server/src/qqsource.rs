@@ -476,6 +476,7 @@ where
         proposals: props,
         reason: format!("{}：{} 分 {:.2}", label_name(label), hit.title, score),
         meta: TrackMeta {
+            disc_no: None,
             title: Some(hit.title.clone()),
             artist: Some(hit.artists.join(" & ")),
             // 现场/合辑文件的源专辑不是这个文件所属的专辑：不让它参与打分。

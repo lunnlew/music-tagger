@@ -173,6 +173,7 @@ mod tests {
 
     fn local() -> TrackMeta {
         TrackMeta {
+            disc_no: None,
             title: Some("晴天".into()),
             artist: Some("周杰伦".into()),
             album: Some("叶惠美".into()),
@@ -189,6 +190,7 @@ mod tests {
 
     fn cand_album(title: &str, artist: &str, album: &str) -> TrackMeta {
         TrackMeta {
+            disc_no: None,
             title: Some(title.into()),
             artist: Some(artist.into()),
             album: Some(album.into()),

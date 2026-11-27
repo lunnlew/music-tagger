@@ -136,6 +136,7 @@ pub fn score_detail(
     q: &ReleaseQuery,
 ) -> (f64, ScoreBreakdown) {
     let local = TrackMeta {
+        disc_no: None,
         title: Some(q.title.clone()),
         artist: q.artist.clone(),
         album: None,
@@ -145,6 +146,7 @@ pub fn score_detail(
         source_trust: 1.0,
     };
     let cand = TrackMeta {
+        disc_no: None,
         title: Some(title.to_string()),
         artist: artist.map(|s| s.to_string()),
         album: None,
@@ -175,9 +177,9 @@ pub fn score_track(local: &TrackMeta, cand: &TrackMeta) -> (f64, ScoreBreakdown)
 
 /// 从库里取本地曲目的元数据（打分的「本地」一侧）。
 pub fn local_meta(conn: &Connection, track_id: i64) -> TrackMeta {
-    let (title, artist, album, year, track_no, duration) = conn
+    let (title, artist, album, year, track_no, disc_no, duration) = conn
         .query_row(
-            "SELECT g.title, g.artist, g.album, g.year, g.track_no, t.duration_sec
+            "SELECT g.title, g.artist, g.album, g.year, g.track_no, g.disc_no, t.duration_sec
              FROM track t LEFT JOIN tag g ON g.track_id = t.id
              WHERE t.id = ?1",
             params![track_id],
@@ -188,12 +190,15 @@ pub fn local_meta(conn: &Connection, track_id: i64) -> TrackMeta {
                     r.get::<_, Option<String>>(2)?,
                     r.get::<_, Option<i32>>(3)?,
                     r.get::<_, Option<u32>>(4)?,
-                    r.get::<_, Option<u32>>(5)?,
+                    r.get::<_, Option<i32>>(5)?,
+                    r.get::<_, Option<u32>>(6)?,
                 ))
             },
         )
-        .unwrap_or((None, None, None, None, None, None));
+        .unwrap_or((None, None, None, None, None, None, None));
+    let disc_no = disc_no.and_then(|d| u32::try_from(d).ok());
     TrackMeta {
+        disc_no,
         title,
         artist,
         album,
@@ -209,6 +214,7 @@ pub fn local_meta(conn: &Connection, track_id: i64) -> TrackMeta {
 /// 候选的专辑/时长/曲序留空 → 这些维度按「未知」记 0.5（中性），不奖不罚。
 fn release_local(q: &ReleaseQuery) -> TrackMeta {
     TrackMeta {
+        disc_no: None,
         title: Some(q.title.clone()),
         artist: q.artist.clone(),
         album: None,
@@ -258,6 +264,7 @@ where
     let metas: Vec<TrackMeta> = hits
         .iter()
         .map(|c| TrackMeta {
+            disc_no: None,
             title: Some(c.title.clone()),
             artist: c.artist.clone(),
             album: None,
@@ -345,6 +352,7 @@ pub fn fingerprint_cand(conn: &Connection, track_id: i64) -> Option<MatchCand> {
     let release_id = hit.recording_id.clone().unwrap_or_default();
     let local = local_meta(conn, track_id);
     let cand_meta = TrackMeta {
+        disc_no: None,
         title: Some(title.clone()),
         artist: artist.clone(),
         album: album.clone(),
@@ -416,6 +424,7 @@ pub fn search_text_against(local: &TrackMeta, title: &str, artist: Option<&str>)
                     cands: &mut Vec<MatchCand>,
                     metas: &mut Vec<TrackMeta>| {
         metas.push(TrackMeta {
+            disc_no: None,
             title: Some(title.clone()),
             artist: Some(artist.clone()),
             album: album.clone(),
@@ -560,6 +569,32 @@ pub fn search_multi(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_meta_reads_disc_no() {
+        let conn = mt_db::open_migrated(":memory:").unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/x')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO track (id, library_id, path_key, rel_path, file_size, mtime)
+             VALUES (1, 1, '/x/a.flac', 'a.flac', 100, 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tag (track_id, title, artist, album, track_no, disc_no, year)
+             VALUES (1, '晴天', '周杰伦', '叶惠美', 3, 2, 2003)",
+            [],
+        )
+        .unwrap();
+        let meta = local_meta(&conn, 1);
+        assert_eq!(meta.disc_no, Some(2), "碟号必须从 DB 进入本地元数据");
+        assert_eq!(meta.track_no, Some(3));
+        assert_eq!(meta.year, Some(2003));
+    }
 
     #[test]
     fn search_multi_uses_shared_variants_and_stops_on_hit() {
@@ -707,6 +742,7 @@ mod tests {
 
     fn meta(title: &str, artist: &str, album: &str, dur: u32, no: u32, year: i32) -> TrackMeta {
         TrackMeta {
+            disc_no: None,
             title: Some(title.into()),
             artist: Some(artist.into()),
             album: Some(album.into()),
@@ -722,6 +758,7 @@ mod tests {
     #[test]
     fn duration_breaks_ties_between_same_title_and_artist() {
         let local = TrackMeta {
+            disc_no: None,
             source_trust: 1.0,
             ..meta("晴天", "周杰伦", "叶惠美", 269, 3, 2003)
         };
@@ -737,6 +774,7 @@ mod tests {
     #[test]
     fn album_mismatch_lowers_score() {
         let local = TrackMeta {
+            disc_no: None,
             source_trust: 1.0,
             ..meta("晴天", "周杰伦", "叶惠美", 269, 3, 2003)
         };
@@ -750,6 +788,7 @@ mod tests {
     #[test]
     fn unknown_dimensions_do_not_dilute() {
         let local = TrackMeta {
+            disc_no: None,
             title: Some("晴天".into()),
             artist: Some("周杰伦".into()),
             album: None,
@@ -759,6 +798,7 @@ mod tests {
             source_trust: 1.0,
         };
         let cand = TrackMeta {
+            disc_no: None,
             title: Some("晴天".into()),
             artist: Some("周杰伦".into()),
             album: None,
@@ -809,6 +849,7 @@ mod tests {
                     continue;
                 }
                 let local = TrackMeta {
+                    disc_no: None,
                     title: Some(title.into()),
                     artist: Some(artist.into()),
                     album: Some(album.into()),
@@ -819,10 +860,12 @@ mod tests {
                 };
                 // 两条候选的标题/艺术家/专辑**完全一样**，只有时长不同
                 let right = TrackMeta {
+                    disc_no: None,
                     source_trust: 0.9,
                     ..local.clone()
                 };
                 let wrong_len = TrackMeta {
+                    disc_no: None,
                     duration_sec: dur + 40,
                     source_trust: 0.9,
                     ..local.clone()
@@ -1025,6 +1068,7 @@ mod tests {
         let metas = cands
             .iter()
             .map(|c| TrackMeta {
+                disc_no: None,
                 title: Some(c.title.clone()),
                 artist: c.artist.clone(),
                 album: None,

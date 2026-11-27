@@ -107,6 +107,7 @@ pub fn to_local_meta(album: &GoldenAlbum) -> Vec<TrackMeta> {
         .iter()
         .enumerate()
         .map(|(i, t)| TrackMeta {
+            disc_no: None,
             title: t.title.clone(),
             artist: Some(album.artist.clone()),
             album: Some(album.album.clone()),

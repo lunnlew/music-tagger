@@ -126,6 +126,7 @@ pub fn maybe(conn: &Connection, track_id: i64) -> Fallback {
                     proposals: props,
                     reason: "本地 .mt.json（用户维护，最高可信）".into(),
                     meta: TrackMeta {
+                        disc_no: None,
                         title: tags.title,
                         artist: tags.artist,
                         album: if album_ok { tags.album } else { None },
@@ -181,6 +182,7 @@ pub fn maybe(conn: &Connection, track_id: i64) -> Fallback {
                     reason: "本地 album.nfo（用户维护，与 .mt.json 同可信）".into(),
                     // album.nfo 没有曲目标题：留空，让该维度按未知处理。
                     meta: TrackMeta {
+                        disc_no: None,
                         title: None,
                         artist: nfo.artist,
                         album: if album_ok { nfo.title } else { None },
