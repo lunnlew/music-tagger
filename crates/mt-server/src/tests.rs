@@ -582,6 +582,73 @@ async fn proposals_endpoint_paginates_and_counts_truly() {
 }
 
 #[tokio::test]
+async fn proposals_endpoint_returns_signals_for_new_and_legacy_payloads() {
+    let d = tmp("proposals-signals");
+    let app = crate::routes::build(state(&d, Auth::new(Some("t".into()), None, false)));
+    {
+        let conn = mt_db::open_migrated(d.join("t.db")).unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir, created_at) VALUES (1, 'L', '/m', 0)",
+            [],
+        )
+        .unwrap();
+        for i in 1..=2i64 {
+            conn.execute(
+                "INSERT INTO track (id, library_id, rel_path, path_key, file_size, mtime,
+                                    duration_sec, last_seen_at)
+                 VALUES (?1, 1, ?2, ?2, 10, 1, 100, 1)",
+                params![i, format!("t{i}.flac")],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+             VALUES (1, 'pending', 0.94, ?1, 0)",
+            params![r#"{"ok":false,"proposals":[{"field":"title","from":"旧值","to":"晴天"}],"margin":0.12,"ambiguous":true,"top_score":0.94,"second_score":0.82}"#],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+             VALUES (2, 'pending', 0.93, ?1, 0)",
+            params![r#"{"ok":false,"proposals":[{"field":"title","from":"旧值","to":"晴天"}]}"#],
+        )
+        .unwrap();
+    }
+
+    let res = app
+        .oneshot(
+            HttpRequest::get("/api/scrape/proposals")
+                .header("authorization", "Bearer t")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_str(&body_json(res).await).unwrap();
+    let items = body["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    let new = items
+        .iter()
+        .find(|x| x["track_id"] == 1)
+        .expect("新 payload 条目必须出现在复核队列");
+    let legacy = items
+        .iter()
+        .find(|x| x["track_id"] == 2)
+        .expect("旧 payload 条目仍须可复核");
+    assert_eq!(new["margin"].as_f64(), Some(0.12));
+    assert_eq!(new["ambiguous"].as_bool(), Some(true));
+    assert_eq!(new["top_score"].as_f64(), Some(0.94));
+    assert_eq!(new["second_score"].as_f64(), Some(0.82));
+    for key in ["margin", "ambiguous", "top_score", "second_score"] {
+        assert!(
+            legacy.get(key).unwrap().is_null(),
+            "旧 payload 的 {key} 必须为 null"
+        );
+    }
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[tokio::test]
 async fn healthz_is_public() {
     let d = tmp("healthz");
     let app = crate::routes::build(state(&d, Auth::new(None, None, false)));
