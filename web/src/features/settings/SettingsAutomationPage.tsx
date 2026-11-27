@@ -58,23 +58,6 @@ export function SettingsAutomationPage() {
     <SettingsShell
       active="automation"
       rightExtra={<span className="hide-mobile" style={{ fontSize: "var(--t-xs)", color: "var(--muted)" }}>{t("改动立即生效")}</span>}
-      aside={
-        <>
-          <div className="help-card">
-            <h3>{t("最近 7 天", lang)}</h3>
-            <div className="kpi"><span>{t("抽样数")}</span><b>{st.data?.samples ?? "—"}</b></div>
-            <div className="kpi"><span>{t("抽检精度")}</span><b style={{ color: "var(--success)" }}>{st.data?.lb != null ? `${(st.data.lb * 100).toFixed(1)}%` : "—"}</b></div>
-            <div className="kpi"><span>{t("正确数")}</span><b>{st.data?.correct ?? "—"}</b></div>
-            <div className="kpi"><span>{t("熔断状态")}</span><b>{st.data?.state ?? "—"}</b></div>
-            <div className="kpi"><span>{t("当前级别")}</span><b>L{level}</b></div>
-          </div>
-          <div className="help-card">
-            <h3>{t("为什么默认只补空？", lang)}</h3>
-            <p>{t("补空是「加法」，写错只是多个错值；覆盖是「减法」，会抹掉原本正确的信息。竞品最严重的数据事故都发生在覆盖式批量写入上。", lang)}</p>
-            <p>{t("当前实现里 L2/L3 覆盖已有字段需要置信度达标；抽检与熔断还没接上写入判定。", lang)}</p>
-          </div>
-        </>
-      }
     >
       <div className="form-section">
         <h2>{t("自动化级别", lang)}</h2>

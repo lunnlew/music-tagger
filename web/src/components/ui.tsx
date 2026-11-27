@@ -300,3 +300,16 @@ export function MenuItem({
     </button>
   );
 }
+
+/** 设置项旁边的「?」提示：说明文字收进 tooltip，不占版面。
+ *  能一句话说清的就不铺成段落 —— 设置页应该只有设置。 */
+export function Hint({ text }: { text: ReactNode }) {
+  return (
+    <span className="hint" tabIndex={0} role="note" aria-label={typeof text === "string" ? text : undefined}>
+      ?
+      <span className="hint-tip" role="tooltip">
+        {text}
+      </span>
+    </span>
+  );
+}

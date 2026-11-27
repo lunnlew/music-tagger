@@ -43,12 +43,13 @@ export function SettingsShell({
   active,
   rightExtra,
   children,
-  aside,
+  meta,
 }: {
   active: Active;
   rightExtra?: ReactNode;
   children: ReactNode;
-  aside?: ReactNode;
+  /** 顶栏右侧的一行系统信息（版本 · 可写 · 数据目录）。以前是底部一整块说明卡。 */
+  meta?: ReactNode;
 }) {
   const lang = useLang();
   return (
@@ -72,8 +73,7 @@ export function SettingsShell({
             同一份子导航在 5 个设置页里重复出现，而且它把「导入导出」指回左栏已有的
             /import，等于内部页面反向引用外部菜单。导航只留左栏一处。 */}
         <main className="panel panel-solid">
-          {/* 内部二级切换：与曲库页的视图 chips 同一套视觉语言，
-              不再是左侧子导航（同一份子导航在 5 个页面重复出现）。 */}
+          {/* 内部二级切换：与曲库页的视图 chips 同一套视觉语言。 */}
           <div className="viewtabs">
             <div className="tabs">
               {ITEMS.map(([key, label, icon]) => (
@@ -90,12 +90,10 @@ export function SettingsShell({
                 </Link>
               ))}
             </div>
+            {/* 系统信息压成一行，不再用底部大卡片占掉半个屏幕 */}
+            {meta && <span className="set-meta">{meta}</span>}
           </div>
           <div className="form-body">{children}</div>
-          {/* 信息卡并入内容流，不再单独占一栏：
-              原来 196 + 内容 + 300 三栏，加上全局左栏，1440 屏里表单只剩 420px，
-              标签列还要塞说明文字，被挤成窄条。 */}
-          {aside && <div className="form-body form-body-aside">{aside}</div>}
         </main>
       </div>
     </AppShell>

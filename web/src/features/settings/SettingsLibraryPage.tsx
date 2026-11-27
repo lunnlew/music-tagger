@@ -160,19 +160,6 @@ export function SettingsLibraryPage() {
           {t("新建库", lang)}
         </button>
       }
-      aside={
-        <div className="help-card">
-          <h3>{t("一个库 = 一组根目录", lang)}</h3>
-          <p>
-            {t(
-              "同一个文件只属于一个库。根目录可以是本地盘、NAS 或移动硬盘；盘符变化时按卷指纹自动认出。",
-              lang,
-            )}
-          </p>
-          <h3 style={{ marginTop: 12 }}>{t("离线不丢索引", lang)}</h3>
-          <p>{t("根目录不可达时库标记为离线：曲目仍可浏览，但不能写入，索引保留 30 天。", lang)}</p>
-        </div>
-      }
     >
       {notice && (
         <div className="err-banner" style={{ marginBottom: 12 }}>

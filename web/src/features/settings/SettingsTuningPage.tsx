@@ -11,8 +11,8 @@ export function SettingsTuningPage() {
   const qc = useQueryClient();
   const cfgQ = useQuery({ queryKey: ["config"], queryFn: configApi.list, retry: 1 });
   const proxyQ = useQuery({ queryKey: ["proxy"], queryFn: proxyApi.list, retry: 1 });
-  const [msg, setMsg] = useState<string | null>(null);
   const [draft, setDraft] = useState<Record<string, string>>({});
+  const [msg, setMsg] = useState<string | null>(null);
 
   const items = cfgQ.data?.items ?? [];
   const proxies = proxyQ.data?.items ?? [];
@@ -50,33 +50,12 @@ export function SettingsTuningPage() {
   return (
     <SettingsShell
       active="tuning"
-      aside={
-        <>
-          <div className="help-card">
-            <h3>{t("生效顺序", lang)}</h3>
-            <p>
-              {t(
-                "界面设置 > 环境变量 > 代码默认值。留空表示不覆盖，用环境变量兜底；环境变量也没有就走默认值。",
-                lang,
-              )}
-            </p>
-          </div>
-          <div className="help-card">
-            <h3>{t("每源代理", lang)}</h3>
-            <p>
-              {t(
-                "每个数据源可以单独走代理。留空 = 直连（用系统网络）；填 http://host:port 走该代理；填 direct 明确直连，不受全局 MT_PROXY 影响。",
-                lang,
-              )}
-            </p>
-          </div>
-          {msg && <div className="side-note" style={{ marginTop: 8 }}>{msg}</div>}
-        </>
-      }
     >
+      {msg && <div className="side-note set-msg">{msg}</div>}
+
       <section className="settings-section">
         <h2>{t("每源代理", lang)}</h2>
-        <p className="side-note">{t("不同数据源可能需要不同出口；这里逐个配置，互不影响。", lang)}</p>
+        <p className="desc">{t("不同数据源可能需要不同出口；这里逐个配置，互不影响。", lang)}</p>
         <div className="cfg-list">
           {proxies.map((p) => (
             <div className="cfg-row" key={p.id}>
@@ -90,7 +69,6 @@ export function SettingsTuningPage() {
               />
               <button
                 className="btn btn-ghost"
-                
                 onClick={() =>
                   void saveProxy(p.id, draft["proxy:" + p.id]?.trim() || null)
                 }

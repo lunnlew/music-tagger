@@ -1,9 +1,8 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { SettingsShell } from "../../components/SettingsShell";
-import { Switch } from "../../components/ui";
+import { Switch, Hint } from "../../components/ui";
 import { t } from "../../i18n";
-import { useTransientMessage } from "../../components/useTransientMessage";
 import { getLang, setLang, type Lang } from "../../i18n";
 import { backupApi, systemApi } from "../../api/client";
 import { getDensity, getTheme, setDensity, setTheme, type Density, type ThemeMode } from "../../theme";
@@ -19,7 +18,6 @@ export function SettingsGeneralPage() {
   const me = useQuery({ queryKey: ["me"], queryFn: systemApi.me, retry: 1 });
   const health = useQuery({ queryKey: ["health"], queryFn: systemApi.health, retry: 1 });
   const backups = useQuery({ queryKey: ["backups"], queryFn: backupApi.list, retry: 1 });
-  const [msg, setMsg] = useTransientMessage(5000);
 
   const [lang, setLangState] = useState<Lang>(() => getLang());
   const [theme, setThemeState] = useState<ThemeMode>(() => getTheme());
@@ -33,6 +31,7 @@ export function SettingsGeneralPage() {
   const [upd, setUpd] = useState<UpdateInfo | null>(null);
   const [updState, setUpdState] = useState<"idle" | "checking" | "updating" | "none" | "error">("idle");
   const [updMsg, setUpdMsg] = useState<string>("");
+  const [msg, setMsg] = useState<string | null>(null);
 
   const pick = (l: Lang) => {
     setLang(l);
@@ -65,82 +64,15 @@ export function SettingsGeneralPage() {
   return (
     <SettingsShell
       active="general"
-      rightExtra={
-        <span className="hide-mobile" style={{ fontSize: "var(--t-xs)", color: "var(--muted)" }}>
-          {health.data ? `v${health.data.version} · ${health.data.read_only ? t("只读") : "可写"}` : "版本未知"}
-        </span>
-      }
-      aside={
+      meta={
         <>
-          <div className="help-card">
-            <h3>{t("数据存放位置", lang)}</h3>
-            <p>{t("索引、版本历史、备份都在数据目录；被替换的文件只在你添加的库里，不会被索引固化。", lang)}</p>
-            {me.data && <div className="mono" style={{ fontSize: "var(--t-xs)", wordBreak: "break-all" }}>{me.data.data_dir}</div>}
-          </div>
-          <div className="help-card">
-            <h3>{t("关于更新", lang)}</h3>
-            <p>{t("不会静默升级；新版本下载后需要你确认，重启后生效。网页版没有自动更新通道，桌面壳由 Tauri updater 负责。", lang)}</p>
-            {inTauri() ? (
-              <>
-                <button
-                  className="btn btn-ghost"
-                  style={{ width: "100%", height: 26 }}
-                  disabled={updState === "checking" || updState === "updating"}
-                  onClick={async () => {
-                    setUpdState("checking");
-                    setUpdMsg("");
-                    try {
-                      const r = await invokeTauri<UpdateInfo | null>("check_update");
-                      if (r) {
-                        setUpd(r);
-                        setUpdState("idle");
-                      } else {
-                        setUpd(null);
-                        setUpdState("none");
-                        setUpdMsg(t("已经是最新版本"));
-                      }
-                    } catch (e) {
-                      setUpdState("error");
-                      setUpdMsg(`${t("检查更新失败")}：${String(e).slice(0, 120)}`);
-                    }
-                  }}
-                >
-                  {updState === "checking" ? t("检查中…") : t("检查更新")}
-                </button>
-                {upd && (
-                  <div style={{ marginTop: 8 }}>
-                    <div style={{ fontSize: "var(--t-xs)", color: "var(--muted)" }}>
-                      {t("发现新版本 {v}（当前 {c}）").replace("{v}", upd.version).replace("{c}", upd.current_version)}
-                    </div>
-                    <button
-                      className="btn btn-ghost"
-                      style={{ width: "100%", height: 26, marginTop: 6 }}
-                      disabled={updState === "updating"}
-                      onClick={async () => {
-                        setUpdState("updating");
-                        setUpdMsg(t("正在下载并安装，完成后会自动重启…"));
-                        try {
-                          await invokeTauri("install_update");
-                        } catch (e) {
-                          setUpdState("error");
-                          setUpdMsg(`${t("更新失败")}：${String(e).slice(0, 120)}`);
-                        }
-                      }}
-                    >
-                      {updState === "updating" ? t("更新中…") : t("下载并安装")}
-                    </button>
-                  </div>
-                )}
-                {updMsg && <div className="side-note" style={{ marginTop: 6 }}>{updMsg}</div>}
-              </>
-            ) : (
-              <div className="side-note" style={{ marginTop: 6 }}>{t("网页版没有自动更新；桌面版才有。")}</div>
-            )}
-          </div>
-          {msg && <div className="help-card" style={{ color: "var(--text)" }}>{msg}</div>}
+          {health.data ? `v${health.data.version} · ${health.data.read_only ? t("只读") : "可写"}` : "版本未知"}
+          {me.data && <span className="set-meta-path" title={me.data.data_dir}>{me.data.data_dir}</span>}
         </>
       }
     >
+      {msg && <div className="side-note set-msg">{msg}</div>}
+
       <div className="form-section">
         <h2>{t("外观", lang)}</h2>
         <div className="row">
@@ -168,14 +100,16 @@ export function SettingsGeneralPage() {
       <div className="form-section">
         <h2>{t("语言", lang)}</h2>
         <div className="row">
-          <span className="label">{t("界面语言", lang)}</span>
+          <span className="label">
+            {t("界面语言", lang)}
+            <Hint text={t("界面翻译尚未覆盖全站文案；这里保存的是偏好，当前主要影响提示与日期格式。")} />
+          </span>
           <div className="ctl"><span className="seg">
             <button className={lang === "zh-Hans" ? "on" : ""} onClick={() => pick("zh-Hans")}>{t("简体中文")}</button>
             <button className={lang === "zh-Hant" ? "on" : ""} onClick={() => pick("zh-Hant")}>{t("繁體中文")}</button>
             <button className={lang === "en" ? "on" : ""} onClick={() => pick("en")}>English</button>
           </span></div>
         </div>
-        <div className="side-note" style={{ margin: "0 0 8px" }}>{t("界面翻译尚未覆盖全站文案；这里保存的是偏好，当前主要影响提示与日期格式。")}</div>
         <div className="row">
           <span className="label">{t("源数据显示", lang)}<small>{t("写入标签时仍用原文")}</small></span>
           <div className="ctl">
@@ -237,6 +171,74 @@ export function SettingsGeneralPage() {
             {t("立即检查")}
           </button>
         </div>
+
+        {/* 更新检查（原来在底部说明卡里） */}
+        {inTauri() ? (
+          <div className="row">
+            <span className="label">
+              {t("检查更新", lang)}
+              <small>{t("不会静默升级，下载后需要你确认", lang)}</small>
+            </span>
+            <div className="ctl">
+              <button
+                className="btn btn-xs"
+                disabled={updState === "checking" || updState === "updating"}
+                onClick={async () => {
+                  setUpdState("checking");
+                  setUpdMsg("");
+                  try {
+                    const r = await invokeTauri<UpdateInfo | null>("check_update");
+                    if (r) {
+                      setUpd(r);
+                      setUpdState("idle");
+                    } else {
+                      setUpd(null);
+                      setUpdState("none");
+                      setUpdMsg(t("已经是最新版本"));
+                    }
+                  } catch (e) {
+                    setUpdState("error");
+                    setUpdMsg(`${t("检查更新失败")}：${String(e).slice(0, 120)}`);
+                  }
+                }}
+              >
+                {updState === "checking" ? t("检查中…") : t("立即检查")}
+              </button>
+            </div>
+            <span className="val">{updMsg}</span>
+          </div>
+        ) : (
+          <div className="row">
+            <span className="label">
+              {t("检查更新", lang)}
+              <small>{t("网页版没有自动更新，桌面版才有", lang)}</small>
+            </span>
+            <div className="ctl"><span className="val">—</span></div>
+          </div>
+        )}
+        {upd && (
+          <div className="row">
+            <span className="label">{t("发现新版本 {v}", { v: upd.version })}</span>
+            <div className="ctl">
+              <button
+                className="btn btn-primary btn-xs"
+                disabled={updState === "updating"}
+                onClick={async () => {
+                  setUpdState("updating");
+                  setUpdMsg(t("正在下载并安装，完成后会自动重启…"));
+                  try {
+                    await invokeTauri("install_update");
+                  } catch (e) {
+                    setUpdState("error");
+                    setUpdMsg(`${t("更新失败")}：${String(e).slice(0, 120)}`);
+                  }
+                }}
+              >
+                {updState === "updating" ? t("更新中…") : t("下载并安装")}
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       <div className="form-section">

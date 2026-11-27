@@ -1,6 +1,7 @@
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { SettingsShell } from "../../components/SettingsShell";
+import { Hint, Switch } from "../../components/ui";
 import { t, useLang } from "../../i18n";
 import { useEffect, useState } from "react";
 import { ApiError, acoustidApi, discogsApi, sourcesApi } from "../../api/client";
@@ -98,91 +99,15 @@ export function SettingsSourcesPage() {
       active="sources"
       rightExtra={
         <Link className="btn btn-ghost" to="/plugins/x" style={{ textDecoration: "none" }}>
-          
           {t("导入插件")}
         </Link>
       }
-      aside={
-        <>
-          <div className="help-card">
-            <h3>{t("AcoustID 指纹查询", lang)}</h3>
-            <p>
-              {t("用标准 Chromaprint 指纹向 acoustid.org 查询 MusicBrainz 录音 ID。需要免费 API key。", lang)}
-            </p>
-            <label style={{ display: "flex", alignItems: "center", gap: 6, margin: "6px 0" }}>
-              <input
-                type="checkbox"
-                checked={aidEnabled}
-                onChange={(e) => setAidEnabled(e.target.checked)}
-              />
-              <span>{t("启用", lang)}</span>
-            </label>
-            <input
-              className="dlg-input"
-              style={{ width: "100%", maxWidth: 420, marginBottom: 6 }}
-              placeholder={aidHint ? t("已保存 {h}，留空表示不修改", { h: aidHint }) : "API key"}
-              value={aidKey}
-              onChange={(e) => setAidKey(e.target.value)}
-            />
-            <button className="btn btn-ghost" style={{ width: "100%", height: 26 }} onClick={() => void saveAid()}>
-              {t("保存 AcoustID 配置", lang)}
-            </button>
-            {aidMsg && <div className="side-note" style={{ marginTop: 6 }}>{aidMsg}</div>}
-            {aid.data?.source === "env" && (
-              <div className="side-note" style={{ marginTop: 6 }}>
-                {t("当前 key 来自环境变量/.env 预设；在这里填写并保存会以界面配置为准。", lang)}
-              </div>
-            )}
-            {!aid.data?.has_key && (
-              <div className="side-note" style={{ marginTop: 6 }}>
-                {t("还没配置 key：查询会直接返回「未配置」，不会静默失败。", lang)}
-              </div>
-            )}
-          </div>
-
-          <div className="help-card">
-            <h3>{t("源的可信度", lang)}</h3>
-            <p>{t("每个源按「你抽检时接受的比例」打分，不按下量。低于 90% 会自动标黄。", lang)}</p>
-            {live ? (
-              list.map((s) => (
-                <div className="kpi" key={s.id}>
-                  <span>{t(s.name)}</span>
-                  <b>{s.enabled ? `${(s.trust * 100).toFixed(1)}%` : t("未启用")}</b>
-                </div>
-              ))
-            ) : (
-              <>
-                <div className="kpi"><span>MusicBrainz</span><b>99.2%</b></div>
-                <div className="kpi"><span>{t("网易云音乐")}</span><b>96.1%</b></div>
-                <div className="kpi"><span>Discogs</span><b>{t("未启用")}</b></div>
-              </>
-            )}
-          </div>
-          <div className="help-card">
-            <h3>{t("插件权限", lang)}</h3>
-            <p>{t("安装时会明确列出它会访问哪些域名、读取哪些凭据。", lang)}</p>
-            <div
-              style={{
-                fontFamily: "var(--mono)",
-                fontSize: "var(--t-xs)",
-                lineHeight: 1.9,
-                color: "var(--muted)",
-                background: "var(--glass)",
-                border: "1px solid var(--line)",
-                borderRadius: 10,
-                padding: "10px 12px",
-              }}
-            >
-              domains: musicbrainz.org<br />
-              credentials: none<br />
-              filesystem: none
-            </div>
-          </div>
-        </>
-      }
     >
       <div className="form-section">
-        <h2>{t("已启用的源", lang)}</h2>
+        <h2>
+          {t("已启用的源", lang)}
+          <Hint text={t("关闭 MusicBrainz 后，/api/match 会直接告诉你「源已禁用」，不会静默返回空。", lang)} />
+        </h2>
         <p className="desc">
           
           {t("每次匹配按源的可信度加权；精度来自你自己的抽检数据。")}
@@ -209,33 +134,14 @@ export function SettingsSourcesPage() {
           </div>
         ))}
 
+        {/* 后端不可达时不再显示假的源列表和假分数 —— 会让人以为配置生效了 */}
         {!live && (
-          <>
-            <div className="src-item on">
-              <span className="src-ico">MB</span>
-              <div>
-                <div className="src-name">MusicBrainz</div>
-                <div className="src-sub">{t("内置 · 1 请求/秒 · 无需凭据")}</div>
-              </div>
-              <span className="src-score">99.2%</span>
-              <span className="switch on" />
-            </div>
-            <div className="src-item">
-              <span className="src-ico">NFO</span>
-              <div>
-                <div className="src-name">{t("本地 NFO / mt.json")}</div>
-                <div className="src-sub">{t("读取本地 .nfo / mt.json")}</div>
-              </div>
-              <span className="src-score">96.1%</span>
-              <span className="switch" />
-            </div>
-          </>
+          <div className="side-note" style={{ padding: "12px 0" }}>
+            {t("读不到源列表（后端不可达或未登录）。这里不再显示示例数据。", lang)}
+          </div>
         )}
 
-        <div className="side-note" style={{ marginTop: 14 }}>
-          
-          {t("关闭 MusicBrainz 后，/api/match 会直接告诉你「源已禁用」，不会静默返回空。")}
-        </div>
+
       </div>
 
       <div className="form-section">
@@ -306,6 +212,43 @@ export function SettingsSourcesPage() {
           </button>
           {dgTest && <div className="side-note" style={{ marginTop: 6 }}>{dgTest}</div>}
         </div>
+
+      <div className="form-section">
+        <h2>
+          {t("AcoustID 指纹查询", lang)}
+          <Hint text={t("用标准 Chromaprint 指纹向 acoustid.org 查询 MusicBrainz 录音 ID。需要免费 API key。", lang)} />
+        </h2>
+        <div className="row">
+          <span className="label">{t("启用", lang)}</span>
+          <div className="ctl">
+            <Switch on={aidEnabled} label={t("启用 AcoustID")} onChange={setAidEnabled} />
+          </div>
+        </div>
+        <div className="row">
+          <span className="label">
+            API key
+            <small>
+              {aid.data?.source === "env"
+                ? t("当前 key 来自环境变量，保存后会以界面配置为准", lang)
+                : aid.data?.has_key
+                  ? t("留空表示不修改已保存的 key", lang)
+                  : t("还没配置 key：查询会直接返回「未配置」", lang)}
+            </small>
+          </span>
+          <div className="ctl">
+            <input
+              className="dlg-input"
+              placeholder={aidHint ? t("已保存 {h}", { h: aidHint }) : "API key"}
+              value={aidKey}
+              onChange={(e) => setAidKey(e.target.value)}
+            />
+          </div>
+          <button className="btn btn-xs" onClick={() => void saveAid()}>
+            {t("保存", lang)}
+          </button>
+        </div>
+        {aidMsg && <div className="side-note">{aidMsg}</div>}
+      </div>
       </div>
     </SettingsShell>
   );
