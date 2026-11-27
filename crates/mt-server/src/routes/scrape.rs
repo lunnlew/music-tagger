@@ -1565,6 +1565,19 @@ mod tests {
         }
     }
 
+    /// 本地只有标题（证据维度 1 个）：即使候选完全匹配也不能自动采纳（选项 B / #17）。
+    #[test]
+    fn sparse_local_evidence_is_never_auto_accepted() {
+        let only_title = TrackMeta {
+            title: Some("晴天".into()),
+            ..Default::default()
+        };
+        let hits = vec![hit("acoustid", "晴天", "周杰伦", false)];
+        let picked = select_unified_hit(&only_title, hits, 0.6).expect("仍应选出候选");
+        assert!(!picked.accepted, "证据维度 <2 不得自动采纳");
+        assert!(picked.ambiguous, "应标记为不确定，交人工复核");
+    }
+
     #[test]
     fn unified_selection_ranks_candidates_with_core_engine() {
         let hits = vec![

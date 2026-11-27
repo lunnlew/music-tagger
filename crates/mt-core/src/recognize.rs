@@ -157,7 +157,19 @@ pub fn recognize(
     ranked.sort_by(|a, b| b.score.total_cmp(&a.score));
 
     let scores: Vec<f32> = ranked.iter().map(|s| s.score).collect();
-    let pick = pick_by_margin(&scores, min_score, min_margin);
+    let mut pick = pick_by_margin(&scores, min_score, min_margin);
+
+    // 选项 B（issue #6 裁决 / #17）：**证据维度不足 2 个**时强制复核。
+    //
+    // 典型场景：本地只有标题。此时归一化分母只剩 title+trust，标题相等就能
+    // 拿到 ≈0.968 的高分（歌手完全不对也一样）；靠分数/分差拦不住。
+    // 这里不改打分尺度，只在采纳判定上兜底：证据不足 → ambiguous → 交人工。
+    // 两维及以上（如标题+艺术家）是常见正常情况，不触发。
+    if let Some(best) = pick.best
+        && evidence_dimensions(&ranked[best].breakdown.known) < 2
+    {
+        pick.ambiguous = true;
+    }
 
     Recognition {
         ranked,
@@ -165,6 +177,14 @@ pub fn recognize(
         margin: pick.margin,
         ambiguous: pick.ambiguous,
     }
+}
+
+/// 证据维度数（不含恒为已知的源信任）。
+fn evidence_dimensions(known: &[bool; 7]) -> usize {
+    [known[0], known[1], known[2], known[3], known[4], known[6]]
+        .iter()
+        .filter(|k| **k)
+        .count()
 }
 
 #[cfg(test)]
@@ -303,5 +323,39 @@ mod tests {
         assert_eq!(r.best, None);
         assert!(!r.ambiguous);
         assert_eq!(r.margin, 0.0);
+    }
+
+    /// 选项 B（issue #6 裁决 / #17）：证据维度 <2（典型：本地只有标题）时
+    /// 强制复核，打分尺度不变、best 仍保留，但不得自动采纳。
+    #[test]
+    fn single_evidence_dimension_is_forced_to_review() {
+        let only_title = TrackMeta {
+            title: Some("晴天".into()),
+            artist: None,
+            album: None,
+            duration_sec: 0,
+            track_no: None,
+            year: None,
+            source_trust: 0.9,
+            ..Default::default()
+        };
+        let cands = vec![cand("晴天", "周杰伦")];
+        let r = recognize(&only_title, &cands, &Weights::default(), MIN_SCORE, MIN_MARGIN);
+        assert_eq!(r.best, Some(0), "分数仍够，best 保留供展示/复核");
+        assert!(r.ambiguous, "证据维度 <2 必须强制复核");
+    }
+
+    /// 标题 + 艺术家两维证据是常见情况：不应被上面的兜底误伤。
+    #[test]
+    fn two_evidence_dimensions_can_auto_adopt() {
+        let title_artist = TrackMeta {
+            title: Some("晴天".into()),
+            artist: Some("周杰伦".into()),
+            ..Default::default()
+        };
+        let cands = vec![cand("晴天", "周杰伦")];
+        let r = recognize(&title_artist, &cands, &Weights::default(), MIN_SCORE, MIN_MARGIN);
+        assert_eq!(r.best, Some(0));
+        assert!(!r.ambiguous, "标题+艺术家两维证据可自动采纳");
     }
 }
