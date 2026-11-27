@@ -259,6 +259,59 @@ fn batch_final_status(failed_items: i64) -> &'static str {
     if failed_items > 0 { "failed" } else { "done" }
 }
 
+/// 单个提案写回后的落库状态：写失败必须落 `failed` 让 worker 退避重试，
+/// 不能与「建议值与库值一致」的 noop 混在一起。
+fn batch_item_status(written: bool, kept_for_review: bool, failed: bool) -> &'static str {
+    if failed {
+        "failed"
+    } else if written {
+        "accepted"
+    } else if kept_for_review {
+        "pending"
+    } else {
+        "noop"
+    }
+}
+
+/// 落库 payload：`error=true` 让 `proposal_status()` 判为 failed，
+/// `error_message` 保留可读原因（既有安全语义：锁/只读拒绝不产生部分写入）。
+fn batch_item_payload(written: bool, error: Option<&str>, at: i64) -> serde_json::Value {
+    match error {
+        Some(e) => serde_json::json!({
+            "ok": false, "proposals": [], "accepted": false,
+            "error": true, "error_message": e, "at": at,
+        }),
+        None => serde_json::json!({
+            "ok": true, "proposals": [], "accepted": written,
+            "error": false, "at": at,
+        }),
+    }
+}
+
+/// 写失败时把错误**合并进原 payload**，而不是用空 proposals 整体替换。
+/// 原提案（字段级建议 / score / reason）必须留下：`retry-failed` 只翻状态、
+/// 不重建 payload，复核队列按 `$.proposals` 过滤；清空后重试项不可见，
+/// 再次 apply 又因空 changes 落 noop（#72 / PR #70 F-70-1）。
+/// `proposal_status()` 先判 `error`，所以保留提案不影响失败判定。
+fn batch_item_payload_with_error(original: &str, error: &str, at: i64) -> serde_json::Value {
+    let mut payload: serde_json::Value = match serde_json::from_str(original) {
+        Ok(v) => v,
+        Err(_) => return batch_item_payload(false, Some(error), at),
+    };
+    let Some(obj) = payload.as_object_mut() else {
+        return batch_item_payload(false, Some(error), at);
+    };
+    obj.insert("ok".to_string(), serde_json::Value::Bool(false));
+    obj.insert("accepted".to_string(), serde_json::Value::Bool(false));
+    obj.insert("error".to_string(), serde_json::Value::Bool(true));
+    obj.insert(
+        "error_message".to_string(),
+        serde_json::Value::String(error.to_string()),
+    );
+    obj.insert("at".to_string(), serde_json::json!(at));
+    payload
+}
+
 /// 批量接受建议（ADR-0001：只写数据库，不碰音频文件）。
 /// 交给后台任务跑，避免几百首时同步请求超时。
 /// 进度写进 job（kind='scrape-apply'），可在任务中心暂停/取消。
@@ -459,6 +512,7 @@ pub(crate) async fn api_scrape_apply_all(State(st): State<AppState>) -> Response
             // 真正写下去的才算「已接受」；被分级/精度拦下的要**留在待确认**，
             // 一个字节没写却记 accepted，等于把这首的建议永久丢掉
             let mut kept_for_review = false;
+            let mut write_error: Option<String> = None;
             let res = {
                 let Ok(conn) = db.lock() else { break };
                 let req = mt_api::PatchRequest {
@@ -503,27 +557,35 @@ pub(crate) async fn api_scrape_apply_all(State(st): State<AppState>) -> Response
                 }
                 Err(e) => {
                     failed_items += 1;
+                    write_error = Some(e.to_string());
                     tracing::warn!(track_id, error = %e, "scrape-apply item failed");
                 }
             }
             // 标记为已处理而不是删除：删掉 key 会让后台 worker 认为这首没刮过，
             // 立刻重算一遍，形成"应用→重算→再应用"的循环。
             if let Ok(conn) = db.lock() {
-                let _ = serde_json::json!({
-                    "ok": true, "proposals": [], "accepted": write_ok,
-                    "at": std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_secs()).unwrap_or(0),
-                });
+                let at = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0);
+                // 失败时把可读错误写回 payload：proposal_status() 依它判 failed，
+                // worker 才能按既有 retry_count / next_retry_at 退避重试。
+                // 成功/noop 不覆盖 payload，保留原提案供复核界面查看。
+                if let Some(err) = write_error.as_deref() {
+                    let payload = batch_item_payload_with_error(&value, err, at);
+                    let _ = conn.execute(
+                        "UPDATE scrape_proposal SET payload = ?2, retry_count = retry_count + 1,
+                          next_retry_at = unixepoch() + min(60 * (1 << min(coalesce(retry_count, 0), 6)), 3600),
+                          updated_at = unixepoch()
+                         WHERE track_id = ?1",
+                        params![track_id, payload.to_string()],
+                    );
+                }
                 // ADR-0001：接受只写库 → 状态是 **accepted**（已接受，写库未写盘）；
                 // applied 保留原义「文件已写入」（由「写入文件」动作标记）。
-                let status = if write_ok {
-                    "accepted"
-                } else if kept_for_review {
-                    "pending"
-                } else {
-                    "noop"
-                };
+                // 写失败落 failed（沿用 worker 的 retry_count/next_retry_at 退避），
+                // 绝不能落 noop——那会让写盘/锁/版本链失败看起来像「无需修改」。
+                let status = batch_item_status(write_ok, kept_for_review, write_error.is_some());
                 let _ = conn.execute(
                     "UPDATE scrape_proposal SET status = ?2, updated_at = unixepoch()
                      WHERE track_id = ?1",
@@ -1693,6 +1755,56 @@ mod tests {
     fn apply_all_final_status_reflects_failed_items() {
         assert_eq!(batch_final_status(0), "done");
         assert_eq!(batch_final_status(2), "failed");
+    }
+
+    #[test]
+    fn batch_item_separates_write_failure_from_noop() {
+        assert_eq!(batch_item_status(true, false, false), "accepted");
+        assert_eq!(batch_item_status(false, true, false), "pending");
+        assert_eq!(batch_item_status(false, false, false), "noop");
+        // 写入失败绝不能与「无变化」混为 noop
+        assert_eq!(batch_item_status(false, false, true), "failed");
+
+        let ok = batch_item_payload(true, None, 123);
+        assert_eq!(ok["ok"], true);
+        assert_eq!(ok["accepted"], true);
+
+        let bad = batch_item_payload(false, Some("数据库磁盘已满"), 123);
+        assert_eq!(bad["ok"], false);
+        assert_eq!(bad["error"], true);
+        assert_eq!(bad["error_message"], "数据库磁盘已满");
+        assert_eq!(
+            proposal_status(&bad),
+            "failed",
+            "失败体必须能被 worker 识别"
+        );
+    }
+
+    #[test]
+    fn write_failure_keeps_original_proposals_for_retry_review() {
+        let original = serde_json::json!({
+            "ok": true,
+            "proposals": [{"field": "title", "from": "旧", "to": "新", "source": "qq"}],
+            "score": 0.87,
+            "reason": "文本召回",
+            "accepted": false,
+            "error": false,
+        })
+        .to_string();
+
+        let merged = batch_item_payload_with_error(&original, "数据库磁盘已满", 123);
+        // 复核闭环：retry-failed 翻回 pending 后，原提案必须仍在 payload 里可见
+        assert_eq!(merged["proposals"].as_array().map(Vec::len), Some(1));
+        assert_eq!(merged["proposals"][0]["field"], "title");
+        assert_eq!(merged["score"], 0.87);
+        assert_eq!(merged["reason"], "文本召回");
+        // 失败语义不能因为保留提案而被削弱
+        assert_eq!(merged["ok"], false);
+        assert_eq!(merged["accepted"], false);
+        assert_eq!(merged["error"], true);
+        assert_eq!(merged["error_message"], "数据库磁盘已满");
+        assert_eq!(merged["at"], 123);
+        assert_eq!(proposal_status(&merged), "failed");
     }
 
     #[test]
