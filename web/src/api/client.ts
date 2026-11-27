@@ -584,6 +584,8 @@ export interface ScoreBreakdown {
   trust: number;
   year: number;
   total: number;
+  /** 各维度是否两侧都有值；未知维度不参与总分，界面显示为半透明 */
+  known?: boolean[];
 }
 
 export interface MatchCand {

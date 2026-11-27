@@ -3,6 +3,9 @@
 
 use std::collections::HashSet;
 
+use crate::disambiguate::{artist_set_similarity, version_markers};
+use crate::search::normalized;
+
 /// 参与打分的曲目元数据（本地或远端）。
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TrackMeta {
@@ -42,7 +45,7 @@ impl Default for Weights {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ScoreBreakdown {
     pub title: f32,
     pub artist: f32,
@@ -52,75 +55,199 @@ pub struct ScoreBreakdown {
     pub trust: f32,
     pub year: f32,
     pub total: f32,
+    /// 每个维度是否两侧都有值。未知维度不参与归一化总分，也不该显示加权贡献。
+    #[serde(default = "all_known")]
+    pub known: [bool; 7],
+}
+
+fn all_known() -> [bool; 7] {
+    [true; 7]
+}
+
+impl Default for ScoreBreakdown {
+    fn default() -> Self {
+        Self {
+            title: 0.0,
+            artist: 0.0,
+            album: 0.0,
+            duration: 0.0,
+            track: 0.0,
+            trust: 0.0,
+            year: 0.0,
+            total: 0.0,
+            known: all_known(),
+        }
+    }
+}
+
+/// 两侧都有值的维度。**只有这些维度参与归一化总分**；源可信度恒有值。
+pub(crate) fn known_dimensions(local: &TrackMeta, cand: &TrackMeta) -> [bool; 7] {
+    let has_text = |v: &Option<String>| v.as_deref().is_some_and(|s| !s.trim().is_empty());
+    let artist_known = has_text(&local.artist)
+        && has_text(&cand.artist)
+        && !crate::disambiguate::is_variety_artist(local.artist.as_deref().unwrap_or(""))
+        && !crate::disambiguate::is_variety_artist(cand.artist.as_deref().unwrap_or(""));
+    [
+        has_text(&local.title) && has_text(&cand.title),
+        artist_known,
+        has_text(&local.album) && has_text(&cand.album),
+        local.duration_sec > 0 && cand.duration_sec > 0,
+        local.track_no.is_some() && cand.track_no.is_some(),
+        true,
+        local.year.is_some() && cand.year.is_some(),
+    ]
 }
 
 impl ScoreBreakdown {
     /// 每个分项乘以权重后的贡献，UI 直接展示。
+    ///
+    /// 未知维度的 0.5 是「中性占位」，不是证据：这里直接给 0，并把其余维度
+    /// 的权重归一化到已知维度上，使各项之和等于 `total`（`score_pair` 的口径）。
     pub fn weighted(&self, w: &Weights) -> Vec<(&'static str, f32)> {
-        vec![
-            ("title", self.title * w.title),
-            ("artist", self.artist * w.artist),
-            ("album", self.album * w.album),
-            ("duration", self.duration * w.duration),
-            ("track", self.track * w.track),
-            ("trust", self.trust * w.trust),
-            ("year", self.year * w.year),
-        ]
-    }
-}
-
-/// 归一化：全半角、大小写、标点、空白；保留中日韩与字母数字。
-pub fn normalize(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        let c = match c {
-            '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
-            '\u{3000}' => ' ',
-            _ => c,
-        };
-        if c.is_alphanumeric()
-            || ('\u{4E00}'..='\u{9FFF}').contains(&c)
-            || ('\u{3400}'..='\u{4DBF}').contains(&c)
-            || ('\u{3040}'..='\u{30FF}').contains(&c)
-            || ('\u{AC00}'..='\u{D7AF}').contains(&c)
-        {
-            out.extend(c.to_lowercase());
+        let dims: [(&'static str, f32, f32, bool); 7] = [
+            ("title", self.title, w.title, self.known[0]),
+            ("artist", self.artist, w.artist, self.known[1]),
+            ("album", self.album, w.album, self.known[2]),
+            ("duration", self.duration, w.duration, self.known[3]),
+            ("track", self.track, w.track, self.known[4]),
+            ("trust", self.trust, w.trust, self.known[5]),
+            ("year", self.year, w.year, self.known[6]),
+        ];
+        let den: f32 = dims.iter().filter(|d| d.3).map(|d| d.2).sum();
+        if den <= 0.0 {
+            return dims.iter().map(|d| (d.0, 0.0)).collect();
         }
+        dims.iter()
+            .map(|(name, value, weight, known)| {
+                (*name, if *known { *value * *weight / den } else { 0.0 })
+            })
+            .collect()
     }
-    out
 }
 
-/// 字符串相似度 0..=1：相等 1.0，包含 0.85，否则 bigram Jaccard。
-/// 跨简繁的相似度：先做简体归一化（OpenCC t2s）+ 去标点，再算 bigram。
+/// 归一化：简繁统一 + 全角折半角 + 小写 + 去标点空白。
 ///
-/// 直接用 `similarity` 会把「樂與怒」和「乐与怒」当成完全不同的字符串，
-/// 而中文曲库简繁混用是常态。
-pub fn text_similarity(a: &str, b: &str) -> f32 {
-    similarity(&crate::search::normalized(a), &crate::search::normalized(b))
+/// 与 `search::normalized` 是**同一份实现**——识别链路（打分、文本源比对、
+/// 候选去重）必须用同一套口径，否则同一首歌在两条链路上会得到不同分数。
+/// 之前这里另写了一份且**不做简繁转换**，于是「樂與怒」在文本源链路是 1.0、
+/// 在七维打分链路是 0.0，正确候选被直接淘汰。
+pub fn normalize(s: &str) -> String {
+    crate::search::normalized(s)
 }
 
+/// 字符串相似度 0..=1。
+///
+/// 归一化后比较，三段规则：
+/// 1. 完全相等 → 1.0；
+/// 2. 一方包含另一方 → 0.85（`abbey road` vs `abbey road (remastered)`
+///    仍是同一张专辑；`專輯` vs `另一專輯` 这类也会给到 0.85，是已知偏宽，
+///    留给「录音版本消歧」那一轮处理）；
+/// 3. 其余 → 取「编辑距离」与「词/字重叠」的较大者：
+///    短标题靠编辑距离兜底（`晴天` vs `雨天` = 0.50，不再是 0），
+///    长标题靠重叠度（词序无关的部分仍能匹配）。
 pub fn similarity(a: &str, b: &str) -> f32 {
-    let (a, b) = (normalize(a), normalize(b));
-    if a.is_empty() && b.is_empty() {
+    // 录音版本标记先比：同一首歌的 Live/Remaster/Deluxe 版不能与录音室版同分。
+    let (ba, ma) = version_markers(a);
+    let (bb, mb) = version_markers(b);
+    if !ma.is_empty() || !mb.is_empty() {
+        let base_sim = if normalized(&ba).is_empty() || normalized(&bb).is_empty() {
+            0.0
+        } else {
+            similarity_plain(&ba, &bb)
+        };
+        if ma == mb {
+            return base_sim;
+        }
+        let factor = if ma.is_empty() || mb.is_empty() {
+            0.5 // 录音版本一侧为空（spec §6：0.5）
+        } else if ma.intersection(&mb).next().is_some() {
+            0.3 // 部分重叠
+        } else {
+            0.1 // 录音版本完全不同（spec §6：0.1）
+        };
+        return (base_sim * factor).clamp(0.0, 1.0);
+    }
+    similarity_plain(a, b)
+}
+
+fn similarity_plain(a: &str, b: &str) -> f32 {
+    let (na, nb) = (normalize(a), normalize(b));
+    if na.is_empty() || nb.is_empty() {
+        return 0.0;
+    }
+    if na == nb {
         return 1.0;
     }
-    if a == b {
-        return 1.0;
+    if na.contains(&nb) || nb.contains(&na) {
+        return 0.85;
     }
+    edit_ratio(&na, &nb).max(overlap(a, b, &na, &nb))
+}
+
+/// 归一化编辑距离相似度：`1 - dist / max(len)`。
+///
+/// 字符级，对中日韩同样有意义（中文没有词边界，但「差一个字」就是差一个字）。
+fn edit_ratio(a: &str, b: &str) -> f32 {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let (n, m) = (a.len(), b.len());
+    if n == 0 || m == 0 {
+        return 0.0;
+    }
+    let mut prev: Vec<usize> = (0..=m).collect();
+    let mut cur = vec![0usize; m + 1];
+    for i in 1..=n {
+        cur[0] = i;
+        for j in 1..=m {
+            let cost = if a[i - 1] == b[j - 1] { 0 } else { 1 };
+            cur[j] = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + cost);
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    1.0 - prev[m] as f32 / n.max(m) as f32
+}
+
+/// 词/字重叠度：中文按字 bigram，拉丁按**归一化前的词**切分后取 Jaccard。
+///
+/// 不能用归一化后的串切词：`normalized` 会去掉空白，`hello world` 会变成
+/// `helloworld`，此时 `split_whitespace` 只剩一个 token，词序重叠永远为 0。
+fn overlap(a: &str, b: &str, na: &str, nb: &str) -> f32 {
+    if na.chars().any(is_cjk) || nb.chars().any(is_cjk) {
+        jaccard(&bigrams(na), &bigrams(nb))
+    } else {
+        jaccard(&words(a), &words(b))
+    }
+}
+
+fn is_cjk(c: char) -> bool {
+    matches!(
+        c,
+        '\u{4E00}'..='\u{9FFF}' | '\u{3400}'..='\u{4DBF}' | '\u{F900}'..='\u{FAFF}'
+    )
+}
+
+fn words(s: &str) -> HashSet<String> {
+    s.split_whitespace()
+        .map(normalize)
+        .filter(|w| !w.is_empty())
+        .collect()
+}
+
+fn jaccard(a: &HashSet<String>, b: &HashSet<String>) -> f32 {
     if a.is_empty() || b.is_empty() {
         return 0.0;
     }
-    if a.contains(&b) || b.contains(&a) {
-        return 0.85;
-    }
-    let ga = bigrams(&a);
-    let gb = bigrams(&b);
-    if ga.is_empty() || gb.is_empty() {
-        return 0.0;
-    }
-    let inter = ga.intersection(&gb).count() as f32;
-    let union = (ga.len() + gb.len()) as f32 - inter;
+    let inter = a.intersection(b).count() as f32;
+    let union = (a.len() + b.len()) as f32 - inter;
     if union <= 0.0 { 0.0 } else { inter / union }
+}
+
+/// 跨简繁的相似度：与 `similarity` 同义（归一化已含简繁统一）。
+///
+/// 保留这个别名是因为它表达了调用方的意图（比对的是「文字」而不是「已归一化的键」），
+/// 而封面/Discogs 的比对本来就该走同一套口径。
+pub fn text_similarity(a: &str, b: &str) -> f32 {
+    similarity(a, b)
 }
 
 fn bigrams(s: &str) -> HashSet<String> {
@@ -156,9 +283,26 @@ fn year_sim(a: Option<i32>, b: Option<i32>) -> f32 {
     }
 }
 
+/// 缺值处理：任一侧没有值（None / 空串 / 纯空白）→ 中性 0.5。
+///
+/// 空串是「没有值」而不是「一个空的值」：把它当 0 分会无端惩罚，
+/// 当成已知值又会把它算进归一化分母，虚增总分的可信度。
 fn opt_sim(a: &Option<String>, b: &Option<String>) -> f32 {
-    match (a, b) {
+    fn text(v: &Option<String>) -> Option<&str> {
+        v.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    }
+    match (text(a), text(b)) {
         (Some(x), Some(y)) => similarity(x, y),
+        _ => 0.5,
+    }
+}
+
+/// 艺术家维度用集合比较：feat./合作歌手不丢，VA 不按单人比。
+fn opt_artist_sim(a: &Option<String>, b: &Option<String>) -> f32 {
+    match (a.as_deref(), b.as_deref()) {
+        (Some(x), Some(y)) if !x.trim().is_empty() && !y.trim().is_empty() => {
+            artist_set_similarity(x, y)
+        }
         _ => 0.5,
     }
 }
@@ -167,13 +311,14 @@ fn opt_sim(a: &Option<String>, b: &Option<String>) -> f32 {
 pub fn score(local: &TrackMeta, cand: &TrackMeta, w: &Weights) -> ScoreBreakdown {
     let mut b = ScoreBreakdown {
         title: opt_sim(&local.title, &cand.title),
-        artist: opt_sim(&local.artist, &cand.artist),
+        artist: opt_artist_sim(&local.artist, &cand.artist),
         album: opt_sim(&local.album, &cand.album),
         duration: duration_sim(local.duration_sec, cand.duration_sec),
         track: track_sim(local.track_no, cand.track_no),
         trust: cand.source_trust.clamp(0.0, 1.0),
         year: year_sim(local.year, cand.year),
         total: 0.0,
+        known: known_dimensions(local, cand),
     };
     b.total = b.title * w.title
         + b.artist * w.artist
@@ -230,8 +375,115 @@ mod tests {
         assert_eq!(normalize("ＨＥＬＬＯ　World"), "helloworld");
         // 归一化后相同 → 1.0
         assert_eq!(similarity("晴天 (Live)", "晴天 LIVE"), 1.0);
-        // 包含关系（未归一化时不等） → 0.85
-        assert_eq!(similarity("晴天", "晴天 Live"), 0.85);
+        // 错误录音版本要扣分：同为《晴天》，Live 版不能与录音室版同分。
+        let wrong_version = similarity("晴天", "晴天 Live");
+        assert!(
+            wrong_version < 0.85,
+            "错误录音版本应被扣分：{wrong_version}"
+        );
+        assert!(
+            wrong_version >= 0.5,
+            "仍是同一首歌，按 spec 给 0.5：{wrong_version}"
+        );
+    }
+
+    #[test]
+    fn version_and_artist_tables_prefer_correct_candidate() {
+        let local = TrackMeta {
+            title: Some("晴天".into()),
+            artist: Some("周杰伦".into()),
+            ..Default::default()
+        };
+        let w = Weights::default();
+        let cases = [
+            ("晴天", "晴天 (Live)"),
+            ("晴天", "晴天 (Remastered)"),
+            ("晴天", "晴天 (Deluxe)"),
+            ("晴天", "晴天 feat. 周杰伦"),
+        ];
+        for (right, wrong) in cases {
+            let good = score(
+                &local,
+                &TrackMeta {
+                    title: Some(right.into()),
+                    artist: Some("周杰伦".into()),
+                    source_trust: 1.0,
+                    ..Default::default()
+                },
+                &w,
+            );
+            let bad = score(
+                &local,
+                &TrackMeta {
+                    title: Some(wrong.into()),
+                    artist: Some("周杰伦".into()),
+                    source_trust: 1.0,
+                    ..Default::default()
+                },
+                &w,
+            );
+            assert!(good.total > bad.total, "{right} 应胜 {wrong}");
+        }
+
+        let va_local = TrackMeta {
+            title: Some("晴天".into()),
+            artist: Some("Various Artists".into()),
+            ..Default::default()
+        };
+        let va = score(
+            &va_local,
+            &TrackMeta {
+                title: Some("晴天".into()),
+                artist: Some("群星".into()),
+                source_trust: 1.0,
+                ..Default::default()
+            },
+            &w,
+        );
+        assert!(!va.known[1], "VA 的艺术家维度应视为 unknown");
+    }
+
+    #[test]
+    fn version_disambiguation_prefers_correct_version() {
+        let local = TrackMeta {
+            title: Some("晴天".into()),
+            artist: Some("周杰伦".into()),
+            ..Default::default()
+        };
+        let good = TrackMeta {
+            title: Some("晴天".into()),
+            artist: Some("周杰伦".into()),
+            source_trust: 1.0,
+            ..Default::default()
+        };
+        let bad = TrackMeta {
+            title: Some("晴天 (Live)".into()),
+            artist: Some("周杰伦".into()),
+            source_trust: 1.0,
+            ..Default::default()
+        };
+        let w = Weights::default();
+        let gb = score(&local, &good, &w);
+        let bb = score(&local, &bad, &w);
+        assert!(
+            gb.title > bb.title,
+            "正解标题分应更高：{} vs {}",
+            gb.title,
+            bb.title
+        );
+        assert!(gb.total > bb.total);
+    }
+
+    #[test]
+    fn short_cjk_title_uses_edit_distance() {
+        assert_eq!(similarity("晴天", "雨天"), 0.5);
+        assert!(similarity("晴天", "晴天") > similarity("晴天", "雨天"));
+    }
+
+    #[test]
+    fn latin_word_order_does_not_dominate_similarity() {
+        // 归一化会去空白，但词重叠必须在归一化前切词，否则这一项恒为 0。
+        assert!(similarity("hello beautiful world", "world beautiful hello") > 0.9);
     }
 
     #[test]
@@ -258,5 +510,32 @@ mod tests {
         let b = score(&local(), &cand, &w);
         let sum: f32 = b.weighted(&w).iter().map(|(_, v)| *v).sum();
         assert!((sum - b.total).abs() < 1e-4);
+    }
+
+    #[test]
+    fn sparse_breakdown_sums_to_normalized_total() {
+        let local = TrackMeta {
+            title: Some("晴天".into()),
+            artist: None,
+            album: None,
+            duration_sec: 0,
+            track_no: None,
+            year: None,
+            source_trust: 1.0,
+        };
+        let cand = TrackMeta {
+            title: Some("晴天".into()),
+            artist: Some("周杰伦".into()),
+            album: Some("叶惠美".into()),
+            duration_sec: 269,
+            track_no: Some(3),
+            year: Some(2003),
+            source_trust: 0.9,
+        };
+        let w = Weights::default();
+        let (total, b) = crate::recognize::score_pair(&local, &cand, &w);
+        let sum: f32 = b.weighted(&w).iter().map(|(_, v)| *v).sum();
+        assert!((sum - total).abs() < 1e-4, "sum={sum} total={total}");
+        assert_eq!(b.known, [true, false, false, false, false, true, false]);
     }
 }

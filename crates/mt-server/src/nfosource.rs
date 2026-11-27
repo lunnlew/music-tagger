@@ -1,0 +1,266 @@
+//! 本地 sidecar 候选：album.nfo / .mt.json。
+//!
+//! 这是最高可信的数据源之一（用户自己维护），但以前只有解析器、没有调用方。
+//! 这里把它接进统一召回链：AcoustID 没命中时也会看曲目同目录的 sidecar。
+
+use mt_core::TrackMeta;
+use rusqlite::{Connection, params};
+
+use crate::musicbrainz::Proposal;
+use crate::qqsource::{
+    album_needs_source, looks_live_or_compilation, loses_artist_info, same_artist,
+};
+use crate::textsource::{Fallback, UnifiedHit};
+
+struct Current<'a> {
+    title: Option<&'a str>,
+    artist: Option<&'a str>,
+    album: Option<&'a str>,
+    year: Option<i32>,
+    rel_path: &'a str,
+}
+
+fn current_tags<'a>(
+    row: &'a (
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<i32>,
+        String,
+    ),
+) -> Current<'a> {
+    Current {
+        title: row.0.as_deref(),
+        artist: row.1.as_deref(),
+        album: row.2.as_deref(),
+        year: row.3,
+        rel_path: row.4.as_str(),
+    }
+}
+
+fn push_proposal(out: &mut Vec<Proposal>, field: &str, from: Option<&str>, to: &str, source: &str) {
+    let to = to.trim();
+    if to.is_empty() || from.map(str::trim) == Some(to) {
+        return;
+    }
+    out.push(Proposal {
+        field: field.to_string(),
+        from: from.map(str::to_string),
+        to: to.to_string(),
+        source: source.to_string(),
+        script_only: crate::qqsource::is_script_only(from, to),
+    });
+}
+
+/// 读取曲目同目录的 sidecar，命中则返回统一候选。
+pub fn maybe(conn: &Connection, track_id: i64) -> Fallback {
+    let Some(file) = crate::acoustid::track_file(conn, track_id) else {
+        return Fallback::NoHit;
+    };
+    let Some(dir) = file.parent() else {
+        return Fallback::NoHit;
+    };
+    let row: (
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<i32>,
+        String,
+    ) = conn
+        .query_row(
+            "SELECT g.title, g.artist, g.album, g.year, t.rel_path
+             FROM track t LEFT JOIN tag g ON g.track_id = t.id WHERE t.id = ?1",
+            params![track_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .unwrap_or((None, None, None, None, String::new()));
+    let cur = current_tags(&row);
+    let skip_album = looks_live_or_compilation(cur.rel_path, cur.title.unwrap_or(""));
+
+    // .mt.json 是本项目自己的无损格式，优先于 album.nfo。
+    let json_path = dir.join(".mt.json");
+    if json_path.is_file() {
+        match mt_sources::nfo::read_mt_json(&json_path) {
+            Ok(tags) => {
+                let mut props = Vec::new();
+                push_proposal(
+                    &mut props,
+                    "title",
+                    cur.title,
+                    tags.title.as_deref().unwrap_or(""),
+                    "mt.json",
+                );
+                if let Some(a) = tags.artist.as_deref()
+                    && cur
+                        .artist
+                        .is_some_and(|known| !same_artist(known, a) || loses_artist_info(known, a))
+                {
+                    // 与已知歌手矛盾：不覆盖，避免把对唱写成其中一位
+                } else if let Some(a) = tags.artist.as_deref() {
+                    push_proposal(&mut props, "artist", cur.artist, a, "mt.json");
+                }
+                let album_ok = !skip_album && album_needs_source(cur.album);
+                if album_ok {
+                    push_proposal(
+                        &mut props,
+                        "album",
+                        cur.album,
+                        tags.album.as_deref().unwrap_or(""),
+                        "mt.json",
+                    );
+                }
+                if let Some(y) = tags.year {
+                    push_proposal(
+                        &mut props,
+                        "year",
+                        cur.year.map(|v| v.to_string()).as_deref(),
+                        &y.to_string(),
+                        "mt.json",
+                    );
+                }
+                // 即使没有字段差异也要参与排序：本地 sidecar 与现有标签一致时，
+                // 它是最强的「不要信在线源」信号，不能因为没有提案就缺席。
+                return Fallback::Hit(UnifiedHit {
+                    source: "mt.json".into(),
+                    score: 1.0,
+                    proposals: props,
+                    reason: "本地 .mt.json（用户维护，最高可信）".into(),
+                    meta: TrackMeta {
+                        title: tags.title,
+                        artist: tags.artist,
+                        album: if album_ok { tags.album } else { None },
+                        duration_sec: 0,
+                        track_no: tags.track_no,
+                        year: tags.year,
+                        source_trust: 1.0,
+                    },
+                    fingerprint_miss: false,
+                });
+            }
+            Err(e) => tracing::debug!(track_id, error = %e, "读取 .mt.json 失败，跳过"),
+        }
+    }
+
+    let nfo_path = dir.join("album.nfo");
+    if nfo_path.is_file() {
+        match mt_sources::nfo::read_nfo(&nfo_path) {
+            Ok(nfo) => {
+                let mut props = Vec::new();
+                if let Some(a) = nfo.artist.as_deref()
+                    && cur
+                        .artist
+                        .is_some_and(|known| !same_artist(known, a) || loses_artist_info(known, a))
+                {
+                    // 与已知歌手矛盾：不覆盖
+                } else if let Some(a) = nfo.artist.as_deref() {
+                    push_proposal(&mut props, "artist", cur.artist, a, "nfo");
+                }
+                let album_ok = !skip_album && album_needs_source(cur.album);
+                if album_ok {
+                    push_proposal(
+                        &mut props,
+                        "album",
+                        cur.album,
+                        nfo.title.as_deref().unwrap_or(""),
+                        "nfo",
+                    );
+                }
+                if let Some(y) = nfo.year {
+                    push_proposal(
+                        &mut props,
+                        "year",
+                        cur.year.map(|v| v.to_string()).as_deref(),
+                        &y.to_string(),
+                        "nfo",
+                    );
+                }
+                return Fallback::Hit(UnifiedHit {
+                    source: "nfo".into(),
+                    score: 1.0,
+                    proposals: props,
+                    reason: "本地 album.nfo（用户维护，与 .mt.json 同可信）".into(),
+                    // album.nfo 没有曲目标题：留空，让该维度按未知处理。
+                    meta: TrackMeta {
+                        title: None,
+                        artist: nfo.artist,
+                        album: if album_ok { nfo.title } else { None },
+                        duration_sec: 0,
+                        track_no: None,
+                        year: nfo.year,
+                        source_trust: 1.0,
+                    },
+                    fingerprint_miss: false,
+                });
+            }
+            Err(e) => tracing::debug!(track_id, error = %e, "读取 album.nfo 失败，跳过"),
+        }
+    }
+
+    Fallback::NoHit
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::params;
+
+    #[test]
+    fn is_script_only_is_shared_with_text_sources() {
+        assert!(crate::qqsource::is_script_only(Some("叶惠美"), "葉惠美"));
+        assert!(!crate::qqsource::is_script_only(Some("晴天"), "雨天"));
+    }
+
+    #[test]
+    fn mt_json_sidecar_is_recalled() {
+        let dir = std::env::temp_dir().join(format!("mt-sidecar-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(".mt.json"),
+            serde_json::json!({
+                "title": "晴天",
+                "artist": "周杰伦",
+                "album": "叶惠美",
+                "year": 2003,
+                "track_no": 3,
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE library(id INTEGER PRIMARY KEY, base_dir TEXT NOT NULL);
+             CREATE TABLE track(id INTEGER PRIMARY KEY, library_id INTEGER NOT NULL, rel_path TEXT NOT NULL);
+             CREATE TABLE tag(track_id INTEGER PRIMARY KEY, title TEXT, artist TEXT, album TEXT, year INTEGER);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO library(id, base_dir) VALUES(1, ?1)",
+            params![dir.to_string_lossy()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO track(id, library_id, rel_path) VALUES(1, 1, '晴天.flac')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tag(track_id, title, artist, album, year) VALUES(1, '晴天', '周杰伦', '叶惠美', NULL)",
+            [],
+        )
+        .unwrap();
+
+        let Fallback::Hit(hit) = maybe(&conn, 1) else {
+            panic!("本地 sidecar 应被召回");
+        };
+        assert_eq!(hit.source, "mt.json");
+        assert!(hit.meta.source_trust >= 1.0);
+        assert!(
+            hit.proposals
+                .iter()
+                .any(|p| p.field == "year" && p.to == "2003")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

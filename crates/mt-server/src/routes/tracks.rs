@@ -649,11 +649,10 @@ pub(crate) async fn api_albums(
 ) -> Response {
     let limit = q.limit.clamp(1, 500);
     let offset = q.offset.max(0);
-    let like = q
-        .q
-        .as_ref()
-        .filter(|v| !v.trim().is_empty())
-        .map(|v| format!("%{}%", v.trim()));
+    let like =
+        q.q.as_ref()
+            .filter(|v| !v.trim().is_empty())
+            .map(|v| format!("%{}%", v.trim()));
     let Some(conn) = st.read_conn() else {
         return api_err(StatusCode::SERVICE_UNAVAILABLE, 1, "数据库暂时不可用");
     };
@@ -712,11 +711,10 @@ pub(crate) async fn api_folders(
 ) -> Response {
     let limit = q.limit.clamp(1, 500);
     let offset = q.offset.max(0);
-    let like = q
-        .q
-        .as_ref()
-        .filter(|v| !v.trim().is_empty())
-        .map(|v| format!("%{}%", v.trim()));
+    let like =
+        q.q.as_ref()
+            .filter(|v| !v.trim().is_empty())
+            .map(|v| format!("%{}%", v.trim()));
     let Some(conn) = st.read_conn() else {
         return api_err(StatusCode::SERVICE_UNAVAILABLE, 1, "数据库暂时不可用");
     };

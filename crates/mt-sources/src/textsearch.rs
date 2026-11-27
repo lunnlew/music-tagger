@@ -39,7 +39,9 @@ pub fn pick_best_with_margin<H: TextHit>(
     if q_title.is_empty() {
         return None;
     }
-    let q_artist = artist.map(normalize).filter(|s| !s.is_empty());
+    // 不能先把艺术家 normalize 成一整串：合作歌手的集合边界会丢，
+    // `周杰伦 & 费玉清` 会变成 `周杰伦费玉清`，与乱序的候选集合无法匹配。
+    let q_artist = artist.map(str::trim).filter(|s| !s.is_empty());
     let mut best: Option<(usize, f32)> = None;
     let mut second: f32 = 0.0;
     for (i, h) in hits.iter().enumerate() {
@@ -79,56 +81,28 @@ pub fn pick_best_with_margin<H: TextHit>(
 /// QQ 把合唱写成「甲;乙;丙」这种一整串，直接整串比相似度会误杀。
 /// 先按分隔符拆成单个艺术家，再取最相似的那个。
 fn best_artist_similarity(query: &str, artists: &[String]) -> f32 {
-    let mut best = 0.0f32;
-    for raw in artists {
-        for token in raw.split([';', '；', '/', '、', ',', '，', '&']) {
-            let t = normalize(token);
-            if t.is_empty() {
-                continue;
-            }
-            let sim = similarity(query, &t);
-            // 一方包含另一方（如「周杰伦」vs「周杰伦乐队」）也算强匹配
-            let sim = if t.contains(query) || query.contains(&t) {
-                sim.max(0.9)
-            } else {
-                sim
-            };
-            best = best.max(sim);
-        }
-    }
-    best
+    let cand = artists.join(" & ");
+    mt_core::artist_set_similarity(query, &cand)
 }
 
-/// 归一化：小写、只保留字母数字与汉字。
+/// 归一化：简繁统一（OpenCC t2s）+ 全角折半角 + 小写 + 只保留字母数字与汉字。
+///
+/// 必须做 t2s：中文源（网易云/QQ/Deezer）常返回**繁体**（`光輝歲月`/`葉惠美`），
+/// 本地标签可能是简体。只做去标点小写的话，编辑距离会把「光輝歲月」和「光辉岁月」
+/// 当成完全不同的串，直接把正确的候选误杀。
+///
+/// 与 `mt-core` 的 `score::similarity` 共用同一份归一化与相似度，
+/// 避免「手动匹配」与「自动刮削」两条链路口径漂移。
 fn normalize(s: &str) -> String {
-    s.chars()
-        .filter(|c| c.is_alphanumeric())
-        .flat_map(|c| c.to_lowercase())
-        .collect()
+    mt_core::normalized(s)
 }
 
-/// 相似度 = 1 - 编辑距离/较长长度。
+/// 相似度：与 `mt-core` 的 `score::similarity` **同一份实现**。
+///
+/// 之前这里自己写了一份纯编辑距离，和七维打分用的相似度是两套：
+/// 同一首歌在文本源链路与手动匹配链路会得到不同分数，阈值也没法共用。
 fn similarity(a: &str, b: &str) -> f32 {
-    if a.is_empty() && b.is_empty() {
-        return 1.0;
-    }
-    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
-    let (n, m) = (a.len(), b.len());
-    if n == 0 || m == 0 {
-        return 0.0;
-    }
-    let mut prev: Vec<usize> = (0..=m).collect();
-    let mut cur = vec![0usize; m + 1];
-    for i in 1..=n {
-        cur[0] = i;
-        for j in 1..=m {
-            let cost = if a[i - 1] == b[j - 1] { 0 } else { 1 };
-            cur[j] = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + cost);
-        }
-        std::mem::swap(&mut prev, &mut cur);
-    }
-    let dist = prev[m] as f32;
-    1.0 - dist / n.max(m) as f32
+    mt_core::score::similarity(a, b)
 }
 
 #[cfg(test)]
@@ -150,6 +124,27 @@ mod tests {
 
     fn h(t: &'static str, a: &[&str], d: u32) -> H {
         H(t, a.iter().map(|s| s.to_string()).collect(), Some(d))
+    }
+
+    #[test]
+    fn reversed_order_duet_is_not_killed() {
+        let hits = vec![h("稻香", &["费玉清", "周杰伦"], 223)];
+        let picked = pick_best_with_margin("稻香", Some("周杰伦 & 费玉清"), Some(223), &hits);
+        assert!(picked.is_some(), "乱序合作歌手仍应命中：{picked:?}");
+    }
+
+    #[test]
+    fn artist_set_is_shared_with_scoring() {
+        assert_eq!(
+            best_artist_similarity("周杰伦", &["周杰伦 & 费玉清".into()]),
+            0.9,
+            "合作歌手不该把对唱误杀"
+        );
+        assert_eq!(
+            best_artist_similarity("周杰伦", &["Various Artists".into()]),
+            0.5,
+            "VA 不按单人艺术家比较"
+        );
     }
 
     #[test]
@@ -222,5 +217,31 @@ mod tests {
     fn no_artist_query_still_matches() {
         let hits = vec![h("晴天", &[], 269)];
         assert!(pick_best("晴天", None, Some(269), &hits).is_some());
+    }
+
+    #[test]
+    fn traditional_source_hits_simplified_query() {
+        // 中文源返回繁体时不能被误杀：本地存简体「光辉岁月」，源返回繁体「光輝歲月」
+        let hits = vec![h("光輝歲月", &["Beyond"], 302)];
+        let (idx, score) =
+            pick_best("光辉岁月", Some("Beyond"), Some(302), &hits).expect("繁体候选应命中");
+        assert_eq!(idx, 0);
+        assert!(score > 0.9, "简繁应视为同一曲，score={score}");
+    }
+
+    #[test]
+    fn traditional_artist_hits_simplified_query() {
+        // 艺术家也走简繁统一：本地「周杰伦」，源返回「周杰倫」
+        let hits = vec![h("晴天", &["周杰倫"], 269)];
+        let (idx, _) = pick_best("晴天", Some("周杰伦"), Some(269), &hits).expect("繁体歌手应命中");
+        assert_eq!(idx, 0);
+    }
+
+    #[test]
+    fn traditional_album_field_in_hit_title() {
+        // 混合场景：标题简体、歌手繁体
+        let hits = vec![h("葉惠美", &["周杰倫"], 200)];
+        let result = pick_best("叶惠美", Some("周杰伦"), Some(200), &hits);
+        assert!(result.is_some(), "标题和歌手都是繁体时仍应命中");
     }
 }

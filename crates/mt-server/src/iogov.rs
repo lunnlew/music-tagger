@@ -75,7 +75,11 @@ impl IoGovernor {
                 }
             }
             _ => {
-                self.samples.push_back(Sample { at: now, bytes, ops: 1 });
+                self.samples.push_back(Sample {
+                    at: now,
+                    bytes,
+                    ops: 1,
+                });
                 while self.samples.len() > 8 {
                     self.samples.pop_front();
                 }
@@ -107,7 +111,7 @@ impl IoGovernor {
             return;
         }
         let first = self.samples[0];
-        let last = *self.samples.back().unwrap();
+        let last = self.samples[self.samples.len() - 1];
         let dt = last.at.duration_since(first.at).as_secs_f64();
         let bytes: u64 = self.samples.iter().map(|s| s.bytes).sum();
         let ops: u64 = self.samples.iter().map(|s| s.ops).sum();
@@ -134,9 +138,8 @@ impl IoGovernor {
             }
             Some(prev) if bps < prev * 0.85 => {
                 // 涨不动了 → 减并发（乘性减），此时瓶颈不在并发
-                self.limit = ((self.limit as f64 * 0.7).round() as usize)
-                    .max(MIN_LIMIT)
-                    .min(MAX_LIMIT);
+                self.limit =
+                    ((self.limit as f64 * 0.7).round() as usize).clamp(MIN_LIMIT, MAX_LIMIT);
                 self.last_bps = Some(bps);
                 self.since_growth = 0;
             }
@@ -205,7 +208,11 @@ mod tests {
             std::thread::sleep(Duration::from_millis(40));
             g.limit();
         }
-        assert!(g.limit() < high, "带宽饱和后并发应下调：{high} → {}", g.limit());
+        assert!(
+            g.limit() < high,
+            "带宽饱和后并发应下调：{high} → {}",
+            g.limit()
+        );
     }
 
     /// 两个 worker 各管各的：不会因为共用一个 limit 而把总并发翻倍。

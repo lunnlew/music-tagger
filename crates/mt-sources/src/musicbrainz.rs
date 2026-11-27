@@ -13,7 +13,7 @@ use crate::{Candidate, SourceError};
 pub const MB_USER_AGENT: &str = "MusicShelf/0.2 ( https://github.com/lunnlew/music-tagger )";
 
 /// release 搜索查询。
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReleaseQuery {
     pub title: String,
     pub artist: Option<String>,
@@ -73,14 +73,9 @@ pub struct MusicBrainz {
 ///
 /// MB 的 1 req/s 是**按 IP** 算的，所以整个进程（所有分片、所有线程）必须共用
 /// 一个限流器才有效。
-fn shared() -> (
-    std::sync::Arc<RateLimiter>,
-    std::sync::Arc<TtlCache>,
-) {
-    static SHARED: std::sync::OnceLock<(
-        std::sync::Arc<RateLimiter>,
-        std::sync::Arc<TtlCache>,
-    )> = std::sync::OnceLock::new();
+fn shared() -> (std::sync::Arc<RateLimiter>, std::sync::Arc<TtlCache>) {
+    static SHARED: std::sync::OnceLock<(std::sync::Arc<RateLimiter>, std::sync::Arc<TtlCache>)> =
+        std::sync::OnceLock::new();
     SHARED
         .get_or_init(|| {
             (

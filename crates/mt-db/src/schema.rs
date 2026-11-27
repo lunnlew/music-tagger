@@ -7,7 +7,7 @@
 
 use rusqlite::Connection;
 
-pub const LATEST: i32 = 24;
+pub const LATEST: i32 = 25;
 
 fn migrations() -> Vec<&'static str> {
     vec![
@@ -35,8 +35,15 @@ fn migrations() -> Vec<&'static str> {
         M22_DECISION_JSON,
         M23_ACCEPT_DB_ONLY,
         M24_LOCK_UNIQUE_EFFECT,
+        M25_FP_MISS_RETRY,
     ]
 }
+
+/// fingerprint_miss 的 noop 只允许重排一次，与 retry_count（失败退避）分开记。
+const M25_FP_MISS_RETRY: &str = r#"
+CREATE TABLE IF NOT EXISTS scrape_proposal (track_id INTEGER PRIMARY KEY);
+ALTER TABLE scrape_proposal ADD COLUMN fp_miss_retried INTEGER NOT NULL DEFAULT 0;
+"#;
 
 /// ADR-0001（SPEC-migrate-accept-semantics）：「接受建议只写库」语义的一次性转换。
 ///
@@ -621,6 +628,22 @@ mod tests {
                 .unwrap()
                 == "ok"
         );
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn fresh_migrate_has_fp_miss_retry_column() {
+        let (path, mut conn) = temp_db("fp-miss-retry");
+        migrate(&mut conn).unwrap();
+        let mut stmt = conn.prepare("PRAGMA table_info(scrape_proposal)").unwrap();
+        let cols: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(1))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert!(cols.iter().any(|c| c == "fp_miss_retried"));
+        drop(stmt);
         drop(conn);
         let _ = std::fs::remove_file(path);
     }

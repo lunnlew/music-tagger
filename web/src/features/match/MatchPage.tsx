@@ -275,12 +275,13 @@ export function MatchPage() {
                 {t("为什么是它", lang)}
               </div>
               <div style={{ padding: "0 12px" }}>
-                {WEIGHTS.map(({ key, w, label }) => {
+                {WEIGHTS.map(({ key, w, label }, i) => {
                   const v = sel.breakdown?.[key] ?? 0;
+                  const unknown = sel.breakdown?.known?.[i] === false;
                   return (
-                    <div className="kv" key={key} title={`${label}：相似度 ${v.toFixed(2)} × 权重 ${w}`}>
+                    <div className="kv" key={key} title={`${label}：${unknown ? "没有可比信息" : `贡献 ${(v * w).toFixed(2)}`}`}>
                       <span>{t(label, lang)}</span>
-                      <b style={{ opacity: v === 0.5 ? 0.45 : 1 }}>
+                      <b style={{ opacity: unknown ? 0.45 : 1 }}>
                         {(v * w).toFixed(2)}
                         <span style={{ opacity: 0.5, fontSize: "var(--t-xs)" }}> / {w}</span>
                       </b>

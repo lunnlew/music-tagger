@@ -36,8 +36,7 @@ impl TtlCache {
 /// 同一个源被多个线程/分片用时，共享缓存才有效：否则同一张专辑的几十首歌
 /// 各自查一次源，纯浪费配额（MB 尤其致命）。
 pub fn shared(name: &'static str, ttl: Duration) -> std::sync::Arc<TtlCache> {
-    static REG: OnceLock<Mutex<HashMap<&'static str, std::sync::Arc<TtlCache>>>> =
-        OnceLock::new();
+    static REG: OnceLock<Mutex<HashMap<&'static str, std::sync::Arc<TtlCache>>>> = OnceLock::new();
     let reg = REG.get_or_init(|| Mutex::new(HashMap::new()));
     let mut m = reg.lock().unwrap_or_else(|e| e.into_inner());
     m.entry(name)

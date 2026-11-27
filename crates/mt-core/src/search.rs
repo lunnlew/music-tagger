@@ -26,16 +26,40 @@ pub struct SearchKeys {
     pub album_py: Option<String>,
 }
 
-/// 简体归一化：简繁转换 + 小写 + 去标点空白，只保留字母/数字/CJK。
+/// 归一化：全角→半角、繁→简、小写、去标点空白，只保留字母/数字/CJK。
+///
+/// 这是**唯一**的归一化实现：打分（`score`）、文本源比对、搜索键都用它。
+/// 之前有四份（`score::normalize` 不做简繁、`search::normalized` 不做全角、
+/// `textsearch::normalize`、`matcher::norm`），同一首歌在不同链路上会得到
+/// 不同结论——「樂與怒」在文本源链路是 1.0，在七维打分链路是 0.0。
 pub fn normalized(s: &str) -> String {
-    let simp = t2s().convert(s);
+    let simp = to_simplified(s);
     let mut out = String::with_capacity(simp.len());
     for c in simp.chars() {
+        let c = fold_fullwidth(c);
         if c.is_alphanumeric() || is_cjk(c) {
             out.extend(c.to_lowercase());
         }
     }
     out
+}
+
+/// 繁 → 简。纯拉丁文本直接跳过 OpenCC：打分路径上这类输入很常见，
+/// 而 OpenCC 的词典查找比字符归一化贵得多。
+fn to_simplified(s: &str) -> String {
+    if !s.chars().any(is_cjk) {
+        return s.to_string();
+    }
+    t2s().convert(s)
+}
+
+/// 全角 → 半角（ASCII 区 + 全角空格）。
+fn fold_fullwidth(c: char) -> char {
+    match c {
+        '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
+        '\u{3000}' => ' ',
+        _ => c,
+    }
 }
 
 /// 拼音键：`首字母 + 全拼`（非中文原样保留），小写。

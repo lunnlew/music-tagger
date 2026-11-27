@@ -465,8 +465,8 @@ fn is_short_cjk(s: &str) -> bool {
 /// - 含格式/容量关键词（wma/mp3/flac/ape/无损/320kbps…）一律拒绝。
 pub fn artist_hint_from_root(root_basename: &str) -> Option<String> {
     const FORMAT_WORDS: &[&str] = &[
-        "wma", "mp3", "flac", "ape", "m4a", "aac", "wav", "320", "128", "kbps", "无损",
-        "格式", "合集", "精选", "专辑", "cd", "disc",
+        "wma", "mp3", "flac", "ape", "m4a", "aac", "wav", "320", "128", "kbps", "无损", "格式",
+        "合集", "精选", "专辑", "cd", "disc",
     ];
     let mut s = root_basename.trim().to_string();
     // 括号内容（`(转存即听)` / `【无损FLAC格式】`）先去掉
@@ -879,10 +879,24 @@ mod tests {
             Some("周杰伦")
         );
         assert_eq!(artist_hint_from_root("TFBOYS").as_deref(), Some("TFBOYS"));
-        assert_eq!(artist_hint_from_root("凤凰传奇").as_deref(), Some("凤凰传奇"));
-        assert_eq!(artist_hint_from_root("Z - 周杰伦（Jay Chou）"), None, "首词是单字母 Z，推错不如不推");
-        assert_eq!(artist_hint_from_root("【无损FLAC格式】美国Billboard专辑榜2024年年度TOP100专辑"), None);
-        assert_eq!(artist_hint_from_root("久石让经典作品无损合集"), None, "含『无损』『合集』不认识");
+        assert_eq!(
+            artist_hint_from_root("凤凰传奇").as_deref(),
+            Some("凤凰传奇")
+        );
+        assert_eq!(
+            artist_hint_from_root("Z - 周杰伦（Jay Chou）"),
+            None,
+            "首词是单字母 Z，推错不如不推"
+        );
+        assert_eq!(
+            artist_hint_from_root("【无损FLAC格式】美国Billboard专辑榜2024年年度TOP100专辑"),
+            None
+        );
+        assert_eq!(
+            artist_hint_from_root("久石让经典作品无损合集"),
+            None,
+            "含『无损』『合集』不认识"
+        );
         assert_eq!(artist_hint_from_root(""), None);
         assert_eq!(artist_hint_from_root("01. 12"), None);
     }

@@ -7,11 +7,13 @@
 //! 分数来自 `textsearch::pick_best` 的打分；每条提案的 `source` 标明
 //! `qq` 或 `netease`，写进 `tag_field_source` 后界面能看出是哪个源给的。
 
+use mt_core::TrackMeta;
 use rusqlite::{Connection, params};
 
 // clippy::type_complexity：五元组在本文件多处出现，抽别名
 use crate::musicbrainz::Proposal;
-use crate::textsource::Fallback;
+use crate::query_variants;
+use crate::textsource::{Fallback, UnifiedHit};
 
 /// 各源候选归一后的形状，供 `textsearch::pick_best` 统一打分。
 pub struct Cand {
@@ -306,9 +308,14 @@ fn enabled(env: &str, key: &str, track_id: i64, label: &str) -> bool {
     true
 }
 
-pub fn maybe_with<F>(conn: &Connection, track_id: i64, label: &'static str, search: F) -> Fallback
+pub fn maybe_with<F>(
+    conn: &Connection,
+    track_id: i64,
+    label: &'static str,
+    mut search: F,
+) -> Fallback
 where
-    F: FnOnce(&str, u32) -> Result<Vec<Cand>, String>,
+    F: FnMut(&str, u32) -> Result<Vec<Cand>, String>,
 {
     let (title, artist, album, year, duration, rel_path) = conn
         .query_row(
@@ -336,34 +343,49 @@ where
             "fallback: 曲目没有标题，跳过");
         return Fallback::NoTitle;
     };
-    // 去掉「(Remastered)」「[Live]」这类后缀，检索命中率明显更高
-    let query_title = strip_brackets(title);
-    let query = match artist.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(a) => format!("{query_title} {a}"),
-        None => query_title.clone(),
-    };
-
-    let hits = match search(&query, 10) {
-        Ok(h) => h,
-        Err(e) => {
-            tracing::warn!(target: "mt_server::fallback", track_id, source = label,
-                query = %query, error = %e, "fallback: 搜索失败");
-            // 源整站不可用（5xx）时进冷却：让后面的曲目直接换源，
-            // 而不是每首都去撞一次同样的错误。
-            if e.contains("status code 5") {
-                let secs = rate_guard::default_cooldown_secs();
-                rate_guard::set_cooldown(label, secs);
-                tracing::warn!(source = label, secs,
-                    "fallback: 源返回 5xx，进入冷却");
+    // 查询假设与手动匹配共用一套：整串查不到时按文件名读法再试。
+    // 节奏/pacing 由调用方在进这个函数前做一次，不按假设次数放大。
+    let variants =
+        query_variants::build(Some(title), artist.as_deref(), album.as_deref(), &rel_path);
+    let mut picked: Option<(String, Vec<Cand>)> = None;
+    let mut last_error: Option<String> = None;
+    for v in &variants {
+        match search(&v.text, 10) {
+            Ok(hits) if !hits.is_empty() => {
+                picked = Some((v.text.clone(), hits));
+                break;
             }
-            return Fallback::Failed(e);
+            Ok(_) => {}
+            Err(e) => {
+                last_error = Some(e);
+                break;
+            }
+        }
+    }
+    let (query, hits) = match picked {
+        Some(p) => p,
+        None => {
+            if let Some(e) = last_error {
+                tracing::warn!(target: "mt_server::fallback", track_id, source = label,
+                    error = %e, "fallback: 搜索失败");
+                if e.contains("status code 5") {
+                    let secs = rate_guard::default_cooldown_secs();
+                    rate_guard::set_cooldown(label, secs);
+                    tracing::warn!(source = label, secs, "fallback: 源返回 5xx，进入冷却");
+                }
+                return Fallback::Failed(e);
+            }
+            tracing::info!(target: "mt_server::fallback", track_id, source = label,
+                variants = variants.len(), "fallback: 所有假设都无结果");
+            return Fallback::NoHit;
         }
     };
     tracing::debug!(target: "mt_server::fallback", track_id, source = label,
         query = %query, hits = hits.len(), "fallback: 搜索返回");
 
     let Some((idx, score, margin)) = mt_sources::textsearch::pick_best_with_margin(
-        &query_title,
+        // 打分用库里的原始标题：(Live)/(Remastered) 版本标记要参与比对，不能被查询串抹掉。
+        title,
         artist.as_deref(),
         duration,
         &hits,
@@ -392,13 +414,16 @@ where
     // 标题完全相同 → 仅看标题相似度会以 1.0 分当作正确匹配。
     // 只要曲目自己已经有歌手（来自标签或文件名/目录推断），就要求候选歌手与之
     // 在「简繁归一后」相符；不符则判无命中，交给人看。
-    if let Some(known) = artist_hint.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    if let Some(known) = artist_hint
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         && let Some(cand_artist) = hit.artists.first()
-        && !same_artist(known, cand_artist)
+        && (!same_artist(known, cand_artist) || loses_artist_info(known, cand_artist))
     {
         tracing::info!(target: "mt_server::fallback", track_id, source = label,
             known, cand = %cand_artist, hit = %hit.title,
-            "fallback: 候选歌手与已知歌手不符，不采用");
+            "fallback: 候选歌手与已知歌手不符，或会抹掉合作歌手，不采用");
         return Fallback::NoHit;
     }
     // 现场 / 合辑 / 演唱会这类文件：检索源给的是「这首歌的录音室专辑」，
@@ -454,11 +479,23 @@ where
     }
     tracing::info!(target: "mt_server::fallback", track_id, source = label,
         fields = props.len(), "fallback: 产出提案");
-    Fallback::Hit(
+    Fallback::Hit(UnifiedHit {
+        source: label.to_string(),
         score,
-        props,
-        format!("{}：{} 分 {:.2}", label_name(label), hit.title, score),
-    )
+        proposals: props,
+        reason: format!("{}：{} 分 {:.2}", label_name(label), hit.title, score),
+        meta: TrackMeta {
+            title: Some(hit.title.clone()),
+            artist: Some(hit.artists.join(" & ")),
+            // 现场/合辑文件的源专辑不是这个文件所属的专辑：不让它参与打分。
+            album: if skip_album { None } else { hit.album.clone() },
+            duration_sec: duration.unwrap_or(0),
+            track_no: None,
+            year: None,
+            source_trust: 0.7,
+        },
+        fingerprint_miss: false,
+    })
 }
 
 fn label_name(label: &str) -> &str {
@@ -485,7 +522,10 @@ pub(crate) fn known_artist(conn: &Connection, track_id: i64) -> Option<String> {
             |r| r.get(0),
         )
         .unwrap_or(None);
-    if let Some(a) = stored.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+    if let Some(a) = stored
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
         return Some(a);
     }
     let root: Option<String> = conn
@@ -524,7 +564,13 @@ pub(crate) fn album_needs_source(current: Option<&str>) -> bool {
     };
     let lower = a.to_lowercase();
     const CATCHALL: &[&str] = &[
-        "其他", "未分类", "单曲", "杂项", "未命名", "unknown", "undefined",
+        "其他",
+        "未分类",
+        "单曲",
+        "杂项",
+        "未命名",
+        "unknown",
+        "undefined",
     ];
     if CATCHALL.iter().any(|k| lower.contains(k)) {
         return true;
@@ -532,21 +578,18 @@ pub(crate) fn album_needs_source(current: Option<&str>) -> bool {
     // 只是分片目录名：CD1 / Disc 2 / Disk3 / 第1碟
     let compact: String = lower.chars().filter(|c| !c.is_whitespace()).collect();
     let head_alpha: usize = compact.chars().take_while(|c| c.is_alphabetic()).count();
-    let disc =
-        (compact.starts_with("cd") || compact.starts_with("disc") || compact.starts_with("disk"))
-            && compact.chars().any(|c| c.is_ascii_digit())
-            && head_alpha <= 5
-            && compact.len() <= head_alpha + 3;
-    disc
+    (compact.starts_with("cd") || compact.starts_with("disc") || compact.starts_with("disk"))
+        && compact.chars().any(|c| c.is_ascii_digit())
+        && head_alpha <= 5
+        && compact.len() <= head_alpha + 3
 }
 
 pub(crate) fn same_artist(a: &str, b: &str) -> bool {
-    let na = mt_core::search::normalized(a.trim());
-    let nb = mt_core::search::normalized(b.trim());
-    if na.is_empty() || nb.is_empty() {
+    if a.trim().is_empty() || b.trim().is_empty() {
         return true;
     }
-    na == nb || na.contains(&nb) || nb.contains(&na)
+    // 集合比较：feat./合作歌手不算矛盾；VA/群星单独处理（中性，不按单人比）。
+    mt_core::artist_set_similarity(a, b) >= 0.7
 }
 
 /// 这份文件是不是「现场 / 合辑 / 演唱会」这类。
@@ -556,13 +599,20 @@ pub(crate) fn same_artist(a: &str, b: &str) -> bool {
 /// 魔天伦演唱会目录）——写进去会把专辑分组搞乱。
 pub(crate) fn looks_live_or_compilation(rel_path: &str, title: &str) -> bool {
     const MARKERS: &[&str] = &[
-        "live", "concert", "演唱会", "现场", "合辑", "精选", "巡回", "纪念",
+        "live",
+        "concert",
+        "演唱会",
+        "现场",
+        "合辑",
+        "精选",
+        "巡回",
+        "纪念",
     ];
     let hay = format!("{rel_path} {title}").to_lowercase();
     MARKERS.iter().any(|m| hay.contains(m))
 }
 
-fn is_script_only(from: Option<&str>, to: &str) -> bool {
+pub(crate) fn is_script_only(from: Option<&str>, to: &str) -> bool {
     match from {
         Some(f) => {
             let a = mt_core::search::normalized(f.trim());
@@ -576,21 +626,6 @@ fn is_script_only(from: Option<&str>, to: &str) -> bool {
         }
         None => false,
     }
-}
-
-/// 去掉标题里的括号后缀：`稻香 (Live)` → `稻香`。
-fn strip_brackets(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut depth = 0usize;
-    for c in s.chars() {
-        match c {
-            '(' | '（' | '[' | '【' => depth += 1,
-            ')' | '）' | ']' | '】' => depth = depth.saturating_sub(1),
-            _ if depth == 0 => out.push(c),
-            _ => {}
-        }
-    }
-    out.trim().to_string()
 }
 
 #[cfg(test)]
@@ -629,20 +664,52 @@ mod tests {
     }
 
     #[test]
+    fn tries_artist_title_hypothesis_when_first_is_empty() {
+        let conn = db_with("稻香", "周杰伦");
+        let mut calls = Vec::new();
+        let f = maybe_with(&conn, 1, "qq", |q, _n| {
+            calls.push(q.to_string());
+            if q == "周杰伦 稻香" {
+                Ok(vec![cand("稻香", "周杰伦", None, Some(2008))])
+            } else {
+                Ok(vec![])
+            }
+        });
+        assert!(matches!(f, Fallback::Hit(_)), "第二个假设应命中：{calls:?}");
+        assert_eq!(calls, vec!["稻香 周杰伦", "周杰伦 稻香"]);
+    }
+
+    #[test]
+    fn search_error_after_empty_variant_is_reported() {
+        let conn = db_with("稻香", "周杰伦");
+        let f = maybe_with(&conn, 1, "qq", |q, _n| {
+            if q == "稻香 周杰伦" {
+                Ok(vec![])
+            } else {
+                Err("status code 5".into())
+            }
+        });
+        assert!(
+            matches!(f, Fallback::Failed(ref e) if e.contains("status code 5")),
+            "源错误不能被当成无结果：{f:?}"
+        );
+    }
+
+    #[test]
     fn produces_proposals_tagged_with_source() {
         let conn = db_with("稻香", "周杰伦");
         let f = maybe_with(&conn, 1, "qq", |_q, _n| {
             Ok(vec![cand("稻香", "周杰伦", Some("魔杰座"), Some(2008))])
         });
-        let Fallback::Hit(score, props, reason) = f else {
+        let Fallback::Hit(hit) = f else {
             panic!("应命中");
         };
-        assert!(score > 0.9);
-        assert!(reason.contains("QQ"));
-        let album = props.iter().find(|p| p.field == "album").unwrap();
+        assert!(hit.score > 0.9);
+        assert!(hit.reason.contains("QQ"));
+        let album = hit.proposals.iter().find(|p| p.field == "album").unwrap();
         assert_eq!(album.to, "魔杰座");
         assert_eq!(album.source, "qq");
-        let year = props.iter().find(|p| p.field == "year").unwrap();
+        let year = hit.proposals.iter().find(|p| p.field == "year").unwrap();
         assert_eq!(year.to, "2008");
     }
 
@@ -652,11 +719,11 @@ mod tests {
         let f = maybe_with(&conn, 1, "netease", |_q, _n| {
             Ok(vec![cand("稻香", "周杰伦", Some("魔杰座"), None)])
         });
-        let Fallback::Hit(_, props, reason) = f else {
+        let Fallback::Hit(hit) = f else {
             panic!("应命中");
         };
-        assert!(reason.contains("网易云"));
-        assert!(props.iter().all(|p| p.source == "netease"));
+        assert!(hit.reason.contains("网易云"));
+        assert!(hit.proposals.iter().all(|p| p.source == "netease"));
     }
 
     #[test]
@@ -685,17 +752,13 @@ mod tests {
     }
 
     #[test]
-    fn strips_bracket_suffixes() {
-        assert_eq!(strip_brackets("稻香 (Live)"), "稻香");
-        assert_eq!(strip_brackets("光辉岁月【现场版】"), "光辉岁月");
-        assert_eq!(strip_brackets("普通标题"), "普通标题");
-    }
-
-    #[test]
     fn same_artist_tolerates_script_and_suffix() {
         assert!(same_artist("周杰伦", "周杰伦"));
         assert!(same_artist("周杰伦", "周杰倫"), "简繁差异是同一个人");
-        assert!(same_artist("周杰伦", "周杰伦 (Jay Chou)"), "带英文后缀仍是同一人");
+        assert!(
+            same_artist("周杰伦", "周杰伦 (Jay Chou)"),
+            "带英文后缀仍是同一人"
+        );
         assert!(same_artist("BEYOND", "Beyond"));
         assert!(same_artist("", "某某"), "空串无法判断时不拦");
     }
@@ -712,12 +775,14 @@ mod tests {
     fn live_or_compilation_is_detected_from_path_and_title() {
         assert!(looks_live_or_compilation(
             r"2016.05.10 - 魔天伦世界巡回演唱会 2CD\CD1\05. 青花瓷(Live).wma",
-            "青花瓷"));
+            "青花瓷"
+        ));
         assert!(looks_live_or_compilation(r"合辑\某某.wma", "某某"));
         assert!(looks_live_or_compilation(r"album\01. x.flac", "x (Live)"));
-        assert!(!looks_live_or_compilation(
-            r"叶惠美\01. 以父之名.flac", "以父之名"),
-            "正常录音室专辑不该被拦");
+        assert!(
+            !looks_live_or_compilation(r"叶惠美\01. 以父之名.flac", "以父之名"),
+            "正常录音室专辑不该被拦"
+        );
     }
 
     #[test]

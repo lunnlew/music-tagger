@@ -24,11 +24,13 @@ mod library_rules;
 mod locks;
 mod matcher;
 mod musicbrainz;
+mod nfosource;
 mod notify;
 mod organize;
 mod patches;
 mod policy;
 mod qqsource;
+mod query_variants;
 mod review;
 mod routes;
 mod scanim;
@@ -115,9 +117,8 @@ use crate::routes::static_assets::{
 // mt-app（桌面壳）通过 crate 根使用这个类型，必须 re-export
 pub use crate::routes::static_assets::WindowControl;
 use crate::routes::tracks::{
-    api_albums, api_artists, api_folders, api_get_track, api_revert_track,
-    api_track_field_sources, api_track_ops,
-    api_track_versions, list_tracks,
+    api_albums, api_artists, api_folders, api_get_track, api_revert_track, api_track_field_sources,
+    api_track_ops, api_track_versions, list_tracks,
 };
 use crate::routes::watch::{
     api_watch_ack, api_watch_ack_all, api_watch_config, api_watch_events, api_watch_status,
@@ -250,13 +251,11 @@ pub fn router_with_hooks(
             // 否则前端写错一个接口名，拿到的是 200 + HTML，`res.json()` 抛错后
             // 界面表现成「数据为空」，排查成本极高。
             if rel.starts_with("api/") {
-                return Ok::<_, std::convert::Infallible>(
-                    crate::api_err(
-                        StatusCode::NOT_FOUND,
-                        1,
-                        format!("未知接口 /{rel}"),
-                    ),
-                );
+                return Ok::<_, std::convert::Infallible>(crate::api_err(
+                    StatusCode::NOT_FOUND,
+                    1,
+                    format!("未知接口 /{rel}"),
+                ));
             }
             // 1) 宿主注入的资源（桌面端）
             if let Some(assets) = assets.clone() {
@@ -308,7 +307,7 @@ pub fn router_with_hooks(
 /// 实测事故：`GET /library` 回的是 index.html 的字节，但 MIME 按 `/library`
 /// （无扩展名）推成 `application/octet-stream` → 浏览器把页面当文件下载，
 /// 用户「刷新一下就变成下载」。`/settings` 同理。
-fn content_path_for<'a>(rel: &'a str, from_index: bool) -> &'a str {
+fn content_path_for(rel: &str, from_index: bool) -> &str {
     if from_index || rel.is_empty() {
         "index.html"
     } else {
@@ -323,7 +322,8 @@ pub async fn run_server(
     read_only: bool,
     dist: PathBuf,
 ) -> anyhow::Result<()> {
-    run_server_with_assets(addr, data_dir, music_dir, read_only, dist, None).await}
+    run_server_with_assets(addr, data_dir, music_dir, read_only, dist, None).await
+}
 
 /// 同 `run_server`，但可注入静态资源来源（桌面端用二进制内嵌的前端）。
 pub async fn run_server_with_assets(
@@ -1260,17 +1260,17 @@ pub async fn run_server_with_hooks(
                         };
                         let scope = scope_prefix(&conn);
                         conn.query_row(
-                    // LEFT JOIN：无 Chromaprint 指纹的曲目**也要排上队**。
-                    //
-                    // 原来这里是 `FROM fingerprint f JOIN track t`（必须有指纹），
-                    // 于是指纹 worker 还没算到的那 7 万首永远不会被自动匹配——
-                    // NAS 实测：指纹只算了 32 首时匹配 worker 就已经闲着了，
-                    // 200 首抽样只有 1 首匹配成功（覆盖率 0.5%），其中 97 首
-                    // 的失败理由是「还没有 Chromaprint 指纹」。
-                    //
-                    // 排序：有指纹的在前（走 AcoustID，快且准），没有指纹的随后
-                    //（走文件名/文本搜索，慢但也有产出）。
-                    "SELECT t.id FROM track t
+                            // LEFT JOIN：无 Chromaprint 指纹的曲目**也要排上队**。
+                            //
+                            // 原来这里是 `FROM fingerprint f JOIN track t`（必须有指纹），
+                            // 于是指纹 worker 还没算到的那 7 万首永远不会被自动匹配——
+                            // NAS 实测：指纹只算了 32 首时匹配 worker 就已经闲着了，
+                            // 200 首抽样只有 1 首匹配成功（覆盖率 0.5%），其中 97 首
+                            // 的失败理由是「还没有 Chromaprint 指纹」。
+                            //
+                            // 排序：有指纹的在前（走 AcoustID，快且准），没有指纹的随后
+                            //（走文件名/文本搜索，慢但也有产出）。
+                            "SELECT t.id FROM track t
                      LEFT JOIN fingerprint f ON f.track_id = t.id AND f.kind = 'chromaprint'
                      WHERE t.id % ?1 = ?2
                        AND (?3 = '' OR t.rel_path LIKE ?3 || '%')
@@ -1278,15 +1278,20 @@ pub async fn run_server_with_hooks(
                          NOT EXISTS (SELECT 1 FROM scrape_proposal sp WHERE sp.track_id = t.id)
                          OR EXISTS (SELECT 1 FROM scrape_proposal sp
                                     WHERE sp.track_id = t.id
-                                      AND sp.status = 'failed'
-                                      AND sp.retry_count < 5
-                                      AND sp.next_retry_at <= unixepoch())
+                                      AND (
+                                        (sp.status = 'failed'
+                                         AND sp.retry_count < 5
+                                         AND sp.next_retry_at <= unixepoch())
+                                        OR (sp.status = 'noop'
+                                            AND sp.fp_miss_retried = 0
+                                            AND json_extract(sp.payload, '$.fingerprint_miss') = 1)
+                                      ))
                        )
                      ORDER BY (f.track_id IS NULL), t.id LIMIT 1",
-                    params![shards, shard, scope],
-                    |r| r.get(0),
-                )
-                .ok()
+                            params![shards, shard, scope],
+                            |r| r.get(0),
+                        )
+                        .ok()
                     };
                     let Some(track_id) = next else {
                         // 没有待处理项：低频轮询，等新的扫描结果
@@ -1307,24 +1312,15 @@ pub async fn run_server_with_hooks(
                         propose_one(&conn, track_id, scrape_min_score(), false)
                     };
                     let (payload, log_msg) = match outcome {
-                        Ok((ok, score, props, reason)) => {
-                            let v = serde_json::json!({
-                                "ok": ok,
-                                "score": score,
-                                "proposals": props,
-                                "reason": reason,
-                                "at": std::time::SystemTime::now()
+                        Ok(out) => {
+                            let mut v = out.to_payload();
+                            v["at"] = serde_json::json!(
+                                std::time::SystemTime::now()
                                     .duration_since(std::time::UNIX_EPOCH)
                                     .map(|d| d.as_secs())
-                                    .unwrap_or(0),
-                            });
-                            (
-                                v.to_string(),
-                                format!(
-                                    "ok={ok} props={}",
-                                    v["proposals"].as_array().map(|a| a.len()).unwrap_or(0)
-                                ),
-                            )
+                                    .unwrap_or(0)
+                            );
+                            (v.to_string(), out.log_line())
                         }
                         Err(e) => {
                             tracing::warn!(track_id, error = %e, "scrape item failed");
@@ -1360,14 +1356,15 @@ pub async fn run_server_with_hooks(
                         let _ = (ok, has_props, score);
                         // 失败要能重试：按 1 分钟起、翻倍、最多 1 小时退避；
                         // 配额耗尽直接等到第二天零点，避免把整个队列刷成 failed。
-                        let backoff: i64 = if status == "failed" {
-                            let prev: i64 = conn
-                                .query_row(
-                                    "SELECT coalesce(retry_count, 0) FROM scrape_proposal WHERE track_id = ?1",
-                                    params![track_id],
-                                    |r| r.get(0),
-                                )
-                                .unwrap_or(0);
+                        // noop + fingerprint_miss 另用 fp_miss_retried 只重排一次。
+                        let prev: i64 = conn
+                            .query_row(
+                                "SELECT coalesce(retry_count, 0) FROM scrape_proposal WHERE track_id = ?1",
+                                params![track_id],
+                                |r| r.get(0),
+                            )
+                            .unwrap_or(0);
+                        let backoff: i64 = if status == "failed" && prev < 5 {
                             if log_msg.contains("已达上限") || log_msg.contains("quota") {
                                 let now = std::time::SystemTime::now()
                                     .duration_since(std::time::UNIX_EPOCH)
@@ -1382,8 +1379,8 @@ pub async fn run_server_with_hooks(
                             0
                         };
                         let _ = conn.execute(
-                        "INSERT INTO scrape_proposal (track_id, status, score, payload, retry_count, next_retry_at, updated_at)
-                         VALUES (?1, ?2, ?3, ?4, 0, 0, unixepoch())
+                        "INSERT INTO scrape_proposal (track_id, status, score, payload, retry_count, next_retry_at, fp_miss_retried, updated_at)
+                         VALUES (?1, ?2, ?3, ?4, 0, 0, 0, unixepoch())
                          ON CONFLICT(track_id) DO UPDATE SET
                            status = excluded.status, score = excluded.score,
                            payload = excluded.payload,
@@ -1391,6 +1388,9 @@ pub async fn run_server_with_hooks(
                                               THEN scrape_proposal.retry_count + 1 ELSE 0 END,
                            next_retry_at = CASE WHEN excluded.status = 'failed'
                                                 THEN unixepoch() + ?5 ELSE 0 END,
+                           fp_miss_retried = CASE WHEN excluded.status = 'noop'
+                                                  AND json_extract(excluded.payload, '$.fingerprint_miss') = 1
+                                                  THEN 1 ELSE 0 END,
                            updated_at = unixepoch()",
                         params![track_id, status, score, payload, backoff],
                     );

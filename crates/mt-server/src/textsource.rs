@@ -7,9 +7,25 @@
 //! - 文本命中永远不进 Auto（前端按 ok=false 的提案展示、人工确认）；
 //! - MusicBrainz 1 rps 限速由 mt-sources 内置，结果有内存 TTL 缓存。
 
+use mt_core::TrackMeta;
 use rusqlite::{Connection, params};
 
 use crate::musicbrainz::{MbRecording, Proposal};
+
+/// 统一候选：各数据源把「自己的命中」归一成这一形状，交给识别 seam 排序。
+///
+/// `score` 是该源自己的置信度（指纹命中率 / 文本相似度 / NFO 可信度），
+/// 真正决定采纳的是 `meta` 经 `mt_core::recognize` 算出的综合分。
+#[derive(Debug, Clone)]
+pub struct UnifiedHit {
+    pub source: String,
+    pub score: f32,
+    pub proposals: Vec<Proposal>,
+    pub reason: String,
+    pub meta: TrackMeta,
+    /// AcoustID 没命中后走的文本召回：结果要标记，允许一次性重排。
+    pub fingerprint_miss: bool,
+}
 
 /// 文本搜索候选（用于生成建议）。
 pub struct TextCandidate<'a> {
@@ -51,8 +67,8 @@ pub fn candidate_to_proposals(
 /// 文本兜底的结果：区分「命中 / 无标题 / 无结果 / 搜索失败」，便于向用户解释。
 #[derive(Debug)]
 pub enum Fallback {
-    /// 命中：score 固定 0.5（Review 级），proposals 非空
-    Hit(f32, Vec<Proposal>, String),
+    /// 命中：带候选元数据与建议，交给统一识别 seam 排序
+    Hit(UnifiedHit),
     /// 关闭（MT_TEXT_FALLBACK=0）
     Disabled,
     /// 曲目没有标题，无法文本搜索
@@ -84,7 +100,7 @@ pub fn maybe_fallback(conn: &Connection, track_id: i64) -> Fallback {
 pub fn maybe_fallback_with(
     conn: &Connection,
     track_id: i64,
-    search: impl FnOnce(
+    mut search: impl FnMut(
         &mt_sources::musicbrainz::ReleaseQuery,
     ) -> Result<Vec<mt_sources::Candidate>, String>,
 ) -> Fallback {
@@ -103,19 +119,47 @@ pub fn maybe_fallback_with(
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .unwrap_or((None, None, None, None));
+    // rel_path 可能在精简测试库里不存在；拿不到就只用标签，不连表。
+    let rel_path: String = conn
+        .query_row(
+            "SELECT rel_path FROM track WHERE id = ?1",
+            params![track_id],
+            |r| r.get(0),
+        )
+        .unwrap_or_default();
 
     let Some(title) = title.filter(|t| !t.trim().is_empty()) else {
         return Fallback::NoTitle;
     };
-    let q = mt_sources::musicbrainz::ReleaseQuery {
-        title: title.clone(),
-        artist: artist.clone(),
-    };
-    let hits = match search(&q) {
-        Ok(h) => h,
-        Err(e) => {
-            tracing::warn!(track_id, error = %e, "MB 文本兜底搜索失败");
-            return Fallback::Failed(e);
+    let variants =
+        crate::query_variants::build(Some(&title), artist.as_deref(), album.as_deref(), &rel_path);
+    let mut picked: Option<(
+        mt_sources::musicbrainz::ReleaseQuery,
+        Vec<mt_sources::Candidate>,
+    )> = None;
+    let mut last_error: Option<String> = None;
+    for v in &variants {
+        match search(&v.release) {
+            Ok(hits) if !hits.is_empty() => {
+                picked = Some((v.release.clone(), hits));
+                break;
+            }
+            Ok(_) => {}
+            Err(e) => {
+                last_error = Some(e);
+                break;
+            }
+        }
+    }
+    let (_q, hits) = match picked {
+        Some(p) => p,
+        None => {
+            return if let Some(e) = last_error {
+                tracing::warn!(track_id, error = %e, "MB 文本兜底搜索失败");
+                Fallback::Failed(e)
+            } else {
+                Fallback::NoHit
+            };
         }
     };
     let Some(cand) = hits.first() else {
@@ -127,12 +171,16 @@ pub fn maybe_fallback_with(
     // 而曲目本来就有歌手「周杰伦」——没有这条守卫，文本兜底会拿第一名硬写。
     // 已知歌手：库里存的，或库根目录推出来的（很多曲目文件名里没有歌手）
     let known_artist = crate::qqsource::known_artist(conn, track_id);
-    if let Some(known) = known_artist.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    if let Some(known) = known_artist
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         && let Some(cand_artist) = cand.artist.as_deref().map(str::trim)
-        && !crate::qqsource::same_artist(known, cand_artist)
+        && (!crate::qqsource::same_artist(known, cand_artist)
+            || crate::qqsource::loses_artist_info(known, cand_artist))
     {
         tracing::info!(track_id, known, cand = cand_artist, hit = %cand.title,
-            "MB 文本兜底：候选歌手与已知歌手不符，不采用");
+            "MB 文本兜底：候选歌手不符或会抹掉合作歌手，不采用");
         return Fallback::NoHit;
     }
 
@@ -163,7 +211,23 @@ pub fn maybe_fallback_with(
     );
     tracing::info!(target: "mt_server::textsource", track_id, fields = props.len(),
         "textsource: MB 文本搜索命中");
-    Fallback::Hit(0.5, props, reason)
+    Fallback::Hit(UnifiedHit {
+        source: "musicbrainz".into(),
+        // 文本搜索没有源内相似度：0.5 只表示弱猜测，最终分数由识别 seam 算。
+        score: 0.5,
+        proposals: props,
+        reason,
+        meta: TrackMeta {
+            title: Some(cand.title.clone()),
+            artist: cand.artist.clone(),
+            album: None,
+            duration_sec: 0,
+            track_no: None,
+            year: cand.year,
+            source_trust: 1.0,
+        },
+        fingerprint_miss: false,
+    })
 }
 
 #[cfg(test)]
@@ -229,11 +293,14 @@ mod tests {
             track_count: Some(1),
             extra: Default::default(),
         };
-        let out = maybe_fallback_with(&conf, 3, move |_| Ok(vec![hit]));
-        let Fallback::Hit(_, props, _) = &out else {
+        let out = maybe_fallback_with(&conf, 3, move |_| Ok(vec![hit.clone()]));
+        let Fallback::Hit(hit) = &out else {
             panic!("应命中: {out:?}");
         };
-        assert!(props.iter().all(|p| p.field != "album"), "不得建议改专辑");
+        assert!(
+            hit.proposals.iter().all(|p| p.field != "album"),
+            "不得建议改专辑"
+        );
     }
 
     #[test]
@@ -255,22 +322,22 @@ mod tests {
         };
         let out = maybe_fallback_with(&conf, 1, move |q| {
             assert_eq!(q.title, "晴天");
-            Ok(vec![hit])
+            Ok(vec![hit.clone()])
         });
-        let Fallback::Hit(score, props, reason) = &out else {
+        let Fallback::Hit(hit) = &out else {
             panic!("应有兜底建议: {out:?}");
         };
-        assert!(*score < 0.85, "兜底必须是 Review 级（低于 auto 阈值）");
+        assert!(hit.score < 0.85, "文本兜底源内置信度必须是 Review 级");
         assert!(
-            props
+            hit.proposals
                 .iter()
                 .any(|x| x.field == "artist" && x.to == "周杰伦")
         );
         assert!(
-            props.iter().all(|x| x.field != "album"),
+            hit.proposals.iter().all(|x| x.field != "album"),
             "release 名不作为专辑建议"
         );
-        assert!(reason.contains("文本搜索兜底"));
+        assert!(hit.reason.contains("文本搜索兜底"));
     }
 
     #[test]

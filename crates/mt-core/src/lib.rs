@@ -9,12 +9,14 @@ pub mod align;
 pub mod batch;
 pub mod candidates;
 pub mod diff;
+pub mod disambiguate;
 pub mod hash;
 pub mod ids;
 pub mod infer;
 pub mod model;
 pub mod nametag;
 pub mod quality;
+pub mod recognize;
 pub mod score;
 pub mod search;
 pub mod template;
@@ -23,12 +25,14 @@ pub mod version;
 pub use align::{AlignResult, MAX_DURATION_DIFF, align};
 pub use candidates::{AlbumScore, Decision, ReleaseCandidate, decide, query_variants, score_album};
 pub use diff::{ApplyError, apply, diff};
+pub use disambiguate::{artist_set_similarity, version_markers};
 pub use hash::{stable_fnv1a, stable_fnv1a_bytes};
 pub use ids::{AlbumId, CommitId, LibraryId, TrackId, VersionId};
 pub use model::{
     ConfirmSource, ConfirmedPatch, Field, FieldChange, TagPatch, TagSet, apply_confirmed,
 };
 pub use quality::{BreakCfg, CircuitState, next_state, wilson_lower};
+pub use recognize::{MIN_MARGIN, MIN_SCORE, Recognition, Scored, recognize, score_pair};
 pub use score::{
     ScoreBreakdown, TrackMeta, Weights, normalize, score, similarity, text_similarity,
 };
