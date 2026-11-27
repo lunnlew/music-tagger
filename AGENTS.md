@@ -26,8 +26,15 @@ single-context：根目录 `GLOSSARY.md` + `docs/adr/`（尚不存在时静默�
 - **写入闸门**：ConfirmedPatch 写入闸门、只读挂载 403、版本链 append-only——任何改动必须保持这三条。
 - **任务清单**：`tasks/todo.md`（T 编号）；规格在 `spec/`（含项目主能力地图 `spec/capability-map.md` 与本轮整改 `spec/capability-map-review-2026-11-25.md`）。
 - **测试**：宿主无法编译 rusqlite 的 sqlite3.c（MSVC），一律走 `powershell -File scripts/ctest.ps1 <crate>`（Docker 容器）。
+- **出包**：`pwsh -File scripts/tauri-build.ps1`（只有这一个可靠入口）。
+  签名取值、产物校验、宿主编译坑、PowerShell 引号陷阱全部写在
+  **`docs/RELEASE.md`「本机（Windows）手动出包」与「构建环境的硬约束」**——照它做，
+  别再自己拼 CLI 参数（上一轮为此踩了 4 次签名错误）。
 - **门禁**：`scripts/gate.sh`（容器内跑 fmt + clippy，含 `-D clippy::unwrap_used`）。
 - **NAS 数据**（真实库 7 万首）：只允许读取，索引写本地可写目录；`research/ego/*.py` 是只读验证脚本。
+- **桌面端改动**：`cargo test` 过了不等于用户能用——接口对、界面错的情况已经出现过两次
+  （深链被当文件下载、扫描后统计不刷新）。改完按
+  `docs/verification/installed-app-e2e-nas.md` 覆盖安装后从界面走一遍。
 
 ## 工作约定
 
