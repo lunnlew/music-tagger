@@ -96,6 +96,35 @@ pub fn candidates_from_caa(
         .collect()
 }
 
+/// 把 MB 发行查询结果转成 CAA 候选。
+///
+/// `resolved` 来自 `albumsource`：近分/明显不匹配或查询失败时为 `None`/`Err`，
+/// 此时不请求 CAA。`fetch` 只接收重排校验后选中的 MBID，便于 fake 断言 CAA
+/// 拿到的正是该 release（#43），不在封面层重复实现 release 选择规则。
+fn caa_candidates_for_lookup(
+    resolved: Result<Option<crate::albumsource::ReleaseInfo>, String>,
+    artist: Option<&str>,
+    fetch: impl FnOnce(&str) -> Result<Vec<mt_sources::CoverImage>, String>,
+) -> Vec<CoverCandidate> {
+    let Some(info) = (match resolved {
+        Ok(info) => info,
+        Err(e) => {
+            tracing::debug!(error = %e, "MB 发行查询失败，跳过 CAA");
+            return Vec::new();
+        }
+    }) else {
+        // 无结果/近分/不匹配：不发 CAA 请求，交给 Discogs/iTunes。
+        return Vec::new();
+    };
+    match fetch(&info.release_id) {
+        Ok(images) => candidates_from_caa(&images, Some(&info.album), artist, info.year),
+        Err(e) => {
+            tracing::debug!(error = %e, "CAA 取图失败（忽略）");
+            Vec::new()
+        }
+    }
+}
+
 /// 把 Discogs 图片转成候选。
 ///
 /// Discogs 侧已经排好序（primary 优先、面积大的优先），这里只做映射：
@@ -222,18 +251,14 @@ pub fn group_candidates(
     if album.is_empty() {
         return Vec::new();
     }
-    let mut out: Vec<CoverCandidate> = Vec::new();
-
-    // CAA：先拿 MB 发行（走上游 30 天缓存），再取图片
-    if let Ok(Some(info)) = crate::albumsource::lookup(conn, album, artist) {
-        let caa = mt_sources::CoverArtArchive::default();
-        match caa.release_images(&info.release_id) {
-            Ok(images) => {
-                out = candidates_from_caa(&images, Some(&info.album), artist, info.year);
-            }
-            Err(e) => tracing::debug!(error = %e, "CAA 取图失败（忽略）"),
-        }
-    }
+    // CAA：albumsource 先重排/校验（近分或不匹配时 lookup 返回 None → 不请求 CAA），
+    // fetch 只拿到选中发行的 MBID；失败或空结果都交给后面的 Discogs/iTunes。
+    let caa = mt_sources::CoverArtArchive::default();
+    let mut out: Vec<CoverCandidate> = caa_candidates_for_lookup(
+        crate::albumsource::lookup(conn, album, artist),
+        artist,
+        |mbid| caa.release_images(mbid).map_err(|e| e.to_string()),
+    );
 
     // Discogs：需要 token，没配会返回 None（静默跳过）。
     // 放在 CAA 之后、iTunes 之前：同为「这张发行自己的图」，但 CAA 跟 MB 发行更准。
@@ -640,6 +665,93 @@ pub fn download_to_covers(data_dir: &Path, track_id: i64, url: &str) -> Result<P
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// CAA 必须拿到「重排校验后选中」的 MB release id，而不是搜索首条。
+    #[test]
+    fn caa_is_queried_with_the_verified_release_id_not_the_first_hit() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE preference(key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER);",
+        )
+        .unwrap();
+        let mb_cand = |id: &str, title: &str| mt_sources::Candidate {
+            source: Some("musicbrainz".into()),
+            release_id: id.into(),
+            title: title.into(),
+            artist: Some("Beyond".into()),
+            year: Some(1993),
+            track_count: Some(13),
+            extra: Default::default(),
+        };
+        let info = crate::albumsource::lookup_with(&conn, "乐与怒", Some("Beyond"), |_| {
+            Ok(vec![
+                mb_cand("rel-live", "乐与怒 (Live)"),
+                mb_cand("rel-studio", "乐与怒"),
+            ])
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(info.release_id, "rel-studio");
+
+        let seen = std::cell::RefCell::new(Vec::new());
+        let cands = caa_candidates_for_lookup(Ok(Some(info)), Some("Beyond"), |mbid| {
+            seen.borrow_mut().push(mbid.to_string());
+            Ok(vec![mt_sources::CoverImage {
+                front: true,
+                types: vec!["Front".into()],
+                image: "https://example.test/front.jpg".into(),
+                thumb: None,
+                approved: true,
+            }])
+        });
+        assert_eq!(*seen.borrow(), vec!["rel-studio".to_string()]);
+        assert_eq!(cands.len(), 1);
+        assert_eq!(cands[0].source, "coverartarchive");
+    }
+
+    /// MB 候选近分/不匹配（lookup 返回 None）时不请求 CAA，交回 Discogs/iTunes。
+    #[test]
+    fn ambiguous_mb_candidates_skip_caa_entirely() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE preference(key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER);",
+        )
+        .unwrap();
+        let mb_cand = |id: &str, title: &str| mt_sources::Candidate {
+            source: Some("musicbrainz".into()),
+            release_id: id.into(),
+            title: title.into(),
+            artist: Some("Beyond".into()),
+            year: Some(1993),
+            track_count: Some(13),
+            extra: Default::default(),
+        };
+        let resolved = crate::albumsource::lookup_with(&conn, "乐与怒", Some("Beyond"), |_| {
+            Ok(vec![mb_cand("rel-a", "乐与怒"), mb_cand("rel-b", "乐与怒")])
+        })
+        .unwrap();
+        assert!(resolved.is_none(), "近分候选必须返回 None，不能静默选首条");
+
+        let cands = caa_candidates_for_lookup(Ok(resolved), Some("Beyond"), |_| {
+            panic!("不确定时不应请求 CAA")
+        });
+        assert!(cands.is_empty());
+    }
+
+    /// CAA 自身失败时返回空候选，不阻断后续 Discogs/iTunes 回退。
+    #[test]
+    fn caa_failure_returns_empty_without_blocking_fallback() {
+        let info = crate::albumsource::ReleaseInfo {
+            release_id: "rel-studio".into(),
+            album: "乐与怒".into(),
+            artist: Some("Beyond".into()),
+            year: Some(1993),
+            track_count: Some(13),
+        };
+        let cands =
+            caa_candidates_for_lookup(Ok(Some(info)), Some("Beyond"), |_| Err("CAA 503".into()));
+        assert!(cands.is_empty());
+    }
 
     fn hit(album: &str, artist: &str, art: Option<&str>) -> mt_sources::AlbumHit {
         mt_sources::AlbumHit {
