@@ -311,6 +311,12 @@ pub fn tag_of(conn: &Connection, track_id: i64) -> (Option<String>, Option<Strin
 
 /// 指纹候选：**按声音认歌**，是整条链路里最准的一层。
 ///
+/// `score` 是 **AcoustID 置信度**（0..1），不是识别 seam 的七维归一化分：
+/// `routes/misc.rs api_match` 的 `score >= 0.9` 快路径就是按这个口径标定的。
+/// 若拿 `score_pair` 覆盖它，本地标签稀疏（约 86% 未打标）时分母只剩恒已知的
+/// `source_trust`，分数会恒等于 1.0，低置信指纹被当成确定匹配、跳过其他数据源。
+/// 同理不挂 `breakdown`：七维贡献加总不等于 AcoustID 置信度，界面会对不上分。
+///
 /// 实测（真实曲目、已配 AcoustID key）：两首分别拿到 0.98 / 0.99 分，
 /// 而且文件名怎么写都不影响——「一千个伤心的理由-张学友-刻骨铭心.mp3」
 /// 这种整串文件名，文本搜索一条都查不到，指纹直接认出「一千個傷心的理由 / 張學友」。
@@ -345,20 +351,6 @@ pub fn fingerprint_cand(conn: &Connection, track_id: i64) -> Option<MatchCand> {
     }
 
     let release_id = hit.recording_id.clone().unwrap_or_default();
-    let local = local_meta(conn, track_id);
-    let cand_meta = TrackMeta {
-        title: Some(title.clone()),
-        artist: artist.clone(),
-        album: album.clone(),
-        // AcoustID 不给时长/曲序：留未知，不能把本地值抄过去冒充候选证据。
-        duration_sec: 0,
-        track_no: None,
-        year,
-        source_trust: 1.0,
-    };
-    let (score, breakdown) =
-        mt_core::recognize::score_pair(&local, &cand_meta, &Weights::default());
-
     Some(MatchCand {
         source: "acoustid".into(),
         release_id,
@@ -367,10 +359,11 @@ pub fn fingerprint_cand(conn: &Connection, track_id: i64) -> Option<MatchCand> {
         album,
         year,
         track_count: None,
-        score: score as f64,
+        // 保留 AcoustID 置信度；快路径与展示都按这个口径，不能被文本相似度归一化覆盖。
+        score: hit.score,
         duration_sec: None,
         track_no: None,
-        breakdown: Some(breakdown),
+        breakdown: None,
     })
 }
 
@@ -1194,5 +1187,84 @@ mod tests {
         let artist = ev.iter().find(|e| e.field == "artist").expect("艺术家证据");
         assert_eq!(artist.agree, 1, "繁简应视为同一值");
         assert_eq!(artist.conflict, 0);
+    }
+
+    /// issue #20：造一个「指纹已命中」的库，缓存里放的分数是 AcoustID 置信度。
+    /// 本地不写任何 tag —— 真实库约 86% 未打标，正是回归最容易被触发的场景。
+    fn fp_conn_with_hit(score: f64) -> rusqlite::Connection {
+        let conn = mt_db::open_migrated(":memory:").unwrap();
+        crate::acoustid::save(
+            &conn,
+            &crate::acoustid::Config {
+                enabled: true,
+                api_key: "k".into(),
+            },
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 't', '/t')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO track (id, library_id, path_key, rel_path) VALUES (1, 1, 'k', 'x.mp3')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO fingerprint (track_id, kind, fp) VALUES (1, 'chromaprint', 'fp')",
+            [],
+        )
+        .unwrap();
+        // 用与生产同一份 hash_fp，保证缓存命中、测试永远不碰网络。
+        let fp_hash = crate::acoustid::hash_fp("fp");
+        let hit = crate::acoustid::LookupResult {
+            acoustid_id: "aid".into(),
+            score,
+            recording_id: None,
+            title: Some("Rolling in the Deep".into()),
+            artist: Some("Adele".into()),
+            album: Some("21".into()),
+            year: Some(2011),
+        };
+        let payload = serde_json::to_string(&hit).unwrap();
+        conn.execute(
+            "INSERT INTO acoustid_cache (track_id, fp_hash, status, payload, fetched_at)
+             VALUES (1, ?1, 'hit', ?2, unixepoch())",
+            params![fp_hash, payload],
+        )
+        .unwrap();
+        conn
+    }
+
+    /// 稀疏本地标签时，score_pair 的分母只剩 source_trust=1，
+    /// 指纹候选被算成恒 1.0 → api_match 的 `score >= 0.9` 快路径把它当确定匹配。
+    #[test]
+    fn fingerprint_cand_keeps_acoustid_confidence_with_sparse_local_tags() {
+        let conn = fp_conn_with_hit(0.55);
+        let cand = fingerprint_cand(&conn, 1).expect("应返回指纹候选");
+        assert!(
+            (cand.score - 0.55).abs() < 1e-9,
+            "指纹候选 score 必须是 AcoustID 置信度 0.55，实际 {}",
+            cand.score
+        );
+        assert!(cand.score < 0.9, "低置信指纹不能命中 api_match 的快路径");
+    }
+
+    /// 指纹置信度与七维归一化分是两种口径，不能把后者的 breakdown 挂在前者上，
+    /// 否则匹配页「贡献」加总与展示的分数对不上。
+    #[test]
+    fn fingerprint_cand_does_not_claim_breakdown_for_acoustid_confidence() {
+        let conn = fp_conn_with_hit(0.95);
+        let cand = fingerprint_cand(&conn, 1).expect("应返回指纹候选");
+        assert!(
+            (cand.score - 0.95).abs() < 1e-9,
+            "高置信指纹应保留 AcoustID 置信度，实际 {}",
+            cand.score
+        );
+        assert!(
+            cand.breakdown.is_none(),
+            "指纹置信度不是七维归一化分，不能附上会对不上分的 breakdown"
+        );
     }
 }
