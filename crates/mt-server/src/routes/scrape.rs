@@ -647,10 +647,14 @@ pub(crate) async fn api_scrape_proposals(
         .unwrap_or_default();
     let mut items = Vec::new();
     for (track_id, score, payload, title, artist, album) in rows {
-        let props = payload
+        let payload_json = payload
             .as_deref()
             .and_then(|p| serde_json::from_str::<serde_json::Value>(p).ok())
-            .and_then(|v| v.get("proposals").and_then(|x| x.as_array()).cloned())
+            .unwrap_or(serde_json::Value::Null);
+        let props = payload_json
+            .get("proposals")
+            .and_then(|x| x.as_array())
+            .cloned()
             .unwrap_or_default();
         if props.is_empty() {
             continue;
@@ -658,6 +662,12 @@ pub(crate) async fn api_scrape_proposals(
         // 风险：低置信度 + 覆盖已有值 + 文本源 → 越危险越该先看。
         // 原来按 score DESC 排，最安全的排最前面，用户要淌过几千条安全项才碰到危险项。
         let risk = matcher::review_risk(score, &props, false);
+        let signal = |key: &str| {
+            payload_json
+                .get(key)
+                .cloned()
+                .unwrap_or(serde_json::Value::Null)
+        };
         items.push(serde_json::json!({
             "track_id": track_id,
             "score": score,
@@ -665,6 +675,10 @@ pub(crate) async fn api_scrape_proposals(
             "priority": priority_label(risk),
             "current": { "title": title, "artist": artist, "album": album },
             "proposals": props,
+            "margin": signal("margin"),
+            "ambiguous": signal("ambiguous"),
+            "top_score": signal("top_score"),
+            "second_score": signal("second_score"),
         }));
     }
     // 风险高的在前；同样风险时置信度高���前（更可能是对的，先确认掉）
@@ -936,6 +950,11 @@ pub(crate) struct ProposeOutcome {
     pub proposals: Vec<musicbrainz::Proposal>,
     pub reason: Option<String>,
     pub fingerprint_miss: bool,
+    /// 统一识别 seam 给出的机器可读信号；None 表示未知，不能当 0 或 false 消费。
+    pub margin: Option<f64>,
+    pub ambiguous: Option<bool>,
+    pub top_score: Option<f64>,
+    pub second_score: Option<f64>,
 }
 
 impl ProposeOutcome {
@@ -946,6 +965,10 @@ impl ProposeOutcome {
             "proposals": self.proposals,
             "reason": self.reason,
             "fingerprint_miss": self.fingerprint_miss,
+            "margin": self.margin,
+            "ambiguous": self.ambiguous,
+            "top_score": self.top_score,
+            "second_score": self.second_score,
         })
     }
 
@@ -1251,6 +1274,7 @@ struct SelectedHit {
     score: f32,
     margin: f32,
     ambiguous: bool,
+    second_score: Option<f32>,
     /// `recognize` 的总分 + margin 判定通过；不代表可以自动写盘。
     accepted: bool,
 }
@@ -1291,6 +1315,7 @@ fn select_unified_hit(
         score: top.score,
         margin: rec.margin as f32,
         ambiguous: rec.ambiguous,
+        second_score: rec.ranked.get(1).map(|s| s.score),
         accepted: rec.best.is_some() && !rec.ambiguous,
     })
 }
@@ -1348,6 +1373,10 @@ fn outcome_from_hits(
             proposals: Vec::new(),
             reason: base_reason.or_else(|| Some("没有可用候选".into())),
             fingerprint_miss,
+            margin: None,
+            ambiguous: None,
+            top_score: None,
+            second_score: None,
         };
     };
     let reason = match base_reason {
@@ -1365,6 +1394,10 @@ fn outcome_from_hits(
                 sel.margin
             )),
             fingerprint_miss: sel.hit.fingerprint_miss,
+            margin: Some(sel.margin as f64),
+            ambiguous: Some(sel.ambiguous),
+            top_score: Some(sel.score as f64),
+            second_score: sel.second_score.map(f64::from),
         };
     }
     // ambiguous 时仍给建议，但 ok=false → 人工复核；信任度维度仍来自 recognizer。
@@ -1376,6 +1409,10 @@ fn outcome_from_hits(
         proposals: sel.hit.proposals,
         reason: Some(reason),
         fingerprint_miss: sel.hit.fingerprint_miss,
+        margin: Some(sel.margin as f64),
+        ambiguous: Some(sel.ambiguous),
+        top_score: Some(sel.score as f64),
+        second_score: sel.second_score.map(f64::from),
     }
 }
 
@@ -1686,6 +1723,57 @@ mod tests {
         let out = outcome_from_hits(&local(), vec![conflicting, sidecar], None, true);
         assert!(out.proposals.is_empty(), "本地证据一致时不覆盖");
         assert_eq!(proposal_status(&out.to_payload()), "noop");
+    }
+
+    #[test]
+    fn outcome_payload_keeps_structured_margin_and_scores() {
+        let hits = vec![
+            hit("qq", "晴天", "周杰伦", false),
+            hit("netease", "晴天", "周杰伦", false),
+        ];
+        let out = outcome_from_hits(&local(), hits, None, false);
+        let payload = out.to_payload();
+        let margin = payload
+            .get("margin")
+            .and_then(|v| v.as_f64())
+            .expect("新 payload 必须带机器可读 margin");
+        assert_eq!(margin, 0.0, "同分候选的 margin 必须为 0");
+        assert_eq!(
+            payload.get("ambiguous").and_then(|v| v.as_bool()),
+            Some(true),
+            "同分候选必须与纯识别引擎一致地标为不确定"
+        );
+        assert!(
+            payload
+                .get("top_score")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0)
+                > 0.95,
+            "top_score 应来自统一识别：{payload}"
+        );
+        assert!(
+            payload
+                .get("second_score")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0)
+                > 0.95,
+            "同曲两源的 second_score 应可读取：{payload}"
+        );
+    }
+
+    #[test]
+    fn old_payload_without_signals_stays_pending_review() {
+        let legacy = serde_json::json!({
+            "ok": false,
+            "score": 0.93,
+            "proposals": [{ "field": "title", "from": "旧值", "to": "晴天" }],
+        });
+        assert_eq!(proposal_status(&legacy), "pending");
+        assert!(legacy.get("margin").is_none(), "旧 payload 没有 margin");
+        assert!(
+            legacy.get("ambiguous").is_none(),
+            "旧 payload 没有 ambiguous"
+        );
     }
 
     #[test]
