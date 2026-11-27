@@ -489,9 +489,11 @@ where
             artist: Some(hit.artists.join(" & ")),
             // 现场/合辑文件的源专辑不是这个文件所属的专辑：不让它参与打分。
             album: if skip_album { None } else { hit.album.clone() },
-            duration_sec: duration.unwrap_or(0),
+            // #39：候选自身的时长/年份才是独立证据；不能抄本地时长，
+            // 也不能把已解析出的年份丢掉（否则统一识别少一个维度）。
+            duration_sec: hit.duration_sec.unwrap_or(0),
             track_no: None,
-            year: None,
+            year: hit.year,
             source_trust: 0.7,
         },
         fingerprint_miss: false,
@@ -660,6 +662,42 @@ mod tests {
             album: album.map(str::to_string),
             year,
             duration_sec: Some(223),
+        }
+    }
+
+    /// #39：候选的时长/年份必须作为独立证据进入 meta，不能抄本地时长、丢掉年份。
+    /// 表驱动覆盖有/无时长、有/无年份。
+    #[test]
+    fn candidate_duration_and_year_are_carried_into_meta_table() {
+        for (cand_duration, cand_year, want_duration, want_year) in [
+            (Some(215), Some(2008), 215, Some(2008)),
+            (None, None, 0, None),
+        ] {
+            let conn = db_with("稻香", "周杰伦"); // 本地时长 223
+            let f = maybe_with(&conn, 1, "qq", |_q, _n| {
+                Ok(vec![Cand {
+                    title: "稻香".into(),
+                    artists: vec!["周杰伦".into()],
+                    album: None,
+                    year: cand_year,
+                    duration_sec: cand_duration,
+                }])
+            });
+            match f {
+                Fallback::Hit(hit) => {
+                    assert_eq!(
+                        hit.meta.duration_sec, want_duration,
+                        "候选时长不能被本地 223 顶替"
+                    );
+                    assert_eq!(hit.meta.year, want_year, "候选年份应进入证据");
+                }
+                Fallback::NoHit => {
+                    // 候选无时长而本地有时长：选队守卫直接否决，同样没有把
+                    // 本地时长借给候选加分，符合 #39 的安全语义。
+                    assert!(cand_duration.is_none());
+                }
+                other => panic!("意外的兜底结果：{other:?}"),
+            }
         }
     }
 
