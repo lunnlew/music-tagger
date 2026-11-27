@@ -11,7 +11,8 @@ import { ApiError, matchApi, tracksApi, type ScoreBreakdown } from "../../api/cl
 const fmtDur = (s: number) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}`;
 
 /** 后端 ScoringWeights 的默认值（合计 1.0）：界面按同一套解释分数 */
-const WEIGHTS: { key: keyof ScoreBreakdown; w: number; label: string }[] = [
+type ScoreKey = Exclude<keyof ScoreBreakdown, "known" | "total">;
+const WEIGHTS: { key: ScoreKey; w: number; label: string }[] = [
   { key: "title", w: 0.32, label: "标题" },
   { key: "artist", w: 0.18, label: "艺术家" },
   { key: "album", w: 0.14, label: "专辑" },
@@ -20,6 +21,13 @@ const WEIGHTS: { key: keyof ScoreBreakdown; w: number; label: string }[] = [
   { key: "trust", w: 0.06, label: "源可信度" },
   { key: "year", w: 0.04, label: "年份" },
 ];
+
+const FIELD_LABEL: Record<string, string> = {
+  title: "标题",
+  artist: "艺术家",
+  album: "专辑",
+  year: "年份",
+};
 
 /** 专辑匹配（真实 /api/match → MusicBrainz 候选；确认对齐写标签）。 */
 export function MatchPage() {
@@ -148,11 +156,15 @@ export function MatchPage() {
                     : t("MusicBrainz 没有返回候选（标题/艺术家可能太独特或源已禁用）", lang)}
               </div>
             )}
-            {ambiguous && (
+            {pickInfo && cands.length >= 2 && (
               <div className="side-note" style={{ margin: "0 0 8px" }}>
-                {t("两个候选分数接近（差 {m} 分），系统不能确定是哪一个——请先手动选一个", {
-                  m: (pickInfo?.margin ?? 0).toFixed(2),
-                })}
+                {ambiguous
+                  ? t("两个候选分数接近（差 {m} 分），系统不能确定是哪一个——请先手动选一个", {
+                      m: pickInfo.margin.toFixed(2),
+                    })
+                  : t("第一名领先第二名 {m} 分；分差越小越需要人工确认", {
+                      m: pickInfo.margin.toFixed(2),
+                    })}
               </div>
             )}
             {cands.map((c, i) => (
@@ -293,6 +305,28 @@ export function MatchPage() {
                 </div>
               </div>
             </>
+          )}
+
+          {sel && (
+            <div style={{ padding: "0 12px" }}>
+              {sel.evidence && sel.evidence.length > 0 ? (
+                <>
+                  <div className="section-title" style={{ margin: "14px 0 4px" }}>
+                    {t("来源证据", lang)}
+                  </div>
+                  {sel.evidence.map((e) => (
+                    <div className="kv" key={e.field}>
+                      <span>{t(FIELD_LABEL[e.field] ?? e.field, lang)}</span>
+                      <b>{t("{a} 家一致 · {c} 家冲突", { a: e.agree, c: e.conflict })}</b>
+                    </div>
+                  ))}
+                </>
+              ) : (
+                <div className="side-note" style={{ padding: "6px 0 0", margin: 0 }}>
+                  {t("没有独立来源信号：高分只说明文字相似，不能当成已被证实", lang)}
+                </div>
+              )}
+            </div>
           )}
 
           <div className="section-title" style={{ margin: "14px 0 4px" }}>{t("偏差项", lang)}</div>

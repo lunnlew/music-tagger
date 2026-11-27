@@ -588,6 +588,13 @@ export interface ScoreBreakdown {
   known?: boolean[];
 }
 
+/** 单个字段的来源证据（issue #7）：独立源的同意/冲突票数 */
+export interface MatchEvidence {
+  field: string;
+  agree: number;
+  conflict: number;
+}
+
 export interface MatchCand {
   source: string;
   release_id: string;
@@ -600,6 +607,8 @@ export interface MatchCand {
   duration_sec?: number | null;
   track_no?: number | null;
   breakdown?: ScoreBreakdown | null;
+  /** 空数组 = 无独立来源信号，不能把高分当成「已被证实」 */
+  evidence?: MatchEvidence[];
 }
 
 /** 后端已经算好的「哪个候选最像」——含分差与「不确定」判定。
