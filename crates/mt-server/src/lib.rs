@@ -397,6 +397,22 @@ pub async fn run_server_with_hooks(
     let conn = mt_db::open_migrated(&db_path)?;
     // 崩溃恢复必须在后台线程之前完成（见 startup_recovery 的注释）
     startup_recovery(&conn, &data_dir);
+    // 回收区对账放**后台**：它要遍历库根，`Path::exists()` 对不可达的网络盘会阻塞
+    // 60~70 秒。同步做的话，NAS 一离线内嵌服务就走不到 bind，桌面窗口只剩
+    // 「无法连接本地服务（Failed to fetch）」（实测：摘掉该库根行后 47ms 启动完成）。
+    // 本地盘照常对账，只是晚几秒；网络盘等它可达再对账。
+    {
+        let wdb_path = wdb_path.clone();
+        spawn_worker("trash-reconcile", move || {
+            // 让接口先起来，别和启动路径抢 SQLite 写锁
+            std::thread::sleep(std::time::Duration::from_secs(5));
+            let Some(c) = worker_conn(&wdb_path) else {
+                return;
+            };
+            let (roots, fixed) = crate::routes::infra::reconcile_trash_roots(&c);
+            tracing::info!(roots, fixed, "trash reconcile 完成（后台）");
+        });
+    }
     // 启动即加载界面里保存的配置与每源代理（界面优先，环境变量兜底）
     // 先把历史遗留的 `config.<key>` 键搬到裸键：一张表、一个命名空间
     let moved = config::migrate_legacy_keys(&conn);

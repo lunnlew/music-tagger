@@ -168,26 +168,20 @@ pub(crate) fn startup_recovery(conn: &rusqlite::Connection, data_dir: &std::path
         removed = tmp_removed,
         "startup recovery: temp scan"
     );
-    // 回收区对账：修掉"文件已移动、库里没记账"的崩溃残留（只对可达的库根跑）
-    let mut trash_fixed = 0usize;
-    if let Ok(mut stmt) = conn.prepare("SELECT library_id, path FROM library_root")
-        && let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
-    {
-        for (lib_id, root) in rows.flatten() {
-            let p = std::path::Path::new(&root);
-            if !p.exists() {
-                continue; // 网络盘不可达时不要在这里阻塞
-            }
-            trash_fixed += trash::reconcile(conn, p, lib_id);
-        }
-    }
+    // 回收区对账搬到这里以外了：见下方 `trash_fixed = 0` 处的说明。
     // 封面索引对账：老库升级后目录里有封面但库里没记 → 补记；
     // 文件被手工删掉但库里还记着 → 清掉。「缺封面」筛选才可信。
+    // （只碰 data_dir + 数据库，纯本地、毫秒级，留在同步路径没问题。）
     let (cover_added, cover_cleared) = coversource::reconcile_covers(conn, data_dir);
+    // 回收区对账**不在这里做**：它要遍历库根，而 `Path::exists()` 对不可达的
+    // `\\host\share\...` 会阻塞 60~70 秒。同步跑的话，NAS 一离线内嵌服务就永远
+    // 走不到 bind，窗口只显示「无法连接本地服务」。
+    // 它属于「崩溃残留清理」这类锦上添花的工作 —— 交给后台 worker
+    // （`reconcile_trash_roots`，bind 之后异步跑），本地盘也照跑，只是晚几秒。
+    let trash_fixed = 0usize;
     if claimed > 0
         || stale > 0
         || tmp_removed > 0
-        || trash_fixed > 0
         || cover_added > 0
         || cover_cleared > 0
     {
@@ -217,6 +211,38 @@ impl AppState {
         let _ = c.busy_timeout(std::time::Duration::from_secs(2));
         Some(c)
     }
+}
+
+/// 回收区对账（**后台**跑）：修掉「文件已移动、库里没记账」的崩溃残留。
+///
+/// 为什么不在 `startup_recovery` 里同步做：它要遍历库根，而 `Path::exists()` 对
+/// 不可达的 `\\host\share\...` 会阻塞 60~70 秒（实测）。同步做的话，一个离线 NAS
+/// 就能让内嵌服务永远走不到 bind，桌面窗口只显示「无法连接本地服务（Failed to
+/// fetch）」——用户完全无从下手（摘掉该库根行后同一库 47ms 启动完成，可作对照）。
+///
+/// 这里是后台 worker，阻塞是无害的：本地盘照常对账，网络盘在它可达之后再对账。
+/// 返回（对账过的库根数, 修复条数）。
+pub(crate) fn reconcile_trash_roots(conn: &rusqlite::Connection) -> (usize, usize) {
+    let mut roots_done = 0usize;
+    let mut fixed = 0usize;
+    let Ok(mut stmt) = conn.prepare("SELECT library_id, path FROM library_root") else {
+        return (0, 0);
+    };
+    let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))) else {
+        return (0, 0);
+    };
+    for (lib_id, root) in rows.flatten() {
+        let p = std::path::Path::new(&root);
+        if !p.exists() {
+            // 不可达（离线网络盘 / 盘符没挂）→ 跳过。这里阻塞几十秒没关系，
+            // 因为是后台线程，不挡任何 HTTP 请求。
+            tracing::info!(root = %root, "trash reconcile: 库根不可达，跳过");
+            continue;
+        }
+        roots_done += 1;
+        fixed += trash::reconcile(conn, p, lib_id);
+    }
+    (roots_done, fixed)
 }
 
 /// 运维视图：配额、熔断、建议状态分布、指纹分布。
