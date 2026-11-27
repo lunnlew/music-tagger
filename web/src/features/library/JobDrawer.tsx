@@ -114,7 +114,12 @@ export function JobDrawer() {
               value={scopeDraft ?? ""}
               onChange={(e) => setScopeDraft(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter") void saveScope(scopeDraft ?? "");
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  // 输入法确认候选字时也发 Enter：组合中不能提交半截目录前缀。
+                  if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+                  void saveScope(scopeDraft ?? "");
+                }
               }}
             />
             <button className="job-scope-btn" onClick={() => void saveScope(scopeDraft ?? "")}>

@@ -107,6 +107,8 @@ export function CommandPalette() {
       setIdx((i) => Math.max(i - 1, 0));
     } else if (e.key === "Enter") {
       e.preventDefault();
+      // 搜索框用输入法输入中文时，确认候选字的 Enter 不能跳转。
+      if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
       const row = rows[idx];
       if (row) choose(row);
     }
