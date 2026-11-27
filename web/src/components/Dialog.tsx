@@ -89,6 +89,8 @@ export function DialogHost() {
         close(false);
       } else if (e.key === "Enter" && state.kind === "form") {
         e.preventDefault();
+        // 表单字段用输入法输入中文时，确认候选字的 Enter 不能提交。
+        if (e.isComposing || e.keyCode === 229) return;
         submit();
       }
     };
