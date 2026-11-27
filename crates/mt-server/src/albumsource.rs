@@ -76,6 +76,48 @@ fn store(conn: &Connection, key: &str, info: &ReleaseInfo) -> Result<(), rusqlit
     Ok(())
 }
 
+/// 在 MB release 搜索结果里挑最匹配的一个：标题相似度为主、艺术家相似度为辅。
+/// 明显不匹配的候选直接排除；同分/近分不猜，返回 None 让结果留在人工侧（也不写缓存）。
+fn pick_best_release(
+    album: &str,
+    artist: Option<&str>,
+    cands: &[mt_sources::Candidate],
+) -> Option<mt_sources::Candidate> {
+    let mut scored: Vec<(f32, &mt_sources::Candidate)> = Vec::new();
+    for c in cands {
+        let title_sim = mt_core::score::text_similarity(album, &c.title);
+        if title_sim < 0.6 {
+            continue;
+        }
+        let artist_sim = match (artist, c.artist.as_deref()) {
+            (Some(want), Some(got)) => {
+                let a = mt_core::score::text_similarity(want, got);
+                // 两侧都有艺术家但明显不同 → 同名不同专辑/翻唱，不选
+                if a < 0.5 {
+                    continue;
+                }
+                a
+            }
+            // 一侧未知：不奖不罚
+            _ => 0.5,
+        };
+        scored.push((title_sim * 0.7 + artist_sim * 0.3, c));
+    }
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let (best, cand) = scored.first()?;
+    if *best < 0.6 {
+        return None;
+    }
+    // 并列/近分时不静默取第一条
+    if scored
+        .get(1)
+        .is_some_and(|(second, _)| best - second < 0.05)
+    {
+        return None;
+    }
+    Some((*cand).clone())
+}
+
 /// 专辑级查询：先查缓存，再走 `search`（真网络由调用方注入）。
 /// 无专辑名时直接返回 Ok(None)（没有可查的键）。
 pub fn lookup_with(
@@ -99,7 +141,7 @@ pub fn lookup_with(
         artist: artist.map(str::to_string),
     };
     let hits = search(&q)?;
-    let Some(c) = hits.into_iter().next() else {
+    let Some(c) = pick_best_release(album, artist, &hits) else {
         return Ok(None);
     };
     let info = ReleaseInfo {
@@ -222,6 +264,59 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn release_candidates_are_reranked_before_selection() {
+        let c = mem();
+        let wrong_first = cand("rel-live", "乐与怒 (Live)");
+        let right = cand("rel-studio", "乐与怒");
+        let first = lookup_with(&c, "乐与怒", Some("Beyond"), |_| {
+            Ok(vec![wrong_first, right.clone()])
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(first.release_id, "rel-studio");
+        // 缓存里也应是重排后选中的正确发行
+        let second = lookup_with(&c, "乐与怒", Some("Beyond"), |_| {
+            panic!("第二次必须命中缓存")
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(second, first);
+    }
+
+    #[test]
+    fn mismatched_artist_and_near_tie_return_none_without_cache() {
+        let c = mem();
+        let other_artist = mt_sources::Candidate {
+            artist: Some("Others".into()),
+            ..cand("rel-other", "乐与怒")
+        };
+        assert!(
+            lookup_with(&c, "乐与怒", Some("Beyond"), |_| Ok(vec![other_artist]))
+                .unwrap()
+                .is_none(),
+            "同名不同艺术家不应被选中"
+        );
+
+        let c2 = mem();
+        let a = cand("rel-a", "乐与怒");
+        let b = cand("rel-b", "乐与怒");
+        assert!(
+            lookup_with(&c2, "乐与怒", None, |_| Ok(vec![a, b]))
+                .unwrap()
+                .is_none(),
+            "同分候选不应静默选第一条"
+        );
+        // 不确定不应写缓存：下一次仍会真正查询
+        let mut calls = 0;
+        let _ = lookup_with(&c2, "乐与怒", None, |_| {
+            calls += 1;
+            Ok(vec![])
+        })
+        .unwrap();
+        assert_eq!(calls, 1, "不确定结果不得写入长期缓存");
     }
 
     #[test]
