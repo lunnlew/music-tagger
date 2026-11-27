@@ -11,7 +11,10 @@ const MARKERS: &[(&str, &str)] = &[
     ("remaster", "remaster"),
     ("重制版", "remaster"),
     ("重制", "remaster"),
-    ("deluxe edition", "deluxe"),
+    // 多词别名必须是「已归一化」形式（normalized 会去空格/标点）：
+    // "deluxe edition" 若不写成 "deluxeedition"，归一化后永远匹配不上，
+    // 反而被后续的短别名 "deluxe" + "edit" 拆开，制造虚假版本差异。
+    ("deluxeedition", "deluxe"),
     ("deluxe", "deluxe"),
     ("豪华版", "deluxe"),
     ("expanded", "expanded"),
@@ -21,7 +24,7 @@ const MARKERS: &[(&str, &str)] = &[
     ("翻唱", "cover"),
     ("mono", "mono"),
     ("stereo", "stereo"),
-    ("radio edit", "edit"),
+    ("radioedit", "edit"),
     ("edit", "edit"),
     ("session", "session"),
     ("现场版", "live"),
@@ -187,6 +190,38 @@ mod tests {
         let (base, marks) = version_markers("晴天 (Live) (Remastered)");
         assert!(marks.contains("live") && marks.contains("remaster"));
         assert!(crate::normalized(&base).starts_with('晴'));
+    }
+
+    #[test]
+    fn multiword_version_aliases_survive_normalization() {
+        // "Deluxe Edition"/"Radio Edit" 含空格；输入先被 normalized 去空格后，
+        // 必须仍按整词命中，不能被拆成 deluxe + edit 制造虚假版本差异。
+        let (base_a, marks_a) = version_markers("晴天 (Deluxe Edition)");
+        let (base_b, marks_b) = version_markers("晴天 (Deluxe)");
+        assert_eq!(
+            marks_a, marks_b,
+            "Deluxe Edition 与 Deluxe 应是同一版本标记"
+        );
+        assert_eq!(marks_a, BTreeSet::from(["deluxe".to_string()]));
+
+        let (base_radio, marks_radio) = version_markers("晴天 (Radio Edit)");
+        let (base_edit, marks_edit) = version_markers("晴天 (Edit)");
+        assert_eq!(
+            marks_radio, marks_edit,
+            "Radio Edit 与 Edit 应是同一版本标记"
+        );
+        assert_eq!(marks_radio, BTreeSet::from(["edit".to_string()]));
+        assert_eq!(
+            crate::score::similarity(&base_radio, &base_edit),
+            1.0,
+            "Radio Edit 不应在基准标题里留下 radio 尾巴"
+        );
+
+        assert_eq!(
+            crate::score::similarity(&base_a, &base_b),
+            1.0,
+            "同一版本标记的标题不应被虚假标记差异打折扣"
+        );
     }
 
     #[test]
