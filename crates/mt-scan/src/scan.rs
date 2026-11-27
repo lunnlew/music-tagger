@@ -17,6 +17,21 @@ const INFER_MIN_CONFIDENCE: f32 = 0.6;
 
 use mt_core::TagSet;
 
+/// 读不到标签时按相对路径推断；置信度不足或推不出可用字段则不采纳。
+///
+/// `read_head_tail_open` 现在为了保住时长，会把「解析成功但没有标签」也返回
+/// `Ok(空 TagSet)`。空标签与 `NoTag` 对用户是同一件事，必须走同一条推断逻辑，
+/// 否则无标签 WAV/MP3 会被当成「已读标签」，文件名里的信息白白丢掉。
+fn inferred_fallback(rel: &str) -> Option<TagSet> {
+    let inf = mt_core::infer::from_rel_path(rel);
+    let usable = inf.confidence >= INFER_MIN_CONFIDENCE
+        && (inf.tags.title.is_some() || inf.tags.artist.is_some() || inf.tags.album.is_some());
+    usable.then_some(inf.tags)
+}
+
+/// 推断成功时写进 `read_error` 的来源说明：界面上一眼能看出这是「猜的」。
+const INFERRED_NOTE: &str = "无标签：按文件名推断";
+
 #[derive(Debug, Clone)]
 pub struct ScanRules {
     /// 目录名命中即整棵跳过（任意层级）
@@ -1032,36 +1047,44 @@ fn scan_inner(
                     tags,
                     size,
                     mtime,
-                } => ScanEntry {
-                    rel_path: f.rel.clone(),
-                    path_key: f.key.clone(),
-                    size: if size > 0 { size } else { f.size },
-                    mtime: if mtime > 0 { mtime } else { f.mtime },
-                    duration_sec,
-                    tags: Some(*tags),
-                    read_error: None,
-                },
+                } => {
+                    // 解析成功但标签全空（无 INFO 的 WAV、无 ID3 的 MP3 很常见）：
+                    // 与 NoTag 同义，按文件名推断，同时保留读出来的时长。
+                    // 推不出可用值时保持原来的「解析成功、无标签」，不改变下游 tag 行语义。
+                    let (tags, read_error) = if *tags == TagSet::default() {
+                        match inferred_fallback(&f.rel) {
+                            Some(inf) => (Some(inf), Some(INFERRED_NOTE.to_string())),
+                            None => (Some(*tags), None),
+                        }
+                    } else {
+                        (Some(*tags), None)
+                    };
+                    ScanEntry {
+                        rel_path: f.rel.clone(),
+                        path_key: f.key.clone(),
+                        size: if size > 0 { size } else { f.size },
+                        mtime: if mtime > 0 { mtime } else { f.mtime },
+                        duration_sec,
+                        tags,
+                        read_error,
+                    }
+                }
                 Outcome::NoTag { size, mtime } => {
                     // 没有标签，但文件名/目录名里可能有信息（转存时标签被剥掉很常见）。
                     // 按路径推断填上，并把来源写进 read_error——界面上一眼能看出
                     // 这是「猜的」，刮削成功后会被真实值覆盖。
-                    let inf = mt_core::infer::from_rel_path(&f.rel);
-                    let usable = inf.confidence >= INFER_MIN_CONFIDENCE
-                        && (inf.tags.title.is_some()
-                            || inf.tags.artist.is_some()
-                            || inf.tags.album.is_some());
+                    let (tags, read_error) = match inferred_fallback(&f.rel) {
+                        Some(inf) => (Some(inf), Some(INFERRED_NOTE.to_string())),
+                        None => (None, None),
+                    };
                     ScanEntry {
                         rel_path: f.rel.clone(),
                         path_key: f.key.clone(),
                         size: if size > 0 { size } else { f.size },
                         mtime: if mtime > 0 { mtime } else { f.mtime },
                         duration_sec: 0,
-                        tags: if usable { Some(inf.tags) } else { None },
-                        read_error: if usable {
-                            Some("无标签：按文件名推断".to_string())
-                        } else {
-                            None
-                        },
+                        tags,
+                        read_error,
                     }
                 }
                 Outcome::Failed { error } => {
@@ -1069,23 +1092,18 @@ fn scan_inner(
                     // 读失败也照样按路径推断：WMA 这类「lofty 不认识的格式」会走到
                     // 这里（报 No format could be determined），但文件名里有信息。
                     // 保留原始错误，并注明已推断，界面上两者都能看到。
-                    let inf = mt_core::infer::from_rel_path(&f.rel);
-                    let usable = inf.confidence >= INFER_MIN_CONFIDENCE
-                        && (inf.tags.title.is_some()
-                            || inf.tags.artist.is_some()
-                            || inf.tags.album.is_some());
+                    let (tags, read_error) = match inferred_fallback(&f.rel) {
+                        Some(inf) => (Some(inf), Some(format!("{error}（已按文件名推断）"))),
+                        None => (None, Some(error)),
+                    };
                     ScanEntry {
                         rel_path: f.rel.clone(),
                         path_key: f.key.clone(),
                         size: f.size,
                         mtime: f.mtime,
                         duration_sec: 0,
-                        tags: if usable { Some(inf.tags) } else { None },
-                        read_error: Some(if usable {
-                            format!("{error}（已按文件名推断）")
-                        } else {
-                            error
-                        }),
+                        tags,
+                        read_error,
                     }
                 }
             };

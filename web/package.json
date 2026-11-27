@@ -5,10 +5,11 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "node scripts/check-desktop-nav.mjs && node scripts/check-ime-enter.mjs && node scripts/check-i18n.mjs && tsc --noEmit && vite build",
+    "build": "node scripts/check-desktop-nav.mjs && node scripts/check-color-scheme.mjs && node scripts/check-ime-enter.mjs && node scripts/check-i18n.mjs && tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "check:nav": "node scripts/check-desktop-nav.mjs",
+    "check:color-scheme": "node scripts/check-color-scheme.mjs",
     "check:ime": "node scripts/check-ime-enter.mjs",
     "check:i18n": "node scripts/check-i18n.mjs"
   },

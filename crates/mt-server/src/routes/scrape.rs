@@ -231,6 +231,17 @@ pub(crate) async fn api_scrape_recheck(State(st): State<AppState>) -> Response {
         .into_response()
 }
 
+/// 一个批次是否还能领取下一首。processed 统计所有已抢占项：
+/// 成功、失败、noop 与被门控拦下都占额度，避免失败项绕过 cap。
+fn batch_slot_available(total: i64, processed: i64) -> bool {
+    processed >= 0 && processed < total
+}
+
+/// 批次结束时：只要存在写入失败就不要谎报 done。
+fn batch_final_status(failed_items: i64) -> &'static str {
+    if failed_items > 0 { "failed" } else { "done" }
+}
+
 /// 批量接受建议（ADR-0001：只写数据库，不碰音频文件）。
 /// 交给后台任务跑，避免几百首时同步请求超时。
 /// 进度写进 job（kind='scrape-apply'），可在任务中心暂停/取消。
@@ -290,8 +301,8 @@ pub(crate) async fn api_scrape_apply_all(State(st): State<AppState>) -> Response
             );
             conn.last_insert_rowid()
         };
-        let mut done = 0i64;
         let mut failed_items = 0i64;
+        let mut processed = 0i64;
         loop {
             // 暂停/取消：读 job 状态
             let (status, keys): (String, Vec<(i64, String, f64)>) = {
@@ -327,17 +338,45 @@ pub(crate) async fn api_scrape_apply_all(State(st): State<AppState>) -> Response
                 tracing::info!(job_id, status = %status, "scrape-apply stopped");
                 break;
             }
+            // cap 是本批硬停止条件：不论前面是成功还是失败，都不再领取新任务。
+            // 放在取消判断之后：用户已取消时不能把 job 覆盖回 done/failed。
+            if !batch_slot_available(total, processed) {
+                let Ok(conn) = db.lock() else { break };
+                // 同一把锁内复查取消状态：用户可能在上一次读状态后取消了任务。
+                let current_status: String = conn
+                    .query_row(
+                        "SELECT status FROM job WHERE id = ?1",
+                        params![job_id],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or_else(|_| "running".to_string());
+                if current_status != "running" {
+                    break;
+                }
+                let final_status = batch_final_status(failed_items);
+                let error = if failed_items > 0 {
+                    format!("{failed_items} 首写入失败")
+                } else {
+                    String::new()
+                };
+                let _ = conn.execute(
+                    "UPDATE job SET status = ?2, total = ?3, progress = ?4, error = ?5,
+                     heartbeat_at = unixepoch() WHERE id = ?1",
+                    params![job_id, final_status, processed, processed, error],
+                );
+                break;
+            }
             let Some((track_id, value, score)) = keys.into_iter().next() else {
                 // 队列跑空：只有全部成功才算完成，有失败就如实标记 failed
                 let Ok(conn) = db.lock() else { break };
-                let final_status = if failed_items > 0 { "failed" } else { "done" };
+                let final_status = batch_final_status(failed_items);
                 let _ = conn.execute(
                     "UPDATE job SET status = ?2, total = ?3, error = ?4, heartbeat_at = unixepoch()
                      WHERE id = ?1",
                     params![
                         job_id,
                         final_status,
-                        done + failed_items,
+                        processed,
                         if failed_items > 0 {
                             format!("{failed_items} 首写入失败")
                         } else {
@@ -366,8 +405,11 @@ pub(crate) async fn api_scrape_apply_all(State(st): State<AppState>) -> Response
                     )
                     .unwrap_or(0);
                 if taken == 0 {
-                    continue; // 已被别的线程抢走
+                    continue; // 已被别的线程抢走，不计本批额度
                 }
+                // 抢占即占一个名额：后续无论 written / skipped / noop / failed
+                // 都不再领取新项，进度也按真实已处理数展示。
+                processed += 1;
             }
             let changes: Vec<mt_api::FieldChangeDto> =
                 serde_json::from_str::<serde_json::Value>(&value)
@@ -420,7 +462,6 @@ pub(crate) async fn api_scrape_apply_all(State(st): State<AppState>) -> Response
             match res {
                 Ok(w) if w.outcome == "written" => {
                     write_ok = true;
-                    done += 1;
                     tracing::info!(track_id, "scrape-apply item ok");
                 }
                 Ok(w) if w.outcome == "skipped" => {
@@ -468,7 +509,7 @@ pub(crate) async fn api_scrape_apply_all(State(st): State<AppState>) -> Response
                 );
                 let _ = conn.execute(
                     "UPDATE job SET progress = ?2, heartbeat_at = unixepoch() WHERE id = ?1",
-                    params![job_id, done],
+                    params![job_id, processed],
                 );
             }
             std::thread::sleep(std::time::Duration::from_millis(150));
@@ -1575,6 +1616,27 @@ mod tests {
     }
 
     #[test]
+    fn apply_all_stops_when_processed_reaches_cap() {
+        // 成功、失败、noop、被门控拦下都算已处理；合计到 total 就不能再领取。
+        assert!(batch_slot_available(3, 0));
+        assert!(batch_slot_available(3, 2));
+        assert!(!batch_slot_available(3, 3));
+        assert!(!batch_slot_available(3, 4));
+    }
+
+    #[test]
+    fn apply_all_with_empty_cap_claims_nothing() {
+        assert!(!batch_slot_available(0, 0));
+        assert!(!batch_slot_available(-1, 0));
+    }
+
+    #[test]
+    fn apply_all_final_status_reflects_failed_items() {
+        assert_eq!(batch_final_status(0), "done");
+        assert_eq!(batch_final_status(2), "failed");
+    }
+
+    #[test]
     fn unified_selection_ranks_candidates_with_core_engine() {
         let hits = vec![
             hit("qq", "完全不同的歌", "别人", false),
@@ -1652,10 +1714,16 @@ mod tests {
             Fault
         );
         assert_eq!(acoustid_error_kind("远程证书错误：连接超时"), Fault);
-        assert_eq!(acoustid_error_kind("AcoustID 没有匹配结果（已缓存）"), NoMatch);
+        assert_eq!(
+            acoustid_error_kind("AcoustID 没有匹配结果（已缓存）"),
+            NoMatch
+        );
         assert_eq!(acoustid_error_kind("AcoustID 返回了空结果"), NoMatch);
         assert_eq!(acoustid_error_kind("AcoustID 未启用"), Unavailable);
-        assert_eq!(acoustid_error_kind("这首还没有 Chromaprint 指纹"), Unavailable);
+        assert_eq!(
+            acoustid_error_kind("这首还没有 Chromaprint 指纹"),
+            Unavailable
+        );
     }
 
     #[test]
