@@ -467,7 +467,12 @@ pub(crate) async fn api_scrape_apply_all(State(st): State<AppState>) -> Response
                     // 自动写回：**不能冒充手动**。这里原来是
                     // ConfirmSourceDto::User，于是写回绕过了分级与锁
                     // （准入闸门按 source 区分手动/自动，见 SPEC-write-guard）。
-                    source: mt_api::ConfirmSourceDto::Policy { level: 1 },
+                    // #47：级别取当前生效配置（每库 > 全局），不能写死 L1——
+                    // 否则用户在设置里选的 L2/L3 被压回「只补空」。字段锁、
+                    // 只读、ConfirmedPatch、Probation 仍由 accept_proposal 判定。
+                    source: mt_api::ConfirmSourceDto::Policy {
+                        level: patches::requested_automation_level(&conn, track_id),
+                    },
                     request_id: Some(format!("scrape-all-{track_id}")),
                     // 置信度 = 匹配分数。分级门控（L1 只补空、L2 精度门控）按它判定
                     confidence: Some(score as f32),
