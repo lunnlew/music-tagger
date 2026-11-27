@@ -388,9 +388,8 @@ fn fpcalc_compressed(path: &Path) -> Option<String> {
     Some(fp)
 }
 
-/// 曲目文件绝对路径（用于现场跑 fpcalc）
-#[allow(dead_code)]
-fn track_file(conn: &Connection, track_id: i64) -> Option<std::path::PathBuf> {
+/// 曲目文件绝对路径（sidecar 候选也要从同一目录读起）
+pub(crate) fn track_file(conn: &Connection, track_id: i64) -> Option<std::path::PathBuf> {
     let (rel, base): (String, String) = conn
         .query_row(
             "SELECT t.rel_path, l.base_dir FROM track t JOIN library l ON l.id = t.library_id

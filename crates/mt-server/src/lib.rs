@@ -25,6 +25,7 @@ mod locks;
 mod matcher;
 mod musicbrainz;
 mod notify;
+mod nfosource;
 mod organize;
 mod patches;
 mod policy;
@@ -1278,9 +1279,14 @@ pub async fn run_server_with_hooks(
                          NOT EXISTS (SELECT 1 FROM scrape_proposal sp WHERE sp.track_id = t.id)
                          OR EXISTS (SELECT 1 FROM scrape_proposal sp
                                     WHERE sp.track_id = t.id
-                                      AND sp.status = 'failed'
-                                      AND sp.retry_count < 5
-                                      AND sp.next_retry_at <= unixepoch())
+                                      AND (
+                                        (sp.status = 'failed'
+                                         AND sp.retry_count < 5
+                                         AND sp.next_retry_at <= unixepoch())
+                                        OR (sp.status = 'noop'
+                                            AND sp.fp_miss_retried = 0
+                                            AND json_extract(sp.payload, '$.fingerprint_miss') = 1)
+                                      ))
                        )
                      ORDER BY (f.track_id IS NULL), t.id LIMIT 1",
                     params![shards, shard, scope],
@@ -1307,24 +1313,15 @@ pub async fn run_server_with_hooks(
                         propose_one(&conn, track_id, scrape_min_score(), false)
                     };
                     let (payload, log_msg) = match outcome {
-                        Ok((ok, score, props, reason)) => {
-                            let v = serde_json::json!({
-                                "ok": ok,
-                                "score": score,
-                                "proposals": props,
-                                "reason": reason,
-                                "at": std::time::SystemTime::now()
+                        Ok(out) => {
+                            let mut v = out.to_payload();
+                            v["at"] = serde_json::json!(
+                                std::time::SystemTime::now()
                                     .duration_since(std::time::UNIX_EPOCH)
                                     .map(|d| d.as_secs())
-                                    .unwrap_or(0),
-                            });
-                            (
-                                v.to_string(),
-                                format!(
-                                    "ok={ok} props={}",
-                                    v["proposals"].as_array().map(|a| a.len()).unwrap_or(0)
-                                ),
-                            )
+                                    .unwrap_or(0)
+                            );
+                            (v.to_string(), out.log_line())
                         }
                         Err(e) => {
                             tracing::warn!(track_id, error = %e, "scrape item failed");
@@ -1360,14 +1357,15 @@ pub async fn run_server_with_hooks(
                         let _ = (ok, has_props, score);
                         // 失败要能重试：按 1 分钟起、翻倍、最多 1 小时退避；
                         // 配额耗尽直接等到第二天零点，避免把整个队列刷成 failed。
-                        let backoff: i64 = if status == "failed" {
-                            let prev: i64 = conn
-                                .query_row(
-                                    "SELECT coalesce(retry_count, 0) FROM scrape_proposal WHERE track_id = ?1",
-                                    params![track_id],
-                                    |r| r.get(0),
-                                )
-                                .unwrap_or(0);
+                        // noop + fingerprint_miss 另用 fp_miss_retried 只重排一次。
+                        let prev: i64 = conn
+                            .query_row(
+                                "SELECT coalesce(retry_count, 0) FROM scrape_proposal WHERE track_id = ?1",
+                                params![track_id],
+                                |r| r.get(0),
+                            )
+                            .unwrap_or(0);
+                        let backoff: i64 = if status == "failed" && prev < 5 {
                             if log_msg.contains("已达上限") || log_msg.contains("quota") {
                                 let now = std::time::SystemTime::now()
                                     .duration_since(std::time::UNIX_EPOCH)
@@ -1382,8 +1380,8 @@ pub async fn run_server_with_hooks(
                             0
                         };
                         let _ = conn.execute(
-                        "INSERT INTO scrape_proposal (track_id, status, score, payload, retry_count, next_retry_at, updated_at)
-                         VALUES (?1, ?2, ?3, ?4, 0, 0, unixepoch())
+                        "INSERT INTO scrape_proposal (track_id, status, score, payload, retry_count, next_retry_at, fp_miss_retried, updated_at)
+                         VALUES (?1, ?2, ?3, ?4, 0, 0, 0, unixepoch())
                          ON CONFLICT(track_id) DO UPDATE SET
                            status = excluded.status, score = excluded.score,
                            payload = excluded.payload,
@@ -1391,6 +1389,9 @@ pub async fn run_server_with_hooks(
                                               THEN scrape_proposal.retry_count + 1 ELSE 0 END,
                            next_retry_at = CASE WHEN excluded.status = 'failed'
                                                 THEN unixepoch() + ?5 ELSE 0 END,
+                           fp_miss_retried = CASE WHEN excluded.status = 'noop'
+                                                  AND json_extract(excluded.payload, '$.fingerprint_miss') = 1
+                                                  THEN 1 ELSE 0 END,
                            updated_at = unixepoch()",
                         params![track_id, status, score, payload, backoff],
                     );

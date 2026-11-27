@@ -7,6 +7,7 @@
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json, Response};
+use mt_core::{TrackMeta, Weights, recognize};
 use rusqlite::params;
 use serde::Deserialize;
 
@@ -133,46 +134,68 @@ pub(crate) async fn api_scrape_recheck(State(st): State<AppState>) -> Response {
             };
             waited_secs = waited_secs.saturating_add(1);
 
-            let payload = match outcome {
-                Ok((ok, score, props, reason)) => serde_json::json!({
-                    "ok": ok, "score": score, "proposals": props, "reason": reason,
-                    "rechecked": true,
-                    "at": std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_secs()).unwrap_or(0),
-                })
-                .to_string(),
+            let (payload, score) = match outcome {
+                Ok(out) => {
+                    let mut v = out.to_payload();
+                    v["rechecked"] = serde_json::json!(true);
+                    v["at"] = serde_json::json!(
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_secs())
+                            .unwrap_or(0)
+                    );
+                    (v.to_string(), out.score)
+                }
                 Err(e) if is_busy_error(&e) => {
                     // 源整体繁忙：这一首不是"刮削失败"，保持 pending 等恢复后重查，
                     // 并跳出循环（继续打只会白等到冷却结束）。
                     tracing::warn!(track_id, error = %e, "scrape-recheck 源繁忙，暂停本轮");
                     busy = true;
-                    serde_json::json!({
-                        "ok": false, "proposals": [], "reason": e, "retryable": true
-                    })
-                    .to_string()
+                    (
+                        serde_json::json!({
+                            "ok": false, "error": true, "proposals": [], "reason": e,
+                            "retryable": true
+                        })
+                        .to_string(),
+                        None,
+                    )
                 }
                 Err(e) => {
                     tracing::warn!(track_id, error = %e, "scrape-recheck item failed");
-                    serde_json::json!({ "ok": false, "proposals": [], "reason": e }).to_string()
+                    (
+                        serde_json::json!({ "ok": false, "error": true, "proposals": [], "reason": e })
+                            .to_string(),
+                        None,
+                    )
                 }
             };
             if let Ok(conn) = db0.lock() {
+                // 和 worker / 手动查询用同一个状态函数：ok=false 但 proposals 非空
+                // 是 Review 建议（pending），不是 failed。
+                let parsed = serde_json::from_str::<serde_json::Value>(&payload)
+                    .unwrap_or(serde_json::Value::Null);
+                let fp_miss = parsed
+                    .get("fingerprint_miss")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
                 let status = if busy {
-                    // 繁忙导致的未完成：留在待确认队列，不算失败
                     "pending"
-                } else if payload.contains("\"ok\":false") {
-                    "failed"
                 } else {
-                    "pending"
+                    proposal_status(&parsed)
                 };
                 let _ = conn.execute(
-                    "INSERT INTO scrape_proposal (track_id, status, payload, updated_at)
-                     VALUES (?1, ?2, ?3, unixepoch())
+                    "INSERT INTO scrape_proposal (track_id, status, score, payload, retry_count, next_retry_at, fp_miss_retried, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, 0, 0, 0, unixepoch())
                      ON CONFLICT(track_id) DO UPDATE SET
-                       status = excluded.status, payload = excluded.payload,
+                       status = excluded.status, score = excluded.score,
+                       payload = excluded.payload,
+                       retry_count = CASE WHEN excluded.status = 'failed'
+                                          THEN scrape_proposal.retry_count + 1 ELSE 0 END,
+                       next_retry_at = 0,
+                       fp_miss_retried = CASE WHEN excluded.status = 'noop' AND ?5
+                                              THEN 1 ELSE 0 END,
                        updated_at = unixepoch()",
-                    params![track_id, status, payload],
+                    params![track_id, status, score, payload, fp_miss],
                 );
                 done += 1;
                 let _ = conn.execute(
@@ -840,13 +863,38 @@ pub(crate) fn scrape_min_score() -> f64 {
         .unwrap_or(0.90)
 }
 
-/// 单曲提案结果：(ok, score, proposals, reason)
-pub(crate) type ProposeOutcome = (
-    bool,
-    Option<f64>,
-    Vec<musicbrainz::Proposal>,
-    Option<String>,
-);
+/// 单曲提案结果。
+///
+/// `fingerprint_miss` 写进 payload：worker 据此把「指纹没命中、文本也没救回来」
+/// 的 noop 重排一次，避免 AcoustID 刚补齐覆盖时永久 noop。
+pub(crate) struct ProposeOutcome {
+    pub ok: bool,
+    pub score: Option<f64>,
+    pub proposals: Vec<musicbrainz::Proposal>,
+    pub reason: Option<String>,
+    pub fingerprint_miss: bool,
+}
+
+impl ProposeOutcome {
+    pub(crate) fn to_payload(&self) -> serde_json::Value {
+        serde_json::json!({
+            "ok": self.ok,
+            "score": self.score,
+            "proposals": self.proposals,
+            "reason": self.reason,
+            "fingerprint_miss": self.fingerprint_miss,
+        })
+    }
+
+    pub(crate) fn log_line(&self) -> String {
+        format!(
+            "ok={} props={} fingerprint_miss={}",
+            self.ok,
+            self.proposals.len(),
+            self.fingerprint_miss
+        )
+    }
+}
 
 /// 单曲提案（供单点与批量共用）。返回 (ok, score, proposals, reason)
 /// 由刮削结果决定提案状态。
@@ -881,18 +929,19 @@ pub(crate) fn propose_one(
 ) -> Result<ProposeOutcome, String> {
     let mut out = propose_one_core(conn, track_id, min_score, force)?;
     {
-        let sources: Vec<&str> = out.2.iter().map(|p| p.source.as_str()).collect();
-        tracing::info!(target: "mt_server::propose", track_id, ok = out.0,
-            score = out.1, fields = out.2.len(), sources = ?sources,
-            reason = out.3.as_deref().unwrap_or(""), "propose: 完成");
+        let sources: Vec<&str> = out.proposals.iter().map(|p| p.source.as_str()).collect();
+        tracing::info!(target: "mt_server::propose", track_id, ok = out.ok,
+            score = out.score, fields = out.proposals.len(), sources = ?sources,
+            fingerprint_miss = out.fingerprint_miss,
+            reason = out.reason.as_deref().unwrap_or(""), "propose: 完成");
     }
     // 专辑级字段（album/year/artist）与曲目无关：一次发行查询服务整张专辑，
     // 结果缓存 30 天。这里只补充曲目级路径没能给出的字段。
     let extra = album_level_proposals(conn, track_id);
     if !extra.is_empty() {
         let have: std::collections::HashSet<String> =
-            out.2.iter().map(|p| p.field.clone()).collect();
-        out.2
+            out.proposals.iter().map(|p| p.field.clone()).collect();
+        out.proposals
             .extend(extra.into_iter().filter(|p| !have.contains(&p.field)));
     }
     Ok(out)
@@ -1068,136 +1117,240 @@ fn album_level_proposals(conn: &rusqlite::Connection, track_id: i64) -> Vec<musi
     }
 }
 
+/// 把各源 `Fallback` 归一成候选列表。
+///
+/// 失败、限流、无结果、关闭都只是「这个源没给东西」，不能把整首记 failed。
+fn collect_fallback_hits(
+    results: Vec<textsource::Fallback>,
+    fingerprint_miss: bool,
+) -> Vec<textsource::UnifiedHit> {
+    results
+        .into_iter()
+        .filter_map(|result| match result {
+            textsource::Fallback::Hit(hit) => Some(hit),
+            textsource::Fallback::Failed(e) => {
+                tracing::debug!(error = %e, "数据源失败，跳过该源但曲目不记 failed");
+                None
+            }
+            textsource::Fallback::NoHit
+            | textsource::Fallback::NoTitle
+            | textsource::Fallback::Disabled => None,
+        })
+        .map(|mut hit| {
+            hit.fingerprint_miss |= fingerprint_miss;
+            hit
+        })
+        .collect()
+}
+
+/// AcoustID 没命中/不可用时的文本召回：MB 文本 → QQ → 网易云 → 本地 NFO。
+fn text_recall(
+    conn: &rusqlite::Connection,
+    track_id: i64,
+    fingerprint_miss: bool,
+) -> Vec<textsource::UnifiedHit> {
+    collect_fallback_hits(
+        vec![
+            textsource::maybe_fallback(conn, track_id),
+            crate::qqsource::maybe(conn, track_id),
+            crate::qqsource::maybe_netease(conn, track_id),
+            crate::nfosource::maybe(conn, track_id),
+        ],
+        fingerprint_miss,
+    )
+}
+
+struct SelectedHit {
+    hit: textsource::UnifiedHit,
+    score: f32,
+    margin: f32,
+    ambiguous: bool,
+    /// `recognize` 的总分 + margin 判定通过；不代表可以自动写盘。
+    accepted: bool,
+}
+
+/// 用统一识别 seam 给多源候选排序。
+///
+/// 分数、采纳与分差全部由 `mt_core::recognize` 给出；这里不另写阈值。
+/// 所有候选都参与排序（包括与现有标签一致的本地 sidecar），
+/// 否则「在线源说的不一样」会因为没有提案就绕过最高可信的本地证据。
+fn select_unified_hit(
+    local: &TrackMeta,
+    hits: Vec<textsource::UnifiedHit>,
+    min_score: f64,
+) -> Option<SelectedHit> {
+    if hits.is_empty() {
+        return None;
+    }
+    let metas: Vec<TrackMeta> = hits.iter().map(|h| h.meta.clone()).collect();
+    let rec = recognize(
+        local,
+        &metas,
+        &Weights::default(),
+        min_score,
+        mt_core::MIN_MARGIN,
+    );
+    let top = rec.ranked.first()?;
+    let mut hit = hits.get(top.index)?.clone();
+    hit.score = top.score;
+    hit.reason = format!(
+        "{}（综合 {:.2}，分差 {:.2}{}）",
+        hit.reason,
+        top.score,
+        rec.margin,
+        if rec.ambiguous { "，不确定" } else { "" }
+    );
+    Some(SelectedHit {
+        hit,
+        score: top.score,
+        margin: rec.margin as f32,
+        ambiguous: rec.ambiguous,
+        accepted: rec.best.is_some() && !rec.ambiguous,
+    })
+}
+
+/// AcoustID 命中 → 统一候选。
+fn acoustid_hit(
+    _conn: &rusqlite::Connection,
+    local: &TrackMeta,
+    hit: acoustid::LookupResult,
+) -> Option<textsource::UnifiedHit> {
+    let recording_id = hit.recording_id.clone().unwrap_or_default();
+    let mb = musicbrainz::MbRecording {
+        recording_id: recording_id.clone(),
+        title: hit.title.clone(),
+        artist: hit.artist.clone(),
+        album: hit.album.clone(),
+        year: hit.year,
+    };
+    let props = musicbrainz::proposals(
+        &mb,
+        local.title.as_deref(),
+        local.artist.as_deref(),
+        local.album.as_deref(),
+        local.year,
+    );
+    Some(textsource::UnifiedHit {
+        source: "acoustid".into(),
+        score: hit.score as f32,
+        proposals: props,
+        reason: format!("AcoustID 指纹命中 {:.0}%", hit.score * 100.0),
+        meta: TrackMeta {
+            title: hit.title,
+            artist: hit.artist,
+            album: hit.album,
+            // AcoustID 不给时长/曲序：留未知，不能把本地值抄过去冒充候选证据。
+            duration_sec: 0,
+            track_no: None,
+            year: hit.year,
+            source_trust: 1.0,
+        },
+        fingerprint_miss: false,
+    })
+}
+
+fn outcome_from_hits(
+    local: &TrackMeta,
+    hits: Vec<textsource::UnifiedHit>,
+    base_reason: Option<String>,
+    fingerprint_miss: bool,
+) -> ProposeOutcome {
+    let Some(sel) = select_unified_hit(local, hits, mt_core::MIN_SCORE) else {
+        return ProposeOutcome {
+            ok: true,
+            score: None,
+            proposals: Vec::new(),
+            reason: base_reason.or_else(|| Some("没有可用候选".into())),
+            fingerprint_miss,
+        };
+    };
+    let reason = match base_reason {
+        Some(base) => format!("{base}；{}", sel.hit.reason),
+        None => sel.hit.reason.clone(),
+    };
+    // 低于自动采纳下限：不作为建议落库，避免把弱猜测写进待确认队列。
+    if (sel.score as f64) < mt_core::MIN_SCORE {
+        return ProposeOutcome {
+            ok: false,
+            score: Some(sel.score as f64),
+            proposals: Vec::new(),
+            reason: Some(format!(
+                "{reason}；综合分低于采纳下限（margin {:.2}）",
+                sel.margin
+            )),
+            fingerprint_miss: sel.hit.fingerprint_miss,
+        };
+    }
+    // ambiguous 时仍给建议，但 ok=false → 人工复核；信任度维度仍来自 recognizer。
+    let ok = sel.accepted
+        && !sel.ambiguous
+        && sel.hit.source == "acoustid"
+        && !sel.hit.fingerprint_miss;
+    ProposeOutcome {
+        ok,
+        score: Some(sel.score as f64),
+        proposals: sel.hit.proposals,
+        reason: Some(reason),
+        fingerprint_miss: sel.hit.fingerprint_miss,
+    }
+}
+
 fn propose_one_core(
     conn: &rusqlite::Connection,
     track_id: i64,
     min_score: f64,
     force: bool,
 ) -> Result<ProposeOutcome, String> {
+    let local = matcher::local_meta(conn, track_id);
     // force=true 绕过本地缓存（含「没匹配到」的否定缓存），供人工强制重查
-    let hit = match acoustid::lookup(conn, track_id, force) {
-        Ok(h) => h,
-        // AcoustID 不认识这首不是错误：冷门曲目、现场版、自制音频都查不到。
-        // 当成 noop 处理，否则真实库的 failed 会被这类正常结果淹没。
-        Err(e) if e.contains("没有匹配结果") => {
-            return Ok((true, None, Vec::new(), Some(e)));
-        }
-        // 未配置 key / 网络失败等 → MB 文本搜索兜底（Review 级，不掩盖原错误）
-        Err(e) => {
-            use crate::textsource::Fallback;
-            match textsource::maybe_fallback(conn, track_id) {
-                Fallback::Hit(score, props, reason) => {
-                    // MB 文本搜索命中固定 0.5，属于弱猜测。中文曲目先看 QQ：
-                    // 它的分数是真相似度，≥0.75 时明显比 MB 的模糊命中可靠。
-                    if let Fallback::Hit(qs, qprops, qreason) =
-                        crate::qqsource::maybe(conn, track_id)
-                        && qs >= 0.75
-                    {
-                        return Ok((false, Some(qs as f64), qprops, Some(qreason)));
-                    }
-                    return Ok((false, Some(score as f64), props, Some(reason)));
-                }
-                Fallback::NoTitle => return Err(format!("{e}；曲目缺少标题，无法用文本搜索兜底")),
-                // MB 没结果时用中文源再试一次：真实库 99.6% 的曲目在 MB 里查不到
-                Fallback::NoHit => {
-                    for src in [crate::qqsource::maybe, crate::qqsource::maybe_netease] {
-                        if let Fallback::Hit(score, props, reason) = src(conn, track_id) {
-                            return Ok((false, Some(score as f64), props, Some(reason)));
-                        }
-                    }
-                    return Err(format!("{e}；MusicBrainz 文本搜索无结果"));
-                }
-                // MB 文本搜索失败（多半是 503 繁忙）不该挡住中文源：
-                // 两个源各自独立，一个挂了另一个照样能用。
-                Fallback::Failed(err) => {
-                    for src in [crate::qqsource::maybe, crate::qqsource::maybe_netease] {
-                        if let Fallback::Hit(score, props, reason) = src(conn, track_id) {
-                            return Ok((false, Some(score as f64), props, Some(reason)));
-                        }
-                    }
-                    return Err(format!("{e}；MusicBrainz 文本搜索失败：{err}"));
-                }
-                Fallback::Disabled => return Err(e),
-            }
-        }
-    };
-    if hit.score < min_score {
-        // 指纹置信度不够，但文本搜索也许仍能给全字段 → 兜底（Review 级）
-        if let crate::textsource::Fallback::Hit(score, props, reason) =
-            textsource::maybe_fallback(conn, track_id)
-        {
-            return Ok((false, Some(score as f64), props, Some(reason)));
-        }
-        // 文本搜索也没命中，交给中文源（QQ 先、网易云后）
-        for src in [crate::qqsource::maybe, crate::qqsource::maybe_netease] {
-            if let crate::textsource::Fallback::Hit(score, props, reason) = src(conn, track_id) {
-                return Ok((false, Some(score as f64), props, Some(reason)));
-            }
-        }
-        return Ok((
-            false,
-            Some(hit.score),
-            Vec::new(),
-            Some(format!(
-                "AcoustID 置信度 {:.0}% 低于阈值 {:.0}%",
-                hit.score * 100.0,
-                min_score * 100.0
-            )),
-        ));
-    }
-    let Some(recording_id) = hit.recording_id.clone() else {
-        return Ok((
-            // 视为 ok：AcoustID 已经认出这首，只是 MusicBrainz 没有对应录音。
-            // 这属于"无需改动"，不是失败——否则真实库里大量冷门曲目会堆成 failed。
-            true,
-            Some(hit.score),
-            Vec::new(),
-            Some("MusicBrainz 没有对应录音（已匹配 AcoustID）".into()),
-        ));
-    };
-    // AcoustID 的响应里已经带了 releasegroup（专辑 + 首次发行年份），
-    // 有就不用再查 MusicBrainz —— MB 是 1 请求/秒的硬限流，7 万首要 19.7 小时，
-    // 而这里省下来的每一首都等于白赚。只有 AcoustID 没给专辑时才回退查 MB。
-    let mb = if hit.album.is_some() {
-        None
-    } else {
-        match musicbrainz::recording(conn, &recording_id) {
-            Ok(m) => Some(m),
-            Err(e) => {
-                tracing::debug!(track_id, error = %e, "按需查 MusicBrainz 失败，改用 AcoustID 已有字段");
-                None
-            }
-        }
-    };
-    let mb = mb.unwrap_or_else(|| musicbrainz::MbRecording {
-        recording_id: recording_id.clone(),
-        title: hit.title.clone(),
-        artist: hit.artist.clone(),
-        album: hit.album.clone(),
-        year: hit.year,
-    });
-    let (title, artist, album, year): (
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<i32>,
-    ) = conn
-        .query_row(
-            "SELECT title, artist, album, year FROM tag WHERE track_id = ?1",
-            params![track_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )
-        .unwrap_or((None, None, None, None));
-    let props = musicbrainz::proposals(
-        &mb,
-        title.as_deref(),
-        artist.as_deref(),
-        album.as_deref(),
-        year,
-    );
-    Ok((true, Some(hit.score), props, None))
-}
+    let lookup = acoustid::lookup(conn, track_id, force);
 
+    match lookup {
+        Ok(hit) if hit.score >= min_score => {
+            // 指纹高分：直接用它自己的候选走统一打分，不再打文本源。
+            let hits = acoustid_hit(conn, &local, hit).into_iter().collect();
+            Ok(outcome_from_hits(&local, hits, None, false))
+        }
+        Ok(hit) => {
+            // 指纹低分：连同文本召回一起交给统一识别 seam。
+            let fp_score = hit.score;
+            let mut hits = text_recall(conn, track_id, true);
+            if let Some(h) = acoustid_hit(conn, &local, hit) {
+                hits.push(h);
+            }
+            Ok(outcome_from_hits(
+                &local,
+                hits,
+                Some(format!(
+                    "AcoustID 置信度 {:.0}% 低于阈值 {:.0}%，已转文本召回",
+                    fp_score * 100.0,
+                    min_score * 100.0
+                )),
+                false,
+            ))
+        }
+        // AcoustID 不认识这首：以前直接 noop，现在必须继续文本召回。
+        Err(e) if e.contains("没有匹配结果") => {
+            let hits = text_recall(conn, track_id, true);
+            Ok(outcome_from_hits(
+                &local,
+                hits,
+                Some(format!("AcoustID 没有匹配结果，已转文本召回：{e}")),
+                true,
+            ))
+        }
+        // 未配置 key / 网络失败：同样转文本召回，但保留原始原因便于排查。
+        Err(e) => {
+            let hits = text_recall(conn, track_id, true);
+            Ok(outcome_from_hits(
+                &local,
+                hits,
+                Some(format!("AcoustID 不可用，已转文本召回：{e}")),
+                true,
+            ))
+        }
+    }
+}
 /// 批量提案：只读，返回每首的建议；写入由前端逐首走补丁接口（带版本记录）。
 pub(crate) async fn api_scrape_batch(
     State(st): State<AppState>,
@@ -1219,12 +1372,13 @@ pub(crate) async fn api_scrape_batch(
         let mut items: Vec<serde_json::Value> = Vec::new();
         for id in ids {
             match propose_one(&conn, id, min_score, false) {
-                Ok((ok, score, props, reason)) => items.push(serde_json::json!({
-                    "track_id": id, "ok": ok, "score": score,
-                    "proposals": props, "reason": reason,
-                })),
+                Ok(out) => {
+                    let mut v = out.to_payload();
+                    v["track_id"] = serde_json::json!(id);
+                    items.push(v);
+                }
                 Err(e) => items.push(serde_json::json!({
-                    "track_id": id, "ok": false, "score": null,
+                    "track_id": id, "ok": false, "error": true, "score": null,
                     "proposals": [], "reason": e,
                 })),
             }
@@ -1275,33 +1429,31 @@ pub(crate) async fn api_scrape_propose(
         let conn = mt_db::open_migrated(&db_path).map_err(|e| format!("打开数据库失败：{e}"))?;
         // 人工重查用的独立连接：也把界面里保存的代理配置带上
         config::apply_proxy(&conn);
-        let (ok, score, props, reason) = propose_one(&conn, track_id, min_score, force)?;
+        let out = propose_one(&conn, track_id, min_score, force)?;
         // 人工重查的结果也要落库：否则界面上还是旧状态（noop/failed），
         // 用户"点了重查、什么都没变"，也无法在筛选里看到新结果。
-        let _has_props = !props.is_empty();
-        // 状态判定要和 worker 用**同一个**函数（proposal_status）：
-        // 原来这里用旧逻辑「ok=false → failed」，而 Review 级兜底建议
-        // （文本搜索/QQ/网易云）恰好是 ok=false 但 proposals 非空 →
-        // 被标成 failed → 界面只列 pending，用户点了「查询」像什么都没发生，
-        // 还会把「失败」计数刷上去。
-        let status = proposal_status(&serde_json::json!({
-            "ok": ok, "score": score, "proposals": props, "reason": reason,
-        }));
-        let payload = serde_json::json!({
-            "ok": ok, "score": score, "proposals": props, "reason": reason,
-        })
-        .to_string();
+        let payload = out.to_payload();
+        let status = proposal_status(&payload);
+        let payload_str = payload.to_string();
+        let fp_miss = payload
+            .get("fingerprint_miss")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         let _ = conn.execute(
-            "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
-             VALUES (?1, ?2, ?3, ?4, unixepoch())
+            "INSERT INTO scrape_proposal (track_id, status, score, payload, retry_count, next_retry_at, fp_miss_retried, updated_at)
+             VALUES (?1, ?2, ?3, ?4, 0, 0, 0, unixepoch())
              ON CONFLICT(track_id) DO UPDATE SET
                status = excluded.status, score = excluded.score,
-               payload = excluded.payload, updated_at = unixepoch()",
-            params![track_id, status, score, payload],
+               payload = excluded.payload,
+               retry_count = CASE WHEN excluded.status = 'failed'
+                                  THEN scrape_proposal.retry_count + 1 ELSE 0 END,
+               next_retry_at = 0,
+               fp_miss_retried = CASE WHEN excluded.status = 'noop' AND ?5
+                                      THEN 1 ELSE 0 END,
+               updated_at = unixepoch()",
+            params![track_id, status, out.score, payload_str, fp_miss],
         );
-        Ok::<_, String>(serde_json::json!({
-            "ok": ok, "score": score, "proposals": props, "reason": reason,
-        }))
+        Ok::<_, String>(payload)
     })
     .await;
     match out {
@@ -1332,6 +1484,7 @@ pub(crate) async fn api_scrape_propose(
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     }
 }
+
 pub(crate) async fn api_acoustid_lookup(
     State(st): State<AppState>,
     Json(req): Json<AcoustidLookupReq>,
@@ -1365,5 +1518,122 @@ pub(crate) async fn api_acoustid_lookup(
             api_err(code, 3, e)
         }
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mt_core::TrackMeta;
+
+    fn local() -> TrackMeta {
+        TrackMeta {
+            title: Some("晴天".into()),
+            artist: Some("周杰伦".into()),
+            album: Some("叶惠美".into()),
+            duration_sec: 269,
+            track_no: Some(3),
+            year: Some(2003),
+            source_trust: 1.0,
+        }
+    }
+
+    fn hit(
+        source: &str,
+        title: &str,
+        artist: &str,
+        fingerprint_miss: bool,
+    ) -> textsource::UnifiedHit {
+        textsource::UnifiedHit {
+            source: source.into(),
+            score: 0.9,
+            proposals: Vec::new(),
+            reason: source.into(),
+            meta: TrackMeta {
+                title: Some(title.into()),
+                artist: Some(artist.into()),
+                album: Some("叶惠美".into()),
+                duration_sec: 269,
+                track_no: Some(3),
+                year: Some(2003),
+                source_trust: 1.0,
+            },
+            fingerprint_miss,
+        }
+    }
+
+    #[test]
+    fn unified_selection_ranks_candidates_with_core_engine() {
+        let hits = vec![
+            hit("qq", "完全不同的歌", "别人", false),
+            hit("netease", "晴天", "周杰伦", false),
+        ];
+        let picked = select_unified_hit(&local(), hits, 0.6).expect("应选出正确候选");
+        assert_eq!(picked.hit.source, "netease");
+        assert!(picked.score > 0.95, "统一打分应接近 1.0：{}", picked.score);
+        assert!(picked.accepted, "高分且无并列候选应通过 recognizer 判定");
+    }
+
+    #[test]
+    fn unified_selection_keeps_fingerprint_miss_marker() {
+        let hits = vec![hit("netease", "晴天", "周杰伦", true)];
+        let picked = select_unified_hit(&local(), hits, 0.6).expect("应选出候选");
+        assert!(picked.hit.fingerprint_miss, "指纹未命中的标记不能丢");
+    }
+
+    #[test]
+    fn agreeing_local_sidecar_beats_conflicting_online_source() {
+        let mut sidecar = hit("mt.json", "晴天", "周杰伦", false);
+        sidecar.reason = "本地 sidecar 与标签一致".into();
+        // 无字段差异也必须参与排序：它是最强的「不要信在线源」信号。
+        let conflicting = hit("qq", "完全不同的歌", "别人", false);
+        let out = outcome_from_hits(
+            &local(),
+            vec![conflicting, sidecar],
+            None,
+            true,
+        );
+        assert!(out.proposals.is_empty(), "本地证据一致时不覆盖");
+        assert_eq!(proposal_status(&out.to_payload()), "noop");
+    }
+
+    #[test]
+    fn fallback_collection_skips_failures_and_marks_miss() {
+        let results = vec![
+            textsource::Fallback::Failed("MB 繁忙".into()),
+            textsource::Fallback::NoHit,
+            textsource::Fallback::Hit(hit("qq", "晴天", "周杰伦", false)),
+        ];
+        let hits = collect_fallback_hits(results, true);
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].fingerprint_miss);
+        assert_eq!(hits[0].source, "qq");
+    }
+
+    #[test]
+    fn no_hits_are_noop_with_fingerprint_miss_marker() {
+        let out = outcome_from_hits(
+            &local(),
+            Vec::new(),
+            Some("AcoustID 没有匹配结果，已转文本召回".into()),
+            true,
+        );
+        assert!(out.ok, "没有匹配不是查询失败");
+        assert!(out.proposals.is_empty());
+        assert!(out.fingerprint_miss);
+        assert_eq!(proposal_status(&out.to_payload()), "noop");
+    }
+
+    #[test]
+    fn noop_payload_carries_fingerprint_miss_marker() {
+        let out = outcome_from_hits(
+            &local(),
+            Vec::new(),
+            Some("AcoustID 没有匹配结果，已转文本召回".into()),
+            true,
+        );
+        let payload = out.to_payload();
+        assert_eq!(payload["fingerprint_miss"], true);
+        assert_eq!(proposal_status(&payload), "noop");
     }
 }

@@ -7,11 +7,12 @@
 //! 分数来自 `textsearch::pick_best` 的打分；每条提案的 `source` 标明
 //! `qq` 或 `netease`，写进 `tag_field_source` 后界面能看出是哪个源给的。
 
+use mt_core::TrackMeta;
 use rusqlite::{Connection, params};
 
 // clippy::type_complexity：五元组在本文件多处出现，抽别名
 use crate::musicbrainz::Proposal;
-use crate::textsource::Fallback;
+use crate::textsource::{Fallback, UnifiedHit};
 
 /// 各源候选归一后的形状，供 `textsearch::pick_best` 统一打分。
 pub struct Cand {
@@ -454,11 +455,23 @@ where
     }
     tracing::info!(target: "mt_server::fallback", track_id, source = label,
         fields = props.len(), "fallback: 产出提案");
-    Fallback::Hit(
+    Fallback::Hit(UnifiedHit {
+        source: label.to_string(),
         score,
-        props,
-        format!("{}：{} 分 {:.2}", label_name(label), hit.title, score),
-    )
+        proposals: props,
+        reason: format!("{}：{} 分 {:.2}", label_name(label), hit.title, score),
+        meta: TrackMeta {
+            title: Some(hit.title.clone()),
+            artist: Some(hit.artists.join(" & ")),
+            // 现场/合辑文件的源专辑不是这个文件所属的专辑：不让它参与打分。
+            album: if skip_album { None } else { hit.album.clone() },
+            duration_sec: duration.unwrap_or(0),
+            track_no: None,
+            year: None,
+            source_trust: 0.7,
+        },
+        fingerprint_miss: false,
+    })
 }
 
 fn label_name(label: &str) -> &str {
@@ -562,7 +575,7 @@ pub(crate) fn looks_live_or_compilation(rel_path: &str, title: &str) -> bool {
     MARKERS.iter().any(|m| hay.contains(m))
 }
 
-fn is_script_only(from: Option<&str>, to: &str) -> bool {
+pub(crate) fn is_script_only(from: Option<&str>, to: &str) -> bool {
     match from {
         Some(f) => {
             let a = mt_core::search::normalized(f.trim());
@@ -634,15 +647,15 @@ mod tests {
         let f = maybe_with(&conn, 1, "qq", |_q, _n| {
             Ok(vec![cand("稻香", "周杰伦", Some("魔杰座"), Some(2008))])
         });
-        let Fallback::Hit(score, props, reason) = f else {
+        let Fallback::Hit(hit) = f else {
             panic!("应命中");
         };
-        assert!(score > 0.9);
-        assert!(reason.contains("QQ"));
-        let album = props.iter().find(|p| p.field == "album").unwrap();
+        assert!(hit.score > 0.9);
+        assert!(hit.reason.contains("QQ"));
+        let album = hit.proposals.iter().find(|p| p.field == "album").unwrap();
         assert_eq!(album.to, "魔杰座");
         assert_eq!(album.source, "qq");
-        let year = props.iter().find(|p| p.field == "year").unwrap();
+        let year = hit.proposals.iter().find(|p| p.field == "year").unwrap();
         assert_eq!(year.to, "2008");
     }
 
@@ -652,11 +665,11 @@ mod tests {
         let f = maybe_with(&conn, 1, "netease", |_q, _n| {
             Ok(vec![cand("稻香", "周杰伦", Some("魔杰座"), None)])
         });
-        let Fallback::Hit(_, props, reason) = f else {
+        let Fallback::Hit(hit) = f else {
             panic!("应命中");
         };
-        assert!(reason.contains("网易云"));
-        assert!(props.iter().all(|p| p.source == "netease"));
+        assert!(hit.reason.contains("网易云"));
+        assert!(hit.proposals.iter().all(|p| p.source == "netease"));
     }
 
     #[test]

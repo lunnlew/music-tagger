@@ -334,20 +334,32 @@ pub fn fingerprint_cand(conn: &Connection, track_id: i64) -> Option<MatchCand> {
         return None;
     }
 
+    let release_id = hit.recording_id.clone().unwrap_or_default();
+    let local = local_meta(conn, track_id);
+    let cand_meta = TrackMeta {
+        title: Some(title.clone()),
+        artist: artist.clone(),
+        album: album.clone(),
+        // AcoustID 不给时长/曲序：留未知，不能把本地值抄过去冒充候选证据。
+        duration_sec: 0,
+        track_no: None,
+        year,
+        source_trust: 1.0,
+    };
+    let (score, breakdown) = mt_core::recognize::score_pair(&local, &cand_meta, &Weights::default());
+
     Some(MatchCand {
         source: "acoustid".into(),
-        release_id: hit.recording_id.unwrap_or_default(),
+        release_id,
         title,
         artist,
         album,
         year,
         track_count: None,
-        score: hit.score,
+        score: score as f64,
         duration_sec: None,
         track_no: None,
-        // 指纹候选的分数是 AcoustID 的置信度，不是这套公式算出来的，
-        // 硬凑一个 breakdown 反而会误导人 → 不给
-        breakdown: None,
+        breakdown: Some(breakdown),
     })
 }
 
