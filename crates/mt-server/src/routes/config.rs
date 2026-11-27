@@ -237,4 +237,42 @@ mod tests {
             "关闭原因要说清楚，不能只报无 token"
         );
     }
+
+    /// 缺省开关是关的，但没 key 的新装用户不该被说成「主动关闭」；
+    /// 打开开关且有 key 时要恢复为可用。
+    #[test]
+    fn discogs_status_distinguishes_missing_token_from_switch_off() {
+        let check = |enabled: bool, token: &str| {
+            let conn = rusqlite::Connection::open_in_memory().unwrap();
+            conn.execute_batch(
+                "CREATE TABLE preference (key TEXT PRIMARY KEY, value TEXT NOT NULL,
+                                          updated_at INTEGER NOT NULL);",
+            )
+            .unwrap();
+            discogssource::save(
+                &conn,
+                &discogssource::Config {
+                    enabled,
+                    token: token.to_string(),
+                },
+            )
+            .unwrap();
+            build_source_registry(&conn)
+                .provider_statuses()
+                .into_iter()
+                .find(|s| s.descriptor.id == "discogs")
+                .unwrap()
+        };
+
+        let no_key = check(false, "");
+        assert!(!no_key.enabled);
+        assert_eq!(
+            no_key.unavailable_reason.as_deref(),
+            Some("未配置 Discogs token")
+        );
+
+        let on_with_key = check(true, "a-real-looking-token");
+        assert!(on_with_key.enabled);
+        assert_eq!(on_with_key.unavailable_reason, None);
+    }
 }

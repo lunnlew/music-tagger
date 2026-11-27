@@ -266,12 +266,14 @@ impl MetadataSource for DiscogsSource {
     }
 
     fn unavailable_reason(&self) -> Option<String> {
-        if !self.enabled {
-            Some("Discogs 已在设置中关闭".to_string())
-        } else if self.token.is_some() {
-            None
-        } else {
+        // 没 key 才是新装用户的真实阻塞原因；开关关闭只在「有 key 但被关掉」时
+        // 才更贴切，否则会把从未配置过的 Discogs 说成用户主动关闭。
+        if self.token.is_none() {
             Some("未配置 Discogs token".to_string())
+        } else if !self.enabled {
+            Some("Discogs 已在设置中关闭".to_string())
+        } else {
+            None
         }
     }
 
