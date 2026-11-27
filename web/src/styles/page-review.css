@@ -88,16 +88,24 @@
    - rv-table 变成可滚的卡片列表
    - 每个 rv-row 变成一张卡片：头部（勾选+封面+标题+置信度）、主体（原值→新值）、底部（操作）
    数据逻辑一行没动，只换外观。 */
+/* 注意：不要用 flex column 放几百张卡片 —— 子项默认 flex-shrink:1，
+   在实际库（434 首待复核）里每张卡会被压到几像素，文字全部重叠。
+   用普通块流 + margin 间距，高度只由内容决定。 */
 .rv-table {
-  flex: 1;
+  flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
   background: transparent;
   padding: 12px 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 11px;
+  display: block;
+}
+.rv-table > * {
+  flex: none;
+  margin-bottom: 11px;
+}
+.rv-table > *:last-child {
+  margin-bottom: 0;
 }
 /* 表头在卡片流里改成一行小标题（保留 DOM，隐藏勾选格） */
 .rv-head {
@@ -105,6 +113,7 @@
 }
 .rv-row {
   display: block;
+  flex: none;
   position: relative;
   background: var(--surface-solid);
   border: 1px solid var(--line);
@@ -215,36 +224,51 @@
   text-overflow: ellipsis;
   margin-top: 2px;
 }
-/* 第 3、4 格：原值 / 新值 —— DOM 是两列分开的，这里用 grid 把它们塞进同一块
-   .rv-row 是 block，两列各自是 inline-block 并列，每列内 .diff 按行高对齐。 */
-.rv-row > span:nth-child(3),
-.rv-row > span:nth-child(4) {
-  display: inline-block;
-  vertical-align: top;
-  width: 50%;
-  padding: 10px 14px 4px;
-  overflow: visible;
+/* 卡片内部用 grid 排三块：头部 / 原值+新值并排 / 操作。
+   DOM 顺序是 勾选·标题·旧值·新值·置信度·操作，用 grid-area 映射，
+   再把勾选/置信度/操作三个绝对定位到四角 —— 这样一张卡约 110px，
+   一屏能看 6 张（之前旧值和新值上下堆，一张 252px，一屏只有 3 张）。 */
+.rv-row {
+  display: grid;
+  /* 两列不要均分整行（那样中间空一大片），按内容宽度上限排布 */
+  grid-template-columns: minmax(0, 380px) minmax(0, 380px);
+  grid-template-areas:
+    "head head"
+    "old  new";
+  justify-content: start;
+  gap: 6px 20px;
+  padding: 12px 14px 12px 50px;
 }
-.rv-row > span:nth-child(3) {
-  padding-left: 14px;
-  padding-right: 6px;
+.rv-row > span:nth-child(2) {
+  grid-area: head;
+  padding: 0 216px 0 0;   /* 右上角要放置信度 + 操作按钮 */
+  border: 0;
 }
-.rv-row > span:nth-child(4) {
-  padding-left: 6px;
-  padding-right: 14px;
+.rv-row > span:nth-child(3) { grid-area: old; padding: 0; }
+.rv-row > span:nth-child(4) { grid-area: new; padding: 0; }
+
+/* 两列的小标题：原值列左、新值列右，用 ::before 标注 */
+.rv-row > span:nth-child(3)::before,
+.rv-row > span:nth-child(4)::before {
+  display: block;
+  font-size: var(--f-2xs);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  margin-bottom: 4px;
 }
+.rv-row > span:nth-child(3)::before { content: "原值"; }
+.rv-row > span:nth-child(4)::before { content: "新值"; color: var(--success-ink); }
+
 .rv-col {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
+  display: block;
   min-width: 0;
 }
 .rv-col .diff {
-  font-size: 12px;
-  line-height: 1.6;
-  min-height: 22px;
-  padding: 2px 8px;
-  border-radius: var(--r-sm);
+  font-size: var(--f-xs);
+  line-height: 1.55;
+  min-height: 20px;
+  padding: 1px 0;
   display: block;
   white-space: nowrap;
   overflow: hidden;
@@ -257,65 +281,57 @@
 .rv-col .diff .new {
   color: var(--success-ink);
   font-weight: 600;
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: 4px;
   background: var(--success-soft);
-  display: block;
-  padding: 2px 8px;
-  border-radius: var(--r-sm);
 }
-.rv-col .diff .muted {
-  color: var(--muted);
-}
+.rv-col .diff .muted { color: var(--muted); }
 
-/* 第 5 格：置信度 —— 定位到卡片头部右侧 */
+/* 置信度 + 操作：都在卡片右上角同一行，绝对定位不占高度 */
 .rv-row > span:nth-child(5) {
   position: absolute;
-  top: 16px;
-  right: 14px;
+  top: 14px;
+  right: 138px;
   padding: 0;
   overflow: visible;
 }
 .pill {
-  display: inline-block;
-  padding: 3px 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 8px;
   border-radius: var(--r-full);
-  font-size: 12px;
+  font-size: var(--f-2xs);
   font-weight: 600;
-  border: 1px solid var(--line);
+  border: 1px solid transparent;
+  white-space: nowrap;
 }
-.pill-ok {
-  background: var(--success-soft);
-  color: var(--success-ink);
-  border-color: transparent;
-}
-.pill-done {
-  background: var(--warning-soft);
-  color: var(--warning-ink);
-  border-color: transparent;
-}
-.pill-none {
-  background: var(--none-bg);
-  color: var(--none-ink);
-  border-color: transparent;
-}
-/* 第 6 格：操作按钮 —— 卡片底部 */
+.pill-ok { background: var(--success-soft); color: var(--success-ink); }
+.pill-done { background: var(--warning-soft); color: var(--warning-ink); }
+.pill-none { background: var(--none-bg); color: var(--none-ink); }
+
 .rv-row > span:nth-child(6) {
-  display: block;
-  padding: 8px 14px 12px;
-  border-top: 1px solid var(--line);
-  margin-top: 10px;
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  padding: 0;
+  border: 0;
+  margin: 0;
   overflow: visible;
 }
 .rowacts {
   display: flex;
-  gap: 8px;
+  gap: 6px;
   justify-content: flex-end;
 }
 .mini {
   font: inherit;
-  font-size: 12px;
+  font-size: var(--f-2xs);
   font-weight: 500;
-  height: 28px;
-  padding: 0 12px;
+  height: 26px;
+  padding: 0 10px;
   border-radius: var(--r-sm);
   border: 1px solid var(--line-strong);
   background: var(--surface);
@@ -326,29 +342,18 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease);
 }
-.mini:hover {
-  background: var(--surface-2);
-}
+.mini:hover { background: var(--surface-2); }
 .mini.ok {
   background: var(--primary);
   border-color: var(--primary);
   color: var(--primary-ink);
   font-weight: 600;
 }
-.mini.ok:hover {
-  background: var(--primary-hover);
-}
-.mini.skip {
-  color: var(--muted);
-}
-.mini[disabled] {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-.mini[disabled]:hover {
-  background: var(--surface);
-}
+.mini.ok:hover { background: var(--primary-hover); }
+.mini.skip { color: var(--muted); }
+.mini[disabled] { opacity: 0.45; cursor: not-allowed; }
 
 /* ---- 抽屉里的逐字段对照 ---- */
 .dr-meta {
