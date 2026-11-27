@@ -15,6 +15,7 @@ pub mod infer;
 pub mod model;
 pub mod nametag;
 pub mod quality;
+pub mod recognize;
 pub mod score;
 pub mod search;
 pub mod template;
@@ -29,6 +30,7 @@ pub use model::{
     ConfirmSource, ConfirmedPatch, Field, FieldChange, TagPatch, TagSet, apply_confirmed,
 };
 pub use quality::{BreakCfg, CircuitState, next_state, wilson_lower};
+pub use recognize::{MIN_MARGIN, MIN_SCORE, Recognition, Scored, recognize, score_pair};
 pub use score::{
     ScoreBreakdown, TrackMeta, Weights, normalize, score, similarity, text_similarity,
 };

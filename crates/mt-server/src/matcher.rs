@@ -4,7 +4,7 @@
 
 use rusqlite::{Connection, params};
 
-use mt_core::score::{ScoreBreakdown, TrackMeta, Weights, score as core_score};
+use mt_core::score::{ScoreBreakdown, TrackMeta, Weights};
 use mt_sources::{HttpGet, MusicBrainz, ReleaseQuery, UreqClient};
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -39,44 +39,18 @@ const UA: &str = "MusicShelf/0.2 (https://github.com/musicshelf)";
 /// 它们的共同结论是：相似度阈值只能挡住「明显不像」，挡不住「两个都很像」——
 /// 同名不同歌手、Live 与录音室版、同专辑的不同版次都是这种情况。
 /// 那时猜第一名就是在赌，正确做法是标成「不确定」交给人工。
-#[derive(Debug, Clone, PartialEq)]
-pub struct Pick {
-    /// 采纳的候选下标（`None` = 没有够格的）
-    pub best: Option<usize>,
-    /// 第一名与第二名的分差（只有一个候选时等于它的分数）
-    pub margin: f64,
-    /// 分数够但分差不够 → 交给人工，不要自动写
-    pub ambiguous: bool,
-}
+///
+/// 实现放在 `mt_core::recognize`（纯函数），这里只是服务侧的薄封装。
+pub use mt_core::recognize::MIN_MARGIN;
+pub use mt_core::recognize::MIN_SCORE;
 
-/// 采纳阈值与最小分差。分差取 0.05：实测真实候选里「同名但不同版」的差距
-/// 通常就是 0.03–0.10 这一档，0.05 能把它们拦住而不误伤确定匹配。
-pub const MIN_SCORE: f64 = 0.6;
-pub const MIN_MARGIN: f64 = 0.05;
+/// 采纳判定结果。
+pub use mt_core::recognize::Pick;
 
 /// 从已排好序（分数降序）的候选里挑一个。
 pub fn pick(sorted: &[MatchCand]) -> Pick {
-    let Some(first) = sorted.first() else {
-        return Pick {
-            best: None,
-            margin: 0.0,
-            ambiguous: false,
-        };
-    };
-    let second = sorted.get(1).map(|c| c.score).unwrap_or(0.0);
-    let margin = first.score - second;
-    if first.score < MIN_SCORE {
-        return Pick {
-            best: None,
-            margin,
-            ambiguous: false,
-        };
-    }
-    Pick {
-        best: Some(0),
-        margin,
-        ambiguous: margin < MIN_MARGIN,
-    }
+    let scores: Vec<f32> = sorted.iter().map(|c| c.score as f32).collect();
+    mt_core::recognize::pick_by_margin(&scores, MIN_SCORE, MIN_MARGIN)
 }
 
 /// 复核队列的风险分：越大越该先看。
@@ -135,11 +109,12 @@ pub fn query_for(conn: &Connection, track_id: i64) -> Result<ReleaseQuery, Strin
     }
 }
 
+/// 候选去重用的归一化键：与识别链路的归一化**同一份**。
+///
+/// 之前这里自己写了一份（只保留字母数字、不做简繁），于是同一个候选
+/// 在繁体/简体两种写法下会被当成两条不同的歌，重复出现在列表里。
 fn norm(s: &str) -> String {
-    s.chars()
-        .filter(|c| c.is_alphanumeric())
-        .flat_map(|c| c.to_lowercase())
-        .collect()
+    mt_core::search::normalized(s)
 }
 
 /// 文档 §7.3 的七维权重（标题/艺术家/专辑/时长/曲序/源信任/年份）。
@@ -149,59 +124,6 @@ fn norm(s: &str) -> String {
 /// 现在统一到 mt-core 的那一份（专辑级对齐与候选评分共用同一套）。
 fn weights() -> Weights {
     Weights::default()
-}
-
-/// 把七维加权和归一化到「已知维度」上。
-///
-/// 为什么要归一化：mt-core 的公式里，某维度任一侧缺值按 **0.5（中性）** 计，
-/// 于是「标题和艺术家都对上」的原始分只有 0.77——直接拿来比，全库的阈值
-/// （0.6 采纳、0.85 默认勾选）全部失准。
-///
-/// 归一化规则：只把**两边都有值**的维度计入分母（信任度恒有值）。
-/// 这样「凡是知道的都对上」≈ 1.0，与旧尺度可比；而时长/专辑/年份这些
-/// 新信号只在双方都有值时才参与——有证据时更准，没证据时不瞎猜。
-fn normalized_total(local: &TrackMeta, cand: &TrackMeta, b: &ScoreBreakdown, w: &Weights) -> f64 {
-    let dims: [(f32, f32, bool); 7] = [
-        (
-            w.title,
-            b.title,
-            local.title.is_some() && cand.title.is_some(),
-        ),
-        (
-            w.artist,
-            b.artist,
-            local.artist.is_some() && cand.artist.is_some(),
-        ),
-        (
-            w.album,
-            b.album,
-            local.album.is_some() && cand.album.is_some(),
-        ),
-        (
-            w.duration,
-            b.duration,
-            local.duration_sec > 0 && cand.duration_sec > 0,
-        ),
-        (
-            w.track,
-            b.track,
-            local.track_no.is_some() && cand.track_no.is_some(),
-        ),
-        (w.trust, b.trust, true),
-        (w.year, b.year, local.year.is_some() && cand.year.is_some()),
-    ];
-    let mut num = 0.0f32;
-    let mut den = 0.0f32;
-    for (weight, value, known) in dims {
-        if known {
-            num += weight * value;
-            den += weight;
-        }
-    }
-    if den <= 0.0 {
-        return 0.0;
-    }
-    (num / den).clamp(0.0, 1.0) as f64
 }
 
 /// 发行级打分：本地只有「专辑名 + 艺术家」，候选是 MusicBrainz 的 release。
@@ -232,21 +154,23 @@ pub fn score_detail(
         // MusicBrainz 的可信度（比本地推断高，比指纹低）
         source_trust: 0.9,
     };
-    let mut b = core_score(&local, &cand, &weights());
-    b.total = normalized_total(&local, &cand, &b, &weights()) as f32;
-    (b.total as f64, b)
+    let (total, breakdown) = mt_core::recognize::score_pair(&local, &cand, &weights());
+    (total as f64, breakdown)
 }
 
+#[cfg(test)]
 pub fn score(title: &str, artist: Option<&str>, q: &ReleaseQuery) -> f64 {
     score_detail(title, artist, None, q).0
 }
 
 /// 曲目级打分：本地有完整标签（标题/艺术家/专辑/时长/曲序/年份），
 /// 候选来自文本源（网易云 / QQ），时长与专辑这时是真信号。
+///
+/// 生产路径统一走 `rank_by_engine`；保留给测试断言单对打分边界。
+#[cfg(test)]
 pub fn score_track(local: &TrackMeta, cand: &TrackMeta) -> (f64, ScoreBreakdown) {
-    let mut b = core_score(local, cand, &weights());
-    b.total = normalized_total(local, cand, &b, &weights()) as f32;
-    (b.total as f64, b)
+    let (total, breakdown) = mt_core::recognize::score_pair(local, cand, &weights());
+    (total as f64, breakdown)
 }
 
 /// 从库里取本地曲目的元数据（打分的「本地」一侧）。
@@ -280,6 +204,42 @@ pub fn local_meta(conn: &Connection, track_id: i64) -> TrackMeta {
     }
 }
 
+/// 发行级的「本地」一侧：只有专辑名/标题 + 艺术家。
+///
+/// 候选的专辑/时长/曲序留空 → 这些维度按「未知」记 0.5（中性），不奖不罚。
+fn release_local(q: &ReleaseQuery) -> TrackMeta {
+    TrackMeta {
+        title: Some(q.title.clone()),
+        artist: q.artist.clone(),
+        album: None,
+        duration_sec: 0,
+        track_no: None,
+        year: None,
+        source_trust: 1.0,
+    }
+}
+
+/// 用识别引擎排序候选：**唯一的排序入口**。
+///
+/// `metas` 与 `cands` 一一对应；返回时按引擎给出的分数降序，
+/// 并把 breakdown 一起带上（界面「为什么是它」用）。
+fn rank_by_engine(
+    local: &TrackMeta,
+    cands: Vec<MatchCand>,
+    metas: Vec<TrackMeta>,
+) -> Vec<MatchCand> {
+    let rec = mt_core::recognize::recognize(local, &metas, &weights(), MIN_SCORE, MIN_MARGIN);
+    rec.ranked
+        .iter()
+        .filter_map(|s| {
+            let mut c = cands.get(s.index)?.clone();
+            c.score = s.score as f64;
+            c.breakdown = Some(s.breakdown.clone());
+            Some(c)
+        })
+        .collect()
+}
+
 pub fn search(q: &ReleaseQuery) -> Result<Vec<MatchCand>, String> {
     let mb = MusicBrainz::with_client(
         Box::new(UreqClient::default()) as Box<dyn HttpGet>,
@@ -287,27 +247,36 @@ pub fn search(q: &ReleaseQuery) -> Result<Vec<MatchCand>, String> {
         UA.into(),
     );
     let cands = mb.search_release(q).map_err(|e| e.to_string())?;
-    let mut out: Vec<MatchCand> = cands
-        .into_iter()
-        .map(|c| {
-            let (s, breakdown) = score_detail(&c.title, c.artist.as_deref(), c.year, q);
-            MatchCand {
-                source: c.source.unwrap_or_else(|| "musicbrainz".into()),
-                score: s,
-                release_id: c.release_id,
-                title: c.title,
-                artist: c.artist,
-                album: None,
-                year: c.year,
-                track_count: c.track_count,
-                duration_sec: None,
-                track_no: None,
-                breakdown: Some(breakdown),
-            }
+    let metas: Vec<TrackMeta> = cands
+        .iter()
+        .map(|c| TrackMeta {
+            title: Some(c.title.clone()),
+            artist: c.artist.clone(),
+            album: None,
+            duration_sec: 0,
+            track_no: None,
+            year: c.year,
+            // MusicBrainz 的可信度（比本地推断高，比指纹低）
+            source_trust: 0.9,
         })
         .collect();
-    out.sort_by(|a, b| b.score.total_cmp(&a.score));
-    Ok(out)
+    let out: Vec<MatchCand> = cands
+        .into_iter()
+        .map(|c| MatchCand {
+            source: c.source.unwrap_or_else(|| "musicbrainz".into()),
+            score: 0.0,
+            release_id: c.release_id,
+            title: c.title,
+            artist: c.artist,
+            album: None,
+            year: c.year,
+            track_count: c.track_count,
+            duration_sec: None,
+            track_no: None,
+            breakdown: None,
+        })
+        .collect();
+    Ok(rank_by_engine(&release_local(q), out, metas))
 }
 
 /// 曲目的相对路径（用来从文件名生成查询假设）。取不到就返回空串。
@@ -414,6 +383,42 @@ pub fn search_text_against(local: &TrackMeta, title: &str, artist: Option<&str>)
     }
 
     let mut out: Vec<MatchCand> = Vec::new();
+    let mut metas: Vec<TrackMeta> = Vec::new();
+
+    // 两个文本源的返回结构不同，但进入识别 seam 前的形状完全一致：
+    // 先归一成 (TrackMeta, MatchCand) 对，再交给 rank_by_engine 排序。
+    let push_hit = |source: &str,
+                    release_id: String,
+                    title: String,
+                    artist: String,
+                    album: Option<String>,
+                    duration_sec: Option<u32>,
+                    cands: &mut Vec<MatchCand>,
+                    metas: &mut Vec<TrackMeta>| {
+        metas.push(TrackMeta {
+            title: Some(title.clone()),
+            artist: Some(artist.clone()),
+            album: album.clone(),
+            duration_sec: duration_sec.unwrap_or(0),
+            track_no: None,
+            year: None,
+            // 文本源不如指纹可信
+            source_trust: 0.8,
+        });
+        cands.push(MatchCand {
+            source: source.into(),
+            release_id,
+            title,
+            artist: Some(artist),
+            album,
+            year: None,
+            track_count: None,
+            score: 0.0,
+            duration_sec,
+            track_no: None,
+            breakdown: None,
+        });
+    };
 
     // 与刮削路径共用同一套节奏/熔断：手动点「匹配」也是打同一个源。
     // 被限流时宁可少给候选，也不能把「源不可用」当成「没有这个人」。
@@ -422,66 +427,40 @@ pub fn search_text_against(local: &TrackMeta, title: &str, artist: Option<&str>)
         crate::qqsource::rate_guard::pace("netease");
         if let Ok(hits) = mt_sources::NetEase::default().search_tracks(&term, 8) {
             for h in hits {
-                let artist_joined = h.artists.join(" & ");
-                let cand = TrackMeta {
-                    title: Some(h.title.clone()),
-                    artist: Some(artist_joined.clone()),
-                    album: h.album.clone(),
-                    duration_sec: h.duration_sec.unwrap_or(0),
-                    track_no: None,
-                    year: None,
-                    // 文本源不如指纹可信
-                    source_trust: 0.8,
-                };
-                let (s, breakdown) = score_track(local, &cand);
-                out.push(MatchCand {
-                    source: "netease".into(),
-                    release_id: h.song_id.unwrap_or_default(),
-                    title: h.title.clone(),
-                    artist: Some(artist_joined.clone()),
-                    album: h.album.clone(),
-                    year: None,
-                    track_count: None,
-                    score: s,
-                    duration_sec: h.duration_sec,
-                    track_no: None,
-                    breakdown: Some(breakdown),
-                });
+                push_hit(
+                    "netease",
+                    h.song_id.unwrap_or_default(),
+                    h.title,
+                    h.artists.join(" & "),
+                    h.album,
+                    h.duration_sec,
+                    &mut out,
+                    &mut metas,
+                );
             }
         }
     }
-    out.sort_by(|a, b| b.score.total_cmp(&a.score));
+    let mut out = rank_by_engine(local, out, std::mem::take(&mut metas));
 
     // 网易云已经给出像样答案就不必再等 QQ：QQ 的搜索接口目前返回 500，
     // 每次都要走完重试才放弃，白白拖几秒。
     let netease_good = out.first().map(|c| c.score).unwrap_or(0.0) >= 0.6;
     if !netease_good && let Ok(hits) = mt_sources::QQMusic::default().search_tracks(&term, 8) {
+        let mut qq_out: Vec<MatchCand> = Vec::new();
+        let mut qq_metas: Vec<TrackMeta> = Vec::new();
         for h in hits {
-            let artist_joined = h.artists.join(" & ");
-            let cand = TrackMeta {
-                title: Some(h.title.clone()),
-                artist: Some(artist_joined.clone()),
-                album: h.album.clone(),
-                duration_sec: h.duration_sec.unwrap_or(0),
-                track_no: None,
-                year: None,
-                source_trust: 0.8,
-            };
-            let (s, breakdown) = score_track(local, &cand);
-            out.push(MatchCand {
-                source: "qq".into(),
-                release_id: String::new(),
-                title: h.title.clone(),
-                artist: Some(artist_joined.clone()),
-                album: h.album.clone(),
-                year: None,
-                track_count: None,
-                score: s,
-                duration_sec: h.duration_sec,
-                track_no: None,
-                breakdown: Some(breakdown),
-            });
+            push_hit(
+                "qq",
+                String::new(),
+                h.title,
+                h.artists.join(" & "),
+                h.album,
+                h.duration_sec,
+                &mut qq_out,
+                &mut qq_metas,
+            );
         }
+        out.extend(rank_by_engine(local, qq_out, qq_metas));
     }
 
     out.sort_by(|a, b| b.score.total_cmp(&a.score));
@@ -542,9 +521,12 @@ pub fn search_multi(
             continue;
         };
         tried += 1;
-        // 用**这条假设**给候选打分：候选是冲着这个查询来的，得按它评
+        // 用**这条假设**给候选打分：候选是冲着这个查询来的，得按它评。
+        // breakdown 也要一起更新，否则界面展示的「为什么是它」会停留在上一条假设。
         for c in cands.iter_mut() {
-            c.score = score(&c.title, c.artist.as_deref(), &q);
+            let (s, breakdown) = score_detail(&c.title, c.artist.as_deref(), c.year, &q);
+            c.score = s;
+            c.breakdown = Some(breakdown);
         }
         all.append(&mut cands);
         if all.iter().map(|c| c.score).fold(0.0, f64::max) >= 0.95 {
@@ -897,5 +879,114 @@ mod tests {
         let out = search_multi(&base, "周杰伦/叶惠美/01 - 以父之名.flac", &search).unwrap();
         assert_eq!(out.len(), 1);
         assert_eq!(*calls.borrow(), 1, "第一次就够好，不该再查");
+    }
+
+    /// 简繁混用：本地简体、候选繁体，正确候选必须胜出。
+    ///
+    /// 这是本轮改动的主要动机：以前七维打分的归一化不做简繁转换，
+    /// 「樂與怒」和「乐与怒」是完全不同的字符串，正确候选直接被淘汰。
+    #[test]
+    fn traditional_candidate_is_not_rejected() {
+        let q = ReleaseQuery {
+            title: "乐与怒".into(),
+            artist: Some("周杰伦".into()),
+        };
+        let traditional = score("樂與怒", Some("周杰倫"), &q);
+        let unrelated = score("完全不同的歌", Some("完全不同的歌手"), &q);
+        assert!(traditional > 0.9, "简繁一致的候选应得高分：{traditional}");
+        assert!(
+            traditional > unrelated,
+            "简繁一致的候选应胜过无关候选：{traditional} vs {unrelated}"
+        );
+    }
+
+    /// 全角/标点差异不该影响识别。
+    #[test]
+    fn fullwidth_and_punctuation_variants_are_matched() {
+        let q = ReleaseQuery {
+            title: "hello world".into(),
+            artist: Some("beyond".into()),
+        };
+        let s = score("ＨＥＬＬＯ，World!", Some("BEYOND"), &q);
+        assert!(s > 0.95, "全角/标点/大小写差异不该失分：{s}");
+    }
+
+    /// 两三个字的短标题：错一个字不该判成完全不同的歌。
+    #[test]
+    fn short_cjk_title_tolerates_one_character() {
+        let q = ReleaseQuery {
+            title: "晴天".into(),
+            artist: Some("周杰伦".into()),
+        };
+        let one_off = score("雨天", Some("周杰伦"), &q);
+        let unrelated = score("完全无关的歌", Some("完全无关的歌手"), &q);
+        assert!(
+            one_off > unrelated,
+            "错一个字应比完全无关更接近：{one_off} vs {unrelated}"
+        );
+    }
+
+    /// 空串是「没有值」：不该按 0 分惩罚，也不该进归一化分母。
+    #[test]
+    fn empty_local_artist_is_treated_as_missing() {
+        let q = ReleaseQuery {
+            title: "叶惠美".into(),
+            artist: Some(String::new()),
+        };
+        let s = score("叶惠美", Some("周杰伦"), &q);
+        assert!(s > 0.9, "空串按缺值处理时应得高分：{s}");
+    }
+
+    /// 服务侧排序走同一 seam：繁体正确候选排第一，且 breakdown 跟着候选走。
+    #[test]
+    fn rank_by_engine_attaches_breakdown_and_orders_traditional_first() {
+        let q = ReleaseQuery {
+            title: "乐与怒".into(),
+            artist: Some("周杰伦".into()),
+        };
+        let cands = vec![
+            MatchCand {
+                source: "other".into(),
+                release_id: "wrong".into(),
+                title: "完全不同的歌".into(),
+                artist: Some("完全不同的歌手".into()),
+                album: None,
+                year: None,
+                track_count: None,
+                score: 0.0,
+                duration_sec: None,
+                track_no: None,
+                breakdown: None,
+            },
+            MatchCand {
+                source: "musicbrainz".into(),
+                release_id: "traditional".into(),
+                title: "樂與怒".into(),
+                artist: Some("周杰倫".into()),
+                album: None,
+                year: None,
+                track_count: None,
+                score: 0.0,
+                duration_sec: None,
+                track_no: None,
+                breakdown: None,
+            },
+        ];
+        let metas = cands
+            .iter()
+            .map(|c| TrackMeta {
+                title: Some(c.title.clone()),
+                artist: c.artist.clone(),
+                album: None,
+                duration_sec: 0,
+                track_no: None,
+                year: None,
+                source_trust: 0.9,
+            })
+            .collect();
+        let ranked = rank_by_engine(&release_local(&q), cands, metas);
+        assert_eq!(ranked[0].release_id, "traditional");
+        assert!(ranked[0].score > ranked[1].score);
+        assert!(ranked[0].breakdown.is_some(), "匹配页需要 breakdown");
     }
 }
