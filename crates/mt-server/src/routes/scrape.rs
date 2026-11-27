@@ -1282,10 +1282,8 @@ fn outcome_from_hits(
         };
     }
     // ambiguous 时仍给建议，但 ok=false → 人工复核；信任度维度仍来自 recognizer。
-    let ok = sel.accepted
-        && !sel.ambiguous
-        && sel.hit.source == "acoustid"
-        && !sel.hit.fingerprint_miss;
+    let ok =
+        sel.accepted && !sel.ambiguous && sel.hit.source == "acoustid" && !sel.hit.fingerprint_miss;
     ProposeOutcome {
         ok,
         score: Some(sel.score as f64),
@@ -1587,12 +1585,7 @@ mod tests {
         sidecar.reason = "本地 sidecar 与标签一致".into();
         // 无字段差异也必须参与排序：它是最强的「不要信在线源」信号。
         let conflicting = hit("qq", "完全不同的歌", "别人", false);
-        let out = outcome_from_hits(
-            &local(),
-            vec![conflicting, sidecar],
-            None,
-            true,
-        );
+        let out = outcome_from_hits(&local(), vec![conflicting, sidecar], None, true);
         assert!(out.proposals.is_empty(), "本地证据一致时不覆盖");
         assert_eq!(proposal_status(&out.to_payload()), "noop");
     }

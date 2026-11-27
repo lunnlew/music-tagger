@@ -299,7 +299,10 @@ fn into_result(tagged: TaggedFile) -> Result<ReadResult, ReadError> {
         tags,
         duration_sec: duration.as_secs() as u32,
         format: format_file_type(tagged.file_type()),
-        tag_type: tagged.primary_tag().or_else(|| tagged.first_tag()).map(|t| t.tag_type()),
+        tag_type: tagged
+            .primary_tag()
+            .or_else(|| tagged.first_tag())
+            .map(|t| t.tag_type()),
     })
 }
 

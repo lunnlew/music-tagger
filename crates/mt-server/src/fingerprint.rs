@@ -347,7 +347,9 @@ fn run_fpcalc(
     // 自适应并发的账本：上报这次真正搬了多少字节（拷贝失败时按 0 记，
     // 因为没占带宽）。指纹每首要搬 ~16MB，按次数计会低估带宽压力。
     if let Some(gov) = gov {
-        gov.lock().unwrap_or_else(|e| e.into_inner()).observe(if copied { size } else { 0 });
+        gov.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .observe(if copied { size } else { 0 });
     }
     let source: &Path = if copied { &tmp } else { path };
 

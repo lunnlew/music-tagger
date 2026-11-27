@@ -129,12 +129,7 @@ mod tests {
     #[test]
     fn reversed_order_duet_is_not_killed() {
         let hits = vec![h("稻香", &["费玉清", "周杰伦"], 223)];
-        let picked = pick_best_with_margin(
-            "稻香",
-            Some("周杰伦 & 费玉清"),
-            Some(223),
-            &hits,
-        );
+        let picked = pick_best_with_margin("稻香", Some("周杰伦 & 费玉清"), Some(223), &hits);
         assert!(picked.is_some(), "乱序合作歌手仍应命中：{picked:?}");
     }
 

@@ -131,14 +131,12 @@ pub fn maybe_fallback_with(
     let Some(title) = title.filter(|t| !t.trim().is_empty()) else {
         return Fallback::NoTitle;
     };
-    let variants = crate::query_variants::build(
-        Some(&title),
-        artist.as_deref(),
-        album.as_deref(),
-        &rel_path,
-    );
-    let mut picked: Option<(mt_sources::musicbrainz::ReleaseQuery, Vec<mt_sources::Candidate>)> =
-        None;
+    let variants =
+        crate::query_variants::build(Some(&title), artist.as_deref(), album.as_deref(), &rel_path);
+    let mut picked: Option<(
+        mt_sources::musicbrainz::ReleaseQuery,
+        Vec<mt_sources::Candidate>,
+    )> = None;
     let mut last_error: Option<String> = None;
     for v in &variants {
         match search(&v.release) {
@@ -173,7 +171,10 @@ pub fn maybe_fallback_with(
     // 而曲目本来就有歌手「周杰伦」——没有这条守卫，文本兜底会拿第一名硬写。
     // 已知歌手：库里存的，或库根目录推出来的（很多曲目文件名里没有歌手）
     let known_artist = crate::qqsource::known_artist(conn, track_id);
-    if let Some(known) = known_artist.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    if let Some(known) = known_artist
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         && let Some(cand_artist) = cand.artist.as_deref().map(str::trim)
         && (!crate::qqsource::same_artist(known, cand_artist)
             || crate::qqsource::loses_artist_info(known, cand_artist))
@@ -296,7 +297,10 @@ mod tests {
         let Fallback::Hit(hit) = &out else {
             panic!("应命中: {out:?}");
         };
-        assert!(hit.proposals.iter().all(|p| p.field != "album"), "不得建议改专辑");
+        assert!(
+            hit.proposals.iter().all(|p| p.field != "album"),
+            "不得建议改专辑"
+        );
     }
 
     #[test]

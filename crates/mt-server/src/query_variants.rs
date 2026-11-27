@@ -69,7 +69,11 @@ fn push_unique(
     let key = mt_core::search::normalized(&text);
     let release_title = trim_nonempty(release_title).map(|t| strip_brackets(&t));
     let release_artist = trim_nonempty(release_artist);
-    if key.is_empty() || out.iter().any(|v| mt_core::search::normalized(&v.text) == key) {
+    if key.is_empty()
+        || out
+            .iter()
+            .any(|v| mt_core::search::normalized(&v.text) == key)
+    {
         return;
     }
     out.push(QueryVariant {
@@ -127,11 +131,7 @@ pub fn build(
         let inferred = mt_core::infer::from_rel_path(rel_path);
         if inferred.confidence >= 0.5 {
             let h_title = inferred.tags.title.as_deref();
-            let h_artist = inferred
-                .tags
-                .artist
-                .as_deref()
-                .or(artist.as_deref());
+            let h_artist = inferred.tags.artist.as_deref().or(artist.as_deref());
             let h_album = inferred.tags.album.as_deref().or(album.as_deref());
             let mut combined_artist = h_artist.unwrap_or_default().to_string();
             if let Some(b) = h_album {
@@ -183,8 +183,14 @@ mod tests {
         assert!(v.iter().any(|x| x.text == "晴天 叶惠美"));
         // 交换的是文本读法，不是 MB 的 release/artist 字段
         assert!(v.iter().all(|x| x.release.title == "晴天"));
-        assert!(v.iter().all(|x| x.release.artist.as_deref() == Some("周杰伦")));
-        let mut keys: Vec<_> = v.iter().map(|x| mt_core::search::normalized(&x.text)).collect();
+        assert!(
+            v.iter()
+                .all(|x| x.release.artist.as_deref() == Some("周杰伦"))
+        );
+        let mut keys: Vec<_> = v
+            .iter()
+            .map(|x| mt_core::search::normalized(&x.text))
+            .collect();
         keys.sort();
         keys.dedup();
         assert_eq!(keys.len(), v.len(), "假设不能重复");

@@ -308,7 +308,12 @@ fn enabled(env: &str, key: &str, track_id: i64, label: &str) -> bool {
     true
 }
 
-pub fn maybe_with<F>(conn: &Connection, track_id: i64, label: &'static str, mut search: F) -> Fallback
+pub fn maybe_with<F>(
+    conn: &Connection,
+    track_id: i64,
+    label: &'static str,
+    mut search: F,
+) -> Fallback
 where
     F: FnMut(&str, u32) -> Result<Vec<Cand>, String>,
 {
@@ -340,7 +345,8 @@ where
     };
     // 查询假设与手动匹配共用一套：整串查不到时按文件名读法再试。
     // 节奏/pacing 由调用方在进这个函数前做一次，不按假设次数放大。
-    let variants = query_variants::build(Some(title), artist.as_deref(), album.as_deref(), &rel_path);
+    let variants =
+        query_variants::build(Some(title), artist.as_deref(), album.as_deref(), &rel_path);
     let mut picked: Option<(String, Vec<Cand>)> = None;
     let mut last_error: Option<String> = None;
     for v in &variants {
@@ -408,7 +414,10 @@ where
     // 标题完全相同 → 仅看标题相似度会以 1.0 分当作正确匹配。
     // 只要曲目自己已经有歌手（来自标签或文件名/目录推断），就要求候选歌手与之
     // 在「简繁归一后」相符；不符则判无命中，交给人看。
-    if let Some(known) = artist_hint.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    if let Some(known) = artist_hint
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         && let Some(cand_artist) = hit.artists.first()
         && (!same_artist(known, cand_artist) || loses_artist_info(known, cand_artist))
     {
@@ -513,7 +522,10 @@ pub(crate) fn known_artist(conn: &Connection, track_id: i64) -> Option<String> {
             |r| r.get(0),
         )
         .unwrap_or(None);
-    if let Some(a) = stored.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+    if let Some(a) = stored
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
         return Some(a);
     }
     let root: Option<String> = conn
@@ -552,7 +564,13 @@ pub(crate) fn album_needs_source(current: Option<&str>) -> bool {
     };
     let lower = a.to_lowercase();
     const CATCHALL: &[&str] = &[
-        "其他", "未分类", "单曲", "杂项", "未命名", "unknown", "undefined",
+        "其他",
+        "未分类",
+        "单曲",
+        "杂项",
+        "未命名",
+        "unknown",
+        "undefined",
     ];
     if CATCHALL.iter().any(|k| lower.contains(k)) {
         return true;
@@ -560,12 +578,10 @@ pub(crate) fn album_needs_source(current: Option<&str>) -> bool {
     // 只是分片目录名：CD1 / Disc 2 / Disk3 / 第1碟
     let compact: String = lower.chars().filter(|c| !c.is_whitespace()).collect();
     let head_alpha: usize = compact.chars().take_while(|c| c.is_alphabetic()).count();
-    let disc =
-        (compact.starts_with("cd") || compact.starts_with("disc") || compact.starts_with("disk"))
-            && compact.chars().any(|c| c.is_ascii_digit())
-            && head_alpha <= 5
-            && compact.len() <= head_alpha + 3;
-    disc
+    (compact.starts_with("cd") || compact.starts_with("disc") || compact.starts_with("disk"))
+        && compact.chars().any(|c| c.is_ascii_digit())
+        && head_alpha <= 5
+        && compact.len() <= head_alpha + 3
 }
 
 pub(crate) fn same_artist(a: &str, b: &str) -> bool {
@@ -583,7 +599,14 @@ pub(crate) fn same_artist(a: &str, b: &str) -> bool {
 /// 魔天伦演唱会目录）——写进去会把专辑分组搞乱。
 pub(crate) fn looks_live_or_compilation(rel_path: &str, title: &str) -> bool {
     const MARKERS: &[&str] = &[
-        "live", "concert", "演唱会", "现场", "合辑", "精选", "巡回", "纪念",
+        "live",
+        "concert",
+        "演唱会",
+        "现场",
+        "合辑",
+        "精选",
+        "巡回",
+        "纪念",
     ];
     let hay = format!("{rel_path} {title}").to_lowercase();
     MARKERS.iter().any(|m| hay.contains(m))
@@ -732,7 +755,10 @@ mod tests {
     fn same_artist_tolerates_script_and_suffix() {
         assert!(same_artist("周杰伦", "周杰伦"));
         assert!(same_artist("周杰伦", "周杰倫"), "简繁差异是同一个人");
-        assert!(same_artist("周杰伦", "周杰伦 (Jay Chou)"), "带英文后缀仍是同一人");
+        assert!(
+            same_artist("周杰伦", "周杰伦 (Jay Chou)"),
+            "带英文后缀仍是同一人"
+        );
         assert!(same_artist("BEYOND", "Beyond"));
         assert!(same_artist("", "某某"), "空串无法判断时不拦");
     }
@@ -749,12 +775,14 @@ mod tests {
     fn live_or_compilation_is_detected_from_path_and_title() {
         assert!(looks_live_or_compilation(
             r"2016.05.10 - 魔天伦世界巡回演唱会 2CD\CD1\05. 青花瓷(Live).wma",
-            "青花瓷"));
+            "青花瓷"
+        ));
         assert!(looks_live_or_compilation(r"合辑\某某.wma", "某某"));
         assert!(looks_live_or_compilation(r"album\01. x.flac", "x (Live)"));
-        assert!(!looks_live_or_compilation(
-            r"叶惠美\01. 以父之名.flac", "以父之名"),
-            "正常录音室专辑不该被拦");
+        assert!(
+            !looks_live_or_compilation(r"叶惠美\01. 以父之名.flac", "以父之名"),
+            "正常录音室专辑不该被拦"
+        );
     }
 
     #[test]

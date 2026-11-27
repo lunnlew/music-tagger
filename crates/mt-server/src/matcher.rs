@@ -246,7 +246,9 @@ pub fn search(q: &ReleaseQuery) -> Result<Vec<MatchCand>, String> {
         MB_BASE.into(),
         UA.into(),
     );
-    search_with(q, |query| mb.search_release(query).map_err(|e| e.to_string()))
+    search_with(q, |query| {
+        mb.search_release(query).map_err(|e| e.to_string())
+    })
 }
 
 /// 可注入搜索器的排序包装（不在此处展开 query 假设；那是 search_multi 的职责）。
@@ -354,7 +356,8 @@ pub fn fingerprint_cand(conn: &Connection, track_id: i64) -> Option<MatchCand> {
         year,
         source_trust: 1.0,
     };
-    let (score, breakdown) = mt_core::recognize::score_pair(&local, &cand_meta, &Weights::default());
+    let (score, breakdown) =
+        mt_core::recognize::score_pair(&local, &cand_meta, &Weights::default());
 
     Some(MatchCand {
         source: "acoustid".into(),
@@ -522,7 +525,8 @@ pub fn search_multi(
 
     let mut all = first;
     let mut tried = 1usize;
-    let variants = crate::query_variants::build(Some(&base.title), base.artist.as_deref(), None, rel);
+    let variants =
+        crate::query_variants::build(Some(&base.title), base.artist.as_deref(), None, rel);
     for v in variants.iter().skip(1) {
         if tried >= MAX_TRIES {
             break;
@@ -590,7 +594,11 @@ mod tests {
             }
         })
         .unwrap();
-        assert_eq!(calls.len(), 2, "整串空结果后按文件名假设再查一次：{calls:?}");
+        assert_eq!(
+            calls.len(),
+            2,
+            "整串空结果后按文件名假设再查一次：{calls:?}"
+        );
         assert_eq!(calls[1].title, "晴天");
         assert_eq!(out[0].release_id, "r1");
         assert!(out[0].breakdown.is_some());

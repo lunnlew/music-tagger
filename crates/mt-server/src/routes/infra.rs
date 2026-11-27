@@ -179,12 +179,7 @@ pub(crate) fn startup_recovery(conn: &rusqlite::Connection, data_dir: &std::path
     // 它属于「崩溃残留清理」这类锦上添花的工作 —— 交给后台 worker
     // （`reconcile_trash_roots`，bind 之后异步跑），本地盘也照跑，只是晚几秒。
     let trash_fixed = 0usize;
-    if claimed > 0
-        || stale > 0
-        || tmp_removed > 0
-        || cover_added > 0
-        || cover_cleared > 0
-    {
+    if claimed > 0 || stale > 0 || tmp_removed > 0 || cover_added > 0 || cover_cleared > 0 {
         tracing::info!(
             claimed_reset = claimed,
             stale_jobs = stale,

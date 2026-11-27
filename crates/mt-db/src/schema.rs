@@ -636,9 +636,7 @@ mod tests {
     fn fresh_migrate_has_fp_miss_retry_column() {
         let (path, mut conn) = temp_db("fp-miss-retry");
         migrate(&mut conn).unwrap();
-        let mut stmt = conn
-            .prepare("PRAGMA table_info(scrape_proposal)")
-            .unwrap();
+        let mut stmt = conn.prepare("PRAGMA table_info(scrape_proposal)").unwrap();
         let cols: Vec<String> = stmt
             .query_map([], |r| r.get::<_, String>(1))
             .unwrap()

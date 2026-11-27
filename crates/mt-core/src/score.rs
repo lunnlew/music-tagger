@@ -377,8 +377,14 @@ mod tests {
         assert_eq!(similarity("晴天 (Live)", "晴天 LIVE"), 1.0);
         // 错误录音版本要扣分：同为《晴天》，Live 版不能与录音室版同分。
         let wrong_version = similarity("晴天", "晴天 Live");
-        assert!(wrong_version < 0.85, "错误录音版本应被扣分：{wrong_version}");
-        assert!(wrong_version >= 0.5, "仍是同一首歌，按 spec 给 0.5：{wrong_version}");
+        assert!(
+            wrong_version < 0.85,
+            "错误录音版本应被扣分：{wrong_version}"
+        );
+        assert!(
+            wrong_version >= 0.5,
+            "仍是同一首歌，按 spec 给 0.5：{wrong_version}"
+        );
     }
 
     #[test]
@@ -459,7 +465,12 @@ mod tests {
         let w = Weights::default();
         let gb = score(&local, &good, &w);
         let bb = score(&local, &bad, &w);
-        assert!(gb.title > bb.title, "正解标题分应更高：{} vs {}", gb.title, bb.title);
+        assert!(
+            gb.title > bb.title,
+            "正解标题分应更高：{} vs {}",
+            gb.title,
+            bb.title
+        );
         assert!(gb.total > bb.total);
     }
 
