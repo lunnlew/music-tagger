@@ -719,3 +719,34 @@ input[type="range"][disabled] { cursor: not-allowed; opacity: 0.5; }
   font-size: var(--f-xs);
   padding: 0 var(--s2);
 }
+
+/* ============ 17. 列表容器防压缩（通用保险） ============
+   复核页那次事故的成因：flex-direction:column 的容器里放 N 个子项，
+   子项默认 flex-shrink:1，容器高度一受限就把每个子项压扁（几百条时
+   压到几像素，文字全部重叠）。
+
+   这里把所有「会放可变数量子项」的 flex column 容器的子项钉成 flex:none，
+   高度只由内容决定。新加列表容器时记得也加进这个清单。 */
+.diff-rows > *,
+.diff-list > *,
+.ntf-body > *,
+.cfg-list > *,
+.lib-list > *,
+.tag-ext > *,
+.detail-kv > *,
+.tp-acts > *,
+.log-main > *,
+.jobs-detail > *,
+.gaps-list > *,
+.gaps-list-wrap > *,
+.s6-body > *,
+.drawer-inner > *,
+.detail-side > * {
+  flex: none;
+}
+/* 内部需要吃掉剩余高度的（滚动区）单独放开 */
+.gaps-list-wrap > .gaps-list,
+.trim-on-overflow {
+  flex: 1 1 auto;
+  min-height: 0;
+}
