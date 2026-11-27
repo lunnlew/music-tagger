@@ -60,18 +60,20 @@ struct SourceProviderView {
 pub(crate) async fn api_source_providers(State(st): State<AppState>) -> Response {
     let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     let reg = build_source_registry(&conn);
+    // 用适配器的真实状态，而不是写死 enabled=true / unavailable_reason=None：
+    // 没 token 的 Discogs 必须在清单里如实显示为不可用（issue #14）。
     let items: Vec<SourceProviderView> = reg
-        .descriptors()
+        .provider_statuses()
         .into_iter()
-        .map(|d| SourceProviderView {
-            id: d.id.to_string(),
-            name: d.name.to_string(),
-            kind: format!("{:?}", d.kind),
-            requires_key: d.requires_key,
-            rate_per_sec: d.rate_per_sec,
-            homepage: d.homepage.to_string(),
-            enabled: true,
-            unavailable_reason: None,
+        .map(|s| SourceProviderView {
+            id: s.descriptor.id.to_string(),
+            name: s.descriptor.name.to_string(),
+            kind: format!("{:?}", s.descriptor.kind),
+            requires_key: s.descriptor.requires_key,
+            rate_per_sec: s.descriptor.rate_per_sec,
+            homepage: s.descriptor.homepage.to_string(),
+            enabled: s.enabled,
+            unavailable_reason: s.unavailable_reason,
         })
         .collect();
     Json(serde_json::json!({ "ok": true, "items": items })).into_response()

@@ -348,6 +348,14 @@ pub fn backoff_for(failures: u32) -> Duration {
 
 // ---------------------------------------------------------------- 注册表
 
+/// 单个源在清单接口/设置页里的状态。
+#[derive(Debug, Clone)]
+pub struct ProviderStatus {
+    pub descriptor: &'static SourceDescriptor,
+    pub enabled: bool,
+    pub unavailable_reason: Option<String>,
+}
+
 /// 源注册表 + 健康状态。
 pub struct SourceRegistry {
     sources: Vec<Box<dyn MetadataSource>>,
@@ -419,6 +427,21 @@ impl SourceRegistry {
     /// 健康快照（给 API / 设置页）。
     pub fn health_snapshot(&self, id: &str) -> Option<&Health> {
         self.health.get(id)
+    }
+
+    /// 逐源状态（给清单接口 / 设置页自省用），顺序与 `descriptors()` 一致。
+    ///
+    /// `enabled` / `unavailable_reason` 取自适配器的真实实现
+    /// （例如没 token 的 Discogs 会报不可用），不是写死的 `true` / `None`。
+    pub fn provider_statuses(&self) -> Vec<ProviderStatus> {
+        self.sources
+            .iter()
+            .map(|s| ProviderStatus {
+                descriptor: s.descriptor(),
+                enabled: s.enabled(),
+                unavailable_reason: s.unavailable_reason(),
+            })
+            .collect()
     }
 }
 
@@ -510,6 +533,30 @@ mod tests {
         assert_eq!(reg.len(), 2);
         assert_eq!(reg.descriptors()[0].kind, SourceKind::Metadata);
         assert_eq!(reg.descriptors()[1].rate_per_sec, 0.4);
+    }
+
+    /// issue #14：`/api/sources/providers` 的自省必须暴露真实启用状态与不可用原因，
+    /// 否则设置页会把没有 token 的源显示成可用（现在 API 端写死 `enabled: true`）。
+    #[test]
+    fn provider_statuses_expose_real_enabled_and_reason() {
+        let mut reg = SourceRegistry::new();
+        reg.register(Box::new(MusicBrainzSource::with_factory(|| {
+            Box::new(FakeClient::new())
+        })));
+        reg.register(Box::new(
+            DiscogsSource::with_factory(|| Box::new(FakeClient::new())).with_token(None),
+        ));
+        let statuses = reg.provider_statuses();
+        assert_eq!(statuses.len(), 2);
+        assert_eq!(statuses[0].descriptor.id, "musicbrainz");
+        assert!(statuses[0].enabled, "MB 无需 key，默认启用");
+        assert_eq!(statuses[0].unavailable_reason, None);
+        assert_eq!(statuses[1].descriptor.id, "discogs");
+        assert!(!statuses[1].enabled, "没 token 的 Discogs 必须报不可用");
+        assert_eq!(
+            statuses[1].unavailable_reason.as_deref(),
+            Some("未配置 Discogs token")
+        );
     }
 
     #[test]
