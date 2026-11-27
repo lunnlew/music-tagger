@@ -395,7 +395,7 @@ pub(crate) async fn api_match(State(st): State<AppState>, Json(req): Json<MatchR
             let (tx, rx) = std::sync::mpsc::channel();
             let (q2, rel2) = (q.clone(), rel.clone());
             std::thread::spawn(move || {
-                let _ = tx.send(matcher::search_multi(&q2, &rel2, &|qq| matcher::search(qq)));
+                let _ = tx.send(matcher::search_multi(&q2, &rel2, &mut |qq| matcher::search(qq)));
             });
             match rx.recv_timeout(std::time::Duration::from_secs(8)) {
                 Ok(Ok(c)) => Ok(c),

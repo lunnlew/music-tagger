@@ -13,7 +13,7 @@ use crate::{Candidate, SourceError};
 pub const MB_USER_AGENT: &str = "MusicShelf/0.2 ( https://github.com/lunnlew/music-tagger )";
 
 /// release 搜索查询。
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReleaseQuery {
     pub title: String,
     pub artist: Option<String>,

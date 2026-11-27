@@ -12,6 +12,7 @@ use rusqlite::{Connection, params};
 
 // clippy::type_complexity：五元组在本文件多处出现，抽别名
 use crate::musicbrainz::Proposal;
+use crate::query_variants;
 use crate::textsource::{Fallback, UnifiedHit};
 
 /// 各源候选归一后的形状，供 `textsearch::pick_best` 统一打分。
@@ -307,9 +308,9 @@ fn enabled(env: &str, key: &str, track_id: i64, label: &str) -> bool {
     true
 }
 
-pub fn maybe_with<F>(conn: &Connection, track_id: i64, label: &'static str, search: F) -> Fallback
+pub fn maybe_with<F>(conn: &Connection, track_id: i64, label: &'static str, mut search: F) -> Fallback
 where
-    F: FnOnce(&str, u32) -> Result<Vec<Cand>, String>,
+    F: FnMut(&str, u32) -> Result<Vec<Cand>, String>,
 {
     let (title, artist, album, year, duration, rel_path) = conn
         .query_row(
@@ -337,34 +338,48 @@ where
             "fallback: 曲目没有标题，跳过");
         return Fallback::NoTitle;
     };
-    // 去掉「(Remastered)」「[Live]」这类后缀，检索命中率明显更高
-    let query_title = strip_brackets(title);
-    let query = match artist.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(a) => format!("{query_title} {a}"),
-        None => query_title.clone(),
-    };
-
-    let hits = match search(&query, 10) {
-        Ok(h) => h,
-        Err(e) => {
-            tracing::warn!(target: "mt_server::fallback", track_id, source = label,
-                query = %query, error = %e, "fallback: 搜索失败");
-            // 源整站不可用（5xx）时进冷却：让后面的曲目直接换源，
-            // 而不是每首都去撞一次同样的错误。
-            if e.contains("status code 5") {
-                let secs = rate_guard::default_cooldown_secs();
-                rate_guard::set_cooldown(label, secs);
-                tracing::warn!(source = label, secs,
-                    "fallback: 源返回 5xx，进入冷却");
+    // 查询假设与手动匹配共用一套：整串查不到时按文件名读法再试。
+    // 节奏/pacing 由调用方在进这个函数前做一次，不按假设次数放大。
+    let variants = query_variants::build(Some(title), artist.as_deref(), album.as_deref(), &rel_path);
+    let mut picked: Option<(String, Vec<Cand>)> = None;
+    let mut last_error: Option<String> = None;
+    for v in &variants {
+        match search(&v.text, 10) {
+            Ok(hits) if !hits.is_empty() => {
+                picked = Some((v.text.clone(), hits));
+                break;
             }
-            return Fallback::Failed(e);
+            Ok(_) => {}
+            Err(e) => {
+                last_error = Some(e);
+                break;
+            }
+        }
+    }
+    let (query, hits) = match picked {
+        Some(p) => p,
+        None => {
+            if let Some(e) = last_error {
+                tracing::warn!(target: "mt_server::fallback", track_id, source = label,
+                    error = %e, "fallback: 搜索失败");
+                if e.contains("status code 5") {
+                    let secs = rate_guard::default_cooldown_secs();
+                    rate_guard::set_cooldown(label, secs);
+                    tracing::warn!(source = label, secs, "fallback: 源返回 5xx，进入冷却");
+                }
+                return Fallback::Failed(e);
+            }
+            tracing::info!(target: "mt_server::fallback", track_id, source = label,
+                variants = variants.len(), "fallback: 所有假设都无结果");
+            return Fallback::NoHit;
         }
     };
     tracing::debug!(target: "mt_server::fallback", track_id, source = label,
         query = %query, hits = hits.len(), "fallback: 搜索返回");
 
     let Some((idx, score, margin)) = mt_sources::textsearch::pick_best_with_margin(
-        &query_title,
+        // 打分用库里的原始标题：(Live)/(Remastered) 版本标记要参与比对，不能被查询串抹掉。
+        title,
         artist.as_deref(),
         duration,
         &hits,
@@ -591,21 +606,6 @@ pub(crate) fn is_script_only(from: Option<&str>, to: &str) -> bool {
     }
 }
 
-/// 去掉标题里的括号后缀：`稻香 (Live)` → `稻香`。
-fn strip_brackets(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut depth = 0usize;
-    for c in s.chars() {
-        match c {
-            '(' | '（' | '[' | '【' => depth += 1,
-            ')' | '）' | ']' | '】' => depth = depth.saturating_sub(1),
-            _ if depth == 0 => out.push(c),
-            _ => {}
-        }
-    }
-    out.trim().to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -639,6 +639,38 @@ mod tests {
             year,
             duration_sec: Some(223),
         }
+    }
+
+    #[test]
+    fn tries_artist_title_hypothesis_when_first_is_empty() {
+        let conn = db_with("稻香", "周杰伦");
+        let mut calls = Vec::new();
+        let f = maybe_with(&conn, 1, "qq", |q, _n| {
+            calls.push(q.to_string());
+            if q == "周杰伦 稻香" {
+                Ok(vec![cand("稻香", "周杰伦", None, Some(2008))])
+            } else {
+                Ok(vec![])
+            }
+        });
+        assert!(matches!(f, Fallback::Hit(_)), "第二个假设应命中：{calls:?}");
+        assert_eq!(calls, vec!["稻香 周杰伦", "周杰伦 稻香"]);
+    }
+
+    #[test]
+    fn search_error_after_empty_variant_is_reported() {
+        let conn = db_with("稻香", "周杰伦");
+        let f = maybe_with(&conn, 1, "qq", |q, _n| {
+            if q == "稻香 周杰伦" {
+                Ok(vec![])
+            } else {
+                Err("status code 5".into())
+            }
+        });
+        assert!(
+            matches!(f, Fallback::Failed(ref e) if e.contains("status code 5")),
+            "源错误不能被当成无结果：{f:?}"
+        );
     }
 
     #[test]
@@ -695,13 +727,6 @@ mod tests {
     fn case_only_difference_is_not_script_only() {
         assert!(!is_script_only(Some("Beyond"), "BEYOND"));
         assert!(is_script_only(Some("為了你"), "为了你"));
-    }
-
-    #[test]
-    fn strips_bracket_suffixes() {
-        assert_eq!(strip_brackets("稻香 (Live)"), "稻香");
-        assert_eq!(strip_brackets("光辉岁月【现场版】"), "光辉岁月");
-        assert_eq!(strip_brackets("普通标题"), "普通标题");
     }
 
     #[test]

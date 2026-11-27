@@ -100,7 +100,7 @@ pub fn maybe_fallback(conn: &Connection, track_id: i64) -> Fallback {
 pub fn maybe_fallback_with(
     conn: &Connection,
     track_id: i64,
-    search: impl FnOnce(
+    mut search: impl FnMut(
         &mt_sources::musicbrainz::ReleaseQuery,
     ) -> Result<Vec<mt_sources::Candidate>, String>,
 ) -> Fallback {
@@ -119,19 +119,49 @@ pub fn maybe_fallback_with(
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .unwrap_or((None, None, None, None));
+    // rel_path 可能在精简测试库里不存在；拿不到就只用标签，不连表。
+    let rel_path: String = conn
+        .query_row(
+            "SELECT rel_path FROM track WHERE id = ?1",
+            params![track_id],
+            |r| r.get(0),
+        )
+        .unwrap_or_default();
 
     let Some(title) = title.filter(|t| !t.trim().is_empty()) else {
         return Fallback::NoTitle;
     };
-    let q = mt_sources::musicbrainz::ReleaseQuery {
-        title: title.clone(),
-        artist: artist.clone(),
-    };
-    let hits = match search(&q) {
-        Ok(h) => h,
-        Err(e) => {
-            tracing::warn!(track_id, error = %e, "MB 文本兜底搜索失败");
-            return Fallback::Failed(e);
+    let variants = crate::query_variants::build(
+        Some(&title),
+        artist.as_deref(),
+        album.as_deref(),
+        &rel_path,
+    );
+    let mut picked: Option<(mt_sources::musicbrainz::ReleaseQuery, Vec<mt_sources::Candidate>)> =
+        None;
+    let mut last_error: Option<String> = None;
+    for v in &variants {
+        match search(&v.release) {
+            Ok(hits) if !hits.is_empty() => {
+                picked = Some((v.release.clone(), hits));
+                break;
+            }
+            Ok(_) => {}
+            Err(e) => {
+                last_error = Some(e);
+                break;
+            }
+        }
+    }
+    let (_q, hits) = match picked {
+        Some(p) => p,
+        None => {
+            return if let Some(e) = last_error {
+                tracing::warn!(track_id, error = %e, "MB 文本兜底搜索失败");
+                Fallback::Failed(e)
+            } else {
+                Fallback::NoHit
+            };
         }
     };
     let Some(cand) = hits.first() else {
@@ -261,7 +291,7 @@ mod tests {
             track_count: Some(1),
             extra: Default::default(),
         };
-        let out = maybe_fallback_with(&conf, 3, move |_| Ok(vec![hit]));
+        let out = maybe_fallback_with(&conf, 3, move |_| Ok(vec![hit.clone()]));
         let Fallback::Hit(hit) = &out else {
             panic!("应命中: {out:?}");
         };
@@ -287,7 +317,7 @@ mod tests {
         };
         let out = maybe_fallback_with(&conf, 1, move |q| {
             assert_eq!(q.title, "晴天");
-            Ok(vec![hit])
+            Ok(vec![hit.clone()])
         });
         let Fallback::Hit(hit) = &out else {
             panic!("应有兜底建议: {out:?}");

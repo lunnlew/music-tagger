@@ -30,6 +30,7 @@ mod organize;
 mod patches;
 mod policy;
 mod qqsource;
+mod query_variants;
 mod review;
 mod routes;
 mod scanim;

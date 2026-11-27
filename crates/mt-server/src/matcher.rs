@@ -246,8 +246,16 @@ pub fn search(q: &ReleaseQuery) -> Result<Vec<MatchCand>, String> {
         MB_BASE.into(),
         UA.into(),
     );
-    let cands = mb.search_release(q).map_err(|e| e.to_string())?;
-    let metas: Vec<TrackMeta> = cands
+    search_with(q, |query| mb.search_release(query).map_err(|e| e.to_string()))
+}
+
+/// 可注入搜索器的排序包装（不在此处展开 query 假设；那是 search_multi 的职责）。
+pub fn search_with<F>(q: &ReleaseQuery, mut search: F) -> Result<Vec<MatchCand>, String>
+where
+    F: FnMut(&ReleaseQuery) -> Result<Vec<mt_sources::Candidate>, String>,
+{
+    let hits = search(q)?;
+    let metas: Vec<TrackMeta> = hits
         .iter()
         .map(|c| TrackMeta {
             title: Some(c.title.clone()),
@@ -260,7 +268,7 @@ pub fn search(q: &ReleaseQuery) -> Result<Vec<MatchCand>, String> {
             source_trust: 0.9,
         })
         .collect();
-    let out: Vec<MatchCand> = cands
+    let out: Vec<MatchCand> = hits
         .into_iter()
         .map(|c| MatchCand {
             source: c.source.unwrap_or_else(|| "musicbrainz".into()),
@@ -501,7 +509,7 @@ pub fn search_text_against(local: &TrackMeta, title: &str, artist: Option<&str>)
 pub fn search_multi(
     base: &ReleaseQuery,
     rel: &str,
-    search_one: &dyn Fn(&ReleaseQuery) -> Result<Vec<MatchCand>, String>,
+    search_one: &mut dyn FnMut(&ReleaseQuery) -> Result<Vec<MatchCand>, String>,
 ) -> Result<Vec<MatchCand>, String> {
     const GOOD_ENOUGH: f64 = 0.6;
     const MAX_TRIES: usize = 4;
@@ -514,34 +522,29 @@ pub fn search_multi(
 
     let mut all = first;
     let mut tried = 1usize;
-    for h in mt_core::infer::hypotheses(rel) {
+    let variants = crate::query_variants::build(Some(&base.title), base.artist.as_deref(), None, rel);
+    for v in variants.iter().skip(1) {
         if tried >= MAX_TRIES {
             break;
         }
-        // 和初始查询重复的跳过
-        if h.title == base.title && h.artist == base.artist {
+        // MB 的 query 只有 release+artist：文本读法的交换/专辑变体在这里会与 base 同形，直接跳过。
+        if v.release == *base {
             continue;
         }
-        if h.artist.is_none() && h.why == "整串" && base.title == h.title {
-            continue;
-        }
-        let q = ReleaseQuery {
-            title: h.title.clone(),
-            artist: h.artist.clone(),
-        };
-        let Ok(mut cands) = search_one(&q) else {
+        let q = &v.release;
+        let Ok(mut cands) = search_one(q) else {
             continue;
         };
         tried += 1;
         // 用**这条假设**给候选打分：候选是冲着这个查询来的，得按它评。
         // breakdown 也要一起更新，否则界面展示的「为什么是它」会停留在上一条假设。
         for c in cands.iter_mut() {
-            let (s, breakdown) = score_detail(&c.title, c.artist.as_deref(), c.year, &q);
+            let (s, breakdown) = score_detail(&c.title, c.artist.as_deref(), c.year, q);
             c.score = s;
             c.breakdown = Some(breakdown);
         }
         all.append(&mut cands);
-        if all.iter().map(|c| c.score).fold(0.0, f64::max) >= 0.95 {
+        if all.iter().map(|c| c.score).fold(0.0, f64::max) >= GOOD_ENOUGH {
             break;
         }
     }
@@ -557,6 +560,41 @@ pub fn search_multi(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_multi_uses_shared_variants_and_stops_on_hit() {
+        let q = ReleaseQuery {
+            title: "晴天-周杰伦-叶惠美".into(),
+            artist: None,
+        };
+        let rel = "周杰伦 - 晴天.flac";
+        let mut calls = Vec::new();
+        let out = search_multi(&q, rel, &mut |qq| {
+            calls.push(qq.clone());
+            if qq.title == "晴天" {
+                Ok(vec![MatchCand {
+                    source: "musicbrainz".into(),
+                    release_id: "r1".into(),
+                    title: "晴天".into(),
+                    artist: Some("周杰伦".into()),
+                    album: None,
+                    year: None,
+                    track_count: None,
+                    score: 0.0,
+                    duration_sec: None,
+                    track_no: None,
+                    breakdown: None,
+                }])
+            } else {
+                Ok(vec![])
+            }
+        })
+        .unwrap();
+        assert_eq!(calls.len(), 2, "整串空结果后按文件名假设再查一次：{calls:?}");
+        assert_eq!(calls[1].title, "晴天");
+        assert_eq!(out[0].release_id, "r1");
+        assert!(out[0].breakdown.is_some());
+    }
 
     #[test]
     fn scoring_prefers_exact() {
@@ -854,7 +892,7 @@ mod tests {
     fn multi_search_falls_back_to_hypotheses() {
         // 整串标题查不到，拆成 歌名-歌手-专辑 之后命中
         let calls = std::cell::RefCell::new(Vec::<String>::new());
-        let search = |q: &ReleaseQuery| -> Result<Vec<MatchCand>, String> {
+        let mut search = |q: &ReleaseQuery| -> Result<Vec<MatchCand>, String> {
             calls.borrow_mut().push(format!(
                 "{}|{}",
                 q.title,
@@ -870,7 +908,7 @@ mod tests {
             title: "一千个伤心的理由-张学友-刻骨铭心".into(),
             artist: None,
         };
-        let out = search_multi(&base, "一千个伤心的理由-张学友-刻骨铭心.mp3", &search).unwrap();
+        let out = search_multi(&base, "张学友 - 一千个伤心的理由.flac", &mut search).unwrap();
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].release_id, "rel-1");
         assert!(out[0].score > 0.9, "候选应按命中它那条假设评分");
@@ -880,7 +918,7 @@ mod tests {
     #[test]
     fn multi_search_short_circuits_on_good_first_hit() {
         let calls = std::cell::RefCell::new(0usize);
-        let search = |_q: &ReleaseQuery| -> Result<Vec<MatchCand>, String> {
+        let mut search = |_q: &ReleaseQuery| -> Result<Vec<MatchCand>, String> {
             *calls.borrow_mut() += 1;
             Ok(vec![cand("rel-9", "叶惠美", "周杰伦", 1.0)])
         };
@@ -888,7 +926,7 @@ mod tests {
             title: "叶惠美".into(),
             artist: Some("周杰伦".into()),
         };
-        let out = search_multi(&base, "周杰伦/叶惠美/01 - 以父之名.flac", &search).unwrap();
+        let out = search_multi(&base, "周杰伦/叶惠美/01 - 以父之名.flac", &mut search).unwrap();
         assert_eq!(out.len(), 1);
         assert_eq!(*calls.borrow(), 1, "第一次就够好，不该再查");
     }
