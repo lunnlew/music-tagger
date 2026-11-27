@@ -11,6 +11,7 @@ import { AppShell } from "../../components/AppShell";
 import { t, useLang } from "../../i18n";
 import { useTransientMessage } from "../../components/useTransientMessage";
 import { DetailPanel } from "./DetailPanel";
+import { BrowseView } from "./BrowseView";
 import type { SmartFilter } from "./Sidebar";
 import { TrackTable } from "./TrackTable";
 import { QueueBar } from "./QueueBar";
@@ -789,7 +790,7 @@ export function LibraryPage() {
       )}
 
       {/* 表格（主体）*/}
-      {live && total === 0 && (
+      {view === "tracks" && live && total === 0 && (
         <div className="shell-empty">
           {t("这个库还没有曲目。给它添加根目录并扫描后，曲目会出现在这里。", lang)}
         </div>
@@ -817,116 +818,34 @@ export function LibraryPage() {
           </button>
         </div>
       )}
-      {view === "artists" ? (
-        <div className="artist-list">
-          <input
-            className="dlg-input"
-            style={{ margin: "8px 12px", width: 260 }}
-            placeholder={t("搜索艺术家", lang)}
-            value={artistQuery}
-            onChange={(e) => setArtistQuery(e.target.value)}
-          />
-          {(artistsQ.data?.items ?? []).map((a) => (
-            <button
-              key={a.name}
-              className="artist-row"
-              onClick={() => {
-                setArtist(a.name);
-                setView("tracks");
-                setPage(0);
-              }}
-            >
-              <span className="artist-name">{a.name}</span>
-              <span className="artist-count">{a.count} {t("首", lang)}</span>
-              <span className="artist-cov">{(a.coverage * 100).toFixed(0)}%</span>
-            </button>
-          ))}
-          {(artistsQ.data?.items ?? []).length === 0 && (
-            <div className="shell-empty">{t("没有匹配的艺术家", lang)}</div>
-          )}
-          {(artistsQ.data?.items ?? []).length > 0 && (
-            <div className="browse-foot">
-              <span>
-                {t("共", lang)} <b className="num">{(artistsQ.data?.total ?? 0).toLocaleString()}</b> {t("位艺术家", lang)}
-              </span>
-              <span className="sep" />
-              <span>{t("点一位艺术家看他的曲目", lang)}</span>
-            </div>
-          )}
-        </div>
-      ) : view === "albums" ? (
-        <div className="artist-list">
-          <input
-            className="dlg-input"
-            style={{ margin: "8px 12px", width: 260 }}
-            placeholder={t("搜索专辑", lang)}
-            value={artistQuery}
-            onChange={(e) => setArtistQuery(e.target.value)}
-          />
-          {(albumsQ.data?.items ?? []).map((a) => (
-            <button
-              key={a.name}
-              className="artist-row"
-              onClick={() => {
-                setQuery(a.name);
-                setView("tracks");
-                setPage(0);
-              }}
-            >
-              <span className="artist-name">{a.name}</span>
-              <span className="artist-count">{a.count} {t("首", lang)}</span>
-              <span className="artist-cov">{(a.coverage * 100).toFixed(0)}%</span>
-            </button>
-          ))}
-          {(albumsQ.data?.items ?? []).length === 0 && (
-            <div className="shell-empty">{t("没有匹配的专辑", lang)}</div>
-          )}
-          {(albumsQ.data?.items ?? []).length > 0 && (
-            <div className="browse-foot">
-              <span>
-                {t("共", lang)} <b className="num">{(albumsQ.data?.total ?? 0).toLocaleString()}</b> {t("张专辑", lang)}
-              </span>
-              <span className="sep" />
-              <span>{t("点一张专辑看它的曲目", lang)}</span>
-            </div>
-          )}
-        </div>
-      ) : view === "folders" ? (
-        <div className="artist-list">
-          <input
-            className="dlg-input"
-            style={{ margin: "8px 12px", width: 260 }}
-            placeholder={t("搜索文件夹", lang)}
-            value={artistQuery}
-            onChange={(e) => setArtistQuery(e.target.value)}
-          />
-          {(foldersQ.data?.items ?? []).map((f) => (
-            <button
-              key={f.name || "__root__"}
-              className="artist-row"
-              onClick={() => {
-                setQuery(f.name);
-                setView("tracks");
-                setPage(0);
-              }}
-            >
-              <span className="artist-name">{f.name || t("(根目录)", lang)}</span>
-              <span className="artist-count">{f.count} {t("首", lang)}</span>
-            </button>
-          ))}
-          {(foldersQ.data?.items ?? []).length === 0 && (
-            <div className="shell-empty">{t("没有匹配的文件夹", lang)}</div>
-          )}
-          {(foldersQ.data?.items ?? []).length > 0 && (
-            <div className="browse-foot">
-              <span>
-                {t("共", lang)} <b className="num">{(foldersQ.data?.total ?? 0).toLocaleString()}</b> {t("个文件夹", lang)}
-              </span>
-              <span className="sep" />
-              <span>{t("点一个文件夹看里面的曲目", lang)}</span>
-            </div>
-          )}
-        </div>
+      {view !== "tracks" ? (
+        <BrowseView
+          kind={view}
+          items={
+            view === "artists"
+              ? (artistsQ.data?.items ?? [])
+              : view === "albums"
+                ? (albumsQ.data?.items ?? [])
+                : (foldersQ.data?.items ?? [])
+          }
+          total={
+            view === "artists"
+              ? (artistsQ.data?.total ?? 0)
+              : view === "albums"
+                ? (albumsQ.data?.total ?? 0)
+                : (foldersQ.data?.total ?? 0)
+          }
+          query={artistQuery}
+          onQuery={setArtistQuery}
+          onPick={(name) => {
+            // 保留原行为：艺术家落到 artist 精确筛选，专辑/文件夹落到文本搜索
+            if (view === "artists") setArtist(name);
+            else setQuery(name);
+            setView("tracks");
+            setPage(0);
+          }}
+          lang={lang}
+        />
       ) : (
         <>
           {filter === "suggested" && <QueueBar />}
