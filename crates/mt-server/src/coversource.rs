@@ -172,13 +172,28 @@ pub fn store_bytes(
     };
     let dir = data_dir.join("covers");
     std::fs::create_dir_all(&dir)?;
+    let stem = track_id.to_string();
+    let path = dir.join(&stem).with_extension(ext);
+    // 先写同目录临时文件再原子替换：写失败时旧封面与其它扩展名必须原样保留。
+    // 临时文件带 .tmp 后缀且 stem 不是纯数字，cover_index / cover_file 都不会认成正式封面。
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = dir.join(format!("{stem}.{ext}.tmp-{nonce}"));
+    if let Err(e) = std::fs::write(&tmp, bytes) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = std::fs::rename(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
     for other in ["jpg", "png", "webp", "gif"] {
         if other != ext {
-            let _ = std::fs::remove_file(dir.join(track_id.to_string()).with_extension(other));
+            let _ = std::fs::remove_file(dir.join(&stem).with_extension(other));
         }
     }
-    let path = dir.join(track_id.to_string()).with_extension(ext);
-    std::fs::write(&path, bytes)?;
     Ok(path)
 }
 
@@ -574,10 +589,12 @@ pub fn fill_with(
                 detail_pushed = true;
             }
             match store_bytes(data_dir, *id, &bytes, &mime) {
-                Ok(_) => {
+                Ok(stored) => {
                     rep.applied += 1;
-                    // 索引里记下「有封面」，列表/筛选就不用再扫目录
-                    let ver = std::fs::metadata(data_dir.join("covers").join(id.to_string()))
+                    // 索引里记下「有封面」，列表/筛选就不用再扫目录。
+                    // 版本号取 store_bytes 返回的真实文件（{id}.jpg/.png/...）mtime：
+                    // 旧代码 stat 无扩展名路径恒为 0，等于没记版本。
+                    let ver = std::fs::metadata(&stored)
                         .ok()
                         .and_then(|m| m.modified().ok())
                         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
@@ -674,6 +691,47 @@ mod tests {
             .unwrap();
         }
         c
+    }
+
+    #[test]
+    fn store_bytes_replaces_atomically_and_keeps_old_cover_on_failure() {
+        let dir = std::env::current_dir()
+            .unwrap()
+            .join("target")
+            .join("tmp-test")
+            .join("cover-atomic-store");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("covers")).unwrap();
+        let old_png = dir.join("covers").join("42.png");
+        std::fs::write(&old_png, b"old-cover").unwrap();
+
+        // 成功：png → jpg，返回真实路径、旧扩展名清掉、版本号取真实文件 mtime
+        let path = store_bytes(&dir, 42, b"new-cover-bytes", "image/jpeg").unwrap();
+        assert_eq!(path, dir.join("covers").join("42.jpg"));
+        assert_eq!(std::fs::read(&path).unwrap(), b"new-cover-bytes");
+        assert!(!old_png.exists(), "换扩展名后旧图应被清掉");
+        let ver = std::fs::metadata(&path)
+            .unwrap()
+            .modified()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        assert!(ver > 0, "真实封面文件 mtime 才应用作版本号");
+        assert_eq!(cover_index(&dir).get(&42), Some(&ver));
+
+        // 失败：目标路径被目录占住 → 原子替换失败，旧 jpg 必须原样保留
+        std::fs::write(&path, b"kept-cover").unwrap();
+        let blocker = dir.join("covers").join("42.webp");
+        std::fs::create_dir(&blocker).unwrap();
+        assert!(store_bytes(&dir, 42, b"bad-cover-bytes", "image/webp").is_err());
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            b"kept-cover",
+            "写盘失败不能丢旧封面"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
