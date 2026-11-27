@@ -372,7 +372,7 @@ pub fn store_result(
 /// 所以查询时对文件重跑一次 fpcalc（不带 -raw）。
 #[allow(dead_code)]
 fn fpcalc_compressed(path: &Path) -> Option<String> {
-    let out = std::process::Command::new("fpcalc")
+    let out = crate::hidden_command("fpcalc")
         .arg("-json")
         .arg(path)
         .output()
