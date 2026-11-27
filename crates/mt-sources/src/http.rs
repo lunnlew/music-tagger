@@ -13,6 +13,26 @@ pub trait HttpGet: Send + Sync {
     fn get(&self, url: &str, headers: &[(&str, &str)]) -> Result<String, HttpError>;
 }
 
+/// POST 表单出网（AcoustID 指纹太长不能进 URL，只能 POST）。
+/// 与 `HttpGet` 一样可注入，默认实现按数据源解析代理。
+pub trait HttpPost: Send + Sync {
+    fn post_form(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        form: &str,
+    ) -> Result<String, PostError>;
+}
+
+/// POST 错误：区分传输故障（可重试）与服务端明确拒绝（含响应体，便于分辨原因）。
+#[derive(Debug, thiserror::Error)]
+pub enum PostError {
+    #[error("HTTP 请求失败: {0}")]
+    Transport(String),
+    #[error("HTTP 状态异常: {0}")]
+    Status(u16, String),
+}
+
 /// 默认实现：ureq（阻塞、rustls）。
 pub struct UreqClient {
     timeout_ms: u64,
@@ -32,8 +52,13 @@ impl Default for UreqClient {
 impl UreqClient {
     /// 按数据源名解析代理配置：MT_PROXY_<SOURCE> 优先，其次 MT_PROXY。
     pub fn for_source(name: &str) -> Self {
+        Self::for_source_with_timeout(name, 10_000)
+    }
+
+    /// 同 `for_source`，但显式指定超时（AcoustID 指纹 POST 需要 20s）。
+    pub fn for_source_with_timeout(name: &str, timeout_ms: u64) -> Self {
         Self {
-            timeout_ms: 10_000,
+            timeout_ms,
             proxy: crate::proxy::for_source(name).url().map(str::to_string),
         }
     }
@@ -41,6 +66,12 @@ impl UreqClient {
     /// 显式指定代理（测试用）。
     pub fn with_proxy(timeout_ms: u64, proxy: Option<String>) -> Self {
         Self { timeout_ms, proxy }
+    }
+
+    /// 测试可读：确认工厂按源解析到了正确的代理（生产请求也用同一个 `agent()`）。
+    #[cfg(test)]
+    pub fn proxy(&self) -> Option<&str> {
+        self.proxy.as_deref()
     }
 
     fn agent(&self) -> ureq::Agent {
@@ -67,6 +98,30 @@ impl HttpGet for UreqClient {
                 .map_err(|e| HttpError::Transport(e.to_string())),
             Err(ureq::Error::Status(404, _)) => Ok(String::new()),
             Err(e) => Err(HttpError::Transport(e.to_string())),
+        }
+    }
+}
+
+impl HttpPost for UreqClient {
+    fn post_form(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        form: &str,
+    ) -> Result<String, PostError> {
+        let mut req = self.agent().post(url);
+        for (k, v) in headers {
+            req = req.set(k, v);
+        }
+        match req.send_string(form) {
+            Ok(resp) => resp
+                .into_string()
+                .map_err(|e| PostError::Transport(e.to_string())),
+            Err(ureq::Error::Status(code, resp)) => Err(PostError::Status(
+                code,
+                resp.into_string().unwrap_or_default(),
+            )),
+            Err(e) => Err(PostError::Transport(e.to_string())),
         }
     }
 }
@@ -181,5 +236,27 @@ impl HttpGet for FakeClient {
             .get(url)
             .cloned()
             .ok_or_else(|| HttpError::Transport(format!("no canned response for {url}")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn for_source_resolves_acoustid_proxy() {
+        let mut map = std::collections::HashMap::new();
+        map.insert(
+            "acoustid".to_string(),
+            "http://proxy.acoustid.test:1".to_string(),
+        );
+        crate::proxy::set_overrides(map);
+        let client = UreqClient::for_source("acoustid");
+        assert_eq!(
+            client.proxy(),
+            Some("http://proxy.acoustid.test:1"),
+            "AcoustID 出网客户端必须按源解析代理"
+        );
+        crate::proxy::set_overrides(std::collections::HashMap::new());
     }
 }

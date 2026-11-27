@@ -517,6 +517,23 @@ pub fn lookup(conn: &Connection, track_id: i64, force: bool) -> Result<LookupRes
 /// 只做网络查询，不碰数据库（供 async handler 在 spawn_blocking 里调用）。
 #[allow(clippy::result_large_err)]
 pub fn lookup_online(api_key: &str, fp: &str, duration: i64) -> Result<LookupResult, String> {
+    // AcoustID 是可配代理源（PROXY_SOURCES）：必须按源解析代理，不能裸连。
+    lookup_online_with(
+        &mt_sources::http::UreqClient::for_source_with_timeout("acoustid", 20_000),
+        api_key,
+        fp,
+        duration,
+    )
+}
+
+/// 可注入出网客户端的查询核心（`lookup_online` 生产路径 + 单测）。
+#[allow(clippy::result_large_err)]
+fn lookup_online_with(
+    client: &dyn mt_sources::http::HttpPost,
+    api_key: &str,
+    fp: &str,
+    duration: i64,
+) -> Result<LookupResult, String> {
     let key = api_key.trim();
     if key.is_empty() {
         return Err("没有配置 AcoustID API key".into());
@@ -533,27 +550,27 @@ pub fn lookup_online(api_key: &str, fp: &str, duration: i64) -> Result<LookupRes
     // 有些网络/中间设备会在长连接上直接断 TLS（rustls 报 close_notify），
     // 这里显式关闭连接，并对传输层错误重试一次。
     let send = || {
-        ureq::post("https://api.acoustid.org/v2/lookup")
-            .timeout(std::time::Duration::from_secs(20))
-            .set("Content-Type", "application/x-www-form-urlencoded")
-            .set("Connection", "close")
-            .send_string(&form)
+        client.post_form(
+            "https://api.acoustid.org/v2/lookup",
+            &[
+                ("Content-Type", "application/x-www-form-urlencoded"),
+                ("Connection", "close"),
+            ],
+            &form,
+        )
     };
     let mut resp = send();
-    if matches!(&resp, Err(ureq::Error::Transport(_))) {
+    if matches!(&resp, Err(mt_sources::http::PostError::Transport(_))) {
         tracing::warn!("acoustid transport error, retrying once");
         std::thread::sleep(std::time::Duration::from_millis(600));
         resp = send();
     }
 
     let body = match resp {
-        Ok(r) => r
-            .into_string()
-            .map_err(|e| format!("读取 AcoustID 响应失败：{e}"))?,
-        Err(ureq::Error::Status(code, r)) => {
+        Ok(body) => body,
+        Err(mt_sources::http::PostError::Status(code, text)) => {
             // 关键：把服务端返回的错误体读出来，否则只能看到 "HTTP 400"，
             // 分不清是 key 无效、指纹非法还是参数写错
-            let text = r.into_string().unwrap_or_default();
             tracing::warn!(status = code, body = %text.chars().take(300).collect::<String>(), "acoustid http error body");
             let msg = serde_json::from_str::<serde_json::Value>(&text)
                 .ok()
@@ -566,7 +583,9 @@ pub fn lookup_online(api_key: &str, fp: &str, duration: i64) -> Result<LookupRes
                 .unwrap_or_else(|| format!("HTTP {code}"));
             return Err(format!("AcoustID 拒绝请求：{msg}"));
         }
-        Err(e) => return Err(format!("请求 AcoustID 失败：{e}")),
+        Err(mt_sources::http::PostError::Transport(e)) => {
+            return Err(format!("请求 AcoustID 失败：{e}"));
+        }
     };
 
     parse_response(&body)
@@ -655,6 +674,50 @@ fn urlencode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mt_sources::http::{HttpPost, PostError};
+
+    /// 假 POST 客户端：记录调用与请求头，验证真正的出网入口可注入且被使用。
+    struct FakePost {
+        calls: std::sync::atomic::AtomicUsize,
+        body: String,
+    }
+
+    impl HttpPost for FakePost {
+        fn post_form(
+            &self,
+            _url: &str,
+            headers: &[(&str, &str)],
+            _form: &str,
+        ) -> Result<String, PostError> {
+            assert!(
+                headers.iter().any(|(k, v)| *k == "Content-Type"
+                    && *v == "application/x-www-form-urlencoded"),
+                "必须声明表单 Content-Type"
+            );
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(self.body.clone())
+        }
+    }
+
+    #[test]
+    fn lookup_uses_injected_post_client_with_acoustid_proxy() {
+        // 生产入口 lookup_online 用 UreqClient::for_source("acoustid")（按源解析代理）；
+        // 这里用可注入客户端证明查询确实经过 HttpPost 抽象，而不是裸 ureq::post。
+        let body = r#"{"status":"ok","results":[{"id":"a1","score":0.91,
+            "recordings":[{"id":"r1","title":"晴天","artists":[{"name":"周杰伦"}]}]}]}"#;
+        let fake = FakePost {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            body: body.to_string(),
+        };
+        let hit = lookup_online_with(&fake, "key", "fp", 200).expect("解析应成功");
+        assert_eq!(hit.acoustid_id, "a1");
+        assert_eq!(hit.recording_id.as_deref(), Some("r1"));
+        assert_eq!(
+            fake.calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "查询必须走注入客户端一次"
+        );
+    }
 
     fn conn() -> Connection {
         mt_db::open_migrated(":memory:")
