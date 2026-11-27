@@ -100,8 +100,8 @@ impl ITunes {
             urlencode(term),
             limit
         );
-        let body = match self.cache.get(&url) {
-            Some(b) => b,
+        let (body, from_cache) = match self.cache.get(&url) {
+            Some(b) => (b, true),
             None => {
                 let b = run_isolated(RetryPolicy::default(), || {
                     self.rate.wait();
@@ -114,15 +114,16 @@ impl ITunes {
                     )
                 })
                 .map_err(SourceError::from)?;
-                self.cache.put(&url, b.clone());
-                b
+                (b, false)
             }
         };
+        // 空体（含 404 映射）保持既有「无结果」语义，但绝不写缓存。
         if body.trim().is_empty() {
             return Ok(Vec::new());
         }
+        // 先解析校验再缓存：非 JSON 不进 14 天缓存。
         let resp: SearchResp = serde_json::from_str(&body).map_err(SourceError::Json)?;
-        Ok(resp
+        let hits: Vec<AlbumHit> = resp
             .results
             .into_iter()
             .filter_map(|r| {
@@ -142,7 +143,16 @@ impl ITunes {
                         .and_then(|y| y.parse().ok()),
                 })
             })
-            .collect())
+            .collect();
+        if !from_cache && crate::cache::is_cacheable(&body) {
+            if hits.is_empty() {
+                self.cache
+                    .put_with_ttl(&url, body, crate::cache::NEGATIVE_TTL);
+            } else {
+                self.cache.put(&url, body);
+            }
+        }
+        Ok(hits)
     }
 }
 
@@ -213,6 +223,26 @@ mod tests {
         assert_eq!(
             h.artwork_600.as_deref(),
             Some("https://is1.mzstatic.com/x/600x600bb.jpg")
+        );
+    }
+
+    #[test]
+    fn empty_body_is_not_cached_and_recovers_on_next_call() {
+        let client = crate::http::SequenceClient::new(vec![
+            "".into(),
+            r#"{"resultCount":1,"results":[{"collectionName":"Recovered","artistName":"Artist"}]}"#
+                .into(),
+        ]);
+        let it = ITunes::with_client(Box::new(client), "https://itunes.test".into(), "ua".into());
+        // 空响应体不能被当作有效结果缓存 14 天（404 仍按既有语义返回空结果）。
+        assert!(it.search_albums("cache-probe-it", 10).unwrap().is_empty());
+        // 恢复后必须重新请求并拿到专辑。
+        let hits = it.search_albums("cache-probe-it", 10).unwrap();
+        assert_eq!(hits[0].album, "Recovered");
+        // 有效响应才进缓存，第三次无需新请求。
+        assert_eq!(
+            it.search_albums("cache-probe-it", 10).unwrap()[0].album,
+            "Recovered"
         );
     }
 

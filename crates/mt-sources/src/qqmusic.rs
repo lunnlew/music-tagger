@@ -125,8 +125,8 @@ impl QQMusic {
             urlencode(term),
             limit
         );
-        let body = match self.cache.get(&url) {
-            Some(b) => b,
+        let (body, from_cache) = match self.cache.get(&url) {
+            Some(b) => (b, true),
             None => {
                 let b = run_isolated(RetryPolicy::default(), || {
                     self.rate.wait();
@@ -140,11 +140,20 @@ impl QQMusic {
                     )
                 })
                 .map_err(SourceError::from)?;
-                self.cache.put(&url, b.clone());
-                b
+                (b, false)
             }
         };
-        parse_search(body.as_bytes())
+        // 先解析校验再缓存：空体 / HTML 风控页 / 错误 JSON 绝不进 7 天缓存。
+        let hits = parse_search(body.as_bytes())?;
+        if !from_cache && crate::cache::is_cacheable(&body) {
+            if hits.is_empty() {
+                self.cache
+                    .put_with_ttl(&url, body, crate::cache::NEGATIVE_TTL);
+            } else {
+                self.cache.put(&url, body);
+            }
+        }
+        Ok(hits)
     }
 }
 
@@ -301,6 +310,25 @@ mod tests {
         }
       }
     }"#;
+
+    #[test]
+    fn error_body_is_not_cached_and_recovers_on_next_call() {
+        let client = crate::http::SequenceClient::new(vec![
+            "<html>blocked</html>".into(),
+            r#"{"code":0,"data":{"song":{"list":[{"songname":"Recovered","singer":[{"name":"Artist"}]}]}}}"#.into(),
+        ]);
+        let qq = QQMusic::with_client(Box::new(client), "https://qq.test".into(), "ua".into());
+        // 第一次命中风控页：解析失败，绝不能把 HTML 写进长期缓存。
+        assert!(qq.search_tracks("cache-probe-qq", 10).is_err());
+        // 第二次必须真的重新请求，拿到有效 JSON 后返回命中。
+        let hits = qq.search_tracks("cache-probe-qq", 10).unwrap();
+        assert_eq!(hits[0].title, "Recovered");
+        // 第三次走缓存；SequenceClient 只有两条预置响应，若误发请求会 Err。
+        assert_eq!(
+            qq.search_tracks("cache-probe-qq", 10).unwrap()[0].title,
+            "Recovered"
+        );
+    }
 
     #[test]
     fn parses_songs_with_year_and_artist() {
