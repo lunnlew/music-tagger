@@ -844,3 +844,80 @@ input[type="range"][disabled] { cursor: not-allowed; opacity: 0.5; }
   font-size: var(--f-xs);
   border-bottom: 1px solid var(--line);
 }
+
+/* ============ 19. 视觉精修 ============
+   目标：白卡片在浅蓝底上真的浮起来；玻璃只留给顶栏/底栏/浮层，
+   内容卡片用实底（玻璃用满全站是典型 AI 味）。 */
+
+/* 卡片：实底 + 一层柔和投影，边框几乎看不见 */
+.panel,
+.gap-card,
+.cand,
+.rv-row {
+  border-color: var(--line);
+  box-shadow: var(--shadow-sm);
+}
+.panel { background: var(--surface-solid); }
+main.panel.panel-solid { background: var(--surface-solid); }
+
+/* 表格：表头压暗一档做层级，行 hover 用极淡主色，选中态加左侧色条 */
+.thead {
+  background: var(--surface-2);
+  color: var(--muted);
+}
+.trow { transition: background 120ms var(--ease); }
+.trow:hover { background: var(--surface-2); }
+.trow.on,
+.trow.sel {
+  background: var(--primary-soft);
+  box-shadow: inset 2px 0 0 var(--primary);
+}
+
+/* 封面占位：从纯色方块改成有光照的渐变块 + 细描边 */
+.shell-cover,
+.cover {
+  background-image:
+    radial-gradient(120% 80% at 20% 0%, rgba(255, 255, 255, 0.28), transparent 60%),
+    linear-gradient(145deg, var(--primary) 0%, var(--primary-deep) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25), 0 1px 3px rgba(23, 33, 48, 0.18);
+}
+
+/* 左栏：分组标题字距收紧、当前项用主色浅底 + 左侧短色条 */
+.rail-label {
+  font-size: var(--f-2xs);
+  letter-spacing: 0.1em;
+}
+.rail-item.on {
+  background: var(--primary-soft);
+  color: var(--primary-deep);
+  box-shadow: inset 2px 0 0 var(--primary);
+}
+
+/* 状态点：加一圈同色光晕，比纯圆点更「活」 */
+.dot-state.ok { box-shadow: 0 0 0 3px var(--success-soft); }
+.dot-state.wait { box-shadow: 0 0 0 3px var(--warning-soft); }
+.dot-state.conflict { box-shadow: 0 0 0 3px var(--danger-soft); }
+
+/* 数字：等宽 + 略收紧字距，表格里对齐更整齐 */
+.num {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+
+/* 分区标题：加一条极短的强调线，建立节奏 */
+.form-section > h2,
+.tp-section > .t {
+  position: relative;
+}
+
+/* 右栏与表格同底色，用一条细线分隔 ——
+   之前右栏是 --surface（比表格白底深一档），中间那道 padding 看起来像一条灰条。 */
+.drawer {
+  background: var(--surface-solid);
+  border-left: 1px solid var(--line);
+}
+/* 左栏同理：实底 + 细线，不要靠色差硬切 */
+.rail {
+  background: var(--surface-solid);
+  border-right: 1px solid var(--line);
+}

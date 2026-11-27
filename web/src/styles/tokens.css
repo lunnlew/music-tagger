@@ -4,11 +4,11 @@
  */
 :root {
   /* ---- 表面与文字 ---- */
-  --bg: #EAF0F6;
-  --surface: #F7F9FC;
+  --bg: #E6ECF4;
+  --surface: #F3F7FB;
   --surface-solid: #FFFFFF;
-  --surface-2: #F4F7FA;
-  --surface-3: #E7EDF4;
+  --surface-2: #EDF2F8;
+  --surface-3: #E2E9F1;
   --field: #FFFFFF;
   --hover: rgba(31, 41, 55, 0.06);
   --hover-strong: rgba(31, 41, 55, 0.11);
@@ -17,15 +17,15 @@
   --placeholder: #6B7A89;
   --text-quiet: #6B7A89;
   --text-quiet-2: #4F5B69;
-  --line: #D5DEE8;
-  --line-strong: #C2CEDC;
+  --line: #E1E8F1;
+  --line-strong: #CEDAE7;
 
   /* ---- 主色 / 强调 / 语义 ---- */
-  --primary: #CC4520;
+  --primary: #C7421B;
   --primary-hover: #B93C19;
   --primary-ink: #FFFFFF;
   --primary-deep: #A93516;
-  --primary-soft: rgba(204, 69, 32, 0.10);
+  --primary-soft: rgba(199, 66, 27, 0.09);
   --accent: #2B6CB0;
   --success: #1F7A4D;
   --success-ink: #14603C;
@@ -37,7 +37,7 @@
   --danger-ink: #FFFFFF;
   --danger-soft: rgba(179, 38, 30, 0.10);
   --busy: #2B6CB0;
-  --none-ink: #5C6B7A;
+  --none-ink: #525F6D;
   --none-bg: rgba(92, 107, 122, 0.10);
 
   --tint-primary: rgba(204, 69, 32, 0.10);
@@ -68,7 +68,7 @@
   --sb-thumb-hover: rgba(16, 21, 28, 0.38);
   --sb-track: rgba(16, 21, 28, 0.045);
   --status-bg: rgba(234, 240, 246, 0.86);
-  --shadow-primary: 0 4px 14px rgba(204, 69, 32, 0.28);
+  --shadow-primary: 0 2px 6px rgba(199, 66, 27, 0.22), 0 6px 16px rgba(199, 66, 27, 0.18);
   --cover-ink: #FFF6EC;
 
   /* ---- 光斑 ---- */
@@ -103,14 +103,16 @@
   /* ---- 圆角（大圆角语言）---- */
   --r-sm: 8px;
   --r-md: 12px;
-  --r-lg: 18px;
+  --r-lg: 16px;
   --r-full: 999px;
   --r-pill: 999px;
 
   /* ---- 阴影 ---- */
-  --shadow: 0 10px 30px rgba(16, 21, 28, 0.10);
-  --shadow-sm: 0 1px 2px rgba(16, 21, 28, 0.06);
-  --shadow-float: 0 18px 40px rgba(16, 21, 28, 0.16);
+  /* 三层投影：近处一道硬边（贴地）、中景一道扩散、远处一道大暖光，
+     白卡片在浅蓝底上才有「浮起」的感觉，而不是一张贴纸。 */
+  --shadow-sm: 0 1px 2px rgba(23, 33, 48, 0.05), 0 1px 1px rgba(23, 33, 48, 0.03);
+  --shadow: 0 2px 4px rgba(23, 33, 48, 0.045), 0 8px 20px rgba(23, 33, 48, 0.06);
+  --shadow-float: 0 4px 8px rgba(23, 33, 48, 0.05), 0 16px 40px rgba(23, 33, 48, 0.11);
 
   /* ---- 外壳尺寸 ---- */
   --nav-w: 224px;
@@ -208,9 +210,9 @@
   --glow-1: rgba(122, 68, 46, 0.30);
   --glow-2: rgba(30, 66, 106, 0.34);
 
-  --shadow: 0 10px 30px rgba(0, 0, 0, 0.34);
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.30);
-  --shadow-float: 0 18px 40px rgba(0, 0, 0, 0.46);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --shadow: 0 2px 6px rgba(0, 0, 0, 0.30), 0 10px 24px rgba(0, 0, 0, 0.26);
+  --shadow-float: 0 16px 40px rgba(0, 0, 0, 0.45);
 }
 
 :root[data-density="compact"] {
