@@ -31,15 +31,18 @@ pub(crate) fn build_source_registry(
     reg.register(Box::new(ITunesSource::with_factory(|| {
         Box::new(mt_sources::UreqClient::default())
     })));
-    let dg_token = discogssource::load(conn).token;
-    let dg_token = if dg_token.trim().is_empty() {
+    let dg_cfg = discogssource::load(conn);
+    let dg_token = if dg_cfg.token.trim().is_empty() {
         None
     } else {
-        Some(dg_token)
+        Some(dg_cfg.token)
     };
     reg.register(Box::new(
         DiscogsSource::with_factory(|| Box::new(mt_sources::UreqClient::default()))
-            .with_token(dg_token),
+            .with_token(dg_token)
+            // issue #14：开关状态要跟 token 一起进适配器，否则「有 key 但关掉」
+            // 在 /api/sources/providers 里仍显示为可用。
+            .with_enabled(dg_cfg.enabled),
     ));
     reg
 }
@@ -191,5 +194,47 @@ pub(crate) async fn api_sources_put(
     match sources::save(&conn, &req.sources) {
         Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// issue #14：有 token 但用户在设置里显式关闭 Discogs 时，
+    /// `/api/sources/providers` 必须如实报 enabled=false 并给出原因。
+    /// 这里走真实 `build_source_registry`，避免只测手工构造的适配器。
+    #[test]
+    fn discogs_explicitly_disabled_is_reported_unavailable() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE preference (key TEXT PRIMARY KEY, value TEXT NOT NULL,
+                                      updated_at INTEGER NOT NULL);",
+        )
+        .unwrap();
+        discogssource::save(
+            &conn,
+            &discogssource::Config {
+                enabled: false,
+                token: "a-real-looking-token".to_string(),
+            },
+        )
+        .unwrap();
+
+        let reg = build_source_registry(&conn);
+        let status = reg
+            .provider_statuses()
+            .into_iter()
+            .find(|s| s.descriptor.id == "discogs")
+            .unwrap();
+        assert!(
+            !status.enabled,
+            "显式关闭的 Discogs 不能因为留有 token 就显示为可用"
+        );
+        assert_eq!(
+            status.unavailable_reason.as_deref(),
+            Some("Discogs 已在设置中关闭"),
+            "关闭原因要说清楚，不能只报无 token"
+        );
     }
 }

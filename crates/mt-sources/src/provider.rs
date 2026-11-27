@@ -230,6 +230,8 @@ pub struct DiscogsSource {
     make_client: ClientFactory,
     base: String,
     token: Option<String>,
+    /// 设置页的开关：关掉后即使留有 token 也不能显示为可用。
+    enabled: bool,
 }
 
 impl DiscogsSource {
@@ -238,11 +240,18 @@ impl DiscogsSource {
             make_client: Box::new(f),
             base: "https://api.discogs.com".to_string(),
             token: None,
+            enabled: true,
         }
     }
 
     pub fn with_token(mut self, token: Option<String>) -> Self {
         self.token = token.filter(|t| !t.trim().is_empty());
+        self
+    }
+
+    /// 注入用户在设置页保存的启用状态（默认启用）。
+    pub fn with_enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
         self
     }
 }
@@ -253,11 +262,13 @@ impl MetadataSource for DiscogsSource {
     }
 
     fn enabled(&self) -> bool {
-        self.token.is_some()
+        self.enabled && self.token.is_some()
     }
 
     fn unavailable_reason(&self) -> Option<String> {
-        if self.token.is_some() {
+        if !self.enabled {
+            Some("Discogs 已在设置中关闭".to_string())
+        } else if self.token.is_some() {
             None
         } else {
             Some("未配置 Discogs token".to_string())
