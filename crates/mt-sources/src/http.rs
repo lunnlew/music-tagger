@@ -273,6 +273,30 @@ impl HttpGet for FakeClient {
     }
 }
 
+/// 测试用假客户端：按顺序返回预置内容（用于验证「错误响应不进缓存」）。
+#[cfg(test)]
+pub struct SequenceClient {
+    pub responses: std::sync::Mutex<std::collections::VecDeque<String>>,
+}
+
+#[cfg(test)]
+impl SequenceClient {
+    pub fn new(responses: Vec<String>) -> Self {
+        Self {
+            responses: std::sync::Mutex::new(responses.into()),
+        }
+    }
+}
+
+#[cfg(test)]
+impl HttpGet for SequenceClient {
+    fn get(&self, _url: &str, _headers: &[(&str, &str)]) -> Result<String, HttpError> {
+        let mut q = self.responses.lock().unwrap_or_else(|e| e.into_inner());
+        q.pop_front()
+            .ok_or_else(|| HttpError::Transport("sequence exhausted".to_string()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
