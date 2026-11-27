@@ -943,6 +943,7 @@ Object.assign(EN, {
   "最近任务": "Recent jobs",
   "待补标签": "Missing tags",
   "已补标签": "Tags filled",
+  "待补": "missing",
   "读不到源列表（后端不可达或未登录）。这里不再显示示例数据。": "Cannot load source list (backend unreachable or not signed in). No sample data is shown.",
   "当前 key 来自环境变量，保存后会以界面配置为准": "Key comes from env; saving here overrides it",
   "还没配置 key：查询会直接返回「未配置」": "No key yet: lookups return \u201cnot configured\u201d",

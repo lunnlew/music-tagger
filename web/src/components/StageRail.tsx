@@ -41,7 +41,8 @@ const GROUPS: { label: string; items: { to: string; label: string; icon: string 
     ],
   },
   {
-    label: "运行",
+    // 「任务」「日志」原来单独一组，合并进「数据」减少分组层级
+    label: "工具",
     items: [
       { to: "/jobs", label: "任务", icon: "M4 6h16M4 12h16M4 18h10" },
       { to: "/logs", label: "日志", icon: "M4 5h16v14H4zM8 9h8M8 13h5" },
@@ -92,26 +93,22 @@ export function StageRail() {
           <span className={`dot${current.offline ? " off" : ""}`} />
           {current.name}
         </div>
+        {/* 库卡收成一行：三格统计 + 根目录提示堆在一起太花，数字并排就够 */}
         <div className="libcard-row">
-          <div className="st">
-            <div className="k">{t("曲目")}</div>
-            <div className="v num">{(c?.total ?? current.trackCount).toLocaleString("zh-CN")}</div>
-          </div>
-          <div className="st">
-            <div className="k">{t("待补标签")}</div>
-            <div className="v num" style={{ color: "var(--warning-ink)" }}>
-              {(c?.missing ?? 0).toLocaleString("zh-CN")}
-            </div>
-          </div>
-          <div className="st">
-            <div className="k">{t("已识别")}</div>
-            <div className="v num" style={{ color: "var(--success-ink)" }}>
+          <span className="st">
+            <b className="num">{(c?.total ?? current.trackCount).toLocaleString("zh-CN")}</b>
+            <i>{t("曲目")}</i>
+          </span>
+          <span className="st">
+            <b className="num warn">{(c?.missing ?? 0).toLocaleString("zh-CN")}</b>
+            <i>{t("待补")}</i>
+          </span>
+          <span className="st">
+            <b className="num ok">
               {Math.max(0, (c?.total ?? 0) - (c?.missing ?? 0) - (c?.no_match ?? 0)).toLocaleString("zh-CN")}
-            </div>
-          </div>
-        </div>
-        <div className="mt num">
-          {current.roots.length} {t("个根目录")} · {current.offline ? t("离线") : t("只读挂载")}
+            </b>
+            <i>{t("已识别")}</i>
+          </span>
         </div>
       </div>
 

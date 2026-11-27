@@ -461,12 +461,33 @@ td.fill { max-width: none; }
 .completeness .pct { font-size: 12px; font-weight: 600; }
 .comp-note { font-size: 11px; color: var(--muted); margin-top: 7px; }
 
-/* 库卡三格统计（浅红玻璃风格） */
-.libcard { padding: 12px 13px; }
-.libcard-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
-.libcard-row .st { min-width: 0; }
-.libcard-row .k { font-size: 11px; color: var(--muted); white-space: nowrap; }
-.libcard-row .v { font-size: 14px; font-weight: 600; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; }
+/* 库卡：一行三组「数字 + 标签」，比三格堆叠省一半高度 */
+.libcard { padding: 10px 12px; }
+.libcard-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-top: 7px;
+  flex-wrap: wrap;
+}
+.libcard-row .st {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  min-width: 0;
+}
+.libcard-row b {
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.libcard-row b.warn { color: var(--warning-ink); }
+.libcard-row b.ok { color: var(--success-ink); }
+.libcard-row i {
+  font-style: normal;
+  font-size: var(--f-2xs);
+  color: var(--muted);
+}
 
 /* 空的选择/状态容器不显示：这些 span 只在有内容时才有意义，
    空着却带着背景样式时，会在行尾露出一个莫名其妙的白方块（实测任务页）。 */

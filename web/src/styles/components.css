@@ -890,13 +890,9 @@ main.panel.panel-solid { background: var(--surface-solid); }
 .rail-item.on {
   background: var(--primary-soft);
   color: var(--primary-deep);
-  box-shadow: inset 2px 0 0 var(--primary);
 }
 
 /* 状态点：加一圈同色光晕，比纯圆点更「活」 */
-.dot-state.ok { box-shadow: 0 0 0 3px var(--success-soft); }
-.dot-state.wait { box-shadow: 0 0 0 3px var(--warning-soft); }
-.dot-state.conflict { box-shadow: 0 0 0 3px var(--danger-soft); }
 
 /* 数字：等宽 + 略收紧字距，表格里对齐更整齐 */
 .num {
@@ -920,4 +916,23 @@ main.panel.panel-solid { background: var(--surface-solid); }
 .rail {
   background: var(--surface-solid);
   border-right: 1px solid var(--line);
+}
+
+/* ============ 20. 操作行与表格的呼吸感 ============
+   操作行原来上下各 8px，按钮贴得很紧；统一到 12px（4 的倍数）。 */
+.ops,
+.batch,
+.viewtabs {
+  padding-top: 12px;
+  padding-bottom: 12px;
+}
+/* 表格单元格：横向 12px、纵向 9px，行高比之前松一点，密排时不串行 */
+.trow > td,
+.trow > td:first-child {
+  padding-top: 9px;
+  padding-bottom: 9px;
+}
+.thead > * {
+  padding-top: 8px;
+  padding-bottom: 8px;
 }
