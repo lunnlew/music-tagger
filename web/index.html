@@ -3,6 +3,19 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      // 防 FOUC：在首帧前把存储的主题映射到 meta，早于 React 接管。
+      try {
+        var mtTheme = localStorage.getItem("mt.theme");
+        var mtDark = mtTheme === "dark" ||
+          (mtTheme === "system" && matchMedia("(prefers-color-scheme: dark)").matches) ||
+          mtTheme === null; // 与 getTheme() 的深色缺省一致
+        document.documentElement.dataset.theme = mtDark ? "dark" : "light";
+        document.querySelector('meta[name="color-scheme"]').content =
+          mtTheme === "light" || mtTheme === "dark" ? mtTheme : "light dark";
+      } catch (e) { /* 存储不可用时保持 light dark，跟随系统 */ }
+    </script>
     <title>音橱 Music Shelf</title>
   </head>
   <body>
