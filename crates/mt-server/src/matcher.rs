@@ -240,9 +240,15 @@ fn rank_by_engine(
         .collect()
 }
 
+/// release 搜索的 MusicBrainz 客户端工厂：按 `musicbrainz` 源解析代理。
+/// 回归测试直接断言它解析到该源代理，防止调用点接回 `default()`（直连）。
+fn mb_client() -> UreqClient {
+    UreqClient::for_source("musicbrainz")
+}
+
 pub fn search(q: &ReleaseQuery) -> Result<Vec<MatchCand>, String> {
     let mb = MusicBrainz::with_client(
-        Box::new(UreqClient::default()) as Box<dyn HttpGet>,
+        Box::new(mb_client()) as Box<dyn HttpGet>,
         MB_BASE.into(),
         UA.into(),
     );
@@ -620,6 +626,22 @@ pub fn field_evidence(selected: &MatchCand, all: &[MatchCand]) -> Vec<FieldEvide
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_client_resolves_musicbrainz_proxy() {
+        let mut map = std::collections::HashMap::new();
+        map.insert(
+            "musicbrainz".to_string(),
+            "http://proxy.mb.test:3".to_string(),
+        );
+        mt_sources::proxy::set_overrides(map);
+        assert_eq!(
+            mb_client().proxy(),
+            Some("http://proxy.mb.test:3"),
+            "search() 的 MusicBrainz 客户端必须按源解析代理"
+        );
+        mt_sources::proxy::set_overrides(std::collections::HashMap::new());
+    }
 
     #[test]
     fn search_multi_uses_shared_variants_and_stops_on_hit() {
