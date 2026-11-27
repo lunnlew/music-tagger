@@ -269,7 +269,7 @@ pub fn lookup(
     }
     let dg = || {
         mt_sources::Discogs::with_client(
-            Box::new(mt_sources::UreqClient::for_source("discogs")),
+            Box::new(crate::config::client_discogs()),
             "https://api.discogs.com".to_string(),
             mt_sources::DISCOGS_USER_AGENT.to_string(),
             Some(cfg.token.clone()),
