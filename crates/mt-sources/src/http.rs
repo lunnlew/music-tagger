@@ -13,6 +13,18 @@ pub trait HttpGet: Send + Sync {
     fn get(&self, url: &str, headers: &[(&str, &str)]) -> Result<String, HttpError>;
 }
 
+/// 需要读取 HTTP 状态码的出网（MusicBrainz 的 429/503 退避必须区分状态码）。
+#[derive(Debug, Clone)]
+pub struct HttpReply {
+    pub status: u16,
+    pub body: String,
+}
+
+/// 与 `HttpGet` 并列的出网入口：保留状态码，且共用同一套按源代理解析。
+pub trait HttpGetWithStatus: Send + Sync {
+    fn get_status(&self, url: &str, headers: &[(&str, &str)]) -> Result<HttpReply, HttpError>;
+}
+
 /// 默认实现：ureq（阻塞、rustls）。
 pub struct UreqClient {
     timeout_ms: u64,
@@ -32,8 +44,13 @@ impl Default for UreqClient {
 impl UreqClient {
     /// 按数据源名解析代理配置：MT_PROXY_<SOURCE> 优先，其次 MT_PROXY。
     pub fn for_source(name: &str) -> Self {
+        Self::for_source_with_timeout(name, 10_000)
+    }
+
+    /// 同 `for_source`，但显式指定超时（MusicBrainz 录音查询原有 20s）。
+    pub fn for_source_with_timeout(name: &str, timeout_ms: u64) -> Self {
         Self {
-            timeout_ms: 10_000,
+            timeout_ms,
             proxy: crate::proxy::for_source(name).url().map(str::to_string),
         }
     }
@@ -41,6 +58,11 @@ impl UreqClient {
     /// 显式指定代理（测试用）。
     pub fn with_proxy(timeout_ms: u64, proxy: Option<String>) -> Self {
         Self { timeout_ms, proxy }
+    }
+
+    /// 测试可读：确认工厂按源解析到了正确的代理（生产请求也用同一个 `agent()`）。
+    pub fn proxy(&self) -> Option<&str> {
+        self.proxy.as_deref()
     }
 
     fn agent(&self) -> ureq::Agent {
@@ -66,6 +88,29 @@ impl HttpGet for UreqClient {
                 .into_string()
                 .map_err(|e| HttpError::Transport(e.to_string())),
             Err(ureq::Error::Status(404, _)) => Ok(String::new()),
+            Err(e) => Err(HttpError::Transport(e.to_string())),
+        }
+    }
+}
+
+impl HttpGetWithStatus for UreqClient {
+    fn get_status(&self, url: &str, headers: &[(&str, &str)]) -> Result<HttpReply, HttpError> {
+        let mut req = self.agent().get(url);
+        for (k, v) in headers {
+            req = req.set(k, v);
+        }
+        match req.call() {
+            Ok(resp) => {
+                let status = resp.status();
+                resp.into_string()
+                    .map(|body| HttpReply { status, body })
+                    .map_err(|e| HttpError::Transport(e.to_string()))
+            }
+            // 4xx/5xx 也要把状态码交给调用方（MB 靠 503/429 决定退避）。
+            Err(ureq::Error::Status(status, resp)) => Ok(HttpReply {
+                status,
+                body: resp.into_string().unwrap_or_default(),
+            }),
             Err(e) => Err(HttpError::Transport(e.to_string())),
         }
     }
@@ -181,5 +226,26 @@ impl HttpGet for FakeClient {
             .get(url)
             .cloned()
             .ok_or_else(|| HttpError::Transport(format!("no canned response for {url}")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn for_source_resolves_musicbrainz_proxy() {
+        let mut map = std::collections::HashMap::new();
+        map.insert(
+            "musicbrainz".to_string(),
+            "http://proxy.mb.test:1".to_string(),
+        );
+        crate::proxy::set_overrides(map);
+        assert_eq!(
+            UreqClient::for_source("musicbrainz").proxy(),
+            Some("http://proxy.mb.test:1"),
+            "MusicBrainz 出网客户端必须按源解析代理"
+        );
+        crate::proxy::set_overrides(std::collections::HashMap::new());
     }
 }
