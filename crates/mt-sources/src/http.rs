@@ -6,11 +6,23 @@ pub enum HttpError {
     Transport(String),
     #[error("HTTP 状态异常: {0}")]
     Status(u16),
+    /// 404 的显式语义：调用方自行决定「无结果」还是错误，不再由 HttpGet 统一吞成空串。
+    #[error("资源不存在 (404)")]
+    NotFound,
 }
 
 /// 宿主侧唯一的出网途径（§22.1 插件不走这里）。
 pub trait HttpGet: Send + Sync {
     fn get(&self, url: &str, headers: &[(&str, &str)]) -> Result<String, HttpError>;
+
+    /// 兼容旧语义：仅在调用方明确接受「404 = 无结果」时把 NotFound 转为空串。
+    /// 新调用方应直接调用 `get` 并按源决定 404 的含义。
+    fn get_or_empty(&self, url: &str, headers: &[(&str, &str)]) -> Result<String, HttpError> {
+        match self.get(url, headers) {
+            Err(HttpError::NotFound) => Ok(String::new()),
+            other => other,
+        }
+    }
 }
 
 /// 需要读取 HTTP 状态码的出网（MusicBrainz 的 429/503 退避必须区分状态码）。
@@ -123,7 +135,7 @@ impl HttpGet for UreqClient {
             Ok(resp) => resp
                 .into_string()
                 .map_err(|e| HttpError::Transport(e.to_string())),
-            Err(ureq::Error::Status(404, _)) => Ok(String::new()),
+            Err(ureq::Error::Status(404, _)) => Err(HttpError::NotFound),
             Err(e) => Err(HttpError::Transport(e.to_string())),
         }
     }
@@ -472,5 +484,32 @@ mod tests {
                 "bad header: {bad}"
             );
         }
+    }
+
+    struct NotFoundClient;
+
+    impl HttpGet for NotFoundClient {
+        fn get(&self, _url: &str, _headers: &[(&str, &str)]) -> Result<String, HttpError> {
+            Err(HttpError::NotFound)
+        }
+    }
+
+    #[test]
+    fn not_found_is_distinct_and_not_retryable() {
+        let client = NotFoundClient;
+        let err = client.get("http://example.test/x", &[]).unwrap_err();
+        assert!(
+            matches!(err, HttpError::NotFound),
+            "404 必须是独立错误，不能再被吞成传输错误或成功空体：{err:?}"
+        );
+        assert!(
+            !crate::retry::retryable(&err),
+            "404 是确定性错误，不应进入重试"
+        );
+        assert_eq!(
+            client.get_or_empty("http://example.test/x", &[]).unwrap(),
+            "",
+            "显式选择旧「无结果」语义的调用方仍应得到空串"
+        );
     }
 }

@@ -188,6 +188,11 @@ fn recording_with<C: mt_sources::http::HttpGetWithStatus>(
             Err(mt_sources::http::HttpError::Status(code)) => {
                 return Err(format!("MusicBrainz 返回 HTTP {code}"));
             }
+            Err(mt_sources::http::HttpError::NotFound) => {
+                // get_status 正常把 404 放进 HttpReply；这里只兜住注入客户端直接报错的情形，
+                // 语义与上面「HTTP 404」分支一致。
+                return Err("MusicBrainz 返回 HTTP 404".to_string());
+            }
         }
     };
 

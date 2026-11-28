@@ -138,7 +138,7 @@ impl NetEase {
             None => {
                 let b = run_isolated(RetryPolicy::default(), || {
                     self.rate.wait();
-                    self.client.get(
+                    self.client.get_or_empty(
                         &url,
                         &[
                             ("User-Agent", self.ua.as_str()),

@@ -234,7 +234,7 @@ impl Discogs {
         }
         let body = run_isolated(RetryPolicy::default(), || {
             self.rate.wait();
-            self.client.get(url, &headers)
+            self.client.get_or_empty(url, &headers)
         })
         .map_err(SourceError::from)?;
         if !body.is_empty() {
