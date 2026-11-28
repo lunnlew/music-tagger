@@ -28,6 +28,10 @@ pub struct CoverCandidate {
 
 /// 专辑名相似度阈值：低于这个值的结果不展示（噪声太多）。
 const MIN_ALBUM_SIM: f32 = 0.6;
+
+/// CAA 候选实际发出的 source id。统一开关登记与覆盖断言都引用它，
+/// 避免两处手写字符串漂移（issue #113 / R23-F112-2）。
+pub const CAA_SOURCE_ID: &str = "coverartarchive";
 /// 艺术家相似度阈值（艺术家未知时不做限制）。
 const MIN_ARTIST_SIM: f32 = 0.5;
 
@@ -84,7 +88,7 @@ pub fn candidates_from_caa(
     ranked
         .into_iter()
         .map(|img| CoverCandidate {
-            source: "coverartarchive".to_string(),
+            source: CAA_SOURCE_ID.to_string(),
             // CAA 返回的 image 常是 http://（archive.org 同时支持 https），统一升级
             url: upgrade_https(&img.image),
             thumb: img.thumb.as_deref().map(upgrade_https),
