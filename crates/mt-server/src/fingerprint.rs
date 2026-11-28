@@ -353,7 +353,7 @@ fn run_fpcalc(
     }
     let source: &Path = if copied { &tmp } else { path };
 
-    let out = std::process::Command::new(fpcalc_bin())
+    let out = crate::hidden_command(fpcalc_bin())
         .arg("-json")
         .arg(source)
         .output()
@@ -382,7 +382,7 @@ fn run_fpcalc(
 
 #[allow(dead_code)]
 fn chromaprint_compressed(path: &Path) -> Option<String> {
-    let out = std::process::Command::new("fpcalc")
+    let out = crate::hidden_command("fpcalc")
         .arg("-json")
         .arg(path)
         .output()
@@ -396,7 +396,7 @@ fn chromaprint_compressed(path: &Path) -> Option<String> {
 
 #[allow(dead_code)]
 fn chromaprint_fp(path: &Path) -> Option<(String, i64, i64)> {
-    let out = std::process::Command::new(fpcalc_bin())
+    let out = crate::hidden_command(fpcalc_bin())
         .args(["-raw", "-json"])
         .arg(path)
         .output()

@@ -85,21 +85,34 @@ pub fn maybe_fallback(conn: &Connection, track_id: i64) -> Fallback {
     // 实测 300 首抽样里 37 次 MB 文本搜索失败、每次都带「28 秒后自动重试」，
     // 整条匹配链被一个正在限流的源拖住（同一时间 QQ 也在 500 → 几乎全灭）。
     // 跳过之后立刻轮到下一个源（QQ / 网易云），源恢复后自动回到 MB。
-    if let Some(left) = crate::musicbrainz::busy_remaining() {
-        tracing::debug!(track_id, left, "MB 熔断中，跳过文本兜底");
-        return Fallback::Failed(format!("MusicBrainz 繁忙，{left} 秒后重试"));
-    }
-    maybe_fallback_with(conn, track_id, |q| {
+    // 判定放在「确认有可用标题、确实要出网」之后：进程级 BUSY_UNTIL 不能把
+    // 本来就不出网的无标题曲目误标成 Failed（并行测试下曾偶发失败）。
+    maybe_fallback_with_busy(conn, track_id, crate::musicbrainz::busy_remaining, |q| {
         mt_sources::MusicBrainz::default()
             .search_release(q)
             .map_err(|e| e.to_string())
     })
 }
 
-/// 可注入搜索器的版本（测试用 fake，避免真网络）。
+/// 可注入搜索器的版本（测试用 fake，避免真网络）。不检查 MB 熔断。
+// 生产路径统一走 maybe_fallback_with_busy（注入真实 busy 判定）；
+// 本入口保留给测试与未来的外部注入调用方，故显式豁免 dead_code。
+#[allow(dead_code)]
 pub fn maybe_fallback_with(
     conn: &Connection,
     track_id: i64,
+    search: impl FnMut(
+        &mt_sources::musicbrainz::ReleaseQuery,
+    ) -> Result<Vec<mt_sources::Candidate>, String>,
+) -> Fallback {
+    maybe_fallback_with_busy(conn, track_id, || None, search)
+}
+
+/// 统一实现：`busy` 可注入，便于确定性验证「熔断不掩盖无标题」。
+fn maybe_fallback_with_busy(
+    conn: &Connection,
+    track_id: i64,
+    busy: impl FnOnce() -> Option<u64>,
     mut search: impl FnMut(
         &mt_sources::musicbrainz::ReleaseQuery,
     ) -> Result<Vec<mt_sources::Candidate>, String>,
@@ -131,6 +144,11 @@ pub fn maybe_fallback_with(
     let Some(title) = title.filter(|t| !t.trim().is_empty()) else {
         return Fallback::NoTitle;
     };
+    // 只有真的要出网时才让熔断短路；无标题曲目不请求网络，不能被全局标志误判。
+    if let Some(left) = busy() {
+        tracing::debug!(track_id, left, "MB 熔断中，跳过文本兜底");
+        return Fallback::Failed(format!("MusicBrainz 繁忙，{left} 秒后重试"));
+    }
     let variants =
         crate::query_variants::build(Some(&title), artist.as_deref(), album.as_deref(), &rel_path);
     let mut picked: Option<(
@@ -360,5 +378,18 @@ mod tests {
         // 库里没有该曲目（无 title）→ 不应触发任何网络，直接 None
         let conf = rusqlite::Connection::open_in_memory().unwrap();
         assert!(matches!(maybe_fallback(&conf, 1), Fallback::NoTitle));
+    }
+
+    #[test]
+    fn mb_busy_does_not_mask_missing_title() {
+        // 全局 MB 熔断不能把「本来就不出网的无标题曲目」误标成 Failed。
+        // 用注入的 busy 判定，避免测试互相串扰全局 BUSY_UNTIL。
+        let conf = rusqlite::Connection::open_in_memory().unwrap();
+        let out =
+            maybe_fallback_with_busy(&conf, 1, || Some(60), |_| panic!("无标题不应发起任何搜索"));
+        assert!(
+            matches!(out, Fallback::NoTitle),
+            "无标题应先判 NoTitle：{out:?}"
+        );
     }
 }

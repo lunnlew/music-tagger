@@ -281,8 +281,12 @@ pub fn lookup(
     else {
         return Ok(None);
     };
-    // 详情补强（一次；同一专辑后续走缓存）
-    if let Ok(id) = info.release_id.parse::<i64>() {
+    // 详情补强（一次；同一专辑后续走缓存）。
+    // 缓存命中时 lookup_with 已带回详情字段（见下方回写），不再重复打网络。
+    if info.track_count.is_none()
+        && info.images.is_empty()
+        && let Ok(id) = info.release_id.parse::<i64>()
+    {
         match dg().release(id) {
             Ok(rel) => {
                 if rel.year.is_some() {
@@ -308,6 +312,10 @@ pub fn lookup(
             Err(e) => tracing::debug!(release_id = id, error = %e, "Discogs 详情失败（忽略）"),
         }
     }
+    // 关键：lookup_with 在搜索命中时先存了一份只有搜索字段的快照；
+    // 详情补强后必须回写，否则缓存命中永远拿不到 catno/track_count，
+    // 每个曲目都要重打详情接口（#42 的扩展字段提案依赖这里）。
+    let _ = store(conn, &cache_key(album, artist), &info);
     Ok(Some(info))
 }
 
@@ -377,6 +385,66 @@ pub fn proposals(
             p
         })
         .collect()
+}
+
+/// 由 Discogs 的 label / catno / track_count 生成扩展字段建议（#42）。
+///
+/// 字段名必须是 `mt_core::Field::from_key` 认得的 `extra:<key>` 形式——
+/// `extra:label` / `extra:catalog_no` / `extra:track_total`。写入链
+/// （`Field::Extra` → `TagSet::set_extra`）会把它们落到强类型列，
+/// 直接写 `label` / `catno` 则会被当未知字段丢掉。
+/// 只补本地为空的字段：空串、占位符与非法曲目数一律不产生建议，
+/// 已有本地值时保留原值，不静默覆盖。
+pub fn extra_field_proposals(
+    info: &DiscogsInfo,
+    current_label: Option<&str>,
+    current_catno: Option<&str>,
+    current_track_total: Option<i32>,
+) -> Vec<Proposal> {
+    const PLACEHOLDERS: &[&str] = &[
+        "-",
+        "--",
+        "n/a",
+        "na",
+        "none",
+        "null",
+        "unknown",
+        "various",
+        "not available",
+    ];
+    fn clean(v: Option<&str>) -> Option<String> {
+        let s = v.map(str::trim).filter(|s| !s.is_empty())?;
+        if PLACEHOLDERS.contains(&s.to_ascii_lowercase().as_str()) {
+            return None;
+        }
+        Some(s.to_string())
+    }
+    // 本地占位符（N/A / - / unknown…）也视为空：真实 Discogs 值应能纠正它
+    let is_missing = |v: Option<&str>| clean(v).is_none();
+    let make = |field: &str, to: String| Proposal {
+        script_only: false,
+        field: field.to_string(),
+        from: None,
+        to,
+        source: "discogs".to_string(),
+    };
+    let mut out = Vec::new();
+    if is_missing(current_label)
+        && let Some(v) = clean(info.label.as_deref())
+    {
+        out.push(make("extra:label", v));
+    }
+    if is_missing(current_catno)
+        && let Some(v) = clean(info.catno.as_deref())
+    {
+        out.push(make("extra:catalog_no", v));
+    }
+    if current_track_total.unwrap_or(0) <= 0
+        && let Some(n) = info.track_count.filter(|n| *n > 0)
+    {
+        out.push(make("extra:track_total", n.to_string()));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -533,6 +601,61 @@ mod tests {
         assert!(
             p.iter().all(|x| x.source == "discogs"),
             "来源应标为 discogs"
+        );
+    }
+
+    fn info_with_extras() -> DiscogsInfo {
+        DiscogsInfo {
+            release_id: "1".into(),
+            album: "乐与怒".into(),
+            artist: Some("Beyond".into()),
+            year: Some(1993),
+            label: Some(" 环球唱片 ".into()),
+            catno: Some("PCS-7088".into()),
+            cover_url: None,
+            track_count: Some(13),
+            track_titles: Vec::new(),
+            images: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn extra_field_proposals_fill_empty_label_catno_track_total() {
+        let info = info_with_extras();
+        let p = extra_field_proposals(&info, None, None, None);
+        assert_eq!(p.len(), 3, "应有三条扩展字段建议：{p:?}");
+        let by = |f: &str| p.iter().find(|x| x.field == f).cloned().expect(f);
+        let label = by("extra:label");
+        assert_eq!(label.to, "环球唱片", "值应去掉首尾空白");
+        assert_eq!(label.source, "discogs");
+        assert_eq!(label.from, None);
+        assert!(!label.script_only);
+        assert_eq!(by("extra:catalog_no").to, "PCS-7088");
+        assert_eq!(by("extra:track_total").to, "13");
+    }
+
+    #[test]
+    fn extra_field_proposals_keep_local_values() {
+        let info = info_with_extras();
+        let p = extra_field_proposals(&info, Some("华纳"), Some("A-1"), Some(11));
+        assert!(p.is_empty(), "本地已有值时不应静默覆盖：{p:?}");
+        let p = extra_field_proposals(&info, Some("华纳"), None, Some(11));
+        assert_eq!(p.len(), 1, "只补本地为空的字段：{p:?}");
+        assert_eq!(p[0].field, "extra:catalog_no");
+        // 本地占位符算空：应允许 Discogs 的真实值纠正
+        let p = extra_field_proposals(&info, Some("N/A"), Some("-"), None);
+        assert_eq!(p.len(), 3, "本地占位符应视为空：{p:?}");
+    }
+
+    #[test]
+    fn extra_field_proposals_filter_placeholders_and_implausible_counts() {
+        let mut info = info_with_extras();
+        info.label = Some(" N/A ".into());
+        info.catno = Some("-".into());
+        info.track_count = Some(0);
+        assert!(
+            extra_field_proposals(&info, None, None, None).is_empty(),
+            "占位符与 0 曲目数不应产生建议"
         );
     }
 

@@ -64,8 +64,8 @@ struct Thumbs {
 
 pub struct CoverArtArchive {
     client: Box<dyn HttpGet>,
-    rate: RateLimiter,
-    cache: TtlCache,
+    rate: std::sync::Arc<RateLimiter>,
+    cache: std::sync::Arc<TtlCache>,
     base: String,
     ua: String,
 }
@@ -84,9 +84,10 @@ impl CoverArtArchive {
     pub fn with_client(client: Box<dyn HttpGet>, base: String, ua: String) -> Self {
         Self {
             client,
-            // CAA 没有明确限流，但对 archive.org 后端保持克制：2/s
-            rate: RateLimiter::new(2.0),
-            cache: TtlCache::new(Duration::from_hours(24 * 7)),
+            // CAA 没有明确限流，但对 archive.org 后端保持克制：2/s。
+            // 进程级共享，避免同专辑封面被每个实例各查一次。
+            rate: crate::rate::shared("coverart", 2.0),
+            cache: crate::cache::shared("coverart", Duration::from_hours(24 * 7)),
             base,
             ua: ua.trim().to_string(),
         }
@@ -170,6 +171,20 @@ mod tests {
         let mut f = FakeClient::new();
         f.responses.insert(url.to_string(), body.to_string());
         CoverArtArchive::with_client(Box::new(f), "https://caa.test".into(), "ua".into())
+    }
+
+    #[test]
+    fn instances_share_process_rate_and_cache() {
+        let a = caa_with("https://caa.test/release/x", "{}");
+        let b = caa_with("https://caa.test/release/y", "{}");
+        assert!(
+            std::sync::Arc::ptr_eq(&a.rate, &b.rate),
+            "同进程多个 CAA 实例必须共享限流预算"
+        );
+        assert!(
+            std::sync::Arc::ptr_eq(&a.cache, &b.cache),
+            "同进程多个 CAA 实例必须共享响应缓存"
+        );
     }
 
     #[test]

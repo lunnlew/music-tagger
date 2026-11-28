@@ -96,6 +96,35 @@ pub fn candidates_from_caa(
         .collect()
 }
 
+/// 把 MB 发行查询结果转成 CAA 候选。
+///
+/// `resolved` 来自 `albumsource`：近分/明显不匹配或查询失败时为 `None`/`Err`，
+/// 此时不请求 CAA。`fetch` 只接收重排校验后选中的 MBID，便于 fake 断言 CAA
+/// 拿到的正是该 release（#43），不在封面层重复实现 release 选择规则。
+fn caa_candidates_for_lookup(
+    resolved: Result<Option<crate::albumsource::ReleaseInfo>, String>,
+    artist: Option<&str>,
+    fetch: impl FnOnce(&str) -> Result<Vec<mt_sources::CoverImage>, String>,
+) -> Vec<CoverCandidate> {
+    let Some(info) = (match resolved {
+        Ok(info) => info,
+        Err(e) => {
+            tracing::debug!(error = %e, "MB 发行查询失败，跳过 CAA");
+            return Vec::new();
+        }
+    }) else {
+        // 无结果/近分/不匹配：不发 CAA 请求，交给 Discogs/iTunes。
+        return Vec::new();
+    };
+    match fetch(&info.release_id) {
+        Ok(images) => candidates_from_caa(&images, Some(&info.album), artist, info.year),
+        Err(e) => {
+            tracing::debug!(error = %e, "CAA 取图失败（忽略）");
+            Vec::new()
+        }
+    }
+}
+
 /// 把 Discogs 图片转成候选。
 ///
 /// Discogs 侧已经排好序（primary 优先、面积大的优先），这里只做映射：
@@ -172,13 +201,28 @@ pub fn store_bytes(
     };
     let dir = data_dir.join("covers");
     std::fs::create_dir_all(&dir)?;
+    let stem = track_id.to_string();
+    let path = dir.join(&stem).with_extension(ext);
+    // 先写同目录临时文件再原子替换：写失败时旧封面与其它扩展名必须原样保留。
+    // 临时文件带 .tmp 后缀且 stem 不是纯数字，cover_index / cover_file 都不会认成正式封面。
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = dir.join(format!("{stem}.{ext}.tmp-{nonce}"));
+    if let Err(e) = std::fs::write(&tmp, bytes) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = std::fs::rename(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
     for other in ["jpg", "png", "webp", "gif"] {
         if other != ext {
-            let _ = std::fs::remove_file(dir.join(track_id.to_string()).with_extension(other));
+            let _ = std::fs::remove_file(dir.join(&stem).with_extension(other));
         }
     }
-    let path = dir.join(track_id.to_string()).with_extension(ext);
-    std::fs::write(&path, bytes)?;
     Ok(path)
 }
 
@@ -207,18 +251,14 @@ pub fn group_candidates(
     if album.is_empty() {
         return Vec::new();
     }
-    let mut out: Vec<CoverCandidate> = Vec::new();
-
-    // CAA：先拿 MB 发行（走上游 30 天缓存），再取图片
-    if let Ok(Some(info)) = crate::albumsource::lookup(conn, album, artist) {
-        let caa = mt_sources::CoverArtArchive::default();
-        match caa.release_images(&info.release_id) {
-            Ok(images) => {
-                out = candidates_from_caa(&images, Some(&info.album), artist, info.year);
-            }
-            Err(e) => tracing::debug!(error = %e, "CAA 取图失败（忽略）"),
-        }
-    }
+    // CAA：albumsource 先重排/校验（近分或不匹配时 lookup 返回 None → 不请求 CAA），
+    // fetch 只拿到选中发行的 MBID；失败或空结果都交给后面的 Discogs/iTunes。
+    let caa = mt_sources::CoverArtArchive::default();
+    let mut out: Vec<CoverCandidate> = caa_candidates_for_lookup(
+        crate::albumsource::lookup(conn, album, artist),
+        artist,
+        |mbid| caa.release_images(mbid).map_err(|e| e.to_string()),
+    );
 
     // Discogs：需要 token，没配会返回 None（静默跳过）。
     // 放在 CAA 之后、iTunes 之前：同为「这张发行自己的图」，但 CAA 跟 MB 发行更准。
@@ -574,10 +614,12 @@ pub fn fill_with(
                 detail_pushed = true;
             }
             match store_bytes(data_dir, *id, &bytes, &mime) {
-                Ok(_) => {
+                Ok(stored) => {
                     rep.applied += 1;
-                    // 索引里记下「有封面」，列表/筛选就不用再扫目录
-                    let ver = std::fs::metadata(data_dir.join("covers").join(id.to_string()))
+                    // 索引里记下「有封面」，列表/筛选就不用再扫目录。
+                    // 版本号取 store_bytes 返回的真实文件（{id}.jpg/.png/...）mtime：
+                    // 旧代码 stat 无扩展名路径恒为 0，等于没记版本。
+                    let ver = std::fs::metadata(&stored)
                         .ok()
                         .and_then(|m| m.modified().ok())
                         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
@@ -623,6 +665,93 @@ pub fn download_to_covers(data_dir: &Path, track_id: i64, url: &str) -> Result<P
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// CAA 必须拿到「重排校验后选中」的 MB release id，而不是搜索首条。
+    #[test]
+    fn caa_is_queried_with_the_verified_release_id_not_the_first_hit() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE preference(key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER);",
+        )
+        .unwrap();
+        let mb_cand = |id: &str, title: &str| mt_sources::Candidate {
+            source: Some("musicbrainz".into()),
+            release_id: id.into(),
+            title: title.into(),
+            artist: Some("Beyond".into()),
+            year: Some(1993),
+            track_count: Some(13),
+            extra: Default::default(),
+        };
+        let info = crate::albumsource::lookup_with(&conn, "乐与怒", Some("Beyond"), |_| {
+            Ok(vec![
+                mb_cand("rel-live", "乐与怒 (Live)"),
+                mb_cand("rel-studio", "乐与怒"),
+            ])
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(info.release_id, "rel-studio");
+
+        let seen = std::cell::RefCell::new(Vec::new());
+        let cands = caa_candidates_for_lookup(Ok(Some(info)), Some("Beyond"), |mbid| {
+            seen.borrow_mut().push(mbid.to_string());
+            Ok(vec![mt_sources::CoverImage {
+                front: true,
+                types: vec!["Front".into()],
+                image: "https://example.test/front.jpg".into(),
+                thumb: None,
+                approved: true,
+            }])
+        });
+        assert_eq!(*seen.borrow(), vec!["rel-studio".to_string()]);
+        assert_eq!(cands.len(), 1);
+        assert_eq!(cands[0].source, "coverartarchive");
+    }
+
+    /// MB 候选近分/不匹配（lookup 返回 None）时不请求 CAA，交回 Discogs/iTunes。
+    #[test]
+    fn ambiguous_mb_candidates_skip_caa_entirely() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE preference(key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER);",
+        )
+        .unwrap();
+        let mb_cand = |id: &str, title: &str| mt_sources::Candidate {
+            source: Some("musicbrainz".into()),
+            release_id: id.into(),
+            title: title.into(),
+            artist: Some("Beyond".into()),
+            year: Some(1993),
+            track_count: Some(13),
+            extra: Default::default(),
+        };
+        let resolved = crate::albumsource::lookup_with(&conn, "乐与怒", Some("Beyond"), |_| {
+            Ok(vec![mb_cand("rel-a", "乐与怒"), mb_cand("rel-b", "乐与怒")])
+        })
+        .unwrap();
+        assert!(resolved.is_none(), "近分候选必须返回 None，不能静默选首条");
+
+        let cands = caa_candidates_for_lookup(Ok(resolved), Some("Beyond"), |_| {
+            panic!("不确定时不应请求 CAA")
+        });
+        assert!(cands.is_empty());
+    }
+
+    /// CAA 自身失败时返回空候选，不阻断后续 Discogs/iTunes 回退。
+    #[test]
+    fn caa_failure_returns_empty_without_blocking_fallback() {
+        let info = crate::albumsource::ReleaseInfo {
+            release_id: "rel-studio".into(),
+            album: "乐与怒".into(),
+            artist: Some("Beyond".into()),
+            year: Some(1993),
+            track_count: Some(13),
+        };
+        let cands =
+            caa_candidates_for_lookup(Ok(Some(info)), Some("Beyond"), |_| Err("CAA 503".into()));
+        assert!(cands.is_empty());
+    }
 
     fn hit(album: &str, artist: &str, art: Option<&str>) -> mt_sources::AlbumHit {
         mt_sources::AlbumHit {
@@ -674,6 +803,47 @@ mod tests {
             .unwrap();
         }
         c
+    }
+
+    #[test]
+    fn store_bytes_replaces_atomically_and_keeps_old_cover_on_failure() {
+        let dir = std::env::current_dir()
+            .unwrap()
+            .join("target")
+            .join("tmp-test")
+            .join("cover-atomic-store");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("covers")).unwrap();
+        let old_png = dir.join("covers").join("42.png");
+        std::fs::write(&old_png, b"old-cover").unwrap();
+
+        // 成功：png → jpg，返回真实路径、旧扩展名清掉、版本号取真实文件 mtime
+        let path = store_bytes(&dir, 42, b"new-cover-bytes", "image/jpeg").unwrap();
+        assert_eq!(path, dir.join("covers").join("42.jpg"));
+        assert_eq!(std::fs::read(&path).unwrap(), b"new-cover-bytes");
+        assert!(!old_png.exists(), "换扩展名后旧图应被清掉");
+        let ver = std::fs::metadata(&path)
+            .unwrap()
+            .modified()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        assert!(ver > 0, "真实封面文件 mtime 才应用作版本号");
+        assert_eq!(cover_index(&dir).get(&42), Some(&ver));
+
+        // 失败：目标路径被目录占住 → 原子替换失败，旧 jpg 必须原样保留
+        std::fs::write(&path, b"kept-cover").unwrap();
+        let blocker = dir.join("covers").join("42.webp");
+        std::fs::create_dir(&blocker).unwrap();
+        assert!(store_bytes(&dir, 42, b"bad-cover-bytes", "image/webp").is_err());
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            b"kept-cover",
+            "写盘失败不能丢旧封面"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

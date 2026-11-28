@@ -18,6 +18,12 @@ impl RateLimiter {
         }
     }
 
+    /// 测试可读：确认工厂把 `per_sec` 换算成了预期间隔。
+    #[cfg(test)]
+    pub fn interval(&self) -> Duration {
+        self.interval
+    }
+
     /// 阻塞直到允许下一个请求。
     pub fn wait(&self) {
         loop {
@@ -77,5 +83,27 @@ mod tests {
         let t0 = Instant::now();
         rl.wait();
         assert!(t0.elapsed() < Duration::from_millis(50));
+    }
+
+    #[test]
+    fn shared_limiter_serialize_concurrent_callers() {
+        // 独立命名空间，避免与生产源或其它测试互相干扰。
+        let rl = shared("test-shared-concurrency", 10.0); // 100ms 间隔
+        let t0 = Instant::now();
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                let rl = std::sync::Arc::clone(&rl);
+                std::thread::spawn(move || rl.wait())
+            })
+            .collect();
+        for h in handles {
+            h.join().expect("限流线程不应 panic");
+        }
+        // 4 个并发调用共享一个 100ms 间隔：首次立即，其余 3 次串行等待。
+        assert!(
+            t0.elapsed() >= Duration::from_millis(250),
+            "并发调用必须共享同一速率预算，实际 {:?}",
+            t0.elapsed()
+        );
     }
 }

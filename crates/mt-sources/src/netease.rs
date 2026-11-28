@@ -133,8 +133,8 @@ impl NetEase {
             urlencode(term),
             limit
         );
-        let body = match self.cache.get(&url) {
-            Some(b) => b,
+        let (body, from_cache) = match self.cache.get(&url) {
+            Some(b) => (b, true),
             None => {
                 let b = run_isolated(RetryPolicy::default(), || {
                     self.rate.wait();
@@ -148,11 +148,20 @@ impl NetEase {
                     )
                 })
                 .map_err(SourceError::from)?;
-                self.cache.put(&url, b.clone());
-                b
+                (b, false)
             }
         };
-        parse_search(body.as_bytes())
+        // 先解析校验再缓存：错误 JSON 不进 7 天缓存，有效空结果只留 60s 短负缓存。
+        let hits = parse_search(body.as_bytes())?;
+        if !from_cache && crate::cache::is_cacheable(&body) {
+            if hits.is_empty() {
+                self.cache
+                    .put_with_ttl(&url, body, crate::cache::NEGATIVE_TTL);
+            } else {
+                self.cache.put(&url, body);
+            }
+        }
+        Ok(hits)
     }
 }
 
@@ -235,6 +244,25 @@ mod tests {
         let (idx, score) = pick_best("光辉岁月", Some("Beyond"), Some(302), &hits).unwrap();
         assert_eq!(idx, 0);
         assert!(score > 0.9);
+    }
+
+    #[test]
+    fn error_json_is_not_cached_and_recovers_on_next_call() {
+        let client = crate::http::SequenceClient::new(vec![
+            r#"{"code":400}"#.into(),
+            r#"{"code":200,"result":{"songs":[{"id":9,"name":"Recovered","artists":[{"name":"Artist"}]}]}}"#.into(),
+        ]);
+        let ne = NetEase::with_client(Box::new(client), "https://netease.test".into(), "ua".into());
+        // 第一次是错误 JSON（解析成空结果）：不得写入 7 天缓存。
+        assert!(ne.search_tracks("cache-probe-ne", 10).unwrap().is_empty());
+        // 服务恢复后下一次请求必须拿到新响应，而不是旧错误体。
+        let hits = ne.search_tracks("cache-probe-ne", 10).unwrap();
+        assert_eq!(hits[0].title, "Recovered");
+        // 第三次走有效缓存（SequenceClient 已无预置响应）。
+        assert_eq!(
+            ne.search_tracks("cache-probe-ne", 10).unwrap()[0].title,
+            "Recovered"
+        );
     }
 
     #[test]

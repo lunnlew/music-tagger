@@ -963,6 +963,11 @@ export const duplicatesApi = {
 export interface ScrapeProposalItem {
   track_id: number;
   score: number | null;
+  /** 统一识别信号；旧 payload 缺字段时为 null，只能按未知/复核处理 */
+  margin?: number | null;
+  ambiguous?: boolean | null;
+  top_score?: number | null;
+  second_score?: number | null;
   /** 风险分（越大越该先看）：低置信 + 覆盖已有值 + 文本源 = 更危险 */
   risk?: number;
   /** 优先级标签 P0（最急）… P3 */

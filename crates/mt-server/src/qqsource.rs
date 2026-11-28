@@ -414,15 +414,23 @@ where
     // 标题完全相同 → 仅看标题相似度会以 1.0 分当作正确匹配。
     // 只要曲目自己已经有歌手（来自标签或文件名/目录推断），就要求候选歌手与之
     // 在「简繁归一后」相符；不符则判无命中，交给人看。
+    //
+    // #63：比较必须用候选的**完整**歌手集合，不能只看 first()。文件名推断的
+    // 歌手串用 `_`/空格写合作歌手（`AIKA_Moon Jelly`），而检索源把同一批歌手
+    // 拆成多个 artists（`AIKA` + `Moon Jelly`）。旧代码拿 first()=`AIKA` 与
+    // known=`AIKA_Moon Jelly` 做原始串包含，`loses_artist_info` 误判成「会抹掉
+    // 合作歌手」，把本该命中的候选整条丢掉。用 join(" & ") 后归一串相等，
+    // 集合语义成立；真正从多人变单人（`周杰伦 袁咏琳` → `周杰伦`）仍会被挡。
+    let cand_artist_full = hit.artists.join(" & ");
     if let Some(known) = artist_hint
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        && let Some(cand_artist) = hit.artists.first()
-        && (!same_artist(known, cand_artist) || loses_artist_info(known, cand_artist))
+        && !cand_artist_full.trim().is_empty()
+        && (!same_artist(known, &cand_artist_full) || loses_artist_info(known, &cand_artist_full))
     {
         tracing::info!(target: "mt_server::fallback", track_id, source = label,
-            known, cand = %cand_artist, hit = %hit.title,
+            known, cand = %cand_artist_full, hit = %hit.title,
             "fallback: 候选歌手与已知歌手不符，或会抹掉合作歌手，不采用");
         return Fallback::NoHit;
     }
@@ -445,11 +453,7 @@ where
         });
     };
     push("title", Some(title), &hit.title);
-    push(
-        "artist",
-        artist.as_deref(),
-        hit.artists.first().map(String::as_str).unwrap_or(""),
-    );
+    push("artist", artist.as_deref(), cand_artist_full.trim());
     if let Some(a) = hit.album.as_deref() {
         if skip_album {
             tracing::info!(target: "mt_server::fallback", track_id, source = label,
@@ -489,9 +493,11 @@ where
             artist: Some(hit.artists.join(" & ")),
             // 现场/合辑文件的源专辑不是这个文件所属的专辑：不让它参与打分。
             album: if skip_album { None } else { hit.album.clone() },
-            duration_sec: duration.unwrap_or(0),
+            // #39：候选自身的时长/年份才是独立证据；不能抄本地时长，
+            // 也不能把已解析出的年份丢掉（否则统一识别少一个维度）。
+            duration_sec: hit.duration_sec.unwrap_or(0),
             track_no: None,
-            year: None,
+            year: hit.year,
             source_trust: 0.7,
         },
         fingerprint_miss: false,
@@ -660,6 +666,118 @@ mod tests {
             album: album.map(str::to_string),
             year,
             duration_sec: Some(223),
+        }
+    }
+
+    /// #39：候选的时长/年份必须作为独立证据进入 meta，不能抄本地时长、丢掉年份。
+    /// 表驱动覆盖有/无时长、有/无年份。
+    #[test]
+    fn candidate_duration_and_year_are_carried_into_meta_table() {
+        for (cand_duration, cand_year, want_duration, want_year) in [
+            (Some(215), Some(2008), 215, Some(2008)),
+            (None, None, 0, None),
+        ] {
+            let conn = db_with("稻香", "周杰伦"); // 本地时长 223
+            let f = maybe_with(&conn, 1, "qq", |_q, _n| {
+                Ok(vec![Cand {
+                    title: "稻香".into(),
+                    artists: vec!["周杰伦".into()],
+                    album: None,
+                    year: cand_year,
+                    duration_sec: cand_duration,
+                }])
+            });
+            match f {
+                Fallback::Hit(hit) => {
+                    assert_eq!(
+                        hit.meta.duration_sec, want_duration,
+                        "候选时长不能被本地 223 顶替"
+                    );
+                    assert_eq!(hit.meta.year, want_year, "候选年份应进入证据");
+                }
+                Fallback::NoHit => {
+                    // 候选无时长而本地有时长：选队守卫直接否决，同样没有把
+                    // 本地时长借给候选加分，符合 #39 的安全语义。
+                    assert!(cand_duration.is_none());
+                }
+                other => panic!("意外的兜底结果：{other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn collab_artist_is_not_killed_by_known_artist_containment() {
+        // #63：文件名推断的歌手串用 `_`/空格写合作歌手（`AIKA_Moon Jelly`），
+        // 而检索源把同一批歌手拆成多个 artists（`["AIKA","Moon Jelly"]`）。
+        // 守卫必须比较候选的**完整**歌手集合，不能拿 first() 的原始串包含关系
+        // 一票否决；但真的从多人变单人仍要挡住。
+        struct Case {
+            known: &'static str,
+            cand: &'static [&'static str],
+            expect_hit: bool,
+            why: &'static str,
+        }
+        let cases = [
+            Case {
+                known: "AIKA_Moon Jelly",
+                cand: &["AIKA", "Moon Jelly"],
+                expect_hit: true,
+                why: "合作歌手集合互补，不应误判为抹掉 Moon Jelly",
+            },
+            Case {
+                known: "Adam Pearce_glasscat",
+                cand: &["Adam Pearce", "glasscat"],
+                expect_hit: true,
+                why: "下划线写法的合作歌手，候选集合相等",
+            },
+            Case {
+                known: "周杰伦 袁咏琳",
+                cand: &["周杰伦"],
+                expect_hit: false,
+                why: "真的从多人变单人，仍要拒绝",
+            },
+            Case {
+                known: "周杰伦",
+                cand: &["小心绪"],
+                expect_hit: false,
+                why: "翻唱错配，仍要拒绝",
+            },
+        ];
+        for c in cases {
+            let conn = db_with("同一首歌", c.known);
+            let artists: Vec<String> = c.cand.iter().map(|s| s.to_string()).collect();
+            let f = maybe_with(&conn, 1, "qq", |_q, _n| {
+                Ok(vec![Cand {
+                    title: "同一首歌".into(),
+                    artists: artists.clone(),
+                    album: None,
+                    year: None,
+                    duration_sec: Some(223),
+                }])
+            });
+            assert_eq!(
+                matches!(f, Fallback::Hit(_)),
+                c.expect_hit,
+                "{}（known={} cand={:?}）实际 {f:?}",
+                c.why,
+                c.known,
+                c.cand
+            );
+            if c.expect_hit {
+                let Fallback::Hit(hit) = f else {
+                    continue;
+                };
+                let artist = hit
+                    .proposals
+                    .iter()
+                    .find(|p| p.field == "artist")
+                    .map(|p| p.to.as_str());
+                assert_eq!(
+                    artist,
+                    Some(c.cand.join(" & ").as_str()),
+                    "合作歌手提案不能只写第一个歌手"
+                );
+            }
         }
     }
 

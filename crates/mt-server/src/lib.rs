@@ -29,6 +29,7 @@ mod notify;
 mod organize;
 mod patches;
 mod policy;
+mod process_util;
 mod qqsource;
 mod query_variants;
 mod review;
@@ -115,7 +116,6 @@ use crate::routes::static_assets::{
     api_window_control, dir_writable, mime_of, serve_bytes, serve_index,
 };
 // mt-app（桌面壳）通过 crate 根使用这个类型，必须 re-export
-pub use crate::routes::static_assets::WindowControl;
 use crate::routes::tracks::{
     api_albums, api_artists, api_folders, api_get_track, api_revert_track, api_track_field_sources,
     api_track_ops, api_track_versions, list_tracks,
@@ -125,6 +125,8 @@ use crate::routes::watch::{
     watch_tick,
 };
 use crate::routes::writefile::{api_write_file_apply, api_write_file_preview};
+pub use process_util::hidden_command;
+pub use routes::static_assets::WindowControl;
 // scrape 域搬到 routes/scrape.rs：路由名不变；worker 与测试用到的
 // helper（propose_one / busy 重试 / proposal_status）从这里 re-import。
 #[allow(unused_imports)]

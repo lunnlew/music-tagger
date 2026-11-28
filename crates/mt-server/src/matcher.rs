@@ -31,7 +31,6 @@ pub struct MatchCand {
 }
 
 const MB_BASE: &str = "https://musicbrainz.org";
-const UA: &str = "MusicShelf/0.2 (https://github.com/musicshelf)";
 
 /// 采纳判定：**第一名领先第二名不够多就不认**。
 ///
@@ -240,12 +239,23 @@ fn rank_by_engine(
         .collect()
 }
 
-pub fn search(q: &ReleaseQuery) -> Result<Vec<MatchCand>, String> {
-    let mb = MusicBrainz::with_client(
-        Box::new(UreqClient::default()) as Box<dyn HttpGet>,
+/// release 搜索的 MusicBrainz 客户端工厂：按 `musicbrainz` 源解析代理。
+/// 回归测试直接断言它解析到该源代理，防止调用点接回 `default()`（直连）。
+fn mb_client() -> UreqClient {
+    UreqClient::for_source("musicbrainz")
+}
+
+/// 生产 release 搜索客户端：必须走共享限流/缓存（`with_client` 只用于测试隔离）。
+fn production_mb() -> MusicBrainz {
+    MusicBrainz::with_client_shared(
+        Box::new(mb_client()) as Box<dyn HttpGet>,
         MB_BASE.into(),
-        UA.into(),
-    );
+        mt_sources::musicbrainz::MB_USER_AGENT.into(),
+    )
+}
+
+pub fn search(q: &ReleaseQuery) -> Result<Vec<MatchCand>, String> {
+    let mb = production_mb();
     search_with(q, |query| {
         mb.search_release(query).map_err(|e| e.to_string())
     })
@@ -620,6 +630,31 @@ pub fn field_evidence(selected: &MatchCand, all: &[MatchCand]) -> Vec<FieldEvide
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn production_search_uses_the_shared_mb_rate_budget() {
+        let mb = production_mb();
+        assert!(
+            std::sync::Arc::ptr_eq(mb.rate(), &mt_sources::musicbrainz::shared_rate()),
+            "生产 release 搜索不能新建独立限流器，必须与 recording 共用 1 req/s 预算"
+        );
+    }
+
+    #[test]
+    fn search_client_resolves_musicbrainz_proxy() {
+        let mut map = std::collections::HashMap::new();
+        map.insert(
+            "musicbrainz".to_string(),
+            "http://proxy.mb.test:3".to_string(),
+        );
+        mt_sources::proxy::set_overrides(map);
+        assert_eq!(
+            mb_client().proxy(),
+            Some("http://proxy.mb.test:3"),
+            "search() 的 MusicBrainz 客户端必须按源解析代理"
+        );
+        mt_sources::proxy::set_overrides(std::collections::HashMap::new());
+    }
 
     #[test]
     fn search_multi_uses_shared_variants_and_stops_on_hit() {
@@ -1198,6 +1233,7 @@ mod tests {
             &crate::acoustid::Config {
                 enabled: true,
                 api_key: "k".into(),
+                ..crate::acoustid::Config::default()
             },
         )
         .unwrap();

@@ -9,12 +9,16 @@ use rusqlite::{Connection, params};
 
 pub const KEY_ENABLED: &str = "acoustid.enabled";
 pub const KEY_KEY: &str = "acoustid.key";
+/// 2027-01-01 起 AcoustID lookup 要求 user key；先预留读取与请求参数，平滑升级。
+pub const KEY_USER_KEY: &str = "acoustid.user_key";
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
 pub struct Config {
     pub enabled: bool,
     #[serde(default)]
     pub api_key: String,
+    #[serde(default)]
+    pub user_key: String,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -78,6 +82,7 @@ pub fn parse_env(key: Option<String>, enabled: Option<String>) -> Option<Config>
     Some(Config {
         enabled,
         api_key: key.map(|k| k.trim().to_string()).unwrap_or_default(),
+        ..Config::default()
     })
 }
 
@@ -93,6 +98,7 @@ pub fn resolve(
         // 只认 "1" 会把 "true" 当成关闭
         enabled: parse_bool(db_enabled).unwrap_or(false),
         api_key: db_key.unwrap_or_default().trim().to_string(),
+        ..Config::default()
     };
     if !db.api_key.is_empty() {
         return (db, "db");
@@ -107,6 +113,7 @@ pub fn resolve(
                     env.enabled
                 },
                 api_key: env.api_key,
+                ..Config::default()
             },
             "env",
         ),
@@ -118,12 +125,18 @@ pub fn load(conn: &Connection) -> Config {
     // 「启用 AcoustID」与调优页里的开关现在**是同一个键**
     // （`preference.acoustid.enabled`；早期版本两边各存一份，
     //  见 config.rs 里 `migrate_legacy_keys` 的说明）。
-    resolve(
+    let mut cfg = resolve(
         get_pref(conn, KEY_ENABLED).as_deref(),
         get_pref(conn, KEY_KEY),
         env_override(),
     )
-    .0
+    .0;
+    cfg.user_key = get_pref(conn, KEY_USER_KEY)
+        .or_else(|| std::env::var("MT_ACOUSTID_USER_KEY").ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_default();
+    cfg
 }
 
 /// 「1/true/yes/on」为真，「0/false/no/off/空」为假；无法解析返回 None。
@@ -148,6 +161,7 @@ pub fn config_source(conn: &Connection) -> &'static str {
 pub fn save(conn: &Connection, cfg: &Config) -> Result<(), rusqlite::Error> {
     set_pref(conn, KEY_ENABLED, if cfg.enabled { "1" } else { "0" })?;
     set_pref(conn, KEY_KEY, cfg.api_key.trim())?;
+    set_pref(conn, KEY_USER_KEY, cfg.user_key.trim())?;
     // 同步到调优页用的配置表，两个页面的开关显示同一个值
     let _ = crate::config::save(
         conn,
@@ -180,11 +194,93 @@ static BUCKET: std::sync::Mutex<Bucket> = std::sync::Mutex::new(Bucket {
     last: None,
 });
 
-/// 取名额的整段（配额检查 → 令牌 → 计数）串行化。
-/// 只锁令牌桶是不够的：多线程下「读配额-写配额」会超发，这里统一用一把门闩。
-static GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// 可识别的取号失败原因。`QuotaExceeded` 让调用方区分「明天自动恢复」与瞬时故障。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AcquireError {
+    QuotaExceeded {
+        used: i64,
+        limit: i64,
+    },
+    RateLimited,
+    /// 配额写库失败必须传播，绝不能静默放行（否则并发下会超发）。
+    Db(String),
+}
 
-/// 纯函数：按经过时间补充令牌（上限 BURST）
+impl std::fmt::Display for AcquireError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::QuotaExceeded { used, limit } => write!(
+                f,
+                "今日 AcoustID 查询已达上限（{used}/{limit}），明天自动恢复；可用 MT_ACOUSTID_DAILY_LIMIT 调整"
+            ),
+            Self::RateLimited => write!(f, "请求太频繁（限 3 次/秒），请稍后再试"),
+            Self::Db(e) => write!(f, "AcoustID 配额写入失败：{e}"),
+        }
+    }
+}
+impl std::error::Error for AcquireError {}
+
+/// 原子占用一个当日配额名额：单条 UPSERT 的 `WHERE` 让 SQLite 自己完成读-改-写，
+/// 多线程共享同一库时不会超发或丢更新。返回 false = 已达上限（没有行被写入）。
+/// `limit <= 0` 表示不限制。
+pub(crate) fn try_claim_quota(conn: &Connection, limit: i64) -> rusqlite::Result<bool> {
+    if limit <= 0 {
+        return Ok(true);
+    }
+    let key = quota_key(&day_key(now_secs()));
+    let changed = conn.execute(
+        "INSERT INTO preference (key, value, updated_at) VALUES (?1, '1', unixepoch())
+         ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1, updated_at = unixepoch()
+         WHERE CAST(value AS INTEGER) < ?2",
+        params![key, limit],
+    )?;
+    Ok(changed > 0)
+}
+
+/// 取一个请求名额：先拿令牌（限流拒绝不消耗配额），再原子占配额。
+pub fn acquire(conn: &Connection) -> Result<(), AcquireError> {
+    let limit = daily_limit();
+    // 快速失败：配额已耗尽时不等令牌、不消耗名额（真正占用仍由下方原子 SQL 决定）。
+    let used_now = quota_used(conn);
+    if !quota_allows(used_now, limit) {
+        return Err(AcquireError::QuotaExceeded {
+            used: used_now,
+            limit,
+        });
+    }
+    let mut waited = 0u64;
+    loop {
+        {
+            let mut b = BUCKET.lock().unwrap_or_else(|e| e.into_inner());
+            let now = std::time::Instant::now();
+            let elapsed = b
+                .last
+                .map(|l| now.duration_since(l).as_secs_f64())
+                .unwrap_or(BURST);
+            b.tokens = refill(b.tokens, elapsed);
+            b.last = Some(now);
+            if b.tokens >= 1.0 {
+                b.tokens -= 1.0;
+                break;
+            }
+        }
+        if waited >= MAX_WAIT_MS {
+            tracing::warn!(waited_ms = waited, "acoustid rate limited");
+            return Err(AcquireError::RateLimited);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        waited += 120;
+    }
+
+    if !try_claim_quota(conn, limit).map_err(|e| AcquireError::Db(e.to_string()))? {
+        tracing::warn!(limit, "acoustid quota exhausted");
+        return Err(AcquireError::QuotaExceeded {
+            used: quota_used(conn),
+            limit,
+        });
+    }
+    Ok(())
+}
 pub fn refill(tokens: f64, elapsed_secs: f64) -> f64 {
     (tokens + elapsed_secs.max(0.0) * RATE_PER_SEC).min(BURST)
 }
@@ -232,54 +328,6 @@ pub fn quota_used(conn: &Connection) -> i64 {
         .unwrap_or(0)
 }
 
-fn quota_bump(conn: &Connection) -> Result<(), rusqlite::Error> {
-    let used = quota_used(conn) + 1;
-    set_pref(conn, &quota_key(&day_key(now_secs())), &used.to_string())
-}
-
-/// 取一个请求名额：先看每日配额，再取令牌；拿不到就返回可读原因。
-pub fn acquire(conn: &Connection) -> Result<(), String> {
-    // 原来这里有一把全局门闩，把所有 AcoustID 查询串行化：多线程刮削形同单线程
-    // （实测 4 线程只有 4-8 首/分钟）。限流本来由 BUCKET 令牌桶负责，门闩是重复保险。
-    // 配额计数允许极小概率的并发偏差，比吞吐掉一个数量级划算。
-    let _ = &GATE;
-    let limit = daily_limit();
-    let used = quota_used(conn);
-    if !quota_allows(used, limit) {
-        tracing::warn!(used, limit, "acoustid quota exhausted");
-        return Err(format!(
-            "今日 AcoustID 查询已达上限（{used}/{limit}），明天自动恢复；可用 MT_ACOUSTID_DAILY_LIMIT 调整"
-        ));
-    }
-
-    let mut waited = 0u64;
-    loop {
-        {
-            let mut b = BUCKET.lock().unwrap_or_else(|e| e.into_inner());
-            let now = std::time::Instant::now();
-            let elapsed = b
-                .last
-                .map(|l| now.duration_since(l).as_secs_f64())
-                .unwrap_or(BURST);
-            b.tokens = refill(b.tokens, elapsed);
-            b.last = Some(now);
-            if b.tokens >= 1.0 {
-                b.tokens -= 1.0;
-                break;
-            }
-        }
-        if waited >= MAX_WAIT_MS {
-            tracing::warn!(waited_ms = waited, "acoustid rate limited");
-            return Err("请求太频繁（限 3 次/秒），请稍后再试".into());
-        }
-        std::thread::sleep(std::time::Duration::from_millis(120));
-        waited += 120;
-    }
-
-    // 令牌拿到后才计数，避免被限流拒绝的请求吃掉每日配额
-    let _ = quota_bump(conn);
-    Ok(())
-}
 pub(crate) fn hash_fp(fp: &str) -> String {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in fp.as_bytes() {
@@ -372,7 +420,7 @@ pub fn store_result(
 /// 所以查询时对文件重跑一次 fpcalc（不带 -raw）。
 #[allow(dead_code)]
 fn fpcalc_compressed(path: &Path) -> Option<String> {
-    let out = std::process::Command::new("fpcalc")
+    let out = crate::hidden_command("fpcalc")
         .arg("-json")
         .arg(path)
         .output()
@@ -467,7 +515,7 @@ pub fn lookup(conn: &Connection, track_id: i64, force: bool) -> Result<LookupRes
                 .to_string()
         })?;
 
-    acquire(conn)?;
+    acquire(conn).map_err(|e| e.to_string())?;
     tracing::info!(
         track_id,
         fp_len = fp.len(),
@@ -475,7 +523,12 @@ pub fn lookup(conn: &Connection, track_id: i64, force: bool) -> Result<LookupRes
         "acoustid lookup start"
     );
     let started = std::time::Instant::now();
-    let result = lookup_online(cfg.api_key.trim(), &compressed, duration);
+    let result = lookup_online(
+        cfg.api_key.trim(),
+        cfg.user_key.trim(),
+        &compressed,
+        duration,
+    );
     match &result {
         Ok(hit) => tracing::info!(
             track_id,
@@ -516,60 +569,114 @@ pub fn lookup(conn: &Connection, track_id: i64, force: bool) -> Result<LookupRes
 }
 /// 只做网络查询，不碰数据库（供 async handler 在 spawn_blocking 里调用）。
 #[allow(clippy::result_large_err)]
-pub fn lookup_online(api_key: &str, fp: &str, duration: i64) -> Result<LookupResult, String> {
+pub fn lookup_online(
+    api_key: &str,
+    user_key: &str,
+    fp: &str,
+    duration: i64,
+) -> Result<LookupResult, String> {
+    // AcoustID 是可配代理源（PROXY_SOURCES）：必须按源解析代理，不能裸连。
+    lookup_online_with(
+        &mt_sources::http::UreqClient::for_source_with_timeout("acoustid", 20_000),
+        api_key,
+        user_key,
+        fp,
+        duration,
+    )
+}
+
+/// 可注入出网客户端 + sleep 的查询核心（`lookup_online` 生产路径 + 单测）。
+#[allow(clippy::result_large_err)]
+fn lookup_online_with(
+    client: &dyn mt_sources::http::HttpPost,
+    api_key: &str,
+    user_key: &str,
+    fp: &str,
+    duration: i64,
+) -> Result<LookupResult, String> {
+    lookup_online_with_sleep(client, api_key, user_key, fp, duration, std::thread::sleep)
+}
+
+const ACOUSTID_USER_AGENT: &str =
+    "music-shelf/0.2 (AcoustID client; https://github.com/lunnlew/music-tagger)";
+
+#[allow(clippy::result_large_err)]
+fn lookup_online_with_sleep(
+    client: &dyn mt_sources::http::HttpPost,
+    api_key: &str,
+    user_key: &str,
+    fp: &str,
+    duration: i64,
+    mut sleep: impl FnMut(std::time::Duration),
+) -> Result<LookupResult, String> {
     let key = api_key.trim();
     if key.is_empty() {
         return Err("没有配置 AcoustID API key".into());
     }
-    // 指纹是上千个整数，拼进 URL 会超过服务端的 URL 长度上限（直接 400）。
-    // AcoustID 官方支持 POST 表单，这里统一用 POST。
     let fp_param = urlencode(fp);
-    let form = format!(
+    let mut form = format!(
         "client={}&meta=recordings+releasegroups&duration={}&fingerprint={}",
         urlencode(key),
         duration.max(1),
         fp_param
     );
-    // 有些网络/中间设备会在长连接上直接断 TLS（rustls 报 close_notify），
-    // 这里显式关闭连接，并对传输层错误重试一次。
-    let send = || {
-        ureq::post("https://api.acoustid.org/v2/lookup")
-            .timeout(std::time::Duration::from_secs(20))
-            .set("Content-Type", "application/x-www-form-urlencoded")
-            .set("Connection", "close")
-            .send_string(&form)
-    };
-    let mut resp = send();
-    if matches!(&resp, Err(ureq::Error::Transport(_))) {
-        tracing::warn!("acoustid transport error, retrying once");
-        std::thread::sleep(std::time::Duration::from_millis(600));
-        resp = send();
+    // 2027-01-01 起要求的 user key：只进表单参数，不进 UA / 日志。
+    if !user_key.trim().is_empty() {
+        form.push_str(&format!("&user={}", urlencode(user_key.trim())));
     }
+    // key 只在表单的 client= 参数里；UA 不含 key，日志也不打 form。
+    let headers = [
+        ("Content-Type", "application/x-www-form-urlencoded"),
+        ("Connection", "close"),
+        ("User-Agent", ACOUSTID_USER_AGENT),
+    ];
+    let policy = mt_sources::retry::RetryPolicy::default();
+    let mut transport_retried = false;
+    let mut status_retries = 0u32;
 
-    let body = match resp {
-        Ok(r) => r
-            .into_string()
-            .map_err(|e| format!("读取 AcoustID 响应失败：{e}"))?,
-        Err(ureq::Error::Status(code, r)) => {
-            // 关键：把服务端返回的错误体读出来，否则只能看到 "HTTP 400"，
-            // 分不清是 key 无效、指纹非法还是参数写错
-            let text = r.into_string().unwrap_or_default();
-            tracing::warn!(status = code, body = %text.chars().take(300).collect::<String>(), "acoustid http error body");
-            let msg = serde_json::from_str::<serde_json::Value>(&text)
-                .ok()
-                .and_then(|v| {
-                    v.get("error")
-                        .and_then(|e| e.get("message"))
-                        .and_then(|m| m.as_str())
-                        .map(|s| s.to_string())
-                })
-                .unwrap_or_else(|| format!("HTTP {code}"));
+    loop {
+        let resp = client.post_form("https://api.acoustid.org/v2/lookup", &headers, &form);
+        let (code, text, retry_after) = match resp {
+            Ok(body) => return parse_response(&body),
+            Err(mt_sources::http::PostError::Transport(e)) => {
+                // 长连接上直接断 TLS 的抖动，重试一次
+                if transport_retried {
+                    return Err(format!("请求 AcoustID 失败：{e}"));
+                }
+                transport_retried = true;
+                tracing::warn!("acoustid transport error, retrying once");
+                sleep(std::time::Duration::from_millis(600));
+                continue;
+            }
+            Err(mt_sources::http::PostError::Status(code, text, retry_after)) => {
+                (code, text, retry_after)
+            }
+        };
+        // 429/5xx 才重试：Retry-After 优先，指数退避兜底；400/401/403 立即返回。
+        let Some(wait) = mt_sources::retry::delay_after(&policy, status_retries, code, retry_after)
+        else {
+            let msg = error_message(&text).unwrap_or_else(|| format!("HTTP {code}"));
             return Err(format!("AcoustID 拒绝请求：{msg}"));
+        };
+        status_retries += 1;
+        if status_retries >= policy.attempts {
+            let msg = error_message(&text).unwrap_or_else(|| format!("HTTP {code}"));
+            return Err(format!("AcoustID 拒绝请求：{msg}（重试仍失败）"));
         }
-        Err(e) => return Err(format!("请求 AcoustID 失败：{e}")),
-    };
+        // bounded：Retry-After 或指数退避都封顶在 policy.max_delay
+        sleep(wait.min(policy.max_delay));
+    }
+}
 
-    parse_response(&body)
+fn error_message(body: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| {
+            v.get("error")
+                .and_then(|e| e.get("message"))
+                .and_then(|m| m.as_str())
+                .map(str::to_string)
+        })
 }
 
 fn parse_response(body: &str) -> Result<LookupResult, String> {
@@ -655,6 +762,56 @@ fn urlencode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mt_sources::http::{HttpPost, PostError};
+
+    /// 假 POST 客户端：记录调用与请求头，验证真正的出网入口可注入且被使用。
+    struct FakePost {
+        calls: std::sync::atomic::AtomicUsize,
+        body: String,
+    }
+
+    impl HttpPost for FakePost {
+        fn post_form(
+            &self,
+            _url: &str,
+            headers: &[(&str, &str)],
+            _form: &str,
+        ) -> Result<String, PostError> {
+            assert!(
+                headers.iter().any(|(k, v)| *k == "Content-Type"
+                    && *v == "application/x-www-form-urlencoded"),
+                "必须声明表单 Content-Type"
+            );
+            assert!(
+                headers
+                    .iter()
+                    .any(|(k, v)| *k == "User-Agent" && v.contains("music-shelf")),
+                "必须声明 User-Agent"
+            );
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(self.body.clone())
+        }
+    }
+
+    #[test]
+    fn lookup_uses_injected_post_client_with_acoustid_proxy() {
+        // 生产入口 lookup_online 用 UreqClient::for_source("acoustid")（按源解析代理）；
+        // 这里用可注入客户端证明查询确实经过 HttpPost 抽象，而不是裸 ureq::post。
+        let body = r#"{"status":"ok","results":[{"id":"a1","score":0.91,
+            "recordings":[{"id":"r1","title":"晴天","artists":[{"name":"周杰伦"}]}]}]}"#;
+        let fake = FakePost {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            body: body.to_string(),
+        };
+        let hit = lookup_online_with(&fake, "key", "", "fp", 200).expect("解析应成功");
+        assert_eq!(hit.acoustid_id, "a1");
+        assert_eq!(hit.recording_id.as_deref(), Some("r1"));
+        assert_eq!(
+            fake.calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "查询必须走注入客户端一次"
+        );
+    }
 
     fn conn() -> Connection {
         mt_db::open_migrated(":memory:")
@@ -677,6 +834,7 @@ mod tests {
             &Config {
                 enabled: true,
                 api_key: " abc123 ".into(),
+                ..Config::default()
             },
         )
         .unwrap();
@@ -812,6 +970,7 @@ mod tests {
         let env = Some(Config {
             enabled: true,
             api_key: "from-env".into(),
+            ..Config::default()
         });
         // 数据库没有 key → 用环境变量
         let (cfg, src) = resolve(None, None, env.clone());
@@ -843,6 +1002,7 @@ mod tests {
             &Config {
                 enabled: true,
                 api_key: String::new(),
+                ..Config::default()
             },
         )
         .unwrap();
@@ -858,10 +1018,195 @@ mod tests {
             &Config {
                 enabled: true,
                 api_key: "k".into(),
+                ..Config::default()
             },
         )
         .unwrap();
         let err = lookup(&c, 42, false).unwrap_err();
         assert!(err.contains("Chromaprint"), "实际: {err}");
+    }
+
+    /// 可编排响应序列的假客户端：记录请求头，验证 UA/key 边界。
+    struct SeqPost {
+        replies: std::sync::Mutex<std::vec::IntoIter<Result<String, PostError>>>,
+        headers: std::sync::Mutex<Vec<Vec<(String, String)>>>,
+        forms: std::sync::Mutex<Vec<String>>,
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl HttpPost for SeqPost {
+        fn post_form(
+            &self,
+            _url: &str,
+            headers: &[(&str, &str)],
+            form: &str,
+        ) -> Result<String, PostError> {
+            self.forms
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(form.to_string());
+            self.headers.lock().unwrap_or_else(|e| e.into_inner()).push(
+                headers
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+            );
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.replies
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .next()
+                .unwrap_or_else(|| Err(PostError::Transport("没有更多响应".into())))
+        }
+    }
+
+    const HIT: &str = r#"{"status":"ok","results":[{"id":"a1","score":0.9,"recordings":[{"id":"r1","title":"t"}]}]}"#;
+
+    #[test]
+    fn retry_behaviour_is_table_driven_and_bounded() {
+        // (名称, 响应码序列 0=成功, 首响应的 Retry-After, 期望调用数, 期望 sleep 毫秒)
+        type Case = (
+            &'static str,
+            &'static [u16],
+            Option<u64>,
+            usize,
+            &'static [u64],
+        );
+        let cases: &[Case] = &[
+            ("400 确定性失败不重试", &[400], None, 1, &[]),
+            ("429 遵循 Retry-After", &[429, 0], Some(2), 2, &[2000]),
+            ("503 有界退避", &[503, 0], None, 2, &[1200]),
+            ("500 三次后放弃", &[500, 500, 500], None, 3, &[1200, 2400]),
+        ];
+        for (name, codes, retry_after, want_calls, want_sleeps) in cases {
+            let replies: Vec<Result<String, PostError>> = codes
+                .iter()
+                .map(|&code| {
+                    if code == 0 {
+                        Ok(HIT.to_string())
+                    } else {
+                        Err(PostError::Status(code, "busy".into(), *retry_after))
+                    }
+                })
+                .collect();
+            let fake = SeqPost {
+                replies: std::sync::Mutex::new(replies.into_iter()),
+                headers: std::sync::Mutex::new(Vec::new()),
+                forms: std::sync::Mutex::new(Vec::new()),
+                calls: std::sync::atomic::AtomicUsize::new(0),
+            };
+            let sleeps: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
+            let result =
+                lookup_online_with_sleep(&fake, "secret-key", "user-secret", "fp", 200, |d| {
+                    sleeps
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(d.as_millis() as u64);
+                });
+            assert_eq!(
+                fake.calls.load(std::sync::atomic::Ordering::SeqCst),
+                *want_calls,
+                "{name}: 调用次数"
+            );
+            let got: Vec<u64> = sleeps.into_inner().unwrap_or_else(|e| e.into_inner());
+            assert_eq!(got, *want_sleeps, "{name}: 退避序列");
+            let headers = fake.headers.into_inner().unwrap_or_else(|e| e.into_inner());
+            let ua = headers[0]
+                .iter()
+                .find(|(k, _)| k == "User-Agent")
+                .map(|(_, v)| v.as_str())
+                .expect("必须有 User-Agent");
+            assert!(!ua.contains("secret-key"), "{name}: UA 不得含 key");
+            assert!(
+                !headers[0].iter().any(|(_, v)| v.contains("secret-key")),
+                "{name}: 任何请求头都不得含 key"
+            );
+            let forms = fake.forms.into_inner().unwrap_or_else(|e| e.into_inner());
+            assert!(
+                forms[0].contains("client=secret-key"),
+                "{name}: key 只在表单"
+            );
+            assert!(
+                forms[0].contains("user=user-secret"),
+                "{name}: user key 只在表单"
+            );
+            if *want_calls == 1 {
+                assert!(result.unwrap_err().contains("HTTP 400"), "{name}");
+            } else if codes.last() == Some(&0) {
+                assert_eq!(result.expect("{name} 应成功").acoustid_id, "a1");
+            } else {
+                assert!(result.unwrap_err().contains("重试仍失败"), "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn quota_claim_is_atomic_under_concurrency() {
+        let path = std::env::current_dir()
+            .unwrap()
+            .join("target/tmp-test/acoustid-quota.db");
+        let _ = std::fs::remove_file(&path);
+        let conn = mt_db::open_migrated(&path).expect("迁移应成功");
+        let limit = 8i64;
+        let granted = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut hs = Vec::new();
+        for _ in 0..16 {
+            let p = path.clone();
+            let g = granted.clone();
+            hs.push(std::thread::spawn(move || {
+                let c = mt_db::open_migrated(&p).expect("迁移应成功");
+                if try_claim_quota(&c, limit).expect("原子占用不应报错") {
+                    g.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            }));
+        }
+        for h in hs {
+            h.join().expect("线程不应 panic");
+        }
+        assert_eq!(
+            granted.load(std::sync::atomic::Ordering::SeqCst),
+            limit as usize,
+            "并发 16 线程只能拿到 {limit} 个名额"
+        );
+        assert_eq!(quota_used(&conn), limit, "落库计数恰好等于上限");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn quota_db_error_is_propagated_not_ignored() {
+        let c = conn();
+        c.execute_batch("DROP TABLE preference")
+            .expect("删除测试表");
+        assert!(try_claim_quota(&c, 5).is_err(), "写库失败必须返回 Err");
+        match acquire(&c) {
+            Err(AcquireError::Db(_)) => {}
+            other => panic!("配额写库失败应映射为 AcquireError::Db，实际: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn quota_exceeded_is_identifiable_with_recovery_hint() {
+        let e = AcquireError::QuotaExceeded { used: 3, limit: 3 };
+        assert!(matches!(e, AcquireError::QuotaExceeded { .. }));
+        let msg = e.to_string();
+        assert!(
+            msg.contains("已达上限") && msg.contains("明天自动恢复"),
+            "{msg}"
+        );
+    }
+
+    #[test]
+    fn user_key_is_persisted_and_loaded_for_future_requirement() {
+        let c = conn();
+        save(
+            &c,
+            &Config {
+                enabled: true,
+                api_key: "k".into(),
+                user_key: "u-2027".into(),
+            },
+        )
+        .expect("保存应成功");
+        assert_eq!(load(&c).user_key, "u-2027", "user key 应从偏好读取");
     }
 }

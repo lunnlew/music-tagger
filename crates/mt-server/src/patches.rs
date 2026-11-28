@@ -152,6 +152,25 @@ pub enum Admission {
     Blocked(String),
 }
 
+/// 当前生效的自动化等级（全局 `automation_level` 或曲目所属库的显式设置，
+/// 每库优先），不含请求封顶。批量接受路径用它声明 `Policy`，避免固定 L1
+/// 把用户在设置里选的 L2/L3 压回「只补空」（#47）。
+pub fn requested_automation_level(conn: &Connection, track_id: i64) -> u8 {
+    let per_lib: Option<u8> = conn
+        .query_row(
+            "SELECT library_id FROM track WHERE id=?1",
+            params![track_id],
+            |r| r.get::<_, i64>(0),
+        )
+        .ok()
+        .and_then(|library_id| crate::libraries::level_of(conn, library_id))
+        .and_then(|v| crate::libraries::level_value(&v));
+    let global: u8 = pref_get(conn, "automation_level")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1);
+    per_lib.unwrap_or(global).min(3)
+}
+
 /// 生效的自动化等级：请求声明的等级与**当前库设置的等级**取小。
 ///
 /// 等级来源优先级：曲目所属库显式设置的级别 > 全局 `automation_level`。
@@ -168,20 +187,7 @@ fn effective_automation_level(
         mt_api::ConfirmSourceDto::Policy { level } => *level,
         _ => 1,
     };
-    // 这个库显式设过级别就用它（更具体的设置优先），没设过才用全局
-    let per_lib: Option<u8> = conn
-        .query_row(
-            "SELECT library_id FROM track WHERE id=?1",
-            params![track_id],
-            |r| r.get::<_, i64>(0),
-        )
-        .ok()
-        .and_then(|library_id| crate::libraries::level_of(conn, library_id))
-        .and_then(|v| crate::libraries::level_value(&v));
-    let global: u8 = pref_get(conn, "automation_level")
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(1);
-    let base = per_lib.unwrap_or(global);
+    let base = requested_automation_level(conn, track_id);
     let eff = requested.min(base).min(3);
     match eff {
         0 => crate::policy::Level::L0,
@@ -2186,6 +2192,45 @@ mod write_guard_tests {
             crate::policy::Level::L1,
             "请求声明的等级应封顶"
         );
+    }
+
+    /// #47：批量接受声明的级别必须取「当前生效级别」，不能写死 L1。
+    /// 表驱动覆盖全局 L1/L2/L3 与每库覆盖（含 L0 只建议）。
+    #[test]
+    fn batch_accept_source_uses_effective_level_table() {
+        let e = env("batch-accept-source-level");
+        let track_id: i64 = e
+            .conn
+            .query_row("SELECT id FROM track LIMIT 1", [], |r| r.get(0))
+            .unwrap();
+        for (global, per_lib, expected) in [
+            ("1", "", 1u8),
+            ("2", "", 2u8),
+            ("3", "", 3u8),
+            ("3", "L0", 0u8),
+            ("1", "L3", 3u8),
+        ] {
+            e.conn
+                .execute(
+                    "INSERT INTO preference (key, value) VALUES ('automation_level',?1)
+                     ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    params![global],
+                )
+                .unwrap();
+            crate::libraries::set_level(&e.conn, 1, per_lib).unwrap();
+            let level = requested_automation_level(&e.conn, track_id);
+            assert_eq!(level, expected, "批量接受应声明当前生效级别");
+            // 生效级别再把请求封顶：批量路径传的就是 base，结果应等于 base
+            let eff =
+                effective_automation_level(&e.conn, &ConfirmSourceDto::Policy { level }, track_id);
+            let eff_num = match eff {
+                crate::policy::Level::L0 => 0,
+                crate::policy::Level::L1 => 1,
+                crate::policy::Level::L2 => 2,
+                crate::policy::Level::L3 => 3,
+            };
+            assert_eq!(eff_num, expected, "生效级别应与配置一致");
+        }
     }
 
     /// 决策审计：写盘后版本行里要能回答「当时凭什么这么写」。

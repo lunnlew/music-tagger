@@ -2,17 +2,23 @@
 //!
 //! 约定（必须遵守，否则会被封）：
 //! - User-Agent 必须带应用标识与联系方式
-//! - 每秒最多 1 次请求（这里用全局门闩串行 + 最小间隔 1100ms）
+//! - 每秒最多 1 次请求（recording 与 release 查询共用 mt-sources 的进程级 1 req/s 预算）
 //! - 结果缓存 30 天（录音元数据几乎不变）
 
 use std::path::Path;
 
 use rusqlite::{Connection, params};
 
-const UA: &str = "MusicShelf/0.2 ( https://github.com/music-shelf )";
-const MIN_INTERVAL_MS: u64 = 1100;
+/// User-Agent 使用 mt-sources 的统一标识（项目名 / 版本 / 可联系地址），
+/// 与 release 搜索共用一个常量，避免两条查询链漂移（#36）。
+const UA: &str = mt_sources::musicbrainz::MB_USER_AGENT;
 
-static LAST_CALL: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+/// recording 查询等待 MB 速率名额；与 release 搜索共用同一个进程级限流器。
+/// 原来这里是独立的 LAST_CALL 门闩 + 1100ms，等于两套互不相识的锁，
+/// 并发 worker 会绕过对方的预算（#36）。
+fn mb_rate() -> std::sync::Arc<mt_sources::rate::RateLimiter> {
+    mt_sources::musicbrainz::shared_rate()
+}
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct MbRecording {
@@ -22,17 +28,6 @@ pub struct MbRecording {
     /// 录音所属的第一个发行（作为专辑建议）
     pub album: Option<String>,
     pub year: Option<i32>,
-}
-
-fn throttle() {
-    let mut last = LAST_CALL.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(prev) = *last {
-        let elapsed = prev.elapsed().as_millis() as u64;
-        if elapsed < MIN_INTERVAL_MS {
-            std::thread::sleep(std::time::Duration::from_millis(MIN_INTERVAL_MS - elapsed));
-        }
-    }
-    *last = Some(std::time::Instant::now());
 }
 
 fn cache_key(recording_id: &str) -> String {
@@ -87,8 +82,23 @@ pub(crate) fn mark_busy(secs: u64) {
     tracing::warn!(secs, "musicbrainz busy: pausing whole batch");
 }
 
+/// recording 查询唯一的出网工厂：按 `musicbrainz` 源解析代理（界面 > 环境变量 > 直连）。
+/// 回归测试直接断言它解析到该源代理，防止调用点接回 `UreqClient::default()`（直连）。
+fn mb_http_client() -> mt_sources::UreqClient {
+    mt_sources::UreqClient::for_source_with_timeout("musicbrainz", 20_000)
+}
+
 /// 查一个录音（带缓存与限流）。失败时给出可读原因。
 pub fn recording(conn: &Connection, recording_id: &str) -> Result<MbRecording, String> {
+    recording_with(conn, recording_id, &mb_http_client())
+}
+
+/// 可注入客户端的录音查询；状态码、退避与重试语义与直连实现保持一致。
+fn recording_with<C: mt_sources::http::HttpGetWithStatus>(
+    conn: &Connection,
+    recording_id: &str,
+    client: &C,
+) -> Result<MbRecording, String> {
     if let Some(hit) = cached(conn, recording_id) {
         return Ok(hit);
     }
@@ -96,52 +106,73 @@ pub fn recording(conn: &Connection, recording_id: &str) -> Result<MbRecording, S
         "https://musicbrainz.org/ws/2/recording/{}?inc=artist-credits+releases&fmt=json",
         urlencode(recording_id)
     );
+    let headers = [
+        ("User-Agent", UA),
+        ("Accept", "application/json"),
+        ("Connection", "close"),
+    ];
     // MusicBrainz 对高频调用会返回 503/429。真实库动辄几万首，
     // 不退避就会把整批标成 failed，看起来像"刮削坏了"。
     let mut attempt = 0u32;
     let body = loop {
         attempt += 1;
-        throttle();
-        let resp = ureq::get(&url)
-            .timeout(std::time::Duration::from_secs(20))
-            .set("User-Agent", UA)
-            .set("Accept", "application/json")
-            .set("Connection", "close")
-            .call();
+        mb_rate().wait();
+        let resp = client.get_status(&url, &headers);
         match resp {
-            Ok(r) => {
+            Ok(mt_sources::http::HttpReply { status, body, .. })
+                if (200..300).contains(&status) =>
+            {
                 BUSY_UNTIL.store(0, std::sync::atomic::Ordering::Relaxed);
-                break r
-                    .into_string()
-                    .map_err(|e| format!("读取 MusicBrainz 响应失败：{e}"))?;
+                break body;
             }
-            Err(ureq::Error::Status(code, r)) if (code == 503 || code == 429) && attempt == 1 => {
+            // #87：首请求带 Retry-After 时必须按服务端指示退避重试，不能被熔断分支短路。
+            // 仅在服务端没有给 Retry-After 时保留既有的「首次繁忙即熔断 60s」语义（#81/#82）。
+            Ok(mt_sources::http::HttpReply {
+                status,
+                retry_after_secs,
+                ..
+            }) if (status == 503 || status == 429)
+                && attempt == 1
+                && retry_after_secs.is_none() =>
+            {
                 mark_busy(60);
-                let _ = r.into_string();
-                return Err(format!("MusicBrainz 繁忙（HTTP {code}），已暂停 60 秒"));
+                return Err(format!("MusicBrainz 繁忙（HTTP {status}），已暂停 60 秒"));
             }
-            Err(ureq::Error::Status(code, r)) if (code == 503 || code == 429) && attempt < 4 => {
-                let text = r.into_string().unwrap_or_default();
-                let wait = match attempt {
-                    1 => 3,
-                    2 => 10,
-                    _ => 20,
-                };
+            Ok(mt_sources::http::HttpReply {
+                status,
+                body,
+                retry_after_secs,
+            }) if (status == 503 || status == 429) && attempt < 4 => {
+                // 服务端给了 Retry-After 就按它等待（issue #32），否则退回既有阶梯。
+                let wait = retry_after_secs
+                    .unwrap_or(match attempt {
+                        1 => 3,
+                        2 => 10,
+                        _ => 20,
+                    })
+                    // R16-F85-2：代理可能返回超大值（甚至 u64::MAX），封顶避免 worker 永久挂起。
+                    .min(60);
                 tracing::warn!(
-                    status = code,
+                    status = status,
                     attempt,
                     wait_sec = wait,
-                    body = %text.chars().take(160).collect::<String>(),
+                    body = %body.chars().take(160).collect::<String>(),
                     "musicbrainz busy, backing off"
                 );
                 std::thread::sleep(std::time::Duration::from_secs(wait));
             }
-            Err(ureq::Error::Status(code, r)) => {
-                let text = r.into_string().unwrap_or_default();
-                tracing::warn!(status = code, attempt, body = %text.chars().take(200).collect::<String>(), "musicbrainz http error");
-                return Err(format!("MusicBrainz 返回 HTTP {code}"));
+            // #87：带 Retry-After 的 503/429 重试耗尽后也必须熔断，避免整批继续打 MB。
+            Ok(mt_sources::http::HttpReply { status, .. }) if status == 503 || status == 429 => {
+                mark_busy(60);
+                return Err(format!(
+                    "MusicBrainz 繁忙（HTTP {status}），重试后仍不可用，已暂停 60 秒"
+                ));
             }
-            Err(e) if attempt < 4 => {
+            Ok(mt_sources::http::HttpReply { status, .. }) => {
+                tracing::warn!(status = status, attempt, "musicbrainz http error");
+                return Err(format!("MusicBrainz 返回 HTTP {status}"));
+            }
+            Err(mt_sources::http::HttpError::Transport(e)) if attempt < 4 => {
                 // TLS 握手被对端断开、连接重置都很常见，重试通常就好了
                 tracing::warn!(error = %e, attempt, "musicbrainz transport error, retrying");
                 std::thread::sleep(std::time::Duration::from_secs(match attempt {
@@ -150,9 +181,12 @@ pub fn recording(conn: &Connection, recording_id: &str) -> Result<MbRecording, S
                     _ => 10,
                 }));
             }
-            Err(e) => {
+            Err(mt_sources::http::HttpError::Transport(e)) => {
                 tracing::warn!(error = %e, attempt, "musicbrainz transport error");
                 return Err(format!("请求 MusicBrainz 失败：{e}"));
+            }
+            Err(mt_sources::http::HttpError::Status(code)) => {
+                return Err(format!("MusicBrainz 返回 HTTP {code}"));
             }
         }
     };
@@ -348,5 +382,174 @@ mod tests {
         assert_eq!(p.len(), 1);
         assert_eq!(p[0].field, "year");
         assert_eq!(p[0].to, "1993");
+    }
+
+    // ---- #61: recording 查询必须走 musicbrainz 代理（回归） ----
+    struct FakeMbGet {
+        status: u16,
+        body: String,
+        retry_after_secs: Option<u64>,
+        calls: std::sync::atomic::AtomicUsize,
+        seen_url: std::sync::Mutex<String>,
+    }
+
+    impl FakeMbGet {
+        fn new(status: u16, body: &str) -> Self {
+            Self {
+                status,
+                body: body.to_string(),
+                retry_after_secs: None,
+                calls: std::sync::atomic::AtomicUsize::new(0),
+                seen_url: std::sync::Mutex::new(String::new()),
+            }
+        }
+    }
+
+    impl mt_sources::http::HttpGetWithStatus for FakeMbGet {
+        fn get_status(
+            &self,
+            url: &str,
+            headers: &[(&str, &str)],
+        ) -> Result<mt_sources::http::HttpReply, mt_sources::http::HttpError> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            *self.seen_url.lock().unwrap_or_else(|e| e.into_inner()) = url.to_string();
+            assert!(
+                headers
+                    .iter()
+                    .any(|(k, v)| *k == "User-Agent" && v.contains("MusicShelf")),
+                "User-Agent 必须保留"
+            );
+            Ok(mt_sources::http::HttpReply {
+                status: self.status,
+                body: self.body.clone(),
+                retry_after_secs: self.retry_after_secs,
+            })
+        }
+    }
+
+    fn test_conn() -> Connection {
+        let conn = Connection::open_in_memory().expect("in-memory db");
+        conn.execute_batch(
+            "CREATE TABLE preference (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);",
+        )
+        .expect("schema");
+        conn
+    }
+
+    #[test]
+    fn recording_uses_the_shared_mb_rate_budget_and_single_ua() {
+        assert!(
+            std::sync::Arc::ptr_eq(&mb_rate(), &mt_sources::musicbrainz::shared_rate()),
+            "recording 查询必须复用 release 搜索的进程级 1 req/s 预算"
+        );
+        assert_eq!(
+            UA,
+            mt_sources::musicbrainz::MB_USER_AGENT,
+            "两条查询链的 User-Agent 必须一致（项目名/版本/可联系地址）"
+        );
+    }
+
+    #[test]
+    fn recording_uses_injected_client_and_parses_body() {
+        let conn = test_conn();
+        let fake = FakeMbGet::new(
+            200,
+            r#"{"title":"晴天","artist-credit":[{"name":"周杰伦"}],"releases":[{"title":"叶惠美","date":"2003-09-01"}]}"#,
+        );
+        let rec = recording_with(&conn, "r-61", &fake).expect("recording");
+        assert_eq!(rec.title.as_deref(), Some("晴天"));
+        assert_eq!(rec.artist.as_deref(), Some("周杰伦"));
+        assert_eq!(rec.album.as_deref(), Some("叶惠美"));
+        assert_eq!(rec.year, Some(2003));
+        assert_eq!(fake.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(
+            fake.seen_url
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains("musicbrainz.org/ws/2/recording/r-61")
+        );
+    }
+
+    #[test]
+    fn recording_preserves_503_busy_semantics() {
+        let conn = test_conn();
+        let fake = FakeMbGet::new(503, "busy");
+        let err = recording_with(&conn, "r-busy", &fake).expect_err("must fail on 503");
+        assert!(err.contains("503"), "err={err}");
+        assert_eq!(fake.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    /// 按序返回不同状态的状态注入客户端（#87：验证首次 503 也读取 Retry-After 重试）。
+    struct SeqMbGet {
+        replies: std::sync::Mutex<Vec<(u16, Option<u64>)>>,
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl SeqMbGet {
+        fn new(replies: Vec<(u16, Option<u64>)>) -> Self {
+            Self {
+                replies: std::sync::Mutex::new(replies),
+                calls: std::sync::atomic::AtomicUsize::new(0),
+            }
+        }
+    }
+
+    impl mt_sources::http::HttpGetWithStatus for SeqMbGet {
+        fn get_status(
+            &self,
+            _url: &str,
+            headers: &[(&str, &str)],
+        ) -> Result<mt_sources::http::HttpReply, mt_sources::http::HttpError> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            assert!(
+                headers
+                    .iter()
+                    .any(|(k, v)| *k == "User-Agent" && v.contains("MusicShelf")),
+                "User-Agent 必须保留"
+            );
+            // #87：首次 503 带 Retry-After 时不得提前熔断——calls==2 已证明未被短路。
+            let mut q = self.replies.lock().unwrap_or_else(|e| e.into_inner());
+            let (status, ra) = if q.len() > 1 { q.remove(0) } else { q[0] };
+            let body = if (200..300).contains(&status) {
+                r#"{"title":"晴天"}"#
+            } else {
+                "busy"
+            };
+            Ok(mt_sources::http::HttpReply {
+                status,
+                body: body.to_string(),
+                retry_after_secs: ra,
+            })
+        }
+    }
+
+    #[test]
+    fn recording_honors_retry_after_on_first_503() {
+        let conn = test_conn();
+        // 首次即 503 + Retry-After:1，第二次 200 —— 必须重试成功，而不是被熔断分支短路。
+        let fake = SeqMbGet::new(vec![(503, Some(1)), (200, None)]);
+        let rec = recording_with(&conn, "r-ra-first", &fake).expect("must retry on first 503");
+        assert_eq!(rec.title.as_deref(), Some("晴天"));
+        assert_eq!(
+            fake.calls.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "首次 503 必须按 Retry-After 退避重试一次"
+        );
+    }
+
+    #[test]
+    fn recording_default_client_resolves_musicbrainz_proxy() {
+        let mut map = std::collections::HashMap::new();
+        map.insert(
+            "musicbrainz".to_string(),
+            "http://proxy.mb.test:2".to_string(),
+        );
+        mt_sources::proxy::set_overrides(map);
+        assert_eq!(
+            mb_http_client().proxy(),
+            Some("http://proxy.mb.test:2"),
+            "recording 的默认客户端必须解析 musicbrainz 代理"
+        );
+        mt_sources::proxy::set_overrides(std::collections::HashMap::new());
     }
 }

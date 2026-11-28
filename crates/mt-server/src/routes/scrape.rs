@@ -24,29 +24,46 @@ pub(crate) struct AcoustidLookupReq {
     force: bool,
 }
 
+/// 重查选队：只挑需要重新评估的曲目。
+///
+/// 历史实现读的是已废弃的 `scrape.prop.<id>` preference key；当前主存储是
+/// `scrape_proposal`。选队口径与刮削 worker 一致：没有提案行、failed、或
+/// 未重排过的 fingerprint-miss noop。pending/accepted/dismissed 已有结论，
+/// 不再浪费配额。
+fn recheck_todo_ids(conn: &rusqlite::Connection) -> Result<Vec<i64>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT t.id FROM track t
+             JOIN fingerprint f ON f.track_id = t.id AND f.kind = 'chromaprint'
+             WHERE NOT EXISTS (
+                 SELECT 1 FROM scrape_proposal sp WHERE sp.track_id = t.id
+             ) OR EXISTS (
+                 SELECT 1 FROM scrape_proposal sp
+                 WHERE sp.track_id = t.id AND (
+                     sp.status = 'failed'
+                     OR (sp.status = 'noop'
+                         AND sp.fp_miss_retried = 0
+                         AND COALESCE(json_extract(sp.payload, '$.fingerprint_miss'), 0) = 1)
+                 )
+             )
+             ORDER BY t.id LIMIT 200",
+        )
+        .map_err(|e| e.to_string())?;
+    stmt.query_map([], |r| r.get::<_, i64>(0))
+        .and_then(|it| it.collect::<Result<Vec<_>, _>>())
+        .map_err(|e| e.to_string())
+}
+
 /// 批量强制重查：把此前「没匹配到」的曲目忽略缓存重新查一遍。
 /// 交给后台任务，避免逐首点击；结果照常写成建议记录。
 pub(crate) async fn api_scrape_recheck(State(st): State<AppState>) -> Response {
     let db0 = st.db.clone();
     let todo: Vec<i64> = {
         let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
-        // 只挑"确实没匹配到"或还没有任何刮削记录的曲目，避免浪费配额
-        let mut stmt = match conn.prepare(
-            "SELECT t.id FROM track t
-             JOIN fingerprint f ON f.track_id = t.id AND f.kind = 'chromaprint'
-             WHERE NOT EXISTS (
-                 SELECT 1 FROM preference p
-                 WHERE p.key = 'scrape.prop.' || t.id
-                   AND COALESCE(json_extract(p.value, '$.ok'), 0) = 1
-             )
-             ORDER BY t.id LIMIT 200",
-        ) {
-            Ok(s) => s,
-            Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
-        };
-        stmt.query_map([], |r| r.get::<_, i64>(0))
-            .and_then(|it| it.collect::<Result<Vec<_>, _>>())
-            .unwrap_or_default()
+        match recheck_todo_ids(&conn) {
+            Ok(v) => v,
+            Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e),
+        }
     };
     if todo.is_empty() {
         return Json(serde_json::json!({ "ok": true, "queued": 0, "note": "没有需要重查的曲目" }))
@@ -240,6 +257,59 @@ fn batch_slot_available(total: i64, processed: i64) -> bool {
 /// 批次结束时：只要存在写入失败就不要谎报 done。
 fn batch_final_status(failed_items: i64) -> &'static str {
     if failed_items > 0 { "failed" } else { "done" }
+}
+
+/// 单个提案写回后的落库状态：写失败必须落 `failed` 让 worker 退避重试，
+/// 不能与「建议值与库值一致」的 noop 混在一起。
+fn batch_item_status(written: bool, kept_for_review: bool, failed: bool) -> &'static str {
+    if failed {
+        "failed"
+    } else if written {
+        "accepted"
+    } else if kept_for_review {
+        "pending"
+    } else {
+        "noop"
+    }
+}
+
+/// 落库 payload：`error=true` 让 `proposal_status()` 判为 failed，
+/// `error_message` 保留可读原因（既有安全语义：锁/只读拒绝不产生部分写入）。
+fn batch_item_payload(written: bool, error: Option<&str>, at: i64) -> serde_json::Value {
+    match error {
+        Some(e) => serde_json::json!({
+            "ok": false, "proposals": [], "accepted": false,
+            "error": true, "error_message": e, "at": at,
+        }),
+        None => serde_json::json!({
+            "ok": true, "proposals": [], "accepted": written,
+            "error": false, "at": at,
+        }),
+    }
+}
+
+/// 写失败时把错误**合并进原 payload**，而不是用空 proposals 整体替换。
+/// 原提案（字段级建议 / score / reason）必须留下：`retry-failed` 只翻状态、
+/// 不重建 payload，复核队列按 `$.proposals` 过滤；清空后重试项不可见，
+/// 再次 apply 又因空 changes 落 noop（#72 / PR #70 F-70-1）。
+/// `proposal_status()` 先判 `error`，所以保留提案不影响失败判定。
+fn batch_item_payload_with_error(original: &str, error: &str, at: i64) -> serde_json::Value {
+    let mut payload: serde_json::Value = match serde_json::from_str(original) {
+        Ok(v) => v,
+        Err(_) => return batch_item_payload(false, Some(error), at),
+    };
+    let Some(obj) = payload.as_object_mut() else {
+        return batch_item_payload(false, Some(error), at);
+    };
+    obj.insert("ok".to_string(), serde_json::Value::Bool(false));
+    obj.insert("accepted".to_string(), serde_json::Value::Bool(false));
+    obj.insert("error".to_string(), serde_json::Value::Bool(true));
+    obj.insert(
+        "error_message".to_string(),
+        serde_json::Value::String(error.to_string()),
+    );
+    obj.insert("at".to_string(), serde_json::json!(at));
+    payload
 }
 
 /// 批量接受建议（ADR-0001：只写数据库，不碰音频文件）。
@@ -442,6 +512,7 @@ pub(crate) async fn api_scrape_apply_all(State(st): State<AppState>) -> Response
             // 真正写下去的才算「已接受」；被分级/精度拦下的要**留在待确认**，
             // 一个字节没写却记 accepted，等于把这首的建议永久丢掉
             let mut kept_for_review = false;
+            let mut write_error: Option<String> = None;
             let res = {
                 let Ok(conn) = db.lock() else { break };
                 let req = mt_api::PatchRequest {
@@ -450,7 +521,12 @@ pub(crate) async fn api_scrape_apply_all(State(st): State<AppState>) -> Response
                     // 自动写回：**不能冒充手动**。这里原来是
                     // ConfirmSourceDto::User，于是写回绕过了分级与锁
                     // （准入闸门按 source 区分手动/自动，见 SPEC-write-guard）。
-                    source: mt_api::ConfirmSourceDto::Policy { level: 1 },
+                    // #47：级别取当前生效配置（每库 > 全局），不能写死 L1——
+                    // 否则用户在设置里选的 L2/L3 被压回「只补空」。字段锁、
+                    // 只读、ConfirmedPatch、Probation 仍由 accept_proposal 判定。
+                    source: mt_api::ConfirmSourceDto::Policy {
+                        level: patches::requested_automation_level(&conn, track_id),
+                    },
                     request_id: Some(format!("scrape-all-{track_id}")),
                     // 置信度 = 匹配分数。分级门控（L1 只补空、L2 精度门控）按它判定
                     confidence: Some(score as f32),
@@ -481,27 +557,35 @@ pub(crate) async fn api_scrape_apply_all(State(st): State<AppState>) -> Response
                 }
                 Err(e) => {
                     failed_items += 1;
+                    write_error = Some(e.to_string());
                     tracing::warn!(track_id, error = %e, "scrape-apply item failed");
                 }
             }
             // 标记为已处理而不是删除：删掉 key 会让后台 worker 认为这首没刮过，
             // 立刻重算一遍，形成"应用→重算→再应用"的循环。
             if let Ok(conn) = db.lock() {
-                let _ = serde_json::json!({
-                    "ok": true, "proposals": [], "accepted": write_ok,
-                    "at": std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_secs()).unwrap_or(0),
-                });
+                let at = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0);
+                // 失败时把可读错误写回 payload：proposal_status() 依它判 failed，
+                // worker 才能按既有 retry_count / next_retry_at 退避重试。
+                // 成功/noop 不覆盖 payload，保留原提案供复核界面查看。
+                if let Some(err) = write_error.as_deref() {
+                    let payload = batch_item_payload_with_error(&value, err, at);
+                    let _ = conn.execute(
+                        "UPDATE scrape_proposal SET payload = ?2, retry_count = retry_count + 1,
+                          next_retry_at = unixepoch() + min(60 * (1 << min(coalesce(retry_count, 0), 6)), 3600),
+                          updated_at = unixepoch()
+                         WHERE track_id = ?1",
+                        params![track_id, payload.to_string()],
+                    );
+                }
                 // ADR-0001：接受只写库 → 状态是 **accepted**（已接受，写库未写盘）；
                 // applied 保留原义「文件已写入」（由「写入文件」动作标记）。
-                let status = if write_ok {
-                    "accepted"
-                } else if kept_for_review {
-                    "pending"
-                } else {
-                    "noop"
-                };
+                // 写失败落 failed（沿用 worker 的 retry_count/next_retry_at 退避），
+                // 绝不能落 noop——那会让写盘/锁/版本链失败看起来像「无需修改」。
+                let status = batch_item_status(write_ok, kept_for_review, write_error.is_some());
                 let _ = conn.execute(
                     "UPDATE scrape_proposal SET status = ?2, updated_at = unixepoch()
                      WHERE track_id = ?1",
@@ -625,10 +709,14 @@ pub(crate) async fn api_scrape_proposals(
         .unwrap_or_default();
     let mut items = Vec::new();
     for (track_id, score, payload, title, artist, album) in rows {
-        let props = payload
+        let payload_json = payload
             .as_deref()
             .and_then(|p| serde_json::from_str::<serde_json::Value>(p).ok())
-            .and_then(|v| v.get("proposals").and_then(|x| x.as_array()).cloned())
+            .unwrap_or(serde_json::Value::Null);
+        let props = payload_json
+            .get("proposals")
+            .and_then(|x| x.as_array())
+            .cloned()
             .unwrap_or_default();
         if props.is_empty() {
             continue;
@@ -636,6 +724,12 @@ pub(crate) async fn api_scrape_proposals(
         // 风险：低置信度 + 覆盖已有值 + 文本源 → 越危险越该先看。
         // 原来按 score DESC 排，最安全的排最前面，用户要淌过几千条安全项才碰到危险项。
         let risk = matcher::review_risk(score, &props, false);
+        let signal = |key: &str| {
+            payload_json
+                .get(key)
+                .cloned()
+                .unwrap_or(serde_json::Value::Null)
+        };
         items.push(serde_json::json!({
             "track_id": track_id,
             "score": score,
@@ -643,6 +737,10 @@ pub(crate) async fn api_scrape_proposals(
             "priority": priority_label(risk),
             "current": { "title": title, "artist": artist, "album": album },
             "proposals": props,
+            "margin": signal("margin"),
+            "ambiguous": signal("ambiguous"),
+            "top_score": signal("top_score"),
+            "second_score": signal("second_score"),
         }));
     }
     // 风险高的在前；同样风险时置信度高���前（更可能是对的，先确认掉）
@@ -914,6 +1012,11 @@ pub(crate) struct ProposeOutcome {
     pub proposals: Vec<musicbrainz::Proposal>,
     pub reason: Option<String>,
     pub fingerprint_miss: bool,
+    /// 统一识别 seam 给出的机器可读信号；None 表示未知，不能当 0 或 false 消费。
+    pub margin: Option<f64>,
+    pub ambiguous: Option<bool>,
+    pub top_score: Option<f64>,
+    pub second_score: Option<f64>,
 }
 
 impl ProposeOutcome {
@@ -924,6 +1027,10 @@ impl ProposeOutcome {
             "proposals": self.proposals,
             "reason": self.reason,
             "fingerprint_miss": self.fingerprint_miss,
+            "margin": self.margin,
+            "ambiguous": self.ambiguous,
+            "top_score": self.top_score,
+            "second_score": self.second_score,
         })
     }
 
@@ -1102,6 +1209,9 @@ struct TrackCtx {
     year: Option<i32>,
     title: Option<String>,
     track_no: Option<i32>,
+    label: Option<String>,
+    catalog_no: Option<String>,
+    track_total: Option<i32>,
 }
 
 /// 多源合并：以第一组为准，第二组只补第一组没有的字段（按 field 去重）。
@@ -1116,12 +1226,12 @@ pub(crate) fn merge_by_field(
     first
 }
 
-/// 专辑级建议：album（仅缺失时）/ artist / year，来自一次发行查询（按专辑缓存）。
+/// 专辑级建议：album（仅缺失时）/ artist / year / Discogs 扩展字段（label/catalog_no/track_total）。
 fn album_level_proposals(conn: &rusqlite::Connection, track_id: i64) -> Vec<musicbrainz::Proposal> {
-    // 5 个字段用 5 元组会被 clippy 判「类型过复杂」，收进结构体
+    // 8 个字段用元组会被 clippy 判「类型过复杂」，收进结构体
     let ctx: TrackCtx = conn
         .query_row(
-            "SELECT album, artist, year, title, track_no FROM tag WHERE track_id = ?1",
+            "SELECT album, artist, year, title, track_no, label, catalog_no, track_total FROM tag WHERE track_id = ?1",
             params![track_id],
             |r| {
                 Ok(TrackCtx {
@@ -1130,6 +1240,9 @@ fn album_level_proposals(conn: &rusqlite::Connection, track_id: i64) -> Vec<musi
                     year: r.get(2)?,
                     title: r.get(3)?,
                     track_no: r.get(4)?,
+                    label: r.get(5)?,
+                    catalog_no: r.get(6)?,
+                    track_total: r.get(7)?,
                 })
             },
         )
@@ -1140,6 +1253,9 @@ fn album_level_proposals(conn: &rusqlite::Connection, track_id: i64) -> Vec<musi
         year,
         title,
         track_no,
+        label,
+        catalog_no,
+        track_total,
     } = ctx;
     let Some(album) = album.filter(|a| !a.trim().is_empty()) else {
         return Vec::new();
@@ -1157,6 +1273,13 @@ fn album_level_proposals(conn: &rusqlite::Connection, track_id: i64) -> Vec<musi
                         artist.as_deref(),
                         year,
                     );
+                    // 厂牌 / 目录号 / 总曲目数：扩展字段（extra:*），只补本地为空的
+                    props.extend(discogssource::extra_field_proposals(
+                        &di,
+                        label.as_deref(),
+                        catalog_no.as_deref(),
+                        track_total,
+                    ));
                     // 曲序：用碟内 tracklist 反推，命中唯一才建议
                     if let Some(p) =
                         discogssource::track_no_proposal(&di, title.as_deref(), track_no)
@@ -1229,6 +1352,7 @@ struct SelectedHit {
     score: f32,
     margin: f32,
     ambiguous: bool,
+    second_score: Option<f32>,
     /// `recognize` 的总分 + margin 判定通过；不代表可以自动写盘。
     accepted: bool,
 }
@@ -1269,6 +1393,7 @@ fn select_unified_hit(
         score: top.score,
         margin: rec.margin as f32,
         ambiguous: rec.ambiguous,
+        second_score: rec.ranked.get(1).map(|s| s.score),
         accepted: rec.best.is_some() && !rec.ambiguous,
     })
 }
@@ -1326,6 +1451,10 @@ fn outcome_from_hits(
             proposals: Vec::new(),
             reason: base_reason.or_else(|| Some("没有可用候选".into())),
             fingerprint_miss,
+            margin: None,
+            ambiguous: None,
+            top_score: None,
+            second_score: None,
         };
     };
     let reason = match base_reason {
@@ -1343,6 +1472,10 @@ fn outcome_from_hits(
                 sel.margin
             )),
             fingerprint_miss: sel.hit.fingerprint_miss,
+            margin: Some(sel.margin as f64),
+            ambiguous: Some(sel.ambiguous),
+            top_score: Some(sel.score as f64),
+            second_score: sel.second_score.map(f64::from),
         };
     }
     // ambiguous 时仍给建议，但 ok=false → 人工复核；信任度维度仍来自 recognizer。
@@ -1354,6 +1487,10 @@ fn outcome_from_hits(
         proposals: sel.hit.proposals,
         reason: Some(reason),
         fingerprint_miss: sel.hit.fingerprint_miss,
+        margin: Some(sel.margin as f64),
+        ambiguous: Some(sel.ambiguous),
+        top_score: Some(sel.score as f64),
+        second_score: sel.second_score.map(f64::from),
     }
 }
 
@@ -1637,6 +1774,56 @@ mod tests {
     }
 
     #[test]
+    fn batch_item_separates_write_failure_from_noop() {
+        assert_eq!(batch_item_status(true, false, false), "accepted");
+        assert_eq!(batch_item_status(false, true, false), "pending");
+        assert_eq!(batch_item_status(false, false, false), "noop");
+        // 写入失败绝不能与「无变化」混为 noop
+        assert_eq!(batch_item_status(false, false, true), "failed");
+
+        let ok = batch_item_payload(true, None, 123);
+        assert_eq!(ok["ok"], true);
+        assert_eq!(ok["accepted"], true);
+
+        let bad = batch_item_payload(false, Some("数据库磁盘已满"), 123);
+        assert_eq!(bad["ok"], false);
+        assert_eq!(bad["error"], true);
+        assert_eq!(bad["error_message"], "数据库磁盘已满");
+        assert_eq!(
+            proposal_status(&bad),
+            "failed",
+            "失败体必须能被 worker 识别"
+        );
+    }
+
+    #[test]
+    fn write_failure_keeps_original_proposals_for_retry_review() {
+        let original = serde_json::json!({
+            "ok": true,
+            "proposals": [{"field": "title", "from": "旧", "to": "新", "source": "qq"}],
+            "score": 0.87,
+            "reason": "文本召回",
+            "accepted": false,
+            "error": false,
+        })
+        .to_string();
+
+        let merged = batch_item_payload_with_error(&original, "数据库磁盘已满", 123);
+        // 复核闭环：retry-failed 翻回 pending 后，原提案必须仍在 payload 里可见
+        assert_eq!(merged["proposals"].as_array().map(Vec::len), Some(1));
+        assert_eq!(merged["proposals"][0]["field"], "title");
+        assert_eq!(merged["score"], 0.87);
+        assert_eq!(merged["reason"], "文本召回");
+        // 失败语义不能因为保留提案而被削弱
+        assert_eq!(merged["ok"], false);
+        assert_eq!(merged["accepted"], false);
+        assert_eq!(merged["error"], true);
+        assert_eq!(merged["error_message"], "数据库磁盘已满");
+        assert_eq!(merged["at"], 123);
+        assert_eq!(proposal_status(&merged), "failed");
+    }
+
+    #[test]
     fn unified_selection_ranks_candidates_with_core_engine() {
         let hits = vec![
             hit("qq", "完全不同的歌", "别人", false),
@@ -1664,6 +1851,57 @@ mod tests {
         let out = outcome_from_hits(&local(), vec![conflicting, sidecar], None, true);
         assert!(out.proposals.is_empty(), "本地证据一致时不覆盖");
         assert_eq!(proposal_status(&out.to_payload()), "noop");
+    }
+
+    #[test]
+    fn outcome_payload_keeps_structured_margin_and_scores() {
+        let hits = vec![
+            hit("qq", "晴天", "周杰伦", false),
+            hit("netease", "晴天", "周杰伦", false),
+        ];
+        let out = outcome_from_hits(&local(), hits, None, false);
+        let payload = out.to_payload();
+        let margin = payload
+            .get("margin")
+            .and_then(|v| v.as_f64())
+            .expect("新 payload 必须带机器可读 margin");
+        assert_eq!(margin, 0.0, "同分候选的 margin 必须为 0");
+        assert_eq!(
+            payload.get("ambiguous").and_then(|v| v.as_bool()),
+            Some(true),
+            "同分候选必须与纯识别引擎一致地标为不确定"
+        );
+        assert!(
+            payload
+                .get("top_score")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0)
+                > 0.95,
+            "top_score 应来自统一识别：{payload}"
+        );
+        assert!(
+            payload
+                .get("second_score")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0)
+                > 0.95,
+            "同曲两源的 second_score 应可读取：{payload}"
+        );
+    }
+
+    #[test]
+    fn old_payload_without_signals_stays_pending_review() {
+        let legacy = serde_json::json!({
+            "ok": false,
+            "score": 0.93,
+            "proposals": [{ "field": "title", "from": "旧值", "to": "晴天" }],
+        });
+        assert_eq!(proposal_status(&legacy), "pending");
+        assert!(legacy.get("margin").is_none(), "旧 payload 没有 margin");
+        assert!(
+            legacy.get("ambiguous").is_none(),
+            "旧 payload 没有 ambiguous"
+        );
     }
 
     #[test]
@@ -1740,5 +1978,54 @@ mod tests {
             ),
             Err(e) => panic!("配置缺失不是源故障，不应抛给 worker：{e}"),
         }
+    }
+
+    #[test]
+    fn recheck_selects_from_proposal_table_not_legacy_preference() {
+        let conn = mt_db::open_migrated(":memory:").expect("内存库应可迁移");
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/x')",
+            [],
+        )
+        .unwrap();
+        for id in 1..=6 {
+            conn.execute(
+                "INSERT INTO track (id, library_id, path_key, rel_path) VALUES (?1, 1, ?2, ?2)",
+                params![id, format!("t{id}.mp3")],
+            )
+            .unwrap();
+        }
+        // 6 号没有 chromaprint 指纹，重查队里不该出现
+        for id in 1..=5 {
+            conn.execute(
+                "INSERT INTO fingerprint (track_id, kind, fp) VALUES (?1, 'chromaprint', 'fp')",
+                params![id],
+            )
+            .unwrap();
+        }
+        // 旧 preference key 说 1/2/5 已经成功过；新表才是当前事实来源
+        for id in [1, 2, 5] {
+            conn.execute(
+                "INSERT INTO preference (key, value) VALUES (?1, '{\"ok\":true}')",
+                params![format!("scrape.prop.{id}")],
+            )
+            .unwrap();
+        }
+        // 1 已有结论；2 是未重排过的指纹 miss；3 已重排过一次；4 失败待重试；5 无记录
+        conn.execute(
+            "INSERT INTO scrape_proposal (track_id, status, payload, fp_miss_retried) VALUES
+             (1, 'accepted', '{}', 0),
+             (2, 'noop', '{\"fingerprint_miss\":true}', 0),
+             (3, 'noop', '{\"fingerprint_miss\":true}', 1),
+             (4, 'failed', '{}', 0)",
+            [],
+        )
+        .unwrap();
+
+        assert_eq!(
+            recheck_todo_ids(&conn).unwrap(),
+            vec![2, 4, 5],
+            "只按 scrape_proposal 当前状态选队，旧 preference key 不得影响，且指纹 miss 只重排一次"
+        );
     }
 }
