@@ -13,3 +13,4 @@ ferrous-opencc.workspace = true
 
 [dev-dependencies]
 trybuild.workspace = true
+proptest.workspace = true

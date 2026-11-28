@@ -63,7 +63,7 @@ pub(crate) async fn api_discogs_test(
     }
     let out = tokio::task::spawn_blocking(move || {
         let dg = mt_sources::Discogs::with_client(
-            Box::new(mt_sources::UreqClient::for_source("musicbrainz")),
+            Box::new(crate::config::client_discogs()),
             "https://api.discogs.com".to_string(),
             mt_sources::DISCOGS_USER_AGENT.to_string(),
             Some(cfg.token),

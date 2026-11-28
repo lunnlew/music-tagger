@@ -1233,6 +1233,7 @@ mod tests {
             &crate::acoustid::Config {
                 enabled: true,
                 api_key: "k".into(),
+                ..crate::acoustid::Config::default()
             },
         )
         .unwrap();

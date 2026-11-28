@@ -277,7 +277,9 @@ fn track_sim(a: Option<u32>, b: Option<u32>) -> f32 {
 
 fn year_sim(a: Option<i32>, b: Option<i32>) -> f32 {
     match (a, b) {
-        (Some(x), Some(y)) if (x - y).abs() <= 1 => 1.0,
+        // i32 年份极端值相减会溢出（proptest 抓到 959672289 与 -1187811359）；
+        // abs_diff 走无符号差值，永不溢出，正常年份语义不变。
+        (Some(x), Some(y)) if x.abs_diff(y) <= 1 => 1.0,
         (Some(_), Some(_)) => 0.0,
         _ => 0.5,
     }
@@ -368,6 +370,19 @@ mod tests {
         let b = score(&local(), &cand, &Weights::default());
         assert!(b.total > 0.95, "total={}", b.total);
         assert_eq!(b.title, 1.0);
+    }
+
+    #[test]
+    fn year_sim_extreme_values_do_not_overflow() {
+        // 回归：proptest 抓到 (x - y).abs() 在 i32 边界相减时 panic。
+        let mut a = local();
+        a.year = Some(959_672_289);
+        let mut b = local();
+        b.year = Some(-1_187_811_359);
+        let x = score(&a, &b, &Weights::default());
+        let y = score(&a, &b, &Weights::default());
+        assert_eq!(x, y);
+        assert_eq!(x.year, 0.0);
     }
 
     #[test]

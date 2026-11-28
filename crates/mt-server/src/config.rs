@@ -589,9 +589,49 @@ pub fn snapshot(conn: &Connection) -> Vec<serde_json::Value> {
         .collect()
 }
 
+/// 按源构造出网客户端：每个数据源的 ID 只在这里写一次，调用方一律用这些具名工厂，
+/// 避免再次把 Discogs 接到 musicbrainz / 把 MB 接到 coverart 的复制粘贴错误（issue #34）。
+macro_rules! source_client {
+    ($fn_name:ident, $id:expr) => {
+        // 这套工厂是代理映射登记表：部分源当前只在测试里被断言，供后续调用点统一接入。
+        #[allow(dead_code)]
+        pub fn $fn_name() -> mt_sources::UreqClient {
+            mt_sources::UreqClient::for_source($id)
+        }
+    };
+}
+source_client!(client_musicbrainz, "musicbrainz");
+source_client!(client_acoustid, "acoustid");
+source_client!(client_qq, "qq");
+source_client!(client_netease, "netease");
+source_client!(client_itunes, "itunes");
+source_client!(client_coverart, "coverart");
+source_client!(client_discogs, "discogs");
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 七个可配代理源逐一断言绑定的 ID：写错一个就会在这里失败。
+    #[test]
+    fn every_proxy_source_has_its_own_client_mapping() {
+        let expected = [
+            ("musicbrainz", client_musicbrainz().source().to_string()),
+            ("acoustid", client_acoustid().source().to_string()),
+            ("qq", client_qq().source().to_string()),
+            ("netease", client_netease().source().to_string()),
+            ("itunes", client_itunes().source().to_string()),
+            ("coverart", client_coverart().source().to_string()),
+            ("discogs", client_discogs().source().to_string()),
+        ];
+        for (id, bound) in expected {
+            assert_eq!(bound, id, "客户端 {id} 接到了错误的代理源");
+            assert!(
+                PROXY_SOURCES.iter().any(|(known, _)| *known == id),
+                "工厂绑定的 {id} 不在 PROXY_SOURCES 中"
+            );
+        }
+    }
 
     fn db() -> Connection {
         let c = mt_db::open_migrated(":memory:").unwrap();

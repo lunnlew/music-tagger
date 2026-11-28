@@ -18,6 +18,8 @@ pub trait HttpGet: Send + Sync {
 pub struct HttpReply {
     pub status: u16,
     pub body: String,
+    /// 从 `Retry-After` 响应头解析出的等待秒数（429/503 退避用）。
+    pub retry_after_secs: Option<u64>,
 }
 
 /// 与 `HttpGet` 并列的出网入口：保留状态码，且共用同一套按源代理解析。
@@ -41,8 +43,9 @@ pub trait HttpPost: Send + Sync {
 pub enum PostError {
     #[error("HTTP 请求失败: {0}")]
     Transport(String),
+    /// 服务端明确拒绝：状态码 + 响应体 + 解析出的 Retry-After 秒数。
     #[error("HTTP 状态异常: {0}")]
-    Status(u16, String),
+    Status(u16, String, Option<u64>),
 }
 
 /// 默认实现：ureq（阻塞、rustls）。
@@ -50,6 +53,8 @@ pub struct UreqClient {
     timeout_ms: u64,
     /// None = 直连；Some = 走该代理（按源解析，见 crate::proxy）
     proxy: Option<String>,
+    /// 绑定的数据源 ID（供回归测试断言代理接线，不参与实际请求）
+    source: String,
 }
 
 impl Default for UreqClient {
@@ -57,6 +62,7 @@ impl Default for UreqClient {
         Self {
             timeout_ms: 10_000,
             proxy: None,
+            source: String::new(),
         }
     }
 }
@@ -72,12 +78,22 @@ impl UreqClient {
         Self {
             timeout_ms,
             proxy: crate::proxy::for_source(name).url().map(str::to_string),
+            source: name.to_string(),
         }
+    }
+
+    /// 该客户端绑定的数据源 ID；"" 表示未绑定（default/with_proxy）。
+    pub fn source(&self) -> &str {
+        &self.source
     }
 
     /// 显式指定代理（测试用）。
     pub fn with_proxy(timeout_ms: u64, proxy: Option<String>) -> Self {
-        Self { timeout_ms, proxy }
+        Self {
+            timeout_ms,
+            proxy,
+            source: String::new(),
+        }
     }
 
     /// 测试可读：确认工厂按源解析到了正确的代理（生产请求也用同一个 `agent()`）。
@@ -122,15 +138,28 @@ impl HttpGetWithStatus for UreqClient {
         match req.call() {
             Ok(resp) => {
                 let status = resp.status();
+                let retry_after_secs = resp
+                    .header("retry-after")
+                    .and_then(|v| parse_retry_after_seconds(v, std::time::SystemTime::now()));
                 resp.into_string()
-                    .map(|body| HttpReply { status, body })
+                    .map(|body| HttpReply {
+                        status,
+                        body,
+                        retry_after_secs,
+                    })
                     .map_err(|e| HttpError::Transport(e.to_string()))
             }
             // 4xx/5xx 也要把状态码交给调用方（MB 靠 503/429 决定退避）。
-            Err(ureq::Error::Status(status, resp)) => Ok(HttpReply {
-                status,
-                body: resp.into_string().unwrap_or_default(),
-            }),
+            Err(ureq::Error::Status(status, resp)) => {
+                let retry_after_secs = resp
+                    .header("retry-after")
+                    .and_then(|v| parse_retry_after_seconds(v, std::time::SystemTime::now()));
+                Ok(HttpReply {
+                    status,
+                    body: resp.into_string().unwrap_or_default(),
+                    retry_after_secs,
+                })
+            }
             Err(e) => Err(HttpError::Transport(e.to_string())),
         }
     }
@@ -151,10 +180,16 @@ impl HttpPost for UreqClient {
             Ok(resp) => resp
                 .into_string()
                 .map_err(|e| PostError::Transport(e.to_string())),
-            Err(ureq::Error::Status(code, resp)) => Err(PostError::Status(
-                code,
-                resp.into_string().unwrap_or_default(),
-            )),
+            Err(ureq::Error::Status(code, resp)) => {
+                let retry_after_secs = resp
+                    .header("retry-after")
+                    .and_then(|v| parse_retry_after_seconds(v, std::time::SystemTime::now()));
+                Err(PostError::Status(
+                    code,
+                    resp.into_string().unwrap_or_default(),
+                    retry_after_secs,
+                ))
+            }
             Err(e) => Err(PostError::Transport(e.to_string())),
         }
     }
@@ -221,6 +256,71 @@ pub fn fetch_bytes(
         )));
     }
     Ok((buf, mime))
+}
+
+/// 解析 `Retry-After` 响应头（RFC 7231 §7.1.3）：支持 delta-seconds 与
+/// IMF-fixdate（如 `Wed, 21 Oct 2015 07:28:00 GMT`）。
+///
+/// 返回相对 `now` 还需等待的秒数；不可解析或日期已过去返回 `None`。
+/// 纯函数，便于表驱动单测，不依赖真实时钟/网络。
+pub fn parse_retry_after_seconds(header: &str, now: std::time::SystemTime) -> Option<u64> {
+    let h = header.trim();
+    if h.is_empty() {
+        return None;
+    }
+    if let Ok(secs) = h.parse::<u64>() {
+        return Some(secs);
+    }
+    parse_http_date_seconds(h, now)
+}
+
+fn parse_http_date_seconds(s: &str, now: std::time::SystemTime) -> Option<u64> {
+    let parts: Vec<&str> = s.split(' ').collect();
+    if parts.len() != 6 || parts[5] != "GMT" {
+        return None;
+    }
+    let day: u32 = parts[1].parse().ok()?;
+    let month = match parts[2] {
+        "Jan" => 1,
+        "Feb" => 2,
+        "Mar" => 3,
+        "Apr" => 4,
+        "May" => 5,
+        "Jun" => 6,
+        "Jul" => 7,
+        "Aug" => 8,
+        "Sep" => 9,
+        "Oct" => 10,
+        "Nov" => 11,
+        "Dec" => 12,
+        _ => return None,
+    };
+    let year: i64 = parts[3].parse().ok()?;
+    let clock: Vec<u32> = parts[4]
+        .split(':')
+        .map(str::parse)
+        .collect::<Result<_, _>>()
+        .ok()?;
+    if clock.len() != 3 || clock[0] > 23 || clock[1] > 59 || clock[2] > 59 {
+        return None;
+    }
+    let days = days_from_civil(year, month, day);
+    let target = days * 86_400 + clock[0] as i64 * 3600 + clock[1] as i64 * 60 + clock[2] as i64;
+    let current = now.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64;
+    target
+        .checked_sub(current)
+        .and_then(|d| u64::try_from(d).ok())
+}
+
+/// 公历日期 → 距 1970-01-01 的天数（Howard Hinnant days_from_civil）。
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let y = year - i64::from(month <= 2);
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = if month > 2 { month - 3 } else { month + 9 };
+    let doy = (153 * i64::from(mp) + 2) / 5 + i64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
 }
 
 /// 按魔数识别 JPEG / PNG / WebP / GIF；认不出返回 octet-stream。
@@ -332,5 +432,45 @@ mod tests {
             "AcoustID 出网客户端必须按源解析代理"
         );
         crate::proxy::set_overrides(std::collections::HashMap::new());
+    }
+
+    #[test]
+    fn retry_after_delta_seconds() {
+        let now = std::time::SystemTime::now();
+        assert_eq!(parse_retry_after_seconds("120", now), Some(120));
+        assert_eq!(parse_retry_after_seconds(" 30 ", now), Some(30));
+        assert_eq!(parse_retry_after_seconds("0", now), Some(0));
+    }
+
+    #[test]
+    fn retry_after_http_date() {
+        // 2015-10-21T07:28:00Z = 1445412480 秒（UNIX epoch）
+        let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_445_412_480);
+        let header = "Wed, 21 Oct 2015 07:28:00 GMT";
+        // 提前 30 秒 → 等待 30 秒
+        let before = at - std::time::Duration::from_secs(30);
+        assert_eq!(parse_retry_after_seconds(header, before), Some(30));
+        // 时刻相等 → 0；已过去 → None
+        assert_eq!(parse_retry_after_seconds(header, at), Some(0));
+        let after = at + std::time::Duration::from_secs(1);
+        assert_eq!(parse_retry_after_seconds(header, after), None);
+    }
+
+    #[test]
+    fn retry_after_rejects_garbage() {
+        let now = std::time::SystemTime::now();
+        for bad in [
+            "",
+            "abc",
+            "-5",
+            "Wed, 21 Oct 2015 07:28:00 UTC",
+            "Sun, 99 Nov 1994 08:49:37 GMT",
+        ] {
+            assert_eq!(
+                parse_retry_after_seconds(bad, now),
+                None,
+                "bad header: {bad}"
+            );
+        }
     }
 }

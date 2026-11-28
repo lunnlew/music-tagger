@@ -26,10 +26,10 @@ pub(crate) fn build_source_registry(
     use mt_sources::provider::{DiscogsSource, ITunesSource, MusicBrainzSource, SourceRegistry};
     let mut reg = SourceRegistry::new();
     reg.register(Box::new(MusicBrainzSource::with_factory(|| {
-        Box::new(mt_sources::UreqClient::for_source("coverart"))
+        Box::new(crate::config::client_musicbrainz())
     })));
     reg.register(Box::new(ITunesSource::with_factory(|| {
-        Box::new(mt_sources::UreqClient::default())
+        Box::new(crate::config::client_itunes())
     })));
     let dg_cfg = discogssource::load(conn);
     let dg_token = if dg_cfg.token.trim().is_empty() {
@@ -38,7 +38,7 @@ pub(crate) fn build_source_registry(
         Some(dg_cfg.token)
     };
     reg.register(Box::new(
-        DiscogsSource::with_factory(|| Box::new(mt_sources::UreqClient::default()))
+        DiscogsSource::with_factory(|| Box::new(crate::config::client_discogs()))
             .with_token(dg_token)
             // issue #14：开关状态要跟 token 一起进适配器，否则「有 key 但关掉」
             // 在 /api/sources/providers 里仍显示为可用。
