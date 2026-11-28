@@ -59,8 +59,8 @@ struct RawAlbum {
 
 pub struct ITunes {
     client: Box<dyn HttpGet>,
-    rate: RateLimiter,
-    cache: TtlCache,
+    rate: std::sync::Arc<RateLimiter>,
+    cache: std::sync::Arc<TtlCache>,
     base: String,
     ua: String,
 }
@@ -79,9 +79,10 @@ impl ITunes {
     pub fn with_client(client: Box<dyn HttpGet>, base: String, ua: String) -> Self {
         Self {
             client,
-            // 官方没有公开配额；保守 2/s，避免被临时封
-            rate: RateLimiter::new(2.0),
-            cache: TtlCache::new(Duration::from_hours(24 * 14)),
+            // 官方没有公开配额；保守 2/s，避免被临时封。
+            // 进程级共享：每次请求都新建实例，实例内限流形同虚设。
+            rate: crate::rate::shared("itunes", 2.0),
+            cache: crate::cache::shared("itunes", Duration::from_hours(24 * 14)),
             base,
             ua: ua.trim().to_string(),
         }
@@ -243,6 +244,46 @@ mod tests {
         assert_eq!(
             it.search_albums("cache-probe-it", 10).unwrap()[0].album,
             "Recovered"
+        );
+    }
+
+    #[test]
+    fn instances_share_process_rate_and_cache() {
+        let a = ITunes::with_client(
+            Box::new(FakeClient::new()),
+            "https://it.test".into(),
+            "ua".into(),
+        );
+        let b = ITunes::with_client(
+            Box::new(FakeClient::new()),
+            "https://it.test".into(),
+            "ua".into(),
+        );
+        assert!(
+            std::sync::Arc::ptr_eq(&a.rate, &b.rate),
+            "同进程多个 iTunes 实例必须共享限流预算"
+        );
+        assert!(
+            std::sync::Arc::ptr_eq(&a.cache, &b.cache),
+            "同进程多个 iTunes 实例必须共享响应缓存"
+        );
+    }
+
+    #[test]
+    fn second_instance_hits_first_instances_cache() {
+        let url = "https://it.test/search?term=shared-cache-probe&entity=album&limit=10";
+        let body = r#"{"resultCount":1,"results":[{"collectionName":"SharedCache","artistName":"Artist"}]}"#;
+        let first = it_with(url, body);
+        assert_eq!(
+            first.search_albums("shared-cache-probe", 10).unwrap()[0].album,
+            "SharedCache"
+        );
+        // 第二个实例没有任何预置响应：只能靠跨实例共享缓存才能成功
+        let second = it_with(url, "");
+        let hits = second.search_albums("shared-cache-probe", 10).unwrap();
+        assert_eq!(
+            hits[0].album, "SharedCache",
+            "同进程第二个实例应命中第一个实例写入的缓存"
         );
     }
 

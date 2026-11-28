@@ -148,8 +148,8 @@ pub struct DiscogsImage {
 
 pub struct Discogs {
     client: Box<dyn HttpGet>,
-    rate: RateLimiter,
-    cache: TtlCache,
+    rate: std::sync::Arc<RateLimiter>,
+    cache: std::sync::Arc<TtlCache>,
     base: String,
     ua: String,
     token: Option<String>,
@@ -173,25 +173,49 @@ impl Discogs {
         ua: String,
         token: Option<String>,
     ) -> Self {
-        // 认证 60/min、未认证 25/min；留余量
-        let per_sec = if token.as_deref().is_some_and(|t| !t.trim().is_empty()) {
-            0.9
+        // 认证 60/min、未认证 25/min；留余量。
+        // 进程级共享：认证与匿名必须分开命名空间，否则速率与缓存会串用凭据。
+        let authed = token.as_deref().is_some_and(|t| !t.trim().is_empty());
+        let namespace = if authed {
+            "discogs-auth"
         } else {
-            0.4
+            "discogs-anon"
         };
+        let per_sec = if authed { 0.9 } else { 0.4 };
         Self {
             client,
-            rate: RateLimiter::new(per_sec),
-            cache: TtlCache::new(Duration::from_hours(24 * 7)),
+            rate: crate::rate::shared(namespace, per_sec),
+            cache: crate::cache::shared(namespace, Duration::from_hours(24 * 7)),
             base,
             ua: ua.trim().to_string(),
             token,
         }
     }
 
+    /// 缓存键带上凭据指纹（只放短哈希，token 原文绝不入键/日志），
+    /// 避免两个不同 token 共用 `discogs-auth` 命名空间时串用缓存。
+    fn cache_key(&self, url: &str) -> String {
+        match self
+            .token
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+        {
+            Some(token) => {
+                let mut h: u64 = 0xcbf29ce484222325;
+                for b in token.bytes() {
+                    h = (h ^ b as u64).wrapping_mul(0x100000001b3);
+                }
+                format!("{h:016x}:{url}")
+            }
+            None => format!("anon:{url}"),
+        }
+    }
+
     /// 带认证与 UA 的 GET（含重试与缓存）。
     fn get(&self, url: &str) -> Result<String, SourceError> {
-        if let Some(b) = self.cache.get(url) {
+        let cache_key = self.cache_key(url);
+        if let Some(b) = self.cache.get(&cache_key) {
             return Ok(b);
         }
         let mut headers: Vec<(&str, &str)> = vec![
@@ -214,7 +238,7 @@ impl Discogs {
         })
         .map_err(SourceError::from)?;
         if !body.is_empty() {
-            self.cache.put(url, body.clone());
+            self.cache.put(&cache_key, body.clone());
         }
         Ok(body)
     }
@@ -445,6 +469,64 @@ mod tests {
         let mut f = FakeClient::new();
         f.responses.insert(url.to_string(), body.to_string());
         f
+    }
+
+    #[test]
+    fn instances_share_rate_and_cache_per_credential() {
+        let mk = |token: Option<&str>| {
+            Discogs::with_client(
+                Box::new(FakeClient::new()),
+                "https://api.discogs.com".into(),
+                "ua".into(),
+                token.map(str::to_string),
+            )
+        };
+        let a1 = mk(Some("tok-one"));
+        let a2 = mk(Some("tok-two"));
+        let anon1 = mk(None);
+        let anon2 = mk(None);
+        assert!(
+            std::sync::Arc::ptr_eq(&a1.rate, &a2.rate),
+            "两个认证实例共享同一速率预算"
+        );
+        assert!(
+            std::sync::Arc::ptr_eq(&a1.cache, &a2.cache),
+            "两个认证实例共享同一缓存容器"
+        );
+        assert!(
+            std::sync::Arc::ptr_eq(&anon1.rate, &anon2.rate),
+            "两个匿名实例共享同一速率预算"
+        );
+        assert!(
+            !std::sync::Arc::ptr_eq(&a1.rate, &anon1.rate)
+                && !std::sync::Arc::ptr_eq(&a1.cache, &anon1.cache),
+            "认证与匿名必须分开命名空间，避免速率与缓存串用"
+        );
+        // 保持既有速率策略：认证 0.9/s，匿名 0.4/s，本任务不调参。
+        assert_eq!(a1.rate.interval(), Duration::from_secs_f64(1.0 / 0.9));
+        assert_eq!(anon1.rate.interval(), Duration::from_secs_f64(1.0 / 0.4));
+    }
+
+    #[test]
+    fn cache_keys_are_isolated_across_tokens_without_leaking_token() {
+        let a = Discogs::with_client(
+            Box::new(FakeClient::new()),
+            "https://api.discogs.com".into(),
+            "ua".into(),
+            Some("tok-one".into()),
+        );
+        let b = Discogs::with_client(
+            Box::new(FakeClient::new()),
+            "https://api.discogs.com".into(),
+            "ua".into(),
+            Some("tok-two".into()),
+        );
+        let url = "https://api.discogs.com/database/search?q=x";
+        let ka = a.cache_key(url);
+        let kb = b.cache_key(url);
+        assert_ne!(ka, kb, "不同 token 的缓存键必须不同");
+        assert!(!ka.contains("tok-one") && !kb.contains("tok-two"));
+        assert!(ka.ends_with(url) && kb.ends_with(url));
     }
 
     /// Discogs images[]：要 uri（大图）而不是 uri150；primary 排前面；缺 uri 的跳过。
