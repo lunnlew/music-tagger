@@ -10,3 +10,6 @@ thiserror.workspace = true
 serde.workspace = true
 pinyin.workspace = true
 ferrous-opencc.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
