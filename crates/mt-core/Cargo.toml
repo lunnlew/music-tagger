@@ -14,3 +14,4 @@ ferrous-opencc.workspace = true
 [dev-dependencies]
 trybuild.workspace = true
 proptest.workspace = true
+serde_json.workspace = true
