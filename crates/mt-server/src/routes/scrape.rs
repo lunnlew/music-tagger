@@ -1260,48 +1260,43 @@ fn album_level_proposals(conn: &rusqlite::Connection, track_id: i64) -> Vec<musi
     let Some(album) = album.filter(|a| !a.trim().is_empty()) else {
         return Vec::new();
     };
-    match albumsource::lookup(conn, &album, artist.as_deref()) {
+    // MB 只提供第一意见：无结果/失败时 Discogs 仍可独立兜底（#41）
+    let mb = albumsource::lookup(conn, &album, artist.as_deref());
+    let mb_props = match &mb {
         Ok(Some(info)) => {
-            let mb_props =
-                albumsource::proposals(&info, Some(album.as_str()), artist.as_deref(), year);
-            // Discogs 第二意见：只补 MusicBrainz 没覆盖到的字段（不覆盖已有建议）
-            let dg_props = match discogssource::lookup(conn, &album, artist.as_deref()) {
-                Ok(Some(di)) => {
-                    let mut props = discogssource::proposals(
-                        &di,
-                        Some(album.as_str()),
-                        artist.as_deref(),
-                        year,
-                    );
-                    // 厂牌 / 目录号 / 总曲目数：扩展字段（extra:*），只补本地为空的
-                    props.extend(discogssource::extra_field_proposals(
-                        &di,
-                        label.as_deref(),
-                        catalog_no.as_deref(),
-                        track_total,
-                    ));
-                    // 曲序：用碟内 tracklist 反推，命中唯一才建议
-                    if let Some(p) =
-                        discogssource::track_no_proposal(&di, title.as_deref(), track_no)
-                    {
-                        props.push(p);
-                    }
-                    props
-                }
-                Ok(None) => Vec::new(),
-                Err(e) => {
-                    tracing::debug!(track_id, error = %e, "Discogs 查询失败（忽略）");
-                    Vec::new()
-                }
-            };
-            merge_by_field(mb_props, dg_props)
+            albumsource::proposals(info, Some(album.as_str()), artist.as_deref(), year)
         }
         Ok(None) => Vec::new(),
         Err(e) => {
-            tracing::debug!(track_id, error = %e, "专辑级查询失败（忽略）");
+            tracing::debug!(track_id, error = %e, "MB 专辑级查询无结果（转 Discogs 兜底）");
             Vec::new()
         }
-    }
+    };
+    // Discogs 第二意见：只补 MusicBrainz 没覆盖到的字段（不覆盖已有建议）
+    let dg_props = match discogssource::lookup(conn, &album, artist.as_deref()) {
+        Ok(Some(di)) => {
+            let mut props =
+                discogssource::proposals(&di, Some(album.as_str()), artist.as_deref(), year);
+            // 厂牌 / 目录号 / 总曲目数：扩展字段（extra:*），只补本地为空的（#42）
+            props.extend(discogssource::extra_field_proposals(
+                &di,
+                label.as_deref(),
+                catalog_no.as_deref(),
+                track_total,
+            ));
+            // 曲序：用碟内 tracklist 反推，命中唯一才建议
+            if let Some(p) = discogssource::track_no_proposal(&di, title.as_deref(), track_no) {
+                props.push(p);
+            }
+            props
+        }
+        Ok(None) => Vec::new(),
+        Err(e) => {
+            tracing::debug!(track_id, error = %e, "Discogs 查询失败（忽略）");
+            Vec::new()
+        }
+    };
+    merge_by_field(mb_props, dg_props)
 }
 
 /// 把各源 `Fallback` 归一成候选列表。
