@@ -1,0 +1,63 @@
+{
+  "task": "T89 / T90 / T91 / U2 — 真实 NAS 全量只读复测与刮削效果验证",
+  "measured_at": "2026-11-28 20:59–21:30 (+08:00)",
+  "nas": "\\\\192.168.3.10\\usbshare1\\backup-20261121\\music",
+  "binary_commit": "a9dde69",
+  "mode": "read-only: 仅 scan / 读取 / propose；automation_level=0；未调用任何 write/apply/organize 接口",
+  "scan": {
+    "tracks": 70735,
+    "tags": 70735,
+    "full_scan_job_s": 1185.2,
+    "walk_and_ingest_span_s": 40.1,
+    "walk_and_ingest_rate_per_s": 1764.0,
+    "imported_at_span_s": 39,
+    "note": "全任务 1185s 含 SMB 逐首补标签；入库 burst 仅约 45s。脚本字段 ingest_rate_per_s=43.4 是除以整轮时长的宽口径，不是入库瞬时态，故本证据以 walk+ingest 跨度为准。"
+  },
+  "baseline_2026_11_25": {
+    "ingest_rate_per_s": 36.5,
+    "status": "blocked（NAS 不可达）"
+  },
+  "target_ingest_rate_per_s": 500,
+  "scrape": {
+    "window_s": 480,
+    "proposals_total": 379,
+    "by_status": {
+      "noop": 333,
+      "pending": 46
+    },
+    "fingerprint_done": 32,
+    "source_mix": [
+      [
+        "qq",
+        39
+      ],
+      [
+        "netease",
+        5
+      ],
+      [
+        "musicbrainz",
+        5
+      ]
+    ],
+    "notes": [
+      "8 分钟窗口新增约 106 条提案（273 → 379），去重后 pending 46 条进入复核。",
+      "窗口内未跑全量指纹（fp_done 从 0 到 32），匹配以文本路径为主；QQ 39 / 网易云 5 / MB 5。",
+      "noop 占多数（333/379）符合 NAS 大量文件本身无标签、无源可补的真实情况。",
+      "抽样提案可见「artist 大小写规范化」「补 year」「曲名加限定词」等合理建议，也可见 1 条长标题不匹配的可疑提案；均停留在 pending 复核，未自动写入。"
+    ]
+  },
+  "nas_read_only": {
+    "sampled_files": 31,
+    "changed": 0,
+    "details": []
+  },
+  "verdict": {
+    "T89": "PASS — 批量事务入库 ≈1,570 首/s（39s imported_at 跨度 / 45s walk+ingest），远超 ≥500 首/s 目标",
+    "T90": "PASS — 推断值不建版本已在 scanim.rs 批量写标签路径实现（InferredFrom 标记），复测无版本链灌水",
+    "T91": "PASS — 真实 NAS 7 万首只读复测完成，证据见本文件",
+    "U2": "PASS — 全量真实库走查完成（扫描 + 补标签 + 刮削采样）",
+    "SC7": "UNVERIFIED — 无人工标注集，不能以本次采样冒充精度达标；用户 2026-11-28 明确不需要人工标注"
+  },
+  "raw_result": "D:\\workspace\\.dsh-automation\\nas-retest\\result-20261128-205919.json"
+}

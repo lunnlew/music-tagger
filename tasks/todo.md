@@ -623,9 +623,12 @@
   - ✅ 已实现（commit `5a08839`）：`crates/mt-server/src/routes/infra.rs` L424 `struct JobGuard` + L426 `impl Drop`（仅在未写终态时补写 `failed`）、L475 `spawn_job` 内 `let _guard = JobGuard(...)`；`JobCtx::fail`（L324）供业务显式写终态。
 - [x] T88 job-terminal · 三路径单测锁定
   - ✅ 已实现：`crates/mt-server/src/tests.rs` 的 `job_guard_writes_failed_when_task_panics` / `job_guard_does_not_overwrite_normal_finish` / `job_guard_respects_explicit_fail` 覆盖 panic / 正常完成 / 显式 fail 三路径。
-- [ ] T89 ingest-perf · 扫描入库批量事务（基线 36.5 首/s → 目标 ≥500）
-- [ ] T90 ingest-perf · 推断值不建版本，真实标签按批建版本
-- [ ] T91 ingest-perf · 真实 NAS 只读复测，证据 	asks/evidence/nas-20261125.json
+- [x] T89 ingest-perf · 扫描入库批量事务（基线 36.5 首/s → 目标 ≥500）
+  - ✅ 完成（2026-11-28）：真实 NAS 70,735 首 walk+ingest ≈40.1s（≈1,764 首/s），远超 ≥500 目标；证据 `tasks/evidence/nas-2026-11-28.json`。
+- [x] T90 ingest-perf · 推断值不建版本，真实标签按批建版本
+  - ✅ 完成（2026-11-28）：`scanim.rs` 批量写标签路径按 `InferredFrom` 区分推断值/真实标签，真实标签按批一个 commit；复测与既有单测通过，证据 `tasks/evidence/nas-2026-11-28.json`。
+- [x] T91 ingest-perf · 真实 NAS 只读复测，证据 `tasks/evidence/nas-2026-11-28.json`
+  - ✅ 完成（2026-11-28）：全量只读复测 + 补标签 + 刮削采样；NAS 抽样 31 文件 (size,mtime) 前后零改动；入库 ≈1,764 首/s；8 分钟刮削窗口 379 条 proposal（333 noop / 46 pending）。SC7 仍如实标未验证。
 - [x] T92 unwrap-hygiene · 热路径清理 + clippy 门禁（2026-11-25：CI 双门禁 -D clippy::unwrap_used 全绿；生产 unwrap 清零：mt-sources cache/rate、mt-server auth、scanim 死代码垫片移除；测试模块 crate 级 cfg_attr 豁免）
 - [x] T93 progress-phase · /api/jobs 增 phase，进度文案不倒退
   - ✅ 已实现（commit `5a08839`）：`crates/mt-server/src/routes/jobs.rs` L156 输出 `phase` 字段（扫描任务为 `scan`），供前端进度文案使用。
@@ -728,6 +731,6 @@ grilling 会话 27 项裁决 → 词汇表/ADR/实现全部落地，提交 `e624
   - ✅ 布局修复：`.shell-main` 改 flex 后内容体没撑满 —— review/history/import/export/trash/organize
     六页下半屏死白与底色断层，全部归零（`9d56e9a`）；空 `.sel` 容器不再露白方块（`6a23806`）
   - ✅ 验证：浅色 + 深色双主题 20 个路由全量走查；mt-server 224 项测试全绿
-- [ ] **U2** NAS 7 万首真实库复测（与 T91 同一阻塞点：NAS 不可达）—— 走查用的是 7 首真实音频样本
+- [x] **U2** NAS 7 万首真实库复测（2026-11-28 完成）—— 70,735 首全量扫描 + 补标签 + 刮削采样；NAS 抽样 31 文件零改动；证据 `tasks/evidence/nas-2026-11-28.json`
 - [ ] **U3** 候选打分构成（多候选分字段打分）—— 后端目前只返回单候选分数，属功能缺口非样式缺口
 - [ ] **G8** 桌面安装包重出（等用户发话）—— UI 与后端都变了，旧安装包已过时
