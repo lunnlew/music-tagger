@@ -502,6 +502,63 @@ pub fn cached_bool(key: &str) -> bool {
     }
 }
 
+/// 数据源开关的旧独立配置键：统一判定与迁移共用的唯一映射表。
+/// 运行时判定只认这里映射出的统一键，旧键只作为默认值 / 迁移来源。
+const SOURCE_ENABLED_LEGACY: &[(&str, &str)] = &[
+    ("acoustid", "acoustid.enabled"),
+    ("discogs", "discogs.enabled"),
+    ("qq", "qq.fallback"),
+    ("netease", "netease.fallback"),
+];
+
+fn unified_enabled_key(id: &str) -> String {
+    format!("sources.{id}.enabled")
+}
+
+fn parse_enabled(v: &str) -> bool {
+    !matches!(
+        v.to_ascii_lowercase().as_str(),
+        "0" | "false" | "no" | "off" | ""
+    )
+}
+
+/// 统一数据源开关判定：显式统一键优先，未配置时回落到旧独立配置的默认值。
+/// 返回 `None` 表示未知数据源 id。
+#[allow(dead_code)]
+pub fn source_enabled(conn: &Connection, id: &str) -> Option<bool> {
+    let legacy = SOURCE_ENABLED_LEGACY
+        .iter()
+        .find(|(known, _)| *known == id)
+        .map(|(_, key)| *key)?;
+    match read_pref(conn, &unified_enabled_key(id)) {
+        Some(v) => Some(parse_enabled(&v)),
+        None => value_bool(conn, legacy),
+    }
+}
+
+/// 把旧独立配置里**显式保存过**的值搬到统一键（幂等，可在启动时反复调用）。
+/// 未配置过的源不写统一键：默认关闭的源不能被迁移意外启用。
+#[allow(dead_code)]
+pub fn migrate_source_enabled(conn: &Connection) -> usize {
+    let mut moved = 0;
+    for (id, legacy) in SOURCE_ENABLED_LEGACY {
+        let Some(v) = stored(conn, legacy) else {
+            continue;
+        };
+        let key = unified_enabled_key(id);
+        if read_pref(conn, &key).is_some() {
+            continue;
+        }
+        let _ = conn.execute(
+            "INSERT INTO preference (key, value, updated_at) VALUES (?1, ?2, unixepoch())
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+            params![key, v],
+        );
+        moved += 1;
+    }
+    moved
+}
+
 /// 可配代理的网络源（每源独立）。
 pub const PROXY_SOURCES: &[(&str, &str)] = &[
     ("musicbrainz", "MusicBrainz"),
@@ -732,5 +789,45 @@ mod tests {
         assert_eq!(value_bool(&c, "scrape.enabled"), Some(false));
         save(&c, "scrape.enabled", Some("1")).unwrap();
         assert_eq!(value_bool(&c, "scrape.enabled"), Some(true));
+    }
+
+    #[test]
+    fn source_enabled_distinguishes_unconfigured_off_and_default_off() {
+        let c = db();
+        // 未配置：沿用旧 spec 的默认值（AcoustID 默认开）
+        assert_eq!(source_enabled(&c, "acoustid"), Some(true));
+        // 默认关闭：Discogs 未配置时为关，不能被当成「未配置」误开
+        assert_eq!(source_enabled(&c, "discogs"), Some(false));
+        // 显式关闭
+        save(&c, "acoustid.enabled", Some("0")).unwrap();
+        assert_eq!(source_enabled(&c, "acoustid"), Some(false));
+        // 未知源没有判定
+        assert_eq!(source_enabled(&c, "not-a-source"), None);
+    }
+
+    #[test]
+    fn source_enabled_migration_keeps_explicit_off() {
+        let c = db();
+        save(&c, "acoustid.enabled", Some("0")).unwrap();
+        assert_eq!(migrate_source_enabled(&c), 1, "只搬显式配置过的旧键");
+        let raw: Option<String> = c
+            .query_row(
+                "SELECT value FROM preference WHERE key=?1",
+                params!["sources.acoustid.enabled"],
+                |r| r.get(0),
+            )
+            .ok();
+        assert_eq!(raw.as_deref(), Some("0"), "显式关闭必须原样迁移");
+        assert_eq!(source_enabled(&c, "acoustid"), Some(false));
+        // 幂等：再跑一次不再搬
+        assert_eq!(migrate_source_enabled(&c), 0);
+    }
+
+    #[test]
+    fn source_enabled_migration_does_not_enable_defaults() {
+        let c = db();
+        assert_eq!(migrate_source_enabled(&c), 0, "未配置的源不写统一键");
+        assert_eq!(source_enabled(&c, "discogs"), Some(false));
+        assert_eq!(source_enabled(&c, "acoustid"), Some(true));
     }
 }
