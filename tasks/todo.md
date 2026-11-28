@@ -27,10 +27,10 @@
 
 ## M1 · 核心与扫描（2 周）
 - [x] T05 m-core 类型与不变量骨架（ConfirmedPatch 类型隔离）
-  - 注：trybuild 编译期用例待补（T05b）
+  - 注：trybuild 编译期用例已补（T05b；2026-11-28 PR #90 → `8a3a0e3`，两个 compile_fail case 在 rust:1.96 容器内验证通过）
 - [x] T06 m-core 打分 + 专辑级对齐（匈牙利 + 时长向量）
 - [x] T07 m-core 模板与归一化（proptest）
-  - 注：模板用固定用例（含非法字符、条件段、未知字段报错）；proptest 待 T07b
+  - 注：模板用固定用例（含非法字符、条件段、未知字段报错）；proptest 已补（T07b；2026-11-28 PR #92 → `da4bbe3`，三条不变量各 256 cases 容器内验证通过）
 - [x] T08 m-db schema + 迁移（15 张表 + user_version）
   - 容器内 8 测试通过；修复：表名 commit → commit_log（SQLite 保留字）
 - [x] T09 m-db 版本链写入与对账（I6）
