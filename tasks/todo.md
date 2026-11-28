@@ -47,7 +47,7 @@
   - 工具：新增 `mt-cli formats [--roundtrip] [--json]`，顺手修掉 mt-cli 手写的
     7 种格式清单（漏 ape/mp4/aiff/wv/dsf）改为复用 ScanRules
   - 证据：`tasks/evidence/t10-nas-formats.json`；回归测试 4 条
-  - 未验证：ogg/opus/aiff/wv/dsf/mpc（lofty 支持，但库里没有样本）
+  - 未验证：ogg/opus/aiff/wv/dsf/mpc（lofty 支持但 NAS 真实库无样本；按真实存在的 7 种格式验收，不为凑数造样本，证据 `tasks/evidence/t10-nas-formats.json`）
 - [x] T11 m-scan 冷扫与增量（5 万 <90s / 热扫 <5s）
   - 本地 4 测试通过；jwalk 默认跳过隐藏目录
   - 注：5 万首性能基准待 M1 checkpoint（fixtures 就绪后）
@@ -629,7 +629,8 @@
 - [x] T92 unwrap-hygiene · 热路径清理 + clippy 门禁（2026-11-25：CI 双门禁 -D clippy::unwrap_used 全绿；生产 unwrap 清零：mt-sources cache/rate、mt-server auth、scanim 死代码垫片移除；测试模块 crate 级 cfg_attr 豁免）
 - [x] T93 progress-phase · /api/jobs 增 phase，进度文案不倒退
   - ✅ 已实现（commit `5a08839`）：`crates/mt-server/src/routes/jobs.rs` L156 输出 `phase` 字段（扫描任务为 `scan`），供前端进度文案使用。
-- [ ] T94 doc-freshness · ACCEPTANCE 状态与当期证据对齐（SC7 如实标为未验证，无人工标注集）
+- [x] T94 doc-freshness · ACCEPTANCE 状态与当期证据对齐（SC7 如实标为未验证，无人工标注集）
+  - ✅ 完成（2026-11-28）：用户明确「人工标注的不需要」；SC7 保持 ⚠ 未验证、不以历史 n=21 冒充达标，ACCEPTANCE 已注明口径；证据 `docs/ACCEPTANCE.md` SC7 行、`tasks/evidence/t43-golden-report.json`（仅历史参考）。
 - [x] T97 lib-modularize · 路由模块搬迁第一步（config/proxy/sources → routes/config.rs；2026-11-25）
 - [x] T98 lib-modularize · 其余路由与 worker 搬迁 —— **已完成（2026-11-25）**：lib.rs 8773 → **1186 行**（-86%，达成 <1200 目标）；拆出 20 个模块（routes/ 20 个域 + src/tests.rs 测试模块）；211 项测试全绿、fmt + clippy -D clippy::unwrap_used 双门禁通过；handler 逐字搬迁、行为等价。
 
