@@ -1209,6 +1209,9 @@ struct TrackCtx {
     year: Option<i32>,
     title: Option<String>,
     track_no: Option<i32>,
+    label: Option<String>,
+    catalog_no: Option<String>,
+    track_total: Option<i32>,
 }
 
 /// 多源合并：以第一组为准，第二组只补第一组没有的字段（按 field 去重）。
@@ -1223,12 +1226,12 @@ pub(crate) fn merge_by_field(
     first
 }
 
-/// 专辑级建议：album（仅缺失时）/ artist / year，来自一次发行查询（按专辑缓存）。
+/// 专辑级建议：album（仅缺失时）/ artist / year / Discogs 扩展字段（label/catalog_no/track_total）。
 fn album_level_proposals(conn: &rusqlite::Connection, track_id: i64) -> Vec<musicbrainz::Proposal> {
-    // 5 个字段用 5 元组会被 clippy 判「类型过复杂」，收进结构体
+    // 8 个字段用元组会被 clippy 判「类型过复杂」，收进结构体
     let ctx: TrackCtx = conn
         .query_row(
-            "SELECT album, artist, year, title, track_no FROM tag WHERE track_id = ?1",
+            "SELECT album, artist, year, title, track_no, label, catalog_no, track_total FROM tag WHERE track_id = ?1",
             params![track_id],
             |r| {
                 Ok(TrackCtx {
@@ -1237,6 +1240,9 @@ fn album_level_proposals(conn: &rusqlite::Connection, track_id: i64) -> Vec<musi
                     year: r.get(2)?,
                     title: r.get(3)?,
                     track_no: r.get(4)?,
+                    label: r.get(5)?,
+                    catalog_no: r.get(6)?,
+                    track_total: r.get(7)?,
                 })
             },
         )
@@ -1247,6 +1253,9 @@ fn album_level_proposals(conn: &rusqlite::Connection, track_id: i64) -> Vec<musi
         year,
         title,
         track_no,
+        label,
+        catalog_no,
+        track_total,
     } = ctx;
     let Some(album) = album.filter(|a| !a.trim().is_empty()) else {
         return Vec::new();
@@ -1264,6 +1273,13 @@ fn album_level_proposals(conn: &rusqlite::Connection, track_id: i64) -> Vec<musi
                         artist.as_deref(),
                         year,
                     );
+                    // 厂牌 / 目录号 / 总曲目数：扩展字段（extra:*），只补本地为空的
+                    props.extend(discogssource::extra_field_proposals(
+                        &di,
+                        label.as_deref(),
+                        catalog_no.as_deref(),
+                        track_total,
+                    ));
                     // 曲序：用碟内 tracklist 反推，命中唯一才建议
                     if let Some(p) =
                         discogssource::track_no_proposal(&di, title.as_deref(), track_no)
