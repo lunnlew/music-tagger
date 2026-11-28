@@ -34,7 +34,32 @@ impl Default for RetryPolicy {
 pub fn retryable(e: &HttpError) -> bool {
     match e {
         HttpError::Transport(_) => true,
-        HttpError::Status(code) => *code >= 500 || *code == 429,
+        HttpError::Status(code) => retryable_status(*code),
+    }
+}
+
+/// 按 HTTP 状态码判断是否可重试：408 / 429 / 5xx 可重试；
+/// 400 / 401 / 403 / 404 等确定性错误立即返回。
+pub fn retryable_status(code: u16) -> bool {
+    code == 408 || code == 429 || (500..=599).contains(&code)
+}
+
+/// 本次失败后的等待时长：服务端给了合法 `Retry-After`（秒）就优先用它，
+/// 否则退回指数退避；不可重试的状态码返回 `None`。
+///
+/// `retry_after_secs` 由调用方用 `crate::http::parse_retry_after_seconds` 从响应头解析。
+pub fn delay_after(
+    policy: &RetryPolicy,
+    attempt: u32,
+    status: u16,
+    retry_after_secs: Option<u64>,
+) -> Option<std::time::Duration> {
+    if !retryable_status(status) {
+        return None;
+    }
+    match retry_after_secs {
+        Some(secs) => Some(std::time::Duration::from_secs(secs)),
+        None => Some(delay_for(policy, attempt)),
     }
 }
 
@@ -194,6 +219,35 @@ mod tests {
         // 耗尽重试会置 30 秒全局冷却；不清掉会泄漏给同进程里并行跑的其它测试
         // （表现为别的源突然报「繁忙」而失败）
         clear_busy();
+    }
+
+    #[test]
+    fn retryable_status_only_transient() {
+        for code in [400u16, 401, 403, 404, 405, 422] {
+            assert!(!retryable_status(code), "{code} 是确定性错误，不应重试");
+        }
+        for code in [408u16, 429, 500, 502, 503, 599] {
+            assert!(retryable_status(code), "{code} 是瞬时错误，应重试");
+        }
+    }
+
+    #[test]
+    fn delay_after_honors_retry_after() {
+        let p = policy();
+        // 429 带 Retry-After=3 → 等待恰好 3 秒，而非指数退避
+        assert_eq!(
+            delay_after(&p, 0, 429, Some(3)),
+            Some(Duration::from_secs(3))
+        );
+        // 503 无 Retry-After → 退回指数退避
+        assert_eq!(
+            delay_after(&p, 0, 503, None),
+            Some(Duration::from_millis(100))
+        );
+        // 400/401/403/404 → 不重试
+        for code in [400u16, 401, 403, 404] {
+            assert_eq!(delay_after(&p, 0, code, Some(99)), None, "{code} 不该重试");
+        }
     }
 
     #[test]
