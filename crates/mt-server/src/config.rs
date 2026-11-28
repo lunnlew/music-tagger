@@ -502,8 +502,8 @@ pub fn cached_bool(key: &str) -> bool {
     }
 }
 
-/// 数据源开关的旧独立配置键：统一判定与迁移共用的唯一映射表。
-/// 运行时判定只认这里映射出的统一键，旧键只作为默认值 / 迁移来源。
+/// 数据源开关的旧独立配置键：`/api/config` 设置页仍是这些键的唯一写入入口。
+/// 统一判定必须读「活的」旧键，不能读迁移时留下的影子副本（issue #113）。
 const SOURCE_ENABLED_LEGACY: &[(&str, &str)] = &[
     ("acoustid", "acoustid.enabled"),
     ("discogs", "discogs.enabled"),
@@ -511,33 +511,58 @@ const SOURCE_ENABLED_LEGACY: &[(&str, &str)] = &[
     ("netease", "netease.fallback"),
 ];
 
+/// 开关存在 `/api/sources` 的 `sources` JSON（`SourceInfo.enabled`）里的源。
+const SOURCE_ENABLED_IN_SOURCES_JSON: &[&str] = &["musicbrainz", "nfo"];
+
+/// 没有用户开关、始终可用的源：登记后调用方不必再用 `unwrap_or(true)` 兜底误开。
+const SOURCE_ENABLED_ALWAYS_ON: &[&str] = &["caa", "coverart", "itunes"];
+
 fn unified_enabled_key(id: &str) -> String {
     format!("sources.{id}.enabled")
 }
 
 fn parse_enabled(v: &str) -> bool {
     !matches!(
-        v.to_ascii_lowercase().as_str(),
+        v.trim().to_ascii_lowercase().as_str(),
         "0" | "false" | "no" | "off" | ""
     )
 }
 
-/// 统一数据源开关判定：显式统一键优先，未配置时回落到旧独立配置的默认值。
-/// 返回 `None` 表示未知数据源 id。
+/// 统一数据源开关判定。`None` 只表示未知 id；已登记 id 一律返回 `Some`，
+/// 调用方不必 `unwrap_or(true)` 把用户已关的源误开。
+///
+/// 优先级（issue #113）：
+/// 1. 界面写入的旧独立键——**活**的值，迁移后用户再切换或清回默认都必须立即生效；
+/// 2. 旧 spec 默认值 / 环境变量。
+///
+/// 回填的 `sources.<id>.enabled` 不参与判定：影子键一旦被读取，用户在界面清空
+/// （`PUT /api/config` 的 `value: null`）后旧值就会复活并冻结开关。
 #[allow(dead_code)]
 pub fn source_enabled(conn: &Connection, id: &str) -> Option<bool> {
-    let legacy = SOURCE_ENABLED_LEGACY
-        .iter()
-        .find(|(known, _)| *known == id)
-        .map(|(_, key)| *key)?;
-    match read_pref(conn, &unified_enabled_key(id)) {
-        Some(v) => Some(parse_enabled(&v)),
-        None => value_bool(conn, legacy),
+    if let Some((_, legacy)) = SOURCE_ENABLED_LEGACY.iter().find(|(known, _)| *known == id) {
+        if let Some(v) = stored(conn, legacy) {
+            return Some(parse_enabled(&v));
+        }
+        return value_bool(conn, legacy);
     }
+    if SOURCE_ENABLED_IN_SOURCES_JSON.contains(&id) {
+        // sources JSON 里没有该条目时不猜「开」——用户从清单里移除就是关闭。
+        return Some(
+            crate::sources::load(conn)
+                .iter()
+                .find(|s| s.id == id)
+                .is_some_and(|s| s.enabled),
+        );
+    }
+    if SOURCE_ENABLED_ALWAYS_ON.contains(&id) {
+        return Some(true);
+    }
+    None
 }
 
-/// 把旧独立配置里**显式保存过**的值搬到统一键（幂等，可在启动时反复调用）。
-/// 未配置过的源不写统一键：默认关闭的源不能被迁移意外启用。
+/// 把旧独立键里显式保存过的值回填到统一键（幂等）。
+/// 这只是兼容旧配置的回填，**不参与运行时优先级**：判定永远读上面的活旧键，
+/// 因此迁移不会把界面开关冻结在迁移那一刻（issue #113）。
 #[allow(dead_code)]
 pub fn migrate_source_enabled(conn: &Connection) -> usize {
     let mut moved = 0;
@@ -552,7 +577,7 @@ pub fn migrate_source_enabled(conn: &Connection) -> usize {
         let _ = conn.execute(
             "INSERT INTO preference (key, value, updated_at) VALUES (?1, ?2, unixepoch())
              ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
-            params![key, v],
+            params![key, v.trim()],
         );
         moved += 1;
     }
@@ -829,5 +854,69 @@ mod tests {
         assert_eq!(migrate_source_enabled(&c), 0, "未配置的源不写统一键");
         assert_eq!(source_enabled(&c, "discogs"), Some(false));
         assert_eq!(source_enabled(&c, "acoustid"), Some(true));
+    }
+
+    // issue #113：影子键不能冻结界面开关——旧键是界面唯一入口，迁移后改旧键必须立即生效。
+    #[test]
+    fn ui_toggle_after_migration_beats_shadow_key() {
+        let c = db();
+        save(&c, "acoustid.enabled", Some("0")).unwrap();
+        assert_eq!(migrate_source_enabled(&c), 1);
+        assert_eq!(source_enabled(&c, "acoustid"), Some(false));
+        save(&c, "acoustid.enabled", Some("1")).unwrap();
+        assert_eq!(source_enabled(&c, "acoustid"), Some(true));
+    }
+
+    // issue #113：所有已登记数据源都必须有判定，不能让 unwrap_or(true) 误开用户已关的源。
+    #[test]
+    fn source_enabled_covers_every_registered_source_id() {
+        let c = db();
+        for id in [
+            "acoustid",
+            "discogs",
+            "qq",
+            "netease",
+            "musicbrainz",
+            "nfo",
+            "caa",
+            "coverart",
+            "itunes",
+        ] {
+            assert!(source_enabled(&c, id).is_some(), "{id} 必须可判定");
+        }
+        assert_eq!(source_enabled(&c, "not-a-source"), None);
+    }
+
+    // issue #113：MB / NFO 的真开关在 /api/sources 的 sources JSON 里。
+    #[test]
+    fn source_enabled_reads_sources_json_switches() {
+        let c = db();
+        let mut list = crate::sources::defaults();
+        list[0].enabled = false; // MusicBrainz
+        crate::sources::save(&c, &list).unwrap();
+        assert_eq!(source_enabled(&c, "musicbrainz"), Some(false));
+        assert_eq!(source_enabled(&c, "nfo"), Some(true));
+    }
+
+    // issue #113 评审残留：清空界面值后回落到默认，不能从回填的影子键复活旧值。
+    #[test]
+    fn clearing_ui_value_after_migration_returns_to_default() {
+        let c = db();
+        save(&c, "acoustid.enabled", Some("0")).unwrap();
+        assert_eq!(migrate_source_enabled(&c), 1);
+        save(&c, "acoustid.enabled", None).unwrap();
+        assert_eq!(source_enabled(&c, "acoustid"), Some(true));
+    }
+
+    // issue #113 附带：旧键里的 "0 " 不能被当成开。
+    #[test]
+    fn source_enabled_trims_legacy_value() {
+        let c = db();
+        c.execute(
+            "INSERT INTO preference (key, value, updated_at) VALUES ('acoustid.enabled', '0 ', 0)",
+            [],
+        )
+        .unwrap();
+        assert_eq!(source_enabled(&c, "acoustid"), Some(false));
     }
 }
