@@ -2,17 +2,23 @@
 //!
 //! 约定（必须遵守，否则会被封）：
 //! - User-Agent 必须带应用标识与联系方式
-//! - 每秒最多 1 次请求（这里用全局门闩串行 + 最小间隔 1100ms）
+//! - 每秒最多 1 次请求（recording 与 release 查询共用 mt-sources 的进程级 1 req/s 预算）
 //! - 结果缓存 30 天（录音元数据几乎不变）
 
 use std::path::Path;
 
 use rusqlite::{Connection, params};
 
-const UA: &str = "MusicShelf/0.2 ( https://github.com/music-shelf )";
-const MIN_INTERVAL_MS: u64 = 1100;
+/// User-Agent 使用 mt-sources 的统一标识（项目名 / 版本 / 可联系地址），
+/// 与 release 搜索共用一个常量，避免两条查询链漂移（#36）。
+const UA: &str = mt_sources::musicbrainz::MB_USER_AGENT;
 
-static LAST_CALL: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+/// recording 查询等待 MB 速率名额；与 release 搜索共用同一个进程级限流器。
+/// 原来这里是独立的 LAST_CALL 门闩 + 1100ms，等于两套互不相识的锁，
+/// 并发 worker 会绕过对方的预算（#36）。
+fn mb_rate() -> std::sync::Arc<mt_sources::rate::RateLimiter> {
+    mt_sources::musicbrainz::shared_rate()
+}
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct MbRecording {
@@ -22,17 +28,6 @@ pub struct MbRecording {
     /// 录音所属的第一个发行（作为专辑建议）
     pub album: Option<String>,
     pub year: Option<i32>,
-}
-
-fn throttle() {
-    let mut last = LAST_CALL.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(prev) = *last {
-        let elapsed = prev.elapsed().as_millis() as u64;
-        if elapsed < MIN_INTERVAL_MS {
-            std::thread::sleep(std::time::Duration::from_millis(MIN_INTERVAL_MS - elapsed));
-        }
-    }
-    *last = Some(std::time::Instant::now());
 }
 
 fn cache_key(recording_id: &str) -> String {
@@ -121,7 +116,7 @@ fn recording_with<C: mt_sources::http::HttpGetWithStatus>(
     let mut attempt = 0u32;
     let body = loop {
         attempt += 1;
-        throttle();
+        mb_rate().wait();
         let resp = client.get_status(&url, &headers);
         match resp {
             Ok(mt_sources::http::HttpReply { status, body }) if (200..300).contains(&status) => {
@@ -414,6 +409,19 @@ mod tests {
         )
         .expect("schema");
         conn
+    }
+
+    #[test]
+    fn recording_uses_the_shared_mb_rate_budget_and_single_ua() {
+        assert!(
+            std::sync::Arc::ptr_eq(&mb_rate(), &mt_sources::musicbrainz::shared_rate()),
+            "recording 查询必须复用 release 搜索的进程级 1 req/s 预算"
+        );
+        assert_eq!(
+            UA,
+            mt_sources::musicbrainz::MB_USER_AGENT,
+            "两条查询链的 User-Agent 必须一致（项目名/版本/可联系地址）"
+        );
     }
 
     #[test]
