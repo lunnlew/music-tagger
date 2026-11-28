@@ -93,7 +93,7 @@ impl CoverArtArchive {
         }
     }
 
-    /// 发行下的所有封面。无封面（404 → 空响应体）返回空 vec。
+    /// 发行下的所有封面。无封面（显式接受 404 → 空响应体）返回空 vec。
     pub fn release_images(&self, mbid: &str) -> Result<Vec<CoverImage>, SourceError> {
         let mbid = mbid.trim();
         if mbid.is_empty() {
@@ -105,7 +105,7 @@ impl CoverArtArchive {
             None => {
                 let b = run_isolated(RetryPolicy::default(), || {
                     self.rate.wait();
-                    self.client.get(
+                    self.client.get_or_empty(
                         &url,
                         &[
                             ("User-Agent", self.ua.as_str()),
@@ -118,7 +118,7 @@ impl CoverArtArchive {
                 b
             }
         };
-        // 404 会被 HttpGet 映射成空串
+        // 本源明确选择旧语义：404 → 空串 → 无封面
         if body.trim().is_empty() {
             return Ok(Vec::new());
         }
@@ -209,7 +209,7 @@ mod tests {
 
     #[test]
     fn empty_body_means_no_cover_not_error() {
-        // HttpGet 把 404 变成空串
+        // 本源显式选择 get_or_empty：404 → 空串 → 无封面
         let caa = caa_with("https://caa.test/release/none", "");
         assert!(caa.release_images("none").unwrap().is_empty());
     }

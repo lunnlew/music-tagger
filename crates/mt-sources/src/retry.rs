@@ -35,6 +35,7 @@ pub fn retryable(e: &HttpError) -> bool {
     match e {
         HttpError::Transport(_) => true,
         HttpError::Status(code) => retryable_status(*code),
+        HttpError::NotFound => false,
     }
 }
 
