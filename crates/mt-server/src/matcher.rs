@@ -31,7 +31,6 @@ pub struct MatchCand {
 }
 
 const MB_BASE: &str = "https://musicbrainz.org";
-const UA: &str = "MusicShelf/0.2 (https://github.com/musicshelf)";
 
 /// 采纳判定：**第一名领先第二名不够多就不认**。
 ///
@@ -246,12 +245,17 @@ fn mb_client() -> UreqClient {
     UreqClient::for_source("musicbrainz")
 }
 
-pub fn search(q: &ReleaseQuery) -> Result<Vec<MatchCand>, String> {
-    let mb = MusicBrainz::with_client(
+/// 生产 release 搜索客户端：必须走共享限流/缓存（`with_client` 只用于测试隔离）。
+fn production_mb() -> MusicBrainz {
+    MusicBrainz::with_client_shared(
         Box::new(mb_client()) as Box<dyn HttpGet>,
         MB_BASE.into(),
-        UA.into(),
-    );
+        mt_sources::musicbrainz::MB_USER_AGENT.into(),
+    )
+}
+
+pub fn search(q: &ReleaseQuery) -> Result<Vec<MatchCand>, String> {
+    let mb = production_mb();
     search_with(q, |query| {
         mb.search_release(query).map_err(|e| e.to_string())
     })
@@ -626,6 +630,15 @@ pub fn field_evidence(selected: &MatchCand, all: &[MatchCand]) -> Vec<FieldEvide
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn production_search_uses_the_shared_mb_rate_budget() {
+        let mb = production_mb();
+        assert!(
+            std::sync::Arc::ptr_eq(mb.rate(), &mt_sources::musicbrainz::shared_rate()),
+            "生产 release 搜索不能新建独立限流器，必须与 recording 共用 1 req/s 预算"
+        );
+    }
 
     #[test]
     fn search_client_resolves_musicbrainz_proxy() {
