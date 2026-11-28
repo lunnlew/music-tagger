@@ -53,6 +53,8 @@ pub struct UreqClient {
     timeout_ms: u64,
     /// None = 直连；Some = 走该代理（按源解析，见 crate::proxy）
     proxy: Option<String>,
+    /// 绑定的数据源 ID（供回归测试断言代理接线，不参与实际请求）
+    source: String,
 }
 
 impl Default for UreqClient {
@@ -60,6 +62,7 @@ impl Default for UreqClient {
         Self {
             timeout_ms: 10_000,
             proxy: None,
+            source: String::new(),
         }
     }
 }
@@ -75,12 +78,22 @@ impl UreqClient {
         Self {
             timeout_ms,
             proxy: crate::proxy::for_source(name).url().map(str::to_string),
+            source: name.to_string(),
         }
+    }
+
+    /// 该客户端绑定的数据源 ID；"" 表示未绑定（default/with_proxy）。
+    pub fn source(&self) -> &str {
+        &self.source
     }
 
     /// 显式指定代理（测试用）。
     pub fn with_proxy(timeout_ms: u64, proxy: Option<String>) -> Self {
-        Self { timeout_ms, proxy }
+        Self {
+            timeout_ms,
+            proxy,
+            source: String::new(),
+        }
     }
 
     /// 测试可读：确认工厂按源解析到了正确的代理（生产请求也用同一个 `agent()`）。
