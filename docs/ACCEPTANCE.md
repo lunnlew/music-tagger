@@ -5,7 +5,7 @@
 | SC | 验收标准 | 怎么验 | 状态 | 证据 |
 |---|---|---|---|---|
 | SC1 | 5 万首曲库冷启动 <800ms 可交互；表格滚动 ≥55fps | `web/scripts/bench-fps.mjs`（Playwright 无头，`/library?all&bench`） | ✔ 59.8–60.2fps | `tasks/evidence/t02-bench.json`、t35-library.json |
-| SC2 | 全量扫 5 万 <90s；增量无变化 <5s | 全量：bench-scan release；增量：mt-cli watch（notify 事件，零遍历） | **分两半（2026-11-25 真实 NAS 7 万首）**：① 遍历索引 ✔ 57.5s / 70,772 首（1,231 首/s，首批可见 40.5s）；② 服务端入库 🔴 36.5 首/s（约 32 分钟），2026-11-25 已改批量事务但复测时 NAS 不可达（blocked）。增量历史基准 4.68s（2026-11-22）。**不能以「历史 ✔」概括** | `tasks/evidence/nas-20261125.json`（blocked 记录）、`sc2-scan-bench.json` |
+| SC2 | 全量扫 5 万 <90s；增量无变化 <5s | 全量：bench-scan release；增量：mt-cli watch（notify 事件，零遍历） | **真实 NAS 7 万首复测**：① 遍历索引 ✔ 57.5s / 70,772 首（1,231 首/s，首批可见 40.5s）；② 服务端入库 **✔ 2026-11-28：70,735 首 walk+ingest ≈40.1s（≈1,764 首/s；imported_at 跨度 39s）**，较 2026-11-25 blocked 基线 36.5 首/s 提升约 48 倍、远超 ≥500 目标；全任务 1185s 含 SMB 逐首补标签（非入库指标）。增量历史基准 4.68s（2026-11-22）。 | `tasks/evidence/nas-2026-11-28.json`（2026-11-28 全量复测）、`tasks/evidence/nas-20261125.json`（blocked 历史记录）、`sc2-scan-bench.json` |
 | SC3 | 100 次随机写/回退后状态与版本链一致 | mt-db 集成测试（save_version/revert_to/prune 循环） | ✔ 核心循环有测试 | mt-db 14 测试绿 |
 | SC4 | 崩溃注入 100 次 0 损坏 0 不可恢复 | `mt-tagger` crash 注入测试（`MT_CRASH_AT`，退出码注入） | ✔ 原子写 + journal（23 测试，1 ignored 崩溃子进程） | mt-tagger 测试绿 |
 | SC5 | 编码修复误改率 = 0；歧义 100% 进复核 | 编码探测测试（AM B IGUITY_THRESHOLD）+ 歧义样本用例 | ✔ 歧义不写已测（encoding.rs：分差<0.15 保留原值） | mt-tagger encoding 测试 |
