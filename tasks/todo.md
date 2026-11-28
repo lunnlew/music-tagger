@@ -619,13 +619,16 @@
 计划与检查点见 	asks/plan-review-2026-11-25.md；
 规格见 spec/SPEC-*.md（按 capability-map 的模块 id 命名）。
 
-- [ ] T87 job-terminal · RAII 任务终态（panic / 早退 / 正常三路径）
-- [ ] T88 job-terminal · 三路径单测锁定
+- [x] T87 job-terminal · RAII 任务终态（panic / 早退 / 正常三路径）
+  - ✅ 已实现（commit `5a08839`）：`crates/mt-server/src/routes/infra.rs` L424 `struct JobGuard` + L426 `impl Drop`（仅在未写终态时补写 `failed`）、L475 `spawn_job` 内 `let _guard = JobGuard(...)`；`JobCtx::fail`（L324）供业务显式写终态。
+- [x] T88 job-terminal · 三路径单测锁定
+  - ✅ 已实现：`crates/mt-server/src/tests.rs` 的 `job_guard_writes_failed_when_task_panics` / `job_guard_does_not_overwrite_normal_finish` / `job_guard_respects_explicit_fail` 覆盖 panic / 正常完成 / 显式 fail 三路径。
 - [ ] T89 ingest-perf · 扫描入库批量事务（基线 36.5 首/s → 目标 ≥500）
 - [ ] T90 ingest-perf · 推断值不建版本，真实标签按批建版本
 - [ ] T91 ingest-perf · 真实 NAS 只读复测，证据 	asks/evidence/nas-20261125.json
 - [x] T92 unwrap-hygiene · 热路径清理 + clippy 门禁（2026-11-25：CI 双门禁 -D clippy::unwrap_used 全绿；生产 unwrap 清零：mt-sources cache/rate、mt-server auth、scanim 死代码垫片移除；测试模块 crate 级 cfg_attr 豁免）
-- [ ] T93 progress-phase · /api/jobs 增 phase，进度文案不倒退
+- [x] T93 progress-phase · /api/jobs 增 phase，进度文案不倒退
+  - ✅ 已实现（commit `5a08839`）：`crates/mt-server/src/routes/jobs.rs` L156 输出 `phase` 字段（扫描任务为 `scan`），供前端进度文案使用。
 - [ ] T94 doc-freshness · ACCEPTANCE 状态与当期证据对齐（SC7 如实标为未验证，无人工标注集）
 - [x] T97 lib-modularize · 路由模块搬迁第一步（config/proxy/sources → routes/config.rs；2026-11-25）
 - [x] T98 lib-modularize · 其余路由与 worker 搬迁 —— **已完成（2026-11-25）**：lib.rs 8773 → **1186 行**（-86%，达成 <1200 目标）；拆出 20 个模块（routes/ 20 个域 + src/tests.rs 测试模块）；211 项测试全绿、fmt + clippy -D clippy::unwrap_used 双门禁通过；handler 逐字搬迁、行为等价。
