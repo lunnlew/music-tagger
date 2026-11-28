@@ -130,8 +130,15 @@ fn recording_with<C: mt_sources::http::HttpGetWithStatus>(
                 BUSY_UNTIL.store(0, std::sync::atomic::Ordering::Relaxed);
                 break body;
             }
-            Ok(mt_sources::http::HttpReply { status, .. })
-                if (status == 503 || status == 429) && attempt == 1 =>
+            // #87：首请求带 Retry-After 时必须按服务端指示退避重试，不能被熔断分支短路。
+            // 仅在服务端没有给 Retry-After 时保留既有的「首次繁忙即熔断 60s」语义（#81/#82）。
+            Ok(mt_sources::http::HttpReply {
+                status,
+                retry_after_secs,
+                ..
+            }) if (status == 503 || status == 429)
+                && attempt == 1
+                && retry_after_secs.is_none() =>
             {
                 mark_busy(60);
                 return Err(format!("MusicBrainz 繁忙（HTTP {status}），已暂停 60 秒"));
@@ -142,11 +149,14 @@ fn recording_with<C: mt_sources::http::HttpGetWithStatus>(
                 retry_after_secs,
             }) if (status == 503 || status == 429) && attempt < 4 => {
                 // 服务端给了 Retry-After 就按它等待（issue #32），否则退回既有阶梯。
-                let wait = retry_after_secs.unwrap_or(match attempt {
-                    1 => 3,
-                    2 => 10,
-                    _ => 20,
-                });
+                let wait = retry_after_secs
+                    .unwrap_or(match attempt {
+                        1 => 3,
+                        2 => 10,
+                        _ => 20,
+                    })
+                    // R16-F85-2：代理可能返回超大值（甚至 u64::MAX），封顶避免 worker 永久挂起。
+                    .min(60);
                 tracing::warn!(
                     status = status,
                     attempt,
@@ -155,6 +165,13 @@ fn recording_with<C: mt_sources::http::HttpGetWithStatus>(
                     "musicbrainz busy, backing off"
                 );
                 std::thread::sleep(std::time::Duration::from_secs(wait));
+            }
+            // #87：带 Retry-After 的 503/429 重试耗尽后也必须熔断，避免整批继续打 MB。
+            Ok(mt_sources::http::HttpReply { status, .. }) if status == 503 || status == 429 => {
+                mark_busy(60);
+                return Err(format!(
+                    "MusicBrainz 繁忙（HTTP {status}），重试后仍不可用，已暂停 60 秒"
+                ));
             }
             Ok(mt_sources::http::HttpReply { status, .. }) => {
                 tracing::warn!(status = status, attempt, "musicbrainz http error");
@@ -452,6 +469,64 @@ mod tests {
         let err = recording_with(&conn, "r-busy", &fake).expect_err("must fail on 503");
         assert!(err.contains("503"), "err={err}");
         assert_eq!(fake.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    /// 按序返回不同状态的状态注入客户端（#87：验证首次 503 也读取 Retry-After 重试）。
+    struct SeqMbGet {
+        replies: std::sync::Mutex<Vec<(u16, Option<u64>)>>,
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl SeqMbGet {
+        fn new(replies: Vec<(u16, Option<u64>)>) -> Self {
+            Self {
+                replies: std::sync::Mutex::new(replies),
+                calls: std::sync::atomic::AtomicUsize::new(0),
+            }
+        }
+    }
+
+    impl mt_sources::http::HttpGetWithStatus for SeqMbGet {
+        fn get_status(
+            &self,
+            _url: &str,
+            headers: &[(&str, &str)],
+        ) -> Result<mt_sources::http::HttpReply, mt_sources::http::HttpError> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            assert!(
+                headers
+                    .iter()
+                    .any(|(k, v)| *k == "User-Agent" && v.contains("MusicShelf")),
+                "User-Agent 必须保留"
+            );
+            // #87：首次 503 带 Retry-After 时不得提前熔断——calls==2 已证明未被短路。
+            let mut q = self.replies.lock().unwrap_or_else(|e| e.into_inner());
+            let (status, ra) = if q.len() > 1 { q.remove(0) } else { q[0] };
+            let body = if (200..300).contains(&status) {
+                r#"{"title":"晴天"}"#
+            } else {
+                "busy"
+            };
+            Ok(mt_sources::http::HttpReply {
+                status,
+                body: body.to_string(),
+                retry_after_secs: ra,
+            })
+        }
+    }
+
+    #[test]
+    fn recording_honors_retry_after_on_first_503() {
+        let conn = test_conn();
+        // 首次即 503 + Retry-After:1，第二次 200 —— 必须重试成功，而不是被熔断分支短路。
+        let fake = SeqMbGet::new(vec![(503, Some(1)), (200, None)]);
+        let rec = recording_with(&conn, "r-ra-first", &fake).expect("must retry on first 503");
+        assert_eq!(rec.title.as_deref(), Some("晴天"));
+        assert_eq!(
+            fake.calls.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "首次 503 必须按 Retry-After 退避重试一次"
+        );
     }
 
     #[test]
