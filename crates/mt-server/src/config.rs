@@ -509,13 +509,24 @@ const SOURCE_ENABLED_LEGACY: &[(&str, &str)] = &[
     ("discogs", "discogs.enabled"),
     ("qq", "qq.fallback"),
     ("netease", "netease.fallback"),
+    // #101 Background 点名的旧独立配置：MB 文本兜底也是用户可显式关闭的开关。
+    // 单列为 `text-fallback` 判定（不折进 `musicbrainz`——那是「整源是否可用」，
+    // 文本兜底只是其中一条查询路径）。#102 切换调用点时须让 textsource 的门闩
+    // 继续读这个 id，否则显式关闭会在切换后丢失（issue #113 / R23-F112-1）。
+    ("text-fallback", "scrape.text_fallback"),
 ];
 
 /// 开关存在 `/api/sources` 的 `sources` JSON（`SourceInfo.enabled`）里的源。
 const SOURCE_ENABLED_IN_SOURCES_JSON: &[&str] = &["musicbrainz", "nfo"];
 
 /// 没有用户开关、始终可用的源：登记后调用方不必再用 `unwrap_or(true)` 兜底误开。
-const SOURCE_ENABLED_ALWAYS_ON: &[&str] = &["caa", "coverart", "itunes"];
+/// 覆盖断言引用 `coversource::CAA_SOURCE_ID`（候选实际发出的 id），`caa`/`coverart` 留作别名。
+const SOURCE_ENABLED_ALWAYS_ON: &[&str] = &[
+    "caa",
+    "coverart",
+    crate::coversource::CAA_SOURCE_ID,
+    "itunes",
+];
 
 fn unified_enabled_key(id: &str) -> String {
     format!("sources.{id}.enabled")
@@ -582,6 +593,15 @@ pub fn migrate_source_enabled(conn: &Connection) -> usize {
         moved += 1;
     }
     moved
+}
+
+/// #102 切换 MB 文本兜底调用点时应使用的合成门闩：MB 整源可用**且**文本兜底开关开。
+/// 单独查 `source_enabled("musicbrainz")` 会丢掉用户显式关闭的 `scrape.text_fallback`
+/// （issue #113 / R23-F112-1）；把两道门合成一个判定，调用点就不会漏掉其中一道。
+#[allow(dead_code)]
+pub fn mb_text_fallback_enabled(conn: &Connection) -> bool {
+    source_enabled(conn, "musicbrainz").unwrap_or(false)
+        && source_enabled(conn, "text-fallback").unwrap_or(false)
 }
 
 /// 可配代理的网络源（每源独立）。
@@ -880,7 +900,9 @@ mod tests {
             "nfo",
             "caa",
             "coverart",
+            crate::coversource::CAA_SOURCE_ID,
             "itunes",
+            "text-fallback",
         ] {
             assert!(source_enabled(&c, id).is_some(), "{id} 必须可判定");
         }
@@ -918,5 +940,62 @@ mod tests {
         )
         .unwrap();
         assert_eq!(source_enabled(&c, "acoustid"), Some(false));
+    }
+
+    // issue #113 新 High（R23-F112-1）：scrape.text_fallback 是 #101 点名要统一的旧独立配置，
+    // 用户显式关闭 MB 文本兜底后统一判定必须反映，且迁移不能丢失这个关闭设置。
+    #[test]
+    fn source_enabled_covers_text_fallback_gate() {
+        let c = db();
+        // 未配置：沿用 scrape.text_fallback 的 spec 默认值（1 = 开）
+        assert_eq!(source_enabled(&c, "text-fallback"), Some(true));
+        // 用户在 /api/config 显式关闭 MB 文本兜底
+        save(&c, "scrape.text_fallback", Some("0")).unwrap();
+        assert_eq!(source_enabled(&c, "text-fallback"), Some(false));
+        // 界面重新打开，立即生效
+        save(&c, "scrape.text_fallback", Some("1")).unwrap();
+        assert_eq!(source_enabled(&c, "text-fallback"), Some(true));
+    }
+
+    #[test]
+    fn migration_carries_text_fallback_off_and_stays_live() {
+        let c = db();
+        save(&c, "scrape.text_fallback", Some("0")).unwrap();
+        assert_eq!(
+            migrate_source_enabled(&c),
+            1,
+            "只搬显式配置过的文本兜底旧键"
+        );
+        let raw: Option<String> = c
+            .query_row(
+                "SELECT value FROM preference WHERE key=?1",
+                params!["sources.text-fallback.enabled"],
+                |r| r.get(0),
+            )
+            .ok();
+        assert_eq!(raw.as_deref(), Some("0"), "显式关闭必须原样迁移");
+        assert_eq!(source_enabled(&c, "text-fallback"), Some(false));
+        // 迁移后界面改回开，必须立即生效（影子键不冻结开关）
+        save(&c, "scrape.text_fallback", Some("1")).unwrap();
+        assert_eq!(source_enabled(&c, "text-fallback"), Some(true));
+        assert_eq!(migrate_source_enabled(&c), 0, "幂等");
+    }
+
+    // issue #113 / R23-F112-1：MB 源开着但文本兜底显式关闭时，合成门闩必须为关；
+    // 迁移前后都不能让 MB 文本兜底请求复活。
+    #[test]
+    fn mb_text_fallback_gate_keeps_explicit_off_across_migration() {
+        let c = db();
+        assert_eq!(source_enabled(&c, "musicbrainz"), Some(true));
+        assert!(mb_text_fallback_enabled(&c));
+        save(&c, "scrape.text_fallback", Some("0")).unwrap();
+        assert!(
+            !mb_text_fallback_enabled(&c),
+            "显式关闭后不发 MB 文本兜底请求"
+        );
+        assert_eq!(migrate_source_enabled(&c), 1);
+        assert!(!mb_text_fallback_enabled(&c), "迁移后仍关闭");
+        save(&c, "scrape.text_fallback", Some("1")).unwrap();
+        assert!(mb_text_fallback_enabled(&c), "重新打开后立即恢复");
     }
 }
