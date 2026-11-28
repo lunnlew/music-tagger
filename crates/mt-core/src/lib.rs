@@ -10,6 +10,7 @@ pub mod batch;
 pub mod candidates;
 pub mod diff;
 pub mod disambiguate;
+pub mod fusion;
 pub mod hash;
 pub mod ids;
 pub mod infer;
@@ -26,6 +27,7 @@ pub use align::{AlignResult, MAX_DURATION_DIFF, align};
 pub use candidates::{AlbumScore, Decision, ReleaseCandidate, decide, query_variants, score_album};
 pub use diff::{ApplyError, apply, diff};
 pub use disambiguate::{artist_set_similarity, version_markers};
+pub use fusion::FieldCandidate;
 pub use hash::{stable_fnv1a, stable_fnv1a_bytes};
 pub use ids::{AlbumId, CommitId, LibraryId, TrackId, VersionId};
 pub use model::{
