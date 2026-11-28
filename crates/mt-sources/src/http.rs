@@ -43,8 +43,9 @@ pub trait HttpPost: Send + Sync {
 pub enum PostError {
     #[error("HTTP 请求失败: {0}")]
     Transport(String),
+    /// 服务端明确拒绝：状态码 + 响应体 + 解析出的 Retry-After 秒数。
     #[error("HTTP 状态异常: {0}")]
-    Status(u16, String),
+    Status(u16, String, Option<u64>),
 }
 
 /// 默认实现：ureq（阻塞、rustls）。
@@ -166,10 +167,16 @@ impl HttpPost for UreqClient {
             Ok(resp) => resp
                 .into_string()
                 .map_err(|e| PostError::Transport(e.to_string())),
-            Err(ureq::Error::Status(code, resp)) => Err(PostError::Status(
-                code,
-                resp.into_string().unwrap_or_default(),
-            )),
+            Err(ureq::Error::Status(code, resp)) => {
+                let retry_after_secs = resp
+                    .header("retry-after")
+                    .and_then(|v| parse_retry_after_seconds(v, std::time::SystemTime::now()));
+                Err(PostError::Status(
+                    code,
+                    resp.into_string().unwrap_or_default(),
+                    retry_after_secs,
+                ))
+            }
             Err(e) => Err(PostError::Transport(e.to_string())),
         }
     }
