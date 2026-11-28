@@ -124,7 +124,9 @@ fn recording_with<C: mt_sources::http::HttpGetWithStatus>(
         throttle();
         let resp = client.get_status(&url, &headers);
         match resp {
-            Ok(mt_sources::http::HttpReply { status, body }) if (200..300).contains(&status) => {
+            Ok(mt_sources::http::HttpReply { status, body, .. })
+                if (200..300).contains(&status) =>
+            {
                 BUSY_UNTIL.store(0, std::sync::atomic::Ordering::Relaxed);
                 break body;
             }
@@ -134,14 +136,17 @@ fn recording_with<C: mt_sources::http::HttpGetWithStatus>(
                 mark_busy(60);
                 return Err(format!("MusicBrainz 繁忙（HTTP {status}），已暂停 60 秒"));
             }
-            Ok(mt_sources::http::HttpReply { status, body })
-                if (status == 503 || status == 429) && attempt < 4 =>
-            {
-                let wait = match attempt {
+            Ok(mt_sources::http::HttpReply {
+                status,
+                body,
+                retry_after_secs,
+            }) if (status == 503 || status == 429) && attempt < 4 => {
+                // 服务端给了 Retry-After 就按它等待（issue #32），否则退回既有阶梯。
+                let wait = retry_after_secs.unwrap_or(match attempt {
                     1 => 3,
                     2 => 10,
                     _ => 20,
-                };
+                });
                 tracing::warn!(
                     status = status,
                     attempt,
@@ -371,6 +376,7 @@ mod tests {
     struct FakeMbGet {
         status: u16,
         body: String,
+        retry_after_secs: Option<u64>,
         calls: std::sync::atomic::AtomicUsize,
         seen_url: std::sync::Mutex<String>,
     }
@@ -380,6 +386,7 @@ mod tests {
             Self {
                 status,
                 body: body.to_string(),
+                retry_after_secs: None,
                 calls: std::sync::atomic::AtomicUsize::new(0),
                 seen_url: std::sync::Mutex::new(String::new()),
             }
@@ -403,6 +410,7 @@ mod tests {
             Ok(mt_sources::http::HttpReply {
                 status: self.status,
                 body: self.body.clone(),
+                retry_after_secs: self.retry_after_secs,
             })
         }
     }
