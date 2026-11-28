@@ -3,6 +3,8 @@
  * 桌面壳注入 window.__MT_TOKEN__（spec/SPEC-m-app.md）。
  */
 
+import type { CandidateScoreBreakdownDto } from "./types.gen";
+
 declare global {
   interface Window {
     __MT_TOKEN__?: string;
@@ -607,6 +609,8 @@ export interface MatchCand {
   duration_sec?: number | null;
   track_no?: number | null;
   breakdown?: ScoreBreakdown | null;
+  /** U3：逐字段构成（相似度 / 权重 / 贡献 / 证据）；指纹候选为 null */
+  score_breakdown?: CandidateScoreBreakdownDto | null;
   /** 空数组 = 无独立来源信号，不能把高分当成「已被证实」 */
   evidence?: MatchEvidence[];
 }

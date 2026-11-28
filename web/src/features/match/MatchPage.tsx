@@ -7,6 +7,7 @@ import { t, useLang } from "../../i18n";
 import { useTransientMessage } from "../../components/useTransientMessage";
 import { useLibrary } from "../../state/library";
 import { ApiError, matchApi, tracksApi, type ScoreBreakdown } from "../../api/client";
+import { ScoreBreakdownTable } from "./ScoreBreakdownTable";
 
 const fmtDur = (s: number) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}`;
 
@@ -249,6 +250,10 @@ export function MatchPage() {
                 <span className="t">—</span><span className="n">—</span><span><span className="badge wait">{t("无数据")}</span></span>
               </div>
             )}
+          </div>
+
+          <div className="sb-section">
+            <ScoreBreakdownTable candidates={cands} lang={lang} />
           </div>
         </main>
 
