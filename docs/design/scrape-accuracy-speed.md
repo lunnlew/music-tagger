@@ -249,7 +249,8 @@ pub fn pause(&self, id: i32) {
 `album` / `year` / `artist` 是**专辑级**字段：整张专辑只需一次 MB 发行查询。
 
 - `lookup_with(conn, album, artist, search)`：先查 preference 缓存
-  （键 `mb.release.<fnv>`，30 天），未命中才 `search` 并回写。
+  （键 `mb.release.v2.<fnv>`，30 天），未命中才 `search` 并回写。
+  v1 键 `mb.release.<fnv>` 仅为历史遗留，现已不再读取（PR #188 起）。
 - 键做了归一化（小写、去空格标点），所以「乐与怒」「 乐与怒 」「beyond/"
   Beyond」都命中同一缓存。
 - 只补**缺失**的专辑名：已有专辑名时不建议改（发行名可能是单曲/合集）。
