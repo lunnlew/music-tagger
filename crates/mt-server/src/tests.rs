@@ -15,9 +15,43 @@ use crate::routes::infra::JobCtx;
 use crate::routes::ops::tail_lines;
 
 /// `review.queue_max` 走进程级 config 缓存（config::cached_i64），不是每库独立。
-/// 复核队列相关用例共享这把锁：临时把上限调小的那个用例跑完即恢复，
-/// 期间不让并行用例读到被改小的上限，避免测试结果互相污染。
+/// 凡调用 `/api/scrape/proposals` 的用例都必须先拿这把锁，否则会读到别的用例
+/// 临时改小的上限。临时改动一律配 RestoreQueueMaxCache，Drop 时恢复（含 panic）。
 static PROPOSALS_QUEUE_MAX_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// 从空库 reload，把进程级 config 缓存恢复成 env/默认（测试环境无 env 覆盖 → 200）。
+/// 声明在互斥锁守卫之后：Drop 时先恢复缓存、再释放锁；panic unwind 时同样成立。
+struct RestoreQueueMaxCache;
+
+impl Drop for RestoreQueueMaxCache {
+    fn drop(&mut self) {
+        if let Ok(conn) = mt_db::open_migrated(":memory:") {
+            crate::config::reload(&conn);
+        }
+    }
+}
+
+/// 评审回归：临时改小 queue_max 后即使 panic unwind，也必须恢复进程级缓存，
+/// 不能把 queue_max=2 泄漏给后续用例。
+#[test]
+fn restore_queue_max_cache_on_panic() {
+    let _cfg_guard = PROPOSALS_QUEUE_MAX_LOCK.blocking_lock();
+    let before = crate::config::cached_i64("review.queue_max");
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let conn = mt_db::open_migrated(":memory:").unwrap();
+        crate::config::save(&conn, "review.queue_max", Some("2")).unwrap();
+        crate::config::reload(&conn);
+        let _restore = RestoreQueueMaxCache;
+        assert_eq!(crate::config::cached_i64("review.queue_max"), Some(2));
+        panic!("模拟 setup/请求阶段 panic");
+    }));
+    assert!(panicked.is_err(), "闭包必须 panic 才覆盖 unwind 路径");
+    assert_eq!(
+        crate::config::cached_i64("review.queue_max"),
+        before,
+        "panic 后必须恢复 queue_max，不能把 2 泄漏给并行用例"
+    );
+}
 
 fn job_status(db: &Arc<Mutex<rusqlite::Connection>>, id: i64) -> (String, String) {
     let conn = db.lock().unwrap_or_else(|e| e.into_inner());
@@ -550,6 +584,7 @@ fn tail_lines_returns_last_n() {
 /// 复核队列要按**风险**排序：置信度低又要覆盖已有值的条目排最前。
 #[tokio::test]
 async fn proposals_are_ordered_by_risk() {
+    let _cfg_guard = PROPOSALS_QUEUE_MAX_LOCK.lock().await;
     let d = tmp("proposals-risk");
     let app = crate::routes::build(state(&d, Auth::new(Some("t".into()), None, false)));
     {
@@ -789,6 +824,8 @@ async fn proposals_endpoint_paginates_and_counts_truly() {
 #[tokio::test]
 async fn proposals_page_beyond_queue_max_is_globally_risk_sorted() {
     let _cfg_guard = PROPOSALS_QUEUE_MAX_LOCK.lock().await;
+    // 声明在锁守卫之后：Drop 时先恢复缓存、再释放锁（panic unwind 亦然）。
+    let _restore_cache = RestoreQueueMaxCache;
     let d = tmp("proposals-page-beyond-cap");
     let app = crate::routes::build(state(&d, Auth::new(Some("t".into()), None, false)));
     {
@@ -870,13 +907,6 @@ async fn proposals_page_beyond_queue_max_is_globally_risk_sorted() {
 
     let page2: serde_json::Value = serde_json::from_str(&get("?limit=2&offset=2").await).unwrap();
     let last: serde_json::Value = serde_json::from_str(&get("?limit=2&offset=4").await).unwrap();
-    // 读完响应立刻恢复进程级 config 缓存，不让并行用例读到 queue_max=2
-    {
-        let conn = mt_db::open_migrated(d.join("t.db")).unwrap();
-        crate::config::save(&conn, "review.queue_max", None).unwrap();
-        crate::config::reload(&conn);
-    }
-
     let items = page2["items"].as_array().unwrap();
     let ids: Vec<i64> = items
         .iter()
@@ -909,6 +939,7 @@ async fn proposals_page_beyond_queue_max_is_globally_risk_sorted() {
 
 #[tokio::test]
 async fn proposals_endpoint_returns_signals_for_new_and_legacy_payloads() {
+    let _cfg_guard = PROPOSALS_QUEUE_MAX_LOCK.lock().await;
     let d = tmp("proposals-signals");
     let app = crate::routes::build(state(&d, Auth::new(Some("t".into()), None, false)));
     {
