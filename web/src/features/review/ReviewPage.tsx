@@ -11,6 +11,7 @@ import {
 } from "../../api/client";
 import { useReadOnly } from "../library/useReadOnly";
 import { groupProposals } from "./groupProposals";
+import { selectAcceptable } from "./acceptTargets";
 
 /**
  * 复核确认页（S4a，照 design/redesign/review.html）。
@@ -120,6 +121,8 @@ export function ReviewPage() {
   const markHandled = (p: ScrapeProposalItem, how: "done" | "dismissed") => {
     setHandled((m) => new Map(m).set(p.track_id, { p, how }));
   };
+  const handledIds = useMemo(() => new Set(handled.keys()), [handled]);
+  const hasRealChanges = (p: ScrapeProposalItem) => realChanges(p).length > 0;
 
   const accept = async (p: ScrapeProposalItem) => {
     try {
@@ -165,8 +168,11 @@ export function ReviewPage() {
 
   /** 批量接受：作用范围 = 勾选项，否则 = 当前视图全部 */
   const acceptAll = async () => {
-    const target = targetItems();
-    if (target.length === 0) return;
+    const target = selectAcceptable(targetItems(), handledIds, hasRealChanges);
+    if (target.length === 0) {
+      setMsg(t("当前没有可接受的项"));
+      return;
+    }
     const { ok, fail } = await acceptMany(target, t("正在接受…"));
     setMsg(
       fail > 0
@@ -177,10 +183,11 @@ export function ReviewPage() {
 
   /** 整张专辑一次处理：仍然逐首走 acceptOne，不批量绕过写入门控 */
   const acceptGroup = async (list: ScrapeProposalItem[]) => {
-    const target = list.filter(
-      (p) => realChanges(p).length > 0 && p.score !== null && !handled.has(p.track_id),
-    );
-    if (target.length === 0) return;
+    const target = selectAcceptable(list, handledIds, hasRealChanges);
+    if (target.length === 0) {
+      setMsg(t("本组没有可接受的项"));
+      return;
+    }
     const { ok, fail } = await acceptMany(target, t("正在接受整张专辑…"));
     setMsg(
       fail > 0
