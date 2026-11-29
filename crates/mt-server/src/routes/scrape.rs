@@ -645,6 +645,35 @@ pub(crate) struct ProposalsQuery {
     track_id: Option<i64>,
 }
 
+/// 复核条目的「跳过原因」：字段级 reason 只有在 `origin == "automation"`
+/// （`patches::queue_for_review` 的分级拒写）时才是 gate 码；
+/// 刮削来源 payload 里的字段没有 origin，那种 reason 只是源备注，
+/// 展示应以顶层来源标签（payload.reason）为准。
+pub(crate) fn reason_of(payload: &serde_json::Value, props: &[serde_json::Value]) -> String {
+    props
+        .iter()
+        .find_map(|p| {
+            // 只有 queue_for_review 写的字段才带 origin=automation；
+            // 刮削来源提案里的 reason 是源备注，不能当 gate 码展示。
+            if p.get("origin").and_then(|v| v.as_str()) == Some("automation") {
+                p.get("reason")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+            } else {
+                None
+            }
+        })
+        .map(str::to_string)
+        .or_else(|| {
+            payload
+                .get("reason")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string)
+        })
+        .unwrap_or_default()
+}
+
 pub(crate) async fn api_scrape_proposals(
     State(st): State<AppState>,
     Query(q): Query<ProposalsQuery>,
@@ -744,23 +773,9 @@ pub(crate) async fn api_scrape_proposals(
         // 不另造一套分隔符 / 归一化；无专辑时给 null，界面各自成组，不把分隔符泄漏给前端。
         let album_key = (!album.trim().is_empty())
             .then(|| crate::locks::album_key(Some(&album_artist), Some(&album)));
-        // 跳过原因优先取字段级 reason（gate 拒写时写在这里），
-        // 顶层 reason 只是刮削来源标签，没有字段级原因时才退回它。
-        let reason = props
-            .iter()
-            .find_map(|p| {
-                p.get("reason")
-                    .and_then(|v| v.as_str())
-                    .filter(|s| !s.trim().is_empty())
-            })
-            .map(str::to_string)
-            .or_else(|| {
-                signal("reason")
-                    .as_str()
-                    .filter(|s| !s.trim().is_empty())
-                    .map(str::to_string)
-            })
-            .unwrap_or_default();
+        // 跳过原因统一由 reason_of 判定：只有 origin=automation 的字段级 reason
+        // 才是 gate 码，其余回退到顶层来源标签。
+        let reason = reason_of(&payload_json, &props);
         items.push(serde_json::json!({
             "track_id": track_id,
             "score": score,
@@ -1117,18 +1132,84 @@ fn merge_album_extra(out: &mut ProposeOutcome, extra: Vec<musicbrainz::Proposal>
         .extend(extra.into_iter().filter(|p| !have.contains(&p.field)));
 }
 
-/// 批量路径专用：源结果由同组共享，其余与 `propose_one` 完全一致。
-fn propose_one_with_sources(
+/// 单曲提案完成事件：单点路径与批量路径共用（R44-F125-1）。
+///
+/// 批量一次跑 30–60 秒，没有逐曲完成事件就只能看到「卡住了」，定位不到是哪首；
+/// 两条路径必须发同一种事件、同一组字段，字段取值以当前 `out` 为准。
+fn log_propose_complete(out: &ProposeOutcome, track_id: i64) {
+    let sources: Vec<&str> = out.proposals.iter().map(|p| p.source.as_str()).collect();
+    tracing::info!(target: "mt_server::propose", track_id, ok = out.ok,
+        score = out.score, fields = out.proposals.len(), sources = ?sources,
+        fingerprint_miss = out.fingerprint_miss,
+        reason = out.reason.as_deref().unwrap_or(""), "propose: 完成");
+}
+
+/// 批量提案的可注入 seam：先跑核心提议，只为成功项抓专辑级源，再把源建议并入。
+///
+/// 原来 `api_scrape_batch` 先给**全部** id 抓源再逐个 propose：AcoustID `Fault`
+/// 时核心提议直接返回 Err，那些 MB/Discogs 查询全被浪费。现在核心提议先行，
+/// `fetch` 只拿到成功项的 id（没有成功项时干脆不调用）。
+/// `fetch` 的返回值必须与传入的 ok_ids **等长同序**：第 n 项源配给第 n 个成功项 id，
+/// 后续按位置消费；重排或去重会让成功项静默拿到别人的专辑源（R51-5）。
+/// 成功路径的结果与逐曲 `propose_one` 一致：同一 (album, artist) 组仍只查一次源，
+/// 逐曲字段仍由每首自己的标签算出，没有任何新增网络行为。
+pub(crate) fn batch_propose_with(
     conn: &rusqlite::Connection,
-    track_id: i64,
+    ids: &[i64],
     min_score: f64,
-    force: bool,
-    sources: &AlbumSources,
-) -> Result<ProposeOutcome, String> {
-    let mut out = propose_one_core(conn, track_id, min_score, force)?;
-    let extra = album_proposals_from_sources(sources, &track_ctx(conn, track_id));
-    merge_album_extra(&mut out, extra);
-    Ok(out)
+    fetch: impl Fn(&rusqlite::Connection, &[i64]) -> Vec<AlbumSources>,
+    propose: impl Fn(&rusqlite::Connection, i64, f64) -> Result<ProposeOutcome, String>,
+) -> Vec<serde_json::Value> {
+    // 1) 核心提议先行：保留输入顺序，失败项也要各自产出一条错误 payload。
+    let cores: Vec<(i64, Result<ProposeOutcome, String>)> = ids
+        .iter()
+        .map(|id| (*id, propose(conn, *id, min_score)))
+        .collect();
+
+    // 2) 只为成功项抓源，沿用按 (album, artist) 分组、每组一次查询的优化。
+    let ok_ids: Vec<i64> = cores
+        .iter()
+        .filter(|(_, r)| r.is_ok())
+        .map(|(id, _)| *id)
+        .collect();
+    let fetched = if ok_ids.is_empty() {
+        Vec::new()
+    } else {
+        fetch(conn, &ok_ids)
+    };
+    // R51-5：seam 按位置消费 fetch 结果（第 n 项源配第 n 个成功项 id）。
+    // 守卫把「等长同序」从隐含假设变成显式契约，防止将来实现换成重排/去重的 fetch 后静默错配。
+    debug_assert_eq!(
+        fetched.len(),
+        ok_ids.len(),
+        "fetch 必须返回与 ok_ids 等长同序的源结果"
+    );
+    let mut sources = fetched.into_iter();
+
+    // 3) 源建议并入成功项（与逐曲路径相同的 merge 语义）；失败项原样输出。
+    let mut items = Vec::with_capacity(cores.len());
+    for (id, core) in cores {
+        match core {
+            Ok(mut out) => {
+                // 与单点路径同一时刻（专辑级合并之前）发完成事件，保证逐曲可观测；
+                // 跨 PR 冲突消解：保留 #152 的逐曲完成日志，错误项不产生事件。
+                log_propose_complete(&out, id);
+                let extra = album_proposals_from_sources(
+                    &sources.next().unwrap_or_default(),
+                    &track_ctx(conn, id),
+                );
+                merge_album_extra(&mut out, extra);
+                let mut v = out.to_payload();
+                v["track_id"] = serde_json::json!(id);
+                items.push(v);
+            }
+            Err(e) => items.push(serde_json::json!({
+                "track_id": id, "ok": false, "error": true, "score": null,
+                "proposals": [], "reason": e,
+            })),
+        }
+    }
+    items
 }
 
 pub(crate) fn propose_one(
@@ -1138,13 +1219,7 @@ pub(crate) fn propose_one(
     force: bool,
 ) -> Result<ProposeOutcome, String> {
     let mut out = propose_one_core(conn, track_id, min_score, force)?;
-    {
-        let sources: Vec<&str> = out.proposals.iter().map(|p| p.source.as_str()).collect();
-        tracing::info!(target: "mt_server::propose", track_id, ok = out.ok,
-            score = out.score, fields = out.proposals.len(), sources = ?sources,
-            fingerprint_miss = out.fingerprint_miss,
-            reason = out.reason.as_deref().unwrap_or(""), "propose: 完成");
-    }
+    log_propose_complete(&out, track_id);
     // 专辑级字段（album/year/artist）与曲目无关：一次发行查询服务整张专辑，
     // 结果缓存 30 天。这里只补充曲目级路径没能给出的字段。
     merge_album_extra(&mut out, album_level_proposals(conn, track_id));
@@ -1356,10 +1431,10 @@ pub(crate) fn collect_multi_source_evidence(
 
 /// 一次专辑级查询的结果，可复用给同组所有曲目（issue #104）。
 /// 只存源给出的专辑级事实；曲序等逐曲字段仍按每首自己的标签重算，保证与逐曲路径一致。
-#[derive(Default)]
-struct AlbumSources {
-    mb: Option<albumsource::ReleaseInfo>,
-    dg: Option<discogssource::DiscogsInfo>,
+#[derive(Default, Clone)]
+pub(crate) struct AlbumSources {
+    pub(crate) mb: Option<albumsource::ReleaseInfo>,
+    pub(crate) dg: Option<discogssource::DiscogsInfo>,
 }
 
 /// 专辑级查询 seam：每组只调一次（MB + Discogs 各一次），生产走真网络，测试注入计数器。
@@ -1386,9 +1461,10 @@ fn load_album_sources(
     AlbumSources { mb, dg }
 }
 
-/// 按 (album, artist) 归一化分组，每组只取一次源结果；返回顺序与输入 id 一致。
+/// 按 (album, artist) 归一化分组，每组只取一次源结果；返回值必须与输入 id **等长同序**
+/// （长度相等，且第 n 项严格对应第 n 个 id），批量 seam 按位置消费此返回值。
 /// 没有专辑名的曲目各自成组，不改变其逐曲路径。
-fn album_sources_by_group(
+pub(crate) fn album_sources_by_group(
     conn: &rusqlite::Connection,
     ids: &[i64],
     fetch: impl Fn(&rusqlite::Connection, &str, Option<&str>) -> AlbumSources,
@@ -1445,8 +1521,10 @@ fn album_sources_by_group(
             );
         }
     }
+    // 非破坏性读取：同一 id 在输入里出现多次时，每次都要拿到同一份组结果；
+    // remove 会让第二个槽位读到 default（空源），批量结果因此不一致。
     ids.iter()
-        .map(|id| by_id.remove(id).unwrap_or_default())
+        .map(|id| by_id.get(id).cloned().unwrap_or_default())
         .collect()
 }
 
@@ -1781,23 +1859,16 @@ pub(crate) async fn api_scrape_batch(
             Ok(c) => c,
             Err(e) => return vec![serde_json::json!({ "error": format!("打开数据库失败：{e}") })],
         };
-        let mut items: Vec<serde_json::Value> = Vec::new();
         // issue #104：同专辑曲目共享一次发行查询；逐曲字段仍由每首自己的标签算出。
-        let sources = album_sources_by_group(&conn, &ids, load_album_sources);
-        for (id, album_sources) in ids.iter().zip(sources) {
-            match propose_one_with_sources(&conn, *id, min_score, false, &album_sources) {
-                Ok(out) => {
-                    let mut v = out.to_payload();
-                    v["track_id"] = serde_json::json!(id);
-                    items.push(v);
-                }
-                Err(e) => items.push(serde_json::json!({
-                    "track_id": id, "ok": false, "error": true, "score": null,
-                    "proposals": [], "reason": e,
-                })),
-            }
-        }
-        items
+        // performance（R44-F125-3）：只为核心提议成功的曲目抓源——AcoustID Fault
+        // 时核心直接 Err，原实现却已把整批 MB/Discogs 查询打完。
+        batch_propose_with(
+            &conn,
+            &ids,
+            min_score,
+            |conn, ok_ids| album_sources_by_group(conn, ok_ids, load_album_sources),
+            |conn, id, min_score| propose_one_core(conn, id, min_score, false),
+        )
     })
     .await;
     match out {
@@ -2025,6 +2096,159 @@ mod tests {
         }
     }
 
+    /// R51-5：批量 seam 按位置消费 fetch 结果，锁死「不同专辑 A/B/C 输入时返回值
+    /// 严格等长同序」的契约；输入 id 故意乱序，排除「恰好按排序返回」的巧合。
+    /// 现有实现本就满足契约，故本测试为 GREEN-only（无可失败前置条件）。
+    #[test]
+    fn album_sources_by_group_returns_equal_length_in_input_order() {
+        let rows = vec![(1i64, "A", "X"), (2, "B", "X"), (3, "C", "X")];
+        let conn = tag_db(&rows);
+        let ids = vec![3, 1, 2]; // 乱序输入：期望源顺序 C, A, B
+        let fetched = album_sources_by_group(&conn, &ids, |_, album, _| stub_sources(album));
+        assert_eq!(fetched.len(), ids.len(), "返回值必须与输入 id 等长");
+        let expected_album = ["C", "A", "B"];
+        for (got, album) in fetched.iter().zip(expected_album.iter()) {
+            assert_eq!(
+                got.mb.as_ref().map(|r| r.album.as_str()),
+                Some(*album),
+                "第 n 项源必须对应第 n 个输入 id 的专辑（等长同序契约）"
+            );
+        }
+    }
+
+    /// R44-F125-1：批量路径的每一首都必须发出与单点路径相同的完成事件。
+    /// 否则 30–60 秒的批次（10 首 × AcoustID + MB）在日志里完全不可观测。
+    #[test]
+    fn batch_propose_emits_one_completion_event_per_track() {
+        use std::fmt;
+        use std::sync::{Arc, Mutex};
+        use tracing::field::{Field, Visit};
+        use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
+
+        #[derive(Default, Debug)]
+        struct Captured {
+            track_id: Option<i64>,
+            ok: Option<bool>,
+            score: Option<String>,
+            fields: Option<u64>,
+            sources: Option<String>,
+            fingerprint_miss: Option<bool>,
+            reason: Option<String>,
+            message: Option<String>,
+        }
+
+        impl Visit for Captured {
+            fn record_i64(&mut self, field: &Field, value: i64) {
+                if field.name() == "track_id" {
+                    self.track_id = Some(value);
+                }
+            }
+            fn record_u64(&mut self, field: &Field, value: u64) {
+                if field.name() == "fields" {
+                    self.fields = Some(value);
+                }
+            }
+            fn record_f64(&mut self, field: &Field, value: f64) {
+                if field.name() == "score" {
+                    self.score = Some(value.to_string());
+                }
+            }
+            fn record_bool(&mut self, field: &Field, value: bool) {
+                match field.name() {
+                    "ok" => self.ok = Some(value),
+                    "fingerprint_miss" => self.fingerprint_miss = Some(value),
+                    _ => {}
+                }
+            }
+            fn record_str(&mut self, field: &Field, value: &str) {
+                if field.name() == "reason" {
+                    self.reason = Some(value.to_string());
+                }
+            }
+            fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+                match field.name() {
+                    "score" => self.score = Some(format!("{value:?}")),
+                    "sources" => self.sources = Some(format!("{value:?}")),
+                    "message" => self.message = Some(format!("{value:?}")),
+                    _ => {}
+                }
+            }
+        }
+
+        struct Capture(Arc<Mutex<Vec<Captured>>>);
+        impl<S: tracing::Subscriber> Layer<S> for Capture {
+            fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+                if event.metadata().target() != "mt_server::propose" {
+                    return;
+                }
+                let mut c = Captured::default();
+                event.record(&mut c);
+                self.0.lock().unwrap().push(c);
+            }
+        }
+
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::registry().with(Capture(events.clone()));
+        let conn = mt_db::open_migrated(":memory:").expect("内存库应可迁移");
+        tracing::subscriber::with_default(subscriber, || {
+            // 跨 PR 冲突消解（R51-2）：#153 把 propose_one_with_sources 换成
+            // batch_propose_with，这里改用新 seam；fetch 注入空源（等价原
+            // AlbumSources::default()），propose 仍是真实离线核心提议。
+            batch_propose_with(
+                &conn,
+                &[11i64, 12],
+                0.85,
+                // R51-5：fetch 返回值必须与 ok_ids 等长同序；每首注入一份空源，
+                // 与原来的 Vec::new()（逐首取 default）语义完全等价。
+                |_conn, ok_ids| vec![AlbumSources::default(); ok_ids.len()],
+                |_conn, id, _min_score| {
+                    Ok(ProposeOutcome {
+                        ok: false,
+                        score: None,
+                        proposals: Vec::new(),
+                        evidence: Vec::new(),
+                        reason: Some(format!("track {id} 已转文本召回")),
+                        fingerprint_miss: true,
+                        margin: None,
+                        ambiguous: None,
+                        top_score: None,
+                        second_score: None,
+                    })
+                },
+            );
+        });
+
+        let got = events.lock().unwrap();
+        assert_eq!(
+            got.len(),
+            2,
+            "批量每首都要有一条 mt_server::propose 完成事件，实际 {got:?}"
+        );
+        let ids: Vec<i64> = got.iter().filter_map(|e| e.track_id).collect();
+        assert_eq!(ids, vec![11, 12], "每条事件要带对应曲目 id：{got:?}");
+        for e in got.iter() {
+            // 离线路径没有匹配分数，tracing 对 None 不落字段（"as available"），
+            // 因此这里只断言确实可用的字段都发出了。
+            assert!(e.ok.is_some(), "ok 字段缺失：{e:?}");
+            assert!(
+                e.fields.is_some() && e.sources.is_some(),
+                "字段计数/来源缺失：{e:?}"
+            );
+            assert!(e.fingerprint_miss.is_some(), "fingerprint_miss 缺失：{e:?}");
+            assert!(
+                e.reason
+                    .as_deref()
+                    .is_some_and(|r| r.contains("已转文本召回")),
+                "reason 应保留文本召回原因：{e:?}"
+            );
+            assert_eq!(
+                e.message.as_deref(),
+                Some("propose: 完成"),
+                "完成事件消息：{e:?}"
+            );
+        }
+    }
+
     fn local() -> TrackMeta {
         TrackMeta {
             title: Some("晴天".into()),
@@ -2130,6 +2354,25 @@ mod tests {
         assert_eq!(merged["error_message"], "数据库磁盘已满");
         assert_eq!(merged["at"], 123);
         assert_eq!(proposal_status(&merged), "failed");
+    }
+
+    /// 写失败时若原 payload 已损坏（非法 JSON），无法合并提案，只能退回干净的
+    /// 失败体；但失败语义必须完整，否则 worker 会把该项当成 noop，退避重试失效。
+    #[test]
+    fn write_failure_with_corrupt_payload_still_flags_failed_for_retry() {
+        let degraded = batch_item_payload_with_error("{not valid json", "数据库磁盘已满", 123);
+        // 原 payload 不可解析、无法合并提案 → 退回干净的失败体，但失败语义必须完整。
+        assert_eq!(degraded["ok"], false);
+        assert_eq!(degraded["accepted"], false);
+        assert_eq!(degraded["error"], true);
+        assert_eq!(degraded["error_message"], "数据库磁盘已满");
+        assert_eq!(degraded["at"], 123);
+        assert_eq!(degraded["proposals"].as_array().map(Vec::len), Some(0));
+        assert_eq!(
+            proposal_status(&degraded),
+            "failed",
+            "损坏 payload 的降级体也必须能被 worker 识别为 failed，否则退避重试失效"
+        );
     }
 
     #[test]

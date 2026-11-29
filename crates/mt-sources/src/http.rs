@@ -89,7 +89,7 @@ impl UreqClient {
     pub fn for_source_with_timeout(name: &str, timeout_ms: u64) -> Self {
         Self {
             timeout_ms,
-            proxy: crate::proxy::for_source(name).url().map(str::to_string),
+            proxy: resolved_proxy_for_source(name),
             source: name.to_string(),
         }
     }
@@ -207,21 +207,37 @@ impl HttpPost for UreqClient {
     }
 }
 
-/// 下载二进制（封面图）：带大小上限与 Content-Type 校验。
+/// 按数据源解析出网代理字符串。唯一解析入口：`UreqClient` 与封面下载共用，
+/// 也是单测断言「按源接线」的纯函数（不触网）。
+pub fn resolved_proxy_for_source(source: &str) -> Option<String> {
+    crate::proxy::for_source(source).url().map(str::to_string)
+}
+
+/// 按数据源解析代理的封面二进制下载入口。
 ///
-/// 只给图片用：`max_bytes` 默认 8 MiB，超了就报错而不是把内存吃满；
-/// 返回 `(bytes, mime)`，mime 来自响应头，缺失时按魔数推断。
-pub fn fetch_bytes(
+/// 与 `UreqClient::for_source_with_timeout` 共用 `resolved_proxy_for_source`，
+/// 保证元数据 JSON 与封面二进制走同一套按源代理配置。
+/// `source` 为空串表示未绑定来源：不套按源代理，由 `proxy::for_source` 走全局兜底/直连。
+///
+/// 带大小上限与 Content-Type 校验：只给图片用，`max_bytes` 默认 8 MiB，
+/// 超了就报错而不是把内存吃满；返回 `(bytes, mime)`，mime 来自响应头，
+/// 缺失时按魔数推断。
+pub fn fetch_bytes_for_source(
+    source: &str,
     url: &str,
     user_agent: &str,
     max_bytes: usize,
 ) -> Result<(Vec<u8>, String), HttpError> {
     use std::io::Read;
 
-    let agent = ureq::AgentBuilder::new()
-        .timeout(std::time::Duration::from_secs(20))
-        .build();
-    let resp = agent
+    let mut builder = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(20));
+    if let Some(p) = resolved_proxy_for_source(source)
+        && let Ok(parsed) = ureq::Proxy::new(&p)
+    {
+        builder = builder.proxy(parsed);
+    }
+    let resp = builder
+        .build()
         .get(url)
         .set("User-Agent", user_agent)
         .set("Accept", "image/*")
@@ -442,6 +458,22 @@ mod tests {
             client.proxy(),
             Some("http://proxy.acoustid.test:1"),
             "AcoustID 出网客户端必须按源解析代理"
+        );
+        crate::proxy::set_overrides(std::collections::HashMap::new());
+    }
+
+    #[test]
+    fn cover_download_resolves_per_source_proxy() {
+        let mut map = std::collections::HashMap::new();
+        map.insert(
+            "coverart".to_string(),
+            "http://proxy.cover.test:1".to_string(),
+        );
+        crate::proxy::set_overrides(map);
+        assert_eq!(
+            resolved_proxy_for_source("coverart").as_deref(),
+            Some("http://proxy.cover.test:1"),
+            "封面二进制下载必须按 coverart 源解析代理，不能退回直连"
         );
         crate::proxy::set_overrides(std::collections::HashMap::new());
     }

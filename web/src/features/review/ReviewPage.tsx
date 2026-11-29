@@ -11,6 +11,7 @@ import {
 } from "../../api/client";
 import { useReadOnly } from "../library/useReadOnly";
 import { groupProposals } from "./groupProposals";
+import { reasonLabel } from "./reasonLabel";
 import { selectAcceptable, canAcceptInline, selectHighConfidence } from "./acceptTargets";
 
 /**
@@ -573,7 +574,7 @@ function ReviewRow({
                   {" · "}{t("风险")} {Math.round(item.risk * 100)}
                 </span>
               )}
-              {item.reason && <span className="rv-reason"> · {item.reason}</span>}
+              {item.reason && <span className="rv-reason"> · {reasonLabel(item.reason, t)}</span>}
             </div>
           </div>
         </div>
