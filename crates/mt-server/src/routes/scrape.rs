@@ -2478,6 +2478,205 @@ mod tests {
         );
     }
 
+    /// F-70-3 / #183：端到端验证 api_scrape_apply_all 遇到 PatchError（写失败）
+    /// 后的落库状态，以及 retry-failed → 再次 apply → accepted 的完整闭环。
+    /// 既有测试只直接调用 batch_item_payload* / batch_item_status 这些 helper，
+    /// 没有覆盖 handler 的后台线程 + payload 合并 + retry_count/next_retry_at 退避。
+    #[tokio::test]
+    async fn apply_all_patch_error_persists_failed_state_and_recovers_via_retry_failed() {
+        use crate::api_scrape_retry_failed;
+        use axum::body::to_bytes;
+
+        /// 测试局部 fake：在测试库里装一个 SQLite 触发器，让 accept_proposal
+        /// 事务里的 tag_version 插入抛错（等价于 PatchError::Db：磁盘/版本链写失败）。
+        /// 只在测试库里装/卸，不改生产写入闸门、ConfirmedPatch 或 append-only 语义。
+        fn install_patch_error_fake(db: &std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>) {
+            let conn = db.lock().unwrap_or_else(|e| e.into_inner());
+            conn.execute_batch(
+                "CREATE TRIGGER inject_patch_error BEFORE INSERT ON tag_version
+                 BEGIN SELECT RAISE(ABORT, 'injected PatchError'); END;",
+            )
+            .unwrap();
+        }
+
+        fn remove_patch_error_fake(db: &std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>) {
+            let conn = db.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = conn.execute_batch("DROP TRIGGER IF EXISTS inject_patch_error;");
+        }
+
+        struct Harness {
+            dir: std::path::PathBuf,
+            st: AppState,
+        }
+        impl Drop for Harness {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.dir);
+            }
+        }
+
+        fn harness() -> Harness {
+            let dir = std::env::current_dir()
+                .unwrap()
+                .join("target/tmp-test")
+                .join(format!("applyall-patcherr-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let db_path = dir.join("t.db");
+            let conn = mt_db::open_migrated(&db_path).unwrap();
+            conn.execute(
+                "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/music')",
+                [],
+            )
+            .unwrap();
+            // cover_at 非空：让自动补封面守卫提前返回，测试全程离线。
+            conn.execute(
+                "INSERT INTO track (id, library_id, rel_path, path_key, cover_at)
+                 VALUES (1, 1, 'a.mp3', 'a.mp3', 1)",
+                [],
+            )
+            .unwrap();
+            // score=1.0 过精度门槛；title 为空 → 默认 L1「只补空」放行，
+            // 因此恢复后第二次 apply 确实会走到 written/accepted。
+            conn.execute(
+                "INSERT INTO scrape_proposal
+                    (track_id, status, score, payload, retry_count, next_retry_at, fp_miss_retried, updated_at)
+                 VALUES (1, 'pending', 1.0, ?1, 0, 0, 0, unixepoch())",
+                params![
+                    serde_json::json!({
+                        "ok": false,
+                        "proposals": [{"field": "title", "from": null, "to": "晴天", "source": "qq"}],
+                        "score": 1.0,
+                        "reason": "文本召回",
+                    })
+                    .to_string()
+                ],
+            )
+            .unwrap();
+            let db = std::sync::Arc::new(std::sync::Mutex::new(conn));
+            let st = AppState {
+                data_dir: dir.clone(),
+                db_path,
+                music_dir: None,
+                read_only: false,
+                db: db.clone(),
+                auth: std::sync::Arc::new(crate::auth::Auth::new(None, None, false)),
+                jobs: crate::jobs::JobHub::new(db),
+                cancel: std::sync::Arc::new(
+                    std::sync::Mutex::new(std::collections::HashMap::new()),
+                ),
+            };
+            Harness { dir, st }
+        }
+
+        async fn body_json(res: axum::response::Response) -> serde_json::Value {
+            let bytes = to_bytes(res.into_body(), 1_000_000).await.unwrap();
+            serde_json::from_slice(bytes.as_ref()).unwrap()
+        }
+
+        fn max_apply_job_id(db: &std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>) -> i64 {
+            let conn = db.lock().unwrap_or_else(|e| e.into_inner());
+            conn.query_row(
+                "SELECT COALESCE(MAX(id), 0) FROM job WHERE kind='scrape-apply'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0)
+        }
+
+        fn wait_apply_job(
+            db: &std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>,
+            after_id: i64,
+        ) -> (String, String) {
+            for _ in 0..500 {
+                let got: Option<(String, String)> = {
+                    let conn = db.lock().unwrap_or_else(|e| e.into_inner());
+                    conn.query_row(
+                        "SELECT status, COALESCE(error,'') FROM job
+                         WHERE kind='scrape-apply' AND id > ?1 ORDER BY id DESC LIMIT 1",
+                        params![after_id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .ok()
+                };
+                if let Some((status, error)) = got
+                    && status != "running"
+                {
+                    return (status, error);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            panic!("scrape-apply 任务 10 秒内未写终态");
+        }
+
+        fn proposal_row(
+            db: &std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>,
+        ) -> (String, String, i64, i64) {
+            let conn = db.lock().unwrap_or_else(|e| e.into_inner());
+            conn.query_row(
+                "SELECT status, payload, retry_count, next_retry_at
+                 FROM scrape_proposal WHERE track_id=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap()
+        }
+
+        let h = harness();
+        install_patch_error_fake(&h.st.db);
+
+        // —— 第一次 apply：注入写失败 ——
+        let before = max_apply_job_id(&h.st.db);
+        let res = api_scrape_apply_all(State(h.st.clone())).await;
+        assert_eq!(body_json(res).await["queued"], 1);
+        let (job_status, job_error) = wait_apply_job(&h.st.db, before);
+        assert_eq!(job_status, "failed", "写失败不能谎报 done：{job_error}");
+        let (status, payload, retry_count, next_retry_at) = proposal_row(&h.st.db);
+        assert_eq!(status, "failed", "写入失败必须落 failed 供退避重试");
+        let p: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(p["error"], true);
+        assert!(
+            p["error_message"]
+                .as_str()
+                .is_some_and(|m| m.contains("injected PatchError")),
+            "error_message 应保留可读写失败原因: {p}"
+        );
+        assert_eq!(
+            p["proposals"][0]["to"], "晴天",
+            "失败不能清空原提案，否则 retry-failed 后无字段可写"
+        );
+        assert_eq!(p["proposals"][0]["field"], "title");
+        assert_eq!(p["reason"], "文本召回");
+        assert!(retry_count >= 1, "写失败必须递增 retry_count");
+        assert!(next_retry_at > 0, "写失败必须设置 next_retry_at 供退避");
+
+        // —— retry-failed：只翻状态，不重建 payload ——
+        let res = api_scrape_retry_failed(State(h.st.clone())).await;
+        assert_eq!(body_json(res).await["requeued"], 1);
+        let (status, payload, _, _) = proposal_row(&h.st.db);
+        assert_eq!(status, "pending");
+        let p: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(p["proposals"][0]["to"], "晴天", "retry-failed 不得丢原提案");
+
+        // —— 故障排除后再次 apply：accepted ——
+        remove_patch_error_fake(&h.st.db);
+        let before = max_apply_job_id(&h.st.db);
+        let res = api_scrape_apply_all(State(h.st.clone())).await;
+        assert_eq!(body_json(res).await["queued"], 1);
+        let (job_status, job_error) = wait_apply_job(&h.st.db, before);
+        assert_eq!(job_status, "done", "恢复后应正常完成：{job_error}");
+        let (status, _, _, _) = proposal_row(&h.st.db);
+        assert_eq!(status, "accepted", "重试成功后必须落 accepted");
+        let title: String =
+            h.st.db
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .query_row("SELECT title FROM tag WHERE track_id=1", [], |r| r.get(0))
+                .unwrap();
+        assert_eq!(title, "晴天", "accepted 的值必须真的写进 tag 表");
+        // 后台线程在写完终态后还要做补封面收尾，给一点时间再删目录。
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+
     #[test]
     fn unified_selection_ranks_candidates_with_core_engine() {
         let hits = vec![
