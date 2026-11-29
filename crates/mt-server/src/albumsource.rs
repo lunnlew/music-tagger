@@ -4,7 +4,7 @@
 //! 而 album/year 是**专辑级**字段，只需一次发行搜索就能服务整张专辑。
 //!
 //! 本模块把「专辑名 + 艺术家 → 发行信息」缓存进 preference 表
-//! （键 `mb.release.<hash>`，30 天有效），同一专辑内所有曲目共享一次网络请求。
+//! （键 `mb.release.v2.<hash>`，30 天有效），同一专辑内所有曲目共享一次网络请求。
 
 use rusqlite::{Connection, params};
 
@@ -34,7 +34,7 @@ fn cache_key(album: &str, artist: Option<&str>) -> String {
     feed(&normalize(album));
     feed("\u{1}");
     feed(&normalize(artist.unwrap_or("")));
-    format!("mb.release.{h:016x}")
+    format!("mb.release.v2.{h:016x}")
 }
 
 /// 归一化：小写、去空白与标点，只留字母/数字/CJK（专辑名常有空格与括号差异）。
@@ -255,6 +255,72 @@ mod tests {
         })
         .unwrap();
         assert!(third.is_some());
+    }
+
+    // F-71-3 / issue #40：发行排序口径已改，旧的 `mb.release.<hash>` 键会让旧排序
+    // 结果继续命中 30 天缓存。新写入必须落在 `mb.release.v2.<hash>`，且旧键条目
+    // 一律不读（自然 miss 后重新查询）。本测试独立于实现的 cache_key 自行算键，
+    // 因此修复前后测试代码不变：修复前 RED，修复后 GREEN。
+    #[test]
+    fn v2_cache_key_is_used_and_legacy_key_is_ignored() {
+        let c = mem();
+        let album = "乐与怒";
+        let artist = Some("Beyond");
+
+        // 按旧口径独立算出 legacy 键（FNV-1a 64 + normalize），据此构造 v2 键。
+        let legacy_key = {
+            let mut h: u64 = 0xcbf29ce484222325;
+            let mut feed = |s: &str| {
+                for b in s.as_bytes() {
+                    h ^= *b as u64;
+                    h = h.wrapping_mul(0x100000001b3);
+                }
+            };
+            feed(&normalize(album));
+            feed("\u{1}");
+            // artist = Some("Beyond")，unwrap_or("") 结果与字面量 "Beyond" 相同；
+            // 直接用字面量避免 clippy::unnecessary_literal_unwrap。
+            feed(&normalize("Beyond"));
+            format!("mb.release.{h:016x}")
+        };
+        let v2_key = legacy_key.replacen("mb.release.", "mb.release.v2.", 1);
+
+        // 在旧键下塞一条旧排序口径的脏缓存：年份是错误的 1990。
+        let stale = ReleaseInfo {
+            release_id: "rel-stale".into(),
+            album: album.into(),
+            artist: artist.map(str::to_string),
+            year: Some(1990),
+            track_count: Some(10),
+        };
+        c.execute(
+            "INSERT INTO preference (key, value, updated_at) VALUES (?1, ?2, unixepoch())",
+            params![legacy_key, serde_json::to_string(&stale).unwrap()],
+        )
+        .unwrap();
+
+        // 查询必须忽略旧键、真的走注入的 search，并采纳新排序结果。
+        let mut calls = 0;
+        let fresh = lookup_with(&c, album, artist, |_| {
+            calls += 1;
+            Ok(vec![cand("rel-fresh", album)])
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(calls, 1, "旧 mb.release 键必须被忽略，应重新查询网络");
+        assert_eq!(fresh.release_id, "rel-fresh");
+        assert_eq!(fresh.year, Some(1993), "不得返回旧键里的过期排序结果");
+
+        // 新结果必须写在 v2 键下，且能被下一次查询直接命中。
+        let v2_raw: String = c
+            .query_row(
+                "SELECT value FROM preference WHERE key = ?1",
+                params![v2_key],
+                |r| r.get(0),
+            )
+            .expect("新结果必须写在 mb.release.v2. 键下");
+        let stored: ReleaseInfo = serde_json::from_str(&v2_raw).unwrap();
+        assert_eq!(stored.release_id, "rel-fresh");
     }
 
     #[test]
