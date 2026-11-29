@@ -238,7 +238,10 @@ fn claim_detail(conn: &Connection, key: &str) -> bool {
                OR (value IN ('fail', 'pending') AND updated_at <= ?3))",
             params![state_key, now - TTL_SECS, now - DETAIL_RETRY_SECS],
         )
-        .unwrap_or(0);
+        .unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "Discogs 详情抢占 UPDATE 失败（视为未抢到）");
+            0
+        });
     if updated > 0 {
         return true;
     }
@@ -247,7 +250,10 @@ fn claim_detail(conn: &Connection, key: &str) -> bool {
         params![state_key],
     )
     .map(|n| n > 0)
-    .unwrap_or(false)
+    .unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "Discogs 详情抢占 INSERT OR IGNORE 失败（视为未抢到）");
+        false
+    })
 }
 
 fn set_detail_state(conn: &Connection, key: &str, state: &str) {
@@ -1073,5 +1079,28 @@ mod tests {
         assert_eq!(src, "db");
         assert_eq!(cfg.token, "dbtok");
         assert!(!cfg.enabled);
+    }
+
+    // F89-4 / #194：claim_detail 里两处被吞掉的 SQL 错误必须留下 warn，
+    // 否则 SQLITE_BUSY / IO 错误会被当成“另一持有者已抢占 claim”而彻底静默。
+    #[test]
+    fn claim_detail_warns_on_discarded_sql_errors() {
+        let src = include_str!("discogssource.rs");
+        let start = src
+            .find("fn claim_detail(")
+            .expect("claim_detail 定义必须存在");
+        let tail = &src[start..];
+        let end = tail.find("\nfn ").unwrap_or(tail.len());
+        let body = &tail[..end];
+
+        let warn_count = body.matches("tracing::warn!").count();
+        assert!(
+            warn_count >= 2,
+            "claim_detail 的条件 UPDATE 与 INSERT OR IGNORE 两个错误分支都应有 tracing::warn!，实际 {warn_count}；源码：\n{body}"
+        );
+        assert!(
+            body.matches("unwrap_or_else").count() >= 2,
+            "错误分支应用 unwrap_or_else 保留原来的 0 / false 返回值，不改变控制流；源码：\n{body}"
+        );
     }
 }
