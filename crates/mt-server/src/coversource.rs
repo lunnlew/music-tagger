@@ -189,7 +189,8 @@ fn upgrade_https(url: &str) -> String {
 
 /// 把图片字节存成 `{data_dir}/covers/{track_id}.{ext}`。
 ///
-/// 会先删掉同名但其它扩展名的旧文件，避免 `/cover` 读到过期图。
+/// 先写同目录临时文件，再原子 rename 到目标路径；替换成功后才删除同名但其它扩展名的旧文件，
+/// 避免 `/cover` 读到过期图。写盘或 rename 失败时旧封面与其它扩展名原样保留。
 /// 返回最终写入的路径。
 pub fn store_bytes(
     data_dir: &Path,
