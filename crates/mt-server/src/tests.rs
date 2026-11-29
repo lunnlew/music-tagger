@@ -341,6 +341,7 @@ fn merge_prefers_first_source_and_fills_gaps() {
         from: None,
         to: to.into(),
         source: source.into(),
+        alternatives: Vec::new(),
     };
     let mb = vec![p("year", "1993", "musicbrainz")];
     let dg = vec![
@@ -358,6 +359,54 @@ fn merge_prefers_first_source_and_fills_gaps() {
         out.iter()
             .any(|x| x.field == "artist" && x.source == "discogs")
     );
+}
+
+#[test]
+fn merge_keeps_other_source_values_as_alternatives() {
+    let p = |field: &str, to: &str, source: &str| musicbrainz::Proposal {
+        script_only: false,
+        field: field.into(),
+        from: None,
+        to: to.into(),
+        source: source.into(),
+        alternatives: Vec::new(),
+    };
+    let out = merge_by_field(
+        vec![p("year", "1993", "musicbrainz")],
+        vec![p("year", "1994", "discogs")],
+    );
+    let json = serde_json::to_value(&out).expect("proposals serialize");
+    let alts = json[0]["alternatives"]
+        .as_array()
+        .expect("同字段的不同来源值必须保留为 alternatives，不能被静默丢弃");
+    assert_eq!(alts[0]["source"], "discogs");
+    assert_eq!(alts[0]["to"], "1994");
+    assert_eq!(json[0]["to"], "1993", "顶层候选保持不变，旧消费方照读");
+}
+
+#[test]
+fn merge_agreement_keeps_consensus_evidence() {
+    let p = |source: &str| musicbrainz::Proposal {
+        script_only: false,
+        field: "year".into(),
+        from: None,
+        to: "1993".into(),
+        source: source.into(),
+        alternatives: Vec::new(),
+    };
+    let out = merge_by_field(vec![p("musicbrainz")], vec![p("discogs")]);
+    let json = serde_json::to_value(&out).expect("proposals serialize");
+    assert_eq!(
+        json.as_array().map(Vec::len),
+        Some(1),
+        "同值两源只留一条顶层提案"
+    );
+    let alts = json[0]["alternatives"]
+        .as_array()
+        .expect("同意该值的来源必须作为一致证据保留");
+    assert_eq!(alts.len(), 1);
+    assert_eq!(alts[0]["source"], "discogs", "一致证据记录来源");
+    assert_eq!(alts[0]["to"], "1993", "一致证据记录同值");
 }
 
 #[test]

@@ -49,6 +49,7 @@ fn push_proposal(out: &mut Vec<Proposal>, field: &str, from: Option<&str>, to: &
         to: to.to_string(),
         source: source.to_string(),
         script_only: crate::qqsource::is_script_only(from, to),
+        alternatives: Vec::new(),
     });
 }
 

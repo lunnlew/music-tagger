@@ -450,6 +450,7 @@ where
             to: to.to_string(),
             source: label.to_string(),
             script_only: is_script_only(from, to),
+            alternatives: Vec::new(),
         });
     };
     push("title", Some(title), &hit.title);

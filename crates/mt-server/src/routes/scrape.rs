@@ -1214,16 +1214,53 @@ struct TrackCtx {
     track_total: Option<i32>,
 }
 
-/// 多源合并：以第一组为准，第二组只补第一组没有的字段（按 field 去重）。
+/// 多源合并（#98）：按字段收集所有来源的候选。
 ///
-/// 顺序即优先级：MusicBrainz 在前、Discogs 在后。
+/// 顶层仍保留第一组的候选值，旧消费方不改也能读；同字段的其它来源值收进
+/// `alternatives`（来源 / 值），不再静默丢弃。同值多源也记一条同值候选作为
+/// 一致证据（顶层仍只有一份），不再把「大家同意」这个信息丢掉。
+/// 谁优先、是否进 Review 由后续子任务裁决，这里只负责完整保留证据。
 pub(crate) fn merge_by_field(
-    mut first: Vec<musicbrainz::Proposal>,
+    first: Vec<musicbrainz::Proposal>,
     second: Vec<musicbrainz::Proposal>,
 ) -> Vec<musicbrainz::Proposal> {
-    let have: std::collections::HashSet<String> = first.iter().map(|p| p.field.clone()).collect();
-    first.extend(second.into_iter().filter(|p| !have.contains(&p.field)));
-    first
+    let mut out = first;
+    for p in second {
+        match out.iter_mut().find(|existing| existing.field == p.field) {
+            Some(existing) => {
+                if !existing
+                    .alternatives
+                    .iter()
+                    .any(|a| a.source == p.source && a.to.as_deref() == Some(p.to.as_str()))
+                {
+                    existing.alternatives.push(mt_core::FieldCandidate {
+                        field: p.field.clone(),
+                        source: p.source.clone(),
+                        to: Some(p.to.clone()),
+                        score: None,
+                        alternatives: Vec::new(),
+                    });
+                }
+            }
+            None => out.push(p),
+        }
+    }
+    out
+}
+
+/// 把一次召回里所有源的提案按字段收进选中命中：
+/// 选中源的候选保持顶层，其余源（含 NFO / QQ / 网易云 / Discogs）作为 alternatives。
+fn merge_hit_proposals(
+    selected: &textsource::UnifiedHit,
+    all_hits: &[textsource::UnifiedHit],
+) -> Vec<musicbrainz::Proposal> {
+    let mut out = selected.proposals.clone();
+    for hit in all_hits {
+        if hit.source != selected.source {
+            out = merge_by_field(out, hit.proposals.clone());
+        }
+    }
+    out
 }
 
 /// 专辑级建议：album（仅缺失时）/ artist / year / Discogs 扩展字段（label/catalog_no/track_total）。
@@ -1439,7 +1476,7 @@ fn outcome_from_hits(
     base_reason: Option<String>,
     fingerprint_miss: bool,
 ) -> ProposeOutcome {
-    let Some(sel) = select_unified_hit(local, hits, mt_core::MIN_SCORE) else {
+    let Some(sel) = select_unified_hit(local, hits.clone(), mt_core::MIN_SCORE) else {
         return ProposeOutcome {
             ok: true,
             score: None,
@@ -1476,10 +1513,11 @@ fn outcome_from_hits(
     // ambiguous 时仍给建议，但 ok=false → 人工复核；信任度维度仍来自 recognizer。
     let ok =
         sel.accepted && !sel.ambiguous && sel.hit.source == "acoustid" && !sel.hit.fingerprint_miss;
+    let proposals = merge_hit_proposals(&sel.hit, &hits);
     ProposeOutcome {
         ok,
         score: Some(sel.score as f64),
-        proposals: sel.hit.proposals,
+        proposals,
         reason: Some(reason),
         fingerprint_miss: sel.hit.fingerprint_miss,
         margin: Some(sel.margin as f64),
