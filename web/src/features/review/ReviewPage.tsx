@@ -615,6 +615,7 @@ function ReviewRow({
       <span>
         <div className="rowacts">
           <button
+            data-accept-inline
             className="mini ok"
             disabled={!canAccept}
             title={changes.length === 0 ? t("这一项没有可接受的字段建议") : undefined}
