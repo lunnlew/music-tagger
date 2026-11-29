@@ -153,16 +153,6 @@ impl MusicBrainzSource {
         self.base = base;
         self
     }
-
-    /// 构造 MB 客户端的唯一入口：`search` 与回归测试共用，便于断言它是否走
-    /// 进程级共享的限流器/缓存（#86）。
-    fn build_client(&self) -> MusicBrainz {
-        MusicBrainz::with_client_shared(
-            (self.make_client)(),
-            self.base.clone(),
-            crate::musicbrainz::MB_USER_AGENT.to_string(),
-        )
-    }
 }
 
 impl MetadataSource for MusicBrainzSource {
@@ -171,7 +161,11 @@ impl MetadataSource for MusicBrainzSource {
     }
 
     fn search(&self, q: &SearchQuery) -> Result<Vec<SourceCandidate>, SourceError> {
-        let mb = self.build_client();
+        let mb = MusicBrainz::with_client_shared(
+            (self.make_client)(),
+            self.base.clone(),
+            crate::musicbrainz::MB_USER_AGENT.to_string(),
+        );
         let hits = mb.search_release(&crate::musicbrainz::ReleaseQuery {
             title: q.title.clone(),
             artist: q.artist.clone(),
@@ -500,17 +494,64 @@ mod tests {
         assert_eq!(c.track_count, Some(17));
     }
 
-    /// #86：Provider 是生产 `SourceRegistry` 里的 release 搜索实现，必须与
-    /// recording 查询共用进程级 MB 限流预算；否则两套 1 req/s 叠加仍会超过
-    /// MB 按 IP 的上限。构造入口与 `search` 共用，断言才真正覆盖生产调用点。
+    /// #86：直接覆盖生产 `MetadataSource::search()`。先用共享构造器把一条
+    /// release 响应写进进程级缓存，再让 provider 的工厂返回**不同**响应。
+    /// 只有 `search()` 走 `with_client_shared` 才会命中共享缓存拿到 seed 结果；
+    /// 若退回 `with_client`（独立缓存），会得到工厂自己的响应，断言即失败。
     #[test]
-    fn mb_adapter_uses_process_shared_rate_budget() {
-        let src = MusicBrainzSource::with_factory(|| Box::new(FakeClient::new()));
-        let mb = src.build_client();
-        let shared = crate::musicbrainz::shared_rate();
-        assert!(
-            Arc::ptr_eq(mb.rate(), &shared),
-            "provider 构造的 MB 客户端必须复用进程级共享限流器，不能新建独立预算"
+    fn mb_adapter_search_hits_process_shared_cache() {
+        struct BodyClient {
+            body: String,
+        }
+        impl crate::http::HttpGet for BodyClient {
+            fn get(
+                &self,
+                _url: &str,
+                _headers: &[(&str, &str)],
+            ) -> Result<String, crate::http::HttpError> {
+                Ok(self.body.clone())
+            }
+        }
+
+        let base = "https://mb-provider-shared.test".to_string();
+        let q = crate::musicbrainz::ReleaseQuery {
+            title: "SharedBudgetProbe-20261130".into(),
+            artist: None,
+        };
+        let seed_body =
+            r#"{"releases":[{"id":"shared-seed","title":"SharedBudgetProbe","track-count":1}]}"#;
+        let own_body =
+            r#"{"releases":[{"id":"provider-own","title":"SharedBudgetProbe","track-count":1}]}"#;
+
+        // 通过共享构造器把 seed 响应写进进程级缓存（独立 URL，避免与其它测试撞键）。
+        let seeder = MusicBrainz::with_client_shared(
+            Box::new(BodyClient {
+                body: seed_body.to_string(),
+            }),
+            base.clone(),
+            crate::musicbrainz::MB_USER_AGENT.to_string(),
+        );
+        let seeded = seeder.search_release(&q).expect("seed 查询失败");
+        assert_eq!(seeded.len(), 1, "seed 必须成功写入共享缓存");
+
+        // provider 的工厂刻意返回另一份响应：命中共享缓存才会拿到 shared-seed。
+        let own_body = own_body.to_string();
+        let src = MusicBrainzSource::with_factory(move || {
+            Box::new(BodyClient {
+                body: own_body.clone(),
+            })
+        })
+        .with_base(base);
+        let cands = src
+            .search(&SearchQuery {
+                title: q.title.clone(),
+                ..Default::default()
+            })
+            .expect("provider search 失败");
+        assert_eq!(cands.len(), 1);
+        assert_eq!(
+            cands[0].external_id, "shared-seed",
+            "search() 必须读进程级共享缓存（with_client_shared），不能新建独立缓存"
         );
     }
 
