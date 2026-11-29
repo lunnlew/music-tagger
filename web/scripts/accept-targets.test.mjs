@@ -82,17 +82,24 @@ test("inline single accept stays enabled for suggestions without confidence", ()
 
 // 结构性守卫：ReviewRow 的行内接受按钮 disabled 必须走 canAcceptInline，
 // 不得再出现 `|| score === null`（防止直接改回 ReviewPage.tsx 绕过纯函数测试）。
+// 通过稳定的 data-accept-inline 标记定位按钮，与 tooltip 文案 / 属性顺序解耦
+// （R47-F129-3）：改中文提示词或重排属性不再造成假告警。
 test("inline accept button delegates disabled state to canAcceptInline, not a score gate", () => {
   const src = readFileSync(
     new URL("../src/features/review/ReviewPage.tsx", import.meta.url),
     "utf8",
   );
-  const acceptBtn = src.match(
-    /disabled=\{([^}]*)\}\s*title=\{changes\.length === 0 \? t\("这一项没有可接受的字段建议"\)/,
-  );
-  assert.ok(acceptBtn, "找到行内单条接受按钮（带「没有可接受的字段建议」提示）");
-  assert.match(acceptBtn[1], /canAccept/, "disabled 应由 canAcceptInline 派生的 canAccept 决定");
-  assert.doesNotMatch(acceptBtn[1], /score/, "disabled 不得再按置信度拦截");
+  const markerIdx = src.indexOf("data-accept-inline");
+  assert.ok(markerIdx >= 0, "行内单条接受按钮必须带稳定标记 data-accept-inline");
+  // 从标记所在的 <button> 开标签到 </button> 取整段，兼容属性任意排序。
+  const tagStart = src.lastIndexOf("<button", markerIdx);
+  assert.ok(tagStart >= 0, "data-accept-inline 必须标注在某个 <button> 上");
+  const closeIdx = src.indexOf("</button>", markerIdx);
+  const btn = src.slice(tagStart, closeIdx >= 0 ? closeIdx : markerIdx + 200);
+  const disabled = btn.match(/\bdisabled=\{([^}]*)\}/);
+  assert.ok(disabled, "行内接受按钮必须带 disabled={...} 表达式");
+  assert.match(disabled[1], /canAccept/, "disabled 应由 canAcceptInline 派生的 canAccept 决定");
+  assert.doesNotMatch(disabled[1], /score/, "disabled 不得再按置信度拦截");
 });
 
 // R46-F127-2：acceptHigh 曾自建过滤，未排除已处理项与无实质改动项。
