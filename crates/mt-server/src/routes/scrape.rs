@@ -1117,6 +1117,18 @@ fn merge_album_extra(out: &mut ProposeOutcome, extra: Vec<musicbrainz::Proposal>
         .extend(extra.into_iter().filter(|p| !have.contains(&p.field)));
 }
 
+/// 单曲提案完成事件：单点路径与批量路径共用（R44-F125-1）。
+///
+/// 批量一次跑 30–60 秒，没有逐曲完成事件就只能看到「卡住了」，定位不到是哪首；
+/// 两条路径必须发同一种事件、同一组字段，字段取值以当前 `out` 为准。
+fn log_propose_complete(out: &ProposeOutcome, track_id: i64) {
+    let sources: Vec<&str> = out.proposals.iter().map(|p| p.source.as_str()).collect();
+    tracing::info!(target: "mt_server::propose", track_id, ok = out.ok,
+        score = out.score, fields = out.proposals.len(), sources = ?sources,
+        fingerprint_miss = out.fingerprint_miss,
+        reason = out.reason.as_deref().unwrap_or(""), "propose: 完成");
+}
+
 /// 批量路径专用：源结果由同组共享，其余与 `propose_one` 完全一致。
 fn propose_one_with_sources(
     conn: &rusqlite::Connection,
@@ -1126,6 +1138,8 @@ fn propose_one_with_sources(
     sources: &AlbumSources,
 ) -> Result<ProposeOutcome, String> {
     let mut out = propose_one_core(conn, track_id, min_score, force)?;
+    // 与单曲路径同一时刻（专辑级合并之前）发事件，保证逐曲可观测。
+    log_propose_complete(&out, track_id);
     let extra = album_proposals_from_sources(sources, &track_ctx(conn, track_id));
     merge_album_extra(&mut out, extra);
     Ok(out)
@@ -1138,13 +1152,7 @@ pub(crate) fn propose_one(
     force: bool,
 ) -> Result<ProposeOutcome, String> {
     let mut out = propose_one_core(conn, track_id, min_score, force)?;
-    {
-        let sources: Vec<&str> = out.proposals.iter().map(|p| p.source.as_str()).collect();
-        tracing::info!(target: "mt_server::propose", track_id, ok = out.ok,
-            score = out.score, fields = out.proposals.len(), sources = ?sources,
-            fingerprint_miss = out.fingerprint_miss,
-            reason = out.reason.as_deref().unwrap_or(""), "propose: 完成");
-    }
+    log_propose_complete(&out, track_id);
     // 专辑级字段（album/year/artist）与曲目无关：一次发行查询服务整张专辑，
     // 结果缓存 30 天。这里只补充曲目级路径没能给出的字段。
     merge_album_extra(&mut out, album_level_proposals(conn, track_id));
@@ -2021,6 +2029,118 @@ mod tests {
                 got.mb.as_ref().map(|r| r.release_id.clone()),
                 expected.mb.as_ref().map(|r| r.release_id.clone()),
                 "track {id} 聚合结果与逐曲路径不一致"
+            );
+        }
+    }
+
+    /// R44-F125-1：批量路径的每一首都必须发出与单点路径相同的完成事件。
+    /// 否则 30–60 秒的批次（10 首 × AcoustID + MB）在日志里完全不可观测。
+    #[test]
+    fn batch_propose_emits_one_completion_event_per_track() {
+        use std::fmt;
+        use std::sync::{Arc, Mutex};
+        use tracing::field::{Field, Visit};
+        use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
+
+        #[derive(Default, Debug)]
+        struct Captured {
+            track_id: Option<i64>,
+            ok: Option<bool>,
+            score: Option<String>,
+            fields: Option<u64>,
+            sources: Option<String>,
+            fingerprint_miss: Option<bool>,
+            reason: Option<String>,
+            message: Option<String>,
+        }
+
+        impl Visit for Captured {
+            fn record_i64(&mut self, field: &Field, value: i64) {
+                if field.name() == "track_id" {
+                    self.track_id = Some(value);
+                }
+            }
+            fn record_u64(&mut self, field: &Field, value: u64) {
+                if field.name() == "fields" {
+                    self.fields = Some(value);
+                }
+            }
+            fn record_f64(&mut self, field: &Field, value: f64) {
+                if field.name() == "score" {
+                    self.score = Some(value.to_string());
+                }
+            }
+            fn record_bool(&mut self, field: &Field, value: bool) {
+                match field.name() {
+                    "ok" => self.ok = Some(value),
+                    "fingerprint_miss" => self.fingerprint_miss = Some(value),
+                    _ => {}
+                }
+            }
+            fn record_str(&mut self, field: &Field, value: &str) {
+                if field.name() == "reason" {
+                    self.reason = Some(value.to_string());
+                }
+            }
+            fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+                match field.name() {
+                    "score" => self.score = Some(format!("{value:?}")),
+                    "sources" => self.sources = Some(format!("{value:?}")),
+                    "message" => self.message = Some(format!("{value:?}")),
+                    _ => {}
+                }
+            }
+        }
+
+        struct Capture(Arc<Mutex<Vec<Captured>>>);
+        impl<S: tracing::Subscriber> Layer<S> for Capture {
+            fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+                if event.metadata().target() != "mt_server::propose" {
+                    return;
+                }
+                let mut c = Captured::default();
+                event.record(&mut c);
+                self.0.lock().unwrap().push(c);
+            }
+        }
+
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::registry().with(Capture(events.clone()));
+        let conn = mt_db::open_migrated(":memory:").expect("内存库应可迁移");
+        tracing::subscriber::with_default(subscriber, || {
+            for id in [11i64, 12] {
+                propose_one_with_sources(&conn, id, 0.85, false, &AlbumSources::default())
+                    .expect("离线环境仍应给出提案结果");
+            }
+        });
+
+        let got = events.lock().unwrap();
+        assert_eq!(
+            got.len(),
+            2,
+            "批量每首都要有一条 mt_server::propose 完成事件，实际 {got:?}"
+        );
+        let ids: Vec<i64> = got.iter().filter_map(|e| e.track_id).collect();
+        assert_eq!(ids, vec![11, 12], "每条事件要带对应曲目 id：{got:?}");
+        for e in got.iter() {
+            // 离线路径没有匹配分数，tracing 对 None 不落字段（"as available"），
+            // 因此这里只断言确实可用的字段都发出了。
+            assert!(e.ok.is_some(), "ok 字段缺失：{e:?}");
+            assert!(
+                e.fields.is_some() && e.sources.is_some(),
+                "字段计数/来源缺失：{e:?}"
+            );
+            assert!(e.fingerprint_miss.is_some(), "fingerprint_miss 缺失：{e:?}");
+            assert!(
+                e.reason
+                    .as_deref()
+                    .is_some_and(|r| r.contains("已转文本召回")),
+                "reason 应保留文本召回原因：{e:?}"
+            );
+            assert_eq!(
+                e.message.as_deref(),
+                Some("propose: 完成"),
+                "完成事件消息：{e:?}"
             );
         }
     }
