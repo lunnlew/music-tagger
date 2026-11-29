@@ -53,6 +53,62 @@ fn restore_queue_max_cache_on_panic() {
     );
 }
 
+/// 回归（R44-F125-4）：批量里同一个 track id 出现两次时，每个槽位都必须拿到
+/// 同一份非默认的专辑级源结果；源查询仍按 distinct 专辑分组只发一次。
+#[test]
+fn batch_repeated_track_id_keeps_album_sources_for_every_slot() {
+    use crate::routes::scrape::{AlbumSources, album_sources_by_group};
+
+    fn tag_db(rows: &[(i64, &str, &str)]) -> rusqlite::Connection {
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE tag(track_id INTEGER PRIMARY KEY, album TEXT, artist TEXT,
+              year INTEGER, title TEXT, track_no INTEGER, label TEXT,
+              catalog_no TEXT, track_total INTEGER);",
+        )
+        .unwrap();
+        for (id, album, artist) in rows {
+            c.execute(
+                "INSERT INTO tag(track_id, album, artist) VALUES (?1,?2,?3)",
+                rusqlite::params![id, album, artist],
+            )
+            .unwrap();
+        }
+        c
+    }
+
+    let conn = tag_db(&[(1, "A", "X"), (2, "B", "X")]);
+    let calls = std::cell::Cell::new(0);
+    let fetched = album_sources_by_group(&conn, &[1, 1, 2], |_, album, _| {
+        calls.set(calls.get() + 1);
+        AlbumSources {
+            mb: Some(crate::albumsource::ReleaseInfo {
+                release_id: format!("rel-{album}"),
+                album: album.to_string(),
+                artist: None,
+                year: Some(2003),
+                track_count: Some(13),
+            }),
+            dg: None,
+        }
+    });
+
+    let release_of = |slot: &AlbumSources| slot.mb.as_ref().map(|r| r.release_id.clone());
+    assert_eq!(fetched.len(), 3, "每个输入槽位都应有一条结果");
+    assert_eq!(
+        release_of(&fetched[0]),
+        Some("rel-A".to_string()),
+        "第一个 id=1 槽位应有专辑源结果"
+    );
+    assert_eq!(
+        release_of(&fetched[1]),
+        Some("rel-A".to_string()),
+        "重复的 id=1 槽位必须拿到同一份源结果，不能是空"
+    );
+    assert_eq!(release_of(&fetched[2]), Some("rel-B".to_string()));
+    assert_eq!(calls.get(), 2, "A、B 两组各查一次；重复 id 不额外发查询");
+}
+
 fn job_status(db: &Arc<Mutex<rusqlite::Connection>>, id: i64) -> (String, String) {
     let conn = db.lock().unwrap_or_else(|e| e.into_inner());
     conn.query_row(
@@ -640,6 +696,36 @@ async fn proposals_are_ordered_by_risk() {
     let _ = std::fs::remove_dir_all(d);
 }
 
+/// 复核 reason 的判定：刮削来源提案里的字段级 reason 只是「源备注」，
+/// 不能顶掉顶层来源标签；只有 queue_for_review 写的 origin=automation
+/// 字段级 reason 才是 gate 码。
+#[test]
+fn reason_of_uses_field_reason_only_for_automation() {
+    use crate::routes::scrape::reason_of;
+
+    let source_payload = serde_json::json!({
+        "ok": true,
+        "reason": "文本召回",
+        "proposals": [{ "field": "title", "from": "旧", "to": "新", "reason": "源备注" }],
+    });
+    let source_props = source_payload["proposals"].as_array().unwrap();
+    assert_eq!(
+        reason_of(&source_payload, source_props),
+        "文本召回",
+        "来源提案的字段级 reason 只是源备注，展示应退回顶层来源标签"
+    );
+
+    let gate_payload = serde_json::json!({
+        "proposals": [{ "field": "title", "reason": "policy:L1_fill_only", "origin": "automation" }],
+    });
+    let gate_props = gate_payload["proposals"].as_array().unwrap();
+    assert_eq!(
+        reason_of(&gate_payload, gate_props),
+        "policy:L1_fill_only",
+        "origin=automation 的字段级 reason 是 gate 码，必须优先展示"
+    );
+}
+
 /// #11 复核队列：同一张专辑的多首要能聚合成一组处理，风险/跳过原因随条目返回供界面展示。
 #[tokio::test]
 async fn proposals_expose_album_group_and_reason() {
@@ -674,8 +760,9 @@ async fn proposals_expose_album_group_and_reason() {
             )
             .unwrap();
             let payload = if i == 3 {
-                // gate 拒写的真实形态：reason 在字段级，顶层没有 reason
-                r#"{"ok":true,"proposals":[{"field":"title","from":"旧","to":"新3","reason":"阈值不足"}]}"#.to_string()
+                // gate 拒写的真实形态（patches::queue_for_review）：字段级 reason
+                // 带 origin=automation，顶层没有 reason
+                r#"{"ok":true,"proposals":[{"field":"title","from":"旧","to":"新3","reason":"policy:L1_fill_only","origin":"automation"}]}"#.to_string()
             } else {
                 format!(
                     r#"{{"ok":true,"reason":"文本召回","proposals":[{{"field":"title","from":"旧","to":"新{i}"}}]}}"#
@@ -722,8 +809,8 @@ async fn proposals_expose_album_group_and_reason() {
     );
     assert_eq!(
         by_id(3)["reason"].as_str(),
-        Some("阈值不足"),
-        "gate 跳过原因写在字段级，必须优先展示"
+        Some("policy:L1_fill_only"),
+        "origin=automation 的 gate 跳过原因写在字段级，必须优先展示"
     );
     assert!(
         by_id(1)["risk"].as_f64().unwrap_or(0.0) > 0.0,
