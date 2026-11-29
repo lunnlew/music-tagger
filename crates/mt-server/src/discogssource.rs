@@ -183,12 +183,17 @@ fn cached(conn: &Connection, key: &str) -> Option<DiscogsInfo> {
     serde_json::from_str(&raw).ok()
 }
 
-fn store(conn: &Connection, key: &str, info: &DiscogsInfo) -> Result<(), rusqlite::Error> {
+fn store(
+    conn: &Connection,
+    key: &str,
+    info: &DiscogsInfo,
+    now: i64,
+) -> Result<(), rusqlite::Error> {
     let raw = serde_json::to_string(info).unwrap_or_default();
     conn.execute(
-        "INSERT INTO preference (key, value, updated_at) VALUES (?1, ?2, unixepoch())
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = unixepoch()",
-        params![key, raw],
+        "INSERT INTO preference (key, value, updated_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        params![key, raw, now],
     )?;
     Ok(())
 }
@@ -203,6 +208,10 @@ fn now_secs() -> i64 {
 /// 详情状态独立存一份：成功一次后同一专辑不再打详情；失败写短 TTL，
 /// 避免专辑里每首曲目都重复请求（限流/故障时尤其重要）。
 const DETAIL_RETRY_SECS: i64 = 15 * 60;
+
+/// "ok" 状态冷却不得长于缓存 TTL：状态与缓存由同一个 now 写入，
+/// 若冷却更长，缓存过期后状态仍显示新鲜，会反复只回基础信息（R18-F89-2）。
+const DETAIL_OK_TTL_SECS: i64 = TTL_SECS;
 
 fn detail_state(conn: &Connection, key: &str) -> Option<(String, i64)> {
     conn.query_row(
@@ -219,8 +228,19 @@ fn claim_detail(conn: &Connection, key: &str) -> bool {
     let now = now_secs();
     let state_key = format!("{key}.detailfail");
     if let Some((state, updated)) = detail_state(conn, key) {
+        // R18-F89-2：.detailfail 与 cache 曾各自调用 SQL unixepoch()，状态可能偏新。
+        // "ok" 表示详情已写入 cache，新鲜度应以 cache 行为准；取两者较小值，
+        // 杜绝 cache 已过期而 ok 仍显示新鲜、反复只回基础信息。
+        let cache_updated: i64 = conn
+            .query_row(
+                "SELECT updated_at FROM preference WHERE key = ?1",
+                params![key],
+                |r| r.get(0),
+            )
+            .unwrap_or(updated);
+        let effective = updated.min(cache_updated);
         let fresh = match state.as_str() {
-            "ok" => now - updated < TTL_SECS,
+            "ok" => now - effective < DETAIL_OK_TTL_SECS,
             "fail" | "pending" => now - updated < DETAIL_RETRY_SECS,
             _ => false,
         };
@@ -230,31 +250,32 @@ fn claim_detail(conn: &Connection, key: &str) -> bool {
     }
     // 条件 UPDATE（已存在但过期）→ INSERT OR IGNORE（尚不存在），两条语句各自原子；
     // SQLite 串行化写入，第二个竞争者在 UPDATE 时会看到刚写入的 pending 而退出。
+    // "ok" 分支同样以 cache 行为准，兼容历史 skew 数据。
     let updated = conn
         .execute(
-            "UPDATE preference SET value = 'pending', updated_at = unixepoch()
+            "UPDATE preference SET value = 'pending', updated_at = ?2
              WHERE key = ?1 AND (
-               (value = 'ok' AND updated_at <= ?2)
-               OR (value IN ('fail', 'pending') AND updated_at <= ?3))",
-            params![state_key, now - TTL_SECS, now - DETAIL_RETRY_SECS],
+               (value = 'ok' AND min(updated_at, COALESCE((SELECT updated_at FROM preference WHERE key = ?5), updated_at)) <= ?3)
+               OR (value IN ('fail', 'pending') AND updated_at <= ?4))",
+            params![state_key, now, now - DETAIL_OK_TTL_SECS, now - DETAIL_RETRY_SECS, key],
         )
         .unwrap_or(0);
     if updated > 0 {
         return true;
     }
     conn.execute(
-        "INSERT OR IGNORE INTO preference (key, value, updated_at) VALUES (?1, 'pending', unixepoch())",
-        params![state_key],
+        "INSERT OR IGNORE INTO preference (key, value, updated_at) VALUES (?1, 'pending', ?2)",
+        params![state_key, now],
     )
     .map(|n| n > 0)
     .unwrap_or(false)
 }
 
-fn set_detail_state(conn: &Connection, key: &str, state: &str) {
+fn set_detail_state(conn: &Connection, key: &str, state: &str, now: i64) {
     if let Err(e) = conn.execute(
-        "INSERT INTO preference (key, value, updated_at) VALUES (?1, ?2, unixepoch())
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = unixepoch()",
-        params![format!("{key}.detailfail"), state],
+        "INSERT INTO preference (key, value, updated_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        params![format!("{key}.detailfail"), state, now],
     ) {
         tracing::debug!(error = %e, "Discogs 详情状态写入失败（忽略）");
     }
@@ -343,7 +364,7 @@ pub fn lookup_with(
         // 搜索接口没有图片；详情补齐
         images: Vec::new(),
     };
-    let _ = store(conn, &key, &info);
+    let _ = store(conn, &key, &info, now_secs());
     Ok(Some(info))
 }
 
@@ -356,6 +377,8 @@ pub fn lookup_with_detail(
     search: impl FnOnce(&mt_sources::DiscogsQuery) -> Result<Vec<mt_sources::Candidate>, String>,
     detail: impl FnOnce(i64) -> Result<mt_sources::DiscogsRelease, String>,
 ) -> Result<Option<DiscogsInfo>, String> {
+    // R18-F89-2：缓存与详情状态必须由同一个 now 写入，避免两次 unixepoch() 产生 skew。
+    let now = now_secs();
     let Some(mut info) = lookup_with(conn, album, artist, search)? else {
         return Ok(None);
     };
@@ -372,17 +395,17 @@ pub fn lookup_with_detail(
             apply_detail(&mut info, rel);
             // 详情写回本地缓存失败时不能标 "ok"：那会让后续曲目 7 天内都不再取详情。
             // 与详情请求失败同样写短冷却 "fail"，保留基础建议并允许后续重试。
-            match store(conn, &key, &info) {
-                Ok(()) => set_detail_state(conn, &key, "ok"),
+            match store(conn, &key, &info, now) {
+                Ok(()) => set_detail_state(conn, &key, "ok", now),
                 Err(e) => {
                     tracing::warn!(release_id = id, error = %e, "Discogs 详情缓存写入失败（保留基础建议，稍后重试）");
-                    set_detail_state(conn, &key, "fail");
+                    set_detail_state(conn, &key, "fail", now);
                 }
             }
         }
         Err(e) => {
             tracing::debug!(release_id = id, error = %e, "Discogs 详情失败（保留基础建议）");
-            set_detail_state(conn, &key, "fail");
+            set_detail_state(conn, &key, "fail", now);
         }
     }
     Ok(Some(info))
@@ -964,6 +987,36 @@ mod tests {
         assert_eq!(calls, 1, "缓存过期后必须重新取详情");
         assert_eq!(second.track_count, Some(2));
         assert_eq!(second.year, Some(1994));
+    }
+
+    // R18-F89-2：cache 与 .detailfail 曾各自调用 SQL unixepoch()，SQLite 争用下
+    // .detailfail=ok 可比 cache 新数秒；7 天边界上 cache 已过期而 ok 仍显示新鲜，
+    // claim_detail 反复拒绝抢占 → 永远只回基础信息。此处放大 skew 到 10s，
+    // 避免测试与 claim_detail 内部 now_secs() 的秒级抖动让断言不稳定。
+    #[test]
+    fn detail_state_skew_at_ttl_boundary_still_claims_detail() {
+        let c = mem();
+        let key = cache_key("乐与怒", Some("Beyond"));
+        let now = now_secs();
+        let cache_t = now - TTL_SECS - 5; // cache 已过期 5s
+        let detail_t = cache_t + 10; // skew：detailfail 比 cache 新 10s
+        c.execute(
+            "INSERT INTO preference (key, value, updated_at) VALUES (?1, '{}', ?2)",
+            params![key, cache_t],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO preference (key, value, updated_at) VALUES (?1, 'ok', ?2)",
+            params![format!("{key}.detailfail"), detail_t],
+        )
+        .unwrap();
+
+        // 旧逻辑按 detailfail 自身时间判定：now - detail_t = TTL-5 < TTL → 不抢占（BUG）。
+        // 修复后以 cache 时间为准：now - cache_t = TTL+5 > TTL → 必须抢占。
+        assert!(
+            claim_detail(&c, &key),
+            "cache 已过期时即使 detailfail=ok 仍显示新鲜，也必须重新抢占详情"
+        );
     }
 
     #[test]
