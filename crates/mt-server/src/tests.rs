@@ -696,6 +696,36 @@ async fn proposals_are_ordered_by_risk() {
     let _ = std::fs::remove_dir_all(d);
 }
 
+/// 复核 reason 的判定：刮削来源提案里的字段级 reason 只是「源备注」，
+/// 不能顶掉顶层来源标签；只有 queue_for_review 写的 origin=automation
+/// 字段级 reason 才是 gate 码。
+#[test]
+fn reason_of_uses_field_reason_only_for_automation() {
+    use crate::routes::scrape::reason_of;
+
+    let source_payload = serde_json::json!({
+        "ok": true,
+        "reason": "文本召回",
+        "proposals": [{ "field": "title", "from": "旧", "to": "新", "reason": "源备注" }],
+    });
+    let source_props = source_payload["proposals"].as_array().unwrap();
+    assert_eq!(
+        reason_of(&source_payload, source_props),
+        "文本召回",
+        "来源提案的字段级 reason 只是源备注，展示应退回顶层来源标签"
+    );
+
+    let gate_payload = serde_json::json!({
+        "proposals": [{ "field": "title", "reason": "policy:L1_fill_only", "origin": "automation" }],
+    });
+    let gate_props = gate_payload["proposals"].as_array().unwrap();
+    assert_eq!(
+        reason_of(&gate_payload, gate_props),
+        "policy:L1_fill_only",
+        "origin=automation 的字段级 reason 是 gate 码，必须优先展示"
+    );
+}
+
 /// #11 复核队列：同一张专辑的多首要能聚合成一组处理，风险/跳过原因随条目返回供界面展示。
 #[tokio::test]
 async fn proposals_expose_album_group_and_reason() {
@@ -730,8 +760,9 @@ async fn proposals_expose_album_group_and_reason() {
             )
             .unwrap();
             let payload = if i == 3 {
-                // gate 拒写的真实形态：reason 在字段级，顶层没有 reason
-                r#"{"ok":true,"proposals":[{"field":"title","from":"旧","to":"新3","reason":"阈值不足"}]}"#.to_string()
+                // gate 拒写的真实形态（patches::queue_for_review）：字段级 reason
+                // 带 origin=automation，顶层没有 reason
+                r#"{"ok":true,"proposals":[{"field":"title","from":"旧","to":"新3","reason":"policy:L1_fill_only","origin":"automation"}]}"#.to_string()
             } else {
                 format!(
                     r#"{{"ok":true,"reason":"文本召回","proposals":[{{"field":"title","from":"旧","to":"新{i}"}}]}}"#
@@ -778,8 +809,8 @@ async fn proposals_expose_album_group_and_reason() {
     );
     assert_eq!(
         by_id(3)["reason"].as_str(),
-        Some("阈值不足"),
-        "gate 跳过原因写在字段级，必须优先展示"
+        Some("policy:L1_fill_only"),
+        "origin=automation 的 gate 跳过原因写在字段级，必须优先展示"
     );
     assert!(
         by_id(1)["risk"].as_f64().unwrap_or(0.0) > 0.0,
