@@ -247,7 +247,7 @@ export function ReviewPage() {
     else if (tab === "script") list = list.filter((p) => kindOf(p) === "script");
     else if (tab === "handled") list = [...handled.values()].map((h) => h.p);
     if (highFirst && tab !== "handled") {
-      list = [...list].sort((a, b) => (pct(b.score) ?? -1) - (pct(a.score) ?? -1));
+      list = list.toSorted((a, b) => (pct(b.score) ?? -1) - (pct(a.score) ?? -1));
     }
     return list;
     // handled 是 Map，内容变化时 items 引用不变 —— 显式依赖 handled
