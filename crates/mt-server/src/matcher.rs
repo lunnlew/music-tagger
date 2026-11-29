@@ -396,6 +396,19 @@ pub fn search_text(title: &str, artist: Option<&str>) -> Vec<MatchCand> {
     search_text_against(None, &local, title, artist)
 }
 
+/// #102：手动匹配的文本源开关判定（QQ / 网易云）。
+/// 没有数据库连接时无法确认用户是否开过开关；此时必须按「关闭」处理（fail-closed），
+/// 否则 DB 打不开就会静默绕过开关出网，违背 #102「关闭后零请求」的验收语义。
+fn text_source_on(conn: Option<&rusqlite::Connection>, id: &str) -> bool {
+    match conn {
+        Some(c) => crate::config::source_enabled(c, id).unwrap_or(false),
+        None => {
+            tracing::warn!(source = id, "配置库不可用，文本源按关闭处理（fail-closed）");
+            false
+        }
+    }
+}
+
 /// 文本源兜底候选：用**本地曲目的完整标签**打分（时长、专辑这时是真信号）。
 pub fn search_text_against(
     conn: Option<&rusqlite::Connection>,
@@ -454,10 +467,7 @@ pub fn search_text_against(
     // #102：手动匹配也必须遵守统一数据源开关——关闭后不发请求。
     // 与刮削路径共用同一套节奏/熔断：手动点「匹配」也是打同一个源。
     // 被限流时宁可少给候选，也不能把「源不可用」当成「没有这个人」。
-    let source_on = |id: &str| {
-        conn.map(|c| crate::config::source_enabled(c, id).unwrap_or(false))
-            .unwrap_or(true)
-    };
+    let source_on = |id: &str| text_source_on(conn, id);
     let netease_ok =
         source_on("netease") && crate::qqsource::rate_guard::cooling_secs("netease").is_none();
     if netease_ok {
@@ -660,6 +670,16 @@ mod tests {
         assert!(
             search_text_against(Some(&conn), &local, "晴天", Some("周杰伦")).is_empty(),
             "关闭两个文本源后手动匹配不得再发请求"
+        );
+    }
+
+    /// 评审 R37-F119-2：DB 不可用时无法核对开关，必须 fail-closed 而不是静默出网。
+    #[test]
+    fn text_source_without_db_fails_closed() {
+        assert!(!text_source_on(None, "qq"), "无连接时 QQ 必须视为关闭");
+        assert!(
+            !text_source_on(None, "netease"),
+            "无连接时网易云必须视为关闭"
         );
     }
 
