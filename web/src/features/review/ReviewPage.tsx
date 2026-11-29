@@ -10,6 +10,7 @@ import {
   type ScrapeProposalItem,
 } from "../../api/client";
 import { useReadOnly } from "../library/useReadOnly";
+import { groupProposals } from "./groupProposals";
 
 /**
  * 复核确认页（S4a，照 design/redesign/review.html）。
@@ -142,12 +143,10 @@ export function ReviewPage() {
     }
   };
 
-  /** 批量接受：逐条接受（作用范围 = 勾选项，否则 = 当前视图全部） */
-  const acceptAll = async () => {
-    const target = targetItems();
-    if (target.length === 0) return;
+  /** 逐首接受的公共循环：所有批量入口共用，单条失败隔离，逐首走 acceptOne 的写入门控 */
+  const acceptMany = async (target: ScrapeProposalItem[], acting: string) => {
     setBusy(true);
-    setMsg(t("正在接受…"));
+    setMsg(acting);
     let ok = 0;
     let fail = 0;
     for (const p of target) {
@@ -159,12 +158,35 @@ export function ReviewPage() {
         fail += 1; // 单条失败不中断整批
       }
     }
-    setMsg(
-      `${t("已接受 {n} 项", { n: ok })}` +
-        (fail > 0 ? ` · ${t("{n} 项失败，建议已保留", { n: fail })}` : ""),
-    );
     setBusy(false);
     refresh();
+    return { ok, fail };
+  };
+
+  /** 批量接受：作用范围 = 勾选项，否则 = 当前视图全部 */
+  const acceptAll = async () => {
+    const target = targetItems();
+    if (target.length === 0) return;
+    const { ok, fail } = await acceptMany(target, t("正在接受…"));
+    setMsg(
+      fail > 0
+        ? t("已接受 {n} 项，{m} 项失败，建议已保留", { n: ok, m: fail })
+        : t("已接受 {n} 项", { n: ok }),
+    );
+  };
+
+  /** 整张专辑一次处理：仍然逐首走 acceptOne，不批量绕过写入门控 */
+  const acceptGroup = async (list: ScrapeProposalItem[]) => {
+    const target = list.filter(
+      (p) => realChanges(p).length > 0 && p.score !== null && !handled.has(p.track_id),
+    );
+    if (target.length === 0) return;
+    const { ok, fail } = await acceptMany(target, t("正在接受整张专辑…"));
+    setMsg(
+      fail > 0
+        ? t("已接受 {n} 首，{m} 首失败，建议已保留", { n: ok, m: fail })
+        : t("已接受 {n} 首", { n: ok }),
+    );
   };
 
   const skipAll = async () => {
@@ -197,24 +219,15 @@ export function ReviewPage() {
       setMsg(t("当前队列里没有置信度 ≥90% 的项"));
       return;
     }
-    setBusy(true);
-    setMsg(t("正在接受高置信度的 {n} 项…", { n: target.length }));
-    let ok = 0;
-    let fail = 0;
-    for (const p of target) {
-      try {
-        await acceptOne(p);
-        markHandled(p, "done");
-        ok += 1;
-      } catch {
-        fail += 1;
-      }
-    }
-    setMsg(
-      t("已接受 {n} 项", { n: ok }) + (fail > 0 ? ` · ${t("{n} 项失败，建议已保留", { n: fail })}` : ""),
+    const { ok, fail } = await acceptMany(
+      target,
+      t("正在接受高置信度的 {n} 项…", { n: target.length }),
     );
-    setBusy(false);
-    refresh();
+    setMsg(
+      fail > 0
+        ? t("已接受 {n} 项，{m} 项失败，建议已保留", { n: ok, m: fail })
+        : t("已接受 {n} 项", { n: ok }),
+    );
   };
 
   /** 批量条的作用范围：勾选了就作用于勾选的，否则作用于当前 tab 的全部 */
@@ -230,6 +243,13 @@ export function ReviewPage() {
     return list;
     // handled 是 Map，内容变化时 items 引用不变 —— 显式依赖 handled
   }, [items, tab, highFirst, handled]);
+
+  // #11 专辑聚合：后端给的 album_key 是专辑级锁的规范键，null 表示无专辑可聚。
+  // Object.groupBy 返回 null 原型对象，读桶必须用 ?? []；无专辑的条目各自成组，不硬凑一组。
+  const groups = useMemo(
+    () => groupProposals(visibleItems, t("未知专辑")),
+    [visibleItems],
+  );
 
   const targetItems = () =>
     checked.size > 0 ? visibleItems.filter((p) => checked.has(p.track_id)) : visibleItems;
@@ -389,26 +409,45 @@ export function ReviewPage() {
                 <span>{t("置信度")}</span>
                 <span />
               </div>
-              {visibleItems.map((p) => (
-                <ReviewRow
-                  key={p.track_id}
-                  item={p}
-                  selected={selId === p.track_id}
-                  checked={checked.has(p.track_id)}
-                  resolved={handled.has(p.track_id)}
-                  onOpen={() => setSelId(p.track_id)}
-                  onToggle={(on) =>
-                    setChecked((s) => {
-                      const next = new Set(s);
-                      if (on) next.add(p.track_id);
-                      else next.delete(p.track_id);
-                      return next;
-                    })
-                  }
-                  onAccept={() => void accept(p)}
-                  onSkip={() => void skip(p)}
-                  busy={busy}
-                />
+              {groups.map((g) => (
+                <div className="rv-group" key={g.key}>
+                  {g.items.length > 1 && (
+                    <div className="rv-group-head">
+                      <span className="rv-album">{g.album}</span>
+                      <span className="num">{t("{n} 首", { n: g.items.length })}</span>
+                      <button
+                        type="button"
+                        className="mini ok"
+                        disabled={busy || readOnly}
+                        aria-label={t("接受整张专辑：{album}", { album: g.album })}
+                        onClick={() => void acceptGroup(g.items)}
+                      >
+                        {t("接受整张专辑")}
+                      </button>
+                    </div>
+                  )}
+                  {g.items.map((p) => (
+                    <ReviewRow
+                      key={p.track_id}
+                      item={p}
+                      selected={selId === p.track_id}
+                      checked={checked.has(p.track_id)}
+                      resolved={handled.has(p.track_id)}
+                      onOpen={() => setSelId(p.track_id)}
+                      onToggle={(on) =>
+                        setChecked((s) => {
+                          const next = new Set(s);
+                          if (on) next.add(p.track_id);
+                          else next.delete(p.track_id);
+                          return next;
+                        })
+                      }
+                      onAccept={() => void accept(p)}
+                      onSkip={() => void skip(p)}
+                      busy={busy}
+                    />
+                  ))}
+                </div>
               ))}
               {visibleItems.length === 0 && (
                 <div className="shell-empty" style={{ height: 240 }}>
@@ -511,6 +550,13 @@ function ReviewRow({
                 : kindOf(item) === "script"
                   ? t("仅简繁差异")
                   : t("有改动")}
+              {item.priority && <span className="rv-prio"> · {item.priority}</span>}
+              {item.risk !== undefined && (
+                <span className="rv-risk num">
+                  {" · "}{t("风险")} {Math.round(item.risk * 100)}
+                </span>
+              )}
+              {item.reason && <span className="rv-reason"> · {item.reason}</span>}
             </div>
           </div>
         </div>

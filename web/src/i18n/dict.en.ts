@@ -1689,4 +1689,13 @@ Object.assign(EN, {
   "来源证据": "Source evidence",
   "{a} 家一致 · {c} 家冲突": "{a} agree · {c} conflict",
   "没有独立来源信号：高分只说明文字相似，不能当成已被证实": "No independent source signal: a high score only means the text looks similar, not that it was confirmed",
+  "未知专辑": "Unknown album",
+  "接受整张专辑": "Accept album",
+  "接受整张专辑：{album}": "Accept album: {album}",
+  "正在接受整张专辑…": "Accepting album…",
+  "已接受 {n} 首": "Accepted {n} track(s)",
+  "已接受 {n} 首，{m} 首失败，建议已保留": "Accepted {n} track(s); {m} failed, proposals kept",
+  "已接受 {n} 项，{m} 项失败，建议已保留": "Accepted {n} item(s); {m} failed, proposals kept",
+  "{n} 首": "{n} track(s)",
+  "风险": "risk",
 });

@@ -160,12 +160,16 @@ export function QueueBar() {
           </span>
         )}
         {cur.score !== null && <span className="conf-badge">{(cur.score * 100).toFixed(0)}%</span>}
+        {cur.risk !== undefined && (
+          <span className="conf-badge">{t("风险")} {Math.round(cur.risk * 100)}</span>
+        )}
       </div>
       {cur && (
         <div className="queue-body">
           <div className="queue-track">
             #{cur.track_id} {cur.current.title || t("(无标题)")}
             <span className="queue-sub"> · {cur.current.artist || t("(无艺术家)")}</span>
+            {cur.reason && <span className="queue-sub"> · {cur.reason}</span>}
           </div>
           <div className="diff-list" style={{ padding: 0 }}>
             {cur.proposals.map((p) => (

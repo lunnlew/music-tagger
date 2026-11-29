@@ -600,6 +600,97 @@ async fn proposals_are_ordered_by_risk() {
     let _ = std::fs::remove_dir_all(d);
 }
 
+/// #11 复核队列：同一张专辑的多首要能聚合成一组处理，风险/跳过原因随条目返回供界面展示。
+#[tokio::test]
+async fn proposals_expose_album_group_and_reason() {
+    let d = tmp("proposals-album-group");
+    let app = crate::routes::build(state(&d, Auth::new(Some("t".into()), None, false)));
+    {
+        let conn = mt_db::open_migrated(d.join("t.db")).unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir, created_at) VALUES (1, 'L', '/m', 0)",
+            [],
+        )
+        .unwrap();
+        for i in 1..=4i64 {
+            conn.execute(
+                "INSERT INTO track (id, library_id, rel_path, path_key, file_size, mtime,
+                                    duration_sec, last_seen_at)
+                 VALUES (?1, 1, ?2, ?2, 10, 1, 100, 1)",
+                params![i, format!("t{i}.flac")],
+            )
+            .unwrap();
+            let album = if i <= 2 {
+                "叶惠美"
+            } else if i == 3 {
+                "七里香"
+            } else {
+                ""
+            };
+            conn.execute(
+                "INSERT INTO tag (track_id, title, artist, album) VALUES (?1, ?2, '周杰伦', ?3)",
+                params![i, format!("t{i}"), album],
+            )
+            .unwrap();
+            let payload = if i == 3 {
+                // gate 拒写的真实形态：reason 在字段级，顶层没有 reason
+                r#"{"ok":true,"proposals":[{"field":"title","from":"旧","to":"新3","reason":"阈值不足"}]}"#.to_string()
+            } else {
+                format!(
+                    r#"{{"ok":true,"reason":"文本召回","proposals":[{{"field":"title","from":"旧","to":"新{i}"}}]}}"#
+                )
+            };
+            conn.execute(
+                "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+                 VALUES (?1, 'pending', 0.9, ?2, 0)",
+                params![i, payload],
+            )
+            .unwrap();
+        }
+    }
+
+    let res = app
+        .oneshot(
+            HttpRequest::get("/api/scrape/proposals")
+                .header("authorization", "Bearer t")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_str(&body_json(res).await).unwrap();
+    let items = body["items"].as_array().unwrap();
+    assert_eq!(items.len(), 4);
+    let by_id = |tid: i64| items.iter().find(|x| x["track_id"] == tid).unwrap().clone();
+    let key1 = by_id(1)["album_key"]
+        .as_str()
+        .expect("同一张专辑的条目必须带 album_key 供界面分组")
+        .to_string();
+    let key2 = by_id(2)["album_key"].as_str().unwrap().to_string();
+    let key3 = by_id(3)["album_key"].as_str().unwrap().to_string();
+    assert_eq!(key1, key2, "同专辑同歌手的两首应分到同一组");
+    assert_ne!(key1, key3, "不同专辑应分到不同组");
+    assert!(
+        by_id(4)["album_key"].is_null(),
+        "没有专辑的条目必须给 null，界面各自成组，不泄漏分隔符"
+    );
+    assert_eq!(
+        by_id(1)["reason"].as_str(),
+        Some("文本召回"),
+        "没有字段级原因时退回顶层来源标签"
+    );
+    assert_eq!(
+        by_id(3)["reason"].as_str(),
+        Some("阈值不足"),
+        "gate 跳过原因写在字段级，必须优先展示"
+    );
+    assert!(
+        by_id(1)["risk"].as_f64().unwrap_or(0.0) > 0.0,
+        "风险分要随条目返回供界面展示"
+    );
+    let _ = std::fs::remove_dir_all(d);
+}
+
 #[tokio::test]
 async fn proposals_endpoint_paginates_and_counts_truly() {
     // 队列原来硬 LIMIT 200 且 total 返回的是本页条数：
