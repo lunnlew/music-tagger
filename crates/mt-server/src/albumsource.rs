@@ -89,9 +89,13 @@ fn pick_best_release(
         if title_sim < 0.6 {
             continue;
         }
-        let artist_sim = match (artist, c.artist.as_deref()) {
+        // F-71-1：Some("")/纯空白视作缺失，避免拿空串硬比让 text_similarity=0 误杀所有候选。
+        let want = artist.map(str::trim).filter(|s| !s.is_empty());
+        let got = c.artist.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let artist_sim = match (want, got) {
             (Some(want), Some(got)) => {
-                let a = mt_core::score::text_similarity(want, got);
+                // 与 disambiguate / matcher 同一口径：集合相似度，VA/群星给中性分。
+                let a = mt_core::artist_set_similarity(want, got);
                 // 两侧都有艺术家但明显不同 → 同名不同专辑/翻唱，不选
                 if a < 0.5 {
                     continue;
@@ -366,6 +370,63 @@ mod tests {
         })
         .unwrap();
         assert_eq!(calls, 1, "不确定结果不得写入长期缓存");
+    }
+
+    // F-71-1：请求侧艺术家为 Some("") / 纯空白时，不能因为 text_similarity=0
+    // 把每个候选都判成「同名不同艺术家」而全部淘汰。空白应视作缺失（中性 0.5）。
+    #[test]
+    fn blank_request_artist_is_treated_as_missing() {
+        for want in ["", "   ", "\t\n"] {
+            let c = mem();
+            let got = lookup_with(&c, "乐与怒", Some(want), |_| {
+                Ok(vec![cand("rel-1", "乐与怒")])
+            })
+            .unwrap();
+            assert!(
+                got.is_some(),
+                "空白请求艺术家 {want:?} 应视为缺失，候选应入选：{got:?}"
+            );
+        }
+    }
+
+    // 同样地，候选侧艺术家为空白也不能误杀（一侧未知 → 不奖不罚）。
+    #[test]
+    fn blank_candidate_artist_is_treated_as_missing() {
+        for blank in ["", "  "] {
+            let c = mem();
+            let blank_artist = mt_sources::Candidate {
+                artist: Some(blank.into()),
+                ..cand("rel-1", "乐与怒")
+            };
+            let got =
+                lookup_with(&c, "乐与怒", Some("Beyond"), |_| Ok(vec![blank_artist])).unwrap();
+            assert!(
+                got.is_some(),
+                "空白候选艺术家 {blank:?} 应视为缺失：{got:?}"
+            );
+        }
+    }
+
+    // VA/群星/合辑是合辑标记，不能拿单人艺术家硬比而否掉全部候选；
+    // 统一走 artist_set_similarity 给出中性 0.5。
+    #[test]
+    fn va_artist_is_neutral_not_mismatch() {
+        for va in ["VA", "Various Artists", "群星", "合辑"] {
+            let c = mem();
+            let va_cand = mt_sources::Candidate {
+                artist: Some(va.into()),
+                ..cand("rel-1", "乐与怒")
+            };
+            let got = lookup_with(&c, "乐与怒", Some("Beyond"), |_| Ok(vec![va_cand])).unwrap();
+            assert!(got.is_some(), "VA 候选 {va:?} 应中性入选：{got:?}");
+
+            let c2 = mem();
+            let got2 = lookup_with(&c2, "乐与怒", Some(va), |_| {
+                Ok(vec![cand("rel-1", "乐与怒")])
+            })
+            .unwrap();
+            assert!(got2.is_some(), "VA 请求艺术家 {va:?} 应中性入选：{got2:?}");
+        }
     }
 
     #[test]
