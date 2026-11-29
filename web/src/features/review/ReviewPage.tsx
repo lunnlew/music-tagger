@@ -11,7 +11,7 @@ import {
 } from "../../api/client";
 import { useReadOnly } from "../library/useReadOnly";
 import { groupProposals } from "./groupProposals";
-import { selectAcceptable } from "./acceptTargets";
+import { selectAcceptable, canAcceptInline, selectHighConfidence } from "./acceptTargets";
 
 /**
  * 复核确认页（S4a，照 design/redesign/review.html）。
@@ -216,12 +216,14 @@ export function ReviewPage() {
     refresh();
   };
 
-  /** 只接受高置信度（≥90%）：逐首写入（数量少，不用后台任务） */
+  /** 只接受高置信度（≥90%）：先走统一可接受集合，再按置信度筛，逐首写入 */
   const acceptHigh = async () => {
-    const target = targetItems().filter((p) => {
-      const sc = pct(p.score);
-      return sc !== null && sc >= 90;
-    });
+    const target = selectHighConfidence(
+      targetItems(),
+      handledIds,
+      hasRealChanges,
+      pct,
+    );
     if (target.length === 0) {
       setMsg(t("当前队列里没有置信度 ≥90% 的项"));
       return;
@@ -440,6 +442,11 @@ export function ReviewPage() {
                       selected={selId === p.track_id}
                       checked={checked.has(p.track_id)}
                       resolved={handled.has(p.track_id)}
+                      canAccept={canAcceptInline(p, {
+                        busy,
+                        resolved: handled.has(p.track_id),
+                        hasRealChanges,
+                      })}
                       onOpen={() => setSelId(p.track_id)}
                       onToggle={(on) =>
                         setChecked((s) => {
@@ -486,6 +493,7 @@ function ReviewRow({
   selected,
   checked,
   resolved,
+  canAccept,
   onOpen,
   onToggle,
   onAccept,
@@ -496,6 +504,7 @@ function ReviewRow({
   selected: boolean;
   checked: boolean;
   resolved: boolean;
+  canAccept: boolean;
   onOpen: () => void;
   onToggle: (on: boolean) => void;
   onAccept: () => void;
@@ -606,7 +615,7 @@ function ReviewRow({
         <div className="rowacts">
           <button
             className="mini ok"
-            disabled={busy || resolved || changes.length === 0 || score === null}
+            disabled={!canAccept}
             title={changes.length === 0 ? t("这一项没有可接受的字段建议") : undefined}
             onClick={(e) => {
               e.stopPropagation();
