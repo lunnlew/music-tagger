@@ -443,6 +443,7 @@ export function ReviewPage() {
                       checked={checked.has(p.track_id)}
                       resolved={handled.has(p.track_id)}
                       canAccept={canAcceptInline(p, {
+                        readOnly,
                         busy,
                         resolved: handled.has(p.track_id),
                         hasRealChanges,
