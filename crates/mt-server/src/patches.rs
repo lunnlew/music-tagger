@@ -171,6 +171,30 @@ pub fn requested_automation_level(conn: &Connection, track_id: i64) -> u8 {
     per_lib.unwrap_or(global).min(3)
 }
 
+/// 批量接受（`api_scrape_apply_all`）构造 `PatchRequest` 的**唯一 seam**。
+///
+/// #47 之前调用点写死 `Policy { level: 1 }`，把用户在设置里选的 L2/L3 压回
+/// 「只补空」；#193 的自证型测试只把算出来的级别再喂回 `effective_automation_level`，
+/// 调用点回退到硬编码也发现不了。把这个构造函数放在写入链一侧，让批量路径与测试
+/// 都只能从这里取级别：请求里的 `source` 就是「当前生效配置」，不再有第二份口径。
+/// 本函数只读数据库、不写任何东西，也没有行为变更。
+pub(crate) fn batch_accept_patch_request(
+    conn: &Connection,
+    track_id: i64,
+    changes: Vec<mt_api::FieldChangeDto>,
+    score: f64,
+) -> mt_api::PatchRequest {
+    mt_api::PatchRequest {
+        track_id: track_id as i32,
+        changes,
+        source: mt_api::ConfirmSourceDto::Policy {
+            level: requested_automation_level(conn, track_id),
+        },
+        request_id: Some(format!("scrape-all-{track_id}")),
+        confidence: Some(score as f32),
+    }
+}
+
 /// 生效的自动化等级：请求声明的等级与**当前库设置的等级**取小。
 ///
 /// 等级来源优先级：曲目所属库显式设置的级别 > 全局 `automation_level`。
@@ -2231,6 +2255,120 @@ mod write_guard_tests {
             };
             assert_eq!(eff_num, expected, "生效级别应与配置一致");
         }
+    }
+
+    /// #193：自证的级别表测试不够——必须证明批量接受真正交给写入链的
+    /// `PatchRequest` 带着配置生效级别，并让 L1/L2/L3 写出可区分的结果。
+    #[test]
+    fn batch_accept_request_carries_configured_level_and_write_difference() {
+        // 生产 call site 必须走 seam；否则把构造搬回调用点写死 L1 时下面的
+        // 行为断言就再也看不见真实请求了。这一条只锁「谁构造请求」，
+        // 级别本身由下面的行为断言证明。
+        let call_site = include_str!("routes/scrape.rs");
+        assert!(
+            call_site.contains("patches::batch_accept_patch_request("),
+            "api_scrape_apply_all 必须通过 patches::batch_accept_patch_request 构造请求"
+        );
+
+        let e = env("batch-accept-request-seam");
+        let track_id: i64 = e
+            .conn
+            .query_row("SELECT id FROM track LIMIT 1", [], |r| r.get(0))
+            .unwrap();
+        // 目标字段已有非空值：L1 的「只补空」才拦得住。
+        let base = mt_core::TagSet {
+            title: Some("旧标题".into()),
+            ..Default::default()
+        };
+        let json = mt_db::tags_json(&base).unwrap();
+        mt_db::repo::upsert_tag_row(&e.conn, track_id, &base, "{}", &mt_db::stable_hash(&json))
+            .unwrap();
+
+        let mut seen = Vec::new();
+        for (global, expected_level, expected_outcome, writes_at_086) in [
+            ("1", 1u8, "skipped", false),
+            ("2", 2u8, "written", false),
+            ("3", 3u8, "written", true),
+        ] {
+            e.conn
+                .execute(
+                    "INSERT INTO preference (key, value) VALUES ('automation_level',?1)
+                     ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    params![global],
+                )
+                .unwrap();
+            crate::libraries::set_level(&e.conn, 1, "").unwrap();
+
+            let req = batch_accept_patch_request(
+                &e.conn,
+                track_id,
+                vec![mt_api::FieldChangeDto {
+                    field: "title".into(),
+                    from: Some("旧标题".into()),
+                    to: Some(format!("新标题-L{expected_level}")),
+                }],
+                0.95,
+            );
+            assert_eq!(
+                req.source,
+                ConfirmSourceDto::Policy {
+                    level: expected_level
+                },
+                "seam 必须把当前生效级别放进 PatchRequest.source"
+            );
+            assert_eq!(req.track_id, track_id as i32);
+            assert_eq!(
+                req.request_id.as_deref(),
+                Some(format!("scrape-all-{track_id}").as_str())
+            );
+            assert!((req.confidence.unwrap_or(0.0) - 0.95).abs() < 1e-6);
+
+            // 用 seam 造出的请求真走一遍写入链（去掉 request_id 避免幂等缓存）。
+            let mut write_req = req.clone();
+            write_req.request_id = None;
+            let res = accept_proposal(&e.conn, &write_req, Some("scrape")).unwrap();
+            assert_eq!(
+                res.outcome, expected_outcome,
+                "L{expected_level} 的写入结果应符合分级"
+            );
+
+            // 同一个级别再量一次「低分覆盖」：L3 门槛 0.85、L1/L2 是 0.90，
+            // 只有 L3 能在 0.86 写入（floor 显式给 0.85，避免全局配置污染）。
+            let policy_level = match req.source {
+                ConfirmSourceDto::Policy { level: 0 } => crate::policy::Level::L0,
+                ConfirmSourceDto::Policy { level: 1 } => crate::policy::Level::L1,
+                ConfirmSourceDto::Policy { level: 2 } => crate::policy::Level::L2,
+                _ => crate::policy::Level::L3,
+            };
+            let (kept, skipped) = filter_by_policy_with_circuit(
+                vec![FieldChange {
+                    field: mt_core::Field::Title,
+                    from: Some("旧标题".into()),
+                    to: Some("低分标题".into()),
+                }],
+                &base,
+                Some(0.86),
+                policy_level,
+                mt_core::CircuitState::Auto,
+                0.85,
+            );
+            assert_eq!(
+                kept.len() == 1,
+                writes_at_086,
+                "L{expected_level} 在 0.86 的写入判定"
+            );
+            assert_eq!(skipped.len() + kept.len(), 1);
+            seen.push((expected_level, res.outcome, kept.len() == 1));
+        }
+        assert_eq!(
+            seen,
+            vec![
+                (1, "skipped".to_string(), false),
+                (2, "written".to_string(), false),
+                (3, "written".to_string(), true),
+            ],
+            "L1/L2/L3 必须写出可区分的结果"
+        );
     }
 
     /// 决策审计：写盘后版本行里要能回答「当时凭什么这么写」。

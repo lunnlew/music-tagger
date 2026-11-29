@@ -515,22 +515,10 @@ pub(crate) async fn api_scrape_apply_all(State(st): State<AppState>) -> Response
             let mut write_error: Option<String> = None;
             let res = {
                 let Ok(conn) = db.lock() else { break };
-                let req = mt_api::PatchRequest {
-                    track_id: track_id as i32,
-                    changes,
-                    // 自动写回：**不能冒充手动**。这里原来是
-                    // ConfirmSourceDto::User，于是写回绕过了分级与锁
-                    // （准入闸门按 source 区分手动/自动，见 SPEC-write-guard）。
-                    // #47：级别取当前生效配置（每库 > 全局），不能写死 L1——
-                    // 否则用户在设置里选的 L2/L3 被压回「只补空」。字段锁、
-                    // 只读、ConfirmedPatch、Probation 仍由 accept_proposal 判定。
-                    source: mt_api::ConfirmSourceDto::Policy {
-                        level: patches::requested_automation_level(&conn, track_id),
-                    },
-                    request_id: Some(format!("scrape-all-{track_id}")),
-                    // 置信度 = 匹配分数。分级门控（L1 只补空、L2 精度门控）按它判定
-                    confidence: Some(score as f32),
-                };
+                // 自动写回不能冒充手动；请求字段（含 #47/#193 的当前生效级别：
+                // 每库 > 全局，不能写死 L1）统一由 patches 的只读 seam 构造。
+                // 字段锁、只读、ConfirmedPatch、Probation 仍由 accept_proposal 判定。
+                let req = patches::batch_accept_patch_request(&conn, track_id, changes, score);
                 // ADR-0001：批量接受 = **接受建议**语义，只写数据库
                 //（每首落一条标签级版本 + 置待写盘；写文件走「写入文件」动作）
                 patches::accept_proposal(&conn, &req, Some("scrape"))
