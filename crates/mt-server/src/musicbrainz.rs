@@ -252,7 +252,7 @@ fn urlencode(s: &str) -> String {
 }
 
 /// 一条字段建议：当前值 → 建议值（相同时不产生建议）
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Proposal {
     /// 只是繁体/简体写法不同（归一化后完全一致），不是真正的信息修正
     #[serde(default)]
@@ -262,7 +262,10 @@ pub struct Proposal {
     pub to: String,
     pub source: String,
     /// 同一字段的其它来源候选（#98）。顶层仍是首个候选，旧消费方不改也能读；
-    /// 序列化时始终写出，旧记录反序列化时按空数组处理。
+    /// 为空时序列化**省略**该键（`skip_serializing_if = "Vec::is_empty"`，保持单源提案旧 JSON 形状），
+    /// 旧记录缺这个键时按空数组处理（`serde(default)`）。
+    /// 注意：与 `mt_core::fusion::FieldCandidate::alternatives` 不同——那里是普通
+    /// `#[serde(default)]`，空数组也始终写出；两处序列化契约刻意不同，别照抄注释。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub alternatives: Vec<mt_core::FieldCandidate>,
 }
@@ -361,6 +364,56 @@ pub fn cache_dir_hint(_data_dir: &Path) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 评审回归：`alternatives` 用 `skip_serializing_if = "Vec::is_empty"`，
+    /// 空数组在序列化时被省略；旧记录没有这个键时按空数组处理。
+    /// 这里锁定真实 serde 行为，防止注释再次漂移（尤其是与 mt-core/fusion.rs
+    /// 里「普通 `#[serde(default)]`、始终写出」的 FieldCandidate 做对比时）。
+    #[test]
+    fn proposal_alternatives_omitted_when_empty_and_defaulted_when_absent() {
+        let proposal = Proposal {
+            script_only: false,
+            field: "year".into(),
+            from: None,
+            to: "1993".into(),
+            source: "musicbrainz".into(),
+            alternatives: Vec::new(),
+        };
+
+        // 空 alternatives：序列化时省略该键（不是写出 `[]`）。
+        let json = serde_json::to_value(&proposal).expect("proposal serializes");
+        assert!(
+            json.get("alternatives").is_none(),
+            "空的 alternatives 应被省略，实际 JSON: {json}"
+        );
+
+        // 非空时仍写出该键，旧消费方照读顶层候选。
+        let with_alt = Proposal {
+            alternatives: vec![mt_core::FieldCandidate {
+                field: "year".into(),
+                source: "discogs".into(),
+                to: Some("1994".into()),
+                score: None,
+                alternatives: Vec::new(),
+            }],
+            ..proposal
+        };
+        let json = serde_json::to_value(&with_alt).expect("proposal serializes");
+        assert!(
+            json.get("alternatives").is_some(),
+            "非空的 alternatives 应写出，实际 JSON: {json}"
+        );
+
+        // 旧记录没有 alternatives 键时按空数组处理。
+        let decoded: Proposal = serde_json::from_str(
+            r#"{"script_only":false,"field":"year","from":null,"to":"1993","source":"musicbrainz"}"#,
+        )
+        .expect("旧记录没有 alternatives 键也应能反序列化");
+        assert!(
+            decoded.alternatives.is_empty(),
+            "缺失的 alternatives 应默认为空数组"
+        );
+    }
 
     #[test]
     fn proposals_only_include_real_changes() {
