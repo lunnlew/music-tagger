@@ -532,7 +532,7 @@ fn unified_enabled_key(id: &str) -> String {
     format!("sources.{id}.enabled")
 }
 
-fn parse_enabled(v: &str) -> bool {
+pub(crate) fn parse_enabled(v: &str) -> bool {
     !matches!(
         v.trim().to_ascii_lowercase().as_str(),
         "0" | "false" | "no" | "off" | ""

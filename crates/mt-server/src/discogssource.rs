@@ -90,7 +90,11 @@ pub fn resolve(
     env: Option<Config>,
 ) -> (Config, &'static str) {
     let db = Config {
-        enabled: db_enabled == Some("1"),
+        // issue #102："启用 Discogs" 的判定与统一 source_enabled 共用同一套真值解析，
+        // 避免界面写 "true"/"yes"/"on" 时统一判定认为开、运行时这里却当作关而零请求。
+        enabled: db_enabled
+            .map(crate::config::parse_enabled)
+            .unwrap_or(false),
         token: db_token.unwrap_or_default().trim().to_string(),
     };
     if !db.token.is_empty() {
@@ -387,7 +391,10 @@ pub fn lookup(
     artist: Option<&str>,
 ) -> Result<Option<DiscogsInfo>, String> {
     let cfg = load(conn);
-    if !cfg.enabled || cfg.token.trim().is_empty() {
+    // issue #102：运行时开关统一走 source_enabled（界面/bare/legacy 键 + 环境 + 默认），
+    // 不再只信 resolve() 里的单一键解析；未知 id 时回落到 resolve 的结果。
+    let on = crate::config::source_enabled(conn, "discogs").unwrap_or(cfg.enabled);
+    if !on || cfg.token.trim().is_empty() {
         return Ok(None);
     }
     let dg = || {
@@ -927,6 +934,45 @@ mod tests {
         }
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         let _ = std::fs::remove_file(&path);
+    }
+
+    // issue #102：Discogs 运行时开关必须和统一判定 source_enabled 一致——
+    // 统一判定把 "true"/"yes"/"on" 都视为开，resolve 只认 "1" 会让界面显示开、运行时却零请求。
+    #[test]
+    fn resolve_accepts_same_truthy_values_as_unified_source_enabled() {
+        for truthy in ["1", "true", "TRUE", "yes", "on"] {
+            let (cfg, src) = resolve(Some(truthy), Some("dbtok".into()), None);
+            assert!(cfg.enabled, "{truthy} 应与统一判定一样视为启用");
+            assert_eq!(src, "db");
+        }
+        for falsy in ["0", "false", "no", "off", ""] {
+            let (cfg, _) = resolve(Some(falsy), Some("dbtok".into()), None);
+            assert!(!cfg.enabled, "{falsy} 应与统一判定一样视为关闭");
+        }
+    }
+
+    #[test]
+    fn lookup_gate_and_unified_source_enabled_agree_on_truthy_values() {
+        let c = mem();
+        set_pref(&c, KEY_TOKEN, "tok").unwrap();
+        for truthy in ["1", "true", "TRUE", "yes", "on"] {
+            set_pref(&c, KEY_ENABLED, truthy).unwrap();
+            assert_eq!(
+                crate::config::source_enabled(&c, "discogs"),
+                Some(true),
+                "{truthy} 统一判定应为开"
+            );
+            assert!(load(&c).enabled, "{truthy} load 应与统一判定一致");
+        }
+        for falsy in ["0", "false", "no", "off", ""] {
+            set_pref(&c, KEY_ENABLED, falsy).unwrap();
+            assert_eq!(
+                crate::config::source_enabled(&c, "discogs"),
+                Some(false),
+                "{falsy} 统一判定应为关"
+            );
+            assert!(!load(&c).enabled, "{falsy} load 应与统一判定一致");
+        }
     }
 
     #[test]
