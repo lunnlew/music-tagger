@@ -1724,3 +1724,47 @@ async fn track_detail_includes_extension_columns_from_tag_row() {
     assert_eq!(v["tags"]["isrc"], "JPX123", "扩展列不能丢：{body}");
     let _ = std::fs::remove_dir_all(d);
 }
+
+/// 评审回归 R44-F125-2：`album_sources_by_group` 的组内映射处，注释必须准确描述
+/// 「每组查一次源、组内逐曲克隆」；旧注释谎称「不做 clone」，与紧邻的
+/// `sources.mb.clone()` / `sources.dg.clone()` 矛盾。
+#[test]
+fn scrape_group_mapping_comment_describes_in_group_clone() {
+    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/routes/scrape.rs"))
+        .expect("应能读到 src/routes/scrape.rs");
+
+    // 只截取目标函数体，避免全文件朴素匹配误伤别处注释。
+    let from = src
+        .find("fn album_sources_by_group(")
+        .expect("scrape.rs 应含 album_sources_by_group");
+    let tail = &src[from..];
+    let to = tail
+        .find("fn album_proposals_from_sources(")
+        .expect("album_sources_by_group 后应接 album_proposals_from_sources");
+    let region = &tail[..to];
+
+    // 取 by_id.insert 上方最近的一行注释。
+    let insert_at = region
+        .find("by_id.insert(")
+        .expect("分组映射循环应写 by_id.insert");
+    let nearest = region[..insert_at]
+        .lines()
+        .rev()
+        .find(|line| line.trim_start().starts_with("//"))
+        .expect("by_id.insert 上方应有分组映射注释")
+        .trim()
+        .to_string();
+
+    assert!(
+        !nearest.contains("不做 clone") && !nearest.contains("不克隆"),
+        "组映射注释不能再声称不做 clone，实际每组内逐曲 clone：{nearest}"
+    );
+    assert!(
+        nearest.contains("组内") && (nearest.contains("clone") || nearest.contains("克隆")),
+        "注释应说明源结果只在本组内 clone：{nearest}"
+    );
+    assert!(
+        nearest.contains("共享") || nearest.contains("一次"),
+        "注释应说明源结果每组只查一次（共享）：{nearest}"
+    );
+}

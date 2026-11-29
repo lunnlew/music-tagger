@@ -1435,7 +1435,7 @@ fn album_sources_by_group(
             None => AlbumSources::default(),
         };
         for id in track_ids {
-            // 同一组共享同一份源结果；源对象只在组内借用，不做 clone
+            // 同一组共享同一份源结果：只在组内克隆（≤10 首），不再每首发查询
             by_id.insert(
                 id,
                 AlbumSources {
