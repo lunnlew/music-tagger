@@ -52,7 +52,7 @@ test("selector keeps the incoming global risk order", () => {
 // 把带 score:null 的真实条目喂给 canAcceptInline：一旦有人重新加回置信度门闩，
 // 这条断言就会失败，不再只是间接证明。
 test("inline single accept stays enabled for suggestions without confidence", () => {
-  const flags = { busy: false, resolved: false, hasRealChanges: hasChanges };
+  const flags = { busy: false, resolved: false, hasRealChanges: hasChanges, readOnly: false };
   assert.equal(
     canAcceptInline(item(1, null), flags),
     true,
@@ -80,6 +80,38 @@ test("inline single accept stays enabled for suggestions without confidence", ()
   );
 });
 
+// R47-F129-1：行内单条「接受」按钮曾不尊重只读模式——抽屉 / 批量入口都按
+// readOnly 禁用，唯独行内按钮仍可调 acceptOne → tracksApi.patch() 撞 403 写闸门。
+// 只读时必须禁用；可写时口径与之前完全一致（置信度为空 / 有实质改动照常可用）。
+test("inline single accept is gated by read-only mode", () => {
+  const flags = { busy: false, resolved: false, hasRealChanges: hasChanges, readOnly: false };
+  assert.equal(
+    canAcceptInline(item(1, null), { ...flags, readOnly: true }),
+    false,
+    "只读模式下文本兜底建议也不得允许行内接受",
+  );
+  assert.equal(
+    canAcceptInline(item(2, 0.95), { ...flags, readOnly: true }),
+    false,
+    "只读模式下高置信度项同样必须禁用行内接受",
+  );
+  assert.equal(
+    canAcceptInline(item(3, null), { ...flags, readOnly: false }),
+    true,
+    "可写模式下文本兜底建议（置信度为空）照常可用",
+  );
+  assert.equal(
+    canAcceptInline(item(4, 0.95), { ...flags, readOnly: false }),
+    true,
+    "可写模式下高置信度项照常可用",
+  );
+  assert.equal(
+    canAcceptInline(item(5, 0.9, 0), { ...flags, readOnly: false }),
+    false,
+    "可写模式下无实质改动仍不可用",
+  );
+});
+
 // 结构性守卫：ReviewRow 的行内接受按钮 disabled 必须走 canAcceptInline，
 // 不得再出现 `|| score === null`（防止直接改回 ReviewPage.tsx 绕过纯函数测试）。
 test("inline accept button delegates disabled state to canAcceptInline, not a score gate", () => {
@@ -93,6 +125,13 @@ test("inline accept button delegates disabled state to canAcceptInline, not a sc
   assert.ok(acceptBtn, "找到行内单条接受按钮（带「没有可接受的字段建议」提示）");
   assert.match(acceptBtn[1], /canAccept/, "disabled 应由 canAcceptInline 派生的 canAccept 决定");
   assert.doesNotMatch(acceptBtn[1], /score/, "disabled 不得再按置信度拦截");
+  const callArgs = src.match(/canAcceptInline\(\s*p,\s*\{([\s\S]*?)\}\s*\)/);
+  assert.ok(callArgs, "找到 ReviewPage 中 canAcceptInline(p, { ... }) 的调用点");
+  assert.match(
+    callArgs[1],
+    /readOnly/,
+    "调用点必须把 readOnly 传进 flags，删掉这一行会重新放回只读模式可点的 bug",
+  );
 });
 
 // R46-F127-2：acceptHigh 曾自建过滤，未排除已处理项与无实质改动项。
