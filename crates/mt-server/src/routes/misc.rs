@@ -505,12 +505,16 @@ pub(crate) async fn api_match(State(st): State<AppState>, Json(req): Json<MatchR
                 let mut cands = other.as_ref().ok().cloned().unwrap_or_default();
                 // 用本地曲目的**完整标签**打分（时长/专辑/年份这时是真信号），
                 // 不再只比标题和艺术家
-                let local = mt_db::open(&db_path)
-                    .map(|c| matcher::local_meta(&c, track_id))
+                let conn = mt_db::open(&db_path).ok();
+                let local = conn
+                    .as_ref()
+                    .map(|c| matcher::local_meta(c, track_id))
                     .unwrap_or_default();
                 let text = title
                     .as_deref()
-                    .map(|t| matcher::search_text_against(&local, t, artist.as_deref()))
+                    .map(|t| {
+                        matcher::search_text_against(conn.as_ref(), &local, t, artist.as_deref())
+                    })
                     .unwrap_or_default();
                 if text.is_empty() && fp.is_none() {
                     return other;

@@ -393,11 +393,16 @@ pub fn search_text(title: &str, artist: Option<&str>) -> Vec<MatchCand> {
         artist: artist.map(|s| s.to_string()),
         ..Default::default()
     };
-    search_text_against(&local, title, artist)
+    search_text_against(None, &local, title, artist)
 }
 
 /// 文本源兜底候选：用**本地曲目的完整标签**打分（时长、专辑这时是真信号）。
-pub fn search_text_against(local: &TrackMeta, title: &str, artist: Option<&str>) -> Vec<MatchCand> {
+pub fn search_text_against(
+    conn: Option<&rusqlite::Connection>,
+    local: &TrackMeta,
+    title: &str,
+    artist: Option<&str>,
+) -> Vec<MatchCand> {
     let title = title.trim();
     if title.is_empty() {
         return Vec::new();
@@ -446,9 +451,15 @@ pub fn search_text_against(local: &TrackMeta, title: &str, artist: Option<&str>)
         });
     };
 
+    // #102：手动匹配也必须遵守统一数据源开关——关闭后不发请求。
     // 与刮削路径共用同一套节奏/熔断：手动点「匹配」也是打同一个源。
     // 被限流时宁可少给候选，也不能把「源不可用」当成「没有这个人」。
-    let netease_ok = crate::qqsource::rate_guard::cooling_secs("netease").is_none();
+    let source_on = |id: &str| {
+        conn.map(|c| crate::config::source_enabled(c, id).unwrap_or(false))
+            .unwrap_or(true)
+    };
+    let netease_ok =
+        source_on("netease") && crate::qqsource::rate_guard::cooling_secs("netease").is_none();
     if netease_ok {
         crate::qqsource::rate_guard::pace("netease");
         if let Ok(hits) = mt_sources::NetEase::default().search_tracks(&term, 8) {
@@ -471,7 +482,10 @@ pub fn search_text_against(local: &TrackMeta, title: &str, artist: Option<&str>)
     // 网易云已经给出像样答案就不必再等 QQ：QQ 的搜索接口目前返回 500，
     // 每次都要走完重试才放弃，白白拖几秒。
     let netease_good = out.first().map(|c| c.score).unwrap_or(0.0) >= 0.6;
-    if !netease_good && let Ok(hits) = mt_sources::QQMusic::default().search_tracks(&term, 8) {
+    if !netease_good
+        && source_on("qq")
+        && let Ok(hits) = mt_sources::QQMusic::default().search_tracks(&term, 8)
+    {
         let mut qq_out: Vec<MatchCand> = Vec::new();
         let mut qq_metas: Vec<TrackMeta> = Vec::new();
         for h in hits {
@@ -630,6 +644,24 @@ pub fn field_evidence(selected: &MatchCand, all: &[MatchCand]) -> Vec<FieldEvide
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #102：手动匹配里的 QQ / 网易云兜底必须遵守统一开关；
+    /// 两个源都关闭时不应发起请求，直接返回空候选（空库避免误命中真实网络）。
+    #[test]
+    fn manual_match_text_fallback_respects_source_switches() {
+        let conn = mt_db::open_migrated(":memory:").unwrap();
+        crate::config::save(&conn, "qq.fallback", Some("0")).unwrap();
+        crate::config::save(&conn, "netease.fallback", Some("0")).unwrap();
+        let local = TrackMeta {
+            title: Some("晴天".to_string()),
+            artist: Some("周杰伦".to_string()),
+            ..Default::default()
+        };
+        assert!(
+            search_text_against(Some(&conn), &local, "晴天", Some("周杰伦")).is_empty(),
+            "关闭两个文本源后手动匹配不得再发请求"
+        );
+    }
 
     #[test]
     fn production_search_uses_the_shared_mb_rate_budget() {
