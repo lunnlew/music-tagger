@@ -153,6 +153,16 @@ impl MusicBrainzSource {
         self.base = base;
         self
     }
+
+    /// 构造 MB 客户端的唯一入口：`search` 与回归测试共用，便于断言它是否走
+    /// 进程级共享的限流器/缓存（#86）。
+    fn build_client(&self) -> MusicBrainz {
+        MusicBrainz::with_client_shared(
+            (self.make_client)(),
+            self.base.clone(),
+            crate::musicbrainz::MB_USER_AGENT.to_string(),
+        )
+    }
 }
 
 impl MetadataSource for MusicBrainzSource {
@@ -161,11 +171,7 @@ impl MetadataSource for MusicBrainzSource {
     }
 
     fn search(&self, q: &SearchQuery) -> Result<Vec<SourceCandidate>, SourceError> {
-        let mb = MusicBrainz::with_client(
-            (self.make_client)(),
-            self.base.clone(),
-            crate::musicbrainz::MB_USER_AGENT.to_string(),
-        );
+        let mb = self.build_client();
         let hits = mb.search_release(&crate::musicbrainz::ReleaseQuery {
             title: q.title.clone(),
             artist: q.artist.clone(),
@@ -492,6 +498,20 @@ mod tests {
         assert_eq!(c.artist.as_deref(), Some("The Beatles"));
         assert_eq!(c.year, Some(1969));
         assert_eq!(c.track_count, Some(17));
+    }
+
+    /// #86：Provider 是生产 `SourceRegistry` 里的 release 搜索实现，必须与
+    /// recording 查询共用进程级 MB 限流预算；否则两套 1 req/s 叠加仍会超过
+    /// MB 按 IP 的上限。构造入口与 `search` 共用，断言才真正覆盖生产调用点。
+    #[test]
+    fn mb_adapter_uses_process_shared_rate_budget() {
+        let src = MusicBrainzSource::with_factory(|| Box::new(FakeClient::new()));
+        let mb = src.build_client();
+        let shared = crate::musicbrainz::shared_rate();
+        assert!(
+            Arc::ptr_eq(mb.rate(), &shared),
+            "provider 构造的 MB 客户端必须复用进程级共享限流器，不能新建独立预算"
+        );
     }
 
     #[test]
