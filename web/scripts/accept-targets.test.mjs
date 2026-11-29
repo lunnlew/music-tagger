@@ -52,7 +52,7 @@ test("selector keeps the incoming global risk order", () => {
 // 把带 score:null 的真实条目喂给 canAcceptInline：一旦有人重新加回置信度门闩，
 // 这条断言就会失败，不再只是间接证明。
 test("inline single accept stays enabled for suggestions without confidence", () => {
-  const flags = { busy: false, resolved: false, hasRealChanges: hasChanges };
+  const flags = { busy: false, resolved: false, hasRealChanges: hasChanges, readOnly: false };
   assert.equal(
     canAcceptInline(item(1, null), flags),
     true,
@@ -125,6 +125,13 @@ test("inline accept button delegates disabled state to canAcceptInline, not a sc
   assert.ok(acceptBtn, "找到行内单条接受按钮（带「没有可接受的字段建议」提示）");
   assert.match(acceptBtn[1], /canAccept/, "disabled 应由 canAcceptInline 派生的 canAccept 决定");
   assert.doesNotMatch(acceptBtn[1], /score/, "disabled 不得再按置信度拦截");
+  const callArgs = src.match(/canAcceptInline\(\s*p,\s*\{([\s\S]*?)\}\s*\)/);
+  assert.ok(callArgs, "找到 ReviewPage 中 canAcceptInline(p, { ... }) 的调用点");
+  assert.match(
+    callArgs[1],
+    /readOnly/,
+    "调用点必须把 readOnly 传进 flags，删掉这一行会重新放回只读模式可点的 bug",
+  );
 });
 
 // R46-F127-2：acceptHigh 曾自建过滤，未排除已处理项与无实质改动项。
