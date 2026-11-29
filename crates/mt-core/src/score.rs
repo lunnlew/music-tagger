@@ -156,7 +156,14 @@ pub fn similarity(a: &str, b: &str) -> f32 {
             similarity_plain(&ba, &bb)
         };
         if ma == mb {
-            return base_sim;
+            // 两侧只剩录音版本标记、基准标题都为空：标记集合相同即同一标题
+            // （"Live"/"Live"、"Remastered"/"Remastered"、"Demo"/"Demo"）。
+            // 其余情况仍走基准相似度，一侧有标记的 0.5 口径不变。
+            return if normalized(&ba).is_empty() && normalized(&bb).is_empty() {
+                1.0
+            } else {
+                base_sim
+            };
         }
         let factor = if ma.is_empty() || mb.is_empty() {
             0.5 // 录音版本一侧为空（spec §6：0.5）
@@ -552,5 +559,26 @@ mod tests {
         let sum: f32 = b.weighted(&w).iter().map(|(_, v)| *v).sum();
         assert!((sum - total).abs() < 1e-4, "sum={sum} total={total}");
         assert_eq!(b.known, [true, false, false, false, false, true, false]);
+    }
+
+    #[test]
+    fn marker_only_titles_with_equal_markers_score_one() {
+        // 回归（issue #181 / F-16-15）：标题只剩录音版本标记时，去掉标记后的
+        // 基准为空；两侧标记集合相同就是同一个标题，不能因为基准为空判 0 分。
+        let cases = [
+            ("Live", "Live", 1.0),
+            ("Remastered", "Remastered", 1.0),
+            ("Demo", "Demo", 1.0),
+            // 不同标记仍是不同标题；一侧有标记仍是 spec §6 的 0.5。
+            ("Live", "Demo", 0.0),
+            ("晴天", "晴天 Live", 0.5),
+        ];
+        for (a, b, expected) in cases {
+            assert_eq!(
+                similarity(a, b),
+                expected,
+                "similarity({a:?}, {b:?}) 应为 {expected}"
+            );
+        }
     }
 }
