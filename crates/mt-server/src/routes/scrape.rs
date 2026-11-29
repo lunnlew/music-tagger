@@ -1010,6 +1010,9 @@ pub(crate) struct ProposeOutcome {
     pub ok: bool,
     pub score: Option<f64>,
     pub proposals: Vec<musicbrainz::Proposal>,
+    /// 非选中源独有字段的候选证据（#116）：只进 payload 供冲突判定，
+    /// 不在 `proposals` 写盘集合里，写闸门消费方读不到也不会写。
+    pub evidence: Vec<mt_core::FieldCandidate>,
     pub reason: Option<String>,
     pub fingerprint_miss: bool,
     /// 统一识别 seam 给出的机器可读信号；None 表示未知，不能当 0 或 false 消费。
@@ -1025,6 +1028,7 @@ impl ProposeOutcome {
             "ok": self.ok,
             "score": self.score,
             "proposals": self.proposals,
+            "evidence": self.evidence,
             "reason": self.reason,
             "fingerprint_miss": self.fingerprint_miss,
             "margin": self.margin,
@@ -1248,19 +1252,54 @@ pub(crate) fn merge_by_field(
     out
 }
 
-/// 把一次召回里所有源的提案按字段收进选中命中：
-/// 选中源的候选保持顶层，其余源（含 NFO / QQ / 网易云 / Discogs）作为 alternatives。
-fn merge_hit_proposals(
+/// 多源证据收集（#98 / #116）：顶层可写 proposals 只保留选中源的候选，
+/// 非选中命中的候选一律作为 alternatives / evidence 保留，绝不提升到写盘集合。
+/// 返回的 evidence 只进 payload 供冲突判定消费，写盘口不读它。
+pub(crate) fn collect_multi_source_evidence(
     selected: &textsource::UnifiedHit,
     all_hits: &[textsource::UnifiedHit],
-) -> Vec<musicbrainz::Proposal> {
-    let mut out = selected.proposals.clone();
+) -> (Vec<musicbrainz::Proposal>, Vec<mt_core::FieldCandidate>) {
+    let mut top = selected.proposals.clone();
+    let mut evidence: Vec<mt_core::FieldCandidate> = Vec::new();
+    let candidate = |p: &musicbrainz::Proposal, score: f32| mt_core::FieldCandidate {
+        field: p.field.clone(),
+        source: p.source.clone(),
+        to: Some(p.to.clone()),
+        score: Some(score as f64),
+        alternatives: Vec::new(),
+    };
     for hit in all_hits {
-        if hit.source != selected.source {
-            out = merge_by_field(out, hit.proposals.clone());
+        if hit.source == selected.source {
+            continue;
+        }
+        for p in &hit.proposals {
+            match top.iter_mut().find(|existing| existing.field == p.field) {
+                // 选中源已有该字段：同值 = 一致证据，异值 = 冲突候选，都只进 alternatives。
+                Some(existing) => {
+                    let c = candidate(p, hit.score);
+                    if !existing
+                        .alternatives
+                        .iter()
+                        .any(|a| a.source == c.source && a.to == c.to)
+                    {
+                        existing.alternatives.push(c);
+                    }
+                }
+                // 选中源对该字段无提案（认可本地值 / 无数据）：只记非写盘证据，
+                // 绝不 push 到顶层——顶层就是 ConfirmedPatch 的写盘口（#116）。
+                None => {
+                    let c = candidate(p, hit.score);
+                    if !evidence
+                        .iter()
+                        .any(|a| a.field == c.field && a.source == c.source && a.to == c.to)
+                    {
+                        evidence.push(c);
+                    }
+                }
+            }
         }
     }
-    out
+    (top, evidence)
 }
 
 /// 专辑级建议：album（仅缺失时）/ artist / year / Discogs 扩展字段（label/catalog_no/track_total）。
@@ -1481,6 +1520,7 @@ fn outcome_from_hits(
             ok: true,
             score: None,
             proposals: Vec::new(),
+            evidence: Vec::new(),
             reason: base_reason.or_else(|| Some("没有可用候选".into())),
             fingerprint_miss,
             margin: None,
@@ -1499,6 +1539,7 @@ fn outcome_from_hits(
             ok: false,
             score: Some(sel.score as f64),
             proposals: Vec::new(),
+            evidence: Vec::new(),
             reason: Some(format!(
                 "{reason}；综合分低于采纳下限（margin {:.2}）",
                 sel.margin
@@ -1513,11 +1554,12 @@ fn outcome_from_hits(
     // ambiguous 时仍给建议，但 ok=false → 人工复核；信任度维度仍来自 recognizer。
     let ok =
         sel.accepted && !sel.ambiguous && sel.hit.source == "acoustid" && !sel.hit.fingerprint_miss;
-    let proposals = merge_hit_proposals(&sel.hit, &hits);
+    let (proposals, evidence) = collect_multi_source_evidence(&sel.hit, &hits);
     ProposeOutcome {
         ok,
         score: Some(sel.score as f64),
         proposals,
+        evidence,
         reason: Some(reason),
         fingerprint_miss: sel.hit.fingerprint_miss,
         margin: Some(sel.margin as f64),

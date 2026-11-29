@@ -410,6 +410,59 @@ fn merge_agreement_keeps_consensus_evidence() {
 }
 
 #[test]
+fn unselected_source_candidates_never_enter_writable_proposals() {
+    // #116 回归：选中源对某字段无提案时，非选中源的异值不得被提升到顶层可写集合。
+    let p = |field: &str, to: &str, source: &str| musicbrainz::Proposal {
+        script_only: false,
+        field: field.into(),
+        from: None,
+        to: to.into(),
+        source: source.into(),
+        alternatives: Vec::new(),
+    };
+    let hit = |source: &str, proposals: Vec<musicbrainz::Proposal>| textsource::UnifiedHit {
+        source: source.into(),
+        score: 0.9,
+        proposals,
+        reason: String::new(),
+        meta: mt_core::TrackMeta::default(),
+        fingerprint_miss: false,
+    };
+    let selected = hit("musicbrainz", vec![p("year", "1994", "musicbrainz")]);
+    let other = hit(
+        "qq",
+        vec![
+            p("year", "1999", "qq"),       // 同字段异值 → alternatives
+            p("artist", "别的歌手", "qq"), // 选中源无提案 → 只进 evidence
+        ],
+    );
+
+    let (top, evidence) = collect_multi_source_evidence(&selected, &[other]);
+
+    assert_eq!(top.len(), 1, "顶层可写集合仍只含选中源的字段：{top:?}");
+    assert_eq!(top[0].field, "year");
+    assert_eq!(top[0].source, "musicbrainz");
+    assert_eq!(top[0].to, "1994", "选中源的值不被非选中源覆盖");
+    assert!(
+        top[0]
+            .alternatives
+            .iter()
+            .any(|a| a.source == "qq" && a.to.as_deref() == Some("1999")),
+        "同字段异值只作为 alternatives 证据"
+    );
+    assert!(
+        !top.iter().any(|x| x.field == "artist"),
+        "选中源没有提案的字段不得提升到顶层写盘集合"
+    );
+    assert!(
+        evidence
+            .iter()
+            .any(|a| a.field == "artist" && a.source == "qq"),
+        "非选中源独有字段仍作为非写盘证据保留"
+    );
+}
+
+#[test]
 fn non_music_paths_queue_last() {
     // 用真实 schema 验证排序：普通歌曲 → 排在 DJ/听书/现场 前面
     let d = tmp("non-music-rank");
