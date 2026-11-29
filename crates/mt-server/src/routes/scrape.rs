@@ -2356,6 +2356,25 @@ mod tests {
         assert_eq!(proposal_status(&merged), "failed");
     }
 
+    /// 写失败时若原 payload 已损坏（非法 JSON），无法合并提案，只能退回干净的
+    /// 失败体；但失败语义必须完整，否则 worker 会把该项当成 noop，退避重试失效。
+    #[test]
+    fn write_failure_with_corrupt_payload_still_flags_failed_for_retry() {
+        let degraded = batch_item_payload_with_error("{not valid json", "数据库磁盘已满", 123);
+        // 原 payload 不可解析、无法合并提案 → 退回干净的失败体，但失败语义必须完整。
+        assert_eq!(degraded["ok"], false);
+        assert_eq!(degraded["accepted"], false);
+        assert_eq!(degraded["error"], true);
+        assert_eq!(degraded["error_message"], "数据库磁盘已满");
+        assert_eq!(degraded["at"], 123);
+        assert_eq!(degraded["proposals"].as_array().map(Vec::len), Some(0));
+        assert_eq!(
+            proposal_status(&degraded),
+            "failed",
+            "损坏 payload 的降级体也必须能被 worker 识别为 failed，否则退避重试失效"
+        );
+    }
+
     #[test]
     fn unified_selection_ranks_candidates_with_core_engine() {
         let hits = vec![
