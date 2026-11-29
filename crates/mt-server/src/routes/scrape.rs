@@ -1356,10 +1356,10 @@ pub(crate) fn collect_multi_source_evidence(
 
 /// 一次专辑级查询的结果，可复用给同组所有曲目（issue #104）。
 /// 只存源给出的专辑级事实；曲序等逐曲字段仍按每首自己的标签重算，保证与逐曲路径一致。
-#[derive(Default)]
-struct AlbumSources {
-    mb: Option<albumsource::ReleaseInfo>,
-    dg: Option<discogssource::DiscogsInfo>,
+#[derive(Default, Clone)]
+pub(crate) struct AlbumSources {
+    pub(crate) mb: Option<albumsource::ReleaseInfo>,
+    pub(crate) dg: Option<discogssource::DiscogsInfo>,
 }
 
 /// 专辑级查询 seam：每组只调一次（MB + Discogs 各一次），生产走真网络，测试注入计数器。
@@ -1388,7 +1388,7 @@ fn load_album_sources(
 
 /// 按 (album, artist) 归一化分组，每组只取一次源结果；返回顺序与输入 id 一致。
 /// 没有专辑名的曲目各自成组，不改变其逐曲路径。
-fn album_sources_by_group(
+pub(crate) fn album_sources_by_group(
     conn: &rusqlite::Connection,
     ids: &[i64],
     fetch: impl Fn(&rusqlite::Connection, &str, Option<&str>) -> AlbumSources,
@@ -1445,8 +1445,10 @@ fn album_sources_by_group(
             );
         }
     }
+    // 非破坏性读取：同一 id 在输入里出现多次时，每次都要拿到同一份组结果；
+    // remove 会让第二个槽位读到 default（空源），批量结果因此不一致。
     ids.iter()
-        .map(|id| by_id.remove(id).unwrap_or_default())
+        .map(|id| by_id.get(id).cloned().unwrap_or_default())
         .collect()
 }
 
