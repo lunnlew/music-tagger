@@ -69,7 +69,7 @@ pub fn candidate_to_proposals(
 pub enum Fallback {
     /// 命中：带候选元数据与建议，交给统一识别 seam 排序
     Hit(UnifiedHit),
-    /// 关闭（MT_TEXT_FALLBACK=0）
+    /// 关闭（文本兜底开关关闭，或 MusicBrainz 数据源被禁用）
     Disabled,
     /// 曲目没有标题，无法文本搜索
     NoTitle,
@@ -94,7 +94,8 @@ pub fn maybe_fallback(conn: &Connection, track_id: i64) -> Fallback {
     })
 }
 
-/// 可注入搜索器的版本（测试用 fake，避免真网络）。不检查 MB 熔断。
+/// 可注入搜索器的版本（测试用 fake，避免真网络）。不检查 MB 熔断，
+/// 但仍检查统一数据源开关（生产路径统一走 maybe_fallback_with_busy）。
 // 生产路径统一走 maybe_fallback_with_busy（注入真实 busy 判定）；
 // 本入口保留给测试与未来的外部注入调用方，故显式豁免 dead_code。
 #[allow(dead_code)]
@@ -117,7 +118,10 @@ fn maybe_fallback_with_busy(
         &mt_sources::musicbrainz::ReleaseQuery,
     ) -> Result<Vec<mt_sources::Candidate>, String>,
 ) -> Fallback {
-    if !crate::config::cached_bool("scrape.text_fallback") {
+    // issue #102：统一走 source_enabled 合成门闩——MB 在 /api/sources 里被关掉，
+    // 或 scrape.text_fallback 被显式关闭，都不发文本兜底请求。
+    // 不能只读缓存里的 scrape.text_fallback：那只反映文本兜底开关，漏掉整个数据源关闭。
+    if !crate::config::mb_text_fallback_enabled(conn) {
         return Fallback::Disabled;
     }
     let (title, artist, album, year): (
@@ -378,6 +382,32 @@ mod tests {
         // 库里没有该曲目（无 title）→ 不应触发任何网络，直接 None
         let conf = rusqlite::Connection::open_in_memory().unwrap();
         assert!(matches!(maybe_fallback(&conf, 1), Fallback::NoTitle));
+    }
+
+    /// issue #102：用户在 /api/sources 关掉 MusicBrainz 后，文本兜底入口不得再发 MB 请求。
+    #[test]
+    fn musicbrainz_off_skips_text_fallback_without_search() {
+        let conf = rusqlite::Connection::open_in_memory().unwrap();
+        conf.execute_batch(
+            "CREATE TABLE preference (key TEXT PRIMARY KEY, value TEXT NOT NULL,
+                                      updated_at INTEGER NOT NULL);
+             CREATE TABLE tag(track_id INTEGER, title TEXT, artist TEXT, album TEXT, year INTEGER);
+             INSERT INTO tag VALUES(1, '晴天', NULL, NULL, NULL);",
+        )
+        .unwrap();
+        let mut list = crate::sources::defaults();
+        let mb = list
+            .iter_mut()
+            .find(|s| s.id == "musicbrainz")
+            .expect("defaults 含 MusicBrainz");
+        mb.enabled = false; // 显式关闭 MusicBrainz 数据源
+        crate::sources::save(&conf, &list).unwrap();
+
+        let out = maybe_fallback_with(&conf, 1, |_| panic!("MusicBrainz 已关闭，不应发起任何搜索"));
+        assert!(
+            matches!(out, Fallback::Disabled),
+            "MB 关闭时文本兜底必须 Disabled: {out:?}"
+        );
     }
 
     #[test]
