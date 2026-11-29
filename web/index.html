@@ -8,12 +8,13 @@
       // 防 FOUC：在首帧前把存储的主题映射到 meta，早于 React 接管。
       try {
         var mtTheme = localStorage.getItem("mt.theme");
+        // 与 getTheme() 一致：null / 非法值回落到 dark（原生 UI 的 meta 真值也要跟着变）。
+        if (mtTheme !== "light" && mtTheme !== "dark" && mtTheme !== "system") mtTheme = "dark";
         var mtDark = mtTheme === "dark" ||
-          (mtTheme === "system" && matchMedia("(prefers-color-scheme: dark)").matches) ||
-          mtTheme === null; // 与 getTheme() 的深色缺省一致
+          (mtTheme === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
         document.documentElement.dataset.theme = mtDark ? "dark" : "light";
         document.querySelector('meta[name="color-scheme"]').content =
-          mtTheme === "light" || mtTheme === "dark" ? mtTheme : "light dark";
+          mtTheme === "system" ? "light dark" : mtTheme;
       } catch (e) { /* 存储不可用时保持 light dark，跟随系统 */ }
     </script>
     <title>音橱 Music Shelf</title>
