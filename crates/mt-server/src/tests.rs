@@ -1724,3 +1724,85 @@ async fn track_detail_includes_extension_columns_from_tag_row() {
     assert_eq!(v["tags"]["isrc"], "JPX123", "扩展列不能丢：{body}");
     let _ = std::fs::remove_dir_all(d);
 }
+
+/// 批量提案 seam（performance review）：核心提议全部失败（如 AcoustID Fault）时，
+/// 专辑级源查询（MB/Discogs）一次都不该发出。
+#[test]
+fn batch_propose_skips_source_fetch_when_all_core_proposals_fail() {
+    use crate::routes::scrape::batch_propose_with;
+
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    let ids = vec![1_i64, 2, 3];
+    let fetch_calls = std::cell::Cell::new(0);
+    let items = batch_propose_with(
+        &conn,
+        &ids,
+        0.85,
+        |_, ok_ids| {
+            fetch_calls.set(fetch_calls.get() + 1);
+            ok_ids.iter().map(|_| Default::default()).collect()
+        },
+        |_, id, _| Err(format!("AcoustID Fault on track {id}")),
+    );
+
+    assert_eq!(
+        fetch_calls.get(),
+        0,
+        "核心提议全失败时不应触发任何专辑级源查询"
+    );
+    assert_eq!(items.len(), 3, "失败项也要各自产出一条错误 payload");
+    for (id, item) in ids.iter().zip(items.iter()) {
+        assert_eq!(item["track_id"].as_i64(), Some(*id));
+        assert_eq!(item["ok"].as_bool(), Some(false));
+        assert_eq!(item["error"].as_bool(), Some(true));
+    }
+}
+
+/// 批量提案 seam（performance review）：只有核心提议成功的曲目才进入源查询；
+/// 失败项不得混进 fetch 的 id 列表。
+#[test]
+fn batch_propose_fetches_sources_only_for_successful_ids() {
+    use crate::routes::scrape::{ProposeOutcome, batch_propose_with};
+
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    let ids = vec![1_i64, 2, 3, 4];
+    let fetched_ids = std::cell::RefCell::new(Vec::<i64>::new());
+    let items = batch_propose_with(
+        &conn,
+        &ids,
+        0.85,
+        |_, ok_ids| {
+            fetched_ids.borrow_mut().extend_from_slice(ok_ids);
+            ok_ids.iter().map(|_| Default::default()).collect()
+        },
+        |_, id, _| {
+            if id % 2 == 0 {
+                Err(format!("AcoustID Fault on track {id}"))
+            } else {
+                Ok(ProposeOutcome {
+                    ok: true,
+                    score: Some(0.95),
+                    proposals: Vec::new(),
+                    evidence: Vec::new(),
+                    reason: None,
+                    fingerprint_miss: false,
+                    margin: None,
+                    ambiguous: None,
+                    top_score: None,
+                    second_score: None,
+                })
+            }
+        },
+    );
+
+    assert_eq!(
+        fetched_ids.borrow().as_slice(),
+        &[1_i64, 3_i64],
+        "只应抓核心提议成功曲目（1、3）的源"
+    );
+    assert_eq!(items.len(), 4);
+    assert_eq!(items[0]["ok"].as_bool(), Some(true));
+    assert_eq!(items[1]["error"].as_bool(), Some(true));
+    assert_eq!(items[2]["ok"].as_bool(), Some(true));
+    assert_eq!(items[3]["error"].as_bool(), Some(true));
+}

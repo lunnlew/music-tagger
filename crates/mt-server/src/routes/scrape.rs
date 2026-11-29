@@ -1117,18 +1117,60 @@ fn merge_album_extra(out: &mut ProposeOutcome, extra: Vec<musicbrainz::Proposal>
         .extend(extra.into_iter().filter(|p| !have.contains(&p.field)));
 }
 
-/// 批量路径专用：源结果由同组共享，其余与 `propose_one` 完全一致。
-fn propose_one_with_sources(
+/// 批量提案的可注入 seam：先跑核心提议，只为成功项抓专辑级源，再把源建议并入。
+///
+/// 原来 `api_scrape_batch` 先给**全部** id 抓源再逐个 propose：AcoustID `Fault`
+/// 时核心提议直接返回 Err，那些 MB/Discogs 查询全被浪费。现在核心提议先行，
+/// `fetch` 只拿到成功项的 id（没有成功项时干脆不调用）。
+/// 成功路径的结果与逐曲 `propose_one` 一致：同一 (album, artist) 组仍只查一次源，
+/// 逐曲字段仍由每首自己的标签算出，没有任何新增网络行为。
+pub(crate) fn batch_propose_with(
     conn: &rusqlite::Connection,
-    track_id: i64,
+    ids: &[i64],
     min_score: f64,
-    force: bool,
-    sources: &AlbumSources,
-) -> Result<ProposeOutcome, String> {
-    let mut out = propose_one_core(conn, track_id, min_score, force)?;
-    let extra = album_proposals_from_sources(sources, &track_ctx(conn, track_id));
-    merge_album_extra(&mut out, extra);
-    Ok(out)
+    fetch: impl Fn(&rusqlite::Connection, &[i64]) -> Vec<AlbumSources>,
+    propose: impl Fn(&rusqlite::Connection, i64, f64) -> Result<ProposeOutcome, String>,
+) -> Vec<serde_json::Value> {
+    // 1) 核心提议先行：保留输入顺序，失败项也要各自产出一条错误 payload。
+    let cores: Vec<(i64, Result<ProposeOutcome, String>)> = ids
+        .iter()
+        .map(|id| (*id, propose(conn, *id, min_score)))
+        .collect();
+
+    // 2) 只为成功项抓源，沿用按 (album, artist) 分组、每组一次查询的优化。
+    let ok_ids: Vec<i64> = cores
+        .iter()
+        .filter(|(_, r)| r.is_ok())
+        .map(|(id, _)| *id)
+        .collect();
+    let fetched = if ok_ids.is_empty() {
+        Vec::new()
+    } else {
+        fetch(conn, &ok_ids)
+    };
+    let mut sources = fetched.into_iter();
+
+    // 3) 源建议并入成功项（与逐曲路径相同的 merge 语义）；失败项原样输出。
+    let mut items = Vec::with_capacity(cores.len());
+    for (id, core) in cores {
+        match core {
+            Ok(mut out) => {
+                let extra = album_proposals_from_sources(
+                    &sources.next().unwrap_or_default(),
+                    &track_ctx(conn, id),
+                );
+                merge_album_extra(&mut out, extra);
+                let mut v = out.to_payload();
+                v["track_id"] = serde_json::json!(id);
+                items.push(v);
+            }
+            Err(e) => items.push(serde_json::json!({
+                "track_id": id, "ok": false, "error": true, "score": null,
+                "proposals": [], "reason": e,
+            })),
+        }
+    }
+    items
 }
 
 pub(crate) fn propose_one(
@@ -1357,7 +1399,7 @@ pub(crate) fn collect_multi_source_evidence(
 /// 一次专辑级查询的结果，可复用给同组所有曲目（issue #104）。
 /// 只存源给出的专辑级事实；曲序等逐曲字段仍按每首自己的标签重算，保证与逐曲路径一致。
 #[derive(Default)]
-struct AlbumSources {
+pub(crate) struct AlbumSources {
     mb: Option<albumsource::ReleaseInfo>,
     dg: Option<discogssource::DiscogsInfo>,
 }
@@ -1781,23 +1823,16 @@ pub(crate) async fn api_scrape_batch(
             Ok(c) => c,
             Err(e) => return vec![serde_json::json!({ "error": format!("打开数据库失败：{e}") })],
         };
-        let mut items: Vec<serde_json::Value> = Vec::new();
         // issue #104：同专辑曲目共享一次发行查询；逐曲字段仍由每首自己的标签算出。
-        let sources = album_sources_by_group(&conn, &ids, load_album_sources);
-        for (id, album_sources) in ids.iter().zip(sources) {
-            match propose_one_with_sources(&conn, *id, min_score, false, &album_sources) {
-                Ok(out) => {
-                    let mut v = out.to_payload();
-                    v["track_id"] = serde_json::json!(id);
-                    items.push(v);
-                }
-                Err(e) => items.push(serde_json::json!({
-                    "track_id": id, "ok": false, "error": true, "score": null,
-                    "proposals": [], "reason": e,
-                })),
-            }
-        }
-        items
+        // performance（R44-F125-3）：只为核心提议成功的曲目抓源——AcoustID Fault
+        // 时核心直接 Err，原实现却已把整批 MB/Discogs 查询打完。
+        batch_propose_with(
+            &conn,
+            &ids,
+            min_score,
+            |conn, ok_ids| album_sources_by_group(conn, ok_ids, load_album_sources),
+            |conn, id, min_score| propose_one_core(conn, id, min_score, false),
+        )
     })
     .await;
     match out {
