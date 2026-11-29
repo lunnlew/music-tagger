@@ -733,5 +733,9 @@ grilling 会话 27 项裁决 → 词汇表/ADR/实现全部落地，提交 `e624
     六页下半屏死白与底色断层，全部归零（`9d56e9a`）；空 `.sel` 容器不再露白方块（`6a23806`）
   - ✅ 验证：浅色 + 深色双主题 20 个路由全量走查；mt-server 224 项测试全绿
 - [x] **U2** NAS 7 万首真实库复测（2026-11-28 完成）—— 70,735 首全量扫描 + 补标签 + 刮削采样；NAS 抽样 31 文件零改动；证据 `tasks/evidence/nas-2026-11-28.json`
-- [ ] **U3** 候选打分构成（多候选分字段打分）—— 后端目前只返回单候选分数，属功能缺口非样式缺口
+- [x] **U3** 候选打分构成（多候选分字段打分）—— 已随 `a8cecf5`（PR #110）落地，「单候选分数」缺口已关闭
+   - ✅ 完成（`a8cecf5` / PR #110）：ScoreBreakdown 多候选分字段打分全链路 shipped——
+     `crates/mt-api/src/lib.rs`（ScoreBreakdown DTO）、`crates/mt-server/src/routes/misc.rs`（路由）、
+     `web/src/features/match/ScoreBreakdownTable.tsx`（表格）、`web/src/styles/page-match.css`（样式）
+   - 验证：`npm test` 绿（含 `web/scripts/u3-doc-sync.test.mjs` 守卫）、`npm run build` 绿、Docker `gate.sh` 绿
 - [ ] **G8** 桌面安装包重出（等用户发话）—— UI 与后端都变了，旧安装包已过时

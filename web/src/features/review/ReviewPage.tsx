@@ -225,7 +225,7 @@ export function ReviewPage() {
       pct,
     );
     if (target.length === 0) {
-      setMsg(t("当前队列里没有置信度 ≥90% 的项"));
+      setMsg(t("没有可接受的置信度 ≥90% 项"));
       return;
     }
     const { ok, fail } = await acceptMany(
@@ -443,6 +443,7 @@ export function ReviewPage() {
                       checked={checked.has(p.track_id)}
                       resolved={handled.has(p.track_id)}
                       canAccept={canAcceptInline(p, {
+                        readOnly,
                         busy,
                         resolved: handled.has(p.track_id),
                         hasRealChanges,

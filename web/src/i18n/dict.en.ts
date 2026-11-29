@@ -1523,7 +1523,7 @@ Object.assign(EN, {
   "标签写入在后台进行，进度见任务中心": "Tags are written in the background — watch progress in the job center",
   "正在跳过…": "Skipping…",
   "已跳过 {n} 项": "Skipped {n} items",
-  "当前队列里没有置信度 ≥90% 的项": "Nothing in the queue reaches 90% confidence",
+  "没有可接受的置信度 ≥90% 项": "No acceptable items reach 90% confidence",
   "正在接受高置信度的 {n} 项…": "Accepting {n} high-confidence items…",
   "{n} 项失败，建议已保留": "{n} items failed; suggestions are kept",
   "已跳过": "Skipped",

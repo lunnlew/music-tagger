@@ -14,19 +14,21 @@ export function selectAcceptable(
 }
 
 /**
- * 行内单条「接受」按钮是否可用。只看忙碌 / 本会话已处理 / 有无实质字段改动，
- * **不看置信度**——传入 score===null 的文本兜底建议同样返回可用，
- * 与抽屉按钮、批量入口口径一致。
+ * 行内单条「接受」按钮是否可用。本函数自己按 flags.readOnly 门闩：只读时写接口
+ * （tracksApi.patch）会被后端 403 拒绝，行内按钮必须与抽屉 / 批量入口一样禁用。
+ * 可写时只看忙碌 / 本会话已处理 / 有无实质字段改动，**不看置信度**——传入
+ * score===null 的文本兜底建议同样返回可用，与抽屉按钮、批量入口口径一致。
  */
 export function canAcceptInline(
   p: ScrapeProposalItem,
   flags: {
+    readOnly: boolean;
     busy: boolean;
     resolved: boolean;
     hasRealChanges: (p: ScrapeProposalItem) => boolean;
   },
 ): boolean {
-  return !flags.busy && !flags.resolved && flags.hasRealChanges(p);
+  return !flags.readOnly && !flags.busy && !flags.resolved && flags.hasRealChanges(p);
 }
 
 /**
