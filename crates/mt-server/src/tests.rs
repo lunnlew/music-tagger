@@ -14,6 +14,11 @@ use tower::ServiceExt;
 use crate::routes::infra::JobCtx;
 use crate::routes::ops::tail_lines;
 
+/// `review.queue_max` 走进程级 config 缓存（config::cached_i64），不是每库独立。
+/// 复核队列相关用例共享这把锁：临时把上限调小的那个用例跑完即恢复，
+/// 期间不让并行用例读到被改小的上限，避免测试结果互相污染。
+static PROPOSALS_QUEUE_MAX_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn job_status(db: &Arc<Mutex<rusqlite::Connection>>, id: i64) -> (String, String) {
     let conn = db.lock().unwrap_or_else(|e| e.into_inner());
     conn.query_row(
@@ -603,6 +608,7 @@ async fn proposals_are_ordered_by_risk() {
 /// #11 复核队列：同一张专辑的多首要能聚合成一组处理，风险/跳过原因随条目返回供界面展示。
 #[tokio::test]
 async fn proposals_expose_album_group_and_reason() {
+    let _cfg_guard = PROPOSALS_QUEUE_MAX_LOCK.lock().await;
     let d = tmp("proposals-album-group");
     let app = crate::routes::build(state(&d, Auth::new(Some("t".into()), None, false)));
     {
@@ -693,6 +699,7 @@ async fn proposals_expose_album_group_and_reason() {
 
 #[tokio::test]
 async fn proposals_endpoint_paginates_and_counts_truly() {
+    let _cfg_guard = PROPOSALS_QUEUE_MAX_LOCK.lock().await;
     // 队列原来硬 LIMIT 200 且 total 返回的是本页条数：
     // 侧栏显示真实待确认数、队列条显示 200，两边对不上；
     // 第 201 条起还既不能接受也不能忽略。
@@ -771,6 +778,132 @@ async fn proposals_endpoint_paginates_and_counts_truly() {
     assert_eq!(one["items"].as_array().unwrap().len(), 1);
     assert_eq!(one["items"][0]["track_id"], 2);
     assert_eq!(one["total"], 1);
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// #11 翻过 queue_max 之后仍要按全局风险排序切页。
+/// 上面的分页用例只插 3 条（< 默认 queue_max=200），根本走不到
+/// `limit + offset > queue_max` 这条路；这里把上限调到 2 并插 5 条，
+/// 守卫 `fetch = queue_max`（退化成只取 2 条 → offset=2 翻出空页）的回归。
+/// 纯测试守卫，不改产品行为。
+#[tokio::test]
+async fn proposals_page_beyond_queue_max_is_globally_risk_sorted() {
+    let _cfg_guard = PROPOSALS_QUEUE_MAX_LOCK.lock().await;
+    let d = tmp("proposals-page-beyond-cap");
+    let app = crate::routes::build(state(&d, Auth::new(Some("t".into()), None, false)));
+    {
+        let conn = mt_db::open_migrated(d.join("t.db")).unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir, created_at) VALUES (1, 'L', '/m', 0)",
+            [],
+        )
+        .unwrap();
+        for i in 1..=5i64 {
+            conn.execute(
+                "INSERT INTO track (id, library_id, rel_path, path_key, file_size, mtime,
+                                    duration_sec, last_seen_at)
+                 VALUES (?1, 1, ?2, ?2, 10, 1, 100, 1)",
+                params![i, format!("t{i}.flac")],
+            )
+            .unwrap();
+        }
+        // score 故意非单调；风险 = (1-score)*0.6，覆盖已有值再 +0.25。
+        // 风险序：t2(0.73) > t3(0.55) > t4(0.24) > t1(0.06) > t5(0.006)。
+        // t5 是插入序最后一条、风险最低的一条：fetch=max(2, 2+2)=4 取前 4 条
+        // 已足够覆盖真正的前四名，故 offset=2 应返回全局第 3/4 名 t4、t1。
+        let cases: [(i64, f64, &str); 5] = [
+            (
+                1,
+                0.90,
+                r#"{"ok":true,"proposals":[{"field":"album","from":null,"to":"A"}]}"#,
+            ),
+            (
+                2,
+                0.20,
+                r#"{"ok":true,"proposals":[{"field":"album","from":"旧","to":"B"}]}"#,
+            ),
+            (
+                3,
+                0.50,
+                r#"{"ok":true,"proposals":[{"field":"album","from":"旧","to":"C"}]}"#,
+            ),
+            (
+                4,
+                0.60,
+                r#"{"ok":true,"proposals":[{"field":"album","from":null,"to":"D"}]}"#,
+            ),
+            (
+                5,
+                0.99,
+                r#"{"ok":true,"proposals":[{"field":"album","from":null,"to":"E"}]}"#,
+            ),
+        ];
+        for (id, score, payload) in cases {
+            conn.execute(
+                "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+                 VALUES (?1, 'pending', ?2, ?3, 0)",
+                params![id, score, payload],
+            )
+            .unwrap();
+        }
+        // 复核队列上限调到 2：limit=2 + offset=2 已越过上限，
+        // 必须 fetch=max(queue_max, limit+offset) 才翻得到第 3/4 条。
+        crate::config::save(&conn, "review.queue_max", Some("2")).unwrap();
+        crate::config::reload(&conn);
+    }
+
+    let get = |qs: &'static str| {
+        let app = app.clone();
+        async move {
+            let res = app
+                .oneshot(
+                    HttpRequest::get(format!("/api/scrape/proposals{qs}"))
+                        .header("authorization", "Bearer t")
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            body_json(res).await
+        }
+    };
+
+    let page2: serde_json::Value = serde_json::from_str(&get("?limit=2&offset=2").await).unwrap();
+    let last: serde_json::Value = serde_json::from_str(&get("?limit=2&offset=4").await).unwrap();
+    // 读完响应立刻恢复进程级 config 缓存，不让并行用例读到 queue_max=2
+    {
+        let conn = mt_db::open_migrated(d.join("t.db")).unwrap();
+        crate::config::save(&conn, "review.queue_max", None).unwrap();
+        crate::config::reload(&conn);
+    }
+
+    let items = page2["items"].as_array().unwrap();
+    let ids: Vec<i64> = items
+        .iter()
+        .map(|x| x["track_id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        vec![4, 1],
+        "越过上限后应返回全局风险第 3/4 名：{ids:?}"
+    );
+    let risks: Vec<f64> = items.iter().map(|x| x["risk"].as_f64().unwrap()).collect();
+    assert!(
+        (risks[0] - 0.24).abs() < 1e-9 && (risks[1] - 0.06).abs() < 1e-9,
+        "返回项按全局风险排序：{risks:?}"
+    );
+    assert!(risks[0] >= risks[1], "页内按风险降序：{risks:?}");
+    assert_eq!(
+        page2["total"], 5,
+        "total 是真实待确认数，不受 queue_max 截断"
+    );
+    assert_eq!(page2["has_more"], true, "翻到第 3/4 条后仍有下一条");
+    assert_eq!(page2["limit"], 2);
+    assert_eq!(page2["offset"], 2);
+    assert_eq!(
+        last["items"][0]["track_id"], 5,
+        "全局风险最低的 t5 应排在最后：{last}"
+    );
     let _ = std::fs::remove_dir_all(d);
 }
 
