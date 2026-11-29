@@ -2025,6 +2025,86 @@ mod tests {
         }
     }
 
+    /// 确定性 DB：3 首同专辑曲目 + 生产可注入 seam 预置的 MB 发行缓存。
+    /// 批量路径（album_sources_by_group）与逐曲路径（album_level_proposals）
+    /// 因此读到同一份源结果，差异只可能来自两条路径的提案构造本身。
+    fn album_source_fixture_db() -> rusqlite::Connection {
+        let conn = mt_db::open_migrated(":memory:").expect("内存库应可迁移");
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/x')",
+            [],
+        )
+        .unwrap();
+        for id in 1..=3i64 {
+            conn.execute(
+                "INSERT INTO track (id, library_id, rel_path, path_key) VALUES (?1, 1, ?2, ?2)",
+                params![id, format!("t{id}.mp3")],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO tag (track_id, album, artist, year, title, track_no)
+                 VALUES (?1, '叶惠美', '周杰伦', NULL, ?2, ?3)",
+                params![id, format!("曲{id}"), id as i32],
+            )
+            .unwrap();
+        }
+        // 用生产 seam 写缓存：不触网，且两条路径都读同一份确定源结果。
+        albumsource::lookup_with(&conn, "叶惠美", Some("周杰伦"), |_| {
+            Ok(vec![mt_sources::Candidate {
+                source: Some("musicbrainz".into()),
+                release_id: "rel-fixed".into(),
+                title: "叶惠美".into(),
+                artist: Some("周杰伦".into()),
+                year: Some(2003),
+                track_count: Some(3),
+                extra: Default::default(),
+            }])
+        })
+        .expect("预置发行缓存应成功");
+        conn
+    }
+
+    /// #106 等价性回归：同专辑 3 首在批量路径与逐曲路径下，可写建议必须逐首一致。
+    /// 两路共用 propose_one_core，源结果由缓存固定；差异只能出在专辑级建议合并处。
+    #[test]
+    fn batch_proposals_match_sequential_for_same_tracks_and_sources() {
+        let conn = album_source_fixture_db();
+        let ids: Vec<i64> = vec![1, 2, 3];
+
+        // 批量路径：同组只加载一次源结果，再逐曲拼建议（api_scrape_batch 的内部 seam）
+        let grouped = album_sources_by_group(&conn, &ids, load_album_sources);
+        let batch: Vec<serde_json::Value> = ids
+            .iter()
+            .zip(grouped)
+            .map(|(id, sources)| {
+                let out = propose_one_with_sources(&conn, *id, 0.85, false, &sources)
+                    .unwrap_or_else(|e| panic!("批量路径 track {id} 失败：{e}"));
+                out.to_payload()["proposals"].clone()
+            })
+            .collect();
+
+        // 逐曲路径：每首单独走生产 propose_one（专辑级源结果来自同一份缓存）
+        let sequential: Vec<serde_json::Value> = ids
+            .iter()
+            .map(|id| {
+                let out = propose_one(&conn, *id, 0.85, false)
+                    .unwrap_or_else(|e| panic!("逐曲路径 track {id} 失败：{e}"));
+                out.to_payload()["proposals"].clone()
+            })
+            .collect();
+
+        assert!(
+            sequential
+                .iter()
+                .all(|p| p.as_array().is_some_and(|a| !a.is_empty())),
+            "fixture 必须产出非空建议，避免两侧空集合相等造成假绿：{sequential:?}"
+        );
+        assert_eq!(
+            batch, sequential,
+            "批量与逐曲路径的可写建议必须逐首一致（#106 聚合不得改变语义）"
+        );
+    }
+
     fn local() -> TrackMeta {
         TrackMeta {
             title: Some("晴天".into()),
