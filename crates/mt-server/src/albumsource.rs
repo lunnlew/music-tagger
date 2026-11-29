@@ -298,17 +298,37 @@ mod tests {
     #[test]
     fn release_candidates_are_reranked_before_selection() {
         let c = mem();
-        let wrong_first = cand("rel-live", "乐与怒 (Live)");
-        let right = cand("rel-studio", "乐与怒");
+        // F-71-2：旧夹具的 "乐与怒 (Live)" 会在 :88-90 的标题闸门被直接淘汰
+        // （版本标记因子 0.5），sort_by 根本没被走到。换成两个都过闸门的候选：
+        // 差一个字的版本先到、完全一致的高分版本后到，逼实现真的重排。
+        let lower = cand("rel-near", "乐与忍");
+        let higher = cand("rel-exact", "乐与怒");
+        let lower_sim = mt_core::score::text_similarity("乐与怒", &lower.title);
+        let higher_sim = mt_core::score::text_similarity("乐与怒", &higher.title);
+        let lower_score = lower_sim * 0.7 + 0.3; // 两侧艺术家都是 Beyond → artist_sim = 1.0
+        let higher_score = higher_sim * 0.7 + 0.3;
+        assert!(
+            lower_sim >= 0.6 && higher_sim >= 0.6,
+            "两个候选都必须通过标题相似度闸门：{lower_sim} / {higher_sim}"
+        );
+        assert!(
+            higher_score - lower_score >= 0.05,
+            "分数必须拉开，确保不会被近分门闩提前返回 None：{lower_score} / {higher_score}"
+        );
+
+        let mut calls = 0;
         let first = lookup_with(&c, "乐与怒", Some("Beyond"), |_| {
-            Ok(vec![wrong_first, right.clone()])
+            calls += 1;
+            Ok(vec![lower, higher.clone()])
         })
         .unwrap()
         .unwrap();
-        assert_eq!(first.release_id, "rel-studio");
-        // 缓存里也应是重排后选中的正确发行
+        assert_eq!(calls, 1);
+        assert_eq!(first.release_id, "rel-exact", "后到的高分候选应当胜出");
+
+        // 重排后选中的结果应被缓存，第二次不再查询
         let second = lookup_with(&c, "乐与怒", Some("Beyond"), |_| {
-            panic!("第二次必须命中缓存")
+            panic!("第二次必须命中缓存，不应再发请求")
         })
         .unwrap()
         .unwrap();
