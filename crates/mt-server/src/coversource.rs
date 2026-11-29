@@ -225,8 +225,9 @@ fn upgrade_https(url: &str) -> String {
 
 /// 把图片字节存成 `{data_dir}/covers/{track_id}.{ext}`。
 ///
-/// 先写同目录临时文件，再原子 rename 到目标路径；替换成功后才删除同名但其它扩展名的旧文件，
-/// 避免 `/cover` 读到过期图。写盘或 rename 失败时旧封面与其它扩展名原样保留。
+/// 先写同目录临时文件，再原子 rename 到目标路径；替换成功后才删除同名但其它扩展名
+/// 且 mtime 早于本次写入的旧文件，避免 `/cover` 读到过期图，也避免并发写入时把对方
+/// 刚写好的封面删掉（F-69-2）。写盘或 rename 失败时旧封面与其它扩展名原样保留。
 /// 返回最终写入的路径。
 pub fn store_bytes(
     data_dir: &Path,
@@ -259,9 +260,25 @@ pub fn store_bytes(
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
+    // 只清理 mtime 严格早于本次写入的其它扩展名文件：并发 writer 可能在我们 rename
+    // 之后才写好另一种扩展名，无条件删除会把对方刚写入的封面一起删掉（F-69-2）。
+    // 任一侧 mtime 取不到时保守不删：宁可多留一张过期图，也不能丢掉刚写好的封面。
+    let written_mtime = std::fs::metadata(&path)
+        .ok()
+        .and_then(|m| m.modified().ok());
     for other in ["jpg", "png", "webp", "gif"] {
         if other != ext {
-            let _ = std::fs::remove_file(dir.join(&stem).with_extension(other));
+            let stale = dir.join(&stem).with_extension(other);
+            let stale_mtime = std::fs::metadata(&stale)
+                .ok()
+                .and_then(|m| m.modified().ok());
+            let safe_to_delete = match (&written_mtime, stale_mtime) {
+                (Some(written), Some(old)) => old < *written,
+                _ => false,
+            };
+            if safe_to_delete {
+                let _ = std::fs::remove_file(&stale);
+            }
         }
     }
     Ok(path)
@@ -1240,6 +1257,58 @@ mod tests {
         assert!(!p1.exists(), "旧的 7.png 应被删除");
         assert_eq!(std::fs::read(&p2).unwrap().len(), 4);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 竞态回归（F-69-2）：清理其它扩展名时不能删掉比本次写入更新的文件。
+    /// 交错场景中 writer B 刚 rename 好 `42.png`（mtime 更新），writer A 的清理
+    /// 不能把它当成过期封面删掉，否则两边都返回 Ok 而磁盘上一张图都不剩。
+    #[test]
+    fn store_bytes_keeps_stale_extension_file_when_it_is_newer() {
+        let dir = std::env::current_dir()
+            .unwrap()
+            .join("target")
+            .join("tmp-test")
+            .join("cover-store-newer-race");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("covers")).unwrap();
+
+        // 旧的 42.jpg（mtime 很久以前），本次写入会替换其内容
+        let old_jpg = dir.join("covers").join("42.jpg");
+        std::fs::write(&old_jpg, b"old-jpg").unwrap();
+        let past = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&old_jpg)
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
+
+        // 并发 writer 刚写好的 42.png：mtime 设到未来，确保比本次写入的 42.jpg 更新
+        let newer_png = dir.join("covers").join("42.png");
+        std::fs::write(&newer_png, b"newer-png").unwrap();
+        let future = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&newer_png)
+            .unwrap()
+            .set_modified(future)
+            .unwrap();
+
+        // 本次写入 42.jpg（mtime ≈ now）：旧 jpg 内容被替换，更新的 png 必须留下
+        let path = store_bytes(&dir, 42, b"new-jpeg-bytes", "image/jpeg").unwrap();
+        assert_eq!(path, old_jpg);
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            b"new-jpeg-bytes",
+            "旧 jpg 内容应被本次写入替换"
+        );
+        assert!(
+            newer_png.exists(),
+            "mtime 更新的 42.png 不能被当成过期文件删掉（并发竞态）"
+        );
+        assert_eq!(std::fs::read(&newer_png).unwrap(), b"newer-png");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
