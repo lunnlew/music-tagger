@@ -370,8 +370,15 @@ pub fn lookup_with_detail(
     match detail(id) {
         Ok(rel) => {
             apply_detail(&mut info, rel);
-            let _ = store(conn, &key, &info);
-            set_detail_state(conn, &key, "ok");
+            // 详情写回本地缓存失败时不能标 "ok"：那会让后续曲目 7 天内都不再取详情。
+            // 与详情请求失败同样写短冷却 "fail"，保留基础建议并允许后续重试。
+            match store(conn, &key, &info) {
+                Ok(()) => set_detail_state(conn, &key, "ok"),
+                Err(e) => {
+                    tracing::warn!(release_id = id, error = %e, "Discogs 详情缓存写入失败（保留基础建议，稍后重试）");
+                    set_detail_state(conn, &key, "fail");
+                }
+            }
         }
         Err(e) => {
             tracing::debug!(release_id = id, error = %e, "Discogs 详情失败（保留基础建议）");
@@ -801,6 +808,72 @@ mod tests {
         .unwrap();
         assert_eq!(second, first);
         assert_eq!(detail_calls, 1);
+    }
+
+    // R18-F89-1：store() 失败时不得把详情状态标成 "ok"（那会让后续 7 天都不再取详情）。
+    #[test]
+    fn detail_store_failure_keeps_state_retryable_and_refetches() {
+        let c = mem();
+        // 用触发器让缓存写入失败：store 写的是 JSON（值以 '{' 开头），
+        // 详情状态写的是 "pending"/"fail"/"ok"（不含 '{'），不受影响，可独立断言。
+        c.execute_batch(
+            "CREATE TRIGGER reject_cache_write_ins BEFORE INSERT ON preference
+             WHEN NEW.value LIKE '{%' BEGIN SELECT RAISE(ABORT, 'simulated store failure'); END;
+             CREATE TRIGGER reject_cache_write_upd BEFORE UPDATE ON preference
+             WHEN NEW.value LIKE '{%' BEGIN SELECT RAISE(ABORT, 'simulated store failure'); END;",
+        )
+        .unwrap();
+
+        let mut detail_calls = 0;
+        let first = lookup_with_detail(
+            &c,
+            "乐与怒",
+            Some("Beyond"),
+            |_| Ok(vec![cand("9", "乐与怒", "Beyond", 1990)]),
+            |_| {
+                detail_calls += 1;
+                Ok(detail(1993, &["冲开一切"]))
+            },
+        )
+        .unwrap()
+        .unwrap();
+        // 本次调用内存里仍拿到详情字段
+        assert_eq!(first.track_count, Some(1));
+        assert_eq!(detail_calls, 1);
+
+        // 缓存写失败时详情状态绝不能是 "ok"（ok 会冷却 7 天）
+        let state: String = c
+            .query_row(
+                "SELECT value FROM preference WHERE key LIKE '%.detailfail'",
+                params![],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_ne!(
+            state, "ok",
+            "缓存写失败不得标记 ok，否则 7 天内后续曲目都不再取详情"
+        );
+
+        // 短冷却过期后，后续曲目必须重新抢占并取详情
+        c.execute_batch(
+            "UPDATE preference SET updated_at = unixepoch() - 3600 WHERE key LIKE '%.detailfail'",
+        )
+        .unwrap();
+        let second = lookup_with_detail(
+            &c,
+            "乐与怒",
+            Some("Beyond"),
+            |_| Ok(vec![cand("9", "乐与怒", "Beyond", 1990)]),
+            |_| {
+                detail_calls += 1;
+                Ok(detail(1994, &["冲开一切", "海阔天空"]))
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(detail_calls, 2, "缓存写失败后应允许重新取详情");
+        assert_eq!(second.track_count, Some(2));
+        assert_eq!(second.year, Some(1994));
     }
 
     #[test]
