@@ -2030,6 +2030,21 @@ mod tests {
     /// 因此读到同一份源结果，差异只可能来自两条路径的提案构造本身。
     fn album_source_fixture_db() -> rusqlite::Connection {
         let conn = mt_db::open_migrated(":memory:").expect("内存库应可迁移");
+        // fixture 必须完全离线：MB 文本兜底与 QQ / 网易云兜底默认开启，
+        // 不显式关掉的话 propose_one_core 仍可能触网，并改写进程级 retry/cooldown 状态。
+        // 用 config::save 写活配置（source_enabled 每次读库，不依赖进程缓存），并断言确实关闭。
+        for (id, key) in [
+            ("text-fallback", "scrape.text_fallback"),
+            ("qq", "qq.fallback"),
+            ("netease", "netease.fallback"),
+        ] {
+            config::save(&conn, key, Some("0")).unwrap();
+            assert_eq!(
+                config::source_enabled(&conn, id),
+                Some(false),
+                "{key} 必须显式关闭，测试不得触网"
+            );
+        }
         conn.execute(
             "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/x')",
             [],
