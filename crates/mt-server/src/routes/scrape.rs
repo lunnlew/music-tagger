@@ -28,8 +28,9 @@ pub(crate) struct AcoustidLookupReq {
 ///
 /// 历史实现读的是已废弃的 `scrape.prop.<id>` preference key；当前主存储是
 /// `scrape_proposal`。选队口径与刮削 worker 一致：没有提案行、failed、或
-/// 未重排过的 fingerprint-miss noop。pending/accepted/dismissed 已有结论，
-/// 不再浪费配额。
+/// 未重排过的 fingerprint-miss noop。源繁忙时 recheck 会把曲目暂留 pending
+/// （payload `error=true` + 空 proposals），恢复后也要能重查；带真实建议的
+/// pending / accepted / dismissed 已有结论，不再浪费配额。
 fn recheck_todo_ids(conn: &rusqlite::Connection) -> Result<Vec<i64>, String> {
     let mut stmt = conn
         .prepare(
@@ -44,6 +45,9 @@ fn recheck_todo_ids(conn: &rusqlite::Connection) -> Result<Vec<i64>, String> {
                      OR (sp.status = 'noop'
                          AND sp.fp_miss_retried = 0
                          AND COALESCE(json_extract(sp.payload, '$.fingerprint_miss'), 0) = 1)
+                     OR (sp.status = 'pending'
+                         AND COALESCE(json_extract(sp.payload, '$.error'), 0) = 1
+                         AND COALESCE(json_array_length(sp.payload, '$.proposals'), 0) = 0)
                  )
              )
              ORDER BY t.id LIMIT 200",
@@ -2681,6 +2685,48 @@ mod tests {
             recheck_todo_ids(&conn).unwrap(),
             vec![2, 4, 5],
             "只按 scrape_proposal 当前状态选队，旧 preference key 不得影响，且指纹 miss 只重排一次"
+        );
+    }
+
+    /// F60-1 / #192：源繁忙时 recheck 把曲目留在 pending（payload error=true、空 proposals），
+    /// 这些曲目必须还能被重查选队捞回来；带真实建议的 pending 已有结论，不能被重查覆盖。
+    #[test]
+    fn recheck_includes_busy_pending_but_excludes_pending_with_proposals() {
+        let conn = mt_db::open_migrated(":memory:").expect("内存库应可迁移");
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/x')",
+            [],
+        )
+        .unwrap();
+        for id in 1..=4 {
+            conn.execute(
+                "INSERT INTO track (id, library_id, path_key, rel_path) VALUES (?1, 1, ?2, ?2)",
+                params![id, format!("t{id}.mp3")],
+            )
+            .unwrap();
+        }
+        // 4 号无 chromaprint 指纹：新增的 pending 分支也不能绕过指纹 INNER JOIN
+        for id in 1..=3 {
+            conn.execute(
+                "INSERT INTO fingerprint (track_id, kind, fp) VALUES (?1, 'chromaprint', 'fp')",
+                params![id],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO scrape_proposal (track_id, status, payload, fp_miss_retried) VALUES
+              (1, 'pending', '{\"ok\":false,\"error\":true,\"proposals\":[],\"reason\":\"源繁忙\",\"retryable\":true}', 0),
+              (2, 'pending', '{\"ok\":false,\"proposals\":[{\"field\":\"title\",\"from\":\"A\",\"to\":\"B\"}]}', 0),
+              (3, 'pending', '{\"ok\":false,\"error\":true,\"proposals\":[{\"field\":\"artist\",\"from\":\"A\",\"to\":\"B\"}]}', 0),
+              (4, 'pending', '{\"ok\":false,\"error\":true,\"proposals\":[],\"retryable\":true}', 0)",
+            [],
+        )
+        .unwrap();
+
+        assert_eq!(
+            recheck_todo_ids(&conn).unwrap(),
+            vec![1],
+            "繁忙后留下的 pending（error=true + 空 proposals）应进重查队；带建议的 pending 与无指纹曲目不得进队"
         );
     }
 }
