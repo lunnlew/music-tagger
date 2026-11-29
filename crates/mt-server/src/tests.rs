@@ -53,6 +53,62 @@ fn restore_queue_max_cache_on_panic() {
     );
 }
 
+/// 回归（R44-F125-4）：批量里同一个 track id 出现两次时，每个槽位都必须拿到
+/// 同一份非默认的专辑级源结果；源查询仍按 distinct 专辑分组只发一次。
+#[test]
+fn batch_repeated_track_id_keeps_album_sources_for_every_slot() {
+    use crate::routes::scrape::{AlbumSources, album_sources_by_group};
+
+    fn tag_db(rows: &[(i64, &str, &str)]) -> rusqlite::Connection {
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE tag(track_id INTEGER PRIMARY KEY, album TEXT, artist TEXT,
+              year INTEGER, title TEXT, track_no INTEGER, label TEXT,
+              catalog_no TEXT, track_total INTEGER);",
+        )
+        .unwrap();
+        for (id, album, artist) in rows {
+            c.execute(
+                "INSERT INTO tag(track_id, album, artist) VALUES (?1,?2,?3)",
+                rusqlite::params![id, album, artist],
+            )
+            .unwrap();
+        }
+        c
+    }
+
+    let conn = tag_db(&[(1, "A", "X"), (2, "B", "X")]);
+    let calls = std::cell::Cell::new(0);
+    let fetched = album_sources_by_group(&conn, &[1, 1, 2], |_, album, _| {
+        calls.set(calls.get() + 1);
+        AlbumSources {
+            mb: Some(crate::albumsource::ReleaseInfo {
+                release_id: format!("rel-{album}"),
+                album: album.to_string(),
+                artist: None,
+                year: Some(2003),
+                track_count: Some(13),
+            }),
+            dg: None,
+        }
+    });
+
+    let release_of = |slot: &AlbumSources| slot.mb.as_ref().map(|r| r.release_id.clone());
+    assert_eq!(fetched.len(), 3, "每个输入槽位都应有一条结果");
+    assert_eq!(
+        release_of(&fetched[0]),
+        Some("rel-A".to_string()),
+        "第一个 id=1 槽位应有专辑源结果"
+    );
+    assert_eq!(
+        release_of(&fetched[1]),
+        Some("rel-A".to_string()),
+        "重复的 id=1 槽位必须拿到同一份源结果，不能是空"
+    );
+    assert_eq!(release_of(&fetched[2]), Some("rel-B".to_string()));
+    assert_eq!(calls.get(), 2, "A、B 两组各查一次；重复 id 不额外发查询");
+}
+
 fn job_status(db: &Arc<Mutex<rusqlite::Connection>>, id: i64) -> (String, String) {
     let conn = db.lock().unwrap_or_else(|e| e.into_inner());
     conn.query_row(
