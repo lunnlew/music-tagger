@@ -35,6 +35,42 @@ pub const CAA_SOURCE_ID: &str = "coverartarchive";
 /// 艺术家相似度阈值（艺术家未知时不做限制）。
 const MIN_ARTIST_SIM: f32 = 0.5;
 
+/// 候选 source id → 已登记的代理源 id。
+///
+/// 候选里的 CAA id 是 `coverartarchive`（UI/开关沿用），代理登记的是 `coverart`
+/// （见 `mt_sources::CoverArtArchive::default()`）。其余候选 id 与代理登记 id 同名。
+/// 未知来源返回 ""：不套按源代理，交给 `proxy::for_source("")` 的全局 MT_PROXY/直连兜底。
+pub fn proxy_source_for_candidate(source: &str) -> &'static str {
+    match source {
+        s if s == CAA_SOURCE_ID => "coverart",
+        "itunes" => "itunes",
+        "discogs" => "discogs",
+        _ => "",
+    }
+}
+
+/// 用户手贴 URL 没有候选来源上下文：按已知图片域名映射回已登记的代理源 id。
+/// iTunes 封面的真实 host 是 `is*.mzstatic.com`，Discogs 是 `i.discogs.com`；
+/// 同时兼容 `itunes.apple.com` / `api.discogs.com` 等旧 host。
+/// 未识别域名返回 ""（同上，走全局兜底/直连），不臆造来源。
+pub fn proxy_source_for_cover_url(url: &str) -> &'static str {
+    let host = url
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(url)
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match host.as_str() {
+        h if h == "coverartarchive.org" || h.ends_with(".coverartarchive.org") => "coverart",
+        h if h == "itunes.apple.com" || h.ends_with(".itunes.apple.com") => "itunes",
+        h if h.ends_with(".mzstatic.com") => "itunes",
+        h if h == "discogs.com" || h.ends_with(".discogs.com") => "discogs",
+        _ => "",
+    }
+}
+
 /// 把 iTunes 命中过滤成候选。`artist` 为 None 时只按专辑名判断。
 pub fn candidates_from_itunes(
     album: &str,
@@ -589,8 +625,9 @@ pub fn fill_with(
             }
             continue;
         }
-        // 下载一次（复用既有下载函数，会校验大小与图片类型）
-        let (bytes, mime) = match mt_sources::http::fetch_bytes(
+        // 下载一次（复用既有下载函数，会校验大小与图片类型）；source 跟随候选实际来源
+        let (bytes, mime) = match mt_sources::http::fetch_bytes_for_source(
+            proxy_source_for_candidate(&best.source),
             &best.url,
             mt_sources::ITUNES_USER_AGENT,
             8 << 20,
@@ -659,8 +696,14 @@ pub fn fill_with(
 
 /// 下载并保存封面；`mime` 由响应头或魔数决定。
 pub fn download_to_covers(data_dir: &Path, track_id: i64, url: &str) -> Result<PathBuf, String> {
-    let (bytes, mime) = mt_sources::http::fetch_bytes(url, mt_sources::ITUNES_USER_AGENT, 8 << 20)
-        .map_err(|e| e.to_string())?;
+    // 手贴 URL 无候选上下文：按域名映射；未识别则 ""（全局兜底/直连）
+    let (bytes, mime) = mt_sources::http::fetch_bytes_for_source(
+        proxy_source_for_cover_url(url),
+        url,
+        mt_sources::ITUNES_USER_AGENT,
+        8 << 20,
+    )
+    .map_err(|e| e.to_string())?;
     if bytes.len() < 1024 {
         return Err(format!("图片太小（{} 字节），可能不是封面", bytes.len()));
     }
@@ -670,6 +713,45 @@ pub fn download_to_covers(data_dir: &Path, track_id: i64, url: &str) -> Result<P
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proxy_source_follows_candidate_not_hardcoded() {
+        assert_eq!(proxy_source_for_candidate(CAA_SOURCE_ID), "coverart");
+        assert_eq!(proxy_source_for_candidate("itunes"), "itunes");
+        assert_eq!(proxy_source_for_candidate("discogs"), "discogs");
+        assert_eq!(proxy_source_for_candidate("unknown"), "");
+    }
+
+    #[test]
+    fn proxy_source_for_pasted_url_uses_known_hosts_only() {
+        // 真实封面 host（仓库里实际发出的 URL）
+        assert_eq!(
+            proxy_source_for_cover_url("http://coverartarchive.org/release/x/1.jpg"),
+            "coverart"
+        );
+        assert_eq!(
+            proxy_source_for_cover_url("https://is1.mzstatic.com/image/thumb/x/600x600bb.jpg"),
+            "itunes"
+        );
+        assert_eq!(
+            proxy_source_for_cover_url("https://is2.mzstatic.com/image/thumb/y/100x100bb.jpg"),
+            "itunes"
+        );
+        assert_eq!(
+            proxy_source_for_cover_url("https://i.discogs.com/a.jpg"),
+            "discogs"
+        );
+        // 旧 host 兼容
+        assert_eq!(
+            proxy_source_for_cover_url("https://itunes.apple.com/us/album/x?y=1"),
+            "itunes"
+        );
+        assert_eq!(
+            proxy_source_for_cover_url("https://api.discogs.com/images/x.jpg"),
+            "discogs"
+        );
+        assert_eq!(proxy_source_for_cover_url("https://random.test/x.jpg"), "");
+    }
 
     /// CAA 必须拿到「重排校验后选中」的 MB release id，而不是搜索首条。
     #[test]
