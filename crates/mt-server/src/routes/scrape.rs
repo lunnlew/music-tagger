@@ -645,6 +645,35 @@ pub(crate) struct ProposalsQuery {
     track_id: Option<i64>,
 }
 
+/// 复核条目的「跳过原因」：字段级 reason 只有在 `origin == "automation"`
+/// （`patches::queue_for_review` 的分级拒写）时才是 gate 码；
+/// 刮削来源 payload 里的字段没有 origin，那种 reason 只是源备注，
+/// 展示应以顶层来源标签（payload.reason）为准。
+pub(crate) fn reason_of(payload: &serde_json::Value, props: &[serde_json::Value]) -> String {
+    props
+        .iter()
+        .find_map(|p| {
+            // 只有 queue_for_review 写的字段才带 origin=automation；
+            // 刮削来源提案里的 reason 是源备注，不能当 gate 码展示。
+            if p.get("origin").and_then(|v| v.as_str()) == Some("automation") {
+                p.get("reason")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+            } else {
+                None
+            }
+        })
+        .map(str::to_string)
+        .or_else(|| {
+            payload
+                .get("reason")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string)
+        })
+        .unwrap_or_default()
+}
+
 pub(crate) async fn api_scrape_proposals(
     State(st): State<AppState>,
     Query(q): Query<ProposalsQuery>,
@@ -744,23 +773,9 @@ pub(crate) async fn api_scrape_proposals(
         // 不另造一套分隔符 / 归一化；无专辑时给 null，界面各自成组，不把分隔符泄漏给前端。
         let album_key = (!album.trim().is_empty())
             .then(|| crate::locks::album_key(Some(&album_artist), Some(&album)));
-        // 跳过原因优先取字段级 reason（gate 拒写时写在这里），
-        // 顶层 reason 只是刮削来源标签，没有字段级原因时才退回它。
-        let reason = props
-            .iter()
-            .find_map(|p| {
-                p.get("reason")
-                    .and_then(|v| v.as_str())
-                    .filter(|s| !s.trim().is_empty())
-            })
-            .map(str::to_string)
-            .or_else(|| {
-                signal("reason")
-                    .as_str()
-                    .filter(|s| !s.trim().is_empty())
-                    .map(str::to_string)
-            })
-            .unwrap_or_default();
+        // 跳过原因统一由 reason_of 判定：只有 origin=automation 的字段级 reason
+        // 才是 gate 码，其余回退到顶层来源标签。
+        let reason = reason_of(&payload_json, &props);
         items.push(serde_json::json!({
             "track_id": track_id,
             "score": score,
