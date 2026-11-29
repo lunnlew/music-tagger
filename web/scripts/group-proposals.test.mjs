@@ -11,6 +11,10 @@ const item = (track_id, album_key, album) => ({
   album_key,
 });
 
+/** 只保留比较分组结果需要的键、条目 id 与专辑名。 */
+const shape = (groups) =>
+  groups.map((g) => [g.key, g.items.map((p) => p.track_id), g.album]);
+
 test("same album key groups together, different album splits, null stays single", () => {
   const groups = groupProposals(
     [
@@ -48,4 +52,60 @@ test("grouping preserves first-seen (risk-sorted) order", () => {
     "分组后仍按首次出现（风险最高）的专辑在前",
   );
   assert.deepEqual(groups[0].items.map((p) => p.track_id), [1, 3]);
+});
+
+test("falls back to Map grouping when Object.groupBy is unavailable", () => {
+  const items = [
+    item(1, "周杰伦\x1f叶惠美", "叶惠美"),
+    item(2, "周杰伦\x1f叶惠美", "叶惠美"),
+    item(3, "周杰伦\x1f七里香", "七里香"),
+    item(4, null, ""),
+    item(5, null, ""),
+  ];
+
+  // 现代运行时的原生结果作为基准：键、条目与专辑名都要一致。
+  const expected = shape(groupProposals(items, "未知专辑"));
+
+  // 模拟缺少 Object.groupBy 的旧 WebView（WKWebView / WebKitGTK）。
+  const originalGroupBy = globalThis.Object.groupBy;
+  try {
+    globalThis.Object.groupBy = undefined;
+    const fallback = shape(groupProposals(items, "未知专辑"));
+    assert.deepEqual(
+      fallback,
+      expected,
+      "回退分组必须与原生 Object.groupBy 的键/条目/专辑完全一致",
+    );
+  } finally {
+    globalThis.Object.groupBy = originalGroupBy;
+  }
+});
+
+test("integer-like keys enumerate numerically in fallback like native Object.groupBy", () => {
+  const items = [
+    item(1, "9", "Album 9"),
+    item(2, "10", "Album 10"),
+    item(3, "2", "Album 2"),
+    item(4, "10", "Album 10"),
+    item(5, "z-last", "Album Z"),
+  ];
+
+  // 原生 Object.entries 先按数值升序列出整数样式键，其余键保持首次出现顺序。
+  const native = shape(groupProposals(items, "未知专辑"));
+  assert.deepEqual(
+    native.map(([key]) => key),
+    ["2", "9", "10", "z-last"],
+  );
+
+  const originalGroupBy = globalThis.Object.groupBy;
+  try {
+    globalThis.Object.groupBy = undefined;
+    assert.deepEqual(
+      shape(groupProposals(items, "未知专辑")),
+      native,
+      "回退分组的整数样式键顺序必须与原生一致",
+    );
+  } finally {
+    globalThis.Object.groupBy = originalGroupBy;
+  }
 });
