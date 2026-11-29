@@ -143,7 +143,8 @@ pub fn maybe(conn: &Connection, track_id: i64) -> Fallback {
                         duration_sec: 0,
                         track_no: tags.track_no,
                         year: tags.year,
-                        source_trust: 1.0,
+                        // §6.5：两者的可信度只在一处申明，运行时接回常量避免漂移。
+                        source_trust: mt_sources::nfo::TRUST_MT_JSON,
                     },
                     fingerprint_miss: false,
                 });
@@ -189,7 +190,8 @@ pub fn maybe(conn: &Connection, track_id: i64) -> Fallback {
                     source: "nfo".into(),
                     score: 1.0,
                     proposals: props,
-                    reason: "本地 album.nfo（用户维护，与 .mt.json 同可信）".into(),
+                    // §6.5：album.nfo 可信度低于 .mt.json，不能再声称「同可信」。
+                    reason: "本地 album.nfo（用户维护，可信度低于 .mt.json）".into(),
                     // album.nfo 没有曲目标题：留空，让该维度按未知处理。
                     meta: TrackMeta {
                         title: None,
@@ -198,7 +200,7 @@ pub fn maybe(conn: &Connection, track_id: i64) -> Fallback {
                         duration_sec: 0,
                         track_no: None,
                         year: nfo.year,
-                        source_trust: 1.0,
+                        source_trust: mt_sources::nfo::TRUST_NFO,
                     },
                     fingerprint_miss: false,
                 });
@@ -271,6 +273,57 @@ mod tests {
             hit.proposals
                 .iter()
                 .any(|p| p.field == "year" && p.to == "2003")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// §6.5 / #46：album.nfo 的可信度必须采用申明的 TRUST_NFO (0.9)，
+    /// 不能与 .mt.json 同为 1.0——否则两者同时参与融合时 nfo 会压过更高可信的 .mt.json。
+    #[test]
+    fn album_nfo_uses_declared_trust_below_mt_json() {
+        use mt_sources::nfo::TRUST_NFO;
+
+        let dir = std::env::temp_dir().join(format!("mt-nfo-trust-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // 只写 album.nfo（不写 .mt.json），确保走 nfo 分支
+        std::fs::write(
+            dir.join("album.nfo"),
+            "<album><title>叶惠美</title><artist>周杰伦</artist><year>2003</year></album>",
+        )
+        .unwrap();
+
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE preference(key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);
+             CREATE TABLE library(id INTEGER PRIMARY KEY, base_dir TEXT NOT NULL);
+             CREATE TABLE track(id INTEGER PRIMARY KEY, library_id INTEGER NOT NULL, rel_path TEXT NOT NULL);
+             CREATE TABLE tag(track_id INTEGER PRIMARY KEY, title TEXT, artist TEXT, album TEXT, year INTEGER);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO library(id, base_dir) VALUES(1, ?1)",
+            params![dir.to_string_lossy()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO track(id, library_id, rel_path) VALUES(1, 1, '晴天.flac')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tag(track_id, title, artist, album, year) VALUES(1, '晴天', '周杰伦', '叶惠美', NULL)",
+            [],
+        )
+        .unwrap();
+
+        let Fallback::Hit(hit) = maybe(&conn, 1) else {
+            panic!("本地 album.nfo 应被召回");
+        };
+        assert_eq!(hit.source, "nfo");
+        assert_eq!(
+            hit.meta.source_trust, TRUST_NFO,
+            "album.nfo 必须采用申明的 TRUST_NFO={TRUST_NFO}，而不是与 .mt.json 同为 1.0"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
