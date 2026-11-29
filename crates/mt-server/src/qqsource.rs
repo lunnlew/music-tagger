@@ -38,7 +38,7 @@ impl mt_sources::textsearch::TextHit for Cand {
 
 /// QQ 音乐兜底。
 pub fn maybe(conn: &Connection, track_id: i64) -> Fallback {
-    if !enabled("MT_QQ_FALLBACK", "qq.fallback", track_id, "qq") {
+    if !enabled(conn, "qq", track_id, "qq") {
         return Fallback::Disabled;
     }
     // QQ 在冷却中 → 直接跳过。QQ 的接口会整站返回 500（实测 2026-11-26），
@@ -69,12 +69,7 @@ pub fn maybe(conn: &Connection, track_id: i64) -> Fallback {
 
 /// 网易云兜底（搜索接口不给年份，只补标题/艺术家/专辑）。
 pub fn maybe_netease(conn: &Connection, track_id: i64) -> Fallback {
-    if !enabled(
-        "MT_NETEASE_FALLBACK",
-        "netease.fallback",
-        track_id,
-        "netease",
-    ) {
+    if !enabled(conn, "netease", track_id, "netease") {
         return Fallback::Disabled;
     }
     // 被限流时**不能**当成「无匹配」：那会把成千上万首记成 failed/skip，
@@ -285,27 +280,15 @@ pub(crate) mod rate_guard {
     }
 }
 
-/// 该源是否启用：界面配置 > 环境变量 > 默认开。
-/// `env` 只是兜底（界面对应项清空时用），`key` 是配置表里的键。
-fn enabled(env: &str, key: &str, track_id: i64, label: &str) -> bool {
-    if let Some(v) = crate::config::cached(key) {
-        let on = !matches!(
-            v.trim().to_ascii_lowercase().as_str(),
-            "0" | "false" | "off" | "no"
-        );
-        if !on {
-            tracing::debug!(target: "mt_server::fallback", track_id, source = label,
-                "fallback: 已关闭");
-            return false;
-        }
-        return true;
-    }
-    if std::env::var(env).ok().as_deref() == Some("0") {
+/// 该源是否启用（#102）：统一走 `source_enabled` 判定——读界面写入的活配置，
+/// 再回落到环境变量与默认值；不再用 `config::cached` 的进程快照（可能过期）。
+fn enabled(conn: &Connection, id: &str, track_id: i64, label: &str) -> bool {
+    let on = crate::config::source_enabled(conn, id).unwrap_or(false);
+    if !on {
         tracing::debug!(target: "mt_server::fallback", track_id, source = label,
             "fallback: 已关闭");
-        return false;
     }
-    true
+    on
 }
 
 pub fn maybe_with<F>(
@@ -930,5 +913,30 @@ mod tests {
         assert!(album_needs_source(Some("Disc 2")));
         assert!(album_needs_source(None));
         assert!(album_needs_source(Some("  ")));
+    }
+
+    /// #102：QQ / 网易云的运行时开关必须读统一判定（活的 preference），
+    /// 不能只看进程缓存的默认值——否则界面写入 `qq.fallback=0` 后仍会出网。
+    /// 用没有曲目行的空库：一旦门闩没生效，就会继续查库并返回 `NoTitle` 而不是 `Disabled`。
+    #[test]
+    fn closing_fallback_source_yields_disabled_without_request() {
+        for (key, label) in [("qq.fallback", "qq"), ("netease.fallback", "netease")] {
+            let conn = mt_db::open_migrated(":memory:").unwrap();
+            crate::config::save(&conn, key, Some("0")).unwrap();
+            assert_eq!(
+                crate::config::source_enabled(&conn, label),
+                Some(false),
+                "统一判定必须读到界面刚写入的关闭值"
+            );
+            let got = if label == "qq" {
+                maybe(&conn, 1)
+            } else {
+                maybe_netease(&conn, 1)
+            };
+            assert!(
+                matches!(got, Fallback::Disabled),
+                "{label} 关闭后不得继续走请求路径，实际={got:?}"
+            );
+        }
     }
 }
