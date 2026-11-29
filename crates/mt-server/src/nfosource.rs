@@ -59,6 +59,10 @@ pub fn maybe(conn: &Connection, track_id: i64) -> Fallback {
     // 用户关闭后不得再读它们（与 MB / QQ / 网易云的门闩同一语义）。
     // 判定读活配置，界面一改立即生效；未知 id 一律 fail-closed。
     if !crate::config::source_enabled(conn, "nfo").unwrap_or(false) {
+        tracing::debug!(
+            track_id,
+            "本地 NFO / mt.json 数据源已关闭，跳过 sidecar 召回"
+        );
         return Fallback::Disabled;
     }
     let Some(file) = crate::acoustid::track_file(conn, track_id) else {
@@ -287,6 +291,12 @@ mod tests {
                 "track_no": 3,
             })
             .to_string(),
+        )
+        .unwrap();
+        // 两个 sidecar 都写上有差异的值：门闩必须在任何读取之前生效。
+        std::fs::write(
+            dir.join("album.nfo"),
+            "<album><title>叶惠美</title><artist>周杰伦</artist><year>2003</year></album>",
         )
         .unwrap();
 
