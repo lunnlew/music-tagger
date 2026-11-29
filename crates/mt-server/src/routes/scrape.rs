@@ -1073,6 +1073,31 @@ pub(crate) fn proposal_status(payload: &serde_json::Value) -> &'static str {
     }
 }
 
+/// 把专辑级建议补到逐曲结果里：同字段已被曲目路径覆盖的不重复添加。
+fn merge_album_extra(out: &mut ProposeOutcome, extra: Vec<musicbrainz::Proposal>) {
+    if extra.is_empty() {
+        return;
+    }
+    let have: std::collections::HashSet<String> =
+        out.proposals.iter().map(|p| p.field.clone()).collect();
+    out.proposals
+        .extend(extra.into_iter().filter(|p| !have.contains(&p.field)));
+}
+
+/// 批量路径专用：源结果由同组共享，其余与 `propose_one` 完全一致。
+fn propose_one_with_sources(
+    conn: &rusqlite::Connection,
+    track_id: i64,
+    min_score: f64,
+    force: bool,
+    sources: &AlbumSources,
+) -> Result<ProposeOutcome, String> {
+    let mut out = propose_one_core(conn, track_id, min_score, force)?;
+    let extra = album_proposals_from_sources(sources, &track_ctx(conn, track_id));
+    merge_album_extra(&mut out, extra);
+    Ok(out)
+}
+
 pub(crate) fn propose_one(
     conn: &rusqlite::Connection,
     track_id: i64,
@@ -1089,13 +1114,7 @@ pub(crate) fn propose_one(
     }
     // 专辑级字段（album/year/artist）与曲目无关：一次发行查询服务整张专辑，
     // 结果缓存 30 天。这里只补充曲目级路径没能给出的字段。
-    let extra = album_level_proposals(conn, track_id);
-    if !extra.is_empty() {
-        let have: std::collections::HashSet<String> =
-            out.proposals.iter().map(|p| p.field.clone()).collect();
-        out.proposals
-            .extend(extra.into_iter().filter(|p| !have.contains(&p.field)));
-    }
+    merge_album_extra(&mut out, album_level_proposals(conn, track_id));
     Ok(out)
 }
 
@@ -1302,27 +1321,108 @@ pub(crate) fn collect_multi_source_evidence(
     (top, evidence)
 }
 
-/// 专辑级建议：album（仅缺失时）/ artist / year / Discogs 扩展字段（label/catalog_no/track_total）。
-fn album_level_proposals(conn: &rusqlite::Connection, track_id: i64) -> Vec<musicbrainz::Proposal> {
-    // 8 个字段用元组会被 clippy 判「类型过复杂」，收进结构体
-    let ctx: TrackCtx = conn
-        .query_row(
-            "SELECT album, artist, year, title, track_no, label, catalog_no, track_total FROM tag WHERE track_id = ?1",
-            params![track_id],
-            |r| {
-                Ok(TrackCtx {
-                    album: r.get(0)?,
-                    artist: r.get(1)?,
-                    year: r.get(2)?,
-                    title: r.get(3)?,
-                    track_no: r.get(4)?,
-                    label: r.get(5)?,
-                    catalog_no: r.get(6)?,
-                    track_total: r.get(7)?,
-                })
-            },
-        )
-        .unwrap_or_default();
+/// 一次专辑级查询的结果，可复用给同组所有曲目（issue #104）。
+/// 只存源给出的专辑级事实；曲序等逐曲字段仍按每首自己的标签重算，保证与逐曲路径一致。
+#[derive(Default)]
+struct AlbumSources {
+    mb: Option<albumsource::ReleaseInfo>,
+    dg: Option<discogssource::DiscogsInfo>,
+}
+
+/// 专辑级查询 seam：每组只调一次（MB + Discogs 各一次），生产走真网络，测试注入计数器。
+fn load_album_sources(
+    conn: &rusqlite::Connection,
+    album: &str,
+    artist: Option<&str>,
+) -> AlbumSources {
+    // MB 只提供第一意见：无结果/失败时 Discogs 仍可独立兜底（#41）
+    let mb = match albumsource::lookup(conn, album, artist) {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::debug!(album, error = %e, "MB 专辑级查询无结果（转 Discogs 兜底）");
+            None
+        }
+    };
+    let dg = match discogssource::lookup(conn, album, artist) {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::debug!(album, error = %e, "Discogs 查询失败（忽略）");
+            None
+        }
+    };
+    AlbumSources { mb, dg }
+}
+
+/// 按 (album, artist) 归一化分组，每组只取一次源结果；返回顺序与输入 id 一致。
+/// 没有专辑名的曲目各自成组，不改变其逐曲路径。
+fn album_sources_by_group(
+    conn: &rusqlite::Connection,
+    ids: &[i64],
+    fetch: impl Fn(&rusqlite::Connection, &str, Option<&str>) -> AlbumSources,
+) -> Vec<AlbumSources> {
+    let mut groups: Vec<(String, Vec<i64>)> = Vec::new();
+    let mut slots: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for id in ids {
+        let (album, artist): (Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT album, artist FROM tag WHERE track_id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap_or_default();
+        let key = match album.as_deref().filter(|a| !a.trim().is_empty()) {
+            Some(a) => format!(
+                "{}|{}",
+                mt_core::search::normalized(a),
+                artist
+                    .as_deref()
+                    .map(mt_core::search::normalized)
+                    .unwrap_or_default()
+            ),
+            None => format!("\u{1}track:{id}"),
+        };
+        let slot = match slots.get(&key) {
+            Some(i) => *i,
+            None => {
+                let i = groups.len();
+                groups.push((key.clone(), Vec::new()));
+                slots.insert(key, i);
+                i
+            }
+        };
+        groups[slot].1.push(*id);
+    }
+
+    let mut by_id: std::collections::HashMap<i64, AlbumSources> =
+        std::collections::HashMap::with_capacity(ids.len());
+    for (_, track_ids) in groups {
+        let ctx = track_ctx(conn, track_ids[0]);
+        let sources = match ctx.album.as_deref().filter(|a| !a.trim().is_empty()) {
+            Some(a) => fetch(conn, a, ctx.artist.as_deref()),
+            None => AlbumSources::default(),
+        };
+        for id in track_ids {
+            // 同一组共享同一份源结果；源对象只在组内借用，不做 clone
+            by_id.insert(
+                id,
+                AlbumSources {
+                    mb: sources.mb.clone(),
+                    dg: sources.dg.clone(),
+                },
+            );
+        }
+    }
+    ids.iter()
+        .map(|id| by_id.remove(id).unwrap_or_default())
+        .collect()
+}
+
+/// 专辑级建议：album（仅缺失时）/ artist / year + Discogs 扩展字段 + 曲序。
+/// 源结果来自 `AlbumSources`（同组共享），逐曲标签来自 `TrackCtx`（每首独立）。
+fn album_proposals_from_sources(
+    sources: &AlbumSources,
+    ctx: &TrackCtx,
+) -> Vec<musicbrainz::Proposal> {
     let TrackCtx {
         album,
         artist,
@@ -1333,46 +1433,60 @@ fn album_level_proposals(conn: &rusqlite::Connection, track_id: i64) -> Vec<musi
         catalog_no,
         track_total,
     } = ctx;
-    let Some(album) = album.filter(|a| !a.trim().is_empty()) else {
+    let Some(album) = album.as_deref().filter(|a| !a.trim().is_empty()) else {
         return Vec::new();
     };
-    // MB 只提供第一意见：无结果/失败时 Discogs 仍可独立兜底（#41）
-    let mb = albumsource::lookup(conn, &album, artist.as_deref());
-    let mb_props = match &mb {
-        Ok(Some(info)) => {
-            albumsource::proposals(info, Some(album.as_str()), artist.as_deref(), year)
-        }
-        Ok(None) => Vec::new(),
-        Err(e) => {
-            tracing::debug!(track_id, error = %e, "MB 专辑级查询无结果（转 Discogs 兜底）");
-            Vec::new()
-        }
+    let mb_props = match &sources.mb {
+        Some(info) => albumsource::proposals(info, Some(album), artist.as_deref(), *year),
+        None => Vec::new(),
     };
-    // Discogs 第二意见：只补 MusicBrainz 没覆盖到的字段（不覆盖已有建议）
-    let dg_props = match discogssource::lookup(conn, &album, artist.as_deref()) {
-        Ok(Some(di)) => {
-            let mut props =
-                discogssource::proposals(&di, Some(album.as_str()), artist.as_deref(), year);
-            // 厂牌 / 目录号 / 总曲目数：扩展字段（extra:*），只补本地为空的（#42）
+    let dg_props = match &sources.dg {
+        Some(di) => {
+            let mut props = discogssource::proposals(di, Some(album), artist.as_deref(), *year);
             props.extend(discogssource::extra_field_proposals(
-                &di,
+                di,
                 label.as_deref(),
                 catalog_no.as_deref(),
-                track_total,
+                *track_total,
             ));
-            // 曲序：用碟内 tracklist 反推，命中唯一才建议
-            if let Some(p) = discogssource::track_no_proposal(&di, title.as_deref(), track_no) {
+            if let Some(p) = discogssource::track_no_proposal(di, title.as_deref(), *track_no) {
                 props.push(p);
             }
             props
         }
-        Ok(None) => Vec::new(),
-        Err(e) => {
-            tracing::debug!(track_id, error = %e, "Discogs 查询失败（忽略）");
-            Vec::new()
-        }
+        None => Vec::new(),
     };
     merge_by_field(mb_props, dg_props)
+}
+
+/// 从 tag 读取每首曲目的专辑上下文（8 字段用结构体避免 clippy 类型过复杂）。
+fn track_ctx(conn: &rusqlite::Connection, track_id: i64) -> TrackCtx {
+    conn.query_row(
+        "SELECT album, artist, year, title, track_no, label, catalog_no, track_total FROM tag WHERE track_id = ?1",
+        params![track_id],
+        |r| {
+            Ok(TrackCtx {
+                album: r.get(0)?,
+                artist: r.get(1)?,
+                year: r.get(2)?,
+                title: r.get(3)?,
+                track_no: r.get(4)?,
+                label: r.get(5)?,
+                catalog_no: r.get(6)?,
+                track_total: r.get(7)?,
+            })
+        },
+    )
+    .unwrap_or_default()
+}
+
+fn album_level_proposals(conn: &rusqlite::Connection, track_id: i64) -> Vec<musicbrainz::Proposal> {
+    let ctx = track_ctx(conn, track_id);
+    let sources = match ctx.album.as_deref().filter(|a| !a.trim().is_empty()) {
+        Some(a) => load_album_sources(conn, a, ctx.artist.as_deref()),
+        None => AlbumSources::default(),
+    };
+    album_proposals_from_sources(&sources, &ctx)
 }
 
 /// 把各源 `Fallback` 归一成候选列表。
@@ -1635,8 +1749,10 @@ pub(crate) async fn api_scrape_batch(
             Err(e) => return vec![serde_json::json!({ "error": format!("打开数据库失败：{e}") })],
         };
         let mut items: Vec<serde_json::Value> = Vec::new();
-        for id in ids {
-            match propose_one(&conn, id, min_score, false) {
+        // issue #104：同专辑曲目共享一次发行查询；逐曲字段仍由每首自己的标签算出。
+        let sources = album_sources_by_group(&conn, &ids, load_album_sources);
+        for (id, album_sources) in ids.iter().zip(sources) {
+            match propose_one_with_sources(&conn, *id, min_score, false, &album_sources) {
                 Ok(out) => {
                     let mut v = out.to_payload();
                     v["track_id"] = serde_json::json!(id);
@@ -1790,6 +1906,91 @@ pub(crate) async fn api_acoustid_lookup(
 mod tests {
     use super::*;
     use mt_core::TrackMeta;
+
+    fn tag_db(rows: &[(i64, &str, &str)]) -> rusqlite::Connection {
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE tag(track_id INTEGER PRIMARY KEY, album TEXT, artist TEXT,
+             year INTEGER, title TEXT, track_no INTEGER, label TEXT,
+             catalog_no TEXT, track_total INTEGER);",
+        )
+        .unwrap();
+        for (id, album, artist) in rows {
+            c.execute(
+                "INSERT INTO tag(track_id, album, artist) VALUES (?1,?2,?3)",
+                params![id, album, artist],
+            )
+            .unwrap();
+        }
+        c
+    }
+
+    fn stub_sources(album: &str) -> AlbumSources {
+        AlbumSources {
+            mb: Some(albumsource::ReleaseInfo {
+                release_id: format!("rel-{album}"),
+                album: album.to_string(),
+                artist: None,
+                year: Some(2003),
+                track_count: Some(13),
+            }),
+            dg: None,
+        }
+    }
+
+    /// issue #104：13 首同专辑（简繁 + 大小写差异）只发一次源查询，结果映射回每首。
+    #[test]
+    fn batch_groups_same_album_into_one_source_lookup() {
+        let rows: Vec<(i64, &str, &str)> = (1..=13)
+            .map(|i| {
+                (
+                    i,
+                    if i % 2 == 0 { "樂與怒" } else { "乐与怒" },
+                    if i % 3 == 0 { "BEYOND" } else { "Beyond" },
+                )
+            })
+            .collect();
+        let conn = tag_db(&rows);
+        let ids: Vec<i64> = (1..=13).collect();
+        let calls = std::cell::Cell::new(0);
+        let fetched = album_sources_by_group(&conn, &ids, |_, album, artist| {
+            calls.set(calls.get() + 1);
+            assert_eq!(mt_core::search::normalized(album), "乐与怒");
+            assert_eq!(
+                artist.map(mt_core::search::normalized).unwrap_or_default(),
+                "beyond"
+            );
+            AlbumSources::default()
+        });
+        assert_eq!(calls.get(), 1, "同专辑 13 首只应发一次源查询");
+        assert_eq!(fetched.len(), 13, "每首都应拿到映射回来的源结果");
+    }
+
+    /// issue #104：聚合后每首结果与逐曲路径一致；不同专辑各自查一次，无专辑名不查。
+    #[test]
+    fn batch_grouping_matches_per_track_sources() {
+        let rows = vec![(1i64, "A", "X"), (2, "A", "X"), (3, "B", "X"), (4, "", "X")];
+        let conn = tag_db(&rows);
+        let ids = vec![1, 2, 3, 4];
+        let calls = std::cell::Cell::new(0);
+        let grouped = album_sources_by_group(&conn, &ids, |_, album, _| {
+            calls.set(calls.get() + 1);
+            stub_sources(album)
+        });
+        assert_eq!(calls.get(), 2, "A 组一次 + B 组一次；无专辑名不查询");
+        for (id, got) in ids.iter().zip(grouped.iter()) {
+            let ctx = track_ctx(&conn, *id);
+            let expected = match ctx.album.as_deref().filter(|a| !a.trim().is_empty()) {
+                Some(a) => stub_sources(a),
+                None => AlbumSources::default(),
+            };
+            assert_eq!(
+                got.mb.as_ref().map(|r| r.release_id.clone()),
+                expected.mb.as_ref().map(|r| r.release_id.clone()),
+                "track {id} 聚合结果与逐曲路径不一致"
+            );
+        }
+    }
 
     fn local() -> TrackMeta {
         TrackMeta {
