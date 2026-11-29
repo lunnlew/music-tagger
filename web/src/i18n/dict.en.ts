@@ -1693,6 +1693,8 @@ Object.assign(EN, {
   "接受整张专辑": "Accept album",
   "接受整张专辑：{album}": "Accept album: {album}",
   "正在接受整张专辑…": "Accepting album…",
+  "本组没有可接受的项": "Nothing to accept in this group",
+  "当前没有可接受的项": "Nothing to accept in the current view",
   "已接受 {n} 首": "Accepted {n} track(s)",
   "已接受 {n} 首，{m} 首失败，建议已保留": "Accepted {n} track(s); {m} failed, proposals kept",
   "已接受 {n} 项，{m} 项失败，建议已保留": "Accepted {n} item(s); {m} failed, proposals kept",
