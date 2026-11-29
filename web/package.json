@@ -8,6 +8,7 @@
     "build": "node scripts/check-desktop-nav.mjs && node scripts/check-color-scheme.mjs && node scripts/check-ime-enter.mjs && node scripts/check-i18n.mjs && tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
+    "test": "node --test scripts/*.test.mjs",
     "check:nav": "node scripts/check-desktop-nav.mjs",
     "check:color-scheme": "node scripts/check-color-scheme.mjs",
     "check:ime": "node scripts/check-ime-enter.mjs",

@@ -678,7 +678,8 @@ pub(crate) async fn api_scrape_proposals(
 
     let mut stmt = match conn.prepare(
         "SELECT sp.track_id, sp.score, sp.payload,
-                COALESCE(tg.title,''), COALESCE(tg.artist,''), COALESCE(tg.album,'')
+                COALESCE(tg.title,''), COALESCE(tg.artist,''), COALESCE(tg.album,''),
+                COALESCE(NULLIF(tg.album_artist,''), tg.artist, '')
          FROM scrape_proposal sp
          JOIN track t ON t.id = sp.track_id
          LEFT JOIN tag tg ON tg.track_id = t.id
@@ -692,8 +693,16 @@ pub(crate) async fn api_scrape_proposals(
         Ok(s) => s,
         Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     };
-    // 一行：track_id, score, payload, title, artist, album
-    type ProposalRow = (i64, Option<f64>, Option<String>, String, String, String);
+    // 一行：track_id, score, payload, title, artist, album, album_artist
+    type ProposalRow = (
+        i64,
+        Option<f64>,
+        Option<String>,
+        String,
+        String,
+        String,
+        String,
+    );
     let rows: Vec<ProposalRow> = stmt
         .query_map(params![q.track_id, fetch], |r| {
             Ok((
@@ -703,12 +712,13 @@ pub(crate) async fn api_scrape_proposals(
                 r.get(3)?,
                 r.get(4)?,
                 r.get(5)?,
+                r.get(6)?,
             ))
         })
         .and_then(|it| it.collect::<Result<Vec<_>, _>>())
         .unwrap_or_default();
     let mut items = Vec::new();
-    for (track_id, score, payload, title, artist, album) in rows {
+    for (track_id, score, payload, title, artist, album, album_artist) in rows {
         let payload_json = payload
             .as_deref()
             .and_then(|p| serde_json::from_str::<serde_json::Value>(p).ok())
@@ -730,6 +740,27 @@ pub(crate) async fn api_scrape_proposals(
                 .cloned()
                 .unwrap_or(serde_json::Value::Null)
         };
+        // #11：复用专辑级锁的规范 album_key（album_artist + album），
+        // 不另造一套分隔符 / 归一化；无专辑时给 null，界面各自成组，不把分隔符泄漏给前端。
+        let album_key = (!album.trim().is_empty())
+            .then(|| crate::locks::album_key(Some(&album_artist), Some(&album)));
+        // 跳过原因优先取字段级 reason（gate 拒写时写在这里），
+        // 顶层 reason 只是刮削来源标签，没有字段级原因时才退回它。
+        let reason = props
+            .iter()
+            .find_map(|p| {
+                p.get("reason")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .map(str::to_string)
+            .or_else(|| {
+                signal("reason")
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_string)
+            })
+            .unwrap_or_default();
         items.push(serde_json::json!({
             "track_id": track_id,
             "score": score,
@@ -737,6 +768,8 @@ pub(crate) async fn api_scrape_proposals(
             "priority": priority_label(risk),
             "current": { "title": title, "artist": artist, "album": album },
             "proposals": props,
+            "album_key": album_key,
+            "reason": reason,
             "margin": signal("margin"),
             "ambiguous": signal("ambiguous"),
             "top_score": signal("top_score"),

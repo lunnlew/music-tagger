@@ -976,6 +976,10 @@ export interface ScrapeProposalItem {
   risk?: number;
   /** 优先级标签 P0（最急）… P3 */
   priority?: string;
+  /** 同专辑同歌手的多首共享一个稳定键；复核页据此分组（空值表示无专辑可聚） */
+  album_key?: string | null;
+  /** 后端给出的未命中 / 跳过原因，供复核页说明这条建议从哪来 */
+  reason?: string | null;
   current: { title: string; artist: string; album: string };
   proposals: {
     field: string;
