@@ -933,6 +933,65 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// #44 / F-69-3：注入 `fs::write(&tmp, bytes)` 失败（而非 rename 失败），
+    /// 断言旧封面字节、cover_index 版本号与 DB cover_at 全部原样保留。
+    ///
+    /// 容器以 root 运行，chmod 挡不住写盘；改用 PATH_MAX——让 covers/ 路径本身
+    /// 还在 PATH_MAX 内（create_dir_all / 旧封面可正常写），但 tmp 文件名追加
+    /// `.tmp-<nanos>` 后超过 PATH_MAX，写 tmp 必然失败，rename 根本不会执行。
+    #[test]
+    fn store_bytes_tmp_write_failure_preserves_old_cover_and_cover_at() {
+        let mut dir = std::env::current_dir()
+            .unwrap()
+            .join("target")
+            .join("tmp-test")
+            .join("cover-tmp-write-failure");
+        let _ = std::fs::remove_dir_all(&dir);
+        // 逐段加深目录，末段补齐到 4075 字节：covers/ 约 4082，旧封面约 4089，
+        // 而 tmp 路径约 4113 > PATH_MAX(4096)。
+        while dir.as_os_str().len() + 100 < 4000 {
+            dir.push("d".repeat(99));
+        }
+        let pad = 4075usize.saturating_sub(dir.as_os_str().len() + 1);
+        if pad > 0 && pad <= 255 {
+            dir.push("y".repeat(pad));
+        }
+        std::fs::create_dir_all(dir.join("covers")).unwrap();
+
+        let old = dir.join("covers").join("42.jpg");
+        std::fs::write(&old, b"old-cover").unwrap();
+        let c = mem_with_cover_at(&[(42, Some(1234))]);
+        let cover_at = || -> Option<i64> {
+            c.query_row("SELECT cover_at FROM track WHERE id = ?1", [42], |r| {
+                r.get(0)
+            })
+            .unwrap()
+        };
+        let at_before = cover_at();
+        let ver_before = cover_index(&dir).get(&42).copied();
+        // 断言注入有效：即便 nonce 只有 19 位，tmp 路径也必须超过 PATH_MAX。
+        assert!(
+            dir.join("covers").to_string_lossy().len() + 1 + "42.jpg.tmp-".len() + 19 > 4096,
+            "注入路径不够长，无法触发 tmp 写失败"
+        );
+
+        let res = store_bytes(&dir, 42, b"bad-cover-bytes", "image/jpeg");
+        assert!(res.is_err(), "tmp 写盘失败必须返回 Err");
+        assert_eq!(
+            std::fs::read(&old).unwrap(),
+            b"old-cover",
+            "tmp 写失败不能丢旧封面字节"
+        );
+        assert_eq!(cover_at(), at_before, "写失败不能改 DB cover_at");
+        assert_eq!(
+            cover_index(&dir).get(&42),
+            ver_before.as_ref(),
+            "写失败不能改版本字符串"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn cover_index_reconcile_syncs_db_with_disk() {
         let dir = std::env::current_dir()
