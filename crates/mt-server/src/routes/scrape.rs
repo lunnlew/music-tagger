@@ -1149,6 +1149,8 @@ fn log_propose_complete(out: &ProposeOutcome, track_id: i64) {
 /// 原来 `api_scrape_batch` 先给**全部** id 抓源再逐个 propose：AcoustID `Fault`
 /// 时核心提议直接返回 Err，那些 MB/Discogs 查询全被浪费。现在核心提议先行，
 /// `fetch` 只拿到成功项的 id（没有成功项时干脆不调用）。
+/// `fetch` 的返回值必须与传入的 ok_ids **等长同序**：第 n 项源配给第 n 个成功项 id，
+/// 后续按位置消费；重排或去重会让成功项静默拿到别人的专辑源（R51-5）。
 /// 成功路径的结果与逐曲 `propose_one` 一致：同一 (album, artist) 组仍只查一次源，
 /// 逐曲字段仍由每首自己的标签算出，没有任何新增网络行为。
 pub(crate) fn batch_propose_with(
@@ -1175,6 +1177,13 @@ pub(crate) fn batch_propose_with(
     } else {
         fetch(conn, &ok_ids)
     };
+    // R51-5：seam 按位置消费 fetch 结果（第 n 项源配第 n 个成功项 id）。
+    // 守卫把「等长同序」从隐含假设变成显式契约，防止将来实现换成重排/去重的 fetch 后静默错配。
+    debug_assert_eq!(
+        fetched.len(),
+        ok_ids.len(),
+        "fetch 必须返回与 ok_ids 等长同序的源结果"
+    );
     let mut sources = fetched.into_iter();
 
     // 3) 源建议并入成功项（与逐曲路径相同的 merge 语义）；失败项原样输出。
@@ -1452,7 +1461,8 @@ fn load_album_sources(
     AlbumSources { mb, dg }
 }
 
-/// 按 (album, artist) 归一化分组，每组只取一次源结果；返回顺序与输入 id 一致。
+/// 按 (album, artist) 归一化分组，每组只取一次源结果；返回值必须与输入 id **等长同序**
+/// （长度相等，且第 n 项严格对应第 n 个 id），批量 seam 按位置消费此返回值。
 /// 没有专辑名的曲目各自成组，不改变其逐曲路径。
 pub(crate) fn album_sources_by_group(
     conn: &rusqlite::Connection,
@@ -2086,6 +2096,26 @@ mod tests {
         }
     }
 
+    /// R51-5：批量 seam 按位置消费 fetch 结果，锁死「不同专辑 A/B/C 输入时返回值
+    /// 严格等长同序」的契约；输入 id 故意乱序，排除「恰好按排序返回」的巧合。
+    /// 现有实现本就满足契约，故本测试为 GREEN-only（无可失败前置条件）。
+    #[test]
+    fn album_sources_by_group_returns_equal_length_in_input_order() {
+        let rows = vec![(1i64, "A", "X"), (2, "B", "X"), (3, "C", "X")];
+        let conn = tag_db(&rows);
+        let ids = vec![3, 1, 2]; // 乱序输入：期望源顺序 C, A, B
+        let fetched = album_sources_by_group(&conn, &ids, |_, album, _| stub_sources(album));
+        assert_eq!(fetched.len(), ids.len(), "返回值必须与输入 id 等长");
+        let expected_album = ["C", "A", "B"];
+        for (got, album) in fetched.iter().zip(expected_album.iter()) {
+            assert_eq!(
+                got.mb.as_ref().map(|r| r.album.as_str()),
+                Some(*album),
+                "第 n 项源必须对应第 n 个输入 id 的专辑（等长同序契约）"
+            );
+        }
+    }
+
     /// R44-F125-1：批量路径的每一首都必须发出与单点路径相同的完成事件。
     /// 否则 30–60 秒的批次（10 首 × AcoustID + MB）在日志里完全不可观测。
     #[test]
@@ -2168,7 +2198,9 @@ mod tests {
                 &conn,
                 &[11i64, 12],
                 0.85,
-                |_conn, _ok_ids| Vec::new(),
+                // R51-5：fetch 返回值必须与 ok_ids 等长同序；每首注入一份空源，
+                // 与原来的 Vec::new()（逐首取 default）语义完全等价。
+                |_conn, ok_ids| vec![AlbumSources::default(); ok_ids.len()],
                 |_conn, id, _min_score| {
                     Ok(ProposeOutcome {
                         ok: false,
