@@ -261,6 +261,10 @@ pub struct Proposal {
     pub from: Option<String>,
     pub to: String,
     pub source: String,
+    /// 同一字段的其它来源候选（#98）。顶层仍是首个候选，旧消费方不改也能读；
+    /// 序列化时始终写出，旧记录反序列化时按空数组处理。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alternatives: Vec<mt_core::FieldCandidate>,
 }
 
 /// 把 MB 元数据与本地标签比对，产出可确认的改动建议。
@@ -282,6 +286,7 @@ pub fn proposals(
             to: t.to_string(),
             source: "musicbrainz".into(),
             script_only: false,
+            alternatives: Vec::new(),
         });
     }
     if let Some(a) = mb.artist.as_deref().filter(|t| !t.trim().is_empty())
@@ -307,6 +312,7 @@ pub fn proposals(
             to: a.to_string(),
             source: "musicbrainz".into(),
             script_only: false,
+            alternatives: Vec::new(),
         });
     }
     if let Some(al) = mb.album.as_deref().filter(|t| !t.trim().is_empty())
@@ -321,6 +327,7 @@ pub fn proposals(
             to: al.to_string(),
             source: "musicbrainz".into(),
             script_only: false,
+            alternatives: Vec::new(),
         });
     }
     if let Some(y) = mb.year
@@ -332,6 +339,7 @@ pub fn proposals(
             to: y.to_string(),
             source: "musicbrainz".into(),
             script_only: false,
+            alternatives: Vec::new(),
         });
     }
     // 源站（MusicBrainz）多为繁体，而本地标签常是简体：这种「差异」不是修正，

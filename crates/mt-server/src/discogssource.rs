@@ -446,6 +446,7 @@ pub fn track_no_proposal(
         from: current_track_no.map(|n| n.to_string()),
         to: want.to_string(),
         source: "discogs".to_string(),
+        alternatives: Vec::new(),
     })
 }
 
@@ -515,6 +516,7 @@ pub fn extra_field_proposals(
         from: None,
         to,
         source: "discogs".to_string(),
+        alternatives: Vec::new(),
     };
     let mut out = Vec::new();
     if is_missing(current_label)

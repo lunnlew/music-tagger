@@ -1010,6 +1010,9 @@ pub(crate) struct ProposeOutcome {
     pub ok: bool,
     pub score: Option<f64>,
     pub proposals: Vec<musicbrainz::Proposal>,
+    /// 非选中源独有字段的候选证据（#116）：只进 payload 供冲突判定，
+    /// 不在 `proposals` 写盘集合里，写闸门消费方读不到也不会写。
+    pub evidence: Vec<mt_core::FieldCandidate>,
     pub reason: Option<String>,
     pub fingerprint_miss: bool,
     /// 统一识别 seam 给出的机器可读信号；None 表示未知，不能当 0 或 false 消费。
@@ -1025,6 +1028,7 @@ impl ProposeOutcome {
             "ok": self.ok,
             "score": self.score,
             "proposals": self.proposals,
+            "evidence": self.evidence,
             "reason": self.reason,
             "fingerprint_miss": self.fingerprint_miss,
             "margin": self.margin,
@@ -1214,16 +1218,88 @@ struct TrackCtx {
     track_total: Option<i32>,
 }
 
-/// 多源合并：以第一组为准，第二组只补第一组没有的字段（按 field 去重）。
+/// 多源合并（#98）：按字段收集所有来源的候选。
 ///
-/// 顺序即优先级：MusicBrainz 在前、Discogs 在后。
+/// 顶层仍保留第一组的候选值，旧消费方不改也能读；同字段的其它来源值收进
+/// `alternatives`（来源 / 值），不再静默丢弃。同值多源也记一条同值候选作为
+/// 一致证据（顶层仍只有一份），不再把「大家同意」这个信息丢掉。
+/// 谁优先、是否进 Review 由后续子任务裁决，这里只负责完整保留证据。
 pub(crate) fn merge_by_field(
-    mut first: Vec<musicbrainz::Proposal>,
+    first: Vec<musicbrainz::Proposal>,
     second: Vec<musicbrainz::Proposal>,
 ) -> Vec<musicbrainz::Proposal> {
-    let have: std::collections::HashSet<String> = first.iter().map(|p| p.field.clone()).collect();
-    first.extend(second.into_iter().filter(|p| !have.contains(&p.field)));
-    first
+    let mut out = first;
+    for p in second {
+        match out.iter_mut().find(|existing| existing.field == p.field) {
+            Some(existing) => {
+                if !existing
+                    .alternatives
+                    .iter()
+                    .any(|a| a.source == p.source && a.to.as_deref() == Some(p.to.as_str()))
+                {
+                    existing.alternatives.push(mt_core::FieldCandidate {
+                        field: p.field.clone(),
+                        source: p.source.clone(),
+                        to: Some(p.to.clone()),
+                        score: None,
+                        alternatives: Vec::new(),
+                    });
+                }
+            }
+            None => out.push(p),
+        }
+    }
+    out
+}
+
+/// 多源证据收集（#98 / #116）：顶层可写 proposals 只保留选中源的候选，
+/// 非选中命中的候选一律作为 alternatives / evidence 保留，绝不提升到写盘集合。
+/// 返回的 evidence 只进 payload 供冲突判定消费，写盘口不读它。
+pub(crate) fn collect_multi_source_evidence(
+    selected: &textsource::UnifiedHit,
+    all_hits: &[textsource::UnifiedHit],
+) -> (Vec<musicbrainz::Proposal>, Vec<mt_core::FieldCandidate>) {
+    let mut top = selected.proposals.clone();
+    let mut evidence: Vec<mt_core::FieldCandidate> = Vec::new();
+    let candidate = |p: &musicbrainz::Proposal, score: f32| mt_core::FieldCandidate {
+        field: p.field.clone(),
+        source: p.source.clone(),
+        to: Some(p.to.clone()),
+        score: Some(score as f64),
+        alternatives: Vec::new(),
+    };
+    for hit in all_hits {
+        if hit.source == selected.source {
+            continue;
+        }
+        for p in &hit.proposals {
+            match top.iter_mut().find(|existing| existing.field == p.field) {
+                // 选中源已有该字段：同值 = 一致证据，异值 = 冲突候选，都只进 alternatives。
+                Some(existing) => {
+                    let c = candidate(p, hit.score);
+                    if !existing
+                        .alternatives
+                        .iter()
+                        .any(|a| a.source == c.source && a.to == c.to)
+                    {
+                        existing.alternatives.push(c);
+                    }
+                }
+                // 选中源对该字段无提案（认可本地值 / 无数据）：只记非写盘证据，
+                // 绝不 push 到顶层——顶层就是 ConfirmedPatch 的写盘口（#116）。
+                None => {
+                    let c = candidate(p, hit.score);
+                    if !evidence
+                        .iter()
+                        .any(|a| a.field == c.field && a.source == c.source && a.to == c.to)
+                    {
+                        evidence.push(c);
+                    }
+                }
+            }
+        }
+    }
+    (top, evidence)
 }
 
 /// 专辑级建议：album（仅缺失时）/ artist / year / Discogs 扩展字段（label/catalog_no/track_total）。
@@ -1439,11 +1515,12 @@ fn outcome_from_hits(
     base_reason: Option<String>,
     fingerprint_miss: bool,
 ) -> ProposeOutcome {
-    let Some(sel) = select_unified_hit(local, hits, mt_core::MIN_SCORE) else {
+    let Some(sel) = select_unified_hit(local, hits.clone(), mt_core::MIN_SCORE) else {
         return ProposeOutcome {
             ok: true,
             score: None,
             proposals: Vec::new(),
+            evidence: Vec::new(),
             reason: base_reason.or_else(|| Some("没有可用候选".into())),
             fingerprint_miss,
             margin: None,
@@ -1462,6 +1539,7 @@ fn outcome_from_hits(
             ok: false,
             score: Some(sel.score as f64),
             proposals: Vec::new(),
+            evidence: Vec::new(),
             reason: Some(format!(
                 "{reason}；综合分低于采纳下限（margin {:.2}）",
                 sel.margin
@@ -1476,10 +1554,12 @@ fn outcome_from_hits(
     // ambiguous 时仍给建议，但 ok=false → 人工复核；信任度维度仍来自 recognizer。
     let ok =
         sel.accepted && !sel.ambiguous && sel.hit.source == "acoustid" && !sel.hit.fingerprint_miss;
+    let (proposals, evidence) = collect_multi_source_evidence(&sel.hit, &hits);
     ProposeOutcome {
         ok,
         score: Some(sel.score as f64),
-        proposals: sel.hit.proposals,
+        proposals,
+        evidence,
         reason: Some(reason),
         fingerprint_miss: sel.hit.fingerprint_miss,
         margin: Some(sel.margin as f64),

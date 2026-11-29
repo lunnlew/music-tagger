@@ -341,6 +341,7 @@ fn merge_prefers_first_source_and_fills_gaps() {
         from: None,
         to: to.into(),
         source: source.into(),
+        alternatives: Vec::new(),
     };
     let mb = vec![p("year", "1993", "musicbrainz")];
     let dg = vec![
@@ -357,6 +358,107 @@ fn merge_prefers_first_source_and_fills_gaps() {
     assert!(
         out.iter()
             .any(|x| x.field == "artist" && x.source == "discogs")
+    );
+}
+
+#[test]
+fn merge_keeps_other_source_values_as_alternatives() {
+    let p = |field: &str, to: &str, source: &str| musicbrainz::Proposal {
+        script_only: false,
+        field: field.into(),
+        from: None,
+        to: to.into(),
+        source: source.into(),
+        alternatives: Vec::new(),
+    };
+    let out = merge_by_field(
+        vec![p("year", "1993", "musicbrainz")],
+        vec![p("year", "1994", "discogs")],
+    );
+    let json = serde_json::to_value(&out).expect("proposals serialize");
+    let alts = json[0]["alternatives"]
+        .as_array()
+        .expect("同字段的不同来源值必须保留为 alternatives，不能被静默丢弃");
+    assert_eq!(alts[0]["source"], "discogs");
+    assert_eq!(alts[0]["to"], "1994");
+    assert_eq!(json[0]["to"], "1993", "顶层候选保持不变，旧消费方照读");
+}
+
+#[test]
+fn merge_agreement_keeps_consensus_evidence() {
+    let p = |source: &str| musicbrainz::Proposal {
+        script_only: false,
+        field: "year".into(),
+        from: None,
+        to: "1993".into(),
+        source: source.into(),
+        alternatives: Vec::new(),
+    };
+    let out = merge_by_field(vec![p("musicbrainz")], vec![p("discogs")]);
+    let json = serde_json::to_value(&out).expect("proposals serialize");
+    assert_eq!(
+        json.as_array().map(Vec::len),
+        Some(1),
+        "同值两源只留一条顶层提案"
+    );
+    let alts = json[0]["alternatives"]
+        .as_array()
+        .expect("同意该值的来源必须作为一致证据保留");
+    assert_eq!(alts.len(), 1);
+    assert_eq!(alts[0]["source"], "discogs", "一致证据记录来源");
+    assert_eq!(alts[0]["to"], "1993", "一致证据记录同值");
+}
+
+#[test]
+fn unselected_source_candidates_never_enter_writable_proposals() {
+    // #116 回归：选中源对某字段无提案时，非选中源的异值不得被提升到顶层可写集合。
+    let p = |field: &str, to: &str, source: &str| musicbrainz::Proposal {
+        script_only: false,
+        field: field.into(),
+        from: None,
+        to: to.into(),
+        source: source.into(),
+        alternatives: Vec::new(),
+    };
+    let hit = |source: &str, proposals: Vec<musicbrainz::Proposal>| textsource::UnifiedHit {
+        source: source.into(),
+        score: 0.9,
+        proposals,
+        reason: String::new(),
+        meta: mt_core::TrackMeta::default(),
+        fingerprint_miss: false,
+    };
+    let selected = hit("musicbrainz", vec![p("year", "1994", "musicbrainz")]);
+    let other = hit(
+        "qq",
+        vec![
+            p("year", "1999", "qq"),       // 同字段异值 → alternatives
+            p("artist", "别的歌手", "qq"), // 选中源无提案 → 只进 evidence
+        ],
+    );
+
+    let (top, evidence) = collect_multi_source_evidence(&selected, &[other]);
+
+    assert_eq!(top.len(), 1, "顶层可写集合仍只含选中源的字段：{top:?}");
+    assert_eq!(top[0].field, "year");
+    assert_eq!(top[0].source, "musicbrainz");
+    assert_eq!(top[0].to, "1994", "选中源的值不被非选中源覆盖");
+    assert!(
+        top[0]
+            .alternatives
+            .iter()
+            .any(|a| a.source == "qq" && a.to.as_deref() == Some("1999")),
+        "同字段异值只作为 alternatives 证据"
+    );
+    assert!(
+        !top.iter().any(|x| x.field == "artist"),
+        "选中源没有提案的字段不得提升到顶层写盘集合"
+    );
+    assert!(
+        evidence
+            .iter()
+            .any(|a| a.field == "artist" && a.source == "qq"),
+        "非选中源独有字段仍作为非写盘证据保留"
     );
 }
 
