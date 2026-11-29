@@ -136,6 +136,13 @@ pub fn lookup_with(
     if let Some(hit) = cached(conn, &key) {
         return Ok(Some(hit));
     }
+    // issue #102：用户在 /api/sources 关闭 MusicBrainz 后，不再发起新的专辑级发行查询。
+    // 放在缓存命中之后：只挡出网，不擅自改变已有 30 天缓存的既有建议语义（产品口径
+    // 若日后要"关闭即清空 MB 建议"另案处理）。读活配置，不是进程缓存快照。
+    if !crate::config::source_enabled(conn, "musicbrainz").unwrap_or(false) {
+        tracing::debug!(target: "mt_server::album", album, "album: MusicBrainz 已关闭，跳过发行查询");
+        return Ok(None);
+    }
     let q = mt_sources::musicbrainz::ReleaseQuery {
         title: album.to_string(),
         artist: artist.map(str::to_string),
@@ -254,6 +261,28 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    // issue #102：用户在 /api/sources 关闭 MusicBrainz 后，专辑级发行查询也不得出网。
+    // 用注入的 search 计数观察 seam；门闩缺失时 calls=1 且有候选 → 测试失败。
+    #[test]
+    fn mb_disabled_skips_album_release_lookup_without_request() {
+        let c = mem();
+        let mut list = crate::sources::defaults();
+        list.iter_mut()
+            .find(|s| s.id == "musicbrainz")
+            .unwrap()
+            .enabled = false;
+        crate::sources::save(&c, &list).unwrap();
+
+        let mut calls = 0;
+        let got = lookup_with(&c, "乐与怒", Some("Beyond"), |_| {
+            calls += 1;
+            Ok(vec![cand("rel-1", "乐与怒")])
+        })
+        .unwrap();
+        assert!(got.is_none(), "MB 关闭后不得给出专辑级候选：{got:?}");
+        assert_eq!(calls, 0, "MB 关闭后不得发起发行查询");
     }
 
     #[test]
