@@ -153,6 +153,9 @@ pub struct Discogs {
     base: String,
     ua: String,
     token: Option<String>,
+    /// 「测试连接」等探测用：true 时完全绕过共享缓存，强制真发请求。
+    /// 限流仍然共享，不借探测绕过配额。
+    bypass_cache: bool,
 }
 
 impl Default for Discogs {
@@ -189,7 +192,23 @@ impl Discogs {
             base,
             ua: ua.trim().to_string(),
             token,
+            bypass_cache: false,
         }
+    }
+
+    /// 与 `with_client` 相同，但**不读也不写进程级共享缓存**：每次都真发请求。
+    ///
+    /// 用于「测试连接」这类必须反映当前服务状态/凭据状态的探测——7 天 TTL
+    /// 的缓存成功结果会让 Discogs 已宕机、被限流、token 被撤销时仍误报可用。
+    pub fn with_client_no_cache(
+        client: Box<dyn HttpGet>,
+        base: String,
+        ua: String,
+        token: Option<String>,
+    ) -> Self {
+        let mut d = Self::with_client(client, base, ua, token);
+        d.bypass_cache = true;
+        d
     }
 
     /// 缓存键带上凭据指纹（只放短哈希，token 原文绝不入键/日志），
@@ -215,7 +234,9 @@ impl Discogs {
     /// 带认证与 UA 的 GET（含重试与缓存）。
     fn get(&self, url: &str) -> Result<String, SourceError> {
         let cache_key = self.cache_key(url);
-        if let Some(b) = self.cache.get(&cache_key) {
+        if !self.bypass_cache
+            && let Some(b) = self.cache.get(&cache_key)
+        {
             return Ok(b);
         }
         let mut headers: Vec<(&str, &str)> = vec![
@@ -237,7 +258,7 @@ impl Discogs {
             self.client.get_or_empty(url, &headers)
         })
         .map_err(SourceError::from)?;
-        if !body.is_empty() {
+        if !self.bypass_cache && !body.is_empty() {
             self.cache.put(&cache_key, body.clone());
         }
         Ok(body)
