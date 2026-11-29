@@ -58,6 +58,20 @@ export function SettingsGeneralPage() {
     writePref("mt.channel", channel);
   }, [channel]);
 
+  // F-56-2：theme.ts 的 bootTheme() 只把跨标签页的 storage 变化应用到 DOM/meta，
+  // 这里缓存的 theme 选中项不会跟着变。订阅同一事件刷新分段按钮，卸载时退订。
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === "mt.theme" || e.key === null) {
+        setThemeState(getTheme());
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+    };
+  }, []);
+
   const bytes = backups.data?.files.reduce((s, f) => s + f.bytes, 0) ?? 0;
   const last = backups.data?.files[0];
 
