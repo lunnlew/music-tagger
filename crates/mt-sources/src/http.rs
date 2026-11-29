@@ -307,6 +307,12 @@ fn parse_http_date_seconds(s: &str, now: std::time::SystemTime) -> Option<u64> {
     if parts.len() != 6 || parts[5] != "GMT" {
         return None;
     }
+    // IMF-fixdate 的星期名带尾随逗号（`Wed,`），必须是七个合法缩写之一；
+    // 否则 `Foo, ...` 这类头会被当成合法日期，产生极长退避（R17-F85-4）。
+    let weekday = parts[0].strip_suffix(',')?;
+    if !is_valid_http_weekday(weekday) {
+        return None;
+    }
     let day: u32 = parts[1].parse().ok()?;
     let month = match parts[2] {
         "Jan" => 1,
@@ -324,6 +330,10 @@ fn parse_http_date_seconds(s: &str, now: std::time::SystemTime) -> Option<u64> {
         _ => return None,
     };
     let year: i64 = parts[3].parse().ok()?;
+    // 日必须落在该月真实天数内，否则 days_from_civil 会把 2 月 31 日静默归一成 3 月 3 日。
+    if !(1..=days_in_month(year, month)).contains(&day) {
+        return None;
+    }
     let clock: Vec<u32> = parts[4]
         .split(':')
         .map(str::parse)
@@ -349,6 +359,22 @@ fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     let doy = (153 * i64::from(mp) + 2) / 5 + i64::from(day) - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     era * 146_097 + doe - 719_468
+}
+
+/// RFC 7231 IMF-fixdate 允许的三个字母星期名（大小写敏感）。
+fn is_valid_http_weekday(s: &str) -> bool {
+    matches!(s, "Sun" | "Mon" | "Tue" | "Wed" | "Thu" | "Fri" | "Sat")
+}
+
+/// 公历每月天数（含闰年 2 月）。月份在调用方已校验，非法月份落 0 分支。
+fn days_in_month(year: i64, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        _ => 0,
+    }
 }
 
 /// 按魔数识别 JPEG / PNG / WebP / GIF；认不出返回 octet-stream。
@@ -516,6 +542,57 @@ mod tests {
                 "bad header: {bad}"
             );
         }
+    }
+
+    /// R17-F85-4：HTTP-date 的星期名与日期必须校验，否则 `Foo, 31 Feb 2030 ...`
+    /// 会被接受，且 days_from_civil 会把 2 月 31 日静默归一成 3 月 3 日，
+    /// 让调用方算出长达数年的退避。非法日期必须返回 None 走有界退避。
+    #[test]
+    fn retry_after_http_date_rejects_invalid_dates() {
+        // now 必须早于下列日期，否则「已过去」也会返回 None，掩盖校验缺失。
+        let now = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000);
+        let invalid = [
+            (
+                "Foo, 31 Feb 2030 07:28:00 GMT",
+                "非法星期名 + 不存在的 2 月 31 日",
+            ),
+            ("Foo, 28 Feb 2030 07:28:00 GMT", "仅星期名非法"),
+            (
+                "Thu, 31 Feb 2030 07:28:00 GMT",
+                "2030 非闰年，2 月只有 28 天",
+            ),
+            ("Sat, 29 Feb 2030 07:28:00 GMT", "2030 非闰年的 2 月 29 日"),
+            ("Tue, 31 Apr 2030 07:28:00 GMT", "4 月只有 30 天"),
+            ("Wed, 00 Jan 2031 07:28:00 GMT", "日期不能为 0"),
+        ];
+        for (header, why) in invalid {
+            assert_eq!(
+                parse_retry_after_seconds(header, now),
+                None,
+                "非法 HTTP-date 必须返回 None 走有界退避：{header}（{why}）"
+            );
+        }
+    }
+
+    #[test]
+    fn retry_after_http_date_valid_cross_year() {
+        // 2030-12-31T23:59:59Z = 1924991999；跨年边界不能被日期校验误伤。
+        let target = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_924_991_999);
+        let header = "Tue, 31 Dec 2030 23:59:59 GMT";
+        let before = target - std::time::Duration::from_secs(60);
+        assert_eq!(parse_retry_after_seconds(header, before), Some(60));
+        assert_eq!(parse_retry_after_seconds(header, target), Some(0));
+    }
+
+    #[test]
+    fn retry_after_http_date_accepts_leap_day() {
+        // 2024 是闰年：2 月 29 日必须仍被接受（不能一律按 28 天截断）。
+        let target = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_709_164_800);
+        let header = "Thu, 29 Feb 2024 00:00:00 GMT";
+        assert_eq!(
+            parse_retry_after_seconds(header, target - std::time::Duration::from_secs(42)),
+            Some(42)
+        );
     }
 
     struct NotFoundClient;
