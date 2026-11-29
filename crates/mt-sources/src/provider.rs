@@ -572,6 +572,52 @@ mod tests {
         );
     }
 
+    /// issue #103：默认关闭（未配置 key）的源注册后，`provider_statuses()` 必须原样
+    /// 保留 `enabled=false` 与精确原因，不能写死 `true` 或把原因丢成 `None`。
+    static DEFAULT_OFF_DESCRIPTOR: SourceDescriptor = SourceDescriptor {
+        id: "fake-default-off",
+        name: "Fake Default-Off Source",
+        kind: SourceKind::Metadata,
+        requires_key: true,
+        rate_per_sec: 0.0,
+        homepage: "https://example.invalid",
+    };
+
+    struct FakeSource;
+
+    impl MetadataSource for FakeSource {
+        fn descriptor(&self) -> &'static SourceDescriptor {
+            &DEFAULT_OFF_DESCRIPTOR
+        }
+
+        fn enabled(&self) -> bool {
+            false
+        }
+
+        fn unavailable_reason(&self) -> Option<String> {
+            Some("默认关闭（未配置 key）".to_string())
+        }
+
+        fn search(&self, _q: &SearchQuery) -> Result<Vec<SourceCandidate>, SourceError> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn provider_statuses_preserve_default_off_and_reason() {
+        let mut reg = SourceRegistry::new();
+        reg.register(Box::new(FakeSource));
+        let statuses = reg.provider_statuses();
+        assert_eq!(statuses.len(), 1);
+        let s = &statuses[0];
+        assert!(!s.enabled, "默认关闭（未配置 key）的源必须报 enabled=false");
+        assert_eq!(
+            s.unavailable_reason.as_deref(),
+            Some("默认关闭（未配置 key）"),
+            "不可用原因必须原样保留"
+        );
+    }
+
     #[test]
     fn health_degrades_after_five_failures() {
         let mut reg = SourceRegistry::new();
