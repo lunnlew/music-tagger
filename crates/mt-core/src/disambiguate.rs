@@ -59,6 +59,7 @@ fn strip_alias(base: &mut String, alias: &str) -> bool {
 }
 
 /// `(Remastered 2011)` 与 `(Remastered)` 应视为同一录音版本：年份只用于比较。
+/// 只能对**含版本标记的片段**调用：片段外的年份是标题本身的信息，必须保留。
 fn strip_years(base: &mut String) {
     let chars: Vec<char> = base.chars().collect();
     let mut out = String::with_capacity(base.len());
@@ -75,21 +76,61 @@ fn strip_years(base: &mut String) {
     *base = out;
 }
 
+/// 按括号把输入切成片段：`Song 1999 (Remastered)` 的 1999 与标记分属不同片段，
+/// 因此不会被当成版本年份剥掉；`(Remastered 2011)` 的年份则与标记同段。
+/// 归一化会丢掉括号，必须在归一化之前保留这层边界。
+fn split_by_parens(s: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0usize;
+    let mut depth = 0usize;
+    for (i, c) in s.char_indices() {
+        match c {
+            '(' | '（' => {
+                if depth == 0 {
+                    if start < i {
+                        parts.push(&s[start..i]);
+                    }
+                    start = i + c.len_utf8();
+                }
+                depth += 1;
+            }
+            ')' | '）' if depth > 0 => {
+                depth -= 1;
+                if depth == 0 {
+                    parts.push(&s[start..i]);
+                    start = i + c.len_utf8();
+                }
+            }
+            _ => {}
+        }
+    }
+    if start < s.len() {
+        parts.push(&s[start..]);
+    }
+    parts
+}
+
 /// 从标题中提取录音版本标记，返回「去掉标记的基准标题」与规范化标记集合。
 ///
 /// 例：`晴天 (Live) (Remastered)` → `("晴天", {"live","remaster"})`。
 /// 输入字符串本身不被修改。
 pub fn version_markers(s: &str) -> (String, BTreeSet<String>) {
-    // 先走统一归一化：全角/繁体的「現場版」也要能匹配到 live。
-    let mut base = crate::search::normalized(s);
+    let mut base = String::new();
     let mut marks = BTreeSet::new();
-    for (alias, canonical) in MARKERS {
-        if strip_alias(&mut base, alias) {
-            marks.insert((*canonical).to_string());
+    // 逐括号片段处理：年份只有在与版本标记同一片段时才剥除。
+    for part in split_by_parens(s) {
+        let mut seg = crate::search::normalized(part);
+        let mut seg_marks = BTreeSet::new();
+        for (alias, canonical) in MARKERS {
+            if strip_alias(&mut seg, alias) {
+                seg_marks.insert((*canonical).to_string());
+            }
         }
-    }
-    if !marks.is_empty() {
-        strip_years(&mut base);
+        if !seg_marks.is_empty() {
+            strip_years(&mut seg);
+        }
+        marks.extend(seg_marks);
+        base.push_str(&seg);
     }
     (base, marks)
 }
@@ -221,6 +262,34 @@ mod tests {
             crate::score::similarity(&base_a, &base_b),
             1.0,
             "同一版本标记的标题不应被虚假标记差异打折扣"
+        );
+    }
+
+    #[test]
+    fn version_year_strip_is_limited_to_marker_adjacent_years() {
+        // 标题自身的年份不是「版本年份」：即使存在版本标记也不能剥掉，
+        // 否则 Song 1999/2000 等同名不同发行年份会归约成同一基准、相似度 1.0。
+        let distinct = [
+            ("Song 1999 (Remastered)", "Song 2000 (Remastered)"),
+            ("Song 1999 (Live)", "Song 2000 (Live)"),
+            ("Blade Runner 2049 (Live)", "Blade Runner 2048 (Live)"),
+        ];
+        for (a, b) in distinct {
+            let (ba, ma) = version_markers(a);
+            let (bb, mb) = version_markers(b);
+            assert_eq!(ma, mb, "{a} vs {b} 版本标记应相同");
+            assert_ne!(ba, bb, "{a} vs {b} 的标题年份不应被剥掉");
+            assert!(
+                crate::score::similarity(a, b) < 1.0,
+                "{a} vs {b} 不应同分：标题年份是区分信息"
+            );
+        }
+
+        // 同一括号内、紧邻版本标记的年份仍应剥掉。
+        assert_eq!(
+            crate::score::similarity("晴天 (Remastered 2011)", "晴天 (Remastered)"),
+            1.0,
+            "紧邻标记的年份仍应被剥掉"
         );
     }
 
