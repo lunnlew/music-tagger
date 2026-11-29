@@ -404,7 +404,7 @@ where
     // known=`AIKA_Moon Jelly` 做原始串包含，`loses_artist_info` 误判成「会抹掉
     // 合作歌手」，把本该命中的候选整条丢掉。用 join(" & ") 后归一串相等，
     // 集合语义成立；真正从多人变单人（`周杰伦 袁咏琳` → `周杰伦`）仍会被挡。
-    let cand_artist_full = hit.artists.join(" & ");
+    let cand_artist_full = join_artists(&hit.artists);
     if let Some(known) = artist_hint
         .as_deref()
         .map(str::trim)
@@ -474,7 +474,7 @@ where
         reason: format!("{}：{} 分 {:.2}", label_name(label), hit.title, score),
         meta: TrackMeta {
             title: Some(hit.title.clone()),
-            artist: Some(hit.artists.join(" & ")),
+            artist: Some(join_artists(&hit.artists)),
             // 现场/合辑文件的源专辑不是这个文件所属的专辑：不让它参与打分。
             album: if skip_album { None } else { hit.album.clone() },
             // #39：候选自身的时长/年份才是独立证据；不能抄本地时长，
@@ -486,6 +486,20 @@ where
         },
         fingerprint_miss: false,
     })
+}
+
+/// 把源返回的歌手列表拼成一个名字串：丢掉空白名、按首次出现去重（保留顺序）。
+/// 源偶尔返回 `["周杰伦", ""]` 或重复名，直接 `join(" & ")` 会把空名/重复名
+/// 一起写进提案值和 meta 表。
+fn join_artists(artists: &[String]) -> String {
+    let mut names: Vec<&str> = Vec::new();
+    for name in artists {
+        let name = name.trim();
+        if !name.is_empty() && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names.join(" & ")
 }
 
 fn label_name(label: &str) -> &str {
@@ -763,6 +777,57 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// F-59-3：源返回空名/重名时，提案值和 meta 表都不能带垃圾。
+    #[test]
+    fn join_artists_drops_blank_names_and_deduplicates() {
+        assert_eq!(join_artists(&["周杰伦".into(), "".into()]), "周杰伦");
+        assert_eq!(
+            join_artists(&[" ".into(), "周杰伦".into(), "\t".into()]),
+            "周杰伦"
+        );
+        assert_eq!(
+            join_artists(&[
+                "周杰伦".into(),
+                "周杰伦".into(),
+                "袁咏琳".into(),
+                "周杰伦".into()
+            ]),
+            "周杰伦 & 袁咏琳",
+            "去重保留首次出现顺序"
+        );
+        assert_eq!(join_artists(&[]), "");
+    }
+
+    /// F-59-3：两处 join 都必须走清洗后的歌手串——提案值与 meta 表同时验证。
+    #[test]
+    fn blank_and_duplicate_artist_names_cleaned_at_both_join_sites() {
+        // 本地没有歌手，提案才会真正产出（有歌手且与清洗值相等时 push 会跳过）。
+        let conn = db_with("稻香", "");
+        let f = maybe_with(&conn, 1, "qq", |_q, _n| {
+            Ok(vec![Cand {
+                title: "稻香".into(),
+                artists: vec!["周杰伦".into(), "".into(), "  ".into(), "周杰伦".into()],
+                album: None,
+                year: None,
+                duration_sec: Some(223),
+            }])
+        });
+        let Fallback::Hit(hit) = f else {
+            panic!("应命中：{f:?}");
+        };
+        let proposal = hit
+            .proposals
+            .iter()
+            .find(|p| p.field == "artist")
+            .map(|p| p.to.as_str());
+        assert_eq!(proposal, Some("周杰伦"), "提案值不能含空白名/重名");
+        assert_eq!(
+            hit.meta.artist.as_deref(),
+            Some("周杰伦"),
+            "meta 表不能含空白名/重名"
+        );
     }
 
     #[test]

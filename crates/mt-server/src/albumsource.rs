@@ -89,9 +89,13 @@ fn pick_best_release(
         if title_sim < 0.6 {
             continue;
         }
-        let artist_sim = match (artist, c.artist.as_deref()) {
+        // F-71-1：Some("")/纯空白视作缺失，避免拿空串硬比让 text_similarity=0 误杀所有候选。
+        let want = artist.map(str::trim).filter(|s| !s.is_empty());
+        let got = c.artist.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let artist_sim = match (want, got) {
             (Some(want), Some(got)) => {
-                let a = mt_core::score::text_similarity(want, got);
+                // 与 disambiguate / matcher 同一口径：集合相似度，VA/群星给中性分。
+                let a = mt_core::artist_set_similarity(want, got);
                 // 两侧都有艺术家但明显不同 → 同名不同专辑/翻唱，不选
                 if a < 0.5 {
                     continue;
@@ -298,17 +302,37 @@ mod tests {
     #[test]
     fn release_candidates_are_reranked_before_selection() {
         let c = mem();
-        let wrong_first = cand("rel-live", "乐与怒 (Live)");
-        let right = cand("rel-studio", "乐与怒");
+        // F-71-2：旧夹具的 "乐与怒 (Live)" 会在 :88-90 的标题闸门被直接淘汰
+        // （版本标记因子 0.5），sort_by 根本没被走到。换成两个都过闸门的候选：
+        // 差一个字的版本先到、完全一致的高分版本后到，逼实现真的重排。
+        let lower = cand("rel-near", "乐与忍");
+        let higher = cand("rel-exact", "乐与怒");
+        let lower_sim = mt_core::score::text_similarity("乐与怒", &lower.title);
+        let higher_sim = mt_core::score::text_similarity("乐与怒", &higher.title);
+        let lower_score = lower_sim * 0.7 + 0.3; // 两侧艺术家都是 Beyond → artist_sim = 1.0
+        let higher_score = higher_sim * 0.7 + 0.3;
+        assert!(
+            lower_sim >= 0.6 && higher_sim >= 0.6,
+            "两个候选都必须通过标题相似度闸门：{lower_sim} / {higher_sim}"
+        );
+        assert!(
+            higher_score - lower_score >= 0.05,
+            "分数必须拉开，确保不会被近分门闩提前返回 None：{lower_score} / {higher_score}"
+        );
+
+        let mut calls = 0;
         let first = lookup_with(&c, "乐与怒", Some("Beyond"), |_| {
-            Ok(vec![wrong_first, right.clone()])
+            calls += 1;
+            Ok(vec![lower, higher.clone()])
         })
         .unwrap()
         .unwrap();
-        assert_eq!(first.release_id, "rel-studio");
-        // 缓存里也应是重排后选中的正确发行
+        assert_eq!(calls, 1);
+        assert_eq!(first.release_id, "rel-exact", "后到的高分候选应当胜出");
+
+        // 重排后选中的结果应被缓存，第二次不再查询
         let second = lookup_with(&c, "乐与怒", Some("Beyond"), |_| {
-            panic!("第二次必须命中缓存")
+            panic!("第二次必须命中缓存，不应再发请求")
         })
         .unwrap()
         .unwrap();
@@ -346,6 +370,63 @@ mod tests {
         })
         .unwrap();
         assert_eq!(calls, 1, "不确定结果不得写入长期缓存");
+    }
+
+    // F-71-1：请求侧艺术家为 Some("") / 纯空白时，不能因为 text_similarity=0
+    // 把每个候选都判成「同名不同艺术家」而全部淘汰。空白应视作缺失（中性 0.5）。
+    #[test]
+    fn blank_request_artist_is_treated_as_missing() {
+        for want in ["", "   ", "\t\n"] {
+            let c = mem();
+            let got = lookup_with(&c, "乐与怒", Some(want), |_| {
+                Ok(vec![cand("rel-1", "乐与怒")])
+            })
+            .unwrap();
+            assert!(
+                got.is_some(),
+                "空白请求艺术家 {want:?} 应视为缺失，候选应入选：{got:?}"
+            );
+        }
+    }
+
+    // 同样地，候选侧艺术家为空白也不能误杀（一侧未知 → 不奖不罚）。
+    #[test]
+    fn blank_candidate_artist_is_treated_as_missing() {
+        for blank in ["", "  "] {
+            let c = mem();
+            let blank_artist = mt_sources::Candidate {
+                artist: Some(blank.into()),
+                ..cand("rel-1", "乐与怒")
+            };
+            let got =
+                lookup_with(&c, "乐与怒", Some("Beyond"), |_| Ok(vec![blank_artist])).unwrap();
+            assert!(
+                got.is_some(),
+                "空白候选艺术家 {blank:?} 应视为缺失：{got:?}"
+            );
+        }
+    }
+
+    // VA/群星/合辑是合辑标记，不能拿单人艺术家硬比而否掉全部候选；
+    // 统一走 artist_set_similarity 给出中性 0.5。
+    #[test]
+    fn va_artist_is_neutral_not_mismatch() {
+        for va in ["VA", "Various Artists", "群星", "合辑"] {
+            let c = mem();
+            let va_cand = mt_sources::Candidate {
+                artist: Some(va.into()),
+                ..cand("rel-1", "乐与怒")
+            };
+            let got = lookup_with(&c, "乐与怒", Some("Beyond"), |_| Ok(vec![va_cand])).unwrap();
+            assert!(got.is_some(), "VA 候选 {va:?} 应中性入选：{got:?}");
+
+            let c2 = mem();
+            let got2 = lookup_with(&c2, "乐与怒", Some(va), |_| {
+                Ok(vec![cand("rel-1", "乐与怒")])
+            })
+            .unwrap();
+            assert!(got2.is_some(), "VA 请求艺术家 {va:?} 应中性入选：{got2:?}");
+        }
     }
 
     #[test]

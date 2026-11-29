@@ -600,6 +600,28 @@ fn lookup_online_with(
 const ACOUSTID_USER_AGENT: &str =
     "music-shelf/0.2 (AcoustID client; https://github.com/lunnlew/music-tagger)";
 
+/// 服务端 `Retry-After` 的绝对上限。AcoustID 429 后服务端明确要求等 60 秒时，
+/// 必须真的等 60 秒；不能再被指数退避的 6 秒上限截断成每首歌永久失败。
+const RETRY_AFTER_MAX: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// 本次失败后的实际等待（纯函数，不 sleep）：
+/// 服务端给了 `Retry-After` 就只受 `RETRY_AFTER_MAX`（60s）约束；
+/// 没有则退回指数退避，仍沿用 `policy.max_delay`（6s）。
+/// `None` 表示该状态码不可重试。
+fn effective_wait(
+    policy: &mt_sources::retry::RetryPolicy,
+    attempt: u32,
+    status: u16,
+    retry_after_secs: Option<u64>,
+) -> Option<std::time::Duration> {
+    let wait = mt_sources::retry::delay_after(policy, attempt, status, retry_after_secs)?;
+    Some(if retry_after_secs.is_some() {
+        wait.min(RETRY_AFTER_MAX)
+    } else {
+        wait.min(policy.max_delay)
+    })
+}
+
 #[allow(clippy::result_large_err)]
 fn lookup_online_with_sleep(
     client: &dyn mt_sources::http::HttpPost,
@@ -653,8 +675,7 @@ fn lookup_online_with_sleep(
             }
         };
         // 429/5xx 才重试：Retry-After 优先，指数退避兜底；400/401/403 立即返回。
-        let Some(wait) = mt_sources::retry::delay_after(&policy, status_retries, code, retry_after)
-        else {
+        let Some(wait) = effective_wait(&policy, status_retries, code, retry_after) else {
             let msg = error_message(&text).unwrap_or_else(|| format!("HTTP {code}"));
             return Err(format!("AcoustID 拒绝请求：{msg}"));
         };
@@ -663,8 +684,8 @@ fn lookup_online_with_sleep(
             let msg = error_message(&text).unwrap_or_else(|| format!("HTTP {code}"));
             return Err(format!("AcoustID 拒绝请求：{msg}（重试仍失败）"));
         }
-        // bounded：Retry-After 或指数退避都封顶在 policy.max_delay
-        sleep(wait.min(policy.max_delay));
+        // Retry-After 用 60s 绝对上限，指数退避仍用 policy.max_delay（6s）。
+        sleep(wait);
     }
 }
 
@@ -1075,6 +1096,13 @@ mod tests {
         let cases: &[Case] = &[
             ("400 确定性失败不重试", &[400], None, 1, &[]),
             ("429 遵循 Retry-After", &[429, 0], Some(2), 2, &[2000]),
+            (
+                "429 Retry-After=60 不被 6s 退避上限截断",
+                &[429, 0],
+                Some(60),
+                2,
+                &[60_000],
+            ),
             ("503 有界退避", &[503, 0], None, 2, &[1200]),
             ("500 三次后放弃", &[500, 500, 500], None, 3, &[1200, 2400]),
         ];
@@ -1137,6 +1165,64 @@ mod tests {
             } else {
                 assert!(result.unwrap_err().contains("重试仍失败"), "{name}");
             }
+        }
+    }
+
+    #[test]
+    fn effective_wait_table_driven_retry_after_cap_and_ladder_cap() {
+        let policy = mt_sources::retry::RetryPolicy::default();
+        // (名称, 状态码, Retry-After 秒, 第几次失败, 期望等待)
+        type Case = (
+            &'static str,
+            u16,
+            Option<u64>,
+            u32,
+            Option<std::time::Duration>,
+        );
+        let cases: &[Case] = &[
+            (
+                "429 Retry-After=60 原样保留，不能被 6s 截断",
+                429,
+                Some(60),
+                0,
+                Some(std::time::Duration::from_secs(60)),
+            ),
+            (
+                "429 Retry-After 超过 60s 也封顶 60s",
+                429,
+                Some(600),
+                0,
+                Some(std::time::Duration::from_secs(60)),
+            ),
+            (
+                "503 无 Retry-After 走指数退避首档 1.2s",
+                503,
+                None,
+                0,
+                Some(std::time::Duration::from_millis(1200)),
+            ),
+            (
+                "5xx 指数退避仍封顶 policy.max_delay=6s",
+                500,
+                None,
+                9,
+                Some(std::time::Duration::from_secs(6)),
+            ),
+            (
+                "400 确定性错误不重试，即便带 Retry-After",
+                400,
+                Some(60),
+                0,
+                None,
+            ),
+        ];
+        for (name, status, retry_after, attempt, want) in cases {
+            let got = effective_wait(&policy, *attempt, *status, *retry_after);
+            assert_eq!(got, *want, "{name}");
+            assert!(
+                got.is_none_or(|d| d <= RETRY_AFTER_MAX),
+                "{name}: 任何等待都不应超过 60s"
+            );
         }
     }
 

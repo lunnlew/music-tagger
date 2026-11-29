@@ -114,7 +114,11 @@ impl CoverArtArchive {
                     )
                 })
                 .map_err(SourceError::from)?;
-                self.cache.put(&url, b.clone());
+                // 瞬时空响应（404 → 空体）不进进程级长期缓存：否则服务恢复后的
+                // 真实封面会被空结果挡住整整 7 天。只缓存非空响应体。
+                if !b.trim().is_empty() {
+                    self.cache.put(&url, b.clone());
+                }
                 b
             }
         };
@@ -165,7 +169,7 @@ pub fn rank_images(mut images: Vec<CoverImage>) -> Vec<CoverImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::http::FakeClient;
+    use crate::http::{FakeClient, SequenceClient};
 
     fn caa_with(url: &str, body: &str) -> CoverArtArchive {
         let mut f = FakeClient::new();
@@ -212,6 +216,29 @@ mod tests {
         // 本源显式选择 get_or_empty：404 → 空串 → 无封面
         let caa = caa_with("https://caa.test/release/none", "");
         assert!(caa.release_images("none").unwrap().is_empty());
+    }
+
+    #[test]
+    fn empty_response_is_not_cached() {
+        // RED 回归：第一次是瞬时空响应（404 → 空体），第二次是真实图片。
+        // 若空响应被 cache.put 进长期缓存，第二次仍读到空体 → 断言失败。
+        let client = SequenceClient::new(vec![
+            String::new(),
+            r#"{"images":[{"front":true,"image":"https://img/real.jpg"}]}"#.to_string(),
+        ]);
+        let caa =
+            CoverArtArchive::with_client(Box::new(client), "https://caa.test".into(), "ua".into());
+        assert!(
+            caa.release_images("mbid-flaky-empty").unwrap().is_empty(),
+            "第一次空响应应视为无封面"
+        );
+        let second = caa.release_images("mbid-flaky-empty").unwrap();
+        assert_eq!(
+            second.len(),
+            1,
+            "第二次必须重新请求并拿到真实封面；瞬时空响应不应进缓存"
+        );
+        assert_eq!(second[0].image, "https://img/real.jpg");
     }
 
     #[test]

@@ -41,6 +41,8 @@ export const EN: Record<string, string> = {
   "置信度不足": "Low confidence",
   "未带置信度": "No confidence",
   "被分级拦下": "Blocked by automation level",
+  "L1 只补空，不覆盖已有值": "L1 fills blanks only, never overwrites existing values",
+  "当前级别不允许覆盖已有值": "Current level does not allow overwriting existing values",
   "锁定字段 {f}": "Lock field {f}",
   "已解锁 · 自动流程现在可以更新这首": "Unlocked · automation can update this track again",
   "已锁定 · 自动流程将跳过这首": "Locked · automation will skip this track",
