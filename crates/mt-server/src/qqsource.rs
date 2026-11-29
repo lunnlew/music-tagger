@@ -669,13 +669,21 @@ mod tests {
 
     /// #39：候选的时长/年份必须作为独立证据进入 meta，不能抄本地时长、丢掉年份。
     /// 表驱动覆盖有/无时长、有/无年份。
+    ///
+    /// F-68-1：原第二行 `(None, None, ..)` 没有差异提案 → `NoHit`，meta 断言不执行；
+    /// `NoHit` 分支又只断言输入，等于自证。补一行「候选无时长、但年份与本地
+    /// 1992 不同」的 `Hit` 用例，并显式断言每行的命中预期，缺失时长那行才真正
+    /// 验证 `meta.duration_sec == 0` 而不是悄悄借走本地的 223。
     #[test]
     fn candidate_duration_and_year_are_carried_into_meta_table() {
-        for (cand_duration, cand_year, want_duration, want_year) in [
-            (Some(215), Some(2008), 215, Some(2008)),
-            (None, None, 0, None),
+        for (cand_duration, cand_year, want_duration, want_year, want_hit) in [
+            (Some(215), Some(2008), 215, Some(2008), true),
+            (None, None, 0, None, false),
+            // 候选无时长（选队按 d_sim=0.5 仍会给约 0.925 分），但年份 2008
+            // 与本地 1992 有差异 → 有提案 → Hit；此时 meta 的时长必须是 0。
+            (None, Some(2008), 0, Some(2008), true),
         ] {
-            let conn = db_with("稻香", "周杰伦"); // 本地时长 223
+            let conn = db_with("稻香", "周杰伦"); // 本地时长 223，本地年份 1992
             let f = maybe_with(&conn, 1, "qq", |_q, _n| {
                 Ok(vec![Cand {
                     title: "稻香".into(),
@@ -685,6 +693,11 @@ mod tests {
                     duration_sec: cand_duration,
                 }])
             });
+            assert_eq!(
+                matches!(&f, Fallback::Hit(_)),
+                want_hit,
+                "候选时长={cand_duration:?} 年份={cand_year:?} 的命中预期不符：{f:?}"
+            );
             match f {
                 Fallback::Hit(hit) => {
                     assert_eq!(
@@ -694,9 +707,9 @@ mod tests {
                     assert_eq!(hit.meta.year, want_year, "候选年份应进入证据");
                 }
                 Fallback::NoHit => {
-                    // 候选无时长而本地有时长：选队守卫直接否决，同样没有把
-                    // 本地时长借给候选加分，符合 #39 的安全语义。
-                    assert!(cand_duration.is_none());
+                    // 候选与本地标签无差异 → `props.is_empty()` → 无提案，
+                    // 这一行不产出 meta；命中预期已在上方断言，避免自证。
+                    assert!(!want_hit);
                 }
                 other => panic!("意外的兜底结果：{other:?}"),
             }
