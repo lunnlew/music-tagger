@@ -661,14 +661,6 @@ input[type="range"][disabled] { cursor: not-allowed; opacity: 0.5; }
 .mi-n { color: var(--muted); font-size: var(--f-2xs); }
 .mi-check { width: 13px; height: 13px; color: var(--primary); flex: none; }
 
-/* 浏览视图列表要吃掉剩余高度：screens.css 里的 .artist-list 会被
-   shell.css 后加载的 .shell-main > * { flex: none } 覆盖（同特异性、
-   后者更晚），这里用更高特异性把它拉回来。 */
-.shell-main > .artist-list {
-  flex: 1 1 auto;
-  min-height: 0;
-}
-
 /* ============ 15. 模态遮罩 ============
    三个弹窗各用了不同类名（.dlg-backdrop / .cmdk-backdrop / .modal-backdrop），
    这里统一：
