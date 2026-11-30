@@ -3250,6 +3250,65 @@ mod tests {
         assert_eq!(proposal_status(&out.to_payload()), "noop");
     }
 
+    /// #100 四类之一（生产路径）：本地 NFO 与网络源（QQ）同字段不同值。
+    ///
+    /// 统一识别按来源可信度排序：NFO（TRUST_NFO=0.9）压过 QQ（0.7），
+    /// 顶层写盘集合取 NFO 的值；QQ 的异值必须保留为 alternatives；
+    /// 整条建议是 Review 级（ok=false → pending），不能自动写盘。
+    /// 低可信网络源排在输入最前：若实现退化成「第一个候选赢」，本用例 RED。
+    #[test]
+    fn nfo_vs_network_conflict_keeps_alternatives_and_review_mark() {
+        fn proposal(field: &str, from: &str, to: &str, source: &str) -> musicbrainz::Proposal {
+            musicbrainz::Proposal {
+                script_only: false,
+                field: field.into(),
+                from: Some(from.into()),
+                to: to.into(),
+                source: source.into(),
+                alternatives: Vec::new(),
+            }
+        }
+
+        let mut local = local();
+        local.year = Some(2002);
+
+        let mut qq = hit("qq", "晴天", "周杰伦", false);
+        qq.meta.year = Some(1999);
+        qq.meta.source_trust = 0.7;
+        qq.proposals = vec![proposal("year", "2002", "1999", "qq")];
+
+        let mut nfo = hit("nfo", "晴天", "周杰伦", false);
+        nfo.meta.year = Some(2003);
+        nfo.meta.source_trust = mt_sources::nfo::TRUST_NFO;
+        nfo.proposals = vec![proposal("year", "2002", "2003", "nfo")];
+
+        let out = outcome_from_hits(&local, vec![qq, nfo], None, false);
+
+        assert_eq!(
+            out.proposals.len(),
+            1,
+            "只应有 NFO 的 year 建议：{:?}",
+            out.proposals
+        );
+        let p = &out.proposals[0];
+        assert_eq!(p.field, "year");
+        assert_eq!(p.to, "2003", "NFO 的可信度高于 QQ，应选 NFO 的值");
+        assert_eq!(p.source, "nfo");
+        assert!(
+            p.alternatives
+                .iter()
+                .any(|a| a.source == "qq" && a.to.as_deref() == Some("1999")),
+            "网络源的异值必须保留为 alternatives：{:?}",
+            p.alternatives
+        );
+        assert!(!out.ok, "非 AcoustID / 多源冲突必须是 Review 级");
+        assert_eq!(
+            proposal_status(&out.to_payload()),
+            "pending",
+            "Review 标记要落到待确认队列"
+        );
+    }
+
     #[test]
     fn outcome_payload_keeps_structured_margin_and_scores() {
         let hits = vec![

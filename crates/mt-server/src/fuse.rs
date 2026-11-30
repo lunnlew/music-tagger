@@ -336,4 +336,154 @@ mod tests {
             out
         );
     }
+
+    /// #100 四类之一：两源同值。
+    ///
+    /// 与 `agreeing_sources_give_full_confidence`（三源）互补：两个源一致就已经
+    /// 是「至少两个源且全部一致」，应满信心；一致时没有备选，`sources` 按优先级排序。
+    #[test]
+    fn two_sources_with_same_value_are_full_confidence_and_keep_no_alternatives() {
+        let cands = vec![
+            cand("itunes", "Abbey Road", "The Beatles", "Abbey Road", 1969),
+            cand(
+                "musicbrainz",
+                "Abbey Road",
+                "The Beatles",
+                "Abbey Road",
+                1969,
+            ),
+        ];
+        let out = fuse_candidates(&cands, &Current::default());
+        let title = out.iter().find(|p| p.field == "title").unwrap();
+        assert_eq!(title.value, "Abbey Road");
+        assert_eq!(title.confidence, 1.0, "两源一致应满信心");
+        assert_eq!(
+            title.sources,
+            vec!["musicbrainz".to_string(), "itunes".to_string()],
+            "支持该值的源按优先级排序"
+        );
+        assert_eq!(title.from.as_deref(), Some("musicbrainz"));
+        assert!(title.alternatives.is_empty(), "一致时没有备选");
+    }
+
+    /// #100 回归守卫：「回退为第一源赢」必须 RED。
+    ///
+    /// 低优先源（iTunes）的候选排在输入最前，高优先源（MusicBrainz）在后。
+    /// 正确规则先按票数（各 1 票打平）、再按源优先级 → 选 MB。若实现退化成
+    /// 「第一个候选直接赢」（丢弃排序），会用 iTunes 的标题，本用例必须失败。
+    /// 注意既有的 `conflicting_sources_pick_by_priority_and_keep_alternatives`
+    /// 把 MB 放在最前，赢家本来就是第一个，**抓不住**这个回归。
+    #[test]
+    fn conflict_prefers_source_priority_even_when_low_priority_source_is_first() {
+        let cands = vec![
+            cand(
+                "itunes",
+                "Abbey Road (Remastered)",
+                "The Beatles",
+                "Abbey Road",
+                1969,
+            ),
+            cand(
+                "musicbrainz",
+                "Abbey Road",
+                "The Beatles",
+                "Abbey Road",
+                1969,
+            ),
+        ];
+        let out = fuse_candidates(&cands, &Current::default());
+        let title = out.iter().find(|p| p.field == "title").unwrap();
+        assert_eq!(
+            title.value, "Abbey Road",
+            "应按源优先级选 MusicBrainz，而不是输入里的第一个源"
+        );
+        assert_eq!(title.from.as_deref(), Some("musicbrainz"));
+        assert_eq!(title.sources, vec!["musicbrainz".to_string()]);
+        assert_eq!(title.confidence, 0.5, "两源冲突只有一票 -> 0.5");
+        assert_eq!(
+            title.alternatives,
+            vec![("itunes".to_string(), "Abbey Road (Remastered)".to_string())],
+            "落选值要留作备选"
+        );
+    }
+
+    /// #100：alternatives 必须完整保留每一个不同的来源值（不只留一个）。
+    #[test]
+    fn conflict_keeps_every_distinct_source_value_in_alternatives() {
+        let cands = vec![
+            cand(
+                "itunes",
+                "Abbey Road III",
+                "The Beatles",
+                "Abbey Road",
+                1969,
+            ),
+            cand(
+                "discogs",
+                "Abbey Road II",
+                "The Beatles",
+                "Abbey Road",
+                1969,
+            ),
+            cand(
+                "musicbrainz",
+                "Abbey Road",
+                "The Beatles",
+                "Abbey Road",
+                1969,
+            ),
+        ];
+        let out = fuse_candidates(&cands, &Current::default());
+        let title = out.iter().find(|p| p.field == "title").unwrap();
+        assert_eq!(title.value, "Abbey Road");
+        assert_eq!(title.confidence, 0.5);
+        assert_eq!(
+            title.alternatives,
+            vec![
+                ("discogs".to_string(), "Abbey Road II".to_string()),
+                ("itunes".to_string(), "Abbey Road III".to_string()),
+            ],
+            "三个不同值：胜者留在顶层，其余两个都进 alternatives"
+        );
+    }
+
+    /// #100 四类之一：本地 NFO 与网络源同字段不同值。
+    ///
+    /// 当前 `priority()` 没有 NFO 规则（NFO 落到默认最低优先级 9），
+    /// 「NFO 优先」需要 #99 的产品裁决与生产行为，故这里**不**断言谁赢，
+    /// 只锁定「两边的值都还在」——冲突不能静默丢一边。
+    #[test]
+    fn nfo_vs_network_conflict_keeps_both_values_as_evidence() {
+        let cands = vec![
+            cand(
+                "nfo",
+                "Abbey Road (Local NFO)",
+                "The Beatles",
+                "Abbey Road",
+                1969,
+            ),
+            cand(
+                "musicbrainz",
+                "Abbey Road",
+                "The Beatles",
+                "Abbey Road",
+                1969,
+            ),
+        ];
+        let out = fuse_candidates(&cands, &Current::default());
+        let title = out.iter().find(|p| p.field == "title").unwrap();
+        let mut seen: Vec<(String, String)> =
+            vec![(title.from.clone().unwrap_or_default(), title.value.clone())];
+        seen.extend(title.alternatives.iter().cloned());
+        assert!(
+            seen.contains(&("nfo".to_string(), "Abbey Road (Local NFO)".to_string())),
+            "NFO 的值必须在顶层或 alternatives 里：{seen:?}"
+        );
+        assert!(
+            seen.contains(&("musicbrainz".to_string(), "Abbey Road".to_string())),
+            "网络源的值必须在顶层或 alternatives 里：{seen:?}"
+        );
+        assert_eq!(title.confidence, 0.5, "冲突不是笃定");
+        // 备注：断言「取 NFO 值」需 #99 生产行为（NFO 优先），本测试不覆盖。
+    }
 }
