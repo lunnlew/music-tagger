@@ -57,6 +57,38 @@ static OVERRIDES: std::sync::OnceLock<
     std::sync::RwLock<std::collections::HashMap<String, String>>,
 > = std::sync::OnceLock::new();
 
+/// 测试专用：独占进程级代理 overrides 的锁。
+///
+/// `set_overrides` 写的是**进程级全局** map（且只能整张替换）；`cargo test` 并行跑时
+/// 多个用例会互相踩踏——一个用例刚写好的 override 被另一个用例整张 map 覆盖掉，
+/// 表现为「代理断言莫名其妙失败」。所有调用 `set_overrides` 的用例都必须先拿这把锁。
+/// 与 mt-server 的 `tests::PROXY_OVERRIDES_LOCK` 是同一模式。
+#[cfg(test)]
+pub(crate) static OVERRIDES_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// 测试专用守卫：独占进程级代理 overrides，并在 Drop 时清空（panic unwind 也成立）。
+#[cfg(test)]
+pub(crate) struct OverridesGuard {
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+#[cfg(test)]
+impl OverridesGuard {
+    pub(crate) fn acquire() -> Self {
+        Self {
+            _lock: OVERRIDES_LOCK.lock().unwrap_or_else(|e| e.into_inner()),
+        }
+    }
+}
+
+#[cfg(test)]
+impl Drop for OverridesGuard {
+    fn drop(&mut self) {
+        // 先恢复 map，再释放锁（字段在 Drop 之后才析构）。
+        set_overrides(std::collections::HashMap::new());
+    }
+}
+
 fn overrides() -> &'static std::sync::RwLock<std::collections::HashMap<String, String>> {
     OVERRIDES.get_or_init(|| std::sync::RwLock::new(std::collections::HashMap::new()))
 }

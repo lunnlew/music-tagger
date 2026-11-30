@@ -504,6 +504,9 @@ mod tests {
 
     #[test]
     fn for_source_resolves_musicbrainz_proxy() {
+        // 进程级 overrides 只能整张替换：并行用例必须串行，收尾由守卫 Drop 恢复，
+        // 免得一个用例刚写好的 override 被另一个用例覆盖掉（断言会莫名其妙变红）。
+        let _guard = crate::proxy::OverridesGuard::acquire();
         let mut map = std::collections::HashMap::new();
         map.insert(
             "musicbrainz".to_string(),
@@ -515,11 +518,11 @@ mod tests {
             Some("http://proxy.mb.test:1"),
             "MusicBrainz 出网客户端必须按源解析代理"
         );
-        crate::proxy::set_overrides(std::collections::HashMap::new());
     }
 
     #[test]
     fn for_source_resolves_acoustid_proxy() {
+        let _guard = crate::proxy::OverridesGuard::acquire();
         let mut map = std::collections::HashMap::new();
         map.insert(
             "acoustid".to_string(),
@@ -532,11 +535,11 @@ mod tests {
             Some("http://proxy.acoustid.test:1"),
             "AcoustID 出网客户端必须按源解析代理"
         );
-        crate::proxy::set_overrides(std::collections::HashMap::new());
     }
 
     #[test]
     fn cover_download_resolves_per_source_proxy() {
+        let _guard = crate::proxy::OverridesGuard::acquire();
         let mut map = std::collections::HashMap::new();
         map.insert(
             "coverart".to_string(),
@@ -548,7 +551,6 @@ mod tests {
             Some("http://proxy.cover.test:1"),
             "封面二进制下载必须按 coverart 源解析代理，不能退回直连"
         );
-        crate::proxy::set_overrides(std::collections::HashMap::new());
     }
 
     #[test]
