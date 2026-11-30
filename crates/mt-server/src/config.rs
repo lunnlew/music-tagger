@@ -530,6 +530,9 @@ const SOURCE_ENABLED_ALWAYS_ON: &[&str] = &[
 
 /// 只写影子键的键名。**只写（write-only）旧兼容数据**：
 /// `source_enabled` 从不读它，见 `migrate_source_enabled`（issue #113 / R24-F112-1）。
+///
+/// #231 显式契约：迁移**有意**写这些影子行（只为兼容仍读该键的旧版本），
+/// `source_enabled` **永不**读影子键；由 `tests::shadow_row_contract_guard` 守卫。
 fn unified_enabled_key(id: &str) -> String {
     format!("sources.{id}.enabled")
 }
@@ -550,6 +553,7 @@ pub(crate) fn parse_enabled(v: &str) -> bool {
 ///
 /// 回填的 `sources.<id>.enabled` 不参与判定：影子键一旦被读取，用户在界面清空
 /// （`PUT /api/config` 的 `value: null`）后旧值就会复活并冻结开关。
+/// 这条「永不读影子键」的契约由 `tests::shadow_row_contract_guard` 显式守卫（issue #231）。
 #[allow(dead_code)]
 pub fn source_enabled(conn: &Connection, id: &str) -> Option<bool> {
     if let Some((_, legacy)) = SOURCE_ENABLED_LEGACY.iter().find(|(known, _)| *known == id) {
@@ -579,6 +583,8 @@ pub fn source_enabled(conn: &Connection, id: &str) -> Option<bool> {
 /// 仅为兼容仍会读该键的旧版本而保留，`source_enabled` 从不读取它们。
 /// 这只是兼容旧配置的回填，**不参与运行时优先级**：判定永远读上面的活旧键，
 /// 因此迁移不会把界面开关冻结在迁移那一刻（issue #113 / R24-F112-1）。
+/// 「有意写、永不读」由 `tests::shadow_row_contract_guard` 显式守卫：遍历全部 5 个旧 id，
+/// 翻转影子键不得改变判定，改活旧键必须立即生效（issue #231 / R224-L1）。
 #[allow(dead_code)]
 pub fn migrate_source_enabled(conn: &Connection) -> usize {
     let mut moved = 0;
@@ -881,39 +887,63 @@ mod tests {
         assert_eq!(source_enabled(&c, "acoustid"), Some(true));
     }
 
-    // issue #113 / R24-F112-1：影子键对所有旧独立键都是只写不读——迁移写出后，
-    // 直接翻转 sources.<id>.enabled 不得改变任何判定（旧键才是界面唯一入口）。
+    // issue #231 / R224-L1 —— 契约守卫（contract guard）：
+    // `migrate_source_enabled` **有意**写 `sources.<id>.enabled` 影子行，只为兼容仍读该键的旧版本；
+    // `source_enabled` **永不**读影子键，界面唯一入口是活旧键 SOURCE_ENABLED_LEGACY。
+    // 让判定改读影子键、或迁移不再写影子行，下面两组断言都会立刻失败（issue #113 / R24-F112-1）。
     #[test]
-    fn ui_toggle_after_migration_beats_shadow_key() {
+    fn shadow_row_contract_guard() {
+        assert_eq!(
+            SOURCE_ENABLED_LEGACY.len(),
+            5,
+            "守卫须覆盖全部 5 个旧独立键；增删旧键须同步复核影子行契约"
+        );
         for &(id, legacy) in SOURCE_ENABLED_LEGACY {
-            let c = db();
-            // 显式保存旧键，让迁移写出该 id 的影子键，并把判定锁定在旧键的值上。
-            save(&c, legacy, Some("0")).unwrap();
-            assert_eq!(migrate_source_enabled(&c), 1, "{id} 应只搬这一个显式旧键");
-            let shadow = unified_enabled_key(id);
-            assert_eq!(
-                read_pref(&c, &shadow).as_deref(),
-                Some("0"),
-                "{id} 迁移应写出只写影子键"
-            );
-            let before = source_enabled(&c, id);
-            assert_eq!(before, Some(false), "{id} 判定应读活旧键");
-            // 界面从不写影子键；即便有人直接把它翻成相反值，判定也不能跟着变。
-            save(&c, &shadow, Some("1")).unwrap();
-            assert_eq!(source_enabled(&c, id), before, "{id} 判定不得被影子键翻转");
-            save(&c, &shadow, Some("0")).unwrap();
-            assert_eq!(
-                source_enabled(&c, id),
-                before,
-                "{id} 判定不得被影子键翻转回去"
-            );
-            // 界面改活旧键仍须立即生效，哪怕影子键还停在旧值上（原断言）。
-            save(&c, legacy, Some("1")).unwrap();
-            assert_eq!(
-                source_enabled(&c, id),
-                Some(true),
-                "{id} 界面改旧键应立即生效"
-            );
+            // 两种初值都走一遍：迁移后的影子行必须与活旧键一致，且始终不参与判定。
+            for initial in ["0", "1"] {
+                let flipped = if initial == "0" { "1" } else { "0" };
+                let c = db();
+                save(&c, legacy, Some(initial)).unwrap();
+                assert_eq!(
+                    migrate_source_enabled(&c),
+                    1,
+                    "{id}/{initial}: 应只搬这一个显式旧键"
+                );
+                let shadow = unified_enabled_key(id);
+                assert_eq!(
+                    read_pref(&c, &shadow).as_deref(),
+                    Some(initial),
+                    "{id}/{initial}: 迁移有意写出只写影子行"
+                );
+
+                let decided = source_enabled(&c, id);
+                // 期望值用已知字面量换算，不复用生产的 parse_enabled，避免同义反复。
+                assert_eq!(
+                    decided,
+                    Some(initial != "0"),
+                    "{id}/{initial}: 判定只能读活旧键"
+                );
+                // 影子键翻到相反值、再翻回来，判定都必须纹丝不动。
+                save(&c, &shadow, Some(flipped)).unwrap();
+                assert_eq!(
+                    source_enabled(&c, id),
+                    decided,
+                    "{id}: 翻转影子键不得改变判定"
+                );
+                save(&c, &shadow, Some(initial)).unwrap();
+                assert_eq!(
+                    source_enabled(&c, id),
+                    decided,
+                    "{id}: 影子键复位也不得改变判定"
+                );
+                // 界面改活旧键必须立即生效，哪怕影子键还停在旧值上。
+                save(&c, legacy, Some(flipped)).unwrap();
+                assert_eq!(
+                    source_enabled(&c, id),
+                    Some(flipped != "0"),
+                    "{id}: 改活旧键必须立即生效"
+                );
+            }
         }
     }
 
