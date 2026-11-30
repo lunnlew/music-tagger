@@ -3441,4 +3441,120 @@ mod tests {
             "繁忙后留下的 pending（error=true + 空 proposals）应进重查队；带建议的 pending 与无指纹曲目不得进队"
         );
     }
+
+    /// 回归（issue #229 / frontier #106）：只读模式下 apply_all 必须在 handler
+    /// 入口就拒绝——403、不排 scrape-apply job、提案状态一个都不动。
+    /// 库里预置了会被 L1 补空写入的 pending 提案：闸门一旦被移除，
+    /// 断言会真的变红，而不是因「没有待处理建议」提前返回造成假绿。
+    #[tokio::test]
+    async fn apply_all_read_only_returns_403_without_job_or_proposal_changes() {
+        use axum::body::to_bytes;
+
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("mt-applyall-readonly-{}-{seq}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let db_path = dir.join("t.db");
+        let conn = mt_db::open_migrated(&db_path).unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/music')",
+            [],
+        )
+        .unwrap();
+        for id in 1..=2i64 {
+            conn.execute(
+                "INSERT INTO track (id, library_id, rel_path, path_key, cover_at)
+                 VALUES (?1, 1, ?2, ?2, 1)",
+                params![id, format!("t{id}.mp3")],
+            )
+            .unwrap();
+        }
+        // 1 号 pending 且 title 为空：没有只读闸门时会被 L1 补空写成 accepted。
+        conn.execute(
+            "INSERT INTO scrape_proposal
+                (track_id, status, score, payload, retry_count, next_retry_at, fp_miss_retried, updated_at)
+             VALUES (1, 'pending', 1.0, ?1, 0, 0, 0, unixepoch())",
+            params![
+                serde_json::json!({
+                    "ok": false,
+                    "proposals": [{"field": "title", "from": null, "to": "晴天", "source": "qq"}],
+                    "score": 1.0,
+                })
+                .to_string()
+            ],
+        )
+        .unwrap();
+        // 2 号已有结论：只读请求不能把任何一行状态改掉。
+        conn.execute(
+            "INSERT INTO scrape_proposal
+                (track_id, status, score, payload, retry_count, next_retry_at, fp_miss_retried, updated_at)
+             VALUES (2, 'accepted', 1.0,
+                     '{\"ok\":true,\"proposals\":[],\"accepted\":true}', 0, 0, 0, unixepoch())",
+            [],
+        )
+        .unwrap();
+
+        let db = std::sync::Arc::new(std::sync::Mutex::new(conn));
+        let st = AppState {
+            data_dir: dir.clone(),
+            db_path,
+            music_dir: None,
+            read_only: true,
+            db: db.clone(),
+            auth: std::sync::Arc::new(crate::auth::Auth::new(None, None, true)),
+            jobs: crate::jobs::JobHub::new(db.clone()),
+            cancel: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+        };
+
+        fn statuses(
+            db: &std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>,
+        ) -> Vec<(i64, String)> {
+            let conn = db.lock().unwrap_or_else(|e| e.into_inner());
+            let mut stmt = conn
+                .prepare("SELECT track_id, status FROM scrape_proposal ORDER BY track_id")
+                .unwrap();
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+        }
+
+        let before = statuses(&st.db);
+        let res = api_scrape_apply_all(State(st.clone())).await;
+        let status = res.status();
+        let body = to_bytes(res.into_body(), 1_000_000).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(body.as_ref()).unwrap();
+
+        // 正常路径会 spawn 后台线程写 job；留一个小观察窗口，让闸门被移除时
+        // 异步插入的 job 也会被下面这条断言抓到，而不是只看返回瞬间。
+        let mut apply_jobs = 0i64;
+        for _ in 0..15 {
+            let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+            apply_jobs = conn
+                .query_row(
+                    "SELECT count(*) FROM job WHERE kind='scrape-apply'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            drop(conn);
+            if apply_jobs > 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let after = statuses(&st.db);
+        println!(
+            "[issue #229] status={status} body={json} scrape-apply jobs={apply_jobs} before={before:?} after={after:?}"
+        );
+
+        assert_eq!(status, StatusCode::FORBIDDEN, "只读模式必须在入口拒绝写入");
+        assert_eq!(json["code"], 3, "403 错误体应带 api_err 的业务码 3: {json}");
+        assert_eq!(apply_jobs, 0, "只读请求不得创建 scrape-apply job");
+        assert_eq!(after, before, "只读请求不得改动任何提案状态");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
