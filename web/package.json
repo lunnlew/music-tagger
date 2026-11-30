@@ -5,14 +5,18 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "node scripts/check-desktop-nav.mjs && node scripts/check-color-scheme.mjs && node scripts/check-ime-enter.mjs && node scripts/check-i18n.mjs && tsc --noEmit && vite build",
+    "build": "node scripts/check-desktop-nav.mjs && node scripts/check-color-scheme.mjs && node scripts/check-ime-enter.mjs && node scripts/check-i18n.mjs && node scripts/check-e2e-contract.mjs && tsc --noEmit && tsc -p tsconfig.e2e.json --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
+    "typecheck:e2e": "tsc -p tsconfig.e2e.json --noEmit",
     "test": "node --test scripts/*.test.mjs",
+    "test:e2e": "playwright test",
+    "test:coverage": "node e2e/coverage/report.mjs",
     "check:nav": "node scripts/check-desktop-nav.mjs",
     "check:color-scheme": "node scripts/check-color-scheme.mjs",
     "check:ime": "node scripts/check-ime-enter.mjs",
-    "check:i18n": "node scripts/check-i18n.mjs"
+    "check:i18n": "node scripts/check-i18n.mjs",
+    "check:e2e-contract": "node scripts/check-e2e-contract.mjs"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.62.0",
@@ -24,6 +28,7 @@
     "zhconv": "^0.4.2"
   },
   "devDependencies": {
+    "@types/node": "^26.6.11",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^4.3.4",
