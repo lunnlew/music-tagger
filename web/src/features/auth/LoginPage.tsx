@@ -73,7 +73,7 @@ export function LoginPage() {
         </p>
 
         {err && (
-          <div className="err-banner">
+          <div className="err-banner" data-testid="login-error">
             <svg
               width={14}
               height={14}
@@ -95,6 +95,7 @@ export function LoginPage() {
           <label className="field-label">{t("用户名")}</label>
           <div className="field">
             <input
+              data-testid="login-username"
               value={user}
               aria-label={t("用户名")}
               onChange={(e) => setUser(e.target.value)}
@@ -106,6 +107,7 @@ export function LoginPage() {
           <label className="field-label">{t("密码")}</label>
           <div className="field" style={{ borderColor: "rgba(179,38,30,.5)" }}>
             <input
+              data-testid="login-password"
               type={show ? "text" : "password"}
               value={pwd}
               aria-label={t("密码")}
@@ -148,6 +150,7 @@ export function LoginPage() {
         </div>
 
         <button
+          data-testid="login-submit"
           className="btn btn-primary"
           style={{ width: "100%", height: 40, justifyContent: "center" }}
           onClick={() => void submit()}

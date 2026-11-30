@@ -39,6 +39,7 @@ export function AppShell({
 }) {
   return (
     <div
+      data-testid="app-shell"
       className={`app-shell${rail ? "" : " no-rail"}${statusLeft || statusRight ? "" : " no-status"}${drawer ? " has-drawer" : ""}`}
     >
       <Topbar search={search}>{barRight}</Topbar>

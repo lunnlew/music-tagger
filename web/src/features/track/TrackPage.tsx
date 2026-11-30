@@ -192,6 +192,7 @@ export function TrackPage() {
       <span className="field-lock-wrap" style={maxWidth ? { maxWidth } : undefined}>
         <input
           {...rest}
+          data-testid={`track-field-${field}`}
           className={className}
           readOnly={rest.readOnly}
           aria-readonly={rest.readOnly || undefined}
@@ -555,8 +556,8 @@ export function TrackPage() {
   const embeddedN = embeddedQ.data?.cover_front ?? null;
 
   /** 左栏字段行 */
-  const FRow = ({ k, v, fields, mono }: { k: string; v: string; fields: string[]; mono?: boolean }) => (
-    <div className="frow" title={srcTitle(fields)}>
+  const FRow = ({ k, v, fields, mono, testId }: { k: string; v: string; fields: string[]; mono?: boolean; testId?: string }) => (
+    <div className="frow" title={srcTitle(fields)} data-testid={testId}>
       <span className="fk">{k}</span>
       <span className={`fv${v ? "" : " empty"}${mono ? " mono" : ""}`}>{v || t("未设置", lang)}</span>
       <span className="mark">{isMachineSrc(fields) ? "●" : ""}</span>
@@ -586,7 +587,7 @@ export function TrackPage() {
         {/* 左：字段面板（darktable 式，每项带来源标记 ●） */}
         <aside className="tp-fields">
           <div className="fgroup">{t("基本", lang)}</div>
-          <FRow k={t("标题", lang)} v={draft.title} fields={["title"]} />
+          <FRow k={t("标题", lang)} v={draft.title} fields={["title"]} testId="track-view-title" />
           <FRow k={t("艺术家", lang)} v={draft.artist} fields={["artist"]} />
           <FRow k={t("专辑艺术家", lang)} v={draft.album_artist} fields={["album_artist"]} />
           <FRow k={t("专辑", lang)} v={draft.album} fields={["album"]} />
@@ -703,15 +704,15 @@ export function TrackPage() {
             {editOpen && (
               <div className="tp-edit">
                 <div className="edit-actions">
-                  <button className="btn btn-primary" onClick={() => void save()} disabled={busy}>
+                  <button className="btn btn-primary" data-testid="track-save" onClick={() => void save()} disabled={busy}>
                     {busy ? t("写入中…", lang) : t("保存更改", lang)}
                   </button>
-                  <button className="btn btn-ghost" onClick={reset}>
+                  <button className="btn btn-ghost" data-testid="track-reset" onClick={reset}>
                     {t("放弃修改", lang)}
                   </button>
                 </div>
                 {msg && (
-                  <div className="onb-err" style={{ marginBottom: "var(--s3)" }} role="status">
+                  <div className="onb-err" style={{ marginBottom: "var(--s3)" }} role="status" data-testid="track-msg">
                     {msg}
                   </div>
                 )}
@@ -771,6 +772,7 @@ export function TrackPage() {
                     {t("歌词", lang)}{" "}
                     <span
                       className="link"
+                      data-testid="track-lyrics-toggle"
                       style={{ cursor: "pointer", fontWeight: 500 }}
                       onClick={() => setLyricsEdit((v) => !v)}
                     >
@@ -778,7 +780,7 @@ export function TrackPage() {
                     </span>
                   </div>
                   {lyricsEdit ? (
-                    <textarea value={lyrics} onChange={(e) => setLyrics(e.target.value)} aria-label={t("歌词", lang)} />
+                    <textarea data-testid="track-field-lyrics" value={lyrics} onChange={(e) => setLyrics(e.target.value)} aria-label={t("歌词", lang)} />
                   ) : (
                     <div className="lyrics-box">{lyricText || t("（这个文件没有内嵌歌词）", lang)}</div>
                   )}
@@ -796,13 +798,13 @@ export function TrackPage() {
         <aside className="tp-side">
           <div className="tp-side-head">
             <div className="tabs-inline">
-              <button className={`ti${sideTab === "ops" ? " on" : ""}`} onClick={() => setSideTab("ops")}>
+              <button className={`ti${sideTab === "ops" ? " on" : ""}`} data-testid="track-tab-ops" onClick={() => setSideTab("ops")}>
                 {t("操作", lang)}
               </button>
-              <button className={`ti${sideTab === "src" ? " on" : ""}`} onClick={() => setSideTab("src")}>
+              <button className={`ti${sideTab === "src" ? " on" : ""}`} data-testid="track-tab-src" onClick={() => setSideTab("src")}>
                 {t("来源", lang)}
               </button>
-              <button className={`ti${sideTab === "file" ? " on" : ""}`} onClick={() => setSideTab("file")}>
+              <button className={`ti${sideTab === "file" ? " on" : ""}`} data-testid="track-tab-file" onClick={() => setSideTab("file")}>
                 {t("文件", lang)}
               </button>
             </div>
@@ -810,16 +812,17 @@ export function TrackPage() {
 
           {sideTab === "ops" && (
             <div className="tp-acts">
-              <button className="btn" onClick={() => void acceptPending()} disabled={busy || realPending.length === 0}>
+              <button className="btn" data-testid="track-accept-all" onClick={() => void acceptPending()} disabled={busy || realPending.length === 0}>
                 {t("接受全部建议值", lang)}
               </button>
               {pending && (
-                <button className="btn btn-ghost" onClick={() => void dismissPending()} disabled={busy}>
+                <button className="btn btn-ghost" data-testid="track-dismiss" onClick={() => void dismissPending()} disabled={busy}>
                   {t("忽略这条建议", lang)}
                 </button>
               )}
               <button
                 className="btn"
+                data-testid="track-accept-high"
                 disabled={busy || realPending.length === 0 || score == null || score < 0.9}
                 title={score != null && score < 0.9 ? t("这条建议置信度不够高，先看一眼再决定更稳妥。", lang) : undefined}
                 onClick={() => void acceptPending()}
@@ -827,11 +830,12 @@ export function TrackPage() {
                 {t("只接受高置信度字段", lang)}
                 {/* TODO(backend)：置信度按字段粒度给出后，这里改为只接受 ≥0.9 的字段 */}
               </button>
-              <button className="btn" onClick={() => void runScrape(false)} disabled={scrape.busy}>
+              <button className="btn" data-testid="track-scrape" onClick={() => void runScrape(false)} disabled={scrape.busy}>
                 {scrape.busy ? t("查询中…", lang) : t("重新匹配", lang)}
               </button>
               <button
                 className="btn"
+                data-testid="track-scrape-force"
                 onClick={() => void runScrape(true)}
                 disabled={scrape.busy}
                 title={t("忽略本地缓存（含「没匹配到」）重新请求 AcoustID", lang)}
@@ -839,7 +843,7 @@ export function TrackPage() {
                 {t("强制重查（不走缓存）", lang)}
               </button>
               <div className="tp-div" />
-              <button className="btn" aria-pressed={editOpen} onClick={() => setEditOpen((v) => !v)}>
+              <button className="btn" data-testid="track-edit-toggle" aria-pressed={editOpen} onClick={() => setEditOpen((v) => !v)}>
                 {editOpen ? t("收起手动编辑", lang) : t("手动编辑字段", lang)}
               </button>
               <Link className="btn" to={`/history?track=${raw}`} state={{ from: `/track/${raw}` }} style={{ textDecoration: "none" }}>

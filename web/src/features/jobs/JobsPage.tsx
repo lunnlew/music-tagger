@@ -308,7 +308,7 @@ export function JobsPage() {
               </>
             ) : null}
           </span>
-          {msg ? <span className="truncate">{msg}</span> : null}
+          {msg ? <span className="truncate" data-testid="job-message">{msg}</span> : null}
         </>
       }
       statusRight={
@@ -323,7 +323,7 @@ export function JobsPage() {
           <h1>
             <span className="truncate">{focus ? t(kindLabel(focus.kind), lang) : t("任务")}</span>
             {focus && (
-              <span className={`pill ${dotClass(focus) === "fail" ? "pill-warn" : dotClass(focus) === "done" ? "pill-ok" : "pill-pending"}`}>
+              <span data-testid="job-focus-status" className={`pill ${dotClass(focus) === "fail" ? "pill-warn" : dotClass(focus) === "done" ? "pill-ok" : "pill-pending"}`}>
                 {t(statusLabel(focus.status), lang)}
               </span>
             )}
@@ -373,6 +373,7 @@ export function JobsPage() {
                       className={`jtask${j.id === sel?.id ? " on" : ""}`}
                       key={j.id}
                       data-job={j.id}
+                      data-testid="job-row"
                       onClick={() => select(j.id)}
                     >
                       <div className="nm">
@@ -408,7 +409,7 @@ export function JobsPage() {
           </div>
 
           {/* 右：选中任务的明细 */}
-          <div className="jobs-detail">
+          <div className="jobs-detail" data-testid="job-detail">
             {!sel ? (
               <div className="shell-empty">
                 <div>
@@ -432,6 +433,7 @@ export function JobsPage() {
                   </div>
                   {(isActive(sel) || sel.status === "paused") && (
                     <button
+                      data-testid="job-pause-resume"
                       className="btn"
                       onClick={() => void ctl(sel.status === "paused" ? "resume" : "pause")}
                       disabled={busy}
@@ -449,6 +451,7 @@ export function JobsPage() {
                     {t("全部送去复核", lang)}
                   </Link>
                   <button
+                    data-testid="job-retry"
                     className="btn"
                     onClick={() => void retryFailed()}
                     disabled={busy || selMissN == null || selMissN === 0}
@@ -457,7 +460,7 @@ export function JobsPage() {
                   </button>
                   <span className="sel">
                     {isActive(sel) && (
-                      <button className="btn btn-danger" onClick={() => void ctl("cancel")} disabled={busy}>
+                      <button className="btn btn-danger" data-testid="job-cancel" onClick={() => void ctl("cancel")} disabled={busy}>
                         {t("取消任务", lang)}
                       </button>
                     )}

@@ -74,17 +74,17 @@ export function ExportPage() {
           {t("当前库", lang)} <b>{current.name}</b> · <b>{total.toLocaleString()}</b> {t("首", lang)}
         </span>
         <span className="spacer" />
-        <button className="btn" onClick={() => void preview()}>
+        <button className="btn" data-testid="export-preview" onClick={() => void preview()}>
           {t("先预览前 20 行", lang)}
         </button>
-        <button className="btn btn-primary" onClick={() => void run()} disabled={busy}>
+        <button className="btn btn-primary" data-testid="export-download" onClick={() => void run()} disabled={busy}>
           {busy ? t("写入中…", lang) : t("导出", lang)}
         </button>
       </div>
 
       <div className="s6-body">
         {msg && (
-          <div className="warnbar">
+          <div className="warnbar" data-testid="export-msg">
             <span style={{ whiteSpace: "pre-wrap", overflow: "hidden", textOverflow: "ellipsis" }}>{msg}</span>
           </div>
         )}
@@ -118,6 +118,7 @@ export function ExportPage() {
             <div className="fmt-grid">
               {FMTS.map(([key, name, desc]) => (
                 <div
+                  data-testid={`export-format-${key}`}
                   className={`fmt-card${fmt === key ? " on" : ""}`}
                   key={key}
                   role="button"
@@ -138,7 +139,7 @@ export function ExportPage() {
 
             <div className="ph2">
               <span className="pt">{t("导出字段", lang)}</span>
-              <span className="pm num">
+              <span className="pm num" data-testid="export-picked">
                 {t("已选 {n} / {m}", { n: picked, m: fields.length }, lang)} · {t("只对 CSV / JSON 生效", lang)}
               </span>
             </div>
@@ -147,6 +148,7 @@ export function ExportPage() {
                 <button
                   key={f}
                   type="button"
+                  data-testid={`export-field-${f}`}
                   className={`chip${on ? " active" : " off"}`}
                   onClick={() => setFields((prev) => prev.map((x, j) => (j === i ? [x[0], !x[1]] as [string, boolean] : x)))}
                 >

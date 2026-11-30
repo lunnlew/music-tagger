@@ -73,6 +73,7 @@ export function OnboardingPage() {
               <label htmlFor="onb-dir">{t("音乐文件夹")}</label>
               <div className="onb-picker">
                 <input
+                  data-testid="onb-dir"
                   id="onb-dir"
                   value={dir}
                   placeholder={"E:\\Music"}
@@ -100,6 +101,7 @@ export function OnboardingPage() {
               <label htmlFor="onb-name">{t("库名称")}</label>
               <div className="onb-picker">
                 <input
+                  data-testid="onb-name"
                   id="onb-name"
                   value={name}
                   spellCheck={false}
@@ -112,7 +114,7 @@ export function OnboardingPage() {
             </div>
 
             {err && (
-              <div className="onb-err" role="alert">
+              <div className="onb-err" role="alert" data-testid="onb-error">
                 {err}
               </div>
             )}
@@ -126,7 +128,7 @@ export function OnboardingPage() {
             <Link className="btn" to="/library" style={{ textDecoration: "none" }}>
               {t("取消")}
             </Link>
-            <button className="btn btn-primary" onClick={() => void start()} disabled={busy}>
+            <button data-testid="onb-submit" className="btn btn-primary" onClick={() => void start()} disabled={busy}>
               {busy ? t("建库并扫描中…") : t("开始扫描")}
             </button>
           </div>

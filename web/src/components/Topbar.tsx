@@ -47,7 +47,7 @@ export function Topbar({
   search?: { value: string; onChange: (v: string) => void; placeholder?: string };
 }) {
   return (
-    <header className="topbar shell-topbar" data-tauri-drag-region>
+    <header className="topbar shell-topbar" data-tauri-drag-region data-testid="topbar">
       <Brand />
       <LibrarySwitcher />
       <div className="shell-search">
@@ -57,6 +57,7 @@ export function Topbar({
         </svg>
         {search ? (
           <input
+            data-testid="topbar-search"
             value={search.value}
             placeholder={search.placeholder ?? t("搜索曲目或功能")}
             aria-label={t("搜索")}

@@ -88,7 +88,7 @@ export function OrganizePage() {
     <AppShell
       statusLeft={
         <>
-          <span>
+          <span data-testid="org-msg">
             {msg ??
               (live
                 ? `${t("预览已生成")} · ${t("{n} 首受影响", { n: plan.length })}`
@@ -105,7 +105,7 @@ export function OrganizePage() {
           <div className="og-tl">{t("变量")}</div>
           <div className="chips">
             {VARS.map((v) => (
-              <button className="chip" key={v} onClick={() => appendVar(v)} title={t("点变量插到模板串末尾")}>
+              <button className="chip" key={v} data-testid={`org-var-${v.replace(/[{}]/g, "")}`} onClick={() => appendVar(v)} title={t("点变量插到模板串末尾")}>
                 {v}
               </button>
             ))}
@@ -117,6 +117,7 @@ export function OrganizePage() {
           <div className="og-tl">{t("路径模板")}</div>
           <input
             className="og-tbox"
+            data-testid="org-template"
             value={template}
             onChange={(e) => setTemplate(e.target.value)}
             aria-label={t("路径模板")}
@@ -161,7 +162,7 @@ export function OrganizePage() {
           <b className="num">{fmt(okCount)}</b> {t("首将移动")}
         </span>
         <span className="mstat cft">
-          <b className="num">{fmt(conflictCount)}</b> {t("首冲突")}
+          <b className="num" data-testid="org-conflict-count">{fmt(conflictCount)}</b> {t("首冲突")}
         </span>
         <span className="mstat skp">
           <b className="num">{fmt(skipCount)}</b> {t("首跳过")}
@@ -173,6 +174,7 @@ export function OrganizePage() {
         <span className="label">{t("目标已存在时")}</span>
         <select
           className="fsel"
+          data-testid="org-strategy"
           title={t("冲突策略")}
           value={strategy}
           onChange={(e) => setStrategy(e.target.value)}
@@ -209,7 +211,7 @@ export function OrganizePage() {
               {plan.map((r) => {
                 const pill = statusPill(r.status);
                 return (
-                  <tr key={`${r.track_id}-${r.old_rel}`}>
+                  <tr key={`${r.track_id}-${r.old_rel}`} data-testid={`org-preview-row-${r.track_id}`}>
                     <td className="old mono">{r.old_rel}</td>
                     <td className={`now mono${r.status === "skip-missing-field" ? " muted" : ""}`}>
                       {r.status === "skip-missing-field"
@@ -217,7 +219,7 @@ export function OrganizePage() {
                         : r.new_rel}
                     </td>
                     <td>
-                      <span className={`pill ${pill.cls}`}>{pill.label}</span>
+                      <span className={`pill ${pill.cls}`} data-testid={`org-preview-status-${r.track_id}`}>{pill.label}</span>
                     </td>
                   </tr>
                 );
@@ -233,6 +235,7 @@ export function OrganizePage() {
           <div className="abrow">
             <button
               className="btn btn-danger btn-lg"
+              data-testid="org-apply"
               disabled={busy || !live || okCount === 0}
               title={t("移动会改动文件的所在目录；移动后 7 天内可一键还原")}
               onClick={() => void run("apply")}
@@ -242,7 +245,7 @@ export function OrganizePage() {
             <button className="btn btn-lg" onClick={() => navigate("/library")}>
               {t("取消")}
             </button>
-            <button className="btn btn-ghost btn-lg" disabled={busy} onClick={() => void run("reverse")}>
+            <button className="btn btn-ghost btn-lg" data-testid="org-reverse" disabled={busy} onClick={() => void run("reverse")}>
               {t("恢复上次")}
             </button>
           </div>
