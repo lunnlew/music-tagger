@@ -337,7 +337,13 @@ fn parse_http_date_seconds(s: &str, now: std::time::SystemTime) -> Option<u64> {
         "Dec" => 12,
         _ => return None,
     };
-    let year: i64 = parts[3].parse().ok()?;
+    let year_str = parts[3];
+    // RFC 7231 IMF-fixdate 的年份必须恰好是四位 ASCII 数字。更长的数字串会让
+    // days_from_civil / days * 86_400 溢出 i64（debug 下直接 panic）。
+    if year_str.len() != 4 || !year_str.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let year: i64 = year_str.parse().ok()?;
     // 日必须落在该月真实天数内，否则 days_from_civil 会把 2 月 31 日静默归一成 3 月 3 日。
     if !(1..=days_in_month(year, month)).contains(&day) {
         return None;
@@ -351,7 +357,12 @@ fn parse_http_date_seconds(s: &str, now: std::time::SystemTime) -> Option<u64> {
         return None;
     }
     let days = days_from_civil(year, month, day);
-    let target = days * 86_400 + clock[0] as i64 * 3600 + clock[1] as i64 * 60 + clock[2] as i64;
+    // 即便年份已经收窄到四位，秒数换算仍用受检算术，避免任何未来改动重新引入溢出。
+    let target = days
+        .checked_mul(86_400)
+        .and_then(|s| s.checked_add(clock[0] as i64 * 3600))
+        .and_then(|s| s.checked_add(clock[1] as i64 * 60))
+        .and_then(|s| s.checked_add(clock[2] as i64))?;
     let current = now.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64;
     target
         .checked_sub(current)
@@ -605,6 +616,10 @@ mod tests {
             ("Sat, 29 Feb 2030 07:28:00 GMT", "2030 非闰年的 2 月 29 日"),
             ("Tue, 31 Apr 2030 07:28:00 GMT", "4 月只有 30 天"),
             ("Wed, 00 Jan 2031 07:28:00 GMT", "日期不能为 0"),
+            (
+                "Fri, 31 Dec 1000000000000 23:59:59 GMT",
+                "13 位年份不是 RFC 7231 四位数（days*86400 会溢出）",
+            ),
         ];
         for (header, why) in invalid {
             assert_eq!(
