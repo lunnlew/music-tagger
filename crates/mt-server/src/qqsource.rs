@@ -792,6 +792,128 @@ mod tests {
         }
     }
 
+    /// F-66-3：现有 `周杰伦`/`小心绪` 反例在 `a_sim < 0.35` 处就被召回过滤，
+    /// 削弱歌手守卫也不会让测试变红。这里把四个已知歌手中的一个替换掉：
+    /// 集合相似度 0.6 足以通过召回，却仍不满足 `same_artist` 的 0.7 门槛。
+    #[test]
+    fn same_artist_guard_rejects_recall_surviving_artist_mismatch() {
+        use std::fmt;
+        use std::sync::{Arc, Mutex};
+        use tracing::field::{Field, Visit};
+        use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
+
+        const TITLE: &str = "同一首歌";
+        const KNOWN: &str = "周杰伦 & 袁咏琳 & 林俊杰 & 蔡依林";
+        let candidate_artists = vec![
+            "周杰伦".to_string(),
+            "袁咏琳".to_string(),
+            "林俊杰".to_string(),
+            "五月天".to_string(),
+        ];
+        let cand_full = join_artists(&candidate_artists);
+        let make_hits = || {
+            vec![Cand {
+                title: TITLE.to_string(),
+                artists: candidate_artists.clone(),
+                album: None,
+                year: None,
+                duration_sec: Some(223),
+            }]
+        };
+
+        // 先证明反例活过了召回与分差过滤；否则 NoHit 可能来自更早的门槛。
+        let hits = make_hits();
+        let picked =
+            mt_sources::textsearch::pick_best_with_margin(TITLE, Some(KNOWN), Some(223), &hits);
+        assert!(
+            picked.is_some(),
+            "反例必须先通过召回/分差过滤，才能证明是歌手守卫拒绝：{picked:?}"
+        );
+        assert!(
+            !same_artist(KNOWN, &cand_full) && !loses_artist_info(KNOWN, &cand_full),
+            "反例应只命中 `!same_artist` 分支，而不是「抹掉合作歌手」分支"
+        );
+
+        #[derive(Default, Debug)]
+        struct Fields {
+            message: Option<String>,
+            known: Option<String>,
+            cand: Option<String>,
+        }
+
+        impl Fields {
+            fn set(&mut self, field: &Field, value: String) {
+                match field.name() {
+                    "message" => self.message = Some(value),
+                    "known" => self.known = Some(value),
+                    "cand" => self.cand = Some(value),
+                    _ => {}
+                }
+            }
+        }
+
+        impl Visit for Fields {
+            fn record_str(&mut self, field: &Field, value: &str) {
+                self.set(field, value.to_string());
+            }
+            fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+                self.set(field, format!("{value:?}"));
+            }
+        }
+
+        struct Capture(Arc<Mutex<Vec<Fields>>>);
+        impl<S: tracing::Subscriber> Layer<S> for Capture {
+            fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+                if event.metadata().target() != "mt_server::fallback" {
+                    return;
+                }
+                let mut fields = Fields::default();
+                event.record(&mut fields);
+                self.0
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .push(fields);
+            }
+        }
+
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::registry().with(Capture(events.clone()));
+        let conn = db_with(TITLE, KNOWN);
+        let fallback = tracing::subscriber::with_default(subscriber, || {
+            maybe_with(&conn, 1, "qq", |_q, _n| Ok(make_hits()))
+        });
+        assert!(
+            matches!(fallback, Fallback::NoHit),
+            "召回已通过的错配候选必须被拒绝：{fallback:?}"
+        );
+
+        let events = events
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let guard_events: Vec<_> = events
+            .iter()
+            .filter(|e| {
+                e.message
+                    .as_deref()
+                    .is_some_and(|m| m.contains("候选歌手与已知歌手不符"))
+            })
+            .collect();
+        assert_eq!(
+            guard_events.len(),
+            1,
+            "应恰好有一条歌手守卫拒绝日志：{events:?}"
+        );
+        let guard = guard_events[0];
+        assert!(
+            guard.known.as_deref().is_some_and(|v| v.contains("蔡依林")),
+            "拒绝日志应记录完整已知歌手集合：{guard:?}"
+        );
+        assert!(
+            guard.cand.as_deref().is_some_and(|v| v.contains("五月天")),
+            "拒绝日志应记录完整候选歌手集合：{guard:?}"
+        );
+    }
+
     /// F-59-3：源返回空名/重名时，提案值和 meta 表都不能带垃圾。
     #[test]
     fn join_artists_drops_blank_names_and_deduplicates() {
