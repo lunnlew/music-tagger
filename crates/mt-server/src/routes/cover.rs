@@ -301,12 +301,20 @@ pub(crate) async fn api_delete_cover(
     AxumPath(id): AxumPath<i64>,
 ) -> Response {
     let mut removed = false;
-    for ext in ["jpg", "png", "webp", "img"] {
-        if std::fs::remove_file(cover_file(&st.data_dir, id).with_extension(ext)).is_ok() {
-            removed = true;
-        }
-    }
     {
+        // R59 / #230：DELETE 的文件删除与索引清理必须和写入方的 store_bytes
+        // 共用同一把 per-track 写锁。否则无条件 remove_file 会插进写入方的
+        // rename→旧扩展名检查→删除窗口，或删掉对方刚提交的新鲜封面。
+        // 锁一直覆盖到 set_cover_at：让「文件已删」与「索引记无封面」成为
+        // 同一个原子步骤，不被并发写入的 set_cover_at(Some) 插队。
+        let key = st.data_dir.join("covers").join(id.to_string());
+        let lock = coversource::cover_write_lock(key);
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        for ext in ["jpg", "png", "webp", "img"] {
+            if std::fs::remove_file(cover_file(&st.data_dir, id).with_extension(ext)).is_ok() {
+                removed = true;
+            }
+        }
         // 索引同步清掉，「缺封面」筛选立刻能看到它
         let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
         let _ = coversource::set_cover_at(&conn, id, None);
@@ -454,6 +462,67 @@ mod tests {
             "恢复封面不能删掉并发请求刚写好的 42.webp（R55-3）"
         );
         assert_eq!(std::fs::read(&concurrent).unwrap(), b"concurrent-webp");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// R59 / #230（DELETE 绕过 per-track 写锁）回归：写入方在锁内刚完成 rename、
+    /// 仍处于临界区时，并发 DELETE 不得把这张新鲜封面删掉；DELETE 只能在写入方
+    /// 释放锁后完成自己的删除与索引清理。用 channel + 有界 yield 编排，不依赖 sleep。
+    #[test]
+    fn delete_cover_route_cannot_delete_fresh_cover_while_writer_holds_lock() {
+        use std::sync::mpsc;
+        use std::thread;
+        use std::time::Duration;
+
+        let dir = temp_cover_dir("cover-route-delete-race");
+        let st = test_state(&dir);
+        let cover = dir.join("covers").join("42.jpg");
+
+        // 写入方已在自己的临界区完成 rename：42.jpg 是刚写好的新鲜封面。
+        std::fs::write(&cover, b"fresh-from-writer").unwrap();
+
+        // 测试线程模拟写入方继续持有同一把 per-track 锁（清理旧扩展名阶段）。
+        let lock = coversource::cover_write_lock(dir.join("covers").join("42"));
+        let guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+
+        let (done_tx, done_rx) = mpsc::channel();
+        let st_delete = st.clone();
+        thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap();
+            let _ = rt.block_on(api_delete_cover(State(st_delete), AxumPath(42)));
+            let _ = done_tx.send(());
+        });
+
+        // 有界 yield：未加锁的 DELETE 几轮内就删完并结束；加锁后不会提前结束。
+        let mut delete_ran_early = false;
+        for _ in 0..100_000 {
+            if done_rx.try_recv().is_ok() {
+                delete_ran_early = true;
+                break;
+            }
+            thread::yield_now();
+        }
+
+        // 先读再断言：RED 输出直接显示被 DELETE 误删的新鲜封面内容。
+        let observed = std::fs::read(&cover).ok();
+        assert_eq!(
+            observed.as_deref(),
+            Some(&b"fresh-from-writer"[..]),
+            "写入方持锁期间并发 DELETE 误删了刚提交的新鲜封面；实际内容：{observed:?}"
+        );
+        assert!(
+            !delete_ran_early,
+            "DELETE 必须进入 per-track 写锁，与写入方串行（#230 / R59）"
+        );
+
+        drop(guard); // 写入方释放锁，DELETE 现在才能删除
+        done_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("DELETE 应在锁释放后完成");
+        assert!(!cover.exists(), "锁释放后 DELETE 应完成自己的删除");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

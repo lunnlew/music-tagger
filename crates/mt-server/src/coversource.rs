@@ -241,7 +241,7 @@ fn stale_is_older(old: std::time::SystemTime, written: std::time::SystemTime) ->
 /// key 取 `{data_dir}/covers/{track_id}`（不含扩展名），不同曲目互不阻塞。
 static COVER_WRITE_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
 
-fn cover_write_lock(key: PathBuf) -> Arc<Mutex<()>> {
+pub(crate) fn cover_write_lock(key: PathBuf) -> Arc<Mutex<()>> {
     let registry = COVER_WRITE_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
     let mut registry = registry
         .lock()
