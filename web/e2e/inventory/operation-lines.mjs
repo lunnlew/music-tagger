@@ -198,6 +198,7 @@ export const operationLines = [
     steps: ["390/820/1280/1440 逐路由", "断言无溢出", "移动端动作栏", "tap target"],
     branches: ["390", "820", "1280", "1440"],
     spec: "responsive.spec.ts", iteration: 5,
+    note: "移动端动作栏子项按 tasks/plan-test-unification.md:178 为 annotation-only（.mbar 只有 CSS、无 JSX 挂载，需补 data-testid=\"mobile-action-bar\"）——产品缺口，已登记 #216，不计入本测试口径",
   },
 ];
 
