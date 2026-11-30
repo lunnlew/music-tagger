@@ -223,6 +223,15 @@ fn upgrade_https(url: &str) -> String {
     }
 }
 
+/// 其它扩展名的旧封面 mtime 是否严格早于本次写入：只有严格更早才允许删除。
+///
+/// 相等与更新一律保留：粗粒度文件系统上两侧可能落到同一时刻，而 GET /cover 优先 jpg，
+/// 相等时极端情况仍可能读到旧图——R55-5 已接受该残留边界。彻底修复需按 track 加锁，
+/// 或把判定升级为 (mtime, len, content-hash) 三元组；此处刻意不改判定语义，避免并发删除风险。
+fn stale_is_older(old: std::time::SystemTime, written: std::time::SystemTime) -> bool {
+    old < written
+}
+
 /// 把图片字节存成 `{data_dir}/covers/{track_id}.{ext}`。
 ///
 /// 先写同目录临时文件，再原子 rename 到目标路径；替换成功后才删除同名但其它扩展名
@@ -263,6 +272,7 @@ pub fn store_bytes(
     // 只清理 mtime 严格早于本次写入的其它扩展名文件：并发 writer 可能在我们 rename
     // 之后才写好另一种扩展名，无条件删除会把对方刚写入的封面一起删掉（F-69-2）。
     // 任一侧 mtime 取不到时保守不删：宁可多留一张过期图，也不能丢掉刚写好的封面。
+    // mtime 相等（含粗粒度文件系统下的同一时刻）同样不删，判定语义见 stale_is_older。
     let written_mtime = std::fs::metadata(&path)
         .ok()
         .and_then(|m| m.modified().ok());
@@ -273,7 +283,7 @@ pub fn store_bytes(
                 .ok()
                 .and_then(|m| m.modified().ok());
             let safe_to_delete = match (&written_mtime, stale_mtime) {
-                (Some(written), Some(old)) => old < *written,
+                (Some(written), Some(old)) => stale_is_older(old, *written),
                 _ => false,
             };
             if safe_to_delete {
@@ -1366,6 +1376,78 @@ mod tests {
             "mtime 更新的 42.png 不能被当成过期文件删掉（并发竞态）"
         );
         assert_eq!(std::fs::read(&newer_png).unwrap(), b"newer-png");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// R55-5 / #211：相等 mtime 的分支由纯函数直接锁定——只有"严格更早"才允许删除。
+    /// 若把判定改成 `<=`，下面的相等断言立刻失败。更新（并发 writer 刚写好）同样保留。
+    #[test]
+    fn stale_is_older_is_strict_at_equal_mtime() {
+        let written = std::time::SystemTime::now();
+        assert!(stale_is_older(
+            written - std::time::Duration::from_secs(1),
+            written
+        ));
+        assert!(
+            !stale_is_older(written, written),
+            "mtime 相等必须保留旧扩展名（R55-5 已接受边界）"
+        );
+        assert!(!stale_is_older(
+            written + std::time::Duration::from_secs(1),
+            written
+        ));
+    }
+
+    /// R55-5 / #211 磁盘侧补充：用 set_modified 造出"过期 jpg 不比新封面早"的状态，
+    /// 走真实 store_bytes 断言它未被清理、新封面仍按返回路径可读。
+    /// store_bytes 的写入与清理在同一个调用内完成，测试无法在清理前插入 set_modified，
+    /// 因此"相等"判定本身由上面的纯函数断言覆盖，这里只覆盖磁盘状态与读取路径。
+    #[test]
+    fn store_bytes_preserves_stale_extension_that_is_not_strictly_older() {
+        let dir = std::env::current_dir()
+            .unwrap()
+            .join("target")
+            .join("tmp-test")
+            .join("cover-store-equal-mtime");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("covers")).unwrap();
+
+        // 过期 jpg（GET /cover 优先的扩展名）先写好，用 set_modified 把 mtime 放到未来：
+        // 清理阶段看到的不是"严格更早"，必须保留。
+        let stale = dir.join("covers").join("42.jpg");
+        std::fs::write(&stale, b"stale-jpeg").unwrap();
+        let not_older_at = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&stale)
+            .unwrap()
+            .set_modified(not_older_at)
+            .unwrap();
+
+        let path = store_bytes(&dir, 42, b"new-png-bytes", "image/png").unwrap();
+        assert_eq!(path, dir.join("covers").join("42.png"));
+        assert!(
+            stale.exists(),
+            "非严格更早的过期 jpg 必须保留（R55-5 已接受边界）"
+        );
+
+        // 随后把新封面也钉到同一时刻：磁盘上两侧 mtime 完全相同，即被接受的残留场景。
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(not_older_at)
+            .unwrap();
+        assert_eq!(
+            std::fs::metadata(&stale).unwrap().modified().unwrap(),
+            std::fs::metadata(&path).unwrap().modified().unwrap(),
+            "两侧 mtime 应完全相同"
+        );
+
+        // 新封面内容仍可从 store_bytes 选择的路径读到；过期 jpg 内容未被改写。
+        assert_eq!(std::fs::read(&path).unwrap(), b"new-png-bytes");
+        assert_eq!(std::fs::read(&stale).unwrap(), b"stale-jpeg");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
