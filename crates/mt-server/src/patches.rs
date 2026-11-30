@@ -2219,7 +2219,8 @@ mod write_guard_tests {
     }
 
     /// #47：批量接受声明的级别必须取「当前生效级别」，不能写死 L1。
-    /// 表驱动覆盖全局 L1/L2/L3 与每库覆盖（含 L0 只建议）。
+    /// 表内同时锁定 L0 / Probation / readOnly 三道闸门：配置 → 请求级别 →
+    /// 生效级别 → 准入结果，任何一环回退都会让对应新行变红。
     #[test]
     fn batch_accept_source_uses_effective_level_table() {
         let e = env("batch-accept-source-level");
@@ -2227,13 +2228,56 @@ mod write_guard_tests {
             .conn
             .query_row("SELECT id FROM track LIMIT 1", [], |r| r.get(0))
             .unwrap();
-        for (global, per_lib, expected) in [
-            ("1", "", 1u8),
-            ("2", "", 2u8),
-            ("3", "", 3u8),
-            ("3", "L0", 0u8),
-            ("1", "L3", 3u8),
+
+        // (场景, 全局, 每库, 熔断状态, readOnly 锁, 期望级别, 期望保留数, 期望首个跳过原因)
+        for (
+            case,
+            global,
+            per_lib,
+            circuit,
+            readonly_lock,
+            expected_level,
+            expected_kept,
+            expected_reason,
+        ) in [
+            ("global L1", "1", "", "Auto", false, 1u8, 1, None),
+            ("global L2", "2", "", "Auto", false, 2, 1, None),
+            ("global L3", "3", "", "Auto", false, 3, 1, None),
+            ("global L0", "0", "", "Auto", false, 0, 0, Some("policy:L0")),
+            (
+                "per-lib L0",
+                "3",
+                "L0",
+                "Auto",
+                false,
+                0,
+                0,
+                Some("policy:L0"),
+            ),
+            ("per-lib L3", "1", "L3", "Auto", false, 3, 1, None),
+            ("Probation", "3", "", "Probation", false, 3, 1, None),
+            (
+                "readOnly",
+                "3",
+                "",
+                "Auto",
+                true,
+                3,
+                0,
+                Some("locked:track"),
+            ),
         ] {
+            // 每行独立：清掉上一行的锁、熔断状态与复核队列。
+            e.conn.execute("DELETE FROM lock", []).unwrap();
+            e.conn
+                .execute("DELETE FROM preference WHERE key='circuit.state'", [])
+                .unwrap();
+            e.conn
+                .execute(
+                    "DELETE FROM scrape_proposal WHERE track_id=?1",
+                    params![track_id],
+                )
+                .unwrap();
             e.conn
                 .execute(
                     "INSERT INTO preference (key, value) VALUES ('automation_level',?1)
@@ -2242,18 +2286,62 @@ mod write_guard_tests {
                 )
                 .unwrap();
             crate::libraries::set_level(&e.conn, 1, per_lib).unwrap();
+            e.conn
+                .execute(
+                    "INSERT INTO preference (key, value) VALUES ('circuit.state',?1)
+                     ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    params![circuit],
+                )
+                .unwrap();
+            let expected_circuit = match circuit {
+                "Probation" => mt_core::CircuitState::Probation,
+                _ => mt_core::CircuitState::Auto,
+            };
+            assert_eq!(
+                crate::automation::circuit_state(&e.conn),
+                expected_circuit,
+                "{case}: 熔断状态应传播到写入闸门"
+            );
+            if readonly_lock {
+                lock_with(&e.conn, "business", "readonly", "track", Some("1"));
+            }
+
             let level = requested_automation_level(&e.conn, track_id);
-            assert_eq!(level, expected, "批量接受应声明当前生效级别");
-            // 生效级别再把请求封顶：批量路径传的就是 base，结果应等于 base
-            let eff =
-                effective_automation_level(&e.conn, &ConfirmSourceDto::Policy { level }, track_id);
+            assert_eq!(level, expected_level, "{case}: 批量接受应声明当前生效级别");
+            // 生效级别再把请求封顶：批量路径传的就是 base，结果应等于 base。
+            let source = ConfirmSourceDto::Policy { level };
+            let eff = effective_automation_level(&e.conn, &source, track_id);
             let eff_num = match eff {
                 crate::policy::Level::L0 => 0,
                 crate::policy::Level::L1 => 1,
                 crate::policy::Level::L2 => 2,
                 crate::policy::Level::L3 => 3,
             };
-            assert_eq!(eff_num, expected, "生效级别应与配置一致");
+            assert_eq!(eff_num, expected_level, "{case}: 生效级别应与配置一致");
+
+            // 用批量路径同款 PatchRequest 真走一次闸门，确认新配置级别没有绕过
+            // L0 / Probation / readOnly 三道既有规则。
+            let req = PatchRequest {
+                track_id: track_id as i32,
+                changes: vec![FieldChangeDto {
+                    field: "title".into(),
+                    from: None,
+                    to: Some(format!("{case}-title")),
+                }],
+                source,
+                request_id: None,
+                confidence: Some(0.99),
+            };
+            let (kept, skipped) = gate_and_filter(&e.conn, &req, track_id).unwrap();
+            assert_eq!(kept.len(), expected_kept, "{case}: 闸门保留字段数");
+            match expected_reason {
+                Some(reason) => assert_eq!(
+                    skipped.first().map(|s| s.reason.as_str()),
+                    Some(reason),
+                    "{case}: 闸门跳过原因"
+                ),
+                None => assert!(skipped.is_empty(), "{case}: 不该有跳过字段"),
+            }
         }
     }
 
