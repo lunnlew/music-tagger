@@ -646,6 +646,7 @@ mod tests {
 
     #[test]
     fn recording_default_client_resolves_musicbrainz_proxy() {
+        let _overrides_guard = crate::tests::ProxyOverridesGuard::acquire();
         let mut map = std::collections::HashMap::new();
         map.insert(
             "musicbrainz".to_string(),
@@ -657,6 +658,5 @@ mod tests {
             Some("http://proxy.mb.test:2"),
             "recording 的默认客户端必须解析 musicbrainz 代理"
         );
-        mt_sources::proxy::set_overrides(std::collections::HashMap::new());
     }
 }

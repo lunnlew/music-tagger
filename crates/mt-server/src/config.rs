@@ -725,25 +725,102 @@ source_client!(client_discogs, "discogs");
 mod tests {
     use super::*;
 
-    /// 七个可配代理源逐一断言绑定的 ID：写错一个就会在这里失败。
+    /// 七个可配代理源逐一断言工厂绑定的 ID、实际解析出的代理，以及生产接线点。
+    ///
+    /// 只比较 `client_x().source()` 是自证的：工厂里的字面量与断言相同，调用点
+    /// 改绑别的源也不会失败（issue #274）。这里给每源注入不同的代理地址，工厂
+    /// 接错源时 `proxy()` 就会返回另一个源的地址；生产接线点则用源码守卫固定到
+    /// 具名工厂，避免绕过登记表直接写 `for_source(...)`。
     #[test]
     fn every_proxy_source_has_its_own_client_mapping() {
-        let expected = [
-            ("musicbrainz", client_musicbrainz().source().to_string()),
-            ("acoustid", client_acoustid().source().to_string()),
-            ("qq", client_qq().source().to_string()),
-            ("netease", client_netease().source().to_string()),
-            ("itunes", client_itunes().source().to_string()),
-            ("coverart", client_coverart().source().to_string()),
-            ("discogs", client_discogs().source().to_string()),
+        const IDS: [&str; 7] = [
+            "musicbrainz",
+            "acoustid",
+            "qq",
+            "netease",
+            "itunes",
+            "coverart",
+            "discogs",
         ];
-        for (id, bound) in expected {
-            assert_eq!(bound, id, "客户端 {id} 接到了错误的代理源");
+        let proxy_of = |id: &str| format!("http://proxy-{id}.test:18080");
+
+        let mut overrides = std::collections::HashMap::new();
+        for id in IDS {
+            overrides.insert(id.to_string(), proxy_of(id));
+        }
+        // 与其他写全局 overrides 的用例串行；guard 在 Drop 时恢复原值并放锁。
+        let _overrides_guard = crate::tests::ProxyOverridesGuard::acquire();
+        mt_sources::proxy::set_overrides(overrides);
+
+        let clients: [(&str, mt_sources::UreqClient); 7] = [
+            ("musicbrainz", client_musicbrainz()),
+            ("acoustid", client_acoustid()),
+            ("qq", client_qq()),
+            ("netease", client_netease()),
+            ("itunes", client_itunes()),
+            ("coverart", client_coverart()),
+            ("discogs", client_discogs()),
+        ];
+        for (id, client) in clients {
+            let expected_proxy = proxy_of(id);
+            assert_eq!(client.source(), id, "客户端 {id} 接到了错误的代理源");
+            assert_eq!(
+                client.proxy(),
+                Some(expected_proxy.as_str()),
+                "客户端 {id} 没有解析到自己的代理配置"
+            );
             assert!(
                 PROXY_SOURCES.iter().any(|(known, _)| *known == id),
                 "工厂绑定的 {id} 不在 PROXY_SOURCES 中"
             );
         }
+
+        // 生产接线点必须用具名工厂，不能把某个 provider 接到别的源。
+        let registry_src = include_str!("routes/config.rs");
+        let start = registry_src
+            .find("pub(crate) fn build_source_registry(")
+            .expect("build_source_registry 必须存在");
+        let tail = &registry_src[start..];
+        let body = &tail[..tail.find("\n}\n").unwrap_or(tail.len())];
+        for (provider, factory) in [
+            ("MusicBrainzSource::with_factory", "client_musicbrainz()"),
+            ("ITunesSource::with_factory", "client_itunes()"),
+            ("DiscogsSource::with_factory", "client_discogs()"),
+        ] {
+            let at = body
+                .find(provider)
+                .unwrap_or_else(|| panic!("注册表必须注册 {provider}"));
+            let after = &body[at..];
+            let block = &after[..after.find("reg.register(").unwrap_or(after.len())];
+            assert!(
+                block.contains(factory),
+                "{provider} 必须绑定 {factory}，当前接线：\n{block}"
+            );
+            assert!(
+                !block.contains("for_source("),
+                "{provider} 不得绕过具名工厂直接构造客户端：\n{block}"
+            );
+        }
+
+        let fingerprint_src = include_str!("routes/fingerprint.rs");
+        let start = fingerprint_src
+            .find("pub(crate) async fn api_discogs_test(")
+            .expect("api_discogs_test 必须存在");
+        let tail = &fingerprint_src[start..];
+        let handler = &tail[..tail.find("\npub(crate) async fn ").unwrap_or(tail.len())];
+        let probe_at = handler
+            .find("discogs_probe(")
+            .expect("连接测试必须调用 discogs_probe");
+        let after = &handler[probe_at..];
+        let call = &after[..after.len().min(300)];
+        assert!(
+            call.contains("client_discogs()"),
+            "discogs_probe 必须绑定 client_discogs()，当前接线：\n{call}"
+        );
+        assert!(
+            !call.contains("for_source("),
+            "discogs_probe 不得绕过具名工厂直接构造客户端：\n{call}"
+        );
     }
 
     fn db() -> Connection {
