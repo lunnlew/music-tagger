@@ -384,7 +384,7 @@ export function BatchBar({
           <span className="batch-pre">（其中 {alreadyLocked} 首已加锁）</span>
         )}
       </span>
-      {msg && <span className="batch-msg">{msg}</span>}
+      {msg && <span className="batch-msg" data-testid="batch-msg">{msg}</span>}
       <span className="spacer" />
       <span className="batch-sep" />
       <button
@@ -413,6 +413,7 @@ export function BatchBar({
       </button>
       <button
         className="btn btn-ghost"
+        data-testid="batch-write-files"
         disabled={busy}
         onClick={() => void writeFiles()}
         title={t("把数据库里的标签真值刷进音频文件")}
@@ -437,17 +438,18 @@ export function BatchBar({
       </button>
       <button
         className="btn btn-ghost"
+        data-testid="batch-lock-all"
         disabled={busy || willLock === 0}
         onClick={() => void lockAll()}
         title={willLock === 0 ? "选中的曲目都已加锁" : `将给 ${willLock} 首加锁`}
       >
         {busy ? t("处理中…") : willLock === 0 ? "已全部加锁" : `批量加锁 ${willLock}`}
       </button>
-      <button className="btn btn-ghost" disabled={busy} onClick={() => void trashAll()}>
+      <button className="btn btn-ghost" data-testid="batch-trash" disabled={busy} onClick={() => void trashAll()}>
         
         {t("移入回收区")}
       </button>
-      <button className="btn btn-subtle" disabled={busy} onClick={onClear}>
+      <button className="btn btn-subtle" data-testid="batch-clear" disabled={busy} onClick={onClear}>
         
         {t("清除选择")}
       </button>

@@ -138,11 +138,12 @@ export function TrashPage() {
         <Link className="btn" to="/library">
           {t("返回曲库", lang)}
         </Link>
-        <button className="btn" onClick={() => void restoreAll()} disabled={shown.length === 0}>
+        <button className="btn" data-testid="trash-restore-all" onClick={() => void restoreAll()} disabled={shown.length === 0}>
           {t("整批恢复", lang)}
         </button>
         <button
           className="btn btn-danger"
+          data-testid="trash-purge"
           title={t("删除超过 {n} 天、无法再恢复的文件", { n: RETAIN_DAYS }, lang)}
           onClick={() => void purge()}
         >
@@ -151,7 +152,7 @@ export function TrashPage() {
       </div>
 
       <div className="s6-body">
-        {msg && <div className="warnbar">{msg}</div>}
+        {msg && <div className="warnbar" data-testid="trash-msg">{msg}</div>}
 
         <div className="s6-cols tr-cols">
           {/* 左栏：统计 + 按删除时间筛选 + 恢复方式 */}
@@ -177,7 +178,7 @@ export function TrashPage() {
             <div className="rail-title">{t("按删除时间筛选", lang)}</div>
             <div className="fchips">
               {buckets.map((b) => (
-                <button key={b.key} type="button" className={`fc${flt === b.key ? " on" : ""}`} onClick={() => setFlt(b.key)}>
+                <button key={b.key} type="button" className={`fc${flt === b.key ? " on" : ""}`} data-testid={`trash-bucket-${b.key}`} onClick={() => setFlt(b.key)}>
                   {t(b.label, lang)}
                   <span className="c num">{(counts.get(b.key) ?? 0).toLocaleString()}</span>
                 </button>
@@ -201,7 +202,7 @@ export function TrashPage() {
           <div className="tr-main">
             {items.length === 0 ? (
               <div className="teach">
-                <div className="shell-empty">
+                <div className="shell-empty" data-testid="trash-empty">
                   <svg className="teachico" viewBox="0 0 120 120" width="120" height="120" fill="none">
                     <circle cx="60" cy="60" r="46" fill="var(--surface-2)" stroke="var(--line)" strokeWidth="2" />
                     <g stroke="var(--line-strong)" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round">
@@ -247,7 +248,7 @@ export function TrashPage() {
                 </thead>
                 <tbody>
                   {shown.map((it) => (
-                    <tr key={it.id}>
+                    <tr key={it.id} data-testid={`trash-row-${it.id}`}>
                       <td className="mono" title={it.orig_path}>
                         {it.orig_path}
                       </td>
@@ -259,7 +260,7 @@ export function TrashPage() {
                       </td>
                       <td className="num">{it.file_size > 0 ? fmtBytes(it.file_size) : "—"}</td>
                       <td>
-                        <button className="btn btn-sm" onClick={() => void restore(it.id)}>
+                        <button className="btn btn-sm" data-testid={`trash-restore-${it.id}`} onClick={() => void restore(it.id)}>
                           {t("恢复", lang)}
                         </button>
                       </td>

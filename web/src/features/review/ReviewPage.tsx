@@ -303,7 +303,7 @@ export function ReviewPage() {
           <span>
             {t("已跳过")} <span className="num">{fmt(skippedCount)}</span>
           </span>
-          {msg && <span className="truncate">{msg}</span>}
+          {msg && <span className="truncate" data-testid="review-msg">{msg}</span>}
         </>
       }
       statusRight={
@@ -317,6 +317,7 @@ export function ReviewPage() {
               <button
                 key={d.key}
                 className={`vtab${tab === d.key ? " on" : ""}`}
+                data-testid={`review-tab-${d.key}`}
                 onClick={() => setTab(d.key)}
               >
                 {t(d.label)}
@@ -324,7 +325,7 @@ export function ReviewPage() {
               </button>
             ))}
           </div>
-          <button className="btn btn-ghost" onClick={() => setHighFirst((v) => !v)}>
+          <button className="btn btn-ghost" data-testid="review-sort" onClick={() => setHighFirst((v) => !v)}>
             {highFirst ? t("排序：置信度高") : t("排序：默认")}
             <svg className="icon" viewBox="0 0 24 24">
               <path d="m6 9 6 6 6-6" />
@@ -337,6 +338,7 @@ export function ReviewPage() {
           <div className="acts">
             <button
               className="btn btn-primary"
+              data-testid="review-accept-all"
               disabled={busy || readOnly || targetItems().length === 0}
               title={
                 checked.size > 0
@@ -350,10 +352,10 @@ export function ReviewPage() {
               </svg>
               {t("接受全部")}
             </button>
-            <button className="btn" disabled={busy || targetItems().length === 0} onClick={() => void skipAll()}>
+            <button className="btn" data-testid="review-skip-all" disabled={busy || targetItems().length === 0} onClick={() => void skipAll()}>
               {t("全部跳过")}
             </button>
-            <button className="btn" disabled={busy || readOnly || targetItems().length === 0} onClick={() => void acceptHigh()}>
+            <button className="btn" data-testid="review-accept-high" disabled={busy || readOnly || targetItems().length === 0} onClick={() => void acceptHigh()}>
               {t("只接受高置信度")}
             </button>
           </div>
@@ -383,7 +385,7 @@ export function ReviewPage() {
           )}
 
           {propQ.isSuccess && open === 0 && handled.size === 0 ? (
-            <div className="shell-empty">
+            <div className="shell-empty" data-testid="review-empty">
               <div>
                 <div className="t">{t("复核队列为空")}</div>
                 <div className="d">{t("没有待确认的建议。匹配出新的建议后，它们会出现在这里。")}</div>
@@ -402,6 +404,7 @@ export function ReviewPage() {
                 <span>
                   <input
                     type="checkbox"
+                    data-testid="review-select-all"
                     aria-label={t("全选")}
                     checked={visibleItems.length > 0 && visibleItems.every((p) => checked.has(p.track_id))}
                     onChange={(e) =>
@@ -428,6 +431,7 @@ export function ReviewPage() {
                       <button
                         type="button"
                         className="mini ok"
+                        data-testid={`review-group-accept-${g.items[0]?.track_id ?? g.key}`}
                         disabled={busy || readOnly}
                         aria-label={t("接受整张专辑：{album}", { album: g.album })}
                         onClick={() => void acceptGroup(g.items)}
@@ -474,7 +478,7 @@ export function ReviewPage() {
           )}
 
           {/* 底部警告条：接受只写库，不碰文件（ADR-0001 已落地） */}
-          <div className="warnbar rv-warn-bottom">
+          <div className="warnbar rv-warn-bottom" data-testid="review-warning">
             <svg className="icon" viewBox="0 0 24 24">
               <path d="M12 9v4M12 17h.01M10.3 3.9 2.4 17.5A2 2 0 0 0 4.1 20.5h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z" />
             </svg>
@@ -540,6 +544,7 @@ function ReviewRow({
   return (
     <div
       className={`rv-row${selected ? " sel" : ""}`}
+      data-testid={`review-row-${item.track_id}`}
       onClick={onOpen}
       role="button"
       tabIndex={0}
@@ -550,6 +555,7 @@ function ReviewRow({
       <span>
         <input
           type="checkbox"
+          data-testid={`review-row-check-${item.track_id}`}
           aria-label={t("选中这一首")}
           checked={checked}
           onClick={(e) => e.stopPropagation()}
@@ -580,7 +586,7 @@ function ReviewRow({
         </div>
       </span>
       <span>
-        <div className="rv-col">
+        <div className="rv-col" data-testid={`review-old-${item.track_id}`}>
           {shown.length > 0 ? (
             shown.map((x) => (
               <div className="diff" key={x.field}>
@@ -595,7 +601,7 @@ function ReviewRow({
         </div>
       </span>
       <span>
-        <div className="rv-col">
+        <div className="rv-col" data-testid={`review-new-${item.track_id}`}>
           {changes.length > 0 ? (
             changes.slice(0, 2).map((x) => (
               <div className="diff" key={x.field}>
@@ -618,6 +624,7 @@ function ReviewRow({
           <button
             data-accept-inline
             className="mini ok"
+            data-testid={`review-row-accept-${item.track_id}`}
             disabled={!canAccept}
             title={changes.length === 0 ? t("这一项没有可接受的字段建议") : undefined}
             onClick={(e) => {
@@ -629,6 +636,7 @@ function ReviewRow({
           </button>
           <button
             className="mini skip"
+            data-testid={`review-row-skip-${item.track_id}`}
             disabled={busy || resolved}
             onClick={(e) => {
               e.stopPropagation();
@@ -674,7 +682,7 @@ function ReviewDrawer({
   const title = item.current.title || track?.title || t("(无标题)");
 
   return (
-    <div className="drawer-inner">
+    <div className="drawer-inner" data-testid="review-drawer">
       <div className="drawer-head">
         <span className="shell-cover" style={{ width: 32, height: 32 }}>
           {(title || "?").charAt(0)}
@@ -697,13 +705,13 @@ function ReviewDrawer({
       </div>
 
       <div className="tabs-inline">
-        <span className={`ti${tab === "fields" ? " on" : ""}`} onClick={() => setTab("fields")}>
+        <span className={`ti${tab === "fields" ? " on" : ""}`} data-testid="review-drawer-tab-fields" onClick={() => setTab("fields")}>
           {t("字段对照")}
         </span>
-        <span className={`ti${tab === "sources" ? " on" : ""}`} onClick={() => setTab("sources")}>
+        <span className={`ti${tab === "sources" ? " on" : ""}`} data-testid="review-drawer-tab-sources" onClick={() => setTab("sources")}>
           {t("来源")}
         </span>
-        <span className={`ti${tab === "file" ? " on" : ""}`} onClick={() => setTab("file")}>
+        <span className={`ti${tab === "file" ? " on" : ""}`} data-testid="review-drawer-tab-file" onClick={() => setTab("file")}>
           {t("文件")}
         </span>
       </div>
@@ -798,10 +806,10 @@ function ReviewDrawer({
 
       <div className="drawer-foot">
         <div style={{ display: "flex", gap: 8 }}>
-          <button className="btn btn-primary" style={{ flex: 1, justifyContent: "center" }} disabled={busy || readOnly || changes.length === 0} onClick={onAccept}>
+          <button className="btn btn-primary" data-testid="review-drawer-accept" style={{ flex: 1, justifyContent: "center" }} disabled={busy || readOnly || changes.length === 0} onClick={onAccept}>
             {t("接受此项")}
           </button>
-          <button className="btn" style={{ flex: 1, justifyContent: "center" }} disabled={busy} onClick={onSkip}>
+          <button className="btn" data-testid="review-drawer-skip" style={{ flex: 1, justifyContent: "center" }} disabled={busy} onClick={onSkip}>
             {t("跳过")}
           </button>
         </div>

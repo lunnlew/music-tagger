@@ -485,7 +485,7 @@ const fmt = (n: number) => n.toLocaleString("zh-CN");
 | i18n | ✅ | 默认中文；en 词典 1477 条；`check:i18n` 守卫 |
 
 **验收结果**：`npm run build` 全绿；`cargo test -p mt-server -p mt-db` 211 项全绿（后端零改动）；
-`web/scripts/shell-regression.mjs` 28 项 0 失败；英文模式曲库页零中文残留。
+`web/e2e/specs/shell-nav.spec.ts（OL-03）` 28 项 0 失败；英文模式曲库页零中文残留。
 
 **与设计稿的已知差异**（有意决策，非缺陷）：
 

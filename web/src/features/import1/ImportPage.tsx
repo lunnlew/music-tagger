@@ -249,7 +249,7 @@ export function ImportPage() {
       }
       statusLeft={
         <>
-          <span>{t("已解析", lang)} <span className="num">{parsed.length.toLocaleString()}</span> {t("行", lang)}</span>
+          <span>{t("已解析", lang)} <span data-testid="import-parsed" className="num">{parsed.length.toLocaleString()}</span> {t("行", lang)}</span>
           <span className="sep" />
           <span>{t("导入只写数据库，不修改音频文件", lang)}</span>
         </>
@@ -270,6 +270,7 @@ export function ImportPage() {
               {i > 0 && <span className="sline" />}
               <button
                 type="button"
+                data-testid={`import-step-${n}`}
                 className={`sstep${done ? " done" : ""}${n === step ? " now" : ""}`}
                 onClick={() => goStep(n)}
                 disabled={!stepOk(n)}
@@ -291,7 +292,7 @@ export function ImportPage() {
       </div>
 
       <div className="s6-body">
-        {msg && <div className="warnbar">{msg}</div>}
+        {msg && <div className="warnbar" data-testid="import-msg">{msg}</div>}
 
         <div className="s6-cols imp-cols">
 
@@ -322,22 +323,24 @@ export function ImportPage() {
                 </div>
                 <input
                   ref={fileRef}
+                  data-testid="import-file-csv"
                   type="file"
                   accept=".csv,text/csv,text/plain"
                   style={{ display: "none" }}
                   onChange={(e) => void pick(e.target.files?.[0] ?? null)}
                 />
                 <div style={{ display: "flex", gap: "var(--s2)", marginBottom: "var(--s3)" }}>
-                  <button className="btn btn-primary" onClick={() => fileRef.current?.click()}>
+                  <button className="btn btn-primary" data-testid="import-file-pick" onClick={() => fileRef.current?.click()}>
                     {t("选择 CSV 文件…", lang)}
                   </button>
                   {hasContent && (
-                    <button className="btn" onClick={() => setStep(2)}>
+                    <button className="btn" data-testid="import-step-next-inline" onClick={() => setStep(2)}>
                       {t("下一步", lang)}
                     </button>
                   )}
                 </div>
                 <textarea
+                  data-testid="import-paste"
                   className="imp-paste"
                   value={content}
                   onChange={(e) => {
@@ -356,6 +359,7 @@ export function ImportPage() {
                 </div>
                 <input
                   ref={libRef}
+                  data-testid="import-file-mtlib"
                   type="file"
                   accept=".mtlib,application/json"
                   style={{ display: "none" }}
@@ -397,6 +401,7 @@ export function ImportPage() {
                   <button
                     key={c.key}
                     type="button"
+                    data-testid={`import-conflict-${c.key}`}
                     className={`copt${conflict === c.key ? " on" : ""}`}
                     style={{ marginBottom: "var(--s2)" }}
                     onClick={() => {
@@ -454,6 +459,7 @@ export function ImportPage() {
                             </td>
                             <td>
                               <select
+                                data-testid={`import-map-select-${i}`}
                                 className="fsel"
                                 style={{ maxWidth: 150, width: "100%" }}
                                 value={cur}
@@ -503,7 +509,7 @@ export function ImportPage() {
                       </thead>
                       <tbody>
                         {previews.map((p, i) => (
-                          <tr key={i}>
+                          <tr key={i} data-testid="import-preview-row">
                             <td className="mono" title={p.file}>{p.file || "—"}</td>
                             <td>{p.title || <span className="muted">—</span>}</td>
                             <td>{p.artist || <span className="muted">—</span>}</td>
@@ -550,7 +556,7 @@ export function ImportPage() {
                   </thead>
                   <tbody>
                     {(plan?.rows ?? []).slice(0, 200).map((r: ImportRowPlan, i: number) => (
-                      <tr key={`${r.csv_path}-${i}`}>
+                      <tr key={`${r.csv_path}-${i}`} data-testid="import-plan-row">
                         <td className="mono" title={r.csv_path}>{r.csv_path}</td>
                         <td>{t(matchedLabel(r.matched, lang), lang)}</td>
                         <td>
@@ -602,20 +608,21 @@ export function ImportPage() {
           <span className="spacer" />
           <span className="note">{t("导入只写数据库，不修改音频文件", lang)}</span>
           {step > 1 && (
-            <button className="btn" onClick={() => setStep((step - 1) as Step)} disabled={busy}>
+            <button className="btn" data-testid="import-prev" onClick={() => setStep((step - 1) as Step)} disabled={busy}>
               {t("上一步", lang)}
             </button>
           )}
           {step < 4 ? (
             <button
               className="btn btn-primary btn-lg"
+              data-testid="import-next"
               onClick={() => (step === 3 ? setStep(4) : nextStep())}
               disabled={!hasContent}
             >
               {step === 3 ? t("下一步：预览写入", lang) : t("下一步", lang)}
             </button>
           ) : (
-            <button className="btn btn-primary btn-lg" onClick={() => void runApply()} disabled={busy || !plan}>
+            <button className="btn btn-primary btn-lg" data-testid="import-apply" onClick={() => void runApply()} disabled={busy || !plan}>
               {busy ? t("处理中…", lang) : t("执行导入", lang)}
             </button>
           )}

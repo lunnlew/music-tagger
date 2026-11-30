@@ -109,13 +109,13 @@ export function LocksDrawer({ libraryId }: { libraryId?: number }) {
 
   return (
     <div className={`job-drawer locks-drawer${open ? " open" : ""}`}>
-      <button className="job-pill" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
+      <button className="job-pill" data-testid="locks-toggle" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
         <span className={`dot${total > 0 ? " on" : ""}`} />
         {t("锁", lang)} {q.isLoading ? "…" : total}
       </button>
 
       {open && (
-        <div className="job-panel" style={{ width: 380 }}>
+        <div className="job-panel" style={{ width: 380 }} data-testid="locks-panel">
           <div className="job-panel-head">
             <b>{t("锁管理", lang)}</b>
             <span className="spacer" />
@@ -133,6 +133,7 @@ export function LocksDrawer({ libraryId }: { libraryId?: number }) {
               <button
                 key={s}
                 className={`chip${scope === s ? " active" : ""}`}
+                data-testid={`locks-filter-${s}`}
                 onClick={() => setScope(s)}
                 style={{ fontSize: 12 }}
               >
@@ -143,7 +144,7 @@ export function LocksDrawer({ libraryId }: { libraryId?: number }) {
           </div>
 
           {msg && (
-            <div className="side-note" style={{ padding: "0 12px 6px" }}>
+            <div className="side-note" data-testid="locks-msg" style={{ padding: "0 12px 6px" }}>
               {msg}
             </div>
           )}
@@ -177,6 +178,7 @@ export function LocksDrawer({ libraryId }: { libraryId?: number }) {
             {shown.map((l) => (
               <div
                 key={l.id}
+                data-testid={`lock-row-${l.id}`}
                 style={{
                   display: "grid",
                   gridTemplateColumns: "62px 62px 1fr 42px",
@@ -221,6 +223,7 @@ export function LocksDrawer({ libraryId }: { libraryId?: number }) {
                 </button>
                 <button
                   className="btn btn-subtle"
+                  data-testid={`lock-release-${l.id}`}
                   style={{ height: 22, fontSize: 12 }}
                   disabled={busy === l.id}
                   onClick={() => void release(l)}

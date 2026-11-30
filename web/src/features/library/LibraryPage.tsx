@@ -566,31 +566,33 @@ export function LibraryPage() {
       <div className="viewtabs">
         {/* 常用 4 个常显，其余收进「筛选」 */}
         <div className="tabs">
-          <button className={`vtab${filter === "all" && !scrapeFilter ? " on" : ""}`} onClick={() => { setFilter("all"); setScrapeFilter(""); }}>
-            {t("全部", lang)}<span className="n num">{libraryTotal.toLocaleString()}</span>
+          <button data-testid="viewtab-all" className={`vtab${filter === "all" && !scrapeFilter ? " on" : ""}`} onClick={() => { setFilter("all"); setScrapeFilter(""); }}>
+            {t("全部", lang)}<span className="n num" data-testid="badge-all">{libraryTotal.toLocaleString()}</span>
           </button>
-          <button className={`vtab${filter === "missing" ? " on" : ""}`} onClick={() => setFilter("missing")}>
-            {t("待补标签", lang)}<span className="n num">{missingCount.toLocaleString()}</span>
+          <button data-testid="viewtab-missing" className={`vtab${filter === "missing" ? " on" : ""}`} onClick={() => setFilter("missing")}>
+            {t("待补标签", lang)}<span className="n num" data-testid="badge-missing">{missingCount.toLocaleString()}</span>
           </button>
           <button
+            data-testid="viewtab-suggested"
             className={`vtab${filter === "suggested" ? " on" : ""}`}
             onClick={() => setFilter(filter === "suggested" ? "all" : "suggested")}
           >
-            {t("待复核", lang)}<span className="n num">{pendingSuggestions}</span>
+            {t("待复核", lang)}<span className="n num" data-testid="badge-suggested">{pendingSuggestions}</span>
           </button>
           <button
+            data-testid="viewtab-no-match"
             className={`vtab${filter === "no_match" ? " on" : ""}`}
             onClick={() => setFilter(filter === "no_match" ? "all" : "no_match")}
           >
-            {t("未匹配", lang)}<span className="n num">{noMatchCount}</span>
+            {t("未匹配", lang)}<span className="n num" data-testid="badge-no-match">{noMatchCount}</span>
           </button>
 
           {/* 已选中的次要筛选显示成可关掉的 chip，避免「我开了什么筛选」看不见 */}
           {SECONDARY_FILTERS.map((f) =>
             filter === f.key ? (
-              <button key={f.key} className="vtab on" onClick={() => setFilter("all")}>
+              <button key={f.key} data-testid={`viewtab-${f.key}`} className="vtab on" onClick={() => setFilter("all")}>
                 {t(f.label, lang)}
-                <span className="n num">{f.count()}</span>
+                <span className="n num" data-testid={`badge-${f.key}`}>{f.count()}</span>
                 <svg className="vtab-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.4} strokeLinecap="round">
                   <path d="M6 6l12 12M18 6 6 18" />
                 </svg>
@@ -613,7 +615,7 @@ export function LibraryPage() {
             label={
               <>
                 {t("筛选", lang)}
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round">
+                <svg data-testid="filter-menu-trigger" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round">
                   <path d="m6 9 6 6 6-6" />
                 </svg>
               </>
@@ -626,7 +628,7 @@ export function LibraryPage() {
                 count={f.count()}
                 onClick={() => setFilter(filter === f.key ? "all" : f.key)}
               >
-                {t(f.label, lang)}
+                <span data-testid={`filter-menu-item-${f.key}`}>{t(f.label, lang)}</span>
               </MenuItem>
             ))}
             <div className="menu-sep" />
@@ -648,7 +650,7 @@ export function LibraryPage() {
           label={
             <>
               {t("排序", lang)}：{SORT_LABELS.find((x) => x.key === (sortKey ?? "default")) ? t(SORT_LABELS.find((x) => x.key === (sortKey ?? "default"))!.label, lang) : t("默认", lang)}
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round">
+              <svg data-testid="sort-menu-trigger" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round">
                 <path d="m6 9 6 6 6-6" />
               </svg>
             </>
@@ -669,7 +671,7 @@ export function LibraryPage() {
                 setPage(0);
               }}
             >
-              {t(x.label, lang)}
+              <span data-testid={`sort-menu-item-${x.key}`}>{t(x.label, lang)}</span>
             </MenuItem>
           ))}
         </Menu>
@@ -683,7 +685,7 @@ export function LibraryPage() {
         <span className="range">
           {t("对当前视图")} <b>{libraryTotal.toLocaleString()}</b> {t("首：")}
         </span>
-        <button className="btn" disabled={covBusy} onClick={() => void doFillCover()}>
+        <button data-testid="fill-cover" className="btn" disabled={covBusy} onClick={() => void doFillCover()}>
           {covBusy ? t("处理中…") : t("补封面")}
         </button>
         <button
@@ -701,16 +703,17 @@ export function LibraryPage() {
         )}
 
         <span className="sel">
-          <span className="range">
-            {t("已选")} <b>{selected.size}</b> {t("首")} / {t("共")} <b>{libraryTotal.toLocaleString()}</b>
+          <span className="range" data-testid="library-range">
+            {t("已选")} <b data-testid="library-selected">{selected.size}</b> {t("首")} / {t("共")} <b data-testid="library-total">{libraryTotal.toLocaleString()}</b>
           </span>
         </span>
         {/* 这一行的主动作：整个页面只有这一处「查标签」 */}
         <span className="ops-primary">
-          <button className="btn" onClick={() => void doScan()} disabled={scanning}>
+          <button data-testid="scan-all" className="btn" onClick={() => void doScan()} disabled={scanning}>
             {scanning ? t("扫描中…", lang) : t("扫描全部", lang)}
           </button>
           <button
+            data-testid="library-find-tags"
             className="btn btn-primary"
             onClick={() => navigate("/match", { state: { from: "/library" } })}
             disabled={!live || total === 0}
@@ -740,9 +743,11 @@ export function LibraryPage() {
           </span>
         </div>
       )}
-      {covMsg && (
+      {/* 成功预演时 covMsg 会被清空：容器必须以 covPreview 为条件，
+          否则「同时写入音频 / 执行」永远渲染不出来（E2E OL-22 抓到）。 */}
+      {(covMsg || covPreview) && (
         <div className="warnbar">
-          <span style={{ flex: 1 }}>{covMsg}</span>
+          {covMsg && <span style={{ flex: 1 }}>{covMsg}</span>}
           {covPreview && (
             <>
               <label style={{ display: "flex", alignItems: "center", gap: 4, flex: "none" }}>
@@ -766,6 +771,7 @@ export function LibraryPage() {
                 {t("取消")}
               </button>
               <button
+                data-testid="fill-cover-run"
                 className="btn btn-ghost"
                 style={{ height: 24, flex: "none" }}
                 disabled={covBusy}
@@ -790,7 +796,7 @@ export function LibraryPage() {
 
       {/* 表格（主体）*/}
       {live && total === 0 && (
-        <div className="shell-empty">
+        <div className="shell-empty" data-testid="library-empty">
           {t("这个库还没有曲目。给它添加根目录并扫描后，曲目会出现在这里。", lang)}
         </div>
       )}
@@ -942,7 +948,7 @@ export function LibraryPage() {
           <BatchBar selected={[...selected]} onClear={() => setSelected(new Set())} />
           <div className="table-foot">
             <span>
-              {filter === "missing" ? t("命中") : t("共")} <b>{total.toLocaleString()}</b> {t("首")}
+              {filter === "missing" ? t("命中") : t("共")} <b data-testid="library-list-total">{total.toLocaleString()}</b> {t("首")}
             </span>
             <span className="shell-spacer" />
             <div className="pager">

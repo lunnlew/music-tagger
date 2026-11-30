@@ -421,7 +421,7 @@ CI 里没有 UI 回归网 —— 改封面/列表这类改动只能靠人眼。
 
 - `fixtures/audio/`：4 个 ffmpeg 生成的 1 秒静音，共 ~23KB
   （alpha01.flac / alpha02.flac 同专辑、beta01.mp3、gamma01.m4a → 3 张专辑、3 种容器）
-- `web/scripts/ci-smoke.mjs`：16 项断言，**全程不联网**
+- `web/e2e/specs/auth-routes.spec.ts / library-readonly.spec.ts / covers.spec.ts`：16 项断言，**全程不联网**
   （封面用本地 1x1 PNG 上传，不走 CAA/iTunes/Discogs）
   - 建库 → 扫描 → 4 首 / 3 张专辑
   - 上传封面 → 列表 `has_cover` → 封面接口 `image/*` + `immutable` 缓存

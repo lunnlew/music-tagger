@@ -8,7 +8,7 @@
 - [x] T02 5 万行虚拟表格 spike（TanStack Virtual + 性能基线）
   - 实测：Playwright 无头 **59.3fps**（avg 16.87ms / max 33.3ms，视口渲染 32 行 / 共 5 万行）
   - 关键发现：不透明面板上的 `backdrop-filter` 是滚动主要开销（每帧 ~23ms），行 memo 无收益；已从 `.panel-solid` 移除
-  - 证据：`tasks/evidence/t02-bench.json`；脚本：`web/scripts/bench-fps.mjs`
+  - 证据：`tasks/evidence/t02-bench.json`；脚本：`web/tools/bench-fps.mjs`
 - [x] T03 Tauri 壳冒烟（内嵌 server + token + 三端窗口）
   - 已完成：`crates/mt-app` 内嵌 server + token；无边框窗口 + 自绘最小化/最大化/关闭已实机验证
   - **更正（2026-11-25）**：上面那句「自绘按钮已实机验证」当时是**错的**——
@@ -174,7 +174,7 @@
   - 证据：`web/src/App.tsx` 路由表；`research/routes.mjs` 输出
 - [x] T42 响应式四档 + 移动端动作栏
   - 已完成：`web/src/styles/responsive.css` 覆盖 480/640/900/1080/1200 断点
-  - 证据：`web/scripts/mobile-e2e.mjs`、`web/scripts/responsive-audit.mjs`、`web/scripts/tap-targets.mjs`
+  - 证据：`web/e2e/specs/responsive.spec.ts`（OL-30 四档）
 
 ### Checkpoint M5（本阶段最长，每 3 屏插一次复核）
 - [ ] 21 屏 compare_design <3% · 四档响应式 · 关键路径 E2E
@@ -256,9 +256,9 @@
 ## 端到端冒烟进 CI（2026-11-23）
 
 - [x] `fixtures/audio/`：4 个 ffmpeg 生成的 1 秒静音（~23KB，3 专辑 / 3 容器格式）
-- [x] `web/scripts/ci-smoke.mjs`：16 项断言，全程不联网（封面用本地 1x1 PNG）
+- [x] `web/e2e/specs/auth-routes.spec.ts / library-readonly.spec.ts / covers.spec.ts`：16 项断言，全程不联网（封面用本地 1x1 PNG）
 - [x] CI 的 `docker` 任务追加：装 chromium → 构建前端 → 起容器 → 跑冒烟
-- [ ] 依赖外网的脚本（fill-ui / dg-ui）仍只在本机跑（会因限流抖动变红）
+- [x] 统一为 `web/e2e` 全系列测试：外部源打桩，CI 跑 `npx playwright test` + `npm run test:coverage`（2026-11-30）
 
 ## 第二阶段 · 封面闭环收尾与准确率增强
 
@@ -278,7 +278,7 @@
 - [x] T52 「补封面」支持同时写入音频（默认关，只读模式禁用）
   - 已完成：预览横幅加 `data-testid=fill-embed` 开关，默认关；只读模式禁用并给 tooltip
   - 报告新增 `embedded` 计数；界面显示「已写入音频 N 首」
-  - 证据：`web/scripts/fill-embed-check.mjs` 5 项全 PASS；track 5 内嵌封面数 = 1
+  - 证据：`web/e2e/specs/covers.spec.ts（OL-22）` 5 项全 PASS；track 5 内嵌封面数 = 1
 - [x] T53 冷却结束自动续跑（批量任务不再置 paused 等人工恢复）
   - 已完成：`busy_action`（纯策略）+ `with_busy_retry`（可注入 sleep/取消检查）
   - 行为：繁忙时等冷却后**重试同一首**；等待期间可暂停/取消；超出预算（默认 900s，`MT_SCRAPE_WAIT_SECS` 可调）才置 paused 并写明等了多久
@@ -500,7 +500,7 @@
   - 文件：`web/src/features/track/`、`web/src/api/client.ts`
   - **证据（2026-11-24）**：Playwright 实测全 PASS（按钮存在 / Lock→Locked /
     aria-pressed false→true / API 确认锁已写入 / 解锁恢复 false / 0 控制台错误）。
-    脚本 `web/scripts/t71-lock-ui.mjs`。
+    脚本 `web/e2e/specs/locks.spec.ts（OL-11/25）`。
 - [x] T72 曲库列表锁定标识 + `locked` 桶可点开（计数部分）
   - 验收：列表里被锁曲目有**可读出**的标识（不能只有颜色）；桶能点开看清单
   - 文件：`web/src/features/library/`

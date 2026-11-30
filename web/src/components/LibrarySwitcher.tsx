@@ -45,7 +45,12 @@ export function LibrarySwitcher() {
 
   return (
     <div className="lib-menu-wrap" ref={ref}>
-      <button className="lib-switch" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
+      <button
+        className="lib-switch"
+        data-testid="library-switcher"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+      >
         <span className={`dot${current.offline ? " off" : ""}`} />
         {current.name}
         {rootLabel(current.roots) && (
@@ -63,10 +68,11 @@ export function LibrarySwitcher() {
       </button>
 
       {open && (
-        <div className="lib-menu" role="menu">
+        <div className="lib-menu" role="menu" data-testid="library-menu">
           {libraries.map((l) => (
             <button
               key={l.id}
+              data-testid={`library-menu-item-${l.id}`}
               className={`lib-menu-item${l.id === current.id ? " on" : ""}`}
               onClick={() => {
                 switchTo(l.id);

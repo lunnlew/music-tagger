@@ -85,7 +85,7 @@ export function SettingsGeneralPage() {
         </>
       }
     >
-      {msg && <div className="side-note set-msg">{msg}</div>}
+      {msg && <div className="side-note set-msg" data-testid="settings-msg">{msg}</div>}
 
       <div className="form-section">
         <h2>{t("外观", lang)}</h2>
@@ -93,9 +93,9 @@ export function SettingsGeneralPage() {
           <span className="label">{t("主题", lang)}</span>
           <div className="ctl">
             <span className="seg">
-              <button className={theme === "light" ? "on" : ""} onClick={() => pickTheme("light")}>{t("浅色")}</button>
-              <button className={theme === "dark" ? "on" : ""} onClick={() => pickTheme("dark")}>{t("深色")}</button>
-              <button className={theme === "system" ? "on" : ""} onClick={() => pickTheme("system")}>{t("跟随系统")}</button>
+              <button data-testid="settings-theme-light" className={theme === "light" ? "on" : ""} onClick={() => pickTheme("light")}>{t("浅色")}</button>
+              <button data-testid="settings-theme-dark" className={theme === "dark" ? "on" : ""} onClick={() => pickTheme("dark")}>{t("深色")}</button>
+              <button data-testid="settings-theme-system" className={theme === "system" ? "on" : ""} onClick={() => pickTheme("system")}>{t("跟随系统")}</button>
             </span>
           </div>
         </div>
@@ -103,8 +103,8 @@ export function SettingsGeneralPage() {
           <span className="label">{t("密度", lang)}</span>
           <div className="ctl">
             <span className="seg">
-              <button className={density === "compact" ? "on" : ""} onClick={() => pickDensity("compact")}>{t("紧凑")}</button>
-              <button className={density === "normal" ? "on" : ""} onClick={() => pickDensity("normal")}>{t("标准")}</button>
+              <button data-testid="settings-density-compact" className={density === "compact" ? "on" : ""} onClick={() => pickDensity("compact")}>{t("紧凑")}</button>
+              <button data-testid="settings-density-normal" className={density === "normal" ? "on" : ""} onClick={() => pickDensity("normal")}>{t("标准")}</button>
             </span>
           </div>
           <span className="val">{density === "compact" ? "紧凑间距" : t("标准间距")}</span>
@@ -119,18 +119,18 @@ export function SettingsGeneralPage() {
             <Hint text={t("界面翻译尚未覆盖全站文案；这里保存的是偏好，当前主要影响提示与日期格式。")} />
           </span>
           <div className="ctl"><span className="seg">
-            <button className={lang === "zh-Hans" ? "on" : ""} onClick={() => pick("zh-Hans")}>{t("简体中文")}</button>
-            <button className={lang === "zh-Hant" ? "on" : ""} onClick={() => pick("zh-Hant")}>{t("繁體中文")}</button>
-            <button className={lang === "en" ? "on" : ""} onClick={() => pick("en")}>English</button>
+            <button data-testid="settings-lang-zh-Hans" className={lang === "zh-Hans" ? "on" : ""} onClick={() => pick("zh-Hans")}>{t("简体中文")}</button>
+            <button data-testid="settings-lang-zh-Hant" className={lang === "zh-Hant" ? "on" : ""} onClick={() => pick("zh-Hant")}>{t("繁體中文")}</button>
+            <button data-testid="settings-lang-en" className={lang === "en" ? "on" : ""} onClick={() => pick("en")}>English</button>
           </span></div>
         </div>
         <div className="row">
           <span className="label">{t("源数据显示", lang)}<small>{t("写入标签时仍用原文")}</small></span>
           <div className="ctl">
             <span className="seg">
-              <button className={translation === "original" ? "on" : ""} onClick={() => setTranslation("original")}>{t("原文优先")}</button>
-              <button className={translation === "romanized" ? "on" : ""} onClick={() => setTranslation("romanized")}>{t("罗马字优先")}</button>
-              <button className={translation === "translated" ? "on" : ""} onClick={() => setTranslation("translated")}>{t("翻译优先")}</button>
+              <button data-testid="settings-translation-original" className={translation === "original" ? "on" : ""} onClick={() => setTranslation("original")}>{t("原文优先")}</button>
+              <button data-testid="settings-translation-romanized" className={translation === "romanized" ? "on" : ""} onClick={() => setTranslation("romanized")}>{t("罗马字优先")}</button>
+              <button data-testid="settings-translation-translated" className={translation === "translated" ? "on" : ""} onClick={() => setTranslation("translated")}>{t("翻译优先")}</button>
             </span>
           </div>
         </div>

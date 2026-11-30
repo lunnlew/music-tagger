@@ -83,6 +83,9 @@ input[type="checkbox"]:checked::after {
 /* ---- 顶栏 ---- */
 .topbar {
   grid-column: 1 / -1 !important;
+  /* backdrop-filter 会创建层叠上下文：不抬升整个顶栏，库切换器下拉会被
+     .shell-main 的 sticky .thead 盖住，实测菜单项点不到（E2E OL-04 抓到）。 */
+  position: relative; z-index: 20;
   height: var(--topbar-h); display: flex; align-items: center; gap: var(--s3);
   padding: 0 var(--s3) 0 var(--s4);
   background: var(--glass-strong); border-bottom: 1px solid var(--glass-border);
