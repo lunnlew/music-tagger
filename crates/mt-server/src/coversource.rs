@@ -8,7 +8,9 @@
 //! 3. 用户选中后下载到 `{data_dir}/covers/{track_id}.{ext}`，
 //!    再走既有的 `POST /cover/embed` 或本接口的 `embed=true` 写入音频。
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// 一个可选的封面。
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -232,13 +234,47 @@ fn stale_is_older(old: std::time::SystemTime, written: std::time::SystemTime) ->
     old < written
 }
 
+/// 同一曲目（track_id）的所有封面扩展名共用一把进程内写锁。
+///
+/// 把 rename 与过期文件清理放进同一个临界区，使「检查旧扩展名 mtime」与
+/// 「删除」之间不会被另一个 writer 的 rename 插入（TOCTOU，R55-4）。
+/// key 取 `{data_dir}/covers/{track_id}`（不含扩展名），不同曲目互不阻塞。
+static COVER_WRITE_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+
+fn cover_write_lock(key: PathBuf) -> Arc<Mutex<()>> {
+    let registry = COVER_WRITE_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut registry = registry
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    registry
+        .entry(key)
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
+}
+
 /// 把图片字节存成 `{data_dir}/covers/{track_id}.{ext}`。
 ///
 /// 先写同目录临时文件，再原子 rename 到目标路径；替换成功后才删除同名但其它扩展名
 /// 且 mtime 早于本次写入的旧文件，避免 `/cover` 读到过期图，也避免并发写入时把对方
 /// 刚写好的封面删掉（F-69-2）。写盘或 rename 失败时旧封面与其它扩展名原样保留。
+/// 同一曲目的写入（含 rename 与过期清理）串行，关闭 mtime 检查→删除的 TOCTOU 窗口。
 /// 返回最终写入的路径。
 pub fn store_bytes(
+    data_dir: &Path,
+    track_id: i64,
+    bytes: &[u8],
+    mime: &str,
+) -> std::io::Result<PathBuf> {
+    // key 不含扩展名：同一曲目的 jpg/png/webp/gif 写入共用一把锁，
+    // 另一 writer 的 rename 无法插进本调用的 mtime 检查→删除窗口。
+    let key = data_dir.join("covers").join(track_id.to_string());
+    let lock = cover_write_lock(key);
+    let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    store_bytes_locked(data_dir, track_id, bytes, mime)
+}
+
+/// 不含锁的写入实现；调用方需自行保证同一 track 的调用串行（并发测试据此编排）。
+fn store_bytes_locked(
     data_dir: &Path,
     track_id: i64,
     bytes: &[u8],
@@ -1464,5 +1500,99 @@ mod tests {
         let p = store_bytes(&dir, 8, &[0xFF, 0xD8, 0xFF], "application/octet-stream").unwrap();
         assert!(p.ends_with("8.jpg"));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// R55-4 / review:crates/mt-server/src/coversource.rs:other:toctou：
+    /// `metadata(&stale)` → `remove_file(&stale)` 之间不能被另一个 writer 的 rename 插入。
+    /// 用 per-track 锁 + channel 编排两个线程（不用 sleep）：A 持锁完成 rename+清理时
+    /// B 必须被挡住；A 释放后 B 才写自己的扩展名。断言双方写好的封面都在、可读。
+    #[test]
+    fn concurrent_store_bytes_for_same_track_cannot_delete_each_others_cover() {
+        use std::sync::mpsc;
+        use std::thread;
+        use std::time::{Duration, SystemTime};
+
+        let dir = std::env::current_dir()
+            .unwrap()
+            .join("target")
+            .join("tmp-test")
+            .join("cover-store-toctou");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("covers")).unwrap();
+
+        // A（写 jpg）眼里的过期 png：mtime 很久以前，清理时会被判定可删。
+        let old_png = dir.join("covers").join("42.png");
+        std::fs::write(&old_png, b"old-png").unwrap();
+        let past = SystemTime::now() - Duration::from_secs(3600);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&old_png)
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
+
+        let lock = cover_write_lock(dir.join("covers").join("42"));
+        let guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+
+        let (done_tx, done_rx) = mpsc::channel();
+        let dir_b = dir.clone();
+        let writer_b = thread::spawn(move || {
+            let res = store_bytes(&dir_b, 42, b"fresh-png-bytes", "image/png");
+            let _ = done_tx.send(res);
+        });
+
+        // A 还持锁时 B 不允许完成——否则它的 rename 会插进 A 的检查→删除窗口。
+        // yield 有限次即可：未加锁的实现几轮内就会完成，加锁的实现永不完成。
+        let mut b_done_early = false;
+        for _ in 0..100_000 {
+            if done_rx.try_recv().is_ok() {
+                b_done_early = true;
+                break;
+            }
+            thread::yield_now();
+        }
+        assert!(
+            !b_done_early,
+            "同曲目并发写入必须串行：A 持锁期间 B 不应完成 rename"
+        );
+
+        // A 在锁内完成 rename + 清理：旧 png 被清掉；把写好的 jpg mtime 钉到未来，
+        // 使随后 B 的清理不会把 A 的封面当成过期文件删掉。
+        let a_path = store_bytes_locked(&dir, 42, b"fresh-jpg-bytes", "image/jpeg").unwrap();
+        assert!(!old_png.exists(), "A 应清掉过期的 42.png");
+        let future = SystemTime::now() + Duration::from_secs(3600);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&a_path)
+            .unwrap()
+            .set_modified(future)
+            .unwrap();
+
+        drop(guard); // A 离开临界区，B 现在才能写自己的 png
+        let b_res = done_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("B 应在锁释放后完成");
+        assert!(b_res.is_ok(), "B 写入失败：{:?}", b_res.err());
+        writer_b.join().expect("B 线程 panic");
+
+        let png = dir.join("covers").join("42.png");
+        let jpg = dir.join("covers").join("42.jpg");
+        assert_eq!(
+            std::fs::read(&png).unwrap(),
+            b"fresh-png-bytes",
+            "B 刚写好的封面不能被 A 的过期清理删掉"
+        );
+        assert_eq!(
+            std::fs::read(&jpg).unwrap(),
+            b"fresh-jpg-bytes",
+            "A 写好的封面也不能丢"
+        );
+        assert!(has_cover(&dir, 42));
+        assert!(
+            cover_index(&dir).contains_key(&42),
+            "最终读回必须是有效封面"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
