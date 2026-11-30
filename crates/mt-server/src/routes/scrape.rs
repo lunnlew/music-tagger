@@ -1362,6 +1362,9 @@ pub(crate) fn merge_by_field(
                     .iter()
                     .any(|a| a.source == p.source && a.to.as_deref() == Some(p.to.as_str()))
                 {
+                    // #208：专辑级 alternatives 不带来源置信度（score: None），与逐曲级
+                    // collect_multi_source_evidence 的 Some(hit.score) 刻意不对称；#99 决策前
+                    // 不得与基于 score 的裁决混用，也不要在此处透传分数。
                     existing.alternatives.push(mt_core::FieldCandidate {
                         field: p.field.clone(),
                         source: p.source.clone(),
