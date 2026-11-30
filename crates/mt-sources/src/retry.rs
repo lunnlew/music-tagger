@@ -45,7 +45,11 @@ pub fn retryable_status(code: u16) -> bool {
     code == 408 || code == 429 || (500..=599).contains(&code)
 }
 
-/// 本次失败后的等待时长：服务端给了合法 `Retry-After`（秒）就优先用它，
+/// 服务端 `Retry-After` 的绝对上限（秒）。代理可能返回超大值（甚至 u64::MAX），
+/// 封顶避免 worker 永久挂起；与 mt-server 的 MusicBrainz 退避路径保持一致。
+pub const RETRY_AFTER_MAX_SECS: u64 = 60;
+
+/// 本次失败后的等待时长：服务端给了合法 `Retry-After`（秒）就优先用它（封顶 60 秒），
 /// 否则退回指数退避；不可重试的状态码返回 `None`。
 ///
 /// `retry_after_secs` 由调用方用 `crate::http::parse_retry_after_seconds` 从响应头解析。
@@ -59,7 +63,7 @@ pub fn delay_after(
         return None;
     }
     match retry_after_secs {
-        Some(secs) => Some(std::time::Duration::from_secs(secs)),
+        Some(secs) => Some(Duration::from_secs(secs.min(RETRY_AFTER_MAX_SECS))),
         None => Some(delay_for(policy, attempt)),
     }
 }
@@ -75,7 +79,24 @@ pub fn run<T>(
     policy: RetryPolicy,
     mut op: impl FnMut() -> Result<T, HttpError>,
 ) -> Result<T, HttpError> {
-    run_guarded(policy, std::thread::sleep, &mut op, true)
+    run_guarded(policy, std::thread::sleep, &mut op, true, |_| None)
+}
+
+/// 与 `run` 相同，但每次失败后会询问 `retry_after` 提供者（HTTP 层从响应头解析出的
+/// 秒数），按 `delay_after` 决定等待，封顶 60 秒。
+/// 提供者一律返回 `None` 时行为与 `run` 完全一致（仍走冷却/clear_busy 语义）。
+///
+/// `sleep` 可注入：生产传 `std::thread::sleep`；测试传记录型闭包，于是
+/// 「实际等了多久」能被断言——这是证明生产路径真的消费了服务端提示的唯一手段。
+/// 与 `run_with_retry_after_and_sleep` 的区别只在于**是否共用** MB 全局忙碌冷却：
+/// 本入口与 `run` 一样共用（生产路径必须保持），后者不共用（单测隔离）。
+pub fn run_with_retry_after<T>(
+    policy: RetryPolicy,
+    sleep: impl FnMut(Duration),
+    op: &mut impl FnMut() -> Result<T, HttpError>,
+    retry_after: impl FnMut(&HttpError) -> Option<u64>,
+) -> Result<T, HttpError> {
+    run_guarded(policy, sleep, op, true, retry_after)
 }
 
 /// 与 `run` 相同，但**不共用** MB 的全局忙碌冷却。
@@ -84,7 +105,7 @@ pub fn run_isolated<T>(
     policy: RetryPolicy,
     mut op: impl FnMut() -> Result<T, HttpError>,
 ) -> Result<T, HttpError> {
-    run_guarded(policy, std::thread::sleep, &mut op, false)
+    run_guarded(policy, std::thread::sleep, &mut op, false, |_| None)
 }
 
 /// 可注入 sleep 的版本（测试用，不真的等待）。
@@ -93,7 +114,22 @@ pub fn run_with_sleep<T>(
     sleep: impl FnMut(Duration),
     op: &mut impl FnMut() -> Result<T, HttpError>,
 ) -> Result<T, HttpError> {
-    run_guarded(policy, sleep, op, false)
+    run_guarded(policy, sleep, op, false, |_| None)
+}
+
+/// `run_with_retry_after` 的**不共用全局冷却**版本：只给本 crate 的单测用
+/// （隔离 MB 的进程级忙碌冷却，免得单测之间互相污染）。
+///
+/// 生产路径走 `run_with_retry_after`（共用冷却）——本函数不是生产入口，
+/// 因此不暴露为公开 API。
+#[cfg(test)]
+pub(crate) fn run_with_retry_after_and_sleep<T>(
+    policy: RetryPolicy,
+    sleep: impl FnMut(Duration),
+    op: &mut impl FnMut() -> Result<T, HttpError>,
+    retry_after: impl FnMut(&HttpError) -> Option<u64>,
+) -> Result<T, HttpError> {
+    run_guarded(policy, sleep, op, false, retry_after)
 }
 
 /// 全局忙碌冷却：MB 全线 503 时，后续请求**快速失败**而不是每首都退避重试。
@@ -133,11 +169,14 @@ pub fn busy_error() -> HttpError {
 }
 
 /// 带忙碌冷却控制的实现。`use_cooldown=false` 用于隔离全局状态。
+/// `retry_after` 由新入口提供；旧的 `run` / `run_isolated` / `run_with_sleep` 传恒定 `None`，
+/// 因此无 Retry-After 时行为与改动前逐字一致。
 fn run_guarded<T>(
     policy: RetryPolicy,
     mut sleep: impl FnMut(Duration),
     op: &mut impl FnMut() -> Result<T, HttpError>,
     use_cooldown: bool,
+    mut retry_after: impl FnMut(&HttpError) -> Option<u64>,
 ) -> Result<T, HttpError> {
     if use_cooldown && busy_remaining() > 0 {
         return Err(busy_error());
@@ -160,7 +199,23 @@ fn run_guarded<T>(
                     }
                     return Err(e);
                 }
-                sleep(delay_for(&policy, attempt));
+                // 服务端给了 Retry-After 就按它等（封顶 60s）；否则退回原指数退避。
+                // 传输错误没有状态码，按 503（可重试）处理，提供者仍可给出等待秒数。
+                let status = match &e {
+                    HttpError::Status(code) => *code,
+                    HttpError::Transport(_) => 503,
+                    // NotFound 不可重试（`retryable()` 对它返回 false），已在上面的
+                    // `can_retry` 分支提前返回 → **此分支不可达**，只为 match 穷尽而保留。
+                    HttpError::NotFound => 404,
+                };
+                // `delay_after` 只对**不可重试**的状态码返回 None；走到这里时状态码必然可重试，
+                // 所以正常必为 Some。真拿到 None（不可达）就直接返回错误，
+                // 不再做一次「永远不会触发」的兜底退避。
+                let wait = delay_after(&policy, attempt, status, retry_after(&e));
+                match wait {
+                    Some(wait) => sleep(wait),
+                    None => return Err(e),
+                }
             }
         }
     }
@@ -252,6 +307,69 @@ mod tests {
     }
 
     #[test]
+    fn retry_after_in_retry_loop_drives_sleep() {
+        let mut calls = 0;
+        let mut sleeps = Vec::new();
+        let out: Result<&str, _> = run_with_retry_after_and_sleep(
+            policy(),
+            |d| sleeps.push(d),
+            &mut || {
+                calls += 1;
+                if calls == 1 {
+                    Err(HttpError::Status(429))
+                } else {
+                    Ok("ok")
+                }
+            },
+            |e| match e {
+                HttpError::Status(429) => Some(3),
+                _ => None,
+            },
+        );
+        assert_eq!(out.unwrap(), "ok");
+        assert_eq!(calls, 2, "第一次 429 后重试一次即成功");
+        assert_eq!(
+            sleeps,
+            vec![Duration::from_secs(3)],
+            "必须按服务端 Retry-After=3s 等待，而非固定指数退避（100ms）：{sleeps:?}"
+        );
+    }
+
+    #[test]
+    fn retry_after_in_retry_loop_is_capped_at_60s() {
+        let mut calls = 0;
+        let mut sleeps = Vec::new();
+        let out: Result<(), _> = run_with_retry_after_and_sleep(
+            policy(),
+            |d| sleeps.push(d),
+            &mut || {
+                calls += 1;
+                if calls == 1 {
+                    Err(HttpError::Status(503))
+                } else {
+                    Ok(())
+                }
+            },
+            |_| Some(999_999),
+        );
+        assert_eq!(out.unwrap(), ());
+        assert_eq!(calls, 2);
+        assert_eq!(
+            sleeps,
+            vec![Duration::from_secs(60)],
+            "代理给的超大 Retry-After 必须封顶 60 秒，避免永久挂起：{sleeps:?}"
+        );
+    }
+
+    #[test]
+    fn delay_after_caps_retry_after_at_60s() {
+        assert_eq!(
+            delay_after(&policy(), 0, 429, Some(999_999)),
+            Some(Duration::from_secs(60))
+        );
+    }
+
+    #[test]
     fn delay_is_capped() {
         let p = RetryPolicy {
             attempts: 5,
@@ -278,6 +396,7 @@ mod tests {
                 Err(HttpError::Status(503))
             },
             true,
+            |_| None,
         );
         assert!(out.is_err());
         assert_eq!(calls, 3);
@@ -293,6 +412,7 @@ mod tests {
                 Ok(())
             },
             true,
+            |_| None,
         );
         assert!(out2.is_err(), "冷却期应快速失败");
         assert_eq!(second_calls, 0, "冷却期不应发起请求");
@@ -307,11 +427,11 @@ mod tests {
     fn success_clears_cooldown() {
         mark_busy(30);
         assert!(busy_remaining() > 0);
-        let out: Result<u8, _> = run_guarded(policy(), |_| {}, &mut || Ok(1), true);
+        let out: Result<u8, _> = run_guarded(policy(), |_| {}, &mut || Ok(1), true, |_| None);
         // 冷却期内不该执行 → 先解除再验证成功会清标记
         assert!(out.is_err());
         clear_busy();
-        let out: Result<u8, _> = run_guarded(policy(), |_| {}, &mut || Ok(1), true);
+        let out: Result<u8, _> = run_guarded(policy(), |_| {}, &mut || Ok(1), true, |_| None);
         assert_eq!(out.unwrap(), 1);
         assert_eq!(busy_remaining(), 0, "成功后应清除冷却");
     }

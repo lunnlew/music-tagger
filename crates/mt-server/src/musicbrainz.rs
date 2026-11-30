@@ -485,7 +485,18 @@ mod tests {
         }
     }
 
-    impl mt_sources::http::HttpGetWithStatus for FakeMbGet {
+    impl mt_sources::http::HttpGet for FakeMbGet {
+        /// recording 路径只读状态码（`get_status`）；本方法不该被调用。
+        fn get(
+            &self,
+            _url: &str,
+            _headers: &[(&str, &str)],
+        ) -> Result<String, mt_sources::http::HttpError> {
+            Err(mt_sources::http::HttpError::Transport(
+                "FakeMbGet 只实现 get_status".into(),
+            ))
+        }
+
         fn get_status(
             &self,
             url: &str,
@@ -574,7 +585,18 @@ mod tests {
         }
     }
 
-    impl mt_sources::http::HttpGetWithStatus for SeqMbGet {
+    impl mt_sources::http::HttpGet for SeqMbGet {
+        /// recording 路径只读状态码（`get_status`）；本方法不该被调用。
+        fn get(
+            &self,
+            _url: &str,
+            _headers: &[(&str, &str)],
+        ) -> Result<String, mt_sources::http::HttpError> {
+            Err(mt_sources::http::HttpError::Transport(
+                "SeqMbGet 只实现 get_status".into(),
+            ))
+        }
+
         fn get_status(
             &self,
             _url: &str,

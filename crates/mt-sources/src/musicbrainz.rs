@@ -167,19 +167,68 @@ impl MusicBrainz {
     }
 
     pub fn search_release(&self, q: &ReleaseQuery) -> Result<Vec<Candidate>, SourceError> {
+        self.search_release_with_sleep(q, std::thread::sleep)
+    }
+
+    /// 与 `search_release` 相同，但等待时长可注入（测试用，不真的等待）。
+    ///
+    /// 生产传 `std::thread::sleep`；测试传记录型闭包，断言「实际等了多久」——
+    /// 这是证明生产路径真的消费了服务端 `Retry-After` 的唯一非空洞手段（#288）。
+    fn search_release_with_sleep(
+        &self,
+        q: &ReleaseQuery,
+        mut sleep: impl FnMut(Duration),
+    ) -> Result<Vec<Candidate>, SourceError> {
         let query = urlencode(&q.to_mb_query());
         let url = format!("{}/ws/2/release/?query={}&fmt=json", self.base, query);
 
         let body = match self.cache.get(&url) {
             Some(b) => b,
             None => {
-                // 503/429/传输错误是瞬时的：退避重试，且每次尝试都过限速器（不超速）
-                let b = crate::retry::run(crate::retry::RetryPolicy::default(), || {
+                // 503/429/传输错误是瞬时的：退避重试，且每次尝试都过限速器（不超速）。
+                //
+                // 服务端给了 `Retry-After` 就按它等（封顶 60 秒），否则退回指数退避。
+                // `retry_after` 记录**本次尝试**响应头里的提示；每次尝试开始时清空，
+                // 避免上一次尝试的陈旧值被下一次误用。
+                let retry_after: std::cell::Cell<Option<u64>> = std::cell::Cell::new(None);
+                let mut op = || {
+                    // 每次尝试开始时清空上一次的陈旧提示。
+                    retry_after.set(None);
                     self.rate.wait();
-                    self.client
-                        .get_or_empty(&url, &[("User-Agent", self.ua.as_str())])
-                })
-                .map_err(SourceError::from)?;
+                    let reply = match self
+                        .client
+                        .get_status(&url, &[("User-Agent", self.ua.as_str())])
+                    {
+                        Ok(r) => r,
+                        // 客户端**直接以错误形式**报 404（只有未覆写 `get_status` 的
+                        // 测试替身会走这里；生产走下方 `404 =>` 分支）——
+                        // 两者语义相同：无结果、不缓存、也都不解除「繁忙」冷却。
+                        Err(HttpError::NotFound) => return Err(HttpError::NotFound),
+                        Err(e) => return Err(e),
+                    };
+                    retry_after.set(reply.retry_after_secs);
+                    match reply.status {
+                        200..=299 => Ok(reply.body),
+                        // 404 = 无结果：与旧 `get_or_empty` 等价（空串 → 不缓存、返回空列表）。
+                        404 => Err(HttpError::NotFound),
+                        // 其它非 2xx：按仓库既有的状态码形态交给重试层
+                        // （408/429/5xx 可重试，4xx 立即失败）——与 mt-server 的
+                        // recording 路径（crates/mt-server/src/musicbrainz.rs）一致。
+                        code => Err(HttpError::Status(code)),
+                    }
+                };
+                let b = crate::retry::run_with_retry_after(
+                    crate::retry::RetryPolicy::default(),
+                    &mut sleep,
+                    &mut op,
+                    |_| retry_after.get(),
+                );
+                let b = match b {
+                    Ok(b) => b,
+                    // 404（无结果）不是错误：与旧 `get_or_empty` 语义一致，返回空列表。
+                    Err(HttpError::NotFound) => return Ok(Vec::new()),
+                    Err(e) => return Err(SourceError::from(e)),
+                };
                 // 404（无结果）不缓存空串，直接返回空
                 if b.is_empty() {
                     return Ok(Vec::new());
@@ -234,6 +283,7 @@ impl From<HttpError> for SourceError {
 mod tests {
     use super::*;
     use crate::http::FakeClient;
+    use crate::http::HttpReply;
 
     #[test]
     fn mb_base_normalization() {
@@ -315,5 +365,163 @@ mod tests {
         let hits2 = mb.search_release(&q).unwrap();
         assert_eq!(hits2, hits);
         assert!(mb.cache.get(url).is_some());
+    }
+
+    /// 假客户端：按顺序返回 `(状态码, Retry-After 秒数)`。
+    ///
+    /// 同时实现 `get`（只看响应体的旧路径）与 `get_status`（带状态码与提示的新路径），
+    /// 这样「接线前 / 接线后」两条路径都能被同一套断言比较。
+    struct RetryAfterClient {
+        replies: std::sync::Mutex<Vec<(u16, Option<u64>)>>,
+        calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl RetryAfterClient {
+        /// 返回 (客户端, 请求计数器)：计数器用 Arc 共享，便于断言实际请求了几次。
+        fn new(
+            replies: Vec<(u16, Option<u64>)>,
+        ) -> (Self, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+            let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            (
+                Self {
+                    replies: std::sync::Mutex::new(replies),
+                    calls: calls.clone(),
+                },
+                calls,
+            )
+        }
+    }
+
+    impl HttpGet for RetryAfterClient {
+        /// 旧路径：只有响应体，状态码退化成错误。
+        fn get(&self, url: &str, headers: &[(&str, &str)]) -> Result<String, HttpError> {
+            let reply = self.get_status(url, headers)?;
+            match reply.status {
+                200..=299 => Ok(reply.body),
+                code => Err(HttpError::Status(code)),
+            }
+        }
+
+        fn get_status(
+            &self,
+            _url: &str,
+            _headers: &[(&str, &str)],
+        ) -> Result<HttpReply, HttpError> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut q = self.replies.lock().unwrap_or_else(|e| e.into_inner());
+            let (status, retry_after_secs) = if q.len() > 1 { q.remove(0) } else { q[0] };
+            let body = if (200..300).contains(&status) {
+                r#"{"releases":[{"id":"r1","title":"夏","artist-credit":[{"name":"周杰伦"}]}]}"#
+            } else {
+                "busy"
+            };
+            Ok(HttpReply {
+                status,
+                body: body.to_string(),
+                retry_after_secs,
+            })
+        }
+    }
+
+    /// 构造一个**独立**限流器/缓存的 MB 实例：
+    /// 测试不必等 MB 的 1 rps，也不受其它测试的缓存影响。
+    fn mb_with(fake: RetryAfterClient) -> MusicBrainz {
+        MusicBrainz::with_client_and_rate(
+            Box::new(fake),
+            "https://mb.test".to_string(),
+            "music-shelf-test".to_string(),
+            std::sync::Arc::new(crate::rate::RateLimiter::new(100.0)),
+            std::sync::Arc::new(crate::cache::TtlCache::new(Duration::from_hours(1))),
+        )
+    }
+
+    /// #288 / R-RRA-H1：生产重试路径必须真的消费服务端 `Retry-After`。
+    ///
+    /// 假客户端先返回 `503 + Retry-After: 7`、再返回 200；断言**实际等待**是 7 秒，
+    /// 而不是 `RetryPolicy::default()` 的 1.2 秒指数退避。
+    /// 若退避循环没有消费响应头，这条断言会红（拿到 1.2s）——前几轮「只加 API
+    /// 不接线」被评审打回的原因就在这里。
+    #[test]
+    fn search_release_waits_for_server_retry_after_on_503() {
+        let (fake, calls) = RetryAfterClient::new(vec![(503, Some(7)), (200, None)]);
+        let mb = mb_with(fake);
+        let q = ReleaseQuery {
+            title: "夏".into(),
+            artist: None,
+        };
+        let mut sleeps: Vec<Duration> = Vec::new();
+        let hits = mb
+            .search_release_with_sleep(&q, |d| sleeps.push(d))
+            .expect("503 + Retry-After 后必须退避重试并成功");
+        assert_eq!(hits.len(), 1, "第二次尝试应拿到 release");
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "503 后必须重试一次（总共两次请求）"
+        );
+        assert_eq!(
+            sleeps,
+            vec![Duration::from_secs(7)],
+            "必须按服务端 Retry-After: 7 等待，而不是 1.2 秒指数退避：{sleeps:?}"
+        );
+    }
+
+    /// #288（STD-1）：4xx 是**确定性错误** —— 只请求一次即失败，且**不触发 30 秒熔断**。
+    ///
+    /// 行为变化（对齐 `retry::retryable_status` 与 mt-server 已上线的 recording 路径）：
+    /// 旧行为把 4xx 当成传输错误（重试 3 次后 `mark_busy(30)`），新行为立即失败并按
+    /// 普通失败上报——`mt-server` 侧因此不再把 4xx 误判成「源繁忙」而重排。
+    #[test]
+    fn search_release_fails_fast_on_4xx_without_circuit_break() {
+        let (fake, calls) = RetryAfterClient::new(vec![(400, None)]);
+        let mb = mb_with(fake);
+        let q = ReleaseQuery {
+            title: "夏".into(),
+            artist: None,
+        };
+        // `busy_remaining` 是**进程级**全局状态：只断言本用例没有把它抬高。
+        let busy_before = crate::retry::busy_remaining();
+        let err = mb
+            .search_release_with_sleep(&q, |_| {})
+            .expect_err("400 必须失败");
+        assert_eq!(
+            err.to_string(),
+            SourceError::from(HttpError::Status(400)).to_string(),
+            "400 必须按仓库既有的状态码形态上报"
+        );
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "4xx 是确定性错误：只请求一次，不重试"
+        );
+        assert!(
+            crate::retry::busy_remaining() <= busy_before,
+            "4xx 不得触发 30 秒熔断（busy_remaining 是进程级状态，只断言未被本用例抬高）"
+        );
+    }
+
+    /// #288（STD-4）：404 = 无结果 —— 返回**空列表**，且**不写缓存**。
+    ///
+    /// 两条 404 路径（客户端直接报 `Err(NotFound)` 与 `Ok(HttpReply{status:404})`）
+    /// 语义必须一致：无结果、不缓存、也都不解除「繁忙」冷却。
+    #[test]
+    fn search_release_404_returns_empty_and_is_not_cached() {
+        let (fake, calls) = RetryAfterClient::new(vec![(404, None)]);
+        let mb = mb_with(fake);
+        let q = ReleaseQuery {
+            title: "夏".into(),
+            artist: None,
+        };
+        let hits = mb
+            .search_release_with_sleep(&q, |_| {})
+            .expect("404 是「无结果」，不是错误");
+        assert!(hits.is_empty(), "404 必须返回空列表");
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "404 是确定性错误：不重试"
+        );
+        let url = "https://mb.test/ws/2/release/?query=release%3A%22%E5%A4%8F%22&fmt=json";
+        assert!(mb.cache.get(url).is_none(), "404 的空结果不得写进缓存");
     }
 }

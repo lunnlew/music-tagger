@@ -23,6 +23,20 @@ pub trait HttpGet: Send + Sync {
             other => other,
         }
     }
+
+    /// 带状态码的出网入口：额外给出 HTTP 状态码与服务端 `Retry-After` 提示。
+    ///
+    /// **默认实现仅供「未覆写 `get_status`」的测试替身使用**：把成功视为 200、
+    /// 无 `Retry-After` 提示（这样只实现 `get` 的替身不必改代码）。
+    /// 真实客户端（如 `UreqClient`）**必须覆写**它，否则服务端的重试提示
+    /// 会在 HTTP 层就被丢掉（#288）。
+    fn get_status(&self, url: &str, headers: &[(&str, &str)]) -> Result<HttpReply, HttpError> {
+        Ok(HttpReply {
+            status: 200,
+            body: self.get(url, headers)?,
+            retry_after_secs: None,
+        })
+    }
 }
 
 /// 需要读取 HTTP 状态码的出网（MusicBrainz 的 429/503 退避必须区分状态码）。
@@ -34,10 +48,17 @@ pub struct HttpReply {
     pub retry_after_secs: Option<u64>,
 }
 
-/// 与 `HttpGet` 并列的出网入口：保留状态码，且共用同一套按源代理解析。
-pub trait HttpGetWithStatus: Send + Sync {
-    fn get_status(&self, url: &str, headers: &[(&str, &str)]) -> Result<HttpReply, HttpError>;
-}
+/// 「这个客户端能报告状态码」的**标记 trait**：语义完全等同于 `HttpGet::get_status`。
+///
+/// 本 trait 不再自带方法：`impl<T: HttpGet + ?Sized> HttpGetWithStatus for T {}`
+/// 让所有 `HttpGet` 实现者自动满足它，于是 mt-server 现有的泛型调用点
+/// （`C: HttpGetWithStatus`）与测试替身无需改动即可继续工作。
+///
+/// ⚠️ **新增调用方请直接用 `HttpGet::get_status`**；本 trait 仅保留给既有调用点，
+/// 勿新增实现。历史上它与 `HttpGet::get_status` 同名同义并存，会让「对具体类型裸调用
+/// `get_status`」触发 E0034（multiple applicable items）歧义（#288）。
+pub trait HttpGetWithStatus: HttpGet {}
+impl<T: HttpGet + ?Sized> HttpGetWithStatus for T {}
 
 /// POST 表单出网（AcoustID 指纹太长不能进 URL，只能 POST）。
 /// 与 `HttpGet` 一样可注入，默认实现按数据源解析代理。
@@ -139,9 +160,12 @@ impl HttpGet for UreqClient {
             Err(e) => Err(HttpError::Transport(e.to_string())),
         }
     }
-}
 
-impl HttpGetWithStatus for UreqClient {
+    /// 真实实现：读状态码 + `Retry-After` 头（4xx/5xx 也返回 `Ok(HttpReply)`，
+    /// 让调用方按状态码决定退避与错误语义）。
+    ///
+    /// **必须覆写** trait 的默认实现：默认实现只看 `get()`，会把服务端的
+    /// `Retry-After` 提示整个丢掉（#288：生产重试路径拿不到提示）。
     fn get_status(&self, url: &str, headers: &[(&str, &str)]) -> Result<HttpReply, HttpError> {
         let mut req = self.agent().get(url);
         for (k, v) in headers {
@@ -168,7 +192,11 @@ impl HttpGetWithStatus for UreqClient {
                     .and_then(|v| parse_retry_after_seconds(v, std::time::SystemTime::now()));
                 Ok(HttpReply {
                     status,
-                    body: resp.into_string().unwrap_or_default(),
+                    // 读不出响应体时保留原因（下游日志要能看到服务端说了什么），
+                    // 不要静默变成空串。
+                    body: resp
+                        .into_string()
+                        .unwrap_or_else(|e| format!("<读取响应体失败: {e}>")),
                     retry_after_secs,
                 })
             }
@@ -657,6 +685,100 @@ mod tests {
         fn get(&self, _url: &str, _headers: &[(&str, &str)]) -> Result<String, HttpError> {
             Err(HttpError::NotFound)
         }
+    }
+
+    /// `HttpGet::get_status` 的**默认实现**（仅供未覆写它的测试替身使用）：
+    /// 成功按 200 处理、无 `Retry-After` 提示。
+    ///
+    /// 注意这不是「真实客户端的契约」：真实客户端必须覆写 `get_status`
+    /// （否则服务端的 `Retry-After` 会在 HTTP 层被丢掉，#288）。
+    #[test]
+    fn default_get_status_is_200_without_retry_after() {
+        let mut client = FakeClient::new();
+        client
+            .responses
+            .insert("http://example.test/x".to_string(), "hi".to_string());
+        let reply = client
+            .get_status("http://example.test/x", &[])
+            .expect("默认实现应成功");
+        assert_eq!(
+            reply.status, 200,
+            "未覆写 get_status 的替身：成功按 200 处理"
+        );
+        assert_eq!(reply.body, "hi");
+        assert_eq!(
+            reply.retry_after_secs, None,
+            "未覆写 get_status 的替身：没有 Retry-After 提示（真实客户端必须覆写）"
+        );
+    }
+
+    /// #288：`UreqClient` 必须真的把服务端的 `Retry-After` 透出来。
+    ///
+    /// 生产路径上 `MusicBrainz` 持有的是 `Box<dyn HttpGet>`，vtable 走的就是
+    /// `HttpGet::get_status` —— 若 `UreqClient` 不覆写它，就会落到默认实现
+    /// （拿不到提示），重试循环再怎么接线也等不到服务端的秒数。
+    /// 用本地回环 HTTP 服务（不依赖外网）回一个 `503 + Retry-After: 7`。
+    #[test]
+    fn ureq_client_surfaces_retry_after_header() {
+        use std::io::{Read, Write};
+        use std::time::{Duration, Instant};
+        const IO_TIMEOUT: Duration = Duration::from_secs(5);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("绑定回环端口");
+        let addr = listener.local_addr().expect("本地地址");
+        // 非阻塞 accept + 轮询：客户端先失败时，服务线程不会永久阻塞在 accept()。
+        listener.set_nonblocking(true).expect("非阻塞监听");
+        let server = std::thread::spawn(move || {
+            let deadline = Instant::now() + IO_TIMEOUT;
+            let (mut stream, _) = loop {
+                match listener.accept() {
+                    Ok(v) => break v,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(Instant::now() < deadline, "等待回环连接超时");
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(e) => panic!("接受连接失败: {e}"),
+                }
+            };
+            stream.set_read_timeout(Some(IO_TIMEOUT)).expect("读超时");
+            // 读掉请求头再回响应（读到 \r\n\r\n 为止）；读错误/超时显式退出。
+            let mut seen = Vec::new();
+            let mut chunk = [0u8; 512];
+            loop {
+                match stream.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        seen.extend_from_slice(&chunk[..n]);
+                        if seen.windows(4).any(|w| w == b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("回环服务读取请求头失败: {e}");
+                        break;
+                    }
+                }
+            }
+            let _ = stream.write_all(
+                b"HTTP/1.1 503 Service Unavailable\r\n\
+                  Retry-After: 7\r\n\
+                  Content-Length: 0\r\n\
+                  Connection: close\r\n\r\n",
+            );
+            let _ = stream.flush();
+        });
+        let client = UreqClient::default();
+        // `HttpGet::get_status` 现在是唯一的 `get_status`（`HttpGetWithStatus` 已降为
+        // 标记 trait），裸调用不再有 E0034 歧义。
+        let reply = client
+            .get_status(&format!("http://{addr}/ws/2/release/"), &[])
+            .expect("4xx/5xx 也应返回 Ok(HttpReply)");
+        assert_eq!(reply.status, 503, "状态码必须透出给调用方");
+        assert_eq!(
+            reply.retry_after_secs,
+            Some(7),
+            "Retry-After 必须透出，否则重试循环拿不到服务端提示"
+        );
+        server.join().expect("回环服务线程");
     }
 
     #[test]
