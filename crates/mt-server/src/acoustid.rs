@@ -244,6 +244,15 @@ impl LookupError {
     pub fn is_quota_exceeded(&self) -> bool {
         self.quota_exceeded
     }
+
+    /// 仅供测试构造「文案被改写、但类型位仍是配额耗尽」的错误载体。
+    #[cfg(test)]
+    pub(crate) fn for_test(message: impl Into<String>, quota_exceeded: bool) -> Self {
+        Self {
+            message: message.into(),
+            quota_exceeded,
+        }
+    }
 }
 
 impl std::fmt::Display for LookupError {

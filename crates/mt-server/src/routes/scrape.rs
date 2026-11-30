@@ -1267,6 +1267,40 @@ fn acoustid_error_kind(e: &acoustid::LookupError) -> AcoustidErrorKind {
     }
 }
 
+/// `api_scrape_propose` 的错误到状态码映射：配额语义只看类型位，其余文案映射不变。
+fn propose_error_status(e: &acoustid::LookupError) -> (StatusCode, &'static str) {
+    let quota = e.is_quota_exceeded();
+    let e = e.to_string();
+    if e.contains("没有匹配结果") {
+        (StatusCode::NOT_FOUND, "acoustid_no_match")
+    } else if e.contains("缺少 AcoustID") {
+        (StatusCode::CONFLICT, "fingerprint_not_ready")
+    } else if e.contains("未启用") || e.contains("API key") {
+        (StatusCode::PRECONDITION_FAILED, "acoustid_not_configured")
+    } else if quota {
+        (StatusCode::TOO_MANY_REQUESTS, "rate_limited")
+    } else {
+        (StatusCode::BAD_GATEWAY, "upstream_error")
+    }
+}
+
+/// `api_acoustid_lookup` 的错误到状态码映射：配额语义只看类型位，其余文案映射不变。
+fn lookup_error_status(e: &acoustid::LookupError) -> StatusCode {
+    let quota = e.is_quota_exceeded();
+    let e = e.to_string();
+    if e.contains("未启用") || e.contains("API key") {
+        StatusCode::PRECONDITION_FAILED
+    } else if quota {
+        StatusCode::TOO_MANY_REQUESTS
+    } else if e.contains("没有 Chromaprint") {
+        StatusCode::CONFLICT
+    } else if e.contains("没有匹配结果") {
+        StatusCode::NOT_FOUND
+    } else {
+        StatusCode::BAD_GATEWAY
+    }
+}
+
 /// 错误是否表示「数据源整体繁忙」——这类失败应重排而不是记为 failed。
 fn is_busy_error(msg: &str) -> bool {
     msg.contains("繁忙") || mt_sources::retry::busy_remaining() > 0
@@ -1850,9 +1884,9 @@ fn propose_one_core(
             ))
         }
         Err(e) => {
-            // 配额/限流/网络等真正故障必须保持 Err：worker 靠错误文本设次日
-            // next_retry_at；吞成 noop 会让源恢复后永久跳过。配置缺失与没匹配
-            // 不是故障，继续文本召回（指纹未算完的曲目本来就该走文本路径）。
+            // 配额/限流/网络等真正故障必须保持 Err：worker 按类型位设次日
+            // next_retry_at；文案只用于展示。吞成 noop 会让源恢复后永久跳过。
+            // 配置缺失与没匹配不是故障，继续文本召回（指纹未算完的曲目本来就该走文本路径）。
             if acoustid_error_kind(&e) == AcoustidErrorKind::Fault {
                 return Err(e);
             }
@@ -1934,10 +1968,11 @@ pub(crate) async fn api_scrape_propose(
     let _force = req.force;
     let force = req.force;
     let out = tokio::task::spawn_blocking(move || {
-        let conn = mt_db::open_migrated(&db_path).map_err(|e| format!("打开数据库失败：{e}"))?;
+        let conn = mt_db::open_migrated(&db_path)
+            .map_err(|e| acoustid::LookupError::from(format!("打开数据库失败：{e}")))?;
         // 人工重查用的独立连接：也把界面里保存的代理配置带上
         config::apply_proxy(&conn);
-        let out = propose_one(&conn, track_id, min_score, force)?;
+        let out = propose_one_typed(&conn, track_id, min_score, force)?;
         // 人工重查的结果也要落库：否则界面上还是旧状态（noop/failed），
         // 用户"点了重查、什么都没变"，也无法在筛选里看到新结果。
         let payload = out.to_payload();
@@ -1961,26 +1996,16 @@ pub(crate) async fn api_scrape_propose(
                updated_at = unixepoch()",
             params![track_id, status, out.score, payload_str, fp_miss],
         );
-        Ok::<_, String>(payload)
+        Ok::<_, acoustid::LookupError>(payload)
     })
     .await;
     match out {
         Ok(Ok(v)) => Json(v).into_response(),
         // 按错误类型给状态码：没匹配到不是网关错误，前端要能区分
         Ok(Err(e)) => {
-            let (code, reason) = if e.contains("没有匹配结果") {
-                (StatusCode::NOT_FOUND, "acoustid_no_match")
-            } else if e.contains("缺少 AcoustID") {
-                (StatusCode::CONFLICT, "fingerprint_not_ready")
-            } else if e.contains("未启用") || e.contains("API key") {
-                (StatusCode::PRECONDITION_FAILED, "acoustid_not_configured")
-            } else if e.contains("太频繁") || e.contains("上限") {
-                (StatusCode::TOO_MANY_REQUESTS, "rate_limited")
-            } else {
-                (StatusCode::BAD_GATEWAY, "upstream_error")
-            };
+            let (code, reason) = propose_error_status(&e);
             let mut body = serde_json::json!({
-                "code": 3, "message": e, "reason": reason, "ok": false,
+                "code": 3, "message": e.to_string(), "reason": reason, "ok": false,
             });
             if code == StatusCode::NOT_FOUND {
                 body["message"] = serde_json::json!(format!(
@@ -2012,19 +2037,8 @@ pub(crate) async fn api_acoustid_lookup(
     match out {
         Ok(Ok(hit)) => Json(serde_json::json!({ "ok": true, "result": hit })).into_response(),
         Ok(Err(e)) => {
-            let e = e.to_string();
-            let code = if e.contains("未启用") || e.contains("API key") {
-                StatusCode::PRECONDITION_FAILED
-            } else if e.contains("太频繁") || e.contains("上限") {
-                StatusCode::TOO_MANY_REQUESTS
-            } else if e.contains("没有 Chromaprint") {
-                StatusCode::CONFLICT
-            } else if e.contains("没有匹配结果") {
-                StatusCode::NOT_FOUND
-            } else {
-                StatusCode::BAD_GATEWAY
-            };
-            api_err(code, 3, e)
+            let code = lookup_error_status(&e);
+            api_err(code, 3, e.to_string())
         }
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     }
@@ -3377,6 +3391,23 @@ mod tests {
             acoustid_error_kind(&"这首还没有 Chromaprint 指纹".into()),
             Unavailable
         );
+    }
+
+    #[test]
+    fn reworded_quota_error_still_maps_to_429_at_both_sites() {
+        // 文案被改写后不再含「太频繁 / 上限」，但类型位仍是配额耗尽。
+        let e = acoustid::LookupError::for_test(
+            "AcoustID quota exhausted (wording intentionally reworded)",
+            true,
+        );
+        let msg = e.to_string();
+        assert!(e.is_quota_exceeded());
+        assert!(!msg.contains("太频繁") && !msg.contains("上限"));
+
+        let (propose_code, propose_reason) = propose_error_status(&e);
+        assert_eq!(propose_code, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(propose_reason, "rate_limited");
+        assert_eq!(lookup_error_status(&e), StatusCode::TOO_MANY_REQUESTS);
     }
 
     #[test]
