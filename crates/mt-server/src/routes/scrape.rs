@@ -2200,6 +2200,135 @@ mod tests {
             "批量与逐曲路径的可写建议必须逐首一致（#106 聚合不得改变语义）"
         );
     }
+    /// 回归（issue #207）：MB 专辑级查询 miss（Ok(None)）时，Discogs 必须独立兜底，
+    /// 把 year / track_no / label 三类提案合并进同一个返回列表（#41）。
+    /// fixture 全离线：MB 显式关闭，Discogs token + 带详情的 DiscogsInfo 通过生产 seam
+    /// 预置进 preference 缓存，album_level_proposals 不触网。
+    #[test]
+    fn mb_miss_discogs_fallback_proposals_merge() {
+        let conn = mt_db::open_migrated(":memory:").expect("内存库应可迁移");
+
+        // MB 关闭 → albumsource::lookup_with 在缓存 miss 时直接 Ok(None)，不出网。
+        let mut sources = crate::sources::defaults();
+        sources
+            .iter_mut()
+            .find(|s| s.id == "musicbrainz")
+            .expect("默认源清单应含 musicbrainz")
+            .enabled = false;
+        crate::sources::save(&conn, &sources).unwrap();
+
+        // Discogs 打开 + 测试 token：lookup 在缓存检查前先看 enabled/token，
+        // 两者缺一都会在读到缓存前就返回 None（假绿）。
+        discogssource::save(
+            &conn,
+            &discogssource::Config {
+                enabled: true,
+                token: "test-token-207".into(),
+            },
+        )
+        .unwrap();
+
+        // 生产注入 seam 预置带详情的 Discogs 缓存：year / label / track_titles
+        // 都来自详情；曲2 在 tracklist 第 2 位，用来验证曲序建议。
+        let seeded = discogssource::lookup_with_detail(
+            &conn,
+            "叶惠美",
+            Some("周杰伦"),
+            |_| {
+                Ok(vec![mt_sources::Candidate {
+                    source: Some("discogs".into()),
+                    release_id: "9".into(),
+                    title: "叶惠美".into(),
+                    artist: Some("周杰伦".into()),
+                    year: Some(2003),
+                    track_count: None,
+                    extra: Default::default(),
+                }])
+            },
+            |_| {
+                Ok(mt_sources::DiscogsRelease {
+                    id: 9,
+                    title: "叶惠美".into(),
+                    year: Some(2003),
+                    artists: vec!["周杰伦".into()],
+                    labels: vec![("华纳".into(), "cat-207".into())],
+                    formats: vec!["CD".into()],
+                    track_titles: vec!["曲1".into(), "曲2".into(), "曲3".into()],
+                    cover_url: Some("https://img/cover.jpg".into()),
+                    images: Vec::new(),
+                })
+            },
+        )
+        .expect("预置 Discogs 缓存应成功")
+        .expect("Discogs 应命中注入候选");
+        assert_eq!(seeded.year, Some(2003));
+        assert_eq!(seeded.label.as_deref(), Some("华纳"));
+        assert_eq!(seeded.track_titles.len(), 3);
+
+        // 本地缺 year / label / catalog_no / track_total，曲序故意写错（1 vs 2）。
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/x')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO track (id, library_id, rel_path, path_key) VALUES (1, 1, 't1.mp3', 't1.mp3')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tag (track_id, album, artist, year, title, track_no) \
+             VALUES (1, '叶惠美', '周杰伦', NULL, '曲2', 1)",
+            [],
+        )
+        .unwrap();
+
+        // 锁死前置条件，避免两侧都空让断言假绿：MB 确实 miss、Discogs 确实开启。
+        assert!(
+            albumsource::lookup(&conn, "叶惠美", Some("周杰伦"))
+                .expect("MB 查询不应报错")
+                .is_none(),
+            "前置条件：MB 必须 miss"
+        );
+        assert!(
+            discogssource::load(&conn).enabled,
+            "前置条件：Discogs 必须开启"
+        );
+
+        let proposals = album_level_proposals(&conn, 1);
+        let has = |field: &str, to: &str| {
+            proposals
+                .iter()
+                .any(|p| p.field == field && p.to == to && p.source == "discogs")
+        };
+        assert!(
+            has("year", "2003"),
+            "MB miss 后 Discogs 必须补 year：{proposals:?}"
+        );
+        assert!(
+            has("track_no", "2"),
+            "MB miss 后 Discogs 必须补 track_no：{proposals:?}"
+        );
+        assert!(
+            has("extra:label", "华纳"),
+            "MB miss 后 Discogs 必须补 label：{proposals:?}"
+        );
+        assert!(
+            proposals.iter().all(|p| p.source != "musicbrainz"),
+            "MB miss 时不应有 MB 来源提案：{proposals:?}"
+        );
+        // 三个来源函数（proposals / extra_field_proposals / track_no_proposal）
+        // 的结果必须合并进同一列表，不互相覆盖、不重复。
+        let fields: Vec<&str> = proposals.iter().map(|p| p.field.as_str()).collect();
+        for field in ["year", "track_no", "extra:label"] {
+            assert_eq!(
+                fields.iter().filter(|f| **f == field).count(),
+                1,
+                "{field} 合并后应恰好出现一次：{proposals:?}"
+            );
+        }
+    }
+
     /// R51-5：批量 seam 按位置消费 fetch 结果，锁死「不同专辑 A/B/C 输入时返回值
     /// 严格等长同序」的契约；输入 id 故意乱序，排除「恰好按排序返回」的巧合。
     /// 现有实现本就满足契约，故本测试为 GREEN-only（无可失败前置条件）。
