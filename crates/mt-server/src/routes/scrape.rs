@@ -2076,6 +2076,36 @@ mod tests {
         }
     }
 
+    /// apply_all 两个端到端测试共用的临时目录 RAII 守卫（issue #264 / PR234-L1）：
+    /// 目录一创建就安装，断言 panic 的 unwind 路径也能清理，不再靠尾部手工调用。
+    struct DirGuard {
+        dir: std::path::PathBuf,
+    }
+
+    impl DirGuard {
+        fn install(dir: &std::path::Path) -> Self {
+            // 清掉上一次崩溃遗留的同名目录，随后由 Drop 负责最终清理。
+            let _ = std::fs::remove_dir_all(dir);
+            Self {
+                dir: dir.to_path_buf(),
+            }
+        }
+    }
+
+    impl Drop for DirGuard {
+        fn drop(&mut self) {
+            // worker 写完 job 终态后还会做补封面收尾，可能仍在写这个目录。
+            // 单次 remove_dir_all（或固定 sleep）会撞上未关闭的文件句柄；
+            // 改成有界重试，让清理最终一致，不再靠时序赌运气。
+            for _ in 0..20 {
+                if !self.dir.exists() || std::fs::remove_dir_all(&self.dir).is_ok() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+        }
+    }
+
     fn tag_db(rows: &[(i64, &str, &str)]) -> rusqlite::Connection {
         let c = rusqlite::Connection::open_in_memory().unwrap();
         c.execute_batch(
@@ -2882,21 +2912,9 @@ mod tests {
         static HARNESS_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
         struct Harness {
-            dir: std::path::PathBuf,
+            // 声明顺序与原 Harness::drop 一致：守卫先析构，st 随后释放连接。
+            _dir_guard: DirGuard,
             st: AppState,
-        }
-        impl Drop for Harness {
-            fn drop(&mut self) {
-                // worker 写完 job 终态后还会做补封面收尾，可能仍在写这个目录。
-                // 单次 remove_dir_all（或固定 sleep）会撞上未关闭的文件句柄；
-                // 改成有界重试，让清理最终一致，不再靠时序赌运气。
-                for _ in 0..20 {
-                    if !self.dir.exists() || std::fs::remove_dir_all(&self.dir).is_ok() {
-                        return;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(25));
-                }
-            }
         }
 
         fn harness() -> Harness {
@@ -2910,7 +2928,7 @@ mod tests {
                 "mt-applyall-patcherr-{}-{nanos}-{seq}",
                 std::process::id()
             ));
-            let _ = std::fs::remove_dir_all(&dir);
+            let dir_guard = DirGuard::install(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             let db_path = dir.join("t.db");
             let conn = mt_db::open_migrated(&db_path).unwrap();
@@ -2956,7 +2974,10 @@ mod tests {
                     std::sync::Mutex::new(std::collections::HashMap::new()),
                 ),
             };
-            Harness { dir, st }
+            Harness {
+                _dir_guard: dir_guard,
+                st,
+            }
         }
 
         async fn body_json(res: axum::response::Response) -> serde_json::Value {
@@ -3068,7 +3089,7 @@ mod tests {
                 .query_row("SELECT title FROM tag WHERE track_id=1", [], |r| r.get(0))
                 .unwrap();
         assert_eq!(title, "晴天", "accepted 的值必须真的写进 tag 表");
-        // 目录清理交给 Harness::drop 的有界重试，不再在这里固定 sleep 赌后台收尾。
+        // 目录清理交给 DirGuard::drop 的有界重试，不再在这里固定 sleep 赌后台收尾。
     }
 
     #[test]
@@ -3548,7 +3569,7 @@ mod tests {
         let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir =
             std::env::temp_dir().join(format!("mt-applyall-readonly-{}-{seq}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let _dir_guard = DirGuard::install(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
         let db_path = dir.join("t.db");
@@ -3654,6 +3675,33 @@ mod tests {
         assert_eq!(json["code"], 3, "403 错误体应带 api_err 的业务码 3: {json}");
         assert_eq!(apply_jobs, 0, "只读请求不得创建 scrape-apply job");
         assert_eq!(after, before, "只读请求不得改动任何提案状态");
-        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 回归证明（issue #264 / PR234-L1）：在尾部手工清理之前 panic 的 unwind 路径上，
+    /// 临时目录也必须被删除；否则断言失败会留下目录和未关闭的 DB 句柄，污染后续测试。
+    /// 本用例只制造 panic 并观察目录，不触碰任何写入闸门语义。
+    #[test]
+    fn temp_dir_guard_removes_dir_on_panic_before_tail_cleanup() {
+        static PROOF_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = PROOF_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "mt-applyall-raii-proof-{}-{seq}",
+            std::process::id()
+        ));
+
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = DirGuard::install(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            // 模拟真实用例：目录里持有打开的 DB 句柄，unwind 时先于 guard 析构。
+            let _conn = mt_db::open_migrated(dir.join("t.db")).unwrap();
+            assert!(dir.exists(), "前置条件：临时目录已创建");
+            panic!("injected panic before tail cleanup");
+        }));
+        assert!(result.is_err(), "proof test 必须真的 panic");
+        assert!(
+            !dir.exists(),
+            "panic unwind 必须删除临时目录，实际仍存在: {}",
+            dir.display()
+        );
     }
 }
