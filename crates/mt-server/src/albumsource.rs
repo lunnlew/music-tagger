@@ -485,6 +485,40 @@ mod tests {
         assert_eq!(calls, 1, "年份并列的不确定结果不得写入长期缓存");
     }
 
+    // R59 Low / R227-L2 / #232：上一版并列守卫只经 lookup_with 验证，受默认配置
+    // （MB 源是否启用）影响，可能在 source_enabled=false 时"空过"。这里直接调用
+    // pick_best_release，完全绕开 lookup_with 与默认配置，锁住"同标题 + 同艺术家、
+    // 仅年份不同 → None"这一判定本身，并用真实 preference 表观察判定无缓存副作用。
+    #[test]
+    fn year_tie_guard_is_direct_and_config_free() {
+        let older = mt_sources::Candidate {
+            year: Some(1983),
+            ..cand("rel-old", "乐与怒")
+        };
+        let newer = mt_sources::Candidate {
+            year: Some(2013),
+            ..cand("rel-new", "乐与怒")
+        };
+
+        // 直接调私有判定函数：不经 lookup_with、不读任何 source 配置。
+        assert!(
+            pick_best_release("乐与怒", Some("Beyond"), &[older.clone(), newer.clone()]).is_none(),
+            "同标题/艺术家、仅年份不同（旧→新）必须并列返回 None"
+        );
+        assert!(
+            pick_best_release("乐与怒", Some("Beyond"), &[newer, older]).is_none(),
+            "反转顺序（新→旧）也必须并列返回 None，判定不得依赖年份或候选顺序"
+        );
+
+        // 判定必须无副作用：pick_best_release 不接 conn，也不得借任何路径写缓存。
+        // 用真实 preference 表观测，整表应为空。
+        let c = mem();
+        let written: i64 = c
+            .query_row("SELECT COUNT(*) FROM preference", params![], |r| r.get(0))
+            .unwrap();
+        assert_eq!(written, 0, "年份并列判定不得产生任何缓存写入");
+    }
+
     // F-71-1：请求侧艺术家为 Some("") / 纯空白时，不能因为 text_similarity=0
     // 把每个候选都判成「同名不同艺术家」而全部淘汰。空白应视作缺失（中性 0.5）。
     #[test]
