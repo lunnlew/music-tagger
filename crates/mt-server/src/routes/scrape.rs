@@ -2485,11 +2485,42 @@ mod tests {
     /// F-70-3 / #183：端到端验证 api_scrape_apply_all 遇到 PatchError（写失败）
     /// 后的落库状态，以及 retry-failed → 再次 apply → accepted 的完整闭环。
     /// 既有测试只直接调用 batch_item_payload* / batch_item_status 这些 helper，
-    /// 没有覆盖 handler 的后台线程 + payload 合并 + retry_count/next_retry_at 退避。
+    /// 没有覆盖 handler 的后台线程 + payload 合并 + retry_count/next_retry_at 落库。
+    /// 注意范围：retry-failed 只把 status 翻回 pending（不清 next_retry_at），
+    /// apply_all 的待处理查询也只看 status，不检查 next_retry_at；
+    /// 因此本测试只验证失败状态的持久化和重试闭环，不验证「未到期跳过」的退避行为
+    /// （那属于后台 worker 的职责，改它会涉及生产代码，不在本测试范围内）。
     #[tokio::test]
     async fn apply_all_patch_error_persists_failed_state_and_recovers_via_retry_failed() {
         use crate::api_scrape_retry_failed;
         use axum::body::to_bytes;
+
+        /// apply_all 的后台线程读到 MT_NO_WORKERS 含 all/2 时会直接返回、不写 job，
+        /// wait_apply_job 就会白等 10 秒再 panic。测试开始时把该变量置空，
+        /// 并用 RAII 守卫在结束时恢复原值。crate 顶层 forbid(unsafe_code)，
+        /// Rust 2024 的 std::env::set_var/remove_var 是 unsafe，故复用已有依赖
+        /// dotenvy 的安全 setter；空串与「未设置」对 MT_NO_WORKERS 的读取方等价。
+        struct NoWorkersGuard {
+            original: Option<String>,
+        }
+        impl NoWorkersGuard {
+            fn install() -> Self {
+                let original = std::env::var("MT_NO_WORKERS").ok();
+                let _ = dotenvy::from_read_override(std::io::Cursor::new(b"MT_NO_WORKERS=\n"));
+                Self { original }
+            }
+        }
+        impl Drop for NoWorkersGuard {
+            fn drop(&mut self) {
+                if let Some(value) = &self.original {
+                    let mut content = b"MT_NO_WORKERS=".to_vec();
+                    content.extend_from_slice(value.as_bytes());
+                    content.push(b'\n');
+                    let _ = dotenvy::from_read_override(std::io::Cursor::new(content));
+                }
+                // 原本未设置时保留空串：对本变量的读取方与未设置语义一致。
+            }
+        }
 
         /// 测试局部 fake：在测试库里装一个 SQLite 触发器，让 accept_proposal
         /// 事务里的 tag_version 插入抛错（等价于 PatchError::Db：磁盘/版本链写失败）。
@@ -2508,21 +2539,37 @@ mod tests {
             let _ = conn.execute_batch("DROP TRIGGER IF EXISTS inject_patch_error;");
         }
 
+        static HARNESS_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
         struct Harness {
             dir: std::path::PathBuf,
             st: AppState,
         }
         impl Drop for Harness {
             fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.dir);
+                // worker 写完 job 终态后还会做补封面收尾，可能仍在写这个目录。
+                // 单次 remove_dir_all（或固定 sleep）会撞上未关闭的文件句柄；
+                // 改成有界重试，让清理最终一致，不再靠时序赌运气。
+                for _ in 0..20 {
+                    if !self.dir.exists() || std::fs::remove_dir_all(&self.dir).is_ok() {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
             }
         }
 
         fn harness() -> Harness {
-            let dir = std::env::current_dir()
-                .unwrap()
-                .join("target/tmp-test")
-                .join(format!("applyall-patcherr-{}", std::process::id()));
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let seq = HARNESS_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            // 用系统临时目录 + pid/时间/序号，避免并行测试或多次运行复用同一路径。
+            let dir = std::env::temp_dir().join(format!(
+                "mt-applyall-patcherr-{}-{nanos}-{seq}",
+                std::process::id()
+            ));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             let db_path = dir.join("t.db");
@@ -2625,6 +2672,8 @@ mod tests {
             .unwrap()
         }
 
+        // 环境隔离必须在第一个 apply_all 之前装好：后台线程在 spawn 时读环境变量。
+        let _no_workers = NoWorkersGuard::install();
         let h = harness();
         install_patch_error_fake(&h.st.db);
 
@@ -2651,7 +2700,9 @@ mod tests {
         assert_eq!(p["proposals"][0]["field"], "title");
         assert_eq!(p["reason"], "文本召回");
         assert!(retry_count >= 1, "写失败必须递增 retry_count");
-        assert!(next_retry_at > 0, "写失败必须设置 next_retry_at 供退避");
+        // 仅证明退避信息已落库；apply_all 不按 next_retry_at 过滤，
+        // 「未到期跳过」由后台 worker 负责，本端到端测试不覆盖该行为。
+        assert!(next_retry_at > 0, "写失败必须持久化 next_retry_at");
 
         // —— retry-failed：只翻状态，不重建 payload ——
         let res = api_scrape_retry_failed(State(h.st.clone())).await;
@@ -2677,8 +2728,7 @@ mod tests {
                 .query_row("SELECT title FROM tag WHERE track_id=1", [], |r| r.get(0))
                 .unwrap();
         assert_eq!(title, "晴天", "accepted 的值必须真的写进 tag 表");
-        // 后台线程在写完终态后还要做补封面收尾，给一点时间再删目录。
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        // 目录清理交给 Harness::drop 的有界重试，不再在这里固定 sleep 赌后台收尾。
     }
 
     #[test]
