@@ -1267,9 +1267,9 @@ fn acoustid_error_kind(e: &acoustid::LookupError) -> AcoustidErrorKind {
     }
 }
 
-/// `api_scrape_propose` 的错误到状态码映射：配额语义只看类型位，其余文案映射不变。
+/// `api_scrape_propose` 的错误到状态码映射：请求过多只看类型位，其余文案映射不变。
 fn propose_error_status(e: &acoustid::LookupError) -> (StatusCode, &'static str) {
-    let quota = e.is_quota_exceeded();
+    let too_many_requests = e.is_too_many_requests();
     let e = e.to_string();
     if e.contains("没有匹配结果") {
         (StatusCode::NOT_FOUND, "acoustid_no_match")
@@ -1277,20 +1277,20 @@ fn propose_error_status(e: &acoustid::LookupError) -> (StatusCode, &'static str)
         (StatusCode::CONFLICT, "fingerprint_not_ready")
     } else if e.contains("未启用") || e.contains("API key") {
         (StatusCode::PRECONDITION_FAILED, "acoustid_not_configured")
-    } else if quota {
+    } else if too_many_requests {
         (StatusCode::TOO_MANY_REQUESTS, "rate_limited")
     } else {
         (StatusCode::BAD_GATEWAY, "upstream_error")
     }
 }
 
-/// `api_acoustid_lookup` 的错误到状态码映射：配额语义只看类型位，其余文案映射不变。
+/// `api_acoustid_lookup` 的错误到状态码映射：请求过多只看类型位，其余文案映射不变。
 fn lookup_error_status(e: &acoustid::LookupError) -> StatusCode {
-    let quota = e.is_quota_exceeded();
+    let too_many_requests = e.is_too_many_requests();
     let e = e.to_string();
     if e.contains("未启用") || e.contains("API key") {
         StatusCode::PRECONDITION_FAILED
-    } else if quota {
+    } else if too_many_requests {
         StatusCode::TOO_MANY_REQUESTS
     } else if e.contains("没有 Chromaprint") {
         StatusCode::CONFLICT
@@ -3429,6 +3429,20 @@ mod tests {
         assert_eq!(propose_code, StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(propose_reason, "rate_limited");
         assert_eq!(lookup_error_status(&e), StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    #[test]
+    fn rate_limited_maps_to_429_at_both_sites() {
+        // 本地 3 req/s 限流与配额耗尽同属“请求过多”：即使文案未含“上限”，也必须返回 429。
+        let e = acoustid::LookupError::from(acoustid::AcquireError::RateLimited);
+        assert!(!e.is_quota_exceeded());
+        assert_eq!(e.to_string(), "请求太频繁（限 3 次/秒），请稍后再试");
+
+        let (propose_code, propose_reason) = propose_error_status(&e);
+        assert_eq!(propose_code, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(propose_reason, "rate_limited");
+        assert_eq!(lookup_error_status(&e), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(acoustid_error_kind(&e), AcoustidErrorKind::Fault);
     }
 
     #[test]

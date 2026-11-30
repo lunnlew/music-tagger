@@ -211,6 +211,11 @@ impl AcquireError {
     pub fn is_quota_exceeded(&self) -> bool {
         matches!(self, Self::QuotaExceeded { .. })
     }
+
+    /// 稳定的本地限流判别式：与配额耗尽区分，但对外同属 429 类错误。
+    pub fn is_rate_limited(&self) -> bool {
+        matches!(self, Self::RateLimited)
+    }
 }
 
 impl std::fmt::Display for AcquireError {
@@ -227,12 +232,13 @@ impl std::fmt::Display for AcquireError {
 }
 impl std::error::Error for AcquireError {}
 
-/// `lookup` 的错误载体：消息保持原文，配额语义由类型位携带。
-/// `Display` 与 `Deref<str>` 只服务展示/兼容性；控制流必须走 `is_quota_exceeded()`。
+/// `lookup` 的错误载体：消息保持原文，配额/限流语义由类型位携带。
+/// `Display` 与 `Deref<str>` 只服务展示/兼容性；控制流必须走类型位判别式。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LookupError {
     message: String,
     quota_exceeded: bool,
+    rate_limited: bool,
 }
 
 impl LookupError {
@@ -245,12 +251,23 @@ impl LookupError {
         self.quota_exceeded
     }
 
+    /// 稳定的本地限流判别式；worker 退避语义不因该位改变。
+    pub fn is_rate_limited(&self) -> bool {
+        self.rate_limited
+    }
+
+    /// 对外状态码语义：配额耗尽与本地限流都属于“请求过多”。
+    pub fn is_too_many_requests(&self) -> bool {
+        self.quota_exceeded || self.is_rate_limited()
+    }
+
     /// 仅供测试构造「文案被改写、但类型位仍是配额耗尽」的错误载体。
     #[cfg(test)]
     pub(crate) fn for_test(message: impl Into<String>, quota_exceeded: bool) -> Self {
         Self {
             message: message.into(),
             quota_exceeded,
+            rate_limited: false,
         }
     }
 }
@@ -266,9 +283,11 @@ impl std::error::Error for LookupError {}
 impl From<AcquireError> for LookupError {
     fn from(e: AcquireError) -> Self {
         let quota_exceeded = e.is_quota_exceeded();
+        let rate_limited = e.is_rate_limited();
         Self {
             message: e.to_string(),
             quota_exceeded,
+            rate_limited,
         }
     }
 }
@@ -278,6 +297,7 @@ impl From<String> for LookupError {
         Self {
             message,
             quota_exceeded: false,
+            rate_limited: false,
         }
     }
 }
@@ -287,6 +307,7 @@ impl From<&str> for LookupError {
         Self {
             message: message.to_string(),
             quota_exceeded: false,
+            rate_limited: false,
         }
     }
 }
@@ -1379,6 +1400,7 @@ mod tests {
     fn acquire_error_predicate_classifies_quota_without_text() {
         assert!(AcquireError::QuotaExceeded { used: 3, limit: 3 }.is_quota_exceeded());
         assert!(!AcquireError::RateLimited.is_quota_exceeded());
+        assert!(AcquireError::RateLimited.is_rate_limited());
         assert!(!AcquireError::Db("disk full".into()).is_quota_exceeded());
     }
 
@@ -1396,6 +1418,8 @@ mod tests {
 
         let rate_limited = LookupError::from(AcquireError::RateLimited);
         assert!(!rate_limited.is_quota_exceeded());
+        assert!(rate_limited.is_rate_limited());
+        assert!(rate_limited.is_too_many_requests());
         assert_eq!(
             rate_limited.to_string(),
             "请求太频繁（限 3 次/秒），请稍后再试"
