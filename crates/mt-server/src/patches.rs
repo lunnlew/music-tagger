@@ -884,7 +884,10 @@ pub fn accept_proposal(
         mt_api::ConfirmSourceDto::Import => ("import".to_string(), 0.8),
     };
     for ch in &req.changes {
-        let _ = mt_db::repo::record_field_source(conn, track_id, &ch.field, &src_label, conf);
+        // `extra:` 前缀是内部字段名（Discogs 等候选写成 `extra:label`），
+        // 而详情面板按裸 key 查字段来源——写库前归一化，否则徽标丢失。
+        let field = ch.field.strip_prefix("extra:").unwrap_or(&ch.field);
+        let _ = mt_db::repo::record_field_source(conn, track_id, field, &src_label, conf);
     }
 
     // 决策审计：只写库的接受同样要能回答「当时凭什么这么写」。
@@ -1609,6 +1612,28 @@ mod tests {
             .query_row("SELECT count(*) FROM tag_version", [], |r| r.get(0))
             .unwrap();
         assert_eq!(n2, 1, "重放不得重复写版本");
+        let _ = std::fs::remove_dir_all(e.dir);
+    }
+
+    /// 回归（issue #228）：Discogs/额外候选字段写成 `extra:label`，而详情面板
+    /// 按 `label` 查字段来源。接受建议后 `tag_field_source` 必须存归一化字段名，
+    /// 否则来源/置信度徽标在界面上丢失。
+    #[test]
+    fn accept_normalizes_extra_prefix_in_field_source() {
+        let e = env("accept-extra-prefix-source");
+        let r = req(1, vec![("extra:label", Some("环球唱片"))]);
+        let dto = accept_proposal(&e.conn, &r, None).unwrap();
+        assert_eq!(dto.outcome, "written", "接受成功：{:?}", dto.skipped);
+
+        let field: String = e
+            .conn
+            .query_row(
+                "SELECT field FROM tag_field_source WHERE track_id=1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(field, "label", "extra 前缀不得写进字段来源");
         let _ = std::fs::remove_dir_all(e.dir);
     }
 
