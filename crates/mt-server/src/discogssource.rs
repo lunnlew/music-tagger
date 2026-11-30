@@ -370,6 +370,14 @@ pub fn lookup_with(
         // 搜索接口没有图片；详情补齐
         images: Vec::new(),
     };
+    // R19-F89-2 / #218：搜索可能很慢，期间另一个 lookup_with_detail 可能已把带详情的
+    // 条目写入缓存（track_titles / images / track_count 只有详情路径才会填充）。
+    // 此时再 store 基础信息会覆盖掉详情。写回前重读缓存；已是详情条目则直接返回它。
+    if let Some(fresh) = cached(conn, &key)
+        .filter(|f| !f.track_titles.is_empty() || !f.images.is_empty() || f.track_count.is_some())
+    {
+        return Ok(Some(fresh));
+    }
     let _ = store(conn, &key, &info, now_secs());
     Ok(Some(info))
 }
@@ -710,6 +718,49 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    // R19-F89-2 / #218：搜索可能很慢；期间并发 lookup_with_detail 可能已把带详情的条目
+    // 写入缓存。搜索结束时若无条件 store 基础信息，会覆盖掉 track_titles/images。
+    #[test]
+    fn base_lookup_preserves_enriched_entry_written_during_search() {
+        let c = mem();
+        let key = cache_key("乐与怒", Some("Beyond"));
+        let enriched = DiscogsInfo {
+            release_id: "9".into(),
+            album: "乐与怒".into(),
+            artist: Some("Beyond".into()),
+            year: Some(1993),
+            label: Some("华纳".into()),
+            catno: Some("cat-9".into()),
+            cover_url: Some("https://img/cover.jpg".into()),
+            track_count: Some(2),
+            track_titles: vec!["冲开一切".into(), "海阔天空".into()],
+            images: vec![mt_sources::DiscogsImage {
+                uri: "https://img/large.jpg".into(),
+                thumb: Some("https://img/thumb.jpg".into()),
+                width: 800,
+                height: 800,
+                primary: true,
+            }],
+        };
+        let returned = lookup_with(&c, "乐与怒", Some("Beyond"), |_| {
+            // 模拟并发 writer：在首次缓存 miss 之后、搜索返回之前写入 enriched 条目。
+            // 用闭包注入代替真实线程/睡眠，竞态窗口完全确定（无 flake）。
+            store(&c, &key, &enriched, now_secs()).unwrap();
+            Ok(vec![cand("9", "乐与怒", "Beyond", 1990)])
+        })
+        .unwrap()
+        .unwrap();
+
+        // 缓存里必须仍是 enriched 条目，不能被基础搜索结果覆盖。
+        let cached_after = cached(&c, &key).unwrap();
+        assert_eq!(cached_after.track_titles, enriched.track_titles);
+        assert_eq!(cached_after.images, enriched.images);
+        assert_eq!(cached_after.track_count, Some(2));
+        assert_eq!(cached_after.year, Some(1993));
+        // 返回值也应反映缓存中的详情，而不是陈旧的基础信息。
+        assert_eq!(returned, enriched);
     }
 
     #[test]
