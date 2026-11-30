@@ -286,20 +286,25 @@ pub fn fetch_bytes_for_source(
     Ok((buf, mime))
 }
 
+/// `Retry-After` 的绝对上限，与调用方的 60 秒退避上限保持一致。
+const RETRY_AFTER_MAX_SECONDS: u64 = 60;
+
 /// 解析 `Retry-After` 响应头（RFC 7231 §7.1.3）：支持 delta-seconds 与
 /// IMF-fixdate（如 `Wed, 21 Oct 2015 07:28:00 GMT`）。
 ///
-/// 返回相对 `now` 还需等待的秒数；不可解析或日期已过去返回 `None`。
-/// 纯函数，便于表驱动单测，不依赖真实时钟/网络。
+/// 返回相对 `now` 还需等待的秒数；不可解析、日期已过去或等待超过 60 秒返回 `None`，
+/// 让调用方退回有界退避。纯函数，便于表驱动单测，不依赖真实时钟/网络。
 pub fn parse_retry_after_seconds(header: &str, now: std::time::SystemTime) -> Option<u64> {
     let h = header.trim();
     if h.is_empty() {
         return None;
     }
-    if let Ok(secs) = h.parse::<u64>() {
-        return Some(secs);
-    }
-    parse_http_date_seconds(h, now)
+    let wait = if let Ok(secs) = h.parse::<u64>() {
+        secs
+    } else {
+        parse_http_date_seconds(h, now)?
+    };
+    (wait <= RETRY_AFTER_MAX_SECONDS).then_some(wait)
 }
 
 fn parse_http_date_seconds(s: &str, now: std::time::SystemTime) -> Option<u64> {
@@ -507,9 +512,33 @@ mod tests {
     #[test]
     fn retry_after_delta_seconds() {
         let now = std::time::SystemTime::now();
-        assert_eq!(parse_retry_after_seconds("120", now), Some(120));
+        assert_eq!(parse_retry_after_seconds("60", now), Some(60));
         assert_eq!(parse_retry_after_seconds(" 30 ", now), Some(30));
         assert_eq!(parse_retry_after_seconds("0", now), Some(0));
+    }
+
+    #[test]
+    fn retry_after_caps_delta_seconds() {
+        let now = std::time::SystemTime::now();
+        for header in ["61", "120", "18446744073709551615"] {
+            assert_eq!(
+                parse_retry_after_seconds(header, now),
+                None,
+                "超出 60 秒上限的 Retry-After 必须走有界退避：{header}"
+            );
+        }
+    }
+
+    #[test]
+    fn retry_after_caps_far_future_http_date() {
+        // now 远早于 9999 年，确保这里验证的是上限而不是「日期已过去」。
+        let now = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_767_225_600);
+        let header = "Fri, 31 Dec 9999 23:59:59 GMT";
+        assert_eq!(
+            parse_retry_after_seconds(header, now),
+            None,
+            "远超 60 秒上限的 HTTP-date 必须走有界退避"
+        );
     }
 
     #[test]
