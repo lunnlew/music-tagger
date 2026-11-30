@@ -488,7 +488,8 @@ mod tests {
     // R59 Low / R227-L2 / #232：上一版并列守卫只经 lookup_with 验证，受默认配置
     // （MB 源是否启用）影响，可能在 source_enabled=false 时"空过"。这里直接调用
     // pick_best_release，完全绕开 lookup_with 与默认配置，锁住"同标题 + 同艺术家、
-    // 仅年份不同 → None"这一判定本身，并用真实 preference 表观察判定无缓存副作用。
+    // 仅年份不同 → None"这一判定本身。判定不接 conn，故不在这里另建空 DB 查
+    // COUNT——那样与被测调用无关，必然为 0。
     #[test]
     fn year_tie_guard_is_direct_and_config_free() {
         let older = mt_sources::Candidate {
@@ -509,14 +510,60 @@ mod tests {
             pick_best_release("乐与怒", Some("Beyond"), &[newer, older]).is_none(),
             "反转顺序（新→旧）也必须并列返回 None，判定不得依赖年份或候选顺序"
         );
+    }
 
-        // 判定必须无副作用：pick_best_release 不接 conn，也不得借任何路径写缓存。
-        // 用真实 preference 表观测，整表应为空。
+    // R59 Low / R227-L2 / #232：无缓存副作用必须在被测查询使用的同一个 Connection 上观测。
+    // 旧断言另建空 DB 查 COUNT，与被测 lookup_with 没有任何连接，COUNT 必然为 0，
+    // 是真空断言；这里在同一 DB 上查询，并用 search 计数确保真的走到并列判定。
+    #[test]
+    fn year_tie_lookup_with_writes_no_preference_cache() {
+        let older = mt_sources::Candidate {
+            year: Some(1983),
+            ..cand("rel-old", "乐与怒")
+        };
+        let newer = mt_sources::Candidate {
+            year: Some(2013),
+            ..cand("rel-new", "乐与怒")
+        };
         let c = mem();
-        let written: i64 = c
-            .query_row("SELECT COUNT(*) FROM preference", params![], |r| r.get(0))
-            .unwrap();
-        assert_eq!(written, 0, "年份并列判定不得产生任何缓存写入");
+
+        let mut calls = 0;
+        let got = lookup_with(&c, "乐与怒", Some("Beyond"), |q| {
+            calls += 1;
+            assert_eq!(q.title, "乐与怒");
+            Ok(vec![older.clone(), newer.clone()])
+        })
+        .unwrap();
+        assert!(
+            got.is_none(),
+            "同标题/艺术家、仅年份不同的候选必须并列返回 None：{got:?}"
+        );
+        assert_eq!(calls, 1, "首次查询必须真的走 search，不能因配置关闭而空过");
+
+        let mut reversed_calls = 0;
+        let got_reversed = lookup_with(&c, "乐与怒", Some("Beyond"), |_| {
+            reversed_calls += 1;
+            Ok(vec![newer, older])
+        })
+        .unwrap();
+        assert!(
+            got_reversed.is_none(),
+            "反转顺序也不得靠年份打破并列：{got_reversed:?}"
+        );
+        assert_eq!(
+            reversed_calls, 1,
+            "反转顺序仍须重新查询，不得命中并列结果缓存"
+        );
+        assert_eq!(
+            preference_count(&c),
+            0,
+            "年份并列的 lookup_with 不得写 preference 缓存"
+        );
+    }
+
+    fn preference_count(conn: &Connection) -> i64 {
+        conn.query_row("SELECT COUNT(*) FROM preference", params![], |r| r.get(0))
+            .unwrap()
     }
 
     // F-71-1：请求侧艺术家为 Some("") / 纯空白时，不能因为 text_similarity=0
