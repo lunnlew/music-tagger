@@ -79,6 +79,14 @@ score = 0.32 * title_sim
    ` feat. `、合作、VA/群星由 `mt-core::disambiguate` 提取成集合参与比对；
    原标题/艺术家字符串不改写。同标记不扣分，错误录音版本明显扣分；
    VA/群星走中性值，不按单人艺术家比较。
+   **紧贴标题开头（整串第 0 位）的别名不参与版本标记提取，这是有意口径**
+   （issue #287）：整串起点的别名一律不算标记 —— `Cover` 是标题本身，
+   `Live at Wembley` 的 Live 是标题词而不是版本标记；括号/后缀段内的标记不受影响
+   （`Live at Wembley (Live)` 仍产出 `{live}`）。放开整串起点会让 `Cover` vs
+   `Cover Me` 塌成 0.0（#275 的红线）。代价是 `Live at Wembley` 与
+   `Wembley (Live)` 的标记集合从「两侧相同」退化为「一侧为空」，相似度落到 0.425
+   （0.85 基准 × 0.5 系数，低于 0.60 的阈值口径）；该数值由
+   `crates/mt-core/src/disambiguate.rs` 的回归测试钉死，**不要当回归改回去**。
 
 ### 7.5 兜底：文件名解析
 

@@ -97,22 +97,98 @@ fn split_by_parens(s: &str) -> Vec<&str> {
 /// 归一化会丢掉空格/标点，词边界必须在归一化之前取：先按原串切词，
 /// 再把每个词的起止位置映射到归一化串的字符坐标上。复用 `search::normalized`
 /// 逐词归一化，保证与打分链路同一口径；`len` 是该片段归一化后的字符数。
+///
+/// 长度前提（评审 R278-L2）：逐词归一化长度之和必须等于整段归一化长度。
+/// 前提不成立时 `word_edges_with` 会显式降级（不返回错位坐标）；debug 构建
+/// 直接断言失败，让越早暴露越好。
 fn word_edges(seg: &str, len: usize) -> (Vec<bool>, Vec<bool>) {
+    let (left, right, off) = word_edges_with(seg, len, word_normalized_len);
+    debug_assert_eq!(
+        off, len,
+        "逐词归一化长度之和({off}) != 整段归一化长度({len})：归一化已不可按词分解，别名边界会错位"
+    );
+    (left, right)
+}
+
+/// 逐词归一化长度（生产口径：`search::normalized`）。
+fn word_normalized_len(word: &str) -> usize {
+    crate::search::normalized(word).chars().count()
+}
+
+/// 词边界映射 + 长度前提检查 + 显式降级。
+///
+/// 前提（评审 R278-L2）：`search::normalized` 先做繁→简（OpenCC t2s，整串级
+/// 短语词典）再逐字符保留字母数字/汉字并小写。「逐词归一化长度之和」等于
+/// 「整段归一化长度」需要同时满足两条：
+/// 1. 归一化**可按词分解**：t2s 规则等长且不跨词边界（当前规则集成立）；
+/// 2. 切词规则与归一化的「保留字符」规则**同一套**（`search::is_normalized_char`）——
+///    否则 CJK 区间里 `is_cjk` 但非 `is_alphanumeric` 的 40 个未分配码位
+///    （U+FA6E、U+FA6F、U+FADA–U+FAFF）会被归一化保留、却被切词当成分隔符，
+///    前提当场失效（评审 H1）。
+///
+/// 前提任一条不成立时，逐词坐标就会与真实坐标错位；旧实现在越界后会
+/// **静默丢弃**该词之后的全部边界，别名检测随之失准。因此本函数在前提不成立时
+/// **不返回逐词坐标**，而是降级为 `degraded_edges`：边界全部作废，别名判定只剩
+/// `alias_at` 自己的 ASCII 兜底规则。
+///
+/// `word_len` 是逐词长度的取数函数：生产用 `word_normalized_len`，测试用它
+/// 注入不等长的归一化。第三个返回值是逐词长度之和（等于 `len` 才算前提成立）。
+fn word_edges_with<F: Fn(&str) -> usize>(
+    seg: &str,
+    len: usize,
+    word_len: F,
+) -> (Vec<bool>, Vec<bool>, usize) {
+    let (left, right, off) = map_word_edges(seg, len, word_len);
+    if off != len {
+        // 前提不成立：逐词坐标不可信 → 显式降级，不静默错位。
+        let (l, r) = degraded_edges(len);
+        return (l, r, off);
+    }
+    (left, right, off)
+}
+
+/// 逐词坐标映射（前提成立时使用）。第三个返回值是逐词长度之和。
+///
+/// 切词规则必须与归一化的「保留字符」规则一致（`search::is_normalized_char`）：
+/// 归一化保留的字符（含 CJK 区间里未分配但 `is_cjk` 的码位）必须留在词内，
+/// 否则逐词长度之和会与整段长度不等，坐标错位。
+fn map_word_edges<F: Fn(&str) -> usize>(
+    seg: &str,
+    len: usize,
+    word_len: F,
+) -> (Vec<bool>, Vec<bool>, usize) {
     let mut left = vec![false; len + 1];
     let mut right = vec![false; len + 1];
     let mut off = 0usize;
-    for word in seg.split(|c: char| !c.is_alphanumeric()) {
+    for word in seg.split(|c: char| !crate::search::is_normalized_char(c)) {
         if word.is_empty() {
             continue;
         }
-        let n = crate::search::normalized(word).chars().count();
+        let n = word_len(word);
         if n > 0 && off + n <= len {
             left[off] = true;
             right[off + n] = true;
         }
         off += n;
     }
-    (left, right)
+    (left, right, off)
+}
+
+/// 降级边界：全部作废。于是 `alias_at` 只剩它自己的 ASCII 兜底规则
+/// （左右相邻字符不是 ASCII 字母即算边界），不会用错位坐标判版本标记。
+///
+/// 降级态的两条事实（评审 L2）：
+/// 1. `alias_at` 的 ASCII 兜底要求 `start > 0`，因此**位于片段第 0 个字符的
+///    标记在降级态下不被识别**——而这恰是 `Remastered 2011`、`現場版` 这类
+///    最常见的标记位置。
+/// 2. 后果链：`segment_has_marker` 由 true 翻 false → `version_year_ranges`
+///    不再剥版本年份 → 基准标题保留年份 → 相似度下降。方向是**保守**的
+///    （宁可漏配不错配）。
+///
+/// 降级态并不等价于「#278 之前的行为」：那时是词边界完全不存在、裸子串即可
+/// 命中别名，与这里的「边界全部作废 + 只留 ASCII 兜底」不是一回事。
+fn degraded_edges(len: usize) -> (Vec<bool>, Vec<bool>) {
+    (vec![false; len + 1], vec![false; len + 1])
 }
 
 /// 别名 `alias` 在归一化串的 `start` 处是否命中，且左右都落在词/片段边界。
@@ -552,5 +628,205 @@ mod tests {
             1.0,
             "裸段里的 remastered 仍应识别为版本标记"
         );
+    }
+
+    #[test]
+    fn word_edges_degrades_instead_of_misaligning_when_lengths_differ() {
+        // 评审 R278-L2：`word_edges` 用「逐词归一化长度之和」推断词在归一化串中的
+        // 位置，隐含前提「逐词长度之和 == 整段归一化长度」。前提一旦不成立
+        // （OpenCC t2s 的短语规则跨词边界或改变字符数、或切词规则与归一化的
+        // 「保留字符」规则不是同一套——见评审 H1），逐词坐标就会与真实坐标
+        // 错位；旧实现在越界后**静默丢弃**该词之后的全部边界，别名检测随之失准。
+        //
+        // 这里注入「每个词多 1 个字符」的假归一化，模拟前提不成立。
+        let seg = "Live at Wembley";
+        let len = crate::search::normalized(seg).chars().count(); // 13
+        let (left, right, off) = word_edges_with(seg, len, |w| word_normalized_len(w) + 1);
+        assert_ne!(off, len, "注入的归一化应让前提不成立");
+        assert!(
+            left.iter().all(|b| !b),
+            "前提不成立时不得返回逐词坐标（错位坐标会让别名检测失准）"
+        );
+        assert!(
+            right.iter().all(|b| !b),
+            "前提不成立时不得返回逐词坐标（错位坐标会让别名检测失准）"
+        );
+    }
+
+    #[test]
+    fn misaligned_word_edges_would_drop_later_boundaries() {
+        // 记录「前提不成立」时的具体错位形态（评审 R278-L2 的隐患本身）：
+        // 逐词坐标整体偏移，越界那个词的边界被**静默丢弃**。
+        let seg = "Live at Wembley";
+        let len = crate::search::normalized(seg).chars().count(); // 13
+        let (left, right, off) = map_word_edges(seg, len, |w| word_normalized_len(w) + 1);
+        assert_eq!(off, 16, "逐词长度之和（注入后）应大于整段长度");
+        assert!(left[5], "第 2 个词（at）的左边界被推到 5，真实位置是 4");
+        assert!(!right[13], "第 3 个词（Wembley）越界 → 右边界被静默丢弃");
+    }
+
+    #[test]
+    fn degraded_edges_keep_only_ascii_fallback_boundaries() {
+        // 判别部分：多词片段在「错位态」与「降级态」下的输出不同——错位态会留下
+        // left[0]/left[5] 这类逐词坐标，降级态一个边界都不留。（单词片段没有
+        // 判别力：越界后守卫会跳过它，输出与降级态逐位相同。）
+        let seg = "Live at Wembley";
+        let len = crate::search::normalized(seg).chars().count(); // 13
+        let (left, right, off) = word_edges_with(seg, len, |w| word_normalized_len(w) + 1);
+        assert_ne!(off, len, "注入的归一化应让前提不成立");
+        assert!(
+            !left[0] && !left[5],
+            "降级后不得保留任何逐词坐标（错位坐标会让别名检测失准）"
+        );
+        assert!(
+            right.iter().all(|b| !b),
+            "降级后不得保留任何逐词坐标（错位坐标会让别名检测失准）"
+        );
+
+        // ASCII 兜底语义（独立断言，不作为「降级发生了」的证据）：
+        // 降级后别名判定只剩 `alias_at` 的兜底规则，词内子串仍不算标记。
+        let seg = "Olive";
+        let len = crate::search::normalized(seg).chars().count(); // 5
+        let (left, right, off) = word_edges_with(seg, len, |w| word_normalized_len(w) + 1);
+        assert_ne!(off, len, "注入的归一化应让前提不成立");
+        let chars: Vec<char> = crate::search::normalized(seg).chars().collect();
+        let live: Vec<char> = "live".chars().collect();
+        assert!(
+            !alias_at(&chars, 1, &live, left[1], right[1 + live.len()]),
+            "降级后词内子串仍不应算版本标记"
+        );
+    }
+
+    #[test]
+    fn degraded_edges_do_not_recognize_marker_at_segment_start() {
+        // 降级态的语义边界（评审 L2）：`alias_at` 的 ASCII 兜底要求 `start > 0`，
+        // 因此**片段第 0 个字符的标记在降级态下不被识别**——而这恰是
+        // `Remastered 2011`、`現場版` 这类最常见的标记位置。
+        // 对照：前提成立时，片段首字符的标记照常识别。
+        let seg = "Remastered 2011";
+        let len = crate::search::normalized(seg).chars().count(); // 14
+        let chars: Vec<char> = crate::search::normalized(seg).chars().collect();
+        let alias: Vec<char> = "remastered".chars().collect();
+
+        let (left, right, off) = word_edges_with(seg, len, word_normalized_len);
+        assert_eq!(off, len, "前提应成立");
+        assert!(
+            alias_at(&chars, 0, &alias, left[0], right[alias.len()]),
+            "前提成立时片段首字符的标记应被识别"
+        );
+
+        let (left, right, off) = word_edges_with(seg, len, |w| word_normalized_len(w) + 1);
+        assert_ne!(off, len, "注入的归一化应让前提不成立");
+        assert!(
+            !alias_at(&chars, 0, &alias, left[0], right[alias.len()]),
+            "降级态下片段首字符的标记不被识别"
+        );
+    }
+
+    #[test]
+    fn word_length_premise_holds_for_representative_titles() {
+        // 前提（评审 R278-L2）：逐词归一化长度之和 == 整段归一化长度。
+        // 成立需要两条：(1) 归一化可按词分解——当前 OpenCC t2s 规则集
+        // （TSCharacters/TSPhrases）每个规则的第一个候选值都与源串等长，且规则的
+        // key 全是词内字符（不会跨词边界）；(2) 切词规则与归一化的「保留字符」规则
+        // 同一套（`search::is_normalized_char`）——CJK 区间里 `is_cjk` 但非
+        // `is_alphanumeric` 的 40 个未分配码位若被切词当成分隔符，前提当场失效
+        // （评审 H1）。这里把前提钉住：哪天有人改了归一化规则或切词规则，
+        // 这个用例会先失败，而不是等到别名判定悄悄错位。
+        let cases = [
+            "Live at Wembley",
+            "Cover",
+            "Cover Me",
+            "晴天 (Live)",
+            "樂與怒 (Remastered 2011)",
+            "現場版 演唱會",
+            "ＨＥＬＬＯ Ｗｏｒｌｄ",
+            "abbey road remastered",
+            "Song 1999 (Remastered)",
+            "",
+            // H1 回归：`is_cjk` 但非 `is_alphanumeric` 的未分配码位。
+            "Live\u{FADA} at Wembley",
+            "Abbey Road Remastered\u{FADA}",
+            "Abbey Road Remastered\u{FA6E}",
+            "晴天 (Remastered\u{FA6F} 2011)",
+        ];
+        for seg in cases {
+            let len = crate::search::normalized(seg).chars().count();
+            let (_left, _right, off) = word_edges_with(seg, len, word_normalized_len);
+            assert_eq!(off, len, "「{seg}」的逐词长度之和应等于整段归一化长度");
+        }
+    }
+
+    #[test]
+    fn exotic_cjk_code_points_keep_base_marker_behavior() {
+        // H1 回归：这 40 个未分配码位（`is_cjk` 但非 `is_alphanumeric`）必须留在词内，
+        // 否则长度前提失效、别名判定错位。这批标题的判定必须与普通标题一致：
+        //   * `Live\u{FADA} at Wembley`：开头别名不算标记 → marks 为空；
+        //   * `Abbey Road Remastered\u{FADA}`：remastered 仍是标记；
+        //   * `晴天 (Remastered\u{FA6F} 2011)`：版本年份 2011 仍被剥掉。
+        let (base, marks) = version_markers("Live\u{FADA} at Wembley");
+        assert_eq!(
+            marks,
+            BTreeSet::new(),
+            "开头别名仍不算标记（base={base:?}）"
+        );
+
+        let (base, marks) = version_markers("Abbey Road Remastered\u{FADA}");
+        assert_eq!(
+            marks,
+            BTreeSet::from(["remaster".to_string()]),
+            "remastered 仍应是标记（base={base:?}）"
+        );
+
+        let (base, marks) = version_markers("晴天 (Remastered\u{FA6F} 2011)");
+        assert_eq!(
+            marks,
+            BTreeSet::from(["remaster".to_string()]),
+            "remastered 仍应是标记（base={base:?}）"
+        );
+        assert!(
+            !crate::normalized(&base).contains("2011"),
+            "版本年份 2011 仍应被剥掉（base={base:?}）"
+        );
+    }
+
+    #[test]
+    fn leading_alias_is_not_a_version_marker() {
+        // 口径固化（GitHub issue #287 / 评审 R278-M1）：
+        // **紧贴标题开头（整串第 0 位）的别名不参与版本标记提取**，
+        // 这是有意口径，不是回归。括号/后缀段内的标记不受影响
+        // （`Live at Wembley (Live)` 仍产出 {live}）。
+        //   * 放开整串起点会让 #275 的修复回退（Cover vs Cover Me 塌成 0.0）；
+        //   * spec「版本标记从括号、后缀、分隔符中提取」也是这个口径。
+        // 代价：与把标记放进括号的同族标题相比，标记集合从「两侧相同」退化为
+        // 「一侧为空」，相似度落到 spec §5 的 0.5 系数（0.425，低于 0.60 阈值口径）。
+        let (base, marks) = version_markers("Live at Wembley");
+        assert_eq!(
+            marks,
+            BTreeSet::new(),
+            "紧贴标题开头的别名不应产出版本标记（base={base:?}）"
+        );
+        assert_eq!(crate::normalized(&base), "liveatwembley");
+
+        // 括号/后缀段内的标记不受影响。
+        assert_eq!(
+            version_markers("Live at Wembley (Live)").1,
+            BTreeSet::from(["live".to_string()]),
+            "括号段内的标记仍应被识别"
+        );
+
+        let sim = crate::score::similarity("Live at Wembley", "Wembley (Live)");
+        assert!(
+            sim < 0.85,
+            "开头别名不算标记 → 标记集合一侧为空 → 相似度应低于 0.85，实际 {sim}"
+        );
+        assert!(
+            (sim - 0.425).abs() < 1e-6,
+            "口径已变：当前实际值 {sim}（钉死值 0.425）"
+        );
+
+        // #275 的验收红线：任何「放开整串起点」的改法都必须仍满足它。
+        let cover = crate::score::similarity("Cover", "Cover Me");
+        assert!(cover >= 0.8, "Cover vs Cover Me 不应塌到 0.0，实际 {cover}");
     }
 }
