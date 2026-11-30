@@ -1661,7 +1661,7 @@ struct SelectedHit {
 /// 否则「在线源说的不一样」会因为没有提案就绕过最高可信的本地证据。
 fn select_unified_hit(
     local: &TrackMeta,
-    hits: Vec<textsource::UnifiedHit>,
+    hits: &[textsource::UnifiedHit],
     min_score: f64,
 ) -> Option<SelectedHit> {
     if hits.is_empty() {
@@ -1741,7 +1741,7 @@ fn outcome_from_hits(
     base_reason: Option<String>,
     fingerprint_miss: bool,
 ) -> ProposeOutcome {
-    let Some(sel) = select_unified_hit(local, hits.clone(), mt_core::MIN_SCORE) else {
+    let Some(sel) = select_unified_hit(local, &hits, mt_core::MIN_SCORE) else {
         return ProposeOutcome {
             ok: true,
             score: None,
@@ -2863,7 +2863,7 @@ mod tests {
             hit("qq", "完全不同的歌", "别人", false),
             hit("netease", "晴天", "周杰伦", false),
         ];
-        let picked = select_unified_hit(&local(), hits, 0.6).expect("应选出正确候选");
+        let picked = select_unified_hit(&local(), &hits, 0.6).expect("应选出正确候选");
         assert_eq!(picked.hit.source, "netease");
         assert!(picked.score > 0.95, "统一打分应接近 1.0：{}", picked.score);
         assert!(picked.accepted, "高分且无并列候选应通过 recognizer 判定");
@@ -2872,8 +2872,122 @@ mod tests {
     #[test]
     fn unified_selection_keeps_fingerprint_miss_marker() {
         let hits = vec![hit("netease", "晴天", "周杰伦", true)];
-        let picked = select_unified_hit(&local(), hits, 0.6).expect("应选出候选");
+        let picked = select_unified_hit(&local(), &hits, 0.6).expect("应选出候选");
         assert!(picked.hit.fingerprint_miss, "指纹未命中的标记不能丢");
+    }
+
+    /// #210 机械重构等价性证明：参考函数是重构前 `select_unified_hit` 的逐字副本
+    /// （按值拿走 Vec）；对代表输入分别跑旧/新两条路径，逐字段比对选择结果，
+    /// 证明去掉 `hits.clone()`、改为借用 slice 后行为完全一致。
+    #[test]
+    fn unified_selection_borrowed_slice_matches_owned_vec_reference() {
+        fn select_owned_reference(
+            local: &TrackMeta,
+            hits: Vec<textsource::UnifiedHit>,
+            min_score: f64,
+        ) -> Option<SelectedHit> {
+            if hits.is_empty() {
+                return None;
+            }
+            let metas: Vec<TrackMeta> = hits.iter().map(|h| h.meta.clone()).collect();
+            let rec = recognize(
+                local,
+                &metas,
+                &Weights::default(),
+                min_score,
+                mt_core::MIN_MARGIN,
+            );
+            let top = rec.ranked.first()?;
+            let mut hit = hits.get(top.index)?.clone();
+            hit.score = top.score;
+            hit.reason = format!(
+                "{}（综合 {:.2}，分差 {:.2}{}）",
+                hit.reason,
+                top.score,
+                rec.margin,
+                if rec.ambiguous { "，不确定" } else { "" }
+            );
+            Some(SelectedHit {
+                hit,
+                score: top.score,
+                margin: rec.margin as f32,
+                ambiguous: rec.ambiguous,
+                second_score: rec.ranked.get(1).map(|s| s.score),
+                accepted: rec.best.is_some() && !rec.ambiguous,
+            })
+        }
+
+        // SelectedHit 没有 PartialEq：把全部可观察字段展开成签名再比对。
+        fn signature(sel: &SelectedHit) -> String {
+            format!(
+                "source={} src_score={} reason={} fp_miss={} meta={:?} proposals={:?} \
+                 score={} margin={} ambiguous={} second_score={:?} accepted={}",
+                sel.hit.source,
+                sel.hit.score,
+                sel.hit.reason,
+                sel.hit.fingerprint_miss,
+                sel.hit.meta,
+                sel.hit.proposals,
+                sel.score,
+                sel.margin,
+                sel.ambiguous,
+                sel.second_score,
+                sel.accepted,
+            )
+        }
+
+        let mut with_proposals = hit("qq", "晴天", "周杰伦", false);
+        with_proposals.proposals.push(musicbrainz::Proposal {
+            script_only: false,
+            field: "title".into(),
+            from: Some("晴天".into()),
+            to: "晴天 (Live)".into(),
+            source: "qq".into(),
+            alternatives: Vec::new(),
+        });
+
+        let cases: Vec<(&str, Vec<textsource::UnifiedHit>)> = vec![
+            ("empty", Vec::new()),
+            ("single", vec![hit("netease", "晴天", "周杰伦", false)]),
+            (
+                "conflicting",
+                vec![
+                    hit("qq", "完全不同的歌", "别人", false),
+                    hit("netease", "晴天", "周杰伦", false),
+                ],
+            ),
+            (
+                "tie",
+                vec![
+                    hit("qq", "晴天", "周杰伦", false),
+                    hit("netease", "晴天", "周杰伦", false),
+                ],
+            ),
+            (
+                "fingerprint-miss",
+                vec![hit("netease", "晴天", "周杰伦", true)],
+            ),
+            ("with-proposals", vec![with_proposals]),
+        ];
+
+        for (name, hits) in cases {
+            for min_score in [0.6_f64, mt_core::MIN_SCORE] {
+                let expected = select_owned_reference(&local(), hits.clone(), min_score);
+                let actual = select_unified_hit(&local(), &hits, min_score);
+                assert_eq!(
+                    expected.is_none(),
+                    actual.is_none(),
+                    "case {name} min_score={min_score}: 是否选出候选必须一致"
+                );
+                if let (Some(expected), Some(actual)) = (expected, actual) {
+                    assert_eq!(
+                        signature(&expected),
+                        signature(&actual),
+                        "case {name} min_score={min_score}: 借用 slice 与旧版按值 Vec 的选择结果必须一致"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
