@@ -2338,8 +2338,10 @@ mod write_guard_tests {
     }
 
     /// #47：批量接受声明的级别必须取「当前生效级别」，不能写死 L1。
-    /// 表内同时锁定 L0 / Probation / readOnly 三道闸门：配置 → 请求级别 →
+    /// 表内同时锁定 L0 / Suspended / readOnly 三道闸门：配置 → 请求级别 →
     /// 生效级别 → 准入结果，任何一环回退都会让对应新行变红。
+    /// Probation 在 `policy::decide` 里与 Auto 等价（都放行），该行只记录传播值；
+    /// 真正的熔断降级传播由 Suspended 行守护（它必须被闸门拦下）。
     #[test]
     fn batch_accept_source_uses_effective_level_table() {
         let e = env("batch-accept-source-level");
@@ -2375,6 +2377,16 @@ mod write_guard_tests {
             ),
             ("per-lib L3", "1", "L3", "Auto", false, 3, 1, None),
             ("Probation", "3", "", "Probation", false, 3, 1, None),
+            (
+                "Suspended",
+                "3",
+                "",
+                "Suspended",
+                false,
+                3,
+                0,
+                Some("policy:L3"),
+            ),
             (
                 "readOnly",
                 "3",
@@ -2414,6 +2426,7 @@ mod write_guard_tests {
                 .unwrap();
             let expected_circuit = match circuit {
                 "Probation" => mt_core::CircuitState::Probation,
+                "Suspended" => mt_core::CircuitState::Suspended,
                 _ => mt_core::CircuitState::Auto,
             };
             assert_eq!(
@@ -2439,7 +2452,7 @@ mod write_guard_tests {
             assert_eq!(eff_num, expected_level, "{case}: 生效级别应与配置一致");
 
             // 用批量路径同款 PatchRequest 真走一次闸门，确认新配置级别没有绕过
-            // L0 / Probation / readOnly 三道既有规则。
+            // L0 / Suspended / readOnly 三道既有规则。
             let req = PatchRequest {
                 track_id: track_id as i32,
                 changes: vec![FieldChangeDto {
