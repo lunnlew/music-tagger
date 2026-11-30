@@ -133,21 +133,19 @@ pub(crate) async fn api_put_cover(
     archive_cover(&st.data_dir, id);
     // 统一走原子写盘：临时文件 + rename + 只清理 mtime 严格更早的其它扩展名。
     // 手写 remove_file + fs::write 会删掉并发请求刚写好的封面（R55-3 / #200）。
-    let path = match coversource::store_bytes(&st.data_dir, id, &body, mime) {
-        Ok(p) => p,
-        Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
-    };
-    // 索引：记下「有封面」+ 版本号（mtime 秒）
-    {
-        let ver = std::fs::metadata(&path)
-            .ok()
-            .and_then(|m| m.modified().ok())
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
-        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = coversource::set_cover_at(&conn, id, Some(ver));
+    // 用独立 mt_db 写连接（busy_timeout=30s）：先在 cover 锁内完成文件 + 索引写入，
+    // 再按需拿共享 db，避免与 DELETE 的「cover 锁 → db」顺序相反造成死锁。
+    let db_path = st.db_path.clone();
+    let data_dir = st.data_dir.clone();
+    let stored = (|| -> Result<std::path::PathBuf, String> {
+        let conn = mt_db::open(&db_path).map_err(|e| e.to_string())?;
+        coversource::store_bytes_with_cover_at(&data_dir, &conn, id, &body, mime)
+            .map_err(|e| e.to_string())
+    })();
+    if let Err(e) = stored {
+        return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e);
     }
+    // 文件与 cover_at(Some) 已由 helper 在同一把 per-track 锁内写完。
 
     // 写回音频文件本身：换播放器、搬走文件后封面依然在。
     // 只读模式只存封面库，不碰音频文件。
@@ -307,6 +305,8 @@ pub(crate) async fn api_delete_cover(
         // rename→旧扩展名检查→删除窗口，或删掉对方刚提交的新鲜封面。
         // 锁一直覆盖到 set_cover_at：让「文件已删」与「索引记无封面」成为
         // 同一个原子步骤，不被并发写入的 set_cover_at(Some) 插队。
+        #[cfg(test)]
+        coversource::test_hooks::before_delete_lock(id);
         let key = st.data_dir.join("covers").join(id.to_string());
         let lock = coversource::cover_write_lock(key);
         let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -466,63 +466,144 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// R59 / #230（DELETE 绕过 per-track 写锁）回归：写入方在锁内刚完成 rename、
-    /// 仍处于临界区时，并发 DELETE 不得把这张新鲜封面删掉；DELETE 只能在写入方
-    /// 释放锁后完成自己的删除与索引清理。用 channel + 有界 yield 编排，不依赖 sleep。
+    /// R59/#230 + PR235-M01/M02：写方的文件与 `cover_at(Some)` 必须同在
+    /// per-track 锁内，DELETE 才能与它真正串行。测试用两枚 cfg(test) 信号同步：
+    /// 写方落盘后停在「准备写元数据」处，DELETE 明确到达锁入口后父线程才观察；
+    /// 因此「DELETE 尚未完成」不再可能是线程还没调度造成的假通过。
     #[test]
-    fn delete_cover_route_cannot_delete_fresh_cover_while_writer_holds_lock() {
+    fn delete_cover_route_serializes_writer_metadata_under_lock() {
         use std::sync::mpsc;
         use std::thread;
         use std::time::Duration;
 
-        let dir = temp_cover_dir("cover-route-delete-race");
+        struct HookGuard {
+            release_tx: mpsc::Sender<()>,
+        }
+        impl Drop for HookGuard {
+            fn drop(&mut self) {
+                // 失败路径也要放行写方，否则测试线程会挂在钩子里。
+                let _ = self.release_tx.send(());
+                coversource::test_hooks::clear();
+            }
+        }
+
+        const TRACK_ID: i64 = 4242;
+        let dir = temp_cover_dir("cover-route-delete-lock-metadata-race");
         let st = test_state(&dir);
-        let cover = dir.join("covers").join("42.jpg");
+        {
+            let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+            conn.execute(
+                "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/m')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO track (id, library_id, path_key, rel_path, cover_at)
+                 VALUES (?1, 1, ?2, ?2, 1234)",
+                rusqlite::params![TRACK_ID, "delete-lock-metadata-race"],
+            )
+            .unwrap();
+        }
+        let cover = dir.join("covers").join(format!("{TRACK_ID}.jpg"));
+        std::fs::write(&cover, b"old-cover").unwrap();
 
-        // 写入方已在自己的临界区完成 rename：42.jpg 是刚写好的新鲜封面。
-        std::fs::write(&cover, b"fresh-from-writer").unwrap();
+        let (stored_tx, stored_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        coversource::test_hooks::install_store_gate(TRACK_ID, stored_tx, release_rx);
+        let (delete_lock_tx, delete_lock_rx) = mpsc::channel();
+        coversource::test_hooks::install_delete_signal(TRACK_ID, delete_lock_tx);
+        let _hooks = HookGuard {
+            release_tx: release_tx.clone(),
+        };
 
-        // 测试线程模拟写入方继续持有同一把 per-track 锁（清理旧扩展名阶段）。
-        let lock = coversource::cover_write_lock(dir.join("covers").join("42"));
-        let guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+        let db_cover_at = || -> Option<i64> {
+            let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+            conn.query_row(
+                "SELECT cover_at FROM track WHERE id = ?1",
+                [TRACK_ID],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
 
-        let (done_tx, done_rx) = mpsc::channel();
-        let st_delete = st.clone();
-        thread::spawn(move || {
+        let st_writer = st.clone();
+        let (writer_done_tx, writer_done_rx) = mpsc::channel();
+        let writer = thread::spawn(move || {
             let rt = tokio::runtime::Builder::new_current_thread()
                 .build()
                 .unwrap();
-            let _ = rt.block_on(api_delete_cover(State(st_delete), AxumPath(42)));
-            let _ = done_tx.send(());
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                axum::http::header::CONTENT_TYPE,
+                "image/jpeg".parse().unwrap(),
+            );
+            let res = rt.block_on(api_put_cover(
+                State(st_writer),
+                AxumPath(TRACK_ID),
+                headers,
+                Bytes::from_static(b"writer-jpeg"),
+            ));
+            let _ = writer_done_tx.send(res.status());
         });
 
-        // 有界 yield：未加锁的 DELETE 几轮内就删完并结束；加锁后不会提前结束。
-        let mut delete_ran_early = false;
-        for _ in 0..100_000 {
-            if done_rx.try_recv().is_ok() {
-                delete_ran_early = true;
-                break;
-            }
+        stored_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("写方应到达落盘钩子");
+        assert_eq!(db_cover_at(), Some(1234), "钩子应在写元数据之前到达");
+
+        let st_delete = st.clone();
+        let (delete_done_tx, delete_done_rx) = mpsc::channel();
+        let deleter = thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap();
+            let res = rt.block_on(api_delete_cover(State(st_delete), AxumPath(TRACK_ID)));
+            let _ = delete_done_tx.send(res.status());
+        });
+
+        delete_lock_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("DELETE 必须发出到达锁入口的信号");
+        assert!(
+            delete_done_rx
+                .recv_timeout(Duration::from_millis(200))
+                .is_err(),
+            "写方持锁准备写 Some 时，已到达锁点的 DELETE 不得抢先完成"
+        );
+        assert_eq!(
+            db_cover_at(),
+            Some(1234),
+            "写方放行前 DELETE 不得先把元数据清成 None"
+        );
+        assert_eq!(
+            std::fs::read(&cover).unwrap(),
+            b"writer-jpeg",
+            "写方刚落盘的新封面在持锁期间不能被 DELETE 删掉"
+        );
+
+        release_tx.send(()).expect("应能放行写方继续写元数据");
+
+        let delete_status = delete_done_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("锁释放后 DELETE 应完成");
+        assert_eq!(delete_status, StatusCode::OK);
+        let writer_status = writer_done_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("写方应在锁释放后完成");
+        assert_eq!(writer_status, StatusCode::OK);
+        writer.join().expect("写方线程 panic");
+        deleter.join().expect("DELETE 线程 panic");
+
+        assert_eq!(db_cover_at(), None, "释放后 DELETE 应把 cover_at 清成 None");
+        assert!(!cover.exists(), "释放后 DELETE 应删掉封面文件");
+        for _ in 0..1000 {
             thread::yield_now();
         }
-
-        // 先读再断言：RED 输出直接显示被 DELETE 误删的新鲜封面内容。
-        let observed = std::fs::read(&cover).ok();
         assert_eq!(
-            observed.as_deref(),
-            Some(&b"fresh-from-writer"[..]),
-            "写入方持锁期间并发 DELETE 误删了刚提交的新鲜封面；实际内容：{observed:?}"
+            db_cover_at(),
+            None,
+            "写方与 DELETE 都结束后不得出现 Some-after-None"
         );
-        assert!(
-            !delete_ran_early,
-            "DELETE 必须进入 per-track 写锁，与写入方串行（#230 / R59）"
-        );
-
-        drop(guard); // 写入方释放锁，DELETE 现在才能删除
-        done_rx
-            .recv_timeout(Duration::from_secs(10))
-            .expect("DELETE 应在锁释放后完成");
-        assert!(!cover.exists(), "锁释放后 DELETE 应完成自己的删除");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

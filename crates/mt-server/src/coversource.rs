@@ -37,6 +37,98 @@ pub const CAA_SOURCE_ID: &str = "coverartarchive";
 /// 艺术家相似度阈值（艺术家未知时不做限制）。
 const MIN_ARTIST_SIM: f32 = 0.5;
 
+/// 仅测试用的同步钩子：让并发回归能确定「写方已落盘但尚未写元数据」
+/// 与「DELETE 已到达锁点但尚未拿到锁」两个瞬间，不再靠 yield 次数猜测。
+#[cfg(test)]
+pub(crate) mod test_hooks {
+    use std::sync::{Mutex, OnceLock, mpsc};
+
+    struct StoreGate {
+        track_id: i64,
+        stored_tx: mpsc::Sender<()>,
+        release_rx: mpsc::Receiver<()>,
+    }
+
+    struct DeleteSignal {
+        track_id: i64,
+        reached_tx: mpsc::Sender<()>,
+    }
+
+    static STORE_GATE: OnceLock<Mutex<Option<StoreGate>>> = OnceLock::new();
+    static DELETE_SIGNAL: OnceLock<Mutex<Option<DeleteSignal>>> = OnceLock::new();
+
+    pub(crate) fn install_store_gate(
+        track_id: i64,
+        stored_tx: mpsc::Sender<()>,
+        release_rx: mpsc::Receiver<()>,
+    ) {
+        let cell = STORE_GATE.get_or_init(|| Mutex::new(None));
+        let mut guard = cell.lock().unwrap_or_else(|p| p.into_inner());
+        *guard = Some(StoreGate {
+            track_id,
+            stored_tx,
+            release_rx,
+        });
+    }
+
+    /// 写方已把封面字节落盘、准备写 `cover_at(Some)` 前阻塞，父线程决定何时放行。
+    /// 取出钩子后再等待，避免持着静态互斥锁阻塞其他测试的清理。
+    pub(crate) fn stored_before_cover_at(track_id: i64) {
+        let gate = {
+            let Some(cell) = STORE_GATE.get() else {
+                return;
+            };
+            let mut guard = cell.lock().unwrap_or_else(|p| p.into_inner());
+            guard.take()
+        };
+        let Some(gate) = gate else {
+            return;
+        };
+        if gate.track_id != track_id {
+            let cell = STORE_GATE.get_or_init(|| Mutex::new(None));
+            let mut guard = cell.lock().unwrap_or_else(|p| p.into_inner());
+            *guard = Some(gate);
+            return;
+        }
+        let _ = gate.stored_tx.send(());
+        let _ = gate.release_rx.recv();
+    }
+
+    pub(crate) fn install_delete_signal(track_id: i64, reached_tx: mpsc::Sender<()>) {
+        let cell = DELETE_SIGNAL.get_or_init(|| Mutex::new(None));
+        let mut guard = cell.lock().unwrap_or_else(|p| p.into_inner());
+        *guard = Some(DeleteSignal {
+            track_id,
+            reached_tx,
+        });
+    }
+
+    /// DELETE 已走到 per-track 锁入口，但还没有拿到锁。
+    pub(crate) fn before_delete_lock(track_id: i64) {
+        let Some(cell) = DELETE_SIGNAL.get() else {
+            return;
+        };
+        let guard = cell.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(signal) = guard.as_ref() else {
+            return;
+        };
+        if signal.track_id == track_id {
+            let _ = signal.reached_tx.send(());
+        }
+    }
+
+    pub(crate) fn clear() {
+        if let Some(cell) = STORE_GATE.get() {
+            let mut guard = cell.lock().unwrap_or_else(|p| p.into_inner());
+            *guard = None;
+        }
+        if let Some(cell) = DELETE_SIGNAL.get() {
+            let mut guard = cell.lock().unwrap_or_else(|p| p.into_inner());
+            *guard = None;
+        }
+    }
+}
+
 /// 候选 source id → 已登记的代理源 id。
 ///
 /// 候选里的 CAA id 是 `coverartarchive`（UI/开关沿用），代理登记的是 `coverart`
@@ -252,7 +344,11 @@ pub(crate) fn cover_write_lock(key: PathBuf) -> Arc<Mutex<()>> {
         .clone()
 }
 
-/// 把图片字节存成 `{data_dir}/covers/{track_id}.{ext}`。
+/// 把图片字节存成 `{data_dir}/covers/{track_id}.{ext}`（只写文件，不写索引）。
+///
+/// 需要同步 `cover_at` 的调用方必须用 [`store_bytes_with_cover_at`]：在
+/// `store_bytes` 返回后自己写 `cover_at(Some)` 会落到 per-track 锁外，与 DELETE
+/// 的 `cover_at(None)` 竞态（#249 / PR235-M01）。
 ///
 /// 先写同目录临时文件，再原子 rename 到目标路径；替换成功后才删除同名但其它扩展名
 /// 且 mtime 早于本次写入的旧文件，避免 `/cover` 读到过期图，也避免并发写入时把对方
@@ -328,6 +424,41 @@ fn store_bytes_locked(
         }
     }
     Ok(path)
+}
+
+/// 封面文件 mtime 秒：既是索引版本号，也是列表缩略图的缓存版本号。
+fn cover_version(stored: &Path) -> i64 {
+    std::fs::metadata(stored)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// 在同一把 per-track 写锁内完成「写封面文件 + 记 `cover_at(Some)`」。
+///
+/// DELETE 持同一把锁删文件并写 `cover_at(None)`；写方若先 `store_bytes` 解锁、
+/// 再在外面写 `Some`，交错后会留下「文件已删但索引仍有封面」的假状态。
+/// 这里把两步收进同一个 guard，确保 DELETE 只会看到完整的写前或写后状态。
+/// 索引写入失败会返回 `Err`，绝不静默留下「文件已落盘但 cover_at 没记」的假一致。
+pub(crate) fn store_bytes_with_cover_at(
+    data_dir: &Path,
+    conn: &rusqlite::Connection,
+    track_id: i64,
+    bytes: &[u8],
+    mime: &str,
+) -> std::io::Result<PathBuf> {
+    let key = data_dir.join("covers").join(track_id.to_string());
+    let lock = cover_write_lock(key);
+    let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let stored = store_bytes_locked(data_dir, track_id, bytes, mime)?;
+    // TDD seam: 此刻仍在锁内；DELETE 必须等这里写完 Some 才能拿锁写 None。
+    #[cfg(test)]
+    test_hooks::stored_before_cover_at(track_id);
+    set_cover_at(conn, track_id, Some(cover_version(&stored)))
+        .map_err(|e| std::io::Error::other(format!("封面索引写入失败: {e}")))?;
+    Ok(stored)
 }
 
 /// 取曲目的 album / artist（任一可能为空）。
@@ -718,19 +849,10 @@ pub fn fill_with(
                 rep.groups_detail.push(detail.clone());
                 detail_pushed = true;
             }
-            match store_bytes(data_dir, *id, &bytes, &mime) {
-                Ok(stored) => {
+            match store_bytes_with_cover_at(data_dir, conn, *id, &bytes, &mime) {
+                Ok(_stored) => {
                     rep.applied += 1;
-                    // 索引里记下「有封面」，列表/筛选就不用再扫目录。
-                    // 版本号取 store_bytes 返回的真实文件（{id}.jpg/.png/...）mtime：
-                    // 旧代码 stat 无扩展名路径恒为 0，等于没记版本。
-                    let ver = std::fs::metadata(&stored)
-                        .ok()
-                        .and_then(|m| m.modified().ok())
-                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                        .map(|d| d.as_secs() as i64)
-                        .unwrap_or(0);
-                    let _ = set_cover_at(conn, *id, Some(ver));
+                    // 文件与 cover_at 已在同一把 per-track 锁内写完，DELETE 不会插队。
                     if embed && let Some(track_path) = crate::patches::resolve_path(conn, *id, None)
                     {
                         match mt_tagger::write::set_cover(&track_path, bytes.clone(), &mime) {
@@ -757,8 +879,13 @@ pub fn fill_with(
     rep
 }
 
-/// 下载并保存封面；`mime` 由响应头或魔数决定。
-pub fn download_to_covers(data_dir: &Path, track_id: i64, url: &str) -> Result<PathBuf, String> {
+/// 下载并保存封面，并在同一 per-track 锁内记下 `cover_at`；`mime` 由响应头或魔数决定。
+pub fn download_to_covers(
+    data_dir: &Path,
+    conn: &rusqlite::Connection,
+    track_id: i64,
+    url: &str,
+) -> Result<PathBuf, String> {
     // 手贴 URL 无候选上下文：按域名映射；未识别则 ""（全局兜底/直连）
     let (bytes, mime) = mt_sources::http::fetch_bytes_for_source(
         proxy_source_for_cover_url(url),
@@ -770,7 +897,7 @@ pub fn download_to_covers(data_dir: &Path, track_id: i64, url: &str) -> Result<P
     if bytes.len() < 1024 {
         return Err(format!("图片太小（{} 字节），可能不是封面", bytes.len()));
     }
-    store_bytes(data_dir, track_id, &bytes, &mime).map_err(|e| e.to_string())
+    store_bytes_with_cover_at(data_dir, conn, track_id, &bytes, &mime).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -991,6 +1118,56 @@ mod tests {
             std::fs::read(&path).unwrap(),
             b"kept-cover",
             "写盘失败不能丢旧封面"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// PR235-M01：locked helper 必须同时落文件与 `cover_at(Some)`，且版本号取真实文件 mtime。
+    #[test]
+    fn store_bytes_with_cover_at_updates_index_to_real_file_mtime() {
+        let dir = std::env::current_dir()
+            .unwrap()
+            .join("target")
+            .join("tmp-test")
+            .join("cover-store-with-index");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("covers")).unwrap();
+        let conn = mem_with_cover_at(&[(42, None)]);
+
+        let stored = store_bytes_with_cover_at(&dir, &conn, 42, b"cover-bytes", "image/jpeg")
+            .expect("写盘并记索引应成功");
+        assert_eq!(stored, dir.join("covers").join("42.jpg"));
+        assert_eq!(std::fs::read(&stored).unwrap(), b"cover-bytes");
+
+        let at: Option<i64> = conn
+            .query_row("SELECT cover_at FROM track WHERE id = ?1", [42], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(at, Some(cover_version(&stored)));
+        assert!(at.is_some_and(|v| v > 0), "真实 mtime 才可作版本号");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 双评审 Standards：索引写入失败不能静默吞掉，否则文件落盘但 `cover_at` 未记，
+    /// 又回到「封面状态假一致」。用缺表的连接强制 `set_cover_at` 失败。
+    #[test]
+    fn store_bytes_with_cover_at_propagates_index_error() {
+        let dir = std::env::current_dir()
+            .unwrap()
+            .join("target")
+            .join("tmp-test")
+            .join("cover-store-index-error");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("covers")).unwrap();
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+
+        let res = store_bytes_with_cover_at(&dir, &conn, 43, b"cover-bytes", "image/jpeg");
+        assert!(
+            res.is_err(),
+            "索引写入失败必须返回 Err，不能吞掉错误后报告成功：{res:?}"
         );
 
         let _ = std::fs::remove_dir_all(&dir);

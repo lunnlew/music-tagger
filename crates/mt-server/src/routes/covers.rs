@@ -343,26 +343,20 @@ pub(crate) async fn api_cover_from_url(
         return api_err(StatusCode::FORBIDDEN, 3, "只读模式不允许写入音频封面");
     }
     let data_dir = st.data_dir.clone();
-    let dl =
-        tokio::task::spawn_blocking(move || coversource::download_to_covers(&data_dir, id, &url))
-            .await;
+    let db_path = st.db_path.clone();
+    // 独立写连接必须走 mt_db::open（30s busy_timeout），不能裸开 SQLite 连接。
+    let dl = tokio::task::spawn_blocking(move || {
+        let conn = mt_db::open(&db_path).map_err(|e| e.to_string())?;
+        coversource::download_to_covers(&data_dir, &conn, id, &url)
+    })
+    .await;
     let stored = match dl {
         Ok(Ok(p)) => p,
         Ok(Err(e)) => return api_err(StatusCode::BAD_GATEWAY, 3, e),
         Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     };
     let bytes = std::fs::metadata(&stored).map(|m| m.len()).unwrap_or(0);
-    // 索引：记下「有封面」+ 版本号，列表/筛选不必再扫目录
-    {
-        let ver = std::fs::metadata(&stored)
-            .ok()
-            .and_then(|m| m.modified().ok())
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
-        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = coversource::set_cover_at(&conn, id, Some(ver));
-    }
+    // 索引已在 download_to_covers 的同一把 per-track 锁内写入，不能在这里补写 Some。
     if !req.embed {
         return Json(serde_json::json!({
             "ok": true,
