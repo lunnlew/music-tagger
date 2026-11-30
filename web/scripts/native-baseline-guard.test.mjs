@@ -22,10 +22,37 @@ test("native baseline guard has exactly one helper definition", () => {
 });
 
 test("native baseline guard is invoked at both former guard sites", () => {
-  assert.ok(
-    count(/\bassertNativeBaseline\s*\(\s*\)\s*;/g) >= 2,
-    "两处 parity 测试都必须调用 assertNativeBaseline()",
+  assert.equal(
+    count(/\bassertNativeBaseline\s*\(\s*\)\s*;/g),
+    2,
+    "必须恰好两处 parity 测试调用 assertNativeBaseline()，不得多也不得少",
   );
+
+  // 只数次数不够：调用被挪到基准计算之后、或多加在无关测试里，>=2 仍会是绿的。
+  // 按 test( 分块，逐个确认两处计算原生基准的 parity 测试里，守卫都在基准之前。
+  const parityBlocks = source
+    .split(/(?=^test\()/m)
+    .filter(
+      (block) =>
+        /\bassertNativeBaseline\s*\(\s*\)\s*;/.test(block) &&
+        /^\s*const\s+(?:expected|native)\s*=/m.test(block),
+    );
+
+  assert.equal(
+    parityBlocks.length,
+    2,
+    "两处计算原生基准（const expected / const native）的 parity 测试都必须调用 assertNativeBaseline()",
+  );
+
+  for (const block of parityBlocks) {
+    const name = block.match(/^test\(\s*"([^"]+)"/)?.[1] ?? "未知测试";
+    const guardLine = block.search(/^\s*assertNativeBaseline\s*\(\s*\)\s*;/m);
+    const baselineLine = block.search(/^\s*const\s+(?:expected|native)\s*=/m);
+    assert.ok(
+      guardLine !== -1 && baselineLine !== -1 && guardLine < baselineLine,
+      `${name}：assertNativeBaseline() 必须在原生基准计算（const expected / const native）之前调用，否则可能是 fallback 与 fallback 自比而假绿`,
+    );
+  }
 });
 
 test("duplicated inline Object.groupBy guard literal is gone", () => {
