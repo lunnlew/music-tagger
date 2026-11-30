@@ -27,8 +27,10 @@ pub(crate) struct AcoustidLookupReq {
 /// 重查选队：只挑需要重新评估的曲目。
 ///
 /// 历史实现读的是已废弃的 `scrape.prop.<id>` preference key；当前主存储是
-/// `scrape_proposal`。选队口径与刮削 worker 一致：没有提案行、failed、或
-/// 未重排过的 fingerprint-miss noop。源繁忙时 recheck 会把曲目暂留 pending
+/// `scrape_proposal`。选队口径与刮削 worker 一致：没有提案行、已过退避期的
+/// failed、或未重排过的 fingerprint-miss noop。failed 必须同时满足
+/// `retry_count < 5` 与 `next_retry_at <= unixepoch()`，否则 recheck 会绕过
+/// worker 的退避、白耗配额。源繁忙时 recheck 会把曲目暂留 pending
 /// （payload `error=true` + 空 proposals），恢复后也要能重查；带真实建议的
 /// pending / accepted / dismissed 已有结论，不再浪费配额。
 fn recheck_todo_ids(conn: &rusqlite::Connection) -> Result<Vec<i64>, String> {
@@ -41,7 +43,9 @@ fn recheck_todo_ids(conn: &rusqlite::Connection) -> Result<Vec<i64>, String> {
              ) OR EXISTS (
                  SELECT 1 FROM scrape_proposal sp
                  WHERE sp.track_id = t.id AND (
-                     sp.status = 'failed'
+                     (sp.status = 'failed'
+                        AND sp.retry_count < 5
+                        AND sp.next_retry_at <= unixepoch())
                      OR (sp.status = 'noop'
                          AND sp.fp_miss_retried = 0
                          AND COALESCE(json_extract(sp.payload, '$.fingerprint_miss'), 0) = 1)
@@ -3479,6 +3483,52 @@ mod tests {
             recheck_todo_ids(&conn).unwrap(),
             vec![1],
             "繁忙后留下的 pending（error=true + 空 proposals）应进重查队；带建议的 pending 与无指纹曲目不得进队"
+        );
+    }
+
+    /// F-60-2 / issue #256：recheck 的 failed 分支必须与刮削 worker 选队同口径
+    /// （lib.rs：retry_count < 5 AND next_retry_at <= unixepoch()）——退避窗口内
+    /// 或重试次数已耗尽的 failed 提案不得再派发，否则 recheck 会绕过 worker 的
+    /// 退避、白耗配额。
+    #[test]
+    fn recheck_respects_failed_backoff_window_like_scrape_worker() {
+        let conn = mt_db::open_migrated(":memory:").expect("内存库应可迁移");
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/x')",
+            [],
+        )
+        .unwrap();
+        for id in 1..=5 {
+            conn.execute(
+                "INSERT INTO track (id, library_id, path_key, rel_path) VALUES (?1, 1, ?2, ?2)",
+                params![id, format!("t{id}.mp3")],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO fingerprint (track_id, kind, fp) VALUES (?1, 'chromaprint', 'fp')",
+                params![id],
+            )
+            .unwrap();
+        }
+        // 1 到期失败→进队；2 重试次数耗尽→不进；3 退避窗口未到→不进；
+        // 4 次数用满但时间到→不进；5 次数未满且刚过退避时间→进队。
+        conn.execute(
+            "INSERT INTO scrape_proposal
+                (track_id, status, score, payload, retry_count, next_retry_at, fp_miss_retried, updated_at)
+             VALUES
+                (1, 'failed', 0.0, '{}', 0, 0, 0, unixepoch()),
+                (2, 'failed', 0.0, '{}', 5, 0, 0, unixepoch()),
+                (3, 'failed', 0.0, '{}', 2, unixepoch() + 3600, 0, unixepoch()),
+                (4, 'failed', 0.0, '{}', 6, unixepoch() - 10, 0, unixepoch()),
+                (5, 'failed', 0.0, '{}', 4, unixepoch() - 10, 0, unixepoch())",
+            [],
+        )
+        .unwrap();
+
+        assert_eq!(
+            recheck_todo_ids(&conn).unwrap(),
+            vec![1, 5],
+            "只有 retry_count < 5 且 next_retry_at <= unixepoch() 的 failed 提案才进重查队"
         );
     }
 
