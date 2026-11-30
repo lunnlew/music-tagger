@@ -1216,6 +1216,17 @@ pub(crate) fn propose_one(
     min_score: f64,
     force: bool,
 ) -> Result<ProposeOutcome, String> {
+    propose_one_typed(conn, track_id, min_score, force).map_err(|e| e.to_string())
+}
+
+/// 与 `propose_one` 同一条业务路径，但保留 AcoustID 配额的类型化判别，
+/// 供后台 worker 决定「次日恢复」而不是 1 分钟退避。
+pub(crate) fn propose_one_typed(
+    conn: &rusqlite::Connection,
+    track_id: i64,
+    min_score: f64,
+    force: bool,
+) -> Result<ProposeOutcome, acoustid::LookupError> {
     let mut out = propose_one_core(conn, track_id, min_score, force)?;
     log_propose_complete(&out, track_id);
     // 专辑级字段（album/year/artist）与曲目无关：一次发行查询服务整张专辑，
@@ -1233,7 +1244,12 @@ enum AcoustidErrorKind {
     Fault,
 }
 
-fn acoustid_error_kind(msg: &str) -> AcoustidErrorKind {
+fn acoustid_error_kind(e: &acoustid::LookupError) -> AcoustidErrorKind {
+    // 配额耗尽始终是故障；不再从人可读文案推断，避免改文案就改变退避策略。
+    if e.is_quota_exceeded() {
+        return AcoustidErrorKind::Fault;
+    }
+    let msg = e.message();
     if msg.contains("没有匹配结果") || msg.contains("空结果") {
         AcoustidErrorKind::NoMatch
     } else if msg.contains("未启用")
@@ -1800,7 +1816,7 @@ fn propose_one_core(
     track_id: i64,
     min_score: f64,
     force: bool,
-) -> Result<ProposeOutcome, String> {
+) -> Result<ProposeOutcome, acoustid::LookupError> {
     let local = matcher::local_meta(conn, track_id);
     // force=true 绕过本地缓存（含「没匹配到」的否定缓存），供人工强制重查
     let lookup = acoustid::lookup(conn, track_id, force);
@@ -1868,7 +1884,9 @@ pub(crate) async fn api_scrape_batch(
             &ids,
             min_score,
             |conn, ok_ids| album_sources_by_group(conn, ok_ids, load_album_sources),
-            |conn, id, min_score| propose_one_core(conn, id, min_score, false),
+            |conn, id, min_score| {
+                propose_one_core(conn, id, min_score, false).map_err(|e| e.to_string())
+            },
         )
     })
     .await;
@@ -1990,6 +2008,7 @@ pub(crate) async fn api_acoustid_lookup(
     match out {
         Ok(Ok(hit)) => Json(serde_json::json!({ "ok": true, "result": hit })).into_response(),
         Ok(Err(e)) => {
+            let e = e.to_string();
             let code = if e.contains("未启用") || e.contains("API key") {
                 StatusCode::PRECONDITION_FAILED
             } else if e.contains("太频繁") || e.contains("上限") {
@@ -2167,7 +2186,9 @@ mod tests {
             &ids,
             0.85,
             |conn, ok_ids| album_sources_by_group(conn, ok_ids, load_album_sources),
-            |conn, id, min_score| propose_one_core(conn, id, min_score, false),
+            |conn, id, min_score| {
+                propose_one_core(conn, id, min_score, false).map_err(|e| e.to_string())
+            },
         );
         let batch: Vec<serde_json::Value> = batch_out
             .iter()
@@ -3318,19 +3339,24 @@ mod tests {
     #[test]
     fn acoustid_error_kind_separates_faults_from_no_match_and_preconditions() {
         use AcoustidErrorKind::*;
+        let quota = acoustid::LookupError::from(acoustid::AcquireError::QuotaExceeded {
+            used: 100_000,
+            limit: 100_000,
+        });
+        assert_eq!(acoustid_error_kind(&quota), Fault);
+        assert!(quota.is_quota_exceeded());
+        assert_eq!(acoustid_error_kind(&"远程证书错误：连接超时".into()), Fault);
         assert_eq!(
-            acoustid_error_kind("今日 AcoustID 查询已达上限（100000/100000），明天自动恢复"),
-            Fault
-        );
-        assert_eq!(acoustid_error_kind("远程证书错误：连接超时"), Fault);
-        assert_eq!(
-            acoustid_error_kind("AcoustID 没有匹配结果（已缓存）"),
+            acoustid_error_kind(&"AcoustID 没有匹配结果（已缓存）".into()),
             NoMatch
         );
-        assert_eq!(acoustid_error_kind("AcoustID 返回了空结果"), NoMatch);
-        assert_eq!(acoustid_error_kind("AcoustID 未启用"), Unavailable);
         assert_eq!(
-            acoustid_error_kind("这首还没有 Chromaprint 指纹"),
+            acoustid_error_kind(&"AcoustID 返回了空结果".into()),
+            NoMatch
+        );
+        assert_eq!(acoustid_error_kind(&"AcoustID 未启用".into()), Unavailable);
+        assert_eq!(
+            acoustid_error_kind(&"这首还没有 Chromaprint 指纹".into()),
             Unavailable
         );
     }

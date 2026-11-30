@@ -134,8 +134,8 @@ use crate::routes::scrape::{
     BusyAction, api_acoustid_lookup, api_scrape_apply_all, api_scrape_batch, api_scrape_dismiss,
     api_scrape_enqueue, api_scrape_proposals, api_scrape_propose, api_scrape_recheck,
     api_scrape_resolved, api_scrape_state, busy_action, collect_multi_source_evidence,
-    merge_by_field, proposal_status, propose_one, scrape_enabled, scrape_min_score,
-    with_busy_retry,
+    merge_by_field, proposal_status, propose_one, propose_one_typed, scrape_enabled,
+    scrape_min_score, with_busy_retry,
 };
 
 pub use auth::{Auth, AuthError};
@@ -1312,9 +1312,9 @@ pub async fn run_server_with_hooks(
                                 continue;
                             }
                         };
-                        propose_one(&conn, track_id, scrape_min_score(), false)
+                        propose_one_typed(&conn, track_id, scrape_min_score(), false)
                     };
-                    let (payload, log_msg) = match outcome {
+                    let (payload, log_msg, quota_exceeded) = match outcome {
                         Ok(out) => {
                             let mut v = out.to_payload();
                             v["at"] = serde_json::json!(
@@ -1323,15 +1323,18 @@ pub async fn run_server_with_hooks(
                                     .map(|d| d.as_secs())
                                     .unwrap_or(0)
                             );
-                            (v.to_string(), out.log_line())
+                            (v.to_string(), out.log_line(), false)
                         }
                         Err(e) => {
-                            tracing::warn!(track_id, error = %e, "scrape item failed");
+                            let quota_exceeded = e.is_quota_exceeded();
+                            let log_msg = e.to_string();
+                            tracing::warn!(track_id, error = %log_msg, "scrape item failed");
                             // 记录失败原因，避免同一首反复重试打第三方
                             (
-                                serde_json::json!({ "ok": false, "error": true, "reason": e, "proposals": [] })
+                                serde_json::json!({ "ok": false, "error": true, "reason": log_msg.clone(), "proposals": [] })
                                     .to_string(),
-                                e,
+                                log_msg,
+                                quota_exceeded,
                             )
                         }
                     };
@@ -1368,7 +1371,7 @@ pub async fn run_server_with_hooks(
                             )
                             .unwrap_or(0);
                         let backoff: i64 = if status == "failed" && prev < 5 {
-                            if log_msg.contains("已达上限") || log_msg.contains("quota") {
+                            if quota_exceeded {
                                 let now = std::time::SystemTime::now()
                                     .duration_since(std::time::UNIX_EPOCH)
                                     .map(|d| d.as_secs() as i64)
@@ -1551,4 +1554,18 @@ pub(crate) fn api_err(status: StatusCode, code: u32, msg: impl Into<String>) -> 
         }),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod quota_classification_guard {
+    #[test]
+    fn worker_does_not_classify_quota_by_chinese_text() {
+        let worker = include_str!("lib.rs");
+        // concat! 拆开字面量，避免守卫自身的源码把它当成违规命中。
+        let legacy = concat!("contains(\"", "已达上限", "\")");
+        assert!(
+            !worker.contains(legacy),
+            "刮削 worker 必须按类型判别 AcoustID 配额耗尽，不得依赖人可读文案"
+        );
+    }
 }
