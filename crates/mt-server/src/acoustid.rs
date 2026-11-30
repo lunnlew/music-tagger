@@ -206,6 +206,13 @@ pub enum AcquireError {
     Db(String),
 }
 
+impl AcquireError {
+    /// 稳定的配额耗尽判别式：调用方不要用 Display 文案做控制流。
+    pub fn is_quota_exceeded(&self) -> bool {
+        matches!(self, Self::QuotaExceeded { .. })
+    }
+}
+
 impl std::fmt::Display for AcquireError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -219,6 +226,69 @@ impl std::fmt::Display for AcquireError {
     }
 }
 impl std::error::Error for AcquireError {}
+
+/// `lookup` 的错误载体：消息保持原文，配额语义由类型位携带。
+/// `Display` 与 `Deref<str>` 只服务展示/兼容性；控制流必须走 `is_quota_exceeded()`。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LookupError {
+    message: String,
+    quota_exceeded: bool,
+}
+
+impl LookupError {
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    /// 稳定的配额耗尽判别式；与中文文案、标点无关。
+    pub fn is_quota_exceeded(&self) -> bool {
+        self.quota_exceeded
+    }
+}
+
+impl std::fmt::Display for LookupError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for LookupError {}
+
+impl From<AcquireError> for LookupError {
+    fn from(e: AcquireError) -> Self {
+        let quota_exceeded = e.is_quota_exceeded();
+        Self {
+            message: e.to_string(),
+            quota_exceeded,
+        }
+    }
+}
+
+impl From<String> for LookupError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            quota_exceeded: false,
+        }
+    }
+}
+
+impl From<&str> for LookupError {
+    fn from(message: &str) -> Self {
+        Self {
+            message: message.to_string(),
+            quota_exceeded: false,
+        }
+    }
+}
+
+impl std::ops::Deref for LookupError {
+    type Target = str;
+
+    fn deref(&self) -> &Self::Target {
+        &self.message
+    }
+}
 
 /// 原子占用一个当日配额名额：单条 UPSERT 的 `WHERE` 让 SQLite 自己完成读-改-写，
 /// 多线程共享同一库时不会超发或丢更新。返回 false = 已达上限（没有行被写入）。
@@ -450,7 +520,8 @@ pub(crate) fn track_file(conn: &Connection, track_id: i64) -> Option<std::path::
 }
 
 /// 查一次 AcoustID（带本地缓存与限流）。返回 Err 时带上人能看懂的原因。
-pub fn lookup(conn: &Connection, track_id: i64, force: bool) -> Result<LookupResult, String> {
+#[allow(clippy::result_large_err)]
+pub fn lookup(conn: &Connection, track_id: i64, force: bool) -> Result<LookupResult, LookupError> {
     let cfg = load(conn);
     if !cfg.enabled {
         return Err("AcoustID 未启用：到设置里打开并填入 API key".into());
@@ -515,7 +586,7 @@ pub fn lookup(conn: &Connection, track_id: i64, force: bool) -> Result<LookupRes
                 .to_string()
         })?;
 
-    acquire(conn).map_err(|e| e.to_string())?;
+    acquire(conn).map_err(LookupError::from)?;
     tracing::info!(
         track_id,
         fp_len = fp.len(),
@@ -563,7 +634,7 @@ pub fn lookup(conn: &Connection, track_id: i64, force: bool) -> Result<LookupRes
                 "error"
             };
             let _ = cache_put(conn, track_id, &fp_hash, status, None);
-            Err(e)
+            Err(e.into())
         }
     }
 }
@@ -1279,6 +1350,37 @@ mod tests {
             msg.contains("已达上限") && msg.contains("明天自动恢复"),
             "{msg}"
         );
+    }
+
+    #[test]
+    fn acquire_error_predicate_classifies_quota_without_text() {
+        assert!(AcquireError::QuotaExceeded { used: 3, limit: 3 }.is_quota_exceeded());
+        assert!(!AcquireError::RateLimited.is_quota_exceeded());
+        assert!(!AcquireError::Db("disk full".into()).is_quota_exceeded());
+    }
+
+    #[test]
+    fn lookup_error_keeps_message_and_stable_quota_kind() {
+        let quota = LookupError::from(AcquireError::QuotaExceeded {
+            used: 100_000,
+            limit: 100_000,
+        });
+        assert!(quota.is_quota_exceeded());
+        assert_eq!(
+            quota.to_string(),
+            "今日 AcoustID 查询已达上限（100000/100000），明天自动恢复；可用 MT_ACOUSTID_DAILY_LIMIT 调整"
+        );
+
+        let rate_limited = LookupError::from(AcquireError::RateLimited);
+        assert!(!rate_limited.is_quota_exceeded());
+        assert_eq!(
+            rate_limited.to_string(),
+            "请求太频繁（限 3 次/秒），请稍后再试"
+        );
+
+        let offline = LookupError::from("AcoustID 未启用");
+        assert!(!offline.is_quota_exceeded());
+        assert_eq!(offline.to_string(), "AcoustID 未启用");
     }
 
     #[test]
