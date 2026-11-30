@@ -266,6 +266,9 @@ pub struct Proposal {
     /// 旧记录缺这个键时按空数组处理（`serde(default)`）。
     /// 注意：与 `mt_core::fusion::FieldCandidate::alternatives` 不同——那里是普通
     /// `#[serde(default)]`，空数组也始终写出；两处序列化契约刻意不同，别照抄注释。
+    /// 另外，`FieldCandidate` 还有一路 payload-only 用途：`ProposeOutcome::evidence`
+    /// 把它持久化/回传给客户端，消费方待 #99，当前不参与任何自动写入；
+    /// 它和 mt-api 的 `FieldEvidenceDto` 也不是同一个模型。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub alternatives: Vec<mt_core::FieldCandidate>,
 }
