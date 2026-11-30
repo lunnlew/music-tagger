@@ -124,15 +124,19 @@ pub(crate) async fn api_put_cover(
     if let Err(e) = std::fs::create_dir_all(&dir) {
         return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string());
     }
+    let mime = match ext {
+        "png" => "image/png",
+        "webp" => "image/webp",
+        _ => "image/jpeg",
+    };
     // 覆盖前先归档旧封面，方便回退
     archive_cover(&st.data_dir, id);
-    for old in ["jpg", "png", "webp"] {
-        let _ = std::fs::remove_file(cover_file(&st.data_dir, id).with_extension(old));
-    }
-    let path = cover_file(&st.data_dir, id).with_extension(ext);
-    if let Err(e) = std::fs::write(&path, &body) {
-        return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string());
-    }
+    // 统一走原子写盘：临时文件 + rename + 只清理 mtime 严格更早的其它扩展名。
+    // 手写 remove_file + fs::write 会删掉并发请求刚写好的封面（R55-3 / #200）。
+    let path = match coversource::store_bytes(&st.data_dir, id, &body, mime) {
+        Ok(p) => p,
+        Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    };
     // 索引：记下「有封面」+ 版本号（mtime 秒）
     {
         let ver = std::fs::metadata(&path)
@@ -147,11 +151,6 @@ pub(crate) async fn api_put_cover(
 
     // 写回音频文件本身：换播放器、搬走文件后封面依然在。
     // 只读模式只存封面库，不碰音频文件。
-    let mime = match ext {
-        "png" => "image/png",
-        "webp" => "image/webp",
-        _ => "image/jpeg",
-    };
     let audio = {
         let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
         crate::patches::resolve_path(&conn, id, st.music_dir.as_deref())
@@ -256,11 +255,8 @@ pub(crate) async fn api_restore_cover(
 
     // 当前封面先归档，恢复本身也可再回退
     archive_cover(&st.data_dir, id);
-    for old in ["jpg", "png", "webp"] {
-        let _ = std::fs::remove_file(cover_file(&st.data_dir, id).with_extension(old));
-    }
-    let dst = cover_file(&st.data_dir, id).with_extension(&ext);
-    if let Err(e) = std::fs::write(&dst, &bytes) {
+    // 与上传走同一条原子写盘路径：只清理 mtime 严格更早的其它扩展名（R55-3 / #200）
+    if let Err(e) = coversource::store_bytes(&st.data_dir, id, &bytes, mime) {
         return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string());
     }
 
@@ -344,4 +340,121 @@ pub(crate) async fn api_delete_cover(
         "note": note,
     }))
     .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderMap;
+
+    /// 封面写入竞态回归（R55-3 / #200）：上传与历史恢复两条手写路径必须在
+    /// 原子替换后只清理 mtime 严格更早的其它扩展名。这里把「并发请求刚写好
+    /// 的另一种扩展名」表示成 mtime 在未来的文件（与 coversource 的 F-69-2
+    /// 回归同构），走真实 handler 断言本次写入不会删掉它。
+    fn test_state(dir: &Path) -> AppState {
+        let db_path = dir.join("t.db");
+        let conn = mt_db::open_migrated(&db_path).unwrap();
+        let db = std::sync::Arc::new(std::sync::Mutex::new(conn));
+        AppState {
+            data_dir: dir.to_path_buf(),
+            db_path,
+            music_dir: None,
+            read_only: false,
+            db: db.clone(),
+            auth: std::sync::Arc::new(crate::auth::Auth::new(None, None, false)),
+            jobs: crate::jobs::JobHub::new(db),
+            cancel: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+        }
+    }
+
+    fn temp_cover_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::current_dir()
+            .unwrap()
+            .join("target")
+            .join("tmp-test")
+            .join(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("covers")).unwrap();
+        dir
+    }
+
+    fn set_future_mtime(path: &Path) {
+        let future = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(future)
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn put_cover_route_keeps_fresh_concurrent_cover_file() {
+        let dir = temp_cover_dir("cover-route-put-race");
+        let st = test_state(&dir);
+        // 并发请求刚写好的 42.png（mtime 在未来），本次上传写 jpg 不能删它
+        let concurrent = dir.join("covers").join("42.png");
+        std::fs::write(&concurrent, b"concurrent-png").unwrap();
+        set_future_mtime(&concurrent);
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::CONTENT_TYPE,
+            "image/jpeg".parse().unwrap(),
+        );
+        let res = api_put_cover(
+            State(st),
+            AxumPath(42),
+            headers,
+            Bytes::from_static(b"uploaded-jpeg"),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(
+            std::fs::read(dir.join("covers").join("42.jpg")).unwrap(),
+            b"uploaded-jpeg"
+        );
+        assert!(
+            concurrent.exists(),
+            "上传封面不能删掉并发请求刚写好的 42.png（R55-3）"
+        );
+        assert_eq!(std::fs::read(&concurrent).unwrap(), b"concurrent-png");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn restore_cover_route_keeps_fresh_concurrent_cover_file() {
+        let dir = temp_cover_dir("cover-route-restore-race");
+        let st = test_state(&dir);
+        // 一条历史版本，供恢复接口读取
+        let history = cover_history_dir(&dir, 42);
+        std::fs::create_dir_all(&history).unwrap();
+        std::fs::write(history.join("1000.png"), b"restored-png").unwrap();
+        // 并发请求刚写好的 42.webp（mtime 在未来），本次恢复写 png 不能删它
+        let concurrent = dir.join("covers").join("42.webp");
+        std::fs::write(&concurrent, b"concurrent-webp").unwrap();
+        set_future_mtime(&concurrent);
+
+        let res = api_restore_cover(
+            State(st),
+            AxumPath(42),
+            Json(CoverRestoreReq {
+                version: "1000.png".into(),
+            }),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(
+            std::fs::read(dir.join("covers").join("42.png")).unwrap(),
+            b"restored-png"
+        );
+        assert!(
+            concurrent.exists(),
+            "恢复封面不能删掉并发请求刚写好的 42.webp（R55-3）"
+        );
+        assert_eq!(std::fs::read(&concurrent).unwrap(), b"concurrent-webp");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
