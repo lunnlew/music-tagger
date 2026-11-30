@@ -2436,9 +2436,12 @@ mod write_guard_tests {
         use axum::extract::State;
         use std::sync::{Arc, Mutex};
 
+        // 生产读取方把空串当作「未设置」；scrape 的 RAII guard 恢复时也可能留下空串。
+        // 非空值会禁用 apply-all worker，本测试必须拒绝。
+        let no_workers = std::env::var("MT_NO_WORKERS").unwrap_or_default();
         assert!(
-            std::env::var("MT_NO_WORKERS").is_err(),
-            "本测试需要 apply-all 后台任务真实运行（不要设置 MT_NO_WORKERS）"
+            no_workers.is_empty(),
+            "本测试需要 apply-all 后台任务真实运行（MT_NO_WORKERS 未设置或空串）"
         );
 
         fn seed_track(conn: &Connection, id: i64, title: Option<&str>) {
