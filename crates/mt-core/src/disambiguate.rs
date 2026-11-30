@@ -43,40 +43,21 @@ const MARKERS: &[(&str, &str)] = &[
     ("样带", "demo"),
 ];
 
-fn strip_alias(base: &mut String, alias: &str) -> bool {
-    let mut found = false;
-    let mut from = 0usize;
-    while let Some(pos) = base[from..].find(alias) {
-        let start = from + pos;
-        let end = start + alias.len();
-        // 输入已经 normalized（无空格/标点），标记会连在一起；按子串匹配即可。
-        base.replace_range(start..end, " ");
-        found = true;
-        // 替换成一个空格，索引要按新长度推进，不能用原来的 end。
-        from = start + 1;
-    }
-    found
-}
-
-/// `(Remastered 2011)` 与 `(Remastered)` 应视为同一录音版本：年份只用于比较。
-/// `allowed` 只含「版本年份」；标题段里的年份不在其中，必须保留。
-fn strip_years(base: &mut String, allowed: &BTreeSet<String>) {
-    let chars: Vec<char> = base.chars().collect();
-    let mut out = String::with_capacity(base.len());
+/// 归一化片段里的 4 位年份，返回 `(字符起始位置, 长度)`。
+/// 位置是必要的：同值的标题年份与版本年份不能按「值」一起剥掉。
+fn year_runs(seg: &str) -> Vec<(usize, usize)> {
+    let chars: Vec<char> = seg.chars().collect();
+    let mut runs = Vec::new();
     let mut i = 0;
-    while i < chars.len() {
-        if i + 4 <= chars.len()
-            && chars[i..i + 4].iter().all(|c| c.is_ascii_digit())
-            && allowed.contains(&chars[i..i + 4].iter().copied().collect::<String>())
-        {
-            out.push(' ');
+    while i + 4 <= chars.len() {
+        if chars[i..i + 4].iter().all(|c| c.is_ascii_digit()) {
+            runs.push((i, 4));
             i += 4;
         } else {
-            out.push(chars[i]);
             i += 1;
         }
     }
-    *base = out;
+    runs
 }
 
 /// 按括号把输入切成片段：`Song 1999 (Remastered)` 的 1999 与标记分属不同片段，
@@ -118,42 +99,28 @@ fn segment_has_marker(seg: &str) -> bool {
     MARKERS.iter().any(|(alias, _)| seg.contains(*alias))
 }
 
-/// 收集归一化片段里的所有 4 位年份。
-fn collect_years(norm: &str, years: &mut BTreeSet<String>) {
-    let chars: Vec<char> = norm.chars().collect();
-    let mut i = 0;
-    while i + 4 <= chars.len() {
-        if chars[i..i + 4].iter().all(|c| c.is_ascii_digit()) {
-            years.insert(chars[i..i + 4].iter().copied().collect());
-            i += 4;
-        } else {
-            i += 1;
+/// 圈定可剥版本年份的**出现位置**（坐标系为归一化片段拼接后的整串）：
+/// 与标记同段的年份，或紧邻标记段的纯年份段。标题段里的年份不在其中。
+/// `normalized` 丢掉括号，必须回到 `split_by_parens` 的原始分段边界判断。
+fn version_year_ranges(segs: &[String]) -> Vec<(usize, usize)> {
+    let has_marker: Vec<bool> = segs.iter().map(|seg| segment_has_marker(seg)).collect();
+    let mut ranges = Vec::new();
+    let mut offset = 0usize;
+    for (i, seg) in segs.iter().enumerate() {
+        let year_only = seg.chars().count() == 4 && seg.chars().all(|c| c.is_ascii_digit());
+        // 相邻括号之间可能夹一个纯空白段，跳过后才是真正的「紧邻标记段」。
+        let prev = (0..i).rev().find(|&j| !segs[j].is_empty());
+        let next = (i + 1..segs.len()).find(|&j| !segs[j].is_empty());
+        let neighbor_has_marker =
+            prev.is_some_and(|j| has_marker[j]) || next.is_some_and(|j| has_marker[j]);
+        if has_marker[i] || (year_only && neighbor_has_marker) {
+            for (start, len) in year_runs(seg) {
+                ranges.push((offset + start, len));
+            }
         }
+        offset += seg.chars().count();
     }
-}
-
-/// 圈定可剥的「版本年份」：与标记同段的年份，以及紧邻标记段的纯年份段。
-/// `normalized` 丢掉括号，因此必须回到 `split_by_parens` 的原始边界判断；
-/// 标题段里的年份（如 `Song 1999 (Remastered)` 的 1999）不是版本年份。
-fn version_years(s: &str) -> BTreeSet<String> {
-    // 归一化后丢掉纯空白段（相邻括号之间的空格），否则 `(Remastered) (2011)`
-    // 的年份段会被空白段隔开，认不出紧邻的标记段。
-    let parts: Vec<String> = split_by_parens(s)
-        .into_iter()
-        .map(crate::search::normalized)
-        .filter(|seg| !seg.is_empty())
-        .collect();
-    let mut years = BTreeSet::new();
-    for (i, seg) in parts.iter().enumerate() {
-        let has_marker = segment_has_marker(seg);
-        let year_only = seg.len() == 4 && seg.chars().all(|c| c.is_ascii_digit());
-        let neighbor_has_marker = (i > 0 && segment_has_marker(&parts[i - 1]))
-            || (i + 1 < parts.len() && segment_has_marker(&parts[i + 1]));
-        if has_marker || (year_only && neighbor_has_marker) {
-            collect_years(seg, &mut years);
-        }
-    }
-    years
+    ranges
 }
 
 /// 从标题中提取录音版本标记，返回「去掉标记的基准标题」与规范化标记集合。
@@ -161,18 +128,43 @@ fn version_years(s: &str) -> BTreeSet<String> {
 /// 例：`晴天 (Live) (Remastered)` → `("晴天", {"live","remaster"})`。
 /// 输入字符串本身不被修改。
 pub fn version_markers(s: &str) -> (String, BTreeSet<String>) {
-    // 先在整串归一化文本上识别/剥离别名：括号被 normalized 去掉后，
-    // `(Radio) (Edit)` / `(Deluxe) (Edition)` 会连写成 MARKERS 里的多词别名（R55-2）。
-    let mut base = crate::search::normalized(s);
+    // 归一化会丢掉括号，先按原始分段边界圈定版本年份的出现位置（R55-1）。
+    let segs: Vec<String> = split_by_parens(s)
+        .into_iter()
+        .map(crate::search::normalized)
+        .collect();
+    let whole: String = segs.concat();
+    let year_ranges = version_year_ranges(&segs);
+
+    // 在整串上按 MARKERS 顺序逐字符剥离别名：跨括号的 `(Radio) (Edit)` /
+    // `(Deluxe) (Edition)` 会先连写成多词别名（R55-2）。同一次扫描只按位置剥年份，
+    // 同值的标题年份不会被误剥。
+    let aliases: Vec<(Vec<char>, &str)> = MARKERS
+        .iter()
+        .map(|(alias, canonical)| (alias.chars().collect(), *canonical))
+        .collect();
+    let chars: Vec<char> = whole.chars().collect();
+    let mut base = String::with_capacity(whole.len());
     let mut marks = BTreeSet::new();
-    for (alias, canonical) in MARKERS {
-        if strip_alias(&mut base, alias) {
-            marks.insert((*canonical).to_string());
+    let mut i = 0;
+    while i < chars.len() {
+        if let Some((len, canonical)) = aliases.iter().find_map(|(alias, canonical)| {
+            (chars.len() - i >= alias.len() && chars[i..i + alias.len()].iter().eq(alias.iter()))
+                .then_some((alias.len(), *canonical))
+        }) {
+            marks.insert(canonical.to_string());
+            base.push(' ');
+            i += len;
+        } else if year_ranges
+            .iter()
+            .any(|&(start, len)| start == i && len == 4)
+        {
+            base.push(' ');
+            i += 4;
+        } else {
+            base.push(chars[i]);
+            i += 1;
         }
-    }
-    // 只有存在版本标记时才可能有版本年份；具体哪些年份可剥由原始分段决定（R55-1）。
-    if !marks.is_empty() {
-        strip_years(&mut base, &version_years(s));
     }
     (base, marks)
 }
@@ -382,6 +374,22 @@ mod tests {
                 "{a} 应与 晴天 (Deluxe) 同分"
             );
         }
+    }
+
+    #[test]
+    fn title_years_survive_when_version_year_is_present() {
+        // 标题年份与版本年份同值时，只能剥版本年份那一段，不能按「年份值」全局剥。
+        let a = "Song 2011 (Remastered 2011)";
+        let b = "Song 2010 (Remastered 2010)";
+        let (ba, ma) = version_markers(a);
+        let (bb, mb) = version_markers(b);
+        assert_eq!(ma, mb, "两侧版本标记应相同");
+        assert!(ba.contains("2011"), "标题年份 2011 不应被剥掉: {ba}");
+        assert!(bb.contains("2010"), "标题年份 2010 不应被剥掉: {bb}");
+        assert!(
+            crate::score::similarity(a, b) < 1.0,
+            "标题年份是区分信息，即使同段存在版本年份也不能同分"
+        );
     }
 
     #[test]
