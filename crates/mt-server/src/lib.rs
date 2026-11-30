@@ -1400,31 +1400,10 @@ pub async fn run_server_with_hooks(
                            updated_at = unixepoch()",
                         params![track_id, status, score, payload, backoff],
                     );
-                        // 字段级来源：每条形如 {field, from, to, source, script_only}。
-                        // 只记有实际提案的字段；score 作为该字段的置信度。
-                        if status == "pending"
-                            && let Some(arr) = parsed
-                                .as_ref()
-                                .and_then(|v| v.get("proposals"))
-                                .and_then(|a| a.as_array())
-                        {
-                            for p in arr {
-                                let (Some(field), src) = (
-                                    p.get("field").and_then(|v| v.as_str()),
-                                    p.get("source")
-                                        .and_then(|v| v.as_str())
-                                        .unwrap_or("unknown"),
-                                ) else {
-                                    continue;
-                                };
-                                let _ = mt_db::repo::record_field_source(
-                                    &conn,
-                                    track_id,
-                                    field,
-                                    src,
-                                    score.unwrap_or(0.0),
-                                );
-                            }
+                        // 字段级来源：只记有实际提案的字段；score 作为该字段的置信度。
+                        // 独立成 seam，便于回归测试覆盖 payload → tag_field_source。
+                        if status == "pending" {
+                            record_scrape_field_sources(&conn, track_id, parsed.as_ref(), score);
                         }
                     }
                     tracing::info!(track_id, result = %log_msg, "scrape item done");
@@ -1527,6 +1506,37 @@ pub async fn run_server_with_hooks(
         .await?;
     Ok(())
 }
+
+/// 刮削提案的字段级来源写入：payload → tag_field_source。
+/// 只有 `status == "pending"` 的提案会走到这里；调用方负责该判断。
+fn record_scrape_field_sources(
+    conn: &Connection,
+    track_id: i64,
+    parsed: Option<&serde_json::Value>,
+    score: Option<f64>,
+) {
+    if let Some(arr) = parsed
+        .and_then(|v| v.get("proposals"))
+        .and_then(|a| a.as_array())
+    {
+        for p in arr {
+            let (Some(field), src) = (
+                p.get("field").and_then(|v| v.as_str()),
+                p.get("source")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unknown"),
+            ) else {
+                continue;
+            };
+            // `extra:` 是内部字段名（Discogs 等候选写成 `extra:label`），
+            // 详情面板按裸 key 查字段来源；不归一化则来源徽标不可见（#254）。
+            let field = field.strip_prefix("extra:").unwrap_or(field);
+            let _ =
+                mt_db::repo::record_field_source(conn, track_id, field, src, score.unwrap_or(0.0));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;
 

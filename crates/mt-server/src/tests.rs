@@ -2000,3 +2000,40 @@ fn batch_propose_fetches_sources_only_for_successful_ids() {
     assert_eq!(items[2]["ok"].as_bool(), Some(true));
     assert_eq!(items[3]["error"].as_bool(), Some(true));
 }
+
+/// 回归（issue #254）：刮削提案里的 `extra:label` 是内部字段名，详情面板按裸
+/// `label` 查字段来源。写 `tag_field_source` 前必须归一化，否则来源/置信度
+/// 徽标在界面上不可见（PR #251 只修了接受建议路径，刮削路径仍漏）。
+#[test]
+fn scrape_normalizes_extra_prefix_in_field_source() {
+    let conn = mt_db::open_migrated(":memory:").unwrap();
+    conn.execute(
+        "INSERT INTO library (id, name, base_dir, created_at) VALUES (1, 'L', '/m', 0)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO track (id, library_id, rel_path, path_key, file_size, mtime,
+                            duration_sec, last_seen_at)
+         VALUES (1, 1, 't.flac', 't.flac', 10, 1, 100, 1)",
+        [],
+    )
+    .unwrap();
+
+    let payload = serde_json::json!({
+        "ok": true,
+        "proposals": [
+            {"field": "extra:label", "from": null, "to": "环球唱片", "source": "discogs"}
+        ]
+    });
+    crate::record_scrape_field_sources(&conn, 1, Some(&payload), Some(0.9));
+
+    let rows = mt_db::repo::field_sources(&conn, 1).unwrap();
+    assert_eq!(rows.len(), 1, "只应写一条字段来源：{rows:?}");
+    assert_eq!(rows[0].0, "label", "extra 前缀不得写进字段来源");
+    assert_eq!(rows[0].1, "discogs", "来源标签不应被改写");
+    assert!(
+        rows.iter().all(|(field, ..)| !field.starts_with("extra:")),
+        "不得残留 extra: 行：{rows:?}"
+    );
+}
