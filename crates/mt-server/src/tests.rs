@@ -558,6 +558,69 @@ fn unselected_source_candidates_never_enter_writable_proposals() {
 }
 
 #[test]
+fn alternatives_score_asymmetry_album_absent_track_present() {
+    // #208：两条路径刻意不对称——专辑级（merge_by_field）的 alternatives 不带来源置信度，
+    // 逐曲级（collect_multi_source_evidence）的 alternatives 携带 hit.score。
+    // #99 决策前不得把两者混进同一套基于 score 的裁决；本用例锁住当前语义。
+    let p = |field: &str, to: &str, source: &str| musicbrainz::Proposal {
+        script_only: false,
+        field: field.into(),
+        from: None,
+        to: to.into(),
+        source: source.into(),
+        alternatives: Vec::new(),
+    };
+    let hit =
+        |source: &str, score: f32, proposals: Vec<musicbrainz::Proposal>| textsource::UnifiedHit {
+            source: source.into(),
+            score,
+            proposals,
+            reason: String::new(),
+            meta: mt_core::TrackMeta::default(),
+            fingerprint_miss: false,
+        };
+
+    // 路径一：专辑级合并（MB 首候选 + Discogs 同字段异值）。
+    let album_out = merge_by_field(
+        vec![p("year", "1993", "musicbrainz")],
+        vec![p("year", "1994", "discogs")],
+    );
+    let album_alt = album_out[0]
+        .alternatives
+        .iter()
+        .find(|a| a.source == "discogs")
+        .expect("专辑级异值必须保留为 alternatives");
+    assert_eq!(
+        album_alt.score, None,
+        "专辑级 alternatives 不带来源置信度（score 缺失）"
+    );
+
+    // 路径二：逐曲级多源证据（选中源 MB + 非选中源 Discogs，同一字段值）。
+    let selected = hit("musicbrainz", 0.9, vec![p("year", "1993", "musicbrainz")]);
+    let other = hit("discogs", 0.75, vec![p("year", "1994", "discogs")]);
+    let (track_top, _) = collect_multi_source_evidence(&selected, &[other]);
+    let track_alt = track_top[0]
+        .alternatives
+        .iter()
+        .find(|a| a.source == "discogs")
+        .expect("逐曲级异值必须保留为 alternatives");
+    assert_eq!(
+        track_alt.score,
+        Some(0.75_f64),
+        "逐曲级 alternatives 必须携带非选中命中的 hit.score"
+    );
+
+    // 同一字段/来源/值：两条路径刻意只差 score 语义，不得混用。
+    assert_eq!(album_alt.field, track_alt.field);
+    assert_eq!(album_alt.to, track_alt.to);
+    assert_eq!(album_alt.source, track_alt.source);
+    assert_ne!(
+        album_alt.score, track_alt.score,
+        "专辑级无 score、逐曲级有 score 的不对称必须保持"
+    );
+}
+
+#[test]
 fn non_music_paths_queue_last() {
     // 用真实 schema 验证排序：普通歌曲 → 排在 DJ/听书/现场 前面
     let d = tmp("non-music-rank");
