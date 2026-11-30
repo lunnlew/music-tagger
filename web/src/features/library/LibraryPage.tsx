@@ -11,7 +11,8 @@ import { AppShell } from "../../components/AppShell";
 import { t, useLang } from "../../i18n";
 import { useTransientMessage } from "../../components/useTransientMessage";
 import { DetailPanel } from "./DetailPanel";
-import { BrowseView } from "./BrowseView";
+import { BrowseView, browseCopy } from "./BrowseView";
+import type { BrowseData, BrowseKind } from "./BrowseView";
 import type { SmartFilter } from "./Sidebar";
 import { TrackTable } from "./TrackTable";
 import { QueueBar } from "./QueueBar";
@@ -173,6 +174,14 @@ export function LibraryPage() {
     enabled: view === "artists" && current.id > 0,
     retry: 0,
   });
+
+  // 浏览三视图的数据源集中在这一张表：加一种视角只改这里。
+  // （原先 items / total 是两组嵌套三元分派，每加一种视角要改两处。）
+  const browseData: Record<BrowseKind, BrowseData> = {
+    artists: { items: artistsQ.data?.items ?? [], total: artistsQ.data?.total ?? 0 },
+    albums: { items: albumsQ.data?.items ?? [], total: albumsQ.data?.total ?? 0 },
+    folders: { items: foldersQ.data?.items ?? [], total: foldersQ.data?.total ?? 0 },
+  };
 
   const countsQ = useQuery({
     queryKey: ["counts", current.id],
@@ -803,19 +812,10 @@ export function LibraryPage() {
       )}
       {view !== "tracks" && (
         <div className="browse-head">
-          <span className="bh-t">
-            {view === "artists"
-              ? t("按艺术家浏览", lang)
-              : view === "albums"
-                ? t("按专辑浏览", lang)
-                : t("按文件夹浏览", lang)}
-          </span>
+          <span className="bh-t">{browseCopy(view, lang).title}</span>
           <span className="bh-n num">
-            {view === "artists"
-              ? (artistsQ.data?.total ?? 0)
-              : view === "albums"
-                ? (albumsQ.data?.total ?? 0)
-                : (foldersQ.data?.total ?? 0)}{" "}
+            {browseData[view].total}
+            {" "}
             {t("项", lang)}
           </span>
           <span className="spacer" />
@@ -827,20 +827,8 @@ export function LibraryPage() {
       {view !== "tracks" ? (
         <BrowseView
           kind={view}
-          items={
-            view === "artists"
-              ? (artistsQ.data?.items ?? [])
-              : view === "albums"
-                ? (albumsQ.data?.items ?? [])
-                : (foldersQ.data?.items ?? [])
-          }
-          total={
-            view === "artists"
-              ? (artistsQ.data?.total ?? 0)
-              : view === "albums"
-                ? (albumsQ.data?.total ?? 0)
-                : (foldersQ.data?.total ?? 0)
-          }
+          items={browseData[view].items}
+          total={browseData[view].total}
           query={artistQuery}
           onQuery={setArtistQuery}
           onPick={(name) => {
