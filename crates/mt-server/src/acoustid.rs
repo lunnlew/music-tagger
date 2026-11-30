@@ -1224,6 +1224,20 @@ mod tests {
                 "{name}: 任何等待都不应超过 60s"
             );
         }
+        // #246 端到端：真实 HTTP 头 "600" 必须先被解析成封顶的 Some(60)，
+        // 不能退化成 None（否则 effective_wait 会退回 <=6s 的指数退避）。
+        let parsed_600 =
+            mt_sources::http::parse_retry_after_seconds("600", std::time::SystemTime::now());
+        assert_eq!(
+            parsed_600,
+            Some(60),
+            "600 秒 Retry-After 必须封顶为 Some(60)，不能丢掉服务端提示"
+        );
+        assert_eq!(
+            effective_wait(&policy, 0, 429, parsed_600),
+            Some(std::time::Duration::from_secs(60)),
+            "封顶后的服务端提示必须胜过 6s 指数退避"
+        );
     }
 
     #[test]

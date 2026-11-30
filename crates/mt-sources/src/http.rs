@@ -292,8 +292,11 @@ const RETRY_AFTER_MAX_SECONDS: u64 = 60;
 /// 解析 `Retry-After` 响应头（RFC 7231 §7.1.3）：支持 delta-seconds 与
 /// IMF-fixdate（如 `Wed, 21 Oct 2015 07:28:00 GMT`）。
 ///
-/// 返回相对 `now` 还需等待的秒数；不可解析、日期已过去或等待超过 60 秒返回 `None`，
-/// 让调用方退回有界退避。纯函数，便于表驱动单测，不依赖真实时钟/网络。
+/// 返回相对 `now` 还需等待的秒数，按 `RETRY_AFTER_MAX_SECONDS`（60 秒）封顶；
+/// 仅空头、不可解析或日期已过去才返回 `None`（让调用方退回有界退避）。
+/// 超出上限必须保留 `Some(60)`：调用方用 `None` 判断「服务端没给 Retry-After」，
+/// 丢掉提示会让 MB 首请求 503 直接熔断（#87/#81）、AcoustID 退化成 <=6s 退避（#246）。
+/// 纯函数，便于表驱动单测，不依赖真实时钟/网络。
 pub fn parse_retry_after_seconds(header: &str, now: std::time::SystemTime) -> Option<u64> {
     let h = header.trim();
     if h.is_empty() {
@@ -304,7 +307,7 @@ pub fn parse_retry_after_seconds(header: &str, now: std::time::SystemTime) -> Op
     } else {
         parse_http_date_seconds(h, now)?
     };
-    (wait <= RETRY_AFTER_MAX_SECONDS).then_some(wait)
+    Some(wait.min(RETRY_AFTER_MAX_SECONDS))
 }
 
 fn parse_http_date_seconds(s: &str, now: std::time::SystemTime) -> Option<u64> {
@@ -523,10 +526,19 @@ mod tests {
         for header in ["61", "120", "18446744073709551615"] {
             assert_eq!(
                 parse_retry_after_seconds(header, now),
-                None,
-                "超出 60 秒上限的 Retry-After 必须走有界退避：{header}"
+                Some(60),
+                "超出 60 秒上限的 Retry-After 必须封顶为 Some(60) 保留服务端提示：{header}"
             );
         }
+    }
+
+    /// #246：`parse("120")` 必须返回封顶后的 `Some(60)`，不能返回 `None`——
+    /// `None` 会被调用方当成「服务端没给 Retry-After」：MB 首请求直接 `mark_busy(60)`，
+    /// AcoustID 退化成 <=6s 指数退避。
+    #[test]
+    fn retry_after_120_is_capped_not_dropped() {
+        let now = std::time::SystemTime::now();
+        assert_eq!(parse_retry_after_seconds("120", now), Some(60));
     }
 
     #[test]
@@ -536,8 +548,8 @@ mod tests {
         let header = "Fri, 31 Dec 9999 23:59:59 GMT";
         assert_eq!(
             parse_retry_after_seconds(header, now),
-            None,
-            "远超 60 秒上限的 HTTP-date 必须走有界退避"
+            Some(60),
+            "远超 60 秒上限的 HTTP-date 必须封顶为 Some(60)，不能丢掉服务端提示"
         );
     }
 

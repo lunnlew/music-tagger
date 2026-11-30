@@ -99,6 +99,17 @@ fn recording_with<C: mt_sources::http::HttpGetWithStatus>(
     recording_id: &str,
     client: &C,
 ) -> Result<MbRecording, String> {
+    recording_with_sleep(conn, recording_id, client, std::thread::sleep)
+}
+
+/// 与 `recording_with` 相同，但 sleep 可注入（测试用，不真的等待 60 秒）。
+/// 与 AcoustID 的 `lookup_online_with_sleep` 采用同一个测试接缝。
+fn recording_with_sleep<C: mt_sources::http::HttpGetWithStatus>(
+    conn: &Connection,
+    recording_id: &str,
+    client: &C,
+    mut sleep: impl FnMut(std::time::Duration),
+) -> Result<MbRecording, String> {
     if let Some(hit) = cached(conn, recording_id) {
         return Ok(hit);
     }
@@ -159,7 +170,7 @@ fn recording_with<C: mt_sources::http::HttpGetWithStatus>(
                     body = %body.chars().take(160).collect::<String>(),
                     "musicbrainz busy, backing off"
                 );
-                std::thread::sleep(std::time::Duration::from_secs(wait));
+                sleep(std::time::Duration::from_secs(wait));
             }
             // #87：带 Retry-After 的 503/429 重试耗尽后也必须熔断，避免整批继续打 MB。
             Ok(mt_sources::http::HttpReply { status, .. }) if status == 503 || status == 429 => {
@@ -175,7 +186,7 @@ fn recording_with<C: mt_sources::http::HttpGetWithStatus>(
             Err(mt_sources::http::HttpError::Transport(e)) if attempt < 4 => {
                 // TLS 握手被对端断开、连接重置都很常见，重试通常就好了
                 tracing::warn!(error = %e, attempt, "musicbrainz transport error, retrying");
-                std::thread::sleep(std::time::Duration::from_secs(match attempt {
+                sleep(std::time::Duration::from_secs(match attempt {
                     1 => 2,
                     2 => 5,
                     _ => 10,
@@ -603,6 +614,33 @@ mod tests {
             fake.calls.load(std::sync::atomic::Ordering::SeqCst),
             2,
             "首次 503 必须按 Retry-After 退避重试一次"
+        );
+    }
+
+    /// #246：真实响应头 `Retry-After: 120` 必须被解析成封顶的 60 秒并保留服务端提示。
+    /// 若解析成 `None`，首请求 503 会走 `mark_busy(60)` 熔断分支（违反 #87），
+    /// 客户端只被调用 1 次且直接返回 Err。
+    #[test]
+    fn recording_honors_capped_retry_after_header_on_first_503() {
+        let conn = test_conn();
+        let hint = mt_sources::http::parse_retry_after_seconds("120", std::time::SystemTime::now());
+        assert_eq!(hint, Some(60), "响应头 120 秒必须封顶为 Some(60)");
+        let fake = SeqMbGet::new(vec![(503, hint), (200, None)]);
+        let sleeps: std::sync::Mutex<Vec<std::time::Duration>> = std::sync::Mutex::new(Vec::new());
+        let rec = recording_with_sleep(&conn, "r-ra-cap", &fake, |d| {
+            sleeps.lock().unwrap_or_else(|e| e.into_inner()).push(d);
+        })
+        .expect("首次 503 带 Retry-After: 120 必须退避重试，不能被熔断短路");
+        assert_eq!(rec.title.as_deref(), Some("晴天"));
+        assert_eq!(
+            fake.calls.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "首请求不得因解析丢掉 Retry-After 而 mark_busy(60)"
+        );
+        assert_eq!(
+            sleeps.into_inner().unwrap_or_else(|e| e.into_inner()),
+            vec![std::time::Duration::from_secs(60)],
+            "服务端提示必须被遵守，只是按 60 秒绝对上限封顶"
         );
     }
 
