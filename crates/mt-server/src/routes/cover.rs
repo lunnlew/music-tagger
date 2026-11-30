@@ -99,6 +99,30 @@ pub(crate) async fn api_get_cover(
     StatusCode::NO_CONTENT.into_response()
 }
 
+/// PUT 路径的阻塞段：建目录、归档旧封面、开独立写连接、原子写盘并记索引。
+/// 与 `api_cover_from_url` 对齐，整段放进 `spawn_blocking`，不在 async worker 上做同步 I/O。
+fn store_put_cover_blocking(
+    data_dir: &Path,
+    db_path: &Path,
+    id: i64,
+    body: &[u8],
+    mime: &str,
+) -> Result<std::path::PathBuf, String> {
+    let dir = data_dir.join("covers");
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        return Err(e.to_string());
+    }
+    // 覆盖前先归档旧封面，方便回退
+    archive_cover(data_dir, id);
+    // 统一走原子写盘：临时文件 + rename + 只清理 mtime 严格更早的其它扩展名。
+    // 手写 remove_file + fs::write 会删掉并发请求刚写好的封面（R55-3 / #200）。
+    // 用独立写连接（busy_timeout=30s）：先在 cover 锁内完成文件 + 索引写入，
+    // 再按需拿共享 db，避免与 DELETE 的「cover 锁 → db」顺序相反造成死锁。
+    let conn = mt_db::open(db_path).map_err(|e| e.to_string())?;
+    coversource::store_bytes_with_cover_at(data_dir, &conn, id, body, mime)
+        .map_err(|e| e.to_string())
+}
+
 pub(crate) async fn api_put_cover(
     State(st): State<AppState>,
     AxumPath(id): AxumPath<i64>,
@@ -120,30 +144,23 @@ pub(crate) async fn api_put_cover(
         "image/webp" => "webp",
         _ => "jpg",
     };
-    let dir = st.data_dir.join("covers");
-    if let Err(e) = std::fs::create_dir_all(&dir) {
-        return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string());
-    }
-    let mime = match ext {
+    let mime: &'static str = match ext {
         "png" => "image/png",
         "webp" => "image/webp",
         _ => "image/jpeg",
     };
-    // 覆盖前先归档旧封面，方便回退
-    archive_cover(&st.data_dir, id);
-    // 统一走原子写盘：临时文件 + rename + 只清理 mtime 严格更早的其它扩展名。
-    // 手写 remove_file + fs::write 会删掉并发请求刚写好的封面（R55-3 / #200）。
-    // 用独立 mt_db 写连接（busy_timeout=30s）：先在 cover 锁内完成文件 + 索引写入，
-    // 再按需拿共享 db，避免与 DELETE 的「cover 锁 → db」顺序相反造成死锁。
     let db_path = st.db_path.clone();
     let data_dir = st.data_dir.clone();
-    let stored = (|| -> Result<std::path::PathBuf, String> {
-        let conn = mt_db::open(&db_path).map_err(|e| e.to_string())?;
-        coversource::store_bytes_with_cover_at(&data_dir, &conn, id, &body, mime)
-            .map_err(|e| e.to_string())
-    })();
-    if let Err(e) = stored {
-        return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e);
+    // Bytes 是引用计数克隆：阻塞段拿独立句柄，handler 后面写音频文件仍可用 body。
+    let store_body = body.clone();
+    let stored = tokio::task::spawn_blocking(move || {
+        store_put_cover_blocking(&data_dir, &db_path, id, &store_body, mime)
+    })
+    .await;
+    match stored {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e),
+        Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     }
     // 文件与 cover_at(Some) 已由 helper 在同一把 per-track 锁内写完。
 
@@ -429,6 +446,102 @@ mod tests {
         assert_eq!(std::fs::read(&concurrent).unwrap(), b"concurrent-png");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// R253-L1 行为侧守卫：把阻塞段挪进 spawn_blocking 后，PUT 仍必须落封面文件，
+    /// 并在同一路径写入 cover_at(Some(真实文件 mtime))。与下面的源码守卫互补。
+    #[tokio::test]
+    async fn put_cover_route_stores_file_and_cover_at_with_real_mtime() {
+        const TRACK_ID: i64 = 4243;
+        let dir = temp_cover_dir("cover-route-put-cover-at");
+        let st = test_state(&dir);
+        {
+            let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+            conn.execute(
+                "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/m')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO track (id, library_id, path_key, rel_path, cover_at)
+                 VALUES (?1, 1, ?2, ?2, 0)",
+                rusqlite::params![TRACK_ID, "put-cover-at"],
+            )
+            .unwrap();
+        }
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::CONTENT_TYPE,
+            "image/png".parse().unwrap(),
+        );
+        let res = api_put_cover(
+            State(st.clone()),
+            AxumPath(TRACK_ID),
+            headers,
+            Bytes::from_static(b"put-png"),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::OK);
+
+        let stored = dir.join("covers").join(format!("{TRACK_ID}.png"));
+        assert_eq!(std::fs::read(&stored).unwrap(), b"put-png");
+        let at: Option<i64> = {
+            let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+            conn.query_row(
+                "SELECT cover_at FROM track WHERE id = ?1",
+                [TRACK_ID],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        let version = std::fs::metadata(&stored)
+            .unwrap()
+            .modified()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        assert_eq!(at, Some(version), "cover_at 必须取写入文件的真实 mtime");
+        assert!(at.is_some_and(|v| v > 0));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// R253-L1 结构侧守卫：阻塞段必须整段经 spawn_blocking，async handler 内
+    /// 不得再同步开库/写盘。源码守卫沿用 repo 既有 include_str! 风格；用 concat!
+    /// 拆 needle，避免守卫自身文本造成误命中。
+    #[test]
+    fn put_cover_blocking_work_runs_through_spawn_blocking() {
+        let src = include_str!("cover.rs");
+        let handler_at = src
+            .find("pub(crate) async fn api_put_cover(")
+            .expect("api_put_cover 必须存在");
+        let tail = &src[handler_at..];
+        let handler = &tail[..tail.find("\npub(crate) async fn ").unwrap_or(tail.len())];
+        assert!(
+            handler.contains(concat!("tokio", "::task::spawn_blocking")),
+            "PUT 阻塞段必须走 spawn_blocking：\n{handler}"
+        );
+        assert!(
+            !handler.contains(concat!("mt_db", "::open(")),
+            "async handler 内不得同步开库：\n{handler}"
+        );
+        assert!(
+            !handler.contains(concat!("store_bytes_with_cover_at", "(")),
+            "async handler 内不得同步调用封面写盘 helper：\n{handler}"
+        );
+
+        let helper_at = src
+            .find("fn store_put_cover_blocking(")
+            .expect("阻塞段 helper 必须存在");
+        let tail = &src[helper_at..];
+        let helper = &tail[..tail.find("\n}\n").unwrap_or(tail.len())];
+        assert!(
+            helper.contains(concat!("mt_db", "::open("))
+                && helper.contains(concat!("store_bytes_with_cover_at", "(")),
+            "开库 + 写盘 + 记索引必须同在阻塞段 helper 内：\n{helper}"
+        );
     }
 
     #[tokio::test]
