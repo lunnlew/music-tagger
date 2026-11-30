@@ -2329,6 +2329,181 @@ mod tests {
         }
     }
 
+    /// R17-F88-2 / #219：M19 迁移新增的 label / catalog_no / track_total 三列
+    /// 必须被 track_ctx 按列名读出。全离线确定性 fixture：迁移库 + 真实列名写入。
+    fn migrated_track_ctx_db() -> rusqlite::Connection {
+        let conn = mt_db::open_migrated(":memory:").expect("内存库应可迁移");
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/x')",
+            [],
+        )
+        .unwrap();
+        for id in 1..=2i64 {
+            conn.execute(
+                "INSERT INTO track (id, library_id, rel_path, path_key) VALUES (?1, 1, ?2, ?2)",
+                params![id, format!("t{id}.mp3")],
+            )
+            .unwrap();
+        }
+        // track 1：三列都有真实值；track 2：三列都未写（NULL）。
+        conn.execute(
+            "INSERT INTO tag (track_id, album, artist, year, title, track_no,
+                              label, catalog_no, track_total)
+             VALUES (1, '叶惠美', '周杰伦', 2003, '曲1', 1, '华纳', 'CAT-2003', 13)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tag (track_id, album, artist, year, title, track_no)
+             VALUES (2, '乐与怒', 'Beyond', 1992, '曲2', 2)",
+            [],
+        )
+        .unwrap();
+        conn
+    }
+
+    #[test]
+    fn track_ctx_reads_extra_columns_after_migration() {
+        let conn = migrated_track_ctx_db();
+        let ctx = track_ctx(&conn, 1);
+        assert_eq!(ctx.album.as_deref(), Some("叶惠美"));
+        assert_eq!(ctx.artist.as_deref(), Some("周杰伦"));
+        assert_eq!(ctx.year, Some(2003));
+        assert_eq!(ctx.title.as_deref(), Some("曲1"));
+        assert_eq!(ctx.track_no, Some(1));
+        assert_eq!(ctx.label.as_deref(), Some("华纳"), "迁移后 label 必须读出");
+        assert_eq!(
+            ctx.catalog_no.as_deref(),
+            Some("CAT-2003"),
+            "迁移后 catalog_no 必须读出"
+        );
+        assert_eq!(ctx.track_total, Some(13), "迁移后 track_total 必须读出 i32");
+    }
+
+    #[test]
+    fn track_ctx_missing_extra_columns_never_produce_wrong_values() {
+        let conn = migrated_track_ctx_db();
+        let ctx = track_ctx(&conn, 2);
+        assert_eq!(ctx.album.as_deref(), Some("乐与怒"), "基础列仍应正常读取");
+        assert_eq!(ctx.track_no, Some(2));
+        assert_eq!(ctx.label, None, "NULL label 不得变成空串/占位值");
+        assert_eq!(ctx.catalog_no, None, "NULL catalog_no 不得变成空串/占位值");
+        assert_eq!(ctx.track_total, None, "NULL track_total 不得变成 0");
+
+        // 未迁移的旧库没有这三列：查询失败只能回退到默认值，不能拼出错值。
+        let legacy = rusqlite::Connection::open_in_memory().unwrap();
+        legacy
+            .execute_batch(
+                "CREATE TABLE tag(track_id INTEGER PRIMARY KEY, album TEXT, artist TEXT,
+                  year INTEGER, title TEXT, track_no INTEGER);
+                 INSERT INTO tag(track_id, album, artist, year, title, track_no)
+                 VALUES (1, '旧库', 'X', 2000, '曲', 1);",
+            )
+            .unwrap();
+        let legacy_ctx = track_ctx(&legacy, 1);
+        assert_eq!(legacy_ctx.label, None);
+        assert_eq!(legacy_ctx.catalog_no, None);
+        assert_eq!(legacy_ctx.track_total, None);
+    }
+
+    /// 提案 → 写模型 → track_ctx 回读闭环：extra:* 必须落到强类型列，
+    /// 且写回的列名与 track_ctx 读取的列名一致。
+    #[test]
+    fn extra_proposals_reach_typed_write_model_and_track_ctx_round_trip() {
+        let conn = migrated_track_ctx_db();
+        let mut sources = crate::sources::defaults();
+        sources
+            .iter_mut()
+            .find(|s| s.id == "musicbrainz")
+            .expect("默认源清单应含 musicbrainz")
+            .enabled = false;
+        crate::sources::save(&conn, &sources).unwrap();
+        discogssource::save(
+            &conn,
+            &discogssource::Config {
+                enabled: true,
+                token: "test-token-219".into(),
+            },
+        )
+        .unwrap();
+        let titles: Vec<String> = (1..=13).map(|i| format!("曲{i}")).collect();
+        let seeded = discogssource::lookup_with_detail(
+            &conn,
+            "乐与怒",
+            Some("Beyond"),
+            |_| {
+                Ok(vec![mt_sources::Candidate {
+                    source: Some("discogs".into()),
+                    release_id: "219".into(),
+                    title: "乐与怒".into(),
+                    artist: Some("Beyond".into()),
+                    year: Some(1992),
+                    track_count: None,
+                    extra: Default::default(),
+                }])
+            },
+            |_| {
+                Ok(mt_sources::DiscogsRelease {
+                    id: 219,
+                    title: "乐与怒".into(),
+                    year: Some(1992),
+                    artists: vec!["Beyond".into()],
+                    labels: vec![("华纳".into(), "CAT-219".into())],
+                    formats: vec!["CD".into()],
+                    track_titles: titles.clone(),
+                    cover_url: Some("https://img/cover.jpg".into()),
+                    images: Vec::new(),
+                })
+            },
+        )
+        .expect("预置 Discogs 缓存应成功")
+        .expect("Discogs 应命中注入候选");
+        assert_eq!(seeded.track_count, Some(13));
+
+        // track 2 本地三列均为 NULL → 必须产生三条 extra:* 提案。
+        let proposals = album_level_proposals(&conn, 2);
+        let proposal = |field: &str| {
+            proposals
+                .iter()
+                .find(|p| p.field == field && p.source == "discogs")
+                .unwrap_or_else(|| panic!("缺少 {field} 提案：{proposals:?}"))
+        };
+        let label_p = proposal("extra:label");
+        let catno_p = proposal("extra:catalog_no");
+        let total_p = proposal("extra:track_total");
+        assert_eq!(label_p.to, "华纳");
+        assert_eq!(catno_p.to, "CAT-219");
+        assert_eq!(total_p.to, "13");
+
+        // 生产共享映射（Field::from_key → TagSet::set_extra）模拟接受提案。
+        let mut tags = mt_core::TagSet::default();
+        for p in [label_p, catno_p, total_p] {
+            let field = mt_core::Field::from_key(&p.field).expect("extra:* 必须可解析");
+            match field {
+                mt_core::Field::Extra(k) => tags.set_extra(&k, Some(p.to.clone())),
+                other => panic!("extra 提案不应解析为 {other:?}"),
+            }
+        }
+        assert_eq!(tags.label.as_deref(), Some("华纳"));
+        assert_eq!(tags.catalog_no.as_deref(), Some("CAT-219"));
+        assert_eq!(
+            tags.track_total,
+            Some(13),
+            "extra:track_total 必须落到 i32 强类型列"
+        );
+
+        // 写回同名三列再由 track_ctx 读回：提案写模型与读取列必须对齐。
+        conn.execute(
+            "UPDATE tag SET label = ?1, catalog_no = ?2, track_total = ?3 WHERE track_id = 2",
+            params![tags.label, tags.catalog_no, tags.track_total],
+        )
+        .unwrap();
+        let ctx = track_ctx(&conn, 2);
+        assert_eq!(ctx.label, tags.label);
+        assert_eq!(ctx.catalog_no, tags.catalog_no);
+        assert_eq!(ctx.track_total, tags.track_total);
+    }
+
     /// R51-5：批量 seam 按位置消费 fetch 结果，锁死「不同专辑 A/B/C 输入时返回值
     /// 严格等长同序」的契约；输入 id 故意乱序，排除「恰好按排序返回」的巧合。
     /// 现有实现本就满足契约，故本测试为 GREEN-only（无可失败前置条件）。
