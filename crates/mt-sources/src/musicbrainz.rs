@@ -466,6 +466,37 @@ mod tests {
         );
     }
 
+    /// #288 / R-RRA-H1（限流形态）：**429 + Retry-After** 是最需要读取服务端提示的场景。
+    ///
+    /// 与上面 503 用例走**同一条生产调用链**（`search_release` →
+    /// `search_release_with_sleep` → `retry::run_with_retry_after`），只是状态码换成
+    /// 限流专用的 429。断言注入的 sleep 收到服务端给的 7 秒，而不是
+    /// `RetryPolicy::default()` 的 1.2 秒指数退避——「只加 API 不接线」会在这里变红。
+    #[test]
+    fn search_release_honors_retry_after_on_429() {
+        let (fake, calls) = RetryAfterClient::new(vec![(429, Some(7)), (200, None)]);
+        let mb = mb_with(fake);
+        let q = ReleaseQuery {
+            title: "夏".into(),
+            artist: None,
+        };
+        let mut sleeps: Vec<Duration> = Vec::new();
+        let hits = mb
+            .search_release_with_sleep(&q, |d| sleeps.push(d))
+            .expect("429 + Retry-After 后必须退避重试并成功");
+        assert_eq!(hits.len(), 1, "第二次尝试应拿到 release");
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "429 后必须重试一次（总共两次请求）"
+        );
+        assert_eq!(
+            sleeps,
+            vec![Duration::from_secs(7)],
+            "必须按服务端 Retry-After: 7 等待，而不是 1.2 秒指数退避：{sleeps:?}"
+        );
+    }
+
     /// #288（STD-1）：4xx 是**确定性错误** —— 只请求一次即失败，且**不触发 30 秒熔断**。
     ///
     /// 行为变化（对齐 `retry::retryable_status` 与 mt-server 已上线的 recording 路径）：
