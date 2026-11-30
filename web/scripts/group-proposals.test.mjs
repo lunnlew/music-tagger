@@ -2,10 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { groupProposals } from "../src/features/review/groupProposals.ts";
 
-/** 最小条目：分组逻辑只用到 track_id / album_key / current.album。 */
-const item = (track_id, album_key, album) => ({
+/** 最小条目：分组逻辑只用到 track_id / album_key / current.album（risk 可选，默认 0）。 */
+const item = (track_id, album_key, album, risk = 0) => ({
   track_id,
-  risk: 0,
+  risk,
   current: { title: "", artist: "", album },
   proposals: [],
   album_key,
@@ -87,6 +87,45 @@ test("falls back to Map grouping when Object.groupBy is unavailable", () => {
   } finally {
     globalThis.Object.groupBy = originalGroupBy;
   }
+});
+
+test("accepted #154 tradeoff (分组优先): same-album aggregation moves A70(0.70) before B80(0.80)", () => {
+  // #154 裁决（选项 1，分组优先）：同专辑条目聚成一组、共享「接受整张专辑」按钮，
+  // 因此跨组不保证严格全局风险序。输入按风险降序 A(.90) / B(.80) / A(.70) 进来，
+  // 两条 A 被聚成一组后展开序变成 A90, A70, B80 —— 低风险的 A70 明确排在高风险的
+  // B80 之前，这是被接受的取舍，此测试显式锁定它。
+  const groups = groupProposals(
+    [
+      item("A90", "k-A", "A", 0.9),
+      item("B80", "k-B", "B", 0.8),
+      item("A70", "k-A", "A", 0.7),
+    ],
+    "未知专辑",
+  );
+
+  assert.deepEqual(
+    groups.map((g) => [g.key, g.items.map((p) => p.track_id)]),
+    [
+      ["k-A", ["A90", "A70"]],
+      ["k-B", ["B80"]],
+    ],
+    "#154 分组优先取舍：同专辑聚合为 A:[A90,A70]、B:[B80] 两组",
+  );
+  assert.deepEqual(
+    groups[0].items.map((p) => p.risk),
+    [0.9, 0.7],
+    "组内保持风险降序（调用方已排序 + 分桶保序）",
+  );
+  const flattened = groups.flatMap((g) => g.items.map((p) => p.track_id));
+  assert.deepEqual(
+    flattened,
+    ["A90", "A70", "B80"],
+    "#154 分组优先取舍：展开序为 A90,A70,B80，跨组不保证严格全局风险序",
+  );
+  assert.ok(
+    flattened.indexOf("A70") < flattened.indexOf("B80"),
+    "#154 分组优先取舍：低风险的 A70(0.70) 明确位于高风险的 B80(0.80) 之前",
+  );
 });
 
 test("integer-like keys enumerate numerically in fallback like native Object.groupBy", () => {
