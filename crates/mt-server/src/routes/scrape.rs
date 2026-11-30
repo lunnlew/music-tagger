@@ -1050,8 +1050,14 @@ pub(crate) struct ProposeOutcome {
     pub ok: bool,
     pub score: Option<f64>,
     pub proposals: Vec<musicbrainz::Proposal>,
-    /// 非选中源独有字段的候选证据（#116）：只进 payload 供冲突判定，
-    /// 不在 `proposals` 写盘集合里，写闸门消费方读不到也不会写。
+    /// 非选中源独有字段的候选证据（#98 / #116）。
+    ///
+    /// 唯一出口是 `to_payload`：payload 会被持久化到 `scrape_proposal.payload`，
+    /// 也随刮削接口回传，所以 evidence 是「存得下、看得到」的观测数据。
+    /// 消费方待 #99（产品决策，尚未实现）：当前没有任何写入路径读它——
+    /// 它不在 `proposals` 写盘集合里，不参与 ConfirmedPatch 自动写入。
+    /// 注意：这与 mt-api 的 `FieldEvidenceDto` / `matcher::FieldEvidence`
+    /// 是两套不同的模型，别因为有同名字段就以为这里已有消费方。
     pub evidence: Vec<mt_core::FieldCandidate>,
     pub reason: Option<String>,
     pub fingerprint_miss: bool,
@@ -2782,6 +2788,54 @@ mod tests {
                 .unwrap_or(0.0)
                 > 0.95,
             "同曲两源的 second_score 应可读取：{payload}"
+        );
+    }
+
+    /// #209 / review:crates/mt-server/src/routes/scrape.rs:maintainability:evidence-no-consumer
+    /// 源码守卫：evidence 只经 payload 落库/回传；消费方待 #99，写路径目前不读它。
+    /// 与 `unselected_source_candidates_never_enter_writable_proposals` 的运行时断言互补。
+    #[test]
+    fn evidence_reaches_payload_only_and_never_the_write_path() {
+        let src = include_str!("scrape.rs");
+
+        // 出口：to_payload 必须把 evidence 放进 payload（持久化 + 回传都走这里）。
+        let payload_start = src.find("fn to_payload(").expect("to_payload 定义必须存在");
+        let tail = &src[payload_start..];
+        let payload_body = &tail[..tail.find("\n    }\n").unwrap_or(tail.len())];
+        assert!(
+            payload_body.contains("\"evidence\": self.evidence"),
+            "evidence 必须随 payload 落库/回传：\n{payload_body}"
+        );
+
+        // 收集口：非选中源候选只进 evidence，绝不提升到顶层可写集合 proposals。
+        let collect_start = src
+            .find("fn collect_multi_source_evidence(")
+            .expect("collect_multi_source_evidence 定义必须存在");
+        let tail = &src[collect_start..];
+        let collect_body = &tail[..tail.find("\nfn ").unwrap_or(tail.len())];
+        assert!(
+            collect_body.contains("evidence.push("),
+            "非写盘证据集合必须仍然生成：\n{collect_body}"
+        );
+        assert!(
+            !collect_body.contains("top.push(")
+                && !collect_body.contains("top.insert(")
+                && !collect_body.contains("top.extend("),
+            "evidence 不得进入顶层 proposals 写盘集合（ConfirmedPatch 口）：\n{collect_body}"
+        );
+
+        // 消费口：payload 的 evidence 键还没有读取方（#99 未实现）。
+        // 用 concat! 拼 needle，避免守卫自身的源码文本误命中。
+        let read_back = concat!("get", "(\"evidence\")");
+        let index_back = concat!("[", "\"evidence\"", "]");
+        assert!(
+            !src.contains(read_back) && !src.contains(index_back),
+            "刮削路径不得从 payload 读回 evidence 喂给写路径（消费方待 #99）"
+        );
+        let worker_src = include_str!("../lib.rs");
+        assert!(
+            !worker_src.contains(read_back) && !worker_src.contains(index_back),
+            "worker 持久化/排队路径不得读回 evidence（消费方待 #99）"
         );
     }
 
