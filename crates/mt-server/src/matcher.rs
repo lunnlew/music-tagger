@@ -694,6 +694,7 @@ mod tests {
 
     #[test]
     fn search_client_resolves_musicbrainz_proxy() {
+        let _overrides_guard = crate::tests::ProxyOverridesGuard::acquire();
         let mut map = std::collections::HashMap::new();
         map.insert(
             "musicbrainz".to_string(),
@@ -705,7 +706,6 @@ mod tests {
             Some("http://proxy.mb.test:3"),
             "search() 的 MusicBrainz 客户端必须按源解析代理"
         );
-        mt_sources::proxy::set_overrides(std::collections::HashMap::new());
     }
 
     #[test]

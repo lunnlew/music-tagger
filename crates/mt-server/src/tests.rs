@@ -19,6 +19,39 @@ use crate::routes::ops::tail_lines;
 /// 临时改小的上限。临时改动一律配 RestoreQueueMaxCache，Drop 时恢复（含 panic）。
 static PROPOSALS_QUEUE_MAX_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// `mt_sources::proxy::set_overrides` 写的是进程级全局；`cargo test` 并行跑时
+/// 多个用例会互相踩踏。所有调用该 API 的用例都必须先拿这把锁，并持有到恢复完成。
+/// 中毒时用 into_inner 解毒，避免一个用例 panic 连锁搞挂整个 suite。
+pub(crate) static PROXY_OVERRIDES_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// 独占全局代理 overrides，并在 Drop 时恢复快照（panic unwind 也成立）。
+/// 字段声明顺序保证：drop 函数先恢复 map，随后 `_lock` 才释放。
+pub(crate) struct ProxyOverridesGuard {
+    _lock: std::sync::MutexGuard<'static, ()>,
+    prior: std::collections::HashMap<String, String>,
+}
+
+impl ProxyOverridesGuard {
+    pub(crate) fn acquire() -> Self {
+        let lock = PROXY_OVERRIDES_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        // 该 API 只能整张 map 替换、读取只有 stored_for(id)：快照所有登记源。
+        // 生产也只往这些键写值；未登记的键（若有）随恢复被清空。
+        let prior = crate::config::PROXY_SOURCES
+            .iter()
+            .filter_map(|(id, _)| mt_sources::proxy::stored_for(id).map(|v| ((*id).to_string(), v)))
+            .collect();
+        Self { _lock: lock, prior }
+    }
+}
+
+impl Drop for ProxyOverridesGuard {
+    fn drop(&mut self) {
+        mt_sources::proxy::set_overrides(std::mem::take(&mut self.prior));
+    }
+}
+
 /// 从空库 reload，把进程级 config 缓存恢复成 env/默认（测试环境无 env 覆盖 → 200）。
 /// 声明在互斥锁守卫之后：Drop 时先恢复缓存、再释放锁；panic unwind 时同样成立。
 struct RestoreQueueMaxCache;
