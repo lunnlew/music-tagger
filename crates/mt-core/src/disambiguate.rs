@@ -94,16 +94,63 @@ fn split_by_parens(s: &str) -> Vec<&str> {
     parts
 }
 
+/// 归一化会丢掉空格/标点，词边界必须在归一化之前取：先按原串切词，
+/// 再把每个词的起止位置映射到归一化串的字符坐标上。复用 `search::normalized`
+/// 逐词归一化，保证与打分链路同一口径；`len` 是该片段归一化后的字符数。
+fn word_edges(seg: &str, len: usize) -> (Vec<bool>, Vec<bool>) {
+    let mut left = vec![false; len + 1];
+    let mut right = vec![false; len + 1];
+    let mut off = 0usize;
+    for word in seg.split(|c: char| !c.is_alphanumeric()) {
+        if word.is_empty() {
+            continue;
+        }
+        let n = crate::search::normalized(word).chars().count();
+        if n > 0 && off + n <= len {
+            left[off] = true;
+            right[off + n] = true;
+        }
+        off += n;
+    }
+    (left, right)
+}
+
+/// 别名 `alias` 在归一化串的 `start` 处是否命中，且左右都落在词/片段边界。
+/// `left`/`right` 是原串切词得到的边界；`Discovery`/`Olive`/`Edition` 这类
+/// 词内子串两侧没有边界，不能当版本标记。跨括号连写的多词别名靠片段拼接
+/// 后的边界连起来，不受影响。
+fn alias_at(chars: &[char], start: usize, alias: &[char], left: bool, right: bool) -> bool {
+    let end = start + alias.len();
+    if end > chars.len() || !chars[start..end].iter().eq(alias.iter()) {
+        return false;
+    }
+    // 兜底：CJK/数字天然是边界，ASCII 字母说明仍在同一个词里。
+    let left_ok = left || (start > 0 && !chars[start - 1].is_ascii_alphabetic());
+    let right_ok = right || end == chars.len() || !chars[end].is_ascii_alphabetic();
+    left_ok && right_ok
+}
+
 /// 归一化片段里是否含版本标记（连写形式，覆盖跨括号别名）。
-fn segment_has_marker(seg: &str) -> bool {
-    MARKERS.iter().any(|(alias, _)| seg.contains(*alias))
+/// `raw` 是归一化前的原片段，词边界只能从它身上取。
+fn segment_has_marker(raw: &str) -> bool {
+    let chars: Vec<char> = crate::search::normalized(raw).chars().collect();
+    let (left, right) = word_edges(raw, chars.len());
+    MARKERS.iter().any(|(alias, _)| {
+        let alias: Vec<char> = alias.chars().collect();
+        // 片段起点是边界：`晴天 (Remastered 2011)` 里标记段的 remastered
+        // 从片段起点开始，年份才应被剥掉。
+        (0..chars.len()).any(|i| {
+            i + alias.len() <= chars.len()
+                && alias_at(&chars, i, &alias, left[i], right[i + alias.len()])
+        })
+    })
 }
 
 /// 圈定可剥版本年份的**出现位置**（坐标系为归一化片段拼接后的整串）：
 /// 与标记同段的年份，或紧邻标记段的纯年份段。标题段里的年份不在其中。
 /// `normalized` 丢掉括号，必须回到 `split_by_parens` 的原始分段边界判断。
-fn version_year_ranges(segs: &[String]) -> Vec<(usize, usize)> {
-    let has_marker: Vec<bool> = segs.iter().map(|seg| segment_has_marker(seg)).collect();
+fn version_year_ranges(raw_segs: &[&str], segs: &[String]) -> Vec<(usize, usize)> {
+    let has_marker: Vec<bool> = raw_segs.iter().map(|seg| segment_has_marker(seg)).collect();
     let mut ranges = Vec::new();
     let mut offset = 0usize;
     for (i, seg) in segs.iter().enumerate() {
@@ -129,12 +176,13 @@ fn version_year_ranges(segs: &[String]) -> Vec<(usize, usize)> {
 /// 输入字符串本身不被修改。
 pub fn version_markers(s: &str) -> (String, BTreeSet<String>) {
     // 归一化会丢掉括号，先按原始分段边界圈定版本年份的出现位置（R55-1）。
-    let segs: Vec<String> = split_by_parens(s)
-        .into_iter()
-        .map(crate::search::normalized)
+    let raw_segs = split_by_parens(s);
+    let segs: Vec<String> = raw_segs
+        .iter()
+        .map(|seg| crate::search::normalized(seg))
         .collect();
     let whole: String = segs.concat();
-    let year_ranges = version_year_ranges(&segs);
+    let year_ranges = version_year_ranges(&raw_segs, &segs);
 
     // 在整串上按 MARKERS 顺序逐字符剥离别名：跨括号的 `(Radio) (Edit)` /
     // `(Deluxe) (Edition)` 会先连写成多词别名（R55-2）。同一次扫描只按位置剥年份，
@@ -144,13 +192,35 @@ pub fn version_markers(s: &str) -> (String, BTreeSet<String>) {
         .map(|(alias, canonical)| (alias.chars().collect(), *canonical))
         .collect();
     let chars: Vec<char> = whole.chars().collect();
+    // 归一化前的词/片段边界映射到拼接整串的字符坐标：跨括号别名靠片段边界
+    // 连起来，段内空格（abbey road remastered）也仍是合法边界。
+    let mut left_edge = vec![false; chars.len() + 1];
+    let mut right_edge = vec![false; chars.len() + 1];
+    let mut off = 0usize;
+    for (raw, norm) in raw_segs.iter().zip(&segs) {
+        let n = norm.chars().count();
+        let (l, r) = word_edges(raw, n);
+        for k in 0..=n {
+            if l[k] {
+                left_edge[off + k] = true;
+            }
+            if r[k] {
+                right_edge[off + k] = true;
+            }
+        }
+        off += n;
+    }
+    // 整串起点刻意不算左边界：整条标题就是 "Cover"/"Live" 时，那是标题本身，
+    // 不是给某个标题加的版本标记（否则 Cover vs Cover Me 会被压成 0 分）。
+    left_edge[0] = false;
     let mut base = String::with_capacity(whole.len());
     let mut marks = BTreeSet::new();
     let mut i = 0;
     while i < chars.len() {
         if let Some((len, canonical)) = aliases.iter().find_map(|(alias, canonical)| {
-            (chars.len() - i >= alias.len() && chars[i..i + alias.len()].iter().eq(alias.iter()))
-                .then_some((alias.len(), *canonical))
+            (chars.len() - i >= alias.len()
+                && alias_at(&chars, i, alias, left_edge[i], right_edge[i + alias.len()]))
+            .then_some((alias.len(), *canonical))
         }) {
             marks.insert(canonical.to_string());
             base.push(' ');
@@ -421,5 +491,66 @@ mod tests {
         let set = artist_set("晴天 feat. 周杰伦");
         assert!(set.iter().any(|a| a == "晴天"));
         assert!(set.iter().any(|a| a == "周杰伦"));
+    }
+
+    #[test]
+    fn cover_vs_cover_me_keeps_title_similarity() {
+        // 回归 #275：标题 Cover 与 Cover Me 不应因误判的版本标记掉到 0.0。
+        let sim = crate::score::similarity("Cover", "Cover Me");
+        assert!(
+            sim >= 0.8,
+            "Cover vs Cover Me 不应被误判的版本标记压低，实际 {sim}"
+        );
+    }
+
+    #[test]
+    fn discovery_is_not_a_cover_version() {
+        // 回归 #275：别名裸子串匹配会把 Discovery 里的 "cover" 当版本标记。
+        let (base, marks) = version_markers("Discovery");
+        assert!(
+            !marks.contains("cover"),
+            "Discovery 不应含 cover 版本标记，实际 {marks:?}（base={base:?}）"
+        );
+        assert_eq!(
+            crate::normalized(&base),
+            "discovery",
+            "Discovery 的基准标题不应被拆成 dis y"
+        );
+    }
+
+    #[test]
+    fn embedded_aliases_in_words_are_not_version_markers() {
+        // 同一类词边界问题：Olive 里的 live、Edition 里的 edit 都不是版本标记。
+        for title in ["Olive", "Edition"] {
+            let (base, marks) = version_markers(title);
+            assert!(
+                marks.is_empty(),
+                "{title} 不应产生版本标记，实际 {marks:?}（base={base:?}）"
+            );
+            assert_eq!(
+                crate::normalized(&base),
+                crate::normalized(title),
+                "{title} 的基准标题不应被拆开"
+            );
+        }
+    }
+
+    #[test]
+    fn boundary_fix_keeps_normal_version_aliases() {
+        // 守门：加词边界后正常版本标记仍须识别，不得误伤既有用例。
+        let (base, marks) = version_markers("晴天 (Deluxe Edition)");
+        assert_eq!(marks, BTreeSet::from(["deluxe".to_string()]));
+        assert_eq!(crate::normalized(&base), "晴天");
+        assert_eq!(
+            crate::score::similarity("晴天 (Deluxe Edition)", "晴天 (Deluxe)"),
+            1.0,
+            "Deluxe Edition 仍应与 Deluxe 同分"
+        );
+        // 归一化前的段内空格也是合法词边界（归一化后只剩 abbeyroadremastered）。
+        assert_eq!(
+            crate::score::similarity("abbey road remastered", "abbey road (Remastered)"),
+            1.0,
+            "裸段里的 remastered 仍应识别为版本标记"
+        );
     }
 }
