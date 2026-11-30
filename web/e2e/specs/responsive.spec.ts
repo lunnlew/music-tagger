@@ -92,9 +92,9 @@ function watchErrors(page: Page) {
     const text = msg.text();
     const location = msg.location().url || "";
     if (!isBaseHost(location)) return;
-    // 数据源被关闭时 /api/match 返回 409 是产品设计的 gate 响应（浏览器记成
-    // resource load error），不是 JS 缺陷；别让它把响应式回归染红。
-    if (/409/.test(text) && /\/api\/match/.test(location)) return;
+    // 数据源不可用/被关闭时 /api/match 返回 4xx/5xx 是环境与 gate 响应，
+    // 不是 JS 缺陷；别让它把响应式回归染红。
+    if (/40[39]|50[234]/.test(text) && /\/api\/match/.test(location)) return;
     consoleErrors.push(`${text} @ ${location || "inline"}`);
   });
   page.on("pageerror", (error) => pageErrors.push(String(error)));
@@ -217,6 +217,16 @@ for (const view of CASES) {
 
     const routes = routesFor(await realTrackId(api));
     expect(routes, "routes.tsx 应有 21 条路由").toHaveLength(21);
+
+    // /match 会自动请求 /api/match；外部源在 CI/本机沙箱不可达时会回 502，
+    // 把响应式回归染红。这里把匹配结果打桩为空候选，保证与网络无关。
+    await page.route("**/api/match", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ candidates: [], pick: { best: null, ambiguous: false, margin: 0 } }),
+      }),
+    );
 
     const { consoleErrors, pageErrors } = watchErrors(page);
     for (const route of routes) {
