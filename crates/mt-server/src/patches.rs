@@ -807,6 +807,9 @@ pub fn accept_proposal(
         }
         return Ok(noop_dto(req.track_id));
     }
+    // 字段来源只记真正写过的字段：先在 kept 被 patch 接管前存下字段集合。
+    let kept_fields: std::collections::HashSet<Field> =
+        kept.iter().map(|ch| ch.field.clone()).collect();
     let patch = TagPatch { changes: kept };
 
     let (_, actor) = source_of(&req.source);
@@ -883,7 +886,14 @@ pub fn accept_proposal(
         mt_api::ConfirmSourceDto::Policy { level } => (format!("policy-L{level}"), 0.9),
         mt_api::ConfirmSourceDto::Import => ("import".to_string(), 0.8),
     };
+    // 字段级来源只记**真正写过的字段**：gate_and_filter 已经给出 kept/skipped，
+    // 遍历 req.changes 会把 gate 跳过的 extra 也记成 canonical 来源，
+    // 详情面板因此给没写入的值显示假「字段来源」徽标（issue #247）。
     for ch in &req.changes {
+        // DTO 字段是字符串，kept 里是枚举；用同一份 Field::from_key 映射比较。
+        if !parse_field(&ch.field).is_some_and(|field| kept_fields.contains(&field)) {
+            continue;
+        }
         // `extra:` 前缀是内部字段名（Discogs 等候选写成 `extra:label`），
         // 而详情面板按裸 key 查字段来源——写库前归一化，否则徽标丢失。
         let field = ch.field.strip_prefix("extra:").unwrap_or(&ch.field);
@@ -1634,6 +1644,54 @@ mod tests {
             )
             .unwrap();
         assert_eq!(field, "label", "extra 前缀不得写进字段来源");
+        let _ = std::fs::remove_dir_all(e.dir);
+    }
+
+    /// 回归（issue #247）：混合请求里被闸门跳过的 extra 字段不能留下字段来源。
+    /// 只写 kept 的标签，来源记录也必须只覆盖真正写过的字段。
+    #[test]
+    fn accept_records_field_source_only_for_written_extra_fields() {
+        let e = env("accept-extra-source-kept-only");
+        // 工程锁连手动编辑也拦：`extra:catalog_no` 是本批的 gate-skipped 字段。
+        e.conn
+            .execute(
+                "INSERT INTO lock (kind, effect, scope, target_key, owner)
+                 VALUES ('engine','readonly','field',?1,'sys')",
+                params![crate::locks::field_key(1, "extra:catalog_no")],
+            )
+            .unwrap();
+
+        let r = req(
+            1,
+            vec![
+                ("extra:label", Some("环球唱片")),
+                ("extra:catalog_no", Some("PCS-7088")),
+            ],
+        );
+        let dto = accept_proposal(&e.conn, &r, None).unwrap();
+        assert_eq!(dto.outcome, "written", "接受成功：{:?}", dto.skipped);
+        assert_eq!(dto.fields, 1, "只应写入一个 accepted 字段");
+        assert_eq!(dto.skipped.len(), 1, "另一个 extra 字段应被闸门跳过");
+        assert_eq!(dto.skipped[0].field, "extra:catalog_no");
+        assert_eq!(dto.skipped[0].reason, "locked:field");
+
+        let sources = mt_db::repo::field_sources(&e.conn, 1).unwrap();
+        let accepted = sources
+            .iter()
+            .find(|row| row.0 == "label")
+            .expect("accepted extra 必须有字段来源");
+        assert_eq!(
+            (accepted.0.as_str(), accepted.1.as_str(), accepted.2),
+            ("label", "user", Some(1.0)),
+            "accepted 行的字段/来源/置信度必须正确"
+        );
+        assert!(
+            !sources
+                .iter()
+                .any(|row| row.0 == "catalog_no" || row.0 == "extra:catalog_no"),
+            "gate-skipped extra 不得留下 canonical 来源行：{sources:?}"
+        );
+        assert_eq!(sources.len(), 1, "只应记录真正写过的字段：{sources:?}");
         let _ = std::fs::remove_dir_all(e.dir);
     }
 
