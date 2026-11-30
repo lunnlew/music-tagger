@@ -201,17 +201,23 @@ fn run_guarded<T>(
                 }
                 // 服务端给了 Retry-After 就按它等（封顶 60s）；否则退回原指数退避。
                 // 传输错误没有状态码，按 503（可重试）处理，提供者仍可给出等待秒数。
-                let status = match &e {
-                    HttpError::Status(code) => *code,
-                    HttpError::Transport(_) => 503,
-                    // NotFound 不可重试（`retryable()` 对它返回 false），已在上面的
-                    // `can_retry` 分支提前返回 → **此分支不可达**，只为 match 穷尽而保留。
-                    HttpError::NotFound => 404,
+                //
+                // R-RRA-L1：`NotFound` 不可重试（`retryable()` 对它返回 false），已在
+                // 上面的 `can_retry` 分支提前返回，正常**到不了这里**。这里给 `None`
+                // （= 不重试）而不是把它映射成 `404` 再走一遍 `delay_after`：后者会
+                // 让人误以为「404 被映射后还会重试」，把不可达分支说成了有效语义。
+                // 两条路径的结果相同（都是 `return Err(e)`），也不引入 `unreachable!()`
+                // 的 panic 面。
+                let wait = match &e {
+                    HttpError::Status(code) => {
+                        delay_after(&policy, attempt, *code, retry_after(&e))
+                    }
+                    HttpError::Transport(_) => delay_after(&policy, attempt, 503, retry_after(&e)),
+                    HttpError::NotFound => None,
                 };
                 // `delay_after` 只对**不可重试**的状态码返回 None；走到这里时状态码必然可重试，
                 // 所以正常必为 Some。真拿到 None（不可达）就直接返回错误，
                 // 不再做一次「永远不会触发」的兜底退避。
-                let wait = delay_after(&policy, attempt, status, retry_after(&e));
                 match wait {
                     Some(wait) => sleep(wait),
                     None => return Err(e),
@@ -261,6 +267,33 @@ mod tests {
         });
         assert!(matches!(out, Err(HttpError::Status(400))));
         assert_eq!(calls, 1, "4xx 不应重试");
+    }
+
+    /// R-RRA-L1：`NotFound` 是**确定性错误**，不得进入退避分支。
+    ///
+    /// 历史实现里那段状态映射把 `NotFound` 映射成 404（不可达），读起来像
+    /// 「404 会被当 404 重试」。这条用例把真实不变量钉住：即便重试订阅者
+    /// 愿意给出 30 秒等待，404 也必须**一次都不 sleep**、只尝试一次、原样返回。
+    #[test]
+    fn not_found_never_enters_backoff() {
+        let mut calls = 0;
+        let mut sleeps: Vec<Duration> = Vec::new();
+        let out: Result<(), _> = run_with_retry_after_and_sleep(
+            policy(),
+            |d| sleeps.push(d),
+            &mut || {
+                calls += 1;
+                Err(HttpError::NotFound)
+            },
+            // 订阅者「愿意」给 30 秒：若 NotFound 误入退避分支，这里会被消费。
+            |_| Some(30),
+        );
+        assert!(
+            matches!(out, Err(HttpError::NotFound)),
+            "404 必须原样返回，不能被改写成 Status(404)：{out:?}"
+        );
+        assert_eq!(calls, 1, "404 是确定性错误：只尝试一次");
+        assert!(sleeps.is_empty(), "404 不得退避等待：{sleeps:?}");
     }
 
     #[test]
