@@ -2012,6 +2012,47 @@ mod tests {
     use super::*;
     use mt_core::TrackMeta;
 
+    /// apply_all 的后台线程在 spawn 时读 MT_NO_WORKERS：外部一旦设了 all/2，
+    /// worker 会直接返回、不写 job，令「不得产生副作用」的测试假绿。
+    /// 两个 apply_all 端到端测试共用此守卫；RAII 在测试结束时恢复原值。
+    /// 环境变量是进程级全局量，必须用进程内锁串行到观察窗结束，否则先结束的
+    /// 测试把 all 还原后，仍在观察窗内的另一个测试会假绿。用 tokio::sync::Mutex：
+    /// guard 跨 await，clippy -D warnings 禁止跨 await 持有阻塞式 std Mutex。
+    /// crate 顶层 forbid(unsafe_code)，且 Rust 2024 的 std::env::set_var 是 unsafe，
+    /// 故复用已有依赖 dotenvy 的安全 setter；空串与「未设置」对该变量的读取方等价。
+    static NO_WORKERS_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    struct NoWorkersGuard {
+        original: Option<String>,
+        // 声明顺序保证 Drop::drop 先恢复 env，随后字段析构才释放锁。
+        _env_slot: tokio::sync::MutexGuard<'static, ()>,
+    }
+
+    impl NoWorkersGuard {
+        async fn install() -> Self {
+            let env_slot = NO_WORKERS_ENV_LOCK.lock().await;
+            let original = std::env::var("MT_NO_WORKERS").ok();
+            let _ = dotenvy::from_read_override(std::io::Cursor::new(b"MT_NO_WORKERS=\n"));
+            Self {
+                original,
+                _env_slot: env_slot,
+            }
+        }
+    }
+
+    impl Drop for NoWorkersGuard {
+        fn drop(&mut self) {
+            if let Some(value) = &self.original {
+                let mut content = b"MT_NO_WORKERS=".to_vec();
+                content.extend_from_slice(value.as_bytes());
+                content.push(b'\n');
+                let _ = dotenvy::from_read_override(std::io::Cursor::new(content));
+            }
+            // 原本未设置时保留空串：对本变量的读取方与未设置语义一致。
+            // _env_slot 在 Drop::drop 返回后析构：先恢复 env，再放行下一个测试。
+        }
+    }
+
     fn tag_db(rows: &[(i64, &str, &str)]) -> rusqlite::Connection {
         let c = rusqlite::Connection::open_in_memory().unwrap();
         c.execute_batch(
@@ -2796,33 +2837,6 @@ mod tests {
         use crate::api_scrape_retry_failed;
         use axum::body::to_bytes;
 
-        /// apply_all 的后台线程读到 MT_NO_WORKERS 含 all/2 时会直接返回、不写 job，
-        /// wait_apply_job 就会白等 10 秒再 panic。测试开始时把该变量置空，
-        /// 并用 RAII 守卫在结束时恢复原值。crate 顶层 forbid(unsafe_code)，
-        /// Rust 2024 的 std::env::set_var/remove_var 是 unsafe，故复用已有依赖
-        /// dotenvy 的安全 setter；空串与「未设置」对 MT_NO_WORKERS 的读取方等价。
-        struct NoWorkersGuard {
-            original: Option<String>,
-        }
-        impl NoWorkersGuard {
-            fn install() -> Self {
-                let original = std::env::var("MT_NO_WORKERS").ok();
-                let _ = dotenvy::from_read_override(std::io::Cursor::new(b"MT_NO_WORKERS=\n"));
-                Self { original }
-            }
-        }
-        impl Drop for NoWorkersGuard {
-            fn drop(&mut self) {
-                if let Some(value) = &self.original {
-                    let mut content = b"MT_NO_WORKERS=".to_vec();
-                    content.extend_from_slice(value.as_bytes());
-                    content.push(b'\n');
-                    let _ = dotenvy::from_read_override(std::io::Cursor::new(content));
-                }
-                // 原本未设置时保留空串：对本变量的读取方与未设置语义一致。
-            }
-        }
-
         /// 测试局部 fake：在测试库里装一个 SQLite 触发器，让 accept_proposal
         /// 事务里的 tag_version 插入抛错（等价于 PatchError::Db：磁盘/版本链写失败）。
         /// 只在测试库里装/卸，不改生产写入闸门、ConfirmedPatch 或 append-only 语义。
@@ -2974,7 +2988,7 @@ mod tests {
         }
 
         // 环境隔离必须在第一个 apply_all 之前装好：后台线程在 spawn 时读环境变量。
-        let _no_workers = NoWorkersGuard::install();
+        let _no_workers = NoWorkersGuard::install().await;
         let h = harness();
         install_patch_error_fake(&h.st.db);
 
@@ -3450,6 +3464,10 @@ mod tests {
     async fn apply_all_read_only_returns_403_without_job_or_proposal_changes() {
         use axum::body::to_bytes;
 
+        // 先解除外部 MT_NO_WORKERS 抑制，闸门若被移除，后台 worker 必须真的排 job；
+        // 守卫随测试结束恢复环境。
+        let _no_workers = NoWorkersGuard::install().await;
+
         static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir =
@@ -3528,23 +3546,28 @@ mod tests {
         let body = to_bytes(res.into_body(), 1_000_000).await.unwrap();
         let json: serde_json::Value = serde_json::from_slice(body.as_ref()).unwrap();
 
-        // 正常路径会 spawn 后台线程写 job；留一个小观察窗口，让闸门被移除时
-        // 异步插入的 job 也会被下面这条断言抓到，而不是只看返回瞬间。
+        // 403 + 业务码 3 是「入口闸门已生效」的可判定信号：worker 只可能在返回前
+        // 同步 spawn，给 5 × 20ms 兜底即可，正常路径不再空等 10 秒。
+        // 闸门若缺失（status 不是 403），仍保留 100 × 20ms = 2 秒的有界观察窗，
+        // 远大于旧的 15 × 20ms，异步 job 被偷偷调度时 RED 断言仍会抓到。
+        let gate_rejected = status == StatusCode::FORBIDDEN && json["code"] == 3;
+        let observation_ticks = if gate_rejected { 5 } else { 100 };
         let mut apply_jobs = 0i64;
-        for _ in 0..15 {
-            let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
-            apply_jobs = conn
-                .query_row(
+        for _ in 0..observation_ticks {
+            // 内层作用域先释放 std MutexGuard，await 前不留锁。
+            apply_jobs = {
+                let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+                conn.query_row(
                     "SELECT count(*) FROM job WHERE kind='scrape-apply'",
                     [],
                     |r| r.get(0),
                 )
-                .unwrap_or(0);
-            drop(conn);
+                .unwrap_or(0)
+            };
             if apply_jobs > 0 {
                 break;
             }
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
         let after = statuses(&st.db);
         println!(
