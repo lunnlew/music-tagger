@@ -528,6 +528,8 @@ const SOURCE_ENABLED_ALWAYS_ON: &[&str] = &[
     "itunes",
 ];
 
+/// 只写影子键的键名。**只写（write-only）旧兼容数据**：
+/// `source_enabled` 从不读它，见 `migrate_source_enabled`（issue #113 / R24-F112-1）。
 fn unified_enabled_key(id: &str) -> String {
     format!("sources.{id}.enabled")
 }
@@ -572,8 +574,11 @@ pub fn source_enabled(conn: &Connection, id: &str) -> Option<bool> {
 }
 
 /// 把旧独立键里显式保存过的值回填到统一键（幂等）。
+///
+/// 写出的 `sources.<id>.enabled` 行是**只写（write-only）的旧兼容影子数据**：
+/// 仅为兼容仍会读该键的旧版本而保留，`source_enabled` 从不读取它们。
 /// 这只是兼容旧配置的回填，**不参与运行时优先级**：判定永远读上面的活旧键，
-/// 因此迁移不会把界面开关冻结在迁移那一刻（issue #113）。
+/// 因此迁移不会把界面开关冻结在迁移那一刻（issue #113 / R24-F112-1）。
 #[allow(dead_code)]
 pub fn migrate_source_enabled(conn: &Connection) -> usize {
     let mut moved = 0;
@@ -876,15 +881,40 @@ mod tests {
         assert_eq!(source_enabled(&c, "acoustid"), Some(true));
     }
 
-    // issue #113：影子键不能冻结界面开关——旧键是界面唯一入口，迁移后改旧键必须立即生效。
+    // issue #113 / R24-F112-1：影子键对所有旧独立键都是只写不读——迁移写出后，
+    // 直接翻转 sources.<id>.enabled 不得改变任何判定（旧键才是界面唯一入口）。
     #[test]
     fn ui_toggle_after_migration_beats_shadow_key() {
-        let c = db();
-        save(&c, "acoustid.enabled", Some("0")).unwrap();
-        assert_eq!(migrate_source_enabled(&c), 1);
-        assert_eq!(source_enabled(&c, "acoustid"), Some(false));
-        save(&c, "acoustid.enabled", Some("1")).unwrap();
-        assert_eq!(source_enabled(&c, "acoustid"), Some(true));
+        for &(id, legacy) in SOURCE_ENABLED_LEGACY {
+            let c = db();
+            // 显式保存旧键，让迁移写出该 id 的影子键，并把判定锁定在旧键的值上。
+            save(&c, legacy, Some("0")).unwrap();
+            assert_eq!(migrate_source_enabled(&c), 1, "{id} 应只搬这一个显式旧键");
+            let shadow = unified_enabled_key(id);
+            assert_eq!(
+                read_pref(&c, &shadow).as_deref(),
+                Some("0"),
+                "{id} 迁移应写出只写影子键"
+            );
+            let before = source_enabled(&c, id);
+            assert_eq!(before, Some(false), "{id} 判定应读活旧键");
+            // 界面从不写影子键；即便有人直接把它翻成相反值，判定也不能跟着变。
+            save(&c, &shadow, Some("1")).unwrap();
+            assert_eq!(source_enabled(&c, id), before, "{id} 判定不得被影子键翻转");
+            save(&c, &shadow, Some("0")).unwrap();
+            assert_eq!(
+                source_enabled(&c, id),
+                before,
+                "{id} 判定不得被影子键翻转回去"
+            );
+            // 界面改活旧键仍须立即生效，哪怕影子键还停在旧值上（原断言）。
+            save(&c, legacy, Some("1")).unwrap();
+            assert_eq!(
+                source_enabled(&c, id),
+                Some(true),
+                "{id} 界面改旧键应立即生效"
+            );
+        }
     }
 
     // issue #113：所有已登记数据源都必须有判定，不能让 unwrap_or(true) 误开用户已关的源。
