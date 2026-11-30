@@ -1625,25 +1625,61 @@ mod tests {
         let _ = std::fs::remove_dir_all(e.dir);
     }
 
-    /// 回归（issue #228）：Discogs/额外候选字段写成 `extra:label`，而详情面板
-    /// 按 `label` 查字段来源。接受建议后 `tag_field_source` 必须存归一化字段名，
-    /// 否则来源/置信度徽标在界面上丢失。
+    /// 回归（issue #228 / #255）：Discogs/额外候选字段写成 `extra:label`、
+    /// `extra:catalog_no`、`extra:track_total`，而详情面板按裸 key 查字段来源。
+    /// 接受建议后 `tag_field_source` 必须存归一化字段名 **和完整的
+    /// (source, confidence)**：空 source 或 NULL confidence 会丢徽标（issue #255）。
+    /// 被闸门跳过的 extra 字段不得留下 canonical 来源行（issue #247）。
     #[test]
     fn accept_normalizes_extra_prefix_in_field_source() {
         let e = env("accept-extra-prefix-source");
-        let r = req(1, vec![("extra:label", Some("环球唱片"))]);
-        let dto = accept_proposal(&e.conn, &r, None).unwrap();
-        assert_eq!(dto.outcome, "written", "接受成功：{:?}", dto.skipped);
-
-        let field: String = e
-            .conn
-            .query_row(
-                "SELECT field FROM tag_field_source WHERE track_id=1",
-                [],
-                |row| row.get(0),
+        // 工程锁连手动编辑也拦：`extra:barcode` 是本批的 gate-skipped 字段。
+        e.conn
+            .execute(
+                "INSERT INTO lock (kind, effect, scope, target_key, owner)
+                 VALUES ('engine','readonly','field',?1,'sys')",
+                params![crate::locks::field_key(1, "extra:barcode")],
             )
             .unwrap();
-        assert_eq!(field, "label", "extra 前缀不得写进字段来源");
+
+        let r = req(
+            1,
+            vec![
+                ("extra:label", Some("环球唱片")),
+                ("extra:catalog_no", Some("PCS-7088")),
+                ("extra:track_total", Some("12")),
+                ("extra:barcode", Some("9787000000000")),
+            ],
+        );
+        let dto = accept_proposal(&e.conn, &r, None).unwrap();
+        assert_eq!(dto.outcome, "written", "接受成功：{:?}", dto.skipped);
+        assert_eq!(dto.fields, 3, "只应写入三个 accepted 字段");
+        assert_eq!(dto.skipped.len(), 1, "另一个 extra 字段应被闸门跳过");
+        assert_eq!(dto.skipped[0].field, "extra:barcode");
+        assert_eq!(dto.skipped[0].reason, "locked:field");
+
+        let sources = mt_db::repo::field_sources(&e.conn, 1).unwrap();
+        // 全元组断言：field / source / confidence 任一不对都失败——
+        // 旧测试只断言 field == "label"，空 source / NULL confidence 也能过（issue #255）。
+        let tuples: Vec<(&str, &str, Option<f64>)> = sources
+            .iter()
+            .map(|row| (row.0.as_str(), row.1.as_str(), row.2))
+            .collect();
+        assert_eq!(
+            tuples,
+            vec![
+                ("catalog_no", "user", Some(1.0)),
+                ("label", "user", Some(1.0)),
+                ("track_total", "user", Some(1.0)),
+            ],
+            "extra 前缀必须归一化，且 (field, source, confidence) 必须完整：{tuples:?}"
+        );
+        assert!(
+            !sources
+                .iter()
+                .any(|row| row.0 == "barcode" || row.0 == "extra:barcode"),
+            "gate-skipped extra 不得留下 canonical 来源行：{sources:?}"
+        );
         let _ = std::fs::remove_dir_all(e.dir);
     }
 
