@@ -4,7 +4,7 @@
 
 | SC | 验收标准 | 怎么验 | 状态 | 证据 |
 |---|---|---|---|---|
-| SC1 | 5 万首曲库冷启动 <800ms 可交互；表格滚动 ≥55fps | `web/scripts/bench-fps.mjs`（Playwright 无头，`/library?all&bench`） | ✔ 59.8–60.2fps | `tasks/evidence/t02-bench.json`、t35-library.json |
+| SC1 | 5 万首曲库冷启动 <800ms 可交互；表格滚动 ≥55fps | `web/tools/bench-fps.mjs`（Playwright 无头，`/library?all&bench`） | ✔ 59.8–60.2fps | `tasks/evidence/t02-bench.json`、t35-library.json |
 | SC2 | 全量扫 5 万 <90s；增量无变化 <5s | 全量：bench-scan release；增量：mt-cli watch（notify 事件，零遍历） | **真实 NAS 7 万首复测**：① 遍历索引 ✔ 57.5s / 70,772 首（1,231 首/s，首批可见 40.5s）；② 服务端入库 **✔ 2026-11-28：70,735 首 walk+ingest ≈40.1s（≈1,764 首/s；imported_at 跨度 39s）**，较 2026-11-25 blocked 基线 36.5 首/s 提升约 48 倍、远超 ≥500 目标；全任务 1185s 含 SMB 逐首补标签（非入库指标）。增量历史基准 4.68s（2026-11-22）。 | `tasks/evidence/nas-2026-11-28.json`（2026-11-28 全量复测）、`tasks/evidence/nas-20261125.json`（blocked 历史记录）、`sc2-scan-bench.json` |
 | SC3 | 100 次随机写/回退后状态与版本链一致 | mt-db 集成测试（save_version/revert_to/prune 循环） | ✔ 核心循环有测试 | mt-db 14 测试绿 |
 | SC4 | 崩溃注入 100 次 0 损坏 0 不可恢复 | `mt-tagger` crash 注入测试（`MT_CRASH_AT`，退出码注入） | ✔ 原子写 + journal（23 测试，1 ignored 崩溃子进程） | mt-tagger 测试绿 |
@@ -13,7 +13,7 @@
 | SC7 | golden auto precision ≥99% / album exact ≥95% | `cargo run -p mt-eval -- gate` | **⚠ 未验证（2026-11-25 决定）**：无人工标注集。历史跑过 21 条（auto_recall=1.000），但 n=21 的 Wilson 下界约 0.85，统计上无法支撑 ≥99% 断言；用户 2026-11-25 取消人工标注、2026-11-28 再次明确「人工标注的不需要」，不以模型生成标签冒充。**不以历史结果标 ✔** | `tasks/evidence/t43-golden-report.json`（仅供历史参考） |
 | SC8 | 容器可拉起、healthcheck 通过、只读挂载自动降级 | `docker compose up -d`：healthcheck 用 `mt-server --probe`；`:ro` 挂载触发自动只读 | ✔ 历史实测通过（见右）。**2026-11-24 复测受阻**：本机 Docker Desktop 引擎返回 500（linuxEngine 未就绪），不是代码问题 | `tasks/evidence/sc8-compose.json` |
 | SC9 | 桌面窗口可启动、托盘/单实例正常 | `cargo build -p mt-app` 后启动进程，检查窗口标题与子进程；再启动第二个实例验单实例 | ✔ **2026-11-24 实测**：窗口标题「音橱 Music Shelf」、WebView2 子进程正常、stderr 空；第二个实例退出码 0，只剩 1 个进程。托盘图标的鼠标交互无法自动化（创建本身没报错） | `tasks/evidence/t50-acceptance-2026-11-24.json` |
-| SC10 | **已重定义（2026-11-24）**：21 条路由全部可达、0 控制台错误、两尺寸下无布局硬伤、无交互死链 | `web/scripts/sc1-routes-bench.mjs`（路由冒烟）、`sc10-inline-routes.mjs`（死链）、`check_design`（布局） | 路由 21/21 返回 200、0 控制台错误；死链 0（3 处已改为曲库内筛选）；布局缺陷从 35 项降到 11 项（其余为裁切/省略号造成的测量假阳性，见下） | `docs/design/RETIRED.md`、本节「2026-11-24 复核记录」 |
+| SC10 | **已重定义（2026-11-24）**：21 条路由全部可达、0 控制台错误、两尺寸下无布局硬伤、无交互死链 | `web/e2e/specs/auth-routes.spec.ts（OL-02）`（路由冒烟）、`sc10-inline-routes.mjs`（死链）、`check_design`（布局） | 路由 21/21 返回 200、0 控制台错误；死链 0（3 处已改为曲库内筛选）；布局缺陷从 35 项降到 11 项（其余为裁切/省略号造成的测量假阳性，见下） | `docs/design/RETIRED.md`、本节「2026-11-24 复核记录」 |
 | SC11 | 12 模块均有实现与自动化测试；三形态核心链路可跑 | `cargo test --workspace` + 容器冒烟 + web build + `mt-cli` 冒烟 | ✔ 后端测试全绿；`mt-cli` 五个子命令实测可用（不是 stub）；浏览器/容器形态已跑通，桌面待 SC9 | CI（fmt/clippy/test/eval-gate/deny/web/docker） |
 
 ## 导出链路（补充证据）
@@ -59,7 +59,7 @@
 （曲库缺口页、字段级锁与锁抽屉、文件监听面板、批量文本动作、文件名解析入口），
 侧栏/顶栏/详情面板也跟着变。继续要求像素一致，等于要求把新功能藏起来。
 
-实测偏离（1440×900，脚本 `web/scripts/sc10-pixel.mjs`）：21 屏平均 **6.1%**，
+实测偏离（1440×900，脚本 `web/tools/sc10-pixel.mjs`）：21 屏平均 **6.1%**，
 只有 2 屏 <3%（export 2.7%、trash 2.6%），最远的是 review 10%、library 9.1%。
 逐屏数字见 `docs/design/RETIRED.md`。设计稿保留作历史参考，不再作为门禁。
 
