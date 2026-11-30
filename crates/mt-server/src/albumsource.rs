@@ -78,6 +78,13 @@ fn store(conn: &Connection, key: &str, info: &ReleaseInfo) -> Result<(), rusqlit
 
 /// 在 MB release 搜索结果里挑最匹配的一个：标题相似度为主、艺术家相似度为辅。
 /// 明显不匹配的候选直接排除；同分/近分不猜，返回 None 让结果留在人工侧（也不写缓存）。
+///
+/// 年份刻意不是选择信号（F-71-4 / #221）：`Candidate.year` 不参与下面的打分。
+/// 因此「同标题 + 同艺术家、只有年份不同」的两条候选会并列，近分门闩返回 None，
+/// 把「选哪一年」留给人工侧；单个候选的年份也不作为接受/拒绝条件。是否把调用方
+/// 年份（scrape.rs 的 `TrackCtx.year`）纳入重排属产品/设计决策，必须走 `needs-decision`
+/// 产品决策闸门（见自动化公共契约「必须停下 #1：产品/设计决策」）；闸门裁决前
+/// 不得在此实现 year-aware ranking。
 fn pick_best_release(
     album: &str,
     artist: Option<&str>,
@@ -436,6 +443,46 @@ mod tests {
         })
         .unwrap();
         assert_eq!(calls, 1, "不确定结果不得写入长期缓存");
+    }
+
+    // F-71-4 / #221：年份不是选择信号。同标题 + 同艺术家、只有年份不同的两条候选
+    // 必然并列 → 近分门闩返回 None，「选哪一年」留给人工侧；year-aware ranking 属
+    // 产品决策，须走 needs-decision 闸门（见 pick_best_release 文档注释）。
+    #[test]
+    fn different_years_with_same_title_artist_are_a_tie_and_return_none() {
+        let older = mt_sources::Candidate {
+            year: Some(1983),
+            ..cand("rel-old", "乐与怒")
+        };
+        let newer = mt_sources::Candidate {
+            year: Some(2013),
+            ..cand("rel-new", "乐与怒")
+        };
+
+        // 两条候选除年份外完全一致：打分只取 title/artist，必然同分。
+        let c = mem();
+        let got = lookup_with(&c, "乐与怒", Some("Beyond"), |_| {
+            Ok(vec![older.clone(), newer.clone()])
+        })
+        .unwrap();
+        assert!(
+            got.is_none(),
+            "同标题/艺术家、仅年份不同的候选必须并列返回 None（年份不得参与选择）：{got:?}"
+        );
+
+        // 反转顺序同样 None：结果不依赖候选顺序，也不依赖哪个年份更大。
+        let c2 = mem();
+        let got2 = lookup_with(&c2, "乐与怒", Some("Beyond"), |_| Ok(vec![newer, older])).unwrap();
+        assert!(got2.is_none(), "反转候选顺序也不得靠年份打破并列：{got2:?}");
+
+        // 不确定结果不得写缓存：下一次查询仍会真的走 search。
+        let mut calls = 0;
+        let _ = lookup_with(&c, "乐与怒", Some("Beyond"), |_| {
+            calls += 1;
+            Ok(vec![])
+        })
+        .unwrap();
+        assert_eq!(calls, 1, "年份并列的不确定结果不得写入长期缓存");
     }
 
     // F-71-1：请求侧艺术家为 Some("") / 纯空白时，不能因为 text_similarity=0
