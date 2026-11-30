@@ -63,6 +63,13 @@ test("falls back to Map grouping when Object.groupBy is unavailable", () => {
     item(5, null, ""),
   ];
 
+  // 基准必须来自原生 Object.groupBy；缺失时立即失败，避免 fallback 与 fallback 自比而假绿。
+  assert.equal(
+    typeof Object.groupBy,
+    "function",
+    "parity 基准必须来自原生 Object.groupBy；运行时缺少它时应失败，而不是让 fallback 与 fallback 自比较",
+  );
+
   // 现代运行时的原生结果作为基准：键、条目与专辑名都要一致。
   const expected = shape(groupProposals(items, "未知专辑"));
 
@@ -89,6 +96,13 @@ test("integer-like keys enumerate numerically in fallback like native Object.gro
     item(4, "10", "Album 10"),
     item(5, "z-last", "Album Z"),
   ];
+
+  // 基准必须来自原生 Object.groupBy；缺失时立即失败，避免 fallback 与 fallback 自比而假绿。
+  assert.equal(
+    typeof Object.groupBy,
+    "function",
+    "parity 基准必须来自原生 Object.groupBy；运行时缺少它时应失败，而不是让 fallback 与 fallback 自比较",
+  );
 
   // 原生 Object.entries 先按数值升序列出整数样式键，其余键保持首次出现顺序。
   const native = shape(groupProposals(items, "未知专辑"));
