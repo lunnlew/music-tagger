@@ -1,0 +1,34 @@
+/**
+ * 复核队列 `reason` 的展示映射。
+ *
+ * 后端 `queue_for_review` 把被分级/精度拦下的字段写进提案时，字段级
+ * `reason` 是门控机器码（`low_confidence` / `policy:L1_fill_only` …）。
+ * 直接铺给用户会看到 `policy:L1_fill_only` 这种内部标识，所以在这里
+ * 统一翻成中文键再交给 t()。
+ *
+ * 普通刮削提案的 `reason` 是来源标签（「AcoustID 指纹命中 90%」「文本召回」），
+ * 没有对应映射 → 原样透传；未知的门控码同样透传，避免后端新增码时界面显示空白。
+ */
+
+type Translate = (key: string) => string;
+
+/** 固定门控码 → 中文 i18n 键（中文是源语言，dict.en / dict.zh-hant 提供译文） */
+const REASON_KEY: Record<string, string> = {
+  low_confidence: "置信度不足",
+  "policy:L1_fill_only": "L1 只补空，不覆盖已有值",
+  "policy:overwrite_not_allowed": "当前级别不允许覆盖已有值",
+  "policy:L1": "被分级拦下",
+  "policy:L2": "被分级拦下",
+  "policy:L3": "被分级拦下",
+  "policy:L4": "被分级拦下",
+};
+
+/** 总门槛码带动态阈值，例如 `policy:below_floor:0.60`，只能按前缀识别。 */
+const BELOW_FLOOR_PREFIX = "policy:below_floor:";
+
+export function reasonLabel(reason: string | null | undefined, t: Translate): string {
+  if (reason === null || reason === undefined) return "";
+  if (reason.startsWith(BELOW_FLOOR_PREFIX)) return t("置信度不足");
+  const key = REASON_KEY[reason];
+  return key === undefined ? reason : t(key);
+}

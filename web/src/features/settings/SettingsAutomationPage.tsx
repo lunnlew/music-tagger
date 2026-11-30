@@ -73,6 +73,7 @@ export function SettingsAutomationPage() {
           ].map(([n, b, sub]) => (
             <button
               key={String(n)}
+              data-testid={`auto-level-${n}`}
               className={`rcard${level === n ? " on" : ""}`}
               style={{ textAlign: "left", background: "none" }}
               onClick={() => void pick(Number(n))}
@@ -91,6 +92,7 @@ export function SettingsAutomationPage() {
           <span className="label">{t("最低置信度", lang)}</span>
           <div className="ctl slider">
             <input
+              data-testid="auto-min-confidence"
               type="range"
               min={70}
               max={100}
@@ -104,6 +106,7 @@ export function SettingsAutomationPage() {
           <span className="label">{t("抽检批次", lang)}{t("每 N 次自动写入分层抽一批", lang)}</span>
           <div className="ctl slider">
             <input
+              data-testid="auto-sample-every"
               type="range"
               min={100}
               max={5000}
@@ -118,6 +121,7 @@ export function SettingsAutomationPage() {
           <span className="label">{t("复核队列上限", lang)}</span>
           <div className="ctl slider">
             <input
+              data-testid="auto-review-queue-max"
               type="range"
               min={50}
               max={500}
@@ -128,7 +132,7 @@ export function SettingsAutomationPage() {
           </div>
         </div>
         {cfgMsg && (
-          <div className="side-note" style={{ padding: "0 0 6px" }}>
+          <div className="side-note" style={{ padding: "0 0 6px" }} data-testid="auto-cfg-msg">
             {cfgMsg}
           </div>
         )}
@@ -142,6 +146,7 @@ export function SettingsAutomationPage() {
           <div className="ctl">
             <button
               className={"switch" + (on("circuit.enabled", true) ? " on" : "")}
+              data-testid="auto-circuit-enabled"
              
               aria-label={t("自动熔断", lang)}
               onClick={() => void setCfg("circuit.enabled", on("circuit.enabled", true) ? "0" : "1")}
@@ -154,6 +159,7 @@ export function SettingsAutomationPage() {
           <div className="ctl">
             <button
               className={"switch" + (on("circuit.manual_required", true) ? " on" : "")}
+              data-testid="auto-circuit-manual"
              
               aria-label={t("恢复需手动确认", lang)}
               onClick={() =>
@@ -192,7 +198,7 @@ export function SettingsAutomationPage() {
         <div className="row">
           <span className="label">{t("当前状态")}</span>
           <div className="ctl" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <span className={"badge " + (st.data?.state === "Suspended" ? "warn" : "ok")}>
+            <span data-testid="auto-state-badge" className={"badge " + (st.data?.state === "Suspended" ? "warn" : "ok")}>
               {st.data?.state === "Suspended"
                 ? t("已熔断")
                 : st.data?.state === "Probation"
@@ -261,6 +267,7 @@ export function SettingsAutomationPage() {
           <div className="ctl">
             <button
               className={"switch" + (on("watch.enabled", false) ? " on" : "")}
+              data-testid="auto-watch-enabled"
              
               aria-label={t("监听目录", lang)}
               onClick={() => void setCfg("watch.enabled", on("watch.enabled", false) ? "0" : "1")}
@@ -273,6 +280,7 @@ export function SettingsAutomationPage() {
           <div className="ctl">
             <input
               className="input"
+              data-testid="auto-quiet-hours"
               style={{ width: 140 }}
               placeholder="02:00-06:00"
               value={val("batch.quiet_hours", "")}
@@ -285,6 +293,7 @@ export function SettingsAutomationPage() {
           <span className="label">{t("单批上限", lang)}</span>
           <div className="ctl slider">
             <input
+              data-testid="auto-batch-max-tracks"
               type="range"
               min={50}
               max={2000}
@@ -305,6 +314,7 @@ export function SettingsAutomationPage() {
           <div className="ctl">
             <button
               className={"switch" + (autoScan ? " on" : "")}
+              data-testid="auto-scan-toggle"
              
               aria-label={t("启用自动扫描")}
               onClick={() => {
@@ -320,6 +330,7 @@ export function SettingsAutomationPage() {
             {[15, 30, 60, 180].map((m) => (
               <button
                 key={m}
+                data-testid={`auto-scan-interval-${m}`}
                 className={intervalMin === m ? "on" : ""}
                 onClick={() => void automationApi.save({ auto_scan_interval_min: m }).then(() => void qc.invalidateQueries({ queryKey: ["automation-cfg"] }))}
               >

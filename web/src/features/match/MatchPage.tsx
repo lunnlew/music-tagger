@@ -7,6 +7,7 @@ import { t, useLang } from "../../i18n";
 import { useTransientMessage } from "../../components/useTransientMessage";
 import { useLibrary } from "../../state/library";
 import { ApiError, matchApi, tracksApi, type ScoreBreakdown } from "../../api/client";
+import { ScoreBreakdownTable } from "./ScoreBreakdownTable";
 
 const fmtDur = (s: number) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}`;
 
@@ -123,7 +124,7 @@ export function MatchPage() {
           <button className="btn btn-ghost hide-mobile" onClick={() => void match.refetch()} disabled={match.isFetching || trackId === 0}>
             {match.isFetching ? t("查询中…", lang) : t("换候选", lang)}
           </button>
-          <button className="btn btn-primary" onClick={() => void adopt()} disabled={!sel || busy || !tags}>
+          <button data-testid="match-adopt" className="btn btn-primary" onClick={() => void adopt()} disabled={!sel || busy || !tags}>
             {busy ? t("写入中…", lang) : t("确认对齐", lang)}
           </button>
         </>
@@ -144,7 +145,7 @@ export function MatchPage() {
         <aside className="panel">
           <div className="side-scroll">
             <div className="side-title">{t("候选 release", lang)} <span className="num">{cands.length.toLocaleString("zh-CN")}</span></div>
-            {msg && <div className="side-note" style={{ margin: "0 8px 8px" }}>{msg}</div>}
+            {msg && <div data-testid="match-msg" className="side-note" style={{ margin: "0 8px 8px" }}>{msg}</div>}
             {cands.length === 0 && (
               <div className="side-note" style={{ margin: "0 8px" }}>
                 {match.isLoading
@@ -170,6 +171,7 @@ export function MatchPage() {
             {cands.map((c, i) => (
               <button
                 key={`${c.source}-${c.release_id}`}
+                data-testid={`match-candidate-${i}`}
                 className={`cand${i === activeIdx ? " active" : ""}`}
                 onClick={() => {
                   setPicked(i);
@@ -249,6 +251,10 @@ export function MatchPage() {
                 <span className="t">—</span><span className="n">—</span><span><span className="badge wait">{t("无数据")}</span></span>
               </div>
             )}
+          </div>
+
+          <div className="sb-section">
+            <ScoreBreakdownTable candidates={cands} lang={lang} />
           </div>
         </main>
 
@@ -350,7 +356,7 @@ export function MatchPage() {
           </div>
 
           <div className="actions" style={{ padding: "0 12px", marginTop: 12 }}>
-            <button className="btn btn-primary" onClick={() => void adopt()} disabled={!sel || busy}>
+            <button data-testid="match-adopt-side" className="btn btn-primary" onClick={() => void adopt()} disabled={!sel || busy}>
               {t("确认对齐并复核", lang)}
             </button>
             {needChoice && (

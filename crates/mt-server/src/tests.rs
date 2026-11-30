@@ -14,6 +14,101 @@ use tower::ServiceExt;
 use crate::routes::infra::JobCtx;
 use crate::routes::ops::tail_lines;
 
+/// `review.queue_max` 走进程级 config 缓存（config::cached_i64），不是每库独立。
+/// 凡调用 `/api/scrape/proposals` 的用例都必须先拿这把锁，否则会读到别的用例
+/// 临时改小的上限。临时改动一律配 RestoreQueueMaxCache，Drop 时恢复（含 panic）。
+static PROPOSALS_QUEUE_MAX_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// 从空库 reload，把进程级 config 缓存恢复成 env/默认（测试环境无 env 覆盖 → 200）。
+/// 声明在互斥锁守卫之后：Drop 时先恢复缓存、再释放锁；panic unwind 时同样成立。
+struct RestoreQueueMaxCache;
+
+impl Drop for RestoreQueueMaxCache {
+    fn drop(&mut self) {
+        if let Ok(conn) = mt_db::open_migrated(":memory:") {
+            crate::config::reload(&conn);
+        }
+    }
+}
+
+/// 评审回归：临时改小 queue_max 后即使 panic unwind，也必须恢复进程级缓存，
+/// 不能把 queue_max=2 泄漏给后续用例。
+#[test]
+fn restore_queue_max_cache_on_panic() {
+    let _cfg_guard = PROPOSALS_QUEUE_MAX_LOCK.blocking_lock();
+    let before = crate::config::cached_i64("review.queue_max");
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let conn = mt_db::open_migrated(":memory:").unwrap();
+        crate::config::save(&conn, "review.queue_max", Some("2")).unwrap();
+        crate::config::reload(&conn);
+        let _restore = RestoreQueueMaxCache;
+        assert_eq!(crate::config::cached_i64("review.queue_max"), Some(2));
+        panic!("模拟 setup/请求阶段 panic");
+    }));
+    assert!(panicked.is_err(), "闭包必须 panic 才覆盖 unwind 路径");
+    assert_eq!(
+        crate::config::cached_i64("review.queue_max"),
+        before,
+        "panic 后必须恢复 queue_max，不能把 2 泄漏给并行用例"
+    );
+}
+
+/// 回归（R44-F125-4）：批量里同一个 track id 出现两次时，每个槽位都必须拿到
+/// 同一份非默认的专辑级源结果；源查询仍按 distinct 专辑分组只发一次。
+#[test]
+fn batch_repeated_track_id_keeps_album_sources_for_every_slot() {
+    use crate::routes::scrape::{AlbumSources, album_sources_by_group};
+
+    fn tag_db(rows: &[(i64, &str, &str)]) -> rusqlite::Connection {
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE tag(track_id INTEGER PRIMARY KEY, album TEXT, artist TEXT,
+              year INTEGER, title TEXT, track_no INTEGER, label TEXT,
+              catalog_no TEXT, track_total INTEGER);",
+        )
+        .unwrap();
+        for (id, album, artist) in rows {
+            c.execute(
+                "INSERT INTO tag(track_id, album, artist) VALUES (?1,?2,?3)",
+                rusqlite::params![id, album, artist],
+            )
+            .unwrap();
+        }
+        c
+    }
+
+    let conn = tag_db(&[(1, "A", "X"), (2, "B", "X")]);
+    let calls = std::cell::Cell::new(0);
+    let fetched = album_sources_by_group(&conn, &[1, 1, 2], |_, album, _| {
+        calls.set(calls.get() + 1);
+        AlbumSources {
+            mb: Some(crate::albumsource::ReleaseInfo {
+                release_id: format!("rel-{album}"),
+                album: album.to_string(),
+                artist: None,
+                year: Some(2003),
+                track_count: Some(13),
+            }),
+            dg: None,
+        }
+    });
+
+    let release_of = |slot: &AlbumSources| slot.mb.as_ref().map(|r| r.release_id.clone());
+    assert_eq!(fetched.len(), 3, "每个输入槽位都应有一条结果");
+    assert_eq!(
+        release_of(&fetched[0]),
+        Some("rel-A".to_string()),
+        "第一个 id=1 槽位应有专辑源结果"
+    );
+    assert_eq!(
+        release_of(&fetched[1]),
+        Some("rel-A".to_string()),
+        "重复的 id=1 槽位必须拿到同一份源结果，不能是空"
+    );
+    assert_eq!(release_of(&fetched[2]), Some("rel-B".to_string()));
+    assert_eq!(calls.get(), 2, "A、B 两组各查一次；重复 id 不额外发查询");
+}
+
 fn job_status(db: &Arc<Mutex<rusqlite::Connection>>, id: i64) -> (String, String) {
     let conn = db.lock().unwrap_or_else(|e| e.into_inner());
     conn.query_row(
@@ -341,6 +436,7 @@ fn merge_prefers_first_source_and_fills_gaps() {
         from: None,
         to: to.into(),
         source: source.into(),
+        alternatives: Vec::new(),
     };
     let mb = vec![p("year", "1993", "musicbrainz")];
     let dg = vec![
@@ -357,6 +453,170 @@ fn merge_prefers_first_source_and_fills_gaps() {
     assert!(
         out.iter()
             .any(|x| x.field == "artist" && x.source == "discogs")
+    );
+}
+
+#[test]
+fn merge_keeps_other_source_values_as_alternatives() {
+    let p = |field: &str, to: &str, source: &str| musicbrainz::Proposal {
+        script_only: false,
+        field: field.into(),
+        from: None,
+        to: to.into(),
+        source: source.into(),
+        alternatives: Vec::new(),
+    };
+    let out = merge_by_field(
+        vec![p("year", "1993", "musicbrainz")],
+        vec![p("year", "1994", "discogs")],
+    );
+    let json = serde_json::to_value(&out).expect("proposals serialize");
+    let alts = json[0]["alternatives"]
+        .as_array()
+        .expect("同字段的不同来源值必须保留为 alternatives，不能被静默丢弃");
+    assert_eq!(alts[0]["source"], "discogs");
+    assert_eq!(alts[0]["to"], "1994");
+    assert_eq!(json[0]["to"], "1993", "顶层候选保持不变，旧消费方照读");
+}
+
+#[test]
+fn merge_agreement_keeps_consensus_evidence() {
+    let p = |source: &str| musicbrainz::Proposal {
+        script_only: false,
+        field: "year".into(),
+        from: None,
+        to: "1993".into(),
+        source: source.into(),
+        alternatives: Vec::new(),
+    };
+    let out = merge_by_field(vec![p("musicbrainz")], vec![p("discogs")]);
+    let json = serde_json::to_value(&out).expect("proposals serialize");
+    assert_eq!(
+        json.as_array().map(Vec::len),
+        Some(1),
+        "同值两源只留一条顶层提案"
+    );
+    let alts = json[0]["alternatives"]
+        .as_array()
+        .expect("同意该值的来源必须作为一致证据保留");
+    assert_eq!(alts.len(), 1);
+    assert_eq!(alts[0]["source"], "discogs", "一致证据记录来源");
+    assert_eq!(alts[0]["to"], "1993", "一致证据记录同值");
+}
+
+#[test]
+fn unselected_source_candidates_never_enter_writable_proposals() {
+    // #116 回归：选中源对某字段无提案时，非选中源的异值不得被提升到顶层可写集合。
+    let p = |field: &str, to: &str, source: &str| musicbrainz::Proposal {
+        script_only: false,
+        field: field.into(),
+        from: None,
+        to: to.into(),
+        source: source.into(),
+        alternatives: Vec::new(),
+    };
+    let hit = |source: &str, proposals: Vec<musicbrainz::Proposal>| textsource::UnifiedHit {
+        source: source.into(),
+        score: 0.9,
+        proposals,
+        reason: String::new(),
+        meta: mt_core::TrackMeta::default(),
+        fingerprint_miss: false,
+    };
+    let selected = hit("musicbrainz", vec![p("year", "1994", "musicbrainz")]);
+    let other = hit(
+        "qq",
+        vec![
+            p("year", "1999", "qq"),       // 同字段异值 → alternatives
+            p("artist", "别的歌手", "qq"), // 选中源无提案 → 只进 evidence
+        ],
+    );
+
+    let (top, evidence) = collect_multi_source_evidence(&selected, &[other]);
+
+    assert_eq!(top.len(), 1, "顶层可写集合仍只含选中源的字段：{top:?}");
+    assert_eq!(top[0].field, "year");
+    assert_eq!(top[0].source, "musicbrainz");
+    assert_eq!(top[0].to, "1994", "选中源的值不被非选中源覆盖");
+    assert!(
+        top[0]
+            .alternatives
+            .iter()
+            .any(|a| a.source == "qq" && a.to.as_deref() == Some("1999")),
+        "同字段异值只作为 alternatives 证据"
+    );
+    assert!(
+        !top.iter().any(|x| x.field == "artist"),
+        "选中源没有提案的字段不得提升到顶层写盘集合"
+    );
+    assert!(
+        evidence
+            .iter()
+            .any(|a| a.field == "artist" && a.source == "qq"),
+        "非选中源独有字段仍作为非写盘证据保留"
+    );
+}
+
+#[test]
+fn alternatives_score_asymmetry_album_absent_track_present() {
+    // #208：两条路径刻意不对称——专辑级（merge_by_field）的 alternatives 不带来源置信度，
+    // 逐曲级（collect_multi_source_evidence）的 alternatives 携带 hit.score。
+    // #99 决策前不得把两者混进同一套基于 score 的裁决；本用例锁住当前语义。
+    let p = |field: &str, to: &str, source: &str| musicbrainz::Proposal {
+        script_only: false,
+        field: field.into(),
+        from: None,
+        to: to.into(),
+        source: source.into(),
+        alternatives: Vec::new(),
+    };
+    let hit =
+        |source: &str, score: f32, proposals: Vec<musicbrainz::Proposal>| textsource::UnifiedHit {
+            source: source.into(),
+            score,
+            proposals,
+            reason: String::new(),
+            meta: mt_core::TrackMeta::default(),
+            fingerprint_miss: false,
+        };
+
+    // 路径一：专辑级合并（MB 首候选 + Discogs 同字段异值）。
+    let album_out = merge_by_field(
+        vec![p("year", "1993", "musicbrainz")],
+        vec![p("year", "1994", "discogs")],
+    );
+    let album_alt = album_out[0]
+        .alternatives
+        .iter()
+        .find(|a| a.source == "discogs")
+        .expect("专辑级异值必须保留为 alternatives");
+    assert_eq!(
+        album_alt.score, None,
+        "专辑级 alternatives 不带来源置信度（score 缺失）"
+    );
+
+    // 路径二：逐曲级多源证据（选中源 MB + 非选中源 Discogs，同一字段值）。
+    let selected = hit("musicbrainz", 0.9, vec![p("year", "1993", "musicbrainz")]);
+    let other = hit("discogs", 0.75, vec![p("year", "1994", "discogs")]);
+    let (track_top, _) = collect_multi_source_evidence(&selected, &[other]);
+    let track_alt = track_top[0]
+        .alternatives
+        .iter()
+        .find(|a| a.source == "discogs")
+        .expect("逐曲级异值必须保留为 alternatives");
+    assert_eq!(
+        track_alt.score,
+        Some(0.75_f64),
+        "逐曲级 alternatives 必须携带非选中命中的 hit.score"
+    );
+
+    // 同一字段/来源/值：两条路径刻意只差 score 语义，不得混用。
+    assert_eq!(album_alt.field, track_alt.field);
+    assert_eq!(album_alt.to, track_alt.to);
+    assert_eq!(album_alt.source, track_alt.source);
+    assert_ne!(
+        album_alt.score, track_alt.score,
+        "专辑级无 score、逐曲级有 score 的不对称必须保持"
     );
 }
 
@@ -443,6 +703,7 @@ fn tail_lines_returns_last_n() {
 /// 复核队列要按**风险**排序：置信度低又要覆盖已有值的条目排最前。
 #[tokio::test]
 async fn proposals_are_ordered_by_risk() {
+    let _cfg_guard = PROPOSALS_QUEUE_MAX_LOCK.lock().await;
     let d = tmp("proposals-risk");
     let app = crate::routes::build(state(&d, Auth::new(Some("t".into()), None, false)));
     {
@@ -498,8 +759,132 @@ async fn proposals_are_ordered_by_risk() {
     let _ = std::fs::remove_dir_all(d);
 }
 
+/// 复核 reason 的判定：刮削来源提案里的字段级 reason 只是「源备注」，
+/// 不能顶掉顶层来源标签；只有 queue_for_review 写的 origin=automation
+/// 字段级 reason 才是 gate 码。
+#[test]
+fn reason_of_uses_field_reason_only_for_automation() {
+    use crate::routes::scrape::reason_of;
+
+    let source_payload = serde_json::json!({
+        "ok": true,
+        "reason": "文本召回",
+        "proposals": [{ "field": "title", "from": "旧", "to": "新", "reason": "源备注" }],
+    });
+    let source_props = source_payload["proposals"].as_array().unwrap();
+    assert_eq!(
+        reason_of(&source_payload, source_props),
+        "文本召回",
+        "来源提案的字段级 reason 只是源备注，展示应退回顶层来源标签"
+    );
+
+    let gate_payload = serde_json::json!({
+        "proposals": [{ "field": "title", "reason": "policy:L1_fill_only", "origin": "automation" }],
+    });
+    let gate_props = gate_payload["proposals"].as_array().unwrap();
+    assert_eq!(
+        reason_of(&gate_payload, gate_props),
+        "policy:L1_fill_only",
+        "origin=automation 的字段级 reason 是 gate 码，必须优先展示"
+    );
+}
+
+/// #11 复核队列：同一张专辑的多首要能聚合成一组处理，风险/跳过原因随条目返回供界面展示。
+#[tokio::test]
+async fn proposals_expose_album_group_and_reason() {
+    let _cfg_guard = PROPOSALS_QUEUE_MAX_LOCK.lock().await;
+    let d = tmp("proposals-album-group");
+    let app = crate::routes::build(state(&d, Auth::new(Some("t".into()), None, false)));
+    {
+        let conn = mt_db::open_migrated(d.join("t.db")).unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir, created_at) VALUES (1, 'L', '/m', 0)",
+            [],
+        )
+        .unwrap();
+        for i in 1..=4i64 {
+            conn.execute(
+                "INSERT INTO track (id, library_id, rel_path, path_key, file_size, mtime,
+                                    duration_sec, last_seen_at)
+                 VALUES (?1, 1, ?2, ?2, 10, 1, 100, 1)",
+                params![i, format!("t{i}.flac")],
+            )
+            .unwrap();
+            let album = if i <= 2 {
+                "叶惠美"
+            } else if i == 3 {
+                "七里香"
+            } else {
+                ""
+            };
+            conn.execute(
+                "INSERT INTO tag (track_id, title, artist, album) VALUES (?1, ?2, '周杰伦', ?3)",
+                params![i, format!("t{i}"), album],
+            )
+            .unwrap();
+            let payload = if i == 3 {
+                // gate 拒写的真实形态（patches::queue_for_review）：字段级 reason
+                // 带 origin=automation，顶层没有 reason
+                r#"{"ok":true,"proposals":[{"field":"title","from":"旧","to":"新3","reason":"policy:L1_fill_only","origin":"automation"}]}"#.to_string()
+            } else {
+                format!(
+                    r#"{{"ok":true,"reason":"文本召回","proposals":[{{"field":"title","from":"旧","to":"新{i}"}}]}}"#
+                )
+            };
+            conn.execute(
+                "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+                 VALUES (?1, 'pending', 0.9, ?2, 0)",
+                params![i, payload],
+            )
+            .unwrap();
+        }
+    }
+
+    let res = app
+        .oneshot(
+            HttpRequest::get("/api/scrape/proposals")
+                .header("authorization", "Bearer t")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_str(&body_json(res).await).unwrap();
+    let items = body["items"].as_array().unwrap();
+    assert_eq!(items.len(), 4);
+    let by_id = |tid: i64| items.iter().find(|x| x["track_id"] == tid).unwrap().clone();
+    let key1 = by_id(1)["album_key"]
+        .as_str()
+        .expect("同一张专辑的条目必须带 album_key 供界面分组")
+        .to_string();
+    let key2 = by_id(2)["album_key"].as_str().unwrap().to_string();
+    let key3 = by_id(3)["album_key"].as_str().unwrap().to_string();
+    assert_eq!(key1, key2, "同专辑同歌手的两首应分到同一组");
+    assert_ne!(key1, key3, "不同专辑应分到不同组");
+    assert!(
+        by_id(4)["album_key"].is_null(),
+        "没有专辑的条目必须给 null，界面各自成组，不泄漏分隔符"
+    );
+    assert_eq!(
+        by_id(1)["reason"].as_str(),
+        Some("文本召回"),
+        "没有字段级原因时退回顶层来源标签"
+    );
+    assert_eq!(
+        by_id(3)["reason"].as_str(),
+        Some("policy:L1_fill_only"),
+        "origin=automation 的 gate 跳过原因写在字段级，必须优先展示"
+    );
+    assert!(
+        by_id(1)["risk"].as_f64().unwrap_or(0.0) > 0.0,
+        "风险分要随条目返回供界面展示"
+    );
+    let _ = std::fs::remove_dir_all(d);
+}
+
 #[tokio::test]
 async fn proposals_endpoint_paginates_and_counts_truly() {
+    let _cfg_guard = PROPOSALS_QUEUE_MAX_LOCK.lock().await;
     // 队列原来硬 LIMIT 200 且 total 返回的是本页条数：
     // 侧栏显示真实待确认数、队列条显示 200，两边对不上；
     // 第 201 条起还既不能接受也不能忽略。
@@ -581,8 +966,130 @@ async fn proposals_endpoint_paginates_and_counts_truly() {
     let _ = std::fs::remove_dir_all(d);
 }
 
+/// #11 翻过 queue_max 之后仍要按全局风险排序切页。
+/// 上面的分页用例只插 3 条（< 默认 queue_max=200），根本走不到
+/// `limit + offset > queue_max` 这条路；这里把上限调到 2 并插 5 条，
+/// 守卫 `fetch = queue_max`（退化成只取 2 条 → offset=2 翻出空页）的回归。
+/// 纯测试守卫，不改产品行为。
+#[tokio::test]
+async fn proposals_page_beyond_queue_max_is_globally_risk_sorted() {
+    let _cfg_guard = PROPOSALS_QUEUE_MAX_LOCK.lock().await;
+    // 声明在锁守卫之后：Drop 时先恢复缓存、再释放锁（panic unwind 亦然）。
+    let _restore_cache = RestoreQueueMaxCache;
+    let d = tmp("proposals-page-beyond-cap");
+    let app = crate::routes::build(state(&d, Auth::new(Some("t".into()), None, false)));
+    {
+        let conn = mt_db::open_migrated(d.join("t.db")).unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir, created_at) VALUES (1, 'L', '/m', 0)",
+            [],
+        )
+        .unwrap();
+        for i in 1..=5i64 {
+            conn.execute(
+                "INSERT INTO track (id, library_id, rel_path, path_key, file_size, mtime,
+                                    duration_sec, last_seen_at)
+                 VALUES (?1, 1, ?2, ?2, 10, 1, 100, 1)",
+                params![i, format!("t{i}.flac")],
+            )
+            .unwrap();
+        }
+        // score 故意非单调；风险 = (1-score)*0.6，覆盖已有值再 +0.25。
+        // 风险序：t2(0.73) > t3(0.55) > t4(0.24) > t1(0.06) > t5(0.006)。
+        // t5 是插入序最后一条、风险最低的一条：fetch=max(2, 2+2)=4 取前 4 条
+        // 已足够覆盖真正的前四名，故 offset=2 应返回全局第 3/4 名 t4、t1。
+        let cases: [(i64, f64, &str); 5] = [
+            (
+                1,
+                0.90,
+                r#"{"ok":true,"proposals":[{"field":"album","from":null,"to":"A"}]}"#,
+            ),
+            (
+                2,
+                0.20,
+                r#"{"ok":true,"proposals":[{"field":"album","from":"旧","to":"B"}]}"#,
+            ),
+            (
+                3,
+                0.50,
+                r#"{"ok":true,"proposals":[{"field":"album","from":"旧","to":"C"}]}"#,
+            ),
+            (
+                4,
+                0.60,
+                r#"{"ok":true,"proposals":[{"field":"album","from":null,"to":"D"}]}"#,
+            ),
+            (
+                5,
+                0.99,
+                r#"{"ok":true,"proposals":[{"field":"album","from":null,"to":"E"}]}"#,
+            ),
+        ];
+        for (id, score, payload) in cases {
+            conn.execute(
+                "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+                 VALUES (?1, 'pending', ?2, ?3, 0)",
+                params![id, score, payload],
+            )
+            .unwrap();
+        }
+        // 复核队列上限调到 2：limit=2 + offset=2 已越过上限，
+        // 必须 fetch=max(queue_max, limit+offset) 才翻得到第 3/4 条。
+        crate::config::save(&conn, "review.queue_max", Some("2")).unwrap();
+        crate::config::reload(&conn);
+    }
+
+    let get = |qs: &'static str| {
+        let app = app.clone();
+        async move {
+            let res = app
+                .oneshot(
+                    HttpRequest::get(format!("/api/scrape/proposals{qs}"))
+                        .header("authorization", "Bearer t")
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            body_json(res).await
+        }
+    };
+
+    let page2: serde_json::Value = serde_json::from_str(&get("?limit=2&offset=2").await).unwrap();
+    let last: serde_json::Value = serde_json::from_str(&get("?limit=2&offset=4").await).unwrap();
+    let items = page2["items"].as_array().unwrap();
+    let ids: Vec<i64> = items
+        .iter()
+        .map(|x| x["track_id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        vec![4, 1],
+        "越过上限后应返回全局风险第 3/4 名：{ids:?}"
+    );
+    let risks: Vec<f64> = items.iter().map(|x| x["risk"].as_f64().unwrap()).collect();
+    assert!(
+        (risks[0] - 0.24).abs() < 1e-9 && (risks[1] - 0.06).abs() < 1e-9,
+        "返回项按全局风险排序：{risks:?}"
+    );
+    assert!(risks[0] >= risks[1], "页内按风险降序：{risks:?}");
+    assert_eq!(
+        page2["total"], 5,
+        "total 是真实待确认数，不受 queue_max 截断"
+    );
+    assert_eq!(page2["has_more"], true, "翻到第 3/4 条后仍有下一条");
+    assert_eq!(page2["limit"], 2);
+    assert_eq!(page2["offset"], 2);
+    assert_eq!(
+        last["items"][0]["track_id"], 5,
+        "全局风险最低的 t5 应排在最后：{last}"
+    );
+    let _ = std::fs::remove_dir_all(d);
+}
+
 #[tokio::test]
 async fn proposals_endpoint_returns_signals_for_new_and_legacy_payloads() {
+    let _cfg_guard = PROPOSALS_QUEUE_MAX_LOCK.lock().await;
     let d = tmp("proposals-signals");
     let app = crate::routes::build(state(&d, Auth::new(Some("t".into()), None, false)));
     {
@@ -1366,4 +1873,167 @@ async fn track_detail_includes_extension_columns_from_tag_row() {
     assert_eq!(v["tags"]["label"], "Sony", "扩展列不能丢：{body}");
     assert_eq!(v["tags"]["isrc"], "JPX123", "扩展列不能丢：{body}");
     let _ = std::fs::remove_dir_all(d);
+}
+
+/// 评审回归 R44-F125-2：`album_sources_by_group` 的组内映射处，注释必须准确描述
+/// 「每组查一次源、组内逐曲克隆」；旧注释谎称「不做 clone」，与紧邻的
+/// `sources.mb.clone()` / `sources.dg.clone()` 矛盾。
+#[test]
+fn scrape_group_mapping_comment_describes_in_group_clone() {
+    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/routes/scrape.rs"))
+        .expect("应能读到 src/routes/scrape.rs");
+
+    // 只截取目标函数体，避免全文件朴素匹配误伤别处注释。
+    let from = src
+        .find("fn album_sources_by_group(")
+        .expect("scrape.rs 应含 album_sources_by_group");
+    let tail = &src[from..];
+    let to = tail
+        .find("fn album_proposals_from_sources(")
+        .expect("album_sources_by_group 后应接 album_proposals_from_sources");
+    let region = &tail[..to];
+
+    // 取 by_id.insert 上方最近的一行注释。
+    let insert_at = region
+        .find("by_id.insert(")
+        .expect("分组映射循环应写 by_id.insert");
+    let nearest = region[..insert_at]
+        .lines()
+        .rev()
+        .find(|line| line.trim_start().starts_with("//"))
+        .expect("by_id.insert 上方应有分组映射注释")
+        .trim()
+        .to_string();
+
+    assert!(
+        !nearest.contains("不做 clone") && !nearest.contains("不克隆"),
+        "组映射注释不能再声称不做 clone，实际每组内逐曲 clone：{nearest}"
+    );
+    assert!(
+        nearest.contains("组内") && (nearest.contains("clone") || nearest.contains("克隆")),
+        "注释应说明源结果只在本组内 clone：{nearest}"
+    );
+    assert!(
+        nearest.contains("共享") || nearest.contains("一次"),
+        "注释应说明源结果每组只查一次（共享）：{nearest}"
+    );
+}
+
+/// 批量提案 seam（performance review）：核心提议全部失败（如 AcoustID Fault）时，
+/// 专辑级源查询（MB/Discogs）一次都不该发出。
+#[test]
+fn batch_propose_skips_source_fetch_when_all_core_proposals_fail() {
+    use crate::routes::scrape::batch_propose_with;
+
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    let ids = vec![1_i64, 2, 3];
+    let fetch_calls = std::cell::Cell::new(0);
+    let items = batch_propose_with(
+        &conn,
+        &ids,
+        0.85,
+        |_, ok_ids| {
+            fetch_calls.set(fetch_calls.get() + 1);
+            ok_ids.iter().map(|_| Default::default()).collect()
+        },
+        |_, id, _| Err(format!("AcoustID Fault on track {id}")),
+    );
+
+    assert_eq!(
+        fetch_calls.get(),
+        0,
+        "核心提议全失败时不应触发任何专辑级源查询"
+    );
+    assert_eq!(items.len(), 3, "失败项也要各自产出一条错误 payload");
+    for (id, item) in ids.iter().zip(items.iter()) {
+        assert_eq!(item["track_id"].as_i64(), Some(*id));
+        assert_eq!(item["ok"].as_bool(), Some(false));
+        assert_eq!(item["error"].as_bool(), Some(true));
+    }
+}
+
+/// 批量提案 seam（performance review）：只有核心提议成功的曲目才进入源查询；
+/// 失败项不得混进 fetch 的 id 列表。
+#[test]
+fn batch_propose_fetches_sources_only_for_successful_ids() {
+    use crate::routes::scrape::{ProposeOutcome, batch_propose_with};
+
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    let ids = vec![1_i64, 2, 3, 4];
+    let fetched_ids = std::cell::RefCell::new(Vec::<i64>::new());
+    let items = batch_propose_with(
+        &conn,
+        &ids,
+        0.85,
+        |_, ok_ids| {
+            fetched_ids.borrow_mut().extend_from_slice(ok_ids);
+            ok_ids.iter().map(|_| Default::default()).collect()
+        },
+        |_, id, _| {
+            if id % 2 == 0 {
+                Err(format!("AcoustID Fault on track {id}"))
+            } else {
+                Ok(ProposeOutcome {
+                    ok: true,
+                    score: Some(0.95),
+                    proposals: Vec::new(),
+                    evidence: Vec::new(),
+                    reason: None,
+                    fingerprint_miss: false,
+                    margin: None,
+                    ambiguous: None,
+                    top_score: None,
+                    second_score: None,
+                })
+            }
+        },
+    );
+
+    assert_eq!(
+        fetched_ids.borrow().as_slice(),
+        &[1_i64, 3_i64],
+        "只应抓核心提议成功曲目（1、3）的源"
+    );
+    assert_eq!(items.len(), 4);
+    assert_eq!(items[0]["ok"].as_bool(), Some(true));
+    assert_eq!(items[1]["error"].as_bool(), Some(true));
+    assert_eq!(items[2]["ok"].as_bool(), Some(true));
+    assert_eq!(items[3]["error"].as_bool(), Some(true));
+}
+
+/// 回归（issue #254）：刮削提案里的 `extra:label` 是内部字段名，详情面板按裸
+/// `label` 查字段来源。写 `tag_field_source` 前必须归一化，否则来源/置信度
+/// 徽标在界面上不可见（PR #251 只修了接受建议路径，刮削路径仍漏）。
+#[test]
+fn scrape_normalizes_extra_prefix_in_field_source() {
+    let conn = mt_db::open_migrated(":memory:").unwrap();
+    conn.execute(
+        "INSERT INTO library (id, name, base_dir, created_at) VALUES (1, 'L', '/m', 0)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO track (id, library_id, rel_path, path_key, file_size, mtime,
+                            duration_sec, last_seen_at)
+         VALUES (1, 1, 't.flac', 't.flac', 10, 1, 100, 1)",
+        [],
+    )
+    .unwrap();
+
+    let payload = serde_json::json!({
+        "ok": true,
+        "proposals": [
+            {"field": "extra:label", "from": null, "to": "环球唱片", "source": "discogs"}
+        ]
+    });
+    crate::record_scrape_field_sources(&conn, 1, Some(&payload), Some(0.9));
+
+    let rows = mt_db::repo::field_sources(&conn, 1).unwrap();
+    assert_eq!(rows.len(), 1, "只应写一条字段来源：{rows:?}");
+    assert_eq!(rows[0].0, "label", "extra 前缀不得写进字段来源");
+    assert_eq!(rows[0].1, "discogs", "来源标签不应被改写");
+    assert!(
+        rows.iter().all(|(field, ..)| !field.starts_with("extra:")),
+        "不得残留 extra: 行：{rows:?}"
+    );
 }

@@ -355,6 +355,10 @@ pub(crate) struct MatchReq {
 ///
 /// 每个候选除了逐项 breakdown，还带 `evidence`：哪些**独立数据源**支持同一字段、
 /// 哪些给了冲突值。缺字段时它是空数组，前端据此显示「无信号」而不是编造一致性。
+///
+/// U3：额外给每个候选一个 `score_breakdown`——逐维相似度、权重、实际贡献和证据。
+/// 只暴露既有打分结果（`mt_core::score::ScoreBreakdown` + `Weights::default()`），
+/// 不重新算分、不改算法；没有构成的候选（指纹置信度）显式为 null。
 pub(crate) fn match_payload(cands: Vec<matcher::MatchCand>) -> serde_json::Value {
     let pick = matcher::pick(&cands);
     let evidence: Vec<_> = cands
@@ -363,11 +367,16 @@ pub(crate) fn match_payload(cands: Vec<matcher::MatchCand>) -> serde_json::Value
         .collect();
     let mut items = Vec::with_capacity(cands.len());
     for (cand, ev) in cands.into_iter().zip(evidence) {
+        let breakdown = score_breakdown(&cand, &ev);
         let mut value = serde_json::to_value(cand).unwrap_or(serde_json::Value::Null);
         if let serde_json::Value::Object(map) = &mut value {
             map.insert(
                 "evidence".to_string(),
                 serde_json::to_value(ev).unwrap_or_default(),
+            );
+            map.insert(
+                "score_breakdown".to_string(),
+                serde_json::to_value(breakdown).unwrap_or_default(),
             );
         }
         items.push(value);
@@ -375,6 +384,51 @@ pub(crate) fn match_payload(cands: Vec<matcher::MatchCand>) -> serde_json::Value
     serde_json::json!({
         "candidates": items,
         "pick": { "best": pick.best, "ambiguous": pick.ambiguous, "margin": pick.margin },
+    })
+}
+
+/// 把七维构成翻译成 API DTO；权重与贡献沿用引擎口径，不在服务侧另算一遍。
+fn score_breakdown(
+    cand: &matcher::MatchCand,
+    evidence: &[matcher::FieldEvidence],
+) -> Option<mt_api::CandidateScoreBreakdownDto> {
+    let b = cand.breakdown.as_ref()?;
+    let w = mt_core::score::Weights::default();
+    let contributions: std::collections::HashMap<&str, f32> = b.weighted(&w).into_iter().collect();
+    let fields: [(&str, &str, f32, f32, bool); 7] = [
+        ("title", "标题", b.title, w.title, b.known[0]),
+        ("artist", "艺术家", b.artist, w.artist, b.known[1]),
+        ("album", "专辑", b.album, w.album, b.known[2]),
+        ("duration", "时长", b.duration, w.duration, b.known[3]),
+        ("track", "曲序", b.track, w.track, b.known[4]),
+        ("trust", "源可信度", b.trust, w.trust, b.known[5]),
+        ("year", "年份", b.year, w.year, b.known[6]),
+    ];
+    let dimensions = fields
+        .into_iter()
+        .map(
+            |(field, label, score, weight, known)| mt_api::ScoreDimensionDto {
+                field: field.into(),
+                label: label.into(),
+                score,
+                weight,
+                contribution: contributions.get(field).copied().unwrap_or(0.0),
+                known,
+                evidence: evidence
+                    .iter()
+                    .filter(|e| e.field == field)
+                    .map(|e| mt_api::FieldEvidenceDto {
+                        field: e.field.clone(),
+                        agree: e.agree as u32,
+                        conflict: e.conflict as u32,
+                    })
+                    .collect(),
+            },
+        )
+        .collect();
+    Some(mt_api::CandidateScoreBreakdownDto {
+        total: cand.score as f32,
+        dimensions,
     })
 }
 
@@ -451,12 +505,16 @@ pub(crate) async fn api_match(State(st): State<AppState>, Json(req): Json<MatchR
                 let mut cands = other.as_ref().ok().cloned().unwrap_or_default();
                 // 用本地曲目的**完整标签**打分（时长/专辑/年份这时是真信号），
                 // 不再只比标题和艺术家
-                let local = mt_db::open(&db_path)
-                    .map(|c| matcher::local_meta(&c, track_id))
+                let conn = mt_db::open(&db_path).ok();
+                let local = conn
+                    .as_ref()
+                    .map(|c| matcher::local_meta(c, track_id))
                     .unwrap_or_default();
                 let text = title
                     .as_deref()
-                    .map(|t| matcher::search_text_against(&local, t, artist.as_deref()))
+                    .map(|t| {
+                        matcher::search_text_against(conn.as_ref(), &local, t, artist.as_deref())
+                    })
                     .unwrap_or_default();
                 if text.is_empty() && fp.is_none() {
                     return other;
@@ -525,6 +583,97 @@ mod tests {
             track_no: None,
             breakdown: None,
         }
+    }
+
+    /// 七维都有值的构成：贡献之和等于总分，便于验证 API 口径没改。
+    fn full_breakdown(score: f32) -> mt_core::score::ScoreBreakdown {
+        mt_core::score::ScoreBreakdown {
+            title: score,
+            artist: score,
+            album: score,
+            duration: score,
+            track: score,
+            trust: score,
+            year: score,
+            total: score,
+            known: [true; 7],
+        }
+    }
+
+    /// U3 契约：每个候选都带分字段构成（分数 + 权重 + 贡献 + 证据），不是只有一个候选有。
+    #[test]
+    fn match_payload_exposes_multi_candidate_field_breakdown() {
+        let mut first = cand("musicbrainz", "mb1", "晴天", 0.92);
+        first.breakdown = Some(full_breakdown(0.92));
+        let mut second = cand("qq", "qq1", "晴天", 0.81);
+        second.breakdown = Some(full_breakdown(0.81));
+        let payload = match_payload(vec![first, second]);
+
+        let items = payload["candidates"].as_array().expect("candidates 数组");
+        assert_eq!(items.len(), 2);
+        for (item, expected) in items.iter().zip([0.92_f64, 0.81]) {
+            let detail = &item["score_breakdown"];
+            assert!(
+                (detail["total"].as_f64().unwrap_or(-1.0) - expected).abs() < 1e-5,
+                "总分沿用候选分：{detail:?}"
+            );
+            let dims = detail["dimensions"].as_array().expect("dimensions 数组");
+            assert_eq!(dims.len(), 7, "七个维度都要暴露：{dims:?}");
+            let weight_sum: f64 = dims
+                .iter()
+                .map(|d| d["weight"].as_f64().unwrap_or(0.0))
+                .sum();
+            assert!(
+                (weight_sum - 1.0).abs() < 1e-5,
+                "权重合计仍是 1.0：{weight_sum}"
+            );
+            let contribution_sum: f64 = dims
+                .iter()
+                .map(|d| d["contribution"].as_f64().unwrap_or(0.0))
+                .sum();
+            assert!(
+                (contribution_sum - expected).abs() < 1e-4,
+                "贡献之和等于总分：{contribution_sum}"
+            );
+            for d in dims {
+                assert!(d["field"].is_string());
+                assert!(d["score"].is_number());
+                assert!(d["known"].is_boolean());
+                assert!(d["evidence"].is_array());
+            }
+        }
+        let title = items[0]["score_breakdown"]["dimensions"]
+            .as_array()
+            .expect("dimensions")
+            .iter()
+            .find(|d| d["field"] == "title")
+            .expect("标题维度");
+        assert!(
+            (title["score"].as_f64().unwrap_or(0.0) - 0.92).abs() < 1e-5,
+            "标题维度暴露原始相似度：{title:?}"
+        );
+        assert!(
+            title["evidence"]
+                .as_array()
+                .expect("证据数组")
+                .iter()
+                .any(|e| e["field"] == "title" && e["agree"] == 1 && e["conflict"] == 0),
+            "标题证据来自另一个独立源：{title:?}"
+        );
+    }
+
+    /// 指纹候选没有七维构成：必须显式为空，不能编造一份分数字段。
+    #[test]
+    fn match_payload_keeps_absent_breakdown_null() {
+        let payload = match_payload(vec![cand("acoustid", "r1", "晴天", 0.98)]);
+        let item = &payload["candidates"][0];
+        assert!(
+            item.as_object()
+                .is_some_and(|m| m.contains_key("score_breakdown")),
+            "字段必须存在，前端不用猜：{item:?}"
+        );
+        assert!(item["score_breakdown"].is_null(), "不能编造构成：{item:?}");
+        assert_eq!(item["score"].as_f64(), Some(0.98), "旧字段保持不变");
     }
 
     /// issue #7 契约：/api/match 的每个候选都带来源证据，pick 总带 margin。

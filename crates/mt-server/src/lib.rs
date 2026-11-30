@@ -29,6 +29,7 @@ mod notify;
 mod organize;
 mod patches;
 mod policy;
+mod process_util;
 mod qqsource;
 mod query_variants;
 mod review;
@@ -115,7 +116,6 @@ use crate::routes::static_assets::{
     api_window_control, dir_writable, mime_of, serve_bytes, serve_index,
 };
 // mt-app（桌面壳）通过 crate 根使用这个类型，必须 re-export
-pub use crate::routes::static_assets::WindowControl;
 use crate::routes::tracks::{
     api_albums, api_artists, api_folders, api_get_track, api_revert_track, api_track_field_sources,
     api_track_ops, api_track_versions, list_tracks,
@@ -125,14 +125,17 @@ use crate::routes::watch::{
     watch_tick,
 };
 use crate::routes::writefile::{api_write_file_apply, api_write_file_preview};
+pub use process_util::hidden_command;
+pub use routes::static_assets::WindowControl;
 // scrape 域搬到 routes/scrape.rs：路由名不变；worker 与测试用到的
 // helper（propose_one / busy 重试 / proposal_status）从这里 re-import。
 #[allow(unused_imports)]
 use crate::routes::scrape::{
     BusyAction, api_acoustid_lookup, api_scrape_apply_all, api_scrape_batch, api_scrape_dismiss,
     api_scrape_enqueue, api_scrape_proposals, api_scrape_propose, api_scrape_recheck,
-    api_scrape_resolved, api_scrape_state, busy_action, merge_by_field, proposal_status,
-    propose_one, scrape_enabled, scrape_min_score, with_busy_retry,
+    api_scrape_resolved, api_scrape_state, busy_action, collect_multi_source_evidence,
+    merge_by_field, proposal_status, propose_one, propose_one_typed, scrape_enabled,
+    scrape_min_score, with_busy_retry,
 };
 
 pub use auth::{Auth, AuthError};
@@ -1309,9 +1312,9 @@ pub async fn run_server_with_hooks(
                                 continue;
                             }
                         };
-                        propose_one(&conn, track_id, scrape_min_score(), false)
+                        propose_one_typed(&conn, track_id, scrape_min_score(), false)
                     };
-                    let (payload, log_msg) = match outcome {
+                    let (payload, log_msg, quota_exceeded) = match outcome {
                         Ok(out) => {
                             let mut v = out.to_payload();
                             v["at"] = serde_json::json!(
@@ -1320,15 +1323,18 @@ pub async fn run_server_with_hooks(
                                     .map(|d| d.as_secs())
                                     .unwrap_or(0)
                             );
-                            (v.to_string(), out.log_line())
+                            (v.to_string(), out.log_line(), false)
                         }
                         Err(e) => {
-                            tracing::warn!(track_id, error = %e, "scrape item failed");
+                            let quota_exceeded = e.is_quota_exceeded();
+                            let log_msg = e.to_string();
+                            tracing::warn!(track_id, error = %log_msg, "scrape item failed");
                             // 记录失败原因，避免同一首反复重试打第三方
                             (
-                                serde_json::json!({ "ok": false, "error": true, "reason": e, "proposals": [] })
+                                serde_json::json!({ "ok": false, "error": true, "reason": log_msg.clone(), "proposals": [] })
                                     .to_string(),
-                                e,
+                                log_msg,
+                                quota_exceeded,
                             )
                         }
                     };
@@ -1365,7 +1371,7 @@ pub async fn run_server_with_hooks(
                             )
                             .unwrap_or(0);
                         let backoff: i64 = if status == "failed" && prev < 5 {
-                            if log_msg.contains("已达上限") || log_msg.contains("quota") {
+                            if quota_exceeded {
                                 let now = std::time::SystemTime::now()
                                     .duration_since(std::time::UNIX_EPOCH)
                                     .map(|d| d.as_secs() as i64)
@@ -1394,31 +1400,10 @@ pub async fn run_server_with_hooks(
                            updated_at = unixepoch()",
                         params![track_id, status, score, payload, backoff],
                     );
-                        // 字段级来源：每条形如 {field, from, to, source, script_only}。
-                        // 只记有实际提案的字段；score 作为该字段的置信度。
-                        if status == "pending"
-                            && let Some(arr) = parsed
-                                .as_ref()
-                                .and_then(|v| v.get("proposals"))
-                                .and_then(|a| a.as_array())
-                        {
-                            for p in arr {
-                                let (Some(field), src) = (
-                                    p.get("field").and_then(|v| v.as_str()),
-                                    p.get("source")
-                                        .and_then(|v| v.as_str())
-                                        .unwrap_or("unknown"),
-                                ) else {
-                                    continue;
-                                };
-                                let _ = mt_db::repo::record_field_source(
-                                    &conn,
-                                    track_id,
-                                    field,
-                                    src,
-                                    score.unwrap_or(0.0),
-                                );
-                            }
+                        // 字段级来源：只记有实际提案的字段；score 作为该字段的置信度。
+                        // 独立成 seam，便于回归测试覆盖 payload → tag_field_source。
+                        if status == "pending" {
+                            record_scrape_field_sources(&conn, track_id, parsed.as_ref(), score);
                         }
                     }
                     tracing::info!(track_id, result = %log_msg, "scrape item done");
@@ -1521,6 +1506,37 @@ pub async fn run_server_with_hooks(
         .await?;
     Ok(())
 }
+
+/// 刮削提案的字段级来源写入：payload → tag_field_source。
+/// 只有 `status == "pending"` 的提案会走到这里；调用方负责该判断。
+fn record_scrape_field_sources(
+    conn: &Connection,
+    track_id: i64,
+    parsed: Option<&serde_json::Value>,
+    score: Option<f64>,
+) {
+    if let Some(arr) = parsed
+        .and_then(|v| v.get("proposals"))
+        .and_then(|a| a.as_array())
+    {
+        for p in arr {
+            let (Some(field), src) = (
+                p.get("field").and_then(|v| v.as_str()),
+                p.get("source")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unknown"),
+            ) else {
+                continue;
+            };
+            // `extra:` 是内部字段名（Discogs 等候选写成 `extra:label`），
+            // 详情面板按裸 key 查字段来源；不归一化则来源徽标不可见（#254）。
+            let field = field.strip_prefix("extra:").unwrap_or(field);
+            let _ =
+                mt_db::repo::record_field_source(conn, track_id, field, src, score.unwrap_or(0.0));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;
 
@@ -1548,4 +1564,18 @@ pub(crate) fn api_err(status: StatusCode, code: u32, msg: impl Into<String>) -> 
         }),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod quota_classification_guard {
+    #[test]
+    fn worker_does_not_classify_quota_by_chinese_text() {
+        let worker = include_str!("lib.rs");
+        // concat! 拆开字面量，避免守卫自身的源码把它当成违规命中。
+        let legacy = concat!("contains(\"", "已达上限", "\")");
+        assert!(
+            !worker.contains(legacy),
+            "刮削 worker 必须按类型判别 AcoustID 配额耗尽，不得依赖人可读文案"
+        );
+    }
 }

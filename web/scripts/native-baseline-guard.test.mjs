@@ -1,0 +1,37 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+
+// R273-L1 —— group-proposals.test.mjs 里两处 parity 基准守卫逐字重复（PR #273 引入）：
+// assert.equal(typeof Object.groupBy, "function", ...) 应抽成单一 helper 定义 + 两处调用。
+// 照抄 u3-doc-sync.test.mjs 的「读源码 → 断言事实」模式，守卫结构而非行为。
+
+const source = readFileSync(
+  new URL("./group-proposals.test.mjs", import.meta.url),
+  "utf8",
+).replace(/\r\n/g, "\n");
+
+const count = (pattern) => source.match(pattern)?.length ?? 0;
+
+test("native baseline guard has exactly one helper definition", () => {
+  assert.equal(
+    count(/\bfunction\s+assertNativeBaseline\s*\(/g),
+    1,
+    "assertNativeBaseline 只能有一处定义（提取重复守卫）",
+  );
+});
+
+test("native baseline guard is invoked at both former guard sites", () => {
+  assert.ok(
+    count(/\bassertNativeBaseline\s*\(\s*\)\s*;/g) >= 2,
+    "两处 parity 测试都必须调用 assertNativeBaseline()",
+  );
+});
+
+test("duplicated inline Object.groupBy guard literal is gone", () => {
+  assert.equal(
+    count(/assert\.equal\(\n    typeof Object\.groupBy/g),
+    0,
+    "两处逐字重复的内联基准守卫必须合并进 helper，不得保留原样",
+  );
+});

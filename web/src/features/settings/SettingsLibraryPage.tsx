@@ -156,13 +156,13 @@ export function SettingsLibraryPage() {
     <SettingsShell
       active="library"
       rightExtra={
-        <button className="btn btn-primary" onClick={() => setCreating((v) => !v)}>
+        <button className="btn btn-primary" data-testid="settings-lib-create-toggle" onClick={() => setCreating((v) => !v)}>
           {t("新建库", lang)}
         </button>
       }
     >
       {notice && (
-        <div className="err-banner" style={{ marginBottom: 12 }}>
+        <div className="err-banner" style={{ marginBottom: 12 }} data-testid="settings-lib-notice">
           {notice}
         </div>
       )}
@@ -170,22 +170,24 @@ export function SettingsLibraryPage() {
       {creating && (
         <div className="lib-create">
           <input
+            data-testid="settings-lib-name"
             className="dlg-input"
             placeholder={t("库名", lang)}
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
           />
           <input
+            data-testid="settings-lib-dir"
             className="dlg-input"
             placeholder={t("根目录，如 D:\\Music 或 \\\\NAS\\music", lang)}
             value={newDir}
             onChange={(e) => setNewDir(e.target.value)}
             style={{ flex: 1 }}
           />
-          <button className="btn btn-primary" onClick={() => void createLib()}>
+          <button className="btn btn-primary" data-testid="settings-lib-create-submit" onClick={() => void createLib()}>
             {t("创建", lang)}
           </button>
-          <button className="btn btn-ghost" onClick={() => setCreating(false)}>
+          <button className="btn btn-ghost" data-testid="settings-lib-create-cancel" onClick={() => setCreating(false)}>
             {t("取消", lang)}
           </button>
         </div>
@@ -196,6 +198,7 @@ export function SettingsLibraryPage() {
           {libraries.map((l) => (
             <button
               key={l.id}
+              data-testid={`settings-lib-item-${l.id}`}
               className={`lib-item${l.id === selected ? " on" : ""}`}
               onClick={() => {
                 setSelected(l.id);
@@ -272,7 +275,7 @@ export function SettingsLibraryPage() {
             <span className="lib-row-label">{t("自动化级别", lang)}</span>
             <span className="seg">
               {["", "L0", "L1", "L2", "L3"].map((l) => (
-                <button key={l || "auto"} className={level === l ? "on" : ""} onClick={() => saveLevel(l)}>
+                <button key={l || "auto"} data-testid={`settings-lib-level-${l || "auto"}`} className={level === l ? "on" : ""} onClick={() => saveLevel(l)}>
                   {l || t("全局", lang)}
                 </button>
               ))}
@@ -298,6 +301,7 @@ export function SettingsLibraryPage() {
               {t("相对库根的路径，一行一个（下次扫描生效）", lang)}
             </div>
             <textarea
+              data-testid="settings-lib-excludes"
               className="input"
               rows={3}
               style={{ width: "100%", resize: "vertical" }}
@@ -309,7 +313,7 @@ export function SettingsLibraryPage() {
               }}
             />
             <div style={{ marginTop: 8, display: "flex", gap: 8 }}>
-              <button className="btn btn-primary" disabled={!exclDirty} onClick={() => void saveExcludes()}>
+              <button className="btn btn-primary" data-testid="settings-lib-excludes-save" disabled={!exclDirty} onClick={() => void saveExcludes()}>
                 {t("保存", lang)}
               </button>
               {exclDirty && <span className="lib-row-val">{t("未保存", lang)}</span>}

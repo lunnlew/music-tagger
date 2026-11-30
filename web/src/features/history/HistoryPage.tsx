@@ -159,7 +159,7 @@ export function HistoryPage() {
 
       {live && items.length > 0 ? (
         <div className="s6-body">
-          {msg && <div className="warnbar">{msg}</div>}
+          {msg && <div className="warnbar" data-testid="history-msg">{msg}</div>}
           <div className="s6-cols hi-cols">
             {/* 左：版本列表（倒序，选中高亮） */}
             <aside className="vlist">
@@ -171,6 +171,7 @@ export function HistoryPage() {
                     key={v.id}
                     type="button"
                     className={`vitem${chosen?.id === v.id ? " on" : ""}`}
+                    data-testid={`history-version-${v.id}`}
                     onClick={() => {
                       setSelId(v.id);
                       setConfirmOpen(false);
@@ -200,6 +201,7 @@ export function HistoryPage() {
                       <button
                         type="button"
                         className="btn btn-sm"
+                        data-testid={`history-revert-${v.id}`}
                         disabled={v.id === current?.id}
                         onClick={(e) => {
                           e.stopPropagation();
@@ -232,6 +234,7 @@ export function HistoryPage() {
                     <button
                       type="button"
                       className="btn"
+                      data-testid="history-compare-current"
                       onClick={() => {
                         if (current) {
                           setSelId(current.id);
@@ -260,7 +263,7 @@ export function HistoryPage() {
                     <div className="dnote">{t("这个版本与它上一版之间没有字段差异。", lang)}</div>
                   ) : (
                     <>
-                      <table className="hcmp">
+                      <table className="hcmp" data-testid="history-diff">
                         <thead>
                           <tr>
                             <th style={{ width: 130 }}>{t("字段", lang)}</th>
@@ -291,7 +294,7 @@ export function HistoryPage() {
 
                   {/* 回退二次确认（危险；不用浏览器 confirm） */}
                   {confirmOpen && (
-                    <div className="hi-confirm">
+                    <div className="hi-confirm" data-testid="history-confirm-panel">
                       <svg className="icon" viewBox="0 0 24 24">
                         <path d="M12 4 2.5 20h19L12 4Z" />
                         <path d="M12 10v4m0 3v.5" />
@@ -306,10 +309,10 @@ export function HistoryPage() {
                       </div>
                       <span className="spacer" />
                       <div className="acts">
-                        <button type="button" className="btn" onClick={() => setConfirmOpen(false)}>
+                        <button type="button" className="btn" data-testid="history-cancel" onClick={() => setConfirmOpen(false)}>
                           {t("取消", lang)}
                         </button>
-                        <button type="button" className="btn btn-danger" onClick={() => void revert()} disabled={!chosen}>
+                        <button type="button" className="btn btn-danger" data-testid="history-confirm" onClick={() => void revert()} disabled={!chosen}>
                           {t("确认回退", lang)}
                         </button>
                       </div>
@@ -324,14 +327,14 @@ export function HistoryPage() {
         </div>
       ) : (
         <div className="s6-body">
-          {msg && <div className="warnbar">{msg}</div>}
+          {msg && <div className="warnbar" data-testid="history-msg">{msg}</div>}
           {q.isError ? (
             <div className="warnbar">
               {t("版本记录加载失败（后端不可达）", lang)}
             </div>
           ) : null}
           <div className="s6-cols">
-            <div className="shell-empty">
+            <div className="shell-empty" data-testid="history-empty">
               <svg className="teachico" viewBox="0 0 120 120" width="96" height="96" fill="none">
                 <circle cx="60" cy="60" r="46" fill="var(--surface-2)" stroke="var(--line)" strokeWidth="2" />
                 <g

@@ -10,6 +10,8 @@
 | macOS | Xcode CLT、Node 20+（macOS 10.15+） |
 | Linux | `libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev`、Node 20+ |
 
+> 说明：上表 Node 20+ 适用于 dev/build；运行 `npm test`（`node --test scripts/*.test.mjs`，测试直接导入 `.ts`、依赖 Node 原生剥类型）需 Node ≥22.6。
+
 ## 1. 构建
 
 ```bash

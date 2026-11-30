@@ -140,9 +140,9 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
 
   if (!trk) {
     return (
-      <div className="drawer-inner">
+      <div className="drawer-inner" data-testid="detail-drawer">
         <div className="drawer-body">
-          <div className="side-note">{t("在表格里点一首曲目，这里会显示它的标签、来源和建议。")}</div>
+          <div className="side-note" data-testid="detail-empty">{t("在表格里点一首曲目，这里会显示它的标签、来源和建议。")}</div>
         </div>
       </div>
     );
@@ -234,7 +234,7 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
     }
   };
   return (
-    <div className="drawer-inner">
+    <div className="drawer-inner" data-testid="detail-drawer">
       <div className="drawer-head">
         <span className="shell-cover-box">
           <span className="shell-cover-ph" aria-hidden="true">
@@ -274,14 +274,14 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
         )}
       </div>
 
-      <div className="tabs-inline">
-        <span className={`ti${tab === "fields" ? " on" : ""}`} onClick={() => setTab("fields")}>
+      <div className="tabs-inline" data-testid="detail-tabs">
+        <span data-testid="detail-tab-fields" className={`ti${tab === "fields" ? " on" : ""}`} onClick={() => setTab("fields")}>
           {t("曲目")}
         </span>
-        <span className={`ti${tab === "suggest" ? " on" : ""}`} onClick={() => setTab("suggest")}>
+        <span data-testid="detail-tab-suggest" className={`ti${tab === "suggest" ? " on" : ""}`} onClick={() => setTab("suggest")}>
           {t("建议")} {pending ? <span className="num">{realChanges.length}</span> : null}
         </span>
-        <span className={`ti${tab === "file" ? " on" : ""}`} onClick={() => setTab("file")}>
+        <span data-testid="detail-tab-file" className={`ti${tab === "file" ? " on" : ""}`} onClick={() => setTab("file")}>
           {t("文件")}
         </span>
       </div>
@@ -289,7 +289,7 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
       <div className="drawer-body">
         {tab === "fields" && (
           <>
-            <div className="file-info-block">
+            <div className="file-info-block" data-testid="detail-file-info">
               <div className="blk-t">{t("文件信息")}</div>
               <div className="file-info-grid">
                 <div><span className="k">{t("格式")}</span><span className="v">{fileInfo.format}</span></div>
@@ -306,11 +306,11 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
               <div className="comp-note">{t("已填 {n} / {m} 个核心字段", { n: filledCore, m: coreKeys.length })}</div>
             </div>
             {extNonEmpty.length === 0 ? (
-              <div className="side-note">
+              <div className="side-note" data-testid="detail-ext-empty">
                 {t("这首还没有扩展字段（厂牌 / ISRC / 调号等）。刮削命中后会显示在这里。")}
               </div>
             ) : (
-              <div>
+              <div data-testid="detail-ext-fields">
                 {extNonEmpty.map(([k, label, v]) => {
                   const src = srcMap.get(k);
                   return (
@@ -346,7 +346,7 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
                     </span>
                   )}
                 </div>
-                <div className="diff-rows">
+                <div className="diff-rows" data-testid="detail-proposal-rows">
                   {realChanges.map((p) => {
                     const conflict = !!p.from && p.from !== p.to;
                     return (
@@ -370,10 +370,16 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
               </>
             ) : (
               <>
-                <div className="side-note" style={{ marginBottom: 8 }}>
+                <div className="side-note" style={{ marginBottom: 8 }} data-testid="detail-suggest-empty">
                   {t("这首还没有建议。主动查一次（只提案，不自动写入）。")}
                 </div>
-                <button className="btn" style={{ width: "100%", justifyContent: "center" }} onClick={() => void query()} disabled={busy}>
+                <button
+                  data-testid="detail-query"
+                  className="btn"
+                  style={{ width: "100%", justifyContent: "center" }}
+                  onClick={() => void query()}
+                  disabled={busy}
+                >
                   {busy ? t("查询中…") : t("查询 AcoustID + MusicBrainz")}
                 </button>
               </>
@@ -383,10 +389,10 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
         )}
 
         {tab === "file" && (
-          <div>
+          <div data-testid="detail-file-pane">
             <div className="shell-kv">
               <span className="k">{t("路径")}</span>
-              <span className="v mono" title={trk.rel_path}>{trk.rel_path}</span>
+              <span className="v mono" data-testid="detail-file-path" title={trk.rel_path}>{trk.rel_path}</span>
             </div>
             <div className="shell-kv">
               <span className="k">{t("时长")}</span>

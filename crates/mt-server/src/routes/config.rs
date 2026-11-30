@@ -26,10 +26,10 @@ pub(crate) fn build_source_registry(
     use mt_sources::provider::{DiscogsSource, ITunesSource, MusicBrainzSource, SourceRegistry};
     let mut reg = SourceRegistry::new();
     reg.register(Box::new(MusicBrainzSource::with_factory(|| {
-        Box::new(mt_sources::UreqClient::for_source("coverart"))
+        Box::new(crate::config::client_musicbrainz())
     })));
     reg.register(Box::new(ITunesSource::with_factory(|| {
-        Box::new(mt_sources::UreqClient::default())
+        Box::new(crate::config::client_itunes())
     })));
     let dg_cfg = discogssource::load(conn);
     let dg_token = if dg_cfg.token.trim().is_empty() {
@@ -38,7 +38,7 @@ pub(crate) fn build_source_registry(
         Some(dg_cfg.token)
     };
     reg.register(Box::new(
-        DiscogsSource::with_factory(|| Box::new(mt_sources::UreqClient::default()))
+        DiscogsSource::with_factory(|| Box::new(crate::config::client_discogs()))
             .with_token(dg_token)
             // issue #14：开关状态要跟 token 一起进适配器，否则「有 key 但关掉」
             // 在 /api/sources/providers 里仍显示为可用。
@@ -200,6 +200,9 @@ pub(crate) async fn api_sources_put(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::body::to_bytes;
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
 
     /// issue #14：有 token 但用户在设置里显式关闭 Discogs 时，
     /// `/api/sources/providers` 必须如实报 enabled=false 并给出原因。
@@ -274,5 +277,120 @@ mod tests {
         let on_with_key = check(true, "a-real-looking-token");
         assert!(on_with_key.enabled);
         assert_eq!(on_with_key.unavailable_reason, None);
+    }
+
+    /// issue #103：`/api/sources/providers` 必须区分「未配置 key / 显式关闭 / 默认关闭」，
+    /// 且 enabled / unavailable_reason 要与统一判定 `config::source_enabled` 一致。
+    /// 直接调用真实 handler 而非手工构造适配器：route 若写死 `enabled: true` 会在此变红。
+    #[tokio::test]
+    async fn providers_route_distinguishes_three_states_and_matches_unified_judgment() {
+        fn state_with(setup: impl FnOnce(&rusqlite::Connection)) -> AppState {
+            let conn = rusqlite::Connection::open_in_memory().unwrap();
+            conn.execute_batch(
+                "CREATE TABLE preference (key TEXT PRIMARY KEY, value TEXT NOT NULL,
+                                          updated_at INTEGER NOT NULL);",
+            )
+            .unwrap();
+            setup(&conn);
+            let db = Arc::new(Mutex::new(conn));
+            AppState {
+                data_dir: PathBuf::from("."),
+                db_path: PathBuf::from(":memory:"),
+                music_dir: None,
+                read_only: true,
+                db: db.clone(),
+                auth: Arc::new(crate::auth::Auth::new(None, None, true)),
+                jobs: crate::jobs::JobHub::new(db),
+                cancel: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            }
+        }
+
+        async fn discogs_view(st: &AppState) -> serde_json::Value {
+            let res = api_source_providers(State(st.clone())).await;
+            let body = to_bytes(res.into_body(), 1_000_000).await.unwrap();
+            let json: serde_json::Value = serde_json::from_slice(body.as_ref()).unwrap();
+            assert_eq!(json["ok"], true);
+            json["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|v| v["id"] == "discogs")
+                .cloned()
+                .unwrap()
+        }
+
+        fn unified(st: &AppState) -> Option<bool> {
+            let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+            config::source_enabled(&conn, "discogs")
+        }
+
+        // 三类真实配置：显式打开但没 key / 有 key 但显式关闭 / 从没配置过（默认关闭）
+        let missing_key = state_with(|c| {
+            discogssource::save(
+                c,
+                &discogssource::Config {
+                    enabled: true,
+                    token: String::new(),
+                },
+            )
+            .unwrap();
+        });
+        let explicit_off = state_with(|c| {
+            discogssource::save(
+                c,
+                &discogssource::Config {
+                    enabled: false,
+                    token: "a-real-looking-token".to_string(),
+                },
+            )
+            .unwrap();
+        });
+        let default_off = state_with(|_| {});
+
+        let mk = discogs_view(&missing_key).await;
+        let eo = discogs_view(&explicit_off).await;
+        let df = discogs_view(&default_off).await;
+
+        // 精确锁定 route 映射：写死 enabled=true 或丢原因都会失败
+        assert_eq!(mk["enabled"], false);
+        assert_eq!(mk["unavailable_reason"], "未配置 Discogs token");
+        assert_eq!(eo["enabled"], false);
+        assert_eq!(eo["unavailable_reason"], "Discogs 已在设置中关闭");
+        assert_eq!(df["enabled"], false);
+        assert_eq!(df["unavailable_reason"], "未配置 Discogs token");
+
+        // 与统一判定一致：默认关 / 显式关为 false；显式开但缺 key 为 true
+        // （统一判定反映用户开关，清单 enabled 还叠加了「有没有 key」）
+        assert_eq!(unified(&missing_key), Some(true));
+        assert_eq!(unified(&explicit_off), Some(false));
+        assert_eq!(unified(&default_off), Some(false));
+
+        // 三态在 (统一判定, 清单 enabled, 原因) 组合上两两可区分
+        let triples = [
+            (
+                unified(&missing_key),
+                mk["enabled"].as_bool(),
+                mk["unavailable_reason"].as_str(),
+            ),
+            (
+                unified(&explicit_off),
+                eo["enabled"].as_bool(),
+                eo["unavailable_reason"].as_str(),
+            ),
+            (
+                unified(&default_off),
+                df["enabled"].as_bool(),
+                df["unavailable_reason"].as_str(),
+            ),
+        ];
+        for i in 0..triples.len() {
+            for j in (i + 1)..triples.len() {
+                assert_ne!(triples[i], triples[j], "三态必须在清单+统一判定上可区分");
+            }
+        }
+
+        // 残留差异（#103 不新增生产行为）：当前实现把「未配置 key」和「默认关闭」
+        // 显示成同一句 "未配置 Discogs token"，两者只能靠统一判定 Some(true)/Some(false)
+        // 区分；要让界面文案也三分需给 route/适配器加新状态字段，属于新生产行为。
     }
 }

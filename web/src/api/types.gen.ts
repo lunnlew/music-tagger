@@ -80,6 +80,40 @@ export type TrackMetaDto = { title: string | null, artist: string | null, album:
 
 export type ScoreItemDto = { label: string, value: number, };
 
+export type FieldEvidenceDto = { field: string, agree: number, conflict: number, };
+
+export type ScoreDimensionDto = { 
+/**
+ * 维度键：`title` / `artist` / `album` / `duration` / `track` / `trust` / `year`
+ */
+field: string, label: string, 
+/**
+ * 该维度的原始相似度 0..=1
+ */
+score: number, 
+/**
+ * 配置的权重（七维合计 1.0）
+ */
+weight: number, 
+/**
+ * 实际计入总分的贡献：未知维度为 0，其余维度权重归一化
+ */
+contribution: number, 
+/**
+ * 两侧是否都有值；false 时不参与总分
+ */
+known: boolean, 
+/**
+ * 该字段的独立来源证据；没有可比来源时为空数组
+ */
+evidence: Array<FieldEvidenceDto>, };
+
+export type CandidateScoreBreakdownDto = { 
+/**
+ * 与该候选的 `score` 一致
+ */
+total: number, dimensions: Array<ScoreDimensionDto>, };
+
 export type CandidateDto = { release_id: string, title: string, artist: string | null, year: number | null, track_count: number | null, score: number, breakdown: Array<ScoreItemDto>, tracks: Array<TrackMetaDto>, };
 
 export type JobDto = { id: number, 

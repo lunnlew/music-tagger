@@ -8,7 +8,9 @@
 //! 3. 用户选中后下载到 `{data_dir}/covers/{track_id}.{ext}`，
 //!    再走既有的 `POST /cover/embed` 或本接口的 `embed=true` 写入音频。
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// 一个可选的封面。
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -28,8 +30,140 @@ pub struct CoverCandidate {
 
 /// 专辑名相似度阈值：低于这个值的结果不展示（噪声太多）。
 const MIN_ALBUM_SIM: f32 = 0.6;
+
+/// CAA 候选实际发出的 source id。统一开关登记与覆盖断言都引用它，
+/// 避免两处手写字符串漂移（issue #113 / R23-F112-2）。
+pub const CAA_SOURCE_ID: &str = "coverartarchive";
 /// 艺术家相似度阈值（艺术家未知时不做限制）。
 const MIN_ARTIST_SIM: f32 = 0.5;
+
+/// 仅测试用的同步钩子：让并发回归能确定「写方已落盘但尚未写元数据」
+/// 与「DELETE 已到达锁点但尚未拿到锁」两个瞬间，不再靠 yield 次数猜测。
+#[cfg(test)]
+pub(crate) mod test_hooks {
+    use std::sync::{Mutex, OnceLock, mpsc};
+
+    struct StoreGate {
+        track_id: i64,
+        stored_tx: mpsc::Sender<()>,
+        release_rx: mpsc::Receiver<()>,
+    }
+
+    struct DeleteSignal {
+        track_id: i64,
+        reached_tx: mpsc::Sender<()>,
+    }
+
+    static STORE_GATE: OnceLock<Mutex<Option<StoreGate>>> = OnceLock::new();
+    static DELETE_SIGNAL: OnceLock<Mutex<Option<DeleteSignal>>> = OnceLock::new();
+
+    pub(crate) fn install_store_gate(
+        track_id: i64,
+        stored_tx: mpsc::Sender<()>,
+        release_rx: mpsc::Receiver<()>,
+    ) {
+        let cell = STORE_GATE.get_or_init(|| Mutex::new(None));
+        let mut guard = cell.lock().unwrap_or_else(|p| p.into_inner());
+        *guard = Some(StoreGate {
+            track_id,
+            stored_tx,
+            release_rx,
+        });
+    }
+
+    /// 写方已把封面字节落盘、准备写 `cover_at(Some)` 前阻塞，父线程决定何时放行。
+    /// 取出钩子后再等待，避免持着静态互斥锁阻塞其他测试的清理。
+    pub(crate) fn stored_before_cover_at(track_id: i64) {
+        let gate = {
+            let Some(cell) = STORE_GATE.get() else {
+                return;
+            };
+            let mut guard = cell.lock().unwrap_or_else(|p| p.into_inner());
+            guard.take()
+        };
+        let Some(gate) = gate else {
+            return;
+        };
+        if gate.track_id != track_id {
+            let cell = STORE_GATE.get_or_init(|| Mutex::new(None));
+            let mut guard = cell.lock().unwrap_or_else(|p| p.into_inner());
+            *guard = Some(gate);
+            return;
+        }
+        let _ = gate.stored_tx.send(());
+        let _ = gate.release_rx.recv();
+    }
+
+    pub(crate) fn install_delete_signal(track_id: i64, reached_tx: mpsc::Sender<()>) {
+        let cell = DELETE_SIGNAL.get_or_init(|| Mutex::new(None));
+        let mut guard = cell.lock().unwrap_or_else(|p| p.into_inner());
+        *guard = Some(DeleteSignal {
+            track_id,
+            reached_tx,
+        });
+    }
+
+    /// DELETE 已走到 per-track 锁入口，但还没有拿到锁。
+    pub(crate) fn before_delete_lock(track_id: i64) {
+        let Some(cell) = DELETE_SIGNAL.get() else {
+            return;
+        };
+        let guard = cell.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(signal) = guard.as_ref() else {
+            return;
+        };
+        if signal.track_id == track_id {
+            let _ = signal.reached_tx.send(());
+        }
+    }
+
+    pub(crate) fn clear() {
+        if let Some(cell) = STORE_GATE.get() {
+            let mut guard = cell.lock().unwrap_or_else(|p| p.into_inner());
+            *guard = None;
+        }
+        if let Some(cell) = DELETE_SIGNAL.get() {
+            let mut guard = cell.lock().unwrap_or_else(|p| p.into_inner());
+            *guard = None;
+        }
+    }
+}
+
+/// 候选 source id → 已登记的代理源 id。
+///
+/// 候选里的 CAA id 是 `coverartarchive`（UI/开关沿用），代理登记的是 `coverart`
+/// （见 `mt_sources::CoverArtArchive::default()`）。其余候选 id 与代理登记 id 同名。
+/// 未知来源返回 ""：不套按源代理，交给 `proxy::for_source("")` 的全局 MT_PROXY/直连兜底。
+pub fn proxy_source_for_candidate(source: &str) -> &'static str {
+    match source {
+        s if s == CAA_SOURCE_ID => "coverart",
+        "itunes" => "itunes",
+        "discogs" => "discogs",
+        _ => "",
+    }
+}
+
+/// 用户手贴 URL 没有候选来源上下文：按已知图片域名映射回已登记的代理源 id。
+/// iTunes 封面的真实 host 是 `is*.mzstatic.com`，Discogs 是 `i.discogs.com`；
+/// 同时兼容 `itunes.apple.com` / `api.discogs.com` 等旧 host。
+/// 未识别域名返回 ""（同上，走全局兜底/直连），不臆造来源。
+pub fn proxy_source_for_cover_url(url: &str) -> &'static str {
+    let host = url
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(url)
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match host.as_str() {
+        h if h == "coverartarchive.org" || h.ends_with(".coverartarchive.org") => "coverart",
+        h if h == "itunes.apple.com" || h.ends_with(".itunes.apple.com") => "itunes",
+        h if h.ends_with(".mzstatic.com") => "itunes",
+        h if h == "discogs.com" || h.ends_with(".discogs.com") => "discogs",
+        _ => "",
+    }
+}
 
 /// 把 iTunes 命中过滤成候选。`artist` 为 None 时只按专辑名判断。
 pub fn candidates_from_itunes(
@@ -84,7 +218,7 @@ pub fn candidates_from_caa(
     ranked
         .into_iter()
         .map(|img| CoverCandidate {
-            source: "coverartarchive".to_string(),
+            source: CAA_SOURCE_ID.to_string(),
             // CAA 返回的 image 常是 http://（archive.org 同时支持 https），统一升级
             url: upgrade_https(&img.image),
             thumb: img.thumb.as_deref().map(upgrade_https),
@@ -183,11 +317,60 @@ fn upgrade_https(url: &str) -> String {
     }
 }
 
-/// 把图片字节存成 `{data_dir}/covers/{track_id}.{ext}`。
+/// 其它扩展名的旧封面 mtime 是否严格早于本次写入：只有严格更早才允许删除。
 ///
-/// 会先删掉同名但其它扩展名的旧文件，避免 `/cover` 读到过期图。
+/// 相等与更新一律保留：粗粒度文件系统上两侧可能落到同一时刻，而 GET /cover 优先 jpg，
+/// 相等时极端情况仍可能读到旧图——R55-5 已接受该残留边界。彻底修复需按 track 加锁，
+/// 或把判定升级为 (mtime, len, content-hash) 三元组；此处刻意不改判定语义，避免并发删除风险。
+fn stale_is_older(old: std::time::SystemTime, written: std::time::SystemTime) -> bool {
+    old < written
+}
+
+/// 同一曲目（track_id）的所有封面扩展名共用一把进程内写锁。
+///
+/// 把 rename 与过期文件清理放进同一个临界区，使「检查旧扩展名 mtime」与
+/// 「删除」之间不会被另一个 writer 的 rename 插入（TOCTOU，R55-4）。
+/// key 取 `{data_dir}/covers/{track_id}`（不含扩展名），不同曲目互不阻塞。
+static COVER_WRITE_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+
+pub(crate) fn cover_write_lock(key: PathBuf) -> Arc<Mutex<()>> {
+    let registry = COVER_WRITE_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut registry = registry
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    registry
+        .entry(key)
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
+}
+
+/// 把图片字节存成 `{data_dir}/covers/{track_id}.{ext}`（只写文件，不写索引）。
+///
+/// 需要同步 `cover_at` 的调用方必须用 [`store_bytes_with_cover_at`]：在
+/// `store_bytes` 返回后自己写 `cover_at(Some)` 会落到 per-track 锁外，与 DELETE
+/// 的 `cover_at(None)` 竞态（#249 / PR235-M01）。
+///
+/// 先写同目录临时文件，再原子 rename 到目标路径；替换成功后才删除同名但其它扩展名
+/// 且 mtime 早于本次写入的旧文件，避免 `/cover` 读到过期图，也避免并发写入时把对方
+/// 刚写好的封面删掉（F-69-2）。写盘或 rename 失败时旧封面与其它扩展名原样保留。
+/// 同一曲目的写入（含 rename 与过期清理）串行，关闭 mtime 检查→删除的 TOCTOU 窗口。
 /// 返回最终写入的路径。
 pub fn store_bytes(
+    data_dir: &Path,
+    track_id: i64,
+    bytes: &[u8],
+    mime: &str,
+) -> std::io::Result<PathBuf> {
+    // key 不含扩展名：同一曲目的 jpg/png/webp/gif 写入共用一把锁，
+    // 另一 writer 的 rename 无法插进本调用的 mtime 检查→删除窗口。
+    let key = data_dir.join("covers").join(track_id.to_string());
+    let lock = cover_write_lock(key);
+    let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    store_bytes_locked(data_dir, track_id, bytes, mime)
+}
+
+/// 不含锁的写入实现；调用方需自行保证同一 track 的调用串行（并发测试据此编排）。
+fn store_bytes_locked(
     data_dir: &Path,
     track_id: i64,
     bytes: &[u8],
@@ -218,12 +401,64 @@ pub fn store_bytes(
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
+    // 只清理 mtime 严格早于本次写入的其它扩展名文件：并发 writer 可能在我们 rename
+    // 之后才写好另一种扩展名，无条件删除会把对方刚写入的封面一起删掉（F-69-2）。
+    // 任一侧 mtime 取不到时保守不删：宁可多留一张过期图，也不能丢掉刚写好的封面。
+    // mtime 相等（含粗粒度文件系统下的同一时刻）同样不删，判定语义见 stale_is_older。
+    let written_mtime = std::fs::metadata(&path)
+        .ok()
+        .and_then(|m| m.modified().ok());
     for other in ["jpg", "png", "webp", "gif"] {
         if other != ext {
-            let _ = std::fs::remove_file(dir.join(&stem).with_extension(other));
+            let stale = dir.join(&stem).with_extension(other);
+            let stale_mtime = std::fs::metadata(&stale)
+                .ok()
+                .and_then(|m| m.modified().ok());
+            let safe_to_delete = match (&written_mtime, stale_mtime) {
+                (Some(written), Some(old)) => stale_is_older(old, *written),
+                _ => false,
+            };
+            if safe_to_delete {
+                let _ = std::fs::remove_file(&stale);
+            }
         }
     }
     Ok(path)
+}
+
+/// 封面文件 mtime 秒：既是索引版本号，也是列表缩略图的缓存版本号。
+fn cover_version(stored: &Path) -> i64 {
+    std::fs::metadata(stored)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// 在同一把 per-track 写锁内完成「写封面文件 + 记 `cover_at(Some)`」。
+///
+/// DELETE 持同一把锁删文件并写 `cover_at(None)`；写方若先 `store_bytes` 解锁、
+/// 再在外面写 `Some`，交错后会留下「文件已删但索引仍有封面」的假状态。
+/// 这里把两步收进同一个 guard，确保 DELETE 只会看到完整的写前或写后状态。
+/// 索引写入失败会返回 `Err`，绝不静默留下「文件已落盘但 cover_at 没记」的假一致。
+pub(crate) fn store_bytes_with_cover_at(
+    data_dir: &Path,
+    conn: &rusqlite::Connection,
+    track_id: i64,
+    bytes: &[u8],
+    mime: &str,
+) -> std::io::Result<PathBuf> {
+    let key = data_dir.join("covers").join(track_id.to_string());
+    let lock = cover_write_lock(key);
+    let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let stored = store_bytes_locked(data_dir, track_id, bytes, mime)?;
+    // TDD seam: 此刻仍在锁内；DELETE 必须等这里写完 Some 才能拿锁写 None。
+    #[cfg(test)]
+    test_hooks::stored_before_cover_at(track_id);
+    set_cover_at(conn, track_id, Some(cover_version(&stored)))
+        .map_err(|e| std::io::Error::other(format!("封面索引写入失败: {e}")))?;
+    Ok(stored)
 }
 
 /// 取曲目的 album / artist（任一可能为空）。
@@ -584,8 +819,9 @@ pub fn fill_with(
             }
             continue;
         }
-        // 下载一次（复用既有下载函数，会校验大小与图片类型）
-        let (bytes, mime) = match mt_sources::http::fetch_bytes(
+        // 下载一次（复用既有下载函数，会校验大小与图片类型）；source 跟随候选实际来源
+        let (bytes, mime) = match mt_sources::http::fetch_bytes_for_source(
+            proxy_source_for_candidate(&best.source),
             &best.url,
             mt_sources::ITUNES_USER_AGENT,
             8 << 20,
@@ -613,19 +849,10 @@ pub fn fill_with(
                 rep.groups_detail.push(detail.clone());
                 detail_pushed = true;
             }
-            match store_bytes(data_dir, *id, &bytes, &mime) {
-                Ok(stored) => {
+            match store_bytes_with_cover_at(data_dir, conn, *id, &bytes, &mime) {
+                Ok(_stored) => {
                     rep.applied += 1;
-                    // 索引里记下「有封面」，列表/筛选就不用再扫目录。
-                    // 版本号取 store_bytes 返回的真实文件（{id}.jpg/.png/...）mtime：
-                    // 旧代码 stat 无扩展名路径恒为 0，等于没记版本。
-                    let ver = std::fs::metadata(&stored)
-                        .ok()
-                        .and_then(|m| m.modified().ok())
-                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                        .map(|d| d.as_secs() as i64)
-                        .unwrap_or(0);
-                    let _ = set_cover_at(conn, *id, Some(ver));
+                    // 文件与 cover_at 已在同一把 per-track 锁内写完，DELETE 不会插队。
                     if embed && let Some(track_path) = crate::patches::resolve_path(conn, *id, None)
                     {
                         match mt_tagger::write::set_cover(&track_path, bytes.clone(), &mime) {
@@ -652,19 +879,69 @@ pub fn fill_with(
     rep
 }
 
-/// 下载并保存封面；`mime` 由响应头或魔数决定。
-pub fn download_to_covers(data_dir: &Path, track_id: i64, url: &str) -> Result<PathBuf, String> {
-    let (bytes, mime) = mt_sources::http::fetch_bytes(url, mt_sources::ITUNES_USER_AGENT, 8 << 20)
-        .map_err(|e| e.to_string())?;
+/// 下载并保存封面，并在同一 per-track 锁内记下 `cover_at`；`mime` 由响应头或魔数决定。
+pub fn download_to_covers(
+    data_dir: &Path,
+    conn: &rusqlite::Connection,
+    track_id: i64,
+    url: &str,
+) -> Result<PathBuf, String> {
+    // 手贴 URL 无候选上下文：按域名映射；未识别则 ""（全局兜底/直连）
+    let (bytes, mime) = mt_sources::http::fetch_bytes_for_source(
+        proxy_source_for_cover_url(url),
+        url,
+        mt_sources::ITUNES_USER_AGENT,
+        8 << 20,
+    )
+    .map_err(|e| e.to_string())?;
     if bytes.len() < 1024 {
         return Err(format!("图片太小（{} 字节），可能不是封面", bytes.len()));
     }
-    store_bytes(data_dir, track_id, &bytes, &mime).map_err(|e| e.to_string())
+    store_bytes_with_cover_at(data_dir, conn, track_id, &bytes, &mime).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proxy_source_follows_candidate_not_hardcoded() {
+        assert_eq!(proxy_source_for_candidate(CAA_SOURCE_ID), "coverart");
+        assert_eq!(proxy_source_for_candidate("itunes"), "itunes");
+        assert_eq!(proxy_source_for_candidate("discogs"), "discogs");
+        assert_eq!(proxy_source_for_candidate("unknown"), "");
+    }
+
+    #[test]
+    fn proxy_source_for_pasted_url_uses_known_hosts_only() {
+        // 真实封面 host（仓库里实际发出的 URL）
+        assert_eq!(
+            proxy_source_for_cover_url("http://coverartarchive.org/release/x/1.jpg"),
+            "coverart"
+        );
+        assert_eq!(
+            proxy_source_for_cover_url("https://is1.mzstatic.com/image/thumb/x/600x600bb.jpg"),
+            "itunes"
+        );
+        assert_eq!(
+            proxy_source_for_cover_url("https://is2.mzstatic.com/image/thumb/y/100x100bb.jpg"),
+            "itunes"
+        );
+        assert_eq!(
+            proxy_source_for_cover_url("https://i.discogs.com/a.jpg"),
+            "discogs"
+        );
+        // 旧 host 兼容
+        assert_eq!(
+            proxy_source_for_cover_url("https://itunes.apple.com/us/album/x?y=1"),
+            "itunes"
+        );
+        assert_eq!(
+            proxy_source_for_cover_url("https://api.discogs.com/images/x.jpg"),
+            "discogs"
+        );
+        assert_eq!(proxy_source_for_cover_url("https://random.test/x.jpg"), "");
+    }
 
     /// CAA 必须拿到「重排校验后选中」的 MB release id，而不是搜索首条。
     #[test]
@@ -841,6 +1118,115 @@ mod tests {
             std::fs::read(&path).unwrap(),
             b"kept-cover",
             "写盘失败不能丢旧封面"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// PR235-M01：locked helper 必须同时落文件与 `cover_at(Some)`，且版本号取真实文件 mtime。
+    #[test]
+    fn store_bytes_with_cover_at_updates_index_to_real_file_mtime() {
+        let dir = std::env::current_dir()
+            .unwrap()
+            .join("target")
+            .join("tmp-test")
+            .join("cover-store-with-index");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("covers")).unwrap();
+        let conn = mem_with_cover_at(&[(42, None)]);
+
+        let stored = store_bytes_with_cover_at(&dir, &conn, 42, b"cover-bytes", "image/jpeg")
+            .expect("写盘并记索引应成功");
+        assert_eq!(stored, dir.join("covers").join("42.jpg"));
+        assert_eq!(std::fs::read(&stored).unwrap(), b"cover-bytes");
+
+        let at: Option<i64> = conn
+            .query_row("SELECT cover_at FROM track WHERE id = ?1", [42], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(at, Some(cover_version(&stored)));
+        assert!(at.is_some_and(|v| v > 0), "真实 mtime 才可作版本号");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 双评审 Standards：索引写入失败不能静默吞掉，否则文件落盘但 `cover_at` 未记，
+    /// 又回到「封面状态假一致」。用缺表的连接强制 `set_cover_at` 失败。
+    #[test]
+    fn store_bytes_with_cover_at_propagates_index_error() {
+        let dir = std::env::current_dir()
+            .unwrap()
+            .join("target")
+            .join("tmp-test")
+            .join("cover-store-index-error");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("covers")).unwrap();
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+
+        let res = store_bytes_with_cover_at(&dir, &conn, 43, b"cover-bytes", "image/jpeg");
+        assert!(
+            res.is_err(),
+            "索引写入失败必须返回 Err，不能吞掉错误后报告成功：{res:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #44 / F-69-3：注入 `fs::write(&tmp, bytes)` 失败（而非 rename 失败），
+    /// 断言旧封面字节、cover_index 版本号与 DB cover_at 全部原样保留。
+    ///
+    /// 容器以 root 运行，chmod 挡不住写盘；改用 PATH_MAX——让 covers/ 路径本身
+    /// 还在 PATH_MAX 内（create_dir_all / 旧封面可正常写），但 tmp 文件名追加
+    /// `.tmp-<nanos>` 后超过 PATH_MAX，写 tmp 必然失败，rename 根本不会执行。
+    #[test]
+    fn store_bytes_tmp_write_failure_preserves_old_cover_and_cover_at() {
+        let mut dir = std::env::current_dir()
+            .unwrap()
+            .join("target")
+            .join("tmp-test")
+            .join("cover-tmp-write-failure");
+        let _ = std::fs::remove_dir_all(&dir);
+        // 逐段加深目录，末段补齐到 4075 字节：covers/ 约 4082，旧封面约 4089，
+        // 而 tmp 路径约 4113 > PATH_MAX(4096)。
+        while dir.as_os_str().len() + 100 < 4000 {
+            dir.push("d".repeat(99));
+        }
+        let pad = 4075usize.saturating_sub(dir.as_os_str().len() + 1);
+        if pad > 0 && pad <= 255 {
+            dir.push("y".repeat(pad));
+        }
+        std::fs::create_dir_all(dir.join("covers")).unwrap();
+
+        let old = dir.join("covers").join("42.jpg");
+        std::fs::write(&old, b"old-cover").unwrap();
+        let c = mem_with_cover_at(&[(42, Some(1234))]);
+        let cover_at = || -> Option<i64> {
+            c.query_row("SELECT cover_at FROM track WHERE id = ?1", [42], |r| {
+                r.get(0)
+            })
+            .unwrap()
+        };
+        let at_before = cover_at();
+        let ver_before = cover_index(&dir).get(&42).copied();
+        // 断言注入有效：即便 nonce 只有 19 位，tmp 路径也必须超过 PATH_MAX。
+        assert!(
+            dir.join("covers").to_string_lossy().len() + 1 + "42.jpg.tmp-".len() + 19 > 4096,
+            "注入路径不够长，无法触发 tmp 写失败"
+        );
+
+        let res = store_bytes(&dir, 42, b"bad-cover-bytes", "image/jpeg");
+        assert!(res.is_err(), "tmp 写盘失败必须返回 Err");
+        assert_eq!(
+            std::fs::read(&old).unwrap(),
+            b"old-cover",
+            "tmp 写失败不能丢旧封面字节"
+        );
+        assert_eq!(cover_at(), at_before, "写失败不能改 DB cover_at");
+        assert_eq!(
+            cover_index(&dir).get(&42),
+            ver_before.as_ref(),
+            "写失败不能改版本字符串"
         );
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -1155,6 +1541,130 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// 竞态回归（F-69-2）：清理其它扩展名时不能删掉比本次写入更新的文件。
+    /// 交错场景中 writer B 刚 rename 好 `42.png`（mtime 更新），writer A 的清理
+    /// 不能把它当成过期封面删掉，否则两边都返回 Ok 而磁盘上一张图都不剩。
+    #[test]
+    fn store_bytes_keeps_stale_extension_file_when_it_is_newer() {
+        let dir = std::env::current_dir()
+            .unwrap()
+            .join("target")
+            .join("tmp-test")
+            .join("cover-store-newer-race");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("covers")).unwrap();
+
+        // 旧的 42.jpg（mtime 很久以前），本次写入会替换其内容
+        let old_jpg = dir.join("covers").join("42.jpg");
+        std::fs::write(&old_jpg, b"old-jpg").unwrap();
+        let past = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&old_jpg)
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
+
+        // 并发 writer 刚写好的 42.png：mtime 设到未来，确保比本次写入的 42.jpg 更新
+        let newer_png = dir.join("covers").join("42.png");
+        std::fs::write(&newer_png, b"newer-png").unwrap();
+        let future = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&newer_png)
+            .unwrap()
+            .set_modified(future)
+            .unwrap();
+
+        // 本次写入 42.jpg（mtime ≈ now）：旧 jpg 内容被替换，更新的 png 必须留下
+        let path = store_bytes(&dir, 42, b"new-jpeg-bytes", "image/jpeg").unwrap();
+        assert_eq!(path, old_jpg);
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            b"new-jpeg-bytes",
+            "旧 jpg 内容应被本次写入替换"
+        );
+        assert!(
+            newer_png.exists(),
+            "mtime 更新的 42.png 不能被当成过期文件删掉（并发竞态）"
+        );
+        assert_eq!(std::fs::read(&newer_png).unwrap(), b"newer-png");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// R55-5 / #211：相等 mtime 的分支由纯函数直接锁定——只有"严格更早"才允许删除。
+    /// 若把判定改成 `<=`，下面的相等断言立刻失败。更新（并发 writer 刚写好）同样保留。
+    #[test]
+    fn stale_is_older_is_strict_at_equal_mtime() {
+        let written = std::time::SystemTime::now();
+        assert!(stale_is_older(
+            written - std::time::Duration::from_secs(1),
+            written
+        ));
+        assert!(
+            !stale_is_older(written, written),
+            "mtime 相等必须保留旧扩展名（R55-5 已接受边界）"
+        );
+        assert!(!stale_is_older(
+            written + std::time::Duration::from_secs(1),
+            written
+        ));
+    }
+
+    /// R55-5 / #211 磁盘侧补充：用 set_modified 造出"过期 jpg 不比新封面早"的状态，
+    /// 走真实 store_bytes 断言它未被清理、新封面仍按返回路径可读。
+    /// store_bytes 的写入与清理在同一个调用内完成，测试无法在清理前插入 set_modified，
+    /// 因此"相等"判定本身由上面的纯函数断言覆盖，这里只覆盖磁盘状态与读取路径。
+    #[test]
+    fn store_bytes_preserves_stale_extension_that_is_not_strictly_older() {
+        let dir = std::env::current_dir()
+            .unwrap()
+            .join("target")
+            .join("tmp-test")
+            .join("cover-store-equal-mtime");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("covers")).unwrap();
+
+        // 过期 jpg（GET /cover 优先的扩展名）先写好，用 set_modified 把 mtime 放到未来：
+        // 清理阶段看到的不是"严格更早"，必须保留。
+        let stale = dir.join("covers").join("42.jpg");
+        std::fs::write(&stale, b"stale-jpeg").unwrap();
+        let not_older_at = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&stale)
+            .unwrap()
+            .set_modified(not_older_at)
+            .unwrap();
+
+        let path = store_bytes(&dir, 42, b"new-png-bytes", "image/png").unwrap();
+        assert_eq!(path, dir.join("covers").join("42.png"));
+        assert!(
+            stale.exists(),
+            "非严格更早的过期 jpg 必须保留（R55-5 已接受边界）"
+        );
+
+        // 随后把新封面也钉到同一时刻：磁盘上两侧 mtime 完全相同，即被接受的残留场景。
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(not_older_at)
+            .unwrap();
+        assert_eq!(
+            std::fs::metadata(&stale).unwrap().modified().unwrap(),
+            std::fs::metadata(&path).unwrap().modified().unwrap(),
+            "两侧 mtime 应完全相同"
+        );
+
+        // 新封面内容仍可从 store_bytes 选择的路径读到；过期 jpg 内容未被改写。
+        assert_eq!(std::fs::read(&path).unwrap(), b"new-png-bytes");
+        assert_eq!(std::fs::read(&stale).unwrap(), b"stale-jpeg");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn store_bytes_defaults_to_jpg_for_unknown_mime() {
         let dir = std::env::current_dir()
@@ -1167,5 +1677,99 @@ mod tests {
         let p = store_bytes(&dir, 8, &[0xFF, 0xD8, 0xFF], "application/octet-stream").unwrap();
         assert!(p.ends_with("8.jpg"));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// R55-4 / review:crates/mt-server/src/coversource.rs:other:toctou：
+    /// `metadata(&stale)` → `remove_file(&stale)` 之间不能被另一个 writer 的 rename 插入。
+    /// 用 per-track 锁 + channel 编排两个线程（不用 sleep）：A 持锁完成 rename+清理时
+    /// B 必须被挡住；A 释放后 B 才写自己的扩展名。断言双方写好的封面都在、可读。
+    #[test]
+    fn concurrent_store_bytes_for_same_track_cannot_delete_each_others_cover() {
+        use std::sync::mpsc;
+        use std::thread;
+        use std::time::{Duration, SystemTime};
+
+        let dir = std::env::current_dir()
+            .unwrap()
+            .join("target")
+            .join("tmp-test")
+            .join("cover-store-toctou");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("covers")).unwrap();
+
+        // A（写 jpg）眼里的过期 png：mtime 很久以前，清理时会被判定可删。
+        let old_png = dir.join("covers").join("42.png");
+        std::fs::write(&old_png, b"old-png").unwrap();
+        let past = SystemTime::now() - Duration::from_secs(3600);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&old_png)
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
+
+        let lock = cover_write_lock(dir.join("covers").join("42"));
+        let guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+
+        let (done_tx, done_rx) = mpsc::channel();
+        let dir_b = dir.clone();
+        let writer_b = thread::spawn(move || {
+            let res = store_bytes(&dir_b, 42, b"fresh-png-bytes", "image/png");
+            let _ = done_tx.send(res);
+        });
+
+        // A 还持锁时 B 不允许完成——否则它的 rename 会插进 A 的检查→删除窗口。
+        // yield 有限次即可：未加锁的实现几轮内就会完成，加锁的实现永不完成。
+        let mut b_done_early = false;
+        for _ in 0..100_000 {
+            if done_rx.try_recv().is_ok() {
+                b_done_early = true;
+                break;
+            }
+            thread::yield_now();
+        }
+        assert!(
+            !b_done_early,
+            "同曲目并发写入必须串行：A 持锁期间 B 不应完成 rename"
+        );
+
+        // A 在锁内完成 rename + 清理：旧 png 被清掉；把写好的 jpg mtime 钉到未来，
+        // 使随后 B 的清理不会把 A 的封面当成过期文件删掉。
+        let a_path = store_bytes_locked(&dir, 42, b"fresh-jpg-bytes", "image/jpeg").unwrap();
+        assert!(!old_png.exists(), "A 应清掉过期的 42.png");
+        let future = SystemTime::now() + Duration::from_secs(3600);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&a_path)
+            .unwrap()
+            .set_modified(future)
+            .unwrap();
+
+        drop(guard); // A 离开临界区，B 现在才能写自己的 png
+        let b_res = done_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("B 应在锁释放后完成");
+        assert!(b_res.is_ok(), "B 写入失败：{:?}", b_res.err());
+        writer_b.join().expect("B 线程 panic");
+
+        let png = dir.join("covers").join("42.png");
+        let jpg = dir.join("covers").join("42.jpg");
+        assert_eq!(
+            std::fs::read(&png).unwrap(),
+            b"fresh-png-bytes",
+            "B 刚写好的封面不能被 A 的过期清理删掉"
+        );
+        assert_eq!(
+            std::fs::read(&jpg).unwrap(),
+            b"fresh-jpg-bytes",
+            "A 写好的封面也不能丢"
+        );
+        assert!(has_cover(&dir, 42));
+        assert!(
+            cover_index(&dir).contains_key(&42),
+            "最终读回必须是有效封面"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

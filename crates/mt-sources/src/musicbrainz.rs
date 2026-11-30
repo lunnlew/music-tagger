@@ -86,6 +86,15 @@ fn shared() -> (std::sync::Arc<RateLimiter>, std::sync::Arc<TtlCache>) {
         .clone()
 }
 
+/// 进程级共享的 MB 限流器（`musicbrainz` 源，1 req/s）。
+///
+/// 供 `mt-server` 的 recording 详情查询复用：release 搜索（本 crate）与
+/// recording 详情（mt-server）必须共用**同一个**速率预算，否则两套互不相识
+/// 的限流叠加后实际速率仍可能超过 MB 按 IP 计的上限（#36）。
+pub fn shared_rate() -> std::sync::Arc<RateLimiter> {
+    shared().0
+}
+
 /// 规范化 base URL：去空白、去尾部斜杠；空的/纯空白回落官方地址。
 ///
 /// 单独抽出来是为了可测——``set_var`` 在 Rust 2024 里是 unsafe，
@@ -105,13 +114,10 @@ pub fn default_base() -> String {
 
 impl Default for MusicBrainz {
     fn default() -> Self {
-        let (rate, cache) = shared();
-        Self::with_client_and_rate(
+        Self::with_client_shared(
             Box::new(UreqClient::for_source("musicbrainz")),
             default_base(),
             MB_USER_AGENT.to_string(),
-            rate,
-            cache,
         )
     }
 }
@@ -126,6 +132,21 @@ impl MusicBrainz {
             std::sync::Arc::new(RateLimiter::new(1.0)),
             std::sync::Arc::new(TtlCache::new(Duration::from_hours(1))),
         )
+    }
+
+    /// 供调用方回归断言：本实例是否使用进程级共享的 MB 速率预算（#36）。
+    pub fn rate(&self) -> &std::sync::Arc<RateLimiter> {
+        &self.rate
+    }
+
+    /// 生产构造器：限流器与缓存都取进程级共享实例（#36）。
+    ///
+    /// `with_client` 每次新建独立限流器，只适合测试隔离；所有生产调用点
+    /// 必须用本构造器，否则 recording 与 release 两套预算会各自放行 1 req/s，
+    /// 合计仍超过 MB 按 IP 的 1 req/s 上限。
+    pub fn with_client_shared(client: Box<dyn HttpGet>, base: String, ua: String) -> Self {
+        let (rate, cache) = shared();
+        Self::with_client_and_rate(client, base, ua, rate, cache)
     }
 
     /// 指定共享限流器与缓存（生产路径）。
@@ -155,7 +176,8 @@ impl MusicBrainz {
                 // 503/429/传输错误是瞬时的：退避重试，且每次尝试都过限速器（不超速）
                 let b = crate::retry::run(crate::retry::RetryPolicy::default(), || {
                     self.rate.wait();
-                    self.client.get(&url, &[("User-Agent", self.ua.as_str())])
+                    self.client
+                        .get_or_empty(&url, &[("User-Agent", self.ua.as_str())])
                 })
                 .map_err(SourceError::from)?;
                 // 404（无结果）不缓存空串，直接返回空
@@ -239,6 +261,30 @@ mod tests {
             artist: Some("周杰伦".into()),
         };
         assert_eq!(q.to_mb_query(), "release:\"晴天\" AND artist:\"周杰伦\"");
+    }
+
+    #[test]
+    fn recording_and_release_queries_use_the_same_shared_mb_rate() {
+        let a = shared_rate();
+        let b = shared_rate();
+        assert!(
+            std::sync::Arc::ptr_eq(&a, &b),
+            "共享限流器必须跨调用是同一实例"
+        );
+        let mb = MusicBrainz::default();
+        assert!(
+            std::sync::Arc::ptr_eq(&mb.rate, &a),
+            "release 搜索必须使用 recording 复用的那个限流器（1 req/s 按 IP 计）"
+        );
+        let produced = MusicBrainz::with_client_shared(
+            Box::new(crate::http::FakeClient::new()),
+            "https://mb.test".into(),
+            MB_USER_AGENT.into(),
+        );
+        assert!(
+            std::sync::Arc::ptr_eq(&produced.rate, &a),
+            "生产构造器也必须走同一份共享预算，不能每次新建独立限流器"
+        );
     }
 
     #[test]

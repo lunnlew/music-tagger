@@ -57,7 +57,7 @@ fn probe(bind: &str) -> anyhow::Result<()> {
 fn pid_alive(pid: u32) -> bool {
     #[cfg(windows)]
     {
-        let out = std::process::Command::new("tasklist")
+        let out = mt_server::hidden_command("tasklist")
             .args(["/FI", &format!("PID eq {pid}"), "/NH"])
             .output();
         match out {

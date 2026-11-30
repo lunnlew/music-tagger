@@ -1,0 +1,9 @@
+error[E0451]: fields `patch` and `source` of struct `ConfirmedPatch` are private
+ --> tests/compile_fail/private_fields_rejected.rs:5:9
+  |
+4 |     let _ = ConfirmedPatch {
+  |             -------------- in this type
+5 |         patch: TagPatch::default(),
+  |         ^^^^^ private field
+6 |         source: ConfirmSource::User,
+  |         ^^^^^^ private field

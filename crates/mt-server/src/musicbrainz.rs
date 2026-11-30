@@ -2,17 +2,23 @@
 //!
 //! 约定（必须遵守，否则会被封）：
 //! - User-Agent 必须带应用标识与联系方式
-//! - 每秒最多 1 次请求（这里用全局门闩串行 + 最小间隔 1100ms）
+//! - 每秒最多 1 次请求（recording 与 release 查询共用 mt-sources 的进程级 1 req/s 预算）
 //! - 结果缓存 30 天（录音元数据几乎不变）
 
 use std::path::Path;
 
 use rusqlite::{Connection, params};
 
-const UA: &str = "MusicShelf/0.2 ( https://github.com/music-shelf )";
-const MIN_INTERVAL_MS: u64 = 1100;
+/// User-Agent 使用 mt-sources 的统一标识（项目名 / 版本 / 可联系地址），
+/// 与 release 搜索共用一个常量，避免两条查询链漂移（#36）。
+const UA: &str = mt_sources::musicbrainz::MB_USER_AGENT;
 
-static LAST_CALL: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+/// recording 查询等待 MB 速率名额；与 release 搜索共用同一个进程级限流器。
+/// 原来这里是独立的 LAST_CALL 门闩 + 1100ms，等于两套互不相识的锁，
+/// 并发 worker 会绕过对方的预算（#36）。
+fn mb_rate() -> std::sync::Arc<mt_sources::rate::RateLimiter> {
+    mt_sources::musicbrainz::shared_rate()
+}
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct MbRecording {
@@ -22,17 +28,6 @@ pub struct MbRecording {
     /// 录音所属的第一个发行（作为专辑建议）
     pub album: Option<String>,
     pub year: Option<i32>,
-}
-
-fn throttle() {
-    let mut last = LAST_CALL.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(prev) = *last {
-        let elapsed = prev.elapsed().as_millis() as u64;
-        if elapsed < MIN_INTERVAL_MS {
-            std::thread::sleep(std::time::Duration::from_millis(MIN_INTERVAL_MS - elapsed));
-        }
-    }
-    *last = Some(std::time::Instant::now());
 }
 
 fn cache_key(recording_id: &str) -> String {
@@ -104,6 +99,17 @@ fn recording_with<C: mt_sources::http::HttpGetWithStatus>(
     recording_id: &str,
     client: &C,
 ) -> Result<MbRecording, String> {
+    recording_with_sleep(conn, recording_id, client, std::thread::sleep)
+}
+
+/// 与 `recording_with` 相同，但 sleep 可注入（测试用，不真的等待 60 秒）。
+/// 与 AcoustID 的 `lookup_online_with_sleep` 采用同一个测试接缝。
+fn recording_with_sleep<C: mt_sources::http::HttpGetWithStatus>(
+    conn: &Connection,
+    recording_id: &str,
+    client: &C,
+    mut sleep: impl FnMut(std::time::Duration),
+) -> Result<MbRecording, String> {
     if let Some(hit) = cached(conn, recording_id) {
         return Ok(hit);
     }
@@ -121,27 +127,42 @@ fn recording_with<C: mt_sources::http::HttpGetWithStatus>(
     let mut attempt = 0u32;
     let body = loop {
         attempt += 1;
-        throttle();
+        mb_rate().wait();
         let resp = client.get_status(&url, &headers);
         match resp {
-            Ok(mt_sources::http::HttpReply { status, body }) if (200..300).contains(&status) => {
+            Ok(mt_sources::http::HttpReply { status, body, .. })
+                if (200..300).contains(&status) =>
+            {
                 BUSY_UNTIL.store(0, std::sync::atomic::Ordering::Relaxed);
                 break body;
             }
-            Ok(mt_sources::http::HttpReply { status, .. })
-                if (status == 503 || status == 429) && attempt == 1 =>
+            // #87：首请求带 Retry-After 时必须按服务端指示退避重试，不能被熔断分支短路。
+            // 仅在服务端没有给 Retry-After 时保留既有的「首次繁忙即熔断 60s」语义（#81/#82）。
+            Ok(mt_sources::http::HttpReply {
+                status,
+                retry_after_secs,
+                ..
+            }) if (status == 503 || status == 429)
+                && attempt == 1
+                && retry_after_secs.is_none() =>
             {
                 mark_busy(60);
                 return Err(format!("MusicBrainz 繁忙（HTTP {status}），已暂停 60 秒"));
             }
-            Ok(mt_sources::http::HttpReply { status, body })
-                if (status == 503 || status == 429) && attempt < 4 =>
-            {
-                let wait = match attempt {
-                    1 => 3,
-                    2 => 10,
-                    _ => 20,
-                };
+            Ok(mt_sources::http::HttpReply {
+                status,
+                body,
+                retry_after_secs,
+            }) if (status == 503 || status == 429) && attempt < 4 => {
+                // 服务端给了 Retry-After 就按它等待（issue #32），否则退回既有阶梯。
+                let wait = retry_after_secs
+                    .unwrap_or(match attempt {
+                        1 => 3,
+                        2 => 10,
+                        _ => 20,
+                    })
+                    // R16-F85-2：代理可能返回超大值（甚至 u64::MAX），封顶避免 worker 永久挂起。
+                    .min(60);
                 tracing::warn!(
                     status = status,
                     attempt,
@@ -149,7 +170,14 @@ fn recording_with<C: mt_sources::http::HttpGetWithStatus>(
                     body = %body.chars().take(160).collect::<String>(),
                     "musicbrainz busy, backing off"
                 );
-                std::thread::sleep(std::time::Duration::from_secs(wait));
+                sleep(std::time::Duration::from_secs(wait));
+            }
+            // #87：带 Retry-After 的 503/429 重试耗尽后也必须熔断，避免整批继续打 MB。
+            Ok(mt_sources::http::HttpReply { status, .. }) if status == 503 || status == 429 => {
+                mark_busy(60);
+                return Err(format!(
+                    "MusicBrainz 繁忙（HTTP {status}），重试后仍不可用，已暂停 60 秒"
+                ));
             }
             Ok(mt_sources::http::HttpReply { status, .. }) => {
                 tracing::warn!(status = status, attempt, "musicbrainz http error");
@@ -158,7 +186,7 @@ fn recording_with<C: mt_sources::http::HttpGetWithStatus>(
             Err(mt_sources::http::HttpError::Transport(e)) if attempt < 4 => {
                 // TLS 握手被对端断开、连接重置都很常见，重试通常就好了
                 tracing::warn!(error = %e, attempt, "musicbrainz transport error, retrying");
-                std::thread::sleep(std::time::Duration::from_secs(match attempt {
+                sleep(std::time::Duration::from_secs(match attempt {
                     1 => 2,
                     2 => 5,
                     _ => 10,
@@ -170,6 +198,11 @@ fn recording_with<C: mt_sources::http::HttpGetWithStatus>(
             }
             Err(mt_sources::http::HttpError::Status(code)) => {
                 return Err(format!("MusicBrainz 返回 HTTP {code}"));
+            }
+            Err(mt_sources::http::HttpError::NotFound) => {
+                // get_status 正常把 404 放进 HttpReply；这里只兜住注入客户端直接报错的情形，
+                // 语义与上面「HTTP 404」分支一致。
+                return Err("MusicBrainz 返回 HTTP 404".to_string());
             }
         }
     };
@@ -230,7 +263,7 @@ fn urlencode(s: &str) -> String {
 }
 
 /// 一条字段建议：当前值 → 建议值（相同时不产生建议）
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Proposal {
     /// 只是繁体/简体写法不同（归一化后完全一致），不是真正的信息修正
     #[serde(default)]
@@ -239,6 +272,16 @@ pub struct Proposal {
     pub from: Option<String>,
     pub to: String,
     pub source: String,
+    /// 同一字段的其它来源候选（#98）。顶层仍是首个候选，旧消费方不改也能读；
+    /// 为空时序列化**省略**该键（`skip_serializing_if = "Vec::is_empty"`，保持单源提案旧 JSON 形状），
+    /// 旧记录缺这个键时按空数组处理（`serde(default)`）。
+    /// 注意：与 `mt_core::fusion::FieldCandidate::alternatives` 不同——那里是普通
+    /// `#[serde(default)]`，空数组也始终写出；两处序列化契约刻意不同，别照抄注释。
+    /// 另外，`FieldCandidate` 还有一路 payload-only 用途：`ProposeOutcome::evidence`
+    /// 把它持久化/回传给客户端，消费方待 #99，当前不参与任何自动写入；
+    /// 它和 mt-api 的 `FieldEvidenceDto` 也不是同一个模型。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alternatives: Vec<mt_core::FieldCandidate>,
 }
 
 /// 把 MB 元数据与本地标签比对，产出可确认的改动建议。
@@ -260,6 +303,7 @@ pub fn proposals(
             to: t.to_string(),
             source: "musicbrainz".into(),
             script_only: false,
+            alternatives: Vec::new(),
         });
     }
     if let Some(a) = mb.artist.as_deref().filter(|t| !t.trim().is_empty())
@@ -285,6 +329,7 @@ pub fn proposals(
             to: a.to_string(),
             source: "musicbrainz".into(),
             script_only: false,
+            alternatives: Vec::new(),
         });
     }
     if let Some(al) = mb.album.as_deref().filter(|t| !t.trim().is_empty())
@@ -299,6 +344,7 @@ pub fn proposals(
             to: al.to_string(),
             source: "musicbrainz".into(),
             script_only: false,
+            alternatives: Vec::new(),
         });
     }
     if let Some(y) = mb.year
@@ -310,6 +356,7 @@ pub fn proposals(
             to: y.to_string(),
             source: "musicbrainz".into(),
             script_only: false,
+            alternatives: Vec::new(),
         });
     }
     // 源站（MusicBrainz）多为繁体，而本地标签常是简体：这种「差异」不是修正，
@@ -331,6 +378,56 @@ pub fn cache_dir_hint(_data_dir: &Path) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 评审回归：`alternatives` 用 `skip_serializing_if = "Vec::is_empty"`，
+    /// 空数组在序列化时被省略；旧记录没有这个键时按空数组处理。
+    /// 这里锁定真实 serde 行为，防止注释再次漂移（尤其是与 mt-core/fusion.rs
+    /// 里「普通 `#[serde(default)]`、始终写出」的 FieldCandidate 做对比时）。
+    #[test]
+    fn proposal_alternatives_omitted_when_empty_and_defaulted_when_absent() {
+        let proposal = Proposal {
+            script_only: false,
+            field: "year".into(),
+            from: None,
+            to: "1993".into(),
+            source: "musicbrainz".into(),
+            alternatives: Vec::new(),
+        };
+
+        // 空 alternatives：序列化时省略该键（不是写出 `[]`）。
+        let json = serde_json::to_value(&proposal).expect("proposal serializes");
+        assert!(
+            json.get("alternatives").is_none(),
+            "空的 alternatives 应被省略，实际 JSON: {json}"
+        );
+
+        // 非空时仍写出该键，旧消费方照读顶层候选。
+        let with_alt = Proposal {
+            alternatives: vec![mt_core::FieldCandidate {
+                field: "year".into(),
+                source: "discogs".into(),
+                to: Some("1994".into()),
+                score: None,
+                alternatives: Vec::new(),
+            }],
+            ..proposal
+        };
+        let json = serde_json::to_value(&with_alt).expect("proposal serializes");
+        assert!(
+            json.get("alternatives").is_some(),
+            "非空的 alternatives 应写出，实际 JSON: {json}"
+        );
+
+        // 旧记录没有 alternatives 键时按空数组处理。
+        let decoded: Proposal = serde_json::from_str(
+            r#"{"script_only":false,"field":"year","from":null,"to":"1993","source":"musicbrainz"}"#,
+        )
+        .expect("旧记录没有 alternatives 键也应能反序列化");
+        assert!(
+            decoded.alternatives.is_empty(),
+            "缺失的 alternatives 应默认为空数组"
+        );
+    }
 
     #[test]
     fn proposals_only_include_real_changes() {
@@ -371,6 +468,7 @@ mod tests {
     struct FakeMbGet {
         status: u16,
         body: String,
+        retry_after_secs: Option<u64>,
         calls: std::sync::atomic::AtomicUsize,
         seen_url: std::sync::Mutex<String>,
     }
@@ -380,6 +478,7 @@ mod tests {
             Self {
                 status,
                 body: body.to_string(),
+                retry_after_secs: None,
                 calls: std::sync::atomic::AtomicUsize::new(0),
                 seen_url: std::sync::Mutex::new(String::new()),
             }
@@ -403,6 +502,7 @@ mod tests {
             Ok(mt_sources::http::HttpReply {
                 status: self.status,
                 body: self.body.clone(),
+                retry_after_secs: self.retry_after_secs,
             })
         }
     }
@@ -414,6 +514,19 @@ mod tests {
         )
         .expect("schema");
         conn
+    }
+
+    #[test]
+    fn recording_uses_the_shared_mb_rate_budget_and_single_ua() {
+        assert!(
+            std::sync::Arc::ptr_eq(&mb_rate(), &mt_sources::musicbrainz::shared_rate()),
+            "recording 查询必须复用 release 搜索的进程级 1 req/s 预算"
+        );
+        assert_eq!(
+            UA,
+            mt_sources::musicbrainz::MB_USER_AGENT,
+            "两条查询链的 User-Agent 必须一致（项目名/版本/可联系地址）"
+        );
     }
 
     #[test]
@@ -444,6 +557,91 @@ mod tests {
         let err = recording_with(&conn, "r-busy", &fake).expect_err("must fail on 503");
         assert!(err.contains("503"), "err={err}");
         assert_eq!(fake.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    /// 按序返回不同状态的状态注入客户端（#87：验证首次 503 也读取 Retry-After 重试）。
+    struct SeqMbGet {
+        replies: std::sync::Mutex<Vec<(u16, Option<u64>)>>,
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl SeqMbGet {
+        fn new(replies: Vec<(u16, Option<u64>)>) -> Self {
+            Self {
+                replies: std::sync::Mutex::new(replies),
+                calls: std::sync::atomic::AtomicUsize::new(0),
+            }
+        }
+    }
+
+    impl mt_sources::http::HttpGetWithStatus for SeqMbGet {
+        fn get_status(
+            &self,
+            _url: &str,
+            headers: &[(&str, &str)],
+        ) -> Result<mt_sources::http::HttpReply, mt_sources::http::HttpError> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            assert!(
+                headers
+                    .iter()
+                    .any(|(k, v)| *k == "User-Agent" && v.contains("MusicShelf")),
+                "User-Agent 必须保留"
+            );
+            // #87：首次 503 带 Retry-After 时不得提前熔断——calls==2 已证明未被短路。
+            let mut q = self.replies.lock().unwrap_or_else(|e| e.into_inner());
+            let (status, ra) = if q.len() > 1 { q.remove(0) } else { q[0] };
+            let body = if (200..300).contains(&status) {
+                r#"{"title":"晴天"}"#
+            } else {
+                "busy"
+            };
+            Ok(mt_sources::http::HttpReply {
+                status,
+                body: body.to_string(),
+                retry_after_secs: ra,
+            })
+        }
+    }
+
+    #[test]
+    fn recording_honors_retry_after_on_first_503() {
+        let conn = test_conn();
+        // 首次即 503 + Retry-After:1，第二次 200 —— 必须重试成功，而不是被熔断分支短路。
+        let fake = SeqMbGet::new(vec![(503, Some(1)), (200, None)]);
+        let rec = recording_with(&conn, "r-ra-first", &fake).expect("must retry on first 503");
+        assert_eq!(rec.title.as_deref(), Some("晴天"));
+        assert_eq!(
+            fake.calls.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "首次 503 必须按 Retry-After 退避重试一次"
+        );
+    }
+
+    /// #246：真实响应头 `Retry-After: 120` 必须被解析成封顶的 60 秒并保留服务端提示。
+    /// 若解析成 `None`，首请求 503 会走 `mark_busy(60)` 熔断分支（违反 #87），
+    /// 客户端只被调用 1 次且直接返回 Err。
+    #[test]
+    fn recording_honors_capped_retry_after_header_on_first_503() {
+        let conn = test_conn();
+        let hint = mt_sources::http::parse_retry_after_seconds("120", std::time::SystemTime::now());
+        assert_eq!(hint, Some(60), "响应头 120 秒必须封顶为 Some(60)");
+        let fake = SeqMbGet::new(vec![(503, hint), (200, None)]);
+        let sleeps: std::sync::Mutex<Vec<std::time::Duration>> = std::sync::Mutex::new(Vec::new());
+        let rec = recording_with_sleep(&conn, "r-ra-cap", &fake, |d| {
+            sleeps.lock().unwrap_or_else(|e| e.into_inner()).push(d);
+        })
+        .expect("首次 503 带 Retry-After: 120 必须退避重试，不能被熔断短路");
+        assert_eq!(rec.title.as_deref(), Some("晴天"));
+        assert_eq!(
+            fake.calls.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "首请求不得因解析丢掉 Retry-After 而 mark_busy(60)"
+        );
+        assert_eq!(
+            sleeps.into_inner().unwrap_or_else(|e| e.into_inner()),
+            vec![std::time::Duration::from_secs(60)],
+            "服务端提示必须被遵守，只是按 60 秒绝对上限封顶"
+        );
     }
 
     #[test]

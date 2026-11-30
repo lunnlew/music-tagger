@@ -75,7 +75,7 @@ auto-watch       （独立，但最后做：先有稳定的写准入再谈全自
 ## 验收口径（贯穿所有能力）
 
 - 每个能力落地后，`cargo test --workspace` 与 `cargo clippy -- -D warnings` 全绿
-- 桌面回归 `web/scripts/desktop-regression.mjs` 23/23、控制台 0 错误
+- 桌面回归 `web/e2e/specs/auth-routes.spec.ts（OL-02）` 23/23、控制台 0 错误
 - 涉及界面的能力，设计工作台实测（`check_design` + `look_design`）无问题项
 - **能力被调用**：每个能力都要能指出「谁在调用它」——只有定义和单测不算完成
   （这条来自 `docs/design/lock-wiring-gap.md` §5 的教训）

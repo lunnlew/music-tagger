@@ -161,7 +161,7 @@ impl MetadataSource for MusicBrainzSource {
     }
 
     fn search(&self, q: &SearchQuery) -> Result<Vec<SourceCandidate>, SourceError> {
-        let mb = MusicBrainz::with_client(
+        let mb = MusicBrainz::with_client_shared(
             (self.make_client)(),
             self.base.clone(),
             crate::musicbrainz::MB_USER_AGENT.to_string(),
@@ -462,6 +462,8 @@ impl SourceRegistry {
 mod tests {
     use super::*;
     use crate::http::FakeClient;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn mb_client(body: &str) -> FakeClient {
         let mut c = FakeClient::new();
@@ -490,6 +492,67 @@ mod tests {
         assert_eq!(c.artist.as_deref(), Some("The Beatles"));
         assert_eq!(c.year, Some(1969));
         assert_eq!(c.track_count, Some(17));
+    }
+
+    /// #86：直接覆盖生产 `MetadataSource::search()`。先用共享构造器把一条
+    /// release 响应写进进程级缓存，再让 provider 的工厂返回**不同**响应。
+    /// 只有 `search()` 走 `with_client_shared` 才会命中共享缓存拿到 seed 结果；
+    /// 若退回 `with_client`（独立缓存），会得到工厂自己的响应，断言即失败。
+    #[test]
+    fn mb_adapter_search_hits_process_shared_cache() {
+        struct BodyClient {
+            body: String,
+        }
+        impl crate::http::HttpGet for BodyClient {
+            fn get(
+                &self,
+                _url: &str,
+                _headers: &[(&str, &str)],
+            ) -> Result<String, crate::http::HttpError> {
+                Ok(self.body.clone())
+            }
+        }
+
+        let base = "https://mb-provider-shared.test".to_string();
+        let q = crate::musicbrainz::ReleaseQuery {
+            title: "SharedBudgetProbe-20261130".into(),
+            artist: None,
+        };
+        let seed_body =
+            r#"{"releases":[{"id":"shared-seed","title":"SharedBudgetProbe","track-count":1}]}"#;
+        let own_body =
+            r#"{"releases":[{"id":"provider-own","title":"SharedBudgetProbe","track-count":1}]}"#;
+
+        // 通过共享构造器把 seed 响应写进进程级缓存（独立 URL，避免与其它测试撞键）。
+        let seeder = MusicBrainz::with_client_shared(
+            Box::new(BodyClient {
+                body: seed_body.to_string(),
+            }),
+            base.clone(),
+            crate::musicbrainz::MB_USER_AGENT.to_string(),
+        );
+        let seeded = seeder.search_release(&q).expect("seed 查询失败");
+        assert_eq!(seeded.len(), 1, "seed 必须成功写入共享缓存");
+
+        // provider 的工厂刻意返回另一份响应：命中共享缓存才会拿到 shared-seed。
+        let own_body = own_body.to_string();
+        let src = MusicBrainzSource::with_factory(move || {
+            Box::new(BodyClient {
+                body: own_body.clone(),
+            })
+        })
+        .with_base(base);
+        let cands = src
+            .search(&SearchQuery {
+                title: q.title.clone(),
+                ..Default::default()
+            })
+            .expect("provider search 失败");
+        assert_eq!(cands.len(), 1);
+        assert_eq!(
+            cands[0].external_id, "shared-seed",
+            "search() 必须读进程级共享缓存（with_client_shared），不能新建独立缓存"
+        );
     }
 
     #[test]
@@ -569,6 +632,151 @@ mod tests {
         assert_eq!(
             statuses[1].unavailable_reason.as_deref(),
             Some("未配置 Discogs token")
+        );
+    }
+
+    /// issue #103：默认关闭（未配置 key）的源注册后，`provider_statuses()` 必须原样
+    /// 保留 `enabled=false` 与精确原因，不能写死 `true` 或把原因丢成 `None`。
+    /// 计数器让「关闭后零请求」可被观察（见下方派发测试）。
+    static DEFAULT_OFF_DESCRIPTOR: SourceDescriptor = SourceDescriptor {
+        id: "fake-default-off",
+        name: "Fake Default-Off Source",
+        kind: SourceKind::Metadata,
+        requires_key: true,
+        rate_per_sec: 0.0,
+        homepage: "https://example.invalid",
+    };
+
+    /// 克隆共享同一个请求计数器：注册进 registry 的那份与实际被派发的那份
+    /// 是同一个逻辑源，因此计数能反映「这个源」是否出网。
+    #[derive(Clone)]
+    struct CountingFake {
+        enabled: bool,
+        reason: Option<&'static str>,
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl CountingFake {
+        fn new(enabled: bool, reason: Option<&'static str>) -> Self {
+            Self {
+                enabled,
+                reason,
+                calls: Arc::new(AtomicUsize::new(0)),
+            }
+        }
+
+        fn sharing_calls(
+            enabled: bool,
+            reason: Option<&'static str>,
+            calls: Arc<AtomicUsize>,
+        ) -> Self {
+            Self {
+                enabled,
+                reason,
+                calls,
+            }
+        }
+    }
+
+    impl MetadataSource for CountingFake {
+        fn descriptor(&self) -> &'static SourceDescriptor {
+            &DEFAULT_OFF_DESCRIPTOR
+        }
+
+        fn enabled(&self) -> bool {
+            self.enabled
+        }
+
+        fn unavailable_reason(&self) -> Option<String> {
+            self.reason.map(|r| r.to_string())
+        }
+
+        fn search(&self, _q: &SearchQuery) -> Result<Vec<SourceCandidate>, SourceError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn provider_statuses_preserve_default_off_and_reason() {
+        let mut reg = SourceRegistry::new();
+        // 未配置 key：真实 Discogs 适配器（无 token）
+        reg.register(Box::new(
+            DiscogsSource::with_factory(|| Box::new(FakeClient::new())).with_token(None),
+        ));
+        // 显式关闭：真实 Discogs 适配器（有 token 但开关被关掉）
+        reg.register(Box::new(
+            DiscogsSource::with_factory(|| Box::new(FakeClient::new()))
+                .with_token(Some("a-real-looking-token".to_string()))
+                .with_enabled(false),
+        ));
+        // 默认关闭（未配置 key）：受控 fake，原因必须逐字保留
+        reg.register(Box::new(CountingFake::new(
+            false,
+            Some("默认关闭（未配置 key）"),
+        )));
+
+        let statuses = reg.provider_statuses();
+        assert_eq!(statuses.len(), 3);
+        assert!(
+            statuses.iter().all(|s| !s.enabled),
+            "三类状态都不可用，不能写死 enabled=true"
+        );
+        let reasons: Vec<&str> = statuses
+            .iter()
+            .map(|s| s.unavailable_reason.as_deref().unwrap_or(""))
+            .collect();
+        assert_eq!(
+            reasons,
+            vec![
+                "未配置 Discogs token",
+                "Discogs 已在设置中关闭",
+                "默认关闭（未配置 key）",
+            ],
+            "三类原因必须互不混淆，且精确文案原样保留"
+        );
+        assert_eq!(statuses[2].descriptor.id, "fake-default-off");
+    }
+
+    /// 测试内的派发 seam：只读 `provider_statuses()` 的 enabled 决定要不要 search。
+    /// 残留差异：`SourceRegistry` 目前只有状态查询（M1 纯重构，没有 trait-object
+    /// 派发方法），所以这里用受控 fake 模拟派发；生产侧的零请求门闩在 mt-server
+    /// 的 albumsource / qqsource / config 中，已有各自测试覆盖。
+    fn dispatch_if_enabled(status: &ProviderStatus, src: &CountingFake, q: &SearchQuery) {
+        if status.enabled {
+            let _ = src.search(q);
+        }
+    }
+
+    #[test]
+    fn disabled_fake_issues_zero_requests_and_enabled_fake_increments() {
+        let q = SearchQuery {
+            title: "probe".into(),
+            ..Default::default()
+        };
+        let calls = Arc::new(AtomicUsize::new(0));
+
+        // 关闭态：清单报 enabled=false → 派发必须 0 请求
+        let off = CountingFake::sharing_calls(false, Some("默认关闭（未配置 key）"), calls.clone());
+        let mut reg = SourceRegistry::new();
+        reg.register(Box::new(off.clone()));
+        let status = reg.provider_statuses().remove(0);
+        assert!(!status.enabled);
+        dispatch_if_enabled(&status, &off, &q);
+        assert_eq!(off.calls.load(Ordering::SeqCst), 0, "关闭后 fake 源零请求");
+
+        // 变异检查：同一计数器上把 fake 改成 enabled=true，派发必须真的 +1，
+        // 证明上面的 0 不是因为 seam 根本不会出网。
+        let on = CountingFake::sharing_calls(true, None, calls.clone());
+        let mut reg_on = SourceRegistry::new();
+        reg_on.register(Box::new(on.clone()));
+        let on_status = reg_on.provider_statuses().remove(0);
+        assert!(on_status.enabled);
+        dispatch_if_enabled(&on_status, &on, &q);
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "开启后必须计数为 1，证明派发 seam 有效"
         );
     }
 

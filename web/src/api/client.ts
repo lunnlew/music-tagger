@@ -3,6 +3,8 @@
  * 桌面壳注入 window.__MT_TOKEN__（spec/SPEC-m-app.md）。
  */
 
+import type { CandidateScoreBreakdownDto } from "./types.gen";
+
 declare global {
   interface Window {
     __MT_TOKEN__?: string;
@@ -607,6 +609,8 @@ export interface MatchCand {
   duration_sec?: number | null;
   track_no?: number | null;
   breakdown?: ScoreBreakdown | null;
+  /** U3：逐字段构成（相似度 / 权重 / 贡献 / 证据）；指纹候选为 null */
+  score_breakdown?: CandidateScoreBreakdownDto | null;
   /** 空数组 = 无独立来源信号，不能把高分当成「已被证实」 */
   evidence?: MatchEvidence[];
 }
@@ -972,6 +976,10 @@ export interface ScrapeProposalItem {
   risk?: number;
   /** 优先级标签 P0（最急）… P3 */
   priority?: string;
+  /** 同专辑同歌手的多首共享一个稳定键；复核页据此分组（空值表示无专辑可聚） */
+  album_key?: string | null;
+  /** 后端给出的未命中 / 跳过原因，供复核页说明这条建议从哪来 */
+  reason?: string | null;
   current: { title: string; artist: string; album: string };
   proposals: {
     field: string;

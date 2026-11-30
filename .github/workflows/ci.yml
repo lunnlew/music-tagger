@@ -188,6 +188,73 @@ jobs:
       - run: cargo clippy --locked -p mt-app --all-targets -- -D warnings -D clippy::unwrap_used
       - run: cargo build --locked -p mt-app
 
+  # 统一界面测试：Playwright Test + 操作线覆盖门禁（#138）。
+  # 只在发版 / 手动 full 时跑（耗时），与 docker job 并行。
+  web-e2e:
+    if: github.event_name == 'push' || github.event.inputs.scope == 'full'
+    runs-on: ubuntu-latest
+    needs: [web]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          load: true
+          tags: music-shelf:ci-web-e2e
+          cache-from: type=gha,scope=docker-ci
+          cache-to: type=gha,mode=max,scope=docker-ci
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --prefer-offline --no-audit
+        working-directory: web
+      - run: npx playwright install --with-deps chromium
+        working-directory: web
+      - run: npm run build
+        working-directory: web
+      - name: 起一次性 server（fixtures/audio + 临时 data）
+        run: |
+          DATA=$(mktemp -d)
+          docker rm -f mt-e2e 2>/dev/null || true
+          docker run -d --name mt-e2e -p 8092:8080 \
+            -v "$DATA:/data" \
+            -v "$PWD/fixtures/audio:/music:ro" \
+            -v "$PWD/web/dist:/app/web/dist:ro" \
+            -e MT_PASSWORD=music music-shelf:ci-web-e2e
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8092/healthz | grep -q '"ok":true'; then break; fi
+            sleep 2
+          done
+      - name: Playwright 全系列（desktop + mobile）
+        working-directory: web
+        env:
+          BASE: http://127.0.0.1:8092
+          MT_TEST_MUSIC_DIR: /music
+          MT_PASSWORD: music
+          CI: "true"
+        # --reporter 不覆盖：config 里的 list+junit 必须写出 junit.xml 供覆盖门禁读
+        run: npx playwright test
+      - name: 操作线覆盖门禁 ≥80%
+        working-directory: web
+        run: npm run test:coverage
+      - name: 失败时导出证据
+        if: failure()
+        run: docker logs mt-e2e || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: web-e2e-evidence
+          path: |
+            web/test-results/junit.xml
+            web/test-results/coverage-report.json
+            web/test-results/**/trace.zip
+            web/test-results/**/test-failed-1.png
+          if-no-files-found: warn
+
   docker:
     if: github.event_name == 'push' || github.event.inputs.scope == 'full'
     runs-on: ubuntu-latest
@@ -214,37 +281,6 @@ jobs:
           docker logs mt
           exit 1
 
-      # 端到端冒烟：用 fixtures/audio 里 4 个最小音频（约 23KB），
-      # 覆盖「扫描 → 列表 → 上传封面 → 忽略重复 → 缓存 → 封套 → 计数 → 删除 → 浏览器渲染检查」。
-      # 全程不联网（桌面用本地 1x1 PNG，拉取不会因为外部源抖动而失败）。
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-      - name: 安装依赖与 chromium
-        working-directory: web
-        run: |
-          npm ci --prefer-offline --no-audit
-          npx playwright install --with-deps chromium
-      - name: 构建前端
-        working-directory: web
-        run: npm run build
-      - name: 端到端冒烟
-        run: |
-          DATA=$(mktemp -d)
-          docker rm -f mt-ci 2>/dev/null || true
-          docker run -d --name mt-ci -p 8092:8080 \
-            -v "$DATA:/data" \
-            -v "$PWD/fixtures/audio:/music:ro" \
-            -v "$PWD/web/dist:/app/web/dist:ro" \
-            -e MT_PASSWORD=music music-shelf:ci
-          for i in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:8092/healthz | grep -q '"ok":true'; then break; fi
-            sleep 2
-          done
-          docker logs mt-ci | tail -5
-          BASE=http://127.0.0.1:8092 MT_PASSWORD=music node web/scripts/ci-smoke.mjs
-      - name: 失败时导出容器日志
-        if: failure()
-        run: docker logs mt-ci || true
+      # 端到端界面测试已迁到 web-e2e job（统一 Playwright Test + 操作线覆盖门禁），
+      # 旧的 ci-smoke.mjs 单脚本入口已删除，别在这里复活第二个入口。
+

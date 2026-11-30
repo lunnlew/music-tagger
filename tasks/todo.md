@@ -8,7 +8,7 @@
 - [x] T02 5 万行虚拟表格 spike（TanStack Virtual + 性能基线）
   - 实测：Playwright 无头 **59.3fps**（avg 16.87ms / max 33.3ms，视口渲染 32 行 / 共 5 万行）
   - 关键发现：不透明面板上的 `backdrop-filter` 是滚动主要开销（每帧 ~23ms），行 memo 无收益；已从 `.panel-solid` 移除
-  - 证据：`tasks/evidence/t02-bench.json`；脚本：`web/scripts/bench-fps.mjs`
+  - 证据：`tasks/evidence/t02-bench.json`；脚本：`web/tools/bench-fps.mjs`
 - [x] T03 Tauri 壳冒烟（内嵌 server + token + 三端窗口）
   - 已完成：`crates/mt-app` 内嵌 server + token；无边框窗口 + 自绘最小化/最大化/关闭已实机验证
   - **更正（2026-11-25）**：上面那句「自绘按钮已实机验证」当时是**错的**——
@@ -27,10 +27,10 @@
 
 ## M1 · 核心与扫描（2 周）
 - [x] T05 m-core 类型与不变量骨架（ConfirmedPatch 类型隔离）
-  - 注：trybuild 编译期用例待补（T05b）
+  - 注：trybuild 编译期用例已补（T05b；2026-11-28 PR #90 → `8a3a0e3`，两个 compile_fail case 在 rust:1.96 容器内验证通过）
 - [x] T06 m-core 打分 + 专辑级对齐（匈牙利 + 时长向量）
 - [x] T07 m-core 模板与归一化（proptest）
-  - 注：模板用固定用例（含非法字符、条件段、未知字段报错）；proptest 待 T07b
+  - 注：模板用固定用例（含非法字符、条件段、未知字段报错）；proptest 已补（T07b；2026-11-28 PR #92 → `da4bbe3`，三条不变量各 256 cases 容器内验证通过）
 - [x] T08 m-db schema + 迁移（15 张表 + user_version）
   - 容器内 8 测试通过；修复：表名 commit → commit_log（SQLite 保留字）
 - [x] T09 m-db 版本链写入与对账（I6）
@@ -47,7 +47,7 @@
   - 工具：新增 `mt-cli formats [--roundtrip] [--json]`，顺手修掉 mt-cli 手写的
     7 种格式清单（漏 ape/mp4/aiff/wv/dsf）改为复用 ScanRules
   - 证据：`tasks/evidence/t10-nas-formats.json`；回归测试 4 条
-  - 未验证：ogg/opus/aiff/wv/dsf/mpc（lofty 支持，但库里没有样本）
+  - 未验证：ogg/opus/aiff/wv/dsf/mpc（lofty 支持但 NAS 真实库无样本；按真实存在的 7 种格式验收，不为凑数造样本，证据 `tasks/evidence/t10-nas-formats.json`）
 - [x] T11 m-scan 冷扫与增量（5 万 <90s / 热扫 <5s）
   - 本地 4 测试通过；jwalk 默认跳过隐藏目录
   - 注：5 万首性能基准待 M1 checkpoint（fixtures 就绪后）
@@ -153,7 +153,7 @@
   - 移动端 390 堆叠留给 T42 响应式四档；证据 tasks/evidence/t35-library.json
 - [x] T36 /match /review
   - /match 1.7%（对齐表 11 行、候选 pill、偏差项+al-card 82%）
-  - /review 1.2%（队列 chips+active、diff 表带 mini 徽标、打分 bars、J/K/A/R/S 键盘流、mbar）
+  - /review 1.2%（队列 chips+active、diff 表带 mini 徽标、打分 bars）——原 shipped 列表误列的复核键盘流与移动端动作栏均未实现（#216；证据：operation-lines.mjs OL-13 note、docs/06-automation.md:128）
   - 教训：match 右栏先凭想当然写了 kv 列表，对照后改用设计实际有的 al-card 结构
 - [x] T37 /encoding /organize
   - /encoding 0.9%（312/2204 检测卡 + det-bar + 7 行修复表 + 安全规则/执行后）
@@ -172,9 +172,10 @@
 - [x] T41 /settings ×4 + /plugin-detail
   - 已完成：`/settings`、`/settings-automation`、`/settings-sources`、`/settings-library`、`/plugins/x`（20 条路由）
   - 证据：`web/src/App.tsx` 路由表；`research/routes.mjs` 输出
-- [x] T42 响应式四档 + 移动端动作栏
+- [~] T42 响应式四档 + 移动端动作栏
   - 已完成：`web/src/styles/responsive.css` 覆盖 480/640/900/1080/1200 断点
-  - 证据：`web/scripts/mobile-e2e.mjs`、`web/scripts/responsive-audit.mjs`、`web/scripts/tap-targets.mjs`
+  - 证据：`web/e2e/specs/responsive.spec.ts`（OL-30 四档）
+  - 未完成：移动端动作栏（`.mbar` 只有 CSS、无 JSX 挂载）尚未实现，登记为 #216；OL-30 该子项仅作注解，见 `tasks/plan-test-unification.md:178`
 
 ### Checkpoint M5（本阶段最长，每 3 屏插一次复核）
 - [ ] 21 屏 compare_design <3% · 四档响应式 · 关键路径 E2E
@@ -256,9 +257,9 @@
 ## 端到端冒烟进 CI（2026-11-23）
 
 - [x] `fixtures/audio/`：4 个 ffmpeg 生成的 1 秒静音（~23KB，3 专辑 / 3 容器格式）
-- [x] `web/scripts/ci-smoke.mjs`：16 项断言，全程不联网（封面用本地 1x1 PNG）
+- [x] `web/e2e/specs/auth-routes.spec.ts / library-readonly.spec.ts / covers.spec.ts`：16 项断言，全程不联网（封面用本地 1x1 PNG）
 - [x] CI 的 `docker` 任务追加：装 chromium → 构建前端 → 起容器 → 跑冒烟
-- [ ] 依赖外网的脚本（fill-ui / dg-ui）仍只在本机跑（会因限流抖动变红）
+- [x] 统一为 `web/e2e` 全系列测试：外部源打桩，CI 跑 `npx playwright test` + `npm run test:coverage`（2026-11-30）
 
 ## 第二阶段 · 封面闭环收尾与准确率增强
 
@@ -278,7 +279,7 @@
 - [x] T52 「补封面」支持同时写入音频（默认关，只读模式禁用）
   - 已完成：预览横幅加 `data-testid=fill-embed` 开关，默认关；只读模式禁用并给 tooltip
   - 报告新增 `embedded` 计数；界面显示「已写入音频 N 首」
-  - 证据：`web/scripts/fill-embed-check.mjs` 5 项全 PASS；track 5 内嵌封面数 = 1
+  - 证据：`web/e2e/specs/covers.spec.ts（OL-22）` 5 项全 PASS；track 5 内嵌封面数 = 1
 - [x] T53 冷却结束自动续跑（批量任务不再置 paused 等人工恢复）
   - 已完成：`busy_action`（纯策略）+ `with_busy_retry`（可注入 sleep/取消检查）
   - 行为：繁忙时等冷却后**重试同一首**；等待期间可暂停/取消；超出预算（默认 900s，`MT_SCRAPE_WAIT_SECS` 可调）才置 paused 并写明等了多久
@@ -500,7 +501,7 @@
   - 文件：`web/src/features/track/`、`web/src/api/client.ts`
   - **证据（2026-11-24）**：Playwright 实测全 PASS（按钮存在 / Lock→Locked /
     aria-pressed false→true / API 确认锁已写入 / 解锁恢复 false / 0 控制台错误）。
-    脚本 `web/scripts/t71-lock-ui.mjs`。
+    脚本 `web/e2e/specs/locks.spec.ts（OL-11/25）`。
 - [x] T72 曲库列表锁定标识 + `locked` 桶可点开（计数部分）
   - 验收：列表里被锁曲目有**可读出**的标识（不能只有颜色）；桶能点开看清单
   - 文件：`web/src/features/library/`
@@ -619,14 +620,21 @@
 计划与检查点见 	asks/plan-review-2026-11-25.md；
 规格见 spec/SPEC-*.md（按 capability-map 的模块 id 命名）。
 
-- [ ] T87 job-terminal · RAII 任务终态（panic / 早退 / 正常三路径）
-- [ ] T88 job-terminal · 三路径单测锁定
-- [ ] T89 ingest-perf · 扫描入库批量事务（基线 36.5 首/s → 目标 ≥500）
-- [ ] T90 ingest-perf · 推断值不建版本，真实标签按批建版本
-- [ ] T91 ingest-perf · 真实 NAS 只读复测，证据 	asks/evidence/nas-20261125.json
+- [x] T87 job-terminal · RAII 任务终态（panic / 早退 / 正常三路径）
+  - ✅ 已实现（commit `5a08839`）：`crates/mt-server/src/routes/infra.rs` L424 `struct JobGuard` + L426 `impl Drop`（仅在未写终态时补写 `failed`）、L475 `spawn_job` 内 `let _guard = JobGuard(...)`；`JobCtx::fail`（L324）供业务显式写终态。
+- [x] T88 job-terminal · 三路径单测锁定
+  - ✅ 已实现：`crates/mt-server/src/tests.rs` 的 `job_guard_writes_failed_when_task_panics` / `job_guard_does_not_overwrite_normal_finish` / `job_guard_respects_explicit_fail` 覆盖 panic / 正常完成 / 显式 fail 三路径。
+- [x] T89 ingest-perf · 扫描入库批量事务（基线 36.5 首/s → 目标 ≥500）
+  - ✅ 完成（2026-11-28）：真实 NAS 70,735 首 walk+ingest ≈40.1s（≈1,764 首/s），远超 ≥500 目标；证据 `tasks/evidence/nas-2026-11-28.json`。
+- [x] T90 ingest-perf · 推断值不建版本，真实标签按批建版本
+  - ✅ 完成（2026-11-28）：`scanim.rs` 批量写标签路径按 `InferredFrom` 区分推断值/真实标签，真实标签按批一个 commit；复测与既有单测通过，证据 `tasks/evidence/nas-2026-11-28.json`。
+- [x] T91 ingest-perf · 真实 NAS 只读复测，证据 `tasks/evidence/nas-2026-11-28.json`
+  - ✅ 完成（2026-11-28）：全量只读复测 + 补标签 + 刮削采样；NAS 抽样 31 文件 (size,mtime) 前后零改动；入库 ≈1,764 首/s；8 分钟刮削窗口 379 条 proposal（333 noop / 46 pending）。SC7 仍如实标未验证。
 - [x] T92 unwrap-hygiene · 热路径清理 + clippy 门禁（2026-11-25：CI 双门禁 -D clippy::unwrap_used 全绿；生产 unwrap 清零：mt-sources cache/rate、mt-server auth、scanim 死代码垫片移除；测试模块 crate 级 cfg_attr 豁免）
-- [ ] T93 progress-phase · /api/jobs 增 phase，进度文案不倒退
-- [ ] T94 doc-freshness · ACCEPTANCE 状态与当期证据对齐（SC7 如实标为未验证，无人工标注集）
+- [x] T93 progress-phase · /api/jobs 增 phase，进度文案不倒退
+  - ✅ 已实现（commit `5a08839`）：`crates/mt-server/src/routes/jobs.rs` L156 输出 `phase` 字段（扫描任务为 `scan`），供前端进度文案使用。
+- [x] T94 doc-freshness · ACCEPTANCE 状态与当期证据对齐（SC7 如实标为未验证，无人工标注集）
+  - ✅ 完成（2026-11-28）：用户明确「人工标注的不需要」；SC7 保持 ⚠ 未验证、不以历史 n=21 冒充达标，ACCEPTANCE 已注明口径；证据 `docs/ACCEPTANCE.md` SC7 行、`tasks/evidence/t43-golden-report.json`（仅历史参考）。
 - [x] T97 lib-modularize · 路由模块搬迁第一步（config/proxy/sources → routes/config.rs；2026-11-25）
 - [x] T98 lib-modularize · 其余路由与 worker 搬迁 —— **已完成（2026-11-25）**：lib.rs 8773 → **1186 行**（-86%，达成 <1200 目标）；拆出 20 个模块（routes/ 20 个域 + src/tests.rs 测试模块）；211 项测试全绿、fmt + clippy -D clippy::unwrap_used 双门禁通过；handler 逐字搬迁、行为等价。
 
@@ -725,6 +733,10 @@ grilling 会话 27 项裁决 → 词汇表/ADR/实现全部落地，提交 `e624
   - ✅ 布局修复：`.shell-main` 改 flex 后内容体没撑满 —— review/history/import/export/trash/organize
     六页下半屏死白与底色断层，全部归零（`9d56e9a`）；空 `.sel` 容器不再露白方块（`6a23806`）
   - ✅ 验证：浅色 + 深色双主题 20 个路由全量走查；mt-server 224 项测试全绿
-- [ ] **U2** NAS 7 万首真实库复测（与 T91 同一阻塞点：NAS 不可达）—— 走查用的是 7 首真实音频样本
-- [ ] **U3** 候选打分构成（多候选分字段打分）—— 后端目前只返回单候选分数，属功能缺口非样式缺口
+- [x] **U2** NAS 7 万首真实库复测（2026-11-28 完成）—— 70,735 首全量扫描 + 补标签 + 刮削采样；NAS 抽样 31 文件零改动；证据 `tasks/evidence/nas-2026-11-28.json`
+- [x] **U3** 候选打分构成（多候选分字段打分）—— 已随 `a8cecf5`（PR #110）落地，「单候选分数」缺口已关闭
+   - ✅ 完成（`a8cecf5` / PR #110）：ScoreBreakdown 多候选分字段打分全链路 shipped——
+     `crates/mt-api/src/lib.rs`（ScoreBreakdown DTO）、`crates/mt-server/src/routes/misc.rs`（路由）、
+     `web/src/features/match/ScoreBreakdownTable.tsx`（表格）、`web/src/styles/page-match.css`（样式）
+   - 验证：`npm test` 绿（含 `web/scripts/u3-doc-sync.test.mjs` 守卫）、`npm run build` 绿、Docker `gate.sh` 绿
 - [ ] **G8** 桌面安装包重出（等用户发话）—— UI 与后端都变了，旧安装包已过时

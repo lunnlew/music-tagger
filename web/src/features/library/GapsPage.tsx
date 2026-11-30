@@ -75,7 +75,7 @@ export function GapsPage() {
     <AppShell
       mainClassName="plain"
       barRight={
-        <button className="btn btn-ghost" onClick={() => void q.refetch()}>
+        <button className="btn btn-ghost" data-testid="gaps-refresh" onClick={() => void q.refetch()}>
           {t("刷新", lang)}
         </button>
       }
@@ -95,6 +95,7 @@ export function GapsPage() {
               return (
                 <button
                   key={k}
+                  data-testid={`gap-card-${k}`}
                   className={`gap-card${isOpen ? " on" : ""}${n === 0 ? " zero" : ""}`}
                   onClick={() => setOpen(isOpen ? null : k)}
                   aria-pressed={isOpen}
@@ -105,7 +106,7 @@ export function GapsPage() {
                       <path d="m9 6 6 6-6 6" />
                     </svg>
                   </span>
-                  <span className="gc-n num">{n.toLocaleString("zh-CN")}</span>
+                  <span className="gc-n num" data-testid={`gap-count-${k}`}>{n.toLocaleString("zh-CN")}</span>
                   <span className="gc-unit">{t("首", lang)}</span>
                 </button>
               );
@@ -113,30 +114,31 @@ export function GapsPage() {
           </div>
 
           {open && (
-            <div className="gaps-list-wrap">
+            <div className="gaps-list-wrap" data-testid="gaps-list">
               <div className="gaps-list-h">
                 <span>{KIND_LABEL[open]}</span>
                 <span className="num">{items.length.toLocaleString("zh-CN")}</span>
               </div>
               {listQ.isLoading && <div className="side-note">{t("加载中…", lang)}</div>}
               {!listQ.isLoading && items.length === 0 && (
-                <div className="side-note">{t("这一类没有缺口", lang)}</div>
+                <div className="side-note" data-testid="gaps-empty">{t("这一类没有缺口", lang)}</div>
               )}
               <div className="gaps-list">
                 {items.map((it) => (
-                  <div className="gap-item" key={it.track_id || it.rel_path}>
+                  <div className="gap-item" data-testid="gap-item" key={it.track_id || it.rel_path}>
                     <span className="gi-path" title={it.rel_path}>
                       <span className="gi-p">{it.rel_path}</span>
                       {it.title && <span className="gi-t">{it.title}</span>}
                     </span>
                     {it.track_id > 0 && (
                       <>
-                        <button className="btn btn-subtle btn-sm" onClick={() => nav(`/track/${it.track_id}`)}>
+                        <button className="btn btn-subtle btn-sm" data-testid={`gap-open-${it.track_id}`} onClick={() => nav(`/track/${it.track_id}`)}>
                           {t("打开", lang)}
                         </button>
                         {open === "orphan_track" && (
                           <button
                             className="btn btn-ghost btn-sm"
+                            data-testid={`gap-mark-missing-${it.track_id}`}
                             disabled={busy === it.track_id}
                             onClick={() => void markMissing(it.track_id)}
                           >

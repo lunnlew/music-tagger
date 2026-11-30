@@ -27,9 +27,12 @@ pub(crate) struct AcoustidLookupReq {
 /// 重查选队：只挑需要重新评估的曲目。
 ///
 /// 历史实现读的是已废弃的 `scrape.prop.<id>` preference key；当前主存储是
-/// `scrape_proposal`。选队口径与刮削 worker 一致：没有提案行、failed、或
-/// 未重排过的 fingerprint-miss noop。pending/accepted/dismissed 已有结论，
-/// 不再浪费配额。
+/// `scrape_proposal`。选队口径与刮削 worker 一致：没有提案行、已过退避期的
+/// failed、或未重排过的 fingerprint-miss noop。failed 必须同时满足
+/// `retry_count < 5` 与 `next_retry_at <= unixepoch()`，否则 recheck 会绕过
+/// worker 的退避、白耗配额。源繁忙时 recheck 会把曲目暂留 pending
+/// （payload `error=true` + 空 proposals），恢复后也要能重查；带真实建议的
+/// pending / accepted / dismissed 已有结论，不再浪费配额。
 fn recheck_todo_ids(conn: &rusqlite::Connection) -> Result<Vec<i64>, String> {
     let mut stmt = conn
         .prepare(
@@ -40,10 +43,15 @@ fn recheck_todo_ids(conn: &rusqlite::Connection) -> Result<Vec<i64>, String> {
              ) OR EXISTS (
                  SELECT 1 FROM scrape_proposal sp
                  WHERE sp.track_id = t.id AND (
-                     sp.status = 'failed'
+                     (sp.status = 'failed'
+                        AND sp.retry_count < 5
+                        AND sp.next_retry_at <= unixepoch())
                      OR (sp.status = 'noop'
                          AND sp.fp_miss_retried = 0
                          AND COALESCE(json_extract(sp.payload, '$.fingerprint_miss'), 0) = 1)
+                     OR (sp.status = 'pending'
+                         AND COALESCE(json_extract(sp.payload, '$.error'), 0) = 1
+                         AND COALESCE(json_array_length(sp.payload, '$.proposals'), 0) = 0)
                  )
              )
              ORDER BY t.id LIMIT 200",
@@ -515,22 +523,10 @@ pub(crate) async fn api_scrape_apply_all(State(st): State<AppState>) -> Response
             let mut write_error: Option<String> = None;
             let res = {
                 let Ok(conn) = db.lock() else { break };
-                let req = mt_api::PatchRequest {
-                    track_id: track_id as i32,
-                    changes,
-                    // 自动写回：**不能冒充手动**。这里原来是
-                    // ConfirmSourceDto::User，于是写回绕过了分级与锁
-                    // （准入闸门按 source 区分手动/自动，见 SPEC-write-guard）。
-                    // #47：级别取当前生效配置（每库 > 全局），不能写死 L1——
-                    // 否则用户在设置里选的 L2/L3 被压回「只补空」。字段锁、
-                    // 只读、ConfirmedPatch、Probation 仍由 accept_proposal 判定。
-                    source: mt_api::ConfirmSourceDto::Policy {
-                        level: patches::requested_automation_level(&conn, track_id),
-                    },
-                    request_id: Some(format!("scrape-all-{track_id}")),
-                    // 置信度 = 匹配分数。分级门控（L1 只补空、L2 精度门控）按它判定
-                    confidence: Some(score as f32),
-                };
+                // 自动写回不能冒充手动；请求字段（含 #47/#193 的当前生效级别：
+                // 每库 > 全局，不能写死 L1）统一由 patches 的只读 seam 构造。
+                // 字段锁、只读、ConfirmedPatch、Probation 仍由 accept_proposal 判定。
+                let req = patches::batch_accept_patch_request(&conn, track_id, changes, score);
                 // ADR-0001：批量接受 = **接受建议**语义，只写数据库
                 //（每首落一条标签级版本 + 置待写盘；写文件走「写入文件」动作）
                 patches::accept_proposal(&conn, &req, Some("scrape"))
@@ -645,6 +641,35 @@ pub(crate) struct ProposalsQuery {
     track_id: Option<i64>,
 }
 
+/// 复核条目的「跳过原因」：字段级 reason 只有在 `origin == "automation"`
+/// （`patches::queue_for_review` 的分级拒写）时才是 gate 码；
+/// 刮削来源 payload 里的字段没有 origin，那种 reason 只是源备注，
+/// 展示应以顶层来源标签（payload.reason）为准。
+pub(crate) fn reason_of(payload: &serde_json::Value, props: &[serde_json::Value]) -> String {
+    props
+        .iter()
+        .find_map(|p| {
+            // 只有 queue_for_review 写的字段才带 origin=automation；
+            // 刮削来源提案里的 reason 是源备注，不能当 gate 码展示。
+            if p.get("origin").and_then(|v| v.as_str()) == Some("automation") {
+                p.get("reason")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+            } else {
+                None
+            }
+        })
+        .map(str::to_string)
+        .or_else(|| {
+            payload
+                .get("reason")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string)
+        })
+        .unwrap_or_default()
+}
+
 pub(crate) async fn api_scrape_proposals(
     State(st): State<AppState>,
     Query(q): Query<ProposalsQuery>,
@@ -678,7 +703,8 @@ pub(crate) async fn api_scrape_proposals(
 
     let mut stmt = match conn.prepare(
         "SELECT sp.track_id, sp.score, sp.payload,
-                COALESCE(tg.title,''), COALESCE(tg.artist,''), COALESCE(tg.album,'')
+                COALESCE(tg.title,''), COALESCE(tg.artist,''), COALESCE(tg.album,''),
+                COALESCE(NULLIF(tg.album_artist,''), tg.artist, '')
          FROM scrape_proposal sp
          JOIN track t ON t.id = sp.track_id
          LEFT JOIN tag tg ON tg.track_id = t.id
@@ -692,8 +718,16 @@ pub(crate) async fn api_scrape_proposals(
         Ok(s) => s,
         Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     };
-    // 一行：track_id, score, payload, title, artist, album
-    type ProposalRow = (i64, Option<f64>, Option<String>, String, String, String);
+    // 一行：track_id, score, payload, title, artist, album, album_artist
+    type ProposalRow = (
+        i64,
+        Option<f64>,
+        Option<String>,
+        String,
+        String,
+        String,
+        String,
+    );
     let rows: Vec<ProposalRow> = stmt
         .query_map(params![q.track_id, fetch], |r| {
             Ok((
@@ -703,12 +737,13 @@ pub(crate) async fn api_scrape_proposals(
                 r.get(3)?,
                 r.get(4)?,
                 r.get(5)?,
+                r.get(6)?,
             ))
         })
         .and_then(|it| it.collect::<Result<Vec<_>, _>>())
         .unwrap_or_default();
     let mut items = Vec::new();
-    for (track_id, score, payload, title, artist, album) in rows {
+    for (track_id, score, payload, title, artist, album, album_artist) in rows {
         let payload_json = payload
             .as_deref()
             .and_then(|p| serde_json::from_str::<serde_json::Value>(p).ok())
@@ -730,6 +765,13 @@ pub(crate) async fn api_scrape_proposals(
                 .cloned()
                 .unwrap_or(serde_json::Value::Null)
         };
+        // #11：复用专辑级锁的规范 album_key（album_artist + album），
+        // 不另造一套分隔符 / 归一化；无专辑时给 null，界面各自成组，不把分隔符泄漏给前端。
+        let album_key = (!album.trim().is_empty())
+            .then(|| crate::locks::album_key(Some(&album_artist), Some(&album)));
+        // 跳过原因统一由 reason_of 判定：只有 origin=automation 的字段级 reason
+        // 才是 gate 码，其余回退到顶层来源标签。
+        let reason = reason_of(&payload_json, &props);
         items.push(serde_json::json!({
             "track_id": track_id,
             "score": score,
@@ -737,6 +779,8 @@ pub(crate) async fn api_scrape_proposals(
             "priority": priority_label(risk),
             "current": { "title": title, "artist": artist, "album": album },
             "proposals": props,
+            "album_key": album_key,
+            "reason": reason,
             "margin": signal("margin"),
             "ambiguous": signal("ambiguous"),
             "top_score": signal("top_score"),
@@ -1010,6 +1054,15 @@ pub(crate) struct ProposeOutcome {
     pub ok: bool,
     pub score: Option<f64>,
     pub proposals: Vec<musicbrainz::Proposal>,
+    /// 非选中源独有字段的候选证据（#98 / #116）。
+    ///
+    /// 唯一出口是 `to_payload`：payload 会被持久化到 `scrape_proposal.payload`，
+    /// 也随刮削接口回传，所以 evidence 是「存得下、看得到」的观测数据。
+    /// 消费方待 #99（产品决策，尚未实现）：当前没有任何写入路径读它——
+    /// 它不在 `proposals` 写盘集合里，不参与 ConfirmedPatch 自动写入。
+    /// 注意：这与 mt-api 的 `FieldEvidenceDto` / `matcher::FieldEvidence`
+    /// 是两套不同的模型，别因为有同名字段就以为这里已有消费方。
+    pub evidence: Vec<mt_core::FieldCandidate>,
     pub reason: Option<String>,
     pub fingerprint_miss: bool,
     /// 统一识别 seam 给出的机器可读信号；None 表示未知，不能当 0 或 false 消费。
@@ -1025,6 +1078,7 @@ impl ProposeOutcome {
             "ok": self.ok,
             "score": self.score,
             "proposals": self.proposals,
+            "evidence": self.evidence,
             "reason": self.reason,
             "fingerprint_miss": self.fingerprint_miss,
             "margin": self.margin,
@@ -1069,29 +1123,119 @@ pub(crate) fn proposal_status(payload: &serde_json::Value) -> &'static str {
     }
 }
 
+/// 把专辑级建议补到逐曲结果里：同字段已被曲目路径覆盖的不重复添加。
+fn merge_album_extra(out: &mut ProposeOutcome, extra: Vec<musicbrainz::Proposal>) {
+    if extra.is_empty() {
+        return;
+    }
+    let have: std::collections::HashSet<String> =
+        out.proposals.iter().map(|p| p.field.clone()).collect();
+    out.proposals
+        .extend(extra.into_iter().filter(|p| !have.contains(&p.field)));
+}
+
+/// 单曲提案完成事件：单点路径与批量路径共用（R44-F125-1）。
+///
+/// 批量一次跑 30–60 秒，没有逐曲完成事件就只能看到「卡住了」，定位不到是哪首；
+/// 两条路径必须发同一种事件、同一组字段，字段取值以当前 `out` 为准。
+fn log_propose_complete(out: &ProposeOutcome, track_id: i64) {
+    let sources: Vec<&str> = out.proposals.iter().map(|p| p.source.as_str()).collect();
+    tracing::info!(target: "mt_server::propose", track_id, ok = out.ok,
+        score = out.score, fields = out.proposals.len(), sources = ?sources,
+        fingerprint_miss = out.fingerprint_miss,
+        reason = out.reason.as_deref().unwrap_or(""), "propose: 完成");
+}
+
+/// 批量提案的可注入 seam：先跑核心提议，只为成功项抓专辑级源，再把源建议并入。
+///
+/// 原来 `api_scrape_batch` 先给**全部** id 抓源再逐个 propose：AcoustID `Fault`
+/// 时核心提议直接返回 Err，那些 MB/Discogs 查询全被浪费。现在核心提议先行，
+/// `fetch` 只拿到成功项的 id（没有成功项时干脆不调用）。
+/// `fetch` 的返回值必须与传入的 ok_ids **等长同序**：第 n 项源配给第 n 个成功项 id，
+/// 后续按位置消费；重排或去重会让成功项静默拿到别人的专辑源（R51-5）。
+/// 成功路径的结果与逐曲 `propose_one` 一致：同一 (album, artist) 组仍只查一次源，
+/// 逐曲字段仍由每首自己的标签算出，没有任何新增网络行为。
+pub(crate) fn batch_propose_with(
+    conn: &rusqlite::Connection,
+    ids: &[i64],
+    min_score: f64,
+    fetch: impl Fn(&rusqlite::Connection, &[i64]) -> Vec<AlbumSources>,
+    propose: impl Fn(&rusqlite::Connection, i64, f64) -> Result<ProposeOutcome, String>,
+) -> Vec<serde_json::Value> {
+    // 1) 核心提议先行：保留输入顺序，失败项也要各自产出一条错误 payload。
+    let cores: Vec<(i64, Result<ProposeOutcome, String>)> = ids
+        .iter()
+        .map(|id| (*id, propose(conn, *id, min_score)))
+        .collect();
+
+    // 2) 只为成功项抓源，沿用按 (album, artist) 分组、每组一次查询的优化。
+    let ok_ids: Vec<i64> = cores
+        .iter()
+        .filter(|(_, r)| r.is_ok())
+        .map(|(id, _)| *id)
+        .collect();
+    let fetched = if ok_ids.is_empty() {
+        Vec::new()
+    } else {
+        fetch(conn, &ok_ids)
+    };
+    // R51-5：seam 按位置消费 fetch 结果（第 n 项源配第 n 个成功项 id）。
+    // 守卫把「等长同序」从隐含假设变成显式契约，防止将来实现换成重排/去重的 fetch 后静默错配。
+    debug_assert_eq!(
+        fetched.len(),
+        ok_ids.len(),
+        "fetch 必须返回与 ok_ids 等长同序的源结果"
+    );
+    let mut sources = fetched.into_iter();
+
+    // 3) 源建议并入成功项（与逐曲路径相同的 merge 语义）；失败项原样输出。
+    let mut items = Vec::with_capacity(cores.len());
+    for (id, core) in cores {
+        match core {
+            Ok(mut out) => {
+                // 与单点路径同一时刻（专辑级合并之前）发完成事件，保证逐曲可观测；
+                // 跨 PR 冲突消解：保留 #152 的逐曲完成日志，错误项不产生事件。
+                log_propose_complete(&out, id);
+                let extra = album_proposals_from_sources(
+                    &sources.next().unwrap_or_default(),
+                    &track_ctx(conn, id),
+                );
+                merge_album_extra(&mut out, extra);
+                let mut v = out.to_payload();
+                v["track_id"] = serde_json::json!(id);
+                items.push(v);
+            }
+            Err(e) => items.push(serde_json::json!({
+                "track_id": id, "ok": false, "error": true, "score": null,
+                "proposals": [], "reason": e,
+            })),
+        }
+    }
+    items
+}
+
 pub(crate) fn propose_one(
     conn: &rusqlite::Connection,
     track_id: i64,
     min_score: f64,
     force: bool,
 ) -> Result<ProposeOutcome, String> {
+    propose_one_typed(conn, track_id, min_score, force).map_err(|e| e.to_string())
+}
+
+/// 与 `propose_one` 同一条业务路径，但保留 AcoustID 配额的类型化判别，
+/// 供后台 worker 决定「次日恢复」而不是 1 分钟退避。
+pub(crate) fn propose_one_typed(
+    conn: &rusqlite::Connection,
+    track_id: i64,
+    min_score: f64,
+    force: bool,
+) -> Result<ProposeOutcome, acoustid::LookupError> {
     let mut out = propose_one_core(conn, track_id, min_score, force)?;
-    {
-        let sources: Vec<&str> = out.proposals.iter().map(|p| p.source.as_str()).collect();
-        tracing::info!(target: "mt_server::propose", track_id, ok = out.ok,
-            score = out.score, fields = out.proposals.len(), sources = ?sources,
-            fingerprint_miss = out.fingerprint_miss,
-            reason = out.reason.as_deref().unwrap_or(""), "propose: 完成");
-    }
+    log_propose_complete(&out, track_id);
     // 专辑级字段（album/year/artist）与曲目无关：一次发行查询服务整张专辑，
     // 结果缓存 30 天。这里只补充曲目级路径没能给出的字段。
-    let extra = album_level_proposals(conn, track_id);
-    if !extra.is_empty() {
-        let have: std::collections::HashSet<String> =
-            out.proposals.iter().map(|p| p.field.clone()).collect();
-        out.proposals
-            .extend(extra.into_iter().filter(|p| !have.contains(&p.field)));
-    }
+    merge_album_extra(&mut out, album_level_proposals(conn, track_id));
     Ok(out)
 }
 
@@ -1104,7 +1248,12 @@ enum AcoustidErrorKind {
     Fault,
 }
 
-fn acoustid_error_kind(msg: &str) -> AcoustidErrorKind {
+fn acoustid_error_kind(e: &acoustid::LookupError) -> AcoustidErrorKind {
+    // 配额耗尽始终是故障；不再从人可读文案推断，避免改文案就改变退避策略。
+    if e.is_quota_exceeded() {
+        return AcoustidErrorKind::Fault;
+    }
+    let msg = e.message();
     if msg.contains("没有匹配结果") || msg.contains("空结果") {
         AcoustidErrorKind::NoMatch
     } else if msg.contains("未启用")
@@ -1115,6 +1264,40 @@ fn acoustid_error_kind(msg: &str) -> AcoustidErrorKind {
         AcoustidErrorKind::Unavailable
     } else {
         AcoustidErrorKind::Fault
+    }
+}
+
+/// `api_scrape_propose` 的错误到状态码映射：请求过多只看类型位，其余文案映射不变。
+fn propose_error_status(e: &acoustid::LookupError) -> (StatusCode, &'static str) {
+    let too_many_requests = e.is_too_many_requests();
+    let e = e.to_string();
+    if e.contains("没有匹配结果") {
+        (StatusCode::NOT_FOUND, "acoustid_no_match")
+    } else if e.contains("缺少 AcoustID") {
+        (StatusCode::CONFLICT, "fingerprint_not_ready")
+    } else if e.contains("未启用") || e.contains("API key") {
+        (StatusCode::PRECONDITION_FAILED, "acoustid_not_configured")
+    } else if too_many_requests {
+        (StatusCode::TOO_MANY_REQUESTS, "rate_limited")
+    } else {
+        (StatusCode::BAD_GATEWAY, "upstream_error")
+    }
+}
+
+/// `api_acoustid_lookup` 的错误到状态码映射：请求过多只看类型位，其余文案映射不变。
+fn lookup_error_status(e: &acoustid::LookupError) -> StatusCode {
+    let too_many_requests = e.is_too_many_requests();
+    let e = e.to_string();
+    if e.contains("未启用") || e.contains("API key") {
+        StatusCode::PRECONDITION_FAILED
+    } else if too_many_requests {
+        StatusCode::TOO_MANY_REQUESTS
+    } else if e.contains("没有 Chromaprint") {
+        StatusCode::CONFLICT
+    } else if e.contains("没有匹配结果") {
+        StatusCode::NOT_FOUND
+    } else {
+        StatusCode::BAD_GATEWAY
     }
 }
 
@@ -1209,83 +1392,267 @@ struct TrackCtx {
     year: Option<i32>,
     title: Option<String>,
     track_no: Option<i32>,
+    label: Option<String>,
+    catalog_no: Option<String>,
+    track_total: Option<i32>,
 }
 
-/// 多源合并：以第一组为准，第二组只补第一组没有的字段（按 field 去重）。
+/// 多源合并（#98）：按字段收集所有来源的候选。
 ///
-/// 顺序即优先级：MusicBrainz 在前、Discogs 在后。
+/// 顶层仍保留第一组的候选值，旧消费方不改也能读；同字段的其它来源值收进
+/// `alternatives`（来源 / 值），不再静默丢弃。同值多源也记一条同值候选作为
+/// 一致证据（顶层仍只有一份），不再把「大家同意」这个信息丢掉。
+/// 谁优先、是否进 Review 由后续子任务裁决，这里只负责完整保留证据。
 pub(crate) fn merge_by_field(
-    mut first: Vec<musicbrainz::Proposal>,
+    first: Vec<musicbrainz::Proposal>,
     second: Vec<musicbrainz::Proposal>,
 ) -> Vec<musicbrainz::Proposal> {
-    let have: std::collections::HashSet<String> = first.iter().map(|p| p.field.clone()).collect();
-    first.extend(second.into_iter().filter(|p| !have.contains(&p.field)));
-    first
+    let mut out = first;
+    for p in second {
+        match out.iter_mut().find(|existing| existing.field == p.field) {
+            Some(existing) => {
+                if !existing
+                    .alternatives
+                    .iter()
+                    .any(|a| a.source == p.source && a.to.as_deref() == Some(p.to.as_str()))
+                {
+                    // #208：专辑级 alternatives 不带来源置信度（score: None），与逐曲级
+                    // collect_multi_source_evidence 的 Some(hit.score) 刻意不对称；#99 决策前
+                    // 不得与基于 score 的裁决混用，也不要在此处透传分数。
+                    existing.alternatives.push(mt_core::FieldCandidate {
+                        field: p.field.clone(),
+                        source: p.source.clone(),
+                        to: Some(p.to.clone()),
+                        score: None,
+                        alternatives: Vec::new(),
+                    });
+                }
+            }
+            None => out.push(p),
+        }
+    }
+    out
 }
 
-/// 专辑级建议：album（仅缺失时）/ artist / year，来自一次发行查询（按专辑缓存）。
-fn album_level_proposals(conn: &rusqlite::Connection, track_id: i64) -> Vec<musicbrainz::Proposal> {
-    // 5 个字段用 5 元组会被 clippy 判「类型过复杂」，收进结构体
-    let ctx: TrackCtx = conn
-        .query_row(
-            "SELECT album, artist, year, title, track_no FROM tag WHERE track_id = ?1",
-            params![track_id],
-            |r| {
-                Ok(TrackCtx {
-                    album: r.get(0)?,
-                    artist: r.get(1)?,
-                    year: r.get(2)?,
-                    title: r.get(3)?,
-                    track_no: r.get(4)?,
-                })
-            },
-        )
-        .unwrap_or_default();
+/// 多源证据收集（#98 / #116）：顶层可写 proposals 只保留选中源的候选，
+/// 非选中命中的候选一律作为 alternatives / evidence 保留，绝不提升到写盘集合。
+/// 返回的 evidence 只进 payload 供冲突判定消费，写盘口不读它。
+pub(crate) fn collect_multi_source_evidence(
+    selected: &textsource::UnifiedHit,
+    all_hits: &[textsource::UnifiedHit],
+) -> (Vec<musicbrainz::Proposal>, Vec<mt_core::FieldCandidate>) {
+    let mut top = selected.proposals.clone();
+    let mut evidence: Vec<mt_core::FieldCandidate> = Vec::new();
+    let candidate = |p: &musicbrainz::Proposal, score: f32| mt_core::FieldCandidate {
+        field: p.field.clone(),
+        source: p.source.clone(),
+        to: Some(p.to.clone()),
+        score: Some(score as f64),
+        alternatives: Vec::new(),
+    };
+    for hit in all_hits {
+        if hit.source == selected.source {
+            continue;
+        }
+        for p in &hit.proposals {
+            match top.iter_mut().find(|existing| existing.field == p.field) {
+                // 选中源已有该字段：同值 = 一致证据，异值 = 冲突候选，都只进 alternatives。
+                Some(existing) => {
+                    let c = candidate(p, hit.score);
+                    if !existing
+                        .alternatives
+                        .iter()
+                        .any(|a| a.source == c.source && a.to == c.to)
+                    {
+                        existing.alternatives.push(c);
+                    }
+                }
+                // 选中源对该字段无提案（认可本地值 / 无数据）：只记非写盘证据，
+                // 绝不 push 到顶层——顶层就是 ConfirmedPatch 的写盘口（#116）。
+                None => {
+                    let c = candidate(p, hit.score);
+                    if !evidence
+                        .iter()
+                        .any(|a| a.field == c.field && a.source == c.source && a.to == c.to)
+                    {
+                        evidence.push(c);
+                    }
+                }
+            }
+        }
+    }
+    (top, evidence)
+}
+
+/// 一次专辑级查询的结果，可复用给同组所有曲目（issue #104）。
+/// 只存源给出的专辑级事实；曲序等逐曲字段仍按每首自己的标签重算，保证与逐曲路径一致。
+#[derive(Default, Clone)]
+pub(crate) struct AlbumSources {
+    pub(crate) mb: Option<albumsource::ReleaseInfo>,
+    pub(crate) dg: Option<discogssource::DiscogsInfo>,
+}
+
+/// 专辑级查询 seam：每组只调一次（MB + Discogs 各一次），生产走真网络，测试注入计数器。
+fn load_album_sources(
+    conn: &rusqlite::Connection,
+    album: &str,
+    artist: Option<&str>,
+) -> AlbumSources {
+    // MB 只提供第一意见：无结果/失败时 Discogs 仍可独立兜底（#41）
+    let mb = match albumsource::lookup(conn, album, artist) {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::debug!(album, error = %e, "MB 专辑级查询无结果（转 Discogs 兜底）");
+            None
+        }
+    };
+    let dg = match discogssource::lookup(conn, album, artist) {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::debug!(album, error = %e, "Discogs 查询失败（忽略）");
+            None
+        }
+    };
+    AlbumSources { mb, dg }
+}
+
+/// 按 (album, artist) 归一化分组，每组只取一次源结果；返回值必须与输入 id **等长同序**
+/// （长度相等，且第 n 项严格对应第 n 个 id），批量 seam 按位置消费此返回值。
+/// 没有专辑名的曲目各自成组，不改变其逐曲路径。
+pub(crate) fn album_sources_by_group(
+    conn: &rusqlite::Connection,
+    ids: &[i64],
+    fetch: impl Fn(&rusqlite::Connection, &str, Option<&str>) -> AlbumSources,
+) -> Vec<AlbumSources> {
+    let mut groups: Vec<(String, Vec<i64>)> = Vec::new();
+    let mut slots: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for id in ids {
+        let (album, artist): (Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT album, artist FROM tag WHERE track_id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap_or_default();
+        let key = match album.as_deref().filter(|a| !a.trim().is_empty()) {
+            Some(a) => format!(
+                "{}|{}",
+                mt_core::search::normalized(a),
+                artist
+                    .as_deref()
+                    .map(mt_core::search::normalized)
+                    .unwrap_or_default()
+            ),
+            None => format!("\u{1}track:{id}"),
+        };
+        let slot = match slots.get(&key) {
+            Some(i) => *i,
+            None => {
+                let i = groups.len();
+                groups.push((key.clone(), Vec::new()));
+                slots.insert(key, i);
+                i
+            }
+        };
+        groups[slot].1.push(*id);
+    }
+
+    let mut by_id: std::collections::HashMap<i64, AlbumSources> =
+        std::collections::HashMap::with_capacity(ids.len());
+    for (_, track_ids) in groups {
+        let ctx = track_ctx(conn, track_ids[0]);
+        let sources = match ctx.album.as_deref().filter(|a| !a.trim().is_empty()) {
+            Some(a) => fetch(conn, a, ctx.artist.as_deref()),
+            None => AlbumSources::default(),
+        };
+        for id in track_ids {
+            // 同一组共享同一份源结果：只在组内克隆（≤10 首），不再每首发查询
+            by_id.insert(
+                id,
+                AlbumSources {
+                    mb: sources.mb.clone(),
+                    dg: sources.dg.clone(),
+                },
+            );
+        }
+    }
+    // 非破坏性读取：同一 id 在输入里出现多次时，每次都要拿到同一份组结果；
+    // remove 会让第二个槽位读到 default（空源），批量结果因此不一致。
+    ids.iter()
+        .map(|id| by_id.get(id).cloned().unwrap_or_default())
+        .collect()
+}
+
+/// 专辑级建议：album（仅缺失时）/ artist / year + Discogs 扩展字段 + 曲序。
+/// 源结果来自 `AlbumSources`（同组共享），逐曲标签来自 `TrackCtx`（每首独立）。
+fn album_proposals_from_sources(
+    sources: &AlbumSources,
+    ctx: &TrackCtx,
+) -> Vec<musicbrainz::Proposal> {
     let TrackCtx {
         album,
         artist,
         year,
         title,
         track_no,
+        label,
+        catalog_no,
+        track_total,
     } = ctx;
-    let Some(album) = album.filter(|a| !a.trim().is_empty()) else {
+    let Some(album) = album.as_deref().filter(|a| !a.trim().is_empty()) else {
         return Vec::new();
     };
-    match albumsource::lookup(conn, &album, artist.as_deref()) {
-        Ok(Some(info)) => {
-            let mb_props =
-                albumsource::proposals(&info, Some(album.as_str()), artist.as_deref(), year);
-            // Discogs 第二意见：只补 MusicBrainz 没覆盖到的字段（不覆盖已有建议）
-            let dg_props = match discogssource::lookup(conn, &album, artist.as_deref()) {
-                Ok(Some(di)) => {
-                    let mut props = discogssource::proposals(
-                        &di,
-                        Some(album.as_str()),
-                        artist.as_deref(),
-                        year,
-                    );
-                    // 曲序：用碟内 tracklist 反推，命中唯一才建议
-                    if let Some(p) =
-                        discogssource::track_no_proposal(&di, title.as_deref(), track_no)
-                    {
-                        props.push(p);
-                    }
-                    props
-                }
-                Ok(None) => Vec::new(),
-                Err(e) => {
-                    tracing::debug!(track_id, error = %e, "Discogs 查询失败（忽略）");
-                    Vec::new()
-                }
-            };
-            merge_by_field(mb_props, dg_props)
+    let mb_props = match &sources.mb {
+        Some(info) => albumsource::proposals(info, Some(album), artist.as_deref(), *year),
+        None => Vec::new(),
+    };
+    let dg_props = match &sources.dg {
+        Some(di) => {
+            let mut props = discogssource::proposals(di, Some(album), artist.as_deref(), *year);
+            props.extend(discogssource::extra_field_proposals(
+                di,
+                label.as_deref(),
+                catalog_no.as_deref(),
+                *track_total,
+            ));
+            if let Some(p) = discogssource::track_no_proposal(di, title.as_deref(), *track_no) {
+                props.push(p);
+            }
+            props
         }
-        Ok(None) => Vec::new(),
-        Err(e) => {
-            tracing::debug!(track_id, error = %e, "专辑级查询失败（忽略）");
-            Vec::new()
-        }
-    }
+        None => Vec::new(),
+    };
+    merge_by_field(mb_props, dg_props)
+}
+
+/// 从 tag 读取每首曲目的专辑上下文（8 字段用结构体避免 clippy 类型过复杂）。
+fn track_ctx(conn: &rusqlite::Connection, track_id: i64) -> TrackCtx {
+    conn.query_row(
+        "SELECT album, artist, year, title, track_no, label, catalog_no, track_total FROM tag WHERE track_id = ?1",
+        params![track_id],
+        |r| {
+            Ok(TrackCtx {
+                album: r.get(0)?,
+                artist: r.get(1)?,
+                year: r.get(2)?,
+                title: r.get(3)?,
+                track_no: r.get(4)?,
+                label: r.get(5)?,
+                catalog_no: r.get(6)?,
+                track_total: r.get(7)?,
+            })
+        },
+    )
+    .unwrap_or_default()
+}
+
+fn album_level_proposals(conn: &rusqlite::Connection, track_id: i64) -> Vec<musicbrainz::Proposal> {
+    let ctx = track_ctx(conn, track_id);
+    let sources = match ctx.album.as_deref().filter(|a| !a.trim().is_empty()) {
+        Some(a) => load_album_sources(conn, a, ctx.artist.as_deref()),
+        None => AlbumSources::default(),
+    };
+    album_proposals_from_sources(&sources, &ctx)
 }
 
 /// 把各源 `Fallback` 归一成候选列表。
@@ -1348,7 +1715,7 @@ struct SelectedHit {
 /// 否则「在线源说的不一样」会因为没有提案就绕过最高可信的本地证据。
 fn select_unified_hit(
     local: &TrackMeta,
-    hits: Vec<textsource::UnifiedHit>,
+    hits: &[textsource::UnifiedHit],
     min_score: f64,
 ) -> Option<SelectedHit> {
     if hits.is_empty() {
@@ -1428,11 +1795,12 @@ fn outcome_from_hits(
     base_reason: Option<String>,
     fingerprint_miss: bool,
 ) -> ProposeOutcome {
-    let Some(sel) = select_unified_hit(local, hits, mt_core::MIN_SCORE) else {
+    let Some(sel) = select_unified_hit(local, &hits, mt_core::MIN_SCORE) else {
         return ProposeOutcome {
             ok: true,
             score: None,
             proposals: Vec::new(),
+            evidence: Vec::new(),
             reason: base_reason.or_else(|| Some("没有可用候选".into())),
             fingerprint_miss,
             margin: None,
@@ -1451,6 +1819,7 @@ fn outcome_from_hits(
             ok: false,
             score: Some(sel.score as f64),
             proposals: Vec::new(),
+            evidence: Vec::new(),
             reason: Some(format!(
                 "{reason}；综合分低于采纳下限（margin {:.2}）",
                 sel.margin
@@ -1465,10 +1834,12 @@ fn outcome_from_hits(
     // ambiguous 时仍给建议，但 ok=false → 人工复核；信任度维度仍来自 recognizer。
     let ok =
         sel.accepted && !sel.ambiguous && sel.hit.source == "acoustid" && !sel.hit.fingerprint_miss;
+    let (proposals, evidence) = collect_multi_source_evidence(&sel.hit, &hits);
     ProposeOutcome {
         ok,
         score: Some(sel.score as f64),
-        proposals: sel.hit.proposals,
+        proposals,
+        evidence,
         reason: Some(reason),
         fingerprint_miss: sel.hit.fingerprint_miss,
         margin: Some(sel.margin as f64),
@@ -1483,7 +1854,7 @@ fn propose_one_core(
     track_id: i64,
     min_score: f64,
     force: bool,
-) -> Result<ProposeOutcome, String> {
+) -> Result<ProposeOutcome, acoustid::LookupError> {
     let local = matcher::local_meta(conn, track_id);
     // force=true 绕过本地缓存（含「没匹配到」的否定缓存），供人工强制重查
     let lookup = acoustid::lookup(conn, track_id, force);
@@ -1513,9 +1884,9 @@ fn propose_one_core(
             ))
         }
         Err(e) => {
-            // 配额/限流/网络等真正故障必须保持 Err：worker 靠错误文本设次日
-            // next_retry_at；吞成 noop 会让源恢复后永久跳过。配置缺失与没匹配
-            // 不是故障，继续文本召回（指纹未算完的曲目本来就该走文本路径）。
+            // 配额/限流/网络等真正故障必须保持 Err：worker 按类型位设次日
+            // next_retry_at；文案只用于展示。吞成 noop 会让源恢复后永久跳过。
+            // 配置缺失与没匹配不是故障，继续文本召回（指纹未算完的曲目本来就该走文本路径）。
             if acoustid_error_kind(&e) == AcoustidErrorKind::Fault {
                 return Err(e);
             }
@@ -1543,21 +1914,18 @@ pub(crate) async fn api_scrape_batch(
             Ok(c) => c,
             Err(e) => return vec![serde_json::json!({ "error": format!("打开数据库失败：{e}") })],
         };
-        let mut items: Vec<serde_json::Value> = Vec::new();
-        for id in ids {
-            match propose_one(&conn, id, min_score, false) {
-                Ok(out) => {
-                    let mut v = out.to_payload();
-                    v["track_id"] = serde_json::json!(id);
-                    items.push(v);
-                }
-                Err(e) => items.push(serde_json::json!({
-                    "track_id": id, "ok": false, "error": true, "score": null,
-                    "proposals": [], "reason": e,
-                })),
-            }
-        }
-        items
+        // issue #104：同专辑曲目共享一次发行查询；逐曲字段仍由每首自己的标签算出。
+        // performance（R44-F125-3）：只为核心提议成功的曲目抓源——AcoustID Fault
+        // 时核心直接 Err，原实现却已把整批 MB/Discogs 查询打完。
+        batch_propose_with(
+            &conn,
+            &ids,
+            min_score,
+            |conn, ok_ids| album_sources_by_group(conn, ok_ids, load_album_sources),
+            |conn, id, min_score| {
+                propose_one_core(conn, id, min_score, false).map_err(|e| e.to_string())
+            },
+        )
     })
     .await;
     match out {
@@ -1600,10 +1968,11 @@ pub(crate) async fn api_scrape_propose(
     let _force = req.force;
     let force = req.force;
     let out = tokio::task::spawn_blocking(move || {
-        let conn = mt_db::open_migrated(&db_path).map_err(|e| format!("打开数据库失败：{e}"))?;
+        let conn = mt_db::open_migrated(&db_path)
+            .map_err(|e| acoustid::LookupError::from(format!("打开数据库失败：{e}")))?;
         // 人工重查用的独立连接：也把界面里保存的代理配置带上
         config::apply_proxy(&conn);
-        let out = propose_one(&conn, track_id, min_score, force)?;
+        let out = propose_one_typed(&conn, track_id, min_score, force)?;
         // 人工重查的结果也要落库：否则界面上还是旧状态（noop/failed），
         // 用户"点了重查、什么都没变"，也无法在筛选里看到新结果。
         let payload = out.to_payload();
@@ -1627,26 +1996,16 @@ pub(crate) async fn api_scrape_propose(
                updated_at = unixepoch()",
             params![track_id, status, out.score, payload_str, fp_miss],
         );
-        Ok::<_, String>(payload)
+        Ok::<_, acoustid::LookupError>(payload)
     })
     .await;
     match out {
         Ok(Ok(v)) => Json(v).into_response(),
         // 按错误类型给状态码：没匹配到不是网关错误，前端要能区分
         Ok(Err(e)) => {
-            let (code, reason) = if e.contains("没有匹配结果") {
-                (StatusCode::NOT_FOUND, "acoustid_no_match")
-            } else if e.contains("缺少 AcoustID") {
-                (StatusCode::CONFLICT, "fingerprint_not_ready")
-            } else if e.contains("未启用") || e.contains("API key") {
-                (StatusCode::PRECONDITION_FAILED, "acoustid_not_configured")
-            } else if e.contains("太频繁") || e.contains("上限") {
-                (StatusCode::TOO_MANY_REQUESTS, "rate_limited")
-            } else {
-                (StatusCode::BAD_GATEWAY, "upstream_error")
-            };
+            let (code, reason) = propose_error_status(&e);
             let mut body = serde_json::json!({
-                "code": 3, "message": e, "reason": reason, "ok": false,
+                "code": 3, "message": e.to_string(), "reason": reason, "ok": false,
             });
             if code == StatusCode::NOT_FOUND {
                 body["message"] = serde_json::json!(format!(
@@ -1678,18 +2037,8 @@ pub(crate) async fn api_acoustid_lookup(
     match out {
         Ok(Ok(hit)) => Json(serde_json::json!({ "ok": true, "result": hit })).into_response(),
         Ok(Err(e)) => {
-            let code = if e.contains("未启用") || e.contains("API key") {
-                StatusCode::PRECONDITION_FAILED
-            } else if e.contains("太频繁") || e.contains("上限") {
-                StatusCode::TOO_MANY_REQUESTS
-            } else if e.contains("没有 Chromaprint") {
-                StatusCode::CONFLICT
-            } else if e.contains("没有匹配结果") {
-                StatusCode::NOT_FOUND
-            } else {
-                StatusCode::BAD_GATEWAY
-            };
-            api_err(code, 3, e)
+            let code = lookup_error_status(&e);
+            api_err(code, 3, e.to_string())
         }
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     }
@@ -1699,6 +2048,724 @@ pub(crate) async fn api_acoustid_lookup(
 mod tests {
     use super::*;
     use mt_core::TrackMeta;
+
+    /// apply_all 的后台线程在 spawn 时读 MT_NO_WORKERS：外部一旦设了 all/2，
+    /// worker 会直接返回、不写 job，令「不得产生副作用」的测试假绿。
+    /// 两个 apply_all 端到端测试共用此守卫；RAII 在测试结束时恢复原值。
+    /// 环境变量是进程级全局量，必须用进程内锁串行到观察窗结束，否则先结束的
+    /// 测试把 all 还原后，仍在观察窗内的另一个测试会假绿。用 tokio::sync::Mutex：
+    /// guard 跨 await，clippy -D warnings 禁止跨 await 持有阻塞式 std Mutex。
+    /// crate 顶层 forbid(unsafe_code)，且 Rust 2024 的 std::env::set_var 是 unsafe，
+    /// 故复用已有依赖 dotenvy 的安全 setter；空串与「未设置」对该变量的读取方等价。
+    static NO_WORKERS_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    struct NoWorkersGuard {
+        original: Option<String>,
+        // 声明顺序保证 Drop::drop 先恢复 env，随后字段析构才释放锁。
+        _env_slot: tokio::sync::MutexGuard<'static, ()>,
+    }
+
+    impl NoWorkersGuard {
+        async fn install() -> Self {
+            let env_slot = NO_WORKERS_ENV_LOCK.lock().await;
+            let original = std::env::var("MT_NO_WORKERS").ok();
+            let _ = dotenvy::from_read_override(std::io::Cursor::new(b"MT_NO_WORKERS=\n"));
+            Self {
+                original,
+                _env_slot: env_slot,
+            }
+        }
+    }
+
+    impl Drop for NoWorkersGuard {
+        fn drop(&mut self) {
+            if let Some(value) = &self.original {
+                let mut content = b"MT_NO_WORKERS=".to_vec();
+                content.extend_from_slice(value.as_bytes());
+                content.push(b'\n');
+                let _ = dotenvy::from_read_override(std::io::Cursor::new(content));
+            }
+            // 原本未设置时保留空串：对本变量的读取方与未设置语义一致。
+            // _env_slot 在 Drop::drop 返回后析构：先恢复 env，再放行下一个测试。
+        }
+    }
+
+    /// apply_all 两个端到端测试共用的临时目录 RAII 守卫（issue #264 / PR234-L1）：
+    /// 目录一创建就安装，断言 panic 的 unwind 路径也能清理，不再靠尾部手工调用。
+    struct DirGuard {
+        dir: std::path::PathBuf,
+    }
+
+    impl DirGuard {
+        fn install(dir: &std::path::Path) -> Self {
+            // 清掉上一次崩溃遗留的同名目录，随后由 Drop 负责最终清理。
+            let _ = std::fs::remove_dir_all(dir);
+            Self {
+                dir: dir.to_path_buf(),
+            }
+        }
+    }
+
+    impl Drop for DirGuard {
+        fn drop(&mut self) {
+            // worker 写完 job 终态后还会做补封面收尾，可能仍在写这个目录。
+            // 单次 remove_dir_all（或固定 sleep）会撞上未关闭的文件句柄；
+            // 改成有界重试，让清理最终一致，不再靠时序赌运气。
+            for _ in 0..20 {
+                if !self.dir.exists() || std::fs::remove_dir_all(&self.dir).is_ok() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+        }
+    }
+
+    fn tag_db(rows: &[(i64, &str, &str)]) -> rusqlite::Connection {
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE tag(track_id INTEGER PRIMARY KEY, album TEXT, artist TEXT,
+             year INTEGER, title TEXT, track_no INTEGER, label TEXT,
+             catalog_no TEXT, track_total INTEGER);",
+        )
+        .unwrap();
+        for (id, album, artist) in rows {
+            c.execute(
+                "INSERT INTO tag(track_id, album, artist) VALUES (?1,?2,?3)",
+                params![id, album, artist],
+            )
+            .unwrap();
+        }
+        c
+    }
+
+    fn stub_sources(album: &str) -> AlbumSources {
+        AlbumSources {
+            mb: Some(albumsource::ReleaseInfo {
+                release_id: format!("rel-{album}"),
+                album: album.to_string(),
+                artist: None,
+                year: Some(2003),
+                track_count: Some(13),
+            }),
+            dg: None,
+        }
+    }
+
+    /// issue #104：13 首同专辑（简繁 + 大小写差异）只发一次源查询，结果映射回每首。
+    #[test]
+    fn batch_groups_same_album_into_one_source_lookup() {
+        let rows: Vec<(i64, &str, &str)> = (1..=13)
+            .map(|i| {
+                (
+                    i,
+                    if i % 2 == 0 { "樂與怒" } else { "乐与怒" },
+                    if i % 3 == 0 { "BEYOND" } else { "Beyond" },
+                )
+            })
+            .collect();
+        let conn = tag_db(&rows);
+        let ids: Vec<i64> = (1..=13).collect();
+        let calls = std::cell::Cell::new(0);
+        let fetched = album_sources_by_group(&conn, &ids, |_, album, artist| {
+            calls.set(calls.get() + 1);
+            assert_eq!(mt_core::search::normalized(album), "乐与怒");
+            assert_eq!(
+                artist.map(mt_core::search::normalized).unwrap_or_default(),
+                "beyond"
+            );
+            AlbumSources::default()
+        });
+        assert_eq!(calls.get(), 1, "同专辑 13 首只应发一次源查询");
+        assert_eq!(fetched.len(), 13, "每首都应拿到映射回来的源结果");
+    }
+
+    /// issue #104：聚合后每首结果与逐曲路径一致；不同专辑各自查一次，无专辑名不查。
+    #[test]
+    fn batch_grouping_matches_per_track_sources() {
+        let rows = vec![(1i64, "A", "X"), (2, "A", "X"), (3, "B", "X"), (4, "", "X")];
+        let conn = tag_db(&rows);
+        let ids = vec![1, 2, 3, 4];
+        let calls = std::cell::Cell::new(0);
+        let grouped = album_sources_by_group(&conn, &ids, |_, album, _| {
+            calls.set(calls.get() + 1);
+            stub_sources(album)
+        });
+        assert_eq!(calls.get(), 2, "A 组一次 + B 组一次；无专辑名不查询");
+        for (id, got) in ids.iter().zip(grouped.iter()) {
+            let ctx = track_ctx(&conn, *id);
+            let expected = match ctx.album.as_deref().filter(|a| !a.trim().is_empty()) {
+                Some(a) => stub_sources(a),
+                None => AlbumSources::default(),
+            };
+            assert_eq!(
+                got.mb.as_ref().map(|r| r.release_id.clone()),
+                expected.mb.as_ref().map(|r| r.release_id.clone()),
+                "track {id} 聚合结果与逐曲路径不一致"
+            );
+        }
+    }
+
+    /// 确定性 DB：3 首同专辑曲目 + 生产可注入 seam 预置的 MB 发行缓存。
+    /// 批量路径（album_sources_by_group）与逐曲路径（album_level_proposals）
+    /// 因此读到同一份源结果，差异只可能来自两条路径的提案构造本身。
+    fn album_source_fixture_db() -> rusqlite::Connection {
+        let conn = mt_db::open_migrated(":memory:").expect("内存库应可迁移");
+        // fixture 必须完全离线：MB 文本兜底与 QQ / 网易云兜底默认开启，
+        // 不显式关掉的话 propose_one_core 仍可能触网，并改写进程级 retry/cooldown 状态。
+        // 用 config::save 写活配置（source_enabled 每次读库，不依赖进程缓存），并断言确实关闭。
+        for (id, key) in [
+            ("text-fallback", "scrape.text_fallback"),
+            ("qq", "qq.fallback"),
+            ("netease", "netease.fallback"),
+        ] {
+            config::save(&conn, key, Some("0")).unwrap();
+            assert_eq!(
+                config::source_enabled(&conn, id),
+                Some(false),
+                "{key} 必须显式关闭，测试不得触网"
+            );
+        }
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/x')",
+            [],
+        )
+        .unwrap();
+        for id in 1..=3i64 {
+            conn.execute(
+                "INSERT INTO track (id, library_id, rel_path, path_key) VALUES (?1, 1, ?2, ?2)",
+                params![id, format!("t{id}.mp3")],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO tag (track_id, album, artist, year, title, track_no)
+                 VALUES (?1, '叶惠美', '周杰伦', NULL, ?2, ?3)",
+                params![id, format!("曲{id}"), id as i32],
+            )
+            .unwrap();
+        }
+        // 用生产 seam 写缓存：不触网，且两条路径都读同一份确定源结果。
+        albumsource::lookup_with(&conn, "叶惠美", Some("周杰伦"), |_| {
+            Ok(vec![mt_sources::Candidate {
+                source: Some("musicbrainz".into()),
+                release_id: "rel-fixed".into(),
+                title: "叶惠美".into(),
+                artist: Some("周杰伦".into()),
+                year: Some(2003),
+                track_count: Some(3),
+                extra: Default::default(),
+            }])
+        })
+        .expect("预置发行缓存应成功");
+        conn
+    }
+
+    /// #106 等价性回归：同专辑 3 首在批量路径与逐曲路径下，可写建议必须逐首一致。
+    /// 跨 PR 冲突消解：origin/main 删除了 propose_one_with_sources，改走
+    /// batch_propose_with 的 fetch/propose seam；fetch 复用生产分组加载，
+    /// propose 复用生产核心提议。差异只能出在专辑级建议合并处。
+    #[test]
+    fn batch_proposals_match_sequential_for_same_tracks_and_sources() {
+        let conn = album_source_fixture_db();
+        let ids: Vec<i64> = vec![1, 2, 3];
+
+        // 批量路径：核心逐曲提议 + 只为成功项按 (album, artist) 组抓一次源
+        // （api_scrape_batch 的新内部 seam）。
+        let batch_out = batch_propose_with(
+            &conn,
+            &ids,
+            0.85,
+            |conn, ok_ids| album_sources_by_group(conn, ok_ids, load_album_sources),
+            |conn, id, min_score| {
+                propose_one_core(conn, id, min_score, false).map_err(|e| e.to_string())
+            },
+        );
+        let batch: Vec<serde_json::Value> = batch_out
+            .iter()
+            .map(|payload| payload["proposals"].clone())
+            .collect();
+
+        // 逐曲路径：每首单独走生产 propose_one（专辑级源结果来自同一份缓存）
+        let sequential: Vec<serde_json::Value> = ids
+            .iter()
+            .map(|id| {
+                let out = propose_one(&conn, *id, 0.85, false)
+                    .unwrap_or_else(|e| panic!("逐曲路径 track {id} 失败：{e}"));
+                out.to_payload()["proposals"].clone()
+            })
+            .collect();
+
+        assert!(
+            sequential
+                .iter()
+                .all(|p| p.as_array().is_some_and(|a| !a.is_empty())),
+            "fixture 必须产出非空建议，避免两侧空集合相等造成假绿：{sequential:?}"
+        );
+        assert_eq!(
+            batch.len(),
+            ids.len(),
+            "批量必须为每首产出一条结果：{batch:?}"
+        );
+        assert_eq!(
+            batch, sequential,
+            "批量与逐曲路径的可写建议必须逐首一致（#106 聚合不得改变语义）"
+        );
+    }
+    /// 回归（issue #207）：MB 专辑级查询 miss（Ok(None)）时，Discogs 必须独立兜底，
+    /// 把 year / track_no / label 三类提案合并进同一个返回列表（#41）。
+    /// fixture 全离线：MB 显式关闭，Discogs token + 带详情的 DiscogsInfo 通过生产 seam
+    /// 预置进 preference 缓存，album_level_proposals 不触网。
+    #[test]
+    fn mb_miss_discogs_fallback_proposals_merge() {
+        let conn = mt_db::open_migrated(":memory:").expect("内存库应可迁移");
+
+        // MB 关闭 → albumsource::lookup_with 在缓存 miss 时直接 Ok(None)，不出网。
+        let mut sources = crate::sources::defaults();
+        sources
+            .iter_mut()
+            .find(|s| s.id == "musicbrainz")
+            .expect("默认源清单应含 musicbrainz")
+            .enabled = false;
+        crate::sources::save(&conn, &sources).unwrap();
+
+        // Discogs 打开 + 测试 token：lookup 在缓存检查前先看 enabled/token，
+        // 两者缺一都会在读到缓存前就返回 None（假绿）。
+        discogssource::save(
+            &conn,
+            &discogssource::Config {
+                enabled: true,
+                token: "test-token-207".into(),
+            },
+        )
+        .unwrap();
+
+        // 生产注入 seam 预置带详情的 Discogs 缓存：year / label / track_titles
+        // 都来自详情；曲2 在 tracklist 第 2 位，用来验证曲序建议。
+        let seeded = discogssource::lookup_with_detail(
+            &conn,
+            "叶惠美",
+            Some("周杰伦"),
+            |_| {
+                Ok(vec![mt_sources::Candidate {
+                    source: Some("discogs".into()),
+                    release_id: "9".into(),
+                    title: "叶惠美".into(),
+                    artist: Some("周杰伦".into()),
+                    year: Some(2003),
+                    track_count: None,
+                    extra: Default::default(),
+                }])
+            },
+            |_| {
+                Ok(mt_sources::DiscogsRelease {
+                    id: 9,
+                    title: "叶惠美".into(),
+                    year: Some(2003),
+                    artists: vec!["周杰伦".into()],
+                    labels: vec![("华纳".into(), "cat-207".into())],
+                    formats: vec!["CD".into()],
+                    track_titles: vec!["曲1".into(), "曲2".into(), "曲3".into()],
+                    cover_url: Some("https://img/cover.jpg".into()),
+                    images: Vec::new(),
+                })
+            },
+        )
+        .expect("预置 Discogs 缓存应成功")
+        .expect("Discogs 应命中注入候选");
+        assert_eq!(seeded.year, Some(2003));
+        assert_eq!(seeded.label.as_deref(), Some("华纳"));
+        assert_eq!(seeded.track_titles.len(), 3);
+
+        // 本地缺 year / label / catalog_no / track_total，曲序故意写错（1 vs 2）。
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/x')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO track (id, library_id, rel_path, path_key) VALUES (1, 1, 't1.mp3', 't1.mp3')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tag (track_id, album, artist, year, title, track_no) \
+             VALUES (1, '叶惠美', '周杰伦', NULL, '曲2', 1)",
+            [],
+        )
+        .unwrap();
+
+        // 锁死前置条件，避免两侧都空让断言假绿：MB 确实 miss、Discogs 确实开启。
+        assert!(
+            albumsource::lookup(&conn, "叶惠美", Some("周杰伦"))
+                .expect("MB 查询不应报错")
+                .is_none(),
+            "前置条件：MB 必须 miss"
+        );
+        assert!(
+            discogssource::load(&conn).enabled,
+            "前置条件：Discogs 必须开启"
+        );
+
+        let proposals = album_level_proposals(&conn, 1);
+        let has = |field: &str, to: &str| {
+            proposals
+                .iter()
+                .any(|p| p.field == field && p.to == to && p.source == "discogs")
+        };
+        assert!(
+            has("year", "2003"),
+            "MB miss 后 Discogs 必须补 year：{proposals:?}"
+        );
+        assert!(
+            has("track_no", "2"),
+            "MB miss 后 Discogs 必须补 track_no：{proposals:?}"
+        );
+        assert!(
+            has("extra:label", "华纳"),
+            "MB miss 后 Discogs 必须补 label：{proposals:?}"
+        );
+        assert!(
+            proposals.iter().all(|p| p.source != "musicbrainz"),
+            "MB miss 时不应有 MB 来源提案：{proposals:?}"
+        );
+        // 三个来源函数（proposals / extra_field_proposals / track_no_proposal）
+        // 的结果必须合并进同一列表，不互相覆盖、不重复。
+        let fields: Vec<&str> = proposals.iter().map(|p| p.field.as_str()).collect();
+        for field in ["year", "track_no", "extra:label"] {
+            assert_eq!(
+                fields.iter().filter(|f| **f == field).count(),
+                1,
+                "{field} 合并后应恰好出现一次：{proposals:?}"
+            );
+        }
+    }
+
+    /// R17-F88-2 / #219：M19 迁移新增的 label / catalog_no / track_total 三列
+    /// 必须被 track_ctx 按列名读出。全离线确定性 fixture：迁移库 + 真实列名写入。
+    fn migrated_track_ctx_db() -> rusqlite::Connection {
+        let conn = mt_db::open_migrated(":memory:").expect("内存库应可迁移");
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/x')",
+            [],
+        )
+        .unwrap();
+        for id in 1..=2i64 {
+            conn.execute(
+                "INSERT INTO track (id, library_id, rel_path, path_key) VALUES (?1, 1, ?2, ?2)",
+                params![id, format!("t{id}.mp3")],
+            )
+            .unwrap();
+        }
+        // track 1：三列都有真实值；track 2：三列都未写（NULL）。
+        conn.execute(
+            "INSERT INTO tag (track_id, album, artist, year, title, track_no,
+                              label, catalog_no, track_total)
+             VALUES (1, '叶惠美', '周杰伦', 2003, '曲1', 1, '华纳', 'CAT-2003', 13)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tag (track_id, album, artist, year, title, track_no)
+             VALUES (2, '乐与怒', 'Beyond', 1992, '曲2', 2)",
+            [],
+        )
+        .unwrap();
+        conn
+    }
+
+    #[test]
+    fn track_ctx_reads_extra_columns_after_migration() {
+        let conn = migrated_track_ctx_db();
+        let ctx = track_ctx(&conn, 1);
+        assert_eq!(ctx.album.as_deref(), Some("叶惠美"));
+        assert_eq!(ctx.artist.as_deref(), Some("周杰伦"));
+        assert_eq!(ctx.year, Some(2003));
+        assert_eq!(ctx.title.as_deref(), Some("曲1"));
+        assert_eq!(ctx.track_no, Some(1));
+        assert_eq!(ctx.label.as_deref(), Some("华纳"), "迁移后 label 必须读出");
+        assert_eq!(
+            ctx.catalog_no.as_deref(),
+            Some("CAT-2003"),
+            "迁移后 catalog_no 必须读出"
+        );
+        assert_eq!(ctx.track_total, Some(13), "迁移后 track_total 必须读出 i32");
+    }
+
+    #[test]
+    fn track_ctx_missing_extra_columns_never_produce_wrong_values() {
+        let conn = migrated_track_ctx_db();
+        let ctx = track_ctx(&conn, 2);
+        assert_eq!(ctx.album.as_deref(), Some("乐与怒"), "基础列仍应正常读取");
+        assert_eq!(ctx.track_no, Some(2));
+        assert_eq!(ctx.label, None, "NULL label 不得变成空串/占位值");
+        assert_eq!(ctx.catalog_no, None, "NULL catalog_no 不得变成空串/占位值");
+        assert_eq!(ctx.track_total, None, "NULL track_total 不得变成 0");
+
+        // 未迁移的旧库没有这三列：查询失败只能回退到默认值，不能拼出错值。
+        let legacy = rusqlite::Connection::open_in_memory().unwrap();
+        legacy
+            .execute_batch(
+                "CREATE TABLE tag(track_id INTEGER PRIMARY KEY, album TEXT, artist TEXT,
+                  year INTEGER, title TEXT, track_no INTEGER);
+                 INSERT INTO tag(track_id, album, artist, year, title, track_no)
+                 VALUES (1, '旧库', 'X', 2000, '曲', 1);",
+            )
+            .unwrap();
+        let legacy_ctx = track_ctx(&legacy, 1);
+        assert_eq!(legacy_ctx.label, None);
+        assert_eq!(legacy_ctx.catalog_no, None);
+        assert_eq!(legacy_ctx.track_total, None);
+    }
+
+    /// 提案 → 写模型 → track_ctx 回读闭环：extra:* 必须落到强类型列，
+    /// 且写回的列名与 track_ctx 读取的列名一致。
+    #[test]
+    fn extra_proposals_reach_typed_write_model_and_track_ctx_round_trip() {
+        let conn = migrated_track_ctx_db();
+        let mut sources = crate::sources::defaults();
+        sources
+            .iter_mut()
+            .find(|s| s.id == "musicbrainz")
+            .expect("默认源清单应含 musicbrainz")
+            .enabled = false;
+        crate::sources::save(&conn, &sources).unwrap();
+        discogssource::save(
+            &conn,
+            &discogssource::Config {
+                enabled: true,
+                token: "test-token-219".into(),
+            },
+        )
+        .unwrap();
+        let titles: Vec<String> = (1..=13).map(|i| format!("曲{i}")).collect();
+        let seeded = discogssource::lookup_with_detail(
+            &conn,
+            "乐与怒",
+            Some("Beyond"),
+            |_| {
+                Ok(vec![mt_sources::Candidate {
+                    source: Some("discogs".into()),
+                    release_id: "219".into(),
+                    title: "乐与怒".into(),
+                    artist: Some("Beyond".into()),
+                    year: Some(1992),
+                    track_count: None,
+                    extra: Default::default(),
+                }])
+            },
+            |_| {
+                Ok(mt_sources::DiscogsRelease {
+                    id: 219,
+                    title: "乐与怒".into(),
+                    year: Some(1992),
+                    artists: vec!["Beyond".into()],
+                    labels: vec![("华纳".into(), "CAT-219".into())],
+                    formats: vec!["CD".into()],
+                    track_titles: titles.clone(),
+                    cover_url: Some("https://img/cover.jpg".into()),
+                    images: Vec::new(),
+                })
+            },
+        )
+        .expect("预置 Discogs 缓存应成功")
+        .expect("Discogs 应命中注入候选");
+        assert_eq!(seeded.track_count, Some(13));
+
+        // track 2 本地三列均为 NULL → 必须产生三条 extra:* 提案。
+        let proposals = album_level_proposals(&conn, 2);
+        let proposal = |field: &str| {
+            proposals
+                .iter()
+                .find(|p| p.field == field && p.source == "discogs")
+                .unwrap_or_else(|| panic!("缺少 {field} 提案：{proposals:?}"))
+        };
+        let label_p = proposal("extra:label");
+        let catno_p = proposal("extra:catalog_no");
+        let total_p = proposal("extra:track_total");
+        assert_eq!(label_p.to, "华纳");
+        assert_eq!(catno_p.to, "CAT-219");
+        assert_eq!(total_p.to, "13");
+
+        // 生产共享映射（Field::from_key → TagSet::set_extra）模拟接受提案。
+        let mut tags = mt_core::TagSet::default();
+        for p in [label_p, catno_p, total_p] {
+            let field = mt_core::Field::from_key(&p.field).expect("extra:* 必须可解析");
+            match field {
+                mt_core::Field::Extra(k) => tags.set_extra(&k, Some(p.to.clone())),
+                other => panic!("extra 提案不应解析为 {other:?}"),
+            }
+        }
+        assert_eq!(tags.label.as_deref(), Some("华纳"));
+        assert_eq!(tags.catalog_no.as_deref(), Some("CAT-219"));
+        assert_eq!(
+            tags.track_total,
+            Some(13),
+            "extra:track_total 必须落到 i32 强类型列"
+        );
+
+        // 写回同名三列再由 track_ctx 读回：提案写模型与读取列必须对齐。
+        conn.execute(
+            "UPDATE tag SET label = ?1, catalog_no = ?2, track_total = ?3 WHERE track_id = 2",
+            params![tags.label, tags.catalog_no, tags.track_total],
+        )
+        .unwrap();
+        let ctx = track_ctx(&conn, 2);
+        assert_eq!(ctx.label, tags.label);
+        assert_eq!(ctx.catalog_no, tags.catalog_no);
+        assert_eq!(ctx.track_total, tags.track_total);
+    }
+
+    /// R51-5：批量 seam 按位置消费 fetch 结果，锁死「不同专辑 A/B/C 输入时返回值
+    /// 严格等长同序」的契约；输入 id 故意乱序，排除「恰好按排序返回」的巧合。
+    /// 现有实现本就满足契约，故本测试为 GREEN-only（无可失败前置条件）。
+    #[test]
+    fn album_sources_by_group_returns_equal_length_in_input_order() {
+        let rows = vec![(1i64, "A", "X"), (2, "B", "X"), (3, "C", "X")];
+        let conn = tag_db(&rows);
+        let ids = vec![3, 1, 2]; // 乱序输入：期望源顺序 C, A, B
+        let fetched = album_sources_by_group(&conn, &ids, |_, album, _| stub_sources(album));
+        assert_eq!(fetched.len(), ids.len(), "返回值必须与输入 id 等长");
+        let expected_album = ["C", "A", "B"];
+        for (got, album) in fetched.iter().zip(expected_album.iter()) {
+            assert_eq!(
+                got.mb.as_ref().map(|r| r.album.as_str()),
+                Some(*album),
+                "第 n 项源必须对应第 n 个输入 id 的专辑（等长同序契约）"
+            );
+        }
+    }
+
+    /// R44-F125-1：批量路径的每一首都必须发出与单点路径相同的完成事件。
+    /// 否则 30–60 秒的批次（10 首 × AcoustID + MB）在日志里完全不可观测。
+    #[test]
+    fn batch_propose_emits_one_completion_event_per_track() {
+        use std::fmt;
+        use std::sync::{Arc, Mutex};
+        use tracing::field::{Field, Visit};
+        use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
+
+        #[derive(Default, Debug)]
+        struct Captured {
+            track_id: Option<i64>,
+            ok: Option<bool>,
+            score: Option<String>,
+            fields: Option<u64>,
+            sources: Option<String>,
+            fingerprint_miss: Option<bool>,
+            reason: Option<String>,
+            message: Option<String>,
+        }
+
+        impl Visit for Captured {
+            fn record_i64(&mut self, field: &Field, value: i64) {
+                if field.name() == "track_id" {
+                    self.track_id = Some(value);
+                }
+            }
+            fn record_u64(&mut self, field: &Field, value: u64) {
+                if field.name() == "fields" {
+                    self.fields = Some(value);
+                }
+            }
+            fn record_f64(&mut self, field: &Field, value: f64) {
+                if field.name() == "score" {
+                    self.score = Some(value.to_string());
+                }
+            }
+            fn record_bool(&mut self, field: &Field, value: bool) {
+                match field.name() {
+                    "ok" => self.ok = Some(value),
+                    "fingerprint_miss" => self.fingerprint_miss = Some(value),
+                    _ => {}
+                }
+            }
+            fn record_str(&mut self, field: &Field, value: &str) {
+                if field.name() == "reason" {
+                    self.reason = Some(value.to_string());
+                }
+            }
+            fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+                match field.name() {
+                    "score" => self.score = Some(format!("{value:?}")),
+                    "sources" => self.sources = Some(format!("{value:?}")),
+                    "message" => self.message = Some(format!("{value:?}")),
+                    _ => {}
+                }
+            }
+        }
+
+        struct Capture(Arc<Mutex<Vec<Captured>>>);
+        impl<S: tracing::Subscriber> Layer<S> for Capture {
+            fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+                if event.metadata().target() != "mt_server::propose" {
+                    return;
+                }
+                let mut c = Captured::default();
+                event.record(&mut c);
+                self.0.lock().unwrap().push(c);
+            }
+        }
+
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::registry().with(Capture(events.clone()));
+        let conn = mt_db::open_migrated(":memory:").expect("内存库应可迁移");
+        tracing::subscriber::with_default(subscriber, || {
+            // 跨 PR 冲突消解（R51-2）：#153 把 propose_one_with_sources 换成
+            // batch_propose_with，这里改用新 seam；fetch 注入空源（等价原
+            // AlbumSources::default()），propose 仍是真实离线核心提议。
+            batch_propose_with(
+                &conn,
+                &[11i64, 12],
+                0.85,
+                // R51-5：fetch 返回值必须与 ok_ids 等长同序；每首注入一份空源，
+                // 与原来的 Vec::new()（逐首取 default）语义完全等价。
+                |_conn, ok_ids| vec![AlbumSources::default(); ok_ids.len()],
+                |_conn, id, _min_score| {
+                    Ok(ProposeOutcome {
+                        ok: false,
+                        score: None,
+                        proposals: Vec::new(),
+                        evidence: Vec::new(),
+                        reason: Some(format!("track {id} 已转文本召回")),
+                        fingerprint_miss: true,
+                        margin: None,
+                        ambiguous: None,
+                        top_score: None,
+                        second_score: None,
+                    })
+                },
+            );
+        });
+
+        let got = events.lock().unwrap();
+        assert_eq!(
+            got.len(),
+            2,
+            "批量每首都要有一条 mt_server::propose 完成事件，实际 {got:?}"
+        );
+        let ids: Vec<i64> = got.iter().filter_map(|e| e.track_id).collect();
+        assert_eq!(ids, vec![11, 12], "每条事件要带对应曲目 id：{got:?}");
+        for e in got.iter() {
+            // 离线路径没有匹配分数，tracing 对 None 不落字段（"as available"），
+            // 因此这里只断言确实可用的字段都发出了。
+            assert!(e.ok.is_some(), "ok 字段缺失：{e:?}");
+            assert!(
+                e.fields.is_some() && e.sources.is_some(),
+                "字段计数/来源缺失：{e:?}"
+            );
+            assert!(e.fingerprint_miss.is_some(), "fingerprint_miss 缺失：{e:?}");
+            assert!(
+                e.reason
+                    .as_deref()
+                    .is_some_and(|r| r.contains("已转文本召回")),
+                "reason 应保留文本召回原因：{e:?}"
+            );
+            assert_eq!(
+                e.message.as_deref(),
+                Some("propose: 完成"),
+                "完成事件消息：{e:?}"
+            );
+        }
+    }
 
     fn local() -> TrackMeta {
         TrackMeta {
@@ -1807,13 +2874,245 @@ mod tests {
         assert_eq!(proposal_status(&merged), "failed");
     }
 
+    /// 写失败时若原 payload 已损坏（非法 JSON），无法合并提案，只能退回干净的
+    /// 失败体；但失败语义必须完整，否则 worker 会把该项当成 noop，退避重试失效。
+    #[test]
+    fn write_failure_with_corrupt_payload_still_flags_failed_for_retry() {
+        let degraded = batch_item_payload_with_error("{not valid json", "数据库磁盘已满", 123);
+        // 原 payload 不可解析、无法合并提案 → 退回干净的失败体，但失败语义必须完整。
+        assert_eq!(degraded["ok"], false);
+        assert_eq!(degraded["accepted"], false);
+        assert_eq!(degraded["error"], true);
+        assert_eq!(degraded["error_message"], "数据库磁盘已满");
+        assert_eq!(degraded["at"], 123);
+        assert_eq!(degraded["proposals"].as_array().map(Vec::len), Some(0));
+        assert_eq!(
+            proposal_status(&degraded),
+            "failed",
+            "损坏 payload 的降级体也必须能被 worker 识别为 failed，否则退避重试失效"
+        );
+    }
+
+    /// F-70-3 / #183：端到端验证 api_scrape_apply_all 遇到 PatchError（写失败）
+    /// 后的落库状态，以及 retry-failed → 再次 apply → accepted 的完整闭环。
+    /// 既有测试只直接调用 batch_item_payload* / batch_item_status 这些 helper，
+    /// 没有覆盖 handler 的后台线程 + payload 合并 + retry_count/next_retry_at 落库。
+    /// 注意范围：retry-failed 只把 status 翻回 pending（不清 next_retry_at），
+    /// apply_all 的待处理查询也只看 status，不检查 next_retry_at；
+    /// 因此本测试只验证失败状态的持久化和重试闭环，不验证「未到期跳过」的退避行为
+    /// （那属于后台 worker 的职责，改它会涉及生产代码，不在本测试范围内）。
+    #[tokio::test]
+    async fn apply_all_patch_error_persists_failed_state_and_recovers_via_retry_failed() {
+        use crate::api_scrape_retry_failed;
+        use axum::body::to_bytes;
+
+        /// 测试局部 fake：在测试库里装一个 SQLite 触发器，让 accept_proposal
+        /// 事务里的 tag_version 插入抛错（等价于 PatchError::Db：磁盘/版本链写失败）。
+        /// 只在测试库里装/卸，不改生产写入闸门、ConfirmedPatch 或 append-only 语义。
+        fn install_patch_error_fake(db: &std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>) {
+            let conn = db.lock().unwrap_or_else(|e| e.into_inner());
+            conn.execute_batch(
+                "CREATE TRIGGER inject_patch_error BEFORE INSERT ON tag_version
+                 BEGIN SELECT RAISE(ABORT, 'injected PatchError'); END;",
+            )
+            .unwrap();
+        }
+
+        fn remove_patch_error_fake(db: &std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>) {
+            let conn = db.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = conn.execute_batch("DROP TRIGGER IF EXISTS inject_patch_error;");
+        }
+
+        static HARNESS_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+        struct Harness {
+            // 声明顺序与原 Harness::drop 一致：守卫先析构，st 随后释放连接。
+            _dir_guard: DirGuard,
+            st: AppState,
+        }
+
+        fn harness() -> Harness {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let seq = HARNESS_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            // 用系统临时目录 + pid/时间/序号，避免并行测试或多次运行复用同一路径。
+            let dir = std::env::temp_dir().join(format!(
+                "mt-applyall-patcherr-{}-{nanos}-{seq}",
+                std::process::id()
+            ));
+            let dir_guard = DirGuard::install(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let db_path = dir.join("t.db");
+            let conn = mt_db::open_migrated(&db_path).unwrap();
+            conn.execute(
+                "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/music')",
+                [],
+            )
+            .unwrap();
+            // cover_at 非空：让自动补封面守卫提前返回，测试全程离线。
+            conn.execute(
+                "INSERT INTO track (id, library_id, rel_path, path_key, cover_at)
+                 VALUES (1, 1, 'a.mp3', 'a.mp3', 1)",
+                [],
+            )
+            .unwrap();
+            // score=1.0 过精度门槛；title 为空 → 默认 L1「只补空」放行，
+            // 因此恢复后第二次 apply 确实会走到 written/accepted。
+            conn.execute(
+                "INSERT INTO scrape_proposal
+                    (track_id, status, score, payload, retry_count, next_retry_at, fp_miss_retried, updated_at)
+                 VALUES (1, 'pending', 1.0, ?1, 0, 0, 0, unixepoch())",
+                params![
+                    serde_json::json!({
+                        "ok": false,
+                        "proposals": [{"field": "title", "from": null, "to": "晴天", "source": "qq"}],
+                        "score": 1.0,
+                        "reason": "文本召回",
+                    })
+                    .to_string()
+                ],
+            )
+            .unwrap();
+            let db = std::sync::Arc::new(std::sync::Mutex::new(conn));
+            let st = AppState {
+                data_dir: dir.clone(),
+                db_path,
+                music_dir: None,
+                read_only: false,
+                db: db.clone(),
+                auth: std::sync::Arc::new(crate::auth::Auth::new(None, None, false)),
+                jobs: crate::jobs::JobHub::new(db),
+                cancel: std::sync::Arc::new(
+                    std::sync::Mutex::new(std::collections::HashMap::new()),
+                ),
+            };
+            Harness {
+                _dir_guard: dir_guard,
+                st,
+            }
+        }
+
+        async fn body_json(res: axum::response::Response) -> serde_json::Value {
+            let bytes = to_bytes(res.into_body(), 1_000_000).await.unwrap();
+            serde_json::from_slice(bytes.as_ref()).unwrap()
+        }
+
+        fn max_apply_job_id(db: &std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>) -> i64 {
+            let conn = db.lock().unwrap_or_else(|e| e.into_inner());
+            conn.query_row(
+                "SELECT COALESCE(MAX(id), 0) FROM job WHERE kind='scrape-apply'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0)
+        }
+
+        fn wait_apply_job(
+            db: &std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>,
+            after_id: i64,
+        ) -> (String, String) {
+            for _ in 0..500 {
+                let got: Option<(String, String)> = {
+                    let conn = db.lock().unwrap_or_else(|e| e.into_inner());
+                    conn.query_row(
+                        "SELECT status, COALESCE(error,'') FROM job
+                         WHERE kind='scrape-apply' AND id > ?1 ORDER BY id DESC LIMIT 1",
+                        params![after_id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .ok()
+                };
+                if let Some((status, error)) = got
+                    && status != "running"
+                {
+                    return (status, error);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            panic!("scrape-apply 任务 10 秒内未写终态");
+        }
+
+        fn proposal_row(
+            db: &std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>,
+        ) -> (String, String, i64, i64) {
+            let conn = db.lock().unwrap_or_else(|e| e.into_inner());
+            conn.query_row(
+                "SELECT status, payload, retry_count, next_retry_at
+                 FROM scrape_proposal WHERE track_id=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap()
+        }
+
+        // 环境隔离必须在第一个 apply_all 之前装好：后台线程在 spawn 时读环境变量。
+        let _no_workers = NoWorkersGuard::install().await;
+        let h = harness();
+        install_patch_error_fake(&h.st.db);
+
+        // —— 第一次 apply：注入写失败 ——
+        let before = max_apply_job_id(&h.st.db);
+        let res = api_scrape_apply_all(State(h.st.clone())).await;
+        assert_eq!(body_json(res).await["queued"], 1);
+        let (job_status, job_error) = wait_apply_job(&h.st.db, before);
+        assert_eq!(job_status, "failed", "写失败不能谎报 done：{job_error}");
+        let (status, payload, retry_count, next_retry_at) = proposal_row(&h.st.db);
+        assert_eq!(status, "failed", "写入失败必须落 failed 供退避重试");
+        let p: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(p["error"], true);
+        assert!(
+            p["error_message"]
+                .as_str()
+                .is_some_and(|m| m.contains("injected PatchError")),
+            "error_message 应保留可读写失败原因: {p}"
+        );
+        assert_eq!(
+            p["proposals"][0]["to"], "晴天",
+            "失败不能清空原提案，否则 retry-failed 后无字段可写"
+        );
+        assert_eq!(p["proposals"][0]["field"], "title");
+        assert_eq!(p["reason"], "文本召回");
+        assert!(retry_count >= 1, "写失败必须递增 retry_count");
+        // 仅证明退避信息已落库；apply_all 不按 next_retry_at 过滤，
+        // 「未到期跳过」由后台 worker 负责，本端到端测试不覆盖该行为。
+        assert!(next_retry_at > 0, "写失败必须持久化 next_retry_at");
+
+        // —— retry-failed：只翻状态，不重建 payload ——
+        let res = api_scrape_retry_failed(State(h.st.clone())).await;
+        assert_eq!(body_json(res).await["requeued"], 1);
+        let (status, payload, _, _) = proposal_row(&h.st.db);
+        assert_eq!(status, "pending");
+        let p: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(p["proposals"][0]["to"], "晴天", "retry-failed 不得丢原提案");
+
+        // —— 故障排除后再次 apply：accepted ——
+        remove_patch_error_fake(&h.st.db);
+        let before = max_apply_job_id(&h.st.db);
+        let res = api_scrape_apply_all(State(h.st.clone())).await;
+        assert_eq!(body_json(res).await["queued"], 1);
+        let (job_status, job_error) = wait_apply_job(&h.st.db, before);
+        assert_eq!(job_status, "done", "恢复后应正常完成：{job_error}");
+        let (status, _, _, _) = proposal_row(&h.st.db);
+        assert_eq!(status, "accepted", "重试成功后必须落 accepted");
+        let title: String =
+            h.st.db
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .query_row("SELECT title FROM tag WHERE track_id=1", [], |r| r.get(0))
+                .unwrap();
+        assert_eq!(title, "晴天", "accepted 的值必须真的写进 tag 表");
+        // 目录清理交给 DirGuard::drop 的有界重试，不再在这里固定 sleep 赌后台收尾。
+    }
+
     #[test]
     fn unified_selection_ranks_candidates_with_core_engine() {
         let hits = vec![
             hit("qq", "完全不同的歌", "别人", false),
             hit("netease", "晴天", "周杰伦", false),
         ];
-        let picked = select_unified_hit(&local(), hits, 0.6).expect("应选出正确候选");
+        let picked = select_unified_hit(&local(), &hits, 0.6).expect("应选出正确候选");
         assert_eq!(picked.hit.source, "netease");
         assert!(picked.score > 0.95, "统一打分应接近 1.0：{}", picked.score);
         assert!(picked.accepted, "高分且无并列候选应通过 recognizer 判定");
@@ -1822,8 +3121,122 @@ mod tests {
     #[test]
     fn unified_selection_keeps_fingerprint_miss_marker() {
         let hits = vec![hit("netease", "晴天", "周杰伦", true)];
-        let picked = select_unified_hit(&local(), hits, 0.6).expect("应选出候选");
+        let picked = select_unified_hit(&local(), &hits, 0.6).expect("应选出候选");
         assert!(picked.hit.fingerprint_miss, "指纹未命中的标记不能丢");
+    }
+
+    /// #210 机械重构等价性证明：参考函数是重构前 `select_unified_hit` 的逐字副本
+    /// （按值拿走 Vec）；对代表输入分别跑旧/新两条路径，逐字段比对选择结果，
+    /// 证明去掉 `hits.clone()`、改为借用 slice 后行为完全一致。
+    #[test]
+    fn unified_selection_borrowed_slice_matches_owned_vec_reference() {
+        fn select_owned_reference(
+            local: &TrackMeta,
+            hits: Vec<textsource::UnifiedHit>,
+            min_score: f64,
+        ) -> Option<SelectedHit> {
+            if hits.is_empty() {
+                return None;
+            }
+            let metas: Vec<TrackMeta> = hits.iter().map(|h| h.meta.clone()).collect();
+            let rec = recognize(
+                local,
+                &metas,
+                &Weights::default(),
+                min_score,
+                mt_core::MIN_MARGIN,
+            );
+            let top = rec.ranked.first()?;
+            let mut hit = hits.get(top.index)?.clone();
+            hit.score = top.score;
+            hit.reason = format!(
+                "{}（综合 {:.2}，分差 {:.2}{}）",
+                hit.reason,
+                top.score,
+                rec.margin,
+                if rec.ambiguous { "，不确定" } else { "" }
+            );
+            Some(SelectedHit {
+                hit,
+                score: top.score,
+                margin: rec.margin as f32,
+                ambiguous: rec.ambiguous,
+                second_score: rec.ranked.get(1).map(|s| s.score),
+                accepted: rec.best.is_some() && !rec.ambiguous,
+            })
+        }
+
+        // SelectedHit 没有 PartialEq：把全部可观察字段展开成签名再比对。
+        fn signature(sel: &SelectedHit) -> String {
+            format!(
+                "source={} src_score={} reason={} fp_miss={} meta={:?} proposals={:?} \
+                 score={} margin={} ambiguous={} second_score={:?} accepted={}",
+                sel.hit.source,
+                sel.hit.score,
+                sel.hit.reason,
+                sel.hit.fingerprint_miss,
+                sel.hit.meta,
+                sel.hit.proposals,
+                sel.score,
+                sel.margin,
+                sel.ambiguous,
+                sel.second_score,
+                sel.accepted,
+            )
+        }
+
+        let mut with_proposals = hit("qq", "晴天", "周杰伦", false);
+        with_proposals.proposals.push(musicbrainz::Proposal {
+            script_only: false,
+            field: "title".into(),
+            from: Some("晴天".into()),
+            to: "晴天 (Live)".into(),
+            source: "qq".into(),
+            alternatives: Vec::new(),
+        });
+
+        let cases: Vec<(&str, Vec<textsource::UnifiedHit>)> = vec![
+            ("empty", Vec::new()),
+            ("single", vec![hit("netease", "晴天", "周杰伦", false)]),
+            (
+                "conflicting",
+                vec![
+                    hit("qq", "完全不同的歌", "别人", false),
+                    hit("netease", "晴天", "周杰伦", false),
+                ],
+            ),
+            (
+                "tie",
+                vec![
+                    hit("qq", "晴天", "周杰伦", false),
+                    hit("netease", "晴天", "周杰伦", false),
+                ],
+            ),
+            (
+                "fingerprint-miss",
+                vec![hit("netease", "晴天", "周杰伦", true)],
+            ),
+            ("with-proposals", vec![with_proposals]),
+        ];
+
+        for (name, hits) in cases {
+            for min_score in [0.6_f64, mt_core::MIN_SCORE] {
+                let expected = select_owned_reference(&local(), hits.clone(), min_score);
+                let actual = select_unified_hit(&local(), &hits, min_score);
+                assert_eq!(
+                    expected.is_none(),
+                    actual.is_none(),
+                    "case {name} min_score={min_score}: 是否选出候选必须一致"
+                );
+                if let (Some(expected), Some(actual)) = (expected, actual) {
+                    assert_eq!(
+                        signature(&expected),
+                        signature(&actual),
+                        "case {name} min_score={min_score}: 借用 slice 与旧版按值 Vec 的选择结果必须一致"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -1870,6 +3283,54 @@ mod tests {
                 .unwrap_or(0.0)
                 > 0.95,
             "同曲两源的 second_score 应可读取：{payload}"
+        );
+    }
+
+    /// #209 / review:crates/mt-server/src/routes/scrape.rs:maintainability:evidence-no-consumer
+    /// 源码守卫：evidence 只经 payload 落库/回传；消费方待 #99，写路径目前不读它。
+    /// 与 `unselected_source_candidates_never_enter_writable_proposals` 的运行时断言互补。
+    #[test]
+    fn evidence_reaches_payload_only_and_never_the_write_path() {
+        let src = include_str!("scrape.rs");
+
+        // 出口：to_payload 必须把 evidence 放进 payload（持久化 + 回传都走这里）。
+        let payload_start = src.find("fn to_payload(").expect("to_payload 定义必须存在");
+        let tail = &src[payload_start..];
+        let payload_body = &tail[..tail.find("\n    }\n").unwrap_or(tail.len())];
+        assert!(
+            payload_body.contains("\"evidence\": self.evidence"),
+            "evidence 必须随 payload 落库/回传：\n{payload_body}"
+        );
+
+        // 收集口：非选中源候选只进 evidence，绝不提升到顶层可写集合 proposals。
+        let collect_start = src
+            .find("fn collect_multi_source_evidence(")
+            .expect("collect_multi_source_evidence 定义必须存在");
+        let tail = &src[collect_start..];
+        let collect_body = &tail[..tail.find("\nfn ").unwrap_or(tail.len())];
+        assert!(
+            collect_body.contains("evidence.push("),
+            "非写盘证据集合必须仍然生成：\n{collect_body}"
+        );
+        assert!(
+            !collect_body.contains("top.push(")
+                && !collect_body.contains("top.insert(")
+                && !collect_body.contains("top.extend("),
+            "evidence 不得进入顶层 proposals 写盘集合（ConfirmedPatch 口）：\n{collect_body}"
+        );
+
+        // 消费口：payload 的 evidence 键还没有读取方（#99 未实现）。
+        // 用 concat! 拼 needle，避免守卫自身的源码文本误命中。
+        let read_back = concat!("get", "(\"evidence\")");
+        let index_back = concat!("[", "\"evidence\"", "]");
+        assert!(
+            !src.contains(read_back) && !src.contains(index_back),
+            "刮削路径不得从 payload 读回 evidence 喂给写路径（消费方待 #99）"
+        );
+        let worker_src = include_str!("../lib.rs");
+        assert!(
+            !worker_src.contains(read_back) && !worker_src.contains(index_back),
+            "worker 持久化/排队路径不得读回 evidence（消费方待 #99）"
         );
     }
 
@@ -1931,21 +3392,57 @@ mod tests {
     #[test]
     fn acoustid_error_kind_separates_faults_from_no_match_and_preconditions() {
         use AcoustidErrorKind::*;
+        let quota = acoustid::LookupError::from(acoustid::AcquireError::QuotaExceeded {
+            used: 100_000,
+            limit: 100_000,
+        });
+        assert_eq!(acoustid_error_kind(&quota), Fault);
+        assert!(quota.is_quota_exceeded());
+        assert_eq!(acoustid_error_kind(&"远程证书错误：连接超时".into()), Fault);
         assert_eq!(
-            acoustid_error_kind("今日 AcoustID 查询已达上限（100000/100000），明天自动恢复"),
-            Fault
-        );
-        assert_eq!(acoustid_error_kind("远程证书错误：连接超时"), Fault);
-        assert_eq!(
-            acoustid_error_kind("AcoustID 没有匹配结果（已缓存）"),
+            acoustid_error_kind(&"AcoustID 没有匹配结果（已缓存）".into()),
             NoMatch
         );
-        assert_eq!(acoustid_error_kind("AcoustID 返回了空结果"), NoMatch);
-        assert_eq!(acoustid_error_kind("AcoustID 未启用"), Unavailable);
         assert_eq!(
-            acoustid_error_kind("这首还没有 Chromaprint 指纹"),
+            acoustid_error_kind(&"AcoustID 返回了空结果".into()),
+            NoMatch
+        );
+        assert_eq!(acoustid_error_kind(&"AcoustID 未启用".into()), Unavailable);
+        assert_eq!(
+            acoustid_error_kind(&"这首还没有 Chromaprint 指纹".into()),
             Unavailable
         );
+    }
+
+    #[test]
+    fn reworded_quota_error_still_maps_to_429_at_both_sites() {
+        // 文案被改写后不再含「太频繁 / 上限」，但类型位仍是配额耗尽。
+        let e = acoustid::LookupError::for_test(
+            "AcoustID quota exhausted (wording intentionally reworded)",
+            true,
+        );
+        let msg = e.to_string();
+        assert!(e.is_quota_exceeded());
+        assert!(!msg.contains("太频繁") && !msg.contains("上限"));
+
+        let (propose_code, propose_reason) = propose_error_status(&e);
+        assert_eq!(propose_code, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(propose_reason, "rate_limited");
+        assert_eq!(lookup_error_status(&e), StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    #[test]
+    fn rate_limited_maps_to_429_at_both_sites() {
+        // 本地 3 req/s 限流与配额耗尽同属“请求过多”：即使文案未含“上限”，也必须返回 429。
+        let e = acoustid::LookupError::from(acoustid::AcquireError::RateLimited);
+        assert!(!e.is_quota_exceeded());
+        assert_eq!(e.to_string(), "请求太频繁（限 3 次/秒），请稍后再试");
+
+        let (propose_code, propose_reason) = propose_error_status(&e);
+        assert_eq!(propose_code, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(propose_reason, "rate_limited");
+        assert_eq!(lookup_error_status(&e), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(acoustid_error_kind(&e), AcoustidErrorKind::Fault);
     }
 
     #[test]
@@ -2010,6 +3507,246 @@ mod tests {
             recheck_todo_ids(&conn).unwrap(),
             vec![2, 4, 5],
             "只按 scrape_proposal 当前状态选队，旧 preference key 不得影响，且指纹 miss 只重排一次"
+        );
+    }
+
+    /// F60-1 / #192：源繁忙时 recheck 把曲目留在 pending（payload error=true、空 proposals），
+    /// 这些曲目必须还能被重查选队捞回来；带真实建议的 pending 已有结论，不能被重查覆盖。
+    #[test]
+    fn recheck_includes_busy_pending_but_excludes_pending_with_proposals() {
+        let conn = mt_db::open_migrated(":memory:").expect("内存库应可迁移");
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/x')",
+            [],
+        )
+        .unwrap();
+        for id in 1..=4 {
+            conn.execute(
+                "INSERT INTO track (id, library_id, path_key, rel_path) VALUES (?1, 1, ?2, ?2)",
+                params![id, format!("t{id}.mp3")],
+            )
+            .unwrap();
+        }
+        // 4 号无 chromaprint 指纹：新增的 pending 分支也不能绕过指纹 INNER JOIN
+        for id in 1..=3 {
+            conn.execute(
+                "INSERT INTO fingerprint (track_id, kind, fp) VALUES (?1, 'chromaprint', 'fp')",
+                params![id],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO scrape_proposal (track_id, status, payload, fp_miss_retried) VALUES
+              (1, 'pending', '{\"ok\":false,\"error\":true,\"proposals\":[],\"reason\":\"源繁忙\",\"retryable\":true}', 0),
+              (2, 'pending', '{\"ok\":false,\"proposals\":[{\"field\":\"title\",\"from\":\"A\",\"to\":\"B\"}]}', 0),
+              (3, 'pending', '{\"ok\":false,\"error\":true,\"proposals\":[{\"field\":\"artist\",\"from\":\"A\",\"to\":\"B\"}]}', 0),
+              (4, 'pending', '{\"ok\":false,\"error\":true,\"proposals\":[],\"retryable\":true}', 0)",
+            [],
+        )
+        .unwrap();
+
+        assert_eq!(
+            recheck_todo_ids(&conn).unwrap(),
+            vec![1],
+            "繁忙后留下的 pending（error=true + 空 proposals）应进重查队；带建议的 pending 与无指纹曲目不得进队"
+        );
+    }
+
+    /// F-60-2 / issue #256：recheck 的 failed 分支必须与刮削 worker 选队同口径
+    /// （lib.rs：retry_count < 5 AND next_retry_at <= unixepoch()）——退避窗口内
+    /// 或重试次数已耗尽的 failed 提案不得再派发，否则 recheck 会绕过 worker 的
+    /// 退避、白耗配额。
+    #[test]
+    fn recheck_respects_failed_backoff_window_like_scrape_worker() {
+        let conn = mt_db::open_migrated(":memory:").expect("内存库应可迁移");
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/x')",
+            [],
+        )
+        .unwrap();
+        for id in 1..=5 {
+            conn.execute(
+                "INSERT INTO track (id, library_id, path_key, rel_path) VALUES (?1, 1, ?2, ?2)",
+                params![id, format!("t{id}.mp3")],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO fingerprint (track_id, kind, fp) VALUES (?1, 'chromaprint', 'fp')",
+                params![id],
+            )
+            .unwrap();
+        }
+        // 1 到期失败→进队；2 重试次数耗尽→不进；3 退避窗口未到→不进；
+        // 4 次数用满但时间到→不进；5 次数未满且刚过退避时间→进队。
+        conn.execute(
+            "INSERT INTO scrape_proposal
+                (track_id, status, score, payload, retry_count, next_retry_at, fp_miss_retried, updated_at)
+             VALUES
+                (1, 'failed', 0.0, '{}', 0, 0, 0, unixepoch()),
+                (2, 'failed', 0.0, '{}', 5, 0, 0, unixepoch()),
+                (3, 'failed', 0.0, '{}', 2, unixepoch() + 3600, 0, unixepoch()),
+                (4, 'failed', 0.0, '{}', 6, unixepoch() - 10, 0, unixepoch()),
+                (5, 'failed', 0.0, '{}', 4, unixepoch() - 10, 0, unixepoch())",
+            [],
+        )
+        .unwrap();
+
+        assert_eq!(
+            recheck_todo_ids(&conn).unwrap(),
+            vec![1, 5],
+            "只有 retry_count < 5 且 next_retry_at <= unixepoch() 的 failed 提案才进重查队"
+        );
+    }
+
+    /// 回归（issue #229 / frontier #106）：只读模式下 apply_all 必须在 handler
+    /// 入口就拒绝——403、不排 scrape-apply job、提案状态一个都不动。
+    /// 库里预置了会被 L1 补空写入的 pending 提案：闸门一旦被移除，
+    /// 断言会真的变红，而不是因「没有待处理建议」提前返回造成假绿。
+    #[tokio::test]
+    async fn apply_all_read_only_returns_403_without_job_or_proposal_changes() {
+        use axum::body::to_bytes;
+
+        // 先解除外部 MT_NO_WORKERS 抑制，闸门若被移除，后台 worker 必须真的排 job；
+        // 守卫随测试结束恢复环境。
+        let _no_workers = NoWorkersGuard::install().await;
+
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("mt-applyall-readonly-{}-{seq}", std::process::id()));
+        let _dir_guard = DirGuard::install(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let db_path = dir.join("t.db");
+        let conn = mt_db::open_migrated(&db_path).unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/music')",
+            [],
+        )
+        .unwrap();
+        for id in 1..=2i64 {
+            conn.execute(
+                "INSERT INTO track (id, library_id, rel_path, path_key, cover_at)
+                 VALUES (?1, 1, ?2, ?2, 1)",
+                params![id, format!("t{id}.mp3")],
+            )
+            .unwrap();
+        }
+        // 1 号 pending 且 title 为空：没有只读闸门时会被 L1 补空写成 accepted。
+        conn.execute(
+            "INSERT INTO scrape_proposal
+                (track_id, status, score, payload, retry_count, next_retry_at, fp_miss_retried, updated_at)
+             VALUES (1, 'pending', 1.0, ?1, 0, 0, 0, unixepoch())",
+            params![
+                serde_json::json!({
+                    "ok": false,
+                    "proposals": [{"field": "title", "from": null, "to": "晴天", "source": "qq"}],
+                    "score": 1.0,
+                })
+                .to_string()
+            ],
+        )
+        .unwrap();
+        // 2 号已有结论：只读请求不能把任何一行状态改掉。
+        conn.execute(
+            "INSERT INTO scrape_proposal
+                (track_id, status, score, payload, retry_count, next_retry_at, fp_miss_retried, updated_at)
+             VALUES (2, 'accepted', 1.0,
+                     '{\"ok\":true,\"proposals\":[],\"accepted\":true}', 0, 0, 0, unixepoch())",
+            [],
+        )
+        .unwrap();
+
+        let db = std::sync::Arc::new(std::sync::Mutex::new(conn));
+        let st = AppState {
+            data_dir: dir.clone(),
+            db_path,
+            music_dir: None,
+            read_only: true,
+            db: db.clone(),
+            auth: std::sync::Arc::new(crate::auth::Auth::new(None, None, true)),
+            jobs: crate::jobs::JobHub::new(db.clone()),
+            cancel: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+        };
+
+        fn statuses(
+            db: &std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>,
+        ) -> Vec<(i64, String)> {
+            let conn = db.lock().unwrap_or_else(|e| e.into_inner());
+            let mut stmt = conn
+                .prepare("SELECT track_id, status FROM scrape_proposal ORDER BY track_id")
+                .unwrap();
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+        }
+
+        let before = statuses(&st.db);
+        let res = api_scrape_apply_all(State(st.clone())).await;
+        let status = res.status();
+        let body = to_bytes(res.into_body(), 1_000_000).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(body.as_ref()).unwrap();
+
+        // 403 + 业务码 3 是「入口闸门已生效」的可判定信号：worker 只可能在返回前
+        // 同步 spawn，给 5 × 20ms 兜底即可，正常路径不再空等 10 秒。
+        // 闸门若缺失（status 不是 403），仍保留 100 × 20ms = 2 秒的有界观察窗，
+        // 远大于旧的 15 × 20ms，异步 job 被偷偷调度时 RED 断言仍会抓到。
+        let gate_rejected = status == StatusCode::FORBIDDEN && json["code"] == 3;
+        let observation_ticks = if gate_rejected { 5 } else { 100 };
+        let mut apply_jobs = 0i64;
+        for _ in 0..observation_ticks {
+            // 内层作用域先释放 std MutexGuard，await 前不留锁。
+            apply_jobs = {
+                let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+                conn.query_row(
+                    "SELECT count(*) FROM job WHERE kind='scrape-apply'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0)
+            };
+            if apply_jobs > 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let after = statuses(&st.db);
+        println!(
+            "[issue #229] status={status} body={json} scrape-apply jobs={apply_jobs} before={before:?} after={after:?}"
+        );
+
+        assert_eq!(status, StatusCode::FORBIDDEN, "只读模式必须在入口拒绝写入");
+        assert_eq!(json["code"], 3, "403 错误体应带 api_err 的业务码 3: {json}");
+        assert_eq!(apply_jobs, 0, "只读请求不得创建 scrape-apply job");
+        assert_eq!(after, before, "只读请求不得改动任何提案状态");
+    }
+
+    /// 回归证明（issue #264 / PR234-L1）：在尾部手工清理之前 panic 的 unwind 路径上，
+    /// 临时目录也必须被删除；否则断言失败会留下目录和未关闭的 DB 句柄，污染后续测试。
+    /// 本用例只制造 panic 并观察目录，不触碰任何写入闸门语义。
+    #[test]
+    fn temp_dir_guard_removes_dir_on_panic_before_tail_cleanup() {
+        static PROOF_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = PROOF_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "mt-applyall-raii-proof-{}-{seq}",
+            std::process::id()
+        ));
+
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = DirGuard::install(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            // 模拟真实用例：目录里持有打开的 DB 句柄，unwind 时先于 guard 析构。
+            let _conn = mt_db::open_migrated(dir.join("t.db")).unwrap();
+            assert!(dir.exists(), "前置条件：临时目录已创建");
+            panic!("injected panic before tail cleanup");
+        }));
+        assert!(result.is_err(), "proof test 必须真的 panic");
+        assert!(
+            !dir.exists(),
+            "panic unwind 必须删除临时目录，实际仍存在: {}",
+            dir.display()
         );
     }
 }

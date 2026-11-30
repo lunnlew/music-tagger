@@ -180,8 +180,9 @@ export function DialogHost() {
         {error && <div className="dlg-error">{error}</div>}
 
         <div className="dlg-foot">
-          <button className="btn btn-ghost" onClick={() => close(false)}>{cancelText}</button>
+          <button data-testid="dlg-cancel" className="btn btn-ghost" onClick={() => close(false)}>{cancelText}</button>
           <button
+            data-testid="dlg-confirm"
             className={`btn ${danger ? "btn-danger" : "btn-primary"}`}
             onClick={() => (isConfirm ? close(true) : submit())}
           >

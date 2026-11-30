@@ -171,6 +171,30 @@ pub fn requested_automation_level(conn: &Connection, track_id: i64) -> u8 {
     per_lib.unwrap_or(global).min(3)
 }
 
+/// 批量接受（`api_scrape_apply_all`）构造 `PatchRequest` 的**唯一 seam**。
+///
+/// #47 之前调用点写死 `Policy { level: 1 }`，把用户在设置里选的 L2/L3 压回
+/// 「只补空」；#193 的自证型测试只把算出来的级别再喂回 `effective_automation_level`，
+/// 调用点回退到硬编码也发现不了。把这个构造函数放在写入链一侧，让批量路径与测试
+/// 都只能从这里取级别：请求里的 `source` 就是「当前生效配置」，不再有第二份口径。
+/// 本函数只读数据库、不写任何东西，也没有行为变更。
+pub(crate) fn batch_accept_patch_request(
+    conn: &Connection,
+    track_id: i64,
+    changes: Vec<mt_api::FieldChangeDto>,
+    score: f64,
+) -> mt_api::PatchRequest {
+    mt_api::PatchRequest {
+        track_id: track_id as i32,
+        changes,
+        source: mt_api::ConfirmSourceDto::Policy {
+            level: requested_automation_level(conn, track_id),
+        },
+        request_id: Some(format!("scrape-all-{track_id}")),
+        confidence: Some(score as f32),
+    }
+}
+
 /// 生效的自动化等级：请求声明的等级与**当前库设置的等级**取小。
 ///
 /// 等级来源优先级：曲目所属库显式设置的级别 > 全局 `automation_level`。
@@ -783,6 +807,9 @@ pub fn accept_proposal(
         }
         return Ok(noop_dto(req.track_id));
     }
+    // 字段来源只记真正写过的字段：先在 kept 被 patch 接管前存下字段集合。
+    let kept_fields: std::collections::HashSet<Field> =
+        kept.iter().map(|ch| ch.field.clone()).collect();
     let patch = TagPatch { changes: kept };
 
     let (_, actor) = source_of(&req.source);
@@ -859,8 +886,18 @@ pub fn accept_proposal(
         mt_api::ConfirmSourceDto::Policy { level } => (format!("policy-L{level}"), 0.9),
         mt_api::ConfirmSourceDto::Import => ("import".to_string(), 0.8),
     };
+    // 字段级来源只记**真正写过的字段**：gate_and_filter 已经给出 kept/skipped，
+    // 遍历 req.changes 会把 gate 跳过的 extra 也记成 canonical 来源，
+    // 详情面板因此给没写入的值显示假「字段来源」徽标（issue #247）。
     for ch in &req.changes {
-        let _ = mt_db::repo::record_field_source(conn, track_id, &ch.field, &src_label, conf);
+        // DTO 字段是字符串，kept 里是枚举；用同一份 Field::from_key 映射比较。
+        if !parse_field(&ch.field).is_some_and(|field| kept_fields.contains(&field)) {
+            continue;
+        }
+        // `extra:` 前缀是内部字段名（Discogs 等候选写成 `extra:label`），
+        // 而详情面板按裸 key 查字段来源——写库前归一化，否则徽标丢失。
+        let field = ch.field.strip_prefix("extra:").unwrap_or(&ch.field);
+        let _ = mt_db::repo::record_field_source(conn, track_id, field, &src_label, conf);
     }
 
     // 决策审计：只写库的接受同样要能回答「当时凭什么这么写」。
@@ -1588,6 +1625,112 @@ mod tests {
         let _ = std::fs::remove_dir_all(e.dir);
     }
 
+    /// 回归（issue #228 / #255）：Discogs/额外候选字段写成 `extra:label`、
+    /// `extra:catalog_no`、`extra:track_total`，而详情面板按裸 key 查字段来源。
+    /// 接受建议后 `tag_field_source` 必须存归一化字段名 **和完整的
+    /// (source, confidence)**：空 source 或 NULL confidence 会丢徽标（issue #255）。
+    /// 被闸门跳过的 extra 字段不得留下 canonical 来源行（issue #247）。
+    #[test]
+    fn accept_normalizes_extra_prefix_in_field_source() {
+        let e = env("accept-extra-prefix-source");
+        // 工程锁连手动编辑也拦：`extra:barcode` 是本批的 gate-skipped 字段。
+        e.conn
+            .execute(
+                "INSERT INTO lock (kind, effect, scope, target_key, owner)
+                 VALUES ('engine','readonly','field',?1,'sys')",
+                params![crate::locks::field_key(1, "extra:barcode")],
+            )
+            .unwrap();
+
+        let r = req(
+            1,
+            vec![
+                ("extra:label", Some("环球唱片")),
+                ("extra:catalog_no", Some("PCS-7088")),
+                ("extra:track_total", Some("12")),
+                ("extra:barcode", Some("9787000000000")),
+            ],
+        );
+        let dto = accept_proposal(&e.conn, &r, None).unwrap();
+        assert_eq!(dto.outcome, "written", "接受成功：{:?}", dto.skipped);
+        assert_eq!(dto.fields, 3, "只应写入三个 accepted 字段");
+        assert_eq!(dto.skipped.len(), 1, "另一个 extra 字段应被闸门跳过");
+        assert_eq!(dto.skipped[0].field, "extra:barcode");
+        assert_eq!(dto.skipped[0].reason, "locked:field");
+
+        let sources = mt_db::repo::field_sources(&e.conn, 1).unwrap();
+        // 全元组断言：field / source / confidence 任一不对都失败——
+        // 旧测试只断言 field == "label"，空 source / NULL confidence 也能过（issue #255）。
+        let tuples: Vec<(&str, &str, Option<f64>)> = sources
+            .iter()
+            .map(|row| (row.0.as_str(), row.1.as_str(), row.2))
+            .collect();
+        assert_eq!(
+            tuples,
+            vec![
+                ("catalog_no", "user", Some(1.0)),
+                ("label", "user", Some(1.0)),
+                ("track_total", "user", Some(1.0)),
+            ],
+            "extra 前缀必须归一化，且 (field, source, confidence) 必须完整：{tuples:?}"
+        );
+        assert!(
+            !sources
+                .iter()
+                .any(|row| row.0 == "barcode" || row.0 == "extra:barcode"),
+            "gate-skipped extra 不得留下 canonical 来源行：{sources:?}"
+        );
+        let _ = std::fs::remove_dir_all(e.dir);
+    }
+
+    /// 回归（issue #247）：混合请求里被闸门跳过的 extra 字段不能留下字段来源。
+    /// 只写 kept 的标签，来源记录也必须只覆盖真正写过的字段。
+    #[test]
+    fn accept_records_field_source_only_for_written_extra_fields() {
+        let e = env("accept-extra-source-kept-only");
+        // 工程锁连手动编辑也拦：`extra:catalog_no` 是本批的 gate-skipped 字段。
+        e.conn
+            .execute(
+                "INSERT INTO lock (kind, effect, scope, target_key, owner)
+                 VALUES ('engine','readonly','field',?1,'sys')",
+                params![crate::locks::field_key(1, "extra:catalog_no")],
+            )
+            .unwrap();
+
+        let r = req(
+            1,
+            vec![
+                ("extra:label", Some("环球唱片")),
+                ("extra:catalog_no", Some("PCS-7088")),
+            ],
+        );
+        let dto = accept_proposal(&e.conn, &r, None).unwrap();
+        assert_eq!(dto.outcome, "written", "接受成功：{:?}", dto.skipped);
+        assert_eq!(dto.fields, 1, "只应写入一个 accepted 字段");
+        assert_eq!(dto.skipped.len(), 1, "另一个 extra 字段应被闸门跳过");
+        assert_eq!(dto.skipped[0].field, "extra:catalog_no");
+        assert_eq!(dto.skipped[0].reason, "locked:field");
+
+        let sources = mt_db::repo::field_sources(&e.conn, 1).unwrap();
+        let accepted = sources
+            .iter()
+            .find(|row| row.0 == "label")
+            .expect("accepted extra 必须有字段来源");
+        assert_eq!(
+            (accepted.0.as_str(), accepted.1.as_str(), accepted.2),
+            ("label", "user", Some(1.0)),
+            "accepted 行的字段/来源/置信度必须正确"
+        );
+        assert!(
+            !sources
+                .iter()
+                .any(|row| row.0 == "catalog_no" || row.0 == "extra:catalog_no"),
+            "gate-skipped extra 不得留下 canonical 来源行：{sources:?}"
+        );
+        assert_eq!(sources.len(), 1, "只应记录真正写过的字段：{sources:?}");
+        let _ = std::fs::remove_dir_all(e.dir);
+    }
+
     /// **写入文件**：把库里已接受的值刷进音频文件；成功后清待写盘、
     /// 落一条**文件级**版本（snapshot 非空，I6）。
     #[test]
@@ -2195,7 +2338,10 @@ mod write_guard_tests {
     }
 
     /// #47：批量接受声明的级别必须取「当前生效级别」，不能写死 L1。
-    /// 表驱动覆盖全局 L1/L2/L3 与每库覆盖（含 L0 只建议）。
+    /// 表内同时锁定 L0 / Suspended / readOnly 三道闸门：配置 → 请求级别 →
+    /// 生效级别 → 准入结果，任何一环回退都会让对应新行变红。
+    /// Probation 在 `policy::decide` 里与 Auto 等价（都放行），该行只记录传播值；
+    /// 真正的熔断降级传播由 Suspended 行守护（它必须被闸门拦下）。
     #[test]
     fn batch_accept_source_uses_effective_level_table() {
         let e = env("batch-accept-source-level");
@@ -2203,13 +2349,66 @@ mod write_guard_tests {
             .conn
             .query_row("SELECT id FROM track LIMIT 1", [], |r| r.get(0))
             .unwrap();
-        for (global, per_lib, expected) in [
-            ("1", "", 1u8),
-            ("2", "", 2u8),
-            ("3", "", 3u8),
-            ("3", "L0", 0u8),
-            ("1", "L3", 3u8),
+
+        // (场景, 全局, 每库, 熔断状态, readOnly 锁, 期望级别, 期望保留数, 期望首个跳过原因)
+        for (
+            case,
+            global,
+            per_lib,
+            circuit,
+            readonly_lock,
+            expected_level,
+            expected_kept,
+            expected_reason,
+        ) in [
+            ("global L1", "1", "", "Auto", false, 1u8, 1, None),
+            ("global L2", "2", "", "Auto", false, 2, 1, None),
+            ("global L3", "3", "", "Auto", false, 3, 1, None),
+            ("global L0", "0", "", "Auto", false, 0, 0, Some("policy:L0")),
+            (
+                "per-lib L0",
+                "3",
+                "L0",
+                "Auto",
+                false,
+                0,
+                0,
+                Some("policy:L0"),
+            ),
+            ("per-lib L3", "1", "L3", "Auto", false, 3, 1, None),
+            ("Probation", "3", "", "Probation", false, 3, 1, None),
+            (
+                "Suspended",
+                "3",
+                "",
+                "Suspended",
+                false,
+                3,
+                0,
+                Some("policy:L3"),
+            ),
+            (
+                "readOnly",
+                "3",
+                "",
+                "Auto",
+                true,
+                3,
+                0,
+                Some("locked:track"),
+            ),
         ] {
+            // 每行独立：清掉上一行的锁、熔断状态与复核队列。
+            e.conn.execute("DELETE FROM lock", []).unwrap();
+            e.conn
+                .execute("DELETE FROM preference WHERE key='circuit.state'", [])
+                .unwrap();
+            e.conn
+                .execute(
+                    "DELETE FROM scrape_proposal WHERE track_id=?1",
+                    params![track_id],
+                )
+                .unwrap();
             e.conn
                 .execute(
                     "INSERT INTO preference (key, value) VALUES ('automation_level',?1)
@@ -2218,19 +2417,276 @@ mod write_guard_tests {
                 )
                 .unwrap();
             crate::libraries::set_level(&e.conn, 1, per_lib).unwrap();
+            e.conn
+                .execute(
+                    "INSERT INTO preference (key, value) VALUES ('circuit.state',?1)
+                     ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    params![circuit],
+                )
+                .unwrap();
+            let expected_circuit = match circuit {
+                "Probation" => mt_core::CircuitState::Probation,
+                "Suspended" => mt_core::CircuitState::Suspended,
+                _ => mt_core::CircuitState::Auto,
+            };
+            assert_eq!(
+                crate::automation::circuit_state(&e.conn),
+                expected_circuit,
+                "{case}: 熔断状态应传播到写入闸门"
+            );
+            if readonly_lock {
+                lock_with(&e.conn, "business", "readonly", "track", Some("1"));
+            }
+
             let level = requested_automation_level(&e.conn, track_id);
-            assert_eq!(level, expected, "批量接受应声明当前生效级别");
-            // 生效级别再把请求封顶：批量路径传的就是 base，结果应等于 base
-            let eff =
-                effective_automation_level(&e.conn, &ConfirmSourceDto::Policy { level }, track_id);
+            assert_eq!(level, expected_level, "{case}: 批量接受应声明当前生效级别");
+            // 生效级别再把请求封顶：批量路径传的就是 base，结果应等于 base。
+            let source = ConfirmSourceDto::Policy { level };
+            let eff = effective_automation_level(&e.conn, &source, track_id);
             let eff_num = match eff {
                 crate::policy::Level::L0 => 0,
                 crate::policy::Level::L1 => 1,
                 crate::policy::Level::L2 => 2,
                 crate::policy::Level::L3 => 3,
             };
-            assert_eq!(eff_num, expected, "生效级别应与配置一致");
+            assert_eq!(eff_num, expected_level, "{case}: 生效级别应与配置一致");
+
+            // 用批量路径同款 PatchRequest 真走一次闸门，确认新配置级别没有绕过
+            // L0 / Suspended / readOnly 三道既有规则。
+            let req = PatchRequest {
+                track_id: track_id as i32,
+                changes: vec![FieldChangeDto {
+                    field: "title".into(),
+                    from: None,
+                    to: Some(format!("{case}-title")),
+                }],
+                source,
+                request_id: None,
+                confidence: Some(0.99),
+            };
+            let (kept, skipped) = gate_and_filter(&e.conn, &req, track_id).unwrap();
+            assert_eq!(kept.len(), expected_kept, "{case}: 闸门保留字段数");
+            match expected_reason {
+                Some(reason) => assert_eq!(
+                    skipped.first().map(|s| s.reason.as_str()),
+                    Some(reason),
+                    "{case}: 闸门跳过原因"
+                ),
+                None => assert!(skipped.is_empty(), "{case}: 不该有跳过字段"),
+            }
         }
+    }
+
+    /// #193 / SR-193-1：真跑 `api_scrape_apply_all`，从 tag_version.decision_json
+    /// 读回「实际到达 accept_proposal 的 PatchRequest.source.level」。
+    /// 不再自证：调用点若在 seam 之后再写死 `Policy { level: 1 }`，这里必然失败。
+    #[tokio::test]
+    async fn batch_accept_request_carries_configured_level_e2e() {
+        use axum::extract::State;
+        use std::sync::{Arc, Mutex};
+
+        // 生产读取方把空串当作「未设置」；scrape 的 RAII guard 恢复时也可能留下空串。
+        // 非空值会禁用 apply-all worker，本测试必须拒绝。
+        let no_workers = std::env::var("MT_NO_WORKERS").unwrap_or_default();
+        assert!(
+            no_workers.is_empty(),
+            "本测试需要 apply-all 后台任务真实运行（MT_NO_WORKERS 未设置或空串）"
+        );
+
+        fn seed_track(conn: &Connection, id: i64, title: Option<&str>) {
+            conn.execute(
+                "INSERT INTO track (id, library_id, path_key, rel_path, cover_at)
+                 VALUES (?1, 1, ?2, ?2, unixepoch())",
+                params![id, format!("track-{id}.wav")],
+            )
+            .unwrap();
+            let tags = mt_core::TagSet {
+                title: title.map(str::to_string),
+                ..Default::default()
+            };
+            let json = mt_db::tags_json(&tags).unwrap();
+            mt_db::repo::upsert_tag_row(conn, id, &tags, "{}", &mt_db::stable_hash(&json)).unwrap();
+        }
+
+        fn seed_proposal(
+            conn: &Connection,
+            track_id: i64,
+            score: f64,
+            to: &str,
+            from: Option<&str>,
+        ) {
+            let mut prop =
+                serde_json::json!({ "field": "title", "to": to, "source": "musicbrainz" });
+            if let Some(f) = from {
+                prop["from"] = serde_json::json!(f);
+            }
+            let payload = serde_json::json!({ "proposals": [prop] }).to_string();
+            conn.execute(
+                "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+                 VALUES (?1, 'pending', ?2, ?3, unixepoch())",
+                params![track_id, score, payload],
+            )
+            .unwrap();
+        }
+
+        fn wait_done(conn: &Connection) {
+            let start = std::time::Instant::now();
+            loop {
+                let status: String = conn
+                    .query_row(
+                        "SELECT status FROM job WHERE kind='scrape-apply' ORDER BY id DESC LIMIT 1",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or_default();
+                if status == "done" || status == "failed" {
+                    return;
+                }
+                assert!(
+                    start.elapsed() < std::time::Duration::from_secs(10),
+                    "apply-all 后台任务超时（status={status}）"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+
+        fn decision_of(conn: &Connection, track_id: i64) -> serde_json::Value {
+            let raw: Option<String> = conn
+                .query_row(
+                    "SELECT decision_json FROM tag_version WHERE track_id=?1 ORDER BY id DESC LIMIT 1",
+                    params![track_id],
+                    |r| r.get(0),
+                )
+                .ok();
+            serde_json::from_str(&raw.expect("写入应留下决策记录")).unwrap()
+        }
+
+        let mut seen = Vec::new();
+        for (global, expected_level, overwrite_status, writes_at_086) in [
+            ("1", 1u8, "pending", false),
+            ("2", 2u8, "accepted", false),
+            ("3", 3u8, "accepted", true),
+        ] {
+            let e = env(&format!("batch-accept-e2e-L{global}"));
+            let fill_id = 100 + expected_level as i64;
+            let overwrite_id = 200 + expected_level as i64;
+            seed_track(&e.conn, fill_id, None); // 空标题：L1 也能补空写入 → 一定留下决策记录
+            seed_track(&e.conn, overwrite_id, Some("旧标题")); // 已有值：L1 只补空，应跳过
+            seed_proposal(&e.conn, fill_id, 0.99, &format!("补空-L{global}"), None);
+            seed_proposal(
+                &e.conn,
+                overwrite_id,
+                0.95,
+                &format!("覆盖-L{global}"),
+                Some("旧标题"),
+            );
+            e.conn
+                .execute(
+                    "INSERT INTO preference (key, value) VALUES ('automation_level',?1)
+                     ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    params![global],
+                )
+                .unwrap();
+            crate::libraries::set_level(&e.conn, 1, "").unwrap();
+
+            // 用文件库构造 AppState：handler 的后台线程与 cover 收尾都读同一个库。
+            let db_path = e.dir.join("data/t.db");
+            let db = Arc::new(Mutex::new(mt_db::open_migrated(&db_path).unwrap()));
+            let st = crate::AppState {
+                data_dir: e.dir.join("data"),
+                db_path,
+                music_dir: None,
+                read_only: false,
+                db: db.clone(),
+                auth: Arc::new(crate::auth::Auth::new(None, None, true)),
+                jobs: crate::jobs::JobHub::new(db),
+                cancel: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            };
+
+            let resp = crate::routes::scrape::api_scrape_apply_all(State(st)).await;
+            assert_eq!(resp.status(), axum::http::StatusCode::OK);
+            wait_done(&e.conn);
+
+            // 关键断言：决策审计里记下的 requested_level 就是请求 source 的级别，
+            // 它由真实 handler 构造的请求一路带到 accept_proposal。
+            let d = decision_of(&e.conn, fill_id);
+            assert_eq!(
+                d["requested_level"], expected_level,
+                "到达 accept_proposal 的 source.level 必须是配置生效级别"
+            );
+            assert_eq!(d["level"], expected_level, "生效级别");
+            assert_eq!(d["source"], format!("policy-L{expected_level}"));
+            assert_eq!(d["origin"], "scrape");
+
+            // L1/L2/L3 写入差异：同一分数覆盖已有值，L1 只补空 → 留 pending；
+            // L2/L3 写入 → accepted，且决策记录带同样的请求级别。
+            let status: String = e
+                .conn
+                .query_row(
+                    "SELECT status FROM scrape_proposal WHERE track_id=?1",
+                    params![overwrite_id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(status, overwrite_status, "L{global} 覆盖写入结果");
+            if expected_level > 1 {
+                assert_eq!(
+                    decision_of(&e.conn, overwrite_id)["requested_level"],
+                    expected_level
+                );
+            } else {
+                let versions: i64 = e
+                    .conn
+                    .query_row(
+                        "SELECT count(*) FROM tag_version WHERE track_id=?1",
+                        params![overwrite_id],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(versions, 0, "L1 不许覆盖已有值");
+            }
+
+            // 低分覆盖 0.86（floor 显式 0.85）：只有 L3 能写；级别取自上面
+            // 真实链路观测到的值，而不是测试自己算出来的。
+            let observed = d["requested_level"].as_u64().unwrap_or(0) as u8;
+            let policy_level = match observed {
+                0 => crate::policy::Level::L0,
+                1 => crate::policy::Level::L1,
+                2 => crate::policy::Level::L2,
+                _ => crate::policy::Level::L3,
+            };
+            let (kept, skipped) = filter_by_policy_with_circuit(
+                vec![FieldChange {
+                    field: mt_core::Field::Title,
+                    from: Some("旧标题".into()),
+                    to: Some("低分标题".into()),
+                }],
+                &mt_core::TagSet {
+                    title: Some("旧标题".into()),
+                    ..Default::default()
+                },
+                Some(0.86),
+                policy_level,
+                mt_core::CircuitState::Auto,
+                0.85,
+            );
+            assert_eq!(
+                kept.len() == 1,
+                writes_at_086,
+                "L{global} 在 0.86 的写入判定"
+            );
+            assert_eq!(skipped.len() + kept.len(), 1);
+            seen.push((expected_level, status, kept.len() == 1));
+        }
+        assert_eq!(
+            seen,
+            vec![
+                (1, "pending".to_string(), false),
+                (2, "accepted".to_string(), false),
+                (3, "accepted".to_string(), true),
+            ],
+            "L1/L2/L3 必须写出可区分的结果"
+        );
     }
 
     /// 决策审计：写盘后版本行里要能回答「当时凭什么这么写」。

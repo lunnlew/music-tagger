@@ -103,7 +103,7 @@ export function SettingsSourcesPage() {
         </Link>
       }
     >
-      <div className="form-section">
+      <div className="form-section" data-testid="sources-list">
         <h2>
           {t("已启用的源", lang)}
           <Hint text={t("关闭 MusicBrainz 后，/api/match 会直接告诉你「源已禁用」，不会静默返回空。", lang)} />
@@ -115,7 +115,7 @@ export function SettingsSourcesPage() {
         </p>
 
         {(live ? list : []).map((s) => (
-          <div className={`src-item${s.enabled ? " on" : ""}`} key={s.id}>
+          <div className={`src-item${s.enabled ? " on" : ""}`} key={s.id} data-testid={`source-row-${s.id}`}>
             <span className="src-ico">{s.id === "musicbrainz" ? "MB" : "NFO"}</span>
             <div>
               <div className="src-name">{t(s.name)}</div>
@@ -126,6 +126,7 @@ export function SettingsSourcesPage() {
             </div>
             <span className="src-score">{`${(s.trust * 100).toFixed(1)}%`}</span>
             <button
+              data-testid={`source-toggle-${s.id}`}
               className={`switch${s.enabled ? " on" : ""}`}
               style={{ border: 0, padding: 0, background: "none", cursor: "pointer" }}
               aria-label={`${t("切换")} ${t(s.name)}`}

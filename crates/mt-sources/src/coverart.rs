@@ -64,8 +64,8 @@ struct Thumbs {
 
 pub struct CoverArtArchive {
     client: Box<dyn HttpGet>,
-    rate: RateLimiter,
-    cache: TtlCache,
+    rate: std::sync::Arc<RateLimiter>,
+    cache: std::sync::Arc<TtlCache>,
     base: String,
     ua: String,
 }
@@ -84,15 +84,16 @@ impl CoverArtArchive {
     pub fn with_client(client: Box<dyn HttpGet>, base: String, ua: String) -> Self {
         Self {
             client,
-            // CAA 没有明确限流，但对 archive.org 后端保持克制：2/s
-            rate: RateLimiter::new(2.0),
-            cache: TtlCache::new(Duration::from_hours(24 * 7)),
+            // CAA 没有明确限流，但对 archive.org 后端保持克制：2/s。
+            // 进程级共享，避免同专辑封面被每个实例各查一次。
+            rate: crate::rate::shared("coverart", 2.0),
+            cache: crate::cache::shared("coverart", Duration::from_hours(24 * 7)),
             base,
             ua: ua.trim().to_string(),
         }
     }
 
-    /// 发行下的所有封面。无封面（404 → 空响应体）返回空 vec。
+    /// 发行下的所有封面。无封面（显式接受 404 → 空响应体）返回空 vec。
     pub fn release_images(&self, mbid: &str) -> Result<Vec<CoverImage>, SourceError> {
         let mbid = mbid.trim();
         if mbid.is_empty() {
@@ -104,7 +105,7 @@ impl CoverArtArchive {
             None => {
                 let b = run_isolated(RetryPolicy::default(), || {
                     self.rate.wait();
-                    self.client.get(
+                    self.client.get_or_empty(
                         &url,
                         &[
                             ("User-Agent", self.ua.as_str()),
@@ -113,11 +114,15 @@ impl CoverArtArchive {
                     )
                 })
                 .map_err(SourceError::from)?;
-                self.cache.put(&url, b.clone());
+                // 瞬时空响应（404 → 空体）不进进程级长期缓存：否则服务恢复后的
+                // 真实封面会被空结果挡住整整 7 天。只缓存非空响应体。
+                if !b.trim().is_empty() {
+                    self.cache.put(&url, b.clone());
+                }
                 b
             }
         };
-        // 404 会被 HttpGet 映射成空串
+        // 本源明确选择旧语义：404 → 空串 → 无封面
         if body.trim().is_empty() {
             return Ok(Vec::new());
         }
@@ -164,12 +169,26 @@ pub fn rank_images(mut images: Vec<CoverImage>) -> Vec<CoverImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::http::FakeClient;
+    use crate::http::{FakeClient, SequenceClient};
 
     fn caa_with(url: &str, body: &str) -> CoverArtArchive {
         let mut f = FakeClient::new();
         f.responses.insert(url.to_string(), body.to_string());
         CoverArtArchive::with_client(Box::new(f), "https://caa.test".into(), "ua".into())
+    }
+
+    #[test]
+    fn instances_share_process_rate_and_cache() {
+        let a = caa_with("https://caa.test/release/x", "{}");
+        let b = caa_with("https://caa.test/release/y", "{}");
+        assert!(
+            std::sync::Arc::ptr_eq(&a.rate, &b.rate),
+            "同进程多个 CAA 实例必须共享限流预算"
+        );
+        assert!(
+            std::sync::Arc::ptr_eq(&a.cache, &b.cache),
+            "同进程多个 CAA 实例必须共享响应缓存"
+        );
     }
 
     #[test]
@@ -194,9 +213,32 @@ mod tests {
 
     #[test]
     fn empty_body_means_no_cover_not_error() {
-        // HttpGet 把 404 变成空串
+        // 本源显式选择 get_or_empty：404 → 空串 → 无封面
         let caa = caa_with("https://caa.test/release/none", "");
         assert!(caa.release_images("none").unwrap().is_empty());
+    }
+
+    #[test]
+    fn empty_response_is_not_cached() {
+        // RED 回归：第一次是瞬时空响应（404 → 空体），第二次是真实图片。
+        // 若空响应被 cache.put 进长期缓存，第二次仍读到空体 → 断言失败。
+        let client = SequenceClient::new(vec![
+            String::new(),
+            r#"{"images":[{"front":true,"image":"https://img/real.jpg"}]}"#.to_string(),
+        ]);
+        let caa =
+            CoverArtArchive::with_client(Box::new(client), "https://caa.test".into(), "ua".into());
+        assert!(
+            caa.release_images("mbid-flaky-empty").unwrap().is_empty(),
+            "第一次空响应应视为无封面"
+        );
+        let second = caa.release_images("mbid-flaky-empty").unwrap();
+        assert_eq!(
+            second.len(),
+            1,
+            "第二次必须重新请求并拿到真实封面；瞬时空响应不应进缓存"
+        );
+        assert_eq!(second[0].image, "https://img/real.jpg");
     }
 
     #[test]

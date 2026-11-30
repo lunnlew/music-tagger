@@ -1,0 +1,203 @@
+/* U3 候选打分构成：语义表格；窄容器降级为卡片，标签由 data-label 注入。 */
+
+.sb-section {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 8px 12px 12px;
+}
+
+.sb-heading {
+  margin: 0 0 var(--s2);
+  padding: 0;
+}
+
+.sb-note {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: var(--t-xs);
+  line-height: 1.6;
+}
+
+.sb-wrap {
+  container: score-table / inline-size;
+  overflow: auto;
+  max-inline-size: 100%;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--surface-solid);
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+}
+
+.sb-table {
+  inline-size: 100%;
+  min-inline-size: 640px;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: var(--t-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.sb-table caption {
+  padding: 8px 10px;
+  color: var(--muted);
+  text-align: left;
+  line-height: 1.5;
+}
+
+.sb-table thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 2;
+  background: var(--surface-2);
+}
+
+/* 外壳给 tbody tr 设了固定行高；这里每格两行，必须让行随内容长高。 */
+.sb-table tbody tr {
+  height: auto;
+}
+
+.sb-table thead th {
+  padding: 6px 8px;
+  border-block-end: 1px solid var(--line);
+  color: var(--muted);
+  font-weight: 600;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.sb-table tbody th,
+.sb-table tbody td {
+  padding: 6px 8px;
+  border-block-end: 1px solid var(--line);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.sb-table tbody th {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 1;
+  max-inline-size: 190px;
+  background: var(--surface-solid);
+  text-align: left;
+  font-weight: 500;
+}
+
+.sb-src {
+  display: inline-block;
+  padding: 0 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-pill, 999px);
+  color: var(--muted);
+  font-size: var(--f-2xs);
+}
+
+.sb-title {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sb-total .sb-val {
+  color: var(--primary-deep);
+  font-size: var(--t-sm);
+  font-weight: 600;
+}
+
+.sb-bar {
+  display: block;
+  inline-size: 56px;
+  block-size: 3px;
+  margin-block-start: 3px;
+  margin-inline-start: auto;
+  border-radius: 2px;
+  background: var(--track);
+}
+
+.sb-bar i {
+  display: block;
+  block-size: 100%;
+  border-radius: inherit;
+  background: var(--primary);
+}
+
+.sb-sub {
+  display: block;
+  color: var(--muted);
+  font-size: var(--f-2xs);
+}
+
+.sb-ev {
+  display: block;
+  color: var(--accent);
+  font-size: var(--f-2xs);
+}
+
+.sb-unknown {
+  opacity: 0.55;
+}
+
+.sb-na {
+  color: var(--muted);
+}
+
+@container score-table (inline-size < 640px) {
+  .sb-table {
+    min-inline-size: 0;
+  }
+
+  .sb-table,
+  .sb-table tbody,
+  .sb-table tr,
+  .sb-table th,
+  .sb-table td {
+    display: block;
+  }
+
+  .sb-table thead {
+    display: none;
+  }
+
+  /* table 改成 block 后 caption 仍是 table-caption，会缩成内容宽度竖排。 */
+  .sb-table caption {
+    display: block;
+    inline-size: 100%;
+    padding: 0 0 8px;
+  }
+
+  .sb-table tr {
+    padding: 8px 10px;
+    border-block-end: 1px solid var(--line-strong);
+  }
+
+  .sb-table tbody th {
+    position: static;
+    max-inline-size: none;
+    padding: 0 0 6px;
+    border: 0;
+  }
+
+  .sb-table tbody td {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    padding: 3px 0;
+    border: 0;
+    text-align: right;
+    white-space: normal;
+  }
+
+  /* 文本标签，无图标，屏幕阅读器也能读到列名。 */
+  .sb-table tbody td::before {
+    content: attr(data-label) ": ";
+    margin-inline-end: auto;
+    color: var(--muted);
+  }
+
+  .sb-bar {
+    display: none;
+  }
+}

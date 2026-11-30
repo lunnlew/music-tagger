@@ -38,7 +38,7 @@ impl mt_sources::textsearch::TextHit for Cand {
 
 /// QQ 音乐兜底。
 pub fn maybe(conn: &Connection, track_id: i64) -> Fallback {
-    if !enabled("MT_QQ_FALLBACK", "qq.fallback", track_id, "qq") {
+    if !enabled(conn, "qq", track_id, "qq") {
         return Fallback::Disabled;
     }
     // QQ 在冷却中 → 直接跳过。QQ 的接口会整站返回 500（实测 2026-11-26），
@@ -69,12 +69,7 @@ pub fn maybe(conn: &Connection, track_id: i64) -> Fallback {
 
 /// 网易云兜底（搜索接口不给年份，只补标题/艺术家/专辑）。
 pub fn maybe_netease(conn: &Connection, track_id: i64) -> Fallback {
-    if !enabled(
-        "MT_NETEASE_FALLBACK",
-        "netease.fallback",
-        track_id,
-        "netease",
-    ) {
+    if !enabled(conn, "netease", track_id, "netease") {
         return Fallback::Disabled;
     }
     // 被限流时**不能**当成「无匹配」：那会把成千上万首记成 failed/skip，
@@ -285,27 +280,15 @@ pub(crate) mod rate_guard {
     }
 }
 
-/// 该源是否启用：界面配置 > 环境变量 > 默认开。
-/// `env` 只是兜底（界面对应项清空时用），`key` 是配置表里的键。
-fn enabled(env: &str, key: &str, track_id: i64, label: &str) -> bool {
-    if let Some(v) = crate::config::cached(key) {
-        let on = !matches!(
-            v.trim().to_ascii_lowercase().as_str(),
-            "0" | "false" | "off" | "no"
-        );
-        if !on {
-            tracing::debug!(target: "mt_server::fallback", track_id, source = label,
-                "fallback: 已关闭");
-            return false;
-        }
-        return true;
-    }
-    if std::env::var(env).ok().as_deref() == Some("0") {
+/// 该源是否启用（#102）：统一走 `source_enabled` 判定——读界面写入的活配置，
+/// 再回落到环境变量与默认值；不再用 `config::cached` 的进程快照（可能过期）。
+fn enabled(conn: &Connection, id: &str, track_id: i64, label: &str) -> bool {
+    let on = crate::config::source_enabled(conn, id).unwrap_or(false);
+    if !on {
         tracing::debug!(target: "mt_server::fallback", track_id, source = label,
             "fallback: 已关闭");
-        return false;
     }
-    true
+    on
 }
 
 pub fn maybe_with<F>(
@@ -421,7 +404,7 @@ where
     // known=`AIKA_Moon Jelly` 做原始串包含，`loses_artist_info` 误判成「会抹掉
     // 合作歌手」，把本该命中的候选整条丢掉。用 join(" & ") 后归一串相等，
     // 集合语义成立；真正从多人变单人（`周杰伦 袁咏琳` → `周杰伦`）仍会被挡。
-    let cand_artist_full = hit.artists.join(" & ");
+    let cand_artist_full = join_artists(&hit.artists);
     if let Some(known) = artist_hint
         .as_deref()
         .map(str::trim)
@@ -450,6 +433,7 @@ where
             to: to.to_string(),
             source: label.to_string(),
             script_only: is_script_only(from, to),
+            alternatives: Vec::new(),
         });
     };
     push("title", Some(title), &hit.title);
@@ -490,7 +474,7 @@ where
         reason: format!("{}：{} 分 {:.2}", label_name(label), hit.title, score),
         meta: TrackMeta {
             title: Some(hit.title.clone()),
-            artist: Some(hit.artists.join(" & ")),
+            artist: Some(join_artists(&hit.artists)),
             // 现场/合辑文件的源专辑不是这个文件所属的专辑：不让它参与打分。
             album: if skip_album { None } else { hit.album.clone() },
             // #39：候选自身的时长/年份才是独立证据；不能抄本地时长，
@@ -502,6 +486,20 @@ where
         },
         fingerprint_miss: false,
     })
+}
+
+/// 把源返回的歌手列表拼成一个名字串：丢掉空白名、按首次出现去重（保留顺序）。
+/// 源偶尔返回 `["周杰伦", ""]` 或重复名，直接 `join(" & ")` 会把空名/重复名
+/// 一起写进提案值和 meta 表。
+fn join_artists(artists: &[String]) -> String {
+    let mut names: Vec<&str> = Vec::new();
+    for name in artists {
+        let name = name.trim();
+        if !name.is_empty() && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names.join(" & ")
 }
 
 fn label_name(label: &str) -> &str {
@@ -671,13 +669,21 @@ mod tests {
 
     /// #39：候选的时长/年份必须作为独立证据进入 meta，不能抄本地时长、丢掉年份。
     /// 表驱动覆盖有/无时长、有/无年份。
+    ///
+    /// F-68-1：原第二行 `(None, None, ..)` 没有差异提案 → `NoHit`，meta 断言不执行；
+    /// `NoHit` 分支又只断言输入，等于自证。补一行「候选无时长、但年份与本地
+    /// 1992 不同」的 `Hit` 用例，并显式断言每行的命中预期，缺失时长那行才真正
+    /// 验证 `meta.duration_sec == 0` 而不是悄悄借走本地的 223。
     #[test]
     fn candidate_duration_and_year_are_carried_into_meta_table() {
-        for (cand_duration, cand_year, want_duration, want_year) in [
-            (Some(215), Some(2008), 215, Some(2008)),
-            (None, None, 0, None),
+        for (cand_duration, cand_year, want_duration, want_year, want_hit) in [
+            (Some(215), Some(2008), 215, Some(2008), true),
+            (None, None, 0, None, false),
+            // 候选无时长（选队按 d_sim=0.5 仍会给约 0.925 分），但年份 2008
+            // 与本地 1992 有差异 → 有提案 → Hit；此时 meta 的时长必须是 0。
+            (None, Some(2008), 0, Some(2008), true),
         ] {
-            let conn = db_with("稻香", "周杰伦"); // 本地时长 223
+            let conn = db_with("稻香", "周杰伦"); // 本地时长 223，本地年份 1992
             let f = maybe_with(&conn, 1, "qq", |_q, _n| {
                 Ok(vec![Cand {
                     title: "稻香".into(),
@@ -687,6 +693,11 @@ mod tests {
                     duration_sec: cand_duration,
                 }])
             });
+            assert_eq!(
+                matches!(&f, Fallback::Hit(_)),
+                want_hit,
+                "候选时长={cand_duration:?} 年份={cand_year:?} 的命中预期不符：{f:?}"
+            );
             match f {
                 Fallback::Hit(hit) => {
                     assert_eq!(
@@ -696,9 +707,9 @@ mod tests {
                     assert_eq!(hit.meta.year, want_year, "候选年份应进入证据");
                 }
                 Fallback::NoHit => {
-                    // 候选无时长而本地有时长：选队守卫直接否决，同样没有把
-                    // 本地时长借给候选加分，符合 #39 的安全语义。
-                    assert!(cand_duration.is_none());
+                    // 候选与本地标签无差异 → `props.is_empty()` → 无提案，
+                    // 这一行不产出 meta；命中预期已在上方断言，避免自证。
+                    assert!(!want_hit);
                 }
                 other => panic!("意外的兜底结果：{other:?}"),
             }
@@ -779,6 +790,179 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// F-66-3：现有 `周杰伦`/`小心绪` 反例在 `a_sim < 0.35` 处就被召回过滤，
+    /// 削弱歌手守卫也不会让测试变红。这里把四个已知歌手中的一个替换掉：
+    /// 集合相似度 0.6 足以通过召回，却仍不满足 `same_artist` 的 0.7 门槛。
+    #[test]
+    fn same_artist_guard_rejects_recall_surviving_artist_mismatch() {
+        use std::fmt;
+        use std::sync::{Arc, Mutex};
+        use tracing::field::{Field, Visit};
+        use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
+
+        const TITLE: &str = "同一首歌";
+        const KNOWN: &str = "周杰伦 & 袁咏琳 & 林俊杰 & 蔡依林";
+        let candidate_artists = vec![
+            "周杰伦".to_string(),
+            "袁咏琳".to_string(),
+            "林俊杰".to_string(),
+            "五月天".to_string(),
+        ];
+        let cand_full = join_artists(&candidate_artists);
+        let make_hits = || {
+            vec![Cand {
+                title: TITLE.to_string(),
+                artists: candidate_artists.clone(),
+                album: None,
+                year: None,
+                duration_sec: Some(223),
+            }]
+        };
+
+        // 先证明反例活过了召回与分差过滤；否则 NoHit 可能来自更早的门槛。
+        let hits = make_hits();
+        let picked =
+            mt_sources::textsearch::pick_best_with_margin(TITLE, Some(KNOWN), Some(223), &hits);
+        assert!(
+            picked.is_some(),
+            "反例必须先通过召回/分差过滤，才能证明是歌手守卫拒绝：{picked:?}"
+        );
+        assert!(
+            !same_artist(KNOWN, &cand_full) && !loses_artist_info(KNOWN, &cand_full),
+            "反例应只命中 `!same_artist` 分支，而不是「抹掉合作歌手」分支"
+        );
+
+        #[derive(Default, Debug)]
+        struct Fields {
+            message: Option<String>,
+            known: Option<String>,
+            cand: Option<String>,
+        }
+
+        impl Fields {
+            fn set(&mut self, field: &Field, value: String) {
+                match field.name() {
+                    "message" => self.message = Some(value),
+                    "known" => self.known = Some(value),
+                    "cand" => self.cand = Some(value),
+                    _ => {}
+                }
+            }
+        }
+
+        impl Visit for Fields {
+            fn record_str(&mut self, field: &Field, value: &str) {
+                self.set(field, value.to_string());
+            }
+            fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+                self.set(field, format!("{value:?}"));
+            }
+        }
+
+        struct Capture(Arc<Mutex<Vec<Fields>>>);
+        impl<S: tracing::Subscriber> Layer<S> for Capture {
+            fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+                if event.metadata().target() != "mt_server::fallback" {
+                    return;
+                }
+                let mut fields = Fields::default();
+                event.record(&mut fields);
+                self.0
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .push(fields);
+            }
+        }
+
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::registry().with(Capture(events.clone()));
+        let conn = db_with(TITLE, KNOWN);
+        let fallback = tracing::subscriber::with_default(subscriber, || {
+            maybe_with(&conn, 1, "qq", |_q, _n| Ok(make_hits()))
+        });
+        assert!(
+            matches!(fallback, Fallback::NoHit),
+            "召回已通过的错配候选必须被拒绝：{fallback:?}"
+        );
+
+        let events = events
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let guard_events: Vec<_> = events
+            .iter()
+            .filter(|e| {
+                e.message
+                    .as_deref()
+                    .is_some_and(|m| m.contains("候选歌手与已知歌手不符"))
+            })
+            .collect();
+        assert_eq!(
+            guard_events.len(),
+            1,
+            "应恰好有一条歌手守卫拒绝日志：{events:?}"
+        );
+        let guard = guard_events[0];
+        assert!(
+            guard.known.as_deref().is_some_and(|v| v.contains("蔡依林")),
+            "拒绝日志应记录完整已知歌手集合：{guard:?}"
+        );
+        assert!(
+            guard.cand.as_deref().is_some_and(|v| v.contains("五月天")),
+            "拒绝日志应记录完整候选歌手集合：{guard:?}"
+        );
+    }
+
+    /// F-59-3：源返回空名/重名时，提案值和 meta 表都不能带垃圾。
+    #[test]
+    fn join_artists_drops_blank_names_and_deduplicates() {
+        assert_eq!(join_artists(&["周杰伦".into(), "".into()]), "周杰伦");
+        assert_eq!(
+            join_artists(&[" ".into(), "周杰伦".into(), "\t".into()]),
+            "周杰伦"
+        );
+        assert_eq!(
+            join_artists(&[
+                "周杰伦".into(),
+                "周杰伦".into(),
+                "袁咏琳".into(),
+                "周杰伦".into()
+            ]),
+            "周杰伦 & 袁咏琳",
+            "去重保留首次出现顺序"
+        );
+        assert_eq!(join_artists(&[]), "");
+    }
+
+    /// F-59-3：两处 join 都必须走清洗后的歌手串——提案值与 meta 表同时验证。
+    #[test]
+    fn blank_and_duplicate_artist_names_cleaned_at_both_join_sites() {
+        // 本地没有歌手，提案才会真正产出（有歌手且与清洗值相等时 push 会跳过）。
+        let conn = db_with("稻香", "");
+        let f = maybe_with(&conn, 1, "qq", |_q, _n| {
+            Ok(vec![Cand {
+                title: "稻香".into(),
+                artists: vec!["周杰伦".into(), "".into(), "  ".into(), "周杰伦".into()],
+                album: None,
+                year: None,
+                duration_sec: Some(223),
+            }])
+        });
+        let Fallback::Hit(hit) = f else {
+            panic!("应命中：{f:?}");
+        };
+        let proposal = hit
+            .proposals
+            .iter()
+            .find(|p| p.field == "artist")
+            .map(|p| p.to.as_str());
+        assert_eq!(proposal, Some("周杰伦"), "提案值不能含空白名/重名");
+        assert_eq!(
+            hit.meta.artist.as_deref(),
+            Some("周杰伦"),
+            "meta 表不能含空白名/重名"
+        );
     }
 
     #[test]
@@ -929,5 +1113,30 @@ mod tests {
         assert!(album_needs_source(Some("Disc 2")));
         assert!(album_needs_source(None));
         assert!(album_needs_source(Some("  ")));
+    }
+
+    /// #102：QQ / 网易云的运行时开关必须读统一判定（活的 preference），
+    /// 不能只看进程缓存的默认值——否则界面写入 `qq.fallback=0` 后仍会出网。
+    /// 用没有曲目行的空库：一旦门闩没生效，就会继续查库并返回 `NoTitle` 而不是 `Disabled`。
+    #[test]
+    fn closing_fallback_source_yields_disabled_without_request() {
+        for (key, label) in [("qq.fallback", "qq"), ("netease.fallback", "netease")] {
+            let conn = mt_db::open_migrated(":memory:").unwrap();
+            crate::config::save(&conn, key, Some("0")).unwrap();
+            assert_eq!(
+                crate::config::source_enabled(&conn, label),
+                Some(false),
+                "统一判定必须读到界面刚写入的关闭值"
+            );
+            let got = if label == "qq" {
+                maybe(&conn, 1)
+            } else {
+                maybe_netease(&conn, 1)
+            };
+            assert!(
+                matches!(got, Fallback::Disabled),
+                "{label} 关闭后不得继续走请求路径，实际={got:?}"
+            );
+        }
     }
 }

@@ -502,6 +502,119 @@ pub fn cached_bool(key: &str) -> bool {
     }
 }
 
+/// 数据源开关的旧独立配置键：`/api/config` 设置页仍是这些键的唯一写入入口。
+/// 统一判定必须读「活的」旧键，不能读迁移时留下的影子副本（issue #113）。
+const SOURCE_ENABLED_LEGACY: &[(&str, &str)] = &[
+    ("acoustid", "acoustid.enabled"),
+    ("discogs", "discogs.enabled"),
+    ("qq", "qq.fallback"),
+    ("netease", "netease.fallback"),
+    // #101 Background 点名的旧独立配置：MB 文本兜底也是用户可显式关闭的开关。
+    // 单列为 `text-fallback` 判定（不折进 `musicbrainz`——那是「整源是否可用」，
+    // 文本兜底只是其中一条查询路径）。#102 切换调用点时须让 textsource 的门闩
+    // 继续读这个 id，否则显式关闭会在切换后丢失（issue #113 / R23-F112-1）。
+    ("text-fallback", "scrape.text_fallback"),
+];
+
+/// 开关存在 `/api/sources` 的 `sources` JSON（`SourceInfo.enabled`）里的源。
+const SOURCE_ENABLED_IN_SOURCES_JSON: &[&str] = &["musicbrainz", "nfo"];
+
+/// 没有用户开关、始终可用的源：登记后调用方不必再用 `unwrap_or(true)` 兜底误开。
+/// 覆盖断言引用 `coversource::CAA_SOURCE_ID`（候选实际发出的 id），`caa`/`coverart` 留作别名。
+const SOURCE_ENABLED_ALWAYS_ON: &[&str] = &[
+    "caa",
+    "coverart",
+    crate::coversource::CAA_SOURCE_ID,
+    "itunes",
+];
+
+/// 只写影子键的键名。**只写（write-only）旧兼容数据**：
+/// `source_enabled` 从不读它，见 `migrate_source_enabled`（issue #113 / R24-F112-1）。
+///
+/// #231 显式契约：迁移**有意**写这些影子行（只为兼容仍读该键的旧版本），
+/// `source_enabled` **永不**读影子键；由 `tests::shadow_row_contract_guard` 守卫。
+fn unified_enabled_key(id: &str) -> String {
+    format!("sources.{id}.enabled")
+}
+
+pub(crate) fn parse_enabled(v: &str) -> bool {
+    !matches!(
+        v.trim().to_ascii_lowercase().as_str(),
+        "0" | "false" | "no" | "off" | ""
+    )
+}
+
+/// 统一数据源开关判定。`None` 只表示未知 id；已登记 id 一律返回 `Some`，
+/// 调用方不必 `unwrap_or(true)` 把用户已关的源误开。
+///
+/// 优先级（issue #113）：
+/// 1. 界面写入的旧独立键——**活**的值，迁移后用户再切换或清回默认都必须立即生效；
+/// 2. 旧 spec 默认值 / 环境变量。
+///
+/// 回填的 `sources.<id>.enabled` 不参与判定：影子键一旦被读取，用户在界面清空
+/// （`PUT /api/config` 的 `value: null`）后旧值就会复活并冻结开关。
+/// 这条「永不读影子键」的契约由 `tests::shadow_row_contract_guard` 显式守卫（issue #231）。
+#[allow(dead_code)]
+pub fn source_enabled(conn: &Connection, id: &str) -> Option<bool> {
+    if let Some((_, legacy)) = SOURCE_ENABLED_LEGACY.iter().find(|(known, _)| *known == id) {
+        if let Some(v) = stored(conn, legacy) {
+            return Some(parse_enabled(&v));
+        }
+        return value_bool(conn, legacy);
+    }
+    if SOURCE_ENABLED_IN_SOURCES_JSON.contains(&id) {
+        // sources JSON 里没有该条目时不猜「开」——用户从清单里移除就是关闭。
+        return Some(
+            crate::sources::load(conn)
+                .iter()
+                .find(|s| s.id == id)
+                .is_some_and(|s| s.enabled),
+        );
+    }
+    if SOURCE_ENABLED_ALWAYS_ON.contains(&id) {
+        return Some(true);
+    }
+    None
+}
+
+/// 把旧独立键里显式保存过的值回填到统一键（幂等）。
+///
+/// 写出的 `sources.<id>.enabled` 行是**只写（write-only）的旧兼容影子数据**：
+/// 仅为兼容仍会读该键的旧版本而保留，`source_enabled` 从不读取它们。
+/// 这只是兼容旧配置的回填，**不参与运行时优先级**：判定永远读上面的活旧键，
+/// 因此迁移不会把界面开关冻结在迁移那一刻（issue #113 / R24-F112-1）。
+/// 「有意写、永不读」由 `tests::shadow_row_contract_guard` 显式守卫：遍历全部 5 个旧 id，
+/// 翻转影子键不得改变判定，改活旧键必须立即生效（issue #231 / R224-L1）。
+#[allow(dead_code)]
+pub fn migrate_source_enabled(conn: &Connection) -> usize {
+    let mut moved = 0;
+    for (id, legacy) in SOURCE_ENABLED_LEGACY {
+        let Some(v) = stored(conn, legacy) else {
+            continue;
+        };
+        let key = unified_enabled_key(id);
+        if read_pref(conn, &key).is_some() {
+            continue;
+        }
+        let _ = conn.execute(
+            "INSERT INTO preference (key, value, updated_at) VALUES (?1, ?2, unixepoch())
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+            params![key, v.trim()],
+        );
+        moved += 1;
+    }
+    moved
+}
+
+/// #102 切换 MB 文本兜底调用点时应使用的合成门闩：MB 整源可用**且**文本兜底开关开。
+/// 单独查 `source_enabled("musicbrainz")` 会丢掉用户显式关闭的 `scrape.text_fallback`
+/// （issue #113 / R23-F112-1）；把两道门合成一个判定，调用点就不会漏掉其中一道。
+#[allow(dead_code)]
+pub fn mb_text_fallback_enabled(conn: &Connection) -> bool {
+    source_enabled(conn, "musicbrainz").unwrap_or(false)
+        && source_enabled(conn, "text-fallback").unwrap_or(false)
+}
+
 /// 可配代理的网络源（每源独立）。
 pub const PROXY_SOURCES: &[(&str, &str)] = &[
     ("musicbrainz", "MusicBrainz"),
@@ -589,9 +702,49 @@ pub fn snapshot(conn: &Connection) -> Vec<serde_json::Value> {
         .collect()
 }
 
+/// 按源构造出网客户端：每个数据源的 ID 只在这里写一次，调用方一律用这些具名工厂，
+/// 避免再次把 Discogs 接到 musicbrainz / 把 MB 接到 coverart 的复制粘贴错误（issue #34）。
+macro_rules! source_client {
+    ($fn_name:ident, $id:expr) => {
+        // 这套工厂是代理映射登记表：部分源当前只在测试里被断言，供后续调用点统一接入。
+        #[allow(dead_code)]
+        pub fn $fn_name() -> mt_sources::UreqClient {
+            mt_sources::UreqClient::for_source($id)
+        }
+    };
+}
+source_client!(client_musicbrainz, "musicbrainz");
+source_client!(client_acoustid, "acoustid");
+source_client!(client_qq, "qq");
+source_client!(client_netease, "netease");
+source_client!(client_itunes, "itunes");
+source_client!(client_coverart, "coverart");
+source_client!(client_discogs, "discogs");
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 七个可配代理源逐一断言绑定的 ID：写错一个就会在这里失败。
+    #[test]
+    fn every_proxy_source_has_its_own_client_mapping() {
+        let expected = [
+            ("musicbrainz", client_musicbrainz().source().to_string()),
+            ("acoustid", client_acoustid().source().to_string()),
+            ("qq", client_qq().source().to_string()),
+            ("netease", client_netease().source().to_string()),
+            ("itunes", client_itunes().source().to_string()),
+            ("coverart", client_coverart().source().to_string()),
+            ("discogs", client_discogs().source().to_string()),
+        ];
+        for (id, bound) in expected {
+            assert_eq!(bound, id, "客户端 {id} 接到了错误的代理源");
+            assert!(
+                PROXY_SOURCES.iter().any(|(known, _)| *known == id),
+                "工厂绑定的 {id} 不在 PROXY_SOURCES 中"
+            );
+        }
+    }
 
     fn db() -> Connection {
         let c = mt_db::open_migrated(":memory:").unwrap();
@@ -692,5 +845,217 @@ mod tests {
         assert_eq!(value_bool(&c, "scrape.enabled"), Some(false));
         save(&c, "scrape.enabled", Some("1")).unwrap();
         assert_eq!(value_bool(&c, "scrape.enabled"), Some(true));
+    }
+
+    #[test]
+    fn source_enabled_distinguishes_unconfigured_off_and_default_off() {
+        let c = db();
+        // 未配置：沿用旧 spec 的默认值（AcoustID 默认开）
+        assert_eq!(source_enabled(&c, "acoustid"), Some(true));
+        // 默认关闭：Discogs 未配置时为关，不能被当成「未配置」误开
+        assert_eq!(source_enabled(&c, "discogs"), Some(false));
+        // 显式关闭
+        save(&c, "acoustid.enabled", Some("0")).unwrap();
+        assert_eq!(source_enabled(&c, "acoustid"), Some(false));
+        // 未知源没有判定
+        assert_eq!(source_enabled(&c, "not-a-source"), None);
+    }
+
+    #[test]
+    fn source_enabled_migration_keeps_explicit_off() {
+        let c = db();
+        save(&c, "acoustid.enabled", Some("0")).unwrap();
+        assert_eq!(migrate_source_enabled(&c), 1, "只搬显式配置过的旧键");
+        let raw: Option<String> = c
+            .query_row(
+                "SELECT value FROM preference WHERE key=?1",
+                params!["sources.acoustid.enabled"],
+                |r| r.get(0),
+            )
+            .ok();
+        assert_eq!(raw.as_deref(), Some("0"), "显式关闭必须原样迁移");
+        assert_eq!(source_enabled(&c, "acoustid"), Some(false));
+        // 幂等：再跑一次不再搬
+        assert_eq!(migrate_source_enabled(&c), 0);
+    }
+
+    #[test]
+    fn source_enabled_migration_does_not_enable_defaults() {
+        let c = db();
+        assert_eq!(migrate_source_enabled(&c), 0, "未配置的源不写统一键");
+        assert_eq!(source_enabled(&c, "discogs"), Some(false));
+        assert_eq!(source_enabled(&c, "acoustid"), Some(true));
+    }
+
+    // issue #231 / R224-L1 —— 契约守卫（contract guard）：
+    // `migrate_source_enabled` **有意**写 `sources.<id>.enabled` 影子行，只为兼容仍读该键的旧版本；
+    // `source_enabled` **永不**读影子键，界面唯一入口是活旧键 SOURCE_ENABLED_LEGACY。
+    // 让判定改读影子键、或迁移不再写影子行，下面两组断言都会立刻失败（issue #113 / R24-F112-1）。
+    #[test]
+    fn shadow_row_contract_guard() {
+        assert_eq!(
+            SOURCE_ENABLED_LEGACY.len(),
+            5,
+            "守卫须覆盖全部 5 个旧独立键；增删旧键须同步复核影子行契约"
+        );
+        for &(id, legacy) in SOURCE_ENABLED_LEGACY {
+            // 两种初值都走一遍：迁移后的影子行必须与活旧键一致，且始终不参与判定。
+            for initial in ["0", "1"] {
+                let flipped = if initial == "0" { "1" } else { "0" };
+                let c = db();
+                save(&c, legacy, Some(initial)).unwrap();
+                assert_eq!(
+                    migrate_source_enabled(&c),
+                    1,
+                    "{id}/{initial}: 应只搬这一个显式旧键"
+                );
+                let shadow = unified_enabled_key(id);
+                assert_eq!(
+                    read_pref(&c, &shadow).as_deref(),
+                    Some(initial),
+                    "{id}/{initial}: 迁移有意写出只写影子行"
+                );
+
+                let decided = source_enabled(&c, id);
+                // 期望值用已知字面量换算，不复用生产的 parse_enabled，避免同义反复。
+                assert_eq!(
+                    decided,
+                    Some(initial != "0"),
+                    "{id}/{initial}: 判定只能读活旧键"
+                );
+                // 影子键翻到相反值、再翻回来，判定都必须纹丝不动。
+                save(&c, &shadow, Some(flipped)).unwrap();
+                assert_eq!(
+                    source_enabled(&c, id),
+                    decided,
+                    "{id}: 翻转影子键不得改变判定"
+                );
+                save(&c, &shadow, Some(initial)).unwrap();
+                assert_eq!(
+                    source_enabled(&c, id),
+                    decided,
+                    "{id}: 影子键复位也不得改变判定"
+                );
+                // 界面改活旧键必须立即生效，哪怕影子键还停在旧值上。
+                save(&c, legacy, Some(flipped)).unwrap();
+                assert_eq!(
+                    source_enabled(&c, id),
+                    Some(flipped != "0"),
+                    "{id}: 改活旧键必须立即生效"
+                );
+            }
+        }
+    }
+
+    // issue #113：所有已登记数据源都必须有判定，不能让 unwrap_or(true) 误开用户已关的源。
+    #[test]
+    fn source_enabled_covers_every_registered_source_id() {
+        let c = db();
+        for id in [
+            "acoustid",
+            "discogs",
+            "qq",
+            "netease",
+            "musicbrainz",
+            "nfo",
+            "caa",
+            "coverart",
+            crate::coversource::CAA_SOURCE_ID,
+            "itunes",
+            "text-fallback",
+        ] {
+            assert!(source_enabled(&c, id).is_some(), "{id} 必须可判定");
+        }
+        assert_eq!(source_enabled(&c, "not-a-source"), None);
+    }
+
+    // issue #113：MB / NFO 的真开关在 /api/sources 的 sources JSON 里。
+    #[test]
+    fn source_enabled_reads_sources_json_switches() {
+        let c = db();
+        let mut list = crate::sources::defaults();
+        list[0].enabled = false; // MusicBrainz
+        crate::sources::save(&c, &list).unwrap();
+        assert_eq!(source_enabled(&c, "musicbrainz"), Some(false));
+        assert_eq!(source_enabled(&c, "nfo"), Some(true));
+    }
+
+    // issue #113 评审残留：清空界面值后回落到默认，不能从回填的影子键复活旧值。
+    #[test]
+    fn clearing_ui_value_after_migration_returns_to_default() {
+        let c = db();
+        save(&c, "acoustid.enabled", Some("0")).unwrap();
+        assert_eq!(migrate_source_enabled(&c), 1);
+        save(&c, "acoustid.enabled", None).unwrap();
+        assert_eq!(source_enabled(&c, "acoustid"), Some(true));
+    }
+
+    // issue #113 附带：旧键里的 "0 " 不能被当成开。
+    #[test]
+    fn source_enabled_trims_legacy_value() {
+        let c = db();
+        c.execute(
+            "INSERT INTO preference (key, value, updated_at) VALUES ('acoustid.enabled', '0 ', 0)",
+            [],
+        )
+        .unwrap();
+        assert_eq!(source_enabled(&c, "acoustid"), Some(false));
+    }
+
+    // issue #113 新 High（R23-F112-1）：scrape.text_fallback 是 #101 点名要统一的旧独立配置，
+    // 用户显式关闭 MB 文本兜底后统一判定必须反映，且迁移不能丢失这个关闭设置。
+    #[test]
+    fn source_enabled_covers_text_fallback_gate() {
+        let c = db();
+        // 未配置：沿用 scrape.text_fallback 的 spec 默认值（1 = 开）
+        assert_eq!(source_enabled(&c, "text-fallback"), Some(true));
+        // 用户在 /api/config 显式关闭 MB 文本兜底
+        save(&c, "scrape.text_fallback", Some("0")).unwrap();
+        assert_eq!(source_enabled(&c, "text-fallback"), Some(false));
+        // 界面重新打开，立即生效
+        save(&c, "scrape.text_fallback", Some("1")).unwrap();
+        assert_eq!(source_enabled(&c, "text-fallback"), Some(true));
+    }
+
+    #[test]
+    fn migration_carries_text_fallback_off_and_stays_live() {
+        let c = db();
+        save(&c, "scrape.text_fallback", Some("0")).unwrap();
+        assert_eq!(
+            migrate_source_enabled(&c),
+            1,
+            "只搬显式配置过的文本兜底旧键"
+        );
+        let raw: Option<String> = c
+            .query_row(
+                "SELECT value FROM preference WHERE key=?1",
+                params!["sources.text-fallback.enabled"],
+                |r| r.get(0),
+            )
+            .ok();
+        assert_eq!(raw.as_deref(), Some("0"), "显式关闭必须原样迁移");
+        assert_eq!(source_enabled(&c, "text-fallback"), Some(false));
+        // 迁移后界面改回开，必须立即生效（影子键不冻结开关）
+        save(&c, "scrape.text_fallback", Some("1")).unwrap();
+        assert_eq!(source_enabled(&c, "text-fallback"), Some(true));
+        assert_eq!(migrate_source_enabled(&c), 0, "幂等");
+    }
+
+    // issue #113 / R23-F112-1：MB 源开着但文本兜底显式关闭时，合成门闩必须为关；
+    // 迁移前后都不能让 MB 文本兜底请求复活。
+    #[test]
+    fn mb_text_fallback_gate_keeps_explicit_off_across_migration() {
+        let c = db();
+        assert_eq!(source_enabled(&c, "musicbrainz"), Some(true));
+        assert!(mb_text_fallback_enabled(&c));
+        save(&c, "scrape.text_fallback", Some("0")).unwrap();
+        assert!(
+            !mb_text_fallback_enabled(&c),
+            "显式关闭后不发 MB 文本兜底请求"
+        );
+        assert_eq!(migrate_source_enabled(&c), 1);
+        assert!(!mb_text_fallback_enabled(&c), "迁移后仍关闭");
+        save(&c, "scrape.text_fallback", Some("1")).unwrap();
+        assert!(mb_text_fallback_enabled(&c), "重新打开后立即恢复");
     }
 }

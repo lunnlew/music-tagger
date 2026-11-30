@@ -90,7 +90,11 @@ pub fn resolve(
     env: Option<Config>,
 ) -> (Config, &'static str) {
     let db = Config {
-        enabled: db_enabled == Some("1"),
+        // issue #102："启用 Discogs" 的判定与统一 source_enabled 共用同一套真值解析，
+        // 避免界面写 "true"/"yes"/"on" 时统一判定认为开、运行时这里却当作关而零请求。
+        enabled: db_enabled
+            .map(crate::config::parse_enabled)
+            .unwrap_or(false),
         token: db_token.unwrap_or_default().trim().to_string(),
     };
     if !db.token.is_empty() {
@@ -179,14 +183,130 @@ fn cached(conn: &Connection, key: &str) -> Option<DiscogsInfo> {
     serde_json::from_str(&raw).ok()
 }
 
-fn store(conn: &Connection, key: &str, info: &DiscogsInfo) -> Result<(), rusqlite::Error> {
+fn store(
+    conn: &Connection,
+    key: &str,
+    info: &DiscogsInfo,
+    now: i64,
+) -> Result<(), rusqlite::Error> {
     let raw = serde_json::to_string(info).unwrap_or_default();
     conn.execute(
-        "INSERT INTO preference (key, value, updated_at) VALUES (?1, ?2, unixepoch())
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = unixepoch()",
-        params![key, raw],
+        "INSERT INTO preference (key, value, updated_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        params![key, raw, now],
     )?;
     Ok(())
+}
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// 详情状态独立存一份：成功一次后同一专辑不再打详情；失败写短 TTL，
+/// 避免专辑里每首曲目都重复请求（限流/故障时尤其重要）。
+const DETAIL_RETRY_SECS: i64 = 15 * 60;
+
+/// "ok" 状态冷却不得长于缓存 TTL：状态与缓存由同一个 now 写入，
+/// 若冷却更长，缓存过期后状态仍显示新鲜，会反复只回基础信息（R18-F89-2）。
+const DETAIL_OK_TTL_SECS: i64 = TTL_SECS;
+
+fn detail_state(conn: &Connection, key: &str) -> Option<(String, i64)> {
+    conn.query_row(
+        "SELECT value, updated_at FROM preference WHERE key = ?1",
+        params![format!("{key}.detailfail")],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .ok()
+}
+
+/// 原子抢占详情请求权：同一专辑的并发曲目只有抢到的那个连接去打详情。
+/// pending 也带超时，避免请求方崩溃后永久卡住。
+fn claim_detail(conn: &Connection, key: &str) -> bool {
+    let now = now_secs();
+    let state_key = format!("{key}.detailfail");
+    if let Some((state, updated)) = detail_state(conn, key) {
+        // R18-F89-2：.detailfail 与 cache 曾各自调用 SQL unixepoch()，状态可能偏新。
+        // "ok" 表示详情已写入 cache，新鲜度应以 cache 行为准；取两者较小值，
+        // 杜绝 cache 已过期而 ok 仍显示新鲜、反复只回基础信息。
+        let cache_updated: i64 = conn
+            .query_row(
+                "SELECT updated_at FROM preference WHERE key = ?1",
+                params![key],
+                |r| r.get(0),
+            )
+            .unwrap_or(updated);
+        let effective = updated.min(cache_updated);
+        let fresh = match state.as_str() {
+            "ok" => now - effective < DETAIL_OK_TTL_SECS,
+            "fail" | "pending" => now - updated < DETAIL_RETRY_SECS,
+            _ => false,
+        };
+        if fresh {
+            return false;
+        }
+    }
+    // 条件 UPDATE（已存在但过期）→ INSERT OR IGNORE（尚不存在），两条语句各自原子；
+    // SQLite 串行化写入，第二个竞争者在 UPDATE 时会看到刚写入的 pending 而退出。
+    // "ok" 分支同样以 cache 行为准，兼容历史 skew 数据。
+    let updated = conn
+        .execute(
+            "UPDATE preference SET value = 'pending', updated_at = ?2
+             WHERE key = ?1 AND (
+               (value = 'ok' AND min(updated_at, COALESCE((SELECT updated_at FROM preference WHERE key = ?5), updated_at)) <= ?3)
+               OR (value IN ('fail', 'pending') AND updated_at <= ?4))",
+            params![state_key, now, now - DETAIL_OK_TTL_SECS, now - DETAIL_RETRY_SECS, key],
+        )
+        .unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "Discogs 详情抢占 UPDATE 失败（视为未抢到）");
+            0
+        });
+    if updated > 0 {
+        return true;
+    }
+    conn.execute(
+        "INSERT OR IGNORE INTO preference (key, value, updated_at) VALUES (?1, 'pending', ?2)",
+        params![state_key, now],
+    )
+    .map(|n| n > 0)
+    .unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "Discogs 详情抢占 INSERT OR IGNORE 失败（视为未抢到）");
+        false
+    })
+}
+
+fn set_detail_state(conn: &Connection, key: &str, state: &str, now: i64) {
+    if let Err(e) = conn.execute(
+        "INSERT INTO preference (key, value, updated_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        params![format!("{key}.detailfail"), state, now],
+    ) {
+        tracing::debug!(error = %e, "Discogs 详情状态写入失败（忽略）");
+    }
+}
+
+fn apply_detail(info: &mut DiscogsInfo, rel: mt_sources::DiscogsRelease) {
+    if rel.year.is_some() {
+        info.year = rel.year;
+    }
+    if let Some((name, catno)) = rel.labels.first() {
+        info.label = Some(name.clone());
+        if !catno.is_empty() {
+            info.catno = Some(catno.clone());
+        }
+    }
+    if !rel.track_titles.is_empty() {
+        info.track_count = Some(rel.track_titles.len() as u32);
+        info.track_titles = rel.track_titles;
+    }
+    if rel.cover_url.is_some() {
+        info.cover_url = rel.cover_url;
+    }
+    if !rel.images.is_empty() {
+        info.images = rel.images;
+    }
 }
 
 /// 在候选里挑最像的一个：标题相似度为主、艺术家相似度为辅，阈值 0.6。
@@ -250,7 +370,58 @@ pub fn lookup_with(
         // 搜索接口没有图片；详情补齐
         images: Vec::new(),
     };
-    let _ = store(conn, &key, &info);
+    // R19-F89-2 / #218：搜索可能很慢，期间另一个 lookup_with_detail 可能已把带详情的
+    // 条目写入缓存（track_titles / images / track_count 只有详情路径才会填充）。
+    // 此时再 store 基础信息会覆盖掉详情。写回前重读缓存；已是详情条目则直接返回它。
+    if let Some(fresh) = cached(conn, &key)
+        .filter(|f| !f.track_titles.is_empty() || !f.images.is_empty() || f.track_count.is_some())
+    {
+        return Ok(Some(fresh));
+    }
+    let _ = store(conn, &key, &info, now_secs());
+    Ok(Some(info))
+}
+
+/// 搜索 + 详情的可注入版本。详情成功写回完整缓存并标记 done；
+/// 失败保留基础建议，写短 TTL 失败状态，后续曲目在冷却内不重复打详情。
+pub fn lookup_with_detail(
+    conn: &Connection,
+    album: &str,
+    artist: Option<&str>,
+    search: impl FnOnce(&mt_sources::DiscogsQuery) -> Result<Vec<mt_sources::Candidate>, String>,
+    detail: impl FnOnce(i64) -> Result<mt_sources::DiscogsRelease, String>,
+) -> Result<Option<DiscogsInfo>, String> {
+    // R18-F89-2：缓存与详情状态必须由同一个 now 写入，避免两次 unixepoch() 产生 skew。
+    let now = now_secs();
+    let Some(mut info) = lookup_with(conn, album, artist, search)? else {
+        return Ok(None);
+    };
+    let Ok(id) = info.release_id.parse::<i64>() else {
+        return Ok(Some(info));
+    };
+    let key = cache_key(album.trim(), artist);
+    if !claim_detail(conn, &key) {
+        // 详情已成功/失败冷却中/另一并发曲目已抢占 → 用现有（可能仍为基础）信息返回
+        return Ok(Some(info));
+    }
+    match detail(id) {
+        Ok(rel) => {
+            apply_detail(&mut info, rel);
+            // 详情写回本地缓存失败时不能标 "ok"：那会让后续曲目 7 天内都不再取详情。
+            // 与详情请求失败同样写短冷却 "fail"，保留基础建议并允许后续重试。
+            match store(conn, &key, &info, now) {
+                Ok(()) => set_detail_state(conn, &key, "ok", now),
+                Err(e) => {
+                    tracing::warn!(release_id = id, error = %e, "Discogs 详情缓存写入失败（保留基础建议，稍后重试）");
+                    set_detail_state(conn, &key, "fail", now);
+                }
+            }
+        }
+        Err(e) => {
+            tracing::debug!(release_id = id, error = %e, "Discogs 详情失败（保留基础建议）");
+            set_detail_state(conn, &key, "fail", now);
+        }
+    }
     Ok(Some(info))
 }
 
@@ -264,51 +435,27 @@ pub fn lookup(
     artist: Option<&str>,
 ) -> Result<Option<DiscogsInfo>, String> {
     let cfg = load(conn);
-    if !cfg.enabled || cfg.token.trim().is_empty() {
+    // issue #102：运行时开关统一走 source_enabled（界面/bare/legacy 键 + 环境 + 默认），
+    // 不再只信 resolve() 里的单一键解析；未知 id 时回落到 resolve 的结果。
+    let on = crate::config::source_enabled(conn, "discogs").unwrap_or(cfg.enabled);
+    if !on || cfg.token.trim().is_empty() {
         return Ok(None);
     }
     let dg = || {
         mt_sources::Discogs::with_client(
-            Box::new(mt_sources::UreqClient::for_source("discogs")),
+            Box::new(crate::config::client_discogs()),
             "https://api.discogs.com".to_string(),
             mt_sources::DISCOGS_USER_AGENT.to_string(),
             Some(cfg.token.clone()),
         )
     };
-    let Some(mut info) = lookup_with(conn, album, artist, |q| {
-        dg().search_release(q).map_err(|e| e.to_string())
-    })?
-    else {
-        return Ok(None);
-    };
-    // 详情补强（一次；同一专辑后续走缓存）
-    if let Ok(id) = info.release_id.parse::<i64>() {
-        match dg().release(id) {
-            Ok(rel) => {
-                if rel.year.is_some() {
-                    info.year = rel.year;
-                }
-                if let Some((name, catno)) = rel.labels.first() {
-                    info.label = Some(name.clone());
-                    if !catno.is_empty() {
-                        info.catno = Some(catno.clone());
-                    }
-                }
-                if !rel.track_titles.is_empty() {
-                    info.track_count = Some(rel.track_titles.len() as u32);
-                    info.track_titles = rel.track_titles;
-                }
-                if rel.cover_url.is_some() {
-                    info.cover_url = rel.cover_url;
-                }
-                if !rel.images.is_empty() {
-                    info.images = rel.images;
-                }
-            }
-            Err(e) => tracing::debug!(release_id = id, error = %e, "Discogs 详情失败（忽略）"),
-        }
-    }
-    Ok(Some(info))
+    lookup_with_detail(
+        conn,
+        album,
+        artist,
+        |q| dg().search_release(q).map_err(|e| e.to_string()),
+        |id| dg().release(id).map_err(|e| e.to_string()),
+    )
 }
 
 /// 用 Discogs `tracklist` 反推曲序：命中第几首（从 1 开始）。
@@ -350,6 +497,7 @@ pub fn track_no_proposal(
         from: current_track_no.map(|n| n.to_string()),
         to: want.to_string(),
         source: "discogs".to_string(),
+        alternatives: Vec::new(),
     })
 }
 
@@ -377,6 +525,67 @@ pub fn proposals(
             p
         })
         .collect()
+}
+
+/// 由 Discogs 的 label / catno / track_count 生成扩展字段建议（#42）。
+///
+/// 字段名必须是 `mt_core::Field::from_key` 认得的 `extra:<key>` 形式——
+/// `extra:label` / `extra:catalog_no` / `extra:track_total`。写入链
+/// （`Field::Extra` → `TagSet::set_extra`）会把它们落到强类型列，
+/// 直接写 `label` / `catno` 则会被当未知字段丢掉。
+/// 只补本地为空的字段：空串、占位符与非法曲目数一律不产生建议，
+/// 已有本地值时保留原值，不静默覆盖。
+pub fn extra_field_proposals(
+    info: &DiscogsInfo,
+    current_label: Option<&str>,
+    current_catno: Option<&str>,
+    current_track_total: Option<i32>,
+) -> Vec<Proposal> {
+    const PLACEHOLDERS: &[&str] = &[
+        "-",
+        "--",
+        "n/a",
+        "na",
+        "none",
+        "null",
+        "unknown",
+        "various",
+        "not available",
+    ];
+    fn clean(v: Option<&str>) -> Option<String> {
+        let s = v.map(str::trim).filter(|s| !s.is_empty())?;
+        if PLACEHOLDERS.contains(&s.to_ascii_lowercase().as_str()) {
+            return None;
+        }
+        Some(s.to_string())
+    }
+    // 本地占位符（N/A / - / unknown…）也视为空：真实 Discogs 值应能纠正它
+    let is_missing = |v: Option<&str>| clean(v).is_none();
+    let make = |field: &str, to: String| Proposal {
+        script_only: false,
+        field: field.to_string(),
+        from: None,
+        to,
+        source: "discogs".to_string(),
+        alternatives: Vec::new(),
+    };
+    let mut out = Vec::new();
+    if is_missing(current_label)
+        && let Some(v) = clean(info.label.as_deref())
+    {
+        out.push(make("extra:label", v));
+    }
+    if is_missing(current_catno)
+        && let Some(v) = clean(info.catno.as_deref())
+    {
+        out.push(make("extra:catalog_no", v));
+    }
+    if current_track_total.unwrap_or(0) <= 0
+        && let Some(n) = info.track_count.filter(|n| *n > 0)
+    {
+        out.push(make("extra:track_total", n.to_string()));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -511,6 +720,49 @@ mod tests {
         );
     }
 
+    // R19-F89-2 / #218：搜索可能很慢；期间并发 lookup_with_detail 可能已把带详情的条目
+    // 写入缓存。搜索结束时若无条件 store 基础信息，会覆盖掉 track_titles/images。
+    #[test]
+    fn base_lookup_preserves_enriched_entry_written_during_search() {
+        let c = mem();
+        let key = cache_key("乐与怒", Some("Beyond"));
+        let enriched = DiscogsInfo {
+            release_id: "9".into(),
+            album: "乐与怒".into(),
+            artist: Some("Beyond".into()),
+            year: Some(1993),
+            label: Some("华纳".into()),
+            catno: Some("cat-9".into()),
+            cover_url: Some("https://img/cover.jpg".into()),
+            track_count: Some(2),
+            track_titles: vec!["冲开一切".into(), "海阔天空".into()],
+            images: vec![mt_sources::DiscogsImage {
+                uri: "https://img/large.jpg".into(),
+                thumb: Some("https://img/thumb.jpg".into()),
+                width: 800,
+                height: 800,
+                primary: true,
+            }],
+        };
+        let returned = lookup_with(&c, "乐与怒", Some("Beyond"), |_| {
+            // 模拟并发 writer：在首次缓存 miss 之后、搜索返回之前写入 enriched 条目。
+            // 用闭包注入代替真实线程/睡眠，竞态窗口完全确定（无 flake）。
+            store(&c, &key, &enriched, now_secs()).unwrap();
+            Ok(vec![cand("9", "乐与怒", "Beyond", 1990)])
+        })
+        .unwrap()
+        .unwrap();
+
+        // 缓存里必须仍是 enriched 条目，不能被基础搜索结果覆盖。
+        let cached_after = cached(&c, &key).unwrap();
+        assert_eq!(cached_after.track_titles, enriched.track_titles);
+        assert_eq!(cached_after.images, enriched.images);
+        assert_eq!(cached_after.track_count, Some(2));
+        assert_eq!(cached_after.year, Some(1993));
+        // 返回值也应反映缓存中的详情，而不是陈旧的基础信息。
+        assert_eq!(returned, enriched);
+    }
+
     #[test]
     fn proposals_only_fill_missing_album() {
         let info = DiscogsInfo {
@@ -534,6 +786,376 @@ mod tests {
             p.iter().all(|x| x.source == "discogs"),
             "来源应标为 discogs"
         );
+    }
+
+    fn info_with_extras() -> DiscogsInfo {
+        DiscogsInfo {
+            release_id: "1".into(),
+            album: "乐与怒".into(),
+            artist: Some("Beyond".into()),
+            year: Some(1993),
+            label: Some(" 环球唱片 ".into()),
+            catno: Some("PCS-7088".into()),
+            cover_url: None,
+            track_count: Some(13),
+            track_titles: Vec::new(),
+            images: Vec::new(),
+        }
+    }
+
+    fn detail(year: i32, tracks: &[&str]) -> mt_sources::DiscogsRelease {
+        mt_sources::DiscogsRelease {
+            id: 9,
+            title: "乐与怒".into(),
+            year: Some(year),
+            artists: vec!["Beyond".into()],
+            labels: vec![("华纳".into(), "cat-9".into())],
+            formats: vec!["CD".into()],
+            track_titles: tracks.iter().map(|s| s.to_string()).collect(),
+            cover_url: Some("https://img/cover.jpg".into()),
+            images: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn extra_field_proposals_fill_empty_label_catno_track_total() {
+        let info = info_with_extras();
+        let p = extra_field_proposals(&info, None, None, None);
+        assert_eq!(p.len(), 3, "应有三条扩展字段建议：{p:?}");
+        let by = |f: &str| p.iter().find(|x| x.field == f).cloned().expect(f);
+        let label = by("extra:label");
+        assert_eq!(label.to, "环球唱片", "值应去掉首尾空白");
+        assert_eq!(label.source, "discogs");
+        assert_eq!(label.from, None);
+        assert!(!label.script_only);
+        assert_eq!(by("extra:catalog_no").to, "PCS-7088");
+        assert_eq!(by("extra:track_total").to, "13");
+    }
+
+    #[test]
+    fn extra_field_proposals_keep_local_values() {
+        let info = info_with_extras();
+        let p = extra_field_proposals(&info, Some("华纳"), Some("A-1"), Some(11));
+        assert!(p.is_empty(), "本地已有值时不应静默覆盖：{p:?}");
+        let p = extra_field_proposals(&info, Some("华纳"), None, Some(11));
+        assert_eq!(p.len(), 1, "只补本地为空的字段：{p:?}");
+        assert_eq!(p[0].field, "extra:catalog_no");
+        // 本地占位符算空：应允许 Discogs 的真实值纠正
+        let p = extra_field_proposals(&info, Some("N/A"), Some("-"), None);
+        assert_eq!(p.len(), 3, "本地占位符应视为空：{p:?}");
+    }
+
+    #[test]
+    fn extra_field_proposals_filter_placeholders_and_implausible_counts() {
+        let mut info = info_with_extras();
+        info.label = Some(" N/A ".into());
+        info.catno = Some("-".into());
+        info.track_count = Some(0);
+        assert!(
+            extra_field_proposals(&info, None, None, None).is_empty(),
+            "占位符与 0 曲目数不应产生建议"
+        );
+    }
+
+    #[test]
+    fn detail_enrichment_is_cached_for_later_tracks() {
+        let c = mem();
+        let mut detail_calls = 0;
+        let first = lookup_with_detail(
+            &c,
+            "乐与怒",
+            Some("Beyond"),
+            |_| Ok(vec![cand("9", "乐与怒", "Beyond", 1990)]),
+            |_| {
+                detail_calls += 1;
+                Ok(detail(1993, &["冲开一切", "海阔天空"]))
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(first.year, Some(1993));
+        assert_eq!(first.track_count, Some(2));
+        assert_eq!(first.catno.as_deref(), Some("cat-9"));
+        assert_eq!(detail_calls, 1);
+        let second = lookup_with_detail(
+            &c,
+            " 乐与怒 ",
+            Some("beyond"),
+            |_| panic!("搜索应命中缓存"),
+            |_| panic!("详情应命中缓存，不应重复请求"),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(second, first);
+        assert_eq!(detail_calls, 1);
+    }
+
+    // R18-F89-1：store() 失败时不得把详情状态标成 "ok"（那会让后续 7 天都不再取详情）。
+    #[test]
+    fn detail_store_failure_keeps_state_retryable_and_refetches() {
+        let c = mem();
+        // 用触发器让缓存写入失败：store 写的是 JSON（值以 '{' 开头），
+        // 详情状态写的是 "pending"/"fail"/"ok"（不含 '{'），不受影响，可独立断言。
+        c.execute_batch(
+            "CREATE TRIGGER reject_cache_write_ins BEFORE INSERT ON preference
+             WHEN NEW.value LIKE '{%' BEGIN SELECT RAISE(ABORT, 'simulated store failure'); END;
+             CREATE TRIGGER reject_cache_write_upd BEFORE UPDATE ON preference
+             WHEN NEW.value LIKE '{%' BEGIN SELECT RAISE(ABORT, 'simulated store failure'); END;",
+        )
+        .unwrap();
+
+        let mut detail_calls = 0;
+        let first = lookup_with_detail(
+            &c,
+            "乐与怒",
+            Some("Beyond"),
+            |_| Ok(vec![cand("9", "乐与怒", "Beyond", 1990)]),
+            |_| {
+                detail_calls += 1;
+                Ok(detail(1993, &["冲开一切"]))
+            },
+        )
+        .unwrap()
+        .unwrap();
+        // 本次调用内存里仍拿到详情字段
+        assert_eq!(first.track_count, Some(1));
+        assert_eq!(detail_calls, 1);
+
+        // 缓存写失败时详情状态绝不能是 "ok"（ok 会冷却 7 天）
+        let state: String = c
+            .query_row(
+                "SELECT value FROM preference WHERE key LIKE '%.detailfail'",
+                params![],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_ne!(
+            state, "ok",
+            "缓存写失败不得标记 ok，否则 7 天内后续曲目都不再取详情"
+        );
+
+        // 短冷却过期后，后续曲目必须重新抢占并取详情
+        c.execute_batch(
+            "UPDATE preference SET updated_at = unixepoch() - 3600 WHERE key LIKE '%.detailfail'",
+        )
+        .unwrap();
+        let second = lookup_with_detail(
+            &c,
+            "乐与怒",
+            Some("Beyond"),
+            |_| Ok(vec![cand("9", "乐与怒", "Beyond", 1990)]),
+            |_| {
+                detail_calls += 1;
+                Ok(detail(1994, &["冲开一切", "海阔天空"]))
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(detail_calls, 2, "缓存写失败后应允许重新取详情");
+        assert_eq!(second.track_count, Some(2));
+        assert_eq!(second.year, Some(1994));
+    }
+
+    #[test]
+    fn detail_failure_keeps_basic_proposals_and_cooldowns() {
+        let c = mem();
+        let first = lookup_with_detail(
+            &c,
+            "乐与怒",
+            Some("Beyond"),
+            |_| Ok(vec![cand("9", "乐与怒", "Beyond", 1990)]),
+            |_| Err("429".into()),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(first.year, Some(1990), "详情失败不应丢掉基础字段建议");
+        assert!(first.track_titles.is_empty());
+        let second = lookup_with_detail(
+            &c,
+            "乐与怒",
+            Some("Beyond"),
+            |_| panic!("搜索应命中缓存"),
+            |_| panic!("失败冷却内不应每首重打详情"),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(second, first);
+        // 冷却过期后允许重试详情
+        c.execute_batch(
+            "UPDATE preference SET updated_at = unixepoch() - 3600 WHERE key LIKE '%.detailfail'",
+        )
+        .unwrap();
+        let third = lookup_with_detail(
+            &c,
+            "乐与怒",
+            Some("Beyond"),
+            |_| panic!("搜索应命中缓存"),
+            |_| Ok(detail(1993, &["冲开一切"])),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(third.year, Some(1993));
+        assert_eq!(third.track_count, Some(1));
+    }
+
+    #[test]
+    fn no_search_hit_skips_detail() {
+        let c = mem();
+        let out = lookup_with_detail(
+            &c,
+            "乐与怒",
+            Some("Beyond"),
+            |_| Ok(vec![]),
+            |_| panic!("无候选不应取详情"),
+        )
+        .unwrap();
+        assert!(out.is_none());
+    }
+
+    #[test]
+    fn expired_detail_ok_is_refetched() {
+        let c = mem();
+        let first = lookup_with_detail(
+            &c,
+            "乐与怒",
+            Some("Beyond"),
+            |_| Ok(vec![cand("9", "乐与怒", "Beyond", 1990)]),
+            |_| Ok(detail(1993, &["冲开一切"])),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(first.track_count, Some(1));
+        // 缓存与详情状态一起过期（8 天 > TTL_SECS 7 天）
+        c.execute_batch("UPDATE preference SET updated_at = unixepoch() - 8*24*3600")
+            .unwrap();
+        let mut calls = 0;
+        let second = lookup_with_detail(
+            &c,
+            "乐与怒",
+            Some("Beyond"),
+            |_| Ok(vec![cand("9", "乐与怒", "Beyond", 1990)]),
+            |_| {
+                calls += 1;
+                Ok(detail(1994, &["冲开一切", "海阔天空"]))
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(calls, 1, "缓存过期后必须重新取详情");
+        assert_eq!(second.track_count, Some(2));
+        assert_eq!(second.year, Some(1994));
+    }
+
+    // R18-F89-2：cache 与 .detailfail 曾各自调用 SQL unixepoch()，SQLite 争用下
+    // .detailfail=ok 可比 cache 新数秒；7 天边界上 cache 已过期而 ok 仍显示新鲜，
+    // claim_detail 反复拒绝抢占 → 永远只回基础信息。此处放大 skew 到 10s，
+    // 避免测试与 claim_detail 内部 now_secs() 的秒级抖动让断言不稳定。
+    #[test]
+    fn detail_state_skew_at_ttl_boundary_still_claims_detail() {
+        let c = mem();
+        let key = cache_key("乐与怒", Some("Beyond"));
+        let now = now_secs();
+        let cache_t = now - TTL_SECS - 5; // cache 已过期 5s
+        let detail_t = cache_t + 10; // skew：detailfail 比 cache 新 10s
+        c.execute(
+            "INSERT INTO preference (key, value, updated_at) VALUES (?1, '{}', ?2)",
+            params![key, cache_t],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO preference (key, value, updated_at) VALUES (?1, 'ok', ?2)",
+            params![format!("{key}.detailfail"), detail_t],
+        )
+        .unwrap();
+
+        // 旧逻辑按 detailfail 自身时间判定：now - detail_t = TTL-5 < TTL → 不抢占（BUG）。
+        // 修复后以 cache 时间为准：now - cache_t = TTL+5 > TTL → 必须抢占。
+        assert!(
+            claim_detail(&c, &key),
+            "cache 已过期时即使 detailfail=ok 仍显示新鲜，也必须重新抢占详情"
+        );
+    }
+
+    #[test]
+    fn concurrent_tracks_share_one_detail_request() {
+        // CARGO_MANIFEST_DIR 是 <workspace>/crates/mt-server：必须回到 workspace 根，
+        // 否则会在 crates/ 下建 target/，被 Cargo 当成 workspace member 并破坏后续命令。
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/tmp-test/issue41-concurrent.sqlite");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let setup = Connection::open(&path).unwrap();
+        setup
+            .execute_batch(
+                "CREATE TABLE preference(key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER);",
+            )
+            .unwrap();
+        drop(setup);
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let p = path.clone();
+            let calls = calls.clone();
+            handles.push(std::thread::spawn(move || {
+                let c = Connection::open(p).unwrap();
+                lookup_with_detail(
+                    &c,
+                    "乐与怒",
+                    Some("Beyond"),
+                    |_| Ok(vec![cand("9", "乐与怒", "Beyond", 1990)]),
+                    |_| {
+                        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        std::thread::sleep(std::time::Duration::from_millis(80));
+                        Ok(detail(1993, &["冲开一切"]))
+                    },
+                )
+                .unwrap()
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    // issue #102：Discogs 运行时开关必须和统一判定 source_enabled 一致——
+    // 统一判定把 "true"/"yes"/"on" 都视为开，resolve 只认 "1" 会让界面显示开、运行时却零请求。
+    #[test]
+    fn resolve_accepts_same_truthy_values_as_unified_source_enabled() {
+        for truthy in ["1", "true", "TRUE", "yes", "on"] {
+            let (cfg, src) = resolve(Some(truthy), Some("dbtok".into()), None);
+            assert!(cfg.enabled, "{truthy} 应与统一判定一样视为启用");
+            assert_eq!(src, "db");
+        }
+        for falsy in ["0", "false", "no", "off", ""] {
+            let (cfg, _) = resolve(Some(falsy), Some("dbtok".into()), None);
+            assert!(!cfg.enabled, "{falsy} 应与统一判定一样视为关闭");
+        }
+    }
+
+    #[test]
+    fn lookup_gate_and_unified_source_enabled_agree_on_truthy_values() {
+        let c = mem();
+        set_pref(&c, KEY_TOKEN, "tok").unwrap();
+        for truthy in ["1", "true", "TRUE", "yes", "on"] {
+            set_pref(&c, KEY_ENABLED, truthy).unwrap();
+            assert_eq!(
+                crate::config::source_enabled(&c, "discogs"),
+                Some(true),
+                "{truthy} 统一判定应为开"
+            );
+            assert!(load(&c).enabled, "{truthy} load 应与统一判定一致");
+        }
+        for falsy in ["0", "false", "no", "off", ""] {
+            set_pref(&c, KEY_ENABLED, falsy).unwrap();
+            assert_eq!(
+                crate::config::source_enabled(&c, "discogs"),
+                Some(false),
+                "{falsy} 统一判定应为关"
+            );
+            assert!(!load(&c).enabled, "{falsy} load 应与统一判定一致");
+        }
     }
 
     #[test]
@@ -561,5 +1183,28 @@ mod tests {
         assert_eq!(src, "db");
         assert_eq!(cfg.token, "dbtok");
         assert!(!cfg.enabled);
+    }
+
+    // F89-4 / #194：claim_detail 里两处被吞掉的 SQL 错误必须留下 warn，
+    // 否则 SQLITE_BUSY / IO 错误会被当成“另一持有者已抢占 claim”而彻底静默。
+    #[test]
+    fn claim_detail_warns_on_discarded_sql_errors() {
+        let src = include_str!("discogssource.rs");
+        let start = src
+            .find("fn claim_detail(")
+            .expect("claim_detail 定义必须存在");
+        let tail = &src[start..];
+        let end = tail.find("\nfn ").unwrap_or(tail.len());
+        let body = &tail[..end];
+
+        let warn_count = body.matches("tracing::warn!").count();
+        assert!(
+            warn_count >= 2,
+            "claim_detail 的条件 UPDATE 与 INSERT OR IGNORE 两个错误分支都应有 tracing::warn!，实际 {warn_count}；源码：\n{body}"
+        );
+        assert!(
+            body.matches("unwrap_or_else").count() >= 2,
+            "错误分支应用 unwrap_or_else 保留原来的 0 / false 返回值，不改变控制流；源码：\n{body}"
+        );
     }
 }

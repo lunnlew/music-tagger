@@ -130,6 +130,40 @@ pub struct ScoreItemDto {
     pub value: f32,
 }
 
+/// 一个字段的独立来源证据（一致 / 冲突票数，issue #7）。
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct FieldEvidenceDto {
+    pub field: String,
+    pub agree: u32,
+    pub conflict: u32,
+}
+
+/// 一个候选某个维度的打分构成：相似度、权重、实际贡献与来源证据。
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct ScoreDimensionDto {
+    /// 维度键：`title` / `artist` / `album` / `duration` / `track` / `trust` / `year`
+    pub field: String,
+    pub label: String,
+    /// 该维度的原始相似度 0..=1
+    pub score: f32,
+    /// 配置的权重（七维合计 1.0）
+    pub weight: f32,
+    /// 实际计入总分的贡献：未知维度为 0，其余维度权重归一化
+    pub contribution: f32,
+    /// 两侧是否都有值；false 时不参与总分
+    pub known: bool,
+    /// 该字段的独立来源证据；没有可比来源时为空数组
+    pub evidence: Vec<FieldEvidenceDto>,
+}
+
+/// 一个候选的分字段打分构成。没有构成（如指纹置信度）时接口给 null，不编造。
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct CandidateScoreBreakdownDto {
+    /// 与该候选的 `score` 一致
+    pub total: f32,
+    pub dimensions: Vec<ScoreDimensionDto>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct CandidateDto {
     pub release_id: String,
@@ -212,6 +246,12 @@ mod tests {
             ("SkippedFieldDto", SkippedFieldDto::decl()),
             ("TrackMetaDto", TrackMetaDto::decl()),
             ("ScoreItemDto", ScoreItemDto::decl()),
+            ("FieldEvidenceDto", FieldEvidenceDto::decl()),
+            ("ScoreDimensionDto", ScoreDimensionDto::decl()),
+            (
+                "CandidateScoreBreakdownDto",
+                CandidateScoreBreakdownDto::decl(),
+            ),
             ("CandidateDto", CandidateDto::decl()),
             ("JobDto", JobDto::decl()),
             ("SseEvent", SseEvent::decl()),

@@ -10,6 +10,9 @@ import {
   type ScrapeProposalItem,
 } from "../../api/client";
 import { useReadOnly } from "../library/useReadOnly";
+import { groupProposals } from "./groupProposals";
+import { reasonLabel } from "./reasonLabel";
+import { selectAcceptable, canAcceptInline, selectHighConfidence } from "./acceptTargets";
 
 /**
  * 复核确认页（S4a，照 design/redesign/review.html）。
@@ -119,6 +122,8 @@ export function ReviewPage() {
   const markHandled = (p: ScrapeProposalItem, how: "done" | "dismissed") => {
     setHandled((m) => new Map(m).set(p.track_id, { p, how }));
   };
+  const handledIds = useMemo(() => new Set(handled.keys()), [handled]);
+  const hasRealChanges = (p: ScrapeProposalItem) => realChanges(p).length > 0;
 
   const accept = async (p: ScrapeProposalItem) => {
     try {
@@ -142,12 +147,10 @@ export function ReviewPage() {
     }
   };
 
-  /** 批量接受：逐条接受（作用范围 = 勾选项，否则 = 当前视图全部） */
-  const acceptAll = async () => {
-    const target = targetItems();
-    if (target.length === 0) return;
+  /** 逐首接受的公共循环：所有批量入口共用，单条失败隔离，逐首走 acceptOne 的写入门控 */
+  const acceptMany = async (target: ScrapeProposalItem[], acting: string) => {
     setBusy(true);
-    setMsg(t("正在接受…"));
+    setMsg(acting);
     let ok = 0;
     let fail = 0;
     for (const p of target) {
@@ -159,12 +162,39 @@ export function ReviewPage() {
         fail += 1; // 单条失败不中断整批
       }
     }
-    setMsg(
-      `${t("已接受 {n} 项", { n: ok })}` +
-        (fail > 0 ? ` · ${t("{n} 项失败，建议已保留", { n: fail })}` : ""),
-    );
     setBusy(false);
     refresh();
+    return { ok, fail };
+  };
+
+  /** 批量接受：作用范围 = 勾选项，否则 = 当前视图全部 */
+  const acceptAll = async () => {
+    const target = selectAcceptable(targetItems(), handledIds, hasRealChanges);
+    if (target.length === 0) {
+      setMsg(t("当前没有可接受的项"));
+      return;
+    }
+    const { ok, fail } = await acceptMany(target, t("正在接受…"));
+    setMsg(
+      fail > 0
+        ? t("已接受 {n} 项，{m} 项失败，建议已保留", { n: ok, m: fail })
+        : t("已接受 {n} 项", { n: ok }),
+    );
+  };
+
+  /** 整张专辑一次处理：仍然逐首走 acceptOne，不批量绕过写入门控 */
+  const acceptGroup = async (list: ScrapeProposalItem[]) => {
+    const target = selectAcceptable(list, handledIds, hasRealChanges);
+    if (target.length === 0) {
+      setMsg(t("本组没有可接受的项"));
+      return;
+    }
+    const { ok, fail } = await acceptMany(target, t("正在接受整张专辑…"));
+    setMsg(
+      fail > 0
+        ? t("已接受 {n} 首，{m} 首失败，建议已保留", { n: ok, m: fail })
+        : t("已接受 {n} 首", { n: ok }),
+    );
   };
 
   const skipAll = async () => {
@@ -187,34 +217,27 @@ export function ReviewPage() {
     refresh();
   };
 
-  /** 只接受高置信度（≥90%）：逐首写入（数量少，不用后台任务） */
+  /** 只接受高置信度（≥90%）：先走统一可接受集合，再按置信度筛，逐首写入 */
   const acceptHigh = async () => {
-    const target = targetItems().filter((p) => {
-      const sc = pct(p.score);
-      return sc !== null && sc >= 90;
-    });
+    const target = selectHighConfidence(
+      targetItems(),
+      handledIds,
+      hasRealChanges,
+      pct,
+    );
     if (target.length === 0) {
-      setMsg(t("当前队列里没有置信度 ≥90% 的项"));
+      setMsg(t("没有可接受的置信度 ≥90% 项"));
       return;
     }
-    setBusy(true);
-    setMsg(t("正在接受高置信度的 {n} 项…", { n: target.length }));
-    let ok = 0;
-    let fail = 0;
-    for (const p of target) {
-      try {
-        await acceptOne(p);
-        markHandled(p, "done");
-        ok += 1;
-      } catch {
-        fail += 1;
-      }
-    }
-    setMsg(
-      t("已接受 {n} 项", { n: ok }) + (fail > 0 ? ` · ${t("{n} 项失败，建议已保留", { n: fail })}` : ""),
+    const { ok, fail } = await acceptMany(
+      target,
+      t("正在接受高置信度的 {n} 项…", { n: target.length }),
     );
-    setBusy(false);
-    refresh();
+    setMsg(
+      fail > 0
+        ? t("已接受 {n} 项，{m} 项失败，建议已保留", { n: ok, m: fail })
+        : t("已接受 {n} 项", { n: ok }),
+    );
   };
 
   /** 批量条的作用范围：勾选了就作用于勾选的，否则作用于当前 tab 的全部 */
@@ -225,11 +248,18 @@ export function ReviewPage() {
     else if (tab === "script") list = list.filter((p) => kindOf(p) === "script");
     else if (tab === "handled") list = [...handled.values()].map((h) => h.p);
     if (highFirst && tab !== "handled") {
-      list = [...list].sort((a, b) => (pct(b.score) ?? -1) - (pct(a.score) ?? -1));
+      list = list.toSorted((a, b) => (pct(b.score) ?? -1) - (pct(a.score) ?? -1));
     }
     return list;
     // handled 是 Map，内容变化时 items 引用不变 —— 显式依赖 handled
   }, [items, tab, highFirst, handled]);
+
+  // #11 专辑聚合：后端给的 album_key 是专辑级锁的规范键，null 表示无专辑可聚。
+  // Object.groupBy 返回 null 原型对象，读桶必须用 ?? []；无专辑的条目各自成组，不硬凑一组。
+  const groups = useMemo(
+    () => groupProposals(visibleItems, t("未知专辑")),
+    [visibleItems],
+  );
 
   const targetItems = () =>
     checked.size > 0 ? visibleItems.filter((p) => checked.has(p.track_id)) : visibleItems;
@@ -273,7 +303,7 @@ export function ReviewPage() {
           <span>
             {t("已跳过")} <span className="num">{fmt(skippedCount)}</span>
           </span>
-          {msg && <span className="truncate">{msg}</span>}
+          {msg && <span className="truncate" data-testid="review-msg">{msg}</span>}
         </>
       }
       statusRight={
@@ -287,6 +317,7 @@ export function ReviewPage() {
               <button
                 key={d.key}
                 className={`vtab${tab === d.key ? " on" : ""}`}
+                data-testid={`review-tab-${d.key}`}
                 onClick={() => setTab(d.key)}
               >
                 {t(d.label)}
@@ -294,7 +325,7 @@ export function ReviewPage() {
               </button>
             ))}
           </div>
-          <button className="btn btn-ghost" onClick={() => setHighFirst((v) => !v)}>
+          <button className="btn btn-ghost" data-testid="review-sort" onClick={() => setHighFirst((v) => !v)}>
             {highFirst ? t("排序：置信度高") : t("排序：默认")}
             <svg className="icon" viewBox="0 0 24 24">
               <path d="m6 9 6 6 6-6" />
@@ -307,6 +338,7 @@ export function ReviewPage() {
           <div className="acts">
             <button
               className="btn btn-primary"
+              data-testid="review-accept-all"
               disabled={busy || readOnly || targetItems().length === 0}
               title={
                 checked.size > 0
@@ -320,10 +352,10 @@ export function ReviewPage() {
               </svg>
               {t("接受全部")}
             </button>
-            <button className="btn" disabled={busy || targetItems().length === 0} onClick={() => void skipAll()}>
+            <button className="btn" data-testid="review-skip-all" disabled={busy || targetItems().length === 0} onClick={() => void skipAll()}>
               {t("全部跳过")}
             </button>
-            <button className="btn" disabled={busy || readOnly || targetItems().length === 0} onClick={() => void acceptHigh()}>
+            <button className="btn" data-testid="review-accept-high" disabled={busy || readOnly || targetItems().length === 0} onClick={() => void acceptHigh()}>
               {t("只接受高置信度")}
             </button>
           </div>
@@ -353,7 +385,7 @@ export function ReviewPage() {
           )}
 
           {propQ.isSuccess && open === 0 && handled.size === 0 ? (
-            <div className="shell-empty">
+            <div className="shell-empty" data-testid="review-empty">
               <div>
                 <div className="t">{t("复核队列为空")}</div>
                 <div className="d">{t("没有待确认的建议。匹配出新的建议后，它们会出现在这里。")}</div>
@@ -372,6 +404,7 @@ export function ReviewPage() {
                 <span>
                   <input
                     type="checkbox"
+                    data-testid="review-select-all"
                     aria-label={t("全选")}
                     checked={visibleItems.length > 0 && visibleItems.every((p) => checked.has(p.track_id))}
                     onChange={(e) =>
@@ -389,26 +422,52 @@ export function ReviewPage() {
                 <span>{t("置信度")}</span>
                 <span />
               </div>
-              {visibleItems.map((p) => (
-                <ReviewRow
-                  key={p.track_id}
-                  item={p}
-                  selected={selId === p.track_id}
-                  checked={checked.has(p.track_id)}
-                  resolved={handled.has(p.track_id)}
-                  onOpen={() => setSelId(p.track_id)}
-                  onToggle={(on) =>
-                    setChecked((s) => {
-                      const next = new Set(s);
-                      if (on) next.add(p.track_id);
-                      else next.delete(p.track_id);
-                      return next;
-                    })
-                  }
-                  onAccept={() => void accept(p)}
-                  onSkip={() => void skip(p)}
-                  busy={busy}
-                />
+              {groups.map((g) => (
+                <div className="rv-group" key={g.key}>
+                  {g.items.length > 1 && (
+                    <div className="rv-group-head">
+                      <span className="rv-album">{g.album}</span>
+                      <span className="num">{t("{n} 首", { n: g.items.length })}</span>
+                      <button
+                        type="button"
+                        className="mini ok"
+                        data-testid={`review-group-accept-${g.items[0]?.track_id ?? g.key}`}
+                        disabled={busy || readOnly}
+                        aria-label={t("接受整张专辑：{album}", { album: g.album })}
+                        onClick={() => void acceptGroup(g.items)}
+                      >
+                        {t("接受整张专辑")}
+                      </button>
+                    </div>
+                  )}
+                  {g.items.map((p) => (
+                    <ReviewRow
+                      key={p.track_id}
+                      item={p}
+                      selected={selId === p.track_id}
+                      checked={checked.has(p.track_id)}
+                      resolved={handled.has(p.track_id)}
+                      canAccept={canAcceptInline(p, {
+                        readOnly,
+                        busy,
+                        resolved: handled.has(p.track_id),
+                        hasRealChanges,
+                      })}
+                      onOpen={() => setSelId(p.track_id)}
+                      onToggle={(on) =>
+                        setChecked((s) => {
+                          const next = new Set(s);
+                          if (on) next.add(p.track_id);
+                          else next.delete(p.track_id);
+                          return next;
+                        })
+                      }
+                      onAccept={() => void accept(p)}
+                      onSkip={() => void skip(p)}
+                      busy={busy}
+                    />
+                  ))}
+                </div>
               ))}
               {visibleItems.length === 0 && (
                 <div className="shell-empty" style={{ height: 240 }}>
@@ -419,7 +478,7 @@ export function ReviewPage() {
           )}
 
           {/* 底部警告条：接受只写库，不碰文件（ADR-0001 已落地） */}
-          <div className="warnbar rv-warn-bottom">
+          <div className="warnbar rv-warn-bottom" data-testid="review-warning">
             <svg className="icon" viewBox="0 0 24 24">
               <path d="M12 9v4M12 17h.01M10.3 3.9 2.4 17.5A2 2 0 0 0 4.1 20.5h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z" />
             </svg>
@@ -440,6 +499,7 @@ function ReviewRow({
   selected,
   checked,
   resolved,
+  canAccept,
   onOpen,
   onToggle,
   onAccept,
@@ -450,6 +510,7 @@ function ReviewRow({
   selected: boolean;
   checked: boolean;
   resolved: boolean;
+  canAccept: boolean;
   onOpen: () => void;
   onToggle: (on: boolean) => void;
   onAccept: () => void;
@@ -483,6 +544,7 @@ function ReviewRow({
   return (
     <div
       className={`rv-row${selected ? " sel" : ""}`}
+      data-testid={`review-row-${item.track_id}`}
       onClick={onOpen}
       role="button"
       tabIndex={0}
@@ -493,6 +555,7 @@ function ReviewRow({
       <span>
         <input
           type="checkbox"
+          data-testid={`review-row-check-${item.track_id}`}
           aria-label={t("选中这一首")}
           checked={checked}
           onClick={(e) => e.stopPropagation()}
@@ -511,12 +574,19 @@ function ReviewRow({
                 : kindOf(item) === "script"
                   ? t("仅简繁差异")
                   : t("有改动")}
+              {item.priority && <span className="rv-prio"> · {item.priority}</span>}
+              {item.risk !== undefined && (
+                <span className="rv-risk num">
+                  {" · "}{t("风险")} {Math.round(item.risk * 100)}
+                </span>
+              )}
+              {item.reason && <span className="rv-reason"> · {reasonLabel(item.reason, t)}</span>}
             </div>
           </div>
         </div>
       </span>
       <span>
-        <div className="rv-col">
+        <div className="rv-col" data-testid={`review-old-${item.track_id}`}>
           {shown.length > 0 ? (
             shown.map((x) => (
               <div className="diff" key={x.field}>
@@ -531,7 +601,7 @@ function ReviewRow({
         </div>
       </span>
       <span>
-        <div className="rv-col">
+        <div className="rv-col" data-testid={`review-new-${item.track_id}`}>
           {changes.length > 0 ? (
             changes.slice(0, 2).map((x) => (
               <div className="diff" key={x.field}>
@@ -552,8 +622,10 @@ function ReviewRow({
       <span>
         <div className="rowacts">
           <button
+            data-accept-inline
             className="mini ok"
-            disabled={busy || resolved || changes.length === 0 || score === null}
+            data-testid={`review-row-accept-${item.track_id}`}
+            disabled={!canAccept}
             title={changes.length === 0 ? t("这一项没有可接受的字段建议") : undefined}
             onClick={(e) => {
               e.stopPropagation();
@@ -564,6 +636,7 @@ function ReviewRow({
           </button>
           <button
             className="mini skip"
+            data-testid={`review-row-skip-${item.track_id}`}
             disabled={busy || resolved}
             onClick={(e) => {
               e.stopPropagation();
@@ -609,7 +682,7 @@ function ReviewDrawer({
   const title = item.current.title || track?.title || t("(无标题)");
 
   return (
-    <div className="drawer-inner">
+    <div className="drawer-inner" data-testid="review-drawer">
       <div className="drawer-head">
         <span className="shell-cover" style={{ width: 32, height: 32 }}>
           {(title || "?").charAt(0)}
@@ -632,13 +705,13 @@ function ReviewDrawer({
       </div>
 
       <div className="tabs-inline">
-        <span className={`ti${tab === "fields" ? " on" : ""}`} onClick={() => setTab("fields")}>
+        <span className={`ti${tab === "fields" ? " on" : ""}`} data-testid="review-drawer-tab-fields" onClick={() => setTab("fields")}>
           {t("字段对照")}
         </span>
-        <span className={`ti${tab === "sources" ? " on" : ""}`} onClick={() => setTab("sources")}>
+        <span className={`ti${tab === "sources" ? " on" : ""}`} data-testid="review-drawer-tab-sources" onClick={() => setTab("sources")}>
           {t("来源")}
         </span>
-        <span className={`ti${tab === "file" ? " on" : ""}`} onClick={() => setTab("file")}>
+        <span className={`ti${tab === "file" ? " on" : ""}`} data-testid="review-drawer-tab-file" onClick={() => setTab("file")}>
           {t("文件")}
         </span>
       </div>
@@ -733,10 +806,10 @@ function ReviewDrawer({
 
       <div className="drawer-foot">
         <div style={{ display: "flex", gap: 8 }}>
-          <button className="btn btn-primary" style={{ flex: 1, justifyContent: "center" }} disabled={busy || readOnly || changes.length === 0} onClick={onAccept}>
+          <button className="btn btn-primary" data-testid="review-drawer-accept" style={{ flex: 1, justifyContent: "center" }} disabled={busy || readOnly || changes.length === 0} onClick={onAccept}>
             {t("接受此项")}
           </button>
-          <button className="btn" style={{ flex: 1, justifyContent: "center" }} disabled={busy} onClick={onSkip}>
+          <button className="btn" data-testid="review-drawer-skip" style={{ flex: 1, justifyContent: "center" }} disabled={busy} onClick={onSkip}>
             {t("跳过")}
           </button>
         </div>
