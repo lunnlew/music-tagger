@@ -51,7 +51,7 @@ export function groupProposals(
       if (list) list.push(p);
       else map.set(key, [p]);
     }
-    // Object.entries 会把整数样式键提到前面按数值升序排列，其余键保持插入顺序。
+    // Object.entries 会把数组索引键（≤ 2^32-2）提到前面按数值升序排列，其余键保持插入顺序。
     const integer: [string, ScrapeProposalItem[]][] = [];
     const rest: [string, ScrapeProposalItem[]][] = [];
     for (const entry of map) {
