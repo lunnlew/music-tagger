@@ -1128,6 +1128,15 @@ mod tests {
     impl SearchBudgetOverride {
         fn millis(ms: u64) -> Self {
             let prev = MB_SEARCH_BUDGET_OVERRIDE_MS.swap(ms, Ordering::SeqCst);
+            // issue #395：这是进程级、无锁的测试状态。第二个使用者会在第一个
+            // 超时窗口里覆盖它的预算，`Drop` 时再把值恢复成 0，静默互相影响。
+            // 测试构建里立刻响亮失败；生产构建里这个静态与类型都不存在
+            // （`#[cfg(test)]`），零改动。
+            debug_assert!(
+                prev == 0,
+                "搜索腿预算覆盖是全局无锁测试状态：上一个覆盖值 {prev}ms 尚未恢复；\
+                 同一时刻只允许一个使用者（否则并发用例会在彼此的超时窗口里跑）"
+            );
             Self(prev)
         }
     }
@@ -1136,6 +1145,28 @@ mod tests {
         fn drop(&mut self) {
             MB_SEARCH_BUDGET_OVERRIDE_MS.store(self.0, Ordering::SeqCst);
         }
+    }
+
+    /// issue #395：预算覆盖是**进程级、无锁**的测试状态。出现第二个使用者时，
+    /// 后者的 `millis()` 会覆盖前者的值、`Drop` 又把静态恢复成 0，静默互相影响。
+    /// `millis()` 里的 `debug_assert!(prev == 0)` 让这种误用在测试构建里立刻响亮
+    /// 失败；这里钉住那条保护真的会触发。
+    ///
+    /// 与 `match_open_failure_on_real_route_...` 串行：两者都持
+    /// `busy_state_guard()`（那条用例本来就用它独占进程级熔断状态），否则并发时
+    /// 第一条覆盖就可能撞上对方尚未恢复的值，把「第二个使用者」误报成第一个。
+    #[cfg(debug_assertions)]
+    #[test]
+    fn second_search_budget_override_fails_loudly_in_test_builds() {
+        let _busy = crate::musicbrainz::busy_state_guard();
+        let _first = SearchBudgetOverride::millis(60_000);
+        let second = std::panic::catch_unwind(|| SearchBudgetOverride::millis(1_000));
+        assert!(
+            second.is_err(),
+            "第二个预算覆盖使用者必须立刻失败，而不是静默覆盖前者的值"
+        );
+        // 触发点已经 swap 过但没有 RAII 恢复；`_first` 的 Drop 会把静态恢复成
+        // 它看到的 0，这里不额外复位，顺便验证恢复路径没坏。
     }
 
     /// M-372-2（接线无测试）：`mb_search_leg_with` 的几条用例都直接调私有函数
@@ -1244,9 +1275,18 @@ mod tests {
             "本请求必须真的发生开库失败并留下 fail-closed 诊断（token 在错误串里），\
              否则「fail-closed 生效」与「MB 腿整条没接」不可区分：{text:?}"
         );
+        // #393：不能只对整个 `text` 做子串匹配。`mt_server::matcher` 的默认 target
+        // 也含子串 `mt_server::match`，而「开库失败」又和 token 同在文本源那条
+        // warn 上，所以旧的整段子串断言对这条请求恒真（target 改名仍全绿）。
+        // 改成按 token 认领**本请求那一行**，再要求同一行同时带 target 与文案。
+        let hit = text
+            .lines()
+            .find(|line| line.contains(token))
+            .unwrap_or_else(|| panic!("本请求没有开库失败日志（token 不在任何一行里）：{text:?}"));
         assert!(
-            text.contains("mt_server::match") && text.contains("开库失败"),
-            "诊断必须来自搜索腿（target `mt_server::match`、文案「开库失败」）：{text:?}"
+            hit.contains("mt_server::match") && hit.contains("开库失败"),
+            "诊断必须来自搜索腿：认领到的那一行（含本请求 token）必须同时带 target \
+             `mt_server::match` 与文案「开库失败」：{hit:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
