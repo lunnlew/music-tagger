@@ -875,8 +875,9 @@ mod tests {
     /// （关闭态适配器被直接调用**照样出网**）。
     #[test]
     fn closed_discogs_status_has_exact_manifest_shape() {
-        // 每个探针用**独立 query**：进程级 Discogs 缓存按 (token 指纹, URL) 共享，
-        // 同一 URL 的第二次搜索会命中缓存而**不再发请求**，计数就废了。
+        // 本用例只有一个真实探针，但它**必须用独立 query**：进程级 Discogs 缓存按
+        // (token 指纹, URL) 共享，同一 URL 的第二次搜索会命中缓存而**不再发请求**，
+        // 未来若在同一用例里加探针不换 URL，计数就废了（评审 R336 提示）。
         let mut fake = FakeClient::new();
         fake.responses.insert(
             "https://api.discogs.com/database/search?q=ZeroRequestProbeOn&type=release&per_page=10"
@@ -893,7 +894,7 @@ mod tests {
                 .with_token(Some("tok-zero-request".to_string()))
         };
 
-        // 关闭态：清单报 enabled=false → 派发必须零 HTTP 请求。
+        // 关闭态：只钉**清单形状**（enabled=false + 精确原因）；本层不做「因此零请求」断言。
         let mut reg = SourceRegistry::new();
         reg.register(Box::new(make().with_enabled(false)));
         let status = reg.provider_statuses().remove(0);
@@ -921,7 +922,7 @@ mod tests {
         assert_eq!(
             fake.calls.load(Ordering::SeqCst),
             1,
-            "开启态：必须恰好发出 1 次 HTTP 请求（对照组，证明上面的 0 不是真空断言）"
+            "开启态：必须恰好发出 1 次 HTTP 请求（证明这条 seam 与计数器可用；本用例不含「关闭态 0 次」断言）"
         );
     }
 
