@@ -1167,21 +1167,23 @@ mod tests {
         }
     }
 
-    /// issue #395 / R399-M2：预算覆盖是**进程级**的测试状态。出现第二个使用者时，
-    /// 后者必须立刻响亮失败，而且**不得**先覆盖前者的值再报错——`swap` 在断言之前
-    /// 时，误用动作本身会把 60000 改成 1000，而误用者没有 RAII 实例，静态要等
-    /// 第一个使用者的 `Drop` 才回到 0：保护反而破坏了被保护的状态。
+    /// issue #395 / R399-M2：预算覆盖是**进程级**的测试状态。静态已被占用时，CAS
+    /// 必须**失败且不改写**前者的值——`swap` 在断言之前时，误用动作本身会把 60000
+    /// 改成 1000，而误用者没有 RAII 实例，静态要等第一个使用者的 `Drop` 才回到 0：
+    /// 保护反而破坏了被保护的状态。
     ///
     /// 这里把静态直接占成 60000ms，模拟「前一个使用者的值尚未恢复」，再取一次
-    /// 覆盖，同时钉住两件事：误用是响亮的；失败路径没有改写静态。不先持一个真实
-    /// 守卫再取第二个：串行锁不可重入，同线程第二次获取会阻塞而不是响亮失败。
+    /// 覆盖。注意口径（评审 BM-L2）：**真实**的并发第二使用者不会走到这条分支——
+    /// 它会在串行锁上排队，等前一个守卫 `Drop` 把静态复位后 CAS 成功（安全但不
+    /// 响亮）；同线程重复获取则是阻塞而不是 panic。本用例覆盖的是「静态已被占用
+    /// 时 CAS 失败」这条分支：失败是响亮的，且失败路径没有改写静态。
     ///
     /// 与 `match_open_failure_on_real_route_...` 串行：两者都持
     /// `busy_state_guard()`（那条用例本来就用它独占进程级熔断状态）。本用例直接
     /// 写静态、绕过了 `SearchBudgetOverride` 的串行锁，所以仍需这把守卫把它和
     /// 真正持守卫的用例隔开，否则它可能撞上一个尚未恢复的值。
     #[test]
-    fn second_search_budget_override_fails_loudly_in_test_builds() {
+    fn cas_failure_keeps_the_occupied_budget_value_intact() {
         let _busy = crate::musicbrainz::busy_state_guard();
         // 占位用 RAII 复位：断言失败或 panic 时也把静态还原成 0，不污染后续用例。
         struct Occupied;
@@ -1232,8 +1234,12 @@ mod tests {
                 "覆盖作用域内静态应是指定值"
             );
             assert!(
-                SEARCH_BUDGET_OVERRIDE_LOCK.try_lock().is_err(),
-                "守卫必须在整个作用域内持有串行锁，否则并发使用者会互相覆盖"
+                matches!(
+                    SEARCH_BUDGET_OVERRIDE_LOCK.try_lock(),
+                    Err(std::sync::TryLockError::WouldBlock)
+                ),
+                "守卫必须在整个作用域内持有串行锁（被占用的具体形态必须是 WouldBlock，\
+                 不能把中毒误当成本用例要钉的「被持有」），否则并发使用者会互相覆盖"
             );
         }
         assert_eq!(
