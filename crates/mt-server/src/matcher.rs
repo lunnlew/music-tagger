@@ -783,6 +783,34 @@ mod tests {
         );
     }
 
+    /// issue #365 关联项：`matcher::search` 是 `/api/match` 的生产发行搜索入口
+    /// （既有用例都从 `search_gated_with` 或 handler 侧进，入口本身没被单独钉住）。
+    /// 用户在 `/api/sources` 关掉 MB 后，入口必须零请求、返回空候选且不是错误。
+    #[test]
+    fn production_search_entry_is_gated_by_mb_switch() {
+        let conn = mt_db::open_migrated(":memory:").unwrap();
+        let mut list = crate::sources::defaults();
+        list.iter_mut()
+            .find(|s| s.id == "musicbrainz")
+            .expect("defaults 含 MusicBrainz")
+            .enabled = false;
+        crate::sources::save(&conn, &list).unwrap();
+        assert_eq!(
+            crate::config::source_enabled(&conn, "musicbrainz"),
+            Some(false)
+        );
+
+        let q = ReleaseQuery {
+            title: "晴天".into(),
+            artist: Some("周杰伦".into()),
+        };
+        let out = search(&conn, &q).expect("源关闭 → 跳过，不得变成错误");
+        assert!(
+            out.is_empty(),
+            "MB 关闭后生产入口必须跳过发行搜索（交给文本源/指纹降级）：{out:?}"
+        );
+    }
+
     #[test]
     fn production_search_uses_the_shared_mb_rate_budget() {
         let mb = production_mb();
