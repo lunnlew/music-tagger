@@ -1,8 +1,9 @@
-# 候选级 golden v1（#8 切片A / 切片B）
+# 候选级 golden v1（#8 切片A / 切片B / 批次2）
 
-> 状态：2026-12-01 首批 10 张。父 issue #8「候选级 golden + replay + CI 门禁」的窄切片 A；
-> 切片 B（本目录 README 的「人读报告 + 门禁入口」「字段级 F1」两节）补上门禁 CLI 入口、
-> 人读报告与字段级 F1。
+> 状态：2026-12-02 共 24 张（首批 10 + 批次2 14）。父 issue #8「候选级 golden + replay + CI 门禁」
+> 的窄切片 A；切片 B（本目录 README 的「人读报告 + 门禁入口」「字段级 F1」两节）补上门禁 CLI 入口、
+> 人读报告与字段级 F1；批次 2 把每个硬例补到 2–3 张真正不同的专辑（并加交叉类：多碟+合辑、
+> 现场+合作歌手、空标签+缺时长/缺轨号、罗马字 vs 汉字）。
 > 与 `tests/golden/v1/` 的分工：v1 测「答案候选自己的分够不够」；本目录测**真实候选
 > 列表**——候选来自多源，差异是真实世界的（艺人写法、Live/Remaster、错年份、部分曲目），
 > **禁止从答案合成候选**。
@@ -35,7 +36,12 @@
 候选非空、同专辑 release_id 唯一、decision 合法、auto 必须有 release_id、expected
 release 必须存在。`load_dir` 另外检查 id 全局唯一与 8 类硬例齐全。
 
-## 首批覆盖（train / holdout 是稳定哈希划分，不是手工指定）
+## 覆盖（train / holdout 是稳定哈希划分，不是手工指定）
+
+**一个 `.jsonl` 文件 = 一条夹具**：`fixture_file_order_differs_from_id_order` 断言
+`夹具文件数 == 条目数`，把多条写进一个文件会让那条（以及「报告按 id 升序」的鉴别力）失效。
+
+首批 10 张（2026-12-01）：
 
 | 文件 | hard_case | 张数 | 当前 split | 期望 |
 |---|---|---|---|---|
@@ -50,8 +56,57 @@ release 必须存在。`load_dir` 另外检查 id 全局唯一与 8 类硬例齐
 | `a-wrong-year-duplicate.jsonl` | `wrong_year_duplicate`（扩展类） | 1 | holdout | review |
 | `no-match.jsonl` | `no_plausible_candidate`（扩展类） | 1 | holdout | none |
 
+批次 2 新增 14 张（2026-12-02，文件名前缀 `b-`；下表 split 由 id 哈希落在哪边决定，不是挑的）：
+
+| 文件 | hard_case | 张数 | split | 期望 | 这一张在测什么 |
+|---|---|---|---|---|---|
+| `b-script-fable.jsonl` | `script_variant` | 1 | train | auto | 简体/繁体 + 台版 2 首 bonus + 只回 3 首 + 同歌手精选 |
+| `b-script-lokjyu.jsonl` | `script_variant` | 1 | train | auto | 粤语碟简繁 + 港版 bonus + 演唱会版时长整体拉长 |
+| `b-short-changyou.jsonl` | `short_cjk` | 1 | train | auto | 两字碟名 + 单字曲名（脸/飞/你/童）+ 近名演唱会 |
+| `b-short-wenbie.jsonl` | `short_cjk` | 1 | train | auto | 两字碟名 + 近名精选/KTV + 同歌手相邻年份专辑 |
+| `b-live-nevermind.jsonl` | `live_remaster` | 1 | train | auto | 原版 vs Remastered vs 现场 vs Deluxe |
+| `b-live-unplugged.jsonl` | `live_remaster` | 1 | train | auto | 本地曲名已剥 Live 标记；候选一侧带 (Live) / Deluxe |
+| `b-feat-yuanfen.jsonl` | `feat_collab` | 1 | train | auto | 顿号连接的合唱 + feat. 写法 + 独唱版 + 现场版 |
+| `b-feat-jintian.jsonl` | `feat_collab` | 1 | holdout | auto | 录音室对唱 vs 演唱会现场 vs 丢合作歌手（现场+feat 交叉） |
+| `b-va-awesome-mix.jsonl` | `va_compilation` | 1 | train | auto | 电影歌集：**同曲目逐曲 credit vs 只给专辑级 Various Artists（拍平）** + 同系列 Vol.2 + 配乐版 |
+| `b-multi-disc-phantom.jsonl` | `multi_disc` | 1 | train | auto | 双碟音乐剧（群星逐曲歌手）：拍平 1-18 vs 单碟 Highlights vs 2004 电影版（换演员/换曲目表的另一份录音）（多碟+合辑交叉） |
+| `b-japanese-yukinohana.jsonl` | `japanese` | 1 | train | auto | 「華」vs 近形「花」+ 罗马字源 + 现场版；本地缺专辑年 |
+| `b-japanese-lemon.jsonl` | `japanese` | 1 | train | review | 本地整体罗马字、候选汉字/片假名（罗马字 vs 汉字交叉）→ 应复核 |
+| `b-empty-shengruxiahua.jsonl` | `empty_tags` | 1 | train | auto | 4 首空标签 + 1 首缺时长；台版 bonus/Remastered/部分源干扰（空标签+缺时长交叉） |
+| `b-empty-pengyou.jsonl` | `empty_tags` | 1 | train | review | 5 首空标签且缺轨号；两个源完全相同且可信度相同（margin=0）→ 应复核 |
+
+批次 2 之后各类张数：`script_variant` 3、`short_cjk` 3、`live_remaster` 3、`feat_collab` 3、
+`va_compilation` 2、`multi_disc` 2、`japanese` 3、`empty_tags` 3；
+扩展类 `wrong_year_duplicate` 1、`no_plausible_candidate` 1。
+
 8 类必检硬例见 `mt_eval::replay::REQUIRED_HARD_CASES`；`wrong_year_duplicate` 与
 `no_plausible_candidate` 是额外覆盖（多源年份冲突、无候选可认），不参与「8 类齐全」判定。
+
+### 批次 2 的标注口径（两条 review 的理由 + 每条的实测分差）
+
+- `b-japanese-lemon`：本地标签是罗马字（`Kenshi Yonezu` / `Cranberry to Pancake`），候选是
+  汉字+片假名（`米津玄師` / `クランベリーとパンケーキ`）。罗马字与汉字之间没有词表可依
+  （与 #8 的 english/romaji 缺口同源），引擎给 0.60（低于 auto 阈值）。标 `auto` 等于要求
+  引擎会音译——那不是本轮的识别能力；标 `none` 又等于说「没有候选」——候选明明是对的。
+  正确行为是**复核**（人工点一下 0.60 那个候选），因此 `review` + 优先核对 `mb-lemon-2018`。
+  **这是「预期的暂时口径」，不是「正确行为」的终态**：等 #8 的罗马字→汉字归一化落地，同一张碟
+  会 review→auto（引擎变好），那时**必须同步把本条 expected 改成 auto 并复核**——否则会记成
+  「expected review 却 auto」的危险自动采纳（`is_dangerous`），引擎变好反而让门禁变红。
+- `b-empty-pengyou`：两个源返回的曲目、标题、时长、年份、可信度**完全一致**（0.889 vs 0.889），
+  margin = 0。这不是引擎的缺陷，是夹具故意的「无法在两者间可靠区分」；`review` 才对。
+- 其余 12 条都是「正确候选应当赢」的形态，`auto` 不是抄答案：候选按真实源的差异手写
+  （bonus 轨数罚分、版本标记 0.5 系数、部分曲目按本地曲数取平均、**拍平 VA 的艺术家维只按 0.5 中性计入**
+  ——`b-va-awesome-mix` 的 `netease-awesome-mix-flat-2014` 只有专辑级 `Various Artists`、
+  实测 0.9004（已过 auto 阈值）但输给逐曲 credit 的 0.9928，margin 0.0924 = 0.09（艺术家 1.0→0.5，
+  即 0.18 权重的一半）+ 0.0024（trust 0.88→0.84），不是「少一维权重」；
+  它抓的是「拍平源反而追平/反超」这一类回归——反向「VA 被当成 mismatch（0.0）而不是 neutral（0.5）」
+  只会让分差更大、这条抓不到，那一面由 `mt-core::disambiguate::tests::artist_set_table` 的
+  `("Various Artists","周杰伦",0.5)` / `("群星","张学友",0.5)` 两行钉住；`!va.known[1]` 只钉「维度被标记为
+  未知」这一半，不钉相似度分支），
+  分差都在 0.06 以上（最小 0.062，`b-feat-jintian`）。
+- `b-multi-disc-phantom` 的 2004 电影版诱饵**不是同名换皮**：它按电影场次重排曲目、换了一批
+  演员（`Gerard Butler` / `Emmy Rossum` / `Patrick Wilson`）、并多出片尾曲《Learn to Be Lonely》
+  （19 首，实测 0.4210：被 album 名 + 演员集合 + 年份各自扣分，而不是只靠 artist 一刀切掉）。
 
 ### 文件名序 ≠ id 序（**故意的，别改回去**）
 
@@ -79,9 +134,13 @@ release 必须存在。`load_dir` 另外检查 id 全局唯一与 8 类硬例齐
 - 决策阈值（0.80 / 0.50 / 0.05）与 auto recall 下限（0.95）**只有一份**，在
   `mt_eval::thresholds`：旧 golden 门禁（`eval`）与候选级门禁（`replay`）都引用它，
   不再各写一份字面量（`tests::golden_gate_and_candidate_gate_share_thresholds` 钉住）。
-- 当前基线（2026-12-01，10 张）：
-  - train 6：auto 5/5 正确，auto precision 1.000，Wilson 95% 下界 0.566，dangerous 0，失败 0；
-  - holdout 4：auto 2/2 正确，auto precision 1.000，Wilson 95% 下界 0.342，dangerous 0，失败 0。
+- 当前基线（2026-12-02，24 张）：
+  - train 19：expected_auto 16，auto 16/16 正确，auto precision 1.000，Wilson 95% 下界 0.806，
+    auto recall 1.000，dangerous 0，失败 0；字段级 F1 分母 16，五个字段 F1 全 1.000；
+  - holdout 5：expected_auto 3，auto 3/3 正确，auto precision 1.000，Wilson 95% 下界 0.438，
+    dangerous 0，失败 0；字段级 F1 分母 3。
+  - 复现：`cargo run -p mt-eval -- replay-gate --dir tests/golden/candidates/v1`（exit 0）。
+- 历史基线（2026-12-01，10 张）：train 6（auto 5/5，Wilson 0.566）、holdout 4（auto 2/2，Wilson 0.342）。
 
 ## 报告（`mt-eval replay --json <path>`）
 
@@ -148,8 +207,11 @@ release 必须存在。`load_dir` 另外检查 id 全局唯一与 8 类硬例齐
   schema 仍是 `mt-eval/candidate-replay/v1`——**additive 键，不升版**（旧消费者不受影响；
   全仓当前没有读 `replay.json` 的消费方）。
 - 人读报告里「因 id 无法对齐而跳过 N 条」**只在 N > 0 时输出**（#376 / R370-01：该计数在
-  正常加载路径恒 0，恒 0 的告警行没有观测面）；「id 带首尾空白、trim 后才对齐并计入分母 N 条」
-  始终输出（N=0 时也是有效信息）。
+  正常加载路径恒 0，恒 0 的告警行没有观测面）；兄弟行「id 带首尾空白、trim 后才对齐并计入
+  分母 N 条」同理**只在 N > 0 时输出**（#396 / R396-F5：随仓 24 张夹具的 `release_id` 都不带
+  空白 ⇒ 该行恒为「0 条」，同样没有观测面；>0 时仍必须看得见，#366 的可观测性不因此丢失）。
+  两条都由 `report::tests::warning_lines_are_rendered_only_when_greater_than_zero` 双向钉住
+  （0 ⇒ 不输出、>0 ⇒ 输出）。
 - 手算锚点：`replay::tests::field_f1_hand_computed_on_wrong_release`（5 个字段的
   TP/FP/FN 与 F1 全部手算，不反推）；「未自动采纳不计入」由
   `field_f1_excludes_items_not_auto_written` 钉住；「同一 split 两条带空白 ⇒ 计 2」与
@@ -169,18 +231,26 @@ release 必须存在。`load_dir` 另外检查 id 全局唯一与 8 类硬例齐
 
 - [x] 字段级 F1（切片B：train / holdout 分别给，机器可读 + 人读；口径缺口见上）；
 - [x] CLI 门禁入口（切片B：`mt-eval replay-gate`，失败 exit 1）；
-- [ ] fixtures ≥ 60 张（本批只 10 张；按类别补齐更多真实专辑）；
+- [ ] fixtures ≥ 60 张（**当前 24 张**：首批 10 + 批次2 14；8 类各 2–3 张已达标，缺口是「规模」）；
 - [ ] CI 接线（`mt-eval replay-gate` 进 CI；当前仓库 PR/push 不跑 CI，需随 tag/dispatch 方案落地）。
 
 ## 已知缺口（#351 评审登记 + 切片B 更新）
 
 - **失败路径**：切片B 用**合成夹具**端到端跑通「门禁失败 → 人读报告定位失败样例」
-  （`tests/replay_report.rs` 在临时目录生成 8 类 + 1 条失败），但**出厂 10 张夹具仍全过**，
-  真实的失败夹具样本仍缺。
+  （`tests/replay_report.rs` 在临时目录生成 8 类 + 1 条失败），但**出厂 24 张夹具仍全过**
+  （批次2 也全是「正确行为 = 引擎现在的行为」），真实的失败夹具样本仍缺。
 - **`mt-eval replay` 仍不做门禁判定**（保持 exit 0，语义不变）；门禁判定在新增的
   `mt-eval replay-gate` 上，`run_replay_gate` 与它共用 `gate_verdict` 的同一份口径。
 - **字段级 F1 的鉴别力有限**：决策正确时字段必然全对（ground truth 与预测是同一候选），
   F1 主要在「auto 选错 release」时体现哪些字段还幸存；这是现有夹具结构（无逐字段
   accept 集合）的必然结果，已在报告口径里写明。
-- **8 类必检硬例里 `live_remaster` / `feat_collab` 整类只在 holdout**，
-  train 侧门禁实际只覆盖 6/8 类；补夹具时优先补这两类的 train 侧样本。
+- **8 类必检硬例的 train 侧覆盖**（批次2 已补）：首批里 `live_remaster` / `feat_collab` 整类只在
+  holdout，train 侧门禁实际只覆盖 6/8 类；批次2 给这两类各补了落在 train 的样本
+  （`b-live-nevermind` / `b-live-unplugged` / `b-feat-yuanfen`），现在 8 类都有 train 侧样本。
+- **批次2 的 split 是哈希结果，不是挑选**：14 张新夹具里 13 张落 train、1 张落 holdout
+  （`b-feat-jintian`）。概率上偏低（约 4.7%），但 `stable_fnv1a` 就是这个结果——为凑比例去改
+  id 等于手工指定划分，反而破坏「split 与 id 解耦」。holdout 仍有 5 张参与报告。
+- **`b-*` 夹具用的是「真实专辑 + 近似时长」**：曲目/标题/年份/版次按真实发行形态手写，
+  时长取到秒级但不保证与某个具体版次逐秒一致（夹具只要求本地与候选**同源一致**，
+  以及诱饵与本地有可解释的差异：bonus 曲数、版本标记、时长差 > 10 秒导致配不上对）。
+  不要拿它当 discography 数据源。

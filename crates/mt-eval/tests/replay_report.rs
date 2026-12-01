@@ -62,24 +62,43 @@ fn whitespace_line(id: &str, hard_case: &str) -> String {
     replaced
 }
 
-/// 9 张夹具：8 类硬例各一条（全过）+ 1 条 `release_id` 带尾随空格的条目（#366）。
-fn write_whitespace_fixture_set(dir: &Path) -> String {
+/// 一条 **pred 侧**空白夹具（#387 / R396-L2）：`expected` 指向**干净**候选
+/// `r-truth-{id}`，而引擎自动采纳的是**带尾随空格**的另一个候选 `r-pick-{id} `。
+///
+/// 与 [`whitespace_line`] 的关键差别：那里 `expected` 与命中候选是**同一个**
+/// （候选 `release_id` 带空格），`truth_trimmed` 也为真 ⇒ 把 `trimmed_to_align`
+/// 砍成只剩 `truth_trimmed` 时它照样计 1，对 pred 分支**没有鉴别力**（R380-01 根因）。
+/// 只有「truth 侧干净、pred 侧带空白」这一形态才钉得住 `|| pred_trimmed`。
+fn pred_only_whitespace_line(id: &str) -> String {
+    format!(
+        r#"{{"id":"{id}","hard_case":"script_variant","artist":"Artist","album":"Album","year":2000,"tracks":[{{"title":"One","duration_sec":100,"track_no":1}},{{"title":"Two","duration_sec":120,"track_no":2}}],"candidates":[{{"release_id":"r-pick-{id} ","title":"Album","artist":"Artist","year":2000,"track_count":2,"source_trust":0.9,"tracks":[{{"title":"One","duration_sec":100,"track_no":1}},{{"title":"Two","duration_sec":120,"track_no":2}}]}},{{"release_id":"r-truth-{id}","title":"Album (Deluxe)","artist":"Artist","year":2001,"track_count":2,"source_trust":0.9,"tracks":[{{"title":"One (Live)","duration_sec":100,"track_no":1}},{{"title":"Two (Live)","duration_sec":120,"track_no":2}}]}}],"expected":{{"decision":"auto","release_id":"r-truth-{id}"}}}}"#
+    )
+}
+
+/// 10 张夹具：8 类硬例各一条（全过）+ 2 条 `release_id` 带尾随空格的条目（#366 / #387）：
+/// truth 侧带空白 1 条、**只有 pred 侧**带空白 1 条。
+///
+/// 两条都要有，否则把 `trimmed_to_align` 砍成 `truth_trimmed` 时本 helper 端到端仍全绿
+/// （R396-L2：in-module 探针有覆盖，但端到端只有 truth 侧，pred 分支没人守）。
+fn write_whitespace_fixture_set(dir: &Path) -> (String, String) {
     std::fs::create_dir_all(dir).expect("应能建夹具目录");
     let victim = train_id("cand-cli-whitespace");
+    let pred_victim = train_id("cand-cli-pred-whitespace");
     for hard_case in REQUIRED_HARD_CASES {
         let id = train_id(&format!("cand-{hard_case}-ws"));
         let body = if hard_case == "script_variant" {
             format!(
-                "{}\n{}\n",
+                "{}\n{}\n{}\n",
                 auto_line(&id, hard_case),
-                whitespace_line(&victim, hard_case)
+                whitespace_line(&victim, hard_case),
+                pred_only_whitespace_line(&pred_victim),
             )
         } else {
             format!("{}\n", auto_line(&id, hard_case))
         };
         std::fs::write(dir.join(format!("{hard_case}.jsonl")), body).expect("应能写夹具");
     }
-    victim
+    (victim, pred_victim)
 }
 
 /// 9 张夹具：8 类硬例各一条（全过）+ 1 条 train 失败（script_variant）。
@@ -223,10 +242,13 @@ fn replay_gate_failure_writes_human_report_that_locates_samples() {
 
 /// `#366` / M-362-1：夹具 `release_id` 带尾随空格时，该条目**必须**仍进字段级分母，
 /// 且人读报告里要能看出「有 N 条靠 trim 才对齐」「有 N 条因 id 对不上被跳过」。
+///
+/// 两条带空白的条目（truth 侧 / **只有 pred 侧**，见 [`write_whitespace_fixture_set`]）
+/// 都要进分母并计入 `id_trimmed_items`。
 #[test]
 fn whitespace_release_id_stays_in_field_f1_denominator_and_is_visible() {
     let dir = tmp_dir("ws-release-id");
-    let victim = write_whitespace_fixture_set(&dir);
+    let (victim, pred_victim) = write_whitespace_fixture_set(&dir);
     let json = dir.join("out/replay.json");
     let report = dir.join("out/replay.md");
 
@@ -238,26 +260,28 @@ fn whitespace_release_id_stays_in_field_f1_denominator_and_is_visible() {
         "release_id 字面不同仍应让门禁失败（不夹带决策语义变更）：stdout={} stderr={stderr}",
         String::from_utf8_lossy(&out.stdout)
     );
-    assert!(
-        stderr.contains(&victim),
-        "门禁失败信息必须点名该条：stderr={stderr}"
-    );
+    for id in [&victim, &pred_victim] {
+        assert!(
+            stderr.contains(id),
+            "门禁失败信息必须点名该条（{id}）：stderr={stderr}"
+        );
+    }
 
-    // 机器可读：9 条 auto 全部进分母（8 条命中 + 1 条带空白），没有一条静默消失。
+    // 机器可读：10 条 auto 全部进分母（8 条命中 + 2 条带空白），没有一条静默消失。
     let raw = std::fs::read_to_string(&json).expect("JSON 报告必须生成");
     let v: serde_json::Value = serde_json::from_str(&raw).expect("报告应是合法 JSON");
     let f1 = &v["train_stats"]["field_f1"];
     assert_eq!(
         f1["judged_items"].as_u64(),
-        Some(9),
+        Some(10),
         "带空白的条目必须仍进分母：{raw}"
     );
     assert_eq!(f1["unjudged_items"].as_u64(), Some(0), "{raw}");
     assert_eq!(f1["id_unaligned_items"].as_u64(), Some(0), "{raw}");
     assert_eq!(
         f1["id_trimmed_items"].as_u64(),
-        Some(1),
-        "报告必须记录「靠 trim 才对齐」的条目数：{raw}"
+        Some(2),
+        "报告必须记录「靠 trim 才对齐」的条目数（truth 侧 1 条 + pred 侧 1 条）：{raw}"
     );
     let auto = v["train_stats"]["auto"].as_u64().expect("auto 计数");
     let accounted = f1["judged_items"].as_u64().expect("judged")
@@ -272,8 +296,8 @@ fn whitespace_release_id_stays_in_field_f1_denominator_and_is_visible() {
     // 恒 0（#376 / R370-01）⇒ 不得输出恒 0 的告警行。
     let md = std::fs::read_to_string(&report).expect("人读报告必须生成");
     let must_have = [
-        "参与统计 9 条".to_string(),
-        "- id 带首尾空白、trim 后才对齐并计入分母 1 条".to_string(),
+        "参与统计 10 条".to_string(),
+        "- id 带首尾空白、trim 后才对齐并计入分母 2 条".to_string(),
     ];
     for needle in &must_have {
         assert!(
@@ -282,10 +306,12 @@ fn whitespace_release_id_stays_in_field_f1_denominator_and_is_visible() {
         );
     }
     assert!(
-        !md.lines().any(|l| l.starts_with("- 因 id 无法对齐而跳过")),
+        !md.lines()
+            .any(|l| l.trim_start().starts_with("- 因 id 无法对齐而跳过")),
         "正常加载路径下 id 必然对齐（validate_album 保证 expected 必是某候选 trim 后的值），\
          计数恒 0 ⇒ 不得输出恒 0 的告警行（#376 / R370-01）；按行级前缀断言，\
-         正文里提到这几个字不算违规（#387 / R380-03）：\n{md}"
+         正文里提到这几个字不算违规（#387 / R380-03），缩进也不能把告警行藏过去\
+         （#396 / R396-L1：先 trim_start 再比前缀）：\n{md}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
