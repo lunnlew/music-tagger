@@ -38,9 +38,21 @@ import ts from "typescript";
 //   该片段会被当成注释进入作用域，负向断言 / 形状断言**误报**。
 //   属「未触发的前提」（当前文件没有这种写法），但守卫本身不该留着这个误报面。
 //   修法：改用 TypeScript AST 的 comment trivia 定位注释——字符串、模板字符串、正则字面量
-//   里的 `/* */`、`//` 一律不算注释，真注释一条不少。
-//   双向保证：真实文件上抽到的注释集合与旧实现**逐条一致**（下方回归测试守着这条），
-//   即真实注释的覆盖不变、误报面更小。
+//   里的 `/* */`、`//` 一律不算注释。
+//
+// R296-H1（#300）—— 走查必须覆盖**标点 token**：
+//   R290-L1 的正文实现只走 `ts.forEachChild(node, visit)`，而 `forEachChild` **只回调节点**，
+//   不访问逗号 / 花括号 / 分号这类标点 token。trivia 只存在于两个 token 之间，挂在逗号上的
+//   注释（`f(a, /* c */ b)`、`{ a: 1, /* c */ b: 2 }`、函数体最后一行……）节点走查永远取不到
+//   ——实测 13 个语法位置里 **8 个漏检**，旧实现（逐行正则）这 8 处全都命中。后果是守卫由
+//   「响亮失败」退化为「静默放行」（fail open）：日后把这些措辞写进对象字面量 / 参数，
+//   `npm test` 会放行。
+//   修法：把走查从「节点」扩到「**节点 + token**」——用 `node.getChildren()` 递归
+//   （它会返回标点 token）。节点与 token 都按「leading trivia + trailing trivia」两处取。
+//   ⚠️ 不要改用裸 `ts.createScanner(..., skipTrivia=false)`：脱离解析器上下文时，正则字面量
+//   会在 `/` 处被当运算符扫，实测在真实文件上只吐 2 个注释 token、漏掉 4 条真实注释。
+//   双向保证：真实文件的注释覆盖与旧实现**逐条一致**（下方用「新旧实现注释集合相等」守着），
+//   同时误报面更小。
 
 const source = readFileSync(
   new URL("../src/features/review/groupProposals.ts", import.meta.url),
@@ -48,17 +60,44 @@ const source = readFileSync(
 );
 
 /**
- * 提取源码里的**全部注释文本**（块注释 + 行注释）：负向断言与形状断言的作用域。
- *
- * 用 TypeScript AST 的 comment trivia 定位注释，因此只有**真注释**会被收进来：
- * 字符串字面量、模板字符串、正则字面量里的块注释定界符、行注释定界符都不是注释。
- * （旧实现里块注释取自原始源码，行注释取自剥过字符串的副本；两者对真注释的覆盖一致，
- * 但前者会把字符串里的块注释定界符当成注释。）
+ * 旧实现（#296 之前）的注释提取：**只作测试对照 oracle**，不是生产口径。
+ * 本次改造要守住的不变量是「新实现的注释覆盖不比旧实现窄」，所以把旧实现原样留下来对拍。
+ * （它自身有已知误报面：字符串字面量里的块注释定界符会被当成块注释——那正是 R290-L1 要修的，
+ * 真实文件上没有这种写法，故对拍成立。）
  *
  * @param {string} src 源码文本
- * @returns {string} 注释文本，按出现顺序以换行连接
+ * @returns {string[]} 注释文本，块注释在前、行注释在后；行注释已去掉 `//` 前缀
  */
-function extractCommentScope(src) {
+function commentTextsByRegex(src) {
+  const codeOnly = src.replace(/(['"`])(?:\\.|(?!\1)[^\\\r\n])*\1/g, '""');
+  return [
+    ...(src.match(/\/\*[\s\S]*?\*\//g) ?? []),
+    ...codeOnly
+      .split("\n")
+      .map((line) => {
+        const m = line.match(/(^|[^:])\/\/(.*)$/);
+        return m ? m[2] : "";
+      })
+      .filter(Boolean),
+  ];
+}
+
+/**
+ * 用 TypeScript AST 的 comment trivia 提取注释文本（块注释 + 行注释）。
+ *
+ * 只有**真注释**会被收进来：字符串字面量、模板字符串、正则字面量里的块注释定界符、
+ * 行注释定界符都不是注释——trivia 扫描遇到任何 token 就停，不会钻进字面量内部。
+ *
+ * 覆盖范围 = **AST 节点 + token 走查能定位到的注释**。trivia 只存在于两个 token 之间，
+ * 所以走查必须下到**标点 token**（逗号 / 花括号 / 分号……）：`ts.forEachChild` 只回调节点，
+ * 挂在逗号上的同行注释它取不到（R296-H1）。这里改用 `node.getChildren()` 递归——它把
+ * 标点 token 一并返回——于是每个 token 前后的 trivia 都被扫到，包括「孤儿位置」
+ * （块内最后一条语句之后、注释独占的块、class 收尾花括号之前、对象字面量内、else 之前）。
+ *
+ * @param {string} src 源码文本
+ * @returns {string[]} 注释文本，按源码位置排序；行注释已去掉 `//` 前缀
+ */
+function commentTextsByAst(src) {
   const sf = ts.createSourceFile(
     "groupProposals.ts",
     src,
@@ -69,6 +108,12 @@ function extractCommentScope(src) {
   /** @type {Map<string, { pos: number, end: number }>} */
   const ranges = new Map();
   const add = (pos, end) => ranges.set(`${pos}:${end}`, { pos, end });
+  /**
+   * 取一个 token / 节点两侧的 trivia：
+   *  - leading：它之前那段（往后扫到它本身为止的注释）；
+   *  - trailing：它之后、**同一行**的注释。
+   * 两者合起来覆盖「上一个 token 之后 → 这个 token → 下一个 token 之前」两侧的空隙。
+   */
   const visit = (node) => {
     for (const r of ts.getLeadingCommentRanges(src, node.getFullStart()) ?? []) {
       add(r.pos, r.end);
@@ -76,24 +121,30 @@ function extractCommentScope(src) {
     for (const r of ts.getTrailingCommentRanges(src, node.getEnd()) ?? []) {
       add(r.pos, r.end);
     }
-    ts.forEachChild(node, visit);
+    // getChildren() 会把标点 token（逗号 / 花括号 / 分号……）一并返回，
+    // 这是与 ts.forEachChild 的关键区别（后者只回调节点，R296-H1 的根因）。
+    for (const child of node.getChildren()) visit(child);
   };
   visit(sf);
-  // 结尾处的注释不属于任何节点（EOF 之前），单独兜底。
-  for (const r of ts.getLeadingCommentRanges(src, sf.getEnd()) ?? []) {
-    add(r.pos, r.end);
-  }
   return [...ranges.values()]
     .sort((a, b) => a.pos - b.pos)
     .map(({ pos, end }) => {
       const text = src.slice(pos, end);
       // 行注释去掉 `//` 前缀（与旧实现口径一致）；块注释保留 `/* */` 原样。
       return text.startsWith("//") ? text.slice(2) : text;
-    })
-    .join("\n");
+    });
 }
 
-/** 全部注释文本（JSDoc 块 + 行注释）：负向断言与形状断言的作用域，排除代码字符串。 */
+/**
+ * 注释作用域：负向断言与形状断言的作用域（行注释已去掉 `//`，以换行连接）。
+ * @param {string} src 源码文本
+ * @returns {string} 注释文本
+ */
+function extractCommentScope(src) {
+  return commentTextsByAst(src).join("\n");
+}
+
+/** 源码里 AST 节点 + token 走查能定位到的注释文本：负向断言与形状断言的作用域。 */
 const commentScope = extractCommentScope(source);
 
 /**
@@ -240,18 +291,245 @@ test("真实注释里的否定措辞仍被抓，正确措辞仍不误伤（R290-
   assertNoDeniedClaim(correct, "（正确措辞不得误伤）");
 });
 
-test("真实文件的全部注释仍在作用域内（收窄不得丢覆盖）", () => {
-  for (const phrase of [
-    "复刻 Object.entries 的属性枚举顺序",
-    "#11 复核队列专辑聚合",
-    "现代运行时沿用原生 Object.groupBy",
-    "旧 WebView（WKWebView / WebKitGTK）缺少 ES2024 的 Object.groupBy",
-    "用 Map 回退，键首次插入顺序与非整数键的原生顺序一致",
-    "Object.entries 会把整数样式键提到前面按数值升序排列",
+test("真实文件的注释覆盖与旧实现逐条一致（覆盖不变的真相等断言）", () => {
+  const fromRegex = commentTextsByRegex(source);
+  const fromAst = commentTextsByAst(source);
+  assert.ok(
+    fromRegex.length > 0,
+    "旧实现必须能从真实文件里抽出注释，否则对拍没有意义",
+  );
+  // 只比集合不比顺序：新旧实现的产出顺序不同（旧实现先块后行），但覆盖必须一致。
+  assert.deepEqual(
+    [...fromAst].sort(),
+    [...fromRegex].sort(),
+    "真实文件上新旧实现抽出的注释集合必须逐条一致（新实现不得把覆盖收窄）",
+  );
+});
+
+// ---- R296-H1（#300，High）：走查必须覆盖**标点 token**，否则守卫 fail open ----
+//
+// `ts.forEachChild` 只回调节点，不访问逗号 / 花括号 / 分号这类标点 token；而 trivia 只存在于
+// 两个 token 之间，所以挂在逗号上的同行注释（参数后、对象字面量内、数组内、实参后……）
+// 节点走查永远取不到。后果：旧实现会红的位置，上一版实现静默放行（fail open）。
+// 下面把 #300 实测的 13 个语法位置逐个钉住：8 个 NEW-LOST 必须命中，3 个字面量位置必须不误报。
+
+/**
+ * #300 的 13 个语法位置。
+ * `hit` = 必须被提取到的标记；`miss` = 必须**不**被提取到的标记（字符串 / 模板 / 正则误报面）。
+ */
+const COMMENT_POSITIONS = [
+  {
+    where: "参数后同一行（NEW-LOST）",
+    src: "function f(a: number, /* POS_PARAM_AFTER */ b: number) { return a + b; }",
+    hit: ["POS_PARAM_AFTER"],
+    miss: [],
+  },
+  {
+    where: "函数体最后一行（NEW-LOST）",
+    src: "function f() { const x = 1; /* POS_BODY_LAST */ }",
+    hit: ["POS_BODY_LAST"],
+    miss: [],
+  },
+  {
+    where: "对象字面量内、逗号后（NEW-LOST）",
+    src: "const o = { a: 1, /* POS_OBJ_INNER */ b: 2 };",
+    hit: ["POS_OBJ_INNER"],
+    miss: [],
+  },
+  {
+    where: "数组字面量内、逗号后（NEW-LOST）",
+    src: "const a = [1, /* POS_ARR_INNER */ 2];",
+    hit: ["POS_ARR_INNER"],
+    miss: [],
+  },
+  {
+    where: "调用实参后、逗号后（NEW-LOST）",
+    src: "f(1, /* POS_ARG_AFTER */ 2);",
+    hit: ["POS_ARG_AFTER"],
+    miss: [],
+  },
+  {
+    where: "类型标注前（NEW-LOST）",
+    src: "function f(a: /* POS_TYPE_BEFORE */ number) { return a; }",
+    hit: ["POS_TYPE_BEFORE"],
+    miss: [],
+  },
+  {
+    where: "块注释在参数后（NEW-LOST）",
+    src: "function f(a: number, /* POS_BLOCK_PARAM */ b: string) { return b; }",
+    hit: ["POS_BLOCK_PARAM"],
+    miss: [],
+  },
+  {
+    where: "块注释在对象字面量内（NEW-LOST）",
+    src: "const o = { a: 1, /* POS_BLOCK_OBJ */ b: 2 };",
+    hit: ["POS_BLOCK_OBJ"],
+    miss: [],
+  },
+  {
+    where: "独立行（顶层 / 函数内）",
+    src: "// POS_TOP_LEVEL\nfunction f() { // POS_FN_INLINE\n  const x = 1;\n}",
+    hit: ["POS_TOP_LEVEL", "POS_FN_INLINE"],
+    miss: [],
+  },
+  {
+    where: "字符串字面量里的块注释定界符",
+    src: 'const s = "/* POS_STR_FP */";',
+    hit: [],
+    miss: ["POS_STR_FP"],
+  },
+  {
+    where: "模板字符串里的行注释定界符",
+    src: "const t = `// POS_TPL_FP`;",
+    hit: [],
+    miss: ["POS_TPL_FP"],
+  },
+  {
+    where: "正则字面量里的块注释定界符",
+    src: "const r = /[/*]POS_REGEX_FP/;",
+    hit: [],
+    miss: ["POS_REGEX_FP"],
+  },
+  {
+    where: "正则字面量后跟同行注释",
+    src: "const r = /x/; // POS_REGEX_AFTER",
+    hit: ["POS_REGEX_AFTER"],
+    miss: [],
+  },
+];
+
+test("标点 token 处的注释也能被提取：#300 的 13 个语法位置（R296-H1）", () => {
+  for (const { where, src, hit, miss } of COMMENT_POSITIONS) {
+    const scope = extractCommentScope(src);
+    for (const marker of hit) {
+      assert.ok(
+        scope.includes(marker),
+        `${where}：该位置的注释必须被提取到（R296-H1：forEachChild 只回调节点，不会走到标点 token）：${marker}`,
+      );
+    }
+    for (const marker of miss) {
+      assert.ok(
+        !scope.includes(marker),
+        `${where}：字面量内部的定界符不得被当成注释收进作用域：${marker}`,
+      );
+    }
+  }
+});
+
+// 孤儿位置：既没有节点承载，也没有「后面那个节点」可以借力，全靠 token 走查扫到。
+const ORPHAN_COMMENT_SAMPLE = [
+  "function outer() {",
+  "  const x = 1;",
+  "  /* ORPHAN_AFTER_LAST_STATEMENT */",
+  "}",
+  "function onlyComment() {",
+  "  /* ORPHAN_ONLY_COMMENT_BLOCK */",
+  "}",
+  "class Box {",
+  "  method() {}",
+  "  /* ORPHAN_BEFORE_CLASS_BRACE */",
+  "}",
+  "const table = {",
+  "  cell: 1,",
+  "  /* ORPHAN_INSIDE_OBJECT_LITERAL */",
+  "};",
+  "if (flag) {",
+  "  run();",
+  "}",
+  "/* ORPHAN_BEFORE_ELSE */",
+  "else {",
+  "  stop();",
+  "}",
+  'const literal = "/* ORPHAN_STR_FP */";',
+  "",
+].join("\n");
+
+test("孤儿位置的注释也能被提取：块末尾 / 独占块 / class 收尾 / 对象字面量内 / else 之前（R296-H1）", () => {
+  const scope = extractCommentScope(ORPHAN_COMMENT_SAMPLE);
+  for (const marker of [
+    "ORPHAN_AFTER_LAST_STATEMENT",
+    "ORPHAN_ONLY_COMMENT_BLOCK",
+    "ORPHAN_BEFORE_CLASS_BRACE",
+    "ORPHAN_INSIDE_OBJECT_LITERAL",
+    "ORPHAN_BEFORE_ELSE",
   ]) {
     assert.ok(
-      commentScope.includes(phrase),
-      `真实注释必须仍在注释作用域内：${phrase}`,
+      scope.includes(marker),
+      `孤儿位置的注释必须被提取到（AST trivia 不该漏掉没有节点承载的注释）：${marker}`,
     );
   }
+  // 补覆盖不得把字符串字面量里的定界符带回来。
+  assert.ok(
+    !scope.includes("ORPHAN_STR_FP"),
+    "补孤儿位置的 token 走查不得把字符串字面量里的块注释定界符当成注释",
+  );
+});
+
+test("同行尾随注释仍在作用域内（getTrailingCommentRanges 分支可被变异检测）", () => {
+  const injected = `${source}\nconst list = map.get(key); // 所以不破坏风险序\n`;
+  const scope = extractCommentScope(injected);
+  assert.ok(
+    DENIED_CLAIM_RE.test(scope),
+    "同一行尾随注释必须进入作用域（删掉 getTrailingCommentRanges 分支这里就该红）",
+  );
+  assert.throws(
+    () => assertNoDeniedClaim(scope),
+    /不得再出现/,
+    "同行尾随注释里的否定措辞必须被负向断言抓住",
+  );
+});
+
+test("被否定的措辞写在标点 token 处仍会让守卫变红，写在字符串字面量里不会（R296-H1 端到端）", () => {
+  const denied = "所以不破坏风险序";
+  /** 在真实源码里按锚点注入：锚点必须存在，否则说明真实文件变了、用例失去意义。 */
+  const inject = (anchor, replacement, label) => {
+    assert.ok(
+      source.includes(anchor),
+      `注入锚点必须存在（${label}）：${JSON.stringify(anchor)}`,
+    );
+    return source.replace(anchor, replacement);
+  };
+
+  // 旧实现会红、上一版 #296 实现在这三处会静默放行的位置。
+  const injections = [
+    [
+      "参数后（参数列表逗号后）",
+      inject(
+        "  items: readonly ScrapeProposalItem[],\n",
+        `  items: readonly ScrapeProposalItem[], /* ${denied} */\n`,
+        "参数后",
+      ),
+    ],
+    [
+      "函数体最后一行",
+      inject(
+        "  }));\n}",
+        `  }));\n  // ${denied}\n}`,
+        "函数体末尾",
+      ),
+    ],
+    [
+      "对象字面量内（逗号后）",
+      inject("    key,\n", `    key, /* ${denied} */\n`, "对象字面量内"),
+    ],
+  ];
+  for (const [where, injected] of injections) {
+    const scope = extractCommentScope(injected);
+    assert.ok(
+      DENIED_CLAIM_RE.test(scope),
+      `${where}：注入的被否定措辞必须进入注释作用域（R296-H1：标点 token 处不得漏检）`,
+    );
+    assert.throws(
+      () => assertNoDeniedClaim(scope),
+      /不得再出现/,
+      `${where}：守卫必须变红，不得 fail open`,
+    );
+  }
+
+  // 反向：同样的措辞写在字符串字面量里不得误报。
+  const inString = `${source}\nconst __guardProbe = "/* ${denied} */";\n`;
+  assertNoDeniedClaim(
+    extractCommentScope(inString),
+    "（字符串字面量里的措辞不得触发负向断言）",
+  );
 });
