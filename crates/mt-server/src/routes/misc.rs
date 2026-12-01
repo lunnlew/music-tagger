@@ -456,17 +456,24 @@ const MB_SEARCH_BUDGET: std::time::Duration = std::time::Duration::from_secs(8);
 /// 若挪到接收侧，开库慢过预算时调用方会先走超时分支，诊断就被丢掉了（R372-01）。
 ///
 /// `mb_busy` 与 `budget` 由调用点传入：测试不必改全局熔断状态，也不必真等 8 秒。
+///
+/// `open` 刻意绑 `FnMut` 而**不是** `FnOnce`（issue #378 / H-372-1）：绑 `FnOnce`
+/// 时失败分支在类型上根本拿不到第二条连接，「开库失败不得再搜索」只能写成一条
+/// 由类型签名保证的恒真断言（PR #372 自述的「开库失败仍搜索」这条变异证据
+/// 当时是假的）。放开成 `FnMut` 后，「失败分支回退到另一条连接再搜索」与
+/// 「失败后重试开库」这两种**可编译的真实改坏形态**才成立，对应用例才有鉴别力。
+/// 生产实现仍然只调一次 `open`（`mt_db::open`），控制流没有变化。
 fn mb_search_leg_with<O, S, B>(
     q: &mt_sources::ReleaseQuery,
     rel: &str,
     mb_busy: bool,
     budget: std::time::Duration,
-    open: O,
+    mut open: O,
     mut search: S,
     mut mark_busy: B,
 ) -> Result<Vec<matcher::MatchCand>, String>
 where
-    O: FnOnce() -> Result<rusqlite::Connection, String> + Send + 'static,
+    O: FnMut() -> Result<rusqlite::Connection, String> + Send + 'static,
     S: FnMut(
             &rusqlite::Connection,
             &mt_sources::ReleaseQuery,
@@ -843,27 +850,45 @@ mod tests {
     /// issue #365 修法 1：搜索线程独立开库失败 → 按「源关闭 → 跳过」返回空候选
     /// （fail-closed），不置 `mark_busy`，并留下能区分「开库失败」与「用户关闭」的告警。
     ///
-    /// 变异鉴别：
+    /// 变异鉴别（issue #378 修掉「恒真断言」后的口径）：
     /// - 开库失败分支改成 `Err(..)`：`Ok(空候选)` 断言变红，熔断计数也会从 0 变 1；
-    /// - 删掉 `tracing::warn!`：捕获到的日志为空，告警断言变红。
+    /// - 删掉 `tracing::warn!`：捕获到的日志为空，告警断言变红；
+    /// - 失败分支**回退到另一条连接再搜索**：`open` 工厂第 2 次调用会交出一条
+    ///   **可用**连接（见下面的注入），所以这种改法能编译过，`search_calls` 断言变红；
+    /// - 失败分支**重试开库**（不搜索）：`open_calls` 断言变红（不重试是契约）。
+    ///
+    /// 注入的 `open` 为什么「先 Err、再给一条可用连接」：故障分支手里若拿不到
+    /// 第二条连接，「不得再搜索」就只是类型签名保证的恒真断言（issue #378 /
+    /// H-372-1）。让工厂第 2 次调用交出一条真连接，「失败后回退到另一条连接
+    /// 再搜索」才是**可编译的真实改坏形态**，断言对它才有鉴别力。
     #[test]
     fn match_mb_leg_open_failure_is_fail_closed_logged_and_keeps_mb_usable() {
         let logs = global_log_capture();
         let token = "injected: R365 immediate open failure";
         let search_calls = Arc::new(AtomicUsize::new(0));
         let busy_calls = Arc::new(AtomicUsize::new(0));
+        let open_calls = Arc::new(AtomicUsize::new(0));
         let q = mt_sources::ReleaseQuery {
             title: "晴天".into(),
             artist: Some("周杰伦".into()),
         };
 
-        let (search_probe, busy_probe) = (search_calls.clone(), busy_calls.clone());
+        let (search_probe, busy_probe, open_probe) =
+            (search_calls.clone(), busy_calls.clone(), open_calls.clone());
         let out = mb_search_leg_with(
             &q,
             "周杰伦 - 晴天.flac",
             false,
             MB_SEARCH_BUDGET,
-            move || Err(token.to_string()),
+            move || {
+                let n = open_probe.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    return Err(token.to_string());
+                }
+                // 第 2 次调用交出一条**可用**连接：这样「失败分支回退到另一条连接
+                // 再搜索」才是可编译的真实改坏形态，下面的断言对它才有鉴别力。
+                rusqlite::Connection::open_in_memory().map_err(|e| e.to_string())
+            },
             move |_conn, _q| -> Result<Vec<matcher::MatchCand>, String> {
                 search_probe.fetch_add(1, Ordering::SeqCst);
                 Ok(Vec::new())
@@ -880,10 +905,19 @@ mod tests {
             0,
             "开库失败不是「MB 连不上」，不得触发 mark_busy 熔断"
         );
+        // 「不得再搜索」：失败分支若能拿到另一条连接（工厂第 2 次调用会给出一条
+        // 可用连接），就必须**不**拿它去搜索——否则等于绕过源开关。这条断言现在
+        // 对应一个可编译的真实改坏形态（issue #378），不再是类型签名保证的恒真断言。
         assert_eq!(
             search_calls.load(Ordering::SeqCst),
             0,
             "开库失败时不能再去搜索（否则等于绕过源开关）"
+        );
+        // 只开一次库：失败分支必须就地 fail-closed，既不重试、也不回退去开第二条连接。
+        assert_eq!(
+            open_calls.load(Ordering::SeqCst),
+            1,
+            "开库失败必须就地 fail-closed：只开一次，不重试也不回退到另一条连接"
         );
         let cands = out.expect("开库失败必须按「源关闭 → 跳过」返回 Ok(空候选)，不能变成错误");
         assert!(cands.is_empty(), "fail-closed 不得凭空造候选：{cands:?}");
@@ -1058,6 +1092,88 @@ mod tests {
                 .as_str()
                 .is_some_and(|m| m.contains("MusicBrainz")),
             "错误信息要指出是 MB 源被禁用：{json:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// M-372-2（接线无测试）：`mb_search_leg_with` 的几条用例都直接调私有函数
+    /// 并注入假实现；真正的接线在 `api_match`（`mt_db::open(&db_path)` /
+    /// `matcher::search` / `mark_busy`）。接线接错时那些用例仍全绿，
+    /// 所以这里补一条走**真实 router** 的用例。
+    ///
+    /// 场景：`st.db` 正常（源开关、标签都读得到），只有 `db_path` 指向打不开的
+    /// 路径 ⇒ 搜索腿开库失败 ⇒ fail-closed ⇒ **200 + 空候选**，
+    /// 不能是 502（`Err` 会被当成「MB 连不上」→ 熔断两分钟）或 5xx。
+    #[tokio::test]
+    async fn match_open_failure_on_real_route_returns_200_with_empty_candidates() {
+        // 熔断状态是**进程级**的：503 用例会把 `BUSY_UNTIL` 写上 60 秒，
+        // 那样这条请求会走「MB 繁忙」分支变成 502。独占并复位它。
+        let _busy = crate::musicbrainz::busy_state_guard();
+
+        let dir = std::env::current_dir()
+            .expect("current_dir")
+            .join("target/tmp-test/mt-server-match-open-failure");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create fixture dir");
+        // 打不开的库路径：父路径是一个**普通文件**，`create_dir_all` 必然失败，
+        // 于是 `mt_db::open` 每次都返回 Err（真实形态：磁盘/权限/锁住）。
+        let blocker = dir.join("not-a-dir");
+        std::fs::write(&blocker, b"x").expect("write blocker file");
+        let db_path = blocker.join("t.db");
+
+        // 共享连接正常：源开关（默认 MB 开）与标签都读得到。
+        let conn = mt_db::open_migrated(dir.join("real.db")).expect("migrated db");
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/m')",
+            [],
+        )
+        .expect("library");
+        conn.execute(
+            "INSERT INTO track (id, library_id, path_key, rel_path)
+             VALUES (1, 1, 'k', '周杰伦 - 晴天.flac')",
+            [],
+        )
+        .expect("track");
+        conn.execute(
+            "INSERT INTO tag (track_id, title, artist) VALUES (1, '晴天', '周杰伦')",
+            [],
+        )
+        .expect("tag");
+        let db = Arc::new(std::sync::Mutex::new(conn));
+        let state = AppState {
+            data_dir: dir.clone(),
+            db_path,
+            music_dir: None,
+            read_only: false,
+            db: db.clone(),
+            auth: Arc::new(Auth::new(Some("t".into()), None, false)),
+            jobs: crate::JobHub::new(db),
+            cancel: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+        };
+        let res = crate::routes::build(state)
+            .oneshot(
+                HttpRequest::post("/api/match")
+                    .header("authorization", "Bearer t")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"track_id":1}"#))
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+
+        assert_eq!(
+            res.status(),
+            StatusCode::OK,
+            "开库失败必须 fail-closed 成 200 + 空候选，不能是 502（当成 MB 连不上）或 5xx"
+        );
+        let body = to_bytes(res.into_body(), 1_000_000)
+            .await
+            .expect("body bytes");
+        let json: serde_json::Value = serde_json::from_slice(&body).expect("JSON 错误体");
+        assert_eq!(
+            json["candidates"].as_array().map(|a| a.len()),
+            Some(0),
+            "开库失败不得凭空造候选：{json:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -82,6 +82,31 @@ pub(crate) fn mark_busy(secs: u64) {
     tracing::warn!(secs, "musicbrainz busy: pausing whole batch");
 }
 
+/// 测试隔离：进程级熔断状态 `BUSY_UNTIL` 会被 503 用例写上（熔断 60 秒），
+/// 之后同一进程里所有读 `busy_remaining()` 的路径都会看到「MB 繁忙」。
+/// 需要断言「非繁忙」路径的用例必须持有本守卫：它把并发读写隔开，
+/// 并在释放时把状态复位，避免用例之间互相串扰（issue #378 / M-372-2）。
+#[cfg(test)]
+pub(crate) struct BusyStateGuard {
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+#[cfg(test)]
+impl Drop for BusyStateGuard {
+    fn drop(&mut self) {
+        BUSY_UNTIL.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// 取熔断状态的独占守卫：拿锁期间状态被复位，释放时同样复位。
+#[cfg(test)]
+pub(crate) fn busy_state_guard() -> BusyStateGuard {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    BUSY_UNTIL.store(0, std::sync::atomic::Ordering::Relaxed);
+    BusyStateGuard { _lock: lock }
+}
+
 /// recording 查询唯一的出网工厂：按 `musicbrainz` 源解析代理（界面 > 环境变量 > 直连）。
 /// 回归测试直接断言它解析到该源代理，防止调用点接回 `UreqClient::default()`（直连）。
 fn mb_http_client() -> mt_sources::UreqClient {
@@ -571,6 +596,9 @@ mod tests {
 
     #[test]
     fn recording_preserves_503_busy_semantics() {
+        // 本用例会把进程级 `BUSY_UNTIL` 写上 60 秒；不独占并复位的话，同进程里
+        // 读 `busy_remaining()` 的其它用例会串扰（issue #378 / M-372-2）。
+        let _busy = busy_state_guard();
         let conn = test_conn();
         let fake = FakeMbGet::new(503, "busy");
         let err = recording_with(&conn, "r-busy", &fake).expect_err("must fail on 503");
