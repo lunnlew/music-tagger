@@ -141,15 +141,20 @@ fn render_field_f1(out: &mut String, label: &str, stats: &FieldF1Stats) {
     )
     .expect("写 String 不会失败");
     writeln!(out).expect("写 String 不会失败");
-    // #366（评审 M-362-1）：字段级分母只允许有两种「少算」解释——无 ground truth，
-    // 或 id 对不上被跳过。两种都必须可观测，否则分母变小而报告看不出原因。
+    // #366（评审 M-362-1）：字段级分母只允许两种「少算」解释——无 ground truth，
+    // 或 id 对不上被跳过。后者在**正常加载路径恒为 0**：`load_dir` → `validate_set`
+    // → `validate_album` 已保证 `expected.release_id` 必是某候选 `trim()` 后的值，
+    // `got_release_id` 必来自候选，`by_id` 键与 `item.id` 都 `trim()` ⇒ 三个查找
+    // 都不会落空。恒 0 的告警行没有观测面（#376 / R370-01）⇒ **只在 >0 时输出**。
     // 「trim 后才对齐」单列出来：>0 即证明夹具里有带空白的 release_id 且已被计入分母。
-    writeln!(
-        out,
-        "- 因 id 无法对齐而跳过 {} 条（有 expected.release_id 却定位不到夹具候选）",
-        stats.id_unaligned_items
-    )
-    .expect("写 String 不会失败");
+    if stats.id_unaligned_items > 0 {
+        writeln!(
+            out,
+            "- 因 id 无法对齐而跳过 {} 条（有 expected.release_id 却定位不到夹具候选；正常加载路径恒 0）",
+            stats.id_unaligned_items
+        )
+        .expect("写 String 不会失败");
+    }
     writeln!(
         out,
         "- id 带首尾空白、trim 后才对齐并计入分母 {} 条",
@@ -353,4 +358,65 @@ pub fn render_human_report(
     render_failures(&mut out, rep);
     render_hard_cases(&mut out, rep);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    use crate::replay::{SCHEMA, Thresholds};
+
+    /// 构造一份最小报告：只为渲染人读报告（字段级 F1 部分由用例自己填）。
+    fn minimal_report() -> ReplayReport {
+        ReplayReport {
+            schema: SCHEMA.to_string(),
+            thresholds: Thresholds {
+                min_auto: 0.80,
+                min_review: 0.50,
+                margin: 0.05,
+            },
+            total: 0,
+            train: 0,
+            holdout: 0,
+            hard_case_coverage: BTreeMap::new(),
+            missing_hard_cases: Vec::new(),
+            train_stats: SplitStats::default(),
+            holdout_stats: SplitStats::default(),
+            items: Vec::new(),
+        }
+    }
+
+    fn render(rep: &ReplayReport) -> String {
+        let verdict = GateVerdict {
+            passed: true,
+            reasons: Vec::new(),
+        };
+        render_human_report(rep, Path::new("."), &verdict)
+    }
+
+    /// [#376 / R370-01] 「因 id 无法对齐而跳过 N 条」在**正常加载路径**恒为 0
+    /// （`load_dir` → `validate_set` → `validate_album` 已保证 `expected.release_id`
+    /// 必是某候选 `trim()` 后的值，`got_release_id` 必来自候选，`by_id` 键与
+    /// `item.id` 都 `trim()` ⇒ 三个查找都不会落空）。
+    ///
+    /// 恒 0 的告警行没有观测面 ⇒ 报告**只在 >0 时**输出它；真出现 >0 时必须看得见。
+    #[test]
+    fn unaligned_warning_line_is_rendered_only_when_greater_than_zero() {
+        let mut rep = minimal_report();
+        rep.train_stats.field_f1.id_unaligned_items = 0;
+        let md = render(&rep);
+        assert!(
+            !md.contains("因 id 无法对齐"),
+            "计数为 0 时不得输出「因 id 无法对齐而跳过 N 条」告警行（#376 / R370-01：\
+             正常加载路径恒 0，恒 0 的告警行没有观测面）：\n{md}"
+        );
+
+        rep.train_stats.field_f1.id_unaligned_items = 1;
+        let md = render(&rep);
+        assert!(
+            md.contains("- 因 id 无法对齐而跳过 1 条"),
+            "计数 >0 时必须输出告警行（否则真出现「分母少算」时读者看不到）：\n{md}"
+        );
+    }
 }

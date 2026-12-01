@@ -482,12 +482,22 @@ pub struct FieldF1Stats {
     ///
     /// 这条路径在 #366 之前完全静默（既不计 `judged_items` 也不计 `unjudged_items`），
     /// 人读报告里只会看到分母悄悄变小。现在它单独计数，并在人读报告里单列一行
-    /// 「因 id 无法对齐而跳过 N 条」。
+    /// 「因 id 无法对齐而跳过 N 条」（**仅 >0 时输出**，见下）。
+    ///
+    /// **正常加载路径恒为 0**（#376 / R370-01）：`load_dir` → `validate_set` →
+    /// `validate_album` 已保证 `expected.release_id` 必是某候选 `trim()` 后的值
+    /// （`validate_album` 按 trim 后的集合比对），`got_release_id` 必来自候选，
+    /// `by_id` 键与 `item.id` 都 `trim()` ⇒ 三个查找都不会落空。只有公共
+    /// [`replay`] 被喂**未校验**的专辑时才可能非 0（防御性不变量，见
+    /// `field_f1_counts_items_whose_ground_truth_release_cannot_be_located`）。
+    /// 恒 0 的告警行没有观测面 ⇒ 人读报告里这行**仅 >0 时输出**。
     pub id_unaligned_items: usize,
     /// 只有把两侧 id `trim()` 之后才对上（夹具 `release_id` 带首尾空白）的条目数（#366）。
     ///
     /// 这些条目**已计入** `judged_items`；计数本身是可观测证据：>0 即说明夹具里
     /// 存在带空白的 `release_id`，且这些条目没有像 M-362-1 那样静默消失。
+    /// 「两侧」指 expected 指向的候选（truth 侧）与引擎自动采纳的候选（pred 侧）
+    /// ——两侧任一带空白都计入（聚合见 `judge_item_fields`）。
     pub id_trimmed_items: usize,
     /// 字段 → 统计（键为 [`FIELD_NAMES`]，BTreeMap 保证键序稳定）。
     pub fields: BTreeMap<String, FieldScore>,
@@ -858,6 +868,8 @@ fn judge_item_fields(album: &CandidateAlbum, item: &ItemOutcome) -> Option<Field
     let (pred, pred_trimmed) = locate_release(album, pred_id)?;
     Some(FieldAlignment {
         judgement: judge_fields(&truth.to_release(), &pred.to_release()),
+        // 两侧任一带首尾空白都算「靠 trim 才对齐」：truth 侧（expected 指向的候选）
+        // 与 pred 侧（引擎自动采纳的候选）都要计入，否则白空格在 expected 那侧时会被漏计。
         trimmed_to_align: truth_trimmed || pred_trimmed,
     })
 }
@@ -1433,7 +1445,8 @@ mod tests {
         let f1 = &rep.train_stats.field_f1;
         assert_eq!(f1.judged_items, 1, "自动采纳且有 ground truth 的条目要计入");
         assert_eq!(f1.unjudged_items, 0);
-        // #366：无空白的既有夹具上，两个新增计数必须都是 0（不改变既有口径）。
+        // #366：本探针（`field_probe`）的 id 不带空白 ⇒ 两个新增计数必须都是 0
+        //（不改变既有口径）。出厂夹具上的同款断言见 `golden_fixtures_have_no_trimmed_or_unaligned_items`。
         assert_eq!(f1.id_unaligned_items, 0, "没有 id 被跳过");
         assert_eq!(f1.id_trimmed_items, 0, "没有条目需要靠 trim 对齐");
         assert_eq!(
@@ -1606,6 +1619,98 @@ mod tests {
         );
         assert_eq!(f1.fields.get("title").and_then(|f| f.f1), Some(1.0));
         assert_eq!(f1.fields.get("track_no").and_then(|f| f.f1), Some(1.0));
+    }
+
+    /// [#376 / R370-02] 同一 split 里两条都带空白 ⇒ `id_trimmed_items` 必须计 **2**。
+    ///
+    /// 反向鉴别力：把 `id_trimmed_items += 1` 写成 `= 1`（计数塌陷）时本用例变红
+    /// （left 1 / right 2）。出厂夹具（judged 5/2、trimmed 0）永远抓不到这种塌陷，
+    /// 单条夹具的用例也抓不到——必须同 split 两条都带空白。
+    #[test]
+    fn field_f1_counts_every_trimmed_item_in_the_same_split() {
+        let id_a = train_id("cand-field-f1-space-a");
+        let id_b = train_id("cand-field-f1-space-b");
+        let albums = vec![
+            field_probe_with_trailing_space(&id_a),
+            field_probe_with_trailing_space(&id_b),
+        ];
+        for album in &albums {
+            validate_album(album).expect("expected 按 trim 后比对，夹具必须合法");
+        }
+
+        let rep = replay(&albums);
+        assert_eq!(rep.train_stats.total, 2, "两条都应落在 train");
+        let f1 = &rep.train_stats.field_f1;
+        assert_eq!(f1.judged_items, 2, "两条都要进字段级分母");
+        assert_eq!(
+            f1.id_trimmed_items, 2,
+            "同一 split 两条靠 trim 对齐必须计 2，不能塌成 1"
+        );
+        assert_eq!(f1.id_unaligned_items, 0, "两条都对齐上了");
+    }
+
+    /// [#376 / R370-03] 空白在 **expected 指向的候选一侧**时，聚合也必须计 1。
+    ///
+    /// 反向鉴别力：把 `trimmed_to_align: truth_trimmed || pred_trimmed` 改成只看
+    /// `pred_trimmed` 时本用例变红（left 0 / right 1）。
+    #[test]
+    fn field_f1_counts_trimmed_when_truth_side_release_id_has_whitespace() {
+        let id = train_id("cand-field-f1-truth-space");
+        // expected 指向 r-truth，但 r-truth 候选的 release_id 带尾随空格；
+        // 引擎 auto 到干净的 r-pick ⇒ 只有 truth 侧带空白。
+        let album: CandidateAlbum = serde_json::from_str(&format!(
+            r#"{{"id":"{id}","hard_case":"script_variant","artist":"Artist","album":"Album","year":2000,
+                "tracks":[{{"title":"One","duration_sec":100,"track_no":1}},{{"title":"Two","duration_sec":120,"track_no":2}}],
+                "candidates":[
+                  {{"release_id":"r-pick","title":"Album","artist":"Artist","year":2000,"track_count":2,"source_trust":0.9,
+                    "tracks":[{{"title":"One","duration_sec":100,"track_no":1}},{{"title":"Two","duration_sec":120,"track_no":2}}]}},
+                  {{"release_id":"r-truth ","title":"Album (Deluxe)","artist":"Artist","year":2001,"track_count":2,"source_trust":0.9,
+                    "tracks":[{{"title":"One (Live)","duration_sec":100,"track_no":1}},{{"title":"Two (Live)","duration_sec":120,"track_no":2}}]}}
+                ],
+                "expected":{{"decision":"auto","release_id":"r-truth"}}}}"#
+        ))
+        .expect("truth 侧带空白的探针夹具应可解析");
+        validate_album(&album).expect("expected 按 trim 后比对，夹具必须合法");
+
+        let rep = replay(&[album]);
+        let item = &rep.items[0];
+        assert_eq!(
+            item.got, "auto",
+            "前提：引擎必须自动采纳：{:?}",
+            item.scores
+        );
+        assert_eq!(
+            item.got_release_id.as_deref(),
+            Some("r-pick"),
+            "前提：引擎 auto 到的是**干净**的候选（只有 truth 侧带空白）"
+        );
+        let f1 = &rep.train_stats.field_f1;
+        assert_eq!(f1.judged_items, 1, "truth 侧带空白仍要进字段级分母");
+        assert_eq!(
+            f1.id_trimmed_items, 1,
+            "空白在 expected 指向的候选一侧时也必须计 1"
+        );
+        assert_eq!(f1.id_unaligned_items, 0, "trim 后能对齐就不是「跳过」");
+    }
+
+    /// [#376 / R370-04] 出厂夹具（`tests/golden/candidates/v1`）的 `release_id` 都不带
+    /// 首尾空白 ⇒ 两个新计数在 train / holdout 上必须都是 0。
+    ///
+    /// 把这条钉在**真实夹具**上（而不是自造探针上）：出厂夹具判了 5/2 条字段级分母，
+    /// 是「既有夹具不变量」的真实落点。
+    #[test]
+    fn golden_fixtures_have_no_trimmed_or_unaligned_items() {
+        let rep = replay(&loaded());
+        for (label, stats) in [("train", &rep.train_stats), ("holdout", &rep.holdout_stats)] {
+            assert_eq!(
+                stats.field_f1.id_trimmed_items, 0,
+                "{label}: 出厂夹具不该有带空白的 release_id"
+            );
+            assert_eq!(
+                stats.field_f1.id_unaligned_items, 0,
+                "{label}: 正常加载路径下 expected 必然对得上候选"
+            );
+        }
     }
 
     #[test]

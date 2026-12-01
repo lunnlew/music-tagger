@@ -131,9 +131,31 @@ release 必须存在。`load_dir` 另外检查 id 全局唯一与 8 类硬例齐
   归一（简繁/全半角/大小写/标点统一）后做 multiset 比对。
 - 失败样例的逐字段差异在 `items[].field_diffs`（`field` + `expected[]` + `got[]`），
   人读报告把它们渲染成「期望 X / 实际 Y」。
+- **分母可观测性（#366 / #376）**：`field_f1` 里除 `fields` 外还有四个计数，机器可读报告里
+  都能读到（`train_stats.field_f1` / `holdout_stats.field_f1` 各一份）：
+  - `judged_items`：进入字段级分母的条目数（自动采纳且 expected 给了 release_id）；
+  - `unjudged_items`：自动采纳但 expected 没给 release_id（无从判定字段）；
+  - `id_trimmed_items`：`judged_items` 的**子集**——id 带首尾空白、`trim()` 之后才对上的
+    条目数（#366 新增；>0 即证明夹具里有带空白的 `release_id`）；
+  - `id_unaligned_items`：有 `expected.release_id` 却定位不到候选、进不了分母的条目数
+    （#366 新增）。**正常加载路径恒为 0**：`load_dir` → `validate_set` → `validate_album`
+    已保证 `expected.release_id` 必是某候选 `trim()` 后的值，`got_release_id` 必来自候选，
+    `by_id` 键与 `item.id` 都 `trim()` ⇒ 三个查找都不会落空；只有公共 `replay()` 被喂
+    **未校验**的专辑时才可能非 0。
+  - 三分账恒等：`judged_items + unjudged_items + id_unaligned_items == 自动采纳条数`
+    （否则有条目静默掉出分母）。
+- **additive，不升版**：`id_unaligned_items` / `id_trimmed_items` 是 #366 新增的 JSON 键，
+  schema 仍是 `mt-eval/candidate-replay/v1`——**additive 键，不升版**（旧消费者不受影响；
+  全仓当前没有读 `replay.json` 的消费方）。
+- 人读报告里「因 id 无法对齐而跳过 N 条」**只在 N > 0 时输出**（#376 / R370-01：该计数在
+  正常加载路径恒 0，恒 0 的告警行没有观测面）；「id 带首尾空白、trim 后才对齐并计入分母 N 条」
+  始终输出（N=0 时也是有效信息）。
 - 手算锚点：`replay::tests::field_f1_hand_computed_on_wrong_release`（5 个字段的
   TP/FP/FN 与 F1 全部手算，不反推）；「未自动采纳不计入」由
-  `field_f1_excludes_items_not_auto_written` 钉住。
+  `field_f1_excludes_items_not_auto_written` 钉住；「同一 split 两条带空白 ⇒ 计 2」与
+  「空白在 expected 指向的候选一侧 ⇒ 也计 1」由
+  `field_f1_counts_every_trimmed_item_in_the_same_split` /
+  `field_f1_counts_trimmed_when_truth_side_release_id_has_whitespace` 钉住（#376）。
 
 ## 标注原则
 
