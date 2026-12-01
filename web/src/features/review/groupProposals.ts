@@ -24,7 +24,7 @@ const isIntegerLikeKey = (key: string): boolean =>
  * 取自本地 Map、不排序，组内顺序即处理顺序。risk 与 score 是两个独立字段，前端只按
  * score 排序，risk 仅用于展示。
  *
- * 整数样式键按数值升序（复刻 Object.entries 枚举顺序）。
+ * 数组索引键（≤ 2^32-2）按数值升序（复刻 Object.entries 枚举顺序）。
  *
  * 这是「分组优先」的取舍（#154 裁决，选项 1）：同专辑的条目聚到一组、共享
  * 「接受整张专辑」按钮，因此跨组不保证严格全局风险序 —— 同一专辑在别的组
