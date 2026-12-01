@@ -7,11 +7,11 @@ export type ProposalGroup = {
 };
 
 /**
- * 复刻 Object.entries 的属性枚举顺序：规范整数索引键先按数值升序，
- * 其余字符串键保持首次插入顺序（Array.from(map) 默认只有后者）。
+ * 复刻 Object.entries 的属性枚举顺序：数组索引键（规范数字串且数值 ≤ 2^32-2，即 ECMAScript
+ * 的 array index）先按数值升序，其余字符串键保持首次插入顺序（Array.from(map) 默认只有后者）。
  */
 const isIntegerLikeKey = (key: string): boolean =>
-  /^(0|[1-9]\d*)$/.test(key) && Number(key) <= Number.MAX_SAFE_INTEGER;
+  /^(0|[1-9]\d*)$/.test(key) && Number(key) <= 2 ** 32 - 2;
 
 /**
  * #11 复核队列专辑聚合：按后端给的 album_key 分桶（分组优先）。

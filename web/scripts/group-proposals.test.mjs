@@ -159,3 +159,41 @@ test("integer-like keys enumerate numerically in fallback like native Object.gro
     globalThis.Object.groupBy = originalGroupBy;
   }
 });
+
+test("fallback keeps numeric keys ≥ 2^32-1 in insertion order like native Object.entries", () => {
+  // ECMAScript 里只有「规范数字串且数值 ≤ 2^32-2」才是数组索引（array index），
+  // Object.entries 只把这类键按数值升序前置；2^32-1 及以上的规范数字串仍是普通字符串键，
+  // 与其余键一样保持插入顺序。回退路径必须复刻这条边界。
+  const items = [
+    item(1, "4294967296", "Album 2^32"),
+    item(2, "7", "Album 7"),
+    item(3, "4294967295", "Album 2^32-1"),
+    item(4, "4294967294", "Album 2^32-2"),
+    item(5, "4294967296", "Album 2^32"),
+    item(6, "z-last", "Album Z"),
+  ];
+
+  // 基准必须来自原生 Object.groupBy；缺失时立即失败，避免 fallback 与 fallback 自比而假绿。
+  assertNativeBaseline();
+
+  // 原生 Object.entries：数组索引键（"7"、"4294967294"）按数值升序前置；
+  // "4294967296"、"4294967295" 不是数组索引，与 "z-last" 一起保持首次出现顺序。
+  const native = shape(groupProposals(items, "未知专辑"));
+  assert.deepEqual(
+    native.map(([key]) => key),
+    ["7", "4294967294", "4294967296", "4294967295", "z-last"],
+    "原生枚举顺序：数组索引键数值升序前置，2^32-1 及以上保持插入顺序",
+  );
+
+  const originalGroupBy = globalThis.Object.groupBy;
+  try {
+    globalThis.Object.groupBy = undefined;
+    assert.deepEqual(
+      shape(groupProposals(items, "未知专辑")),
+      native,
+      "回退分组在 2^32-2 边界上必须与原生 Object.groupBy 的键顺序完全一致",
+    );
+  } finally {
+    globalThis.Object.groupBy = originalGroupBy;
+  }
+});
