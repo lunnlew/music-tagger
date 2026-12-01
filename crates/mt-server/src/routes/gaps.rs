@@ -25,9 +25,12 @@ pub(crate) fn gap_sql(kind: &str, library_id: i64) -> Option<String> {
         "no_year" => base("AND g.year IS NULL"),
         "no_genre" => base("AND COALESCE(g.genre,'') = ''"),
         "no_tags" => base("AND g.track_id IS NULL"),
-        // 孤儿记录：库里有、磁盘上没了（由文件监听发现）
+        // 孤儿记录：库里有、磁盘上没了（由文件监听发现）。
+        // 清单接口的投影要取 g.title，所以这里必须和 base() 一样带上 tag join；
+        // tag.track_id 是主键（至多一行），LEFT JOIN 不会让清单出现重复行。
         "orphan_track" => Some(format!(
-            "FROM track t WHERE t.library_id = {library_id} AND EXISTS ( \
+            "FROM track t LEFT JOIN tag g ON g.track_id = t.id \
+             WHERE t.library_id = {library_id} AND EXISTS ( \
              SELECT 1 FROM watch_event w WHERE w.library_id = t.library_id \
                AND w.kind='missing' AND w.status='open' AND w.rel_path = t.rel_path)"
         )),
@@ -310,10 +313,9 @@ mod tests {
     /// 在真实 schema 上能 prepare——`gap_sql` 只拼 FROM/WHERE，列名或表被改坏
     /// 时平时要到运行时才 500，这里在编译期 schema 上就红。
     ///
-    /// 计数形状与 `api_library_gaps` 一致；清单形状按 kind 选列（孤儿文件没有
-    /// track 行）。`orphan_track` 的 FROM 没有 `tag` join，所以清单只钉 `t.*` 列
-    /// （handler 里那条带 `g.title` 的 SELECT 目前对 orphan_track 会 prepare 失败，
-    /// 属既有缺陷，不在本轮范围内）。
+    /// 计数形状与 `api_library_gaps` 一致；清单形状与 `api_library_gap_items`
+    /// 的真实投影一致（含 `g.title`），孤儿文件没有 track 行，按 kind 选列。
+    /// issue #304：orphan_track 的 FROM 曾漏了 tag join，这条契约因此直接红。
     #[test]
     fn every_gap_kind_has_sql_that_prepares_against_real_schema() {
         let conn = mt_db::open_migrated(":memory:").unwrap();
@@ -324,10 +326,14 @@ mod tests {
             conn.prepare(&format!("SELECT count(*) {from}"))
                 .unwrap_or_else(|e| panic!("缺口 {kind} 的计数 SQL 无法 prepare: {e}"));
             let list = if kind == "orphan_file" {
-                format!("SELECT 0 AS track_id, w.rel_path {from} ORDER BY w.rel_path LIMIT {LIMIT}")
+                format!(
+                    "SELECT 0 AS track_id, w.rel_path, NULL AS title \
+                     {from} ORDER BY w.rel_path LIMIT {LIMIT}"
+                )
             } else {
                 format!(
-                    "SELECT t.id AS track_id, t.rel_path {from} ORDER BY t.rel_path LIMIT {LIMIT}"
+                    "SELECT t.id AS track_id, t.rel_path, g.title \
+                     {from} ORDER BY t.rel_path LIMIT {LIMIT}"
                 )
             };
             conn.prepare(&list)
@@ -335,6 +341,89 @@ mod tests {
         }
         // 未知 kind 必须 None：handler 才能回 400，而不是拿空 SQL 去查库
         assert!(gap_sql("no_such_gap", LIB).is_none());
+    }
+
+    /// 走真实 handler 取某个缺口的清单，返回状态码与 JSON body。
+    async fn gap_items(st: &AppState, kind: &str) -> (StatusCode, serde_json::Value) {
+        let res = api_library_gap_items(
+            State(st.clone()),
+            AxumPath((LIB, kind.to_string())),
+            axum::extract::Query(std::collections::HashMap::new()),
+        )
+        .await;
+        let status = res.status();
+        let body = axum::body::to_bytes(res.into_body(), 1_000_000)
+            .await
+            .unwrap();
+        let json = serde_json::from_slice(body.as_ref()).unwrap_or_else(|e| {
+            panic!(
+                "缺口 {kind} 的清单响应不是 JSON（status={status}）: {e}; body={}",
+                String::from_utf8_lossy(body.as_ref())
+            )
+        });
+        (status, json)
+    }
+
+    /// issue #304：`orphan_track` 的清单投影取 `g.title`，但 FROM 当时没有
+    /// tag join → handler prepare 失败回 500。这里走真实 handler 覆盖
+    /// 「监听事件 → 清单 → title 取自 tag」的完整链路。
+    #[tokio::test]
+    async fn gap_items_orphan_track_returns_tag_title_instead_of_500() {
+        let st = state();
+        seed_library(&st);
+        exec_raw(
+            &st,
+            "INSERT INTO tag (track_id, title) VALUES (1, '孤儿曲目')",
+        );
+        exec(
+            &st,
+            "INSERT INTO watch_event (library_id, rel_path, kind, status)
+             VALUES (?1, 'a.flac', 'missing', 'open')",
+        );
+
+        let (status, json) = gap_items(&st, "orphan_track").await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "orphan_track 清单不能 500：{}",
+            json["message"].as_str().unwrap_or_default()
+        );
+        let items = json["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1, "tag 至多一行，LEFT JOIN 不得让清单重复");
+        assert_eq!(items[0]["track_id"], 1);
+        assert_eq!(items[0]["rel_path"], "a.flac");
+        assert_eq!(
+            items[0]["title"], "孤儿曲目",
+            "title 应取 tag 表的值，而不是 NULL"
+        );
+    }
+
+    /// 孤儿曲目可以没有 tag 行：此时清单仍然要成功返回，title 为 null。
+    #[tokio::test]
+    async fn gap_items_orphan_track_without_tag_has_null_title() {
+        let st = state();
+        seed_library(&st);
+        exec(
+            &st,
+            "INSERT INTO watch_event (library_id, rel_path, kind, status)
+             VALUES (?1, 'a.flac', 'missing', 'open')",
+        );
+
+        let (status, json) = gap_items(&st, "orphan_track").await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "无 tag 的孤儿曲目也不能 500：{}",
+            json["message"].as_str().unwrap_or_default()
+        );
+        let items = json["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["track_id"], 1);
+        assert!(
+            items[0]["title"].is_null(),
+            "没有 tag 行时 title 必须是 null，实际为 {}",
+            items[0]["title"]
+        );
     }
 
     /// 删库契约：非空库 409 且**一行不动**（空库才删），清空曲目后
