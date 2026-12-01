@@ -3,9 +3,16 @@
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 pub mod eval;
 pub mod golden;
+pub mod replay;
 
 pub use eval::{GateReport, ScanRow, candidates_for, evaluate, run_gate, scan};
-pub use golden::{GoldenAlbum, to_local_meta};
+pub use golden::{GoldenAlbum, is_holdout_id, to_local_meta};
+pub use replay::{
+    CandidateAlbum, CandidateScore, Confusion, Counts, FixtureCandidate, FixtureTrack, ItemOutcome,
+    MARGIN, MIN_AUTO, MIN_AUTO_RECALL, MIN_REVIEW, REQUIRED_HARD_CASES, ReplayError, ReplayReport,
+    SCHEMA, SplitStats, Thresholds, covered_hard_cases, is_dangerous, load_dir, load_file,
+    missing_hard_cases, replay, run_replay_gate, validate_album, validate_set, wilson_lower_95,
+};
 
 /// cargo test 冒烟：金标必须能加载（数量与非 holdout 划分）。
 #[cfg(test)]

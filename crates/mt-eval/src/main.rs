@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::{Parser, Subcommand};
 
@@ -54,17 +54,25 @@ enum Cmd {
         #[arg(long, default_value_t = 0.05)]
         margin: f32,
     },
+    /// 候选级 replay：真实候选列表 → score_album + decide → 确定性 JSON 报告
+    Replay {
+        /// 候选夹具目录（`tests/golden/candidates/v1`）
+        #[arg(long, default_value = "tests/golden/candidates/v1")]
+        dir: PathBuf,
+        /// JSON 报告输出路径（默认 <out>/replay.json）
+        #[arg(long)]
+        json: Option<PathBuf>,
+    },
 }
 
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
-    let dir = std::path::Path::new(&cli.set);
-    let albums = mt_eval::golden::load(&dir.join("known-good.jsonl"))?;
-    std::fs::create_dir_all(&cli.out)?;
 
     match cli.cmd {
         Cmd::Gate => {
+            let dir = Path::new(&cli.set);
             let rep = mt_eval::run_gate(dir)?;
+            std::fs::create_dir_all(&cli.out)?;
             write_report(&cli.out, &rep)?;
             println!(
                 "gate: total={} train={} holdout={} ok={} auto_recall={:.3}",
@@ -73,12 +81,14 @@ fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Cmd::Report => {
-            let mut albums = albums.clone();
+            let dir = Path::new(&cli.set);
+            let mut albums = mt_eval::golden::load(&dir.join("known-good.jsonl"))?;
             let amb = dir.join("ambiguous.jsonl");
             if amb.exists() {
                 albums.extend(mt_eval::golden::load(&amb)?);
             }
             let rep = mt_eval::evaluate(&albums);
+            std::fs::create_dir_all(&cli.out)?;
             write_report(&cli.out, &rep)?;
             println!(
                 "report: total={} train={} holdout={} ok={} auto_recall={:.3} failures={}",
@@ -139,7 +149,8 @@ fn main() -> anyhow::Result<()> {
             review,
             margin,
         } => {
-            let mut albums = albums.clone();
+            let dir = Path::new(&cli.set);
+            let mut albums = mt_eval::golden::load(&dir.join("known-good.jsonl"))?;
             let amb = dir.join("ambiguous.jsonl");
             if amb.exists() {
                 albums.extend(mt_eval::golden::load(&amb)?);
@@ -163,9 +174,27 @@ fn main() -> anyhow::Result<()> {
                         .unwrap_or_else(|| "-".to_string())
                 );
             }
+            std::fs::create_dir_all(&cli.out)?;
             let out_path = cli.out.join("scan.json");
             std::fs::write(&out_path, serde_json::to_string_pretty(&rows)?)?;
             println!("scan written: {}", out_path.display());
+            Ok(())
+        }
+        Cmd::Replay { dir, json } => {
+            let albums = mt_eval::replay::load_dir(&dir)?;
+            let rep = mt_eval::replay::replay(&albums);
+            let out_path = json.unwrap_or_else(|| cli.out.join("replay.json"));
+            if let Some(parent) = out_path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(
+                &out_path,
+                format!("{}\n", serde_json::to_string_pretty(&rep)?),
+            )?;
+            print_replay(&rep);
+            println!("replay written: {}", out_path.display());
             Ok(())
         }
     }
@@ -174,4 +203,50 @@ fn main() -> anyhow::Result<()> {
 fn write_report(out: &std::path::Path, rep: &mt_eval::GateReport) -> anyhow::Result<()> {
     std::fs::write(out.join("report.json"), serde_json::to_string_pretty(rep)?)?;
     Ok(())
+}
+
+fn print_replay(rep: &mt_eval::ReplayReport) {
+    println!(
+        "replay: schema={} total={} train={} holdout={}",
+        rep.schema, rep.total, rep.train, rep.holdout
+    );
+    for (split, stats) in [("train", &rep.train_stats), ("holdout", &rep.holdout_stats)] {
+        let precision = stats
+            .auto_precision
+            .map(|p| format!("{p:.3}"))
+            .unwrap_or_else(|| "-".to_string());
+        let wilson_lb = stats
+            .auto_precision_wilson_lower_95
+            .map(|p| format!("{p:.3}"))
+            .unwrap_or_else(|| "-".to_string());
+        println!(
+            "  {split}: auto={} auto_correct={} precision={precision} wilson_lb={wilson_lb} dangerous={} failures={}",
+            stats.auto,
+            stats.auto_correct,
+            stats.dangerous,
+            stats.failures.len()
+        );
+        for f in &stats.failures {
+            println!(
+                "    FAIL[{split}] {} hard_case={} expected={} got={} diff={:?} expected_release={:?} got_release={:?}",
+                f.id,
+                f.hard_case,
+                f.expected,
+                f.got,
+                f.diff,
+                f.expected_release_id,
+                f.got_release_id
+            );
+            for s in &f.scores {
+                println!(
+                    "      cand{}{} score={:.3} pairs={} penalty={:.3}",
+                    if s.is_expected { "*" } else { " " },
+                    s.release_id,
+                    s.score,
+                    s.pairs_matched,
+                    s.track_count_penalty
+                );
+            }
+        }
+    }
 }
