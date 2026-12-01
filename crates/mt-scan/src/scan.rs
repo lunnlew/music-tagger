@@ -1259,10 +1259,20 @@ mod tests {
     ///
     /// **#356 订正过这里的因果**：早期注释说「`scripts/ctest.ps1` 启动容器前会在
     /// 宿主侧整棵删掉 `target/tmp-test`，夹具住在那里就会被换掉」——这条链路不成立。
-    /// 该脚本删的是**仓库根**的 `target/tmp-test`，而 cargo 把测试二进制的 cwd 设成
-    /// **crate 根**，夹具落在 `crates/mt-scan/target/...`，旧删除路径够不到；删目录
-    /// 也发生在 `docker run` **之前**，不可能作用在「容器里正在遍历的那棵树」上。
-    /// 现在的 `ctest.ps1`（#353）更是每次运行独占一个夹具根、不删任何共享路径。
+    /// 两层原因（#373 补上限定，别再把「脚本删过」当既成事实）：
+    /// - 旧脚本那一行 `Remove-Item` 删的是**仓库根**的 `target/tmp-test`，而 cargo
+    ///   把测试二进制的 cwd 设成**crate 根**，夹具落在 `crates/mt-scan/target/...`，
+    ///   旧删除路径**够不到**；
+    /// - 而且在仓内文档的入口 `powershell -File`（本机 Windows PowerShell 5.1）下，
+    ///   旧 blob **无 BOM**，那行 UTF-8 中文注释被按宿主 ANSI 代码页（本机 936/GBK）
+    ///   解码后把**下一行吞进注释**——实测 `Parser::ParseFile` 得 **0 个**
+    ///   `Remove-Item` CommandAst（同一份字节加 BOM 才得 1 个）⇒ 那次删除**从未
+    ///   执行**；即便按 UTF-8 解释（pwsh / 带 BOM）执行了，它也发生在 `docker run`
+    ///   **之前**，不可能作用在「容器里正在遍历的那棵树」上。
+    ///
+    /// 现在的 `ctest.ps1`（#353 / PR #359）更是每次运行独占一个夹具根、结束时只删
+    /// 掉自己那棵（`target/ctest-tmp/<pid>-<guid>`），从不删任何共享路径；该脚本
+    /// 正文全是 ASCII，也没有上面那种「编码吞行」的问题。
     ///
     /// #352 的真实风险**不是**脚本删目录，而是：同一个 checkout 上**并发跑的两个
     /// 测试进程共用同一棵固定夹具树**——第二个进程开头的 `remove_dir_all` 会把第一个
@@ -1290,28 +1300,50 @@ mod tests {
     /// 注意撞车的根因是**固定路径**，与它落在 `target/tmp-test` 还是
     /// `target/mt-scan-fixture` 无关（#356 订正过旧注释的错误因果）；所以每个用到
     /// 夹具的用例都必须经这里拿目录，别自己拼 `fixture_root().join(name)`。
-    /// 跨进程唯一性由 `fixture_paths_are_unique_across_processes` 自动守着。
+    /// 跨进程唯一性由 `fixture_paths_are_unique_across_processes` 自动守着；
+    /// 「纳秒段不是常量、逐进程变化、且不与 pid 段重合」由
+    /// `fixture_tag_nanos_part_varies_per_process` 守着（#381 R381-03 口径：
+    /// 这只是很窄的一条，**不等于**「纳秒段参与唯一性」的全部含义）。
     fn fixture_dir(name: &str) -> std::path::PathBuf {
         fixture_root().join(format!("{name}-{}", process_tag()))
     }
 
-    /// 每进程一份的稳定标签：**pid + 进程内首次取用时的纳秒时间戳**。
+    /// 每进程一份的稳定标签：**pid + 进程内首次取用时的秒内纳秒相位**
+    /// （`Duration::subsec_nanos()`——它是**秒内相位**、周期 1 秒，不是纳秒级
+    /// 时间戳；见 #381 R381-02）。
     ///
     /// 只用 pid 不够：不同容器各有自己的 PID 命名空间，在同一个 checkout 上跑
     /// `cargo test -p mt-scan` 时两边都可能拿到同一个小 pid（实测同仓库上同时
-    /// 出现过 `exclude-paths-16` 与 `walk-tail-16` 这类撞车）。叠加纳秒时间戳后，
+    /// 出现过 `exclude-paths-16` 与 `walk-tail-16` 这类撞车）。叠加秒内纳秒相位后，
     /// 两个进程的标签在实践中不会相同；同一进程内多次取用恒定（`OnceLock`）。
     ///
+    /// 第二段的值另有独立出口 `raw_nanos()`（同一份取值，`process_tag()` 就从它拼）。
+    /// 守护断言必须拿它做对照：否则「第二段到底是什么」只有标签自己说了算，把它换成
+    /// pid 副本 `format!("{}-{}", pid, pid)` 时两个进程的标签仍然互异、断言照样全绿
+    /// （#381 R381-01 的决定性变异）。
+    ///
     /// 形状由 `fixture_tag_is_pid_plus_nanos` 守（挡住「改回 pid-only」），
-    /// 跨进程不同由 `fixture_paths_are_unique_across_processes` 守（真起子进程比对）。
+    /// 跨进程不同由 `fixture_paths_are_unique_across_processes` 守（真起子进程比对）；
+    /// 「纳秒段不是常量、逐进程变化、且不与 pid 段重合」由
+    /// `fixture_tag_nanos_part_varies_per_process` 守（#373 / #381：这是很窄的一条，
+    /// **不等于**「纳秒段参与唯一性」的全部含义）。
     fn process_tag() -> &'static str {
         static TAG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-        TAG.get_or_init(|| {
-            let nanos = std::time::SystemTime::now()
+        TAG.get_or_init(|| format!("{}-{}", std::process::id(), raw_nanos()))
+    }
+
+    /// 进程标签第二段那个纳秒值的**独立出口**：`Duration::subsec_nanos()`（秒内相位）。
+    ///
+    /// `process_tag()` 的第二段就是这个值；单独暴露出来，守护断言才有「原始值」可
+    /// 对照（#381 R381-01：只比较两个进程的标签不同，被 pid 副本变异骗过）。
+    /// 同一进程内恒定（`OnceLock`），所以标签与对照值永远是同一次取值。
+    fn raw_nanos() -> u32 {
+        static RAW: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+        *RAW.get_or_init(|| {
+            std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.subsec_nanos())
-                .unwrap_or(0);
-            format!("{}-{nanos}", std::process::id())
+                .unwrap_or(0)
         })
     }
 
@@ -1503,28 +1535,152 @@ mod tests {
     #[test]
     fn fixture_tag_is_pid_plus_nanos() {
         let tag = process_tag();
-        let (pid_part, nanos_part) = tag
-            .rsplit_once('-')
-            .unwrap_or_else(|| panic!("进程标签必须是 `<pid>-<纳秒>` 两段: {tag}"));
+        let (pid_part, nanos_part) = split_process_tag(tag);
         assert_eq!(
             pid_part.parse::<u32>().ok(),
             Some(std::process::id()),
             "标签首段必须是本进程的 pid: {tag}"
         );
+        // 纳秒段只要求是「一个合法的非负整数」：现在写的是 `subsec_nanos()`（u32，
+        // < 1e9），但 #352 的 Low 指出把来源换成更宽的 u64/u128 全时间戳也是合理修法，
+        // 那时 `parse::<u32>()` 会把合法标签判成非法（假红）。放宽到 u128 后 u32/u64/
+        // u128 的取值都合法，而「形状不对」（空串、非数字、带负号）照样真红。
         assert!(
-            nanos_part.parse::<u32>().is_ok(),
-            "标签次段必须是纳秒数，否则独立 PID 命名空间里的小 pid 会撞车: {tag}"
+            nanos_part.parse::<u128>().is_ok(),
+            "标签次段必须是纳秒数（u32/u64/u128 都接受），否则独立 PID 命名空间里的小 pid 会撞车: {tag}"
         );
+        // 第二段必须**就是** `raw_nanos()` 那个值（#381 R381-01）：只断言「两个进程的
+        // 标签不同」时，把第二段换成 pid 副本 `format!("{}-{}", pid, pid)` 仍全绿
+        // （两个进程的 pid 必不同）。
+        assert_nanos_segment_is_raw(tag, &raw_nanos().to_string(), "本进程");
         // 同一进程内必须恒定（`OnceLock`）：否则同一个用例里两次取 `fixture_dir`
         // 会落到两棵不同的树，用例自己把自己拆掉。去掉 `OnceLock` 时这条会红。
         assert_eq!(process_tag(), tag, "同一进程内进程标签必须稳定: {tag}");
     }
 
-    /// 探针用例：**只**被 `fixture_paths_are_unique_across_processes` 以子进程
-    /// 身份重新拉起，用来观察「另一个进程」看到的夹具路径。
+    /// 把进程标签按**最后一个** `-` 切成 `<pid>-<纳秒>` 两段。
+    ///
+    /// 标签不是两段时直接 panic：形状不对本来就该当场红（`fixture_tag_is_pid_plus_nanos`
+    /// 用同一条规则挡「退回 pid-only」）。
+    fn split_process_tag(tag: &str) -> (&str, &str) {
+        tag.rsplit_once('-')
+            .unwrap_or_else(|| panic!("进程标签必须是 `<pid>-<纳秒>` 两段: {tag}"))
+    }
+
+    /// 进程标签的**纳秒段**（第二段）。
+    ///
+    /// 写成独立函数而不是闭包：闭包没法表达「返回值借自入参」这个生命周期
+    /// （`let f = |t: &str| -> &str { ... }` 编译不过）。
+    fn nanos_part_of(tag: &str) -> &str {
+        split_process_tag(tag).1
+    }
+
+    /// 断言标签的第二段**就是**那个原始纳秒值，且不与 pid 段重合（#381 R381-01）。
+    ///
+    /// 为什么需要「独立对照」：只比较两个进程的标签不同是**空洞**的——把第二段换成
+    /// pid 副本（`format!("{}-{}", pid, pid)`）后两个进程的标签仍然不同（pid 必不同），
+    /// 整套用例照样全绿，而跨 PID 命名空间同 pid 的两个容器会拿到逐字相同的标签与
+    /// 夹具目录（#352 原样复发）。所以这里拿 `raw_nanos()` / 子进程自报的原始值当对照。
+    ///
+    /// 两条断言分别堵：
+    /// - `assert_eq!`：pid 副本（第二段 = pid）、取错段（`nanos_part_of` 返回 `.0`）、
+    ///   返回整个标签（解析失败 ⇒ `None`）；
+    /// - `assert_ne!`：第二段与 pid 段重合（形状退化）。极端情况下原始纳秒值恰好等于
+    ///   pid 值也会命中这条（容器内 pid 很小，概率 ≈ pid/1e9，属已知残余）。
+    fn assert_nanos_segment_is_raw(tag: &str, raw: &str, what: &str) {
+        let (pid_part, _) = split_process_tag(tag);
+        let nanos_part = nanos_part_of(tag);
+        let raw_value = raw
+            .parse::<u128>()
+            .unwrap_or_else(|e| panic!("{what}: 原始纳秒值不是整数: raw={raw} ({e})"));
+        assert_eq!(
+            nanos_part.parse::<u128>().ok(),
+            Some(raw_value),
+            "{what}: 标签第二段必须就是那个纳秒值（不是 pid 副本 / 不是取错段 / 不是整个标签）: tag={tag} raw={raw}"
+        );
+        assert_ne!(
+            nanos_part, pid_part,
+            "{what}: 标签第二段不得与 pid 段相同（否则纳秒段形同虚设）: tag={tag}"
+        );
+    }
+
+    /// 两次时钟读数之间至少隔开这么久（毫秒）。
+    ///
+    /// 这里等的是**粗粒度时钟**：纳秒段取自 `Duration::subsec_nanos()`，它是**秒内
+    /// 相位**（周期 1 秒），不是纳秒时间戳。20ms 大于常见粒度（Windows 旧式定时器
+    /// 15.6ms），两次读数就不容易落在同一格里。
+    ///
+    /// **这段等待不保证「读数必不相等」**（#381 R381-02 的订正）：相位相同不只发生在
+    /// 「同一格」——两次读数相差**整数秒**时相位也相同（`subsec(t0+1s) == subsec(t0)`），
+    /// 那时跨进程的 `assert_ne!(纳秒段)` 会假红。要撞上得让两次读数的亚秒部分完全一致，
+    /// 概率是「时钟分辨率 / 1 秒」（1e-9~1e-6 量级/次），属已知残余、不阻断；真要根治
+    /// 得把第二段换成全时间戳（`as_nanos()`），那会改标签格式，另行决策。
+    const CLOCK_GRAIN_MS: u64 = 20;
+
+    /// 等时钟跨过至少一个粒度（见 `CLOCK_GRAIN_MS`）。
+    fn wait_one_clock_grain() {
+        std::thread::sleep(std::time::Duration::from_millis(CLOCK_GRAIN_MS));
+    }
+
+    /// 子进程探针回传的三样：标签、标签里纳秒段的**原始值**、夹具目录。
+    ///
+    /// 原始值由子进程自己打印（不是父进程猜），这样「第二段 == 原始值」的断言在
+    /// 另一个进程里也成立（#381 R381-01）。
+    #[derive(Debug)]
+    struct Probe {
+        tag: String,
+        raw_nanos: String,
+        dir: String,
+    }
+
+    /// 起一个子进程跑探针用例，取回它打印的 `Probe`。
+    ///
+    /// 探针用例 `fixture_probe_reports_own_fixture_path` 自身**没有断言**（正常跑整套
+    /// 测试时它立即返回），它存在的意义就是被这里以子进程身份拉起来，观察「另一个
+    /// 进程」看到的标签、原始纳秒值与夹具路径。
+    fn probe_in_child_process() -> Probe {
+        let exe = std::env::current_exe().expect("current_exe");
+        let out = std::process::Command::new(&exe)
+            .args([
+                "--test-threads=1",
+                "--nocapture",
+                "fixture_probe_reports_own_fixture_path",
+            ])
+            .env("MT_FIXTURE_PROBE", "1")
+            .output()
+            .expect("起子进程跑探针");
+        assert!(
+            out.status.success(),
+            "子进程探针失败: {}\n{}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        // libtest 的 `--nocapture` 会把第一行输出拼在 `test <name> ... ` 后面，
+        // 所以按键名 `find` 而不是只从行首 `strip_prefix`。
+        let field = |key: &str| -> String {
+            stdout
+                .lines()
+                .find_map(|l| l.find(key).map(|i| l[i + key.len()..].trim()))
+                .unwrap_or_else(|| panic!("子进程没打印 {key}:\n{stdout}"))
+                .to_string()
+        };
+        Probe {
+            tag: field("MT_FIXTURE_PROBE_TAG="),
+            raw_nanos: field("MT_FIXTURE_PROBE_RAW_NANOS="),
+            dir: field("MT_FIXTURE_PROBE_DIR="),
+        }
+    }
+
+    /// 探针用例：**只**被 `fixture_paths_are_unique_across_processes` 与
+    /// `fixture_tag_nanos_part_varies_per_process` 以子进程身份重新拉起，用来观察
+    /// 「另一个进程」看到的标签、原始纳秒值与夹具路径。
     ///
     /// 正常跑整套测试时没有 `MT_FIXTURE_PROBE`，立即返回、不做任何断言——它不是
-    /// 独立的行为断言，跨进程唯一性由下面那条用例负责。
+    /// 独立的行为断言，跨进程唯一性由下面那两条用例负责。
+    ///
+    /// 口径提醒（#373 Low）：它会被 libtest 计入「`N passed`」的**用例数**，但
+    /// **一条断言都没有**，写 PR body / 报告时不能把它算成「守护断言」。
     #[test]
     fn fixture_probe_reports_own_fixture_path() {
         if std::env::var("MT_FIXTURE_PROBE").is_err() {
@@ -1532,72 +1688,118 @@ mod tests {
         }
         let dir = fixture_dir("walk-tail");
         println!("MT_FIXTURE_PROBE_TAG={}", process_tag());
+        // 原始纳秒值（标签第二段就是它）：父进程拿它做对照（#381 R381-01）。
+        println!("MT_FIXTURE_PROBE_RAW_NANOS={}", raw_nanos());
         println!("MT_FIXTURE_PROBE_DIR={}", dir.display());
     }
 
     /// #352 守护（二）：两个**独立进程**拿到的夹具目录必须不同（跨进程唯一性）。
     ///
-    /// 这是「跨进程唯一性还在」唯一的自动化证据：`process_tag()` 变成常量、或
+    /// 这是「跨进程唯一性还在」主要的自动化证据：`process_tag()` 变成常量、或
     /// `fixture_dir` 不再拼标签（退回固定目录），子进程打印的路径就会与本进程相同，
     /// 立刻红。标签自身的形状由 `fixture_tag_is_pid_plus_nanos` 守。
     ///
-    /// 代价是每条用例多起两次测试二进制（`--nocapture` 让探针的 `println!` 出到
-    /// stdout）；#356 之前的版本以「成本高于收益」放弃了这条证据，于是 4/5 条断言
-    /// 退化成对实现恒真的形状检查。
+    /// **#373 补强（原来这条只证明了一半）**：光断言「两个标签互异」是不够的——
+    /// 两个子进程共享**同一个 PID 命名空间**，OS 分配的 pid 就足以让它们互异，所以
+    /// 「标签互异」实际只证明了「路径里含某个逐进程变化的量」，**没有**证明纳秒段
+    /// 参与唯一性。把 `process_tag()` 的纳秒段改成常量 `0`（= 重建 #352「不同容器
+    /// 拿到同一个小 pid」）时，原来的断言照样成立，整套用例照样全绿。因此这里把
+    /// 两个标签按 `-` 切成两段，**第二段（纳秒）也必须互异**。
+    ///
+    /// **#381 补强（#373 的断言仍可被「pid 副本」骗过）**：第二段的**值**必须由独立
+    /// 对照（子进程自报的 `raw_nanos()`）钉住、且不得与 pid 段重合，否则
+    /// `format!("{}-{}", pid, pid)` 这种变异仍全绿（两个进程 pid 必不同）。
+    ///
+    /// 限制（必须写清楚，别过度表述）：子进程同 PID 命名空间 ⇒ 本用例**不能**直接
+    /// 模拟「跨容器同 pid」。它锁的是「标签/路径逐进程变化」，外加「纳秒段不是常量、
+    /// 逐进程变化、且不与 pid 段重合」（#381 R381-03 订正口径）；**不等于**锁住了
+    /// 「纳秒段参与唯一性」的全部含义。
+    ///
+    /// 代价：每条用例多起两次测试二进制（`--nocapture` 让探针的 `println!` 出到
+    /// stdout）。
     #[test]
     fn fixture_paths_are_unique_across_processes() {
-        let exe = std::env::current_exe().expect("current_exe");
         let mine_tag = process_tag().to_string();
         let mine_dir = fixture_dir("walk-tail").display().to_string();
 
-        let mut probes: Vec<(String, String)> = Vec::new();
-        for _ in 0..2 {
-            let out = std::process::Command::new(&exe)
-                .args([
-                    "--test-threads=1",
-                    "--nocapture",
-                    "fixture_probe_reports_own_fixture_path",
-                ])
-                .env("MT_FIXTURE_PROBE", "1")
-                .output()
-                .expect("起子进程跑探针");
-            assert!(
-                out.status.success(),
-                "子进程探针失败: {}\n{}",
-                out.status,
-                String::from_utf8_lossy(&out.stderr)
-            );
-            let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-            // libtest 的 `--nocapture` 会把第一行输出拼在 `test <name> ... ` 后面，
-            // 所以按键名 `find` 而不是只从行首 `strip_prefix`。
-            let field = |key: &str| -> String {
-                stdout
-                    .lines()
-                    .find_map(|l| l.find(key).map(|i| l[i + key.len()..].trim()))
-                    .unwrap_or_else(|| panic!("子进程没打印 {key}:\n{stdout}"))
-                    .to_string()
-            };
-            probes.push((
-                field("MT_FIXTURE_PROBE_TAG="),
-                field("MT_FIXTURE_PROBE_DIR="),
-            ));
-        }
+        let first = probe_in_child_process();
+        // 两个子进程的纳秒段要可比，先让时钟跨过一个粒度（`CLOCK_GRAIN_MS`）。
+        wait_one_clock_grain();
+        let probes = [first, probe_in_child_process()];
 
         assert_ne!(
-            probes[0].0, probes[1].0,
+            probes[0].tag, probes[1].tag,
             "两个进程拿到了同一个标签，会共用夹具树互相删: {probes:?}"
         );
         assert_ne!(
-            probes[0].1, probes[1].1,
+            probes[0].dir, probes[1].dir,
             "两个进程拿到了同一个夹具目录（没按进程唯一化）: {probes:?}"
         );
-        for (tag, dir) in &probes {
-            assert_ne!(*tag, mine_tag, "子进程标签与本进程相同: {tag}");
+        for p in &probes {
+            assert_ne!(p.tag, mine_tag, "子进程标签与本进程相同: {}", p.tag);
             assert_ne!(
-                *dir, mine_dir,
-                "子进程夹具目录与本进程相同（夹具没按进程唯一化）: {dir}"
+                p.dir, mine_dir,
+                "子进程夹具目录与本进程相同（夹具没按进程唯一化）: {}",
+                p.dir
             );
+            // 目录名必须带**整个**标签（末段就是纳秒）：否则 `fixture_dir` 退化成只用
+            // pid 拼路径时，路径里根本没有纳秒，下面的「纳秒段互异」也就无从谈起
+            // （pid 在同一 PID 命名空间里本来就不同，那种退化不会被上面几条抓到）。
+            assert!(
+                p.dir.ends_with(p.tag.as_str()),
+                "夹具目录名必须以完整标签结尾（末段就是纳秒）: dir={} tag={}",
+                p.dir,
+                p.tag
+            );
+            // 子进程自报的原始纳秒值必须就是它标签的第二段（#381 R381-01）。
+            assert_nanos_segment_is_raw(&p.tag, &p.raw_nanos, "子进程");
         }
+
+        // #373：纳秒段必须**逐进程不同**。恒为常量（0）⇒ 两个子进程的纳秒段相同
+        // ⇒ 这里真红（这正是「跨 PID 命名空间同 pid」时唯一能区分两个进程的东西）。
+        assert_ne!(
+            nanos_part_of(&probes[0].tag),
+            nanos_part_of(&probes[1].tag),
+            "两个子进程的纳秒段相同：纳秒段没有逐进程变化（跨 PID 命名空间同 pid 时会撞车）: {probes:?}"
+        );
+    }
+
+    /// #373 / #381 守护（三）：纳秒段**不是常量、逐进程变化、且不与 pid 段重合**。
+    ///
+    /// 视角选择（#381 R381-03 订正）：用「父进程 vs 拉起的子进程」只是因为它是
+    /// **最容易起的两进程形态**（一次 `Command::new`），**不是** #352 的真实场景——
+    /// 父子同 PID 命名空间，pid 必不同；#352 的真实场景（独立 PID 命名空间里两个
+    /// 容器拿到同一个小 pid）无法在本测试内模拟，本用例不宣称覆盖它。
+    ///
+    /// 断言三件事：
+    /// 1. 本进程标签的第二段就是 `raw_nanos()`（独立对照，不靠标签自己）；
+    /// 2. 子进程标签的第二段就是子进程自报的原始纳秒值；
+    /// 3. 父子两边的纳秒段互异（逐进程变化）。
+    ///
+    /// 变异对应：#381 R381-01 的「第二段=pid 副本」/「`nanos_part_of` 取 `.0`」/
+    /// 「返回整个标签」⇒ 第 1、2 条红；#373 的「纳秒段恒 0」⇒ 第 3 条红。
+    ///
+    /// 代价：多起一次测试二进制（`--nocapture` 让探针的 `println!` 出到 stdout）。
+    #[test]
+    fn fixture_tag_nanos_part_varies_per_process() {
+        let mine_tag = process_tag().to_string();
+        // 本进程自己的标签：第二段必须就是原始纳秒值、且不与 pid 段重合。
+        // 这条不依赖子进程，pid 副本 / 取错段 / 整个标签三种变异在这里就红。
+        assert_nanos_segment_is_raw(&mine_tag, &raw_nanos().to_string(), "本进程");
+
+        // 父子两次读数之间先让时钟跨过一个粒度（`CLOCK_GRAIN_MS`），粗粒度时钟下
+        // 才不会读到同一个相位。
+        wait_one_clock_grain();
+        let child = probe_in_child_process();
+        assert_nanos_segment_is_raw(&child.tag, &child.raw_nanos, "子进程");
+
+        assert_ne!(
+            nanos_part_of(&mine_tag),
+            nanos_part_of(&child.tag),
+            "本进程与子进程的纳秒段相同：纳秒段没有逐进程变化（跨 PID 命名空间同 pid 时会撞车）: mine={} child={}",
+            mine_tag,
+            child.tag
+        );
     }
 
     /// 回归：并行遍历曾在 worker 交出尾批之前就退出，导致每线程最多 63 个文件丢失。
