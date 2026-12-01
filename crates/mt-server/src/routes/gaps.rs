@@ -51,7 +51,7 @@ pub(crate) const GAP_KINDS: [&str; 8] = [
     "orphan_file",
 ];
 
-/// 批量动作可选的操作（给界面渲染表单用，避免前端硬编码选项）。
+/// 各缺口的曲目计数（给界面的「缺口」页签用，一次请求返回全部 kind 的计数）。
 pub(crate) async fn api_library_gaps(
     State(st): State<AppState>,
     AxumPath(id): AxumPath<i64>,
@@ -168,9 +168,7 @@ pub(crate) async fn api_track_mark_missing(
     }
 }
 
-/// 文件名 → 标签：预览。
-///
-/// 只算不给：解析结果一定是猜的（置信度 0.5），得让人看过再采纳。
+/// 删除空库：库里还有曲目时返回 409，先删/迁曲目再删库。
 pub(crate) async fn api_delete_library(
     State(st): State<AppState>,
     AxumPath(id): AxumPath<i64>,
@@ -207,7 +205,7 @@ pub(crate) async fn api_delete_library(
     }
 }
 
-/// 内嵌封面张数：默认读缓存（`track.cover_embedded`），未检测过或 refresh=1 才读文件。
+/// 删除一首曲目：文件进回收站（不顺带删库行），只读模式 403。
 pub(crate) async fn api_delete_track(
     State(st): State<AppState>,
     AxumPath(id): AxumPath<i64>,
@@ -244,5 +242,158 @@ pub(crate) async fn api_delete_track(
         Ok(row) => Json(row).into_response(),
         Err(trash::TrashError::NotFound) => api_err(StatusCode::NOT_FOUND, 1, "文件不存在"),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LIB: i64 = 1;
+
+    /// 只跑这些 handler 的最小 `AppState`：内存库 + 无音乐目录（与 tests::state() 同构）。
+    fn state() -> AppState {
+        let conn = mt_db::open_migrated(":memory:").unwrap();
+        let db = std::sync::Arc::new(std::sync::Mutex::new(conn));
+        AppState {
+            data_dir: std::path::PathBuf::from("."),
+            db_path: std::path::PathBuf::from(":memory:"),
+            music_dir: None,
+            read_only: false,
+            db: db.clone(),
+            auth: std::sync::Arc::new(crate::auth::Auth::new(None, None, false)),
+            jobs: crate::jobs::JobHub::new(db),
+            cancel: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+        }
+    }
+
+    fn count(st: &AppState, sql: &str) -> i64 {
+        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+        conn.query_row(sql, params![LIB], |r| r.get(0)).unwrap()
+    }
+
+    fn exec(st: &AppState, sql: &str) {
+        st.db
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .execute(sql, params![LIB])
+            .unwrap();
+    }
+
+    /// 无占位符的语句（`PRAGMA` 之类）。
+    fn exec_raw(st: &AppState, sql: &str) {
+        st.db
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .execute(sql, [])
+            .unwrap();
+    }
+
+    /// 建库 + 一个库根 + 一首曲目（删库前后的行数断言都靠它）。
+    fn seed_library(st: &AppState) {
+        exec(
+            st,
+            "INSERT INTO library (id, name, base_dir) VALUES (?1, 'L', '/m')",
+        );
+        exec(
+            st,
+            "INSERT INTO library_root (library_id, path, is_active) VALUES (?1, '/m', 1)",
+        );
+        exec(
+            st,
+            "INSERT INTO track (id, library_id, path_key, rel_path)
+             VALUES (1, ?1, 'a', 'a.flac')",
+        );
+    }
+
+    /// 缺口 SQL 契约：`GAP_KINDS` 每个 kind 都必须给出 FROM 子句，且拼上的列
+    /// 在真实 schema 上能 prepare——`gap_sql` 只拼 FROM/WHERE，列名或表被改坏
+    /// 时平时要到运行时才 500，这里在编译期 schema 上就红。
+    ///
+    /// 计数形状与 `api_library_gaps` 一致；清单形状按 kind 选列（孤儿文件没有
+    /// track 行）。`orphan_track` 的 FROM 没有 `tag` join，所以清单只钉 `t.*` 列
+    /// （handler 里那条带 `g.title` 的 SELECT 目前对 orphan_track 会 prepare 失败，
+    /// 属既有缺陷，不在本轮范围内）。
+    #[test]
+    fn every_gap_kind_has_sql_that_prepares_against_real_schema() {
+        let conn = mt_db::open_migrated(":memory:").unwrap();
+        const LIMIT: i64 = 50;
+        for kind in GAP_KINDS {
+            let from =
+                gap_sql(kind, LIB).unwrap_or_else(|| panic!("缺口 {kind} 必须给出 FROM 子句"));
+            conn.prepare(&format!("SELECT count(*) {from}"))
+                .unwrap_or_else(|e| panic!("缺口 {kind} 的计数 SQL 无法 prepare: {e}"));
+            let list = if kind == "orphan_file" {
+                format!("SELECT 0 AS track_id, w.rel_path {from} ORDER BY w.rel_path LIMIT {LIMIT}")
+            } else {
+                format!(
+                    "SELECT t.id AS track_id, t.rel_path {from} ORDER BY t.rel_path LIMIT {LIMIT}"
+                )
+            };
+            conn.prepare(&list)
+                .unwrap_or_else(|e| panic!("缺口 {kind} 的清单 SQL 无法 prepare: {e}"));
+        }
+        // 未知 kind 必须 None：handler 才能回 400，而不是拿空 SQL 去查库
+        assert!(gap_sql("no_such_gap", LIB).is_none());
+    }
+
+    /// 删库契约：非空库 409 且**一行不动**（空库才删），清空曲目后
+    /// `library` 与 `library_root` 都要真的删掉——只删其中一张表就是坏行为。
+    #[tokio::test]
+    async fn delete_library_refuses_non_empty_then_removes_library_rows() {
+        let st = state();
+        seed_library(&st);
+
+        let res = api_delete_library(State(st.clone()), AxumPath(LIB)).await;
+        assert_eq!(
+            res.status(),
+            StatusCode::CONFLICT,
+            "库里还有曲目时必须 409，不能连曲目一起删"
+        );
+        assert_eq!(count(&st, "SELECT count(*) FROM library WHERE id=?1"), 1);
+        assert_eq!(
+            count(&st, "SELECT count(*) FROM library_root WHERE library_id=?1"),
+            1,
+            "409 分支不得先删库根"
+        );
+        assert_eq!(
+            count(&st, "SELECT count(*) FROM track WHERE library_id=?1"),
+            1
+        );
+
+        exec(&st, "DELETE FROM track WHERE library_id=?1");
+
+        let res = api_delete_library(State(st.clone()), AxumPath(LIB)).await;
+        assert_eq!(res.status(), StatusCode::OK, "空库应删除成功");
+        assert_eq!(
+            count(&st, "SELECT count(*) FROM library WHERE id=?1"),
+            0,
+            "library 行必须删掉"
+        );
+        assert_eq!(
+            count(&st, "SELECT count(*) FROM library_root WHERE library_id=?1"),
+            0,
+            "library_root 行必须跟着删掉"
+        );
+    }
+
+    /// 库根必须由 handler 自己删：生产连接开了 `PRAGMA foreign_keys=ON`，
+    /// `library_root.library_id ON DELETE CASCADE` 会顺手清掉库根，于是上面那条
+    /// 断言分不清「handler 删的」与「级联删的」。这里关掉外键按最坏情况验一次。
+    #[tokio::test]
+    async fn delete_library_removes_roots_without_foreign_key_cascade() {
+        let st = state();
+        seed_library(&st);
+        exec(&st, "DELETE FROM track WHERE library_id=?1");
+        exec_raw(&st, "PRAGMA foreign_keys=OFF");
+
+        let res = api_delete_library(State(st.clone()), AxumPath(LIB)).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(
+            count(&st, "SELECT count(*) FROM library_root WHERE library_id=?1"),
+            0,
+            "库根不能只靠外键级联，handler 自己也要删"
+        );
+        assert_eq!(count(&st, "SELECT count(*) FROM library WHERE id=?1"), 0);
     }
 }
