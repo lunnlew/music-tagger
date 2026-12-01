@@ -432,8 +432,10 @@ const COMMENT_POSITIONS = [
     miss: [],
   },
   {
+    // 注释必须**独占一行**：写成 `function f() { const x = 1; /* c */ }` 的话它与语句同行，
+    // 旧走查的 trailing 探针本来就能收，就不是 NEW-LOST 了。
     where: "函数体最后一行（NEW-LOST）",
-    src: "function f() { const x = 1; /* POS_BODY_LAST */ }",
+    src: "function f() {\n  const x = 1;\n  /* POS_BODY_LAST */\n}",
     hit: ["POS_BODY_LAST"],
     miss: [],
   },
