@@ -13,6 +13,10 @@
 > 先例：`crates/mt-server/src/tests.rs:1131`（「实现 bug 不是用例问题」+ `#[ignore]`）
 > + OPEN issue **#343**。
 > **不要**为了让它们绿而改生产逻辑——那是 #412 的裁决范围。
+>
+> 另注：默认的 `cargo test` **不跑 `#[ignore]` 用例**（CI 亦然，见 §5），所以这 5 条
+> 期望行为断言——以及它们提供的排序前提保护——在 CI 中**不生效**；CI 只看到
+> 149 passed / 5 ignored。
 
 ## 1. 怎么跑
 
@@ -104,6 +108,14 @@ cargo test -p mt-core --lib -- --include-ignored
 
 ## 5. 仍未覆盖
 
+- **排序语义（`total_cmp` vs `partial_cmp`）的唯一保护位于 `#[ignore]` 用例内 ⇒
+  CI 惰性**：CI 跑的是 `cargo test --locked --workspace --exclude mt-app`
+  （`.github/workflows/ci.yml`），**默认不跑 `#[ignore]` 用例**。因此在「只跑非
+  ignored」的 CI 环境下，M19-SORT（`total_cmp` → `partial_cmp(...).unwrap_or(Equal)`）
+  实测 **149 passed / EXIT=0** ⇒ 排序语义退化在 CI 里**不可见**，当前只有那条
+  `#[ignore]` 用例在保护它。若要把它变成 CI 可见的保护，需要把该断言拆成
+  **非 ignored** 的「排序不变量」用例（例如：非 NaN 候选之间的排序稳定、
+  NaN 候选不在首位时排到第一位）——这属于后续切片，本轮只登记。
 - **NaN 候选位于输入数组首位时的排序退化**：本轮用例刻意把 NaN 放第二位（前提：
   NaN 不在首位，排序比较才会真的发生）。若上游真的把 NaN 候选放在首位，
   `total_cmp` 与 `partial_cmp` 的差别仍不会被本切片任何用例看见。
