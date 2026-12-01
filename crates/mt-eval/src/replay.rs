@@ -1624,7 +1624,7 @@ mod tests {
     /// [#376 / R370-02] 同一 split 里两条都带空白 ⇒ `id_trimmed_items` 必须计 **2**。
     ///
     /// 反向鉴别力：把 `id_trimmed_items += 1` 写成 `= 1`（计数塌陷）时本用例变红
-    /// （left 1 / right 2）。出厂夹具（judged 5/2、trimmed 0）永远抓不到这种塌陷，
+    /// （left 1 / right 2）。出厂夹具（37 张：judged 27/4、trimmed 0）永远抓不到这种塌陷，
     /// 单条夹具的用例也抓不到——必须同 split 两条都带空白。
     #[test]
     fn field_f1_counts_every_trimmed_item_in_the_same_split() {
@@ -1757,7 +1757,7 @@ mod tests {
     /// [#376 / R370-04] 出厂夹具（`tests/golden/candidates/v1`）的 `release_id` 都不带
     /// 首尾空白 ⇒ 两个新计数在 train / holdout 上必须都是 0。
     ///
-    /// 把这条钉在**真实夹具**上（而不是自造探针上）：出厂夹具判了 5/2 条字段级分母，
+    /// 把这条钉在**真实夹具**上（而不是自造探针上）：出厂夹具（37 张）判了 27/4 条字段级分母，
     /// 是「既有夹具不变量」的真实落点。
     #[test]
     fn golden_fixtures_have_no_trimmed_or_unaligned_items() {
