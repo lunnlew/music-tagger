@@ -1,4 +1,4 @@
-# Deterministic guard for scripts/ctest.ps1 run isolation (#353).
+﻿# Deterministic guard for scripts/ctest.ps1 run isolation (#353).
 #
 # Why: ctest.ps1 used to delete <proj>\target\tmp-test on the host before
 # starting the container. Test fixtures are written relative to the test
@@ -15,8 +15,17 @@
 #      so only the exact $runRoot variable is accepted - a computed path
 #      (Join-Path $runRoot '..', Split-Path $runRoot, $runRoot.Parent,
 #      (Get-Item $runRoot).Parent) or any unresolvable expression fails;
+#      a multi-target argument (array literal) fails as well;
 #      the run id is pid + guid (unique per run); the project root defaults to
 #      the script location, with -Proj override.
+#   1b. Static: $runRoot itself is pinned down - it is bound exactly once, at
+#      the top level of the script, to Join-Path <project> 'ctest-tmp' $runId.
+#      A conditional rebind (`if ($Crates.Count -gt 1) { $runRoot = Split-Path
+#      $runRoot -Parent }`) keeps every delete argument literally `$runRoot`,
+#      so the argument-shape layer alone cannot see it.
+#   1c. Self-test: the delete-target resolver is itself under test, so a wrong
+#      AST type name cannot silently turn a branch into dead code again (it
+#      used to abort the whole guard with an uncaught TypeNotFound).
 #   2. Behavioural, without Docker: a docker.cmd shim on PATH records the
 #      arguments of every `docker run`. We check that a run
 #        - does NOT delete pre-existing fixture trees (sentinels survive),
@@ -45,6 +54,14 @@ function Assert-That {
     Write-Host "FAIL - $Message"
   }
 }
+
+# R368-01: the array-literal AST type is resolved BY NAME on purpose. A
+# [System.Management.Automation.Language.ArrayLiteralAst] literal would break
+# the whole script at load time when the name is wrong - no FAIL line at all -
+# and the wrong name (ArrayLiteralExpressionAst) is exactly what used to make
+# the "multiple targets" branch dead code: an array delete target aborted the
+# guard with an uncaught TypeNotFound instead of producing a FAIL line.
+$arrayLiteralAstType = 'System.Management.Automation.Language.ArrayLiteralAst' -as [type]
 
 # Resolve one delete argument to a shape. Only the exact per-run root variable
 # is accepted. A computed path that climbs one level (Join-Path $runRoot '..',
@@ -80,7 +97,7 @@ function Get-DeleteTargetShape {
   }
   if ($Target -is [System.Management.Automation.Language.StringConstantExpressionAst]) { return 'string-literal' }
   if ($Target -is [System.Management.Automation.Language.ExpandableStringExpressionAst]) { return 'string-literal' }
-  if ($Target -is [System.Management.Automation.Language.ArrayLiteralExpressionAst]) { return 'multiple-targets' }
+  if ($null -ne $arrayLiteralAstType -and $Target -is $arrayLiteralAstType) { return 'multiple-targets' }
   return 'unknown-expression'
 }
 
@@ -124,6 +141,93 @@ function Get-DeleteCommandTargets {
   return [pscustomobject]@{
     Targets = ($pathTargets.ToArray() + $positional.ToArray())
     ParameterNames = $pathParameterNames.ToArray()
+  }
+}
+
+# R368-02: $runRoot 的绑定检查。
+#
+# 静态层只校验"删除实参怎么写"，不校验"$runRoot 是从哪来的"：只要删除实参
+# 字面等于 $runRoot 就算过。条件化的改绑（if ($Crates.Count -gt 1) {
+# $runRoot = Split-Path $runRoot -Parent }）让实参仍然是 $runRoot，能绕过实参
+# 形状这一层。这里补两条：绑定只发生一次，且必须是脚本顶层的
+# Join-Path <project> 'ctest-tmp' $runId 形态。
+
+# 赋值语句所处的位置：'top-level' 表示脚本顶层；'conditional' 表示落在
+# if/循环体里；'function-body'/'nested-block' 表示根本不是脚本级绑定。
+function Get-BindingScopeKind {
+  param($Node)
+  $chain = @()
+  $parent = $Node.Parent
+  while ($null -ne $parent) {
+    $chain += $parent.GetType().Name
+    $parent = $parent.Parent
+  }
+  $conditionalOwners = @(
+    'IfStatementAst', 'WhileStatementAst', 'DoWhileStatementAst', 'DoUntilStatementAst',
+    'ForStatementAst', 'ForEachStatementAst', 'SwitchStatementAst', 'TrapStatementAst')
+  foreach ($owner in $conditionalOwners) {
+    if ($chain -contains $owner) { return 'conditional' }
+  }
+  if ($chain -contains 'FunctionDefinitionAst') { return 'function-body' }
+  if ($chain -contains 'StatementBlockAst') { return 'nested-block' }
+  return 'top-level'
+}
+
+# 单次 $runRoot 绑定的右值形态：必须是 Join-Path <project> 'ctest-tmp' $runId。
+function Get-RunRootBindingShape {
+  param($Node)
+  $rhs = $Node.Right
+  if (-not ($rhs -is [System.Management.Automation.Language.PipelineAst])) { return 'not-a-pipeline' }
+  $pipelineElements = @($rhs.PipelineElements)
+  if ($pipelineElements.Count -ne 1) { return 'not-a-single-command' }
+  $command = $pipelineElements[0]
+  if (-not ($command -is [System.Management.Automation.Language.CommandAst])) { return 'not-a-command' }
+  $commandName = $command.GetCommandName()
+  if (-not $commandName -or $commandName.ToLowerInvariant() -ne 'join-path') { return 'not-a-join-path' }
+  $commandElements = @($command.CommandElements)
+  $lastElement = $commandElements[$commandElements.Count - 1]
+  if (-not ($lastElement -is [System.Management.Automation.Language.VariableExpressionAst])) { return 'run-id-not-last' }
+  if ($lastElement.VariablePath.UserPath -ine 'runId') { return 'run-id-not-last' }
+  $strings = @($rhs.FindAll({
+    param($node) $node -is [System.Management.Automation.Language.StringConstantExpressionAst]
+  }, $true))
+  $hasCtestTmp = $false
+  foreach ($string in $strings) {
+    if ($string.Value -like '*ctest-tmp*') { $hasCtestTmp = $true }
+  }
+  if (-not $hasCtestTmp) { return 'no-ctest-tmp-segment' }
+  $variables = @($rhs.FindAll({
+    param($node) $node -is [System.Management.Automation.Language.VariableExpressionAst]
+  }, $true))
+  $usesProjectRoot = $false
+  foreach ($variable in $variables) {
+    if ($variable.VariablePath.UserPath -ieq 'proj') { $usesProjectRoot = $true }
+  }
+  if (-not $usesProjectRoot) { return 'project-root-not-referenced' }
+  return 'per-run-root'
+}
+
+# 解析器自测：用与静态层同一套判据给一行删除命令定形。
+# R368-01 的教训是"注释声称能判的形态，判据其实永远判不到"，所以解析器本身
+# 必须在测试范围内：一个写错的 AST 类型名只会让整条判据变成死代码。
+function Get-ProbeDeleteShape {
+  param([string]$Snippet)
+  $probeTokens = $null
+  $probeErrors = $null
+  $probeAst = [System.Management.Automation.Language.Parser]::ParseInput($Snippet, [ref]$probeTokens, [ref]$probeErrors)
+  if ($probeErrors.Count -gt 0) { return 'probe-parse-error' }
+  $probeCommands = @($probeAst.FindAll({
+    param($node)
+    $node -is [System.Management.Automation.Language.CommandAst] -and $node.GetCommandName() -eq 'Remove-Item'
+  }, $true))
+  if ($probeCommands.Count -ne 1) { return 'probe-no-command' }
+  try {
+    $probeAnalysis = Get-DeleteCommandTargets -Command $probeCommands[0]
+    $probeTargets = @($probeAnalysis.Targets)
+    if ($probeTargets.Count -ne 1) { return "probe-target-count-$($probeTargets.Count)" }
+    return Get-DeleteTargetShape $probeTargets[0]
+  } catch {
+    return 'probe-resolver-error'
   }
 }
 
@@ -206,16 +310,65 @@ foreach ($node in $deleteCommands) {
   # $runRoot variable. Text matching above cannot see (Join-Path $runRoot '..');
   # resolving the argument on the AST can, and anything unresolvable is a
   # failure too (this guard is a safety gate: false positives are acceptable).
-  $analysis = Get-DeleteCommandTargets -Command $node
-  $targets = @($analysis.Targets)
+  # A safety gate must never end on an uncaught exception: every error while
+  # resolving the delete target becomes an ordinary FAIL line instead.
+  $analysis = $null
+  $targets = @()
+  $analysisError = $null
+  try {
+    $analysis = Get-DeleteCommandTargets -Command $node
+    $targets = @($analysis.Targets)
+  } catch {
+    $analysisError = $_.Exception.Message
+  }
+  Assert-That ($null -eq $analysisError) "delete command could be analysed on the AST (error: $analysisError): $extent"
   Assert-That ($targets.Count -eq 1) "delete command takes exactly one path target: $extent"
   foreach ($target in $targets) {
-    $shape = Get-DeleteTargetShape $target
     $targetText = if ($null -ne $target) { $target.Extent.Text } else { '<missing>' }
+    $shape = 'resolver-error'
+    try {
+      $shape = Get-DeleteTargetShape $target
+    } catch {
+      $shape = 'resolver-error'
+      $targetText = "$targetText (resolver error: $($_.Exception.Message))"
+    }
     Assert-That ($shape -eq 'run-root') "delete target must be exactly the per-run root; computed or unknown paths are rejected (shape: $shape, target: $targetText): $extent"
   }
   Assert-That (@($analysis.ParameterNames) -notcontains 'path') "delete command must use -LiteralPath, not wildcard -Path: $extent"
 }
+
+# --- R368-02: the binding of $runRoot ---------------------------------------
+# The argument-shape layer above only looks at how the delete argument is
+# spelled. It must also pin down where the per-run root comes from: $runRoot
+# has to be bound exactly once, at the top level of the script, to the per-run
+# path. Otherwise a rebind (`if ($Crates.Count -gt 1) { $runRoot = Split-Path
+# $runRoot -Parent }`) keeps every delete argument literally `$runRoot` and
+# slips past the whole static layer.
+$runRootAssignments = @($ast.FindAll({
+  param($node)
+  $node -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+    $null -ne $node.Left -and
+    $node.Left -is [System.Management.Automation.Language.VariableExpressionAst] -and
+    $node.Left.VariablePath.UserPath -ieq 'runRoot'
+}, $true))
+Assert-That ($runRootAssignments.Count -eq 1) "runRoot is bound exactly once (found $($runRootAssignments.Count) assignment(s) to `$runRoot)"
+if ($runRootAssignments.Count -eq 1) {
+  $runRootBinding = $runRootAssignments[0]
+  $bindingScope = Get-BindingScopeKind -Node $runRootBinding
+  Assert-That ($bindingScope -eq 'top-level') "runRoot is bound at the top level, not inside a conditional/loop/function body (scope: $bindingScope): $($runRootBinding.Extent.Text)"
+  $bindingShape = Get-RunRootBindingShape -Node $runRootBinding
+  Assert-That ($bindingShape -eq 'per-run-root') "runRoot is bound to Join-Path <project> 'ctest-tmp' `$runId (shape: $bindingShape): $($runRootBinding.Extent.Text)"
+}
+
+# --- R368-01: the delete-target resolver is under test ----------------------
+Assert-That ($null -ne $arrayLiteralAstType) "AST type ArrayLiteralAst resolves, so the multiple-targets branch is live"
+$probeMultiTarget = Get-ProbeDeleteShape "Remove-Item -LiteralPath `$runRoot, (Join-Path `$runRoot '..') -Recurse -Force"
+Assert-That ($probeMultiTarget -eq 'multiple-targets') "delete-target resolver classifies a multi-target argument as multiple-targets (got: $probeMultiTarget)"
+Assert-That ($probeMultiTarget -ne 'run-root') "a multi-target delete argument is rejected by the static layer (a FAIL line, not a crash)"
+$probeRunRoot = Get-ProbeDeleteShape "Remove-Item -LiteralPath `$runRoot -Recurse -Force"
+Assert-That ($probeRunRoot -eq 'run-root') "delete-target resolver classifies the plain per-run root as run-root (got: $probeRunRoot)"
+$probeAncestor = Get-ProbeDeleteShape "Remove-Item -LiteralPath (Join-Path `$runRoot '..') -Recurse -Force"
+Assert-That ($probeAncestor -eq 'ancestor-expression') "delete-target resolver classifies a computed ancestor path as ancestor-expression (got: $probeAncestor)"
 
 $runIdLine = [regex]::Match($text, '(?m)^\s*\$runId\s*=.*$')
 Assert-That ($runIdLine.Success) "ctest.ps1 defines a per-run id"
