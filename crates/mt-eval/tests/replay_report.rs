@@ -268,11 +268,11 @@ fn whitespace_release_id_stays_in_field_f1_denominator_and_is_visible() {
         "judged + unjudged + 跳过必须等于自动采纳条数，否则有条目静默掉出分母"
     );
 
-    // 人读报告：两种「分母少算」都要单列，读者不必靠猜。
+    // 人读报告：「分母少算」的两种解释都要可观测；「因 id 无法对齐」在正常加载路径
+    // 恒 0（#376 / R370-01）⇒ 不得输出恒 0 的告警行。
     let md = std::fs::read_to_string(&report).expect("人读报告必须生成");
     let must_have = [
         "参与统计 9 条".to_string(),
-        "- 因 id 无法对齐而跳过 0 条".to_string(),
         "- id 带首尾空白、trim 后才对齐并计入分母 1 条".to_string(),
     ];
     for needle in &must_have {
@@ -281,6 +281,11 @@ fn whitespace_release_id_stays_in_field_f1_denominator_and_is_visible() {
             "人读报告缺 «{needle}»（#366 要求可观测）：\n{md}"
         );
     }
+    assert!(
+        !md.contains("因 id 无法对齐"),
+        "正常加载路径下 id 必然对齐（validate_album 保证 expected 必是某候选 trim 后的值），\
+         计数恒 0 ⇒ 不得输出恒 0 的告警行（#376 / R370-01）：\n{md}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
