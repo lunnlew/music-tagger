@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync, readdirSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
@@ -47,10 +47,22 @@ import ts from "typescript";
 //   6) **union 按未知处理**：类型标注先按顶层 `|` 切分，只有所有分支都确定是数组才判数组；任一支
 //      不是数组就不判红。所以 `Set<number> | number[]`（`Set` 没有 toSorted，`[...x]` 是必要拷贝）、
 //      `T[] | undefined`、`T[] | null` 都放行——方向仍是漏报，不逼开发者给守卫加白名单。
+//   7) **接受者只按标识符名判定**：`Object.keys|values|entries(obj)` 被当作「返回数组」（要报），
+//      但若该文件里 `Object` 被局部变量 / 参数遮蔽，`.values()` 实际可能返回迭代器 ⇒ 方向是
+//      **多报**（把合法展开误报成违规），不是漏报；同理 `Object.getOwnPropertyNames|Symbols`
+//      （也返回数组）不在判定名单里 ⇒ 方向是漏报。
 //
 // 例外登记：`ALLOWLIST` 按「文件 + 命中片段 + 理由」逐条登记，不做整文件跳过；当前为空。
-// `snippet` 在加载时校验：非空且长度 ≥ `MIN_ALLOWLIST_SNIPPET_LENGTH`，否则直接抛错——空 / 过短的
-// snippet 会退化成「同文件全放行」，与「逐条登记」的承诺冲突。
+// 登记在**加载时**校验（`validateAllowlist`）：`file` / `snippet` / `reason` 三者都必须非空、非纯空白，
+//   - 空 / 纯空白的 `snippet` 会让 `hit.text.includes("")` 恒真 ⇒ 等价于「整文件跳过」，
+//     与「逐条登记」的承诺冲突 ⇒ 抛错；
+//   - 同一 `(file, snippet)` 重复登记 ⇒ 两条理由指向同一处命中，登记失去逐条意义 ⇒ 抛错。
+// **不设片段长度下限**：长度不是「片段唯一性」的有效代理——1 字符片段几乎匹配所有命中，12 字符
+// 片段同样可能同时匹配同文件里的多条命中；合法例外可以很短（例如 `[...x]` 确实出现在真实命中
+// `[...x].sort()` 里）。唯一性分两级保证：
+//   (a) 登记级——重复 / 空 / 纯空白 ⇒ 加载期抛错；
+//   (b) 命中级——片段若在本文件里同时覆盖两种以上命中形态 ⇒ 过宽 ⇒ 不放行任何命中（fail-closed，
+//       守卫照常上报），并在守卫失败信息里给出诊断（`applyAllowlist`）。
 // 命中时优先改代码（toSorted / toReversed / findLast），确属误报才登记并写清理由。
 
 const WEB_ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -77,19 +89,47 @@ const SKIPPED_FILE_RE = /\.(gen|generated)\.(ts|tsx|mjs)$/;
  */
 const ALLOWLIST = [];
 
-/** 例外 `snippet` 的最短长度：过短的片段会让「同文件全放行」，与逐条登记的设计冲突。 */
-const MIN_ALLOWLIST_SNIPPET_LENGTH = 12;
-for (const entry of ALLOWLIST) {
-  if (
-    typeof entry.snippet !== "string" ||
-    entry.snippet.trim().length < MIN_ALLOWLIST_SNIPPET_LENGTH
-  ) {
-    throw new Error(
-      `ALLOWLIST 例外必须带非空且长度 ≥ ${MIN_ALLOWLIST_SNIPPET_LENGTH} 的 snippet（否则退化成整文件跳过）：` +
-        JSON.stringify(entry),
-    );
+/**
+ * 校验例外登记（加载时对 `ALLOWLIST` 调用；也可对临时构造的登记单测）。
+ *
+ * 规则（**不做长度下限**，理由见文件头部「例外登记」段）：
+ *   - `file` / `snippet` / `reason` 三个字段都必须是非空、非纯空白的字符串；
+ *   - 空 / 纯空白的 `snippet` 会让 `hit.text.includes("")` 恒真 ⇒ 等价于「整文件跳过」，
+ *     与「逐条登记」的承诺冲突 ⇒ 抛错；
+ *   - 同一 `(file, snippet)` 不得重复登记：两条理由指向同一处命中，登记失去逐条意义 ⇒ 抛错。
+ * @param {ReadonlyArray<{ file: string, snippet: string, reason: string }>} list
+ * @returns {void}
+ */
+function validateAllowlist(list) {
+  const seen = new Map();
+  for (const entry of list) {
+    if (!entry || typeof entry !== "object") {
+      throw new Error(`ALLOWLIST 例外必须是对象：${JSON.stringify(entry)}`);
+    }
+    for (const field of ["file", "snippet", "reason"]) {
+      const value = entry[field];
+      if (typeof value !== "string" || value.trim().length === 0) {
+        const why =
+          field === "snippet"
+            ? '空 / 纯空白 snippet ⇒ includes("") 恒真 ⇒ 退化成整文件跳过'
+            : `空 / 纯空白 ${field}`;
+        throw new Error(
+          `ALLOWLIST 例外必须带非空且非纯空白的 ${field}（${why}）：${JSON.stringify(entry)}`,
+        );
+      }
+    }
+    const key = `${entry.file}\u0000${entry.snippet}`;
+    if (seen.has(key)) {
+      throw new Error(
+        `ALLOWLIST 例外重复登记（同一 file + snippet 只能有一条）：` +
+          `首次 ${JSON.stringify(seen.get(key))}，重复 ${JSON.stringify(entry)}`,
+      );
+    }
+    seen.set(key, entry);
   }
 }
+
+validateAllowlist(ALLOWLIST);
 
 // ---------- 旧单文件守卫（保留）：ReviewPage 高置信排序 ----------
 
@@ -150,6 +190,9 @@ function scriptKindFor(file) {
  * 把类型文本按**顶层** `|` 切成各分支，并记录每个分支里是否出现**顶层**空方括号 `[]`（数组后缀）。
  * `<...>` / `(...)` / `[...]` / `{...}` 内部与字符串字面量里的 `|`、`[]` 不参与切分/判定，
  * 所以 `Array<string | number>`、`Map<string, number[]>` 不会被当成数组。
+ * 箭头函数的 `=>` 是**不可分**的两个字符（其中的 `>` 不是泛型右括号），否则
+ * `Array<() => string | number>` 的 `|` 会被提前当成顶层 union（纯数组被漏判），
+ * `Map<string, () => number[]>` 的 `[]` 会被提前当成顶层数组后缀（合法 spread 被误报）。
  * @param {string} text
  * @returns {Array<{ text: string, arraySuffix: boolean }>}
  */
@@ -171,6 +214,12 @@ function splitTypeBranches(text) {
       while (end < text.length && text[end] !== ch) end += 1;
       current += text.slice(i, end + 1);
       i = end;
+      continue;
+    }
+    // `=>` 整体吞掉：它的 `>` 不能参与括号深度记账（R369-L1）。
+    if (ch === "=" && text[i + 1] === ">") {
+      current += "=>";
+      i += 1;
       continue;
     }
     if (depth === 0 && ch === "|") {
@@ -570,19 +619,62 @@ function findShallowCopySorts(file, text) {
   return hits;
 }
 
-/** 全树扫描：返回未登记例外的命中（含 `file:line:column`）。 */
-function scanTree() {
-  const hits = [];
-  for (const abs of listScanFiles()) {
-    const file = toPosix(relative(WEB_ROOT, abs));
-    for (const hit of findShallowCopySorts(file, readFileSync(abs, "utf8"))) {
-      const allowed = ALLOWLIST.some(
-        (entry) => entry.file === hit.file && hit.text.includes(entry.snippet),
+/**
+ * 应用例外登记：返回「仍需上报」的命中 + 登记诊断。
+ *
+ * 命中级唯一性：一条登记的 `snippet` 若在本文件里同时覆盖**两种以上命中形态**
+ * （`hit.text` 的不同取值），说明片段过宽（一次登记放行了不同写法），此时该登记
+ * **不放行任何命中**（fail-closed：守卫照常上报），并产出一条诊断。
+ * 同一形态在文件里重复出现（写法完全相同）仍算一条登记。
+ * @param {ReadonlyArray<{ file: string, line: number, column: number, method: string, text: string }>} hits
+ * @param {ReadonlyArray<{ file: string, snippet: string, reason: string }>} list
+ * @returns {{
+ *   hits: Array<{ file: string, line: number, column: number, method: string, text: string }>,
+ *   diagnostics: Array<string>,
+ * }}
+ */
+function applyAllowlist(hits, list) {
+  const diagnostics = [];
+  const excused = new Set();
+  for (const entry of list) {
+    const matched = hits.filter(
+      (hit) => hit.file === entry.file && hit.text.includes(entry.snippet),
+    );
+    if (matched.length === 0) continue;
+    const forms = new Set(matched.map((hit) => hit.text));
+    if (forms.size > 1) {
+      diagnostics.push(
+        `例外片段 ${JSON.stringify(entry.snippet)}（${entry.file}）同时覆盖 ${forms.size} 种命中形态：` +
+          `${[...forms].map((text) => JSON.stringify(text)).join(" / ")} ⇒ 已不放行` +
+          `（片段过宽，请写得更具体，只指向一种形态）`,
       );
-      if (!allowed) hits.push(hit);
+      continue;
     }
+    for (const hit of matched) excused.add(hit);
   }
-  return hits;
+  return { hits: hits.filter((hit) => !excused.has(hit)), diagnostics };
+}
+
+/**
+ * 扫描给定文件（绝对路径），返回未登记例外的命中 + 登记诊断。
+ * @param {ReadonlyArray<string>} absFiles
+ * @param {ReadonlyArray<{ file: string, snippet: string, reason: string }>} list
+ */
+function scanFiles(absFiles, list) {
+  const hits = [];
+  const diagnostics = [];
+  for (const abs of absFiles) {
+    const file = toPosix(relative(WEB_ROOT, abs));
+    const applied = applyAllowlist(findShallowCopySorts(file, readFileSync(abs, "utf8")), list);
+    hits.push(...applied.hits);
+    diagnostics.push(...applied.diagnostics);
+  }
+  return { hits, diagnostics };
+}
+
+/** 全树扫描：返回未登记例外的命中（含 `file:line:column`）+ 登记诊断。 */
+function scanTree(list = ALLOWLIST) {
+  return scanFiles(listScanFiles(), list);
 }
 
 /** 命中的人读形态：`文件:行:列  [...源码].sort()`，附可操作修法。 */
@@ -591,14 +683,15 @@ const formatHit = (hit) =>
   `  → 改用 ${hit.method === "sort" ? "toSorted(...)" : "toReversed(...) / findLast(...)"}`;
 
 test("全树不得存在 [...数组].sort() / [...数组].reverse() 浅拷贝（js/copying-array-methods）", () => {
-  const hits = scanTree();
+  const { hits, diagnostics } = scanTree();
   const found = hits.map(formatHit);
   assert.deepEqual(
     found,
     [],
     "以下位置仍在「先浅拷贝再就地排序/反转」，应改用 toSorted() / toReversed() / findLast()" +
       "（判定口径与盲区见本文件头部注释）：\n" +
-      found.join("\n"),
+      found.join("\n") +
+      (diagnostics.length > 0 ? "\n（例外登记诊断）\n" + diagnostics.join("\n") : ""),
   );
 });
 
@@ -667,6 +760,16 @@ const POSITIVE_PROBES = [
     ].join("\n"),
     expected: [{ line: 1, method: "sort" }],
   },
+  {
+    name: "R369-L1：泛型里的箭头函数 `=>` 不当括号（`Array<() => string | number>` 仍是纯数组）",
+    src: [
+      "function sortByKey(x: Array<() => string | number>) {",
+      "  return [...x].sort((a, b) => a - b);",
+      "}",
+      "",
+    ].join("\n"),
+    expected: [{ line: 2, method: "sort" }],
+  },
 ];
 
 test("守卫自检：数组源浅拷贝必须被定位到「文件:行」", () => {
@@ -697,6 +800,8 @@ const SAFE_PROBES = [
   "const x = [...(typeof flag === 'boolean' ? [] : [])].sort();",
   // R1：union 整体不是数组 → 按未知放行（`Set` 没有 toSorted，`[...x]` 是必要拷贝）。
   "function f(x: Set<number> | number[]) { return [...x].sort((a, b) => a - b); }",
+  // R369-L1：`=>` 的 `>` 不是泛型右括号 ⇒ `Map<string, () => number[]>` 仍是 Map（合法 spread，不报）。
+  "function f(x: Map<string, () => number[]>) { return [...x].sort((a, b) => a - b); }",
 ];
 
 test("守卫自检：合法 iterable spread 不得误报（matchAll / Map.values / Set / 生成器 / 字符串）", () => {
@@ -736,4 +841,97 @@ test("扫描范围自检：覆盖 src 与 scripts，跳过依赖 / 构建产物 
     ),
     "不得扫描 node_modules / dist",
   );
+});
+
+// ---------- 例外登记（ALLOWLIST）的校验与生效（R369-M1 / R369-L3） ----------
+//
+// 登记规则见文件头部「例外登记」段：只按「文件 + 片段 + 理由」逐条登记，不做整文件跳过。
+// 这里用**临时构造的登记**断言，不依赖仓库现状（仓库的 ALLOWLIST 当前为空）。
+
+test("例外登记校验：合法短片段被接受，空 / 纯空白 / 重复片段抛错", () => {
+  // 合法但很短的片段必须能被登记：`[...x]` 确实出现在真实命中 `[...x].sort()` 里，
+  // 长度不是「片段唯一性」的代理，不能拿字符数当门槛。
+  assert.doesNotThrow(
+    () =>
+      validateAllowlist([
+        { file: "src/features/review/ReviewPage.tsx", snippet: "[...x]", reason: "合法短片段" },
+      ]),
+    "合法短片段不得被拒绝：长度不是唯一性的代理",
+  );
+  // 空 snippet ⇒ `hit.text.includes("")` 恒真 ⇒ 退化成整文件跳过 ⇒ 必须抛错。
+  assert.throws(
+    () => validateAllowlist([{ file: "src/a.ts", snippet: "", reason: "空片段" }]),
+    /snippet/,
+    "空 snippet 必须抛错",
+  );
+  // 纯空白 snippet 同上（`includes("   ")` 不是恒真，但仍是几乎无意义的过宽片段）。
+  assert.throws(
+    () => validateAllowlist([{ file: "src/a.ts", snippet: "   ", reason: "空白片段" }]),
+    /snippet/,
+    "纯空白 snippet 必须抛错",
+  );
+  // 重复登记（同一 file + snippet）⇒ 两条理由指向同一处命中，登记失去逐条意义 ⇒ 必须抛错。
+  assert.throws(
+    () =>
+      validateAllowlist([
+        { file: "src/a.ts", snippet: "[...x]", reason: "第一次" },
+        { file: "src/a.ts", snippet: "[...x]", reason: "重复" },
+      ]),
+    /重复/,
+    "重复登记必须抛错",
+  );
+  // 缺 file / reason 同样必须抛错（登记三要素缺一不可）。
+  assert.throws(
+    () => validateAllowlist([{ file: "  ", snippet: "[...x]", reason: "理由" }]),
+    /file/,
+    "空 file 必须抛错",
+  );
+  assert.throws(
+    () => validateAllowlist([{ file: "src/a.ts", snippet: "[...x]", reason: " " }]),
+    /reason/,
+    "空 reason 必须抛错",
+  );
+});
+
+test("例外登记被扫描采信：唯一片段只放行它覆盖的命中，过宽片段不放行任何命中", () => {
+  const dir = join(WEB_ROOT, ".tmp", "to-sorted-allowlist-test");
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  const abs = join(dir, "probe.ts");
+  writeFileSync(
+    abs,
+    [
+      "const arr = [3, 1, 2];",
+      "const sorted = [...arr].sort((a, b) => a - b);",
+      "const other = [9, 8, 7];",
+      "const rev = [...other].reverse();",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  const file = toPosix(relative(WEB_ROOT, abs));
+  try {
+    // 未登记 ⇒ 两条命中都要上报。
+    const bare = scanFiles([abs], []);
+    assert.equal(bare.hits.length, 2, "未登记例外时命中必须照常上报");
+
+    // 登记合法短片段（只覆盖一种命中形态）⇒ 只放行它对应的那一条，另一条仍要上报。
+    const scoped = scanFiles([abs], [{ file, snippet: "[...arr]", reason: "合法短片段例外" }]);
+    assert.deepEqual(
+      scoped.hits.map((hit) => hit.text),
+      ["[...other].reverse()"],
+      "登记的片段必须只放行它覆盖的命中",
+    );
+    assert.deepEqual(scoped.diagnostics, [], "片段只覆盖一种形态时不应产生诊断");
+
+    // 过宽片段（同时覆盖两种命中形态）⇒ 不放行任何命中（fail-closed）+ 产出诊断。
+    const broad = scanFiles([abs], [{ file, snippet: "].", reason: "过宽片段" }]);
+    assert.equal(broad.hits.length, 2, "过宽片段不得放行任何命中");
+    assert.equal(broad.diagnostics.length, 1, "过宽片段必须产出诊断");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  // 仓库自身的登记不得产生诊断（当前为空表）。
+  assert.deepEqual(scanTree().diagnostics, [], "仓库自身的例外登记不得产生过宽片段诊断");
 });
