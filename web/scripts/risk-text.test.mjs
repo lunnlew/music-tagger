@@ -1876,3 +1876,87 @@ test("守卫自检 #394 F391-05 解构三分支（{ a: r } / [r = 0] / ...rest�
     }
   }
 });
+
+// ---------- #400：review-400 的 2 条 Low —— 本轮新增行为零夹具 ----------
+//
+// F400-01：`isAssignmentTo` 的 `for (var …)` 头部分支把「空循环体」也算作赋值（var 不产生
+//   新绑定，循环头本身就在写同一函数级变量）。此前只有循环体内再写一次 `r = 1` 的用例，
+//   把该分支改成 `return false` 仍 28/28 全绿 ⇒ 分支零覆盖。补两条**空循环体**必须红。
+// F400-02：`functionScopeDeclaresName` 对 method / constructor / accessor 的函数级 `var`
+//   建模（`isFunctionScope` 含方法 / 访问器）；缺夹具时删掉该扫描不会变红。
+// F400-03：参数解构（`({ r }) => …` / `([r]) => …`）经 `bindingDeclares` 进入遮蔽集合；
+//   只认标识符的参数扫描会把它误判成外层别名被赋值。
+// F400-04：嵌套函数内的**函数声明名**（`function r() {}`）也是同名新绑定；删掉该识别后，
+//   函数体里的 `r = 0` 会被误算到外层别名头上。
+
+test("守卫自检 #400 F400-01 for (var …) 头部的空循环体也必须判红", () => {
+  for (const target of R371_TARGETS) {
+    const forms = [
+      [
+        "for-of var 头部空循环体",
+        `{(() => { var r = ${target.property}; for (var r of [0]) {} return riskText(r); })()}`,
+      ],
+      [
+        "for-of var 解构头部空循环体",
+        `{(() => { var r = ${target.property}; for (var { r } of [{ r: 0 }]) {} return riskText(r); })()}`,
+      ],
+    ];
+    for (const [form, expression] of forms) {
+      const label = `${target.where}${form}`;
+      const problems = expectRejected(target.probeSpec, target.probe({ expression }), label);
+      assert.ok(
+        problems.some((problem) => problem.includes("再次赋值")),
+        `${label}：for (var …) 头部就是同一函数级变量的赋值，必须报「别名被再次赋值」，实际：\n${problems.join("\n")}`,
+      );
+    }
+  }
+});
+
+test("守卫自检 #400 F400-02 method / constructor / accessor 的函数级 var 遮蔽不得误红", () => {
+  for (const target of R371_TARGETS) {
+    const sources = [
+      [
+        "method 内 var",
+        `{(() => { let r = ${target.property}; class C { m() { var r; r = 1; } } new C().m(); return riskText(r); })()}`,
+      ],
+      [
+        "constructor 内 var",
+        `{(() => { let r = ${target.property}; class C { constructor() { var r; r = 1; } } new C(); return riskText(r); })()}`,
+      ],
+      [
+        "accessor 内 var",
+        `{(() => { let r = ${target.property}; const o = { get x() { var r; r = 1; return 0; } }; o.x; return riskText(r); })()}`,
+      ],
+    ];
+    for (const [form, expression] of sources) {
+      expectAccepted(target.probeSpec, target.probe({ expression }), `${target.where}${form}`);
+    }
+  }
+});
+
+test("守卫自检 #400 F400-03 参数解构遮蔽不得误红", () => {
+  for (const target of R371_TARGETS) {
+    const sources = [
+      [
+        "对象参数解构",
+        `{(() => { let r = ${target.property}; (({ r }) => { r = 1; })({ r: 0 }); return riskText(r); })()}`,
+      ],
+      [
+        "数组参数解构",
+        `{(() => { let r = ${target.property}; (([r]) => { r = 1; })([0]); return riskText(r); })()}`,
+      ],
+    ];
+    for (const [form, expression] of sources) {
+      expectAccepted(target.probeSpec, target.probe({ expression }), `${target.where}${form}`);
+    }
+  }
+});
+
+test("守卫自检 #400 F400-04 函数声明名遮蔽不得误红", () => {
+  for (const target of R371_TARGETS) {
+    const expression =
+      `{(() => { let r = ${target.property}; function inner() { function r() {} r = 0; } ` +
+      "inner(); return riskText(r); })()}";
+    expectAccepted(target.probeSpec, target.probe({ expression }), `${target.where}函数声明名遮蔽`);
+  }
+});
