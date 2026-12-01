@@ -4,16 +4,19 @@
 pub mod eval;
 pub mod golden;
 pub mod replay;
+pub mod report;
 pub mod thresholds;
 
 pub use eval::{GateReport, ScanRow, candidates_for, evaluate, run_gate, scan};
 pub use golden::{GoldenAlbum, is_holdout_id, to_local_meta};
 pub use replay::{
-    CandidateAlbum, CandidateScore, Confusion, Counts, FixtureCandidate, FixtureTrack, ItemOutcome,
-    REQUIRED_HARD_CASES, ReplayError, ReplayReport, SCHEMA, SplitStats, Thresholds,
-    covered_hard_cases, is_dangerous, load_dir, load_file, missing_hard_cases, replay,
-    run_replay_gate, validate_album, validate_set, wilson_lower_95,
+    CandidateAlbum, CandidateScore, Confusion, Counts, FIELD_NAMES, FieldDiff, FieldF1Stats,
+    FieldScore, FixtureCandidate, FixtureTrack, GateVerdict, ItemOutcome, REQUIRED_HARD_CASES,
+    ReplayError, ReplayReport, SCHEMA, SplitStats, Thresholds, covered_hard_cases, gate_verdict,
+    is_dangerous, load_dir, load_file, missing_hard_cases, replay, run_replay_gate, validate_album,
+    validate_set, wilson_lower_95,
 };
+pub use report::render_human_report;
 // 决策阈值：唯一来源（`eval` 与 `replay` 两道门禁共用，见 `thresholds` 模块）。
 pub use thresholds::{MARGIN, MIN_AUTO, MIN_AUTO_RECALL, MIN_REVIEW};
 

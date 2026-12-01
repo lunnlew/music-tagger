@@ -31,7 +31,16 @@ use mt_core::{Decision, ReleaseCandidate, TrackMeta, Weights, decide, score_albu
 pub use crate::thresholds::{MARGIN, MIN_AUTO, MIN_AUTO_RECALL, MIN_REVIEW};
 
 /// 报告 schema 版本；字段变更时递增。
+///
+/// 本版新增的 `field_f1` / `items[].field_diffs` 是**向后兼容的 additive 字段**
+/// （老消费者忽略未知字段即可），因此版本号保持 v1、不改既有字段语义。
 pub const SCHEMA: &str = "mt-eval/candidate-replay/v1";
+
+/// 字段级 F1 统计的字段集合（人读报告按此顺序展示）。
+///
+/// 对齐 `docs/09-accuracy.md` §25.2 的「title / artist / album / track」：
+/// `title` 指曲目标题，`track_no` 即其中的 track；`year` 是专辑年（识别字段之一）。
+pub const FIELD_NAMES: [&str; 5] = ["title", "artist", "album", "track_no", "year"];
 
 /// 首批必须覆盖的 8 类硬例（测试与门禁都检查）。
 pub const REQUIRED_HARD_CASES: [&str; 8] = [
@@ -363,8 +372,24 @@ pub struct ItemOutcome {
     pub got_release_id: Option<String>,
     /// 失败时指出差异字段：decision / release_id；通过时为空。
     pub diff: Vec<String>,
+    /// 失败时逐字段的期望值 vs 实际值（ground truth = expected release，
+    /// 实际 = 自动采纳的 release）。只有「自动采纳了错误 release」才有内容；
+    /// 决策本身失败（没自动采纳）时无可比字段，保持为空。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub field_diffs: Vec<FieldDiff>,
     /// 该条全部候选的分数（score 降序，同分按 release_id 升序）。
     pub scores: Vec<CandidateScore>,
+}
+
+/// 一个字段的期望值 vs 实际值（只在有差异时记录；原始值不归一化，便于人读）。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct FieldDiff {
+    /// 字段名（见 [`FIELD_NAMES`]）。
+    pub field: String,
+    /// 期望值（ground truth = expected release 的该字段；缺失时为空）。
+    pub expected: Vec<String>,
+    /// 实际值（自动采纳的 release 的该字段；缺失时为空）。
+    pub got: Vec<String>,
 }
 
 /// 混淆矩阵的一行（按 expected 分组）。
@@ -399,6 +424,106 @@ pub struct Confusion {
     pub expected_none: Counts,
 }
 
+/// 单个字段的 precision / recall / F1（multiset 口径，见 [`FieldF1Stats`]）。
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
+pub struct FieldScore {
+    pub tp: usize,
+    pub fp: usize,
+    /// 漏掉的期望值个数（JSON 字段名是 `fn`）。
+    #[serde(rename = "fn")]
+    pub fn_missed: usize,
+    pub precision: Option<f64>,
+    pub recall: Option<f64>,
+    pub f1: Option<f64>,
+}
+
+impl FieldScore {
+    fn finish(&mut self) {
+        self.precision = if self.tp + self.fp > 0 {
+            Some(self.tp as f64 / (self.tp + self.fp) as f64)
+        } else if self.fn_missed > 0 {
+            // 有期望值却一个都没预测出来：没有任何正确预测 → precision 记 0（不是「无定义」）。
+            Some(0.0)
+        } else {
+            None
+        };
+        self.recall = if self.tp + self.fn_missed > 0 {
+            Some(self.tp as f64 / (self.tp + self.fn_missed) as f64)
+        } else {
+            None
+        };
+        self.f1 = match (self.precision, self.recall) {
+            (Some(p), Some(r)) if p + r > 0.0 => Some(2.0 * p * r / (p + r)),
+            (Some(_), Some(_)) => Some(0.0),
+            _ => None,
+        };
+    }
+}
+
+/// 字段级 F1：只在「自动采纳（会写入）且 expected 给了 release_id」的条目上统计。
+///
+/// **口径与缺口**（#8 的「字段级 F1」要求 vs 现有夹具结构）：
+/// - 夹具只有 `expected.release_id`（指向某个候选），**没有** `docs/09-accuracy.md`
+///   §25.3 那种「每个字段的可接受值集合（accept）」；因此 ground truth = expected
+///   release 的字段值，预测 = 引擎自动采纳的那个 release 的字段值——两者都从既有
+///   per-fixture 结果推导，不新增夹具字段。
+/// - 分母是「会被写入的条目」：未自动采纳（review / none）的条目不进字段级分母——
+///   决策问题已由 auto recall / failures 反映，混进来会把「正确拒判」当成字段错误。
+/// - 字段值按 [`mt_core::normalize`] 归一后做 multiset 比对（与识别链路同一套口径）；
+///   `year` / `track_no` 按原值比较。
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct FieldF1Stats {
+    /// 参与统计的条目数（自动采纳且 ground truth 存在）。
+    pub judged_items: usize,
+    /// 自动采纳但没有 ground truth（expected 没给 release_id，无从判定字段）的条目数。
+    pub unjudged_items: usize,
+    /// 字段 → 统计（键为 [`FIELD_NAMES`]，BTreeMap 保证键序稳定）。
+    pub fields: BTreeMap<String, FieldScore>,
+}
+
+impl Default for FieldF1Stats {
+    fn default() -> Self {
+        Self {
+            judged_items: 0,
+            unjudged_items: 0,
+            fields: FIELD_NAMES
+                .iter()
+                .map(|name| (name.to_string(), FieldScore::default()))
+                .collect(),
+        }
+    }
+}
+
+impl FieldF1Stats {
+    /// 某个字段的统计（正常报告里五个字段都在）。
+    pub fn field(&self, name: &str) -> Option<&FieldScore> {
+        self.fields.get(name)
+    }
+
+    fn add(&mut self, judgement: &FieldJudgement) {
+        self.judged_items += 1;
+        for (field, counts) in &judgement.counts {
+            let score = self.fields.entry((*field).to_string()).or_default();
+            score.tp += counts.0;
+            score.fp += counts.1;
+            score.fn_missed += counts.2;
+        }
+    }
+
+    fn finish(&mut self) {
+        for score in self.fields.values_mut() {
+            score.finish();
+        }
+    }
+}
+
+/// 单条自动采纳条目的逐字段比对结果（内部用）。
+struct FieldJudgement {
+    /// 字段 → (TP, FP, FN)
+    counts: BTreeMap<&'static str, (usize, usize, usize)>,
+    diffs: Vec<FieldDiff>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
 pub struct Thresholds {
     pub min_auto: f32,
@@ -428,6 +553,8 @@ pub struct SplitStats {
     /// 危险自动采纳：expected review/none 却 auto，或 auto 选错 release。
     pub dangerous: usize,
     pub confusion: Confusion,
+    /// 字段级 F1（口径见 [`FieldF1Stats`]；train / holdout 各自独立统计）。
+    pub field_f1: FieldF1Stats,
     /// 失败样例（带 id、期望/实际决策、差异字段与候选分数对照）。
     pub failures: Vec<ItemOutcome>,
 }
@@ -479,6 +606,7 @@ impl SplitStats {
         } else {
             (self.total - self.failures.len()) as f64 / self.total as f64
         };
+        self.field_f1.finish();
     }
 }
 
@@ -582,8 +710,119 @@ fn replay_album(album: &CandidateAlbum, w: &Weights) -> ItemOutcome {
         expected_release_id,
         got_release_id,
         diff,
+        field_diffs: Vec::new(),
         scores: candidate_scores,
     }
+}
+
+/// 一个 release 候选在某字段上的原始值列表（空白值已剔除；不做归一化）。
+fn field_raw_values(field: &str, release: &ReleaseCandidate) -> Vec<String> {
+    let clean = |values: Vec<String>| -> Vec<String> {
+        values
+            .into_iter()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .collect()
+    };
+    match field {
+        "title" => clean(
+            release
+                .tracks
+                .iter()
+                .filter_map(|t| t.title.clone())
+                .collect(),
+        ),
+        "artist" => clean(release.artist.iter().cloned().collect()),
+        "album" => clean(release.title.iter().cloned().collect()),
+        "track_no" => release
+            .tracks
+            .iter()
+            .filter_map(|t| t.track_no)
+            .map(|n| n.to_string())
+            .collect(),
+        "year" => release.year.map(|y| y.to_string()).into_iter().collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// 比较键：文本字段走识别链路的 `mt_core::normalize`，数字字段按原值。
+fn field_key(field: &str, value: &str) -> String {
+    match field {
+        "track_no" | "year" => value.to_string(),
+        _ => mt_core::normalize(value),
+    }
+}
+
+/// multiset 交集大小：顺序无关，重复值按出现次数配对。
+fn multiset_overlap(truth: &[String], pred: &[String]) -> usize {
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for value in truth {
+        *counts.entry(value.as_str()).or_insert(0) += 1;
+    }
+    let mut common = 0;
+    for value in pred {
+        if let Some(left) = counts.get_mut(value.as_str())
+            && *left > 0
+        {
+            *left -= 1;
+            common += 1;
+        }
+    }
+    common
+}
+
+/// 逐字段比对：`truth` 是 expected release，`pred` 是引擎自动采纳的 release。
+fn judge_fields(truth: &ReleaseCandidate, pred: &ReleaseCandidate) -> FieldJudgement {
+    let mut judgement = FieldJudgement {
+        counts: BTreeMap::new(),
+        diffs: Vec::new(),
+    };
+    for field in FIELD_NAMES {
+        let truth_raw = field_raw_values(field, truth);
+        let pred_raw = field_raw_values(field, pred);
+        let truth_keys: Vec<String> = truth_raw
+            .iter()
+            .map(|v| field_key(field, v))
+            .filter(|k| !k.is_empty())
+            .collect();
+        let pred_keys: Vec<String> = pred_raw
+            .iter()
+            .map(|v| field_key(field, v))
+            .filter(|k| !k.is_empty())
+            .collect();
+        let tp = multiset_overlap(&truth_keys, &pred_keys);
+        let fn_missed = truth_keys.len() - tp;
+        let fp = pred_keys.len() - tp;
+        judgement.counts.insert(field, (tp, fp, fn_missed));
+        if fp > 0 || fn_missed > 0 {
+            judgement.diffs.push(FieldDiff {
+                field: field.to_string(),
+                expected: truth_raw,
+                got: pred_raw,
+            });
+        }
+    }
+    judgement
+}
+
+/// 从「夹具候选 + 报告条目」推导字段级比对；仅在自动采纳且能定位两个 release 时返回。
+fn judge_item_fields(album: &CandidateAlbum, item: &ItemOutcome) -> Option<FieldJudgement> {
+    if item.got != "auto" {
+        return None;
+    }
+    let truth_id = item.expected_release_id.as_deref()?;
+    let pred_id = item.got_release_id.as_deref()?;
+    let truth = album
+        .candidates
+        .iter()
+        .find(|c| c.release_id.trim() == truth_id)
+        .map(FixtureCandidate::to_release)?;
+    let pred = album
+        .candidates
+        .iter()
+        .find(|c| c.release_id.trim() == pred_id)
+        .map(FixtureCandidate::to_release)?;
+    Some(judge_fields(&truth, &pred))
 }
 
 /// 逐条跑真实识别路径（score_album + decide），产出确定性报告。
@@ -598,14 +837,32 @@ pub fn replay(albums: &[CandidateAlbum]) -> ReplayReport {
     let mut train_stats = SplitStats::default();
     let mut holdout_stats = SplitStats::default();
     let mut hard_case_coverage: BTreeMap<String, usize> = BTreeMap::new();
-    for item in &items {
+    // id → 夹具：字段级比对需要候选的完整字段（ItemOutcome 只存分数，不存曲目表）。
+    let by_id: BTreeMap<&str, &CandidateAlbum> = albums.iter().map(|a| (a.id.trim(), a)).collect();
+    for item in &mut items {
         *hard_case_coverage
             .entry(item.hard_case.clone())
             .or_insert(0) += 1;
-        if item.holdout {
-            holdout_stats.push(item);
+        let judgement = by_id
+            .get(item.id.as_str())
+            .and_then(|album| judge_item_fields(album, item));
+        // 失败样例的逐字段差异必须在 push 之前写入（push 会把条目 clone 进 failures）。
+        if let Some(judgement) = &judgement {
+            item.field_diffs = judgement.diffs.clone();
+        }
+        let stats = if item.holdout {
+            &mut holdout_stats
         } else {
-            train_stats.push(item);
+            &mut train_stats
+        };
+        stats.push(item);
+        match judgement {
+            Some(judgement) => stats.field_f1.add(&judgement),
+            None => {
+                if item.got == "auto" && item.expected_release_id.is_none() {
+                    stats.field_f1.unjudged_items += 1;
+                }
+            }
         }
     }
     train_stats.finish();
@@ -647,18 +904,31 @@ pub fn wilson_lower_95(successes: u64, trials: u64) -> Option<f64> {
     Some(((center - half) / denom).clamp(0.0, 1.0))
 }
 
-/// 候选级门禁：8 类齐全、train 无失败、auto recall 达标（holdout 只报告）。
-pub fn run_replay_gate(dir: &Path) -> anyhow::Result<ReplayReport> {
-    let albums = load_dir(dir)?;
-    let report = replay(&albums);
+/// 门禁判定结果（机器可读；人读报告直接展示 `reasons`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GateVerdict {
+    pub passed: bool,
+    /// 未通过时的全部原因（按检查顺序；通过时为空）。
+    pub reasons: Vec<String>,
+}
+
+/// 候选级门禁判定（纯函数）：8 类齐全、train 无失败、auto recall 达标（holdout 只报告）。
+///
+/// 条件与顺序与既有门禁完全一致；单独抽出来的目的：CLI 可以**先把报告写出来**，
+/// 再用同一份口径决定退出码（门禁失败时人读报告仍能定位失败样例）。
+pub fn gate_verdict(report: &ReplayReport) -> GateVerdict {
+    let mut reasons = Vec::new();
     if report.total == 0 {
-        anyhow::bail!("候选夹具为空");
+        reasons.push("候选夹具为空".to_string());
     }
     if !report.missing_hard_cases.is_empty() {
-        anyhow::bail!("缺硬例类别: {}", report.missing_hard_cases.join(", "));
+        reasons.push(format!(
+            "缺硬例类别: {}",
+            report.missing_hard_cases.join(", ")
+        ));
     }
     if report.train_stats.total == 0 {
-        anyhow::bail!("train 为空（holdout 占比过高，或夹具 id 划分异常）");
+        reasons.push("train 为空（holdout 占比过高，或夹具 id 划分异常）".to_string());
     }
     if !report.train_stats.failures.is_empty() {
         let ids: Vec<&str> = report
@@ -667,17 +937,31 @@ pub fn run_replay_gate(dir: &Path) -> anyhow::Result<ReplayReport> {
             .iter()
             .map(|f| f.id.as_str())
             .collect();
-        anyhow::bail!(
+        reasons.push(format!(
             "候选 replay train 失败 {} 条: {}",
             ids.len(),
             ids.join(", ")
-        );
+        ));
     }
     if report.train_stats.auto_recall.unwrap_or(1.0) < MIN_AUTO_RECALL {
-        anyhow::bail!(
+        reasons.push(format!(
             "候选 replay train auto recall {:.3} < {MIN_AUTO_RECALL}",
             report.train_stats.auto_recall.unwrap_or(0.0)
-        );
+        ));
+    }
+    GateVerdict {
+        passed: reasons.is_empty(),
+        reasons,
+    }
+}
+
+/// 候选级门禁入口：判定不通过即返回 Err（阈值判定照旧，holdout 只报告）。
+pub fn run_replay_gate(dir: &Path) -> anyhow::Result<ReplayReport> {
+    let albums = load_dir(dir)?;
+    let report = replay(&albums);
+    let verdict = gate_verdict(&report);
+    if !verdict.passed {
+        anyhow::bail!("{}", verdict.reasons.join("; "));
     }
     Ok(report)
 }
@@ -1044,8 +1328,186 @@ mod tests {
             expected_release_id: None,
             got_release_id: None,
             diff: Vec::new(),
+            field_diffs: Vec::new(),
             scores: Vec::new(),
         }
+    }
+
+    /// 取一个落在 train 的候选 id（holdout 只报告，不进 train 统计）。
+    fn train_id(prefix: &str) -> String {
+        (0..)
+            .map(|i| format!("{prefix}-{i}"))
+            .find(|id| !crate::golden::is_holdout_id(id))
+            .expect("总能找到落进 train 的 id")
+    }
+
+    /// 字段级 F1 探针：`r-pick` 与本地逐字段完全一致（引擎会 auto 到它），
+    /// `r-truth` 是差异版（album 带 Deluxe、year 差一年、曲名带 Live 后缀）。
+    ///
+    /// `expected` 指向哪个候选，由 `expected_release` 决定：
+    /// - 指向 `r-truth` → 引擎 auto 选错 release（失败样例，可手算字段 F1）；
+    /// - 指向 `r-pick` → 引擎 auto 选对（字段全部命中）。
+    fn field_probe(id: &str, expected_release: &str) -> CandidateAlbum {
+        serde_json::from_str(&format!(
+            r#"{{"id":"{id}","hard_case":"script_variant","artist":"Artist","album":"Album","year":2000,
+                "tracks":[{{"title":"One","duration_sec":100,"track_no":1}},{{"title":"Two","duration_sec":120,"track_no":2}}],
+                "candidates":[
+                  {{"release_id":"r-pick","title":"Album","artist":"Artist","year":2000,"track_count":2,"source_trust":0.9,
+                    "tracks":[{{"title":"One","duration_sec":100,"track_no":1}},{{"title":"Two","duration_sec":120,"track_no":2}}]}},
+                  {{"release_id":"r-truth","title":"Album (Deluxe)","artist":"Artist","year":2001,"track_count":2,"source_trust":0.9,
+                    "tracks":[{{"title":"One (Live)","duration_sec":100,"track_no":1}},{{"title":"Two (Live)","duration_sec":120,"track_no":2}}]}}
+                ],
+                "expected":{{"decision":"auto","release_id":"{expected_release}"}}}}"#
+        ))
+        .expect("字段级 F1 探针夹具应可解析")
+    }
+
+    #[test]
+    fn field_f1_hand_computed_on_wrong_release() {
+        // 手算基准（truth = expected 指向的 r-truth，预测 = 引擎自动采纳的 r-pick）：
+        // - artist：两侧都是 "Artist" → TP 1 / FP 0 / FN 0
+        // - album ："Album (Deluxe)" vs "Album" → TP 0 / FP 1 / FN 1
+        // - year  ：2001 vs 2000 → TP 0 / FP 1 / FN 1
+        // - title ：{One (Live), Two (Live)} vs {One, Two} → TP 0 / FP 2 / FN 2
+        // - track_no：{1,2} vs {1,2} → TP 2 / FP 0 / FN 0
+        let id = train_id("cand-field-f1-wrong");
+        let rep = replay(&[field_probe(&id, "r-truth")]);
+        assert_eq!(rep.train_stats.total, 1, "探针必须落在 train");
+        let item = &rep.items[0];
+        assert_eq!(
+            item.got, "auto",
+            "探针前提：引擎必须自动采纳（否则字段级口径不适用）：{:?}",
+            item.scores
+        );
+        assert_eq!(item.got_release_id.as_deref(), Some("r-pick"));
+        assert_eq!(item.expected_release_id.as_deref(), Some("r-truth"));
+        assert_eq!(item.diff, vec!["release_id".to_string()]);
+
+        let f1 = &rep.train_stats.field_f1;
+        assert_eq!(f1.judged_items, 1, "自动采纳且有 ground truth 的条目要计入");
+        assert_eq!(f1.unjudged_items, 0);
+        assert_eq!(
+            f1.fields.keys().cloned().collect::<Vec<_>>(),
+            vec![
+                "album".to_string(),
+                "artist".to_string(),
+                "title".to_string(),
+                "track_no".to_string(),
+                "year".to_string()
+            ],
+            "五个字段（BTreeMap 键序）必须都在报告里"
+        );
+        let field = |name: &str| f1.fields.get(name).expect("五字段都必须有统计");
+        let counts = |name: &str| {
+            let f = field(name);
+            (f.tp, f.fp, f.fn_missed)
+        };
+        assert_eq!(counts("artist"), (1, 0, 0));
+        assert_eq!(counts("album"), (0, 1, 1));
+        assert_eq!(counts("year"), (0, 1, 1));
+        assert_eq!(counts("title"), (0, 2, 2));
+        assert_eq!(counts("track_no"), (2, 0, 0));
+
+        let close = |a: Option<f64>, b: f64| {
+            assert!((a.expect("应有比值") - b).abs() < 1e-9, "{:?} != {b}", a);
+        };
+        close(field("title").precision, 0.0);
+        close(field("title").recall, 0.0);
+        close(field("title").f1, 0.0);
+        close(field("album").f1, 0.0);
+        close(field("track_no").precision, 1.0);
+        close(field("track_no").recall, 1.0);
+        close(field("track_no").f1, 1.0);
+
+        // 失败样例必须能定位「哪一字段、期望什么、实际什么」。
+        let album_diff = item
+            .field_diffs
+            .iter()
+            .find(|d| d.field == "album")
+            .expect("album 差异必须在失败样例里");
+        assert_eq!(album_diff.expected, vec!["Album (Deluxe)".to_string()]);
+        assert_eq!(album_diff.got, vec!["Album".to_string()]);
+        let title_diff = item
+            .field_diffs
+            .iter()
+            .find(|d| d.field == "title")
+            .expect("title 差异必须在失败样例里");
+        assert_eq!(
+            title_diff.expected,
+            vec!["One (Live)".to_string(), "Two (Live)".to_string()]
+        );
+        assert_eq!(title_diff.got, vec!["One".to_string(), "Two".to_string()]);
+    }
+
+    #[test]
+    fn field_f1_is_perfect_when_auto_picks_expected_release() {
+        let id = train_id("cand-field-f1-ok");
+        let rep = replay(&[field_probe(&id, "r-pick")]);
+        let item = &rep.items[0];
+        assert!(item.pass, "expected 指向引擎会选中的候选就应通过");
+        assert!(item.field_diffs.is_empty(), "通过条目不得有字段差异");
+
+        let f1 = &rep.train_stats.field_f1;
+        assert_eq!(f1.judged_items, 1);
+        assert_eq!(f1.fields.get("title").expect("title").tp, 2);
+        for name in FIELD_NAMES {
+            let f = f1.fields.get(name).expect("五字段都必须有统计");
+            assert_eq!(f.precision, Some(1.0), "{name}");
+            assert_eq!(f.recall, Some(1.0), "{name}");
+            assert_eq!(f.f1, Some(1.0), "{name}");
+        }
+    }
+
+    #[test]
+    fn field_f1_excludes_items_not_auto_written() {
+        // 两个同分候选 → 分差 0 < margin → Review；expected 是 auto → 决策失败。
+        // 没有任何 release 被自动采纳/写入，字段级分母必须为 0（不是把 review 当成错字段）。
+        let id = train_id("cand-field-f1-review");
+        let album: CandidateAlbum = serde_json::from_str(&format!(
+            r#"{{"id":"{id}","hard_case":"script_variant","artist":"Artist","album":"Album","year":2000,
+                "tracks":[{{"title":"One","duration_sec":100,"track_no":1}}],
+                "candidates":[
+                  {{"release_id":"r-a","title":"Album","artist":"Artist","year":2000,"track_count":1,"source_trust":0.9,
+                    "tracks":[{{"title":"One","duration_sec":100,"track_no":1}}]}},
+                  {{"release_id":"r-b","title":"Album","artist":"Artist","year":2000,"track_count":1,"source_trust":0.9,
+                    "tracks":[{{"title":"One","duration_sec":100,"track_no":1}}]}}
+                ],
+                "expected":{{"decision":"auto","release_id":"r-a"}}}}"#
+        ))
+        .expect("探针夹具应可解析");
+        let rep = replay(&[album]);
+        assert_eq!(rep.items[0].got, "review", "同分必须判 Review");
+        let f1 = &rep.train_stats.field_f1;
+        assert_eq!(f1.judged_items, 0, "未自动采纳的条目不得进字段级分母");
+        let title = f1.fields.get("title").expect("title");
+        assert_eq!((title.tp, title.fp, title.fn_missed), (0, 0, 0));
+        assert_eq!(title.f1, None, "无样本时 F1 是 null，不是 0");
+    }
+
+    #[test]
+    fn gate_verdict_passes_on_clean_fixtures() {
+        let rep = replay(&loaded());
+        let verdict = gate_verdict(&rep);
+        assert!(verdict.passed, "干净夹具必须通过: {:?}", verdict.reasons);
+        assert!(verdict.reasons.is_empty());
+        assert!(run_replay_gate(&fixture_dir()).is_ok());
+    }
+
+    #[test]
+    fn gate_verdict_names_failing_items() {
+        let mut albums = loaded();
+        let victim = albums
+            .iter_mut()
+            .find(|a| a.id == "cand-short-cjk-shanqiu")
+            .expect("短标题夹具应在");
+        victim.expected.release_id = Some("mb-shanqiu-live-2013".to_string());
+
+        let rep = replay(&albums);
+        let verdict = gate_verdict(&rep);
+        assert!(!verdict.passed);
+        let joined = verdict.reasons.join("; ");
+        assert!(joined.contains("train 失败"), "{joined}");
+        assert!(joined.contains("cand-short-cjk-shanqiu"), "{joined}");
     }
 
     #[test]

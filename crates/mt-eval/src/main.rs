@@ -63,6 +63,18 @@ enum Cmd {
         #[arg(long)]
         json: Option<PathBuf>,
     },
+    /// 候选级 replay 门禁：写机器可读 + 人读报告；判定不通过退出码 1
+    ReplayGate {
+        /// 候选夹具目录（`tests/golden/candidates/v1`）
+        #[arg(long, default_value = "tests/golden/candidates/v1")]
+        dir: PathBuf,
+        /// JSON 报告输出路径（默认 <out>/replay-gate.json）
+        #[arg(long)]
+        json: Option<PathBuf>,
+        /// 人读 Markdown 报告路径（默认 artifacts/mt-eval/replay-gate.md，相对当前目录）
+        #[arg(long)]
+        report: Option<PathBuf>,
+    },
 }
 
 fn main() -> anyhow::Result<()> {
@@ -184,20 +196,64 @@ fn main() -> anyhow::Result<()> {
             let albums = mt_eval::replay::load_dir(&dir)?;
             let rep = mt_eval::replay::replay(&albums);
             let out_path = json.unwrap_or_else(|| cli.out.join("replay.json"));
-            if let Some(parent) = out_path.parent()
-                && !parent.as_os_str().is_empty()
-            {
-                std::fs::create_dir_all(parent)?;
-            }
-            std::fs::write(
-                &out_path,
-                format!("{}\n", serde_json::to_string_pretty(&rep)?),
-            )?;
+            write_json_report(&out_path, &rep)?;
             print_replay(&rep);
             println!("replay written: {}", out_path.display());
             Ok(())
         }
+        Cmd::ReplayGate { dir, json, report } => {
+            let albums = mt_eval::replay::load_dir(&dir)?;
+            let rep = mt_eval::replay::replay(&albums);
+            let verdict = mt_eval::replay::gate_verdict(&rep);
+            let json_path = json.unwrap_or_else(|| cli.out.join("replay-gate.json"));
+            // 先落盘再判定退出码：门禁失败时人读报告也必须能定位失败样例。
+            write_json_report(&json_path, &rep)?;
+            let report_path =
+                report.unwrap_or_else(|| PathBuf::from("artifacts/mt-eval/replay-gate.md"));
+            write_human_report(&report_path, &rep, &dir, &verdict)?;
+            print_replay(&rep);
+            println!(
+                "replay gate: {}（json: {}，人读: {}）",
+                if verdict.passed { "通过" } else { "失败" },
+                json_path.display(),
+                report_path.display()
+            );
+            if !verdict.passed {
+                anyhow::bail!("{}", verdict.reasons.join("; "));
+            }
+            Ok(())
+        }
     }
+}
+
+/// 写机器可读 JSON 报告（建父目录；末尾换行）。
+fn write_json_report(path: &std::path::Path, rep: &mt_eval::ReplayReport) -> anyhow::Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, format!("{}\n", serde_json::to_string_pretty(rep)?))?;
+    Ok(())
+}
+
+/// 写人读 Markdown 报告（建父目录；内容确定性，不含时间戳/输出路径）。
+fn write_human_report(
+    path: &std::path::Path,
+    rep: &mt_eval::ReplayReport,
+    dir: &std::path::Path,
+    verdict: &mt_eval::replay::GateVerdict,
+) -> anyhow::Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(
+        path,
+        mt_eval::report::render_human_report(rep, dir, verdict),
+    )?;
+    Ok(())
 }
 
 fn write_report(out: &std::path::Path, rep: &mt_eval::GateReport) -> anyhow::Result<()> {
