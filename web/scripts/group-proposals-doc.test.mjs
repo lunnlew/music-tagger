@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import ts from "typescript";
 
 // 本守卫锁定 web/src/features/review/groupProposals.ts 的**注释口径**（纯注释，零行为变更）：
 //
@@ -29,6 +30,29 @@ import { readFileSync } from "node:fs";
 //         同时不误伤**不带连接词**的正确表述「组内不破坏风险序（组间不保证）」。
 //   正面断言则改为对注释块做整体形状断言（逐句检查），比裸子串稳，也不会被别处的
 //   无关措辞带偏。
+//
+// R290-L1（PR #290 评审）—— 注释作用域改用 TypeScript AST 的 comment trivia：
+//   旧实现里，行注释取自 `codeOnly`（剥掉字符串字面量后的源码副本），但**块注释仍从
+//   原始 `source` 取**（`source.match(/\/\*[\s\S]*?\*\//g)`）。于是源码里一旦出现含
+//   `/* ... */` 的**字符串字面量**（例如 `const s = "/* 所以不破坏风险序 */"`），
+//   该片段会被当成注释进入作用域，负向断言 / 形状断言**误报**。
+//   属「未触发的前提」（当前文件没有这种写法），但守卫本身不该留着这个误报面。
+//   修法：改用 TypeScript AST 的 comment trivia 定位注释——字符串、模板字符串、正则字面量
+//   里的 `/* */`、`//` 一律不算注释。
+//
+// R296-H1（#300）—— 走查必须覆盖**标点 token**：
+//   R290-L1 的正文实现只走 `ts.forEachChild(node, visit)`，而 `forEachChild` **只回调节点**，
+//   不访问逗号 / 花括号 / 分号这类标点 token。trivia 只存在于两个 token 之间，挂在逗号上的
+//   注释（`f(a, /* c */ b)`、`{ a: 1, /* c */ b: 2 }`、函数体最后一行……）节点走查永远取不到
+//   ——实测 13 个语法位置里 **8 个漏检**，旧实现（逐行正则）这 8 处全都命中。后果是守卫由
+//   「响亮失败」退化为「静默放行」（fail open）：日后把这些措辞写进对象字面量 / 参数，
+//   `npm test` 会放行。
+//   修法：把走查从「节点」扩到「**节点 + token**」——用 `node.getChildren()` 递归
+//   （它会返回标点 token）。节点与 token 都按「leading trivia + trailing trivia」两处取。
+//   ⚠️ 不要改用裸 `ts.createScanner(..., skipTrivia=false)`：脱离解析器上下文时，正则字面量
+//   会在 `/` 处被当运算符扫，实测在真实文件上只吐 2 个注释 token、漏掉 4 条真实注释。
+//   双向保证：真实文件的注释覆盖与旧实现**逐条一致**（下方用「新旧实现注释集合相等」守着），
+//   同时误报面更小。
 
 const source = readFileSync(
   new URL("../src/features/review/groupProposals.ts", import.meta.url),
@@ -36,24 +60,152 @@ const source = readFileSync(
 );
 
 /**
- * 剥掉字符串字面量后的源码副本：行注释从它上面提取。
- * 否则代码里的 `const s = "a//所以不破坏风险序";` 这类写法会被当成注释误报
- * （这正是 #286 抱怨的「分不清注释与代码字符串」的残留）。
- * 块注释仍按纯文本匹配——字符串字面量里的块注释定界符会被当成块注释（当前文件没有这种写法）。
+ * 旧实现（#296 之前）的注释提取：**只作测试对照 oracle**，不是生产口径。
+ * 本次改造要守住的不变量是「新实现的注释覆盖不比旧实现窄」，所以把旧实现原样留下来对拍。
+ *
+ * 它自身有已知**过收**面：块注释取自未剥字符串的原始源码，所以字符串 / 模板字符串里的
+ * 块注释定界符会被当成块注释收进来——那正是 #294 / R290-L1 要修的。对拍时必须先把这一面
+ * 剔掉（见 literalSpansOf + oracleCommentTexts），否则会把「新实现更精确」误判成「覆盖收窄」。
+ *
+ * 带回 `pos` 就是为了按位置剔除上面那条过收面。行注释取自剥过字符串的副本（与旧实现一致），
+ * 位置已被替换打乱，故 `pos: null`——这一支本来就不会从字符串 / 模板字符串里过收。
+ *
+ * @param {string} src 源码文本
+ * @returns {Array<{ pos: number | null, text: string }>} 注释条目，块注释在前、行注释在后
  */
-const codeOnly = source.replace(/(['"`])(?:\\.|(?!\1)[^\\\r\n])*\1/g, '""');
+function commentsByRegex(src) {
+  const codeOnly = src.replace(/(['"`])(?:\\.|(?!\1)[^\\\r\n])*\1/g, '""');
+  const blockComments = [...src.matchAll(/\/\*[\s\S]*?\*\//g)].map((m) => ({
+    pos: m.index,
+    text: m[0],
+  }));
+  return [
+    ...blockComments,
+    ...codeOnly
+      .split("\n")
+      .map((line) => {
+        const m = line.match(/(^|[^:])\/\/(.*)$/);
+        return m ? { pos: null, text: m[2] } : null;
+      })
+      .filter(Boolean),
+  ];
+}
 
-/** 全部注释文本（JSDoc 块 + 行注释）：负向断言与形状断言的作用域，排除代码字符串。 */
-const commentScope = [
-  ...(source.match(/\/\*[\s\S]*?\*\//g) ?? []),
-  ...codeOnly
-    .split("\n")
-    .map((line) => {
-      const m = line.match(/(^|[^:])\/\/(.*)$/);
-      return m ? m[2] : "";
-    })
-    .filter(Boolean),
-].join("\n");
+/**
+ * 源码里「字面量文本」的区间：字符串、正则字面量，以及模板字符串的**文本段**
+ * （`${}` 里是代码不是字面量文本，故只取 TemplateHead / TemplateMiddle / TemplateTail）。
+ * @param {string} src 源码文本
+ * @returns {Array<[number, number]>} [start, end) 区间
+ */
+function literalSpansOf(src) {
+  const sf = ts.createSourceFile(
+    "groupProposals.ts",
+    src,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS,
+  );
+  /** @type {Array<[number, number]>} */
+  const spans = [];
+  const visit = (node) => {
+    if (
+      ts.isStringLiteral(node) ||
+      ts.isNoSubstitutionTemplateLiteral(node) ||
+      ts.isRegularExpressionLiteral(node)
+    ) {
+      spans.push([node.getStart(), node.getEnd()]);
+    } else if (ts.isTemplateExpression(node)) {
+      spans.push([node.head.getStart(), node.head.getEnd()]);
+      for (const span of node.templateSpans) {
+        spans.push([span.literal.getStart(), span.literal.getEnd()]);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return spans;
+}
+
+/**
+ * oracle 抽到的注释文本，**已剔除它的已知过收面**：起点落在字面量文本区间内的注释只可能是
+ * oracle 的误报（真实注释不会出现在字面量内部）；行注释（`pos === null`）不受影响。
+ * @param {string} src 源码文本
+ * @returns {string[]} 注释文本
+ */
+function oracleCommentTexts(src) {
+  const spans = literalSpansOf(src);
+  return commentsByRegex(src)
+    .filter(
+      ({ pos }) =>
+        pos === null || !spans.some(([start, end]) => pos >= start && pos < end),
+    )
+    .map(({ text }) => text);
+}
+
+/**
+ * 用 TypeScript AST 的 comment trivia 提取注释文本（块注释 + 行注释）。
+ *
+ * 只有**真注释**会被收进来：字符串字面量、模板字符串、正则字面量里的块注释定界符、
+ * 行注释定界符都不是注释——trivia 扫描遇到任何 token 就停，不会钻进字面量内部。
+ *
+ * 覆盖范围 = **AST 节点 + token 走查能定位到的注释**。trivia 只存在于两个 token 之间，
+ * 所以走查必须下到**标点 token**（逗号 / 花括号 / 分号……）：`ts.forEachChild` 只回调节点，
+ * 挂在逗号上的同行注释它取不到（R296-H1）。这里改用 `node.getChildren()` 递归——它把
+ * 标点 token 一并返回——于是每个 token 前后的 trivia 都被扫到，包括「孤儿位置」
+ * （块内最后一条语句之后、注释独占的块、class 收尾花括号之前、对象字面量内、else 之前）。
+ *
+ * @param {string} src 源码文本
+ * @returns {string[]} 注释文本，按源码位置排序；行注释已去掉 `//` 前缀
+ */
+function commentTextsByAst(src) {
+  const sf = ts.createSourceFile(
+    "groupProposals.ts",
+    src,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS,
+  );
+  /** @type {Map<string, { pos: number, end: number }>} */
+  const ranges = new Map();
+  const add = (pos, end) => ranges.set(`${pos}:${end}`, { pos, end });
+  /**
+   * 取一个 token / 节点两侧的 trivia：
+   *  - leading：它之前那段（往后扫到它本身为止的注释）；
+   *  - trailing：它之后、**同一行**的注释。
+   * 两者合起来覆盖「上一个 token 之后 → 这个 token → 下一个 token 之前」两侧的空隙。
+   */
+  const visit = (node) => {
+    for (const r of ts.getLeadingCommentRanges(src, node.getFullStart()) ?? []) {
+      add(r.pos, r.end);
+    }
+    for (const r of ts.getTrailingCommentRanges(src, node.getEnd()) ?? []) {
+      add(r.pos, r.end);
+    }
+    // getChildren() 会把标点 token（逗号 / 花括号 / 分号……）一并返回，
+    // 这是与 ts.forEachChild 的关键区别（后者只回调节点，R296-H1 的根因）。
+    for (const child of node.getChildren()) visit(child);
+  };
+  visit(sf);
+  return [...ranges.values()]
+    .sort((a, b) => a.pos - b.pos)
+    .map(({ pos, end }) => {
+      const text = src.slice(pos, end);
+      // 行注释去掉 `//` 前缀（与旧实现口径一致）；块注释保留 `/* */` 原样。
+      return text.startsWith("//") ? text.slice(2) : text;
+    });
+}
+
+/**
+ * 注释作用域：负向断言与形状断言的作用域（行注释已去掉 `//`，以换行连接）。
+ * @param {string} src 源码文本
+ * @returns {string} 注释文本
+ */
+function extractCommentScope(src) {
+  return commentTextsByAst(src).join("\n");
+}
+
+/** 源码里 AST 节点 + token 走查能定位到的注释文本：负向断言与形状断言的作用域。 */
+const commentScope = extractCommentScope(source);
 
 /**
  * groupProposals 声明前紧邻的那段 JSDoc 注释：正面断言的作用域。
@@ -82,6 +234,34 @@ const QUALIFIER_RE = /默认排序|入参顺序/;
 /** #154 裁决否定掉的措辞：连接词 + 「不破坏风险序」（覆盖 16531b3 / baeb775 两个历史写法）。 */
 const DENIED_CLAIM_RE = /(所以|因此|故)[^。；\n]{0,12}不破坏风险序/;
 
+/**
+ * 负向断言：注释里不得再出现被 #154 裁决否定的那几句。
+ * @param {string} scope 注释文本
+ * @param {string} [where] 场景说明（回归测试用，附在报错信息末尾）
+ */
+const assertNoDeniedClaim = (scope, where = "") => {
+  assert.ok(
+    !DENIED_CLAIM_RE.test(scope),
+    `groupProposals.ts 的注释里不得再出现被 #154 裁决否定的「(所以|因此|故)…不破坏风险序」${where}`,
+  );
+};
+
+/**
+ * 形状断言：注释里凡提到「组内按风险降序」的句子都必须带限定词，
+ * 否则就是把条件性事实写成了不变量（R282-M1）。
+ * @param {string} scope 注释文本
+ * @param {string} [where] 场景说明（回归测试用，附在报错信息末尾）
+ */
+const assertRiskOrderQualified = (scope, where = "") => {
+  for (const sentence of toSentences(scope)) {
+    if (!RISK_DESC_RE.test(sentence)) continue;
+    assert.ok(
+      QUALIFIER_RE.test(sentence),
+      `groupProposals.ts 注释里「组内按风险降序」必须限定在默认排序 / 组内保持入参顺序的条件下，这句没有：${sentence}${where}`,
+    );
+  }
+};
+
 test("groupProposals comment documents the accepted #154 分组优先 tradeoff", () => {
   assert.ok(
     groupDoc.length > 0,
@@ -96,10 +276,7 @@ test("groupProposals comment documents the accepted #154 分组优先 tradeoff",
     "groupProposals.ts 注释必须写明「跨组不保证严格全局风险序」——若只是措辞调整，请同步更新本守卫",
   );
   // R282-L1 收窄后的负向断言：作用域限于注释文本，目标是被裁决否定的那几句（连接词不敏感）。
-  assert.ok(
-    !DENIED_CLAIM_RE.test(commentScope),
-    "groupProposals.ts 的注释里不得再出现被 #154 裁决否定的「(所以|因此|故)…不破坏风险序」",
-  );
+  assertNoDeniedClaim(commentScope);
 });
 
 test("groupProposals comment qualifies the in-group risk order (R282-M1)", () => {
@@ -118,11 +295,369 @@ test("groupProposals comment qualifies the in-group risk order (R282-M1)", () =>
   // 整体形状断言：文件内**所有注释**里，凡提到「组内按风险降序」的句子都必须带限定词，
   // 否则就是把条件性事实写成了不变量（R282-M1）。作用域覆盖全部注释，
   // 不止主 JSDoc，避免在别处新加注释时漏过。
-  for (const sentence of toSentences(commentScope)) {
-    if (!RISK_DESC_RE.test(sentence)) continue;
+  assertRiskOrderQualified(commentScope);
+});
+
+// ---- R290-L1：注释作用域必须只收真注释，且不得因此丢掉对真实注释的覆盖 ----
+
+test("注释作用域只收真注释：字符串字面量里的 /* */ 不算注释（R290-L1）", () => {
+  const injected = `${source}\nconst __guardProbe = "/* 所以不破坏风险序 */";\n`;
+  const scope = extractCommentScope(injected);
+  assert.ok(
+    !scope.includes("/* 所以不破坏风险序 */"),
+    "字符串字面量里的块注释定界符不得被当成注释收进作用域",
+  );
+  assertNoDeniedClaim(scope, "（字符串字面量里的 /* */ 不得触发负向断言）");
+});
+
+test("注释作用域只收真注释：模板字符串 / 正则字面量里的定界符不算注释（R290-L1）", () => {
+  const injected = [
+    source,
+    "const __probe1 = `/* 所以不破坏风险序 */`;",
+    "const __probe2 = /\\/\\*/;",
+    "const __probe3 = \"// 所以不破坏风险序\";",
+    "",
+  ].join("\n");
+  const scope = extractCommentScope(injected);
+  assert.ok(
+    !scope.includes("所以不破坏风险序"),
+    "模板字符串 / 正则字面量 / 普通字符串里的定界符不得被当成注释收进作用域",
+  );
+  assertNoDeniedClaim(scope, "（模板字符串、正则字面量里的定界符不得触发负向断言）");
+});
+
+test("真实块注释仍被纳入注释作用域，形状断言不失效（R290-L1 双向）", () => {
+  const injected = `${source}\n/* 组内按风险降序 */\n`;
+  const scope = extractCommentScope(injected);
+  assert.ok(
+    scope.includes("组内按风险降序"),
+    "真实块注释必须仍被纳入注释作用域（收窄不得丢掉对真实注释的覆盖）",
+  );
+  assert.throws(
+    () => assertRiskOrderQualified(scope),
+    /必须限定在默认排序/,
+    "无限定词的真实块注释必须仍被形状断言抓住",
+  );
+});
+
+test("真实注释里的否定措辞仍被抓，正确措辞仍不误伤（R290-L1 双向）", () => {
+  const denied = extractCommentScope(`${source}\n// 所以不破坏风险序\n`);
+  assert.ok(
+    DENIED_CLAIM_RE.test(denied),
+    "真实注释里的否定措辞必须仍被负向断言抓住（收窄不得削弱负向断言）",
+  );
+
+  const correct = extractCommentScope(`${source}\n// 组内不破坏风险序（组间不保证）\n`);
+  assertNoDeniedClaim(correct, "（正确措辞不得误伤）");
+});
+
+test("真实文件的注释覆盖不得比旧实现窄（旧实现能看到的新实现都必须能看到）", () => {
+  const fromRegex = oracleCommentTexts(source);
+  const fromAst = commentTextsByAst(source);
+  assert.ok(
+    fromRegex.length > 0,
+    "旧实现必须能从真实文件里抽出注释，否则对拍没有意义",
+  );
+  // 只做**子集**断言（old ⊆ new），不做相等断言：
+  //   - 要守的不变量是「覆盖不得收窄」（R296-H1 正是收窄）；
+  //   - oracle 有已知**过收**面，相等断言会把「新实现更精确」误判成失败，方向反了；
+  //   - 反方向（新实现比旧实现多）正是改进，不该报错。
+  // 多重集合包含：同一条注释重复出现时也要数够。
+  const remaining = new Map();
+  for (const text of fromAst) remaining.set(text, (remaining.get(text) ?? 0) + 1);
+  const missing = [];
+  for (const text of fromRegex) {
+    const left = remaining.get(text) ?? 0;
+    if (left === 0) missing.push(text);
+    else remaining.set(text, left - 1);
+  }
+  assert.deepEqual(
+    missing,
+    [],
+    "旧实现能抽到的注释，新实现不得漏掉任何一条（覆盖不得收窄）",
+  );
+});
+
+test("oracle 的已知过收不会让「覆盖不得收窄」误报（R296-L2）", () => {
+  // 真实文件里一旦出现含块注释定界符的**字符串 / 模板字符串**（正是 #294 / R290-L1 描述的
+  // 形态），oracle 会多收一条、而 AST 实现是对的。这里锁死这个方向：那种情况下覆盖断言
+  // 必须**仍然成立**（不能因为新实现更精确就报「覆盖收窄」）。
+  const probes = [
+    'const __probe = "/* R296_L2_PROBE */";',
+    "const __probe = `/* R296_L2_PROBE */`;",
+  ];
+  for (const probe of probes) {
+    const injected = `${source}\n${probe}\n`;
+    // 前提：oracle 确实会过收（否则这条用例失去意义）。
     assert.ok(
-      QUALIFIER_RE.test(sentence),
-      `groupProposals.ts 注释里「组内按风险降序」必须限定在默认排序 / 组内保持入参顺序的条件下，这句没有：${sentence}`,
+      commentsByRegex(injected).some(({ text }) => text.includes("R296_L2_PROBE")),
+      `oracle 应当把字面量里的定界符当成注释收进来（本用例的前提）：${probe}`,
+    );
+    // AST 实现不得过收。
+    assert.ok(
+      !commentTextsByAst(injected).some((text) => text.includes("R296_L2_PROBE")),
+      `AST 实现不得把字面量里的定界符当成注释：${probe}`,
+    );
+    // 剔除 oracle 的过收面后，子集断言必须仍然成立。
+    const fromAst = new Set(commentTextsByAst(injected));
+    assert.deepEqual(
+      oracleCommentTexts(injected).filter((text) => !fromAst.has(text)),
+      [],
+      `剔除 oracle 的已知过收面后，覆盖不得收窄：${probe}`,
     );
   }
+});
+
+// ---- R296-H1（#300，High）：走查必须覆盖**标点 token**，否则守卫 fail open ----
+//
+// `ts.forEachChild` 只回调节点，不访问逗号 / 花括号 / 分号这类标点 token；而 trivia 只存在于
+// 两个 token 之间，所以挂在逗号上的同行注释（参数后、对象字面量内、数组内、实参后……）
+// 节点走查永远取不到。后果：旧实现会红的位置，上一版实现静默放行（fail open）。
+// 下面把 13 个**两两不同**的语法位置逐个钉住：8 个 NEW-LOST 必须命中、3 个字面量位置必须不误报、
+// 2 个旧新都能命中的位置必须继续命中（#300 表格里那 2 条重复项已换掉，见 COMMENT_POSITIONS 注释）。
+
+/**
+ * 13 个**两两不同**的语法位置。
+ * 说明：#300 的原始表格里「参数后同一行 / 块注释在参数后」与「对象字面量内 / 块注释在对象字面量内」
+ * 两对其实是同一个位置（后者源码逐字相同），故换成另外两个实测 NEW-LOST 的位置：
+ * 类型联合的 `|` 之后、switch 的 case 冒号后。现在 13 条两两不同：
+ * 8 个 NEW-LOST + 3 个字面量负向 + 2 个旧新都命中（与 #300 的 8 / 3 / 2 结构一致）。
+ * `hit` = 必须被提取到的标记；`miss` = 必须**不**被提取到的标记（字符串 / 模板 / 正则误报面）。
+ */
+const COMMENT_POSITIONS = [
+  {
+    where: "参数后同一行（NEW-LOST）",
+    src: "function f(a: number, /* POS_PARAM_AFTER */ b: number) { return a + b; }",
+    hit: ["POS_PARAM_AFTER"],
+    miss: [],
+  },
+  {
+    // 注释必须**独占一行**：写成 `function f() { const x = 1; /* c */ }` 的话它与语句同行，
+    // 旧走查的 trailing 探针本来就能收，就不是 NEW-LOST 了。
+    where: "函数体最后一行（NEW-LOST）",
+    src: "function f() {\n  const x = 1;\n  /* POS_BODY_LAST */\n}",
+    hit: ["POS_BODY_LAST"],
+    miss: [],
+  },
+  {
+    where: "对象字面量内、逗号后（NEW-LOST）",
+    src: "const o = { a: 1, /* POS_OBJ_INNER */ b: 2 };",
+    hit: ["POS_OBJ_INNER"],
+    miss: [],
+  },
+  {
+    where: "数组字面量内、逗号后（NEW-LOST）",
+    src: "const a = [1, /* POS_ARR_INNER */ 2];",
+    hit: ["POS_ARR_INNER"],
+    miss: [],
+  },
+  {
+    where: "调用实参后、逗号后（NEW-LOST）",
+    src: "f(1, /* POS_ARG_AFTER */ 2);",
+    hit: ["POS_ARG_AFTER"],
+    miss: [],
+  },
+  {
+    where: "类型标注前（NEW-LOST）",
+    src: "function f(a: /* POS_TYPE_BEFORE */ number) { return a; }",
+    hit: ["POS_TYPE_BEFORE"],
+    miss: [],
+  },
+  {
+    where: "类型联合的 | 之后（NEW-LOST）",
+    src: "type T = A | /* POS_UNION_AFTER */ B;",
+    hit: ["POS_UNION_AFTER"],
+    miss: [],
+  },
+  {
+    where: "switch 的 case 冒号后（NEW-LOST）",
+    src: "switch (x) { case 1: /* POS_CASE_AFTER */ break; }",
+    hit: ["POS_CASE_AFTER"],
+    miss: [],
+  },
+  {
+    where: "独立行（顶层 / 函数内）",
+    src: "// POS_TOP_LEVEL\nfunction f() { // POS_FN_INLINE\n  const x = 1;\n}",
+    hit: ["POS_TOP_LEVEL", "POS_FN_INLINE"],
+    miss: [],
+  },
+  {
+    where: "字符串字面量里的块注释定界符",
+    src: 'const s = "/* POS_STR_FP */";',
+    hit: [],
+    miss: ["POS_STR_FP"],
+  },
+  {
+    where: "模板字符串里的行注释定界符",
+    src: "const t = `// POS_TPL_FP`;",
+    hit: [],
+    miss: ["POS_TPL_FP"],
+  },
+  {
+    where: "正则字面量里的块注释定界符",
+    src: "const r = /[/*]POS_REGEX_FP/;",
+    hit: [],
+    miss: ["POS_REGEX_FP"],
+  },
+  {
+    where: "正则字面量后跟同行注释",
+    src: "const r = /x/; // POS_REGEX_AFTER",
+    hit: ["POS_REGEX_AFTER"],
+    miss: [],
+  },
+];
+
+test("标点 token 处的注释也能被提取：13 个互不相同的语法位置（R296-H1）", () => {
+  // 先自检「宣称的数字」与数据一致：R296-H1（漏检）与 R296-L1（13 条里有 2 条重复）是同一类
+  // 错误——宣称的覆盖面比实际大。所以把条目数、位置名唯一性、源码骨架唯一性都钉进用例里。
+  assert.equal(
+    COMMENT_POSITIONS.length,
+    13,
+    "用例名宣称 13 个语法位置，COMMENT_POSITIONS 的条目数必须与之一致",
+  );
+  assert.equal(
+    new Set(COMMENT_POSITIONS.map(({ where }) => where)).size,
+    13,
+    "每个语法位置只能出现一次（位置名不得重复）",
+  );
+  const skeleton = (src) => src.replace(/\/\*[^*]*\*\//g, "/*C*/").replace(/\s+/g, " ");
+  assert.equal(
+    new Set(COMMENT_POSITIONS.map(({ src }) => skeleton(src))).size,
+    13,
+    "每个位置的源码骨架（抹掉注释内容与空白）不得逐字重复",
+  );
+
+  for (const { where, src, hit, miss } of COMMENT_POSITIONS) {
+    const scope = extractCommentScope(src);
+    for (const marker of hit) {
+      assert.ok(
+        scope.includes(marker),
+        `${where}：该位置的注释必须被提取到（R296-H1：forEachChild 只回调节点，不会走到标点 token）：${marker}`,
+      );
+    }
+    for (const marker of miss) {
+      assert.ok(
+        !scope.includes(marker),
+        `${where}：字面量内部的定界符不得被当成注释收进作用域：${marker}`,
+      );
+    }
+  }
+});
+
+// 孤儿位置：既没有节点承载，也没有「后面那个节点」可以借力，全靠 token 走查扫到。
+const ORPHAN_COMMENT_SAMPLE = [
+  "function outer() {",
+  "  const x = 1;",
+  "  /* ORPHAN_AFTER_LAST_STATEMENT */",
+  "}",
+  "function onlyComment() {",
+  "  /* ORPHAN_ONLY_COMMENT_BLOCK */",
+  "}",
+  "class Box {",
+  "  method() {}",
+  "  /* ORPHAN_BEFORE_CLASS_BRACE */",
+  "}",
+  "const table = {",
+  "  cell: 1,",
+  "  /* ORPHAN_INSIDE_OBJECT_LITERAL */",
+  "};",
+  "if (flag) {",
+  "  run();",
+  "}",
+  "/* ORPHAN_BEFORE_ELSE */",
+  "else {",
+  "  stop();",
+  "}",
+  'const literal = "/* ORPHAN_STR_FP */";',
+  "",
+].join("\n");
+
+test("孤儿位置的注释也能被提取：块末尾 / 独占块 / class 收尾 / 对象字面量内 / else 之前（R296-H1）", () => {
+  const scope = extractCommentScope(ORPHAN_COMMENT_SAMPLE);
+  for (const marker of [
+    "ORPHAN_AFTER_LAST_STATEMENT",
+    "ORPHAN_ONLY_COMMENT_BLOCK",
+    "ORPHAN_BEFORE_CLASS_BRACE",
+    "ORPHAN_INSIDE_OBJECT_LITERAL",
+    "ORPHAN_BEFORE_ELSE",
+  ]) {
+    assert.ok(
+      scope.includes(marker),
+      `孤儿位置的注释必须被提取到（AST trivia 不该漏掉没有节点承载的注释）：${marker}`,
+    );
+  }
+  // 补覆盖不得把字符串字面量里的定界符带回来。
+  assert.ok(
+    !scope.includes("ORPHAN_STR_FP"),
+    "补孤儿位置的 token 走查不得把字符串字面量里的块注释定界符当成注释",
+  );
+});
+
+test("同行尾随注释仍在作用域内（getTrailingCommentRanges 分支可被变异检测）", () => {
+  const injected = `${source}\nconst list = map.get(key); // 所以不破坏风险序\n`;
+  const scope = extractCommentScope(injected);
+  assert.ok(
+    DENIED_CLAIM_RE.test(scope),
+    "同一行尾随注释必须进入作用域（删掉 getTrailingCommentRanges 分支这里就该红）",
+  );
+  assert.throws(
+    () => assertNoDeniedClaim(scope),
+    /不得再出现/,
+    "同行尾随注释里的否定措辞必须被负向断言抓住",
+  );
+});
+
+test("被否定的措辞写在标点 token 处仍会让守卫变红，写在字符串字面量里不会（R296-H1 端到端）", () => {
+  const denied = "所以不破坏风险序";
+  /** 在真实源码里按锚点注入：锚点必须存在，否则说明真实文件变了、用例失去意义。 */
+  const inject = (anchor, replacement, label) => {
+    assert.ok(
+      source.includes(anchor),
+      `注入锚点必须存在（${label}）：${JSON.stringify(anchor)}`,
+    );
+    return source.replace(anchor, replacement);
+  };
+
+  // 旧实现会红、上一版 #296 实现在这三处会静默放行的位置。
+  const injections = [
+    [
+      "参数后（参数列表逗号后）",
+      inject(
+        "  items: readonly ScrapeProposalItem[],\n",
+        `  items: readonly ScrapeProposalItem[], /* ${denied} */\n`,
+        "参数后",
+      ),
+    ],
+    [
+      "函数体最后一行",
+      inject(
+        "  }));\n}",
+        `  }));\n  // ${denied}\n}`,
+        "函数体末尾",
+      ),
+    ],
+    [
+      "对象字面量内（逗号后）",
+      inject("    key,\n", `    key, /* ${denied} */\n`, "对象字面量内"),
+    ],
+  ];
+  for (const [where, injected] of injections) {
+    const scope = extractCommentScope(injected);
+    assert.ok(
+      DENIED_CLAIM_RE.test(scope),
+      `${where}：注入的被否定措辞必须进入注释作用域（R296-H1：标点 token 处不得漏检）`,
+    );
+    assert.throws(
+      () => assertNoDeniedClaim(scope),
+      /不得再出现/,
+      `${where}：守卫必须变红，不得 fail open`,
+    );
+  }
+
+  // 反向：同样的措辞写在字符串字面量里不得误报。
+  const inString = `${source}\nconst __guardProbe = "/* ${denied} */";\n`;
+  assertNoDeniedClaim(
+    extractCommentScope(inString),
+    "（字符串字面量里的措辞不得触发负向断言）",
+  );
 });
