@@ -152,4 +152,104 @@ mod tests {
             CircuitState::Auto
         );
     }
+
+    // —— Wilson 下界：0 / 1 / 越界端点 ——
+
+    /// 置信度下界 0 端点：全错（k=0）时下界恰为 0，夹取后不出现负数。
+    #[test]
+    fn wilson_zero_correct_lower_bound_is_zero() {
+        let lb = wilson_lower(0, 100).expect("n>0");
+        assert_eq!(lb, 0.0, "全错的下界应被夹到 0");
+    }
+
+    /// 置信度下界 1 端点：全对也小于 1（小样本惩罚），不会顶到 1。
+    #[test]
+    fn wilson_all_correct_lower_bound_is_below_one() {
+        let lb = wilson_lower(100, 100).expect("n>0");
+        assert!(lb < 1.0, "全对的下界也必须 < 1：{lb}");
+        assert!(
+            (lb - 0.963_005_192_523_998).abs() < 1e-12,
+            "n=100 全对的 Wilson 下界应约为 0.963005：{lb}"
+        );
+    }
+
+    /// 越界（k > n）：**期望行为**是返回 `None`（非法计数不参与判定），
+    /// 与参考实现 `crates/mt-eval/src/replay.rs`（`wilson_lower_95`：n=0 或
+    /// k>n 返回 None）口径一致。
+    ///
+    /// 当前实现尚未满足期望行为：根号内为负 → NaN，而 `clamp(0,1)` 不会把
+    /// NaN 救回来，于是 `Some(NaN)` 流入状态机，而 NaN 与阈值的比较恒 false。
+    /// 实现分歧见 **#413**，修法方向待 **#412** 裁决；
+    /// 先例 `crates/mt-server/src/tests.rs:1131`（「实现 bug 不是用例问题」
+    /// + `#[ignore]`）+ OPEN issue **#343**。
+    #[test]
+    #[ignore = "当前实现尚未满足期望行为（k>n 返回 Some(NaN) 而非 None，与 mt-eval 参考实现分歧）；实现分歧见 #413，修法待 #412 裁决；先例 crates/mt-server/src/tests.rs:1131 + OPEN issue #343"]
+    fn wilson_k_greater_than_n_should_be_none() {
+        assert_eq!(
+            wilson_lower(101, 100),
+            None,
+            "期望：k>n 属非法计数，应返回 None（与 mt-eval 的 wilson_lower_95 一致）"
+        );
+    }
+
+    // —— next_state：阈值等号、min_samples 等号、越界 NaN 的合流 ——
+
+    /// 下界恰好等于阈值：Auto 不熔断、Suspended 可进 Probation、Probation 回 Auto。
+    /// 钉住三个分支的严格/非严格比较方向（这是当前契约，非 fail-open）。
+    #[test]
+    fn threshold_equality_branches_use_not_below() {
+        let lb = wilson_lower(100, 100).expect("n>0");
+        let cfg = BreakCfg {
+            lb_threshold: lb, // 令比较恰好取等号
+            ..BreakCfg::default()
+        };
+        assert_eq!(
+            next_state(CircuitState::Auto, 100, 100, &cfg, 0),
+            CircuitState::Auto,
+            "lb == threshold 时 Auto 不熔断（lb < threshold 为 false）"
+        );
+        assert_eq!(
+            next_state(CircuitState::Suspended, 100, 100, &cfg, 2),
+            CircuitState::Probation,
+            "lb == threshold 时 Suspended 可进 Probation（lb >= threshold 为 true）"
+        );
+        assert_eq!(
+            next_state(CircuitState::Probation, 100, 100, &cfg, 0),
+            CircuitState::Auto,
+            "lb == threshold 时 Probation 回 Auto（lb < threshold 为 false）"
+        );
+    }
+
+    /// min_samples 边界：n=29 样本不足不判；n=30 恰好开始判（全对下界仍 <0.95）。
+    #[test]
+    fn min_samples_equality_starts_deciding() {
+        let cfg = BreakCfg::default(); // min_samples = 30
+        assert_eq!(
+            next_state(CircuitState::Auto, 29, 29, &cfg, 0),
+            CircuitState::Auto,
+            "n < min_samples 时不下结论"
+        );
+        assert_eq!(
+            next_state(CircuitState::Auto, 30, 30, &cfg, 0),
+            CircuitState::Suspended,
+            "n == min_samples 就开始用下界判定；30/30 的下界 ≈0.8865 < 0.95"
+        );
+    }
+
+    /// 越界样本数（k > n）：**期望行为**是**不放行**——非法计数不得让 Probation
+    /// 回到 Auto（限流期被放行是写入闸门上的真实风险）。
+    ///
+    /// 当前实现尚未满足期望行为：下界是 NaN，而 NaN 与阈值的比较恒 false，
+    /// 于是 Probation 被放回 Auto。实现分歧见 **#413**，修法待 **#412** 裁决；
+    /// 先例 `crates/mt-server/src/tests.rs:1131` + OPEN issue **#343**。
+    #[test]
+    #[ignore = "当前实现尚未满足期望行为（k>n 的 NaN 下界让 Probation 被放行）；实现分歧见 #413，修法待 #412 裁决；先例 crates/mt-server/src/tests.rs:1131 + OPEN issue #343"]
+    fn out_of_range_lower_bound_must_not_release_probation() {
+        let cfg = BreakCfg::default();
+        assert_eq!(
+            next_state(CircuitState::Probation, 101, 100, &cfg, 0),
+            CircuitState::Probation,
+            "期望：非法计数下不得放行（Probation 不应回到 Auto）"
+        );
+    }
 }
