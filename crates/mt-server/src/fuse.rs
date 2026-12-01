@@ -499,6 +499,123 @@ mod tests {
         );
     }
 
+    /// #100 回归锁（既有用例的盲区）：**高票组后出现**，仍必须按票数赢。
+    ///
+    /// 既有 `majority_wins_over_priority` 把两票组（MB + Discogs）放在输入最前，
+    /// 赢家本来就是首现组——若排序退化成「首现顺序即胜者」，它依旧全绿，抓不住回归。
+    /// 这里把两票组放到最后、两个一票组（iTunes / NFO）放前面：丢掉票数排序，
+    /// 首现的 iTunes 值就会赢。同时钉住 alternatives 的**顺序**：
+    /// 先按票数降序、再按源优先级升序，每个 distinct 值与其来源都要在。
+    #[test]
+    fn majority_group_later_in_input_still_wins_by_votes() {
+        let cands = vec![
+            cand(
+                "itunes",
+                "Abbey Road (Remastered)",
+                "The Beatles",
+                "Abbey Road",
+                1969,
+            ),
+            cand(
+                "nfo",
+                "Abbey Road (Local NFO)",
+                "The Beatles",
+                "Abbey Road",
+                1969,
+            ),
+            cand(
+                "musicbrainz",
+                "Abbey Road",
+                "The Beatles",
+                "Abbey Road",
+                1969,
+            ),
+            cand("discogs", "Abbey Road", "The Beatles", "Abbey Road", 1969),
+        ];
+        let out = fuse_candidates(&cands, &Current::default());
+        let title = out.iter().find(|p| p.field == "title").unwrap();
+        assert_eq!(
+            title.value, "Abbey Road",
+            "两票组（MB + Discogs）后出现，仍必须按票数赢过首现的一票组"
+        );
+        assert_eq!(title.from.as_deref(), Some("musicbrainz"));
+        assert_eq!(
+            title.sources,
+            vec!["musicbrainz".to_string(), "discogs".to_string()],
+            "支持该值的源按优先级排序"
+        );
+        assert_eq!(
+            title.confidence, 0.8,
+            "支持 2 票 / 总票 4 票且不完全一致 -> 0.8，实际 {}",
+            title.confidence
+        );
+        assert_eq!(
+            title.alternatives,
+            vec![
+                ("itunes".to_string(), "Abbey Road (Remastered)".to_string()),
+                ("nfo".to_string(), "Abbey Road (Local NFO)".to_string()),
+            ],
+            "alternatives 按 (票数降序, 源优先级升序) 保序；两个 distinct 值都不能丢"
+        );
+    }
+
+    /// #100 回归锁：票数打平时按**每组最权威的源**（组内 min priority）决胜，
+    /// 而不是「组内第一个出现的源」，也不是输入首现顺序。
+    ///
+    /// 两组各两票（2:2）。高优先组 `[iTunes(2), MusicBrainz(0)]` 的 **min=0**，
+    /// 但组内首源是 iTunes(2)；低优先组 `[Discogs(1), NFO(9)]` 的 min=1，
+    /// 首源也是 1。于是两种退化实现会给出不同结论，本用例都能区分：
+    /// - 丢掉票数排序（退化为输入首现顺序）：低优先组先出现 -> 选 `Abbey Road II`，RED；
+    /// - 用「组内首源的优先级」而不是组内 min：1 < 2 -> 也选低优先组，RED。
+    ///
+    /// 另：alternatives 只带落选组的**首个**来源（`sources.first()`，按插入顺序），
+    /// 同组第二个来源（nfo）不会出现——这是当前 `Vec<(String, String)>` 结构的
+    /// 已知边界，见本轮报告，不在纯测试切片里改生产代码。
+    #[test]
+    fn priority_tie_break_uses_group_min_priority_even_when_strong_group_is_later() {
+        let cands = vec![
+            cand(
+                "discogs",
+                "Abbey Road II",
+                "The Beatles",
+                "Abbey Road",
+                1969,
+            ),
+            cand("nfo", "Abbey Road II", "The Beatles", "Abbey Road", 1969),
+            // 高优先组排在输入最后，且组内先出现的是优先级更低的 iTunes。
+            cand("itunes", "Abbey Road", "The Beatles", "Abbey Road", 1969),
+            cand(
+                "musicbrainz",
+                "Abbey Road",
+                "The Beatles",
+                "Abbey Road",
+                1969,
+            ),
+        ];
+        let out = fuse_candidates(&cands, &Current::default());
+        let title = out.iter().find(|p| p.field == "title").unwrap();
+        assert_eq!(
+            title.value, "Abbey Road",
+            "2:2 平票时按组内最权威源（min priority 0 < 1）选 MusicBrainz 组"
+        );
+        assert_eq!(
+            title.from.as_deref(),
+            Some("musicbrainz"),
+            "获胜组内也按优先级取来源，而不是组内首现的 iTunes"
+        );
+        assert_eq!(
+            title.sources,
+            vec!["musicbrainz".to_string(), "itunes".to_string()],
+            "支持该值的源按优先级排序"
+        );
+        assert_eq!(title.confidence, 0.8, "支持 2 票 / 总票 4 票 -> 0.8");
+        assert_eq!(
+            title.alternatives,
+            vec![("discogs".to_string(), "Abbey Road II".to_string())],
+            "落选的 distinct 值要留作备选"
+        );
+    }
+
     /// #100 四类之一：本地 NFO 与网络源同字段不同值。
     ///
     /// 当前 `priority()` 没有 NFO 规则（NFO 落到默认最低优先级 9），
