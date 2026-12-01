@@ -1275,18 +1275,22 @@ mod tests {
             "本请求必须真的发生开库失败并留下 fail-closed 诊断（token 在错误串里），\
              否则「fail-closed 生效」与「MB 腿整条没接」不可区分：{text:?}"
         );
-        // #393：不能只对整个 `text` 做子串匹配。`mt_server::matcher` 的默认 target
-        // 也含子串 `mt_server::match`，而「开库失败」又和 token 同在文本源那条
-        // warn 上，所以旧的整段子串断言对这条请求恒真（target 改名仍全绿）。
-        // 改成按 token 认领**本请求那一行**，再要求同一行同时带 target 与文案。
+        // #393 / #399：不能只对整个 `text` 做子串匹配，也不能只对单行做**无边界**
+        // 子串匹配。`mt_server::matcher`（matcher 的默认 target）与
+        // `mt_server::match` 互为前缀，两者都满足 `contains("mt_server::match")`，
+        // 所以断言必须带上 tracing fmt 的 `target:` 边界（输出形如
+        // `WARN mt_server::match: <message>`，只有真正的 target 才紧接冒号）。
+        // 先按 token 认领**本请求那一行**，再要求同一行带 target 边界与文案。
+        // 上面的 token 断言已保证至少一行含 token（token 不含换行），所以这里的
+        // `find` 不可能落空；`unwrap_or_default` 只为不重复 panic 信息（F399-02）。
         let hit = text
             .lines()
             .find(|line| line.contains(token))
-            .unwrap_or_else(|| panic!("本请求没有开库失败日志（token 不在任何一行里）：{text:?}"));
+            .unwrap_or_default();
         assert!(
-            hit.contains("mt_server::match") && hit.contains("开库失败"),
-            "诊断必须来自搜索腿：认领到的那一行（含本请求 token）必须同时带 target \
-             `mt_server::match` 与文案「开库失败」：{hit:?}"
+            hit.contains("mt_server::match:") && hit.contains("开库失败"),
+            "诊断必须来自搜索腿：认领到的那一行（含本请求 token）必须带 target \
+             `mt_server::match:`（含冒号边界）与文案「开库失败」：{hit:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
