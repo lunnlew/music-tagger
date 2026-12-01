@@ -53,6 +53,15 @@ import ts from "typescript";
 //   会在 `/` 处被当运算符扫，实测在真实文件上只吐 2 个注释 token、漏掉 4 条真实注释。
 //   双向保证：真实文件的注释覆盖与旧实现**逐条一致**（下方用「新旧实现注释集合相等」守着），
 //   同时误报面更小。
+//
+// R315（#315）—— 守卫自身的三处精度残留（都只影响本测试守卫，不影响生产代码）：
+//   L1 oracle 的行注释过收：旧抹除正则不含 `\n`，多行模板字面量原样留存，其文本段里独占一行的
+//      `//` 被 oracle 当成真注释 → 覆盖用例误红（方向是过严，不是 fail open）。现在行注释扫在
+//      **字面量段抹成等长空白**的副本上（maskLiterals），并带回真实 `pos` 与块注释一起过同一套
+//      区间过滤（oracleCommentTexts）。
+//   L2 13 位置表的 #9 标注不准：`POS_TOP_LEVEL` 旧走查（forEachChild）能收，`POS_FN_INLINE`
+//      （挂在 `{` 之后）收不到 → #9 是**部分** NEW-LOST；整行 both-hit 的只有 #13。
+//   L3 骨架自检只抹块注释：只差 `//` 标记的重复位置骨架仍不同，自检抓不到；现在行注释也抹。
 
 const source = readFileSync(
   new URL("../src/features/review/groupProposals.ts", import.meta.url),
@@ -67,28 +76,31 @@ const source = readFileSync(
  * 块注释定界符会被当成块注释收进来——那正是 #294 / R290-L1 要修的。对拍时必须先把这一面
  * 剔掉（见 literalSpansOf + oracleCommentTexts），否则会把「新实现更精确」误判成「覆盖收窄」。
  *
- * 带回 `pos` 就是为了按位置剔除上面那条过收面。行注释取自剥过字符串的副本（与旧实现一致），
- * 位置已被替换打乱，故 `pos: null`——这一支本来就不会从字符串 / 模板字符串里过收。
+ * 行注释也有同源的过收面（#315 L1）：旧的抹除正则 `(['"\`])(?:\\.|(?!\1)[^\\\r\n])*\1`
+ * **不含换行**，多行模板字面量原样留存，其文本段里独占一行的 `//` 会被当成真注释收进来。
+ * 所以行注释不再直接扫源码副本，而是扫 `maskLiterals(src)`——字面量文本段被抹成**等长空白**、
+ * 换行保留——这样带回来的 `pos` 是原始源码里的真实位置，可与块注释走**同一套**区间过滤。
  *
  * @param {string} src 源码文本
- * @returns {Array<{ pos: number | null, text: string }>} 注释条目，块注释在前、行注释在后
+ * @returns {Array<{ pos: number, text: string }>} 注释条目，块注释在前、行注释在后；
+ *   `pos` 一律指回原始源码（行注释指向 `//` 的起点）
  */
 function commentsByRegex(src) {
-  const codeOnly = src.replace(/(['"`])(?:\\.|(?!\1)[^\\\r\n])*\1/g, '""');
+  const masked = maskLiterals(src);
   const blockComments = [...src.matchAll(/\/\*[\s\S]*?\*\//g)].map((m) => ({
     pos: m.index,
     text: m[0],
   }));
-  return [
-    ...blockComments,
-    ...codeOnly
-      .split("\n")
-      .map((line) => {
-        const m = line.match(/(^|[^:])\/\/(.*)$/);
-        return m ? { pos: null, text: m[2] } : null;
-      })
-      .filter(Boolean),
-  ];
+  /** @type {Array<{ pos: number, text: string }>} */
+  const lineComments = [];
+  let offset = 0;
+  for (const line of masked.split("\n")) {
+    // 与旧实现同一口径：取行内第一个「前面不是冒号」的 `//`（避开 `http://`），文本不含前缀。
+    const m = line.match(/(^|[^:])\/\/(.*)$/);
+    if (m) lineComments.push({ pos: offset + m.index + m[1].length, text: m[2] });
+    offset += line.length + 1;
+  }
+  return [...blockComments, ...lineComments];
 }
 
 /**
@@ -127,8 +139,31 @@ function literalSpansOf(src) {
 }
 
 /**
+ * 把源码里的**字面量文本段**（字符串 / 正则 / 模板文本，见 literalSpansOf）抹成**等长空白**，
+ * 换行保留：长度与行结构都与原源码逐字对齐，抹完后按行找到的 `//` 能一一对应回原始 `pos`。
+ * 用于 oracle 的行注释扫描，消掉「多行模板字面量里的 `//` 被当成真注释」这一过收面（#315 L1）。
+ * @param {string} src 源码文本
+ * @returns {string} 抹掉字面量文本后的副本（与 `src` 等长）
+ */
+function maskLiterals(src) {
+  const spans = [...literalSpansOf(src)].sort((a, b) => a[0] - b[0]);
+  let masked = "";
+  let cursor = 0;
+  for (const [start, end] of spans) {
+    if (start < cursor) continue; // 区间本不重叠；万一嵌套也只抹一次，保持 cursor 单调
+    masked +=
+      src.slice(cursor, start) + src.slice(start, end).replace(/[^\r\n]/g, " ");
+    cursor = end;
+  }
+  return masked + src.slice(cursor);
+}
+
+/**
  * oracle 抽到的注释文本，**已剔除它的已知过收面**：起点落在字面量文本区间内的注释只可能是
- * oracle 的误报（真实注释不会出现在字面量内部）；行注释（`pos === null`）不受影响。
+ * oracle 的误报（真实注释不会出现在字面量内部）。
+ *
+ * 块注释与行注释现在都带真实 `pos`，走同一条过滤（#315 L1）：行注释虽已扫在抹过字面量的副本上
+ * （正常情况下不可能落在区间内），仍统一过一遍，避免日后改扫描方式时又出现一条不受过滤的支路。
  * @param {string} src 源码文本
  * @returns {string[]} 注释文本
  */
@@ -136,8 +171,7 @@ function oracleCommentTexts(src) {
   const spans = literalSpansOf(src);
   return commentsByRegex(src)
     .filter(
-      ({ pos }) =>
-        pos === null || !spans.some(([start, end]) => pos >= start && pos < end),
+      ({ pos }) => !spans.some(([start, end]) => pos >= start && pos < end),
     )
     .map(({ text }) => text);
 }
@@ -414,14 +448,19 @@ test("oracle 的已知过收不会让「覆盖不得收窄」误报（R296-L2）
 // 两个 token 之间，所以挂在逗号上的同行注释（参数后、对象字面量内、数组内、实参后……）
 // 节点走查永远取不到。后果：旧实现会红的位置，上一版实现静默放行（fail open）。
 // 下面把 13 个**两两不同**的语法位置逐个钉住：8 个 NEW-LOST 必须命中、3 个字面量位置必须不误报、
-// 2 个旧新都能命中的位置必须继续命中（#300 表格里那 2 条重复项已换掉，见 COMMENT_POSITIONS 注释）。
+// 1 个旧新都命中的位置（#13）必须继续命中，外加 1 个**部分** NEW-LOST 的位置（#9：顶层那半
+// 旧走查能收、函数内那半收不到）也必须继续命中（#300 表格里那 2 条重复项已换掉，见
+// COMMENT_POSITIONS 注释）。
 
 /**
  * 13 个**两两不同**的语法位置。
  * 说明：#300 的原始表格里「参数后同一行 / 块注释在参数后」与「对象字面量内 / 块注释在对象字面量内」
  * 两对其实是同一个位置（后者源码逐字相同），故换成另外两个实测 NEW-LOST 的位置：
- * 类型联合的 `|` 之后、switch 的 case 冒号后。现在 13 条两两不同：
- * 8 个 NEW-LOST + 3 个字面量负向 + 2 个旧新都命中（与 #300 的 8 / 3 / 2 结构一致）。
+ * 类型联合的 `|` 之后、switch 的 case 冒号后。现在 13 条两两不同（#315 L2 修正标注）：
+ *   8 个 NEW-LOST + 3 个字面量负向 + 1 个 both-hit(#13) + 1 个**部分** NEW-LOST(#9)。
+ * ⚠️ #9 不是 both-hit：「独立行」的顶层那半（POS_TOP_LEVEL）是函数节点的 leading trivia，
+ * 旧走查（forEachChild）能收；函数内那半（POS_FN_INLINE，挂在 `{` 之后）只有 token 走查能收。
+ * 整行 both-hit 的只有 #13（正则字面量后跟同行注释）。
  * `hit` = 必须被提取到的标记；`miss` = 必须**不**被提取到的标记（字符串 / 模板 / 正则误报面）。
  */
 const COMMENT_POSITIONS = [
@@ -476,7 +515,9 @@ const COMMENT_POSITIONS = [
     miss: [],
   },
   {
-    where: "独立行（顶层 / 函数内）",
+    // 部分 NEW-LOST（#315 L2）：顶层那半是函数节点的 leading trivia，旧走查（forEachChild）能收
+    // → both-hit；函数内那半挂在 `{` 之后，只有 token 走查能收 → NEW-LOST。整行不是 both-hit。
+    where: "独立行（顶层 both-hit / 函数内 NEW-LOST）",
     src: "// POS_TOP_LEVEL\nfunction f() { // POS_FN_INLINE\n  const x = 1;\n}",
     hit: ["POS_TOP_LEVEL", "POS_FN_INLINE"],
     miss: [],
@@ -520,7 +561,13 @@ test("标点 token 处的注释也能被提取：13 个互不相同的语法位�
     13,
     "每个语法位置只能出现一次（位置名不得重复）",
   );
-  const skeleton = (src) => src.replace(/\/\*[^*]*\*\//g, "/*C*/").replace(/\s+/g, " ");
+  // 注释内容（块 + 行）与空白都抹平后再比：只差 `//` 标记的重复位置骨架也必须相同，
+  // 否则自检只是「注释名字不同」的重复检查（#315 L3）。
+  const skeleton = (src) =>
+    src
+      .replace(/\/\*[^*]*\*\//g, "/*C*/")
+      .replace(/\/\/[^\n]*/g, "//C")
+      .replace(/\s+/g, " ");
   assert.equal(
     new Set(COMMENT_POSITIONS.map(({ src }) => skeleton(src))).size,
     13,
