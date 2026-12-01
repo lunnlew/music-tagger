@@ -446,6 +446,30 @@ enum MbLegOutcome {
 /// 拆成常量是为了测试能注入更短的预算，不必真等 8 秒（R372-01）。
 const MB_SEARCH_BUDGET: std::time::Duration = std::time::Duration::from_secs(8);
 
+/// 测试专用的搜索腿预算覆盖（毫秒；0 = 不覆盖，用生产常量）。
+///
+/// R382-06：走真实 router 的接线用例没有注入点，只能吃生产常量 8 秒；Windows
+/// bind mount + 并发负载下 worker 偶尔超过 8 秒才把结果送回，请求就命中
+/// `recv_timeout` 超时分支变成 502（并 `mark_busy(120)`），门禁随机变红。
+/// 这里给**测试构建**留一个覆盖点：生产构建里这个符号不存在，
+/// `mb_search_budget()` 直接返回常量，行为零改动。单位用毫秒，
+/// 与既有「注入 50ms 预算」的边界用例同一量级。
+#[cfg(test)]
+static MB_SEARCH_BUDGET_OVERRIDE_MS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+/// 取搜索腿预算：测试可覆盖，生产恒为 `MB_SEARCH_BUDGET`。
+fn mb_search_budget() -> std::time::Duration {
+    #[cfg(test)]
+    {
+        let ms = MB_SEARCH_BUDGET_OVERRIDE_MS.load(std::sync::atomic::Ordering::SeqCst);
+        if ms > 0 {
+            return std::time::Duration::from_millis(ms);
+        }
+    }
+    MB_SEARCH_BUDGET
+}
+
 /// `/api/match` 的 MusicBrainz 发行搜索腿（含硬预算与熔断判定）。
 ///
 /// 单独成函数是为了可测：`open`（独立连接工厂）、搜索器、熔断器、预算都可注入，
@@ -580,15 +604,16 @@ pub(crate) async fn api_match(State(st): State<AppState>, Json(req): Json<MatchR
         // MusicBrainz 已知繁忙/不可达时直接走文本源：否则光等它超时就要 35 秒以上，
         // 而网易云 150ms 就能给出结果。
         let mb_busy = crate::musicbrainz::busy_remaining().is_some();
-        // 硬预算见 `MB_SEARCH_BUDGET`（8 秒）：MB 不可达时它的重试能拖到 80 秒，
-        // 不能让它把请求拖死。超时后那个线程自己会结束（结果没人收），这里直接转文本源。
+        // 硬预算见 `MB_SEARCH_BUDGET`（8 秒，测试构建可覆盖）：MB 不可达时它的
+        // 重试能拖到 80 秒，不能让它把请求拖死。超时后那个线程自己会结束（结果没人收），
+        // 这里直接转文本源。
         // 独立连接全部由 `mb_search_leg_with` 自己开（AcoustID/MB 可能走网络几秒，
         // 不能占着全局那把锁）；开库失败的 fail-closed 语义与诊断都收在那一个函数里。
         let mb = mb_search_leg_with(
             &q,
             &rel,
             mb_busy,
-            MB_SEARCH_BUDGET,
+            mb_search_budget(),
             {
                 let mb_db = db_path.clone();
                 move || mt_db::open(&mb_db).map_err(|e| e.to_string())
@@ -1096,6 +1121,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// 测试用搜索腿预算覆盖（RAII 恢复）。只有走真实 router 的那条用例需要它；
+    /// 全局状态、没有锁，别在多个用例里并发使用（R382-06）。
+    struct SearchBudgetOverride(u64);
+
+    impl SearchBudgetOverride {
+        fn millis(ms: u64) -> Self {
+            let prev = MB_SEARCH_BUDGET_OVERRIDE_MS.swap(ms, Ordering::SeqCst);
+            Self(prev)
+        }
+    }
+
+    impl Drop for SearchBudgetOverride {
+        fn drop(&mut self) {
+            MB_SEARCH_BUDGET_OVERRIDE_MS.store(self.0, Ordering::SeqCst);
+        }
+    }
+
     /// M-372-2（接线无测试）：`mb_search_leg_with` 的几条用例都直接调私有函数
     /// 并注入假实现；真正的接线在 `api_match`（`mt_db::open(&db_path)` /
     /// `matcher::search` / `mark_busy`）。接线接错时那些用例仍全绿，
@@ -1118,6 +1160,12 @@ mod tests {
         // current-thread 的 `#[tokio::test]`（改成 multi_thread 需换
         // `tokio::sync::Mutex` 或 `blocking_lock`，见 `busy_state_guard`）。
         let _busy = crate::musicbrainz::busy_state_guard();
+        // R382-06：这条用例走真实 router，没有预算注入点，只能吃生产常量 8 秒。
+        // Windows bind mount + 并发负载下 worker 偶尔超过 8 秒才把结果送回，请求
+        // 就命中 `recv_timeout` 超时分支变成 502（还 `mark_busy(120)`），门禁随机变红。
+        // 把预算放大到 60 秒：调度延迟不再左右结论，而「开库失败 ⇒ 200 + 空候选 +
+        // 本请求 token 的 warn」这些断言一条不少。
+        let _budget = SearchBudgetOverride::millis(60_000);
         let logs = global_log_capture();
         // 唯一串：进库路径 → 进开库失败的错误串 → 进 warn 的 `error=` 字段。
         let token = "R382-01 open-failure marker";
