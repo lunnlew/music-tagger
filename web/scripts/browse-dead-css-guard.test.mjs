@@ -56,6 +56,19 @@ function bareRef(cls) {
   return new RegExp("(?<![\\w-])" + cls.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?![\\w-])");
 }
 
+/**
+ * 判定 .cls 是否存在「基础选择器」：即某条规则头（按逗号拆开、压白）恰好是裸
+ * `.cls`，例如 `.bv-card {`。只命中 `:hover` / `:active` / `:focus-visible`
+ * 等伪类变体不算——那些规则依附于基础样式，基础规则被删掉后伪类规则仍在会掩盖
+ * 回退（R289-L1：只删基础 `.bv-card {`、保留三个伪类规则时守卫必须变红）。
+ */
+function hasBaseSelector(selectors, cls) {
+  const ref = "." + cls;
+  return selectors.some((raw) =>
+    raw.split(",").some((part) => part.trim().replace(/\s+/g, " ") === ref),
+  );
+}
+
 function stripCssComments(css) {
   return css.replace(/\/\*[\s\S]*?\*\//g, "");
 }
@@ -137,8 +150,8 @@ test("新的 bv-* 浏览视图皮肤仍然在（反空洞断言）", () => {
   const selectors = cssSelectors(css);
   for (const cls of MODERN_CLASSES) {
     assert.ok(
-      selectors.some((s) => classRef(cls).test(s)),
-      `browse-view.css 必须仍然定义 .${cls}，否则本守卫测试就是空断言`,
+      hasBaseSelector(selectors, cls),
+      `browse-view.css 必须仍然定义基础选择器 .${cls}（不能只靠 .${cls}:hover 之类的伪类规则），否则本守卫测试就是空断言`,
     );
   }
   const view = readFileSync(
