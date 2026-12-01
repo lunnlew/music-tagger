@@ -92,12 +92,20 @@ pub fn load(path: &Path) -> Result<Vec<GoldenAlbum>, GoldenError> {
     Ok(out)
 }
 
-/// 该 album 是否属于 holdout（稳定哈希 30%）。
-pub fn is_holdout(album: &GoldenAlbum) -> bool {
-    // stable_fnv1a 返回 8 位十六进制串，取前 8 位转 u32
-    let h = stable_fnv1a(&album.id);
+/// 该 id 是否属于 holdout（稳定哈希 30%）。
+///
+/// 独立成 id 版：候选级夹具（`tests/golden/candidates/v1`）与 golden v1 共用同一
+/// 划分口径，避免两套「哪些算测试集」的定义漂移。
+pub fn is_holdout_id(id: &str) -> bool {
+    // stable_fnv1a 返回 16 位十六进制串，取前 8 位转 u32
+    let h = stable_fnv1a(id);
     let n = u32::from_str_radix(h.get(..8).unwrap_or("0"), 16).unwrap_or(0);
     n % 100 < 30
+}
+
+/// 该 album 是否属于 holdout（稳定哈希 30%）。
+pub fn is_holdout(album: &GoldenAlbum) -> bool {
+    is_holdout_id(&album.id)
 }
 
 /// 本地曲目 → TrackMeta（golden 的 tracks）。

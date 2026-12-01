@@ -3,6 +3,8 @@
 use std::path::Path;
 
 use crate::golden::{GoldenAlbum, is_holdout};
+// 决策阈值与候选级 replay 门禁共用同一份（见 `crate::thresholds`），不另立字面量。
+use crate::thresholds::{MARGIN, MIN_AUTO, MIN_AUTO_RECALL, MIN_REVIEW};
 use mt_core::{ReleaseCandidate, TrackMeta, decide, score::Weights, score_album};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,7 +146,7 @@ pub fn evaluate(albums: &[GoldenAlbum]) -> GateReport {
             .enumerate()
             .map(|(i, c)| score_album(i, &local, c, &w))
             .collect();
-        let got = decide(&scores, 0.80, 0.50, 0.05);
+        let got = decide(&scores, MIN_AUTO, MIN_REVIEW, MARGIN);
         let got_name = match &got {
             mt_core::Decision::Auto(i) => format!("Auto({i})"),
             mt_core::Decision::Review => "Review".to_string(),
@@ -292,7 +294,7 @@ pub fn run_gate(golden_dir: &Path) -> anyhow::Result<GateReport> {
     }
     let rep = evaluate(&albums);
 
-    let min_recall = 0.95;
+    let min_recall = MIN_AUTO_RECALL;
     if rep.auto_recall < min_recall {
         anyhow::bail!(
             "auto recall {:.3} < {min_recall}（train {} / holdout {}，fail {}）",
