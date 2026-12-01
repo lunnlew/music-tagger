@@ -435,10 +435,11 @@ fn score_breakdown(
 pub(crate) async fn api_match(State(st): State<AppState>, Json(req): Json<MatchReq>) -> Response {
     let q = {
         let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
-        let enabled = sources::load(&conn)
-            .into_iter()
-            .any(|s| s.id == "musicbrainz" && s.enabled);
-        if !enabled {
+        // #102 AC1：源开关的判定统一走 `config::source_enabled`（唯一真值），
+        // 不再在这里手抄一份 `sources` JSON 的读法——两处手抄一旦漂移，
+        // 用户在 /api/sources 关掉 MB 也挡不住本路径出网。
+        // 关闭后保持既有 409 语义：整个请求在出网之前结束（零 MB 请求）。
+        if !config::mb_source_enabled(&conn) {
             return api_err(StatusCode::CONFLICT, 2, "MusicBrainz 源已在设置里禁用");
         }
         // 曲目路径：一次查询不行时，用它从文件名生成别的读法再查
@@ -474,11 +475,22 @@ pub(crate) async fn api_match(State(st): State<AppState>, Json(req): Json<MatchR
             // 硬预算 8 秒：MB 不可达时它的重试能拖到 80 秒，不能让它把请求拖死。
             // 超时后那个线程自己会结束（结果没人收），这里直接转文本源。
             let (tx, rx) = std::sync::mpsc::channel();
-            let (q2, rel2) = (q.clone(), rel.clone());
+            let (q2, rel2, mb_db) = (q.clone(), rel.clone(), db_path.clone());
             std::thread::spawn(move || {
-                let _ = tx.send(matcher::search_multi(&q2, &rel2, &mut |qq| {
-                    matcher::search(qq)
-                }));
+                // 门闩在搜索入口：MB 关闭时 `search_gated_with` 在构造客户端之前就返回
+                // 空候选（源关闭 = 跳过），这条线程不会产生任何 MB 请求（#102 AC1）。
+                let out = match mt_db::open(&mb_db) {
+                    Ok(c) => matcher::search_multi(&q2, &rel2, &mut |qq| matcher::search(&c, qq)),
+                    // 配置库打不开就无从核对开关：按「源关闭 → 跳过」处理（fail-closed，
+                    // 与 `matcher::text_source_on(None, ..)` 同一口径），不猜「开」。
+                    // 返回空候选而不是 Err：Err 会被下面当成「MB 连不上」并
+                    // `mark_busy(120)`，等于配置库抖动一次就把 MB 熔断两分钟。
+                    Err(e) => {
+                        tracing::warn!(error = %e, "配置库不可用，MusicBrainz 按关闭处理");
+                        Ok(Vec::new())
+                    }
+                };
+                let _ = tx.send(out);
             });
             match rx.recv_timeout(std::time::Duration::from_secs(8)) {
                 Ok(Ok(c)) => Ok(c),

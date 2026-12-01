@@ -570,12 +570,24 @@ pub fn source_enabled(conn: &Connection, id: &str) -> Option<bool> {
     None
 }
 
+/// #102 AC1：MusicBrainz **整源**当前是否可以出网。
+///
+/// 所有会向 MB 发请求的调用点（`/api/match` 的发行搜索与录音补全、后台刮削的
+/// 专辑级/文本兜底查询）统一走这里，不再各自读 `sources` JSON 或用
+/// `source_enabled(..).unwrap_or(false)` 手抄一遍判定——两处手抄一旦漂移，
+/// 用户在 `/api/sources` 关掉 MB 也挡不住某一条路径出网。
+///
+/// 语义：显式关闭、或从 `/api/sources` 清单里移除（`sources` JSON 无该条目）
+/// 都是「关」（见 `source_enabled` 对 `SOURCE_ENABLED_IN_SOURCES_JSON` 的处理）。
+pub fn mb_source_enabled(conn: &Connection) -> bool {
+    source_enabled(conn, "musicbrainz").unwrap_or(false)
+}
+
 /// #102 切换 MB 文本兜底调用点时应使用的合成门闩：MB 整源可用**且**文本兜底开关开。
 /// 单独查 `source_enabled("musicbrainz")` 会丢掉用户显式关闭的 `scrape.text_fallback`
 /// （issue #113 / R23-F112-1）；把两道门合成一个判定，调用点就不会漏掉其中一道。
 pub fn mb_text_fallback_enabled(conn: &Connection) -> bool {
-    source_enabled(conn, "musicbrainz").unwrap_or(false)
-        && source_enabled(conn, "text-fallback").unwrap_or(false)
+    mb_source_enabled(conn) && source_enabled(conn, "text-fallback").unwrap_or(false)
 }
 
 /// 可配代理的网络源（每源独立）。
