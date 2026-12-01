@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { t } from "../../i18n";
 import { ApiError, scrapeApi, tracksApi } from "../../api/client";
 import { useReadOnly } from "./useReadOnly";
+import { riskText } from "../review/riskText";
 
 const FIELD_LABEL: Record<string, string> = {
   title: "标题",
@@ -161,7 +162,7 @@ export function QueueBar() {
         )}
         {cur.score !== null && <span className="conf-badge">{(cur.score * 100).toFixed(0)}%</span>}
         {cur.risk !== undefined && (
-          <span className="conf-badge">{t("风险")} {Math.round(cur.risk * 100)}</span>
+          <span className="conf-badge">{t("风险")} {riskText(cur.risk)}</span>
         )}
       </div>
       {cur && (
