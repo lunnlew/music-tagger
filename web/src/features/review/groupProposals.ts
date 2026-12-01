@@ -10,7 +10,7 @@ export type ProposalGroup = {
  * 复刻 Object.entries 的属性枚举顺序：数组索引键（规范数字串且数值 ≤ 2^32-2，即 ECMAScript
  * 的 array index）先按数值升序，其余字符串键保持首次插入顺序（Array.from(map) 默认只有后者）。
  */
-const isIntegerLikeKey = (key: string): boolean =>
+const isArrayIndexKey = (key: string): boolean =>
   /^(0|[1-9]\d*)$/.test(key) && Number(key) <= 2 ** 32 - 2;
 
 /**
@@ -43,7 +43,7 @@ export function groupProposals(
     entries = Object.entries(Object.groupBy(items, keyOf));
   } else {
     // 旧 WebView（WKWebView / WebKitGTK）缺少 ES2024 的 Object.groupBy：
-    // 用 Map 回退，键首次插入顺序与非整数键的原生顺序一致。
+    // 用 Map 回退，键首次插入顺序与非数组索引键的原生顺序一致。
     const map = new Map<string, ScrapeProposalItem[]>();
     for (const p of items) {
       const key = keyOf(p);
@@ -55,7 +55,7 @@ export function groupProposals(
     const integer: [string, ScrapeProposalItem[]][] = [];
     const rest: [string, ScrapeProposalItem[]][] = [];
     for (const entry of map) {
-      (isIntegerLikeKey(entry[0]) ? integer : rest).push(entry);
+      (isArrayIndexKey(entry[0]) ? integer : rest).push(entry);
     }
     integer.sort(([a], [b]) => Number(a) - Number(b));
     entries = [...integer, ...rest];
