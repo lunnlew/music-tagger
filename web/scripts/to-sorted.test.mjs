@@ -19,7 +19,8 @@ import ts from "typescript";
 //
 //   「数组值」只认可静态判定的形态，其余一律按「未知」放行（宁可漏报，不误报合法 iterable）：
 //     - 数组字面量 `[...[1, 2]]`；
-//     - 变量 / 参数：类型标注含 `T[]` / `Array<T>` / `ReadonlyArray<T>`，或初始化式本身是数组值；
+//     - 变量 / 参数：**整体类型**是数组（`T[]` / `Array<T>` / `ReadonlyArray<T>`；`|` 联合只有所有
+//       分支都是数组才算，见盲区 6），或初始化式本身是数组值；
 //     - 函数声明的返回值：返回类型标注、JSDoc `@returns {Array<...>}` / `@returns {...[]}`，
 //       或函数体里所有 `return` 表达式都是数组值；
 //     - `new Array(...)` / `Array(...)` / `Array.from(...)` / `Array.of(...)`；
@@ -30,7 +31,8 @@ import ts from "typescript";
 //   明确**不报**的合法 spread iterable（这些不是数组，拷贝是必要的一步，`js` 指南只反对
 //   「为排序/反转多拷一层数组」）：`[...src.matchAll(re)]`、`[...map.values()]`、`[...map.keys()]`、
 //   `[...map.entries()]`、`[...new Set(...)]`、`[...new Map(...)]`、`[...gen()]`（无法判定的生成器）、
-//   字符串展开、无法解析的标识符。
+//   字符串展开、无法解析的标识符。注意 `Object.keys|values|entries(obj)` 返回的是**数组**，
+//   不在这个白名单里——它们是真浅拷贝，会被报（按接受者 `Object` 与 `map.values()` 区分）。
 //
 // 已知盲区（记录在此，避免把守卫当完备证明）：
 //   1) 只做**块级作用域**的轻量名称解析（取使用点最近的外层绑定）；不处理 `var` 提升、解构、
@@ -42,8 +44,13 @@ import ts from "typescript";
 //   4) 只认「单 spread 数组字面量」：`[...a, ...b].sort()`、`const c = [...a]; c.sort()` 不命中；
 //   5) 生成的 baseline（`*.gen.ts` / `*.generated.ts` 与 generated 目录）不扫描——它们由 Rust DTO
 //      生成、改动会被覆盖，且当前 `src/api/types.gen.ts` 只有类型声明。
+//   6) **union 按未知处理**：类型标注先按顶层 `|` 切分，只有所有分支都确定是数组才判数组；任一支
+//      不是数组就不判红。所以 `Set<number> | number[]`（`Set` 没有 toSorted，`[...x]` 是必要拷贝）、
+//      `T[] | undefined`、`T[] | null` 都放行——方向仍是漏报，不逼开发者给守卫加白名单。
 //
 // 例外登记：`ALLOWLIST` 按「文件 + 命中片段 + 理由」逐条登记，不做整文件跳过；当前为空。
+// `snippet` 在加载时校验：非空且长度 ≥ `MIN_ALLOWLIST_SNIPPET_LENGTH`，否则直接抛错——空 / 过短的
+// snippet 会退化成「同文件全放行」，与「逐条登记」的承诺冲突。
 // 命中时优先改代码（toSorted / toReversed / findLast），确属误报才登记并写清理由。
 
 const WEB_ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -69,6 +76,20 @@ const SKIPPED_FILE_RE = /\.(gen|generated)\.(ts|tsx|mjs)$/;
  * @type {Array<{ file: string, snippet: string, reason: string }>}
  */
 const ALLOWLIST = [];
+
+/** 例外 `snippet` 的最短长度：过短的片段会让「同文件全放行」，与逐条登记的设计冲突。 */
+const MIN_ALLOWLIST_SNIPPET_LENGTH = 12;
+for (const entry of ALLOWLIST) {
+  if (
+    typeof entry.snippet !== "string" ||
+    entry.snippet.trim().length < MIN_ALLOWLIST_SNIPPET_LENGTH
+  ) {
+    throw new Error(
+      `ALLOWLIST 例外必须带非空且长度 ≥ ${MIN_ALLOWLIST_SNIPPET_LENGTH} 的 snippet（否则退化成整文件跳过）：` +
+        JSON.stringify(entry),
+    );
+  }
+}
 
 // ---------- 旧单文件守卫（保留）：ReviewPage 高置信排序 ----------
 
@@ -125,19 +146,59 @@ function scriptKindFor(file) {
   return ts.ScriptKind.JS;
 }
 
-/** 类型标注是否数组：`T[]` / `Array<T>` / `ReadonlyArray<T>`。 */
-const isArrayTypeText = (text) => /\[\s*\]/.test(text) || /\b(Readonly)?Array\s*</.test(text);
-
 /**
- * 类型标注判定：`"array"` / `"not-array"` / `null`（未知）。
- * `not-array` 只覆盖能确认不是数组的基础类型与 Map/Set/迭代器——它们展开后排序是合法的。
- * @param {string | null | undefined} typeText
- * @returns {"array" | "not-array" | null}
+ * 把类型文本按**顶层** `|` 切成各分支，并记录每个分支里是否出现**顶层**空方括号 `[]`（数组后缀）。
+ * `<...>` / `(...)` / `[...]` / `{...}` 内部与字符串字面量里的 `|`、`[]` 不参与切分/判定，
+ * 所以 `Array<string | number>`、`Map<string, number[]>` 不会被当成数组。
+ * @param {string} text
+ * @returns {Array<{ text: string, arraySuffix: boolean }>}
  */
-function typeVerdictOf(typeText) {
-  if (!typeText) return null;
-  const text = typeText.replace(/\s+/g, " ").trim();
-  if (isArrayTypeText(text)) return "array";
+function splitTypeBranches(text) {
+  const branches = [];
+  let current = "";
+  let arraySuffix = false;
+  let depth = 0;
+  const flush = () => {
+    const trimmed = current.trim();
+    if (trimmed) branches.push({ text: trimmed, arraySuffix });
+    current = "";
+    arraySuffix = false;
+  };
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === '"' || ch === "'" || ch === "`") {
+      let end = i + 1;
+      while (end < text.length && text[end] !== ch) end += 1;
+      current += text.slice(i, end + 1);
+      i = end;
+      continue;
+    }
+    if (depth === 0 && ch === "|") {
+      flush();
+      continue;
+    }
+    if (depth === 0 && ch === "[" && text[i + 1] === "]") {
+      arraySuffix = true;
+      current += "[]";
+      i += 1;
+      continue;
+    }
+    if (ch === "<" || ch === "(" || ch === "[" || ch === "{") depth += 1;
+    else if (ch === ">" || ch === ")" || ch === "]" || ch === "}") depth = Math.max(0, depth - 1);
+    current += ch;
+  }
+  flush();
+  return branches;
+}
+
+/** 单支类型（不含顶层 union）是否数组：顶层空的 `[]`，或 `Array<T>` / `ReadonlyArray<T>`。 */
+const isArrayTypeText = (branch) =>
+  branch.arraySuffix || /^(readonly\s+)?(Readonly)?Array\s*</.test(branch.text);
+
+/** 单支类型判定：`array` / `not-array` / `null`（未知）。 */
+function singleTypeVerdict(branch) {
+  if (isArrayTypeText(branch)) return "array";
+  const text = branch.text;
   if (/^(string|number|boolean|bigint|symbol|undefined|null|void|never)\b/.test(text)) {
     return "not-array";
   }
@@ -147,6 +208,25 @@ function typeVerdictOf(typeText) {
   ) {
     return "not-array";
   }
+  return null;
+}
+
+/**
+ * 类型标注判定：`"array"` / `"not-array"` / `null`（未知）。
+ * 判 `array` 要求**整体类型**确定是数组：先按顶层 `|` 切分，所有分支都是数组才算数组；
+ * 任一支不是数组就不判数组（`null` 未知或 `not-array`），union 整体按未知处理（盲区 6）。
+ * `not-array` 只覆盖能确认不是数组的基础类型与 Map/Set/迭代器——它们展开后排序是合法的。
+ * @param {string | null | undefined} typeText
+ * @returns {"array" | "not-array" | null}
+ */
+function typeVerdictOf(typeText) {
+  if (!typeText) return null;
+  const branches = splitTypeBranches(typeText.replace(/\s+/g, " "));
+  if (branches.length === 0) return null;
+  if (branches.length === 1) return singleTypeVerdict(branches[0]);
+  const verdicts = branches.map(singleTypeVerdict);
+  if (verdicts.every((verdict) => verdict === "array")) return "array";
+  if (verdicts.every((verdict) => verdict === "not-array")) return "not-array";
   return null;
 }
 
@@ -333,6 +413,15 @@ function classifyCall(node, ctx, seen) {
       ts.isIdentifier(callee.expression) &&
       callee.expression.text === "Array" &&
       (method === "from" || method === "of")
+    ) {
+      return "array";
+    }
+    // 同名方法看接受者：`Object.keys|values|entries(obj)` 返回**数组**（真浅拷贝，要报），
+    // 而 `map.values()` / `map.keys()` / `map.entries()` 返回迭代器（合法展开，不报）。
+    if (
+      ts.isIdentifier(callee.expression) &&
+      callee.expression.text === "Object" &&
+      (method === "keys" || method === "values" || method === "entries")
     ) {
       return "array";
     }
@@ -570,6 +659,14 @@ const POSITIVE_PROBES = [
     ].join("\n"),
     expected: [{ line: 7, method: "sort" }],
   },
+  {
+    name: "R2：`Object.values(...)` 返回数组（不是迭代器），真浅拷贝必须报",
+    src: [
+      "const sorted = [...Object.values({ a: 3, b: 1 })].sort((a, b) => a - b);",
+      "",
+    ].join("\n"),
+    expected: [{ line: 1, method: "sort" }],
+  },
 ];
 
 test("守卫自检：数组源浅拷贝必须被定位到「文件:行」", () => {
@@ -598,6 +695,8 @@ const SAFE_PROBES = [
   'const x = [..."abc"].sort();',
   "const x = [...unknownThing].reverse();",
   "const x = [...(typeof flag === 'boolean' ? [] : [])].sort();",
+  // R1：union 整体不是数组 → 按未知放行（`Set` 没有 toSorted，`[...x]` 是必要拷贝）。
+  "function f(x: Set<number> | number[]) { return [...x].sort((a, b) => a - b); }",
 ];
 
 test("守卫自检：合法 iterable spread 不得误报（matchAll / Map.values / Set / 生成器 / 字符串）", () => {
