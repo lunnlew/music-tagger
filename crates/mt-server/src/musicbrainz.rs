@@ -82,6 +82,42 @@ pub(crate) fn mark_busy(secs: u64) {
     tracing::warn!(secs, "musicbrainz busy: pausing whole batch");
 }
 
+/// 测试隔离：进程级熔断状态 `BUSY_UNTIL` 会被 503 用例写上（熔断 60 秒），
+/// 同进程里读 `busy_remaining()` 的路径（`api_match`、`api_metrics`、
+/// `textsource`）随之看到「MB 繁忙」。
+///
+/// 守卫的**实际**保证只有两条（R382-02，不要把承诺说大）：
+/// 1. 持锁期间不会有**另一个持锁的写方**（目前只有 503 用例）把状态改成未来时间点；
+/// 2. 拿锁与释放时把状态复位成「不繁忙」。
+///
+/// 读点本身不拿这把锁，仍可能与 503 用例并发——它只够钉住「持锁的这条请求看到的是
+/// 非繁忙」，不足以保证读点在整个进程里都看不到繁忙。
+#[cfg(test)]
+pub(crate) struct BusyStateGuard {
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+#[cfg(test)]
+impl Drop for BusyStateGuard {
+    fn drop(&mut self) {
+        BUSY_UNTIL.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// 取熔断状态的独占守卫：拿锁期间状态被复位，释放时同样复位。
+///
+/// R382-03：守卫持的是 `!Send` 的 `std::sync::MutexGuard`，只能跨 `.await` 用在
+/// `#[tokio::test]` 的 current-thread 运行时里。若把持有它的用例改成
+/// `#[tokio::test(flavor = "multi_thread")]`，需要改用 `tokio::sync::Mutex`
+/// （`.lock().await`）或 `blocking_lock()`，否则编译不过/会阻塞运行时线程。
+#[cfg(test)]
+pub(crate) fn busy_state_guard() -> BusyStateGuard {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    BUSY_UNTIL.store(0, std::sync::atomic::Ordering::Relaxed);
+    BusyStateGuard { _lock: lock }
+}
+
 /// recording 查询唯一的出网工厂：按 `musicbrainz` 源解析代理（界面 > 环境变量 > 直连）。
 /// 回归测试直接断言它解析到该源代理，防止调用点接回 `UreqClient::default()`（直连）。
 fn mb_http_client() -> mt_sources::UreqClient {
@@ -571,6 +607,9 @@ mod tests {
 
     #[test]
     fn recording_preserves_503_busy_semantics() {
+        // 本用例会把进程级 `BUSY_UNTIL` 写上 60 秒；不独占并复位的话，同进程里
+        // 读 `busy_remaining()` 的其它用例会串扰（issue #378 / M-372-2）。
+        let _busy = busy_state_guard();
         let conn = test_conn();
         let fake = FakeMbGet::new(503, "busy");
         let err = recording_with(&conn, "r-busy", &fake).expect_err("must fail on 503");
