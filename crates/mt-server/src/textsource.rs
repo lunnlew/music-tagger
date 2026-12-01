@@ -120,6 +120,7 @@ fn maybe_fallback_with_busy(
 ) -> Fallback {
     // issue #102：统一走 source_enabled 合成门闩——MB 在 /api/sources 里被关掉，
     // 或 scrape.text_fallback 被显式关闭，都不发文本兜底请求。
+    // #102 必须改用 mb_text_fallback_enabled()，不得只用 source_enabled("musicbrainz")。
     // 不能只读缓存里的 scrape.text_fallback：那只反映文本兜底开关，漏掉整个数据源关闭。
     if !crate::config::mb_text_fallback_enabled(conn) {
         return Fallback::Disabled;

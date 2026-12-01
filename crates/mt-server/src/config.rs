@@ -528,15 +528,6 @@ const SOURCE_ENABLED_ALWAYS_ON: &[&str] = &[
     "itunes",
 ];
 
-/// 只写影子键的键名。**只写（write-only）旧兼容数据**：
-/// `source_enabled` 从不读它，见 `migrate_source_enabled`（issue #113 / R24-F112-1）。
-///
-/// #231 显式契约：迁移**有意**写这些影子行（只为兼容仍读该键的旧版本），
-/// `source_enabled` **永不**读影子键；由 `tests::shadow_row_contract_guard` 守卫。
-fn unified_enabled_key(id: &str) -> String {
-    format!("sources.{id}.enabled")
-}
-
 pub(crate) fn parse_enabled(v: &str) -> bool {
     !matches!(
         v.trim().to_ascii_lowercase().as_str(),
@@ -551,7 +542,8 @@ pub(crate) fn parse_enabled(v: &str) -> bool {
 /// 1. 界面写入的旧独立键——**活**的值，迁移后用户再切换或清回默认都必须立即生效；
 /// 2. 旧 spec 默认值 / 环境变量。
 ///
-/// 回填的 `sources.<id>.enabled` 不参与判定：影子键一旦被读取，用户在界面清空
+/// 历史库可能残留的 `sources.<id>.enabled` 影子行不参与判定（唯一写入方
+/// `migrate_source_enabled` 已删除，R24-F112-1）：影子键一旦被读取，用户在界面清空
 /// （`PUT /api/config` 的 `value: null`）后旧值就会复活并冻结开关。
 /// 这条「永不读影子键」的契约由 `tests::shadow_row_contract_guard` 显式守卫（issue #231）。
 #[allow(dead_code)]
@@ -575,35 +567,6 @@ pub fn source_enabled(conn: &Connection, id: &str) -> Option<bool> {
         return Some(true);
     }
     None
-}
-
-/// 把旧独立键里显式保存过的值回填到统一键（幂等）。
-///
-/// 写出的 `sources.<id>.enabled` 行是**只写（write-only）的旧兼容影子数据**：
-/// 仅为兼容仍会读该键的旧版本而保留，`source_enabled` 从不读取它们。
-/// 这只是兼容旧配置的回填，**不参与运行时优先级**：判定永远读上面的活旧键，
-/// 因此迁移不会把界面开关冻结在迁移那一刻（issue #113 / R24-F112-1）。
-/// 「有意写、永不读」由 `tests::shadow_row_contract_guard` 显式守卫：遍历全部 5 个旧 id，
-/// 翻转影子键不得改变判定，改活旧键必须立即生效（issue #231 / R224-L1）。
-#[allow(dead_code)]
-pub fn migrate_source_enabled(conn: &Connection) -> usize {
-    let mut moved = 0;
-    for (id, legacy) in SOURCE_ENABLED_LEGACY {
-        let Some(v) = stored(conn, legacy) else {
-            continue;
-        };
-        let key = unified_enabled_key(id);
-        if read_pref(conn, &key).is_some() {
-            continue;
-        }
-        let _ = conn.execute(
-            "INSERT INTO preference (key, value, updated_at) VALUES (?1, ?2, unixepoch())
-             ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
-            params![key, v.trim()],
-        );
-        moved += 1;
-    }
-    moved
 }
 
 /// #102 切换 MB 文本兜底调用点时应使用的合成门闩：MB 整源可用**且**文本兜底开关开。
@@ -942,32 +905,20 @@ mod tests {
     fn source_enabled_migration_keeps_explicit_off() {
         let c = db();
         save(&c, "acoustid.enabled", Some("0")).unwrap();
-        assert_eq!(migrate_source_enabled(&c), 1, "只搬显式配置过的旧键");
-        let raw: Option<String> = c
-            .query_row(
-                "SELECT value FROM preference WHERE key=?1",
-                params!["sources.acoustid.enabled"],
-                |r| r.get(0),
-            )
-            .ok();
-        assert_eq!(raw.as_deref(), Some("0"), "显式关闭必须原样迁移");
         assert_eq!(source_enabled(&c, "acoustid"), Some(false));
-        // 幂等：再跑一次不再搬
-        assert_eq!(migrate_source_enabled(&c), 0);
     }
 
     #[test]
     fn source_enabled_migration_does_not_enable_defaults() {
         let c = db();
-        assert_eq!(migrate_source_enabled(&c), 0, "未配置的源不写统一键");
         assert_eq!(source_enabled(&c, "discogs"), Some(false));
         assert_eq!(source_enabled(&c, "acoustid"), Some(true));
     }
 
     // issue #231 / R224-L1 —— 契约守卫（contract guard）：
-    // `migrate_source_enabled` **有意**写 `sources.<id>.enabled` 影子行，只为兼容仍读该键的旧版本；
-    // `source_enabled` **永不**读影子键，界面唯一入口是活旧键 SOURCE_ENABLED_LEGACY。
-    // 让判定改读影子键、或迁移不再写影子行，下面两组断言都会立刻失败（issue #113 / R24-F112-1）。
+    // 旧版本可能已在库里留下 `sources.<id>.enabled` 影子行（R24-F112-1 已删除其唯一写入方
+    // `migrate_source_enabled`）；`source_enabled` **永不**读影子键，界面唯一入口是活旧键
+    // SOURCE_ENABLED_LEGACY。若有人把判定改读影子键，下面的断言立刻失败（issue #113）。
     #[test]
     fn shadow_row_contract_guard() {
         assert_eq!(
@@ -976,22 +927,14 @@ mod tests {
             "守卫须覆盖全部 5 个旧独立键；增删旧键须同步复核影子行契约"
         );
         for &(id, legacy) in SOURCE_ENABLED_LEGACY {
-            // 两种初值都走一遍：迁移后的影子行必须与活旧键一致，且始终不参与判定。
+            // 两种初值都走一遍：即使库里残留影子行，判定也只读活旧键。
             for initial in ["0", "1"] {
                 let flipped = if initial == "0" { "1" } else { "0" };
                 let c = db();
                 save(&c, legacy, Some(initial)).unwrap();
-                assert_eq!(
-                    migrate_source_enabled(&c),
-                    1,
-                    "{id}/{initial}: 应只搬这一个显式旧键"
-                );
-                let shadow = unified_enabled_key(id);
-                assert_eq!(
-                    read_pref(&c, &shadow).as_deref(),
-                    Some(initial),
-                    "{id}/{initial}: 迁移有意写出只写影子行"
-                );
+                let shadow = format!("sources.{id}.enabled");
+                // 模拟旧版本迁移残留的影子行（唯一写入方已删除，但历史库可能仍存在）。
+                save(&c, &shadow, Some(initial)).unwrap();
 
                 let decided = source_enabled(&c, id);
                 // 期望值用已知字面量换算，不复用生产的 parse_enabled，避免同义反复。
@@ -1057,12 +1000,13 @@ mod tests {
         assert_eq!(source_enabled(&c, "nfo"), Some(true));
     }
 
-    // issue #113 评审残留：清空界面值后回落到默认，不能从回填的影子键复活旧值。
+    // issue #113 评审残留：清空界面值后回落到默认，不能从残留的影子键复活旧值。
+    // 影子键的唯一写入方（R24-F112-1 已删除）不复存在，但历史库可能仍留有影子行。
     #[test]
-    fn clearing_ui_value_after_migration_returns_to_default() {
+    fn clearing_ui_value_returns_to_default_even_with_shadow_row() {
         let c = db();
         save(&c, "acoustid.enabled", Some("0")).unwrap();
-        assert_eq!(migrate_source_enabled(&c), 1);
+        save(&c, "sources.acoustid.enabled", Some("0")).unwrap(); // 历史库残留的影子行
         save(&c, "acoustid.enabled", None).unwrap();
         assert_eq!(source_enabled(&c, "acoustid"), Some(true));
     }
@@ -1080,7 +1024,7 @@ mod tests {
     }
 
     // issue #113 新 High（R23-F112-1）：scrape.text_fallback 是 #101 点名要统一的旧独立配置，
-    // 用户显式关闭 MB 文本兜底后统一判定必须反映，且迁移不能丢失这个关闭设置。
+    // 用户显式关闭 MB 文本兜底后统一判定必须反映，且切换必须立即生效。
     #[test]
     fn source_enabled_covers_text_fallback_gate() {
         let c = db();
@@ -1094,34 +1038,10 @@ mod tests {
         assert_eq!(source_enabled(&c, "text-fallback"), Some(true));
     }
 
-    #[test]
-    fn migration_carries_text_fallback_off_and_stays_live() {
-        let c = db();
-        save(&c, "scrape.text_fallback", Some("0")).unwrap();
-        assert_eq!(
-            migrate_source_enabled(&c),
-            1,
-            "只搬显式配置过的文本兜底旧键"
-        );
-        let raw: Option<String> = c
-            .query_row(
-                "SELECT value FROM preference WHERE key=?1",
-                params!["sources.text-fallback.enabled"],
-                |r| r.get(0),
-            )
-            .ok();
-        assert_eq!(raw.as_deref(), Some("0"), "显式关闭必须原样迁移");
-        assert_eq!(source_enabled(&c, "text-fallback"), Some(false));
-        // 迁移后界面改回开，必须立即生效（影子键不冻结开关）
-        save(&c, "scrape.text_fallback", Some("1")).unwrap();
-        assert_eq!(source_enabled(&c, "text-fallback"), Some(true));
-        assert_eq!(migrate_source_enabled(&c), 0, "幂等");
-    }
-
     // issue #113 / R23-F112-1：MB 源开着但文本兜底显式关闭时，合成门闩必须为关；
-    // 迁移前后都不能让 MB 文本兜底请求复活。
+    // 切换开关后立即恢复，不能让 MB 文本兜底请求复活。
     #[test]
-    fn mb_text_fallback_gate_keeps_explicit_off_across_migration() {
+    fn mb_text_fallback_gate_keeps_explicit_off() {
         let c = db();
         assert_eq!(source_enabled(&c, "musicbrainz"), Some(true));
         assert!(mb_text_fallback_enabled(&c));
@@ -1130,8 +1050,6 @@ mod tests {
             !mb_text_fallback_enabled(&c),
             "显式关闭后不发 MB 文本兜底请求"
         );
-        assert_eq!(migrate_source_enabled(&c), 1);
-        assert!(!mb_text_fallback_enabled(&c), "迁移后仍关闭");
         save(&c, "scrape.text_fallback", Some("1")).unwrap();
         assert!(mb_text_fallback_enabled(&c), "重新打开后立即恢复");
     }
