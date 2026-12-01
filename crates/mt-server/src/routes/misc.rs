@@ -1121,52 +1121,126 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// 测试用搜索腿预算覆盖（RAII 恢复）。只有走真实 router 的那条用例需要它；
-    /// 全局状态、没有锁，别在多个用例里并发使用（R382-06）。
-    struct SearchBudgetOverride(u64);
+    /// 预算覆盖的串行锁（R399-L1，仅测试态）：`millis()` 取到后存进守卫，
+    /// 守卫析构时（字段析构）释放。并发使用者在这里排队，而不是在彼此的
+    /// 超时窗口里覆盖预算。锁中毒说明上一个持有者在 `millis()` 的 panic 里
+    /// unwind，用 `into_inner` 恢复，与 `crate::musicbrainz::busy_state_guard`
+    /// 同一口径。
+    static SEARCH_BUDGET_OVERRIDE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// 测试用搜索腿预算覆盖（RAII 恢复）。只有走真实 router 的那条用例需要它。
+    /// R399-L1：`millis()` 先取进程级串行锁并把它存进守卫，因此并发使用者会
+    /// 排队。R399-M2：静态值用 CAS 从 0 占用，占不到就响亮失败且不改写静态。
+    struct SearchBudgetOverride {
+        prev: u64,
+        _lock: std::sync::MutexGuard<'static, ()>,
+    }
 
     impl SearchBudgetOverride {
         fn millis(ms: u64) -> Self {
-            let prev = MB_SEARCH_BUDGET_OVERRIDE_MS.swap(ms, Ordering::SeqCst);
-            // issue #395：这是进程级、无锁的测试状态。第二个使用者会在第一个
-            // 超时窗口里覆盖它的预算，`Drop` 时再把值恢复成 0，静默互相影响。
-            // 测试构建里立刻响亮失败；生产构建里这个静态与类型都不存在
-            // （`#[cfg(test)]`），零改动。
-            debug_assert!(
-                prev == 0,
-                "搜索腿预算覆盖是全局无锁测试状态：上一个覆盖值 {prev}ms 尚未恢复；\
-                 同一时刻只允许一个使用者（否则并发用例会在彼此的超时窗口里跑）"
-            );
-            Self(prev)
+            // 先取串行锁（R399-L1）：并发使用者在这里排队，不会在别人的超时
+            // 窗口里覆盖预算。锁中毒时恢复内部值继续——与 busy_state_guard 同口径。
+            // 注意：这把锁不可重入，同一线程再取第二个守卫会阻塞（死锁），所以误用
+            // 路径由下面的用例直接占住静态来验，而不是真的持两个守卫。
+            let lock = SEARCH_BUDGET_OVERRIDE_LOCK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            // 再 CAS 占位（R399-M2）：`swap` 会先写再断言，误用路径上第一个使用者
+            // 的 60000 已被改成 1000，而误用者没有 RAII 实例，静态要等前者的
+            // `Drop` 才回到 0。CAS 失败时静态原样保留，只 panic 报出当前占用值。
+            let prev = MB_SEARCH_BUDGET_OVERRIDE_MS
+                .compare_exchange(0, ms, Ordering::SeqCst, Ordering::SeqCst)
+                .unwrap_or_else(|cur| {
+                    panic!(
+                        "搜索腿预算覆盖已被 {cur}ms 占用：同一时刻只允许一个使用者\
+                         （否则并发用例会在彼此的超时窗口里跑）"
+                    )
+                });
+            Self { prev, _lock: lock }
         }
     }
 
     impl Drop for SearchBudgetOverride {
         fn drop(&mut self) {
-            MB_SEARCH_BUDGET_OVERRIDE_MS.store(self.0, Ordering::SeqCst);
+            // 先写回旧值，再由字段析构释放串行锁（`Drop::drop` 跑在字段之前）。
+            MB_SEARCH_BUDGET_OVERRIDE_MS.store(self.prev, Ordering::SeqCst);
         }
     }
 
-    /// issue #395：预算覆盖是**进程级、无锁**的测试状态。出现第二个使用者时，
-    /// 后者的 `millis()` 会覆盖前者的值、`Drop` 又把静态恢复成 0，静默互相影响。
-    /// `millis()` 里的 `debug_assert!(prev == 0)` 让这种误用在测试构建里立刻响亮
-    /// 失败；这里钉住那条保护真的会触发。
+    /// issue #395 / R399-M2：预算覆盖是**进程级**的测试状态。出现第二个使用者时，
+    /// 后者必须立刻响亮失败，而且**不得**先覆盖前者的值再报错——`swap` 在断言之前
+    /// 时，误用动作本身会把 60000 改成 1000，而误用者没有 RAII 实例，静态要等
+    /// 第一个使用者的 `Drop` 才回到 0：保护反而破坏了被保护的状态。
+    ///
+    /// 这里把静态直接占成 60000ms，模拟「前一个使用者的值尚未恢复」，再取一次
+    /// 覆盖，同时钉住两件事：误用是响亮的；失败路径没有改写静态。不先持一个真实
+    /// 守卫再取第二个：串行锁不可重入，同线程第二次获取会阻塞而不是响亮失败。
     ///
     /// 与 `match_open_failure_on_real_route_...` 串行：两者都持
-    /// `busy_state_guard()`（那条用例本来就用它独占进程级熔断状态），否则并发时
-    /// 第一条覆盖就可能撞上对方尚未恢复的值，把「第二个使用者」误报成第一个。
-    #[cfg(debug_assertions)]
+    /// `busy_state_guard()`（那条用例本来就用它独占进程级熔断状态）。本用例直接
+    /// 写静态、绕过了 `SearchBudgetOverride` 的串行锁，所以仍需这把守卫把它和
+    /// 真正持守卫的用例隔开，否则它可能撞上一个尚未恢复的值。
     #[test]
     fn second_search_budget_override_fails_loudly_in_test_builds() {
         let _busy = crate::musicbrainz::busy_state_guard();
-        let _first = SearchBudgetOverride::millis(60_000);
+        // 占位用 RAII 复位：断言失败或 panic 时也把静态还原成 0，不污染后续用例。
+        struct Occupied;
+        impl Drop for Occupied {
+            fn drop(&mut self) {
+                MB_SEARCH_BUDGET_OVERRIDE_MS.store(0, Ordering::SeqCst);
+            }
+        }
+        let _occupied = Occupied;
+        MB_SEARCH_BUDGET_OVERRIDE_MS.store(60_000, Ordering::SeqCst);
+
         let second = std::panic::catch_unwind(|| SearchBudgetOverride::millis(1_000));
+        let payload = match second {
+            Ok(_) => panic!("第二个预算覆盖使用者必须立刻失败，而不是静默覆盖前者的值"),
+            Err(payload) => payload,
+        };
+        let msg = payload
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| payload.downcast_ref::<&str>().copied())
+            .unwrap_or("<非字符串 panic>");
         assert!(
-            second.is_err(),
-            "第二个预算覆盖使用者必须立刻失败，而不是静默覆盖前者的值"
+            msg.contains("60000"),
+            "失败信息要指出当前已被占用的值：{msg:?}"
         );
-        // 触发点已经 swap 过但没有 RAII 恢复；`_first` 的 Drop 会把静态恢复成
-        // 它看到的 0，这里不额外复位，顺便验证恢复路径没坏。
+        assert_eq!(
+            MB_SEARCH_BUDGET_OVERRIDE_MS.load(Ordering::SeqCst),
+            60_000,
+            "失败的第二使用者不得覆盖第一个使用者的预算值（先 swap 再断言会留下 1000）"
+        );
+    }
+
+    /// R399-L1：静态是进程级状态，覆盖作用域结束后必须回到 0（= 用生产常量），
+    /// 否则后续用例会继承一个假的预算值。顺带钉住串行锁确实在整个作用域内被持有，
+    /// 而不是只在 `millis()` 里短暂取放。
+    ///
+    /// 与另外两条覆盖用例串行：`busy_state_guard` 让本用例与直接写静态的误用
+    /// 用例、以及走真实 router 的那条用例不会互相踩（获取顺序固定为
+    /// `busy_state_guard` → 预算串行锁）。
+    #[test]
+    fn search_budget_override_restores_static_to_zero_after_scope() {
+        let _busy = crate::musicbrainz::busy_state_guard();
+        {
+            let _budget = SearchBudgetOverride::millis(60_000);
+            assert_eq!(
+                MB_SEARCH_BUDGET_OVERRIDE_MS.load(Ordering::SeqCst),
+                60_000,
+                "覆盖作用域内静态应是指定值"
+            );
+            assert!(
+                SEARCH_BUDGET_OVERRIDE_LOCK.try_lock().is_err(),
+                "守卫必须在整个作用域内持有串行锁，否则并发使用者会互相覆盖"
+            );
+        }
+        assert_eq!(
+            MB_SEARCH_BUDGET_OVERRIDE_MS.load(Ordering::SeqCst),
+            0,
+            "覆盖作用域结束后必须恢复成 0，否则后续用例会继承一个假的预算"
+        );
     }
 
     /// M-372-2（接线无测试）：`mb_search_leg_with` 的几条用例都直接调私有函数
