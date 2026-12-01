@@ -2270,8 +2270,22 @@ test("过宽诊断文案：无 `form` 说「片段过宽」并指向 `form`；�
   const looseText = loose.diagnostics[0];
   assert.ok(looseText.includes("片段过宽"), `无 form 的过宽诊断必须说「片段过宽」：${looseText}`);
   assert.ok(
-    looseText.includes("form 形态约束"),
+    looseText.includes("收紧点在于形态"),
+    `无 form 的过宽诊断必须说清收紧点在形态（片段已是最具体）：${looseText}`,
+  );
+  assert.ok(
+    looseText.includes("form 形态约束分别登记"),
     `无 form 的过宽诊断必须指路到 form 形态约束：${looseText}`,
+  );
+  // 反向断言：收紧点**不在**片段 ⇒ 不得出现指错方向的措辞（R409r3-L1″：变异 M-I3 把无 form
+  // 文案退回第 2 轮措辞、重新带上「请写得更具体」时，必须只有本用例变红）。
+  assert.ok(
+    !looseText.includes("请写得更具体"),
+    `无 form 的过宽诊断不得说「请写得更具体」（片段已是最具体，收紧点在形态）：${looseText}`,
+  );
+  assert.ok(
+    !looseText.includes("请把片段写得更具体"),
+    `无 form 的过宽诊断不得说「请把片段写得更具体」（片段只能匹配命中首行，已是最具体）：${looseText}`,
   );
 
   // (2) 带 `form`：收紧点是 `form`（片段只能匹配命中首行、已是最具体）。
@@ -2288,6 +2302,61 @@ test("过宽诊断文案：无 `form` 说「片段过宽」并指向 `form`；�
     !boundText.includes("请把片段写得更具体"),
     `带 form 的过宽诊断不得再把责任推给片段（片段已是最具体）：${boundText}`,
   );
+});
+
+test("登记指向没有命中的文件 ⇒ 不产诊断、不影响放行结果（R409r3-L2″ / #407）", () => {
+  // 文件头口径：「`form` 没匹配上」时产出诊断，但**该文件本身没有任何命中**时保持静默
+  // （无法区分「登记写错」与「违规已修」）。这条早退此前无用例看守：变异 M-I4（去掉早退）
+  // 会让每条登记在**别的文件**上都被当成「form 没命中」而误报诊断。
+  const src = ["const arr = [3, 1, 2];", "[...arr].sort((x, y) => x - y);", ""].join("\n");
+
+  const bare = scanProbe(src, []);
+  assert.equal(bare.hits.length, 1, "探针本身必须命中一条写法（否则用例空转）");
+
+  const applied = scanProbe(src, [
+    {
+      file: "src/never-scanned.ts",
+      snippet: "[...arr].sort",
+      reason: "指向另一个文件",
+      form: "[ctx:bare]",
+    },
+  ]);
+  assert.equal(applied.hits.length, 1, "别的文件的登记不得影响本文件的放行结果");
+  assert.deepEqual(
+    applied.diagnostics,
+    [],
+    "登记指向的文件没有命中 ⇒ 保持静默（不能误报「形态约束未命中」）",
+  );
+});
+
+test("形态约束未命中的诊断：片段本身没命中时，候选形态键回退到该文件的全部命中（R409r3-L2″ / #407）", () => {
+  // 片段本身没命中任何命中（片段也写错了）时，诊断里的「候选形态键」必须回退到该文件的**全部**
+  // 命中形态键，而不是空列表（否则诊断失去用处）。变异 M-I5（去掉回退）必须让本用例变红。
+  const src = [
+    "const arr = [3, 1, 2];",
+    "if (arr.length > 0) [...arr].sort((x, y) => x - y);",
+    "[...arr].sort((x, y) => x - y);",
+    "",
+  ].join("\n");
+
+  const bare = scanProbe(src, []);
+  assert.equal(bare.hits.length, 2, "探针本身必须命中两条写法（否则用例空转）");
+  const forms = [...formKeysOf(bare.hits)];
+  assert.equal(forms.length, 2, "两条命中的形态键必须不同（否则本用例空转）");
+
+  const applied = scanProbe(src, [
+    { file: bare.file, snippet: "[...nothing-matches]", reason: "拼错的片段", form: "[ctx:bare]" },
+  ]);
+  assert.equal(applied.hits.length, 2, "没命中的登记不得放行任何命中");
+  assert.equal(applied.diagnostics.length, 1, "形态约束未命中必须产出诊断");
+  const diag = applied.diagnostics[0];
+  assert.ok(diag.includes("候选形态键"), `诊断必须给出候选形态键：${diag}`);
+  for (const form of forms) {
+    assert.ok(
+      diag.includes(form),
+      `片段没命中时，候选形态键必须回退到该文件的全部命中形态键（${form}）：${diag}`,
+    );
+  }
 });
 
 test("形态键含祖先种类链：`return [...x].sort()` 与 `return`⏎`[...x].sort()` 必须不同（R397-L1/H1）", () => {
