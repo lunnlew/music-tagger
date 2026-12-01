@@ -68,9 +68,13 @@ test("riskText keeps the existing rendering for non-finite input", () => {
 //        - 多层括号 / `as` / `<T>` 断言 / `!` / `satisfies`；
 //        - 本地别名 `const r = item.risk; riskText(r)`（可链式，作用域取最近的块）；
 //          该别名若在作用域内**被再次赋值**（`r = 0` / `r++` / `for (r of …)` /
-//          解构赋值 `({ r } = x)` / `[r] = x`），不信任 → 判红（#377 R371-03、#385 F385-03）；
-//          嵌套的**同名新绑定**（函数参数、块内 `let`/`const`、`for`/`for-of`/`for-in` 头部、
-//          `catch (r)`）是另一个变量，里面的赋值不算外层别名被赋值（#385 F385-02）；
+//          解构赋值 `({ r } = x)` / `[r] = x` / `for ({ r } of …)` / `for ([r] of …)`），
+//          不信任 → 判红（#377 R371-03、#385 F385-03、#394 F391-02）；
+//          嵌套的**同名新绑定**（函数参数、块内 `let`/`const` 及其解构声明、
+//          `for`/`for-of`/`for-in` 头部的 `let`/`const`（含解构）、`catch (r)` /
+//          `catch ({ r })`）是另一个变量，里面的赋值不算外层别名被赋值（#385 F385-02、
+//          #394 F391-03）；块级 `var` **不是**新绑定（函数作用域），同一 `var` 绑定的
+//          赋值仍判红（#394 F391-01）；
 //        - `item["risk"]`（字符串下标等价于点访问）；
 //        - `item?.risk ?? 0`（外层已有 `item.risk !== undefined` 守卫，等价写法）。
 //      解析不出来的实参（字面量、计算式、别的属性、未知标识符）一律算回归。
@@ -99,11 +103,14 @@ test("riskText keeps the existing rendering for non-finite input", () => {
 //     `{cond ? <b>{riskText(x)}</b> : 42}`（#385 F385-01；旧实现只查第一个容器 → 曾漏检）；
 //   - 模板字符串只接受「唯一插值、无静态文本」的等价包裹（`` `${riskText(x)}` ``）；
 //     带静态文本 / 多插值的模板属**未登记**写法，会响亮变红（fail-closed，按需显式登记）；
-//   - 不解析跨函数别名、跨文件导出、**解构声明**（`const { risk } = item`）与 `this.x` 形态；
+//   - 不解析跨函数别名、跨文件导出、作为**别名初始化式**的解构声明（`const { risk } = item`）
+//     与 `this.x` 形态（解构声明仅用于**同名遮蔽建模**，见第 2 条）；
 //   - 别名解析只查**初始化式**：别名在作用域内被再次赋值（`r = 0` / `r++` / `for (r of …)` /
-//     解构赋值 `({ r } = x)` / `[r] = x`）时判红（#385 F385-03 补齐解构左值）；
-//     嵌套的**同名新绑定**（函数参数、块内 `let`/`const`、`for`/`for-of`/`for-in` 头部、
-//     `catch (r)`）是另一个变量，里面的赋值不算外层别名被赋值（#385 F385-02）；
+//     解构赋值 `({ r } = x)` / `[r] = x` / `for ({ r } of …)` / `for ([r] of …)`）时判红
+//     （#385 F385-03、#394 F391-02）；嵌套的**同名新绑定**（函数参数、块内 `let`/`const`
+//     及其解构声明、`for`/`for-of`/`for-in` 头部的 `let`/`const`（含解构）、`catch (r)` /
+//     `catch ({ r })`）是另一个变量，里面的赋值不算外层别名被赋值（#385 F385-02、#394 F391-03）；
+//     块级 `var` 不是新绑定，同一 `var` 绑定的赋值仍判红（#394 F391-01）；
 //   - 实参判定是**路径文本**匹配：形如 `item.risk` 即通过，不追 `item` 本身从哪来
 //     （局部遮蔽成对象字面量同样通过；这是旧写法的同一盲区，不是本次新引入的）；
 //   - 不认 `riskText` 自身的别名 / 命名空间导入（`import { riskText as rt }`、`R.riskText(...)`），
@@ -356,12 +363,23 @@ function findBinding(useNode, name) {
   return null;
 }
 
-/** 会不会开新作用域（或声明同名新绑定）的节点（函数 / 块 / for 头部 / catch 参数）。 */
-function isScopeBoundary(node) {
+/** 函数作用域节点（含方法 / 访问器）：参数与函数级 var 会遮蔽外层同名绑定。 */
+function isFunctionScope(node) {
   return (
     ts.isFunctionDeclaration(node) ||
     ts.isFunctionExpression(node) ||
     ts.isArrowFunction(node) ||
+    ts.isMethodDeclaration(node) ||
+    ts.isConstructorDeclaration(node) ||
+    ts.isGetAccessorDeclaration(node) ||
+    ts.isSetAccessorDeclaration(node)
+  );
+}
+
+/** 会不会开新作用域（或声明同名新绑定）的节点（函数 / 块 / for 头部 / catch 参数）。 */
+function isScopeBoundary(node) {
+  return (
+    isFunctionScope(node) ||
     ts.isClassDeclaration(node) ||
     ts.isBlock(node) ||
     ts.isForStatement(node) ||
@@ -371,44 +389,93 @@ function isScopeBoundary(node) {
   );
 }
 
-/** 该作用域节点是否自己声明了同名绑定（会遮蔽外层同名变量）。 */
-function declaresNameInScope(node, name) {
-  if (
-    ts.isFunctionDeclaration(node) ||
-    ts.isFunctionExpression(node) ||
-    ts.isArrowFunction(node)
-  ) {
-    for (const parameter of node.parameters) {
-      if (ts.isIdentifier(parameter.name) && parameter.name.text === name) return true;
+/** 从绑定名（标识符 / 对象 / 数组解构，含默认值与 rest）递归收集绑定的名字。 */
+function collectBindingNames(name, out) {
+  if (!name) return out;
+  if (ts.isIdentifier(name)) {
+    out.add(name.text);
+  } else if (ts.isObjectBindingPattern(name) || ts.isArrayBindingPattern(name)) {
+    for (const element of name.elements) {
+      if (ts.isBindingElement(element)) collectBindingNames(element.name, out);
     }
   }
+  return out;
+}
+
+/** 绑定名是否声明了 target（解构声明也拆开看）。 */
+function bindingDeclares(name, target) {
+  return collectBindingNames(name, new Set()).has(target);
+}
+
+/**
+ * 函数级（函数作用域）是否声明了 name：参数 + 函数体内 hoist 的 `var` / 函数声明。
+ *
+ * `var` 不产生块级绑定（F391-01），所以只能在**函数边界**上识别；块扫描不能把它当新绑定。
+ * 嵌套函数是另一个函数作用域，扫描时提前返回。
+ */
+function functionScopeDeclaresName(fn, name) {
+  for (const parameter of fn.parameters) {
+    if (bindingDeclares(parameter.name, name)) return true;
+  }
+  if (!fn.body || !ts.isBlock(fn.body)) return false; // 简洁箭头函数体 / 无 body 的声明
+  let found = false;
+  const walk = (node) => {
+    if (found) return;
+    if (ts.isFunctionDeclaration(node)) {
+      if (node.name?.text === name) found = true;
+      return;
+    }
+    if (isFunctionScope(node)) return; // 嵌套函数（含方法）是另一个函数作用域
+    if (ts.isVariableDeclarationList(node)) {
+      if ((node.flags & ts.NodeFlags.BlockScoped) === 0) {
+        for (const decl of node.declarations) {
+          if (bindingDeclares(decl.name, name)) {
+            found = true;
+            return;
+          }
+        }
+      }
+      return;
+    }
+    ts.forEachChild(node, walk);
+  };
+  walk(fn.body);
+  return found;
+}
+
+/** 该作用域节点是否自己声明了同名绑定（会遮蔽外层同名变量）。 */
+function declaresNameInScope(node, name) {
+  if (isFunctionScope(node)) {
+    return functionScopeDeclaresName(node, name);
+  }
   // for / for-of / for-in 头部的 `let`/`const r` 是**新绑定**（块级作用域），循环体里的
-  // `r = 1` 赋给的是它（#385 F385-02）；`var r` 不产生新绑定，仍算外层别名被赋值。
+  // `r = 1` 赋给的是它（#385 F385-02）；解构声明同样是新绑定（#394 F391-03）。
+  // `var r` 不产生新绑定，仍算外层别名被赋值。
   if (ts.isForStatement(node) || ts.isForOfStatement(node) || ts.isForInStatement(node)) {
     const initializer = node.initializer;
     if (
       initializer &&
       ts.isVariableDeclarationList(initializer) &&
-      (initializer.flags & ts.NodeFlags.BlockScoped) !== 0 &&
-      initializer.declarations.some(
-        (decl) => ts.isIdentifier(decl.name) && decl.name.text === name,
-      )
+      (initializer.flags & ts.NodeFlags.BlockScoped) !== 0
     ) {
-      return true;
+      return initializer.declarations.some((decl) => bindingDeclares(decl.name, name));
     }
+    return false;
   }
-  // `catch (r)` 参数也是新绑定，catch 块里的赋值不该算到外层别名头上（#385 F385-02）。
+  // `catch (r)` / `catch ({ r })` 参数也是新绑定，catch 块里的赋值不该算到外层别名头上
+  // （#385 F385-02、#394 F391-03）。
   if (ts.isCatchClause(node) && node.variableDeclaration) {
-    const declaration = node.variableDeclaration;
-    if (ts.isIdentifier(declaration.name) && declaration.name.text === name) return true;
+    return bindingDeclares(node.variableDeclaration.name, name);
   }
   const lists = statementListsOf(node);
   if (!lists) return false;
   for (const statements of lists) {
     for (const statement of statements) {
       if (!ts.isVariableStatement(statement)) continue;
+      // 块内 `var` 是函数级绑定，**不是**新绑定（#394 F391-01）：块扫描只认 let/const。
+      if ((statement.declarationList.flags & ts.NodeFlags.BlockScoped) === 0) continue;
       for (const decl of statement.declarationList.declarations) {
-        if (ts.isIdentifier(decl.name) && decl.name.text === name) return true;
+        if (bindingDeclares(decl.name, name)) return true;
       }
     }
   }
@@ -468,7 +535,17 @@ function isAssignmentTo(node, name) {
   }
   if (ts.isForOfStatement(node) || ts.isForInStatement(node)) {
     const target = unwrapExpression(node.initializer);
-    return Boolean(target) && ts.isIdentifier(target) && target.text === name;
+    if (!target) return false;
+    if (ts.isVariableDeclarationList(target)) {
+      // `var` 头部不产生新绑定，仍是同一函数级变量的赋值；`let`/`const` 头部已在
+      // `declaresNameInScope` 的遮蔽边界处提前跳过（#385 F385-02、#394 F391-02）。
+      return (
+        (target.flags & ts.NodeFlags.BlockScoped) === 0 &&
+        target.declarations.some((decl) => bindingDeclares(decl.name, name))
+      );
+    }
+    // `for ({ r } of …)` / `for ([r] of …)` 是**解构赋值**，不是声明（#394 F391-02）。
+    return destructuringTargets(name, target);
   }
   return false;
 }
@@ -1631,4 +1708,255 @@ test("守卫自检 + 端到端 #385 F385-05 表达式 className 不得报「找�
     ),
     `动态 className 必须报「找不到徽标」并提示 className 限制，实际：\n${dynamicProblems.join("\n")}`,
   );
+});
+
+// ---------- #394：评审残余 5 条 Low（var 口径 / 解构赋值 / 解构遮蔽 / 逐层正向夹具 / 三分支夹具） ----------
+//
+// F391-01：块级 `var` 被当成同名新绑定（`declaresNameInScope` 的块扫描不区分 var / let），
+//   于是嵌套块里只要出现 `var r`，整块被跳过，块内对**同一 var 绑定**的 `r = 0` 不再计入
+//   ⇒ fail open。修法：块扫描只认 `NodeFlags.BlockScoped`（let/const）；函数边界单独识别
+//   函数级 var / function 声明。
+// F391-02：`for ({ r } of xs)` / `for ([r] of xs)` 是**赋值**（不是声明），for-of/for-in
+//   分支只认裸标识符 ⇒ fail open。修法：左值走 `destructuringTargets`（var 头部按函数级
+//   绑定判定；let/const 头部已在遮蔽边界提前跳过）。
+// F391-03：解构**声明**（`for (const { r } of …)` / `catch ({ r })`）没被识别成同名新绑定，
+//   合法写法被误判「外层别名被再次赋值」。修法：绑定名从 BindingName 递归收集
+//   （对象 / 数组解构、默认值、rest）。
+// F391-04：逐层校验缺正向夹具——把 step 3 改成「只看第一层」（`return parent === badge`）
+//   后旧 23 条全绿。补 `{}` 括号 / `as` / 返回 JSX 的 IIFE 三类多层等价写法（必须绿）。
+// F391-05：`destructuringTargets` 的 `{ a: r }` / `[r = 0]` / `...rest` 三分支无夹具。
+
+test("守卫自检 + 端到端 #394 F391-01 块内 var 同名是同一绑定，真实二次赋值必须变红", () => {
+  for (const target of R371_TARGETS) {
+    const expression = `{(() => { var r = ${target.property}; { var r; r = 0; } return riskText(r); })()}`;
+    const label = `${target.where}块内 var 同绑定 + 二次赋值`;
+    const problems = expectRejected(
+      target.probeSpec,
+      target.probe({ expression }),
+      label,
+    );
+    assert.ok(
+      problems.some((problem) => problem.includes("再次赋值")),
+      `${label}：块内 var 是同一函数级绑定，必须报「别名被再次赋值」，实际：\n${problems.join("\n")}`,
+    );
+    const mutantProblems = expectRejected(
+      target.spec,
+      mutateRiskExpression(target.spec.src, target.spec, expression),
+      `${label}（真实文件）`,
+    );
+    assert.ok(
+      mutantProblems.some((problem) => problem.includes("再次赋值")),
+      `${label}（真实文件）：必须报「别名被再次赋值」，实际：\n${mutantProblems.join("\n")}`,
+    );
+    // 等价写法：嵌套函数里的同名 `var` 是**另一个函数作用域**的绑定，不得算到外层别名头上。
+    expectAccepted(
+      target.probeSpec,
+      target.probe({
+        expression: `{(() => { let r = ${target.property}; (() => { var r = 0; r = 1; })(); return riskText(r); })()}`,
+      }),
+      `${target.where}嵌套函数 var 同名遮蔽`,
+    );
+  }
+});
+
+test("守卫自检 + 端到端 #394 F391-02 for-of / for-in 的解构赋值目标必须判红", () => {
+  for (const target of R371_TARGETS) {
+    const forms = [
+      [
+        "for-of 对象解构赋值",
+        `{(() => { let r = ${target.property}; for ({ r } of [{ r: 0 }]) {} return riskText(r); })()}`,
+      ],
+      [
+        "for-in 对象解构赋值",
+        `{(() => { let r = ${target.property}; for ({ r } in { k: 0 }) {} return riskText(r); })()}`,
+      ],
+      [
+        "for-of 数组解构赋值",
+        `{(() => { let r = ${target.property}; for ([r] of [[0]]) {} return riskText(r); })()}`,
+      ],
+    ];
+    for (const [form, expression] of forms) {
+      const label = `${target.where}${form}`;
+      const problems = expectRejected(target.probeSpec, target.probe({ expression }), label);
+      assert.ok(
+        problems.some((problem) => problem.includes("再次赋值")),
+        `${label}：解构赋值目标必须报「别名被再次赋值」，实际：\n${problems.join("\n")}`,
+      );
+    }
+    const [form, expression] = forms[0];
+    const mutantProblems = expectRejected(
+      target.spec,
+      mutateRiskExpression(target.spec.src, target.spec, expression),
+      `${target.where}真实文件${form}`,
+    );
+    assert.ok(
+      mutantProblems.some((problem) => problem.includes("再次赋值")),
+      `${target.where}真实文件${form}：必须报「别名被再次赋值」，实际：\n${mutantProblems.join("\n")}`,
+    );
+  }
+});
+
+test("守卫自检 #394 F391-03 for / catch 的解构声明遮蔽不得误红", () => {
+  for (const target of R371_TARGETS) {
+    const sources = [
+      [
+        "for-of 对象解构声明遮蔽",
+        `{(() => { let r = ${target.property}; for (const { r } of [{ r: 0 }]) { r = 1; } return riskText(r); })()}`,
+      ],
+      [
+        "for-of 数组解构声明遮蔽",
+        `{(() => { let r = ${target.property}; for (const [r] of [[0]]) { r = 1; } return riskText(r); })()}`,
+      ],
+      [
+        "catch 对象解构参数遮蔽",
+        `{(() => { let r = ${target.property}; try { r; } catch ({ r }) { r = 1; } return riskText(r); })()}`,
+      ],
+      [
+        "catch 数组解构参数遮蔽",
+        `{(() => { let r = ${target.property}; try { r; } catch ([r]) { r = 1; } return riskText(r); })()}`,
+      ],
+      [
+        "嵌套块解构声明遮蔽",
+        `{(() => { let r = ${target.property}; { const { r } = { r: 0 }; r = 1; } return riskText(r); })()}`,
+      ],
+    ];
+    for (const [form, expression] of sources) {
+      expectAccepted(target.probeSpec, target.probe({ expression }), `${target.where}${form}`);
+    }
+  }
+});
+
+test("守卫自检 + 端到端 #394 F391-04 多层保值包装（括号 / as / 返回 JSX 的 IIFE）不得误红", () => {
+  for (const target of R371_TARGETS) {
+    const forms = [
+      ["括号包裹嵌套元素", `{(<b>{riskText(${target.property})}</b>)}`],
+      ["as 包裹嵌套元素", `{(<b>{riskText(${target.property})}</b>) as unknown}`],
+      ["返回 JSX 的 IIFE", `{(() => <b>{riskText(${target.property})}</b>)()}`],
+      ["括号 + as 多层包裹", `{((((<b>{riskText(${target.property})}</b>) as unknown)))}`],
+    ];
+    for (const [form, expression] of forms) {
+      const label = `${target.where}${form}`;
+      expectAccepted(target.probeSpec, target.probe({ expression }), label);
+      expectAccepted(
+        target.spec,
+        mutateRiskExpression(target.spec.src, target.spec, expression),
+        `${label}（真实文件）`,
+      );
+    }
+  }
+});
+
+test("守卫自检 #394 F391-05 解构三分支（{ a: r } / [r = 0] / ...rest）必须判红", () => {
+  for (const target of R371_TARGETS) {
+    const forms = [
+      [
+        "对象属性重命名 { a: r }",
+        `{(() => { let r = ${target.property}; ({ a: r } = { a: 0 }); return riskText(r); })()}`,
+      ],
+      [
+        "数组默认值 [r = 0]",
+        `{(() => { let r = ${target.property}; [r = 0] = []; return riskText(r); })()}`,
+      ],
+      [
+        "数组 rest [...r]",
+        `{(() => { let r = ${target.property}; [...r] = []; return riskText(r); })()}`,
+      ],
+      [
+        "对象 rest { ...r }",
+        `{(() => { let r = ${target.property}; ({ ...r } = {}); return riskText(r); })()}`,
+      ],
+    ];
+    for (const [form, expression] of forms) {
+      const label = `${target.where}${form}`;
+      const problems = expectRejected(target.probeSpec, target.probe({ expression }), label);
+      assert.ok(
+        problems.some((problem) => problem.includes("再次赋值")),
+        `${label}：解构赋值目标必须报「别名被再次赋值」，实际：\n${problems.join("\n")}`,
+      );
+    }
+  }
+});
+
+// ---------- #400：review-400 的 2 条 Low —— 本轮新增行为零夹具 ----------
+//
+// F400-01：`isAssignmentTo` 的 `for (var …)` 头部分支把「空循环体」也算作赋值（var 不产生
+//   新绑定，循环头本身就在写同一函数级变量）。此前只有循环体内再写一次 `r = 1` 的用例，
+//   把该分支改成 `return false` 仍 28/28 全绿 ⇒ 分支零覆盖。补两条**空循环体**必须红。
+// F400-02：`functionScopeDeclaresName` 对 method / constructor / accessor 的函数级 `var`
+//   建模（`isFunctionScope` 含方法 / 访问器）；缺夹具时删掉该扫描不会变红。
+// F400-03：参数解构（`({ r }) => …` / `([r]) => …`）经 `bindingDeclares` 进入遮蔽集合；
+//   只认标识符的参数扫描会把它误判成外层别名被赋值。
+// F400-04：嵌套函数内的**函数声明名**（`function r() {}`）也是同名新绑定；删掉该识别后，
+//   函数体里的 `r = 0` 会被误算到外层别名头上。
+
+test("守卫自检 #400 F400-01 for (var …) 头部的空循环体也必须判红", () => {
+  for (const target of R371_TARGETS) {
+    const forms = [
+      [
+        "for-of var 头部空循环体",
+        `{(() => { var r = ${target.property}; for (var r of [0]) {} return riskText(r); })()}`,
+      ],
+      [
+        "for-of var 解构头部空循环体",
+        `{(() => { var r = ${target.property}; for (var { r } of [{ r: 0 }]) {} return riskText(r); })()}`,
+      ],
+    ];
+    for (const [form, expression] of forms) {
+      const label = `${target.where}${form}`;
+      const problems = expectRejected(target.probeSpec, target.probe({ expression }), label);
+      assert.ok(
+        problems.some((problem) => problem.includes("再次赋值")),
+        `${label}：for (var …) 头部就是同一函数级变量的赋值，必须报「别名被再次赋值」，实际：\n${problems.join("\n")}`,
+      );
+    }
+  }
+});
+
+test("守卫自检 #400 F400-02 method / constructor / accessor 的函数级 var 遮蔽不得误红", () => {
+  for (const target of R371_TARGETS) {
+    const sources = [
+      [
+        "method 内 var",
+        `{(() => { let r = ${target.property}; class C { m() { var r; r = 1; } } new C().m(); return riskText(r); })()}`,
+      ],
+      [
+        "constructor 内 var",
+        `{(() => { let r = ${target.property}; class C { constructor() { var r; r = 1; } } new C(); return riskText(r); })()}`,
+      ],
+      [
+        "accessor 内 var",
+        `{(() => { let r = ${target.property}; const o = { get x() { var r; r = 1; return 0; } }; o.x; return riskText(r); })()}`,
+      ],
+    ];
+    for (const [form, expression] of sources) {
+      expectAccepted(target.probeSpec, target.probe({ expression }), `${target.where}${form}`);
+    }
+  }
+});
+
+test("守卫自检 #400 F400-03 参数解构遮蔽不得误红", () => {
+  for (const target of R371_TARGETS) {
+    const sources = [
+      [
+        "对象参数解构",
+        `{(() => { let r = ${target.property}; (({ r }) => { r = 1; })({ r: 0 }); return riskText(r); })()}`,
+      ],
+      [
+        "数组参数解构",
+        `{(() => { let r = ${target.property}; (([r]) => { r = 1; })([0]); return riskText(r); })()}`,
+      ],
+    ];
+    for (const [form, expression] of sources) {
+      expectAccepted(target.probeSpec, target.probe({ expression }), `${target.where}${form}`);
+    }
+  }
+});
+
+test("守卫自检 #400 F400-04 函数声明名遮蔽不得误红", () => {
+  for (const target of R371_TARGETS) {
+    const expression =
+      `{(() => { let r = ${target.property}; function inner() { function r() {} r = 0; } ` +
+      "inner(); return riskText(r); })()}";
+    expectAccepted(target.probeSpec, target.probe({ expression }), `${target.where}函数声明名遮蔽`);
+  }
 });
