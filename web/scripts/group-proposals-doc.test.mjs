@@ -306,9 +306,8 @@ function findGroupProposalsDecl(src) {
  */
 function leadingJsDocOf(src, decl) {
   const ranges = ts.getLeadingCommentRanges(src, decl.getFullStart()) ?? [];
-  const jsdoc = [...ranges]
-    .reverse()
-    .find((range) => src.startsWith("/**", range.pos));
+  // ranges 是数组：用 findLast 从后往前找，替代 [...ranges].reverse().find()（#337，避免多一层浅拷贝）。
+  const jsdoc = ranges.findLast((range) => src.startsWith("/**", range.pos));
   return jsdoc ? src.slice(jsdoc.pos, jsdoc.end) : "";
 }
 
