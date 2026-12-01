@@ -1,23 +1,640 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
+import { join, relative, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import ts from "typescript";
 
-// 遗留模式（legacy:js/copying-array-methods）：highFirst 排序曾用 [...list].sort()，
-// 多分配一层浅拷贝。modern-web-guidance `js` 要求用 copying 方法 toSorted()。
-const src = readFileSync(
+// 遗留模式（legacy:js/copying-array-methods，modern-web-guidance `js`）：先 `[...arr]` 浅拷贝再
+// `.sort()` / `.reverse()`（就地改副本），等价语义应使用 copying 方法：
+//   `[...arr].sort(fn)`    → `arr.toSorted(fn)`
+//   `[...arr].reverse()`   → `arr.toReversed()`（或 `.findLast()` / `.at(-1)` 等直接表达式）
+//
+// #337：本守卫原先只检查 ReviewPage.tsx 一个文件（见下方保留的单文件用例），其余文件里的同类
+// 写法可以静默存在。现在扩成**全树扫描** `web/src/**/*.{ts,tsx}` 与 `web/scripts/*.mjs`。
+//
+// 判定口径（AST 判定，不是正则匹配——正则分不清代码、字符串、注释，也数不清嵌套括号）：
+//   命中 = CallExpression，callee 是 `.sort` / `.reverse`，接收者是**恰好含一个 spread 元素**的
+//   数组字面量，且该 spread 的源被判定为「数组值」。
+//
+//   「数组值」只认可静态判定的形态，其余一律按「未知」放行（宁可漏报，不误报合法 iterable）：
+//     - 数组字面量 `[...[1, 2]]`；
+//     - 变量 / 参数：类型标注含 `T[]` / `Array<T>` / `ReadonlyArray<T>`，或初始化式本身是数组值；
+//     - 函数声明的返回值：返回类型标注、JSDoc `@returns {Array<...>}` / `@returns {...[]}`，
+//       或函数体里所有 `return` 表达式都是数组值；
+//     - `new Array(...)` / `Array(...)` / `Array.from(...)` / `Array.of(...)`；
+//     - 返回数组实例的方法：split / map / filter / slice / concat / flat / flatMap / toSorted /
+//       toReversed / toSpliced / with；
+//     - `x ?? []` / `x || []`（数组字面量兜底）——**刻意放宽的启发式**，见下方盲区。
+//
+//   明确**不报**的合法 spread iterable（这些不是数组，拷贝是必要的一步，`js` 指南只反对
+//   「为排序/反转多拷一层数组」）：`[...src.matchAll(re)]`、`[...map.values()]`、`[...map.keys()]`、
+//   `[...map.entries()]`、`[...new Set(...)]`、`[...new Map(...)]`、`[...gen()]`（无法判定的生成器）、
+//   字符串展开、无法解析的标识符。
+//
+// 已知盲区（记录在此，避免把守卫当完备证明）：
+//   1) 只做**块级作用域**的轻量名称解析（取使用点最近的外层绑定）；不处理 `var` 提升、解构、
+//      循环变量泄漏等细节，取不到绑定时按未知放行（方向是漏报）；
+//   2) 不做跨文件解析：import 进来的数组常量 / 类型看不到（漏报）；属性访问 `this.rows` /
+//      `obj.items` 也不解析（漏报）；
+//   3) `x ?? []` 在左值为「非空且非数组」时理论上仍可迭代（例如字符串），会被误报；这是为了
+//      抓住 #337 真实回归形态（`getLeadingCommentRanges(...) ?? []`）刻意接受的启发式；
+//   4) 只认「单 spread 数组字面量」：`[...a, ...b].sort()`、`const c = [...a]; c.sort()` 不命中；
+//   5) 生成的 baseline（`*.gen.ts` / `*.generated.ts` 与 generated 目录）不扫描——它们由 Rust DTO
+//      生成、改动会被覆盖，且当前 `src/api/types.gen.ts` 只有类型声明。
+//
+// 例外登记：`ALLOWLIST` 按「文件 + 命中片段 + 理由」逐条登记，不做整文件跳过；当前为空。
+// 命中时优先改代码（toSorted / toReversed / findLast），确属误报才登记并写清理由。
+
+const WEB_ROOT = fileURLToPath(new URL("..", import.meta.url));
+
+/** 扫描根（相对 web/）：只扫手写代码与脚本；e2e / 构建产物不在本守卫范围。 */
+const SCAN_ROOTS = ["src", "scripts"];
+const SCAN_FILE_RE = /\.(ts|tsx|mjs)$/;
+/** 跳过目录：依赖、构建产物、覆盖率、生成目录。 */
+const SKIPPED_DIRS = new Set([
+  "node_modules",
+  "dist",
+  "build",
+  "coverage",
+  "generated",
+  "__generated__",
+]);
+/** 跳过生成的 baseline 文件（改动会被生成器覆盖，见头部盲区 5）。 */
+const SKIPPED_FILE_RE = /\.(gen|generated)\.(ts|tsx|mjs)$/;
+
+/**
+ * 允许保留的例外：`{ file, snippet, reason }`。
+ * 命中行的 `file` 完全相同且源码片段包含 `snippet` 时才放行——不做整文件跳过。
+ * @type {Array<{ file: string, snippet: string, reason: string }>}
+ */
+const ALLOWLIST = [];
+
+// ---------- 旧单文件守卫（保留）：ReviewPage 高置信排序 ----------
+
+const reviewPageSrc = readFileSync(
   new URL("../src/features/review/ReviewPage.tsx", import.meta.url),
   "utf8",
 );
 
 test("high-confidence sort uses toSorted instead of [...list].sort", () => {
   assert.match(
-    src,
+    reviewPageSrc,
     /list\.toSorted\(\(a, b\) => \(pct\(b\.score\) \?\? -1\) - \(pct\(a\.score\) \?\? -1\)\)/,
     "highFirst 排序应使用 list.toSorted(compareFn)",
   );
   assert.doesNotMatch(
-    src,
+    reviewPageSrc,
     /\[\.\.\.list\]\.sort\(/,
     "不得再保留 [...list].sort() 的浅拷贝排序",
+  );
+});
+
+// ---------- 全树扫描（#337） ----------
+
+const toPosix = (p) => p.split(sep).join("/");
+
+/** 列出全树待扫文件（绝对路径），顺序稳定：目录名、文件名按字典序。 */
+function listScanFiles() {
+  const files = [];
+  const walk = (dir) => {
+    const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
+      a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+    );
+    for (const entry of entries) {
+      const abs = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (!SKIPPED_DIRS.has(entry.name)) walk(abs);
+      } else if (
+        entry.isFile() &&
+        SCAN_FILE_RE.test(entry.name) &&
+        !SKIPPED_FILE_RE.test(entry.name)
+      ) {
+        files.push(abs);
+      }
+    }
+  };
+  for (const root of SCAN_ROOTS) walk(join(WEB_ROOT, root));
+  return files;
+}
+
+/** @param {string} file 相对 web/ 的路径（决定 TypeScript 解析模式） */
+function scriptKindFor(file) {
+  if (file.endsWith(".tsx")) return ts.ScriptKind.TSX;
+  if (file.endsWith(".ts")) return ts.ScriptKind.TS;
+  return ts.ScriptKind.JS;
+}
+
+/** 类型标注是否数组：`T[]` / `Array<T>` / `ReadonlyArray<T>`。 */
+const isArrayTypeText = (text) => /\[\s*\]/.test(text) || /\b(Readonly)?Array\s*</.test(text);
+
+/**
+ * 类型标注判定：`"array"` / `"not-array"` / `null`（未知）。
+ * `not-array` 只覆盖能确认不是数组的基础类型与 Map/Set/迭代器——它们展开后排序是合法的。
+ * @param {string | null | undefined} typeText
+ * @returns {"array" | "not-array" | null}
+ */
+function typeVerdictOf(typeText) {
+  if (!typeText) return null;
+  const text = typeText.replace(/\s+/g, " ").trim();
+  if (isArrayTypeText(text)) return "array";
+  if (/^(string|number|boolean|bigint|symbol|undefined|null|void|never)\b/.test(text)) {
+    return "not-array";
+  }
+  if (
+    /\b(Readonly)?(Map|Set)\s*</.test(text) ||
+    /^(Iterable|Iterator|IterableIterator|Generator|AsyncIterable|AsyncIterator)\b/.test(text)
+  ) {
+    return "not-array";
+  }
+  return null;
+}
+
+/** 实例方法里返回**数组**的那些（用于 `[...x.split(",")]` 这类可判定形态）。 */
+const ARRAY_RETURNING_METHODS = new Set([
+  "split",
+  "map",
+  "filter",
+  "slice",
+  "concat",
+  "flat",
+  "flatMap",
+  "toSorted",
+  "toReversed",
+  "toSpliced",
+  "with",
+]);
+
+/** 实例方法里返回**迭代器**的那些（展开后排序是合法用法，不报）。 */
+const ITERATOR_RETURNING_METHODS = new Set([
+  "matchAll",
+  "values",
+  "keys",
+  "entries",
+]);
+
+const pushTo = (map, key, value) => {
+  const list = map.get(key);
+  if (list) list.push(value);
+  else map.set(key, [value]);
+};
+
+const isFunctionLike = (node) =>
+  ts.isFunctionDeclaration(node) ||
+  ts.isFunctionExpression(node) ||
+  ts.isArrowFunction(node) ||
+  ts.isMethodDeclaration(node) ||
+  ts.isConstructorDeclaration(node) ||
+  ts.isGetAccessorDeclaration(node) ||
+  ts.isSetAccessorDeclaration(node);
+
+/**
+ * 声明绑定的作用域节点：变量 → 最近的 Block / SourceFile / ModuleBlock / CaseBlock；
+ * 参数 → 最近的函数节点。是块级作用域的**近似**（不处理 var 提升 / 解构 / 循环变量泄漏，盲区 1）。
+ */
+function bindingScopeOf(decl) {
+  for (let node = decl.parent; node; node = node.parent) {
+    if (ts.isParameter(decl)) {
+      if (isFunctionLike(node)) return node;
+    } else if (
+      ts.isBlock(node) ||
+      ts.isSourceFile(node) ||
+      ts.isModuleBlock(node) ||
+      ts.isCaseBlock(node)
+    ) {
+      return node;
+    }
+  }
+  return decl.getSourceFile();
+}
+
+/** 收集文件内的变量 / 参数 / 函数声明，供「数组值」判定做轻量名称解析。 */
+function buildContext(sf) {
+  const scopes = new Map(); // 作用域节点 -> (名字 -> 声明列表)
+  const funcs = new Map();
+  const register = (decl) => {
+    const scope = bindingScopeOf(decl);
+    let byName = scopes.get(scope);
+    if (!byName) {
+      byName = new Map();
+      scopes.set(scope, byName);
+    }
+    pushTo(byName, decl.name.text, decl);
+  };
+  const walk = (node) => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
+      register(node);
+    } else if (ts.isParameter(node) && ts.isIdentifier(node.name)) {
+      register(node);
+    }
+    if (
+      (ts.isFunctionDeclaration(node) ||
+        ts.isMethodDeclaration(node) ||
+        ts.isFunctionExpression(node) ||
+        ts.isArrowFunction(node)) &&
+      node.name &&
+      ts.isIdentifier(node.name)
+    ) {
+      pushTo(funcs, node.name.text, node);
+    }
+    ts.forEachChild(node, walk);
+  };
+  walk(sf);
+  return { sf, scopes, funcs, memo: new Map() };
+}
+
+/**
+ * 表达式是否为「数组值」。
+ * @returns {"array" | "not-array" | "unknown"}
+ */
+function classifyExpression(node, ctx, seen) {
+  if (!node) return "unknown";
+  if (ts.isArrayLiteralExpression(node)) return "array";
+  if (
+    ts.isParenthesizedExpression(node) ||
+    ts.isAsExpression(node) ||
+    ts.isTypeAssertionExpression(node) ||
+    ts.isNonNullExpression(node) ||
+    ts.isSatisfiesExpression(node)
+  ) {
+    const typeText = node.type ? node.type.getText(ctx.sf) : null;
+    const verdict = typeVerdictOf(typeText);
+    if (verdict) return verdict;
+    return classifyExpression(node.expression, ctx, seen);
+  }
+  if (ts.isNewExpression(node)) {
+    const callee = node.expression;
+    if (ts.isIdentifier(callee) && callee.text === "Array") return "array";
+    if (
+      ts.isIdentifier(callee) &&
+      (callee.text === "Set" ||
+        callee.text === "Map" ||
+        callee.text === "WeakSet" ||
+        callee.text === "WeakMap")
+    ) {
+      return "not-array";
+    }
+    return "unknown";
+  }
+  if (ts.isCallExpression(node)) return classifyCall(node, ctx, seen);
+  if (ts.isBinaryExpression(node)) {
+    const operator = node.operatorToken.kind;
+    if (
+      operator === ts.SyntaxKind.QuestionQuestionToken ||
+      operator === ts.SyntaxKind.BarBarToken
+    ) {
+      const right = classifyExpression(node.right, ctx, seen);
+      if (right !== "array") return right === "not-array" ? "not-array" : "unknown";
+      const left = classifyExpression(node.left, ctx, seen);
+      // `x ?? []` / `x || []`：右侧数组字面量兜底。左值未知时按数组处理（头部盲区 3）；
+      // 左值已知非数组时不报——它可能是非空非数组值。
+      return left === "not-array" ? "not-array" : "array";
+    }
+    return "unknown";
+  }
+  if (
+    ts.isStringLiteral(node) ||
+    ts.isNoSubstitutionTemplateLiteral(node) ||
+    ts.isTemplateExpression(node) ||
+    ts.isNumericLiteral(node) ||
+    ts.isBigIntLiteral(node) ||
+    ts.isRegularExpressionLiteral(node)
+  ) {
+    return "not-array";
+  }
+  if (
+    node.kind === ts.SyntaxKind.TrueKeyword ||
+    node.kind === ts.SyntaxKind.FalseKeyword
+  ) {
+    return "not-array";
+  }
+  if (ts.isIdentifier(node)) return classifyIdentifierValue(node, ctx, seen);
+  if (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) {
+    return classifyFunctionReturn(node, ctx, seen);
+  }
+  return "unknown";
+}
+
+/** 调用表达式：只认 `Array.from/of`、数组返回方法、以及能判定返回数组的本地函数。 */
+function classifyCall(node, ctx, seen) {
+  const callee = node.expression;
+  if (ts.isIdentifier(callee)) {
+    if (callee.text === "Array") return "array";
+    const decls = ctx.funcs.get(callee.text) ?? [];
+    if (decls.length === 0) return "unknown";
+    const verdicts = decls.map((decl) => classifyFunctionReturn(decl, ctx, seen));
+    return verdicts.length > 0 && verdicts.every((verdict) => verdict === "array")
+      ? "array"
+      : "unknown";
+  }
+  if (ts.isPropertyAccessExpression(callee)) {
+    const method = callee.name.text;
+    if (
+      ts.isIdentifier(callee.expression) &&
+      callee.expression.text === "Array" &&
+      (method === "from" || method === "of")
+    ) {
+      return "array";
+    }
+    if (ARRAY_RETURNING_METHODS.has(method)) return "array";
+    if (ITERATOR_RETURNING_METHODS.has(method)) return "not-array";
+    return "unknown";
+  }
+  return "unknown";
+}
+
+/** 从使用点向外找**最近**的同名绑定；取不到就按未知（盲区 1）。 */
+function lookupBindings(name, useNode, ctx) {
+  for (let node = useNode; node; node = node.parent) {
+    const decls = ctx.scopes.get(node)?.get(name);
+    if (decls) return decls;
+  }
+  return [];
+}
+
+/** 标识符的值：最近绑定里的所有同名声明都是数组才算数组。 */
+function classifyIdentifierValue(useNode, ctx, seen) {
+  const name = useNode.text;
+  const decls = lookupBindings(name, useNode, ctx);
+  if (decls.length === 0 || seen.has(name)) return "unknown";
+  seen.add(name);
+  try {
+    const verdicts = decls.map((decl) => classifyDeclaration(decl, ctx, seen));
+    return verdicts.length > 0 && verdicts.every((verdict) => verdict === "array")
+      ? "array"
+      : "unknown";
+  } finally {
+    seen.delete(name);
+  }
+}
+
+/** 变量 / 参数声明：类型标注优先，其次初始化式。 */
+function classifyDeclaration(decl, ctx, seen) {
+  if (decl.type) {
+    const verdict = typeVerdictOf(decl.type.getText(ctx.sf));
+    if (verdict) return verdict;
+  }
+  if (decl.initializer) return classifyExpression(decl.initializer, ctx, seen);
+  return "unknown";
+}
+
+/** 函数返回值：返回类型 / JSDoc `@returns` / 函数体所有 return 都是数组。 */
+function classifyFunctionReturn(fn, ctx, seen) {
+  const cached = ctx.memo.get(fn);
+  if (cached) return cached;
+  if (seen.has(fn)) return "unknown";
+  seen.add(fn);
+  try {
+    const fromType = fn.type ? typeVerdictOf(fn.type.getText(ctx.sf)) : null;
+    const verdict =
+      fromType ?? jsdocReturnVerdict(fn) ?? classifyBodyReturns(fn, ctx, seen) ?? "unknown";
+    ctx.memo.set(fn, verdict);
+    return verdict;
+  } finally {
+    seen.delete(fn);
+  }
+}
+
+/** JSDoc `@returns {Array<...>}` / `@returns {...[]}` 判定（`literalSpansOf` 就是这种形态）。 */
+function jsdocReturnVerdict(fn) {
+  for (const tag of ts.getJSDocTags(fn)) {
+    const name = tag.tagName.text;
+    if (name !== "returns" && name !== "return") continue;
+    const match = tag.getText().match(/@returns?\s*\{([\s\S]*?)\}/);
+    const verdict = typeVerdictOf(match?.[1]);
+    if (verdict) return verdict;
+  }
+  return null;
+}
+
+/** 函数体（不含嵌套函数）里所有 return 表达式都同向时才下结论。 */
+function classifyBodyReturns(fn, ctx, seen) {
+  if (!fn.body) return null;
+  const returned = [];
+  const walk = (node) => {
+    if (node !== fn.body) {
+      if (
+        ts.isFunctionDeclaration(node) ||
+        ts.isFunctionExpression(node) ||
+        ts.isArrowFunction(node) ||
+        ts.isMethodDeclaration(node)
+      ) {
+        return;
+      }
+    }
+    if (ts.isReturnStatement(node) && node.expression) {
+      returned.push(node.expression);
+    }
+    ts.forEachChild(node, walk);
+  };
+  walk(fn.body);
+  if (returned.length === 0) return null;
+  const verdicts = returned.map((expr) => classifyExpression(expr, ctx, seen));
+  if (verdicts.every((verdict) => verdict === "array")) return "array";
+  if (verdicts.every((verdict) => verdict === "not-array")) return "not-array";
+  return null;
+}
+
+/**
+ * 找出一个文件里的「浅拷贝后就地 sort/reverse」。
+ * @param {string} file 相对 web/ 的路径（用于脚本种类与命中定位）
+ * @param {string} text 源码
+ * @returns {Array<{ file: string, line: number, column: number, method: string, text: string }>}
+ */
+function findShallowCopySorts(file, text) {
+  const sf = ts.createSourceFile(
+    file,
+    text,
+    ts.ScriptTarget.Latest,
+    true,
+    scriptKindFor(file),
+  );
+  const ctx = buildContext(sf);
+  const hits = [];
+  const walk = (node) => {
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+      const method = node.expression.name.text;
+      if (method === "sort" || method === "reverse") {
+        const receiver = node.expression.expression;
+        if (
+          ts.isArrayLiteralExpression(receiver) &&
+          receiver.elements.length === 1 &&
+          ts.isSpreadElement(receiver.elements[0])
+        ) {
+          const source = receiver.elements[0].expression;
+          if (classifyExpression(source, ctx, new Set()) === "array") {
+            const { line, character } = sf.getLineAndCharacterOfPosition(node.getStart(sf));
+            hits.push({
+              file,
+              line: line + 1,
+              column: character + 1,
+              method,
+              text: node.getText(sf).split("\n")[0].trim(),
+            });
+          }
+        }
+      }
+    }
+    ts.forEachChild(node, walk);
+  };
+  walk(sf);
+  return hits;
+}
+
+/** 全树扫描：返回未登记例外的命中（含 `file:line:column`）。 */
+function scanTree() {
+  const hits = [];
+  for (const abs of listScanFiles()) {
+    const file = toPosix(relative(WEB_ROOT, abs));
+    for (const hit of findShallowCopySorts(file, readFileSync(abs, "utf8"))) {
+      const allowed = ALLOWLIST.some(
+        (entry) => entry.file === hit.file && hit.text.includes(entry.snippet),
+      );
+      if (!allowed) hits.push(hit);
+    }
+  }
+  return hits;
+}
+
+/** 命中的人读形态：`文件:行:列  [...源码].sort()`，附可操作修法。 */
+const formatHit = (hit) =>
+  `${hit.file}:${hit.line}:${hit.column}  ${hit.text}` +
+  `  → 改用 ${hit.method === "sort" ? "toSorted(...)" : "toReversed(...) / findLast(...)"}`;
+
+test("全树不得存在 [...数组].sort() / [...数组].reverse() 浅拷贝（js/copying-array-methods）", () => {
+  const hits = scanTree();
+  const found = hits.map(formatHit);
+  assert.deepEqual(
+    found,
+    [],
+    "以下位置仍在「先浅拷贝再就地排序/反转」，应改用 toSorted() / toReversed() / findLast()" +
+      "（判定口径与盲区见本文件头部注释）：\n" +
+      found.join("\n"),
+  );
+});
+
+// ---------- 守卫自检：判定器必须真的会命中，也不能误伤合法的 iterable 展开 ----------
+//
+// 下面这些用例不是「多测几个正常输入」，而是钉住判定器的**能力边界**：
+//   - 正向探针覆盖 #337 的两种真实形态（数组变量、`?? []` 兜底 + 多行链式）与 JSDoc 返回数组；
+//   - 负向探针覆盖合法 iterable 展开（matchAll / Map.values / Set / Map / 生成器 / 字符串 / 未知名）。
+// 任何把判定器改成恒不命中（例如误删 classifyExpression 分支）或放宽成裸正则的改动，都会在这里变红。
+
+const POSITIVE_PROBES = [
+  {
+    name: "数组变量",
+    src: [
+      "const arr = [3, 1, 2];",
+      "const sorted = [...arr].sort((a, b) => a - b);",
+      "",
+    ].join("\n"),
+    expected: [{ line: 2, method: "sort" }],
+  },
+  {
+    name: "数组字面量",
+    src: ["const sorted = [...[3, 1, 2]].sort();", ""].join("\n"),
+    expected: [{ line: 1, method: "sort" }],
+  },
+  {
+    name: "带数组类型标注的参数",
+    src: [
+      "function reverseAll(ranges: CommentRange[]) {",
+      "  return [...ranges].reverse();",
+      "}",
+      "",
+    ].join("\n"),
+    expected: [{ line: 2, method: "reverse" }],
+  },
+  {
+    name: "#337 真实形态：`?? []` 兜底 + 多行链式 reverse",
+    src: [
+      "const ranges = ts.getLeadingCommentRanges(src, 0) ?? [];",
+      "const jsdoc = [...ranges]",
+      "  .reverse()",
+      "  .find((range) => range);",
+      "",
+    ].join("\n"),
+    expected: [{ line: 2, method: "reverse" }],
+  },
+  {
+    name: "JSDoc @returns {Array<...>} 的本地函数返回值",
+    src: [
+      "/**",
+      " * @returns {Array<[number, number]>} 区间",
+      " */",
+      "function literalSpansOf(src) {",
+      "  return [];",
+      "}",
+      "const spans = [...literalSpansOf(src)].sort((a, b) => a[0] - b[0]);",
+      "",
+    ].join("\n"),
+    expected: [{ line: 7, method: "sort" }],
+  },
+];
+
+test("守卫自检：数组源浅拷贝必须被定位到「文件:行」", () => {
+  for (const { name, src, expected } of POSITIVE_PROBES) {
+    const hits = findShallowCopySorts("probe.ts", src);
+    assert.deepEqual(
+      hits.map(({ line, method }) => ({ line, method })),
+      expected,
+      `${name}：判定器必须命中并给出行号；漏掉说明判定口径被静默收窄`,
+    );
+    assert.ok(
+      hits.every(({ file }) => file === "probe.ts"),
+      `${name}：命中必须带上文件名`,
+    );
+  }
+});
+
+const SAFE_PROBES = [
+  "const x = [...src.matchAll(/a/g)].sort();",
+  "const x = [...map.values()].sort();",
+  "const x = [...map.keys()].reverse();",
+  "const x = [...map.entries()].sort();",
+  "const x = [...new Set([1, 2])].sort();",
+  "const x = [...new Map([[1, 2]])].reverse();",
+  "const x = [...gen()].sort();",
+  'const x = [..."abc"].sort();',
+  "const x = [...unknownThing].reverse();",
+  "const x = [...(typeof flag === 'boolean' ? [] : [])].sort();",
+];
+
+test("守卫自检：合法 iterable spread 不得误报（matchAll / Map.values / Set / 生成器 / 字符串）", () => {
+  for (const src of SAFE_PROBES) {
+    const hits = findShallowCopySorts("probe.ts", src);
+    assert.deepEqual(
+      hits.map(formatHit),
+      [],
+      `合法 iterable 展开不得被判红（否则守卫无法落地）：${src}`,
+    );
+  }
+});
+
+test("扫描范围自检：覆盖 src 与 scripts，跳过依赖 / 构建产物 / 生成的 baseline", () => {
+  const files = listScanFiles().map((abs) => toPosix(relative(WEB_ROOT, abs)));
+
+  assert.ok(
+    files.length > 50,
+    `扫描文件数异常偏少（${files.length}）：遍历可能断了，守卫会变成恒绿`,
+  );
+  for (const required of [
+    "src/features/review/ReviewPage.tsx",
+    "scripts/group-proposals-doc.test.mjs",
+  ]) {
+    assert.ok(files.includes(required), `扫描范围必须包含 ${required}`);
+  }
+  assert.ok(
+    !files.includes("src/api/types.gen.ts"),
+    "生成的 baseline（*.gen.ts）应跳过：改动会被生成器覆盖",
+  );
+  assert.ok(
+    !files.some(
+      (file) =>
+        file.includes("node_modules/") ||
+        file.startsWith("dist/") ||
+        file.includes("/dist/"),
+    ),
+    "不得扫描 node_modules / dist",
   );
 });
