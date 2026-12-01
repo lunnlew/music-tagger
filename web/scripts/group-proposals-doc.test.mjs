@@ -51,8 +51,13 @@ import ts from "typescript";
 //   （它会返回标点 token）。节点与 token 都按「leading trivia + trailing trivia」两处取。
 //   ⚠️ 不要改用裸 `ts.createScanner(..., skipTrivia=false)`：脱离解析器上下文时，正则字面量
 //   会在 `/` 处被当运算符扫，实测在真实文件上只吐 2 个注释 token、漏掉 4 条真实注释。
-//   双向保证：真实文件的注释覆盖与旧实现**逐条一致**（下方用「新旧实现注释集合相等」守着），
-//   同时误报面更小。
+//   覆盖方向：下方用例只锁**一个**方向——旧实现能抽到的注释，新实现不得漏掉任何一条
+//   （「覆盖不得收窄」）。**不是**「新旧实现注释集合相等」：旧实现另有已知**过收**面（字符串 /
+//   模板字面量里的块注释定界符会被当成注释收进来），一般情况下是**旧 ⊇ 新**。今日这份真实
+//   文件实测两者**相等**（当前 6 条注释逐条一致），但那是**实测值**、不是被守住的不变量——
+//   用例专门钉死了「一旦源码里出现字面量定界符，两者就不相等」（见 R296-L2 那条用例）。
+//   新实现的覆盖范围 = 节点级 + token 级 trivia（挂在标点 token 上的同行注释也在其中，
+//   R296-H1），所以它的**误报面比旧实现小**。
 //
 // R315（#315）—— 守卫自身的三处精度残留（都只影响本测试守卫，不影响生产代码）：
 //   L1 oracle 的行注释过收：旧抹除正则不含 `\n`，多行模板字面量原样留存，其文本段里独占一行的
@@ -242,17 +247,83 @@ function extractCommentScope(src) {
 const commentScope = extractCommentScope(source);
 
 /**
- * groupProposals 声明前紧邻的那段 JSDoc 注释：正面断言的作用域。
- * 声明形式按正则定位（function / const 都认），避免重构声明形式就误报「JSDoc 丢了」。
+ * 在 AST 里定位 `groupProposals` 的**声明节点**（不再用正则扫源码）。
+ * 认两种声明形式：function 声明与 const 变量声明（两种都认，避免重构声明形式就误报
+ * 「JSDoc 丢了」）；同名声明有多个时优先取**导出**的那个（与旧实现的
+ * 「export function / export const groupProposals」口径一致）。
+ *
+ * 为什么不用正则：`src.match(/export\s+(?:function|const)\s+groupProposals/)` 扫的是
+ * **原始源码**，源码里一旦出现形如 "export function groupProposals" 的**字符串字面量**
+ * （注释里举例、测试里拼字符串都可能引入），正则命中的就是字面量而不是真正的声明，
+ * 后面按 `declIndex` 切的注释范围整个错位（R296-L1）。
+ *
+ * @param {string} src 源码文本
+ * @returns {ts.Node | null} 声明节点；找不到返回 null
  */
-const declMatch = source.match(/export\s+(?:function|const)\s+groupProposals/);
-const declIndex = declMatch?.index ?? -1;
-const docStart = source.lastIndexOf("/**", declIndex);
-const docEnd = source.lastIndexOf("*/", declIndex);
-const groupDoc =
-  declIndex >= 0 && docStart >= 0 && docEnd > docStart
-    ? source.slice(docStart, docEnd + 2)
-    : "";
+function findGroupProposalsDecl(src) {
+  const sf = ts.createSourceFile(
+    "groupProposals.ts",
+    src,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS,
+  );
+  /** @type {ts.Node[]} */
+  const candidates = [];
+  const visit = (node) => {
+    if (ts.isFunctionDeclaration(node) && node.name?.text === "groupProposals") {
+      candidates.push(node);
+    } else if (ts.isVariableStatement(node)) {
+      for (const decl of node.declarationList.declarations) {
+        if (ts.isIdentifier(decl.name) && decl.name.text === "groupProposals") {
+          // 取 VariableStatement（而不是 VariableDeclaration）：它才含 `export` 修饰符，
+          // 它的前导 trivia 才覆盖得到声明前的 JSDoc。
+          candidates.push(node);
+          break;
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  const exported = candidates.find((node) =>
+    node.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword),
+  );
+  return exported ?? candidates[0] ?? null;
+}
+
+/**
+ * 声明节点**紧邻的前导 JSDoc**：取自 AST 的 comment trivia。
+ *
+ * 只认声明节点 leading trivia 里**最后一个**以 `/**` 开头的注释块——整块 JSDoc 是
+ * **一个** comment range，所以 JSDoc 正文里出现定界符（例如注释里讲解定界符本身）也不会
+ * 把它从中间切开；而字符串 / 模板字面量里的定界符根本不是 trivia，压根切不到。
+ *
+ * @param {string} src 源码文本
+ * @param {ts.Node} decl 声明节点
+ * @returns {string} JSDoc 原文（含块注释定界符）；没有则空串
+ */
+function leadingJsDocOf(src, decl) {
+  const ranges = ts.getLeadingCommentRanges(src, decl.getFullStart()) ?? [];
+  const jsdoc = [...ranges]
+    .reverse()
+    .find((range) => src.startsWith("/**", range.pos));
+  return jsdoc ? src.slice(jsdoc.pos, jsdoc.end) : "";
+}
+
+/**
+ * groupProposals 声明前紧邻的那段 JSDoc 注释：正面断言的作用域。
+ * 声明与 JSDoc 都从 **AST trivia** 取（R296-L1），不再用 `lastIndexOf` 切原始源码。
+ * @param {string} src 源码文本
+ * @returns {string} JSDoc 原文（含块注释定界符）；找不到则空串
+ */
+function groupDocOf(src) {
+  const decl = findGroupProposalsDecl(src);
+  return decl ? leadingJsDocOf(src, decl) : "";
+}
+
+/** 真实文件的 groupProposals JSDoc：正面断言的作用域。 */
+const groupDoc = groupDocOf(source);
 
 /** 按「。」「；」切句：中文注释的句子边界，避免换行位置影响判定。 */
 const toSentences = (text) =>
@@ -330,6 +401,101 @@ test("groupProposals comment qualifies the in-group risk order (R282-M1)", () =>
   // 否则就是把条件性事实写成了不变量（R282-M1）。作用域覆盖全部注释，
   // 不止主 JSDoc，避免在别处新加注释时漏过。
   assertRiskOrderQualified(commentScope);
+});
+
+// ---- R296-L3：主负向断言 helper 必须能被「会触发」的输入验证 ----
+//
+// `assertNoDeniedClaim` 是守卫的**主负向断言**。若它被改成永远不抛（例如把
+// `!DENIED_CLAIM_RE.test(scope)` 换成 `true`），守卫就静默失效（fail open）：注释里写回
+// 被 #154 裁决否定的措辞也照样全绿。下面这条自检把 helper 的契约钉死——**违规作用域必须抛错**，
+// 与既有的 `assert.throws(() => assertRiskOrderQualified(scope), ...)` 同一模式。
+test("主负向断言 helper 在违规作用域上必须抛错（守卫不得被一行改动静默关闭）（R296-L3）", () => {
+  assert.throws(
+    () => assertNoDeniedClaim("// 所以不破坏风险序"),
+    /不得再出现/,
+    "违规作用域必须让主负向断言抛错（把 `!DENIED_CLAIM_RE.test(scope)` 换成 true 这里就该红）",
+  );
+});
+
+// ---- R296-L1：groupDoc 必须从 AST trivia 取，不能用 lastIndexOf 切原始源码 ----
+//
+// 旧实现从**原始源码**裸取：`source.match(/export\s+(?:function|const)\s+groupProposals/)`
+// 定位声明，再用 `source.lastIndexOf("/**", declIndex)` + `lastIndexOf("*/", declIndex)` 切
+// JSDoc。两个定位都禁不起「源码里出现字面量」：
+//   (a) 源码里出现形如 "export function groupProposals" 的**字符串字面量** → 正则命中的是
+//       字面量，不是真正的声明；
+//   (b) 源码里出现含 `/**` 的字面量（或 JSDoc 正文里出现 `/**`）→ lastIndexOf 切错范围。
+// 后果都一样：**切出来的不是真正的 JSDoc** → 正面断言误红，而真正的 JSDoc 根本没被检查。
+//
+// 下面三个合成源码各钉一种「切错」形态：都必须由 AST 定位取到**完整**的 JSDoc。
+
+/** 合成场景 A：字符串字面量里出现「export function groupProposals」→ 旧的正则定位会命中字面量。 */
+const SYNTHETIC_DECL_IN_LITERAL = [
+  'const __probe = "export function groupProposals";',
+  "/**",
+  " * 真实 JSDoc：分组优先，跨组不保证严格全局风险序。",
+  " */",
+  "export function groupProposals(items) {",
+  "  return items;",
+  "}",
+  "",
+].join("\n");
+
+/** 合成场景 B：JSDoc 正文里出现 `/**` → 旧的 lastIndexOf 会从正文中间开始切。 */
+const SYNTHETIC_DELIMITER_IN_JSDOC = [
+  "/**",
+  " * 真实 JSDoc：分组优先，跨组不保证严格全局风险序。",
+  " * 提示：注释里若出现 /** 这种定界符，不能被当成 JSDoc 的起点。",
+  " */",
+  "export function groupProposals(items) {",
+  "  return items;",
+  "}",
+  "",
+].join("\n");
+
+/**
+ * 合成场景 C：JSDoc 与声明之间夹着含 `/**` 的字符串字面量。
+ * 注意：这种写法下 **JSDoc 已经不再挂在声明上**（AST 上它属于中间那条语句），所以
+ * groupDoc 应当是空串——但**绝不能**是字面量里那截定界符。
+ */
+const SYNTHETIC_LITERAL_BETWEEN = [
+  "/**",
+  " * 真实 JSDoc：分组优先，跨组不保证严格全局风险序。",
+  " */",
+  'const __probe = "/** 字面量里的定界符 */";',
+  "export function groupProposals(items) {",
+  "  return items;",
+  "}",
+  "",
+].join("\n");
+
+test("groupDoc 从 AST trivia 取：字面量里的假声明 / 字面量里的定界符都切不错 JSDoc（R296-L1）", () => {
+  // 场景 A：声明定位不能被字面量里的同名文本带偏。
+  const docA = groupDocOf(SYNTHETIC_DECL_IN_LITERAL);
+  assert.ok(
+    docA.includes("分组优先") && docA.includes("跨组不保证严格全局风险序"),
+    "声明必须由 AST 节点定位：字符串字面量里的「export function groupProposals」不得带偏定位",
+  );
+  // 场景 B：JSDoc 必须整块取到，不能从正文中间的 `/**` 处切开。
+  const docB = groupDocOf(SYNTHETIC_DELIMITER_IN_JSDOC);
+  assert.ok(
+    docB.startsWith("/**") && docB.endsWith("*/"),
+    "JSDoc 必须整块取到（首尾就是 /** 与 */）",
+  );
+  assert.ok(
+    docB.includes("真实 JSDoc：分组优先"),
+    "JSDoc 正文里的 `/**` 不得把切分起点带偏：整块 JSDoc 都必须被检查",
+  );
+  assert.ok(
+    docB.includes("提示：注释里若出现 /** 这种定界符"),
+    "JSDoc 正文里的 `/**` 不得把切分终点带偏：整块 JSDoc 都必须被检查",
+  );
+  // 场景 C：字面量里的定界符绝不能被当成 JSDoc 切进来。
+  const docC = groupDocOf(SYNTHETIC_LITERAL_BETWEEN);
+  assert.ok(
+    !docC.includes("字面量里的定界符"),
+    "字符串字面量里的 `/**` 与 `*/` 不是注释，绝不能被切进 groupDoc",
+  );
 });
 
 // ---- R290-L1：注释作用域必须只收真注释，且不得因此丢掉对真实注释的覆盖 ----
