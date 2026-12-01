@@ -113,6 +113,14 @@ fn recording_with_sleep<C: mt_sources::http::HttpGetWithStatus>(
     if let Some(hit) = cached(conn, recording_id) {
         return Ok(hit);
     }
+    // #102 AC1：MB 整源被关掉时，录音补全（`/api/match` 的指纹路径就在这里补专辑/年份）
+    // 不得出网。判定放在缓存命中之后、出网之前：与 `albumsource::lookup_with` 同一条
+    // 「只挡出网、不改既有缓存语义」的口径，并复用既有的「源不可用」Err 降级路径
+    // （调用方 `matcher::fingerprint_cand` 本来就把 Err 当成「MB 不可达，沿用 AcoustID 字段」）。
+    if !crate::config::mb_source_enabled(conn) {
+        tracing::debug!(recording_id, "MB 已关闭，跳过录音查询");
+        return Err("MusicBrainz 源已关闭（跳过录音查询）".to_string());
+    }
     let url = format!(
         "https://musicbrainz.org/ws/2/recording/{}?inc=artist-credits+releases&fmt=json",
         urlencode(recording_id)
@@ -568,6 +576,51 @@ mod tests {
         let err = recording_with(&conn, "r-busy", &fake).expect_err("must fail on 503");
         assert!(err.contains("503"), "err={err}");
         assert_eq!(fake.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    /// issue #102 AC1：MB 关闭后 `/api/match` 的**录音补全**（指纹路径的
+    /// `matcher::fingerprint_cand` → 本函数）不得出网。
+    ///
+    /// 观测方式：注入客户端 `FakeMbGet` 的 calls 计数（本文件既有手法）；
+    /// 对照组（MB 开启）必须是 1，证明这个 0 不是「替换客户端根本不会被调用」。
+    #[test]
+    fn mb_off_skips_recording_lookup_without_request() {
+        let body = r#"{"title":"晴天","artist-credit":[{"name":"周杰伦"}],"releases":[{"title":"叶惠美","date":"2003-09-01"}]}"#;
+
+        let off = test_conn();
+        let mut list = crate::sources::defaults();
+        list.iter_mut()
+            .find(|s| s.id == "musicbrainz")
+            .expect("defaults 含 MusicBrainz")
+            .enabled = false;
+        crate::sources::save(&off, &list).expect("保存源开关");
+        assert_eq!(
+            crate::config::source_enabled(&off, "musicbrainz"),
+            Some(false)
+        );
+        let fake = FakeMbGet::new(200, body);
+        let err = recording_with(&off, "r-off", &fake).expect_err("MB 关闭后不得返回录音");
+        assert_eq!(
+            fake.calls.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "MB 关闭后不得发起录音查询"
+        );
+        assert!(err.contains("关闭"), "应走既有「源不可用」降级：{err}");
+
+        // 对照组：MB 开启时同一 seam 必须真的请求一次
+        let on = test_conn();
+        assert_eq!(
+            crate::config::source_enabled(&on, "musicbrainz"),
+            Some(true)
+        );
+        let fake_on = FakeMbGet::new(200, body);
+        let rec = recording_with(&on, "r-on", &fake_on).expect("MB 开启时必须查到录音");
+        assert_eq!(
+            fake_on.calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "对照组：MB 开启后必须出网一次，证明上面的 0 不是真空断言"
+        );
+        assert_eq!(rec.title.as_deref(), Some("晴天"));
     }
 
     /// 按序返回不同状态的状态注入客户端（#87：验证首次 503 也读取 Retry-After 重试）。

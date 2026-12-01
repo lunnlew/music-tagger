@@ -2310,6 +2310,210 @@ mod tests {
             "批量与逐曲路径的可写建议必须逐首一致（#106 聚合不得改变语义）"
         );
     }
+
+    // ---- issue #102 AC1：后台刮削也必须在 MB 关闭后零 MB 请求 ----
+
+    /// `MT_MB_BASE` 是进程级全局量：crate 顶层 `forbid(unsafe_code)`，Rust 2024 的
+    /// `std::env::set_var` 是 unsafe，故复用已有依赖 dotenvy 的安全 setter（与本文件
+    /// `NoWorkersGuard` 同一手法），并用进程内锁把观察窗串行起来。
+    static MB_BASE_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    struct MbBaseGuard {
+        original: Option<String>,
+        // 声明在最后：`Drop::drop` 先恢复 env，随后字段析构才释放锁。
+        _slot: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl MbBaseGuard {
+        fn install(base: &str) -> Self {
+            let slot = MB_BASE_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let original = std::env::var("MT_MB_BASE").ok();
+            let _ =
+                dotenvy::from_read_override(std::io::Cursor::new(format!("MT_MB_BASE={base}\n")));
+            Self {
+                original,
+                _slot: slot,
+            }
+        }
+    }
+
+    impl Drop for MbBaseGuard {
+        fn drop(&mut self) {
+            // 原本未设置时写空串：`musicbrainz::default_base()` 对空串按未设置处理。
+            let content = match &self.original {
+                Some(v) => format!("MT_MB_BASE={v}\n"),
+                None => "MT_MB_BASE=\n".to_string(),
+            };
+            let _ = dotenvy::from_read_override(std::io::Cursor::new(content));
+        }
+    }
+
+    /// 本地 MB 搜索桩：数「收到的请求条数」，回一条最小合法 release 搜索结果。
+    /// 不依赖外网（仓内既有回环桩手法，见 `scripts/stub503.rs` 与
+    /// `mt-sources/src/http.rs` 的 `ureq_client_surfaces_retry_after_header`）。
+    struct MbStub {
+        base: String,
+        hits: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl MbStub {
+        fn start() -> Self {
+            use std::io::{Read, Write};
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("绑定回环端口");
+            let addr = listener.local_addr().expect("本地地址");
+            listener.set_nonblocking(true).expect("非阻塞监听");
+            let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let (hits_srv, stop_srv) = (hits.clone(), stop.clone());
+            let handle = std::thread::spawn(move || {
+                // 兜底截止时间：断言 panic 时桩线程也不会永久挂住测试进程。
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                while !stop_srv.load(std::sync::atomic::Ordering::SeqCst)
+                    && std::time::Instant::now() < deadline
+                {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            hits_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            let _ =
+                                stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                            // 读到请求头结束（\r\n\r\n）再回响应，避免客户端看到 RST。
+                            let mut seen = Vec::new();
+                            let mut chunk = [0u8; 512];
+                            loop {
+                                match stream.read(&mut chunk) {
+                                    Ok(0) => break,
+                                    Ok(n) => {
+                                        seen.extend_from_slice(&chunk[..n]);
+                                        if seen.windows(4).any(|w| w == b"\r\n\r\n") {
+                                            break;
+                                        }
+                                    }
+                                    Err(_) => break,
+                                }
+                            }
+                            let body = r#"{"releases":[{"id":"rel-stub","title":"叶惠美","artist-credit":[{"name":"周杰伦"}],"date":"2003-07-31","track-count":11}]}"#;
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            );
+                            let _ = stream.write_all(resp.as_bytes());
+                            let _ = stream.flush();
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(std::time::Duration::from_millis(5));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+            Self {
+                base: format!("http://{addr}"),
+                hits,
+                stop,
+                handle: Some(handle),
+            }
+        }
+
+        /// 桩实际收到的请求条数（每条连接一次请求：响应带 Connection: close，
+        /// 客户端不复用连接，故连接数即请求数）。
+        fn hits(&self) -> usize {
+            self.hits.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl Drop for MbStub {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            if let Some(h) = self.handle.take() {
+                let _ = h.join();
+            }
+        }
+    }
+
+    /// 后台刮削夹具：一首带专辑/艺术家/标题的曲目。
+    ///
+    /// 只显式关掉 QQ / 网易云（它们会真的出网且与本 AC 无关）；**保留** MB 文本兜底，
+    /// 这样 MB 在刮削路径上的两个调用点——文本兜底（`textsource`）与专辑级查询
+    /// （`albumsource`）——都会被覆盖到。
+    fn scrape_mb_fixture(mb_on: bool) -> rusqlite::Connection {
+        let conn = mt_db::open_migrated(":memory:").expect("内存库应可迁移");
+        for key in ["qq.fallback", "netease.fallback"] {
+            config::save(&conn, key, Some("0")).unwrap();
+        }
+        if !mb_on {
+            let mut list = crate::sources::defaults();
+            list.iter_mut()
+                .find(|s| s.id == "musicbrainz")
+                .expect("defaults 含 MusicBrainz")
+                .enabled = false;
+            crate::sources::save(&conn, &list).unwrap();
+        }
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/x')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO track (id, library_id, rel_path, path_key) VALUES (1, 1, 'a.mp3', 'a.mp3')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tag (track_id, album, artist, year, title, track_no)
+             VALUES (1, '叶惠美', '周杰伦', NULL, '晴天', 1)",
+            [],
+        )
+        .unwrap();
+        conn
+    }
+
+    /// issue #102 AC1：**后台刮削**（worker 入口 `lib.rs` → `propose_one_typed`）
+    /// 在 MB 关闭后零 MB 请求；MB 开启时同一路径必须真的请求（对照组）。
+    ///
+    /// 观测方式：`MT_MB_BASE` 指向本地回环桩，桩自己数请求条数。既不是「没报错」，
+    /// 也不依赖外网；对照组让这个 0 无法用「这条路径本来就不出网」解释。
+    #[test]
+    fn mb_off_scrape_entry_makes_zero_mb_requests() {
+        let stub = MbStub::start();
+        let _env = MbBaseGuard::install(&stub.base);
+        // 代理是另一份进程级全局量（别的用例会整体替换 override map）：
+        // 持有同一把守卫，避免 MB 请求被并发用例改道到代理、把桩的计数打歪。
+        let _proxy = crate::tests::ProxyOverridesGuard::acquire();
+
+        // ① MB 关闭：后台刮削零 MB 请求
+        let off = scrape_mb_fixture(false);
+        assert_eq!(
+            config::source_enabled(&off, "musicbrainz"),
+            Some(false),
+            "夹具必须是「MB 关闭」"
+        );
+        let out =
+            propose_one_typed(&off, 1, 0.85, false).expect("源关闭只能降级，不得把这首记成硬失败");
+        assert_eq!(stub.hits(), 0, "MB 关闭后后台刮削不得发起任何 MB 请求");
+        assert!(
+            out.proposals.iter().all(|p| p.source != "musicbrainz"),
+            "MB 关闭后不得产出 MB 建议：{:?}",
+            out.proposals
+        );
+
+        // ② 对照组：MB 开启时同一路径必须真的请求
+        let on = scrape_mb_fixture(true);
+        assert_eq!(
+            config::source_enabled(&on, "musicbrainz"),
+            Some(true),
+            "对照组必须是「MB 开启」"
+        );
+        let _ = propose_one_typed(&on, 1, 0.85, false);
+        let hits = stub.hits();
+        assert!(
+            hits >= 1,
+            "对照组：MB 开启后后台刮削必须请求 MB（否则①的 0 是真空断言），实际 {hits}"
+        );
+    }
+
     /// 回归（issue #207）：MB 专辑级查询 miss（Ok(None)）时，Discogs 必须独立兜底，
     /// 把 year / track_no / label 三类提案合并进同一个返回列表（#41）。
     /// fixture 全离线：MB 显式关闭，Discogs token + 带详情的 DiscogsInfo 通过生产 seam

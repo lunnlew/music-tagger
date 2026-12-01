@@ -254,11 +254,41 @@ fn production_mb() -> MusicBrainz {
     )
 }
 
-pub fn search(q: &ReleaseQuery) -> Result<Vec<MatchCand>, String> {
-    let mb = production_mb();
-    search_with(q, |query| {
-        mb.search_release(query).map_err(|e| e.to_string())
+pub fn search(conn: &Connection, q: &ReleaseQuery) -> Result<Vec<MatchCand>, String> {
+    // MB 客户端在闭包里惰性构造：门闩挡下时连客户端都不建（#102 AC1）。
+    search_gated_with(conn, q, |query| {
+        production_mb()
+            .search_release(query)
+            .map_err(|e| e.to_string())
     })
+}
+
+/// 带 **MB 整源门闩** 的发行搜索（#102 AC1）：生产 `/api/match` 只走这一条入口。
+///
+/// 用户在 `/api/sources` 关掉 MusicBrainz 后，这里在构造任何 MB 客户端之前就返回，
+/// 因此不会被调用点顺序/超时逻辑绕过。
+///
+/// 关闭时返回 `Ok(vec![])`（= 本源这次没给候选）而不是 `Err`：这正是
+/// `albumsource::lookup_with` 的「源关闭 → 跳过」口径 —— 调用方照既有降级路径
+/// 转文本源/指纹，不会变成 500；也**不能**用 `Err`，否则 `api_match` 会把这条
+/// 错误当成「MB 连不上」并 `mark_busy(120)`，等于用户关掉一个源却让整个进程
+/// 把 MB 熔断两分钟（重新开启后还会继续静默跳过）。
+///
+/// 搜索器可注入：测试用计数 fake 观察「关闭后零请求」，与本仓既有
+/// `albumsource::lookup_with` / `textsource::maybe_fallback_with` 同一手法。
+pub fn search_gated_with<F>(
+    conn: &Connection,
+    q: &ReleaseQuery,
+    search: F,
+) -> Result<Vec<MatchCand>, String>
+where
+    F: FnMut(&ReleaseQuery) -> Result<Vec<mt_sources::Candidate>, String>,
+{
+    if !crate::config::mb_source_enabled(conn) {
+        tracing::debug!("matcher: MusicBrainz 已关闭，跳过发行搜索");
+        return Ok(Vec::new());
+    }
+    search_with(q, search)
 }
 
 /// 可注入搜索器的排序包装（不在此处展开 query 假设；那是 search_multi 的职责）。
@@ -670,6 +700,76 @@ mod tests {
         assert!(
             search_text_against(Some(&conn), &local, "晴天", Some("周杰伦")).is_empty(),
             "关闭两个文本源后手动匹配不得再发请求"
+        );
+    }
+
+    /// issue #102 AC1：`/api/match` 的 **MB 发行搜索**在 MB 被关掉后必须零请求。
+    ///
+    /// 观测方式是注入的计数 fake（与本仓 `albumsource::lookup_with` 的 disabled 用例
+    /// 同一手法），不是「没报错」当证据；对照组（MB 开启）必须真的调用 fake 一次，
+    /// 证明这个 0 不是「这条 seam 本来就不会被调用」的真空断言。
+    #[test]
+    fn mb_off_skips_release_search_without_request() {
+        let q = ReleaseQuery {
+            title: "晴天".into(),
+            artist: Some("周杰伦".into()),
+        };
+        let cands = || {
+            vec![mt_sources::Candidate {
+                source: Some("musicbrainz".into()),
+                release_id: "rel-off-probe".into(),
+                title: "晴天".into(),
+                artist: Some("周杰伦".into()),
+                year: Some(2003),
+                track_count: Some(11),
+                extra: Default::default(),
+            }]
+        };
+
+        // MB 关闭（/api/sources 里的开关）
+        let off = mt_db::open_migrated(":memory:").unwrap();
+        let mut list = crate::sources::defaults();
+        list.iter_mut()
+            .find(|s| s.id == "musicbrainz")
+            .expect("defaults 含 MusicBrainz")
+            .enabled = false;
+        crate::sources::save(&off, &list).unwrap();
+        assert_eq!(
+            crate::config::source_enabled(&off, "musicbrainz"),
+            Some(false)
+        );
+
+        let mut calls = 0;
+        let out = search_gated_with(&off, &q, |_| {
+            calls += 1;
+            Ok(cands())
+        });
+        assert_eq!(calls, 0, "MB 关闭后 /api/match 不得发起发行搜索");
+        let off_out = out.expect("源关闭不得变成错误（既有「源关闭 → 跳过」降级语义）");
+        assert!(
+            off_out.is_empty(),
+            "源关闭必须跳过 MB 搜索（空候选交给文本源/指纹降级）：{off_out:?}"
+        );
+
+        // 对照组：MB 开启时同一 seam 必须真的请求一次
+        let on = mt_db::open_migrated(":memory:").unwrap();
+        assert_eq!(
+            crate::config::source_enabled(&on, "musicbrainz"),
+            Some(true)
+        );
+        let mut on_calls = 0;
+        let got = search_gated_with(&on, &q, |_| {
+            on_calls += 1;
+            Ok(cands())
+        })
+        .expect("MB 开启时必须返回候选");
+        assert_eq!(
+            on_calls, 1,
+            "对照组：MB 开启后 fake 源必须请求一次，证明上面的 0 不是真空断言"
+        );
+        assert!(
+            !got.is_empty(),
+            "对照组必须真的拿到候选（否则也算真空）：{got:?}"
         );
     }
 

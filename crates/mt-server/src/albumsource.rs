@@ -149,8 +149,9 @@ pub fn lookup_with(
     }
     // issue #102：用户在 /api/sources 关闭 MusicBrainz 后，不再发起新的专辑级发行查询。
     // 放在缓存命中之后：只挡出网，不擅自改变已有 30 天缓存的既有建议语义（产品口径
-    // 若日后要"关闭即清空 MB 建议"另案处理）。读活配置，不是进程缓存快照。
-    if !crate::config::source_enabled(conn, "musicbrainz").unwrap_or(false) {
+    // 若日后要"关闭即清空 MB 建议"另案处理）。读活配置，不是进程缓存快照；
+    // 判定统一走 `config::mb_source_enabled`（#102 AC1 的唯一真值入口）。
+    if !crate::config::mb_source_enabled(conn) {
         tracing::debug!(target: "mt_server::album", album, "album: MusicBrainz 已关闭，跳过发行查询");
         return Ok(None);
     }
