@@ -439,21 +439,28 @@ fn score_breakdown(
 enum MbLegOutcome {
     Searched(Result<Vec<matcher::MatchCand>, String>),
     /// 独立连接打不开配置库：无从核对用户在 `/api/sources` 里的源开关。
-    ConfigDbUnavailable(String),
+    ConfigDbUnavailable,
 }
 
-/// `/api/match` 的 MusicBrainz 发行搜索腿（含 8 秒硬预算与熔断判定）。
+/// 搜索腿的硬预算：MB 不可达时它的重试能拖到 80 秒，不能让它把请求拖死。
+/// 拆成常量是为了测试能注入更短的预算，不必真等 8 秒（R372-01）。
+const MB_SEARCH_BUDGET: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// `/api/match` 的 MusicBrainz 发行搜索腿（含硬预算与熔断判定）。
 ///
-/// 单独成函数是为了可测：`open`（独立连接工厂）、搜索器、熔断器都可注入，
-/// 才能在不触网、不碰进程级 `BUSY_UNTIL` 的前提下钉住「开库失败 → 空候选、
-/// 不置 busy」这条 fail-closed 分支（issue #365）。生产调用点传入的全是真实
-/// 实现，行为与拆分前逐字一致。
+/// 单独成函数是为了可测：`open`（独立连接工厂）、搜索器、熔断器、预算都可注入，
+/// 才能在不触网、不碰进程级 `BUSY_UNTIL`、也不真等 8 秒的前提下钉住
+/// 「开库失败 → 空候选、不置 busy、仍留诊断」这条 fail-closed 分支（issue #365）。
+/// 生产调用点传入的全是真实实现，控制流（含超时与熔断判定）与拆分前一致；
+/// 与旧代码唯一有意的差别是开库失败的 `warn!` 留在**失败发生点（worker 内）**——
+/// 若挪到接收侧，开库慢过预算时调用方会先走超时分支，诊断就被丢掉了（R372-01）。
 ///
-/// `mb_busy` 也由调用点判定后传入：测试不必为这条分支去改全局熔断状态。
+/// `mb_busy` 与 `budget` 由调用点传入：测试不必改全局熔断状态，也不必真等 8 秒。
 fn mb_search_leg_with<O, S, B>(
     q: &mt_sources::ReleaseQuery,
     rel: &str,
     mb_busy: bool,
+    budget: std::time::Duration,
     open: O,
     mut search: S,
     mut mark_busy: B,
@@ -481,11 +488,21 @@ where
             Ok(c) => {
                 MbLegOutcome::Searched(matcher::search_multi(&q2, &rel2, &mut |qq| search(&c, qq)))
             }
-            Err(e) => MbLegOutcome::ConfigDbUnavailable(e),
+            Err(e) => {
+                // 诊断必须打在**失败发生点**，不能等接收侧拿到结果再打：
+                // `open` 卡在 `PRAGMA journal_mode`/`busy_timeout` 的锁上可能
+                // 超过整个预算，调用方先走超时分支把消息丢掉（R372-01）。
+                tracing::warn!(
+                    target: "mt_server::match",
+                    error = %e,
+                    "配置库独立连接开库失败：MusicBrainz 按「源关闭」fail-closed（不是用户在设置里关闭）"
+                );
+                MbLegOutcome::ConfigDbUnavailable
+            }
         };
         let _ = tx.send(out);
     });
-    match rx.recv_timeout(std::time::Duration::from_secs(8)) {
+    match rx.recv_timeout(budget) {
         Ok(MbLegOutcome::Searched(Ok(cands))) => Ok(cands),
         Ok(MbLegOutcome::Searched(Err(e))) => {
             // 连不上不算「没结果」：标一段时间繁忙，后续请求直接走文本源，
@@ -506,20 +523,15 @@ where
         //   抖动（入口刚用同一个库判过「MB 已启用」，所以真实原因多半是连接
         //   池/磁盘/权限）。一次本地故障不该把远端源熔断，也不该盖掉既有的
         //   文本源/指纹降级路径——返回空候选让它们继续各自工作。
-        // - 为什么要 `warn!` 且带 target：这个空结果与「MB 正常但无匹配」
-        //   在界面上不可区分，事后只能靠日志判断。target 固定
-        //   `mt_server::match`，文案明确「开库失败」而不是用户关闭。
-        Ok(MbLegOutcome::ConfigDbUnavailable(e)) => {
-            tracing::warn!(
-                target: "mt_server::match",
-                error = %e,
-                "配置库独立连接开库失败：MusicBrainz 按「源关闭」fail-closed（不是用户在设置里关闭）"
-            );
-            Ok(Vec::new())
-        }
+        // - 诊断（`warn!` + target `mt_server::match`）在 worker 的产生点就打，
+        //   这里只负责按「源关闭」返回空候选，不再重复打第二条。
+        Ok(MbLegOutcome::ConfigDbUnavailable) => Ok(Vec::new()),
         Err(_) => {
             mark_busy(120);
-            Err("MusicBrainz 超时（8 秒）".to_string())
+            Err(format!(
+                "MusicBrainz 超时（{} 秒）",
+                budget.as_secs().max(1)
+            ))
         }
     }
 }
@@ -561,14 +573,15 @@ pub(crate) async fn api_match(State(st): State<AppState>, Json(req): Json<MatchR
         // MusicBrainz 已知繁忙/不可达时直接走文本源：否则光等它超时就要 35 秒以上，
         // 而网易云 150ms 就能给出结果。
         let mb_busy = crate::musicbrainz::busy_remaining().is_some();
-        // 硬预算 8 秒：MB 不可达时它的重试能拖到 80 秒，不能让它把请求拖死。
-        // 超时后那个线程自己会结束（结果没人收），这里直接转文本源。
+        // 硬预算见 `MB_SEARCH_BUDGET`（8 秒）：MB 不可达时它的重试能拖到 80 秒，
+        // 不能让它把请求拖死。超时后那个线程自己会结束（结果没人收），这里直接转文本源。
         // 独立连接全部由 `mb_search_leg_with` 自己开（AcoustID/MB 可能走网络几秒，
-        // 不能占着全局那把锁）；开库失败的 fail-closed 语义也收在那一个函数里。
+        // 不能占着全局那把锁）；开库失败的 fail-closed 语义与诊断都收在那一个函数里。
         let mb = mb_search_leg_with(
             &q,
             &rel,
             mb_busy,
+            MB_SEARCH_BUDGET,
             {
                 let mb_db = db_path.clone();
                 move || mt_db::open(&mb_db).map_err(|e| e.to_string())
@@ -784,8 +797,8 @@ mod tests {
         );
     }
 
-    /// 把 fmt 输出收进内存的 writer：只在 `with_default` 的作用域/线程里生效，
-    /// 不碰全局 subscriber，避免和其它用例互相影响。
+    /// 把 fmt 输出收进内存的 writer。普通 `with_default` 只作用于当前线程；
+    /// worker 线程里打的 warn 另靠 `global_log_capture` 安装的一次性全局 subscriber。
     #[derive(Clone)]
     struct CaptureWriter(Arc<std::sync::Mutex<Vec<u8>>>);
 
@@ -803,6 +816,30 @@ mod tests {
         }
     }
 
+    /// 进程级日志捕获（只安装一次）。
+    ///
+    /// 开库失败的 warn 现在打在 worker 线程里（R372-01：放到接收侧会因超时丢诊断），
+    /// 而 `with_default` 的 dispatcher 是线程局部的，捕获不到 worker 的日志。
+    /// 捕获器只收 WARN；并行用例的日志也会落进来，所以每条用例用唯一错误串认领自己那条。
+    fn global_log_capture() -> Arc<std::sync::Mutex<Vec<u8>>> {
+        static BUF: std::sync::OnceLock<Arc<std::sync::Mutex<Vec<u8>>>> =
+            std::sync::OnceLock::new();
+        BUF.get_or_init(|| {
+            let buf = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+            let writer = buf.clone();
+            let subscriber = tracing_subscriber::fmt()
+                .with_writer(move || CaptureWriter(writer.clone()))
+                .with_max_level(tracing::Level::WARN)
+                .with_ansi(false)
+                .finish();
+            // 若进程里已有别的全局 subscriber，捕获会失效——让依赖它的用例直接红，
+            // 而不是静默通过。
+            let _ = tracing::subscriber::set_global_default(subscriber);
+            buf
+        })
+        .clone()
+    }
+
     /// issue #365 修法 1：搜索线程独立开库失败 → 按「源关闭 → 跳过」返回空候选
     /// （fail-closed），不置 `mark_busy`，并留下能区分「开库失败」与「用户关闭」的告警。
     ///
@@ -811,13 +848,8 @@ mod tests {
     /// - 删掉 `tracing::warn!`：捕获到的日志为空，告警断言变红。
     #[test]
     fn match_mb_leg_open_failure_is_fail_closed_logged_and_keeps_mb_usable() {
-        let logs = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
-        let writer = logs.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(move || CaptureWriter(writer.clone()))
-            .with_max_level(tracing::Level::WARN)
-            .with_ansi(false)
-            .finish();
+        let logs = global_log_capture();
+        let token = "injected: R365 immediate open failure";
         let search_calls = Arc::new(AtomicUsize::new(0));
         let busy_calls = Arc::new(AtomicUsize::new(0));
         let q = mt_sources::ReleaseQuery {
@@ -826,21 +858,20 @@ mod tests {
         };
 
         let (search_probe, busy_probe) = (search_calls.clone(), busy_calls.clone());
-        let out = tracing::subscriber::with_default(subscriber, || {
-            mb_search_leg_with(
-                &q,
-                "周杰伦 - 晴天.flac",
-                false,
-                || Err("injected: 配置库打不开".to_string()),
-                move |_conn, _q| -> Result<Vec<matcher::MatchCand>, String> {
-                    search_probe.fetch_add(1, Ordering::SeqCst);
-                    Ok(Vec::new())
-                },
-                move |_secs| {
-                    busy_probe.fetch_add(1, Ordering::SeqCst);
-                },
-            )
-        });
+        let out = mb_search_leg_with(
+            &q,
+            "周杰伦 - 晴天.flac",
+            false,
+            MB_SEARCH_BUDGET,
+            move || Err(token.to_string()),
+            move |_conn, _q| -> Result<Vec<matcher::MatchCand>, String> {
+                search_probe.fetch_add(1, Ordering::SeqCst);
+                Ok(Vec::new())
+            },
+            move |_secs| {
+                busy_probe.fetch_add(1, Ordering::SeqCst);
+            },
+        );
 
         // 先断言「不置 busy」：开库失败一旦被当成 MB 连不上，会熔断两分钟，
         // 这是这条分支最危险的静默副作用，比返回结构更该先钉住。
@@ -858,6 +889,10 @@ mod tests {
         assert!(cands.is_empty(), "fail-closed 不得凭空造候选：{cands:?}");
         let bytes = logs.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let text = String::from_utf8_lossy(&bytes).into_owned();
+        assert!(
+            text.contains(token),
+            "开库失败必须留诊断（用唯一错误串认领本次的 warn）：{text:?}"
+        );
         assert!(
             text.contains("mt_server::match"),
             "告警必须带固定 target 便于检索，实际日志：{text:?}"
@@ -882,6 +917,7 @@ mod tests {
             &q,
             "x.flac",
             false,
+            MB_SEARCH_BUDGET,
             move || {
                 probe.fetch_add(1, Ordering::SeqCst);
                 let c = rusqlite::Connection::open_in_memory().map_err(|e| e.to_string())?;
@@ -910,6 +946,62 @@ mod tests {
         let got = out.expect("开库成功、搜索正常时必须原样返回候选");
         assert_eq!(got.len(), 1, "候选必须透传：{got:?}");
         assert_eq!(got[0].release_id, "rel-leg");
+    }
+
+    /// R372-01：`open` 慢过预算才失败时，诊断仍必须留下。
+    ///
+    /// 缺陷形态：warn 若打在接收侧，预算一到调用方先走 `Err(_)` 超时分支，
+    /// `ConfigDbUnavailable` 被丢弃 ⇒ 用户只看到「MusicBrainz 超时」+ `mark_busy(120)`，
+    /// 日志为空。这里用 50ms 预算 + 150ms 才失败的 open 复现该边界（不真等 8 秒）。
+    ///
+    /// 变异鉴别：
+    /// - 删掉 worker 内的 warn：本用例红（日志里没有本次的唯一错误串）；
+    /// - 把 warn 挪回接收侧：超时分支先返回，worker 的失败结果没人收，本用例红。
+    #[test]
+    fn match_mb_leg_slow_open_failure_still_warns_after_receiver_timeout() {
+        let logs = global_log_capture();
+        let token = "injected: R372-01 slow open failure";
+        let q = mt_sources::ReleaseQuery {
+            title: "晴天".into(),
+            artist: Some("周杰伦".into()),
+        };
+        let out = mb_search_leg_with(
+            &q,
+            "x.flac",
+            false,
+            std::time::Duration::from_millis(50),
+            move || {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                Err(token.to_string())
+            },
+            |_conn, _q| -> Result<Vec<matcher::MatchCand>, String> {
+                panic!("开库失败时不得搜索")
+            },
+            |_secs| {},
+        );
+        assert!(
+            matches!(out, Err(ref e) if e.contains("超时")),
+            "调用方必须先命中超时分支（这正是旧实现丢诊断的路径）：{out:?}"
+        );
+
+        // worker 在 150ms 后才失败并打日志；轮询等它，不固定睡。
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let text = loop {
+            let bytes = logs.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            if text.contains(token) || std::time::Instant::now() > deadline {
+                break text;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        assert!(
+            text.contains(token),
+            "开库失败即使晚于预算也必须留诊断（warn 要打在失败发生点）：{text:?}"
+        );
+        assert!(
+            text.contains("mt_server::match"),
+            "慢开库失败的告警也必须带 target：{text:?}"
+        );
     }
 
     /// issue #365 关联项：`/api/match` 在 MB 关闭时保持既有 409（code=2）语义，
