@@ -1255,12 +1255,21 @@ fn scan_read_threads(override_threads: Option<usize>) -> usize {
 mod tests {
     use super::*;
 
-    /// 测试夹具根目录：**刻意不放在 `target/tmp-test` 之下**。
+    /// 测试夹具根目录：本 crate 的 `target/mt-scan-fixture`（测试进程 cwd 是 crate 根）。
     ///
-    /// `scripts/ctest.ps1` 启动容器前会在宿主侧整棵删掉 `target/tmp-test`
-    /// （为了清 SQLite 残留）。夹具若住在那里，容器启动时的删目录动作就会把
-    /// **正在遍历**的那棵树换掉：文件在遍历途中消失，断言报成「丢了尾批」。
-    /// 另有守护用例 `fixture_root_is_outside_tmp_test` 防止将来被改回去。
+    /// **#356 订正过这里的因果**：早期注释说「`scripts/ctest.ps1` 启动容器前会在
+    /// 宿主侧整棵删掉 `target/tmp-test`，夹具住在那里就会被换掉」——这条链路不成立。
+    /// 该脚本删的是**仓库根**的 `target/tmp-test`，而 cargo 把测试二进制的 cwd 设成
+    /// **crate 根**，夹具落在 `crates/mt-scan/target/...`，旧删除路径够不到；删目录
+    /// 也发生在 `docker run` **之前**，不可能作用在「容器里正在遍历的那棵树」上。
+    /// 现在的 `ctest.ps1`（#353）更是每次运行独占一个夹具根、不删任何共享路径。
+    ///
+    /// #352 的真实风险**不是**脚本删目录，而是：同一个 checkout 上**并发跑的两个
+    /// 测试进程共用同一棵固定夹具树**——第二个进程开头的 `remove_dir_all` 会把第一个
+    /// 正在遍历的树换掉。唯一性由 `fixture_dir` 里的进程标签提供，依赖事实见下。
+    ///
+    /// 顺带一提（维护偏好，**不是** #352 的成因）：夹具不放进任何脚本会整棵清理的
+    /// 公共路径（如 `target/tmp-test`），免得将来清理脚本与夹具互相踩。
     fn fixture_root() -> std::path::PathBuf {
         std::env::current_dir()
             .expect("cwd")
@@ -1277,6 +1286,11 @@ mod tests {
     /// 3 个目录 × 15 个），看着像并行遍历丢批，其实是夹具被换掉了（#352）。
     ///
     /// 带进程标签后两个进程各用各的树，断言仍然是「每轮必须 600 个文件」。
+    ///
+    /// 注意撞车的根因是**固定路径**，与它落在 `target/tmp-test` 还是
+    /// `target/mt-scan-fixture` 无关（#356 订正过旧注释的错误因果）；所以每个用到
+    /// 夹具的用例都必须经这里拿目录，别自己拼 `fixture_root().join(name)`。
+    /// 跨进程唯一性由 `fixture_paths_are_unique_across_processes` 自动守着。
     fn fixture_dir(name: &str) -> std::path::PathBuf {
         fixture_root().join(format!("{name}-{}", process_tag()))
     }
@@ -1287,6 +1301,9 @@ mod tests {
     /// `cargo test -p mt-scan` 时两边都可能拿到同一个小 pid（实测同仓库上同时
     /// 出现过 `exclude-paths-16` 与 `walk-tail-16` 这类撞车）。叠加纳秒时间戳后，
     /// 两个进程的标签在实践中不会相同；同一进程内多次取用恒定（`OnceLock`）。
+    ///
+    /// 形状由 `fixture_tag_is_pid_plus_nanos` 守（挡住「改回 pid-only」），
+    /// 跨进程不同由 `fixture_paths_are_unique_across_processes` 守（真起子进程比对）。
     fn process_tag() -> &'static str {
         static TAG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
         TAG.get_or_init(|| {
@@ -1472,40 +1489,115 @@ mod tests {
         assert!(skipped.is_empty());
     }
 
-    /// #352 守护：夹具根目录**不许含有 `tmp-test` 这一层路径**。
+    /// #352 守护（一）：进程标签必须是 `<pid>-<纳秒>` 两段，不能退回 pid-only。
     ///
-    /// `scripts/ctest.ps1` 启动容器前会在宿主侧整棵删掉 `target/tmp-test`。
-    /// 夹具住在那里的话，容器启动的删目录动作会把正在遍历的树换掉，表现为
-    /// 「少 45 个文件 = 3 目录 × 15」，看着像并行遍历丢批（#352）。这条断言
-    /// 在夹具路径写回 `target/tmp-test/...` 时会立刻失败。
+    /// 只用 pid 不够：容器各有自己的 PID 命名空间，同一个 checkout 上并发跑的两个
+    /// 容器都可能拿到同一个小 pid（实测见过 `exclude-paths-16` 与 `walk-tail-16`），
+    /// 于是两个进程共用一棵夹具树、互相 `remove_dir_all`（#352）。
+    ///
+    /// 断言解析标签结构，而不是 `tag.contains(&pid.to_string())`——后者由
+    /// `format!("{}-{nanos}", std::process::id())` 直接保证、永远为真。#356 之前
+    /// 「`tag.matches('-').count() == 1`」也是同类的结构恒真式（`u32` 的 `Display`
+    /// 不含 `-`）；这里换成「切出两段并各自解析」，pid-only 变异会让 `rsplit_once`
+    /// 返回 `None` 而真红。
     #[test]
-    fn fixture_root_is_outside_tmp_test() {
-        let root = fixture_root();
-        let normalized = root.to_string_lossy().replace('\\', "/");
-        let comps: Vec<&str> = normalized.split('/').collect();
-        assert!(
-            !comps.contains(&"tmp-test"),
-            "夹具根目录不能含有 tmp-test 这一层（会被整棵删掉）: {normalized}"
-        );
-        // 夹具目录必须按进程唯一：两个并发测试进程不能共用一棵树
-        let a = fixture_dir("walk-tail");
-        let b = fixture_dir("walk-tail");
-        assert_eq!(a, b, "同一进程内同名夹具指向同一目录");
+    fn fixture_tag_is_pid_plus_nanos() {
         let tag = process_tag();
-        assert!(
-            tag.contains(&std::process::id().to_string()),
-            "进程标签必须含 pid: {tag}"
-        );
-        // 只用 pid 不够：不同容器（独立 PID 命名空间）可能拿到同一个小 pid。
+        let (pid_part, nanos_part) = tag
+            .rsplit_once('-')
+            .unwrap_or_else(|| panic!("进程标签必须是 `<pid>-<纳秒>` 两段: {tag}"));
         assert_eq!(
-            tag.matches('-').count(),
-            1,
-            "进程标签必须是 `<pid>-<纳秒>` 两段，否则跨容器可能撞车: {tag}"
+            pid_part.parse::<u32>().ok(),
+            Some(std::process::id()),
+            "标签首段必须是本进程的 pid: {tag}"
         );
         assert!(
-            a.to_string_lossy().contains(tag),
-            "夹具目录名必须带完整进程标签（pid + 纳秒），否则跨容器并发会互相删树: {a:?}"
+            nanos_part.parse::<u32>().is_ok(),
+            "标签次段必须是纳秒数，否则独立 PID 命名空间里的小 pid 会撞车: {tag}"
         );
+        // 同一进程内必须恒定（`OnceLock`）：否则同一个用例里两次取 `fixture_dir`
+        // 会落到两棵不同的树，用例自己把自己拆掉。去掉 `OnceLock` 时这条会红。
+        assert_eq!(process_tag(), tag, "同一进程内进程标签必须稳定: {tag}");
+    }
+
+    /// 探针用例：**只**被 `fixture_paths_are_unique_across_processes` 以子进程
+    /// 身份重新拉起，用来观察「另一个进程」看到的夹具路径。
+    ///
+    /// 正常跑整套测试时没有 `MT_FIXTURE_PROBE`，立即返回、不做任何断言——它不是
+    /// 独立的行为断言，跨进程唯一性由下面那条用例负责。
+    #[test]
+    fn fixture_probe_reports_own_fixture_path() {
+        if std::env::var("MT_FIXTURE_PROBE").is_err() {
+            return;
+        }
+        let dir = fixture_dir("walk-tail");
+        println!("MT_FIXTURE_PROBE_TAG={}", process_tag());
+        println!("MT_FIXTURE_PROBE_DIR={}", dir.display());
+    }
+
+    /// #352 守护（二）：两个**独立进程**拿到的夹具目录必须不同（跨进程唯一性）。
+    ///
+    /// 这是「跨进程唯一性还在」唯一的自动化证据：`process_tag()` 变成常量、或
+    /// `fixture_dir` 不再拼标签（退回固定目录），子进程打印的路径就会与本进程相同，
+    /// 立刻红。标签自身的形状由 `fixture_tag_is_pid_plus_nanos` 守。
+    ///
+    /// 代价是每条用例多起两次测试二进制（`--nocapture` 让探针的 `println!` 出到
+    /// stdout）；#356 之前的版本以「成本高于收益」放弃了这条证据，于是 4/5 条断言
+    /// 退化成对实现恒真的形状检查。
+    #[test]
+    fn fixture_paths_are_unique_across_processes() {
+        let exe = std::env::current_exe().expect("current_exe");
+        let mine_tag = process_tag().to_string();
+        let mine_dir = fixture_dir("walk-tail").display().to_string();
+
+        let mut probes: Vec<(String, String)> = Vec::new();
+        for _ in 0..2 {
+            let out = std::process::Command::new(&exe)
+                .args([
+                    "--test-threads=1",
+                    "--nocapture",
+                    "fixture_probe_reports_own_fixture_path",
+                ])
+                .env("MT_FIXTURE_PROBE", "1")
+                .output()
+                .expect("起子进程跑探针");
+            assert!(
+                out.status.success(),
+                "子进程探针失败: {}\n{}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+            // libtest 的 `--nocapture` 会把第一行输出拼在 `test <name> ... ` 后面，
+            // 所以按键名 `find` 而不是只从行首 `strip_prefix`。
+            let field = |key: &str| -> String {
+                stdout
+                    .lines()
+                    .find_map(|l| l.find(key).map(|i| l[i + key.len()..].trim()))
+                    .unwrap_or_else(|| panic!("子进程没打印 {key}:\n{stdout}"))
+                    .to_string()
+            };
+            probes.push((
+                field("MT_FIXTURE_PROBE_TAG="),
+                field("MT_FIXTURE_PROBE_DIR="),
+            ));
+        }
+
+        assert_ne!(
+            probes[0].0, probes[1].0,
+            "两个进程拿到了同一个标签，会共用夹具树互相删: {probes:?}"
+        );
+        assert_ne!(
+            probes[0].1, probes[1].1,
+            "两个进程拿到了同一个夹具目录（没按进程唯一化）: {probes:?}"
+        );
+        for (tag, dir) in &probes {
+            assert_ne!(*tag, mine_tag, "子进程标签与本进程相同: {tag}");
+            assert_ne!(
+                *dir, mine_dir,
+                "子进程夹具目录与本进程相同（夹具没按进程唯一化）: {dir}"
+            );
+        }
     }
 
     /// 回归：并行遍历曾在 worker 交出尾批之前就退出，导致每线程最多 63 个文件丢失。
