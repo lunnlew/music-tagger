@@ -2,6 +2,10 @@
 //!
 //! 只用于**比较**，绝不改写原始标签值。提取结果进入统一打分，
 //! 自动刮削与手动匹配因此得到同一结论。
+//!
+//! 库代码**绝不在用户数据上 panic**：归一化依赖的第三方 t2s 词典若破坏
+//! 「逐词归一化等长」前提，这里只 `warn` + 降级（见 `word_edges`）；
+//! 前提本身由测试钉在真值来源上（评审 R297-M1）。
 
 use std::collections::BTreeSet;
 
@@ -99,14 +103,24 @@ fn split_by_parens(s: &str) -> Vec<&str> {
 /// 逐词归一化，保证与打分链路同一口径；`len` 是该片段归一化后的字符数。
 ///
 /// 长度前提（评审 R278-L2）：逐词归一化长度之和必须等于整段归一化长度。
-/// 前提不成立时 `word_edges_with` 会显式降级（不返回错位坐标）；debug 构建
-/// 直接断言失败，让越早暴露越好。
+/// 前提是否成立取决于第三方 t2s 词典（ferrous-opencc，短语等长、不跨词
+/// 边界）—— 它不在本库的控制范围内，但输入却是用户标题（任意用户数据都会
+/// 走到这里，评审 R297-M1）。因此前提不成立时**不在运行时断言**：
+/// `word_edges_with` 已显式降级（不返回错位坐标），这里只补一条 `warn`
+/// 说明降级发生了；前提本身由测试钉在真值来源上
+/// （`opencc_ts_phrases_keep_word_boundaries_and_length` 与 BMP 扫描）。
+/// 库代码绝不在用户数据上 panic —— debug 构建也一样。
 fn word_edges(seg: &str, len: usize) -> (Vec<bool>, Vec<bool>) {
     let (left, right, off) = word_edges_with(seg, len, word_normalized_len);
-    debug_assert_eq!(
-        off, len,
-        "逐词归一化长度之和({off}) != 整段归一化长度({len})：归一化已不可按词分解，别名边界会错位"
-    );
+    if off != len {
+        // 前提被破坏只可能来自第三方词典（升级引入跨词/变长短语）或归一化
+        // 规则变更。不记录 `seg` 本身：它来自用户标签，日志不落用户数据。
+        tracing::warn!(
+            off,
+            len,
+            "逐词归一化长度之和({off}) != 整段归一化长度({len})：t2s 长度前提被破坏，词边界已降级"
+        );
+    }
     (left, right)
 }
 
@@ -843,5 +857,136 @@ mod tests {
         // #275 的验收红线：任何「放开整串起点」的改法都必须仍满足它。
         let cover = crate::score::similarity("Cover", "Cover Me");
         assert!(cover >= 0.8, "Cover vs Cover Me 不应塌到 0.0，实际 {cover}");
+    }
+
+    /// ferrous-opencc 0.4.0 的 t2s 短语词典快照（UTF-8 / LF，首行注明来源）。
+    const OPENCC_TS_PHRASES: &str = include_str!("../testdata/opencc_tsphrases.tsv");
+
+    #[test]
+    fn opencc_ts_phrases_keep_word_boundaries_and_length() {
+        // 评审 R297-M1：`word_edges` 的长度前提（逐词归一化长度之和 == 整段
+        // 归一化长度）由第三方 t2s 词典保证 —— 短语规则的 key 全是「归一化
+        // 保留字符」（不跨切词边界），且 t2s 之后保持等长。前提是否成立取决于
+        // 依赖数据，输入却是用户标题，因此运行时**不再断言**（改为 warn +
+        // 降级），前提改由这里钉在真值来源上。
+        //
+        // 局限（如实记录，不假装覆盖）：
+        // * ferrous-opencc 的公开 API 不暴露 FST 条目，无法逐条枚举**运行期**
+        //   真实词典 —— 本 fixture 是 0.4.0 打包资产的快照；
+        // * 依赖升级新增的跨词/变长短语不会被本测试捕获：升级 ferrous-opencc
+        //   时必须重新生成 fixture（来源见文件首行）并重跑本测试；
+        // * `search::is_normalized_char` 若改判定，本测试与
+        //   `word_length_premise_holds_for_representative_titles` 都会先红。
+        let mut checked = 0usize;
+        for line in OPENCC_TS_PHRASES.lines() {
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            if line.trim().is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let (key, value) = match line.split_once('\t') {
+                Some((k, v)) => (k, v),
+                None => panic!("fixture 行缺少 TAB 分隔：{line:?}"),
+            };
+            assert!(!key.is_empty(), "fixture 行缺少 key：{line:?}");
+            assert!(!value.is_empty(), "fixture 行缺少 value：{line:?}");
+            for c in key.chars() {
+                assert!(
+                    crate::search::is_normalized_char(c),
+                    "短语「{key}」含非保留字符 {c:?}：t2s 短语跨切词边界，前提被破坏"
+                );
+            }
+            // 词典数据本身的等长断言（真值来源处）：每个候选值都必须与 key 等长，
+            // 且值里没有切词分隔符 —— 这是「t2s 规则等长」在词典数据上的形态。
+            let key_len = key.chars().count();
+            for candidate in value.split(' ') {
+                assert!(!candidate.is_empty(), "短语「{key}」有空候选值：{value:?}");
+                for c in candidate.chars() {
+                    assert!(
+                        crate::search::is_normalized_char(c),
+                        "短语「{key}」的候选值「{candidate}」含非保留字符 {c:?}"
+                    );
+                }
+                assert_eq!(
+                    candidate.chars().count(),
+                    key_len,
+                    "短语「{key}」的候选值「{candidate}」与 key 不等长：t2s 规则会改变短语长度，前提被破坏"
+                );
+            }
+            // 活词典复核：对真实 key，运行中的 t2s 实际转换结果也必须等长
+            // （fixture 与 ferrous-opencc 0.4.0 打包资产同源，逐条覆盖）。
+            assert_eq!(
+                crate::search::normalized(key).chars().count(),
+                key.chars().count(),
+                "短语「{key}」t2s 后长度改变：word_edges 的等长前提被破坏"
+            );
+            checked += 1;
+        }
+        // fixture 被误清空/误写坏时不得静默通过（0.4.0 实际 277 条）。
+        assert!(
+            checked >= 200,
+            "fixture 条目过少（{checked}），疑似被截断或写坏"
+        );
+    }
+
+    #[test]
+    fn bmp_single_char_normalization_keeps_length() {
+        // 评审 R297-M1 的另一半前提：t2s 对**单字符**等长（TSCharacters 全 1:1，
+        // 单字符也命中不了 TSPhrases 的多字 key）。这里扫整个 BMP：凡归一化
+        // 会保留的字符（`is_normalized_char`），单字符归一化的长度只能等于
+        // 它自身小写展开的长度 —— 除小写展开外任何变长（t2s 把单字符映射成
+        // 多字符）都会破坏「逐词长度之和 == 整段长度」。
+        //
+        // 已知例外（不是 t2s 破坏）：U+0130（İ）的全小写展开为 "i\u{307}"
+        // 两个字符。小写展开是**逐字符**应用在整段与逐词两条路径上的，
+        // 逐词之和仍等于整段长度，前提不受影响；所以断言写成长度相等 ==
+        // 小写展开长度，并把例外钉死成精确断言，Unicode 升级若引入新的
+        // 展开字符（或去掉这个），本测试先红再重新评估。
+        let started = std::time::Instant::now();
+        let mut checked = 0usize;
+        let mut lowercase_expanding: Vec<char> = Vec::new();
+        for cp in 0u32..=0xFFFF {
+            // 代理区（U+D800–U+DFFF）没有标量值，跳过。
+            let Some(c) = char::from_u32(cp) else {
+                continue;
+            };
+            if !crate::search::is_normalized_char(c) {
+                continue;
+            }
+            let normalized_len = crate::search::normalized(&c.to_string()).chars().count();
+            let lower_len = c.to_lowercase().count();
+            assert_eq!(
+                normalized_len, lower_len,
+                "U+{cp:04X} 单字符归一化长度 {normalized_len} != 小写展开长度 {lower_len}：t2s 变长，前提被破坏"
+            );
+            if lower_len == 1 {
+                // 常态断言：除小写展开外，单字符归一化必须仍是 1 个字符。
+                assert_eq!(
+                    normalized_len, 1,
+                    "U+{cp:04X} 单字符归一化后不再是 1 个字符：t2s 变长，前提被破坏"
+                );
+            } else {
+                lowercase_expanding.push(c);
+            }
+            checked += 1;
+        }
+        // 例外集必须恰好是 U+0130（İ → "i\u{307}"）：新增/减少都先红再评估。
+        assert_eq!(
+            lowercase_expanding,
+            vec!['İ'],
+            "BMP 里小写展开非 1 的保留字符应恰好是 U+0130"
+        );
+        assert_eq!(
+            crate::search::normalized("İ"),
+            "i\u{307}",
+            "U+0130 的归一化结果应恰为 i + 组合上点"
+        );
+        assert!(
+            checked >= 40000,
+            "BMP 保留字符过少（{checked}），扫描疑似被截断"
+        );
+        eprintln!(
+            "BMP 单字符等长扫描：{checked} 个保留字符，小写展开例外 1 个，耗时 {:?}",
+            started.elapsed()
+        );
     }
 }
