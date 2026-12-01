@@ -51,22 +51,31 @@ test("riskText keeps the existing rendering for non-finite input", () => {
   assert.equal(riskText(-Infinity), "-Infinity");
 });
 
-// ---------- 结构守卫（AST 判定；#360 取代「正则 + 400 字符窗口」） ----------
+// ---------- 结构守卫（AST 判定；#360 取代「正则 + 400 字符窗口」；#377 收紧「渲染位置」） ----------
 //
 // 目标没变：复核页 / 队列条的**风险徽标**必须把**当前条目自己的 risk** 交给 riskText() 渲染，
 // 不得退回内联常量或 Math.round。
 //
 // 判定口径：
-//   1) 用 TypeScript AST 定位风险徽标渲染点：
-//      - ReviewPage.tsx：className 字符串里含 `rv-risk` 的 JSX 元素；
-//      - QueueBar.tsx：className 字符串里含 `conf-badge` 且子树渲染了 t("风险") 的 JSX 元素。
+//   1) 用 TypeScript AST 定位风险徽标渲染点（className 按**空白切片后精确比较**类名）：
+//      - ReviewPage.tsx：类名切片里含 `rv-risk` 的 JSX 元素；
+//      - QueueBar.tsx：类名切片里含 `conf-badge` 且子树渲染了 t("风险") 的 JSX 元素。
+//      （`rv-risk-note` 这类**前缀同名**类不再算徽标 → 改名会响亮变红。）
 //   2) 徽标内必须存在 `riskText(<表达式>)`，且实参**解析回**条目路径（`item.risk` / `cur.risk`）。
 //      只接受不改变求值的包装与绑定：
 //        - 多层括号 / `as` / `<T>` 断言 / `!` / `satisfies`；
 //        - 本地别名 `const r = item.risk; riskText(r)`（可链式，作用域取最近的块）；
-//        - `item["risk"]`（字符串下标等价于点访问）。
+//          该别名若在作用域内**被再次赋值**（`r = 0`），不信任 → 判红（#377 R371-03）；
+//        - `item["risk"]`（字符串下标等价于点访问）；
+//        - `item?.risk ?? 0`（外层已有 `item.risk !== undefined` 守卫，等价写法）。
 //      解析不出来的实参（字面量、计算式、别的属性、未知标识符）一律算回归。
-//   3) 徽标内不得出现 `Math.round(...item.risk...)`。
+//   3) **只有「徽标的 JSX 渲染位置」上的调用才算证据**（#377 R371-02）：
+//      从调用向上走，只允许**保值**的一步（括号 / as / <T> / ! / satisfies / return 语句 /
+//      块 / 立即调用的函数表达式 / 字符串的 `.toString()`），到达的 `JsxExpression` 必须挂在
+//      徽标元素上（**不能**是某个 `JsxAttribute` 的值）。
+//      属性值 / 二元表达式（`&&` / `||` / `??`）/ 逗号表达式 / `void` / 实参位置**一律不算证据**。
+//   4) 徽标内不得出现 `Math.round(...item.risk...)`。
+//   5) **每个徽标各自都要有证据**（#377 R371-06）：徽标有两个时，第二个渲常量同样会红。
 //
 // 为什么必须是 AST（#360 R1/R2）：注释是 trivia、不是语法节点，所以「渲染常量 42、原调用留在
 // 注释里」不会再被当成证据（旧的正则 + 窗口写法会绿）；反过来 AST 不看格式，多一层括号 /
@@ -74,16 +83,38 @@ test("riskText keeps the existing rendering for non-finite input", () => {
 //
 // 已知边界（别把守卫当完备证明）：
 //   - **不覆盖注释**：注释里的 riskText(...) / Math.round(...) 既不算证据、也不会误报；
-//   - **不覆盖死代码 / 不可达分支**：只要徽标子树里存在正确调用就通过，不判定该分支是否真的会
-//     执行（例如 `false && riskText(item.risk)`，或放在永不调用的内部函数里）；
+//   - **渲染位置之外一律不算证据**：`cond && riskText(item.risk)`、`(riskText(x), 42)`、
+//     `void riskText(x)`、`data-risk={riskText(x)}` 都会让徽标缺证据 → 变红。
+//     徽标里请**直接渲染** `riskText(item.risk)`，不要用条件表达式或逗号包一层；
+//   - 渲染位置判定止于**第一个** JSX 表达式容器：嵌套容器（`{cond && {riskText(x)}}`）
+//     仍算证据；只有「顶层逗号 + 嵌套容器」这种病态组合（`{cond && {riskText(x)}, 42}`）
+//     还能骗过守卫——需同时用上两者，现实中不会出现；
 //   - 不解析跨函数别名、跨文件导出、解构（`const { risk } = item`）与 `this.x` 形态；
+//   - 别名解析只查**初始化式**：别名在作用域内被再次赋值（`r = 0` / `r++` / `({ r } = x)` 之外
+//     的常见写法）时判红；**解构赋值**（`({ r } = x)`）未覆盖；
 //   - 实参判定是**路径文本**匹配：形如 `item.risk` 即通过，不追 `item` 本身从哪来
 //     （局部遮蔽成对象字面量同样通过；这是旧写法的同一盲区，不是本次新引入的）；
 //   - 不认 `riskText` 自身的别名 / 命名空间导入（`import { riskText as rt }`、`R.riskText(...)`），
-//     这类改写会让守卫变红（响亮失败）——若确要采用，请同步扩展本守卫的调用识别；
+//     这类改写会让守卫变红（响亮失败）——**导入守卫与调用守卫口径一致**（都不接受别名）；
 //   - 文件内重定义 `riskText`（遮蔽导入）不算证据，会被单独判红。
-//   - 徽标定位依赖 `rv-risk` + `conf-badge` / `t("风险")` 这两个渲染标记；改名会让守卫变红
-//     （响亮失败），请连同本守卫一起更新。
+//   - 徽标定位依赖 `rv-risk` + `conf-badge` / `t("风险")` 这两个渲染标记（按类名切片精确比较）；
+//     改名会让守卫变红（响亮失败），请连同本守卫一起更新。
+//
+// ---------- R371-01 登记：这是有意为之的强断言（工程债仍在） ----------
+//
+// #371 把 40 行正则守卫换成了自研微型静态分析器（+632/−39，其中约 281 行分析器 +
+// 185 行分析器自检），只为了钉住两个调用点；评审（artifacts/iterations/review-371.md
+// R371-01）认为体量失衡，并给了 ≈90 行的收缩方案。**#377 有意不重写分析器**——收缩方案会
+// 放弃别名 / `as` / 下标 / IIFE 包装等已支持的等价写法，属于产品口径决策，本轮不自行决定。
+// 因此这里的分析器是**有意为之的强断言**：宁可响亮变红，也不放过「徽标渲染常量」的退化。
+//
+// 维护边界（下次碰这个文件前先读）：
+//   - 判定对象只有两个徽标渲染点；新写法若不被接受，会以「徽标缺证据」的明确信息变红，
+//     请在「判定口径」第 2 条**显式登记**支持的写法，而不是在分析器里随手加分支；
+//   - 分析器**只增不删**：每加一条判定分支，都要同时加一条负向探针（必须变红）与一条
+//     等价写法探针（不得误红），否则无法证明新分支没有把合法写法判红；
+//   - 本文件是纯测试文件：不进 tsconfig include（`["src"]`）、不进 build 图、零运行时成本；
+//   - R371-01 的工程债（分析器体量 vs 被测体量）**仍然存在**，未在 #377 偿还。
 
 const RISK_LABEL_TEXT = "风险";
 
@@ -111,6 +142,126 @@ function unwrapExpression(expression) {
   return node;
 }
 
+/** 不改变求值结果的包装节点（括号 / `as` / `<T>` 断言 / `!` / `satisfies`）。 */
+const VALUE_PRESERVING_KINDS = new Set([
+  ts.SyntaxKind.ParenthesizedExpression,
+  ts.SyntaxKind.AsExpression,
+  ts.SyntaxKind.TypeAssertionExpression,
+  ts.SyntaxKind.NonNullExpression,
+  ts.SyntaxKind.SatisfiesExpression,
+]);
+
+/**
+ * 向上跳过不改变求值的包装（括号 / `as` / `<T>` 断言 / `!` / `satisfies`），
+ * 返回最外层包装节点。
+ */
+function outerWrapper(node) {
+  let current = node;
+  for (;;) {
+    const parent = current.parent;
+    if (!parent) return current;
+    if (VALUE_PRESERVING_KINDS.has(parent.kind) && parent.expression === current) {
+      current = parent;
+      continue;
+    }
+    return current;
+  }
+}
+
+/** 去掉括号后的**被调用者**（用来判断是不是立即调用的函数表达式）。 */
+function calleeOf(call) {
+  let node = call.expression;
+  while (
+    node &&
+    (ts.isParenthesizedExpression(node) ||
+      ts.isAsExpression(node) ||
+      ts.isTypeAssertionExpression(node) ||
+      ts.isNonNullExpression(node) ||
+      ts.isSatisfiesExpression(node))
+  ) {
+    node = node.expression;
+  }
+  return node;
+}
+
+/**
+ * `child` → `parent` 这一步是否**保值**（parent 的值就是 child 的值）。
+ *
+ * 允许：括号 / as / <T> / ! / satisfies、return 语句、块、**立即调用**的函数表达式
+ * （`(() => { return riskText(x); })()`）、字符串上的 `.toString()`。
+ * 不允许：逗号表达式、二元运算符（`&&` / `||` / `??`）、`void`、表达式语句、函数实参
+ * ——这些位置里 riskText(...) 的**结果被丢掉**，徽标渲染的不是它。
+ */
+function isValuePreserving(parent, child) {
+  if (VALUE_PRESERVING_KINDS.has(parent.kind) && parent.expression === child) return true;
+  if (ts.isReturnStatement(parent)) return true;
+  if (ts.isBlock(parent)) return true;
+  if (ts.isArrowFunction(parent) || ts.isFunctionExpression(parent)) {
+    // 必须是**立即调用**的函数表达式：它的返回值就是被渲染出来的值
+    const outer = outerWrapper(parent);
+    const call = outer.parent;
+    return Boolean(call) && ts.isCallExpression(call) && calleeOf(call) === parent;
+  }
+  if (ts.isCallExpression(parent)) {
+    // `.toString()` 不改变渲染出的文本（riskText 一定返回字符串）
+    if (
+      ts.isPropertyAccessExpression(parent.expression) &&
+      parent.expression.name.text === "toString" &&
+      parent.expression === child
+    ) {
+      return true;
+    }
+    if (parent.expression === child) {
+      // 立即调用：调用结果就是函数体的返回值
+      const callee = calleeOf(parent);
+      return ts.isArrowFunction(callee) || ts.isFunctionExpression(callee);
+    }
+    return false;
+  }
+  if (ts.isPropertyAccessExpression(parent) && parent.expression === child) {
+    return parent.name.text === "toString";
+  }
+  return false;
+}
+
+/**
+ * 判定一个 `riskText(...)` 调用是否处在**徽标的 JSX 渲染位置**（#377 R371-02）。
+ *
+ * 从调用向上走，只允许**保值**的一步；走到 `JsxExpression` 后再确认它**不在任何属性里**
+ * 且确实落在徽标元素上。
+ * 属性值 / 二元表达式 / 逗号表达式 / `void` / 实参位置一律返回 null（不算证据）。
+ *
+ * @param {ts.CallExpression} call
+ * @param {ts.JsxElement} badge 徽标元素（搜索的子树根）
+ * @returns {ts.JsxExpression | null}
+ */
+function renderPositionOf(call, badge) {
+  let node = call;
+  for (;;) {
+    const parent = node.parent;
+    if (!parent) return null;
+    if (ts.isJsxAttribute(parent)) return null; // 属性值不是可见文本
+    if (ts.isJsxExpression(parent) && parent.expression === node) {
+      // 到达 JSX 表达式容器：确认它不在属性里、且确实落在徽标元素上
+      return reachesBadgeWithoutAttribute(parent, badge) ? parent : null;
+    }
+    if (!isValuePreserving(parent, node)) return null;
+    node = parent;
+  }
+}
+
+/** 从 JSX 容器往上走到徽标元素；沿途若经过属性（属性值不可见）则返回 false。 */
+function reachesBadgeWithoutAttribute(container, badge) {
+  let node = container;
+  while (node && node !== badge) {
+    const parent = node.parent;
+    if (!parent) return false;
+    if (ts.isJsxAttribute(parent)) return false;
+    node = parent;
+  }
+  return node === badge;
+}
+
 /** 语句容器（SourceFile / Block / ModuleBlock / CaseBlock）的语句列表；其它节点返回 null。 */
 function statementListsOf(node) {
   if (ts.isSourceFile(node) || ts.isBlock(node) || ts.isModuleBlock(node)) {
@@ -121,10 +272,13 @@ function statementListsOf(node) {
 }
 
 /**
- * 从使用点向外找**最近的**同名 `const` / `let` 绑定，返回其初始化式。
+ * 从使用点向外找**最近的**同名 `const` / `let` 绑定。
  * 只处理同块内、声明位置在前的绑定；没有绑定（例如参数 / import）时返回 null。
+ *
+ * `reassigned` = 该绑定在所在作用域内**被再次赋值**（`r = 0` / `r++` …）：
+ * 这种别名不能被信任为「仍然是条目自己的 risk」（#377 R371-03）。
  */
-function initializerInScope(useNode, name) {
+function findBinding(useNode, name) {
   for (let scope = useNode.parent; scope; scope = scope.parent) {
     const lists = statementListsOf(scope);
     if (!lists) continue;
@@ -143,9 +297,101 @@ function initializerInScope(useNode, name) {
         }
       }
     }
-    if (found) return found.initializer ?? null;
+    if (found) {
+      return { decl: found, reassigned: isReassignedInScope(scope, found.name.text) };
+    }
   }
   return null;
+}
+
+/** 会不会开新作用域的节点（函数 / 块）。 */
+function isScopeBoundary(node) {
+  return (
+    ts.isFunctionDeclaration(node) ||
+    ts.isFunctionExpression(node) ||
+    ts.isArrowFunction(node) ||
+    ts.isClassDeclaration(node) ||
+    ts.isBlock(node)
+  );
+}
+
+/** 该作用域节点是否自己声明了同名绑定（会遮蔽外层同名变量）。 */
+function declaresNameInScope(node, name) {
+  if (
+    ts.isFunctionDeclaration(node) ||
+    ts.isFunctionExpression(node) ||
+    ts.isArrowFunction(node)
+  ) {
+    for (const parameter of node.parameters) {
+      if (ts.isIdentifier(parameter.name) && parameter.name.text === name) return true;
+    }
+  }
+  const lists = statementListsOf(node);
+  if (!lists) return false;
+  for (const statements of lists) {
+    for (const statement of statements) {
+      if (!ts.isVariableStatement(statement)) continue;
+      for (const decl of statement.declarationList.declarations) {
+        if (ts.isIdentifier(decl.name) && decl.name.text === name) return true;
+      }
+    }
+  }
+  return false;
+}
+
+/** 这个节点是不是「给 name 赋值」（`name = x` / `name += x` / `name++` / `for (name of …)`）。 */
+function isAssignmentTo(node, name) {
+  if (ts.isBinaryExpression(node)) {
+    const kind = node.operatorToken.kind;
+    const isAssignment =
+      kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment;
+    if (!isAssignment) return false;
+    const left = unwrapExpression(node.left);
+    return Boolean(left) && ts.isIdentifier(left) && left.text === name;
+  }
+  if (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) {
+    if (
+      node.operator !== ts.SyntaxKind.PlusPlusToken &&
+      node.operator !== ts.SyntaxKind.MinusMinusToken
+    ) {
+      return false;
+    }
+    const operand = unwrapExpression(node.operand);
+    return Boolean(operand) && ts.isIdentifier(operand) && operand.text === name;
+  }
+  if (ts.isForOfStatement(node) || ts.isForInStatement(node)) {
+    const target = unwrapExpression(node.initializer);
+    return Boolean(target) && ts.isIdentifier(target) && target.text === name;
+  }
+  return false;
+}
+
+/**
+ * 作用域内该标识符是否**被再次赋值**（#377 R371-03）。
+ * 嵌套的**同名遮蔽**作用域（里面自己声明了同名变量）不算——那是另一个变量。
+ */
+function isReassignedInScope(scope, name) {
+  let found = false;
+  const walk = (node) => {
+    if (found) return;
+    if (node !== scope && isScopeBoundary(node) && declaresNameInScope(node, name)) return;
+    if (isAssignmentTo(node, name)) {
+      found = true;
+      return;
+    }
+    ts.forEachChild(node, walk);
+  };
+  walk(scope);
+  return found;
+}
+
+/** 实参是否是「在作用域内被再次赋值」的本地别名（#377 R371-03）。 */
+function reassignedAliasOf(expression) {
+  const node = unwrapExpression(expression);
+  if (!node || !ts.isIdentifier(node)) return null;
+  const binding = findBinding(node, node.text);
+  if (!binding || !binding.reassigned) return null;
+  return node.text;
 }
 
 /** 属性访问的**基名**：只认裸标识符（`item` / `cur`），不追它的初始化式。 */
@@ -170,14 +416,20 @@ function pathOf(expression, seen) {
   const node = unwrapExpression(expression);
   if (!node) return null;
   if (ts.isIdentifier(node)) {
-    const initializer = initializerInScope(node, node.text);
-    if (initializer && !seen.has(initializer)) {
-      seen.add(initializer);
+    const binding = findBinding(node, node.text);
+    // 别名被再次赋值 → 不再信任它等于条目自己的 risk（#377 R371-03）
+    if (
+      binding &&
+      binding.decl.initializer &&
+      !binding.reassigned &&
+      !seen.has(binding.decl)
+    ) {
+      seen.add(binding.decl);
       try {
-        const resolved = pathOf(initializer, seen);
+        const resolved = pathOf(binding.decl.initializer, seen);
         if (resolved) return resolved;
       } finally {
-        seen.delete(initializer);
+        seen.delete(binding.decl);
       }
     }
     return node.text;
@@ -191,6 +443,14 @@ function pathOf(expression, seen) {
     if (!key || !ts.isStringLiteralLike(key)) return null;
     const base = baseNameOf(node.expression);
     return base ? `${base}.${key.text}` : null;
+  }
+  if (
+    ts.isBinaryExpression(node) &&
+    node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken &&
+    ts.isNumericLiteral(node.right)
+  ) {
+    // `item?.risk ?? 0`：徽标外层已有 `item.risk !== undefined` 守卫，右值不改变渲染（等价写法）
+    return pathOf(node.left, seen);
   }
   return null;
 }
@@ -245,16 +505,23 @@ function containsRiskLabel(root) {
   );
 }
 
-/** 复核页风险徽标：className 里带 `rv-risk`。 */
-function isReviewRiskBadge(element) {
+/** className 的**类名切片**（按空白切分；不是字符串字面量时为空）。 */
+function classTokensOf(element) {
   const className = jsxStringAttribute(element.openingElement, "className");
-  return className !== null && /\brv-risk\b/.test(className);
+  return className === null ? [] : className.split(/\s+/).filter(Boolean);
 }
 
-/** 队列条风险徽标：className 里带 `conf-badge`，且子树渲染了 `t("风险")`。 */
+/**
+ * 复核页风险徽标：className 的类名切片里**精确**含 `rv-risk`。
+ * （`rv-risk-note` 这类前缀同名**不算**徽标——改名必须响亮变红，不能静默放过。）
+ */
+function isReviewRiskBadge(element) {
+  return classTokensOf(element).includes("rv-risk");
+}
+
+/** 队列条风险徽标：类名切片里精确含 `conf-badge`，且子树渲染了 `t("风险")`。 */
 function isQueueRiskBadge(element) {
-  const className = jsxStringAttribute(element.openingElement, "className");
-  return className !== null && /\bconf-badge\b/.test(className) && containsRiskLabel(element);
+  return classTokensOf(element).includes("conf-badge") && containsRiskLabel(element);
 }
 
 /** 子树里是否存在解析回 expected 路径的属性访问。 */
@@ -309,11 +576,11 @@ function riskRenderProblems(file, src, spec) {
     return problems;
   }
 
-  let callCount = 0;
-  let evidence = 0;
   for (const badge of badges) {
-    for (const call of collectNodes(badge, isRiskTextCall)) {
-      callCount += 1;
+    const calls = collectNodes(badge, isRiskTextCall);
+    let evidence = 0;
+    let correctArgCalls = 0;
+    for (const call of calls) {
       if (call.arguments.length !== 1) {
         problems.push(
           `${file}:${lineOf(sf, call)} riskText(...) 必须只接收一个实参（徽标只渲染一个风险值），` +
@@ -322,14 +589,20 @@ function riskRenderProblems(file, src, spec) {
         continue;
       }
       const path = pathOf(call.arguments[0], new Set());
-      if (path === spec.property) {
-        evidence += 1;
-      } else {
+      if (path !== spec.property) {
+        const alias = reassignedAliasOf(call.arguments[0]);
         problems.push(
-          `${file}:${lineOf(sf, call)} 风险徽标里的 riskText(...) 实参必须解析回条目自己的 ` +
-            `${spec.property}，实际解析为 ${path ?? JSON.stringify(call.arguments[0].getText(sf))}`,
+          alias
+            ? `${file}:${lineOf(sf, call)} 风险徽标里的 riskText(...) 实参 ${alias} 是本地别名，` +
+                `但它在作用域内被再次赋值，不能确认它仍是条目自己的 ${spec.property}`
+            : `${file}:${lineOf(sf, call)} 风险徽标里的 riskText(...) 实参必须解析回条目自己的 ` +
+                `${spec.property}，实际解析为 ${path ?? JSON.stringify(call.arguments[0].getText(sf))}`,
         );
+        continue;
       }
+      correctArgCalls += 1;
+      // 只有**徽标的 JSX 渲染位置**上的调用才算证据（#377 R371-02）
+      if (renderPositionOf(call, badge)) evidence += 1;
     }
     for (const call of collectNodes(badge, isMathRoundCall)) {
       if (call.arguments.some((argument) => containsPath(argument, spec.property))) {
@@ -338,15 +611,20 @@ function riskRenderProblems(file, src, spec) {
         );
       }
     }
-  }
-
-  if (evidence === 0) {
-    problems.push(
-      `${file}: ${spec.where}风险徽标必须用条目自己的 ${spec.property} 调 riskText(...) 渲染` +
-        `（改成常量 / 别的值即视为回归${
-          callCount === 0 ? "；当前徽标里一个 riskText(...) 调用都没有" : ""
-        }）`,
-    );
+    // 每个徽标**各自**都要有证据（#377 R371-06）：第二个徽标渲常量同样会红
+    if (evidence === 0) {
+      const detail =
+        calls.length === 0
+          ? "；当前徽标里一个 riskText(...) 调用都没有"
+          : correctArgCalls > 0
+            ? "；riskText(...) 调用不在 JSX 渲染位置" +
+              "（属性值 / 二元表达式 / 逗号表达式 / void 内都不算证据）"
+            : "";
+      problems.push(
+        `${file}: ${spec.where}风险徽标必须用条目自己的 ${spec.property} 调 riskText(...) 渲染` +
+          `（改成常量 / 别的值即视为回归${detail}）`,
+      );
+    }
   }
   return problems;
 }
@@ -361,10 +639,14 @@ function importProblemsOf(file, src) {
     const bindings = statement.importClause?.namedBindings;
     if (!bindings || !ts.isNamedImports(bindings)) continue;
     for (const element of bindings.elements) {
-      if ((element.propertyName ?? element.name).text === "riskText") return [];
+      // 与调用守卫口径一致：**不接受**别名导入（`import { riskText as rt }`）
+      if (element.propertyName === undefined && element.name.text === "riskText") return [];
     }
   }
-  return [`${file}: 必须从 riskText 模块（模块路径以 riskText 结尾）具名导入 riskText`];
+  return [
+    `${file}: 必须从 riskText 模块（模块路径以 riskText 结尾）具名导入 riskText` +
+      "（不接受 `import { riskText as rt }` 别名：调用守卫同样不认别名）",
+  ];
 }
 
 const reviewSrc = readFileSync(
@@ -420,7 +702,13 @@ test("两个组件都从 riskText 模块具名导入 riskText", () => {
 //     （#360 R2）。
 // 把判定器改回裸正则 / 窗口，或改成恒不命中、恒命中，都会在这些探针上变红。
 
-const REVIEW_PROBE = ({ prelude = "", expression }) =>
+const REVIEW_PROBE = ({
+  prelude = "",
+  expression,
+  attribute = "",
+  className = "rv-risk num",
+  secondBadge = "",
+}) =>
   [
     'import { riskText } from "./riskText";',
     "function Row({ item, t }: Props) {",
@@ -428,10 +716,11 @@ const REVIEW_PROBE = ({ prelude = "", expression }) =>
     "  return (",
     "    <div>",
     "      {item.risk !== undefined && (",
-    '        <span className="rv-risk num">',
+    `        <span className="${className}"${attribute}>`,
     `          {" · "}{t("风险")} ${expression}`,
     "        </span>",
     "      )}",
+    secondBadge ? `        ${secondBadge}` : null,
     "    </div>",
     "  );",
     "}",
@@ -440,7 +729,13 @@ const REVIEW_PROBE = ({ prelude = "", expression }) =>
     .filter((line) => line !== null)
     .join("\n");
 
-const QUEUE_PROBE = ({ prelude = "", expression }) =>
+const QUEUE_PROBE = ({
+  prelude = "",
+  expression,
+  attribute = "",
+  className = "conf-badge",
+  secondBadge = "",
+}) =>
   [
     'import { riskText } from "../review/riskText";',
     "function Bar({ cur, t }: Props) {",
@@ -448,8 +743,9 @@ const QUEUE_PROBE = ({ prelude = "", expression }) =>
     "  return (",
     '    <div className="queue-head">',
     "      {cur.risk !== undefined && (",
-    '        <span className="conf-badge">{t("风险")} ' + expression + "</span>",
+    `        <span className="${className}"${attribute}>{t("风险")} ` + expression + "</span>",
     "      )}",
+    secondBadge ? `        ${secondBadge}` : null,
     "    </div>",
     "  );",
     "}",
@@ -692,4 +988,268 @@ test("端到端：真退化 String(item.risk) / String(cur.risk) 仍必须变红
       `${label}：真退化必须被指认为「没有用 riskText 渲染 ${spec.property}」，实际：\n${problems.join("\n")}`,
     );
   }
+});
+
+// ---------- #377：渲染位置（R371-02）与别名二次赋值（R371-03） ----------
+//
+// #371 评审（artifacts/iterations/review-371.md）构造的「调用了但徽标渲染常量」形态
+// 全部能骗过旧守卫：`{(riskText(item.risk), 42)}`（逗号）、`{riskText(item.risk) && 42}`（&&）、
+// `{void riskText(item.risk)}42`（void）、`data-risk={riskText(item.risk)}`（只在属性里）、
+// 以及 QueueBar 的逗号形态——旧守卫只看到「徽标子树里**出现过** riskText(...)」就放行，
+// 而徽标可见文本其实是常量 42。下面的用例逐条钉住这些形态（红）与等价写法（不红）。
+
+/** 定位徽标里 riskText 调用所在的 `{…}` 容器（整个 JSX 表达式）。 */
+function locateRiskExpression(src, spec) {
+  const { sf, call } = locateRiskCall(src, spec);
+  assert.ok(
+    call,
+    `${spec.file}: 必须能在${spec.where}风险徽标里定位到 riskText(...) 调用；` +
+      "源码结构变了（渲染标记或调用形式），请同步更新本守卫",
+  );
+  let node = call;
+  while (node.parent && !ts.isJsxExpression(node.parent)) node = node.parent;
+  assert.ok(node.parent, `${spec.file}: riskText(...) 调用必须挂在某个 JSX 表达式里`);
+  return { sf, expression: node.parent };
+}
+
+/** 用给定片段替换徽标里 riskText 调用所在的整个 `{…}` 容器。 */
+function mutateRiskExpression(src, spec, replacement) {
+  const { sf, expression } = locateRiskExpression(src, spec);
+  return (
+    src.slice(0, expression.getStart(sf)) + replacement + src.slice(expression.getEnd())
+  );
+}
+
+/**
+ * 把调用挪进 `data-risk` 属性、并把徽标的可见内容换成常量 42：
+ * 调用仍被求值，但**没有**渲染出来（#377 R371-02 的属性内形态）。
+ */
+function mutateBadgeAttribute(src, spec) {
+  const { sf, expression } = locateRiskExpression(src, spec);
+  const badge = collectNodes(sf, (node) => ts.isJsxElement(node) && spec.isBadge(node))[0];
+  assert.ok(badge, `${spec.file}: 必须能找到${spec.where}风险徽标`);
+  const className = badge.openingElement.attributes.properties.find(
+    (property) =>
+      ts.isJsxAttribute(property) && property.name.getText() === "className",
+  );
+  assert.ok(className, `${spec.file}: 徽标必须有 className 属性`);
+  const edits = [
+    // 可见内容换成常量 42
+    { start: expression.getStart(sf), end: expression.getEnd(), text: "42" },
+    // 调用挪进属性
+    {
+      start: className.getEnd(),
+      end: className.getEnd(),
+      text: ` data-risk={riskText(${spec.property})}`,
+    },
+  ].sort((a, b) => b.start - a.start);
+  let out = src;
+  for (const edit of edits) {
+    out = out.slice(0, edit.start) + edit.text + out.slice(edit.end);
+  }
+  return out;
+}
+
+/**
+ * #377 的两个守卫目标（复核页 / 队列条）：真实文件 + 对应探针 + 条目风险路径。
+ */
+const R371_TARGETS = [
+  {
+    where: "复核页",
+    spec: RISK_RENDER_CASES[0],
+    probeSpec: reviewProbeSpec,
+    probe: REVIEW_PROBE,
+    property: "item.risk",
+  },
+  {
+    where: "队列条",
+    spec: RISK_RENDER_CASES[1],
+    probeSpec: queueProbeSpec,
+    probe: QUEUE_PROBE,
+    property: "cur.risk",
+  },
+];
+
+/**
+ * #377 R371-02：4 种「调用了但徽标渲染常量」的形态。
+ * 前三种改徽标的**渲染表达式**；`attribute` 那种把调用挪进属性、可见内容只剩常量 42。
+ */
+const R371_02_FORMS = [
+  { label: "逗号表达式", expression: (property) => `{(riskText(${property}), 42)}` },
+  { label: "&& 表达式", expression: (property) => `{riskText(${property}) && 42}` },
+  { label: "void 表达式", expression: (property) => `{void riskText(${property})}42` },
+  { label: "属性内调用", attribute: true },
+];
+
+test("守卫自检：#377 R371-02 「调用了但徽标渲染常量」必须变红（逗号 / && / void / 属性内）", () => {
+  for (const target of R371_TARGETS) {
+    for (const form of R371_02_FORMS) {
+      const label = `${target.where}${form.label}`;
+      const src = form.attribute
+        ? target.probe({
+            expression: "42",
+            attribute: ` data-risk={riskText(${target.property})}`,
+          })
+        : target.probe({ expression: form.expression(target.property) });
+      const problems = expectRejected(target.probeSpec, src, label);
+      assert.ok(
+        problems.some((problem) => problem.includes(`条目自己的 ${target.property}`)),
+        `${label}：失败信息必须指向「徽标必须用 ${target.property} 渲染」，实际：\n${problems.join("\n")}`,
+      );
+    }
+  }
+
+  // 刁钻角落：调用被塞进**属性里的元素**（属性值不可见 → 徽标可见文本仍是 42）
+  expectRejected(
+    reviewProbeSpec,
+    REVIEW_PROBE({ expression: "42", attribute: " title={<b>{riskText(item.risk)}</b>}" }),
+    "复核页属性内嵌元素",
+  );
+});
+
+test("守卫自检：#377 R371-03 别名在作用域内被再次赋值必须变红", () => {
+  for (const target of R371_TARGETS) {
+    const sources = [
+      [
+        "别名二次赋值",
+        target.probe({
+          prelude: `let r: number = ${target.property}; r = 0;`,
+          expression: "{riskText(r)}",
+        }),
+      ],
+      [
+        "IIFE 别名二次赋值",
+        target.probe({
+          expression: `{(() => { let r: number = ${target.property}; r = 0; return riskText(r); })()}`,
+        }),
+      ],
+    ];
+    for (const [form, src] of sources) {
+      const label = `${target.where}${form}`;
+      const problems = expectRejected(target.probeSpec, src, label);
+      assert.ok(
+        problems.some((problem) => problem.includes("再次赋值")),
+        `${label}：失败信息必须指出「别名被再次赋值」，实际：\n${problems.join("\n")}`,
+      );
+    }
+  }
+});
+
+test("守卫自检：#377 未被再次赋值的 let 别名仍不得误红（边界：只有二次赋值才判红）", () => {
+  for (const target of R371_TARGETS) {
+    const sources = [
+      [
+        "未重赋值的 let 别名",
+        target.probe({
+          prelude: `let r = ${target.property};`,
+          expression: "{riskText(r)}",
+        }),
+      ],
+      [
+        "未重赋值别名的 IIFE 包装",
+        target.probe({
+          prelude: `let r = ${target.property};`,
+          expression: "{(() => { const inner = r; return riskText(inner); })()}",
+        }),
+      ],
+    ];
+    for (const [form, src] of sources) {
+      expectAccepted(target.probeSpec, src, `${target.where}${form}`);
+    }
+  }
+});
+
+test("端到端 #377 R371-02：真实文件里「调用了但徽标渲染常量」必须变红", () => {
+  for (const target of R371_TARGETS) {
+    for (const form of R371_02_FORMS) {
+      const label = `${target.where}${form.label}`;
+      const mutant = form.attribute
+        ? mutateBadgeAttribute(target.spec.src, target.spec)
+        : mutateRiskExpression(
+            target.spec.src,
+            target.spec,
+            form.expression(target.spec.property),
+          );
+      const problems = expectRejected(target.spec, mutant, label);
+      assert.ok(
+        problems.some((problem) => problem.includes(`条目自己的 ${target.spec.property}`)),
+        `${label}：失败信息必须指向「徽标必须用 ${target.spec.property} 渲染」，实际：\n${problems.join("\n")}`,
+      );
+    }
+  }
+});
+
+test("端到端 #377 R371-03：真实文件里别名被再次赋值必须变红", () => {
+  for (const target of R371_TARGETS) {
+    const mutant = mutateRiskCall(target.spec.src, target.spec, {
+      call: `(() => { let r: number = ${target.spec.property}; r = 0; return riskText(r); })()`,
+    });
+    const problems = expectRejected(target.spec, mutant, `${target.where}别名二次赋值`);
+    assert.ok(
+      problems.some((problem) => problem.includes("再次赋值")),
+      `${target.where}：失败信息必须指出「别名被再次赋值」，实际：\n${problems.join("\n")}`,
+    );
+  }
+});
+
+test("守卫自检：#377 Low —— 前缀同名类名 / 第二个徽标 / 导入别名 / `??` 等价写法", () => {
+  // R371-04：前缀同名类名（`rv-risk-note`）不再被当徽标 → 找不到徽标 → 变红
+  const renamed = REVIEW_PROBE({
+    expression: "{riskText(item.risk)}",
+    className: "rv-risk-note num",
+  });
+  const renameProblems = expectRejected(reviewProbeSpec, renamed, "复核页 rv-risk-note");
+  assert.ok(
+    renameProblems.some((problem) => problem.includes("找不到")),
+    `前缀同名类名必须被判成「找不到风险徽标」，实际：\n${renameProblems.join("\n")}`,
+  );
+  expectRejected(
+    queueProbeSpec,
+    QUEUE_PROBE({ expression: "{riskText(cur.risk)}", className: "conf-badge-risk" }),
+    "队列条 conf-badge-risk",
+  );
+
+  // R371-05：`item?.risk ?? 0` 是等价写法（外层已有 `item.risk !== undefined` 守卫）→ 不得误红
+  expectAccepted(
+    reviewProbeSpec,
+    REVIEW_PROBE({ expression: "{riskText(item?.risk ?? 0)}" }),
+    "复核页 item?.risk ?? 0",
+  );
+  expectAccepted(
+    queueProbeSpec,
+    QUEUE_PROBE({ expression: "{riskText(cur?.risk ?? 0)}" }),
+    "队列条 cur?.risk ?? 0",
+  );
+
+  // R371-06：第二个徽标渲常量 → 变红（证据按徽标逐个要求）
+  expectRejected(
+    reviewProbeSpec,
+    REVIEW_PROBE({
+      expression: "{riskText(item.risk)}",
+      secondBadge: '<span className="rv-risk num">{t("风险")} 42</span>',
+    }),
+    "复核页第二个徽标渲常量",
+  );
+  expectRejected(
+    queueProbeSpec,
+    QUEUE_PROBE({
+      expression: "{riskText(cur.risk)}",
+      secondBadge: '<span className="conf-badge">{t("风险")} 42</span>',
+    }),
+    "队列条第二个徽标渲常量",
+  );
+
+  // R371-07：导入别名与调用守卫口径一致（都不接受别名）→ 变红
+  const aliasProblems = importProblemsOf(
+    "AliasImport.tsx",
+    'import { riskText as rt } from "./riskText";\n',
+  );
+  assert.ok(
+    aliasProblems.length > 0,
+    "别名导入必须被导入守卫判红（与调用守卫口径一致）",
+  );
+  assert.ok(
+    aliasProblems.some((problem) => problem.includes("别名")),
+    `导入守卫必须说明「不接受别名」，实际：\n${aliasProblems.join("\n")}`,
+  );
 });
