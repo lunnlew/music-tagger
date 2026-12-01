@@ -2158,24 +2158,63 @@ mod tests {
         panic!("scrape-apply 任务 5 秒内未创建");
     }
 
+    /// 等 apply 任务真正静止：终态 + 无 `applying` 行 + 进度连续一个静默窗不变。
+    ///
+    /// 「连续两次读数相同」不够：循环每项之间还有 150ms 节流，取消晚生效的
+    /// 实现可能刚好卡在两次读数之间继续领取下一项。静默窗取 500ms（>3×节流），
+    /// 任何后续领取都会在窗口内改变进度，从而重置观察。
     fn wait_apply_job_terminal(
         db: &std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>,
         job_id: i64,
         terminal: &[&str],
     ) -> (String, i64, i64, String) {
-        for _ in 0..500 {
-            if let Some((id, status, progress, total, error)) = latest_apply_job(db)
-                && id == job_id
-                && terminal.contains(&status.as_str())
-            {
-                return (status, progress, total, error);
+        const QUIET: std::time::Duration = std::time::Duration::from_millis(500);
+        let mut last: Option<((String, i64, i64), std::time::Instant)> = None;
+        for _ in 0..2000 {
+            let job = latest_apply_job(db);
+            let applying = proposal_status_count(db, "applying");
+            let now = std::time::Instant::now();
+            let terminal_read = match job {
+                Some((id, status, progress, total, error))
+                    if id == job_id && terminal.contains(&status.as_str()) && applying == 0 =>
+                {
+                    Some((status, progress, total, error))
+                }
+                _ => None,
+            };
+            if let Some((status, progress, total, error)) = terminal_read {
+                let sig = (status.clone(), progress, total);
+                match &last {
+                    Some((seen, since)) if *seen == sig => {
+                        if now.duration_since(*since) >= QUIET {
+                            return (status, progress, total, error);
+                        }
+                    }
+                    _ => last = Some((sig, now)),
+                }
+            } else {
+                last = None;
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         panic!(
-            "scrape-apply job {job_id} 10 秒内未进入终态 {terminal:?}：{:?}",
-            latest_apply_job(db)
+            "scrape-apply job {job_id} 40 秒内未静止到终态 {terminal:?}：{:?}（applying={}）",
+            latest_apply_job(db),
+            proposal_status_count(db, "applying")
         );
+    }
+
+    fn proposal_status_count(
+        db: &std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>,
+        status: &str,
+    ) -> i64 {
+        let conn = db.lock().unwrap_or_else(|e| e.into_inner());
+        conn.query_row(
+            "SELECT count(*) FROM scrape_proposal WHERE status=?1",
+            params![status],
+            |r| r.get(0),
+        )
+        .unwrap()
     }
 
     /// 提案状态快照：track_id → status，按 track_id 排序（用于比对暂停前后）。
@@ -2217,6 +2256,61 @@ mod tests {
         )
         .ok()
         .flatten()
+    }
+
+    /// schema 驱动的全库快照：枚举 `sqlite_master` 的每张普通表，逐行折叠成
+    /// `(table, rows, hash)`。用于证明只读路径没有写**任何**表，而不是只挑几张
+    /// 关键表数一数（漏表就等于给未来新增的写入面留后门）。
+    fn full_db_snapshot(
+        db: &std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>,
+    ) -> Vec<(String, i64, u64)> {
+        use std::hash::{Hash, Hasher};
+
+        let conn = db.lock().unwrap_or_else(|e| e.into_inner());
+        let tables: Vec<String> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT name FROM sqlite_master WHERE type='table'
+                     AND name NOT LIKE 'sqlite_%' ORDER BY name",
+                )
+                .unwrap();
+            stmt.query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        tables
+            .into_iter()
+            .map(|table| {
+                let columns: Vec<String> = {
+                    let mut stmt = conn
+                        .prepare(&format!("PRAGMA table_info(\"{table}\")"))
+                        .unwrap();
+                    stmt.query_map([], |r| r.get::<_, String>(1))
+                        .unwrap()
+                        .collect::<Result<_, _>>()
+                        .unwrap()
+                };
+                let expr = columns
+                    .iter()
+                    .map(|c| format!("quote(\"{c}\")"))
+                    .collect::<Vec<_>>()
+                    .join("||'|'||");
+                let mut stmt = conn
+                    .prepare(&format!("SELECT {expr} FROM \"{table}\" ORDER BY 1"))
+                    .unwrap();
+                let rows = stmt
+                    .query_map([], |r| r.get::<_, Option<String>>(0))
+                    .unwrap();
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                let mut count = 0i64;
+                for row in rows {
+                    row.unwrap().unwrap_or_default().hash(&mut hasher);
+                    count += 1;
+                }
+                (table, count, hasher.finish())
+            })
+            .collect()
     }
 
     /// 批量 apply 端到端夹具：每条 `(track_id, score)` 预置一条 title 补空提案
@@ -3494,54 +3588,50 @@ mod tests {
         // 目录清理交给 DirGuard::drop 的有界重试，不再在这里固定 sleep 赌后台收尾。
     }
 
-    /// #106 AC2（取消）：批量接受中途取消后必须停止领取剩余曲目 ——
-    /// 不再写 tag / tag_version，剩余提案保持 pending；进度只等于已处理数。
-    /// 取消走真实 HTTP handler（job_cancel → JobHub::cancel → 未注册任务落库），
-    /// 与任务中心按钮同一路径。
+    /// #106 AC2（取消）：批量接受中途取消后必须**立刻**停止领取剩余曲目 ——
+    /// 终态进度不得超过「取消生效时进度 + 1 个在飞项」；剩余提案保持 pending，
+    /// 不再写 tag / tag_version。取消走真实 HTTP handler
+    /// （job_cancel → JobHub::cancel → 未注册任务落库），与任务中心按钮同一路径。
     #[tokio::test]
     async fn apply_all_cancel_mid_batch_stops_remaining_and_keeps_counts_consistent() {
         use crate::routes::jobs::job_cancel;
         use axum::body::to_bytes;
         use axum::extract::Path as AxumPath;
 
-        let fx = apply_fixture(
-            "cancel",
-            &[
-                (1, 1.0),
-                (2, 0.99),
-                (3, 0.98),
-                (4, 0.97),
-                (5, 0.96),
-                (6, 0.95),
-            ],
-        )
-        .await;
+        // 20 首：取消若失效会跑到 20，与「取消前进度 + 1」的上界有足够区分度。
+        let tracks: Vec<(i64, f64)> = (1..=20)
+            .map(|id| (id, 1.0 - (id - 1) as f64 * 0.001))
+            .collect();
+        let fx = apply_fixture("cancel", &tracks).await;
         let res = api_scrape_apply_all(State(fx.st.clone())).await;
         let body: serde_json::Value =
             serde_json::from_slice(&to_bytes(res.into_body(), 1_000_000).await.unwrap()).unwrap();
-        assert_eq!(body["queued"], 6, "夹具 6 首都应进本批：{body}");
+        assert_eq!(body["queued"], 20, "夹具 20 首都应进本批：{body}");
 
         let (job_id, _, _) = wait_new_apply_job(&fx.st.db);
         wait_until(
             || latest_apply_job(&fx.st.db).is_some_and(|j| j.1 == "running" && j.2 >= 1),
             "第一首处理完成（progress ≥ 1）",
         );
+        // 取消生效前的进度快照：循环只在项与项之间检查状态，因此终态最多
+        // 再多收尾 1 个已经领取的在飞项；「跑到 20 才停」会被这条上界抓住。
+        let progress_at_cancel = latest_apply_job(&fx.st.db).unwrap().2;
         let code = job_cancel(State(fx.st.clone()), AxumPath(job_id as i32)).await;
         assert_eq!(code, StatusCode::NO_CONTENT);
 
-        let _ = wait_apply_job_terminal(&fx.st.db, job_id, &["cancelled", "done", "failed"]);
-        // 观察窗：给在飞项收尾，也确认 cancelled 不是被后台收尾覆盖前的瞬时值。
-        std::thread::sleep(std::time::Duration::from_millis(400));
-        let (_, status, progress, total, _error) = latest_apply_job(&fx.st.db).unwrap();
+        let (status, progress, total, _error) =
+            wait_apply_job_terminal(&fx.st.db, job_id, &["cancelled", "done", "failed"]);
         assert_eq!(
             status, "cancelled",
             "取消是用户显式动作，终态不能被后台收尾改写成 done/failed"
         );
-        assert_eq!(total, 6, "取消不改本批预算 total");
+        assert_eq!(total, 20, "取消不改本批预算 total");
         assert!(
-            progress < total,
-            "取消后不得再领取剩余曲目：progress={progress}/{total}"
+            progress <= progress_at_cancel + 1,
+            "取消后不得继续领取剩余曲目：取消时={progress_at_cancel}，终态={progress}/{total}"
         );
+        assert!(progress < total, "取消不得跑完整批");
+
         let statuses = proposal_statuses(&fx.st.db);
         let accepted = statuses.iter().filter(|(_, s)| s == "accepted").count() as i64;
         let pending = statuses.iter().filter(|(_, s)| s == "pending").count() as i64;
@@ -3552,6 +3642,16 @@ mod tests {
         );
         assert_eq!(pending, total - progress, "剩余曲目必须原样待在 pending");
         assert_eq!(failed, 0, "正常写入路径不该出现 failed");
+        assert_eq!(
+            proposal_status_count(&fx.st.db, "applying"),
+            0,
+            "终态不得留下 applying 悬挂行"
+        );
+        assert_eq!(
+            proposal_status_count(&fx.st.db, "noop"),
+            0,
+            "title 补空都应 accepted；出现 noop 说明写入没发生"
+        );
         for (track_id, st) in &statuses {
             if st == "pending" {
                 assert_eq!(
@@ -3570,9 +3670,10 @@ mod tests {
     /// #106 AC2（暂停）：暂停在「项与项之间」生效 —— 在飞项可收尾，但不得再
     /// 领取下一项；暂停期间状态与进度必须冻结，剩余项原样 pending。
     ///
-    /// 恢复续跑属于通用任务控制（JobCtl/JobCtx）的语义，已由
-    /// `jobs::tests::pause_stops_progress_and_resume_continues` 与
-    /// `tests::job_tick_follows_status_lifecycle` 锁定；本用例只补批量作业边界。
+    /// 范围边界：`scrape-apply` 的 **resume 续跑未被本用例覆盖** —— 该作业在
+    /// 暂停时线程即退出，resume 只改状态不重新派发（缺陷见 #418）；
+    /// 通用任务控制的 resume 语义由 `jobs::tests::pause_stops_progress_and_resume_continues`
+    /// 与 `tests::job_tick_follows_status_lifecycle` 锁定。
     #[tokio::test]
     async fn apply_all_pause_mid_batch_halts_without_touching_remaining_items() {
         use crate::routes::jobs::job_pause;
@@ -3619,6 +3720,16 @@ mod tests {
         let pending = frozen.iter().filter(|(_, s)| s == "pending").count() as i64;
         assert_eq!(accepted, progress, "进度必须等于已接受数");
         assert_eq!(pending, total - progress, "剩余曲目必须原样待在 pending");
+        assert_eq!(
+            proposal_status_count(&fx.st.db, "applying"),
+            0,
+            "暂停冻结时不得留下 applying 悬挂行"
+        );
+        assert_eq!(
+            proposal_status_count(&fx.st.db, "noop"),
+            0,
+            "title 补空都应 accepted；出现 noop 说明写入没发生"
+        );
 
         std::thread::sleep(std::time::Duration::from_millis(400));
         assert_eq!(
@@ -3630,6 +3741,11 @@ mod tests {
             latest_apply_job(&fx.st.db).unwrap().2,
             progress,
             "暂停期间进度不得前进"
+        );
+        assert_eq!(
+            proposal_status_count(&fx.st.db, "applying"),
+            0,
+            "暂停期间不得留下 applying 悬挂行"
         );
         for (track_id, st) in &frozen {
             if st == "pending" {
@@ -3677,6 +3793,32 @@ mod tests {
         );
 
         let statuses = proposal_statuses(&fx.st.db);
+        // 结构化计数优先：job.error 只是给用户看的辅助文案。
+        assert_eq!(
+            statuses.iter().filter(|(_, s)| s == "failed").count(),
+            1,
+            "只有注入失败的那一首应计 failed：{statuses:?}"
+        );
+        assert_eq!(
+            statuses.iter().filter(|(_, s)| s == "accepted").count(),
+            2,
+            "另外两首必须 accepted：{statuses:?}"
+        );
+        assert_eq!(
+            proposal_status_count(&fx.st.db, "applying"),
+            0,
+            "终态不得留下 applying 悬挂行"
+        );
+        assert_eq!(
+            proposal_status_count(&fx.st.db, "pending"),
+            0,
+            "整批跑完后不得有残留 pending"
+        );
+        assert_eq!(
+            proposal_status_count(&fx.st.db, "noop"),
+            0,
+            "有实际字段写入的项不应落 noop"
+        );
         let status_of = |track_id: i64| {
             statuses
                 .iter()
@@ -4511,40 +4653,17 @@ mod tests {
         assert_eq!(after, before, "只读请求不得改动任何提案状态");
     }
 
-    /// #106 AC2（只读语义）：只读挂载下批量刮削**仍能生成提案**（只读路径不该被
-    /// 403 误伤），但整条路径一个字节都不写库。写路径的 403 由
+    /// #106 AC2（只读语义）：`api_scrape_batch` 按设计不写库 —— 函数体从不读
+    /// `st.read_only`，也不落任何表。本用例证明它真正做的事：在 `read_only=true`
+    /// 的 AppState 下，这条**只读路径**仍能返回提案，且全库（schema 驱动逐表
+    /// 校验和）与 sidecar 字节都不变。「只读下写路径 403」由
     /// `apply_all_read_only_returns_403_without_job_or_proposal_changes` 锁定，
     /// 这里不重复造用例。
     ///
     /// 全程离线：只开本地 `.mt.json`，关掉 AcoustID / MusicBrainz / QQ / 网易云。
     #[tokio::test]
-    async fn batch_propose_read_only_mode_generates_proposals_without_writing() {
+    async fn batch_propose_writes_nothing_and_still_returns_proposals() {
         use axum::body::to_bytes;
-
-        /// 只读快照：库里所有可观测写入面 + tag 内容，前后必须一模一样。
-        fn snapshot(
-            db: &std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>,
-        ) -> (i64, i64, i64, Option<String>, Option<i64>) {
-            let conn = db.lock().unwrap_or_else(|e| e.into_inner());
-            let count = |table: &str| -> i64 {
-                conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
-                    .unwrap()
-            };
-            let (title, pending_write) = conn
-                .query_row(
-                    "SELECT title, pending_write FROM tag WHERE track_id=1",
-                    [],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .unwrap();
-            (
-                count("scrape_proposal"),
-                count("tag_version"),
-                count("job"),
-                title,
-                pending_write,
-            )
-        }
 
         static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -4556,8 +4675,9 @@ mod tests {
         let music = dir.join("music");
         std::fs::create_dir_all(&music).unwrap();
         // 本地 sidecar 是唯一允许的证据源：提案由它生成，不依赖外网。
+        let sidecar = music.join(".mt.json");
         std::fs::write(
-            music.join(".mt.json"),
+            &sidecar,
             serde_json::json!({
                 "title": "晴天 (Live)",
                 "artist": "周杰伦",
@@ -4568,6 +4688,7 @@ mod tests {
             .to_string(),
         )
         .unwrap();
+        let sidecar_before = std::fs::read(&sidecar).unwrap();
 
         let db_path = dir.join("t.db");
         let conn = mt_db::open_migrated(&db_path).unwrap();
@@ -4610,7 +4731,7 @@ mod tests {
             cancel: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         };
 
-        let before = snapshot(&st.db);
+        let before = full_db_snapshot(&st.db);
         let res = api_scrape_batch(
             State(st.clone()),
             Json(BatchProposeReq {
@@ -4622,7 +4743,7 @@ mod tests {
         assert_eq!(
             res.status(),
             StatusCode::OK,
-            "只读模式不得拒绝只读的批量刮削"
+            "read_only 状态不应误伤这条只读的批量提案路径"
         );
         let body: serde_json::Value =
             serde_json::from_slice(&to_bytes(res.into_body(), 1_000_000).await.unwrap()).unwrap();
@@ -4639,13 +4760,14 @@ mod tests {
         );
 
         assert_eq!(
-            snapshot(&st.db),
+            full_db_snapshot(&st.db),
             before,
-            "批量刮削（只读路径）不得写库：提案/版本/任务/tag 全部不变"
+            "批量提案不得写任何表（逐表 count+校验和都不许变）"
         );
-        assert!(
-            music.join(".mt.json").is_file(),
-            "只读刮削不得改动本地 sidecar"
+        assert_eq!(
+            std::fs::read(&sidecar).unwrap(),
+            sidecar_before,
+            "只读刮削不得改动本地 sidecar（前后字节比对）"
         );
     }
 
