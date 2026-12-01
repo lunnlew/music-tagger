@@ -62,24 +62,84 @@ const source = readFileSync(
 /**
  * 旧实现（#296 之前）的注释提取：**只作测试对照 oracle**，不是生产口径。
  * 本次改造要守住的不变量是「新实现的注释覆盖不比旧实现窄」，所以把旧实现原样留下来对拍。
- * （它自身有已知误报面：字符串字面量里的块注释定界符会被当成块注释——那正是 R290-L1 要修的，
- * 真实文件上没有这种写法，故对拍成立。）
+ *
+ * 它自身有已知**过收**面：块注释取自未剥字符串的原始源码，所以字符串 / 模板字符串里的
+ * 块注释定界符会被当成块注释收进来——那正是 #294 / R290-L1 要修的。对拍时必须先把这一面
+ * 剔掉（见 literalSpansOf + oracleCommentTexts），否则会把「新实现更精确」误判成「覆盖收窄」。
+ *
+ * 带回 `pos` 就是为了按位置剔除上面那条过收面。行注释取自剥过字符串的副本（与旧实现一致），
+ * 位置已被替换打乱，故 `pos: null`——这一支本来就不会从字符串 / 模板字符串里过收。
  *
  * @param {string} src 源码文本
- * @returns {string[]} 注释文本，块注释在前、行注释在后；行注释已去掉 `//` 前缀
+ * @returns {Array<{ pos: number | null, text: string }>} 注释条目，块注释在前、行注释在后
  */
-function commentTextsByRegex(src) {
+function commentsByRegex(src) {
   const codeOnly = src.replace(/(['"`])(?:\\.|(?!\1)[^\\\r\n])*\1/g, '""');
+  const blockComments = [...src.matchAll(/\/\*[\s\S]*?\*\//g)].map((m) => ({
+    pos: m.index,
+    text: m[0],
+  }));
   return [
-    ...(src.match(/\/\*[\s\S]*?\*\//g) ?? []),
+    ...blockComments,
     ...codeOnly
       .split("\n")
       .map((line) => {
         const m = line.match(/(^|[^:])\/\/(.*)$/);
-        return m ? m[2] : "";
+        return m ? { pos: null, text: m[2] } : null;
       })
       .filter(Boolean),
   ];
+}
+
+/**
+ * 源码里「字面量文本」的区间：字符串、正则字面量，以及模板字符串的**文本段**
+ * （`${}` 里是代码不是字面量文本，故只取 TemplateHead / TemplateMiddle / TemplateTail）。
+ * @param {string} src 源码文本
+ * @returns {Array<[number, number]>} [start, end) 区间
+ */
+function literalSpansOf(src) {
+  const sf = ts.createSourceFile(
+    "groupProposals.ts",
+    src,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS,
+  );
+  /** @type {Array<[number, number]>} */
+  const spans = [];
+  const visit = (node) => {
+    if (
+      ts.isStringLiteral(node) ||
+      ts.isNoSubstitutionTemplateLiteral(node) ||
+      ts.isRegularExpressionLiteral(node)
+    ) {
+      spans.push([node.getStart(), node.getEnd()]);
+    } else if (ts.isTemplateExpression(node)) {
+      spans.push([node.head.getStart(), node.head.getEnd()]);
+      for (const span of node.templateSpans) {
+        spans.push([span.literal.getStart(), span.literal.getEnd()]);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return spans;
+}
+
+/**
+ * oracle 抽到的注释文本，**已剔除它的已知过收面**：起点落在字面量文本区间内的注释只可能是
+ * oracle 的误报（真实注释不会出现在字面量内部）；行注释（`pos === null`）不受影响。
+ * @param {string} src 源码文本
+ * @returns {string[]} 注释文本
+ */
+function oracleCommentTexts(src) {
+  const spans = literalSpansOf(src);
+  return commentsByRegex(src)
+    .filter(
+      ({ pos }) =>
+        pos === null || !spans.some(([start, end]) => pos >= start && pos < end),
+    )
+    .map(({ text }) => text);
 }
 
 /**
@@ -291,19 +351,61 @@ test("真实注释里的否定措辞仍被抓，正确措辞仍不误伤（R290-
   assertNoDeniedClaim(correct, "（正确措辞不得误伤）");
 });
 
-test("真实文件的注释覆盖与旧实现逐条一致（覆盖不变的真相等断言）", () => {
-  const fromRegex = commentTextsByRegex(source);
+test("真实文件的注释覆盖不得比旧实现窄（旧实现能看到的新实现都必须能看到）", () => {
+  const fromRegex = oracleCommentTexts(source);
   const fromAst = commentTextsByAst(source);
   assert.ok(
     fromRegex.length > 0,
     "旧实现必须能从真实文件里抽出注释，否则对拍没有意义",
   );
-  // 只比集合不比顺序：新旧实现的产出顺序不同（旧实现先块后行），但覆盖必须一致。
+  // 只做**子集**断言（old ⊆ new），不做相等断言：
+  //   - 要守的不变量是「覆盖不得收窄」（R296-H1 正是收窄）；
+  //   - oracle 有已知**过收**面，相等断言会把「新实现更精确」误判成失败，方向反了；
+  //   - 反方向（新实现比旧实现多）正是改进，不该报错。
+  // 多重集合包含：同一条注释重复出现时也要数够。
+  const remaining = new Map();
+  for (const text of fromAst) remaining.set(text, (remaining.get(text) ?? 0) + 1);
+  const missing = [];
+  for (const text of fromRegex) {
+    const left = remaining.get(text) ?? 0;
+    if (left === 0) missing.push(text);
+    else remaining.set(text, left - 1);
+  }
   assert.deepEqual(
-    [...fromAst].sort(),
-    [...fromRegex].sort(),
-    "真实文件上新旧实现抽出的注释集合必须逐条一致（新实现不得把覆盖收窄）",
+    missing,
+    [],
+    "旧实现能抽到的注释，新实现不得漏掉任何一条（覆盖不得收窄）",
   );
+});
+
+test("oracle 的已知过收不会让「覆盖不得收窄」误报（R296-L2）", () => {
+  // 真实文件里一旦出现含块注释定界符的**字符串 / 模板字符串**（正是 #294 / R290-L1 描述的
+  // 形态），oracle 会多收一条、而 AST 实现是对的。这里锁死这个方向：那种情况下覆盖断言
+  // 必须**仍然成立**（不能因为新实现更精确就报「覆盖收窄」）。
+  const probes = [
+    'const __probe = "/* R296_L2_PROBE */";',
+    "const __probe = `/* R296_L2_PROBE */`;",
+  ];
+  for (const probe of probes) {
+    const injected = `${source}\n${probe}\n`;
+    // 前提：oracle 确实会过收（否则这条用例失去意义）。
+    assert.ok(
+      commentsByRegex(injected).some(({ text }) => text.includes("R296_L2_PROBE")),
+      `oracle 应当把字面量里的定界符当成注释收进来（本用例的前提）：${probe}`,
+    );
+    // AST 实现不得过收。
+    assert.ok(
+      !commentTextsByAst(injected).some((text) => text.includes("R296_L2_PROBE")),
+      `AST 实现不得把字面量里的定界符当成注释：${probe}`,
+    );
+    // 剔除 oracle 的过收面后，子集断言必须仍然成立。
+    const fromAst = new Set(commentTextsByAst(injected));
+    assert.deepEqual(
+      oracleCommentTexts(injected).filter((text) => !fromAst.has(text)),
+      [],
+      `剔除 oracle 的已知过收面后，覆盖不得收窄：${probe}`,
+    );
+  }
 });
 
 // ---- R296-H1（#300，High）：走查必须覆盖**标点 token**，否则守卫 fail open ----
@@ -311,10 +413,15 @@ test("真实文件的注释覆盖与旧实现逐条一致（覆盖不变的真�
 // `ts.forEachChild` 只回调节点，不访问逗号 / 花括号 / 分号这类标点 token；而 trivia 只存在于
 // 两个 token 之间，所以挂在逗号上的同行注释（参数后、对象字面量内、数组内、实参后……）
 // 节点走查永远取不到。后果：旧实现会红的位置，上一版实现静默放行（fail open）。
-// 下面把 #300 实测的 13 个语法位置逐个钉住：8 个 NEW-LOST 必须命中，3 个字面量位置必须不误报。
+// 下面把 13 个**两两不同**的语法位置逐个钉住：8 个 NEW-LOST 必须命中、3 个字面量位置必须不误报、
+// 2 个旧新都能命中的位置必须继续命中（#300 表格里那 2 条重复项已换掉，见 COMMENT_POSITIONS 注释）。
 
 /**
- * #300 的 13 个语法位置。
+ * 13 个**两两不同**的语法位置。
+ * 说明：#300 的原始表格里「参数后同一行 / 块注释在参数后」与「对象字面量内 / 块注释在对象字面量内」
+ * 两对其实是同一个位置（后者源码逐字相同），故换成另外两个实测 NEW-LOST 的位置：
+ * 类型联合的 `|` 之后、switch 的 case 冒号后。现在 13 条两两不同：
+ * 8 个 NEW-LOST + 3 个字面量负向 + 2 个旧新都命中（与 #300 的 8 / 3 / 2 结构一致）。
  * `hit` = 必须被提取到的标记；`miss` = 必须**不**被提取到的标记（字符串 / 模板 / 正则误报面）。
  */
 const COMMENT_POSITIONS = [
@@ -355,15 +462,15 @@ const COMMENT_POSITIONS = [
     miss: [],
   },
   {
-    where: "块注释在参数后（NEW-LOST）",
-    src: "function f(a: number, /* POS_BLOCK_PARAM */ b: string) { return b; }",
-    hit: ["POS_BLOCK_PARAM"],
+    where: "类型联合的 | 之后（NEW-LOST）",
+    src: "type T = A | /* POS_UNION_AFTER */ B;",
+    hit: ["POS_UNION_AFTER"],
     miss: [],
   },
   {
-    where: "块注释在对象字面量内（NEW-LOST）",
-    src: "const o = { a: 1, /* POS_BLOCK_OBJ */ b: 2 };",
-    hit: ["POS_BLOCK_OBJ"],
+    where: "switch 的 case 冒号后（NEW-LOST）",
+    src: "switch (x) { case 1: /* POS_CASE_AFTER */ break; }",
+    hit: ["POS_CASE_AFTER"],
     miss: [],
   },
   {
@@ -398,7 +505,26 @@ const COMMENT_POSITIONS = [
   },
 ];
 
-test("标点 token 处的注释也能被提取：#300 的 13 个语法位置（R296-H1）", () => {
+test("标点 token 处的注释也能被提取：13 个互不相同的语法位置（R296-H1）", () => {
+  // 先自检「宣称的数字」与数据一致：R296-H1（漏检）与 R296-L1（13 条里有 2 条重复）是同一类
+  // 错误——宣称的覆盖面比实际大。所以把条目数、位置名唯一性、源码骨架唯一性都钉进用例里。
+  assert.equal(
+    COMMENT_POSITIONS.length,
+    13,
+    "用例名宣称 13 个语法位置，COMMENT_POSITIONS 的条目数必须与之一致",
+  );
+  assert.equal(
+    new Set(COMMENT_POSITIONS.map(({ where }) => where)).size,
+    13,
+    "每个语法位置只能出现一次（位置名不得重复）",
+  );
+  const skeleton = (src) => src.replace(/\/\*[^*]*\*\//g, "/*C*/").replace(/\s+/g, " ");
+  assert.equal(
+    new Set(COMMENT_POSITIONS.map(({ src }) => skeleton(src))).size,
+    13,
+    "每个位置的源码骨架（抹掉注释内容与空白）不得逐字重复",
+  );
+
   for (const { where, src, hit, miss } of COMMENT_POSITIONS) {
     const scope = extractCommentScope(src);
     for (const marker of hit) {
