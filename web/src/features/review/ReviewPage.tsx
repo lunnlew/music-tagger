@@ -12,6 +12,7 @@ import {
 import { useReadOnly } from "../library/useReadOnly";
 import { groupProposals } from "./groupProposals";
 import { reasonLabel } from "./reasonLabel";
+import { riskText } from "./riskText";
 import { selectAcceptable, canAcceptInline, selectHighConfidence } from "./acceptTargets";
 
 /**
@@ -577,7 +578,7 @@ function ReviewRow({
               {item.priority && <span className="rv-prio"> · {item.priority}</span>}
               {item.risk !== undefined && (
                 <span className="rv-risk num">
-                  {" · "}{t("风险")} {Math.round(item.risk * 100)}
+                  {" · "}{t("风险")} {riskText(item.risk)}
                 </span>
               )}
               {item.reason && <span className="rv-reason"> · {reasonLabel(item.reason, t)}</span>}
