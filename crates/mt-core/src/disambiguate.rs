@@ -799,7 +799,8 @@ mod tests {
         //   * 放开整串起点会让 #275 的修复回退（Cover vs Cover Me 塌成 0.0）；
         //   * spec「版本标记从括号、后缀、分隔符中提取」也是这个口径。
         // 代价：与把标记放进括号的同族标题相比，标记集合从「两侧相同」退化为
-        // 「一侧为空」，相似度落到 spec §5 的 0.5 系数（0.425，低于 0.60 阈值口径）。
+        // 「一侧为空」，标题相似度落到 spec §5 的 0.5 系数（0.425；注意
+        // `recognize::MIN_SCORE` 的 0.60 是**总分**口径，两者不可直接比较）。
         let (base, marks) = version_markers("Live at Wembley");
         assert_eq!(
             marks,
@@ -813,6 +814,20 @@ mod tests {
             version_markers("Live at Wembley (Live)").1,
             BTreeSet::from(["live".to_string()]),
             "括号段内的标记仍应被识别"
+        );
+
+        // 整串第 0 位若是括号段：该段内的标记同样不提取（整串起点规则优先），
+        // 但**后续**段落里的别名仍照常提取。
+        let (lead_base, lead_marks) = version_markers("(Live)");
+        assert_eq!(
+            lead_marks,
+            BTreeSet::new(),
+            "首位括号段按标题文本处理，其标记同样不提取（base={lead_base:?}）"
+        );
+        assert_eq!(
+            version_markers("(Live) Live at Wembley").1,
+            BTreeSet::from(["live".to_string()]),
+            "尾段的别名仍应产出标记"
         );
 
         let sim = crate::score::similarity("Live at Wembley", "Wembley (Live)");
