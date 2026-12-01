@@ -7,11 +7,11 @@ export type ProposalGroup = {
 };
 
 /**
- * 复刻 Object.entries 的属性枚举顺序：规范整数索引键先按数值升序，
- * 其余字符串键保持首次插入顺序（Array.from(map) 默认只有后者）。
+ * 复刻 Object.entries 的属性枚举顺序：数组索引键（规范数字串且数值 ≤ 2^32-2，即 ECMAScript
+ * 的 array index）先按数值升序，其余字符串键保持首次插入顺序（Array.from(map) 默认只有后者）。
  */
-const isIntegerLikeKey = (key: string): boolean =>
-  /^(0|[1-9]\d*)$/.test(key) && Number(key) <= Number.MAX_SAFE_INTEGER;
+const isArrayIndexKey = (key: string): boolean =>
+  /^(0|[1-9]\d*)$/.test(key) && Number(key) <= 2 ** 32 - 2;
 
 /**
  * #11 复核队列专辑聚合：按后端给的 album_key 分桶（分组优先）。
@@ -24,7 +24,7 @@ const isIntegerLikeKey = (key: string): boolean =>
  * 取自本地 Map、不排序，组内顺序即处理顺序。risk 与 score 是两个独立字段，前端只按
  * score 排序，risk 仅用于展示。
  *
- * 整数样式键按数值升序（复刻 Object.entries 枚举顺序）。
+ * 数组索引键（≤ 2^32-2）按数值升序（复刻 Object.entries 枚举顺序）。
  *
  * 这是「分组优先」的取舍（#154 裁决，选项 1）：同专辑的条目聚到一组、共享
  * 「接受整张专辑」按钮，因此跨组不保证严格全局风险序 —— 同一专辑在别的组
@@ -43,7 +43,7 @@ export function groupProposals(
     entries = Object.entries(Object.groupBy(items, keyOf));
   } else {
     // 旧 WebView（WKWebView / WebKitGTK）缺少 ES2024 的 Object.groupBy：
-    // 用 Map 回退，键首次插入顺序与非整数键的原生顺序一致。
+    // 用 Map 回退，键首次插入顺序与非数组索引键的原生顺序一致。
     const map = new Map<string, ScrapeProposalItem[]>();
     for (const p of items) {
       const key = keyOf(p);
@@ -51,11 +51,11 @@ export function groupProposals(
       if (list) list.push(p);
       else map.set(key, [p]);
     }
-    // Object.entries 会把整数样式键提到前面按数值升序排列，其余键保持插入顺序。
+    // Object.entries 会把数组索引键（≤ 2^32-2）提到前面按数值升序排列，其余键保持插入顺序。
     const integer: [string, ScrapeProposalItem[]][] = [];
     const rest: [string, ScrapeProposalItem[]][] = [];
     for (const entry of map) {
-      (isIntegerLikeKey(entry[0]) ? integer : rest).push(entry);
+      (isArrayIndexKey(entry[0]) ? integer : rest).push(entry);
     }
     integer.sort(([a], [b]) => Number(a) - Number(b));
     entries = [...integer, ...rest];

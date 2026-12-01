@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 // R273-L1 —— group-proposals.test.mjs 里两处 parity 基准守卫逐字重复（PR #273 引入）：
 // assert.equal(typeof Object.groupBy, "function", ...) 应抽成单一 helper 定义 + 两处调用。
 // 照抄 u3-doc-sync.test.mjs 的「读源码 → 断言事实」模式，守卫结构而非行为。
+// 调用点数随 parity 测试数量增长（新增 2^32-2 边界 parity 用例后为三处），helper 定义仍只允许一处。
 
 const source = readFileSync(
   new URL("./group-proposals.test.mjs", import.meta.url),
@@ -21,15 +22,15 @@ test("native baseline guard has exactly one helper definition", () => {
   );
 });
 
-test("native baseline guard is invoked at both former guard sites", () => {
+test("native baseline guard is invoked at every parity guard site", () => {
   assert.equal(
     count(/\bassertNativeBaseline\s*\(\s*\)\s*;/g),
-    2,
-    "必须恰好两处 parity 测试调用 assertNativeBaseline()，不得多也不得少",
+    3,
+    "必须恰好三处 parity 测试调用 assertNativeBaseline()，不得多也不得少",
   );
 
-  // 只数次数不够：调用被挪到基准计算之后、或多加在无关测试里，>=2 仍会是绿的。
-  // 按 test( 分块，逐个确认两处计算原生基准的 parity 测试里，守卫都在基准之前。
+  // 只数次数不够：调用被挪到基准计算之后、或多加在无关测试里，>=3 仍会是绿的。
+  // 按 test( 分块，逐个确认计算原生基准的 parity 测试里，守卫都在基准之前。
   const parityBlocks = source
     .split(/(?=^test\()/m)
     .filter(
@@ -40,8 +41,8 @@ test("native baseline guard is invoked at both former guard sites", () => {
 
   assert.equal(
     parityBlocks.length,
-    2,
-    "两处计算原生基准（const expected / const native）的 parity 测试都必须调用 assertNativeBaseline()",
+    3,
+    "三处计算原生基准（const expected / const native）的 parity 测试都必须调用 assertNativeBaseline()",
   );
 
   for (const block of parityBlocks) {
