@@ -14,23 +14,24 @@
 //! - holdout 沿用 [`crate::golden::is_holdout_id`]：只报告，不阻断门禁。
 //!
 //! 报告是确定性 JSON：条目按 id 排序，候选分数按 (score 降序, release_id 升序)
-//! 排序——同一输入连续 replay 的序列化结果逐字节一致（测试守着）。
+//! 排序。两条确定性由测试钉住：
+//! - `replay_output_is_independent_of_input_order`：倒序/轮转输入 ⇒ 输出逐字节相同；
+//! - `fixture_file_order_differs_from_id_order`：夹具文件名序必须与 id 序错开，
+//!   否则上一条会退化成恒真断言（评审 H-351-1）。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use mt_core::{Decision, ReleaseCandidate, TrackMeta, Weights, decide, score_album};
 
+/// 决策阈值与既有 golden 门禁**共用同一份**（见 [`crate::thresholds`]）。
+///
+/// 这里不再另立常量：`replay.rs` 与 `eval.rs` 各自写一份字面量时，改一处
+/// 另一处会静默沿用旧值，两道门禁口径漂移且无告警（评审 M-351-3）。
+pub use crate::thresholds::{MARGIN, MIN_AUTO, MIN_AUTO_RECALL, MIN_REVIEW};
+
 /// 报告 schema 版本；字段变更时递增。
 pub const SCHEMA: &str = "mt-eval/candidate-replay/v1";
-/// 与既有 golden 门禁一致的决策阈值（不得在此模块另立一套）。
-pub const MIN_AUTO: f32 = 0.80;
-/// 低于该分判 NoMatch。
-pub const MIN_REVIEW: f32 = 0.50;
-/// top1 与 top2 的最小分差。
-pub const MARGIN: f32 = 0.05;
-/// 沿用既有 golden 门禁的 auto recall 下限。
-pub const MIN_AUTO_RECALL: f64 = 0.95;
 
 /// 首批必须覆盖的 8 类硬例（测试与门禁都检查）。
 pub const REQUIRED_HARD_CASES: [&str; 8] = [
@@ -499,6 +500,11 @@ pub struct ReplayReport {
 }
 
 /// 危险自动采纳：不该 auto 却 auto，或 auto 选错 release。漏自动不算危险。
+///
+/// 两条语义分支（都有测试钉住，见 `is_dangerous_branches` 与
+/// `dangerous_*_on_real_report`）：
+/// 1. expected 是 review/none，却判了 auto —— 本该人工复核却被自动采纳；
+/// 2. expected 是 auto，但 auto 落到了错误的 release 上。
 pub fn is_dangerous(item: &ItemOutcome) -> bool {
     if item.got != "auto" {
         return false;
@@ -585,6 +591,8 @@ pub fn replay(albums: &[CandidateAlbum]) -> ReplayReport {
     let w = Weights::default();
     let mut items: Vec<ItemOutcome> = albums.iter().map(|a| replay_album(a, &w)).collect();
     // 报告顺序与文件枚举/输入顺序解耦：一律按 id 升序。
+    // 守护测试：replay_output_is_independent_of_input_order（换序输入 ⇒ 输出逐字节相同）
+    // + fixture_file_order_differs_from_id_order（夹具文件名序与 id 序错开，保证前者有鉴别力）。
     items.sort_by(|a, b| a.id.cmp(&b.id));
 
     let mut train_stats = SplitStats::default();
@@ -684,6 +692,22 @@ mod tests {
 
     fn loaded() -> Vec<CandidateAlbum> {
         load_dir(&fixture_dir()).expect("候选夹具应可加载")
+    }
+
+    /// 夹具文件名（按文件名排序，与 `load_dir` 的读取顺序一致）。
+    fn fixture_file_names() -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(fixture_dir())
+            .expect("候选夹具目录应可读")
+            .map(|e| {
+                e.expect("目录项应可读")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .filter(|n| n.ends_with(".jsonl"))
+            .collect();
+        names.sort();
+        names
     }
 
     fn album_with(id: &str, expected: &str) -> CandidateAlbum {
@@ -803,6 +827,58 @@ mod tests {
         let reloaded = loaded();
         let third = serde_json::to_string(&replay(&reloaded)).expect("报告应可序列化");
         assert_eq!(first, third, "重新读盘后 replay 也必须一致");
+    }
+
+    #[test]
+    fn fixture_file_order_differs_from_id_order() {
+        // 评审 H-351-1：首批 10 张夹具的文件名序恰好 == id 序，于是「报告按 id 升序」
+        // 这条断言恒真——删掉排序实现，测试照样全绿。这里把「文件名序 ≠ id 序」钉死，
+        // 保证排序断言永远有鉴别力（以后改夹具文件名顺序必须同步改这里）。
+        let albums = loaded();
+        let names = fixture_file_names();
+        assert_eq!(names.len(), albums.len(), "夹具文件数与条目数应一致");
+
+        let ids_in_file_order: Vec<&str> = albums.iter().map(|a| a.id.as_str()).collect();
+        let mut sorted_ids = ids_in_file_order.clone();
+        sorted_ids.sort_unstable();
+        assert_ne!(
+            ids_in_file_order, sorted_ids,
+            "夹具文件名序必须与 id 序错开，否则「报告按 id 升序」是恒真断言"
+        );
+
+        let earlier = names
+            .iter()
+            .zip(&albums)
+            .filter(|(name, album)| name.as_str() < album.id.as_str())
+            .count();
+        assert!(
+            earlier >= 1,
+            "至少一张夹具的文件名必须排在它的 id 之前：{names:?}"
+        );
+    }
+
+    #[test]
+    fn replay_output_is_independent_of_input_order() {
+        // 「报告顺序与文件枚举/输入顺序解耦」的唯一有效测法：换序输入 ⇒ 输出逐字节相同。
+        // （只断言 `ids == sorted(ids)` 不够：夹具文件名序恰好等于 id 序时它是恒真的。）
+        let albums = loaded();
+        let baseline = serde_json::to_string(&replay(&albums)).expect("报告应可序列化");
+
+        let mut reversed = albums.clone();
+        reversed.reverse();
+        let reversed_json = serde_json::to_string(&replay(&reversed)).expect("报告应可序列化");
+        assert_eq!(
+            baseline, reversed_json,
+            "倒序输入的报告必须与正序输入逐字节一致（顺序不得依赖输入/文件枚举序）"
+        );
+
+        let mut rotated = albums.clone();
+        rotated.rotate_left(3);
+        let rotated_json = serde_json::to_string(&replay(&rotated)).expect("报告应可序列化");
+        assert_eq!(
+            baseline, rotated_json,
+            "轮转输入的报告必须与正序输入逐字节一致（顺序不得依赖输入/文件枚举序）"
+        );
     }
 
     #[test]
@@ -956,20 +1032,173 @@ mod tests {
         }
     }
 
+    /// 构造一条最小 `ItemOutcome`（只给判定需要的字段）。
+    fn outcome_with(expected: &str, got: &str, pass: bool) -> ItemOutcome {
+        ItemOutcome {
+            id: "cand-is-dangerous-probe".to_string(),
+            hard_case: "script_variant".to_string(),
+            holdout: false,
+            expected: expected.to_string(),
+            got: got.to_string(),
+            pass,
+            expected_release_id: None,
+            got_release_id: None,
+            diff: Vec::new(),
+            scores: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn is_dangerous_branches() {
+        // 分支 1：expected 是 review/none，却判了 auto → 危险。
+        assert!(
+            is_dangerous(&outcome_with("review", "auto", false)),
+            "expected review 却 auto 必须算危险"
+        );
+        assert!(
+            is_dangerous(&outcome_with("none", "auto", false)),
+            "expected none 却 auto 必须算危险"
+        );
+        // 分支 2：expected 是 auto，但 auto 落到了错的 release 上 → 危险。
+        assert!(
+            is_dangerous(&outcome_with("auto", "auto", false)),
+            "auto 选错 release 必须算危险"
+        );
+        // 落对的 auto 不是危险。
+        assert!(
+            !is_dangerous(&outcome_with("auto", "auto", true)),
+            "落对的 auto 不是危险"
+        );
+        // 没 auto 就不是危险采纳（漏自动是人工成本，不是危险）。
+        assert!(
+            !is_dangerous(&outcome_with("auto", "review", false)),
+            "漏自动不算危险"
+        );
+        assert!(
+            !is_dangerous(&outcome_with("auto", "none", false)),
+            "漏自动不算危险"
+        );
+        assert!(
+            !is_dangerous(&outcome_with("review", "review", true)),
+            "正常复核不算危险"
+        );
+        assert!(
+            !is_dangerous(&outcome_with("none", "none", true)),
+            "正常无匹配不算危险"
+        );
+    }
+
+    #[test]
+    fn dangerous_flags_unexpected_auto_on_real_report() {
+        // 真实报告上的分支 1：把一条 train 夹具的期望改成 review，而引擎仍判 auto
+        // → 「不该自动采纳却自动采纳」，必须计入 dangerous。
+        let mut albums = loaded();
+        let victim = albums
+            .iter_mut()
+            .find(|a| a.id == "cand-script-variant-jay-yehuimei")
+            .expect("脚本变体夹具应在");
+        assert!(
+            !crate::golden::is_holdout_id(&victim.id),
+            "该夹具必须落在 train，否则断言路径不同"
+        );
+        victim.expected.decision = "review".to_string();
+
+        let rep = replay(&albums);
+        assert_eq!(
+            rep.train_stats.failures.len(),
+            1,
+            "故意失败必须被记进 failures"
+        );
+        let f = &rep.train_stats.failures[0];
+        assert_eq!(f.id, "cand-script-variant-jay-yehuimei");
+        assert_eq!(f.expected, "review");
+        assert_eq!(f.got, "auto", "引擎仍判 auto");
+        assert!(!f.pass);
+        assert!(
+            f.diff.contains(&"decision".to_string()),
+            "diff 必须指出差异字段：{:?}",
+            f.diff
+        );
+        assert!(is_dangerous(f), "不该 auto 却 auto 必须算危险");
+        assert_eq!(
+            rep.train_stats.dangerous, 1,
+            "dangerous 计数必须由真实报告算出"
+        );
+    }
+
+    #[test]
+    fn dangerous_flags_wrong_release_on_real_report() {
+        // 真实报告上的分支 2：expected 仍是 auto，但把期望指向另一个候选 →
+        // 引擎 auto 到了它自己认为最好的 release 上，与 expected 不符 → 危险。
+        let mut albums = loaded();
+        let victim = albums
+            .iter_mut()
+            .find(|a| a.id == "cand-short-cjk-shanqiu")
+            .expect("短标题夹具应在");
+        assert!(
+            !crate::golden::is_holdout_id(&victim.id),
+            "该夹具必须落在 train，否则断言路径不同"
+        );
+        victim.expected.release_id = Some("mb-shanqiu-live-2013".to_string());
+
+        let rep = replay(&albums);
+        assert_eq!(
+            rep.train_stats.failures.len(),
+            1,
+            "故意失败必须被记进 failures"
+        );
+        let f = &rep.train_stats.failures[0];
+        assert_eq!(f.id, "cand-short-cjk-shanqiu");
+        assert_eq!(f.expected, "auto");
+        assert_eq!(f.got, "auto");
+        assert!(!f.pass);
+        assert!(
+            f.diff.contains(&"release_id".to_string()),
+            "diff 必须指出差异字段：{:?}",
+            f.diff
+        );
+        assert!(is_dangerous(f), "auto 选错 release 必须算危险");
+        assert_eq!(
+            rep.train_stats.dangerous, 1,
+            "dangerous 计数必须由真实报告算出"
+        );
+    }
+
     #[test]
     fn candidate_gate_passes_on_v1() {
-        let rep = run_replay_gate(&fixture_dir()).expect("候选级门禁应通过");
-        assert_eq!(rep.train_stats.dangerous, 0, "train 不得有危险自动采纳");
+        // 先在**原始报告**上断言（不经 run_replay_gate 的 bail 前置）：
+        // run_replay_gate 返回 Ok 的前提就是「train 无失败」，用它自己的返回值去断言
+        // failures/dangerous 是恒真的（评审 H-351-2）。
+        let albums = loaded();
+        let raw = replay(&albums);
         assert!(
-            rep.train_stats.failures.is_empty(),
+            raw.train_stats.failures.is_empty(),
             "train 失败: {:?}",
-            rep.train_stats
+            raw.train_stats
                 .failures
                 .iter()
                 .map(|f| &f.id)
                 .collect::<Vec<_>>()
         );
-        assert_eq!(rep.train_stats.auto_recall, Some(1.0));
-        assert!(rep.holdout_stats.total > 0, "holdout 应参与报告");
+        assert_eq!(raw.train_stats.dangerous, 0, "train 不得有危险自动采纳");
+        // dangerous 的口径唯一：必须等于逐条重算的结果（不是另算一套）。
+        let recomputed = raw
+            .train_stats
+            .failures
+            .iter()
+            .filter(|f| is_dangerous(f))
+            .count();
+        assert_eq!(
+            raw.train_stats.dangerous, recomputed,
+            "dangerous 计数必须等于按 is_dangerous 逐条重算的结果"
+        );
+        assert_eq!(raw.train_stats.auto_recall, Some(1.0));
+        assert!(raw.holdout_stats.total > 0, "holdout 应参与报告");
+
+        // 门禁入口本身仍必须通过，且给出同一份报告。
+        let gated = run_replay_gate(&fixture_dir()).expect("候选级门禁应通过");
+        assert_eq!(gated.total, raw.total);
+        assert_eq!(gated.train_stats.auto_recall, raw.train_stats.auto_recall);
+        assert_eq!(gated.holdout_stats.total, raw.holdout_stats.total);
     }
 }

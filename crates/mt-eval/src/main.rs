@@ -48,10 +48,10 @@ enum Cmd {
         #[arg(long, default_value_t = 0.02)]
         step: f32,
         /// review 阈值（低于此值判 NoMatch）
-        #[arg(long, default_value_t = 0.50)]
+        #[arg(long, default_value_t = mt_eval::thresholds::MIN_REVIEW)]
         review: f32,
         /// top1 与 top2 的最小分差
-        #[arg(long, default_value_t = 0.05)]
+        #[arg(long, default_value_t = mt_eval::thresholds::MARGIN)]
         margin: f32,
     },
     /// 候选级 replay：真实候选列表 → score_album + decide → 确定性 JSON 报告

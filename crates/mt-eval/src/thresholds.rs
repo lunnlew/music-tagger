@@ -1,0 +1,21 @@
+//! 决策与门禁阈值（**唯一来源**）。
+//!
+//! 既有 golden 门禁（[`crate::eval`]）与候选级 replay 门禁（[`crate::replay`]）
+//! 必须用同一份阈值：两处各写一份字面量时，改了一处另一处会静默沿用旧值，
+//! 两道门禁口径漂移且无任何告警（评审 M-351-3）。
+//!
+//! 改这里的值 = 显式变更口径，必须同时复跑：
+//! - `mt-eval --set tests/golden/v1 gate`（旧 golden 门禁）
+//! - `mt-eval replay --dir tests/golden/candidates/v1`（候选级门禁）
+
+/// auto 判定下限：top1 分 ≥ 该值且与 top2 的分差 ≥ [`MARGIN`] 才自动采纳。
+pub const MIN_AUTO: f32 = 0.80;
+
+/// 低于该分判 NoMatch（否则判 Review）。
+pub const MIN_REVIEW: f32 = 0.50;
+
+/// top1 与 top2 的最小分差：差不过说明分不清，必须人工复核。
+pub const MARGIN: f32 = 0.05;
+
+/// auto recall 下限（门禁用，train 子集口径）。
+pub const MIN_AUTO_RECALL: f64 = 0.95;

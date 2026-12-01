@@ -4,15 +4,18 @@
 pub mod eval;
 pub mod golden;
 pub mod replay;
+pub mod thresholds;
 
 pub use eval::{GateReport, ScanRow, candidates_for, evaluate, run_gate, scan};
 pub use golden::{GoldenAlbum, is_holdout_id, to_local_meta};
 pub use replay::{
     CandidateAlbum, CandidateScore, Confusion, Counts, FixtureCandidate, FixtureTrack, ItemOutcome,
-    MARGIN, MIN_AUTO, MIN_AUTO_RECALL, MIN_REVIEW, REQUIRED_HARD_CASES, ReplayError, ReplayReport,
-    SCHEMA, SplitStats, Thresholds, covered_hard_cases, is_dangerous, load_dir, load_file,
-    missing_hard_cases, replay, run_replay_gate, validate_album, validate_set, wilson_lower_95,
+    REQUIRED_HARD_CASES, ReplayError, ReplayReport, SCHEMA, SplitStats, Thresholds,
+    covered_hard_cases, is_dangerous, load_dir, load_file, missing_hard_cases, replay,
+    run_replay_gate, validate_album, validate_set, wilson_lower_95,
 };
+// 决策阈值：唯一来源（`eval` 与 `replay` 两道门禁共用，见 `thresholds` 模块）。
+pub use thresholds::{MARGIN, MIN_AUTO, MIN_AUTO_RECALL, MIN_REVIEW};
 
 /// cargo test 冒烟：金标必须能加载（数量与非 holdout 划分）。
 #[cfg(test)]
@@ -36,6 +39,28 @@ mod tests {
         let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/golden/v1");
         let rep = run_gate(&p).expect("门禁应通过");
         assert!(rep.auto_recall >= 0.95, "auto recall {}", rep.auto_recall);
+    }
+
+    #[test]
+    fn golden_gate_and_candidate_gate_share_thresholds() {
+        // M-351-3：两道门禁必须用同一份阈值常量，不是各自复制一份字面量
+        // （改一处另一处静默沿用旧值 → 两道门禁口径漂移且无告警）。
+        // 把共享常量的字面值钉住：改阈值 = 显式改口径，必须同时复跑两道门禁。
+        assert_eq!(thresholds::MIN_AUTO, 0.80);
+        assert_eq!(thresholds::MIN_REVIEW, 0.50);
+        assert_eq!(thresholds::MARGIN, 0.05);
+        assert_eq!(thresholds::MIN_AUTO_RECALL, 0.95);
+        // replay 侧引用的是同一份常量（不是另立一套）。
+        assert_eq!(replay::MIN_AUTO, thresholds::MIN_AUTO);
+        assert_eq!(replay::MIN_REVIEW, thresholds::MIN_REVIEW);
+        assert_eq!(replay::MARGIN, thresholds::MARGIN);
+        assert_eq!(replay::MIN_AUTO_RECALL, thresholds::MIN_AUTO_RECALL);
+        // 候选级报告暴露的阈值必须就是共享常量。
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/golden/candidates/v1");
+        let rep = replay::replay(&replay::load_dir(&dir).expect("候选夹具应可加载"));
+        assert_eq!(rep.thresholds.min_auto, thresholds::MIN_AUTO);
+        assert_eq!(rep.thresholds.min_review, thresholds::MIN_REVIEW);
+        assert_eq!(rep.thresholds.margin, thresholds::MARGIN);
     }
 
     #[test]
