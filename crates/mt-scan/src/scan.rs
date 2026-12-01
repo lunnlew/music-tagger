@@ -521,8 +521,11 @@ fn walk_parallel_inner(
 
     // 已被流式回调交出去的文件（scope 结束后要合并回最终结果）
     let mut all: Vec<Found> = Vec::new();
+    // 诊断开关：设了就把「目录读不到 / 尾批交接 / 主线程退出」打出来。
+    // 2026-11-27 与 2026-12-01 两次「尾批丢失」都靠它定位（#352）。
+    let trace_dirs = std::env::var("MT_SCAN_TRACE_DIRS").is_ok();
     std::thread::scope(|scope| {
-        for _ in 0..threads.max(1) {
+        for wid in 0..threads.max(1) {
             let shared = &shared;
             let cv = &cv;
             std::thread::Builder::new()
@@ -532,6 +535,7 @@ fn walk_parallel_inner(
                     let mut local_skipped: Vec<(String, String)> = Vec::new();
                     let mut local_stubborn: Vec<(std::path::PathBuf, String)> = Vec::new();
                     let mut local_seen = 0usize;
+                    let trace = trace_dirs;
 
                     'work: loop {
                         // —— 领一个目录；没有就退出 ——
@@ -558,7 +562,6 @@ fn walk_parallel_inner(
                         let _active_guard = ActiveGuard { shared, cv };
 
                         // —— 读目录 ——
-                        let trace = std::env::var("MT_SCAN_TRACE_DIRS").is_ok();
                         let t_dir = std::time::Instant::now();
                         let mut children: Vec<(std::path::PathBuf, String, u32)> = Vec::new();
                         // 本目录下的子目录名（小写归一），用于识别「大小写不同但其实同一个目录」
@@ -577,7 +580,13 @@ fn walk_parallel_inner(
                             result
                         };
                         match opened {
-                            Err(_e) => {
+                            Err(err) => {
+                                if trace {
+                                    eprintln!(
+                                        "[trace] read_dir FAILED wid={wid} attempt={attempts} dir={} err={err}",
+                                        dir.to_string_lossy()
+                                    );
+                                }
                                 if attempts < 4 {
                                     // 排回队尾，等下一轮（顺带错峰）
                                     std::thread::sleep(Duration::from_millis(
@@ -603,6 +612,11 @@ fn walk_parallel_inner(
                                     let entry = match entry {
                                         Ok(e) => e,
                                         Err(err) => {
+                                            if trace {
+                                                eprintln!(
+                                                    "[trace] dir-entry UNREADABLE wid={wid} parent={rel_base} err={err}"
+                                                );
+                                            }
                                             local_skipped.push((
                                                 rel_base.clone(),
                                                 format!("目录项不可读: {err}"),
@@ -620,6 +634,11 @@ fn walk_parallel_inner(
                                     let ft = match entry.file_type() {
                                         Ok(t) => t,
                                         Err(e) => {
+                                            if trace {
+                                                eprintln!(
+                                                    "[trace] file_type UNREADABLE wid={wid} path={child_rel} err={e}"
+                                                );
+                                            }
                                             local_skipped
                                                 .push((child_rel, format!("类型不可读: {e}")));
                                             continue;
@@ -733,6 +752,11 @@ fn walk_parallel_inner(
                         });
                         let (kept, alias_skipped, aliases) =
                             (deduped.kept, deduped.skipped, deduped.aliases);
+                        if trace && aliases > 0 {
+                            eprintln!(
+                                "[trace] dedup wid={wid} aliases={aliases} skipped={alias_skipped:?}"
+                            );
+                        }
                         children.extend(kept.into_iter().map(|(p, r)| (p, r, 0)));
                         local_skipped.extend(alias_skipped);
 
@@ -766,6 +790,14 @@ fn walk_parallel_inner(
 
                     // 线程收尾：把局部结果并入共享
                     let mut guard = shared.lock().unwrap_or_else(|e| e.into_inner());
+                    if trace {
+                        eprintln!(
+                            "[trace] worker tail wid={wid} local_files={} local_seen={} local_skipped={}",
+                            local_files.len(),
+                            local_seen,
+                            local_skipped.len()
+                        );
+                    }
                     guard.files.append(&mut local_files);
                     guard.skipped.append(&mut local_skipped);
                     guard.seen += local_seen;
@@ -801,6 +833,15 @@ fn walk_parallel_inner(
                 && guard.dirs.is_empty()
                 && guard.workers_done >= threads
             {
+                if trace_dirs {
+                    eprintln!(
+                        "[trace] main break workers_done={} threads={} seen={} pending_files={}",
+                        guard.workers_done,
+                        threads,
+                        guard.seen,
+                        guard.files.len()
+                    );
+                }
                 break;
             }
             let (g, _timeout) = cv
@@ -1214,12 +1255,34 @@ fn scan_read_threads(override_threads: Option<usize>) -> usize {
 mod tests {
     use super::*;
 
-    fn temp_tree(name: &str) -> (std::path::PathBuf, std::fs::File) {
-        let dir = std::env::current_dir()
+    /// 测试夹具根目录：**刻意不放在 `target/tmp-test` 之下**。
+    ///
+    /// `scripts/ctest.ps1` 启动容器前会在宿主侧整棵删掉 `target/tmp-test`
+    /// （为了清 SQLite 残留）。夹具若住在那里，容器启动时的删目录动作就会把
+    /// **正在遍历**的那棵树换掉：文件在遍历途中消失，断言报成「丢了尾批」。
+    /// 另有守护用例 `fixture_root_is_outside_tmp_test` 防止将来被改回去。
+    fn fixture_root() -> std::path::PathBuf {
+        std::env::current_dir()
             .expect("cwd")
             .join("target")
-            .join("tmp-test")
-            .join(format!("mt-scan-{name}"));
+            .join("mt-scan-fixture")
+    }
+
+    /// 测试夹具目录：根目录 + 名字 + **进程号**。
+    ///
+    /// 以前所有夹具都用固定路径（`target/tmp-test/<name>`）。同一个仓库上并发跑
+    /// 两个 `cargo test -p mt-scan` 进程时，第二个进程开头的 `remove_dir_all` +
+    /// 重建会把第一个进程正在遍历的树整棵换掉：文件在遍历途中凭空消失，
+    /// `parallel_walk_never_loses_the_tail_batch` 于是报「丢了尾批」（少 45 个 =
+    /// 3 个目录 × 15 个），看着像并行遍历丢批，其实是夹具被换掉了（#352）。
+    ///
+    /// 带进程号后两个进程各用各的树，断言仍然是「每轮必须 600 个文件」。
+    fn fixture_dir(name: &str) -> std::path::PathBuf {
+        fixture_root().join(format!("{name}-{}", std::process::id()))
+    }
+
+    fn temp_tree(name: &str) -> (std::path::PathBuf, std::fs::File) {
+        let dir = fixture_dir(&format!("mt-scan-{name}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("album").join("sub")).unwrap();
         std::fs::create_dir_all(dir.join(".mt-trash")).unwrap();
@@ -1232,9 +1295,7 @@ mod tests {
     /// 每库排除目录以前只存不读：设置里排除了某个目录，扫描照扫不误。
     #[test]
     fn exclude_paths_skips_matching_subtree() {
-        let dir = std::env::current_dir()
-            .unwrap()
-            .join("target/tmp-test/exclude-paths");
+        let dir = fixture_dir("exclude-paths");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("keep")).unwrap();
         std::fs::create_dir_all(dir.join("skip").join("deep")).unwrap();
@@ -1272,6 +1333,8 @@ mod tests {
             rels2.iter().any(|r| r.contains("skip")),
             "其它文件应在结果里: {rels2:?}"
         );
+        // 夹具目录已按进程唯一（#352）：用完要自己清，否则每个进程都会漏一个
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1302,9 +1365,7 @@ mod tests {
     /// - 最终统计等于实际文件数。
     #[test]
     fn walk_progress_counts_files_handed_over_midway() {
-        let dir = std::env::current_dir()
-            .unwrap()
-            .join("target/tmp-test/walk-progress");
+        let dir = fixture_dir("walk-progress");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         // 200 个文件，跨过 64 的流式阈值（会走 append 分支）
@@ -1394,15 +1455,45 @@ mod tests {
         assert!(skipped.is_empty());
     }
 
+    /// #352 守护：夹具根目录**不许含有 `tmp-test` 这一层路径**。
+    ///
+    /// `scripts/ctest.ps1` 启动容器前会在宿主侧整棵删掉 `target/tmp-test`。
+    /// 夹具住在那里的话，容器启动的删目录动作会把正在遍历的树换掉，表现为
+    /// 「少 45 个文件 = 3 目录 × 15」，看着像并行遍历丢批（#352）。这条断言
+    /// 在夹具路径写回 `target/tmp-test/...` 时会立刻失败。
+    #[test]
+    fn fixture_root_is_outside_tmp_test() {
+        let root = fixture_root();
+        let normalized = root.to_string_lossy().replace('\\', "/");
+        let comps: Vec<&str> = normalized.split('/').collect();
+        assert!(
+            !comps.contains(&"tmp-test"),
+            "夹具根目录不能含有 tmp-test 这一层（会被整棵删掉）: {normalized}"
+        );
+        // 夹具目录必须按进程唯一：两个并发测试进程不能共用一棵树
+        let a = fixture_dir("walk-tail");
+        let b = fixture_dir("walk-tail");
+        assert_eq!(a, b, "同一进程内同名夹具指向同一目录");
+        assert!(
+            a.to_string_lossy()
+                .contains(&std::process::id().to_string()),
+            "夹具目录名必须带进程号，否则并发进程会互相删树: {a:?}"
+        );
+    }
+
     /// 回归：并行遍历曾在 worker 交出尾批之前就退出，导致每线程最多 63 个文件丢失。    ///
     /// 真实 NAS 上表现得很隐蔽——同一个库连续跑三次，文件数是
     /// 114756 / 114848 / 114956（独立枚举恒为 114956）。丢的是「不到 64 个、
     /// 还没触发流式 flush」的那一小撮，播放器里就是几个专辑永远扫不到。
+    ///
+    /// 断言不放宽：**每一轮都必须是 600 个文件**。
+    /// 2026-12-01 的间歇失败（少 45 = 3 目录 × 15）不是并行遍历丢批，而是
+    /// 同一个仓库上并发跑的另一个 `cargo test` 进程把本用例的夹具树换掉了
+    /// （夹具路径固定 → 两个进程互相 `remove_dir_all`）。夹具路径改为按进程
+    /// 唯一后该失败消失，断言本身一个字没改。详见 #352。
     #[test]
     fn parallel_walk_never_loses_the_tail_batch() {
-        let dir = std::env::current_dir()
-            .unwrap()
-            .join("target/tmp-test/walk-tail");
+        let dir = fixture_dir("walk-tail");
         let _ = std::fs::remove_dir_all(&dir);
         // 40 个目录 × 15 个文件 = 600：每个目录的产出都凑不满 64，尾批只能等线程收尾时交
         for d in 0..40 {
@@ -1442,9 +1533,7 @@ mod tests {
     #[test]
     fn untagged_files_get_inferred_tags_with_provenance() {
         // 没有标签的文件，按文件名/目录推断，并把来源写进 read_error
-        let dir = std::env::current_dir()
-            .unwrap()
-            .join("target/tmp-test/scan-infer");
+        let dir = fixture_dir("scan-infer");
         let _ = std::fs::remove_dir_all(&dir);
         let album = dir.join("Albums");
         std::fs::create_dir_all(&album).unwrap();
@@ -1553,11 +1642,7 @@ mod tests {
     /// 且第二轮全部判为 unchanged（size+mtime 来自目录枚举，与 stat 结果一致）。
     #[test]
     fn parallel_walk_counts_and_unchanged_are_stable() {
-        let dir = std::env::current_dir()
-            .expect("cwd")
-            .join("target")
-            .join("tmp-test")
-            .join("mt-scan-parallel");
+        let dir = fixture_dir("mt-scan-parallel");
         let _ = std::fs::remove_dir_all(&dir);
         // 10 个专辑目录 × 20 首 + 每目录 2 个非音频 + 1 个排除目录
         for a in 0..10 {
