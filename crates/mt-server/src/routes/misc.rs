@@ -1104,22 +1104,34 @@ mod tests {
     /// 场景：`st.db` 正常（源开关、标签都读得到），只有 `db_path` 指向打不开的
     /// 路径 ⇒ 搜索腿开库失败 ⇒ fail-closed ⇒ **200 + 空候选**，
     /// 不能是 502（`Err` 会被当成「MB 连不上」→ 熔断两分钟）或 5xx。
+    ///
+    /// R382-01（评审变异 M8）：只看响应码**分不清**「fail-closed 生效」与
+    /// 「MB 腿整条没接」——把整条腿删掉，请求照样是 200 + 空候选。所以这里
+    /// 还要断言 fail-closed 的 `warn!` 真的由**本请求**打出：错误串里嵌入
+    /// 唯一 token（放在库路径里，`mt-db::with_path` 会把路径带进错误串），
+    /// 用它认领自己那条日志，不依赖用例执行顺序。
     #[tokio::test]
     async fn match_open_failure_on_real_route_returns_200_with_empty_candidates() {
         // 熔断状态是**进程级**的：503 用例会把 `BUSY_UNTIL` 写上 60 秒，
         // 那样这条请求会走「MB 繁忙」分支变成 502。独占并复位它。
+        // 注意：本守卫持的是 `!Send` 的 `std::sync::MutexGuard`，只适用于
+        // current-thread 的 `#[tokio::test]`（改成 multi_thread 需换
+        // `tokio::sync::Mutex` 或 `blocking_lock`，见 `busy_state_guard`）。
         let _busy = crate::musicbrainz::busy_state_guard();
+        let logs = global_log_capture();
+        // 唯一串：进库路径 → 进开库失败的错误串 → 进 warn 的 `error=` 字段。
+        let token = "R382-01 open-failure marker";
 
         let dir = std::env::current_dir()
             .expect("current_dir")
             .join("target/tmp-test/mt-server-match-open-failure");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create fixture dir");
-        // 打不开的库路径：父路径是一个**普通文件**，`create_dir_all` 必然失败，
-        // 于是 `mt_db::open` 每次都返回 Err（真实形态：磁盘/权限/锁住）。
-        let blocker = dir.join("not-a-dir");
-        std::fs::write(&blocker, b"x").expect("write blocker file");
-        let db_path = blocker.join("t.db");
+        // 打不开的库路径：父目录正常，**这条路径本身是个目录** ⇒
+        // `Connection::open` 返回 unable to open database file，
+        // `mt_db::open` 再用 `with_path` 把路径拼进错误串（真实形态：磁盘/权限/锁住）。
+        let db_path = dir.join(format!("{token}.db"));
+        std::fs::create_dir_all(&db_path).expect("db_path as a directory");
 
         // 共享连接正常：源开关（默认 MB 开）与标签都读得到。
         let conn = mt_db::open_migrated(dir.join("real.db")).expect("migrated db");
@@ -1174,6 +1186,19 @@ mod tests {
             json["candidates"].as_array().map(|a| a.len()),
             Some(0),
             "开库失败不得凭空造候选：{json:?}"
+        );
+        // R382-01：响应码之外还要钉住「这条腿真的被调用过、并且真的开库失败」。
+        // 评审变异 M8 把整条 MB 腿删掉后，上面两条断言仍然是绿的。
+        let bytes = logs.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        assert!(
+            text.contains(token),
+            "本请求必须真的发生开库失败并留下 fail-closed 诊断（token 在错误串里），\
+             否则「fail-closed 生效」与「MB 腿整条没接」不可区分：{text:?}"
+        );
+        assert!(
+            text.contains("mt_server::match") && text.contains("开库失败"),
+            "诊断必须来自搜索腿（target `mt_server::match`、文案「开库失败」）：{text:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

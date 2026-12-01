@@ -83,9 +83,15 @@ pub(crate) fn mark_busy(secs: u64) {
 }
 
 /// 测试隔离：进程级熔断状态 `BUSY_UNTIL` 会被 503 用例写上（熔断 60 秒），
-/// 之后同一进程里所有读 `busy_remaining()` 的路径都会看到「MB 繁忙」。
-/// 需要断言「非繁忙」路径的用例必须持有本守卫：它把并发读写隔开，
-/// 并在释放时把状态复位，避免用例之间互相串扰（issue #378 / M-372-2）。
+/// 同进程里读 `busy_remaining()` 的路径（`api_match`、`api_metrics`、
+/// `textsource`）随之看到「MB 繁忙」。
+///
+/// 守卫的**实际**保证只有两条（R382-02，不要把承诺说大）：
+/// 1. 持锁期间不会有**另一个持锁的写方**（目前只有 503 用例）把状态改成未来时间点；
+/// 2. 拿锁与释放时把状态复位成「不繁忙」。
+///
+/// 读点本身不拿这把锁，仍可能与 503 用例并发——它只够钉住「持锁的这条请求看到的是
+/// 非繁忙」，不足以保证读点在整个进程里都看不到繁忙。
 #[cfg(test)]
 pub(crate) struct BusyStateGuard {
     _lock: std::sync::MutexGuard<'static, ()>,
@@ -99,6 +105,11 @@ impl Drop for BusyStateGuard {
 }
 
 /// 取熔断状态的独占守卫：拿锁期间状态被复位，释放时同样复位。
+///
+/// R382-03：守卫持的是 `!Send` 的 `std::sync::MutexGuard`，只能跨 `.await` 用在
+/// `#[tokio::test]` 的 current-thread 运行时里。若把持有它的用例改成
+/// `#[tokio::test(flavor = "multi_thread")]`，需要改用 `tokio::sync::Mutex`
+/// （`.lock().await`）或 `blocking_lock()`，否则编译不过/会阻塞运行时线程。
 #[cfg(test)]
 pub(crate) fn busy_state_guard() -> BusyStateGuard {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
