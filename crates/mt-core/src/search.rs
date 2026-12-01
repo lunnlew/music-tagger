@@ -37,11 +37,22 @@ pub fn normalized(s: &str) -> String {
     let mut out = String::with_capacity(simp.len());
     for c in simp.chars() {
         let c = fold_fullwidth(c);
-        if c.is_alphanumeric() || is_cjk(c) {
+        if is_normalized_char(c) {
             out.extend(c.to_lowercase());
         }
     }
     out
+}
+
+/// 归一化会**保留**的字符：字母数字或 CJK。
+///
+/// 词边界切分（`disambiguate::word_edges`）必须用**同一套**判定。
+/// `is_cjk` 的区间里有 40 个未分配码位（U+FA6E、U+FA6F、U+FADA–U+FAFF），
+/// 它们 `is_alphanumeric()` 为 false 但 `is_cjk()` 为 true：归一化会保留它们，
+/// 切词却会当成分隔符，于是「逐词归一化长度之和」不再等于「整段归一化长度」，
+/// 逐词坐标与真实坐标错位（评审 R278-L2 / H1）。
+pub(crate) fn is_normalized_char(c: char) -> bool {
+    c.is_alphanumeric() || is_cjk(c)
 }
 
 /// 繁 → 简。纯拉丁文本直接跳过 OpenCC：打分路径上这类输入很常见，
