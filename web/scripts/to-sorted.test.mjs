@@ -52,36 +52,56 @@ import ts from "typescript";
 //      **多报**（把合法展开误报成违规），不是漏报；同理 `Object.getOwnPropertyNames|Symbols`
 //      （也返回数组）不在判定名单里 ⇒ 方向是漏报。
 //   8) **形态键覆盖「命中 → 最近语句」+ 控制流槽位 + `yield*` 委托**（祖先种类链 + token 序列 +
-//      命中内受限产生式处的 `⏎` + `[ctx:…]` + `[yield:…]`，见下方「命中形态」段），但不声称无损：
-//      控制流槽位只区分语句属于哪个 `if` / `else` / 循环 / `try` / `catch` / `finally` 分支
-//      （块透明：带不带花括号同键），不覆盖 `switch` case 体、label、跨语句控制流（例如命中之前
-//      的提前 `return` 守卫）与函数边界 ⇒ 一条登记仍可能同时覆盖两种写法（漏报方向）。例如
-//      `switch (x) { case 1: [...x].sort(); break; }` 的 case 体与裸 `[...x].sort();` 同键。
+//      命中内受限产生式处的 `⏎` + `[ctx:…]` + `[yield:…]`，见下方「命中形态」段），但不声称无损。
+//      槽位只描述**命中所在函数内**、命中**语句所在**的控制流位置 ⇒ 以下位置**看不到**（标签失真，
+//      但**不是** fail-open：祖先链仍能区分它们）：
+//        - `if` / `while` 的**条件式**、`for` 的**初始化式**、`for-of` / `for-in` 的 **iterable**、
+//          `switch` 的**判别式**里的命中（不在任何「语句体」里 ⇒ 槽位恒为 `bare`）；
+//        - 命中在**嵌套函数体**内（箭头函数的块体 / 表达式体、函数表达式体）时，函数**外面**的
+//          `if` / 循环 / `try` 不进入槽位（槽位止于函数边界，记为 `bare`）。
+//      仍然**看不到**的差异（⇒ 一条登记仍可能同时覆盖两种写法，漏报方向）：
+//        - `switch` case 体（`CaseClause` / `CaseBlock` 不是槽位）：case 体与裸语句**同键** ⇒ 一条
+//          登记会同时放行两者（**残余 fail-open**，已由用例固化现状）；
+//        - `label:` 语句体；
+//        - 跨语句控制流（例如命中之前有一条提前 `return` 守卫）；
+//        - 函数边界本身（函数体里的裸语句与文件顶层裸语句都记为 `bare`）。
 //      `yield* [...x].sort()` 与 `yield [...x].sort()` 已由 `[yield:delegate]` / `[yield:plain]`
 //      区分（#407；`*` 落在命中之外，祖先链只能看到 `YieldExpression` 种类）。
 //
-// 例外登记：`ALLOWLIST` 按「文件 + 命中片段 + 理由」逐条登记，不做整文件跳过；当前为空。
+// 例外登记：`ALLOWLIST` 按「文件 + 命中片段 + 理由（+ 可选形态约束 `form`）」逐条登记，不做整文件
+// 跳过；当前为空。
 // 登记在**加载时**校验（`validateAllowlist`）：`file` / `snippet` / `reason` 三者都必须非空、非纯空白，
 //   - 空 / 纯空白的 `snippet` 会让 `hit.text.includes("")` 恒真 ⇒ 等价于「整文件跳过」，
 //     与「逐条登记」的承诺冲突 ⇒ 抛错；
-//   - 同一 `(file, snippet)` 重复登记 ⇒ 两条理由指向同一处命中，登记失去逐条意义 ⇒ 抛错。
+//   - 同一 `(file, snippet, form)` 重复登记 ⇒ 两条理由指向同一处命中，登记失去逐条意义 ⇒ 抛错；
+//   - 可选的 `form`（**形态约束**，形态键的子串，如 `[ctx:if-then]` / `[yield:delegate]`）若给出，
+//     必须非空、非纯空白 ⇒ 否则抛错。
 // **不设片段长度下限**：长度不是「片段唯一性」的有效代理——1 字符片段几乎匹配所有命中，12 字符
 // 片段同样可能同时匹配同文件里的多条命中；合法例外可以很短（例如 `[...x]` 确实出现在真实命中
 // `[...x].sort()` 里）。唯一性分两级保证：
 //   (a) 登记级——重复 / 空 / 纯空白 ⇒ 加载期抛错；
 //   (b) 命中级——片段若在本文件里同时覆盖两种以上命中形态 ⇒ 过宽 ⇒ 不放行任何命中（fail-closed，
 //       守卫照常上报），并在守卫失败信息里给出诊断（`applyAllowlist`）。
+// **「登记两条片段」不是万能的**（R409-M1）：片段只在命中的**首行**里匹配，所以两条**首行文本
+//   相同**、分处不同控制流槽位的命中（例如 `if (a) [...x].sort();` 与裸 `[...x].sort();`）会被**同一条**
+//   片段同时覆盖 ⇒ 登记一条片段 ⇒ fail-closed；再登记第二条片段也无济于事（两条片段都会同时匹配
+//   两条命中）⇒ 只能得到 fail-closed。此时必须用**形态约束**把登记拆开：
+//     { file, "…", snippet: "[...x].sort", reason: "…", form: "[ctx:if-then]" }
+//     { file: "…", snippet: "[...x].sort", reason: "…", form: "[ctx:bare]" }
+//   带 `form` 的登记只作用于形态键包含该约束的命中，且**仍受命中级唯一性约束**：约束后若仍覆盖多种
+//   形态，依旧 fail-closed（形态约束不是绕过安全网的后门）。
 // **「命中形态」的口径（R379-M1 / R379-L1 / R386-L1 / R397-L1 / R397-H1 / R397-M1 / #407）**：形态 =
 //   命中 → 最近语句的**祖先种类链** + 命中的 **token 序列**（`hit.fullText`：AST token 文本以
 //   单空格拼接）+ **控制流槽位** `[ctx:…]` + **yield 委托** `[yield:…]`（只有命中位于 yield 操作数
 //   内时才出现）。token 之间的换行 / 缩进在 token 化时消失，所以多行 `[...x]\n  .sort()` 与单行
 //   `[...x].sort()` 是**一种**形态（R386-L1）；字面量（字符串 / 模板 / 正则）**内部**的空白仍逐字
 //   保留，不会被抹成同一形态。
-//   `[ctx:…]` 是从最近语句向上遇到的**控制流槽位**（外→内用 `>` 连接）：裸语句 / 函数体 / 文件顶层
-//   是 `bare`，`if` then 体是 `if-then`，`else` 体是 `if-else`，循环体分别是 `for-body` /
-//   `for-in-body` / `for-of-body` / `while-body` / `do-body`，`try` / `catch` / `finally` 块分别是
-//   `try-block` / `catch-block` / `finally-block`。块透明（`if (a) { hit }` 与 `if (a) hit` 同键）；
-//   `switch` case 体不编码（见盲区 8）。
+//   `[ctx:…]` 是命中**所在函数内**的控制流槽位路径（外→内用 `>` 连接）：不在任何「语句体」里的
+//   命中（裸语句 / 函数体 / 文件顶层，以及条件式、初始化式、iterable、判别式里的命中）是 `bare`，
+//   `if` then 体是 `if-then`，`else` 体是 `if-else`（`else if` 体是 `if-else>if-then`），循环体分别是
+//   `for-body` / `for-in-body` / `for-of-body` / `while-body` / `do-body`，`try` / `catch` / `finally`
+//   块分别是 `try-block` / `catch-block` / `finally-block`。块透明（`if (a) { hit }` 与 `if (a) hit`
+//   同键）；命中在嵌套函数体内时槽位止于该函数边界（`bare`）；`switch` case 体不编码（见盲区 8）。
 //   `[yield:…]` 区分 `yield*` 与 `yield`（`*` 是 `YieldExpression` 的 `asteriskToken`，不在命中
 //   节点内，祖先链只看得到 `YieldExpression` 种类）；嵌套 yield 从外到内编码委托链
 //   （`[yield:delegate>plain]`），单层就是 `[yield:delegate]` / `[yield:plain]`。
@@ -137,9 +157,12 @@ const SKIPPED_DIRS = new Set([
 const SKIPPED_FILE_RE = /\.(gen|generated)\.(ts|tsx|mjs)$/;
 
 /**
- * 允许保留的例外：`{ file, snippet, reason }`。
+ * 允许保留的例外：`{ file, snippet, reason, form? }`。
  * 命中行的 `file` 完全相同且源码片段包含 `snippet` 时才放行——不做整文件跳过。
- * @type {Array<{ file: string, snippet: string, reason: string }>}
+ * `form` 是可选的**形态约束**（形态键的子串，常用 `[ctx:…]` / `[yield:…]`）：带 `form` 的登记只
+ * 作用于形态键包含该约束的命中，用来区分「同一首行文本、分处不同控制流槽位」的多形态命中
+ * （见文件头「例外登记」段与 R409-M1）。
+ * @type {Array<{ file: string, snippet: string, reason: string, form?: string }>}
  */
 const ALLOWLIST = [];
 
@@ -150,8 +173,10 @@ const ALLOWLIST = [];
  *   - `file` / `snippet` / `reason` 三个字段都必须是非空、非纯空白的字符串；
  *   - 空 / 纯空白的 `snippet` 会让 `hit.text.includes("")` 恒真 ⇒ 等价于「整文件跳过」，
  *     与「逐条登记」的承诺冲突 ⇒ 抛错；
- *   - 同一 `(file, snippet)` 不得重复登记：两条理由指向同一处命中，登记失去逐条意义 ⇒ 抛错。
- * @param {ReadonlyArray<{ file: string, snippet: string, reason: string }>} list
+ *   - 同一 `(file, snippet, form)` 不得重复登记：两条理由指向同一处命中，登记失去逐条意义 ⇒ 抛错。
+ *     （`form` 参与去重 ⇒ 同一 `file` + `snippet`、形态约束不同的两条登记是合法的，这正是
+ *     「同一首行文本的多形态命中」的登记方式。）
+ * @param {ReadonlyArray<{ file: string, snippet: string, reason: string, form?: string }>} list
  * @returns {void}
  */
 function validateAllowlist(list) {
@@ -172,10 +197,17 @@ function validateAllowlist(list) {
         );
       }
     }
-    const key = `${entry.file}\u0000${entry.snippet}`;
+    if (entry.form !== undefined) {
+      if (typeof entry.form !== "string" || entry.form.trim().length === 0) {
+        throw new Error(
+          `ALLOWLIST 例外的 form 形态约束必须是非空且非纯空白的字符串：${JSON.stringify(entry)}`,
+        );
+      }
+    }
+    const key = `${entry.file}\u0000${entry.snippet}\u0000${entry.form ?? ""}`;
     if (seen.has(key)) {
       throw new Error(
-        `ALLOWLIST 例外重复登记（同一 file + snippet 只能有一条）：` +
+        `ALLOWLIST 例外重复登记（同一 file + snippet + form 只能有一条）：` +
           `首次 ${JSON.stringify(seen.get(key))}，重复 ${JSON.stringify(entry)}`,
       );
     }
@@ -662,9 +694,11 @@ function classifyBodyReturns(fn, ctx, seen) {
  *      （`a`⏎`++b` 的单行写法 `a ++b` 本身是语法错误），加了只会把同一程序拆成两种形态。
  *
  * 3) 控制流上下文（#407 盲区 8）：链在最近语句处截止，`if` / `else` / 循环体 / `try` 等包裹
- *    只体现在语句**之上**，所以键再追加 `[ctx:…]`（`controlFlowPathOf`）：
- *    `if (a) [...x].sort();` 是 `[ctx:if-then]`，裸 `[...x].sort();` 是 `[ctx:bare]`。
- *    只编码**控制流槽位**，不编码语句文本；同一槽位里的不同变量名仍是同一形态。
+ *    只体现在语句**之上**，所以键再追加 `[ctx:…]`（`controlFlowPathOf`，从**命中**向上收集、
+ *    止于命中所在函数）：`if (a) [...x].sort();` 是 `[ctx:if-then]`，裸 `[...x].sort();` 是
+ *    `[ctx:bare]`。只编码**控制流槽位**，不编码语句文本；同一槽位里的不同变量名仍是同一形态。
+ *    条件式 / 初始化式 / iterable / 判别式里的命中不在任何语句体里 ⇒ 恒为 `[ctx:bare]`
+ *    （标签失真但不是 fail-open，见文件头盲区 8）。
  * 4) `yield*` 委托（#407）：`*` 是 `YieldExpression` 的 `asteriskToken`，落在命中节点之外，
  *    祖先链只能看到 `YieldExpression`，看不到委托 ⇒ 显式追加 `[yield:…]`。嵌套 yield 从外到内
  *    编码整条委托链（`[yield:delegate>plain]`），单层是 `[yield:delegate]` / `[yield:plain]`。
@@ -697,8 +731,7 @@ function hitFormOf(node, sf) {
     for (const child of children) collect(child);
   };
   collect(node);
-  const statement = nearestStatementOf(node);
-  const context = statement ? controlFlowPathOf(statement) : "no-statement";
+  const context = controlFlowPathOf(node);
   const delegation = yieldDelegationOf(node);
   return (
     `${ancestorKindChainOf(node)} ${tokens.join(" ")}` +
@@ -808,25 +841,14 @@ function ancestorKindChainOf(node) {
 }
 
 /**
- * 命中最近的**外层语句**（语义透明包装不算）；不在任何语句里时为 `null`。
- * `ancestorKindChainOf` 与 `controlFlowPathOf` 必须锚在同一条语句上，否则形态键的两段会各看各的。
- * @param {ts.Node} node
- * @returns {ts.Node | null}
- */
-function nearestStatementOf(node) {
-  for (let n = node.parent; n; n = n.parent) {
-    if (TRANSPARENT_WRAPPER_KINDS.has(n.kind)) continue;
-    if (ts.isStatement(n)) return n;
-  }
-  return null;
-}
-
-/**
  * 控制流槽位：`child` 是 `node` 的哪个执行分支。只认**直接**包裹语句（或语句所在的块）的控制结构，
  * 不认 `switch` case（见头部盲区 8）。返回槽位名，其他父子关系返回 `null`。
  *
  * 为什么块本身不编码：`if (a) { hit }` 与 `if (a) hit` 是同一程序（块只加作用域，不改变命中程序），
  * 槽位由块的父节点（`IfStatement.thenStatement === block` 等）判定 ⇒ 两种写法同键。
+ *
+ * `else if` 链：内层 `if` 的 `elseStatement` 是内层 IfStatement ⇒ `else if` 体拿到两段槽位
+ * （`if-else>if-then`），`else if` 链末尾的 `else` 体拿到 `if-else>if-else`。
  * @param {ts.Node} node 候选控制结构
  * @param {ts.Node} child 它的直接子节点（语句或块）
  * @returns {string | null}
@@ -861,18 +883,23 @@ function controlFlowSlotOf(node, child) {
 }
 
 /**
- * 语句的控制流槽位路径（从外到内，例如 `if-else>if-then`）；裸语句 / 函数体 / 文件顶层返回 `bare`。
+ * 命中的控制流槽位路径（从外到内，例如 `if-else>if-then`）；不在任何槽位里返回 `bare`。
  *
- * 块透明：`if (a) { hit }` 先走到 Block、再到 IfStatement，由后者判定槽位，所以带不带花括号同键。
- * 遇到函数边界就停（函数体内的命中与函数定义在哪个 `if` 里无关）。`switch` case 体**不产生槽位**
- * （`CaseClause` / `CaseBlock` 都不在上面的槽位表里，只有更外层控制流会进入路径），见头部盲区 8。
- * @param {ts.Node} statement 最近语句
+ * 口径（与文件头一致）：槽位描述的是**命中所在函数内**、命中语句所处的控制流位置。
+ *   - 从命中节点向上走，遇到**函数边界**（函数声明 / 函数表达式 / 箭头函数 / 方法 / 构造器）就停：
+ *     命中在嵌套函数体（箭头函数的块体或表达式体、函数表达式体）内时，函数**外面**的 `if` / 循环 /
+ *     `try` 不进入槽位，记为 `bare`（R409-L2：此前实现从「最近语句」上溯，箭头函数**表达式体**的
+ *     最近语句在函数之外 ⇒ 边界被穿过、外层 `if` 误入槽位）。
+ *   - 块透明：`if (a) { hit }` 先走到 Block、再到 IfStatement，由后者判定槽位 ⇒ 带不带花括号同键。
+ *   - 只认「语句体」位置：`if` / `while` 条件式、`for` 初始化式、`for-of` 的 iterable、`switch`
+ *     判别式里的命中不在任何槽位 ⇒ `bare`（见文件头盲区 8）。
+ * @param {ts.Node} hit 命中节点
  * @returns {string}
  */
-function controlFlowPathOf(statement) {
+function controlFlowPathOf(hit) {
   const slots = [];
-  let child = statement;
-  for (let n = statement.parent; n; n = n.parent) {
+  let child = hit;
+  for (let n = hit.parent; n; n = n.parent) {
     if (ts.isFunctionLike(n) || ts.isSourceFile(n)) break;
     if (ts.isBlock(n)) {
       // 块本身的身份（if / loop / try 分支）由它的父节点判定；这里只把 child 换成本块继续上溯。
@@ -983,6 +1010,11 @@ function findShallowCopySorts(file, text) {
  * 形态判定另有口径。多行链式命中的片段无法写得比首行更具体，所以形态不同就一定
  * fail-closed——这是有意的方向（宁可多报一条诊断，也不静默放行两种形态）。反过来，
  * 只差换行 / 缩进的同一 token 序列是同一形态，一条片段即可放行（R386-L1）。
+ *
+ * `form`（可选）是**形态约束**（形态键的子串，如 `[ctx:if-then]`）：只放行形态键包含该约束的命中。
+ * 它解决的是「同一文件里两条**首行文本相同**、分处不同控制流槽位」的命中无法登记的问题
+ * （R409-M1）：此时两条片段都会同时匹配两条命中，只能靠形态约束把两条登记拆开。带 `form` 的
+ * 登记仍然受命中级唯一性约束——约束后若仍覆盖多种形态，依旧 fail-closed。
  * @param {ReadonlyArray<{
  *   file: string,
  *   line: number,
@@ -991,7 +1023,7 @@ function findShallowCopySorts(file, text) {
  *   text: string,
  *   fullText: string,
  * }>} hits
- * @param {ReadonlyArray<{ file: string, snippet: string, reason: string }>} list
+ * @param {ReadonlyArray<{ file: string, snippet: string, reason: string, form?: string }>} list
  * @returns {{
  *   hits: Array<{
  *     file: string,
@@ -1008,8 +1040,14 @@ function applyAllowlist(hits, list) {
   const diagnostics = [];
   const excused = new Set();
   for (const entry of list) {
+    // `form`（可选）是**形态约束**：只放行形态键包含该约束的命中。用于区分「同一首行文本、
+    // 分处不同控制流槽位」的多形态命中（R409-M1）——没有它时，两条片段都会同时匹配两条命中，
+    // 该文件既不能一条放行、也不能两条放行。
     const matched = hits.filter(
-      (hit) => hit.file === entry.file && hit.text.includes(entry.snippet),
+      (hit) =>
+        hit.file === entry.file &&
+        hit.text.includes(entry.snippet) &&
+        (entry.form === undefined || hit.fullText.includes(entry.form)),
     );
     if (matched.length === 0) continue;
     // 形态键 = 祖先种类链 + token 序列 + 命中内受限产生式处的 `⏎` + `[ctx:…]` + `[yield:…]`
@@ -1031,7 +1069,10 @@ function applyAllowlist(hits, list) {
           `${[...forms].map((text) => JSON.stringify(text)).join(" / ")} ⇒ 已不放行` +
           `（片段过宽，请写得更具体，只指向一种形态；形态按「祖先种类链 + token 序列 + 命中内受限` +
           `产生式处的换行标记 ${LINE_BREAK_MARKER} + 控制流槽位 [ctx:…] + yield 委托 [yield:…]」判定，` +
-          `不是首行、不是方法名、也不是命中条数）`,
+          `不是首行、不是方法名、也不是命中条数` +
+          (entry.form === undefined
+            ? "；同一首行文本的分形态命中请用 form 形态约束分别登记）"
+            : `；本登记已带 form 约束 ${JSON.stringify(entry.form)}，请把片段写得更具体）`),
       );
       continue;
     }
@@ -1043,7 +1084,7 @@ function applyAllowlist(hits, list) {
 /**
  * 扫描给定文件（绝对路径），返回未登记例外的命中 + 登记诊断。
  * @param {ReadonlyArray<string>} absFiles
- * @param {ReadonlyArray<{ file: string, snippet: string, reason: string }>} list
+ * @param {ReadonlyArray<{ file: string, snippet: string, reason: string, form?: string }>} list
  */
 function scanFiles(absFiles, list) {
   const hits = [];
@@ -1865,6 +1906,270 @@ test("形态键的控制流槽位覆盖 else / 循环体 / try / catch / finally
   ]);
   assert.equal(applied.hits.length, 11, "过宽片段不得放行任何命中（fail-closed）");
   assert.equal(applied.diagnostics.length, 1, "过宽片段必须产出诊断");
+});
+
+// ---------- 登记路径与槽位口径（R409 评审 M1 / L1 / L2 / L3 / L4） ----------
+//
+// R409-M1：形态键变细之后，「同一文件里两条**首行文本相同**、分处不同控制流槽位」的命中彻底
+//   无法登记——一条片段同时覆盖两种形态 ⇒ fail-closed；登记第二条片段也无济于事（两条片段都会
+//   同时匹配两条命中）⇒ 该文件既不能一条放行、也不能两条放行。这相对旧形态键（两条同键）是
+//   行为回退。修法：登记可附带**形态约束** `form`（形态键的子串，如 `[ctx:if-then]`），
+//   一条登记只作用于被约束的形态；命中级唯一性校验仍然生效（约束后仍覆盖多种形态 ⇒ 仍 fail-closed）。
+//
+// R409-L1：多级槽位路径的**深度与顺序**、`else if` 的双段槽位，此前没有用例看守。
+// R409-L2：槽位口径必须与「命中所在函数」一致——命中在嵌套函数体（箭头函数体 / 函数表达式体）内时，
+//   槽位止于该函数边界，外层的 `if` / 循环 / `try` 不进入槽位。
+// R409-L3：槽位只描述命中**语句所在**的控制流位置；条件式 / 初始化式 / iterable / 判别式里的命中
+//   一律 `bare`（如实记入盲区 8）。
+// R409-L4：残余 fail-open（`switch` case 体与裸语句同键）目前只有注释，用例在此固化。
+
+test("登记可以绑定形态：同一首行文本的多形态命中用两条带 `form` 的登记放行（R409-M1 / #407）", () => {
+  // 两条命中的**首行文本完全相同**（`[...arr].sort(...)`），只有控制流槽位不同（if 体 vs 裸语句）。
+  const src = [
+    "const arr = [3, 1, 2];",
+    "if (arr.length > 0) [...arr].sort((x, y) => x - y);",
+    "[...arr].sort((x, y) => x - y);",
+    "",
+  ].join("\n");
+
+  const bare = scanProbe(src, []);
+  assert.equal(bare.hits.length, 2, "探针本身必须命中两条写法（否则用例空转）");
+  assert.equal(
+    bare.hits[0].text,
+    bare.hits[1].text,
+    "两条命中的首行必须完全相同：这是「登记两条片段也救不了」的入口",
+  );
+  const keys = formKeysOf(bare.hits);
+  assert.equal(keys.size, 2, "两条命中分处不同槽位 ⇒ 两种形态（这是 M1 的前提）");
+
+  // (1) **不带**形态约束：一条片段同时覆盖两种形态 ⇒ 仍 fail-closed（不放行任何命中）+ 诊断。
+  //     这条断言是 issue 验收的原始口径：「同时覆盖 ⇒ fail-closed 不放行」必须继续成立。
+  const loose = scanProbe(src, [
+    { file: bare.file, snippet: "[...arr].sort", reason: "无形态约束的过宽片段" },
+  ]);
+  assert.equal(
+    loose.hits.length,
+    2,
+    "无形态约束时同时覆盖两种形态 ⇒ 仍须 fail-closed（不放行任何命中）",
+  );
+  assert.equal(loose.diagnostics.length, 1, "过宽片段必须产出诊断");
+
+  // (2) 两条**带形态约束**的登记：各放行一种形态 ⇒ 两条命中都被放行、无诊断。
+  //     这是 M1 的登记路径（同一 file + snippet，靠形态约束区分）。
+  const bound = scanProbe(src, [
+    { file: bare.file, snippet: "[...arr].sort", reason: "if 体里的遗留写法", form: "[ctx:if-then]" },
+    { file: bare.file, snippet: "[...arr].sort", reason: "裸语句里的遗留写法", form: "[ctx:bare]" },
+  ]);
+  assert.equal(
+    bound.hits.length,
+    0,
+    "两条带形态约束的登记必须各自放行对应形态（登记路径必须可行，不能只报诊断）",
+  );
+  assert.deepEqual(bound.diagnostics, [], "形态约束精确时不得产生过宽诊断");
+
+  // (3) 形态约束**不得**变成绕过唯一性校验的后门：同一槽位、写法不同的两条命中（两种形态）
+  //     即使带形态约束也必须 fail-closed。
+  const sameSlotSrc = [
+    "const arr = [3, 1, 2];",
+    "if (arr.length > 0) [...arr].sort((x, y) => x - y);",
+    "if (arr.length > 1) [...arr].reverse();",
+    "",
+  ].join("\n");
+  const sameSlot = scanProbe(sameSlotSrc, []);
+  assert.equal(sameSlot.hits.length, 2, "同槽位探针必须命中两条写法（否则用例空转）");
+  const boundOverWide = scanProbe(sameSlotSrc, [
+    { file: sameSlot.file, snippet: "[...arr]", reason: "同槽位两种写法", form: "[ctx:if-then]" },
+  ]);
+  assert.equal(
+    boundOverWide.hits.length,
+    2,
+    "形态约束只排除别的槽位；同一约束下仍是多种形态 ⇒ 必须 fail-closed（不得走后门）",
+  );
+  assert.equal(boundOverWide.diagnostics.length, 1, "过宽片段必须产出诊断");
+});
+
+test("形态约束登记的加载期校验：`form` 必须非空，同 (file, snippet, form) 才算重复（R409-M1 / #407）", () => {
+  assert.throws(
+    () => validateAllowlist([{ file: "src/a.ts", snippet: "[...x]", reason: "空形态约束", form: "" }]),
+    /form/,
+    "空 form 必须抛错",
+  );
+  assert.throws(
+    () => validateAllowlist([{ file: "src/a.ts", snippet: "[...x]", reason: "空白形态约束", form: "   " }]),
+    /form/,
+    "纯空白 form 必须抛错",
+  );
+  assert.throws(
+    () => validateAllowlist([{ file: "src/a.ts", snippet: "[...x]", reason: "非字符串", form: 42 }]),
+    /form/,
+    "非字符串 form 必须抛错",
+  );
+  assert.doesNotThrow(
+    () =>
+      validateAllowlist([
+        { file: "src/a.ts", snippet: "[...x]", reason: "if 体", form: "[ctx:if-then]" },
+        { file: "src/a.ts", snippet: "[...x]", reason: "裸语句", form: "[ctx:bare]" },
+      ]),
+    "同一 file + snippet、形态约束不同的两条登记必须被接受（这正是 M1 的登记路径）",
+  );
+  assert.throws(
+    () =>
+      validateAllowlist([
+        { file: "src/a.ts", snippet: "[...x]", reason: "重复一", form: "[ctx:bare]" },
+        { file: "src/a.ts", snippet: "[...x]", reason: "重复二", form: "[ctx:bare]" },
+      ]),
+    /重复/,
+    "同一 file + snippet + form 重复登记必须抛错",
+  );
+});
+
+test("形态键的槽位路径：深度与顺序必须钉住（`try` 内嵌 `if` ⇒ `try-block>if-then`）（R409-L1 / #407）", () => {
+  // 变异鉴别力：只保留最外层槽位（⇒ `try-block`）或顺序不反转（⇒ `if-then>try-block`）都必须变红。
+  const src = [
+    "const arr = [3, 1, 2];",
+    "function f(flag: boolean) {",
+    "  try {",
+    "    if (flag) [...arr].sort((x, y) => x - y);",
+    "  } catch { }",
+    "}",
+    "",
+  ].join("\n");
+
+  const bare = scanProbe(src, []);
+  assert.equal(bare.hits.length, 1, "探针本身必须命中一条写法（否则用例空转）");
+  const [key] = [...formKeysOf(bare.hits)];
+  assert.ok(
+    key.includes("[ctx:try-block>if-then]"),
+    `槽位路径必须含两层且顺序为外→内（try 的块里再进 if 体）：${key}`,
+  );
+  assert.ok(
+    !key.includes("[ctx:if-then>try-block]"),
+    `槽位顺序必须外→内，不得反转：${key}`,
+  );
+});
+
+test("形态键的槽位：`else if` 体与 `else` 体各自成形态（R409-L1 / #407）", () => {
+  // `controlFlowSlotOf` 的自述「`else if` 与裸 `if` 不同键」此前无用例保护，这里钉住。
+  // `else if` 链里：then 体 ⇒ `if-then`；`else if` 体 ⇒ `if-else>if-then`；末尾 `else` 体 ⇒
+  // `if-else>if-else`（它既是内层 if 的 else、又是外层 if 的 else）。
+  const src = [
+    "const arr = [3, 1, 2];",
+    "function f(a: boolean, b: boolean) {",
+    "  if (a) { [...arr].sort((x, y) => x - y); }",
+    "  else if (b) { [...arr].sort((x, y) => x - y); }",
+    "  else { [...arr].sort((x, y) => x - y); }",
+    "}",
+    "function g(c: boolean) {",
+    "  if (c) { [...arr].sort((x, y) => x - y); }",
+    "  else { [...arr].sort((x, y) => x - y); }",
+    "}",
+    "",
+  ].join("\n");
+
+  const bare = scanProbe(src, []);
+  assert.equal(bare.hits.length, 5, "探针本身必须命中五个分支各一条（否则用例空转）");
+  const keys = [...formKeysOf(bare.hits)];
+  assert.equal(
+    formKeysOf(bare.hits).size,
+    4,
+    "四种分支位置必须是四种形态" + `（实际：${keys.join(" / ")}）`,
+  );
+  assert.ok(
+    keys.some((key) => key.includes("[ctx:if-then]")),
+    `if 体必须成形态：${keys.join(" / ")}`,
+  );
+  assert.ok(
+    keys.some((key) => key.includes("[ctx:if-else>if-then]")),
+    `else if 体必须带外层 else 槽位（两段路径）：${keys.join(" / ")}`,
+  );
+  assert.ok(
+    keys.some((key) => key.includes("[ctx:if-else>if-else]")),
+    `else if 链末尾的 else 体必须带两段 else 槽位：${keys.join(" / ")}`,
+  );
+  assert.ok(
+    keys.some((key) => key.includes("[ctx:if-else]")),
+    `普通 if/else 的 else 体必须成形态：${keys.join(" / ")}`,
+  );
+});
+
+test("形态键的函数边界：命中在嵌套函数体内时槽位止于该函数（记为 bare）（R409-L1 / R409-L2 / #407）", () => {
+  // 命中在 `if` 体里的**箭头函数体**内（块体与表达式体两种写法）：函数体内的命中与外层 `if`
+  // 无关 ⇒ 槽位止于函数边界（bare）。此前实现从「最近语句」上溯，表达式体箭头的最近语句在函数
+  // 之外 ⇒ 边界被穿过、外层 `if` 误入槽位。
+  const src = [
+    "const arr = [3, 1, 2];",
+    "if (arr.length > 0) {",
+    "  const f = () => { [...arr].sort((x, y) => x - y); };",
+    "  const g = () => [...arr].sort((x, y) => x - y);",
+    "}",
+    "",
+  ].join("\n");
+
+  const bare = scanProbe(src, []);
+  assert.equal(bare.hits.length, 2, "探针本身必须命中两条写法（否则用例空转）");
+  const keys = [...formKeysOf(bare.hits)];
+  assert.equal(formKeysOf(bare.hits).size, 2, "两条命中的祖先链不同 ⇒ 键不同" + `（实际：${keys.join(" / ")}）`);
+  assert.ok(
+    keys.every((key) => key.includes("[ctx:bare]")),
+    `命中在函数体内 ⇒ 槽位止于函数边界（bare）：${keys.join(" / ")}`,
+  );
+  assert.ok(
+    keys.every((key) => !key.includes("[ctx:if-then]")),
+    `函数体外的 if 不得进入槽位：${keys.join(" / ")}`,
+  );
+});
+
+test("形态键的槽位只描述语句所在位置：条件式 / 初始化式 / iterable / 判别式里的命中一律 bare（R409-L3 / #407）", () => {
+  // 这些位置的命中不在任何「语句体」里 ⇒ 槽位恒为 bare（祖先链仍能区分它们，不是 fail-open，
+  // 但标签失真）——如实记入文件头盲区 8。
+  const src = [
+    "const arr = [3, 1, 2];",
+    "if ([...arr].sort((x, y) => x - y).length > 0) { }",
+    "while ([...arr].sort((x, y) => x - y).length > 0) { break; }",
+    "for (let i = [...arr].sort((x, y) => x - y).length; i < 1; i += 1) { }",
+    "for (const v of [...arr].sort((x, y) => x - y)) { }",
+    "switch ([...arr].sort((x, y) => x - y).length) { default: break; }",
+    "",
+  ].join("\n");
+
+  const bare = scanProbe(src, []);
+  assert.equal(bare.hits.length, 5, "探针本身必须命中五处条件式 / 初始化式 / iterable / 判别式（否则用例空转）");
+  const keys = [...formKeysOf(bare.hits)];
+  assert.ok(
+    keys.every((key) => key.includes("[ctx:bare]")),
+    `条件式 / 初始化式 / iterable / 判别式里的命中槽位一律 bare：${keys.join(" / ")}`,
+  );
+});
+
+test("残余 fail-open 固化：`switch` case 体与裸语句目前同键，一条登记会同时放行（R409-L4 / #407）", () => {
+  // `CaseClause` / `CaseBlock` 不是槽位 ⇒ case 体与裸语句同键 ⇒ 一条片段会同时放行两者。
+  // 这是**已知的残余 fail-open**，如实登记在文件头盲区 8；此处固化现状，防止被无声改变
+  // （要修必须显式改这条用例）。
+  const src = [
+    "const arr = [3, 1, 2];",
+    "switch (arr.length) {",
+    "  case 1:",
+    "    [...arr].sort((x, y) => x - y);",
+    "    break;",
+    "}",
+    "[...arr].sort((x, y) => x - y);",
+    "",
+  ].join("\n");
+
+  const bare = scanProbe(src, []);
+  assert.equal(bare.hits.length, 2, "探针本身必须命中两条写法（否则用例空转）");
+  const keys = formKeysOf(bare.hits);
+  assert.equal(
+    keys.size,
+    1,
+    "`switch` case 体与裸语句目前同键（残余 fail-open，已登记为盲区）" + `（实际：${[...keys].join(" / ")}）`,
+  );
+
+  const applied = scanProbe(src, [
+    { file: bare.file, snippet: "[...arr].sort", reason: "同键 ⇒ 一条登记同时放行" },
+  ]);
+  assert.equal(applied.hits.length, 0, "当前实现下确实会被同一条登记同时放行（固化的残余 fail-open）");
+  assert.deepEqual(applied.diagnostics, [], "同键 ⇒ 不产生过宽诊断（残余 fail-open 的具体表现）");
 });
 
 test("形态键含祖先种类链：`return [...x].sort()` 与 `return`⏎`[...x].sort()` 必须不同（R397-L1/H1）", () => {
