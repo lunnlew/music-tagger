@@ -141,6 +141,22 @@ fn render_field_f1(out: &mut String, label: &str, stats: &FieldF1Stats) {
     )
     .expect("写 String 不会失败");
     writeln!(out).expect("写 String 不会失败");
+    // #366（评审 M-362-1）：字段级分母只允许有两种「少算」解释——无 ground truth，
+    // 或 id 对不上被跳过。两种都必须可观测，否则分母变小而报告看不出原因。
+    // 「trim 后才对齐」单列出来：>0 即证明夹具里有带空白的 release_id 且已被计入分母。
+    writeln!(
+        out,
+        "- 因 id 无法对齐而跳过 {} 条（有 expected.release_id 却定位不到夹具候选）",
+        stats.id_unaligned_items
+    )
+    .expect("写 String 不会失败");
+    writeln!(
+        out,
+        "- id 带首尾空白、trim 后才对齐并计入分母 {} 条",
+        stats.id_trimmed_items
+    )
+    .expect("写 String 不会失败");
+    writeln!(out).expect("写 String 不会失败");
     writeln!(out, "| 字段 | TP | FP | FN | precision | recall | F1 |").expect("写 String 不会失败");
     writeln!(out, "|---|---|---|---|---|---|---|").expect("写 String 不会失败");
     for name in FIELD_NAMES {
