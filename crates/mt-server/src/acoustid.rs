@@ -493,28 +493,6 @@ pub fn cache_usable(cached: &Cached, fp_hash: &str, stored_fp_hash: &str, now: i
         && now - cached.fetched_at < ttl_for(&cached.status)
 }
 
-/// 结果缓存键（同一曲目只查一次，除非强制刷新）
-#[allow(dead_code)]
-fn result_key(track_id: i64) -> String {
-    format!("acoustid.result.{track_id}")
-}
-
-#[allow(dead_code)]
-pub fn cached_result(conn: &Connection, track_id: i64) -> Option<LookupResult> {
-    let raw = get_pref(conn, &result_key(track_id))?;
-    serde_json::from_str(&raw).ok()
-}
-
-#[allow(dead_code)]
-pub fn store_result(
-    conn: &Connection,
-    track_id: i64,
-    res: &LookupResult,
-) -> Result<(), rusqlite::Error> {
-    let raw = serde_json::to_string(res).unwrap_or_else(|_| "{}".into());
-    set_pref(conn, &result_key(track_id), &raw)
-}
-
 /// AcoustID 的 fingerprint 参数只接受 fpcalc 默认输出的「压缩」格式，
 /// 不接受 -raw 的整数序列（会返回 invalid fingerprint）。
 /// 所以查询时对文件重跑一次 fpcalc（不带 -raw）。
@@ -1003,6 +981,45 @@ mod tests {
             fetched_at: now,
         };
         assert!(!cache_usable(&err, "h1", "h1", now));
+    }
+
+    /// 契约：结果缓存**只**走 `acoustid_cache` 表。
+    ///
+    /// 历史上这里还有一套 `acoustid.result.{track_id}` 的 preference 影子缓存
+    /// （`result_key` / `cached_result` / `store_result`），调用点拆掉后成了死代码，
+    /// 已于 2026-12-01 删除。这条用例把契约钉住：结果经 `cache_put` 落库后必须能从
+    /// `cache_get` 原样取回，且 preference 表里不能出现 `acoustid.result.` 行 ——
+    /// 谁把影子写入加回来，这里就红。
+    #[test]
+    fn result_cache_lives_in_acoustid_cache_not_preference() {
+        let c = conn();
+        c.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/m')",
+            [],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO track (id, library_id, path_key, rel_path) VALUES (7, 1, 'a', 'a.flac')",
+            [],
+        )
+        .unwrap();
+
+        cache_put(&c, 7, "fp-hash", "miss", None).unwrap();
+        let got = cache_get(&c, 7).expect("结果缓存必须落在 acoustid_cache 表里");
+        assert_eq!(got.status, "miss");
+        assert_eq!(got.payload, None);
+
+        let shadowed: i64 = c
+            .query_row(
+                "SELECT COUNT(*) FROM preference WHERE key LIKE 'acoustid.result.%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            shadowed, 0,
+            "结果缓存只能落 acoustid_cache；preference 里不允许再出现 acoustid.result.* 影子行"
+        );
     }
 
     #[test]
