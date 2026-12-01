@@ -22,7 +22,8 @@
 #      the top level of the script, to Join-Path <project> 'ctest-tmp' $runId.
 #      A conditional rebind (`if ($Crates.Count -gt 1) { $runRoot = Split-Path
 #      $runRoot -Parent }`) keeps every delete argument literally `$runRoot`,
-#      so the argument-shape layer alone cannot see it.
+#      so the argument-shape layer alone cannot see it. Scoped spellings of the
+#      same name ($script:runRoot / $global:runRoot) count as the same binding.
 #   1c. Self-test: the delete-target resolver is itself under test, so a wrong
 #      AST type name cannot silently turn a branch into dead code again (it
 #      used to abort the whole guard with an uncaught TypeNotFound).
@@ -173,7 +174,35 @@ function Get-BindingScopeKind {
   return 'top-level'
 }
 
+# 找出对 $runRoot 的所有赋值语句。
+#
+# 比对前必须先剥掉作用域前缀（-replace '^[^:]+:', ''）：脚本作用域里的 $runRoot
+# 与 $script:runRoot 指的是同一个变量，只认裸名会让
+# `if (...) { $script:runRoot = Split-Path $script:runRoot -Parent }`
+# 这类同形改绑完全躲开绑定检查——R368-02 的洞会被一个作用域前缀重开（R383-01）。
+# 同一个剥法把 $global:runRoot / $local:runRoot 也一起收进来：它们与 $runRoot
+# 并非同一个变量，但把它们算作"又一次绑定"只会让守卫更严，不会更松。
+function Get-RunRootAssignments {
+  param($RootAst)
+  return @($RootAst.FindAll({
+    param($node)
+    $node -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+      $null -ne $node.Left -and
+      $node.Left -is [System.Management.Automation.Language.VariableExpressionAst] -and
+      (($node.Left.VariablePath.UserPath -replace '^[^:]+:', '') -ieq 'runRoot')
+  }, $true))
+}
+
 # 单次 $runRoot 绑定的右值形态：必须是 Join-Path <project> 'ctest-tmp' $runId。
+#
+# 已知取舍（R383-02）：本判据只认下面这一种写法，语义等价但写法不同的合法形态
+# 会被误红——守卫是安全门，宁可误伤：
+#   x Join-Path $proj (Join-Path 'target' (Join-Path 'ctest-tmp' $runId))
+#       末位实参不是 $runId 变量            => shape: run-id-not-last
+#   x Join-Path (Join-Path (Join-Path $proj 'target') 'ctest-tmp') "$runId"
+#       末位实参是字符串而不是变量            => shape: run-id-not-last
+# 要放行这些写法需要上层裁决（与 #374 中 (Join-Path $runRoot 'workspace') 的误红
+# 面同性质），本轮只登记误伤面，不放宽判定。
 function Get-RunRootBindingShape {
   param($Node)
   $rhs = $Node.Right
@@ -205,6 +234,23 @@ function Get-RunRootBindingShape {
   }
   if (-not $usesProjectRoot) { return 'project-root-not-referenced' }
   return 'per-run-root'
+}
+
+# 自测用：把一段片段按静态层同一套判据过一遍，返回静态层会不会拒绝它。
+# 'accepted' = 静态层放行；'rejected:<原因>' = 静态层会打出 FAIL 行。
+function Get-BindingVerdict {
+  param([string]$Snippet)
+  $verdictTokens = $null
+  $verdictErrors = $null
+  $verdictAst = [System.Management.Automation.Language.Parser]::ParseInput($Snippet, [ref]$verdictTokens, [ref]$verdictErrors)
+  if ($verdictErrors.Count -gt 0) { return 'probe-parse-error' }
+  $verdictAssignments = Get-RunRootAssignments -RootAst $verdictAst
+  if ($verdictAssignments.Count -ne 1) { return "rejected:assignment-count-$($verdictAssignments.Count)" }
+  $verdictScope = Get-BindingScopeKind -Node $verdictAssignments[0]
+  if ($verdictScope -ne 'top-level') { return "rejected:scope-$verdictScope" }
+  $verdictShape = Get-RunRootBindingShape -Node $verdictAssignments[0]
+  if ($verdictShape -ne 'per-run-root') { return "rejected:shape-$verdictShape" }
+  return 'accepted'
 }
 
 # 解析器自测：用与静态层同一套判据给一行删除命令定形。
@@ -344,13 +390,7 @@ foreach ($node in $deleteCommands) {
 # path. Otherwise a rebind (`if ($Crates.Count -gt 1) { $runRoot = Split-Path
 # $runRoot -Parent }`) keeps every delete argument literally `$runRoot` and
 # slips past the whole static layer.
-$runRootAssignments = @($ast.FindAll({
-  param($node)
-  $node -is [System.Management.Automation.Language.AssignmentStatementAst] -and
-    $null -ne $node.Left -and
-    $node.Left -is [System.Management.Automation.Language.VariableExpressionAst] -and
-    $node.Left.VariablePath.UserPath -ieq 'runRoot'
-}, $true))
+$runRootAssignments = Get-RunRootAssignments -RootAst $ast
 Assert-That ($runRootAssignments.Count -eq 1) "runRoot is bound exactly once (found $($runRootAssignments.Count) assignment(s) to `$runRoot)"
 if ($runRootAssignments.Count -eq 1) {
   $runRootBinding = $runRootAssignments[0]
@@ -359,6 +399,19 @@ if ($runRootAssignments.Count -eq 1) {
   $bindingShape = Get-RunRootBindingShape -Node $runRootBinding
   Assert-That ($bindingShape -eq 'per-run-root') "runRoot is bound to Join-Path <project> 'ctest-tmp' `$runId (shape: $bindingShape): $($runRootBinding.Extent.Text)"
 }
+
+# --- R383-01: 带作用域前缀的同形改绑也必须被挡住 -----------------------------
+# $script:runRoot / $global:runRoot 是 $runRoot 的同形写法；只认裸名会让
+# `if (...) { $script:runRoot = Split-Path $script:runRoot -Parent }` 整条保持绿，
+# R368-02 的洞被一个作用域前缀重开。下面用与静态层同一套判据把两种形态各跑一遍。
+$probeScopedRebind = Get-BindingVerdict "if (`$Crates.Count -gt 1) { `$script:runRoot = Split-Path `$script:runRoot -Parent }"
+Assert-That ($probeScopedRebind -like 'rejected:*') "a conditional `$script:runRoot rebind is rejected by the static layer (verdict: $probeScopedRebind)"
+$probeGlobalRebind = Get-BindingVerdict "if (`$Crates.Count -gt 1) { `$global:runRoot = Split-Path `$global:runRoot -Parent }"
+Assert-That ($probeGlobalRebind -like 'rejected:*') "a conditional `$global:runRoot rebind is rejected by the static layer (verdict: $probeGlobalRebind)"
+$probeScopedRebindAfterBinding = Get-BindingVerdict "`$runRoot = Join-Path (Join-Path (Join-Path `$proj 'target') 'ctest-tmp') `$runId`r`nif (`$Crates.Count -gt 1) { `$script:runRoot = Split-Path `$script:runRoot -Parent }"
+Assert-That ($probeScopedRebindAfterBinding -like 'rejected:*') "a `$script:runRoot rebind next to the canonical binding is rejected by the static layer (verdict: $probeScopedRebindAfterBinding)"
+$probeCanonicalBinding = Get-BindingVerdict "`$runRoot = Join-Path (Join-Path (Join-Path `$proj 'target') 'ctest-tmp') `$runId"
+Assert-That ($probeCanonicalBinding -eq 'accepted') "the canonical per-run binding is accepted by the static layer (verdict: $probeCanonicalBinding)"
 
 # --- R368-01: the delete-target resolver is under test ----------------------
 Assert-That ($null -ne $arrayLiteralAstType) "AST type ArrayLiteralAst resolves, so the multiple-targets branch is live"
