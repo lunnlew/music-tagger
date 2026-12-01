@@ -152,4 +152,93 @@ mod tests {
             CircuitState::Auto
         );
     }
+
+    // —— Wilson 下界：0 / 1 / 越界端点 ——
+
+    /// 置信度下界 0 端点：全错（k=0）时下界恰为 0，夹取后不出现负数。
+    #[test]
+    fn wilson_zero_correct_lower_bound_is_zero() {
+        let lb = wilson_lower(0, 100).expect("n>0");
+        assert_eq!(lb, 0.0, "全错的下界应被夹到 0");
+    }
+
+    /// 置信度下界 1 端点：全对也小于 1（小样本惩罚），不会顶到 1。
+    #[test]
+    fn wilson_all_correct_lower_bound_is_below_one() {
+        let lb = wilson_lower(100, 100).expect("n>0");
+        assert!(lb < 1.0, "全对的下界也必须 < 1：{lb}");
+        assert!(
+            (lb - 0.963_005_192_523_998).abs() < 1e-12,
+            "n=100 全对的 Wilson 下界应约为 0.963005：{lb}"
+        );
+    }
+
+    /// 越界（k > n）：根号内为负 → NaN；`clamp(0,1)` 不会把 NaN 救回来。
+    /// 这是疑似 fail-open 的上游（下游 next_state 的比较对 NaN 恒 false）。
+    #[test]
+    fn wilson_k_greater_than_n_is_nan_not_clamped() {
+        let lb = wilson_lower(101, 100).expect("n>0");
+        assert!(lb.is_nan(), "k>n 当前返回 NaN（未被夹到 0/1）：{lb}");
+    }
+
+    // —— next_state：阈值等号、min_samples 等号、越界 NaN 的合流 ——
+
+    /// 下界恰好等于阈值：Auto 不熔断、Suspended 可进 Probation、Probation 回 Auto。
+    /// 钉住三个分支的严格/非严格比较方向（这是当前口径）。
+    #[test]
+    fn threshold_equality_branches_use_not_below() {
+        let lb = wilson_lower(100, 100).expect("n>0");
+        let cfg = BreakCfg {
+            lb_threshold: lb, // 令比较恰好取等号
+            ..BreakCfg::default()
+        };
+        assert_eq!(
+            next_state(CircuitState::Auto, 100, 100, &cfg, 0),
+            CircuitState::Auto,
+            "lb == threshold 时 Auto 不熔断（lb < threshold 为 false）"
+        );
+        assert_eq!(
+            next_state(CircuitState::Suspended, 100, 100, &cfg, 2),
+            CircuitState::Probation,
+            "lb == threshold 时 Suspended 可进 Probation（lb >= threshold 为 true）"
+        );
+        assert_eq!(
+            next_state(CircuitState::Probation, 100, 100, &cfg, 0),
+            CircuitState::Auto,
+            "lb == threshold 时 Probation 回 Auto（lb < threshold 为 false）"
+        );
+    }
+
+    /// min_samples 边界：n=29 样本不足不判；n=30 恰好开始判（全对下界仍 <0.95）。
+    #[test]
+    fn min_samples_equality_starts_deciding() {
+        let cfg = BreakCfg::default(); // min_samples = 30
+        assert_eq!(
+            next_state(CircuitState::Auto, 29, 29, &cfg, 0),
+            CircuitState::Auto,
+            "n < min_samples 时不下结论"
+        );
+        assert_eq!(
+            next_state(CircuitState::Auto, 30, 30, &cfg, 0),
+            CircuitState::Suspended,
+            "n == min_samples 就开始用下界判定；30/30 的下界约 0.887 < 0.95"
+        );
+    }
+
+    /// 越界样本数（k > n）→ 下界 NaN。当前口径下 NaN 与阈值比较恒 false：
+    /// Auto 保持 Auto，Probation 反而回 Auto。疑似 fail-open，仅钉现状。
+    #[test]
+    fn out_of_range_lower_bound_keeps_auto_fail_open() {
+        let cfg = BreakCfg::default();
+        assert_eq!(
+            next_state(CircuitState::Auto, 101, 100, &cfg, 0),
+            CircuitState::Auto,
+            "当前口径：NaN < threshold 为 false，不会熔断"
+        );
+        assert_eq!(
+            next_state(CircuitState::Probation, 101, 100, &cfg, 0),
+            CircuitState::Auto,
+            "当前口径：NaN < threshold 为 false，Probation 会放行"
+        );
+    }
 }

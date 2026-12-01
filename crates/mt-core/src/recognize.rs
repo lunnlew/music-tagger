@@ -302,4 +302,262 @@ mod tests {
         assert!(!r.ambiguous);
         assert_eq!(r.margin, 0.0);
     }
+
+    // —— pick_by_margin：margin 与 min_score 的边界 ——
+
+    /// min_margin 恰好相等：当前口径用严格小于（`margin < min_margin`），
+    /// 所以「相等」不判歧义。0.75 与 0.5 在 f32 里精确可表示，差值恰为 0.25。
+    #[test]
+    fn min_margin_equal_is_not_ambiguous() {
+        let p = pick_by_margin(&[0.75, 0.5], 0.6, 0.25);
+        assert_eq!(p.margin, 0.25, "f32 可精确表示，差值应恰为 0.25");
+        assert_eq!(p.best, Some(0));
+        assert!(
+            !p.ambiguous,
+            "当前口径：margin == min_margin 不算歧义（严格小于才拦）"
+        );
+    }
+
+    /// 略小于 min_margin：0.8f32 - 0.7500001f32 = 0.0499998927… < 0.05 → 歧义。
+    #[test]
+    fn min_margin_slightly_below_is_ambiguous() {
+        let p = pick_by_margin(&[0.8, 0.750_000_1], 0.6, 0.05);
+        assert!(p.margin > 0.049, "margin={}", p.margin);
+        assert!(p.margin < 0.05, "margin={}", p.margin);
+        assert_eq!(p.best, Some(0));
+        assert!(
+            p.ambiguous,
+            "差一点点不够 0.05 也必须交人工：margin={}",
+            p.margin
+        );
+    }
+
+    /// 略大于 min_margin：0.8f32 实际是 0.8000000119…，与 0.75 的差为
+    /// 0.0500000119… > 0.05 → 不歧义。钉住 f32→f64 后的真实比较方向。
+    #[test]
+    fn min_margin_slightly_above_is_not_ambiguous() {
+        let p = pick_by_margin(&[0.8, 0.75], 0.6, 0.05);
+        assert!(p.margin > 0.05, "margin={}", p.margin);
+        assert!(
+            (p.margin - 0.050_000_011_920_928_955).abs() < 1e-15,
+            "margin={}",
+            p.margin
+        );
+        assert_eq!(p.best, Some(0));
+        assert!(!p.ambiguous);
+    }
+
+    /// top1 == top2 且 min_margin = 0：margin 闸门关闭，仍然采纳第一名。
+    #[test]
+    fn zero_margin_with_zero_threshold_is_adopted() {
+        let p = pick_by_margin(&[0.9, 0.9], 0.6, 0.0);
+        assert_eq!(p.margin, 0.0);
+        assert_eq!(p.best, Some(0));
+        assert!(!p.ambiguous, "min_margin=0 时 0 < 0 不成立，不应判歧义");
+    }
+
+    /// top1 == top2 且 min_margin > 0：分差为 0，必须交人工。
+    #[test]
+    fn zero_margin_with_positive_threshold_is_ambiguous() {
+        let p = pick_by_margin(&[0.9, 0.9], 0.6, 0.05);
+        assert_eq!(p.margin, 0.0);
+        assert_eq!(p.best, Some(0), "歧义仍给出 best，由调用方决定是否写");
+        assert!(p.ambiguous);
+    }
+
+    /// 全同分（3 个候选）与 top1=top2 同口径：margin 为 0。
+    #[test]
+    fn all_equal_scores_have_zero_margin() {
+        let p = pick_by_margin(&[0.7, 0.7, 0.7], 0.6, 0.05);
+        assert_eq!(p.margin, 0.0);
+        assert!(p.ambiguous);
+    }
+
+    /// 只有一个候选（无 top2）：当前口径把第二名按 0 计，margin = 自身分数。
+    #[test]
+    fn single_candidate_margin_equals_its_score() {
+        let p = pick_by_margin(&[0.75], 0.6, 0.05);
+        assert_eq!(p.margin, 0.75, "无 top2 时第二名按 0 计");
+        assert_eq!(p.best, Some(0));
+        assert!(!p.ambiguous);
+    }
+
+    /// 单候选未过 min_score：best=None，但 margin 仍是自身分数（不清零）。
+    #[test]
+    fn single_candidate_below_min_score_keeps_its_margin() {
+        let p = pick_by_margin(&[0.4], 0.5, 0.05);
+        assert_eq!(p.best, None);
+        assert!(!p.ambiguous);
+        assert_eq!(p.margin, 0.4f32 as f64, "未采纳不等于 margin=0");
+    }
+
+    /// 空列表：没有候选，margin 0、不歧义。
+    #[test]
+    fn empty_scores_have_no_best_and_zero_margin() {
+        let p = pick_by_margin(&[], 0.6, 0.05);
+        assert_eq!(p.best, None);
+        assert_eq!(p.margin, 0.0);
+        assert!(!p.ambiguous);
+    }
+
+    /// NaN 最高分：当前口径是 fail-open——`NaN < min_score` 为 false，
+    /// `NaN < min_margin` 也为 false，于是直接采纳且不标歧义。
+    /// 仅钉住现状；修复建议见任务报告（本切片不改生产逻辑）。
+    #[test]
+    fn nan_top_score_is_adopted_fail_open() {
+        let p = pick_by_margin(&[f32::NAN, 0.9], 0.6, 0.05);
+        assert!(p.margin.is_nan(), "margin={}", p.margin);
+        assert_eq!(p.best, Some(0), "当前口径：NaN 绕过 min_score");
+        assert!(!p.ambiguous, "当前口径：NaN 绕过 min_margin");
+    }
+
+    /// 第二名是 NaN：margin 变 NaN，`NaN < min_margin` 为 false → 不标歧义。
+    #[test]
+    fn nan_second_score_skips_margin_gate() {
+        let p = pick_by_margin(&[0.9, f32::NAN], 0.6, 0.05);
+        assert!(p.margin.is_nan(), "margin={}", p.margin);
+        assert_eq!(p.best, Some(0));
+        assert!(!p.ambiguous, "当前口径：NaN margin 不会触发歧义");
+    }
+
+    /// 负分不可能过 min_score=0.6；margin 仍是两者之差（正数）。
+    #[test]
+    fn negative_scores_never_pass_min_score() {
+        let p = pick_by_margin(&[-0.2, -0.3], 0.6, 0.05);
+        assert_eq!(p.best, None);
+        assert!(!p.ambiguous);
+        assert!(p.margin > 0.099, "margin={}", p.margin);
+        assert!(p.margin < 0.101, "margin={}", p.margin);
+    }
+
+    /// 最高分恰好等于 min_score：判定用严格小于，因此等号通过。
+    #[test]
+    fn min_score_equal_is_adopted() {
+        let p = pick_by_margin(&[0.5], 0.5, 0.05);
+        assert_eq!(
+            p.best,
+            Some(0),
+            "最高分 == min_score 应通过（严格小于才拒）"
+        );
+        assert_eq!(p.margin, 0.5);
+        assert!(!p.ambiguous);
+    }
+
+    /// 最高分低于 min_score：不采纳，且不标歧义（歧义只对够格候选有意义）。
+    #[test]
+    fn min_score_below_is_rejected() {
+        let p = pick_by_margin(&[0.49, 0.1], 0.5, 0.05);
+        assert_eq!(p.best, None);
+        assert!(!p.ambiguous);
+        assert!((p.margin - 0.39).abs() < 1e-6, "margin={}", p.margin);
+    }
+
+    // —— 字段置信度：端点、越界夹取、未知字段（known 掩码）——
+
+    fn breakdown(values: [f32; 7], known: [bool; 7]) -> ScoreBreakdown {
+        ScoreBreakdown {
+            title: values[0],
+            artist: values[1],
+            album: values[2],
+            duration: values[3],
+            track: values[4],
+            trust: values[5],
+            year: values[6],
+            total: 0.0,
+            known,
+        }
+    }
+
+    /// 逐字段置信度 0 / 1 是合法端点：全 0 → 0，全 1 → 1。
+    #[test]
+    fn normalized_total_accepts_confidence_endpoints() {
+        let w = Weights::default();
+        let zeros = breakdown([0.0; 7], [true; 7]);
+        let ones = breakdown([1.0; 7], [true; 7]);
+        assert_eq!(normalized_total(&zeros, &w), 0.0);
+        assert_eq!(normalized_total(&ones, &w), 1.0);
+    }
+
+    /// 越界置信度：单维不夹取，但归一化结果夹到 0..=1，不会把 >1/<0 外泄。
+    #[test]
+    fn normalized_total_clamps_out_of_range_confidence() {
+        let w = Weights::default();
+        let too_high = breakdown([2.0; 7], [true; 7]);
+        let too_low = breakdown([-1.0; 7], [true; 7]);
+        assert_eq!(normalized_total(&too_high, &w), 1.0);
+        assert_eq!(normalized_total(&too_low, &w), 0.0);
+    }
+
+    /// 未知字段（known=false）不参与分子/分母：即使它带 1.0 的证据也不影响结果。
+    #[test]
+    fn normalized_total_ignores_unknown_field() {
+        let w = Weights::default();
+        let mut known = [false; 7];
+        known[0] = true; // 只有 title 已知
+        let mut values = [1.0; 7];
+        values[0] = 0.5;
+        let b = breakdown(values, known);
+        assert_eq!(normalized_total(&b, &w), 0.5, "未知维度必须完全不计入");
+    }
+
+    /// 全部字段 unknown：分母为 0，返回 0 而不是 NaN/1。
+    #[test]
+    fn normalized_total_all_unknown_is_zero() {
+        let w = Weights::default();
+        let b = breakdown([1.0; 7], [false; 7]);
+        assert_eq!(normalized_total(&b, &w), 0.0);
+    }
+
+    /// 源可信度（字段置信度）端点与越界：0/1 保留，越界夹取。
+    #[test]
+    fn score_pair_clamps_source_trust_to_unit_interval() {
+        let l = local();
+        let mut c = cand("晴天", "周杰伦");
+        let w = Weights::default();
+
+        c.source_trust = 0.0;
+        let (_, zero) = score_pair(&l, &c, &w);
+        assert_eq!(zero.trust, 0.0);
+
+        c.source_trust = 1.0;
+        let (_, one) = score_pair(&l, &c, &w);
+        assert_eq!(one.trust, 1.0);
+
+        c.source_trust = 2.0;
+        let (_, high) = score_pair(&l, &c, &w);
+        assert_eq!(high.trust, 1.0, "越界上沿应夹到 1");
+
+        c.source_trust = -1.0;
+        let (_, low) = score_pair(&l, &c, &w);
+        assert_eq!(low.trust, 0.0, "越界下沿应夹到 0");
+    }
+
+    /// 本地缺 artist 时该维度 unknown：候选侧的中性 0.5 不能拖低归一化总分。
+    #[test]
+    fn score_pair_unknown_field_is_not_penalized() {
+        let mut l = local();
+        l.artist = None;
+        let mut c = cand("晴天", "周杰伦");
+        c.source_trust = 1.0;
+        let (total, b) = score_pair(&l, &c, &Weights::default());
+        assert!(!b.known[1], "本地缺 artist → 该字段 unknown");
+        assert_eq!(b.artist, 0.5, "缺值在逐项分里只是中性占位");
+        assert_eq!(
+            total, 1.0,
+            "unknown 维度不参与归一化，不应把总分压到 1 以下"
+        );
+    }
+
+    /// NaN 源可信度会让总分变 NaN；当前 recognize + pick_by_margin 的合流是
+    /// fail-open：NaN 候选排第一、被采纳且不标歧义。这是疑似 bug 的最小复现，
+    /// 本切片只钉现状，不改生产逻辑。
+    #[test]
+    fn nan_source_trust_reaches_auto_adoption() {
+        let mut c = cand("晴天", "周杰伦");
+        c.source_trust = f32::NAN;
+        let r = recognize(&local(), &[c], &Weights::default(), MIN_SCORE, MIN_MARGIN);
+        assert!(r.ranked[0].score.is_nan(), "NaN 可信度应传播到总分");
+        assert_eq!(r.best, Some(0), "当前口径：NaN 总分被当成够格");
+        assert!(!r.ambiguous, "当前口径：NaN margin 不触发歧义");
+    }
 }
