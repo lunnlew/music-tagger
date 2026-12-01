@@ -1268,7 +1268,7 @@ mod tests {
             .join("mt-scan-fixture")
     }
 
-    /// 测试夹具目录：根目录 + 名字 + **进程号**。
+    /// 测试夹具目录：根目录 + 名字 + 进程标签。
     ///
     /// 以前所有夹具都用固定路径（`target/tmp-test/<name>`）。同一个仓库上并发跑
     /// 两个 `cargo test -p mt-scan` 进程时，第二个进程开头的 `remove_dir_all` +
@@ -1276,9 +1276,26 @@ mod tests {
     /// `parallel_walk_never_loses_the_tail_batch` 于是报「丢了尾批」（少 45 个 =
     /// 3 个目录 × 15 个），看着像并行遍历丢批，其实是夹具被换掉了（#352）。
     ///
-    /// 带进程号后两个进程各用各的树，断言仍然是「每轮必须 600 个文件」。
+    /// 带进程标签后两个进程各用各的树，断言仍然是「每轮必须 600 个文件」。
     fn fixture_dir(name: &str) -> std::path::PathBuf {
-        fixture_root().join(format!("{name}-{}", std::process::id()))
+        fixture_root().join(format!("{name}-{}", process_tag()))
+    }
+
+    /// 每进程一份的稳定标签：**pid + 进程内首次取用时的纳秒时间戳**。
+    ///
+    /// 只用 pid 不够：不同容器各有自己的 PID 命名空间，在同一个 checkout 上跑
+    /// `cargo test -p mt-scan` 时两边都可能拿到同一个小 pid（实测同仓库上同时
+    /// 出现过 `exclude-paths-16` 与 `walk-tail-16` 这类撞车）。叠加纳秒时间戳后，
+    /// 两个进程的标签在实践中不会相同；同一进程内多次取用恒定（`OnceLock`）。
+    fn process_tag() -> &'static str {
+        static TAG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        TAG.get_or_init(|| {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.subsec_nanos())
+                .unwrap_or(0);
+            format!("{}-{nanos}", std::process::id())
+        })
     }
 
     fn temp_tree(name: &str) -> (std::path::PathBuf, std::fs::File) {
@@ -1474,14 +1491,25 @@ mod tests {
         let a = fixture_dir("walk-tail");
         let b = fixture_dir("walk-tail");
         assert_eq!(a, b, "同一进程内同名夹具指向同一目录");
+        let tag = process_tag();
         assert!(
-            a.to_string_lossy()
-                .contains(&std::process::id().to_string()),
-            "夹具目录名必须带进程号，否则并发进程会互相删树: {a:?}"
+            tag.contains(&std::process::id().to_string()),
+            "进程标签必须含 pid: {tag}"
+        );
+        // 只用 pid 不够：不同容器（独立 PID 命名空间）可能拿到同一个小 pid。
+        assert_eq!(
+            tag.matches('-').count(),
+            1,
+            "进程标签必须是 `<pid>-<纳秒>` 两段，否则跨容器可能撞车: {tag}"
+        );
+        assert!(
+            a.to_string_lossy().contains(tag),
+            "夹具目录名必须带完整进程标签（pid + 纳秒），否则跨容器并发会互相删树: {a:?}"
         );
     }
 
-    /// 回归：并行遍历曾在 worker 交出尾批之前就退出，导致每线程最多 63 个文件丢失。    ///
+    /// 回归：并行遍历曾在 worker 交出尾批之前就退出，导致每线程最多 63 个文件丢失。
+    ///
     /// 真实 NAS 上表现得很隐蔽——同一个库连续跑三次，文件数是
     /// 114756 / 114848 / 114956（独立枚举恒为 114956）。丢的是「不到 64 个、
     /// 还没触发流式 flush」的那一小撮，播放器里就是几个专辑永远扫不到。
