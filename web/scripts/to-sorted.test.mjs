@@ -51,12 +51,14 @@ import ts from "typescript";
 //      但若该文件里 `Object` 被局部变量 / 参数遮蔽，`.values()` 实际可能返回迭代器 ⇒ 方向是
 //      **多报**（把合法展开误报成违规），不是漏报；同理 `Object.getOwnPropertyNames|Symbols`
 //      （也返回数组）不在判定名单里 ⇒ 方向是漏报。
-//   8) **形态键只覆盖「命中 → 最近语句」这一段**（祖先种类链 + token 序列 + 命中内受限产生式处的
-//      `⏎`，见下方「命中形态」段），不声称无损：链在最近语句处截止，所以更上层的条件 / 循环 /
-//      `try` 包裹不进入形态键（`if (a) [...x].sort();` 与裸 `[...x].sort();` 同键），跨语句控制流
-//      也看不到 ⇒ 一条登记仍可能同时覆盖两种写法（漏报方向，**未修**）。
-//      `yield* [...x].sort()` 与 `yield [...x].sort()` 同样同键（`*` 落在命中之外、祖先链与命中
-//      token 都相同）——两种程序，一条登记可同时覆盖（**未修**，R397-L5）。
+//   8) **形态键覆盖「命中 → 最近语句」+ 控制流槽位 + `yield*` 委托**（祖先种类链 + token 序列 +
+//      命中内受限产生式处的 `⏎` + `[ctx:…]` + `[yield:…]`，见下方「命中形态」段），但不声称无损：
+//      控制流槽位只区分语句属于哪个 `if` / `else` / 循环 / `try` / `catch` / `finally` 分支
+//      （块透明：带不带花括号同键），不覆盖 `switch` case 体、label、跨语句控制流（例如命中之前
+//      的提前 `return` 守卫）与函数边界 ⇒ 一条登记仍可能同时覆盖两种写法（漏报方向）。例如
+//      `switch (x) { case 1: [...x].sort(); break; }` 的 case 体与裸 `[...x].sort();` 同键。
+//      `yield* [...x].sort()` 与 `yield [...x].sort()` 已由 `[yield:delegate]` / `[yield:plain]`
+//      区分（#407；`*` 落在命中之外，祖先链只能看到 `YieldExpression` 种类）。
 //
 // 例外登记：`ALLOWLIST` 按「文件 + 命中片段 + 理由」逐条登记，不做整文件跳过；当前为空。
 // 登记在**加载时**校验（`validateAllowlist`）：`file` / `snippet` / `reason` 三者都必须非空、非纯空白，
@@ -69,11 +71,20 @@ import ts from "typescript";
 //   (a) 登记级——重复 / 空 / 纯空白 ⇒ 加载期抛错；
 //   (b) 命中级——片段若在本文件里同时覆盖两种以上命中形态 ⇒ 过宽 ⇒ 不放行任何命中（fail-closed，
 //       守卫照常上报），并在守卫失败信息里给出诊断（`applyAllowlist`）。
-// **「命中形态」的口径（R379-M1 / R379-L1 / R386-L1 / R397-L1 / R397-H1 / R397-M1）**：形态 =
+// **「命中形态」的口径（R379-M1 / R379-L1 / R386-L1 / R397-L1 / R397-H1 / R397-M1 / #407）**：形态 =
 //   命中 → 最近语句的**祖先种类链** + 命中的 **token 序列**（`hit.fullText`：AST token 文本以
-//   单空格拼接）。token 之间的换行 / 缩进在 token 化时消失，所以多行 `[...x]\n  .sort()` 与单行
+//   单空格拼接）+ **控制流槽位** `[ctx:…]` + **yield 委托** `[yield:…]`（只有命中位于 yield 操作数
+//   内时才出现）。token 之间的换行 / 缩进在 token 化时消失，所以多行 `[...x]\n  .sort()` 与单行
 //   `[...x].sort()` 是**一种**形态（R386-L1）；字面量（字符串 / 模板 / 正则）**内部**的空白仍逐字
 //   保留，不会被抹成同一形态。
+//   `[ctx:…]` 是从最近语句向上遇到的**控制流槽位**（外→内用 `>` 连接）：裸语句 / 函数体 / 文件顶层
+//   是 `bare`，`if` then 体是 `if-then`，`else` 体是 `if-else`，循环体分别是 `for-body` /
+//   `for-in-body` / `for-of-body` / `while-body` / `do-body`，`try` / `catch` / `finally` 块分别是
+//   `try-block` / `catch-block` / `finally-block`。块透明（`if (a) { hit }` 与 `if (a) hit` 同键）；
+//   `switch` case 体不编码（见盲区 8）。
+//   `[yield:…]` 区分 `yield*` 与 `yield`（`*` 是 `YieldExpression` 的 `asteriskToken`，不在命中
+//   节点内，祖先链只看得到 `YieldExpression` 种类）；嵌套 yield 从外到内编码委托链
+//   （`[yield:delegate>plain]`），单层就是 `[yield:delegate]` / `[yield:plain]`。
 //   `⏎` 只出现在命中 token 区间**内部**：
 //     - 真实受限产生式**关键字 token**（`return` / `throw` / `break` / `continue` / `yield` /
 //       `async`）**之后**的换行（`return`⏎`expr` 返回 undefined vs `return expr` 返回值；
@@ -84,15 +95,20 @@ import ts from "typescript";
 //       是 `function`」补判（R397-M2）。只认这一种形态：`obj.async(x)` / `obj.async`⏎`(x)` 里
 //       `async` 是属性名、换行不改变程序，不插标记（评审 L1）。
 //   普通跨行照旧归一（R386-L1 不破）。
-//   命中**之外**的差异由祖先种类链覆盖（链从命中的父节点走到最近语句，两端都含）：
+//   命中**之外**的差异由祖先种类链与控制流槽位覆盖：
 //     - `return [...x].sort()`（ReturnStatement）vs `return`⏎`[...x].sort()`（ExpressionStatement）；
 //     - `yield [...x].sort()`（`…>YieldExpression`，产出排序副本）vs `yield`⏎`[...x].sort()`
 //       （`ExpressionStatement`，产出 undefined、排序结果被丢，R397-H1）；
+//     - `yield* [...x].sort()`（`[yield:delegate]`，逐元素产出）vs `yield [...x].sort()`
+//       （`[yield:plain]`，产出整个排序数组，#407）；
 //     - `console.log([...x].sort())`（`…>CallExpression`，结果被使用）vs 裸 `[...x].sort()`
-//       （结果被丢弃，R397-M1）。
-//   链只取节点种类、不取语句文本，所以 `const a = …` 与 `const b = …` 仍是同一形态。
-//   形态键按「祖先种类链 + token 序列 + 命中内 `⏎`」判定，**不是**「按完整文本判定」，也不是首行 /
-//   方法名 / 命中条数——命中文本（`hit.text`）只是给人看的首行定位信息。
+//       （结果被丢弃，R397-M1）；
+//     - `if (a) [...x].sort();`（`[ctx:if-then]`，条件执行）vs 裸 `[...x].sort();`
+//       （`[ctx:bare]`，无条件执行，#407）。
+//   链与槽位只取节点种类、不取语句文本，所以 `const a = …` 与 `const b = …`、同一槽位里的不同变量名
+//   仍是同一形态。
+//   形态键按「祖先种类链 + token 序列 + 命中内 `⏎` + `[ctx:…]` + `[yield:…]`」判定，**不是**「按完整
+//   文本判定」，也不是首行 / 方法名 / 命中条数——命中文本（`hit.text`）只是给人看的首行定位信息。
 //   片段（`snippet`）只在命中的**首行**（`hit.text`）里匹配——首行是给人看的定位信息，形态判定
 //   另有口径。三种退化写法都会击穿或误伤这条安全网，各有用例钉住：
 //   - 按**首行**计数：多行链式命中的首行相同（`[...x]\n  .sort(...)` 与 `[...x]\n  .reverse()`
@@ -627,7 +643,7 @@ function classifyBodyReturns(fn, ctx, seen) {
  * 模板 / 正则字面量的原文）逐字保留。`[`, `...`, `x`, `]`, `.`, `sort`, `(` … 的序列在单行与
  * 多行下相同 ⇒ 同一形态。
  *
- * 两个补充都只会让形态键**更细**，不会把两种不同写法合并，所以不会引入新的 fail-open：
+ * 下面四个补充都只会让形态键**更细**，不会把两种不同写法合并，所以不会引入新的 fail-open：
  *   1) `⏎`（R397-L1 / R397-M2）：命中 token 区间**内部**的 ASI 边界——真实受限产生式关键字
  *      （`ReturnKeyword` / `ThrowKeyword` / `BreakKeyword` / `ContinueKeyword` / `YieldKeyword` /
  *      `AsyncKeyword`）之后的换行，以及 `Identifier("async")`⏎`function`（TS 在这种 ASI 写法里
@@ -645,7 +661,16 @@ function classifyBodyReturns(fn, ctx, seen) {
  *      `++` / `--` 的换行不设标记：合法代码里不存在「token 序列相同、程序不同」的对照组
  *      （`a`⏎`++b` 的单行写法 `a ++b` 本身是语法错误），加了只会把同一程序拆成两种形态。
  *
- * 剩下的（明确记录的）边界：链在最近语句处截止，更上层控制流不进入形态键，见文件头部盲区 8——
+ * 3) 控制流上下文（#407 盲区 8）：链在最近语句处截止，`if` / `else` / 循环体 / `try` 等包裹
+ *    只体现在语句**之上**，所以键再追加 `[ctx:…]`（`controlFlowPathOf`）：
+ *    `if (a) [...x].sort();` 是 `[ctx:if-then]`，裸 `[...x].sort();` 是 `[ctx:bare]`。
+ *    只编码**控制流槽位**，不编码语句文本；同一槽位里的不同变量名仍是同一形态。
+ * 4) `yield*` 委托（#407）：`*` 是 `YieldExpression` 的 `asteriskToken`，落在命中节点之外，
+ *    祖先链只能看到 `YieldExpression`，看不到委托 ⇒ 显式追加 `[yield:…]`。嵌套 yield 从外到内
+ *    编码整条委托链（`[yield:delegate>plain]`），单层是 `[yield:delegate]` / `[yield:plain]`。
+ *    `yield* [...x].sort()`（逐元素产出）与 `yield [...x].sort()`（产出整个数组）因此不同键。
+ *
+ * 剩下的（明确记录的）边界：`switch` case 体、跨语句控制流等仍不进入键，见文件头部盲区 8——
  * 不声称「无损」。
  * @param {ts.Node} node 命中节点（CallExpression）
  * @param {ts.SourceFile} sf 源文件
@@ -672,7 +697,14 @@ function hitFormOf(node, sf) {
     for (const child of children) collect(child);
   };
   collect(node);
-  return `${ancestorKindChainOf(node)} ${tokens.join(" ")}`;
+  const statement = nearestStatementOf(node);
+  const context = statement ? controlFlowPathOf(statement) : "no-statement";
+  const delegation = yieldDelegationOf(node);
+  return (
+    `${ancestorKindChainOf(node)} ${tokens.join(" ")}` +
+    ` [ctx:${context}]` +
+    (delegation ? ` [yield:${delegation}]` : "")
+  );
 }
 
 /**
@@ -776,6 +808,107 @@ function ancestorKindChainOf(node) {
 }
 
 /**
+ * 命中最近的**外层语句**（语义透明包装不算）；不在任何语句里时为 `null`。
+ * `ancestorKindChainOf` 与 `controlFlowPathOf` 必须锚在同一条语句上，否则形态键的两段会各看各的。
+ * @param {ts.Node} node
+ * @returns {ts.Node | null}
+ */
+function nearestStatementOf(node) {
+  for (let n = node.parent; n; n = n.parent) {
+    if (TRANSPARENT_WRAPPER_KINDS.has(n.kind)) continue;
+    if (ts.isStatement(n)) return n;
+  }
+  return null;
+}
+
+/**
+ * 控制流槽位：`child` 是 `node` 的哪个执行分支。只认**直接**包裹语句（或语句所在的块）的控制结构，
+ * 不认 `switch` case（见头部盲区 8）。返回槽位名，其他父子关系返回 `null`。
+ *
+ * 为什么块本身不编码：`if (a) { hit }` 与 `if (a) hit` 是同一程序（块只加作用域，不改变命中程序），
+ * 槽位由块的父节点（`IfStatement.thenStatement === block` 等）判定 ⇒ 两种写法同键。
+ * @param {ts.Node} node 候选控制结构
+ * @param {ts.Node} child 它的直接子节点（语句或块）
+ * @returns {string | null}
+ */
+function controlFlowSlotOf(node, child) {
+  switch (node.kind) {
+    case ts.SyntaxKind.IfStatement:
+      // `else if` 的 `elseStatement` 是内层 IfStatement：命中在内层 then 体时，两段槽位都会编码
+      // （`if-else>if-then`），所以 `else if` 与裸 `if` 不同键。
+      if (node.thenStatement === child) return "if-then";
+      if (node.elseStatement === child) return "if-else";
+      return null;
+    case ts.SyntaxKind.WhileStatement:
+      return node.statement === child ? "while-body" : null;
+    case ts.SyntaxKind.DoStatement:
+      return node.statement === child ? "do-body" : null;
+    case ts.SyntaxKind.ForStatement:
+      return node.statement === child ? "for-body" : null;
+    case ts.SyntaxKind.ForInStatement:
+      return node.statement === child ? "for-in-body" : null;
+    case ts.SyntaxKind.ForOfStatement:
+      return node.statement === child ? "for-of-body" : null;
+    case ts.SyntaxKind.TryStatement:
+      if (node.tryBlock === child) return "try-block";
+      if (node.finallyBlock === child) return "finally-block";
+      return null;
+    case ts.SyntaxKind.CatchClause:
+      return node.block === child ? "catch-block" : null;
+    default:
+      return null;
+  }
+}
+
+/**
+ * 语句的控制流槽位路径（从外到内，例如 `if-else>if-then`）；裸语句 / 函数体 / 文件顶层返回 `bare`。
+ *
+ * 块透明：`if (a) { hit }` 先走到 Block、再到 IfStatement，由后者判定槽位，所以带不带花括号同键。
+ * 遇到函数边界就停（函数体内的命中与函数定义在哪个 `if` 里无关）。`switch` case 体**不产生槽位**
+ * （`CaseClause` / `CaseBlock` 都不在上面的槽位表里，只有更外层控制流会进入路径），见头部盲区 8。
+ * @param {ts.Node} statement 最近语句
+ * @returns {string}
+ */
+function controlFlowPathOf(statement) {
+  const slots = [];
+  let child = statement;
+  for (let n = statement.parent; n; n = n.parent) {
+    if (ts.isFunctionLike(n) || ts.isSourceFile(n)) break;
+    if (ts.isBlock(n)) {
+      // 块本身的身份（if / loop / try 分支）由它的父节点判定；这里只把 child 换成本块继续上溯。
+      child = n;
+      continue;
+    }
+    const slot = controlFlowSlotOf(n, child);
+    if (slot) slots.push(slot);
+    child = n;
+  }
+  return slots.length === 0 ? "bare" : slots.reverse().join(">");
+}
+
+/**
+ * 命中所在 yield 操作数链的委托状态：从外到内用 `>` 连接（`delegate` / `plain`），没有 yield
+ * 祖先时返回 `null`。
+ *
+ * `*` 是 `YieldExpression.asteriskToken`，落在命中节点（CallExpression）之外，祖先链只能看到
+ * `YieldExpression` 这个种类、看不到委托 ⇒ 不显式编码就会把 `yield* [...x].sort()`（逐元素产出）
+ * 与 `yield [...x].sort()`（产出整个排序数组）合并成一种形态（#407）。嵌套 yield 全部编码
+ * （例如 `yield* (yield [...x].sort())` ⇒ `delegate>plain`），否则外层委托差异仍会被合并。
+ * 搜索遇到函数边界即停：闭包里的命中不属于外层 yield。
+ * @param {ts.Node} node 命中节点
+ * @returns {string | null}
+ */
+function yieldDelegationOf(node) {
+  const delegations = [];
+  for (let n = node.parent; n; n = n.parent) {
+    if (ts.isFunctionLike(n)) break;
+    if (ts.isYieldExpression(n)) delegations.push(n.asteriskToken ? "delegate" : "plain");
+  }
+  if (delegations.length === 0) return null;
+  return delegations.reverse().join(">");
+}
+
+/**
  * 找出一个文件里的「浅拷贝后就地 sort/reverse」。
  * @param {string} file 相对 web/ 的路径（用于脚本种类与命中定位）
  * @param {string} text 源码
@@ -820,9 +953,10 @@ function findShallowCopySorts(file, text) {
               // `text` 只保留**首行**：它是给人看的定位信息，也是片段（`snippet`）的匹配面。
               text: callText.split("\n")[0].trim(),
               // `fullText` 是形态键：祖先种类链 + AST token 序列（token 间单空格）+ 命中内受限
-              // 产生式处的 `⏎` 换行标记（见 `hitFormOf`）。多行链式命中的首行可能相同，但形态不同
-              // ——「命中形态」必须按它计数，否则唯一性安全网会被首行击穿（R379-M1）；换行 / 缩进
-              // 差异不算新形态（R386-L1），但命中内 ASI 敏感处的换行算（R397-L1）。
+              // 产生式处的 `⏎` 换行标记 + 控制流槽位 `[ctx:…]` + yield 委托 `[yield:…]`
+              // （见 `hitFormOf`）。多行链式命中的首行可能相同，但形态不同——「命中形态」必须按它
+              // 计数，否则唯一性安全网会被首行击穿（R379-M1）；换行 / 缩进差异不算新形态（R386-L1），
+              // 但命中内 ASI 敏感处的换行算（R397-L1），控制流槽位与 `yield*` 委托算（#407）。
               fullText: hitFormOf(node, sf),
             });
           }
@@ -839,8 +973,9 @@ function findShallowCopySorts(file, text) {
  * 应用例外登记：返回「仍需上报」的命中 + 登记诊断。
  *
  * 命中级唯一性：一条登记的 `snippet` 若在本文件里同时覆盖**两种以上命中形态**
- * （形态 = **祖先种类链 + token 序列 + 命中内受限产生式处的 `⏎` 换行标记**，即 `hit.fullText`；
- * **不是**首行 / 方法名 / 命中条数），说明片段过宽（一次登记放行了不同写法），此时该登记
+ * （形态 = **祖先种类链 + token 序列 + 命中内受限产生式处的 `⏎` 换行标记 + 控制流槽位 `[ctx:…]`
+ * + yield 委托 `[yield:…]`**，即 `hit.fullText`；**不是**首行 / 方法名 / 命中条数），说明片段过宽
+ * （一次登记放行了不同写法），此时该登记
  * **不放行任何命中**（fail-closed：守卫照常上报），并产出一条诊断。
  * 同一形态在文件里重复出现（写法完全相同，换行 / 缩进不同也算相同）仍算一条登记。
  *
@@ -877,21 +1012,26 @@ function applyAllowlist(hits, list) {
       (hit) => hit.file === entry.file && hit.text.includes(entry.snippet),
     );
     if (matched.length === 0) continue;
-    // 形态键 = 祖先种类链 + token 序列 + 命中内受限产生式处的 `⏎`（R379-M1 / R379-L1 / R397-L1）：
+    // 形态键 = 祖先种类链 + token 序列 + 命中内受限产生式处的 `⏎` + `[ctx:…]` + `[yield:…]`
+    // （R379-M1 / R379-L1 / R397-L1 / #407）：
     //   - 用首行（`hit.text`）⇒ 多行链式命中首行相同 ⇒ 形态数恒为 1 ⇒ 过宽登记被静默放行；
     //   - 用方法名（`hit.method`）⇒ 同方法的不同写法被当成一种形态 ⇒ 同样被静默放行；
     //   - 用命中条数（`matched.length`）⇒ 同一形态重复出现被误判成过宽 ⇒ 合法登记被拒；
     //   - 丢掉 ASI 敏感处的换行（例如 `return`⏎`expr` 压成 `return expr`）⇒ 语义不同的写法被合并
     //     ⇒ 一条登记静默放行两种程序（R397-L1）；
     //   - 丢掉祖先种类链（`yield`⏎命中 / 值被 `console.log` 使用）⇒ 命中 token 相同、程序不同
-    //     ⇒ 一条登记同时放行（R397-H1 / R397-M1）。
+    //     ⇒ 一条登记同时放行（R397-H1 / R397-M1）；
+    //   - 丢掉控制流槽位（`if (a) [...x].sort();` vs 裸 `[...x].sort();`）⇒ 条件执行与无条件执行
+    //     被合并（#407 盲区 8）；
+    //   - 丢掉 `yield*` 委托（`yield*` vs `yield`）⇒ 逐元素产出与产出整个数组被合并（#407）。
     const forms = new Set(matched.map((hit) => hit.fullText));
     if (forms.size > 1) {
       diagnostics.push(
         `例外片段 ${JSON.stringify(entry.snippet)}（${entry.file}）同时覆盖 ${forms.size} 种命中形态：` +
           `${[...forms].map((text) => JSON.stringify(text)).join(" / ")} ⇒ 已不放行` +
           `（片段过宽，请写得更具体，只指向一种形态；形态按「祖先种类链 + token 序列 + 命中内受限` +
-          `产生式处的换行标记 ${LINE_BREAK_MARKER}」判定，不是首行、不是方法名、也不是命中条数）`,
+          `产生式处的换行标记 ${LINE_BREAK_MARKER} + 控制流槽位 [ctx:…] + yield 委托 [yield:…]」判定，` +
+          `不是首行、不是方法名、也不是命中条数）`,
       );
       continue;
     }
@@ -1181,7 +1321,7 @@ test("例外登记被扫描采信：唯一片段只放行它覆盖的命中，�
   assert.deepEqual(scanTree().diagnostics, [], "仓库自身的例外登记不得产生过宽片段诊断");
 });
 
-// ---------- 命中级唯一性：形态键是「祖先种类链 + token 序列（含 ASI 换行标记）」，不是首行 / 方法名 / 条数 ----------
+// ---------- 命中级唯一性：形态键是「祖先种类链 + token 序列（含 ASI 换行标记 + 控制流槽位 + yield 委托）」，不是首行 / 方法名 / 条数 ----------
 //
 // R379-M1：PR #379 的形态键用的是 `hit.text`——命中的**首行**。多行链式命中的首行相同
 //   （`[...x]\n  .sort(...)` 与 `[...x]\n  .reverse()` 都以 `[...x]` 开头）⇒ 形态数恒为 1
@@ -1190,7 +1330,8 @@ test("例外登记被扫描采信：唯一片段只放行它覆盖的命中，�
 // R379-L1：形态计数的口径（按形态 / 按条数 / 按方法名）没有任何用例钉住——PR #379 的两条命中
 //   在 text / method / 条数三个维度上**同时**不同，所以把键换成 method 或换成条数都恒绿。
 //
-// 下面三条用例把三个维度分别钉住（形态键 = 祖先种类链 + token 序列 + 命中内受限产生式处的 `⏎`，见 `hitFormOf`）：
+// 下面三条用例把三个维度分别钉住（形态键 = 祖先种类链 + token 序列 + 命中内受限产生式处的 `⏎` +
+// 控制流槽位 + yield 委托，见 `hitFormOf`）：
 //   A) 多行链式、**首行相同**、形态不同 ⇒ 过宽登记必须 fail-closed + 产出诊断（钉住「不是首行」）；
 //   B) 多行链式、**首行相同**、**方法名也相同**、写法不同 ⇒ 仍必须 fail-closed（钉住「不是方法名」）；
 //   C) **同一形态重复出现**（写法完全相同）⇒ 一条登记放行全部（钉住「不是条数」）。
@@ -1541,6 +1682,188 @@ test("形态键含祖先种类链：`yield [...x].sort()` 与 `yield`⏎`[...x].
     2,
     "两种写法都不得被同一条登记放行（fail-closed；评审实测丢祖先链时 remaining=0、diag=0）",
   );
+  assert.equal(applied.diagnostics.length, 1, "过宽片段必须产出诊断");
+});
+
+// ---------- 形态键的控制流上下文与 `yield*` 委托（#407 盲区 8） ----------
+//
+// 旧形态键在**最近语句**处截止（见 `hitFormOf` / 头部盲区 8），所以两种「命中 token 与最近语句都
+// 相同、差别只在语句之上」的写法同键：
+//   (a) `if (a) [...x].sort();` 与裸 `[...x].sort();`——控制流包裹不进入形态键；
+//   (b) `yield* [...x].sort()` 与 `yield [...x].sort()`——`*`（`YieldExpression.asteriskToken`）
+//       落在命中节点之外。
+// 两者都是「一条登记同时放行两种写法」的 fail-open 入口。修后形态键追加 `[ctx:…]`（控制流槽位）
+// 与 `[yield:…]`（委托与否），下面同时钉住键的差异与「收紧后唯一性校验仍 fail-closed」。
+
+test("形态键纳入控制流上下文：`if` 体与裸语句必须不同，带不带花括号仍同键（#407 盲区 8）", () => {
+  // 三条命中的命中 token（`[...arr].sort(...)`）与最近语句种类（ExpressionStatement）完全相同，
+  // 只有语句**之上**不同：两条是 `if` 的 then 体（一条带花括号、一条不带），一条是裸语句。
+  // 花括号只加作用域、不改变命中程序 ⇒ 两条 `if` 写法必须同键；`if` 体 vs 裸语句必须不同键。
+  const src = [
+    "const arr = [3, 1, 2];",
+    "if (arr.length > 0) [...arr].sort((x, y) => x - y);",
+    "if (arr.length > 0) { [...arr].sort((x, y) => x - y); }",
+    "[...arr].sort((x, y) => x - y);",
+    "",
+  ].join("\n");
+
+  const bare = scanProbe(src, []);
+  assert.equal(bare.hits.length, 3, "探针本身必须命中三条写法（否则用例空转）");
+  assert.ok(
+    bare.hits.every((hit) => hit.text.includes("[...arr].sort")),
+    "三条命中的首行必须都含 `[...arr].sort`：这是宽片段会同时覆盖三者的入口",
+  );
+  const keys = formKeysOf(bare.hits);
+  assert.equal(
+    keys.size,
+    2,
+    "`if` 体与裸语句是不同程序，形态键必须不同；花括号不是新形态，两条 `if` 写法必须同键" +
+      `（实际：${[...keys].join(" / ")}）`,
+  );
+  assert.ok(
+    [...keys].some((key) => key.includes("[ctx:if-then]")),
+    `if 体必须进入形态键：${[...keys].join(" / ")}`,
+  );
+  assert.ok(
+    [...keys].some((key) => key.includes("[ctx:bare]")),
+    `裸语句必须与 if 体区分：${[...keys].join(" / ")}`,
+  );
+
+  // 收紧形态键后，命中级唯一性校验必须仍然有效：一条片段同时覆盖 if 体与裸语句 ⇒ 过宽 ⇒
+  // 不放行任何命中（fail-closed）。不能因为「键更细」就把这条安全网绕过去。
+  const applied = scanProbe(src, [
+    { file: bare.file, snippet: "[...arr].sort", reason: "同时覆盖 if 体与裸语句的过宽片段" },
+  ]);
+  assert.equal(
+    applied.hits.length,
+    3,
+    "同一片段同时覆盖 if 体与裸语句两种形态 ⇒ 过宽 ⇒ 不放行任何命中（fail-closed）",
+  );
+  assert.equal(applied.diagnostics.length, 1, "过宽片段必须产出诊断");
+});
+
+test("形态键区分 `yield*` 与 `yield`：`yield* [...x].sort()` 与 `yield [...x].sort()` 必须不同（#407 盲区 8）", () => {
+  // `*` 不在命中节点（CallExpression）内，旧键的祖先链与命中 token 都看不到它：
+  // `yield*` 把**可迭代对象的每个元素**逐个产出（这里是排序数组的三个元素），
+  // `yield` 产出**整个排序数组**——两种程序。
+  const src = [
+    "const arr = [3, 1, 2];",
+    "function* g1() { yield* [...arr].sort((x, y) => x - y); }",
+    "function* g2() { yield [...arr].sort((x, y) => x - y); }",
+    "",
+  ].join("\n");
+
+  const bare = scanProbe(src, []);
+  assert.equal(bare.hits.length, 2, "探针本身必须命中两条写法（否则用例空转）");
+  assert.ok(
+    bare.hits.every((hit) => hit.text.includes("[...arr].sort")),
+    "两条命中的首行必须都含 `[...arr].sort`：这是宽片段会同时覆盖两者的入口",
+  );
+  const keys = formKeysOf(bare.hits);
+  assert.equal(
+    keys.size,
+    2,
+    "`yield*`（逐元素产出）与 `yield`（产出整个排序数组）是不同程序，形态键必须不同" +
+      `（实际：${[...keys].join(" / ")}）`,
+  );
+  assert.ok(
+    [...keys].some((key) => key.includes("[yield:delegate]")),
+    `yield* 委托必须显式进入形态键：${[...keys].join(" / ")}`,
+  );
+  assert.ok(
+    [...keys].some((key) => key.includes("[yield:plain]")),
+    `非委托 yield 必须与 yield* 区分：${[...keys].join(" / ")}`,
+  );
+
+  const applied = scanProbe(src, [
+    { file: bare.file, snippet: "[...arr].sort", reason: "同时覆盖 yield* / yield 两种写法的过宽片段" },
+  ]);
+  assert.equal(applied.hits.length, 2, "两种写法都不得被同一条登记放行（fail-closed）");
+  assert.equal(applied.diagnostics.length, 1, "过宽片段必须产出诊断");
+});
+
+test("形态键编码嵌套 yield 的委托链：外层 `yield*` 与 `yield` 也必须不同（#407 盲区 8）", () => {
+  // 命中的直接外层是 `yield`（plain），差别在**更外层**的 `yield*`：`yield* (yield [...x].sort())`
+  // 会把内层 yield 出来的排序数组逐元素再产出，`yield (yield ...)` 则产出整个数组。
+  // 只编码最近一层 yield 会把两种程序合并 ⇒ 必须编码整条委托链（外→内）。
+  const src = [
+    "const arr = [3, 1, 2];",
+    "function* g1() { yield* (yield [...arr].sort((x, y) => x - y)); }",
+    "function* g2() { yield (yield [...arr].sort((x, y) => x - y)); }",
+    "",
+  ].join("\n");
+
+  const bare = scanProbe(src, []);
+  assert.equal(bare.hits.length, 2, "探针本身必须命中两条写法（否则用例空转）");
+  const keys = formKeysOf(bare.hits);
+  assert.equal(
+    keys.size,
+    2,
+    "外层 yield* 与 yield 是不同程序，形态键必须不同" + `（实际：${[...keys].join(" / ")}）`,
+  );
+  assert.ok(
+    [...keys].some((key) => key.includes("[yield:delegate>plain]")),
+    `外层委托必须进入形态键：${[...keys].join(" / ")}`,
+  );
+  assert.ok(
+    [...keys].some((key) => key.includes("[yield:plain>plain]")),
+    `整条委托链必须编码：${[...keys].join(" / ")}`,
+  );
+});
+
+test("形态键的控制流槽位覆盖 else / 循环体 / try / catch / finally（#407 盲区 8）", () => {
+  // 一条源码里把各类控制流槽位各放一条命中，外加裸语句；槽位不同 ⇒ 每个槽位一个形态。
+  // 这是「盲区 8 已修」的正面能力证明；`switch` case 体不在其中（仍为盲区，见文件头部）。
+  const src = [
+    "const arr = [3, 1, 2];",
+    "function f(flag: boolean) {",
+    "  if (flag) [...arr].sort((x, y) => x - y);",
+    "  else [...arr].sort((x, y) => x - y);",
+    "  for (const v of arr) [...arr].sort((x, y) => x - y);",
+    "  for (const k in { a: 1 }) [...arr].sort((x, y) => x - y);",
+    "  for (let i = 0; i < 1; i += 1) [...arr].sort((x, y) => x - y);",
+    "  while (flag) [...arr].sort((x, y) => x - y);",
+    "  do [...arr].sort((x, y) => x - y); while (flag);",
+    "  try { [...arr].sort((x, y) => x - y); }",
+    "  catch { [...arr].sort((x, y) => x - y); }",
+    "  finally { [...arr].sort((x, y) => x - y); }",
+    "  [...arr].sort((x, y) => x - y);",
+    "}",
+    "",
+  ].join("\n");
+
+  const bare = scanProbe(src, []);
+  assert.equal(bare.hits.length, 11, "探针本身必须命中十一种控制流槽位各一条（否则用例空转）");
+  const keys = formKeysOf(bare.hits);
+  const expectedSlots = [
+    "if-then",
+    "if-else",
+    "for-of-body",
+    "for-in-body",
+    "for-body",
+    "while-body",
+    "do-body",
+    "try-block",
+    "catch-block",
+    "finally-block",
+    "bare",
+  ];
+  assert.equal(
+    keys.size,
+    expectedSlots.length,
+    "每个控制流槽位都必须是不同形态" + `（实际：${[...keys].join(" / ")}）`,
+  );
+  for (const slot of expectedSlots) {
+    assert.ok(
+      [...keys].some((key) => key.includes(`[ctx:${slot}]`)),
+      `槽位 ${slot} 必须进入形态键：${[...keys].join(" / ")}`,
+    );
+  }
+
+  const applied = scanProbe(src, [
+    { file: bare.file, snippet: "[...arr].sort", reason: "同时覆盖十一种控制流槽位的过宽片段" },
+  ]);
+  assert.equal(applied.hits.length, 11, "过宽片段不得放行任何命中（fail-closed）");
   assert.equal(applied.diagnostics.length, 1, "过宽片段必须产出诊断");
 });
 
