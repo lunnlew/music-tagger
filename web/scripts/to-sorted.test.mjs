@@ -51,6 +51,10 @@ import ts from "typescript";
 //      但若该文件里 `Object` 被局部变量 / 参数遮蔽，`.values()` 实际可能返回迭代器 ⇒ 方向是
 //      **多报**（把合法展开误报成违规），不是漏报；同理 `Object.getOwnPropertyNames|Symbols`
 //      （也返回数组）不在判定名单里 ⇒ 方向是漏报。
+//   8) **形态键只覆盖「命中 + 所在语句种类」**（见下方「命中形态」段），不声称无损：同一语句里更外层
+//      的用法差异（`f([...x].sort())` 用到了排序结果 vs 裸 `[...x].sort()` 丢弃结果）、`try/catch`
+//      等控制流都不进入形态键 ⇒ 方向是漏报（一条登记可能同时覆盖这两种写法）。已记录的 ASI 语义
+//      差异（受限产生式处的换行、`return`⏎表达式）不在此列，它们由形态键区分（R397-L1）。
 //
 // 例外登记：`ALLOWLIST` 按「文件 + 命中片段 + 理由」逐条登记，不做整文件跳过；当前为空。
 // 登记在**加载时**校验（`validateAllowlist`）：`file` / `snippet` / `reason` 三者都必须非空、非纯空白，
@@ -63,10 +67,19 @@ import ts from "typescript";
 //   (a) 登记级——重复 / 空 / 纯空白 ⇒ 加载期抛错；
 //   (b) 命中级——片段若在本文件里同时覆盖两种以上命中形态 ⇒ 过宽 ⇒ 不放行任何命中（fail-closed，
 //       守卫照常上报），并在守卫失败信息里给出诊断（`applyAllowlist`）。
-// **「命中形态」的口径（R379-M1 / R379-L1 / R386-L1）**：形态 = 命中的**完整 token 序列**
-//   （`hit.fullText`：AST token 文本以单空格拼接）。token 之间的换行 / 缩进在 token 化时消失，
-//   所以多行 `[...x]\n  .sort()` 与单行 `[...x].sort()` 是**一种**形态（R386-L1）；字面量
-//   （字符串 / 模板 / 正则）**内部**的空白仍逐字保留，不会被抹成同一形态。
+// **「命中形态」的口径（R379-M1 / R379-L1 / R386-L1 / R397-L1）**：形态 = 命中所在**语句种类**
+//   前缀 + 命中的 **token 序列**（`hit.fullText`：AST token 文本以单空格拼接）。token 之间的
+//   换行 / 缩进在 token 化时消失，所以多行 `[...x]\n  .sort()` 与单行 `[...x].sort()` 是**一种**
+//   形态（R386-L1）；字面量（字符串 / 模板 / 正则）**内部**的空白仍逐字保留，不会被抹成同一形态。
+//   **唯一例外是受限产生式（[no LineTerminator here]）处的换行**：那里换行会改变程序语义，所以插入
+//   标记 token `⏎`——`return`⏎`expr`（ASI ⇒ 返回 undefined）与 `return expr`（返回值）是不同程序，
+//   必须得到不同形态键（R397-L1）。标记只加在语义敏感的边界上，普通跨行照旧归一（R386-L1 不破）。
+//   语句种类前缀同样是为命中**之外**的差异：`return [...x].sort()`（值被返回）与
+//   `return`⏎`[...x].sort()`（ASI ⇒ 值是独立表达式语句，函数返回 undefined）的命中 token 完全相同，
+//   只有所在语句不同（ReturnStatement / ExpressionStatement）⇒ 前缀让两者 fail-closed。前缀只取
+//   种类、不取语句文本，所以 `const a = …` 与 `const b = …` 仍是同一种形态。
+//   形态键按「语句种类 + token 序列 + ⏎ 标记」判定，**不是**「按完整文本判定」，也不是首行 / 方法名 /
+//   命中条数——命中文本（`hit.text`）只是给人看的首行定位信息。
 //   片段（`snippet`）只在命中的**首行**（`hit.text`）里匹配——首行是给人看的定位信息，形态判定
 //   另有口径。三种退化写法都会击穿或误伤这条安全网，各有用例钉住：
 //   - 按**首行**计数：多行链式命中的首行相同（`[...x]\n  .sort(...)` 与 `[...x]\n  .reverse()`
@@ -586,7 +599,8 @@ function classifyBodyReturns(fn, ctx, seen) {
 }
 
 /**
- * 命中的「形态键」：把完整命中按**已解析 AST** 的 token 序列重新拼接（token 之间单空格）。
+ * 命中的「形态键」：命中所在**语句种类** + 命中的 **AST token 序列**（token 之间单空格），
+ * 并在受限产生式（[no LineTerminator here]）处的换行插入标记 token `⏎`。
  *
  * 为什么不是 `callText.replace(/\s+/g, " ")`：`\s+` 只压缩**已有**空白串，跨行处不会补空格
  * （`[...x]\n  .sort()` ⇒ `"[...x] .sort()"`，单行 `[...x].sort()` ⇒ `"[...x].sort()"`）⇒
@@ -599,25 +613,93 @@ function classifyBodyReturns(fn, ctx, seen) {
  * 按 AST token 取文本则两者兼顾：token 间的 trivia（换行 / 缩进）消失，token 文本（字符串 /
  * 模板 / 正则字面量的原文）逐字保留。`[`, `...`, `x`, `]`, `.`, `sort`, `(` … 的序列在单行与
  * 多行下相同 ⇒ 同一形态。
+ *
+ * 为什么还要 `⏎` 标记与语句种类前缀（R397-L1，方向是 fail **closed**）：token 化会丢掉换行，
+ * 而换行在受限产生式处改变程序——`return`⏎`expr` 是「返回 undefined + 独立语句」，`return expr`
+ * 是「返回 expr」。两者 token 序列完全相同 ⇒ 一条登记会静默放行语义不同的写法。修法不是把所有
+ * 换行都塞进形态键（那会把 `[...x]\n  .sort()` 与 `[...x].sort()` 拆成两种形态，复活 R386-L1 的
+ * 误拒），而是**只在语义敏感的边界**加标记：`return` / `throw` / `break` / `continue` / `yield` /
+ * `async` **之后**，以及 `++` / `--` **之前**（见 `isLineBreakSensitive`）。命中**之外**的那类
+ * ASI（`return [...x].sort()` vs `return`⏎`[...x].sort()`）则靠语句种类前缀区分。
+ * 两种补充都只会让形态键**更细**，不会让两种不同写法合并，所以不会引入新的 fail-open。
+ *
+ * 剩下的（明确记录的）边界：形态键不含更外层表达式上下文，见文件头部盲区 8——不声称「无损」。
  * @param {ts.Node} node 命中节点（CallExpression）
  * @param {ts.SourceFile} sf 源文件
  * @returns {string}
  */
 function hitFormOf(node, sf) {
   const tokens = [];
+  let prev = null;
   const collect = (n) => {
     const children = n.getChildren(sf);
     if (children.length === 0) {
       // 空 `SyntaxList`（例如无参调用的 arguments）也会走到叶子分支，其 `getText` 是空串；
       // 直接 push 会让 join 后出现 `reverse (  )` 这样的双空格（R397-L3）。
       const text = n.getText(sf);
-      if (text.length > 0) tokens.push(text);
+      if (text.length === 0) return;
+      const line = sf.getLineAndCharacterOfPosition(n.getStart(sf)).line;
+      if (prev && prev.line !== line && isLineBreakSensitive(prev.text, text)) {
+        tokens.push(LINE_BREAK_MARKER);
+      }
+      tokens.push(text);
+      prev = { text, line };
       return;
     }
     for (const child of children) collect(child);
   };
   collect(node);
-  return tokens.join(" ");
+  return `${enclosingStatementKindOf(node)} ${tokens.join(" ")}`;
+}
+
+/**
+ * 受限产生式换行标记。`⏎` 不可能作为**裸 token** 出现在源码里（它只能出现在字符串 / 模板 / 正则
+ * 字面量**内部**，且带引号定界 ⇒ 不会与真实 token 文本混淆），所以标记不会和源码文本撞车。
+ */
+const LINE_BREAK_MARKER = "⏎";
+
+/** 这些 token **之后**的换行会改变语义（[no LineTerminator here]：后面的表达式不再是它的操作数）。 */
+const ASI_AFTER_TOKENS = new Set(["return", "throw", "break", "continue", "yield", "async"]);
+
+/** 这些 token **之前**的换行会改变语义（后缀 `++` / `--` 不能跨行 ⇒ ASI 后变成前缀）。 */
+const ASI_BEFORE_TOKENS = new Set(["++", "--"]);
+
+/**
+ * 相邻两个 token 之间的换行是否**语义敏感**（受限产生式 / ASI）。
+ * 普通换行（例如 `[...x]\n  .sort()` 的链式换行、参数表换行）不是新形态（R386-L1），不加标记。
+ * @param {string} prevText 前一个 token 的文本
+ * @param {string} nextText 后一个 token 的文本
+ * @returns {boolean}
+ */
+const isLineBreakSensitive = (prevText, nextText) =>
+  ASI_AFTER_TOKENS.has(prevText) || ASI_BEFORE_TOKENS.has(nextText);
+
+/**
+ * `ts.SyntaxKind` 的反向映射在语句区间对两个别名返回别名而不是正名（`FirstStatement` /
+ * `LastStatement` ⇒ 243 / 259），这里钉住正名，免得形态键前缀随 TS 版本漂移。
+ */
+const STATEMENT_KIND_ALIASES = new Map([
+  [ts.SyntaxKind.FirstStatement, "VariableStatement"],
+  [ts.SyntaxKind.LastStatement, "DebuggerStatement"],
+]);
+
+/**
+ * 命中所在的最近**语句**种类（`ReturnStatement` / `ExpressionStatement` / `VariableStatement` …）。
+ *
+ * 形态键需要它（R397-L1）：`return [...x].sort()`（排序结果被返回）与 `return`⏎`[...x].sort()`
+ * （ASI ⇒ 排序结果被丢弃、函数返回 undefined）的**命中 token 完全相同**，差别只在命中之外的那条
+ * 语句种类上（ReturnStatement / ExpressionStatement）。只取种类、不取语句文本：`const a = …` 与
+ * `const b = …` 仍是同一种形态，R386-L1 的跨行归一化不受影响。
+ * @param {ts.Node} node 命中节点
+ * @returns {string}
+ */
+function enclosingStatementKindOf(node) {
+  for (let n = node; n; n = n.parent) {
+    if (ts.isStatement(n)) {
+      return STATEMENT_KIND_ALIASES.get(n.kind) ?? ts.SyntaxKind[n.kind];
+    }
+  }
+  return "SourceFile";
 }
 
 /**
@@ -664,9 +746,10 @@ function findShallowCopySorts(file, text) {
               method,
               // `text` 只保留**首行**：它是给人看的定位信息，也是片段（`snippet`）的匹配面。
               text: callText.split("\n")[0].trim(),
-              // `fullText` 是**无损**的完整命中形态（AST token 序列，token 间单空格）：多行链式
-              // 命中的首行可能相同，但形态不同——「命中形态」必须按它计数，否则唯一性安全网会被
-              // 首行击穿（R379-M1）；同时换行 / 缩进差异不算新形态（R386-L1）。
+              // `fullText` 是形态键：语句种类 + AST token 序列（token 间单空格）+ 受限产生式处的
+              // `⏎` 换行标记（见 `hitFormOf`）。多行链式命中的首行可能相同，但形态不同——「命中形态」
+              // 必须按它计数，否则唯一性安全网会被首行击穿（R379-M1）；换行 / 缩进差异不算新形态
+              // （R386-L1），但 ASI 敏感处的换行算（R397-L1）。
               fullText: hitFormOf(node, sf),
             });
           }
@@ -683,9 +766,9 @@ function findShallowCopySorts(file, text) {
  * 应用例外登记：返回「仍需上报」的命中 + 登记诊断。
  *
  * 命中级唯一性：一条登记的 `snippet` 若在本文件里同时覆盖**两种以上命中形态**
- * （形态 = 命中的**完整 token 序列**，即 `hit.fullText`；**不是**首行 / 方法名 / 命中条数），
- * 说明片段过宽（一次登记放行了不同写法），此时该登记**不放行任何命中**
- * （fail-closed：守卫照常上报），并产出一条诊断。
+ * （形态 = **语句种类 + token 序列 + 受限产生式处的 `⏎` 换行标记**，即 `hit.fullText`；
+ * **不是**首行 / 方法名 / 命中条数），说明片段过宽（一次登记放行了不同写法），此时该登记
+ * **不放行任何命中**（fail-closed：守卫照常上报），并产出一条诊断。
  * 同一形态在文件里重复出现（写法完全相同，换行 / 缩进不同也算相同）仍算一条登记。
  *
  * 片段（`snippet`）只在命中的**首行**（`hit.text`）里匹配：首行是给人看的定位信息，
@@ -721,17 +804,19 @@ function applyAllowlist(hits, list) {
       (hit) => hit.file === entry.file && hit.text.includes(entry.snippet),
     );
     if (matched.length === 0) continue;
-    // 形态键必须是**无损**的完整命中文本（R379-M1 / R379-L1）：
+    // 形态键 = 语句种类 + token 序列 + 受限产生式处的 `⏎` 换行标记（R379-M1 / R379-L1 / R397-L1）：
     //   - 用首行（`hit.text`）⇒ 多行链式命中首行相同 ⇒ 形态数恒为 1 ⇒ 过宽登记被静默放行；
     //   - 用方法名（`hit.method`）⇒ 同方法的不同写法被当成一种形态 ⇒ 同样被静默放行；
-    //   - 用命中条数（`matched.length`）⇒ 同一形态重复出现被误判成过宽 ⇒ 合法登记被拒。
+    //   - 用命中条数（`matched.length`）⇒ 同一形态重复出现被误判成过宽 ⇒ 合法登记被拒；
+    //   - 丢掉 ASI 敏感处的换行（例如 `return`⏎`expr` 压成 `return expr`）⇒ 语义不同的写法被合并
+    //     ⇒ 一条登记静默放行两种程序（R397-L1）。
     const forms = new Set(matched.map((hit) => hit.fullText));
     if (forms.size > 1) {
       diagnostics.push(
         `例外片段 ${JSON.stringify(entry.snippet)}（${entry.file}）同时覆盖 ${forms.size} 种命中形态：` +
           `${[...forms].map((text) => JSON.stringify(text)).join(" / ")} ⇒ 已不放行` +
-          `（片段过宽，请写得更具体，只指向一种形态；形态按命中的 token 序列判定，` +
-          `不是首行、不是方法名、也不是命中条数）`,
+          `（片段过宽，请写得更具体，只指向一种形态；形态按「所在语句种类 + token 序列 + 受限产生式处` +
+          `的换行标记 ${LINE_BREAK_MARKER}」判定，不是首行、不是方法名、也不是命中条数）`,
       );
       continue;
     }
@@ -1021,7 +1106,7 @@ test("例外登记被扫描采信：唯一片段只放行它覆盖的命中，�
   assert.deepEqual(scanTree().diagnostics, [], "仓库自身的例外登记不得产生过宽片段诊断");
 });
 
-// ---------- 命中级唯一性：形态键必须是「完整 token 序列」，不是首行 / 方法名 / 条数 ----------
+// ---------- 命中级唯一性：形态键是「语句种类 + token 序列（含 ASI 换行标记）」，不是首行 / 方法名 / 条数 ----------
 //
 // R379-M1：PR #379 的形态键用的是 `hit.text`——命中的**首行**。多行链式命中的首行相同
 //   （`[...x]\n  .sort(...)` 与 `[...x]\n  .reverse()` 都以 `[...x]` 开头）⇒ 形态数恒为 1
@@ -1030,7 +1115,7 @@ test("例外登记被扫描采信：唯一片段只放行它覆盖的命中，�
 // R379-L1：形态计数的口径（按形态 / 按条数 / 按方法名）没有任何用例钉住——PR #379 的两条命中
 //   在 text / method / 条数三个维度上**同时**不同，所以把键换成 method 或换成条数都恒绿。
 //
-// 下面三条用例把三个维度分别钉住（形态键 = 命中的完整 token 序列，见 `hitFormOf`）：
+// 下面三条用例把三个维度分别钉住（形态键 = 语句种类 + token 序列 + 受限产生式处的 `⏎`，见 `hitFormOf`）：
 //   A) 多行链式、**首行相同**、形态不同 ⇒ 过宽登记必须 fail-closed + 产出诊断（钉住「不是首行」）；
 //   B) 多行链式、**首行相同**、**方法名也相同**、写法不同 ⇒ 仍必须 fail-closed（钉住「不是方法名」）；
 //   C) **同一形态重复出现**（写法完全相同）⇒ 一条登记放行全部（钉住「不是条数」）。
@@ -1244,3 +1329,122 @@ test("形态键不得为空 token 残留双空格（R397-L3）", () => {
   assert.ok(hit, "探针必须命中无参 reverse（否则用例空转）");
   assert.doesNotMatch(hit.fullText, / {2}/, `空参数列表不得在形态键里留下双空格：${hit.fullText}`);
 });
+
+// ---------- 形态键必须保留 ASI 语义（R397-L1） ----------
+//
+// R397-L1：形态键是 AST token 序列，token 化会丢掉 token 之间的换行。但换行在**受限产生式**
+// （[no LineTerminator here] / ASI）处会改变程序：
+//   `return`⏎`expr`  ⇒ `return` 没有操作数（函数返回 undefined），`expr` 是独立语句；
+//   `return expr`    ⇒ 返回 expr 的值。
+// 两者去掉换行后 token 序列**完全相同** ⇒ 一条登记会静默放行「运行时行为不是被复核的那个」的写法
+// （fail-open）。同理 `yield`⏎`expr`、`break`⏎`label`、`throw`⏎（非法，故不取）以及命中**之外**的
+// `return [...x].sort()` / `return`⏎`[...x].sort()`。
+// 修法（fail-closed）：只在敏感边界插入标记 token `⏎`（`isLineBreakSensitive`），并用命中所在**语句
+// 种类**前缀区分命中之外的 ASI 差异。两种补充都只会让形态键更细，不会合并两种不同写法。
+// 下面的用例钉住它：去掉 `⏎` 标记或去掉语句种类前缀，用例必须变红。
+
+test("形态键保留 ASI：`return`⏎表达式 与 `return 表达式` 必须不同 ⇒ 一条登记不得同时放行（R397-L1）", () => {
+  // 两条命中的**首行**都含 `[...arr].sort`（同一片段会同时覆盖它们）；差别只在 `return` 后的换行：
+  // 前者是「返回 undefined，x - y 变成无用独立语句」，后者是「返回 x - y」。
+  const src = [
+    "const arr = [3, 1, 2];",
+    "const a = [...arr].sort((x, y) => { return",
+    "  x - y; });",
+    "const b = [...arr].sort((x, y) => { return x - y; });",
+    "",
+  ].join("\n");
+
+  const bare = scanProbe(src, []);
+  assert.equal(bare.hits.length, 2, "探针本身必须命中两条写法（否则用例空转）");
+  assert.ok(
+    bare.hits.every((hit) => hit.text.includes("[...arr].sort")),
+    "两条命中的首行必须都含 `[...arr].sort`：这是宽片段会同时覆盖两者的入口",
+  );
+  assert.ok(
+    bare.hits[0].fullText.includes("⏎"),
+    `ASI 处的换行必须留在形态键里（否则两种程序同键 ⇒ fail-open）：${bare.hits[0].fullText}`,
+  );
+  assert.notEqual(
+    bare.hits[0].fullText,
+    bare.hits[1].fullText,
+    "`return`⏎表达式（返回 undefined）与 `return 表达式`（返回值）是不同程序，形态键必须不同" +
+      "（去掉换行标记 ⇒ 同键 ⇒ 一条登记静默放行两种语义）",
+  );
+
+  const applied = scanProbe(src, [
+    { file: bare.file, snippet: "[...arr].sort", reason: "同时覆盖两种 ASI 语义的过宽片段" },
+  ]);
+  assert.equal(
+    applied.hits.length,
+    2,
+    "ASI 语义不同的两种写法都不得被同一条登记放行（fail-closed，否则 fail-open）",
+  );
+  assert.equal(applied.diagnostics.length, 1, "过宽片段必须产出诊断");
+});
+
+test("形态键保留 ASI：生成器体里的 `yield`⏎表达式 与 `yield 表达式` 也必须不同（R397-L1）", () => {
+  // 第二条受限产生式（`yield`）：`yield`⏎`x - y` ⇒ 先 `yield`（无操作数）再算 `x - y`；
+  // 单行 `yield x - y` ⇒ 产出 `x - y` 的值。去掉换行后 token 序列相同。
+  const src = [
+    "const arr = [3, 1, 2];",
+    "const a = [...arr].sort((x, y) => { function* g() { yield x - y; } return 0; });",
+    "const b = [...arr].sort((x, y) => { function* g() { yield",
+    "  x - y; } return 0; });",
+    "",
+  ].join("\n");
+
+  const bare = scanProbe(src, []);
+  assert.equal(bare.hits.length, 2, "探针本身必须命中两条写法（否则用例空转）");
+  assert.notEqual(
+    bare.hits[0].fullText,
+    bare.hits[1].fullText,
+    "`yield`⏎表达式 与 `yield 表达式` 语义不同，形态键必须不同（去掉换行标记会合并两种程序）",
+  );
+
+  const applied = scanProbe(src, [
+    { file: bare.file, snippet: "[...arr].sort", reason: "同时覆盖两种 yield 语义的过宽片段" },
+  ]);
+  assert.equal(applied.hits.length, 2, "两种 yield 语义都不得被同一条登记放行（fail-closed）");
+  assert.equal(applied.diagnostics.length, 1, "过宽片段必须产出诊断");
+});
+
+test("形态键含命中所在语句种类：`return [...x].sort()` 与 `return`⏎`[...x].sort()` 必须不同（R397-L1）", () => {
+  // 命中**之外**的 ASI：前者的排序结果被 return（函数返回排序副本）；
+  // 后者是 `return;` + 独立的表达式语句（函数返回 undefined，排序结果被丢弃）。
+  // 两条命中的 token 序列 **完全相同**（都没有敏感处的换行），只有所在语句种类不同。
+  const src = [
+    "function first(arr: number[]) {",
+    "  return [...arr].sort((x, y) => x - y);",
+    "}",
+    "function second(arr: number[]) {",
+    "  return",
+    "  [...arr].sort((x, y) => x - y);",
+    "}",
+    "",
+  ].join("\n");
+
+  const bare = scanProbe(src, []);
+  assert.equal(bare.hits.length, 2, "探针本身必须命中两条写法（否则用例空转）");
+  assert.match(
+    bare.hits[0].fullText,
+    /^ReturnStatement /,
+    `命中所在语句种类必须进入形态键：${bare.hits[0].fullText}`,
+  );
+  assert.match(
+    bare.hits[1].fullText,
+    /^ExpressionStatement /,
+    `ASI 换行后命中落在独立表达式语句上：${bare.hits[1].fullText}`,
+  );
+  assert.notEqual(
+    bare.hits[0].fullText,
+    bare.hits[1].fullText,
+    "返回排序结果 与 丢弃排序结果（函数返回 undefined）是不同程序，形态键必须不同",
+  );
+
+  const applied = scanProbe(src, [
+    { file: bare.file, snippet: "[...arr].sort", reason: "同时覆盖「返回值 / 丢弃值」两种写法" },
+  ]);
+  assert.equal(applied.hits.length, 2, "两种写法都不得被同一条登记放行（fail-closed）");
+  assert.equal(applied.diagnostics.length, 1, "过宽片段必须产出诊断");
+});
+
