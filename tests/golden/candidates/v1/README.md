@@ -93,7 +93,7 @@ release 必须存在。`load_dir` 另外检查 id 全局唯一与 8 类硬例齐
 | `b2-va-no-trackno.jsonl` | `va_compilation` | 1 | train | auto | 正确合辑**整张缺轨号 + 2 首缺时长**（轨号/时长维按 0.5 中性）vs 轨号时长齐全但整张拍平且少 1 首的源（margin 0.1927） |
 | `b2-multi-disc-disc2-missing.jsonl` | `multi_disc` | 1 | train | auto | 拍平的正确双碟（第二碟轨号整体错位、轨号维被罚 0.9×0.10）vs **第二碟只回 4 首**的部分源（13/18）vs 单碟精选（margin 0.4949） |
 | `b2-multi-disc-per-disc-split.jsonl` | `multi_disc` | 1 | holdout | auto | **按碟分开发布**的两条 release（碟名只差标点与碟号，归一化后只差 1/2 两个数字；各覆盖 8/16）vs 合为一张的拍平版 vs 2017 Remastered（14/16、年份错）（margin 0.3145） |
-| `b2-wrong-year-reissue-bonus.jsonl` | `wrong_year_duplicate` | 1 | train | auto | 可信度更高的 **2004 精选再版**（只回 8 首原曲 + 2 首 bonus、年份错、专辑名不同）不能抢 1992 原版；与 `a-wrong-year-duplicate`（两源完全相同只差 1 年 → review）形成对照。**承重信号如实登记：缺 2 首原曲 −0.187（margin 0.2438 的 76.7%）、年份 −0.040（16.4%）、专辑名 −0.021（8.6%）、可信度 +0.0042**——年份**不是**主要承重项（`year_sim` 单维只有 0.04 权重 < margin 0.05，单靠年份永远判不下去，见「已知缺口」）。候选 track_count 与本地同为 10 ⇒ **不依赖轨数罚分**（去掉轨数罚分的变异下判定不变） |
+| `b2-wrong-year-reissue-bonus.jsonl` | `wrong_year_duplicate` | 1 | train | auto | 可信度更高的 **2004 精选再版**（只回 8 首原曲 + 2 首 bonus、年份错、专辑名不同）不能抢 1992 原版；与 `a-wrong-year-duplicate`（两源完全相同只差 1 年 → review）形成对照。**承重信号如实登记（占比＝各项对 margin 的贡献 / margin，统一口径）：缺 2 首原曲 0.1983（81.3%）、年份 0.032（13.1%）、专辑名 0.0168（6.9%）、可信度 −0.0034（−1.4%），合计 0.2437 ≈ margin 0.2438**；另一分组（缺曲项按诱饵每曲分×2/10、维度项不缩放）写作 **0.187 + 0.040 + 0.021 − 0.0042 = 0.2438**——两种分组精确求和相同，只是把同一总和拆在「2 首未匹配」与「8 对已匹配」之间。年份**不是**主要承重项（`year_sim` 单维只有 0.04 权重 < margin 0.05，单靠年份永远判不下去，见「已知缺口」）。候选 track_count 与本地同为 10 ⇒ **不依赖轨数罚分**（去掉轨数罚分的变异下判定不变） |
 | `b2-no-match-bootleg-live.jsonl` | `no_plausible_candidate` | 1 | train | none | 现场 bootleg：源只回同歌手其它发行；精选里 8 首同名曲是**另一个现场版**（时长差 35 秒以上 → 同名曲对全被 10 秒硬约束挡住）；单曲源只覆盖 1/8（top 0.0916） |
 | `b2-script-mixed-candidate.jsonl` | `script_variant` | 1 | train | auto | 本地繁体；**同一条候选内部繁简混排**（真实拼装源），靠曲目完整压过多 2 首 bonus 的更高可信度源（margin 0.0988） |
 | `b2-short-cjk-no-trackno.jsonl` | `short_cjk` | 1 | train | auto | 单字专辑名《红》+ 单字曲名（红/以后）；正确候选**整张缺轨号**；1997 现场版时长 +60 秒以上（同曲对全被硬约束挡住）；2 首部分源与 KTV 版（margin 0.2390） |
@@ -137,15 +137,16 @@ round 2 曾追加 `b2-feat-candidate-drops-collab`（《广岛之恋》「候选
 `artist_set_similarity` 的 0.7 宽容成为承重信号。round 3 实跑证明那是**重复覆盖**，已删除：
 
 - `0.7 → 1.0` 变异下打红 4 条：新 `hiroshima` + **既有** `b-feat-yuanfen`（train）、
-  `b-feat-jintian` / `b-feat-collab-jay-ashin`（holdout）；删除新夹具后 **train 仍由
+  `b-feat-jintian` / `feat-collab.jsonl`（holdout）；删除新夹具后 **train 仍由
   `b-feat-yuanfen`（`cand-feat-collab-leehom-tan`）单独打红** ⇒ 0.7 分支本来就有覆盖；
 - 原 note 的卖点「几乎同分、宽容度一改就翻」也不成立：新夹具 margin 0.0753，而既有
   `leehom-tan` 0.0695、`tank-jolin` 0.0624 **更薄**；且原 note 的「与既有不同」与本节
   M3 行「既有 `b-feat-yuanfen` 也 auto→review」自相矛盾；
 - 该夹具还把《广岛之恋》的真实 credit 写错（真实是莫文蔚 & 张洪量，原写张学友）。
 
-**已知覆盖：`sb ⊂ sa → 0.7`（候选丢合作歌手）由既有 `feat-collab.jsonl` / `b-feat-yuanfen` /
-`b-feat-jintian` / `b-feat-collab-jay-ashin` 覆盖；批次 3 不新增该分支覆盖。**
+**已知覆盖：`sb ⊂ sa → 0.7`（候选丢合作歌手）由既有 3 条夹具覆盖——
+`feat-collab.jsonl`（`cand-feat-collab-jay-ashin`）/ `b-feat-yuanfen`（`cand-feat-collab-leehom-tan`）/
+`b-feat-jintian`（`cand-feat-collab-tank-jolin`）；批次 3 不新增该分支覆盖。**
 批次 3 只保留 `0.9` 分支的**诱饵侧**对照（`b2-feat-candidate-extra-collaborator`）——
 该分支此前在批次 3 里只落在正确候选一侧（M4 方向），诱饵侧此前无覆盖。
 
@@ -158,7 +159,7 @@ round 2 曾追加 `b2-feat-candidate-drops-collab`（《广岛之恋》「候选
 |---|---|---|
 | M1 | 去掉全角→半角折叠（`search.rs` 的 `fold_fullwidth`） | `b2-japanese-fullwidth-latin`：auto → review（top 0.9940 → 0.7260）⇒ **转红**（仅此 1 条判定变化） |
 | M2 | 0.9 宽容取消（`artist_set_similarity` 的 `sa ⊂ sb → 1.0`） | **仅** `b2-feat-candidate-extra-collaborator`：auto → review（margin 0.0607 → 0.0427）⇒ **转红** |
-| M3 | 0.7 宽容取消（`sb ⊂ sa → 1.0`） | 既有 **`b-feat-yuanfen`（train）**auto → review ⇒ **转红**；另有既有 `b-feat-collab-jay-ashin` / `b-feat-jintian`（holdout）也 auto → review。**0.7 分支由既有夹具承重，批次 3 不新增** |
+| M3 | 0.7 宽容取消（`sb ⊂ sa → 1.0`） | 既有 **`b-feat-yuanfen`（train）**auto → review ⇒ **转红**；另有既有 `b-feat-jintian` / `feat-collab.jsonl`（holdout）也 auto → review。**0.7 分支由既有 3 条夹具承重，批次 3 不新增** |
 | M4 | 0.9 宽容收紧成 0.7 | `b2-feat-local-lost-collab`：auto → review（margin 0.0774 → 0.0414）⇒ **转红** |
 | M5 | 去掉轨数罚分（`score_album`） | 7 条转红（script_variant×3、empty_tags×2、short_cjk×1、script-mixed）；**`b2-wrong-year-reissue-bonus` 不受影响**（候选 track_count 与本地同为 10 ⇒ 罚分恒 0） |
 | M6 | 去掉 10 秒时长硬约束（`align::MAX_DURATION_DIFF`） | **0 条判定变化** ⇒ 该项**零覆盖**（见「已知缺口」）；`b2-no-match-bootleg-live` 的 top 分 0.0916 → 0.4620，仍判 none（`none` 期望分辨率不足） |
@@ -373,8 +374,10 @@ M2 也会把 `b2-feat-local-lost-collab` 的 top 分从 0.9772 抬到 0.9952 而
 - **`year_sim` 单维只有 0.04 权重 < margin 0.05**：所以「年份错」**单独**永远无法把
   「更可信的错年再版」判下去——两源除此之外完全相同时只会落 review（那正是
   `a-wrong-year-duplicate` 的形态）。`b2-wrong-year-reissue-bonus` 的 auto 期望因此必须叠加
-  第二个信号（缺 2 首原曲），承重信号占比已在该夹具 note 与本表如实登记（缺曲 76.7% /
-  年份 16.4% / 专辑名 8.6%）；这不是夹具写错，而是口径的必然结果。
+  第二个信号（缺 2 首原曲），承重信号占比已在该夹具 note 与本表如实登记（统一口径：
+  缺曲 81.3% / 年份 13.1% / 专辑名 6.9% / 可信度 −1.4%；另一分组
+  0.187 + 0.040 + 0.021 − 0.0042 = 0.2438，两种分组精确求和相同）；这不是夹具写错，
+  而是口径的必然结果。
 - **本批没有新增 `review` 形态**：批次3 的 13 条都是 auto/none（理由见「为什么没采用
   『保留 2017、把期望写成 review』」一节）；review 覆盖仍靠 `a-wrong-year-duplicate` /
   `b-empty-pengyou` / `b-japanese-lemon` / `empty-tags` 四条，本轮只做了事实校正，没有补新的
