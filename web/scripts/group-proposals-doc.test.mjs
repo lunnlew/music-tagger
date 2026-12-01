@@ -151,7 +151,8 @@ function literalSpansOf(src) {
  * @returns {string} 抹掉字面量文本后的副本（与 `src` 等长）
  */
 function maskLiterals(src) {
-  const spans = [...literalSpansOf(src)].sort((a, b) => a[0] - b[0]);
+  // literalSpansOf 本来就返回新数组，无需再浅拷贝（#337）；toSorted 同样不改原数组。
+  const spans = literalSpansOf(src).toSorted((a, b) => a[0] - b[0]);
   let masked = "";
   let cursor = 0;
   for (const [start, end] of spans) {
@@ -872,5 +873,196 @@ test("被否定的措辞写在标点 token 处仍会让守卫变红，写在字�
   assertNoDeniedClaim(
     extractCommentScope(inString),
     "（字符串字面量里的措辞不得触发负向断言）",
+  );
+});
+
+// ---- R332-F1：自检不得只钉**一条路径**（负向正则的宽度 / 分支，JSDoc 的 `/**`，声明定位的导出优先） ----
+//
+// 上面 R296-L3 只钉了「`所以` + 零间隙」这一条路径。于是下面四种把正则 / 定位**静默收窄**的
+// 一行改动都能让本文件全绿（改前实测 14/14 pass）：
+//   1) `DENIED_CLAIM_RE` 的 `{0,12}` → `{0,0}`（宽度归零）；
+//   2) `(所以|因此|故)` → `(所以)`（砍掉两个连接词分支）；
+//   3) `leadingJsDocOf` 的 `src.startsWith("/**", range.pos)` → `src.startsWith("/*", …)`
+//      （把普通块注释也当成 JSDoc）；
+//   4) `findGroupProposalsDecl` 的 `exported ?? candidates[0]` → `candidates[0]`
+//      （丢掉「导出优先」）。
+// 下面逐条钉**边界**（不是多测几个正常输入）：刚好在上限内 vs 刚好越界一格、每个连接词分支、
+// `/*` 与 `/**` 的可区分形态、导出声明排在非导出同名声明**之后**的形态。
+
+/**
+ * `DENIED_CLAIM_RE` 的间隙上限（**硬编码**，不从正则里推）。
+ * 正则字面量是 `/(所以|因此|故)[^。；\n]{0,12}不破坏风险序/` → 上限 = 12。
+ * ⚠️ 故意不从 `DENIED_CLAIM_RE.source` 解析这个数字：那样 `{0,12}` 被改成 `{0,0}` 后
+ * 用例会跟着变，自检就失去意义了（正是 R332-F1 要堵的那类静默收窄）。
+ */
+const DENIED_CLAIM_MAX_GAP = 12;
+/** 间隙填充字符：不得落在正则排除类「。」「；」换行内。 */
+const GAP_FILLER = "0123456789ABCDEF";
+
+test("主负向断言的宽度边界：间隙 = 上限必须抛错，上限 + 1 必须不抛错（R332-F1）", () => {
+  const gapAtLimit = GAP_FILLER.slice(0, DENIED_CLAIM_MAX_GAP);
+  const gapOverLimit = GAP_FILLER.slice(0, DENIED_CLAIM_MAX_GAP + 1);
+  // 前提自检：两个作用域确实只差一格，且填充字符不触发正则的排除类。
+  assert.equal(
+    gapOverLimit.length,
+    gapAtLimit.length + 1,
+    "两个间隙必须只差一个字符，否则这条用例钉不住边界",
+  );
+  assert.ok(
+    !/[。；\n]/.test(gapAtLimit + gapOverLimit),
+    "间隙填充不得包含正则排除类字符（。；换行）",
+  );
+
+  // 边界内：必须命中。`{0,12}`→`{0,0}` 这类收窄会让这里红（收窄 = fail open）。
+  assert.throws(
+    () => assertNoDeniedClaim(`所以${gapAtLimit}不破坏风险序`),
+    /不得再出现/,
+    `间隙 = ${DENIED_CLAIM_MAX_GAP}（正则上限）必须仍算违规；把 {0,12} 收窄（例如 {0,0}）这里就该红`,
+  );
+  // 越界一格：不得命中。把上限放宽（例如 {0,13}）会让这里红（过度收严同样是口径漂移）。
+  assert.doesNotThrow(
+    () => assertNoDeniedClaim(`所以${gapOverLimit}不破坏风险序`),
+    undefined,
+    `间隙 = ${DENIED_CLAIM_MAX_GAP + 1}（超出正则上限）不得算违规；放宽上限这里就该红`,
+  );
+});
+
+test("主负向断言覆盖全部连接词分支：因此 / 故 也必须抛错（R332-F1）", () => {
+  for (const connective of ["所以", "因此", "故"]) {
+    const scope = `${connective}不破坏风险序`;
+    assert.ok(
+      DENIED_CLAIM_RE.test(scope),
+      `连接词「${connective}」必须仍被 DENIED_CLAIM_RE 命中；把 (所以|因此|故) 砍成 (所以) 这里就该红`,
+    );
+    assert.throws(
+      () => assertNoDeniedClaim(scope),
+      /不得再出现/,
+      `连接词「${connective}」+ 被否定措辞必须让主负向断言抛错`,
+    );
+  }
+});
+
+// ---- R332-F1-3：只有 `/**` 才是 JSDoc；普通 `/*` 块注释与字面量里的 `/**` 都不得被切成 groupDoc ----
+//
+// `leadingJsDocOf` 用 `src.startsWith("/**", range.pos)` 判别 JSDoc。改成 `"/*"` 后，
+// **普通块注释**也会被当成 JSDoc；R296-L1 的三个场景里真 JSDoc 本身就以 `/**` 开头，
+// 所以那个一行改动全绿（实测）。这里补三种能区分的形态：
+//   (a) 真 JSDoc 与声明之间夹一条 `/* ... */`（不是 JSDoc）→ 必须仍取前面的真 JSDoc；
+//   (b) 声明前只有 `/* ... */`、没有任何 `/**` → groupDoc 必须是空串；
+//   (c) 声明前是含 `/**` 的**字符串字面量** → 不是注释，groupDoc 必须是空串（不得从字面量中间切开）。
+
+/** 合成场景 D：真 JSDoc 之后、声明之前夹一条普通块注释（不是 JSDoc）。 */
+const SYNTHETIC_PLAIN_COMMENT_BEFORE_DECL = [
+  "/**",
+  " * 真实 JSDoc：分组优先，跨组不保证严格全局风险序。",
+  " */",
+  "/* 普通块注释：不是 JSDoc，不得被当成 groupProposals 的文档。 */",
+  "export function groupProposals(items) {",
+  "  return items;",
+  "}",
+  "",
+].join("\n");
+
+/** 合成场景 E：声明前只有普通块注释，没有 `/**` 开头的 JSDoc。 */
+const SYNTHETIC_PLAIN_COMMENT_ONLY = [
+  "/* 普通块注释：不是 JSDoc。 */",
+  "export function groupProposals(items) {",
+  "  return items;",
+  "}",
+  "",
+].join("\n");
+
+/** 合成场景 F：声明前是含 `/**` 的字符串字面量（不是注释）。 */
+const SYNTHETIC_JSDOC_DELIM_IN_LITERAL = [
+  'const __probe = "/** 字面量里的 JSDoc 定界符 */";',
+  "export function groupProposals(items) {",
+  "  return items;",
+  "}",
+  "",
+].join("\n");
+
+test("只有 `/**` 才算 JSDoc：普通块注释与字面量里的 `/**` 都不得被切成 groupDoc（R332-F1）", () => {
+  // (a) 真 JSDoc 后面紧跟一条普通块注释：必须仍取真 JSDoc。
+  const docA = groupDocOf(SYNTHETIC_PLAIN_COMMENT_BEFORE_DECL);
+  assert.ok(
+    docA.startsWith("/**") && docA.endsWith("*/"),
+    "groupDoc 必须是一整块 JSDoc（/** … */）",
+  );
+  assert.ok(
+    docA.includes("真实 JSDoc：分组优先"),
+    "声明前紧邻的普通 /* */ 不得把真 JSDoc 挤掉（成块 trivia 里最后一个以 /** 开头的才是 JSDoc）",
+  );
+  assert.ok(
+    !docA.includes("普通块注释"),
+    '普通 /* */ 不是 JSDoc，不得被当成文档；把 startsWith("/**") 收窄成 "/*" 这里就该红',
+  );
+
+  // (b) 只有普通块注释：groupDoc 必须是空串。
+  assert.equal(
+    groupDocOf(SYNTHETIC_PLAIN_COMMENT_ONLY),
+    "",
+    '声明前只有普通 /* */、没有 /** 时 groupDoc 必须是空串；把 "/**" 放宽成 "/*" 这里就该红',
+  );
+
+  // (c) 含 `/**` 的字符串字面量不是注释：不得被切成 JSDoc。
+  const docC = groupDocOf(SYNTHETIC_JSDOC_DELIM_IN_LITERAL);
+  assert.equal(
+    docC,
+    "",
+    "字符串字面量里的 `/**` 不是注释，groupDoc 必须是空串",
+  );
+  assert.ok(
+    !docC.includes("字面量里的 JSDoc 定界符"),
+    "不得从字符串字面量中间的 `/**` 处切开当成 JSDoc",
+  );
+});
+
+// ---- R332-F1-4：同名声明有多个候选时，文档必须取自**导出**的那个 ----
+//
+// `findGroupProposalsDecl` 用 `exported ?? candidates[0]` 兜底。改成 `candidates[0]` 后，
+// 「先有内部同名实现、后有导出声明」的源码会取错文档；R296-L1 的合成源码里都只有一个候选，
+// 所以那个一行改动全绿（实测）。这里把非导出声明放在**前面**，并同时钉住兜底分支。
+
+/** 合成场景 G：非导出的同名声明在前，导出声明在后。 */
+const SYNTHETIC_EXPORTED_AFTER_INTERNAL = [
+  "/**",
+  " * 内部实现的 JSDoc：内部实现不得被当成 groupProposals 的文档。",
+  " */",
+  "function groupProposals(items) {",
+  "  return items;",
+  "}",
+  "/**",
+  " * 导出 JSDoc：分组优先，跨组不保证严格全局风险序。",
+  " */",
+  "export function groupProposals(items) {",
+  "  return items;",
+  "}",
+  "",
+].join("\n");
+
+test("同名声明多个时 groupDoc 取导出那个，而不是 candidates[0]（R332-F1）", () => {
+  const doc = groupDocOf(SYNTHETIC_EXPORTED_AFTER_INTERNAL);
+  assert.ok(
+    doc.includes("导出 JSDoc"),
+    "groupDoc 必须取自导出声明（exported 优先），即使它排在非导出同名声明之后",
+  );
+  assert.ok(
+    !doc.includes("内部实现的 JSDoc"),
+    "非导出的同名声明排在前时不得被当成文档；exported ?? candidates[0] 退化成 candidates[0] 这里就该红",
+  );
+
+  // 兜底方向也钉住：没有任何导出声明时，仍要取唯一候选的 JSDoc（`?? candidates[0]` 不得被整体删掉）。
+  const onlyInternal = [
+    "/**",
+    " * 唯一 JSDoc：分组优先，跨组不保证严格全局风险序。",
+    " */",
+    "function groupProposals(items) {",
+    "  return items;",
+    "}",
+    "",
+  ].join("\n");
+  assert.ok(
+    groupDocOf(onlyInternal).includes("唯一 JSDoc"),
+    "没有导出声明时必须回退到唯一候选的 JSDoc（candidates[0] 兜底不得被删）",
   );
 });
