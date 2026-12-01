@@ -608,7 +608,10 @@ function hitFormOf(node, sf) {
   const collect = (n) => {
     const children = n.getChildren(sf);
     if (children.length === 0) {
-      tokens.push(n.getText(sf));
+      // 空 `SyntaxList`（例如无参调用的 arguments）也会走到叶子分支，其 `getText` 是空串；
+      // 直接 push 会让 join 后出现 `reverse (  )` 这样的双空格（R397-L3）。
+      const text = n.getText(sf);
+      if (text.length > 0) tokens.push(text);
       return;
     }
     for (const child of children) collect(child);
@@ -727,7 +730,7 @@ function applyAllowlist(hits, list) {
       diagnostics.push(
         `例外片段 ${JSON.stringify(entry.snippet)}（${entry.file}）同时覆盖 ${forms.size} 种命中形态：` +
           `${[...forms].map((text) => JSON.stringify(text)).join(" / ")} ⇒ 已不放行` +
-          `（片段过宽，请写得更具体，只指向一种形态；形态按命中的完整文本判定，` +
+          `（片段过宽，请写得更具体，只指向一种形态；形态按命中的 token 序列判定，` +
           `不是首行、不是方法名、也不是命中条数）`,
       );
       continue;
@@ -1018,7 +1021,7 @@ test("例外登记被扫描采信：唯一片段只放行它覆盖的命中，�
   assert.deepEqual(scanTree().diagnostics, [], "仓库自身的例外登记不得产生过宽片段诊断");
 });
 
-// ---------- 命中级唯一性：形态键必须是「完整文本」，不是首行 / 方法名 / 条数 ----------
+// ---------- 命中级唯一性：形态键必须是「完整 token 序列」，不是首行 / 方法名 / 条数 ----------
 //
 // R379-M1：PR #379 的形态键用的是 `hit.text`——命中的**首行**。多行链式命中的首行相同
 //   （`[...x]\n  .sort(...)` 与 `[...x]\n  .reverse()` 都以 `[...x]` 开头）⇒ 形态数恒为 1
@@ -1188,4 +1191,56 @@ test("命中形态跨行归一化：多行与单行同一写法属一种形态 �
     "同一种形态不得因跨行写法被算成两种而 fail-closed（R386-L1 现状是误拒）",
   );
   assert.deepEqual(applied.diagnostics, [], "形态相同不应被诊断成「片段过宽」");
+});
+
+// ---------- 形态键必须是 token 序列：字面量内部空白有语义（R397-M1） ----------
+//
+// `hitFormOf` 不直接 `replace(/\s+/g, "")`（去掉所有空白）的理由必须有用例钉住，否则把实现
+// 换成「去所有空白」会合并**不同**写法而全库恒绿：`"en US"` 与 `"enUS"`、`/a b/` 与 `/ab/`
+// 是不同代码，却被算成一种形态 ⇒ 覆盖两者的宽片段登记被静默接受（`hits=0, diag=[]`，fail-open）。
+// token 序列保留字面量原文 ⇒ 两种形态 ⇒ 让每条登记只放行一种形态（fail-closed）。
+
+test("形态键保留字面量内部空白：去所有空白会合并不同写法 ⇒ 宽片段仍须 fail-closed（R397-M1）", () => {
+  const probes = [
+    {
+      name: '字符串字面量 "en US" / "enUS"',
+      src: [
+        "const arr = [3, 1, 2];",
+        'const a = [...arr].sort((x, y) => x.localeCompare(y, "en US"));',
+        'const b = [...arr].sort((x, y) => x.localeCompare(y, "enUS"));',
+        "",
+      ].join("\n"),
+    },
+    {
+      name: "正则字面量 /a b/ vs /ab/",
+      src: [
+        "const arr = [3, 1, 2];",
+        "const a = [...arr].sort((x, y) => (/a b/.test(x) ? 1 : -1));",
+        "const b = [...arr].sort((x, y) => (/ab/.test(x) ? 1 : -1));",
+        "",
+      ].join("\n"),
+    },
+  ];
+
+  for (const { name, src } of probes) {
+    const bare = scanProbe(src, []);
+    assert.equal(bare.hits.length, 2, `${name}：探针必须命中两条写法（否则用例空转）`);
+    assert.notEqual(
+      bare.hits[0].fullText,
+      bare.hits[1].fullText,
+      `${name}：字面量内部空白有语义，形态键不得把两条写法合并（去掉所有空白会 fail-open）`,
+    );
+
+    const applied = scanProbe(src, [
+      { file: bare.file, snippet: "[...arr].sort", reason: "同时覆盖两种形态的过宽片段" },
+    ]);
+    assert.equal(applied.hits.length, 2, `${name}：两种形态都不得被宽片段放行（fail-closed）`);
+    assert.equal(applied.diagnostics.length, 1, `${name}：宽片段必须产出诊断`);
+  }
+});
+
+test("形态键不得为空 token 残留双空格（R397-L3）", () => {
+  const [hit] = scanProbe(["const arr = [1];", "const rev = [...arr].reverse();", ""].join("\n"), []).hits;
+  assert.ok(hit, "探针必须命中无参 reverse（否则用例空转）");
+  assert.doesNotMatch(hit.fullText, / {2}/, `空参数列表不得在形态键里留下双空格：${hit.fullText}`);
 });
