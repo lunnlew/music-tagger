@@ -493,28 +493,6 @@ pub fn cache_usable(cached: &Cached, fp_hash: &str, stored_fp_hash: &str, now: i
         && now - cached.fetched_at < ttl_for(&cached.status)
 }
 
-/// 结果缓存键（同一曲目只查一次，除非强制刷新）
-#[allow(dead_code)]
-fn result_key(track_id: i64) -> String {
-    format!("acoustid.result.{track_id}")
-}
-
-#[allow(dead_code)]
-pub fn cached_result(conn: &Connection, track_id: i64) -> Option<LookupResult> {
-    let raw = get_pref(conn, &result_key(track_id))?;
-    serde_json::from_str(&raw).ok()
-}
-
-#[allow(dead_code)]
-pub fn store_result(
-    conn: &Connection,
-    track_id: i64,
-    res: &LookupResult,
-) -> Result<(), rusqlite::Error> {
-    let raw = serde_json::to_string(res).unwrap_or_else(|_| "{}".into());
-    set_pref(conn, &result_key(track_id), &raw)
-}
-
 /// AcoustID 的 fingerprint 参数只接受 fpcalc 默认输出的「压缩」格式，
 /// 不接受 -raw 的整数序列（会返回 invalid fingerprint）。
 /// 所以查询时对文件重跑一次 fpcalc（不带 -raw）。
@@ -1003,6 +981,75 @@ mod tests {
             fetched_at: now,
         };
         assert!(!cache_usable(&err, "h1", "h1", now));
+    }
+
+    /// 契约：**`cache_put` / `cache_get` 这条结果缓存路径只写 `acoustid_cache` 表**。
+    ///
+    /// 历史上这里还有一套 `acoustid.result.{track_id}` 的 preference 影子缓存
+    /// （`result_key` / `cached_result` / `store_result`），调用点拆掉后成了死代码，
+    /// 已于 2026-12-01 删除。本用例只覆盖 `cache_put` 这条生产写路径：落库后必须能从
+    /// `cache_get` 原样取回，且 preference 表里不出现该前缀的影子行。
+    /// 覆盖不到的部分（有人把影子写入加回 `lookup()` 等别处）由源码级用例
+    /// `production_code_has_no_preference_result_key` 兜住。
+    #[test]
+    fn result_cache_lives_in_acoustid_cache_not_preference() {
+        let c = conn();
+        c.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/m')",
+            [],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO track (id, library_id, path_key, rel_path) VALUES (7, 1, 'a', 'a.flac')",
+            [],
+        )
+        .unwrap();
+
+        cache_put(&c, 7, "fp-hash", "miss", None).unwrap();
+        let got = cache_get(&c, 7).expect("结果缓存必须落在 acoustid_cache 表里");
+        assert_eq!(got.status, "miss");
+        assert_eq!(got.payload, None);
+
+        let shadowed: i64 = c
+            .query_row(
+                "SELECT COUNT(*) FROM preference WHERE key LIKE 'acoustid.result.%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            shadowed, 0,
+            "结果缓存只能落 acoustid_cache；preference 里不允许再出现 acoustid.result.* 影子行"
+        );
+    }
+
+    /// 源码级守卫：被删的 preference 结果缓存键名不得以任何形式回到**生产代码**里。
+    ///
+    /// 行为用例只覆盖 `cache_put` 一条路径；有人把影子键加回 `lookup()` 或别的生产位置，
+    /// 行为用例看不出来。这里用 `include_str!` 读编译期快照，断言切分点之前的生产代码
+    /// 里不存在该键名的字面量。
+    ///
+    /// 自我误伤规避：只取 `mod tests` 模块**之前**的片段做断言，本测试模块（含本条用例、
+    /// 以及上面 doc 里提到该键名的地方）都在切分点之后，不会被自己匹配到。
+    /// 切分点用 `#[cfg(test)]` + `mod tests {` 的组合标记（本文件另有一处独立的
+    /// `#[cfg(test)]` 测试辅助函数，单用前者会切早），该组合在文件中唯一。
+    /// 同时断言切出来的片段确实含 `fn cache_put` / `acoustid_cache`，防止切分点位置
+    /// 意外变化后断言变空转。
+    #[test]
+    fn production_code_has_no_preference_result_key() {
+        let src = include_str!("acoustid.rs");
+        let cut = src
+            .find("#[cfg(test)]\nmod tests {")
+            .expect("本文件必须仍有 `#[cfg(test)] mod tests` 模块作为切分点");
+        let production = &src[..cut];
+        assert!(
+            production.contains("fn cache_put") && production.contains("acoustid_cache"),
+            "切分点应落在结果缓存实现之后；否则本断言会退化成空转"
+        );
+        assert!(
+            !production.contains("acoustid.result."),
+            "生产代码里不允许再出现 preference 结果缓存键名：结果缓存只走 acoustid_cache"
+        );
     }
 
     #[test]
