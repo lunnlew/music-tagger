@@ -119,7 +119,7 @@ release 必须存在。`load_dir` 另外检查 id 全局唯一与 8 类硬例齐
 | `b3-feat-credit-duplicate.jsonl` | `feat_collab` | 1 | train | auto | 同一张对唱专辑被多源返回、**credit 写法不同**：本地「郑中基 & 张学友」；正确源「郑中基 feat. 张学友」（集合相同 ⇒ 1.0）；Discogs 反序「张学友 / 郑中基」+ 2 首 Karaoke bonus（0.8732）、酷狗「宣传版」抹掉合作歌手（0.7 分支，叠加 +8 秒与专辑名扣分，0.9096）、KKBOX 现场版 +70 秒（0.0000）→ 0.9940（margin 0.0844）。覆盖 feat./&/「/」/反序四种命名差异 |
 | `b3-va-missing-duration.jsonl` | `va_compilation` | 1 | train | auto | 合辑 10 首里 3 首**缺时长**；正确源逐曲 credit（0.9682）；网易云拍平 VA（艺术家维按 0.5，少 0.09）且可信度更高 0.92（0.8812）；酷狗同系列 Vol.2（0.2632）；KKBOX 整张伴奏版（标题 0.5，0.6810）→ margin 0.0870。测「缺时长 + 拍平 VA 仍不能赢逐曲 credit」 |
 | `b3-japanese-limited-bonus.jsonl` | `japanese` | 1 | train | auto | 本地**全角拉丁**专辑名/首曲名（ＢＯＯＴＬＥＧ / ＬＯＳＥＲ），正确源半角（折叠后才相等，0.9928）；Discogs 初回限定盤多 2 首 bonus（0.8742）、utanet 全罗马字（艺人+曲名跨文字，0.5472）、KKBOX +65 秒现场（只剩 1 对巧合配上，0.0487）→ margin 0.1186。全角折叠 + 初回限定盤 bonus |
-| `b3-wrong-year-reissue-review.jsonl` | `wrong_year_duplicate` | 1 | holdout | review | 同一张碟的**重复条目**：曲目/时长完全一致，只差专辑名 (再版)、年份差 1 年、可信度差 0.02 ⇒ 0.9940 vs 0.9718，margin **0.0222** < 0.05 → 应复核（与 `a-wrong-year-duplicate` 的「只差 1 年」同源，但差异落在专辑名与可信度）；另有 4 首部分源与 +60 秒现场版（只剩 3 对巧合配上） |
+| `b3-wrong-year-reissue-review.jsonl` | `wrong_year_duplicate` | 1 | holdout | review | 同一张碟的**重复条目**：曲目/时长完全一致，只差专辑名 (再版)、年份差 1 年、可信度差 0.02 ⇒ 0.9940 vs 0.9718，margin **0.0222** < 0.05（年份差 1 年按 `|Δ|≤1 → 1.0` 计 0 贡献；margin 全部来自专辑名 0.021 + 可信度 0.0012） → 应复核（与 `a-wrong-year-duplicate` 的「只差 1 年」同源，但差异落在专辑名与可信度）；另有 4 首部分源与 +60 秒现场版（只剩 3 对巧合配上） |
 | `b3-no-match-campus-bootleg.jsonl` | `no_plausible_candidate` | 1 | train | none | 1998 校园现场 bootleg，任何源都没有这张发行：MB 只回 2005 精选 16 首（轨数罚 0.50，top 0.0838）、Discogs 20 首致敬合辑（翻唱艺人完全不同，0.0000）、KKBOX 单曲（1/6 覆盖，0.0000）⇒ top 0.0838 < 0.50 → none |
 
 批次 4 之后各类张数（合计 46）：`script_variant` 4、`short_cjk` 4、`live_remaster` 6、
@@ -192,13 +192,13 @@ round 2 曾追加 `b2-feat-candidate-drops-collab`（《广岛之恋》「候选
 
 | 变异 | 改动 | 判定变化（`cargo test -p mt-eval` 转红的条目） |
 |---|---|---|
-| M1 | 去掉全角→半角折叠（`search.rs` 的 `fold_fullwidth`） | `b2-japanese-fullwidth-latin`：auto → review（top 0.9940 → 0.7260）⇒ **转红**（仅此 1 条判定变化）；批次 4 的 `b3-japanese-bootleg-limited` top 分也从 0.9928 掉到 0.8208，但判定仍 auto（0.8208 > 0.80 且分差仍够） |
+| M1 | 去掉全角→半角折叠（`search.rs` 的 `fold_fullwidth`） | `b2-japanese-fullwidth-latin`：auto → review（top 0.9940 → 0.7260）⇒ **转红**（仅此 1 条判定变化）；批次 4 的 `b3-japanese-limited-bonus.jsonl` top 分也从 0.9928 掉到 0.8208，但判定仍 auto（0.8208 > 0.80 且分差仍够） |
 | M2 | 0.9 宽容取消（`artist_set_similarity` 的 `sa ⊂ sb → 1.0`） | **仅** `b2-feat-candidate-extra-collaborator`：auto → review（margin 0.0607 → 0.0427）⇒ **转红** |
 | M3 | 0.7 宽容取消（`sb ⊂ sa → 1.0`） | 既有 **`b-feat-yuanfen`（train）**auto → review ⇒ **转红**；另有既有 `b-feat-jintian` / `feat-collab.jsonl`（holdout）也 auto → review。**0.7 分支由既有 3 条夹具承重，批次 3 不新增** |
 | M4 | 0.9 宽容收紧成 0.7 | `b2-feat-local-lost-collab`：auto → review（margin 0.0774 → 0.0414）⇒ **转红** |
-| M5 | 去掉轨数罚分（`score_album`） | 批次 3 的 7 条（script_variant×3、empty_tags×2、short_cjk×1、script-mixed）+ 批次 4 的 4 条（`b3-multi-disc-wuyulunbi-disc2-missing`、`b3-feat-credit-duplicate`、`b3-japanese-limited-bonus`、`b3-no-match-campus-bootleg`）= **11 条转红**；**`b2-wrong-year-reissue-bonus` 不受影响**（候选 track_count 与本地同为 10 ⇒ 罚分恒 0） |
-| M6 | 去掉 10 秒时长硬约束（`align::MAX_DURATION_DIFF`） | **1 条判定变化**：`b3-live-remaster-radiohead-boundary` auto → review（bootleg 每首 +11 秒，去掉硬约束后从 0.5178 升到 0.9383，与正确源 0.9874 只差 0.049 < margin）⇒ **转红**——这项从批次 4 起有判定级承重样本；`b2-no-match-bootleg-live` 的 top 分仍 0.0916 → 0.4620 但判 none（`none` 期望分辨率不足，见「已知缺口」） |
-| M7 | `source_trust` 权重归零（**不补偿**，权重和变 0.94） | `b2-empty-missing-album`：auto → review（0.8464 → 0.7900）⇒ 转红——但这是**绝对分整体被压低跌破 0.80**，不是 trust 的判别力；其余 45 条只掉分（跌幅 0.0054–0.0564，中位 0.054，见「已知缺口」的实测口径） |
+| M5 | 去掉轨数罚分（`score_album`） | 既有 7 条（批次 1–3）（script_variant×3、empty_tags×2、short_cjk×1、script-mixed）+ 批次 4 的 4 条（`b3-multi-disc-wuyulunbi-disc2-missing`、`b3-feat-credit-duplicate`、`b3-japanese-limited-bonus`、`b3-no-match-campus-bootleg`）= **11 条转红**；**`b2-wrong-year-reissue-bonus` 不受影响**（候选 track_count 与本地同为 10 ⇒ 罚分恒 0） |
+| M6 | 去掉 10 秒时长硬约束（`align::MAX_DURATION_DIFF`） | **1 条判定变化**：`b3-live-duration-boundary.jsonl` auto → review（bootleg 每首 +11 秒，去掉硬约束后从 0.5178 升到 0.9383，与正确源 0.9874 只差 0.049 < margin）⇒ **转红**——这项从批次 4 起有判定级承重样本；`b2-no-match-bootleg-live` 的 top 分仍 0.0916 → 0.4620 但判 none（`none` 期望分辨率不足，见「已知缺口」） |
+| M7 | `source_trust` 权重归零（**不补偿**，权重和变 0.94） | `b2-empty-missing-album`：auto → review（0.8464 → 0.7900）⇒ 转红——但这是**绝对分整体被压低跌破 0.80**，不是 trust 的判别力；其余 45 条只掉分（跌幅 0.0054–0.0552，中位 0.054；含那 1 条判定变化则为 0.0054–0.0564，见「已知缺口」的实测口径） |
 | M7b | `source_trust` 权重归零但**保持权重和 1.0**（把 0.06 摊到其它维） | **0 条判定变化**（`cargo test` 全绿）⇒ `source_trust` 权重**本身零判别力覆盖** |
 
 M2 也会把 `b2-feat-local-lost-collab` 的 top 分从 0.9772 抬到 0.9952 而**判定不变**——这是
@@ -402,7 +402,7 @@ M6（0 → 1 条）。
   `replay-gate` 里**完全不可见**——判定仍是 auto、release_id 也没变。本目录用
   「承重信号与变异实证」那节的 M1–M7b 变异来补这一层（改 mt-core 一处必须让某条判定变化），
   但那是人工跑的取证，**不是 CI 门禁**；门禁本身仍只看决策与 release_id。
-- **10 秒时长硬约束**：批次 4 起有 1 条判定级承重样本 —— `b3-live-remaster-radiohead-boundary`
+- **10 秒时长硬约束**：批次 4 起有 1 条判定级承重样本 —— `b3-live-duration-boundary.jsonl`
   （酷狗 bootleg 冒用同名专辑、每首 +11 秒：M6 把 `MAX_DURATION_DIFF` 改成 100000 后它从
   0.5178 升到 0.9383，与正确源 0.9874 的分差 0.049 < margin ⇒ auto → review ⇒ 门禁转红）。
   但这仍只是**人工变异取证、不是 CI 门禁**（门禁只跑决策）；而且它只钉「>10 秒不能配」这一侧，
@@ -418,7 +418,8 @@ M6（0 → 1 条）。
   - **M7（不补偿）**：`trust` 权重直接置 0、权重和变 0.94 ⇒ 所有条目总分整体被压低，
     `b2-empty-missing-album` 从 0.8464 掉到 0.7900 ⇒ auto 变 review。这 1 条**靠绝对分跌破
     0.80**，不是 trust 的判别力；其余 45 条只掉分，**跌幅随该条 top 候选的 `source_trust`
-    与配对数而变：0.0054–0.0564，中位 0.054**（R411-4 订正后的实测口径，取代此前「普遍
+    与配对数而变：**其余 45 条 0.0054–0.0552**（把唯一判定变化的 `b2-empty-missing-album`
+    计入则为 0.0054–0.0564），中位 0.054**（R411-4 订正后的实测口径，取代此前「普遍
     −0.054」的笼统说法）。**实测方法**：worktree 内把 `Weights::default()` 的 `trust` 从 0.06
     改成 0（不补偿、权重和 0.94），`cargo run -p mt-eval -- replay` 产生的 46 条 top 分与基线
     逐条相减，46 条全部为正；跌幅 = `0.06 × top 候选 trust × (top 候选配对数 / 本地曲目数)`
@@ -446,10 +447,10 @@ M6（0 → 1 条）。
 - **半角片假名不在归一化的折半角范围**：`search::normalized` 只折 U+FF01–U+FF5E（全角 ASCII）
   与全角空格，半角片假名（U+FF66–FF9D）与全角片假名（U+30A0–U+30FF）是不同字符。
   `b2-japanese-fullwidth-latin` **刻意只用全角拉丁/数字**（会折半角）做差异形态，没有用半角カナ
-  ——那是已知缺口，写成期望会把缺口固化成「正确行为」。批次4 的 `b3-japanese-bootleg-limited`
+  ——那是已知缺口，写成期望会把缺口固化成「正确行为」。批次4 的 `b3-japanese-limited-bonus.jsonl`
   同样只用全角拉丁（ＢＯＯＴＬＥＧ / ＬＯＳＥＲ），没有引入半角カナ。两条的折叠覆盖都是
   **承重的**：M1 去掉 `fold_fullwidth` 后 `b2-japanese-fullwidth-latin` auto → review
-  （0.9940 → 0.7260），`b3-japanese-bootleg-limited` 的 top 分 0.9928 → 0.8208（判定仍 auto，
+  （0.9940 → 0.7260），`b3-japanese-limited-bonus.jsonl` 的 top 分 0.9928 → 0.8208（判定仍 auto，
   只比 0.80 高 0.0208——这正说明「分数级回归门禁看不见」的缺口）。
 - **`b-*` / `b2-*` / `b3-*` 夹具用的是「真实专辑 + 近似时长」**：曲目/标题/年份/版次按真实发行
   形态手写，时长取到秒级但不保证与某个具体版次逐秒一致（夹具只要求本地与候选**同源一致**，
