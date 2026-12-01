@@ -141,6 +141,10 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - run: npm ci --prefer-offline --no-audit
         working-directory: web
+      # web 侧守卫（死样式、注释、group-proposals 等）原本不在任何 CI job 里跑，
+      # 这里把 npm test（node --test scripts/*.test.mjs）接进 CI，让它们真的能拦人。
+      - run: npm test
+        working-directory: web
       - run: npm run build
         working-directory: web
 
