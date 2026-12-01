@@ -90,6 +90,15 @@ import ts from "typescript";
 //     { file: "…", snippet: "[...x].sort", reason: "…", form: "[ctx:bare]" }
 //   带 `form` 的登记只作用于形态键包含该约束的命中，且**仍受命中级唯一性约束**：约束后若仍覆盖多种
 //   形态，依旧 fail-closed（形态约束不是绕过安全网的后门）。
+// **`form` 的匹配面 = 整个形态键**（祖先种类链 + token 序列 + 命中内 `⏎` + `[ctx:…]` + `[yield:…]`）
+//   的**子串**匹配，不是只匹配末尾的槽位。由此有两点必须知道：
+//     - **可能误配**：命中 token 里若恰好出现 `[ctx:bare]` 这类字面量（例如字符串常量里写了它），
+//       形态键里也会出现该子串 ⇒ 约束可能匹配到**非预期**的形态。方向是 fail-closed（匹配更宽 ⇒
+//       命中级唯一性会拦下、不放行），但排障时要看诊断里列出的**候选形态键**。
+//     - **建议用带方括号的完整分量**（`[ctx:if-then]` / `[yield:delegate]`），不要只写 `ctx:` 这类
+//       片段：片段会同时匹配多种形态 ⇒ 过宽 ⇒ fail-closed。
+//   `form` **没匹配上任何形态**时会产出诊断（写明文件、片段、`form` 取值与候选形态键），不再是静默
+//   no-op（R409r2-L1′）；该文件本身没有任何命中时保持静默（无法区分「登记写错」与「违规已修」）。
 // **「命中形态」的口径（R379-M1 / R379-L1 / R386-L1 / R397-L1 / R397-H1 / R397-M1 / #407）**：形态 =
 //   命中 → 最近语句的**祖先种类链** + 命中的 **token 序列**（`hit.fullText`：AST token 文本以
 //   单空格拼接）+ **控制流槽位** `[ctx:…]` + **yield 委托** `[yield:…]`（只有命中位于 yield 操作数
@@ -1040,16 +1049,40 @@ function applyAllowlist(hits, list) {
   const diagnostics = [];
   const excused = new Set();
   for (const entry of list) {
+    // 只看**这条登记指向的文件**里的命中：登记对别的文件不适用（静默跳过，不产诊断）。
+    const inFile = hits.filter((hit) => hit.file === entry.file);
+    if (inFile.length === 0) continue;
+    const snippetMatched = inFile.filter((hit) => hit.text.includes(entry.snippet));
     // `form`（可选）是**形态约束**：只放行形态键包含该约束的命中。用于区分「同一首行文本、
     // 分处不同控制流槽位」的多形态命中（R409-M1）——没有它时，两条片段都会同时匹配两条命中，
     // 该文件既不能一条放行、也不能两条放行。
-    const matched = hits.filter(
-      (hit) =>
-        hit.file === entry.file &&
-        hit.text.includes(entry.snippet) &&
-        (entry.form === undefined || hit.fullText.includes(entry.form)),
-    );
-    if (matched.length === 0) continue;
+    const matched =
+      entry.form === undefined
+        ? snippetMatched
+        : snippetMatched.filter((hit) => hit.fullText.includes(entry.form));
+    if (matched.length === 0) {
+      // 形态约束没匹配上 ⇒ 登记是**静默 no-op**（用户看不出登记其实没生效）⇒ 产出诊断
+      // （R409r2-L1′）。诊断写明文件、片段、`form` 的实际取值与候选形态键，便于照抄正确的值。
+      if (entry.form !== undefined) {
+        const candidates = [
+          ...new Set((snippetMatched.length > 0 ? snippetMatched : inFile).map((hit) => hit.fullText)),
+        ];
+        const why =
+          snippetMatched.length > 0
+            ? `片段命中 ${snippetMatched.length} 条、但形态约束没匹配上`
+            : "片段本身就没命中该文件的任何命中";
+        diagnostics.push(
+          `例外登记 ${JSON.stringify(entry.snippet)}（${entry.file}）的形态约束 ` +
+            `${JSON.stringify(entry.form)} 未命中任何命中形态：${why}；` +
+            `该文件的候选形态键为 ${candidates.map((text) => JSON.stringify(text)).join(" / ")} ` +
+            `⇒ 本登记未放行任何命中` +
+            `（请核对 form：它必须是整个形态键（祖先种类链 + token 序列 + 命中内 ${LINE_BREAK_MARKER} + ` +
+            `控制流槽位 [ctx:…] + yield 委托 [yield:…]）的子串；建议用带方括号的完整分量，` +
+            `如 "[ctx:if-then]" / "[yield:delegate]"）`,
+        );
+      }
+      continue;
+    }
     // 形态键 = 祖先种类链 + token 序列 + 命中内受限产生式处的 `⏎` + `[ctx:…]` + `[yield:…]`
     // （R379-M1 / R379-L1 / R397-L1 / #407）：
     //   - 用首行（`hit.text`）⇒ 多行链式命中首行相同 ⇒ 形态数恒为 1 ⇒ 过宽登记被静默放行；
@@ -1064,16 +1097,24 @@ function applyAllowlist(hits, list) {
     //   - 丢掉 `yield*` 委托（`yield*` vs `yield`）⇒ 逐元素产出与产出整个数组被合并（#407）。
     const forms = new Set(matched.map((hit) => hit.fullText));
     if (forms.size > 1) {
-      diagnostics.push(
-        `例外片段 ${JSON.stringify(entry.snippet)}（${entry.file}）同时覆盖 ${forms.size} 种命中形态：` +
-          `${[...forms].map((text) => JSON.stringify(text)).join(" / ")} ⇒ 已不放行` +
-          `（片段过宽，请写得更具体，只指向一种形态；形态按「祖先种类链 + token 序列 + 命中内受限` +
-          `产生式处的换行标记 ${LINE_BREAK_MARKER} + 控制流槽位 [ctx:…] + yield 委托 [yield:…]」判定，` +
-          `不是首行、不是方法名、也不是命中条数` +
-          (entry.form === undefined
-            ? "；同一首行文本的分形态命中请用 form 形态约束分别登记）"
-            : `；本登记已带 form 约束 ${JSON.stringify(entry.form)}，请把片段写得更具体）`),
-      );
+      const formsText = [...forms].map((text) => JSON.stringify(text)).join(" / ");
+      if (entry.form === undefined) {
+        // 不带 `form`：片段同时指向多种形态。片段只能匹配命中首行（已经是最具体）⇒ 收紧点在 `form`。
+        diagnostics.push(
+          `例外片段 ${JSON.stringify(entry.snippet)}（${entry.file}）同时覆盖 ${forms.size} 种命中形态：` +
+            `${formsText} ⇒ 已不放行` +
+            `（片段过宽：片段只能匹配命中首行、已是最具体，收紧点在于形态；同一首行文本的多形态命中` +
+            `请用 form 形态约束分别登记，如 form: "[ctx:if-then]"）`,
+        );
+      } else {
+        // 带 `form`：形态约束仍指向多种形态 ⇒ 收紧点是 `form` 本身（片段无法再收紧）。
+        diagnostics.push(
+          `例外片段 ${JSON.stringify(entry.snippet)} + 形态约束 ${JSON.stringify(entry.form)}（${entry.file}）` +
+            `同时覆盖 ${forms.size} 种命中形态：${formsText} ⇒ 已不放行` +
+            `（请把 form 约束写得更精确：片段只能匹配命中首行、已是最具体，收紧点在于 form；` +
+            `form 是整个形态键的子串匹配，建议用带方括号的完整分量，如 "[ctx:if-then]"）`,
+        );
+      }
       continue;
     }
     for (const hit of matched) excused.add(hit);
@@ -2170,6 +2211,83 @@ test("残余 fail-open 固化：`switch` case 体与裸语句目前同键，一�
   ]);
   assert.equal(applied.hits.length, 0, "当前实现下确实会被同一条登记同时放行（固化的残余 fail-open）");
   assert.deepEqual(applied.diagnostics, [], "同键 ⇒ 不产生过宽诊断（残余 fail-open 的具体表现）");
+});
+
+// ---------- 形态约束未命中诊断与诊断文案（R409r2 评审 L1′ / L2′） ----------
+//
+// R409r2-L1′：登记带了 `form` 约束但**没匹配上任何形态**时，实现原本直接跳过 ⇒ 登记是**静默
+//   no-op**（released=0 / remaining=1 / diagnostics=0）：用户看不到任何提示，误以为「登记生效了」。
+//   修法：产出诊断（与「片段过宽」同风格：写明文件、片段、`form` 值、候选形态键）。
+// R409r2-L2′：过宽诊断文案指向错方向——`snippet` 只能取命中首行（已经是最具体），真正能收紧的是
+//   `form` 约束；两种场景（带 / 不带 `form`）的文案必须分开表述。
+
+test("形态约束未命中任何形态 ⇒ 产出诊断（登记不能是静默 no-op）（R409r2-L1′ / #407）", () => {
+  const src = ["const arr = [3, 1, 2];", "[...arr].sort((x, y) => x - y);", ""].join("\n");
+
+  const bare = scanProbe(src, []);
+  assert.equal(bare.hits.length, 1, "探针本身必须命中一条写法（否则用例空转）");
+
+  // `form` 拼错（`if-thnn`）⇒ 约束没匹配上任何形态。
+  const applied = scanProbe(src, [
+    { file: bare.file, snippet: "[...arr].sort", reason: "拼错的形态约束", form: "[ctx:if-thnn]" },
+  ]);
+  assert.equal(applied.hits.length, 1, "形态约束没命中 ⇒ 不得放行任何命中");
+  assert.equal(
+    applied.diagnostics.length,
+    1,
+    "形态约束未命中必须产出诊断：否则登记是静默 no-op，用户看不出登记没生效",
+  );
+  assert.ok(
+    applied.diagnostics[0].includes("[ctx:if-thnn]"),
+    `诊断必须点名 form 的实际取值：${applied.diagnostics[0]}`,
+  );
+  assert.ok(
+    applied.diagnostics[0].includes("[ctx:bare]"),
+    `诊断必须列出候选形态键（便于照抄正确的 form）：${applied.diagnostics[0]}`,
+  );
+  assert.ok(
+    applied.diagnostics[0].includes(bare.file),
+    `诊断必须写明文件：${applied.diagnostics[0]}`,
+  );
+});
+
+test("过宽诊断文案：无 `form` 说「片段过宽」并指向 `form`；带 `form` 说「把 form 写得更精确」（R409r2-L2′ / #407）", () => {
+  const src = [
+    "const arr = [3, 1, 2];",
+    "if (arr.length > 0) [...arr].sort((x, y) => x - y);",
+    "[...arr].sort((x, y) => x - y);",
+    "",
+  ].join("\n");
+
+  const bare = scanProbe(src, []);
+  assert.equal(bare.hits.length, 2, "探针本身必须命中两条写法（否则用例空转）");
+
+  // (1) 不带 `form`：片段覆盖两种形态 ⇒ 「片段过宽」，并指路到 `form`（片段本身无法再收紧）。
+  const loose = scanProbe(src, [
+    { file: bare.file, snippet: "[...arr].sort", reason: "无形态约束的过宽片段" },
+  ]);
+  assert.equal(loose.diagnostics.length, 1, "过宽片段必须产出诊断");
+  const looseText = loose.diagnostics[0];
+  assert.ok(looseText.includes("片段过宽"), `无 form 的过宽诊断必须说「片段过宽」：${looseText}`);
+  assert.ok(
+    looseText.includes("form 形态约束"),
+    `无 form 的过宽诊断必须指路到 form 形态约束：${looseText}`,
+  );
+
+  // (2) 带 `form`：收紧点是 `form`（片段只能匹配命中首行、已是最具体）。
+  const bound = scanProbe(src, [
+    { file: bare.file, snippet: "[...arr].sort", reason: "形态约束过宽", form: "[ctx:" },
+  ]);
+  assert.equal(bound.diagnostics.length, 1, "形态约束过宽必须产出诊断");
+  const boundText = bound.diagnostics[0];
+  assert.ok(
+    boundText.includes("form 约束写得更精确"),
+    `带 form 的过宽诊断必须要求「把 form 约束写得更精确」：${boundText}`,
+  );
+  assert.ok(
+    !boundText.includes("请把片段写得更具体"),
+    `带 form 的过宽诊断不得再把责任推给片段（片段已是最具体）：${boundText}`,
+  );
 });
 
 test("形态键含祖先种类链：`return [...x].sort()` 与 `return`⏎`[...x].sort()` 必须不同（R397-L1/H1）", () => {
