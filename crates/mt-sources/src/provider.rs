@@ -859,26 +859,25 @@ mod tests {
         }
     }
 
-    /// issue #103 追加：把「关闭后零请求」的观测点下沉到 **HTTP 边界**——
-    /// 复用仓内既有的 `FakeClient`（它自带 `calls` 计数器），不新造一套替身。
+    /// issue #103 追加（现状钉住，**不是**期望行为）：Discogs **关闭态在清单上的形状**
+    /// （`enabled == false` + 精确原因），以及同一 seam 在开启态**真的会出网且只出 1 次**。
     ///
-    /// 观测方式：`SourceRegistry` 目前只有状态查询（M1 纯重构，没有 trait-object
-    /// 派发方法），所以这里按**清单给出的 `enabled`**决定要不要真的派发——
-    /// 这正是「调用方按清单短路」的契约形态（真实生产门闩见 mt-server 侧
-    /// `albumsource::lookup_with` 的用例）。
+    /// ⚠️ 本用例**不**断言「关闭后零 HTTP 请求」（评审 R336-B2 的修正）：
+    /// `SourceRegistry` 目前只有状态查询（M1 纯重构，没有 trait-object 派发方法），
+    /// 本层**没有任何生产门闩**可以观测；在层内造「零请求」只能写成
+    /// `if status.enabled { … }` 这种「由测试自己的 if 保证分支不进」的真空断言
+    /// ——本用例**曾经**就是这么写的，已删除。
     ///
-    /// 关闭态 → HTTP GET 次数 == 0；开启态 → 恰好 1 次（对照组，
-    /// 证明 0 不是真空断言）。
+    /// 真正的「关闭后零请求」证据在 mt-server 侧（骑真实生产门闩
+    /// `albumsource::lookup_with`）：`crates/mt-server/src/routes/config.rs` 的
+    /// `providers_list_ignores_musicbrainz_switch_while_request_gate_holds_zero_requests`。
+    /// 本层反向事实由 `discogs_adapter_does_not_gate_requests_itself` 钉住
+    /// （关闭态适配器被直接调用**照样出网**）。
     #[test]
-    fn disabled_discogs_provider_issues_zero_http_requests() {
+    fn closed_discogs_status_has_exact_manifest_shape() {
         // 每个探针用**独立 query**：进程级 Discogs 缓存按 (token 指纹, URL) 共享，
         // 同一 URL 的第二次搜索会命中缓存而**不再发请求**，计数就废了。
         let mut fake = FakeClient::new();
-        fake.responses.insert(
-            "https://api.discogs.com/database/search?q=ZeroRequestProbeOff&type=release&per_page=10"
-                .to_string(),
-            r#"{"results":[{"id":9001,"title":"ZeroRequestProbeOff","year":"2001"}]}"#.to_string(),
-        );
         fake.responses.insert(
             "https://api.discogs.com/database/search?q=ZeroRequestProbeOn&type=release&per_page=10"
                 .to_string(),
@@ -903,19 +902,12 @@ mod tests {
             status.unavailable_reason.as_deref(),
             Some("Discogs 已在设置中关闭")
         );
-        // 调用方按清单状态短路：enabled=false 就不派发。
-        if status.enabled {
-            let _ = make()
-                .with_enabled(false)
-                .search(&discogs_query("ZeroRequestProbeOff"));
-        }
-        assert_eq!(
-            fake.calls.load(Ordering::SeqCst),
-            0,
-            "关闭态：不得发出任何 HTTP 请求"
-        );
+        // 调用方按清单状态短路：enabled=false 就不派发。本层**不**断言「因此零请求」——
+        // 那会变成由测试自己的 if 保证的真空断言（评审 R336-B2）；零请求证据在
+        // mt-server 侧骑真实门闩的用例里（见上方文档注释）。
 
-        // 对照组：开启态必须恰好发出 1 次 HTTP 请求。
+        // 对照组：开启态必须恰好发出 1 次 HTTP 请求 —— 证明这条 seam 与计数器**真的可用**
+        // （本用例不再用它去反证任何「0」，见上方文档注释）。
         let mut reg_on = SourceRegistry::new();
         reg_on.register(Box::new(make().with_enabled(true)));
         let on_status = reg_on.provider_statuses().remove(0);
