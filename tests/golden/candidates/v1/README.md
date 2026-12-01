@@ -1,9 +1,10 @@
-# 候选级 golden v1（#8 切片A / 切片B / 批次2）
+# 候选级 golden v1（#8 切片A / 切片B / 批次2 / 批次3）
 
-> 状态：2026-12-02 共 24 张（首批 10 + 批次2 14）。父 issue #8「候选级 golden + replay + CI 门禁」
+> 状态：2026-12-02 共 36 张（首批 10 + 批次2 14 + 批次3 12）。父 issue #8「候选级 golden + replay + CI 门禁」
 > 的窄切片 A；切片 B（本目录 README 的「人读报告 + 门禁入口」「字段级 F1」两节）补上门禁 CLI 入口、
 > 人读报告与字段级 F1；批次 2 把每个硬例补到 2–3 张真正不同的专辑（并加交叉类：多碟+合辑、
-> 现场+合作歌手、空标签+缺时长/缺轨号、罗马字 vs 汉字）。
+> 现场+合作歌手、空标签+缺时长/缺轨号、罗马字 vs 汉字）；批次 3 把规模推到 36 张——8 类必检硬例
+> 各 4 张、两个扩展类各 2 张（新增形态见「批次 3」表，每条都在 `note` 里写明测哪种真实差异）。
 > 与 `tests/golden/v1/` 的分工：v1 测「答案候选自己的分够不够」；本目录测**真实候选
 > 列表**——候选来自多源，差异是真实世界的（艺人写法、Live/Remaster、错年份、部分曲目），
 > **禁止从答案合成候选**。
@@ -79,6 +80,34 @@ release 必须存在。`load_dir` 另外检查 id 全局唯一与 8 类硬例齐
 `va_compilation` 2、`multi_disc` 2、`japanese` 3、`empty_tags` 3；
 扩展类 `wrong_year_duplicate` 1、`no_plausible_candidate` 1。
 
+批次 3 新增 12 张（2026-12-02，文件名前缀 `b2-`；下表 split 由 id 哈希落在哪边决定，不是挑的）：
+
+| 文件 | hard_case | 张数 | split | 期望 | 这一张在测什么 |
+|---|---|---|---|---|---|
+| `b2-va-mixed-credit.jsonl` | `va_compilation` | 1 | train | auto | 同一候选内**逐曲 credit 与专辑级 Various Artists 混排**（前 6 首有逐曲、后 2 首拍平）+ 整张拍平但可信度更高（0.90 vs 0.86）的源 → 混排正确候选仍应胜（margin 0.0651） |
+| `b2-va-no-trackno.jsonl` | `va_compilation` | 1 | train | auto | 正确合辑**整张缺轨号 + 2 首缺时长**（轨号/时长维按 0.5 中性）vs 轨号时长齐全但整张拍平且少 1 首的源（margin 0.1927） |
+| `b2-multi-disc-disc2-missing.jsonl` | `multi_disc` | 1 | train | auto | 拍平的正确双碟（第二碟轨号整体错位、轨号维被罚 0.9×0.10）vs **第二碟只回 4 首**的部分源（13/18）vs 单碟精选（margin 0.4949） |
+| `b2-multi-disc-per-disc-split.jsonl` | `multi_disc` | 1 | holdout | auto | **按碟分开发布**的两条 release（碟名只差标点与碟号，归一化后只差 1/2 两个数字；各覆盖 8/16）vs 合为一张的拍平版 vs 2017 Remastered（14/16、年份错）（margin 0.3145） |
+| `b2-wrong-year-reissue-bonus.jsonl` | `wrong_year_duplicate` | 1 | train | auto | 可信度更高的 **2004 数字再版**（多 2 首 bonus、年份错）不能抢 1992 原版；与 `a-wrong-year-duplicate`（两源完全相同只差 1 年 → review）形成对照（margin 0.1568） |
+| `b2-no-match-bootleg-live.jsonl` | `no_plausible_candidate` | 1 | train | none | 现场 bootleg：源只回同歌手其它发行；精选里 8 首同名曲是**另一个现场版**（时长差 35 秒以上 → 同名曲对全被 10 秒硬约束挡住）；单曲源只覆盖 1/8（top 0.0916） |
+| `b2-script-mixed-candidate.jsonl` | `script_variant` | 1 | train | auto | 本地繁体；**同一条候选内部繁简混排**（真实拼装源），靠曲目完整压过多 2 首 bonus 的更高可信度源（margin 0.0988） |
+| `b2-short-cjk-no-trackno.jsonl` | `short_cjk` | 1 | train | auto | 单字专辑名《红》+ 单字曲名（红/以后）；正确候选**整张缺轨号**；1997 现场版时长 +60 秒以上（同曲对全被硬约束挡住）；2 首部分源与 KTV 版（margin 0.2390） |
+| `b2-live-close-duration.jsonl` | `live_remaster` | 1 | train | auto | 现场版时长只多 **6–9 秒（落在 10 秒硬约束内 → 真的配上 11 对）**，只能靠 (Live) 标记 + 专辑名扣分，它还比原版更可信（0.95 vs 0.90）；2014 Remastered 的专辑名也带版本标记（margin 0.1112） |
+| `b2-feat-local-lost-collab.jsonl` | `feat_collab` | 1 | train | auto | **本地丢合作歌手**（本地艺人是候选的子集 → 全 credit 候选艺术家只得 0.9），仍不能误选只写主艺人的 2018 独唱再录版（年份差 2）与 6 秒时长差（margin 0.0774） |
+| `b2-japanese-fullwidth-latin.jsonl` | `japanese` | 1 | train | auto | 曲名**全角拉丁**（ＣＯＬＯＲＳ / ＰＡＳＳＩＯＮ）vs 半角（归一化折 U+FF01–FF5E 后相等）；罗马字源、现场 +75 秒版、群星精选（margin 0.2868） |
+| `b2-empty-missing-album.jsonl` | `empty_tags` | 1 | train | auto | 3 首空标签 + 1 首缺时长；正确候选**没有专辑名**（专辑维整体按 0.5 中性：若按 0 分会从 0.8464 掉到 0.7764，跌破 0.80 auto 线 → 变 review）；对照 2017 Remastered（多 2 首 bonus）与 KTV 版（margin 0.1424） |
+
+批次 3 之后各类张数（合计 36）：`script_variant` 4、`short_cjk` 4、`live_remaster` 4、
+`feat_collab` 4、`va_compilation` 4、`multi_disc` 4、`japanese` 4、`empty_tags` 4；
+扩展类 `wrong_year_duplicate` 2、`no_plausible_candidate` 2。
+
+批次 3 的 12 张全部 `auto` / `none`（没有 `review`），**没有一个是为了让用例变绿改判定的**：
+期望先按「正确行为」写死，再跑 `mt-eval replay` 逐条核对；唯一的返工是
+`b2-feat-local-lost-collab` 的独唱再录版：初稿年份 2017（与本地 2016 只差 1 年 → `year_sim`
+给 1.0）导致正确候选与它只差 0.037、被判 review；改用 2018 后（差 2 年 → 年份 0 分）
+期望 auto 成立，夹具 `note` 与本节都记了这件事——`year_sim` 把「差 1 年」当同年是既有口径
+（`a-wrong-year-duplicate` 的 review 也源于此），不是本批次引入的行为。
+
 8 类必检硬例见 `mt_eval::replay::REQUIRED_HARD_CASES`；`wrong_year_duplicate` 与
 `no_plausible_candidate` 是额外覆盖（多源年份冲突、无候选可认），不参与「8 类齐全」判定。
 
@@ -134,12 +163,13 @@ release 必须存在。`load_dir` 另外检查 id 全局唯一与 8 类硬例齐
 - 决策阈值（0.80 / 0.50 / 0.05）与 auto recall 下限（0.95）**只有一份**，在
   `mt_eval::thresholds`：旧 golden 门禁（`eval`）与候选级门禁（`replay`）都引用它，
   不再各写一份字面量（`tests::golden_gate_and_candidate_gate_share_thresholds` 钉住）。
-- 当前基线（2026-12-02，24 张）：
-  - train 19：expected_auto 16，auto 16/16 正确，auto precision 1.000，Wilson 95% 下界 0.806，
-    auto recall 1.000，dangerous 0，失败 0；字段级 F1 分母 16，五个字段 F1 全 1.000；
-  - holdout 5：expected_auto 3，auto 3/3 正确，auto precision 1.000，Wilson 95% 下界 0.438，
-    dangerous 0，失败 0；字段级 F1 分母 3。
+- 当前基线（2026-12-02，36 张）：
+  - train 30：expected_auto 26，auto 26/26 正确，auto precision 1.000，Wilson 95% 下界 0.871，
+    auto recall 1.000，dangerous 0，失败 0；字段级 F1 分母 26，五个字段 F1 全 1.000；
+  - holdout 6：expected_auto 4，auto 4/4 正确，auto precision 1.000，Wilson 95% 下界 0.510，
+    dangerous 0，失败 0；字段级 F1 分母 4。
   - 复现：`cargo run -p mt-eval -- replay-gate --dir tests/golden/candidates/v1`（exit 0）。
+- 历史基线（2026-12-02，24 张）：train 19（auto 16/16，Wilson 0.806）、holdout 5（auto 3/3，Wilson 0.438）。
 - 历史基线（2026-12-01，10 张）：train 6（auto 5/5，Wilson 0.566）、holdout 4（auto 2/2，Wilson 0.342）。
 
 ## 报告（`mt-eval replay --json <path>`）
@@ -208,7 +238,7 @@ release 必须存在。`load_dir` 另外检查 id 全局唯一与 8 类硬例齐
   全仓当前没有读 `replay.json` 的消费方）。
 - 人读报告里「因 id 无法对齐而跳过 N 条」**只在 N > 0 时输出**（#376 / R370-01：该计数在
   正常加载路径恒 0，恒 0 的告警行没有观测面）；兄弟行「id 带首尾空白、trim 后才对齐并计入
-  分母 N 条」同理**只在 N > 0 时输出**（#396 / R396-F5：随仓 24 张夹具的 `release_id` 都不带
+  分母 N 条」同理**只在 N > 0 时输出**（#396 / R396-F5：随仓 36 张夹具的 `release_id` 都不带
   空白 ⇒ 该行恒为「0 条」，同样没有观测面；>0 时仍必须看得见，#366 的可观测性不因此丢失）。
   两条都由 `report::tests::warning_lines_are_rendered_only_when_greater_than_zero` 双向钉住
   （0 ⇒ 不输出、>0 ⇒ 输出）。
@@ -231,14 +261,15 @@ release 必须存在。`load_dir` 另外检查 id 全局唯一与 8 类硬例齐
 
 - [x] 字段级 F1（切片B：train / holdout 分别给，机器可读 + 人读；口径缺口见上）；
 - [x] CLI 门禁入口（切片B：`mt-eval replay-gate`，失败 exit 1）；
-- [ ] fixtures ≥ 60 张（**当前 24 张**：首批 10 + 批次2 14；8 类各 2–3 张已达标，缺口是「规模」）；
+- [ ] fixtures ≥ 60 张（**当前 36 张**：首批 10 + 批次2 14 + 批次3 12；8 类各 4 张、
+  两个扩展类各 2 张已达标，缺口仍是「规模」——还差 24 张）；
 - [ ] CI 接线（`mt-eval replay-gate` 进 CI；当前仓库 PR/push 不跑 CI，需随 tag/dispatch 方案落地）。
 
-## 已知缺口（#351 评审登记 + 切片B 更新）
+## 已知缺口（#351 评审登记 + 切片B / 批次3 更新）
 
 - **失败路径**：切片B 用**合成夹具**端到端跑通「门禁失败 → 人读报告定位失败样例」
-  （`tests/replay_report.rs` 在临时目录生成 8 类 + 1 条失败），但**出厂 24 张夹具仍全过**
-  （批次2 也全是「正确行为 = 引擎现在的行为」），真实的失败夹具样本仍缺。
+  （`tests/replay_report.rs` 在临时目录生成 8 类 + 1 条失败），但**出厂 36 张夹具仍全过**
+  （批次2/3 也全是「正确行为 = 引擎现在的行为」），真实的失败夹具样本仍缺。
 - **`mt-eval replay` 仍不做门禁判定**（保持 exit 0，语义不变）；门禁判定在新增的
   `mt-eval replay-gate` 上，`run_replay_gate` 与它共用 `gate_verdict` 的同一份口径。
 - **字段级 F1 的鉴别力有限**：决策正确时字段必然全对（ground truth 与预测是同一候选），
@@ -250,7 +281,19 @@ release 必须存在。`load_dir` 另外检查 id 全局唯一与 8 类硬例齐
 - **批次2 的 split 是哈希结果，不是挑选**：14 张新夹具里 13 张落 train、1 张落 holdout
   （`b-feat-jintian`）。概率上偏低（约 4.7%），但 `stable_fnv1a` 就是这个结果——为凑比例去改
   id 等于手工指定划分，反而破坏「split 与 id 解耦」。holdout 仍有 5 张参与报告。
-- **`b-*` 夹具用的是「真实专辑 + 近似时长」**：曲目/标题/年份/版次按真实发行形态手写，
+- **批次3 的 split 同样是哈希结果**：12 张里 11 张落 train、1 张落 holdout
+  （`b2-multi-disc-per-disc-split`）。36 张合计 train 30 / holdout 6（16.7%，低于设计上的 30%），
+  这是 `stable_fnv1a` 的实际输出；没有为凑比例改 id。
+- **`year_sim` 把「差 1 年」当同年**（`|Δ| ≤ 1 → 1.0`）：只在本地/候选年份都存在时生效。
+  批次3 的 `b2-feat-local-lost-collab` 初稿用「2017 独唱再录版 vs 本地 2016」时，
+  独唱版年份维拿满分，正确候选只领先 0.037（< margin 0.05）→ 被正确判成 review；
+  改成 2018 后才是「年份维真的 0 分」。这是既有口径（`a-wrong-year-duplicate` 的 review
+  也源于此），**不是本批次引入的行为**，登记在这里免得下次误以为「差一年」会被罚。
+- **半角片假名不在归一化的折半角范围**：`search::normalized` 只折 U+FF01–U+FF5E（全角 ASCII）
+  与全角空格，半角片假名（U+FF66–FF9D）与全角片假名（U+30A0–U+30FF）是不同字符。
+  `b2-japanese-fullwidth-latin` **刻意只用全角拉丁/数字**（会折半角）做差异形态，没有用半角カナ
+  ——那是已知缺口，写成期望会把缺口固化成「正确行为」。
+- **`b-*` / `b2-*` 夹具用的是「真实专辑 + 近似时长」**：曲目/标题/年份/版次按真实发行形态手写，
   时长取到秒级但不保证与某个具体版次逐秒一致（夹具只要求本地与候选**同源一致**，
-  以及诱饵与本地有可解释的差异：bonus 曲数、版本标记、时长差 > 10 秒导致配不上对）。
+  以及诱饵与本地有可解释的差异：bonus 曲数、版本标记、时长差 > 10 秒导致正确对配不上）。
   不要拿它当 discography 数据源。
