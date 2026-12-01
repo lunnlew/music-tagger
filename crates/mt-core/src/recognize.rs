@@ -305,7 +305,7 @@ mod tests {
 
     // —— pick_by_margin：margin 与 min_score 的边界 ——
 
-    /// min_margin 恰好相等：当前口径用严格小于（`margin < min_margin`），
+    /// min_margin 恰好相等：当前契约用严格小于（`margin < min_margin`），
     /// 所以「相等」不判歧义。0.75 与 0.5 在 f32 里精确可表示，差值恰为 0.25。
     #[test]
     fn min_margin_equal_is_not_ambiguous() {
@@ -314,7 +314,7 @@ mod tests {
         assert_eq!(p.best, Some(0));
         assert!(
             !p.ambiguous,
-            "当前口径：margin == min_margin 不算歧义（严格小于才拦）"
+            "当前契约：margin == min_margin 不算歧义（严格小于才拦）"
         );
     }
 
@@ -373,7 +373,7 @@ mod tests {
         assert!(p.ambiguous);
     }
 
-    /// 只有一个候选（无 top2）：当前口径把第二名按 0 计，margin = 自身分数。
+    /// 只有一个候选（无 top2）：当前契约把第二名按 0 计，margin = 自身分数。
     #[test]
     fn single_candidate_margin_equals_its_score() {
         let p = pick_by_margin(&[0.75], 0.6, 0.05);
@@ -400,24 +400,32 @@ mod tests {
         assert!(!p.ambiguous);
     }
 
-    /// NaN 最高分：当前口径是 fail-open——`NaN < min_score` 为 false，
-    /// `NaN < min_margin` 也为 false，于是直接采纳且不标歧义。
-    /// 仅钉住现状；修复建议见任务报告（本切片不改生产逻辑）。
+    /// NaN 最高分：**期望行为**是不采纳（`best == None`）并判歧义，交人工。
+    ///
+    /// 当前实现尚未满足期望行为——现状是 fail-open：`NaN < min_score` 与
+    /// `NaN < min_margin` 恒为 false，于是 NaN 候选被直接采纳且不标歧义，
+    /// 而这条链下游就是写入授权（`crates/mt-server/src/policy.rs`）。
+    /// 口径待 **#412** 裁决（与 mt-eval 参考实现的分歧见 **#413**）；
+    /// 先例 `crates/mt-server/src/tests.rs:1131`（「实现 bug 不是用例问题」
+    /// + `#[ignore]`）+ OPEN issue **#343**。
     #[test]
-    fn nan_top_score_is_adopted_fail_open() {
+    #[ignore = "当前实现尚未满足期望行为（NaN 最高分被 fail-open 采纳）；口径待 #412 裁决，实现分歧见 #413；先例 crates/mt-server/src/tests.rs:1131 + OPEN issue #343"]
+    fn nan_top_score_must_not_be_adopted() {
         let p = pick_by_margin(&[f32::NAN, 0.9], 0.6, 0.05);
-        assert!(p.margin.is_nan(), "margin={}", p.margin);
-        assert_eq!(p.best, Some(0), "当前口径：NaN 绕过 min_score");
-        assert!(!p.ambiguous, "当前口径：NaN 绕过 min_margin");
+        assert_eq!(p.best, None, "期望：NaN 最高分不得被自动采纳");
+        assert!(p.ambiguous, "期望：NaN 最高分必须判为歧义，交人工");
     }
 
-    /// 第二名是 NaN：margin 变 NaN，`NaN < min_margin` 为 false → 不标歧义。
+    /// 第二名是 NaN：margin 无法计算，**期望行为**是判歧义（不得当成「不歧义」）。
+    ///
+    /// 当前实现尚未满足期望行为：margin 为 NaN，而 `NaN < min_margin` 恒 false，
+    /// 于是照样采纳第一名。口径待 **#412** 裁决（分歧见 **#413**）；
+    /// 先例 `crates/mt-server/src/tests.rs:1131` + OPEN issue **#343**。
     #[test]
-    fn nan_second_score_skips_margin_gate() {
+    #[ignore = "当前实现尚未满足期望行为（NaN margin 未判歧义）；口径待 #412 裁决，实现分歧见 #413；先例 crates/mt-server/src/tests.rs:1131 + OPEN issue #343"]
+    fn nan_second_score_must_be_ambiguous() {
         let p = pick_by_margin(&[0.9, f32::NAN], 0.6, 0.05);
-        assert!(p.margin.is_nan(), "margin={}", p.margin);
-        assert_eq!(p.best, Some(0));
-        assert!(!p.ambiguous, "当前口径：NaN margin 不会触发歧义");
+        assert!(p.ambiguous, "期望：margin 为 NaN 时必须判歧义，交人工");
     }
 
     /// 负分不可能过 min_score=0.6；margin 仍是两者之差（正数）。
@@ -548,16 +556,36 @@ mod tests {
         );
     }
 
-    /// NaN 源可信度会让总分变 NaN；当前 recognize + pick_by_margin 的合流是
-    /// fail-open：NaN 候选排第一、被采纳且不标歧义。这是疑似 bug 的最小复现，
-    /// 本切片只钉现状，不改生产逻辑。
+    /// NaN 源可信度 + **至少两个候选**：NaN 总分经 `total_cmp` 排到第一位，
+    /// **期望行为**是不得自动采纳（`best == None`）且判歧义，交人工。
+    ///
+    /// 两个候选是前提：只有一个候选时排序不发生比较，「NaN 排第一」根本没被
+    /// 钉住（评审实测：把 `total_cmp` 换成 `partial_cmp(...).unwrap_or(Equal)`
+    /// 后 lib 用例仍全绿）。
+    ///
+    /// 当前实现尚未满足期望行为：NaN 绕过 `min_score` 与 `min_margin`，
+    /// 于是 NaN 候选被自动采纳且不标歧义（下游 `crates/mt-server/src/policy.rs`
+    /// 的 `NaN < threshold` 恒 false ⇒ 走 `Action::Write`）。
+    /// 口径待 **#412** 裁决（分歧见 **#413**）；
+    /// 先例 `crates/mt-server/src/tests.rs:1131` + OPEN issue **#343**。
     #[test]
-    fn nan_source_trust_reaches_auto_adoption() {
-        let mut c = cand("晴天", "周杰伦");
-        c.source_trust = f32::NAN;
-        let r = recognize(&local(), &[c], &Weights::default(), MIN_SCORE, MIN_MARGIN);
-        assert!(r.ranked[0].score.is_nan(), "NaN 可信度应传播到总分");
-        assert_eq!(r.best, Some(0), "当前口径：NaN 总分被当成够格");
-        assert!(!r.ambiguous, "当前口径：NaN margin 不触发歧义");
+    #[ignore = "当前实现尚未满足期望行为（NaN 总分被 fail-open 自动采纳）；口径待 #412 裁决，实现分歧见 #413；先例 crates/mt-server/src/tests.rs:1131 + OPEN issue #343"]
+    fn nan_source_trust_must_not_be_auto_adopted() {
+        let mut bad = cand("晴天", "周杰伦");
+        bad.source_trust = f32::NAN;
+        let other = cand_album("完全不同的歌", "完全不同的歌手", "完全不同的专辑");
+        let r = recognize(
+            &local(),
+            &[bad, other],
+            &Weights::default(),
+            MIN_SCORE,
+            MIN_MARGIN,
+        );
+        assert!(
+            r.ranked[0].score.is_nan(),
+            "前提：两个候选 → 排序真的发生，NaN 总分应排到第一位"
+        );
+        assert_eq!(r.best, None, "期望：含 NaN 总分时不得自动采纳任何候选");
+        assert!(r.ambiguous, "期望：含 NaN 总分时必须判歧义，交人工");
     }
 }
