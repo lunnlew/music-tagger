@@ -51,7 +51,7 @@ test("riskText keeps the existing rendering for non-finite input", () => {
   assert.equal(riskText(-Infinity), "-Infinity");
 });
 
-// ---------- 结构守卫（AST 判定；#360 取代「正则 + 400 字符窗口」；#377 收紧「渲染位置」） ----------
+// ---------- 结构守卫（AST 判定；#360 取代「正则 + 400 字符窗口」；#377 收紧「渲染位置」；#385 补漏） ----------
 //
 // 目标没变：复核页 / 队列条的**风险徽标**必须把**当前条目自己的 risk** 交给 riskText() 渲染，
 // 不得退回内联常量或 Math.round。
@@ -61,19 +61,26 @@ test("riskText keeps the existing rendering for non-finite input", () => {
 //      - ReviewPage.tsx：类名切片里含 `rv-risk` 的 JSX 元素；
 //      - QueueBar.tsx：类名切片里含 `conf-badge` 且子树渲染了 t("风险") 的 JSX 元素。
 //      （`rv-risk-note` 这类**前缀同名**类不再算徽标 → 改名会响亮变红。）
+//      className 接受字符串字面量 / `{"..."}` 包裹的字面量 / 全字面量拼接 / 无插值模板；
+//      含动态部分的表达式无法静态识别 → 报「找不到徽标」（fail-closed，#385 F385-05）。
 //   2) 徽标内必须存在 `riskText(<表达式>)`，且实参**解析回**条目路径（`item.risk` / `cur.risk`）。
 //      只接受不改变求值的包装与绑定：
 //        - 多层括号 / `as` / `<T>` 断言 / `!` / `satisfies`；
 //        - 本地别名 `const r = item.risk; riskText(r)`（可链式，作用域取最近的块）；
-//          该别名若在作用域内**被再次赋值**（`r = 0`），不信任 → 判红（#377 R371-03）；
+//          该别名若在作用域内**被再次赋值**（`r = 0` / `r++` / `for (r of …)` /
+//          解构赋值 `({ r } = x)` / `[r] = x`），不信任 → 判红（#377 R371-03、#385 F385-03）；
+//          嵌套的**同名新绑定**（函数参数、块内 `let`/`const`、`for`/`for-of`/`for-in` 头部、
+//          `catch (r)`）是另一个变量，里面的赋值不算外层别名被赋值（#385 F385-02）；
 //        - `item["risk"]`（字符串下标等价于点访问）；
 //        - `item?.risk ?? 0`（外层已有 `item.risk !== undefined` 守卫，等价写法）。
 //      解析不出来的实参（字面量、计算式、别的属性、未知标识符）一律算回归。
 //   3) **只有「徽标的 JSX 渲染位置」上的调用才算证据**（#377 R371-02）：
-//      从调用向上走，只允许**保值**的一步（括号 / as / <T> / ! / satisfies / return 语句 /
-//      块 / 立即调用的函数表达式 / 字符串的 `.toString()`），到达的 `JsxExpression` 必须挂在
-//      徽标元素上（**不能**是某个 `JsxAttribute` 的值）。
-//      属性值 / 二元表达式（`&&` / `||` / `??`）/ 逗号表达式 / `void` / 实参位置**一律不算证据**。
+//      从调用向上走，只允许**保值**的步骤（括号 / as / <T> / ! / satisfies / return 语句 /
+//      块 / 立即调用的函数表达式 / 字符串的 `.toString()` / 唯一插值且无静态文本的模板），
+//      到达的 `JsxExpression` 必须挂在徽标元素上（**不能**是某个 `JsxAttribute` 的值），
+//      且容器到徽标之间的每个 `JsxExpression` 都必须**直接**包住被渲染的子树。
+//      属性值 / 二元表达式（`&&` / `||` / `??`）/ 逗号表达式 / 三元 / `void` / 实参位置
+//      **一律不算证据**；「外层丢弃 + 嵌套容器」同样不算（#385 F385-01）。
 //   4) 徽标内不得出现 `Math.round(...item.risk...)`。
 //   5) **每个徽标各自都要有证据**（#377 R371-06）：徽标有两个时，第二个渲常量同样会红。
 //
@@ -86,12 +93,17 @@ test("riskText keeps the existing rendering for non-finite input", () => {
 //   - **渲染位置之外一律不算证据**：`cond && riskText(item.risk)`、`(riskText(x), 42)`、
 //     `void riskText(x)`、`data-risk={riskText(x)}` 都会让徽标缺证据 → 变红。
 //     徽标里请**直接渲染** `riskText(item.risk)`，不要用条件表达式或逗号包一层；
-//   - 渲染位置判定止于**第一个** JSX 表达式容器：嵌套容器（`{cond && {riskText(x)}}`）
-//     仍算证据；只有「顶层逗号 + 嵌套容器」这种病态组合（`{cond && {riskText(x)}, 42}`）
-//     还能骗过守卫——需同时用上两者，现实中不会出现；
-//   - 不解析跨函数别名、跨文件导出、解构（`const { risk } = item`）与 `this.x` 形态；
-//   - 别名解析只查**初始化式**：别名在作用域内被再次赋值（`r = 0` / `r++` / `({ r } = x)` 之外
-//     的常见写法）时判红；**解构赋值**（`({ r } = x)`）未覆盖；
+//   - 渲染位置要求整条路径都在求值路径上：容器与徽标之间的每个 `JsxExpression` 都必须直接
+//     包住被渲染的子树。因此「**任何丢弃外层值的复合表达式 + 嵌套容器**」都会红：
+//     `{cond && <b>{riskText(x)}</b>}`、`{(cond && <b>{riskText(x)}</b>), 42}`、
+//     `{cond ? <b>{riskText(x)}</b> : 42}`（#385 F385-01；旧实现只查第一个容器 → 曾漏检）；
+//   - 模板字符串只接受「唯一插值、无静态文本」的等价包裹（`` `${riskText(x)}` ``）；
+//     带静态文本 / 多插值的模板属**未登记**写法，会响亮变红（fail-closed，按需显式登记）；
+//   - 不解析跨函数别名、跨文件导出、**解构声明**（`const { risk } = item`）与 `this.x` 形态；
+//   - 别名解析只查**初始化式**：别名在作用域内被再次赋值（`r = 0` / `r++` / `for (r of …)` /
+//     解构赋值 `({ r } = x)` / `[r] = x`）时判红（#385 F385-03 补齐解构左值）；
+//     嵌套的**同名新绑定**（函数参数、块内 `let`/`const`、`for`/`for-of`/`for-in` 头部、
+//     `catch (r)`）是另一个变量，里面的赋值不算外层别名被赋值（#385 F385-02）；
 //   - 实参判定是**路径文本**匹配：形如 `item.risk` 即通过，不追 `item` 本身从哪来
 //     （局部遮蔽成对象字面量同样通过；这是旧写法的同一盲区，不是本次新引入的）；
 //   - 不认 `riskText` 自身的别名 / 命名空间导入（`import { riskText as rt }`、`R.riskText(...)`），
@@ -188,7 +200,8 @@ function calleeOf(call) {
  * `child` → `parent` 这一步是否**保值**（parent 的值就是 child 的值）。
  *
  * 允许：括号 / as / <T> / ! / satisfies、return 语句、块、**立即调用**的函数表达式
- * （`(() => { return riskText(x); })()`）、字符串上的 `.toString()`。
+ * （`(() => { return riskText(x); })()`）、字符串上的 `.toString()`、唯一插值且无静态文本的
+ * 模板字符串（`` `${riskText(x)}` ``）。
  * 不允许：逗号表达式、二元运算符（`&&` / `||` / `??`）、`void`、表达式语句、函数实参
  * ——这些位置里 riskText(...) 的**结果被丢掉**，徽标渲染的不是它。
  */
@@ -221,15 +234,33 @@ function isValuePreserving(parent, child) {
   if (ts.isPropertyAccessExpression(parent) && parent.expression === child) {
     return parent.name.text === "toString";
   }
+  if (ts.isTemplateSpan(parent) && parent.expression === child) {
+    // 模板字符串只接受「唯一插值、无静态文本」的等价包裹：`${riskText(x)}` 与直接渲染一致。
+    // 带静态文本 / 多插值的模板属未登记写法（保守判红，见文件头「已知边界」）。
+    const template = parent.parent;
+    return (
+      ts.isTemplateExpression(template) &&
+      template.templateSpans.length === 1 &&
+      template.head.text === "" &&
+      parent.literal.text === ""
+    );
+  }
+  if (ts.isTemplateExpression(parent)) {
+    return parent.templateSpans.length === 1 && parent.templateSpans[0] === child;
+  }
   return false;
 }
 
 /**
  * 判定一个 `riskText(...)` 调用是否处在**徽标的 JSX 渲染位置**（#377 R371-02）。
  *
- * 从调用向上走，只允许**保值**的一步；走到 `JsxExpression` 后再确认它**不在任何属性里**
+ * 从调用向上走，只允许**保值**的步骤；走到 `JsxExpression` 后再确认它**不在任何属性里**
  * 且确实落在徽标元素上。
  * 属性值 / 二元表达式 / 逗号表达式 / `void` / 实参位置一律返回 null（不算证据）。
+ *
+ * 注意：容器到徽标之间的每个 `JsxExpression` 都必须**直接**包住被渲染的子树。否则
+ * `{cond && <b>{riskText(x)}</b>}` 这类「调用在嵌套元素里、外层把嵌套元素的值丢掉」的形态
+ * 会被误当成证据（#385 F385-01）。
  *
  * @param {ts.CallExpression} call
  * @param {ts.JsxElement} badge 徽标元素（搜索的子树根）
@@ -250,13 +281,34 @@ function renderPositionOf(call, badge) {
   }
 }
 
-/** 从 JSX 容器往上走到徽标元素；沿途若经过属性（属性值不可见）则返回 false。 */
+/** JSX 子节点是否作为 parent（JsxElement / JsxFragment）的 children 被**渲染**。 */
+function isRenderedJsxChild(parent, child) {
+  return (
+    (ts.isJsxElement(parent) || ts.isJsxFragment(parent)) && parent.children.includes(child)
+  );
+}
+
+/** 从 JSX 容器往上走到徽标元素；沿途必须一直留在求值路径上，且不能经过属性（属性值不可见）。 */
 function reachesBadgeWithoutAttribute(container, badge) {
   let node = container;
   while (node && node !== badge) {
     const parent = node.parent;
     if (!parent) return false;
     if (ts.isJsxAttribute(parent)) return false;
+    // 1) 作为 JSX 元素的 children 被渲染：`<b>{riskText(x)}</b>` 里的 `<b>`；
+    if (isRenderedJsxChild(parent, node)) {
+      node = parent;
+      continue;
+    }
+    // 2) 直接作为 JSX 表达式容器的 expression：`{<b>…</b>}`；
+    //    外层丢弃（`{cond && <b>…</b>}` 的二元表达式、逗号 / 三元）不在这一步，会被 3) 拒绝。
+    if (ts.isJsxExpression(parent)) {
+      if (parent.expression !== node) return false; // #385 F385-01
+      node = parent;
+      continue;
+    }
+    // 3) 其余中间节点也必须是保值包装（括号 / as / ! / satisfies / 立即调用…），否则值被外层丢掉。
+    if (!isValuePreserving(parent, node)) return false;
     node = parent;
   }
   return node === badge;
@@ -304,14 +356,18 @@ function findBinding(useNode, name) {
   return null;
 }
 
-/** 会不会开新作用域的节点（函数 / 块）。 */
+/** 会不会开新作用域（或声明同名新绑定）的节点（函数 / 块 / for 头部 / catch 参数）。 */
 function isScopeBoundary(node) {
   return (
     ts.isFunctionDeclaration(node) ||
     ts.isFunctionExpression(node) ||
     ts.isArrowFunction(node) ||
     ts.isClassDeclaration(node) ||
-    ts.isBlock(node)
+    ts.isBlock(node) ||
+    ts.isForStatement(node) ||
+    ts.isForOfStatement(node) ||
+    ts.isForInStatement(node) ||
+    ts.isCatchClause(node)
   );
 }
 
@@ -326,6 +382,26 @@ function declaresNameInScope(node, name) {
       if (ts.isIdentifier(parameter.name) && parameter.name.text === name) return true;
     }
   }
+  // for / for-of / for-in 头部的 `let`/`const r` 是**新绑定**（块级作用域），循环体里的
+  // `r = 1` 赋给的是它（#385 F385-02）；`var r` 不产生新绑定，仍算外层别名被赋值。
+  if (ts.isForStatement(node) || ts.isForOfStatement(node) || ts.isForInStatement(node)) {
+    const initializer = node.initializer;
+    if (
+      initializer &&
+      ts.isVariableDeclarationList(initializer) &&
+      (initializer.flags & ts.NodeFlags.BlockScoped) !== 0 &&
+      initializer.declarations.some(
+        (decl) => ts.isIdentifier(decl.name) && decl.name.text === name,
+      )
+    ) {
+      return true;
+    }
+  }
+  // `catch (r)` 参数也是新绑定，catch 块里的赋值不该算到外层别名头上（#385 F385-02）。
+  if (ts.isCatchClause(node) && node.variableDeclaration) {
+    const declaration = node.variableDeclaration;
+    if (ts.isIdentifier(declaration.name) && declaration.name.text === name) return true;
+  }
   const lists = statementListsOf(node);
   if (!lists) return false;
   for (const statements of lists) {
@@ -339,7 +415,38 @@ function declaresNameInScope(node, name) {
   return false;
 }
 
-/** 这个节点是不是「给 name 赋值」（`name = x` / `name += x` / `name++` / `for (name of …)`）。 */
+/**
+ * 解构左值（`{ r }` / `{ a: r }` / `[r]` / `[...r]`）是否把 name 绑成赋值目标（#385 F385-03）。
+ * 只用于**赋值左值**；解构声明（`const { r } = item`）仍不解析。
+ */
+function destructuringTargets(name, pattern) {
+  const node = unwrapExpression(pattern);
+  if (!node) return false;
+  if (ts.isIdentifier(node)) return node.text === name;
+  if (ts.isObjectLiteralExpression(node)) {
+    return node.properties.some((property) => {
+      if (ts.isShorthandPropertyAssignment(property)) return property.name.text === name;
+      if (ts.isPropertyAssignment(property)) {
+        return destructuringTargets(name, property.initializer);
+      }
+      if (ts.isSpreadAssignment(property)) {
+        return destructuringTargets(name, property.expression);
+      }
+      return false;
+    });
+  }
+  if (ts.isArrayLiteralExpression(node)) {
+    return node.elements.some((element) => destructuringTargets(name, element));
+  }
+  if (ts.isSpreadElement(node)) return destructuringTargets(name, node.expression);
+  if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+    // 解构默认值：`[r = 0] = xs` / `{ r = 0 } = x`
+    return destructuringTargets(name, node.left);
+  }
+  return false;
+}
+
+/** 这个节点是不是「给 name 赋值」（`name = x` / `name += x` / `name++` / `for (name of …)` / 解构左值）。 */
 function isAssignmentTo(node, name) {
   if (ts.isBinaryExpression(node)) {
     const kind = node.operatorToken.kind;
@@ -347,7 +454,7 @@ function isAssignmentTo(node, name) {
       kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment;
     if (!isAssignment) return false;
     const left = unwrapExpression(node.left);
-    return Boolean(left) && ts.isIdentifier(left) && left.text === name;
+    return Boolean(left) && destructuringTargets(name, left);
   }
   if (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) {
     if (
@@ -479,16 +586,38 @@ function collectNodes(root, predicate) {
   return hits;
 }
 
-/** JSX 开标签上指定属性的**字符串字面量**值；不是字面量（例如表达式）时返回 null。 */
+/**
+ * 从表达式求**静态**字符串值：字符串字面量 / 无插值模板 / 全字面量拼接（`"a" + "b"`）。
+ * 含动态部分（变量、条件表达式、有插值的模板…）时返回 null。
+ */
+function staticStringOf(expression) {
+  const node = unwrapExpression(expression);
+  if (!node) return null;
+  if (ts.isStringLiteralLike(node)) return node.text;
+  if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+    const left = staticStringOf(node.left);
+    const right = staticStringOf(node.right);
+    return left === null || right === null ? null : left + right;
+  }
+  return null;
+}
+
+/**
+ * JSX 开标签上指定属性的**静态**字符串值：字符串字面量 / `{"..."}` / 全字面量拼接 /
+ * 无插值模板（#385 F385-05）；含动态部分的表达式返回 null（fail-closed）。
+ */
 function jsxStringAttribute(opening, name) {
   for (const attribute of opening.attributes.properties) {
     if (
       ts.isJsxAttribute(attribute) &&
       attribute.name.getText() === name &&
-      attribute.initializer &&
-      ts.isStringLiteral(attribute.initializer)
+      attribute.initializer
     ) {
-      return attribute.initializer.text;
+      const initializer = attribute.initializer;
+      if (ts.isStringLiteral(initializer)) return initializer.text;
+      if (ts.isJsxExpression(initializer) && initializer.expression) {
+        return staticStringOf(initializer.expression);
+      }
     }
   }
   return null;
@@ -505,7 +634,7 @@ function containsRiskLabel(root) {
   );
 }
 
-/** className 的**类名切片**（按空白切分；不是字符串字面量时为空）。 */
+/** className 的**静态类名切片**（按空白切分；字符串字面量 / 静态表达式；动态表达式为空）。 */
 function classTokensOf(element) {
   const className = jsxStringAttribute(element.openingElement, "className");
   return className === null ? [] : className.split(/\s+/).filter(Boolean);
@@ -571,7 +700,8 @@ function riskRenderProblems(file, src, spec) {
   if (badges.length === 0) {
     problems.push(
       `${file}: 找不到${spec.where}风险徽标（${spec.badgeHint}）；` +
-        "若是有意重命名渲染标记，请同步更新本守卫",
+        "若是有意重命名渲染标记，请同步更新本守卫。" +
+        "className 只接受字符串字面量 / 无插值模板 / 全字面量拼接（含动态部分的表达式无法静态识别）",
     );
     return problems;
   }
@@ -707,6 +837,7 @@ const REVIEW_PROBE = ({
   expression,
   attribute = "",
   className = "rv-risk num",
+  classNameJsx = "",
   secondBadge = "",
 }) =>
   [
@@ -716,7 +847,7 @@ const REVIEW_PROBE = ({
     "  return (",
     "    <div>",
     "      {item.risk !== undefined && (",
-    `        <span className="${className}"${attribute}>`,
+    `        <span ${classNameJsx || `className="${className}"`}${attribute}>`,
     `          {" · "}{t("风险")} ${expression}`,
     "        </span>",
     "      )}",
@@ -734,6 +865,7 @@ const QUEUE_PROBE = ({
   expression,
   attribute = "",
   className = "conf-badge",
+  classNameJsx = "",
   secondBadge = "",
 }) =>
   [
@@ -743,7 +875,9 @@ const QUEUE_PROBE = ({
     "  return (",
     '    <div className="queue-head">',
     "      {cur.risk !== undefined && (",
-    `        <span className="${className}"${attribute}>{t("风险")} ` + expression + "</span>",
+    `        <span ${classNameJsx || `className="${className}"`}${attribute}>{t("风险")} ` +
+      expression +
+      "</span>",
     "      )}",
     secondBadge ? `        ${secondBadge}` : null,
     "    </div>",
@@ -1251,5 +1385,250 @@ test("守卫自检：#377 Low —— 前缀同名类名 / 第二个徽标 / 导�
   assert.ok(
     aliasProblems.some((problem) => problem.includes("别名")),
     `导入守卫必须说明「不接受别名」，实际：\n${aliasProblems.join("\n")}`,
+  );
+});
+
+// ---------- #385：评审「尾巴」——外层丢弃、遮蔽作用域、解构赋值、模板字符串、表达式类名 ----------
+//
+// F385-01 的洞：`renderPositionOf` 走到**第一个** JSX 表达式容器就交给
+//   `reachesBadgeWithoutAttribute`，后者只查属性、不查中间节点是否仍在求值路径上。于是
+//   `{cond && <b>{riskText(x)}</b>}` 里的调用被当成证据，而徽标实际渲染 `false` / 空白 / 常量。
+// F385-02 的洞：`for` / `for-of` / `catch` 头部的**同名新绑定**没被当成遮蔽作用域，
+//   内层赋值被误算到外层别名上（误红）。
+// F385-03 的洞：解构赋值 `({ r } = x)` 没进 `isAssignmentTo`，二次赋值 fail open。
+// F385-04 的洞：模板字符串 `` `${riskText(x)}` `` 与直接渲染等价，却被判红。
+// F385-05 的洞：徽标 `className={"rv-risk num"}` 是合法 JSX，却被报「找不到徽标」。
+
+/**
+ * #385 F385-01：外层丢弃表达式 + 嵌套 JSX 容器（徽标实际渲染 42 / 空白）。
+ * 前两条是评审点名的真实文件负向用例；后三条是评审实测的同类形态。
+ */
+const F385_01_FORMS = [
+  {
+    label: "逗号 + && 嵌套容器（评审用例）",
+    expression: (property) => `{(cond && <b>{riskText(${property})}</b>), 42}`,
+  },
+  {
+    label: "三元 + 嵌套容器（评审用例）",
+    expression: (property) => `{cond ? <b>{riskText(${property})}</b> : 42}`,
+  },
+  {
+    label: "true && + 逗号嵌套容器",
+    expression: (property) => `{(true && <b>{riskText(${property})}</b>), 42}`,
+  },
+  {
+    label: "false && 嵌套容器",
+    expression: (property) => `{false && <b>{riskText(${property})}</b>}`,
+  },
+  {
+    label: "cond && 嵌套容器",
+    expression: (property) => `{cond && <b>{riskText(${property})}</b>}`,
+  },
+];
+
+/** 把徽标的 className 字面量值替换成给定 JSX 表达式（保留属性名，供 F385-05 端到端用例）。 */
+function mutateBadgeClassName(src, spec, expression) {
+  const sf = parseSource(spec.file, src);
+  const badge = collectNodes(
+    sf,
+    (node) => ts.isJsxElement(node) && spec.isBadge(node),
+  )[0];
+  assert.ok(badge, `${spec.file}: 必须能找到${spec.where}风险徽标`);
+  const attribute = badge.openingElement.attributes.properties.find(
+    (property) => ts.isJsxAttribute(property) && property.name.getText() === "className",
+  );
+  assert.ok(attribute, `${spec.file}: 徽标必须有 className 属性`);
+  const initializer = attribute.initializer;
+  assert.ok(initializer, `${spec.file}: className 必须有值`);
+  return src.slice(0, initializer.getStart(sf)) + expression + src.slice(initializer.getEnd());
+}
+
+test("守卫自检：#385 F385-01 外层丢弃 + 嵌套容器里的调用不算证据（直接渲染仍绿）", () => {
+  for (const target of R371_TARGETS) {
+    for (const form of F385_01_FORMS) {
+      const label = `${target.where}${form.label}`;
+      const problems = expectRejected(
+        target.probeSpec,
+        target.probe({ expression: form.expression(target.property) }),
+        label,
+      );
+      assert.ok(
+        problems.some((problem) => problem.includes("JSX 渲染位置")),
+        `${label}：失败信息必须指出调用不在 JSX 渲染位置，实际：\n${problems.join("\n")}`,
+      );
+    }
+    // 反向探针：直接渲染 / 徽标内嵌套元素的直接渲染（仍在求值路径上）不得误红。
+    expectAccepted(
+      target.probeSpec,
+      target.probe({ expression: `{riskText(${target.property})}` }),
+      `${target.where}直接渲染`,
+    );
+    expectAccepted(
+      target.probeSpec,
+      target.probe({ expression: `<b>{riskText(${target.property})}</b>` }),
+      `${target.where}徽标内嵌套元素的直接渲染`,
+    );
+  }
+});
+
+test("端到端 #385 F385-01：真实文件里外层丢弃 + 嵌套容器必须变红", () => {
+  for (const target of R371_TARGETS) {
+    for (const form of F385_01_FORMS) {
+      const label = `${target.where}${form.label}`;
+      const mutant = mutateRiskExpression(
+        target.spec.src,
+        target.spec,
+        form.expression(target.spec.property),
+      );
+      const problems = expectRejected(target.spec, mutant, label);
+      assert.ok(
+        problems.some((problem) => problem.includes("JSX 渲染位置")),
+        `${label}：失败信息必须指出调用不在 JSX 渲染位置，实际：\n${problems.join("\n")}`,
+      );
+    }
+  }
+});
+
+test("守卫自检：#385 F385-02 for / for-of / catch 的同名遮蔽不得误红", () => {
+  for (const target of R371_TARGETS) {
+    const sources = [
+      [
+        "for-of 头部同名遮蔽",
+        `{(() => { let r = ${target.property}; for (let r of [1, 2]) { r = 1; } return riskText(r); })()}`,
+      ],
+      [
+        "for 头部同名遮蔽",
+        `{(() => { let r = ${target.property}; for (let r = 0; r < 1; r++) {} return riskText(r); })()}`,
+      ],
+      [
+        "catch 参数同名遮蔽",
+        `{(() => { let r = ${target.property}; try { r; } catch (r) { r = 1; } return riskText(r); })()}`,
+      ],
+    ];
+    for (const [form, expression] of sources) {
+      expectAccepted(target.probeSpec, target.probe({ expression }), `${target.where}${form}`);
+    }
+    // 反向探针：`var` 不产生新绑定（for-of 重新赋值的仍是外层别名）→ 仍然红。
+    const sameVar = `{(() => { var r = ${target.property}; for (var r of [1, 2]) { r = 1; } return riskText(r); })()}`;
+    const varProblems = expectRejected(
+      target.probeSpec,
+      target.probe({ expression: sameVar }),
+      `${target.where}var 同绑定 for-of`,
+    );
+    assert.ok(
+      varProblems.some((problem) => problem.includes("再次赋值")),
+      `${target.where}：var 同绑定必须仍报「别名被再次赋值」，实际：\n${varProblems.join("\n")}`,
+    );
+  }
+});
+
+test("守卫自检 + 端到端 #385 F385-03 解构赋值给别名必须变红（不再静默放行）", () => {
+  for (const target of R371_TARGETS) {
+    const forms = [
+      [
+        "对象解构赋值",
+        `{(() => { let r = ${target.property}; ({ r } = { r: 0 }); return riskText(r); })()}`,
+      ],
+      [
+        "数组解构赋值",
+        `{(() => { let r = ${target.property}; [r] = [0]; return riskText(r); })()}`,
+      ],
+    ];
+    for (const [form, expression] of forms) {
+      const label = `${target.where}${form}`;
+      const problems = expectRejected(
+        target.probeSpec,
+        target.probe({ expression }),
+        label,
+      );
+      assert.ok(
+        problems.some((problem) => problem.includes("再次赋值")),
+        `${label}：失败信息必须指出「别名被再次赋值」，实际：\n${problems.join("\n")}`,
+      );
+    }
+    // 端到端：真实文件注入对象解构赋值
+    const mutant = mutateRiskExpression(
+      target.spec.src,
+      target.spec,
+      `{(() => { let r = ${target.spec.property}; ({ r } = { r: 0 }); return riskText(r); })()}`,
+    );
+    const problems = expectRejected(target.spec, mutant, `${target.where}真实文件对象解构赋值`);
+    assert.ok(
+      problems.some((problem) => problem.includes("再次赋值")),
+      `${target.where}：失败信息必须指出「别名被再次赋值」，实际：\n${problems.join("\n")}`,
+    );
+  }
+});
+
+test("守卫自检 + 端到端 #385 F385-04 单插值无静态文本的模板字符串不得误红", () => {
+  for (const target of R371_TARGETS) {
+    const template = "`${riskText(" + target.property + ")}`";
+    expectAccepted(
+      target.probeSpec,
+      target.probe({ expression: `{${template}}` }),
+      `${target.where}模板字符串包裹`,
+    );
+    expectAccepted(
+      target.spec,
+      mutateRiskExpression(target.spec.src, target.spec, `{${template}}`),
+      `${target.where}真实文件模板字符串包裹`,
+    );
+    // 模板本身不是洗白器：插值里若仍有丢弃值的复合表达式，照旧变红。
+    const conditionalInside = "`${cond ? riskText(" + target.property + ") : 42}`";
+    expectRejected(
+      target.probeSpec,
+      target.probe({ expression: `{${conditionalInside}}` }),
+      `${target.where}模板内三元丢弃调用值`,
+    );
+  }
+});
+
+test("守卫自检 + 端到端 #385 F385-05 表达式 className 不得报「找不到徽标」", () => {
+  const classNameForms = [
+    ["{...} 包裹字符串字面量", 'className={"rv-risk num"}'],
+    ["全字面量拼接", 'className={"rv-risk" + " num"}'],
+    ["无插值模板", "className={`rv-risk num`}"],
+  ];
+  for (const [form, classNameJsx] of classNameForms) {
+    expectAccepted(
+      reviewProbeSpec,
+      REVIEW_PROBE({ expression: "{riskText(item.risk)}", classNameJsx }),
+      `复核页${form}`,
+    );
+    expectAccepted(
+      RISK_RENDER_CASES[0],
+      mutateBadgeClassName(
+        RISK_RENDER_CASES[0].src,
+        RISK_RENDER_CASES[0],
+        classNameJsx.replace(/^className=/, ""),
+      ),
+      `复核页真实文件${form}`,
+    );
+  }
+  expectAccepted(
+    queueProbeSpec,
+    QUEUE_PROBE({ expression: "{riskText(cur.risk)}", classNameJsx: 'className={"conf-badge"}' }),
+    "队列条表达式 className",
+  );
+  expectAccepted(
+    RISK_RENDER_CASES[1],
+    mutateBadgeClassName(RISK_RENDER_CASES[1].src, RISK_RENDER_CASES[1], '{"conf-badge"}'),
+    "队列条真实文件表达式 className",
+  );
+
+  // fail-closed：含动态部分的 className 无法静态识别 → 响亮「找不到徽标」，并提示 className 限制。
+  const dynamicProblems = expectRejected(
+    reviewProbeSpec,
+    REVIEW_PROBE({
+      expression: "{riskText(item.risk)}",
+      classNameJsx: 'className={"rv-risk" + (flag ? " num" : "")}',
+    }),
+    "复核页动态 className",
+  );
+  assert.ok(
+    dynamicProblems.some(
+      (problem) => problem.includes("找不到") && problem.includes("className"),
+    ),
+    `动态 className 必须报「找不到徽标」并提示 className 限制，实际：\n${dynamicProblems.join("\n")}`,
   );
 });
