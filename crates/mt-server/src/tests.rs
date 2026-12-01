@@ -1350,9 +1350,6 @@ async fn proposals_offset_pages_reach_past_queue_max_without_gaps_or_dups() {
     union.extend(p3.iter().copied());
     union.sort_unstable();
     assert_eq!(union, vec![1, 2, 3, 4, 5, 6], "跨页合起来必须覆盖全集");
-    let mut dedup = union.clone();
-    dedup.dedup();
-    assert_eq!(dedup.len(), union.len(), "跨页不得重复：{union:?}");
     let _ = std::fs::remove_dir_all(d);
 }
 
