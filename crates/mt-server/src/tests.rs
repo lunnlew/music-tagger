@@ -1120,6 +1120,242 @@ async fn proposals_page_beyond_queue_max_is_globally_risk_sorted() {
     let _ = std::fs::remove_dir_all(d);
 }
 
+/// #11 AC1（全局风险序）：风险最高的一条排在数据库自然序的最后一行、
+/// 队列条数又大于 queue_max 时，也必须出现在**第一页**。
+///
+/// 队列上限调到 2：当前实现 `fetch = queue_max.max(limit + offset)` 只取前
+/// 2 行，Rust 侧排序也只能在这 2 行里排；「窗口内排序」会让 t5（全局第 2
+/// 名）永远进不了第一页。断言按 #11 的期望写：第一页是全局风险前二
+/// [2, 5]，翻完三页必须严格等于全局风险序 [2, 5, 4, 3, 1]。
+///
+/// 本用例当前被 `#[ignore]` 是因为**实现 bug，不是用例问题**：当前第一页
+/// 实际返回 `[2, 1]`（只在前 fetch=2 行内排序），而 #11 AC1 期望 `[2, 5]`。
+/// #343 裁决并修复后必须去掉 `#[ignore]`，断言原样保留、不得放宽。
+#[tokio::test]
+#[ignore = "阻塞于 #343：当前实现只在 fetch 窗口内排序（#11 AC1 未满足），修复口径待人工裁决；修复后去掉本属性即转绿"]
+async fn proposals_global_risk_order_includes_item_beyond_queue_max_window() {
+    let _cfg_guard = PROPOSALS_QUEUE_MAX_LOCK.lock().await;
+    // 声明在锁守卫之后：Drop 时先恢复缓存、再释放锁（panic unwind 亦然）。
+    let _restore_cache = RestoreQueueMaxCache;
+    let d = tmp("proposals-global-risk-order");
+    let app = crate::routes::build(state(&d, Auth::new(Some("t".into()), None, false)));
+    {
+        let conn = mt_db::open_migrated(d.join("t.db")).unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir, created_at) VALUES (1, 'L', '/m', 0)",
+            [],
+        )
+        .unwrap();
+        for i in 1..=5i64 {
+            conn.execute(
+                "INSERT INTO track (id, library_id, rel_path, path_key, file_size, mtime,
+                                    duration_sec, last_seen_at)
+                 VALUES (?1, 1, ?2, ?2, 10, 1, 100, 1)",
+                params![i, format!("t{i}.flac")],
+            )
+            .unwrap();
+        }
+        // 风险 = (1-score)*0.6，覆盖已有值再 +0.25。t2 覆盖、t5 低置信度：
+        // 全局序 = t2(0.55) > t5(0.54) > t4(0.18) > t3(0.09) > t1(0.06)。
+        // t5 是插入序最后一行：只取前 queue_max=2 行时它根本不在候选里。
+        let cases: [(i64, f64, &str); 5] = [
+            (
+                1,
+                0.90,
+                r#"{"ok":true,"proposals":[{"field":"album","from":null,"to":"A"}]}"#,
+            ),
+            (
+                2,
+                0.50,
+                r#"{"ok":true,"proposals":[{"field":"album","from":"旧","to":"B"}]}"#,
+            ),
+            (
+                3,
+                0.85,
+                r#"{"ok":true,"proposals":[{"field":"album","from":null,"to":"C"}]}"#,
+            ),
+            (
+                4,
+                0.70,
+                r#"{"ok":true,"proposals":[{"field":"album","from":null,"to":"D"}]}"#,
+            ),
+            (
+                5,
+                0.10,
+                r#"{"ok":true,"proposals":[{"field":"album","from":null,"to":"E"}]}"#,
+            ),
+        ];
+        for (id, score, payload) in cases {
+            conn.execute(
+                "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+                 VALUES (?1, 'pending', ?2, ?3, 0)",
+                params![id, score, payload],
+            )
+            .unwrap();
+        }
+        crate::config::save(&conn, "review.queue_max", Some("2")).unwrap();
+        crate::config::reload(&conn);
+    }
+
+    let get = |qs: &'static str| {
+        let app = app.clone();
+        async move {
+            let res = app
+                .oneshot(
+                    HttpRequest::get(format!("/api/scrape/proposals{qs}"))
+                        .header("authorization", "Bearer t")
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            body_json(res).await
+        }
+    };
+    let ids = |v: &serde_json::Value| -> Vec<i64> {
+        v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x["track_id"].as_i64().unwrap())
+            .collect()
+    };
+
+    let page1: serde_json::Value = serde_json::from_str(&get("").await).unwrap();
+    assert_eq!(page1["limit"], 2, "limit 默认 100 应被 queue_max=2 夹住");
+    assert_eq!(
+        ids(&page1),
+        vec![2, 5],
+        "第一页必须是全局风险前二名，不能只在自然序前 2 行里排：{page1}"
+    );
+    let risks: Vec<f64> = page1["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["risk"].as_f64().unwrap())
+        .collect();
+    assert!(risks[0] > risks[1], "页内按风险降序：{risks:?}");
+    assert_eq!(page1["has_more"], true);
+
+    let page2: serde_json::Value = serde_json::from_str(&get("?limit=2&offset=2").await).unwrap();
+    let page3: serde_json::Value = serde_json::from_str(&get("?limit=2&offset=4").await).unwrap();
+    let mut all = ids(&page1);
+    all.extend(ids(&page2));
+    all.extend(ids(&page3));
+    assert_eq!(
+        all,
+        vec![2, 5, 4, 3, 1],
+        "翻完三页必须等于全局风险序，不重不漏"
+    );
+    assert_eq!(page2["has_more"], true);
+    assert_eq!(page3["has_more"], false);
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// #11 AC1（分页越过 queue_max）：queue_max=2、6 条待复核，风险序与数据库
+/// 自然序一致（避免和全局排序那条耦合），limit=2 逐页翻到 offset=4——offset
+/// 已超过 queue_max——越过上限的条目必须仍能取到；三页合起来不重不漏，
+/// has_more 与实际一致。守卫 `fetch` 被截断到 queue_max（offset 越界后翻出
+/// 空页）的回退。
+#[tokio::test]
+async fn proposals_offset_pages_reach_past_queue_max_without_gaps_or_dups() {
+    let _cfg_guard = PROPOSALS_QUEUE_MAX_LOCK.lock().await;
+    let _restore_cache = RestoreQueueMaxCache;
+    let d = tmp("proposals-page-past-cap");
+    let app = crate::routes::build(state(&d, Auth::new(Some("t".into()), None, false)));
+    {
+        let conn = mt_db::open_migrated(d.join("t.db")).unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir, created_at) VALUES (1, 'L', '/m', 0)",
+            [],
+        )
+        .unwrap();
+        for i in 1..=6i64 {
+            conn.execute(
+                "INSERT INTO track (id, library_id, rel_path, path_key, file_size, mtime,
+                                    duration_sec, last_seen_at)
+                 VALUES (?1, 1, ?2, ?2, 10, 1, 100, 1)",
+                params![i, format!("t{i}.flac")],
+            )
+            .unwrap();
+            // score 随 id 递增 → 风险 (1-score)*0.6 随 id 递减，
+            // 全局风险序 [1,2,3,4,5,6] 与自然序一致，分页本身可独立验证。
+            let payload = format!(
+                r#"{{"ok":true,"proposals":[{{"field":"album","from":null,"to":"A{i}"}}]}}"#
+            );
+            conn.execute(
+                "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+                 VALUES (?1, 'pending', ?2, ?3, 0)",
+                params![i, 0.3 + 0.1 * i as f64, payload],
+            )
+            .unwrap();
+        }
+        crate::config::save(&conn, "review.queue_max", Some("2")).unwrap();
+        crate::config::reload(&conn);
+    }
+
+    let get = |qs: &'static str| {
+        let app = app.clone();
+        async move {
+            let res = app
+                .oneshot(
+                    HttpRequest::get(format!("/api/scrape/proposals{qs}"))
+                        .header("authorization", "Bearer t")
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            body_json(res).await
+        }
+    };
+    let ids = |v: &serde_json::Value| -> Vec<i64> {
+        v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x["track_id"].as_i64().unwrap())
+            .collect()
+    };
+
+    let page1: serde_json::Value = serde_json::from_str(&get("?limit=2").await).unwrap();
+    let page2: serde_json::Value = serde_json::from_str(&get("?limit=2&offset=2").await).unwrap();
+    let page3: serde_json::Value = serde_json::from_str(&get("?limit=2&offset=4").await).unwrap();
+
+    let (p1, p2, p3) = (ids(&page1), ids(&page2), ids(&page3));
+    assert_eq!(p1, vec![1, 2], "第一页：{page1}");
+    assert_eq!(p2, vec![3, 4], "第二页：{page2}");
+    assert_eq!(
+        p3,
+        vec![5, 6],
+        "offset=4 已越过 queue_max=2，仍必须取到第 5/6 条：{page3}"
+    );
+    for page in [&page1, &page2, &page3] {
+        assert_eq!(
+            page["total"], 6,
+            "total 是真实待确认数，不受 queue_max 截断"
+        );
+        assert_eq!(page["limit"], 2);
+    }
+    assert_eq!(page1["offset"], 0);
+    assert_eq!(page2["offset"], 2);
+    assert_eq!(page3["offset"], 4);
+    assert_eq!(page1["has_more"], true);
+    assert_eq!(page2["has_more"], true);
+    assert_eq!(page3["has_more"], false, "取完最后一条后没有更多");
+
+    // 跨页不重不漏：id 集合合起来等于全集，交集为空。
+    let mut union = p1.clone();
+    union.extend(p2.iter().copied());
+    union.extend(p3.iter().copied());
+    union.sort_unstable();
+    assert_eq!(union, vec![1, 2, 3, 4, 5, 6], "跨页合起来必须覆盖全集");
+    let mut dedup = union.clone();
+    dedup.dedup();
+    assert_eq!(dedup.len(), union.len(), "跨页不得重复：{union:?}");
+    let _ = std::fs::remove_dir_all(d);
+}
+
 #[tokio::test]
 async fn proposals_endpoint_returns_signals_for_new_and_legacy_payloads() {
     let _cfg_guard = PROPOSALS_QUEUE_MAX_LOCK.lock().await;
