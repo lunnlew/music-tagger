@@ -780,6 +780,197 @@ mod tests {
         );
     }
 
+    /// issue #103 追加（现状钉住，**不是**期望行为）：
+    /// 适配器 `DiscogsSource` 只有**两种**不可用形态：「没 token」与「开关关掉」。
+    /// 它给不出第三种形态，于是 route 层也就无法把「三类状态」分开
+    /// （见 `crates/mt-server/src/routes/config.rs` 的对应 characterization 用例）。
+    ///
+    /// 这里断言的是**真实适配器**，不是测试自造的 fake：fake 能编出任意文案
+    /// （仓库里既有的 `provider_statuses_preserve_default_off_and_reason` 就是
+    /// 拿 fake 冒充「默认关闭」的），证明不了生产上真实存在哪些形态。
+    #[test]
+    fn discogs_adapter_pins_only_two_unavailable_shapes() {
+        let status_of = |token: Option<&str>, enabled: bool| {
+            let mut reg = SourceRegistry::new();
+            reg.register(Box::new(
+                DiscogsSource::with_factory(|| Box::new(FakeClient::new()))
+                    .with_token(token.map(str::to_string))
+                    .with_enabled(enabled),
+            ));
+            reg.provider_statuses().remove(0)
+        };
+
+        // 未配置 key（开关开着也没 token）。
+        let no_key = status_of(None, true);
+        assert!(!no_key.enabled, "没 token 必须报不可用");
+        assert_eq!(
+            no_key.unavailable_reason.as_deref(),
+            Some("未配置 Discogs token")
+        );
+
+        // 显式关闭（有 token，开关被关掉）。
+        let off = status_of(Some("tok-shape-probe"), false);
+        assert!(!off.enabled, "开关关掉必须报不可用");
+        assert_eq!(
+            off.unavailable_reason.as_deref(),
+            Some("Discogs 已在设置中关闭")
+        );
+
+        // 开关打开且有 token。
+        let on = status_of(Some("tok-shape-probe"), true);
+        assert!(on.enabled, "开关打开且有 token 必须报可用");
+        assert_eq!(on.unavailable_reason, None);
+
+        // 不可用形态去重后只有两种：清单没有第三种文案可以给「从没配过」。
+        let mut reasons: Vec<&str> = vec![
+            no_key.unavailable_reason.as_deref().unwrap_or(""),
+            off.unavailable_reason.as_deref().unwrap_or(""),
+        ];
+        reasons.sort_unstable();
+        reasons.dedup();
+        assert_eq!(
+            reasons,
+            vec!["Discogs 已在设置中关闭", "未配置 Discogs token"],
+            "适配器只给得出这两种不可用形态；issue #103 要的第三种形态在生产上不存在"
+        );
+    }
+
+    /// 共享同一份 `FakeClient` 的句柄：`FakeClient` 不可克隆，但注册表里那一份
+    /// 与实际派发那一份必须是同一个逻辑源，计数器才反映「这个源是否出网」。
+    #[derive(Clone)]
+    struct SharedFake(Arc<FakeClient>);
+
+    impl crate::http::HttpGet for SharedFake {
+        fn get(
+            &self,
+            url: &str,
+            headers: &[(&str, &str)],
+        ) -> Result<String, crate::http::HttpError> {
+            self.0.get(url, headers)
+        }
+    }
+
+    /// 造一个 Discogs 查询（artist 留空：URL 里不会多出 `&artist=`）。
+    fn discogs_query(title: &str) -> SearchQuery {
+        SearchQuery {
+            title: title.to_string(),
+            artist: None,
+            ..Default::default()
+        }
+    }
+
+    /// issue #103 追加（现状钉住，**不是**期望行为）：Discogs **关闭态在清单上的形状**
+    /// （`enabled == false` + 精确原因），以及同一 seam 在开启态**真的会出网且只出 1 次**。
+    ///
+    /// ⚠️ 本用例**不**断言「关闭后零 HTTP 请求」（评审 R336-B2 的修正）：
+    /// `SourceRegistry` 目前只有状态查询（M1 纯重构，没有 trait-object 派发方法），
+    /// 本层**没有任何生产门闩**可以观测；在层内造「零请求」只能写成
+    /// `if status.enabled { … }` 这种「由测试自己的 if 保证分支不进」的真空断言
+    /// ——本用例**曾经**就是这么写的，已删除。
+    ///
+    /// 真正的「关闭后零请求」证据在 mt-server 侧（骑真实生产门闩
+    /// `albumsource::lookup_with`）：`crates/mt-server/src/routes/config.rs` 的
+    /// `providers_list_ignores_musicbrainz_switch_while_request_gate_holds_zero_requests`。
+    /// 本层反向事实由 `discogs_adapter_does_not_gate_requests_itself` 钉住
+    /// （关闭态适配器被直接调用**照样出网**）。
+    #[test]
+    fn closed_discogs_status_has_exact_manifest_shape() {
+        // 本用例只有一个真实探针，但它**必须用独立 query**：进程级 Discogs 缓存按
+        // (token 指纹, URL) 共享，同一 URL 的第二次搜索会命中缓存而**不再发请求**，
+        // 未来若在同一用例里加探针不换 URL，计数就废了（评审 R336 提示）。
+        let mut fake = FakeClient::new();
+        fake.responses.insert(
+            "https://api.discogs.com/database/search?q=ZeroRequestProbeOn&type=release&per_page=10"
+                .to_string(),
+            r#"{"results":[{"id":9002,"title":"ZeroRequestProbeOn","year":"2001"}]}"#.to_string(),
+        );
+        let fake = Arc::new(fake);
+
+        // 注意：外层闭包按引用捕获 `fake`，内层 `move` 闭包拿走的是克隆出来的 Arc，
+        // 这样同一个闭包可以反复调用（每次都造一个新的适配器实例）。
+        let make = || {
+            let shared = fake.clone();
+            DiscogsSource::with_factory(move || Box::new(SharedFake(shared.clone())))
+                .with_token(Some("tok-zero-request".to_string()))
+        };
+
+        // 关闭态：只钉**清单形状**（enabled=false + 精确原因）；本层不做「因此零请求」断言。
+        let mut reg = SourceRegistry::new();
+        reg.register(Box::new(make().with_enabled(false)));
+        let status = reg.provider_statuses().remove(0);
+        assert!(!status.enabled, "关闭态必须在清单里报不可用");
+        assert_eq!(
+            status.unavailable_reason.as_deref(),
+            Some("Discogs 已在设置中关闭")
+        );
+        // 调用方按清单状态短路：enabled=false 就不派发。本层**不**断言「因此零请求」——
+        // 那会变成由测试自己的 if 保证的真空断言（评审 R336-B2）；零请求证据在
+        // mt-server 侧骑真实门闩的用例里（见上方文档注释）。
+
+        // 对照组：开启态必须恰好发出 1 次 HTTP 请求 —— 证明这条 seam 与计数器**真的可用**
+        // （本用例不再用它去反证任何「0」，见上方文档注释）。
+        let mut reg_on = SourceRegistry::new();
+        reg_on.register(Box::new(make().with_enabled(true)));
+        let on_status = reg_on.provider_statuses().remove(0);
+        assert!(on_status.enabled, "开启态必须在清单里报可用");
+        let hits = make()
+            .with_enabled(true)
+            .search(&discogs_query("ZeroRequestProbeOn"))
+            .expect("开启态搜索应成功");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].external_id, "9002");
+        assert_eq!(
+            fake.calls.load(Ordering::SeqCst),
+            1,
+            "开启态：必须恰好发出 1 次 HTTP 请求（证明这条 seam 与计数器可用；本用例不含「关闭态 0 次」断言）"
+        );
+    }
+
+    /// issue #103 追加（现状钉住，**不是**期望行为）：
+    /// `DiscogsSource::search()` **从不检查** `enabled` / `token`——
+    /// 关闭态的适配器被直接调用时**照样真的发出 HTTP GET**。
+    ///
+    /// 也就是说「关闭后零请求」是**调用方**的契约（调用方必须先读
+    /// `provider_statuses()` 的 `enabled`，不可用就不派发），不是适配器自带的闸门。
+    /// 这里把这条事实钉死，免得以后误以为「适配器会自己拦」。
+    ///
+    /// 若将来真把闸门下沉进适配器（属新生产行为），这条用例会变红；
+    /// 届时应改写它，而不是悄悄删掉。
+    #[test]
+    fn discogs_adapter_does_not_gate_requests_itself() {
+        let mut fake = FakeClient::new();
+        fake.responses.insert(
+            "https://api.discogs.com/database/search?q=ZeroRequestProbeDirect&type=release&per_page=10"
+                .to_string(),
+            r#"{"results":[{"id":9003,"title":"ZeroRequestProbeDirect","year":"2001"}]}"#.to_string(),
+        );
+        let fake = Arc::new(fake);
+        let make = || {
+            let shared = fake.clone();
+            DiscogsSource::with_factory(move || Box::new(SharedFake(shared.clone())))
+                .with_token(Some("tok-direct-probe".to_string()))
+        };
+
+        // 清单如实报不可用（调用方据此短路）。
+        let mut reg = SourceRegistry::new();
+        reg.register(Box::new(make().with_enabled(false)));
+        let status = reg.provider_statuses().remove(0);
+        assert!(!status.enabled, "关闭态必须在清单里报不可用");
+
+        // 但适配器自己不会拦：直接调用关闭态适配器照样真的出网 1 次。
+        let hits = make()
+            .with_enabled(false)
+            .search(&discogs_query("ZeroRequestProbeDirect"))
+            .expect("关闭态适配器被直接调用时仍会真的发请求");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].external_id, "9003");
+        assert_eq!(
+            fake.calls.load(Ordering::SeqCst),
+            1,
+            "现状：适配器不拦请求，关闭态被直接调用时仍会发出 1 次 HTTP 请求"
+        );
+    }
+
     #[test]
     fn health_degrades_after_five_failures() {
         let mut reg = SourceRegistry::new();

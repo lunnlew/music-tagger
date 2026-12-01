@@ -203,6 +203,7 @@ mod tests {
     use axum::body::to_bytes;
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
+    use tower::ServiceExt;
 
     /// issue #14：有 token 但用户在设置里显式关闭 Discogs 时，
     /// `/api/sources/providers` 必须如实报 enabled=false 并给出原因。
@@ -392,5 +393,436 @@ mod tests {
         // 残留差异（#103 不新增生产行为）：当前实现把「未配置 key」和「默认关闭」
         // 显示成同一句 "未配置 Discogs token"，两者只能靠统一判定 Some(true)/Some(false)
         // 区分；要让界面文案也三分需给 route/适配器加新状态字段，属于新生产行为。
+    }
+
+    // ------------------------------------------------------------------
+    // issue #103 追加切片（纯测试，不改生产行为）：
+    //   1) provider 清单的**线级** API 契约（真实路由 + 精确字段集合）；
+    //   2) 三类状态在现状下的真实表现（characterization，钉住现状）；
+    //   3)「关闭后零请求」跑在**真实生产门闩**上（可观测的请求计数）。
+    // ------------------------------------------------------------------
+
+    /// 造一个只含 `preference` 表的内存库 + AppState。
+    /// provider 清单与统一判定只读 `preference`（sources JSON 与 Discogs
+    /// 配置都存在这张表里），不需要完整 schema。
+    fn mem_state(setup: impl FnOnce(&rusqlite::Connection)) -> AppState {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE preference (key TEXT PRIMARY KEY, value TEXT NOT NULL,
+                                      updated_at INTEGER NOT NULL);",
+        )
+        .unwrap();
+        setup(&conn);
+        let db = Arc::new(Mutex::new(conn));
+        AppState {
+            data_dir: PathBuf::from("."),
+            db_path: PathBuf::from(":memory:"),
+            music_dir: None,
+            read_only: true,
+            db: db.clone(),
+            auth: Arc::new(crate::auth::Auth::new(None, None, true)),
+            jobs: crate::jobs::JobHub::new(db),
+            cancel: Arc::new(Mutex::new(std::collections::HashMap::new())),
+        }
+    }
+
+    /// 走真实 handler 取 provider 清单。
+    async fn providers_items(st: &AppState) -> serde_json::Value {
+        let res = api_source_providers(State(st.clone())).await;
+        let body = to_bytes(res.into_body(), 1_000_000).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(body.as_ref()).unwrap();
+        assert_eq!(json["ok"], true);
+        json["items"].clone()
+    }
+
+    /// 走**真实路由**（GET /api/sources/providers）取 provider 清单：线级契约。
+    async fn providers_items_over_http(st: &AppState) -> serde_json::Value {
+        let app = crate::routes::build(st.clone());
+        let res = app
+            .oneshot(
+                axum::http::Request::get("/api/sources/providers")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), axum::http::StatusCode::OK);
+        let body = to_bytes(res.into_body(), 1_000_000).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(body.as_ref()).unwrap();
+        assert_eq!(json["ok"], true);
+        json["items"].clone()
+    }
+
+    /// 从清单里取某个 provider 条目。
+    fn item<'a>(items: &'a serde_json::Value, id: &str) -> &'a serde_json::Value {
+        items
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["id"] == id)
+            .unwrap_or_else(|| panic!("provider 清单里必须有 {id}"))
+    }
+
+    /// issue #103 追加：API 契约测试——走真实路由（GET /api/sources/providers），
+    /// 钉住响应体的完整形状：`ok`、items 的条数与顺序、每个 provider 的字段集合。
+    ///
+    /// 字段集合用**精确相等**而不是「包含」：以后若要把三态显式化（给 provider
+    /// 加一个状态字段），这条断言会立刻显形，而不是悄悄多出一个没人审过的字段。
+    #[tokio::test]
+    async fn providers_route_wire_contract_pins_shape_order_and_descriptor_mapping() {
+        let st = mem_state(|_| {});
+        let items = providers_items_over_http(&st).await;
+        let arr = items.as_array().unwrap();
+        assert_eq!(arr.len(), 3, "清单必须列出注册表里的三个源");
+        let ids: Vec<&str> = arr.iter().map(|v| v["id"].as_str().unwrap()).collect();
+        assert_eq!(
+            ids,
+            vec!["musicbrainz", "itunes", "discogs"],
+            "清单顺序必须与注册顺序一致"
+        );
+        for v in arr {
+            let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(|k| k.as_str()).collect();
+            keys.sort_unstable();
+            assert_eq!(
+                keys,
+                vec![
+                    "enabled",
+                    "homepage",
+                    "id",
+                    "kind",
+                    "name",
+                    "rate_per_sec",
+                    "requires_key",
+                    "unavailable_reason",
+                ],
+                "provider 条目的字段集合被改动：{v}"
+            );
+        }
+        // 描述符 → 条目的映射不能串（MB / Discogs 接错源是历史踩过的坑，issue #34）。
+        let mb = item(&items, "musicbrainz");
+        assert_eq!(mb["name"], "MusicBrainz");
+        assert_eq!(mb["kind"], "Metadata");
+        assert_eq!(mb["requires_key"], false);
+        assert_eq!(mb["rate_per_sec"], 1.0);
+        assert_eq!(mb["homepage"], "https://musicbrainz.org");
+        assert_eq!(mb["enabled"], true);
+        assert!(mb["unavailable_reason"].is_null());
+        let it = item(&items, "itunes");
+        assert_eq!(it["name"], "iTunes Search API");
+        assert_eq!(it["kind"], "Metadata");
+        assert_eq!(it["requires_key"], false);
+        assert_eq!(it["rate_per_sec"], 0.4);
+        assert_eq!(it["homepage"], "https://performance-partners.apple.com");
+        assert_eq!(it["enabled"], true);
+        assert!(it["unavailable_reason"].is_null());
+        let dg = item(&items, "discogs");
+        assert_eq!(dg["name"], "Discogs");
+        assert_eq!(dg["kind"], "Metadata");
+        assert_eq!(dg["requires_key"], true);
+        assert_eq!(dg["rate_per_sec"], 0.9);
+        assert_eq!(dg["homepage"], "https://www.discogs.com");
+        // 没有 token 的 Discogs 必须在清单里报不可用（issue #14）。
+        assert_eq!(dg["enabled"], false);
+        assert_eq!(dg["unavailable_reason"], "未配置 Discogs token");
+    }
+
+    /// issue #103 追加（现状钉住，**不是**期望行为）：
+    /// provider 清单**分不开**「未配置 key」与「默认关闭」——两者都是
+    /// `enabled=false` + `"未配置 Discogs token"`，条目逐字段相同。
+    /// 两者只有在**叠加**统一判定 `config::source_enabled` 时才分得开
+    /// （Some(true) vs Some(false)）。
+    ///
+    /// 缺口位置（修复需改这里，属产品口径）：
+    /// - `crates/mt-server/src/discogssource.rs:95-98`：`resolve()` 把
+    ///   「开关行从未写过」（`db_enabled == None`）折成 `false`，
+    ///   「从未配置过」在这一步就丢了；
+    /// - `crates/mt-sources/src/provider.rs:268-278`：`unavailable_reason()`
+    ///   只有「没 token」/「开关关了」两支，给不出第三种形态；
+    /// - `crates/mt-server/src/routes/config.rs:52-61`：`SourceProviderView`
+    ///   没有承载状态的字段。
+    /// 要让清单本身三分，得加新状态字段 / 把开关改成三态，属**新生产行为**，
+    /// 不在本切片内 —— 需人工裁决。
+    #[tokio::test]
+    async fn providers_route_cannot_separate_missing_key_from_default_off_today() {
+        // 未配置 key：开关开着但没填 token。
+        let missing_key = mem_state(|c| {
+            discogssource::save(
+                c,
+                &discogssource::Config {
+                    enabled: true,
+                    token: String::new(),
+                },
+            )
+            .unwrap();
+        });
+        // 默认关闭：从来没配过 Discogs（没有任何 preference 行）。
+        let default_off = mem_state(|_| {});
+
+        let mk = item(&providers_items(&missing_key).await, "discogs").clone();
+        let df = item(&providers_items(&default_off).await, "discogs").clone();
+
+        // 现状：清单里两者完全同形。
+        assert_eq!(mk["enabled"], false);
+        assert_eq!(df["enabled"], false);
+        assert_eq!(mk["unavailable_reason"], "未配置 Discogs token");
+        assert_eq!(df["unavailable_reason"], "未配置 Discogs token");
+        assert_eq!(
+            mk, df,
+            "现状：两类状态在 provider 清单里无法区分（钉住现状，非期望行为）"
+        );
+
+        // 唯一能分开它们的是统一判定——它不在清单里，界面拿不到。
+        {
+            let conn = missing_key.db.lock().unwrap_or_else(|e| e.into_inner());
+            assert_eq!(config::source_enabled(&conn, "discogs"), Some(true));
+        }
+        {
+            let conn = default_off.db.lock().unwrap_or_else(|e| e.into_inner());
+            assert_eq!(config::source_enabled(&conn, "discogs"), Some(false));
+        }
+    }
+
+    /// issue #103 追加（现状钉住，**不是**期望行为）：
+    /// 「显式关闭」与「默认关闭」在 provider 清单里**完全同形**
+    /// （`enabled=false` + `"Discogs 已在设置中关闭"`），统一判定也分不开
+    /// （两边都是 Some(false)）。
+    ///
+    /// 根因：开关在 `crates/mt-server/src/discogssource.rs:43` 的
+    /// `Config.enabled` 里是 **bool**，「从来没配过」与「配了但存的是 0」
+    /// 在 `resolve()`（同文件 `:95-98`）第一次降维时就丢了；
+    /// 于是清单那句「已在设置中关闭」在「默认关闭」时其实在说谎
+    /// （用户根本没在设置里动过它）。
+    /// 该状态在生产可达：只设 `MT_DISCOGS_KEY` 环境变量、不设
+    /// `MT_DISCOGS_ENABLED` 时，落到的正是这一档。
+    ///
+    /// 缺口：要把开关改成三态（`Option<bool>` / 枚举）才能区分，
+    /// 属**生产行为变更 / 产品口径**，不在本切片内。
+    #[tokio::test]
+    async fn providers_route_cannot_separate_explicit_off_from_default_off_today() {
+        // 显式关闭：用户在设置里存了 token 且把开关关掉。
+        let explicit_off = mem_state(|c| {
+            discogssource::save(
+                c,
+                &discogssource::Config {
+                    enabled: false,
+                    token: "tok-explicit-off".to_string(),
+                },
+            )
+            .unwrap();
+        });
+        // 默认关闭（有 token）：只写了 token，开关行从未写过 = 用户没动过开关。
+        let default_off = mem_state(|c| {
+            c.execute(
+                "INSERT INTO preference (key, value, updated_at) VALUES (?1, ?2, 0)",
+                rusqlite::params![discogssource::KEY_TOKEN, "tok-default-off"],
+            )
+            .unwrap();
+        });
+
+        let eo = item(&providers_items(&explicit_off).await, "discogs").clone();
+        let df = item(&providers_items(&default_off).await, "discogs").clone();
+
+        assert_eq!(eo["enabled"], false);
+        assert_eq!(df["enabled"], false);
+        assert_eq!(eo["unavailable_reason"], "Discogs 已在设置中关闭");
+        assert_eq!(df["unavailable_reason"], "Discogs 已在设置中关闭");
+        assert_eq!(
+            eo, df,
+            "现状：显式关闭与默认关闭在 provider 清单里完全同形（钉住现状，非期望行为）"
+        );
+
+        // 统一判定同样分不开：两边都是 Some(false)。
+        {
+            let conn = explicit_off.db.lock().unwrap_or_else(|e| e.into_inner());
+            assert_eq!(config::source_enabled(&conn, "discogs"), Some(false));
+        }
+        {
+            let conn = default_off.db.lock().unwrap_or_else(|e| e.into_inner());
+            assert_eq!(config::source_enabled(&conn, "discogs"), Some(false));
+        }
+    }
+
+    /// issue #103 追加（现状钉住，**不是**期望行为）：
+    /// 「默认关闭」**本身就不是一种形态**——它取决于库里有没有 token 行：
+    /// - 从没配过（无任何 preference 行）→ 清单报 `未配置 Discogs token`；
+    /// - 只配了 token、开关行从未写过 → 清单报 `Discogs 已在设置中关闭`。
+    ///
+    /// 于是 provider 清单在现状下只有**两种**不可用形态
+    /// （`未配置 Discogs token` / `Discogs 已在设置中关闭`），
+    /// 而 issue #103 要求的三类状态需要第三种形态 —— 现状给不出：
+    /// - 「未配置 key」与「默认关闭（无行）」共用第一种；
+    /// - 「显式关闭」与「默认关闭（只有 token）」共用第二种。
+    ///
+    /// 第二行的文案还会**说谎**：用户从没动过开关，界面却说「已在设置中关闭」。
+    /// 该状态在生产可达：只设 `MT_DISCOGS_KEY`、不设 `MT_DISCOGS_ENABLED` 时，
+    /// `resolve()` 走到 `db_enabled == None` 分支，落到的正是这一档。
+    ///
+    /// 缺口位置见上一个用例的文档注释；修复属生产行为变更 / 产品口径，需人工裁决。
+    #[tokio::test]
+    async fn providers_route_default_off_itself_has_two_shapes_depending_on_token() {
+        // 默认关闭 · 从没配过（库里没有任何 Discogs 行）。
+        let never = mem_state(|_| {});
+        // 默认关闭 · 只写了 token，开关行从未写过（用户没动过开关）。
+        let token_only = mem_state(|c| {
+            c.execute(
+                "INSERT INTO preference (key, value, updated_at) VALUES (?1, ?2, 0)",
+                rusqlite::params![discogssource::KEY_TOKEN, "tok-token-only"],
+            )
+            .unwrap();
+        });
+        // 显式关闭：用户在设置里存了 token 且把开关关掉。
+        let explicit_off = mem_state(|c| {
+            discogssource::save(
+                c,
+                &discogssource::Config {
+                    enabled: false,
+                    token: "tok-explicit-off".to_string(),
+                },
+            )
+            .unwrap();
+        });
+
+        let never_v = item(&providers_items(&never).await, "discogs").clone();
+        let token_only_v = item(&providers_items(&token_only).await, "discogs").clone();
+        let explicit_v = item(&providers_items(&explicit_off).await, "discogs").clone();
+
+        // 三者都不可用。
+        assert_eq!(never_v["enabled"], false);
+        assert_eq!(token_only_v["enabled"], false);
+        assert_eq!(explicit_v["enabled"], false);
+
+        // 「默认关闭」自身就是两种形态 —— 清单只有两种不可用文案。
+        assert_eq!(never_v["unavailable_reason"], "未配置 Discogs token");
+        assert_eq!(token_only_v["unavailable_reason"], "Discogs 已在设置中关闭");
+
+        // 「只写了 token」与「显式关闭」在清单里完全同形（缺口）。
+        assert_eq!(
+            token_only_v, explicit_v,
+            "现状：只配了 token 与显式关闭在清单里完全同形（钉住现状，非期望行为）"
+        );
+
+        // 统一判定也分不开这三档：全是 Some(false)。
+        for st in [&never, &token_only, &explicit_off] {
+            let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+            assert_eq!(
+                config::source_enabled(&conn, "discogs"),
+                Some(false),
+                "三档「关闭」在统一判定上都是 Some(false)，没有任何一档是第三种状态"
+            );
+        }
+
+        // 现清单唯一能区分的一对：无 token  vs  有 token 且开关关掉
+        // （文案不同）。issue #103 要的「三类」需要第三段文案，现状没有。
+        assert_ne!(
+            never_v["unavailable_reason"], explicit_v["unavailable_reason"],
+            "现状清单只在「无 token / 开关关掉」这一对上可分"
+        );
+    }
+
+    /// issue #103 追加（现状钉住 + 真实零请求证据）：
+    ///
+    /// 1) **现状（清单侧）**：MusicBrainz 的开关在 `/api/sources` 里，但 provider 清单
+    ///    没有把它接进去——`build_source_registry`（`crates/mt-server/src/routes/config.rs:28-30`）
+    ///    注册 MB 时只注入了 HTTP 工厂，没有注入启用状态；而 `MusicBrainzSource`
+    ///    （`crates/mt-sources/src/provider.rs:138-142`）本身也没有 enabled 字段，
+    ///    于是走 trait 默认的 `enabled() == true`。
+    ///    结果：用户在 `/api/sources` 关掉 MB 之后，清单仍报 `enabled=true`、无原因，
+    ///    与统一判定 `source_enabled("musicbrainz") == Some(false)` 矛盾。
+    ///    这里钉住**现状**（不是期望行为）；缺口写进报告等人工裁决。
+    ///    （Discogs 是反例：`routes/config.rs:45` 显式 `.with_enabled(dg_cfg.enabled)`，
+    ///    所以只有它接上了开关。）
+    ///
+    /// 2) **真实零请求证据（请求侧）**：关掉 MB 后，专辑级发行查询
+    ///    （`albumsource::lookup_with`——真实生产门闩，`crates/mt-server/src/albumsource.rs:153`
+    ///    的 `source_enabled(conn, "musicbrainz")` 判定）一次都不出网：
+    ///    注入的计数 fake 源调用次数 == 0；对照组（MB 开启）== 1，
+    ///    证明这个 0 不是「seam 根本不会出网」的真空断言。
+    ///
+    ///    观测方式：注入的 `search` 闭包自带 `AtomicUsize` 计数器（仓内既有做法，
+    ///    `crates/mt-server/src/albumsource.rs:346` 的既有用例同一手法），
+    ///    **不是**「没报错」当证据。
+    #[tokio::test]
+    async fn providers_list_ignores_musicbrainz_switch_while_request_gate_holds_zero_requests() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        // MB 关闭（/api/sources 里的开关）
+        let off = mem_state(|c| {
+            let mut list = crate::sources::defaults();
+            list[0].enabled = false; // MusicBrainz
+            crate::sources::save(c, &list).unwrap();
+        });
+        let items = providers_items_over_http(&off).await;
+        let mb = item(&items, "musicbrainz");
+
+        // 现状钉住：清单不反映 /api/sources 的开关。
+        assert_eq!(mb["enabled"], true, "现状：清单未接入 MB 开关");
+        assert!(
+            mb["unavailable_reason"].is_null(),
+            "现状：清单未给出不可用原因"
+        );
+        {
+            let conn = off.db.lock().unwrap_or_else(|e| e.into_inner());
+            assert_eq!(
+                config::source_enabled(&conn, "musicbrainz"),
+                Some(false),
+                "统一判定必须已经是关闭（真实请求门闩读的就是这一份）"
+            );
+        }
+
+        // 真实生产门闩：关闭后零请求。
+        let calls = Arc::new(AtomicUsize::new(0));
+        {
+            let conn = off.db.lock().unwrap_or_else(|e| e.into_inner());
+            let got =
+                crate::albumsource::lookup_with(&conn, "关闭探针专辑", Some("Beyond"), |q| {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    assert_eq!(q.title, "关闭探针专辑");
+                    Ok(vec![mt_sources::Candidate {
+                        source: Some("musicbrainz".into()),
+                        release_id: "rel-off-probe".into(),
+                        title: "关闭探针专辑".into(),
+                        artist: Some("Beyond".into()),
+                        year: Some(2003),
+                        track_count: Some(1),
+                        extra: Default::default(),
+                    }])
+                })
+                .unwrap();
+            // 主结论先断言：关闭后 fake 源零请求（计数是这条 AC 的直接证据）。
+            assert_eq!(
+                calls.load(Ordering::SeqCst),
+                0,
+                "MB 关闭后 fake 源零请求（真实生产门闩 albumsource::lookup_with）"
+            );
+            assert!(got.is_none(), "MB 关闭后不得给出专辑级候选：{got:?}");
+        }
+
+        // 对照组：MB 开启时同一 seam 必须真的出网 1 次。
+        let on = mem_state(|_| {});
+        let on_calls = Arc::new(AtomicUsize::new(0));
+        {
+            let conn = on.db.lock().unwrap_or_else(|e| e.into_inner());
+            assert_eq!(config::source_enabled(&conn, "musicbrainz"), Some(true));
+            let got = crate::albumsource::lookup_with(&conn, "乐与怒", Some("Beyond"), |q| {
+                on_calls.fetch_add(1, Ordering::SeqCst);
+                assert_eq!(q.title, "乐与怒");
+                Ok(vec![mt_sources::Candidate {
+                    source: Some("musicbrainz".into()),
+                    release_id: "rel-on-probe".into(),
+                    title: "乐与怒".into(),
+                    artist: Some("Beyond".into()),
+                    year: Some(1993),
+                    track_count: Some(13),
+                    extra: Default::default(),
+                }])
+            })
+            .unwrap();
+            assert!(got.is_some(), "MB 开启时必须拿到候选：{got:?}");
+        }
+        assert_eq!(
+            on_calls.load(Ordering::SeqCst),
+            1,
+            "对照组：MB 开启后 fake 源必须出网 1 次，证明上面的 0 不是真空断言"
+        );
     }
 }
