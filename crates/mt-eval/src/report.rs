@@ -407,9 +407,10 @@ mod tests {
         rep.train_stats.field_f1.id_unaligned_items = 0;
         let md = render(&rep);
         assert!(
-            !md.contains("因 id 无法对齐"),
+            !md.lines().any(|l| l.starts_with("- 因 id 无法对齐而跳过")),
             "计数为 0 时不得输出「因 id 无法对齐而跳过 N 条」告警行（#376 / R370-01：\
-             正常加载路径恒 0，恒 0 的告警行没有观测面）：\n{md}"
+             正常加载路径恒 0，恒 0 的告警行没有观测面）；按行级前缀断言，\
+             正文里提到这几个字不算违规（#387 / R380-03）：\n{md}"
         );
 
         rep.train_stats.field_f1.id_unaligned_items = 1;

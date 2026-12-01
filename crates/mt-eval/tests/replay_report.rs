@@ -282,9 +282,10 @@ fn whitespace_release_id_stays_in_field_f1_denominator_and_is_visible() {
         );
     }
     assert!(
-        !md.contains("因 id 无法对齐"),
+        !md.lines().any(|l| l.starts_with("- 因 id 无法对齐而跳过")),
         "正常加载路径下 id 必然对齐（validate_album 保证 expected 必是某候选 trim 后的值），\
-         计数恒 0 ⇒ 不得输出恒 0 的告警行（#376 / R370-01）：\n{md}"
+         计数恒 0 ⇒ 不得输出恒 0 的告警行（#376 / R370-01）；按行级前缀断言，\
+         正文里提到这几个字不算违规（#387 / R380-03）：\n{md}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
