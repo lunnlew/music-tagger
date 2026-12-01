@@ -63,6 +63,15 @@ import ts from "typescript";
 //   (a) 登记级——重复 / 空 / 纯空白 ⇒ 加载期抛错；
 //   (b) 命中级——片段若在本文件里同时覆盖两种以上命中形态 ⇒ 过宽 ⇒ 不放行任何命中（fail-closed，
 //       守卫照常上报），并在守卫失败信息里给出诊断（`applyAllowlist`）。
+// **「命中形态」的口径（R379-M1 / R379-L1）**：形态 = 命中的**完整文本**（空白归一化后，即
+//   `hit.fullText`）。片段（`snippet`）只在命中的**首行**（`hit.text`）里匹配——首行是给人看的
+//   定位信息，形态判定另有口径。三种退化写法都会击穿或误伤这条安全网，各有用例钉住：
+//   - 按**首行**计数：多行链式命中的首行相同（`[...x]\n  .sort(...)` 与 `[...x]\n  .reverse()`
+//     都以 `[...x]` 开头）⇒ 形态数恒为 1 ⇒ 过宽登记**静默放行两种形态**、不产生任何诊断；
+//   - 按**方法名**计数：同方法、不同写法被当成一种形态 ⇒ 同样被静默放行；
+//   - 按**命中条数**计数：同一形态重复出现被误判成过宽 ⇒ 合法登记被拒（方向相反的错）。
+//   片段只在首行里匹配 ⇒ 多行命中的片段无法写得比首行更具体，所以形态不同就一定 fail-closed：
+//   这是有意的方向（宁可多报一条诊断，也不静默放行）。
 // 命中时优先改代码（toSorted / toReversed / findLast），确属误报才登记并写清理由。
 
 const WEB_ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -577,7 +586,14 @@ function classifyBodyReturns(fn, ctx, seen) {
  * 找出一个文件里的「浅拷贝后就地 sort/reverse」。
  * @param {string} file 相对 web/ 的路径（用于脚本种类与命中定位）
  * @param {string} text 源码
- * @returns {Array<{ file: string, line: number, column: number, method: string, text: string }>}
+ * @returns {Array<{
+ *   file: string,
+ *   line: number,
+ *   column: number,
+ *   method: string,
+ *   text: string,
+ *   fullText: string,
+ * }>}
  */
 function findShallowCopySorts(file, text) {
   const sf = ts.createSourceFile(
@@ -602,12 +618,17 @@ function findShallowCopySorts(file, text) {
           const source = receiver.elements[0].expression;
           if (classifyExpression(source, ctx, new Set()) === "array") {
             const { line, character } = sf.getLineAndCharacterOfPosition(node.getStart(sf));
+            const callText = node.getText(sf);
             hits.push({
               file,
               line: line + 1,
               column: character + 1,
               method,
-              text: node.getText(sf).split("\n")[0].trim(),
+              // `text` 只保留**首行**：它是给人看的定位信息，也是片段（`snippet`）的匹配面。
+              text: callText.split("\n")[0].trim(),
+              // `fullText` 是**无损**的完整命中（空白归一化后）：多行链式命中的首行可能相同，
+              // 但形态不同——「命中形态」必须按它计数，否则唯一性安全网会被首行击穿（R379-M1）。
+              fullText: callText.replace(/\s+/g, " ").trim(),
             });
           }
         }
@@ -623,13 +644,32 @@ function findShallowCopySorts(file, text) {
  * 应用例外登记：返回「仍需上报」的命中 + 登记诊断。
  *
  * 命中级唯一性：一条登记的 `snippet` 若在本文件里同时覆盖**两种以上命中形态**
- * （`hit.text` 的不同取值），说明片段过宽（一次登记放行了不同写法），此时该登记
- * **不放行任何命中**（fail-closed：守卫照常上报），并产出一条诊断。
+ * （形态 = 命中的**完整文本**，空白归一化后，即 `hit.fullText`；**不是**首行 / 方法名 /
+ * 命中条数），说明片段过宽（一次登记放行了不同写法），此时该登记**不放行任何命中**
+ * （fail-closed：守卫照常上报），并产出一条诊断。
  * 同一形态在文件里重复出现（写法完全相同）仍算一条登记。
- * @param {ReadonlyArray<{ file: string, line: number, column: number, method: string, text: string }>} hits
+ *
+ * 片段（`snippet`）只在命中的**首行**（`hit.text`）里匹配：首行是给人看的定位信息，
+ * 形态判定另有口径。多行链式命中的片段无法写得比首行更具体，所以形态不同就一定
+ * fail-closed——这是有意的方向（宁可多报一条诊断，也不静默放行两种形态）。
+ * @param {ReadonlyArray<{
+ *   file: string,
+ *   line: number,
+ *   column: number,
+ *   method: string,
+ *   text: string,
+ *   fullText: string,
+ * }>} hits
  * @param {ReadonlyArray<{ file: string, snippet: string, reason: string }>} list
  * @returns {{
- *   hits: Array<{ file: string, line: number, column: number, method: string, text: string }>,
+ *   hits: Array<{
+ *     file: string,
+ *     line: number,
+ *     column: number,
+ *     method: string,
+ *     text: string,
+ *     fullText: string,
+ *   }>,
  *   diagnostics: Array<string>,
  * }}
  */
@@ -641,12 +681,17 @@ function applyAllowlist(hits, list) {
       (hit) => hit.file === entry.file && hit.text.includes(entry.snippet),
     );
     if (matched.length === 0) continue;
-    const forms = new Set(matched.map((hit) => hit.text));
+    // 形态键必须是**无损**的完整命中文本（R379-M1 / R379-L1）：
+    //   - 用首行（`hit.text`）⇒ 多行链式命中首行相同 ⇒ 形态数恒为 1 ⇒ 过宽登记被静默放行；
+    //   - 用方法名（`hit.method`）⇒ 同方法的不同写法被当成一种形态 ⇒ 同样被静默放行；
+    //   - 用命中条数（`matched.length`）⇒ 同一形态重复出现被误判成过宽 ⇒ 合法登记被拒。
+    const forms = new Set(matched.map((hit) => hit.fullText));
     if (forms.size > 1) {
       diagnostics.push(
         `例外片段 ${JSON.stringify(entry.snippet)}（${entry.file}）同时覆盖 ${forms.size} 种命中形态：` +
           `${[...forms].map((text) => JSON.stringify(text)).join(" / ")} ⇒ 已不放行` +
-          `（片段过宽，请写得更具体，只指向一种形态）`,
+          `（片段过宽，请写得更具体，只指向一种形态；形态按命中的完整文本判定，` +
+          `不是首行、不是方法名、也不是命中条数）`,
       );
       continue;
     }
@@ -934,4 +979,133 @@ test("例外登记被扫描采信：唯一片段只放行它覆盖的命中，�
 
   // 仓库自身的登记不得产生诊断（当前为空表）。
   assert.deepEqual(scanTree().diagnostics, [], "仓库自身的例外登记不得产生过宽片段诊断");
+});
+
+// ---------- 命中级唯一性：形态键必须是「完整文本」，不是首行 / 方法名 / 条数 ----------
+//
+// R379-M1：PR #379 的形态键用的是 `hit.text`——命中的**首行**。多行链式命中的首行相同
+//   （`[...x]\n  .sort(...)` 与 `[...x]\n  .reverse()` 都以 `[...x]` 开头）⇒ 形态数恒为 1
+//   ⇒ 过宽登记被**静默放行**两种不同形态 ⇒ 两条违规都不会上报、也**没有任何诊断**（安全网击穿）。
+//   多行链式是真实形态（本文件自己的正向探针「`?? []` 兜底 + 多行链式 reverse」就是多行）。
+// R379-L1：形态计数的口径（按形态 / 按条数 / 按方法名）没有任何用例钉住——PR #379 的两条命中
+//   在 text / method / 条数三个维度上**同时**不同，所以把键换成 method 或换成条数都恒绿。
+//
+// 下面三条用例把三个维度分别钉住（形态键 = 命中的完整文本，空白归一化后）：
+//   A) 多行链式、**首行相同**、形态不同 ⇒ 过宽登记必须 fail-closed + 产出诊断（钉住「不是首行」）；
+//   B) 多行链式、**首行相同**、**方法名也相同**、写法不同 ⇒ 仍必须 fail-closed（钉住「不是方法名」）；
+//   C) **同一形态重复出现**（写法完全相同）⇒ 一条登记放行全部（钉住「不是条数」）。
+
+/**
+ * 在 `web/.tmp/` 下写一个探针文件、跑 `scanFiles`、用完删掉。
+ * @param {string} src 探针源码
+ * @param {ReadonlyArray<{ file: string, snippet: string, reason: string }>} list 例外登记
+ * @returns {{ file: string, hits: Array<object>, diagnostics: Array<string> }}
+ */
+function scanProbe(src, list) {
+  const dir = join(WEB_ROOT, ".tmp", "to-sorted-form-key-test");
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  const abs = join(dir, "probe.ts");
+  writeFileSync(abs, src, "utf8");
+  const file = toPosix(relative(WEB_ROOT, abs));
+  try {
+    const scanned = scanFiles([abs], list);
+    return { file, hits: scanned.hits, diagnostics: scanned.diagnostics };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("命中形态不是首行：多行链式同首行、不同形态 ⇒ 过宽登记 fail-closed 并产出诊断（R379-M1）", () => {
+  // 两条多行链式命中：首行**完全相同**（`[...arr]`），但形态不同（sort / reverse）。
+  // 形态键若退化成首行 ⇒ 形态数 = 1 ⇒ 登记被静默放行 ⇒ 两条违规都不上报、也没有诊断。
+  const src = [
+    "const arr = [3, 1, 2];",
+    "const a = [...arr]",
+    "  .sort((x, y) => x - y);",
+    "const b = [...arr]",
+    "  .reverse();",
+    "",
+  ].join("\n");
+
+  const bare = scanProbe(src, []);
+  assert.equal(bare.hits.length, 2, "探针本身必须命中两条多行链式写法（否则用例空转）");
+  assert.deepEqual(
+    bare.hits.map((hit) => hit.text),
+    ["[...arr]", "[...arr]"],
+    "两条命中的首行必须真的相同（这正是安全网被击穿的入口）",
+  );
+
+  const applied = scanProbe(src, [{ file: bare.file, snippet: "[...arr]", reason: "片段只覆盖首行" }]);
+  assert.equal(
+    applied.hits.length,
+    2,
+    "过宽登记必须 fail-closed：首行相同不代表形态相同，两条形态不同的命中都不得被放行",
+  );
+  assert.equal(
+    applied.diagnostics.length,
+    1,
+    "过宽登记必须产出诊断：静默放行两种形态等于把安全网关掉",
+  );
+  assert.ok(
+    applied.diagnostics[0].includes("[...arr]"),
+    `诊断必须点名过宽片段：${applied.diagnostics[0]}`,
+  );
+});
+
+test("命中形态不是方法名：多行链式同首行、同方法、不同写法 ⇒ 仍须 fail-closed（R379-L1）", () => {
+  // 与上一条同首行，但**方法名也相同**（都是 sort）——只有写法不同。
+  // 形态键若退化成方法名 ⇒ 形态数 = 1 ⇒ 过宽登记被静默放行。
+  const src = [
+    "const arr = [3, 1, 2];",
+    "const a = [...arr]",
+    "  .sort((x, y) => x - y);",
+    "const b = [...arr]",
+    "  .sort((x, y) => y - x);",
+    "",
+  ].join("\n");
+
+  const bare = scanProbe(src, []);
+  assert.equal(bare.hits.length, 2, "探针本身必须命中两条多行链式写法（否则用例空转）");
+  assert.deepEqual(
+    bare.hits.map((hit) => hit.method),
+    ["sort", "sort"],
+    "两条命中的方法名必须真的相同（否则本用例钉不住「不是方法名」）",
+  );
+
+  const applied = scanProbe(src, [{ file: bare.file, snippet: "[...arr]", reason: "片段只覆盖首行" }]);
+  assert.equal(
+    applied.hits.length,
+    2,
+    "形态键不得退化成方法名：写法不同就是不同形态，同首行同方法的两种写法都不得被放行",
+  );
+  assert.equal(applied.diagnostics.length, 1, "过宽登记必须产出诊断");
+});
+
+test("命中形态按形态计数而非按条数：同一形态重复出现 ⇒ 一条登记放行全部（R379-L1）", () => {
+  // 两条**写法完全相同**的命中（同一形态在文件里出现两次）⇒ 一条登记必须放行两者。
+  // 形态计数若退化成命中条数 ⇒ 形态数 = 2 ⇒ 合法登记被误判成过宽 ⇒ 两条都不放行。
+  const src = [
+    "const arr = [3, 1, 2];",
+    "const a = [...arr].sort((x, y) => x - y);",
+    "const b = [...arr].sort((x, y) => x - y);",
+    "",
+  ].join("\n");
+
+  const bare = scanProbe(src, []);
+  assert.equal(bare.hits.length, 2, "探针本身必须命中两条相同写法的命中（否则用例空转）");
+
+  const applied = scanProbe(src, [
+    { file: bare.file, snippet: "[...arr].sort", reason: "同一形态的合法例外" },
+  ]);
+  assert.equal(
+    applied.hits.length,
+    0,
+    "同一形态重复出现仍算一种形态：一条登记必须放行全部（形态计数 ≠ 条数计数）",
+  );
+  assert.deepEqual(
+    applied.diagnostics,
+    [],
+    "同一形态重复出现不得产生过宽诊断",
+  );
 });
