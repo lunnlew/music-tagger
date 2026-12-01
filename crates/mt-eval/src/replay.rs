@@ -1693,6 +1693,67 @@ mod tests {
         assert_eq!(f1.id_unaligned_items, 0, "trim 后能对齐就不是「跳过」");
     }
 
+    /// [#387 / R380-01] 反向探针：`expected` 指向**干净**候选，引擎 auto 到**带尾随空格**
+    /// 候选 —— 与 [`field_probe_with_trailing_space`] 的关键差别是 truth / pred 落在
+    /// **两个不同**候选上，所以只有 pred 侧需要 trim。
+    ///
+    /// 为什么必须这样构造：`field_probe_with_trailing_space` 里 expected 与预测命中同一个
+    /// 候选（`r-pick `），`truth_trimmed` 也会为真 ⇒ 砍掉 `|| pred_trimmed` 仍会因 truth
+    /// 侧识别出空白而计 1，**pred 分支没有鉴别力**（R380-01 的根因）。
+    fn field_probe_with_trailing_space_on_pred_only(id: &str) -> CandidateAlbum {
+        serde_json::from_str(&format!(
+            r#"{{"id":"{id}","hard_case":"script_variant","artist":"Artist","album":"Album","year":2000,
+                "tracks":[{{"title":"One","duration_sec":100,"track_no":1}},{{"title":"Two","duration_sec":120,"track_no":2}}],
+                "candidates":[
+                  {{"release_id":"r-pick ","title":"Album","artist":"Artist","year":2000,"track_count":2,"source_trust":0.9,
+                    "tracks":[{{"title":"One","duration_sec":100,"track_no":1}},{{"title":"Two","duration_sec":120,"track_no":2}}]}},
+                  {{"release_id":"r-clean","title":"Album (Deluxe)","artist":"Artist","year":2001,"track_count":2,"source_trust":0.9,
+                    "tracks":[{{"title":"One (Live)","duration_sec":100,"track_no":1}},{{"title":"Two (Live)","duration_sec":120,"track_no":2}}]}}
+                ],
+                "expected":{{"decision":"auto","release_id":"r-clean"}}}}"#
+        ))
+        .expect("pred 侧带空白的探针夹具应可解析")
+    }
+
+    /// [#387 / R380-01] `trimmed_to_align` 的 **pred 侧分支**必须有覆盖。
+    ///
+    /// 反向鉴别力：把 `trimmed_to_align: truth_trimmed || pred_trimmed` 砍成只留
+    /// `truth_trimmed` 时本用例变红（`id_trimmed_items` left 0 / right 1）。
+    #[test]
+    fn field_f1_counts_trimmed_when_only_pred_side_release_id_has_whitespace() {
+        let id = train_id("cand-field-f1-pred-space");
+        let album = field_probe_with_trailing_space_on_pred_only(&id);
+        validate_album(&album).expect("expected 按 trim 后比对，夹具必须合法");
+
+        let rep = replay(&[album]);
+        let item = &rep.items[0];
+        // 先把前提钉死：没有这三条，「trimmed 计 1」可能来自别的分支而不是 pred 侧。
+        assert_eq!(
+            item.got, "auto",
+            "前提：引擎必须自动采纳：{:?}",
+            item.scores
+        );
+        assert_eq!(
+            item.got_release_id.as_deref(),
+            Some("r-pick "),
+            "前提：引擎 auto 到的是带尾随空格的那个候选（pred 侧带空白）"
+        );
+        assert_eq!(
+            item.expected_release_id.as_deref(),
+            Some("r-clean"),
+            "前提：expected 指向的是干净候选（truth 侧不带空白）"
+        );
+
+        let f1 = &rep.train_stats.field_f1;
+        assert_eq!(f1.judged_items, 1, "pred 侧带空白仍要进字段级分母");
+        assert_eq!(
+            f1.id_trimmed_items, 1,
+            "只有 pred 侧带空白时也必须计 1（砍掉 `|| pred_trimmed` 本用例必须变红）"
+        );
+        assert_eq!(f1.id_unaligned_items, 0, "trim 后能对齐就不是「跳过」");
+        assert_eq!(f1.unjudged_items, 0, "expected 给了 release_id");
+    }
+
     /// [#376 / R370-04] 出厂夹具（`tests/golden/candidates/v1`）的 `release_id` 都不带
     /// 首尾空白 ⇒ 两个新计数在 train / holdout 上必须都是 0。
     ///
