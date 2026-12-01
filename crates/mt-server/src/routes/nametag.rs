@@ -211,12 +211,33 @@ mod tests {
         }
     }
 
-    /// 内存库 + 一条曲目（`03 - 周杰伦 - 晴天.flac` → artist/title/track_no = 3）。
+    /// 文件名解析出来的那套值（`03 - 周杰伦 - 晴天.flac`）：
+    /// 用来模拟「扫描已把文件名推断值写进 tag 行」的状态。
+    fn parsed_tags() -> mt_core::TagSet {
+        mt_core::TagSet {
+            artist: Some("周杰伦".into()),
+            title: Some("晴天".into()),
+            track_no: Some(3),
+            ..Default::default()
+        }
+    }
+
+    /// 夹具的播种方式。
+    enum Seed {
+        /// 全新曲目：无 tag 行、无版本。
+        Empty,
+        /// 生产写入路径的状态：`save_version` 在同一事务里写 tag 行 + tag_version。
+        Versioned(mt_core::TagSet),
+        /// 生产上最常见的扫描推断值状态：只有 tag 行、没有 tag_version
+        /// （scanim.rs:555/583：推断值不建版本；真实库 99.6% 曲目如此）。
+        TagRowOnly(mt_core::TagSet),
+    }
+
+    /// 内存库 + 一条曲目（`rel_path` 决定解析结果）。
     ///
-    /// `seed` 给出时同时写 `tag` 行与一份标签快照：handler 的「现值」读
-    /// `current_tags`（tag_version），而 `accept_proposal` 的基线读 `tag` 行，
-    /// 两者必须一致，测试才不会因两边不同步而误判。
-    fn state(seed: Option<mt_core::TagSet>, read_only: bool) -> AppState {
+    /// `Versioned` 走 `mt_db::repo::save_version`（生产写库路径）播种，
+    /// 避免手写版本行造出生产上不可能出现的形状。
+    fn state(rel_path: &str, seed: Seed, read_only: bool) -> AppState {
         let conn = mt_db::open_migrated(":memory:").expect("内存库应可迁移");
         conn.execute(
             "INSERT INTO library (id, name, base_dir) VALUES (1, '主库', '/music')",
@@ -229,22 +250,28 @@ mod tests {
         )
         .unwrap();
         conn.execute(
-            "INSERT INTO track (id, library_id, rel_path, path_key)
-             VALUES (1, 1, '03 - 周杰伦 - 晴天.flac', '03 - 周杰伦 - 晴天.flac')",
-            [],
+            "INSERT INTO track (id, library_id, rel_path, path_key) VALUES (1, 1, ?1, ?1)",
+            params![rel_path],
         )
         .unwrap();
-        if let Some(tags) = seed {
-            conn.execute(
-                "INSERT INTO tag (track_id, artist, title, track_no) VALUES (1, ?1, ?2, ?3)",
-                params![tags.artist, tags.title, tags.track_no.map(i64::from)],
-            )
-            .unwrap();
-            conn.execute(
-                "INSERT INTO tag_version (track_id, tags_hash, tags_json) VALUES (1, 'seed', ?1)",
-                params![mt_db::tags_json(&tags).unwrap()],
-            )
-            .unwrap();
+        match seed {
+            Seed::Empty => {}
+            Seed::Versioned(tags) => {
+                let commit = mt_db::repo::create_commit(&conn, Some(1), "test", Some("seed"))
+                    .expect("播种 commit");
+                mt_db::repo::save_version(&conn, mt_core::TrackId(1), commit, &tags)
+                    .expect("播种版本");
+            }
+            Seed::TagRowOnly(tags) => {
+                // 复刻 scanim 的推断值写入：upsert tag 行，但不建版本。
+                let mut inferred = tags;
+                inferred
+                    .extras
+                    .insert("InferredFrom".into(), "filename".into());
+                let extras = serde_json::to_string(&inferred.extras).unwrap();
+                let hash = mt_db::repo::tags_hash(&inferred).unwrap();
+                mt_db::repo::upsert_tag_row(&conn, 1, &inferred, &extras, &hash).unwrap();
+            }
         }
         let db = Arc::new(Mutex::new(conn));
         AppState {
@@ -266,8 +293,12 @@ mod tests {
 
     fn version_count(st: &AppState) -> i64 {
         let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
-        conn.query_row("SELECT count(*) FROM tag_version", [], |r| r.get(0))
-            .unwrap()
+        mt_db::repo::count_versions(&conn, mt_core::TrackId(1)).unwrap()
+    }
+
+    fn total_changes(st: &AppState) -> u64 {
+        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+        conn.total_changes()
     }
 
     fn tags_now(st: &AppState) -> mt_core::TagSet {
@@ -281,7 +312,8 @@ mod tests {
     /// 且不落任何标签/版本行。
     #[tokio::test]
     async fn preview_lists_fillable_fields_without_writing() {
-        let st = state(None, false);
+        let st = state("03 - 周杰伦 - 晴天.flac", Seed::Empty, false);
+        let changes_before = total_changes(&st);
         let res = api_nametag_preview(
             State(st.clone()),
             Json(serde_json::json!({ "track_ids": [1] })),
@@ -327,21 +359,24 @@ mod tests {
             item["conflicts"]
         );
 
-        // 只算不给：预览不得落任何标签/版本行。
-        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
-        let versions: i64 = conn
-            .query_row("SELECT count(*) FROM tag_version", [], |r| r.get(0))
-            .unwrap();
-        let tags: i64 = conn
-            .query_row("SELECT count(*) FROM tag", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!((versions, tags), (0, 0), "预览必须是只读的");
+        // 只算不给：预览不得改写**任何**表。只数 tag/tag_version 证明不了全库只读，
+        // 用 SQLite 的 total_changes（连接建立以来的写行数）比对调用前后。
+        assert_eq!(
+            total_changes(&st),
+            changes_before,
+            "预览不得产生任何写操作（全库 total_changes 不变）"
+        );
+        assert_eq!(version_count(&st), 0, "预览不得建版本行");
     }
 
     /// 契约：与现值不同的字段进 `conflicts`（预览不替用户决定覆盖）。
     #[tokio::test]
     async fn preview_puts_differing_values_into_conflicts() {
-        let st = state(Some(seed_tags()), false);
+        let st = state(
+            "03 - 周杰伦 - 晴天.flac",
+            Seed::Versioned(seed_tags()),
+            false,
+        );
         let res = api_nametag_preview(
             State(st.clone()),
             Json(serde_json::json!({ "track_ids": [1] })),
@@ -368,7 +403,11 @@ mod tests {
     /// 不追加版本行。
     #[tokio::test]
     async fn apply_default_keeps_existing_title_and_counts_skipped() {
-        let st = state(Some(seed_tags()), false);
+        let st = state(
+            "03 - 周杰伦 - 晴天.flac",
+            Seed::Versioned(seed_tags()),
+            false,
+        );
         let res = api_nametag_apply(
             State(st.clone()),
             Json(serde_json::json!({ "track_ids": [1] })),
@@ -398,7 +437,11 @@ mod tests {
     /// 版本链追加一行、`current_tags` 读回新值。
     #[tokio::test]
     async fn apply_with_overwrite_writes_new_title_through_patch_gate() {
-        let st = state(Some(seed_tags()), false);
+        let st = state(
+            "03 - 周杰伦 - 晴天.flac",
+            Seed::Versioned(seed_tags()),
+            false,
+        );
         let res = api_nametag_apply(
             State(st.clone()),
             Json(serde_json::json!({ "track_ids": [1], "overwrite": true })),
@@ -427,7 +470,11 @@ mod tests {
     /// 契约：`st.read_only` 时采纳必须 403（只读挂载闸门），且不写库。
     #[tokio::test]
     async fn apply_in_read_only_mode_is_forbidden_and_writes_nothing() {
-        let st = state(Some(seed_tags()), true);
+        let st = state(
+            "03 - 周杰伦 - 晴天.flac",
+            Seed::Versioned(seed_tags()),
+            true,
+        );
         let res = api_nametag_apply(
             State(st.clone()),
             Json(serde_json::json!({ "track_ids": [1], "overwrite": true })),
@@ -447,5 +494,129 @@ mod tests {
             "403 不得写库"
         );
         assert_eq!(version_count(&st), 1);
+    }
+
+    /// 契约：目录名当专辑（`Album/01 Title.flac` 形态）——`album` 既出现在
+    /// `parsed.album`，也进 `fillable`。此前 album 零覆盖：删掉字段元组或
+    /// 预览 JSON 的 `"album"` 键都不会变红。
+    #[tokio::test]
+    async fn preview_covers_album_from_directory() {
+        let st = state("叶惠美/03 晴天.flac", Seed::Empty, false);
+        let res = api_nametag_preview(
+            State(st.clone()),
+            Json(serde_json::json!({ "track_ids": [1] })),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::OK, "预览应成功");
+        let body = body_json(res).await;
+        let item = &body["items"][0];
+
+        assert_eq!(
+            item["parsed"]["album"], "叶惠美",
+            "目录名要作为专辑进入解析结果"
+        );
+        assert_eq!(item["parsed"]["title"], "晴天");
+        assert_eq!(item["parsed"]["track_no"], 3);
+        assert_eq!(item["parsed"]["rule"], "dir-album");
+
+        let fillable = item["fillable"].as_array().expect("fillable 数组");
+        let mut fields: Vec<&str> = fillable
+            .iter()
+            .map(|v| v["field"].as_str().unwrap())
+            .collect();
+        fields.sort_unstable();
+        assert_eq!(
+            fields,
+            ["album", "title", "track_no"],
+            "album 必须出现在 fillable：{item:?}"
+        );
+        let album = fillable
+            .iter()
+            .find(|v| v["field"] == "album")
+            .expect("album 条目");
+        assert_eq!(album["from"], serde_json::Value::Null);
+        assert_eq!(album["to"], "叶惠美");
+    }
+
+    /// **现状钉住（characterization test，不是期望契约）**：
+    /// 生产上最常见的状态是扫描推断值只写 `tag` 行、不建 `tag_version`
+    /// （scanim.rs:555/583：推断值不建版本，真实库 99.6% 曲目如此）。
+    /// 该状态下 preview 的「现值」读 `current_tags`（tag_version，repo.rs:277），
+    /// 而 apply 的写入基线由 `accept_proposal` 读 `tag` 行（patches.rs:818），
+    /// 两处判定不一致：
+    /// - preview 把库里已经显示的值全报成 `fillable`；
+    /// - apply 生成的变更与 tag 行同名同值 → `after == base` → `noop`（patches.rs:825），
+    ///   于是 `applied=0 / skipped=1`。
+    /// 这里只如实钉住现状，**不改**生产逻辑去统一两处现值判定（属独立行为变更）。
+    #[tokio::test]
+    async fn tag_row_without_version_pins_preview_apply_mismatch() {
+        let st = state(
+            "03 - 周杰伦 - 晴天.flac",
+            Seed::TagRowOnly(parsed_tags()),
+            false,
+        );
+
+        // preview：tag 行已有 artist/title/track_no，但版本链为空 → 全报 fillable。
+        let res = api_nametag_preview(
+            State(st.clone()),
+            Json(serde_json::json!({ "track_ids": [1] })),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = body_json(res).await;
+        let item = &body["items"][0];
+        let mut fields: Vec<&str> = item["fillable"]
+            .as_array()
+            .expect("fillable 数组")
+            .iter()
+            .map(|v| v["field"].as_str().unwrap())
+            .collect();
+        fields.sort_unstable();
+        assert_eq!(
+            fields,
+            ["artist", "title", "track_no"],
+            "现状：库里已有值（tag 行）仍被报成可补：{item:?}"
+        );
+        assert!(
+            item["conflicts"].as_array().unwrap().is_empty(),
+            "现状：preview 看不到 tag 行，因此没有冲突：{}",
+            item["conflicts"]
+        );
+
+        // apply：变更与 tag 行同名同值 → 无变化 → noop → 计入 skipped。
+        let res = api_nametag_apply(
+            State(st.clone()),
+            Json(serde_json::json!({ "track_ids": [1] })),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = body_json(res).await;
+        assert_eq!(body["applied"], 0, "现状：同名同值只能 noop");
+        assert_eq!(body["skipped"], 1, "现状：noop 计入 skipped");
+        assert_eq!(body["failed"], 0);
+        assert_eq!(body["items"][0]["outcome"], "noop");
+        assert_eq!(version_count(&st), 0, "noop 不追加版本行");
+
+        // tag 行原样保留（noop 不写库）。
+        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+        let row_title: Option<String> = conn
+            .query_row("SELECT title FROM tag WHERE track_id=1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(row_title.as_deref(), Some("晴天"));
+    }
+
+    /// 契约：只读挂载**仍能预览**——403 只属于采纳（写路径）。若把只读闸门
+    /// 抬到两个 handler 共用的位置，这条要红。
+    #[tokio::test]
+    async fn preview_is_allowed_in_read_only_mode() {
+        let st = state("03 - 周杰伦 - 晴天.flac", Seed::Empty, true);
+        let res = api_nametag_preview(
+            State(st.clone()),
+            Json(serde_json::json!({ "track_ids": [1] })),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::OK, "只读挂载仍能预览");
+        let body = body_json(res).await;
+        assert_eq!(body["items"].as_array().unwrap().len(), 1);
     }
 }
