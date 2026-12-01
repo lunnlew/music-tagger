@@ -2803,6 +2803,18 @@ mod tests {
         }
     }
 
+    /// 单字段提案 fixture：NFO/QQ 信任度冲突用例共用（R299-M1）。
+    fn proposal(field: &str, from: &str, to: &str, source: &str) -> musicbrainz::Proposal {
+        musicbrainz::Proposal {
+            script_only: false,
+            field: field.into(),
+            from: Some(from.into()),
+            to: to.into(),
+            source: source.into(),
+            alternatives: Vec::new(),
+        }
+    }
+
     #[test]
     fn apply_all_stops_when_processed_reaches_cap() {
         // 成功、失败、noop、被门控拦下都算已处理；合计到 total 就不能再领取。
@@ -3256,24 +3268,20 @@ mod tests {
     /// 顶层写盘集合取 NFO 的值；QQ 的异值必须保留为 alternatives；
     /// 整条建议是 Review 级（ok=false → pending），不能自动写盘。
     /// 低可信网络源排在输入最前：若实现退化成「第一个候选赢」，本用例 RED。
+    ///
+    /// R299-M1：两源候选的年份统一设为 2003（与本地 2002 差 1 年按同年计分），
+    /// 让「源信任度」成为唯一差异维度。旧 fixture 里 QQ 候选给 1999，
+    /// year_sim 的 0.04 权重贡献 0.040 分差，盖过信任度的 0.06×(0.9−0.7)=0.012，
+    /// 把 NFO 信任度降到 0.5（低于 QQ）用例仍绿——等于没守住这条规则。
     #[test]
     fn nfo_vs_network_conflict_keeps_alternatives_and_review_mark() {
-        fn proposal(field: &str, from: &str, to: &str, source: &str) -> musicbrainz::Proposal {
-            musicbrainz::Proposal {
-                script_only: false,
-                field: field.into(),
-                from: Some(from.into()),
-                to: to.into(),
-                source: source.into(),
-                alternatives: Vec::new(),
-            }
-        }
-
         let mut local = local();
         local.year = Some(2002);
 
         let mut qq = hit("qq", "晴天", "周杰伦", false);
-        qq.meta.year = Some(1999);
+        // 候选 meta 年份与 NFO 相同（提案值仍是 1999）：meta 只喂七维打分，
+        // 年份维度对两源同分，胜负只剩信任度一个变量。
+        qq.meta.year = Some(2003);
         qq.meta.source_trust = 0.7;
         qq.proposals = vec![proposal("year", "2002", "1999", "qq")];
 
@@ -3306,6 +3314,68 @@ mod tests {
             proposal_status(&out.to_payload()),
             "pending",
             "Review 标记要落到待确认队列"
+        );
+        // 手算（七维全已知，den=1.0）：其余五维两源同为 1.0（合计 0.90），
+        // 年份同为 2003（0.04），分差只能来自信任度 0.06×(0.9−0.7)=0.012。
+        // 若胜者其实靠年份等别的维度赢，这里会立刻偏出 0.012。
+        let margin = out.top_score.expect("胜者必须有 top_score")
+            - out.second_score.expect("两源在场必须有 second_score");
+        assert!(
+            (margin - 0.012).abs() < 1e-4,
+            "分差必须恰为信任度差 0.06×(0.9-0.7)=0.012，实际 {margin}"
+        );
+    }
+
+    /// R299-M1 镜像自证：fixture 与上一用例完全一致，只把两源信任度对调
+    /// （QQ 拿走 TRUST_NFO=0.9，NFO 降到 0.7）→ 胜者必须翻转成 QQ，分差不变。
+    /// 若上一用例其实靠年份等别的维度取胜，对调信任度不会翻转胜者，本用例 RED。
+    #[test]
+    fn nfo_vs_network_winner_flips_when_trust_swapped() {
+        let mut local = local();
+        local.year = Some(2002);
+
+        let mut qq = hit("qq", "晴天", "周杰伦", false);
+        qq.meta.year = Some(2003);
+        // 对调：这次高信任度在 QQ 一侧。
+        qq.meta.source_trust = mt_sources::nfo::TRUST_NFO;
+        qq.proposals = vec![proposal("year", "2002", "1999", "qq")];
+
+        let mut nfo = hit("nfo", "晴天", "周杰伦", false);
+        nfo.meta.year = Some(2003);
+        nfo.meta.source_trust = 0.7;
+        nfo.proposals = vec![proposal("year", "2002", "2003", "nfo")];
+
+        let out = outcome_from_hits(&local, vec![qq, nfo], None, false);
+
+        assert_eq!(
+            out.proposals.len(),
+            1,
+            "只应有 QQ 的 year 建议：{:?}",
+            out.proposals
+        );
+        let p = &out.proposals[0];
+        assert_eq!(p.field, "year");
+        assert_eq!(p.source, "qq", "信任度对调后胜者必须翻转");
+        assert_eq!(p.to, "1999", "顶层写盘值必须跟着高信任度源走");
+        assert!(
+            p.alternatives
+                .iter()
+                .any(|a| a.source == "nfo" && a.to.as_deref() == Some("2003")),
+            "落败 NFO 的异值必须保留为 alternatives：{:?}",
+            p.alternatives
+        );
+        assert!(!out.ok, "非 AcoustID / 多源冲突，谁赢都是 Review 级");
+        assert_eq!(
+            proposal_status(&out.to_payload()),
+            "pending",
+            "Review 标记要落到待确认队列"
+        );
+        // 对调只交换两源的信任度，不改变 0.06×(0.9−0.7) 的分差绝对值。
+        let margin = out.top_score.expect("胜者必须有 top_score")
+            - out.second_score.expect("两源在场必须有 second_score");
+        assert!(
+            (margin - 0.012).abs() < 1e-4,
+            "分差绝对值应仍为 0.012，实际 {margin}"
         );
     }
 
