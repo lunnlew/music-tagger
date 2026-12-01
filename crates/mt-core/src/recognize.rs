@@ -559,9 +559,11 @@ mod tests {
     /// NaN 源可信度 + **至少两个候选**：NaN 总分经 `total_cmp` 排到第一位，
     /// **期望行为**是不得自动采纳（`best == None`）且判歧义，交人工。
     ///
-    /// 两个候选是前提：只有一个候选时排序不发生比较，「NaN 排第一」根本没被
+    /// **前提**：NaN 候选必须放在输入数组的**非首位**。只有 NaN 在首位时，
+    /// 稳定排序退化后它仍在首位 ⇒ 排序比较根本没发生，「NaN 被排到第一」没被
     /// 钉住（评审实测：把 `total_cmp` 换成 `partial_cmp(...).unwrap_or(Equal)`
-    /// 后 lib 用例仍全绿）。
+    /// 后 149 条非 ignored 用例仍全绿）。把 NaN 放第二位后，排序必须真的比较
+    /// 一次，排序语义退化（`partial_cmp` 退化）会让下面的**前提断言**先红。
     ///
     /// 当前实现尚未满足期望行为：NaN 绕过 `min_score` 与 `min_margin`，
     /// 于是 NaN 候选被自动采纳且不标歧义（下游 `crates/mt-server/src/policy.rs`
@@ -576,14 +578,16 @@ mod tests {
         let other = cand_album("完全不同的歌", "完全不同的歌手", "完全不同的专辑");
         let r = recognize(
             &local(),
-            &[bad, other],
+            // NaN 候选放在**第二位**：只有它在非首位时，排序比较才会真的发生，
+            // 「NaN 排到第一」这个前提才被钉住（NaN 在首位时排序退化成不变序）。
+            &[other, bad],
             &Weights::default(),
             MIN_SCORE,
             MIN_MARGIN,
         );
         assert!(
             r.ranked[0].score.is_nan(),
-            "前提：两个候选 → 排序真的发生，NaN 总分应排到第一位"
+            "前提：两个候选且 NaN 不在首位 → 排序真的发生，NaN 总分应排到第一位"
         );
         assert_eq!(r.best, None, "期望：含 NaN 总分时不得自动采纳任何候选");
         assert!(r.ambiguous, "期望：含 NaN 总分时必须判歧义，交人工");

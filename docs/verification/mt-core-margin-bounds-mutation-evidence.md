@@ -51,6 +51,9 @@ cargo test -p mt-core --lib -- --include-ignored
 「新用例变红 / 既有用例变红」两列分开列；`ignored` 列写该突变下 5 条期望行为用例
 的状态（仍红 = 缺陷仍在；转绿 = 该突变满足了这条期望）。
 
+编号约定：M1–M18、M20 是本切片的自编号；**M19-SORT** 是评审口径的「M19」
+（`total_cmp` → `partial_cmp(...).unwrap_or(Equal)`），两者不是同一个突变。
+
 | # | 突变 | 新用例变红 | 既有用例变红 | ignored 5 条 |
 |---|---|---|---|---|
 | M1 | `margin < min_margin` → `<=` | `min_margin_equal_is_not_ambiguous`、`zero_margin_with_zero_threshold_is_adopted` | — | 5 条仍红 |
@@ -68,8 +71,9 @@ cargo test -p mt-core --lib -- --include-ignored
 | M14 | Auto 的 `lb < threshold` → `<=` | `threshold_equality_branches_use_not_below` | — | 5 条仍红 |
 | M15 | `n < min_samples` → `n <= min_samples` | `min_samples_equality_starts_deciding` | — | 5 条仍红 |
 | M17 | `wilson_lower`：`n == 0` → `n == 0 \|\| k > n`（返回 None） | — | — | **`wilson_k_greater_than_n_should_be_none`、`out_of_range_lower_bound_must_not_release_probation` 转绿** |
-| M18 | 空列表 `ambiguous: false` → `true` | `empty_scores_have_no_best_and_zero_margin`、`min_score_below_is_rejected`、`negative_scores_never_pass_min_score`、`single_candidate_below_min_score_keeps_its_margin` | `recognize::no_candidate_is_not_adopted` | 5 条仍红 |
-| M19 | `source_trust` 去掉 `.clamp(0,1)` | `score_pair_clamps_source_trust_to_unit_interval` | — | 5 条仍红 |
+| M18 | `pick_by_margin` 里**两处** `ambiguous: false`（空列表早返回 + 未达 `min_score` 早返回）同时改成 `ambiguous: true` | `empty_scores_have_no_best_and_zero_margin`、`min_score_below_is_rejected`、`negative_scores_never_pass_min_score`、`single_candidate_below_min_score_keeps_its_margin` | `recognize::no_candidate_is_not_adopted` | 5 条仍红 |
+| M19-SORT | `ranked.sort_by` 的 `b.score.total_cmp(&a.score)` → `b.score.partial_cmp(&a.score).unwrap_or(Equal)`（**评审口径的 M19**） | `nan_source_trust_must_not_be_auto_adopted` 的**前提断言**变红（红点从 `:592` 期望行为断言移到 `:588` 前提断言） | —（149 条非 ignored 用例仍全绿 ⇒ 排序语义退化此前完全不可见） | 5 条仍红 |
+| M20 | `source_trust` 去掉 `.clamp(0,1)` | `score_pair_clamps_source_trust_to_unit_interval` | — | 5 条仍红 |
 | FIX | 候选修复（M6+M7+M17 合并：NaN 守卫 + `k>n → None`） | — | — | **5 条全部转绿**，149 条既有用例全绿 |
 
 ## 4. 5 条「期望 fail-closed 行为」用例（`#[ignore]`）
@@ -78,16 +82,33 @@ cargo test -p mt-core --lib -- --include-ignored
 |---|---|---|---|
 | `recognize::nan_top_score_must_not_be_adopted` | NaN 最高分 → 不采纳（`best == None`）且判歧义 | 绕过 `min_score`/`min_margin`，直接采纳 | ignored（当前实现下红） |
 | `recognize::nan_second_score_must_be_ambiguous` | 第二名 NaN → margin 不可算，必须判歧义 | margin=NaN，`NaN < min_margin` 恒 false → 不歧义 | ignored（当前实现下红） |
-| `recognize::nan_source_trust_must_not_be_auto_adopted` | `source_trust = NaN` + ≥2 候选 → NaN 排第一但不得自动采纳、必须判歧义 | NaN 候选被自动采纳且不标歧义 | ignored（当前实现下红） |
+| `recognize::nan_source_trust_must_not_be_auto_adopted` | `source_trust = NaN` + ≥2 候选（**NaN 候选不在数组首位**）→ NaN 排第一但不得自动采纳、必须判歧义 | NaN 候选被自动采纳且不标歧义 | ignored（当前实现下红） |
 | `quality::wilson_k_greater_than_n_should_be_none` | `k > n` 属非法计数 → 返回 `None`（与 mt-eval `wilson_lower_95` 一致） | 返回 `Some(NaN)` | ignored（当前实现下红） |
 | `quality::out_of_range_lower_bound_must_not_release_probation` | 非法计数下状态机**不放行**（Probation 不得回 Auto） | NaN 比较恒 false → Probation 被放回 Auto | ignored（当前实现下红） |
 
-`nan_source_trust_must_not_be_auto_adopted` 刻意用**两个**候选：只有一个候选时排序
-不发生比较，「NaN 排第一」根本没被钉住（把 `total_cmp` 换成
-`partial_cmp(...).unwrap_or(Equal)` 后 lib 用例仍全绿）。
+`nan_source_trust_must_not_be_auto_adopted` 用**两个**候选，且 **NaN 候选放在数组
+第二位**（`&[other, bad]`）。
+
+**如实记录（上一版说法已被实测推翻）**：仅把候选数从 1 改成 2 **并没有**解决排序
+盲区——只要 NaN 候选还在数组**首位**，稳定排序退化后它仍在首位，排序比较根本不
+发生，「NaN 被排到第一」仍未被钉住（评审实测：把 `total_cmp` 换成
+`partial_cmp(...).unwrap_or(Equal)` 后，149 条非 ignored 用例仍全绿）。
+**前提条件是 NaN 候选不在数组首位**；本轮据此把 NaN 放第二位，实测：
+
+| 运行 | `nan_source_trust_must_not_be_auto_adopted` 的红点 |
+|---|---|
+| 当前实现（`total_cmp`） | `:592` = 期望行为断言（`best == None`）；前提断言通过（NaN 确实排到第一） |
+| M19-SORT（`partial_cmp` 退化） | `:588` = **前提断言**（排序没真的发生，NaN 没排到第一） |
+
+即：排序语义一旦退化，前提断言先红 ⇒ 排序前提被钉住。
 
 ## 5. 仍未覆盖
 
+- **NaN 候选位于输入数组首位时的排序退化**：本轮用例刻意把 NaN 放第二位（前提：
+  NaN 不在首位，排序比较才会真的发生）。若上游真的把 NaN 候选放在首位，
+  `total_cmp` 与 `partial_cmp` 的差别仍不会被本切片任何用例看见。
+- **非 NaN 候选之间的排序语义**（`total_cmp` 与 `partial_cmp` 对普通分数等价）、
+  以及 `mt-eval` / `mt-server` 侧读取 `ranked` 顺序的回归：不在本切片范围。
 - `min_score` / `min_margin` 传 NaN 或负值的调用侧（`MIN_SCORE`/`MIN_MARGIN` 是常量，
   但 `pick_by_margin` 是 `pub`，外部可传任意 `f64`）。
 - `min_margin` 为负（恒满足，等于关掉闸门）——只覆盖了 `min_margin == 0`。
