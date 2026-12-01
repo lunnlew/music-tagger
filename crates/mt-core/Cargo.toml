@@ -10,6 +10,8 @@ thiserror.workspace = true
 serde.workspace = true
 pinyin.workspace = true
 ferrous-opencc.workspace = true
+# 仅用于 `disambiguate` 的降级告警（R297-M1）：库代码不在用户数据上 panic。
+tracing.workspace = true
 
 [dev-dependencies]
 trybuild.workspace = true
