@@ -1317,9 +1317,10 @@ mod tests {
     /// 出现过 `exclude-paths-16` 与 `walk-tail-16` 这类撞车）。叠加秒内纳秒相位后，
     /// 两个进程的标签在实践中不会相同；同一进程内多次取用恒定（`OnceLock`）。
     ///
-    /// 第二段的值另有独立出口 `raw_nanos()`（同一份取值，`process_tag()` 就从它拼）。
-    /// 守护断言必须拿它做对照：否则「第二段到底是什么」只有标签自己说了算，把它换成
-    /// pid 副本 `format!("{}-{}", pid, pid)` 时两个进程的标签仍然互异、断言照样全绿
+    /// `process_tag()` 与 `raw_nanos()` 都从 `process_instant()` 的**同一份取值**派生
+    /// （标签段由 `tag_from` 拼、对照值由 `nanos_of` 取）。守护断言必须拿它做对照：
+    /// 否则「第二段到底是什么」只有标签自己说了算，把它换成 pid 副本
+    /// `format!("{}-{}", pid, pid)` 时两个进程的标签仍然互异、断言照样全绿
     /// （#381 R381-01 的决定性变异）。
     ///
     /// 标签正文由纯函数 `tag_from(pid, instant)` 拼出（#392 R398-L1），`instant` 来自
@@ -1332,7 +1333,7 @@ mod tests {
     /// 「纳秒段不是常量、逐进程变化、且不与 pid 段重合」由
     /// `fixture_tag_nanos_part_varies_per_process` 守（#373 / #381：这是很窄的一条，
     /// **不等于**「纳秒段参与唯一性」的全部含义）；「pid + 时刻 ⇒ 标签」这张映射表
-    /// 本身由 `tag_from_formats_pid_and_nanos_deterministically` 等两条用例确定性钉住。
+    /// 本身由 `tag_from_formats_pid_and_nanos_deterministically` 等三条用例确定性钉住。
     fn process_tag() -> &'static str {
         static TAG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
         TAG.get_or_init(|| tag_from(std::process::id(), process_instant()))
@@ -1378,15 +1379,16 @@ mod tests {
     ///
     /// 口径（#392 R398-L1 订正，别再写「自指极限」那种过头的说法）：
     /// - **能**确定性钉住的：`nanos_of` 这张「时刻 ⇒ 纳秒段」的映射与 `tag_from` 的
-    ///   拼接格式。两条用例拿 `UNIX_EPOCH + 固定偏移` 当输入，不碰时钟；把纳秒段换成
-    ///   pid 派生值或常量、把映射换成毫秒分辨率，三种变异本轮都实测报红
-    ///   （`tag_from_formats_pid_and_nanos_deterministically` /
-    ///   `tag_from_nanos_segment_comes_from_the_instant_not_the_pid`）。
+    ///   拼接格式。三条用例拿 `UNIX_EPOCH + 固定偏移` 当输入，不碰时钟；把纳秒段换成
+    ///   pid 派生值或常量、把映射换成毫秒分辨率、把输出补零（`{:06}`~`{:09}`），
+    ///   这些变异本轮都实测报红（`tag_from_formats_pid_and_nanos_deterministically` /
+    ///   `tag_from_second_instant_and_second_pid_are_data_points` /
+    ///   `tag_from_does_not_zero_pad_the_nanos_segment`）。
     /// - **钉不住、也不该硬钉的**：本进程**缓存**的这个值是否等于「此刻再读一次时钟」
     ///   的结果——两者本来就该不同（缓存是首次取用时的读数），写断言只会得到一条
     ///   不确定的用例。所以跨进程用例仍只钉「标签第二段 == 各自缓存值 / 逐进程互异」。
     ///   当时整套用例全绿（此处不写死通过数，免得加一条用例就过时）；把映射换成
-    ///   毫秒分辨率后它们仍全绿（实测），这正是上面两条确定性用例要补上的盲点。
+    ///   毫秒分辨率后它们仍全绿（实测），这正是上面三条确定性用例要补上的盲点。
     fn raw_nanos() -> u32 {
         static RAW: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
         *RAW.get_or_init(|| nanos_of(process_instant()))
@@ -1616,6 +1618,9 @@ mod tests {
     /// 时刻取 `UNIX_EPOCH + 987_654_300ns`：Windows 的 `SystemTime` 是 100ns 粒度，
     /// 这个值正好是 `9_876_543 × 100ns`（对齐），`duration_since` 读回来逐位相等；
     /// 不对齐的话 Windows 会截断到 100ns，断言就成了平台相关的假红。
+    ///
+    /// 边界（评审 F1）：这里的期望值恰好 9 位数，`{:09}` 补零也无从分辨，所以「无填充」
+    /// 这句话由 `tag_from_does_not_zero_pad_the_nanos_segment` 用 5/6 位数单独钉住。
     #[test]
     fn tag_from_formats_pid_and_nanos_deterministically() {
         let t = std::time::UNIX_EPOCH + std::time::Duration::from_nanos(987_654_300);
@@ -1633,35 +1638,48 @@ mod tests {
         assert_eq!(tag_from(0, t), "0-987654300", "pid 段直接取入参，不做偏移");
     }
 
-    /// #392 R398-L1：同一 pid、不同时刻 ⇒ 不同标签（纳秒段不是 pid 的派生物）。
+    /// #392 R398-L1 / 评审 F2：给映射补第二个**时刻**与第二个 **pid** 数据点。
     ///
-    /// 只钉一次固定输出还不够：把 `tag_from` 写成 `pid + 偏移` 时，某个输入仍可能
-    /// 碰巧等于期望值。这里固定 `pid` 只移动时刻，映射一旦与时刻无关（常量 / 由 pid
-    /// 派生）就必红；反过来再换 pid、固定时刻，证明 pid 段确实参与拼接。
+    /// 这里只放测试 1 没有的两个字面量：同一 pid 的第二个时刻（`t1`）与同一时刻的
+    /// 另一个 pid（`8`）。不再写 `assert_ne!`——「不同时刻标签不同」「纳秒段不等于
+    /// pid」「换 pid 标签会变」都已经由测试 1 的精确字面量（`7-…` / `0-…`）直接蕴含，
+    /// 再断一次只是看起来在独立承重。数据点本身是确定性事实，不碰时钟。
     #[test]
-    fn tag_from_nanos_segment_comes_from_the_instant_not_the_pid() {
-        let pid = 7u32;
-        let t0 = std::time::UNIX_EPOCH + std::time::Duration::from_nanos(987_654_300);
+    fn tag_from_second_instant_and_second_pid_are_data_points() {
         // 同样是 100ns 对齐：9_876_544 × 100ns。
         let t1 = std::time::UNIX_EPOCH + std::time::Duration::from_nanos(987_654_400);
+        assert_eq!(
+            tag_from(7, t1),
+            "7-987654400",
+            "同一 pid 的第二个时刻：第二段随时刻变（纳秒段与 pid 无关）"
+        );
+        let t0 = std::time::UNIX_EPOCH + std::time::Duration::from_nanos(987_654_300);
+        assert_eq!(
+            tag_from(8, t0),
+            "8-987654300",
+            "同一时刻的第二个 pid：首段随 pid 变（pid 段参与拼接）"
+        );
+    }
 
-        assert_eq!(tag_from(pid, t0), "7-987654300");
-        assert_eq!(tag_from(pid, t1), "7-987654400");
-        assert_ne!(
-            tag_from(pid, t0),
-            tag_from(pid, t1),
-            "同一 pid、不同时刻必须得到不同标签（第二段与 pid 无关，来自时刻）"
+    /// #392 R398-L1 / 评审 F1：短纳秒段**不得补零**（`{:09}` / `{:07}` / `{:06}` 变异必红）。
+    ///
+    /// 上面两条用例的期望值都恰好 9 位数，`format!("{pid}-{:09}", nanos_of(t))` 那种
+    /// 补零实现在那里全绿，所以「无填充」这句话必须由位数不足的输入来背书：
+    /// `123_400ns`（= 1_234 × 100ns，100ns 对齐，6 位）与 `12_300ns`（= 123 × 100ns，
+    /// 5 位）分别把宽度 7/9 与宽度 6 的补零打死。
+    #[test]
+    fn tag_from_does_not_zero_pad_the_nanos_segment() {
+        let six = std::time::UNIX_EPOCH + std::time::Duration::from_nanos(123_400);
+        assert_eq!(
+            tag_from(7, six),
+            "7-123400",
+            "6 位纳秒段按 u32 的 Display 原样输出：{{:07}}/{{:09}} 补零会得到 0123400 / 000123400"
         );
-        assert_ne!(
-            nanos_part_of(&tag_from(pid, t0)),
-            pid.to_string(),
-            "纳秒段不得是 pid 的副本"
-        );
-        // pid 段必须参与拼接：固定时刻、换 pid ⇒ 标签不同。
-        assert_ne!(
-            tag_from(pid, t0),
-            tag_from(pid + 1, t0),
-            "pid 段必须参与拼接（换 pid 时标签必须变）"
+        let five = std::time::UNIX_EPOCH + std::time::Duration::from_nanos(12_300);
+        assert_eq!(
+            tag_from(7, five),
+            "7-12300",
+            "5 位纳秒段同样不补零：{{:06}} 会得到 012300"
         );
     }
 
