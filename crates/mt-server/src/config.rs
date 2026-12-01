@@ -545,8 +545,9 @@ pub(crate) fn parse_enabled(v: &str) -> bool {
 /// 历史库可能残留的 `sources.<id>.enabled` 影子行不参与判定（唯一写入方
 /// `migrate_source_enabled` 已删除，R24-F112-1）：影子键一旦被读取，用户在界面清空
 /// （`PUT /api/config` 的 `value: null`）后旧值就会复活并冻结开关。
-/// 这条「永不读影子键」的契约由 `tests::shadow_row_contract_guard` 显式守卫（issue #231）。
-#[allow(dead_code)]
+/// 这条「永不读影子键」的契约由 `tests::shadow_row_contract_guard` 显式守卫（issue #231）；
+/// 「生产中不得有人再写这个命名空间」由 `tests::no_production_writer_for_shadow_enabled_keys`
+/// 守卫（issue #326 / R298-L2）。
 pub fn source_enabled(conn: &Connection, id: &str) -> Option<bool> {
     if let Some((_, legacy)) = SOURCE_ENABLED_LEGACY.iter().find(|(known, _)| *known == id) {
         if let Some(v) = stored(conn, legacy) {
@@ -572,7 +573,6 @@ pub fn source_enabled(conn: &Connection, id: &str) -> Option<bool> {
 /// #102 切换 MB 文本兜底调用点时应使用的合成门闩：MB 整源可用**且**文本兜底开关开。
 /// 单独查 `source_enabled("musicbrainz")` 会丢掉用户显式关闭的 `scrape.text_fallback`
 /// （issue #113 / R23-F112-1）；把两道门合成一个判定，调用点就不会漏掉其中一道。
-#[allow(dead_code)]
 pub fn mb_text_fallback_enabled(conn: &Connection) -> bool {
     source_enabled(conn, "musicbrainz").unwrap_or(false)
         && source_enabled(conn, "text-fallback").unwrap_or(false)
@@ -901,15 +901,19 @@ mod tests {
         assert_eq!(source_enabled(&c, "not-a-source"), None);
     }
 
+    // R298-L1：本用例原名带 `migration` 后缀 —— 迁移（`migrate_source_enabled`）已随
+    // PR #298 删除，测试名不该再指向不存在的函数。
     #[test]
-    fn source_enabled_migration_keeps_explicit_off() {
+    fn source_enabled_keeps_explicit_off() {
         let c = db();
         save(&c, "acoustid.enabled", Some("0")).unwrap();
         assert_eq!(source_enabled(&c, "acoustid"), Some(false));
     }
 
+    // R298-L1：本用例原名同样带 `migration` 后缀（那个迁移已删除）—— 这里只保留判定侧
+    // 断言：默认关的源不被误开，默认开的源不被误关。
     #[test]
-    fn source_enabled_migration_does_not_enable_defaults() {
+    fn source_enabled_does_not_enable_defaults() {
         let c = db();
         assert_eq!(source_enabled(&c, "discogs"), Some(false));
         assert_eq!(source_enabled(&c, "acoustid"), Some(true));
@@ -965,6 +969,62 @@ mod tests {
                 );
             }
         }
+    }
+
+    // issue #326 / R298-L2：**写侧**守卫——生产里不得有人往 `sources.<id>.enabled`
+    // 命名空间写影子键。
+    //
+    // 背景：PR #298 删掉 `migrate_source_enabled` 影子键死写入后，`sources.<id>.enabled`
+    // 的写入方只剩守卫自身的播种调用；全仓已无 `starts_with("sources…")` /
+    // `LIKE 'sources%'` / 动态 `format!("sources…")` 的生产读写方。仓库层也没有
+    // pref 键白名单守卫（`routes/config.rs` 只在 HTTP 边界拒未知键，
+    // `config::snapshot()` 只遍历 SPECS），所以「重新引入影子键写入方」这类退化
+    // 此前没有任何守卫能挡：读侧由 `shadow_row_contract_guard` 盯着，写侧无人看守。
+    //
+    // 本守卫盯写侧：正常 `config::save()`（= `PUT /api/config` 的落库路径）之后，
+    // `preference` 表中 `key LIKE 'sources.%.enabled'` 的行数必须为 0。
+    //
+    // 生产契约：`sources.<id>.enabled` 命名空间必须始终为空。要给它加写入方，
+    // 必须同时在 SPECS 里登记对应条目（走统一配置层），否则本守卫立刻变红。
+    //
+    // 只用临时 SQLite（`db()` 走 `:memory:`），不触碰 NAS 真实库。
+    #[test]
+    fn no_production_writer_for_shadow_enabled_keys() {
+        let c = db();
+        // 每个 SPECS 配置项都走一遍「写入 → 清除」：任何一条落库路径写了影子行都会被抓到。
+        for spec in SPECS {
+            save(&c, spec.key, Some("1")).unwrap();
+            assert_eq!(
+                shadow_enabled_row_count(&c),
+                0,
+                "保存 {} 后不得留下 sources.<id>.enabled 影子行",
+                spec.key
+            );
+            save(&c, spec.key, None).unwrap();
+            assert_eq!(
+                shadow_enabled_row_count(&c),
+                0,
+                "清除 {} 后不得留下 sources.<id>.enabled 影子行",
+                spec.key
+            );
+        }
+        // 启动期迁移路径同样不许写影子键。
+        migrate_legacy_keys(&c);
+        assert_eq!(
+            shadow_enabled_row_count(&c),
+            0,
+            "启动期迁移不得写 sources.<id>.enabled 影子行"
+        );
+    }
+
+    /// `preference` 表里 `sources.<id>.enabled` 命名空间的行数（写侧守卫用）。
+    fn shadow_enabled_row_count(c: &Connection) -> i64 {
+        c.query_row(
+            "SELECT COUNT(*) FROM preference WHERE key LIKE 'sources.%.enabled'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
     }
 
     // issue #113：所有已登记数据源都必须有判定，不能让 unwrap_or(true) 误开用户已关的源。
