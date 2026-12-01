@@ -30,18 +30,30 @@
 //!
 //! ## 并行安全（本文件内多个用例共享同一进程的注册表）
 //!
-//! - 时间断言一律取**下界**：并发用例只会把两次请求推得更远，不会更近；
+//! - 时间断言一律取**下界**（`gap >= interval×0.9`），余量 = interval 的 10%
+//!   （iTunes / CAA 50ms、Discogs 111ms）≫ 实测记录抖动（µs 级）。注意这个余量
+//!   不能往 10% 以上收紧：A 侧（`rate.wait()` 返回后、探针打点前）被抢占会让 A 的
+//!   记录点变晚，从而**缩小**观测间隔；
 //! - 缓存用例各用**专属 base / term / token**（都带 `rateshare`），不会命中别的
 //!   用例写入的响应，也就不会把「B 真的发了请求」误判成「B 命中缓存」；
-//! - 全程不触网；最长等待是 Discogs 认证命名空间的 1/0.9 s 间隔（约 1.1 s）。
+//! - 全程不触网。墙钟总量 ≈2.2s，全部来自 `discogs-auth` 这一把限流器的
+//!   **3 次 `wait()` = 2×1111ms**（限流用例 A / B 各 1 次 + 缓存用例 A 1 次，
+//!   B 命中缓存不出网）；再往该命名空间加用例会每次 +1111ms。
 //!
-//! ## 变异自证（人工施加、记录、还原，不留在提交里）
+//! ## 变异自证（人工施加、跑后即还原，提交里 `src/` 零改动）
 //!
 //! 把某源的 `rate: crate::rate::shared(name, …)` 换成
 //! `Arc::new(RateLimiter::new(…))`、`cache: crate::cache::shared(…)` 换成
-//! `Arc::new(TtlCache::new(…))`（退化为 per-instance）后，该源的
-//! `*_serialize_on_the_shared_rate_budget` 与 `*_cache_without_http` 必红；
-//! 还原后全绿。结果记录在 `artifacts/iterations/rateshare-report.md`。
+//! `Arc::new(TtlCache::new(…))`（退化为 per-instance）后，该源的两个用例会**同时**
+//! 变红，且失败点各自固定、可直接辨认：
+//!
+//! - 限流用例打在「两次出网间隔 ≥ interval×0.9」上——没有共享预算时两次背靠背
+//!   调用只隔 44–79µs（iTunes 78µs / Discogs 45µs / CAA 44µs），远小于 450ms
+//!   或 1000ms 的下界；
+//! - 缓存用例打在「B 必须读到 A 写入的响应」上——B 读到自己预置的那份
+//!   （`OwnOfB` / `7002 - OwnOfB` / `own-of-b.jpg`）而不是 A 的，且 `count()` 变成 1。
+//!
+//! 还原后全绿（每个源两次用例全绿，整文件 8/8）。
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -191,7 +203,7 @@ fn discogs_two_instances_serialize_on_the_shared_rate_budget() {
         }),
         "Discogs 实例 A 搜索失败",
     );
-    assert_eq!(ha.len(), 1);
+    assert_eq!(ha.len(), 1, "实例 A 应拿到预置结果");
     let hb = ok(
         b.search_release(&DiscogsQuery {
             title: "RateShareDgRateB".into(),
@@ -199,7 +211,7 @@ fn discogs_two_instances_serialize_on_the_shared_rate_budget() {
         }),
         "Discogs 实例 B 搜索失败",
     );
-    assert_eq!(hb.len(), 1);
+    assert_eq!(hb.len(), 1, "实例 B 应拿到预置结果");
     assert_eq!(a_probe.count(), 1, "实例 A 必须恰好出网 1 次");
     assert_eq!(b_probe.count(), 1, "实例 B 必须恰好出网 1 次");
 
@@ -224,9 +236,9 @@ fn coverart_two_instances_serialize_on_the_shared_rate_budget() {
 
     // 不同 mbid → 不同 URL → 两次都必须真的出网。
     let ia = ok(a.release_images("rateshare-rate-a"), "CAA 实例 A 请求失败");
-    assert_eq!(ia.len(), 1);
+    assert_eq!(ia.len(), 1, "实例 A 应拿到预置封面");
     let ib = ok(b.release_images("rateshare-rate-b"), "CAA 实例 B 请求失败");
-    assert_eq!(ib.len(), 1);
+    assert_eq!(ib.len(), 1, "实例 B 应拿到预置封面");
     assert_eq!(a_probe.count(), 1, "实例 A 必须恰好出网 1 次");
     assert_eq!(b_probe.count(), 1, "实例 B 必须恰好出网 1 次");
 
@@ -346,8 +358,10 @@ fn coverart_second_instance_reads_first_instances_cache_without_http() {
 /// `rate::shared` / `cache::shared` 的身份语义：同名 → 同一 `Arc`；不同名 → 不同。
 ///
 /// 这是时间断言之外的确定性兜底：不依赖时钟、不受并行用例影响。
-/// 第二次同名调用传入不同的间隔 / TTL 必须**被忽略**（先到者决定），
-/// 否则「共享」会变成「谁后调用谁改配置」。
+/// 本用例只观测**身份**（`Arc::ptr_eq`），不观测生效的 interval / TTL：
+/// `RateLimiter::interval()` 带 `#[cfg(test)]`（integration 目标看不到），
+/// `TtlCache` 没有 TTL 读法。但配置在 `new()` 里一次赋值、类型里没有 setter，
+/// 所以「同名返回同一实例」已足以说明第二次传入的 per_sec / TTL 不会生效。
 #[test]
 fn shared_registry_is_identity_per_name_and_distinct_across_names() {
     let r1 = mt_sources::rate::shared("rateshare-identity-a", 2.0);
