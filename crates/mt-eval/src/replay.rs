@@ -477,6 +477,18 @@ pub struct FieldF1Stats {
     pub judged_items: usize,
     /// 自动采纳但没有 ground truth（expected 没给 release_id，无从判定字段）的条目数。
     pub unjudged_items: usize,
+    /// 自动采纳、expected 给了 release_id，但两侧 id **trim 后仍对不上**夹具候选、
+    /// 因而进不了字段级分母的条目数（#366）。
+    ///
+    /// 这条路径在 #366 之前完全静默（既不计 `judged_items` 也不计 `unjudged_items`），
+    /// 人读报告里只会看到分母悄悄变小。现在它单独计数，并在人读报告里单列一行
+    /// 「因 id 无法对齐而跳过 N 条」。
+    pub id_unaligned_items: usize,
+    /// 只有把两侧 id `trim()` 之后才对上（夹具 `release_id` 带首尾空白）的条目数（#366）。
+    ///
+    /// 这些条目**已计入** `judged_items`；计数本身是可观测证据：>0 即说明夹具里
+    /// 存在带空白的 `release_id`，且这些条目没有像 M-362-1 那样静默消失。
+    pub id_trimmed_items: usize,
     /// 字段 → 统计（键为 [`FIELD_NAMES`]，BTreeMap 保证键序稳定）。
     pub fields: BTreeMap<String, FieldScore>,
 }
@@ -486,6 +498,8 @@ impl Default for FieldF1Stats {
         Self {
             judged_items: 0,
             unjudged_items: 0,
+            id_unaligned_items: 0,
+            id_trimmed_items: 0,
             fields: FIELD_NAMES
                 .iter()
                 .map(|name| (name.to_string(), FieldScore::default()))
@@ -805,24 +819,47 @@ fn judge_fields(truth: &ReleaseCandidate, pred: &ReleaseCandidate) -> FieldJudge
     judgement
 }
 
+/// 在夹具候选里按 `release_id` 定位一个 release；返回「命中的候选」+「是否靠 trim 才对齐」。
+///
+/// **两侧统一 `trim()` 后再比较**（#366 / M-362-1）：夹具是人写的 JSON，`release_id`
+/// 带尾随空格时报告侧的 `expected_release_id` / `got_release_id` 也会带上同一份空白。
+/// 只裁剪一侧就会「看起来对不上」——该条目既不算 judged 也不算 unjudged，静默掉出
+/// 字段级分母。`trimmed` 标记用于把「这条是靠裁剪才对齐的」记进报告，不静默。
+fn locate_release<'a>(
+    album: &'a CandidateAlbum,
+    release_id: &str,
+) -> Option<(&'a FixtureCandidate, bool)> {
+    let want = release_id.trim();
+    album
+        .candidates
+        .iter()
+        .find(|c| c.release_id.trim() == want)
+        .map(|cand| {
+            // 任一侧带首尾空白 ⇒ 必须裁剪才对得上（这是静默跳过风险的唯一来源）。
+            (cand, cand.release_id != want || release_id != want)
+        })
+}
+
+/// [`judge_item_fields`] 的对齐结果：字段比对 + 该条目是否靠 `trim()` 才对齐。
+struct FieldAlignment {
+    judgement: FieldJudgement,
+    /// 两侧 id 只有 `trim()` 之后才对上（夹具 `release_id` 带首尾空白）。
+    trimmed_to_align: bool,
+}
+
 /// 从「夹具候选 + 报告条目」推导字段级比对；仅在自动采纳且能定位两个 release 时返回。
-fn judge_item_fields(album: &CandidateAlbum, item: &ItemOutcome) -> Option<FieldJudgement> {
+fn judge_item_fields(album: &CandidateAlbum, item: &ItemOutcome) -> Option<FieldAlignment> {
     if item.got != "auto" {
         return None;
     }
     let truth_id = item.expected_release_id.as_deref()?;
     let pred_id = item.got_release_id.as_deref()?;
-    let truth = album
-        .candidates
-        .iter()
-        .find(|c| c.release_id.trim() == truth_id)
-        .map(FixtureCandidate::to_release)?;
-    let pred = album
-        .candidates
-        .iter()
-        .find(|c| c.release_id.trim() == pred_id)
-        .map(FixtureCandidate::to_release)?;
-    Some(judge_fields(&truth, &pred))
+    let (truth, truth_trimmed) = locate_release(album, truth_id)?;
+    let (pred, pred_trimmed) = locate_release(album, pred_id)?;
+    Some(FieldAlignment {
+        judgement: judge_fields(&truth.to_release(), &pred.to_release()),
+        trimmed_to_align: truth_trimmed || pred_trimmed,
+    })
 }
 
 /// 逐条跑真实识别路径（score_album + decide），产出确定性报告。
@@ -847,8 +884,8 @@ pub fn replay(albums: &[CandidateAlbum]) -> ReplayReport {
             .get(item.id.as_str())
             .and_then(|album| judge_item_fields(album, item));
         // 失败样例的逐字段差异必须在 push 之前写入（push 会把条目 clone 进 failures）。
-        if let Some(judgement) = &judgement {
-            item.field_diffs = judgement.diffs.clone();
+        if let Some(alignment) = &judgement {
+            item.field_diffs = alignment.judgement.diffs.clone();
         }
         let stats = if item.holdout {
             &mut holdout_stats
@@ -857,10 +894,20 @@ pub fn replay(albums: &[CandidateAlbum]) -> ReplayReport {
         };
         stats.push(item);
         match judgement {
-            Some(judgement) => stats.field_f1.add(&judgement),
+            Some(alignment) => {
+                if alignment.trimmed_to_align {
+                    stats.field_f1.id_trimmed_items += 1;
+                }
+                stats.field_f1.add(&alignment.judgement);
+            }
             None => {
-                if item.got == "auto" && item.expected_release_id.is_none() {
-                    stats.field_f1.unjudged_items += 1;
+                if item.got == "auto" {
+                    if item.expected_release_id.is_none() {
+                        stats.field_f1.unjudged_items += 1;
+                    } else {
+                        // 有 ground truth 却定位不到候选：绝不允许静默掉出分母（#366）。
+                        stats.field_f1.id_unaligned_items += 1;
+                    }
                 }
             }
         }
@@ -1386,6 +1433,9 @@ mod tests {
         let f1 = &rep.train_stats.field_f1;
         assert_eq!(f1.judged_items, 1, "自动采纳且有 ground truth 的条目要计入");
         assert_eq!(f1.unjudged_items, 0);
+        // #366：无空白的既有夹具上，两个新增计数必须都是 0（不改变既有口径）。
+        assert_eq!(f1.id_unaligned_items, 0, "没有 id 被跳过");
+        assert_eq!(f1.id_trimmed_items, 0, "没有条目需要靠 trim 对齐");
         assert_eq!(
             f1.fields.keys().cloned().collect::<Vec<_>>(),
             vec![
@@ -1482,6 +1532,108 @@ mod tests {
         let title = f1.fields.get("title").expect("title");
         assert_eq!((title.tp, title.fp, title.fn_missed), (0, 0, 0));
         assert_eq!(title.f1, None, "无样本时 F1 是 null，不是 0");
+    }
+
+    /// [#366] 候选 `release_id` 带一个尾随空格、expected 指向同一个 release（不带空格）。
+    ///
+    /// 夹具校验按 trim 后的集合比对，所以这种夹具**合法**；但引擎 auto 后报告里的
+    /// `got_release_id` 会带上那份空白——正是 M-362-1 的「静默跳过」场景。
+    fn field_probe_with_trailing_space(id: &str) -> CandidateAlbum {
+        serde_json::from_str(&format!(
+            r#"{{"id":"{id}","hard_case":"script_variant","artist":"Artist","album":"Album","year":2000,
+                "tracks":[{{"title":"One","duration_sec":100,"track_no":1}},{{"title":"Two","duration_sec":120,"track_no":2}}],
+                "candidates":[
+                  {{"release_id":"r-pick ","title":"Album","artist":"Artist","year":2000,"track_count":2,"source_trust":0.9,
+                    "tracks":[{{"title":"One","duration_sec":100,"track_no":1}},{{"title":"Two","duration_sec":120,"track_no":2}}]}}
+                ],
+                "expected":{{"decision":"auto","release_id":"r-pick"}}}}"#
+        ))
+        .expect("带空白 release_id 的探针夹具应可解析")
+    }
+
+    #[test]
+    fn locate_release_trims_both_sides_and_flags_trim_needed() {
+        let album = field_probe(&train_id("cand-locate-release"), "r-pick");
+        let (hit, trimmed) = locate_release(&album, "r-pick").expect("无空白应命中");
+        assert_eq!(hit.release_id, "r-pick");
+        assert!(!trimmed, "两侧都没有空白时不该记为「靠 trim 对齐」");
+
+        let (hit, trimmed) =
+            locate_release(&album, " \tr-pick ").expect("两侧空白必须 trim 后才命中");
+        assert_eq!(hit.release_id, "r-pick");
+        assert!(trimmed, "带空白必须被标记出来（报告里要可观测）");
+
+        assert!(
+            locate_release(&album, "r-nope").is_none(),
+            "对不上的 id 必须返回 None（由 id_unaligned_items 计数，不得静默）"
+        );
+    }
+
+    #[test]
+    fn field_f1_counts_item_whose_release_id_has_trailing_space() {
+        let id = train_id("cand-field-f1-space");
+        let album = field_probe_with_trailing_space(&id);
+        validate_album(&album).expect("expected 按 trim 后比对，夹具必须合法");
+
+        let rep = replay(&[album]);
+        let item = &rep.items[0];
+        assert_eq!(
+            item.got, "auto",
+            "前提：引擎必须自动采纳：{:?}",
+            item.scores
+        );
+        assert_eq!(
+            item.got_release_id.as_deref(),
+            Some("r-pick "),
+            "空白来自夹具候选 release_id，报告侧会原样带上"
+        );
+
+        let f1 = &rep.train_stats.field_f1;
+        assert_eq!(
+            f1.judged_items, 1,
+            "带空白的 id 必须仍进字段级分母（M-362-1：不得静默跳过）"
+        );
+        assert_eq!(f1.id_trimmed_items, 1, "报告必须能看出这条靠 trim 才对齐");
+        assert_eq!(f1.id_unaligned_items, 0, "能对齐就不是「跳过」");
+        assert_eq!(
+            f1.unjudged_items, 0,
+            "expected 给了 release_id，不是「无 ground truth」"
+        );
+        assert_eq!(
+            f1.fields.get("title").map(|f| f.tp),
+            Some(2),
+            "字段比对必须真的发生（不是只把条目算进分母）"
+        );
+        assert_eq!(f1.fields.get("title").and_then(|f| f.f1), Some(1.0));
+        assert_eq!(f1.fields.get("track_no").and_then(|f| f.f1), Some(1.0));
+    }
+
+    #[test]
+    fn field_f1_counts_items_whose_ground_truth_release_cannot_be_located() {
+        // 不经过 `load_dir` 的校验，直接喂一条 expected 指向不存在候选的专辑：
+        // 模拟「有 expected.release_id 却定位不到候选」的跳过路径。
+        // 这条路径在 #366 之前既不计 judged 也不计 unjudged —— 完全静默。
+        let id = train_id("cand-field-f1-unaligned");
+        let mut album = field_probe(&id, "r-pick");
+        album.expected.release_id = Some("r-not-in-candidates".to_string());
+        assert!(
+            validate_album(&album).is_err(),
+            "正常加载路径会拒绝这种夹具；本测试只钉住统计侧不得静默"
+        );
+
+        let rep = replay(&[album]);
+        assert_eq!(rep.items[0].got, "auto", "前提：引擎必须自动采纳");
+        let f1 = &rep.train_stats.field_f1;
+        assert_eq!(f1.judged_items, 0, "定位不到 ground truth 不能进分母");
+        assert_eq!(
+            f1.unjudged_items, 0,
+            "expected 给了 release_id，不是「无 ground truth」"
+        );
+        assert_eq!(
+            f1.id_unaligned_items, 1,
+            "id 对不上的跳过必须单独计数，不得静默掉出分母"
+        );
+        assert_eq!(f1.id_trimmed_items, 0);
     }
 
     #[test]

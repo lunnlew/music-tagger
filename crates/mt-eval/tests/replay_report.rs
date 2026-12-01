@@ -49,6 +49,39 @@ fn failing_line(id: &str) -> String {
     )
 }
 
+/// 一条 `#366` 场景夹具：候选 `release_id` 带**尾随空格**，expected 不带。
+///
+/// 夹具本身合法（`validate_album` 按 trim 后的集合比对），但 auto 之后报告里的
+/// `got_release_id` 会带上那份空白 —— M-362-1 的「带空白条目静默掉出字段分母」场景。
+fn whitespace_line(id: &str, hard_case: &str) -> String {
+    let line = auto_line(id, hard_case);
+    let needle = format!(r#""release_id":"r-{id}""#);
+    let spaced = format!(r#""release_id":"r-{id} ""#);
+    let replaced = line.replacen(&needle, &spaced, 1);
+    assert_ne!(replaced, line, "必须真的改到候选的 release_id");
+    replaced
+}
+
+/// 9 张夹具：8 类硬例各一条（全过）+ 1 条 `release_id` 带尾随空格的条目（#366）。
+fn write_whitespace_fixture_set(dir: &Path) -> String {
+    std::fs::create_dir_all(dir).expect("应能建夹具目录");
+    let victim = train_id("cand-cli-whitespace");
+    for hard_case in REQUIRED_HARD_CASES {
+        let id = train_id(&format!("cand-{hard_case}-ws"));
+        let body = if hard_case == "script_variant" {
+            format!(
+                "{}\n{}\n",
+                auto_line(&id, hard_case),
+                whitespace_line(&victim, hard_case)
+            )
+        } else {
+            format!("{}\n", auto_line(&id, hard_case))
+        };
+        std::fs::write(dir.join(format!("{hard_case}.jsonl")), body).expect("应能写夹具");
+    }
+    victim
+}
+
 /// 9 张夹具：8 类硬例各一条（全过）+ 1 条 train 失败（script_variant）。
 fn write_failing_fixture_set(dir: &Path) -> String {
     std::fs::create_dir_all(dir).expect("应能建夹具目录");
@@ -185,6 +218,69 @@ fn replay_gate_failure_writes_human_report_that_locates_samples() {
     );
     assert_eq!(title_diff["got"], serde_json::json!(["One", "Two"]));
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `#366` / M-362-1：夹具 `release_id` 带尾随空格时，该条目**必须**仍进字段级分母，
+/// 且人读报告里要能看出「有 N 条靠 trim 才对齐」「有 N 条因 id 对不上被跳过」。
+#[test]
+fn whitespace_release_id_stays_in_field_f1_denominator_and_is_visible() {
+    let dir = tmp_dir("ws-release-id");
+    let victim = write_whitespace_fixture_set(&dir);
+    let json = dir.join("out/replay.json");
+    let report = dir.join("out/replay.md");
+
+    let out = run_gate(&dir, &json, &report);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    // #366 只修字段级口径，不动决策口径：release_id 字面不同仍算决策失败（失败方向保守）。
+    assert!(
+        !out.status.success(),
+        "release_id 字面不同仍应让门禁失败（不夹带决策语义变更）：stdout={} stderr={stderr}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(
+        stderr.contains(&victim),
+        "门禁失败信息必须点名该条：stderr={stderr}"
+    );
+
+    // 机器可读：9 条 auto 全部进分母（8 条命中 + 1 条带空白），没有一条静默消失。
+    let raw = std::fs::read_to_string(&json).expect("JSON 报告必须生成");
+    let v: serde_json::Value = serde_json::from_str(&raw).expect("报告应是合法 JSON");
+    let f1 = &v["train_stats"]["field_f1"];
+    assert_eq!(
+        f1["judged_items"].as_u64(),
+        Some(9),
+        "带空白的条目必须仍进分母：{raw}"
+    );
+    assert_eq!(f1["unjudged_items"].as_u64(), Some(0), "{raw}");
+    assert_eq!(f1["id_unaligned_items"].as_u64(), Some(0), "{raw}");
+    assert_eq!(
+        f1["id_trimmed_items"].as_u64(),
+        Some(1),
+        "报告必须记录「靠 trim 才对齐」的条目数：{raw}"
+    );
+    let auto = v["train_stats"]["auto"].as_u64().expect("auto 计数");
+    let accounted = f1["judged_items"].as_u64().expect("judged")
+        + f1["unjudged_items"].as_u64().expect("unjudged")
+        + f1["id_unaligned_items"].as_u64().expect("unaligned");
+    assert_eq!(
+        accounted, auto,
+        "judged + unjudged + 跳过必须等于自动采纳条数，否则有条目静默掉出分母"
+    );
+
+    // 人读报告：两种「分母少算」都要单列，读者不必靠猜。
+    let md = std::fs::read_to_string(&report).expect("人读报告必须生成");
+    let must_have = [
+        "参与统计 9 条".to_string(),
+        "- 因 id 无法对齐而跳过 0 条".to_string(),
+        "- id 带首尾空白、trim 后才对齐并计入分母 1 条".to_string(),
+    ];
+    for needle in &must_have {
+        assert!(
+            md.contains(needle.as_str()),
+            "人读报告缺 «{needle}»（#366 要求可观测）：\n{md}"
+        );
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
