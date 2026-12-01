@@ -63,9 +63,12 @@ import ts from "typescript";
 //   (a) 登记级——重复 / 空 / 纯空白 ⇒ 加载期抛错；
 //   (b) 命中级——片段若在本文件里同时覆盖两种以上命中形态 ⇒ 过宽 ⇒ 不放行任何命中（fail-closed，
 //       守卫照常上报），并在守卫失败信息里给出诊断（`applyAllowlist`）。
-// **「命中形态」的口径（R379-M1 / R379-L1）**：形态 = 命中的**完整文本**（空白归一化后，即
-//   `hit.fullText`）。片段（`snippet`）只在命中的**首行**（`hit.text`）里匹配——首行是给人看的
-//   定位信息，形态判定另有口径。三种退化写法都会击穿或误伤这条安全网，各有用例钉住：
+// **「命中形态」的口径（R379-M1 / R379-L1 / R386-L1）**：形态 = 命中的**完整 token 序列**
+//   （`hit.fullText`：AST token 文本以单空格拼接）。token 之间的换行 / 缩进在 token 化时消失，
+//   所以多行 `[...x]\n  .sort()` 与单行 `[...x].sort()` 是**一种**形态（R386-L1）；字面量
+//   （字符串 / 模板 / 正则）**内部**的空白仍逐字保留，不会被抹成同一形态。
+//   片段（`snippet`）只在命中的**首行**（`hit.text`）里匹配——首行是给人看的定位信息，形态判定
+//   另有口径。三种退化写法都会击穿或误伤这条安全网，各有用例钉住：
 //   - 按**首行**计数：多行链式命中的首行相同（`[...x]\n  .sort(...)` 与 `[...x]\n  .reverse()`
 //     都以 `[...x]` 开头）⇒ 形态数恒为 1 ⇒ 过宽登记**静默放行两种形态**、不产生任何诊断；
 //   - 按**方法名**计数：同方法、不同写法被当成一种形态 ⇒ 同样被静默放行；
@@ -583,6 +586,38 @@ function classifyBodyReturns(fn, ctx, seen) {
 }
 
 /**
+ * 命中的「形态键」：把完整命中按**已解析 AST** 的 token 序列重新拼接（token 之间单空格）。
+ *
+ * 为什么不是 `callText.replace(/\s+/g, " ")`：`\s+` 只压缩**已有**空白串，跨行处不会补空格
+ * （`[...x]\n  .sort()` ⇒ `"[...x] .sort()"`，单行 `[...x].sort()` ⇒ `"[...x].sort()"`）⇒
+ * 同一逻辑形态被算成两种 ⇒ 合法登记被 fail-closed（R386-L1，方向是误拒）。
+ * 为什么不直接 `replace(/\s+/g, "")` 或裸 `ts.createScanner`：
+ *   - 去掉**所有**空白会连字面量内部的空白一起吃掉（`"en US"` 与 `"enUS"`、`/a b/` 与 `/ab/`
+ *     归一成同一形态）⇒ 过宽登记会静默放行两种写法，方向变成 fail open；
+ *   - 裸 scanner 脱离解析器上下文会把正则字面量在 `/` 处当运算符扫，模板中间段也会被切错
+ *     （见 group-proposals-doc.test.mjs 的 R296-H1 注记）。
+ * 按 AST token 取文本则两者兼顾：token 间的 trivia（换行 / 缩进）消失，token 文本（字符串 /
+ * 模板 / 正则字面量的原文）逐字保留。`[`, `...`, `x`, `]`, `.`, `sort`, `(` … 的序列在单行与
+ * 多行下相同 ⇒ 同一形态。
+ * @param {ts.Node} node 命中节点（CallExpression）
+ * @param {ts.SourceFile} sf 源文件
+ * @returns {string}
+ */
+function hitFormOf(node, sf) {
+  const tokens = [];
+  const collect = (n) => {
+    const children = n.getChildren(sf);
+    if (children.length === 0) {
+      tokens.push(n.getText(sf));
+      return;
+    }
+    for (const child of children) collect(child);
+  };
+  collect(node);
+  return tokens.join(" ");
+}
+
+/**
  * 找出一个文件里的「浅拷贝后就地 sort/reverse」。
  * @param {string} file 相对 web/ 的路径（用于脚本种类与命中定位）
  * @param {string} text 源码
@@ -626,9 +661,10 @@ function findShallowCopySorts(file, text) {
               method,
               // `text` 只保留**首行**：它是给人看的定位信息，也是片段（`snippet`）的匹配面。
               text: callText.split("\n")[0].trim(),
-              // `fullText` 是**无损**的完整命中（空白归一化后）：多行链式命中的首行可能相同，
-              // 但形态不同——「命中形态」必须按它计数，否则唯一性安全网会被首行击穿（R379-M1）。
-              fullText: callText.replace(/\s+/g, " ").trim(),
+              // `fullText` 是**无损**的完整命中形态（AST token 序列，token 间单空格）：多行链式
+              // 命中的首行可能相同，但形态不同——「命中形态」必须按它计数，否则唯一性安全网会被
+              // 首行击穿（R379-M1）；同时换行 / 缩进差异不算新形态（R386-L1）。
+              fullText: hitFormOf(node, sf),
             });
           }
         }
@@ -644,14 +680,15 @@ function findShallowCopySorts(file, text) {
  * 应用例外登记：返回「仍需上报」的命中 + 登记诊断。
  *
  * 命中级唯一性：一条登记的 `snippet` 若在本文件里同时覆盖**两种以上命中形态**
- * （形态 = 命中的**完整文本**，空白归一化后，即 `hit.fullText`；**不是**首行 / 方法名 /
- * 命中条数），说明片段过宽（一次登记放行了不同写法），此时该登记**不放行任何命中**
+ * （形态 = 命中的**完整 token 序列**，即 `hit.fullText`；**不是**首行 / 方法名 / 命中条数），
+ * 说明片段过宽（一次登记放行了不同写法），此时该登记**不放行任何命中**
  * （fail-closed：守卫照常上报），并产出一条诊断。
- * 同一形态在文件里重复出现（写法完全相同）仍算一条登记。
+ * 同一形态在文件里重复出现（写法完全相同，换行 / 缩进不同也算相同）仍算一条登记。
  *
  * 片段（`snippet`）只在命中的**首行**（`hit.text`）里匹配：首行是给人看的定位信息，
  * 形态判定另有口径。多行链式命中的片段无法写得比首行更具体，所以形态不同就一定
- * fail-closed——这是有意的方向（宁可多报一条诊断，也不静默放行两种形态）。
+ * fail-closed——这是有意的方向（宁可多报一条诊断，也不静默放行两种形态）。反过来，
+ * 只差换行 / 缩进的同一 token 序列是同一形态，一条片段即可放行（R386-L1）。
  * @param {ReadonlyArray<{
  *   file: string,
  *   line: number,
@@ -990,7 +1027,7 @@ test("例外登记被扫描采信：唯一片段只放行它覆盖的命中，�
 // R379-L1：形态计数的口径（按形态 / 按条数 / 按方法名）没有任何用例钉住——PR #379 的两条命中
 //   在 text / method / 条数三个维度上**同时**不同，所以把键换成 method 或换成条数都恒绿。
 //
-// 下面三条用例把三个维度分别钉住（形态键 = 命中的完整文本，空白归一化后）：
+// 下面三条用例把三个维度分别钉住（形态键 = 命中的完整 token 序列，见 `hitFormOf`）：
 //   A) 多行链式、**首行相同**、形态不同 ⇒ 过宽登记必须 fail-closed + 产出诊断（钉住「不是首行」）；
 //   B) 多行链式、**首行相同**、**方法名也相同**、写法不同 ⇒ 仍必须 fail-closed（钉住「不是方法名」）；
 //   C) **同一形态重复出现**（写法完全相同）⇒ 一条登记放行全部（钉住「不是条数」）。
@@ -1108,4 +1145,47 @@ test("命中形态按形态计数而非按条数：同一形态重复出现 ⇒ 
     [],
     "同一形态重复出现不得产生过宽诊断",
   );
+});
+
+// ---------- 命中级唯一性：形态键必须与换行 / 缩进无关（R386-L1） ----------
+//
+// R386-L1：形态键若只把「已有空白串」压成一个空格（`replace(/\s+/g, " ")`），跨行处不会补空格：
+//   `[...arr]\n  .sort(...)` ⇒ `"[...arr] .sort(...)"`，单行 `[...arr].sort(...)` ⇒
+//   `"[...arr].sort(...)"` ⇒ 同一逻辑形态被算成两种 ⇒ 覆盖首行公共前缀的合法登记被 fail-closed
+//   （误拒），诊断反而说片段「过宽」。这是 R379「形态键必须无损」的反方向残留：误拒方向本身是
+//   安全的，但换行 / 缩进本来就不是新形态。修法：形态 = 命中的 AST token 序列（token 间单空格），
+//   跨行 / 缩进差异在 token 化时消失，字面量（字符串 / 模板 / 正则）内部空白仍逐字保留。
+
+test("命中形态跨行归一化：多行与单行同一写法属一种形态 ⇒ 一条登记放行（R386-L1）", () => {
+  // 同一逻辑形态只差换行 / 缩进：多行链式 `[...arr]\n  .sort(...)` 与单行 `[...arr].sort(...)`。
+  const src = [
+    "const arr = [3, 1, 2];",
+    "const a = [...arr]",
+    "  .sort((x, y) => x - y);",
+    "const b = [...arr].sort((x, y) => x - y);",
+    "",
+  ].join("\n");
+
+  const bare = scanProbe(src, []);
+  assert.equal(bare.hits.length, 2, "探针本身必须命中多行与单行两条写法（否则用例空转）");
+  assert.deepEqual(
+    bare.hits.map((hit) => hit.text),
+    ["[...arr]", "[...arr].sort((x, y) => x - y)"],
+    "两条命中的首行不同：多行命中的首行只有 `[...arr]`，单行命中的首行带完整调用",
+  );
+  assert.equal(
+    bare.hits[0].fullText,
+    bare.hits[1].fullText,
+    "同一逻辑形态的形态键必须相同：换行 / 缩进不是新形态（R386-L1）",
+  );
+
+  const applied = scanProbe(src, [
+    { file: bare.file, snippet: "[...arr]", reason: "多行与单行同一形态的合法例外" },
+  ]);
+  assert.equal(
+    applied.hits.length,
+    0,
+    "同一种形态不得因跨行写法被算成两种而 fail-closed（R386-L1 现状是误拒）",
+  );
+  assert.deepEqual(applied.diagnostics, [], "形态相同不应被诊断成「片段过宽」");
 });
