@@ -55,6 +55,8 @@ import ts from "typescript";
 //      `⏎`，见下方「命中形态」段），不声称无损：链在最近语句处截止，所以更上层的条件 / 循环 /
 //      `try` 包裹不进入形态键（`if (a) [...x].sort();` 与裸 `[...x].sort();` 同键），跨语句控制流
 //      也看不到 ⇒ 一条登记仍可能同时覆盖两种写法（漏报方向，**未修**）。
+//      `yield* [...x].sort()` 与 `yield [...x].sort()` 同样同键（`*` 落在命中之外、祖先链与命中
+//      token 都相同）——两种程序，一条登记可同时覆盖（**未修**，R397-L5）。
 //
 // 例外登记：`ALLOWLIST` 按「文件 + 命中片段 + 理由」逐条登记，不做整文件跳过；当前为空。
 // 登记在**加载时**校验（`validateAllowlist`）：`file` / `snippet` / `reason` 三者都必须非空、非纯空白，
@@ -72,10 +74,16 @@ import ts from "typescript";
 //   单空格拼接）。token 之间的换行 / 缩进在 token 化时消失，所以多行 `[...x]\n  .sort()` 与单行
 //   `[...x].sort()` 是**一种**形态（R386-L1）；字面量（字符串 / 模板 / 正则）**内部**的空白仍逐字
 //   保留，不会被抹成同一形态。
-//   `⏎` 只出现在命中 token 区间**内部**：真实受限产生式关键字（`return` / `throw` / `break` /
-//   `continue` / `yield` / `async` 的**关键字 token**，不是同名属性名）**之后**的换行会改变程序
-//   （`return`⏎`expr` 返回 undefined vs `return expr` 返回值；`throw`⏎`expr` 是语法错误，所以合法代码里
-//   本来就不会出现，标记无害），所以那里插标记；普通跨行照旧归一（R386-L1 不破）。
+//   `⏎` 只出现在命中 token 区间**内部**：
+//     - 真实受限产生式**关键字 token**（`return` / `throw` / `break` / `continue` / `yield` /
+//       `async`）**之后**的换行（`return`⏎`expr` 返回 undefined vs `return expr` 返回值；
+//       `throw`⏎`expr` 直接是语法错误，合法代码里本就不出现，标记无害）；
+//     - `async`⏎`function`：这种 ASI 写法里 TS 把 `async` 发成 **`Identifier`**（不是
+//       `AsyncKeyword`），而 `async function f(){}`（异步函数）与 `async`⏎`function f(){}`（名字为
+//       async 的表达式语句 + 普通函数声明）是两种程序 ⇒ 按「Identifier 文本 `async` + 下一个 token
+//       是 `function`」补判（R397-M2）。只认这一种形态：`obj.async(x)` / `obj.async`⏎`(x)` 里
+//       `async` 是属性名、换行不改变程序，不插标记（评审 L1）。
+//   普通跨行照旧归一（R386-L1 不破）。
 //   命中**之外**的差异由祖先种类链覆盖（链从命中的父节点走到最近语句，两端都含）：
 //     - `return [...x].sort()`（ReturnStatement）vs `return`⏎`[...x].sort()`（ExpressionStatement）；
 //     - `yield [...x].sort()`（`…>YieldExpression`，产出排序副本）vs `yield`⏎`[...x].sort()`
@@ -620,16 +628,20 @@ function classifyBodyReturns(fn, ctx, seen) {
  * 多行下相同 ⇒ 同一形态。
  *
  * 两个补充都只会让形态键**更细**，不会把两种不同写法合并，所以不会引入新的 fail-open：
- *   1) `⏎`（R397-L1）：命中 token 区间**内部**、真实受限产生式关键字（`ReturnKeyword` /
- *      `ThrowKeyword` / `BreakKeyword` / `ContinueKeyword` / `YieldKeyword` / `AsyncKeyword`）
- *      之后的换行会改变程序——`return`⏎`expr`（返回 undefined）vs `return expr`（返回值）。
- *      只在语义敏感的边界加标记，普通换行（`[...x]`⏎`.sort()`）不加，R386-L1 的误拒不复活。
- *      用**节点种类**而不是 token 文本判定关键字：`obj.async(x)` 里的 `async` 是 `Identifier`，
- *      换行不改变程序，不该被算成两种形态（R397-L1 评审 L1）。
+ *   1) `⏎`（R397-L1 / R397-M2）：命中 token 区间**内部**的 ASI 边界——真实受限产生式关键字
+ *      （`ReturnKeyword` / `ThrowKeyword` / `BreakKeyword` / `ContinueKeyword` / `YieldKeyword` /
+ *      `AsyncKeyword`）之后的换行，以及 `Identifier("async")`⏎`function`（TS 在这种 ASI 写法里
+ *      把 `async` 发成 Identifier，关键字种类判定覆盖不到）。`return`⏎`expr`（返回 undefined）vs
+ *      `return expr`（返回值）因此不同键。只在语义敏感的边界加标记，普通换行（`[...x]`⏎`.sort()`）
+ *      不加，R386-L1 的误拒不复活。判定用**节点种类 + 下一个 token**，不用「token 文本是否在关键字
+ *      名单里」：`obj.async(x)` 里的 `async` 是属性名、后面紧跟 `(`，换行不改变程序，不该被算成两种
+ *      形态（评审 L1）。
  *   2) 祖先种类链（R397-H1 / R397-M1）：命中**之外**的差异（换行在 `yield` / `return` 与命中之间，
  *      或命中值被 `console.log(...)` 使用 vs 被丢弃）不会体现在命中 token 里，只能看命中所在的
  *      语法位置，例如 `ExpressionStatement>YieldExpression` vs `ExpressionStatement`、
- *      `ExpressionStatement>CallExpression` vs `ExpressionStatement`。
+ *      `ExpressionStatement>CallExpression` vs `ExpressionStatement`。建链时跳过**语义透明的包装**
+ *      （括号 / `as` / `satisfies` / `<T>x` / `!`），否则 `([...x].sort())` 与 `[...x].sort()` 会被
+ *      拆成两种形态（评审 L4）。
  *      `++` / `--` 的换行不设标记：合法代码里不存在「token 序列相同、程序不同」的对照组
  *      （`a`⏎`++b` 的单行写法 `a ++b` 本身是语法错误），加了只会把同一程序拆成两种形态。
  *
@@ -650,11 +662,11 @@ function hitFormOf(node, sf) {
       const text = n.getText(sf);
       if (text.length === 0) return;
       const line = sf.getLineAndCharacterOfPosition(n.getStart(sf)).line;
-      if (prev && prev.line !== line && ASI_AFTER_KEYWORD_KINDS.has(prev.kind)) {
+      if (prev && prev.line !== line && isAsiSensitiveBreak(prev, text)) {
         tokens.push(LINE_BREAK_MARKER);
       }
       tokens.push(text);
-      prev = { kind: n.kind, line };
+      prev = { kind: n.kind, text, line };
       return;
     }
     for (const child of children) collect(child);
@@ -673,8 +685,8 @@ const LINE_BREAK_MARKER = "⏎";
  * 真实受限产生式（[no LineTerminator here]）**关键字 token** 的种类：关键字之后的换行会改变语义
  * （后面的表达式不再是它的操作数 / 操作数变成独立语句；`throw`⏎`expr` 则是语法错误，合法代码里
  * 本来就不出现，标记无害）。
- * 只看节点种类，不看文本：`obj.return` / `obj.async(x)` 里的同名 token 是 `Identifier`，
- * 换行不改变程序（评审 L1）。`++` / `--` 不在此列，理由见 `hitFormOf` 注释（评审 L2）。
+ * 只看节点种类，不看文本：`obj.return` 里的 `return` 是 `Identifier`（名字位置），换行不改变
+ * 程序（评审 L1）。`++` / `--` 不在此列，理由见 `hitFormOf` 注释（评审 L2）。
  */
 const ASI_AFTER_KEYWORD_KINDS = new Set([
   ts.SyntaxKind.ReturnKeyword,
@@ -686,15 +698,37 @@ const ASI_AFTER_KEYWORD_KINDS = new Set([
 ]);
 
 /**
- * `ts.SyntaxKind` 的反向映射会被别名覆盖（`VariableStatement` 值上写着 `FirstStatement`、
- * `YieldKeyword` 上是 `LastFutureReservedWord`、`OpenBraceToken` 上是 `FirstPunctuation` …），
- * 形态键若直接用反向映射，名字会随 TS 版本 / 别名顺序漂移。这里跳过 `First*` / `Last*` 别名，
- * 只取正名。
+ * 相邻两个 token 之间的换行是否会改变程序（受限产生式 / ASI）。
+ *
+ *   1) 前一个 token 是真实关键字 token（`ReturnKeyword` … `AsyncKeyword`）：关键字之后换行会让
+ *      后面的表达式不再是它的操作数（`return`⏎`expr`），或直接成为语法错误（`throw`）。
+ *   2) `Identifier("async")` ⏎ `function`：`async function f(){}`（异步函数）与
+ *      `async`⏎`function f(){}`（名字为 async 的表达式语句 + 普通函数声明）是两种程序，但前者的
+ *      `async` 是 `AsyncKeyword`、后者的 `async` 被 TS 解析成 **`Identifier`**（AST 实测），规则 1
+ *      覆盖不到 ⇒ 两条同键、一条登记同时放行（R397-M2，是上一版把「按 token 文本判定」收窄成
+ *      「按关键字种类判定」时引入的回归）。
+ *      只认「后一个 token 是 `function`」这一种两种写法都合法、换行必然触发 ASI 的形态：
+ *      `obj.async(x)` / `obj.async`⏎`(x)` 的 `async` 是属性名、后面紧跟 `(`，不插标记（评审 L1）；
+ *      属性名 / 声明名等「名字位置」因此天然被排除——判定看的是**后一个 token**，不是位置推断。
+ * @param {{ kind: number, text: string }} prev 前一个 token 的节点种类与文本
+ * @param {string} nextText 后一个 token 的文本
+ * @returns {boolean}
+ */
+const isAsiSensitiveBreak = (prev, nextText) =>
+  ASI_AFTER_KEYWORD_KINDS.has(prev.kind) ||
+  (prev.kind === ts.SyntaxKind.Identifier && prev.text === "async" && nextText === "function");
+
+/**
+ * 节点种类名：`ts.SyntaxKind` 的**反向映射**不可靠——同一数值有多个名字时最后赋值的名字获胜
+ * （243 上是 `FirstStatement`、127 上是 `LastFutureReservedWord`、19 上是 `FirstPunctuation`，
+ * 以及弃用别名 300 `AssertClause` 盖住正名 `ImportAttributes`、301 `AssertEntry` 盖住
+ * `ImportAttribute`，R397-L6）。所以这里不读反向映射，而是**取枚举里首个声明的名字**：
+ * 区间别名（`First*` / `Last*`）与弃用别名都声明在正名之后，实测 28 组重名 kind 的首名都是正名。
  */
 const SYNTAX_KIND_NAMES = (() => {
   const names = new Map();
   for (const [name, kind] of Object.entries(ts.SyntaxKind)) {
-    if (typeof kind !== "number" || /^(First|Last)/.test(name)) continue;
+    if (typeof kind !== "number" || names.has(kind)) continue;
     names.set(kind, name);
   }
   return names;
@@ -702,6 +736,19 @@ const SYNTAX_KIND_NAMES = (() => {
 
 /** @param {number} kind @returns {string} */
 const syntaxKindNameOf = (kind) => SYNTAX_KIND_NAMES.get(kind) ?? `#${kind}`;
+
+/**
+ * 语义透明的包装节点：只改写法、不改值。它们进入祖先链会把**同一程序**拆成两种形态（R397-L4），
+ * 所以建链时跳过：`([...x].sort())` / `([...x].sort()) as number[]` / `[...x].sort()!` /
+ * `<number[]>[...x].sort()` 与裸 `[...x].sort()` 必须同键。
+ */
+const TRANSPARENT_WRAPPER_KINDS = new Set([
+  ts.SyntaxKind.ParenthesizedExpression,
+  ts.SyntaxKind.AsExpression,
+  ts.SyntaxKind.SatisfiesExpression,
+  ts.SyntaxKind.TypeAssertionExpression,
+  ts.SyntaxKind.NonNullExpression,
+]);
 
 /**
  * 命中 → 最近**语句**（含两端）的祖先节点种类链，例如 `ExpressionStatement>YieldExpression`、
@@ -712,13 +759,15 @@ const syntaxKindNameOf = (kind) => SYNTAX_KIND_NAMES.get(kind) ?? `#${kind}`;
  * 相同**，差别只在命中之外——前者被 `YieldExpression` 包裹，后者本身就是一条表达式语句。
  * `console.log([...x].sort())`（结果被使用）与裸 `[...x].sort()`（结果被丢弃）同理。
  * 只取种类、不取语句文本：`const a = …` 与 `const b = …` 仍是同一形态，R386-L1 的跨行归一化不受
- * 影响。链止于最近语句（盲区 8）。
+ * 影响。建链时跳过语义透明包装（括号 / `as` / `satisfies` / `<T>x` / `!`），否则 `([...x].sort())`
+ * 与 `[...x].sort()` 会被拆成两种形态（评审 L4）。链止于最近语句（盲区 8）。
  * @param {ts.Node} node 命中节点
  * @returns {string}
  */
 function ancestorKindChainOf(node) {
   const kinds = [];
   for (let n = node.parent; n; n = n.parent) {
+    if (TRANSPARENT_WRAPPER_KINDS.has(n.kind)) continue;
     kinds.push(syntaxKindNameOf(n.kind));
     if (ts.isStatement(n)) break;
   }
@@ -1589,5 +1638,109 @@ test("形态键不把同名属性名当关键字：`obj.async(x)` 与 `obj.async
   ]);
   assert.equal(applied.hits.length, 0, "同一形态的一条登记应放行两者（标记不得误插）");
   assert.deepEqual(applied.diagnostics, [], "同一形态不得被诊断成「片段过宽」");
+});
+
+test("形态键保留 ASI：回调里的 `async function f(){}` 与 `async`⏎`function f(){}` 必须不同（R397-M2）", () => {
+  // `async function f(){}` 里 `async` 是关键字 token（`AsyncKeyword`）；ASI 写法
+  // `async`⏎`function f(){}` 里 TS 把 `async` 发成 **`Identifier`**，只按关键字种类判会漏掉 ⇒
+  // 两种程序同键、一条登记同时放行（R397-M2）。两种写法都在 sort 回调里 ⇒ 边界在命中 token 区间
+  // **内部**，应当插 `⏎`。
+  const src = [
+    "const arr = [3, 1, 2];",
+    "const a = [...arr].sort((x, y) => { async function f() {} return 0; });",
+    "const b = [...arr].sort((x, y) => { async",
+    "  function f() {} return 0; });",
+    "",
+  ].join("\n");
+
+  const bare = scanProbe(src, []);
+  assert.equal(bare.hits.length, 2, "探针本身必须命中两条写法（否则用例空转）");
+  assert.ok(
+    bare.hits.every((hit) => hit.text.includes("[...arr].sort")),
+    "两条命中的首行必须都含 `[...arr].sort`：这是宽片段会同时覆盖两者的入口",
+  );
+  const keys = formKeysOf(bare.hits);
+  assert.ok(
+    [...keys].some((key) => key.includes("⏎")),
+    `ASI 写法里的 Identifier("async") 之后必须插 \`⏎\`（否则两种程序同键 ⇒ fail-open）：${[...keys].join(" / ")}`,
+  );
+  assert.equal(
+    keys.size,
+    2,
+    "`async function f(){}`（异步函数）与 `async`⏎`function f(){}`（名字为 async 的语句 + 普通函数声明）" +
+      "是不同程序，形态键必须不同（删掉 Identifier 关键字分支 ⇒ 同键 ⇒ fail-open）",
+  );
+
+  const applied = scanProbe(src, [
+    { file: bare.file, snippet: "[...arr].sort", reason: "同时覆盖两种 async ASI 语义的过宽片段" },
+  ]);
+  assert.equal(applied.hits.length, 2, "两种写法都不得被同一条登记放行（fail-closed）");
+  assert.equal(applied.diagnostics.length, 1, "过宽片段必须产出诊断");
+});
+
+test("形态键跳过语义透明包装：括号 / `as` / `return (`⏎`…)` 与裸写法属同一形态（R397-L4）", () => {
+  // 包装只改写法不改值：`([...arr].sort(...))`、`(...) as number[]` 与裸调用是同一程序；
+  // 若包装节点进入祖先链，同一程序会被拆成两种形态，合法登记被误判「过宽」（误拒）。
+  const varProbe = [
+    "const arr = [3, 1, 2];",
+    "const a = ([...arr].sort((x, y) => x - y));",
+    "const b = [...arr].sort((x, y) => x - y);",
+    "const c = ([...arr].sort((x, y) => x - y)) as number[];",
+    "",
+  ].join("\n");
+
+  const varBare = scanProbe(varProbe, []);
+  assert.equal(varBare.hits.length, 3, "括号 / as 探针必须命中三条写法（否则用例空转）");
+  assert.equal(
+    formKeysOf(varBare.hits).size,
+    1,
+    "括号 / `as` 包装不改变程序：三条写法必须同键（包装进祖先链会拆成多种形态 ⇒ 误拒）",
+  );
+  const varApplied = scanProbe(varProbe, [
+    { file: varBare.file, snippet: "[...arr].sort", reason: "同一形态（带透明包装）的合法例外" },
+  ]);
+  assert.equal(varApplied.hits.length, 0, "同一形态的一条登记必须放行三条写法");
+  assert.deepEqual(varApplied.diagnostics, [], "透明包装不得被诊断成「片段过宽」");
+
+  // `return (`⏎hit⏎`)` 与 `return hit`：括号跨行 + 换行在括号内，仍是同一程序。
+  const returnProbe = [
+    "function f(items: number[]) {",
+    "  return (",
+    "    [...items].sort((x, y) => x - y)",
+    "  );",
+    "}",
+    "function g(items: number[]) {",
+    "  return [...items].sort((x, y) => x - y);",
+    "}",
+    "",
+  ].join("\n");
+
+  const returnBare = scanProbe(returnProbe, []);
+  assert.equal(returnBare.hits.length, 2, "return 括号探针必须命中两条写法（否则用例空转）");
+  assert.equal(
+    formKeysOf(returnBare.hits).size,
+    1,
+    "`return (`⏎hit⏎`)` 与 `return hit` 是同一程序：括号与换行都不得改变形态键",
+  );
+  const returnApplied = scanProbe(returnProbe, [
+    { file: returnBare.file, snippet: "[...items].sort", reason: "同一形态（return 括号）的合法例外" },
+  ]);
+  assert.equal(returnApplied.hits.length, 0, "同一形态的一条登记必须放行两条写法");
+  assert.deepEqual(returnApplied.diagnostics, [], "return 括号不得被诊断成「片段过宽」");
+});
+
+test("节点种类名取枚举首个声明（正名），不随反向映射的别名漂移（R397-L6）", () => {
+  // 反向映射会被后声明的别名覆盖（`FirstStatement` / `LastFutureReservedWord` / 弃用名
+  // `AssertClause`）⇒ 形态键里的种类名必须取枚举首个声明的正名，否则键会随 TS 版本漂移。
+  assert.equal(syntaxKindNameOf(ts.SyntaxKind.VariableStatement), "VariableStatement");
+  assert.equal(syntaxKindNameOf(ts.SyntaxKind.YieldKeyword), "YieldKeyword");
+  assert.equal(syntaxKindNameOf(ts.SyntaxKind.OpenBraceToken), "OpenBraceToken");
+  assert.equal(syntaxKindNameOf(ts.SyntaxKind.ImportAttributes), "ImportAttributes");
+  assert.equal(syntaxKindNameOf(ts.SyntaxKind.ImportAttribute), "ImportAttribute");
+  assert.equal(syntaxKindNameOf(ts.SyntaxKind.ExpressionStatement), "ExpressionStatement");
+  assert.ok(
+    [...SYNTAX_KIND_NAMES.values()].every((name) => !/^(First|Last)/.test(name)),
+    "种类名里不得出现区间别名（First* / Last*）",
+  );
 });
 
