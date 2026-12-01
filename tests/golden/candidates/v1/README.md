@@ -1,13 +1,14 @@
-# 候选级 golden v1（#8 切片A / 切片B / 批次2 / 批次3）
+# 候选级 golden v1（#8 切片A / 切片B / 批次2 / 批次3 / 批次4）
 
-> 状态：2026-12-02 共 37 张（首批 10 + 批次2 14 + 批次3 13）。父 issue #8「候选级 golden + replay + CI 门禁」
+> 状态：2026-12-02 共 46 张（首批 10 + 批次2 14 + 批次3 13 + 批次4 9）。父 issue #8「候选级 golden + replay + CI 门禁」
 > 的窄切片 A；切片 B（本目录 README 的「人读报告 + 门禁入口」「字段级 F1」两节）补上门禁 CLI 入口、
 > 人读报告与字段级 F1；批次 2 把每个硬例补到 2–3 张真正不同的专辑（并加交叉类：多碟+合辑、
-> 现场+合作歌手、空标签+缺时长/缺轨号、罗马字 vs 汉字）；批次 3 把规模推到 37 张，分布是
-> **`script_variant` / `short_cjk` / `live_remaster` / `japanese` / `empty_tags` / `multi_disc` /
-> `va_compilation` 各 4 张；`feat_collab` 5 张；`wrong_year_duplicate` 2 张；
-> `no_plausible_candidate` 2 张**（新增形态见「批次 3」表，每条都在 `note` 里写明测哪种真实差异；
-> 批次 3 的 13 张里有 1 张是评审 round 2 的 F-3 对照夹具，round 3 又删掉 1 张重复覆盖的 0.7 分支夹具）。
+> 现场+合作歌手、空标签+缺时长/缺轨号、罗马字 vs 汉字）；批次 3 把规模推到 37 张；批次 4 再补
+> 9 张「此前样本薄」的真实形态（见「批次 4」表），现在分布是
+> **`script_variant` 4 / `short_cjk` 4 / `live_remaster` 6 / `feat_collab` 6 / `va_compilation` 5 /
+> `multi_disc` 6 / `japanese` 5 / `empty_tags` 4；扩展类 `wrong_year_duplicate` 3 /
+> `no_plausible_candidate` 3**（每条都在 `note` 里写明测哪种真实差异；批次 3 的 13 张里有 1 张是
+> 评审 round 2 的 F-3 对照夹具，round 3 又删掉 1 张重复覆盖的 0.7 分支夹具）。
 > 与 `tests/golden/v1/` 的分工：v1 测「答案候选自己的分够不够」；本目录测**真实候选
 > 列表**——候选来自多源，差异是真实世界的（艺人写法、Live/Remaster、错年份、部分曲目），
 > **禁止从答案合成候选**。
@@ -107,6 +108,40 @@ release 必须存在。`load_dir` 另外检查 id 全局唯一与 8 类硬例齐
 `japanese` 4、`empty_tags` 4、`multi_disc` 4、`va_compilation` 4（7 类各 4 = 28）、
 `feat_collab` **5**、扩展类 `wrong_year_duplicate` 2、`no_plausible_candidate` 2。
 
+批次 4 新增 9 张（2026-12-02，文件名前缀 `b3-`；下表 split 由 id 哈希落在哪边决定，不是挑的）：
+
+| 文件 | hard_case | 张数 | split | 期望 | 这一张在测什么 |
+|---|---|---|---|---|---|
+| `b3-multi-disc-wuyulunbi-disc2-missing.jsonl` | `multi_disc` | 1 | train | auto | 双碟演唱会完整 18 轨；Discogs 只回 Disc 1（9/18，且可信度更高 0.93）、KKBOX 12 首精选、网易云 2005 再版多 2 首 bonus（轨数罚 0.10，次高 0.8730）→ 正确源 0.9928（margin 0.1198）。测**缺整张碟**不能靠更高可信度翻盘 |
+| `b3-multi-disc-moving-on-no-trackno.jsonl` | `multi_disc` | 1 | holdout | auto | 整张**缺轨号**（16 轨全无 track_no）+ 3 首**缺时长**；正确源同样缺轨号（0.9266）；Discogs 2CD 多 2 首 bonus 且年份差 2 年（0.7680）、KKBOX 只回 Disc 2（8/16，轨数罚 0.40，0.0676）、酷狗 +35 秒 bootleg（0.2706）→ margin 0.1586。缺轨号+缺时长+缺碟三种缺失叠加 |
+| `b3-live-duration-boundary.jsonl` | `live_remaster` | 1 | train | auto | 10 秒硬约束**内外边界各一条现场诱饵**（曲名都不带 (Live)）：KKBOX 每首 +10 秒（12 对全配上，0.8614）、酷狗**冒用同名专辑**每首 +11 秒（同曲对全部配不上，只剩 10 对跨曲目时长巧合错配，0.5178）；2009 Remastered 专辑名/年份扣分（0.8870）→ 0.9874（margin 0.1004）。**M6 承重**：去掉硬约束后酷狗升到 0.9383，与正确源差 0.049 < margin ⇒ auto→review |
+| `b3-live-local-marker.jsonl` | `live_remaster` | 1 | holdout | auto | **本地标签自己带 (Live) 标记**（14 首曲名 + 专辑名「演唱会」）；正确源标记/时长全对上（0.9916）；KKBOX 录音室版（标题 0.5、时长 −20 秒，0.3500）、Discogs 现场 Deluxe 多 3 首（轨数罚 0.15，0.7448）、网易云 2016 Remastered 同时带 live+remaster（标记部分重叠 0.3，0.8566）→ margin 0.1350。测「本地有标记时候选标记必须对得上」 |
+| `b3-feat-credit-duplicate.jsonl` | `feat_collab` | 1 | train | auto | 同一张对唱专辑被多源返回、**credit 写法不同**：本地「郑中基 & 张学友」；正确源「郑中基 feat. 张学友」（集合相同 ⇒ 1.0）；Discogs 反序「张学友 / 郑中基」+ 2 首 Karaoke bonus（0.8732）、酷狗「宣传版」抹掉合作歌手（0.7 分支，叠加 +8 秒与专辑名扣分，0.9096）、KKBOX 现场版 +70 秒（0.0000）→ 0.9940（margin 0.0844）。覆盖 feat./&/「/」/反序四种命名差异 |
+| `b3-va-missing-duration.jsonl` | `va_compilation` | 1 | train | auto | 合辑 10 首里 3 首**缺时长**；正确源逐曲 credit（0.9682）；网易云拍平 VA（艺术家维按 0.5，少 0.09）且可信度更高 0.92（0.8812）；酷狗同系列 Vol.2（0.2632）；KKBOX 整张伴奏版（标题 0.5，0.6810）→ margin 0.0870。测「缺时长 + 拍平 VA 仍不能赢逐曲 credit」 |
+| `b3-japanese-limited-bonus.jsonl` | `japanese` | 1 | train | auto | 本地**全角拉丁**专辑名/首曲名（ＢＯＯＴＬＥＧ / ＬＯＳＥＲ），正确源半角（折叠后才相等，0.9928）；Discogs 初回限定盤多 2 首 bonus（0.8742）、utanet 全罗马字（艺人+曲名跨文字，0.5472）、KKBOX +65 秒现场（只剩 1 对巧合配上，0.0487）→ margin 0.1186。全角折叠 + 初回限定盤 bonus |
+| `b3-wrong-year-reissue-review.jsonl` | `wrong_year_duplicate` | 1 | holdout | review | 同一张碟的**重复条目**：曲目/时长完全一致，只差专辑名 (再版)、年份差 1 年、可信度差 0.02 ⇒ 0.9940 vs 0.9718，margin **0.0222** < 0.05（年份差 1 年按 `|Δ|≤1 → 1.0` 计 0 贡献；margin 全部来自专辑名 0.021 + 可信度 0.0012） → 应复核（与 `a-wrong-year-duplicate` 的「只差 1 年」同源，但差异落在专辑名与可信度）；另有 4 首部分源与 +60 秒现场版（只剩 3 对巧合配上） |
+| `b3-no-match-campus-bootleg.jsonl` | `no_plausible_candidate` | 1 | train | none | 1998 校园现场 bootleg，任何源都没有这张发行：MB 只回 2005 精选 16 首（轨数罚 0.50，top 0.0838）、Discogs 20 首致敬合辑（翻唱艺人完全不同，0.0000）、KKBOX 单曲（1/6 覆盖，0.0000）⇒ top 0.0838 < 0.50 → none |
+
+批次 4 之后各类张数（合计 46）：`script_variant` 4、`short_cjk` 4、`live_remaster` 6、
+`feat_collab` 6、`va_compilation` 5、`multi_disc` 6、`japanese` 5、`empty_tags` 4；
+扩展类 `wrong_year_duplicate` 3、`no_plausible_candidate` 3。
+
+**批次 4 的存在意义**：把此前样本薄的**真实形态**补齐——多碟缺整盘/缺轨号（2 张）、10 秒时长
+硬约束的内外边界（1 张，M6 从此有判定级覆盖）、本地自带 Live 标记（1 张）、同名对唱专辑的
+feat./&/「/」/反序 credit（1 张）、VA 缺时长且拍平源可信度更高（1 张）、日文全角 + 初回限定盤
+bonus（1 张）、同专辑重复条目只差再版名与可信度（1 张，review）、候选都沾边但都不对的校园
+bootleg（1 张，none）。9 张里 7 张 auto、1 张 review、1 张 none，全部通过门禁（没有为了让用例
+变绿改判定）。
+
+**提交信息订正**：上一批（PR #411 / `8189afe`）的 squash 提交信息写「24→36 / 12 张」，实际合并
+后是 **37 张 / 净增 13**（批次 3 的 13 张里 1 张是评审 round 2 的 F-3 追加，round 3 又删掉 1 张
+重复覆盖的 0.7 分支夹具，最终净增 13）。历史不改写（不 force-push），以本目录 README 的计数为
+准：37 是批次 3 的终点，46 是批次 4 的终点。
+
+**批次 4 的 split 是哈希结果**：9 张里 6 张落 train、3 张落 holdout
+（`b3-multi-disc-moving-on-no-trackno` / `b3-live-local-marker` / `b3-wrong-year-reissue-review`）。
+46 张合计 train 37 / holdout 9（19.6%，仍低于设计上的 30%，但没有为凑比例改 id）。
+
 批次 3 的 13 张全部 `auto` / `none`（没有 `review`），**没有一个是为了让用例变绿改判定的**：
 期望先按「正确行为」写死，再跑 `mt-eval replay` 逐条核对。唯一的返工是
 `b2-feat-local-lost-collab` 的独唱再录版：初稿年份 2017（与本地 2016 只差 1 年 → `year_sim`
@@ -150,20 +185,20 @@ round 2 曾追加 `b2-feat-candidate-drops-collab`（《广岛之恋》「候选
 批次 3 只保留 `0.9` 分支的**诱饵侧**对照（`b2-feat-candidate-extra-collaborator`）——
 该分支此前在批次 3 里只落在正确候选一侧（M4 方向），诱饵侧此前无覆盖。
 
-### 承重信号与变异实证（批次 3，评审 round 2/3）
+### 承重信号与变异实证（批次 3 建立、批次 4 按 46 张复算）
 
 门禁只断言 `(decision, release_id)`、**没有分数下限** ⇒ 纯分数级回归（例如 0.9940 → 0.9300）
 不可见。因此每条关键夹具都用「改 mt-core 一处 ⇒ 该条判定必须变」的**变异实证**来证明判别力：
 
 | 变异 | 改动 | 判定变化（`cargo test -p mt-eval` 转红的条目） |
 |---|---|---|
-| M1 | 去掉全角→半角折叠（`search.rs` 的 `fold_fullwidth`） | `b2-japanese-fullwidth-latin`：auto → review（top 0.9940 → 0.7260）⇒ **转红**（仅此 1 条判定变化） |
+| M1 | 去掉全角→半角折叠（`search.rs` 的 `fold_fullwidth`） | `b2-japanese-fullwidth-latin`：auto → review（top 0.9940 → 0.7260）⇒ **转红**（仅此 1 条判定变化）；批次 4 的 `b3-japanese-limited-bonus.jsonl` top 分也从 0.9928 掉到 0.8208，但判定仍 auto（0.8208 > 0.80 且分差仍够） |
 | M2 | 0.9 宽容取消（`artist_set_similarity` 的 `sa ⊂ sb → 1.0`） | **仅** `b2-feat-candidate-extra-collaborator`：auto → review（margin 0.0607 → 0.0427）⇒ **转红** |
 | M3 | 0.7 宽容取消（`sb ⊂ sa → 1.0`） | 既有 **`b-feat-yuanfen`（train）**auto → review ⇒ **转红**；另有既有 `b-feat-jintian` / `feat-collab.jsonl`（holdout）也 auto → review。**0.7 分支由既有 3 条夹具承重，批次 3 不新增** |
 | M4 | 0.9 宽容收紧成 0.7 | `b2-feat-local-lost-collab`：auto → review（margin 0.0774 → 0.0414）⇒ **转红** |
-| M5 | 去掉轨数罚分（`score_album`） | 7 条转红（script_variant×3、empty_tags×2、short_cjk×1、script-mixed）；**`b2-wrong-year-reissue-bonus` 不受影响**（候选 track_count 与本地同为 10 ⇒ 罚分恒 0） |
-| M6 | 去掉 10 秒时长硬约束（`align::MAX_DURATION_DIFF`） | **0 条判定变化** ⇒ 该项**零覆盖**（见「已知缺口」）；`b2-no-match-bootleg-live` 的 top 分 0.0916 → 0.4620，仍判 none（`none` 期望分辨率不足） |
-| M7 | `source_trust` 权重归零（**不补偿**，权重和变 0.94） | `b2-empty-missing-album`：auto → review（0.8464 → 0.7900）⇒ 转红——但这是**绝对分整体被压低跌破 0.80**，不是 trust 的判别力；其余 36 条只掉分 |
+| M5 | 去掉轨数罚分（`score_album`） | 既有 7 条（批次 1–3）（script_variant×3、empty_tags×2、short_cjk×1、script-mixed）+ 批次 4 的 4 条（`b3-multi-disc-wuyulunbi-disc2-missing`、`b3-feat-credit-duplicate`、`b3-japanese-limited-bonus`、`b3-no-match-campus-bootleg`）= **11 条转红**；**`b2-wrong-year-reissue-bonus` 不受影响**（候选 track_count 与本地同为 10 ⇒ 罚分恒 0） |
+| M6 | 去掉 10 秒时长硬约束（`align::MAX_DURATION_DIFF`） | **1 条判定变化**：`b3-live-duration-boundary.jsonl` auto → review（bootleg 每首 +11 秒，去掉硬约束后从 0.5178 升到 0.9383，与正确源 0.9874 只差 0.049 < margin）⇒ **转红**——这项从批次 4 起有判定级承重样本；`b2-no-match-bootleg-live` 的 top 分仍 0.0916 → 0.4620 但判 none（`none` 期望分辨率不足，见「已知缺口」） |
+| M7 | `source_trust` 权重归零（**不补偿**，权重和变 0.94） | `b2-empty-missing-album`：auto → review（0.8464 → 0.7900）⇒ 转红——但这是**绝对分整体被压低跌破 0.80**，不是 trust 的判别力；其余 45 条只掉分（跌幅 0.0054–0.0552，中位 0.054；含那 1 条判定变化则为 0.0054–0.0564，见「已知缺口」的实测口径） |
 | M7b | `source_trust` 权重归零但**保持权重和 1.0**（把 0.06 摊到其它维） | **0 条判定变化**（`cargo test` 全绿）⇒ `source_trust` 权重**本身零判别力覆盖** |
 
 M2 也会把 `b2-feat-local-lost-collab` 的 top 分从 0.9772 抬到 0.9952 而**判定不变**——这是
@@ -171,7 +206,10 @@ M2 也会把 `b2-feat-local-lost-collab` 的 top 分从 0.9772 抬到 0.9952 而
 「收紧宽容」来钉）；「取消宽容」能翻盘的那一面由诱饵侧的 `b2-feat-candidate-extra-collaborator` 承担。
 
 变异做法：worktree 内临时改 `crates/mt-core` 一处 → 跑 `cargo test -p mt-eval` + `mt-eval replay`
-取证 → `git checkout -- crates/mt-core` 还原；**mt-core 的改动一律不进 commit**。
+取证 → `git checkout -- crates/mt-core` 还原；**mt-core 的改动一律不进 commit**。批次 4 的 9 张并入
+后，M1–M7b 已按 46 张逐条复跑；M2 / M3 / M4 / M7b 的判定集合与批次 3 相同（M2 仍 1 条、M3 仍 3 条、
+M4 仍 1 条、M7b 仍 0 条），变化的是 M1（top 分多一条、判定集合不变）、M5（7 → 11 条）与
+M6（0 → 1 条）。
 
 8 类必检硬例见 `mt_eval::replay::REQUIRED_HARD_CASES`；`wrong_year_duplicate` 与
 `no_plausible_candidate` 是额外覆盖（多源年份冲突、无候选可认），不参与「8 类齐全」判定。
@@ -228,12 +266,14 @@ M2 也会把 `b2-feat-local-lost-collab` 的 top 分从 0.9772 抬到 0.9952 而
 - 决策阈值（0.80 / 0.50 / 0.05）与 auto recall 下限（0.95）**只有一份**，在
   `mt_eval::thresholds`：旧 golden 门禁（`eval`）与候选级门禁（`replay`）都引用它，
   不再各写一份字面量（`tests::golden_gate_and_candidate_gate_share_thresholds` 钉住）。
-- 当前基线（2026-12-02，37 张）：
-  - train 31：expected_auto 27，auto 27/27 正确，auto precision 1.000，Wilson 95% 下界 0.875，
-    auto recall 1.000，dangerous 0，失败 0；字段级 F1 分母 27，五个字段 F1 全 1.000；
-  - holdout 6：expected_auto 4，auto 4/4 正确，auto precision 1.000，Wilson 95% 下界 0.510，
-    dangerous 0，失败 0；字段级 F1 分母 4。
+- 当前基线（2026-12-02，46 张）：
+  - train 37：expected_auto 32，auto 32/32 正确，auto precision 1.000，Wilson 95% 下界 0.893，
+    auto recall 1.000，dangerous 0，失败 0；字段级 F1 分母 32，五个字段 F1 全 1.000；
+  - holdout 9：expected_auto 6，auto 6/6 正确，auto precision 1.000，Wilson 95% 下界 0.610，
+    dangerous 0，失败 0；字段级 F1 分母 6。
   - 复现：`cargo run -p mt-eval -- replay-gate --dir tests/golden/candidates/v1`（exit 0）。
+- 历史基线（2026-12-02，46 张）：train 37（auto 32/32，Wilson 0.893）、holdout 9（auto 6/6，Wilson 0.610）。
+- 历史基线（2026-12-02，37 张）：train 31（auto 27/27，Wilson 0.875）、holdout 6（auto 4/4，Wilson 0.510）。
 - 历史基线（2026-12-02，38 张）：train 32（auto 28/28，Wilson 0.879）、holdout 6（auto 4/4，Wilson 0.510）。
 - 历史基线（2026-12-02，36 张）：train 30（auto 26/26，Wilson 0.871）、holdout 6（auto 4/4，Wilson 0.510）。
 - 历史基线（2026-12-02，24 张）：train 19（auto 16/16，Wilson 0.806）、holdout 5（auto 3/3，Wilson 0.438）。
@@ -305,7 +345,7 @@ M2 也会把 `b2-feat-local-lost-collab` 的 top 分从 0.9772 抬到 0.9952 而
   全仓当前没有读 `replay.json` 的消费方）。
 - 人读报告里「因 id 无法对齐而跳过 N 条」**只在 N > 0 时输出**（#376 / R370-01：该计数在
   正常加载路径恒 0，恒 0 的告警行没有观测面）；兄弟行「id 带首尾空白、trim 后才对齐并计入
-  分母 N 条」同理**只在 N > 0 时输出**（#396 / R396-F5：随仓 37 张夹具的 `release_id` 都不带
+  分母 N 条」同理**只在 N > 0 时输出**（#396 / R396-F5：随仓 46 张夹具的 `release_id` 都不带
   空白 ⇒ 该行恒为「0 条」，同样没有观测面；>0 时仍必须看得见，#366 的可观测性不因此丢失）。
   两条都由 `report::tests::warning_lines_are_rendered_only_when_greater_than_zero` 双向钉住
   （0 ⇒ 不输出、>0 ⇒ 输出）。
@@ -328,14 +368,15 @@ M2 也会把 `b2-feat-local-lost-collab` 的 top 分从 0.9772 抬到 0.9952 而
 
 - [x] 字段级 F1（切片B：train / holdout 分别给，机器可读 + 人读；口径缺口见上）；
 - [x] CLI 门禁入口（切片B：`mt-eval replay-gate`，失败 exit 1）；
-- [ ] fixtures ≥ 60 张（**当前 37 张**：首批 10 + 批次2 14 + 批次3 13；7 类各 4 张、
-  `feat_collab` 5 张、两个扩展类各 2 张已达标，缺口仍是「规模」——还差 23 张）；
+- [ ] fixtures ≥ 60 张（**当前 46 张**：首批 10 + 批次2 14 + 批次3 13 + 批次4 9；8 类必检硬例
+  已全部 ≥4 张（live_remaster / feat_collab / multi_disc 各 6 张），两个扩展类各 3 张，
+  缺口仍是「规模」——还差 14 张）；
 - [ ] CI 接线（`mt-eval replay-gate` 进 CI；当前仓库 PR/push 不跑 CI，需随 tag/dispatch 方案落地）。
 
-## 已知缺口（#351 评审登记 + 切片B / 批次3 更新）
+## 已知缺口（#351 评审登记 + 切片B / 批次3 / 批次4 更新）
 
 - **失败路径**：切片B 用**合成夹具**端到端跑通「门禁失败 → 人读报告定位失败样例」
-  （`tests/replay_report.rs` 在临时目录生成 8 类 + 1 条失败），但**出厂 37 张夹具仍全过**
+  （`tests/replay_report.rs` 在临时目录生成 8 类 + 1 条失败），但**出厂 46 张夹具仍全过**
   （批次2/3 也全是「正确行为 = 引擎现在的行为」），真实的失败夹具样本仍缺。
 - **`mt-eval replay` 仍不做门禁判定**（保持 exit 0，语义不变）；门禁判定在新增的
   `mt-eval replay-gate` 上，`run_replay_gate` 与它共用 `gate_verdict` 的同一份口径。
@@ -352,25 +393,39 @@ M2 也会把 `b2-feat-local-lost-collab` 的 top 分从 0.9772 抬到 0.9952 而
   （`b2-multi-disc-per-disc-split`；F-3 追加的 `b2-feat-candidate-extra-collaborator` 按 id
   哈希也落在 train）。37 张合计 train 31 / holdout 6（16.2%，低于设计上的 30%），这是
   `stable_fnv1a` 的实际输出；没有为凑比例改 id。
+- **批次4 的 split 同样是哈希结果**：9 张里 6 张落 train、3 张落 holdout
+  （`b3-multi-disc-moving-on-no-trackno` / `b3-live-local-marker` / `b3-wrong-year-reissue-review`）。
+  46 张合计 train 37 / holdout 9（19.6%）。holdout 的 9 张里 6 张 auto、2 张 review、1 张 none，
+  全部通过（holdout 只报告、不阻断门禁）。
 - **门禁只断言 `(decision, release_id)`、没有分数下限**：纯分数级回归（例如
   `b2-japanese-fullwidth-latin` 的正确候选 0.9940 → 0.9300）在 `cargo test -p mt-eval` 与
   `replay-gate` 里**完全不可见**——判定仍是 auto、release_id 也没变。本目录用
   「承重信号与变异实证」那节的 M1–M7b 变异来补这一层（改 mt-core 一处必须让某条判定变化），
   但那是人工跑的取证，**不是 CI 门禁**；门禁本身仍只看决策与 release_id。
-- **10 秒时长硬约束零门禁覆盖**：M6（`align::MAX_DURATION_DIFF` 改到 100000）让**全部 37 条
-  判定不变**。夹具里所有「时长差 35–75 秒」的诱饵都只是「配不上对 ⇒ 得分低」，没有一条
-  「其它维度完全相同、只靠 10 秒边界决定判定」的夹具 ⇒ 这条硬约束的回归不可见。
-  要覆盖它需要一条专门夹具（本轮未做）。
-- **`none` 期望的分辨率不足**：同样是 M6，`b2-no-match-bootleg-live` 的 top 分从 0.0916
+- **10 秒时长硬约束**：批次 4 起有 1 条判定级承重样本 —— `b3-live-duration-boundary.jsonl`
+  （酷狗 bootleg 冒用同名专辑、每首 +11 秒：M6 把 `MAX_DURATION_DIFF` 改成 100000 后它从
+  0.5178 升到 0.9383，与正确源 0.9874 的分差 0.049 < margin ⇒ auto → review ⇒ 门禁转红）。
+  但这仍只是**人工变异取证、不是 CI 门禁**（门禁只跑决策）；而且它只钉「>10 秒不能配」这一侧，
+  `local[i].duration_sec == 0`（缺时长）走的是放行分支，这一侧的回归仍无专门夹具。
+- **`none` 期望的分辨率不足**：M6 下 `b2-no-match-bootleg-live` 的 top 分从 0.0916
   升到 **0.4620**（离 review 阈值 0.50 只差 0.038）却仍判 `none` ⇒ `none` 这条期望几乎分不出
-  「明显没有候选」与「候选有点沾边」。提高分辨率需要更细的 `none` 口径（例如给 none 记一个
+  「明显没有候选」与「候选有点沾边」（批次 4 的 `b3-no-match-campus-bootleg` 同理：top 0.0838
+  靠轨数罚分压住，不是靠语义距离）。提高分辨率需要更细的 `none` 口径（例如给 none 记一个
   分数上限），本轮没做，如实登记。
 - **`source_trust` 权重：补偿变体零覆盖、不补偿变体 1 条（非判别力）**（评审 R3 更正后的口径）：
   - **M7b（补偿）**：`trust` 权重归零但把 0.06 摊到其它维、**权重和保持 1.0** ⇒ **0 条判定变化**
     （`cargo test` 全绿）⇒ `source_trust` 权重**本身零判别力覆盖**；
   - **M7（不补偿）**：`trust` 权重直接置 0、权重和变 0.94 ⇒ 所有条目总分整体被压低，
     `b2-empty-missing-album` 从 0.8464 掉到 0.7900 ⇒ auto 变 review。这 1 条**靠绝对分跌破
-    0.80**，不是 trust 的判别力；其余 36 条只掉分（普遍 −0.054）不变。
+    0.80**，不是 trust 的判别力；其余 45 条只掉分，**跌幅随该条 top 候选的 `source_trust`
+    与配对数而变：**其余 45 条 0.0054–0.0552**（把唯一判定变化的 `b2-empty-missing-album`
+    计入则为 0.0054–0.0564），中位 0.054**（R411-4 订正后的实测口径，取代此前「普遍
+    −0.054」的笼统说法）。**实测方法**：worktree 内把 `Weights::default()` 的 `trust` 从 0.06
+    改成 0（不补偿、权重和 0.94），`cargo run -p mt-eval -- replay` 产生的 46 条 top 分与基线
+    逐条相减，46 条全部为正；跌幅 = `0.06 × top 候选 trust × (top 候选配对数 / 本地曲目数)`
+    （trust 只乘进已配对的曲目，再按本地曲数取平均）。端点：0.0054 = 0.06 × 0.72 × 1/8
+    （`cand-no-match-cheer-bootleg`，8 首只配上 1 对）、0.0564 = 0.06 × 0.94（
+    `b2-empty-missing-album`，10/10 全配上）；中位 0.054 = 0.06 × 0.90（全配对的常见情形）。
 - **`year_sim` 单维只有 0.04 权重 < margin 0.05**：所以「年份错」**单独**永远无法把
   「更可信的错年再版」判下去——两源除此之外完全相同时只会落 review（那正是
   `a-wrong-year-duplicate` 的形态）。`b2-wrong-year-reissue-bonus` 的 auto 期望因此必须叠加
@@ -378,10 +433,12 @@ M2 也会把 `b2-feat-local-lost-collab` 的 top 分从 0.9772 抬到 0.9952 而
   缺曲 81.3% / 年份 13.1% / 专辑名 6.9% / 可信度 −1.4%；另一分组
   0.187 + 0.040 + 0.021 − 0.0042 = 0.2438，两种分组精确求和相同）；这不是夹具写错，
   而是口径的必然结果。
-- **本批没有新增 `review` 形态**：批次3 的 13 条都是 auto/none（理由见「为什么没采用
-  『保留 2017、把期望写成 review』」一节）；review 覆盖仍靠 `a-wrong-year-duplicate` /
-  `b-empty-pengyou` / `b-japanese-lemon` / `empty-tags` 四条，本轮只做了事实校正，没有补新的
-  review 形态。
+- **批次3 没有新增 `review` 形态；批次4 补了 1 条**：批次3 的 13 条都是 auto/none（理由见
+  「为什么没采用『保留 2017、把期望写成 review』」一节）。批次4 的
+  `b3-wrong-year-reissue-review` 新增一条 review（同专辑重复条目只差再版名/年份/可信度，
+  margin 0.0222 < 0.05），`b3-no-match-campus-bootleg` 新增一条 none；review 覆盖因此从 4 条
+  增至 5 条（train 3 + holdout 2），review 的「train 侧」仍由 `b-empty-pengyou` /
+  `b-japanese-lemon` / `empty-tags` 承担。
 - **`year_sim` 把「差 1 年」当同年**（`|Δ| ≤ 1 → 1.0`）：只在本地/候选年份都存在时生效。
   批次3 的 `b2-feat-local-lost-collab` 初稿用「2017 独唱再录版 vs 本地 2016」时，
   独唱版年份维拿满分，正确候选只领先 0.037（< margin 0.05）→ 被正确判成 review；
@@ -390,9 +447,13 @@ M2 也会把 `b2-feat-local-lost-collab` 的 top 分从 0.9772 抬到 0.9952 而
 - **半角片假名不在归一化的折半角范围**：`search::normalized` 只折 U+FF01–U+FF5E（全角 ASCII）
   与全角空格，半角片假名（U+FF66–FF9D）与全角片假名（U+30A0–U+30FF）是不同字符。
   `b2-japanese-fullwidth-latin` **刻意只用全角拉丁/数字**（会折半角）做差异形态，没有用半角カナ
-  ——那是已知缺口，写成期望会把缺口固化成「正确行为」。该夹具的折叠覆盖是**承重的**：
-  M1 去掉 `fold_fullwidth` 后它 auto → review（0.9940 → 0.7260）。
-- **`b-*` / `b2-*` 夹具用的是「真实专辑 + 近似时长」**：曲目/标题/年份/版次按真实发行形态手写，
-  时长取到秒级但不保证与某个具体版次逐秒一致（夹具只要求本地与候选**同源一致**，
+  ——那是已知缺口，写成期望会把缺口固化成「正确行为」。批次4 的 `b3-japanese-limited-bonus.jsonl`
+  同样只用全角拉丁（ＢＯＯＴＬＥＧ / ＬＯＳＥＲ），没有引入半角カナ。两条的折叠覆盖都是
+  **承重的**：M1 去掉 `fold_fullwidth` 后 `b2-japanese-fullwidth-latin` auto → review
+  （0.9940 → 0.7260），`b3-japanese-limited-bonus.jsonl` 的 top 分 0.9928 → 0.8208（判定仍 auto，
+  只比 0.80 高 0.0208——这正说明「分数级回归门禁看不见」的缺口）。
+- **`b-*` / `b2-*` / `b3-*` 夹具用的是「真实专辑 + 近似时长」**：曲目/标题/年份/版次按真实发行
+  形态手写，时长取到秒级但不保证与某个具体版次逐秒一致（夹具只要求本地与候选**同源一致**，
   以及诱饵与本地有可解释的差异：bonus 曲数、版本标记、时长差 > 10 秒导致正确对配不上）。
-  不要拿它当 discography 数据源。
+  批次4 的 `b3-feat-credit-duplicate` 按对唱专辑的真实 credit 形态手写（郑中基 & 张学友 /
+  feat. / 反序），但逐曲 tracklist 与时长是近似值。不要拿它们当 discography 数据源。
