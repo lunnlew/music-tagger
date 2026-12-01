@@ -95,12 +95,14 @@ release 必须存在。`load_dir` 另外检查 id 全局唯一与 8 类硬例齐
 - `b-empty-pengyou`：两个源返回的曲目、标题、时长、年份、可信度**完全一致**（0.889 vs 0.889），
   margin = 0。这不是引擎的缺陷，是夹具故意的「无法在两者间可靠区分」；`review` 才对。
 - 其余 12 条都是「正确候选应当赢」的形态，`auto` 不是抄答案：候选按真实源的差异手写
-  （bonus 轨数罚分、版本标记 0.5 系数、部分曲目按本地曲数取平均、**拍平 VA 少一个艺术家维**
+  （bonus 轨数罚分、版本标记 0.5 系数、部分曲目按本地曲数取平均、**拍平 VA 的艺术家维只按 0.5 中性计入**
   ——`b-va-awesome-mix` 的 `netease-awesome-mix-flat-2014` 只有专辑级 `Various Artists`、
-  实测 0.9004（已过 auto 阈值）但输给逐曲 credit 的 0.9928，margin 0.0924；
-  它抓的是「拍平源反而追平/反超」这一类回归——反向「VA 被当成 mismatch 而不是 neutral」只会
-  让分差更大、这条抓不到，那一面由 `score::tests::version_and_artist_tables_prefer_correct_candidate`
-  里 `!va.known[1]` 的断言钉住），
+  实测 0.9004（已过 auto 阈值）但输给逐曲 credit 的 0.9928，margin 0.0924 = 0.09（艺术家 1.0→0.5，
+  即 0.18 权重的一半）+ 0.0024（trust 0.88→0.84），不是「少一维权重」；
+  它抓的是「拍平源反而追平/反超」这一类回归——反向「VA 被当成 mismatch（0.0）而不是 neutral（0.5）」
+  只会让分差更大、这条抓不到，那一面由 `mt-core::disambiguate::tests::artist_set_table` 的
+  `("Various Artists","周杰伦",0.5)` / `("群星","张学友",0.5)` 两行钉住；`!va.known[1]` 只钉「维度被标记为
+  未知」这一半，不钉相似度分支），
   分差都在 0.06 以上（最小 0.062，`b-feat-jintian`）。
 - `b-multi-disc-phantom` 的 2004 电影版诱饵**不是同名换皮**：它按电影场次重排曲目、换了一批
   演员（`Gerard Butler` / `Emmy Rossum` / `Patrick Wilson`）、并多出片尾曲《Learn to Be Lonely》
