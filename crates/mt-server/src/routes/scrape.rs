@@ -3298,6 +3298,15 @@ mod tests {
             "pending",
             "单源提案也要落到待确认队列"
         );
+        // R334-03：必须显式断言「候选只有一条」。上面四条（提案数 1、无 alternatives、
+        // !ok、pending）对「两源同值」同样成立，fixture 一旦改成两源就会静默脱节。
+        // outcome 没有来源个数/来源列表字段，最近的可观测等价物是 second_score：
+        // 它取自 recognize 的第二名，只有候选 ≥2 时才存在（fuse 侧对应 sources.len()==1）。
+        assert!(
+            out.second_score.is_none(),
+            "单源只有一条候选，不应存在第二名：second_score={:?}",
+            out.second_score
+        );
     }
 
     /// #100 四类之一（生产路径）：本地 NFO 与网络源（QQ）同字段不同值。
