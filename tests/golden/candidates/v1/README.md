@@ -1,6 +1,8 @@
-# 候选级 golden v1（#8 切片A）
+# 候选级 golden v1（#8 切片A / 切片B）
 
-> 状态：2026-12-01 首批 10 张。父 issue #8「候选级 golden + replay + CI 门禁」的窄切片 A。
+> 状态：2026-12-01 首批 10 张。父 issue #8「候选级 golden + replay + CI 门禁」的窄切片 A；
+> 切片 B（本目录 README 的「人读报告 + 门禁入口」「字段级 F1」两节）补上门禁 CLI 入口、
+> 人读报告与字段级 F1。
 > 与 `tests/golden/v1/` 的分工：v1 测「答案候选自己的分够不够」；本目录测**真实候选
 > 列表**——候选来自多源，差异是真实世界的（艺人写法、Live/Remaster、错年份、部分曲目），
 > **禁止从答案合成候选**。
@@ -99,6 +101,40 @@ release 必须存在。`load_dir` 另外检查 id 全局唯一与 8 类硬例齐
   `replay::tests::is_dangerous_branches`（两条语义分支）与
   `replay::tests::dangerous_*_on_real_report`（在真实报告上验证计数）。
 
+### 人读报告 + 门禁入口（`mt-eval replay-gate`，切片B）
+
+`mt-eval replay-gate --dir <夹具目录> [--json <path>] [--report <path>]`：
+
+- 先写机器可读 JSON（默认 `<out>/replay-gate.json`）与**人读 Markdown**
+  （默认 `artifacts/mt-eval/replay-gate.md`，相对当前目录；`artifacts/` 已在 `.gitignore`），
+  再按 `mt_eval::replay::gate_verdict` 决定退出码（通过 0 / 失败 1）。
+  **门禁失败时报告照样写出**——这就是「人读报告能定位失败样例」的落点。
+- 人读报告含：总计/通过/失败、train/holdout 概览（auto precision + Wilson 95% 下界）、
+  字段级 F1 表、每个失败样例（id、hard_case、失败字段、期望 vs 实际、候选 release id、
+  判据与候选分数）、硬例覆盖。
+- 既有 `mt-eval replay` 的行为与退出码**不变**（只写报告、恒 exit 0），由
+  `tests/replay_report.rs::plain_replay_exit_code_semantics_unchanged` 钉住；
+  人读报告不含时间戳/输出路径，`human_report_is_byte_identical_across_runs` 钉住逐字节确定性。
+- 失败路径的端到端覆盖：`tests/replay_report.rs::replay_gate_failure_writes_human_report_that_locates_samples`
+  在临时目录构造「8 类硬例 + 1 条选错 release」的夹具集，断言门禁 exit 1、报告点名失败 id /
+  失败字段 / 期望 vs 实际 / Wilson 与阈值。
+
+### 字段级 F1（`train_stats.field_f1` / `holdout_stats.field_f1`，切片B）
+
+- 字段：`title`（曲名）、`artist`、`album`、`track_no`、`year`；每字段给 TP/FP/FN +
+  precision/recall/F1；**train / holdout 分别统计**（不是只给总体）。
+- **口径与缺口**：夹具只有 `expected.release_id`，没有 `docs/09-accuracy.md` §25.3 的
+  逐字段 accept 集合。因此 ground truth = expected release 的字段值、预测 = 引擎**自动采纳**
+  的那个 release 的字段值（都从既有 per-fixture 结果推导，不新增夹具字段）。
+  只有「自动采纳且 expected 给了 release_id」的条目进分母；review / none 是决策问题，
+  不算字段错误（否则「正确拒判」会被记成字段错）。文本字段按 `mt_core::normalize`
+  归一（简繁/全半角/大小写/标点统一）后做 multiset 比对。
+- 失败样例的逐字段差异在 `items[].field_diffs`（`field` + `expected[]` + `got[]`），
+  人读报告把它们渲染成「期望 X / 实际 Y」。
+- 手算锚点：`replay::tests::field_f1_hand_computed_on_wrong_release`（5 个字段的
+  TP/FP/FN 与 F1 全部手算，不反推）；「未自动采纳不计入」由
+  `field_f1_excludes_items_not_auto_written` 钉住。
+
 ## 标注原则
 
 1. 候选必须是多源真实形态：同一张碟的不同版次/写法、部分曲目、错年份、VA 拍平、
@@ -109,17 +145,20 @@ release 必须存在。`load_dir` 另外检查 id 全局唯一与 8 类硬例齐
 
 ## 剩余 AC（父 issue #8）
 
+- [x] 字段级 F1（切片B：train / holdout 分别给，机器可读 + 人读；口径缺口见上）；
+- [x] CLI 门禁入口（切片B：`mt-eval replay-gate`，失败 exit 1）；
 - [ ] fixtures ≥ 60 张（本批只 10 张；按类别补齐更多真实专辑）；
-- [ ] CI 接线（`mt-eval replay` 进 CI；当前仓库 PR/push 不跑 CI，需随 tag/dispatch 方案落地）；
-- [ ] 字段级 F1（当前只到专辑级决策与 release 命中，不评逐字段 precision/recall）。
+- [ ] CI 接线（`mt-eval replay-gate` 进 CI；当前仓库 PR/push 不跑 CI，需随 tag/dispatch 方案落地）。
 
-## 已知缺口（#351 评审登记，**本轮未做**）
+## 已知缺口（#351 评审登记 + 切片B 更新）
 
-- **失败路径仍未覆盖**：10 张夹具全过，因此 `diff` / `failures` / `decision_accuracy < 1` /
-  混淆矩阵非对角格子 / CLI 的 `FAIL[...]` 人读摘要，在**出厂夹具集上**仍一次都没跑过。
-  （库内已有针对 `dangerous` 与 `failures` 的单测级覆盖，但那是构造出来的输入，
-  不等于「夹具集覆盖了失败路径」。）
-- **`mt-eval replay` 不做门禁判定**：CLI 的 `replay` 分支只写报告、恒 exit 0；
-  `run_replay_gate` 目前只被库测试调用，CI 接线还需要新增 CLI 门禁入口。
+- **失败路径**：切片B 用**合成夹具**端到端跑通「门禁失败 → 人读报告定位失败样例」
+  （`tests/replay_report.rs` 在临时目录生成 8 类 + 1 条失败），但**出厂 10 张夹具仍全过**，
+  真实的失败夹具样本仍缺。
+- **`mt-eval replay` 仍不做门禁判定**（保持 exit 0，语义不变）；门禁判定在新增的
+  `mt-eval replay-gate` 上，`run_replay_gate` 与它共用 `gate_verdict` 的同一份口径。
+- **字段级 F1 的鉴别力有限**：决策正确时字段必然全对（ground truth 与预测是同一候选），
+  F1 主要在「auto 选错 release」时体现哪些字段还幸存；这是现有夹具结构（无逐字段
+  accept 集合）的必然结果，已在报告口径里写明。
 - **8 类必检硬例里 `live_remaster` / `feat_collab` 整类只在 holdout**，
   train 侧门禁实际只覆盖 6/8 类；补夹具时优先补这两类的 train 侧样本。
