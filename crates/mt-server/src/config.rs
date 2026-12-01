@@ -981,17 +981,26 @@ mod tests {
     // `config::snapshot()` 只遍历 SPECS），所以「重新引入影子键写入方」这类退化
     // 此前没有任何守卫能挡：读侧由 `shadow_row_contract_guard` 盯着，写侧无人看守。
     //
-    // 本守卫盯写侧：正常 `config::save()`（= `PUT /api/config` 的落库路径）之后，
-    // `preference` 表中 `key LIKE 'sources.%.enabled'` 的行数必须为 0。
+    // 本守卫只驱动两条落库路径：`config::save()`（= `PUT /api/config` 的落库路径，
+    // 逐条 SPECS 写入再清除）与启动期 `migrate_legacy_keys()`。二者跑完后，
+    // `preference` 表中 `sources.<id>.enabled`（含旧前缀命名空间
+    // `config.sources.<id>.enabled`）的行数必须为 0。其它入口不在覆盖面内——
+    // 例如 `/api/sources` 的 sources JSON、`proxy.<id>`、测试里的直接 SQL。
     //
-    // 生产契约：`sources.<id>.enabled` 命名空间必须始终为空。要给它加写入方，
-    // 必须同时在 SPECS 里登记对应条目（走统一配置层），否则本守卫立刻变红。
+    // R333-01：迁移只在旧键**有值**时才搬。若让迁移跑在空输入上，「迁移后不得出现
+    // 影子行」恒真——复活一个「旧键有值才写影子行」的写入方（原 `migrate_source_enabled`
+    // 的形态）也不会变红。所以下面在清空循环之后、迁移之前先播种迁移输入。
+    //
+    // 生产契约：`sources.<id>.enabled` 命名空间必须始终为空——不论写入方走不走
+    // 统一配置层，只要落下这一行，本守卫立刻变红（守卫数的是行，不是调用点）。
+    // 要开关某个源，用 SOURCE_ENABLED_LEGACY 里的活旧键或 `/api/sources` 的 sources JSON。
     //
     // 只用临时 SQLite（`db()` 走 `:memory:`），不触碰 NAS 真实库。
     #[test]
     fn no_production_writer_for_shadow_enabled_keys() {
         let c = db();
-        // 每个 SPECS 配置项都走一遍「写入 → 清除」：任何一条落库路径写了影子行都会被抓到。
+        // 每个 SPECS 配置项都走一遍「写入 → 清除」：`config::save()` 这条落库路径
+        // 写了影子行就会在这里被抓到（其它入口不在覆盖面内，见上面的说明）。
         for spec in SPECS {
             save(&c, spec.key, Some("1")).unwrap();
             assert_eq!(
@@ -1008,8 +1017,51 @@ mod tests {
                 spec.key
             );
         }
+        // R333-01：播种迁移的**真实输入**，否则迁移跑在空表上，下面「迁移后无影子行」
+        // 恒真。顺序有讲究：`save()` 会顺手删掉同名旧 `config.<key>` 键，所以先播 5 个
+        // 旧独立键，再播 26 个 SPECS 旧键，保证两者在迁移前同时就位。
+        for &(_, legacy) in SOURCE_ENABLED_LEGACY {
+            save(&c, legacy, Some("1")).unwrap();
+        }
+        for spec in SPECS {
+            save(&c, &legacy_pref_key(spec.key), Some("1")).unwrap();
+        }
+        // 播种自证：先确认输入真的在库里，守卫才不是空转。
+        for &(_, legacy) in SOURCE_ENABLED_LEGACY {
+            assert_eq!(
+                read_pref(&c, legacy).as_deref(),
+                Some("1"),
+                "播种：旧独立键 {legacy} 必须就位，否则迁移路径守不住影子写入方"
+            );
+        }
+        for spec in SPECS {
+            assert_eq!(
+                read_pref(&c, &legacy_pref_key(spec.key)).as_deref(),
+                Some("1"),
+                "播种：{} 的旧键必须就位",
+                spec.key
+            );
+        }
         // 启动期迁移路径同样不许写影子键。
-        migrate_legacy_keys(&c);
+        let moved = migrate_legacy_keys(&c);
+        assert!(
+            moved > 0,
+            "迁移必须真的搬了数据（R333-01）：空输入下本用例发现不了影子写入方"
+        );
+        // 迁移确实消费了播种的输入：26 个裸键都拿到值，旧 `config.<key>` 键被清掉。
+        for spec in SPECS {
+            assert_eq!(
+                stored(&c, spec.key).as_deref(),
+                Some("1"),
+                "迁移必须把 {} 的旧键值搬到裸键",
+                spec.key
+            );
+            assert!(
+                read_pref(&c, &legacy_pref_key(spec.key)).is_none(),
+                "迁移后 {} 的旧键应被删除",
+                legacy_pref_key(spec.key)
+            );
+        }
         assert_eq!(
             shadow_enabled_row_count(&c),
             0,
@@ -1018,9 +1070,14 @@ mod tests {
     }
 
     /// `preference` 表里 `sources.<id>.enabled` 命名空间的行数（写侧守卫用）。
+    ///
+    /// R333-03：一并覆盖旧前缀命名空间 `config.sources.<id>.enabled`——那是同一批影子键
+    /// 带 `config.` 前缀的形态，只认裸键会漏掉。加宽不会让断言假绿：播种的旧键是
+    /// `config.<SPECS key>`（如 `config.watch.enabled`），两条 `LIKE` 都不匹配。
     fn shadow_enabled_row_count(c: &Connection) -> i64 {
         c.query_row(
-            "SELECT COUNT(*) FROM preference WHERE key LIKE 'sources.%.enabled'",
+            "SELECT COUNT(*) FROM preference \
+             WHERE key LIKE 'sources.%.enabled' OR key LIKE 'config.sources.%.enabled'",
             [],
             |r| r.get::<_, i64>(0),
         )
