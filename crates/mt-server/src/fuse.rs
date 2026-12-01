@@ -8,6 +8,11 @@
 //! 2. **源优先级次之**：票数相同时，按「谁更权威」——MusicBrainz 的发行数据 >
 //!    Discogs 的具体发行 > iTunes 的通用数字版；
 //! 3. **不同值一律留作备选**，不静默丢弃——用户要能看到分歧。
+//!
+//! **接线状态**：本模块**尚未接入任何生产路径**（`lib.rs` 里是
+//! `#[allow(dead_code)] mod fuse;`），等 M1 的接线片把它接到 `/api/match` 上。
+//! 因此本模块的用例目前只钉住纯函数自身的行为，**待 M1 接线片落地后本守卫才承重**
+//! ——接线片一旦改动融合规则或改走别的实现，这些用例会红。
 
 use mt_sources::provider::SourceCandidate;
 
@@ -213,6 +218,52 @@ mod tests {
         );
     }
 
+    /// #100 的「单源」一类：单源命中必须钉住「没有备选」与「不笃定」。
+    ///
+    /// 既有的 `single_source_proposal_is_moderate_confidence` 只断言字段数、取值、
+    /// 来源与 `confidence < 1.0`，**既不钉 `alternatives` 的内容**，也不涉及 Review
+    /// 标记（Review 标记是 scrape 侧 `proposal_status` 的事）。这里把缺口补上：
+    /// 单源时**没有第二个来源**，`alternatives` 必为空；票数只有 1，置信度恰为 0.5。
+    ///
+    /// 待 M1 接线片落地后本守卫才承重（当前 `fuse` 模块未接入任何生产路径）。
+    #[test]
+    fn single_source_proposal_has_no_alternatives_and_half_confidence() {
+        let cands = vec![cand(
+            "itunes",
+            "Abbey Road",
+            "The Beatles",
+            "Abbey Road",
+            1969,
+        )];
+        let out = fuse_candidates(&cands, &Current::default());
+        assert_eq!(
+            out.len(),
+            4,
+            "现值为空 -> 四个字段都会给出建议，实际字段: {:?}",
+            out.iter().map(|p| &p.field).collect::<Vec<_>>()
+        );
+        for p in &out {
+            assert!(
+                p.alternatives.is_empty(),
+                "单源没有第二个来源，alternatives 必须为空：field={} alternatives={:?}",
+                p.field,
+                p.alternatives
+            );
+            assert_eq!(
+                p.confidence, 0.5,
+                "单源只有一票，置信度必须恰为 0.5：field={} confidence={}",
+                p.field, p.confidence
+            );
+            assert_eq!(
+                p.sources.len(),
+                1,
+                "单源只支持一个来源：field={} sources={:?}",
+                p.field,
+                p.sources
+            );
+        }
+    }
+
     #[test]
     fn agreeing_sources_give_full_confidence() {
         let cands = vec![
@@ -373,6 +424,7 @@ mod tests {
     /// 「第一个候选直接赢」（丢弃排序），会用 iTunes 的标题，本用例必须失败。
     /// 注意既有的 `conflicting_sources_pick_by_priority_and_keep_alternatives`
     /// 把 MB 放在最前，赢家本来就是第一个，**抓不住**这个回归。
+    /// 待 M1 接线片落地后本守卫才承重（当前 `fuse` 模块未接入任何生产路径）。
     #[test]
     fn conflict_prefers_source_priority_even_when_low_priority_source_is_first() {
         let cands = vec![
