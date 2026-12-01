@@ -11,11 +11,16 @@
 #
 # What this guard asserts:
 #   1. Static: every delete command in ctest.ps1 targets only $runRoot and
-#      never a shared tmp-test path; the run id is pid + guid (unique per run);
-#      the project root defaults to the script location, with -Proj override.
+#      never a shared tmp-test path; the delete argument is resolved on the AST,
+#      so only the exact $runRoot variable is accepted - a computed path
+#      (Join-Path $runRoot '..', Split-Path $runRoot, $runRoot.Parent,
+#      (Get-Item $runRoot).Parent) or any unresolvable expression fails;
+#      the run id is pid + guid (unique per run); the project root defaults to
+#      the script location, with -Proj override.
 #   2. Behavioural, without Docker: a docker.cmd shim on PATH records the
 #      arguments of every `docker run`. We check that a run
 #        - does NOT delete pre-existing fixture trees (sentinels survive),
+#        - does NOT delete target/ctest-tmp itself (ancestor sentinel survives),
 #        - mounts a fresh, existing per-run root at /app/target/tmp-test and at
 #          /app/crates/<crate>/target/tmp-test for every crate,
 #        - removes only its own run root afterwards,
@@ -39,6 +44,99 @@ function Assert-That {
     $failures.Add($Message)
     Write-Host "FAIL - $Message"
   }
+}
+
+# Resolve one delete argument to a shape. Only the exact per-run root variable
+# is accepted. A computed path that climbs one level (Join-Path $runRoot '..',
+# Split-Path $runRoot, $runRoot.Parent, (Get-Item $runRoot).Parent) is reported
+# as 'ancestor-expression'; anything else that cannot be proven to be $runRoot
+# is 'unknown-expression'. Both are rejected: deleting the parent removes
+# target/ctest-tmp, i.e. the fixture roots of every concurrent run.
+function Get-DeleteTargetShape {
+  param($Target)
+  if ($null -eq $Target) { return 'missing' }
+  if ($Target -is [System.Management.Automation.Language.VariableExpressionAst]) {
+    if ($Target.VariablePath.UserPath -ieq 'runRoot') { return 'run-root' }
+    return 'other-variable'
+  }
+  if ($Target -is [System.Management.Automation.Language.MemberExpressionAst]) {
+    $memberName = $null
+    if ($Target.Member -is [System.Management.Automation.Language.StringConstantExpressionAst]) { $memberName = $Target.Member.Value }
+    if ($Target.Member -is [System.Management.Automation.Language.ExpandableStringExpressionAst]) { $memberName = $Target.Member.Value }
+    if ($memberName -ieq 'Parent' -or $memberName -ieq 'Directory' -or $memberName -ieq 'Root') { return 'ancestor-expression' }
+    return 'member-expression'
+  }
+  if ($Target -is [System.Management.Automation.Language.ParenExpressionAst]) {
+    $innerCommands = @($Target.Pipeline.FindAll({
+      param($node) $node -is [System.Management.Automation.Language.CommandAst]
+    }, $true))
+    if ($innerCommands.Count -eq 1) {
+      $innerName = $innerCommands[0].GetCommandName()
+      if ($innerName -and (@('join-path', 'split-path', 'get-item', 'resolve-path', 'convert-path') -contains $innerName.ToLowerInvariant())) {
+        return 'ancestor-expression'
+      }
+    }
+    return 'subexpression'
+  }
+  if ($Target -is [System.Management.Automation.Language.StringConstantExpressionAst]) { return 'string-literal' }
+  if ($Target -is [System.Management.Automation.Language.ExpandableStringExpressionAst]) { return 'string-literal' }
+  if ($Target -is [System.Management.Automation.Language.ArrayLiteralExpressionAst]) { return 'multiple-targets' }
+  return 'unknown-expression'
+}
+
+# Walk one delete command's AST and return its path arguments plus the path
+# parameter names used. Remove-Item's path is -LiteralPath / -Path or the first
+# positional argument; values of non-path parameters (e.g. -ErrorAction
+# SilentlyContinue) are consumed so they are not mistaken for targets.
+function Get-DeleteCommandTargets {
+  param($Command)
+  $pathParams = @('literalpath', 'path', 'lp', 'lpath', 'pspath')
+  $valueParams = @(
+    'erroraction', 'ea', 'errorvariable', 'ev', 'outbuffer', 'ob', 'outvariable', 'ov',
+    'warningaction', 'wa', 'warningvariable', 'wv', 'informationaction', 'infa',
+    'informationvariable', 'iv', 'pipelinevariable', 'pv', 'progressaction', 'progaction',
+    'credential', 'stream', 'include', 'exclude', 'filter')
+  $elements = @($Command.CommandElements)
+  $positional = New-Object 'System.Collections.Generic.List[object]'
+  $pathTargets = New-Object 'System.Collections.Generic.List[object]'
+  $pathParameterNames = New-Object 'System.Collections.Generic.List[string]'
+  for ($i = 1; $i -lt $elements.Count; $i++) {
+    $element = $elements[$i]
+    if ($element -is [System.Management.Automation.Language.CommandParameterAst]) {
+      $parameterName = $element.ParameterName.ToLowerInvariant()
+      if ($pathParams -contains $parameterName) {
+        $pathParameterNames.Add($parameterName)
+        if ($null -ne $element.Argument) {
+          $pathTargets.Add($element.Argument)
+        } elseif ($i + 1 -lt $elements.Count) {
+          $i++
+          $pathTargets.Add($elements[$i])
+        } else {
+          $pathTargets.Add($null)
+        }
+      } elseif (($valueParams -contains $parameterName) -and ($null -eq $element.Argument) -and ($i + 1 -lt $elements.Count)) {
+        $i++
+      }
+    } else {
+      $positional.Add($element)
+    }
+  }
+  return [pscustomobject]@{
+    Targets = ($pathTargets.ToArray() + $positional.ToArray())
+    ParameterNames = $pathParameterNames.ToArray()
+  }
+}
+
+# target/ctest-tmp holds every per-run root. A delete that climbs one level
+# removes it together with all concurrent runs' roots, which the per-run
+# sentinels cannot see, so assert the ancestor directory and its sentinel too.
+function Assert-AncestorRootsSurvived {
+  param([string]$Stage)
+  foreach ($dir in @($fakeAncestorDir, $realAncestorDir)) {
+    Assert-That (Test-Path -LiteralPath $dir -PathType Container) "ancestor fixture root still exists after ${Stage}: $dir"
+  }
+  $missing = @($ancestorSentinels | Where-Object { -not (Test-Path -LiteralPath $_) })
+  Assert-That ($missing.Count -eq 0) "ancestor fixture root target/ctest-tmp was not deleted (sentinel gone after ${Stage}): $($missing -join ', ')"
 }
 
 function Get-ShimLogLines {
@@ -103,6 +201,20 @@ foreach ($node in $deleteCommands) {
   $extent = $node.Extent.Text
   Assert-That ($extent -notmatch 'tmp-test') "delete command never touches a shared tmp-test path: $extent"
   Assert-That ($extent -match '\$runRoot') "delete command only targets the per-run root: $extent"
+
+  # Structural constraint: exactly one path argument, and it must be the exact
+  # $runRoot variable. Text matching above cannot see (Join-Path $runRoot '..');
+  # resolving the argument on the AST can, and anything unresolvable is a
+  # failure too (this guard is a safety gate: false positives are acceptable).
+  $analysis = Get-DeleteCommandTargets -Command $node
+  $targets = @($analysis.Targets)
+  Assert-That ($targets.Count -eq 1) "delete command takes exactly one path target: $extent"
+  foreach ($target in $targets) {
+    $shape = Get-DeleteTargetShape $target
+    $targetText = if ($null -ne $target) { $target.Extent.Text } else { '<missing>' }
+    Assert-That ($shape -eq 'run-root') "delete target must be exactly the per-run root; computed or unknown paths are rejected (shape: $shape, target: $targetText): $extent"
+  }
+  Assert-That (@($analysis.ParameterNames) -notcontains 'path') "delete command must use -LiteralPath, not wildcard -Path: $extent"
 }
 
 $runIdLine = [regex]::Match($text, '(?m)^\s*\$runId\s*=.*$')
@@ -149,6 +261,8 @@ if ($crateNames.Count -eq 0) { $crateNames = @('mt-db') }
 
 $realSentinels = New-Object 'System.Collections.Generic.List[string]'
 $fakeSentinels = New-Object 'System.Collections.Generic.List[string]'
+$ancestorSentinels = New-Object 'System.Collections.Generic.List[string]'
+$ancestorDirsCreated = New-Object 'System.Collections.Generic.List[string]'
 $testPassed = $false
 
 try {
@@ -211,6 +325,24 @@ exit /b %ERRORLEVEL%
     $realSentinels.Add($sentinel)
   }
 
+  # Ancestor sentinel: the parent fixture root target/ctest-tmp must survive as
+  # well. Every per-run root lives under it, so a delete that climbs one level
+  # removes all of them at once while the per-run sentinels (all inside the run
+  # roots) stay green - which is exactly the gap this sentinel closes.
+  $fakeAncestorDir = Join-Path (Join-Path $fakeProj 'target') 'ctest-tmp'
+  New-Item -ItemType Directory -Force -Path $fakeAncestorDir | Out-Null
+  $fakeAncestorSentinel = Join-Path $fakeAncestorDir '.keep-guard'
+  Set-Content -LiteralPath $fakeAncestorSentinel -Value 'keep' -Encoding ASCII
+  $ancestorSentinels.Add($fakeAncestorSentinel)
+
+  $realAncestorDir = Join-Path (Join-Path $repoRoot 'target') 'ctest-tmp'
+  $realAncestorExisted = Test-Path -LiteralPath $realAncestorDir -PathType Container
+  New-Item -ItemType Directory -Force -Path $realAncestorDir | Out-Null
+  if (-not $realAncestorExisted) { $ancestorDirsCreated.Add($realAncestorDir) }
+  $realAncestorSentinel = Join-Path $realAncestorDir '.keep-guard'
+  Set-Content -LiteralPath $realAncestorSentinel -Value 'keep' -Encoding ASCII
+  $ancestorSentinels.Add($realAncestorSentinel)
+
   # ---- Run 1: explicit -Proj, same checkout, one crate argument. ----
   $code1 = Invoke-ShimmedCtest -CtestArgs @('-Proj', $fakeProj, 'mt-db') -LogPath $log1
   Assert-That ($code1 -eq 0) "shimmed run with -Proj exits 0 (got $code1)"
@@ -241,6 +373,7 @@ exit /b %ERRORLEVEL%
   foreach ($source in $sources1) {
     Assert-That (-not (Test-Path -LiteralPath $source)) "run root removed after run 1: $source"
   }
+  Assert-AncestorRootsSurvived -Stage 'run 1'
 
   # ---- Run 2: same checkout again; must use a different run root. ----
   $code2 = Invoke-ShimmedCtest -CtestArgs @('-Proj', $fakeProj, 'mt-db') -LogPath $log2
@@ -255,6 +388,7 @@ exit /b %ERRORLEVEL%
   foreach ($source in $sources2) {
     Assert-That (-not (Test-Path -LiteralPath $source)) "run root removed after run 2: $source"
   }
+  Assert-AncestorRootsSurvived -Stage 'run 2'
 
   # ---- Run 3: no -Proj, invoked from an unrelated cwd -> script location. ----
   Push-Location $runDir
@@ -278,12 +412,26 @@ exit /b %ERRORLEVEL%
   foreach ($source in $sources3) {
     Assert-That (-not (Test-Path -LiteralPath $source)) "run root removed after run 3: $source"
   }
+  Assert-AncestorRootsSurvived -Stage 'run 3'
 
   $testPassed = $true
 } finally {
   foreach ($sentinel in $realSentinels) {
     if (Test-Path -LiteralPath $sentinel) {
       Remove-Item -LiteralPath $sentinel -Force -ErrorAction SilentlyContinue
+    }
+  }
+  foreach ($sentinel in $ancestorSentinels) {
+    if (Test-Path -LiteralPath $sentinel) {
+      Remove-Item -LiteralPath $sentinel -Force -ErrorAction SilentlyContinue
+    }
+  }
+  foreach ($dir in $ancestorDirsCreated) {
+    if (Test-Path -LiteralPath $dir -PathType Container) {
+      $left = @(Get-ChildItem -LiteralPath $dir -Force -ErrorAction SilentlyContinue)
+      if ($left.Count -eq 0) {
+        Remove-Item -LiteralPath $dir -Force -ErrorAction SilentlyContinue
+      }
     }
   }
   if (Test-Path -LiteralPath $runDir) {
