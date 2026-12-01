@@ -146,7 +146,9 @@ fn render_field_f1(out: &mut String, label: &str, stats: &FieldF1Stats) {
     // → `validate_album` 已保证 `expected.release_id` 必是某候选 `trim()` 后的值，
     // `got_release_id` 必来自候选，`by_id` 键与 `item.id` 都 `trim()` ⇒ 三个查找
     // 都不会落空。恒 0 的告警行没有观测面（#376 / R370-01）⇒ **只在 >0 时输出**。
-    // 「trim 后才对齐」单列出来：>0 即证明夹具里有带空白的 release_id 且已被计入分母。
+    // 「trim 后才对齐」同理（#396 / R396-F5）：随仓夹具全是干净的 `release_id`，
+    // 这一行恒为「0 条」，同样没有观测面 ⇒ 只在 >0 时输出（>0 即证明夹具里有带空白的
+    // `release_id` 且已被计入分母，此时必须看得见）。
     if stats.id_unaligned_items > 0 {
         writeln!(
             out,
@@ -155,12 +157,14 @@ fn render_field_f1(out: &mut String, label: &str, stats: &FieldF1Stats) {
         )
         .expect("写 String 不会失败");
     }
-    writeln!(
-        out,
-        "- id 带首尾空白、trim 后才对齐并计入分母 {} 条",
-        stats.id_trimmed_items
-    )
-    .expect("写 String 不会失败");
+    if stats.id_trimmed_items > 0 {
+        writeln!(
+            out,
+            "- id 带首尾空白、trim 后才对齐并计入分母 {} 条",
+            stats.id_trimmed_items
+        )
+        .expect("写 String 不会失败");
+    }
     writeln!(out).expect("写 String 不会失败");
     writeln!(out, "| 字段 | TP | FP | FN | precision | recall | F1 |").expect("写 String 不会失败");
     writeln!(out, "|---|---|---|---|---|---|---|").expect("写 String 不会失败");
@@ -395,16 +399,22 @@ mod tests {
         render_human_report(rep, Path::new("."), &verdict)
     }
 
-    /// [#376 / R370-01] 「因 id 无法对齐而跳过 N 条」在**正常加载路径**恒为 0
-    /// （`load_dir` → `validate_set` → `validate_album` 已保证 `expected.release_id`
-    /// 必是某候选 `trim()` 后的值，`got_release_id` 必来自候选，`by_id` 键与
-    /// `item.id` 都 `trim()` ⇒ 三个查找都不会落空）。
+    /// [#376 / R370-01 + #396 / R396-F5] 两条「分母少算」诊断行都只在 **>0** 时输出。
     ///
-    /// 恒 0 的告警行没有观测面 ⇒ 报告**只在 >0 时**输出它；真出现 >0 时必须看得见。
+    /// - 「因 id 无法对齐而跳过 N 条」在**正常加载路径恒为 0**（`load_dir` →
+    ///   `validate_set` → `validate_album` 已保证 `expected.release_id` 必是某候选
+    ///   `trim()` 后的值，`got_release_id` 必来自候选，`by_id` 键与 `item.id` 都
+    ///   `trim()` ⇒ 三个查找都不会落空）；
+    /// - 「id 带首尾空白、trim 后才对齐并计入分母 N 条」在**随仓夹具恒为 0**
+    ///   （出厂 `release_id` 都不带空白）——恒 0 的告警行没有观测面（#396 / R396-F5），
+    ///   与上一行同类。
+    ///
+    /// 两条真出现 >0 时都必须看得见，否则「分母少算」时读者什么都看不到。
     #[test]
-    fn unaligned_warning_line_is_rendered_only_when_greater_than_zero() {
+    fn warning_lines_are_rendered_only_when_greater_than_zero() {
         let mut rep = minimal_report();
         rep.train_stats.field_f1.id_unaligned_items = 0;
+        rep.train_stats.field_f1.id_trimmed_items = 0;
         let md = render(&rep);
         assert!(
             !md.lines()
@@ -414,12 +424,23 @@ mod tests {
              正文里提到这几个字不算违规（#387 / R380-03），\
              缩进也不能把告警行藏过去（#396 / R396-L1：`trim_start` 后才比前缀）：\n{md}"
         );
+        assert!(
+            !md.lines()
+                .any(|l| l.trim_start().starts_with("- id 带首尾空白、trim 后才对齐")),
+            "计数为 0 时不得输出「id 带首尾空白、trim 后才对齐并计入分母 N 条」\
+             （#396 / R396-F5：随仓夹具恒 0，恒 0 的告警行没有观测面）：\n{md}"
+        );
 
         rep.train_stats.field_f1.id_unaligned_items = 1;
+        rep.train_stats.field_f1.id_trimmed_items = 2;
         let md = render(&rep);
         assert!(
             md.contains("- 因 id 无法对齐而跳过 1 条"),
             "计数 >0 时必须输出告警行（否则真出现「分母少算」时读者看不到）：\n{md}"
+        );
+        assert!(
+            md.contains("- id 带首尾空白、trim 后才对齐并计入分母 2 条"),
+            "计数 >0 时必须输出告警行（#366 的可观测性要求不能因为只在 >0 输出而丢掉）：\n{md}"
         );
     }
 }

@@ -68,8 +68,8 @@ release 必须存在。`load_dir` 另外检查 id 全局唯一与 8 类硬例齐
 | `b-live-unplugged.jsonl` | `live_remaster` | 1 | train | auto | 本地曲名已剥 Live 标记；候选一侧带 (Live) / Deluxe |
 | `b-feat-yuanfen.jsonl` | `feat_collab` | 1 | train | auto | 顿号连接的合唱 + feat. 写法 + 独唱版 + 现场版 |
 | `b-feat-jintian.jsonl` | `feat_collab` | 1 | holdout | auto | 录音室对唱 vs 演唱会现场 vs 丢合作歌手（现场+feat 交叉） |
-| `b-va-awesome-mix.jsonl` | `va_compilation` | 1 | train | auto | 电影歌集：逐曲 credit vs 拍平 VA + 同系列 Vol.2 + 配乐版 |
-| `b-multi-disc-phantom.jsonl` | `multi_disc` | 1 | train | auto | 双碟音乐剧（群星逐曲歌手）：拍平 1-18 vs 单碟 Highlights（多碟+合辑交叉） |
+| `b-va-awesome-mix.jsonl` | `va_compilation` | 1 | train | auto | 电影歌集：**同曲目逐曲 credit vs 只给专辑级 Various Artists（拍平）** + 同系列 Vol.2 + 配乐版 |
+| `b-multi-disc-phantom.jsonl` | `multi_disc` | 1 | train | auto | 双碟音乐剧（群星逐曲歌手）：拍平 1-18 vs 单碟 Highlights vs 2004 电影版（换演员/换曲目表的另一份录音）（多碟+合辑交叉） |
 | `b-japanese-yukinohana.jsonl` | `japanese` | 1 | train | auto | 「華」vs 近形「花」+ 罗马字源 + 现场版；本地缺专辑年 |
 | `b-japanese-lemon.jsonl` | `japanese` | 1 | train | review | 本地整体罗马字、候选汉字/片假名（罗马字 vs 汉字交叉）→ 应复核 |
 | `b-empty-shengruxiahua.jsonl` | `empty_tags` | 1 | train | auto | 4 首空标签 + 1 首缺时长；台版 bonus/Remastered/部分源干扰（空标签+缺时长交叉） |
@@ -82,18 +82,29 @@ release 必须存在。`load_dir` 另外检查 id 全局唯一与 8 类硬例齐
 8 类必检硬例见 `mt_eval::replay::REQUIRED_HARD_CASES`；`wrong_year_duplicate` 与
 `no_plausible_candidate` 是额外覆盖（多源年份冲突、无候选可认），不参与「8 类齐全」判定。
 
-### 批次 2 的标注口径（为什么这两条标 review）
+### 批次 2 的标注口径（两条 review 的理由 + 每条的实测分差）
 
 - `b-japanese-lemon`：本地标签是罗马字（`Kenshi Yonezu` / `Cranberry to Pancake`），候选是
   汉字+片假名（`米津玄師` / `クランベリーとパンケーキ`）。罗马字与汉字之间没有词表可依
   （与 #8 的 english/romaji 缺口同源），引擎给 0.60（低于 auto 阈值）。标 `auto` 等于要求
   引擎会音译——那不是本轮的识别能力；标 `none` 又等于说「没有候选」——候选明明是对的。
   正确行为是**复核**（人工点一下 0.60 那个候选），因此 `review` + 优先核对 `mb-lemon-2018`。
+  **这是「预期的暂时口径」，不是「正确行为」的终态**：等 #8 的罗马字→汉字归一化落地，同一张碟
+  会 review→auto（引擎变好），那时**必须同步把本条 expected 改成 auto 并复核**——否则会记成
+  「expected review 却 auto」的危险自动采纳（`is_dangerous`），引擎变好反而让门禁变红。
 - `b-empty-pengyou`：两个源返回的曲目、标题、时长、年份、可信度**完全一致**（0.889 vs 0.889），
   margin = 0。这不是引擎的缺陷，是夹具故意的「无法在两者间可靠区分」；`review` 才对。
 - 其余 12 条都是「正确候选应当赢」的形态，`auto` 不是抄答案：候选按真实源的差异手写
-  （bonus 轨数罚分、版本标记 0.5 系数、VA 拍平少一维、部分曲目按本地曲数取平均），
+  （bonus 轨数罚分、版本标记 0.5 系数、部分曲目按本地曲数取平均、**拍平 VA 少一个艺术家维**
+  ——`b-va-awesome-mix` 的 `netease-awesome-mix-flat-2014` 只有专辑级 `Various Artists`、
+  实测 0.9004（已过 auto 阈值）但输给逐曲 credit 的 0.9928，margin 0.0924；
+  它抓的是「拍平源反而追平/反超」这一类回归——反向「VA 被当成 mismatch 而不是 neutral」只会
+  让分差更大、这条抓不到，那一面由 `score::tests::version_and_artist_tables_prefer_correct_candidate`
+  里 `!va.known[1]` 的断言钉住），
   分差都在 0.06 以上（最小 0.062，`b-feat-jintian`）。
+- `b-multi-disc-phantom` 的 2004 电影版诱饵**不是同名换皮**：它按电影场次重排曲目、换了一批
+  演员（`Gerard Butler` / `Emmy Rossum` / `Patrick Wilson`）、并多出片尾曲《Learn to Be Lonely》
+  （19 首，实测 0.4210：被 album 名 + 演员集合 + 年份各自扣分，而不是只靠 artist 一刀切掉）。
 
 ### 文件名序 ≠ id 序（**故意的，别改回去**）
 
@@ -194,8 +205,11 @@ release 必须存在。`load_dir` 另外检查 id 全局唯一与 8 类硬例齐
   schema 仍是 `mt-eval/candidate-replay/v1`——**additive 键，不升版**（旧消费者不受影响；
   全仓当前没有读 `replay.json` 的消费方）。
 - 人读报告里「因 id 无法对齐而跳过 N 条」**只在 N > 0 时输出**（#376 / R370-01：该计数在
-  正常加载路径恒 0，恒 0 的告警行没有观测面）；「id 带首尾空白、trim 后才对齐并计入分母 N 条」
-  始终输出（N=0 时也是有效信息）。
+  正常加载路径恒 0，恒 0 的告警行没有观测面）；兄弟行「id 带首尾空白、trim 后才对齐并计入
+  分母 N 条」同理**只在 N > 0 时输出**（#396 / R396-F5：随仓 24 张夹具的 `release_id` 都不带
+  空白 ⇒ 该行恒为「0 条」，同样没有观测面；>0 时仍必须看得见，#366 的可观测性不因此丢失）。
+  两条都由 `report::tests::warning_lines_are_rendered_only_when_greater_than_zero` 双向钉住
+  （0 ⇒ 不输出、>0 ⇒ 输出）。
 - 手算锚点：`replay::tests::field_f1_hand_computed_on_wrong_release`（5 个字段的
   TP/FP/FN 与 F1 全部手算，不反推）；「未自动采纳不计入」由
   `field_f1_excludes_items_not_auto_written` 钉住；「同一 split 两条带空白 ⇒ 计 2」与
