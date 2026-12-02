@@ -52,6 +52,29 @@ impl Drop for ProxyOverridesGuard {
     }
 }
 
+/// 把某个源的出网改道到一个**已关闭的回环端口**：连接会被立刻拒绝，
+/// 于是「这个源确实把请求发出去了」这件事可以在**完全离线**的前提下被观察到，
+/// 不会真的打到第三方（也不会把凭据发出去）。
+///
+/// 只在测试构建里存在（`#[cfg(test)] mod tests`）：生产代码没有这条路径。
+pub(crate) fn closed_port_proxy_url() -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("绑定回环端口");
+    let port = listener.local_addr().expect("本地地址").port();
+    // 端口随即关闭：连上去会被立刻拒绝（ECONNREFUSED），请求根本出不了本机。
+    drop(listener);
+    format!("http://127.0.0.1:{port}")
+}
+
+/// 让 `source` 这个源的出网客户端改道到「已关闭的回环端口」。
+///
+/// 调用方**必须**自己持有 `ProxyOverridesGuard`：`proxy::set_overrides` 是整张替换，
+/// 生命周期由那个守卫的 Drop 负责恢复原值。
+pub(crate) fn block_source_egress(source: &str) {
+    let mut map = std::collections::HashMap::new();
+    map.insert(source.to_string(), closed_port_proxy_url());
+    mt_sources::proxy::set_overrides(map);
+}
+
 /// 从空库 reload，把进程级 config 缓存恢复成 env/默认（测试环境无 env 覆盖 → 200）。
 /// 声明在互斥锁守卫之后：Drop 时先恢复缓存、再释放锁；panic unwind 时同样成立。
 struct RestoreQueueMaxCache;

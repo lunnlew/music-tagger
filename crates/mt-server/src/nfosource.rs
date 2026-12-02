@@ -388,4 +388,93 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// issue #14 AC1：「本地 NFO / mt.json」开关（统一判定里的 `nfo` 源 id）
+    /// 真的控制「要不要读本地 sidecar」。
+    ///
+    /// 与既有的 `nfo_disabled_skips_local_sidecars` 分工：那条只钉关闭侧；
+    /// 这里把开/关两臂放进**同一个夹具**，于是「关闭侧没读到 sidecar」
+    /// 有了同夹具的对照组——证明 sidecar 本来是能被读到的，
+    /// 关闭侧的 `Disabled` 不是「这个夹具本来就没有 sidecar」。
+    #[test]
+    fn nfo_switch_controls_local_sidecar_recall() {
+        let dir =
+            std::env::temp_dir().join(format!("mt-sidecar-switch-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(".mt.json"),
+            serde_json::json!({
+                "title": "晴天",
+                "artist": "周杰伦",
+                "album": "叶惠美",
+                "year": 2003,
+                "track_no": 3,
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE preference(key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);
+             CREATE TABLE library(id INTEGER PRIMARY KEY, base_dir TEXT NOT NULL);
+             CREATE TABLE track(id INTEGER PRIMARY KEY, library_id INTEGER NOT NULL, rel_path TEXT NOT NULL);
+             CREATE TABLE tag(track_id INTEGER PRIMARY KEY, title TEXT, artist TEXT, album TEXT, year INTEGER);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO library(id, base_dir) VALUES(1, ?1)",
+            params![dir.to_string_lossy()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO track(id, library_id, rel_path) VALUES(1, 1, '晴天.flac')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tag(track_id, title, artist, album, year) VALUES(1, '晴天', '周杰伦', '叶惠美', NULL)",
+            [],
+        )
+        .unwrap();
+
+        // 关闭：不得读 sidecar。
+        let mut sources = crate::sources::defaults();
+        sources
+            .iter_mut()
+            .find(|s| s.id == "nfo")
+            .expect("defaults 含本地 NFO")
+            .enabled = false;
+        crate::sources::save(&conn, &sources).unwrap();
+        assert_eq!(
+            crate::config::source_enabled(&conn, "nfo"),
+            Some(false),
+            "统一判定必须读到界面刚写入的关闭值"
+        );
+        let off = maybe(&conn, 1);
+        assert!(
+            matches!(off, Fallback::Disabled),
+            "开关关闭后不得读任何 sidecar，实际={off:?}"
+        );
+
+        // 对照组：打开 → 同一个 sidecar 必须真的被读到。
+        let mut sources = crate::sources::defaults();
+        sources
+            .iter_mut()
+            .find(|s| s.id == "nfo")
+            .expect("defaults 含本地 NFO")
+            .enabled = true;
+        crate::sources::save(&conn, &sources).unwrap();
+        assert_eq!(
+            crate::config::source_enabled(&conn, "nfo"),
+            Some(true),
+            "重新打开后统一判定必须立刻恢复"
+        );
+        let Fallback::Hit(hit) = maybe(&conn, 1) else {
+            panic!("开关打开后必须读到本地 sidecar（证明上面的 Disabled 是开关造成的）");
+        };
+        assert_eq!(hit.source, "mt.json");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

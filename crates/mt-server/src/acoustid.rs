@@ -1491,4 +1491,99 @@ mod tests {
         .expect("保存应成功");
         assert_eq!(load(&c).user_key, "u-2027", "user key 应从偏好读取");
     }
+
+    /// 带 Chromaprint 指纹的曲目：让 `lookup` 能一路走到**真正发请求**的那一步
+    /// （配额占用 → HTTP POST）。只写偏好键，不走 `acoustid::save`：
+    /// 后者会 `config::reload` 改进程级配置缓存，污染并行用例。
+    fn fp_fixture(c: &Connection) {
+        c.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/x')",
+            [],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO track (id, library_id, path_key, rel_path, duration_sec)
+             VALUES (1, 1, 'k', 'x.mp3', 200)",
+            [],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO fingerprint (track_id, kind, fp, fp_compressed)
+             VALUES (1, 'chromaprint', 'fp-raw', 'fp-compressed')",
+            [],
+        )
+        .unwrap();
+    }
+
+    /// issue #14 AC1：「启用 AcoustID」开关（统一判定里的 `acoustid` 源 id）
+    /// 显式关闭后，AcoustID 必须**零请求**。
+    ///
+    /// 观测方式：**每日配额**在真正发 HTTP POST 之前就被占用
+    /// （`acoustid::lookup` → `acquire()` → `lookup_online`），所以
+    /// 「配额计数没有增加」严格等价于「一次请求都没发出去」——
+    /// 这不是「没报错」当证据，也不是「没拿到结果」当证据。
+    ///
+    /// 对照组（开关打开）用同一个夹具证明请求路径确实会被走到：
+    /// 配额被占用了一次。出网被改道到「已关闭的回环端口」，
+    /// 所以对照臂也**不出网**（连接立刻被拒绝）。
+    ///
+    /// ⚠️ 现状记录（本用例不修）：AcoustID 的门闩走的是**自己的一套判定**
+    /// （`acoustid::load` → `resolve`），**没有**走 `config::source_enabled`。
+    /// 两者读的是同一个旧键 `acoustid.enabled`，但真值来源并不统一——
+    /// 详见 `artifacts/iterations/worker-srcoff.md` 的报告。
+    #[test]
+    fn acoustid_switch_off_makes_zero_requests() {
+        let c = conn();
+        fp_fixture(&c);
+        // 整条用例都在「出网被改道到已关闭的回环端口」下跑：
+        // 万一门闩被绕过（例如有人删掉 `if !cfg.enabled` 分支），
+        // 请求也只会撞上本机一个立刻拒绝连接的端口，不会真的打到 AcoustID。
+        let _overrides = crate::tests::ProxyOverridesGuard::acquire();
+        crate::tests::block_source_egress("acoustid");
+
+        // 开关关掉，但 **API key 保留**：这样「没发请求」只可能来自开关，
+        // 而不是「没配 key」（后者在另一个门闩上，属于另一个用例）。
+        crate::config::save(&c, "acoustid.enabled", Some("0")).unwrap();
+        crate::config::save(&c, "acoustid.key", Some("probe-key")).unwrap();
+        assert_eq!(
+            crate::config::source_enabled(&c, "acoustid"),
+            Some(false),
+            "统一判定必须读到界面刚写入的关闭值"
+        );
+        assert!(
+            !load(&c).enabled,
+            "运行时判定也必须读到关闭（否则门闩根本不生效）"
+        );
+        assert_eq!(
+            load(&c).api_key,
+            "probe-key",
+            "前置条件：key 必须保留，排除「没配 key」这个原因"
+        );
+
+        let err = lookup(&c, 1, false).unwrap_err();
+        assert!(
+            err.contains("未启用"),
+            "开关关闭后必须报「未启用」，实际: {err}"
+        );
+        assert_eq!(
+            quota_used(&c),
+            0,
+            "开关关闭后不得占用任何请求配额（配额在真正发请求之前占用 ⇒ 零请求）"
+        );
+
+        // 对照组：把开关打开，同一个夹具必须走进请求路径（配额被占用一次）。
+        // 出网已改道到已关闭的回环端口：连接立刻被拒绝，全程不出网。
+        crate::config::save(&c, "acoustid.enabled", Some("1")).unwrap();
+        assert!(load(&c).enabled, "对照组：开关必须真的打开");
+        let err_on = lookup(&c, 1, false).unwrap_err();
+        assert!(
+            !err_on.contains("未启用"),
+            "对照组：开关打开后不得再报「未启用」，实际: {err_on}"
+        );
+        assert_eq!(
+            quota_used(&c),
+            1,
+            "对照组：开关打开后必须占用一次请求配额（证明上面的 0 是开关造成的，不是环境问题）"
+        );
+    }
 }
