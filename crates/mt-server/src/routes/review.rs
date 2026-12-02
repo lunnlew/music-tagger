@@ -43,7 +43,18 @@ pub(crate) async fn api_duplicates(State(st): State<AppState>) -> Response {
 pub(crate) async fn automation_state(State(st): State<AppState>) -> Response {
     let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     match automation::state_after(&conn) {
-        Ok(snap) => Json(snap).into_response(),
+        Ok(snap) => {
+            // 全局快照 + 分源/分档明细（#10 AC1/AC3）：设置页据此定位
+            // 「哪个源 / 哪一档在失准」，而不是只看一个全局数字。
+            let mut body = serde_json::to_value(snap).unwrap_or_default();
+            if let Some(obj) = body.as_object_mut() {
+                obj.insert(
+                    "breakdown".to_string(),
+                    serde_json::to_value(automation::breakdown(&conn)).unwrap_or_default(),
+                );
+            }
+            Json(body).into_response()
+        }
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     }
 }

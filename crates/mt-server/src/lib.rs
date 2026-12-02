@@ -140,8 +140,8 @@ use crate::routes::scrape::{
 
 pub use auth::{Auth, AuthError};
 pub use automation::{
-    AutomationSnapshot, auto_scan_due, force_suspend, record_manual_check, record_sample,
-    state_after,
+    AutomationSnapshot, PrecisionBucket, auto_scan_due, breakdown, force_suspend,
+    record_manual_check, record_sample, state_after,
 };
 pub use duplicates::{DuplicateGroup, groups as duplicate_groups};
 pub use io::{CsvImportReq, ExportFormat, plan_import};

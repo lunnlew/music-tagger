@@ -212,17 +212,145 @@ fn flush_stale_batch_at(conn: &Connection, max_wait_secs: i64, now: i64) -> rusq
 }
 
 /// 人工判定一条抽检结果：写统计 → 推进熔断状态 → 从待办里移除。
+///
+/// 统计按抽检时记下的分层（`audit_sample.origin` 的后三段）落到分档行；
+/// 没有分层信息的老待办仍落 legacy 行，保证「旧的全局精度」不丢。
 pub fn judge(
     conn: &Connection,
     track_id: i64,
     correct: bool,
 ) -> rusqlite::Result<AutomationSnapshot> {
-    let snap = record_sample(conn, correct)?;
+    let origin: Option<String> = conn
+        .query_row(
+            "SELECT origin FROM audit_sample WHERE track_id=?1",
+            params![track_id],
+            |r| r.get(0),
+        )
+        .ok();
+    let key = stratum_key(origin.as_deref());
+    let snap = record_judgement(conn, key.as_deref(), correct)?;
     conn.execute(
         "DELETE FROM audit_sample WHERE track_id=?1",
         params![track_id],
     )?;
     Ok(snap)
+}
+
+/// legacy 统计行：分档之前（以及没有分层信息的老待办）的全局口径。
+const LEGACY_SOURCE: &str = "audit";
+
+/// 分档统计键的字段顺序：`<source>|<band>|<file_kind>`。
+const STRATUM_SEP: &str = "|";
+
+/// 一档的抽检精度：数据源 × 置信度档 × 文件类型。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct PrecisionBucket {
+    pub source: String,
+    pub band: String,
+    pub file_kind: String,
+    pub samples: u64,
+    pub correct: u64,
+    /// Wilson 95% 下界（与全局口径同一个函数）。
+    pub lb: Option<f64>,
+}
+
+/// 从 `audit_sample.origin`（`<origin>|<source>|<band>|<kind>`）取分档键。
+///
+/// `origin` 只占第一段，`source` 里允许再出现 `|`（源名不做转义），
+/// 所以反过来要把「第一段之后、最后两段之前」的部分整段当成 source。
+/// 老待办没有分层信息（段数不足 / 段为空）→ `None`，仍记 legacy 行。
+fn stratum_key(origin: Option<&str>) -> Option<String> {
+    let parts: Vec<&str> = origin?.split(STRATUM_SEP).collect();
+    if parts.len() < 4 {
+        return None;
+    }
+    let kind = parts[parts.len() - 1].trim();
+    let band = parts[parts.len() - 2].trim();
+    let source = parts[1..parts.len() - 2].join(STRATUM_SEP);
+    let source = source.trim();
+    if source.is_empty() || band.is_empty() || kind.is_empty() {
+        return None;
+    }
+    Some(format!("{source}{STRATUM_SEP}{band}{STRATUM_SEP}{kind}"))
+}
+
+/// 把分档键拆回 `(source, band, file_kind)`；段数不足（手写行 / 未来格式）→ `None`。
+fn split_stratum(key: &str) -> Option<(String, String, String)> {
+    let parts: Vec<&str> = key.split(STRATUM_SEP).collect();
+    if parts.len() < 3 {
+        return None;
+    }
+    let kind = parts[parts.len() - 1];
+    let band = parts[parts.len() - 2];
+    let source = parts[..parts.len() - 2].join(STRATUM_SEP);
+    if source.is_empty() || band.is_empty() || kind.is_empty() {
+        return None;
+    }
+    Some((source, band.to_string(), kind.to_string()))
+}
+
+/// 记录一次判定：有分档键落分档行，否则落 legacy 行（老待办 / 直接调用）。
+fn record_judgement(
+    conn: &Connection,
+    key: Option<&str>,
+    correct: bool,
+) -> rusqlite::Result<AutomationSnapshot> {
+    conn.execute(
+        "INSERT INTO precision_stat (source_name, sample_count, correct_count, evaluated_at)
+         VALUES (?1, 1, ?2, unixepoch())",
+        params![key.unwrap_or(LEGACY_SOURCE), if correct { 1 } else { 0 }],
+    )?;
+    state_after(conn)
+}
+
+/// 分源 / 分档 / 分文件类型的抽检精度。
+///
+/// 只读分档行：legacy（`source_name = 'audit'`）是分档之前的全局口径，
+/// 保留在原表里继续参与全局熔断，但不混进分档视图。
+pub fn breakdown(conn: &Connection) -> Vec<PrecisionBucket> {
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT source_name, sum(sample_count), sum(correct_count)
+         FROM precision_stat
+         WHERE source_name IS NOT NULL AND source_name <> ?1
+         GROUP BY source_name",
+    ) else {
+        return Vec::new();
+    };
+    let mut out: Vec<PrecisionBucket> = stmt
+        .query_map(params![LEGACY_SOURCE], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })
+        .map(|rows| {
+            rows.filter_map(Result::ok)
+                .filter_map(|(key, samples, correct)| {
+                    let (source, band, file_kind) = split_stratum(&key)?;
+                    let samples = samples.max(0) as u64;
+                    let correct = correct.clamp(0, samples as i64) as u64;
+                    Some(PrecisionBucket {
+                        source,
+                        band,
+                        file_kind,
+                        samples,
+                        correct,
+                        lb: wilson_lower(correct, samples),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    // 失准最该被看到：样本多的排前面；同分按 (源, 档, 类型) 稳定排序。
+    out.sort_by(|a, b| {
+        b.samples
+            .cmp(&a.samples)
+            .then_with(|| a.source.cmp(&b.source))
+            .then_with(|| a.band.cmp(&b.band))
+            .then_with(|| a.file_kind.cmp(&b.file_kind))
+    });
+    out
 }
 
 /// 待抽检的条目（最新的在前，最多 50 条）。
@@ -257,14 +385,11 @@ pub fn pending_audit(conn: &Connection) -> Vec<serde_json::Value> {
     .unwrap_or_default()
 }
 
-/// 记录一次抽检结果，并按 Wilson 下界推进熔断状态。
+/// 记录一次抽检结果（legacy 全局口径），并按 Wilson 下界推进熔断状态。
+///
+/// 生产路径的判定走 [`judge`]（会带上分档）；这个入口保留给没有分档上下文的调用。
 pub fn record_sample(conn: &Connection, correct: bool) -> rusqlite::Result<AutomationSnapshot> {
-    conn.execute(
-        "INSERT INTO precision_stat (source_name, sample_count, correct_count, evaluated_at)
-         VALUES ('audit', 1, ?1, unixepoch())",
-        params![if correct { 1 } else { 0 }],
-    )?;
-    state_after(conn)
+    record_judgement(conn, None, correct)
 }
 
 /// 由当前累计抽检与持久化状态计算最新快照，并把新状态写回。
@@ -690,6 +815,239 @@ mod tests {
         let snap = force_suspend(&conn).unwrap();
         assert_eq!(snap.state, CircuitState::Suspended);
         assert_eq!(snap.samples, 0, "强制熔断要清空统计重新抽检");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 生产链路：自动写入 → 分层抽样落待办 → 判定 → 分档统计。
+    ///
+    /// 直接手工 INSERT `audit_sample.origin` 的用例抓不到「label 的字段顺序被改反」
+    /// 这类错位（档位和类型对调后分档视图会整体错位，但其余测试全绿），
+    /// 所以这里从头走一遍 `note_auto_write_at → flush_picked → judge → breakdown`。
+    #[test]
+    fn production_chain_keeps_source_band_and_kind_in_the_right_slots() {
+        let (conn, dir) = db("stratum-chain");
+        seed_tracks(&conn, 1);
+
+        // batch_size=1：这条写入立刻触发分层抽检，并抽中自己。
+        assert!(
+            note_auto_write_at(
+                &conn,
+                AutoWriteEntry {
+                    track_id: 1,
+                    version_id: Some(1),
+                    origin: "policy",
+                    source: "musicbrainz",
+                    confidence: Some(0.96), // 档 = 0.95-0.99
+                    file_type: "flac",
+                },
+                1,
+                0,
+                now_epoch(),
+            )
+            .unwrap()
+        );
+        let pending = pending_audit(&conn);
+        assert_eq!(pending.len(), 1, "批次满一条就要抽自己进待办");
+        assert_eq!(
+            pending[0]["origin"].as_str(),
+            Some("policy|musicbrainz|0.95-0.99|flac"),
+            "待办标签的字段顺序必须是 origin|源|档|类型"
+        );
+
+        let snap = judge(&conn, 1, true).unwrap();
+        assert_eq!((snap.samples, snap.correct), (1, 1));
+        let b = breakdown(&conn).pop().expect("判定后必须产出一档");
+        assert_eq!(
+            (b.source.as_str(), b.band.as_str(), b.file_kind.as_str()),
+            ("musicbrainz", "0.95-0.99", "flac"),
+            "源的 slot 里不能是档，类型的 slot 里也不能是档"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #10 AC1：分层键从抽检待办的 origin 里来，源名允许含分隔符，老数据一律不进分档。
+    #[test]
+    fn stratum_key_parses_dimensions_and_rejects_legacy_origins() {
+        assert_eq!(
+            stratum_key(Some("policy|musicbrainz|ge0.99|flac")).as_deref(),
+            Some("musicbrainz|ge0.99|flac")
+        );
+        // 源名本身带 `|`：只有第一段是 origin，最后两段才是档与类型
+        assert_eq!(
+            stratum_key(Some("audit|weird|source|0.90-0.95|mp3")).as_deref(),
+            Some("weird|source|0.90-0.95|mp3")
+        );
+        assert!(stratum_key(None).is_none(), "没有 origin 就是老数据");
+        assert!(stratum_key(Some("policy")).is_none(), "缺段不进分档");
+        assert!(
+            stratum_key(Some("policy|musicbrainz|flac")).is_none(),
+            "只有源+类型、没有档 → 不猜"
+        );
+        assert!(
+            stratum_key(Some("policy||ge0.99|flac")).is_none(),
+            "空源名不进分档"
+        );
+        assert_eq!(
+            split_stratum("weird|source|0.90-0.95|mp3"),
+            Some((
+                "weird|source".to_string(),
+                "0.90-0.95".to_string(),
+                "mp3".to_string()
+            )),
+            "拆回来要还原带分隔符的源名"
+        );
+        assert!(split_stratum("audit").is_none(), "legacy 行不是分档键");
+    }
+
+    /// #10 AC1：判定一条带分层的抽检 → 落一条分档行，且全局只计一次。
+    #[test]
+    fn judge_records_stratified_row_and_counts_once() {
+        let (conn, dir) = db("stratum-judge");
+        seed_tracks(&conn, 1);
+        conn.execute(
+            "INSERT INTO audit_sample (track_id, version_id, origin)
+             VALUES (1, 1, 'policy|musicbrainz|0.95-0.99|flac')",
+            [],
+        )
+        .unwrap();
+
+        let snap = judge(&conn, 1, true).unwrap();
+        assert_eq!(
+            (snap.samples, snap.correct),
+            (1, 1),
+            "一条判定只能计一次（分档行顶替 legacy 行，不能双写）"
+        );
+
+        let buckets = breakdown(&conn);
+        assert_eq!(buckets.len(), 1, "一档只有一行");
+        let b = &buckets[0];
+        assert_eq!(
+            (b.source.as_str(), b.band.as_str(), b.file_kind.as_str()),
+            ("musicbrainz", "0.95-0.99", "flac")
+        );
+        assert_eq!((b.samples, b.correct), (1, 1));
+        assert!(b.lb.is_some(), "有样本就该有 Wilson 下界");
+
+        let legacy: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM precision_stat WHERE source_name='audit'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(legacy, 0, "分档判定不写 legacy 行");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #10 AC1：老待办（无分层）仍写 legacy 行，不伪造分档。
+    #[test]
+    fn judge_on_legacy_pending_row_falls_back_to_legacy_stat() {
+        let (conn, dir) = db("stratum-fallback");
+        seed_tracks(&conn, 1);
+        conn.execute(
+            "INSERT INTO audit_sample (track_id, version_id, origin) VALUES (1, 1, 'legacy')",
+            [],
+        )
+        .unwrap();
+        let snap = judge(&conn, 1, false).unwrap();
+        assert_eq!((snap.samples, snap.correct), (1, 0));
+        assert!(breakdown(&conn).is_empty(), "没有分层信息就不造分档行");
+        let legacy: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM precision_stat WHERE source_name='audit'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(legacy, 1, "老待办仍落 legacy 行");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #10 AC1：legacy 行不进分档视图，但仍计入全局熔断口径（旧数据不清零）。
+    #[test]
+    fn breakdown_excludes_legacy_rows_from_view_but_keeps_them_in_global() {
+        let (conn, dir) = db("stratum-legacy");
+        conn.execute(
+            "INSERT INTO precision_stat (source_name, sample_count, correct_count)
+             VALUES ('audit', 40, 39)",
+            [],
+        )
+        .unwrap();
+        record_judgement(&conn, Some("discogs|0.95-0.99|mp3"), true).unwrap();
+        record_judgement(&conn, Some("discogs|0.95-0.99|mp3"), false).unwrap();
+
+        let buckets = breakdown(&conn);
+        assert_eq!(buckets.len(), 1, "legacy 行不能混进分档");
+        assert_eq!((buckets[0].samples, buckets[0].correct), (2, 1));
+        assert!(
+            buckets[0].lb.unwrap() < 0.5,
+            "2 条错 1 条的 Wilson 下界必须远低于点估计"
+        );
+
+        let snap = state_after(&conn).unwrap();
+        assert_eq!(snap.samples, 42, "legacy 40 + 新 2");
+        assert_eq!(snap.correct, 40);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 分档视图排序：样本多的在前，同分按 (源, 档, 类型)，刷新界面不跳动。
+    #[test]
+    fn breakdown_orders_by_samples_then_by_stable_key() {
+        let (conn, dir) = db("stratum-order");
+        for _ in 0..3 {
+            record_judgement(&conn, Some("b|ge0.99|flac"), true).unwrap();
+        }
+        record_judgement(&conn, Some("c|lt0.90|mp3"), true).unwrap();
+        record_judgement(&conn, Some("a|lt0.90|mp3"), true).unwrap();
+        let keys: Vec<String> = breakdown(&conn)
+            .into_iter()
+            .map(|b| format!("{}|{}|{}", b.source, b.band, b.file_kind))
+            .collect();
+        assert_eq!(
+            keys,
+            vec![
+                "b|ge0.99|flac".to_string(),
+                "a|lt0.90|mp3".to_string(),
+                "c|lt0.90|mp3".to_string(),
+            ]
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #10 AC1：同一数据源的**不同档**、同一档的**不同文件类型**必须各占一桶。
+    ///
+    /// 只按源合并（或只按档合并）的 `breakdown` 能让别的测试全绿，
+    /// 但界面就回答不了「这个源的哪一档在失准」——分档视图的意义就在这里。
+    #[test]
+    fn breakdown_keeps_band_and_kind_axes_separate_within_one_source() {
+        let (conn, dir) = db("stratum-axes");
+        record_judgement(&conn, Some("musicbrainz|ge0.99|flac"), true).unwrap();
+        record_judgement(&conn, Some("musicbrainz|ge0.99|flac"), false).unwrap();
+        record_judgement(&conn, Some("musicbrainz|lt0.90|mp3"), false).unwrap();
+        record_judgement(&conn, Some("musicbrainz|lt0.90|flac"), true).unwrap();
+
+        let buckets: Vec<(String, String, String, u64, u64)> = breakdown(&conn)
+            .into_iter()
+            .map(|b| (b.source, b.band, b.file_kind, b.samples, b.correct))
+            .collect();
+        assert_eq!(
+            buckets.len(),
+            3,
+            "同源的两个档 / 两个类型必须各占一桶，不能被合并：{buckets:?}"
+        );
+        let key = |band: &str, kind: &str| {
+            buckets
+                .iter()
+                .find(|(s, b, k, _, _)| s == "musicbrainz" && b == band && k == kind)
+                .map(|(_, _, _, samples, correct)| (*samples, *correct))
+        };
+        assert_eq!(key("ge0.99", "flac"), Some((2, 1)), "同档同类要累加");
+        assert_eq!(
+            key("lt0.90", "mp3"),
+            Some((1, 0)),
+            "低档的错不能记到高档头上"
+        );
+        assert_eq!(key("lt0.90", "flac"), Some((1, 1)), "同档不同类要分开");
         let _ = std::fs::remove_dir_all(dir);
     }
 }
