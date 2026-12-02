@@ -162,7 +162,8 @@ export function QueueBar() {
         )}
         {cur.score !== null && <span className="conf-badge">{(cur.score * 100).toFixed(0)}%</span>}
         {cur.risk !== undefined && (
-          <span className="conf-badge">{t("风险")} {riskText(cur.risk)}</span>
+          // data-testid 是 #11 AC3 的稳定断言挂点：只加挂点，不改渲染口径
+          <span className="conf-badge" data-testid="queue-risk-value">{t("风险")} {riskText(cur.risk)}</span>
         )}
       </div>
       {cur && (
@@ -170,7 +171,7 @@ export function QueueBar() {
           <div className="queue-track">
             #{cur.track_id} {cur.current.title || t("(无标题)")}
             <span className="queue-sub"> · {cur.current.artist || t("(无艺术家)")}</span>
-            {cur.reason && <span className="queue-sub"> · {cur.reason}</span>}
+            {cur.reason && <span className="queue-sub" data-testid="review-queue-skip-reason"> · {cur.reason}</span>}
           </div>
           <div className="diff-list" style={{ padding: 0 }}>
             {cur.proposals.map((p) => (

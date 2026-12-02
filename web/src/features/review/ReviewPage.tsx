@@ -576,12 +576,15 @@ function ReviewRow({
                   ? t("仅简繁差异")
                   : t("有改动")}
               {item.priority && <span className="rv-prio"> · {item.priority}</span>}
+              {/* data-testid 是 #11 AC3 的稳定断言挂点：只加挂点，不改渲染口径 */}
               {item.risk !== undefined && (
-                <span className="rv-risk num">
+                <span className="rv-risk num" data-testid="rv-risk-value">
                   {" · "}{t("风险")} {riskText(item.risk)}
                 </span>
               )}
-              {item.reason && <span className="rv-reason"> · {reasonLabel(item.reason, t)}</span>}
+              {item.reason && (
+                <span className="rv-reason" data-testid="rv-skip-reason"> · {reasonLabel(item.reason, t)}</span>
+              )}
             </div>
           </div>
         </div>
