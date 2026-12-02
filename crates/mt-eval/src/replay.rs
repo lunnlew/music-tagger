@@ -1373,6 +1373,15 @@ mod tests {
             let core = mt_core::wilson_lower(k, n).expect("n>0");
             assert!((ours - core).abs() < 1e-12, "{k}/{n}: {ours} vs {core}");
         }
+        // 非法计数（k>n）两份实现必须同口径返回 None，不得一方给出 NaN（#412 / #413）。
+        for (k, n) in [(1, 0), (101, 100), (u64::MAX, 1)] {
+            assert_eq!(wilson_lower_95(k, n), None, "{k}/{n}: mt-eval 应返回 None");
+            assert_eq!(
+                mt_core::wilson_lower(k, n),
+                None,
+                "{k}/{n}: mt-core 应返回 None"
+            );
+        }
     }
 
     /// 构造一条最小 `ItemOutcome`（只给判定需要的字段）。

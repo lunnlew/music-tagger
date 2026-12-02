@@ -317,6 +317,11 @@ fn opt_artist_sim(a: &Option<String>, b: &Option<String>) -> f32 {
 }
 
 /// 单对曲目的打分。
+///
+/// 非有限 `source_trust`（NaN/∞）**刻意不在这里静默修复**：`clamp(0, 1)` 不会把
+/// NaN 救回来，于是它会原样进入 `trust` 与 `total`，交给判定层
+/// （`recognize` 打分前拒绝候选 / `pick_by_margin` fail-closed）识别并留日志。
+/// 若在这里改成 0，上游 bug 会被静默掩盖（#412 选项 A）。
 pub fn score(local: &TrackMeta, cand: &TrackMeta, w: &Weights) -> ScoreBreakdown {
     let mut b = ScoreBreakdown {
         title: opt_sim(&local.title, &cand.title),
@@ -324,7 +329,7 @@ pub fn score(local: &TrackMeta, cand: &TrackMeta, w: &Weights) -> ScoreBreakdown
         album: opt_sim(&local.album, &cand.album),
         duration: duration_sim(local.duration_sec, cand.duration_sec),
         track: track_sim(local.track_no, cand.track_no),
-        trust: cand.source_trust.clamp(0.0, 1.0),
+        trust: cand.source_trust.clamp(0.0, 1.0), // NaN 原样保留：判定层负责 fail-closed（#412）
         year: year_sim(local.year, cand.year),
         total: 0.0,
         known: known_dimensions(local, cand),
