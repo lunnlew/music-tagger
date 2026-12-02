@@ -389,6 +389,16 @@ fn scrape_job_write_progress(
     Ok(())
 }
 
+/// worker 处理完一首后的进度落库路径：复用/创建 scrape 任务后写进度。
+///
+/// 把「ensure job + 写进度」收成一个可测 seam：用 cancelled 状态跑一遍，
+/// 断言进度写不会把终态复活成 running（L2）。worker 不再直接拼 SQL。
+fn scrape_worker_record_progress(conn: &Connection, processed: i64, total: i64) -> Option<i64> {
+    let job_id = ensure_scrape_job(conn).ok()?;
+    let _ = scrape_job_write_progress(conn, job_id, processed, total);
+    Some(job_id)
+}
+
 /// 挑选下一首待刮削曲目；暂停/取消时返回 None（worker 低频轮询等待恢复）。
 ///
 /// 选队 SQL 与拆分前逐字一致：有指纹的优先，无指纹的随后；failed 退避未到、
@@ -1499,10 +1509,7 @@ pub async fn run_server_with_hooks(
                             .unwrap_or(0);
                         // 复用同一条 scrape 任务（没有就建），避免每首新建一行。
                         // 进度写保住 cancelled/paused：取消后不得把终态改回 running。
-                        let job_id = ensure_scrape_job(&conn).ok();
-                        if let Some(job_id) = job_id {
-                            let _ = scrape_job_write_progress(&conn, job_id, processed, total);
-                        }
+                        let job_id = scrape_worker_record_progress(&conn, processed, total);
                         // 暂停：等用户恢复（现有 /api/jobs/{id}/pause|resume）
                         let paused: bool = job_id.is_some_and(|id| {
                             conn.query_row(
@@ -1676,6 +1683,27 @@ mod scrape_lifecycle_tests {
             "done",
             "正常跑完仍应收尾为 done"
         );
+    }
+
+    /// L2：worker 的「处理完一首 → 写进度」路径必须也保住 cancelled。
+    #[test]
+    fn scrape_worker_progress_path_preserves_cancelled_status() {
+        let conn = mt_db::open_migrated(":memory:").expect("内存库应可迁移");
+        let job_id = insert_job(&conn, "cancelled");
+        assert_eq!(
+            scrape_worker_record_progress(&conn, 3, 10),
+            Some(job_id),
+            "应复用已有 scrape 任务"
+        );
+        assert_eq!(job_status(&conn, job_id), "cancelled");
+        let progress: i64 = conn
+            .query_row(
+                "SELECT progress FROM job WHERE id=?1",
+                params![job_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(progress, 3);
     }
 
     /// #420：取消/暂停后常驻 worker 不得再领取新曲目；恢复 running 后才能继续。

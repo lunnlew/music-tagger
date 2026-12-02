@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { t } from "../../i18n";
 import { jobsApi, pipelineApi, type JobRow } from "../../api/client";
+import { canResumeJob } from "../jobs/jobResume";
 
 /**
  * 任务抽屉：右下角浮层，不离开当前页面就能看进度。
@@ -152,8 +153,10 @@ export function JobDrawer() {
                     <button onClick={() => void act("cancel", j.id)}>{t("取消")}</button>
                   </>
                 )}
-                {j.status === "paused" && (
-                  <button onClick={() => void act("resume", j.id)}>{t("继续")}</button>
+                {canResumeJob(j) && (
+                  <button data-testid="job-drawer-resume" onClick={() => void act("resume", j.id)}>
+                    {t(j.status === "paused" ? "继续" : "恢复")}
+                  </button>
                 )}
               </div>
             </div>

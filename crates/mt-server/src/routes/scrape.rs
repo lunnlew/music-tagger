@@ -68,11 +68,17 @@ fn recheck_todo_ids(conn: &rusqlite::Connection) -> Result<Vec<i64>, String> {
 /// 原实现是 `CASE WHEN status='paused' THEN 'paused' ELSE 'done' END`：
 /// 取消后线程看到 cancelled 退出，收尾 SQL 反而把终态改写成 done，
 /// 任务中心谎报「已完成」（#419）。这里把 cancelled 与 paused 同等保留。
+///
+/// 但 `paused` 只在**还有剩余项**时才有意义：暂停恰好落在最后一项时，
+/// 队列已经跑空，保留 paused 会让线程退出后 resume 永远停在 running
+/// （M1）。因此 paused 且 `remaining == 0` 直接收尾 done；cancelled 是用户
+/// 显式终态，任何剩余数都保留。
 fn finish_recheck_job(
     conn: &rusqlite::Connection,
     job_id: i64,
     waited_secs: u64,
     busy: bool,
+    remaining: i64,
 ) -> rusqlite::Result<()> {
     if busy {
         conn.execute(
@@ -84,12 +90,15 @@ fn finish_recheck_job(
     } else {
         conn.execute(
             "UPDATE job SET status = CASE
-                 WHEN status IN ('paused', 'cancelled') THEN status
-                 ELSE 'done'
+                 WHEN status = 'cancelled' THEN 'cancelled'
+                 WHEN status = 'paused' THEN
+                     CASE WHEN ?3 > 0 THEN 'paused' ELSE 'done' END
+                 WHEN status IN ('running', 'done', 'failed') THEN 'done'
+                 ELSE status
              END,
              error = CASE WHEN ?2 > 0 THEN NULL ELSE error END,
              heartbeat_at = unixepoch() WHERE id = ?1",
-            params![job_id, waited_secs as i64],
+            params![job_id, waited_secs as i64, remaining],
         )?;
     }
     Ok(())
@@ -128,7 +137,10 @@ fn run_recheck_worker<F>(
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(900);
-    'items: for track_id in todo {
+    let total_items = todo.len() as i64;
+    // 收尾时还有多少项没处理：暂停落在最后一项时 remaining=0，不能保留 paused。
+    let mut remaining_after = total_items;
+    'items: for (idx, track_id) in todo.into_iter().enumerate() {
         // 内层循环只处理一种竞态：tick 返回后、真正领取前又被暂停。
         // 此时回到 tick 等恢复，不能 `continue` 掉当前 track_id（会漏项）。
         loop {
@@ -252,9 +264,10 @@ fn run_recheck_worker<F>(
         if busy {
             break;
         }
+        remaining_after = total_items - idx as i64 - 1;
     }
     if let Ok(conn) = db0.lock() {
-        let _ = finish_recheck_job(&conn, job_id, waited_secs, busy);
+        let _ = finish_recheck_job(&conn, job_id, waited_secs, busy, remaining_after);
     }
     tracing::info!(job_id, done, "scrape-recheck finished");
 }
@@ -3991,6 +4004,8 @@ mod tests {
         let (db, job_id, todo) = recheck_fixture();
         let (started_tx, started_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let worker_calls = calls.clone();
         let worker_db = db.clone();
         let handle = std::thread::spawn(move || {
             run_recheck_worker(
@@ -3999,6 +4014,7 @@ mod tests {
                 todo,
                 0.85,
                 move |conn, track_id, _min_score, _force| {
+                    worker_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     if track_id == 1 {
                         started_tx.send(()).unwrap();
                         // 模拟用户在 propose（在飞项）期间点暂停：worker 此时持有
@@ -4039,9 +4055,71 @@ mod tests {
         handle.join().unwrap();
         assert_eq!(proposal_status_count(&db, "pending"), 3);
         assert_eq!(
-            proposal_statuses(&db).len(),
+            calls.load(std::sync::atomic::Ordering::SeqCst),
             3,
-            "已完成项不得重做，也不得漏项"
+            "每首必须恰好 propose 一次：已完成项不得重做，也不得漏项"
+        );
+    }
+
+    /// M1（#418 残留）：暂停恰好落在最后一项时，队列已跑空，收尾必须写 done；
+    /// 若仍保留 paused，`/resume` 只把状态改回 running，线程已退出 → 永久卡住。
+    #[test]
+    fn recheck_pause_on_last_item_finishes_done_not_orphan_running() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let (db, job_id, todo) = recheck_fixture();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let worker_calls = calls.clone();
+        let worker_db = db.clone();
+        let handle = std::thread::spawn(move || {
+            run_recheck_worker(
+                worker_db,
+                job_id,
+                todo,
+                0.85,
+                move |conn, track_id, _min_score, _force| {
+                    worker_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if track_id == 3 {
+                        started_tx.send(()).unwrap();
+                        // 最后一项在飞时暂停：收尾时 remaining 必须为 0。
+                        conn.execute(
+                            "UPDATE job SET status='paused', updated_at=unixepoch() WHERE id=?1",
+                            params![job_id],
+                        )
+                        .unwrap();
+                        release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                    }
+                    Ok(fake_recheck_outcome(track_id))
+                },
+            );
+        });
+
+        started_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("最后一项应进入 propose");
+        release_tx.send(()).unwrap();
+        handle.join().unwrap();
+
+        let mut state = recheck_job_state(&db, job_id);
+        if state.0 == "paused" {
+            // 模拟用户看到 paused 后点「恢复」：真实 API 只改状态，
+            // 没有线程会再回来收尾（评审实测的 running 孤儿）。
+            crate::jobs::JobHub::new(db.clone()).resume(job_id as i32);
+            std::thread::sleep(Duration::from_millis(300));
+            state = recheck_job_state(&db, job_id);
+        }
+        assert_eq!(
+            state,
+            ("done".to_string(), 3, 3),
+            "最后一项暂停时队列已空，必须直接 done，不能留下 paused/running 孤儿"
+        );
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            3,
+            "最后一项只应处理一次"
         );
     }
 

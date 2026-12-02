@@ -12,6 +12,7 @@ import {
   type JobRow,
 } from "../../api/client";
 import { useLibrary } from "../../state/library";
+import { canResumeJob } from "./jobResume";
 
 const fmtTime = (sec: number) => {
   const d = new Date(sec * 1000);
@@ -431,14 +432,14 @@ export function JobsPage() {
                       {t("原始日志", lang)}
                     </button>
                   </div>
-                  {(isActive(sel) || sel.status === "paused") && (
+                  {(isActive(sel) || canResumeJob(sel)) && (
                     <button
                       data-testid="job-pause-resume"
                       className="btn"
-                      onClick={() => void ctl(sel.status === "paused" ? "resume" : "pause")}
+                      onClick={() => void ctl(canResumeJob(sel) ? "resume" : "pause")}
                       disabled={busy}
                     >
-                      {sel.status === "paused" ? t("恢复", lang) : t("暂停", lang)}
+                      {canResumeJob(sel) ? t("恢复", lang) : t("暂停", lang)}
                     </button>
                   )}
                 </div>
