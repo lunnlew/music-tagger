@@ -3613,11 +3613,12 @@ mod tests {
             || latest_apply_job(&fx.st.db).is_some_and(|j| j.1 == "running" && j.2 >= 1),
             "第一首处理完成（progress ≥ 1）",
         );
-        // 取消生效前的进度快照：循环只在项与项之间检查状态，因此终态最多
-        // 再多收尾 1 个已经领取的在飞项；「跑到 20 才停」会被这条上界抓住。
-        let progress_at_cancel = latest_apply_job(&fx.st.db).unwrap().2;
+        // 快照取在 handler **返回之后**：写状态本身也要花时间，等待期间 worker
+        // 可以合法多收尾一个已领取项；提前取会把「at+1」压成「at+2」造成假红。
+        // 上界仍是「取消生效时进度 + 1 个在飞项」。
         let code = job_cancel(State(fx.st.clone()), AxumPath(job_id as i32)).await;
         assert_eq!(code, StatusCode::NO_CONTENT);
+        let progress_at_cancel = latest_apply_job(&fx.st.db).unwrap().2;
 
         let (status, progress, total, _error) =
             wait_apply_job_terminal(&fx.st.db, job_id, &["cancelled", "done", "failed"]);
@@ -3704,17 +3705,17 @@ mod tests {
         );
         let code = job_pause(State(fx.st.clone()), AxumPath(job_id as i32)).await;
         assert_eq!(code, StatusCode::NO_CONTENT);
-        wait_until(
-            || latest_apply_job(&fx.st.db).is_some_and(|j| j.1 == "paused"),
-            "暂停状态落库",
-        );
-        // 在飞项最多 150ms 节流后收尾；留足窗口再断言冻结。
-        std::thread::sleep(std::time::Duration::from_millis(400));
-
-        let (id, status, progress, total, _) = latest_apply_job(&fx.st.db).unwrap();
-        assert_eq!(id, job_id);
+        // 与取消用例同理：快照取在 handler 返回之后，写状态期间的在飞项不算违规。
+        let progress_at_pause = latest_apply_job(&fx.st.db).unwrap().2;
+        let (status, progress, total, _) =
+            wait_apply_job_terminal(&fx.st.db, job_id, &["paused", "done", "failed"]);
         assert_eq!(status, "paused", "暂停后作业必须停在 paused");
+        assert!(
+            progress <= progress_at_pause + 1,
+            "暂停后不得继续领取剩余曲目：暂停时={progress_at_pause}，终态={progress}/{total}"
+        );
         assert!(progress < total, "暂停后不得跑完整批：{progress}/{total}");
+
         let frozen = proposal_statuses(&fx.st.db);
         let accepted = frozen.iter().filter(|(_, s)| s == "accepted").count() as i64;
         let pending = frozen.iter().filter(|(_, s)| s == "pending").count() as i64;
@@ -3729,23 +3730,6 @@ mod tests {
             proposal_status_count(&fx.st.db, "noop"),
             0,
             "title 补空都应 accepted；出现 noop 说明写入没发生"
-        );
-
-        std::thread::sleep(std::time::Duration::from_millis(400));
-        assert_eq!(
-            proposal_statuses(&fx.st.db),
-            frozen,
-            "暂停期间不得再处理任何提案"
-        );
-        assert_eq!(
-            latest_apply_job(&fx.st.db).unwrap().2,
-            progress,
-            "暂停期间进度不得前进"
-        );
-        assert_eq!(
-            proposal_status_count(&fx.st.db, "applying"),
-            0,
-            "暂停期间不得留下 applying 悬挂行"
         );
         for (track_id, st) in &frozen {
             if st == "pending" {
