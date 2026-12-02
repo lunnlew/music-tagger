@@ -37,6 +37,10 @@ import {
  *     同一块的 `const` / `let` 绑定时才取该绑定的初始化式；其余 `const` / `let` 一律忽略。
  *     `setIdx((i) => { const next = i + 1; return i + 10; })` 必红，
  *     `const next = i + 1; return next` 仍绿。
+ *   - **块内后续赋值覆盖初始化式**（R438-L1）：`let next = i + 1; next = i + 10; return next;`
+ *     的最后生效步进是 `i + 10` 而非 `i + 1`；bindings 按源码顺序记录简单 `x = <expr>`，
+ *     解析 `return` 时取最后一次赋值 ⇒ 必红。`next = Math.min(next, max)` 这类夹取重写
+ *     不做完整数据流解析（#434 close note 的 out-of-scope 边界）。
  *   - **真实源码的变异自检从 AST 取步进表达式**（R430-L2）：不再硬编码 `Math.min(i + 1, …)`
  *     整段文本（合法重构会误红并掩盖方向 fail-open）；找不到时 `t.skip()` 并说明原因。
  *   - reasonLabel() 是纯函数，Node 24 的类型剥离让 .ts 可直接 import；
@@ -357,7 +361,31 @@ function directionExpressionsOf(node, sf) {
 }
 
 /**
- * `setIdx(...)` 实参里决定步进的**表达式节点**（R424-L1 / R430-L1）。
+ * 把回调块内一条语句中的简单赋值 `x = <expr>` 记进 bindings（R438-L1）。
+ *
+ * 只认左值是裸标识符、且该标识符已由同一块的 const/let 声明绑定的 `=`；
+ * 先递归子节点再记录本节点，使嵌套赋值按顺序生效、外层赋值最后覆盖。
+ * 箭头 / 函数 / 方法 / constructor / accessor 等函数内部是另一个作用域，整棵跳过。
+ * 复合赋值（`+=` 等）、解构赋值与 `Math.min(x, …)` 夹取求值不在范围内（#434 边界）。
+ */
+function applyAssignments(statement, bindings) {
+  const visit = (node) => {
+    if (ts.isFunctionLike(node) || ts.isClassLike(node)) return;
+    ts.forEachChild(node, visit);
+    if (
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      ts.isIdentifier(node.left) &&
+      bindings.has(node.left.text)
+    ) {
+      bindings.set(node.left.text, node.right);
+    }
+  };
+  visit(statement);
+}
+
+/**
+ * `setIdx(...)` 实参里决定步进的**表达式节点**（R424-L1 / R430-L1 / R438-L1）。
  *
  * 取表达式的方式：实参是箭头函数 / 函数表达式时，取其**返回值表达式**（简洁体直接取体，
  * 块体取第一个 `return` 的实参）；否则取实参本身。返回值外层再套 `Math.min` / `Math.max` /
@@ -370,6 +398,11 @@ function directionExpressionsOf(node, sf) {
  * `setIdx((i) => { const next = i + 1; return i + 10; })` 的诱饵常量 `i+1` 让真正的 `i+10`
  * 通过方向检查（评审 R430-L1）。现在该形态只收 `i+10` ⇒ 必红；合法的
  * `const next = i + 1; return next` 仍取 `i+1` ⇒ 仍绿。
+ *
+ * 绑定的**最后生效值**才是方向证据（R438-L1）：`let next = i + 1; next = i + 10; return next`
+ * 必须解析到 `i+10`；只认块内简单 `x = <expr>` 赋值，按语句顺序覆盖 bindings。
+ * 不解析嵌套函数体里的赋值（另一个作用域），也不试图求值 `Math.min(next, …)` 这类
+ * 夹取重写（#434 close note 的明确边界）。
  */
 function directionNodesOf(node, sf) {
   const out = [];
@@ -400,6 +433,10 @@ function directionNodesOf(node, sf) {
           }
           continue;
         }
+        // R438-L1：按源码顺序把块内简单 `x = <expr>` 记入 bindings，最后一次赋值覆盖
+        // 初始化式与前一次赋值。只改 bindings，不直接塞进候选集合——诱饵赋值仍不影响
+        // `return` 的裸标识符解析（R430-L1）。
+        applyAssignments(statement, bindings);
         if (!ts.isReturnStatement(statement) || !statement.expression) continue;
         const returned = statement.expression;
         if (ts.isIdentifier(returned) && bindings.has(returned.text)) {
@@ -431,7 +468,7 @@ function directionNodesOf(node, sf) {
   return out.filter(Boolean);
 }
 
-/** 沿 `const a = b; const b = <expr>` 链解析到真正的初始化式（防环）。 */
+/** 沿 `const a = b; const b = <expr>` 或块内 `a = <expr>`（取最后生效值）解析到真正的表达式（防环）。 */
 function resolveBinding(identifier, bindings, seen = new Set()) {
   if (seen.has(identifier.text)) return identifier;
   seen.add(identifier.text);
@@ -891,6 +928,53 @@ test("守卫自检 R424-L1：键盘步进非 ±1（i + 10 / i - 10 / i * 2）必
     ).some((problem) => problem.includes("方向")),
     `真实源码把 ↓/j 步进「${stepText}」改成「${mutatedStep}」必须报方向错误`,
   );
+});
+
+/* ---------- 回归钉：块内后续赋值参与步进解析（R438-L1，#434 边界） ---------- */
+
+// 此前 bindings 只记录 `const` / `let` 的初始化式，块内再赋值被忽略：
+// `let next = i + 1; next = i + 10; return next;` 仍取 i + 1 ⇒ 守卫假绿（14/14）；
+// 真实步进已是 i + 10。下面矩阵把「最后生效赋值」钉进候选集合，同时保住 R430-L1 诱饵过滤。
+// 边界：`next = Math.min(next, max)` 这类夹取重写不做完整数据流解析（#434 close note），
+// 本守卫只钉简单 `x = <expr>` 的最后一次赋值，不试图证明 clamp 语义。
+test("守卫自检 R438-L1：回调块内 let 的后续赋值必须作为最后生效的步进候选（重赋值 i + 10 → 红；无重赋值 → 绿）", () => {
+  const DOWN_STEP = "Math.min(i + 1, Math.max(0, items.length - 1))";
+  const cases = [
+    [
+      "R438-L1 重赋值 i + 10",
+      "{ let next = i + 1; next = i + 10; return next; }",
+      true,
+    ],
+    ["V2 正常绑定（无重赋值）", "{ let next = i + 1; return next; }", false],
+    [
+      "V1 诱饵常量 + 直接 return i + 10",
+      "{ const next = i + 1; return i + 10; }",
+      true,
+    ],
+    [
+      "诱饵重赋值不得污染真正 return 的绑定",
+      "{ let next = i + 1; let decoy = i + 1; decoy = i + 10; return next; }",
+      false,
+    ],
+  ];
+  for (const [label, expression, expectRed] of cases) {
+    const mutated = KEY_PROBE.replace(DOWN_STEP, expression);
+    assert.notEqual(mutated, KEY_PROBE, `夹具变异「${label}」未生效`);
+    const problems = queueKeyboardProblems(
+      parseProbe(mutated),
+      mutated,
+      "key-reassignment",
+    );
+    const hasDirectionProblem = problems.some((p) => p.includes("方向"));
+    if (expectRed) {
+      assert.ok(
+        hasDirectionProblem,
+        `「${label}」必须报方向错误（只看初始化式会放行重赋值），实际：${problems.join(" / ")}`,
+      );
+    } else {
+      assert.deepEqual(problems, [], `「${label}」不得误红，实际：${problems.join(" / ")}`);
+    }
+  }
 });
 
 /* ---------- 守卫自检：变异即红（夹具） ---------- */
