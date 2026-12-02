@@ -431,6 +431,21 @@ fn filter_by_policy(
     )
 }
 
+/// 全局地板 `policy.min_confidence` 对某个级别实际生效的取值。
+///
+/// L3 的门槛（0.85）天生低于地板默认值（0.90）。以前地板一律先于分级生效，
+/// 于是 L3 恒等于 L2——设置页写着「覆盖门槛更松（≥85%）」，用户选了却永远
+/// 走不到 0.85~0.90 这一段（#9 AC1「L3 不被全局地板吃掉」）。
+///
+/// 所以 L3 只由分级门槛把关；其余级别照旧吃地板：默认 0.90 与 L1/L2 相同，
+/// 调高则 L1/L2 一起收紧——那正是这条底线存在的意义。
+fn level_floor(level: crate::policy::Level, floor: f32) -> f32 {
+    match level {
+        crate::policy::Level::L3 => 0.0,
+        _ => floor,
+    }
+}
+
 /// 逐字段精度判定的纯逻辑（熔断状态由调用方给，方便单测）。
 fn filter_by_policy_with_circuit(
     changes: Vec<FieldChange>,
@@ -441,7 +456,9 @@ fn filter_by_policy_with_circuit(
     floor: f32,
 ) -> (Vec<FieldChange>, Vec<(FieldChange, String)>) {
     let conf = confidence.unwrap_or(0.0);
-    // 总门槛由调用方传入（不许低于它，不是把分数抬到门槛——抬高等于放行低分）
+    // 总门槛由调用方传入（不许低于它，不是把分数抬到门槛——抬高等于放行低分）。
+    // 但 L3 不吃这条地板，否则它永远是 L2（见 `level_floor`）。
+    let floor = level_floor(level, floor);
     let mut kept = Vec::with_capacity(changes.len());
     let mut skipped = Vec::new();
     for ch in changes {
@@ -2734,7 +2751,7 @@ mod write_guard_tests {
         assert_eq!(d["sampled"], false, "没被抽中时 sampled 应为 false");
     }
 
-    /// 总门槛：置信度低于它就一律不自动写（哪怕级别是 L3）。
+    /// 总门槛：置信度低于它就一律不自动写（L3 例外，见下一条）。
     ///
     /// 方向很重要：门槛是「不许低于」，**不是**把分数抬到门槛——
     /// 抬高等于把低分放行（实现时踩过这个坑）。
@@ -2746,12 +2763,12 @@ mod write_guard_tests {
             from: None,
             to: Some("T".into()),
         }];
-        // 0.92 分：低于总门槛 0.95 → 不写
+        // L2 门槛 0.90 + 总门槛 0.95 → 0.92 分：低于总门槛 → 不写
         let (kept, skipped) = filter_by_policy_with_circuit(
             changes.clone(),
             &tags,
             Some(0.92),
-            crate::policy::Level::L3,
+            crate::policy::Level::L2,
             mt_core::CircuitState::Auto,
             0.95,
         );
@@ -2766,13 +2783,73 @@ mod write_guard_tests {
             changes,
             &tags,
             Some(0.97),
-            crate::policy::Level::L3,
+            crate::policy::Level::L2,
             mt_core::CircuitState::Auto,
             0.95,
         );
         assert_eq!(kept2.len(), 1);
         // 默认门槛是 0.90
         assert_eq!(confidence_floor(), 0.90);
+    }
+
+    /// #9 AC1：L3 不许被全局地板吃掉。
+    ///
+    /// 地板默认 0.90 高于 L3 门槛 0.85；若地板先于分级生效，L3 在实际写入里
+    /// 恒等于 L2，用户在设置页选「L3 批量写（≥85%）」等于没选。
+    /// 这条用**真实默认地板**（0.90）钉住 0.85~0.90 这一段归 L3。
+    #[test]
+    fn l3_is_not_clamped_by_the_global_floor() {
+        let tags = mt_core::TagSet {
+            title: Some("已有标题".into()),
+            ..Default::default()
+        };
+        let changes = vec![FieldChange {
+            field: mt_core::Field::Title,
+            from: None,
+            to: Some("新标题".into()),
+        }];
+        let floor = confidence_floor();
+        assert_eq!(floor, 0.90, "这条测的就是默认地板");
+
+        // L3 + 0.86：低于地板、高于 L3 门槛 → 该写（覆盖非空字段）
+        let (kept, skipped) = filter_by_policy_with_circuit(
+            changes.clone(),
+            &tags,
+            Some(0.86),
+            crate::policy::Level::L3,
+            mt_core::CircuitState::Auto,
+            floor,
+        );
+        assert_eq!(kept.len(), 1, "L3 在 0.86 该写，不该被 0.90 的地板吃掉");
+        assert!(skipped.is_empty());
+
+        // 同一分数换 L2：地板更严，理由仍是总门槛
+        let (kept_l2, skipped_l2) = filter_by_policy_with_circuit(
+            changes.clone(),
+            &tags,
+            Some(0.86),
+            crate::policy::Level::L2,
+            mt_core::CircuitState::Auto,
+            floor,
+        );
+        assert!(kept_l2.is_empty(), "L2 在 0.86 不该写");
+        assert!(
+            skipped_l2[0].1.starts_with("policy:below_floor"),
+            "L2 的理由应是总门槛：{}",
+            skipped_l2[0].1
+        );
+
+        // L3 自己的门槛仍然生效：0.84 → 精度不足
+        let (kept_low, skipped_low) = filter_by_policy_with_circuit(
+            changes,
+            &tags,
+            Some(0.84),
+            crate::policy::Level::L3,
+            mt_core::CircuitState::Auto,
+            floor,
+        );
+        assert!(kept_low.is_empty(), "L3 自己的门槛（0.85）不能一起被豁免");
+        assert_eq!(skipped_low[0].1, "low_confidence");
     }
 
     /// 熔断期间**任何**自动写入都必须降级为建议。
