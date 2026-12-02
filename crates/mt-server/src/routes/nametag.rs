@@ -666,6 +666,75 @@ mod tests {
         assert_eq!(row_title.as_deref(), Some("晴天"), "tag 行要同步更新");
     }
 
+    /// 契约（#314，补评审轮 1 的阻塞项）：`tag` 行**部分填充**时，预览只为真正为空的
+    /// 字段报可补，采纳也只补这些空字段——「要么 apply 真的补上」这半边。
+    ///
+    /// 用一条把判定退化成「有 tag 行就整首不报可补」的变异可证明它承重：预览会说
+    /// 「没有可补的空字段」，采纳却照写（`applied=1`），两接口再次不一致。
+    #[tokio::test]
+    async fn partial_tag_row_reports_only_empty_fields_and_apply_fills_them() {
+        let st = state(
+            "03 - 周杰伦 - 晴天.flac",
+            Seed::TagRowOnly(mt_core::TagSet {
+                title: Some("旧标题".into()),
+                ..Default::default()
+            }),
+            false,
+        );
+        let res = api_nametag_preview(
+            State(st.clone()),
+            Json(serde_json::json!({ "track_ids": [1] })),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = body_json(res).await;
+        let item = &body["items"][0];
+        let mut fields: Vec<&str> = item["fillable"]
+            .as_array()
+            .expect("fillable 数组")
+            .iter()
+            .map(|v| v["field"].as_str().unwrap())
+            .collect();
+        fields.sort_unstable();
+        assert_eq!(fields, ["artist", "track_no"], "只有空字段可补：{item:?}");
+        assert!(
+            item["fillable"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|v| v["from"].is_null()),
+            "fillable 只能来自空字段：{item:?}"
+        );
+        let conflicts = item["conflicts"].as_array().expect("conflicts 数组");
+        assert_eq!(conflicts.len(), 1, "已有标题与推断值不同：{conflicts:?}");
+        assert_eq!(conflicts[0]["field"], "title");
+
+        // 采纳默认（overwrite=false）：只补 artist / track_no，已有标题不动。
+        let res = api_nametag_apply(
+            State(st.clone()),
+            Json(serde_json::json!({ "track_ids": [1] })),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = body_json(res).await;
+        assert_eq!(body["applied"], 1, "预览说可补的字段必须真的补上：{body:?}");
+        assert_eq!(body["skipped"], 0);
+        assert_eq!(body["items"][0]["outcome"], "written");
+        assert_eq!(version_count(&st), 1, "补空写入追加一行版本");
+
+        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+        let (title, artist, track_no): (Option<String>, Option<String>, Option<i64>) = conn
+            .query_row(
+                "SELECT title, artist, track_no FROM tag WHERE track_id=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(title.as_deref(), Some("旧标题"), "默认不覆盖已有标题");
+        assert_eq!(artist.as_deref(), Some("周杰伦"), "空字段补上推断值");
+        assert_eq!(track_no, Some(3), "空字段补上推断值");
+    }
+
     /// 契约：只读挂载**仍能预览**——403 只属于采纳（写路径）。若把只读闸门
     /// 抬到两个 handler 共用的位置，这条要红。
     #[tokio::test]
