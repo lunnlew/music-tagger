@@ -74,8 +74,10 @@ test("riskText keeps the existing rendering for non-finite input", () => {
 //          `for`/`for-of`/`for-in` 头部的 `let`/`const`（含解构）、`catch (r)` /
 //          `catch ({ r })`）是另一个变量，里面的赋值不算外层别名被赋值（#385 F385-02、
 //          #394 F391-03、#400 R400-M2/L2）；块级 `var` **不是**新绑定（函数作用域），
-//          同一 `var` 绑定的赋值仍判红，`var r = 0` 再声明并带初始化式同样判红
-//          （#394 F391-01、#400 R400-L1）；
+//          同一 `var` 绑定的赋值仍判红；`var r = 0` 再声明并带初始化式判红，**唯一例外**是
+//          「别名声明与再声明的初始化式都是无副作用字面量且逐字文本相同」（#416 窄口，
+//          同文本 ⇒ 同值；字面量别名本身解析不回条目路径，所以放宽不会 fail-open）
+//          （#394 F391-01、#400 R400-L1、#416）；
 //        - 块内同名 `function r() {}` / `class r {}` 是**块级**绑定：块内对 r 的引用
 //          （**不论声明在引用之前还是之后**）都指向它，不解析成外层别名；块外引用仍解析
 //          外层别名（#406 R403-R1；函数声明在块内 hoist，class 在声明前是 TDZ）；
@@ -119,8 +121,12 @@ test("riskText keeps the existing rendering for non-finite input", () => {
 //     `let`/`const`（含解构）、`catch (r)` / `catch ({ r })`）是另一个变量，里面的赋值
 //     不算外层别名被赋值（#385 F385-02、#394 F391-03、#400 R400-M2/L2）；
 //     块级 `var` 不是新绑定，同一 `var` 绑定的赋值仍判红，`var r = 0` 再声明并带
-//     初始化式同样判红（#394 F391-01、#400 R400-L1）；重复 `var` 即便两次初始化式文本相同
-//     也判红（见「已知误红边界」，#406 评审 F-1）；
+//     初始化式同样判红（#394 F391-01、#400 R400-L1）；**唯一放宽**是 #416 的可证安全窄口：
+//     别名声明与再声明的初始化式都是无副作用字面量且**逐字文本相同**（`0` / `"x"` / `true` /
+//     `null` / 无插值模板）——两侧求值都不读绑定、不调代码，同文本 ⇒ 同值；且字面量初始化的
+//     别名解析不回条目路径（`pathOf` 对字面量返回 null），徽标仍会以「实参没解析回条目 risk」
+//     判红，所以放宽不会 fail-open。非字面量即使文本相同（`var r = f(); var r = f();` /
+//     `var r = item.risk; var r = item.risk;` / 含插值模板）仍判红（#406 评审 F-1）；
 //   - 实参判定是**路径文本**匹配：形如 `item.risk` 即通过，不追 `item` 本身从哪来
 //     （局部遮蔽成对象字面量同样通过；这是旧写法的同一盲区，不是本次新引入的）；
 //   - 不认 `riskText` 自身的别名 / 命名空间导入（`import { riskText as rt }`、`R.riskText(...)`），
@@ -133,11 +139,15 @@ test("riskText keeps the existing rendering for non-finite input", () => {
 //     （#406 R403-R1）。立即调用 `((r) => riskText(r))(r)` 在实参可解析、参数未被重新赋值时
 //     按实参解析（#406 R403-R4）；解构参数 / rest 参数不做透传。
 //   - 已知的**误红**边界（fail-closed 侧的代价，改代码时可据此判断该不该动守卫）：
-//     同一作用域里**重复 `var` 声明**（哪怕两次初始化式**文本相同**：
-//     `var r = item.risk; var r = item.risk;`）仍会误红——守卫**不追踪两次声明之间的值变化**
-//     （基对象被改写 / 基名被块级绑定遮蔽 / 基名被重新赋值，取值**可能**变，重新赋值后也可能
-//     恰好相同），为避免 fail-open 一律按「覆盖别名」判红（#406 评审 F-1；有意保留的
-//     fail-closed 代价）。
+//     同一作用域里**重复 `var` 声明**且初始化式不是「同文本字面量」时仍会误红——守卫
+//     **不追踪两次声明之间的值变化**（基对象被改写 / 基名被块级绑定遮蔽 / 基名被重新赋值，
+//     取值**可能**变，重新赋值后也可能恰好相同），为避免 fail-open 一律按「覆盖别名」判红
+//     （#406 评审 F-1；有意保留的 fail-closed 代价）。#416 只放宽「两侧都是无副作用字面量
+//     且逐字文本相同」这一窄口；`var r = item.risk; var r = item.risk;`（非字面量）**仍有
+//     意误红**，本次不扩大放宽范围。
+//     另外：即使字面量窄口生效，`var r = 0; var r = 0; riskText(r)` 在**徽标整体**上仍然判红
+//     （实参 `r` 是常量，解析不回条目 risk）——这是正确的 fail-closed 结果，不是误红；
+//     放宽只在「是否算覆盖别名」这一层可观测。
 //     非立即调用函数里的同名参数（回调）仍一律不算证据（#400 R400-L2 的口径）。
 //   - 徽标定位依赖 `rv-risk` + `conf-badge` / `t("风险")` 这两个渲染标记（按类名切片精确比较）；
 //     改名会让守卫变红（响亮失败），请连同本守卫一起更新。
@@ -631,12 +641,51 @@ function isAssignmentTo(node, name) {
 }
 
 /**
+ * 无副作用字面量的**逐字文本**；不是登记的窄口字面量时返回 null（#416）。
+ *
+ * 只登记：数字 / 字符串 / 布尔 / `null` / 无插值模板。这些表达式的求值不读取任何绑定、
+ * 不调用任何代码，也没有异常，因此「逐字文本相同 ⇒ 运行时值相同」。`0` 与 `0x0` /
+ * `0` 与 `1` / `"true"` 与 `true` 的文本不同，仍按不同值处理（fail-closed）。
+ * 正则 / BigInt / `-0` / 含插值模板不登记（拿不到「无副作用」的强保证，宁可判红）。
+ */
+function sideEffectFreeLiteralText(expression) {
+  if (!expression) return null;
+  const node = unwrapExpression(expression);
+  if (!node) return null;
+  switch (node.kind) {
+    case ts.SyntaxKind.NumericLiteral:
+    case ts.SyntaxKind.StringLiteral:
+    case ts.SyntaxKind.NoSubstitutionTemplateLiteral:
+    case ts.SyntaxKind.TrueKeyword:
+    case ts.SyntaxKind.FalseKeyword:
+    case ts.SyntaxKind.NullKeyword:
+      // 逐字文本（不是规范化后的值）：`0` / `0x0`、`"x"` / `'x'` 都算不同文本。
+      return node.getText();
+    default:
+      return null;
+  }
+}
+
+/**
  * 同一函数作用域里的 `var` **再声明并带初始化式**（`var r = 0`）就是给同一个绑定重新赋值
  * （#400 R400-L1）：`var` 不产生块级新绑定，`{ var r = 0; }` 会覆盖外层别名，之后
  * `riskText(r)` 渲染的是 0 而不是条目自己的 risk。
  *
  * 绑定自身的声明必须排除（`bindingDecl`），否则每个 `var` 别名都会被误判成二次赋值；
  * `var r;`（无初始化式）不写值，仍由后续的 `r = …` 赋值分支命中。
+ *
+ * #416 的可证安全窄口：别名声明与同名再声明的初始化式**都是无副作用字面量**且
+ * **逐字文本相同**时，这次再声明写回的值与别名完全相同 ⇒ 不算「覆盖别名」。
+ * 为什么这里放宽不会 fail-open（逐条对应历史评审 F-1 的反例）：
+ *   1. 两次初始化式都是字面量 ⇒ 求值不读 `item`、不调用函数，「文本相同」即可推出
+ *      「值相同」；F-1 的 `item` 被改写 / 被块级绑定遮蔽 / 被重新赋值三类反例都要求
+ *      初始化式是**表达式**（`item.risk` / `f()`），不满足「字面量」前提，仍判红；
+ *   2. 放宽只影响「这次再声明算不算覆盖」，**不会让徽标证据变绿**：字面量初始化的别名
+ *      `r` 在 `pathOf()` 里解析不到条目路径（`pathOf(0)` 为 null，实参退回标识符 `r`），
+ *      所以 `riskText(r)` 仍会以「实参没解析回条目自己的 risk」判红——守卫不会把
+ *      「徽标渲染常量」当成合法（这是本文件存在的意义，不能被这条放宽绕过）；
+ *   3. 非字面量即使文本相同（`var r = item.risk; var r = item.risk;`、`var r = f(); var r = f();`、
+ *      含插值模板）**不放宽**，仍按 #406 评审 F-1 的结论判红（已知误红边界）。
  */
 function isVarRedeclaration(node, name, bindingDecl) {
   if (node === bindingDecl) return false;
@@ -645,11 +694,14 @@ function isVarRedeclaration(node, name, bindingDecl) {
   if (!ts.isVariableDeclarationList(list)) return false;
   if ((list.flags & ts.NodeFlags.BlockScoped) !== 0) return false; // let/const 是块级新绑定
   if (!node.initializer) return false;
-  // 注意：**不要**按「初始化式文本相同」放宽（#406 评审 F-1）。文本相同 ≠ 值相同：两次声明
-  // 之间基对象可能被改写 / 基名可能被块级绑定遮蔽 / 基名可能被重新赋值，运行时取值**可能**
-  // 已不是条目自己的 risk（也可能恰好相同），而守卫不追踪这些变化 → 那样放行等于新引入 fail-open。
-  // 代价是 `var r = item.risk; var r = item.risk;` 这类写法会**误红**（已知误红边界，
-  // 见文件头「已知误红边界」段）；方向上仍取 fail-closed。
+  // #416 可证安全窄口：两侧都是无副作用字面量且逐字文本相同 ⇒ 写回同值，不算覆盖别名。
+  // 其余（调用 / 成员访问 / 含插值模板 / 文本不同 / 无初始化式 / let / const）一律维持判红。
+  // 「为什么不会 fail-open」的完整论证见本函数上方注释。
+  if (bindingDecl && ts.isIdentifier(node.name)) {
+    const literal = sideEffectFreeLiteralText(node.initializer);
+    const aliasLiteral = sideEffectFreeLiteralText(bindingDecl.initializer);
+    if (literal !== null && aliasLiteral !== null && literal === aliasLiteral) return false;
+  }
   return bindingDeclares(node.name, name);
 }
 
@@ -2235,26 +2287,44 @@ test("守卫自检 #400 R400-L3 method / constructor / accessor 参数遮蔽不�
 //   放宽（当作等价写法放行），**第 2 轮按独立评审 rev-408 的 F-1 撤回**：文本相同 ≠ 值相同
 //   （两次声明之间基对象可被改写 / 基名可被块级绑定遮蔽 / 基名可被重新赋值，运行时取值**可能**
 //   已不是条目自己的 risk，也可能恰好相同；守卫不追踪这些变化），那样放行等于新引入 fail-open）。
-//   现在恢复判红，并把这条例进文件头「已知误红边界」（fail-closed 的已知代价）。
+//   第 3 轮按 **#416** 只交付**可证安全窄口**：两侧初始化式都是无副作用字面量且逐字文本相同时
+//   才不判「覆盖别名」（`0` / `"x"` / `true` / `null` / 无插值模板）；非字面量（含
+//   `var r = item.risk; var r = item.risk;`）仍有意误红，已登记在文件头「已知误红边界」。
 // R4（Low，fail-closed）：`((r) => riskText(r))(r)` 同名参数透传，实参恰是外层别名；旧实现
 //   一律把嵌套参数遮蔽当「不是证据」判红。修法：仅在**立即调用**且参数未被重新赋值时，把
 //   参数解析到对应的调用实参；`(…)(42)` 等其它实参仍判红。
 //
-// ---------- 变异实测记录（#406 第 2 轮；本文件共 41 条，未变异时 41 pass / 0 fail） ----------
+// ---------- 变异实测记录（#406 第 2 轮 + #416 第 3 轮；本文件共 47 条，
+//            未变异时 `tests 47 / pass 47 / fail 0`） ----------
 //
-// 命令：`cd web; node --test scripts/risk-text.test.mjs`（每次只改一处，随后恢复）。
-//   M1 回退 `findBinding` 的块级 function/class 遮蔽停查找 → **40 pass / 1 fail**
-//      （仅「#406 R403-R1 块内 function/class 声明后的同名调用」变红）
-//   M2 回退 IIFE 参数→实参映射（`parameterArgumentOf` → null）→ **40 pass / 1 fail**
-//      （仅「#406 R403-R4 同名参数透传」变红）
-//   M3 回退 `declaresNameInScope` 的块级声明扫描（function + class 整行）→ **39 pass / 2 fail**
+// 命令：`cd web; node --test scripts/zz-mut.mjs`（把本文件复制成 `zz-mut.mjs`，每次只改一处，
+// 跑完删除；不改本文件）。`#416` 的 6 条新用例（R2×4、R1×1、R4×1）加入后，计数为**实跑重算**，
+// 不沿用第 2 轮的 41 条口径。
+//   M1 回退 `findBinding` 的块级 function/class 遮蔽停查找 → **45 pass / 2 fail**
+//      （「#406 R403-R1 块内 function/class 声明后的同名调用」+「#416 R1 声明在调用之后 /
+//        switch 分支」）
+//   M2 回退 IIFE 参数→实参映射（`parameterArgumentOf` → null）→ **45 pass / 2 fail**
+//      （「#406 R403-R4 同名参数透传」+「#416 R4 参数索引 / 嵌套立即调用」）
+//   M3 回退 `declaresNameInScope` 的块级声明扫描（function + class 整行）→ **45 pass / 2 fail**
 //      （既有「#400 R400-M2」绿用例 + 「#406 R403-R1 块级绑定内的同名赋值」）
-//   M4 只回退 class 一半（`statementBindsName` 不认 class）→ **39 pass / 2 fail**
-//      （「#406 R403-R1 块内 function/class 声明后的同名调用」+「#406 R403-R1 块级绑定内的同名赋值」）
-//   M5 去掉 `var` 再声明判定（`isVarRedeclaration` 恒 false）→ **39 pass / 2 fail**
-//      （既有「#400 R400-L1」+「#406 R403-R2」）
-//   M6 把第 1 轮撤回的「初始化式文本相同即放行」加回来 → **40 pass / 1 fail**
-//      （仅「#406 R403-R2」变红——即那条 fail-open 会被这条回归钉抓住）
+//   M4 只回退 class 一半（`statementBindsName` 不认 class）→ **44 pass / 3 fail**
+//      （「#406 R403-R1 块内 function/class 声明后的同名调用」+「#406 R403-R1 块级绑定内的
+//        同名赋值」+「#416 R1 声明在调用之后（class TDZ）/ switch」）
+//   M5 去掉 `var` 再声明判定（`isVarRedeclaration` 恒 false）→ **44 pass / 3 fail**
+//      （既有「#400 R400-L1」+「#406 R403-R2」+「#416 R2 窄口之外仍判红」）
+//   M6 把第 1 轮撤回的「初始化式文本相同即放行」加回来 → **45 pass / 2 fail**
+//      （「#406 R403-R2」（F-1 反例探针）+「#416 R2 窄口之外仍判红」——即那次 fail-open 会被
+//        两处回归钉抓住）
+//   M7 删掉 #416 字面量同值放宽分支 → **45 pass / 2 fail**
+//      （仅 #416 的两条 R2 用例：「判定器 must-be-green」+「不再报『覆盖别名』」——即放宽本身
+//        被独立探针钉住；这也是「删掉对应判定必须变红」的直接证据）
+//   M8 放宽去掉「逐字文本相同」比较（只判两侧都是字面量）→ **46 pass / 1 fail**
+//      （仅「#416 R2 窄口之外仍判红」，`0` vs `0x0` 那一条——证明「同文本」是承重条件）
+//   M9 `statementListsOf` 不认 `CaseBlock`（删掉 switch 分支的语句列表）→ **46 pass / 1 fail**
+//      （仅「#416 R1 …或 switch 分支内…」——证明该新探针不是旧 R1 用例的重复覆盖）
+//   M10 `parameterArgumentOf` 固定取第 0 个实参（忽略参数索引）→ **46 pass / 1 fail**
+//      （仅「#416 R4 …参数索引 / 嵌套立即调用…」——证明实参索引映射被单独钉住）
+
 
 test("守卫自检 #406 R403-R1 块内 function/class 声明后的同名调用不得解析成外层别名", () => {
   for (const target of R371_TARGETS) {
@@ -2429,6 +2499,197 @@ test("守卫自检 #406 R403-R4 同名参数透传（IIFE 实参就是别名）�
     assert.ok(
       reassignedProblems.some((problem) => problem.includes("再次赋值")),
       `${target.where}：参数被重新赋值时必须报「别名被再次赋值」，实际：\n${reassignedProblems.join("\n")}`,
+    );
+  }
+});
+
+// ---------- #416：R2 收紧版（「字面量同值」可证安全窄口） ----------
+//
+// #406 第 1 轮曾按「初始化式文本相同即放行」，被 rev-408 F-1 否决（文本相同 ≠ 值相同）。
+// #416 只允许「别名声明与同名再声明的初始化式**都是无副作用字面量**且**逐字文本相同**」
+// 这一窄口。下面三组探针分别钉住：
+//   1. 判定器层面放宽确实生效（删除放宽分支 → 本组变红）；
+//   2. 窄口之外的 var 再声明仍判「覆盖别名」（`f()` / 含插值模板 / `0` vs `1` / `0` vs `0x0` /
+//      `var r = item.risk` 再声明 / 成员访问 vs 字面量）；
+//   3. 放宽不会 fail-open：字面量别名解析不回条目路径，徽标整体仍判红（只是不再报「覆盖别名」）。
+
+test("守卫自检 #416 R2 字面量同值 var 再声明不再算「覆盖别名」（判定器 must-be-green）", () => {
+  const literals = [
+    ["数字 0", "0"],
+    ["字符串 \"x\"", '"x"'],
+    ["true", "true"],
+    ["null", "null"],
+    ["无插值模板 `tpl`", "`tpl`"],
+  ];
+  const lines = ["function f() {"];
+  literals.forEach(([, text], index) => {
+    lines.push(`  var v${index} = ${text};`, `  var v${index} = ${text};`);
+  });
+  lines.push("}");
+  const sf = parseSource("R2LiteralProbe.tsx", lines.join("\n"));
+  const declarations = collectNodes(sf, ts.isVariableDeclaration).filter((decl) =>
+    ts.isIdentifier(decl.name),
+  );
+  literals.forEach(([label, text], index) => {
+    const name = `v${index}`;
+    const pair = declarations.filter((decl) => decl.name.text === name);
+    assert.equal(pair.length, 2, `${label}：探针必须有两个同名 var 声明`);
+    assert.equal(pair[0].initializer.getText(), text, `${label}：初始化式必须是字面量 ${text}`);
+    assert.equal(
+      isVarRedeclaration(pair[1], name, pair[0]),
+      false,
+      `${label}：字面量同值再声明不得判成「覆盖别名」（删掉 #416 放宽分支这里会变红）`,
+    );
+  });
+});
+
+test("守卫自检 #416 R2 窄口之外的 var 再声明仍判「覆盖别名」（must-be-red）", () => {
+  const cases = [
+    ["调用结果文本相同", "var r = f();", "var r = f();"],
+    ["含插值模板文本相同", "var r = `x${1}`;", "var r = `x${1}`;"],
+    ["0 vs 1", "var r = 0;", "var r = 1;"],
+    ["0 vs 0x0（同值不同文本）", "var r = 0;", "var r = 0x0;"],
+    ["true vs \"true\"", "var r = true;", 'var r = "true";'],
+    ["别名来源再声明（#406 有意误红）", "var r = item.risk;", "var r = item.risk;"],
+    ["成员访问 vs 字面量", "var r = item.risk;", "var r = 0;"],
+  ];
+  for (const [label, first, second] of cases) {
+    const sf = parseSource("R2RedProbe.tsx", `function f() {\n  ${first}\n  ${second}\n}`);
+    const pair = collectNodes(sf, ts.isVariableDeclaration).filter(
+      (decl) => ts.isIdentifier(decl.name) && decl.name.text === "r",
+    );
+    assert.equal(pair.length, 2, `${label}：探针必须有两个同名 var 声明`);
+    assert.equal(
+      isVarRedeclaration(pair[1], "r", pair[0]),
+      true,
+      `${label}：不属于「字面量同值」窄口，必须仍判「覆盖别名」（否则就是 #406 评审 F-1 的 fail-open）`,
+    );
+  }
+});
+
+test("守卫自检 #416 R2 字面量同值窄口不 fail-open：常量实参的徽标仍判红（不再报「覆盖别名」）", () => {
+  for (const target of R371_TARGETS) {
+    const problems = expectRejected(
+      target.probeSpec,
+      target.probe({ expression: "{(() => { var r = 0; var r = 0; return riskText(r); })()}" }),
+      `${target.where}字面量同值再声明后的常量实参`,
+    );
+    assert.ok(
+      !problems.some((problem) => problem.includes("再次赋值")),
+      `${target.where}：字面量同值再声明不得再报「别名被再次赋值」（#416），实际：\n${problems.join("\n")}`,
+    );
+    assert.ok(
+      problems.some((problem) => problem.includes(`条目自己的 ${target.property}`)),
+      `${target.where}：常量实参仍必须判红（放宽不能变成 fail-open），实际：\n${problems.join("\n")}`,
+    );
+  }
+});
+
+test("守卫自检 #416 R2 同作用域里的字面量同值 var 不毒化真实别名（must-be-green 夹具）", () => {
+  for (const target of R371_TARGETS) {
+    expectAccepted(
+      target.probeSpec,
+      target.probe({
+        expression:
+          `{(() => { var r = ${target.property}; var noise = 0; var noise = 0; ` +
+          "return riskText(r); })()}",
+      }),
+      `${target.where}无关的字面量同值再声明`,
+    );
+  }
+});
+
+// ---------- #416 与 #406 的交叉：R1/R4 的新增双向探针 ----------
+
+test("守卫自检 #416 R1 块级 function/class 声明在调用之后（hoist / TDZ）或 switch 分支内仍不得解析成外层别名", () => {
+  for (const target of R371_TARGETS) {
+    const redForms = [
+      [
+        "块内 function 声明在调用之后（hoist）",
+        `{(() => { const r = ${target.property}; { return riskText(r); function r() { return 42; } } })()}`,
+      ],
+      [
+        "块内 class 声明在调用之后（TDZ）",
+        `{(() => { const r = ${target.property}; { return riskText(r); class r {} } })()}`,
+      ],
+      [
+        "switch 的 CaseBlock 里 function 声明（跨 case 可见）",
+        `{(() => { const r = ${target.property}; switch (flag) { case 1: function r() { return 42; } break; case 2: return riskText(r); } })()}`,
+      ],
+    ];
+    for (const [form, expression] of redForms) {
+      const label = `${target.where}${form}`;
+      const problems = expectRejected(target.probeSpec, target.probe({ expression }), label);
+      assert.ok(
+        problems.some((problem) => problem.includes("实际解析为 r")),
+        `${label}：块级绑定不得被当成外层别名，实参必须停在标识符「r」，实际：\n${problems.join("\n")}`,
+      );
+    }
+    // 双向：声明在**兄弟块**里时不遮蔽块外的调用，仍必须解析回条目路径（不得一刀切放行）。
+    expectAccepted(
+      target.probeSpec,
+      target.probe({
+        expression:
+          `{(() => { const r = ${target.property}; { function r() { return 42; } } ` +
+          "return riskText(r); })()}",
+      }),
+      `${target.where}兄弟块内 function 声明不遮蔽块外调用`,
+    );
+  }
+});
+
+test("守卫自检 #416 R4 同名参数透传：参数索引 / 嵌套立即调用不得误红；纯遮蔽 / 非立即调用仍红", () => {
+  for (const target of R371_TARGETS) {
+    const base = target.property.split(".")[0];
+    const greenForms = [
+      [
+        "第二个参数同名透传",
+        `{(() => { const r = ${target.property}; return ((a: number, r: number) => riskText(r))(0, r); })()}`,
+      ],
+      [
+        "嵌套立即调用逐层透传",
+        `{(() => { const r = ${target.property}; return ((s: number) => ((r: number) => riskText(r))(s))(r); })()}`,
+      ],
+      [
+        "实参先经另一条别名链",
+        `{(() => { const r = ${target.property}; const q = r; return ((r: number) => riskText(r))(q); })()}`,
+      ],
+    ];
+    for (const [form, expression] of greenForms) {
+      expectAccepted(target.probeSpec, target.probe({ expression }), `${target.where}${form}`);
+    }
+    const pureShadow = expectRejected(
+      target.probeSpec,
+      target.probe({
+        expression: `{(() => { return ((r: { risk: number }) => riskText(r.risk))(${base}); })()}`,
+      }),
+      `${target.where}纯遮蔽（形参是对象，实参是条目）`,
+    );
+    assert.ok(
+      pureShadow.some((problem) => problem.includes("实际解析为 r.risk")),
+      `${target.where}：纯遮蔽必须判红且实参停在 r.risk，实际：\n${pureShadow.join("\n")}`,
+    );
+    expectRejected(
+      target.probeSpec,
+      target.probe({
+        expression:
+          `{(() => { const r = ${target.property}; const f = (r: number) => riskText(r); ` +
+          "return f(r); })()}",
+      }),
+      `${target.where}非立即调用（回调）`,
+    );
+    const reassigned = expectRejected(
+      target.probeSpec,
+      target.probe({
+        expression:
+          `{(() => { const r = ${target.property}; ` +
+          "return ((r: number) => { r = 0; return riskText(r); })(r); })()}",
+      }),
+      `${target.where}同名参数被重新赋值`,
+    );
+    assert.ok(
+      reassigned.some((problem) => problem.includes("再次赋值")),
+      `${target.where}：参数被重新赋值时必须报「别名被再次赋值」，实际：\n${reassigned.join("\n")}`,
     );
   }
 });
