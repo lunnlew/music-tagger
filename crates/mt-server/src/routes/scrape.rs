@@ -228,7 +228,7 @@ fn run_recheck_worker<F>(
             Err(e) if is_busy_error(&e) => {
                 // 源整体繁忙：这一首不是"刮削失败"，保持 pending 等恢复后重查，
                 // 并跳出循环（继续打只会白等到冷却结束）。
-                tracing::warn!(track_id, error = %e, "scrape-recheck 源繁忙，暂停本轮");
+                tracing::warn!(track_id, error = %e, "scrape-recheck 源繁忙，本轮失败，请稍后重新运行");
                 busy = true;
                 (
                     serde_json::json!({
@@ -1432,7 +1432,7 @@ fn is_busy_error(msg: &str) -> bool {
 pub(crate) enum BusyAction {
     /// 再等这么多秒后重试同一首
     Wait(u64),
-    /// 等待超出预算，收工（任务置 paused 并写明原因）
+    /// 等待超出预算，收工（任务置 failed 并写明原因；请稍后重新运行本任务）
     GiveUp,
 }
 
@@ -1456,7 +1456,7 @@ pub(crate) fn busy_action(waited: u64, remaining: Option<u64>, budget: u64) -> B
 /// 作用是把「等冷却 → 重试」的策略与真实的 sleep / 网络调用解耦，
 /// 这样策略本身可以被单测覆盖；生产路径传 `std::thread::sleep`。
 ///
-/// 返回 `None` 表示等待期间任务被暂停/取消（调用方应停止本批）。
+/// 返回 `None` 表示等待期间任务被取消（调用方应停止本批）；暂停时 tick 会原地阻塞、不返回。
 pub(crate) fn with_busy_retry<T>(
     mut op: impl FnMut() -> Result<T, String>,
     mut sleep: impl FnMut(u64),
