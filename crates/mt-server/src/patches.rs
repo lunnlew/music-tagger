@@ -2357,8 +2357,10 @@ mod write_guard_tests {
     /// #47：批量接受声明的级别必须取「当前生效级别」，不能写死 L1。
     /// 表内同时锁定 L0 / Suspended / readOnly 三道闸门：配置 → 请求级别 →
     /// 生效级别 → 准入结果，任何一环回退都会让对应新行变红。
-    /// Probation 在 `policy::decide` 里与 Auto 等价（都放行），该行只记录传播值；
-    /// 真正的熔断降级传播由 Suspended 行守护（它必须被闸门拦下）。
+    /// Probation 与 Auto 的差别只在「不许覆盖」（见 `policy::decide`）：
+    /// 该行的字段是空的（`from: None`），所以补空仍放行，这条钉的是状态传播值。
+    /// 覆盖被拒的路径由 `probation_only_fills_empty_fields` 守护，
+    /// 真正的全量降级传播由 Suspended 行守护（它必须被闸门拦下）。
     #[test]
     fn batch_accept_source_uses_effective_level_table() {
         let e = env("batch-accept-source-level");
@@ -2967,6 +2969,46 @@ mod write_guard_tests {
         );
         assert_eq!(kept.len(), 1, "空字段应可写");
         assert!(skipped.is_empty());
+    }
+
+    /// 试探期（Probation）只补空：覆盖已有值转建议、补空仍写。
+    ///
+    /// 走的是生产用的逐字段闸门（`filter_by_policy_with_circuit`），
+    /// 所以断言的跳过原因也必须准确——是「覆盖被拒」，不是「精度不够」。
+    #[test]
+    fn probation_only_fills_empty_fields() {
+        let tags = mt_core::TagSet {
+            title: Some("已有标题".into()),
+            ..Default::default()
+        };
+        let changes = vec![
+            FieldChange {
+                field: mt_core::Field::Title,
+                from: Some("已有标题".into()),
+                to: Some("新标题".into()),
+            },
+            FieldChange {
+                field: mt_core::Field::Album,
+                from: None,
+                to: Some("新专辑".into()),
+            },
+        ];
+        let (kept, skipped) = filter_by_policy_with_circuit(
+            changes,
+            &tags,
+            Some(0.99),
+            crate::policy::Level::L3,
+            mt_core::CircuitState::Probation,
+            0.0,
+        );
+        assert_eq!(kept.len(), 1, "只应保留补空的那个字段");
+        assert_eq!(kept[0].field, mt_core::Field::Album);
+        assert_eq!(skipped.len(), 1, "覆盖已有值的字段必须被拦下");
+        assert_eq!(skipped[0].0.field, mt_core::Field::Title);
+        assert_eq!(
+            skipped[0].1, "policy:overwrite_not_allowed",
+            "试探期拒绝覆盖的原因必须是覆盖被拒，不能报成精度不够"
+        );
     }
 
     /// 置信度不够时转建议（不写）。
