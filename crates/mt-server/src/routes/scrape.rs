@@ -127,6 +127,29 @@ fn recheck_wait_budget() -> u64 {
         .unwrap_or(900)
 }
 
+/// tick 之后根据 job 当前状态决定本轮内层循环怎么走。
+///
+/// 只覆盖一种竞态：`ctx.tick()` 返回后、真正领取当前 track_id 之前，作业又被
+/// 置为 paused。此时必须回到 tick 等恢复（`Repoll`），**不能**跳过或提前结束，
+/// 否则会漏项（改成 `Stop` 会丢当前曲目，改成 `Proceed` 会在暂停态继续刮削）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AfterTick {
+    /// status=running：处理当前曲目。
+    Proceed,
+    /// status=paused：回到内层循环顶部重新 tick，等恢复。
+    Repoll,
+    /// 其它（done/failed/cancelled/未知）：结束整批。
+    Stop,
+}
+
+fn after_tick(status: &str) -> AfterTick {
+    match status {
+        "running" => AfterTick::Proceed,
+        "paused" => AfterTick::Repoll,
+        _ => AfterTick::Stop,
+    }
+}
+
 /// 执行 scrape-recheck 的剩余项。
 ///
 /// 生命周期统一走 `JobCtx::tick()`：暂停时原地等待（期间保持心跳），恢复后
@@ -179,10 +202,10 @@ fn run_recheck_worker<F>(
                 )
                 .unwrap_or_else(|_| "running".into())
             };
-            match status.as_str() {
-                "running" => break,
-                "paused" => continue,
-                _ => break 'items,
+            match after_tick(&status) {
+                AfterTick::Proceed => break,
+                AfterTick::Repoll => continue,
+                AfterTick::Stop => break 'items,
             }
         }
         // 繁忙时在同一个曲目上重试：等冷却结束再打，而不是整批退出
@@ -510,11 +533,11 @@ pub(crate) async fn api_scrape_apply_all(State(st): State<AppState>) -> Response
                 }
                 (st, list)
             };
-            match status.as_str() {
-                "running" => {}
+            match after_tick(&status) {
+                AfterTick::Proceed => {}
                 // tick 与读状态之间被暂停：回到 tick 等待，不丢在飞的这一轮。
-                "paused" => continue,
-                _ => {
+                AfterTick::Repoll => continue,
+                AfterTick::Stop => {
                     tracing::info!(job_id, status = %status, "scrape-apply stopped");
                     break;
                 }
@@ -4439,6 +4462,25 @@ mod tests {
             "weird-status",
             "繁忙收尾同样只改写白名单里的状态"
         );
+    }
+
+    /// `after_tick` 真值表：running 才处理当前曲目，paused 必须回 tick 等恢复，
+    /// 其余状态一律结束整批。
+    ///
+    /// 变异自证：把 `"paused"` 的映射改成 `AfterTick::Stop`（MU1）或
+    /// `AfterTick::Proceed`（MU2），本用例必须红。修复前这两种变异跑全量
+    /// 482 用例仍全绿，说明 paused 分支没有用例可区分（`paused-arm-unreachable`）。
+    #[test]
+    fn after_tick_maps_running_paused_and_terminal_states() {
+        assert_eq!(after_tick("running"), AfterTick::Proceed);
+        assert_eq!(after_tick("paused"), AfterTick::Repoll);
+        for status in ["done", "failed", "cancelled", ""] {
+            assert_eq!(
+                after_tick(status),
+                AfterTick::Stop,
+                "{status:?} 不是 running/paused，必须结束整批"
+            );
+        }
     }
 
     /// #106 AC2（失败隔离）：单曲写入失败只标记该曲 failed，不得终止整批；
