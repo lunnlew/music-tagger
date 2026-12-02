@@ -187,18 +187,12 @@ async function expectTapTarget(page: Page, testId: string, route: string) {
 /**
  * 移动端动作栏：契约要求用 testid/role，不用 CSS class。
  * #216 缺口 2 已在 AppShell 里挂 `data-testid="mobile-action-bar"`（`.mbar`，≤900px 可见），
- * 因此这里从 annotation 变成硬断言；缺 testid 时才退回 annotation（防止误报绿）。
+ * 所以这里是**硬断言**：元素缺席直接红，不再退回 annotation
+ * （annotation 兜底等于「删掉 source 也全绿」，评审已经用反例证明过）。
  */
 async function expectMobileActionBar(page: Page, branch: Branch, route: string, visible: boolean) {
   const bar = tid(page, "mobile-action-bar");
-  if ((await bar.count()) === 0) {
-    const annotations = test.info().annotations;
-    const description = `OL-30:${branch}:${route} 缺 data-testid="mobile-action-bar"（.mbar 只在 CSS，无 JSX 元素）`;
-    if (!annotations.some((annotation) => annotation.description === description)) {
-      annotations.push({ type: "gap", description });
-    }
-    return;
-  }
+  await expect(bar, `${route}: 缺 data-testid="mobile-action-bar"（.mbar 应由 AppShell 渲染）`).toHaveCount(1);
   if (visible) {
     await expect(bar, `${route}: 移动端动作栏应在 ${branch}px 可见`).toBeVisible();
   } else {
