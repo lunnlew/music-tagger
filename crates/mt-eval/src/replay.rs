@@ -1624,7 +1624,7 @@ mod tests {
     /// [#376 / R370-02] 同一 split 里两条都带空白 ⇒ `id_trimmed_items` 必须计 **2**。
     ///
     /// 反向鉴别力：把 `id_trimmed_items += 1` 写成 `= 1`（计数塌陷）时本用例变红
-    /// （left 1 / right 2）。出厂夹具（46 张：judged 32/6、trimmed 0）永远抓不到这种塌陷，
+    /// （left 1 / right 2）。出厂夹具（61 张：judged 43/9、trimmed 0）永远抓不到这种塌陷，
     /// 单条夹具的用例也抓不到——必须同 split 两条都带空白。
     #[test]
     fn field_f1_counts_every_trimmed_item_in_the_same_split() {
@@ -1757,7 +1757,7 @@ mod tests {
     /// [#376 / R370-04] 出厂夹具（`tests/golden/candidates/v1`）的 `release_id` 都不带
     /// 首尾空白 ⇒ 两个新计数在 train / holdout 上必须都是 0。
     ///
-    /// 把这条钉在**真实夹具**上（而不是自造探针上）：出厂夹具（46 张）判了 32/6 条字段级分母，
+    /// 把这条钉在**真实夹具**上（而不是自造探针上）：出厂夹具（61 张）判了 43/9 条字段级分母，
     /// 是「既有夹具不变量」的真实落点。
     #[test]
     fn golden_fixtures_have_no_trimmed_or_unaligned_items() {
@@ -1770,6 +1770,107 @@ mod tests {
             assert_eq!(
                 stats.field_f1.id_unaligned_items, 0,
                 "{label}: 正常加载路径下 expected 必然对得上候选"
+            );
+        }
+    }
+
+    /// 出厂夹具在文档注释里承诺的计数（#427）。
+    #[derive(Debug, PartialEq, Eq)]
+    struct ShippedFixtureCounts {
+        fixtures: usize,
+        train_judged: usize,
+        holdout_judged: usize,
+        trimmed: usize,
+    }
+
+    /// 从一行 doc comment 里解析出厂夹具计数。
+    ///
+    /// 只接受两种既有句式（短句不写 `trimmed` 时按 0）：
+    /// - `N 张：judged a/b、trimmed t`
+    /// - `N 张）判了 a/b 条字段级分母`
+    fn parse_shipped_fixture_counts(comment: &str) -> ShippedFixtureCounts {
+        fn digits_then_rest(text: &str) -> (&str, &str) {
+            let end = text
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(text.len());
+            text.split_at(end)
+        }
+
+        let rest = comment
+            .split_once("出厂夹具（")
+            .expect("注释必须含「出厂夹具（」")
+            .1;
+        let (n, rest) = rest.split_once(" 张").expect("张数后必须紧跟「 张」");
+        let fixtures = n.trim().parse().expect("张数必须是数字");
+        let rest = rest
+            .strip_prefix("：judged ")
+            .or_else(|| rest.strip_prefix("）判了 "))
+            .expect("「N 张」后必须跟「：judged 」或「）判了 」");
+        let (train, rest) = rest.split_once('/').expect("judged 计数必须是 a/b");
+        let train_judged = train.parse().expect("train judged 必须是数字");
+        let (holdout, rest) = digits_then_rest(rest);
+        let holdout_judged = holdout.parse().expect("holdout judged 必须是数字");
+        let trimmed = if let Some(rest) = rest.strip_prefix("、trimmed ") {
+            let (trimmed, rest) = digits_then_rest(rest);
+            assert!(
+                rest.starts_with('）'),
+                "trimmed 计数后必须紧跟「）」: {comment}"
+            );
+            trimmed.parse().expect("trimmed 必须是数字")
+        } else {
+            assert!(
+                rest.starts_with(" 条字段级分母"),
+                "judged 计数后必须是「、trimmed N）」或「 条字段级分母」: {comment}"
+            );
+            0
+        };
+        ShippedFixtureCounts {
+            fixtures,
+            train_judged,
+            holdout_judged,
+            trimmed,
+        }
+    }
+
+    /// [#427] 两处「出厂夹具」doc comment 里的计数必须等于真实夹具集的回放结果。
+    ///
+    /// 夹具集 37→46（batch 4 / #417）时同步过这两行，46→61（batch 5 / #425）时漏了，
+    /// 于是仍写着 46 张 / judged 32/6。本用例不抄第二份数字：直接从 `load_dir` + `replay`
+    /// 重算，再和注释里写的数字比对——增删夹具、判定变化、出现 trimmed 都会转红。
+    #[test]
+    fn shipped_fixture_counts_in_doc_comments_track_real_fixtures() {
+        let albums = loaded();
+        let rep = replay(&albums);
+        let train = &rep.train_stats.field_f1;
+        let holdout = &rep.holdout_stats.field_f1;
+        let actual = ShippedFixtureCounts {
+            fixtures: albums.len(),
+            train_judged: train.judged_items,
+            holdout_judged: holdout.judged_items,
+            trimmed: train.id_trimmed_items + holdout.id_trimmed_items,
+        };
+
+        let mut documented = Vec::new();
+        for line in include_str!("replay.rs").lines() {
+            let Some(comment) = line.trim_start().strip_prefix("/// ") else {
+                continue;
+            };
+            if !comment.contains("出厂夹具（") || !comment.contains(" 张") {
+                continue;
+            }
+            documented.push(parse_shipped_fixture_counts(comment));
+        }
+
+        assert_eq!(
+            documented.len(),
+            2,
+            "两处带计数的「出厂夹具」doc comment 都必须保留；实际找到 {} 处",
+            documented.len()
+        );
+        for counts in &documented {
+            assert_eq!(
+                counts, &actual,
+                "注释里的出厂夹具计数与真实夹具集不一致（#427）：同步 replay.rs 里的两行"
             );
         }
     }
