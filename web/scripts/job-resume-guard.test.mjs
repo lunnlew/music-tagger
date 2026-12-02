@@ -246,17 +246,32 @@ test("N3a：任务中心与抽屉的恢复按钮使用同一个键（文案一�
     const btn = src.slice(start, end);
     const m = btn.match(/t\("(继续|恢复)"/);
     assert.ok(m, `${marker} 的按钮文案必须走「继续」或「恢复」键`);
-    return m[1];
+    return { key: m[1], btn };
   };
 
-  const jobsKey = keyOf(stripComments(readFileSync(jobsPagePath, "utf8")), 'data-testid="job-pause-resume"');
-  const drawerKey = keyOf(stripComments(readFileSync(drawerPath, "utf8")), 'data-testid="job-drawer-resume"');
+  const jobsBtn = keyOf(stripComments(readFileSync(jobsPagePath, "utf8")), 'data-testid="job-pause-resume"');
+  const drawerBtn = keyOf(stripComments(readFileSync(drawerPath, "utf8")), 'data-testid="job-drawer-resume"');
   assert.equal(
-    jobsKey,
-    drawerKey,
-    `任务中心用「${jobsKey}」而抽屉用「${drawerKey}」：同一条恢复动作必须用同一个键`,
+    jobsBtn.key,
+    drawerBtn.key,
+    `任务中心用「${jobsBtn.key}」而抽屉用「${drawerBtn.key}」：同一条恢复动作必须用同一个键`,
   );
-  assert.equal(jobsKey, "继续", "作业恢复统一用「继续」键（英文 Resume）");
+  assert.equal(jobsBtn.key, "继续", "作业恢复统一用「继续」键（英文 Resume）");
+
+  // R429-L2：只取按钮里「第一个出现的键」分不清它在三元表达式的哪一支。
+  // 这里把可恢复分支钉死；若有人对调成
+  // `canResumeJob(sel) ? t("暂停", lang) : t("继续", lang)`，
+  // 可恢复的作业会显示「暂停」，下面两条断言会同时变红。
+  assert.match(
+    jobsBtn.btn,
+    /canResumeJob\(\s*sel\s*\)\s*\?\s*t\("继续"/,
+    '任务中心：canResumeJob(sel) 为真的分支必须是 t("继续"（可恢复的作业显示「继续」）',
+  );
+  assert.match(
+    jobsBtn.btn,
+    /:\s*t\("暂停"/,
+    '任务中心：canResumeJob(sel) 为假的分支必须是 t("暂停"',
+  );
 });
 
 test("N3a：繁体词典也必须覆盖「继续」，不能回落到简体原文", () => {
@@ -482,8 +497,75 @@ test("N3b：进度条真值表 —— cancelled scrape 显示，其它 kind / �
   }
 });
 
-test("L3：total === 0 时进度条宽度必须是显式 0%，不得回落到 CSS 的 32%", () => {
+test("N3b：shouldShowJobProgress 真值表 —— 取消的 scrape 显示，其它 kind / 状态不显示", () => {
+  const { shouldShowJobProgress } = loadResumeHelper();
+  assert.equal(
+    typeof shouldShowJobProgress,
+    "function",
+    "jobResume.ts 必须导出 shouldShowJobProgress（守卫直接测行为，不在源码里找 token）",
+  );
+
+  const cases = [
+    [{ status: "cancelled", kind: "scrape" }, true, "取消的常驻 scrape 有真实 processed/total，必须显示"],
+    [{ status: "cancelled", kind: "scan" }, false, "取消的 scan 行为不变：不得显示"],
+    [{ status: "done", kind: "scrape" }, false, "已完成不再显示"],
+    [{ status: "paused" }, true, "暂停必须显示"],
+    [{ status: "running" }, true, "进行中必须显示"],
+    [{ status: "queued" }, true, "排队中必须显示"],
+  ];
+  for (const [job, expected, why] of cases) {
+    assert.equal(
+      shouldShowJobProgress(job),
+      expected,
+      `shouldShowJobProgress(${JSON.stringify(job)}) 应为 ${expected}（${why}）`,
+    );
+  }
+});
+
+test("N3b：任务中心进度条条件确实调用 shouldShowJobProgress（helper 对了但调用点没接上也红）", () => {
   const sf = parseJobsPage();
+  const condText = progressBarConditionText(sf);
+
+  // 结构性：条件文本（若是局部变量，已解析回初始化表达式）必须出现 helper 调用。
+  assert.match(
+    condText,
+    /\bshouldShowJobProgress\s*\(/,
+    `进度条条件必须调用 shouldShowJobProgress，而不是内联复写判定；实际条件：${condText}`,
+  );
+
+  // 行为性：把 helper 换成会记录调用的探针。其它内联判定一律为假，
+  // 这样「是否渲染」只能由 helper 的返回值决定——调用点没接上 helper 时会红。
+  const probeJob = { status: "__probe__", kind: "__probe__" };
+  const calls = [];
+  const sentinel = { via: "shouldShowJobProgress" };
+  const result = evalShowCondition(condText, {
+    j: probeJob,
+    isActive: () => false,
+    isCancelledScrape: () => false,
+    canResumeJob: () => false,
+    shouldShowJobProgress: (job) => {
+      calls.push(job);
+      return sentinel;
+    },
+  });
+
+  assert.equal(calls.length, 1, "进度条条件必须恰好调用一次 shouldShowJobProgress(j)");
+  assert.equal(calls[0], probeJob, "调用时应传入当前作业行 j");
+  assert.equal(
+    result,
+    sentinel,
+    "进度条是否渲染必须由 shouldShowJobProgress 的返回值决定",
+  );
+});
+
+/**
+ * 取任务中心进度条相关节点：外层 <div className="prog">、它的填充元素 <i>，
+ * 以及 <i> 的 style 表达式节点。
+ *
+ * 填充元素用**递归**找（只为了拿 style），它是不是「无条件直接子节点」
+ * 由 progressBarDirectChild 单独判定——两者不要混为一谈。
+ */
+function progressBarParts(sf) {
   const divs = findProgDivs(sf);
   assert.equal(divs.length, 1, '任务中心列表必须恰好有一处 <div className="prog">');
 
@@ -505,9 +587,22 @@ test("L3：total === 0 时进度条宽度必须是显式 0%，不得回落到 CS
   );
   assert.ok(styleAttr && styleAttr.initializer, "<i> 必须带 style");
   assert.ok(ts.isJsxExpression(styleAttr.initializer), "<i style={…}> 必须是 JSX 表达式");
-  const styleText = styleAttr.initializer.expression.getText(sf);
+  return { div: divs[0], bar, styleExpr: styleAttr.initializer.expression };
+}
 
-  const pSrc = findVariableInitializer(sf, "p", divs[0].getStart(sf));
+/** 进度条填充元素 <i> 是否是 <div className="prog"> 的直接子节点（未被条件包裹）。 */
+function progressBarDirectChild(sf, div) {
+  return div.children.find(
+    (child) => ts.isJsxSelfClosingElement(child) && child.tagName.getText(sf) === "i",
+  );
+}
+
+test("L3：total === 0 时进度条宽度必须是显式 0%，不得回落到 CSS 的 32%", () => {
+  const sf = parseJobsPage();
+  const { styleExpr } = progressBarParts(sf);
+  const styleText = styleExpr.getText(sf);
+
+  const pSrc = findVariableInitializer(sf, "p", styleExpr.getStart(sf));
   assert.ok(pSrc, "列表行必须定义 p（进度百分比）");
 
   const styleFor = (job) => {
@@ -526,6 +621,94 @@ test("L3：total === 0 时进度条宽度必须是显式 0%，不得回落到 CS
   assert.equal(half.width, "50%", "有 total 时宽度按真实进度计算");
   const full = styleFor({ progress: 10, total: 10 });
   assert.equal(full.width, "100%", "进度满时宽度 100%");
+});
+
+test("L3：进度条宽度不得是可缺省形态（total===0 时不得回落到 CSS 32%）", () => {
+  const sf = parseJobsPage();
+  const { styleExpr } = progressBarParts(sf);
+
+  // 形状：必须是对象字面量，而不是 `total > 0 ? { width: … } : undefined`。
+  // 后者在 total===0 时 style 缺省，会回落到 .prog i 的 CSS 默认 32%（shell.css:203）。
+  assert.ok(
+    ts.isObjectLiteralExpression(styleExpr),
+    "进度条 style 必须始终是对象字面量，不得用 `total > 0 ? { width: … } : undefined` 这种「宽度可缺省」形态",
+  );
+  const widthProp = styleExpr.properties.find(
+    (prop) => ts.isPropertyAssignment(prop) && prop.name.getText(sf) === "width",
+  );
+  assert.ok(widthProp, "style 必须显式给出 width");
+
+  // total===0 时 p 必须是 0，且宽度表达式求值为 "0%"。
+  const pSrc = findVariableInitializer(sf, "p", styleExpr.getStart(sf));
+  assert.ok(pSrc, "列表行必须定义 p（进度百分比）");
+  const p = evaluateExpr(pSrc, { j: { progress: 0, total: 0 } });
+  assert.equal(p, 0, "total===0 时 p 必须是 0");
+  const zero = evaluateExpr(styleExpr.getText(sf), { j: { progress: 0, total: 0 }, p });
+  assert.equal(zero.width, "0%", "total===0 时进度条宽度必须是 0%");
+});
+
+// R429-L3 加固：光断言 style 的形状不够——填充元素被条件包住、或 style 里混进
+// minWidth 之类的固定百分比兜底，都会画出（或不画）假进度条，而 style 本身
+// 仍然是「对象字面量 + 含 width」。
+test("L3：填充元素必须无条件直挂，style 不得有固定百分比兜底", () => {
+  const sf = parseJobsPage();
+  const { div, bar, styleExpr } = progressBarParts(sf);
+
+  // (a) <i> 必须是 div.prog 的**无条件直接子节点**。
+  //     被 `{false && …}` / `cond ? … : null` 包住时，条件为假就永远不填充。
+  const direct = progressBarDirectChild(sf, div);
+  assert.ok(
+    direct,
+    '进度条填充元素 <i> 必须是 <div className="prog"> 的无条件直接子节点：' +
+      "被 `{false && …}` / `cond ? … : null` 之类条件包裹时，条件为假就永远不填充（只剩空轨道）",
+  );
+  assert.equal(
+    direct,
+    bar,
+    "进度条里只应有一个填充元素 <i>（不允许同时存在直挂与被条件包住的两个）",
+  );
+  // 条件表达式里再包一个 <i>，同样是「有时不填充」的写法。
+  for (const child of div.children) {
+    if (!ts.isJsxExpression(child) || !child.expression) continue; // 注释类空表达式
+    let wrapped = false;
+    const visit = (node) => {
+      if (wrapped) return;
+      if (ts.isJsxSelfClosingElement(node) && node.tagName.getText(sf) === "i") {
+        wrapped = true;
+        return;
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(child.expression);
+    assert.ok(
+      !wrapped,
+      "进度条填充元素 <i> 不得被条件表达式包裹（条件为假时进度条永远不填充）",
+    );
+  }
+
+  // (b) style 只允许 width 一个属性：minWidth 之类的固定百分比兜底会压过 width，
+  //     精确复现 32% 假条。
+  assert.ok(
+    ts.isObjectLiteralExpression(styleExpr),
+    "进度条 style 必须始终是对象字面量",
+  );
+  const propNames = styleExpr.properties.map((prop) =>
+    prop.name ? prop.name.getText(sf) : prop.getText(sf),
+  );
+  assert.deepEqual(
+    propNames,
+    ["width"],
+    `进度条 style 只允许 width 一个属性，不得出现 minWidth 等固定百分比兜底` +
+      `（minWidth 会压过 width 画出至少 32% 假条）；实际属性：${propNames.join(", ")}`,
+  );
+
+  // width 的值必须由数值表达式算出，而不是写死的百分比字面量。
+  const at37 = evaluateExpr(styleExpr.getText(sf), { j: { progress: 37, total: 100 }, p: 37 });
+  assert.equal(
+    at37.width,
+    "37%",
+    "进度条宽度必须由数值表达式（p）算出，不得是写死的百分比字面量",
+  );
 });
 
 test("N3a：恢复按钮的三元分支绑定正确（可恢复 → 继续，否则 → 暂停）", () => {
