@@ -173,6 +173,8 @@ bootleg（1 张，none）。9 张里 7 张 auto、1 张 review、1 张 none，�
 `feat_collab` 8、`va_compilation` 5、`multi_disc` 8、`japanese` 6、`empty_tags` 5；
 扩展类 `wrong_year_duplicate` 5、`no_plausible_candidate` 4。8 类必检硬例每类都 ≥5 张。
 
+**维护提醒**：批次 6 起增删夹具后，必须同步 `crates/mt-eval/src/replay.rs` 两处「出厂夹具（N 张：judged a/b、trimmed t）」注释；`replay::tests::shipped_fixture_counts_in_doc_comments_track_real_fixtures` 会在数字漂移时转红（#427）。
+
 **批次 5 的 split 同样是哈希结果**：15 张里 12 张落 train、3 张落 holdout
 （`b4-live-radio-edit-single.jsonl` / `b4-live-duration-missing-candidate.jsonl` /
 `b4-short-cjk-partial-rip.jsonl`）。61 张合计 **train 49 / holdout 12（19.7%，仍低于设计上的 30%）**；
