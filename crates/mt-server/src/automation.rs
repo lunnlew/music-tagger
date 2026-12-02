@@ -26,12 +26,7 @@ pub fn circuit_state(conn: &Connection) -> CircuitState {
     }
 }
 
-/// 记一次自动写入，按 (数据源 × 置信度段 × 文件类型) 分层攒批。
-///
-/// 攒够 `audit.sample_every` 条（即「本批」）后做一次分层抽检：每层至少 1 条，
-/// 总量 `min(1% × 本批, 30)`（至少覆盖层数，硬上限 30）。
-/// 返回**当前这条**是否被抽中（供 decision_json.sampled 标记）。
-/// 一条待抽检的自动写入（进 note_auto_write_with 的入参打包）。
+/// 一条待抽检的自动写入（进 note_auto_write_at 的入参打包）。
 ///
 /// 打包是为了参数个数：散开就是 6 个 + conn + batch_size = 8 个，
 /// 超过 clippy::too_many_arguments 的上限 7（CI 里是 `-D warnings`，会直接红）。
@@ -44,6 +39,29 @@ struct AutoWriteEntry<'a> {
     file_type: &'a str,
 }
 
+/// 批次最长等待（秒）：攒不满 `audit.sample_every` 时，超过这个时长就抽检现有批次。
+///
+/// 取 1 小时：小库的一次扫描/一轮自动化通常几分钟内结束，一小时足够让它拿到第一批样本；
+/// 又不至于每来一条写入就抽一次（那会把抽检率从 1% 放大到 100%）。
+pub const BATCH_MAX_WAIT_SECS: i64 = 60 * 60;
+
+fn now_epoch() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// 记一次自动写入，按 (数据源 × 置信度段 × 文件类型) 分层攒批。
+///
+/// 攒够 `audit.sample_every` 条（即「本批」）后做一次分层抽检：每层至少 1 条，
+/// 总量 `min(1% × 本批, 30)`（至少覆盖层数，硬上限 30）。
+/// 返回**当前这条**是否被抽中（供 decision_json.sampled 标记）。
+///
+/// 小库兜底（#10 AC2）：低自动化率的库可能永远攒不满一批（`audit.sample_every`
+/// 默认 1000），抽检于是恒为零样本，精度统计与熔断形同虚设。所以批次另有**最长等待**：
+/// 超过 [`BATCH_MAX_WAIT_SECS`] 仍未攒满，就按同一套分层规则对现有批次抽一次；
+/// 之后不再有写入的库由 [`flush_stale_batch`] 在读取抽检待办时补上。
 pub fn note_auto_write(
     conn: &Connection,
     track_id: i64,
@@ -54,7 +72,7 @@ pub fn note_auto_write(
     file_type: &str,
 ) -> rusqlite::Result<bool> {
     let batch_size = crate::config::cached_i64("audit.sample_every").unwrap_or(1000);
-    note_auto_write_with(
+    note_auto_write_at(
         conn,
         AutoWriteEntry {
             track_id,
@@ -65,14 +83,30 @@ pub fn note_auto_write(
             file_type,
         },
         batch_size,
+        BATCH_MAX_WAIT_SECS,
+        now_epoch(),
     )
 }
 
-/// 可注入批次大小的实现（测试用），生产由 note_auto_write 读配置。
+/// 只攒满一批才抽检的老口径（无最长等待），测试用。
+#[cfg(test)]
 fn note_auto_write_with(
     conn: &Connection,
     entry: AutoWriteEntry<'_>,
     batch_size: i64,
+) -> rusqlite::Result<bool> {
+    note_auto_write_at(conn, entry, batch_size, 0, 0)
+}
+
+/// 可注入批次大小 / 最长等待 / 时钟的实现（测试用），生产由 note_auto_write 读配置。
+///
+/// `max_wait_secs <= 0` 关闭最长等待兜底，只剩「攒满一批」的老口径。
+fn note_auto_write_at(
+    conn: &Connection,
+    entry: AutoWriteEntry<'_>,
+    batch_size: i64,
+    max_wait_secs: i64,
+    now: i64,
 ) -> rusqlite::Result<bool> {
     if batch_size <= 0 {
         return Ok(false); // 0 = 关闭抽检
@@ -87,6 +121,14 @@ fn note_auto_write_with(
     } = entry;
     let raw = pref(conn, "audit.batch").unwrap_or_default();
     let mut batch: Vec<crate::policy::AutoWrite> = serde_json::from_str(&raw).unwrap_or_default();
+    // 批次从空变非空时记下起点；已有批次沿用旧起点（读不到就当「现在」，不立刻兜底）。
+    let batch_since = if batch.is_empty() {
+        now
+    } else {
+        pref(conn, "audit.batch_since")
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(now)
+    };
     batch.push(crate::policy::AutoWrite {
         track_id,
         version_id,
@@ -94,18 +136,34 @@ fn note_auto_write_with(
         confidence: confidence.unwrap_or(0.0),
         file_type: file_type.to_string(),
     });
-    if (batch.len() as i64) < batch_size {
+    let full = batch.len() as i64 >= batch_size;
+    let waited = max_wait_secs > 0 && now.saturating_sub(batch_since) >= max_wait_secs;
+    if !full && !waited {
         set_pref(
             conn,
             "audit.batch",
             &serde_json::to_string(&batch).unwrap_or_default(),
         )?;
+        set_pref(conn, "audit.batch_since", &batch_since.to_string())?;
         return Ok(false);
     }
 
     let picked = crate::policy::stratified_sample(&batch);
     let hit = picked.contains(&(batch.len() - 1));
-    for idx in picked {
+    flush_picked(conn, &batch, &picked, origin)?;
+    set_pref(conn, "audit.batch", "[]")?;
+    set_pref(conn, "audit.batch_since", "0")?;
+    Ok(hit)
+}
+
+/// 把选中的批次项写成抽检待办；`origin` 只进可读标签（`源|分层`）。
+fn flush_picked(
+    conn: &Connection,
+    batch: &[crate::policy::AutoWrite],
+    picked: &[usize],
+    origin: &str,
+) -> rusqlite::Result<()> {
+    for &idx in picked {
         let w = &batch[idx];
         let band = crate::policy::confidence_band(w.confidence).as_str();
         let kind = crate::policy::file_kind(&w.file_type).as_str();
@@ -119,8 +177,38 @@ fn note_auto_write_with(
             params![w.track_id, w.version_id, label],
         )?;
     }
+    Ok(())
+}
+
+/// 读路径兜底：在途批次超过最长等待就抽检并清空，返回是否发生了抽检。
+///
+/// 为什么需要它：小库可能跑完一轮自动化后再无自动写入，只靠「下一条写入」触发
+/// 兜底就仍是零样本；抽检待办列表（`pending_audit`）是用户必然经过的读路径。
+pub fn flush_stale_batch(conn: &Connection) -> rusqlite::Result<bool> {
+    flush_stale_batch_at(conn, BATCH_MAX_WAIT_SECS, now_epoch())
+}
+
+fn flush_stale_batch_at(conn: &Connection, max_wait_secs: i64, now: i64) -> rusqlite::Result<bool> {
+    if max_wait_secs <= 0 {
+        return Ok(false);
+    }
+    let raw = pref(conn, "audit.batch").unwrap_or_default();
+    let batch: Vec<crate::policy::AutoWrite> = serde_json::from_str(&raw).unwrap_or_default();
+    if batch.is_empty() {
+        return Ok(false);
+    }
+    let since = pref(conn, "audit.batch_since")
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(now);
+    if now.saturating_sub(since) < max_wait_secs {
+        return Ok(false);
+    }
+    let picked = crate::policy::stratified_sample(&batch);
+    // 读路径上没有写入时的 origin：标成 audit，界面仍能看出是兜底抽检。
+    flush_picked(conn, &batch, &picked, "audit")?;
     set_pref(conn, "audit.batch", "[]")?;
-    Ok(hit)
+    set_pref(conn, "audit.batch_since", "0")?;
+    Ok(true)
 }
 
 /// 人工判定一条抽检结果：写统计 → 推进熔断状态 → 从待办里移除。
@@ -139,6 +227,8 @@ pub fn judge(
 
 /// 待抽检的条目（最新的在前，最多 50 条）。
 pub fn pending_audit(conn: &Connection) -> Vec<serde_json::Value> {
+    // 读之前先把过期的在途批次落成待办（不引入后台定时器，见 flush_stale_batch）。
+    let _ = flush_stale_batch(conn);
     let Ok(mut stmt) = conn.prepare(
         "SELECT a.track_id, a.version_id, a.origin, a.created_at,
                 COALESCE(g.title,''), COALESCE(g.artist,''), COALESCE(g.album,''),
@@ -428,7 +518,153 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// 判定错了足够多次 → Wilson 下界跌破阈值 → 自动熔断。
+    /// 建 1 个库 + n 首曲目（audit_sample 有外键）。
+    fn seed_tracks(conn: &Connection, n: i64) {
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir, created_at) VALUES (1,'L','/m',0)",
+            [],
+        )
+        .unwrap();
+        for id in 1..=n {
+            conn.execute(
+                "INSERT INTO track (id, library_id, rel_path, path_key, file_size, mtime, duration_sec, last_seen_at)
+                 VALUES (?1,1,?2,?2,10,1,100,1)",
+                params![id, format!("{id}.flac")],
+            )
+            .unwrap();
+        }
+    }
+
+    /// 同层（musicbrainz / 0.95 / flac）的一条自动写入，批次大小与等待可注入。
+    fn auto_write_at(
+        conn: &Connection,
+        tid: i64,
+        batch_size: i64,
+        max_wait: i64,
+        now: i64,
+    ) -> bool {
+        note_auto_write_at(
+            conn,
+            AutoWriteEntry {
+                track_id: tid,
+                version_id: Some(tid),
+                origin: "policy",
+                source: "musicbrainz",
+                confidence: Some(0.95),
+                file_type: "flac",
+            },
+            batch_size,
+            max_wait,
+            now,
+        )
+        .unwrap()
+    }
+
+    /// #10 AC2：小库攒不满一批时，超过最长等待也要抽到样本（否则精度统计恒为零）。
+    #[test]
+    fn small_library_gets_sampled_after_max_wait() {
+        let (conn, dir) = db("sample-wait");
+        seed_tracks(&conn, 4);
+        let t0 = now_epoch();
+
+        // 一批要 1000 条，小库攒不满：等待窗口内一条都不抽。
+        assert!(!auto_write_at(&conn, 1, 1000, BATCH_MAX_WAIT_SECS, t0));
+        assert!(!auto_write_at(&conn, 2, 1000, BATCH_MAX_WAIT_SECS, t0 + 60));
+        assert!(!auto_write_at(
+            &conn,
+            3,
+            1000,
+            BATCH_MAX_WAIT_SECS,
+            t0 + 120
+        ));
+        assert_eq!(pending_audit(&conn).len(), 0, "未到最长等待前不抽检");
+
+        // 边界：差 1 秒不兜底。
+        assert!(
+            !flush_stale_batch_at(&conn, BATCH_MAX_WAIT_SECS, t0 + BATCH_MAX_WAIT_SECS - 1)
+                .unwrap()
+        );
+        assert_eq!(pending_audit(&conn).len(), 0, "差 1 秒不许抽");
+
+        // 写入触发：窗口满了，按现有批次（同层 4 条）抽 1 条。
+        assert!(!auto_write_at(
+            &conn,
+            4,
+            1000,
+            BATCH_MAX_WAIT_SECS,
+            t0 + BATCH_MAX_WAIT_SECS
+        ));
+        assert_eq!(pending_audit(&conn).len(), 1, "小库也要拿到样本");
+        assert_eq!(pref(&conn, "audit.batch").as_deref(), Some("[]"));
+        assert_eq!(pref(&conn, "audit.batch_since").as_deref(), Some("0"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 跑完一轮就再无写入的库：读抽检待办时也要把过期批次落成样本。
+    #[test]
+    fn stale_batch_is_flushed_on_read() {
+        let (conn, dir) = db("sample-read");
+        seed_tracks(&conn, 2);
+        let t0 = now_epoch();
+        assert!(!auto_write_at(&conn, 1, 1000, BATCH_MAX_WAIT_SECS, t0));
+        assert!(!auto_write_at(&conn, 2, 1000, BATCH_MAX_WAIT_SECS, t0 + 60));
+        // 模拟「批次攒起来后两小时没有新写入」：把起点改到两小时前。
+        set_pref(&conn, "audit.batch_since", &(t0 - 7200).to_string()).unwrap();
+
+        let got = pending_audit(&conn);
+        assert_eq!(got.len(), 1, "读待办时要兜底抽检");
+        assert!(
+            got[0]["origin"]
+                .as_str()
+                .is_some_and(|o| o.starts_with("audit|")),
+            "兜底抽检的 origin 要能看出是读路径补的"
+        );
+        assert_eq!(pref(&conn, "audit.batch").as_deref(), Some("[]"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 生产入口 note_auto_write 必须带上最长等待（接线被改成 0 时要能红）。
+    #[test]
+    fn production_entry_flushes_stale_batch() {
+        let (conn, dir) = db("sample-entry");
+        seed_tracks(&conn, 2);
+        let t0 = now_epoch();
+        assert!(!auto_write_at(&conn, 1, 1000, 0, t0));
+        set_pref(&conn, "audit.batch_since", &(t0 - 7200).to_string()).unwrap();
+
+        assert!(
+            !note_auto_write(
+                &conn,
+                2,
+                Some(2),
+                "policy",
+                "musicbrainz",
+                Some(0.95),
+                "flac"
+            )
+            .unwrap()
+        );
+        let count: i64 = conn
+            .query_row("SELECT count(*) FROM audit_sample", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 1, "生产入口必须带最长等待兜底");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 最长等待 <= 0 时回到「只认攒满一批」的老口径（关闭兜底）。
+    #[test]
+    fn max_wait_zero_disables_stale_flush() {
+        let (conn, dir) = db("sample-no-wait");
+        seed_tracks(&conn, 1);
+        let t0 = now_epoch();
+        for offset in [0, 10 * 60 * 60, 100 * 60 * 60] {
+            assert!(!auto_write_at(&conn, 1, 1000, 0, t0 + offset));
+        }
+        assert!(!flush_stale_batch_at(&conn, 0, t0 + 10 * 60 * 60).unwrap());
+        assert_eq!(pending_audit(&conn).len(), 0, "关闭兜底后不因时间抽检");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn bad_judgements_suspend_the_circuit() {
         let (conn, dir) = db("judge-bad");
