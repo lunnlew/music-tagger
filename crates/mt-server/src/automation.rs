@@ -818,6 +818,53 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// 生产链路：自动写入 → 分层抽样落待办 → 判定 → 分档统计。
+    ///
+    /// 直接手工 INSERT `audit_sample.origin` 的用例抓不到「label 的字段顺序被改反」
+    /// 这类错位（档位和类型对调后分档视图会整体错位，但其余测试全绿），
+    /// 所以这里从头走一遍 `note_auto_write_at → flush_picked → judge → breakdown`。
+    #[test]
+    fn production_chain_keeps_source_band_and_kind_in_the_right_slots() {
+        let (conn, dir) = db("stratum-chain");
+        seed_tracks(&conn, 1);
+
+        // batch_size=1：这条写入立刻触发分层抽检，并抽中自己。
+        assert!(
+            note_auto_write_at(
+                &conn,
+                AutoWriteEntry {
+                    track_id: 1,
+                    version_id: Some(1),
+                    origin: "policy",
+                    source: "musicbrainz",
+                    confidence: Some(0.96), // 档 = 0.95-0.99
+                    file_type: "flac",
+                },
+                1,
+                0,
+                now_epoch(),
+            )
+            .unwrap()
+        );
+        let pending = pending_audit(&conn);
+        assert_eq!(pending.len(), 1, "批次满一条就要抽自己进待办");
+        assert_eq!(
+            pending[0]["origin"].as_str(),
+            Some("policy|musicbrainz|0.95-0.99|flac"),
+            "待办标签的字段顺序必须是 origin|源|档|类型"
+        );
+
+        let snap = judge(&conn, 1, true).unwrap();
+        assert_eq!((snap.samples, snap.correct), (1, 1));
+        let b = breakdown(&conn).pop().expect("判定后必须产出一档");
+        assert_eq!(
+            (b.source.as_str(), b.band.as_str(), b.file_kind.as_str()),
+            ("musicbrainz", "0.95-0.99", "flac"),
+            "源的 slot 里不能是档，类型的 slot 里也不能是档"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// #10 AC1：分层键从抽检待办的 origin 里来，源名允许含分隔符，老数据一律不进分档。
     #[test]
     fn stratum_key_parses_dimensions_and_rejects_legacy_origins() {
