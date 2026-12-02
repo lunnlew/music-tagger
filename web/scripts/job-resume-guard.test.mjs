@@ -559,6 +559,26 @@ test("N3b：任务中心进度条条件确实调用 shouldShowJobProgress（help
 });
 
 /**
+ * 取 JSX 节点的标签名，兼容两种**行为等价**写法：
+ *   - 自闭合 `<i ... />`     → ts.isJsxSelfClosingElement，tagName 在节点上
+ *   - 非自闭合 `<i ...></i>` → ts.isJsxElement，tagName 在 openingElement 上
+ * 返回 null 表示不是 JSX 元素节点。
+ */
+function barTagName(n, sf) {
+  if (ts.isJsxSelfClosingElement(n)) return n.tagName.getText(sf);
+  if (ts.isJsxElement(n)) return n.openingElement.tagName.getText(sf);
+  return null;
+}
+
+/** <i> 的属性：自闭合节点直接挂在 attributes，非自闭合节点挂在 openingElement 上。 */
+function barAttributes(bar) {
+  return ts.isJsxSelfClosingElement(bar) ? bar.attributes : bar.openingElement.attributes;
+}
+
+/** 唯一的 <i> 判据，供进度条三处查找共用；不认非自闭合写法会把合法重构误判为缺失。 */
+const isBarFor = (sf) => (n) => barTagName(n, sf) === "i";
+
+/**
  * 取任务中心进度条相关节点：外层 <div className="prog">、它的填充元素 <i>，
  * 以及 <i> 的 style 表达式节点。
  *
@@ -569,11 +589,12 @@ function progressBarParts(sf) {
   const divs = findProgDivs(sf);
   assert.equal(divs.length, 1, '任务中心列表必须恰好有一处 <div className="prog">');
 
-  // 取 <div className="prog"> 里的 <i> 填充元素（自闭合标签）。
+  const isBar = isBarFor(sf);
+  // 取 <div className="prog"> 里的 <i> 填充元素（自闭合或非自闭合均可）。
   let bar = null;
   const visitBar = (node) => {
     if (bar) return;
-    if (ts.isJsxSelfClosingElement(node) && node.tagName.getText(sf) === "i") {
+    if (isBar(node)) {
       bar = node;
       return;
     }
@@ -582,7 +603,7 @@ function progressBarParts(sf) {
   visitBar(divs[0]);
   assert.ok(bar, '进度条必须有 <i> 填充元素');
 
-  const styleAttr = bar.attributes.properties.find(
+  const styleAttr = barAttributes(bar).properties.find(
     (a) => ts.isJsxAttribute(a) && a.name.getText(sf) === "style",
   );
   assert.ok(styleAttr && styleAttr.initializer, "<i> 必须带 style");
@@ -592,9 +613,8 @@ function progressBarParts(sf) {
 
 /** 进度条填充元素 <i> 是否是 <div className="prog"> 的直接子节点（未被条件包裹）。 */
 function progressBarDirectChild(sf, div) {
-  return div.children.find(
-    (child) => ts.isJsxSelfClosingElement(child) && child.tagName.getText(sf) === "i",
-  );
+  const isBar = isBarFor(sf);
+  return div.children.find((child) => isBar(child));
 }
 
 test("L3：total === 0 时进度条宽度必须是显式 0%，不得回落到 CSS 的 32%", () => {
@@ -671,9 +691,10 @@ test("L3：填充元素必须无条件直挂，style 不得有固定百分比兜
   for (const child of div.children) {
     if (!ts.isJsxExpression(child) || !child.expression) continue; // 注释类空表达式
     let wrapped = false;
+    const isBar = isBarFor(sf);
     const visit = (node) => {
       if (wrapped) return;
-      if (ts.isJsxSelfClosingElement(node) && node.tagName.getText(sf) === "i") {
+      if (isBar(node)) {
         wrapped = true;
         return;
       }
