@@ -167,7 +167,7 @@ bootleg（1 张，none）。9 张里 7 张 auto、1 张 review、1 张 none，�
 | `b4-feat-artist-alias-parens.jsonl` | `cand-feat-artist-alias-parens` | `feat_collab` | train | auto | `artist_set_similarity` 的整串包含支 → 0.9 | 中英别名 0.9760 vs 0.8170 / 0.8076；**M10** 去掉包含支 ⇒ 0.8140 输给 kkbox 0.8170（auto→review；既有 `empty-tags.jsonl` 在该变异下是 review→auto） |
 | `b4-script-album-year-suffix.jsonl` | `cand-script-album-year-suffix` | `script_variant` | train | auto | 只剥「紧邻版本标记」的年份 + 0.85 包含支 | 本地「叶惠美 (2003)」↔干净候选专辑 0.85（0.9742）；2013 Remastered 只 0.5（0.8771） |
 | `b4-japanese-bracket-title.jsonl` | `cand-japanese-bracket-title` | `japanese` | train | auto | `is_normalized_char` 丢标点（含「」）+ 跨文字无词表 | 「」包裹与裸标题 1.0（0.9940）；全罗马字 0.3510；+40 秒现场：同曲对被挡，仍有 3/6 对靠跨轨道巧合配上（0.2482） |
-| `b4-no-match-same-album-name.jsonl` | `cand-no-match-same-album-name` | `no_plausible_candidate` | train | none | 专辑名是弱证据（album 1.0 不足以 auto）+ 0.50 review 下限 | 同名不同碟 top 0.3979 < 0.50 ⇒ none；**M6** 去掉 10 秒硬约束后伴奏版（−40 秒）配上、top 0.6045 ⇒ review（如实登记：这条 none 依赖硬约束） |
+| `b4-no-match-same-album-name.jsonl` | `cand-no-match-same-album-name` | `no_plausible_candidate` | train | none | 专辑名是弱证据（album 1.0 不足以 auto）+ 0.50 review 下限 | 同名不同碟 top 0.3979 < 0.50 ⇒ none；**M6** 去掉 10 秒硬约束后伴奏版（−40 秒）配上、top 0.6040 ⇒ review（如实登记：这条 none 依赖硬约束） |
 
 批次 5 之后各类张数（合计 61）：`script_variant` 5、`short_cjk` 5、`live_remaster` 10、
 `feat_collab` 8、`va_compilation` 5、`multi_disc` 8、`japanese` 6、`empty_tags` 5；
@@ -241,7 +241,7 @@ round 2 曾追加 `b2-feat-candidate-drops-collab`（《广岛之恋》「候选
 | M3 | 0.7 宽容取消（`sb ⊂ sa → 1.0`） | 既有 **`b-feat-yuanfen`（train）**auto → review ⇒ **转红**；另有既有 `b-feat-jintian` / `feat-collab.jsonl`（holdout）也 auto → review；批次 5 的 `b4-feat-connector-with.jsonl`（train）auto → review（0.9940，与 0.9768 的独唱诱饵差 0.0172 < margin）也**转红** |
 | M4 | 0.9 宽容收紧成 0.7 | `b2-feat-local-lost-collab`：auto → review（margin 0.0774 → 0.0414）⇒ **转红** |
 | M5 | 去掉轨数罚分（`score_album`） | 61 张口径下 **13 条 train 转红**：批次 1–4 的 11 条（`script-variant.jsonl`、`b-script-fable.jsonl`、`b-script-lokjyu.jsonl`、`b2-script-mixed-candidate.jsonl`、`b-empty-shengruxiahua.jsonl`、`b2-empty-missing-album.jsonl`、`b-short-wenbie.jsonl`、`b3-multi-disc-wuyulunbi-disc2-missing.jsonl`、`b3-feat-credit-duplicate.jsonl`、`b3-japanese-limited-bonus.jsonl`、`b3-no-match-campus-bootleg.jsonl`）+ 批次 5 的 2 条（`b4-multi-disc-restart-numbering.jsonl`：诱饵 0.8552→0.9552 反超，margin 0.0062 ⇒ review；`b4-wrong-year-no-candidate-year.jsonl`：复刻版 0.8274→0.9274，margin 0.039 ⇒ review）；另有 holdout 的 `b4-live-duration-missing-candidate.jsonl` 也 auto→review（只报告）。**`b2-wrong-year-reissue-bonus.jsonl` 不受影响**（候选 track_count 与本地同为 10 ⇒ 罚分恒 0） |
-| M6 | 去掉 10 秒时长硬约束（`align::MAX_DURATION_DIFF`） | **2 条 train 判定变化**：`b3-live-duration-boundary.jsonl` auto → review（bootleg 每首 +11 秒，0.5178 → 0.9383，与正确源 0.9874 差 0.049 < margin）与批次 5 的 `b4-no-match-same-album-name.jsonl` none → review（伴奏版 −40 秒不再被挡，top 0.1025 → 0.6045）⇒ **转红**；`b2-no-match-bootleg-live` 的 top 分仍 0.0916 → 0.4620 但判 none |
+| M6 | 去掉 10 秒时长硬约束（`align::MAX_DURATION_DIFF`） | **2 条 train 判定变化**：`b3-live-duration-boundary.jsonl` auto → review（bootleg 每首 +11 秒，0.5178 → 0.9383，与正确源 0.9874 差 0.049 < margin）与批次 5 的 `b4-no-match-same-album-name.jsonl` none → review（伴奏版 −40 秒不再被挡，top 0.1025 → 0.6040）⇒ **转红**；`b2-no-match-bootleg-live` 的 top 分仍 0.0916 → 0.4620 但判 none |
 | M7 | `source_trust` 权重归零（**不补偿**，权重和变 0.94） | `b2-empty-missing-album`：auto → review（0.8464 → 0.7900）⇒ 转红——但这是**绝对分整体被压低跌破 0.80**，不是 trust 的判别力；其余条目只掉分（46 张时实测 45 条，跌幅 0.0054–0.0552，中位 0.054；含那 1 条判定变化则为 0.0054–0.0564，见「已知缺口」的实测口径） |
 | M7b | `source_trust` 权重归零但**保持权重和 1.0**（把 0.06 摊到其它维） | 61 张口径下 **1 条判定变化**：批次 5 的 `b4-wrong-year-trust-only.jsonl` auto → review（两条完全相同的重复条目 margin 0.054 → 0）⇒ **转红**；`source_trust` 权重从「零判别力覆盖」变成**有 1 条判定级覆盖** |
 | M8 | 去掉轨数罚的「本地样本 ≥3」guard（`len >= 3` → `len >= 1`） | 批次 5 的 `b4-short-cjk-partial-rip.jsonl`（holdout）auto → review（0.9940 → 0.5940）⇒ `cargo test` 因 holdout 失败样例转红；`replay-gate` 只跑 train，仍绿 |
@@ -458,7 +458,7 @@ M2 也会把 `b2-feat-local-lost-collab` 的 top 分从 0.9772 抬到 0.9952 而
 - **10 秒时长硬约束**：判定级承重样本从 1 条增至 2 条 —— `b3-live-duration-boundary.jsonl`
   （酷狗 bootleg 冒用同名专辑、每首 +11 秒：M6 下 0.5178 → 0.9383，与正确源 0.9874 差 0.049 <
   margin ⇒ auto → review）与批次 5 的 `b4-no-match-same-album-name.jsonl`（伴奏版 −40 秒：M6 下
-  top 0.1025 → 0.6045 ⇒ none → review）。这两条仍是**人工变异取证、不是 CI 门禁**（门禁只跑决策）。
+  top 0.1025 → 0.6040 ⇒ none → review）。这两条仍是**人工变异取证、不是 CI 门禁**（门禁只跑决策）。
   另一侧「候选缺时长（`duration_sec == 0`）走放行」：**订正**——此前本节写「仍无专门夹具」是错的；
   M9 去掉 `align` 的 `remote.duration_sec == 0` 放行后**既有 `b2-va-no-trackno.jsonl` 当场转红**
   （正确源 2/7 首缺时长，0.918 → 0.672）。批次 5 的 `b4-live-duration-missing-candidate.jsonl`
@@ -467,7 +467,7 @@ M2 也会把 `b2-feat-local-lost-collab` 的 top 分从 0.9772 抬到 0.9952 而
   升到 **0.4620**（离 review 阈值 0.50 只差 0.038）却仍判 `none` ⇒ `none` 这条期望几乎分不出
   「明显没有候选」与「候选有点沾边」（批次 4 的 `b3-no-match-campus-bootleg` 同理：top 0.0838
   靠轨数罚分压住，不是靠语义距离）。批次 5 的 `b4-no-match-same-album-name.jsonl` 是第一批
-  **不靠轨数罚**的 none（同名不同碟，top 0.3979 来自弱证据），但 M6 下伴奏版配上后 top 0.6045
+  **不靠轨数罚**的 none（同名不同碟，top 0.3979 来自弱证据），但 M6 下伴奏版配上后 top 0.6040
   ⇒ review ⇒ **这条 none 仍依赖时长硬约束**，一并如实登记。提高分辨率需要更细的 `none` 口径
   （例如给 none 记一个分数上限），本轮没做。
 - **`source_trust` 权重：批次 5 起有 1 条判定级覆盖；不补偿变体 1 条（非判别力）**：
