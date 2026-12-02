@@ -558,8 +558,8 @@ test("N3b：任务中心进度条条件确实调用 shouldShowJobProgress（help
   );
 });
 
-test("L3：total === 0 时进度条宽度必须是显式 0%，不得回落到 CSS 的 32%", () => {
-  const sf = parseJobsPage();
+/** 取任务中心进度条 <i> 的 style 表达式节点（`<i style={…}>`）。 */
+function progressBarStyleExpression(sf) {
   const divs = findProgDivs(sf);
   assert.equal(divs.length, 1, '任务中心列表必须恰好有一处 <div className="prog">');
 
@@ -581,9 +581,15 @@ test("L3：total === 0 时进度条宽度必须是显式 0%，不得回落到 CS
   );
   assert.ok(styleAttr && styleAttr.initializer, "<i> 必须带 style");
   assert.ok(ts.isJsxExpression(styleAttr.initializer), "<i style={…}> 必须是 JSX 表达式");
-  const styleText = styleAttr.initializer.expression.getText(sf);
+  return styleAttr.initializer.expression;
+}
 
-  const pSrc = findVariableInitializer(sf, "p", divs[0].getStart(sf));
+test("L3：total === 0 时进度条宽度必须是显式 0%，不得回落到 CSS 的 32%", () => {
+  const sf = parseJobsPage();
+  const styleExpr = progressBarStyleExpression(sf);
+  const styleText = styleExpr.getText(sf);
+
+  const pSrc = findVariableInitializer(sf, "p", styleExpr.getStart(sf));
   assert.ok(pSrc, "列表行必须定义 p（进度百分比）");
 
   const styleFor = (job) => {
@@ -602,6 +608,30 @@ test("L3：total === 0 时进度条宽度必须是显式 0%，不得回落到 CS
   assert.equal(half.width, "50%", "有 total 时宽度按真实进度计算");
   const full = styleFor({ progress: 10, total: 10 });
   assert.equal(full.width, "100%", "进度满时宽度 100%");
+});
+
+test("L3：进度条宽度不得是可缺省形态（total===0 时不得回落到 CSS 32%）", () => {
+  const sf = parseJobsPage();
+  const styleExpr = progressBarStyleExpression(sf);
+
+  // 形状：必须是对象字面量，而不是 `total > 0 ? { width: … } : undefined`。
+  // 后者在 total===0 时 style 缺省，会回落到 .prog i 的 CSS 默认 32%（shell.css:203）。
+  assert.ok(
+    ts.isObjectLiteralExpression(styleExpr),
+    "进度条 style 必须始终是对象字面量，不得用 `total > 0 ? { width: … } : undefined` 这种「宽度可缺省」形态",
+  );
+  const widthProp = styleExpr.properties.find(
+    (prop) => ts.isPropertyAssignment(prop) && prop.name.getText(sf) === "width",
+  );
+  assert.ok(widthProp, "style 必须显式给出 width");
+
+  // total===0 时 p 必须是 0，且宽度表达式求值为 "0%"。
+  const pSrc = findVariableInitializer(sf, "p", styleExpr.getStart(sf));
+  assert.ok(pSrc, "列表行必须定义 p（进度百分比）");
+  const p = evaluateExpr(pSrc, { j: { progress: 0, total: 0 } });
+  assert.equal(p, 0, "total===0 时 p 必须是 0");
+  const zero = evaluateExpr(styleExpr.getText(sf), { j: { progress: 0, total: 0 }, p });
+  assert.equal(zero.width, "0%", "total===0 时进度条宽度必须是 0%");
 });
 
 test("N3a：恢复按钮的三元分支绑定正确（可恢复 → 继续，否则 → 暂停）", () => {

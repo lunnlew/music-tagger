@@ -399,8 +399,8 @@ export function JobsPage() {
                       </div>
                       {shouldShowJobProgress(j) && (
                         <div className="prog">
-                          {/* 宽度必须是明确值：total===0 时 p 已是 0，若给 undefined 会回落到
-                              .prog i 的 CSS 默认 32%（shell.css:203），画出假进度条。 */}
+                          {/* 宽度必须始终是明确值：total===0 时 p 已是 0，不再依赖
+                              .prog i 的 CSS 默认 32%（shell.css:203）兜底，避免画出假进度条。 */}
                           <i style={{ width: `${p}%` }} />
                         </div>
                       )}
