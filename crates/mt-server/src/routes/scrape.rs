@@ -2120,6 +2120,272 @@ mod tests {
         }
     }
 
+    /// 轮询等待谓词成立（20ms × 250 ≈ 5s）；超时 panic 带上下文。
+    fn wait_until(mut predicate: impl FnMut() -> bool, what: &str) {
+        for _ in 0..250 {
+            if predicate() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("等待超时：{what}");
+    }
+
+    /// 最近一条 scrape-apply 任务：(id, status, progress, total, error)。
+    fn latest_apply_job(
+        db: &std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>,
+    ) -> Option<(i64, String, i64, i64, String)> {
+        let conn = db.lock().unwrap_or_else(|e| e.into_inner());
+        conn.query_row(
+            "SELECT id, status, progress, total, COALESCE(error, '') FROM job
+             WHERE kind='scrape-apply' ORDER BY id DESC LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .ok()
+    }
+
+    /// 等 apply 任务出现（worker 在 spawn 之后才建 job 行）。
+    fn wait_new_apply_job(
+        db: &std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>,
+    ) -> (i64, String, i64) {
+        for _ in 0..250 {
+            if let Some((id, status, progress, _, _)) = latest_apply_job(db) {
+                return (id, status, progress);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("scrape-apply 任务 5 秒内未创建");
+    }
+
+    /// 等 apply 任务真正静止：终态 + 无 `applying` 行 + 进度连续一个静默窗不变。
+    ///
+    /// 「连续两次读数相同」不够：循环每项之间还有 150ms 节流，取消晚生效的
+    /// 实现可能刚好卡在两次读数之间继续领取下一项。静默窗取 500ms（>3×节流），
+    /// 任何后续领取都会在窗口内改变进度，从而重置观察。
+    fn wait_apply_job_terminal(
+        db: &std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>,
+        job_id: i64,
+        terminal: &[&str],
+    ) -> (String, i64, i64, String) {
+        const QUIET: std::time::Duration = std::time::Duration::from_millis(500);
+        let mut last: Option<((String, i64, i64), std::time::Instant)> = None;
+        for _ in 0..2000 {
+            let job = latest_apply_job(db);
+            let applying = proposal_status_count(db, "applying");
+            let now = std::time::Instant::now();
+            let terminal_read = match job {
+                Some((id, status, progress, total, error))
+                    if id == job_id && terminal.contains(&status.as_str()) && applying == 0 =>
+                {
+                    Some((status, progress, total, error))
+                }
+                _ => None,
+            };
+            if let Some((status, progress, total, error)) = terminal_read {
+                let sig = (status.clone(), progress, total);
+                match &last {
+                    Some((seen, since)) if *seen == sig => {
+                        if now.duration_since(*since) >= QUIET {
+                            return (status, progress, total, error);
+                        }
+                    }
+                    _ => last = Some((sig, now)),
+                }
+            } else {
+                last = None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!(
+            "scrape-apply job {job_id} 40 秒内未静止到终态 {terminal:?}：{:?}（applying={}）",
+            latest_apply_job(db),
+            proposal_status_count(db, "applying")
+        );
+    }
+
+    fn proposal_status_count(
+        db: &std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>,
+        status: &str,
+    ) -> i64 {
+        let conn = db.lock().unwrap_or_else(|e| e.into_inner());
+        conn.query_row(
+            "SELECT count(*) FROM scrape_proposal WHERE status=?1",
+            params![status],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    /// 提案状态快照：track_id → status，按 track_id 排序（用于比对暂停前后）。
+    fn proposal_statuses(
+        db: &std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>,
+    ) -> Vec<(i64, String)> {
+        let conn = db.lock().unwrap_or_else(|e| e.into_inner());
+        let mut stmt = conn
+            .prepare("SELECT track_id, status FROM scrape_proposal ORDER BY track_id")
+            .unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    }
+
+    fn tag_version_count(
+        db: &std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>,
+        track_id: i64,
+    ) -> i64 {
+        let conn = db.lock().unwrap_or_else(|e| e.into_inner());
+        conn.query_row(
+            "SELECT count(*) FROM tag_version WHERE track_id=?1",
+            params![track_id],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    fn tag_title(
+        db: &std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>,
+        track_id: i64,
+    ) -> Option<String> {
+        let conn = db.lock().unwrap_or_else(|e| e.into_inner());
+        conn.query_row(
+            "SELECT title FROM tag WHERE track_id=?1",
+            params![track_id],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .ok()
+        .flatten()
+    }
+
+    /// schema 驱动的全库快照：枚举 `sqlite_master` 的每张普通表，逐行折叠成
+    /// `(table, rows, hash)`。用于证明只读路径没有写**任何**表，而不是只挑几张
+    /// 关键表数一数（漏表就等于给未来新增的写入面留后门）。
+    fn full_db_snapshot(
+        db: &std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>,
+    ) -> Vec<(String, i64, u64)> {
+        use std::hash::{Hash, Hasher};
+
+        let conn = db.lock().unwrap_or_else(|e| e.into_inner());
+        let tables: Vec<String> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT name FROM sqlite_master WHERE type='table'
+                     AND name NOT LIKE 'sqlite_%' ORDER BY name",
+                )
+                .unwrap();
+            stmt.query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        tables
+            .into_iter()
+            .map(|table| {
+                let columns: Vec<String> = {
+                    let mut stmt = conn
+                        .prepare(&format!("PRAGMA table_info(\"{table}\")"))
+                        .unwrap();
+                    stmt.query_map([], |r| r.get::<_, String>(1))
+                        .unwrap()
+                        .collect::<Result<_, _>>()
+                        .unwrap()
+                };
+                let expr = columns
+                    .iter()
+                    .map(|c| format!("quote(\"{c}\")"))
+                    .collect::<Vec<_>>()
+                    .join("||'|'||");
+                let mut stmt = conn
+                    .prepare(&format!("SELECT {expr} FROM \"{table}\" ORDER BY 1"))
+                    .unwrap();
+                let rows = stmt
+                    .query_map([], |r| r.get::<_, Option<String>>(0))
+                    .unwrap();
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                let mut count = 0i64;
+                for row in rows {
+                    row.unwrap().unwrap_or_default().hash(&mut hasher);
+                    count += 1;
+                }
+                (table, count, hasher.finish())
+            })
+            .collect()
+    }
+
+    /// 批量 apply 端到端夹具：每条 `(track_id, score)` 预置一条 title 补空提案
+    /// （tag.title 为空 → L1「只补空」放行，确实会写库）。`cover_at` 非空让
+    /// 自动补封面提前返回，测试全程离线。
+    struct ApplyFixture {
+        _no_workers: NoWorkersGuard,
+        _dir: DirGuard,
+        st: AppState,
+    }
+
+    async fn apply_fixture(name: &str, tracks: &[(i64, f64)]) -> ApplyFixture {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "mt-scrape-batch-{name}-{}-{seq}",
+            std::process::id()
+        ));
+        let dir_guard = DirGuard::install(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("t.db");
+        let conn = mt_db::open_migrated(&db_path).unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/music')",
+            [],
+        )
+        .unwrap();
+        for (id, score) in tracks {
+            conn.execute(
+                "INSERT INTO track (id, library_id, rel_path, path_key, cover_at)
+                 VALUES (?1, 1, ?2, ?2, 1)",
+                params![id, format!("t{id}.mp3")],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO scrape_proposal
+                    (track_id, status, score, payload, retry_count, next_retry_at, fp_miss_retried, updated_at)
+                 VALUES (?1, 'pending', ?2, ?3, 0, 0, 0, unixepoch())",
+                params![
+                    id,
+                    *score,
+                    serde_json::json!({
+                        "ok": false,
+                        "proposals": [{
+                            "field": "title",
+                            "from": null,
+                            "to": format!("t{id}-title"),
+                            "source": "qq",
+                        }],
+                        "score": score,
+                        "reason": "文本召回",
+                    })
+                    .to_string()
+                ],
+            )
+            .unwrap();
+        }
+        let db = std::sync::Arc::new(std::sync::Mutex::new(conn));
+        let st = AppState {
+            data_dir: dir.clone(),
+            db_path,
+            music_dir: None,
+            read_only: false,
+            db: db.clone(),
+            auth: std::sync::Arc::new(crate::auth::Auth::new(None, None, false)),
+            jobs: crate::jobs::JobHub::new(db),
+            cancel: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+        };
+        ApplyFixture {
+            _no_workers: NoWorkersGuard::install().await,
+            _dir: dir_guard,
+            st,
+        }
+    }
+
     fn tag_db(rows: &[(i64, &str, &str)]) -> rusqlite::Connection {
         let c = rusqlite::Connection::open_in_memory().unwrap();
         c.execute_batch(
@@ -3322,6 +3588,259 @@ mod tests {
         // 目录清理交给 DirGuard::drop 的有界重试，不再在这里固定 sleep 赌后台收尾。
     }
 
+    /// #106 AC2（取消）：批量接受中途取消后必须**立刻**停止领取剩余曲目 ——
+    /// 终态进度不得超过「取消生效时进度 + 1 个在飞项」；剩余提案保持 pending，
+    /// 不再写 tag / tag_version。取消走真实 HTTP handler
+    /// （job_cancel → JobHub::cancel → 未注册任务落库），与任务中心按钮同一路径。
+    #[tokio::test]
+    async fn apply_all_cancel_mid_batch_stops_remaining_and_keeps_counts_consistent() {
+        use crate::routes::jobs::job_cancel;
+        use axum::body::to_bytes;
+        use axum::extract::Path as AxumPath;
+
+        // 20 首：取消若失效会跑到 20，与「取消前进度 + 1」的上界有足够区分度。
+        let tracks: Vec<(i64, f64)> = (1..=20)
+            .map(|id| (id, 1.0 - (id - 1) as f64 * 0.001))
+            .collect();
+        let fx = apply_fixture("cancel", &tracks).await;
+        let res = api_scrape_apply_all(State(fx.st.clone())).await;
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(res.into_body(), 1_000_000).await.unwrap()).unwrap();
+        assert_eq!(body["queued"], 20, "夹具 20 首都应进本批：{body}");
+
+        let (job_id, _, _) = wait_new_apply_job(&fx.st.db);
+        wait_until(
+            || latest_apply_job(&fx.st.db).is_some_and(|j| j.1 == "running" && j.2 >= 1),
+            "第一首处理完成（progress ≥ 1）",
+        );
+        // 快照取在 handler **返回之后**：写状态本身也要花时间，等待期间 worker
+        // 可以合法多收尾一个已领取项；提前取会把「at+1」压成「at+2」造成假红。
+        // 上界仍是「取消生效时进度 + 1 个在飞项」。
+        let code = job_cancel(State(fx.st.clone()), AxumPath(job_id as i32)).await;
+        assert_eq!(code, StatusCode::NO_CONTENT);
+        let progress_at_cancel = latest_apply_job(&fx.st.db).unwrap().2;
+
+        let (status, progress, total, _error) =
+            wait_apply_job_terminal(&fx.st.db, job_id, &["cancelled", "done", "failed"]);
+        assert_eq!(
+            status, "cancelled",
+            "取消是用户显式动作，终态不能被后台收尾改写成 done/failed"
+        );
+        assert_eq!(total, 20, "取消不改本批预算 total");
+        assert!(
+            progress <= progress_at_cancel + 1,
+            "取消后不得继续领取剩余曲目：取消时={progress_at_cancel}，终态={progress}/{total}"
+        );
+        assert!(progress < total, "取消不得跑完整批");
+
+        let statuses = proposal_statuses(&fx.st.db);
+        let accepted = statuses.iter().filter(|(_, s)| s == "accepted").count() as i64;
+        let pending = statuses.iter().filter(|(_, s)| s == "pending").count() as i64;
+        let failed = statuses.iter().filter(|(_, s)| s == "failed").count() as i64;
+        assert_eq!(
+            accepted, progress,
+            "进度必须等于已接受数（不能把取消算成处理）"
+        );
+        assert_eq!(pending, total - progress, "剩余曲目必须原样待在 pending");
+        assert_eq!(failed, 0, "正常写入路径不该出现 failed");
+        assert_eq!(
+            proposal_status_count(&fx.st.db, "applying"),
+            0,
+            "终态不得留下 applying 悬挂行"
+        );
+        assert_eq!(
+            proposal_status_count(&fx.st.db, "noop"),
+            0,
+            "title 补空都应 accepted；出现 noop 说明写入没发生"
+        );
+        for (track_id, st) in &statuses {
+            if st == "pending" {
+                assert_eq!(
+                    tag_version_count(&fx.st.db, *track_id),
+                    0,
+                    "取消后曲目 {track_id} 不得产生任何版本写入"
+                );
+                assert!(
+                    tag_title(&fx.st.db, *track_id).is_none(),
+                    "取消后曲目 {track_id} 不得写 tag"
+                );
+            }
+        }
+    }
+
+    /// #106 AC2（暂停）：暂停在「项与项之间」生效 —— 在飞项可收尾，但不得再
+    /// 领取下一项；暂停期间状态与进度必须冻结，剩余项原样 pending。
+    ///
+    /// 范围边界：`scrape-apply` 的 **resume 续跑未被本用例覆盖** —— 该作业在
+    /// 暂停时线程即退出，resume 只改状态不重新派发（缺陷见 #418）；
+    /// 通用任务控制的 resume 语义由 `jobs::tests::pause_stops_progress_and_resume_continues`
+    /// 与 `tests::job_tick_follows_status_lifecycle` 锁定。
+    #[tokio::test]
+    async fn apply_all_pause_mid_batch_halts_without_touching_remaining_items() {
+        use crate::routes::jobs::job_pause;
+        use axum::body::to_bytes;
+        use axum::extract::Path as AxumPath;
+
+        let fx = apply_fixture(
+            "pause",
+            &[
+                (1, 1.0),
+                (2, 0.99),
+                (3, 0.98),
+                (4, 0.97),
+                (5, 0.96),
+                (6, 0.95),
+            ],
+        )
+        .await;
+        let res = api_scrape_apply_all(State(fx.st.clone())).await;
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(res.into_body(), 1_000_000).await.unwrap()).unwrap();
+        assert_eq!(body["queued"], 6, "夹具 6 首都应进本批：{body}");
+
+        let (job_id, _, _) = wait_new_apply_job(&fx.st.db);
+        wait_until(
+            || latest_apply_job(&fx.st.db).is_some_and(|j| j.1 == "running" && j.2 >= 1),
+            "第一首处理完成（progress ≥ 1）",
+        );
+        let code = job_pause(State(fx.st.clone()), AxumPath(job_id as i32)).await;
+        assert_eq!(code, StatusCode::NO_CONTENT);
+        // 与取消用例同理：快照取在 handler 返回之后，写状态期间的在飞项不算违规。
+        let progress_at_pause = latest_apply_job(&fx.st.db).unwrap().2;
+        let (status, progress, total, _) =
+            wait_apply_job_terminal(&fx.st.db, job_id, &["paused", "done", "failed"]);
+        assert_eq!(status, "paused", "暂停后作业必须停在 paused");
+        assert!(
+            progress <= progress_at_pause + 1,
+            "暂停后不得继续领取剩余曲目：暂停时={progress_at_pause}，终态={progress}/{total}"
+        );
+        assert!(progress < total, "暂停后不得跑完整批：{progress}/{total}");
+
+        let frozen = proposal_statuses(&fx.st.db);
+        let accepted = frozen.iter().filter(|(_, s)| s == "accepted").count() as i64;
+        let pending = frozen.iter().filter(|(_, s)| s == "pending").count() as i64;
+        assert_eq!(accepted, progress, "进度必须等于已接受数");
+        assert_eq!(pending, total - progress, "剩余曲目必须原样待在 pending");
+        assert_eq!(
+            proposal_status_count(&fx.st.db, "applying"),
+            0,
+            "暂停冻结时不得留下 applying 悬挂行"
+        );
+        assert_eq!(
+            proposal_status_count(&fx.st.db, "noop"),
+            0,
+            "title 补空都应 accepted；出现 noop 说明写入没发生"
+        );
+        for (track_id, st) in &frozen {
+            if st == "pending" {
+                assert_eq!(
+                    tag_version_count(&fx.st.db, *track_id),
+                    0,
+                    "暂停后曲目 {track_id} 不得产生任何版本写入"
+                );
+            }
+        }
+    }
+
+    /// #106 AC2（失败隔离）：单曲写入失败只标记该曲 failed，不得终止整批；
+    /// 其余曲目照常 accepted 并真的写库，job 终态 failed、失败计数进 error。
+    /// 注入方式与既有 `apply_all_patch_error_*` 一致：只在测试库装触发器。
+    #[tokio::test]
+    async fn apply_all_isolates_single_item_failure_and_finishes_other_items() {
+        use axum::body::to_bytes;
+
+        // 分数必须都过精度门控：低分会被「保留待确认」而不是 accepted，
+        // 那样就无法区分「失败隔离」与「分级拦下」。
+        let fx = apply_fixture("isolate", &[(1, 1.0), (2, 0.99), (3, 0.98)]).await;
+        {
+            let conn = fx.st.db.lock().unwrap_or_else(|e| e.into_inner());
+            conn.execute_batch(
+                "CREATE TRIGGER inject_track1_failure BEFORE INSERT ON tag_version
+                 WHEN NEW.track_id = 1
+                 BEGIN SELECT RAISE(ABORT, 'injected failure for track 1'); END;",
+            )
+            .unwrap();
+        }
+        let res = api_scrape_apply_all(State(fx.st.clone())).await;
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(res.into_body(), 1_000_000).await.unwrap()).unwrap();
+        assert_eq!(body["queued"], 3, "夹具 3 首都应进本批：{body}");
+
+        let (job_id, _, _) = wait_new_apply_job(&fx.st.db);
+        let (status, progress, total, error) =
+            wait_apply_job_terminal(&fx.st.db, job_id, &["failed", "done"]);
+        assert_eq!(status, "failed", "有失败项不得谎报 done：{error}");
+        assert_eq!((progress, total), (3, 3), "失败项也计入已处理/本批总数");
+        assert!(
+            error.contains("1 首写入失败"),
+            "失败计数应写进 job.error：{error}"
+        );
+
+        let statuses = proposal_statuses(&fx.st.db);
+        // 结构化计数优先：job.error 只是给用户看的辅助文案。
+        assert_eq!(
+            statuses.iter().filter(|(_, s)| s == "failed").count(),
+            1,
+            "只有注入失败的那一首应计 failed：{statuses:?}"
+        );
+        assert_eq!(
+            statuses.iter().filter(|(_, s)| s == "accepted").count(),
+            2,
+            "另外两首必须 accepted：{statuses:?}"
+        );
+        assert_eq!(
+            proposal_status_count(&fx.st.db, "applying"),
+            0,
+            "终态不得留下 applying 悬挂行"
+        );
+        assert_eq!(
+            proposal_status_count(&fx.st.db, "pending"),
+            0,
+            "整批跑完后不得有残留 pending"
+        );
+        assert_eq!(
+            proposal_status_count(&fx.st.db, "noop"),
+            0,
+            "有实际字段写入的项不应落 noop"
+        );
+        let status_of = |track_id: i64| {
+            statuses
+                .iter()
+                .find(|(id, _)| *id == track_id)
+                .map(|(_, s)| s.as_str())
+                .unwrap_or("<missing>")
+        };
+        assert_eq!(status_of(1), "failed", "失败项必须落 failed 供退避重试");
+        assert_eq!(status_of(2), "accepted", "前面的失败不得拖垮后续曲目");
+        assert_eq!(status_of(3), "accepted", "整批必须继续跑完");
+        // 一次失败不能回滚整批：只有失败曲没有版本，其余两项各有一条。
+        assert_eq!(tag_version_count(&fx.st.db, 1), 0);
+        assert_eq!(tag_version_count(&fx.st.db, 2), 1);
+        assert_eq!(tag_version_count(&fx.st.db, 3), 1);
+        assert_eq!(tag_title(&fx.st.db, 2).as_deref(), Some("t2-title"));
+        assert_eq!(tag_title(&fx.st.db, 3).as_deref(), Some("t3-title"));
+        assert!(tag_title(&fx.st.db, 1).is_none(), "失败曲不得写 tag");
+
+        // 失败 payload 保留原提案（retry-failed 闭环依赖）并落退避信息。
+        let (payload, retry_count, next_retry_at): (String, i64, i64) = {
+            let conn = fx.st.db.lock().unwrap_or_else(|e| e.into_inner());
+            conn.query_row(
+                "SELECT payload, retry_count, next_retry_at FROM scrape_proposal WHERE track_id=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap()
+        };
+        let p: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(p["error"], true);
+        assert_eq!(
+            p["proposals"][0]["to"], "t1-title",
+            "失败不能清空原提案，否则 retry-failed 后无字段可写"
+        );
+        assert!(retry_count >= 1, "写失败必须递增 retry_count");
+        assert!(next_retry_at > 0, "写失败必须持久化 next_retry_at");
+    }
+
     #[test]
     fn unified_selection_ranks_candidates_with_core_engine() {
         let hits = vec![
@@ -4116,6 +4635,124 @@ mod tests {
         assert_eq!(json["code"], 3, "403 错误体应带 api_err 的业务码 3: {json}");
         assert_eq!(apply_jobs, 0, "只读请求不得创建 scrape-apply job");
         assert_eq!(after, before, "只读请求不得改动任何提案状态");
+    }
+
+    /// #106 AC2（只读语义）：`api_scrape_batch` 按设计不写库 —— 函数体从不读
+    /// `st.read_only`，也不落任何表。本用例证明它真正做的事：在 `read_only=true`
+    /// 的 AppState 下，这条**只读路径**仍能返回提案，且全库（schema 驱动逐表
+    /// 校验和）与 sidecar 字节都不变。「只读下写路径 403」由
+    /// `apply_all_read_only_returns_403_without_job_or_proposal_changes` 锁定，
+    /// 这里不重复造用例。
+    ///
+    /// 全程离线：只开本地 `.mt.json`，关掉 AcoustID / MusicBrainz / QQ / 网易云。
+    #[tokio::test]
+    async fn batch_propose_writes_nothing_and_still_returns_proposals() {
+        use axum::body::to_bytes;
+
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "mt-scrape-batch-readonly-{}-{seq}",
+            std::process::id()
+        ));
+        let _dir_guard = DirGuard::install(&dir);
+        let music = dir.join("music");
+        std::fs::create_dir_all(&music).unwrap();
+        // 本地 sidecar 是唯一允许的证据源：提案由它生成，不依赖外网。
+        let sidecar = music.join(".mt.json");
+        std::fs::write(
+            &sidecar,
+            serde_json::json!({
+                "title": "晴天 (Live)",
+                "artist": "周杰伦",
+                "album": "叶惠美",
+                "year": 2004,
+                "track_no": 3,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let sidecar_before = std::fs::read(&sidecar).unwrap();
+
+        let db_path = dir.join("t.db");
+        let conn = mt_db::open_migrated(&db_path).unwrap();
+        // 关掉所有出网源，只留本地 sidecar。
+        let mut sources = crate::sources::defaults();
+        for s in &mut sources {
+            if s.id == "musicbrainz" {
+                s.enabled = false;
+            }
+        }
+        crate::sources::save(&conn, &sources).unwrap();
+        for key in ["qq.fallback", "netease.fallback", "acoustid.enabled"] {
+            config::save(&conn, key, Some("0")).unwrap();
+        }
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', ?1)",
+            params![music.to_string_lossy()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO track (id, library_id, rel_path, path_key) VALUES (1, 1, 'a.mp3', 'a.mp3')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tag (track_id, title, artist, album) VALUES (1, '晴天', '周杰伦', '叶惠美')",
+            [],
+        )
+        .unwrap();
+
+        let db = std::sync::Arc::new(std::sync::Mutex::new(conn));
+        let st = AppState {
+            data_dir: dir.clone(),
+            db_path,
+            music_dir: None,
+            read_only: true,
+            db: db.clone(),
+            auth: std::sync::Arc::new(crate::auth::Auth::new(None, None, true)),
+            jobs: crate::jobs::JobHub::new(db.clone()),
+            cancel: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+        };
+
+        let before = full_db_snapshot(&st.db);
+        let res = api_scrape_batch(
+            State(st.clone()),
+            Json(BatchProposeReq {
+                track_ids: vec![1],
+                min_score: Some(0.85),
+            }),
+        )
+        .await;
+        assert_eq!(
+            res.status(),
+            StatusCode::OK,
+            "read_only 状态不应误伤这条只读的批量提案路径"
+        );
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(res.into_body(), 1_000_000).await.unwrap()).unwrap();
+        let items = body["items"].as_array().expect("应返回 items 数组");
+        assert_eq!(items.len(), 1, "输入 1 首就要有 1 条结果：{body}");
+        let item = &items[0];
+        assert_eq!(item["track_id"], 1, "失败/空结果也必须保留输入曲目：{body}");
+        let proposals = item["proposals"].as_array().expect("proposals 应为数组");
+        assert!(
+            proposals
+                .iter()
+                .any(|p| p["field"] == "title" && p["to"] == "晴天 (Live)"),
+            "只读模式仍要产出提案：{item}"
+        );
+
+        assert_eq!(
+            full_db_snapshot(&st.db),
+            before,
+            "批量提案不得写任何表（逐表 count+校验和都不许变）"
+        );
+        assert_eq!(
+            std::fs::read(&sidecar).unwrap(),
+            sidecar_before,
+            "只读刮削不得改动本地 sidecar（前后字节比对）"
+        );
     }
 
     /// 回归证明（issue #264 / PR234-L1）：在尾部手工清理之前 panic 的 unwind 路径上，
