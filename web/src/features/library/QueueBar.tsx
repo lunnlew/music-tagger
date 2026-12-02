@@ -162,7 +162,8 @@ export function QueueBar() {
         )}
         {cur.score !== null && <span className="conf-badge">{(cur.score * 100).toFixed(0)}%</span>}
         {cur.risk !== undefined && (
-          <span className="conf-badge">{t("风险")} {riskText(cur.risk)}</span>
+          // data-testid 是 #11 AC3 的稳定断言挂点：只加挂点，不改渲染口径
+          <span className="conf-badge" data-testid="queue-risk-value">{t("风险")} {riskText(cur.risk)}</span>
         )}
       </div>
       {cur && (
