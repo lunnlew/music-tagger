@@ -61,6 +61,7 @@ $result = [ordered]@{
     generatedAt   = (Get-Date).ToString('o')
     changedFiles  = @()
     webTests      = @()
+    e2eSpecs      = @()
     rustChanged   = @()
     parentRed     = $null
     parentRedKind = $null
@@ -94,7 +95,12 @@ try {
 }
 $result.changedFiles = $changed
 
-$result.webTests = @($changed | Where-Object { $_ -match '^web/(scripts|e2e)/.*\.(test\.mjs|spec\.ts)$' })
+# node --test 只认 web/scripts/**/*.test.mjs。Playwright spec（web/e2e/**/*.spec.ts）不能交给
+# node --test：它们在 node 测试器下必然报错，会把 headGreen 永远判成 false，
+# 于是「任何需要改 spec 的需求都无法合并」（#216 的 15 条键盘用例就是这么被挡住的）。
+# spec 的父提交红由验证子代理按 verification.md §4 手工证明（需要活的 BASE）。
+$result.webTests = @($changed | Where-Object { $_ -match '^web/scripts/.*\.test\.mjs$' })
+$result.e2eSpecs = @($changed | Where-Object { $_ -match '^web/e2e/.*\.spec\.ts$' })
 $result.rustChanged = @($changed | Where-Object { $_ -match '^crates/.*\.rs$' })
 
 if ($result.rustChanged.Count -gt 0) {
@@ -114,6 +120,9 @@ if ($result.webTests.Count -eq 0) {
     $result.headGreen = $null
     $result.verdict = 'not-applicable'
     $result.mutationNote = '本次改动不含 web 测试文件；Rust 侧按 verification.md 手工变异证明'
+    if ($result.e2eSpecs.Count -gt 0) {
+        $result.mutationNote = ('含 {0} 个 Playwright spec：需要活的 BASE，由验证子代理按 verification.md §4 手工证明（spec 在基线上应红）' -f $result.e2eSpecs.Count)
+    }
     Finish 0
 }
 
