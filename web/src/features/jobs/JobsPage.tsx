@@ -12,7 +12,7 @@ import {
   type JobRow,
 } from "../../api/client";
 import { useLibrary } from "../../state/library";
-import { canResumeJob } from "./jobResume";
+import { canResumeJob, isCancelledScrape } from "./jobResume";
 
 const fmtTime = (sec: number) => {
   const d = new Date(sec * 1000);
@@ -397,9 +397,11 @@ export function JobsPage() {
                           ? `${t("已处理")} ${j.progress.toLocaleString("zh-CN")} / ${j.total.toLocaleString("zh-CN")} · ${fmtAgo(j.created_at, lang)}`
                           : `${t(statusLabel(j.status), lang)} · ${fmtAgo(j.created_at, lang)}`}
                       </div>
-                      {(isActive(j) || j.status === "paused") && (
+                      {(isActive(j) || j.status === "paused" || isCancelledScrape(j)) && (
                         <div className="prog">
-                          <i style={j.total > 0 ? { width: `${p}%` } : undefined} />
+                          {/* 宽度必须是明确值：total===0 时 p 已是 0，若给 undefined 会回落到
+                              .prog i 的 CSS 默认 32%（shell.css:203），画出假进度条。 */}
+                          <i style={{ width: `${p}%` }} />
                         </div>
                       )}
                     </button>
