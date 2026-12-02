@@ -183,6 +183,7 @@ pub(crate) fn batch_accept_patch_request(
     track_id: i64,
     changes: Vec<mt_api::FieldChangeDto>,
     score: f64,
+    margin: Option<f64>,
 ) -> mt_api::PatchRequest {
     mt_api::PatchRequest {
         track_id: track_id as i32,
@@ -192,6 +193,7 @@ pub(crate) fn batch_accept_patch_request(
         },
         request_id: Some(format!("scrape-all-{track_id}")),
         confidence: Some(score as f32),
+        margin,
     }
 }
 
@@ -346,10 +348,20 @@ pub fn confidence_floor() -> f32 {
         .unwrap_or(0.90)
 }
 
+/// 覆盖已有值所需的最小候选分差（top1 − top2）。
+///
+/// 只对**覆盖**生效：填空白字段没有可毁的旧值，分差再小也值得填（错了还能回退，
+/// 代价只是复核一次）。覆盖不同——置信度 0.99 但第二候选 0.98 时写下去，
+/// 就是把一个可能正确的值换成五五开的值。
+///
+/// `margin` 缺失（手动 / 导入 / 旧请求）时**不加这道闸**：没有分差信息不等于分差为 0，
+/// 用 0 去判会把所有旧路径静默降级成「只建议」。
+pub const MIN_OVERWRITE_MARGIN: f64 = 0.10;
+
 /// 决策审计内容（§19.11）：当时凭什么这么写。
 ///
-/// 记下来的东西：级别、置信度、来源、改了哪些字段、是否被抽检。
-/// 没记的：top2_margin（写盘时拿不到候选分差）、batch_id（请求里没有）。
+/// 记下来的东西：级别、置信度、**候选分差 margin**、来源、改了哪些字段、是否被抽检。
+/// 没记的：batch_id（请求里没有）、逐字段置信度（识别侧尚未按字段给分，见 #7）。
 pub fn decision_json(
     conn: &Connection,
     req: &mt_api::PatchRequest,
@@ -392,6 +404,9 @@ pub fn decision_json(
         "level_label": format!("L{effective}"),
         "requested_level": requested_level,
         "confidence": req.confidence,
+        // 候选分差（top1 − top2）：回答「它比第二名强多少」。
+        // 旧请求/手动写入没有这个信号时为 null，不假装是 0。
+        "margin": req.margin,
         "source": source,
         // 谁发起的这次写入：None = 界面上手工改（老行为），
         // 其余是 revert:123 / batch / name-to-tag / scrape
@@ -406,7 +421,9 @@ pub fn decision_json(
 }
 
 /// 策略版本号：改了分级/阈值规则就 +1，方便日后追溯「当时是按哪版规则写的」。
-pub const POLICY_VERSION: &str = "policy-v2";
+///
+/// `policy-v3`：覆盖已有值新增「候选分差 ≥ `MIN_OVERWRITE_MARGIN`」闸门（#9 AC1 / #7）。
+pub const POLICY_VERSION: &str = "policy-v3";
 
 /// 逐字段的精度判定：只保留允许写的字段。
 ///
@@ -417,6 +434,7 @@ fn filter_by_policy(
     current: &mt_core::TagSet,
     confidence: Option<f32>,
     level: crate::policy::Level,
+    margin: Option<f64>,
 ) -> (Vec<FieldChange>, Vec<(FieldChange, String)>) {
     // 熔断期间不允许任何自动写入：这里以前硬编码 Auto，
     // 于是「熔断即降级」这条规则永远不会生效（状态机再准也白搭）
@@ -428,6 +446,7 @@ fn filter_by_policy(
         level,
         circuit,
         confidence_floor(),
+        margin,
     )
 }
 
@@ -447,6 +466,7 @@ fn level_floor(level: crate::policy::Level, floor: f32) -> f32 {
 }
 
 /// 逐字段精度判定的纯逻辑（熔断状态由调用方给，方便单测）。
+#[allow(clippy::too_many_arguments)]
 fn filter_by_policy_with_circuit(
     changes: Vec<FieldChange>,
     current: &mt_core::TagSet,
@@ -454,6 +474,7 @@ fn filter_by_policy_with_circuit(
     level: crate::policy::Level,
     circuit: mt_core::CircuitState,
     floor: f32,
+    margin: Option<f64>,
 ) -> (Vec<FieldChange>, Vec<(FieldChange, String)>) {
     let conf = confidence.unwrap_or(0.0);
     // 总门槛由调用方传入（不许低于它，不是把分数抬到门槛——抬高等于放行低分）。
@@ -477,7 +498,20 @@ fn filter_by_policy_with_circuit(
             source_trust: 0.9,
         });
         match action {
-            crate::policy::Action::Write => kept.push(ch),
+            crate::policy::Action::Write => {
+                // 覆盖闸门放在「已经决定要写」之后：分差不够撤销的只是这次覆盖，
+                // 不是分级判定（L1 的「只补空」等原因要照旧说准）。
+                if let (false, Some(m)) = (empty, margin)
+                    && m < MIN_OVERWRITE_MARGIN
+                {
+                    skipped.push((
+                        ch,
+                        format!("policy:low_margin:{m:.2}<{MIN_OVERWRITE_MARGIN:.2}"),
+                    ));
+                    continue;
+                }
+                kept.push(ch);
+            }
             crate::policy::Action::Suggest | crate::policy::Action::Blocked => {
                 // 理由要说准：「精度不够」和「L1 只许补空」是两回事，
                 // 混成一句话会让人以为调高置信度就能解决。
@@ -529,19 +563,31 @@ fn queue_for_review(
     proposed: &[(FieldChange, String)],
     confidence: Option<f32>,
 ) {
-    // 读现有 pending 提案（可能是上一次自动流程留下的）
+    // 读现有提案（可能是上一次自动流程留下的）。**必须包含 `applying`**：
+    // 批量接受时行已被抢占成 applying，此时读不到就会把原 proposals 与
+    // 顶层 margin 一起覆盖掉——下一轮既看不到原建议，也失去候选分差。
     let existing: Option<String> = conn
         .query_row(
-            "SELECT payload FROM scrape_proposal WHERE track_id=?1 AND status='pending'",
+            "SELECT payload FROM scrape_proposal
+             WHERE track_id=?1 AND status IN ('pending','applying')
+             ORDER BY updated_at DESC LIMIT 1",
             params![track_id],
             |r| r.get(0),
         )
         .ok();
 
-    let mut proposals: Vec<serde_json::Value> = existing
+    // 保留 payload 的**其它顶层字段**（margin / top_score / second_score / ambiguous …）：
+    // 只换 proposals 会把「候选分差」抹掉，下一轮再 apply 就没有 margin、
+    // 覆盖闸静默失效。旧 payload 不是对象时退回空对象。
+    let mut root: serde_json::Map<String, serde_json::Value> = existing
         .as_deref()
         .and_then(|j| serde_json::from_str::<serde_json::Value>(j).ok())
-        .and_then(|v| v.get("proposals").and_then(|p| p.as_array()).cloned())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    let mut proposals: Vec<serde_json::Value> = root
+        .get("proposals")
+        .and_then(|p| p.as_array())
+        .cloned()
         .unwrap_or_default();
 
     for (ch, reason) in proposed {
@@ -564,7 +610,8 @@ fn queue_for_review(
         }));
     }
 
-    let payload = serde_json::json!({ "proposals": proposals }).to_string();
+    root.insert("proposals".to_string(), serde_json::Value::Array(proposals));
+    let payload = serde_json::Value::Object(root).to_string();
     let _ = conn.execute(
         "INSERT INTO scrape_proposal (track_id, status, score, payload, reason, updated_at)
          VALUES (?1, 'pending', ?2, ?3, ?4, unixepoch())
@@ -727,7 +774,14 @@ fn gate_and_filter(
     // 基线用 tag 表行（DB 真值）：扫描为推断值写 tag 行但不建版本，
     // 版本链可能落后于 tag 行——分级判定要看到最新的库值。
     let (kept, policy_skipped) = if matches!(req.source, mt_api::ConfirmSourceDto::Policy { .. }) {
-        filter_by_policy(conn, unlocked, &current, req.confidence, effective_level)
+        filter_by_policy(
+            conn,
+            unlocked,
+            &current,
+            req.confidence,
+            effective_level,
+            req.margin,
+        )
     } else {
         (unlocked, Vec::new())
     };
@@ -1453,6 +1507,7 @@ pub fn write_tags_to_file(
                 source,
                 request_id: None,
                 confidence: None,
+                margin: None,
             };
             let effective_level = effective_automation_level(conn, &source, track_id);
             let decision = decision_json(conn, &audit_req, effective_level, fields, origin);
@@ -1564,6 +1619,7 @@ mod tests {
             request_id: None,
             // 手动写入：不需要置信度（绕过分级）
             confidence: None,
+            margin: None,
         }
     }
 
@@ -2206,6 +2262,7 @@ mod write_guard_tests {
             source: ConfirmSourceDto::Policy { level: 1 },
             request_id: None,
             confidence,
+            margin: None,
         }
     }
 
@@ -2480,6 +2537,7 @@ mod write_guard_tests {
                 source,
                 request_id: None,
                 confidence: Some(0.99),
+                margin: None,
             };
             let (kept, skipped) = gate_and_filter(&e.conn, &req, track_id).unwrap();
             assert_eq!(kept.len(), expected_kept, "{case}: 闸门保留字段数");
@@ -2686,6 +2744,7 @@ mod write_guard_tests {
                 policy_level,
                 mt_core::CircuitState::Auto,
                 0.85,
+                None,
             );
             assert_eq!(
                 kept.len() == 1,
@@ -2724,6 +2783,7 @@ mod write_guard_tests {
                 source: ConfirmSourceDto::Policy { level: 2 },
                 request_id: Some("decision-1".into()),
                 confidence: Some(0.93),
+                margin: None,
             },
         )
         .unwrap();
@@ -2751,6 +2811,136 @@ mod write_guard_tests {
         assert_eq!(d["sampled"], false, "没被抽中时 sampled 应为 false");
     }
 
+    /// 决策快照要带上候选分差：半年后能回答「当时只赢多少」。
+    #[test]
+    fn decision_records_candidate_margin() {
+        let e = env("decision-margin");
+        let r = accept_for_test(
+            &e.conn,
+            &e.dir.join("data"),
+            Some(&e.dir.join("root")),
+            &PatchRequest {
+                track_id: 1,
+                changes: vec![mt_api::FieldChangeDto {
+                    field: "title".into(),
+                    from: None,
+                    to: Some("新标题".into()),
+                }],
+                source: ConfirmSourceDto::Policy { level: 1 },
+                request_id: Some("decision-margin-1".into()),
+                confidence: Some(0.93),
+                margin: Some(0.37),
+            },
+        )
+        .unwrap();
+        assert_eq!(r.outcome, "written");
+        let decision: String = e
+            .conn
+            .query_row(
+                "SELECT decision_json FROM tag_version WHERE track_id=1 ORDER BY id DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let d: serde_json::Value = serde_json::from_str(&decision).unwrap();
+        assert!(
+            (d["margin"].as_f64().unwrap_or(-1.0) - 0.37).abs() < 1e-9,
+            "决策快照应记录 margin：{d}"
+        );
+    }
+
+    /// 分差不足的覆盖在**真实接受路径**上被拦下：不写库、进复核队列，
+    /// 且留在队列里的提案 payload 仍带 margin（否则下一轮就没有分差了）。
+    #[test]
+    fn low_margin_overwrite_is_queued_with_margin_preserved() {
+        let e = env("low-margin-e2e");
+        // 先手动写一个已有标题（覆盖场景的前提）
+        let manual = PatchRequest {
+            track_id: 1,
+            changes: vec![mt_api::FieldChangeDto {
+                field: "title".into(),
+                from: None,
+                to: Some("已有标题".into()),
+            }],
+            source: ConfirmSourceDto::User,
+            request_id: Some("manual-seed".into()),
+            confidence: None,
+            margin: None,
+        };
+        accept_proposal(&e.conn, &manual, None).unwrap();
+        // 覆盖场景要 L2 才可能发生（L1 只补空，原因会是 policy:L1_fill_only）
+        e.conn
+            .execute(
+                "INSERT INTO preference (key, value) VALUES ('automation_level','2')
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                [],
+            )
+            .unwrap();
+
+        // 队列里已有一条待确认提案（带 margin）。**状态用生产路径的 `applying`**：
+        // 批量接受会先把行抢占成 applying，再调 accept_proposal；
+        // 只按 'pending' 读的话这里读不到，payload 会被整体替换、margin 丢失。
+        e.conn
+            .execute(
+                "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+                 VALUES (1, 'applying', 0.99, ?1, unixepoch())",
+                params![r#"{"margin":0.03,"top_score":0.99,"proposals":[]}"#],
+            )
+            .unwrap();
+
+        let req = PatchRequest {
+            track_id: 1,
+            changes: vec![mt_api::FieldChangeDto {
+                field: "title".into(),
+                from: Some("已有标题".into()),
+                to: Some("新标题".into()),
+            }],
+            source: ConfirmSourceDto::Policy { level: 2 },
+            request_id: Some("low-margin-1".into()),
+            confidence: Some(0.99),
+            margin: Some(0.03),
+        };
+        let out = accept_proposal(&e.conn, &req, Some("scrape")).unwrap();
+        assert_eq!(out.outcome, "skipped", "分差不足不许覆盖");
+        assert!(
+            out.skipped
+                .iter()
+                .any(|s| s.reason.starts_with("policy:low_margin")),
+            "跳过原因应指出分差：{:?}",
+            out.skipped
+        );
+
+        let payload: String = e
+            .conn
+            .query_row(
+                "SELECT payload FROM scrape_proposal WHERE track_id=1",
+                [],
+                |r| r.get(0),
+            )
+            .expect("分差不足的覆盖应进复核队列");
+        let p: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(p["proposals"][0]["reason"], "policy:low_margin:0.03<0.10");
+        assert_eq!(
+            p["margin"], 0.03,
+            "合并提案时不能丢掉 payload 顶层的 margin"
+        );
+        assert_eq!(p["top_score"], 0.99, "其它顶层字段也要原样保留");
+    }
+
+    /// 批量接受 seam 必须把提案的分差带进请求，否则写入侧永远看不到 margin。
+    #[test]
+    fn batch_accept_request_carries_margin() {
+        let e = env("batch-margin");
+        let req = batch_accept_patch_request(&e.conn, 1, Vec::new(), 0.97, Some(0.12));
+        assert_eq!(req.margin, Some(0.12));
+        assert_eq!(req.confidence, Some(0.97_f32));
+        assert_eq!(
+            req.source,
+            ConfirmSourceDto::Policy { level: 1 },
+            "级别仍按当前生效配置（默认 L1），margin 不影响分级"
+        );
+    }
+
     /// 总门槛：置信度低于它就一律不自动写（L3 例外，见下一条）。
     ///
     /// 方向很重要：门槛是「不许低于」，**不是**把分数抬到门槛——
@@ -2771,6 +2961,7 @@ mod write_guard_tests {
             crate::policy::Level::L2,
             mt_core::CircuitState::Auto,
             0.95,
+            None,
         );
         assert!(kept.is_empty(), "低于总门槛不该写");
         assert!(
@@ -2786,6 +2977,7 @@ mod write_guard_tests {
             crate::policy::Level::L2,
             mt_core::CircuitState::Auto,
             0.95,
+            None,
         );
         assert_eq!(kept2.len(), 1);
         // 默认门槛是 0.90
@@ -2819,6 +3011,7 @@ mod write_guard_tests {
             crate::policy::Level::L3,
             mt_core::CircuitState::Auto,
             floor,
+            None,
         );
         assert_eq!(kept.len(), 1, "L3 在 0.86 该写，不该被 0.90 的地板吃掉");
         assert!(skipped.is_empty());
@@ -2831,6 +3024,7 @@ mod write_guard_tests {
             crate::policy::Level::L2,
             mt_core::CircuitState::Auto,
             floor,
+            None,
         );
         assert!(kept_l2.is_empty(), "L2 在 0.86 不该写");
         assert!(
@@ -2847,6 +3041,7 @@ mod write_guard_tests {
             crate::policy::Level::L3,
             mt_core::CircuitState::Auto,
             floor,
+            None,
         );
         assert!(kept_low.is_empty(), "L3 自己的门槛（0.85）不能一起被豁免");
         assert_eq!(skipped_low[0].1, "low_confidence");
@@ -2888,6 +3083,7 @@ mod write_guard_tests {
                 source: ConfirmSourceDto::Policy { level: 3 },
                 request_id: Some("circuit-1".into()),
                 confidence: Some(0.99),
+                margin: None,
             },
         )
         .unwrap();
@@ -2942,6 +3138,7 @@ mod write_guard_tests {
             crate::policy::Level::L1,
             mt_core::CircuitState::Auto,
             0.0,
+            None,
         );
         assert!(kept.is_empty(), "L1 不许覆盖已有值");
         assert_eq!(skipped.len(), 1);
@@ -2964,8 +3161,105 @@ mod write_guard_tests {
             crate::policy::Level::L1,
             mt_core::CircuitState::Auto,
             0.0,
+            None,
         );
         assert_eq!(kept.len(), 1, "空字段应可写");
+        assert!(skipped.is_empty());
+    }
+
+    /// 覆盖已有值时的候选分差闸门：分差不够就不覆盖，转建议。
+    ///
+    /// 置信度回答「有多像」，margin 回答「比第二名强多少」。0.99 分但只赢
+    /// 0.05 时覆盖，等于用五五开的值换掉一个可能正确的值。
+    #[test]
+    fn overwrite_with_low_margin_is_skipped() {
+        let tags = mt_core::TagSet {
+            title: Some("已有标题".into()),
+            ..Default::default()
+        };
+        let changes = vec![FieldChange {
+            field: mt_core::Field::Title,
+            from: Some("已有标题".into()),
+            to: Some("新标题".into()),
+        }];
+        let (kept, skipped) = filter_by_policy_with_circuit(
+            changes,
+            &tags,
+            Some(0.99),
+            crate::policy::Level::L2,
+            mt_core::CircuitState::Auto,
+            0.0,
+            Some(0.05),
+        );
+        assert!(kept.is_empty(), "分差不足时不许覆盖");
+        assert_eq!(skipped.len(), 1);
+        assert!(
+            skipped[0].1.starts_with("policy:low_margin"),
+            "原因要指出是分差问题，不是置信度：{}",
+            skipped[0].1
+        );
+    }
+
+    /// 分差够了照常覆盖；**没有**分差信息（手动/导入/旧请求）时不加闸。
+    #[test]
+    fn overwrite_margin_gate_only_fires_below_threshold() {
+        let tags = mt_core::TagSet {
+            title: Some("已有标题".into()),
+            ..Default::default()
+        };
+        let changes = || {
+            vec![FieldChange {
+                field: mt_core::Field::Title,
+                from: Some("已有标题".into()),
+                to: Some("新标题".into()),
+            }]
+        };
+        let (kept, _) = filter_by_policy_with_circuit(
+            changes(),
+            &tags,
+            Some(0.99),
+            crate::policy::Level::L2,
+            mt_core::CircuitState::Auto,
+            0.0,
+            Some(MIN_OVERWRITE_MARGIN),
+        );
+        assert_eq!(
+            kept.len(),
+            1,
+            "刚好到门槛应放行（与 policy 的严格小于口径一致）"
+        );
+
+        let (kept_none, _) = filter_by_policy_with_circuit(
+            changes(),
+            &tags,
+            Some(0.99),
+            crate::policy::Level::L2,
+            mt_core::CircuitState::Auto,
+            0.0,
+            None,
+        );
+        assert_eq!(kept_none.len(), 1, "没有 margin 的旧请求保持原行为");
+    }
+
+    /// 填空白字段不看分差：没有旧值可毁，分差再小也值得填。
+    #[test]
+    fn empty_field_ignores_margin_gate() {
+        let tags = mt_core::TagSet::default();
+        let changes = vec![FieldChange {
+            field: mt_core::Field::Title,
+            from: None,
+            to: Some("新标题".into()),
+        }];
+        let (kept, skipped) = filter_by_policy_with_circuit(
+            changes,
+            &tags,
+            Some(0.99),
+            crate::policy::Level::L2,
+            mt_core::CircuitState::Auto,
+            0.0,
+            Some(0.0),
+        );
+        assert_eq!(kept.len(), 1, "空字段的分差为 0 也应允许填入");
         assert!(skipped.is_empty());
     }
 
@@ -2986,6 +3280,7 @@ mod write_guard_tests {
             crate::policy::Level::L1,
             mt_core::CircuitState::Auto,
             0.0,
+            None,
         );
         assert!(kept.is_empty());
         assert_eq!(skipped.len(), 1);
@@ -3012,6 +3307,7 @@ mod write_guard_tests {
             source: ConfirmSourceDto::User,
             request_id: None,
             confidence: None,
+            margin: None,
         };
         let r1 = accept_proposal(&e.conn, &manual, None).unwrap();
         assert_eq!(r1.outcome, "written");
@@ -3080,6 +3376,7 @@ mod write_guard_tests {
             source: ConfirmSourceDto::User,
             request_id: None,
             confidence: None,
+            margin: None,
         };
         accept_for_test(&e.conn, &e.dir.join("data"), None, &manual).unwrap();
 
@@ -3131,6 +3428,7 @@ mod write_guard_tests {
             source: ConfirmSourceDto::User,
             request_id: None,
             confidence: None,
+            margin: None,
         };
         accept_for_test(&e.conn, &e.dir.join("data"), None, &manual).unwrap();
 
@@ -3192,6 +3490,7 @@ mod write_guard_tests {
             source: ConfirmSourceDto::User,
             request_id: None,
             confidence: None,
+            margin: None,
         };
         accept_for_test(&e.conn, &e.dir.join("data"), None, &manual).unwrap();
         accept_for_test(&e.conn, &e.dir.join("data"), None, &policy_req(Some(0.99))).unwrap();
@@ -3309,6 +3608,7 @@ mod field_lock_tests {
             source: ConfirmSourceDto::User,
             request_id: None,
             confidence: None,
+            margin: None,
         }
     }
 
@@ -3381,6 +3681,7 @@ mod field_lock_tests {
             source: ConfirmSourceDto::Policy { level: 2 },
             request_id: None,
             confidence: Some(0.99),
+            margin: None,
         };
         let r = accept_for_test(&e.conn, &e.dir.join("data"), None, &req).unwrap();
         assert_eq!(r.outcome, "skipped");
@@ -3501,6 +3802,7 @@ mod field_lock_tests {
             source: ConfirmSourceDto::Policy { level: 1 },
             request_id: None,
             confidence: Some(0.95),
+            margin: None,
         };
         let r = accept_for_test(&e.conn, &e.dir.join("data"), None, &req).unwrap();
         assert_eq!(
@@ -3620,6 +3922,7 @@ mod origin_audit_tests {
             source: ConfirmSourceDto::User,
             request_id: Some("origin-revert".into()),
             confidence: None,
+            margin: None,
         };
         let r = accept_for_test_with_origin(
             &e.conn,
@@ -3667,6 +3970,7 @@ mod origin_audit_tests {
             source: ConfirmSourceDto::User,
             request_id: Some("origin-manual".into()),
             confidence: None,
+            margin: None,
         };
         accept_for_test(
             &e.conn,
@@ -3991,6 +4295,7 @@ mod write_file_safety_tests {
             source: ConfirmSourceDto::User,
             request_id: None,
             confidence: None,
+            margin: None,
         };
         let res = accept_proposal(&e.conn, &r, None);
         assert!(res.is_err(), "版本写不进去时整笔必须失败");
@@ -4032,6 +4337,7 @@ mod write_file_safety_tests {
             crate::policy::Level::L2,
             mt_core::CircuitState::Auto,
             0.0,
+            None,
         );
         assert!(kept.is_empty());
         assert_eq!(
@@ -4046,6 +4352,7 @@ mod write_file_safety_tests {
             crate::policy::Level::L3,
             mt_core::CircuitState::Auto,
             0.0,
+            None,
         );
         assert_eq!(kept3.len(), 1, "L3 更松（0.85），0.87 该写");
     }
