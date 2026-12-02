@@ -147,8 +147,9 @@ pub const SPECS: &[Spec] = &[
     Spec {
         key: "policy.min_confidence",
         env: "MT_POLICY_MIN_CONFIDENCE",
-        // 自动写入的**总门槛**：分级阈值之外再加一道，
-        // 免得把 L3 调松之后低分也能自动写。
+        // 自动写入的**总门槛**：分级阈值之外再加一道。
+        // 只管 L1/L2：L3 的门槛（0.85）本来就低于地板默认值（0.90），
+        // 地板若对 L3 生效，「调高自动化」在设置页就是假的（#9 AC1）。
         default: "0.90",
         kind: Kind::Text,
         label: "自动写入最低置信度",
