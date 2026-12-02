@@ -1788,55 +1788,80 @@ mod tests {
     /// 只接受两种既有句式（短句不写 `trimmed` 时按 0）：
     /// - `N 张：judged a/b、trimmed t`
     /// - `N 张）判了 a/b 条字段级分母`
-    fn parse_shipped_fixture_counts(comment: &str) -> ShippedFixtureCounts {
+    ///
+    /// 解析失败返回 `Err(原因 + 出错行原文)`，不再裸 `expect`（R432-L4/L6：裸 expect 的
+    /// 消息只有格式错因，既没有行原文也没有 `#427` 指针，改注释措辞的人只会看到一次
+    /// 无上下文的格式 panic）；`#427` 指针与行号由调用方
+    /// [`shipped_fixture_counts_in_doc_comments_track_real_fixtures`] 拼上。
+    fn parse_shipped_fixture_counts(comment: &str) -> Result<ShippedFixtureCounts, String> {
         fn digits_then_rest(text: &str) -> (&str, &str) {
             let end = text
                 .find(|c: char| !c.is_ascii_digit())
                 .unwrap_or(text.len());
             text.split_at(end)
         }
+        // 每条失败原因都带出错行原文（见上）。
+        let err = |why: String| format!("{why}；出错行原文：{comment}");
 
         let rest = comment
             .split_once("出厂夹具（")
-            .expect("注释必须含「出厂夹具（」")
+            .ok_or_else(|| err("注释必须含「出厂夹具（」".to_string()))?
             .1;
-        let (n, rest) = rest.split_once(" 张").expect("张数后必须紧跟「 张」");
-        let fixtures = n.trim().parse().expect("张数必须是数字");
+        let (n, rest) = rest
+            .split_once(" 张")
+            .ok_or_else(|| err("张数后必须紧跟「 张」".to_string()))?;
+        let fixtures = n
+            .trim()
+            .parse()
+            .map_err(|_| err(format!("张数必须是数字（{n:?}）")))?;
         let rest = rest
             .strip_prefix("：judged ")
             .or_else(|| rest.strip_prefix("）判了 "))
-            .expect("「N 张」后必须跟「：judged 」或「）判了 」");
-        let (train, rest) = rest.split_once('/').expect("judged 计数必须是 a/b");
-        let train_judged = train.parse().expect("train judged 必须是数字");
+            .ok_or_else(|| err("「N 张」后必须跟「：judged 」或「）判了 」".to_string()))?;
+        let (train, rest) = rest
+            .split_once('/')
+            .ok_or_else(|| err("judged 计数必须是 a/b".to_string()))?;
+        let train_judged = train
+            .parse()
+            .map_err(|_| err(format!("train judged 必须是数字（{train:?}）")))?;
         let (holdout, rest) = digits_then_rest(rest);
-        let holdout_judged = holdout.parse().expect("holdout judged 必须是数字");
+        let holdout_judged = holdout
+            .parse()
+            .map_err(|_| err(format!("holdout judged 必须是数字（{holdout:?}）")))?;
         let trimmed = if let Some(rest) = rest.strip_prefix("、trimmed ") {
             let (trimmed, rest) = digits_then_rest(rest);
-            assert!(
-                rest.starts_with('）'),
-                "trimmed 计数后必须紧跟「）」: {comment}"
-            );
-            trimmed.parse().expect("trimmed 必须是数字")
-        } else {
-            assert!(
-                rest.starts_with(" 条字段级分母"),
-                "judged 计数后必须是「、trimmed N）」或「 条字段级分母」: {comment}"
-            );
+            if !rest.starts_with('）') {
+                return Err(err("trimmed 计数后必须紧跟「）」".to_string()));
+            }
+            trimmed
+                .parse()
+                .map_err(|_| err(format!("trimmed 必须是数字（{trimmed:?}）")))?
+        } else if rest.starts_with(" 条字段级分母") {
             0
+        } else {
+            return Err(err(
+                "judged 计数后必须是「、trimmed N）」或「 条字段级分母」".to_string(),
+            ));
         };
-        ShippedFixtureCounts {
+        Ok(ShippedFixtureCounts {
             fixtures,
             train_judged,
             holdout_judged,
             trimmed,
-        }
+        })
     }
 
-    /// [#427] 两处「出厂夹具」doc comment 里的计数必须等于真实夹具集的回放结果。
+    /// [#427] 两处「出厂夹具」doc comment（加上 CI eval-gate 注释）里的张数/计数必须等于
+    /// 真实夹具集的回放结果。
     ///
     /// 夹具集 37→46（batch 4 / #417）时同步过这两行，46→61（batch 5 / #425）时漏了，
     /// 于是仍写着 46 张 / judged 32/6。本用例不抄第二份数字：直接从 `load_dir` + `replay`
     /// 重算，再和注释里写的数字比对——增删夹具、判定变化、出现 trimmed 都会转红。
+    ///
+    /// 两阶段 + 消息分叉（R432-L4 / R432-L6，评审实测：第三条同句式注释会以裸格式 panic
+    /// 掉出「实际找到 N 处」，判定回退时消息又会把人引向「改注释」）：阶段一先只按锚点
+    /// 过筛数行、不解析；阶段二才逐行 parse（每条 panic 带出错行原文与 `#427` 指针）；
+    /// 数字不一致时按「张数 vs judged」分叉引导，见下方 `advice`。
     #[test]
     fn shipped_fixture_counts_in_doc_comments_track_real_fixtures() {
         let albums = loaded();
@@ -1850,29 +1875,94 @@ mod tests {
             trimmed: train.id_trimmed_items + holdout.id_trimmed_items,
         };
 
-        let mut documented = Vec::new();
-        for line in include_str!("replay.rs").lines() {
+        // 阶段一（R432-L6）：只按锚点过筛、先数行——多出的同句式行必须在这里红
+        // （「实际找到 N 处」），不能掉进阶段二的格式解析；命中行随消息带行号与原文。
+        let mut documented: Vec<(usize, &str)> = Vec::new();
+        for (i, line) in include_str!("replay.rs").lines().enumerate() {
             let Some(comment) = line.trim_start().strip_prefix("/// ") else {
                 continue;
             };
             if !comment.contains("出厂夹具（") || !comment.contains(" 张") {
                 continue;
             }
-            documented.push(parse_shipped_fixture_counts(comment));
+            documented.push((i + 1, comment));
         }
-
         assert_eq!(
             documented.len(),
             2,
-            "两处带计数的「出厂夹具」doc comment 都必须保留；实际找到 {} 处",
-            documented.len()
+            "两处带计数的「出厂夹具」doc comment 都必须保留；实际找到 {} 处（#427）——多出的行要么是误增的同句式注释（删掉它），要么是原有锚点措辞被改（改回「出厂夹具（」+「 张」）。命中行：{}",
+            documented.len(),
+            documented
+                .iter()
+                .map(|(n, c)| format!("replay.rs:{n} {c}"))
+                .collect::<Vec<_>>()
+                .join(" ｜ ")
         );
-        for counts in &documented {
-            assert_eq!(
-                counts, &actual,
-                "注释里的出厂夹具计数与真实夹具集不一致（#427）：同步 replay.rs 里的两行"
+
+        // 阶段二：逐行解析 + 与真实值比对；消息按「张数 vs judged」分叉（R432-L6）。
+        for (line_no, comment) in &documented {
+            let documented_counts = parse_shipped_fixture_counts(comment).unwrap_or_else(|why| {
+                panic!("解析「出厂夹具」计数注释失败（#427）：{why}（replay.rs:{line_no}）")
+            });
+            if documented_counts == actual {
+                continue;
+            }
+            let advice = if documented_counts.fixtures != actual.fixtures {
+                format!(
+                    "张数不一致（注释 {} vs 实际 {}）⇒ 先核对夹具集增删是否预期（tests/golden/candidates/v1），确认后同步这行注释的全部数字、README 批次计数与 .github/workflows/ci.yml 的张数",
+                    documented_counts.fixtures, actual.fixtures
+                )
+            } else if documented_counts.train_judged != actual.train_judged
+                || documented_counts.holdout_judged != actual.holdout_judged
+            {
+                "张数一致但 judged 计数不一致 ⇒ 多半是引擎判定/回退变了（auto→review 会把条目打出字段级分母）：先查引擎判定（cargo run -p mt-eval -- replay-gate --dir tests/golden/candidates/v1 看失败样例，对照 README「承重信号与变异实证」核对 mt-core 改动），不要先改这行注释来消音"
+                    .to_string()
+            } else {
+                "张数与 judged 都一致、只有 trimmed 不一致 ⇒ 夹具里出现（/消除）了带首尾空白的 release_id：先定位是哪张夹具的 id 变了（确认不是误加空白），再同步 trimmed 计数"
+                    .to_string()
+            };
+            panic!(
+                "注释里的出厂夹具计数与真实夹具集不一致（#427）：注释（replay.rs:{line_no}）{documented_counts:?} vs 实际 {actual:?}。{advice}"
             );
         }
+
+        // [#427 / R432-L5] 第三处写死张数的地方：CI 的 eval-gate 注释（ci.yml 里同一句
+        // 「tests/golden/candidates/v1，N 张」）。锚点消失与数字漂移都必须红，不能静默跳过。
+        // 锚点短语 = `CI_FIXTURE_ANCHOR`，数字在锚点后的「，N 张）」里。
+        const CI_FIXTURE_ANCHOR: &str = "候选级 golden（tests/golden/candidates/v1";
+        let anchored: Vec<(usize, &str)> = include_str!("../../../.github/workflows/ci.yml")
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| line.contains(CI_FIXTURE_ANCHOR))
+            .map(|(i, line)| (i + 1, line))
+            .collect();
+        assert_eq!(
+            anchored.len(),
+            1,
+            "ci.yml 里夹具张数注释的锚点短语「{CI_FIXTURE_ANCHOR}…」必须恰好出现 1 处（#427 / R432-L5），实际找到 {} 处——锚点消失＝该注释被删/改写：把 eval-gate 步骤上方的注释恢复成「# {CI_FIXTURE_ANCHOR}，N 张）：…」句式（N 为真实夹具数），增删夹具时同步 N；若确需改措辞，必须同步改本守卫的锚点，不允许静默失去覆盖。命中行：{}",
+            anchored.len(),
+            anchored
+                .iter()
+                .map(|(n, line)| format!("ci.yml:{n} {line}"))
+                .collect::<Vec<_>>()
+                .join(" ｜ ")
+        );
+        let (ci_line_no, ci_line) = anchored[0];
+        let ci_fixtures = match ci_line
+            .split_once(&format!("{CI_FIXTURE_ANCHOR}，"))
+            .and_then(|(_, rest)| rest.split_once(" 张）"))
+            .and_then(|(n, _)| n.trim().parse::<usize>().ok())
+        {
+            Some(n) => n,
+            None => panic!(
+                "ci.yml:{ci_line_no} 的锚点行解析不出张数（#427 / R432-L5，句式应为「# {CI_FIXTURE_ANCHOR}，N 张）：…」）：{ci_line}"
+            ),
+        };
+        assert_eq!(
+            ci_fixtures, actual.fixtures,
+            "ci.yml:{ci_line_no} 注释里的夹具张数与真实夹具集不一致（#427 / R432-L5）：注释 {ci_fixtures} 张 vs 实际 {} 张。修法：先确认真实张数（`cargo run -p mt-eval -- replay-gate --dir tests/golden/candidates/v1` 的 total，或夹具目录的 *.jsonl 数），再把这处注释的数字改成真实值；夹具增删时与 replay.rs 两处 doc comment、README 批次计数一起改，不要把真实夹具数改回注释里的旧数字来消音",
+            actual.fixtures
+        );
     }
 
     #[test]
