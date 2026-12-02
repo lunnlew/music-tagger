@@ -3,6 +3,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { riskText } from "../src/features/review/riskText.ts";
+import {
+  calleeOf,
+  outerWrapper,
+  renderPositionOf,
+  unwrapExpression,
+} from "./lib/render-position.mjs";
 
 /**
  * #11 AC3「队列条 / 复核页展示 risk 数值」的确定性覆盖。
@@ -178,181 +184,13 @@ function parseSource(file, src) {
 /** 节点起始行号（1-based），用于把违规指到具体位置。 */
 const lineOf = (sf, node) => sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
 
-/** 去掉不改变求值的包装：括号 / `as` / `<T>` 断言 / `!` / `satisfies`。 */
-function unwrapExpression(expression) {
-  let node = expression;
-  while (
-    node &&
-    (ts.isParenthesizedExpression(node) ||
-      ts.isAsExpression(node) ||
-      ts.isTypeAssertionExpression(node) ||
-      ts.isNonNullExpression(node) ||
-      ts.isSatisfiesExpression(node))
-  ) {
-    node = node.expression;
-  }
-  return node;
-}
-
-/** 不改变求值结果的包装节点（括号 / `as` / `<T>` 断言 / `!` / `satisfies`）。 */
-const VALUE_PRESERVING_KINDS = new Set([
-  ts.SyntaxKind.ParenthesizedExpression,
-  ts.SyntaxKind.AsExpression,
-  ts.SyntaxKind.TypeAssertionExpression,
-  ts.SyntaxKind.NonNullExpression,
-  ts.SyntaxKind.SatisfiesExpression,
-]);
-
-/**
- * 向上跳过不改变求值的包装（括号 / `as` / `<T>` 断言 / `!` / `satisfies`），
- * 返回最外层包装节点。
- */
-function outerWrapper(node) {
-  let current = node;
-  for (;;) {
-    const parent = current.parent;
-    if (!parent) return current;
-    if (VALUE_PRESERVING_KINDS.has(parent.kind) && parent.expression === current) {
-      current = parent;
-      continue;
-    }
-    return current;
-  }
-}
-
-/** 去掉括号后的**被调用者**（用来判断是不是立即调用的函数表达式）。 */
-function calleeOf(call) {
-  let node = call.expression;
-  while (
-    node &&
-    (ts.isParenthesizedExpression(node) ||
-      ts.isAsExpression(node) ||
-      ts.isTypeAssertionExpression(node) ||
-      ts.isNonNullExpression(node) ||
-      ts.isSatisfiesExpression(node))
-  ) {
-    node = node.expression;
-  }
-  return node;
-}
-
-/**
- * `child` → `parent` 这一步是否**保值**（parent 的值就是 child 的值）。
- *
- * 允许：括号 / as / <T> / ! / satisfies、return 语句、块、**立即调用**的函数表达式
- * （`(() => { return riskText(x); })()`）、字符串上的 `.toString()`、唯一插值且无静态文本的
- * 模板字符串（`` `${riskText(x)}` ``）。
- * 不允许：逗号表达式、二元运算符（`&&` / `||` / `??`）、`void`、表达式语句、函数实参
- * ——这些位置里 riskText(...) 的**结果被丢掉**，徽标渲染的不是它。
- */
-function isValuePreserving(parent, child) {
-  if (VALUE_PRESERVING_KINDS.has(parent.kind) && parent.expression === child) return true;
-  if (ts.isReturnStatement(parent)) return true;
-  if (ts.isBlock(parent)) return true;
-  if (ts.isArrowFunction(parent) || ts.isFunctionExpression(parent)) {
-    // 必须是**立即调用**的函数表达式：它的返回值就是被渲染出来的值
-    const outer = outerWrapper(parent);
-    const call = outer.parent;
-    return Boolean(call) && ts.isCallExpression(call) && calleeOf(call) === parent;
-  }
-  if (ts.isCallExpression(parent)) {
-    // `.toString()` 不改变渲染出的文本（riskText 一定返回字符串）
-    if (
-      ts.isPropertyAccessExpression(parent.expression) &&
-      parent.expression.name.text === "toString" &&
-      parent.expression === child
-    ) {
-      return true;
-    }
-    if (parent.expression === child) {
-      // 立即调用：调用结果就是函数体的返回值
-      const callee = calleeOf(parent);
-      return ts.isArrowFunction(callee) || ts.isFunctionExpression(callee);
-    }
-    return false;
-  }
-  if (ts.isPropertyAccessExpression(parent) && parent.expression === child) {
-    return parent.name.text === "toString";
-  }
-  if (ts.isTemplateSpan(parent) && parent.expression === child) {
-    // 模板字符串只接受「唯一插值、无静态文本」的等价包裹：`${riskText(x)}` 与直接渲染一致。
-    // 带静态文本 / 多插值的模板属未登记写法（保守判红，见文件头「已知边界」）。
-    const template = parent.parent;
-    return (
-      ts.isTemplateExpression(template) &&
-      template.templateSpans.length === 1 &&
-      template.head.text === "" &&
-      parent.literal.text === ""
-    );
-  }
-  if (ts.isTemplateExpression(parent)) {
-    return parent.templateSpans.length === 1 && parent.templateSpans[0] === child;
-  }
-  return false;
-}
-
-/**
- * 判定一个 `riskText(...)` 调用是否处在**徽标的 JSX 渲染位置**（#377 R371-02）。
- *
- * 从调用向上走，只允许**保值**的步骤；走到 `JsxExpression` 后再确认它**不在任何属性里**
- * 且确实落在徽标元素上。
- * 属性值 / 二元表达式 / 逗号表达式 / `void` / 实参位置一律返回 null（不算证据）。
- *
- * 注意：容器到徽标之间的每个 `JsxExpression` 都必须**直接**包住被渲染的子树。否则
- * `{cond && <b>{riskText(x)}</b>}` 这类「调用在嵌套元素里、外层把嵌套元素的值丢掉」的形态
- * 会被误当成证据（#385 F385-01）。
- *
- * @param {ts.CallExpression} call
- * @param {ts.JsxElement} badge 徽标元素（搜索的子树根）
- * @returns {ts.JsxExpression | null}
- */
-function renderPositionOf(call, badge) {
-  let node = call;
-  for (;;) {
-    const parent = node.parent;
-    if (!parent) return null;
-    if (ts.isJsxAttribute(parent)) return null; // 属性值不是可见文本
-    if (ts.isJsxExpression(parent) && parent.expression === node) {
-      // 到达 JSX 表达式容器：确认它不在属性里、且确实落在徽标元素上
-      return reachesBadgeWithoutAttribute(parent, badge) ? parent : null;
-    }
-    if (!isValuePreserving(parent, node)) return null;
-    node = parent;
-  }
-}
-
-/** JSX 子节点是否作为 parent（JsxElement / JsxFragment）的 children 被**渲染**。 */
-function isRenderedJsxChild(parent, child) {
-  return (
-    (ts.isJsxElement(parent) || ts.isJsxFragment(parent)) && parent.children.includes(child)
-  );
-}
-
-/** 从 JSX 容器往上走到徽标元素；沿途必须一直留在求值路径上，且不能经过属性（属性值不可见）。 */
-function reachesBadgeWithoutAttribute(container, badge) {
-  let node = container;
-  while (node && node !== badge) {
-    const parent = node.parent;
-    if (!parent) return false;
-    if (ts.isJsxAttribute(parent)) return false;
-    // 1) 作为 JSX 元素的 children 被渲染：`<b>{riskText(x)}</b>` 里的 `<b>`；
-    if (isRenderedJsxChild(parent, node)) {
-      node = parent;
-      continue;
-    }
-    // 2) 直接作为 JSX 表达式容器的 expression：`{<b>…</b>}`；
-    //    外层丢弃（`{cond && <b>…</b>}` 的二元表达式、逗号 / 三元）不在这一步，会被 3) 拒绝。
-    if (ts.isJsxExpression(parent)) {
-      if (parent.expression !== node) return false; // #385 F385-01
-      node = parent;
-      continue;
-    }
-    // 3) 其余中间节点也必须是保值包装（括号 / as / ! / satisfies / 立即调用…），否则值被外层丢掉。
-    if (!isValuePreserving(parent, node)) return false;
-    node = parent;
-  }
-  return node === badge;
-}
+// ---------- 渲染位置判定：本文件与 review-risk-display.test.mjs **共用同一实现** ----------
+//
+// `unwrapExpression` / `isValuePreserving` / `renderPositionOf` 等判定**只保留一份**，放在
+// `scripts/lib/render-position.mjs`，两个静态守卫同时 import（R424-M2）。此前各写一遍，
+// 新守卫只脱括号、不脱保值包装 ⇒ `{riskText(item.risk).toString()}` / `{… as string}` /
+// `{…!}` 这类等价写法被新守卫误红、被本文件放行 —— 同一段代码两套结论。抽成共享 helper 后
+// 「两边会漂移」在结构上不可能再发生。判定语义见该文件的 JSDoc（与 #377 R371-02 登记一致）。
 
 /** 语句容器（SourceFile / Block / ModuleBlock / CaseBlock）的语句列表；其它节点返回 null。 */
 function statementListsOf(node) {
@@ -2315,9 +2153,11 @@ test("守卫自检 #400 R400-L3 method / constructor / accessor 参数遮蔽不�
 //   M6 把第 1 轮撤回的「初始化式文本相同即放行」加回来 → **45 pass / 2 fail**
 //      （「#406 R403-R2」（F-1 反例探针）+「#416 R2 窄口之外仍判红」——即那次 fail-open 会被
 //        两处回归钉抓住）
-//   M7 删掉 #416 字面量同值放宽分支 → **45 pass / 2 fail**
-//      （仅 #416 的两条 R2 用例：「判定器 must-be-green」+「不再报『覆盖别名』」——即放宽本身
-//        被独立探针钉住；这也是「删掉对应判定必须变红」的直接证据）
+//   M7 删掉 #416 字面量同值放宽分支 → **44 pass / 3 fail**
+//      （#416 的三条 R2 用例：「判定器 must-be-green」+「不再报『覆盖别名』」+
+//        「同名字面量同值再声明」（R423-L1 修好夹具后**也**变红——同名才会真正走到窄口分支；
+//        旧夹具用无关名字 `noise`，M7 下仍绿，等于没钉住）。3 条都红 = 放宽本身被独立探针钉住，
+//        这也是「删掉对应判定必须变红」的直接证据）
 //   M8 放宽去掉「逐字文本相同」比较（只判两侧都是字面量）→ **46 pass / 1 fail**
 //      （仅「#416 R2 窄口之外仍判红」，`0` vs `0x0` 那一条——证明「同文本」是承重条件）
 //   M9 `statementListsOf` 不认 `CaseBlock`（删掉 switch 分支的语句列表）→ **46 pass / 1 fail**
@@ -2420,7 +2260,9 @@ test("守卫自检 #406 R403-R2 同作用域重复 var 初始化必须仍判红�
     // 下面三条形态的作用（#406 评审 R2-1 的事实核对，Node 实跑 6 个「形态 × 目标」组合）：
     //   ① 钉住「重复 `var` 一律判红」的 **fail-closed 口径**；
     //   ② 作为 **M6 回归钉**——把第 1 轮撤回的「初始化式文本相同即放行」加回来时，
-    //      **只有本条**测试变红。
+    //      **两条**测试变红：`#406 R403-R2`（F-1 反例探针，即本用例）+ `#416 R2 窄口之外仍判红`
+    //      （与文件头 M6 行「45 pass / 2 fail」一致；R423-M1 实测重算）。
+    //      ⇒ 这次 fail-open 会被两处回归钉同时抓住，不要按「只有本条」低估爆炸半径。
     // 这三条**不是**「每条都是取值泄漏」的证明——别名路径用的是 `${target.property}`
     // （复核页 `item.risk` / 队列条 `cur.risk`），而「改写 / 遮蔽 / 重新赋值」三处写死了名字
     // `item`，所以：
@@ -2585,8 +2427,39 @@ test("守卫自检 #416 R2 字面量同值窄口不 fail-open：常量实参的�
   }
 });
 
-test("守卫自检 #416 R2 同作用域里的字面量同值 var 不毒化真实别名（must-be-green 夹具）", () => {
+test("守卫自检 #416 R2 同名字面量同值 var 再声明：窄口分支被真正走到，且不放宽成 fail-open", () => {
   for (const target of R371_TARGETS) {
+    // 夹具必须与别名**同名**才会走到 #416 的窄口分支（R423-L1 修法）。
+    // 旧夹具写的是 `var noise = 0; var noise = 0;`（无关名字）：`isReassignedInScope` 只按
+    // 别名的名字扫，`noise` 这对声明**从不被查询**，所以窄口分支根本没参与 ——
+    // 删掉整个放宽分支（M7）时它也照样绿，等于用例名承诺的「不毒化」没有被验证。
+    //
+    // 同名后分支真的被走到，并且可证：
+    //   - `var` 是**函数级**绑定，同名 `var r = 0` 确实把别名覆盖成 0 ⇒ 徽标**必须仍判红**
+    //     （实参 `r` 解析不回条目自己的 risk）——窄口只放宽「算不算『覆盖别名』」，不放行；
+    //   - 但正因为两侧初始化式都是无副作用字面量且逐字相同，这次再声明**不得**再报
+    //     「别名被再次赋值」⇒ 这正是窄口生效的可观测证据（删掉窄口 M7 后这句话变红）。
+    const problems = expectRejected(
+      target.probeSpec,
+      target.probe({
+        expression:
+          `{(() => { const r = ${target.property}; var r = 0; var r = 0; ` +
+          "return riskText(r); })()}",
+      }),
+      `${target.where}同名字面量同值再声明`,
+    );
+    assert.ok(
+      !problems.some((problem) => problem.includes("再次赋值")),
+      `${target.where}：同名字面量同值再声明不得报「别名被再次赋值」（#416 窄口必须生效；` +
+        `删掉放宽分支 M7 时这句变红），实际：\n${problems.join("\n")}`,
+    );
+    assert.ok(
+      problems.some((problem) => problem.includes("实际解析为 r")),
+      `${target.where}：同名 \`var\` 是函数级绑定，别名被覆盖成 0 ⇒ 徽标必须仍然判红` +
+        `（窄口不得放宽成 fail-open），实际：\n${problems.join("\n")}`,
+    );
+    // 双向：**无关名字**的字面量同值再声明不遮蔽真实别名 ⇒ 徽标必须绿。
+    // （这是另一条独立性质，与窄口无关；旧夹具只验了它，名字却写成了「不毒化」。）
     expectAccepted(
       target.probeSpec,
       target.probe({
@@ -2594,7 +2467,7 @@ test("守卫自检 #416 R2 同作用域里的字面量同值 var 不毒化真实
           `{(() => { var r = ${target.property}; var noise = 0; var noise = 0; ` +
           "return riskText(r); })()}",
       }),
-      `${target.where}无关的字面量同值再声明`,
+      `${target.where}无关名字的字面量同值再声明`,
     );
   }
 });
