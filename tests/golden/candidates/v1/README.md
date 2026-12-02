@@ -23,9 +23,10 @@
 
 ## 文件与字段
 
-> **引用约定（评审 L1 订正）**：本文提到夹具时一律写**文件名（含 `.jsonl`）**，`ls`/`grep -l`
-> 能直接找到；`cand-*` 一律是候选的 `release_id`，不是夹具 id。批次 4 及以前的表只有「文件」列，
-> 批次 5 的表同时给「文件 + 夹具 id」，两者一一对应。
+> **引用约定（评审 L1 订正，H-1/M-1 再订正）**：夹具 `id` 统一用 `cand-*`（同时是 holdout 哈希
+> 输入）；候选 `release_id` 用 `mb-*` / `netease-*` / `discogs-*` / `kkbox-*` / `kugou-*` 等源前缀。
+> 本文提到夹具时**首次出现写文件名（含 `.jsonl`）**，后续可用 basename（`ls`/`grep -l` 按首次出现的
+> 文件名即可定位）。批次 4 及以前的表只有「文件」列，批次 5 的表同时给「文件 + 夹具 id」，两者一一对应。
 
 一行 = 一张本地专辑 + 该专辑的真实候选列表：
 
@@ -178,7 +179,7 @@ bootleg（1 张，none）。9 张里 7 张 auto、1 张 review、1 张 none，�
 `b4-wrong-year-pressing.jsonl` / `b4-short-cjk-partial-rip.jsonl`）。
 62 张合计 **train 49 / holdout 13（21.0%，仍低于设计上的 30%）**；没有为凑比例改 id。
 
-批次 5 的变异已在「承重信号与变异实证」表里按 62 张复算/追加（M5 13 条 train、M6 2 条 train、M7b 1 条、M8–M11 各 1 条）；其余 9 条是**分支级覆盖**：变异会让分数变化或让别的条目转红，但不在本条上翻转 `(decision, release_id)`（与「门禁只断言决策」的既有缺口同源），不冒充判定级承重。
+批次 5 的变异已在「承重信号与变异实证」表里按 62 张复算/追加（M5 13 条 train、M6 2 条 train、M7b 1 条、M8–M11 各 1 条）；16 行里有 8 行标了会翻转判定的变异，**其余 8 条是分支级覆盖**：变异会让分数变化或让别的条目转红，但不在本条上翻转 `(decision, release_id)`（与「门禁只断言决策」的既有缺口同源），不冒充判定级承重。
 
 批次 3 的 13 张全部 `auto` / `none`（没有 `review`），**没有一个是为了让用例变绿改判定的**：
 期望先按「正确行为」写死，再跑 `mt-eval replay` 逐条核对。唯一的返工是
@@ -234,7 +235,7 @@ round 2 曾追加 `b2-feat-candidate-drops-collab`（《广岛之恋》「候选
 | M2 | 0.9 宽容取消（`artist_set_similarity` 的 `sa ⊂ sb → 1.0`） | **仅** `b2-feat-candidate-extra-collaborator`：auto → review（margin 0.0607 → 0.0427）⇒ **转红** |
 | M3 | 0.7 宽容取消（`sb ⊂ sa → 1.0`） | 既有 **`b-feat-yuanfen`（train）**auto → review ⇒ **转红**；另有既有 `b-feat-jintian` / `feat-collab.jsonl`（holdout）也 auto → review。**0.7 分支由既有 3 条夹具承重，批次 3 不新增** |
 | M4 | 0.9 宽容收紧成 0.7 | `b2-feat-local-lost-collab`：auto → review（margin 0.0774 → 0.0414）⇒ **转红** |
-| M5 | 去掉轨数罚分（`score_album`） | 62 张口径下 **13 条 train 转红**：批次 1–4 的 11 条（script_variant×3、empty_tags×2、short_cjk×1、script-mixed、`b3-multi-disc-wuyulunbi-disc2-missing.jsonl`、`b3-feat-credit-duplicate.jsonl`、`b3-japanese-limited-bonus.jsonl`、`b3-no-match-campus-bootleg.jsonl`）+ 批次 5 的 2 条（`b4-multi-disc-restart-numbering.jsonl`：诱饵 0.8552→0.9552 反超；`b4-wrong-year-no-candidate-year.jsonl`：复刻版 0.8354→0.9354，margin 0.04）；另有 holdout 的 `b4-live-duration-missing-candidate.jsonl` 也 auto→review（只报告）。**`b2-wrong-year-reissue-bonus.jsonl` 不受影响**（候选 track_count 与本地同为 10 ⇒ 罚分恒 0） |
+| M5 | 去掉轨数罚分（`score_album`） | 62 张口径下 **13 条 train 转红**：批次 1–4 的 11 条（`script-variant.jsonl`、`b-script-fable.jsonl`、`b-script-lokjyu.jsonl`、`b2-script-mixed-candidate.jsonl`、`b-empty-shengruxiahua.jsonl`、`b2-empty-missing-album.jsonl`、`b-short-wenbie.jsonl`、`b3-multi-disc-wuyulunbi-disc2-missing.jsonl`、`b3-feat-credit-duplicate.jsonl`、`b3-japanese-limited-bonus.jsonl`、`b3-no-match-campus-bootleg.jsonl`）+ 批次 5 的 2 条（`b4-multi-disc-restart-numbering.jsonl`：诱饵 0.8552→0.9552 反超；`b4-wrong-year-no-candidate-year.jsonl`：复刻版 0.8354→0.9354，margin 0.04）；另有 holdout 的 `b4-live-duration-missing-candidate.jsonl` 也 auto→review（只报告）。**`b2-wrong-year-reissue-bonus.jsonl` 不受影响**（候选 track_count 与本地同为 10 ⇒ 罚分恒 0） |
 | M6 | 去掉 10 秒时长硬约束（`align::MAX_DURATION_DIFF`） | **2 条 train 判定变化**：`b3-live-duration-boundary.jsonl` auto → review（bootleg 每首 +11 秒，0.5178 → 0.9383，与正确源 0.9874 差 0.049 < margin）与批次 5 的 `b4-no-match-same-album-name.jsonl` none → review（伴奏版 −40 秒不再被挡，top 0.1025 → 0.6045）⇒ **转红**；`b2-no-match-bootleg-live` 的 top 分仍 0.0916 → 0.4620 但判 none |
 | M7 | `source_trust` 权重归零（**不补偿**，权重和变 0.94） | `b2-empty-missing-album`：auto → review（0.8464 → 0.7900）⇒ 转红——但这是**绝对分整体被压低跌破 0.80**，不是 trust 的判别力；其余条目只掉分（46 张时实测 45 条，跌幅 0.0054–0.0552，中位 0.054；含那 1 条判定变化则为 0.0054–0.0564，见「已知缺口」的实测口径） |
 | M7b | `source_trust` 权重归零但**保持权重和 1.0**（把 0.06 摊到其它维） | 62 张口径下 **1 条判定变化**：批次 5 的 `b4-wrong-year-trust-only.jsonl` auto → review（两条完全相同的重复条目 margin 0.054 → 0）⇒ **转红**；`source_trust` 权重从「零判别力覆盖」变成**有 1 条判定级覆盖** |
@@ -513,8 +514,9 @@ M2 也会把 `b2-feat-local-lost-collab` 的 top 分从 0.9772 抬到 0.9952 而
   feat. / 反序），批次5 的 `b4-*` 同样按真实发行形态手写（DUO 演唱会、红豆单曲、双碟编号、
   压片差异等），但逐曲 tracklist 与时长是近似值。不要拿它们当 discography 数据源。
 - **批次 5 的订正与发现（评审 L1/L2 + 变异实测）**：
-  - **L1**：本文夹具引用统一为**文件名（含 `.jsonl`）**，批次 5 的表同时给夹具 id；
-    `cand-*` 一律是候选 `release_id`（此前个别地方按 id 指代夹具，`ls`/`grep -l` 找不到）；
+  - **L1**：夹具 `id` 统一 `cand-*`、候选 `release_id` 用源前缀；本文夹具引用改为**首次出现写
+    文件名（含 `.jsonl`）**，批次 5 的表同时给夹具 id（此前个别地方用 id 或类名指代夹具，
+    `ls`/`grep -l` 定位不到）；
   - **L2**：`b3-no-match-campus-bootleg.jsonl` 的 note 原写「同名曲是录音室版」，但 3 首同名曲
     时长与本地**逐秒相同**；`none` 实际由轨数罚 0.50（16 vs 6）把 0.5838 压到 0.0838 承担。
     note 已按真实判据重写，**expected 不变**（0.0838 < 0.50，判定仍 none）；
