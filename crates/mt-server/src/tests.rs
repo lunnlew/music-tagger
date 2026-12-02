@@ -815,6 +815,72 @@ async fn proposals_are_ordered_by_risk() {
     let _ = std::fs::remove_dir_all(d);
 }
 
+/// #10 AC1/AC3：`automation/state` 要带回分源/分档明细，
+/// 设置页才能展示「哪个源、哪一档在失准」，而不是只有一个全局数字。
+#[tokio::test]
+async fn automation_state_reports_precision_breakdown() {
+    let d = tmp("automation-breakdown");
+    let app = crate::routes::build(state(&d, Auth::new(Some("t".into()), None, false)));
+    {
+        let conn = mt_db::open_migrated(d.join("t.db")).unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir, created_at) VALUES (1,'L','/m',0)",
+            [],
+        )
+        .unwrap();
+        for id in 1..=2i64 {
+            conn.execute(
+                "INSERT INTO track (id, library_id, rel_path, path_key, file_size, mtime,
+                                    duration_sec, last_seen_at)
+                 VALUES (?1,1,?2,?2,10,1,100,1)",
+                params![id, format!("{id}.flac")],
+            )
+            .unwrap();
+        }
+        // 1 号带分层；2 号是分档之前的老待办（origin 没有分层信息）。
+        conn.execute(
+            "INSERT INTO audit_sample (track_id, version_id, origin)
+             VALUES (1, 1, 'policy|musicbrainz|0.95-0.99|flac')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO audit_sample (track_id, version_id, origin) VALUES (2, 2, 'legacy')",
+            [],
+        )
+        .unwrap();
+        crate::automation::judge(&conn, 1, true).unwrap();
+        crate::automation::judge(&conn, 2, false).unwrap();
+    }
+
+    let res = app
+        .oneshot(
+            HttpRequest::get("/api/automation/state")
+                .header("authorization", "Bearer t")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body: serde_json::Value = serde_json::from_str(&body_json(res).await).unwrap();
+    let buckets = body["breakdown"]
+        .as_array()
+        .expect("automation/state 必须带 breakdown 字段");
+    assert_eq!(buckets.len(), 1, "老待办的判定不许伪造分档：{buckets:?}");
+    assert_eq!(buckets[0]["source"], "musicbrainz");
+    assert_eq!(buckets[0]["band"], "0.95-0.99");
+    assert_eq!(buckets[0]["file_kind"], "flac");
+    assert_eq!(buckets[0]["samples"], 1);
+    assert_eq!(buckets[0]["correct"], 1);
+    assert!(
+        buckets[0]["lb"].is_number(),
+        "分档也要带 Wilson 下界：{buckets:?}"
+    );
+    assert_eq!(body["samples"], 2, "全局口径仍含老待办那一条");
+    let _ = std::fs::remove_dir_all(d);
+}
+
 /// 复核 reason 的判定：刮削来源提案里的字段级 reason 只是「源备注」，
 /// 不能顶掉顶层来源标签；只有 queue_for_review 写的 origin=automation
 /// 字段级 reason 才是 gate 码。

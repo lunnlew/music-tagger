@@ -689,11 +689,25 @@ export interface LockRow {
   track_title?: string | null;
 }
 
+/** 一档抽检精度：数据源 × 置信度档 × 文件类型（#10 AC1/AC3）。 */
+export interface PrecisionBucket {
+  source: string;
+  /** 置信度档代码：`ge0.99` / `0.95-0.99` / `0.90-0.95` / `lt0.90` */
+  band: string;
+  file_kind: string;
+  samples: number;
+  correct: number;
+  /** Wilson 95% 下界 */
+  lb: number | null;
+}
+
 export interface AutomationState {
   state: string;
   lb: number | null;
   samples: number;
   correct: number;
+  /** 分档明细；旧后端没有该字段时按空数组处理 */
+  breakdown?: PrecisionBucket[];
 }
 
 export interface AutomationCfg {
