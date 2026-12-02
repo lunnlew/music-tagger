@@ -73,6 +73,15 @@ fn recheck_todo_ids(conn: &rusqlite::Connection) -> Result<Vec<i64>, String> {
 /// 队列已经跑空，保留 paused 会让线程退出后 resume 永远停在 running
 /// （M1）。因此 paused 且 `remaining == 0` 直接收尾 done；cancelled 是用户
 /// 显式终态，任何剩余数都保留。
+///
+/// `remaining` 目前**不可达**：非繁忙路径带 paused 到达收尾时，队列必然已经
+/// 跑空（remaining = 0）。保留该参数是防御性的——将来若引入「暂停后提前
+/// 退出」等新路径，不必再改这条 CASE。
+///
+/// 繁忙超预算（`busy = true`）收尾成 **failed** 而不是 paused：此时队列非空、
+/// 线程已退出，写 paused 会制造「能点恢复、却没有线程续跑」的死胡同，resume
+/// 只改状态 → 永久 running（R2）。failed 是非 resume 态，界面不会给出恢复
+/// 入口，与 error 文案「请稍后重新运行本任务」一致。
 fn finish_recheck_job(
     conn: &rusqlite::Connection,
     job_id: i64,
@@ -82,8 +91,12 @@ fn finish_recheck_job(
 ) -> rusqlite::Result<()> {
     if busy {
         conn.execute(
-            "UPDATE job SET status = CASE WHEN status = 'cancelled' THEN 'cancelled' ELSE 'paused' END,
-             error = 'MusicBrainz 繁忙，等待 ' || ?2 || ' 秒仍未恢复，已暂停；稍后重新运行本任务即可继续',
+            "UPDATE job SET status = CASE
+                 WHEN status = 'cancelled' THEN 'cancelled'
+                 WHEN status IN ('running', 'done', 'failed') THEN 'failed'
+                 ELSE status
+             END,
+             error = 'MusicBrainz 繁忙，等待 ' || ?2 || ' 秒仍未恢复，本轮已失败；请稍后重新运行本任务即可继续',
              heartbeat_at = unixepoch() WHERE id = ?1",
             params![job_id, waited_secs as i64],
         )?;
@@ -104,6 +117,14 @@ fn finish_recheck_job(
     Ok(())
 }
 
+/// 繁忙等待预算（秒）：源繁忙时最多等多久后收尾成 failed。
+fn recheck_wait_budget() -> u64 {
+    std::env::var("MT_SCRAPE_WAIT_SECS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(900)
+}
+
 /// 执行 scrape-recheck 的剩余项。
 ///
 /// 生命周期统一走 `JobCtx::tick()`：暂停时原地等待（期间保持心跳），恢复后
@@ -113,11 +134,15 @@ fn finish_recheck_job(
 ///
 /// `propose` 可注入：生产路径传 [`propose_one`]，测试用假实现驱动暂停/恢复/
 /// 取消，不必访问真实网络。
+///
+/// `budget` 是繁忙等待预算（秒）：超出即收尾成 failed（R2）。做成参数而不是
+/// 运行时读环境变量，测试就不必改进程级环境变量。
 fn run_recheck_worker<F>(
     db0: std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>,
     job_id: i64,
     todo: Vec<i64>,
     min_score: f64,
+    budget: u64,
     mut propose: F,
 ) where
     F: FnMut(&rusqlite::Connection, i64, f64, bool) -> Result<ProposeOutcome, String>,
@@ -130,13 +155,9 @@ fn run_recheck_worker<F>(
     };
     let mut done = 0i64;
     // 源整体繁忙（MB 5xx）：先等冷却结束再继续（不打断任务、不用人工恢复），
-    // 等超预算才收工置 paused。
+    // 等超预算才收工（收尾成 failed，R2）。
     let mut busy = false;
     let mut waited_secs: u64 = 0;
-    let budget = std::env::var("MT_SCRAPE_WAIT_SECS")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(900);
     let total_items = todo.len() as i64;
     // 收尾时还有多少项没处理：暂停落在最后一项时 remaining=0，不能保留 paused。
     let mut remaining_after = total_items;
@@ -305,7 +326,14 @@ pub(crate) async fn api_scrape_recheck(State(st): State<AppState>) -> Response {
             );
             conn.last_insert_rowid()
         };
-        run_recheck_worker(db0, job_id, todo, min_score, propose_one);
+        run_recheck_worker(
+            db0,
+            job_id,
+            todo,
+            min_score,
+            recheck_wait_budget(),
+            propose_one,
+        );
     });
     Json(serde_json::json!({ "ok": true, "queued": total, "job": "scrape-recheck" }))
         .into_response()
@@ -434,8 +462,9 @@ pub(crate) async fn api_scrape_apply_all(State(st): State<AppState>) -> Response
             );
             conn.last_insert_rowid()
         };
-        // 手动建行也要走统一生命周期：暂停时 tick 原地等待，恢复后继续；
-        // 取消才退出。直接 break 会让 resume 只改库状态、没人续跑（#418）。
+        // 手动建行也要统一 tick 驱动：暂停 = 线程原地等待、恢复后续跑；
+        // 取消只看库状态（这类作业没注册进 JobHub、没有 JobGuard 兜底）。
+        // 直接 break 会让 resume 只改库状态、没人续跑（#418）。
         let ctx = JobCtx {
             db: db.clone(),
             job_id,
@@ -3846,8 +3875,9 @@ mod tests {
     /// #106 AC2（暂停）：暂停在「项与项之间」生效 —— 在飞项可收尾，但不得再
     /// 领取下一项；暂停期间状态与进度必须冻结，剩余项原样 pending。
     ///
-    /// 范围边界：`scrape-apply` 的 **resume 续跑未被本用例覆盖** —— 该作业在
-    /// 暂停时线程即退出，resume 只改状态不重新派发（缺陷见 #418）；
+    /// 范围边界：本用例只锁定「暂停期间不再领取下一项、不留 applying 悬挂行」。
+    /// **resume 续跑**（暂停 = 线程原地等待、恢复后继续处理剩余项）由
+    /// `apply_all_pause_then_resume_finishes_remaining_without_redoing` 覆盖（#418 已修）；
     /// 通用任务控制的 resume 语义由 `jobs::tests::pause_stops_progress_and_resume_continues`
     /// 与 `tests::job_tick_follows_status_lifecycle` 锁定。
     #[tokio::test]
@@ -4013,6 +4043,7 @@ mod tests {
                 job_id,
                 todo,
                 0.85,
+                900, // 繁忙等待预算：非繁忙路径用不到
                 move |conn, track_id, _min_score, _force| {
                     worker_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     if track_id == 1 {
@@ -4063,6 +4094,9 @@ mod tests {
 
     /// M1（#418 残留）：暂停恰好落在最后一项时，队列已跑空，收尾必须写 done；
     /// 若仍保留 paused，`/resume` 只把状态改回 running，线程已退出 → 永久卡住。
+    ///
+    /// 变异自证：把收尾 CASE 改回 `WHEN status IN ('paused','cancelled') THEN status`，
+    /// 本用例立刻红（终态变成 running 孤儿）。
     #[test]
     fn recheck_pause_on_last_item_finishes_done_not_orphan_running() {
         use std::sync::mpsc;
@@ -4080,6 +4114,7 @@ mod tests {
                 job_id,
                 todo,
                 0.85,
+                900, // 繁忙等待预算：非繁忙路径用不到
                 move |conn, track_id, _min_score, _force| {
                     worker_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     if track_id == 3 {
@@ -4140,6 +4175,7 @@ mod tests {
                 job_id,
                 todo,
                 0.85,
+                900, // 繁忙等待预算：非繁忙路径用不到
                 move |conn, track_id, _min_score, _force| {
                     if track_id == 1 {
                         started_tx.send(()).unwrap();
@@ -4180,6 +4216,92 @@ mod tests {
             "取消后不得继续处理剩余曲目"
         );
         assert_eq!(proposal_status_count(&db, "pending"), 1);
+    }
+
+    /// R2：源繁忙（MB 5xx）超预算 → 收尾必须是 **failed**，不是 paused。
+    ///
+    /// 队列非空时若写成 paused，用户点「恢复」只会把状态改回 running，而线程
+    /// 已退出 → 作业永久卡住（R2）。failed 是非 resume 态：界面不会给出恢复
+    /// 入口（`canResumeJob` 对 failed 为 false），与 error 文案「请稍后重新运行
+    /// 本任务」一致——繁忙 = 本轮失败、需要重新发起。
+    ///
+    /// 变异自证：把 busy 分支改回写 'paused'，本用例立刻红。
+    #[test]
+    fn recheck_busy_timeout_finishes_failed_not_resumable_paused() {
+        let (db, job_id, todo) = recheck_fixture();
+        let worker_db = db.clone();
+        let handle = std::thread::spawn(move || {
+            run_recheck_worker(
+                worker_db,
+                job_id,
+                todo,
+                0.85,
+                0, // 预算 0 秒：立刻判定 GiveUp（繁忙超预算）
+                |_conn, _track_id, _min_score, _force| {
+                    Err("MusicBrainz 繁忙（服务端 5xx），请稍后重试".to_string())
+                },
+            );
+        });
+        handle.join().unwrap();
+
+        let (status, progress, total) = recheck_job_state(&db, job_id);
+        assert_eq!(
+            status, "failed",
+            "繁忙超时必须收尾成 failed（不可 resume 的终态）"
+        );
+        assert_ne!(status, "paused", "不能写成 paused：能点恢复却没有线程续跑");
+        assert_ne!(status, "running", "不能停在 running：没有线程会再推进它");
+        let error: String = db
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .query_row(
+                "SELECT COALESCE(error, '') FROM job WHERE id=?1",
+                params![job_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(
+            error.contains("稍后重新运行本任务"),
+            "error 应提示「稍后重新运行本任务」：{error}"
+        );
+        // 繁忙的那一首保持 pending，等用户重新运行本任务
+        assert_eq!(proposal_status_count(&db, "pending"), 1);
+        assert_eq!((progress, total), (1, 3));
+    }
+
+    /// N2：收尾 CASE 只改写白名单里的状态，未知状态原样保留。
+    ///
+    /// 变异自证：把 `ELSE status` 改成 `ELSE 'done'`（繁忙分支同样），本用例
+    /// 立刻红。
+    #[test]
+    fn recheck_finish_keeps_unknown_status_untouched() {
+        let conn = mt_db::open_migrated(":memory:").expect("内存库应可迁移");
+        conn.execute(
+            "INSERT INTO job (kind, status, progress, total, heartbeat_at)
+             VALUES ('scrape-recheck', 'weird-status', 0, 1, unixepoch())",
+            [],
+        )
+        .unwrap();
+        let job_id = conn.last_insert_rowid();
+        let status_of = |conn: &rusqlite::Connection| -> String {
+            conn.query_row("SELECT status FROM job WHERE id=?1", params![job_id], |r| {
+                r.get(0)
+            })
+            .unwrap()
+        };
+
+        finish_recheck_job(&conn, job_id, 0, false, 0).unwrap();
+        assert_eq!(
+            status_of(&conn),
+            "weird-status",
+            "非繁忙收尾不得改写未知状态"
+        );
+        finish_recheck_job(&conn, job_id, 0, true, 0).unwrap();
+        assert_eq!(
+            status_of(&conn),
+            "weird-status",
+            "繁忙收尾同样只改写白名单里的状态"
+        );
     }
 
     /// #106 AC2（失败隔离）：单曲写入失败只标记该曲 failed，不得终止整批；

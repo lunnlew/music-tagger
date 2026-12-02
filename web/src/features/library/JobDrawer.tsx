@@ -153,9 +153,10 @@ export function JobDrawer() {
                     <button onClick={() => void act("cancel", j.id)}>{t("取消")}</button>
                   </>
                 )}
+                {/* 抽屉统一用「继续」(en: Resume)；「恢复」键的英文是 Revert / 回復 */}
                 {canResumeJob(j) && (
                   <button data-testid="job-drawer-resume" onClick={() => void act("resume", j.id)}>
-                    {t(j.status === "paused" ? "继续" : "恢复")}
+                    {t("继续")}
                   </button>
                 )}
               </div>

@@ -52,7 +52,14 @@ test("canResumeJob：暂停任务与 cancelled scrape 可恢复，其它取消�
   assert.equal(canResumeJob({ status: "cancelled", kind: "scan" }), false);
   assert.equal(canResumeJob({ status: "running", kind: "scrape" }), false);
   assert.equal(canResumeJob({ status: "done", kind: "scrape" }), false);
-  assert.equal(canResumeJob({ status: "failed", kind: "scrape" }), false);
+  // 繁忙超预算的 scrape-recheck 收尾成 failed：没有线程可续跑，界面不得给出
+  // 恢复入口（否则点了只改状态 → 永久 running 孤儿，R2）。
+  assert.equal(
+    canResumeJob({ status: "failed", kind: "scrape" }),
+    false,
+    "繁忙超时收尾成 failed 后不得显示恢复入口",
+  );
+  assert.equal(canResumeJob({ status: "failed", kind: "scrape-recheck" }), false);
 
   assert.equal(isCancelledScrape({ status: "cancelled", kind: "scrape" }), true);
   assert.equal(isCancelledScrape({ status: "paused", kind: "scrape" }), false);
@@ -93,5 +100,12 @@ test("右下角任务抽屉：cancelled scrape 经过 canResumeJob 渲染恢复�
     src,
     /act\("resume", j\.id\)/,
     "抽屉恢复按钮必须调用既有的 resume 动作",
+  );
+  // R7：「恢复」键的英文是 Revert / 回復，抽屉必须用「继续」(en: Resume)。
+  assert.match(src, /t\("继续"\)/, "抽屉恢复按钮必须用「继续」键（英文显示 Resume）");
+  assert.doesNotMatch(
+    src,
+    /t\("恢复"\)/,
+    "抽屉不得使用「恢复」键：它的英文是 Revert / 回復",
   );
 });

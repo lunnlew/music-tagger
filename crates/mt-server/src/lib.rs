@@ -1662,13 +1662,8 @@ mod scrape_lifecycle_tests {
         );
         // 队列跑空也一样：不能从 cancelled 改写成 done。
         scrape_job_write_progress(&conn, cancelled, 10, 10).unwrap();
+        // 终态稳定由 SQL 的 CASE 直接保证（单连接同线程，无需观察窗重断言）。
         assert_eq!(job_status(&conn, cancelled), "cancelled");
-        std::thread::sleep(std::time::Duration::from_millis(300));
-        assert_eq!(
-            job_status(&conn, cancelled),
-            "cancelled",
-            "观察窗内终态必须稳定"
-        );
 
         let paused = insert_job(&conn, "paused");
         scrape_job_write_progress(&conn, paused, 4, 10).unwrap();
@@ -1686,6 +1681,9 @@ mod scrape_lifecycle_tests {
     }
 
     /// L2：worker 的「处理完一首 → 写进度」路径必须也保住 cancelled。
+    ///
+    /// 变异自证：把进度写 CASE 里的 'cancelled' 去掉，本用例立刻红（终态被
+    /// 改回 running）。
     #[test]
     fn scrape_worker_progress_path_preserves_cancelled_status() {
         let conn = mt_db::open_migrated(":memory:").expect("内存库应可迁移");
@@ -1723,6 +1721,10 @@ mod scrape_lifecycle_tests {
     }
 
     /// #420：取消/暂停后常驻 worker 不得再领取新曲目；恢复 running 后才能继续。
+    ///
+    /// 变异自证：去掉 `scrape_worker_next_track` 里的闸门判断
+    /// （`scrape_worker_gate(...) == Wait` 时 return None），本用例立刻红
+    /// （取消后仍会领取新曲目）。
     #[test]
     fn scrape_worker_does_not_claim_new_track_after_cancel_or_pause() {
         let conn = mt_db::open_migrated(":memory:").expect("内存库应可迁移");
