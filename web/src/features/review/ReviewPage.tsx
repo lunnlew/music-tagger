@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AppShell } from "../../components/AppShell";
@@ -13,7 +13,7 @@ import { useReadOnly } from "../library/useReadOnly";
 import { groupProposals } from "./groupProposals";
 import { reasonLabel } from "./reasonLabel";
 import { riskText } from "./riskText";
-import { selectAcceptable, canAcceptInline, selectHighConfidence } from "./acceptTargets";
+import { selectAcceptable, canAcceptInline, selectHighConfidence, planReviewKey } from "./acceptTargets";
 
 /**
  * 复核确认页（S4a，照 design/redesign/review.html）。
@@ -137,11 +137,12 @@ export function ReviewPage() {
     }
   };
 
-  const skip = async (p: ScrapeProposalItem) => {
+  /** 跳过 / 拒绝一条建议：动作相同（dismiss，不改任何标签），只有提示文案不同（S 键 / R 键） */
+  const skip = async (p: ScrapeProposalItem, how: "skip" | "reject" = "skip") => {
     try {
       await skipOne(p);
       markHandled(p, "dismissed");
-      setMsg(t("已跳过，这条建议不再打扰"));
+      setMsg(how === "reject" ? t("已拒绝，这条建议不再打扰") : t("已跳过，这条建议不再打扰"));
       refresh();
     } catch (e) {
       setMsg(e instanceof ApiError ? `${t("操作失败")}：HTTP ${e.status}` : `${t("操作失败")}：${t("后端不可达")}`);
@@ -266,6 +267,43 @@ export function ReviewPage() {
     checked.size > 0 ? visibleItems.filter((p) => checked.has(p.track_id)) : visibleItems;
 
   const selItem = visibleItems.find((p) => p.track_id === selId) ?? null;
+
+  // #216 缺口 1：复核页键盘流（J/K 移动并打开抽屉，A 接受，R 拒绝，S 跳过）。
+  // 键位判定（修饰键 / 输入框让位 / 只读 / 忙碌 / 首尾边界）全在 planReviewKey 里，
+  // 这里只执行它给出的计划——页面里不再散第二份条件判断。
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const plan = planReviewKey(e, {
+        ids: visibleItems.map((p) => p.track_id),
+        selectedId: selId,
+        busy,
+        readOnly,
+        canAcceptSelected:
+          selItem !== null &&
+          canAcceptInline(selItem, {
+            readOnly,
+            busy,
+            resolved: handled.has(selItem.track_id),
+            hasRealChanges,
+          }),
+      });
+      if (plan === null) return;
+      // 只有真的接管了才阻止默认（否则保持浏览器自己的行为）
+      e.preventDefault();
+      if (plan.kind === "move") {
+        setSelId(plan.selectId);
+        return;
+      }
+      const target = visibleItems.find((p) => p.track_id === plan.trackId);
+      if (target === undefined) return;
+      // 写操作仍走行内 / 抽屉同一批函数，不绕过写入门控；抽屉随后停在下一条
+      if (plan.action === "accept") void accept(target);
+      else void skip(target, plan.action === "reject" ? "reject" : "skip");
+      setSelId(plan.nextId);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [visibleItems, selId, busy, readOnly, handled, selItem, accept, skip, hasRealChanges]);
 
   const drawer =
     selItem && tab !== "handled" ? (

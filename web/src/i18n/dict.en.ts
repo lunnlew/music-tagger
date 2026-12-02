@@ -1519,6 +1519,7 @@ Object.assign(EN, {
   "已接受": "Accepted",
   "只写入数据库，音频文件不变": "Written to the database only; audio files unchanged",
   "已跳过，这条建议不再打扰": "Skipped — this suggestion will not come back",
+  "已拒绝，这条建议不再打扰": "Rejected — this suggestion will not come back",
   "正在接受…": "Accepting…",
   "没有需要写入的建议，直接处理评审项": "No suggestions to write; resolving the review item directly",
   "已接受 {n} 项": "Accepted {n} items",
