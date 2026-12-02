@@ -439,6 +439,13 @@ pub fn state_after(conn: &Connection) -> rusqlite::Result<AutomationSnapshot> {
     };
     set_pref(conn, "circuit.state", name)?;
 
+    // 一次熔断 = 一次新的「人工确认」要求：进入 Suspended 的那一刻把上一轮
+    // 恢复时攒下的 manual_batches 清零。否则第二次熔断会直接满足
+    // probation_after_batches，绕过人工确认跳进 Probation（#9 AC2 残余）。
+    if next == CircuitState::Suspended && cur != CircuitState::Suspended {
+        set_pref(conn, "circuit.manual_batches", "0")?;
+    }
+
     // 熔断发生的那一刻（Auto → Suspended）通知用户
     if next == CircuitState::Suspended && cur == CircuitState::Auto {
         let _ = crate::notify::push(
@@ -541,6 +548,72 @@ mod tests {
         }
         let back = state_after(&conn).unwrap();
         assert_eq!(back.state, CircuitState::Suspended);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 每一轮熔断都要重新人工确认：上一轮恢复时攒下的 `manual_batches`
+    /// 不能带进下一次熔断，否则第二次熔断会绕过人工确认直接进 Probation。
+    #[test]
+    fn re_trip_requires_fresh_manual_confirmation() {
+        let (conn, dir) = db("retrip");
+        let stat = |samples: i64, wrong: i64| {
+            conn.execute(
+                "INSERT INTO precision_stat (source_name, sample_count, correct_count, evaluated_at)
+                 VALUES (?1, ?2, ?3, unixepoch())",
+                params![LEGACY_SOURCE, samples, samples - wrong],
+            )
+            .unwrap();
+        };
+
+        // 上一轮人工确认过两批，恢复回 Auto 后计数留成了 2（历史遗留形态）
+        set_pref(&conn, "circuit.manual_batches", "2").unwrap();
+
+        // 第一次熔断：85/100 → Suspended；本轮人工计数必须清零
+        stat(100, 15);
+        assert_eq!(state_after(&conn).unwrap().state, CircuitState::Suspended);
+        assert_eq!(
+            pref(&conn, "circuit.manual_batches").as_deref(),
+            Some("0"),
+            "熔断那一刻必须重置人工批次数，否则上一轮的确认会放行本轮恢复"
+        );
+
+        // 熔断期间数据变好，但还没人工确认 → 仍在熔断，不能自己溜进 Probation
+        stat(4000, 0);
+        assert_eq!(state_after(&conn).unwrap().state, CircuitState::Suspended);
+
+        // 确认两批 → Probation；下界仍达标 → 回 Auto，计数保留 2
+        assert_eq!(
+            record_manual_check(&conn).unwrap().state,
+            CircuitState::Suspended
+        );
+        assert_eq!(
+            record_manual_check(&conn).unwrap().state,
+            CircuitState::Probation
+        );
+        assert_eq!(state_after(&conn).unwrap().state, CircuitState::Auto);
+        assert_eq!(pref(&conn, "circuit.manual_batches").as_deref(), Some("2"));
+
+        // 第二次熔断：带着旧的 2 批进入 Suspended，必须再次清零
+        stat(1000, 300);
+        assert_eq!(state_after(&conn).unwrap().state, CircuitState::Suspended);
+        assert_eq!(
+            pref(&conn, "circuit.manual_batches").as_deref(),
+            Some("0"),
+            "第二次熔断时旧的人工批次数必须失效"
+        );
+
+        // 数据重新达标也不能自动进 Probation，必须再人工确认两批
+        stat(4000, 0);
+        assert_eq!(state_after(&conn).unwrap().state, CircuitState::Suspended);
+        assert_eq!(
+            record_manual_check(&conn).unwrap().state,
+            CircuitState::Suspended
+        );
+        assert_eq!(
+            record_manual_check(&conn).unwrap().state,
+            CircuitState::Probation
+        );
+
         let _ = std::fs::remove_dir_all(dir);
     }
 
