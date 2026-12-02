@@ -96,12 +96,20 @@ try {
 }
 $result.changedFiles = $changed
 
+# 删掉的测试文件不能拿去跑（head 上已经不存在），否则 headGreen 永远 false。
+# --diff-filter=d（小写）表示排除删除项。
+try {
+    $present = @(git -C $repo diff --name-only --diff-filter=d "$Base...$Head" 2>&1 | Where-Object { $_ -and $_ -notmatch '^fatal' })
+} catch {
+    $present = $changed
+}
+
 # node --test 只认 web/scripts/**/*.test.mjs。Playwright spec（web/e2e/**/*.spec.ts）不能交给
 # node --test：它们在 node 测试器下必然报错，会把 headGreen 永远判成 false，
 # 于是「任何需要改 spec 的需求都无法合并」（#216 的 15 条键盘用例就是这么被挡住的）。
 # spec 的父提交红由验证子代理按 verification.md §4 手工证明（需要活的 BASE）。
-$result.webTests = @($changed | Where-Object { $_ -match '^web/scripts/.*\.test\.mjs$' })
-$result.e2eSpecs = @($changed | Where-Object { $_ -match '^web/e2e/.*\.spec\.ts$' })
+$result.webTests = @($present | Where-Object { $_ -match '^web/scripts/.*\.test\.mjs$' })
+$result.e2eSpecs = @($present | Where-Object { $_ -match '^web/e2e/.*\.spec\.ts$' })
 $result.rustChanged = @($changed | Where-Object { $_ -match '^crates/.*\.rs$' })
 
 if ($result.rustChanged.Count -gt 0) {
