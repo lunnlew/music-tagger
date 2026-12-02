@@ -8,20 +8,25 @@ import { reasonLabel } from "../src/features/review/reasonLabel.ts";
  * #11 AC3 窄切片：复核队列的 risk 数值 / 跳过原因在 UI 上可见、可断言。
  *
  * 口径与边界（先说清楚，别把静态守卫当运行证明）：
- *   - 这是 **静态源码守卫**，不是浏览器渲染证明。web/ 没有 jsdom / React 测试
- *     运行时，`npm test` 是纯 Node；本文件不引入任何新依赖，只证明源码里存在
- *     带稳定 data-testid 的 JSX 元素，且其渲染子树确实把条目自己的字段交给
- *     riskText() / reasonLabel()。真实显示效果仍由 e2e 覆盖（不在本切片范围）。
- *   - riskText() / reasonLabel() 是纯函数，Node 24 的类型剥离让 .ts 可直接 import；
+ *   - 本文件是 **静态源码守卫**，不是浏览器渲染证明，也不是 e2e。它只证明源码里
+ *     存在带稳定 data-testid 的 JSX 元素、调用处在「正向 JSX 条件 + 直接渲染位置」、
+ *     且键盘分支连到正确的动作。
+ *   - 结论（#11 AC3）：**源码挂点已钉；队列条/复核页的运行时可见性尚未由任何 e2e
+ *     断言证明**（web/e2e 当前 0 处引用 rv-risk-value / rv-skip-reason /
+ *     queue-risk-value / review-queue-skip-reason），属后续切片。
+ *   - riskText 的实参路径 / 别名 / 本地遮蔽语义由既有 risk-text.test.mjs 负责；
+ *     本文件**不复刻**那套口径（避免 `item?.risk`、`item["risk"]` 等写法两边判定
+ *     冲突），只钉挂点与直接渲染位置，两层合起来才构成完整证据。
+ *   - reasonLabel() 是纯函数，Node 24 的类型剥离让 .ts 可直接 import；
  *     「未知原因码兜底」用真正的运行时断言，而不是读源码文本。
  *   - 每条守卫都有自检夹具：删挂点 / 换常量 / 绕过 reasonLabel / 删守卫条件 /
- *     删键盘分支都会让对应用例变红（见文件末尾「守卫自检」）。
+ *     条件表达式包住调用 / 删键盘分支 / 键位动作对调都会让对应用例变红。
  *
  * 键盘流说明：issue 里提到的 J/K/A/R/S 在 ReviewPage 中**未实现**，这是已登记的
  * 产品缺口（#216 / T42，见 web/e2e/inventory/operation-lines.mjs:97 与
- * docs/06-automation.md:128），本守卫不能去钉一个不存在的东西。这里钉住的是
- * 当前真实存在的键盘流：队列条 j/k/Enter/i（↑↓ 切换、⏎ 接受、I 忽略）+ 复核行
- * Enter 打开抽屉，确保本次 AC3 改动没有打断它。
+ * docs/06-automation.md:128）。这里钉住当前真实存在的键盘流：队列条
+ * ↓/j、↑/k、⏎、I/i 四个分支各自的动作（setIdx 前进/后退、accept、ignore，
+ * 且都 preventDefault）+ 复核行 Enter 打开抽屉。
  */
 
 const REVIEW_FILE = "web/src/features/review/ReviewPage.tsx";
@@ -87,15 +92,55 @@ function elementsWithTestId(sf, testId) {
   return out;
 }
 
-/** 元素「渲染子树」里的具名调用；属性值里的调用不算可见文本。 */
-function renderedCalls(element, sf, calleeName) {
+function unwrapParentheses(node) {
+  let current = node;
+  while (current.parent && ts.isParenthesizedExpression(current.parent)) {
+    current = current.parent;
+  }
+  return current;
+}
+
+/**
+ * 从 node 向上到 badge，只允许经过「JSX 元素的 children」。
+ * 属性值 / 二元表达式 / 三元 / 逗号 / void / 函数实参都会在这里被拒。
+ */
+function isDirectJsxChild(node, badge) {
+  let current = node;
+  while (current !== badge) {
+    const parent = current.parent;
+    if (!parent) return false;
+    if (!ts.isJsxElement(parent) || !parent.children.includes(current)) {
+      return false;
+    }
+    current = parent;
+  }
+  return true;
+}
+
+/** 调用是否处在直接渲染位置：`{riskText(x)}` 算，`{false && riskText(x)}` 不算。 */
+function isDirectRenderPosition(node, badge) {
+  const unwrapped = unwrapParentheses(node);
+  const holder = unwrapped.parent;
+  if (
+    !holder ||
+    !ts.isJsxExpression(holder) ||
+    holder.expression !== unwrapped
+  ) {
+    return false;
+  }
+  return isDirectJsxChild(holder, badge);
+}
+
+/** 元素「渲染子树」里处于直接渲染位置的具名调用。 */
+function directlyRenderedCalls(element, sf, calleeName) {
   const out = [];
   const visit = (node) => {
     if (ts.isJsxAttribute(node)) return;
     if (
       ts.isCallExpression(node) &&
       ts.isIdentifier(node.expression) &&
-      node.expression.text === calleeName
+      node.expression.text === calleeName &&
+      isDirectRenderPosition(node, element)
     ) {
       out.push(node);
     }
@@ -105,8 +150,22 @@ function renderedCalls(element, sf, calleeName) {
   return out;
 }
 
+/** 元素渲染子树里、本身处于直接渲染位置的 JSX 表达式容器。 */
+function directJsxExpressions(element) {
+  const out = [];
+  const visit = (node) => {
+    if (ts.isJsxAttribute(node)) return;
+    if (ts.isJsxExpression(node) && isDirectJsxChild(node, element)) {
+      out.push(node);
+    }
+    ts.forEachChild(node, visit);
+  };
+  for (const child of element.children) visit(child);
+  return out;
+}
+
 function hasRiskLabel(element, sf) {
-  return renderedCalls(element, sf, "t").some(
+  return directlyRenderedCalls(element, sf, "t").some(
     (call) =>
       call.arguments.length > 0 &&
       ts.isStringLiteral(call.arguments[0]) &&
@@ -114,10 +173,23 @@ function hasRiskLabel(element, sf) {
   );
 }
 
+/** span 是否直接挂在 `expectedLeft && (<span …>…)` 的右侧。 */
+function guardedBy(span, sf, expectedLeft) {
+  const node = unwrapParentheses(span);
+  const parent = node.parent;
+  return (
+    Boolean(parent) &&
+    ts.isBinaryExpression(parent) &&
+    parent.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken &&
+    parent.right === node &&
+    norm(parent.left, sf) === expectedLeft
+  );
+}
+
 /* ---------- 守卫主体：返回问题列表（空数组 = 通过） ---------- */
 
-/** 风险数值徽标：恰好一个稳定挂点，且子树渲染 riskText(条目自己的 risk)。 */
-function riskValueProblems(sf, testId, expectedPath, where) {
+/** 风险数值徽标：恰好一个挂点，且子树里有直接渲染的 riskText(...)。 */
+function riskValueProblems(sf, testId, where) {
   const problems = [];
   const badges = elementsWithTestId(sf, testId);
   if (badges.length !== 1) {
@@ -128,32 +200,27 @@ function riskValueProblems(sf, testId, expectedPath, where) {
     return problems;
   }
   const badge = badges[0];
-  const calls = renderedCalls(badge, sf, "riskText");
-  if (calls.length === 0) {
+  const calls = directlyRenderedCalls(badge, sf, "riskText");
+  if (calls.length !== 1) {
     problems.push(
-      `${where}: data-testid="${testId}" 的渲染子树里没有 riskText(...)——risk 数值不再走统一口径`,
+      `${where}: data-testid="${testId}" 的子树里须恰好有 1 个处于直接渲染位置的 riskText(...)` +
+        `（当前 ${calls.length} 个；条件/逗号/void/属性里的调用不算可见文本）`,
+    );
+  } else if (calls[0].arguments.length !== 1) {
+    problems.push(
+      `${where}: riskText(...) 必须只接收 1 个实参（徽标只显示一个风险值），实际 ${calls[0].arguments.length} 个`,
     );
   }
-  for (const call of calls) {
-    if (call.arguments.length !== 1) {
-      problems.push(
-        `${where}: riskText(...) 必须只接收 1 个实参（徽标只显示一个风险值），实际 ${call.arguments.length} 个`,
-      );
-    } else if (norm(call.arguments[0], sf) !== expectedPath) {
-      problems.push(
-        `${where}: riskText(...) 实参须解析回 ${expectedPath}，实际 ${call.arguments[0].getText(sf)}`,
-      );
-    }
-  }
+  // 实参路径/别名语义交给 risk-text.test.mjs，本文件不复制口径。
   if (!hasRiskLabel(badge, sf)) {
     problems.push(
-      `${where}: data-testid="${testId}" 的渲染子树里缺少 t("风险") 文案——数值失去可见含义`,
+      `${where}: data-testid="${testId}" 的渲染子树里缺少直接渲染的 t("风险") 文案——数值失去可见含义`,
     );
   }
   return problems;
 }
 
-/** 跳过/推荐原因：恰好一个稳定挂点，走 reasonLabel(item.reason, t)，且缺失原因不渲染空徽标。 */
+/** 跳过/推荐原因：挂点 + 直接渲染的 reasonLabel(item.reason, t) + 缺失原因不渲染。 */
 function reasonProblems(sf, where) {
   const problems = [];
   const spans = elementsWithTestId(sf, "rv-skip-reason");
@@ -165,11 +232,11 @@ function reasonProblems(sf, where) {
     return problems;
   }
   const span = spans[0];
-  const calls = renderedCalls(span, sf, "reasonLabel");
+  const calls = directlyRenderedCalls(span, sf, "reasonLabel");
   if (calls.length !== 1) {
     problems.push(
-      `${where}: data-testid="rv-skip-reason" 的渲染子树里须恰好有 1 个 reasonLabel(...)（当前 ${calls.length} 个）` +
-        "——原因必须走映射/兜底，不能直接铺内部机器码",
+      `${where}: data-testid="rv-skip-reason" 的子树里须恰好有 1 个处于直接渲染位置的 reasonLabel(...)` +
+        `（当前 ${calls.length} 个；条件/逗号/void 里的调用不算可见文本）`,
     );
   } else {
     const call = calls[0];
@@ -190,19 +257,7 @@ function reasonProblems(sf, where) {
       }
     }
   }
-  // 当前写法是 {item.reason && (<span ...>...</span>)}。TSX 会给 `( … )` 生成
-  // ParenthesizedExpression，先脱掉括号，再要求它是 `item.reason && …` 的右操作数。
-  let node = span;
-  while (node.parent && ts.isParenthesizedExpression(node.parent)) {
-    node = node.parent;
-  }
-  const parent = node.parent;
-  const guarded =
-    ts.isBinaryExpression(parent) &&
-    parent.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken &&
-    parent.right === node &&
-    norm(parent.left, sf) === "item.reason";
-  if (!guarded) {
+  if (!guardedBy(span, sf, "item.reason")) {
     problems.push(
       `${where}: data-testid="rv-skip-reason" 必须由 item.reason && 守卫——缺失原因时不得渲染空徽标`,
     );
@@ -210,12 +265,57 @@ function reasonProblems(sf, where) {
   return problems;
 }
 
-/* ---------- 键盘流守卫 ---------- */
+/** 队列条跳过原因：挂点 + 原样直接渲染 cur.reason + cur.reason && 守卫（不映射）。 */
+function queueReasonProblems(sf, where) {
+  const problems = [];
+  const spans = elementsWithTestId(sf, "review-queue-skip-reason");
+  if (spans.length !== 1) {
+    problems.push(
+      `${where}: 须恰好有 1 个 data-testid="review-queue-skip-reason" 的 JSX 元素（当前 ${spans.length} 个）`,
+    );
+    return problems;
+  }
+  const span = spans[0];
+  const direct = directJsxExpressions(span).filter(
+    (expr) => expr.expression && norm(expr.expression, sf) === "cur.reason",
+  );
+  if (direct.length !== 1) {
+    problems.push(
+      `${where}: data-testid="review-queue-skip-reason" 须原样直接渲染 cur.reason` +
+        `（当前 ${direct.length} 处；硬编码 / 改成 reasonLabel 映射 / 条件表达式都算回归）`,
+    );
+  }
+  if (!guardedBy(span, sf, "cur.reason")) {
+    problems.push(
+      `${where}: data-testid="review-queue-skip-reason" 必须由 cur.reason && 守卫——缺失原因时不得渲染空徽标`,
+    );
+  }
+  return problems;
+}
+
+/* ---------- 键盘流守卫：字面量 + 动作 ---------- */
+
+const QUEUE_KEYS = new Set(["ArrowDown", "j", "ArrowUp", "k", "Enter", "i", "I"]);
+
+const KEY_ACTION_GROUPS = [
+  {
+    keys: ["ArrowDown", "j"],
+    action: "setIdx",
+    direction: "i+1",
+    label: "↓/j 下一条",
+  },
+  {
+    keys: ["ArrowUp", "k"],
+    action: "setIdx",
+    direction: "i-1",
+    label: "↑/k 上一条",
+  },
+  { keys: ["Enter"], action: "accept", direction: null, label: "⏎ 接受" },
+  { keys: ["i", "I"], action: "ignore", direction: null, label: "I 忽略" },
+];
 
 function isKeyAccess(node) {
-  return (
-    ts.isPropertyAccessExpression(node) && node.name.text === "key"
-  );
+  return ts.isPropertyAccessExpression(node) && node.name.text === "key";
 }
 
 /** 收集 `X.key === "字面量"` 里的字面量（覆盖 === / ==，双向书写）。 */
@@ -237,6 +337,53 @@ function keyComparisons(root) {
     }
   });
   return keys;
+}
+
+function callsNamed(root, name) {
+  const out = [];
+  walk(root, (node) => {
+    if (!ts.isCallExpression(node)) return;
+    const callee = node.expression;
+    const calleeName = ts.isIdentifier(callee)
+      ? callee.text
+      : ts.isPropertyAccessExpression(callee)
+        ? callee.name.text
+        : null;
+    if (calleeName === name) out.push(node);
+  });
+  return out;
+}
+
+function findOnKeyHandler(sf) {
+  let handler = null;
+  walk(sf, (node) => {
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.name.text === "onKey" &&
+      node.initializer
+    ) {
+      let init = node.initializer;
+      while (ts.isParenthesizedExpression(init)) init = init.expression;
+      if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) {
+        handler = init;
+      }
+    }
+  });
+  return handler;
+}
+
+/** 含任一队列键字面量的 if 分支（else-if 也算）。 */
+function keyboardBranches(root) {
+  const branches = [];
+  walk(root, (node) => {
+    if (!ts.isIfStatement(node)) return;
+    const keys = keyComparisons(node.expression);
+    if ([...keys].some((key) => QUEUE_KEYS.has(key))) {
+      branches.push({ keys, node });
+    }
+  });
+  return branches;
 }
 
 function hasKeydownListener(sf, methodName) {
@@ -269,12 +416,48 @@ const QUEUE_HINT = "↑↓ 切换 · ⏎ 接受并前进 · I 忽略";
 
 function queueKeyboardProblems(sf, src, where) {
   const problems = [];
-  const keys = keyComparisons(sf);
-  for (const key of ["ArrowDown", "j", "ArrowUp", "k", "Enter", "i", "I"]) {
-    if (!keys.has(key)) {
-      problems.push(
-        `${where}: 队列条键盘流缺少 e.key === "${key}" 分支（现有 j/k/Enter/i 流不得回归）`,
-      );
+  const handler = findOnKeyHandler(sf);
+  if (!handler) {
+    problems.push(`${where}: 找不到 const onKey = (e) => … 键盘处理器`);
+  } else {
+    const branches = keyboardBranches(handler.body);
+    for (const group of KEY_ACTION_GROUPS) {
+      for (const key of group.keys) {
+        const branch = branches.find((candidate) =>
+          candidate.keys.has(key),
+        );
+        if (!branch) {
+          problems.push(
+            `${where}: 键盘流缺少 e.key === "${key}" 分支（${group.label}）`,
+          );
+          continue;
+        }
+        const branchBody = branch.node.thenStatement;
+        if (callsNamed(branchBody, "preventDefault").length === 0) {
+          problems.push(
+            `${where}: e.key === "${key}" 分支缺少 preventDefault()`,
+          );
+        }
+        const actions = callsNamed(branchBody, group.action);
+        if (actions.length === 0) {
+          problems.push(
+            `${where}: e.key === "${key}" 分支缺少 ${group.action}(...) 动作` +
+              `（${group.label} 的键位语义被改/动作被换）`,
+          );
+        } else if (group.direction) {
+          const rightDirection = actions.some(
+            (call) =>
+              call.arguments.length > 0 &&
+              norm(call.arguments[0], sf).includes(group.direction),
+          );
+          if (!rightDirection) {
+            problems.push(
+              `${where}: e.key === "${key}" 分支的 ${group.action}(...) 方向不是 ${group.direction}` +
+                "（前进/后退被对调）",
+            );
+          }
+        }
+      }
     }
   }
   if (!hasKeydownListener(sf, "addEventListener")) {
@@ -297,10 +480,7 @@ function queueKeyboardProblems(sf, src, where) {
 function rowEnterProblems(sf, where) {
   const handlers = [];
   walk(sf, (node) => {
-    if (
-      ts.isJsxAttribute(node) &&
-      node.name.getText(sf) === "onKeyDown"
-    ) {
+    if (ts.isJsxAttribute(node) && node.name.getText(sf) === "onKeyDown") {
       handlers.push(node);
     }
   });
@@ -321,17 +501,7 @@ function rowEnterProblems(sf, where) {
   if (!keyComparisons(fn.body).has("Enter")) {
     problems.push(`${where}: 复核行 onKeyDown 不再比较 Enter——行键盘打开被打断`);
   }
-  let callsOpen = 0;
-  walk(fn.body, (node) => {
-    if (
-      ts.isCallExpression(node) &&
-      ts.isIdentifier(node.expression) &&
-      node.expression.text === "onOpen"
-    ) {
-      callsOpen += 1;
-    }
-  });
-  if (callsOpen === 0) {
+  if (callsNamed(fn.body, "onOpen").length === 0) {
     problems.push(`${where}: 复核行 onKeyDown 不再调用 onOpen()——Enter 打开抽屉被移除`);
   }
   return problems;
@@ -339,39 +509,45 @@ function rowEnterProblems(sf, where) {
 
 function reviewProblems(sf, where) {
   return [
-    ...riskValueProblems(sf, "rv-risk-value", "item.risk", where),
+    ...riskValueProblems(sf, "rv-risk-value", where),
     ...reasonProblems(sf, where),
   ];
 }
 
 /* ---------- 真实文件断言 ---------- */
 
-test("复核页 risk 数值：稳定挂点 rv-risk-value + riskText(item.risk) 可见渲染", () => {
+test("复核页 risk 数值：挂点 rv-risk-value + 直接渲染的 riskText(...) + 风险文案", () => {
   const problems = riskValueProblems(
     parseTsx(REVIEW_FILE, reviewSrc),
     "rv-risk-value",
-    "item.risk",
     REVIEW_FILE,
   );
   assert.deepEqual(problems, [], problems.join("\n"));
 });
 
-test("复核页跳过/推荐原因：稳定挂点 rv-skip-reason + reasonLabel(item.reason, t) + 缺失原因不渲染", () => {
+test("复核页跳过/推荐原因：挂点 rv-skip-reason + 直接渲染的 reasonLabel(item.reason, t) + 缺失守卫", () => {
   const problems = reasonProblems(parseTsx(REVIEW_FILE, reviewSrc), REVIEW_FILE);
   assert.deepEqual(problems, [], problems.join("\n"));
 });
 
-test("队列条 risk 数值：稳定挂点 queue-risk-value + riskText(cur.risk) 可见渲染", () => {
+test("队列条 risk 数值：挂点 queue-risk-value + 直接渲染的 riskText(...) + 风险文案", () => {
   const problems = riskValueProblems(
     parseTsx(QUEUE_FILE, queueSrc),
     "queue-risk-value",
-    "cur.risk",
     QUEUE_FILE,
   );
   assert.deepEqual(problems, [], problems.join("\n"));
 });
 
-test("现有键盘流不回归：队列条 j/k/Enter/i + 复核行 Enter 打开（J/K/A/R/S 未实现，见 #216/T42）", () => {
+test("队列条跳过原因：挂点 review-queue-skip-reason + 原样直接渲染 cur.reason + 缺失守卫", () => {
+  const problems = queueReasonProblems(
+    parseTsx(QUEUE_FILE, queueSrc),
+    QUEUE_FILE,
+  );
+  assert.deepEqual(problems, [], problems.join("\n"));
+});
+
+test("现有键盘流不回归：队列条 ↓/j、↑/k、⏎、I/i 的动作与 preventDefault + 复核行 Enter 打开（J/K/A/R/S 未实现，见 #216/T42）", () => {
   const problems = [
     ...queueKeyboardProblems(
       parseTsx(QUEUE_FILE, queueSrc),
@@ -433,6 +609,7 @@ function Probe({ cur }) {
       {cur.risk !== undefined && (
         <span className="conf-badge" data-testid="queue-risk-value">{t("风险")} {riskText(cur.risk)}</span>
       )}
+      {cur.reason && <span className="queue-sub" data-testid="review-queue-skip-reason"> · {cur.reason}</span>}
     </div>
   );
 }
@@ -443,12 +620,16 @@ useEffect(() => {
   const onKey = (e) => {
     if (e.key === "ArrowDown" || e.key === "j") {
       e.preventDefault();
+      setIdx((i) => Math.min(i + 1, Math.max(0, items.length - 1)));
     } else if (e.key === "ArrowUp" || e.key === "k") {
       e.preventDefault();
+      setIdx((i) => Math.max(0, i - 1));
     } else if (e.key === "Enter") {
       e.preventDefault();
+      void accept();
     } else if (e.key === "i" || e.key === "I") {
       e.preventDefault();
+      void ignore();
     }
   };
   window.addEventListener("keydown", onKey);
@@ -472,9 +653,14 @@ test("守卫自检：合规夹具必须全绿（防止守卫自己误红）", ()
     "合规复核页夹具不得误红",
   );
   assert.deepEqual(
-    riskValueProblems(parseProbe(QUEUE_PROBE), "queue-risk-value", "cur.risk", "queue-probe"),
+    riskValueProblems(parseProbe(QUEUE_PROBE), "queue-risk-value", "queue-probe"),
     [],
-    "合规队列条夹具不得误红",
+    "合规队列条风险夹具不得误红",
+  );
+  assert.deepEqual(
+    queueReasonProblems(parseProbe(QUEUE_PROBE), "queue-probe"),
+    [],
+    "合规队列条原因夹具不得误红",
   );
   assert.deepEqual(
     queueKeyboardProblems(parseProbe(KEY_PROBE), KEY_PROBE, "key-probe"),
@@ -488,7 +674,7 @@ test("守卫自检：合规夹具必须全绿（防止守卫自己误红）", ()
   );
 });
 
-test("守卫自检：删挂点 / 换常量 / 绕 reasonLabel / 删缺失守卫都必须变红", () => {
+test("守卫自检：复核页删挂点 / 换常量 / 绕 reasonLabel / 删守卫 / 条件包调用都必须变红", () => {
   const mutations = [
     [
       REVIEW_PROBE.replace(' data-testid="rv-risk-value"', ""),
@@ -506,11 +692,6 @@ test("守卫自检：删挂点 / 换常量 / 绕 reasonLabel / 删缺失守卫�
       "风险改常量",
     ],
     [
-      REVIEW_PROBE.replace("riskText(item.risk)", "riskText(item.score)"),
-      "item.risk",
-      "风险换字段",
-    ],
-    [
       REVIEW_PROBE.replace(
         "{reasonLabel(item.reason, t)}",
         "{item.reason}",
@@ -523,14 +704,27 @@ test("守卫自检：删挂点 / 换常量 / 绕 reasonLabel / 删缺失守卫�
       "item.reason",
       "删缺失原因守卫",
     ],
+    [
+      REVIEW_PROBE.replace(
+        "{reasonLabel(item.reason, t)}",
+        "{false && reasonLabel(item.reason, t)}",
+      ),
+      "直接渲染位置",
+      "原因调用被 false && 包住",
+    ],
+    [
+      REVIEW_PROBE.replace(
+        "{riskText(item.risk)}",
+        "{false && riskText(item.risk)}",
+      ),
+      "直接渲染位置",
+      "风险调用被 false && 包住",
+    ],
   ];
   for (const [mutated, expected, label] of mutations) {
     assert.notEqual(mutated, REVIEW_PROBE, `夹具变异「${label}」未生效`);
     const problems = reviewProblems(parseProbe(mutated), "review-mutation");
-    assert.ok(
-      problems.length > 0,
-      `「${label}」必须变红（当前守卫放行了）`,
-    );
+    assert.ok(problems.length > 0, `「${label}」必须变红（当前守卫放行了）`);
     assert.ok(
       problems.join("\n").includes(expected),
       `「${label}」的诊断须提到 ${expected}，实际：${problems.join(" / ")}`,
@@ -551,9 +745,12 @@ test("守卫自检：队列条风险挂点 / 数值口径变异必须变红", ()
       "队列风险改常量",
     ],
     [
-      QUEUE_PROBE.replace("riskText(cur.risk)", "riskText(cur.score)"),
-      "cur.risk",
-      "队列风险换字段",
+      QUEUE_PROBE.replace(
+        "{riskText(cur.risk)}",
+        "{false && riskText(cur.risk)}",
+      ),
+      "直接渲染位置",
+      "队列风险被 false && 包住",
     ],
   ];
   for (const [mutated, expected, label] of mutations) {
@@ -561,7 +758,6 @@ test("守卫自检：队列条风险挂点 / 数值口径变异必须变红", ()
     const problems = riskValueProblems(
       parseProbe(mutated),
       "queue-risk-value",
-      "cur.risk",
       "queue-mutation",
     );
     assert.ok(problems.length > 0, `「${label}」必须变红（当前守卫放行了）`);
@@ -572,7 +768,41 @@ test("守卫自检：队列条风险挂点 / 数值口径变异必须变红", ()
   }
 });
 
-test("守卫自检：删键盘分支 / 监听 / 提示 / Enter 打开都必须变红", () => {
+test("守卫自检：队列条原因删挂点 / 硬编码 / 删守卫 / 改成 reasonLabel 都必须变红", () => {
+  const mutations = [
+    [
+      QUEUE_PROBE.replace(' data-testid="review-queue-skip-reason"', ""),
+      "review-queue-skip-reason",
+      "删队列原因挂点",
+    ],
+    [
+      QUEUE_PROBE.replace(" · {cur.reason}</span>", " · 固定原因</span>"),
+      "cur.reason",
+      "队列原因硬编码",
+    ],
+    [
+      QUEUE_PROBE.replace("cur.reason && ", ""),
+      "cur.reason",
+      "删队列缺失原因守卫",
+    ],
+    [
+      QUEUE_PROBE.replace("{cur.reason}</span>", "{reasonLabel(cur.reason, t)}</span>"),
+      "cur.reason",
+      "队列原因改成映射",
+    ],
+  ];
+  for (const [mutated, expected, label] of mutations) {
+    assert.notEqual(mutated, QUEUE_PROBE, `夹具变异「${label}」未生效`);
+    const problems = queueReasonProblems(parseProbe(mutated), "queue-mutation");
+    assert.ok(problems.length > 0, `「${label}」必须变红（当前守卫放行了）`);
+    assert.ok(
+      problems.join("\n").includes(expected),
+      `「${label}」的诊断须提到 ${expected}，实际：${problems.join(" / ")}`,
+    );
+  }
+});
+
+test("守卫自检：删键盘分支 / 监听 / 提示 / 动作换错 / 方向对调 / 缺 preventDefault 都必须变红", () => {
   const noJ = KEY_PROBE.replace(' || e.key === "j"', "");
   assert.notEqual(noJ, KEY_PROBE, "键盘夹具变异未生效");
   assert.ok(
@@ -599,6 +829,53 @@ test("守卫自检：删键盘分支 / 监听 / 提示 / Enter 打开都必须�
       p.includes("快捷键提示"),
     ),
     "删快捷键提示必须变红",
+  );
+
+  // 核心回归：Enter 的动作从 accept 换成 ignore（评审实测旧守卫仍绿）
+  const swappedAction = KEY_PROBE.replace("void accept();", "void ignore();");
+  assert.notEqual(swappedAction, KEY_PROBE, "accept→ignore 变异未生效");
+  assert.ok(
+    queueKeyboardProblems(
+      parseProbe(swappedAction),
+      swappedAction,
+      "key-mutation",
+    ).some((p) => p.includes("accept")),
+    "accept() 换成 ignore() 必须变红",
+  );
+
+  // 同一条自检也直接跑真实源码：把 `void accept();` 注入成 `void ignore();`
+  const realSwapped = queueSrc.replace("void accept();", "void ignore();");
+  assert.notEqual(realSwapped, queueSrc, "真实源码 accept→ignore 变异未生效");
+  assert.ok(
+    queueKeyboardProblems(
+      parseTsx(QUEUE_FILE, realSwapped),
+      realSwapped,
+      QUEUE_FILE,
+    ).some((p) => p.includes("accept")),
+    "真实源码 accept() 换成 ignore() 必须变红",
+  );
+
+  const swappedDirection = KEY_PROBE.replace(
+    "Math.min(i + 1, Math.max(0, items.length - 1))",
+    "Math.max(0, i - 1)",
+  );
+  assert.ok(
+    queueKeyboardProblems(
+      parseProbe(swappedDirection),
+      swappedDirection,
+      "key-mutation",
+    ).some((p) => p.includes("方向")),
+    "j 分支方向对调必须变红",
+  );
+
+  const noPreventDefault = KEY_PROBE.replace("e.preventDefault();", "");
+  assert.ok(
+    queueKeyboardProblems(
+      parseProbe(noPreventDefault),
+      noPreventDefault,
+      "key-mutation",
+    ).some((p) => p.includes("preventDefault")),
+    "删 preventDefault 必须变红",
   );
 
   const noEnter = ROW_PROBE.replace('e.key === "Enter"', 'e.key === "Space"');

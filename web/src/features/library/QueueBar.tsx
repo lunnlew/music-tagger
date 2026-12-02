@@ -171,7 +171,7 @@ export function QueueBar() {
           <div className="queue-track">
             #{cur.track_id} {cur.current.title || t("(无标题)")}
             <span className="queue-sub"> · {cur.current.artist || t("(无艺术家)")}</span>
-            {cur.reason && <span className="queue-sub"> · {cur.reason}</span>}
+            {cur.reason && <span className="queue-sub" data-testid="review-queue-skip-reason"> · {cur.reason}</span>}
           </div>
           <div className="diff-list" style={{ padding: 0 }}>
             {cur.proposals.map((p) => (
