@@ -153,7 +153,7 @@
   - 移动端 390 堆叠留给 T42 响应式四档；证据 tasks/evidence/t35-library.json
 - [x] T36 /match /review
   - /match 1.7%（对齐表 11 行、候选 pill、偏差项+al-card 82%）
-  - /review 1.2%（队列 chips+active、diff 表带 mini 徽标、打分 bars）——原 shipped 列表误列的复核键盘流与移动端动作栏均未实现（#216；证据：operation-lines.mjs OL-13 note、docs/06-automation.md:128）
+  - /review 1.2%（队列 chips+active、diff 表带 mini 徽标、打分 bars）+ 复核键盘流 J/K/A/R/S 与移动端动作栏（#216 已实现：`acceptTargets.planReviewKey`/`runReviewPlan` + `AppShell` 的 `mobileBar`；证据 `web/scripts/review-keys.test.mjs`、`web/e2e/specs/review-keyboard.spec.ts`）
   - 教训：match 右栏先凭想当然写了 kv 列表，对照后改用设计实际有的 al-card 结构
 - [x] T37 /encoding /organize
   - /encoding 0.9%（312/2204 检测卡 + det-bar + 7 行修复表 + 安全规则/执行后）
@@ -172,10 +172,10 @@
 - [x] T41 /settings ×4 + /plugin-detail
   - 已完成：`/settings`、`/settings-automation`、`/settings-sources`、`/settings-library`、`/plugins/x`（20 条路由）
   - 证据：`web/src/App.tsx` 路由表；`research/routes.mjs` 输出
-- [~] T42 响应式四档 + 移动端动作栏
+- [x] T42 响应式四档 + 移动端动作栏
   - 已完成：`web/src/styles/responsive.css` 覆盖 480/640/900/1080/1200 断点
-  - 证据：`web/e2e/specs/responsive.spec.ts`（OL-30 四档）
-  - 未完成：移动端动作栏（`.mbar` 只有 CSS、无 JSX 挂载）尚未实现，登记为 #216；OL-30 该子项仅作注解，见 `tasks/plan-test-unification.md:178`
+  - 已完成：移动端动作栏（`AppShell` 的 `mobileBar` → `.mbar` + `data-testid="mobile-action-bar"`，复核/曲库/任务/整理四页挂载）；#216 缺口 2 已实现
+  - 证据：`web/e2e/specs/responsive.spec.ts`（OL-30 四档，390/820 可见、1280/1440 隐藏）、`web/e2e/specs/review-keyboard.spec.ts`、`web/scripts/mobile-action-bar.test.mjs`
 
 ### Checkpoint M5（本阶段最长，每 3 屏插一次复核）
 - [ ] 21 屏 compare_design <3% · 四档响应式 · 关键路径 E2E

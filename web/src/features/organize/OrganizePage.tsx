@@ -98,6 +98,27 @@ export function OrganizePage() {
         </>
       }
       statusRight={<Link to="/jobs">{t("任务中心 →")}</Link>}
+      mobileBarLabel={t("整理操作")}
+      mobileBar={
+        <>
+          <button
+            className="btn btn-danger"
+            data-testid="mbar-org-apply"
+            disabled={busy || !live || okCount === 0}
+            onClick={() => void run("apply")}
+          >
+            {t("移动 {n} 首", { n: okCount })}
+          </button>
+          <button
+            className="btn"
+            data-testid="mbar-org-reverse"
+            disabled={busy}
+            onClick={() => void run("reverse")}
+          >
+            {t("恢复上次")}
+          </button>
+        </>
+      }
     >
       {/* 模板编辑器：变量 chips + 模板串 + 生成结果预览 */}
       <div className="og-tmpl">

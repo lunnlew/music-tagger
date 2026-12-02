@@ -13,7 +13,8 @@ import { useReadOnly } from "../library/useReadOnly";
 import { groupProposals } from "./groupProposals";
 import { reasonLabel } from "./reasonLabel";
 import { riskText } from "./riskText";
-import { selectAcceptable, canAcceptInline, selectHighConfidence, planReviewKey } from "./acceptTargets";
+import { selectAcceptable, canAcceptInline, selectHighConfidence, planReviewKey, runReviewPlan } from "./acceptTargets";
+import type { ReviewKeyPlan } from "./acceptTargets";
 
 /**
  * 复核确认页（S4a，照 design/redesign/review.html）。
@@ -268,42 +269,62 @@ export function ReviewPage() {
 
   const selItem = visibleItems.find((p) => p.track_id === selId) ?? null;
 
-  // #216 缺口 1：复核页键盘流（J/K 移动并打开抽屉，A 接受，R 拒绝，S 跳过）。
-  // 键位判定（修饰键 / 输入框让位 / 只读 / 忙碌 / 首尾边界）全在 planReviewKey 里，
-  // 这里只执行它给出的计划——页面里不再散第二份条件判断。
+  // 键盘动作按 track_id 取条目：keydown / 底栏里用它把 plan 翻译成页面函数
+  const itemById = useMemo(
+    () => new Map(visibleItems.map((p) => [p.track_id, p] as const)),
+    [visibleItems],
+  );
+
+  /** 计划判定要的状态快照：键位（J/K/A/R/S）与底栏按钮共用同一份 */
+  const reviewKeyState = () => ({
+    ids: visibleItems.map((p) => p.track_id),
+    selectedId: selId,
+    busy,
+    readOnly,
+    canAcceptSelected:
+      selItem !== null &&
+      canAcceptInline(selItem, {
+        readOnly,
+        busy,
+        resolved: handled.has(selItem.track_id),
+        hasRealChanges,
+      }),
+  });
+
+  // #216 缺口 1：键盘流与底栏共用这一个执行器。
+  // 键位判定全在 planReviewKey，「哪个动作调哪个函数」在 runReviewPlan，
+  // 这里只交出效果函数——页面不再散第二份条件判断。
+  const applyPlan = (plan: ReviewKeyPlan | null): boolean =>
+    runReviewPlan(plan, {
+      move: setSelId,
+      accept: (trackId) => {
+        const target = itemById.get(trackId);
+        if (target !== undefined) void accept(target);
+      },
+      dismiss: (trackId, how) => {
+        const target = itemById.get(trackId);
+        if (target !== undefined) void skip(target, how);
+      },
+      select: setSelId,
+    });
+
+  /** 底栏「上一条 / 下一条」= J / K，走同一套首尾停住与选中规则 */
+  const stepSelection = (dir: "next" | "prev") => {
+    applyPlan(planReviewKey({ key: dir === "next" ? "j" : "k" }, reviewKeyState()));
+  };
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const plan = planReviewKey(e, {
-        ids: visibleItems.map((p) => p.track_id),
-        selectedId: selId,
-        busy,
-        readOnly,
-        canAcceptSelected:
-          selItem !== null &&
-          canAcceptInline(selItem, {
-            readOnly,
-            busy,
-            resolved: handled.has(selItem.track_id),
-            hasRealChanges,
-          }),
-      });
+      const plan = planReviewKey(e, reviewKeyState());
       if (plan === null) return;
       // 只有真的接管了才阻止默认（否则保持浏览器自己的行为）
       e.preventDefault();
-      if (plan.kind === "move") {
-        setSelId(plan.selectId);
-        return;
-      }
-      const target = visibleItems.find((p) => p.track_id === plan.trackId);
-      if (target === undefined) return;
       // 写操作仍走行内 / 抽屉同一批函数，不绕过写入门控；抽屉随后停在下一条
-      if (plan.action === "accept") void accept(target);
-      else void skip(target, plan.action === "reject" ? "reject" : "skip");
-      setSelId(plan.nextId);
+      applyPlan(plan);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [visibleItems, selId, busy, readOnly, handled, selItem, accept, skip, hasRealChanges]);
+  }, [visibleItems, itemById, selId, busy, readOnly, handled, selItem, accept, skip, hasRealChanges]);
 
   const drawer =
     selItem && tab !== "handled" ? (
@@ -347,6 +368,49 @@ export function ReviewPage() {
       }
       statusRight={
         <Link to="/jobs">{t("任务中心 →")}</Link>
+      }
+      mobileBarLabel={t("复核操作")}
+      mobileBar={
+        <>
+          <button
+            className="btn"
+            data-testid="mbar-prev"
+            aria-label={t("上一条")}
+            disabled={visibleItems.length === 0}
+            onClick={() => stepSelection("prev")}
+          >
+            ↑
+          </button>
+          <button
+            className="btn"
+            data-testid="mbar-next"
+            aria-label={t("下一条")}
+            disabled={visibleItems.length === 0}
+            onClick={() => stepSelection("next")}
+          >
+            ↓
+          </button>
+          <button
+            className="btn btn-primary"
+            data-testid="mbar-accept"
+            disabled={!reviewKeyState().canAcceptSelected}
+            onClick={() => {
+              if (selItem !== null) void accept(selItem);
+            }}
+          >
+            {t("接受")}
+          </button>
+          <button
+            className="btn"
+            data-testid="mbar-skip"
+            disabled={selItem === null || busy || readOnly}
+            onClick={() => {
+              if (selItem !== null) void skip(selItem);
+            }}
+          >
+            {t("跳过")}
+          </button>
+        </>
       }
     >
       {/* 视图 tabs：复核队列的另一种看法 */}

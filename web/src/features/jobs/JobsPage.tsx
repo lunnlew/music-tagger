@@ -317,6 +317,41 @@ export function JobsPage() {
           {t("回到曲库 →")}
         </Link>
       }
+      mobileBarLabel={t("任务操作")}
+      mobileBar={
+        sel ? (
+          <>
+            {(isActive(sel) || canResumeJob(sel)) && (
+              <button
+                className="btn"
+                data-testid="mbar-job-pause-resume"
+                disabled={busy}
+                onClick={() => void ctl(canResumeJob(sel) ? "resume" : "pause")}
+              >
+                {canResumeJob(sel) ? t("继续", lang) : t("暂停", lang)}
+              </button>
+            )}
+            <button
+              className="btn"
+              data-testid="mbar-job-retry"
+              disabled={busy || selMissN == null || selMissN === 0}
+              onClick={() => void retryFailed()}
+            >
+              {t("重试", lang)}
+            </button>
+            {isActive(sel) && (
+              <button
+                className="btn btn-danger"
+                data-testid="mbar-job-cancel"
+                disabled={busy}
+                onClick={() => void ctl("cancel")}
+              >
+                {t("取消任务", lang)}
+              </button>
+            )}
+          </>
+        ) : undefined
+      }
     >
       <div className="jobs-page">
         {/* 结果摘要：用人话，不用 32/32 100% */}

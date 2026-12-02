@@ -186,8 +186,8 @@ async function expectTapTarget(page: Page, testId: string, route: string) {
 
 /**
  * 移动端动作栏：契约要求用 testid/role，不用 CSS class。
- * 源码当前只有 responsive.css 里的 `.mbar` 样式，没有任何 JSX 元素或 testid，
- * 因此 testid 缺席时记录 annotation（gap）而非误报绿；补上 testid 后断言自动生效。
+ * #216 缺口 2 已在 AppShell 里挂 `data-testid="mobile-action-bar"`（`.mbar`，≤900px 可见），
+ * 因此这里从 annotation 变成硬断言；缺 testid 时才退回 annotation（防止误报绿）。
  */
 async function expectMobileActionBar(page: Page, branch: Branch, route: string, visible: boolean) {
   const bar = tid(page, "mobile-action-bar");
@@ -242,10 +242,11 @@ for (const view of CASES) {
       if (route === "/onboarding") await expectTapTarget(page, "onb-submit", route);
       if (route === "/library") {
         await expectTapTarget(page, "scan-all", route);
-        await expectMobileActionBar(page, view.branch, route, view.branch === "390");
+        // .mbar 的断点是 ≤900px（responsive.css）：390 与 820 都应可见
+        await expectMobileActionBar(page, view.branch, route, view.width <= 900);
       }
       if (route === "/review") {
-        await expectMobileActionBar(page, view.branch, route, view.branch === "390");
+        await expectMobileActionBar(page, view.branch, route, view.width <= 900);
       }
 
       expect(consoleErrors, `${route}: console errors`).toEqual([]);

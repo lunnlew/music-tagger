@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { ErrorBoundary } from "./ErrorBoundary";
+import { MobileActionBar } from "./MobileActionBar";
 import { StageRail } from "./StageRail";
 import { Topbar } from "./Topbar";
 
@@ -17,6 +18,8 @@ export function AppShell({
   drawer,
   barRight,
   search,
+  mobileBar,
+  mobileBarLabel,
   mainClassName,
 }: {
   children: ReactNode;
@@ -30,6 +33,14 @@ export function AppShell({
   drawer?: ReactNode;
   /** 顶栏右侧的上下文主操作 */
   barRight?: ReactNode;
+  /**
+   * ≤900px 的固定底部动作栏内容（#216 缺口 2）。只在窄屏可见；
+   * 不传则这一页没有动作栏（例如登录页、设置页）。
+   * 必须放在状态栏之前，`responsive.css` 的 `.mbar ~ .statusbar` 依赖这个顺序。
+   */
+  mobileBar?: ReactNode;
+  /** 动作栏的无障碍名字（走 t()，不硬编码中文） */
+  mobileBarLabel?: string;
   /**
    * 主区类名。
    * 新页面用默认的 grid（视图 tabs / 待办条 / 操作行 / 内容 四行）；
@@ -48,6 +59,7 @@ export function AppShell({
         <ErrorBoundary>{children}</ErrorBoundary>
       </main>
       {drawer && <aside className="drawer">{drawer}</aside>}
+      {mobileBar && <MobileActionBar label={mobileBarLabel}>{mobileBar}</MobileActionBar>}
       {(statusLeft || statusRight) && (
         <footer className="shell-statusbar">
           {statusLeft}

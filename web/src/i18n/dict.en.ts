@@ -1703,4 +1703,9 @@ Object.assign(EN, {
   "已接受 {n} 项，{m} 项失败，建议已保留": "Accepted {n} item(s); {m} failed, proposals kept",
   "{n} 首": "{n} track(s)",
   "风险": "risk",
+  "上一条": "previous",
+  "复核操作": "Review actions",
+  "曲库操作": "Library actions",
+  "任务操作": "Job actions",
+  "整理操作": "Organize actions",
 });

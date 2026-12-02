@@ -200,3 +200,43 @@ export function planReviewKey(e: KeyLike, state: ReviewKeyState): ReviewKeyPlan 
   const next = current + 1 < state.ids.length ? state.ids[current + 1] : null;
   return { kind: "act", action, trackId, nextId: next };
 }
+
+/**
+ * 页面执行计划时提供的三个效果函数。
+ *
+ * 页面只交出「能做这件事」的函数，**不交出键位判断**：键位 → 动作的对应表
+ * 在 `runReviewPlan` 里，因此「按 A 却调了跳过」这类接线错误会落在被测模块上，
+ * 而不是散在页面里没有覆盖的那几行。
+ */
+export interface ReviewPlanActions {
+  /** 展开某一条（打开抽屉） */
+  move: (selectId: number) => void;
+  /** 接受某一条：必须是行内 / 抽屉「接受」用的同一个函数（同一道写入门控） */
+  accept: (trackId: number) => void;
+  /** 拒绝 / 跳过某一条：两者都是 dismiss，只有用户可见提示不同 */
+  dismiss: (trackId: number, how: "reject" | "skip") => void;
+  /** 动作之后选中哪一条；null = 收起抽屉（已是最后一条） */
+  select: (nextId: number | null) => void;
+}
+
+/**
+ * 把 `planReviewKey` 算出的计划落到页面上，返回这次按键是否被接管
+ * （`false` = 不归复核页管，调用方不要 `preventDefault`）。
+ *
+ * 这一层存在的唯一理由：让「A 对应 accept、S/R 对应 dismiss、动作后选下一条」
+ * 这句接线可断言，而不是只能靠渲染整页来发现。
+ */
+export function runReviewPlan(
+  plan: ReviewKeyPlan | null,
+  actions: ReviewPlanActions,
+): boolean {
+  if (plan === null) return false;
+  if (plan.kind === "move") {
+    actions.move(plan.selectId);
+    return true;
+  }
+  if (plan.action === "accept") actions.accept(plan.trackId);
+  else actions.dismiss(plan.trackId, plan.action);
+  actions.select(plan.nextId);
+  return true;
+}

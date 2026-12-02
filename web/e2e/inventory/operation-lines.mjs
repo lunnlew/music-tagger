@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 操作线清单（Iter 0 基线，冻结于 2026-11-30）。
  *
  * 一条操作线 = 一个用户目标级流程，含入口、有序步骤、可观察终态与风险分层。
@@ -94,7 +94,7 @@ export const operationLines = [
     steps: ["批量勾选接受", "看空队列态"],
     branches: ["empty-queue"],
     spec: "review-write.spec.ts", iteration: 3,
-    note: "原计划的 J/K/A/R/S 键盘流在 ReviewPage 中未实现（Enter 打开行除外）——产品缺口，另起 issue，不计入本测试口径",
+    note: "J/K/A/R/S 键盘流由 review-keyboard.spec.ts 的 [OL-13:keyboard-flow] 覆盖（#216 缺口 1 已实现）",
   },
   {
     id: "OL-14", name: "写入闸门 L0/锁定/手动", risk: "destructive", entry: "/review",
@@ -198,7 +198,7 @@ export const operationLines = [
     steps: ["390/820/1280/1440 逐路由", "断言无溢出", "移动端动作栏", "tap target"],
     branches: ["390", "820", "1280", "1440"],
     spec: "responsive.spec.ts", iteration: 5,
-    note: "移动端动作栏子项按 tasks/plan-test-unification.md:178 为 annotation-only（.mbar 只有 CSS、无 JSX 挂载，需补 data-testid=\"mobile-action-bar\"）——产品缺口，已登记 #216，不计入本测试口径",
+    note: "移动端动作栏改为硬断言：review-keyboard.spec.ts 的 [OL-30:mobile-action-bar] + responsive.spec.ts 四档（#216 缺口 2 已实现，.mbar 已挂 data-testid）",
   },
 ];
 

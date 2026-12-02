@@ -567,6 +567,27 @@ export function LibraryPage() {
         </>
       }
       statusRight={<Link className="link" to="/jobs">{t("任务中心 →")}</Link>}
+      mobileBarLabel={t("曲库操作")}
+      mobileBar={
+        <>
+          <button
+            className="btn"
+            data-testid="mbar-scan"
+            disabled={scanning}
+            onClick={() => void doScan()}
+          >
+            {scanning ? t("扫描中…") : t("扫描")}
+          </button>
+          <button
+            className="btn"
+            data-testid="mbar-fill-cover"
+            disabled={covBusy || covReadOnly}
+            onClick={() => void doFillCover()}
+          >
+            {t("补封面")}
+          </button>
+        </>
+      }
     >
       <OfflineBanner />
 

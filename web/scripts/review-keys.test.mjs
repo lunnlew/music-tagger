@@ -5,7 +5,7 @@ import * as acceptTargets from "../src/features/review/acceptTargets.ts";
 // 用命名空间导入再解构，而不是 `import { planReviewKey } from ...`：
 // 模块层面的命名导入在「还没有这个 export」的父提交上会变成链接期 SyntaxError，
 // 那样父提交红只能证明「模块/导出缺失」；解构后失败发生在调用时，证明的是行为缺失。
-const { planReviewKey, isTypingTarget } = acceptTargets;
+const { planReviewKey, isTypingTarget, runReviewPlan } = acceptTargets;
 
 /**
  * #216 缺口 1：复核页键盘流（J/K/A/R/S）。
@@ -190,4 +190,74 @@ test("不认识的键一律不接管（含 Enter/Escape/方向键）", () => {
   for (const k of ["Enter", "Escape", "ArrowDown", "ArrowUp", "x", " "]) {
     assert.equal(planReviewKey(key(k), state({ selectedId: 11 })), null, `不应接管 ${k}`);
   }
+});
+
+/* ---------- 页面执行层（runReviewPlan）：键位 → 页面函数的接线 ---------- */
+
+/**
+ * 这一组直接断言「按 A 调的是接受、按 S/R 调的是跳过、动作后选中下一条」。
+ * 页面只把 accept / dismiss 两个函数交进来，键位到函数的对应表在 runReviewPlan 里，
+ * 所以「A 接到 skip 上」这类接线错误会在这里红，而不是只能靠渲染整页发现。
+ */
+
+/** 记录调用顺序的假效果函数 */
+const recorder = () => {
+  const calls = [];
+  const actions = {
+    move: (selectId) => calls.push(["move", selectId]),
+    accept: (trackId) => calls.push(["accept", trackId]),
+    dismiss: (trackId, how) => calls.push(["dismiss", trackId, how]),
+    select: (nextId) => calls.push(["select", nextId]),
+  };
+  return { calls, actions };
+};
+
+const run = (k, over = {}) => {
+  const { calls, actions } = recorder();
+  const handled = runReviewPlan(planReviewKey(key(k), state(over)), actions);
+  return { handled, calls };
+};
+
+test("runReviewPlan：A 键走接受，不碰跳过", () => {
+  assert.deepEqual(run("a", { selectedId: 11 }), {
+    handled: true,
+    calls: [
+      ["accept", 11],
+      ["select", 22],
+    ],
+  });
+});
+
+test("runReviewPlan：S 与 R 都是跳过（R 带 reject 语义给提示文案）", () => {
+  assert.deepEqual(run("s", { selectedId: 11 }).calls, [
+    ["dismiss", 11, "skip"],
+    ["select", 22],
+  ]);
+  assert.deepEqual(run("r", { selectedId: 11 }).calls, [
+    ["dismiss", 11, "reject"],
+    ["select", 22],
+  ]);
+});
+
+test("runReviewPlan：J/K 只移动，不产生写操作", () => {
+  assert.deepEqual(run("j", { selectedId: 11 }).calls, [["move", 22]]);
+  assert.deepEqual(run("k", { selectedId: 22 }).calls, [["move", 11]]);
+});
+
+test("runReviewPlan：最后一条动作后收起抽屉（select null）", () => {
+  assert.deepEqual(run("a", { selectedId: 33 }).calls, [
+    ["accept", 33],
+    ["select", null],
+  ]);
+});
+
+test("runReviewPlan：不接管的键不产生任何副作用", () => {
+  assert.deepEqual(run("x", { selectedId: 11 }), { handled: false, calls: [] });
+  // 只读 / 忙碌下按 A：判定层给 null，执行层什么都不做
+  assert.deepEqual(run("a", { selectedId: 11, readOnly: true }), { handled: false, calls: [] });
+  assert.deepEqual(run("a", { selectedId: 11, busy: true }), { handled: false, calls: [] });
+  assert.deepEqual(run("a", { selectedId: 11, canAcceptSelected: false }), {
+    handled: false,
+    calls: [],
+  });
 });
