@@ -13,7 +13,11 @@
 | `check-i18n.mjs` | 三语无混排 | `npm run build` |
 | `group-proposals.test.mjs` | 复核分组纯逻辑 | `npm test` |
 | `accept-targets.test.mjs` | 接受目标纯逻辑 | `npm test` |
-| `to-sorted.test.mjs` | 排序纯逻辑 | `npm test` |
+
+> `to-sorted.test.mjs` 已于 2026-12-02 删除（原 126 KB / 180 断言，全树 AST 扫描）。
+> 它守的「`[...arr].sort()` 应改用 `toSorted()`」已改为 ESLint 规则
+> `local/no-copy-then-sort`（`web/eslint.config.mjs`），挂在 `npm run lint`。
+> 原因与迁移口径见 `docs/automation/testing.md` §2 / §7。
 
 ## 移到 `web/tools/`（测量工具，不是测试，不计入覆盖分母）
 
