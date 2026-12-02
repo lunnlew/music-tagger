@@ -439,6 +439,13 @@ pub fn state_after(conn: &Connection) -> rusqlite::Result<AutomationSnapshot> {
     };
     set_pref(conn, "circuit.state", name)?;
 
+    // 一次熔断 = 一次新的「人工确认」要求：进入 Suspended 的那一刻把上一轮
+    // 恢复时攒下的 manual_batches 清零。否则第二次熔断会直接满足
+    // probation_after_batches，绕过人工确认跳进 Probation（#9 AC2 残余）。
+    if next == CircuitState::Suspended && cur != CircuitState::Suspended {
+        set_pref(conn, "circuit.manual_batches", "0")?;
+    }
+
     // 熔断发生的那一刻（Auto → Suspended）通知用户
     if next == CircuitState::Suspended && cur == CircuitState::Auto {
         let _ = crate::notify::push(
@@ -542,6 +549,84 @@ mod tests {
         let back = state_after(&conn).unwrap();
         assert_eq!(back.state, CircuitState::Suspended);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 每一轮熔断都要重新人工确认：进入 Suspended 时上一轮恢复攒下的
+    /// `manual_batches` 必须清零，否则下一次熔断会绕过人工确认进 Probation。
+    ///
+    /// 历史值取 1 / 2 / 4：不能恰好等于阈值（2），否则「减 2」「≥2 才清」
+    /// 这类错误实现也能全绿。
+    #[test]
+    fn re_trip_requires_fresh_manual_confirmation() {
+        for seed in [1u64, 2, 4] {
+            let (conn, dir) = db(&format!("retrip-{seed}"));
+            let stat = |samples: i64, wrong: i64| {
+                conn.execute(
+                    "INSERT INTO precision_stat (source_name, sample_count, correct_count, evaluated_at)
+                     VALUES (?1, ?2, ?3, unixepoch())",
+                    params![LEGACY_SOURCE, samples, samples - wrong],
+                )
+                .unwrap();
+            };
+            let manual = || pref(&conn, "circuit.manual_batches");
+
+            // 上一轮恢复后留下的历史人工确认数（用户可能确认过不止 2 批）
+            set_pref(&conn, "circuit.manual_batches", &seed.to_string()).unwrap();
+
+            // 第一次熔断：85/100 → Suspended；本轮计数必须从 0 开始
+            stat(100, 15);
+            assert_eq!(state_after(&conn).unwrap().state, CircuitState::Suspended);
+            assert_eq!(
+                manual().as_deref(),
+                Some("0"),
+                "seed={seed}: 熔断那一刻必须清零"
+            );
+
+            // 数据变好也不能自己进 Probation；一次新确认不够（阈值是 2 批）
+            stat(4000, 0);
+            assert_eq!(state_after(&conn).unwrap().state, CircuitState::Suspended);
+            assert_eq!(
+                record_manual_check(&conn).unwrap().state,
+                CircuitState::Suspended,
+                "seed={seed}: 一次新确认不足以恢复"
+            );
+            assert_eq!(
+                record_manual_check(&conn).unwrap().state,
+                CircuitState::Probation
+            );
+            assert_eq!(state_after(&conn).unwrap().state, CircuitState::Auto);
+
+            // 第二次熔断（Auto → Suspended）同样清零
+            stat(1000, 300);
+            assert_eq!(state_after(&conn).unwrap().state, CircuitState::Suspended);
+            assert_eq!(
+                manual().as_deref(),
+                Some("0"),
+                "seed={seed}: 第二次熔断必须清零"
+            );
+
+            // 数据重新达标也不能自动进 Probation → 再确认两批 → Probation，
+            // 然后 Probation 期间再失准 → 再熔断，也必须清零。
+            stat(4000, 0);
+            assert_eq!(state_after(&conn).unwrap().state, CircuitState::Suspended);
+            assert_eq!(
+                record_manual_check(&conn).unwrap().state,
+                CircuitState::Suspended
+            );
+            assert_eq!(
+                record_manual_check(&conn).unwrap().state,
+                CircuitState::Probation
+            );
+            stat(1000, 400);
+            assert_eq!(state_after(&conn).unwrap().state, CircuitState::Suspended);
+            assert_eq!(
+                manual().as_deref(),
+                Some("0"),
+                "seed={seed}: Probation 期间再熔断必须清零"
+            );
+
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     /// Q24：攒满一批后按 (源 × 置信度段 × 文件类型) 分层进抽检待办。
