@@ -68,6 +68,43 @@ pub struct Spec {
     pub apply: Apply,
 }
 
+/// `scrape.threads` 的取值边界（唯一来源）。
+///
+/// 这个键会**真开 OS 线程**，以前只挡了非正数（`filter(|n| *n > 0)`），填 1000
+/// 就会 spawn 1000 个线程抢同一个 1 rps 限流器——既拖垮进程，也会把第三方
+/// 限流额度打爆（#18 AC3 / #105 AC1 缺的「有上限」）。
+///
+/// 上限 16 的依据：单次查询约 2.5 秒、AcoustID 令牌桶 3/秒，16 路已经把桶喂满，
+/// 再多只是排队占内存；下限 1 保证「设了也在慢慢刮」，而不是看起来卡死。
+pub const SCRAPE_THREADS_MIN: i64 = 1;
+pub const SCRAPE_THREADS_MAX: i64 = 16;
+/// 与 `SPECS` 里 `scrape.threads` 的默认值保持一致（8：喂满 3 次/秒的令牌桶）。
+pub const SCRAPE_THREADS_DEFAULT: i64 = 8;
+
+/// 带边界的整数配置项：保存前夹进范围，运行时再夹一次。
+///
+/// 两处都要夹：库里的值可能是历史版本写进去的（那时还没有边界），
+/// 只在保存时夹挡不住存量脏值。
+pub fn int_bounds(key: &str) -> Option<(i64, i64)> {
+    match key {
+        "scrape.threads" => Some((SCRAPE_THREADS_MIN, SCRAPE_THREADS_MAX)),
+        _ => None,
+    }
+}
+
+/// 后台刮削线程数（生效值）：非正数/解析失败回落默认，超上限夹到上限。
+pub fn scrape_threads() -> i64 {
+    scrape_threads_from(cached_i64("scrape.threads"))
+}
+
+/// `scrape_threads` 的纯逻辑：缓存是进程级静态，边界判定单独测这里。
+pub fn scrape_threads_from(raw: Option<i64>) -> i64 {
+    match raw.filter(|n| *n > 0) {
+        Some(n) => n.min(SCRAPE_THREADS_MAX),
+        None => SCRAPE_THREADS_DEFAULT,
+    }
+}
+
 pub const SPECS: &[Spec] = &[
     Spec {
         key: "watch.enabled",
@@ -119,7 +156,7 @@ pub const SPECS: &[Spec] = &[
         // 提到 8 之后由令牌桶（3/秒）兜底，多出来的线程只会排队。
         default: "8",
         kind: Kind::Int,
-        label: "刮削线程数",
+        label: "刮削线程数（1–16）",
         group: "刮削",
         apply: Apply::Restart,
     },
@@ -429,8 +466,20 @@ pub fn value_bool(conn: &Connection, key: &str) -> Option<bool> {
 }
 
 /// 保存界面值；`None` 或空串表示清除（回落到环境变量/默认）。
+///
+/// 带边界的整数项（见 `int_bounds`）在这里就夹进范围：设置页保存后会把
+/// 生效值读回来重画，用户看到的就是夹过的数字，不会以为「填了 1000 就 1000 路」。
 pub fn save(conn: &Connection, key: &str, value: Option<&str>) -> rusqlite::Result<()> {
-    match value.map(str::trim).filter(|v| !v.is_empty()) {
+    let clamped = value.and_then(|raw| {
+        let (min, max) = int_bounds(key)?;
+        let n: i64 = raw.trim().parse().ok()?;
+        Some(n.clamp(min, max).to_string())
+    });
+    let value = match clamped {
+        Some(v) => Some(v),
+        None => value.map(str::to_string),
+    };
+    match value.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
         Some(v) => {
             conn.execute(
                 "INSERT INTO preference (key, value, updated_at) VALUES (?1, ?2, unixepoch())
@@ -820,6 +869,51 @@ mod tests {
         save(&c, spec.key, None).unwrap();
         // 清除界面值后回落到默认（环境变量优先级由 effective 的分支顺序保证）
         assert_eq!(effective(&c, spec).1, "default");
+    }
+
+    /// #18 AC3 / #105 AC1：刮削并发度「有上限」。
+    ///
+    /// `scrape.threads` 会真开 OS 线程。边界必须在**读**这一侧也成立：
+    /// 库里可能留着上一个版本写进去的 0 或 1000（那时还没有边界），
+    /// 只在保存时夹挡不住存量脏值。
+    #[test]
+    fn scrape_threads_is_always_within_bounds() {
+        // 非正数/缺失 → 默认值（不是 0 线程，也不是负数）
+        assert_eq!(scrape_threads_from(None), SCRAPE_THREADS_DEFAULT);
+        assert_eq!(scrape_threads_from(Some(0)), SCRAPE_THREADS_DEFAULT);
+        assert_eq!(scrape_threads_from(Some(-3)), SCRAPE_THREADS_DEFAULT);
+        // 范围内原样返回（1 与上限都要能精确命中）
+        assert_eq!(scrape_threads_from(Some(1)), 1);
+        assert_eq!(scrape_threads_from(Some(8)), 8);
+        assert_eq!(
+            scrape_threads_from(Some(SCRAPE_THREADS_MAX)),
+            SCRAPE_THREADS_MAX
+        );
+        // 超上限夹住：1000 个线程抢一个 1 rps 限流器是这个键最坏的用法
+        assert_eq!(scrape_threads_from(Some(1000)), SCRAPE_THREADS_MAX);
+        assert_eq!(scrape_threads_from(Some(i64::MAX)), SCRAPE_THREADS_MAX);
+    }
+
+    /// 保存时也要夹：设置页保存后会把生效值读回来重画，
+    /// 用户看到夹过的数字才不会被「填了 1000」骗。
+    #[test]
+    fn saving_scrape_threads_clamps_into_range() {
+        let c = db();
+        save(&c, "scrape.threads", Some("1000")).unwrap();
+        assert_eq!(stored(&c, "scrape.threads").as_deref(), Some("16"));
+        save(&c, "scrape.threads", Some("0")).unwrap();
+        assert_eq!(stored(&c, "scrape.threads").as_deref(), Some("1"));
+        save(&c, "scrape.threads", Some("-9")).unwrap();
+        assert_eq!(stored(&c, "scrape.threads").as_deref(), Some("1"));
+        // 范围内的值不被改写
+        save(&c, "scrape.threads", Some("5")).unwrap();
+        assert_eq!(stored(&c, "scrape.threads").as_deref(), Some("5"));
+        // 无边界登记的键保持原样（本用例只夹 scrape.threads）
+        save(&c, "watch.interval_sec", Some("999999")).unwrap();
+        assert_eq!(stored(&c, "watch.interval_sec").as_deref(), Some("999999"));
+        // 清除语义不受影响
+        save(&c, "scrape.threads", None).unwrap();
+        assert_eq!(stored(&c, "scrape.threads"), None);
     }
 
     #[test]

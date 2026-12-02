@@ -69,7 +69,7 @@ $env:MT_SCOPE_PREFIX="Z - 周杰伦"
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `MT_FP_THREADS` | 4 | 指纹线程数。SMB 上 8 条已接近带宽上限，再加收益很小 |
-| `MT_SCRAPE_THREADS` | 4 | 刮削线程数。受 MusicBrainz 1 请求/秒限制，加线程收益有限 |
+| `MT_SCRAPE_THREADS` | 8（1–16） | 刮削线程数。每线程真开一个 OS 线程，取值被夹在 1–16；受 MusicBrainz 1 请求/秒限制，加线程收益有限 |
 | `MT_TAG_THREADS` | 8 | 标签补全线程数 |
 
 ## 六、只读库

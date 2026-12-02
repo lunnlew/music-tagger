@@ -46,7 +46,7 @@ MT_PROXY_MUSICBRAINZ=direct          # 仅 MB，明确直连
 |---|---|---|---|---|
 | 刮削 | 启用刮削 | `MT_SCRAPE` | 1 | 否 |
 | 刮削 | 指纹置信度阈值 | `MT_SCRAPE_MIN_SCORE` | 0.95 | 否 |
-| 刮削 | 刮削线程数 | `MT_SCRAPE_THREADS` | 4 | **是** |
+| 刮削 | 刮削线程数（1–16） | `MT_SCRAPE_THREADS` | 8 | **是** |
 | 刮削 | 启用 MB 文本兜底 | `MT_TEXT_FALLBACK` | 1 | 否 |
 | 指纹 | 指纹线程数 | `MT_FP_THREADS` | 4 | **是** |
 | 指纹 | 补标签线程数 | `MT_TAG_THREADS` | 8 | **是** |
