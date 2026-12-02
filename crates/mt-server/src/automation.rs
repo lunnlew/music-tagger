@@ -614,6 +614,17 @@ mod tests {
             CircuitState::Probation
         );
 
+        // Probation 期间再失准 → 直接再熔断，同样算一次新的熔断：
+        // 旧的两批确认必须失效（这条钉住「任何入口进 Suspended」都要重置，
+        // 不只是 Auto → Suspended）。
+        stat(1000, 400);
+        assert_eq!(state_after(&conn).unwrap().state, CircuitState::Suspended);
+        assert_eq!(
+            pref(&conn, "circuit.manual_batches").as_deref(),
+            Some("0"),
+            "Probation 期间再熔断也必须重置人工批次数"
+        );
+
         let _ = std::fs::remove_dir_all(dir);
     }
 
