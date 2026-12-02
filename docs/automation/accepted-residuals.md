@@ -21,7 +21,6 @@
 | R2 | `web/scripts/group-proposals-doc.test.mjs` | 50 KB，断言注释措辞 | 措辞不是行为；整个文件按 `testing.md` §7 第 3 步直接删 | 做第 3 步迁移时 |
 | R3 | `web/scripts/job-resume-guard.test.mjs` | 33 KB，守卫作业恢复行为 | 应先有 medium 集成测试（起作业 → 暂停 → 断言恢复）再删 | 做第 4 步迁移时 |
 | R4 | `crates/mt-server/src/routes/scrape.rs` `after_tick` | worker `match` 臂的手改（如 `Continue => break`）仍不在纯函数真值表覆盖内 | #441 已把「决策→控制转移」抽成纯函数并加全真值表；剩余的是 `ctx.tick()` 暂停阻塞语义，改动它属于结构性调整 | 真要动 `ctx.tick()` 时 |
-| R5 | `crates/mt-core/src/quality.rs` vs `crates/mt-eval/src/replay.rs` | `wilson_lower(k>n)` 两份实现口径冲突 | 已被 #412 的推荐方案 A 覆盖（统一为 fail-closed），按 #412 的到期动作处理 | #412 裁决后 |
 
 ## 已决定不修的（历史）
 
@@ -29,3 +28,4 @@
 |---|---|---|
 | 2026-12-01 | `scripts/ctest.ps1` 暖卷偶发假红（`453/3/1` vs `456/0/1`） | 已在 `gates.md` 写明「先 `cargo clean -p <crate>`，仍异常换新卷重跑」；不值得为它改测试基建 |
 | 2026-12-02 | `[R331-L1/L2]` `docs/04-matching.md` 两处措辞精度 | 措辞精度不影响正确性；下一轮若改该文档顺手合并 |
+| 2026-12-03 | R5（`wilson_lower(k>n)` 两份实现口径冲突，`mt-core` vs `mt-eval`） | #412 选项 A 已落地：`mt-core::wilson_lower` 对 `k>n` 返回 `None`，与 `mt-eval::wilson_lower_95` 一致；交叉用例 `wilson_matches_mt_core_formula` 同时断言非法计数同口径 |

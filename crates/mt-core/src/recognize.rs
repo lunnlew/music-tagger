@@ -585,16 +585,32 @@ mod tests {
         );
     }
 
-    /// `score` / `score_pair` 对非有限 `source_trust` **不静默夹取**：NaN 原样进入
-    /// breakdown 与总分，让判定层（`recognize` / `pick_by_margin`）能识别并 fail-closed。
-    /// 静默改成 0 会掩盖上游 bug（#412 选项 A 第 4 点）。
+    /// 计算层对非有限 `source_trust` 的契约（#412 选项 A）：
+    /// NaN 穿透 `clamp` 原样可见（判定层负责 fail-closed）；±∞ 被 `clamp` 夹成
+    /// `1.0` / `0.0`，**计算层识别不出来**——所以上游 `recognize` 必须用
+    /// `is_finite()` 拒绝所有非有限候选。这条用例把「∞ 在本层看不见」写成契约，
+    /// 防止有人以为这里已经兜底而放松上游守卫。
     #[test]
-    fn score_keeps_non_finite_trust_visible() {
+    fn score_non_finite_trust_contract() {
         let mut c = cand("晴天", "周杰伦");
+
         c.source_trust = f32::NAN;
-        let (total, b) = score_pair(&local(), &c, &Weights::default());
-        assert!(b.trust.is_nan(), "NaN 必须可见，而不是被 clamp 成 1");
-        assert!(total.is_nan(), "NaN 必须传播到总分，供判定层识别");
+        let (nan_total, nan_b) = score_pair(&local(), &c, &Weights::default());
+        assert!(nan_b.trust.is_nan(), "NaN 必须穿透 clamp 可见");
+        assert!(nan_total.is_nan(), "NaN 必须传播到总分，供判定层识别");
+
+        c.source_trust = f32::INFINITY;
+        let (inf_total, inf_b) = score_pair(&local(), &c, &Weights::default());
+        assert_eq!(inf_b.trust, 1.0, "∞ 被夹到 1.0，计算层识别不出来");
+        assert_eq!(inf_total, 1.0);
+
+        c.source_trust = f32::NEG_INFINITY;
+        let (neg_total, neg_b) = score_pair(&local(), &c, &Weights::default());
+        assert_eq!(neg_b.trust, 0.0, "-∞ 被夹到 0.0");
+        assert!(
+            (neg_total - 0.94).abs() < 1e-6,
+            "-∞ 的总分仍是有限值：{neg_total}"
+        );
     }
 
     /// 拒绝非有限候选后，`ranked[].index` 必须仍**回指调用方原数组**的下标，
@@ -602,51 +618,61 @@ mod tests {
     /// 把分数贴回原候选，序号漂移会把分数配到被拒绝的候选上。
     ///
     /// 坏候选放在**首位**：若实现改成「先过滤再 enumerate」，合法候选的序号会
-    /// 从 1 漂到 0，这条断言即红。
+    /// 从 1 漂到 0，这条断言即红。NaN 与 ±∞ 都要覆盖——∞ 在计算层会被 clamp
+    /// 成有限值，只能靠上游这一道 `is_finite()` 拒绝（见 `score_non_finite_trust_contract`）。
     #[test]
     fn rejected_candidate_keeps_original_index() {
-        let mut bad = cand("晴天", "周杰伦");
-        bad.source_trust = f32::NAN;
-        let good = cand_album("完全不同的歌", "完全不同的歌手", "完全不同的专辑");
-        let r = recognize(
-            &local(),
-            &[bad, good],
-            &Weights::default(),
-            MIN_SCORE,
-            MIN_MARGIN,
-        );
-        assert_eq!(r.ranked.len(), 1, "只有合法候选进入排名");
-        assert_eq!(
-            r.ranked[0].index, 1,
-            "合法候选是输入数组的第 2 个，序号必须仍是 1"
-        );
-        assert_eq!(r.best, None);
-        assert!(r.ambiguous);
+        for trust in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut bad = cand("晴天", "周杰伦");
+            bad.source_trust = trust;
+            let good = cand_album("完全不同的歌", "完全不同的歌手", "完全不同的专辑");
+            let r = recognize(
+                &local(),
+                &[bad, good],
+                &Weights::default(),
+                MIN_SCORE,
+                MIN_MARGIN,
+            );
+            assert_eq!(r.ranked.len(), 1, "{trust}: 只有合法候选进入排名");
+            assert_eq!(
+                r.ranked[0].index, 1,
+                "{trust}: 合法候选是输入数组的第 2 个，序号必须仍是 1"
+            );
+            assert_eq!(r.best, None, "{trust}: 不得自动采纳");
+            assert!(r.ambiguous, "{trust}: 必须判歧义");
+        }
     }
 
-    /// NaN 源可信度：候选在打分前被拒绝，整次识别 fail-closed（#412 选项 A）。
+    /// 非有限源可信度（NaN / ±∞）：候选在打分前被拒绝，整次识别 fail-closed（#412 选项 A）。
     ///
     /// 为什么整轮都交人工：上游返回不可信数据时排序前提已不成立，不能拿其余
     /// 候选的分数去赌「它们仍然可靠」。这里同时钉住「拒绝的候选不进入 ranked」
-    /// 与「合法候选仍被正常打分」两件事。
+    /// 与「合法候选仍被正常打分」两件事。**±∞ 必须单独覆盖**：`score` 的 clamp 会把
+    /// ∞ 变成合法的 1.0，若上游只拦 NaN，∞ 候选会被静默自动采纳。
     #[test]
-    fn nan_source_trust_must_not_be_auto_adopted() {
-        let mut bad = cand("晴天", "周杰伦");
-        bad.source_trust = f32::NAN;
-        let other = cand_album("完全不同的歌", "完全不同的歌手", "完全不同的专辑");
-        let r = recognize(
-            &local(),
-            &[other, bad],
-            &Weights::default(),
-            MIN_SCORE,
-            MIN_MARGIN,
-        );
-        assert_eq!(r.ranked.len(), 1, "NaN 候选必须在打分前被拒绝，不进入排名");
-        assert!(
-            r.ranked[0].score.is_finite(),
-            "合法候选的分数必须仍是有限值"
-        );
-        assert_eq!(r.best, None, "期望：含 NaN 输入时不得自动采纳任何候选");
-        assert!(r.ambiguous, "期望：含 NaN 输入时必须判歧义，交人工");
+    fn non_finite_source_trust_must_not_be_auto_adopted() {
+        for trust in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut bad = cand("晴天", "周杰伦");
+            bad.source_trust = trust;
+            let other = cand_album("完全不同的歌", "完全不同的歌手", "完全不同的专辑");
+            let r = recognize(
+                &local(),
+                &[other, bad],
+                &Weights::default(),
+                MIN_SCORE,
+                MIN_MARGIN,
+            );
+            assert_eq!(
+                r.ranked.len(),
+                1,
+                "{trust}: 非有限候选必须在打分前被拒绝，不进入排名"
+            );
+            assert!(
+                r.ranked[0].score.is_finite(),
+                "{trust}: 合法候选的分数必须仍是有限值"
+            );
+            assert_eq!(r.best, None, "{trust}: 不得自动采纳任何候选");
+            assert!(r.ambiguous, "{trust}: 必须判歧义，交人工");
+        }
     }
 }
