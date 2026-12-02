@@ -160,7 +160,7 @@ bootleg（1 张，none）。9 张里 7 张 auto、1 张 review、1 张 none，�
 | `b4-multi-disc-restart-numbering.jsonl` | `cand-multi-disc-mayday-restart-numbering` | `multi_disc` | train | auto | `track_sim` 差 ≥2 → 0.1（碟号重启）+ 轨数罚 | 0.9490；**M5** 去掉轨数罚 ⇒ 诱饵 0.8552→0.9552 反超，margin 0.0062 ⇒ **review**（不是 auto 选错） |
 | `b4-multi-disc-hidden-pregap.jsonl` | `cand-multi-disc-sodagreen-pregap` | `multi_disc` | train | auto | `track_sim` 差 1 → 0.6（隐藏 pregap 轨使 Disc 1 编号 +1） | 0.9740；差 1 若按 0.1 算 ⇒ 0.9490（判定不变，未做判定级变异）；冒用同名专辑 +12 秒的 bootleg：同曲对被硬约束挡住，仍有 14/16 对靠跨轨道时长巧合配上（0.5099） |
 | `b4-wrong-year-trust-only.jsonl` | `cand-wrong-year-trust-only` | `wrong_year_duplicate` | train | auto | `source_trust` 权重 0.06 + margin | 完全相同的两条重复条目 0.9976 vs 0.9436（差 0.054）⇒ auto；**M7b**（trust 权重归零、权重和不变）⇒ margin 0 ⇒ review，本条转红。trust 0.06 是**人为极值探针**（真实源 0.5–1.0） |
-| `b4-wrong-year-no-candidate-year.jsonl` | `cand-wrong-year-no-candidate-year` | `wrong_year_duplicate` | train | auto | 候选缺年份 → `year_sim` 0.5 中性 + `track_count` 缺省不罚 | 0.9666 vs 2005 复刻版 0.8274；**M5** 下复刻版 0.9274，margin 0.039 ⇒ review（本条也钉轨数罚） |
+| `b4-wrong-year-no-candidate-year.jsonl` | `cand-wrong-year-no-candidate-year` | `wrong_year_duplicate` | train | auto | 候选缺年份 → `year_sim` 0.5 中性 + `track_count` 缺省不罚；本地/正确源第 6 首《月半弯》`duration_sec=0`（缺时长）⇒ 时长维同样按 0.5 中性计入（0.16×0.5） | 0.9666 vs 2005 复刻版 0.8274；**M5** 下复刻版 0.9274，margin 0.039 ⇒ review（本条也钉轨数罚；现场版 7/10 对靠跨轨道时长巧合，0.3710） |
 | `b4-empty-no-local-titles.jsonl` | `cand-empty-no-local-titles` | `empty_tags` | train | auto | 本地整张缺曲名 → 标题维 0.5 中性（不按 0 分罚） | 0.8340 vs KTV 0.7628；若按 0 分罚正确源只剩 0.6740，跌破 auto 线 |
 | `b4-short-cjk-partial-rip.jsonl` | `cand-short-cjk-partial-rip` | `short_cjk` | holdout | auto | 轨数罚的「本地样本 ≥3」guard + 部分曲目按本地曲数取平均 | 本地只 2 首、正确源 10 首专辑 0.9940；**M8** 去掉 guard（按 8 首差罚 0.40）⇒ 0.5940（auto→review；holdout，只报告不阻断门禁） |
 | `b4-feat-connector-with.jsonl` | `cand-feat-connector-with` | `feat_collab` | train | auto | `artist_set` 把 与/和/with/feat. 统一成 `&` + 0.7 子集 + Jaccard | 本地「与」↔候选「&」集合相同 1.0（0.9940）；0.7 子集（0.9080 / 0.9228）；Jaccard 0.333（0.8740）；**M3** 下 auto→review（与 0.9768 的独唱诱饵差 0.0172） |
@@ -182,9 +182,9 @@ bootleg（1 张，none）。9 张里 7 张 auto、1 张 review、1 张 none，�
 `b3-wrong-year-reissue-review.jsonl` 是同一专辑（王菲《寓言》2000）、同一期望 release
 （`mb-fable-2000`）、同一 0.85 包含支、同在 holdout，去 0.85 变异下两条同时翻转 ⇒ **判定级零新增覆盖**，
 故删。0.85 包含支的样本仍由 train 侧 `b4-script-album-year-suffix.jsonl` 承担（该条是否在 0.85 变异下
-翻转未单独验证，见下）。
+翻转未单独验证，按**分支级**记录）。
 
-批次 5 的变异已在「承重信号与变异实证」表里按 61 张复算/追加（M5 13 条 train、M6 2 条 train、M7b 1 条、M8–M11 各 1 条、M3 1 条）；15 行里有 8 行标了会翻转判定的变异，**其余 7 条在批次 5 重跑的 M5–M11 下都没有翻转**（M3 不在该组重跑范围，且 `b4-feat-connector-with.jsonl` 在 M3 下会翻转：auto→review）——这一句只限定在这组变异，不推广为「不翻转」，也不冒充判定级承重。
+批次 5 的变异已在「承重信号与变异实证」表里按 61 张复算/追加（M5 13 条 train、M6 2 条 train、M7b 1 条、M8–M11 各 1 条、M3 1 条）；15 行里有 **8 行**标了 M5–M11 组会翻转判定的变异，另有 **1 行**（`b4-feat-connector-with.jsonl`）在 M3 下会翻转（auto→review），**其余 6 条在批次 5 重跑的 M5–M11 与 M3 下都没有翻转**——这一句只限定在这组变异，不推广为「不翻转」，也不冒充判定级承重。
 
 批次 3 的 13 张全部 `auto` / `none`（没有 `review`），**没有一个是为了让用例变绿改判定的**：
 期望先按「正确行为」写死，再跑 `mt-eval replay` 逐条核对。唯一的返工是
