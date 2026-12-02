@@ -125,6 +125,10 @@ pub(crate) fn build(state: AppState) -> Router {
         .route("/api/events", get(events))
         .route("/api/duplicates", get(api_duplicates))
         .route("/api/automation/state", get(automation_state))
+        .route(
+            "/api/automation/manual-check",
+            post(api_automation_manual_check),
+        )
         .route("/api/audit/pending", get(api_audit_pending))
         .route("/api/audit/verdict", post(api_audit_verdict))
         .route(

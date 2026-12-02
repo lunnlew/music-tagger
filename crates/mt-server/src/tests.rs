@@ -881,6 +881,97 @@ async fn automation_state_reports_precision_breakdown() {
     let _ = std::fs::remove_dir_all(d);
 }
 
+/// `circuit.manual_batches` 的持久化读数：人工确认过几批。
+fn manual_batches(conn: &rusqlite::Connection) -> i64 {
+    conn.query_row(
+        "SELECT CAST(value AS INTEGER) FROM preference WHERE key = 'circuit.manual_batches'",
+        [],
+        |r| r.get(0),
+    )
+    .unwrap_or(0)
+}
+
+/// #9 AC2 窄切片：设置页「确认恢复资格」按钮打的 `POST /api/automation/manual-check`。
+///
+/// 路由缺失时按钮恒定 404，`circuit.manual_batches` 永远不涨；而
+/// `circuit.manual_required` 默认是开的 ⇒ 熔断后自动写入再也恢复不了。
+/// 三条一起钉：路由存在、每调一次累加一批、累够 2 批从 Suspended 进 Probation，
+/// 且界面徽标读的 `GET /api/automation/state` 跟着变。
+#[tokio::test]
+async fn manual_check_route_accumulates_batches_and_recovers_suspended_automation() {
+    let d = tmp("manual-check-route");
+    let st = state(&d, Auth::new(Some("t".into()), None, false));
+    {
+        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+        // 85/100 → Wilson 下界 < 0.95 → Suspended（与 automation.rs 单测同口径）
+        for i in 0..100 {
+            crate::automation::record_sample(&conn, i >= 15).unwrap();
+        }
+        assert_eq!(
+            crate::automation::state_after(&conn).unwrap().state,
+            mt_core::CircuitState::Suspended,
+            "前提：这批样本必须先把状态机打到 Suspended"
+        );
+        // 抽检又攒够准确样本（下界回到阈值以上），但人工批次还是 0 → 仍熔断
+        for _ in 0..2000 {
+            crate::automation::record_sample(&conn, true).unwrap();
+        }
+        assert_eq!(
+            crate::automation::state_after(&conn).unwrap().state,
+            mt_core::CircuitState::Suspended,
+            "人工确认不足 2 批不许出熔断"
+        );
+        assert_eq!(manual_batches(&conn), 0);
+    }
+    let app = crate::routes::build(st.clone());
+
+    for (call, want) in [(1_i64, "Suspended"), (2, "Probation")] {
+        let res = app
+            .clone()
+            .oneshot(
+                HttpRequest::post("/api/automation/manual-check")
+                    .header("authorization", "Bearer t")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            res.status(),
+            StatusCode::OK,
+            "第 {call} 次人工确认必须打通路由（缺路由时按钮就是死的）"
+        );
+        let body: serde_json::Value = serde_json::from_str(&body_json(res).await).unwrap();
+        assert_eq!(body["ok"], true);
+        assert_eq!(
+            body["state"]["state"], want,
+            "第 {call} 次人工确认后的状态（probation_after_batches = 2）：{body}"
+        );
+        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(manual_batches(&conn), call, "人工批次数必须逐次累加");
+    }
+
+    let res = app
+        .oneshot(
+            HttpRequest::get("/api/automation/state")
+                .header("authorization", "Bearer t")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body: serde_json::Value = serde_json::from_str(&body_json(res).await).unwrap();
+    // Probation 是过渡态：下界已回到阈值以上，所以**下一次**状态计算就放回 Auto
+    // （quality.rs 的 `(Probation, lb ≥ threshold) → Auto`）。界面徽标读的就是这里，
+    // 于是用户看到「已熔断」→「正常」，自动写入恢复。
+    assert_eq!(
+        body["state"], "Auto",
+        "两次人工确认后必须走出熔断：设置页徽标（GET /api/automation/state）回到「正常」"
+    );
+    let _ = std::fs::remove_dir_all(d);
+}
+
 /// 复核 reason 的判定：刮削来源提案里的字段级 reason 只是「源备注」，
 /// 不能顶掉顶层来源标签；只有 queue_for_review 写的 origin=automation
 /// 字段级 reason 才是 gate 码。
