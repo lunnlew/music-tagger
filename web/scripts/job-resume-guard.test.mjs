@@ -13,8 +13,10 @@
 // 删除按钮、把条件改回 `status === "paused"` 时，对应断言会变红。
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { existsSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 
 const webRoot = fileURLToPath(new URL("..", import.meta.url));
@@ -24,14 +26,54 @@ const drawerPath = new URL("../src/features/library/JobDrawer.tsx", import.meta.
 const enDictPath = new URL("../src/i18n/dict.en.ts", import.meta.url);
 const hantDictPath = new URL("../src/i18n/dict.zh-hant.ts", import.meta.url);
 
-/** 把词典 TS 模块编译成 CommonJS 后执行，拿到真实的键值（不靠正则猜）。 */
+/**
+ * 构造一个能加载 TypeScript 兄弟模块的 require。
+ *
+ * 词典当前是纯字面量，不需要它；但「抽一个共享基座字典再 spread」是完全正常的
+ * 下一步重构，而 Node 的 require 不认识 .ts —— 只把 require 传进来仍会
+ * MODULE_NOT_FOUND（L1）。这里对相对路径的 .ts/.tsx 先转译再求值。
+ */
+function makeTsRequire(fromUrl) {
+  const nodeRequire = createRequire(fromUrl);
+  const dir = path.dirname(fileURLToPath(fromUrl));
+  const loadTs = (file) => {
+    const source = readFileSync(file, "utf8");
+    const js = ts.transpileModule(source, {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+    }).outputText;
+    const module = { exports: {} };
+    new Function("exports", "module", "require", js)(
+      module.exports,
+      module,
+      makeTsRequire(pathToFileURL(file)),
+    );
+    return module.exports;
+  };
+  return (spec) => {
+    if (spec.startsWith(".")) {
+      for (const ext of [".ts", ".tsx", ".js", ".mjs", ".json"]) {
+        const candidate = path.resolve(dir, spec + ext);
+        if (existsSync(candidate)) {
+          return ext === ".ts" || ext === ".tsx" ? loadTs(candidate) : nodeRequire(candidate);
+        }
+      }
+    }
+    return nodeRequire(spec);
+  };
+}
+
+/**
+ * 把词典 TS 模块编译成 CommonJS 后执行，拿到真实的键值（不靠正则猜）。
+ * 经 makeTsRequire 注入 require：词典将来合法地 import 共享基座并 spread 时，
+ * 转译出的 require() 能工作（否则会以 ReferenceError / MODULE_NOT_FOUND 误红）。
+ */
 function loadDict(url, exportName) {
   const source = readFileSync(url, "utf8");
   const js = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
   }).outputText;
   const module = { exports: {} };
-  new Function("exports", "module", js)(module.exports, module);
+  new Function("exports", "module", "require", js)(module.exports, module, makeTsRequire(url));
   return module.exports[exportName];
 }
 
@@ -202,19 +244,247 @@ test("N3a：繁体词典也必须覆盖「继续」，不能回落到简体原�
 // cancelled scrape 归入「已完成」组，但用户仍可 resume，后端也持续把
 // processed/total 写进 job 行（scrape_job_write_progress 的 CASE 保 cancelled），
 // 所以列表必须像 paused 一样把这一格的进度画出来。
-test("N3b：任务中心列表对 cancelled scrape 也渲染进度条", () => {
-  const src = stripComments(readFileSync(jobsPagePath, "utf8"));
-  // 定位列表行里的进度条渲染块。
-  const progIdx = src.indexOf('className="prog"');
-  assert.ok(progIdx >= 0, "任务中心列表必须渲染进度条（className=\"prog\"）");
-  // 进度条的条件表达式在它前面最近的 `{(` 之后。
-  const condStart = src.lastIndexOf("{(", progIdx);
-  assert.ok(condStart >= 0, "应能定位到进度条的渲染条件");
-  const cond = src.slice(condStart, progIdx);
-  assert.match(
-    cond,
-    /cancelled|isCancelledScrape/,
-    "进度条条件必须包含 cancelled / isCancelledScrape：取消的 scrape 作业同样有真实 processed/total",
+//
+// 守卫用**真值表求值**，不是文本匹配：
+//   1) 用 TS 语法树找到真实的 <div className="prog">，取出它外层的渲染条件；
+//   2) 条件若被抽成局部变量（合法重构），沿 `const x = …` 解析回表达式；
+//   3) 编译后用真实 isActive / isCancelledScrape 对 {status, kind} 组合求值。
+// 因此「取反 / 死代码 / 放宽到所有 kind」都会让真值表对不上而变红，
+// 语义等价的抽变量重构则仍然正确求值、保持绿。
+
+/** 解析 JobsPage.tsx（保留 parent 指针，便于从 JSX 节点上溯）。 */
+function parseJobsPage() {
+  const src = readFileSync(jobsPagePath, "utf8");
+  return ts.createSourceFile("JobsPage.tsx", src, ts.ScriptTarget.ES2020, true, ts.ScriptKind.TSX);
+}
+
+/**
+ * 在源码里按名字找 `const <name> = <initializer>`，返回初始化表达式文本。
+ * 同名变量可能有多处（如 fmtTime 里也有一 `const p`），取**引用点之前最近**的那个，
+ * 与 JS 词法作用域一致。
+ */
+function findVariableInitializer(sf, name, beforePos = Infinity) {
+  let found = null;
+  let bestPos = -1;
+  const visit = (node) => {
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.name.text === name &&
+      node.initializer
+    ) {
+      const pos = node.getStart(sf);
+      if (pos <= beforePos && pos > bestPos) {
+        bestPos = pos;
+        found = node.initializer.getText(sf);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return found;
+}
+
+/** 若表达式只是标识符（`{showProg && (…)}` 这类重构），解析回它的初始化表达式。 */
+function resolveIdentifierText(sf, text, beforePos = Infinity, depth = 0) {
+  if (depth > 5) return text;
+  const trimmed = text.trim();
+  if (!/^[A-Za-z_$][\w$]*$/.test(trimmed)) return text;
+  const init = findVariableInitializer(sf, trimmed, beforePos);
+  return init ? resolveIdentifierText(sf, init, beforePos, depth + 1) : text;
+}
+
+/** 求值一段表达式（含类型注解也可，transpileModule 会剥掉）。 */
+function evaluateExpr(exprText, params) {
+  const js = ts.transpileModule(`const __v = (${exprText});`, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+  }).outputText;
+  const names = Object.keys(params);
+  // 形参里带 require：词典/模块被转成 CJS 时不会因缺 require 硬崩。
+  const fn = new Function(...names, "require", `${js}\nreturn __v;`);
+  return fn(...names.map((n) => params[n]), createRequire(import.meta.url));
+}
+
+/** 收集所有 `<div className="prog">`（也容忍 `className={`prog …`}` 这类动态类名）。 */
+function findProgDivs(sf) {
+  const hits = [];
+  const visit = (node) => {
+    if (ts.isJsxElement(node)) {
+      const hasProgClass = node.openingElement.attributes.properties.some((a) => {
+        if (!ts.isJsxAttribute(a) || a.name.getText(sf) !== "className" || !a.initializer) return false;
+        const text = a.initializer.getText(sf);
+        // \bprog\b：匹配 "prog" / `prog is-terminal`，不匹配 "progress"
+        return /\bprog\b/.test(text);
+      });
+      if (hasProgClass) hits.push(node);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return hits;
+}
+
+/** 进度条外层条件：`{cond && (<div className="prog">…)}` 里的 cond。 */
+function progressBarConditionText(sf) {
+  const divs = findProgDivs(sf);
+  assert.equal(
+    divs.length,
+    1,
+    '任务中心列表必须恰好有一处渲染进度条（<div className="prog">）',
+  );
+  let node = divs[0];
+  while (node && !ts.isJsxExpression(node)) node = node.parent;
+  assert.ok(node, '进度条必须挂在条件表达式 {cond && (<div className="prog">…)} 上');
+  const expr = node.expression;
+  assert.ok(expr, "进度条的条件表达式不能为空");
+  if (
+    ts.isBinaryExpression(expr) &&
+    expr.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken
+  ) {
+    return resolveIdentifierText(sf, expr.left.getText(sf), expr.left.getStart(sf));
+  }
+  assert.fail('进度条外层必须是 `cond && (<div className="prog">…)` 形式');
+}
+
+/**
+ * 找到带某个 data-testid 的 JSX 元素，取它的**子节点**里的第一个 JSX 表达式。
+ * 只看 children，不看属性（属性里是 onClick/disabled，不是按钮文案）。
+ */
+function testIdChildExpressionText(sf, testId) {
+  let target = null;
+  const attrTestId = (node) => {
+    const props = ts.isJsxElement(node)
+      ? node.openingElement.attributes.properties
+      : node.attributes.properties;
+    return props.find(
+      (a) =>
+        ts.isJsxAttribute(a) &&
+        a.name.getText(sf) === "data-testid" &&
+        a.initializer &&
+        a.initializer.getText(sf) === `"${testId}"`,
+    );
+  };
+  const visit = (node) => {
+    if (target) return;
+    if ((ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) && attrTestId(node)) {
+      target = node;
+      return;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  assert.ok(target, `应能定位到 data-testid="${testId}" 的元素`);
+  assert.ok(ts.isJsxElement(target), `data-testid="${testId}" 应是带子节点的元素`);
+
+  const childExpr = target.children.find((c) => ts.isJsxExpression(c) && c.expression);
+  assert.ok(childExpr, `data-testid="${testId}" 的元素内部应有按钮文案表达式`);
+  return resolveIdentifierText(sf, childExpr.expression.getText(sf), childExpr.getStart(sf));
+}
+
+test("N3b：进度条真值表 —— cancelled scrape 显示，其它 kind / 状态不显示", () => {
+  const sf = parseJobsPage();
+  const condText = progressBarConditionText(sf);
+  const isActiveSrc = findVariableInitializer(sf, "isActive", sf.getEnd());
+  assert.ok(isActiveSrc, "JobsPage.tsx 必须定义 isActive（running/queued 判定）");
+  const isActive = evaluateExpr(isActiveSrc, {});
+  const helper = loadResumeHelper();
+  assert.equal(typeof helper.isCancelledScrape, "function");
+
+  // 条件里可能调用 jobResume.ts 的任何 helper（例如将来把判定抽成
+  // shouldShowJobProgress）：把模块导出整体注入求值作用域，等价重构不会误红。
+  const show = (j) => evaluateExpr(condText, { j, isActive, ...helper });
+
+  // 真值表：左列是行为要求，右列是实现必须给出的结果。
+  const cases = [
+    [{ status: "running", kind: "scan" }, true, "进行中要画条"],
+    [{ status: "queued", kind: "scan" }, true, "排队中要画条"],
+    [{ status: "paused", kind: "scan" }, true, "暂停要画条"],
+    [{ status: "paused", kind: "scrape" }, true, "暂停的 scrape 要画条"],
+    [{ status: "cancelled", kind: "scrape" }, true, "N3b：取消的 scrape 有真实 processed/total，必须画条"],
+    [{ status: "cancelled", kind: "scan" }, false, "取消的非 scrape 行为不变：不得画条"],
+    [{ status: "cancelled", kind: "fingerprint" }, false, "取消的非 scrape 行为不变：不得画条"],
+    [{ status: "done", kind: "scrape" }, false, "已完成不再画条"],
+    [{ status: "failed", kind: "scrape" }, false, "失败不画条"],
+  ];
+  for (const [job, expected, why] of cases) {
+    assert.equal(
+      show(job),
+      expected,
+      `进度条条件对 ${JSON.stringify(job)} 应为 ${expected}（${why}）；实际 ${show(job)}`,
+    );
+  }
+});
+
+test("L3：total === 0 时进度条宽度必须是显式 0%，不得回落到 CSS 的 32%", () => {
+  const sf = parseJobsPage();
+  const divs = findProgDivs(sf);
+  assert.equal(divs.length, 1, '任务中心列表必须恰好有一处 <div className="prog">');
+
+  // 取 <div className="prog"> 里的 <i> 填充元素（自闭合标签）。
+  let bar = null;
+  const visitBar = (node) => {
+    if (bar) return;
+    if (ts.isJsxSelfClosingElement(node) && node.tagName.getText(sf) === "i") {
+      bar = node;
+      return;
+    }
+    ts.forEachChild(node, visitBar);
+  };
+  visitBar(divs[0]);
+  assert.ok(bar, '进度条必须有 <i> 填充元素');
+
+  const styleAttr = bar.attributes.properties.find(
+    (a) => ts.isJsxAttribute(a) && a.name.getText(sf) === "style",
+  );
+  assert.ok(styleAttr && styleAttr.initializer, "<i> 必须带 style");
+  assert.ok(ts.isJsxExpression(styleAttr.initializer), "<i style={…}> 必须是 JSX 表达式");
+  const styleText = styleAttr.initializer.expression.getText(sf);
+
+  const pSrc = findVariableInitializer(sf, "p", divs[0].getStart(sf));
+  assert.ok(pSrc, "列表行必须定义 p（进度百分比）");
+
+  const styleFor = (job) => {
+    const p = evaluateExpr(pSrc, { j: job });
+    return evaluateExpr(styleText, { j: job, p });
+  };
+
+  const zero = styleFor({ progress: 0, total: 0 });
+  assert.ok(
+    zero !== undefined && zero !== null,
+    "total===0 时 style 不能是 undefined/null：会回落到 .prog i 的 CSS 默认 32%（shell.css:203），画出假进度条",
+  );
+  assert.equal(zero.width, "0%", "total===0 时进度条宽度必须是 0%");
+
+  const half = styleFor({ progress: 5, total: 10 });
+  assert.equal(half.width, "50%", "有 total 时宽度按真实进度计算");
+  const full = styleFor({ progress: 10, total: 10 });
+  assert.equal(full.width, "100%", "进度满时宽度 100%");
+});
+
+test("N3a：恢复按钮的三元分支绑定正确（可恢复 → 继续，否则 → 暂停）", () => {
+  const sf = parseJobsPage();
+  const exprText = testIdChildExpressionText(sf, "job-pause-resume");
+  const { canResumeJob, isCancelledScrape } = loadResumeHelper();
+  // t() 打桩为恒等：只关心键，不关心语言；lang 仅占位。
+  const t = (key) => key;
+  const labelFor = (sel) =>
+    evaluateExpr(exprText, { sel, canResumeJob, isCancelledScrape, t, lang: "zh-Hans" });
+
+  assert.equal(
+    labelFor({ status: "paused", kind: "scan" }),
+    "继续",
+    "可恢复（暂停）的作业，按钮文案必须是「继续」",
+  );
+  assert.equal(
+    labelFor({ status: "cancelled", kind: "scrape" }),
+    "继续",
+    "可恢复（取消的 scrape）的作业，按钮文案必须是「继续」",
+  );
+  assert.equal(
+    labelFor({ status: "running", kind: "scan" }),
+    "暂停",
+    "进行中的作业，按钮文案必须是「暂停」",
   );
 });
+
 
