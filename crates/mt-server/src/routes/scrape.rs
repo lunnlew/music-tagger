@@ -80,8 +80,10 @@ fn recheck_todo_ids(conn: &rusqlite::Connection) -> Result<Vec<i64>, String> {
 ///
 /// 繁忙超预算（`busy = true`）收尾成 **failed** 而不是 paused：此时队列非空、
 /// 线程已退出，写 paused 会制造「能点恢复、却没有线程续跑」的死胡同，resume
-/// 只改状态 → 永久 running（R2）。failed 是非 resume 态，界面不会给出恢复
-/// 入口，与 error 文案「请稍后重新运行本任务」一致。
+/// 只改状态 → 永久 running（R2 / R-new）。`paused` 同样映射成 failed：繁忙退避
+/// 期间用户点过暂停也一样——线程已经退出，没有任何线程能接「恢复」。
+/// failed 是非 resume 态，界面不会给出恢复入口，与 error 文案「请稍后重新运行
+/// 本任务」一致。
 fn finish_recheck_job(
     conn: &rusqlite::Connection,
     job_id: i64,
@@ -93,7 +95,7 @@ fn finish_recheck_job(
         conn.execute(
             "UPDATE job SET status = CASE
                  WHEN status = 'cancelled' THEN 'cancelled'
-                 WHEN status IN ('running', 'done', 'failed') THEN 'failed'
+                 WHEN status IN ('running', 'done', 'failed', 'paused') THEN 'failed'
                  ELSE status
              END,
              error = 'MusicBrainz 繁忙，等待 ' || ?2 || ' 秒仍未恢复，本轮已失败；请稍后重新运行本任务即可继续',
@@ -4266,6 +4268,48 @@ mod tests {
         );
         // 繁忙的那一首保持 pending，等用户重新运行本任务
         assert_eq!(proposal_status_count(&db, "pending"), 1);
+        assert_eq!((progress, total), (1, 3));
+    }
+
+    /// R-new：繁忙退避 + 暂停 → 终态必须是 **failed**。
+    ///
+    /// busy 分支必然退出线程；若仍保留 paused，UI 会给「恢复」入口，却没有
+    /// 任何线程会续跑 → resume 只改状态 → 永久 running 孤儿（与 R2 同一口径）。
+    /// `canResumeJob(failed) = false`，因此界面不会给出恢复入口。
+    ///
+    /// 变异自证：把 busy 分支改回写 'paused'（或把 'paused' 移出 failed 白名单），
+    /// 本用例立刻红。
+    #[test]
+    fn recheck_busy_with_pause_finishes_failed_not_resumable_paused() {
+        let (db, job_id, todo) = recheck_fixture();
+        let worker_db = db.clone();
+        let handle = std::thread::spawn(move || {
+            run_recheck_worker(
+                worker_db,
+                job_id,
+                todo,
+                0.85,
+                0, // 预算 0 秒：立即判定 GiveUp（繁忙超预算）
+                |conn, _track_id, _min_score, _force| {
+                    // 在飞项期间用户点了暂停，随后源仍繁忙 → 走 busy 分支收尾。
+                    conn.execute(
+                        "UPDATE job SET status='paused', updated_at=unixepoch() WHERE id=?1",
+                        params![job_id],
+                    )
+                    .unwrap();
+                    Err("MusicBrainz 繁忙（服务端 5xx），请稍后重试".to_string())
+                },
+            );
+        });
+        handle.join().unwrap();
+
+        let (status, progress, total) = recheck_job_state(&db, job_id);
+        assert_eq!(
+            status, "failed",
+            "busy + 暂停必须收尾成 failed（既不是 paused 也不是 running）"
+        );
+        assert_ne!(status, "paused", "不能写 paused：能点恢复却没有线程续跑");
+        assert_ne!(status, "running", "不能停在 running：没有线程会再推进它");
         assert_eq!((progress, total), (1, 3));
     }
 

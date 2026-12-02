@@ -82,6 +82,18 @@ test("任务中心详情页：cancelled scrape 经过 canResumeJob 渲染恢复�
     /ctl\(canResumeJob\(sel\) \? "resume" : "pause"\)/,
     "可恢复任务必须调用 resume；cancelled scrape 不能误走 pause",
   );
+  // N3a：「恢复」键的英文是 Revert / 回復，任务中心统一改用「继续」(en: Resume)。
+  const btnStart = src.indexOf('data-testid="job-pause-resume"');
+  const btnEnd = src.indexOf("</button>", btnStart);
+  assert.ok(btnStart >= 0 && btnEnd > btnStart, "应能定位到任务中心的暂停/继续按钮");
+  const btn = src.slice(btnStart, btnEnd);
+  assert.match(btn, /t\("继续"/, "任务中心按钮必须用「继续」键（英文显示 Resume）");
+  assert.doesNotMatch(btn, /t\("恢复"/, "任务中心按钮不得使用「恢复」键：英文是 Revert");
+  assert.doesNotMatch(
+    src,
+    /t\("恢复"/,
+    "任务中心（含操作提示）不得再使用「恢复」键：英文是 Revert / 回復",
+  );
 });
 
 test("右下角任务抽屉：cancelled scrape 经过 canResumeJob 渲染恢复按钮并调用 resume", () => {

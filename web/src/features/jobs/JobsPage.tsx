@@ -235,7 +235,7 @@ export function JobsPage() {
       if (kind === "pause") await jobsApi.pause(sel.id);
       else if (kind === "resume") await jobsApi.resume(sel.id);
       else await jobsApi.cancel(sel.id);
-      const act = kind === "pause" ? t("暂停") : kind === "resume" ? t("恢复") : t("取消");
+      const act = kind === "pause" ? t("暂停") : kind === "resume" ? t("继续") : t("取消");
       setMsg(t("已{act}任务 #{id}", { act, id: sel.id }, lang));
       void qc.invalidateQueries({ queryKey: ["jobs"] });
     } catch {
@@ -439,7 +439,7 @@ export function JobsPage() {
                       onClick={() => void ctl(canResumeJob(sel) ? "resume" : "pause")}
                       disabled={busy}
                     >
-                      {canResumeJob(sel) ? t("恢复", lang) : t("暂停", lang)}
+                      {canResumeJob(sel) ? t("继续", lang) : t("暂停", lang)}
                     </button>
                   )}
                 </div>
