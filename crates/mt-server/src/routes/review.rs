@@ -88,6 +88,19 @@ pub(crate) async fn api_audit_verdict(
     }
 }
 
+/// 人工确认一批抽检：`Suspended` 靠它攒够批次数才能进 `Probation`。
+///
+/// 设置页的「确认恢复资格」按钮一直 POST 这个路径，但路由表里从来没有它 ——
+/// 按钮恒定 404，而 `circuit.manual_required` 默认是开的，于是**一旦熔断，
+/// 自动写入就再也恢复不了**，界面上也没有第二个入口。这里把 handler 补上。
+pub(crate) async fn api_automation_manual_check(State(st): State<AppState>) -> Response {
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+    match automation::record_manual_check(&conn) {
+        Ok(snap) => Json(serde_json::json!({ "ok": true, "state": snap })).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub(crate) struct ExportReq {
     pub(crate) format: String,
