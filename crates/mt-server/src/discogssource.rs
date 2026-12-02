@@ -1185,6 +1185,76 @@ mod tests {
         assert!(!cfg.enabled);
     }
 
+    /// issue #14 AC1：「启用 Discogs」开关（统一判定里的 `discogs` 源 id）
+    /// 显式关闭后，Discogs 必须**零请求**。
+    ///
+    /// 观测方式：门闩在**构造客户端之前**就返回 `Ok(None)`，于是
+    /// - 关闭时：立刻 `Ok(None)`，既没有出网，也没有写下任何缓存行
+    ///   （缓存只在真的查到之后才写）；
+    /// - 打开时：同一夹具会真的走到出网路径——出网被改道到「已关闭的回环端口」，
+    ///   连接立刻被拒绝 → `Err`。这证明上面的 `None` 是**开关**造成的，
+    ///   而不是「环境本来就查不到」。
+    #[test]
+    fn discogs_switch_off_makes_zero_requests() {
+        let c = mem();
+        // 整条用例都在「出网被改道到已关闭的回环端口」下跑：万一门闩被绕过，
+        // 请求也只会撞上本机一个立刻拒绝连接的端口，不会真的打到 Discogs。
+        let _overrides = crate::tests::ProxyOverridesGuard::acquire();
+        crate::tests::block_source_egress("discogs");
+
+        // token 必须在：这样「查不到」只可能来自开关，而不是「没配 token」
+        // （后者是另一道门闩，见 `lookup` 里的 `cfg.token.trim().is_empty()`）。
+        set_pref(&c, KEY_TOKEN, "probe-token").unwrap();
+        set_pref(&c, KEY_ENABLED, "0").unwrap();
+        assert_eq!(
+            crate::config::source_enabled(&c, "discogs"),
+            Some(false),
+            "统一判定必须读到界面刚写入的关闭值"
+        );
+        assert!(!load(&c).enabled, "运行时判定也必须读到关闭");
+        assert_eq!(
+            load(&c).token,
+            "probe-token",
+            "前置条件：token 必须保留，排除「没配 token」这个原因"
+        );
+
+        // 专辑名每次运行都不同：进程级 Discogs 缓存按 (token 指纹, URL) 共享，
+        // 固定名字会命中别的用例留下的缓存，让「开关打开时真的出网」这条对照失效。
+        let album = format!(
+            "srcoff-discogs-probe-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        );
+        let key = cache_key(&album, Some("探针歌手"));
+
+        // 关闭：立刻返回 None，不出网、不写缓存。
+        let off = lookup(&c, &album, Some("探针歌手")).expect("源关闭不应变成错误");
+        assert!(off.is_none(), "开关关闭后不得返回 Discogs 结果：{off:?}");
+        let rows: i64 = c
+            .query_row(
+                "SELECT COUNT(*) FROM preference WHERE key = ?1",
+                params![key],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            rows, 0,
+            "开关关闭后不得写出任何 Discogs 缓存行（缓存只在真的查到之后才写）"
+        );
+
+        // 对照组：开关打开 → 同一夹具会真的出网（改道到已关闭的回环端口 → 连接被拒）。
+        set_pref(&c, KEY_ENABLED, "1").unwrap();
+        assert_eq!(crate::config::source_enabled(&c, "discogs"), Some(true));
+        let on = lookup(&c, &album, Some("探针歌手"));
+        assert!(
+            on.is_err(),
+            "对照组：开关打开后必须真的走到出网路径（离线桩 → 连接被拒 → Err），实际：{on:?}"
+        );
+    }
+
     // F89-4 / #194：claim_detail 里两处被吞掉的 SQL 错误必须留下 warn，
     // 否则 SQLITE_BUSY / IO 错误会被当成“另一持有者已抢占 claim”而彻底静默。
     #[test]

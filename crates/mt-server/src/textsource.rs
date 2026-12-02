@@ -423,4 +423,90 @@ mod tests {
             "无标题应先判 NoTitle：{out:?}"
         );
     }
+
+    /// issue #14 AC1：「启用 MB 文本兜底」开关（统一判定里的 `text-fallback` 源 id）
+    /// 显式关闭后，文本兜底入口必须**零请求**。
+    ///
+    /// 观测方式：`maybe_fallback_with` 的可注入 seam 在门闩**之上**，门闩命中时
+    /// 根本不会调用它——于是「fake 被调用了几次」就是「请求发了几次」的直接证据，
+    /// 不是「没报错」当证据。对照组（开关打开）必须真的调用一次，
+    /// 证明这个 0 不是「这条 seam 本来就不会被调用」的真空断言。
+    ///
+    /// 与既有的 `musicbrainz_off_skips_text_fallback_without_search` 分工：
+    /// 那条钉的是**整源**（`musicbrainz`）这道门闩；这里钉的是**文本兜底自己**
+    /// （`text-fallback`）那道——两者在 `mb_text_fallback_enabled` 里是「与」的关系，
+    /// 少一道都不行。
+    #[test]
+    fn text_fallback_switch_off_makes_zero_search_requests() {
+        let conf = rusqlite::Connection::open_in_memory().unwrap();
+        conf.execute_batch(
+            "CREATE TABLE preference (key TEXT PRIMARY KEY, value TEXT NOT NULL,
+                                      updated_at INTEGER NOT NULL);
+             CREATE TABLE tag(track_id INTEGER, title TEXT, artist TEXT, album TEXT, year INTEGER);
+             INSERT INTO tag VALUES(1, '晴天', NULL, NULL, NULL);",
+        )
+        .unwrap();
+        // MB 整源保持**开启**：这里要单独验证 text-fallback 这道开关，
+        // 不能用「MB 关掉」顺带证明（那是另一个源 id 的门闩）。
+        let mut list = crate::sources::defaults();
+        list.iter_mut()
+            .find(|s| s.id == "musicbrainz")
+            .expect("defaults 含 MusicBrainz")
+            .enabled = true;
+        crate::sources::save(&conf, &list).unwrap();
+        assert_eq!(
+            crate::config::source_enabled(&conf, "musicbrainz"),
+            Some(true),
+            "前置条件：MB 整源必须开着，否则证明的是另一道门闩"
+        );
+
+        // 用户在设置里显式关闭「启用 MB 文本兜底」。
+        crate::config::save(&conf, "scrape.text_fallback", Some("0")).unwrap();
+        assert_eq!(
+            crate::config::source_enabled(&conf, "text-fallback"),
+            Some(false),
+            "统一判定必须读到界面刚写入的关闭值"
+        );
+        assert!(
+            !crate::config::mb_text_fallback_enabled(&conf),
+            "合成门闩（MB 整源 ∧ 文本兜底）必须为关"
+        );
+
+        let calls = std::cell::Cell::new(0);
+        let out = maybe_fallback_with(&conf, 1, |_| {
+            calls.set(calls.get() + 1);
+            Ok(Vec::new())
+        });
+        assert_eq!(
+            calls.get(),
+            0,
+            "文本兜底开关关闭后不得发起任何 MB 文本搜索请求"
+        );
+        assert!(
+            matches!(out, Fallback::Disabled),
+            "开关关闭时必须 Disabled（既有「源关闭 → 跳过」语义）：{out:?}"
+        );
+
+        // 对照组：同一夹具把开关打开，同一条 seam 必须真的被调用一次。
+        crate::config::save(&conf, "scrape.text_fallback", Some("1")).unwrap();
+        assert_eq!(
+            crate::config::source_enabled(&conf, "text-fallback"),
+            Some(true),
+            "重新打开后统一判定必须立刻恢复"
+        );
+        let on_calls = std::cell::Cell::new(0);
+        let out_on = maybe_fallback_with(&conf, 1, |_| {
+            on_calls.set(on_calls.get() + 1);
+            Ok(Vec::new())
+        });
+        assert_eq!(
+            on_calls.get(),
+            1,
+            "对照组：开关打开后同一条 seam 必须被调用一次（证明上面的 0 不是真空断言）"
+        );
+        assert!(
+            matches!(out_on, Fallback::NoHit),
+            "对照组：搜索无结果应 NoHit：{out_on:?}"
+        );
+    }
 }

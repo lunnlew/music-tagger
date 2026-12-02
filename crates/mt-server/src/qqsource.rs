@@ -1139,4 +1139,89 @@ mod tests {
             );
         }
     }
+
+    /// issue #14 AC1：QQ / 网易云兜底开关（统一判定里的 `qq` / `netease` 源 id）
+    /// 显式关闭后，两个文本兜底源都必须**零请求**。
+    ///
+    /// 与既有的 `closing_fallback_source_yields_disabled_without_request` 分工：
+    /// 那条用**空库**触发，`Disabled` 只证明「门闩在查库之前」；
+    /// 这里用**有标题的曲目**触发，并加上「开关打开」的对照组：
+    /// 关闭时 `maybe` / `maybe_netease` 立刻 `Fallback::Disabled`
+    /// （在冷却检查、节奏控制、查库、构造客户端**之前**返回 ⇒ 一次请求都没有），
+    /// 打开时同一个夹具会真的走到出网路径——出网被改道到「已关闭的回环端口」，
+    /// 连接立刻被拒绝 → `Fallback::Failed`。这证明 `Disabled` 是**开关**造成的。
+    #[test]
+    fn qq_and_netease_switch_off_make_zero_requests() {
+        // 整条用例都在「出网被改道到已关闭的回环端口」下跑：万一门闩被绕过，
+        // 请求也只会撞上本机一个立刻拒绝连接的端口，不会真的打到 QQ / 网易云。
+        // 守卫在循环外拿一次：`set_overrides` 是整张替换，Drop 时恢复原值。
+        let _overrides = crate::tests::ProxyOverridesGuard::acquire();
+        for (key, label) in [("qq.fallback", "qq"), ("netease.fallback", "netease")] {
+            crate::tests::block_source_egress(label);
+            let conn = mt_db::open_migrated(":memory:").unwrap();
+            conn.execute(
+                "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/x')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO track (id, library_id, path_key, rel_path) VALUES (1, 1, 'k', 'x.mp3')",
+                [],
+            )
+            .unwrap();
+            // 标题每次运行都不同：进程级 QQ / 网易云缓存按查询 URL 共享，
+            // 固定标题会命中别的用例留下的缓存，让「开关打开时真的出网」这条对照失效。
+            // 名字里也带上源名，两个源的探针 URL 不会互相命中。
+            let title = format!(
+                "srcoff-{label}-probe-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0)
+            );
+            conn.execute(
+                "INSERT INTO tag (track_id, title, artist) VALUES (1, ?1, '探针歌手')",
+                params![title],
+            )
+            .unwrap();
+
+            crate::config::save(&conn, key, Some("0")).unwrap();
+            assert_eq!(
+                crate::config::source_enabled(&conn, label),
+                Some(false),
+                "{label} 统一判定必须读到界面刚写入的关闭值"
+            );
+            let off = if label == "qq" {
+                maybe(&conn, 1)
+            } else {
+                maybe_netease(&conn, 1)
+            };
+            assert!(
+                matches!(off, Fallback::Disabled),
+                "{label} 关闭后不得发起任何请求（门闩在构造客户端之前），实际={off:?}"
+            );
+
+            // 对照组：开关打开 → 同一夹具会真的出网（改道到已关闭的回环端口 → 连接被拒）。
+            crate::config::save(&conn, key, Some("1")).unwrap();
+            assert_eq!(
+                crate::config::source_enabled(&conn, label),
+                Some(true),
+                "{label} 重新打开后统一判定必须立刻恢复"
+            );
+            let on = if label == "qq" {
+                maybe(&conn, 1)
+            } else {
+                maybe_netease(&conn, 1)
+            };
+            assert!(
+                !matches!(on, Fallback::Disabled),
+                "对照组：{label} 开关打开后不得仍是 Disabled（否则上面的 Disabled 是真空断言）"
+            );
+            assert!(
+                matches!(on, Fallback::Failed(_)),
+                "对照组：{label} 开关打开后必须真的走到出网路径（离线桩 → 连接被拒 → Failed），实际={on:?}"
+            );
+        }
+    }
 }
