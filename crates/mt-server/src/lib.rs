@@ -1706,6 +1706,22 @@ mod scrape_lifecycle_tests {
         assert_eq!(progress, 3);
     }
 
+    /// L2：worker 的进度落库必须经过可测 seam，不能把调用点悄悄删掉。
+    ///
+    /// 用 concat! 拆开字面量，避免守卫自身源码把完整调用串“造”出来。
+    #[test]
+    fn scrape_worker_calls_the_progress_seam() {
+        let src = include_str!("lib.rs");
+        let call = concat!(
+            "let job_id = ",
+            "scrape_worker_record_progress(&conn, processed, total);"
+        );
+        assert!(
+            src.contains(call),
+            "worker 处理完一首后必须调用 scrape_worker_record_progress，否则进度与终态保护不再生效"
+        );
+    }
+
     /// #420：取消/暂停后常驻 worker 不得再领取新曲目；恢复 running 后才能继续。
     #[test]
     fn scrape_worker_does_not_claim_new_track_after_cancel_or_pause() {
