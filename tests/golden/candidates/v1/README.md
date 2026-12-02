@@ -173,12 +173,18 @@ bootleg（1 张，none）。9 张里 7 张 auto、1 张 review、1 张 none，�
 `feat_collab` 8、`va_compilation` 5、`multi_disc` 8、`japanese` 6、`empty_tags` 5；
 扩展类 `wrong_year_duplicate` 5、`no_plausible_candidate` 4。8 类必检硬例每类都 ≥5 张。
 
-**维护提醒**：批次 6 起增删夹具后，必须同步 `crates/mt-eval/src/replay.rs` 两处「出厂夹具（N 张：judged a/b、trimmed t）」注释；`replay::tests::shipped_fixture_counts_in_doc_comments_track_real_fixtures` 会在数字漂移时转红（#427）。
-
 **批次 5 的 split 同样是哈希结果**：15 张里 12 张落 train、3 张落 holdout
 （`b4-live-radio-edit-single.jsonl` / `b4-live-duration-missing-candidate.jsonl` /
 `b4-short-cjk-partial-rip.jsonl`）。61 张合计 **train 49 / holdout 12（19.7%，仍低于设计上的 30%）**；
 没有为凑比例改 id。
+
+**维护提醒（#427）**：增删夹具、任一夹具判定变化（含 auto→review 之类的回退）、
+或出现（/消除）trimmed 条目时，必须同步 `crates/mt-eval/src/replay.rs` 里**两处**
+「出厂夹具」doc comment——两种句式分别是「`N 张：judged a/b、trimmed t`」与
+「`N 张）判了 a/b 条字段级分母`」（a/b = train / holdout 的 `judged_items`，
+t = 两侧 `id_trimmed_items` 之和）——以及 `.github/workflows/ci.yml` eval-gate
+注释里的张数；`replay::tests::shipped_fixture_counts_in_doc_comments_track_real_fixtures`
+会在任何一处漂移时转红（#427）。
 
 **为什么删掉 `b4-wrong-year-pressing.jsonl`（评审 F-A4）**：它与既有
 `b3-wrong-year-reissue-review.jsonl` 是同一专辑（王菲《寓言》2000）、同一期望 release
