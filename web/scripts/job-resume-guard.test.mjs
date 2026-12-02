@@ -246,17 +246,32 @@ test("N3a：任务中心与抽屉的恢复按钮使用同一个键（文案一�
     const btn = src.slice(start, end);
     const m = btn.match(/t\("(继续|恢复)"/);
     assert.ok(m, `${marker} 的按钮文案必须走「继续」或「恢复」键`);
-    return m[1];
+    return { key: m[1], btn };
   };
 
-  const jobsKey = keyOf(stripComments(readFileSync(jobsPagePath, "utf8")), 'data-testid="job-pause-resume"');
-  const drawerKey = keyOf(stripComments(readFileSync(drawerPath, "utf8")), 'data-testid="job-drawer-resume"');
+  const jobsBtn = keyOf(stripComments(readFileSync(jobsPagePath, "utf8")), 'data-testid="job-pause-resume"');
+  const drawerBtn = keyOf(stripComments(readFileSync(drawerPath, "utf8")), 'data-testid="job-drawer-resume"');
   assert.equal(
-    jobsKey,
-    drawerKey,
-    `任务中心用「${jobsKey}」而抽屉用「${drawerKey}」：同一条恢复动作必须用同一个键`,
+    jobsBtn.key,
+    drawerBtn.key,
+    `任务中心用「${jobsBtn.key}」而抽屉用「${drawerBtn.key}」：同一条恢复动作必须用同一个键`,
   );
-  assert.equal(jobsKey, "继续", "作业恢复统一用「继续」键（英文 Resume）");
+  assert.equal(jobsBtn.key, "继续", "作业恢复统一用「继续」键（英文 Resume）");
+
+  // R429-L2：只取按钮里「第一个出现的键」分不清它在三元表达式的哪一支。
+  // 这里把可恢复分支钉死；若有人对调成
+  // `canResumeJob(sel) ? t("暂停", lang) : t("继续", lang)`，
+  // 可恢复的作业会显示「暂停」，下面两条断言会同时变红。
+  assert.match(
+    jobsBtn.btn,
+    /canResumeJob\(\s*sel\s*\)\s*\?\s*t\("继续"/,
+    '任务中心：canResumeJob(sel) 为真的分支必须是 t("继续"（可恢复的作业显示「继续」）',
+  );
+  assert.match(
+    jobsBtn.btn,
+    /:\s*t\("暂停"/,
+    '任务中心：canResumeJob(sel) 为假的分支必须是 t("暂停"',
+  );
 });
 
 test("N3a：繁体词典也必须覆盖「继续」，不能回落到简体原文", () => {
@@ -480,6 +495,67 @@ test("N3b：进度条真值表 —— cancelled scrape 显示，其它 kind / �
       `进度条条件对 ${JSON.stringify(job)} 应为 ${expected}（${why}）；实际 ${show(job)}`,
     );
   }
+});
+
+test("N3b：shouldShowJobProgress 真值表 —— 取消的 scrape 显示，其它 kind / 状态不显示", () => {
+  const { shouldShowJobProgress } = loadResumeHelper();
+  assert.equal(
+    typeof shouldShowJobProgress,
+    "function",
+    "jobResume.ts 必须导出 shouldShowJobProgress（守卫直接测行为，不在源码里找 token）",
+  );
+
+  const cases = [
+    [{ status: "cancelled", kind: "scrape" }, true, "取消的常驻 scrape 有真实 processed/total，必须显示"],
+    [{ status: "cancelled", kind: "scan" }, false, "取消的 scan 行为不变：不得显示"],
+    [{ status: "done", kind: "scrape" }, false, "已完成不再显示"],
+    [{ status: "paused" }, true, "暂停必须显示"],
+    [{ status: "running" }, true, "进行中必须显示"],
+    [{ status: "queued" }, true, "排队中必须显示"],
+  ];
+  for (const [job, expected, why] of cases) {
+    assert.equal(
+      shouldShowJobProgress(job),
+      expected,
+      `shouldShowJobProgress(${JSON.stringify(job)}) 应为 ${expected}（${why}）`,
+    );
+  }
+});
+
+test("N3b：任务中心进度条条件确实调用 shouldShowJobProgress（helper 对了但调用点没接上也红）", () => {
+  const sf = parseJobsPage();
+  const condText = progressBarConditionText(sf);
+
+  // 结构性：条件文本（若是局部变量，已解析回初始化表达式）必须出现 helper 调用。
+  assert.match(
+    condText,
+    /\bshouldShowJobProgress\s*\(/,
+    `进度条条件必须调用 shouldShowJobProgress，而不是内联复写判定；实际条件：${condText}`,
+  );
+
+  // 行为性：把 helper 换成会记录调用的探针。其它内联判定一律为假，
+  // 这样「是否渲染」只能由 helper 的返回值决定——调用点没接上 helper 时会红。
+  const probeJob = { status: "__probe__", kind: "__probe__" };
+  const calls = [];
+  const sentinel = { via: "shouldShowJobProgress" };
+  const result = evalShowCondition(condText, {
+    j: probeJob,
+    isActive: () => false,
+    isCancelledScrape: () => false,
+    canResumeJob: () => false,
+    shouldShowJobProgress: (job) => {
+      calls.push(job);
+      return sentinel;
+    },
+  });
+
+  assert.equal(calls.length, 1, "进度条条件必须恰好调用一次 shouldShowJobProgress(j)");
+  assert.equal(calls[0], probeJob, "调用时应传入当前作业行 j");
+  assert.equal(
+    result,
+    sentinel,
+    "进度条是否渲染必须由 shouldShowJobProgress 的返回值决定",
+  );
 });
 
 test("L3：total === 0 时进度条宽度必须是显式 0%，不得回落到 CSS 的 32%", () => {
