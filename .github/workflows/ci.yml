@@ -124,11 +124,18 @@ jobs:
         with:
           shared-key: rust-ubuntu
       - run: cargo run --locked -p mt-eval -- --set tests/golden/v1 --out target/eval gate
+      # 候选级 golden（tests/golden/candidates/v1，61 张）：真实候选列表 → replay → 门禁（#8）。
+      # 与上面那行答案级门禁互补：一个测「答案候选自己的分够不够」，一个测「真实候选里选没选对」。
+      # 判定不通过时 exit 1；机器可读 + 人读报告都写到 target/eval/，失败样例直接可下载。
+      - run: cargo run --locked -p mt-eval -- replay-gate --dir tests/golden/candidates/v1 --json target/eval/replay-gate.json --report target/eval/replay-gate.md
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: eval-report
-          path: target/eval/report.json
+          path: |
+            target/eval/report.json
+            target/eval/replay-gate.json
+            target/eval/replay-gate.md
 
   web:
     runs-on: ubuntu-latest
