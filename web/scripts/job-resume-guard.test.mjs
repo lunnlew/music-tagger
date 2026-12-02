@@ -558,8 +558,14 @@ test("N3b：任务中心进度条条件确实调用 shouldShowJobProgress（help
   );
 });
 
-/** 取任务中心进度条 <i> 的 style 表达式节点（`<i style={…}>`）。 */
-function progressBarStyleExpression(sf) {
+/**
+ * 取任务中心进度条相关节点：外层 <div className="prog">、它的填充元素 <i>，
+ * 以及 <i> 的 style 表达式节点。
+ *
+ * 填充元素用**递归**找（只为了拿 style），它是不是「无条件直接子节点」
+ * 由 progressBarDirectChild 单独判定——两者不要混为一谈。
+ */
+function progressBarParts(sf) {
   const divs = findProgDivs(sf);
   assert.equal(divs.length, 1, '任务中心列表必须恰好有一处 <div className="prog">');
 
@@ -581,12 +587,19 @@ function progressBarStyleExpression(sf) {
   );
   assert.ok(styleAttr && styleAttr.initializer, "<i> 必须带 style");
   assert.ok(ts.isJsxExpression(styleAttr.initializer), "<i style={…}> 必须是 JSX 表达式");
-  return styleAttr.initializer.expression;
+  return { div: divs[0], bar, styleExpr: styleAttr.initializer.expression };
+}
+
+/** 进度条填充元素 <i> 是否是 <div className="prog"> 的直接子节点（未被条件包裹）。 */
+function progressBarDirectChild(sf, div) {
+  return div.children.find(
+    (child) => ts.isJsxSelfClosingElement(child) && child.tagName.getText(sf) === "i",
+  );
 }
 
 test("L3：total === 0 时进度条宽度必须是显式 0%，不得回落到 CSS 的 32%", () => {
   const sf = parseJobsPage();
-  const styleExpr = progressBarStyleExpression(sf);
+  const { styleExpr } = progressBarParts(sf);
   const styleText = styleExpr.getText(sf);
 
   const pSrc = findVariableInitializer(sf, "p", styleExpr.getStart(sf));
@@ -612,7 +625,7 @@ test("L3：total === 0 时进度条宽度必须是显式 0%，不得回落到 CS
 
 test("L3：进度条宽度不得是可缺省形态（total===0 时不得回落到 CSS 32%）", () => {
   const sf = parseJobsPage();
-  const styleExpr = progressBarStyleExpression(sf);
+  const { styleExpr } = progressBarParts(sf);
 
   // 形状：必须是对象字面量，而不是 `total > 0 ? { width: … } : undefined`。
   // 后者在 total===0 时 style 缺省，会回落到 .prog i 的 CSS 默认 32%（shell.css:203）。
@@ -632,6 +645,70 @@ test("L3：进度条宽度不得是可缺省形态（total===0 时不得回落�
   assert.equal(p, 0, "total===0 时 p 必须是 0");
   const zero = evaluateExpr(styleExpr.getText(sf), { j: { progress: 0, total: 0 }, p });
   assert.equal(zero.width, "0%", "total===0 时进度条宽度必须是 0%");
+});
+
+// R429-L3 加固：光断言 style 的形状不够——填充元素被条件包住、或 style 里混进
+// minWidth 之类的固定百分比兜底，都会画出（或不画）假进度条，而 style 本身
+// 仍然是「对象字面量 + 含 width」。
+test("L3：填充元素必须无条件直挂，style 不得有固定百分比兜底", () => {
+  const sf = parseJobsPage();
+  const { div, bar, styleExpr } = progressBarParts(sf);
+
+  // (a) <i> 必须是 div.prog 的**无条件直接子节点**。
+  //     被 `{false && …}` / `cond ? … : null` 包住时，条件为假就永远不填充。
+  const direct = progressBarDirectChild(sf, div);
+  assert.ok(
+    direct,
+    '进度条填充元素 <i> 必须是 <div className="prog"> 的无条件直接子节点：' +
+      "被 `{false && …}` / `cond ? … : null` 之类条件包裹时，条件为假就永远不填充（只剩空轨道）",
+  );
+  assert.equal(
+    direct,
+    bar,
+    "进度条里只应有一个填充元素 <i>（不允许同时存在直挂与被条件包住的两个）",
+  );
+  // 条件表达式里再包一个 <i>，同样是「有时不填充」的写法。
+  for (const child of div.children) {
+    if (!ts.isJsxExpression(child) || !child.expression) continue; // 注释类空表达式
+    let wrapped = false;
+    const visit = (node) => {
+      if (wrapped) return;
+      if (ts.isJsxSelfClosingElement(node) && node.tagName.getText(sf) === "i") {
+        wrapped = true;
+        return;
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(child.expression);
+    assert.ok(
+      !wrapped,
+      "进度条填充元素 <i> 不得被条件表达式包裹（条件为假时进度条永远不填充）",
+    );
+  }
+
+  // (b) style 只允许 width 一个属性：minWidth 之类的固定百分比兜底会压过 width，
+  //     精确复现 32% 假条。
+  assert.ok(
+    ts.isObjectLiteralExpression(styleExpr),
+    "进度条 style 必须始终是对象字面量",
+  );
+  const propNames = styleExpr.properties.map((prop) =>
+    prop.name ? prop.name.getText(sf) : prop.getText(sf),
+  );
+  assert.deepEqual(
+    propNames,
+    ["width"],
+    `进度条 style 只允许 width 一个属性，不得出现 minWidth 等固定百分比兜底` +
+      `（minWidth 会压过 width 画出至少 32% 假条）；实际属性：${propNames.join(", ")}`,
+  );
+
+  // width 的值必须由数值表达式算出，而不是写死的百分比字面量。
+  const at37 = evaluateExpr(styleExpr.getText(sf), { j: { progress: 37, total: 100 }, p: 37 });
+  assert.equal(
+    at37.width,
+    "37%",
+    "进度条宽度必须由数值表达式（p）算出，不得是写死的百分比字面量",
+  );
 });
 
 test("N3a：恢复按钮的三元分支绑定正确（可恢复 → 继续，否则 → 暂停）", () => {
