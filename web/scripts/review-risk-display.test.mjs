@@ -3,6 +3,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { reasonLabel } from "../src/features/review/reasonLabel.ts";
+import {
+  outerWrapper,
+  renderPositionOf,
+} from "./lib/render-position.mjs";
 
 /**
  * #11 AC3 窄切片：复核队列的 risk 数值 / 跳过原因在 UI 上可见、可断言。
@@ -16,11 +20,24 @@ import { reasonLabel } from "../src/features/review/reasonLabel.ts";
  *     queue-risk-value / review-queue-skip-reason），属后续切片。
  *   - riskText 的实参路径 / 别名 / 本地遮蔽语义由既有 risk-text.test.mjs 负责；
  *     本文件**不复刻**那套口径（避免 `item?.risk`、`item["risk"]` 等写法两边判定
- *     冲突），只钉挂点与直接渲染位置，两层合起来才构成完整证据。
+ *     冲突），只钉挂点、外层正向守卫与直接渲染位置，两层合起来才构成完整证据。
+ *   - **「直接渲染位置」的判定与 risk-text.test.mjs 共用一份实现**
+ *     （`scripts/lib/render-position.mjs`，R424-M2）。此前两边各写一套：本文件只脱括号，
+ *     既有守卫会沿保值包装（括号 / `as` / `!` / satisfies / `.toString()` / 唯一插值模板）上溯
+ *     ⇒ `{riskText(item.risk).toString()}` 这类等价改写被本文件误红、被既有守卫放行。
+ *     现在两边 import 同一个 `renderPositionOf()`，同绿同红。
+ *   - **外层正向守卫**也必须被钉住（R424-M1）：`{item.risk !== undefined && (` /
+ *     `{cur.risk !== undefined && (` 被改成 `false &&` 或整条删掉时，徽标**永不渲染**，
+ *     AC3「risk 数值可见」直接失效。此前两套静态守卫对此全绿 = 没有回归钉。
+ *   - **键盘方向按表达式相等判定**（R424-L1）：旧实现用 `norm(...).includes("i+1")`，
+ *     `setIdx((i) => i + 10)` 的文本 `"i+10"` 含 `"i+1"` ⇒ 步进被改成跳 10 条也不报警。
+ *     现在取返回值表达式（含 `Math.min` / `Math.max` 等夹取包装的内层）与 `i + 1` / `i - 1`
+ *     做归一化文本**相等**比较。
  *   - reasonLabel() 是纯函数，Node 24 的类型剥离让 .ts 可直接 import；
  *     「未知原因码兜底」用真正的运行时断言，而不是读源码文本。
  *   - 每条守卫都有自检夹具：删挂点 / 换常量 / 绕过 reasonLabel / 删守卫条件 /
- *     条件表达式包住调用 / 删键盘分支 / 键位动作对调都会让对应用例变红。
+ *     条件表达式包住调用 / 删**外层正向条件** / 步进改成非 ±1 / 删键盘分支 /
+ *     键位动作对调都会让对应用例变红。
  *
  * 键盘流说明：issue 里提到的 J/K/A/R/S 在 ReviewPage 中**未实现**，这是已登记的
  * 产品缺口（#216 / T42，见 web/e2e/inventory/operation-lines.mjs:97 与
@@ -91,45 +108,14 @@ function elementsWithTestId(sf, testId) {
   });
   return out;
 }
-
-function unwrapParentheses(node) {
-  let current = node;
-  while (current.parent && ts.isParenthesizedExpression(current.parent)) {
-    current = current.parent;
-  }
-  return current;
-}
-
 /**
- * 从 node 向上到 badge，只允许经过「JSX 元素的 children」。
- * 属性值 / 二元表达式 / 三元 / 逗号 / void / 函数实参都会在这里被拒。
+ * 直接渲染位置判定 —— 与 `risk-text.test.mjs` **共用同一实现**（R424-M2）。
+ *
+ * 此前这里自带一套只脱括号的实现，而既有守卫会沿保值包装（括号 / `as` / `<T>` / `!` /
+ * satisfies / `.toString()` / 唯一插值模板）上溯 ⇒ `{riskText(item.risk).toString()}`、
+ * `{riskText(item.risk) as string}`、`{riskText(item.risk)!}` 三种等价写法被本文件误红、
+ * 被既有守卫放行。现在两边都调 `renderPositionOf()`：同绿同红，判定语义只维护一份。
  */
-function isDirectJsxChild(node, badge) {
-  let current = node;
-  while (current !== badge) {
-    const parent = current.parent;
-    if (!parent) return false;
-    if (!ts.isJsxElement(parent) || !parent.children.includes(current)) {
-      return false;
-    }
-    current = parent;
-  }
-  return true;
-}
-
-/** 调用是否处在直接渲染位置：`{riskText(x)}` 算，`{false && riskText(x)}` 不算。 */
-function isDirectRenderPosition(node, badge) {
-  const unwrapped = unwrapParentheses(node);
-  const holder = unwrapped.parent;
-  if (
-    !holder ||
-    !ts.isJsxExpression(holder) ||
-    holder.expression !== unwrapped
-  ) {
-    return false;
-  }
-  return isDirectJsxChild(holder, badge);
-}
 
 /** 元素「渲染子树」里处于直接渲染位置的具名调用。 */
 function directlyRenderedCalls(element, sf, calleeName) {
@@ -140,7 +126,7 @@ function directlyRenderedCalls(element, sf, calleeName) {
       ts.isCallExpression(node) &&
       ts.isIdentifier(node.expression) &&
       node.expression.text === calleeName &&
-      isDirectRenderPosition(node, element)
+      renderPositionOf(node, element) !== null
     ) {
       out.push(node);
     }
@@ -155,7 +141,11 @@ function directJsxExpressions(element) {
   const out = [];
   const visit = (node) => {
     if (ts.isJsxAttribute(node)) return;
-    if (ts.isJsxExpression(node) && isDirectJsxChild(node, element)) {
+    if (
+      ts.isJsxExpression(node) &&
+      node.expression &&
+      renderPositionOf(node.expression, element) === node
+    ) {
       out.push(node);
     }
     ts.forEachChild(node, visit);
@@ -175,21 +165,21 @@ function hasRiskLabel(element, sf) {
 
 /** span 是否直接挂在 `expectedLeft && (<span …>…)` 的右侧。 */
 function guardedBy(span, sf, expectedLeft) {
-  const node = unwrapParentheses(span);
+  const node = outerWrapper(span);
   const parent = node.parent;
   return (
     Boolean(parent) &&
     ts.isBinaryExpression(parent) &&
     parent.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken &&
     parent.right === node &&
-    norm(parent.left, sf) === expectedLeft
+    norm(parent.left, sf) === expectedLeft.replace(/\s+/g, "")
   );
 }
 
 /* ---------- 守卫主体：返回问题列表（空数组 = 通过） ---------- */
 
 /** 风险数值徽标：恰好一个挂点，且子树里有直接渲染的 riskText(...)。 */
-function riskValueProblems(sf, testId, where) {
+function riskValueProblems(sf, testId, where, expectedLeft) {
   const problems = [];
   const badges = elementsWithTestId(sf, testId);
   if (badges.length !== 1) {
@@ -209,6 +199,15 @@ function riskValueProblems(sf, testId, where) {
   } else if (calls[0].arguments.length !== 1) {
     problems.push(
       `${where}: riskText(...) 必须只接收 1 个实参（徽标只显示一个风险值），实际 ${calls[0].arguments.length} 个`,
+    );
+  }
+  // 外层正向条件：徽标必须由「条目自己的 risk 存在」守卫（R424-M1）。
+  // 没有这一条时，把 `item.risk !== undefined &&` / `cur.risk !== undefined &&` 改成
+  // `false &&` 会让徽标永不渲染，而两套静态守卫都是绿的 —— 「风险徽标永不渲染」无回归钉。
+  if (!guardedBy(badge, sf, expectedLeft)) {
+    problems.push(
+      `${where}: data-testid="${testId}" 必须由 ${expectedLeft} && 守卫——` +
+        "条件被去掉/改成 false 时徽标永不渲染，风险数值就看不见了",
     );
   }
   // 实参路径/别名语义交给 risk-text.test.mjs，本文件不复制口径。
@@ -339,6 +338,62 @@ function keyComparisons(root) {
   return keys;
 }
 
+/**
+ * `setIdx((i) => <expr>)` 实参里**真正决定步进**的表达式，归一化成无空白文本（R424-L1）。
+ *
+ * 方向判定必须是**表达式相等**，不能是文本子串：`norm(...).includes("i+1")` 会让
+ * `setIdx((i) => i + 10)` 通过（"i+10" 含 "i+1"），键盘步进被改成跳 10 条时守卫不响。
+ *
+ * 取表达式的方式：实参是箭头函数 / 函数表达式时，取其**返回值表达式**（简洁体直接取体，
+ * 块体取第一个 `return` 的实参）；否则取实参本身。返回值外层再套 `Math.min` / `Math.max` /
+ * `Math.trunc` 等**夹取包装**时，继续向下取第一层实参——步进方向由内层 `i ± 1` 决定。
+ * 结果做**集合成员判断**（相等），`i + 10` / `i * 2` 之类一律不匹配。
+ *
+ * @returns {string[]} 归一化后的候选表达式文本（无空白）
+ */
+function directionExpressionsOf(node, sf) {
+  const out = [];
+  const collect = (expression) => {
+    if (!expression) return;
+    if (ts.isArrowFunction(expression) || ts.isFunctionExpression(expression)) {
+      const body = expression.body;
+      if (!ts.isBlock(body)) {
+        collect(body);
+        return;
+      }
+      for (const statement of body.statements) {
+        if (ts.isReturnStatement(statement) && statement.expression) {
+          collect(statement.expression);
+          return;
+        }
+        if (ts.isVariableStatement(statement)) {
+          // `const next = i + 1; return next;` 这类写法：把绑定也当作候选，
+          // 但**只**在箭头体里（不外扩），避免把无关的局部常量当成方向证据。
+          for (const decl of statement.declarationList.declarations) {
+            if (decl.initializer) out.push(norm(decl.initializer, sf));
+          }
+        }
+      }
+      return;
+    }
+    out.push(norm(expression, sf));
+    // 夹取/取整包装：`Math.min(i + 1, …)` / `Math.max(0, i - 1)` / `Math.trunc(x)`
+    if (
+      ts.isCallExpression(expression) &&
+      ts.isPropertyAccessExpression(expression.expression) &&
+      ts.isIdentifier(expression.expression.expression) &&
+      expression.expression.expression.text === "Math" &&
+      ["min", "max", "trunc", "round", "floor", "ceil"].includes(
+        expression.expression.name.text,
+      )
+    ) {
+      for (const argument of expression.arguments) collect(argument);
+    }
+  };
+  collect(node);
+  return out.filter(Boolean);
+}
+
 function callsNamed(root, name) {
   const out = [];
   walk(root, (node) => {
@@ -445,15 +500,17 @@ function queueKeyboardProblems(sf, src, where) {
               `（${group.label} 的键位语义被改/动作被换）`,
           );
         } else if (group.direction) {
+          // 方向判定是**表达式相等**（R424-L1），不是文本子串：`includes("i+1")` 会让
+          // `setIdx((i) => i + 10)` 通过（"i+10" 里含 "i+1"），步进被改成跳 10 条也不报警。
           const rightDirection = actions.some(
             (call) =>
               call.arguments.length > 0 &&
-              norm(call.arguments[0], sf).includes(group.direction),
+              directionExpressionsOf(call.arguments[0], sf).includes(group.direction),
           );
           if (!rightDirection) {
             problems.push(
               `${where}: e.key === "${key}" 分支的 ${group.action}(...) 方向不是 ${group.direction}` +
-                "（前进/后退被对调）",
+                "（前进/后退被对调，或被改成非 ±1 的步进）",
             );
           }
         }
@@ -509,7 +566,7 @@ function rowEnterProblems(sf, where) {
 
 function reviewProblems(sf, where) {
   return [
-    ...riskValueProblems(sf, "rv-risk-value", where),
+    ...riskValueProblems(sf, "rv-risk-value", where, "item.risk !== undefined"),
     ...reasonProblems(sf, where),
   ];
 }
@@ -521,6 +578,7 @@ test("复核页 risk 数值：挂点 rv-risk-value + 直接渲染的 riskText(..
     parseTsx(REVIEW_FILE, reviewSrc),
     "rv-risk-value",
     REVIEW_FILE,
+    "item.risk !== undefined",
   );
   assert.deepEqual(problems, [], problems.join("\n"));
 });
@@ -535,6 +593,7 @@ test("队列条 risk 数值：挂点 queue-risk-value + 直接渲染的 riskText
     parseTsx(QUEUE_FILE, queueSrc),
     "queue-risk-value",
     QUEUE_FILE,
+    "cur.risk !== undefined",
   );
   assert.deepEqual(problems, [], problems.join("\n"));
 });
@@ -580,6 +639,147 @@ test("未知原因码兜底：原样展示，不出现 undefined/null/空串", (
       `${code} 不得渲染成 undefined/null`,
     );
   }
+});
+
+/* ---------- 回归钉：渲染位置口径与既有 risk-text 守卫一致（R424-M2） ---------- */
+
+// `.toString()` / `as string` / `!` / 括号 / 唯一插值模板都是**保值**包装：徽标渲染的仍是
+// riskText(...) 的文本。既有 `risk-text.test.mjs` 一直放行这几种写法；本文件此前只脱括号 ⇒
+// 同样一段合法等价改写，新守卫红、既有守卫绿。现在两边共用 `renderPositionOf()`，必须同绿。
+test("守卫自检 R424-M2：保值包装（.toString / as / ! / 括号 / 插值模板）不得误红，外层丢弃仍必须红", () => {
+  const reviewForms = [
+    ["多一层括号", "{(riskText(item.risk))}"],
+    ["多层括号", "{(((riskText(item.risk))))}"],
+    [".toString()", "{riskText(item.risk).toString()}"],
+    ["as string", "{riskText(item.risk) as string}"],
+    ["非空断言 !", "{riskText(item.risk)!"],
+    ["satisfies", "{riskText(item.risk) satisfies number}"],
+    ["唯一插值模板", "{`${riskText(item.risk)}`}"],
+    ["立即调用包裹", "{((): string => riskText(item.risk))()}"],
+  ];
+  for (const [form, expression] of reviewForms) {
+    const src = REVIEW_PROBE.replace("{riskText(item.risk)}", expression);
+    assert.notEqual(src, REVIEW_PROBE, `夹具变异「${form}」未生效`);
+    assert.deepEqual(
+      reviewProblems(parseProbe(src), "review-probe"),
+      [],
+      `保值包装「${form}」与既有 risk-text 守卫同口径，不得误红`,
+    );
+  }
+  const queueForms = [
+    [".toString()", "{riskText(cur.risk).toString()}"],
+    ["as string", "{riskText(cur.risk) as string}"],
+    ["非空断言 !", "{riskText(cur.risk)!"],
+  ];
+  for (const [form, expression] of queueForms) {
+    const src = QUEUE_PROBE.replace("{riskText(cur.risk)}", expression);
+    assert.notEqual(src, QUEUE_PROBE, `队列条夹具变异「${form}」未生效`);
+    assert.deepEqual(
+      riskValueProblems(
+        parseProbe(src),
+        "queue-risk-value",
+        "queue-probe",
+        "cur.risk !== undefined",
+      ),
+      [],
+      `队列条保值包装「${form}」不得误红`,
+    );
+  }
+
+  // 真正**不是**直接渲染位置：值被外层丢掉 / 不是字符串——两套守卫都必须红。
+  const redForms = [
+    ["&& 丢弃", "{riskText(item.risk) && 42}"],
+    ["逗号丢弃", "{(riskText(item.risk), 42)}"],
+    ["void 丢弃", "{void riskText(item.risk)}"],
+    ["String 包一层", "{String(riskText(item.risk))}"],
+    ["?? 兜底", '{riskText(item.risk) ?? "—"}'],
+    ["带静态文本模板", "{`风险 ${riskText(item.risk)}`}"],
+  ];
+  for (const [form, expression] of redForms) {
+    const src = REVIEW_PROBE.replace("{riskText(item.risk)}", expression);
+    assert.notEqual(src, REVIEW_PROBE, `夹具变异「${form}」未生效`);
+    assert.ok(
+      reviewProblems(parseProbe(src), "review-mutation").length > 0,
+      `非渲染位置「${form}」必须变红（与既有守卫同口径）`,
+    );
+  }
+});
+
+/* ---------- 回归钉：risk 徽标的外层正向守卫（R424-M1） ---------- */
+
+// 把 `item.risk !== undefined &&` / `cur.risk !== undefined &&` 改成 `false &&`（或整条删掉）后，
+// 徽标**永不渲染**——AC3「risk 数值可见」直接失效。此前两套静态守卫对此全绿，等于没有回归钉。
+test("守卫自检 R424-M1：风险徽标的外层正向条件被改成 false / 删掉都必须变红", () => {
+  const reviewMutations = [
+    [REVIEW_PROBE.replace("{item.risk !== undefined && (", "{false && ("), "改成 false &&"],
+    [REVIEW_PROBE.replace("{item.risk !== undefined && (", "{("), "整条删掉"],
+    [REVIEW_PROBE.replace("{item.risk !== undefined && (", "{item.reason && ("), "换成别的条件"],
+  ];
+  for (const [mutated, label] of reviewMutations) {
+    assert.notEqual(mutated, REVIEW_PROBE, `复核页夹具变异「${label}」未生效`);
+    const problems = reviewProblems(parseProbe(mutated), "review-mutation");
+    assert.ok(
+      problems.some((problem) => problem.includes("item.risk !== undefined")),
+      `复核页外层守卫「${label}」必须变红并指出 item.risk !== undefined，实际：${problems.join(" / ")}`,
+    );
+  }
+  const queueMutations = [
+    [QUEUE_PROBE.replace("{cur.risk !== undefined && (", "{false && ("), "改成 false &&"],
+    [QUEUE_PROBE.replace("{cur.risk !== undefined && (", "{("), "整条删掉"],
+  ];
+  for (const [mutated, label] of queueMutations) {
+    assert.notEqual(mutated, QUEUE_PROBE, `队列条夹具变异「${label}」未生效`);
+    const problems = riskValueProblems(
+      parseProbe(mutated),
+      "queue-risk-value",
+      "queue-mutation",
+      "cur.risk !== undefined",
+    );
+    assert.ok(
+      problems.some((problem) => problem.includes("cur.risk !== undefined")),
+      `队列条外层守卫「${label}」必须变红并指出 cur.risk !== undefined，实际：${problems.join(" / ")}`,
+    );
+  }
+});
+
+/* ---------- 回归钉：键盘方向是表达式相等，不是文本子串（R424-L1） ---------- */
+
+test("守卫自检 R424-L1：键盘步进非 ±1（i + 10 / i - 10 / i * 2）必须变红，±1 保持绿", () => {
+  const DOWN = "Math.min(i + 1, Math.max(0, items.length - 1))";
+  const UP = "Math.max(0, i - 1)";
+  const cases = [
+    [DOWN, "Math.min(i + 10, Math.max(0, items.length - 1))", "下一条跳 10", true],
+    [DOWN, "Math.min(i * 2, Math.max(0, items.length - 1))", "下一条翻倍", true],
+    [UP, "Math.max(0, i - 10)", "上一条跳 10", true],
+    [UP, "Math.max(0, i + 1)", "上一条被加", true],
+  ];
+  for (const [from, to, label, mustRed] of cases) {
+    const mutated = KEY_PROBE.replace(from, to);
+    assert.notEqual(mutated, KEY_PROBE, `键盘夹具变异「${label}」未生效`);
+    const problems = queueKeyboardProblems(
+      parseProbe(mutated),
+      mutated,
+      "key-mutation",
+    );
+    if (mustRed) {
+      assert.ok(
+        problems.some((problem) => problem.includes("方向")),
+        `「${label}」必须报方向错误（文本子串匹配会放行 i + 10），实际：${problems.join(" / ")}`,
+      );
+    }
+  }
+  // 真实源码同样必须拒绝跳 10 的步进
+  const realStep10 = queueSrc.replace(
+    DOWN,
+    "Math.min(i + 10, Math.max(0, items.length - 1))",
+  );
+  assert.notEqual(realStep10, queueSrc, "真实源码方向变异未生效");
+  assert.ok(
+    queueKeyboardProblems(parseTsx(QUEUE_FILE, realStep10), realStep10, QUEUE_FILE).some(
+      (problem) => problem.includes("方向"),
+    ),
+    "真实源码把 ↓/j 改成 i + 10 必须变红",
+  );
 });
 
 /* ---------- 守卫自检：变异即红（夹具） ---------- */
@@ -653,7 +853,12 @@ test("守卫自检：合规夹具必须全绿（防止守卫自己误红）", ()
     "合规复核页夹具不得误红",
   );
   assert.deepEqual(
-    riskValueProblems(parseProbe(QUEUE_PROBE), "queue-risk-value", "queue-probe"),
+    riskValueProblems(
+      parseProbe(QUEUE_PROBE),
+      "queue-risk-value",
+      "queue-probe",
+      "cur.risk !== undefined",
+    ),
     [],
     "合规队列条风险夹具不得误红",
   );
@@ -759,6 +964,7 @@ test("守卫自检：队列条风险挂点 / 数值口径变异必须变红", ()
       parseProbe(mutated),
       "queue-risk-value",
       "queue-mutation",
+      "cur.risk !== undefined",
     );
     assert.ok(problems.length > 0, `「${label}」必须变红（当前守卫放行了）`);
     assert.ok(
