@@ -4,6 +4,15 @@ import { SettingsShell } from "../../components/SettingsShell";
 import { t, useLang } from "../../i18n";
 import { auditApi, automationApi, configApi } from "../../api/client";
 
+/** 置信度档代码 → 好读的标签（档代码定义在 crates/mt-server/src/policy.rs）。 */
+const BAND_LABEL: Record<string, string> = {
+  "ge0.99": "≥99%",
+  "0.95-0.99": "95–99%",
+  "0.90-0.95": "90–95%",
+  "lt0.90": "<90%",
+};
+const bandLabel = (band: string) => BAND_LABEL[band] ?? band;
+
 /** 自动化设置（对照 design/settings-automation.html）。 */
 export function SettingsAutomationPage() {
   const lang = useLang();
@@ -212,6 +221,33 @@ export function SettingsAutomationPage() {
             </span>
           </div>
         </div>
+      </div>
+
+      <div className="form-section">
+        <h2>{t("分源 / 分档精度", lang)}</h2>
+        <p className="desc">
+          {t("判定抽检后按「数据源 × 置信度档 × 文件类型」累计：哪个源、哪一档在失准，看 Wilson 下界。", lang)}
+        </p>
+        {(st.data?.breakdown ?? []).length === 0 ? (
+          <div className="side-note" style={{ padding: "0 0 6px" }} data-testid="auto-breakdown-empty">
+            {t("还没有分档样本——判定几条抽检后在这里累积", lang)}
+          </div>
+        ) : (
+          <div data-testid="auto-breakdown">
+            {(st.data?.breakdown ?? []).map((b) => (
+              <div className="row" key={`${b.source}|${b.band}|${b.file_kind}`}>
+                <span className="label">{`${b.source} · ${bandLabel(b.band)} · ${b.file_kind}`}</span>
+                <span className="val">
+                  {t("{n} 条 · 正确 {c} · 下界 {lb}", {
+                    n: b.samples,
+                    c: b.correct,
+                    lb: b.lb === null ? "—" : `${(b.lb * 100).toFixed(1)}%`,
+                  })}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="form-section">
