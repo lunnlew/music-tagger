@@ -1862,6 +1862,11 @@ mod tests {
     /// 掉出「实际找到 N 处」，判定回退时消息又会把人引向「改注释」）：阶段一先只按锚点
     /// 过筛数行、不解析；阶段二才逐行 parse（每条 panic 带出错行原文与 `#427` 指针）；
     /// 数字不一致时按「张数 vs judged」分叉引导，见下方 `advice`。
+    ///
+    /// [R440-L1 测试说明] 本用例读取的两个源文件（本文件自身、CI workflow）都通过
+    /// `env!("CARGO_MANIFEST_DIR")` 相对路径在**运行时**读取，读不到就带「需在完整仓库内跑」
+    /// 明确 panic；不再用 `include_str!`，否则 `cargo package` / vendored-only 构建会在
+    /// 编译期被这两个文件卡死。匹配逻辑与数值断言保持不变。
     #[test]
     fn shipped_fixture_counts_in_doc_comments_track_real_fixtures() {
         let albums = loaded();
@@ -1877,8 +1882,19 @@ mod tests {
 
         // 阶段一（R432-L6）：只按锚点过筛、先数行——多出的同句式行必须在这里红
         // （「实际找到 N 处」），不能掉进阶段二的格式解析；命中行随消息带行号与原文。
+        //
+        // [R440-L1] 运行时读本文件，不再用 `include_str!("replay.rs")`：后者把测试编译
+        // 绑死在仓库里的这份源码上，`cargo package` / vendored-only 构建会编译期失败。
+        let self_source = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("src/replay.rs"),
+        )
+        .unwrap_or_else(|e| {
+            panic!(
+                "不在完整仓库检出中，无法读取 src/replay.rs（#427 / R440-L1）；该守卫需在完整仓库内跑：{e}"
+            )
+        });
         let mut documented: Vec<(usize, &str)> = Vec::new();
-        for (i, line) in include_str!("replay.rs").lines().enumerate() {
+        for (i, line) in self_source.lines().enumerate() {
             let Some(comment) = line.trim_start().strip_prefix("/// ") else {
                 continue;
             };
@@ -1926,11 +1942,56 @@ mod tests {
             );
         }
 
+        // [#433 / guard-pins-values-not-sites] 两处注释不仅要数值对，还必须**各守其位**：
+        // 此前只比数值时，把「塌陷」那处（field_f1 计数塌陷探针的 doc comment）改成
+        // 与「判了」那处（golden fixtures 不变量）完全相同的句式，数值仍全对 ⇒ 守卫全绿，
+        // 但「永远抓不到这种塌陷」的反向鉴别力语义被抹掉。现在额外钉住句式/位置的一一
+        // 对应：恰好一处用「：judged …、trimmed …」并带「永远抓不到这种塌陷」，恰好一处
+        // 用「判了 … 条字段级分母」，且两处不在同一行；重复/互换/丢失标记都必须红。
+        let collapse_marker = "永远抓不到这种塌陷";
+        let hit_lines = documented
+            .iter()
+            .map(|(n, c)| format!("replay.rs:{n} {c}"))
+            .collect::<Vec<_>>()
+            .join(" ｜ ");
+        let collapse_sites: Vec<&(usize, &str)> = documented
+            .iter()
+            .filter(|(_, c)| {
+                c.contains(collapse_marker) && c.contains("：judged ") && c.contains("、trimmed ")
+            })
+            .collect();
+        let judged_sites: Vec<&(usize, &str)> = documented
+            .iter()
+            .filter(|(_, c)| c.contains("判了 ") && c.contains("条字段级分母"))
+            .collect();
+        assert_eq!(
+            (collapse_sites.len(), judged_sites.len()),
+            (1, 1),
+            "两处「出厂夹具」计数注释必须各守其位、句式互不相同（#433）：恰好 1 处用「：judged …、trimmed …」并带「{collapse_marker}」（field_f1 计数塌陷探针），恰好 1 处用「判了 … 条字段级分母」（golden fixtures 不变量）。把一处改成另一处的同款句式时数值仍全对、但语义被抹掉，本断言正是为此。实际：塌陷句式 {} 处 / 判了句式 {} 处。命中行：{}",
+            collapse_sites.len(),
+            judged_sites.len(),
+            hit_lines,
+        );
+        assert_ne!(
+            collapse_sites[0].0, judged_sites[0].0,
+            "两处计数注释必须落在不同行（#433）：塌陷句式在 replay.rs:{}，判了句式在 replay.rs:{}",
+            collapse_sites[0].0, judged_sites[0].0,
+        );
+
         // [#427 / R432-L5] 第三处写死张数的地方：CI 的 eval-gate 注释（ci.yml 里同一句
         // 「tests/golden/candidates/v1，N 张」）。锚点消失与数字漂移都必须红，不能静默跳过。
         // 锚点短语 = `CI_FIXTURE_ANCHOR`，数字在锚点后的「，N 张）」里。
         const CI_FIXTURE_ANCHOR: &str = "候选级 golden（tests/golden/candidates/v1";
-        let anchored: Vec<(usize, &str)> = include_str!("../../../.github/workflows/ci.yml")
+        // [R440-L1] 同上：运行时读 ci.yml，避免 `include_str!` 把测试编译绑死在仓库文件上。
+        let ci_source = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows/ci.yml"),
+        )
+        .unwrap_or_else(|e| {
+            panic!(
+                "不在完整仓库检出中，无法读取 .github/workflows/ci.yml（#427 / R440-L1）；该守卫需在完整仓库内跑：{e}"
+            )
+        });
+        let anchored: Vec<(usize, &str)> = ci_source
             .lines()
             .enumerate()
             .filter(|(_, line)| line.contains(CI_FIXTURE_ANCHOR))
