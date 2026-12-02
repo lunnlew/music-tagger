@@ -150,6 +150,52 @@ fn after_tick(status: &str) -> AfterTick {
     }
 }
 
+/// `AfterTick` 落到两处调用点的控制转移。
+///
+/// 把「判定 → 控制」做成纯函数后，recheck/apply 两处 `match` 的是这个枚举，
+/// 真值表单测即可覆盖 Repoll/Stop 的走向——不必等 `ctx.tick()` 在暂停时
+/// 真的阻塞才能触发。下面每个变体都对应原先 call site 的一条 match 臂，
+/// 生产行为逐字等价。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AfterTickFlow {
+    /// 跳出内层循环，继续处理当前曲目（recheck 的 Proceed）。
+    Break,
+    /// 回到循环顶部重新 tick，等暂停恢复。
+    Continue,
+    /// recheck 的 Stop：跳出 `'items` 整批。
+    BreakItems,
+    /// apply 的 Proceed：不做控制转移，继续往下执行。
+    Noop,
+}
+
+fn recheck_flow(d: AfterTick) -> AfterTickFlow {
+    match d {
+        AfterTick::Proceed => AfterTickFlow::Break,
+        AfterTick::Repoll => AfterTickFlow::Continue,
+        AfterTick::Stop => AfterTickFlow::BreakItems,
+    }
+}
+
+fn apply_flow(d: AfterTick) -> AfterTickFlow {
+    match d {
+        AfterTick::Proceed => AfterTickFlow::Noop,
+        AfterTick::Repoll => AfterTickFlow::Continue,
+        AfterTick::Stop => AfterTickFlow::Break,
+    }
+}
+
+/// tick 后读 job 状态的统一口径：查询失败一律按 running 继续。
+///
+/// 原先 recheck/apply 各自写 `unwrap_or_else(|_| "running".into())`，
+/// 该 fallback 分支零覆盖。收敛成这个纯函数后，单测直接喂 `Err` 就能覆盖；
+/// 两个 worker 仍使用同一口径，生产行为不变。
+fn status_after_tick<F>(read: F) -> String
+where
+    F: FnOnce() -> Result<String, rusqlite::Error>,
+{
+    read().unwrap_or_else(|_| "running".to_string())
+}
+
 /// 执行 scrape-recheck 的剩余项。
 ///
 /// 生命周期统一走 `JobCtx::tick()`：暂停时原地等待（期间保持心跳），恢复后
@@ -193,19 +239,20 @@ fn run_recheck_worker<F>(
             if ctx.tick() == JobFlow::Cancelled {
                 break 'items;
             }
-            let status: String = {
+            let status = {
                 let Ok(conn) = db0.lock() else { break 'items };
-                conn.query_row(
-                    "SELECT status FROM job WHERE id = ?1",
-                    params![job_id],
-                    |r| r.get(0),
-                )
-                .unwrap_or_else(|_| "running".into())
+                status_after_tick(|| {
+                    conn.query_row(
+                        "SELECT status FROM job WHERE id = ?1",
+                        params![job_id],
+                        |r| r.get(0),
+                    )
+                })
             };
-            match after_tick(&status) {
-                AfterTick::Proceed => break,
-                AfterTick::Repoll => continue,
-                AfterTick::Stop => break 'items,
+            match recheck_flow(after_tick(&status)) {
+                AfterTickFlow::Break | AfterTickFlow::Noop => break,
+                AfterTickFlow::Continue => continue,
+                AfterTickFlow::BreakItems => break 'items,
             }
         }
         // 繁忙时在同一个曲目上重试：等冷却结束再打，而不是整批退出
@@ -506,13 +553,13 @@ pub(crate) async fn api_scrape_apply_all(State(st): State<AppState>) -> Response
             // 暂停/取消：读 job 状态
             let (status, keys): (String, Vec<(i64, String, f64)>) = {
                 let Ok(conn) = db.lock() else { break };
-                let st = conn
-                    .query_row(
+                let st = status_after_tick(|| {
+                    conn.query_row(
                         "SELECT status FROM job WHERE id = ?1",
                         params![job_id],
                         |r| r.get(0),
                     )
-                    .unwrap_or_else(|_| "running".to_string());
+                });
                 let mut list = Vec::new();
                 if st == "running"
                     && let Ok(mut stmt) = conn.prepare(
@@ -533,11 +580,11 @@ pub(crate) async fn api_scrape_apply_all(State(st): State<AppState>) -> Response
                 }
                 (st, list)
             };
-            match after_tick(&status) {
-                AfterTick::Proceed => {}
+            match apply_flow(after_tick(&status)) {
+                AfterTickFlow::Noop => {}
                 // tick 与读状态之间被暂停：回到 tick 等待，不丢在飞的这一轮。
-                AfterTick::Repoll => continue,
-                AfterTick::Stop => {
+                AfterTickFlow::Continue => continue,
+                AfterTickFlow::Break | AfterTickFlow::BreakItems => {
                     tracing::info!(job_id, status = %status, "scrape-apply stopped");
                     break;
                 }
@@ -4481,6 +4528,72 @@ mod tests {
                 "{status:?} 不是 running/paused，必须结束整批"
             );
         }
+    }
+
+    /// 决策→控制转移真值表（recheck）：paused 必须 Continue 回 tick，
+    /// running 必须 Break 出内层循环处理当前曲目，终态必须 BreakItems 收整批。
+    /// 变异自证：把 `recheck_flow` 的 Repoll 改成 Break、Stop 改成 Break/Continue、
+    /// Proceed 改成 Continue/Noop，本用例都必须红。
+    #[test]
+    fn after_tick_recheck_flow_truth_table() {
+        let cases = [
+            ("running", AfterTickFlow::Break),
+            ("paused", AfterTickFlow::Continue),
+            ("done", AfterTickFlow::BreakItems),
+            ("failed", AfterTickFlow::BreakItems),
+            ("cancelled", AfterTickFlow::BreakItems),
+            ("", AfterTickFlow::BreakItems),
+        ];
+        for (status, expected) in cases {
+            assert_eq!(
+                recheck_flow(after_tick(status)),
+                expected,
+                "recheck 决策错：status={status:?}"
+            );
+        }
+    }
+
+    /// 决策→控制转移真值表（apply）：paused 必须 Continue 回 tick，
+    /// running 必须 Noop 继续往下处理，终态必须 Break 退出 worker。
+    /// 变异自证：把 `apply_flow` 的 Repoll 改成 Noop/Break、Stop 改成 Continue、
+    /// Proceed 改成 Break/Continue，本用例都必须红。
+    #[test]
+    fn after_tick_apply_flow_truth_table() {
+        let cases = [
+            ("running", AfterTickFlow::Noop),
+            ("paused", AfterTickFlow::Continue),
+            ("done", AfterTickFlow::Break),
+            ("failed", AfterTickFlow::Break),
+            ("cancelled", AfterTickFlow::Break),
+            ("", AfterTickFlow::Break),
+        ];
+        for (status, expected) in cases {
+            assert_eq!(
+                apply_flow(after_tick(status)),
+                expected,
+                "apply 决策错：status={status:?}"
+            );
+        }
+    }
+
+    /// tick 之后读 job 状态失败必须回退到 running：两处 worker 都走这个口径，
+    /// 直接喂 Err 覆盖原先零覆盖的 fallback 分支；正常读取不得被改写。
+    #[test]
+    fn after_tick_status_read_failure_falls_back_to_running() {
+        assert_eq!(
+            status_after_tick(|| Err(rusqlite::Error::QueryReturnedNoRows)),
+            "running"
+        );
+        assert_eq!(
+            status_after_tick(|| Ok("paused".to_string())),
+            "paused",
+            "正常读到的状态必须原样返回"
+        );
+        assert_eq!(
+            status_after_tick(|| Ok("cancelled".to_string())),
+            "cancelled",
+            "终态同样不能回退"
+        );
     }
 
     /// #106 AC2（失败隔离）：单曲写入失败只标记该曲 failed，不得终止整批；
