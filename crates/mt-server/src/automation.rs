@@ -1013,6 +1013,43 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    /// #10 AC1：同一数据源的**不同档**、同一档的**不同文件类型**必须各占一桶。
+    ///
+    /// 只按源合并（或只按档合并）的 `breakdown` 能让别的测试全绿，
+    /// 但界面就回答不了「这个源的哪一档在失准」——分档视图的意义就在这里。
+    #[test]
+    fn breakdown_keeps_band_and_kind_axes_separate_within_one_source() {
+        let (conn, dir) = db("stratum-axes");
+        record_judgement(&conn, Some("musicbrainz|ge0.99|flac"), true).unwrap();
+        record_judgement(&conn, Some("musicbrainz|ge0.99|flac"), false).unwrap();
+        record_judgement(&conn, Some("musicbrainz|lt0.90|mp3"), false).unwrap();
+        record_judgement(&conn, Some("musicbrainz|lt0.90|flac"), true).unwrap();
+
+        let buckets: Vec<(String, String, String, u64, u64)> = breakdown(&conn)
+            .into_iter()
+            .map(|b| (b.source, b.band, b.file_kind, b.samples, b.correct))
+            .collect();
+        assert_eq!(
+            buckets.len(),
+            3,
+            "同源的两个档 / 两个类型必须各占一桶，不能被合并：{buckets:?}"
+        );
+        let key = |band: &str, kind: &str| {
+            buckets
+                .iter()
+                .find(|(s, b, k, _, _)| s == "musicbrainz" && b == band && k == kind)
+                .map(|(_, _, _, samples, correct)| (*samples, *correct))
+        };
+        assert_eq!(key("ge0.99", "flac"), Some((2, 1)), "同档同类要累加");
+        assert_eq!(
+            key("lt0.90", "mp3"),
+            Some((1, 0)),
+            "低档的错不能记到高档头上"
+        );
+        assert_eq!(key("lt0.90", "flac"), Some((1, 1)), "同档不同类要分开");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 
 /// 自动扫描是否到期：关闭、从未扫描（last=0）或已超过间隔都返回 true。
