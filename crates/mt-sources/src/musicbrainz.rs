@@ -108,8 +108,59 @@ fn normalize_base(raw: Option<&str>) -> String {
 }
 
 /// 默认 base：可用 `MT_MB_BASE` 覆盖（测试打桩 / 自建镜像用）。
+///
+/// 线程内覆盖（`BaseOverrideGuard`）优先于该环境变量：环境变量是**进程级**的，
+/// `cargo test` 并行跑时任何线程都会读到它；需要「只让本线程的请求走本地桩」的
+/// 测试必须用线程级覆盖，否则别的用例的请求也会被打进同一个桩（issue #422）。
 pub fn default_base() -> String {
+    if let Some(base) = BASE_OVERRIDE.with(|slot| slot.borrow().clone()) {
+        return normalize_base(Some(&base));
+    }
     normalize_base(std::env::var("MT_MB_BASE").ok().as_deref())
+}
+
+thread_local! {
+    /// 当前线程的 MB base 覆盖（测试用，见 `BaseOverrideGuard`）。
+    ///
+    /// 用 `thread_local!` 而不是全局静态/环境变量是刻意的：并行测试里「把 base
+    /// 指向本地回环桩」这件事**只能属于发起它的那条线程**。进程级覆盖会把别的
+    /// 用例的真实 MB 请求一起改道，桩的计数于是混入别人的流量。
+    static BASE_OVERRIDE: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// 线程级 MB base 覆盖的 RAII 守卫：`Drop` 时恢复安装前的值（panic unwind 也恢复）。
+///
+/// 典型用法（测试）：
+/// ```ignore
+/// let scope = BaseOverrideGuard::install("http://127.0.0.1:PORT");
+/// // 本线程内构造的 MusicBrainz 客户端都会走这个 base
+/// drop(scope);
+/// ```
+///
+/// 刻意 `!Send`/`!Sync`（`PhantomData<Rc<()>>`）：覆盖只对安装它的线程生效，
+/// 把守卫搬到别的线程会让「恢复」落到错误的线程上。
+pub struct BaseOverrideGuard {
+    prev: Option<String>,
+    _not_send: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+
+impl BaseOverrideGuard {
+    /// 把**当前线程**的 MB base 覆盖为 `base`。
+    pub fn install(base: &str) -> Self {
+        let prev = BASE_OVERRIDE.with(|slot| slot.borrow_mut().replace(base.to_string()));
+        Self {
+            prev,
+            _not_send: std::marker::PhantomData,
+        }
+    }
+}
+
+impl Drop for BaseOverrideGuard {
+    fn drop(&mut self) {
+        let prev = self.prev.take();
+        BASE_OVERRIDE.with(|slot| *slot.borrow_mut() = prev);
+    }
 }
 
 impl Default for MusicBrainz {
@@ -311,6 +362,45 @@ mod tests {
             artist: Some("周杰伦".into()),
         };
         assert_eq!(q.to_mb_query(), "release:\"晴天\" AND artist:\"周杰伦\"");
+    }
+
+    /// issue #422：base 覆盖必须是**线程局部**的。
+    ///
+    /// 反例（历史实现）：覆盖走进程级 `MT_MB_BASE`，并行跑的别的用例构造 MB
+    /// 客户端时也会读到它，它们的请求就被打进「设置覆盖的那个用例」的回环桩，
+    /// 让「MB 关闭后零请求」这类计数断言误红（实测 7 次全量跑红 1 次）。
+    #[test]
+    fn base_override_is_scoped_to_the_installing_thread() {
+        let baseline = default_base();
+        let scope = BaseOverrideGuard::install("http://127.0.0.1:9/mb-thread-probe");
+        assert_eq!(
+            default_base(),
+            "http://127.0.0.1:9/mb-thread-probe",
+            "本线程必须被覆盖"
+        );
+        // 另一条线程（= 并行跑着的别的用例）不得看到本线程的覆盖。
+        let seen_by_other = std::thread::spawn(default_base)
+            .join()
+            .expect("探针线程不得 panic");
+        assert_eq!(
+            seen_by_other, baseline,
+            "覆盖泄漏到别的线程：它们的 MB 请求会被改道到本用例的桩上（issue #422）"
+        );
+        drop(scope);
+        assert_eq!(default_base(), baseline, "守卫 Drop 后必须恢复原值");
+    }
+
+    /// 覆盖必须在 panic unwind 路径上恢复，否则一个失败用例会把整个进程的
+    /// 后续 MB 请求都改道（并且没人再恢复）。
+    #[test]
+    fn base_override_restores_on_panic() {
+        let baseline = default_base();
+        let panicked = std::panic::catch_unwind(|| {
+            let _scope = BaseOverrideGuard::install("http://127.0.0.1:9/mb-panic-probe");
+            panic!("模拟用例 panic");
+        });
+        assert!(panicked.is_err(), "闭包必须 panic 才覆盖 unwind 路径");
+        assert_eq!(default_base(), baseline, "unwind 路径也必须恢复覆盖");
     }
 
     #[test]
