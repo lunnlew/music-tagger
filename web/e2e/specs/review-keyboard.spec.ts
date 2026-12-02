@@ -2,106 +2,141 @@
  * #216 缺口 1/2：复核页键盘流（[OL-13:keyboard-flow]）与移动端动作栏（[OL-30]）。
  *
  * 这两条以前在 operation-lines.mjs 里是 annotation-only（产品缺口），
- * 现在源码补了 J/K/A/R/S 与 `.mbar`，所以这里改成硬断言。
+ * 现在源码补了 J/K/A/R/S 与 `.mbar`，这里改成硬断言。
  *
- * 安全约束：只动本 spec 用 MUSIC_DIR 建的一次性库；不写真实音频文件。
- * 服务端对 cookie 写请求做 Origin 校验（APIRequestContext 不带 Origin），
- * 所以 arrange 统一走 TestApi 的浏览器内 fetch（见 helpers/api.ts）。
+ * 键盘流的 oracle 是**页面发出的写请求**，不是「队列少了一条」：
+ * accept 走 POST /api/patches + /api/scrape/mark-accepted，dismiss 走 /api/scrape/dismiss，
+ * 两者都会让 pending 减一，所以数条数分不出「按 A 却跳过」。这里直接拦截并记录请求，
+ * 断言按 A 只出现接受类请求、按 S 只出现 dismiss——把 accept / dismiss 接反会立刻红。
+ *
+ * 队列数据用 page.route 打桩：本机没有外部源，`/api/scrape/proposals` 的真实数据要靠 MB 源
+ * 才会生成，打桩后这条用例只验页面接线，不依赖刮削流水线。
  */
 import { test, expect, MUSIC_DIR } from "../fixtures";
-import type { TestApi } from "../helpers/api";
 import { tid } from "../helpers/selectors";
 
-type TrackRow = { id: number; title: string | null };
-type Proposals = { total: number };
-type PatchResult = {
-  outcome: string;
-  skipped: { field: string; reason: string }[];
+type Proposed = {
+  track_id: number;
+  score: number | null;
+  margin: number | null;
+  ambiguous: boolean;
+  top_score: number | null;
+  second_score: number | null;
+  risk: number;
+  priority: string;
+  album_key: string | null;
+  reason: string | null;
+  current: { title: string; artist: string; album: string };
+  proposals: { field: string; from: string | null; to: string; source?: string; script_only?: boolean }[];
 };
 
-async function scanLibrary(api: TestApi, count: number) {
-  const name = `e2e-keyboard-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
-  const lib = await api.request<{ id: number }>("/api/libraries", "POST", { name, base_dir: MUSIC_DIR });
-  const scan = await api.request<{ job_id?: number }>("/api/scan", "POST", { library_id: lib.id });
-  expect(scan.job_id, "扫描应返回 job_id").toBeTruthy();
-  await expect
-    .poll(async () => (await api.job(scan.job_id!)).status, { timeout: 60_000, intervals: [300, 600, 1000] })
-    .toBe("done");
-  const list = await api.get<{ items: TrackRow[]; total: number }>(
-    `/api/tracks?library_id=${lib.id}&limit=${count}`,
+/** 两条待复核建议：只改 title，try 与接受/跳过都有可辨识的写入路径 */
+const proposal = (trackId: number, from: string, to: string): Proposed => ({
+  track_id: trackId,
+  score: 50,
+  margin: 5,
+  ambiguous: false,
+  top_score: 55,
+  second_score: 50,
+  risk: 30,
+  priority: "P2",
+  album_key: null,
+  reason: null,
+  current: { title: from, artist: "E2E Artist", album: "E2E Album" },
+  proposals: [{ field: "title", from, to, source: "MusicBrainz", script_only: false }],
+});
+
+type Call = { kind: "accept" | "dismiss" | "patch"; trackId: number | null };
+
+/** 拦下复核页的写请求，记录「谁被调用 + 针对哪一条」；不写真实库。 */
+async function stubReviewApi(page: import("playwright").Page, calls: Call[]) {
+  await page.route("**/api/scrape/proposals*", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        items: [proposal(901, "Old One", "New One"), proposal(902, "Old Two", "New Two")],
+        total: 2,
+        limit: 500,
+        offset: 0,
+        has_more: false,
+      }),
+    }),
   );
-  expect(list.items.length, "一次性库应有夹具曲目").toBeGreaterThanOrEqual(count);
-  return { libId: lib.id, tracks: list.items.slice(0, count) };
-}
-
-async function dropLibrary(api: TestApi, id: number) {
-  await api.request<unknown>(`/api/libraries/${id}`, "DELETE").catch(() => undefined);
-}
-
-/** 低置信度 Policy 写：不落库，字段进复核队列（不依赖外部源）。 */
-async function queueProposal(api: TestApi, track: TrackRow, to: string) {
-  const cfg = await api.get<{ level: number }>("/api/automation/config");
-  if (cfg.level === 0) {
-    await api.request<{ ok: boolean }>("/api/automation/config", "PUT", { level: 1 });
-  }
-  const r = await api.request<PatchResult>("/api/patches", "POST", {
-    track_id: track.id,
-    changes: [{ field: "title", from: track.title, to }],
-    source: { kind: "Policy", level: 1 },
-    confidence: 0.5,
-    request_id: `e2e-kb-${track.id}-${Date.now()}`,
+  await page.route("**/api/patches", (route) => {
+    const body = JSON.parse(route.request().postData() ?? "{}") as { track_id?: number };
+    calls.push({ kind: "patch", trackId: body.track_id ?? null });
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ track_id: body.track_id, outcome: "written", version_id: 1, fields: 1, skipped: [] }),
+    });
   });
-  expect(r.outcome).toBe("skipped");
-  await expect
-    .poll(async () => (await api.get<Proposals>(`/api/scrape/proposals?track_id=${track.id}`)).total)
-    .toBe(1);
+  await page.route("**/api/scrape/mark-accepted", (route) => {
+    const body = JSON.parse(route.request().postData() ?? "{}") as { track_id?: number };
+    calls.push({ kind: "accept", trackId: body.track_id ?? null });
+    return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true }) });
+  });
+  await page.route("**/api/scrape/dismiss", (route) => {
+    const body = JSON.parse(route.request().postData() ?? "{}") as { track_id?: number };
+    calls.push({ kind: "dismiss", trackId: body.track_id ?? null });
+    return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true }) });
+  });
 }
 
-const pending = async (api: TestApi, ids: number[]) => {
-  let n = 0;
-  for (const id of ids) n += (await api.get<Proposals>(`/api/scrape/proposals?track_id=${id}`)).total;
-  return n;
-};
+test("[OL-13:keyboard-flow] J 打开抽屉、A 只发接受请求、S 只发 dismiss 请求", async ({ page }) => {
+  const calls: Call[] = [];
+  await stubReviewApi(page, calls);
 
-test("[OL-13:keyboard-flow] J 打开抽屉、A 接受、S 跳过，写操作仍走既有门控", async ({ page, api }) => {
-  const { libId, tracks } = await scanLibrary(api, 2);
-  try {
-    await queueProposal(api, tracks[0], "E2E Keyboard One");
-    await queueProposal(api, tracks[1], "E2E Keyboard Two");
-    const ids = tracks.map((x) => x.id);
-    await expect.poll(async () => pending(api, ids)).toBe(2);
+  await page.goto("/review");
+  await expect(tid(page, "review-row-901")).toBeVisible();
+  await expect(tid(page, "review-row-902")).toBeVisible();
+  // 焦点留在页面主体：window keydown 才收得到（输入框里让位是另一条已单测的规则）
+  await page.locator("body").click();
 
-    await page.goto("/review");
-    await expect(tid(page, `review-row-${tracks[0].id}`)).toBeVisible();
+  // J：移动选中并打开抽屉，且不产生任何写请求
+  // （打开页面时首条可能已被选中，所以这里只断言「有选中项」而不是断言具体是哪一条）
+  await page.keyboard.press("j");
+  await expect(tid(page, "review-drawer"), "J 应移动选中并打开抽屉").toBeVisible();
+  expect(calls, "移动不应产生写请求").toEqual([]);
 
-    // 焦点留在页面主体：window keydown 才收得到（输入框里让位是另一条已单测的规则）
-    await page.locator("body").click();
-    await page.keyboard.press("j");
-    await expect(tid(page, "review-drawer"), "J 应移动选中并打开抽屉").toBeVisible();
+  // A：只发接受类请求（patches + mark-accepted），不得发 dismiss
+  await page.keyboard.press("a");
+  await expect.poll(() => calls.filter((c) => c.kind === "accept").length, { message: "A 应标记接受" }).toBe(1);
+  const accepted = calls.find((c) => c.kind === "accept")!.trackId;
+  expect([901, 902], "接受应对当前选中条").toContain(accepted);
+  expect(calls.filter((c) => c.kind === "patch").map((c) => c.trackId), "A 应对这一条走写入补丁").toEqual([accepted]);
+  expect(calls.filter((c) => c.kind === "dismiss"), "A 不得调用 dismiss").toEqual([]);
 
-    await page.keyboard.press("a");
-    await expect.poll(async () => pending(api, ids), { message: "A 应接受当前一条" }).toBe(1);
-    await expect(tid(page, "review-drawer"), "接受后抽屉应停在下一条").toBeVisible();
-
-    await page.keyboard.press("s");
-    await expect.poll(async () => pending(api, ids), { message: "S 应跳过当前一条" }).toBe(0);
-  } finally {
-    await dropLibrary(api, libId);
-  }
+  // S：先按 J 选中下一条（接受最后一条时选中项会清空），再跳过——只发 dismiss，不再走接受
+  await page.keyboard.press("j");
+  await page.keyboard.press("s");
+  await expect.poll(() => calls.filter((c) => c.kind === "dismiss").length, { message: "S 应跳过当前一条" }).toBe(1);
+  const dismissed = calls.find((c) => c.kind === "dismiss")!.trackId;
+  expect(dismissed, "S 应作用于与接受不同的另一条").not.toBe(accepted);
+  expect(calls.filter((c) => c.kind === "accept").length, "S 之后不得再有接受").toBe(1);
 });
 
-test("[OL-30:mobile-action-bar] 复核页动作栏 390 可见、1280 隐藏", async ({ page, api }) => {
-  const { libId } = await scanLibrary(api, 1);
-  try {
-    await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto("/review");
-    await expect(tid(page, "app-shell")).toBeVisible();
-    await expect(tid(page, "mobile-action-bar"), "≤900px 应渲染固定动作栏").toBeVisible();
-    await expect(tid(page, "mbar-accept"), "动作栏要能接受当前一条").toBeVisible();
+test("[OL-30:mobile-action-bar] 复核页动作栏 390 可见、1280 隐藏", async ({ page }) => {
+  const calls: Call[] = [];
+  await stubReviewApi(page, calls);
 
-    await page.setViewportSize({ width: 1280, height: 800 });
-    await expect(tid(page, "mobile-action-bar"), "桌面档应隐藏动作栏").toBeHidden();
-  } finally {
-    await dropLibrary(api, libId);
-  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/review");
+  await expect(tid(page, "app-shell")).toBeVisible();
+  await expect(tid(page, "mobile-action-bar"), "≤900px 应渲染固定动作栏").toBeVisible();
+  await expect(tid(page, "mbar-accept"), "动作栏要能接受当前一条").toBeVisible();
+
+  // 底栏按钮与键盘走同一条写路径：点「接受」应发出接受类请求
+  await page.keyboard.press("j");
+  await tid(page, "mbar-accept").click();
+  await expect.poll(() => calls.filter((c) => c.kind === "accept").length, { message: "底栏接受应走 accept" }).toBe(1);
+  expect(calls.filter((c) => c.kind === "dismiss"), "底栏接受不得调用 dismiss").toEqual([]);
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect(tid(page, "mobile-action-bar"), "桌面档应隐藏动作栏").toBeHidden();
 });
+
+// MUSIC_DIR 由 fixtures 提供给需要真实库的用例；本文件全部打桩，保留导入是为了
+// 与其它 review spec 保持同一套环境约定（BASE + MT_TEST_MUSIC_DIR）。
+void MUSIC_DIR;
