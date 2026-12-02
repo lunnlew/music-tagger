@@ -92,7 +92,14 @@ function loadResumeHelper() {
     },
   }).outputText;
   const module = { exports: {} };
-  new Function("exports", "module", js)(module.exports, module);
+  // 与 loadDict 同一套 require：jobResume.ts 若把常量/判定抽成兄弟 .ts 模块
+  // （例如 export const RESIDENT_KINDS = [...] 再 import），转译出的 require()
+  // 必须能工作，否则会以 ReferenceError 一次性绊倒所有用例（L9）。
+  new Function("exports", "module", "require", js)(
+    module.exports,
+    module,
+    makeTsRequire(helperPath),
+  );
   return module.exports;
 }
 
@@ -107,6 +114,20 @@ test("canResumeJob：暂停任务与 cancelled scrape 可恢复，其它取消�
   assert.equal(canResumeJob({ status: "cancelled", kind: "scan" }), false);
   assert.equal(canResumeJob({ status: "running", kind: "scrape" }), false);
   assert.equal(canResumeJob({ status: "done", kind: "scrape" }), false);
+  // scrape-apply / scrape-recheck 是**批量作业，没有常驻 worker 线程**：
+  // /resume 对它们只改状态、无人续跑 ⇒ 点了「继续」就是永久 running 孤儿。
+  // 这正是 review-426 R2 花一整轮消掉的坑（busy 分支收尾成 failed 而非 paused）。
+  // 判据必须精确等于 "scrape"，不能放宽成 startsWith("scrape")。
+  assert.equal(
+    canResumeJob({ status: "cancelled", kind: "scrape-apply" }),
+    false,
+    "取消的 scrape-apply 是批量作业、无续跑线程，不得给恢复入口（否则造出永久 running 孤儿）",
+  );
+  assert.equal(
+    canResumeJob({ status: "cancelled", kind: "scrape-recheck" }),
+    false,
+    "取消的 scrape-recheck 是批量作业、无续跑线程，不得给恢复入口（否则造出永久 running 孤儿）",
+  );
   // 繁忙超预算的 scrape-recheck 收尾成 failed：没有线程可续跑，界面不得给出
   // 恢复入口（否则点了只改状态 → 永久 running 孤儿，R2）。
   assert.equal(
@@ -118,6 +139,16 @@ test("canResumeJob：暂停任务与 cancelled scrape 可恢复，其它取消�
 
   assert.equal(isCancelledScrape({ status: "cancelled", kind: "scrape" }), true);
   assert.equal(isCancelledScrape({ status: "paused", kind: "scrape" }), false);
+  assert.equal(
+    isCancelledScrape({ status: "cancelled", kind: "scrape-apply" }),
+    false,
+    "isCancelledScrape 只认常驻 scrape，不认批量 job 的 scrape-* 前缀",
+  );
+  assert.equal(
+    isCancelledScrape({ status: "cancelled", kind: "scrape-recheck" }),
+    false,
+    "isCancelledScrape 只认常驻 scrape，不认批量 job 的 scrape-* 前缀",
+  );
 });
 
 test("任务中心详情页：cancelled scrape 经过 canResumeJob 渲染恢复按钮并调用 resume", () => {
@@ -324,6 +355,31 @@ function findProgDivs(sf) {
   return hits;
 }
 
+/**
+ * 求值渲染条件，并把「守卫覆盖不到的形状」翻译成人话。
+ *
+ * 已知形状限制（不是行为错误）：
+ *   - 条件被包进本地箭头函数再调用：`const f = (x) => …; {f(j) && (…)}`
+ *     ⇒ f 不在求值作用域里，会抛 ReferenceError。
+ *   - 条件不是 `cond && (…)` 而是三元 / 变量 + 其它形状。
+ * 这两类都属**等价重构**，正确做法是同步更新下面的提取逻辑，而不是改业务代码。
+ */
+function evalShowCondition(condText, params) {
+  try {
+    return evaluateExpr(condText, params);
+  } catch (e) {
+    if (e instanceof ReferenceError) {
+      assert.fail(
+        `【守卫形状限制，不是行为错误】进度条条件 \`${condText}\` 引用了求值作用域外的名字` +
+          `（${e.message}）。本守卫只支持：裸标识符（同文件 const）/ cond && (…) 形式 / ` +
+          `调用 jobResume.ts 导出的 helper。这属于等价重构的合法写法，` +
+          `请同步更新 job-resume-guard.test.mjs 的提取逻辑，不要改业务代码来迁就守卫。`,
+      );
+    }
+    throw e;
+  }
+}
+
 /** 进度条外层条件：`{cond && (<div className="prog">…)}` 里的 cond。 */
 function progressBarConditionText(sf) {
   const divs = findProgDivs(sf);
@@ -343,7 +399,13 @@ function progressBarConditionText(sf) {
   ) {
     return resolveIdentifierText(sf, expr.left.getText(sf), expr.left.getStart(sf));
   }
-  assert.fail('进度条外层必须是 `cond && (<div className="prog">…)` 形式');
+  assert.fail(
+    `【守卫形状限制，不是行为错误】进度条外层当前是 ${ts.SyntaxKind[expr.kind]}，` +
+      `本守卫只识别 \`cond && (<div className="prog">…)\` 形式` +
+      `（例如 \`{cond ? <div className="prog">… : null}\` 就无法求值）。` +
+      `这属于等价重构的合法写法，请同步更新 job-resume-guard.test.mjs 的提取逻辑，` +
+      `不要改业务代码来迁就守卫。`,
+  );
 }
 
 /**
@@ -392,7 +454,7 @@ test("N3b：进度条真值表 —— cancelled scrape 显示，其它 kind / �
 
   // 条件里可能调用 jobResume.ts 的任何 helper（例如将来把判定抽成
   // shouldShowJobProgress）：把模块导出整体注入求值作用域，等价重构不会误红。
-  const show = (j) => evaluateExpr(condText, { j, isActive, ...helper });
+  const show = (j) => evalShowCondition(condText, { j, isActive, ...helper });
 
   // 真值表：左列是行为要求，右列是实现必须给出的结果。
   const cases = [
@@ -403,6 +465,11 @@ test("N3b：进度条真值表 —— cancelled scrape 显示，其它 kind / �
     [{ status: "cancelled", kind: "scrape" }, true, "N3b：取消的 scrape 有真实 processed/total，必须画条"],
     [{ status: "cancelled", kind: "scan" }, false, "取消的非 scrape 行为不变：不得画条"],
     [{ status: "cancelled", kind: "fingerprint" }, false, "取消的非 scrape 行为不变：不得画条"],
+    // scrape-apply / scrape-recheck 是批量作业，没有常驻 worker 的 processed/total
+    // 进度语义，也不该被当成「可续跑的 scrape」：真值表必须把它们钉在 false，
+    // 否则把 isCancelledScrape 放宽成 kind.startsWith("scrape") 不会被发现。
+    [{ status: "cancelled", kind: "scrape-apply" }, false, "取消的 scrape-apply 是批量作业，不画条（且不得有恢复入口）"],
+    [{ status: "cancelled", kind: "scrape-recheck" }, false, "取消的 scrape-recheck 是批量作业，不画条（且不得有恢复入口）"],
     [{ status: "done", kind: "scrape" }, false, "已完成不再画条"],
     [{ status: "failed", kind: "scrape" }, false, "失败不画条"],
   ];
