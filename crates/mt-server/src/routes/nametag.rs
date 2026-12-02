@@ -18,9 +18,14 @@ use crate::{
 
 /// 文件名 → 标签：预览。
 ///
-/// 只算不给：只读 `track.rel_path` 与当前标签快照，不写库、不碰音频文件。
+/// 只算不给：只读 `track.rel_path` 与当前标签，不写库、不碰音频文件。
 /// 解析结果是猜的（`mt_core::nametag::CONFIDENCE` = 0.5），得让人看过再采纳；
 /// 这里只列出可补的空字段（`fillable`）和与现值不同的字段（`conflicts`）。
+///
+/// 「现值」必须与采纳的写入基线**同源**（#314）：两处都读 `tag` 行
+/// （`repo::current_tags_from_tag_row`，ADR-0001 的库里真值）。扫描推断值只写
+/// `tag` 行、不建 `tag_version`，而真实库 99.6% 曲目是这种状态；预览若改读版本快照，
+/// 就会把库里已经显示的值全报成「可补」，用户点采纳却只得到 noop。
 pub(crate) async fn api_nametag_preview(
     State(st): State<AppState>,
     Json(req): Json<serde_json::Value>,
@@ -43,7 +48,8 @@ pub(crate) async fn api_nametag_preview(
             .ok();
         let Some(rel) = rel else { continue };
         let parsed = mt_core::nametag::parse(&rel);
-        let current = mt_db::repo::current_tags(&conn, mt_core::TrackId(id))
+        // #314：现值与采纳的写入基线同源（tag 行），不再读 tag_version 快照。
+        let current = mt_db::repo::current_tags_from_tag_row(&conn, mt_core::TrackId(id))
             .ok()
             .flatten()
             .unwrap_or_default();
@@ -128,7 +134,8 @@ pub(crate) async fn api_nametag_apply(
             else {
                 continue;
             };
-            let cur = mt_db::repo::current_tags(&conn, mt_core::TrackId(id))
+            // #314：现值口径与预览、与 accept_proposal 的写入基线一致（tag 行）。
+            let cur = mt_db::repo::current_tags_from_tag_row(&conn, mt_core::TrackId(id))
                 .ok()
                 .flatten()
                 .unwrap_or_default();
@@ -538,25 +545,142 @@ mod tests {
         assert_eq!(album["to"], "叶惠美");
     }
 
-    /// **现状钉住（characterization test，不是期望契约）**：
-    /// 生产上最常见的状态是扫描推断值只写 `tag` 行、不建 `tag_version`
-    /// （scanim.rs:555/583：推断值不建版本，真实库 99.6% 曲目如此）。
-    /// 该状态下 preview 的「现值」读 `current_tags`（tag_version，repo.rs:277），
-    /// 而 apply 的写入基线由 `accept_proposal` 读 `tag` 行（patches.rs:818），
-    /// 两处判定不一致：
-    /// - preview 把库里已经显示的值全报成 `fillable`；
-    /// - apply 生成的变更与 tag 行同名同值 → `after == base` → `noop`（patches.rs:825），
-    ///   于是 `applied=0 / skipped=1`。
-    /// 这里只如实钉住现状，**不改**生产逻辑去统一两处现值判定（属独立行为变更）。
+    /// 契约（#314）：扫描推断值只写 `tag` 行、不建 `tag_version` 时
+    /// （scanim.rs:555/583：推断值不建版本，真实库 99.6% 曲目如此），
+    /// 预览的「现值」必须与采纳的写入基线**同源**——两处都读 `tag` 行。
+    /// 旧实现预览读 `current_tags`（版本快照），于是把库里已显示的值全报成
+    /// `fillable`，用户点采纳却只得到 `applied=0 / skipped=1`（noop）。
     #[tokio::test]
-    async fn tag_row_without_version_pins_preview_apply_mismatch() {
+    async fn tag_row_only_state_preview_and_apply_agree() {
         let st = state(
             "03 - 周杰伦 - 晴天.flac",
             Seed::TagRowOnly(parsed_tags()),
             false,
         );
 
-        // preview：tag 行已有 artist/title/track_no，但版本链为空 → 全报 fillable。
+        // preview：tag 行已有 artist/title/track_no，且与文件名推断值一致
+        // → 既没有可补的空字段，也没有冲突。
+        let res = api_nametag_preview(
+            State(st.clone()),
+            Json(serde_json::json!({ "track_ids": [1] })),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = body_json(res).await;
+        let item = &body["items"][0];
+        assert!(
+            item["fillable"].as_array().unwrap().is_empty(),
+            "tag 行已有值时不得再报可补：{item:?}"
+        );
+        assert!(
+            item["conflicts"].as_array().unwrap().is_empty(),
+            "与现值同名同值不算冲突：{item:?}"
+        );
+
+        // apply：没有要改的字段 → skipped，且不再造一条「建议值 == 现值」的 noop 条目。
+        let res = api_nametag_apply(
+            State(st.clone()),
+            Json(serde_json::json!({ "track_ids": [1] })),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = body_json(res).await;
+        assert_eq!(body["applied"], 0, "同名同值不该写：{body:?}");
+        assert_eq!(body["skipped"], 1, "没有可写字段的曲目计入 skipped");
+        assert_eq!(body["failed"], 0);
+        assert!(
+            body["items"].as_array().unwrap().is_empty(),
+            "preview 说没得补，apply 就不该产生条目：{body:?}"
+        );
+        assert_eq!(version_count(&st), 0, "noop 不追加版本行");
+
+        // tag 行原样保留（推断值不被「补空」路径改写）。
+        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+        let row_title: Option<String> = conn
+            .query_row("SELECT title FROM tag WHERE track_id=1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(row_title.as_deref(), Some("晴天"));
+    }
+
+    /// 契约（#314）：`tag` 行的值与文件名推断值不同时，预览必须看见它并报进
+    /// `conflicts`。旧实现读版本快照，无版本行时完全看不见 tag 行，于是这些字段
+    /// 被错报成 `fillable`（预览与采纳两个接口对同一首给出矛盾答案）。
+    #[tokio::test]
+    async fn preview_reads_tag_row_as_current_value() {
+        let st = state(
+            "03 - 周杰伦 - 晴天.flac",
+            Seed::TagRowOnly(seed_tags()),
+            false,
+        );
+        let res = api_nametag_preview(
+            State(st.clone()),
+            Json(serde_json::json!({ "track_ids": [1] })),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = body_json(res).await;
+        let item = &body["items"][0];
+
+        assert!(
+            item["fillable"].as_array().unwrap().is_empty(),
+            "三个字段在 tag 行里都有值，没有一个可补：{item:?}"
+        );
+        let conflicts = item["conflicts"].as_array().expect("conflicts 数组");
+        assert_eq!(conflicts.len(), 1, "只有标题与现值不同：{conflicts:?}");
+        assert_eq!(conflicts[0]["field"], "title");
+        assert_eq!(conflicts[0]["from"], "旧标题", "现值取自 tag 行");
+        assert_eq!(conflicts[0]["to"], "晴天");
+        assert_eq!(conflicts[0]["differs"], true);
+    }
+
+    /// 契约（#314）：`overwrite=true` 仍能覆盖扫描推断值——写入基线与预览同源
+    /// （tag 行），版本链 0 → 1 追加（append-only）。
+    #[tokio::test]
+    async fn apply_with_overwrite_supersedes_inferred_tag_row_value() {
+        let st = state(
+            "03 - 周杰伦 - 晴天.flac",
+            Seed::TagRowOnly(seed_tags()),
+            false,
+        );
+        let res = api_nametag_apply(
+            State(st.clone()),
+            Json(serde_json::json!({ "track_ids": [1], "overwrite": true })),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = body_json(res).await;
+        assert_eq!(body["applied"], 1, "显式覆盖应写入：{body:?}");
+        assert_eq!(body["skipped"], 0);
+        assert_eq!(body["failed"], 0);
+        assert_eq!(body["items"][0]["outcome"], "written");
+        assert_eq!(
+            version_count(&st),
+            1,
+            "推断值没有版本行，写入后应恰好追加一行"
+        );
+
+        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+        let row_title: Option<String> = conn
+            .query_row("SELECT title FROM tag WHERE track_id=1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(row_title.as_deref(), Some("晴天"), "tag 行要同步更新");
+    }
+
+    /// 契约（#314，补评审轮 1 的阻塞项）：`tag` 行**部分填充**时，预览只为真正为空的
+    /// 字段报可补，采纳也只补这些空字段——「要么 apply 真的补上」这半边。
+    ///
+    /// 用一条把判定退化成「有 tag 行就整首不报可补」的变异可证明它承重：预览会说
+    /// 「没有可补的空字段」，采纳却照写（`applied=1`），两接口再次不一致。
+    #[tokio::test]
+    async fn partial_tag_row_reports_only_empty_fields_and_apply_fills_them() {
+        let st = state(
+            "03 - 周杰伦 - 晴天.flac",
+            Seed::TagRowOnly(mt_core::TagSet {
+                title: Some("旧标题".into()),
+                ..Default::default()
+            }),
+            false,
+        );
         let res = api_nametag_preview(
             State(st.clone()),
             Json(serde_json::json!({ "track_ids": [1] })),
@@ -572,18 +696,20 @@ mod tests {
             .map(|v| v["field"].as_str().unwrap())
             .collect();
         fields.sort_unstable();
-        assert_eq!(
-            fields,
-            ["artist", "title", "track_no"],
-            "现状：库里已有值（tag 行）仍被报成可补：{item:?}"
-        );
+        assert_eq!(fields, ["artist", "track_no"], "只有空字段可补：{item:?}");
         assert!(
-            item["conflicts"].as_array().unwrap().is_empty(),
-            "现状：preview 看不到 tag 行，因此没有冲突：{}",
-            item["conflicts"]
+            item["fillable"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|v| v["from"].is_null()),
+            "fillable 只能来自空字段：{item:?}"
         );
+        let conflicts = item["conflicts"].as_array().expect("conflicts 数组");
+        assert_eq!(conflicts.len(), 1, "已有标题与推断值不同：{conflicts:?}");
+        assert_eq!(conflicts[0]["field"], "title");
 
-        // apply：变更与 tag 行同名同值 → 无变化 → noop → 计入 skipped。
+        // 采纳默认（overwrite=false）：只补 artist / track_no，已有标题不动。
         let res = api_nametag_apply(
             State(st.clone()),
             Json(serde_json::json!({ "track_ids": [1] })),
@@ -591,18 +717,22 @@ mod tests {
         .await;
         assert_eq!(res.status(), StatusCode::OK);
         let body = body_json(res).await;
-        assert_eq!(body["applied"], 0, "现状：同名同值只能 noop");
-        assert_eq!(body["skipped"], 1, "现状：noop 计入 skipped");
-        assert_eq!(body["failed"], 0);
-        assert_eq!(body["items"][0]["outcome"], "noop");
-        assert_eq!(version_count(&st), 0, "noop 不追加版本行");
+        assert_eq!(body["applied"], 1, "预览说可补的字段必须真的补上：{body:?}");
+        assert_eq!(body["skipped"], 0);
+        assert_eq!(body["items"][0]["outcome"], "written");
+        assert_eq!(version_count(&st), 1, "补空写入追加一行版本");
 
-        // tag 行原样保留（noop 不写库）。
         let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
-        let row_title: Option<String> = conn
-            .query_row("SELECT title FROM tag WHERE track_id=1", [], |r| r.get(0))
+        let (title, artist, track_no): (Option<String>, Option<String>, Option<i64>) = conn
+            .query_row(
+                "SELECT title, artist, track_no FROM tag WHERE track_id=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
             .unwrap();
-        assert_eq!(row_title.as_deref(), Some("晴天"));
+        assert_eq!(title.as_deref(), Some("旧标题"), "默认不覆盖已有标题");
+        assert_eq!(artist.as_deref(), Some("周杰伦"), "空字段补上推断值");
+        assert_eq!(track_no, Some(3), "空字段补上推断值");
     }
 
     /// 契约：只读挂载**仍能预览**——403 只属于采纳（写路径）。若把只读闸门
