@@ -3,6 +3,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { reasonLabel } from "../src/features/review/reasonLabel.ts";
+import {
+  outerWrapper,
+  renderPositionOf,
+} from "./lib/render-position.mjs";
 
 /**
  * #11 AC3 窄切片：复核队列的 risk 数值 / 跳过原因在 UI 上可见、可断言。
@@ -16,7 +20,12 @@ import { reasonLabel } from "../src/features/review/reasonLabel.ts";
  *     queue-risk-value / review-queue-skip-reason），属后续切片。
  *   - riskText 的实参路径 / 别名 / 本地遮蔽语义由既有 risk-text.test.mjs 负责；
  *     本文件**不复刻**那套口径（避免 `item?.risk`、`item["risk"]` 等写法两边判定
- *     冲突），只钉挂点与直接渲染位置，两层合起来才构成完整证据。
+ *     冲突），只钉挂点、外层正向守卫与直接渲染位置，两层合起来才构成完整证据。
+ *   - **「直接渲染位置」的判定与 risk-text.test.mjs 共用一份实现**
+ *     （`scripts/lib/render-position.mjs`，R424-M2）。此前两边各写一套：本文件只脱括号，
+ *     既有守卫会沿保值包装（括号 / `as` / `!` / satisfies / `.toString()` / 唯一插值模板）上溯
+ *     ⇒ `{riskText(item.risk).toString()}` 这类等价改写被本文件误红、被既有守卫放行。
+ *     现在两边 import 同一个 `renderPositionOf()`，同绿同红。
  *   - reasonLabel() 是纯函数，Node 24 的类型剥离让 .ts 可直接 import；
  *     「未知原因码兜底」用真正的运行时断言，而不是读源码文本。
  *   - 每条守卫都有自检夹具：删挂点 / 换常量 / 绕过 reasonLabel / 删守卫条件 /
@@ -91,45 +100,14 @@ function elementsWithTestId(sf, testId) {
   });
   return out;
 }
-
-function unwrapParentheses(node) {
-  let current = node;
-  while (current.parent && ts.isParenthesizedExpression(current.parent)) {
-    current = current.parent;
-  }
-  return current;
-}
-
 /**
- * 从 node 向上到 badge，只允许经过「JSX 元素的 children」。
- * 属性值 / 二元表达式 / 三元 / 逗号 / void / 函数实参都会在这里被拒。
+ * 直接渲染位置判定 —— 与 `risk-text.test.mjs` **共用同一实现**（R424-M2）。
+ *
+ * 此前这里自带一套只脱括号的实现，而既有守卫会沿保值包装（括号 / `as` / `<T>` / `!` /
+ * satisfies / `.toString()` / 唯一插值模板）上溯 ⇒ `{riskText(item.risk).toString()}`、
+ * `{riskText(item.risk) as string}`、`{riskText(item.risk)!}` 三种等价写法被本文件误红、
+ * 被既有守卫放行。现在两边都调 `renderPositionOf()`：同绿同红，判定语义只维护一份。
  */
-function isDirectJsxChild(node, badge) {
-  let current = node;
-  while (current !== badge) {
-    const parent = current.parent;
-    if (!parent) return false;
-    if (!ts.isJsxElement(parent) || !parent.children.includes(current)) {
-      return false;
-    }
-    current = parent;
-  }
-  return true;
-}
-
-/** 调用是否处在直接渲染位置：`{riskText(x)}` 算，`{false && riskText(x)}` 不算。 */
-function isDirectRenderPosition(node, badge) {
-  const unwrapped = unwrapParentheses(node);
-  const holder = unwrapped.parent;
-  if (
-    !holder ||
-    !ts.isJsxExpression(holder) ||
-    holder.expression !== unwrapped
-  ) {
-    return false;
-  }
-  return isDirectJsxChild(holder, badge);
-}
 
 /** 元素「渲染子树」里处于直接渲染位置的具名调用。 */
 function directlyRenderedCalls(element, sf, calleeName) {
@@ -140,7 +118,7 @@ function directlyRenderedCalls(element, sf, calleeName) {
       ts.isCallExpression(node) &&
       ts.isIdentifier(node.expression) &&
       node.expression.text === calleeName &&
-      isDirectRenderPosition(node, element)
+      renderPositionOf(node, element) !== null
     ) {
       out.push(node);
     }
@@ -155,7 +133,11 @@ function directJsxExpressions(element) {
   const out = [];
   const visit = (node) => {
     if (ts.isJsxAttribute(node)) return;
-    if (ts.isJsxExpression(node) && isDirectJsxChild(node, element)) {
+    if (
+      ts.isJsxExpression(node) &&
+      node.expression &&
+      renderPositionOf(node.expression, element) === node
+    ) {
       out.push(node);
     }
     ts.forEachChild(node, visit);
@@ -175,7 +157,7 @@ function hasRiskLabel(element, sf) {
 
 /** span 是否直接挂在 `expectedLeft && (<span …>…)` 的右侧。 */
 function guardedBy(span, sf, expectedLeft) {
-  const node = unwrapParentheses(span);
+  const node = outerWrapper(span);
   const parent = node.parent;
   return (
     Boolean(parent) &&
@@ -582,6 +564,65 @@ test("未知原因码兜底：原样展示，不出现 undefined/null/空串", (
   }
 });
 
+/* ---------- 回归钉：渲染位置口径与既有 risk-text 守卫一致（R424-M2） ---------- */
+
+// `.toString()` / `as string` / `!` / 括号 / 唯一插值模板都是**保值**包装：徽标渲染的仍是
+// riskText(...) 的文本。既有 `risk-text.test.mjs` 一直放行这几种写法；本文件此前只脱括号 ⇒
+// 同样一段合法等价改写，新守卫红、既有守卫绿。现在两边共用 `renderPositionOf()`，必须同绿。
+test("守卫自检 R424-M2：保值包装（.toString / as / ! / 括号 / 插值模板）不得误红，外层丢弃仍必须红", () => {
+  const reviewForms = [
+    ["多一层括号", "{(riskText(item.risk))}"],
+    ["多层括号", "{(((riskText(item.risk))))}"],
+    [".toString()", "{riskText(item.risk).toString()}"],
+    ["as string", "{riskText(item.risk) as string}"],
+    ["非空断言 !", "{riskText(item.risk)!"],
+    ["satisfies", "{riskText(item.risk) satisfies number}"],
+    ["唯一插值模板", "{`${riskText(item.risk)}`}"],
+    ["立即调用包裹", "{((): string => riskText(item.risk))()}"],
+  ];
+  for (const [form, expression] of reviewForms) {
+    const src = REVIEW_PROBE.replace("{riskText(item.risk)}", expression);
+    assert.notEqual(src, REVIEW_PROBE, `夹具变异「${form}」未生效`);
+    assert.deepEqual(
+      reviewProblems(parseProbe(src), "review-probe"),
+      [],
+      `保值包装「${form}」与既有 risk-text 守卫同口径，不得误红`,
+    );
+  }
+  const queueForms = [
+    [".toString()", "{riskText(cur.risk).toString()}"],
+    ["as string", "{riskText(cur.risk) as string}"],
+    ["非空断言 !", "{riskText(cur.risk)!"],
+  ];
+  for (const [form, expression] of queueForms) {
+    const src = QUEUE_PROBE.replace("{riskText(cur.risk)}", expression);
+    assert.notEqual(src, QUEUE_PROBE, `队列条夹具变异「${form}」未生效`);
+    assert.deepEqual(
+      riskValueProblems(parseProbe(src), "queue-risk-value", "queue-probe"),
+      [],
+      `队列条保值包装「${form}」不得误红`,
+    );
+  }
+
+  // 真正**不是**直接渲染位置：值被外层丢掉 / 不是字符串——两套守卫都必须红。
+  const redForms = [
+    ["&& 丢弃", "{riskText(item.risk) && 42}"],
+    ["逗号丢弃", "{(riskText(item.risk), 42)}"],
+    ["void 丢弃", "{void riskText(item.risk)}"],
+    ["String 包一层", "{String(riskText(item.risk))}"],
+    ["?? 兜底", '{riskText(item.risk) ?? "—"}'],
+    ["带静态文本模板", "{`风险 ${riskText(item.risk)}`}"],
+  ];
+  for (const [form, expression] of redForms) {
+    const src = REVIEW_PROBE.replace("{riskText(item.risk)}", expression);
+    assert.notEqual(src, REVIEW_PROBE, `夹具变异「${form}」未生效`);
+    assert.ok(
+      reviewProblems(parseProbe(src), "review-mutation").length > 0,
+      `非渲染位置「${form}」必须变红（与既有守卫同口径）`,
+    );
+  }
+});
+
 /* ---------- 守卫自检：变异即红（夹具） ---------- */
 
 const REVIEW_PROBE = `
@@ -759,6 +800,7 @@ test("守卫自检：队列条风险挂点 / 数值口径变异必须变红", ()
       parseProbe(mutated),
       "queue-risk-value",
       "queue-mutation",
+      "cur.risk !== undefined",
     );
     assert.ok(problems.length > 0, `「${label}」必须变红（当前守卫放行了）`);
     assert.ok(
