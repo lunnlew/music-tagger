@@ -13,6 +13,7 @@ use serde::Deserialize;
 
 use crate::AppState;
 use crate::api_err;
+use crate::routes::infra::{JobCtx, JobFlow};
 use crate::{
     acoustid, albumsource, config, discogssource, matcher, musicbrainz, patches, textsource,
 };
@@ -62,6 +63,202 @@ fn recheck_todo_ids(conn: &rusqlite::Connection) -> Result<Vec<i64>, String> {
         .map_err(|e| e.to_string())
 }
 
+/// scrape-recheck 收尾：暂停/取消是用户显式动作，不能被正常收尾覆盖成 done。
+///
+/// 原实现是 `CASE WHEN status='paused' THEN 'paused' ELSE 'done' END`：
+/// 取消后线程看到 cancelled 退出，收尾 SQL 反而把终态改写成 done，
+/// 任务中心谎报「已完成」（#419）。这里把 cancelled 与 paused 同等保留。
+fn finish_recheck_job(
+    conn: &rusqlite::Connection,
+    job_id: i64,
+    waited_secs: u64,
+    busy: bool,
+) -> rusqlite::Result<()> {
+    if busy {
+        conn.execute(
+            "UPDATE job SET status = CASE WHEN status = 'cancelled' THEN 'cancelled' ELSE 'paused' END,
+             error = 'MusicBrainz 繁忙，等待 ' || ?2 || ' 秒仍未恢复，已暂停；稍后重新运行本任务即可继续',
+             heartbeat_at = unixepoch() WHERE id = ?1",
+            params![job_id, waited_secs as i64],
+        )?;
+    } else {
+        conn.execute(
+            "UPDATE job SET status = CASE
+                 WHEN status IN ('paused', 'cancelled') THEN status
+                 ELSE 'done'
+             END,
+             error = CASE WHEN ?2 > 0 THEN NULL ELSE error END,
+             heartbeat_at = unixepoch() WHERE id = ?1",
+            params![job_id, waited_secs as i64],
+        )?;
+    }
+    Ok(())
+}
+
+/// 执行 scrape-recheck 的剩余项。
+///
+/// 生命周期统一走 `JobCtx::tick()`：暂停时原地等待（期间保持心跳），恢复后
+/// 从当前项继续；只有取消才退出。原来的手工循环在 status != running 时直接
+/// `break`，线程退出后 `/api/jobs/{id}/resume` 只把库里的状态改回 running，
+/// 没有任何线程回来领剩余项，用户看到「已恢复」但作业永久停住（#418）。
+///
+/// `propose` 可注入：生产路径传 [`propose_one`]，测试用假实现驱动暂停/恢复/
+/// 取消，不必访问真实网络。
+fn run_recheck_worker<F>(
+    db0: std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>,
+    job_id: i64,
+    todo: Vec<i64>,
+    min_score: f64,
+    mut propose: F,
+) where
+    F: FnMut(&rusqlite::Connection, i64, f64, bool) -> Result<ProposeOutcome, String>,
+{
+    let ctx = JobCtx {
+        db: db0.clone(),
+        job_id,
+        flag: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        done: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    };
+    let mut done = 0i64;
+    // 源整体繁忙（MB 5xx）：先等冷却结束再继续（不打断任务、不用人工恢复），
+    // 等超预算才收工置 paused。
+    let mut busy = false;
+    let mut waited_secs: u64 = 0;
+    let budget = std::env::var("MT_SCRAPE_WAIT_SECS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(900);
+    'items: for track_id in todo {
+        // 内层循环只处理一种竞态：tick 返回后、真正领取前又被暂停。
+        // 此时回到 tick 等恢复，不能 `continue` 掉当前 track_id（会漏项）。
+        loop {
+            if ctx.tick() == JobFlow::Cancelled {
+                break 'items;
+            }
+            let status: String = {
+                let Ok(conn) = db0.lock() else { break 'items };
+                conn.query_row(
+                    "SELECT status FROM job WHERE id = ?1",
+                    params![job_id],
+                    |r| r.get(0),
+                )
+                .unwrap_or_else(|_| "running".into())
+            };
+            match status.as_str() {
+                "running" => break,
+                "paused" => continue,
+                _ => break 'items,
+            }
+        }
+        // 繁忙时在同一个曲目上重试：等冷却结束再打，而不是整批退出
+        let wait_ctx = ctx.clone();
+        let Some(outcome) = with_busy_retry(
+            || {
+                let Ok(conn) = db0.lock() else {
+                    return Err("数据库暂时不可用".to_string());
+                };
+                propose(&conn, track_id, min_score, true)
+            },
+            |secs| std::thread::sleep(std::time::Duration::from_secs(secs)),
+            move || wait_ctx.tick() == JobFlow::Continue,
+            |waited| {
+                tracing::info!(track_id, waited, "scrape-recheck 源繁忙，等待冷却后重试");
+                if let Ok(conn) = db0.lock() {
+                    let _ = conn.execute(
+                        "UPDATE job SET error = ?2, heartbeat_at = unixepoch() WHERE id = ?1",
+                        params![
+                            job_id,
+                            format!("数据源繁忙，等待冷却后继续（已等 {waited} 秒）")
+                        ],
+                    );
+                }
+            },
+            mt_sources::retry::busy_remaining,
+            budget,
+        ) else {
+            break 'items;
+        };
+        waited_secs = waited_secs.saturating_add(1);
+
+        let (payload, score) = match outcome {
+            Ok(out) => {
+                let mut v = out.to_payload();
+                v["rechecked"] = serde_json::json!(true);
+                v["at"] = serde_json::json!(
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0)
+                );
+                (v.to_string(), out.score)
+            }
+            Err(e) if is_busy_error(&e) => {
+                // 源整体繁忙：这一首不是"刮削失败"，保持 pending 等恢复后重查，
+                // 并跳出循环（继续打只会白等到冷却结束）。
+                tracing::warn!(track_id, error = %e, "scrape-recheck 源繁忙，暂停本轮");
+                busy = true;
+                (
+                    serde_json::json!({
+                        "ok": false, "error": true, "proposals": [], "reason": e,
+                        "retryable": true
+                    })
+                    .to_string(),
+                    None,
+                )
+            }
+            Err(e) => {
+                tracing::warn!(track_id, error = %e, "scrape-recheck item failed");
+                (
+                    serde_json::json!({ "ok": false, "error": true, "proposals": [], "reason": e })
+                        .to_string(),
+                    None,
+                )
+            }
+        };
+        if let Ok(conn) = db0.lock() {
+            // 和 worker / 手动查询用同一个状态函数：ok=false 但 proposals 非空
+            // 是 Review 建议（pending），不是 failed。
+            let parsed = serde_json::from_str::<serde_json::Value>(&payload)
+                .unwrap_or(serde_json::Value::Null);
+            let fp_miss = parsed
+                .get("fingerprint_miss")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let status = if busy {
+                "pending"
+            } else {
+                proposal_status(&parsed)
+            };
+            let _ = conn.execute(
+                "INSERT INTO scrape_proposal (track_id, status, score, payload, retry_count, next_retry_at, fp_miss_retried, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, 0, 0, 0, unixepoch())
+                 ON CONFLICT(track_id) DO UPDATE SET
+                   status = excluded.status, score = excluded.score,
+                   payload = excluded.payload,
+                   retry_count = CASE WHEN excluded.status = 'failed'
+                                      THEN scrape_proposal.retry_count + 1 ELSE 0 END,
+                   next_retry_at = 0,
+                   fp_miss_retried = CASE WHEN excluded.status = 'noop' AND ?5
+                                          THEN 1 ELSE 0 END,
+                   updated_at = unixepoch()",
+                params![track_id, status, score, payload, fp_miss],
+            );
+            done += 1;
+            let _ = conn.execute(
+                "UPDATE job SET progress = ?2, heartbeat_at = unixepoch() WHERE id = ?1",
+                params![job_id, done],
+            );
+        }
+        if busy {
+            break;
+        }
+    }
+    if let Ok(conn) = db0.lock() {
+        let _ = finish_recheck_job(&conn, job_id, waited_secs, busy);
+    }
+    tracing::info!(job_id, done, "scrape-recheck finished");
+}
+
 /// 批量强制重查：把此前「没匹配到」的曲目忽略缓存重新查一遍。
 /// 交给后台任务，避免逐首点击；结果照常写成建议记录。
 pub(crate) async fn api_scrape_recheck(State(st): State<AppState>) -> Response {
@@ -95,162 +292,7 @@ pub(crate) async fn api_scrape_recheck(State(st): State<AppState>) -> Response {
             );
             conn.last_insert_rowid()
         };
-        let mut done = 0i64;
-        // 源整体繁忙（MB 5xx）：先等冷却结束再继续（不打断任务、不用人工恢复），
-        // 等超预算才收工置 paused。
-        let mut busy = false;
-        let mut waited_secs: u64 = 0;
-        let budget = std::env::var("MT_SCRAPE_WAIT_SECS")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-            .unwrap_or(900);
-        for track_id in todo {
-            let status: String = {
-                let Ok(conn) = db0.lock() else { break };
-                conn.query_row(
-                    "SELECT status FROM job WHERE id = ?1",
-                    params![job_id],
-                    |r| r.get(0),
-                )
-                .unwrap_or_else(|_| "running".into())
-            };
-            if status != "running" {
-                break;
-            }
-            // 繁忙时在同一个曲目上重试：等冷却结束再打，而不是整批退出
-            let Some(outcome) = with_busy_retry(
-                || {
-                    let Ok(conn) = db0.lock() else {
-                        return Err("数据库暂时不可用".to_string());
-                    };
-                    propose_one(&conn, track_id, min_score, true)
-                },
-                |secs| std::thread::sleep(std::time::Duration::from_secs(secs)),
-                || {
-                    db0.lock()
-                        .ok()
-                        .and_then(|conn| {
-                            conn.query_row(
-                                "SELECT status FROM job WHERE id = ?1",
-                                params![job_id],
-                                |r| r.get::<_, String>(0),
-                            )
-                            .ok()
-                        })
-                        .map(|st| st == "running")
-                        .unwrap_or(false)
-                },
-                |waited| {
-                    tracing::info!(track_id, waited, "scrape-recheck 源繁忙，等待冷却后重试");
-                    if let Ok(conn) = db0.lock() {
-                        let _ = conn.execute(
-                            "UPDATE job SET error = ?2, heartbeat_at = unixepoch() WHERE id = ?1",
-                            params![
-                                job_id,
-                                format!("数据源繁忙，等待冷却后继续（已等 {waited} 秒）")
-                            ],
-                        );
-                    }
-                },
-                mt_sources::retry::busy_remaining,
-                budget,
-            ) else {
-                break;
-            };
-            waited_secs = waited_secs.saturating_add(1);
-
-            let (payload, score) = match outcome {
-                Ok(out) => {
-                    let mut v = out.to_payload();
-                    v["rechecked"] = serde_json::json!(true);
-                    v["at"] = serde_json::json!(
-                        std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .map(|d| d.as_secs())
-                            .unwrap_or(0)
-                    );
-                    (v.to_string(), out.score)
-                }
-                Err(e) if is_busy_error(&e) => {
-                    // 源整体繁忙：这一首不是"刮削失败"，保持 pending 等恢复后重查，
-                    // 并跳出循环（继续打只会白等到冷却结束）。
-                    tracing::warn!(track_id, error = %e, "scrape-recheck 源繁忙，暂停本轮");
-                    busy = true;
-                    (
-                        serde_json::json!({
-                            "ok": false, "error": true, "proposals": [], "reason": e,
-                            "retryable": true
-                        })
-                        .to_string(),
-                        None,
-                    )
-                }
-                Err(e) => {
-                    tracing::warn!(track_id, error = %e, "scrape-recheck item failed");
-                    (
-                        serde_json::json!({ "ok": false, "error": true, "proposals": [], "reason": e })
-                            .to_string(),
-                        None,
-                    )
-                }
-            };
-            if let Ok(conn) = db0.lock() {
-                // 和 worker / 手动查询用同一个状态函数：ok=false 但 proposals 非空
-                // 是 Review 建议（pending），不是 failed。
-                let parsed = serde_json::from_str::<serde_json::Value>(&payload)
-                    .unwrap_or(serde_json::Value::Null);
-                let fp_miss = parsed
-                    .get("fingerprint_miss")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-                let status = if busy {
-                    "pending"
-                } else {
-                    proposal_status(&parsed)
-                };
-                let _ = conn.execute(
-                    "INSERT INTO scrape_proposal (track_id, status, score, payload, retry_count, next_retry_at, fp_miss_retried, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, 0, 0, 0, unixepoch())
-                     ON CONFLICT(track_id) DO UPDATE SET
-                       status = excluded.status, score = excluded.score,
-                       payload = excluded.payload,
-                       retry_count = CASE WHEN excluded.status = 'failed'
-                                          THEN scrape_proposal.retry_count + 1 ELSE 0 END,
-                       next_retry_at = 0,
-                       fp_miss_retried = CASE WHEN excluded.status = 'noop' AND ?5
-                                              THEN 1 ELSE 0 END,
-                       updated_at = unixepoch()",
-                    params![track_id, status, score, payload, fp_miss],
-                );
-                done += 1;
-                let _ = conn.execute(
-                    "UPDATE job SET progress = ?2, heartbeat_at = unixepoch() WHERE id = ?1",
-                    params![job_id, done],
-                );
-            }
-            if busy {
-                break;
-            }
-        }
-        if let Ok(conn) = db0.lock() {
-            if busy {
-                // 让用户/调度器看到原因，并可稍后继续
-                let _ = conn.execute(
-                    "UPDATE job SET status = 'paused',
-                     error = 'MusicBrainz 繁忙，等待 ' || ?2 || ' 秒仍未恢复，已暂停；稍后重新运行本任务即可继续',
-                     heartbeat_at = unixepoch() WHERE id = ?1",
-                    params![job_id, waited_secs as i64],
-                );
-            } else {
-                let _ = conn.execute(
-                    "UPDATE job SET status = CASE WHEN status = 'paused' THEN 'paused' ELSE 'done' END,
-                     error = CASE WHEN ?2 > 0 THEN NULL ELSE error END,
-                     heartbeat_at = unixepoch() WHERE id = ?1",
-                    params![job_id, waited_secs as i64],
-                );
-            }
-        }
-        tracing::info!(job_id, done, "scrape-recheck finished");
+        run_recheck_worker(db0, job_id, todo, min_score, propose_one);
     });
     Json(serde_json::json!({ "ok": true, "queued": total, "job": "scrape-recheck" }))
         .into_response()
@@ -379,9 +421,21 @@ pub(crate) async fn api_scrape_apply_all(State(st): State<AppState>) -> Response
             );
             conn.last_insert_rowid()
         };
+        // 手动建行也要走统一生命周期：暂停时 tick 原地等待，恢复后继续；
+        // 取消才退出。直接 break 会让 resume 只改库状态、没人续跑（#418）。
+        let ctx = JobCtx {
+            db: db.clone(),
+            job_id,
+            flag: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            done: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        };
         let mut failed_items = 0i64;
         let mut processed = 0i64;
         loop {
+            if ctx.tick() == JobFlow::Cancelled {
+                tracing::info!(job_id, "scrape-apply cancelled");
+                break;
+            }
             // 暂停/取消：读 job 状态
             let (status, keys): (String, Vec<(i64, String, f64)>) = {
                 let Ok(conn) = db.lock() else { break };
@@ -412,9 +466,14 @@ pub(crate) async fn api_scrape_apply_all(State(st): State<AppState>) -> Response
                 }
                 (st, list)
             };
-            if status != "running" {
-                tracing::info!(job_id, status = %status, "scrape-apply stopped");
-                break;
+            match status.as_str() {
+                "running" => {}
+                // tick 与读状态之间被暂停：回到 tick 等待，不丢在飞的这一轮。
+                "paused" => continue,
+                _ => {
+                    tracing::info!(job_id, status = %status, "scrape-apply stopped");
+                    break;
+                }
             }
             // cap 是本批硬停止条件：不论前面是成功还是失败，都不再领取新任务。
             // 放在取消判断之后：用户已取消时不能把 job 覆盖回 done/failed。
@@ -428,6 +487,10 @@ pub(crate) async fn api_scrape_apply_all(State(st): State<AppState>) -> Response
                         |r| r.get(0),
                     )
                     .unwrap_or_else(|_| "running".to_string());
+                if current_status == "paused" {
+                    drop(conn);
+                    continue;
+                }
                 if current_status != "running" {
                     break;
                 }
@@ -447,6 +510,20 @@ pub(crate) async fn api_scrape_apply_all(State(st): State<AppState>) -> Response
             let Some((track_id, value, score)) = keys.into_iter().next() else {
                 // 队列跑空：只有全部成功才算完成，有失败就如实标记 failed
                 let Ok(conn) = db.lock() else { break };
+                let current_status: String = conn
+                    .query_row(
+                        "SELECT status FROM job WHERE id = ?1",
+                        params![job_id],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or_else(|_| "running".to_string());
+                if current_status == "paused" {
+                    drop(conn);
+                    continue;
+                }
+                if current_status != "running" {
+                    break;
+                }
                 let final_status = batch_final_status(failed_items);
                 let _ = conn.execute(
                     "UPDATE job SET status = ?2, total = ?3, error = ?4, heartbeat_at = unixepoch()
@@ -2386,6 +2463,91 @@ mod tests {
         }
     }
 
+    /// recheck 生命周期用例的假提案：不碰网络，只产出带建议的 pending 结果。
+    fn fake_recheck_outcome(track_id: i64) -> ProposeOutcome {
+        ProposeOutcome {
+            ok: false,
+            score: Some(0.9),
+            proposals: vec![musicbrainz::Proposal {
+                script_only: false,
+                field: "title".into(),
+                from: Some("旧标题".into()),
+                to: format!("t{track_id}-title"),
+                source: "qq".into(),
+                alternatives: Vec::new(),
+            }],
+            evidence: Vec::new(),
+            reason: Some("recheck test".into()),
+            fingerprint_miss: false,
+            margin: None,
+            ambiguous: None,
+            top_score: None,
+            second_score: None,
+        }
+    }
+
+    /// scrape-recheck 生命周期夹具：内存库 + 3 首待重查曲目 + 一条 running 任务。
+    fn recheck_fixture() -> (
+        std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>,
+        i64,
+        Vec<i64>,
+    ) {
+        let conn = mt_db::open_migrated(":memory:").expect("内存库应可迁移");
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/music')",
+            [],
+        )
+        .unwrap();
+        for id in 1..=3i64 {
+            conn.execute(
+                "INSERT INTO track (id, library_id, rel_path, path_key)
+                 VALUES (?1, 1, ?2, ?2)",
+                params![id, format!("t{id}.mp3")],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO job (kind, status, progress, total, heartbeat_at)
+             VALUES ('scrape-recheck', 'running', 0, 3, unixepoch())",
+            [],
+        )
+        .unwrap();
+        let job_id = conn.last_insert_rowid();
+        (
+            std::sync::Arc::new(std::sync::Mutex::new(conn)),
+            job_id,
+            vec![1, 2, 3],
+        )
+    }
+
+    fn set_job_status(
+        db: &std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>,
+        job_id: i64,
+        status: &str,
+    ) {
+        db.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .execute(
+                "UPDATE job SET status=?2, updated_at=unixepoch() WHERE id=?1",
+                params![job_id, status],
+            )
+            .unwrap();
+    }
+
+    fn recheck_job_state(
+        db: &std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>,
+        job_id: i64,
+    ) -> (String, i64, i64) {
+        db.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .query_row(
+                "SELECT status, progress, total FROM job WHERE id=?1",
+                params![job_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap()
+    }
+
     fn tag_db(rows: &[(i64, &str, &str)]) -> rusqlite::Connection {
         let c = rusqlite::Connection::open_in_memory().unwrap();
         c.execute_batch(
@@ -3740,6 +3902,206 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// #418（scrape-apply）：暂停后线程不得退出；resume 后剩余 pending 必须
+    /// 处理完，进度不倒退，已完成项不重做。既有暂停用例只断言「暂停时冻结」，
+    /// 这里补上恢复续跑这条真实用户路径。
+    #[tokio::test]
+    async fn apply_all_pause_then_resume_finishes_remaining_without_redoing() {
+        use crate::routes::jobs::{job_pause, job_resume};
+        use axum::body::to_bytes;
+        use axum::extract::Path as AxumPath;
+
+        let tracks: Vec<(i64, f64)> = (1..=6)
+            .map(|id| (id, 1.0 - (id - 1) as f64 * 0.01))
+            .collect();
+        let fx = apply_fixture("resume", &tracks).await;
+        let res = api_scrape_apply_all(State(fx.st.clone())).await;
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(res.into_body(), 1_000_000).await.unwrap()).unwrap();
+        assert_eq!(body["queued"], 6, "夹具 6 首都应进本批：{body}");
+
+        let (job_id, _, _) = wait_new_apply_job(&fx.st.db);
+        wait_until(
+            || latest_apply_job(&fx.st.db).is_some_and(|j| j.1 == "running" && j.2 >= 1),
+            "第一首处理完成（progress ≥ 1）",
+        );
+        let code = job_pause(State(fx.st.clone()), AxumPath(job_id as i32)).await;
+        assert_eq!(code, StatusCode::NO_CONTENT);
+        let (status, progress_at_pause, total, _) =
+            wait_apply_job_terminal(&fx.st.db, job_id, &["paused", "done", "failed"]);
+        assert_eq!(status, "paused", "暂停后作业必须停在 paused");
+        assert!(
+            progress_at_pause < total,
+            "暂停必须发生在整批跑完之前：{progress_at_pause}/{total}"
+        );
+
+        // 观察窗：暂停期间线程若已退出/继续跑，进度或状态会在这里变化。
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let (_, status, progress, _, _) = latest_apply_job(&fx.st.db).unwrap();
+        assert_eq!(status, "paused", "暂停期间状态必须冻结");
+        assert_eq!(progress, progress_at_pause, "暂停期间进度必须冻结");
+
+        let code = job_resume(State(fx.st.clone()), AxumPath(job_id as i32)).await;
+        assert_eq!(code, StatusCode::NO_CONTENT);
+        let (final_status, final_progress, final_total, error) =
+            wait_apply_job_terminal(&fx.st.db, job_id, &["done", "failed"]);
+        assert_eq!(final_status, "done", "恢复后应正常跑完：{error}");
+        assert_eq!(
+            (final_progress, final_total),
+            (total, total),
+            "恢复后剩余项必须全部处理完"
+        );
+        assert!(
+            final_progress >= progress_at_pause,
+            "进度不得倒退：暂停时={progress_at_pause}，终态={final_progress}"
+        );
+
+        let statuses = proposal_statuses(&fx.st.db);
+        assert_eq!(
+            statuses.iter().filter(|(_, s)| s == "accepted").count() as i64,
+            total,
+            "恢复后所有曲目都应 accepted：{statuses:?}"
+        );
+        assert_eq!(proposal_status_count(&fx.st.db, "pending"), 0);
+        assert_eq!(proposal_status_count(&fx.st.db, "applying"), 0);
+        for track_id in 1..=total {
+            assert_eq!(
+                tag_version_count(&fx.st.db, track_id),
+                1,
+                "曲目 {track_id} 只应写一条版本（恢复不得重做已完成项）"
+            );
+            assert_eq!(
+                tag_title(&fx.st.db, track_id),
+                Some(format!("t{track_id}-title")),
+                "曲目 {track_id} 的标签必须真的写入"
+            );
+        }
+    }
+
+    /// #418（scrape-recheck）：暂停后线程不得退出；恢复后剩余项要全部跑完，
+    /// 已完成项不重做。假 propose 在第一首阻塞，保证暂停发生在「第一首在飞、
+    /// 后面还有两项」的确定时点，不靠网络/时序碰运气。
+    #[test]
+    fn recheck_pause_then_resume_processes_remaining_without_rework() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let (db, job_id, todo) = recheck_fixture();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let worker_db = db.clone();
+        let handle = std::thread::spawn(move || {
+            run_recheck_worker(
+                worker_db,
+                job_id,
+                todo,
+                0.85,
+                move |conn, track_id, _min_score, _force| {
+                    if track_id == 1 {
+                        started_tx.send(()).unwrap();
+                        // 模拟用户在 propose（在飞项）期间点暂停：worker 此时持有
+                        // DB 锁，测试线程拿不到锁，必须在注入的 propose 里改状态。
+                        conn.execute(
+                            "UPDATE job SET status='paused', updated_at=unixepoch() WHERE id=?1",
+                            params![job_id],
+                        )
+                        .unwrap();
+                        release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                    }
+                    Ok(fake_recheck_outcome(track_id))
+                },
+            );
+        });
+
+        started_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("第一首应进入 propose");
+        release_tx.send(()).unwrap();
+        wait_until(
+            || recheck_job_state(&db, job_id) == ("paused".to_string(), 1, 3),
+            "第一首完成且作业停在 paused",
+        );
+        // 观察窗：暂停期间进度不得继续前进（防线程已经悄悄跑完造成假绿）。
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(
+            recheck_job_state(&db, job_id),
+            ("paused".to_string(), 1, 3),
+            "暂停期间进度必须冻结"
+        );
+
+        set_job_status(&db, job_id, "running");
+        wait_until(
+            || recheck_job_state(&db, job_id) == ("done".to_string(), 3, 3),
+            "恢复后剩余两项应跑完并收尾为 done",
+        );
+        handle.join().unwrap();
+        assert_eq!(proposal_status_count(&db, "pending"), 3);
+        assert_eq!(
+            proposal_statuses(&db).len(),
+            3,
+            "已完成项不得重做，也不得漏项"
+        );
+    }
+
+    /// #419（scrape-recheck）：取消后在收尾 SQL 处必须保留 cancelled，
+    /// 不能被改写成 done；观察窗内终态稳定，剩余项不再处理。
+    #[test]
+    fn recheck_cancel_terminal_survives_observation_window() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let (db, job_id, todo) = recheck_fixture();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let worker_db = db.clone();
+        let handle = std::thread::spawn(move || {
+            run_recheck_worker(
+                worker_db,
+                job_id,
+                todo,
+                0.85,
+                move |conn, track_id, _min_score, _force| {
+                    if track_id == 1 {
+                        started_tx.send(()).unwrap();
+                        // 取消同样发生在第一首在飞期间；worker 持有 DB 锁，由注入的
+                        // propose 直接落库，精确复现「取消后收尾 SQL 覆盖终态」。
+                        conn.execute(
+                            "UPDATE job SET status='cancelled', updated_at=unixepoch() WHERE id=?1",
+                            params![job_id],
+                        )
+                        .unwrap();
+                        release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                    }
+                    Ok(fake_recheck_outcome(track_id))
+                },
+            );
+        });
+
+        started_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("第一首应进入 propose");
+        release_tx.send(()).unwrap();
+        handle.join().unwrap();
+
+        assert_eq!(
+            recheck_job_state(&db, job_id).0,
+            "cancelled",
+            "取消是用户显式动作，收尾 SQL 不得把终态改写成 done"
+        );
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(
+            recheck_job_state(&db, job_id).0,
+            "cancelled",
+            "观察窗内终态必须稳定为 cancelled"
+        );
+        assert_eq!(
+            recheck_job_state(&db, job_id),
+            ("cancelled".to_string(), 1, 3),
+            "取消后不得继续处理剩余曲目"
+        );
+        assert_eq!(proposal_status_count(&db, "pending"), 1);
     }
 
     /// #106 AC2（失败隔离）：单曲写入失败只标记该曲 failed，不得终止整批；

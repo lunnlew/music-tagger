@@ -318,6 +318,115 @@ fn content_path_for(rel: &str, from_index: bool) -> &str {
     }
 }
 
+/// 常驻刮削 worker 的下一项闸门：暂停/取消后不再领取新曲目。
+///
+/// 取消只写 job 表（`JobHub::cancel` 对未注册任务落库），所以 worker 每轮
+/// 都要先看最新 scrape 任务的状态。以前完全没有这一步：cancel 后的下一次
+/// 进度写又会把状态覆盖回 running，worker 继续处理下一首（#420）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScrapeWorkerGate {
+    Run,
+    Wait,
+}
+
+fn scrape_worker_gate(conn: &Connection) -> ScrapeWorkerGate {
+    match conn.query_row(
+        "SELECT status FROM job WHERE kind = 'scrape' ORDER BY id DESC LIMIT 1",
+        [],
+        |r| r.get::<_, String>(0),
+    ) {
+        Ok(status) if status == "paused" || status == "cancelled" => ScrapeWorkerGate::Wait,
+        _ => ScrapeWorkerGate::Run,
+    }
+}
+
+/// 复用最近一条 scrape 任务；没有就新建。与原来的查询/插入语义一致。
+fn ensure_scrape_job(conn: &Connection) -> rusqlite::Result<i64> {
+    match conn.query_row(
+        "SELECT id FROM job WHERE kind = 'scrape' ORDER BY id DESC LIMIT 1",
+        [],
+        |r| r.get(0),
+    ) {
+        Ok(id) => Ok(id),
+        Err(_) => {
+            conn.execute(
+                "INSERT INTO job (kind, status, progress, total, heartbeat_at)
+                 VALUES ('scrape', 'running', 0, 0, unixepoch())",
+                [],
+            )?;
+            Ok(conn.last_insert_rowid())
+        }
+    }
+}
+
+/// 写常驻刮削进度；同时保住 paused/cancelled 终态。
+///
+/// 原 SQL 是 `CASE WHEN status='paused' THEN 'paused' ELSE 'running' END`，
+/// 取消后下一首的进度写会把 cancelled 覆盖回 running（#420）。队列跑空时的
+/// done 收尾也必须保留这两个用户显式状态。
+fn scrape_job_write_progress(
+    conn: &Connection,
+    job_id: i64,
+    processed: i64,
+    total: i64,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE job SET
+           status = CASE WHEN status IN ('paused', 'cancelled') THEN status ELSE 'running' END,
+           progress = ?2, total = ?3, heartbeat_at = unixepoch()
+         WHERE id = ?1",
+        params![job_id, processed, total],
+    )?;
+    if processed >= total {
+        conn.execute(
+            "UPDATE job SET
+               status = CASE WHEN status IN ('paused', 'cancelled') THEN status ELSE 'done' END,
+               heartbeat_at = unixepoch()
+             WHERE id = ?1",
+            params![job_id],
+        )?;
+    }
+    Ok(())
+}
+
+/// 挑选下一首待刮削曲目；暂停/取消时返回 None（worker 低频轮询等待恢复）。
+///
+/// 选队 SQL 与拆分前逐字一致：有指纹的优先，无指纹的随后；failed 退避未到、
+/// noop 已重排过的不再进队。
+fn scrape_worker_next_track(
+    conn: &Connection,
+    shards: i64,
+    shard: i64,
+    scope: &str,
+) -> Option<i64> {
+    if scrape_worker_gate(conn) == ScrapeWorkerGate::Wait {
+        return None;
+    }
+    conn.query_row(
+        "SELECT t.id FROM track t
+         LEFT JOIN fingerprint f ON f.track_id = t.id AND f.kind = 'chromaprint'
+         WHERE t.id % ?1 = ?2
+           AND (?3 = '' OR t.rel_path LIKE ?3 || '%')
+           AND (
+             NOT EXISTS (SELECT 1 FROM scrape_proposal sp WHERE sp.track_id = t.id)
+             OR EXISTS (SELECT 1 FROM scrape_proposal sp
+                        WHERE sp.track_id = t.id
+                          AND (
+                            (sp.status = 'failed'
+                             AND sp.retry_count < 5
+                             AND sp.next_retry_at <= unixepoch())
+                            OR (sp.status = 'noop'
+                                AND sp.fp_miss_retried = 0
+                                AND json_extract(sp.payload, '$.fingerprint_miss') = 1)
+                          ))
+           )
+         ORDER BY (f.track_id IS NULL), t.id LIMIT 1",
+        params![shards, shard, scope],
+        |r| r.get(0),
+    )
+    .ok()
+}
+
 pub async fn run_server(
     addr: SocketAddr,
     data_dir: PathBuf,
@@ -1262,39 +1371,7 @@ pub async fn run_server_with_hooks(
                             }
                         };
                         let scope = scope_prefix(&conn);
-                        conn.query_row(
-                            // LEFT JOIN：无 Chromaprint 指纹的曲目**也要排上队**。
-                            //
-                            // 原来这里是 `FROM fingerprint f JOIN track t`（必须有指纹），
-                            // 于是指纹 worker 还没算到的那 7 万首永远不会被自动匹配——
-                            // NAS 实测：指纹只算了 32 首时匹配 worker 就已经闲着了，
-                            // 200 首抽样只有 1 首匹配成功（覆盖率 0.5%），其中 97 首
-                            // 的失败理由是「还没有 Chromaprint 指纹」。
-                            //
-                            // 排序：有指纹的在前（走 AcoustID，快且准），没有指纹的随后
-                            //（走文件名/文本搜索，慢但也有产出）。
-                            "SELECT t.id FROM track t
-                     LEFT JOIN fingerprint f ON f.track_id = t.id AND f.kind = 'chromaprint'
-                     WHERE t.id % ?1 = ?2
-                       AND (?3 = '' OR t.rel_path LIKE ?3 || '%')
-                       AND (
-                         NOT EXISTS (SELECT 1 FROM scrape_proposal sp WHERE sp.track_id = t.id)
-                         OR EXISTS (SELECT 1 FROM scrape_proposal sp
-                                    WHERE sp.track_id = t.id
-                                      AND (
-                                        (sp.status = 'failed'
-                                         AND sp.retry_count < 5
-                                         AND sp.next_retry_at <= unixepoch())
-                                        OR (sp.status = 'noop'
-                                            AND sp.fp_miss_retried = 0
-                                            AND json_extract(sp.payload, '$.fingerprint_miss') = 1)
-                                      ))
-                       )
-                     ORDER BY (f.track_id IS NULL), t.id LIMIT 1",
-                            params![shards, shard, scope],
-                            |r| r.get(0),
-                        )
-                        .ok()
+                        scrape_worker_next_track(&conn, shards, shard, &scope)
                     };
                     let Some(track_id) = next else {
                         // 没有待处理项：低频轮询，等新的扫描结果
@@ -1420,45 +1497,21 @@ pub async fn run_server_with_hooks(
                                 |r| r.get(0),
                             )
                             .unwrap_or(0);
-                        // 复用同一条 scrape 任务（没有就建），避免每首新建一行
-                        let job_id: i64 = match conn.query_row(
-                            "SELECT id FROM job WHERE kind = 'scrape' ORDER BY id DESC LIMIT 1",
-                            [],
-                            |r| r.get(0),
-                        ) {
-                            Ok(id) => id,
-                            Err(_) => {
-                                let _ = conn.execute(
-                                    "INSERT INTO job (kind, status, progress, total, heartbeat_at)
-                             VALUES ('scrape', 'running', 0, 0, unixepoch())",
-                                    [],
-                                );
-                                conn.last_insert_rowid()
-                            }
-                        };
-                        let _ = conn.execute(
-                            "UPDATE job SET
-                        status = CASE WHEN status = 'paused' THEN 'paused' ELSE 'running' END,
-                        progress = ?2, total = ?3, heartbeat_at = unixepoch()
-                     WHERE id = ?1",
-                            params![job_id, processed, total],
-                        );
-                        // 队列跑空时收尾，任务中心显示为已完成
-                        if processed >= total {
-                            let _ = conn.execute(
-                        "UPDATE job SET status = CASE WHEN status = 'paused' THEN 'paused' ELSE 'done' END,
-                         heartbeat_at = unixepoch() WHERE id = ?1",
-                        params![job_id],
-                    );
+                        // 复用同一条 scrape 任务（没有就建），避免每首新建一行。
+                        // 进度写保住 cancelled/paused：取消后不得把终态改回 running。
+                        let job_id = ensure_scrape_job(&conn).ok();
+                        if let Some(job_id) = job_id {
+                            let _ = scrape_job_write_progress(&conn, job_id, processed, total);
                         }
                         // 暂停：等用户恢复（现有 /api/jobs/{id}/pause|resume）
-                        let paused: bool = conn
-                            .query_row(
+                        let paused: bool = job_id.is_some_and(|id| {
+                            conn.query_row(
                                 "SELECT status = 'paused' FROM job WHERE id = ?1",
-                                params![job_id],
+                                params![id],
                                 |r| r.get(0),
                             )
-                            .unwrap_or(false);
+                            .unwrap_or(false)
+                        });
                         drop(conn);
                         if paused {
                             std::thread::sleep(std::time::Duration::from_secs(5));
@@ -1564,6 +1617,107 @@ pub(crate) fn api_err(status: StatusCode, code: u32, msg: impl Into<String>) -> 
         }),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod scrape_lifecycle_tests {
+    use super::*;
+
+    fn job_status(conn: &Connection, job_id: i64) -> String {
+        conn.query_row("SELECT status FROM job WHERE id=?1", params![job_id], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    }
+
+    fn insert_job(conn: &Connection, status: &str) -> i64 {
+        conn.execute(
+            "INSERT INTO job (kind, status, progress, total, heartbeat_at)
+             VALUES ('scrape', ?1, 0, 10, unixepoch())",
+            params![status],
+        )
+        .unwrap();
+        conn.last_insert_rowid()
+    }
+
+    /// #420：临时探针已实测旧 SQL 会把 cancelled 覆盖成 running；本用例锁死修复：
+    /// 进度写与队列跑空收尾都不得把 cancelled/paused 复活成 running/done。
+    #[test]
+    fn scrape_progress_write_keeps_cancelled_and_paused_terminal() {
+        let conn = mt_db::open_migrated(":memory:").expect("内存库应可迁移");
+
+        let cancelled = insert_job(&conn, "cancelled");
+        scrape_job_write_progress(&conn, cancelled, 3, 10).unwrap();
+        assert_eq!(
+            job_status(&conn, cancelled),
+            "cancelled",
+            "取消后的进度写不得把终态改回 running"
+        );
+        // 队列跑空也一样：不能从 cancelled 改写成 done。
+        scrape_job_write_progress(&conn, cancelled, 10, 10).unwrap();
+        assert_eq!(job_status(&conn, cancelled), "cancelled");
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert_eq!(
+            job_status(&conn, cancelled),
+            "cancelled",
+            "观察窗内终态必须稳定"
+        );
+
+        let paused = insert_job(&conn, "paused");
+        scrape_job_write_progress(&conn, paused, 4, 10).unwrap();
+        assert_eq!(job_status(&conn, paused), "paused");
+
+        let running = insert_job(&conn, "running");
+        scrape_job_write_progress(&conn, running, 4, 10).unwrap();
+        assert_eq!(job_status(&conn, running), "running");
+        scrape_job_write_progress(&conn, running, 10, 10).unwrap();
+        assert_eq!(
+            job_status(&conn, running),
+            "done",
+            "正常跑完仍应收尾为 done"
+        );
+    }
+
+    /// #420：取消/暂停后常驻 worker 不得再领取新曲目；恢复 running 后才能继续。
+    #[test]
+    fn scrape_worker_does_not_claim_new_track_after_cancel_or_pause() {
+        let conn = mt_db::open_migrated(":memory:").expect("内存库应可迁移");
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/music')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO track (id, library_id, rel_path, path_key)
+             VALUES (1, 1, 'a.mp3', 'a.mp3')",
+            [],
+        )
+        .unwrap();
+
+        let job = insert_job(&conn, "cancelled");
+        assert_eq!(
+            scrape_worker_next_track(&conn, 1, 0, ""),
+            None,
+            "取消后不得再领取新曲目"
+        );
+        assert_eq!(scrape_worker_gate(&conn), ScrapeWorkerGate::Wait);
+
+        conn.execute("UPDATE job SET status='paused' WHERE id=?1", params![job])
+            .unwrap();
+        assert_eq!(
+            scrape_worker_next_track(&conn, 1, 0, ""),
+            None,
+            "暂停后同样不得领取新曲目"
+        );
+
+        conn.execute("UPDATE job SET status='running' WHERE id=?1", params![job])
+            .unwrap();
+        assert_eq!(
+            scrape_worker_next_track(&conn, 1, 0, ""),
+            Some(1),
+            "恢复 running 后应继续领取"
+        );
+    }
 }
 
 #[cfg(test)]
