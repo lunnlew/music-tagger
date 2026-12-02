@@ -285,27 +285,6 @@ mod tests {
     /// 直接调用真实 handler 而非手工构造适配器：route 若写死 `enabled: true` 会在此变红。
     #[tokio::test]
     async fn providers_route_distinguishes_three_states_and_matches_unified_judgment() {
-        fn state_with(setup: impl FnOnce(&rusqlite::Connection)) -> AppState {
-            let conn = rusqlite::Connection::open_in_memory().unwrap();
-            conn.execute_batch(
-                "CREATE TABLE preference (key TEXT PRIMARY KEY, value TEXT NOT NULL,
-                                          updated_at INTEGER NOT NULL);",
-            )
-            .unwrap();
-            setup(&conn);
-            let db = Arc::new(Mutex::new(conn));
-            AppState {
-                data_dir: PathBuf::from("."),
-                db_path: PathBuf::from(":memory:"),
-                music_dir: None,
-                read_only: true,
-                db: db.clone(),
-                auth: Arc::new(crate::auth::Auth::new(None, None, true)),
-                jobs: crate::jobs::JobHub::new(db),
-                cancel: Arc::new(Mutex::new(std::collections::HashMap::new())),
-            }
-        }
-
         async fn discogs_view(st: &AppState) -> serde_json::Value {
             let res = api_source_providers(State(st.clone())).await;
             let body = to_bytes(res.into_body(), 1_000_000).await.unwrap();
@@ -402,10 +381,10 @@ mod tests {
     //   3)「关闭后零请求」跑在**真实生产门闩**上（可观测的请求计数）。
     // ------------------------------------------------------------------
 
-    /// 造一个只含 `preference` 表的内存库 + AppState。
+    /// 造一个只含 `preference` 表的内存库 + AppState（全模块共用）。
     /// provider 清单与统一判定只读 `preference`（sources JSON 与 Discogs
     /// 配置都存在这张表里），不需要完整 schema。
-    fn mem_state(setup: impl FnOnce(&rusqlite::Connection)) -> AppState {
+    fn state_with(setup: impl FnOnce(&rusqlite::Connection)) -> AppState {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "CREATE TABLE preference (key TEXT PRIMARY KEY, value TEXT NOT NULL,
@@ -424,15 +403,6 @@ mod tests {
             jobs: crate::jobs::JobHub::new(db),
             cancel: Arc::new(Mutex::new(std::collections::HashMap::new())),
         }
-    }
-
-    /// 走真实 handler 取 provider 清单。
-    async fn providers_items(st: &AppState) -> serde_json::Value {
-        let res = api_source_providers(State(st.clone())).await;
-        let body = to_bytes(res.into_body(), 1_000_000).await.unwrap();
-        let json: serde_json::Value = serde_json::from_slice(body.as_ref()).unwrap();
-        assert_eq!(json["ok"], true);
-        json["items"].clone()
     }
 
     /// 走**真实路由**（GET /api/sources/providers）取 provider 清单：线级契约。
@@ -470,7 +440,7 @@ mod tests {
     /// 加一个状态字段），这条断言会立刻显形，而不是悄悄多出一个没人审过的字段。
     #[tokio::test]
     async fn providers_route_wire_contract_pins_shape_order_and_descriptor_mapping() {
-        let st = mem_state(|_| {});
+        let st = state_with(|_| {});
         let items = providers_items_over_http(&st).await;
         let arr = items.as_array().unwrap();
         assert_eq!(arr.len(), 3, "清单必须列出注册表里的三个源");
@@ -545,7 +515,7 @@ mod tests {
     #[tokio::test]
     async fn providers_route_cannot_separate_missing_key_from_default_off_today() {
         // 未配置 key：开关开着但没填 token。
-        let missing_key = mem_state(|c| {
+        let missing_key = state_with(|c| {
             discogssource::save(
                 c,
                 &discogssource::Config {
@@ -556,10 +526,10 @@ mod tests {
             .unwrap();
         });
         // 默认关闭：从来没配过 Discogs（没有任何 preference 行）。
-        let default_off = mem_state(|_| {});
+        let default_off = state_with(|_| {});
 
-        let mk = item(&providers_items(&missing_key).await, "discogs").clone();
-        let df = item(&providers_items(&default_off).await, "discogs").clone();
+        let mk = item(&providers_items_over_http(&missing_key).await, "discogs").clone();
+        let df = item(&providers_items_over_http(&default_off).await, "discogs").clone();
 
         // 现状：清单里两者完全同形。
         assert_eq!(mk["enabled"], false);
@@ -600,7 +570,7 @@ mod tests {
     #[tokio::test]
     async fn providers_route_cannot_separate_explicit_off_from_default_off_today() {
         // 显式关闭：用户在设置里存了 token 且把开关关掉。
-        let explicit_off = mem_state(|c| {
+        let explicit_off = state_with(|c| {
             discogssource::save(
                 c,
                 &discogssource::Config {
@@ -611,7 +581,7 @@ mod tests {
             .unwrap();
         });
         // 默认关闭（有 token）：只写了 token，开关行从未写过 = 用户没动过开关。
-        let default_off = mem_state(|c| {
+        let default_off = state_with(|c| {
             c.execute(
                 "INSERT INTO preference (key, value, updated_at) VALUES (?1, ?2, 0)",
                 rusqlite::params![discogssource::KEY_TOKEN, "tok-default-off"],
@@ -619,8 +589,8 @@ mod tests {
             .unwrap();
         });
 
-        let eo = item(&providers_items(&explicit_off).await, "discogs").clone();
-        let df = item(&providers_items(&default_off).await, "discogs").clone();
+        let eo = item(&providers_items_over_http(&explicit_off).await, "discogs").clone();
+        let df = item(&providers_items_over_http(&default_off).await, "discogs").clone();
 
         assert_eq!(eo["enabled"], false);
         assert_eq!(df["enabled"], false);
@@ -661,9 +631,9 @@ mod tests {
     #[tokio::test]
     async fn providers_route_default_off_itself_has_two_shapes_depending_on_token() {
         // 默认关闭 · 从没配过（库里没有任何 Discogs 行）。
-        let never = mem_state(|_| {});
+        let never = state_with(|_| {});
         // 默认关闭 · 只写了 token，开关行从未写过（用户没动过开关）。
-        let token_only = mem_state(|c| {
+        let token_only = state_with(|c| {
             c.execute(
                 "INSERT INTO preference (key, value, updated_at) VALUES (?1, ?2, 0)",
                 rusqlite::params![discogssource::KEY_TOKEN, "tok-token-only"],
@@ -671,7 +641,7 @@ mod tests {
             .unwrap();
         });
         // 显式关闭：用户在设置里存了 token 且把开关关掉。
-        let explicit_off = mem_state(|c| {
+        let explicit_off = state_with(|c| {
             discogssource::save(
                 c,
                 &discogssource::Config {
@@ -682,9 +652,9 @@ mod tests {
             .unwrap();
         });
 
-        let never_v = item(&providers_items(&never).await, "discogs").clone();
-        let token_only_v = item(&providers_items(&token_only).await, "discogs").clone();
-        let explicit_v = item(&providers_items(&explicit_off).await, "discogs").clone();
+        let never_v = item(&providers_items_over_http(&never).await, "discogs").clone();
+        let token_only_v = item(&providers_items_over_http(&token_only).await, "discogs").clone();
+        let explicit_v = item(&providers_items_over_http(&explicit_off).await, "discogs").clone();
 
         // 三者都不可用。
         assert_eq!(never_v["enabled"], false);
@@ -746,7 +716,7 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         // MB 关闭（/api/sources 里的开关）
-        let off = mem_state(|c| {
+        let off = state_with(|c| {
             let mut list = crate::sources::defaults();
             list[0].enabled = false; // MusicBrainz
             crate::sources::save(c, &list).unwrap();
@@ -798,7 +768,7 @@ mod tests {
         }
 
         // 对照组：MB 开启时同一 seam 必须真的出网 1 次。
-        let on = mem_state(|_| {});
+        let on = state_with(|_| {});
         let on_calls = Arc::new(AtomicUsize::new(0));
         {
             let conn = on.db.lock().unwrap_or_else(|e| e.into_inner());
