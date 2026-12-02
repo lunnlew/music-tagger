@@ -33,6 +33,12 @@ import {
  *     `setIdx((i) => i + 10)` 的文本 `"i+10"` 含 `"i+1"` ⇒ 步进被改成跳 10 条也不报警。
  *     现在取返回值表达式（含 `Math.min` / `Math.max` 等夹取包装的内层）与 `i + 1` / `i - 1`
  *     做归一化文本**相等**比较。
+ *   - **诱饵局部常量不算方向证据**（R430-L1）：块体里只有 `return` 的裸标识符实参**确由**
+ *     同一块的 `const` / `let` 绑定时才取该绑定的初始化式；其余 `const` / `let` 一律忽略。
+ *     `setIdx((i) => { const next = i + 1; return i + 10; })` 必红，
+ *     `const next = i + 1; return next` 仍绿。
+ *   - **真实源码的变异自检从 AST 取步进表达式**（R430-L2）：不再硬编码 `Math.min(i + 1, …)`
+ *     整段文本（合法重构会误红并掩盖方向 fail-open）；找不到时 `t.skip()` 并说明原因。
  *   - reasonLabel() 是纯函数，Node 24 的类型剥离让 .ts 可直接 import；
  *     「未知原因码兜底」用真正的运行时断言，而不是读源码文本。
  *   - 每条守卫都有自检夹具：删挂点 / 换常量 / 绕过 reasonLabel / 删守卫条件 /
@@ -344,14 +350,28 @@ function keyComparisons(root) {
  * 方向判定必须是**表达式相等**，不能是文本子串：`norm(...).includes("i+1")` 会让
  * `setIdx((i) => i + 10)` 通过（"i+10" 含 "i+1"），键盘步进被改成跳 10 条时守卫不响。
  *
+ * @returns {string[]} 归一化后的候选表达式文本（无空白）
+ */
+function directionExpressionsOf(node, sf) {
+  return directionNodesOf(node, sf).map((expression) => norm(expression, sf));
+}
+
+/**
+ * `setIdx(...)` 实参里决定步进的**表达式节点**（R424-L1 / R430-L1）。
+ *
  * 取表达式的方式：实参是箭头函数 / 函数表达式时，取其**返回值表达式**（简洁体直接取体，
  * 块体取第一个 `return` 的实参）；否则取实参本身。返回值外层再套 `Math.min` / `Math.max` /
  * `Math.trunc` 等**夹取包装**时，继续向下取第一层实参——步进方向由内层 `i ± 1` 决定。
  * 结果做**集合成员判断**（相等），`i + 10` / `i * 2` 之类一律不匹配。
  *
- * @returns {string[]} 归一化后的候选表达式文本（无空白）
+ * 块体里的 `const` / `let` **不是**方向证据（R430-L1）：只有当 `return` 的实参是**裸标识符**
+ * 且该标识符确由同一块内的 `const` / `let` 绑定时，才取那条绑定的初始化式；否则只收 `return`
+ * 的实参。此前把回调体里任意 `const` / `let` 初始化式都塞进候选集合，导致
+ * `setIdx((i) => { const next = i + 1; return i + 10; })` 的诱饵常量 `i+1` 让真正的 `i+10`
+ * 通过方向检查（评审 R430-L1）。现在该形态只收 `i+10` ⇒ 必红；合法的
+ * `const next = i + 1; return next` 仍取 `i+1` ⇒ 仍绿。
  */
-function directionExpressionsOf(node, sf) {
+function directionNodesOf(node, sf) {
   const out = [];
   const collect = (expression) => {
     if (!expression) return;
@@ -361,22 +381,39 @@ function directionExpressionsOf(node, sf) {
         collect(body);
         return;
       }
+      const bindings = new Map();
       for (const statement of body.statements) {
-        if (ts.isReturnStatement(statement) && statement.expression) {
-          collect(statement.expression);
-          return;
-        }
         if (ts.isVariableStatement(statement)) {
-          // `const next = i + 1; return next;` 这类写法：把绑定也当作候选，
-          // 但**只**在箭头体里（不外扩），避免把无关的局部常量当成方向证据。
-          for (const decl of statement.declarationList.declarations) {
-            if (decl.initializer) out.push(norm(decl.initializer, sf));
+          // 只认块作用域声明（const / let）；`var` 的再声明语义不同，不作为方向证据。
+          const blockScoped =
+            (statement.declarationList.flags &
+              (ts.NodeFlags.Const | ts.NodeFlags.Let)) !==
+            0;
+          if (!blockScoped) continue;
+          for (const declaration of statement.declarationList.declarations) {
+            if (
+              ts.isIdentifier(declaration.name) &&
+              declaration.initializer
+            ) {
+              bindings.set(declaration.name.text, declaration.initializer);
+            }
           }
+          continue;
         }
+        if (!ts.isReturnStatement(statement) || !statement.expression) continue;
+        const returned = statement.expression;
+        if (ts.isIdentifier(returned) && bindings.has(returned.text)) {
+          // `const next = i + 1; return next;` —— 步进由绑定初始化式决定。
+          collect(resolveBinding(returned, bindings));
+        } else {
+          // 回调体里与 return 无关的 const/let 不得进入候选集合（R430-L1）。
+          collect(returned);
+        }
+        return;
       }
       return;
     }
-    out.push(norm(expression, sf));
+    out.push(expression);
     // 夹取/取整包装：`Math.min(i + 1, …)` / `Math.max(0, i - 1)` / `Math.trunc(x)`
     if (
       ts.isCallExpression(expression) &&
@@ -392,6 +429,68 @@ function directionExpressionsOf(node, sf) {
   };
   collect(node);
   return out.filter(Boolean);
+}
+
+/** 沿 `const a = b; const b = <expr>` 链解析到真正的初始化式（防环）。 */
+function resolveBinding(identifier, bindings, seen = new Set()) {
+  if (seen.has(identifier.text)) return identifier;
+  seen.add(identifier.text);
+  const initializer = bindings.get(identifier.text);
+  if (!initializer) return identifier;
+  if (ts.isIdentifier(initializer)) {
+    return resolveBinding(initializer, bindings, seen);
+  }
+  return initializer;
+}
+
+/**
+ * 从**真实源码** AST 取 ↓/j 分支 `setIdx(...)` 回调的步进表达式节点（R430-L2）。
+ *
+ * 不再硬编码 `Math.min(i + 1, …)` 整段文本：真实源码合法重构成
+ * `const next = i + 1; return next` 后仍能定位到初始化式里的 `i + 1`；
+ * 诱饵形态（`const next = i + 1; return i + 10`）取 `return` 的实参 `i + 10`
+ * ——变异照样生效，方向检查给出真红，而不是「变异未生效」的误红。
+ * 无法定位（找不到 onKey / ↓ 分支 / setIdx 回调）时返回 null，调用方 `t.skip()`。
+ */
+function realDownStepNode(source) {
+  const sf = parseTsx(QUEUE_FILE, source);
+  const handler = findOnKeyHandler(sf);
+  if (!handler) return null;
+  const branch = keyboardBranches(handler.body).find((candidate) =>
+    candidate.keys.has("ArrowDown"),
+  );
+  if (!branch) return null;
+  const call = callsNamed(branch.node.thenStatement, "setIdx")[0];
+  if (!call || call.arguments.length === 0) return null;
+  let fn = call.arguments[0];
+  while (ts.isParenthesizedExpression(fn)) fn = fn.expression;
+  if (!ts.isArrowFunction(fn) && !ts.isFunctionExpression(fn)) return null;
+  const valueNodes = directionNodesOf(fn, sf);
+  if (valueNodes.length === 0) return null;
+  const parameter = fn.parameters[0];
+  const parameterName =
+    parameter && ts.isIdentifier(parameter.name) ? parameter.name.text : null;
+  let step = null;
+  walk(valueNodes[0], (node) => {
+    if (step || !parameterName || !ts.isBinaryExpression(node)) return;
+    const kind = node.operatorToken.kind;
+    if (
+      kind !== ts.SyntaxKind.PlusToken &&
+      kind !== ts.SyntaxKind.MinusToken
+    ) {
+      return;
+    }
+    if (
+      ts.isIdentifier(node.left) &&
+      node.left.text === parameterName &&
+      ts.isNumericLiteral(node.right) &&
+      node.right.text === "1"
+    ) {
+      step = node;
+    }
+  });
+  // 找不到 `i ± 1` 时退回真正的值表达式本身（诱饵 / 非 ±1 实现仍能施加变异）。
+  return { sf, node: step ?? valueNodes[0] };
 }
 
 function callsNamed(root, name) {
@@ -744,16 +843,16 @@ test("守卫自检 R424-M1：风险徽标的外层正向条件被改成 false / 
 
 /* ---------- 回归钉：键盘方向是表达式相等，不是文本子串（R424-L1） ---------- */
 
-test("守卫自检 R424-L1：键盘步进非 ±1（i + 10 / i - 10 / i * 2）必须变红，±1 保持绿", () => {
-  const DOWN = "Math.min(i + 1, Math.max(0, items.length - 1))";
-  const UP = "Math.max(0, i - 1)";
+test("守卫自检 R424-L1：键盘步进非 ±1（i + 10 / i - 10 / i * 2）必须变红，±1 保持绿", (t) => {
+  const FIXTURE_DOWN = "Math.min(i + 1, Math.max(0, items.length - 1))";
+  const FIXTURE_UP = "Math.max(0, i - 1)";
   const cases = [
-    [DOWN, "Math.min(i + 10, Math.max(0, items.length - 1))", "下一条跳 10", true],
-    [DOWN, "Math.min(i * 2, Math.max(0, items.length - 1))", "下一条翻倍", true],
-    [UP, "Math.max(0, i - 10)", "上一条跳 10", true],
-    [UP, "Math.max(0, i + 1)", "上一条被加", true],
+    [FIXTURE_DOWN, "Math.min(i + 10, Math.max(0, items.length - 1))", "下一条跳 10"],
+    [FIXTURE_DOWN, "Math.min(i * 2, Math.max(0, items.length - 1))", "下一条翻倍"],
+    [FIXTURE_UP, "Math.max(0, i - 10)", "上一条跳 10"],
+    [FIXTURE_UP, "Math.max(0, i + 1)", "上一条被加"],
   ];
-  for (const [from, to, label, mustRed] of cases) {
+  for (const [from, to, label] of cases) {
     const mutated = KEY_PROBE.replace(from, to);
     assert.notEqual(mutated, KEY_PROBE, `键盘夹具变异「${label}」未生效`);
     const problems = queueKeyboardProblems(
@@ -761,24 +860,36 @@ test("守卫自检 R424-L1：键盘步进非 ±1（i + 10 / i - 10 / i * 2）必
       mutated,
       "key-mutation",
     );
-    if (mustRed) {
-      assert.ok(
-        problems.some((problem) => problem.includes("方向")),
-        `「${label}」必须报方向错误（文本子串匹配会放行 i + 10），实际：${problems.join(" / ")}`,
-      );
-    }
+    assert.ok(
+      problems.some((problem) => problem.includes("方向")),
+      `「${label}」必须报方向错误（文本子串匹配会放行 i + 10），实际：${problems.join(" / ")}`,
+    );
   }
-  // 真实源码同样必须拒绝跳 10 的步进
-  const realStep10 = queueSrc.replace(
-    DOWN,
-    "Math.min(i + 10, Math.max(0, items.length - 1))",
-  );
-  assert.notEqual(realStep10, queueSrc, "真实源码方向变异未生效");
+
+  // R430-L2：真实源码的步进表达式从 AST 取，不硬编码 `Math.min(i + 1, …)` 整段文本。
+  // 合法重构（块体 + `const next = i + 1; return next`）后仍能定位并施加变异；
+  // 定位不到就跳过并给出明确原因，而不是以「真实源码方向变异未生效」误红。
+  const derived = realDownStepNode(queueSrc);
+  if (!derived) {
+    t.skip(
+      "真实源码里找不到 ↓/j 分支 setIdx 回调的步进表达式（结构已重构），跳过真实源码变异自检",
+    );
+    return;
+  }
+  const stepStart = derived.node.getStart(derived.sf);
+  const stepEnd = derived.node.getEnd();
+  const stepText = queueSrc.slice(stepStart, stepEnd);
+  const mutatedStep = `(${stepText}) + 9`;
+  const realMutated =
+    queueSrc.slice(0, stepStart) + mutatedStep + queueSrc.slice(stepEnd);
+  assert.notEqual(realMutated, queueSrc, "真实源码方向变异未生效");
   assert.ok(
-    queueKeyboardProblems(parseTsx(QUEUE_FILE, realStep10), realStep10, QUEUE_FILE).some(
-      (problem) => problem.includes("方向"),
-    ),
-    "真实源码把 ↓/j 改成 i + 10 必须变红",
+    queueKeyboardProblems(
+      parseTsx(QUEUE_FILE, realMutated),
+      realMutated,
+      QUEUE_FILE,
+    ).some((problem) => problem.includes("方向")),
+    `真实源码把 ↓/j 步进「${stepText}」改成「${mutatedStep}」必须报方向错误`,
   );
 });
 
