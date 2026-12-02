@@ -2785,18 +2785,26 @@ mod tests {
 
     // ---- issue #102 AC1：后台刮削也必须在 MB 关闭后零 MB 请求 ----
 
-    /// `MT_MB_BASE` 是进程级全局量：crate 顶层 `forbid(unsafe_code)`，Rust 2024 的
+    /// `MT_MB_BASE` 是进程级环境变量：crate 顶层 `forbid(unsafe_code)`，Rust 2024 的
     /// `std::env::set_var` 是 unsafe，故复用已有依赖 dotenvy 的安全 setter（与本文件
-    /// `NoWorkersGuard` 同一手法），并用进程内锁把观察窗串行起来。
+    /// `NoWorkersGuard` 同一手法）。
+    ///
+    /// 但它**只负责让别的用例不打真实 MB**，不参与本用例的断言：
+    /// `cargo test` 并行跑时任何线程都会读到 `MT_MB_BASE`，别的用例的真实 MB 路径
+    /// （`coversource::tests::fill_with_reports_progress_and_can_cancel` 的 dry_run
+    /// 补封面就会走到）不持这把锁，于是它们的请求会被打进「设置覆盖的那个用例」
+    /// 的桩，把桩的计数污染成「全进程的 MB 请求数」而不是「本用例的」——实测
+    /// 7 次全量跑红 1 次（issue #422）。所以计数桩由**线程级**覆盖
+    /// （`mt_sources::musicbrainz::BaseOverrideGuard`）指向，见用例正文。
     static MB_BASE_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    struct MbBaseGuard {
+    struct MbBaseEnvGuard {
         original: Option<String>,
         // 声明在最后：`Drop::drop` 先恢复 env，随后字段析构才释放锁。
         _slot: std::sync::MutexGuard<'static, ()>,
     }
 
-    impl MbBaseGuard {
+    impl MbBaseEnvGuard {
         fn install(base: &str) -> Self {
             let slot = MB_BASE_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let original = std::env::var("MT_MB_BASE").ok();
@@ -2809,7 +2817,7 @@ mod tests {
         }
     }
 
-    impl Drop for MbBaseGuard {
+    impl Drop for MbBaseEnvGuard {
         fn drop(&mut self) {
             // 原本未设置时写空串：`musicbrainz::default_base()` 对空串按未设置处理。
             let content = match &self.original {
@@ -2942,15 +2950,37 @@ mod tests {
         conn
     }
 
+    /// 取观察点前清掉**进程级** MB 繁忙冷却（`mt_sources::retry`）。
+    ///
+    /// 这份冷却是**别的用例**（走真实 MB 且失败）留下的全局副作用，和本用例要
+    /// 观测的「数据源开关是否挡住请求」无关。留着它，`run_guarded` 会在真正出网
+    /// 之前直接快速失败、一个请求都不发，把对照组打成 0 命中（假红）；清掉只是
+    /// 让本次观测从「冷却已结束」这一现实起点开始，不改变被测路径的语义
+    /// （成功一次本来也会清除冷却）。
+    fn clear_mb_cooldown() {
+        mt_sources::retry::clear_busy();
+    }
+
     /// issue #102 AC1：**后台刮削**（worker 入口 `lib.rs` → `propose_one_typed`）
     /// 在 MB 关闭后零 MB 请求；MB 开启时同一路径必须真的请求（对照组）。
     ///
-    /// 观测方式：`MT_MB_BASE` 指向本地回环桩，桩自己数请求条数。既不是「没报错」，
+    /// 观测方式：MB base 指向本地回环桩，桩自己数收到的请求条数。既不是「没报错」，
     /// 也不依赖外网；对照组让这个 0 无法用「这条路径本来就不出网」解释。
+    ///
+    /// 计数必须只含**本用例自己**的流量（issue #422）：两个桩分工如下——
+    /// - `stub`（计数桩）：由**线程级**覆盖引导，只有本用例这条线程的请求会进来；
+    /// - `shared`（共享桩）：进程级 `MT_MB_BASE` 指向它，让覆盖期内并发跑着的
+    ///   别的用例继续打本地桩而不是真实 MB（否则它们的 503/超时会给进程级繁忙
+    ///   冷却打标记，反而把本用例的对照组打成 0 命中）。它不参与任何断言。
     #[test]
     fn mb_off_scrape_entry_makes_zero_mb_requests() {
         let stub = MbStub::start();
-        let _env = MbBaseGuard::install(&stub.base);
+        let shared = MbStub::start();
+        let _env = MbBaseEnvGuard::install(&shared.base);
+        // 本线程：覆盖成计数桩。别的线程读不到这条覆盖，所以它们的 MB 请求不会
+        // 落进 `stub`（进程级 `MT_MB_BASE` 只能全进程改道，那样会把别人的请求
+        // 一起数进来——实测 7 次全量跑红 1 次，left: 1）。
+        let _own = mt_sources::musicbrainz::BaseOverrideGuard::install(&stub.base);
         // 代理是另一份进程级全局量（别的用例会整体替换 override map）：
         // 持有同一把守卫，避免 MB 请求被并发用例改道到代理、把桩的计数打歪。
         let _proxy = crate::tests::ProxyOverridesGuard::acquire();
@@ -2978,11 +3008,74 @@ mod tests {
             Some(true),
             "对照组必须是「MB 开启」"
         );
+        // 别的用例留下的进程级繁忙冷却会让这条路径**在出网前**快速失败，
+        // 一个请求都不发 → 对照组假红。观测前先清掉（与本用例的开关判定无关）。
+        clear_mb_cooldown();
         let _ = propose_one_typed(&on, 1, 0.85, false);
         let hits = stub.hits();
         assert!(
             hits >= 1,
             "对照组：MB 开启后后台刮削必须请求 MB（否则①的 0 是真空断言），实际 {hits}"
+        );
+    }
+
+    /// issue #422 回归守卫：计数桩的命中**只能来自安装覆盖的那条线程**。
+    ///
+    /// 历史实现把进程级 `MT_MB_BASE` 指到计数桩：并行跑着的别的用例（真实 MB
+    /// 路径，例如 `coversource::tests::fill_with_reports_progress_and_can_cancel`
+    /// 的 dry_run 补封面）构造 MB 客户端时会读到同一个 base，请求被打进本用例
+    /// 的桩，`assert_eq!(hits, 0)` 于是数到别人的请求——实测 7 次全量跑红 1 次
+    /// （`left: 1`，桩收到的查询是「专辑A/甲」「专辑C/丙」，不是本用例的夹具）。
+    ///
+    /// 现在覆盖是线程局部的：别的线程读到的仍是进程级 base（共享桩）。去掉这个
+    /// 作用域（改回进程级覆盖/环境变量）时，本用例第二条断言会红。
+    #[test]
+    fn mb_base_override_is_thread_local_so_other_tests_cannot_inflate_hits() {
+        let counted = MbStub::start();
+        let shared = MbStub::start();
+        let _env = MbBaseEnvGuard::install(&shared.base);
+        let _own = mt_sources::musicbrainz::BaseOverrideGuard::install(&counted.base);
+        // 代理 override 同样是进程级，别的用例会整体替换它：不持锁就可能把请求
+        // 改道到代理，让「请求真的发出去了」这条对照失效。
+        let _proxy = crate::tests::ProxyOverridesGuard::acquire();
+
+        // 本线程：覆盖生效，请求会打到计数桩。
+        assert_eq!(
+            mt_sources::musicbrainz::default_base(),
+            counted.base,
+            "本线程必须被覆盖到计数桩"
+        );
+
+        // 另一条线程 = 并行跑着的别的用例：不得看到本线程的覆盖。
+        let other_base = std::thread::spawn(mt_sources::musicbrainz::default_base)
+            .join()
+            .expect("探针线程不得 panic");
+        assert_eq!(
+            other_base, shared.base,
+            "覆盖泄漏到别的线程：别的用例的 MB 请求会被算进本用例的计数（issue #422）"
+        );
+
+        // 而且它真的发一次 MB 请求：打到它自己的共享桩，计数桩必须保持 0。
+        std::thread::spawn(|| {
+            // 先清掉别的用例可能留下的进程级繁忙冷却，否则这条请求会在出网前
+            // 直接快速失败，让下面的「对照」变成假红（见 `clear_mb_cooldown`）。
+            clear_mb_cooldown();
+            let q = mt_sources::musicbrainz::ReleaseQuery {
+                title: "别的用例的专辑".into(),
+                artist: Some("别的用例的歌手".into()),
+            };
+            let _ = mt_sources::MusicBrainz::default().search_release(&q);
+        })
+        .join()
+        .expect("出网线程不得 panic");
+        assert!(
+            shared.hits() >= 1,
+            "对照：别的线程的 MB 请求必须真的打到它自己的桩（否则下面的 0 是真空断言）"
+        );
+        assert_eq!(
+            counted.hits(),
+            0,
+            "别的线程的 MB 请求不得计入本用例的计数桩"
         );
     }
 
