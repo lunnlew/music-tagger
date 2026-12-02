@@ -15,6 +15,10 @@
 //!
 //! L1 不许覆盖已有值：补空是「加法」，写错只是多个错值；覆盖是「减法」，
 //! 会抹掉原本正确的信息——竞品最严重的数据事故都出在覆盖式批量写入上。
+//!
+//! 熔断状态在分级之上再加一道闸（`decide` 里先判）：
+//! `Suspended` 全部转建议；`Probation` 只补空——试探期重新放行写入，
+//! 但还不许覆盖已有标签，避免刚熔断过又立刻做减法。
 
 use std::collections::BTreeMap;
 
@@ -207,6 +211,11 @@ pub fn decide(i: &PolicyInput) -> Action {
     if matches!(i.circuit, CircuitState::Suspended) {
         return Action::Suggest;
     }
+    // 试探期只补空（#9 AC2）：熔断后重新放行，但覆盖已有值要先等精度回来。
+    // 与级别无关——L2/L3 在 Probation 下也只做加法。
+    if matches!(i.circuit, CircuitState::Probation) && !i.field_empty {
+        return Action::Suggest;
+    }
 
     let threshold = match i.level {
         Level::L0 => return Action::Suggest,
@@ -272,6 +281,36 @@ mod tests {
         let mut i = input(Level::L3, 0.99, true);
         i.circuit = CircuitState::Suspended;
         assert_eq!(decide(&i), Action::Suggest);
+    }
+
+    /// #9 AC2：试探期（Probation）只补空——覆盖已有值转建议，补空仍放行。
+    /// 同时用 Auto 行做对照，证明差异只来自熔断状态而非级别/置信度。
+    #[test]
+    fn probation_only_fills_empty_fields() {
+        let mut overwrite = input(Level::L3, 0.99, false);
+        overwrite.circuit = CircuitState::Probation;
+        assert_eq!(
+            decide(&overwrite),
+            Action::Suggest,
+            "Probation 下 L3 也不许覆盖已有值"
+        );
+
+        let mut l2_overwrite = input(Level::L2, 0.95, false);
+        l2_overwrite.circuit = CircuitState::Probation;
+        assert_eq!(decide(&l2_overwrite), Action::Suggest, "L2 同样受限");
+
+        let mut fill = input(Level::L3, 0.99, true);
+        fill.circuit = CircuitState::Probation;
+        assert_eq!(decide(&fill), Action::Write, "补空仍应放行");
+
+        let mut l1_fill = input(Level::L1, 0.95, true);
+        l1_fill.circuit = CircuitState::Probation;
+        assert_eq!(decide(&l1_fill), Action::Write);
+
+        // 对照：Auto 下同一组覆盖输入必须写入，否则上面几条证明不了是熔断拦的
+        let mut auto = input(Level::L3, 0.99, false);
+        auto.circuit = CircuitState::Auto;
+        assert_eq!(decide(&auto), Action::Write);
     }
 
     #[test]
