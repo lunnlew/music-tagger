@@ -432,16 +432,35 @@ pub fn migrate_legacy_keys(conn: &Connection) -> usize {
 }
 
 /// 生效值 + 来源（ui / env / default）。
+///
+/// 带边界的整数项在这里就夹进范围（#464 残余 3）：设置页与 `/api/config` 显示的
+/// 是**生效值**，不能出现「界面写 1000、实际只跑 16」的口径分叉。来源标签仍如实
+/// 反映取值层级（ui / env / default），不因为夹取而改写。
 pub fn effective(conn: &Connection, spec: &Spec) -> (String, &'static str) {
-    if let Some(v) = stored(conn, spec.key) {
-        return (v, "ui");
-    }
-    if let Ok(v) = std::env::var(spec.env)
+    let (raw, from) = if let Some(v) = stored(conn, spec.key) {
+        (v, "ui")
+    } else if let Ok(v) = std::env::var(spec.env)
         && !v.trim().is_empty()
     {
-        return (v, "env");
+        (v, "env")
+    } else {
+        (spec.default.to_string(), "default")
+    };
+    (clamp_bounded_int(spec.key, raw, spec.default), from)
+}
+
+/// 展示口径的唯一夹取点：无边界登记的键、非整数项一律原样返回。
+///
+/// 解析不了的值（例如环境变量写了 `abc`）回落 `spec.default`——运行时
+/// `scrape_threads_from` 对 `None` 也是取默认值，两边必须给出同一个数字。
+fn clamp_bounded_int(key: &str, raw: String, default: &str) -> String {
+    let Some((min, max)) = int_bounds(key) else {
+        return raw;
+    };
+    match raw.trim().parse::<i64>() {
+        Ok(n) => n.clamp(min, max).to_string(),
+        Err(_) => default.to_string(),
     }
-    (spec.default.to_string(), "default")
 }
 
 /// 便捷读取：只要值。
@@ -914,6 +933,62 @@ mod tests {
         // 清除语义不受影响
         save(&c, "scrape.threads", None).unwrap();
         assert_eq!(stored(&c, "scrape.threads"), None);
+    }
+
+    /// #464 残余 3：展示口径与运行口径必须是同一个数字。
+    ///
+    /// 夹取原先只在保存侧与消费侧（`scrape_threads_from`），库里的存量脏值、
+    /// 或环境变量写了 1000，设置页与 `/api/config` 仍原样显示 1000，而实际只跑
+    /// 16 路——用户没法从界面判断自己填的值到底生效成什么。
+    #[test]
+    fn effective_value_for_bounded_int_is_clamped_for_display() {
+        let c = db();
+        let spec = find("scrape.threads").unwrap();
+        // 旧版本写进去的存量值：绕过 save 的夹取，直接落库
+        c.execute(
+            "INSERT INTO preference (key, value, updated_at) VALUES ('scrape.threads','1000',0)",
+            [],
+        )
+        .unwrap();
+        assert_eq!(effective(&c, spec), (SCRAPE_THREADS_MAX.to_string(), "ui"));
+        // 非正数夹到下限，范围内原样
+        for (raw, want) in [
+            ("0", SCRAPE_THREADS_MIN),
+            ("-3", SCRAPE_THREADS_MIN),
+            ("5", 5),
+            ("16", SCRAPE_THREADS_MAX),
+        ] {
+            c.execute(
+                "UPDATE preference SET value=?1 WHERE key='scrape.threads'",
+                params![raw],
+            )
+            .unwrap();
+            assert_eq!(
+                effective(&c, spec),
+                (want.to_string(), "ui"),
+                "库里存量值 {raw} 的展示口径不对"
+            );
+        }
+        // 解析不了 → 默认值（运行时 `scrape_threads_from(None)` 同样回落默认，
+        // 两边给同一个数字，不能一边显示 abc 一边跑 8）
+        c.execute(
+            "UPDATE preference SET value='abc' WHERE key='scrape.threads'",
+            [],
+        )
+        .unwrap();
+        assert_eq!(effective(&c, spec), (spec.default.to_string(), "ui"));
+
+        // 界面读的就是 snapshot：必须与 effective 一致
+        let row = snapshot(&c)
+            .into_iter()
+            .find(|v| v["key"] == "scrape.threads")
+            .expect("snapshot 必须包含 scrape.threads");
+        assert_eq!(row["value"], spec.default);
+
+        // 无边界登记的整数项保持原样，不被这条夹取误伤
+        save(&c, "watch.interval_sec", Some("999999")).unwrap();
+        let unbounded = find("watch.interval_sec").unwrap();
+        assert_eq!(effective(&c, unbounded).0, "999999");
     }
 
     #[test]
