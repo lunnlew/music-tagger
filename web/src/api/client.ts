@@ -1002,6 +1002,13 @@ export interface ScrapeProposalItem {
     source?: string;
     script_only?: boolean;
     origin?: string;
+    /** 同字段其它来源的候选值（后端 payload 的 alternatives；旧记录缺省为空）。 */
+    alternatives?: { source?: string; to?: string | null }[];
+    /**
+     * 后端按项目唯一归一化算好的「真正有分歧」的备选（#99）。
+     * 空数组 = 没有冲突；键可能缺席（旧后端），按没有冲突处理。
+     */
+    conflict_alternatives?: { source: string; value: string }[];
   }[];
 }
 

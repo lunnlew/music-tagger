@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AppShell } from "../../components/AppShell";
@@ -13,8 +13,9 @@ import { useReadOnly } from "../library/useReadOnly";
 import { groupProposals } from "./groupProposals";
 import { reasonLabel } from "./reasonLabel";
 import { riskText } from "./riskText";
-import { selectAcceptable, canAcceptInline, selectHighConfidence, planReviewKey, runReviewPlan } from "./acceptTargets";
+import { selectAcceptable, canAcceptInline, selectHighConfidence, planReviewKey, runReviewPlan, conflictFields, conflictingAlternatives } from "./acceptTargets";
 import type { ReviewKeyPlan } from "./acceptTargets";
+import { ConflictAlternatives } from "./ConflictAlternatives";
 
 /**
  * 复核确认页（S4a，照 design/redesign/review.html）。
@@ -32,17 +33,6 @@ import type { ReviewKeyPlan } from "./acceptTargets";
 
 /** 建议的种类（由建议内容派生，界面不露后端标识） */
 type Kind = "conflict" | "changes" | "script";
-
-/** 多源冲突：同一字段给出了不同来源的值 */
-function conflictFields(p: ScrapeProposalItem): string[] {
-  const byField = new Map<string, Set<string>>();
-  for (const x of p.proposals) {
-    const set = byField.get(x.field) ?? new Set<string>();
-    set.add(x.origin ?? x.source ?? "");
-    byField.set(x.field, set);
-  }
-  return [...byField.entries()].filter(([, s]) => s.size > 1).map(([f]) => f);
-}
 
 /** 一条建议的种类：多源冲突 > 有实质改动 > 仅简繁差异 */
 function kindOf(p: ScrapeProposalItem): Kind {
@@ -850,15 +840,23 @@ function ReviewDrawer({
               changes.map((x) => {
                 const same = x.from !== null && x.from === x.to;
                 return (
-                  <div className="shell-kv rv-kv" key={x.field}>
-                    <span className="k">{t(FIELD_LABEL[x.field] ?? x.field)}</span>
-                    <span className={`v${same ? " same" : ""}`}>
-                      <span className="old">{x.from || "—"}</span>
-                      <span className="muted">→</span>
-                      <span className="new">{x.to}</span>
-                      {x.source && <span className="shell-src">{x.source}</span>}
-                    </span>
-                  </div>
+                  <Fragment key={x.field}>
+                    <div className="shell-kv rv-kv">
+                      <span className="k">{t(FIELD_LABEL[x.field] ?? x.field)}</span>
+                      <span className={`v${same ? " same" : ""}`}>
+                        <span className="old">{x.from || "—"}</span>
+                        <span className="muted">→</span>
+                        <span className="new">{x.to}</span>
+                        {x.source && <span className="shell-src">{x.source}</span>}
+                      </span>
+                    </div>
+                    {/* 多源冲突：把落选来源的值摆在字段下面，用户才能判断该不该接受 */}
+                    <ConflictAlternatives
+                      alternatives={conflictingAlternatives(item, x.field)}
+                      field={x.field}
+                      label={t("候选 / 来源")}
+                    />
+                  </Fragment>
                 );
               })
             ) : (

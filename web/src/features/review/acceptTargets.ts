@@ -56,6 +56,61 @@ export function selectHighConfidence(
   });
 }
 
+/* ---------- 多源冲突（#99）：后端按唯一归一化判定，前端只读结果 ---------- */
+
+/**
+ * 同字段的其它来源候选（抽屉里要看「另一个源说是什么」）。
+ *
+ * 后端 `annotate_conflicts` 用 `mt_core::score::normalize`（简繁 / 全角 / 标点 /
+ * 空白 / 大小写统一）算好 `conflict_alternatives`：**归一化后同值的不在这里**，
+ * 那是「两个源同意」的证据，不是冲突。前端不再自己比一遍字符串——
+ * 两套归一化会得出两个结论（见 `docs/automation/testing.md` 的同源要求）。
+ */
+export interface FieldAlternative {
+  source: string;
+  value: string;
+}
+
+/** 某字段的备选值：后端判定为「确实不同」的那些来源。 */
+export function conflictingAlternatives(
+  p: Pick<ScrapeProposalItem, "proposals">,
+  field: string,
+): FieldAlternative[] {
+  const out: FieldAlternative[] = [];
+  for (const x of p.proposals) {
+    if (x.field !== field) continue;
+    for (const alt of x.conflict_alternatives ?? []) {
+      const value = alt.value.trim();
+      if (value === "") continue;
+      if (out.some((a) => a.source === alt.source && a.value === value)) continue;
+      out.push({ source: alt.source || "?", value });
+    }
+  }
+  return out;
+}
+
+/**
+ * 这条建议里**有分歧**、且用户有东西可看的字段。
+ *
+ * 两个条件：
+ * 1. 后端给了非空的 `conflict_alternatives`（归一化后确实不同值）；
+ * 2. 该字段至少有一条非 `script_only` 的提案——否则抽屉的「字段对照」不会
+ *    渲染这一行（它只遍历实质改动），列表却标「多源冲突」，
+ *    用户点开只能看到「没有需要修改的字段」，备选永远看不到。
+ *
+ * 早期实现只看「同一字段出现多个来源」——`merge_by_field` 会合并同字段，
+ * 于是真冲突永远标不出来；反过来两源同值的历史 payload 会误报。
+ */
+export function conflictFields(p: Pick<ScrapeProposalItem, "proposals">): string[] {
+  const fields = new Set<string>();
+  for (const x of p.proposals) {
+    if (x.script_only) continue;
+    if (fields.has(x.field)) continue;
+    if (conflictingAlternatives(p, x.field).length > 0) fields.add(x.field);
+  }
+  return [...fields];
+}
+
 /* ---------- 键盘流（#216 缺口 1）：J/K 上下移动、A 接受、R 拒绝、S 跳过 ---------- */
 
 /**
