@@ -1712,6 +1712,8 @@ Object.assign(EN, {
   "没有待写盘的改动：库与文件一致": "Nothing pending: the database and the file already match",
   "这些曲目没有待写盘的改动": "The selected tracks have no pending writes",
   "把数据库里的标签真值刷进音频文件": "Flush the database's tag values into the audio file",
+  "把「{t}」的标签写进音频文件？会改动音频文件；写盘前会先留快照，可回退。":
+    "Write the tags of “{t}” into the audio file? This modifies the audio file; a snapshot is taken before writing, so you can roll back.",
   "写入失败 {n} 首": "{n} file(s) failed to write",
   "正在写入文件…": "Writing files…",
   "写入文件？共 {n} 首 {m} 处改动": "Write {n} file(s)? {m} field change(s) in total",
