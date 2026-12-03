@@ -85,6 +85,10 @@ export function StageRail() {
 
   const runningCount = (jobs.data?.items ?? []).filter((j) => j.status === "running").length;
   const c = counts.data;
+  // #481 现象 3 / 验收 1：库卡三个数字与曲库页徽标、底栏读同一份 counts。
+  // counts 还没回来时写「—」而不是 0：未知不等于 0，
+  // 否则「侧栏 0 待补」会和已经到达的徽标「待补标签 16」同屏打架。
+  const fmt = (n: number | undefined) => (n === undefined ? "—" : n.toLocaleString("zh-CN"));
 
   return (
     <aside className="rail shell-rail" data-testid="stage-rail">
@@ -96,16 +100,16 @@ export function StageRail() {
         {/* 库卡收成一行：三格统计 + 根目录提示堆在一起太花，数字并排就够 */}
         <div className="libcard-row">
           <span className="st">
-            <b className="num">{(c?.total ?? current.trackCount).toLocaleString("zh-CN")}</b>
+            <b className="num" data-testid="rail-count-total">{fmt(c?.total)}</b>
             <i>{t("曲目")}</i>
           </span>
           <span className="st">
-            <b className="num warn">{(c?.missing ?? 0).toLocaleString("zh-CN")}</b>
+            <b className="num warn" data-testid="rail-count-missing">{fmt(c?.missing)}</b>
             <i>{t("待补")}</i>
           </span>
           <span className="st">
-            <b className="num ok">
-              {Math.max(0, (c?.total ?? 0) - (c?.missing ?? 0) - (c?.no_match ?? 0)).toLocaleString("zh-CN")}
+            <b className="num ok" data-testid="rail-count-recognized">
+              {fmt(c === undefined ? undefined : Math.max(0, c.total - c.missing - c.no_match))}
             </b>
             <i>{t("已识别")}</i>
           </span>
