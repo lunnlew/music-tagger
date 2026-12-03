@@ -92,12 +92,14 @@ pub fn int_bounds(key: &str) -> Option<(i64, i64)> {
     }
 }
 
-/// 后台刮削线程数（生效值）。`lib.rs` 只经这一个入口拿分片数。
+/// 后台刮削线程数（生效值）。`lib.rs` 的 spawn 点按约定只经这一个入口拿分片数；
+/// 那**一条接线**由 `tests::scrape_worker_spawn_reads_shard_count_from_config` 钉住
+/// （纯函数测试管不到「调用点被换成常量」这种变异，见该用例说明）。
 ///
 /// 取值规则见 `scrape_threads_from`：缺值回落默认，**任何**存量数字都夹进
 /// `[SCRAPE_THREADS_MIN, SCRAPE_THREADS_MAX]`。这个函数本身不再夹——
-/// 夹取只写在 `scrape_threads_from` 一处，删掉那里就会真 spawn 1000 个线程
-/// （#464 残余 1 的原始反例：旧实现只挡非正数，上限不存在）。
+/// 夹取只写在 `scrape_threads_from` 一处。本 PR 之前该函数对非正数回落默认 8，
+/// 与设置页展示的下限 1 分叉（#464 残余 5）；越界上限的那一跳由同一处 clamp 管住。
 pub fn scrape_threads() -> i64 {
     scrape_threads_from(cached_i64("scrape.threads"))
 }
@@ -927,7 +929,9 @@ mod tests {
             SCRAPE_THREADS_MAX
         );
         // 超上限夹住：1000 个线程抢一个 1 rps 限流器是这个键最坏的用法。
-        // 删掉 `scrape_threads_from` 里的 `.clamp()` 本行立刻红（#464 残余 1）。
+        // 删掉 `scrape_threads_from` 里的 `.clamp()` 本行立刻红（值域这一跳）。
+        // 注意这只钉住「算出来的数字」，不钉 `lib.rs` 的 spawn 调用点——
+        // 后者由 `tests::scrape_worker_spawn_reads_shard_count_from_config` 管。
         assert_eq!(scrape_threads_from(Some(1000)), SCRAPE_THREADS_MAX);
         assert_eq!(scrape_threads_from(Some(i64::MAX)), SCRAPE_THREADS_MAX);
         // 合法输入下结果只会落在 [MIN, MAX]，spawn 循环因此不会 0 次或 1000 次。

@@ -2567,3 +2567,40 @@ fn scrape_normalizes_extra_prefix_in_field_source() {
         "不得残留 extra: 行：{rows:?}"
     );
 }
+
+/// #464 残余 1：`lib.rs` 唯一那条「配置 → 分片数」接线必须真的读配置。
+///
+/// 为什么是源码守卫而不是行为测试：spawn 循环在 `run_server_with_hooks` 里，
+/// 要跑它就得起整套 server（端口、worker、shutdown 信号），而「真 spawn 几个
+/// OS 线程」在进程外不可观测。删掉这条接线的变异（把
+/// `let shards: i64 = config::scrape_threads();` 换成常量 16 或 base 的内联读法）
+/// 在大约 528 条 mt-server 用例里全绿——这是验证会话实测过的反例。
+///
+/// 因此这里只钉**一条**明确赋值语句的接线形状，不扫全文件、不断言注释/排版。
+/// 范围见 `docs/automation/testing.md` §1 的「接线守卫」例外：被钉的是
+/// 「值从哪个函数来」，不是「源码长什么样」。
+///
+/// 变异自证：把 `lib.rs` 里那行改成 `let shards: i64 = 16;` 或换回
+/// `config::cached_i64("scrape.threads").filter(...).unwrap_or(4)`，本用例红。
+#[test]
+fn scrape_worker_spawn_reads_shard_count_from_config() {
+    let lib_src = include_str!("lib.rs");
+    let hits: Vec<&str> = lib_src
+        .lines()
+        .filter(|l| l.trim_start().starts_with("let shards"))
+        .collect();
+    assert_eq!(
+        hits.len(),
+        1,
+        "lib.rs 应恰好有一条 `let shards` 接线，实际 {hits:?}"
+    );
+    let line = hits[0];
+    assert!(
+        line.contains("config::scrape_threads()"),
+        "刮削分片数必须来自 config::scrape_threads()（#464 残余 1），实际：{line}"
+    );
+    assert!(
+        !line.contains("cached_i64") && !line.contains("cached("),
+        "不得在 spawn 点内联读原始配置：那样 MT_SCRAPE_THREADS=1000 / 存量脏值会绕过 1–16 夹取。实际：{line}"
+    );
+}
