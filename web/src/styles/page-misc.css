@@ -77,9 +77,9 @@ button.sstep { cursor: pointer; }
   color: var(--muted);
   flex: none;
 }
-.sstep.done .n { background: var(--success); border-color: var(--success); color: #fff; }
+.sstep.done .n { background: var(--success); border-color: var(--success); color: var(--text-on-success); }
 .sstep.done .l { color: var(--text); }
-.sstep.now .n { background: var(--primary); border-color: var(--primary); color: #fff; }
+.sstep.now .n { background: var(--primary); border-color: var(--primary); color: var(--text-on-primary); }
 .sstep.now .l { color: var(--primary); font-weight: 600; }
 .sline { width: 36px; height: 1px; background: var(--line-strong); flex: none; }
 .stepbar .pm { font-size: var(--f-xs); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
@@ -111,7 +111,7 @@ button.sstep { cursor: pointer; }
   width: 18px; height: 18px;
   border-radius: 50%;
   background: var(--success);
-  color: #fff;
+  color: var(--text-on-success);
   display: grid;
   place-items: center;
   font-size: var(--f-2xs);
@@ -408,7 +408,7 @@ button.sstep { cursor: pointer; }
   display: inline-grid; place-items: center;
   font-size: var(--f-2xs); font-weight: 700; flex: none; margin-top: 1px;
 }
-.ex-step.on b:first-child { background: var(--primary); border-color: var(--primary); color: #fff; }
+.ex-step.on b:first-child { background: var(--primary); border-color: var(--primary); color: var(--text-on-primary); }
 .ex-step .ett { display: block; font-size: var(--f-sm); font-weight: 600; color: var(--text); white-space: nowrap; }
 .ex-step .ets { display: block; font-size: var(--f-xs); color: var(--muted); margin-top: 1px; min-width: 0; }
 .fmt-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: var(--s3); }
@@ -438,7 +438,7 @@ button.sstep { cursor: pointer; }
   color: var(--muted);
   flex: none;
 }
-.fmt-card.on .fmt-ico { background: var(--primary); border-color: var(--primary); color: #fff; }
+.fmt-card.on .fmt-ico { background: var(--primary); border-color: var(--primary); color: var(--text-on-primary); }
 .fmt-card .ft { font-size: var(--f-sm); font-weight: 600; }
 .fmt-card .fd { font-size: var(--f-xs); color: var(--muted); margin-top: 2px; line-height: 1.6; }
 

@@ -247,7 +247,7 @@
   color: var(--muted);
 }
 .cmdk-ico svg { width: 14px; height: 14px; }
-.cmdk-row.on .cmdk-ico { background: var(--primary); color: var(--primary-ink); }
+.cmdk-row.on .cmdk-ico { background: var(--primary); color: var(--text-on-primary); }
 .cmdk-main { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1; }
 .cmdk-title {
   font-size: var(--t-sm); font-weight: 500; line-height: 1.35;
