@@ -314,4 +314,57 @@ test.describe("Iter 3 复核与写入闸门 [OL-12][OL-13][OL-14][OL-16]", () =>
       await dropLibrary(api, lib.id);
     }
   });
+
+  test("[OL-12:diff-field-names] 多字段提案逐行显示字段名，图例可见且 ≥12px", async ({ page }) => {
+    // 全部打桩：本用例只关心卡片怎么渲染，不需要库、扫描或外部源。
+    await page.route("**/api/scrape/proposals*", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          items: [
+            {
+              track_id: 999001,
+              score: 0.95,
+              risk: 10,
+              priority: "P2",
+              reason: null,
+              current: { title: "青花磁", artist: "周杰伦", album: "七里香" },
+              proposals: [
+                { field: "title", from: "青花磁", to: "青花瓷", source: "musicbrainz" },
+                { field: "album", from: "七里香", to: "范特西", source: "discogs" },
+              ],
+            },
+          ],
+          total: 1,
+          limit: 500,
+          offset: 0,
+          has_more: false,
+        }),
+      }),
+    );
+
+    await page.goto("/review");
+    const row = tid(page, "review-row-999001");
+    await expect(row).toBeVisible();
+
+    // 验收 1：每行带字段名，且与写盘确认弹窗的字段口径一致（标题/专辑，不是字段 key）
+    const labels = await tid(page, "review-old-999001").locator(".rv-fld").allTextContents();
+    expect(labels).toEqual(["标题", "专辑"]);
+    // 字段名与对应值在同一行：标题行是「青花磁」，专辑行是「七里香」
+    await expect(tid(page, "review-old-999001").locator('[data-field="title"]')).toContainText("青花磁");
+    await expect(tid(page, "review-old-999001").locator('[data-field="album"]')).toContainText("七里香");
+    await expect(tid(page, "review-new-999001").locator('[data-field="album"]')).toContainText("范特西");
+
+    // 验收 2：图例可见、字号 ≥12px，且不再被压成 15px 圆点
+    const legend = tid(page, "review-legend");
+    await expect(legend).toBeVisible();
+    await expect(legend).toContainText("原值");
+    const { fontSize, width } = await legend.evaluate((el) => {
+      const cs = getComputedStyle(el);
+      return { fontSize: parseFloat(cs.fontSize), width: el.getBoundingClientRect().width };
+    });
+    expect(fontSize, "图例字号必须 ≥12px").toBeGreaterThanOrEqual(12);
+    expect(width, "图例不能被压成 15px 的圆形徽标").toBeGreaterThan(60);
+  });
 });

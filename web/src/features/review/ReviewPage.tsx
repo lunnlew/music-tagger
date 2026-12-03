@@ -452,7 +452,10 @@ export function ReviewPage() {
               {t("只接受高置信度")}
             </button>
           </div>
-          <span className="hint">{t("删除线=原值 · 加粗=新值")}</span>
+          {/* #484：图例以前误用了 .hint（15×15 的圆形帮助徽标），文字被压进圆里看不见 */}
+          <span className="rv-legend" data-testid="review-legend">
+            {t("删除线=原值 · 加粗=新值")}
+          </span>
           <span className="sel">
             <span className="range">
               {t("已选")} <b>{fmt(checked.size)}</b> {t("首")} / {t("共")} <b>{fmt(open)}</b>
@@ -685,7 +688,10 @@ function ReviewRow({
         <div className="rv-col" data-testid={`review-old-${item.track_id}`}>
           {shown.length > 0 ? (
             shown.map((x) => (
-              <div className="diff" key={x.field}>
+              <div className="diff" key={x.field} data-field={x.field}>
+                {/* #484：写盘前最后一道确认必须能看出改的是哪个字段，
+                    口径与写盘确认弹窗 / 抽屉的 FIELD_LABEL 一致 */}
+                <span className="rv-fld">{t(FIELD_LABEL[x.field] ?? x.field)}</span>
                 <span className="old">{x.from || "—"}</span>
               </div>
             ))
@@ -700,7 +706,7 @@ function ReviewRow({
         <div className="rv-col" data-testid={`review-new-${item.track_id}`}>
           {changes.length > 0 ? (
             changes.slice(0, 2).map((x) => (
-              <div className="diff" key={x.field}>
+              <div className="diff" key={x.field} data-field={x.field}>
                 <span className="new">{x.to}</span>
                 {x.source && <span className="shell-src">{x.source}</span>}
               </div>
