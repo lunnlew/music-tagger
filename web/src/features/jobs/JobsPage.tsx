@@ -5,8 +5,16 @@ import { AppShell } from "../../components/AppShell";
 import { t, useLang, type Lang } from "../../i18n";
 import { countsApi, jobsApi, logsApi, type JobRow } from "../../api/client";
 import { useLibrary } from "../../state/library";
-import { canResumeJob, shouldShowJobProgress } from "./jobResume";
-import { fillTab, jobFamily, jobStatText, jobStats, jobTabs, statTone } from "./jobMetrics";
+import {
+  canResumeJob,
+  fillTab,
+  jobFamily,
+  jobStatText,
+  jobStats,
+  jobTabs,
+  shouldShowJobProgress,
+  statTone,
+} from "./jobResume";
 
 const fmtTime = (sec: number) => {
   const d = new Date(sec * 1000);
@@ -247,7 +255,7 @@ export function JobsPage() {
     retry: 0,
   });
 
-  // ---- 顶部四个统计：口径跟任务类型走（见 jobMetrics），不再拿曲库全局数冒充单任务结果 ----
+  // ---- 顶部四个统计：口径跟任务类型走（见 jobResume.ts 的 jobStats），不再拿曲库全局数冒充单任务结果 ----
   const c = countsQ.data;
 
   const lead = shown

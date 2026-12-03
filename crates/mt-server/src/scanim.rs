@@ -295,7 +295,11 @@ pub fn import_root_controlled(
                         "UPDATE track SET rel_path=?2, file_size=?3, mtime=?4, duration_sec=?5, last_seen_at=unixepoch(), status='active' WHERE id=?1",
                         params![id, e.rel_path, e.size as i64, e.mtime, e.duration_sec],
                     )?;
-                    rep.updated += 1;
+                    // 遍历阶段插入的行可能只有 0 大小的占位（没取元数据），这里补真实值；
+                    // 但它是本次「新增」的一部分，不能再记一次「更新」。
+                    if !from_walk {
+                        rep.updated += 1;
+                    }
                 }
                 id
             }

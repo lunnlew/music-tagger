@@ -13,17 +13,17 @@ import ts from "typescript";
  * 选中的是「扫描曲库」，头上却写「找到匹配 2 / 没找到 0 / 还在队列里 0」——
  * 那是曲库全局的刮削数；右栏又写「已找到的 0 首」。三个数字三个源。
  *
- * 这里钉住 `jobMetrics.ts` 的口径换算：任务类型决定词表，数字只来自该任务的
+ * 这里钉住 `jobResume.ts` 里的口径换算：任务类型决定词表，数字只来自该任务的
  * payload report，取不到就是「无结果」。
  */
 
 const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SRC = path.join(WEB, "src");
-const OUT = path.join(WEB, ".tmp", "jobs-metrics-test");
+const OUT = path.join(WEB, ".tmp", "job-stats-test");
 
 function compileMetrics() {
   fs.rmSync(OUT, { recursive: true, force: true });
-  const entry = path.join(SRC, "features", "jobs", "jobMetrics.ts");
+  const entry = path.join(SRC, "features", "jobs", "jobResume.ts");
   const program = ts.createProgram([entry], {
     outDir: OUT,
     rootDir: SRC,
@@ -47,7 +47,7 @@ function compileMetrics() {
   ];
   if (diagnostics.length) {
     throw new Error(
-      "jobMetrics.ts 编译失败：\n" +
+      "jobResume.ts 编译失败：\n" +
         ts.formatDiagnosticsWithColorAndContext(diagnostics, {
           getCanonicalFileName: (f) => f,
           getCurrentDirectory: () => SRC,
@@ -56,7 +56,7 @@ function compileMetrics() {
     );
   }
   fs.writeFileSync(path.join(OUT, "package.json"), JSON.stringify({ type: "commonjs" }), "utf8");
-  return path.join(OUT, "features", "jobs", "jobMetrics.js");
+  return path.join(OUT, "features", "jobs", "jobResume.js");
 }
 
 const require = createRequire(import.meta.url);
