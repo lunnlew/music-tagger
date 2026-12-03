@@ -708,32 +708,38 @@ pub(crate) async fn api_scrape_apply_all(State(st): State<AppState>) -> Response
                 processed += 1;
                 claimed.insert(track_id);
             }
-            let changes: Vec<mt_api::FieldChangeDto> =
-                serde_json::from_str::<serde_json::Value>(&value)
-                    .ok()
-                    .and_then(|v| v.get("proposals").and_then(|p| p.as_array()).cloned())
-                    .map(|arr| {
-                        arr.iter()
-                            // 后台批量接受与界面保持一致：默认跳过「仅简繁差异」，
-                            // 否则界面上跳过了、后台却把整库改成繁体
-                            .filter(|p| {
-                                !p.get("script_only")
-                                    .and_then(|v| v.as_bool())
-                                    .unwrap_or(false)
+            let proposal_payload: Option<serde_json::Value> = serde_json::from_str(&value).ok();
+            let changes: Vec<mt_api::FieldChangeDto> = proposal_payload
+                .as_ref()
+                .and_then(|v| v.get("proposals").and_then(|p| p.as_array()).cloned())
+                .map(|arr| {
+                    arr.iter()
+                        // 后台批量接受与界面保持一致：默认跳过「仅简繁差异」，
+                        // 否则界面上跳过了、后台却把整库改成繁体
+                        .filter(|p| {
+                            !p.get("script_only")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false)
+                        })
+                        .filter_map(|p| {
+                            Some(mt_api::FieldChangeDto {
+                                field: p.get("field")?.as_str()?.to_string(),
+                                from: p
+                                    .get("from")
+                                    .and_then(|f| f.as_str())
+                                    .map(|s| s.to_string()),
+                                to: Some(p.get("to")?.as_str()?.to_string()),
                             })
-                            .filter_map(|p| {
-                                Some(mt_api::FieldChangeDto {
-                                    field: p.get("field")?.as_str()?.to_string(),
-                                    from: p
-                                        .get("from")
-                                        .and_then(|f| f.as_str())
-                                        .map(|s| s.to_string()),
-                                    to: Some(p.get("to")?.as_str()?.to_string()),
-                                })
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            // 多源冲突未解决时不许自动覆盖已有字段（#99）：写盘侧只认这个字段名单，
+            // 判定口径与复核页的 `annotate_conflicts` 相同（见 `conflict_fields`）。
+            let conflicted_fields = proposal_payload
+                .as_ref()
+                .map(conflict_fields)
+                .unwrap_or_default();
 
             let mut write_ok = false;
             // 真正写下去的才算「已接受」；被分级/精度拦下的要**留在待确认**，
@@ -754,7 +760,12 @@ pub(crate) async fn api_scrape_apply_all(State(st): State<AppState>) -> Response
                 );
                 // ADR-0001：批量接受 = **接受建议**语义，只写数据库
                 //（每首落一条标签级版本 + 置待写盘；写文件走「写入文件」动作）
-                patches::accept_proposal(&conn, &req, Some("scrape"))
+                patches::accept_proposal_with_conflicts(
+                    &conn,
+                    &req,
+                    Some("scrape"),
+                    &conflicted_fields,
+                )
             };
             match res {
                 Ok(w) if w.outcome == "written" => {
@@ -957,6 +968,52 @@ pub(crate) fn annotate_conflicts(props: &mut [serde_json::Value]) {
             );
         }
     }
+}
+
+/// 提案 payload 里「多源确实不同值」的字段（#99 自动写入闸）。
+///
+/// 与 `annotate_conflicts` 用同一归一化口径（`mt_core::score::normalize`）：
+/// `to` 与 `alternatives[].to` 归一化后不相等才算冲突，同值只是「两个源同意」的证据，
+/// 空值没有信息量。**不读** `conflict_alternatives` 视图字段——那是 API 层加的，
+/// 持久化 payload 里没有，旧记录也要能判。
+///
+/// 返回字段名给写盘侧（`accept_proposal_with_conflicts`）：冲突未解决时不许自动覆盖。
+pub(crate) fn conflict_fields(payload: &serde_json::Value) -> Vec<String> {
+    let mut fields: Vec<String> = Vec::new();
+    let Some(props) = payload.get("proposals").and_then(|p| p.as_array()) else {
+        return fields;
+    };
+    for p in props {
+        let Some(field) = p.get("field").and_then(|f| f.as_str()) else {
+            continue;
+        };
+        let chosen = p
+            .get("to")
+            .and_then(|v| v.as_str())
+            .map(mt_core::score::normalize)
+            .unwrap_or_default();
+        if chosen.is_empty() {
+            continue;
+        }
+        let conflicting = p
+            .get("alternatives")
+            .and_then(|a| a.as_array())
+            .is_some_and(|alts| {
+                alts.iter().any(|a| {
+                    a.get("to")
+                        .and_then(|v| v.as_str())
+                        .map(|v| {
+                            let norm = mt_core::score::normalize(v);
+                            !norm.is_empty() && norm != chosen
+                        })
+                        .unwrap_or(false)
+                })
+            });
+        if conflicting && !fields.iter().any(|f| f.as_str() == field) {
+            fields.push(field.to_string());
+        }
+    }
+    fields
 }
 
 pub(crate) async fn api_scrape_proposals(
@@ -2388,6 +2445,77 @@ mod tests {
         );
         assert_eq!(props[2]["conflict_alternatives"], serde_json::json!([]));
         assert_eq!(props[3]["conflict_alternatives"], serde_json::json!([]));
+    }
+
+    /// #99 写入闸：从 payload 里挑出真正冲突的字段，口径必须与复核页一致。
+    ///
+    /// 前端另写一份比较的话，「Abbey Road!」vs「abbey road」会被当成两个答案；
+    /// 写盘侧同样只能有一个口径，否则复核页说「没事」、自动写入却拦下来。
+    #[test]
+    fn conflict_fields_use_same_normalization_as_view() {
+        let payload = serde_json::json!({
+            "proposals": [
+                // 标点 / 大小写 / 空格归一后同值不算冲突；Live 版才是分歧。
+                {
+                    "field": "title",
+                    "to": "Abbey Road!",
+                    "alternatives": [
+                        { "source": "discogs", "to": "abbey road" },
+                        { "source": "qq", "to": "Abbey Road (Live)" }
+                    ]
+                },
+                // 简繁差异归一后同值。
+                {
+                    "field": "artist",
+                    "to": "為了你",
+                    "alternatives": [{ "source": "qq", "to": "为了你" }]
+                },
+                // 空备选没有信息量。
+                {
+                    "field": "genre",
+                    "to": "摇滚",
+                    "alternatives": [{ "source": "qq", "to": "  " }]
+                },
+                // 旧提案没有 alternatives。
+                { "field": "year", "to": "2003" }
+            ]
+        });
+        assert_eq!(
+            conflict_fields(&payload),
+            vec!["title".to_string()],
+            "只有归一化后确实不同的字段才算冲突"
+        );
+    }
+
+    /// 同值多源是「大家同意」的证据，不是冲突：不能因为带了 alternatives 就拦写。
+    #[test]
+    fn conflict_fields_treat_same_value_as_agreement() {
+        let payload = serde_json::json!({
+            "proposals": [{
+                "field": "title",
+                "to": "晴天",
+                "source": "nfo",
+                "alternatives": [{ "source": "qq", "to": "晴天", "score": 0.9 }]
+            }]
+        });
+        assert!(conflict_fields(&payload).is_empty());
+    }
+
+    /// 坏/旧 payload 不能 panic，也不能凭空造冲突。
+    #[test]
+    fn conflict_fields_handles_missing_proposals_and_values() {
+        assert!(conflict_fields(&serde_json::json!({ "ok": true })).is_empty());
+        assert!(conflict_fields(&serde_json::json!({ "proposals": "bad" })).is_empty());
+        let payload = serde_json::json!({
+            "proposals": [
+                { "to": "没有字段名" },
+                { "field": "album", "to": null, "alternatives": [{ "source": "qq", "to": "x" }] }
+            ]
+        });
+        assert!(
+            conflict_fields(&payload).is_empty(),
+            "缺字段名 / 缺顶层值都判不了冲突"
+        );
     }
 
     /// 提案 payload 里的分差要被读出来，交给写入侧的覆盖闸；
@@ -4899,6 +5027,139 @@ mod tests {
         assert_eq!(field(2, "title"), "新标题2", "分差足够时应写入");
         assert_eq!(field(3, "album"), "新专辑3", "空字段照写，不受分差影响");
         assert_eq!(field(3, "title"), "旧标题3", "已有值仍不许被低分差覆盖");
+    }
+
+    /// #99 AC：多源冲突未解决时，自动写入不得覆盖已有字段。
+    ///
+    /// NFO 与网络源冲突是典型形态：NFO 胜出但值不同（备选 qq），自动写入若直接
+    /// 采纳就是「按票数静默改掉库里已有值」。本用例跑真实 `api_scrape_apply_all`
+    /// 链路：把 `conflict_fields` 的接线去掉，第 1 首的 year 会被改成 2003、
+    /// 状态变 accepted，立刻红。
+    ///
+    /// 另外两条边界：
+    /// - 冲突但字段为空 → 补空照写（没有旧值可毁，冲突只说明两源说法不同）；
+    /// - alternatives 归一化后同值 → 是「两个源同意」的证据，不算冲突，照常覆盖。
+    #[tokio::test]
+    async fn apply_all_conflict_gate_keeps_conflicted_overwrite_pending() {
+        use axum::body::to_bytes;
+
+        let fx = apply_fixture("conflict-gate", &[(1, 0.99), (2, 0.99), (3, 0.99)]).await;
+        {
+            let conn = fx.st.db.lock().unwrap_or_else(|e| e.into_inner());
+            // 覆盖场景需要 L2（L1 只补空，原因会是 policy:L1_fill_only）
+            conn.execute(
+                "INSERT INTO preference (key, value) VALUES ('automation_level','2')
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO tag (track_id, year, extras_json) VALUES (1, 2002, '{}')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO tag (track_id, title, extras_json) VALUES (3, '旧标题3', '{}')",
+                [],
+            )
+            .unwrap();
+            let set_payload = |track_id: i64, payload: serde_json::Value| {
+                conn.execute(
+                    "UPDATE scrape_proposal SET payload=?2 WHERE track_id=?1",
+                    params![track_id, payload.to_string()],
+                )
+                .unwrap();
+            };
+            // 1：year 已有 2002；NFO 提案 2003、QQ 备选 1999 → 冲突，不许覆盖
+            set_payload(
+                1,
+                serde_json::json!({
+                    "margin": 0.50,
+                    "proposals": [{
+                        "field": "year", "from": "2002", "to": "2003", "source": "nfo",
+                        "alternatives": [
+                            {"field": "year", "source": "qq", "to": "1999", "score": 0.7}
+                        ],
+                    }],
+                }),
+            );
+            // 2：同样的 NFO/QQ 冲突，但 album 为空 → 补空不受影响
+            set_payload(
+                2,
+                serde_json::json!({
+                    "margin": 0.50,
+                    "proposals": [{
+                        "field": "album", "from": null, "to": "新专辑2", "source": "nfo",
+                        "alternatives": [
+                            {"field": "album", "source": "qq", "to": "别专辑2", "score": 0.7}
+                        ],
+                    }],
+                }),
+            );
+            // 3：备选只差标点（归一化后同值）→ 不是冲突，照常覆盖
+            set_payload(
+                3,
+                serde_json::json!({
+                    "margin": 0.50,
+                    "proposals": [{
+                        "field": "title", "from": "旧标题3", "to": "新标题3",
+                        "source": "musicbrainz",
+                        "alternatives": [
+                            {"field": "title", "source": "qq", "to": "新标题3!", "score": 0.9}
+                        ],
+                    }],
+                }),
+            );
+        }
+
+        let res = api_scrape_apply_all(State(fx.st.clone())).await;
+        // 必读响应体：不读的话后台任务的 panic/早退不会被发现
+        let _ = to_bytes(res.into_body(), 1_000_000).await.unwrap();
+        let (job_id, _, _) = wait_new_apply_job(&fx.st.db);
+        let (status, progress, total, error) =
+            wait_apply_job_terminal(&fx.st.db, job_id, &["failed", "done"]);
+        assert_eq!(status, "done", "没有写入失败：{error}");
+        assert_eq!((progress, total), (3, 3), "三首都应处理");
+
+        let statuses = proposal_statuses(&fx.st.db);
+        let status_of = |track_id: i64| {
+            statuses
+                .iter()
+                .find(|(id, _)| *id == track_id)
+                .map(|(_, s)| s.as_str())
+                .unwrap_or("<missing>")
+        };
+        assert_eq!(
+            status_of(1),
+            "pending",
+            "冲突覆盖不许写，必须留在待确认：{statuses:?}"
+        );
+        assert_eq!(
+            status_of(2),
+            "accepted",
+            "冲突但字段为空，补空照写：{statuses:?}"
+        );
+        assert_eq!(
+            status_of(3),
+            "accepted",
+            "同值备选不是冲突，照常覆盖：{statuses:?}"
+        );
+
+        let conn = fx.st.db.lock().unwrap_or_else(|e| e.into_inner());
+        let year: Option<i64> = conn
+            .query_row("SELECT year FROM tag WHERE track_id=1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(year, Some(2002), "冲突时库里的已有年份不得被自动覆盖");
+        let text = |track_id: i64, col: &str| -> String {
+            conn.query_row(
+                &format!("SELECT coalesce({col},'') FROM tag WHERE track_id=?1"),
+                params![track_id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(text(2, "album"), "新专辑2", "空字段照写");
+        assert_eq!(text(3, "title"), "新标题3", "同值备选不拦覆盖");
     }
 
     /// 连续两轮「全部接受」：低分差的覆盖第二轮也不许写。
