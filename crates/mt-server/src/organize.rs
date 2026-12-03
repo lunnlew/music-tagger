@@ -20,7 +20,7 @@ pub struct PlanRow {
     pub track_id: i64,
     pub old_rel: String,
     pub new_rel: String,
-    /// ok | skip-exists | skip-conflict | skip-missing-field | skip-locked
+    /// ok | skip-in-place | skip-exists | skip-conflict | skip-missing-field | skip-locked
     pub status: String,
     /// 同批里先占住目标的那首的 track_id；只有 `skip-conflict` 有值。
     pub conflict_with: Option<i64>,
@@ -183,6 +183,26 @@ pub fn plan_organize(conn: &Connection, template: &str) -> Result<Vec<PlanRow>, 
         }
     }
     for ((root, new_rel), idxs) in groups {
+        // 已就位的曲目（当前相对路径就是模板算出的目标）不需要移动，
+        // 也不该被当成「目标已存在」的冲突——否则执行完重新预演会显示
+        // 「0 首将移动、N 首冲突」（#483 现象里那句重算结果的直接原因）。
+        let in_place: Vec<usize> = idxs
+            .iter()
+            .copied()
+            .filter(|&i| staged[i].0.old_rel == new_rel)
+            .collect();
+        if !in_place.is_empty() {
+            for i in in_place {
+                staged[i].0.status = "skip-in-place".to_string();
+            }
+            // 目标已被那首「已就位」的曲目占住：同组其他曲目仍按已存在跳过。
+            for i in idxs {
+                if staged[i].0.status == "pending" {
+                    staged[i].0.status = "skip-exists".to_string();
+                }
+            }
+            continue;
+        }
         if root.join(&new_rel).exists() {
             for i in idxs {
                 staged[i].0.status = "skip-exists".to_string();
@@ -229,6 +249,7 @@ pub fn apply_organize(
     for row in rows {
         if row.status != "ok" {
             let reason = match row.status.as_str() {
+                "skip-in-place" => "已就位".to_string(),
                 "skip-exists" => "目标已存在".to_string(),
                 "skip-conflict" => match row.conflict_with {
                     Some(id) => format!("与第 {id} 首目标相同"),
@@ -534,6 +555,13 @@ mod tests {
             .unwrap();
         assert!(rel.contains("晴天"));
 
+        // 再预演一次：#483 的症状——已经移到目标位置的曲目必须认成「已就位」，
+        // 不能因为目标文件存在就被算成冲突。
+        let again = plan_organize(&e.conn, DEFAULT_TEMPLATE).unwrap();
+        assert_eq!(again.len(), 1);
+        assert_eq!(again[0].status, "skip-in-place");
+        assert_eq!(again[0].conflict_with, None);
+
         let back = reverse_organize(&e.conn, &e.dir.join("data")).unwrap();
         assert_eq!(back.moved, 1);
         assert!(e.dir.join("root/a.flac").exists());
@@ -656,6 +684,67 @@ mod tests {
         for name in ["a.flac", "b.flac", "c.flac"] {
             assert!(e.dir.join("root").join(name).exists(), "{name} 不能被动");
         }
+        let _ = std::fs::remove_dir_all(e.dir);
+    }
+
+    /// 已就位（old_rel == new_rel）的曲目标 skip-in-place：既不算可移动，也不算冲突。
+    /// #483 里「执行完重新预演变成 0 首将移动、16 首冲突」就是缺了这条口径。
+    #[test]
+    fn already_in_place_is_not_reported_as_conflict() {
+        let e = env("in-place");
+        let target = "周杰伦/2003 - 叶惠美/01-01 晴天.flac";
+        std::fs::create_dir_all(e.dir.join("root/周杰伦/2003 - 叶惠美")).unwrap();
+        std::fs::write(e.dir.join("root").join(target), b"data").unwrap();
+        seed_track(&e.conn, target, "晴天", "周杰伦", "叶惠美", 2003);
+
+        let rows = plan_organize(&e.conn, DEFAULT_TEMPLATE).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].new_rel, target);
+        assert_eq!(rows[0].status, "skip-in-place");
+        assert_eq!(rows[0].conflict_with, None);
+        let movable = rows.iter().filter(|r| r.status == "ok").count();
+        let conflicts = rows
+            .iter()
+            .filter(|r| r.status == "skip-exists" || r.status == "skip-conflict")
+            .count();
+        assert_eq!((movable, conflicts), (0, 0), "已就位不能算可移动或冲突");
+
+        let rep = apply_organize(&e.conn, &e.dir.join("data"), &rows).unwrap();
+        assert_eq!((rep.moved, rep.failed, rep.skipped), (0, 0, 1));
+        assert_eq!(rep.rows.len(), 1);
+        assert_eq!(rep.rows[0].status, "skipped");
+        assert_eq!(rep.rows[0].reason.as_deref(), Some("已就位"));
+        assert!(
+            e.dir.join("root").join(target).exists(),
+            "已就位的文件不能被移动"
+        );
+        let _ = std::fs::remove_dir_all(e.dir);
+    }
+
+    /// 同组里有一首已就位时，其他曲目仍按「目标已存在」跳过，不能覆盖它。
+    #[test]
+    fn in_place_sibling_keeps_other_tracks_from_overwriting() {
+        let e = env("in-place-sibling");
+        let target = "周杰伦/2003 - 叶惠美/01-01 晴天.flac";
+        std::fs::create_dir_all(e.dir.join("root/周杰伦/2003 - 叶惠美")).unwrap();
+        std::fs::write(e.dir.join("root").join(target), b"occupied").unwrap();
+        seed_track(&e.conn, target, "晴天", "周杰伦", "叶惠美", 2003);
+        std::fs::write(e.dir.join("root/b.flac"), b"data").unwrap();
+        seed_track(&e.conn, "b.flac", "晴天", "周杰伦", "叶惠美", 2003);
+
+        let rows = plan_organize(&e.conn, DEFAULT_TEMPLATE).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].status, "skip-in-place");
+        assert_eq!(rows[1].status, "skip-exists");
+        assert_eq!(rows[1].conflict_with, None);
+
+        let rep = apply_organize(&e.conn, &e.dir.join("data"), &rows).unwrap();
+        assert_eq!((rep.moved, rep.failed, rep.skipped), (0, 0, 2));
+        assert_eq!(
+            std::fs::read(e.dir.join("root").join(target)).unwrap(),
+            b"occupied"
+        );
+        assert!(e.dir.join("root/b.flac").exists());
         let _ = std::fs::remove_dir_all(e.dir);
     }
 }
