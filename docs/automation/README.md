@@ -243,3 +243,27 @@ powershell -NoProfile -ExecutionPolicy Bypass -File D:\workspace\.dsh-automation
 - NAS 数据只读；桌面端改动按 `docs/verification/installed-app-e2e-nas.md` 验证。
 - `npm run build` 在**后台 job** 里会因 esbuild socket 假红，必须前台跑。
 - 一个日志文件只用一种写法（`Tee-Object` 与 `Out-File -Append` 同时写会互锁）。
+
+## 17. 写 GitHub 正文：必须走脚本
+
+**所有 issue / comment 的正文一律用 `scripts/gh-write.ps1`，不要直接 `gh --body "..."`。**
+
+```powershell
+# 1) 先按 UTF-8 无 BOM 写正文文件（不要用 Out-File / Set-Content / > / >>）
+[System.IO.File]::WriteAllText($path, $text, (New-Object System.Text.UTF8Encoding($false)))
+
+# 2) 交给脚本：它校验乱码、去 BOM、再用 --body-file 提交
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\gh-write.ps1 `
+  -Action comment -Number 458 -BodyFile $path
+# 新建 issue：-Action issue -Title "..." -Label auto-detected
+```
+
+为什么要强制：#458 的正文第一行正常、之后整段是 `闃诲锛氶潪鏈夐檺...`——
+典型的「UTF-8 字节被当 GBK 读」。根因是 PowerShell 5.1 下
+`Out-File` / `Set-Content` / `>` 的默认编码不是 UTF-8，gh 再按 UTF-8 读就打乱了。
+脚本会在提交前用 GBK 特征字比例检测，**乱码直接拒绝**（退出码 2），不会贴上去。
+
+读任何 UTF-8 文本也用 `[System.IO.File]::ReadAllText($p, [Text.Encoding]::UTF8)`，
+**不要用 `Get-Content`**（PS 5.1 默认按 ANSI 读）。
+
+标题仍走 `--title` 参数（实测参数通道不会乱码）。
