@@ -3,7 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AppShell } from "../../components/AppShell";
 import { t } from "../../i18n";
-import { ApiError, organizeApi } from "../../api/client";
+import { ApiError, organizeApi, type OrganizeReport } from "../../api/client";
 import { useLibrary } from "../../state/library";
 
 /**
@@ -25,9 +25,17 @@ const fmt = (n: number) => n.toLocaleString("zh-CN");
 const statusPill = (s: string) =>
   s === "ok"
     ? { cls: "pill-ok", label: t("可移动") }
-    : s === "skip-exists"
+    : s === "skip-exists" || s === "skip-conflict"
       ? { cls: "pill-pending", label: t("冲突") }
       : { cls: "pill-none", label: t("跳过") };
+
+/** 执行结果的逐行徽标：成功 / 失败 / 跳过 */
+const resultPill = (s: string) =>
+  s === "moved"
+    ? { cls: "pill-ok", label: t("成功") }
+    : s === "failed"
+      ? { cls: "pill-warn", label: t("失败") }
+      : { cls: "pill-pending", label: t("跳过") };
 
 export function OrganizePage() {
   const qc = useQueryClient();
@@ -39,6 +47,8 @@ export function OrganizePage() {
   const [strategy, setStrategy] = useState("skip");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+  // 上一次执行（apply/reverse）的逐行结果：哪首移动了、哪首失败了、为什么
+  const [report, setReport] = useState<OrganizeReport | null>(null);
 
   const planQ = useQuery({
     queryKey: ["organize-plan", template],
@@ -49,7 +59,11 @@ export function OrganizePage() {
   const live = planQ.data !== undefined;
   const plan = planQ.data?.rows ?? [];
   const okCount = useMemo(() => plan.filter((r) => r.status === "ok").length, [plan]);
-  const conflictCount = useMemo(() => plan.filter((r) => r.status === "skip-exists").length, [plan]);
+  // 冲突 = 目标已在磁盘上 + 同批多首指向同一路径
+  const conflictCount = useMemo(
+    () => plan.filter((r) => r.status === "skip-exists" || r.status === "skip-conflict").length,
+    [plan],
+  );
   const skipCount = plan.length - okCount - conflictCount;
   const root = current.roots[0] ?? "";
   const sample = plan.find((r) => r.status === "ok")?.new_rel ?? null;
@@ -59,12 +73,12 @@ export function OrganizePage() {
     try {
       const r =
         kind === "apply" ? await organizeApi.apply(template) : await organizeApi.reverse();
+      setReport((r.rows ?? []).length > 0 ? r : null);
       setMsg(
         kind === "apply"
           ? `${t("已移动 {n} 首", { n: r.moved })}` +
-              (r.failed > 0
-                ? ` · ${t("失败 {n} 首：{list}", { n: r.failed, list: r.failures.slice(0, 2).join("；") })}`
-                : "")
+              (r.failed > 0 ? ` · ${t("失败 {n} 首", { n: r.failed })}` : "") +
+              (r.skipped > 0 ? ` · ${t("跳过 {n} 首", { n: r.skipped })}` : "")
           : `${t("已恢复 {n} 首", { n: r.moved })}` +
               (r.failed > 0 ? ` · ${t("失败 {n} 首", { n: r.failed })}` : ""),
       );
@@ -72,6 +86,7 @@ export function OrganizePage() {
       void qc.invalidateQueries({ queryKey: ["tracks"] });
       void qc.invalidateQueries({ queryKey: ["counts"] });
     } catch (e) {
+      setReport(null);
       setMsg(
         e instanceof ApiError
           ? `${t("操作失败")}：HTTP ${e.status}`
@@ -170,7 +185,7 @@ export function OrganizePage() {
         </svg>
         <span>
           {conflictCount > 0
-            ? t("目标位置已经有同名文件的有 {n} 首，按当前策略「跳过」处理，不会覆盖已有文件。", {
+            ? t("有 {n} 首的目标路径已被占用（同名文件已存在，或同批多首指向同一路径），按当前策略「跳过」处理，不会覆盖已有文件。", {
                 n: conflictCount,
               })
             : t("没有发现同名文件冲突，按当前策略「跳过」处理，不会覆盖已有文件。")}
@@ -235,9 +250,19 @@ export function OrganizePage() {
                   <tr key={`${r.track_id}-${r.old_rel}`} data-testid={`org-preview-row-${r.track_id}`}>
                     <td className="old mono">{r.old_rel}</td>
                     <td className={`now mono${r.status === "skip-missing-field" ? " muted" : ""}`}>
-                      {r.status === "skip-missing-field"
-                        ? `— ${t("缺字段，无法生成目录")}`
-                        : r.new_rel}
+                      {r.status === "skip-missing-field" ? (
+                        `— ${t("缺字段，无法生成目录")}`
+                      ) : (
+                        <>
+                          {r.new_rel}
+                          {r.status === "skip-conflict" && (
+                            <span className="muted">
+                              {" · "}
+                              {t("与第 {id} 首目标相同", { id: r.conflict_with ?? 0 })}
+                            </span>
+                          )}
+                        </>
+                      )}
                     </td>
                     <td>
                       <span className={`pill ${pill.cls}`} data-testid={`org-preview-status-${r.track_id}`}>{pill.label}</span>
@@ -247,6 +272,27 @@ export function OrganizePage() {
               })}
             </tbody>
           </table>
+        )}
+        {report && (report.rows ?? []).length > 0 && (
+          <div className="og-result" data-testid="org-result">
+            <div className="og-tl">{t("本次执行结果")}</div>
+            <ul className="og-rlist">
+              {(report.rows ?? []).map((r) => {
+                const pill = resultPill(r.status);
+                return (
+                  <li
+                    className="og-rrow"
+                    key={`${r.track_id}-${r.old_rel}`}
+                    data-testid={`org-result-row-${r.track_id}`}
+                  >
+                    <span className={`pill ${pill.cls}`}>{pill.label}</span>
+                    <span className="mono">{r.old_rel}</span>
+                    <span className="muted">{r.reason ?? ""}</span>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
         )}
       </div>
 

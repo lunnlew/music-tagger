@@ -5,6 +5,7 @@
 //! - 目标已存在 → 跳过（不覆盖，除非冲突策略显式允许，当前仅 skip）；
 //! - 移动单文件原子（同卷 rename），失败不中断整批；反向清单记在 data_dir。
 
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -19,15 +20,56 @@ pub struct PlanRow {
     pub track_id: i64,
     pub old_rel: String,
     pub new_rel: String,
-    pub status: String, // ok | skip-exists | skip-missing-field | skip-locked
+    /// ok | skip-exists | skip-conflict | skip-missing-field | skip-locked
+    pub status: String,
+    /// 同批里先占住目标的那首的 track_id；只有 `skip-conflict` 有值。
+    pub conflict_with: Option<i64>,
+}
+
+/// 执行结果的逐行记录：每首受影响的曲目一行，成功/失败/跳过都能归属到具体曲目。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ApplyRow {
+    pub track_id: i64,
+    pub old_rel: String,
+    pub new_rel: String,
+    /// moved | failed | skipped
+    pub status: String,
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Default, serde::Serialize)]
 pub struct ApplyReport {
     pub moved: usize,
     pub failed: usize,
+    pub skipped: usize,
+    /// 兼容旧前端：失败摘要（“<路径>: <原因>”），逐行原因另见 rows。
     pub failures: Vec<String>,
+    pub rows: Vec<ApplyRow>,
     pub journal: String,
+}
+
+impl ApplyReport {
+    fn record(&mut self, row: &PlanRow, status: &str, reason: Option<String>) {
+        self.rows.push(ApplyRow {
+            track_id: row.track_id,
+            old_rel: row.old_rel.clone(),
+            new_rel: row.new_rel.clone(),
+            status: status.to_string(),
+            reason,
+        });
+    }
+
+    /// 失败：同时写兼容用的 failures 摘要与该行的逐行原因。
+    fn fail(&mut self, row: &PlanRow, summary: String, reason: String) {
+        self.failed += 1;
+        self.failures.push(summary);
+        self.record(row, "failed", Some(reason));
+    }
+
+    fn skip(&mut self, row: &PlanRow, reason: String) {
+        self.skipped += 1;
+        self.record(row, "skipped", Some(reason));
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -59,6 +101,11 @@ fn root_of(conn: &Connection, track_id: i64) -> Result<Option<PathBuf>, Organize
 }
 
 /// 预演：为每首（含标题/艺术家/专辑字段的）曲目渲染目标路径。
+///
+/// 两遍：第一遍算目标路径与锁/缺字段状态；第二遍按 `(库根, 目标相对路径)`
+/// 分组判冲突——目标已在磁盘上则整组 `skip-exists`，否则组内第一首
+/// （track_id 最小，查询已按 id 排序）保持 `ok`，其余标 `skip-conflict`
+/// 并用 `conflict_with` 指向它。同批多首渲染到同一目标不再谎报 0 冲突。
 pub fn plan_organize(conn: &Connection, template: &str) -> Result<Vec<PlanRow>, OrganizeError> {
     let tpl = Template::parse(template)?;
     let tracks: Vec<(i64, String)> = {
@@ -67,7 +114,8 @@ pub fn plan_organize(conn: &Connection, template: &str) -> Result<Vec<PlanRow>, 
         let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
         rows.collect::<Result<_, _>>()?
     };
-    let mut out = Vec::new();
+    // 第一遍：目标路径 + 锁/缺字段。`pending` 表示还要等第二遍判磁盘/批内冲突。
+    let mut staged: Vec<(PlanRow, Option<PathBuf>)> = Vec::new();
     for (tid, rel) in tracks {
         let Some(mut tags) = mt_db::current_tags(conn, TrackId(tid))? else {
             continue;
@@ -98,27 +146,62 @@ pub fn plan_organize(conn: &Connection, template: &str) -> Result<Vec<PlanRow>, 
         )
         .unwrap_or(None)
         .is_some();
+        let root = root_of(conn, tid)?;
         let status = if locked {
-            "skip-locked".to_string()
+            "skip-locked"
         } else if missing {
-            "skip-missing-field".to_string()
-        } else if let Some(root) = root_of(conn, tid)? {
-            if root.join(&new_rel).exists() {
-                "skip-exists".to_string()
-            } else {
-                "ok".to_string()
-            }
+            "skip-missing-field"
+        } else if root.is_none() {
+            // 没有可写库根，按既有口径当作「目标不可用」，与磁盘冲突同样处理
+            "skip-exists"
         } else {
-            "skip-exists".to_string()
+            "pending"
         };
-        out.push(PlanRow {
-            track_id: tid,
-            old_rel: rel,
-            new_rel,
-            status,
-        });
+        staged.push((
+            PlanRow {
+                track_id: tid,
+                old_rel: rel,
+                new_rel,
+                status: status.to_string(),
+                conflict_with: None,
+            },
+            root,
+        ));
     }
-    Ok(out)
+
+    // 第二遍：同一 (库根, 目标相对路径) 归为一组，批内重复目标也是冲突。
+    let mut groups: BTreeMap<(PathBuf, String), Vec<usize>> = BTreeMap::new();
+    for (i, (row, root)) in staged.iter().enumerate() {
+        if row.status != "pending" {
+            continue;
+        }
+        if let Some(root) = root {
+            groups
+                .entry((root.clone(), row.new_rel.clone()))
+                .or_default()
+                .push(i);
+        }
+    }
+    for ((root, new_rel), idxs) in groups {
+        if root.join(&new_rel).exists() {
+            for i in idxs {
+                staged[i].0.status = "skip-exists".to_string();
+            }
+            continue;
+        }
+        // 行按 track_id 升序，组内第一首占住目标，其余指向它。
+        let mut it = idxs.into_iter();
+        let Some(first) = it.next() else {
+            continue;
+        };
+        let first_id = staged[first].0.track_id;
+        staged[first].0.status = "ok".to_string();
+        for i in it {
+            staged[i].0.status = "skip-conflict".to_string();
+            staged[i].0.conflict_with = Some(first_id);
+        }
+    }
+    Ok(staged.into_iter().map(|(row, _)| row).collect())
 }
 
 fn journal_path(data_dir: &Path) -> PathBuf {
@@ -126,6 +209,9 @@ fn journal_path(data_dir: &Path) -> PathBuf {
 }
 
 /// 执行（只移动 status=ok 的行）；每动一步先记反向清单再 rename。
+///
+/// 每一行（移动 / 失败 / 跳过）都会产出一条 [`ApplyRow`]，失败原因随之归属到具体曲目；
+/// 旧的 `failures` 摘要继续保留以兼容既有调用方。
 pub fn apply_organize(
     conn: &Connection,
     data_dir: &Path,
@@ -142,21 +228,38 @@ pub fn apply_organize(
         .open(&jp)?;
     for row in rows {
         if row.status != "ok" {
+            let reason = match row.status.as_str() {
+                "skip-exists" => "目标已存在".to_string(),
+                "skip-conflict" => match row.conflict_with {
+                    Some(id) => format!("与第 {id} 首目标相同"),
+                    None => "与同批其他曲目的目标相同".to_string(),
+                },
+                "skip-locked" => "被锁阻止".to_string(),
+                "skip-missing-field" => "缺字段".to_string(),
+                other => format!("预演状态 {other}"),
+            };
+            rep.skip(row, reason);
             continue;
         }
         let root = match root_of(conn, row.track_id)? {
             Some(r) => r,
             None => {
-                rep.failed += 1;
-                rep.failures.push(format!("{}: 无库根", row.old_rel));
+                rep.fail(
+                    row,
+                    format!("{}: 无库根", row.old_rel),
+                    "无库根".to_string(),
+                );
                 continue;
             }
         };
         let library_id = match crate::locks::library_of(conn, row.track_id) {
             Some(id) => id,
             None => {
-                rep.failed += 1;
-                rep.failures.push(format!("{}: 无所属库", row.old_rel));
+                rep.fail(
+                    row,
+                    format!("{}: 无所属库", row.old_rel),
+                    "无所属库".to_string(),
+                );
                 continue;
             }
         };
@@ -171,14 +274,15 @@ pub fn apply_organize(
             false,
         ) {
             Ok(Some(reason)) => {
-                rep.failed += 1;
-                rep.failures.push(format!("{}: {reason}", row.old_rel));
+                rep.fail(row, format!("{}: {reason}", row.old_rel), reason);
                 continue;
             }
             Err(e) => {
-                rep.failed += 1;
-                rep.failures
-                    .push(format!("{}: 锁查询失败 {e}", row.old_rel));
+                rep.fail(
+                    row,
+                    format!("{}: 锁查询失败 {e}", row.old_rel),
+                    format!("锁查询失败 {e}"),
+                );
                 continue;
             }
             Ok(None) => {}
@@ -186,20 +290,26 @@ pub fn apply_organize(
         let src = root.join(&row.old_rel);
         let dst = root.join(&row.new_rel);
         if !src.exists() {
-            rep.failed += 1;
-            rep.failures.push(format!("{}: 源不存在", row.old_rel));
+            rep.fail(
+                row,
+                format!("{}: 源不存在", row.old_rel),
+                "源不存在".to_string(),
+            );
             continue;
         }
+        // 第三道防线：预演后到执行前目标可能刚被别人占住。
         if dst.exists() {
-            rep.failed += 1;
-            rep.failures.push(format!("{}: 目标已存在", row.new_rel));
+            rep.fail(
+                row,
+                format!("{}: 目标已存在", row.new_rel),
+                "目标已存在".to_string(),
+            );
             continue;
         }
         if let Some(parent) = dst.parent()
             && let Err(e) = std::fs::create_dir_all(parent)
         {
-            rep.failed += 1;
-            rep.failures.push(format!("{}: {e}", row.new_rel));
+            rep.fail(row, format!("{}: {e}", row.new_rel), e.to_string());
             continue;
         }
         // 先记反向清单（旧 → 新），保证故障时也能反向
@@ -210,9 +320,11 @@ pub fn apply_organize(
             .and_then(|_| jout.write_all(b"\n"))
             .is_err()
         {
-            rep.failed += 1;
-            rep.failures
-                .push(format!("{}: 记反向清单失败", row.old_rel));
+            rep.fail(
+                row,
+                format!("{}: 记反向清单失败", row.old_rel),
+                "记反向清单失败".to_string(),
+            );
             continue;
         }
         match std::fs::rename(&src, &dst) {
@@ -226,10 +338,10 @@ pub fn apply_organize(
                     ],
                 )?;
                 rep.moved += 1;
+                rep.record(row, "moved", None);
             }
             Err(e) => {
-                rep.failed += 1;
-                rep.failures.push(format!("{}: {e}", row.old_rel));
+                rep.fail(row, format!("{}: {e}", row.old_rel), e.to_string());
             }
         }
     }
@@ -430,6 +542,120 @@ mod tests {
                 .join("root/周杰伦/2003 - 叶惠美/01-01 晴天.flac")
                 .exists()
         );
+        let _ = std::fs::remove_dir_all(e.dir);
+    }
+
+    /// 同批 3 首渲染到同一目标（同 album/artist/disc/track_no/title）：
+    /// 预演只留 1 首 ok、另 2 首 skip-conflict 并指向它；执行只移 1 首，
+    /// 逐行结果 3 条、冲突行原因能归属到具体曲目，反向能还原。
+    #[test]
+    fn same_batch_target_conflicts_are_reported_and_only_one_moves() {
+        let e = env("batch-same-target");
+        for name in ["a.flac", "b.flac", "c.flac"] {
+            std::fs::write(e.dir.join("root").join(name), b"data").unwrap();
+        }
+        let t1 = seed_track(&e.conn, "a.flac", "晴天", "周杰伦", "叶惠美", 2003);
+        let t2 = seed_track(&e.conn, "b.flac", "晴天", "周杰伦", "叶惠美", 2003);
+        let t3 = seed_track(&e.conn, "c.flac", "晴天", "周杰伦", "叶惠美", 2003);
+        assert!(t1 < t2 && t2 < t3, "查询按 id 升序，组内第一首应是 t1");
+
+        let rows = plan_organize(&e.conn, DEFAULT_TEMPLATE).unwrap();
+        assert_eq!(rows.len(), 3);
+        // 3 首渲染出的目标路径必须相同（这是本条用例的前提，手算自模板）
+        let target = "周杰伦/2003 - 叶惠美/01-01 晴天.flac";
+        for r in &rows {
+            assert_eq!(r.new_rel, target);
+        }
+        assert_eq!(rows[0].track_id, t1);
+        assert_eq!(rows[0].status, "ok");
+        assert_eq!(rows[0].conflict_with, None);
+        assert_eq!(rows[1].track_id, t2);
+        assert_eq!(rows[1].status, "skip-conflict");
+        assert_eq!(rows[1].conflict_with, Some(t1));
+        assert_eq!(rows[2].track_id, t3);
+        assert_eq!(rows[2].status, "skip-conflict");
+        assert_eq!(rows[2].conflict_with, Some(t1));
+        // 预演阶段目标还没落盘，不能谎报「目标已存在」
+        assert!(!e.dir.join("root").join(target).exists());
+
+        let rep = apply_organize(&e.conn, &e.dir.join("data"), &rows).unwrap();
+        assert_eq!(rep.moved, 1);
+        assert_eq!(rep.failed, 0);
+        assert_eq!(rep.skipped, 2);
+        assert!(rep.failures.is_empty());
+        assert_eq!(rep.rows.len(), 3, "逐行结果要覆盖每一首");
+        assert_eq!(rep.rows[0].track_id, t1);
+        assert_eq!(rep.rows[0].status, "moved");
+        assert_eq!(rep.rows[0].reason, None);
+        for (row, tid) in rep.rows[1..].iter().zip([t2, t3]) {
+            assert_eq!(row.track_id, tid);
+            assert_eq!(row.status, "skipped");
+            let reason = row.reason.as_deref().unwrap_or_default();
+            assert!(
+                reason.contains(&t1.to_string()),
+                "冲突行原因要能归属到具体曲目，实际是 {reason:?}"
+            );
+        }
+
+        // 磁盘结果：只有第一首被移走，目标目录里只有一个文件；
+        // 被跳过的两首仍留在原路径（跳过 = 不动文件）
+        assert!(e.dir.join("root").join(target).exists());
+        assert!(!e.dir.join("root/a.flac").exists(), "a.flac 应已移走");
+        for name in ["b.flac", "c.flac"] {
+            assert!(
+                e.dir.join("root").join(name).exists(),
+                "{name} 被跳过，必须留在原路径"
+            );
+        }
+        let in_target_dir = std::fs::read_dir(e.dir.join("root/周杰伦/2003 - 叶惠美"))
+            .unwrap()
+            .count();
+        assert_eq!(in_target_dir, 1, "同批同目标只能落一个文件");
+
+        // 反向：只还原实际移动的那一首
+        let back = reverse_organize(&e.conn, &e.dir.join("data")).unwrap();
+        assert_eq!(back.moved, 1);
+        assert_eq!(back.failed, 0);
+        assert!(e.dir.join("root/a.flac").exists());
+        assert!(!e.dir.join("root").join(target).exists());
+        let _ = std::fs::remove_dir_all(e.dir);
+    }
+
+    /// 目标在磁盘上已存在时，同批指向它的整组都标 skip-exists，谁都不动。
+    #[test]
+    fn existing_target_marks_whole_batch_group_skip_exists() {
+        let e = env("batch-exists");
+        for name in ["a.flac", "b.flac", "c.flac"] {
+            std::fs::write(e.dir.join("root").join(name), b"data").unwrap();
+        }
+        seed_track(&e.conn, "a.flac", "晴天", "周杰伦", "叶惠美", 2003);
+        seed_track(&e.conn, "b.flac", "晴天", "周杰伦", "叶惠美", 2003);
+        seed_track(&e.conn, "c.flac", "晴天", "周杰伦", "叶惠美", 2003);
+        let target = e.dir.join("root/周杰伦/2003 - 叶惠美/01-01 晴天.flac");
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(&target, b"occupied").unwrap();
+
+        let rows = plan_organize(&e.conn, DEFAULT_TEMPLATE).unwrap();
+        assert_eq!(rows.len(), 3);
+        for r in &rows {
+            assert_eq!(r.status, "skip-exists");
+            assert_eq!(r.conflict_with, None);
+        }
+
+        let rep = apply_organize(&e.conn, &e.dir.join("data"), &rows).unwrap();
+        assert_eq!(rep.moved, 0);
+        assert_eq!(rep.failed, 0);
+        assert_eq!(rep.skipped, 3);
+        assert_eq!(rep.rows.len(), 3);
+        for r in &rep.rows {
+            assert_eq!(r.status, "skipped");
+            assert_eq!(r.reason.as_deref(), Some("目标已存在"));
+        }
+        // 已有目标没被覆盖，源文件都还在
+        assert_eq!(std::fs::read(&target).unwrap(), b"occupied");
+        for name in ["a.flac", "b.flac", "c.flac"] {
+            assert!(e.dir.join("root").join(name).exists(), "{name} 不能被动");
+        }
         let _ = std::fs::remove_dir_all(e.dir);
     }
 }

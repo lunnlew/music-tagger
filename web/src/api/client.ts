@@ -249,12 +249,25 @@ export interface OrganizePlanRow {
   old_rel: string;
   new_rel: string;
   status: string;
+  /** 同批里先占住目标的那首的 track_id；只有 skip-conflict 有值。 */
+  conflict_with?: number | null;
+}
+
+export interface OrganizeReportRow {
+  track_id: number;
+  old_rel: string;
+  new_rel: string;
+  /** moved | failed | skipped */
+  status: string;
+  reason?: string | null;
 }
 
 export interface OrganizeReport {
   moved: number;
   failed: number;
+  skipped: number;
   failures: string[];
+  rows: OrganizeReportRow[];
   journal: string;
 }
 
