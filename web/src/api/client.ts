@@ -1143,12 +1143,55 @@ export const fileWriteApi = {
     }>(job_id),
 };
 
+/** 曲库计数（`/api/libraries/:id/counts`）：侧栏、底栏、筛选徽标的唯一来源。 */
+export interface LibraryCountsDto {
+  total: number;
+  missing: number;
+  suggested: number;
+  no_match: number;
+  duplicate: number;
+  locked: number;
+  failed: number;
+  noop: number;
+  tag_pending: number;
+  unreadable: number;
+  no_cover: number;
+}
+
+/**
+ * 曲库页各处展示的数字（#481：同一事实只有一个数据源）。
+ *
+ * 底栏进度条与筛选徽标都从这里取，不要各自再算一遍：
+ * - `tagged` = 总数 - 缺标签，给「已补标签 n / m」的分子；
+ * - `suggested` 只认 `counts.suggested`（本库待复核的建议数）。
+ *
+ * 曾经的 bug：底栏「待复核」用的是 `/api/scrape/state` 的 `total`，
+ * 而那是**有指纹的曲目数**——库里 16 首、2 首待复核时底栏写着「0 待复核」，
+ * 与筛选徽标「待复核 2」同屏矛盾。
+ */
+export function libraryCountsView(c: Partial<LibraryCountsDto> | null | undefined): {
+  tracks: number;
+  missing: number;
+  tagged: number;
+  suggested: number;
+  noMatch: number;
+} {
+  const tracks = Math.max(0, c?.total ?? 0);
+  const missing = Math.max(0, c?.missing ?? 0);
+  return {
+    tracks,
+    missing,
+    // counts 还在路上、或库里数据是旧快照时，绝不显示负数进度
+    tagged: Math.max(0, tracks - missing),
+    suggested: Math.max(0, c?.suggested ?? 0),
+    noMatch: Math.max(0, c?.no_match ?? 0),
+  };
+}
+
 export const countsApi = {
   /** 侧栏全部计数一次拿回（10 万库下避免多轮扫描） */
   get: (libraryId: number) =>
-    api<{ total: number; missing: number; suggested: number; no_match: number; duplicate: number; locked: number; failed: number; noop: number; tag_pending: number; unreadable: number; no_cover: number }>(
-      `/api/libraries/${libraryId}/counts`,
-    ),
+    api<LibraryCountsDto>(`/api/libraries/${libraryId}/counts`),
   /** 把写入失败的建议放回待确认队列 */
   retryFailed: () =>
     api<{ ok: boolean; requeued: number }>('/api/scrape/retry-failed', { method: 'POST' }),
