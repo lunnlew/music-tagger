@@ -817,10 +817,9 @@
   padding: 6px 0; border-bottom: 1px solid var(--line);
 }
 .lib-root:last-of-type { border-bottom: 0; }
-.lib-root-path {
-  font-family: var(--mono); font-size: 12px; color: var(--muted);
-  min-width: 180px; max-width: 300px;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+.lib-root-input {
+  font-family: var(--mono); font-size: 12px;
+  flex: 1 1 240px; min-width: 180px; max-width: 460px; height: 26px;
 }
 .lib-row { display: flex; align-items: center; gap: 12px; padding: 6px 0; }
 .lib-row-label { min-width: 88px; font-size: var(--t-sm); color: var(--muted); }
