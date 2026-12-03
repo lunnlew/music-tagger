@@ -92,15 +92,24 @@ pub fn int_bounds(key: &str) -> Option<(i64, i64)> {
     }
 }
 
-/// 后台刮削线程数（生效值）：非正数/解析失败回落默认，超上限夹到上限。
+/// 后台刮削线程数（生效值）。`lib.rs` 只经这一个入口拿分片数。
+///
+/// 取值规则见 `scrape_threads_from`：缺值回落默认，**任何**存量数字都夹进
+/// `[SCRAPE_THREADS_MIN, SCRAPE_THREADS_MAX]`。这里不再有别的夹取逻辑——
+/// 少了下面那行 `.min()` 会真 spawn 1000 个线程（#464 残余 1 的原始反例）。
 pub fn scrape_threads() -> i64 {
     scrape_threads_from(cached_i64("scrape.threads"))
 }
 
 /// `scrape_threads` 的纯逻辑：缓存是进程级静态，边界判定单独测这里。
+///
+/// 「非正数回落默认」与「展示口径夹到下限」必须给出**同一个数字**
+/// （#464 残余 5）：存量 `0` / `-3` 在设置页显示 1（`effective` 走
+/// `clamp_bounded_int`），运行时也必须是 1 个分片，不能一边显示 1 一边跑 8。
+/// 所以非正数统一按 `SCRAPE_THREADS_MIN` 处理；只有「没有值」才取默认。
 pub fn scrape_threads_from(raw: Option<i64>) -> i64 {
-    match raw.filter(|n| *n > 0) {
-        Some(n) => n.min(SCRAPE_THREADS_MAX),
+    match raw {
+        Some(n) => n.clamp(SCRAPE_THREADS_MIN, SCRAPE_THREADS_MAX),
         None => SCRAPE_THREADS_DEFAULT,
     }
 }
@@ -452,7 +461,9 @@ pub fn effective(conn: &Connection, spec: &Spec) -> (String, &'static str) {
 /// 展示口径的唯一夹取点：无边界登记的键、非整数项一律原样返回。
 ///
 /// 解析不了的值（例如环境变量写了 `abc`）回落 `spec.default`——运行时
-/// `scrape_threads_from` 对 `None` 也是取默认值，两边必须给出同一个数字。
+/// `scrape_threads` 侧 `cached_i64(...)` 解析失败同样是 `None` → 默认值，
+/// 两边必须给出同一个数字。数字 parse 得出来但越界（存量 `1000` / `0`）时，
+/// 这里与 `scrape_threads_from` 都按 `int_bounds` 夹进同一区间（#464 残余 5）。
 fn clamp_bounded_int(key: &str, raw: String, default: &str) -> String {
     let Some((min, max)) = int_bounds(key) else {
         return raw;
@@ -897,10 +908,14 @@ mod tests {
     /// 只在保存时夹挡不住存量脏值。
     #[test]
     fn scrape_threads_is_always_within_bounds() {
-        // 非正数/缺失 → 默认值（不是 0 线程，也不是负数）
+        // 缺失 → 默认值
         assert_eq!(scrape_threads_from(None), SCRAPE_THREADS_DEFAULT);
-        assert_eq!(scrape_threads_from(Some(0)), SCRAPE_THREADS_DEFAULT);
-        assert_eq!(scrape_threads_from(Some(-3)), SCRAPE_THREADS_DEFAULT);
+        // #464 残余 5：非正数按**下限**处理，不是默认值。
+        // 设置页 `effective` 把存量 0/-3 显示成 1，运行时也必须跑 1 个分片；
+        // 这里若回落默认 8，就是「显示 1、实际 8」的假一致。
+        assert_eq!(scrape_threads_from(Some(0)), SCRAPE_THREADS_MIN);
+        assert_eq!(scrape_threads_from(Some(-3)), SCRAPE_THREADS_MIN);
+        assert_eq!(scrape_threads_from(Some(i64::MIN)), SCRAPE_THREADS_MIN);
         // 范围内原样返回（1 与上限都要能精确命中）
         assert_eq!(scrape_threads_from(Some(1)), 1);
         assert_eq!(scrape_threads_from(Some(8)), 8);
@@ -908,9 +923,52 @@ mod tests {
             scrape_threads_from(Some(SCRAPE_THREADS_MAX)),
             SCRAPE_THREADS_MAX
         );
-        // 超上限夹住：1000 个线程抢一个 1 rps 限流器是这个键最坏的用法
+        // 超上限夹住：1000 个线程抢一个 1 rps 限流器是这个键最坏的用法。
+        // 删掉 `scrape_threads_from` 里的 `.clamp()` 本行立刻红（#464 残余 1）。
         assert_eq!(scrape_threads_from(Some(1000)), SCRAPE_THREADS_MAX);
         assert_eq!(scrape_threads_from(Some(i64::MAX)), SCRAPE_THREADS_MAX);
+        // 合法输入下结果只会落在 [MIN, MAX]，spawn 循环因此不会 0 次或 1000 次。
+        for raw in [
+            None,
+            Some(0),
+            Some(-1),
+            Some(1),
+            Some(8),
+            Some(999),
+            Some(-999),
+        ] {
+            let n = scrape_threads_from(raw);
+            assert!(
+                (SCRAPE_THREADS_MIN..=SCRAPE_THREADS_MAX).contains(&n),
+                "raw={raw:?} 得到 {n}，越出 [{SCRAPE_THREADS_MIN}, {SCRAPE_THREADS_MAX}]"
+            );
+        }
+    }
+
+    /// #464 残余 5：「展示 = 运行」对非正数存量值也成立。
+    ///
+    /// 这条把两套口径钉在一起：设置页（`effective`）显示的数字，必须等于
+    /// 后台真正拿去 spawn 的分片数（`scrape_threads_from(cached_i64(..))`）。
+    /// 只断言其中一边都会漏——残余 5 正是「展示夹到 1、运行回落 8」。
+    #[test]
+    fn display_and_runtime_agree_for_non_positive_stored_values() {
+        let c = db();
+        let spec = find("scrape.threads").unwrap();
+        for (raw, want) in [("0", SCRAPE_THREADS_MIN), ("-3", SCRAPE_THREADS_MIN)] {
+            c.execute(
+                "INSERT INTO preference (key, value, updated_at) VALUES ('scrape.threads', ?1, 0)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![raw],
+            )
+            .unwrap();
+            let shown = effective(&c, spec).0;
+            let run = scrape_threads_from(shown.trim().parse::<i64>().ok());
+            assert_eq!(shown, want.to_string(), "设置页对存量 {raw} 的展示口径不对");
+            assert_eq!(
+                run, want,
+                "存量 {raw}：展示 {shown} 与实际 spawn 数 {run} 不一致"
+            );
+        }
     }
 
     /// 保存时也要夹：设置页保存后会把生效值读回来重画，
@@ -951,15 +1009,17 @@ mod tests {
         )
         .unwrap();
         assert_eq!(effective(&c, spec), (SCRAPE_THREADS_MAX.to_string(), "ui"));
-        // 非正数夹到下限，范围内原样
+        // 非正数夹到下限，范围内原样；非正数这两档正是 #464 残余 5 的复现位。
         for (raw, want) in [
             ("0", SCRAPE_THREADS_MIN),
             ("-3", SCRAPE_THREADS_MIN),
             ("5", 5),
             ("16", SCRAPE_THREADS_MAX),
         ] {
+            // 绕过 save 的写侧夹取，模拟旧版本直接落库的存量值
             c.execute(
-                "UPDATE preference SET value=?1 WHERE key='scrape.threads'",
+                "INSERT INTO preference (key, value, updated_at) VALUES ('scrape.threads', ?1, 0)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 params![raw],
             )
             .unwrap();
@@ -969,7 +1029,7 @@ mod tests {
                 "库里存量值 {raw} 的展示口径不对"
             );
         }
-        // 解析不了 → 默认值（运行时 `scrape_threads_from(None)` 同样回落默认，
+        // 解析不了 → 默认值（运行时 `cached_i64` 也解析成 None → 默认值，
         // 两边给同一个数字，不能一边显示 abc 一边跑 8）
         c.execute(
             "UPDATE preference SET value='abc' WHERE key='scrape.threads'",
