@@ -1763,4 +1763,17 @@ Object.assign(EN, {
   "已请求停止：已经发出的一批会跑完，后面的不再开始。": "Stop requested: the batch already sent will finish; later batches will not start.",
   "停止": "Stop",
   "AcoustID + MusicBrainz 批量刮削（每批最多 10 首，自动分批）": "Batch scrape via AcoustID + MusicBrainz (up to 10 per batch, batched automatically)",
+  // #495 接口失败态：错误必须是错误，不能读成「没有数据」
+  "统计读取失败：本页的计数暂时不可用（不是 0）": "Could not load statistics: the counts on this page are unavailable (they are not zero)",
+  "查看日志": "View logs",
+  "查看日志 →": "View logs →",
+  "列表加载失败（HTTP {status}）": "Could not load the list (HTTP {status})",
+  "列表加载失败：后端不可达": "Could not load the list: backend unreachable",
+  "这不是「库里没有曲目」——这次请求没拿到数据。点「重试」再试一次；持续失败请检查服务是否在运行，或查看日志。": "This does not mean the library has no tracks: this request returned no data. Choose Retry; if it keeps failing, check that the service is running or view the logs.",
+  "体检失败": "Check failed",
+  "体检没跑成，下面的数字不可信。": "The check did not run, so the numbers below are not trustworthy.",
+  "编码体检失败": "Encoding check failed",
+  "体检加载失败（HTTP {status}）": "Could not load the encoding check (HTTP {status})",
+  "体检加载失败：后端不可达": "Could not load the encoding check: backend unreachable",
+  "这不是「没有编码问题」——这次请求没拿到体检结果。点「重试」再试一次；持续失败请检查服务是否在运行，或查看日志。": "This does not mean there are no encoding problems: this request returned no check result. Choose Retry; if it keeps failing, check that the service is running or view the logs.",
 });
