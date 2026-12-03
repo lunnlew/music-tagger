@@ -6,6 +6,8 @@ import { confirmDialog } from "../../components/Dialog";
 import { t, useLang } from "../../i18n";
 import { useLibrary } from "../../state/library";
 import { ApiError, librariesApi, scanApi } from "../../api/client";
+import { RootRow } from "./RootRow";
+import { AUTOMATION_LEVELS, levelConfirm, type AutomationLevel } from "./levelGuard";
 
 /**
  * 库管理：左侧选库，右侧管理该库（根目录 / 策略 / 危险操作）。
@@ -125,8 +127,24 @@ export function SettingsLibraryPage() {
   };
 
   const level = lib.level;
-  const saveLevel = (v: string) => {
-    void librariesApi.setLevel(lib.id, v).then(refresh);
+  // L2/L3 会覆盖已有标签值（#496 验收 2）：选中后先确认，取消就不落盘。
+  const changeLevel = async (next: AutomationLevel) => {
+    const impact = levelConfirm((level ?? "") as AutomationLevel, next, (k) => t(k, lang));
+    if (impact) {
+      const go = await confirmDialog({ title: impact.title, body: impact.body, okText: impact.okText });
+      if (!go) return;
+    }
+    try {
+      await librariesApi.setLevel(lib.id, next);
+      setNotice(
+        next === ""
+          ? t("已改回跟随全局设置（下次刮削生效）", lang)
+          : t("自动化级别已改为 {lv}（下次刮削生效）", { lv: next }),
+      );
+      refresh();
+    } catch (e) {
+      setNotice(e instanceof ApiError ? `保存失败：HTTP ${e.status}` : "保存失败：后端不可达");
+    }
   };
 
   // 排除目录：相对库根的路径，一行一个（也可用逗号分隔）。
@@ -246,26 +264,32 @@ export function SettingsLibraryPage() {
           <div className="section-title" style={{ margin: "16px 0 8px" }}>
             {t("根目录", lang)}
           </div>
+          {lib.roots.length > 0 && (
+            <div className="side-note" style={{ marginBottom: 6 }}>
+              {t("直接改路径，改完点「保存」", lang)}
+            </div>
+          )}
           {lib.roots.length === 0 && (
             <div className="side-note">{t("这个库还没有根目录，点上方「添加根目录」。", lang)}</div>
           )}
           {lib.roots.map((r) => (
-            <div className="lib-root" key={r}>
-              <span className="lib-root-path">{r}</span>
-              <input
-                className="dlg-input"
-                style={{ width: 240, height: 26, fontSize: 12 }}
-                value={editPath[r] ?? r}
-                onChange={(e) => setEditPath((m) => ({ ...m, [r]: e.target.value }))}
-                title={t("改成新路径后点「改路径」", lang)}
-              />
-              <button className="btn btn-subtle" style={{ fontSize: 12 }} onClick={() => void changeRoot(r)}>
-                {t("改路径", lang)}
-              </button>
-              <button className="btn btn-subtle" style={{ fontSize: 12 }} onClick={() => void dropRoot(r)}>
-                {t("移除", lang)}
-              </button>
-            </div>
+            <RootRow
+              key={r}
+              root={r}
+              draft={editPath[r]}
+              busy={busy}
+              t={(k) => t(k, lang)}
+              onChange={(next) => setEditPath((m) => ({ ...m, [r]: next }))}
+              onSave={() => void changeRoot(r)}
+              onRevert={() =>
+                setEditPath((m) => {
+                  const n = { ...m };
+                  delete n[r];
+                  return n;
+                })
+              }
+              onRemove={() => void dropRoot(r)}
+            />
           ))}
 
           <div className="section-title" style={{ margin: "20px 0 8px" }}>
@@ -274,8 +298,8 @@ export function SettingsLibraryPage() {
           <div className="lib-row">
             <span className="lib-row-label">{t("自动化级别", lang)}</span>
             <span className="seg">
-              {["", "L0", "L1", "L2", "L3"].map((l) => (
-                <button key={l || "auto"} data-testid={`settings-lib-level-${l || "auto"}`} className={level === l ? "on" : ""} onClick={() => saveLevel(l)}>
+              {AUTOMATION_LEVELS.map((l) => (
+                <button key={l || "auto"} data-testid={`settings-lib-level-${l || "auto"}`} className={level === l ? "on" : ""} onClick={() => void changeLevel(l)}>
                   {l || t("全局", lang)}
                 </button>
               ))}
