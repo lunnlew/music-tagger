@@ -95,20 +95,23 @@ pub fn int_bounds(key: &str) -> Option<(i64, i64)> {
 /// 后台刮削线程数（生效值）。`lib.rs` 只经这一个入口拿分片数。
 ///
 /// 取值规则见 `scrape_threads_from`：缺值回落默认，**任何**存量数字都夹进
-/// `[SCRAPE_THREADS_MIN, SCRAPE_THREADS_MAX]`。这里不再有别的夹取逻辑——
-/// 少了下面那行 `.min()` 会真 spawn 1000 个线程（#464 残余 1 的原始反例）。
+/// `[SCRAPE_THREADS_MIN, SCRAPE_THREADS_MAX]`。这个函数本身不再夹——
+/// 夹取只写在 `scrape_threads_from` 一处，删掉那里就会真 spawn 1000 个线程
+/// （#464 残余 1 的原始反例：旧实现只挡非正数，上限不存在）。
 pub fn scrape_threads() -> i64 {
     scrape_threads_from(cached_i64("scrape.threads"))
 }
 
 /// `scrape_threads` 的纯逻辑：缓存是进程级静态，边界判定单独测这里。
 ///
-/// 「非正数回落默认」与「展示口径夹到下限」必须给出**同一个数字**
-/// （#464 残余 5）：存量 `0` / `-3` 在设置页显示 1（`effective` 走
-/// `clamp_bounded_int`），运行时也必须是 1 个分片，不能一边显示 1 一边跑 8。
+/// 「非正数」与「展示口径」必须给出**同一个数字**（#464 残余 5）：
+/// 存量 `0` / `-3` 在设置页显示 1（`effective` 走 `clamp_bounded_int`），
+/// 运行时也必须是 1 个分片，不能一边显示 1 一边跑 8。
 /// 所以非正数统一按 `SCRAPE_THREADS_MIN` 处理；只有「没有值」才取默认。
 pub fn scrape_threads_from(raw: Option<i64>) -> i64 {
     match raw {
+        // 删掉 `.clamp(..)`（例如只留 `n.min(MAX)`）会让存量 0 跑 8 个分片、
+        // 而设置页仍显示 1——`scrape_threads_is_always_within_bounds` 会红。
         Some(n) => n.clamp(SCRAPE_THREADS_MIN, SCRAPE_THREADS_MAX),
         None => SCRAPE_THREADS_DEFAULT,
     }
@@ -950,6 +953,10 @@ mod tests {
     /// 这条把两套口径钉在一起：设置页（`effective`）显示的数字，必须等于
     /// 后台真正拿去 spawn 的分片数（`scrape_threads_from(cached_i64(..))`）。
     /// 只断言其中一边都会漏——残余 5 正是「展示夹到 1、运行回落 8」。
+    ///
+    /// 喂给运行口径的必须是**存量的原值**（`raw`），不是 `effective` 夹过的
+    /// 展示串：拿展示串再夹一次等于 `f(f(raw))`，在「只夹下限」的旧实现下
+    /// 也恒真，钉不住任何东西（v1 判决指出过这一点）。
     #[test]
     fn display_and_runtime_agree_for_non_positive_stored_values() {
         let c = db();
@@ -962,7 +969,7 @@ mod tests {
             )
             .unwrap();
             let shown = effective(&c, spec).0;
-            let run = scrape_threads_from(shown.trim().parse::<i64>().ok());
+            let run = scrape_threads_from(raw.parse::<i64>().ok());
             assert_eq!(shown, want.to_string(), "设置页对存量 {raw} 的展示口径不对");
             assert_eq!(
                 run, want,
