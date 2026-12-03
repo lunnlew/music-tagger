@@ -291,6 +291,9 @@ button { font: inherit; color: inherit; }
   cursor: default;
 }
 .trow:hover { background: var(--hover); }
+/* #487 验收 2：行是 Tab 焦点站，键盘用户要能看见焦点在哪。
+   用内描边，避免在虚拟滚动容器里被裁掉。 */
+.trow:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
 .trow.selected { background: var(--primary-soft); box-shadow: inset 3px 0 0 var(--primary); }
 .trow .title { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* title 里还会嵌一层 span（封面占位 + 文本）。外层的 ellipsis 管不到内层，

@@ -424,7 +424,7 @@ export function BatchBar({
   };
 
   return (
-    <div className="batch-bar" role="region" aria-label="批量操作">
+    <div className="batch-bar" data-testid="batch-bar" role="region" aria-label="批量操作">
       <span className="batch-count">
         
         {t("已选")} <b>{selected.length}</b>  {t("首")}
