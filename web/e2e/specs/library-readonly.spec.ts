@@ -174,6 +174,53 @@ test.describe("Iter 1 [OL-07] 曲库视图 tabs + 筛选/排序", () => {
     await expect(tid(page, "sort-menu-item-added").locator("../..")).toHaveClass(ON);
   });
 
+  test("[OL-07:counts-one-source] 同屏计数同源：左栏/徽标/底栏相等，counts 不可用时显示「—」而不是 0", async ({
+    page,
+    api,
+    fixtureLibrary,
+  }) => {
+    const lib = await ensureScannedLibrary(api, fixtureLibrary);
+    const counts = await api.counts(lib.id);
+
+    /** 读一个带数字的 testid，容忍千分位（"1,234" → 1234）。 */
+    const uiNum = async (id: string) => Number((await tid(page, id).innerText()).replace(/[^\d-]/g, ""));
+
+    await page.goto("/library");
+    await switchLibrary(page, lib.id);
+    // 等 counts 到达（未知期间写「—」）。
+    await expect.poll(async () => uiNum("badge-all"), { timeout: 10_000 }).toBe(counts.total);
+
+    // #481 验收 3：同一屏上同一指标的多处展示必须相等。
+    expect(await uiNum("rail-count-total"), "左栏曲目数必须与徽标「全部」一致").toBe(counts.total);
+    expect(await uiNum("badge-missing"), "徽标「待补标签」与左栏「待补」必须是同一个数").toBe(counts.missing);
+    expect(await uiNum("rail-count-missing")).toBe(counts.missing);
+    const tagged = (await tid(page, "status-tagged").innerText()).replace(/[^\d/]/g, "");
+    expect(tagged, "底栏「已补标签 / 总数」与 counts 同源").toBe(`${counts.total - counts.missing}/${counts.total}`);
+    expect(await uiNum("status-suggested"), "底栏待复核与徽标同源").toBe(counts.suggested);
+    expect(await uiNum("status-no-match"), "底栏未匹配与徽标同源").toBe(counts.no_match);
+
+    // 搜索只筛列表，不改变库内统计：徽标与左栏必须原地不动。
+    await tid(page, "topbar-search").fill("zzznosuchtrack1337");
+    await expect(tid(page, "library-list-total")).toHaveText("0");
+    await expect(tid(page, "badge-missing")).toHaveText(counts.missing.toLocaleString("zh-CN"));
+    await expect(tid(page, "rail-count-missing")).toHaveText(counts.missing.toLocaleString("zh-CN"));
+
+    // counts 不可用：未知不等于 0。两处都必须写「—」，
+    // 不能一处 0（左栏）一处有数（徽标）—— 这就是 #481 现象 3 的同屏矛盾。
+    await page.route(`**/api/libraries/${lib.id}/counts`, (route) =>
+      route.fulfill({
+        status: 503,
+        contentType: "application/json",
+        body: JSON.stringify({ code: 1, message: "e2e-stub" }),
+      }),
+    );
+    await page.reload();
+    await expect(tid(page, "badge-all")).toHaveText("—");
+    await expect(tid(page, "badge-missing")).toHaveText("—");
+    await expect(tid(page, "rail-count-total")).toHaveText("—");
+    await expect(tid(page, "rail-count-missing")).toHaveText("—");
+  });
+
   test("[OL-07:empty-state] 空库显示空态而非演示数据", async ({ page, api, fixtureLibrary }) => {
     // fixtureLibrary 只建不扫：确定为空。
     const counts = await api.counts(fixtureLibrary.id);

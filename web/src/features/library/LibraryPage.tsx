@@ -192,13 +192,16 @@ export function LibraryPage() {
     retry: 0,
   });
 
-  const noMatchQ = useQuery({
-    queryKey: ["tracks-no-match-count", current.id],
-    queryFn: () => tracksApi.list(current.id, 0, 1, undefined, undefined, undefined, undefined, true),
-    enabled: current.id > 0,
-    retry: 0,
-  });
-  const noMatchCount = countsQ.data?.no_match ?? noMatchQ.data?.total ?? 0;
+  // #481 现象 3 / 验收 1：曲库页同屏出现的每个计数都只从 counts 取，
+  // 不再各自再查一次 `/api/tracks?limit=1`（那是第二份来源：谁先回来谁先显示，
+  // 「徽标待补标签 16 / 侧栏待补 0」就是这么来的）。
+  const counts = countsQ.data;
+  const countsReady = counts !== undefined;
+  const lv = libraryCountsView(counts);
+  // 未知不等于 0：counts 还在路上时写「—」，等它到达后各处一起变成同一个数。
+  const num = (n: number) => (countsReady ? n.toLocaleString() : "—");
+  // 库总量与筛选无关；counts 不可用时退回列表总数，至少不谎称「这个库还没有曲目」。
+  const libraryTotal = countsReady ? lv.tracks : total;
 
   // 待写盘（ADR-0001）数量：接受过的值还没落进音频文件的曲目
   const pendingWriteQ = useQuery({
@@ -223,11 +226,6 @@ export function LibraryPage() {
   ];
 
   // 底栏进度条与筛选徽标同源（#481）：待复核只认 counts.suggested。
-  //
-  // 原先底栏取的是 /api/scrape/state 的 total —— 那是**有指纹的曲目数**，
-  // 于是「有 2 首待复核、0 首算过指纹」时，徽标写 2、底栏写 0，同屏矛盾。
-  const lv = libraryCountsView(countsQ.data);
-  const pendingSuggestions = lv.suggested;
   // 强制重查：把此前没匹配到的曲目忽略缓存再查一遍。
   // 后端一直有这个接口（/api/scrape/recheck），但界面没有入口——
   // 识别不出的那批曲目，用户没有任何办法再试一次。
@@ -262,19 +260,6 @@ export function LibraryPage() {
     }
   };
 
-  const missingQ = useQuery({
-    queryKey: ["tracks-missing", current.id, term],
-    queryFn: () => tracksApi.list(current.id, 0, 1, term || undefined, undefined, undefined, true),
-    enabled: current.id > 0,
-  });
-  const missingCount = missingQ.data?.total ?? 0;
-  // 全库总数：与当前筛选无关，避免「缺标签」视图里「共/已入库」跟着变成筛选命中数
-  const allTotalQ = useQuery({
-    queryKey: ["tracks-all-total", current.id],
-    queryFn: () => tracksApi.list(current.id, 0, 1),
-    enabled: current.id > 0,
-  });
-  const libraryTotal = allTotalQ.data?.total ?? total;
   const qc = useQueryClient();
   const navigate = useNavigate();
   const [scanMsg, setScanMsg] = useTransientMessage(4000);
@@ -326,10 +311,7 @@ export function LibraryPage() {
         ["counts"],
         ["libraries"],
         ["scrape-state"],
-        ["tracks-all-total"],
-        ["tracks-no-match-count"],
         ["tracks-pending-write-count"],
-        ["tracks-missing"],
       ];
       if (libId !== undefined) {
         keys.push(
@@ -338,10 +320,7 @@ export function LibraryPage() {
           ["folders", libId],
           ["artists", libId],
           ["counts", libId],
-          ["tracks-all-total", libId],
-          ["tracks-no-match-count", libId],
           ["tracks-pending-write-count", libId],
-          ["tracks-missing", libId],
         );
       }
       for (const queryKey of keys) {
@@ -595,19 +574,19 @@ export function LibraryPage() {
                 }}
               />
             </span>
-            <b className="num">{lv.tagged.toLocaleString()}</b> / {lv.tracks.toLocaleString()} {t("已补标签")}
+            <b className="num">{num(lv.tagged)}</b> / {num(lv.tracks)} {t("已补标签")}
           </span>
           <span className="ft" data-testid="status-no-match">
             <span className="pbar teal">
               <i style={{ width: `${lv.tracks > 0 ? Math.min(100, (lv.noMatch / lv.tracks) * 100) : 0}%` }} />
             </span>
-            <b className="num">{lv.noMatch.toLocaleString()}</b> {t("未匹配")}
+            <b className="num">{num(lv.noMatch)}</b> {t("未匹配")}
           </span>
           <span className="ft" data-testid="status-suggested">
             <span className="pbar amber">
               <i style={{ width: `${lv.tracks > 0 ? Math.min(100, (lv.suggested / lv.tracks) * 100) : 0}%` }} />
             </span>
-            <b className="num">{lv.suggested.toLocaleString()}</b> {t("待复核")}
+            <b className="num">{num(lv.suggested)}</b> {t("待复核")}
           </span>
         </>
       }
@@ -643,24 +622,24 @@ export function LibraryPage() {
         {/* 常用 4 个常显，其余收进「筛选」 */}
         <div className="tabs">
           <button data-testid="viewtab-all" className={`vtab${filter === "all" && !scrapeFilter ? " on" : ""}`} onClick={() => { setFilter("all"); setScrapeFilter(""); }}>
-            {t("全部", lang)}<span className="n num" data-testid="badge-all">{libraryTotal.toLocaleString()}</span>
+            {t("全部", lang)}<span className="n num" data-testid="badge-all">{num(lv.tracks)}</span>
           </button>
           <button data-testid="viewtab-missing" className={`vtab${filter === "missing" ? " on" : ""}`} onClick={() => setFilter("missing")}>
-            {t("待补标签", lang)}<span className="n num" data-testid="badge-missing">{missingCount.toLocaleString()}</span>
+            {t("待补标签", lang)}<span className="n num" data-testid="badge-missing">{num(lv.missing)}</span>
           </button>
           <button
             data-testid="viewtab-suggested"
             className={`vtab${filter === "suggested" ? " on" : ""}`}
             onClick={() => setFilter(filter === "suggested" ? "all" : "suggested")}
           >
-            {t("待复核", lang)}<span className="n num" data-testid="badge-suggested">{pendingSuggestions}</span>
+            {t("待复核", lang)}<span className="n num" data-testid="badge-suggested">{num(lv.suggested)}</span>
           </button>
           <button
             data-testid="viewtab-no-match"
             className={`vtab${filter === "no_match" ? " on" : ""}`}
             onClick={() => setFilter(filter === "no_match" ? "all" : "no_match")}
           >
-            {t("未匹配", lang)}<span className="n num" data-testid="badge-no-match">{noMatchCount}</span>
+            {t("未匹配", lang)}<span className="n num" data-testid="badge-no-match">{num(lv.noMatch)}</span>
           </button>
 
           {/* 已选中的次要筛选显示成可关掉的 chip，避免「我开了什么筛选」看不见 */}
@@ -766,7 +745,7 @@ export function LibraryPage() {
         </button>
         <button
           className="btn"
-          disabled={rechecking || noMatchCount === 0}
+          disabled={rechecking || lv.noMatch === 0}
           title={t("把没匹配到的曲目忽略缓存再查一遍", lang)}
           onClick={() => void recheckAll()}
         >
