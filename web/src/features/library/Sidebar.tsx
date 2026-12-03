@@ -1,10 +1,45 @@
 import { Link } from "react-router-dom";
 import { useLibrary } from "../../state/library";
-import { t, useLang } from "../../i18n";
+import { t, useLang, type Lang } from "../../i18n";
 import type { ReactNode } from "react";
 
 /** 智能列表筛选：全部/缺标签/未匹配/待确认/冲突/重复/待写盘，都在曲库内原地筛选 */
 export type SmartFilter = "all" | "missing" | "no_match" | "suggested" | "locked" | "duplicate" | "no_cover" | "pending_write";
+
+/** 曲目表空态（#480）：区分「库是空的」与「当前筛选/搜索 0 命中」。 */
+export type TracksEmptyKind = "no-library" | "no-match" | "task";
+
+export interface TracksEmptyCopy {
+  kind: TracksEmptyKind;
+  text: string;
+  /** 是否给「清除筛选」按钮 */
+  showClear: boolean;
+}
+
+/**
+ * 决定曲目表在 total===0 时该显示哪种空态：
+ * - 库内根本没有曲目 → no-library（引导添加根目录）
+ * - 有曲目、但当前筛选/搜索 0 命中 → no-match（提示清除筛选，避免误以为库丢了）
+ * - 待写盘写完 → task（任务语境，不吓人）
+ * total>0 时不显示空态，返回 null。
+ */
+export function tracksEmptyCopy(
+  args: { total: number; libraryTotal: number; filter: SmartFilter },
+  lang: Lang,
+): TracksEmptyCopy | null {
+  if (args.total > 0) return null;
+  if (args.libraryTotal <= 0) {
+    return {
+      kind: "no-library",
+      text: t("这个库还没有曲目。给它添加根目录并扫描后，曲目会出现在这里。", lang),
+      showClear: false,
+    };
+  }
+  if (args.filter === "pending_write") {
+    return { kind: "task", text: t("没有待写盘的曲目", lang), showClear: true };
+  }
+  return { kind: "no-match", text: t("没有符合当前筛选的曲目", lang), showClear: true };
+}
 
 function NavItem({
   icon,

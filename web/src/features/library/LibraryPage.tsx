@@ -13,7 +13,7 @@ import { useTransientMessage } from "../../components/useTransientMessage";
 import { DetailPanel } from "./DetailPanel";
 import { BrowseView, browseCopy } from "./BrowseView";
 import type { BrowseData, BrowseKind } from "./BrowseView";
-import type { SmartFilter } from "./Sidebar";
+import { tracksEmptyCopy, type SmartFilter } from "./Sidebar";
 import { TrackTable } from "./TrackTable";
 import { QueueBar } from "./QueueBar";
 import { BatchBar } from "./BatchBar";
@@ -535,6 +535,20 @@ export function LibraryPage() {
   };
 
 
+  // #480：空态分语境——库是空的才引导加根目录，筛选 0 命中时提示「没有符合当前筛选」并给清除入口。
+  const clearFilters = () => {
+    setFilter("all");
+    setScrapeFilter("");
+    setQuery("");
+    setTerm("");
+    const next = new URLSearchParams(sp);
+    next.delete("smart");
+    next.delete("artist");
+    setSp(next);
+    setPage(0);
+  };
+  const tracksEmpty = tracksEmptyCopy({ total, libraryTotal, filter }, lang);
+
   return (
     <AppShell
       search={{ value: query, onChange: setQuery }}
@@ -826,9 +840,14 @@ export function LibraryPage() {
       )}
 
       {/* 表格（主体）*/}
-      {view === "tracks" && live && total === 0 && (
-        <div className="shell-empty" data-testid="library-empty">
-          {t("这个库还没有曲目。给它添加根目录并扫描后，曲目会出现在这里。", lang)}
+      {view === "tracks" && live && tracksEmpty && (
+        <div className="shell-empty" data-testid="library-empty" data-empty-kind={tracksEmpty.kind}>
+          <span>{tracksEmpty.text}</span>
+          {tracksEmpty.showClear && (
+            <button className="btn btn-ghost" data-testid="library-empty-clear" onClick={clearFilters}>
+              {t("清除筛选", lang)}
+            </button>
+          )}
         </div>
       )}
       {view !== "tracks" && (
