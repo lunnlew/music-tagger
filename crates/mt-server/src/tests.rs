@@ -881,6 +881,72 @@ async fn automation_state_reports_precision_breakdown() {
     let _ = std::fs::remove_dir_all(d);
 }
 
+/// #10 AC3 选项 A / #474-5：`automation/state` 直接回「已降级档」，
+/// 设置页据此展示「哪一档被降级」，而不是在客户端再复算一遍
+/// `samples >= 30 && lb < 0.95`（阈值必须只有一处定义）。
+#[tokio::test]
+async fn automation_state_reports_degraded_strata() {
+    let d = tmp("automation-degraded");
+    let app = crate::routes::build(state(&d, Auth::new(Some("t".into()), None, false)));
+    {
+        let conn = mt_db::open_migrated(d.join("t.db")).unwrap();
+        let stat = |key: &str, samples: i64, correct: i64| {
+            conn.execute(
+                "INSERT INTO precision_stat (source_name, sample_count, correct_count, evaluated_at)
+                 VALUES (?1, ?2, ?3, unixepoch())",
+                params![key, samples, correct],
+            )
+            .unwrap();
+        };
+        // 失准档：30 条全错 → Wilson 下界 0 → 该档降级
+        stat("qq|0.95-0.99|mp3", 30, 0);
+        // 健康档：1000 条全对 → 下界 ≈ 0.996 → 不降级
+        stat("musicbrainz|lt0.90|flac", 1000, 1000);
+        // 样本不足：5 条全错，下界同样是 0，但不够 30 样本 → 不降级
+        stat("discogs|0.90-0.95|mp3", 5, 0);
+    }
+
+    let res = app
+        .oneshot(
+            HttpRequest::get("/api/automation/state")
+                .header("authorization", "Bearer t")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body: serde_json::Value = serde_json::from_str(&body_json(res).await).unwrap();
+    let degraded = body["degraded"]
+        .as_array()
+        .expect("automation/state 必须带 degraded 字段");
+    assert_eq!(
+        degraded.len(),
+        1,
+        "只有失准且样本够的那一档算降级：{degraded:?}"
+    );
+    assert_eq!(degraded[0]["source"], "qq");
+    assert_eq!(degraded[0]["band"], "0.95-0.99");
+    assert_eq!(degraded[0]["file_kind"], "mp3");
+    assert_eq!(degraded[0]["samples"], 30);
+    assert_eq!(degraded[0]["correct"], 0);
+    let lb = degraded[0]["lb"]
+        .as_f64()
+        .expect("降级档必须带 Wilson 下界");
+    assert!(lb < 0.95, "降级判据是下界跌破阈值：lb={lb}");
+
+    // 降级列表是分档明细的子集（不是另一份口径）：明细仍是三档全量，
+    // 且降级档的数字与明细里同一档逐字相同。
+    let buckets = body["breakdown"].as_array().unwrap();
+    assert_eq!(buckets.len(), 3, "明细视图仍要回全部三档：{buckets:?}");
+    let same = buckets
+        .iter()
+        .find(|b| b["source"] == "qq" && b["band"] == "0.95-0.99")
+        .expect("明细里必须能找到降级档");
+    assert_eq!(same, &degraded[0], "降级档与明细同一档必须是同一组数字");
+    let _ = std::fs::remove_dir_all(d);
+}
+
 /// `circuit.manual_batches` 的持久化读数：人工确认过几批。
 fn manual_batches(conn: &rusqlite::Connection) -> i64 {
     conn.query_row(

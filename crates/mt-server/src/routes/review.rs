@@ -52,6 +52,13 @@ pub(crate) async fn automation_state(State(st): State<AppState>) -> Response {
                     "breakdown".to_string(),
                     serde_json::to_value(automation::breakdown(&conn)).unwrap_or_default(),
                 );
+                // 已降级档（#10 AC3 选项 A / #474-5）：直接回服务端的判定结果，
+                // 客户端不再自己复算「样本够 + Wilson 下界跌破阈值」——
+                // 阈值与 `BreakCfg` 只该有一处定义，页面只负责展示。
+                obj.insert(
+                    "degraded".to_string(),
+                    serde_json::to_value(automation::degraded_strata(&conn)).unwrap_or_default(),
+                );
             }
             Json(body).into_response()
         }

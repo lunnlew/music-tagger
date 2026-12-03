@@ -708,6 +708,11 @@ export interface AutomationState {
   correct: number;
   /** 分档明细；旧后端没有该字段时按空数组处理 */
   breakdown?: PrecisionBucket[];
+  /**
+   * 已被按档熔断降级的档（#10 AC3 选项 A）：服务端判定结果，
+   * 客户端只展示、不复算阈值。旧后端没有该字段时按空数组处理。
+   */
+  degraded?: PrecisionBucket[];
 }
 
 export interface AutomationCfg {
