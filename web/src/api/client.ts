@@ -216,7 +216,7 @@ export const exportApi = {
     // 服务端会顺带把封面写进音频文件：embedded=false 时 note 说明原因（只读/文件缺失等）
     return res.text();
   },
-  /** 请求导出并触发浏览器下载；返回字节数 */
+  /** 请求导出并触发浏览器下载；返回落盘字节数（UTF-8） */
   download: async (format: string, filename: string): Promise<number> => {
     const headers = new Headers();
     headers.set("Content-Type", "application/json");
@@ -237,7 +237,10 @@ export const exportApi = {
     a.download = filename;
     a.click();
     URL.revokeObjectURL(url);
-    return text.length;
+    // #481：下载的文件按 UTF-8 落盘，而 JS 的 text.length 是 UTF-16 码元数——
+    // 中文每字 3 字节却只算 1，界面就会报「1,155 字节」而磁盘上是 1,427 字节。
+    // 用 TextEncoder 量一遍，报的数就是用户真正拿到的大小。
+    return new TextEncoder().encode(text).length;
   },
 };
 
