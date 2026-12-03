@@ -69,11 +69,27 @@ export function ReviewPage() {
   const [selId, setSelId] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
-  // 本次会话已处理的项：「已处理」tab 与底栏计数用它（后端没有已处理列表接口）
-  // TODO(V2): 后端提供 resolved 列表后改走真实接口
-  const [handled, setHandled] = useState<Map<number, { p: ScrapeProposalItem; how: "done" | "dismissed" }>>(
-    () => new Map(),
-  );
+  // 已处理列表来自后端真实记录（#493）：以前只读浏览器内存里的 Map，刷新一次就空了。
+  const resolvedQ = useQuery({
+    queryKey: ["scrape-resolved", "review-page"],
+    queryFn: () => scrapeApi.resolved({ limit: 200 }),
+    retry: 0,
+  });
+  // 本次会话刚处理、后端列表还没刷新回来的项：只用来让反馈立即出现，不替代真实接口。
+  const [justHandled, setJustHandled] = useState<
+    Map<number, { p: ScrapeProposalItem; how: "done" | "dismissed" }>
+  >(() => new Map());
+  const handled = useMemo(() => {
+    const m = new Map<number, { p: ScrapeProposalItem; how: "done" | "dismissed" }>();
+    for (const it of resolvedQ.data?.items ?? []) {
+      m.set(it.track_id, {
+        p: { track_id: it.track_id, score: it.score, current: it.current, proposals: it.proposals },
+        how: it.resolution === "dismissed" ? "dismissed" : "done",
+      });
+    }
+    for (const [id, v] of justHandled) m.set(id, v);
+    return m;
+  }, [resolvedQ.data, justHandled]);
 
   // 复核队列 = 待确认且带建议的刮削建议（后端已按风险排序并分页）
   const propQ = useQuery({
@@ -93,6 +109,7 @@ export function ReviewPage() {
 
   const refresh = () => {
     void propQ.refetch();
+    void qc.invalidateQueries({ queryKey: ["scrape-resolved"] });
     void qc.invalidateQueries({ queryKey: ["tracks"] });
     void qc.invalidateQueries({ queryKey: ["counts"] });
   };
@@ -118,7 +135,7 @@ export function ReviewPage() {
   };
 
   const markHandled = (p: ScrapeProposalItem, how: "done" | "dismissed") => {
-    setHandled((m) => new Map(m).set(p.track_id, { p, how }));
+    setJustHandled((m) => new Map(m).set(p.track_id, { p, how }));
   };
   const handledIds = useMemo(() => new Set(handled.keys()), [handled]);
   const hasRealChanges = (p: ScrapeProposalItem) => realChanges(p).length > 0;
@@ -497,7 +514,9 @@ export function ReviewPage() {
             </div>
           )}
 
-          {!queueFailed && (propQ.isSuccess && open === 0 && handled.size === 0 ? (
+          {/* 「复核队列为空」只跟着队列走：后端有历史处理记录时，队列空了仍然是「队列为空」，
+              不能用 handled 把它顶掉（那会让空队列看起来像「这个视图下没有项」）。 */}
+          {!queueFailed && (propQ.isSuccess && open === 0 && (tab !== "handled" || handled.size === 0) ? (
             <div className="shell-empty" data-testid="review-empty">
               <div>
                 <div className="t">{t("复核队列为空")}</div>
@@ -507,7 +526,7 @@ export function ReviewPage() {
           ) : tab === "handled" && handled.size === 0 ? (
             <div className="shell-empty">
               <div>
-                <div className="t">{t("本次会话还没有处理记录")}</div>
+                <div className="t">{t("还没有处理记录")}</div>
                 <div className="d">{t("接受或跳过后，处理过的项会出现在这里。")}</div>
               </div>
             </div>

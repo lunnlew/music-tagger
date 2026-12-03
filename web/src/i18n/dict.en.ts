@@ -1588,6 +1588,7 @@ Object.assign(EN, {
   "复核队列为空": "The review queue is empty",
   "所有建议都已处理。匹配新的曲目后，需要确认的建议会出现在这里。": "Every suggestion has been handled. Suggestions needing confirmation show up here once new tracks are matched.",
   "本次会话还没有处理记录": "Nothing handled in this session yet",
+  "还没有处理记录": "Nothing handled yet",
   "接受或跳过后，处理过的项会出现在这里。": "Items you accept or skip show up here.",
   "全选": "Select all",
   "原值": "Current",
