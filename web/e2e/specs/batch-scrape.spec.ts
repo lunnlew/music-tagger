@@ -80,6 +80,8 @@ test.describe("Iter 6 [OL-20] 批量刮削分批", () => {
       });
       await page.route("**/api/patches", async (route) => {
         const body = (await route.request().postDataJSON()) as { track_id: number };
+        // 打桩而不是真写：真写会把曲目标成 pending_write，污染同一次 server 上
+        // 其它 spec（library-readonly 的 badge-pending_write 断言 0）。
         patched.push(body.track_id);
         await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true }) });
       });
