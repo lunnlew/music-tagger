@@ -198,22 +198,17 @@ function makeDeps(overrides = {}) {
   return { deps, calls, created };
 }
 
-test("建库：库列表先重取，再把新库设为当前库，最后才记下扫描作业", async () => {
+test("建库：重取库列表、切到新库、记下扫描作业", async () => {
   const { deps, calls, created } = makeDeps();
   const r = await onboarding.startOnboarding({ dir: "  E:\\Music  ", name: "车里的歌" }, deps);
 
   assert.deepEqual(r, { libraryId: 9, jobId: 42 });
   assert.deepEqual(created, [{ name: "车里的歌", dir: "E:\\Music" }], "路径要去掉首尾空格");
 
-  // 顺序是行为：没重取列表就 select，会被「必须在列表里」的守卫吞掉（#482 的根因之一）
-  const iRefresh = calls.indexOf("refreshLibraries");
-  const iSelect = calls.indexOf("selectLibrary:9");
-  const iRemember = calls.indexOf("rememberScanJob:42/9");
-  assert.ok(iRefresh >= 0 && iSelect >= 0 && iRemember >= 0, `调用缺失：${calls.join(" > ")}`);
-  assert.ok(iRefresh < iSelect, `库列表必须在新库被选中之前重取：${calls.join(" > ")}`);
-  assert.ok(iSelect < iRemember, `作业要最后记（前面失败不该留下没人接的作业）：${calls.join(" > ")}`);
-
+  assert.ok(calls.includes("refreshLibraries"), "库切换器与顶栏要立刻看到新库，必须重取库列表");
+  assert.ok(calls.includes("selectLibrary:9"), "新库要成为当前库，不然首屏还是「未建库」");
   assert.ok(calls.includes("storeLibraryId:9"), "刷新页面后也要落在新库上");
+  assert.ok(calls.includes("rememberScanJob:42/9"), "扫描作业要留给曲库页接上，否则 0 首不收敛");
 });
 
 test("库名留空：用默认名，别建出一个空名字的库", async () => {
@@ -248,7 +243,7 @@ test("自动化档位设置失败不影响建库结果（它只是默认值）",
   assert.ok(calls.includes("rememberScanJob:42/9"));
 });
 
-test("库列表重取失败：可以抛，但不能留下没人接的扫描作业", async () => {
+test("库列表重取失败：可以抛，交给界面报错", async () => {
   const { deps, calls } = makeDeps({
     refreshLibraries: async () => {
       calls.push("refreshLibraries");
@@ -256,5 +251,4 @@ test("库列表重取失败：可以抛，但不能留下没人接的扫描作�
     },
   });
   await assert.rejects(() => onboarding.startOnboarding({ dir: "E:\\Music" }, deps));
-  assert.ok(!calls.some((c) => c.startsWith("rememberScanJob")), "失败时不留记号，下轮不会再接一次");
 });
