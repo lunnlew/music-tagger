@@ -50,7 +50,16 @@ request_id: string | null,
  * **自动写入必须带上**：没有置信度就无法证明精度，自动流程一律不写。
  * 手动写入（`ConfirmSourceDto::User`）不需要——它绕过分级。
  */
-confidence: number | null, };
+confidence: number | null, 
+/**
+ * 候选分差 top1 − top2（自动刮削时才有）。
+ *
+ * 置信度回答「这个候选有多像」，margin 回答「它比第二名强多少」：
+ * 0.99 分但第二候选 0.98 时，覆盖已有值仍然是在赌。写盘侧用它给
+ * **覆盖**再加一道闸（`MIN_OVERWRITE_MARGIN`）；缺失时不加闸，
+ * 手动/导入/旧请求的行为不变。
+ */
+margin?: number, };
 
 export type WriteResultDto = { track_id: number, 
 /**

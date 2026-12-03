@@ -173,6 +173,7 @@ pub(crate) async fn api_nametag_apply(
             source: mt_api::ConfirmSourceDto::User,
             request_id: Some(format!("nametag-{id}")),
             confidence: None,
+            margin: None,
         };
         let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
         match patches::accept_proposal(&conn, &req, Some("name-to-tag")) {

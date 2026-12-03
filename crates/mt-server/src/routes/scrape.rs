@@ -411,6 +411,17 @@ pub(crate) async fn api_scrape_recheck(State(st): State<AppState>) -> Response {
         .into_response()
 }
 
+/// 从提案 payload 里读候选分差（`margin`，top1 − top2）。
+///
+/// 旧提案（以及纯文本源只有一条命中时）可能没有这个键——返回 `None`，
+/// 写入侧据此**不加覆盖闸**，与改动前逐字一致。
+fn proposal_margin(payload: &str) -> Option<f64> {
+    serde_json::from_str::<serde_json::Value>(payload)
+        .ok()?
+        .get("margin")?
+        .as_f64()
+}
+
 /// 一个批次是否还能领取下一首。processed 统计所有已抢占项：
 /// 成功、失败、noop 与被门控拦下都占额度，避免失败项绕过 cap。
 fn batch_slot_available(total: i64, processed: i64) -> bool {
@@ -424,10 +435,14 @@ fn batch_final_status(failed_items: i64) -> &'static str {
 
 /// 单个提案写回后的落库状态：写失败必须落 `failed` 让 worker 退避重试，
 /// 不能与「建议值与库值一致」的 noop 混在一起。
+///
+/// `written` 与 `kept_for_review` 同时为真 = **部分写入**：有字段写进去了，
+/// 也有字段被分级/精度拦下。这时状态必须是 `pending`，因为被拦下的字段
+/// 正挂在同一行的待确认提案里——记 accepted 会让它们再也看不到。
 fn batch_item_status(written: bool, kept_for_review: bool, failed: bool) -> &'static str {
     if failed {
         "failed"
-    } else if written {
+    } else if written && !kept_for_review {
         "accepted"
     } else if kept_for_review {
         "pending"
@@ -545,6 +560,12 @@ pub(crate) async fn api_scrape_apply_all(State(st): State<AppState>) -> Response
         };
         let mut failed_items = 0i64;
         let mut processed = 0i64;
+        // 本批已领取过的曲目：被门控拦下的项会留在 pending，若不排除就会在
+        // 同一批里被反复领取——后面的轮次没有 margin（或干脆重算）就可能
+        // 把刚才刻意拦下的覆盖写下去，还会把本批额度耗在同一首歌上。
+        // 本批已领取过的曲目：被门控拦下的项会留在 pending，若不排除就会在
+        // 同一批里被反复领取——既耗光本批额度，也可能在重取时把刻意拦下的覆盖写下去。
+        let mut claimed: std::collections::HashSet<i64> = std::collections::HashSet::new();
         loop {
             if ctx.tick() == JobFlow::Cancelled {
                 tracing::info!(job_id, "scrape-apply cancelled");
@@ -561,22 +582,28 @@ pub(crate) async fn api_scrape_apply_all(State(st): State<AppState>) -> Response
                     )
                 });
                 let mut list = Vec::new();
-                if st == "running"
-                    && let Ok(mut stmt) = conn.prepare(
-                        // 带上 score：分级门控（L1 只补空、L2 精度门控）按它判定
+                if st == "running" {
+                    // 本批已领取的用 json_each 排除（单个参数，不受 SQLite 变量上限约束）。
+                    let claimed_json =
+                        serde_json::to_string(&claimed.iter().copied().collect::<Vec<i64>>())
+                            .unwrap_or_else(|_| "[]".to_string());
+                    if let Ok(mut stmt) = conn.prepare(
+                        // 带上 score：分级门控（L1 只补空、L2 精度门控）按它判定。
+                        // 先按 updated_at 再按 score：最近一轮刚试过的保留项排到后面，
+                        // 保留项多于单批上限时不会长期霸占窗口（低分项也能轮到）。
                         "SELECT track_id, payload, score FROM scrape_proposal
                          WHERE status = 'pending' AND payload IS NOT NULL
-                         ORDER BY score DESC LIMIT 1",
-                    )
-                    && let Ok(rows) = stmt.query_map([], |r| {
+                           AND track_id NOT IN (SELECT value FROM json_each(?1))
+                         ORDER BY updated_at ASC, score DESC LIMIT 1",
+                    ) && let Ok(rows) = stmt.query_map(params![claimed_json], |r| {
                         Ok((
                             r.get::<_, i64>(0)?,
                             r.get::<_, String>(1)?,
                             r.get::<_, f64>(2)?,
                         ))
-                    })
-                {
-                    list = rows.filter_map(Result::ok).collect();
+                    }) {
+                        list = rows.filter_map(Result::ok).collect();
+                    }
                 }
                 (st, list)
             };
@@ -679,6 +706,7 @@ pub(crate) async fn api_scrape_apply_all(State(st): State<AppState>) -> Response
                 // 抢占即占一个名额：后续无论 written / skipped / noop / failed
                 // 都不再领取新项，进度也按真实已处理数展示。
                 processed += 1;
+                claimed.insert(track_id);
             }
             let changes: Vec<mt_api::FieldChangeDto> =
                 serde_json::from_str::<serde_json::Value>(&value)
@@ -717,7 +745,13 @@ pub(crate) async fn api_scrape_apply_all(State(st): State<AppState>) -> Response
                 // 自动写回不能冒充手动；请求字段（含 #47/#193 的当前生效级别：
                 // 每库 > 全局，不能写死 L1）统一由 patches 的只读 seam 构造。
                 // 字段锁、只读、ConfirmedPatch、Probation 仍由 accept_proposal 判定。
-                let req = patches::batch_accept_patch_request(&conn, track_id, changes, score);
+                let req = patches::batch_accept_patch_request(
+                    &conn,
+                    track_id,
+                    changes,
+                    score,
+                    proposal_margin(&value),
+                );
                 // ADR-0001：批量接受 = **接受建议**语义，只写数据库
                 //（每首落一条标签级版本 + 置待写盘；写文件走「写入文件」动作）
                 patches::accept_proposal(&conn, &req, Some("scrape"))
@@ -725,6 +759,21 @@ pub(crate) async fn api_scrape_apply_all(State(st): State<AppState>) -> Response
             match res {
                 Ok(w) if w.outcome == "written" => {
                     write_ok = true;
+                    // 部分字段被分级/精度（含候选分差 margin）拦下时，也要留在待确认：
+                    // 被拦下的字段刚由 accept_proposal 合并进同一行的 pending 提案，
+                    // 这里若记 accepted，下一行 UPDATE 就把它们一起盖掉——
+                    // 「一个字节没写却记 accepted，等于把建议永久丢掉」同样适用于部分写入。
+                    if w.skipped
+                        .iter()
+                        .any(|s| s.reason.starts_with("policy") || s.reason == "low_confidence")
+                    {
+                        kept_for_review = true;
+                        tracing::info!(
+                            track_id,
+                            skipped = w.skipped.len(),
+                            "scrape-apply: 部分字段被拦下，保留待确认"
+                        );
+                    }
                     tracing::info!(track_id, "scrape-apply item ok");
                 }
                 Ok(w) if w.outcome == "skipped" => {
@@ -2240,6 +2289,24 @@ mod tests {
     use super::*;
     use mt_core::TrackMeta;
 
+    /// 提案 payload 里的分差要被读出来，交给写入侧的覆盖闸；
+    /// 旧提案没有这个键时必须返回 None（写入侧据此保持原行为，不误判成 0）。
+    #[test]
+    fn proposal_margin_reads_top_level_only() {
+        assert_eq!(
+            proposal_margin(r#"{"margin":0.12,"proposals":[]}"#),
+            Some(0.12)
+        );
+        assert_eq!(proposal_margin(r#"{"proposals":[]}"#), None);
+        assert_eq!(proposal_margin("not json"), None);
+        // 字段级 proposals 里就算有 margin 也不算——它回答的是候选之间的分差
+        assert_eq!(
+            proposal_margin(r#"{"proposals":[{"field":"title","margin":0.9}]}"#),
+            None
+        );
+        assert_eq!(proposal_margin(r#"{"margin":null}"#), None);
+    }
+
     /// apply_all 的后台线程在 spawn 时读 MT_NO_WORKERS：外部一旦设了 all/2，
     /// worker 会直接返回、不写 job，令「不得产生副作用」的测试假绿。
     /// 两个 apply_all 端到端测试共用此守卫；RAII 在测试结束时恢复原值。
@@ -2347,6 +2414,23 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         panic!("scrape-apply 任务 5 秒内未创建");
+    }
+
+    /// 等一个 id 大于 `after` 的 apply 任务出现（同一夹具里连跑两次时用；
+    /// `wait_new_apply_job` 只适合夹具里的第一次）。
+    fn wait_apply_job_after(
+        db: &std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>,
+        after: i64,
+    ) -> i64 {
+        for _ in 0..250 {
+            if let Some((id, _, _, _, _)) = latest_apply_job(db)
+                && id > after
+            {
+                return id;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("scrape-apply 未在 5 秒内创建新任务（after={after}）");
     }
 
     /// 等 apply 任务真正静止：终态 + 无 `applying` 行 + 进度连续一个静默窗不变。
@@ -3678,7 +3762,16 @@ mod tests {
     #[test]
     fn batch_item_separates_write_failure_from_noop() {
         assert_eq!(batch_item_status(true, false, false), "accepted");
-        assert_eq!(batch_item_status(false, true, false), "pending");
+        assert_eq!(
+            batch_item_status(false, true, false),
+            "pending",
+            "被门控拦下的项留在待确认，下一批再试"
+        );
+        assert_eq!(
+            batch_item_status(true, true, false),
+            "pending",
+            "部分写入（有字段被分级拦下）必须留在待确认，不能记 accepted"
+        );
         assert_eq!(batch_item_status(false, false, false), "noop");
         // 写入失败绝不能与「无变化」混为 noop
         assert_eq!(batch_item_status(false, false, true), "failed");
@@ -4599,6 +4692,246 @@ mod tests {
     /// #106 AC2（失败隔离）：单曲写入失败只标记该曲 failed，不得终止整批；
     /// 其余曲目照常 accepted 并真的写库，job 终态 failed、失败计数进 error。
     /// 注入方式与既有 `apply_all_patch_error_*` 一致：只在测试库装触发器。
+    /// 端到端钉住「提案分差 → 覆盖闸」的生产接线：
+    /// 低分差的覆盖不许写、必须留待确认；分差够的照写；混合字段部分写入也要留待确认。
+    ///
+    /// 这条用例的意义在于它跑的是真实 `api_scrape_apply_all` 链路：
+    /// 把 `proposal_margin(&value)` 换成 `None` 时，第 1 首会被直接覆盖成新标题、
+    /// 状态从 pending 变 accepted，本用例立刻红。
+    #[tokio::test]
+    async fn apply_all_margin_gate_keeps_low_margin_overwrite_pending() {
+        use axum::body::to_bytes;
+
+        let fx = apply_fixture("margin-gate", &[(1, 0.99), (2, 0.99), (3, 0.99)]).await;
+        {
+            let conn = fx.st.db.lock().unwrap_or_else(|e| e.into_inner());
+            // 覆盖场景需要 L2（L1 只补空，原因会是 policy:L1_fill_only）
+            conn.execute(
+                "INSERT INTO preference (key, value) VALUES ('automation_level','2')
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                [],
+            )
+            .unwrap();
+            for id in [1_i64, 2, 3] {
+                conn.execute(
+                    "INSERT INTO tag (track_id, title, extras_json) VALUES (?1, ?2, '{}')",
+                    params![id, format!("旧标题{id}")],
+                )
+                .unwrap();
+            }
+            let set_payload = |track_id: i64, payload: serde_json::Value| {
+                conn.execute(
+                    "UPDATE scrape_proposal SET payload=?2 WHERE track_id=?1",
+                    params![track_id, payload.to_string()],
+                )
+                .unwrap();
+            };
+            // 1：只覆盖已有标题，分差 0.03 → 应被拦下
+            set_payload(
+                1,
+                serde_json::json!({
+                    "margin": 0.03,
+                    "top_score": 0.99,
+                    "proposals": [{"field": "title", "from": "旧标题1", "to": "新标题1"}],
+                }),
+            );
+            // 2：同样的覆盖，分差 0.50 → 应写入
+            set_payload(
+                2,
+                serde_json::json!({
+                    "margin": 0.50,
+                    "proposals": [{"field": "title", "from": "旧标题2", "to": "新标题2"}],
+                }),
+            );
+            // 3：混合字段——album 为空（可填），title 已有值且分差 0.03（不许覆盖）
+            set_payload(
+                3,
+                serde_json::json!({
+                    "margin": 0.03,
+                    "proposals": [
+                        {"field": "album", "from": null, "to": "新专辑3"},
+                        {"field": "title", "from": "旧标题3", "to": "新标题3"},
+                    ],
+                }),
+            );
+        }
+
+        let res = api_scrape_apply_all(State(fx.st.clone())).await;
+        // 必读响应体：不读的话后台任务的 panic/早退不会被发现
+        let _ = to_bytes(res.into_body(), 1_000_000).await.unwrap();
+        let (job_id, _, _) = wait_new_apply_job(&fx.st.db);
+        let (status, progress, total, error) =
+            wait_apply_job_terminal(&fx.st.db, job_id, &["failed", "done"]);
+        assert_eq!(status, "done", "没有写入失败：{error}");
+        assert_eq!((progress, total), (3, 3), "三首都应处理");
+
+        let statuses = proposal_statuses(&fx.st.db);
+        let status_of = |track_id: i64| {
+            statuses
+                .iter()
+                .find(|(id, _)| *id == track_id)
+                .map(|(_, s)| s.as_str())
+                .unwrap_or("<missing>")
+        };
+        assert_eq!(
+            status_of(1),
+            "pending",
+            "分差不足的覆盖不许写，必须留在待确认：{statuses:?}"
+        );
+        assert_eq!(status_of(2), "accepted", "分差够的覆盖应写入：{statuses:?}");
+        assert_eq!(
+            status_of(3),
+            "pending",
+            "部分写入（title 被拦）也要留在待确认，不能记 accepted：{statuses:?}"
+        );
+
+        let conn = fx.st.db.lock().unwrap_or_else(|e| e.into_inner());
+        let field = |track_id: i64, col: &str| -> String {
+            conn.query_row(
+                &format!("SELECT coalesce({col},'') FROM tag WHERE track_id=?1"),
+                params![track_id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(field(1, "title"), "旧标题1", "分差不足时库值不得被覆盖");
+        assert_eq!(field(2, "title"), "新标题2", "分差足够时应写入");
+        assert_eq!(field(3, "album"), "新专辑3", "空字段照写，不受分差影响");
+        assert_eq!(field(3, "title"), "旧标题3", "已有值仍不许被低分差覆盖");
+    }
+
+    /// 连续两轮「全部接受」：低分差的覆盖第二轮也不许写。
+    ///
+    /// 这条钉的是 `queue_for_review` 在**生产状态 `applying`** 下读得到原 payload：
+    /// 若读不到，第一轮就会把 `margin` 一起覆盖掉，第二轮没有分差 → 直接覆盖写库。
+    #[tokio::test]
+    async fn apply_all_low_margin_overwrite_survives_second_round() {
+        use axum::body::to_bytes;
+
+        let fx = apply_fixture("margin-round2", &[(1, 0.99)]).await;
+        {
+            let conn = fx.st.db.lock().unwrap_or_else(|e| e.into_inner());
+            conn.execute(
+                "INSERT INTO preference (key, value) VALUES ('automation_level','2')
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO tag (track_id, title, extras_json) VALUES (1, '旧标题1', '{}')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE scrape_proposal SET payload = json_set(payload, '$.margin', 0.03)",
+                [],
+            )
+            .unwrap();
+        }
+
+        for round in 1..=2 {
+            let prev_job = latest_apply_job(&fx.st.db).map(|j| j.0).unwrap_or(0);
+            let res = api_scrape_apply_all(State(fx.st.clone())).await;
+            let body: serde_json::Value =
+                serde_json::from_slice(&to_bytes(res.into_body(), 1_000_000).await.unwrap())
+                    .unwrap();
+            assert_eq!(body["queued"], 1, "第 {round} 轮应领取这一首：{body}");
+            let job_id = wait_apply_job_after(&fx.st.db, prev_job);
+            let (status, progress, total, error) =
+                wait_apply_job_terminal(&fx.st.db, job_id, &["failed", "done"]);
+            assert_eq!(status, "done", "第 {round} 轮：{error}");
+            assert_eq!((progress, total), (1, 1), "第 {round} 轮应处理一首");
+
+            let conn = fx.st.db.lock().unwrap_or_else(|e| e.into_inner());
+            let title: String = conn
+                .query_row(
+                    "SELECT coalesce(title,'') FROM tag WHERE track_id=1",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(title, "旧标题1", "第 {round} 轮后低分差覆盖仍不得写库");
+            let status: String = conn
+                .query_row(
+                    "SELECT status FROM scrape_proposal WHERE track_id=1",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(status, "pending", "第 {round} 轮后仍应留在待确认");
+            let payload: String = conn
+                .query_row(
+                    "SELECT payload FROM scrape_proposal WHERE track_id=1",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let p: serde_json::Value = serde_json::from_str(&payload).unwrap();
+            assert_eq!(p["margin"], 0.03, "第 {round} 轮后提案仍要带着候选分差");
+        }
+    }
+
+    /// 保留项超过固定窗口（旧实现是 64）时，同一批也必须把它们都处理掉，
+    /// 不能只处理前 64 首就报 done、让后面的永远轮不到。
+    #[tokio::test]
+    async fn apply_all_processes_preserved_items_beyond_a_single_window() {
+        use axum::body::to_bytes;
+
+        const N: i64 = 65;
+        let tracks: Vec<(i64, f64)> = (1..=N).map(|id| (id, 0.99)).collect();
+        let fx = apply_fixture("margin-window", &tracks).await;
+        {
+            let conn = fx.st.db.lock().unwrap_or_else(|e| e.into_inner());
+            conn.execute(
+                "INSERT INTO preference (key, value) VALUES ('automation_level','2')
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO tag (track_id, title, extras_json)
+                 SELECT id, '旧标题'||id, '{}' FROM track",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE scrape_proposal SET payload = json_set(payload, '$.margin', 0.03)",
+                [],
+            )
+            .unwrap();
+        }
+
+        let res = api_scrape_apply_all(State(fx.st.clone())).await;
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(res.into_body(), 1_000_000).await.unwrap()).unwrap();
+        assert_eq!(body["queued"], N, "本批应覆盖全部待确认项：{body}");
+        let (job_id, _, _) = wait_new_apply_job(&fx.st.db);
+        let (status, progress, total, error) =
+            wait_apply_job_terminal(&fx.st.db, job_id, &["failed", "done"]);
+        assert_eq!(status, "done", "{error}");
+        assert_eq!(
+            (progress, total),
+            (N, N),
+            "保留项超过窗口时也必须全部处理，不能只处理前 64 首"
+        );
+
+        let conn = fx.st.db.lock().unwrap_or_else(|e| e.into_inner());
+        let overwritten: i64 = conn
+            .query_row("SELECT count(*) FROM tag WHERE title LIKE 't%'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(overwritten, 0, "低分差覆盖一首都不许写");
+        let pending: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM scrape_proposal WHERE status='pending'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(pending, N, "全部留在待确认");
+    }
+
     #[tokio::test]
     async fn apply_all_isolates_single_item_failure_and_finishes_other_items() {
         use axum::body::to_bytes;
