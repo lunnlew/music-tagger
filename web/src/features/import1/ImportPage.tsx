@@ -63,13 +63,13 @@ const matchedLabel = (m: string, lang: ReturnType<typeof useLang>) => {
   if (m.endsWith("-skip")) return t("因冲突跳过", lang);
   if (m === "exact") return t("按路径命中", lang);
   if (m === "fields") return t("按 标题+艺术家+专辑 命中", lang);
-  if (m === "none") return t("未命中（将新建）", lang);
+  if (m === "none") return t("未命中（无对应文件）", lang);
   return m;
 };
 
 const actionLabel = (a: string, lang: ReturnType<typeof useLang>) =>
-  a === "update" ? t("更新", lang) : a === "create" ? t("新建", lang) : t("跳过", lang);
-const actionTone = (a: string) => (a === "update" ? "pill-ok" : a === "create" ? "pill-done" : "pill-none");
+  a === "update" ? t("更新", lang) : a === "create" ? t("不新建", lang) : t("跳过", lang);
+const actionTone = (a: string) => (a === "update" ? "pill-ok" : "pill-none");
 
 const fmtBytes = (n: number) => {
   if (n >= 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
@@ -186,7 +186,7 @@ export function ImportPage() {
       const p = await importApi.plan(content, effMap(), conflict);
       setPlan(p);
       setMsg(
-        t("预演完成：更新 {u} 行 · 新建 {c} 行 · 跳过 {s} 行", { u: p.update, c: p.create, s: p.skip }, lang),
+        t("预演完成：更新 {u} 行 · 无对应文件 {c} 行 · 跳过 {s} 行", { u: p.update, c: p.create, s: p.skip }, lang),
       );
     } catch (e) {
       setMsg(e instanceof ApiError ? `${t("预演失败", lang)}：HTTP ${e.status}` : `${t("预演失败", lang)}：${t("后端不可达", lang)}`);
@@ -202,7 +202,14 @@ export function ImportPage() {
     }
     const go = await confirmDialog({
       title: t("执行导入：更新 {n} 行？", { n: plan.update }, lang),
-      body: t("会写入数据库并生成版本记录，可整批回退。\n新建 {c} 行、跳过 {s} 行。", { c: plan.create, s: plan.skip }, lang),
+      body:
+        plan.create > 0
+          ? t(
+              "会写入数据库并生成版本记录，可整批回退。\n没有对应文件的 {c} 行会跳过（本版本不新建曲目），另有 {s} 行按冲突策略跳过。",
+              { c: plan.create, s: plan.skip },
+              lang,
+            )
+          : t("会写入数据库并生成版本记录，可整批回退。\n跳过 {s} 行。", { s: plan.skip }, lang),
       okText: t("开始写入", lang),
       danger: true,
     });
@@ -545,6 +552,17 @@ export function ImportPage() {
                   <span className="pt">{t("第 4 步 · 预览写入", lang)}</span>
                   <span className="pm">{t("逐行确认会发生什么，确认后才写入", lang)}</span>
                 </div>
+                {plan?.create_unsupported && plan.create > 0 && (
+                  <div className="warnbar" data-testid="import-create-unsupported">
+                    <span style={{ flex: 1 }}>
+                      {t(
+                        "没有对应文件的 {n} 行不会新建：本版本导入只更新已存在的曲目，这些行会记为跳过。",
+                        { n: plan.create },
+                        lang,
+                      )}
+                    </span>
+                  </div>
+                )}
                 <table className="prev prevfix">
                   <thead>
                     <tr>
@@ -595,7 +613,7 @@ export function ImportPage() {
           </div>
           <div className="ist new">
             <span className="v num">{plan ? plan.create.toLocaleString() : "—"}</span>
-            <span className="k">{t("首将新建", lang)}</span>
+            <span className="k">{t("首无对应文件", lang)}</span>
           </div>
           <div className="ist skip">
             <span className="v num">{plan ? plan.skip.toLocaleString() : "—"}</span>
