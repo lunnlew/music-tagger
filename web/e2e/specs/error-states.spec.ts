@@ -1,8 +1,10 @@
 /**
- * 错误态（#495）：接口失败不得伪装成空态 / 0 计数。
+ * 错误态（#495）：列表 / 详情 / 统计接口失败不得伪装成空态或 0 计数。
+ *
+ * 覆盖用户能走到的地方：曲库列表、曲目详情、任务列表、回收区，外加曲库统计与编码体检。
  *
  * 断言的全是用户看得见的结果：
- *   - 请求失败 → 出现错误态，且空态与「共 0 首」那句不出现；
+ *   - 请求失败 → 出现错误态，且「共 0 首 / 没有匹配的艺术家 / 还没有任务 / 回收区是空的」这类句子不出现；
  *   - 错误态带可操作出口（重试 / 查看日志 / 去登录）；
  *   - 重试真的能恢复（把打桩撤掉再点一次，数据就回来）。
  *
@@ -133,5 +135,74 @@ test.describe("Iter 1 [OL-32] 接口失败的可见结果", () => {
       await page.unroute("**/api/encoding/scan*").catch(() => {});
       await api.deleteLibrary(libId);
     }
+  });
+
+  test("[OL-32:track-detail-500] 曲目详情 500 不伪装成「无标签曲目」，重试后编辑区回来", async ({ page, api }) => {
+    const libId = await scannedLibrary(api);
+    try {
+      const firstPage = await api.get<{ items: { id: number }[] }>(
+        `/api/tracks?library_id=${libId}&offset=0&limit=1`,
+      );
+      const trackId = firstPage.items[0]?.id;
+      expect(trackId, "fixture 库应扫出至少一首曲目").toBeTruthy();
+
+      const detailPattern = `**/api/tracks/${trackId}`;
+      await page.route(detailPattern, serverError);
+
+      await page.goto(`/track/${trackId}`);
+      await expectShell(page);
+
+      // base 上这里是一首「（无标题）／全部未设置」的假曲目，右栏的页签也照常挂着——
+      // 先钉住那个假曲目不在。
+      await expect(tid(page, "track-tab-ops")).toBeHidden();
+      await expect(tid(page, "track-error")).toBeVisible();
+      await expect(tid(page, "track-error-retry")).toBeVisible();
+
+      await page.unroute(detailPattern);
+      await tid(page, "track-error-retry").click();
+      await expect(tid(page, "track-error")).toBeHidden();
+      await expect(tid(page, "track-tab-ops")).toBeVisible();
+    } finally {
+      await page.unroute("**/api/tracks/*").catch(() => {});
+      await api.deleteLibrary(libId);
+    }
+  });
+
+  test("[OL-32:jobs-500] 任务列表 500 时说「不是没有任务」，并给重试", async ({ page }) => {
+    const jobsPattern = "**/api/jobs";
+    await page.route(jobsPattern, serverError);
+
+    await page.goto("/jobs");
+    await expectShell(page);
+
+    // base 上这句是「还没有任务。在曲库点一次「扫描」…」—— 把失败读成没跑过。
+    // 用已有的 .jobs-lead 钩子断言，这样「基线为什么红」是行为差异，不是找不到新 testid。
+    await expect(page.locator(".jobs-lead")).not.toHaveText(/还没有任务/);
+    await expect(tid(page, "jobs-error")).toBeVisible();
+    await expect(tid(page, "jobs-error-retry")).toBeVisible();
+    await expect(tid(page, "jobs-total")).toHaveText("—");
+
+    await page.unroute(jobsPattern);
+    await tid(page, "jobs-error-retry").click();
+    await expect(tid(page, "jobs-error")).toBeHidden();
+  });
+
+  test("[OL-32:trash-500] 回收区 500 不显示「回收区是空的」，重试后恢复", async ({ page }) => {
+    const trashPattern = "**/api/trash";
+    await page.route(trashPattern, serverError);
+
+    await page.goto("/trash");
+    await expectShell(page);
+
+    // base 上「回收区是空的」教学空态就在这儿 —— 失败被伪装成空。
+    await expect(tid(page, "trash-empty")).toBeHidden();
+    await expect(tid(page, "trash-error")).toBeVisible();
+    await expect(tid(page, "trash-error-retry")).toBeVisible();
+    await expect(tid(page, "trash-count")).toHaveText("—");
+
+    await page.unroute(trashPattern);
+    await tid(page, "trash-error-retry").click();
+    await expect(tid(page, "trash-error")).toBeHidden();
+    await expect(tid(page, "trash-empty")).toBeVisible();
   });
 });

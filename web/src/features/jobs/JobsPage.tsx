@@ -2,8 +2,9 @@ import { useEffect, useMemo, useState } from "react";
 import { useSearchParams, Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AppShell } from "../../components/AppShell";
+import { ErrorState } from "../../components/ui";
 import { t, useLang, type Lang } from "../../i18n";
-import { countsApi, jobsApi, logsApi, type JobRow } from "../../api/client";
+import { ApiError, countsApi, jobsApi, logsApi, type JobRow } from "../../api/client";
 import { useLibrary } from "../../state/library";
 import {
   canResumeJob,
@@ -152,6 +153,10 @@ export function JobsPage() {
   });
 
   const jobs: JobRow[] = q.data?.items ?? [];
+  // #495：任务列表请求失败时，页面原先照样说「还没有任务 / 0 个任务」——
+  // 用户读到的结论是「我什么都没跑过」，而真因是这次请求没成功。
+  const jobsFailed = q.isError;
+  const jobsErrorStatus = q.error instanceof ApiError ? q.error.status : null;
   // 顶部结果区跟随「当前最该看的任务」：优先进行中的，否则最近一条
   const focus = useMemo(() => jobs.find(isActive) ?? jobs[0] ?? null, [jobs]);
 
@@ -268,7 +273,9 @@ export function JobsPage() {
             lang,
           )
         : t("结果只写进数据库，不会改动你的音频文件。")
-    : t("还没有任务。在曲库点一次「扫描」，任务就会出现在这里。");
+    : jobsFailed
+      ? t("任务列表没取到：这不是「没有任务」，是这次请求失败了。")
+      : t("还没有任务。在曲库点一次「扫描」，任务就会出现在这里。");
 
   // ---- 明细 tabs 的数量：payload 里能算的算，算不出显示「无结果」 ----
   const rep = useMemo(() => payloadReport(sel), [sel]);
@@ -282,7 +289,7 @@ export function JobsPage() {
       statusLeft={
         <>
           <span>
-            <span className="num">{jobs.length.toLocaleString("zh-CN")}</span> {t("个任务")}
+            <span className="num" data-testid="jobs-total">{jobsFailed ? "—" : jobs.length.toLocaleString("zh-CN")}</span> {t("个任务")}
           </span>
           <span>
             {t("进行中")} <span className="num">{counts.running}</span> · {t("已完成")}{" "}
@@ -367,7 +374,21 @@ export function JobsPage() {
         <div className="jobs-cols">
           {/* 左：任务列表 */}
           <div className="jobs-list">
-            {jobs.length === 0 && (
+            {jobsFailed && (
+              <ErrorState
+                testId="jobs-error"
+                title={
+                  jobsErrorStatus !== null
+                    ? t("任务列表加载失败（HTTP {status}）").replace("{status}", String(jobsErrorStatus))
+                    : t("任务列表加载失败：后端不可达")
+                }
+                desc={t("这不是「没有任务」——这次请求没拿到数据。点「重试」再试一次；持续失败请检查服务是否在运行，或查看日志。")}
+                retryLabel={t("重试")}
+                onRetry={() => void q.refetch()}
+                action={<Link className="link" to="/logs">{t("查看日志 →")}</Link>}
+              />
+            )}
+            {!jobsFailed && jobs.length === 0 && (
               <div className="shell-empty">
                 <div>
                   <div className="t">{t("还没有任务")}</div>
