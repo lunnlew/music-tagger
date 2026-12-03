@@ -36,7 +36,7 @@
   font-size: 11px;
 }
 .step.on { color: var(--text); font-weight: 600; }
-.step.on b { background: var(--primary); color: var(--primary-ink); }
+.step.on b { background: var(--primary); color: var(--text-on-primary); }
 .step-sep { width: 16px; height: 1px; background: var(--line); }
 
 .field-row { margin-bottom: 14px; }
@@ -290,7 +290,7 @@
 /* ---- import wizard ---- */
 .wiz-step { display: flex; gap: 10px; align-items: flex-start; padding: 10px 0; border-bottom: 1px dashed var(--line); font-size: 13px; color: var(--muted); }
 .wiz-step > b { width: 18px; height: 18px; border-radius: 50%; background: var(--track); display: grid; place-items: center; font-size: 12px; color: var(--muted); flex: none; }
-.wiz-step.on > b { background: var(--primary); color: var(--primary-ink); }
+.wiz-step.on > b { background: var(--primary); color: var(--text-on-primary); }
 .wiz-step.on { color: var(--text); font-weight: 600; }
 .wiz-step > div { flex: 1; min-width: 0; word-break: break-word; }
 .wiz-step div b { display: block; width: auto; height: auto; border-radius: 0; background: none; font-weight: 600; color: var(--text); }
@@ -472,7 +472,7 @@
 .fmt { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
 .fmt .rcard { display: flex; gap: 10px; align-items: flex-start; }
 .fmt-ico { width: 26px; height: 26px; border-radius: 8px; display: grid; place-items: center; background: var(--tint-accent); color: var(--accent); font-size: 11px; font-weight: 700; flex: none; }
-.fmt .rcard.on .fmt-ico { background: var(--primary); color: var(--primary-ink); }
+.fmt .rcard.on .fmt-ico { background: var(--primary); color: var(--text-on-primary); }
 .field-pick { display: flex; flex-wrap: wrap; gap: 6px; }
 
 /* fixes for login / map / export */
@@ -566,7 +566,7 @@
 .dlg-help { font-size: var(--t-xs); color: var(--muted); }
 .dlg-error { font-size: var(--t-xs); color: var(--danger); margin-bottom: 8px; }
 .dlg-foot { display: flex; justify-content: flex-end; gap: 8px; padding-top: 4px; }
-.btn-danger { background: var(--danger); color: #fff; }
+.btn-danger { background: var(--danger); color: var(--text-on-danger); }
 .btn-danger:hover { filter: brightness(1.08); }
 .btn-danger { box-shadow: none; }
 /* 音橱 · 单曲编辑：字段区与歌词区各自滚动，整页不滚 */

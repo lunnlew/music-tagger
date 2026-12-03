@@ -33,9 +33,9 @@ body {
 /* ---- 按钮 ----
    基础样式在 styles/components.css（控件基准层），这里只留变体。 */
 .btn:hover:not([disabled]) { background: var(--surface-2); }
-.btn-primary { background: var(--primary); border-color: var(--primary); color: var(--primary-ink); }
+.btn-primary { background: var(--primary); border-color: var(--primary); color: var(--text-on-primary); }
 .btn-primary:hover { background: var(--primary-hover); }
-.btn-danger { background: var(--danger); border-color: var(--danger); color: var(--danger-ink); }
+.btn-danger { background: var(--danger); border-color: var(--danger); color: var(--text-on-danger); }
 .btn-danger:hover { background: var(--danger-hover); }
 .btn-ghost { border-color: transparent; background: transparent; color: var(--muted); }
 .btn-ghost:hover { background: var(--hover); color: var(--text); }
@@ -63,7 +63,7 @@ body {
 .dot.off { background: var(--placeholder); }
 .badge {
   min-width: 18px; height: 18px; padding: 0 5px; border-radius: var(--r-pill);
-  background: var(--primary); color: #fff; font-size: 11px; font-weight: 600;
+  background: var(--primary); color: var(--text-on-primary); font-size: 11px; font-weight: 600;
   display: inline-grid; place-items: center; font-family: var(--font-num); flex: none;
 }
 
@@ -93,7 +93,7 @@ input[type="checkbox"]:checked::after {
   /* 右侧给 Windows 最小化/最大化/关闭按钮留位，否则会被盖住（实测挡 46px） */
   padding-right: var(--winbtns-w);
 }
-.logo { width: 22px; height: 22px; border-radius: var(--r-sm); background: var(--primary); display: grid; place-items: center; color: var(--primary-ink); flex: none; }
+.logo { width: 22px; height: 22px; border-radius: var(--r-sm); background: var(--primary); display: grid; place-items: center; color: var(--text-on-primary); flex: none; }
 .topbar .brand { display: flex; align-items: baseline; gap: 6px; font-weight: 700; font-size: var(--f-md); }
 .topbar .brand small { font-size: 10px; font-weight: 500; color: var(--dim); letter-spacing: .16em; text-transform: uppercase; }
 .libpick {

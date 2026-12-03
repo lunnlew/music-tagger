@@ -338,7 +338,7 @@
 .ntf-bell:hover { background: var(--hover); color: var(--text); }
 .ntf-dot {
   position: absolute; top: 3px; right: 2px; min-width: 18px; height: 18px; padding: 0 4px;
-  border-radius: 9px; background: var(--danger, #d3382f); color: #fff;
+  border-radius: 9px; background: var(--danger, #d3382f); color: var(--text-on-danger);
   /* 12px 是可读下限，数字徽标也不能例外 */
   font-size: 12px; line-height: 18px; text-align: center;
 }

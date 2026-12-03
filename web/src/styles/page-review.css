@@ -244,7 +244,7 @@
   place-items: center;
   font-size: 12px;
   font-weight: 700;
-  color: #fff;
+  color: var(--text-on-primary);
   background: linear-gradient(140deg, var(--primary), var(--primary-deep));
   box-shadow: 0 1px 3px rgba(16, 21, 28, 0.18);
 }
@@ -401,7 +401,7 @@
 .mini.ok {
   background: var(--primary);
   border-color: var(--primary);
-  color: var(--primary-ink);
+  color: var(--text-on-primary);
   font-weight: 600;
 }
 .mini.ok:hover { background: var(--primary-hover); }

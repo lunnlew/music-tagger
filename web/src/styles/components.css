@@ -47,7 +47,7 @@
 .btn-ghost:hover:not([disabled]) { background: var(--glass-strong); }
 .btn-primary {
   background: var(--primary);
-  color: var(--primary-ink);
+  color: var(--text-on-primary);
   box-shadow: var(--shadow-primary);
 }
 .btn-primary:hover:not([disabled]) { background: var(--primary-hover); }
@@ -59,10 +59,10 @@
 .btn-subtle:hover:not([disabled]) { background: var(--hover); color: var(--text); }
 .btn-danger {
   background: var(--danger);
-  color: var(--danger-ink);
+  color: var(--text-on-danger);
   font-weight: 600;
 }
-.btn-danger:hover:not([disabled]) { background: var(--danger-ink); }
+.btn-danger:hover:not([disabled]) { background: var(--danger-hover); }
 .btn-sm { height: 26px; font-size: var(--f-xs); padding: 0 var(--s2); }
 
 /* 图标按钮：圆形，视觉与文字按钮同族 */
@@ -92,7 +92,7 @@
   padding: 0 4px;
   border-radius: var(--r-full);
   background: var(--primary);
-  color: #fff;
+  color: var(--text-on-primary);
   font-size: var(--f-2xs);
   font-weight: 700;
   display: grid;
@@ -589,7 +589,7 @@ input[type="range"][disabled] { cursor: not-allowed; opacity: 0.5; }
 .mini.ok {
   background: var(--primary);
   border-color: var(--primary);
-  color: var(--primary-ink);
+  color: var(--text-on-primary);
   font-weight: 600;
 }
 .mini.ok:hover { background: var(--primary-hover); }
