@@ -61,6 +61,8 @@ $result = [ordered]@{
     generatedAt   = (Get-Date).ToString('o')
     changedFiles  = @()
     webTests      = @()
+    e2eSpecs      = @()
+    perTestFile   = @()
     rustChanged   = @()
     parentRed     = $null
     parentRedKind = $null
@@ -94,7 +96,20 @@ try {
 }
 $result.changedFiles = $changed
 
-$result.webTests = @($changed | Where-Object { $_ -match '^web/(scripts|e2e)/.*\.(test\.mjs|spec\.ts)$' })
+# 删掉的测试文件不能拿去跑（head 上已经不存在），否则 headGreen 永远 false。
+# --diff-filter=d（小写）表示排除删除项。
+try {
+    $present = @(git -C $repo diff --name-only --diff-filter=d "$Base...$Head" 2>&1 | Where-Object { $_ -and $_ -notmatch '^fatal' })
+} catch {
+    $present = $changed
+}
+
+# node --test 只认 web/scripts/**/*.test.mjs。Playwright spec（web/e2e/**/*.spec.ts）不能交给
+# node --test：它们在 node 测试器下必然报错，会把 headGreen 永远判成 false，
+# 于是「任何需要改 spec 的需求都无法合并」（#216 的 15 条键盘用例就是这么被挡住的）。
+# spec 的父提交红由验证子代理按 verification.md §4 手工证明（需要活的 BASE）。
+$result.webTests = @($present | Where-Object { $_ -match '^web/scripts/.*\.test\.mjs$' })
+$result.e2eSpecs = @($present | Where-Object { $_ -match '^web/e2e/.*\.spec\.ts$' })
 $result.rustChanged = @($changed | Where-Object { $_ -match '^crates/.*\.rs$' })
 
 if ($result.rustChanged.Count -gt 0) {
@@ -114,6 +129,9 @@ if ($result.webTests.Count -eq 0) {
     $result.headGreen = $null
     $result.verdict = 'not-applicable'
     $result.mutationNote = '本次改动不含 web 测试文件；Rust 侧按 verification.md 手工变异证明'
+    if ($result.e2eSpecs.Count -gt 0) {
+        $result.mutationNote = ('含 {0} 个 Playwright spec：需要活的 BASE，由验证子代理按 verification.md §4 手工证明（spec 在基线上应红）' -f $result.e2eSpecs.Count)
+    }
     Finish 0
 }
 
@@ -150,11 +168,11 @@ function Link-NodeModules($worktree) {
     }
 }
 
-function Run-WebTests($worktree) {
+function Run-WebTests($worktree, [string[]]$files) {
     $web = Join-Path $worktree 'web'
     if (-not (Test-Path -LiteralPath $web)) { return @{ ok = $false; out = 'no web directory'; code = 1 } }
     $nodeArgs = @('--test')
-    foreach ($t in $result.webTests) { $nodeArgs += ($t -replace '^web/', './') }
+    foreach ($t in $files) { $nodeArgs += ($t -replace '^web/', './') }
     Push-Location $web
     try {
         $savedEap = $ErrorActionPreference
@@ -165,6 +183,12 @@ function Run-WebTests($worktree) {
         if ($null -eq $code) { $code = 1 }
     } finally { Pop-Location }
     return @{ ok = ($code -eq 0); out = $out; code = $code }
+}
+
+# 区分"断言失败"（强证据）与"模块不存在/语法错误"（弱证据）
+function Get-RedKind($out) {
+    if ($out -match 'Cannot find module|MODULE_NOT_FOUND|SyntaxError|Unexpected token') { return 'structural' }
+    return 'assertion'
 }
 
 try {
@@ -201,18 +225,29 @@ try {
         }
     }
 
-    $headRun = Run-WebTests $headWt
-    $result.headGreen = [bool]$headRun.ok
-
-    $baseRun = Run-WebTests $baseWt
-    $result.parentRed = (-not $baseRun.ok)
-    if ($result.parentRed) {
-        # 区分"断言失败"（强证据）与"模块不存在/语法错误"（弱证据）
-        $weak = $baseRun.out -match 'Cannot find module|MODULE_NOT_FOUND|SyntaxError|Unexpected token'
-        $result.parentRedKind = if ($weak) { 'structural' } else { 'assertion' }
-    } else {
-        $result.parentRedKind = 'none'
+    # 逐文件跑，而不是把一批测试塞给一次 node --test：
+    # 新增模块的用例在 base 上只能给出「模块缺失」（弱证据），
+    # 同一批里按行为断言的用例是强证据。合并成一次跑时，只要有一个文件
+    # import 不到新模块，整批就被判成 structural，强证据被吞掉
+    # （#216 的 runReviewPlan 用例就这么被埋过一次）。
+    $perFile = @()
+    foreach ($f in $result.webTests) {
+        $headFile = Run-WebTests $headWt @($f)
+        $baseFile = Run-WebTests $baseWt @($f)
+        $red = (-not $baseFile.ok)
+        $perFile += [ordered]@{
+            file          = $f
+            headGreen     = [bool]$headFile.ok
+            parentRed     = $red
+            parentRedKind = if ($red) { Get-RedKind $baseFile.out } else { 'none' }
+        }
     }
+    $result.perTestFile = $perFile
+
+    $result.headGreen = [bool](-not @($perFile | Where-Object { -not $_.headGreen }).Count)
+    $result.parentRed = [bool](@($perFile | Where-Object { $_.parentRed }).Count -gt 0)
+    $strongRed = @($perFile | Where-Object { $_.parentRedKind -eq 'assertion' }).Count -gt 0
+    $result.parentRedKind = if ($strongRed) { 'assertion' } elseif ($result.parentRed) { 'structural' } else { 'none' }
 
     if ($result.headGreen -and $result.parentRed) {
         $result.verdict = 'pass'

@@ -186,19 +186,13 @@ async function expectTapTarget(page: Page, testId: string, route: string) {
 
 /**
  * 移动端动作栏：契约要求用 testid/role，不用 CSS class。
- * 源码当前只有 responsive.css 里的 `.mbar` 样式，没有任何 JSX 元素或 testid，
- * 因此 testid 缺席时记录 annotation（gap）而非误报绿；补上 testid 后断言自动生效。
+ * #216 缺口 2 已在 AppShell 里挂 `data-testid="mobile-action-bar"`（`.mbar`，≤900px 可见），
+ * 所以这里是**硬断言**：元素缺席直接红，不再退回 annotation
+ * （annotation 兜底等于「删掉 source 也全绿」，评审已经用反例证明过）。
  */
 async function expectMobileActionBar(page: Page, branch: Branch, route: string, visible: boolean) {
   const bar = tid(page, "mobile-action-bar");
-  if ((await bar.count()) === 0) {
-    const annotations = test.info().annotations;
-    const description = `OL-30:${branch}:${route} 缺 data-testid="mobile-action-bar"（.mbar 只在 CSS，无 JSX 元素）`;
-    if (!annotations.some((annotation) => annotation.description === description)) {
-      annotations.push({ type: "gap", description });
-    }
-    return;
-  }
+  await expect(bar, `${route}: 缺 data-testid="mobile-action-bar"（.mbar 应由 AppShell 渲染）`).toHaveCount(1);
   if (visible) {
     await expect(bar, `${route}: 移动端动作栏应在 ${branch}px 可见`).toBeVisible();
   } else {
@@ -242,10 +236,11 @@ for (const view of CASES) {
       if (route === "/onboarding") await expectTapTarget(page, "onb-submit", route);
       if (route === "/library") {
         await expectTapTarget(page, "scan-all", route);
-        await expectMobileActionBar(page, view.branch, route, view.branch === "390");
+        // .mbar 的断点是 ≤900px（responsive.css）：390 与 820 都应可见
+        await expectMobileActionBar(page, view.branch, route, view.width <= 900);
       }
       if (route === "/review") {
-        await expectMobileActionBar(page, view.branch, route, view.branch === "390");
+        await expectMobileActionBar(page, view.branch, route, view.width <= 900);
       }
 
       expect(consoleErrors, `${route}: console errors`).toEqual([]);

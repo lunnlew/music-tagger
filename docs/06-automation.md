@@ -125,8 +125,9 @@ quiet_hours   = "02:00-06:00"   # 大批量任务只在此窗口跑
 队列条与复核页都显示风险数值和逐字段跳过原因。
 
 **尚未实现**（早先版本这里写的是另一套东西：`review_item` 表、expected_loss
-精确排序、按专辑批量决策、P0–P4 分段、`J/K/A/R/S` 快捷键——那套没有实现，
-`review_item` 表至今是空的）：
+精确排序、按专辑批量决策、P0–P4 分段——那套没有实现，`review_item` 表至今是空的。
+`J/K/A/R/S` 快捷键已按 #216 在复核页实现，见 `acceptTargets.planReviewKey` 与
+`web/e2e/specs/review-keyboard.spec.ts`）：
 
 - 精确的 expected_loss（需要「这条建议错了会造成多大损失」的模型）；
 - 跨专辑批量决策（「另外 37 张专辑有同样问题」的一次性处理）；
