@@ -2,7 +2,7 @@ import { scrapeApi } from "../../api/client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearchParams, Link } from "react-router-dom";
-import { ApiError, albumsApi, artistsApi, countsApi, foldersApi, coverApi, jobsApi, scanApi, tracksApi, waitJob } from "../../api/client";
+import { ApiError, albumsApi, artistsApi, countsApi, foldersApi, coverApi, jobsApi, libraryCountsView, scanApi, tracksApi, waitJob } from "../../api/client";
 import type { MockTrack } from "./mockTracks";
 import { OfflineBanner } from "../../components/OfflineBanner";
 import { Menu, MenuItem } from "../../components/ui";
@@ -222,14 +222,12 @@ export function LibraryPage() {
     { key: "added", label: "最近导入" },
   ];
 
-  const suggestQ = useQuery({
-    queryKey: ["scrape-state"],
-    queryFn: () => scrapeApi.state(),
-    refetchInterval: 15000,
-    retry: 0,
-  });
-  const suggestedCount = suggestQ.data?.total ?? 0;
-  const pendingSuggestions = countsQ.data?.suggested ?? suggestQ.data?.with_proposals ?? 0;
+  // 底栏进度条与筛选徽标同源（#481）：待复核只认 counts.suggested。
+  //
+  // 原先底栏取的是 /api/scrape/state 的 total —— 那是**有指纹的曲目数**，
+  // 于是「有 2 首待复核、0 首算过指纹」时，徽标写 2、底栏写 0，同屏矛盾。
+  const lv = libraryCountsView(countsQ.data);
+  const pendingSuggestions = lv.suggested;
   // 强制重查：把此前没匹配到的曲目忽略缓存再查一遍。
   // 后端一直有这个接口（/api/scrape/recheck），但界面没有入口——
   // 识别不出的那批曲目，用户没有任何办法再试一次。
@@ -587,28 +585,29 @@ export function LibraryPage() {
       drawer={view === "tracks" ? <DetailPanel track={realItems[0]} /> : undefined}
       statusLeft={
         <>
-          {/* 方向 A：底栏用进度条讲清「到哪一步了」，不用纯数字 */}
-          <span className="ft">
+          {/* 方向 A：底栏用进度条讲清「到哪一步了」，不用纯数字。
+              三个数字与上头徽标同源（counts 接口），同一事实只算一次（#481）。 */}
+          <span className="ft" data-testid="status-tagged">
             <span className="pbar">
               <i
                 style={{
-                  width: `${libraryTotal > 0 ? Math.min(100, ((libraryTotal - missingCount) / libraryTotal) * 100) : 0}%`,
+                  width: `${lv.tracks > 0 ? Math.min(100, (lv.tagged / lv.tracks) * 100) : 0}%`,
                 }}
               />
             </span>
-            <b className="num">{(libraryTotal - missingCount).toLocaleString()}</b> / {libraryTotal.toLocaleString()} {t("已补标签")}
+            <b className="num">{lv.tagged.toLocaleString()}</b> / {lv.tracks.toLocaleString()} {t("已补标签")}
           </span>
-          <span className="ft">
+          <span className="ft" data-testid="status-no-match">
             <span className="pbar teal">
-              <i style={{ width: `${libraryTotal > 0 ? Math.min(100, (noMatchCount / libraryTotal) * 100) : 0}%` }} />
+              <i style={{ width: `${lv.tracks > 0 ? Math.min(100, (lv.noMatch / lv.tracks) * 100) : 0}%` }} />
             </span>
-            <b className="num">{noMatchCount.toLocaleString()}</b> {t("未匹配")}
+            <b className="num">{lv.noMatch.toLocaleString()}</b> {t("未匹配")}
           </span>
-          <span className="ft">
+          <span className="ft" data-testid="status-suggested">
             <span className="pbar amber">
-              <i style={{ width: `${libraryTotal > 0 ? Math.min(100, (suggestedCount / libraryTotal) * 100) : 0}%` }} />
+              <i style={{ width: `${lv.tracks > 0 ? Math.min(100, (lv.suggested / lv.tracks) * 100) : 0}%` }} />
             </span>
-            <b className="num">{suggestedCount.toLocaleString()}</b> {t("待复核")}
+            <b className="num">{lv.suggested.toLocaleString()}</b> {t("待复核")}
           </span>
         </>
       }
