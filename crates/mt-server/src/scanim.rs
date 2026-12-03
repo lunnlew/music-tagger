@@ -5,7 +5,7 @@
 //! - 已存在的 track 按 path_key 更新 size/mtime/rel_path；
 //! - 标签哈希变化才新增版本（初次入库必建版本），避免重复扫描产生版本洪水。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::Instant;
 
@@ -116,6 +116,9 @@ pub fn import_root_controlled(
     let cancelled_walk = std::cell::Cell::new(false);
     // 遍历中就把元数据写库：用户不必等整棵树 + 全部标签读完才看见曲目
     let mut indexed = 0i64;
+    // 遍历阶段新建的 path_key：标签阶段会再查到这些行，必须认得出来，
+    // 否则它们会被重复记成「未变」，报告里出现「新增 2 + 未变 16 > 音频 16」。
+    let mut walk_inserted: HashSet<String> = HashSet::new();
     let rules = mt_scan::ScanRules {
         read_tags,
         // 每库的排除目录：以前只存不读，扫描时完全不生效
@@ -137,7 +140,7 @@ pub fn import_root_controlled(
             // 现场只能看到指纹那边报错，看不出到底是谁在抢写锁。
             {
                 let conn = db.lock().unwrap_or_else(|e| e.into_inner());
-                match upsert_meta_batch(&conn, lib, batch) {
+                match upsert_meta_batch(&conn, lib, batch, &mut walk_inserted) {
                     Ok(n) => indexed += n,
                     Err(e) => {
                         tracing::warn!(
@@ -259,6 +262,9 @@ pub fn import_root_controlled(
             )
             .ok();
 
+        // 遍历阶段刚建的行：标签阶段会以「已存在」查到它。它已经算进 indexed→added，
+        // 这里只补时长/标签，**不再记一次未变或更新**，否则报告里 新增+未变 会超过音频。
+        let from_walk = walk_inserted.contains(&e.path_key);
         let track_id = match existing {
             Some((id, size, mtime, _, stored_dur)) => {
                 if size == e.size as i64 && mtime == e.mtime {
@@ -268,8 +274,10 @@ pub fn import_root_controlled(
                             "UPDATE track SET duration_sec=?2 WHERE id=?1",
                             params![id, e.duration_sec],
                         )?;
-                        rep.updated += 1;
-                    } else {
+                        if !from_walk {
+                            rep.updated += 1;
+                        }
+                    } else if !from_walk {
                         rep.unchanged += 1;
                     }
                     // 早期入库（如 wma）可能只有 track 行、没有 tag 行：这类要补写标签，
@@ -287,7 +295,11 @@ pub fn import_root_controlled(
                         "UPDATE track SET rel_path=?2, file_size=?3, mtime=?4, duration_sec=?5, last_seen_at=unixepoch(), status='active' WHERE id=?1",
                         params![id, e.rel_path, e.size as i64, e.mtime, e.duration_sec],
                     )?;
-                    rep.updated += 1;
+                    // 遍历阶段插入的行可能只有 0 大小的占位（没取元数据），这里补真实值；
+                    // 但它是本次「新增」的一部分，不能再记一次「更新」。
+                    if !from_walk {
+                        rep.updated += 1;
+                    }
                 }
                 id
             }
@@ -608,42 +620,47 @@ fn write_tags_batch(
 
 /// 只写「文件存在」这一层事实（路径/大小/时间），不读标签。
 /// 用 ON CONFLICT 保持幂等；**不更新 size/mtime**——留给后面的标签阶段判定要不要重读。
+///
+/// `inserted` 收下这一批**真正新建**的 path_key。标签阶段据此把这些曲目只算进
+/// 「新增」一次，不再重复记成「未变」（#481 现象 2：16 首的库报出 新增 2 + 未变 16）。
 fn upsert_meta_batch(
     conn: &Connection,
     lib: i64,
     batch: &[mt_scan::ScanEntry],
+    inserted: &mut HashSet<String>,
 ) -> rusqlite::Result<i64> {
     if batch.is_empty() {
         return Ok(0);
     }
-    let before: i64 = conn.query_row(
-        "SELECT count(*) FROM track WHERE library_id=?1",
-        params![lib],
-        |r| r.get(0),
-    )?;
+    let mut added = 0i64;
     conn.execute_batch("BEGIN IMMEDIATE")?;
     let res = (|| -> rusqlite::Result<()> {
-        let mut stmt = conn.prepare_cached(
+        // 先只试插入（冲突即放弃），插入成功与否直接告诉我们哪些是新建；
+        // 冲突的行再单独刷新 rel_path/last_seen_at。两条语句都走 prepare_cached。
+        let mut ins = conn.prepare_cached(
             "INSERT INTO track (library_id, path_key, rel_path, file_size, mtime, last_seen_at, status)
              VALUES (?1, ?2, ?3, ?4, ?5, unixepoch(), 'active')
-             ON CONFLICT(library_id, path_key) DO UPDATE SET
-               rel_path = excluded.rel_path,
-               last_seen_at = unixepoch()",
+             ON CONFLICT(library_id, path_key) DO NOTHING",
+        )?;
+        let mut upd = conn.prepare_cached(
+            "UPDATE track SET rel_path=?3, last_seen_at=unixepoch()
+             WHERE library_id=?1 AND path_key=?2",
         )?;
         for e in batch {
-            stmt.execute(params![lib, e.path_key, e.rel_path, e.size as i64, e.mtime])?;
+            let n = ins.execute(params![lib, e.path_key, e.rel_path, e.size as i64, e.mtime])?;
+            if n == 1 {
+                inserted.insert(e.path_key.clone());
+                added += 1;
+            } else {
+                upd.execute(params![lib, e.path_key, e.rel_path])?;
+            }
         }
         Ok(())
     })();
     match res {
         Ok(()) => {
             conn.execute_batch("COMMIT")?;
-            let after: i64 = conn.query_row(
-                "SELECT count(*) FROM track WHERE library_id=?1",
-                params![lib],
-                |r| r.get(0),
-            )?;
-            Ok(after - before)
+            Ok(added)
         }
         Err(e) => {
             let _ = conn.execute_batch("ROLLBACK");
@@ -853,6 +870,39 @@ mod tests {
         assert_eq!(rep2.unchanged, 1);
         assert_eq!(rep2.versions, 0);
         assert_eq!(rep2.added, 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #481 现象 2：扫描报告里「新增 + 更新 + 未变」必须恰好划分「音频」。
+    ///
+    /// 遍历阶段会先把曲目写进库（用户立刻能看见），标签阶段再按 path_key 查到这些行。
+    /// 旧实现把它们当「未变」又数一遍：16 首的库报出「新增 2 + 未变 16」，
+    /// 部分大于整体，用户不知道该信哪个数。
+    #[test]
+    fn scan_report_partitions_audio_into_added_updated_unchanged() {
+        let (dir, conn) = env("partition");
+        silence_wav(&dir.join("root/周杰伦/叶惠美/01.wav"));
+        silence_wav(&dir.join("root/周杰伦/叶惠美/02.wav"));
+
+        let first = import_root(&conn, &dir.join("root"), Some(1)).unwrap();
+        assert_eq!(first.audio, 2);
+        assert_eq!(first.added, 2, "两首都是新增");
+        assert_eq!(first.unchanged, 0, "刚入库的曲目不能同时算「未变」");
+        assert_eq!(first.updated, 0);
+        assert_eq!(first.indexed, 2, "遍历阶段已入库 2 首");
+
+        // 再放一首进来重扫：1 新增 + 2 未变，仍然恰好等于音频 3
+        silence_wav(&dir.join("root/周杰伦/叶惠美/03.wav"));
+        let second = import_root(&conn, &dir.join("root"), Some(1)).unwrap();
+        assert_eq!(second.audio, 3);
+        assert_eq!(second.added, 1);
+        assert_eq!(second.unchanged, 2);
+        assert_eq!(second.updated, 0);
+        assert_eq!(
+            second.added + second.updated + second.unchanged,
+            second.audio,
+            "新增/更新/未变 必须恰好划分音频：部分不能大于整体"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

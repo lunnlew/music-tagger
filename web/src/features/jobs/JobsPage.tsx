@@ -3,16 +3,18 @@ import { useSearchParams, Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AppShell } from "../../components/AppShell";
 import { t, useLang, type Lang } from "../../i18n";
-import {
-  countsApi,
-  jobsApi,
-  logsApi,
-  scrapeApi,
-  tagsApi,
-  type JobRow,
-} from "../../api/client";
+import { countsApi, jobsApi, logsApi, type JobRow } from "../../api/client";
 import { useLibrary } from "../../state/library";
-import { canResumeJob, shouldShowJobProgress } from "./jobResume";
+import {
+  canResumeJob,
+  fillTab,
+  jobFamily,
+  jobStatText,
+  jobStats,
+  jobTabs,
+  shouldShowJobProgress,
+  statTone,
+} from "./jobResume";
 
 const fmtTime = (sec: number) => {
   const d = new Date(sec * 1000);
@@ -83,7 +85,7 @@ function resultItems(job: JobRow): ResultItem[] {
     push("新增", "added");
     push("更新", "updated");
     push("未变", "unchanged");
-    push("收录", "indexed");
+    // 「收录」不再单列：遍历阶段入库的曲目已经算进「新增」，同一事实只在一处计数
     push("音频", "audio");
     push("已补", "applied");
     push("写入音频", "embedded");
@@ -141,25 +143,6 @@ export function JobsPage() {
       return items.some(isActive) ? 2000 : false;
     },
   });
-  // 刮削进度与队列：顶部四个统计的「还在队列里 / 预计还要」来自这里
-  const sr = useQuery({
-    queryKey: ["scrape-state"],
-    queryFn: scrapeApi.state,
-    refetchInterval: (query) => {
-      const d = query.state.data as { processed?: number; total?: number } | undefined;
-      return (d?.processed ?? 0) < (d?.total ?? 0) ? 5000 : 30000;
-    },
-    retry: 0,
-  });
-  const tb = useQuery({
-    queryKey: ["tags-backfill"],
-    queryFn: tagsApi.state,
-    refetchInterval: (query) => {
-      const d = query.state.data as { pending?: number } | undefined;
-      return (d?.pending ?? 0) > 0 ? 3000 : 15000;
-    },
-    retry: 0,
-  });
   const countsQ = useQuery({
     queryKey: ["counts", current.id],
     queryFn: () => countsApi.get(current.id),
@@ -190,6 +173,12 @@ export function JobsPage() {
     [jobs],
   );
 
+  // 顶部结果区、右栏明细必须讲**同一个任务**：用户点哪条，头、指标、明细都跟着它。
+  // 以前头跟 focus（全局最近任务）、明细跟选中项，两处数字自然对不上（#481 现象 2）。
+  const shown = sel ?? focus;
+  const shownRep = useMemo(() => payloadReport(shown), [shown]);
+  const stats = useMemo(() => jobStats(shown?.kind ?? "", shownRep), [shown, shownRep]);
+
   // 分组：进行中（含暂停）/ 已完成（含取消）/ 失败
   const groups = useMemo(() => {
     const act = jobs.filter((j) => isActive(j) || j.status === "paused");
@@ -202,10 +191,10 @@ export function JobsPage() {
     return out;
   }, [jobs, lang]);
 
-  // 默认选中第一条（深链优先）
+  // 默认选中「当前最该看的任务」（深链优先）：选中项就是头与指标描述的那一条
   useEffect(() => {
-    if (selId === null && jobs.length > 0) setSelId(jobs[0].id);
-  }, [jobs, selId]);
+    if (selId === null && focus) setSelId(focus.id);
+  }, [focus, selId]);
 
   // URL 里的 job 变了（比如从通知跳进来）就跟着选中
   useEffect(() => {
@@ -266,30 +255,26 @@ export function JobsPage() {
     retry: 0,
   });
 
-  // ---- 顶部四个统计（人话，不是百分比） ----
+  // ---- 顶部四个统计：口径跟任务类型走（见 jobResume.ts 的 jobStats），不再拿曲库全局数冒充单任务结果 ----
   const c = countsQ.data;
-  const foundN = c?.suggested ?? null; // 找到匹配 = 待复核建议数
-  const missN = c?.no_match ?? null; // 没找到
-  const queuedN = sr.data ? sr.data.pending : (tb.data?.pending ?? null); // 还在队列里
-  const etaN = sr.data?.eta_minutes ?? null; // TODO(backend)：扫描类任务没有 ETA，先显示 —
-  const fmt = (n: number | null) => (n == null ? "—" : n.toLocaleString("zh-CN"));
 
-  const lead = focus
-    ? focus.kind === "scan"
+  const lead = shown
+    ? shown.kind === "scan"
       ? t("这一批扫描音乐文件夹入库。只读取文件，不会改动你的音频文件。")
-      : focus.kind.startsWith("scrape") || focus.kind === "fingerprint"
+      : shown.kind.startsWith("scrape") || shown.kind === "fingerprint"
         ? t(
             "这一批给 {n} 首曲目找标签。结果只写进数据库，不会改动你的音频文件。",
-            { n: (focus.total || c?.missing || 0).toLocaleString("zh-CN") },
+            { n: (shown.total || c?.missing || 0).toLocaleString("zh-CN") },
             lang,
           )
         : t("结果只写进数据库，不会改动你的音频文件。")
     : t("还没有任务。在曲库点一次「扫描」，任务就会出现在这里。");
 
-  // ---- 明细 tabs 的数量：payload 里能算的算，算不出显示 — ----
+  // ---- 明细 tabs 的数量：payload 里能算的算，算不出显示「无结果」 ----
   const rep = useMemo(() => payloadReport(sel), [sel]);
-  const selFoundN = numOr(rep?.["applied"]) ?? numOr(rep?.["updated"]) ?? numOr(rep?.["added"]);
+  const tabs = useMemo(() => jobTabs(sel?.kind ?? "", rep), [sel?.kind, rep]);
   const selMissN = numOr(rep?.["failed"]);
+  const canRetry = jobFamily(sel?.kind ?? "") === "scrape";
   const cells = useMemo(() => (sel ? resultItems(sel) : []), [sel]);
 
   return (
@@ -331,14 +316,16 @@ export function JobsPage() {
                 {canResumeJob(sel) ? t("继续", lang) : t("暂停", lang)}
               </button>
             )}
-            <button
-              className="btn"
-              data-testid="mbar-job-retry"
-              disabled={busy || selMissN == null || selMissN === 0}
-              onClick={() => void retryFailed()}
-            >
-              {t("重试", lang)}
-            </button>
+            {canRetry && (
+              <button
+                className="btn"
+                data-testid="mbar-job-retry"
+                disabled={busy || selMissN == null || selMissN === 0}
+                onClick={() => void retryFailed()}
+              >
+                {t("重试", lang)}
+              </button>
+            )}
             {isActive(sel) && (
               <button
                 className="btn btn-danger"
@@ -357,31 +344,23 @@ export function JobsPage() {
         {/* 结果摘要：用人话，不用 32/32 100% */}
         <div className="jobs-result">
           <h1>
-            <span className="truncate">{focus ? t(kindLabel(focus.kind), lang) : t("任务")}</span>
-            {focus && (
-              <span data-testid="job-focus-status" className={`pill ${dotClass(focus) === "fail" ? "pill-warn" : dotClass(focus) === "done" ? "pill-ok" : "pill-pending"}`}>
-                {t(statusLabel(focus.status), lang)}
+            <span className="truncate">{shown ? t(kindLabel(shown.kind), lang) : t("任务")}</span>
+            {shown && (
+              <span data-testid="job-focus-status" className={`pill ${dotClass(shown) === "fail" ? "pill-warn" : dotClass(shown) === "done" ? "pill-ok" : "pill-pending"}`}>
+                {t(statusLabel(shown.status), lang)}
               </span>
             )}
           </h1>
           <div className="jobs-lead">{lead}</div>
           <div className="jobs-stats">
-            <div className="jobs-stat ok">
-              <div className="n num">{fmt(foundN)}</div>
-              <div className="l">{t("找到匹配")}</div>
-            </div>
-            <div className="jobs-stat fail">
-              <div className="n num">{fmt(missN)}</div>
-              <div className="l">{t("没找到")}</div>
-            </div>
-            <div className="jobs-stat wait">
-              <div className="n num">{fmt(queuedN)}</div>
-              <div className="l">{t("还在队列里")}</div>
-            </div>
-            <div className="jobs-stat">
-              <div className="n num">{fmt(etaN)}</div>
-              <div className="l">{t("预计还要（分钟）")}</div>
-            </div>
+            {stats.map((s) => (
+              <div className={`jobs-stat ${statTone(s.key)}`} key={s.key}>
+                <div className="n num" data-testid={`job-stat-${s.key}`}>
+                  {jobStatText(s.value)}
+                </div>
+                <div className="l">{t(s.label, lang)}</div>
+              </div>
+            ))}
           </div>
         </div>
 
@@ -460,10 +439,10 @@ export function JobsPage() {
                 <div className="viewtabs">
                   <div className="tabs">
                     <button className={`vtab${tab === "found" ? " on" : ""}`} onClick={() => setTab("found")}>
-                      {t("已找到的 {n} 首", { n: selFoundN == null ? "—" : selFoundN.toLocaleString("zh-CN") }, lang)}
+                      {fillTab(t(tabs.found.label, lang), tabs.found.n, t(tabs.found.empty, lang))}
                     </button>
                     <button className={`vtab${tab === "miss" ? " on" : ""}`} onClick={() => setTab("miss")}>
-                      {t("没找到的 {n} 首", { n: selMissN == null ? "—" : selMissN.toLocaleString("zh-CN") }, lang)}
+                      {fillTab(t(tabs.miss.label, lang), tabs.miss.n, t(tabs.miss.empty, lang))}
                     </button>
                     <button className={`vtab${tab === "log" ? " on" : ""}`} onClick={() => setTab("log")}>
                       {t("原始日志", lang)}
@@ -488,14 +467,16 @@ export function JobsPage() {
                   <Link className="btn" to="/review" style={{ textDecoration: "none" }}>
                     {t("全部送去复核", lang)}
                   </Link>
-                  <button
-                    data-testid="job-retry"
-                    className="btn"
-                    onClick={() => void retryFailed()}
-                    disabled={busy || selMissN == null || selMissN === 0}
-                  >
-                    {t("只重试失败的 {n} 首", { n: selMissN == null ? "—" : selMissN.toLocaleString("zh-CN") }, lang)}
-                  </button>
+                  {canRetry && (
+                    <button
+                      data-testid="job-retry"
+                      className="btn"
+                      onClick={() => void retryFailed()}
+                      disabled={busy || selMissN == null || selMissN === 0}
+                    >
+                      {t("只重试失败的 {n} 首", { n: selMissN == null ? "—" : selMissN.toLocaleString("zh-CN") }, lang)}
+                    </button>
+                  )}
                   <span className="sel">
                     {isActive(sel) && (
                       <button className="btn btn-danger" data-testid="job-cancel" onClick={() => void ctl("cancel")} disabled={busy}>
