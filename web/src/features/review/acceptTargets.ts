@@ -56,72 +56,57 @@ export function selectHighConfidence(
   });
 }
 
-/* ---------- 多源冲突（#99）：同字段不同值才算冲突，同值是「一致证据」 ---------- */
-
-/**
- * 值比较口径：去首尾空白 + 大小写不敏感。
- *
- * 多源融合会用同一套归一化把「大小写 / 空白」差异合并成一组（`mt_core::score::normalize`
- * 还管简繁，但前端拿不到那套词表）；这里只做保守比较——**只有确实不同的值才算冲突**，
- * 宁可漏标一个纯大小写差异（本来也不影响用户判断），也不要把「两个源都说 Abbey Road」
- * 标成冲突。
- */
-const normValue = (v: string | null | undefined): string => (v ?? "").trim().toLowerCase();
+/* ---------- 多源冲突（#99）：后端按唯一归一化判定，前端只读结果 ---------- */
 
 /**
  * 同字段的其它来源候选（抽屉里要看「另一个源说是什么」）。
  *
- * 后端 `merge_by_field` / `collect_multi_source_evidence` 把落选值放在
- * `alternatives` 里；**同值的 alternatives 是一致证据**（两个源同意），不列出来，
- * 否则每个字段下面都会重复一遍同样的值。
+ * 后端 `annotate_conflicts` 用 `mt_core::score::normalize`（简繁 / 全角 / 标点 /
+ * 空白 / 大小写统一）算好 `conflict_alternatives`：**归一化后同值的不在这里**，
+ * 那是「两个源同意」的证据，不是冲突。前端不再自己比一遍字符串——
+ * 两套归一化会得出两个结论（见 `docs/automation/testing.md` 的同源要求）。
  */
 export interface FieldAlternative {
   source: string;
   value: string;
 }
 
-/** 某字段的备选值：与顶层建议值确实不同的那些来源。 */
+/** 某字段的备选值：后端判定为「确实不同」的那些来源。 */
 export function conflictingAlternatives(
   p: Pick<ScrapeProposalItem, "proposals">,
   field: string,
 ): FieldAlternative[] {
-  const top = p.proposals.find((x) => x.field === field);
-  if (!top) return [];
-  const chosen = normValue(top.to);
   const out: FieldAlternative[] = [];
-  for (const alt of top.alternatives ?? []) {
-    const value = (alt.to ?? "").trim();
-    // 空备选没有信息量；与顶层同值是「同意」，不是冲突。
-    if (value === "" || normValue(value) === chosen) continue;
-    out.push({ source: alt.source || "?", value });
+  for (const x of p.proposals) {
+    if (x.field !== field) continue;
+    for (const alt of x.conflict_alternatives ?? []) {
+      const value = alt.value.trim();
+      if (value === "") continue;
+      if (out.some((a) => a.source === alt.source && a.value === value)) continue;
+      out.push({ source: alt.source || "?", value });
+    }
   }
   return out;
 }
 
 /**
- * 这条建议里**有分歧**的字段。
+ * 这条建议里**有分歧**、且用户有东西可看的字段。
  *
- * 两种形态都要认：
- * 1. 合并后的提案：顶层一个值 + `alternatives` 里其它来源的**不同**值；
- * 2. 历史 payload：同一字段在 `proposals` 里出现多次、来源不同。
+ * 两个条件：
+ * 1. 后端给了非空的 `conflict_alternatives`（归一化后确实不同值）；
+ * 2. 该字段至少有一条非 `script_only` 的提案——否则抽屉的「字段对照」不会
+ *    渲染这一行（它只遍历实质改动），列表却标「多源冲突」，
+ *    用户点开只能看到「没有需要修改的字段」，备选永远看不到。
  *
- * 早期实现只看形态 2，而 `merge_by_field` 会把同字段合并成一条，
- * 于是多源冲突永远不会被标出来、复核页的「冲突」筛选恒为空。
+ * 早期实现只看「同一字段出现多个来源」——`merge_by_field` 会合并同字段，
+ * 于是真冲突永远标不出来；反过来两源同值的历史 payload 会误报。
  */
 export function conflictFields(p: Pick<ScrapeProposalItem, "proposals">): string[] {
   const fields = new Set<string>();
-  const sourcesByField = new Map<string, Set<string>>();
   for (const x of p.proposals) {
-    const sources = sourcesByField.get(x.field) ?? new Set<string>();
-    const source = x.origin ?? x.source ?? "";
-    if (source !== "") sources.add(source);
-    sourcesByField.set(x.field, sources);
-    if (conflictingAlternatives({ proposals: [x] }, x.field).length > 0) {
-      fields.add(x.field);
-    }
-  }
-  for (const [field, sources] of sourcesByField) {
-    if (sources.size > 1) fields.add(field);
+    if (x.script_only) continue;
+    if (fields.has(x.field)) continue;
+    if (conflictingAlternatives(p, x.field).length > 0) fields.add(x.field);
   }
   return [...fields];
 }

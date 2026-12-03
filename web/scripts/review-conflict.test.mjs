@@ -9,10 +9,10 @@ const { conflictFields, conflictingAlternatives } = acceptTargets;
 /**
  * #99 窄切片：复核页要能看出「多源冲突」，并把落选来源的值摆出来。
  *
- * 后端 `merge_by_field` / `collect_multi_source_evidence` 把落选值放在
- * `proposals[].alternatives` 里；同值的 alternatives 是「两个源同意」的证据，不是冲突。
- * 这里断言的是**判定行为**（哪些字段算冲突、给用户看哪些备选），
- * 不读源码文本、不查 AST（testing.md §1）。
+ * 判定输入是后端算好的 `conflict_alternatives`——它已经用项目唯一归一化
+ * （`mt_core::score::normalize`：简繁 / 全角 / 标点 / 空白 / 大小写）过滤过，
+ * 前端不再自己比字符串。这里断言的是页面的**读取与展示口径**：
+ * 只有真正有分歧、且用户点开能看到的字段才标冲突。
  */
 
 const field = (over = {}) => ({
@@ -20,6 +20,7 @@ const field = (over = {}) => ({
   from: "旧标题",
   to: "新标题",
   source: "musicbrainz",
+  conflict_alternatives: [],
   ...over,
 });
 
@@ -31,63 +32,92 @@ const item = (proposals) => ({
   proposals,
 });
 
-test("同一字段另一个来源给出不同值 → 判为多源冲突", () => {
+test("后端标出不同值的备选 → 判为多源冲突并给出备选", () => {
   const p = item([
-    field({
-      alternatives: [{ source: "discogs", to: "另一个标题" }],
-    }),
+    field({ conflict_alternatives: [{ source: "discogs", value: "另一个标题" }] }),
   ]);
   assert.deepEqual(conflictFields(p), ["title"]);
-});
-
-test("同字段同值（大小写 / 空白差异）不算冲突", () => {
-  const p = item([
-    field({
-      to: "Abbey Road",
-      alternatives: [{ source: "discogs", to: "  abbey road " }],
-    }),
+  assert.deepEqual(conflictingAlternatives(p, "title"), [
+    { source: "discogs", value: "另一个标题" },
   ]);
-  assert.deepEqual(conflictFields(p), [], "两个源说同一件事，标成冲突会制造噪音");
-  assert.deepEqual(conflictingAlternatives(p, "title"), [], "同值备选没有信息量，不显示");
 });
 
-test("没有 alternatives 的旧 payload 不误报冲突", () => {
-  const p = item([field()]);
+test("后端归一化后同值（空备选）不算冲突", () => {
+  const p = item([field({ conflict_alternatives: [] })]);
   assert.deepEqual(conflictFields(p), []);
   assert.deepEqual(conflictingAlternatives(p, "title"), []);
 });
 
-test("同一字段在 proposals 里出现两次且来源不同（历史形态）仍判冲突", () => {
-  const p = item([
-    field({ source: "musicbrainz", to: "A" }),
-    field({ source: "discogs", to: "B" }),
-  ]);
-  assert.deepEqual(conflictFields(p), ["title"]);
+test("旧后端没有 conflict_alternatives 键时不误报冲突", () => {
+  const { conflict_alternatives: _omit, ...legacy } = field();
+  const p = item([legacy]);
+  assert.deepEqual(conflictFields(p), []);
+  assert.deepEqual(conflictingAlternatives(p, "title"), []);
 });
 
-test("只标有分歧的字段，同值的其它字段不受牵连", () => {
-  const p = item([
-    field({ field: "title", to: "晴天", alternatives: [{ source: "qq", to: "晴天 (Live)" }] }),
-    field({ field: "artist", to: "周杰伦", from: "周杰倫", alternatives: [{ source: "qq", to: "周杰伦" }] }),
-    field({ field: "year", to: "2003", alternatives: [] }),
-  ]);
-  assert.deepEqual(conflictFields(p), ["title"]);
-});
-
-test("备选值带来源与值；空值 / 缺 source 的备选不丢信息也不制造假值", () => {
+test("只有 script_only 提案的字段不标冲突（抽屉不会渲染这一行，备选也就无从显示）", () => {
   const p = item([
     field({
-      alternatives: [
-        { source: "discogs", to: "另一个标题" },
-        { to: null },
-        { source: "qq", to: "   " },
-        { source: "nfo", to: "本地标题" },
+      script_only: true,
+      conflict_alternatives: [{ source: "qq", value: "为了你 (Live)" }],
+    }),
+  ]);
+  assert.deepEqual(conflictFields(p), [], "标了冲突却看不到备选，比不标更糟");
+});
+
+test("同字段还有实质改动提案时，script_only 行里的备选也能看到", () => {
+  const p = item([
+    field({
+      script_only: true,
+      conflict_alternatives: [{ source: "qq", value: "为了你 (Live)" }],
+    }),
+    field({ script_only: false, from: "旧", to: "新", conflict_alternatives: [] }),
+  ]);
+  assert.deepEqual(conflictFields(p), ["title"]);
+  assert.deepEqual(conflictingAlternatives(p, "title"), [
+    { source: "qq", value: "为了你 (Live)" },
+  ]);
+});
+
+test("同字段多条提案的备选合并去重", () => {
+  const p = item([
+    field({ conflict_alternatives: [{ source: "discogs", value: "A" }] }),
+    field({
+      conflict_alternatives: [
+        { source: "discogs", value: "A" },
+        { source: "nfo", value: "本地标题" },
       ],
     }),
   ]);
   assert.deepEqual(conflictingAlternatives(p, "title"), [
-    { source: "discogs", value: "另一个标题" },
+    { source: "discogs", value: "A" },
     { source: "nfo", value: "本地标题" },
+  ]);
+});
+
+test("只标有分歧的字段，其它字段不受牵连", () => {
+  const p = item([
+    field({
+      field: "title",
+      conflict_alternatives: [{ source: "qq", value: "晴天 (Live)" }],
+    }),
+    field({ field: "artist", to: "周杰伦" }),
+    field({ field: "year", to: "2003" }),
+  ]);
+  assert.deepEqual(conflictFields(p), ["title"]);
+});
+
+test("备选里空值不显示；缺 source 时给出占位而不是空字符串", () => {
+  const p = item([
+    field({
+      conflict_alternatives: [
+        { source: "", value: "   " },
+        { source: "", value: "实在的值" },
+      ],
+    }),
+  ]);
+  assert.deepEqual(conflictingAlternatives(p, "title"), [
+    { source: "?", value: "实在的值" },
   ]);
 });
 

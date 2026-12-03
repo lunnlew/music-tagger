@@ -910,6 +910,55 @@ pub(crate) fn reason_of(payload: &serde_json::Value, props: &[serde_json::Value]
         .unwrap_or_default()
 }
 
+/// 给复核队列的每条提案补「多源冲突」视图字段（#99 窄切片）。
+///
+/// `merge_by_field` / `collect_multi_source_evidence` 只负责**完整保留**证据：
+/// 落选来源的值放在 `alternatives` 里，同值候选也留（那是「两个源同意」的证据）。
+/// 哪些备选算「不同值」必须用项目唯一的归一化判定——`mt_core::score::normalize`
+/// 会统一简繁、全角、标点、空白与大小写；前端另写一份的话，「Abbey Road」和
+/// 「Abbey Road!」会被误报成两个答案。
+///
+/// 只加在 API 视图里，**不改持久化 payload**：旧记录也能得到一致判定。
+/// `conflict_alternatives` 为空 = 没有分歧；非空 = 这条提案有其它来源的不同值。
+pub(crate) fn annotate_conflicts(props: &mut [serde_json::Value]) {
+    for p in props.iter_mut() {
+        let chosen = p
+            .get("to")
+            .and_then(|v| v.as_str())
+            .map(mt_core::score::normalize)
+            .unwrap_or_default();
+        let mut conflicts: Vec<serde_json::Value> = Vec::new();
+        if !chosen.is_empty()
+            && let Some(alts) = p.get("alternatives").and_then(|v| v.as_array())
+        {
+            for a in alts {
+                let Some(value) = a.get("to").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                let norm = mt_core::score::normalize(value);
+                // 空值没有信息量；归一化后同值是「同意」，不是冲突。
+                if norm.is_empty() || norm == chosen {
+                    continue;
+                }
+                let source = a.get("source").and_then(|v| v.as_str()).unwrap_or("?");
+                if conflicts
+                    .iter()
+                    .any(|c| c["source"] == source && c["value"] == value)
+                {
+                    continue;
+                }
+                conflicts.push(serde_json::json!({ "source": source, "value": value }));
+            }
+        }
+        if let Some(obj) = p.as_object_mut() {
+            obj.insert(
+                "conflict_alternatives".to_string(),
+                serde_json::Value::Array(conflicts),
+            );
+        }
+    }
+}
+
 pub(crate) async fn api_scrape_proposals(
     State(st): State<AppState>,
     Query(q): Query<ProposalsQuery>,
@@ -996,6 +1045,9 @@ pub(crate) async fn api_scrape_proposals(
         if props.is_empty() {
             continue;
         }
+        // #99：多源冲突的视图字段（归一化在 Rust 侧，只此一份）。
+        let mut props = props;
+        annotate_conflicts(&mut props);
         // 风险：低置信度 + 覆盖已有值 + 文本源 → 越危险越该先看。
         // 原来按 score DESC 排，最安全的排最前面，用户要淌过几千条安全项才碰到危险项。
         let risk = matcher::review_risk(score, &props, false);
@@ -2291,6 +2343,52 @@ pub(crate) async fn api_acoustid_lookup(
 mod tests {
     use super::*;
     use mt_core::TrackMeta;
+
+    /// #99：冲突判定必须走项目唯一归一化（简繁 / 全角 / 标点 / 空白 / 大小写）。
+    ///
+    /// 前端另写一份比较的话，「Abbey Road!」vs「Abbey Road」、「為了你」vs「为了你」
+    /// 会被误报成两个答案——复核页就会把「两个源同意」标成冲突。
+    #[test]
+    fn conflict_annotations_use_single_normalization() {
+        let mut props = vec![
+            serde_json::json!({
+                "field": "title",
+                "to": "Abbey Road!",
+                "source": "musicbrainz",
+                "alternatives": [
+                    { "source": "discogs", "to": "abbey road" },
+                    { "source": "qq", "to": "為了你 (Live)" },
+                ],
+            }),
+            // 简繁差异不算冲突。
+            serde_json::json!({
+                "field": "artist",
+                "to": "為了你",
+                "alternatives": [{ "source": "qq", "to": "为了你" }],
+            }),
+            // 没有顶层值可比时不做判定。
+            serde_json::json!({
+                "field": "genre",
+                "to": null,
+                "alternatives": [{ "source": "qq", "to": "摇滚" }],
+            }),
+            // 无 alternatives 的旧提案：空数组，不是缺键。
+            serde_json::json!({ "field": "year", "to": "2003" }),
+        ];
+        annotate_conflicts(&mut props);
+        assert_eq!(
+            props[0]["conflict_alternatives"],
+            serde_json::json!([{ "source": "qq", "value": "為了你 (Live)" }]),
+            "标点 / 大小写 / 空格归一后同值不算冲突，Live 版才是分歧"
+        );
+        assert_eq!(
+            props[1]["conflict_alternatives"],
+            serde_json::json!([]),
+            "简繁差异归一后同值，不能报冲突"
+        );
+        assert_eq!(props[2]["conflict_alternatives"], serde_json::json!([]));
+        assert_eq!(props[3]["conflict_alternatives"], serde_json::json!([]));
+    }
 
     /// 提案 payload 里的分差要被读出来，交给写入侧的覆盖闸；
     /// 旧提案没有这个键时必须返回 None（写入侧据此保持原行为，不误判成 0）。
