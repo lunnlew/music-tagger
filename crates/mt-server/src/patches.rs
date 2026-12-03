@@ -337,6 +337,31 @@ fn field_is_empty(field: &mt_core::Field, tags: &mt_core::TagSet) -> bool {
     }
 }
 
+/// 曲目的文件类型标签（与抽检落库同一份映射：`flac` / `mp3` / `other`）。
+///
+/// 写盘准入的分档熔断与抽检落库必须用同一份映射，否则「统计按 flac 记、
+/// 闸门按 wav 查」会让按档熔断永远不生效。
+fn track_file_type(conn: &Connection, track_id: i64) -> String {
+    let rel: String = conn
+        .query_row(
+            "SELECT rel_path FROM track WHERE id=?1",
+            params![track_id],
+            |r| r.get(0),
+        )
+        .unwrap_or_default();
+    let ext = std::path::Path::new(&rel)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "flac" => "flac",
+        "mp3" => "mp3",
+        _ => "other",
+    }
+    .to_string()
+}
+
 /// 自动写入的**总门槛**：分级阈值之外再加一道。
 ///
 /// 以前只有分级里的固定阈值，把 L3 调松就等于放宽了所有级别。
@@ -422,13 +447,18 @@ pub fn decision_json(
 
 /// 策略版本号：改了分级/阈值规则就 +1，方便日后追溯「当时是按哪版规则写的」。
 ///
+/// `policy-v5`：按档熔断——某档（源 × 置信度段 × 文件类型）抽检失准时，
+/// 只把这一档的自动写入降级为建议（#10 AC3 选项 A「按档降级」）。
 /// `policy-v4`：多源冲突未解决时，自动写入不覆盖已有字段（#99）。
 /// `policy-v3`：覆盖已有值新增「候选分差 ≥ `MIN_OVERWRITE_MARGIN`」闸门（#9 AC1 / #7）。
-pub const POLICY_VERSION: &str = "policy-v4";
+pub const POLICY_VERSION: &str = "policy-v5";
 
 /// 逐字段的精度判定：只保留允许写的字段。
 ///
 /// 返回 (保留的变更, 被跳过的字段+原因)。
+/// `band_degraded` 是「按档熔断」判据（该档失准时的 Wilson 下界，#10 AC3 选项 A）：
+/// 有值时整档降级为建议，与逐字段的置信度/分级判定无关。
+#[allow(clippy::too_many_arguments)]
 fn filter_by_policy(
     conn: &Connection,
     changes: Vec<FieldChange>,
@@ -437,6 +467,7 @@ fn filter_by_policy(
     level: crate::policy::Level,
     margin: Option<f64>,
     conflicted_fields: &[String],
+    band_degraded: Option<f64>,
 ) -> (Vec<FieldChange>, Vec<(FieldChange, String)>) {
     // 熔断期间不允许任何自动写入：这里以前硬编码 Auto，
     // 于是「熔断即降级」这条规则永远不会生效（状态机再准也白搭）
@@ -450,6 +481,7 @@ fn filter_by_policy(
         confidence_floor(),
         margin,
         conflicted_fields,
+        band_degraded,
     )
 }
 
@@ -492,6 +524,7 @@ fn filter_by_policy_with_circuit(
         floor,
         margin,
         &[],
+        None,
     )
 }
 
@@ -509,7 +542,18 @@ fn filter_by_policy_with_circuit_conflicts(
     floor: f32,
     margin: Option<f64>,
     conflicted_fields: &[String],
+    band_degraded: Option<f64>,
 ) -> (Vec<FieldChange>, Vec<(FieldChange, String)>) {
+    // 按档熔断（#10 AC3 选项 A）：这一档（源 × 置信度段 × 文件类型）的抽检
+    // Wilson 下界已跌破阈值时，**整档**降级为建议；其余档与全局状态照常。
+    // 理由带上具体下界，用户能分清「这档被降级」和「置信度不够」。
+    if let Some(lb) = band_degraded {
+        let reason = format!("policy:band_degraded:{lb:.3}");
+        return (
+            Vec::new(),
+            changes.into_iter().map(|ch| (ch, reason.clone())).collect(),
+        );
+    }
     let conf = confidence.unwrap_or(0.0);
     // 总门槛由调用方传入（不许低于它，不是把分数抬到门槛——抬高等于放行低分）。
     // 但 L3 不吃这条地板，否则它永远是 L2（见 `level_floor`）。
@@ -747,6 +791,7 @@ fn gate_and_filter(
     req: &PatchRequest,
     track_id: i64,
     conflicted_fields: &[String],
+    source_name: Option<&str>,
 ) -> Result<(Vec<FieldChange>, Vec<mt_api::SkippedFieldDto>), PatchError> {
     let changes = parse_changes(req)?;
     let patch = TagPatch { changes };
@@ -755,6 +800,18 @@ fn gate_and_filter(
     }
 
     let effective_level = effective_automation_level(conn, &req.source, track_id);
+    // 按档熔断（#10 AC3 选项 A「按档降级」）：这一档（源 × 置信度段 × 文件类型）
+    // 抽检失准时，**只有这一档**的自动写入降级为建议，其余档与全局熔断状态都不动。
+    // 档键与抽检落库必须同源：`source_name` 就是下面抽检记录写进 `origin` 的那个源名，
+    // 而不是这里另算一个（以前一边记 `file`/`policy-L2`、一边查 `policy-L2`，两边永远对不上）。
+    let band_degraded = match &req.source {
+        mt_api::ConfirmSourceDto::Policy { .. } => source_name.and_then(|source| {
+            req.confidence.and_then(|conf| {
+                crate::automation::degraded_lb(conn, source, conf, &track_file_type(conn, track_id))
+            })
+        }),
+        _ => None,
+    };
     match write_admission(conn, track_id, &req.source, req.confidence, effective_level) {
         Admission::Allow => {}
         Admission::Blocked(reason) => {
@@ -827,6 +884,7 @@ fn gate_and_filter(
             effective_level,
             req.margin,
             conflicted_fields,
+            band_degraded,
         )
     } else {
         (unlocked, Vec::new())
@@ -884,7 +942,7 @@ pub fn accept_proposal(
     req: &PatchRequest,
     origin: Option<&str>,
 ) -> Result<WriteResultDto, PatchError> {
-    accept_proposal_with_conflicts(conn, req, origin, &[])
+    accept_proposal_with_conflicts(conn, req, origin, &[], None)
 }
 
 /// **接受建议**的冲突门控版本（#99）：多源冲突未解决时，自动写入不得覆盖已有字段。
@@ -894,12 +952,22 @@ pub fn accept_proposal(
 /// 同值只是「两个源同意」的证据，不算冲突。命中的字段如果**覆盖已有值**就跳过、
 /// 留在复核队列；填空不受影响——冲突只说明两个源说法不同，并不否定「这里原本没有值」。
 ///
+/// `source_name` 是**产生这次建议的数据源**（musicbrainz / discogs / nfo …）。
+/// 批量自动接受由调用方可从提案 payload 取到；它同时用于两处，且必须是同一个字符串：
+/// - 抽检记录的分档键（`<源>|<置信度段>|<文件类型>`）；
+/// - 写盘闸门的「按档熔断」查表（#10 AC3 选项 A）。
+///
+/// 口径不一致（例如一边记 `file`、一边查 `policy-L2`）会让按档降级永不生效。
+/// 取不到源名的路径（手动接受 / 导入 / 旧调用）传 `None`：不参与按档降级，
+/// 抽检仍按旧的字段来源口径记录。
+///
 /// 手动接受（`ConfirmSourceDto::User`）不过分级过滤，用户仍可显式采纳冲突值。
 pub(crate) fn accept_proposal_with_conflicts(
     conn: &Connection,
     req: &PatchRequest,
     origin: Option<&str>,
     conflicted_fields: &[String],
+    source_name: Option<&str>,
 ) -> Result<WriteResultDto, PatchError> {
     if let Some(cached) = replay_cached(conn, req.request_id.as_deref()) {
         return Ok(cached);
@@ -920,7 +988,7 @@ pub(crate) fn accept_proposal_with_conflicts(
     if exists.is_none() {
         return Err(PatchError::TrackNotFound);
     }
-    let (kept, skipped) = gate_and_filter(conn, req, track_id, conflicted_fields)?;
+    let (kept, skipped) = gate_and_filter(conn, req, track_id, conflicted_fields, source_name)?;
     if kept.is_empty() {
         if !skipped.is_empty() {
             tracing::info!(
@@ -1052,32 +1120,20 @@ pub(crate) fn accept_proposal_with_conflicts(
         "accept: 已接受（只写库，待写盘）");
     // Q24：自动流程的接受进分层抽检池（源 × 置信度段 × 文件类型）。
     if matches!(req.source, mt_api::ConfirmSourceDto::Policy { .. }) {
-        let rel: String = conn
-            .query_row(
-                "SELECT rel_path FROM track WHERE id=?1",
-                params![track_id],
-                |r| r.get(0),
-            )
-            .unwrap_or_default();
-        let ext = std::path::Path::new(&rel)
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        let file_type = match ext.as_str() {
-            "flac" => "flac",
-            "mp3" => "mp3",
-            _ => "other",
+        // 文件类型与写盘准入同一份映射（`track_file_type`）：统计与闸门必须同键。
+        let file_type = track_file_type(conn, track_id);
+        // 数据源优先用调用方给的「产生这条建议的源」（与写盘闸门查的是同一个字符串）；
+        // 旧调用没有这个信息时退回字段来源，再退回来源标签，保证每个样本都有可分的源维度。
+        let source = match source_name {
+            Some(s) => s.to_string(),
+            None => conn
+                .query_row(
+                    "SELECT source FROM tag_field_source WHERE track_id=?1 ORDER BY field LIMIT 1",
+                    params![track_id],
+                    |r| r.get::<_, String>(0),
+                )
+                .unwrap_or_else(|_| source_of(&req.source).1.to_string()),
         };
-        // 数据源优先取字段来源（musicbrainz / acoustid / filename …），
-        // 没记过时退回来源标签，保证每个样本都有可分的源维度。
-        let source = conn
-            .query_row(
-                "SELECT source FROM tag_field_source WHERE track_id=?1 ORDER BY field LIMIT 1",
-                params![track_id],
-                |r| r.get::<_, String>(0),
-            )
-            .unwrap_or_else(|_| source_of(&req.source).1.to_string());
         let sampled = crate::automation::note_auto_write(
             conn,
             track_id,
@@ -1085,7 +1141,7 @@ pub(crate) fn accept_proposal_with_conflicts(
             "policy",
             &source,
             req.confidence,
-            file_type,
+            &file_type,
         )
         .unwrap_or(false);
         if sampled {
@@ -2329,6 +2385,138 @@ mod write_guard_tests {
         }
     }
 
+    /// #10 AC3 选项 A（人工裁决「按档降级」）：某档（源 × 置信度段 × 文件类型）
+    /// 抽检失准时，**只有这一档**的自动写入降级为建议；其它档照写。
+    ///
+    /// 档键的「源」就是 `accept_proposal_with_conflicts` 收到的 `source_name`
+    /// （批量自动接受从提案 payload 取），与抽检落库写进 `origin` 的是同一个字符串。
+    /// 这里按该键种统计行，并换一个源名/段/类型各验一次——闸门若另算一个源名
+    /// （例如 `policy-L1`），第一条断言就会失败。
+    #[test]
+    fn degraded_band_downgrades_only_that_stratum() {
+        let e = env("band-degraded");
+        e.conn
+            .execute("UPDATE track SET rel_path='a.flac' WHERE id=1", [])
+            .unwrap();
+        // 30 条样本、10 条正确 → Wilson 下界约 0.19，远低于 0.95
+        e.conn
+            .execute(
+                "INSERT INTO precision_stat (source_name, sample_count, correct_count, evaluated_at)
+                 VALUES ('musicbrainz|0.95-0.99|flac', 30, 10, unixepoch())",
+                [],
+            )
+            .unwrap();
+
+        let req = policy_req(Some(0.96)); // 档 = 0.95-0.99，与统计行同档同类型
+        let (kept, skipped) = gate_and_filter(&e.conn, &req, 1, &[], Some("musicbrainz")).unwrap();
+        assert!(kept.is_empty(), "失准档的自动写入必须全部降级为建议");
+        assert_eq!(skipped.len(), 1, "只改了 title 一个字段");
+        assert!(
+            skipped[0].reason.starts_with("policy:band_degraded:"),
+            "跳过原因要说清是「按档降级」而不是置信度不够：{}",
+            skipped[0].reason
+        );
+        assert!(
+            skipped[0].reason.contains("0.19"),
+            "原因里要带该档的 Wilson 下界，便于用户分辨档位：{}",
+            skipped[0].reason
+        );
+
+        // 换一个源名：同一段/类型下没有统计行 = 未失准，照写。
+        // 这条同时钉住「闸门查的就是调用方给的源名」，而不是某个内部标签。
+        let (kept, skipped) = gate_and_filter(&e.conn, &req, 1, &[], Some("qq")).unwrap();
+        assert_eq!(kept.len(), 1, "别的数据源不受影响");
+        assert!(skipped.is_empty());
+
+        // 没给源名的旧路径（手动接受 / 导入）不参与按档降级。
+        let (kept, skipped) = gate_and_filter(&e.conn, &req, 1, &[], None).unwrap();
+        assert_eq!(kept.len(), 1, "取不到源名时按档降级不生效（全局熔断照旧）");
+        assert!(skipped.is_empty());
+
+        // 同一条统计行不影响**别的置信度段**：0.995 落在 ge0.99，没有样本 = 未失准。
+        let mut other_band = policy_req(Some(0.995));
+        other_band.changes[0].to = Some("另一个来源的标题".into());
+        let (kept, skipped) =
+            gate_and_filter(&e.conn, &other_band, 1, &[], Some("musicbrainz")).unwrap();
+        assert_eq!(kept.len(), 1, "未失准的档照旧自动写入");
+        assert!(skipped.is_empty(), "未失准的档不该有跳过原因");
+
+        // 也不影响**别的文件类型**：同段同源、换成 mp3。
+        e.conn
+            .execute("UPDATE track SET rel_path='a.mp3' WHERE id=1", [])
+            .unwrap();
+        let (kept, skipped) = gate_and_filter(&e.conn, &req, 1, &[], Some("musicbrainz")).unwrap();
+        assert_eq!(kept.len(), 1, "flac 档失准不该拦下 mp3 档");
+        assert!(skipped.is_empty());
+    }
+
+    /// 按档熔断的样本门槛与全局熔断同一份（`BreakCfg::default().min_samples = 30`）：
+    /// 29 条样本不下结论（照写），第 30 条才降级。
+    #[test]
+    fn degraded_band_requires_min_samples() {
+        let e = env("band-min-samples");
+        // 全局自动化级别默认 L1；这里要测「L3 的 0.86 本来能写」，先把级别调到 3。
+        e.conn
+            .execute(
+                "INSERT INTO preference (key, value) VALUES ('automation_level', '3')
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                [],
+            )
+            .unwrap();
+        // L3 门槛 0.85、地板对 L3 不生效 → 0.86 本来能写；档 = lt0.90。
+        let mut req = policy_req(Some(0.86));
+        req.source = ConfirmSourceDto::Policy { level: 3 };
+        e.conn
+            .execute(
+                "INSERT INTO precision_stat (source_name, sample_count, correct_count, evaluated_at)
+                 VALUES ('musicbrainz|lt0.90|other', 29, 0, unixepoch())",
+                [],
+            )
+            .unwrap();
+        let (kept, skipped) = gate_and_filter(&e.conn, &req, 1, &[], Some("musicbrainz")).unwrap();
+        assert_eq!(kept.len(), 1, "29 条样本不足以下「这一档不行」的结论");
+        assert!(skipped.is_empty());
+
+        // 第 30 条样本（仍然全错）→ 达到门槛且下界 < 0.95 → 降级
+        e.conn
+            .execute(
+                "UPDATE precision_stat SET sample_count = 30
+                 WHERE source_name = 'musicbrainz|lt0.90|other'",
+                [],
+            )
+            .unwrap();
+        let (kept, skipped) = gate_and_filter(&e.conn, &req, 1, &[], Some("musicbrainz")).unwrap();
+        assert!(kept.is_empty(), "样本够了且下界跌破阈值就必须降级");
+        assert!(
+            skipped[0].reason.starts_with("policy:band_degraded:"),
+            "{}",
+            skipped[0].reason
+        );
+    }
+
+    /// 阈值边界：样本够但 Wilson 下界 **≥ 0.95** 时不降级（200/200 → 0.981）。
+    #[test]
+    fn degraded_band_respects_wilson_floor() {
+        let e = env("band-floor");
+        e.conn
+            .execute(
+                "INSERT INTO precision_stat (source_name, sample_count, correct_count, evaluated_at)
+                 VALUES ('musicbrainz|ge0.99|other', 200, 200, unixepoch())",
+                [],
+            )
+            .unwrap();
+        let (kept, skipped) = gate_and_filter(
+            &e.conn,
+            &policy_req(Some(0.995)),
+            1,
+            &[],
+            Some("musicbrainz"),
+        )
+        .unwrap();
+        assert_eq!(kept.len(), 1, "下界 0.981 ≥ 0.95，这一档仍然可信");
+        assert!(skipped.is_empty());
+    }
+
     /// 业务锁：被锁的曲目，自动写回必须被跳过。
     #[test]
     fn locked_track_blocks_automatic_write() {
@@ -2604,7 +2792,7 @@ mod write_guard_tests {
                 confidence: Some(0.99),
                 margin: None,
             };
-            let (kept, skipped) = gate_and_filter(&e.conn, &req, track_id, &[]).unwrap();
+            let (kept, skipped) = gate_and_filter(&e.conn, &req, track_id, &[], None).unwrap();
             assert_eq!(kept.len(), expected_kept, "{case}: 闸门保留字段数");
             match expected_reason {
                 Some(reason) => assert_eq!(
@@ -3352,6 +3540,7 @@ mod write_guard_tests {
             0.0,
             Some(0.50),
             &["year".to_string()],
+            None,
         );
         assert!(kept.is_empty(), "冲突字段不许自动覆盖已有值");
         assert_eq!(skipped.len(), 1);
@@ -3379,6 +3568,7 @@ mod write_guard_tests {
             0.0,
             Some(0.50),
             &["title".to_string()],
+            None,
         );
         assert_eq!(kept.len(), 1, "空字段不受冲突闸影响");
         assert!(skipped.is_empty());
@@ -3405,6 +3595,7 @@ mod write_guard_tests {
             0.0,
             Some(0.50),
             &["album".to_string()],
+            None,
         );
         assert_eq!(kept.len(), 1, "没冲突的字段照写");
         assert!(skipped.is_empty());

@@ -740,6 +740,18 @@ pub(crate) async fn api_scrape_apply_all(State(st): State<AppState>) -> Response
                 .as_ref()
                 .map(conflict_fields)
                 .unwrap_or_default();
+            // 产生这批建议的数据源：抽检分档键与「按档熔断」查表必须用同一个字符串
+            // （#10 AC3）。以前抽检从 `tag_field_source` 猜源名、闸门按 `policy-L<n>` 查，
+            // 两边永远对不上，按档降级在生产上等于没实现。
+            let proposal_source = proposal_payload
+                .as_ref()
+                .and_then(|v| v.get("proposals"))
+                .and_then(|p| p.as_array())
+                .and_then(|arr| {
+                    arr.iter()
+                        .find_map(|p| p.get("source").and_then(|s| s.as_str()))
+                })
+                .map(|s| s.to_string());
 
             let mut write_ok = false;
             // 真正写下去的才算「已接受」；被分级/精度拦下的要**留在待确认**，
@@ -765,6 +777,7 @@ pub(crate) async fn api_scrape_apply_all(State(st): State<AppState>) -> Response
                     &req,
                     Some("scrape"),
                     &conflicted_fields,
+                    proposal_source.as_deref(),
                 )
             };
             match res {
