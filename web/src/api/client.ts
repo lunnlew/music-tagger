@@ -1002,6 +1002,8 @@ export interface ScrapeProposalItem {
     source?: string;
     script_only?: boolean;
     origin?: string;
+    /** 同字段其它来源的候选值（后端 payload 的 alternatives；旧记录缺省为空）。 */
+    alternatives?: { source?: string; to?: string | null }[];
   }[];
 }
 

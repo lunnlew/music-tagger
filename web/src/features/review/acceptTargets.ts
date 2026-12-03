@@ -56,6 +56,76 @@ export function selectHighConfidence(
   });
 }
 
+/* ---------- 多源冲突（#99）：同字段不同值才算冲突，同值是「一致证据」 ---------- */
+
+/**
+ * 值比较口径：去首尾空白 + 大小写不敏感。
+ *
+ * 多源融合会用同一套归一化把「大小写 / 空白」差异合并成一组（`mt_core::score::normalize`
+ * 还管简繁，但前端拿不到那套词表）；这里只做保守比较——**只有确实不同的值才算冲突**，
+ * 宁可漏标一个纯大小写差异（本来也不影响用户判断），也不要把「两个源都说 Abbey Road」
+ * 标成冲突。
+ */
+const normValue = (v: string | null | undefined): string => (v ?? "").trim().toLowerCase();
+
+/**
+ * 同字段的其它来源候选（抽屉里要看「另一个源说是什么」）。
+ *
+ * 后端 `merge_by_field` / `collect_multi_source_evidence` 把落选值放在
+ * `alternatives` 里；**同值的 alternatives 是一致证据**（两个源同意），不列出来，
+ * 否则每个字段下面都会重复一遍同样的值。
+ */
+export interface FieldAlternative {
+  source: string;
+  value: string;
+}
+
+/** 某字段的备选值：与顶层建议值确实不同的那些来源。 */
+export function conflictingAlternatives(
+  p: Pick<ScrapeProposalItem, "proposals">,
+  field: string,
+): FieldAlternative[] {
+  const top = p.proposals.find((x) => x.field === field);
+  if (!top) return [];
+  const chosen = normValue(top.to);
+  const out: FieldAlternative[] = [];
+  for (const alt of top.alternatives ?? []) {
+    const value = (alt.to ?? "").trim();
+    // 空备选没有信息量；与顶层同值是「同意」，不是冲突。
+    if (value === "" || normValue(value) === chosen) continue;
+    out.push({ source: alt.source || "?", value });
+  }
+  return out;
+}
+
+/**
+ * 这条建议里**有分歧**的字段。
+ *
+ * 两种形态都要认：
+ * 1. 合并后的提案：顶层一个值 + `alternatives` 里其它来源的**不同**值；
+ * 2. 历史 payload：同一字段在 `proposals` 里出现多次、来源不同。
+ *
+ * 早期实现只看形态 2，而 `merge_by_field` 会把同字段合并成一条，
+ * 于是多源冲突永远不会被标出来、复核页的「冲突」筛选恒为空。
+ */
+export function conflictFields(p: Pick<ScrapeProposalItem, "proposals">): string[] {
+  const fields = new Set<string>();
+  const sourcesByField = new Map<string, Set<string>>();
+  for (const x of p.proposals) {
+    const sources = sourcesByField.get(x.field) ?? new Set<string>();
+    const source = x.origin ?? x.source ?? "";
+    if (source !== "") sources.add(source);
+    sourcesByField.set(x.field, sources);
+    if (conflictingAlternatives({ proposals: [x] }, x.field).length > 0) {
+      fields.add(x.field);
+    }
+  }
+  for (const [field, sources] of sourcesByField) {
+    if (sources.size > 1) fields.add(field);
+  }
+  return [...fields];
+}
+
 /* ---------- 键盘流（#216 缺口 1）：J/K 上下移动、A 接受、R 拒绝、S 跳过 ---------- */
 
 /**

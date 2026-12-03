@@ -445,6 +445,23 @@
   font-weight: 400;
   color: var(--muted);
 }
+/* 多源冲突的备选候选（#99）：挂在字段行下面，缩进 + 竖线表示「同一字段的其它来源」 */
+.rv-alts {
+  margin: -2px 0 var(--s2) calc(72px + var(--s2));
+  padding-left: var(--s2);
+  border-left: 2px solid var(--line-strong);
+}
+.rv-alts .mlabel {
+  display: block;
+  font-size: var(--f-xs);
+  color: var(--muted);
+  padding: 2px 0;
+}
+.rv-alts .shell-kv {
+  padding: 2px 0;
+  border-bottom: none;
+  font-size: var(--f-xs);
+}
 
 /* ============================================================
  * 2) 整理归档 /organize（照 design/redesign/organize.html）
