@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { SettingsShell } from "../../components/SettingsShell";
 import { t, useLang } from "../../i18n";
 import { auditApi, automationApi, configApi } from "../../api/client";
+import { PrecisionBreakdown, precisionRows } from "./PrecisionBreakdown";
 
 /** 自动化设置（对照 design/settings-automation.html）。 */
 export function SettingsAutomationPage() {
@@ -198,7 +199,7 @@ export function SettingsAutomationPage() {
         <div className="row">
           <span className="label">{t("当前状态")}</span>
           <div className="ctl" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <span data-testid="auto-state-badge" className={"badge " + (st.data?.state === "Suspended" ? "warn" : "ok")}>
+            <span data-testid="auto-state-badge" className={"badge " + (st.data?.state === "Suspended" ? "wait" : "ok")}>
               {st.data?.state === "Suspended"
                 ? t("已熔断")
                 : st.data?.state === "Probation"
@@ -212,6 +213,19 @@ export function SettingsAutomationPage() {
             </span>
           </div>
         </div>
+      </div>
+
+      <div className="form-section">
+        <h2>{t("分源 / 分档精度", lang)}</h2>
+        <p className="desc">
+          {t(
+            "抽检按「数据源 × 置信度档 × 文件类型」分档统计。样本够且精度下界跌破阈值的档会被降级：该档的自动写入改为待确认建议，其它档不受影响。",
+          )}
+        </p>
+        <PrecisionBreakdown
+          rows={precisionRows(st.data?.breakdown, st.data?.degraded)}
+          t={(k, vars) => t(k, vars, lang)}
+        />
       </div>
 
       <div className="form-section">

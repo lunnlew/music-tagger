@@ -16,6 +16,8 @@ test("known gate reason codes map to Chinese i18n keys", () => {
     ["policy:L4", "被分级拦下"],
     // 动态门槛码：阈值嵌在 code 里，不能逐字列举
     ["policy:below_floor:0.60", "置信度不足"],
+    // 按档熔断的降级码（#473）：下界嵌在 code 里，用户不该看到内部标识
+    ["policy:band_degraded:0.812", "本档抽检精度失准，已降级为建议"],
   ];
   for (const [code, label] of cases) {
     assert.equal(reasonLabel(code, identity), label, `${code} → ${label}`);
@@ -26,6 +28,10 @@ test("mapped labels go through t(), never hardcoded", () => {
   const prefix = (key) => `[en]${key}`;
   assert.equal(reasonLabel("policy:L1_fill_only", prefix), "[en]L1 只补空，不覆盖已有值");
   assert.equal(reasonLabel("low_confidence", prefix), "[en]置信度不足");
+  assert.equal(
+    reasonLabel("policy:band_degraded:0.812", prefix),
+    "[en]本档抽检精度失准，已降级为建议",
+  );
 });
 
 test("unknown codes and normal source labels pass through unchanged", () => {
