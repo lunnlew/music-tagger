@@ -26,9 +26,17 @@ const REASON_KEY: Record<string, string> = {
 /** 总门槛码带动态阈值，例如 `policy:below_floor:0.60`，只能按前缀识别。 */
 const BELOW_FLOOR_PREFIX = "policy:below_floor:";
 
+/**
+ * 按档熔断的降级码同样带动态下界，例如 `policy:band_degraded:0.812`
+ * （#10 AC3 选项 A / #473 写入 `patches.rs`）。不翻它，复核队列会直接显示
+ * `policy:band_degraded:0.812` 这种内部标识。
+ */
+const BAND_DEGRADED_PREFIX = "policy:band_degraded:";
+
 export function reasonLabel(reason: string | null | undefined, t: Translate): string {
   if (reason === null || reason === undefined) return "";
   if (reason.startsWith(BELOW_FLOOR_PREFIX)) return t("置信度不足");
+  if (reason.startsWith(BAND_DEGRADED_PREFIX)) return t("本档抽检精度失准，已降级为建议");
   const key = REASON_KEY[reason];
   return key === undefined ? reason : t(key);
 }
