@@ -1,12 +1,28 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "react-router-dom";
 import { notificationsApi, type NotificationItem } from "../api/client";
 import { t } from "../i18n";
 
-/** 顶栏铃铛：未读角标 + 下拉列表（15s 轮询，点击已读）。 */
+/**
+ * 通知点开去哪（#482 验收：通知可点击直达结果）。
+ *
+ * 后端的 notification 表只有 sev/title/body，没有链接字段，而 #482 的范围是
+ * 「后端无改动」—— 所以「文案 → 目标页」的映射放在前端。
+ * 认不出来的去任务中心：作业与结果都在那儿，比留在原地有用。
+ */
+export function notificationTarget(title: string): string {
+  // 扫描完成 / 扫描已取消 / 扫描失败：结果都在曲库表里
+  if (title.startsWith("扫描")) return "/library";
+  if (title.includes("复核") || title.includes("冲突")) return "/review";
+  return "/jobs";
+}
+
+/** 顶栏铃铛：未读角标 + 下拉列表（15s 轮询，点击已读并跳到结果）。 */
 export function NotificationBell() {
 
   const qc = useQueryClient();
+  const nav = useNavigate();
   const [open, setOpen] = useState(false);
   const q = useQuery({
     queryKey: ["notifications"],
@@ -30,6 +46,7 @@ export function NotificationBell() {
     <div className="ntf-wrap" style={{ position: "relative" }}>
       <button
         className="ntf-bell"
+        data-testid="notification-bell"
         aria-label={t("通知")}
         onClick={() => setOpen((v) => !v)}
       >
@@ -41,7 +58,7 @@ export function NotificationBell() {
       </button>
 
       {open && (
-        <div className="ntf-panel">
+        <div className="ntf-panel" data-testid="notification-panel">
           <div className="ntf-head">
             <b>{t("通知")}</b>
             {unread > 0 && (
@@ -56,7 +73,13 @@ export function NotificationBell() {
               <button
                 key={i.id}
                 className={`ntf-item${i.read_at === null ? " unread" : ""}`}
-                onClick={() => read(i.id)}
+                data-testid="notification-item"
+                onClick={() => {
+                  read(i.id);
+                  setOpen(false);
+                  // 点通知要能看到结果，而不是只把红点消掉（#482）
+                  nav(notificationTarget(i.title));
+                }}
               >
                 <span className={`ntf-sev ${i.sev}`} />
                 <span className="ntf-body">

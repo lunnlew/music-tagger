@@ -26,3 +26,66 @@ export const shouldShowJobProgress = (j: Pick<JobRow, "status" | "kind">) =>
   j.status === "queued" ||
   j.status === "paused" ||
   isCancelledScrape(j);
+
+/**
+ * 建库时启动的扫描作业（#482）。
+ *
+ * Onboarding 里 `POST /api/scan` 拿到的是 job_id，随后立刻跳到曲库页；
+ * 曲库页原来只认「我在这一页点的扫描」，于是后台作业跑完了也没人去取它的进度和结果 ——
+ * 界面停在「未建库 / 0 首」，用户只能 F5。
+ *
+ * 所以把一个「待接上的扫描作业」记在 sessionStorage：
+ * - 用 sessionStorage 而不是 localStorage：换标签页/换窗口不该继承别人的作业；
+ * - 取一次就删（见 `takePendingScanJob`）：曲库页重挂不能把同一个作业接两遍；
+ * - 解析失败一律当没有：脏数据不能把页面卡在「扫描中」。
+ */
+export const PENDING_SCAN_KEY = "mt.scan.pending";
+
+export interface PendingScanJob {
+  jobId: number;
+  libraryId: number;
+}
+
+const isPositiveInt = (v: unknown): v is number =>
+  typeof v === "number" && Number.isInteger(v) && v > 0;
+
+/** 纯解析：坏值（缺字段 / 非整数 / 非正数 / 不是 JSON）一律返回 null。 */
+export function parsePendingScanJob(raw: string | null | undefined): PendingScanJob | null {
+  if (!raw) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== "object" || parsed === null) return null;
+  const { jobId, libraryId } = parsed as Record<string, unknown>;
+  if (!isPositiveInt(jobId) || !isPositiveInt(libraryId)) return null;
+  return { jobId, libraryId };
+}
+
+/** 记下「建库后那条扫描作业」，曲库页挂载时接上（失败也无所谓：顶多回到要刷新）。 */
+export function rememberPendingScanJob(job: PendingScanJob): void {
+  try {
+    sessionStorage.setItem(PENDING_SCAN_KEY, JSON.stringify({ jobId: job.jobId, libraryId: job.libraryId }));
+  } catch {
+    // 隐私模式 / 配额满：不记就是了
+  }
+}
+
+/** 取出并清掉。同一个作业只能被接一次，避免重复轮询和重复提示。 */
+export function takePendingScanJob(): PendingScanJob | null {
+  let raw: string | null = null;
+  try {
+    raw = sessionStorage.getItem(PENDING_SCAN_KEY);
+  } catch {
+    return null;
+  }
+  const job = parsePendingScanJob(raw);
+  try {
+    sessionStorage.removeItem(PENDING_SCAN_KEY);
+  } catch {
+    // 清不掉也不影响本次结果
+  }
+  return job;
+}

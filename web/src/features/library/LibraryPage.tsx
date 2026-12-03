@@ -10,6 +10,7 @@ import { useLibrary } from "../../state/library";
 import { AppShell } from "../../components/AppShell";
 import { t, useLang } from "../../i18n";
 import { useTransientMessage } from "../../components/useTransientMessage";
+import { takePendingScanJob } from "../jobs/jobResume";
 import { DetailPanel } from "./DetailPanel";
 import { BrowseView, browseCopy } from "./BrowseView";
 import type { BrowseData, BrowseKind } from "./BrowseView";
@@ -33,7 +34,7 @@ export function LibraryPage() {
   // 不需要单独的页面——之前 /review、/duplicates、/locks 是占位页，
   // 任务中心、回收区、匹配页里指向它们的链接点进去就是死路。
   const smartParam = sp.get("smart") ?? "";
-  const { current } = useLibrary();
+  const { current, select } = useLibrary();
   const all = false;
   // 真实数据优先：/api/tracks?library_id；失败（未登录/开发环境）回退设计演示
   const [query, setQuery] = useState("");
@@ -301,13 +302,19 @@ export function LibraryPage() {
   }, []);
   const [scanJob, setScanJob] = useState<{ id: number; done: number; total: number } | null>(null);
   const pollRef = useRef<number | null>(null);
-  const stopPoll = () => {
+  // 轮询里要用「此刻」的库 id：建库后接作业时，这一帧的 current 还是旧库（或「未建库」），
+  // 拿它去 invalidate 会刷错库，列表就停在「0 首」—— 正是 #482 的症状。
+  const libIdRef = useRef(current.id);
+  useEffect(() => {
+    libIdRef.current = current.id;
+  }, [current.id]);
+  const stopPoll = useCallback(() => {
     if (pollRef.current !== null) {
       window.clearInterval(pollRef.current);
       pollRef.current = null;
     }
-  };
-  useEffect(() => stopPoll, []);
+  }, []);
+  useEffect(() => stopPoll, [stopPoll]);
 
   // 刷新「与当前库相关的全部派生数据」。
   //
@@ -346,13 +353,13 @@ export function LibraryPage() {
     [qc],
   );
 
-  // 扫描走后台任务：POST 拿 job_id，再轮询进度，可随时取消
-  const doScan = async () => {
-    setScanning(true);
-    try {
-      const r = await scanApi.run({ library_id: current.id });
-      const jobId = r.job_id;
-      if (!jobId) throw new Error("no job id");
+  // 扫描走后台任务：POST 拿 job_id，再轮询进度，可随时取消。
+  //
+  // 轮询抽成 attachScan：曲库页自己的「开始扫描」与「建库时启动的扫描」（#482）
+  // 必须共用同一段，否则后者跳转过来后没人取进度和结果，界面停在 0 首。
+  const attachScan = useCallback(
+    (jobId: number) => {
+      setScanning(true);
       setScanJob({ id: jobId, done: 0, total: 0 });
       setScanMsg("扫描已开始…");
       stopPoll();
@@ -365,7 +372,7 @@ export function LibraryPage() {
             // 遍历阶段就已经在写库了：每 5 拍刷一次列表，
             // 用户能看着曲目一条条冒出来，而不是等整库扫完。
             if (++ticks % 5 === 0) {
-              refreshLibraryData(current.id);
+              refreshLibraryData(libIdRef.current);
             }
             const found = job.total === 0 ? job.progress : job.total;
             setScanMsg(
@@ -404,7 +411,7 @@ export function LibraryPage() {
           }
           // 扫描结束（成功 / 取消 / 失败都一样）：counts、库列表、艺术家/专辑/文件夹
           // 全部要重取。只刷 tracks 的后果就是「列表有数据、统计全是 0」。
-          refreshLibraryData(current.id);
+          refreshLibraryData(libIdRef.current);
         } catch {
           stopPoll();
           setScanning(false);
@@ -412,6 +419,31 @@ export function LibraryPage() {
           setScanMsg("扫描状态读取失败：后端不可达");
         }
       }, 600);
+    },
+    [refreshLibraryData, setScanMsg, stopPoll],
+  );
+
+  // 建库时启动的扫描（#482）：Onboarding 只留下了 job id，这里挂载后接上。
+  // 只接一次 —— takePendingScanJob 已经取过一次就删，ref 再兜一层并发重挂。
+  const attachedPendingRef = useRef(false);
+  useEffect(() => {
+    if (attachedPendingRef.current) return;
+    const pending = takePendingScanJob();
+    if (!pending) return;
+    attachedPendingRef.current = true;
+    // 建库时选中的是新库；这里再 select 一次，别让 switchTo 的「必须在列表里」守卫吞掉
+    libIdRef.current = pending.libraryId;
+    select(pending.libraryId);
+    attachScan(pending.jobId);
+  }, [attachScan, select]);
+
+  const doScan = async () => {
+    setScanning(true);
+    try {
+      const r = await scanApi.run({ library_id: current.id });
+      const jobId = r.job_id;
+      if (!jobId) throw new Error("no job id");
+      attachScan(jobId);
     } catch (e) {
       setScanMsg(e instanceof ApiError ? `扫描失败：HTTP ${e.status}` : "扫描失败：后端不可达");
       setScanning(false);
