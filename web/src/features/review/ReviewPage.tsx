@@ -2,6 +2,7 @@ import { Fragment, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AppShell } from "../../components/AppShell";
+import { ErrorState } from "../../components/ui";
 import { t } from "../../i18n";
 import {
   ApiError,
@@ -82,6 +83,11 @@ export function ReviewPage() {
   });
   const items = useMemo(() => propQ.data?.items ?? [], [propQ.data]);
   const open = propQ.data?.total ?? 0;
+  // #495：队列请求失败时，原先只有一条 warnbar，底栏仍写「复核队列 0 首」、
+  // 正文照渲染空表——那与「队列真的空」分不开。失败就给可重试的错误态。
+  const queueFailed = propQ.isError;
+  const queueStatus = propQ.error instanceof ApiError ? propQ.error.status : null;
+  const fmtN = (n: number) => (queueFailed ? "—" : fmt(n));
   // 队列上限（review.queue_max）由后端裁剪 limit；总数超过上限说明队列爆了
   const overBudget = (propQ.data?.total ?? 0) > (propQ.data?.limit ?? 0);
 
@@ -345,13 +351,13 @@ export function ReviewPage() {
       statusLeft={
         <>
           <span>
-            {t("复核队列")} <span className="num">{fmt(open)}</span> {t("首")}
+            {t("复核队列")} <span className="num" data-testid="review-open-count">{fmtN(open)}</span> {t("首")}
           </span>
           <span>
-            {t("已接受")} <span className="num">{fmt(acceptedCount)}</span>
+            {t("已接受")} <span className="num">{fmtN(acceptedCount)}</span>
           </span>
           <span>
-            {t("已跳过")} <span className="num">{fmt(skippedCount)}</span>
+            {t("已跳过")} <span className="num">{fmtN(skippedCount)}</span>
           </span>
           {msg && <span className="truncate" data-testid="review-msg">{msg}</span>}
         </>
@@ -458,21 +464,32 @@ export function ReviewPage() {
           </span>
           <span className="sel">
             <span className="range">
-              {t("已选")} <b>{fmt(checked.size)}</b> {t("首")} / {t("共")} <b>{fmt(open)}</b>
+              {t("已选")} <b>{fmtN(checked.size)}</b> {t("首")} / {t("共")} <b>{fmtN(open)}</b>
             </span>
           </span>
         </div>
 
         <div className="rv-body">
-          {propQ.isError && (
-            <div className="warnbar">
-              <span>
-                {t("未登录或后端不可达")} ·{" "}
-                <Link to="/login">{t("去登录")}</Link>
-              </span>
-            </div>
+          {queueFailed && (
+            <ErrorState
+              testId="review-error"
+              title={
+                queueStatus !== null
+                  ? t("复核队列加载失败（HTTP {status}）").replace("{status}", String(queueStatus))
+                  : t("复核队列加载失败：后端不可达")
+              }
+              desc={t("这不是「复核队列为空」——这次请求没拿到待确认的建议。点「重试」再试一次；持续失败请检查服务是否在运行，或查看日志。")}
+              retryLabel={t("重试")}
+              onRetry={() => void propQ.refetch()}
+              action={
+                <>
+                  <Link className="link" to="/logs">{t("查看日志 →")}</Link>
+                  <Link className="link" to="/login">{t("去登录")}</Link>
+                </>
+              }
+            />
           )}
-          {overBudget && !propQ.isError && (
+          {overBudget && !queueFailed && (
             <div className="warnbar">
               <span>
                 {t("待复核 {n} 首，超过本批预算，自动化已暂停等待人工确认", { n: open })}
@@ -480,7 +497,7 @@ export function ReviewPage() {
             </div>
           )}
 
-          {propQ.isSuccess && open === 0 && handled.size === 0 ? (
+          {!queueFailed && (propQ.isSuccess && open === 0 && handled.size === 0 ? (
             <div className="shell-empty" data-testid="review-empty">
               <div>
                 <div className="t">{t("复核队列为空")}</div>
@@ -571,7 +588,7 @@ export function ReviewPage() {
                 </div>
               )}
             </div>
-          )}
+          ))}
 
           {/* 底部警告条：接受只写库，不碰文件（ADR-0001 已落地） */}
           <div className="warnbar rv-warn-bottom" data-testid="review-warning">

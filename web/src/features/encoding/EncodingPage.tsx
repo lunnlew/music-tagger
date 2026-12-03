@@ -2,8 +2,9 @@ import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AppShell } from "../../components/AppShell";
+import { ErrorState } from "../../components/ui";
 import { t, useLang } from "../../i18n";
-import { encodingApi, tracksApi, type EncRow } from "../../api/client";
+import { ApiError, encodingApi, tracksApi, type EncRow } from "../../api/client";
 
 const RULES: [string, string][] = [
   ["多编码打分", "GB18030 / BIG5 / Shift-JIS / cp1252 分别解码，取最高分"],
@@ -22,11 +23,35 @@ export function EncodingPage() {
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const live = q.data !== undefined;
+  // #495：体检请求失败时，页面原先照样渲染「0 个字段疑似编码错误 / 没有发现编码问题」，
+  // 403/500 被读成「这个库没毛病」。失败与「确实 0 条」必须分开。
+  const failed = q.isError;
+  const errorStatus = q.error instanceof ApiError ? q.error.status : null;
   const rows = q.data?.rows ?? [];
+  // 失败时数值一律写「—」：未知不等于 0。
+  const stat = (n: number) => (failed ? "—" : n.toLocaleString("zh-CN"));
   const repairRows = useMemo(() => rows.filter((r) => r.status === "repair"), [rows]);
   const ambiguous = rows.filter((r) => r.status === "ambiguous").length;
   const [filter, setFilter] = useState<"all" | "repair" | "ambiguous">("all");
   const shown = filter === "all" ? rows : filter === "repair" ? repairRows : rows.filter((r) => r.status === "ambiguous");
+
+  // 三种状态各说各的话：「体检过」「体检失败」「还没体检」。
+  // 早先失败会被读成第三种，页面上写着「0 个字段」——那就是谎报（#495）。
+  function scanStatusText(): string {
+    if (live) return t("已体检 {n} 首 · 命中 {m}", { n: q.data?.scanned ?? 0, m: rows.length });
+    if (failed) return t("体检失败");
+    return t("尚未扫描");
+  }
+  /** 占比条：失败画 0，未体检保留演示用的 86%，真实数据按比例。 */
+  function okBarWidth(): string {
+    if (failed) return "0%";
+    if (!live) return "86%";
+    return `${Math.round((repairRows.length / Math.max(rows.length, 1)) * 100)}%`;
+  }
+  function sideNoteText(): string {
+    if (!live) return t("歧义样本不会被自动修改。", lang);
+    return t("已体检 {n} 首；歧义样本不会被自动修改。", lang).replace("{n}", String(q.data?.scanned ?? 0));
+  }
 
   const display: [boolean, string, string, string, string, string][] = live
     ? shown.map((r: EncRow) => [
@@ -81,7 +106,7 @@ export function EncodingPage() {
           <button className="btn btn-ghost" onClick={() => void q.refetch()} disabled={busy}>
             {t("重新体检", lang)}
           </button>
-          <button className="btn btn-danger" onClick={() => void runFix()} disabled={busy}>
+          <button className="btn btn-danger" onClick={() => void runFix()} disabled={busy || !live}>
             {busy ? t("修复中…", lang) : t("执行修复", lang)} <span className="num">{repairRows.length.toLocaleString("zh-CN")}</span>
           </button>
         </>
@@ -91,7 +116,7 @@ export function EncodingPage() {
           <span>{t("预演模式 · 不会写盘")}</span>
           <span className="sep" />
           <span className="hide-sm">
-            {live ? t("已体检 {n} 首 · 命中 {m}", { n: q.data?.scanned ?? 0, m: rows.length }) : t("尚未扫描")}
+            {scanStatusText()}
           </span>
         </>
       }
@@ -102,66 +127,64 @@ export function EncodingPage() {
         <aside className="panel">
           <div className="side-scroll">
             <div className="side-title">{t("检测结果", lang)}</div>
-            {rows.length === 0 && !q.isLoading && (
+            {rows.length === 0 && !q.isLoading && !failed && (
               <div className="side-note" style={{ margin: "0 8px 6px" }}>{t("没有检测到编码问题；改了标签后可点右上「重新体检」。", lang)}</div>
+            )}
+            {failed && (
+              <div className="side-note" style={{ margin: "0 8px 6px" }}>{t("体检没跑成，下面的数字不可信。", lang)}</div>
             )}
             <div style={{ padding: "0 8px" }}>
               <div className="al-card">
                 <div className="al-head">
                   <span className="al-num">
-                    <span className="num">{rows.length.toLocaleString("zh-CN")}</span>
-                    <span>/{(q.data?.scanned ?? 0).toLocaleString("zh-CN")}</span>
+                    <span className="num" data-testid="encoding-total">{stat(rows.length)}</span>
+                    <span>/{failed ? "—" : (q.data?.scanned ?? 0).toLocaleString("zh-CN")}</span>
                   </span>
                   <span className="badge wait">{t("疑似乱码")}</span>
                 </div>
                 <div className="det-bar">
-                  <i
-                    className="ok"
-                    style={{
-                      width: live
-                        ? `${Math.round((repairRows.length / Math.max(rows.length, 1)) * 100)}%`
-                        : "86%",
-                    }}
-                  />
-                  <i className="warn" style={{ width: "14%" }} />
+                  <i className="ok" style={{ width: okBarWidth() }} />
+                  <i className="warn" style={{ width: failed ? "0%" : "14%" }} />
                 </div>
                 <div className="al-legend">
                   <span>
                     <i className="dot ok" />
                     
-                    {t("可自动修")} <span className="num">{repairRows.length.toLocaleString("zh-CN")}</span>
+                    {t("可自动修")} <span className="num" data-testid="encoding-repairable">{stat(repairRows.length)}</span>
                   </span>
                   <span>
                     <i className="dot warn" />
                     
-                    {t("待确认")} <span className="num">{ambiguous.toLocaleString("zh-CN")}</span>
+                    {t("待确认")} <span className="num">{stat(ambiguous)}</span>
                   </span>
                 </div>
               </div>
               <div className="side-note" style={{ padding: "10px 0 0", margin: 0 }}>
-                {live
-                  ? `${t("已体检 {n} 首；歧义样本不会被自动修改。", lang).replace("{n}", String(q.data?.scanned ?? 0))}`
-                  : t("歧义样本不会被自动修改。", lang)}
+                {sideNoteText()}
               </div>
             </div>
 
             <div className="side-divider" />
             <div className="side-title">{t("筛选")}</div>
             <Link className={`nav-item${filter === "all" ? " active" : ""}`} to="/encoding" onClick={(e) => { e.preventDefault(); setFilter("all"); }}>
-              {t("全部", lang)}<span className="count num">{rows.length.toLocaleString("zh-CN")}</span>
+              {t("全部", lang)}<span className="count num">{stat(rows.length)}</span>
             </Link>
             <Link className={`nav-item${filter === "repair" ? " active" : ""}`} to="/encoding" onClick={(e) => { e.preventDefault(); setFilter("repair"); }}>
-              {t("高置信", lang)}<span className="count num">{repairRows.length.toLocaleString("zh-CN")}</span>
+              {t("高置信", lang)}<span className="count num">{stat(repairRows.length)}</span>
             </Link>
             <Link className={`nav-item warn${filter === "ambiguous" ? " active" : ""}`} to="/encoding" onClick={(e) => { e.preventDefault(); setFilter("ambiguous"); }}>
-              {t("待确认", lang)}<span className="count num">{ambiguous.toLocaleString("zh-CN")}</span>
+              {t("待确认", lang)}<span className="count num">{stat(ambiguous)}</span>
             </Link>
           </div>
         </aside>
 
         <main className="panel panel-solid" style={{ display: "flex", flexDirection: "column" }}>
           <div className="report-head">
-            <h1><span className="num">{rows.length.toLocaleString("zh-CN")}</span>  {t("个字段疑似编码错误")}</h1>
+            {failed ? (
+              <h1>{t("编码体检失败")}</h1>
+            ) : (
+              <h1><span className="num">{rows.length.toLocaleString("zh-CN")}</span>  {t("个字段疑似编码错误")}</h1>
+            )}
             <div className="meta">
               {msg ??
                 t("按 GB18030 / BIG5 / Shift-JIS / cp1252 分别解码后打分；有歧义的不会自动改。", lang)}
@@ -169,39 +192,61 @@ export function EncodingPage() {
           </div>
 
           <div style={{ flex: 1, overflow: "auto" }}>
-            <div className="enc-row head">
-              <span></span><span>{t("文件")}</span><span>{t("当前值")}</span><span>{t("修复后")}</span><span>{t("编码")}</span>
-              <span style={{ textAlign: "right" }}>{t("置信度")}</span>
-            </div>
-            {display.length === 0 && (
-              <div className="enc-row">
-                <span></span>
-                <span className="f">{t("没有发现编码问题")}</span>
-                <span className="bad">—</span>
-                <span className="good">—</span>
-                <span className="enc">—</span>
-                <span className="conf">—</span>
-              </div>
+            {failed ? (
+              <ErrorState
+                testId="encoding-error"
+                title={
+                  errorStatus !== null
+                    ? t("体检加载失败（HTTP {status}）").replace("{status}", String(errorStatus))
+                    : t("体检加载失败：后端不可达")
+                }
+                desc={t("这不是「没有编码问题」——这次请求没拿到体检结果。点「重试」再试一次；持续失败请检查服务是否在运行，或查看日志。")}
+                retryLabel={t("重试")}
+                onRetry={() => void q.refetch()}
+                action={
+                  <>
+                    <Link className="link" to="/logs">{t("查看日志 →")}</Link>
+                    <Link className="link" to="/login">{t("去登录")}</Link>
+                  </>
+                }
+              />
+            ) : (
+              <>
+                <div className="enc-row head">
+                  <span></span><span>{t("文件")}</span><span>{t("当前值")}</span><span>{t("修复后")}</span><span>{t("编码")}</span>
+                  <span style={{ textAlign: "right" }}>{t("置信度")}</span>
+                </div>
+                {display.length === 0 && (
+                  <div className="enc-row" data-testid="encoding-empty">
+                    <span></span>
+                    <span className="f">{t("没有发现编码问题")}</span>
+                    <span className="bad">—</span>
+                    <span className="good">—</span>
+                    <span className="enc">—</span>
+                    <span className="conf">—</span>
+                  </div>
+                )}
+                {display.map(([checked, file, bad, good, enc, conf], i) => (
+                  <div className="enc-row" key={`${file}-${i}`}>
+                    <span>
+                      <span className={`checkbox${checked ? " on" : ""}`} />
+                    </span>
+                    <span className="f">{file}</span>
+                    <span className="bad">{bad}</span>
+                    <span className="good">{good}</span>
+                    <span className="enc">{enc}</span>
+                    <span className="conf">{conf}</span>
+                  </div>
+                ))}
+              </>
             )}
-            {display.map(([checked, file, bad, good, enc, conf], i) => (
-              <div className="enc-row" key={`${file}-${i}`}>
-                <span>
-                  <span className={`checkbox${checked ? " on" : ""}`} />
-                </span>
-                <span className="f">{file}</span>
-                <span className="bad">{bad}</span>
-                <span className="good">{good}</span>
-                <span className="enc">{enc}</span>
-                <span className="conf">{conf}</span>
-              </div>
-            ))}
           </div>
 
           <div className="table-foot">
             <span>
-              {t("将修改 {n} 条", lang).replace("{n}", repairRows.length.toLocaleString("zh-CN"))}
+              {t("将修改 {n} 条", lang).replace("{n}", stat(repairRows.length))}
             </span>
-            <span>{t("跳过 {n} 条（歧义）", lang).replace("{n}", ambiguous.toLocaleString("zh-CN"))}</span>
+            <span>{t("跳过 {n} 条（歧义）", lang).replace("{n}", stat(ambiguous))}</span>
             <span className="spacer" />
             <span>{t("执行前自动为每个文件写快照，可整批回退", lang)}</span>
           </div>

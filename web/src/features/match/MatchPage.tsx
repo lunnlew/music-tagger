@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useNavigate, useSearchParams, Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AppShell } from "../../components/AppShell";
+import { ErrorState } from "../../components/ui";
 import { confirmDialog } from "../../components/Dialog";
 import { t, useLang } from "../../i18n";
 import { useTransientMessage } from "../../components/useTransientMessage";
@@ -125,6 +126,29 @@ export function MatchPage() {
   };
 
   const empty = !current.id;
+
+  // #495：曲目列表取不到时，trackId 会落到 0，detail / match 两个查询直接不启用——
+  // 页面于是显示「候选 0 · 无候选 · 没有返回候选」，读起来像「这首没有候选」。
+  // 那是把请求失败伪装成结果为空，所以这里直接给错误态。
+  if (list.isError) {
+    const listStatus = list.error instanceof ApiError ? list.error.status : null;
+    return (
+      <AppShell mainClassName="plain">
+        <ErrorState
+          testId="match-error"
+          title={
+            listStatus !== null
+              ? t("匹配页加载失败（HTTP {status}）").replace("{status}", String(listStatus))
+              : t("匹配页加载失败：后端不可达")
+          }
+          desc={t("这不是「没有候选」——曲目列表没取到。点「重试」再试一次；持续失败请检查服务是否在运行，或查看日志。")}
+          retryLabel={t("重试")}
+          onRetry={() => void list.refetch()}
+          action={<Link className="link" to="/logs">{t("查看日志 →")}</Link>}
+        />
+      </AppShell>
+    );
+  }
 
   return (
     <AppShell

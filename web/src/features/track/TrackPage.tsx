@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AppShell } from "../../components/AppShell";
+import { ErrorState } from "../../components/ui";
 import { confirmDialog, runWriteFile } from "../../components/Dialog";
 import { confirmLeave, installBeforeUnload, setDirty } from "../../guard";
 import { t, useLang } from "../../i18n";
@@ -558,6 +559,35 @@ export function TrackPage() {
               </div>
             </div>
           </div>
+        </div>
+      </AppShell>
+    );
+  }
+
+  // #495：曲目详情取不到时，原先会渲染成一首「（无标题）/ 未匹配 / 全部未设置」的空曲目——
+  // 用户看到的结论是「这首没标签」，真因是请求失败（404 也走这里）。
+  if (q.isError) {
+    const detailErrorStatus = q.error instanceof ApiError ? q.error.status : null;
+    return (
+      <AppShell rail={false}>
+        <div className="onb-page">
+          <ErrorState
+            testId="track-error"
+            title={
+              detailErrorStatus !== null
+                ? t("曲目详情加载失败（HTTP {status}）").replace("{status}", String(detailErrorStatus))
+                : t("曲目详情加载失败：后端不可达")
+            }
+            desc={t("这不是「这首没有标签」——这次请求没拿到曲目详情。点「重试」再试一次；持续失败请检查服务是否在运行，或查看日志。")}
+            retryLabel={t("重试")}
+            onRetry={() => void q.refetch()}
+            action={
+              <>
+                <Link className="link" to="/logs">{t("查看日志 →")}</Link>
+                <Link className="link" to="/library">{t("← 回到曲库")}</Link>
+              </>
+            }
+          />
         </div>
       </AppShell>
     );

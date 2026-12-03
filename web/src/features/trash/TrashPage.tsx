@@ -2,8 +2,9 @@ import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AppShell } from "../../components/AppShell";
+import { ErrorState } from "../../components/ui";
 import { t, useLang } from "../../i18n";
-import { trashApi } from "../../api/client";
+import { ApiError, trashApi } from "../../api/client";
 import { confirmDialog } from "../../components/Dialog";
 
 const fmtDT = (ts: number) => {
@@ -46,6 +47,10 @@ export function TrashPage() {
   const [flt, setFlt] = useState<BucketKey>("all");
   const q = useQuery({ queryKey: ["trash"], queryFn: trashApi.list, retry: 1 });
   const items = q.data?.items ?? [];
+  // #495：列表请求失败时页面原先写「回收区是空的 / 共 0 个文件 · 占用 0 B」，
+  // 用户会以为真的是空的。失败要给可重试的错误态。
+  const failed = q.isError;
+  const trashErrorStatus = q.error instanceof ApiError ? q.error.status : null;
 
   const counts = useMemo(() => {
     const m = new Map<BucketKey, number>();
@@ -115,7 +120,7 @@ export function TrashPage() {
       statusLeft={
         <>
           <span>
-            {t("回收区 {n} 个文件", { n: items.length.toLocaleString() }, lang)}
+            {t("回收区 {n} 个文件", { n: failed ? "—" : items.length.toLocaleString() }, lang)}
           </span>
           <span className="sep" />
           <span>{t("删除的文件 {n} 天后自动清理", { n: RETAIN_DAYS }, lang)}</span>
@@ -130,9 +135,9 @@ export function TrashPage() {
       {/* 操作行：范围永远可见 + 右上角危险操作 */}
       <div className="ops">
         <span className="label">{t("回收区", lang)}</span>
-        <span className="range">
-          {t("共", lang)} <b>{items.length.toLocaleString()}</b> {t("个文件 · 占用", lang)}{" "}
-          <b>{fmtBytes(allBytes)}</b>
+        <span className="range" data-testid="trash-summary">
+          {t("共", lang)} <b>{failed ? "—" : items.length.toLocaleString()}</b> {t("个文件 · 占用", lang)}{" "}
+          <b>{failed ? "—" : fmtBytes(allBytes)}</b>
         </span>
         <span className="spacer" />
         <Link className="btn" to="/library">
@@ -161,11 +166,11 @@ export function TrashPage() {
             <div className="scard">
               <div className="srow">
                 <span className="sk">{t("文件数", lang)}</span>
-                <span className="sv num">{items.length.toLocaleString()}</span>
+                <span className="sv num" data-testid="trash-count">{failed ? "—" : items.length.toLocaleString()}</span>
               </div>
               <div className="srow">
                 <span className="sk">{t("占用空间", lang)}</span>
-                <span className="sv num">{fmtBytes(allBytes)}</span>
+                <span className="sv num">{failed ? "—" : fmtBytes(allBytes)}</span>
               </div>
               <div className="srow">
                 <span className="sk">{t("保留天数", lang)}</span>
@@ -200,7 +205,22 @@ export function TrashPage() {
 
           {/* 主表：恢复；空状态给教学（不放大段静态说明） */}
           <div className="tr-main">
-            {items.length === 0 ? (
+            {/* #495：请求失败不能渲染成「回收区是空的」——那是「没有文件」的结论 */}
+            {failed && (
+              <ErrorState
+                testId="trash-error"
+                title={
+                  trashErrorStatus !== null
+                    ? t("回收区加载失败（HTTP {status}）").replace("{status}", String(trashErrorStatus))
+                    : t("回收区加载失败：后端不可达")
+                }
+                desc={t("这不是「回收区是空的」——这次请求没拿到数据。点「重试」再试一次；持续失败请检查服务是否在运行，或查看日志。")}
+                retryLabel={t("重试")}
+                onRetry={() => void q.refetch()}
+                action={<Link className="link" to="/logs">{t("查看日志 →")}</Link>}
+              />
+            )}
+            {!failed && items.length === 0 && (
               <div className="teach">
                 <div className="shell-empty" data-testid="trash-empty">
                   <svg className="teachico" viewBox="0 0 120 120" width="120" height="120" fill="none">
@@ -235,7 +255,8 @@ export function TrashPage() {
                   </div>
                 </div>
               </div>
-            ) : (
+            )}
+            {!failed && items.length > 0 && (
               <table className="prev prevfix">
                 <thead>
                   <tr>

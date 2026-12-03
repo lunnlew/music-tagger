@@ -5,7 +5,7 @@ import { useNavigate, useSearchParams, Link } from "react-router-dom";
 import { ApiError, albumsApi, artistsApi, countsApi, foldersApi, coverApi, jobsApi, libraryCountsView, scanApi, tracksApi, waitJob } from "../../api/client";
 import type { MockTrack } from "./mockTracks";
 import { OfflineBanner } from "../../components/OfflineBanner";
-import { Menu, MenuItem } from "../../components/ui";
+import { ErrorState, Menu, MenuItem } from "../../components/ui";
 import { useLibrary } from "../../state/library";
 import { AppShell } from "../../components/AppShell";
 import { t, useLang } from "../../i18n";
@@ -35,7 +35,6 @@ export function LibraryPage() {
   // 任务中心、回收区、匹配页里指向它们的链接点进去就是死路。
   const smartParam = sp.get("smart") ?? "";
   const { current, select } = useLibrary();
-  const all = false;
   // 真实数据优先：/api/tracks?library_id；失败（未登录/开发环境）回退设计演示
   const [query, setQuery] = useState("");
   // 参数变化时同步到搜索框（点不同艺术家要能看到变化）
@@ -183,6 +182,20 @@ export function LibraryPage() {
     albums: { items: albumsQ.data?.items ?? [], total: albumsQ.data?.total ?? 0 },
     folders: { items: foldersQ.data?.items ?? [], total: foldersQ.data?.total ?? 0 },
   };
+
+  // #495：接口失败不许降级成空态。列表 / 浏览 / 统计各自失败时给可重试的错误态——
+  // 之前失败会渲染出 0 行表格 + 底栏「共 0 首」、或浏览视图的「没有匹配的艺术家」，
+  // 这几句都在告诉用户「库里没有东西」，而真相是请求没成功。
+  // 三视角的查询按 kind 建表取（与 browseData 同一个约定），不要再写三元链。
+  const browseQueries: Record<BrowseKind, { isError: boolean; error: unknown; refetch: () => unknown }> = {
+    artists: artistsQ,
+    albums: albumsQ,
+    folders: foldersQ,
+  };
+  const currentViewQuery = view === "tracks" ? q : browseQueries[view];
+  const viewFailed = currentViewQuery.isError;
+  const viewErrorStatus = currentViewQuery.error instanceof ApiError ? currentViewQuery.error.status : null;
+  const retryView = () => void currentViewQuery.refetch();
 
   const countsQ = useQuery({
     queryKey: ["counts", current.id],
@@ -783,10 +796,22 @@ export function LibraryPage() {
       )}
 
       {/* 提示条 */}
-      {q.isError && !all && (
-        <div className="warnbar">
-          {t("未登录或后端不可达")} ·{" "}
-          <Link to="/login">{t("去登录")}</Link>
+      {/* 统计失败（#495）：徽标与底栏此刻写的是「—」，但不说原因用户只会以为坏了；
+          给一条带重试的说明，别让它和「库里确实没有曲目」混为一谈。 */}
+      {countsQ.isError && (
+        <div className="warnbar" data-testid="library-stats-error">
+          <span style={{ flex: 1 }}>
+            {t("统计读取失败：本页的计数暂时不可用（不是 0）")}
+          </span>
+          <button
+            className="btn btn-ghost"
+            style={{ height: 24, flex: "none" }}
+            data-testid="library-stats-retry"
+            onClick={() => void countsQ.refetch()}
+          >
+            {t("重试")}
+          </button>
+          <Link className="link" to="/logs">{t("查看日志")}</Link>
         </div>
       )}
       {/* 待写盘视图：说明这个状态是什么、怎么落盘（ADR-0001） */}
@@ -850,7 +875,7 @@ export function LibraryPage() {
       )}
 
       {/* 表格（主体）*/}
-      {view === "tracks" && live && tracksEmpty && (
+      {view === "tracks" && live && !viewFailed && tracksEmpty && (
         <div className="shell-empty" data-testid="library-empty" data-empty-kind={tracksEmpty.kind}>
           <span>{tracksEmpty.text}</span>
           {tracksEmpty.showClear && (
@@ -863,8 +888,8 @@ export function LibraryPage() {
       {view !== "tracks" && (
         <div className="browse-head">
           <span className="bh-t">{browseCopy(view, lang).title}</span>
-          <span className="bh-n num">
-            {browseData[view].total}
+          <span className="bh-n num" data-testid="browse-total">
+            {viewFailed ? "—" : browseData[view].total}
             {" "}
             {t("项", lang)}
           </span>
@@ -874,7 +899,27 @@ export function LibraryPage() {
           </button>
         </div>
       )}
-      {view !== "tracks" ? (
+      {/* #495：请求失败 → 可重试的错误态，而不是空表格 / 「没有匹配的艺术家」/「共 0」 */}
+      {viewFailed && (
+        <ErrorState
+          testId={view === "tracks" ? "library-error" : `browse-error-${view}`}
+          title={
+            viewErrorStatus !== null
+              ? t("列表加载失败（HTTP {status}）").replace("{status}", String(viewErrorStatus))
+              : t("列表加载失败：后端不可达")
+          }
+          desc={t("这不是「库里没有曲目」——这次请求没拿到数据。点「重试」再试一次；持续失败请检查服务是否在运行，或查看日志。")}
+          retryLabel={t("重试")}
+          onRetry={retryView}
+          action={
+            <>
+              <Link className="link" to="/logs">{t("查看日志 →")}</Link>
+              <Link className="link" to="/login">{t("去登录")}</Link>
+            </>
+          }
+        />
+      )}
+      {!viewFailed && view !== "tracks" && (
         <BrowseView
           kind={view}
           items={browseData[view].items}
@@ -890,7 +935,8 @@ export function LibraryPage() {
           }}
           lang={lang}
         />
-      ) : (
+      )}
+      {!viewFailed && view === "tracks" && (
         <>
           {filter === "suggested" && <QueueBar />}
           <TrackTable

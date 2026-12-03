@@ -2,9 +2,10 @@ import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
 import { AppShell } from "../../components/AppShell";
+import { ErrorState } from "../../components/ui";
 import { t, useLang } from "../../i18n";
 import { useLibrary } from "../../state/library";
-import { gapsApi } from "../../api/client";
+import { ApiError, gapsApi } from "../../api/client";
 
 type Kind =
   | "no_cover"
@@ -44,6 +45,11 @@ export function GapsPage() {
 
   const counts = q.data?.counts ?? {};
   const total = q.data?.total ?? 0;
+  // #495：统计取不到时，这张卡片网格原先全是「0 首」，读起来就是「这个库没有缺口」。
+  const failed = q.isError;
+  const errorStatus = q.error instanceof ApiError ? q.error.status : null;
+  const listFailed = listQ.isError;
+  const listErrorStatus = listQ.error instanceof ApiError ? listQ.error.status : null;
 
   const KIND_LABEL: Record<Kind, string> = {
     no_cover: t("缺封面", lang),
@@ -85,9 +91,27 @@ export function GapsPage() {
       <div className="gaps-body">
         <main className={`panel panel-solid gaps-main${open ? "" : " gaps-main-center"}`}>
           <div className="gaps-intro">
-            {t("这个库共 {n} 首；下面是各类缺口。点一张卡片看清单。", { n: total }, lang)}
+            {failed
+              ? t("缺口统计没取到——下面的数字不是「没有缺口」。", lang)
+              : t("这个库共 {n} 首；下面是各类缺口。点一张卡片看清单。", { n: total }, lang)}
           </div>
 
+          {failed && (
+            <ErrorState
+              testId="gaps-error"
+              title={
+                errorStatus !== null
+                  ? t("缺口统计加载失败（HTTP {status}）").replace("{status}", String(errorStatus))
+                  : t("缺口统计加载失败：后端不可达")
+              }
+              desc={t("这不是「没有缺口」——这次请求没拿到数据。点「重试」再试一次；持续失败请检查服务是否在运行，或查看日志。")}
+              retryLabel={t("重试")}
+              onRetry={() => void q.refetch()}
+              action={<Link className="link" to="/logs">{t("查看日志 →")}</Link>}
+            />
+          )}
+
+          {!failed && (
           <div className="gaps-grid">
             {kinds.map((k) => {
               const n = counts[k] ?? 0;
@@ -112,6 +136,7 @@ export function GapsPage() {
               );
             })}
           </div>
+          )}
 
           {open && (
             <div className="gaps-list-wrap" data-testid="gaps-list">
@@ -120,7 +145,18 @@ export function GapsPage() {
                 <span className="num">{items.length.toLocaleString("zh-CN")}</span>
               </div>
               {listQ.isLoading && <div className="side-note">{t("加载中…", lang)}</div>}
-              {!listQ.isLoading && items.length === 0 && (
+              {!listQ.isLoading && listFailed && (
+                <div className="side-note" data-testid="gaps-list-error">
+                  {listErrorStatus !== null
+                    ? t("清单加载失败（HTTP {status}）", lang).replace("{status}", String(listErrorStatus))
+                    : t("清单加载失败：后端不可达", lang)}
+                  {" "}
+                  <button className="btn btn-ghost btn-sm" data-testid="gaps-list-retry" onClick={() => void listQ.refetch()}>
+                    {t("重试", lang)}
+                  </button>
+                </div>
+              )}
+              {!listQ.isLoading && !listFailed && items.length === 0 && (
                 <div className="side-note" data-testid="gaps-empty">{t("这一类没有缺口", lang)}</div>
               )}
               <div className="gaps-list">

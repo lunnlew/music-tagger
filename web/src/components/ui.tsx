@@ -214,6 +214,48 @@ export function EmptyState({
   );
 }
 
+/**
+ * 接口失败态。
+ *
+ * 和空态是两件事：空态说的是「确实没有数据」，失败态说的是「没取到数据」。
+ * 早先失败一律降级成空列表 + 「共 0 首」，用户读到的结论是「库里没有曲目」（#495）。
+ * 动作行固定给「重试」，调用方再补自己的出口（查看日志 / 去登录）。
+ *
+ * 文案由调用方传入：本组件只管长相，不做 i18n 查表。
+ */
+export function ErrorState({
+  title,
+  desc,
+  retryLabel,
+  onRetry,
+  action,
+  testId = "error-state",
+}: {
+  title: ReactNode;
+  desc?: ReactNode;
+  retryLabel: string;
+  onRetry?: () => void;
+  action?: ReactNode;
+  testId?: string;
+}) {
+  return (
+    <div className="shell-empty shell-error" role="alert" data-testid={testId}>
+      <div>
+        <div className="t">{title}</div>
+        {desc && <div className="d">{desc}</div>}
+        <div className="err-actions">
+          {onRetry && (
+            <button className="btn" data-testid={`${testId}-retry`} onClick={onRetry}>
+              {retryLabel}
+            </button>
+          )}
+          {action}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export type PillTone = "ok" | "done" | "none" | "busy";
 
 export function StatusPill({
