@@ -422,8 +422,9 @@ pub fn decision_json(
 
 /// 策略版本号：改了分级/阈值规则就 +1，方便日后追溯「当时是按哪版规则写的」。
 ///
+/// `policy-v4`：多源冲突未解决时，自动写入不覆盖已有字段（#99）。
 /// `policy-v3`：覆盖已有值新增「候选分差 ≥ `MIN_OVERWRITE_MARGIN`」闸门（#9 AC1 / #7）。
-pub const POLICY_VERSION: &str = "policy-v3";
+pub const POLICY_VERSION: &str = "policy-v4";
 
 /// 逐字段的精度判定：只保留允许写的字段。
 ///
@@ -435,11 +436,12 @@ fn filter_by_policy(
     confidence: Option<f32>,
     level: crate::policy::Level,
     margin: Option<f64>,
+    conflicted_fields: &[String],
 ) -> (Vec<FieldChange>, Vec<(FieldChange, String)>) {
     // 熔断期间不允许任何自动写入：这里以前硬编码 Auto，
     // 于是「熔断即降级」这条规则永远不会生效（状态机再准也白搭）
     let circuit = crate::automation::circuit_state(conn);
-    filter_by_policy_with_circuit(
+    filter_by_policy_with_circuit_conflicts(
         changes,
         current,
         confidence,
@@ -447,6 +449,7 @@ fn filter_by_policy(
         circuit,
         confidence_floor(),
         margin,
+        conflicted_fields,
     )
 }
 
@@ -466,6 +469,10 @@ fn level_floor(level: crate::policy::Level, floor: f32) -> f32 {
 }
 
 /// 逐字段精度判定的纯逻辑（熔断状态由调用方给，方便单测）。
+///
+/// 生产路径走 `filter_by_policy_with_circuit_conflicts`（多带一份冲突名单）；
+/// 这个包装只给不关心冲突的单测用，冲突名单按空处理。
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn filter_by_policy_with_circuit(
     changes: Vec<FieldChange>,
@@ -475,6 +482,33 @@ fn filter_by_policy_with_circuit(
     circuit: mt_core::CircuitState,
     floor: f32,
     margin: Option<f64>,
+) -> (Vec<FieldChange>, Vec<(FieldChange, String)>) {
+    filter_by_policy_with_circuit_conflicts(
+        changes,
+        current,
+        confidence,
+        level,
+        circuit,
+        floor,
+        margin,
+        &[],
+    )
+}
+
+/// 带多源冲突名单的逐字段判定（#99）。
+///
+/// `conflicted_fields` 里的字段只拦**覆盖已有值**：冲突说明两个源说法不同，
+/// 该由人决定，而不是按票数/优先级自动写下去；填空题没有可毁的旧值，照旧放行。
+#[allow(clippy::too_many_arguments)]
+fn filter_by_policy_with_circuit_conflicts(
+    changes: Vec<FieldChange>,
+    current: &mt_core::TagSet,
+    confidence: Option<f32>,
+    level: crate::policy::Level,
+    circuit: mt_core::CircuitState,
+    floor: f32,
+    margin: Option<f64>,
+    conflicted_fields: &[String],
 ) -> (Vec<FieldChange>, Vec<(FieldChange, String)>) {
     let conf = confidence.unwrap_or(0.0);
     // 总门槛由调用方传入（不许低于它，不是把分数抬到门槛——抬高等于放行低分）。
@@ -499,6 +533,16 @@ fn filter_by_policy_with_circuit(
         });
         match action {
             crate::policy::Action::Write => {
+                // 冲突闸放在分差闸之前：两者都拦覆盖，但「两个源说法不同」比
+                // 「只赢了一点」更根本——先让用户知道该字段需要裁决，而不是调分差。
+                if !empty
+                    && conflicted_fields
+                        .iter()
+                        .any(|f| f.as_str() == ch.field.key().as_str())
+                {
+                    skipped.push((ch, "policy:conflict_pending".to_string()));
+                    continue;
+                }
                 // 覆盖闸门放在「已经决定要写」之后：分差不够撤销的只是这次覆盖，
                 // 不是分级判定（L1 的「只补空」等原因要照旧说准）。
                 if let (false, Some(m)) = (empty, margin)
@@ -702,6 +746,7 @@ fn gate_and_filter(
     conn: &Connection,
     req: &PatchRequest,
     track_id: i64,
+    conflicted_fields: &[String],
 ) -> Result<(Vec<FieldChange>, Vec<mt_api::SkippedFieldDto>), PatchError> {
     let changes = parse_changes(req)?;
     let patch = TagPatch { changes };
@@ -781,6 +826,7 @@ fn gate_and_filter(
             req.confidence,
             effective_level,
             req.margin,
+            conflicted_fields,
         )
     } else {
         (unlocked, Vec::new())
@@ -838,6 +884,23 @@ pub fn accept_proposal(
     req: &PatchRequest,
     origin: Option<&str>,
 ) -> Result<WriteResultDto, PatchError> {
+    accept_proposal_with_conflicts(conn, req, origin, &[])
+}
+
+/// **接受建议**的冲突门控版本（#99）：多源冲突未解决时，自动写入不得覆盖已有字段。
+///
+/// `conflicted_fields` 由调用方从提案 payload 的 `alternatives` 重算
+/// （`routes::scrape::conflict_fields`，与 API 视图同一归一化口径）：归一化后
+/// 同值只是「两个源同意」的证据，不算冲突。命中的字段如果**覆盖已有值**就跳过、
+/// 留在复核队列；填空不受影响——冲突只说明两个源说法不同，并不否定「这里原本没有值」。
+///
+/// 手动接受（`ConfirmSourceDto::User`）不过分级过滤，用户仍可显式采纳冲突值。
+pub(crate) fn accept_proposal_with_conflicts(
+    conn: &Connection,
+    req: &PatchRequest,
+    origin: Option<&str>,
+    conflicted_fields: &[String],
+) -> Result<WriteResultDto, PatchError> {
     if let Some(cached) = replay_cached(conn, req.request_id.as_deref()) {
         return Ok(cached);
     }
@@ -857,7 +920,7 @@ pub fn accept_proposal(
     if exists.is_none() {
         return Err(PatchError::TrackNotFound);
     }
-    let (kept, skipped) = gate_and_filter(conn, req, track_id)?;
+    let (kept, skipped) = gate_and_filter(conn, req, track_id, conflicted_fields)?;
     if kept.is_empty() {
         if !skipped.is_empty() {
             tracing::info!(
@@ -2541,7 +2604,7 @@ mod write_guard_tests {
                 confidence: Some(0.99),
                 margin: None,
             };
-            let (kept, skipped) = gate_and_filter(&e.conn, &req, track_id).unwrap();
+            let (kept, skipped) = gate_and_filter(&e.conn, &req, track_id, &[]).unwrap();
             assert_eq!(kept.len(), expected_kept, "{case}: 闸门保留字段数");
             match expected_reason {
                 Some(reason) => assert_eq!(
@@ -3262,6 +3325,88 @@ mod write_guard_tests {
             Some(0.0),
         );
         assert_eq!(kept.len(), 1, "空字段的分差为 0 也应允许填入");
+        assert!(skipped.is_empty());
+    }
+
+    /// #99：多源冲突未解决时，自动写入不得覆盖已有字段（NFO/网络源冲突同形）。
+    ///
+    /// 场景取最激进的一档：L3、置信度 0.99、分差 0.50 都放行，唯一能拦下这次
+    /// 覆盖的就是冲突名单本身。把冲突闸去掉，本用例立刻红。
+    #[test]
+    fn conflicted_overwrite_is_skipped_even_at_l3_with_high_margin() {
+        let tags = mt_core::TagSet {
+            year: Some(2002),
+            ..Default::default()
+        };
+        let changes = vec![FieldChange {
+            field: mt_core::Field::Year,
+            from: Some("2002".into()),
+            to: Some("2003".into()),
+        }];
+        let (kept, skipped) = filter_by_policy_with_circuit_conflicts(
+            changes,
+            &tags,
+            Some(0.99),
+            crate::policy::Level::L3,
+            mt_core::CircuitState::Auto,
+            0.0,
+            Some(0.50),
+            &["year".to_string()],
+        );
+        assert!(kept.is_empty(), "冲突字段不许自动覆盖已有值");
+        assert_eq!(skipped.len(), 1);
+        assert_eq!(
+            skipped[0].1, "policy:conflict_pending",
+            "原因要指出是未解决冲突，不是置信度或分差"
+        );
+    }
+
+    /// 冲突只拦覆盖：字段为空时照旧补空（没有旧值可毁）。
+    #[test]
+    fn conflicted_empty_field_is_still_fillable() {
+        let tags = mt_core::TagSet::default();
+        let changes = vec![FieldChange {
+            field: mt_core::Field::Title,
+            from: None,
+            to: Some("新标题".into()),
+        }];
+        let (kept, skipped) = filter_by_policy_with_circuit_conflicts(
+            changes,
+            &tags,
+            Some(0.99),
+            crate::policy::Level::L2,
+            mt_core::CircuitState::Auto,
+            0.0,
+            Some(0.50),
+            &["title".to_string()],
+        );
+        assert_eq!(kept.len(), 1, "空字段不受冲突闸影响");
+        assert!(skipped.is_empty());
+    }
+
+    /// 冲突名单是逐字段的：没点名的字段照常覆盖，不整首降级成「只补空」。
+    #[test]
+    fn conflict_gate_only_matches_named_field() {
+        let tags = mt_core::TagSet {
+            title: Some("已有标题".into()),
+            ..Default::default()
+        };
+        let changes = vec![FieldChange {
+            field: mt_core::Field::Title,
+            from: Some("已有标题".into()),
+            to: Some("新标题".into()),
+        }];
+        let (kept, skipped) = filter_by_policy_with_circuit_conflicts(
+            changes,
+            &tags,
+            Some(0.99),
+            crate::policy::Level::L2,
+            mt_core::CircuitState::Auto,
+            0.0,
+            Some(0.50),
+            &["album".to_string()],
+        );
+        assert_eq!(kept.len(), 1, "没冲突的字段照写");
         assert!(skipped.is_empty());
     }
 
