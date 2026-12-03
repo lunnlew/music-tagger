@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AppShell } from "../../components/AppShell";
+import { ErrorState } from "../../components/ui";
 import { t } from "../../i18n";
 import { ApiError, organizeApi, type OrganizeReport } from "../../api/client";
 import { useLibrary } from "../../state/library";
@@ -59,6 +60,11 @@ export function OrganizePage() {
     retry: 1,
   });
   const live = planQ.data !== undefined;
+  // #495：预览请求失败时，统计条原先全是 0、冲突提示还写「没有发现同名文件冲突」——
+  // 两句话都在说「没有要整理的」，而真相是请求没成功。
+  const failed = planQ.isError;
+  const errorStatus = planQ.error instanceof ApiError ? planQ.error.status : null;
+  const fmtOrDash = (n: number) => (failed ? "—" : fmt(n));
   const plan = planQ.data?.rows ?? [];
   const okCount = useMemo(() => plan.filter((r) => r.status === "ok").length, [plan]);
   // 冲突 = 目标已在磁盘上 + 同批多首指向同一路径
@@ -186,28 +192,30 @@ export function OrganizePage() {
           <path d="M12 10v4m0 3v.5" />
         </svg>
         <span>
-          {conflictCount > 0
-            ? t("有 {n} 首的目标路径已被占用（同名文件已存在，或同批多首指向同一路径），按当前策略「跳过」处理，不会覆盖已有文件。", {
-                n: conflictCount,
-              })
-            : t("没有发现同名文件冲突，按当前策略「跳过」处理，不会覆盖已有文件。")}
+          {failed
+            ? t("预览没取到：下面的 0 不代表没有冲突，也不代表没有可整理的条目。")
+            : conflictCount > 0
+              ? t("有 {n} 首的目标路径已被占用（同名文件已存在，或同批多首指向同一路径），按当前策略「跳过」处理，不会覆盖已有文件。", {
+                  n: conflictCount,
+                })
+              : t("没有发现同名文件冲突，按当前策略「跳过」处理，不会覆盖已有文件。")}
         </span>
       </div>
 
       {/* 统计条 + 冲突策略 */}
       <div className="ops">
         <span className="mstat mov">
-          <b className="num">{fmt(okCount)}</b> {t("首将移动")}
+          <b className="num" data-testid="org-move-count">{fmtOrDash(okCount)}</b> {t("首将移动")}
         </span>
         <span className="mstat cft">
-          <b className="num" data-testid="org-conflict-count">{fmt(conflictCount)}</b> {t("首冲突")}
+          <b className="num" data-testid="org-conflict-count">{fmtOrDash(conflictCount)}</b> {t("首冲突")}
         </span>
         <span className="mstat skp">
-          <b className="num">{fmt(skipCount)}</b> {t("首跳过")}
+          <b className="num">{fmtOrDash(skipCount)}</b> {t("首跳过")}
         </span>
         <span className="shell-spacer" />
         <span className="range">
-          {t("共")} <b>{fmt(plan.length)}</b> {t("首受影响")}
+          {t("共")} <b data-testid="org-total">{fmtOrDash(plan.length)}</b> {t("首受影响")}
         </span>
         <span className="label">{t("目标已存在时")}</span>
         <select
@@ -231,12 +239,27 @@ export function OrganizePage() {
 
       {/* 预览表：每行先看得见会发生什么（foobar2000 模式） */}
       <div className="og-prevwrap">
-        {live && plan.length === 0 ? (
+        {failed && (
+          <ErrorState
+            testId="organize-error"
+            title={
+              errorStatus !== null
+                ? t("整理预览加载失败（HTTP {status}）").replace("{status}", String(errorStatus))
+                : t("整理预览加载失败：后端不可达")
+            }
+            desc={t("这不是「没有可整理的条目」——这次请求没拿到预览。点「重试」再试一次；持续失败请检查服务是否在运行，或查看日志。")}
+            retryLabel={t("重试")}
+            onRetry={() => void planQ.refetch()}
+            action={<Link className="link" to="/logs">{t("查看日志 →")}</Link>}
+          />
+        )}
+        {!failed && live && plan.length === 0 && (
           <div className="shell-empty">
             <div className="t">{t("没有可整理的条目")}</div>
             <div className="d">{t("所有曲目都已符合当前模板，或库里还没有曲目。")}</div>
           </div>
-        ) : (
+        )}
+        {!failed && !(live && plan.length === 0) && (
           <table className="prev og-prev">
             <thead>
               <tr>

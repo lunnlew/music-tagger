@@ -205,4 +205,135 @@ test.describe("Iter 1 [OL-32] 接口失败的可见结果", () => {
     await expect(tid(page, "trash-error")).toBeHidden();
     await expect(tid(page, "trash-empty")).toBeVisible();
   });
+
+  test("[OL-32:gaps-500] 缺口页 500 时不给一排 0，错误态可重试", async ({ page }) => {
+    const gapsPattern = "**/api/libraries/*/gaps";
+    await page.route(gapsPattern, serverError);
+
+    await page.goto("/gaps");
+    await expectShell(page);
+
+    // base 上这张网格照渲染，「缺封面 0 首」一排 0 —— 读起来是「这个库没有缺口」
+    await expect(tid(page, "gap-card-no_cover")).toBeHidden();
+    await expect(tid(page, "gaps-error")).toBeVisible();
+    await expect(tid(page, "gaps-error-retry")).toBeVisible();
+
+    await page.unroute(gapsPattern);
+    await tid(page, "gaps-error-retry").click();
+    await expect(tid(page, "gaps-error")).toBeHidden();
+    await expect(tid(page, "gap-card-no_cover")).toBeVisible();
+  });
+
+  test("[OL-32:logs-500] 日志页 500 不写「还没有日志」，错误态可重试", async ({ page }) => {
+    const logsPattern = "**/api/logs*";
+    await page.route(logsPattern, serverError);
+
+    await page.goto("/logs");
+    await expectShell(page);
+
+    await expect(tid(page, "logs-error")).toBeVisible();
+    await expect(tid(page, "logs-error-retry")).toBeVisible();
+    // 概览里的「0 行」同样是谎报
+    await expect(tid(page, "log-count-all")).toHaveText("—");
+
+    await page.unroute(logsPattern);
+    await tid(page, "logs-error-retry").click();
+    await expect(tid(page, "logs-error")).toBeHidden();
+    await expect(tid(page, "log-count-all")).not.toHaveText("—");
+  });
+
+  test("[OL-32:review-500] 复核队列 500 时底栏计数写「—」，错误态可重试", async ({ page }) => {
+    const proposalsPattern = "**/api/scrape/proposals*";
+    await page.route(proposalsPattern, serverError);
+
+    await page.goto("/review");
+    await expectShell(page);
+
+    await expect(tid(page, "review-open-count")).toHaveText("—");
+    await expect(tid(page, "review-error")).toBeVisible();
+    await expect(tid(page, "review-error-retry")).toBeVisible();
+
+    await page.unroute(proposalsPattern);
+    await tid(page, "review-error-retry").click();
+    await expect(tid(page, "review-error")).toBeHidden();
+    await expect(tid(page, "review-open-count")).not.toHaveText("—");
+  });
+
+  test("[OL-32:organize-500] 整理预览 500 时统计写「—」，错误态可重试", async ({ page, api }) => {
+    const libId = await scannedLibrary(api);
+    try {
+      await page.addInitScript((id: number) => localStorage.setItem("mt.library", String(id)), libId);
+      const planPattern = "**/api/organize/plan";
+      await page.route(planPattern, serverError);
+
+      await page.goto("/organize");
+      await expectShell(page);
+
+      await expect(tid(page, "org-total")).toHaveText("—");
+      await expect(tid(page, "organize-error")).toBeVisible();
+      await expect(tid(page, "organize-error-retry")).toBeVisible();
+
+      await page.unroute(planPattern);
+      await tid(page, "organize-error-retry").click();
+      await expect(tid(page, "organize-error")).toBeHidden();
+      await expect(tid(page, "org-total")).not.toHaveText("—");
+    } finally {
+      await page.unroute("**/api/organize/plan").catch(() => {});
+      await api.deleteLibrary(libId);
+    }
+  });
+
+  test("[OL-32:match-500] 匹配页曲目列表 500 时给错误态，不写「没有候选」", async ({ page, api }) => {
+    const libId = await scannedLibrary(api);
+    try {
+      await page.addInitScript((id: number) => localStorage.setItem("mt.library", String(id)), libId);
+      const tracksPattern = "**/api/tracks*";
+      await page.route(tracksPattern, serverError);
+
+      await page.goto("/match");
+      await expectShell(page);
+
+      await expect(tid(page, "match-error")).toBeVisible();
+      await expect(tid(page, "match-error-retry")).toBeVisible();
+
+      await page.unroute(tracksPattern);
+      await tid(page, "match-error-retry").click();
+      await expect(tid(page, "match-error")).toBeHidden();
+    } finally {
+      await page.unroute("**/api/tracks*").catch(() => {});
+      await api.deleteLibrary(libId);
+    }
+  });
+
+  test("[OL-32:history-500] 版本链 500 不写「还没有版本记录」，计数写「—」", async ({ page, api }) => {
+    const libId = await scannedLibrary(api);
+    try {
+      const firstPage = await api.get<{ items: { id: number }[] }>(
+        `/api/tracks?library_id=${libId}&offset=0&limit=1`,
+      );
+      const trackId = firstPage.items[0]?.id;
+      expect(trackId, "fixture 库应扫出至少一首曲目").toBeTruthy();
+
+      const versionsPattern = `**/api/tracks/${trackId}/versions`;
+      await page.route(versionsPattern, serverError);
+
+      await page.goto(`/history?track=${trackId}`);
+      await expectShell(page);
+
+      // base 上这里是「这首曲目还没有版本记录」的教学空态 + 「共 0 条记录」
+      await expect(tid(page, "history-empty")).toBeHidden();
+      await expect(tid(page, "history-count")).toHaveText("—");
+      await expect(tid(page, "history-error")).toBeVisible();
+      await expect(tid(page, "history-error-retry")).toBeVisible();
+
+      await page.unroute(versionsPattern);
+      await tid(page, "history-error-retry").click();
+      await expect(tid(page, "history-error")).toBeHidden();
+      // 恢复后计数回到真实值（这一首有没有版本记录取决于扫描结果，所以只钉「不再是 —」）
+      await expect(tid(page, "history-count")).not.toHaveText("—");
+    } finally {
+      await page.unroute("**/api/tracks/*/versions").catch(() => {});
+      await api.deleteLibrary(libId);
+    }
+  });
 });

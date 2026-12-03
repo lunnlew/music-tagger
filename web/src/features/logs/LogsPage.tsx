@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AppShell } from "../../components/AppShell";
+import { ErrorState } from "../../components/ui";
 import { t, useLang } from "../../i18n";
-import { logsApi } from "../../api/client";
+import { ApiError, logsApi } from "../../api/client";
 
 type Level = "all" | "error" | "warn" | "info";
 
@@ -79,6 +80,10 @@ export function LogsPage() {
   };
 
   const fileName = q.data?.file ?? null;
+  // #495：日志是其它错误态把人送来的地方，它自己失败时更不能写成「还没有日志」。
+  const failed = q.isError;
+  const errorStatus = q.error instanceof ApiError ? q.error.status : null;
+  const statOrDash = (n: number) => (failed ? "—" : n.toLocaleString("zh-CN"));
 
   return (
     <AppShell
@@ -116,9 +121,9 @@ export function LogsPage() {
             <div className="log-seg" role="tablist" aria-label={t("级别筛选", lang)}>
               {(
                 [
-                  ["all", t("全部", lang), counts.all],
-                  ["error", "ERROR", counts.error],
-                  ["warn", "WARN", counts.warn],
+                  ["all", t("全部", lang), failed ? null : counts.all],
+                  ["error", "ERROR", failed ? null : counts.error],
+                  ["warn", "WARN", failed ? null : counts.warn],
                   ["info", "INFO", null],
                 ] as const
               ).map(([key, label, n]) => (
@@ -134,8 +139,8 @@ export function LogsPage() {
                 </button>
               ))}
             </div>
-            <span className="log-file" title={fileName ?? ""}>
-              {fileName ?? t("还没有日志文件", lang)}
+            <span className="log-file" title={fileName ?? ""} data-testid="log-file">
+              {failed ? t("日志读取失败", lang) : (fileName ?? t("还没有日志文件", lang))}
             </span>
             <span className={`log-live${paused ? " off" : ""}`}>
               <i />
@@ -144,7 +149,19 @@ export function LogsPage() {
           </div>
 
           <div className="log-box" ref={boxRef}>
-            {shown.length === 0 ? (
+            {failed ? (
+              <ErrorState
+                testId="logs-error"
+                title={
+                  errorStatus !== null
+                    ? t("日志加载失败（HTTP {status}）").replace("{status}", String(errorStatus))
+                    : t("日志加载失败：后端不可达")
+                }
+                desc={t("这不是「还没有日志」——这次请求没拿到日志内容。点「重试」再试一次；持续失败请检查服务是否在运行。")}
+                retryLabel={t("重试")}
+                onRetry={() => void q.refetch()}
+              />
+            ) : shown.length === 0 ? (
               <div className="log-empty">
                 <b>{rows.length === 0 ? t("还没有日志", lang) : t("当前筛选没有匹配的行", lang)}</b>
                 <span>
@@ -170,15 +187,15 @@ export function LogsPage() {
           <div className="section-title" style={{ margin: "12px 0 8px" }}>{t("概览", lang)}</div>
           <div className="log-stats">
             <div className="log-stat">
-              <b className="num">{counts.all.toLocaleString("zh-CN")}</b>
+              <b className="num" data-testid="log-count-all">{statOrDash(counts.all)}</b>
               <span>{t("行", lang)}</span>
             </div>
             <div className={`log-stat${counts.error ? " bad" : ""}`}>
-              <b className="num">{counts.error.toLocaleString("zh-CN")}</b>
+              <b className="num">{statOrDash(counts.error)}</b>
               <span>ERROR</span>
             </div>
             <div className={`log-stat${counts.warn ? " warn" : ""}`}>
-              <b className="num">{counts.warn.toLocaleString("zh-CN")}</b>
+              <b className="num">{statOrDash(counts.warn)}</b>
               <span>WARN</span>
             </div>
           </div>

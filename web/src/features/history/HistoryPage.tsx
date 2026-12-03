@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AppShell } from "../../components/AppShell";
+import { ErrorState } from "../../components/ui";
 import { t, useLang } from "../../i18n";
 import { ApiError, tracksApi, type TrackTagsDto, type VersionDto } from "../../api/client";
 
@@ -70,6 +71,10 @@ export function HistoryPage() {
   });
 
   const items = useMemo(() => q.data?.items ?? [], [q.data]);
+  // #495：版本链请求失败时，勾选原先只给一条 warnbar，正文还挂着「这首曲目还没有版本记录」，
+  // 顶部计数写「共 0 条记录」——都与「确实没有版本」分不开。
+  const failed = q.isError;
+  const errorStatus = q.error instanceof ApiError ? q.error.status : null;
   const [selId, setSelId] = useState<number | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
@@ -146,7 +151,7 @@ export function HistoryPage() {
         <span className="range">
           {live ? (
             <>
-              {t("共", lang)} <b>{items.length.toLocaleString()}</b> {t("条记录 ·", lang)}{" "}
+              {t("共", lang)} <b data-testid="history-count">{failed ? "—" : items.length.toLocaleString()}</b> {t("条记录 ·", lang)}{" "}
               <b className="truncate" style={{ maxWidth: 200 }}>
                 {trackTitle ?? groupName}
               </b>
@@ -328,11 +333,21 @@ export function HistoryPage() {
       ) : (
         <div className="s6-body">
           {msg && <div className="warnbar" data-testid="history-msg">{msg}</div>}
-          {q.isError ? (
-            <div className="warnbar">
-              {t("版本记录加载失败（后端不可达）", lang)}
-            </div>
-          ) : null}
+          {failed && (
+            <ErrorState
+              testId="history-error"
+              title={
+                errorStatus !== null
+                  ? t("版本链加载失败（HTTP {status}）", lang).replace("{status}", String(errorStatus))
+                  : t("版本链加载失败：后端不可达", lang)
+              }
+              desc={t("这不是「这首曲目还没有版本记录」——这次请求没拿到版本链。点「重试」再试一次；持续失败请检查服务是否在运行，或查看日志。", lang)}
+              retryLabel={t("重试", lang)}
+              onRetry={() => void q.refetch()}
+              action={<Link className="link" to="/logs">{t("查看日志 →")}</Link>}
+            />
+          )}
+          {!failed && (
           <div className="s6-cols">
             <div className="shell-empty" data-testid="history-empty">
               <svg className="teachico" viewBox="0 0 120 120" width="96" height="96" fill="none">
@@ -360,6 +375,7 @@ export function HistoryPage() {
               </div>
             </div>
           </div>
+          )}
         </div>
       )}
     </AppShell>
