@@ -1105,6 +1105,26 @@ export interface ScrapeProposalItem {
 }
 
 export const scrapeApi = {
+  /** 已处理的建议（复核页「已处理」页签，#493）。
+   *  以前这个页签只读浏览器内存里的 Map —— 刷新一次就空了；后端 `/api/scrape/resolved`
+   *  一直有真实记录（status: accepted / applied / dismissed），只是前端从没调过。 */
+  resolved: (p?: { limit?: number }) => {
+    const q = new URLSearchParams();
+    if (p?.limit != null) q.set("limit", String(p.limit));
+    const qs = q.toString();
+    return api<{
+      items: {
+        track_id: number;
+        score: number | null;
+        current: { title: string; artist: string; album: string };
+        proposals: ScrapeProposalItem["proposals"];
+        /** accepted=已接受（写库未写盘）/ applied=已写入文件 / dismissed=已忽略 */
+        resolution: string;
+        resolved_at?: number;
+      }[];
+      total: number;
+    }>("/api/scrape/resolved" + (qs ? "?" + qs : ""));
+  },
   /** 待确认的刮削建议。
    * 原来硬 LIMIT 200 且没有分页——第 201 条起既不能接受也不能忽略，
    * 而侧栏显示的是真实待确认数，两边对不上。 */
