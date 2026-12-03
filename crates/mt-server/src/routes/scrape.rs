@@ -5042,6 +5042,110 @@ mod tests {
         assert_eq!(field(3, "title"), "旧标题3", "已有值仍不许被低分差覆盖");
     }
 
+    /// #474-1（#10 AC3 选项 A「按档降级」）：失准档必须在**真实批量接受链路**上被降级。
+    ///
+    /// 这条用例存在的唯一理由，是钉住 `routes/scrape.rs` 里把提案源名交给写入侧的
+    /// 那一处接线（`proposal_source`）。把它换成 `None` 时，写入侧查不到档键，
+    /// 第 1 首会被直接写库、状态从 `pending` 变 `accepted`，本用例立刻红；
+    /// 而 `patches.rs` 里的三条按档单测仍全绿——它们直接调写入层，不经过这条接线。
+    ///
+    /// 对照组刻意放在**另一档**（0.90-0.95，未失准）：它必须照常写入，证明降级
+    /// 只作用于失准的那一档，而不是把整批都停掉（否则测试会因为「什么都不写」而假绿）。
+    /// 全局熔断状态保持默认 `Auto`，不能让全局熔断替按档降级挡下写入。
+    #[tokio::test]
+    async fn apply_all_band_degraded_stratum_keeps_proposals_pending() {
+        use axum::body::to_bytes;
+
+        // 0.96 → 档 `0.95-0.99`（下面预置为失准档）；0.92 → 档 `0.90-0.95`（对照）。
+        let fx = apply_fixture("band-degraded", &[(1, 0.96), (2, 0.92)]).await;
+        {
+            let conn = fx.st.db.lock().unwrap_or_else(|e| e.into_inner());
+            // 失准档：30 条样本全错 ⇒ Wilson 下界 0 < 0.95，且样本数正好达到 30 的门槛。
+            conn.execute(
+                "INSERT INTO precision_stat (source_name, sample_count, correct_count, evaluated_at)
+                 VALUES ('qq|0.95-0.99|mp3', 30, 0, unixepoch())",
+                [],
+            )
+            .unwrap();
+            assert_eq!(
+                crate::automation::circuit_state(&conn),
+                mt_core::CircuitState::Auto,
+                "前置条件：全局熔断必须是 Auto，否则本用例测不到「按档」"
+            );
+            for (id, score) in [(1_i64, 0.96_f64), (2_i64, 0.92_f64)] {
+                conn.execute(
+                    "UPDATE scrape_proposal SET payload=?2 WHERE track_id=?1",
+                    params![
+                        id,
+                        serde_json::json!({
+                            "ok": false,
+                            "score": score,
+                            "reason": "文本召回",
+                            "proposals": [
+                                {
+                                    "field": "title",
+                                    "from": null,
+                                    "to": format!("t{id}-title"),
+                                    "source": "qq",
+                                },
+                                {
+                                    "field": "album",
+                                    "from": null,
+                                    "to": format!("t{id}-album"),
+                                    "source": "qq",
+                                },
+                            ],
+                        })
+                        .to_string()
+                    ],
+                )
+                .unwrap();
+            }
+        }
+
+        let res = api_scrape_apply_all(State(fx.st.clone())).await;
+        // 必读响应体：不读的话后台任务的 panic/早退不会被发现
+        let _ = to_bytes(res.into_body(), 1_000_000).await.unwrap();
+        let (job_id, _, _) = wait_new_apply_job(&fx.st.db);
+        let (status, progress, total, error) =
+            wait_apply_job_terminal(&fx.st.db, job_id, &["failed", "done"]);
+        assert_eq!(status, "done", "没有写入失败：{error}");
+        assert_eq!((progress, total), (2, 2), "两首都应处理");
+
+        let statuses = proposal_statuses(&fx.st.db);
+        let status_of = |track_id: i64| {
+            statuses
+                .iter()
+                .find(|(id, _)| *id == track_id)
+                .map(|(_, s)| s.as_str())
+                .unwrap_or("<missing>")
+        };
+        assert_eq!(
+            status_of(1),
+            "pending",
+            "失准档的写入必须降级为建议、留在待确认：{statuses:?}"
+        );
+        assert_eq!(
+            status_of(2),
+            "accepted",
+            "未失准的档必须照常写入（否则本用例证明不了「只降这一档」）：{statuses:?}"
+        );
+
+        let conn = fx.st.db.lock().unwrap_or_else(|e| e.into_inner());
+        let field = |track_id: i64, col: &str| -> String {
+            conn.query_row(
+                &format!("SELECT coalesce((SELECT {col} FROM tag WHERE track_id=?1),'')"),
+                params![track_id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(field(1, "title"), "", "失准档不得写标题");
+        assert_eq!(field(1, "album"), "", "失准档不得写专辑");
+        assert_eq!(field(2, "title"), "t2-title", "对照档应写入标题");
+        assert_eq!(field(2, "album"), "t2-album", "对照档应写入专辑");
+    }
+
     /// #99 AC：多源冲突未解决时，自动写入不得覆盖已有字段。
     ///
     /// NFO 与网络源冲突是典型形态：NFO 胜出但值不同（备选 qq），自动写入若直接
