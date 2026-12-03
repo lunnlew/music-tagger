@@ -1,0 +1,166 @@
+import test, { after } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+import ts from "typescript";
+
+/**
+ * #481 现象 2 / 验收 2：任务中心的数字必须讲**同一个任务、同一种口径**。
+ *
+ * 现场（`artifacts/ux/shots/ui-23-jobs-scan-selected.png`）：
+ * 选中的是「扫描曲库」，头上却写「找到匹配 2 / 没找到 0 / 还在队列里 0」——
+ * 那是曲库全局的刮削数；右栏又写「已找到的 0 首」。三个数字三个源。
+ *
+ * 这里钉住 `jobMetrics.ts` 的口径换算：任务类型决定词表，数字只来自该任务的
+ * payload report，取不到就是「无结果」。
+ */
+
+const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const SRC = path.join(WEB, "src");
+const OUT = path.join(WEB, ".tmp", "jobs-metrics-test");
+
+function compileMetrics() {
+  fs.rmSync(OUT, { recursive: true, force: true });
+  const entry = path.join(SRC, "features", "jobs", "jobMetrics.ts");
+  const program = ts.createProgram([entry], {
+    outDir: OUT,
+    rootDir: SRC,
+    module: ts.ModuleKind.CommonJS,
+    target: ts.ScriptTarget.ES2022,
+    jsx: ts.JsxEmit.ReactJSX,
+    esModuleInterop: true,
+    skipLibCheck: true,
+    noEmitOnError: false,
+    strict: true,
+    noUnusedLocals: true,
+    noUnusedParameters: true,
+    noFallthroughCasesInSwitch: true,
+    isolatedModules: true,
+  });
+  const emitted = program.emit();
+  const diagnostics = [
+    ...program.getSyntacticDiagnostics(),
+    ...program.getSemanticDiagnostics(),
+    ...emitted.diagnostics,
+  ];
+  if (diagnostics.length) {
+    throw new Error(
+      "jobMetrics.ts 编译失败：\n" +
+        ts.formatDiagnosticsWithColorAndContext(diagnostics, {
+          getCanonicalFileName: (f) => f,
+          getCurrentDirectory: () => SRC,
+          getNewLine: () => "\n",
+        }),
+    );
+  }
+  fs.writeFileSync(path.join(OUT, "package.json"), JSON.stringify({ type: "commonjs" }), "utf8");
+  return path.join(OUT, "features", "jobs", "jobMetrics.js");
+}
+
+const require = createRequire(import.meta.url);
+const m = require(compileMetrics());
+
+after(() => {
+  fs.rmSync(OUT, { recursive: true, force: true });
+});
+
+/** 现场那份扫描报告（截图里的数字）：16 首库里新增 2、未变 16、音频 16。 */
+const SHOT_SCAN = {
+  files: 16,
+  audio: 16,
+  indexed: 2,
+  added: 2,
+  updated: 0,
+  unchanged: 16,
+  read_failed: 0,
+  tags_deferred: 16,
+};
+
+/** 修复后的同一批扫描：遍历阶段入库的 2 首不再被标签阶段重复记成「未变」。 */
+const FIXED_SCAN = { ...SHOT_SCAN, unchanged: 14 };
+
+const labels = (stats) => stats.map((s) => s.label);
+const byKey = (stats) => Object.fromEntries(stats.map((s) => [s.key, s.value]));
+
+test("扫描任务用扫描口径：不再把曲库全局的「找到匹配」搬到任务头上（现场复现）", () => {
+  const stats = m.jobStats("scan", SHOT_SCAN);
+  assert.deepEqual(labels(stats), ["音频", "新增", "未变", "读不出"]);
+  assert.ok(
+    !labels(stats).includes("找到匹配"),
+    "扫描任务没有「找到匹配」这回事，这个词只能属于刮削任务",
+  );
+});
+
+test("修复后的扫描报告：新增 + 未变 恰好等于音频，不再出现部分大于整体", () => {
+  const v = byKey(m.jobStats("scan", FIXED_SCAN));
+  assert.equal(v.added + v.unchanged, v.audio, "新增 + 未变 必须恰好划分音频");
+  assert.equal(v.added, 2);
+  assert.equal(v.unchanged, 14);
+  assert.equal(v.audio, 16);
+});
+
+test("扫描任务的数字只来自它自己的 report：曲库全局 counts 不会串进来", () => {
+  // counts 里有 2 条待复核建议，但扫描任务报告里没有这一项 —— 头上必须是「无结果」
+  const stats = m.jobStats("scan", { audio: 16, added: 2, unchanged: 14, read_failed: 0 });
+  assert.equal(byKey(stats).added, 2);
+  assert.equal(m.jobStatText(byKey(stats).read_failed), "0");
+  // 同一个 job 的右栏 tab 也读同一份 report
+  const tabs = m.jobTabs("scan", { audio: 16, added: 2, unchanged: 14, read_failed: 0 });
+  assert.equal(tabs.found.label, "结果统计", "扫描任务不该写「已找到的 N 首」");
+  assert.equal(tabs.miss.label, "读不出的 {n} 首");
+  assert.equal(tabs.miss.n, 0);
+});
+
+test("刮削任务：顶部「找到匹配」与右栏「已找到的 N 首」是同一个数", () => {
+  const rep = { applied: 2, failed: 0, embedded: 0, tags_deferred: 0 };
+  const stats = m.jobStats("scrape-batch", rep);
+  assert.deepEqual(labels(stats), ["找到匹配", "没找到", "写入音频", "待补标签"]);
+  const found = byKey(stats).applied;
+  const tabs = m.jobTabs("scrape-batch", rep);
+  assert.equal(tabs.found.n, found, "同一事实只能有一个来源：右栏必须等于顶部");
+  assert.equal(m.fillTab(tabs.found.label, tabs.found.n), "已找到的 2 首");
+});
+
+test("整理任务：移动/跳过/失败/冲突，用整理自己的词", () => {
+  const rep = { moved: 5, failed: 11, skipped: 0, conflicts: 0 };
+  const stats = m.jobStats("organize-apply", rep);
+  assert.deepEqual(labels(stats), ["移动", "跳过", "失败", "冲突"]);
+  assert.equal(byKey(stats).moved, 5);
+  assert.equal(byKey(stats).failed, 11);
+  const tabs = m.jobTabs("organize-apply", rep);
+  assert.equal(tabs.found.label, "结果统计");
+  assert.equal(m.fillTab(tabs.miss.label, tabs.miss.n), "失败的 11 首");
+});
+
+test("导入任务：导入/跳过/失败，第四格取不到数就是「无结果」", () => {
+  const stats = m.jobStats("import-apply", { updated: 3, skipped: 1, failed: 0 });
+  assert.deepEqual(labels(stats), ["导入", "跳过", "失败", "这一批"]);
+  assert.equal(m.jobStatText(byKey(stats).total), "无结果");
+});
+
+test("取不到数写「无结果」，不写破折号；0 是「有结果且为零」，两者不能混", () => {
+  assert.equal(m.jobStatText(null), "无结果");
+  assert.equal(m.jobStatText(0), "0");
+  const stats = m.jobStats("scan", null);
+  for (const s of stats) assert.equal(m.jobStatText(s.value), "无结果");
+  assert.ok(!m.jobStatText(null).includes("—"), "破折号正是 #481 抱怨的那种写法");
+});
+
+test("坏 payload（字段类型不对）不抛异常，按无结果处理", () => {
+  const rep = { audio: "16", added: Number.NaN, unchanged: null };
+  const v = byKey(m.jobStats("scan", rep));
+  assert.equal(v.audio, null);
+  assert.equal(v.added, null);
+  assert.equal(v.unchanged, null);
+});
+
+test("任务 kind 归族：未知 kind 按刮削处理，scrape-apply 不能当成整理", () => {
+  assert.equal(m.jobFamily("scan"), "scan");
+  assert.equal(m.jobFamily("organize-reverse"), "organize");
+  assert.equal(m.jobFamily("import-apply"), "import");
+  assert.equal(m.jobFamily("scrape-apply"), "scrape");
+  assert.equal(m.jobFamily("fingerprint"), "scrape");
+  assert.equal(m.jobFamily("cover-fill"), "scrape");
+});

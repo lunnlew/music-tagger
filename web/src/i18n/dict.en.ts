@@ -1,4 +1,12 @@
 export const EN: Record<string, string> = {
+  "音频": "Audio files",
+  "未变": "Unchanged",
+  "读不出": "Unreadable",
+  "移动": "Moved",
+  "结果统计": "Result summary",
+  "无结果": "No result",
+  "读不出的 {n} 首": "{n} unreadable",
+  "失败的 {n} 首": "{n} failed",
   "批量动作": "Batch action",
   "刮削写入": "Scrape write-back",
   "曲库缺口": "Library gaps",
