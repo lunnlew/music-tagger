@@ -6,7 +6,14 @@ import { confirmDialog } from "../../components/Dialog";
 import { t, useLang } from "../../i18n";
 import { useTransientMessage } from "../../components/useTransientMessage";
 import { useLibrary } from "../../state/library";
-import { ApiError, matchApi, tracksApi, type ScoreBreakdown } from "../../api/client";
+import {
+  ApiError,
+  matchApi,
+  matchPickView,
+  matchSourceSummary,
+  tracksApi,
+  type ScoreBreakdown,
+} from "../../api/client";
 import { ScoreBreakdownTable } from "./ScoreBreakdownTable";
 
 const fmtDur = (s: number) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}`;
@@ -30,7 +37,7 @@ const FIELD_LABEL: Record<string, string> = {
   year: "年份",
 };
 
-/** 专辑匹配（真实 /api/match → MusicBrainz 候选；确认对齐写标签）。 */
+/** 专辑匹配（真实 /api/match → 候选；来源取候选自身 source，确认对齐写标签）。 */
 export function MatchPage() {
   const lang = useLang();
   const [sp] = useSearchParams();
@@ -70,6 +77,9 @@ export function MatchPage() {
   const needChoice = ambiguous && !chosen;
   const activeIdx = needChoice ? -1 : Math.min(picked, Math.max(cands.length - 1, 0));
   const sel = activeIdx >= 0 ? cands[activeIdx] : undefined;
+  // #490：来源标注与右栏卡片都从候选数据换算，不再写死 MusicBrainz / 0 分。
+  const sourceSummary = matchSourceSummary(cands);
+  const pickView = matchPickView(cands.length, activeIdx, sel?.score ?? null);
 
   useEffect(() => {
     setPicked(0);
@@ -135,7 +145,11 @@ export function MatchPage() {
             {t("曲目 #{n}", { n: trackId || "—" })}  {t("· 候选")} <b className="num">{cands.length.toLocaleString("zh-CN")}</b>
           </span>
           <span className="sep" />
-          <span className="hide-sm">{t("来自 /api/match（MusicBrainz）")}</span>
+          <span className="hide-sm">
+            {cands.length > 0
+              ? t("来源：{s}", { s: sourceSummary.sources.join(" + ") || "—" })
+              : t("无候选", lang)}
+          </span>
         </>
       }
       statusRight={<Link className="link" to="/review">{t("去复核 →", lang)}</Link>}
@@ -149,12 +163,12 @@ export function MatchPage() {
             {cands.length === 0 && (
               <div className="side-note" style={{ margin: "0 8px" }}>
                 {match.isLoading
-                  ? t("正在查询 MusicBrainz…", lang)
+                  ? t("正在查询候选…", lang)
                   : match.isError
                     ? match.error instanceof ApiError
                       ? t("查询失败：HTTP {status} · {msg}", { status: match.error.status, msg: match.error.body.slice(0, 120) })
                       : t("查询失败：后端不可达或未登录", lang)
-                    : t("MusicBrainz 没有返回候选（标题/艺术家可能太独特或源已禁用）", lang)}
+                    : t("没有返回候选（标题/艺术家可能太独特，或候选源已禁用）", lang)}
               </div>
             )}
             {pickInfo && cands.length >= 2 && (
@@ -230,7 +244,7 @@ export function MatchPage() {
 
           <div className="align">
             <div className="align-head">
-              <span>{t("本地曲目")}</span><span>{t("时长")}</span><span></span><span>{t("源候选")}</span><span>{t("年份")}</span><span>{t("状态")}</span>
+              <span>{t("本地曲目")}</span><span>{t("时长")}</span><span aria-label={t("对应")}>↔</span><span>{t("源候选")}</span><span>{t("年份")}</span><span>{t("状态")}</span>
             </div>
             {tags ? (
               <div className="align-row">
@@ -264,24 +278,32 @@ export function MatchPage() {
             <div className="al-card">
               <div className="al-head">
                 <span className="al-num">
-                  {sel ? Math.round(sel.score * 100).toLocaleString("zh-CN") : 0}
-                  <span>/100</span>
+                  {pickView.scoreText}
+                  {pickView.badge === "scored" && <span>/100</span>}
                 </span>
-                <span className={`badge ${sel ? "ok" : "none"}`}>{sel ? t("候选分数", lang) : t("暂无候选", lang)}</span>
+                <span
+                  className={`badge ${pickView.badge === "scored" ? "ok" : pickView.badge === "pick" ? "wait" : "none"}`}
+                >
+                  {pickView.badge === "scored"
+                    ? t("候选分数", lang)
+                    : pickView.badge === "pick"
+                      ? t("请先选一个候选", lang)
+                      : t("暂无候选", lang)}
+                </span>
               </div>
               <div className="al-bar">
-                <i style={{ width: `${sel ? Math.round(sel.score * 100) : 0}%` }} />
+                <i style={{ width: `${pickView.barPct}%` }} />
               </div>
               <div className="al-legend">
                 <span>
                   <i className="dot ok" />
                   
-                  {t("候选")} <span className="num">{cands.length.toLocaleString("zh-CN")}</span>
+                  {t("候选")} <span className="num">{pickView.candidateCount.toLocaleString("zh-CN")}</span>
                 </span>
                 <span>
                   <i className="dot warn" />
                   
-                  {t("选中 #")}<span className="num">{(sel ? picked + 1 : 0).toLocaleString("zh-CN")}</span>
+                  {t("选中 #")}<span className="num">{pickView.selectedNo.toLocaleString("zh-CN")}</span>
                 </span>
               </div>
             </div>
@@ -347,7 +369,7 @@ export function MatchPage() {
             </div>
             <div className="kv">
               <span>{t("源", lang)}</span>
-              <b>{sel?.source ?? "—"}</b>
+              <b>{sel?.source ?? (sourceSummary.sources.join(" + ") || "—")}</b>
             </div>
           </div>
 
@@ -356,14 +378,6 @@ export function MatchPage() {
           </div>
 
           <div className="actions" style={{ padding: "0 12px", marginTop: 12 }}>
-            <button data-testid="match-adopt-side" className="btn btn-primary" onClick={() => void adopt()} disabled={!sel || busy}>
-              {t("确认对齐并复核", lang)}
-            </button>
-            {needChoice && (
-              <div className="side-note" style={{ margin: "8px 12px 0" }}>
-                {t("系统不确定最像哪一个，先选一个候选再写入")}
-              </div>
-            )}
             <button
               className="btn btn-ghost"
               disabled={cands.length < 2}

@@ -672,6 +672,75 @@ export const matchApi = {
     }),
 };
 
+/**
+ * 候选来源汇总（#490）。
+ *
+ * 状态条曾经写死「来自 /api/match（MusicBrainz）」，但候选实际可能来自
+ * netease 兜底——来源标注必须取候选自身的 `source`，不能写死。
+ */
+export interface MatchSourceSummary {
+  sources: string[];
+  mixed: boolean;
+}
+
+/**
+ * 把候选的 `source` 去重（按首次出现顺序），并标出是否混合了多个源。
+ * 空白来源忽略；`null` / `undefined` / 空数组都返回空结果，不抛。
+ */
+export function matchSourceSummary(
+  cands: ReadonlyArray<{ source?: string | null }> | null | undefined,
+): MatchSourceSummary {
+  const sources: string[] = [];
+  for (const c of cands ?? []) {
+    const s = c?.source?.trim();
+    if (!s || sources.includes(s)) continue;
+    sources.push(s);
+  }
+  return { sources, mixed: sources.length > 1 };
+}
+
+export type MatchPickBadge = "scored" | "pick" | "none";
+
+/** 右栏「对齐结果」卡片要显示的四处值（#490）。 */
+export interface MatchPickView {
+  badge: MatchPickBadge;
+  scoreText: string;
+  barPct: number;
+  candidateCount: number;
+  selectedNo: number;
+}
+
+/**
+ * 候选数 / 选中下标 / 选中分数 → 右栏卡片的展示值。
+ *
+ * - 没有候选 → `none`（分数「—」、0 候选、未选中）；
+ * - 有候选但用户还没选（`selectedScore == null`）→ `pick`，分数显示「—」。
+ *   旧实现把「还没选」渲染成 `0/100` + 「暂无候选」，与左栏 8 条候选自相矛盾；
+ *   0 分和「还没选」是两件事，不能用 0 冒充。
+ * - 有分数 → `scored`，四舍五入到整数，进度条 clamp 在 0..100。
+ */
+export function matchPickView(
+  candidateCount: number,
+  selectedIndex: number,
+  selectedScore: number | null,
+): MatchPickView {
+  const count = Math.max(0, Math.trunc(candidateCount));
+  if (count <= 0) {
+    return { badge: "none", scoreText: "—", barPct: 0, candidateCount: 0, selectedNo: 0 };
+  }
+  if (selectedScore == null) {
+    return { badge: "pick", scoreText: "—", barPct: 0, candidateCount: count, selectedNo: 0 };
+  }
+  const pct = Math.min(100, Math.max(0, Math.round(selectedScore * 100)));
+  return {
+    badge: "scored",
+    scoreText: String(pct),
+    barPct: pct,
+    candidateCount: count,
+    selectedNo: selectedIndex + 1,
+  };
+}
+
 export interface EncRow {
   track_id: number;
   path: string;
