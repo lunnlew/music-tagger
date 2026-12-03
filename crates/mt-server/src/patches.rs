@@ -645,11 +645,16 @@ fn log_skip(conn: &Connection, track_id: i64, reason: &str, fields: &[String]) {
 ///
 /// `proposed` 里带**待写的值**——复核页要能显示「建议把 X 改成 Y」，
 /// 只记字段名没有意义。
+///
+/// `source_name` 是产生这条建议的源（与写盘闸门 / 抽检落库查的是同一个字符串）。
+/// 必须一起写进提案 payload：批量接受从 `$.proposals[].source` 取源名做按档降级，
+/// 自动化提案若不带它，重试时 `source_name=None`，失准档的自动写入会静默放行（#474-4）。
 fn queue_for_review(
     conn: &Connection,
     track_id: i64,
     proposed: &[(FieldChange, String)],
     confidence: Option<f32>,
+    source_name: Option<&str>,
 ) {
     // 读现有提案（可能是上一次自动流程留下的）。**必须包含 `applying`**：
     // 批量接受时行已被抢占成 applying，此时读不到就会把原 proposals 与
@@ -687,7 +692,7 @@ fn queue_for_review(
         {
             continue;
         }
-        proposals.push(serde_json::json!({
+        let mut proposal = serde_json::json!({
             "field": field,
             "from": ch.from,
             "to": ch.to,
@@ -695,7 +700,12 @@ fn queue_for_review(
             "score": confidence,
             // 让前端知道这条是「分级不许写」而不是「源返回的候选」
             "origin": "automation",
-        }));
+        });
+        // 带上源名，批量重试时按档降级与分层抽检都还认得出这条属于哪一档（#474-4）。
+        if let Some(source) = source_name {
+            proposal["source"] = serde_json::json!(source);
+        }
+        proposals.push(proposal);
     }
 
     root.insert("proposals".to_string(), serde_json::Value::Array(proposals));
@@ -911,7 +921,7 @@ fn gate_and_filter(
 
     // 被分级/精度拦下的字段**转入复核队列**（设计 §19.2）。
     if !policy_skipped.is_empty() {
-        queue_for_review(conn, track_id, &policy_skipped, req.confidence);
+        queue_for_review(conn, track_id, &policy_skipped, req.confidence, source_name);
     }
 
     let skipped: Vec<mt_api::SkippedFieldDto> = locked_skipped
@@ -2515,6 +2525,58 @@ mod write_guard_tests {
         .unwrap();
         assert_eq!(kept.len(), 1, "下界 0.981 ≥ 0.95，这一档仍然可信");
         assert!(skipped.is_empty());
+    }
+
+    /// #474-4：自动化提案（被分级/按档降级拦下后进复核队列）必须带上产生它的源名。
+    /// 批量接受从 `$.proposals[].source` 取源名做按档降级；提案不带 source 时重试
+    /// `source_name=None`，失准档的自动写入会被静默放行——这是写入闸门上的真实风险。
+    #[test]
+    fn queued_automation_proposal_keeps_source_for_band_degraded_retry() {
+        let e = env("band-retry-source");
+        e.conn
+            .execute("UPDATE track SET rel_path='a.flac' WHERE id=1", [])
+            .unwrap();
+        e.conn
+            .execute(
+                "INSERT INTO precision_stat (source_name, sample_count, correct_count, evaluated_at)
+                 VALUES ('musicbrainz|0.95-0.99|flac', 30, 10, unixepoch())",
+                [],
+            )
+            .unwrap();
+
+        // 第一次（真刮削提案带 musicbrainz）：失准档 → 全跳过并进复核队列
+        let req = policy_req(Some(0.96));
+        let (kept, skipped) = gate_and_filter(&e.conn, &req, 1, &[], Some("musicbrainz")).unwrap();
+        assert!(kept.is_empty(), "失准档第一次必须拦下");
+        assert!(
+            skipped[0].reason.starts_with("policy:band_degraded:"),
+            "{}",
+            skipped[0].reason
+        );
+
+        // 队列里的自动化提案必须带 source，否则批量重试取不到源名
+        let payload: String = e
+            .conn
+            .query_row(
+                "SELECT payload FROM scrape_proposal WHERE track_id=1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let root: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        let first = root["proposals"][0].clone();
+        assert_eq!(
+            first["source"].as_str(),
+            Some("musicbrainz"),
+            "自动化提案必须带上产生它的源名，否则重试时按档降级失效：{payload}"
+        );
+        assert_eq!(first["origin"].as_str(), Some("automation"));
+
+        // 模拟批量重试：用队列提案里的 source 再判一次，仍须被同一档降级
+        let source = first["source"].as_str().map(str::to_string);
+        let (kept2, skipped2) = gate_and_filter(&e.conn, &req, 1, &[], source.as_deref()).unwrap();
+        assert!(kept2.is_empty(), "重试仍须被失准档拦下");
+        assert!(skipped2[0].reason.starts_with("policy:band_degraded:"));
     }
 
     /// 业务锁：被锁的曲目，自动写回必须被跳过。
