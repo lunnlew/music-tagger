@@ -642,6 +642,33 @@
   color: var(--muted);
 }
 
+/* ---- 执行结果：逐行成功/失败/跳过 + 原因（#483） ---- */
+.og-result {
+  margin-top: var(--s3);
+  padding-top: var(--s3);
+  border-top: 1px solid var(--line);
+}
+.og-rlist {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.og-rrow {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s2);
+  padding: 4px var(--s3);
+  font-size: var(--f-xs);
+  min-width: 0;
+}
+.og-rrow .mono {
+  color: var(--muted);
+  word-break: break-all;
+}
+.og-rrow .muted {
+  color: var(--text);
+}
+
 /* ---- 底部动作条 ---- */
 .actbar {
   display: flex;
