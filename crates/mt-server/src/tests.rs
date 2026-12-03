@@ -1432,14 +1432,37 @@ async fn proposals_global_risk_order_includes_item_beyond_queue_max_window() {
     let _ = std::fs::remove_dir_all(d);
 }
 
-/// #18 AC3 / #105 AC1：`/api/scrape/state` 必须报出**生效的**并行路数，且落在 1–16。
+/// #18 AC3 / #105 AC1、#464 残余 2：`/api/scrape/state` 必须报出**生效的**并行路数，
+/// 且必须**等于**该生效值本身，不是「落在 1–16 之间就算过」。
 ///
 /// 以前用户只能从设置页猜 `scrape.threads` 有没有被吃：填 0 的确不会开线程
 /// （看起来卡死），填 1000 会真 spawn 1000 个线程抢一个 1 rps 限流器。
 /// 现在这一项有硬边界，状态接口把这层「实际跑几路」直接给出来。
+/// 断言写成精确值 + 与 `config::scrape_threads()` 同源，任何「硬编码 4/16」
+/// 或「绕开 config 直接读原始值」的实现都会被这两档反例打红。
 #[tokio::test]
 async fn scrape_state_reports_effective_thread_count_within_bounds() {
+    // `scrape.threads` 走进程级 config 缓存，临时改值必须持缓存锁并在 Drop 时恢复。
+    let _cfg_guard = PROPOSALS_QUEUE_MAX_LOCK.lock().await;
+    let _restore_cache = RestoreQueueMaxCache;
     let d = tmp("scrape-state-threads");
+
+    // 档 1：库里留着旧版本写进去的 1000（那时还没有边界）→ 生效 16，接口必须报 16
+    {
+        let conn = mt_db::open_migrated(d.join("t.db")).unwrap();
+        conn.execute(
+            "INSERT INTO preference (key, value, updated_at) VALUES ('scrape.threads','1000',0)
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [],
+        )
+        .unwrap();
+        crate::config::reload(&conn);
+    }
+    assert_eq!(
+        crate::config::scrape_threads(),
+        crate::config::SCRAPE_THREADS_MAX,
+        "缓存里存的必须已经是夹过的生效值"
+    );
     let app = crate::routes::build(state(&d, Auth::new(Some("t".into()), None, false)));
     let res = app
         .oneshot(
@@ -1455,9 +1478,40 @@ async fn scrape_state_reports_effective_thread_count_within_bounds() {
     let n = body["threads"]
         .as_i64()
         .expect("state 必须报出生效的刮削线程数");
-    assert!(
-        (1..=16).contains(&n),
-        "线程数必须在 1..=16，实际 {n}：{body}"
+    assert_eq!(
+        n,
+        crate::config::SCRAPE_THREADS_MAX,
+        "存量脏值 1000 生效为 16，接口必须精确报 16：{body}"
+    );
+    assert_eq!(
+        n,
+        crate::config::scrape_threads(),
+        "接口报的数必须就是生效值本身（硬编码 4/16 都会在这里露馅）：{body}"
+    );
+
+    // 档 2：清掉界面值 → 回落到默认 8，接口同样要精确报 8
+    {
+        let conn = mt_db::open_migrated(d.join("t.db")).unwrap();
+        conn.execute("DELETE FROM preference WHERE key='scrape.threads'", [])
+            .unwrap();
+        crate::config::reload(&conn);
+    }
+    let app = crate::routes::build(state(&d, Auth::new(Some("t".into()), None, false)));
+    let res = app
+        .oneshot(
+            HttpRequest::get("/api/scrape/state")
+                .header("authorization", "Bearer t")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    let body: serde_json::Value = serde_json::from_str(&body_json(res).await).unwrap();
+    assert_eq!(
+        body["threads"].as_i64(),
+        Some(crate::config::SCRAPE_THREADS_DEFAULT),
+        "无界面值时接口必须报默认生效值：{body}"
     );
     let _ = std::fs::remove_dir_all(d);
 }
