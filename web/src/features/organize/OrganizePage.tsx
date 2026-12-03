@@ -25,9 +25,11 @@ const fmt = (n: number) => n.toLocaleString("zh-CN");
 const statusPill = (s: string) =>
   s === "ok"
     ? { cls: "pill-ok", label: t("可移动") }
-    : s === "skip-exists" || s === "skip-conflict"
-      ? { cls: "pill-pending", label: t("冲突") }
-      : { cls: "pill-none", label: t("跳过") };
+    : s === "skip-in-place"
+      ? { cls: "pill-none", label: t("已就位") }
+      : s === "skip-exists" || s === "skip-conflict"
+        ? { cls: "pill-pending", label: t("冲突") }
+        : { cls: "pill-none", label: t("跳过") };
 
 /** 执行结果的逐行徽标：成功 / 失败 / 跳过 */
 const resultPill = (s: string) =>

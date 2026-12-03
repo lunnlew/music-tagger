@@ -1511,6 +1511,7 @@ Object.assign(EN, {
   "。": ".",
   "开始扫描": "Start scanning",
   "可移动": "Movable",
+  "已就位": "Already in place",
   "已移动 {n} 首": "Moved {n} tracks",
   "跳过 {n} 首": "Skipped {n} tracks",
   "已恢复 {n} 首": "Restored {n} tracks",
