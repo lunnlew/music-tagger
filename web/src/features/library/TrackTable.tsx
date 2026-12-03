@@ -1,9 +1,11 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useMediaQuery } from "../../components/useMediaQuery";
 import type { MockTrack, TrackStatus } from "./mockTracks";
 import { coverApi } from "../../api/client";
 import { t, useLang } from "../../i18n";
+import { trackRowKeyAction } from "./trackRowKeys";
 
 
 const STATUS_META: Record<TrackStatus, { cls: string; label: string }> = {
@@ -23,7 +25,7 @@ function fmtDuration(sec: number) {
 }
 
 interface RowProps {
-  t: MockTrack;
+  track: MockTrack;
   isSel: boolean;
   top: number;
   height: number;
@@ -32,11 +34,28 @@ interface RowProps {
   onOpen?: (id: number) => void;
 }
 
-const TrackRow = memo(function TrackRow({ t, isSel, top, height, flow, onToggle, onOpen }: RowProps) {
-  const meta = STATUS_META[t.status];
+const TrackRow = memo(function TrackRow({ track, isSel, top, height, flow, onToggle, onOpen }: RowProps) {
+  const meta = STATUS_META[track.status];
+  const checked = isSel || Boolean(track.checked);
+
+  // #487 验收 2：行本身是 Tab 焦点站。Enter 打开、Space 勾选，
+  // 具体映射在 trackRowKeys.ts（有 small test 钉住）。preventDefault 是为了
+  // 别让 Space 把列表滚走、Enter 触发表单默认行为。
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    const action = trackRowKeyAction(e);
+    if (action === "ignore") return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (action === "toggle") onToggle(track.id);
+    else onOpen?.(track.id);
+  };
+
   return (
     <div
       className={`row-grid trow${isSel ? " selected" : ""}`}
+      data-testid="track-row"
+      tabIndex={0}
+      onKeyDown={onKeyDown}
       style={
         flow
           ? undefined
@@ -49,24 +68,29 @@ const TrackRow = memo(function TrackRow({ t, isSel, top, height, flow, onToggle,
               transform: `translateY(${top}px)`,
             }
       }
-      onClick={() => onToggle(t.id)}
+      onClick={() => onToggle(track.id)}
     >
       <span>
-        <span className={`checkbox${isSel || t.checked ? " on" : ""}`} />
+        <span
+          className={`checkbox${checked ? " on" : ""}`}
+          role="checkbox"
+          aria-checked={checked}
+          aria-label={`${t("选择")} ${track.title}`}
+        />
       </span>
       <span
         className="title"
         onClick={(e) => {
           e.stopPropagation();
-          onOpen?.(t.id);
+          onOpen?.(track.id);
         }}
         style={onOpen ? { cursor: "pointer", display: "flex", alignItems: "center", gap: 8 } : { display: "flex", alignItems: "center", gap: 8 }}
       >
         {/* 有封面显示缩略图，没有就用专辑首字占位（一眼看出哪些缺封面） */}
         <span className="row-cover" aria-hidden="true">
-          {t.hasCover ? (
+          {track.hasCover ? (
             <img
-              src={coverApi.url(t.id, t.coverVer ?? 0)}
+              src={coverApi.url(track.id, track.coverVer ?? 0)}
               alt=""
               loading="lazy"
               onError={(e) => {
@@ -74,23 +98,23 @@ const TrackRow = memo(function TrackRow({ t, isSel, top, height, flow, onToggle,
               }}
             />
           ) : (
-            <span className="row-cover-none">{(t.album || t.title || "?").slice(0, 1)}</span>
+            <span className="row-cover-none">{(track.album || track.title || "?").slice(0, 1)}</span>
           )}
         </span>
-        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t.title}</span>
+        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{track.title}</span>
       </span>
-      <span className="muted">{t.artist}</span>
-      <span className="muted">{t.album || "—"}</span>
-      <span className="time">{fmtDuration(t.durationSec)}</span>
+      <span className="muted">{track.artist}</span>
+      <span className="muted">{track.album || "—"}</span>
+      <span className="time">{fmtDuration(track.durationSec)}</span>
       <span>
         <span className={`badge ${meta.cls}`}>{meta.label}</span>
-        {t.pendingWrite && (
+        {track.pendingWrite && (
           <span className="badge wait" style={{ marginLeft: 4 }} title={PENDING_WRITE_LABEL}>
             {PENDING_WRITE_LABEL}
           </span>
         )}
       </span>
-      <span className="row-file mono">{t.file || "—"}</span>
+      <span className="row-file mono">{track.file || "—"}</span>
     </div>
   );
 });
@@ -166,6 +190,8 @@ export function TrackTable({ tracks, onOpen, selected: selProp, onSelectionChang
           <button
             className="checkbox-btn"
             data-testid="select-all"
+            role="checkbox"
+            aria-checked={allOn}
             aria-label={allOn ? "取消全选" : "全选当前列表"}
             title={allOn ? "取消全选" : "全选当前列表"}
             onClick={toggleAll}
@@ -196,11 +222,11 @@ export function TrackTable({ tracks, onOpen, selected: selProp, onSelectionChang
       <div className="table-scroll" ref={parentRef}>
         {isNarrow ? (
           <div style={{ width: "100%" }}>
-            {data.map((t) => (
+            {data.map((track) => (
               <TrackRow
-                key={t.id}
-                t={t}
-                isSel={selected.has(t.id)}
+                key={track.id}
+                track={track}
+                isSel={selected.has(track.id)}
                 top={0}
                 height={rowH}
                 flow
@@ -214,7 +240,7 @@ export function TrackTable({ tracks, onOpen, selected: selProp, onSelectionChang
             {virtualizer.getVirtualItems().map((vi) => (
               <TrackRow
                 key={vi.key}
-                t={data[vi.index]}
+                track={data[vi.index]}
                 isSel={selected.has(data[vi.index].id)}
                 top={vi.start}
                 height={rowH}
