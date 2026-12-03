@@ -353,6 +353,37 @@ pub fn breakdown(conn: &Connection) -> Vec<PrecisionBucket> {
     out
 }
 
+/// 按档熔断的判据：**与全局熔断同一份阈值**（`BreakCfg` 默认 30 样本 / Wilson 下界 0.95）。
+///
+/// #10 AC3（人工裁决选项 A「按档降级」）：某档样本够了且下界跌破阈值时，
+/// 只降级这一档的自动写入，其余档与全局状态都不动。
+pub fn degraded_strata(conn: &Connection) -> Vec<PrecisionBucket> {
+    let cfg = BreakCfg::default();
+    breakdown(conn)
+        .into_iter()
+        .filter(|b| b.samples >= cfg.min_samples)
+        .filter(|b| b.lb.is_some_and(|lb| lb < cfg.lb_threshold))
+        .collect()
+}
+
+/// 某一档（源 × 置信度段 × 文件类型）的 Wilson 下界；`None` = 该档未失准或样本不足。
+///
+/// 键的字段顺序与 `breakdown` / `stratum_key` 一致（`<source>|<band>|<kind>`），
+/// 段名取自 `policy::confidence_band` / `policy::file_kind`——与抽检落库时同一份映射。
+pub fn degraded_lb(
+    conn: &Connection,
+    source: &str,
+    confidence: f32,
+    file_type: &str,
+) -> Option<f64> {
+    let band = crate::policy::confidence_band(confidence).as_str();
+    let kind = crate::policy::file_kind(file_type).as_str();
+    degraded_strata(conn)
+        .into_iter()
+        .find(|b| b.source == source && b.band == band && b.file_kind == kind)
+        .and_then(|b| b.lb)
+}
+
 /// 待抽检的条目（最新的在前，最多 50 条）。
 pub fn pending_audit(conn: &Connection) -> Vec<serde_json::Value> {
     // 读之前先把过期的在途批次落成待办（不引入后台定时器，见 flush_stale_batch）。
