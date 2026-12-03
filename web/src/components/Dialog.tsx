@@ -46,6 +46,51 @@ export function formDialog(o: FormOpts): Promise<Record<string, string> | null> 
   return api.form(o);
 }
 
+/**
+ * 写盘动作的统一确认闸（#487 验收 1）：确认 → 提交作业 → 等待结果。
+ *
+ * 「写入文件」会改动音频文件，任何一个入口都不能跳过确认直接落盘。
+ * 依赖以参数注入，入口点只传生产实现（confirmDialog / fileWriteApi），
+ * 语义因此可以被独立钉住：空 ids 与用户取消都不产生任何写盘调用。
+ */
+export interface WriteFileDeps {
+  /** 确认框（生产传入 confirmDialog）；返回 false = 用户取消 */
+  confirm: (o: ConfirmOpts) => Promise<boolean>;
+  /** 提交写盘作业；返回 job_id */
+  apply: (ids: number[]) => Promise<{ job_id: number }>;
+  /** 等待作业完成；返回已写入首数 */
+  wait: (jobId: number) => Promise<{ written: number }>;
+}
+
+export interface WriteFileInput {
+  ids: number[];
+  /** 确认框标题 */
+  title: string;
+  /** 确认框正文 */
+  body: string;
+  okText?: string;
+}
+
+export interface WriteFileOutcome {
+  confirmed: boolean;
+  jobId: number | null;
+  written: number;
+}
+
+/** 先确认再落盘。空选择 / 用户取消都返回 confirmed:false，且不调用 apply / wait。
+ *  apply 抛错时原样向上抛：调用点已有 try/catch 负责报错。 */
+export async function runWriteFile(
+  deps: WriteFileDeps,
+  input: WriteFileInput,
+): Promise<WriteFileOutcome> {
+  if (input.ids.length === 0) return { confirmed: false, jobId: null, written: 0 };
+  const ok = await deps.confirm({ title: input.title, body: input.body, okText: input.okText });
+  if (!ok) return { confirmed: false, jobId: null, written: 0 };
+  const { job_id } = await deps.apply(input.ids);
+  const { written } = await deps.wait(job_id);
+  return { confirmed: true, jobId: job_id, written };
+}
+
 type State =
   | { kind: "confirm"; opts: ConfirmOpts; resolve: (v: boolean) => void }
   | { kind: "form"; opts: FormOpts; resolve: (v: Record<string, string> | null) => void };

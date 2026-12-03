@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AppShell } from "../../components/AppShell";
+import { confirmDialog, runWriteFile } from "../../components/Dialog";
 import { confirmLeave, installBeforeUnload, setDirty } from "../../guard";
 import { t, useLang } from "../../i18n";
 import { ApiError, coverApi, fileWriteApi, locksApi, scrapeApi, tracksApi, type TrackTagsDto } from "../../api/client";
@@ -347,16 +348,29 @@ export function TrackPage() {
     }
   };
 
-  /** 写入文件（GLOSSARY）：把数据库的标签真值刷进音频文件 */
+  /** 写入文件（GLOSSARY）：把数据库的标签真值刷进音频文件。
+   *  #487：落盘前必须走统一确认闸——取消时不写盘，也不污染提示。 */
   const writeNow = async () => {
     if (!live) return;
     setBusy(true);
     try {
-      const jobId = (await fileWriteApi.apply([raw])).job_id;
-      const r = await fileWriteApi.wait(jobId);
+      const out = await runWriteFile(
+        { confirm: confirmDialog, apply: fileWriteApi.apply, wait: fileWriteApi.wait },
+        {
+          ids: [raw],
+          title: t("写入文件", lang),
+          body: t(
+            "把「{t}」的标签写进音频文件？会改动音频文件；写盘前会先留快照，可回退。",
+            { t: draft.title || data?.tags?.title || t("（无标题）", lang) },
+            lang,
+          ),
+          okText: t("写入文件", lang),
+        },
+      );
+      if (!out.confirmed) return;
       setMsg(
-        r.written > 0
-          ? t("已写入文件 {n} 首", { n: r.written }, lang)
+        out.written > 0
+          ? t("已写入文件 {n} 首", { n: out.written }, lang)
           : t("没有待写盘的改动：库与文件一致", lang),
       );
       await q.refetch();

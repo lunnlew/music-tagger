@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { t } from "../../i18n";
 import { Btn } from "../../components/ui";
+import { confirmDialog, runWriteFile } from "../../components/Dialog";
 import { ApiError, coverApi, fileWriteApi, scrapeApi, tracksApi } from "../../api/client";
 import { useReadOnly } from "./useReadOnly";
 
@@ -197,15 +198,26 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
     }
   };
 
-  /** 写入文件（GLOSSARY）：把库值刷进音频文件；成功后待写盘标记清除 */
+  /** 写入文件（GLOSSARY）：把库值刷进音频文件；成功后待写盘标记清除。
+   *  #487：落盘前必须走统一确认闸——取消时不动 busy 之外的任何状态。 */
   const writeNow = async () => {
     setBusy(true);
     try {
-      const jobId = (await fileWriteApi.apply([trk.id])).job_id;
-      const r = await fileWriteApi.wait(jobId);
+      const out = await runWriteFile(
+        { confirm: confirmDialog, apply: fileWriteApi.apply, wait: fileWriteApi.wait },
+        {
+          ids: [trk.id],
+          title: t("写入文件"),
+          body: t("把「{t}」的标签写进音频文件？会改动音频文件；写盘前会先留快照，可回退。", {
+            t: trk.title || t("（无标题）"),
+          }),
+          okText: t("写入文件"),
+        },
+      );
+      if (!out.confirmed) return;
       setMsg(
-        r.written > 0
-          ? t("已写入文件 {n} 首", { n: r.written })
+        out.written > 0
+          ? t("已写入文件 {n} 首", { n: out.written })
           : t("没有待写盘的改动：库与文件一致"),
       );
       refresh();
