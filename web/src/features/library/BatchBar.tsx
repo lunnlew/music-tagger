@@ -1,9 +1,10 @@
 import { t } from "../../i18n";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { ApiError, batchApi, fileWriteApi, locksApi, nametagApi, scrapeApi, tracksApi, type BatchOp } from "../../api/client";
 import { confirmDialog, formDialog } from "../../components/Dialog";
+import { planScrapeBatches, summarizeScrapeRuns, SCRAPE_BATCH_MAX, type ScrapeRun } from "./scrapeBatchPlan";
 
 /**
  * 批量操作条：勾选多行后浮在曲库底部。
@@ -20,6 +21,15 @@ export function BatchBar({
   const nav = useNavigate();
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+  /** 批量刮削的执行进度（#489）：已处理 / 总数 + 已写入 / 失败，分块进行中实时更新 */
+  const [scrapeProgress, setScrapeProgress] = useState<{
+    processed: number;
+    total: number;
+    applied: number;
+    failed: number;
+  } | null>(null);
+  /** 停止请求：只阻止「下一块」，已经发出去的请求无法取消 */
+  const scrapeStopRef = useRef(false);
   // 影响预览：选中项里已经加过锁的，执行时会被跳过
   const locks = useQuery({ queryKey: ["locks"], queryFn: () => locksApi.list(), retry: 0 });
   const lockedTargets = new Set(
@@ -283,61 +293,99 @@ export function BatchBar({
     // 之前这里直接用 source:{kind:"User"} 逐首写入——而手动写入**绕过**写准入闸门，
     // 于是界面上说「已锁定会被跳过」，实际却照样把标签改了。
     // 现在在提交前就把锁定的剔掉，并在确认框里说清跳过几首。
-    const candidates = selected.slice(0, 10);
-    const locked = candidates.filter((id) => lockedTargets.has(String(id)));
-    const ids = candidates.filter((id) => !lockedTargets.has(String(id)));
-    if (ids.length === 0) {
-      setMsg(`选中的 ${candidates.length} 首都已被锁定，未执行`);
+    //
+    // #489 验收 2：锁定项剔除**之后**再按服务端上限 10 首切块，顺序跑完。
+    // 旧实现是 selected.slice(0, 10)：选了 16 首只处理前 10 首，错过的那 6 首
+    // 既不提示也无法恢复。切块与汇总见 ./scrapeBatchPlan.ts。
+    const plan = planScrapeBatches(selected, lockedTargets);
+    if (plan.ids.length === 0) {
+      setMsg(t("选中的 {n} 首都已被锁定，未执行", { n: plan.selectedCount }));
       return;
     }
     const go = await confirmDialog({
-      title: `批量刮削 ${ids.length} 首？`,
+      title: t("批量刮削 {n} 首？", { n: plan.ids.length }),
       body:
-        "会用 AcoustID + MusicBrainz 查询，只保留置信度 ≥85% 的建议；" +
-        "每首写入都会生成版本记录，可在单曲历史里回退。最多一次 10 首。" +
-        (locked.length ? `\n\n将跳过 ${locked.length} 首已锁定项。` : "") +
-        (selected.length > 10 ? `\n本次只处理前 10 首，其余请分批。` : ""),
-      okText: "开始查询",
+        t(
+          "会用 AcoustID + MusicBrainz 查询，只保留置信度 ≥85% 的建议；每首写入都会生成版本记录，可在单曲历史里回退。",
+        ) +
+        (plan.batches.length > 1
+          ? t("共 {n} 首，按每批 {m} 首分 {k} 批顺序执行，可随时停止。", {
+              n: plan.ids.length,
+              m: SCRAPE_BATCH_MAX,
+              k: plan.batches.length,
+            })
+          : "") +
+        (plan.lockedCount
+          ? `${t("将跳过 {n} 首已锁定项。", { n: plan.lockedCount })}`
+          : ""),
+      okText: t("开始查询"),
     });
     if (!go) return;
     setBusy(true);
-    setMsg("正在查询 AcoustID + MusicBrainz…");
+    scrapeStopRef.current = false;
+    setScrapeProgress({ processed: 0, total: plan.ids.length, applied: 0, failed: 0 });
+    setMsg(null);
+    const runs: ScrapeRun[] = [];
     try {
-      const r = await scrapeApi.batch(ids);
-      let applied = 0;
-      let skipped = 0;
-      let failed = 0;
-      for (const it of r.items) {
-        if (!it.ok || it.proposals.length === 0) {
-          skipped += 1;
-          continue;
+      for (const batch of plan.batches) {
+        if (scrapeStopRef.current) break;
+        const r = await scrapeApi.batch(batch);
+        let applied = 0;
+        let failed = 0;
+        for (const it of r.items) {
+          if (!it.ok || it.proposals.length === 0) continue;
+          try {
+            await tracksApi.patch({
+              track_id: it.track_id,
+              changes: it.proposals.map((p) => ({ field: p.field, from: p.from, to: p.to })),
+              source: { kind: "User" },
+              request_id: `scrape-${it.track_id}-${Date.now()}`,
+              // 手动写入：不走分级自动化，置信度不适用
+              confidence: null,
+            });
+            applied += 1;
+          } catch {
+            failed += 1;
+          }
         }
-        try {
-          await tracksApi.patch({
-            track_id: it.track_id,
-            changes: it.proposals.map((p) => ({ field: p.field, from: p.from, to: p.to })),
-            source: { kind: "User" },
-            request_id: `scrape-${it.track_id}-${Date.now()}`,
-            // 手动写入：不走分级自动化，置信度不适用
-            confidence: null,
-          });
-          applied += 1;
-        } catch {
-          failed += 1;
-        }
+        runs.push({ sent: batch, items: r.items, applied, failed });
+        // 每块结束回报一次：用户能看到「12/16」，而不是 32 秒里只有一句静态文案。
+        const s = summarizeScrapeRuns(runs, plan.ids.length);
+        setScrapeProgress({
+          processed: s.processed,
+          total: plan.ids.length,
+          applied: s.applied,
+          failed: s.failed,
+        });
       }
+
+      const s = summarizeScrapeRuns(runs, plan.ids.length);
+      // 只有真的少跑了一块才算「停止」；最后一块跑完时用户点了停止不算打断。
+      const stopped = runs.length < plan.batches.length;
       setMsg(
-        `已刮削 ${applied} 首` +
-          (skipped ? `，跳过 ${skipped} 首（无建议或置信度不足）` : "") +
-          (failed ? `，${failed} 首写入失败` : "") +
-          (locked.length ? `；另有 ${locked.length} 首已锁定未动` : "") +
-          (selected.length > 10 ? `；每次最多 10 首，其余请分批` : ""),
+        (stopped ? t("已停止。") : "") +
+          t("已刮削 {n} 首", { n: s.applied }) +
+          (s.skipped ? t("，跳过 {n} 首（无建议或置信度不足）", { n: s.skipped }) : "") +
+          (s.failed ? t("，{n} 首写入失败", { n: s.failed }) : "") +
+          (stopped
+            ? t("；共 {total} 首，已处理 {n} 首，未处理 {m} 首", {
+                total: plan.ids.length,
+                n: s.processed,
+                m: Math.max(0, plan.ids.length - s.processed),
+              })
+            : "") +
+          (plan.lockedCount ? t("；另有 {n} 首已锁定未动", { n: plan.lockedCount }) : ""),
       );
       void qc.invalidateQueries({ queryKey: ["tracks"] });
     } catch (e) {
-      setMsg(e instanceof ApiError ? `批量刮削失败：HTTP ${e.status}` : "批量刮削失败：后端不可达");
+      setMsg(
+        e instanceof ApiError
+          ? t("批量刮削失败：HTTP {n}", { n: e.status })
+          : t("批量刮削失败：后端不可达"),
+      );
     } finally {
       setBusy(false);
+      setScrapeProgress(null);
     }
   };
 
@@ -384,7 +432,44 @@ export function BatchBar({
           <span className="batch-pre">（其中 {alreadyLocked} 首已加锁）</span>
         )}
       </span>
-      {msg && <span className="batch-msg" data-testid="batch-msg">{msg}</span>}
+      {msg && (
+        <span className="batch-msg" data-testid="batch-msg">
+          {msg}
+        </span>
+      )}
+      {scrapeProgress && (
+        <span className="batch-msg" data-testid="batch-scrape-progress">
+          {t("刮削中 {done}/{total}", {
+            done: scrapeProgress.processed,
+            total: scrapeProgress.total,
+          })}
+          {` · ${t("已刮削 {n} 首", { n: scrapeProgress.applied })}`}
+          {scrapeProgress.failed
+            ? ` · ${t("写入失败 {n} 首", { n: scrapeProgress.failed })}`
+            : ""}
+        </span>
+      )}
+      {scrapeProgress && (
+        <button
+          className="btn btn-subtle"
+          data-testid="batch-scrape-stop"
+          onClick={() => {
+            scrapeStopRef.current = true;
+            setMsg(t("已请求停止：已经发出的一批会跑完，后面的不再开始。"));
+          }}
+        >
+          {t("停止")}
+        </button>
+      )}
+      {/* #489 验收 3：状态变化要能被读屏播报（界面本身就是状态条，见 role=status） */}
+      <span className="visually-hidden" role="status" aria-live="polite" data-testid="batch-live">
+        {scrapeProgress
+          ? t("刮削中 {done}/{total}", {
+              done: scrapeProgress.processed,
+              total: scrapeProgress.total,
+            })
+          : (msg ?? "")}
+      </span>
       <span className="spacer" />
       <span className="batch-sep" />
       <button
@@ -405,11 +490,12 @@ export function BatchBar({
       </button>
       <button
         className="btn btn-ghost"
+        data-testid="batch-scrape"
         disabled={busy}
         onClick={() => void scrapeAll()}
-        title="AcoustID + MusicBrainz 批量刮削（每次最多 10 首）"
+        title={t("AcoustID + MusicBrainz 批量刮削（每批最多 10 首，自动分批）")}
       >
-        批量刮削
+        {t("批量刮削")}
       </button>
       <button
         className="btn btn-ghost"

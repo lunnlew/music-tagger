@@ -165,6 +165,7 @@ export function TrackTable({ tracks, onOpen, selected: selProp, onSelectionChang
         <span>
           <button
             className="checkbox-btn"
+            data-testid="select-all"
             aria-label={allOn ? "取消全选" : "全选当前列表"}
             title={allOn ? "取消全选" : "全选当前列表"}
             onClick={toggleAll}
