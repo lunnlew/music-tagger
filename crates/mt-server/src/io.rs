@@ -249,6 +249,9 @@ pub struct ImportPlan {
     pub update: i64,
     pub create: i64,
     pub skip: i64,
+    /// 本版本导入**不新建曲目**：CSV 里没有对应文件的 `create` 行在执行时会被跳过。
+    /// 计划里显式带出这条策略，界面才不会把 `create` 说成「将新建」（#488）。
+    pub create_unsupported: bool,
 }
 
 fn parse_csv(content: &str) -> Vec<Vec<String>> {
@@ -316,6 +319,7 @@ pub fn plan_import(conn: &Connection, req: &CsvImportReq) -> anyhow::Result<Impo
         update: 0,
         create: 0,
         skip: 0,
+        create_unsupported: false,
     };
     for raw in &rows[1..] {
         let mut fields: std::collections::HashMap<String, Option<String>> = Default::default();
@@ -427,10 +431,14 @@ pub fn plan_import(conn: &Connection, req: &CsvImportReq) -> anyhow::Result<Impo
             _ => plan.skip += 1,
         }
     }
+    plan.create_unsupported = plan.create > 0;
     Ok(plan)
 }
 
-/// 执行导入：只更新已命中的曲目（action=update）；新建条目需要文件校验，暂不落库。
+/// 执行导入：**不新建曲目**，只更新已命中的曲目（action=update）。
+///
+/// 没有对应文件的 `create` 行会被记为跳过，并在 `ImportPlan::create_unsupported`
+/// 上明说——预览不该承诺一件执行时不做的事（#488）。
 /// 导入并逐行回报进度；回调返回 false 表示取消。
 ///
 /// ADR-0001：导入 = 用户显式给值 → **接受建议**语义，只写数据库（不碰音频文件）；
@@ -680,6 +688,59 @@ mod tests {
         assert_eq!(plan.rows[0].matched, "exact");
         assert_eq!(plan.rows[0].action, "update");
         assert_eq!(plan.rows[1].action, "create");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #488：预览不能承诺一件执行时不做的事。
+    /// 没有对应文件的 CSV 行只可能是 `create`；本版本导入**不新建曲目**，
+    /// 所以计划要明说 `create_unsupported`，执行时这些行必须记为跳过、曲目数不变。
+    #[test]
+    fn apply_import_reports_create_rows_as_unsupported_skips() {
+        let dir = std::env::current_dir()
+            .unwrap()
+            .join("target/tmp-test/mt-io-import-create");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let conn = mt_db::open_migrated(dir.join("t.db")).unwrap();
+        conn.execute(
+            "INSERT INTO library (name, base_dir) VALUES ('主库','/music')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO track (library_id, path_key, rel_path) VALUES (1,'a.flac','a.flac')",
+            [],
+        )
+        .unwrap();
+        let req = CsvImportReq {
+            content: "path,name\r\na.flac,以父之名\r\nb.flac,晴天\r\nc.flac,稻香".to_string(),
+            column_map: [
+                ("path".to_string(), "path".to_string()),
+                ("name".to_string(), "title".to_string()),
+            ]
+            .into_iter()
+            .collect(),
+            conflict: "fill".to_string(),
+            root_remap: None,
+        };
+
+        let plan = plan_import(&conn, &req).unwrap();
+        assert_eq!(plan.update, 1, "a.flac 命中");
+        assert_eq!(plan.create, 2, "b.flac / c.flac 没有对应文件");
+        assert!(
+            plan.create_unsupported,
+            "计划必须明说新建不支持，界面才不会承诺新建"
+        );
+
+        let report = apply_import(&conn, &req, |_, _| true).unwrap();
+        assert_eq!(report.updated, 1, "命中行照旧写库");
+        assert_eq!(report.skipped, 2, "create 行按跳过回报，不能假装新建");
+        assert_eq!(report.failed, 0);
+        let tracks: i64 = conn
+            .query_row("SELECT COUNT(*) FROM track", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(tracks, 1, "导入不得凭空新建曲目");
+
         let _ = std::fs::remove_dir_all(dir);
     }
 

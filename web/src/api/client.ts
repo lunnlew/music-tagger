@@ -296,6 +296,8 @@ export interface ImportPlan {
   update: number;
   create: number;
   skip: number;
+  /** 本版本导入不新建曲目：create 行在执行时会被跳过（#488，后端 plan 给出，界面不要自己猜） */
+  create_unsupported: boolean;
 }
 
 export interface ImportApplyReport {
