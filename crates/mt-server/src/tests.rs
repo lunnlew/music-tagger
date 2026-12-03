@@ -1432,6 +1432,36 @@ async fn proposals_global_risk_order_includes_item_beyond_queue_max_window() {
     let _ = std::fs::remove_dir_all(d);
 }
 
+/// #18 AC3 / #105 AC1：`/api/scrape/state` 必须报出**生效的**并行路数，且落在 1–16。
+///
+/// 以前用户只能从设置页猜 `scrape.threads` 有没有被吃：填 0 的确不会开线程
+/// （看起来卡死），填 1000 会真 spawn 1000 个线程抢一个 1 rps 限流器。
+/// 现在这一项有硬边界，状态接口把这层「实际跑几路」直接给出来。
+#[tokio::test]
+async fn scrape_state_reports_effective_thread_count_within_bounds() {
+    let d = tmp("scrape-state-threads");
+    let app = crate::routes::build(state(&d, Auth::new(Some("t".into()), None, false)));
+    let res = app
+        .oneshot(
+            HttpRequest::get("/api/scrape/state")
+                .header("authorization", "Bearer t")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    let body: serde_json::Value = serde_json::from_str(&body_json(res).await).unwrap();
+    let n = body["threads"]
+        .as_i64()
+        .expect("state 必须报出生效的刮削线程数");
+    assert!(
+        (1..=16).contains(&n),
+        "线程数必须在 1..=16，实际 {n}：{body}"
+    );
+    let _ = std::fs::remove_dir_all(d);
+}
+
 /// #11 AC1（分页越过 queue_max）：queue_max=2、6 条待复核，风险序与数据库
 /// 自然序一致（避免和全局排序那条耦合），limit=2 逐页翻到 offset=4——offset
 /// 已超过 queue_max——越过上限的条目必须仍能取到；三页合起来不重不漏，

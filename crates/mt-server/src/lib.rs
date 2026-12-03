@@ -1331,9 +1331,9 @@ pub async fn run_server_with_hooks(
         // 刮削主体是网络等待（AcoustID ~1-4s + MusicBrainz 1.1s 限流），
         // 单线程实测只有 2-4 首/分钟。按 track_id 取模分成 N 片并行，
         // 每片互不重叠，不需要抢锁。
-        let shards: i64 = config::cached_i64("scrape.threads")
-            .filter(|n| *n > 0)
-            .unwrap_or(4);
+        // 线程数统一由 config::scrape_threads() 给：带 1–16 的硬边界，
+        // 库里留着上次版本写进去的 0/1000 也不会变成「不开线程」或线程风暴。
+        let shards: i64 = config::scrape_threads();
         for shard in 0..shards {
             let db = state.db.clone();
             let wdb_path = wdb_path.clone();

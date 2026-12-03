@@ -1226,6 +1226,9 @@ pub(crate) async fn api_scrape_state(State(st): State<AppState>) -> Response {
     Json(serde_json::json!({
         "rate_per_min": (rate_per_min * 10.0).round() / 10.0,
         "eta_minutes": eta_minutes,
+        // 生效的并行路数（1–16）：用户看到「预计还要」时能对上实际并发，
+        // 不用去设置页猜自己填的值有没有被夹住。
+        "threads": crate::config::scrape_threads(),
         "enabled": scrape_enabled(),
         "min_score": scrape_min_score(),
         "total": total,
