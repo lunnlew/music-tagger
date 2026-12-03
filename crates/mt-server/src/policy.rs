@@ -203,9 +203,17 @@ pub fn confidence_threshold(level: Level) -> f32 {
     }
 }
 
+/// 写盘授权判定。
+///
+/// **非有限输入 fail-closed**：`confidence` 或 `source_trust` 为 NaN/∞ 时一律
+/// `Suggest`。`NaN < threshold` 与 `NaN < 0.5` 恒为 `false`，不显式拦住就会
+/// 让不可信数据走到 `Action::Write`（#412 选项 A）。
 pub fn decide(i: &PolicyInput) -> Action {
     if i.locked {
         return Action::Blocked;
+    }
+    if !i.confidence.is_finite() || !i.source_trust.is_finite() {
+        return Action::Suggest;
     }
     // 熔断期间所有等级都降级为建议
     if matches!(i.circuit, CircuitState::Suspended) {
@@ -407,5 +415,30 @@ mod tests {
         let mut i = input(Level::L2, 0.99, false);
         i.source_trust = 0.3;
         assert_eq!(decide(&i), Action::Suggest);
+    }
+
+    /// 非有限输入：写盘授权必须 fail-closed 为建议（#412 选项 A）。
+    /// 不显式拦住时 `NaN < threshold` 与 `NaN < 0.5` 恒 false ⇒ 会走到 Write。
+    #[test]
+    fn non_finite_inputs_are_suggest_not_write() {
+        let mut nan_conf = input(Level::L3, 0.99, true);
+        nan_conf.confidence = f32::NAN;
+        assert_eq!(decide(&nan_conf), Action::Suggest, "NaN 置信度不得写入");
+
+        let mut inf_conf = input(Level::L2, 0.99, false);
+        inf_conf.confidence = f32::INFINITY;
+        assert_eq!(
+            decide(&inf_conf),
+            Action::Suggest,
+            "∞ 置信度同样 fail-closed"
+        );
+
+        let mut nan_trust = input(Level::L2, 0.99, false);
+        nan_trust.source_trust = f32::NAN;
+        assert_eq!(
+            decide(&nan_trust),
+            Action::Suggest,
+            "NaN 来源可信度不得覆盖已有值"
+        );
     }
 }

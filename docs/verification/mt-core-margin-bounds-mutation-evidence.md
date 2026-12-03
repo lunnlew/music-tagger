@@ -18,6 +18,16 @@
 > 期望行为断言——以及它们提供的排序前提保护——在 CI 中**不生效**；CI 只看到
 > 149 passed / 5 ignored。
 
+> **2026-12-03 更新（#412 选项 A 已落地）**：5 条 `#[ignore]` 已全部转正，实现改成
+> fail-closed——`wilson_lower(k>n) → None`、`pick_by_margin` 遇非有限分数 →
+> `best=None/ambiguous=true`、`recognize` 打分前拒绝非有限 `source_trust`（NaN 与 ±∞）、
+> `mt-server::policy::decide` 遇非有限 `confidence`/`source_trust` → `Suggest`。
+> 当前计数：`cargo test -p mt-core --lib` → **156 passed / 0 ignored**（新增一条
+> `rejected_candidate_keeps_original_index`；`nan_source_trust_must_not_be_auto_adopted`
+> 更名为 `non_finite_source_trust_must_not_be_auto_adopted` 并覆盖 ±∞）。
+> 本文档里「149 passed / 5 ignored」「当前实现下红」「不要为了让它们绿而改生产逻辑」
+> 是**当轮历史记录**，不再是当前状态；变异矩阵仍可作为这些用例鉴别力的底稿。
+
 ## 1. 怎么跑
 
 ```sh

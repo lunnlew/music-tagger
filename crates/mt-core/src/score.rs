@@ -317,6 +317,14 @@ fn opt_artist_sim(a: &Option<String>, b: &Option<String>) -> f32 {
 }
 
 /// 单对曲目的打分。
+///
+/// **非有限 `source_trust` 的计算层行为（刻意如此，#412 选项 A）**：
+/// - `NaN` 穿透 `clamp(0, 1)`（clamp 不救 NaN），原样进入 `trust` 与 `total`，
+///   由判定层 `pick_by_margin` fail-closed；
+/// - `±∞` 被 `clamp(0, 1)` 夹成 `1.0` / `0.0`，**计算层识别不出来**——所以上游
+///   `recognize` 用 `is_finite()` 在打分前拒绝所有非有限候选（NaN 与 ±∞）。
+///
+/// 这一层不承担 fail-closed，也不静默改成 0（那会掩盖上游 bug）。
 pub fn score(local: &TrackMeta, cand: &TrackMeta, w: &Weights) -> ScoreBreakdown {
     let mut b = ScoreBreakdown {
         title: opt_sim(&local.title, &cand.title),
@@ -324,6 +332,7 @@ pub fn score(local: &TrackMeta, cand: &TrackMeta, w: &Weights) -> ScoreBreakdown
         album: opt_sim(&local.album, &cand.album),
         duration: duration_sim(local.duration_sec, cand.duration_sec),
         track: track_sim(local.track_no, cand.track_no),
+        // 非有限按本函数文档的契约处理：NaN 穿透、±∞ 夹取后由上游 decide（#412）
         trust: cand.source_trust.clamp(0.0, 1.0),
         year: year_sim(local.year, cand.year),
         total: 0.0,

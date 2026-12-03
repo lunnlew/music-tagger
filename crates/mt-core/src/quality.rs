@@ -3,9 +3,18 @@
 //! 原则：用「置信区间下界」而不是点估计判定精度——样本少时下界
 //! 会被压低，宁可多抽检，不让低置信度批量写入。
 
-/// Wilson 得分区间下界（95%，z=1.96）。n=0 返回 None。
+/// Wilson 得分区间下界（95%，z=1.96）。
+///
+/// 两种「没有可用数据」都返回 `None`：
+/// - `n == 0`：没有样本；
+/// - `k > n`：**非法计数**（成功数不可能超过样本数）。不拦时 `p = k/n > 1`，
+///   根号内为负 ⇒ `sqrt` 得 `NaN`，而 `clamp(0, 1)` 不会把 `NaN` 救回来，
+///   `Some(NaN)` 流入状态机后与阈值的比较恒为 `false` ⇒ 熔断被 fail-open 绕过（#412）。
+///
+/// 非法计数返回 `None` 与参考实现 `crates/mt-eval/src/replay.rs::wilson_lower_95`
+/// 口径一致（#413）：两份实现不再各说各话。
 pub fn wilson_lower(k: u64, n: u64) -> Option<f64> {
-    if n == 0 {
+    if n == 0 || k > n {
         return None;
     }
     let z = 1.96;
@@ -47,6 +56,9 @@ impl Default for BreakCfg {
 }
 
 /// 给定抽检结果与当前状态，判定下一步。
+///
+/// `None` 下界（没有样本 / 非法计数 `k > n`）**不移动状态**：没有可用数据时
+/// 保持原状，尤其不能让 `Probation` 在非法计数下被放行回 `Auto`（#412）。
 pub fn next_state(
     cur: CircuitState,
     k: u64,
@@ -173,17 +185,10 @@ mod tests {
         );
     }
 
-    /// 越界（k > n）：**期望行为**是返回 `None`（非法计数不参与判定），
+    /// 越界（k > n）：非法计数不参与判定，返回 `None`，
     /// 与参考实现 `crates/mt-eval/src/replay.rs`（`wilson_lower_95`：n=0 或
-    /// k>n 返回 None）口径一致。
-    ///
-    /// 当前实现尚未满足期望行为：根号内为负 → NaN，而 `clamp(0,1)` 不会把
-    /// NaN 救回来，于是 `Some(NaN)` 流入状态机，而 NaN 与阈值的比较恒 false。
-    /// 实现分歧见 **#413**，修法方向待 **#412** 裁决；
-    /// 先例 `crates/mt-server/src/tests.rs:1131`（「实现 bug 不是用例问题」
-    /// + `#[ignore]`）+ OPEN issue **#343**。
+    /// k>n 返回 None）口径一致（#412 选项 A / #413）。
     #[test]
-    #[ignore = "当前实现尚未满足期望行为（k>n 返回 Some(NaN) 而非 None，与 mt-eval 参考实现分歧）；实现分歧见 #413，修法待 #412 裁决；先例 crates/mt-server/src/tests.rs:1131 + OPEN issue #343"]
     fn wilson_k_greater_than_n_should_be_none() {
         assert_eq!(
             wilson_lower(101, 100),
@@ -236,20 +241,27 @@ mod tests {
         );
     }
 
-    /// 越界样本数（k > n）：**期望行为**是**不放行**——非法计数不得让 Probation
-    /// 回到 Auto（限流期被放行是写入闸门上的真实风险）。
+    /// 越界样本数（k > n）：非法计数表示「没有可用数据」，状态机**不移动状态**
+    /// ——尤其不得让 Probation 回到 Auto（限流期被放行是写入闸门上的真实风险）。
     ///
-    /// 当前实现尚未满足期望行为：下界是 NaN，而 NaN 与阈值的比较恒 false，
-    /// 于是 Probation 被放回 Auto。实现分歧见 **#413**，修法待 **#412** 裁决；
-    /// 先例 `crates/mt-server/src/tests.rs:1131` + OPEN issue **#343**。
+    /// 三个状态都钉住 `(_, None) => cur` 这一支（#412 选项 A）。
     #[test]
-    #[ignore = "当前实现尚未满足期望行为（k>n 的 NaN 下界让 Probation 被放行）；实现分歧见 #413，修法待 #412 裁决；先例 crates/mt-server/src/tests.rs:1131 + OPEN issue #343"]
     fn out_of_range_lower_bound_must_not_release_probation() {
         let cfg = BreakCfg::default();
         assert_eq!(
             next_state(CircuitState::Probation, 101, 100, &cfg, 0),
             CircuitState::Probation,
             "期望：非法计数下不得放行（Probation 不应回到 Auto）"
+        );
+        assert_eq!(
+            next_state(CircuitState::Auto, 101, 100, &cfg, 0),
+            CircuitState::Auto,
+            "非法计数不移动状态"
+        );
+        assert_eq!(
+            next_state(CircuitState::Suspended, 101, 100, &cfg, 9),
+            CircuitState::Suspended,
+            "非法计数不能让 Suspended 进 Probation"
         );
     }
 }

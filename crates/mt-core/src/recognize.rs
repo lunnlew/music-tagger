@@ -107,7 +107,23 @@ pub fn score_pair(local: &TrackMeta, cand: &TrackMeta, w: &Weights) -> (f32, Sco
 /// 那时猜第一名就是在赌，正确做法是标成「不确定」交给人工。
 ///
 /// `scores` 必须**已按分数降序**。
+///
+/// **非有限分数（NaN / ±∞）一律 fail-closed**：`best = None`、`ambiguous = true`
+/// 交人工。原因：`NaN < min_score` 与 `NaN < min_margin` 恒为 `false`，不在这里
+/// 拦住就会把不可信候选自动采纳，并沿写盘授权链走到 `Action::Write`（#412 选项 A）。
+/// 非法分差不外泄：此时 `margin` 记 0.0。
 pub fn pick_by_margin(scores: &[f32], min_score: f64, min_margin: f64) -> Pick {
+    if scores.iter().any(|s| !s.is_finite()) {
+        tracing::warn!(
+            non_finite = scores.iter().filter(|s| !s.is_finite()).count(),
+            "候选分数含 NaN/∞：本次采纳判定 fail-closed（best=None, ambiguous=true）"
+        );
+        return Pick {
+            best: None,
+            margin: 0.0,
+            ambiguous: true,
+        };
+    }
     let Some(first) = scores.first() else {
         return Pick {
             best: None,
@@ -135,6 +151,11 @@ pub fn pick_by_margin(scores: &[f32], min_score: f64, min_margin: f64) -> Pick {
 ///
 /// `candidates` 的顺序由调用方决定（通常按数据源优先级）；本函数只负责
 /// 打分与排序，不改候选内容，也**不做任何网络或存储**。
+///
+/// **非有限输入 fail-closed（#412 选项 A）**：`source_trust` 为 NaN/∞ 的候选
+/// 在打分前就被拒绝（`warn!` 记候选下标与值，便于定位上游）。只要本轮拒绝了
+/// 任何候选，整次识别就返回 `best = None, ambiguous = true` —— 上游数据不可信时
+/// 不赌「其余候选仍然可靠」，交人工复核。
 pub fn recognize(
     local: &TrackMeta,
     candidates: &[TrackMeta],
@@ -142,23 +163,38 @@ pub fn recognize(
     min_score: f64,
     min_margin: f64,
 ) -> Recognition {
-    let mut ranked: Vec<Scored> = candidates
-        .iter()
-        .enumerate()
-        .map(|(index, cand)| {
-            let (score, breakdown) = score_pair(local, cand, w);
-            Scored {
-                index,
-                score,
-                breakdown,
-            }
-        })
-        .collect();
+    let mut ranked: Vec<Scored> = Vec::with_capacity(candidates.len());
+    let mut rejected = 0usize;
+    for (index, cand) in candidates.iter().enumerate() {
+        if !cand.source_trust.is_finite() {
+            rejected += 1;
+            tracing::warn!(
+                candidate = index,
+                source_trust = cand.source_trust,
+                "候选 source_trust 非有限值：拒绝该候选，本轮不自动采纳"
+            );
+            continue;
+        }
+        let (score, breakdown) = score_pair(local, cand, w);
+        ranked.push(Scored {
+            index,
+            score,
+            breakdown,
+        });
+    }
     ranked.sort_by(|a, b| b.score.total_cmp(&a.score));
 
     let scores: Vec<f32> = ranked.iter().map(|s| s.score).collect();
     let pick = pick_by_margin(&scores, min_score, min_margin);
 
+    if rejected > 0 {
+        return Recognition {
+            ranked,
+            best: None,
+            margin: pick.margin,
+            ambiguous: true,
+        };
+    }
     Recognition {
         ranked,
         best: pick.best,
@@ -400,32 +436,25 @@ mod tests {
         assert!(!p.ambiguous);
     }
 
-    /// NaN 最高分：**期望行为**是不采纳（`best == None`）并判歧义，交人工。
-    ///
-    /// 当前实现尚未满足期望行为——现状是 fail-open：`NaN < min_score` 与
-    /// `NaN < min_margin` 恒为 false，于是 NaN 候选被直接采纳且不标歧义，
-    /// 而这条链下游就是写入授权（`crates/mt-server/src/policy.rs`）。
-    /// 口径待 **#412** 裁决（与 mt-eval 参考实现的分歧见 **#413**）；
-    /// 先例 `crates/mt-server/src/tests.rs:1131`（「实现 bug 不是用例问题」
-    /// + `#[ignore]`）+ OPEN issue **#343**。
+    /// 非有限最高分（NaN / ±∞）：不采纳（`best == None`）并判歧义，交人工。
+    /// `NaN < min_score` 与 `NaN < min_margin` 恒为 false，不显式拦住就会 fail-open
+    /// 到写盘授权（`crates/mt-server/src/policy.rs`）。#412 选项 A。
     #[test]
-    #[ignore = "当前实现尚未满足期望行为（NaN 最高分被 fail-open 采纳）；口径待 #412 裁决，实现分歧见 #413；先例 crates/mt-server/src/tests.rs:1131 + OPEN issue #343"]
     fn nan_top_score_must_not_be_adopted() {
-        let p = pick_by_margin(&[f32::NAN, 0.9], 0.6, 0.05);
-        assert_eq!(p.best, None, "期望：NaN 最高分不得被自动采纳");
-        assert!(p.ambiguous, "期望：NaN 最高分必须判为歧义，交人工");
+        for s in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let p = pick_by_margin(&[s, 0.9], 0.6, 0.05);
+            assert_eq!(p.best, None, "{s} 最高分不得被自动采纳");
+            assert!(p.ambiguous, "{s} 最高分必须判为歧义，交人工");
+            assert_eq!(p.margin, 0.0, "非法分差不外泄");
+        }
     }
 
-    /// 第二名是 NaN：margin 无法计算，**期望行为**是判歧义（不得当成「不歧义」）。
-    ///
-    /// 当前实现尚未满足期望行为：margin 为 NaN，而 `NaN < min_margin` 恒 false，
-    /// 于是照样采纳第一名。口径待 **#412** 裁决（分歧见 **#413**）；
-    /// 先例 `crates/mt-server/src/tests.rs:1131` + OPEN issue **#343**。
+    /// 第二名是 NaN：margin 无法计算，判歧义（不得当成「不歧义」）。#412 选项 A。
     #[test]
-    #[ignore = "当前实现尚未满足期望行为（NaN margin 未判歧义）；口径待 #412 裁决，实现分歧见 #413；先例 crates/mt-server/src/tests.rs:1131 + OPEN issue #343"]
     fn nan_second_score_must_be_ambiguous() {
         let p = pick_by_margin(&[0.9, f32::NAN], 0.6, 0.05);
         assert!(p.ambiguous, "期望：margin 为 NaN 时必须判歧义，交人工");
+        assert_eq!(p.best, None, "含非有限分数时整轮 fail-closed");
     }
 
     /// 负分不可能过 min_score=0.6；margin 仍是两者之差（正数）。
@@ -556,40 +585,94 @@ mod tests {
         );
     }
 
-    /// NaN 源可信度 + **至少两个候选**：NaN 总分经 `total_cmp` 排到第一位，
-    /// **期望行为**是不得自动采纳（`best == None`）且判歧义，交人工。
-    ///
-    /// **前提**：NaN 候选必须放在输入数组的**非首位**。只有 NaN 在首位时，
-    /// 稳定排序退化后它仍在首位 ⇒ 排序比较根本没发生，「NaN 被排到第一」没被
-    /// 钉住（评审实测：把 `total_cmp` 换成 `partial_cmp(...).unwrap_or(Equal)`
-    /// 后 149 条非 ignored 用例仍全绿）。把 NaN 放第二位后，排序必须真的比较
-    /// 一次，排序语义退化（`partial_cmp` 退化）会让下面的**前提断言**先红。
-    ///
-    /// 当前实现尚未满足期望行为：NaN 绕过 `min_score` 与 `min_margin`，
-    /// 于是 NaN 候选被自动采纳且不标歧义（下游 `crates/mt-server/src/policy.rs`
-    /// 的 `NaN < threshold` 恒 false ⇒ 走 `Action::Write`）。
-    /// 口径待 **#412** 裁决（分歧见 **#413**）；
-    /// 先例 `crates/mt-server/src/tests.rs:1131` + OPEN issue **#343**。
+    /// 计算层对非有限 `source_trust` 的契约（#412 选项 A）：
+    /// NaN 穿透 `clamp` 原样可见（判定层负责 fail-closed）；±∞ 被 `clamp` 夹成
+    /// `1.0` / `0.0`，**计算层识别不出来**——所以上游 `recognize` 必须用
+    /// `is_finite()` 拒绝所有非有限候选。这条用例把「∞ 在本层看不见」写成契约，
+    /// 防止有人以为这里已经兜底而放松上游守卫。
     #[test]
-    #[ignore = "当前实现尚未满足期望行为（NaN 总分被 fail-open 自动采纳）；口径待 #412 裁决，实现分歧见 #413；先例 crates/mt-server/src/tests.rs:1131 + OPEN issue #343"]
-    fn nan_source_trust_must_not_be_auto_adopted() {
-        let mut bad = cand("晴天", "周杰伦");
-        bad.source_trust = f32::NAN;
-        let other = cand_album("完全不同的歌", "完全不同的歌手", "完全不同的专辑");
-        let r = recognize(
-            &local(),
-            // NaN 候选放在**第二位**：只有它在非首位时，排序比较才会真的发生，
-            // 「NaN 排到第一」这个前提才被钉住（NaN 在首位时排序退化成不变序）。
-            &[other, bad],
-            &Weights::default(),
-            MIN_SCORE,
-            MIN_MARGIN,
-        );
+    fn score_non_finite_trust_contract() {
+        let mut c = cand("晴天", "周杰伦");
+
+        c.source_trust = f32::NAN;
+        let (nan_total, nan_b) = score_pair(&local(), &c, &Weights::default());
+        assert!(nan_b.trust.is_nan(), "NaN 必须穿透 clamp 可见");
+        assert!(nan_total.is_nan(), "NaN 必须传播到总分，供判定层识别");
+
+        c.source_trust = f32::INFINITY;
+        let (inf_total, inf_b) = score_pair(&local(), &c, &Weights::default());
+        assert_eq!(inf_b.trust, 1.0, "∞ 被夹到 1.0，计算层识别不出来");
+        assert_eq!(inf_total, 1.0);
+
+        c.source_trust = f32::NEG_INFINITY;
+        let (neg_total, neg_b) = score_pair(&local(), &c, &Weights::default());
+        assert_eq!(neg_b.trust, 0.0, "-∞ 被夹到 0.0");
         assert!(
-            r.ranked[0].score.is_nan(),
-            "前提：两个候选且 NaN 不在首位 → 排序真的发生，NaN 总分应排到第一位"
+            (neg_total - 0.94).abs() < 1e-6,
+            "-∞ 的总分仍是有限值：{neg_total}"
         );
-        assert_eq!(r.best, None, "期望：含 NaN 总分时不得自动采纳任何候选");
-        assert!(r.ambiguous, "期望：含 NaN 总分时必须判歧义，交人工");
+    }
+
+    /// 拒绝非有限候选后，`ranked[].index` 必须仍**回指调用方原数组**的下标，
+    /// 而不是过滤后的序号：`mt-server/src/matcher.rs` 用 `cands.get(s.index)`
+    /// 把分数贴回原候选，序号漂移会把分数配到被拒绝的候选上。
+    ///
+    /// 坏候选放在**首位**：若实现改成「先过滤再 enumerate」，合法候选的序号会
+    /// 从 1 漂到 0，这条断言即红。NaN 与 ±∞ 都要覆盖——∞ 在计算层会被 clamp
+    /// 成有限值，只能靠上游这一道 `is_finite()` 拒绝（见 `score_non_finite_trust_contract`）。
+    #[test]
+    fn rejected_candidate_keeps_original_index() {
+        for trust in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut bad = cand("晴天", "周杰伦");
+            bad.source_trust = trust;
+            let good = cand_album("完全不同的歌", "完全不同的歌手", "完全不同的专辑");
+            let r = recognize(
+                &local(),
+                &[bad, good],
+                &Weights::default(),
+                MIN_SCORE,
+                MIN_MARGIN,
+            );
+            assert_eq!(r.ranked.len(), 1, "{trust}: 只有合法候选进入排名");
+            assert_eq!(
+                r.ranked[0].index, 1,
+                "{trust}: 合法候选是输入数组的第 2 个，序号必须仍是 1"
+            );
+            assert_eq!(r.best, None, "{trust}: 不得自动采纳");
+            assert!(r.ambiguous, "{trust}: 必须判歧义");
+        }
+    }
+
+    /// 非有限源可信度（NaN / ±∞）：候选在打分前被拒绝，整次识别 fail-closed（#412 选项 A）。
+    ///
+    /// 为什么整轮都交人工：上游返回不可信数据时排序前提已不成立，不能拿其余
+    /// 候选的分数去赌「它们仍然可靠」。这里同时钉住「拒绝的候选不进入 ranked」
+    /// 与「合法候选仍被正常打分」两件事。**±∞ 必须单独覆盖**：`score` 的 clamp 会把
+    /// ∞ 变成合法的 1.0，若上游只拦 NaN，∞ 候选会被静默自动采纳。
+    #[test]
+    fn non_finite_source_trust_must_not_be_auto_adopted() {
+        for trust in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut bad = cand("晴天", "周杰伦");
+            bad.source_trust = trust;
+            let other = cand_album("完全不同的歌", "完全不同的歌手", "完全不同的专辑");
+            let r = recognize(
+                &local(),
+                &[other, bad],
+                &Weights::default(),
+                MIN_SCORE,
+                MIN_MARGIN,
+            );
+            assert_eq!(
+                r.ranked.len(),
+                1,
+                "{trust}: 非有限候选必须在打分前被拒绝，不进入排名"
+            );
+            assert!(
+                r.ranked[0].score.is_finite(),
+                "{trust}: 合法候选的分数必须仍是有限值"
+            );
+            assert_eq!(r.best, None, "{trust}: 不得自动采纳任何候选");
+            assert!(r.ambiguous, "{trust}: 必须判歧义，交人工");
+        }
     }
 }
