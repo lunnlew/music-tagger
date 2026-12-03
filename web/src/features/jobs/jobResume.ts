@@ -108,7 +108,13 @@ export type JobStat = {
   value: number | null;
 };
 
-export type JobTab = { label: string; n: number | null };
+export type JobTab = {
+  /** 有计数时的标题模板（含 {n}） */
+  label: string;
+  /** 取不到数时的标题：只描述「是哪一类」，不假装有 0 个 */
+  empty: string;
+  n: number | null;
+};
 
 export type JobFamily = "scan" | "scrape" | "organize" | "import";
 
@@ -172,22 +178,23 @@ export function jobTabs(
   switch (jobFamily(kind)) {
     case "scan":
       return {
-        found: { label: "结果统计", n: null },
-        miss: { label: "读不出的 {n} 首", n: metric(report, "read_failed") },
+        found: { label: "结果统计", empty: "结果统计", n: null },
+        miss: { label: "读不出的 {n} 首", empty: "读不出的曲目", n: metric(report, "read_failed") },
       };
     case "organize":
     case "import":
       return {
-        found: { label: "结果统计", n: null },
-        miss: { label: "失败的 {n} 首", n: metric(report, "failed") },
+        found: { label: "结果统计", empty: "结果统计", n: null },
+        miss: { label: "失败的 {n} 首", empty: "失败的曲目", n: metric(report, "failed") },
       };
     default:
       return {
         found: {
           label: "已找到的 {n} 首",
+          empty: "已找到的曲目",
           n: metric(report, "applied") ?? metric(report, "updated") ?? metric(report, "added"),
         },
-        miss: { label: "没找到的 {n} 首", n: metric(report, "failed") },
+        miss: { label: "没找到的 {n} 首", empty: "没找到的曲目", n: metric(report, "failed") },
       };
   }
 }
@@ -200,7 +207,15 @@ export function jobStatText(v: number | null): string {
   return v == null ? NO_RESULT : v.toLocaleString("zh-CN");
 }
 
-/** tab 标题：先按 key 取译文，再把计数填进去（「结果统计」这类没有 {n} 就原样返回）。 */
-export function fillTab(template: string, n: number | null): string {
-  return template.split("{n}").join((n ?? 0).toLocaleString("zh-CN"));
+/**
+ * tab 标题：先按 key 取译文，再把计数填进去。
+ *
+ * - 模板里没有 {n}（「结果统计」）→ 原样返回；
+ * - 有 {n} 但取不到数 → 用 `empty`（「读不出的曲目」），**不写 0**：
+ *   顶部同一事实写「无结果」，右栏写「0 首」就是又一种同屏矛盾（#481 现象 2）。
+ */
+export function fillTab(template: string, n: number | null, empty: string): string {
+  if (!template.includes("{n}")) return template;
+  if (n == null) return empty;
+  return template.split("{n}").join(n.toLocaleString("zh-CN"));
 }

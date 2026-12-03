@@ -439,10 +439,10 @@ export function JobsPage() {
                 <div className="viewtabs">
                   <div className="tabs">
                     <button className={`vtab${tab === "found" ? " on" : ""}`} onClick={() => setTab("found")}>
-                      {fillTab(t(tabs.found.label, lang), tabs.found.n)}
+                      {fillTab(t(tabs.found.label, lang), tabs.found.n, t(tabs.found.empty, lang))}
                     </button>
                     <button className={`vtab${tab === "miss" ? " on" : ""}`} onClick={() => setTab("miss")}>
-                      {fillTab(t(tabs.miss.label, lang), tabs.miss.n)}
+                      {fillTab(t(tabs.miss.label, lang), tabs.miss.n, t(tabs.miss.empty, lang))}
                     </button>
                     <button className={`vtab${tab === "log" ? " on" : ""}`} onClick={() => setTab("log")}>
                       {t("原始日志", lang)}

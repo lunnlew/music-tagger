@@ -120,7 +120,7 @@ test("刮削任务：顶部「找到匹配」与右栏「已找到的 N 首」�
   const found = byKey(stats).applied;
   const tabs = m.jobTabs("scrape-batch", rep);
   assert.equal(tabs.found.n, found, "同一事实只能有一个来源：右栏必须等于顶部");
-  assert.equal(m.fillTab(tabs.found.label, tabs.found.n), "已找到的 2 首");
+  assert.equal(m.fillTab(tabs.found.label, tabs.found.n, tabs.found.empty), "已找到的 2 首");
 });
 
 test("整理任务：移动/跳过/失败/冲突，用整理自己的词", () => {
@@ -131,7 +131,7 @@ test("整理任务：移动/跳过/失败/冲突，用整理自己的词", () =>
   assert.equal(byKey(stats).failed, 11);
   const tabs = m.jobTabs("organize-apply", rep);
   assert.equal(tabs.found.label, "结果统计");
-  assert.equal(m.fillTab(tabs.miss.label, tabs.miss.n), "失败的 11 首");
+  assert.equal(m.fillTab(tabs.miss.label, tabs.miss.n, tabs.miss.empty), "失败的 11 首");
 });
 
 test("导入任务：导入/跳过/失败，第四格取不到数就是「无结果」", () => {
@@ -140,6 +140,24 @@ test("导入任务：导入/跳过/失败，第四格取不到数就是「无结
   assert.equal(m.jobStatText(byKey(stats).total), "无结果");
 });
 
+test("右栏 tab 取不到数时写「曲目」而不是 0 首：不能和顶部的「无结果」同屏矛盾（验收 2）", () => {
+  const tabs = m.jobTabs("scan", null);
+  const missText = m.fillTab(tabs.miss.label, tabs.miss.n, tabs.miss.empty);
+  assert.equal(missText, "读不出的曲目", "取不到数就说「是哪一类」，不能假装有 0 首");
+  assert.ok(!missText.includes("0"), "「0 首」会和顶部的「无结果」同屏矛盾");
+  assert.equal(m.fillTab(tabs.found.label, tabs.found.n, tabs.found.empty), "结果统计");
+});
+
+test("刮削任务根本没有 payload（scrape / scrape-recheck 不写 payload）：顶部无结果、右栏不谎报 0", () => {
+  for (const kind of ["scrape", "scrape-recheck"]) {
+    for (const s of m.jobStats(kind, null)) {
+      assert.equal(m.jobStatText(s.value), "无结果", `${kind} 的 ${s.label} 取不到数必须写无结果`);
+    }
+    const tabs = m.jobTabs(kind, null);
+    assert.equal(m.fillTab(tabs.found.label, tabs.found.n, tabs.found.empty), "已找到的曲目");
+    assert.equal(m.fillTab(tabs.miss.label, tabs.miss.n, tabs.miss.empty), "没找到的曲目");
+  }
+});
 test("取不到数写「无结果」，不写破折号；0 是「有结果且为零」，两者不能混", () => {
   assert.equal(m.jobStatText(null), "无结果");
   assert.equal(m.jobStatText(0), "0");
