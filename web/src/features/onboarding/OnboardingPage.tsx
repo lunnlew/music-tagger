@@ -1,8 +1,63 @@
 import { t } from "../../i18n";
 import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { ApiError, automationApi, librariesApi, scanApi } from "../../api/client";
 import { Link, useNavigate } from "react-router-dom";
 import { AppShell } from "../../components/AppShell";
+import { useLibrary } from "../../state/library";
+import { rememberPendingScanJob, type PendingScanJob } from "../jobs/jobResume";
+
+export const DEFAULT_LIBRARY_NAME = "我的音乐";
+
+/** 建库这一步要用到的外部动作，全部由调用方注入（便于对行为求真值）。 */
+export interface OnboardingDeps {
+  createLibrary: (name: string, dir: string) => Promise<{ id: number }>;
+  /** 启动扫描，返回后台作业 id（后端是异步的；老实现可能不给 id）。 */
+  runScan: (libraryId: number) => Promise<number | undefined>;
+  setLevel: (level: number) => Promise<unknown>;
+  /** 让 ["libraries"] 重新取数 —— 库切换器与顶栏才会立刻看到新库。 */
+  refreshLibraries: () => Promise<unknown>;
+  /** 切到新库（必须在 refreshLibraries 之后）。 */
+  selectLibrary: (libraryId: number) => void;
+  /** 记下建库时那条扫描作业，曲库页挂载后接上。 */
+  rememberScanJob: (job: PendingScanJob) => void;
+  storeLibraryId: (libraryId: number) => void;
+}
+
+export interface OnboardingResult {
+  libraryId: number;
+  /** 后台扫描作业 id；后端没给就是 null */
+  jobId: number | null;
+}
+
+/**
+ * 建库 → 扫描 → 切到新库（#482）。
+ *
+ * 修的是什么：原来 `start` 只做了「创建 + 触发扫描 + localStorage + 跳转」，
+ * 但建库会让 `["libraries"]` 与各派生数据全部过期，而没人去重取；
+ * 扫描又是后台作业，跳转后没人接它的进度。结果新用户看到的是
+ * 「未建库 / 0 首」+ 库切换器里没有新库，等多久都不收敛，只能 F5。
+ *
+ * 顺序是行为的一部分：
+ * 1. 库列表先在 action 里重取，`selectLibrary` 才认得出这个 id；
+ * 2. 扫描作业**最后**记 —— 前面任何一步失败都不该留下一条没人接的作业。
+ */
+export async function startOnboarding(
+  input: { dir: string; name?: string },
+  deps: OnboardingDeps,
+): Promise<OnboardingResult> {
+  const dir = input.dir.trim();
+  if (!dir) throw new Error("music-dir-empty");
+  const lib = await deps.createLibrary(input.name?.trim() || DEFAULT_LIBRARY_NAME, dir);
+  const jobId = (await deps.runScan(lib.id)) ?? null;
+  await deps.refreshLibraries();
+  deps.storeLibraryId(lib.id);
+  deps.selectLibrary(lib.id);
+  if (jobId !== null) deps.rememberScanJob({ jobId, libraryId: lib.id });
+  // 自动化档位不在首屏问了：沿用默认「标准 · 只补空」（与重设计前默认一致）
+  await deps.setLevel(1).catch(() => {});
+  return { libraryId: lib.id, jobId };
+}
 
 /**
  * 首次使用（对照 design/redesign/onboarding.html）。
@@ -15,8 +70,10 @@ import { AppShell } from "../../components/AppShell";
  */
 export function OnboardingPage() {
   const nav = useNavigate();
+  const qc = useQueryClient();
+  const { select } = useLibrary();
   const [dir, setDir] = useState("");
-  const [name, setName] = useState("我的音乐");
+  const [name, setName] = useState(DEFAULT_LIBRARY_NAME);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   // 「浏览…」的提示：预览环境没有系统目录选择器
@@ -30,11 +87,15 @@ export function OnboardingPage() {
     setBusy(true);
     setErr(null);
     try {
-      const lib = await librariesApi.create(name || "我的音乐", dir.trim());
-      await scanApi.run({ library_id: lib.id });
-      // 自动化档位不在首屏问了：沿用默认「标准 · 只补空」（与重设计前默认一致）
-      await automationApi.setLevel(1).catch(() => {});
-      localStorage.setItem("mt.library", String(lib.id));
+      await startOnboarding({ dir, name }, {
+        createLibrary: (n, d) => librariesApi.create(n, d),
+        runScan: async (libraryId) => (await scanApi.run({ library_id: libraryId })).job_id,
+        setLevel: (level) => automationApi.setLevel(level),
+        refreshLibraries: () => qc.invalidateQueries({ queryKey: ["libraries"] }),
+        selectLibrary: select,
+        rememberScanJob: rememberPendingScanJob,
+        storeLibraryId: (id) => localStorage.setItem("mt.library", String(id)),
+      });
       nav("/library", { replace: true });
     } catch (e) {
       setErr(e instanceof ApiError ? t("建库/扫描失败：HTTP {s}", { s: e.status }) : t("建库失败：后端不可达"));

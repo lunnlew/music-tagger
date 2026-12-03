@@ -1,5 +1,5 @@
 import { t } from "../i18n";
-import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
 import { useLocation } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { librariesApi } from "../api/client";
@@ -20,6 +20,15 @@ export interface LibraryInfo {
 interface Ctx {
   current: LibraryInfo;
   switchTo: (id: number) => void;
+  /**
+   * 设当前库，不检查它是否已经在列表里。
+   *
+   * `switchTo` 是给库切换器用的：只能切到列表里已有的库。
+   * 但「刚建完库」和「接上建库时那条扫描作业」时，列表可能才刚 invalidate、
+   * 这一帧的 `libraries` 还是旧的 —— 用 switchTo 会被守卫悄悄吞掉，
+   * 于是新库永远成不了当前库（#482）。
+   */
+  select: (id: number) => void;
   libraries: LibraryInfo[];
   loading: boolean;
   error: boolean;
@@ -67,6 +76,15 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   const current =
     libraries.find((l) => l.id === pickedId) ?? libraries[0] ?? EMPTY;
 
+  const select = useCallback((next: number) => {
+    setPickedId(next);
+    try {
+      localStorage.setItem("mt.library", String(next));
+    } catch {
+      // 隐私模式：内存里的 pickedId 已经切过去了
+    }
+  }, []);
+
   const value = useMemo<Ctx>(
     () => ({
       current,
@@ -74,13 +92,13 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       loading: q.isLoading,
       error: q.isError,
       reload: () => void q.refetch(),
+      select,
       switchTo: (next: number) => {
         if (!libraries.some((l) => l.id === next)) return;
-        setPickedId(next);
-        localStorage.setItem("mt.library", String(next));
+        select(next);
       },
     }),
-    [current, libraries, pickedId, q.isLoading, q.isError, q],
+    [current, libraries, select, q.isLoading, q.isError, q],
   );
   return <LibraryCtx.Provider value={value}>{children}</LibraryCtx.Provider>;
 }
