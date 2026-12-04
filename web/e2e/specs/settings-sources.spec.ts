@@ -155,3 +155,57 @@ test.describe("#532 数据源页失败态", () => {
     await expect(tid(page, "sources-error")).toHaveCount(0);
   });
 });
+
+test.describe("#496 数据源页：凭据说清是哪一个 + 桌面专属开关", () => {
+  test("[OL-29:credential-provenance] 已保存的 token 显示尾号与来源，没配置时说明怎么填", async ({ page }) => {
+    // 两个配置接口分别打桩：Discogs 已保存（界面配置），AcoustID 还没配置。
+    // 断言的是用户能读到的说明行，不再依赖 placeholder 里塞 key_hint。
+    await page.route("**/api/discogs/config", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          enabled: false,
+          has_key: true,
+          key_hint: "…AB12",
+          source: "db",
+          rate_limit: "60/min（已认证）",
+        }),
+      }),
+    );
+    await page.route("**/api/acoustid/config", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ enabled: false, has_key: false, key_hint: "", source: "db" }),
+      }),
+    );
+
+    await page.goto("/settings-sources");
+    await expectShell(page);
+
+    const dg = tid(page, "discogs-credential-summary");
+    await expect(dg).toBeVisible();
+    await expect(dg).toContainText("…AB12");
+    await expect(dg).toContainText("界面配置");
+    await expect(tid(page, "discogs-token-input")).toHaveAttribute("placeholder", /留空/);
+
+    const aid = tid(page, "acoustid-credential-summary");
+    await expect(aid).toBeVisible();
+    await expect(aid).toContainText("还没配置");
+    await expect(tid(page, "acoustid-key-input")).toHaveAttribute("placeholder", /API key|key/i);
+  });
+
+  test("[OL-29:desktop-only-disabled] 网页版里开机自启/托盘/单实例禁用并给理由", async ({ page }) => {
+    await page.goto("/settings");
+    await expectShell(page);
+    const section = tid(page, "settings-startup");
+    await expect(section).toBeVisible();
+    await expect(tid(page, "settings-startup-web-note")).toContainText("仅桌面端生效");
+    // 三个开关都不可点：点了只写一个没人读的 localStorage。
+    for (const label of ["开机自启", "最小化到托盘", "单实例"]) {
+      const sw = section.getByRole("switch", { name: label });
+      await expect(sw).toBeDisabled();
+    }
+  });
+});

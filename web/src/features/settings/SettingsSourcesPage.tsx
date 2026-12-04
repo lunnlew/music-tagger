@@ -3,8 +3,8 @@ import { useQuery } from "@tanstack/react-query";
 import { SettingsShell } from "../../components/SettingsShell";
 import { Hint, Switch, ErrorState } from "../../components/ui";
 import { t, useLang } from "../../i18n";
-import { useEffect, useState } from "react";
-import { ApiError, acoustidApi, discogsApi, sourcesApi } from "../../api/client";
+import { useEffect, useRef, useState } from "react";
+import { ApiError, acoustidApi, credentialLines, discogsApi, sourcesApi } from "../../api/client";
 
 /** 数据源设置（对照 design/settings-sources.html）：开关与可信度存后端。 */
 export function SettingsSourcesPage() {
@@ -19,15 +19,16 @@ export function SettingsSourcesPage() {
   // AcoustID：需要用户自己的 API key（acoustid.org 免费申请）
   const [aidEnabled, setAidEnabled] = useState(false);
   const [aidKey, setAidKey] = useState("");
-  const [aidHint, setAidHint] = useState("");
   const [aidMsg, setAidMsg] = useState<string | null>(null);
   const aid = useQuery({ queryKey: ["acoustid-config"], queryFn: acoustidApi.config, retry: 0 });
-  const aidLoaded = aid.data !== undefined;
-  if (aidLoaded && aidMsg === null && aidHint === "" && aid.data!.key_hint) {
-    // 只在首次拿到数据时回填状态，避免覆盖用户正在输入的内容
-    setAidHint(aid.data!.key_hint);
-    setAidEnabled(aid.data!.enabled);
-  }
+  // 配置到手后只回填一次开关，避免覆盖用户正在输入的内容。
+  // 以前是渲染期 setState（React 19 会告警、且严格模式下重复执行），改成 effect。
+  const aidBackfilled = useRef(false);
+  useEffect(() => {
+    if (aidBackfilled.current || !aid.data) return;
+    aidBackfilled.current = true;
+    setAidEnabled(aid.data.enabled);
+  }, [aid.data]);
   const saveAid = async () => {
     try {
       await acoustidApi.save(aidEnabled, aidKey);
@@ -97,6 +98,17 @@ export function SettingsSourcesPage() {
     }
   };
 
+  // #496 验收 3：凭据要说清「这是哪一个、尾号多少、从哪来」。
+  // 以前 key_hint 被塞进 placeholder，与「留空表示不修改」叠在一起，看不出是谁的 token。
+  const tl = (key: string, vars?: Record<string, string | number>) => t(key, vars ?? {}, lang);
+  const dgLines = credentialLines(
+    dg.data,
+    tl,
+    t("Discogs token"),
+    t("个人 token（discogs.com → Settings → Developers）"),
+  );
+  const aidLines = credentialLines(aid.data, tl, t("AcoustID API key"), "API key");
+
   return (
     <SettingsShell
       active="sources"
@@ -107,14 +119,12 @@ export function SettingsSourcesPage() {
       }
     >
       <div className="form-section" data-testid="sources-list">
-        <h2>
-          {t("已启用的源", lang)}
-          <Hint text={t("关闭 MusicBrainz 后，/api/match 会直接告诉你「源已禁用」，不会静默返回空。", lang)} />
-        </h2>
+        <h2>{t("已启用的源", lang)}</h2>
         <p className="desc">
-          
           {t("每次匹配按源的可信度加权；精度来自你自己的抽检数据。")}
           {live ? t("（当前列表来自 /api/sources，开关即时保存）") : ""}
+          {/* 说明不再挂在 h2 里：问号按钮会进标题的可访问名，读屏会念成「已启用的源 问号」。 */}
+          <Hint text={t("关闭 MusicBrainz 后，/api/match 会直接告诉你「源已禁用」，不会静默返回空。", lang)} />
         </p>
 
         {(live ? list : []).map((s) => (
@@ -183,26 +193,24 @@ export function SettingsSourcesPage() {
         <input
           className="dlg-input"
           style={{ width: "100%", maxWidth: 420, marginBottom: 6 }}
-          placeholder={
-            dg.data?.key_hint
-              ? t("已保存 {h}，留空表示不修改", { h: dg.data.key_hint })
-              : t("个人 token（discogs.com → Settings → Developers）")
-          }
+          data-testid="discogs-token-input"
+          aria-label={t("Discogs token", lang)}
+          placeholder={dgLines.placeholder}
           value={dgToken}
           onChange={(e) => setDgToken(e.target.value)}
         />
+        {dgLines.summary && (
+          <div className="side-note" style={{ marginBottom: 6 }} data-testid="discogs-credential-summary">
+            {dgLines.summary}
+          </div>
+        )}
         <button className="btn btn-ghost" style={{ width: "100%", height: 26 }} onClick={() => void saveDg()}>
           {t("保存 Discogs 配置", lang)}
         </button>
         {dgMsg && <div className="side-note" style={{ marginTop: 6 }}>{dgMsg}</div>}
-        {dg.data?.source === "env" && (
-          <div className="side-note" style={{ marginTop: 6 }}>
-            {t("当前 token 来自环境变量/.env 预设；在这里填写并保存会以界面配置为准。", lang)}
-          </div>
-        )}
         {dg.data && !dg.data.has_key && (
           <div className="side-note" style={{ marginTop: 6 }}>
-            {t("还没配置 token：Discogs 会被跳过（不报错，也不会有建议）。", lang)}
+            {t("Discogs 还没有 token 时会被跳过：不报错，也不会有建议。", lang)}
           </div>
         )}
 
@@ -234,12 +242,13 @@ export function SettingsSourcesPage() {
           </button>
           {dgTest && <div className="side-note" style={{ marginTop: 6 }}>{dgTest}</div>}
         </div>
+      </div>
 
       <div className="form-section">
-        <h2>
-          {t("AcoustID 指纹查询", lang)}
-          <Hint text={t("用标准 Chromaprint 指纹向 acoustid.org 查询 MusicBrainz 录音 ID。需要免费 API key。", lang)} />
-        </h2>
+        <h2>{t("AcoustID 指纹查询", lang)}</h2>
+        <p className="desc">
+          {t("用标准 Chromaprint 指纹向 acoustid.org 查询 MusicBrainz 录音 ID。需要免费 API key。", lang)}
+        </p>
         <div className="row">
           <span className="label">{t("启用", lang)}</span>
           <div className="ctl">
@@ -248,19 +257,17 @@ export function SettingsSourcesPage() {
         </div>
         <div className="row">
           <span className="label">
-            API key
-            <small>
-              {aid.data?.source === "env"
-                ? t("当前 key 来自环境变量，保存后会以界面配置为准", lang)
-                : aid.data?.has_key
-                  ? t("留空表示不修改已保存的 key", lang)
-                  : t("还没配置 key：查询会直接返回「未配置」", lang)}
+            {t("API key", lang)}
+            <small data-testid="acoustid-credential-summary">
+              {aidLines.summary || t("正在读取已保存的 key…", lang)}
             </small>
           </span>
           <div className="ctl">
             <input
               className="dlg-input"
-              placeholder={aidHint ? t("已保存 {h}", { h: aidHint }) : "API key"}
+              data-testid="acoustid-key-input"
+              aria-label={t("AcoustID API key", lang)}
+              placeholder={aidLines.placeholder}
               value={aidKey}
               onChange={(e) => setAidKey(e.target.value)}
             />
@@ -270,7 +277,6 @@ export function SettingsSourcesPage() {
           </button>
         </div>
         {aidMsg && <div className="side-note">{aidMsg}</div>}
-      </div>
       </div>
     </SettingsShell>
   );

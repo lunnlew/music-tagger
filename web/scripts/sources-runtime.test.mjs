@@ -1,0 +1,145 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+import ts from "typescript";
+
+/**
+ * #496 验收 3：数据源页「凭据说清是哪一个」+ 桌面专属开关按运行形态呈现。
+ *
+ * 两个纯函数在 `src/api/client.ts`（与 libraryCountsView 同一位置，那里已有先例）。
+ * 断言的是**页面会拿到的文案与禁用态**，不是源码形状：
+ *   - 凭据三档：没配置 / 已保存（界面）/ 已保存（环境变量）各给不同说明与 placeholder；
+ *   - 桌面专属开关：网页版禁用且给理由，桌面端不禁用。
+ *
+ * client.ts 是 .ts，node 直接 import 会报 ERR_UNKNOWN_FILE_EXTENSION；
+ * 沿用 match-trust.test.mjs 的做法：用仓库已声明的 typescript 编译成 CJS 再 require。
+ * 这两个函数在 base 上不存在，直接调用会 TypeError —— 父提交红即由此而来。
+ */
+
+const WEB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const SRC = path.join(WEB, "src");
+const OUT = path.join(WEB, ".tmp", "sources-runtime-test");
+
+function compileClient() {
+  fs.rmSync(OUT, { recursive: true, force: true });
+  const program = ts.createProgram([path.join(SRC, "api", "client.ts")], {
+    outDir: OUT,
+    rootDir: SRC,
+    module: ts.ModuleKind.CommonJS,
+    target: ts.ScriptTarget.ES2022,
+    jsx: ts.JsxEmit.ReactJSX,
+    esModuleInterop: true,
+    skipLibCheck: true,
+    noEmitOnError: false,
+    strict: true,
+    noUnusedLocals: true,
+    noUnusedParameters: true,
+    noFallthroughCasesInSwitch: true,
+    isolatedModules: true,
+  });
+  const emitted = program.emit();
+  const diagnostics = [
+    ...program.getSyntacticDiagnostics(),
+    ...program.getSemanticDiagnostics(),
+    ...emitted.diagnostics,
+  ];
+  if (diagnostics.length) {
+    throw new Error(
+      "client.ts 编译失败：\n" +
+        ts.formatDiagnosticsWithColorAndContext(diagnostics, {
+          getCanonicalFileName: (f) => f,
+          getCurrentDirectory: () => SRC,
+          getNewLine: () => "\n",
+        }),
+    );
+  }
+  fs.writeFileSync(path.join(OUT, "package.json"), JSON.stringify({ type: "commonjs" }), "utf8");
+  return path.join(OUT, "api", "client.js");
+}
+
+const require = createRequire(import.meta.url);
+
+/** identity t + `{n}` 插值：中文是源语言，断言看到的 key 就是渲染文案。 */
+const t = (key, vars) => {
+  let out = key;
+  if (vars) for (const [k, v] of Object.entries(vars)) out = out.split(`{${k}}`).join(String(v));
+  return out;
+};
+
+const LABEL = "Discogs token";
+const MISSING = "个人 token（discogs.com → Settings → Developers）";
+
+test("#496 凭据：没配置时说明怎么填，不留「看不出是哪一个」的空说明", () => {
+  const client = require(compileClient());
+  const lines = client.credentialLines(
+    { has_key: false, key_hint: "", source: "db" },
+    t,
+    LABEL,
+    MISSING,
+  );
+  assert.equal(lines.state, "missing");
+  assert.equal(lines.tail, "", "没有凭据时没有尾号可显示");
+  assert.equal(lines.placeholder, MISSING, "没配置时 placeholder 指向获取方式");
+  assert.match(lines.summary, new RegExp(LABEL), "说明里必须点名是哪一个凭据");
+  assert.doesNotMatch(lines.summary, /尾号 \./, "没配置时不得假装有尾号");
+});
+
+test("#496 凭据：界面配置的已保存值显示尾号与来源，placeholder 只回答「要不要改」", () => {
+  const client = require(compileClient());
+  const lines = client.credentialLines(
+    { has_key: true, key_hint: "…JXPW", source: "db" },
+    t,
+    LABEL,
+    MISSING,
+  );
+  assert.equal(lines.state, "saved-ui");
+  assert.equal(lines.tail, "…JXPW");
+  assert.match(lines.summary, /…JXPW/, "尾号要出现在说明行里");
+  assert.match(lines.summary, /界面配置/, "来源必须写明");
+  assert.doesNotMatch(lines.summary, /覆盖/, "界面配置不需要再解释「谁覆盖谁」");
+  assert.match(lines.placeholder, /留空/, "placeholder 只提示留空的语义");
+  assert.match(lines.placeholder, new RegExp(LABEL));
+});
+
+test("#496 凭据：来自环境变量时额外说明「在这里保存会以界面为准」", () => {
+  const client = require(compileClient());
+  const lines = client.credentialLines(
+    { has_key: true, key_hint: "…abcd", source: "env" },
+    t,
+    LABEL,
+    MISSING,
+  );
+  assert.equal(lines.state, "saved-env");
+  assert.match(lines.summary, /环境变量/, "必须区分环境变量来源");
+  assert.match(lines.summary, /界面配置为准/, "否则用户不知道改哪个才算数");
+});
+
+test("#496 凭据：接口还没回来时不写假说明（加载态无文案）", () => {
+  const client = require(compileClient());
+  const lines = client.credentialLines(undefined, t, LABEL, MISSING);
+  assert.equal(lines.state, "loading");
+  assert.equal(lines.summary, "", "加载中不得先写「还没配置」——那会被读成结论");
+  assert.equal(lines.tail, "");
+});
+
+test("#496 凭据：没有尾号（key 太短）时也不输出空尾号", () => {
+  const client = require(compileClient());
+  const lines = client.credentialLines({ has_key: true, key_hint: "", source: "db" }, t, LABEL, MISSING);
+  assert.equal(lines.tail, "…", "回退成省略号，而不是空白");
+  assert.doesNotMatch(lines.summary, /尾号\s*·/, "不能出现「尾号 ·」这种空值拼接");
+});
+
+test("#496 桌面专属：网页版禁用并说明原因，桌面端保持可改", () => {
+  const client = require(compileClient());
+  const web = client.desktopOnlyState(false, t);
+  assert.equal(web.disabled, true, "网页版不能点：点了只写一个没人读的 localStorage");
+  assert.match(web.note, /仅桌面端生效/, "禁用必须给理由，不能只是变灰");
+  assert.match(web.note, /网页版/, "理由要说清是运行形态问题");
+
+  const desktop = client.desktopOnlyState(true, t);
+  assert.equal(desktop.disabled, false, "桌面端必须能改");
+  assert.equal(desktop.note, "", "桌面端不需要这条说明");
+});

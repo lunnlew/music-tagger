@@ -7,6 +7,7 @@ import { getLang, setLang, type Lang } from "../../i18n";
 import { backupApi, systemApi } from "../../api/client";
 import { getDensity, getTheme, setDensity, setTheme, type Density, type ThemeMode } from "../../theme";
 import { inTauri, invokeTauri, type UpdateInfo } from "../../lib/tauri";
+import { desktopOnlyState } from "../../api/client";
 
 const readPref = (k: string, fallback: string) => localStorage.getItem(k) ?? fallback;
 const writePref = (k: string, v: string) => localStorage.setItem(k, v);
@@ -74,6 +75,8 @@ export function SettingsGeneralPage() {
 
   const bytes = backups.data?.files.reduce((s, f) => s + f.bytes, 0) ?? 0;
   const last = backups.data?.files[0];
+  // 桌面专属开关（开机自启 / 托盘 / 单实例）：网页版禁用并说明原因，见 desktopOnly.ts。
+  const startup = desktopOnlyState(inTauri(), (key) => t(key, lang));
 
   return (
     <SettingsShell
@@ -136,24 +139,46 @@ export function SettingsGeneralPage() {
         </div>
       </div>
 
-      <div className="form-section">
+      <div className="form-section" data-testid="settings-startup">
         <h2>{t("启动", lang)}</h2>
+        {/* #496 验收 3：这三项只在 Tauri 壳里由 Rust 侧读取，网页版写了也没人读。
+            以前照样可点，用户以为改了、实际什么都不发生 —— 现在禁用并写明原因。 */}
+        {startup.note && (
+          <p className="desc" data-testid="settings-startup-web-note">
+            {startup.note}
+          </p>
+        )}
         <div className="row">
           <span className="label">{t("开机自启", lang)}<small>{t("桌面端生效", lang)}</small></span>
           <div className="ctl">
-            <Switch on={autostart} label={t("开机自启")} onChange={(v) => toggle("mt.autostart", v, setAutostart)} />
+            <Switch
+              on={autostart}
+              label={t("开机自启")}
+              disabled={startup.disabled}
+              onChange={(v) => toggle("mt.autostart", v, setAutostart)}
+            />
           </div>
         </div>
         <div className="row">
           <span className="label">{t("关闭窗口时最小化到托盘", lang)}<small>{t("桌面端生效")}</small></span>
           <div className="ctl">
-            <Switch on={tray} label={t("最小化到托盘")} onChange={(v) => toggle("mt.tray", v, setTray)} />
+            <Switch
+              on={tray}
+              label={t("最小化到托盘")}
+              disabled={startup.disabled}
+              onChange={(v) => toggle("mt.tray", v, setTray)}
+            />
           </div>
         </div>
         <div className="row">
           <span className="label">{t("单实例", lang)}<small>{t("桌面端生效")}</small></span>
           <div className="ctl">
-            <Switch on={single} label={t("单实例")} onChange={(v) => toggle("mt.single", v, setSingle)} />
+            <Switch
+              on={single}
+              label={t("单实例")}
+              disabled={startup.disabled}
+              onChange={(v) => toggle("mt.single", v, setSingle)}
+            />
           </div>
           <span className="val">{t("第二次启动会唤醒已有窗口")}</span>
         </div>
