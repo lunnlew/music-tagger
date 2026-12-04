@@ -226,7 +226,15 @@ export function fillTab(template: string, n: number | null, empty: string): stri
  * 判据是它自己那套指标里至少有一个数：扫描看 audio/added/unchanged，
  * 刮削看 applied/failed，整理看 moved/failed……都不需要另立一张表。
  * 0 也算有结果（「跑了，结果为零」），没有 payload 或 payload 不是 JSON 才算无结果。
+ *
+ * `purged` 是唯一的例外：回收区清理（`trash-purge`）的报告是
+ * `{purged, errors}`，而它的展示口径暂时沿用整理那套（moved/skipped/failed），
+ * 于是「刚清完 3 首」在 `jobStats` 里一个数都没有。只按展示口径判，就会把这条
+ * 刚干完活的任务当成「没跑过」跳过——默认焦点落到更早的任务上。
+ * 这里单独认一下它的计数，**不动展示口径**（那是另一条线的事）。
  */
+const RESULT_KEYS_OUTSIDE_STATS = ["purged"];
+
 export function jobHasReport(job: Pick<JobRow, "payload" | "kind">): boolean {
   if (!job.payload) return false;
   let rep: Record<string, unknown> | null = null;
@@ -236,7 +244,8 @@ export function jobHasReport(job: Pick<JobRow, "payload" | "kind">): boolean {
   } catch {
     return false;
   }
-  return jobStats(job.kind, rep).some((s) => s.value != null);
+  if (jobStats(job.kind, rep).some((s) => s.value != null)) return true;
+  return RESULT_KEYS_OUTSIDE_STATS.some((k) => typeof rep?.[k] === "number");
 }
 
 /**

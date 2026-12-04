@@ -86,3 +86,12 @@ test("jobHasReport 只认本任务那套指标，不认别的字段", () => {
   assert.equal(mod.jobHasReport(job(1, "done", "organize", { moved: 3 })), true);
   assert.equal(mod.jobHasReport(job(1, "done", "scan", undefined)), false);
 });
+
+test("回收区清理刚跑完时留在焦点上（purged 不在它的展示口径里，但有结果）", () => {
+  // 后端 organize.rs 的清理报告是 {purged, errors}；展示口径暂时沿用整理那套
+  // （moved/skipped/failed），一个数都对不上。若按口径判，刚清完 3 首会被跳过。
+  const purge = { id: 40, status: "done", kind: "trash-purge", payload: JSON.stringify({ purged: 3, errors: [] }), error: null };
+  const jobs = [purge, job(39, "done", "scan", { audio: 10, added: 10 })];
+  assert.equal(mod.jobHasReport(purge), true);
+  assert.equal(mod.pickFocusJob(jobs)?.id, 40);
+});
