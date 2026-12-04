@@ -1871,4 +1871,6 @@ Object.assign(EN, {
   "这一批清理回收区里已过保存期的条目，会真删除文件。": "This batch purges expired items from the recycle area and really deletes the files.",
   "写文件任务会改动音频文件；写盘前留快照，可以回退。": "A write-file job modifies the audio files; a snapshot is taken first, so it can be reverted.",
   "清理任务会真删除回收区里的文件，删掉后不能从回收区恢复。": "A purge job really deletes files from the recycle area; once deleted they cannot be restored from it.",
+  "这一批按模板移动/改名音频文件；移动前留快照，可以撤销。": "This batch moves/renames audio files by the template; a snapshot is taken first, so it can be undone.",
+  "这一批给曲目补封面；勾了「写入音频」时会改动音频文件。": "This batch fills in cover art; if “write into audio” was checked, the audio files are modified.",
 });

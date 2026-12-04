@@ -42,6 +42,7 @@ const KIND_LABEL: Record<string, string> = {
   "cover-fill": "补封面",
   "import-apply": "导入",
   "trash-purge": "清理回收站",
+  "write-file": "写入文件",
   "organize-apply": "整理归档",
   "organize-reverse": "撤销整理",
   fingerprint: "指纹计算",
@@ -286,7 +287,11 @@ export function JobsPage() {
           ? t("这一批把你确认过的标签刷进音频文件。写盘前留快照，可以回退。")
           : jobFamily(shown.kind) === "purge"
             ? t("这一批清理回收区里已过保存期的条目，会真删除文件。")
-            : t("结果只写进数据库，不会改动你的音频文件。")
+            : jobFamily(shown.kind) === "organize"
+              ? t("这一批按模板移动/改名音频文件；移动前留快照，可以撤销。")
+              : shown.kind === "cover-fill"
+                ? t("这一批给曲目补封面；勾了「写入音频」时会改动音频文件。")
+                : t("结果只写进数据库，不会改动你的音频文件。")
     : jobsFailed
       ? t("任务列表没取到：这不是「没有任务」，是这次请求失败了。")
       : t("还没有任务。在曲库点一次「扫描」，任务就会出现在这里。");

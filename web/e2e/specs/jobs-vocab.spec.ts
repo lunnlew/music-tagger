@@ -34,24 +34,61 @@ const job = (id: number, kind: string, payload: Record<string, unknown>): StubJo
   payload: JSON.stringify(payload),
 });
 
+/** 打开 /jobs 并让任务列表返回给定的几条任务。 */
+async function stubJobs(page: import("playwright/test").Page, items: StubJob[]) {
+  const jobsPattern = "**/api/jobs";
+  await page.route(jobsPattern, (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ items }),
+    });
+  });
+  await page.goto("/jobs");
+  await tid(page, "app-shell").waitFor({ state: "visible" });
+  return jobsPattern;
+}
+
 test.describe("#512 任务中心口径对齐 payload", () => {
+  test("[OL-24:ops-no-dash] 取不到数时操作区写「无结果」，不写破折号、也不谎报 0", async ({
+    page,
+  }) => {
+    // 任务行没记总数（total=0），payload 里也没有 failed：两个数都取不到。
+    // base 上这里写「这一批 — 首」和「只重试失败的 — 首」（#512 第 2 条）。
+    const stub: StubJob = {
+      id: 9103,
+      kind: "scrape-batch",
+      status: "done",
+      progress: 0,
+      total: 0,
+      error: null,
+      created_at: 1_700_000_100,
+      payload: null,
+    };
+    const jobsPattern = await stubJobs(page, [stub]);
+
+    const range = page.locator(".ops .range");
+    await expect(range).toContainText("这一批");
+    await expect(range).not.toContainText("—");
+    await expect(range).not.toContainText("0 首");
+
+    // 重试按钮：取不到失败数 → 文案写「无结果」且禁用（不能拿破折号冒充数字）
+    const retry = tid(page, "job-retry");
+    await expect(retry).toBeVisible();
+    await expect(retry).toContainText("无结果");
+    await expect(retry).not.toContainText("—");
+    await expect(retry).toBeDisabled();
+
+    await page.unroute(jobsPattern);
+  });
+
   test("[OL-24:write-file-vocab] 写文件任务写「写入文件 / 失败」，不写「找到匹配 / 没找到」", async ({
     page,
   }) => {
     // 后端 routes/writefile.rs 的 payload
     const stub = job(9101, "write-file", { written: 4, noop: 1, skipped: 2, failed: 3, errors: [] });
-    const jobsPattern = "**/api/jobs";
-    await page.route(jobsPattern, (route) => {
-      if (route.request().method() !== "GET") return route.fallback();
-      return route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({ items: [stub] }),
-      });
-    });
-
-    await page.goto("/jobs");
-    await tid(page, "app-shell").waitFor({ state: "visible" });
+    const jobsPattern = await stubJobs(page, [stub]);
 
     // 先断言**词表**（base 上这里是刮削那套词：找到匹配 / 没找到），
     // 这样基线红是行为差异，不是「找不到新 testid」。
@@ -66,6 +103,18 @@ test.describe("#512 任务中心口径对齐 payload", () => {
     await expect(tid(page, "job-stat-skipped")).toHaveText("2");
     await expect(tid(page, "job-stat-failed")).toHaveText("3");
 
+    // 右栏明细格（resultItems）也走同一套词：四格都在，一个都不掉
+    const cells = page.locator(".jobs-cells");
+    await expect(cells).toContainText("写入文件");
+    await expect(cells).toContainText("无需改动");
+    await expect(cells).toContainText("跳过");
+    await expect(cells).toContainText("失败");
+    await expect(cells).not.toContainText("找到匹配");
+
+    // 标题不能露出后端 kind 原文（KIND_LABEL 里必须有 write-file）
+    await expect(page.locator(".jobs-result h1")).not.toContainText("write-file");
+    await expect(page.locator(".jobs-result h1")).toContainText("写入文件");
+
     // 摘要也不能说「结果只写进数据库，不会改动你的音频文件」——这个任务就是在改音频文件
     await expect(page.locator(".jobs-lead")).not.toContainText(/不会改动你的音频文件/);
     await expect(page.locator(".jobs-lead")).toContainText(/音频文件/);
@@ -78,18 +127,7 @@ test.describe("#512 任务中心口径对齐 payload", () => {
   }) => {
     // 后端 routes/organize.rs 的 trash-purge payload（errors 是字符串列表）
     const stub = job(9102, "trash-purge", { purged: 3, errors: ["music/a.flac: 权限不足"] });
-    const jobsPattern = "**/api/jobs";
-    await page.route(jobsPattern, (route) => {
-      if (route.request().method() !== "GET") return route.fallback();
-      return route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({ items: [stub] }),
-      });
-    });
-
-    await page.goto("/jobs");
-    await tid(page, "app-shell").waitFor({ state: "visible" });
+    const jobsPattern = await stubJobs(page, [stub]);
 
     // 词表先行（base 上 trash-purge 被当成整理：四格是移动/跳过/失败/冲突，且全「无结果」）
     const stats = page.locator(".jobs-stats");
@@ -100,6 +138,11 @@ test.describe("#512 任务中心口径对齐 payload", () => {
     await expect(tid(page, "job-stat-purged")).toHaveText("3");
     // errors 是列表：明细条数按条数算，不是「无结果」
     await expect(tid(page, "job-stat-errors")).toHaveText("1");
+
+    // 右栏明细：清理任务不能只剩「已清理」，失败那一项掉了就等于把异常藏起来
+    const cells = page.locator(".jobs-cells");
+    await expect(cells).toContainText("已清理");
+    await expect(cells).toContainText("失败");
 
     // 摘要：清理会真删文件，不能说「不会改动你的音频文件」
     await expect(page.locator(".jobs-lead")).not.toContainText(/不会改动你的音频文件/);
