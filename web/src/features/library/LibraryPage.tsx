@@ -18,6 +18,7 @@ import { tracksEmptyCopy, type SmartFilter } from "./Sidebar";
 import { TrackTable } from "./TrackTable";
 import { QueueBar } from "./QueueBar";
 import { BatchBar } from "./BatchBar";
+import { confirmDialog } from "../../components/Dialog";
 
 
 /**
@@ -511,6 +512,20 @@ export function LibraryPage() {
 
   /** 补封面：真跑。后台任务轮询进度，界面能看见补到第几张。 */
   const doFillCoverRun = async () => {
+    // 勾了「写入音频」= 这次会让很多音频文件被改动 → 先确认（#487 验收 1）。
+    // 没勾时只写封面库、不动音频文件，走的是预览 + 显式「执行」两步，不再叠弹窗。
+    if (covEmbed) {
+      const ok = await confirmDialog({
+        title: t("补封面并写入音频"),
+        body: t(
+          "这次补封面会给每首内嵌封面，会逐个改动音频文件（约 {n} 首）。写盘前会先留快照，可回退。",
+          { n: covPreview?.applied ?? 0 },
+        ),
+        okText: t("继续"),
+        danger: true,
+      });
+      if (!ok) return;
+    }
     setCovBusy(true);
     try {
       const r = await coverApi.fill({

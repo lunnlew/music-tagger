@@ -91,6 +91,47 @@ export async function runWriteFile(
   return { confirmed: true, jobId: job_id, written };
 }
 
+/**
+ * 除「写入文件」之外的落盘动作（封面写音频等）的统一确认闸（#487 验收 1）。
+ *
+ * 与 `runWriteFile` 同口径：**用户取消就一个副作用都不发生**。
+ * 区别只在这里的动作是单个请求、没有后台作业，所以闸只需要「确认 + 执行」两步。
+ * 依赖与动作都由调用点注入，语义因此可被独立钉住；接线层由 e2e 钉（#527 R1）。
+ */
+export interface ConfirmGateDeps {
+  /** 确认框（生产传入 confirmDialog）；返回 false = 用户取消 */
+  confirm: (o: ConfirmOpts) => Promise<boolean>;
+}
+
+export interface ConfirmGateInput {
+  title: string;
+  body: string;
+  okText?: string;
+  danger?: boolean;
+}
+
+export interface ConfirmGateOutcome {
+  confirmed: boolean;
+}
+
+/** 先确认再动作。取消 → `confirmed:false` 且 `action` 一次都不调用；
+ *  `action` 抛错原样向上抛（调用点已有 try/catch 负责报错）。 */
+export async function runConfirmedAction(
+  deps: ConfirmGateDeps,
+  input: ConfirmGateInput,
+  action: () => Promise<void>,
+): Promise<ConfirmGateOutcome> {
+  const ok = await deps.confirm({
+    title: input.title,
+    body: input.body,
+    okText: input.okText,
+    danger: input.danger,
+  });
+  if (!ok) return { confirmed: false };
+  await action();
+  return { confirmed: true };
+}
+
 type State =
   | { kind: "confirm"; opts: ConfirmOpts; resolve: (v: boolean) => void }
   | { kind: "form"; opts: FormOpts; resolve: (v: Record<string, string> | null) => void };

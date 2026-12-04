@@ -160,3 +160,70 @@ test("apply 抛错：异常向上抛给调用点，不吞成「已取消」", as
   };
   await assert.rejects(() => dialog.runWriteFile(deps, input([7])), /后端不可达/);
 });
+
+// ---------------------------------------------------------------------------
+// #487 验收 1 的其余落盘入口（封面写音频等）走同一个闸：runConfirmedAction。
+// 这里钉住「取消 = 动作一次都不执行」这条语义；接线（页面真的接上闸）由
+// e2e/specs/covers.spec.ts 的 [OL-22:cover-confirm-*] 钉，两边不要互相替代。
+// ---------------------------------------------------------------------------
+
+const coverInput = {
+  title: "写入音频",
+  body: "把封面内嵌进音频文件？会改动音频文件本身；写盘前会先留快照，可回退。",
+  okText: "写入音频",
+};
+
+/** 假依赖：记录确认调用与动作执行次数。 */
+function gateRecorder({ confirm = true } = {}) {
+  const calls = { confirm: [], actions: 0 };
+  return {
+    calls,
+    deps: {
+      confirm: async (opts) => {
+        calls.confirm.push(opts);
+        return confirm;
+      },
+    },
+    action: async () => {
+      calls.actions += 1;
+    },
+  };
+}
+
+test("落盘确认闸：用户取消 → 动作一次都不执行", async () => {
+  const r = gateRecorder({ confirm: false });
+  const out = await dialog.runConfirmedAction(r.deps, coverInput, r.action);
+
+  assert.equal(r.calls.confirm.length, 1, "必须先问一次");
+  assert.equal(r.calls.actions, 0, "取消后动作不能执行——这就是「不落盘」");
+  assert.deepEqual(out, { confirmed: false });
+});
+
+test("落盘确认闸：确认 → 动作恰好执行一次", async () => {
+  const r = gateRecorder();
+  const out = await dialog.runConfirmedAction(r.deps, coverInput, r.action);
+
+  assert.equal(r.calls.actions, 1, "确认后动作恰好一次（不多不少）");
+  assert.deepEqual(out, { confirmed: true });
+});
+
+test("落盘确认闸：确认框拿到调用方给的标题/正文/确认按钮文案", async () => {
+  const r = gateRecorder();
+  await dialog.runConfirmedAction(r.deps, coverInput, r.action);
+
+  assert.equal(r.calls.confirm[0].title, coverInput.title);
+  assert.equal(r.calls.confirm[0].body, coverInput.body);
+  assert.equal(r.calls.confirm[0].okText, coverInput.okText);
+});
+
+test("落盘确认闸：动作抛错原样上抛，不吞成「已取消」", async () => {
+  const deps = { confirm: async () => true };
+  await assert.rejects(
+    () =>
+      dialog.runConfirmedAction(deps, coverInput, async () => {
+        throw new Error("后端不可达");
+      }),
+    /后端不可达/,
+  );
+});
+
