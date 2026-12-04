@@ -203,6 +203,41 @@ test("写文件任务用自己的词：写入失败不能显示成「没找到�
   assert.equal(m.statTone("failed"), "fail", "写入失败要给失败色，不能是中性");
 });
 
+test("新两族的指标配色按语义给：失败红、完成绿、无需改动灰", () => {
+  // 只按语义给色，不按位置——否则「失败」跟着格子位置变红/变中性（验证 r2 反例 1）
+  assert.equal(m.statTone("errors"), "fail", "清理失败必须红，不能被当成普通数字");
+  assert.equal(m.statTone("written"), "ok", "写入成功给完成色");
+  assert.equal(m.statTone("purged"), "ok", "已清理给完成色");
+  assert.equal(m.statTone("noop"), "wait", "无需改动是中性/等待色，不是失败也不是成功");
+});
+
+test("结果区摘要必须说清这类任务会不会动音频文件", () => {
+  // 通用兜底「结果只写进数据库，不会改动你的音频文件」对这几类都是假话（#512 第 3 条）
+  const moves = [m.jobLeadKey("organize-apply"), m.jobLeadKey("organize-reverse")];
+  for (const key of moves) {
+    assert.match(key, /移动|撤销|改名/, "整理会移动/改名音频文件，摘要要说出来");
+    assert.doesNotMatch(key, /不会改动你的音频文件/, "整理任务不能说「不会改动音频文件」");
+  }
+  const cover = m.jobLeadKey("cover-fill");
+  assert.match(cover, /封面/);
+  assert.doesNotMatch(cover, /不会改动你的音频文件/, "勾了「写入音频」的补封面会改音频文件");
+
+  // 写文件 / 清理各自的说法
+  assert.doesNotMatch(m.jobLeadKey("write-file"), /不会改动你的音频文件/);
+  assert.match(m.jobLeadKey("write-file"), /快照|回退/);
+  assert.doesNotMatch(m.jobLeadKey("trash-purge"), /不会改动你的音频文件/);
+  assert.match(m.jobLeadKey("trash-purge"), /删除/);
+
+  // 真正只写库的任务仍然要给出这个承诺（别为了改而改）
+  assert.match(m.jobLeadKey("scrape-batch"), /不会改动你的音频文件/);
+  assert.match(m.jobLeadKey("scan"), /不会改动你的音频文件/);
+
+  // 右栏空态同口径
+  assert.match(m.jobEmptyNoteKey("write-file"), /改动音频文件/);
+  assert.match(m.jobEmptyNoteKey("trash-purge"), /删除/);
+  assert.match(m.jobEmptyNoteKey("scrape-batch"), /不会改动你的音频文件/);
+});
+
 test("回收区清理用自己的词：已清理/失败，四格不再全是「无结果」", () => {
   // 后端 routes/organize.rs 的 trash-purge payload：purged / errors[]
   const stats = m.jobStats("trash-purge", { purged: 3, errors: ["D:\\a: 权限不足"] });

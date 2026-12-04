@@ -51,6 +51,18 @@ async function stubJobs(page: import("playwright/test").Page, items: StubJob[]) 
 }
 
 test.describe("#512 任务中心口径对齐 payload", () => {
+  test("[OL-24:lead-organize] 整理任务不再自称「不会改动音频文件」", async ({ page }) => {
+    // issue #512 只点名 write-file / trash-purge；整理（真的移动/改名）是同一条兜底文案的另一处假话
+    const stub = job(9104, "organize-apply", { moved: 5, skipped: 1, failed: 0, conflicts: 0 });
+    const jobsPattern = await stubJobs(page, [stub]);
+
+    const lead = page.locator(".jobs-lead");
+    await expect(lead).not.toContainText(/不会改动你的音频文件/);
+    await expect(lead).toContainText(/移动|改名/);
+
+    await page.unroute(jobsPattern);
+  });
+
   test("[OL-24:ops-no-dash] 取不到数时操作区写「无结果」，不写破折号、也不谎报 0", async ({
     page,
   }) => {
@@ -111,6 +123,9 @@ test.describe("#512 任务中心口径对齐 payload", () => {
     await expect(cells).toContainText("失败");
     await expect(cells).not.toContainText("找到匹配");
 
+    // 配色按语义：写文件失败那格是 fail 色，不是中性
+    await expect(tid(page, "job-stat-failed").locator("..")).toHaveClass(/fail/);
+
     // 标题不能露出后端 kind 原文（KIND_LABEL 里必须有 write-file）
     await expect(page.locator(".jobs-result h1")).not.toContainText("write-file");
     await expect(page.locator(".jobs-result h1")).toContainText("写入文件");
@@ -143,6 +158,9 @@ test.describe("#512 任务中心口径对齐 payload", () => {
     const cells = page.locator(".jobs-cells");
     await expect(cells).toContainText("已清理");
     await expect(cells).toContainText("失败");
+
+    // 配色按语义：清理失败那格是 fail 色
+    await expect(tid(page, "job-stat-errors").locator("..")).toHaveClass(/fail/);
 
     // 摘要：清理会真删文件，不能说「不会改动你的音频文件」
     await expect(page.locator(".jobs-lead")).not.toContainText(/不会改动你的音频文件/);

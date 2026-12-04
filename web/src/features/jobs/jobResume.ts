@@ -278,6 +278,38 @@ export function jobHasReport(job: Pick<JobRow, "payload" | "kind">): boolean {
 }
 
 /**
+ * 结果区那句摘要：必须说清这类任务**会不会动音频文件**。
+ *
+ * 原来所有非扫描/非刮削任务都套「结果只写进数据库，不会改动你的音频文件」——
+ * 对整理（移动/改名）、写文件（刷盘）、清理回收站（真删）、勾了「写入音频」的补封面
+ * 都是假话（#512 第 3 条）。这里按 kind 收敛成一张表，页面只负责取文案，
+ * 加新一族时也只有这一处要改。
+ *
+ * 返回 i18n key（中文原文）；带 `{n}` 的模板由调用方填数。
+ */
+export function jobLeadKey(kind: string): string {
+  if (kind === "scan") return "这一批扫描音乐文件夹入库。只读取文件，不会改动你的音频文件。";
+  if (kind.startsWith("scrape") || kind === "fingerprint") {
+    return "这一批给 {n} 首曲目找标签。结果只写进数据库，不会改动你的音频文件。";
+  }
+  if (jobFamily(kind) === "write") return "这一批把你确认过的标签刷进音频文件。写盘前留快照，可以回退。";
+  if (jobFamily(kind) === "purge") return "这一批清理回收区里已过保存期的条目，会真删除文件。";
+  if (jobFamily(kind) === "organize") return "这一批按模板移动/改名音频文件；移动前留快照，可以撤销。";
+  if (kind === "cover-fill") return "这一批给曲目补封面；勾了「写入音频」时会改动音频文件。";
+  return "结果只写进数据库，不会改动你的音频文件。";
+}
+
+/**
+ * 右栏空态那句补充说明，与 `jobLeadKey` 同口径：不谎称「不会改动音频文件」。
+ * 返回 i18n key（中文原文）。
+ */
+export function jobEmptyNoteKey(kind: string): string {
+  if (jobFamily(kind) === "write") return "写文件任务会改动音频文件；写盘前留快照，可以回退。";
+  if (jobFamily(kind) === "purge") return "清理任务会真删除回收区里的文件，删掉后不能从回收区恢复。";
+  return "结果只写进数据库，不会改动你的音频文件。";
+}
+
+/**
  * 默认选中哪个任务（#498 验收 1）：运行中/排队 → 最近一条**有结论的** → 最新一条。
  *
  * 原来直接取 `jobs[0]`（最新一条）。新任务（尤其刚建库的扫描）可能还没有任何

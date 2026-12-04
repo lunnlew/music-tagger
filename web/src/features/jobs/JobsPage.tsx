@@ -10,6 +10,8 @@ import {
   canResumeJob,
   fillTab,
   jobFamily,
+  jobEmptyNoteKey,
+  jobLeadKey,
   jobStatText,
   jobStats,
   jobTabs,
@@ -275,23 +277,12 @@ export function JobsPage() {
   const c = countsQ.data;
 
   const lead = shown
-    ? shown.kind === "scan"
-      ? t("这一批扫描音乐文件夹入库。只读取文件，不会改动你的音频文件。")
-      : shown.kind.startsWith("scrape") || shown.kind === "fingerprint"
-        ? t(
-            "这一批给 {n} 首曲目找标签。结果只写进数据库，不会改动你的音频文件。",
-            { n: (shown.total || c?.missing || 0).toLocaleString("zh-CN") },
-            lang,
-          )
-        : jobFamily(shown.kind) === "write"
-          ? t("这一批把你确认过的标签刷进音频文件。写盘前留快照，可以回退。")
-          : jobFamily(shown.kind) === "purge"
-            ? t("这一批清理回收区里已过保存期的条目，会真删除文件。")
-            : jobFamily(shown.kind) === "organize"
-              ? t("这一批按模板移动/改名音频文件；移动前留快照，可以撤销。")
-              : shown.kind === "cover-fill"
-                ? t("这一批给曲目补封面；勾了「写入音频」时会改动音频文件。")
-                : t("结果只写进数据库，不会改动你的音频文件。")
+    ? t(
+        jobLeadKey(shown.kind),
+        // 只有刮削那套模板带 {n}；其余模板没有占位符，多给一个变量也无副作用
+        { n: (shown.total || c?.missing || 0).toLocaleString("zh-CN") },
+        lang,
+      )
     : jobsFailed
       ? t("任务列表没取到：这不是「没有任务」，是这次请求失败了。")
       : t("还没有任务。在曲库点一次「扫描」，任务就会出现在这里。");
@@ -548,13 +539,7 @@ export function JobsPage() {
                           {isActive(sel) ? t("任务正在跑，结束后这里会显示结果统计。") : t("这个任务没有结果统计。")}
                         </div>
                         {/* 写文件 / 清理不是「只写数据库」：前者改音频文件，后者真删文件 */}
-                        <div className="d">
-                          {sel && jobFamily(sel.kind) === "write"
-                            ? t("写文件任务会改动音频文件；写盘前留快照，可以回退。")
-                            : sel && jobFamily(sel.kind) === "purge"
-                              ? t("清理任务会真删除回收区里的文件，删掉后不能从回收区恢复。")
-                              : t("结果只写进数据库，不会改动你的音频文件。")}
-                        </div>
+                        <div className="d">{t(jobEmptyNoteKey(sel?.kind ?? ""))}</div>
                       </div>
                     </div>
                   )
