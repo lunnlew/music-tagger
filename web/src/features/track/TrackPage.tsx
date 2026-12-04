@@ -388,15 +388,29 @@ export function TrackPage() {
     setScrape((s) => ({ ...s, busy: true, msg: null }));
     try {
       const r = await scrapeApi.propose(raw, undefined, force);
-      if (!r.ok) {
-        setScrape({ busy: false, score: r.score ?? null, items: [], msg: r.message ?? r.reason ?? t("没有可用建议", lang) });
+      const items = r.proposals ?? [];
+      const why = r.message ?? r.reason ?? "";
+      // ok=false 且没有建议：说明这次查询没进复核队列，界面上必须写清原因
+      // （#493 验收 1 后半：用户要能看到「为什么没进复核」）。
+      if (!r.ok && items.length === 0) {
+        setScrape({
+          busy: false,
+          score: r.score ?? null,
+          items: [],
+          msg: (t("未进复核：", lang) + why) || t("没有可用建议", lang),
+        });
         return;
       }
       setScrape({
         busy: false,
-        score: r.acoustid?.score ?? null,
-        items: r.proposals ?? [],
-        msg: (r.proposals ?? []).length === 0 ? t("与 MusicBrainz 一致，无需修改", lang) : null,
+        score: r.acoustid?.score ?? r.score ?? null,
+        items,
+        msg:
+          items.length === 0
+            ? t("与 MusicBrainz 一致，无需修改", lang)
+            : !r.ok
+              ? t("已进复核，不会自动写入：", lang) + why
+              : null,
       });
     } catch (e) {
       setScrape({
@@ -692,6 +706,13 @@ export function TrackPage() {
           <div className="tp-cmp">
             <div className="tp-section">
               <div className="t">{t("当前值 vs 建议值", lang)}</div>
+              {/* #493：这次查询「进复核」还是「没进复核」必须写出来，
+                  否则低置信/侧车口径的用户只能看到空列表，不知道发生了什么 */}
+              {scrape.msg && (
+                <div className="tp-note" role="status" data-testid="track-scrape-msg">
+                  {scrape.msg}
+                </div>
+              )}
               {proposals.length === 0 ? (
                 <div className="shell-empty">
                   <div>
@@ -711,7 +732,7 @@ export function TrackPage() {
                   {proposals.map((p) => {
                     const cur = p.from ?? (draft as Record<string, string>)[p.field] ?? "";
                     return (
-                      <div className="tp-row" key={p.field}>
+                      <div className="tp-row" key={p.field} data-testid={`track-proposal-${p.field}`}>
                         <span className="k">{t(FIELD_LABEL[p.field] ?? p.field, lang)}</span>
                         <span className="orig">{cur || t("—", lang)}</span>
                         <span className="prop">{p.to}</span>
