@@ -3,7 +3,7 @@
  *
  * 一个 spec 覆盖四个分支：390 / 820 / 1280 / 1440。
  * 每档显式 page.setViewportSize（不依赖 config 的 mobile project），
- * 逐条走 web/src/routes.tsx 的 21 条路由，统一断言：
+ * 逐条走 web/src/routes.tsx 的全部路由，统一断言：
  *   - 无横向溢出（documentElement.scrollWidth <= innerWidth + 1）
  *   - 无 console error / pageerror（fixtures 主动 abort 的外部源噪声除外）
  *   - 滚到底后最后一个内容元素不被 footer 盖住（有 footer 的路由）
@@ -17,6 +17,7 @@ import { test, expect } from "../fixtures";
 import type { Page } from "playwright/test";
 import type { TestApi } from "../helpers/api";
 import { tid } from "../helpers/selectors";
+import { concreteRoutes } from "../fixtures/routes";
 
 type Branch = "390" | "820" | "1280" | "1440";
 type ViewportCase = { branch: Branch; width: number; height: number };
@@ -28,39 +29,7 @@ const CASES: ViewportCase[] = [
   { branch: "1440", width: 1440, height: 900 },
 ];
 
-/** 21 条路由，顺序与 web/src/routes.tsx 一一对应；带 :id 的两条在运行时解析。 */
-const ROUTE_TEMPLATES = [
-  "/login",
-  "/onboarding",
-  "/library",
-  "/track/:id",
-  "/match",
-  "/review",
-  "/encoding",
-  "/organize",
-  "/history",
-  "/jobs",
-  "/import",
-  "/import/map",
-  "/export",
-  "/locks",
-  "/duplicates",
-  "/trash",
-  "/plugins/:id",
-  "/settings",
-  "/settings-automation",
-  "/settings-sources",
-  "/settings-library",
-];
-
-function routesFor(trackId: number): string[] {
-  return ROUTE_TEMPLATES.map((route) => {
-    if (route === "/track/:id") return `/track/${trackId}`;
-    if (route === "/plugins/:id") return "/plugins/x"; // App.tsx 里唯一存在的插件详情实参
-    return route;
-  });
-}
-
+/** 全部路由的可访问路径，由 `src/routes.tsx` 派生（#497 验收 2，不再手抄一份清单）。 */
 /** 用真实曲目 id 打开 /track/:id，避免 404 触发的噪声错误。只读，不改数据。 */
 async function realTrackId(api: TestApi): Promise<number> {
   const libraries = await api.listLibraries();
@@ -201,16 +170,16 @@ async function expectMobileActionBar(page: Page, branch: Branch, route: string, 
 }
 
 for (const view of CASES) {
-  test(`[OL-30:${view.branch}] ${view.width}px 21 路由无溢出/无错误/底栏不遮挡/tap target/移动动作栏`, async ({
+  test(`[OL-30:${view.branch}] ${view.width}px 全部路由无溢出/无错误/底栏不遮挡/tap target/移动动作栏`, async ({
     page,
     api,
   }) => {
-    test.setTimeout(180_000); // 21 条路由 × 完整页加载，避免误触 config 的 45s
+    test.setTimeout(180_000); // 全量路由 × 完整页加载，避免误触 config 的 45s
     await page.setViewportSize({ width: view.width, height: view.height });
     expect(page.viewportSize()?.width, "setViewportSize 未生效").toBe(view.width);
 
-    const routes = routesFor(await realTrackId(api));
-    expect(routes, "routes.tsx 应有 21 条路由").toHaveLength(21);
+    const routes = concreteRoutes(await realTrackId(api));
+    expect(routes.length, "路由表应至少覆盖主要页面").toBeGreaterThan(0);
 
     // /match 会自动请求 /api/match；外部源在 CI/本机沙箱不可达时会回 502，
     // 把响应式回归染红。这里把匹配结果打桩为空候选，保证与网络无关。

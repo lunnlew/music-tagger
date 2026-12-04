@@ -12,6 +12,21 @@
 import { test, expect, MUSIC_DIR } from "../fixtures";
 import { tid } from "../helpers/selectors";
 import { pollText } from "../helpers/wait";
+import { concreteRoutes, templateFor, PAGE_ANCHORS } from "../fixtures/routes";
+import { routes } from "../../src/routes";
+import type { TestApi } from "../helpers/api";
+
+/** 库里真实存在的曲目 id；空库回 1（合法深链，页面给空态），不阻断其余路由。 */
+async function realTrackId(api: TestApi): Promise<number> {
+  const libraries = await api.listLibraries();
+  for (const lib of libraries) {
+    const page = await api.get<{ items: Array<{ id: number }> }>(
+      `/api/tracks?library_id=${lib.id}&limit=1`,
+    );
+    if (page.items?.length) return page.items[0].id;
+  }
+  return 1;
+}
 
 test.describe("Iter 0 烟囱 [OL-01][OL-05][OL-06]", () => {
   test("[OL-01:unauthenticated-redirect] 未登录直链被守卫送回登录页", async ({ anonymousPage }) => {
@@ -85,41 +100,21 @@ test.describe("Iter 0 烟囱 [OL-01][OL-05][OL-06]", () => {
 });
 
 /**
- * Iter 1 · OL-02：21 条路由逐条深链可达 + 深链 MIME 回归 + 未知 /api/* 404 JSON。
+ * Iter 1 · OL-02：全部路由逐条深链可达 + 深链 MIME 回归 + 未知 /api/* 404 JSON。
  *
  * 历史 P0：SPA 深链（/library、/settings）刷新时被服务端按请求路径推成
  * application/octet-stream，浏览器直接下载页面。这里用 HTTP 层断言 MIME，
  * 再逐条打开路由断言页面渲染且没有 JS 运行时错误。
- * 路由表与 web/src/routes.tsx 的 21 条一一对应；带参路由用仓库内固定值替换。
+ *
+ * 清单**不再手抄**（#497 验收 2）：由 `web/e2e/fixtures/routes.ts` 从 `src/routes.tsx` 派生，
+ * 路由表加一条这里自动多测一条。带 `:id` 的路径用库里真实的 id 替换。
  */
-const ROUTES_21 = [
-  "/login",
-  "/onboarding",
-  "/library",
-  "/track/1", // /track/:id
-  "/match",
-  "/review",
-  "/encoding",
-  "/organize",
-  "/history",
-  "/jobs",
-  "/import",
-  "/import/map",
-  "/export",
-  "/locks",
-  "/duplicates",
-  "/trash",
-  "/plugins/x", // /plugins/:id（App.tsx 注册的固定样例）
-  "/settings",
-  "/settings-automation",
-  "/settings-sources",
-  "/settings-library",
-];
-
 test.describe("Iter 1 [OL-02] 深链与路由", () => {
-  test("[OL-02:deep-link] 21 条路由深链可达且 /library /settings 返回 text/html", async ({ page }) => {
-    expect(ROUTES_21, "清单固定 21 条路由").toHaveLength(21);
-    for (const path of ROUTES_21) {
+  test("[OL-02:deep-link] 路由表每条深链可达且 /library /settings 返回 text/html", async ({ page, api }) => {
+    const paths = concreteRoutes(await realTrackId(api));
+    expect(paths.length, "路由表不应为空").toBeGreaterThan(0);
+    // 表里声明过、但 App 漏注册的路径会落到「无匹配」空白页，这里逐条挡住。
+    for (const path of paths) {
       const res = await page.goto(path);
       expect(res, `${path} 应拿到 HTTP 响应`).not.toBeNull();
       expect(res!.ok(), `${path} -> HTTP ${res!.status()}`).toBe(true);
@@ -132,12 +127,79 @@ test.describe("Iter 1 [OL-02] 深链与路由", () => {
         .toBeGreaterThan(800);
     }
 
+    // 占位页（`<Placeholder>`）只允许出现在 status=placeholder 的路由。
+    // 真实页面被占位页顶掉时长度断言抓不住（占位页也有内容），这里逐条判定：
+    // 之前 `/settings-tuning` 就是「页面写好了、路由却挂在占位页后面」。
+    // 先等页面渲染（外壳/登录表单/占位页）再数，否则数到的是上一页，断言恒真。
+    for (const path of paths) {
+      await page.goto(path);
+      const template = templateFor(path);
+      const route = routes.find((r) => r.path === template);
+      expect(route, `${path} 不在路由表里`).toBeTruthy();
+      if (route!.status === "placeholder") {
+        await expect(tid(page, "route-placeholder")).toBeVisible({ timeout: 15_000 });
+        continue;
+      }
+      // 等页面渲染完成：要么有外壳（绝大多数页），要么是登录页（无外壳）。
+      await expect
+        .poll(
+          async () =>
+            (await tid(page, "app-shell").count()) + (await tid(page, "login-password").count()),
+          { timeout: 15_000, message: `${path} 没有渲染出外壳或登录表单` },
+        )
+        .toBeGreaterThan(0);
+      expect(
+        await tid(page, "route-placeholder").count(),
+        `${path}（${route!.status}）落到了占位页`,
+      ).toBe(0);
+
+      // 这一屏渲染的必须是它自己，而不是别的页面（#497 验证残余 2）。
+      const anchor = PAGE_ANCHORS[template!];
+      if (anchor) {
+        const el = tid(page, anchor.testId);
+        await expect(el, `${path} 缺少本页锚点 ${anchor.testId}`).toHaveCount(1);
+        if (anchor.attr) {
+          const { name, value } = anchor.attr;
+          await expect(el, `${path} 渲染的不是本页（${name}=${value}）`).toHaveAttribute(
+            name,
+            value,
+          );
+        }
+      }
+    }
+
     // MIME 回归：深链必须按 index.html 的 Content-Type 走，不能被当文件下载。
     for (const path of ["/library", "/settings"]) {
       const res = await page.request.get(path);
       expect(res.ok(), `${path} -> HTTP ${res.status()}`).toBe(true);
       expect(res.headers()["content-type"] ?? "", `${path} 应为 HTML 深链`).toContain("text/html");
     }
+  });
+
+  /**
+   * #497 验证残余 1：别名的**目的地**也要钉住。
+   * 反例：把 `/import/map` 的目标从 `/import` 改成 `/library`，用户在没有任何报错的情况下
+   * 落到了完全不同的屏。别名现在一律由路由表的 `redirectTo` 渲染，这条断言盯的就是那个值。
+   */
+  test("[OL-02:alias-target] 别名落到路由表声明的目标页", async ({ page }) => {
+    await page.goto("/import/map");
+    await expect(page).toHaveURL(/\/import$/, { timeout: 15_000 });
+    await tid(page, "app-shell").waitFor({ state: "visible" });
+
+    await page.goto("/duplicates");
+    await expect(page).toHaveURL(/\/library\?smart=duplicate/, { timeout: 15_000 });
+  });
+
+  /**
+   * #497 验收 1：`/plugins/:id` 必须是**真页面**，不是通用占位页。
+   * 之前只注册了固定路径 `/plugins/x`，其它 id 落到 `<Placeholder>`（「路由骨架已就绪」）。
+   */
+  test("[OL-02:plugin-id-route] 任意插件 id 都渲染插件详情页，不再落到占位页", async ({ page }) => {
+    await page.goto("/plugins/builtin-somewhere-else");
+    await tid(page, "plugin-detail-title").waitFor({ state: "visible" });
+    await expect(tid(page, "plugin-detail-id")).toContainText("builtin-somewhere-else");
+    // 占位页（`Placeholder`）不该出现：出现说明又退回了「只注册 /plugins/x」。
+    await expect(tid(page, "route-placeholder")).toHaveCount(0);
   });
 
   test("[OL-02:api-404] 未知 /api/* 返回 404 JSON 而不是 SPA 的 index.html", async ({ page }) => {
@@ -150,7 +212,7 @@ test.describe("Iter 1 [OL-02] 深链与路由", () => {
     expect(body.message?.length, "错误消息不应为空").toBeGreaterThan(0);
   });
 
-  test("[OL-02:no-console-error] 逐条打开 21 条路由没有 JS 运行时/控制台错误", async ({ page }) => {
+  test("[OL-02:no-console-error] 逐条打开路由表全部路由没有 JS 运行时/控制台错误", async ({ page, api }) => {
     const jsErrors: string[] = [];
     page.on("pageerror", (e) => jsErrors.push(`${page.url()}: ${e.message}`));
     page.on("console", (msg) => {
@@ -160,7 +222,7 @@ test.describe("Iter 1 [OL-02] 深链与路由", () => {
       if (/Failed to load resource|net::ERR_/.test(text)) return;
       jsErrors.push(`${page.url()}: console: ${text}`);
     });
-    for (const path of ROUTES_21) {
+    for (const path of concreteRoutes(await realTrackId(api))) {
       await page.goto(path);
       await expect
         .poll(async () => (await page.content()).length, {

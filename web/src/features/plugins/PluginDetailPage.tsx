@@ -1,5 +1,5 @@
 import { t } from "../../i18n";
-import { Link } from "react-router-dom";
+import { Link, useParams } from "react-router-dom";
 import { AppShell } from "../../components/AppShell";
 import { useQuery } from "@tanstack/react-query";
 import { sourcesApi } from "../../api/client";
@@ -7,8 +7,12 @@ import { sourcesApi } from "../../api/client";
 /**
  * 插件详情：插件运行时尚未实现，页面如实说明，并给出真实可用的内置源入口。
  * 不展示任何虚构的安装状态/权限/评分。
+ *
+ * 路由是 `/plugins/:id`（#497）：任意插件 id 都落到这一页，`id` 原样显示，
+ * 不假装它「已安装」——之前只注册了 `/plugins/x`，别的 id 会落到通用占位页。
  */
 export function PluginDetailPage() {
+  const { id } = useParams<{ id: string }>();
   const sources = useQuery({ queryKey: ["sources"], queryFn: sourcesApi.get, retry: 1 });
   return (
     <AppShell
@@ -30,9 +34,13 @@ export function PluginDetailPage() {
       <div className="shell-single">
         <main className="panel panel-solid page-narrow">
           <div className="report-head">
-            <h1>{t("插件运行时尚未实现")}</h1>
+            <h1 data-testid="plugin-detail-title">{t("插件运行时尚未实现")}</h1>
             <div className="meta">
-              
+              {id && (
+                <div className="src-sub" data-testid="plugin-detail-id">
+                  {t("插件 id")}：{id}
+                </div>
+              )}
               {t("当前版本没有第三方插件沙箱。匹配数据源是内置的，可在「数据源设置」里开关与调整可信度。")}
             </div>
           </div>

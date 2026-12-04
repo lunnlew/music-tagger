@@ -251,6 +251,7 @@ export const EN: Record<string, string> = {
   "数据源设置": "Data source settings",
   "插件": "Plugins",
   "插件运行时尚未实现": "Plugin runtime not implemented yet",
+  "插件 id": "Plugin id",
   "当前版本没有第三方插件沙箱。匹配数据源是内置的，可在「数据源设置」里开关与调整可信度。": "This version has no third-party plugin sandbox. Match sources are built in; turn them on and adjust confidence under Data source settings.",
   "内置源（真实）": "Built-in sources (live)",
   "读取中…": "Loading…",
