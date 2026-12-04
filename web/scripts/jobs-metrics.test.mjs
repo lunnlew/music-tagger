@@ -181,4 +181,43 @@ test("任务 kind 归族：未知 kind 按刮削处理，scrape-apply 不能当�
   assert.equal(m.jobFamily("scrape-apply"), "scrape");
   assert.equal(m.jobFamily("fingerprint"), "scrape");
   assert.equal(m.jobFamily("cover-fill"), "scrape");
+  // 这两个原来被并进 organize / scrape，字段对不上（#512 第 3 条）
+  assert.equal(m.jobFamily("write-file"), "write");
+  assert.equal(m.jobFamily("trash-purge"), "purge");
+});
+
+test("写文件任务用自己的词：写入失败不能显示成「没找到」", () => {
+  // 后端 routes/writefile.rs 的 payload：written / noop / skipped / failed
+  const rep = { written: 4, noop: 1, skipped: 2, failed: 3, errors: [], skipped_items: [] };
+  const stats = m.jobStats("write-file", rep);
+  assert.deepEqual(labels(stats), ["写入文件", "无需改动", "跳过", "失败"]);
+  assert.equal(byKey(stats).written, 4);
+  assert.equal(byKey(stats).failed, 3);
+  assert.ok(
+    !labels(stats).includes("没找到"),
+    "写文件任务根本没在找东西，失败不能写成「没找到」（#512 第 3 条）",
+  );
+  const tabs = m.jobTabs("write-file", rep);
+  assert.equal(m.fillTab(tabs.found.label, tabs.found.n, tabs.found.empty), "已写入的 4 首");
+  assert.equal(m.fillTab(tabs.miss.label, tabs.miss.n, tabs.miss.empty), "写入失败的 3 首");
+  assert.equal(m.statTone("failed"), "fail", "写入失败要给失败色，不能是中性");
+});
+
+test("回收区清理用自己的词：已清理/失败，四格不再全是「无结果」", () => {
+  // 后端 routes/organize.rs 的 trash-purge payload：purged / errors[]
+  const stats = m.jobStats("trash-purge", { purged: 3, errors: ["D:\\a: 权限不足"] });
+  assert.deepEqual(labels(stats), ["已清理", "失败"]);
+  assert.equal(byKey(stats).purged, 3);
+  assert.equal(byKey(stats).errors, 1, "errors 是列表，明细数量按条数算");
+  assert.equal(m.jobStatText(byKey(stats).purged), "3", "刚清完 3 首不能显示「无结果」");
+  const tabs = m.jobTabs("trash-purge", { purged: 3, errors: [] });
+  assert.equal(m.fillTab(tabs.found.label, tabs.found.n, tabs.found.empty), "已清理的 3 项");
+  assert.equal(m.fillTab(tabs.miss.label, tabs.miss.n, tabs.miss.empty), "清理失败的 0 项");
+});
+
+test("清理任务没有 errors 字段时，「失败」仍是「无结果」而不是假 0", () => {
+  // 取消分支只写 {purged, cancelled}：没报过错数，就不能说「失败 0」
+  const v = byKey(m.jobStats("trash-purge", { purged: 1, cancelled: true }));
+  assert.equal(v.errors, null);
+  assert.equal(m.jobStatText(v.errors), "无结果");
 });

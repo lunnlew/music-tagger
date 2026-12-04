@@ -79,6 +79,14 @@ function resultItems(job: JobRow): ResultItem[] {
   try {
     const v = JSON.parse(job.payload);
     const rep = v?.report ?? v?.reports?.[0]?.report ?? v;
+    const fam = jobFamily(job.kind);
+    // 写文件 / 回收区清理的后端字段与其它任务不重叠（written/noop、purged/errors），
+    // 走自己那套指标，别再到通用词表里碰运气（#512 第 3 条）。
+    if (fam === "write" || fam === "purge") {
+      return jobStats(job.kind, rep)
+        .filter((s) => s.value != null)
+        .map((s) => ({ label: s.label, n: s.value as number }));
+    }
     const out: ResultItem[] = [];
     const push = (label: string, key: string) => {
       const n = rep?.[key];
@@ -274,7 +282,11 @@ export function JobsPage() {
             { n: (shown.total || c?.missing || 0).toLocaleString("zh-CN") },
             lang,
           )
-        : t("结果只写进数据库，不会改动你的音频文件。")
+        : jobFamily(shown.kind) === "write"
+          ? t("这一批把你确认过的标签刷进音频文件。写盘前留快照，可以回退。")
+          : jobFamily(shown.kind) === "purge"
+            ? t("这一批清理回收区里已过保存期的条目，会真删除文件。")
+            : t("结果只写进数据库，不会改动你的音频文件。")
     : jobsFailed
       ? t("任务列表没取到：这不是「没有任务」，是这次请求失败了。")
       : t("还没有任务。在曲库点一次「扫描」，任务就会出现在这里。");
@@ -487,7 +499,10 @@ export function JobsPage() {
 
                 <div className="ops">
                   <span className="range">
-                    {t("这一批")} <b>{sel.total > 0 ? sel.total.toLocaleString("zh-CN") : "—"}</b> {t("首")}：
+                    {/* #512 第 2 条：total=0 说明任务行上没记总数（不是「0 首」），
+                        这时只说「这一批」，不拿破折号冒充数字、也不谎报 0。 */}
+                    {t("这一批")}
+                    {sel.total > 0 && <> <b>{sel.total.toLocaleString("zh-CN")}</b> {t("首")}</>}：
                   </span>
                   <Link className="btn" to="/review" style={{ textDecoration: "none" }}>
                     {t("全部送去复核", lang)}
@@ -499,7 +514,7 @@ export function JobsPage() {
                       onClick={() => void retryFailed()}
                       disabled={busy || selMissN == null || selMissN === 0}
                     >
-                      {t("只重试失败的 {n} 首", { n: selMissN == null ? "—" : selMissN.toLocaleString("zh-CN") }, lang)}
+                      {t("只重试失败的 {n} 首", { n: jobStatText(selMissN) }, lang)}
                     </button>
                   )}
                   <span className="sel">
@@ -527,7 +542,14 @@ export function JobsPage() {
                         <div className="t">
                           {isActive(sel) ? t("任务正在跑，结束后这里会显示结果统计。") : t("这个任务没有结果统计。")}
                         </div>
-                        <div className="d">{t("结果只写进数据库，不会改动你的音频文件。")}</div>
+                        {/* 写文件 / 清理不是「只写数据库」：前者改音频文件，后者真删文件 */}
+                        <div className="d">
+                          {sel && jobFamily(sel.kind) === "write"
+                            ? t("写文件任务会改动音频文件；写盘前留快照，可以回退。")
+                            : sel && jobFamily(sel.kind) === "purge"
+                              ? t("清理任务会真删除回收区里的文件，删掉后不能从回收区恢复。")
+                              : t("结果只写进数据库，不会改动你的音频文件。")}
+                        </div>
                       </div>
                     </div>
                   )
