@@ -422,6 +422,10 @@ export function ReviewPage() {
 
   const acceptedCount = [...handled.values()].filter((h) => h.how === "done").length;
   const skippedCount = handled.size - acceptedCount;
+  // 「已处理」列表来自 /api/scrape/resolved：它失败时 handled 是空的，
+  // 底栏「已接受 0 / 已跳过 0」也不能当成「确实没处理过」。
+  const resolvedFailed = resolvedQ.isError;
+  const fmtHandled = (n: number) => (resolvedFailed ? "—" : fmt(n));
 
   return (
     <AppShell
@@ -432,10 +436,10 @@ export function ReviewPage() {
             {t("复核队列")} <span className="num" data-testid="review-open-count">{fmtN(open)}</span> {t("首")}
           </span>
           <span>
-            {t("已接受")} <span className="num">{fmtN(acceptedCount)}</span>
+            {t("已接受")} <span className="num" data-testid="review-accepted-count">{fmtHandled(acceptedCount)}</span>
           </span>
           <span>
-            {t("已跳过")} <span className="num">{fmtN(skippedCount)}</span>
+            {t("已跳过")} <span className="num" data-testid="review-skipped-count">{fmtHandled(skippedCount)}</span>
           </span>
           {msg && <span className="truncate" data-testid="review-msg">{msg}</span>}
         </>
@@ -500,7 +504,12 @@ export function ReviewPage() {
                 onClick={() => setTab(d.key)}
               >
                 {t(d.label)}
-                <span className="n num">{fmt(d.count)}</span>
+                {/* #495 / #532 第 7 条：队列请求失败时这几个页签原先写「全部 0 / 有改动 0」，
+                    与底栏的「—」同屏并存。未知不等于 0。
+                    「已处理」的计数来自 /api/scrape/resolved —— 那个接口失败时同样写「—」。 */}
+                <span className="n num">
+                  {(d.key === "handled" ? resolvedQ.isError : queueFailed) ? "—" : fmt(d.count)}
+                </span>
               </button>
             ))}
           </div>

@@ -193,7 +193,10 @@ export function TrashPage() {
               {buckets.map((b) => (
                 <button key={b.key} type="button" className={`fc${flt === b.key ? " on" : ""}`} data-testid={`trash-bucket-${b.key}`} onClick={() => setFlt(b.key)}>
                   {t(b.label, lang)}
-                  <span className="c num">{(counts.get(b.key) ?? 0).toLocaleString()}</span>
+                  {/* #495 / #532 第 7 条：主接口失败时这四个计数原先写「全部 0 / 今天 0」，
+                      与同屏的「—」并存，读起来像「回收区按时间分批都是空的」。未知不等于 0。
+                      （断言用按钮自带的 trash-bucket-<key>，不新增锚点。） */}
+                  <span className="c num">{failed ? "—" : (counts.get(b.key) ?? 0).toLocaleString()}</span>
                 </button>
               ))}
             </div>
