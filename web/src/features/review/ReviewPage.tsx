@@ -339,6 +339,8 @@ export function ReviewPage() {
     checked.size > 0 ? visibleItems.filter((p) => checked.has(p.track_id)) : visibleItems;
 
   const selItem = visibleItems.find((p) => p.track_id === selId) ?? null;
+  /** 选中项是否已有结论（本会话接受过 / 「已处理」页签里的项）：决定 S/R 与底栏「跳过」能不能用 */
+  const selResolved = selItem !== null && handled.has(selItem.track_id);
 
   // 键盘动作按 track_id 取条目：keydown / 底栏里用它把 plan 翻译成页面函数
   const itemById = useMemo(
@@ -352,6 +354,7 @@ export function ReviewPage() {
     selectedId: selId,
     busy,
     readOnly,
+    resolvedSelected: selResolved,
     canAcceptSelected:
       selItem !== null &&
       canAcceptInline(selItem, {
@@ -474,7 +477,7 @@ export function ReviewPage() {
           <button
             className="btn"
             data-testid="mbar-skip"
-            disabled={selItem === null || busy || readOnly}
+            disabled={selItem === null || busy || readOnly || selResolved}
             onClick={() => {
               if (selItem !== null) void skip(selItem);
             }}
@@ -670,6 +673,7 @@ export function ReviewPage() {
                       onSkip={() => void skip(p)}
                       onRestore={() => void restoreOne(p)}
                       handled={tab === "handled" ? handled.get(p.track_id) : undefined}
+                      readOnly={readOnly}
                       busy={busy}
                     />
                   ))}
@@ -712,6 +716,7 @@ function ReviewRow({
   onSkip,
   onRestore,
   handled,
+  readOnly,
   busy,
 }: {
   item: ScrapeProposalItem;
@@ -727,6 +732,8 @@ function ReviewRow({
   onRestore: () => void;
   /** 传了就是「已处理」页签：露出状态与恢复/回退出口，而不是接受/跳过 */
   handled?: HandledEntry;
+  /** 只读挂载：写接口会被后端 403 拒绝，按钮必须提前禁用并说明原因 */
+  readOnly: boolean;
   busy: boolean;
 }) {
   // 行内只需要曲目的相对路径来兜底显示文件名：拉一次详情（队列 ≤ 预算 200，量小）
@@ -848,8 +855,12 @@ function ReviewRow({
               <button
                 className="mini ok"
                 data-testid={`review-row-restore-${item.track_id}`}
-                disabled={busy}
-                title={t("放回复核队列，重新出现在待确认建议里")}
+                disabled={busy || readOnly}
+                title={
+                  readOnly
+                    ? t("只读挂载下不能改回复核队列")
+                    : t("放回复核队列，重新出现在待确认建议里")
+                }
                 onClick={(e) => {
                   e.stopPropagation();
                   onRestore();

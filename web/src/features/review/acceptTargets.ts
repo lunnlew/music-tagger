@@ -262,6 +262,8 @@ export interface ReviewKeyState {
   busy: boolean;
   /** 只读挂载：任何写操作都不接，与行内按钮的禁用口径一致 */
   readOnly: boolean;
+  /** 当前选中项是否已经有结论（本会话已处理 / 后端已处理记录里的项） */
+  resolvedSelected: boolean;
   /** 当前选中项是否可接受（无实质改动 / 本会话已处理时为 false） */
   canAcceptSelected: boolean;
 }
@@ -303,8 +305,12 @@ export function planReviewKey(e: KeyLike, state: ReviewKeyState): ReviewKeyPlan 
     return { kind: "move", selectId: state.ids[index] };
   }
 
-  // 写操作：只读 / 忙碌 / 没有选中项 / 当前项不可接受，都不动
+  // 写操作：只读 / 忙碌 / 没有选中项 / 当前项已有结论，都不动
   if (state.readOnly || state.busy) return null;
+  // 已有结论的项（#549 R4）：A 会被 canAcceptSelected 挡住，但 S/R 是 dismiss，
+  // 会把「已接受 / 已写盘」改写成「已忽略」——队列里于是多出一条原值已等于新值的过期 diff。
+  // 这类项的出口是行内「恢复 / 去回退」，不是再按一次跳过。
+  if (state.resolvedSelected) return null;
   if (current < 0) return null;
   if (action === "accept" && !state.canAcceptSelected) return null;
 

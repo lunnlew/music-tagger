@@ -16,12 +16,13 @@ const { planReviewKey, isTypingTarget, runReviewPlan } = acceptTargets;
 
 const key = (k, extra = {}) => ({ key: k, ...extra });
 
-/** 默认状态：三条待复核、无选中、可写、不忙 */
+/** 默认状态：三条待复核、无选中、可写、不忙、选中项还没有结论 */
 const state = (over = {}) => ({
   ids: [11, 22, 33],
   selectedId: null,
   busy: false,
   readOnly: false,
+  resolvedSelected: false,
   canAcceptSelected: true,
   ...over,
 });
@@ -110,7 +111,7 @@ test("忙碌时写键全不接，避免连按重复提交", () => {
   assert.deepEqual(planReviewKey(key("j"), busy), { kind: "move", selectId: 22 });
 });
 
-test("当前条不可接受（无实质改动 / 已处理）时 A 不接，R/S 仍可", () => {
+test("当前条没有可接受字段（无实质改动）时 A 不接，R/S 仍可", () => {
   const noAccept = state({ selectedId: 11, canAcceptSelected: false });
   assert.equal(planReviewKey(key("a"), noAccept), null, "没有可接受字段时 A 不能凭空写标签");
   assert.deepEqual(planReviewKey(key("s"), noAccept), {
@@ -119,6 +120,19 @@ test("当前条不可接受（无实质改动 / 已处理）时 A 不接，R/S �
     trackId: 11,
     nextId: 22,
   });
+});
+
+test("已有结论的项（已接受 / 已写盘 / 已忽略）S/R 也不接，J/K 仍可翻看", () => {
+  // #549 R4：dismiss 会把「已接受」改写成「已忽略」，恢复回队列后就是一条过期 diff。
+  const resolved = state({ selectedId: 11, resolvedSelected: true, canAcceptSelected: false });
+  for (const k of ["a", "r", "s"]) {
+    assert.equal(
+      planReviewKey(key(k), resolved),
+      null,
+      `已有结论的项按 ${k} 不能改写结论——出口是行内「恢复 / 去回退」`,
+    );
+  }
+  assert.deepEqual(planReviewKey(key("j"), resolved), { kind: "move", selectId: 22 });
 });
 
 test("没有选中项时写键不接（不许对「看不见的那条」动手）", () => {

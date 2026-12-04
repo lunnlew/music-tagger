@@ -181,4 +181,80 @@ test.describe("#493 复核页已处理", () => {
     // 没恢复成功：行必须还在，不能假装已经从已处理里消失
     await expect(tid(page, "review-row-904")).toBeVisible();
   });
+
+  test("[OL-13:handled-no-dismiss] 已处理页签的键盘 S/R 与移动端底栏不能再改写结论", async ({ page }) => {
+    await page.route("**/api/scrape/resolved*", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          items: [resolvedItem(906, "accepted", "Guarded Accepted"), resolvedItem(907, "dismissed", "Guarded Dismissed")],
+          total: 2,
+        }),
+      }),
+    );
+    await page.route("**/api/scrape/proposals*", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ items: [], total: 0, limit: 500, offset: 0, has_more: false }),
+      }),
+    );
+    // dismiss 是「改写结论」的那个请求：本用例的 oracle 就是它一次都不许发出
+    const dismissCalls: { track_id?: number }[] = [];
+    await page.route("**/api/scrape/dismiss", async (route) => {
+      dismissCalls.push(JSON.parse(route.request().postData() ?? "{}"));
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true }) });
+    });
+
+    await page.goto("/review");
+    await expectShell(page);
+    await tid(page, "review-tab-handled").click();
+    await expect(tid(page, "review-row-906")).toBeVisible();
+
+    // 选中一条已接受的项，再按 S / R：这是 #549 R4 的复现路径
+    await tid(page, "review-row-906").click();
+    await page.keyboard.press("s");
+    await page.keyboard.press("r");
+    await expect(tid(page, "review-row-906")).toBeVisible();
+    expect(dismissCalls, "已处理的项按 S/R 不能发出 dismiss").toHaveLength(0);
+
+    // 移动端底栏「跳过」同理：按钮必须提前禁用（点它不经过键盘流）
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(tid(page, "mbar-skip")).toBeDisabled();
+    // 行内也不该有「跳过」按钮：已处理项只给恢复 / 去回退
+    await expect(tid(page, "review-row-skip-906")).toHaveCount(0);
+  });
+
+  test("[OL-13:handled-readonly-restore] 只读挂载下「恢复」提前禁用", async ({ page }) => {
+    await page.route("**/api/me", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ ok: true, read_only: true, data_dir: "" }),
+      }),
+    );
+    await page.route("**/api/scrape/resolved*", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ items: [resolvedItem(908, "dismissed", "Readonly Dismissed")], total: 1 }),
+      }),
+    );
+    await page.route("**/api/scrape/proposals*", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ items: [], total: 0, limit: 500, offset: 0, has_more: false }),
+      }),
+    );
+
+    await page.goto("/review");
+    await expectShell(page);
+    await tid(page, "review-tab-handled").click();
+    await expect(tid(page, "review-row-908")).toBeVisible();
+    // 只读挂载下写接口必然 403：要提前禁用并说明原因，而不是点完再报错
+    await expect(tid(page, "review-row-restore-908")).toBeDisabled();
+    await expect(tid(page, "review-row-restore-908")).toHaveAttribute("title", /只读/);
+  });
 });

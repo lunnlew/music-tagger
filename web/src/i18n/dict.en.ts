@@ -1853,4 +1853,5 @@ Object.assign(EN, {
   "恢复失败": "Restore failed",
   "这条建议已经写入标签，不能再放回复核队列；要改回去请到单曲页用版本回退": "This suggestion has already been written into the tags and cannot go back to the review queue; to undo it, use the version revert on the track page.",
   "恢复失败：后端拒绝了这次操作": "Restore failed: the backend rejected this operation",
+  "只读挂载下不能改回复核队列": "Cannot put it back in the review queue while the library is read-only",
 });
