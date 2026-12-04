@@ -109,6 +109,8 @@ export function LogsPage() {
         </span>
       }
     >
+      {/* #486 验收 3：无视觉页标题的屏补只给读屏的 h1。 */}
+      <h1 className="visually-hidden">{t("日志", lang)}</h1>
       {msg && (
         <div className="err-banner" style={{ margin: "8px 16px 0" }}>
           {msg}

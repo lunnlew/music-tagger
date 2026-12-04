@@ -88,6 +88,8 @@ export function GapsPage() {
       statusLeft={<span>{t("缺口", lang)}</span>}
     >
 
+      {/* #486 验收 3：无视觉页标题的屏补只给读屏的 h1。 */}
+      <h1 className="visually-hidden">{t("缺口", lang)}</h1>
       <div className="gaps-body">
         <main className={`panel panel-solid gaps-main${open ? "" : " gaps-main-center"}`}>
           <div className="gaps-intro">

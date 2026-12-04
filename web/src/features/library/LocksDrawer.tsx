@@ -121,7 +121,7 @@ export function LocksDrawer({ libraryId }: { libraryId?: number }) {
             <span className="spacer" />
             <button
               className="btn btn-ghost"
-              style={{ height: 22, fontSize: 12 }}
+              style={{ height: 22, fontSize: "var(--f-xs)" }}
               onClick={() => void q.refetch()}
             >
               {t("刷新", lang)}
@@ -135,7 +135,7 @@ export function LocksDrawer({ libraryId }: { libraryId?: number }) {
                 className={`chip${scope === s ? " active" : ""}`}
                 data-testid={`locks-filter-${s}`}
                 onClick={() => setScope(s)}
-                style={{ fontSize: 12 }}
+                style={{ fontSize: "var(--f-xs)" }}
               >
                 {s === "all" ? t("全部", lang) : scopeLabel(s)}
                 {s !== "all" ? ` ${counts[s] ?? 0}` : ` ${total}`}
@@ -165,7 +165,7 @@ export function LocksDrawer({ libraryId }: { libraryId?: number }) {
               gridTemplateColumns: "62px 62px 1fr 42px",
               gap: 6,
               padding: "0 6px 4px",
-              fontSize: 11,
+              fontSize: "var(--f-xs)",
               color: "var(--muted)",
             }}
           >
@@ -186,7 +186,7 @@ export function LocksDrawer({ libraryId }: { libraryId?: number }) {
                   gap: 6,
                   padding: "6px 6px",
                   borderBottom: "1px dashed var(--line)",
-                  fontSize: 12,
+                  fontSize: "var(--f-xs)",
                 }}
               >
                 <span className="badge" title={l.kind} style={{ color: "var(--muted)" }}>
@@ -224,7 +224,7 @@ export function LocksDrawer({ libraryId }: { libraryId?: number }) {
                 <button
                   className="btn btn-subtle"
                   data-testid={`lock-release-${l.id}`}
-                  style={{ height: 22, fontSize: 12 }}
+                  style={{ height: 22, fontSize: "var(--f-xs)" }}
                   disabled={busy === l.id}
                   onClick={() => void release(l)}
                 >

@@ -67,7 +67,7 @@ export function Topbar({
           <span>{t("搜索曲目或功能")}</span>
         )}
         <span className="shell-spacer" />
-        <span className="num" style={{ fontSize: 11 }}>
+        <span className="num" style={{ fontSize: "var(--f-xs)" }}>
           Ctrl K
         </span>
       </div>

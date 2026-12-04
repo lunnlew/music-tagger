@@ -143,6 +143,8 @@ export function OrganizePage() {
         </>
       }
     >
+      {/* #486 验收 3：无视觉页标题的屏补只给读屏的 h1。 */}
+      <h1 className="visually-hidden">{t("整理归档")}</h1>
       {/* 模板编辑器：变量 chips + 模板串 + 生成结果预览 */}
       <div className="og-tmpl">
         <div>

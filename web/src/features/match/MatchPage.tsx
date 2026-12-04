@@ -134,6 +134,7 @@ export function MatchPage() {
     const listStatus = list.error instanceof ApiError ? list.error.status : null;
     return (
       <AppShell mainClassName="plain">
+        <h1 className="visually-hidden">{t("匹配", lang)}</h1>
         <ErrorState
           testId="match-error"
           title={

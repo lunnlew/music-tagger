@@ -141,6 +141,8 @@ export function HistoryPage() {
         </Link>
       }
     >
+      {/* #486 验收 3：无视觉页标题的屏补只给读屏的 h1。 */}
+      <h1 className="visually-hidden">{t("历史版本", lang)}</h1>
       {/* 顶部：一行说明 + 范围 */}
       <div className="ops">
         <span className="label">{t("历史版本", lang)}</span>

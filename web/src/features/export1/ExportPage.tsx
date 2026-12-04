@@ -67,6 +67,8 @@ export function ExportPage() {
         </>
       }
     >
+      {/* #486 验收 3：无视觉页标题的屏补只给读屏的 h1。 */}
+      <h1 className="visually-hidden">{t("导出", lang)}</h1>
       {/* 操作行 */}
       <div className="ops">
         <span className="label">{t("导出", lang)}</span>

@@ -47,7 +47,7 @@ button { font: inherit; color: inherit; }
 }
 .brand svg { width: 20px; height: 20px; }
 .brand small {
-  font-size: 10px;
+  font-size: var(--f-xs);
   font-weight: 500;
   color: var(--dim);
   letter-spacing: .16em;
@@ -96,7 +96,7 @@ button { font: inherit; color: inherit; }
 }
 .search input::placeholder { color: var(--placeholder); }
 .kbd {
-  font-size: 11px;
+  font-size: var(--f-xs);
   line-height: 16px;
   color: var(--dim);
   border: 1px solid var(--line);
@@ -213,7 +213,7 @@ button { font: inherit; color: inherit; }
 .avatar {
   width: 20px; height: 20px; border-radius: 50%;
   display: grid; place-items: center;
-  font-size: 12px; font-weight: 600; color: var(--text-on-primary);
+  font-size: var(--f-xs); font-weight: 600; color: var(--text-on-primary);
   background: linear-gradient(135deg, var(--accent), var(--primary));
   flex: none;
 }
@@ -276,7 +276,7 @@ button { font: inherit; color: inherit; }
   height: 30px;
   background: var(--surface-2);
   border-bottom: 1px solid var(--line);
-  font-size: 10.5px;
+  font-size: var(--f-xs);
   color: var(--muted);
   font-weight: 700;
   letter-spacing: .05em;
@@ -362,7 +362,7 @@ button { font: inherit; color: inherit; }
   display: grid;
   place-items: center;
   color: var(--cover-ink);
-  font-size: 34px;
+  font-size: var(--f-3xl);
   font-weight: 600;
   letter-spacing: .04em;
   background:
@@ -494,7 +494,7 @@ aside.panel > div:first-child { flex-wrap: wrap; }
 }
 .th-sort:hover { color: var(--text); }
 .th-sort.on { color: var(--text); font-weight: 600; }
-.th-arrow { color: var(--primary); font-size: 10px; min-width: 8px; }
+.th-arrow { color: var(--primary); font-size: var(--f-xs); min-width: 8px; }
 /* 音橱 · 曲库分页 */
 .pager { display: flex; align-items: center; gap: 6px; }
 .pager-size {
@@ -502,7 +502,7 @@ aside.panel > div:first-child { flex-wrap: wrap; }
   border: 1px solid var(--line); border-radius: var(--r-sm);
   background: var(--field); color: var(--text); font: inherit; font-size: var(--t-xs);
 }
-.pager-btn { height: 24px; min-width: 26px; padding: 0 6px; font-size: 14px; line-height: 1; }
+.pager-btn { height: 24px; min-width: 26px; padding: 0 6px; font-size: var(--f-md); line-height: 1; }
 .pager-btn:disabled { opacity: .45; cursor: default; }
 .pager-info { font-size: var(--t-xs); color: var(--muted); font-variant-numeric: tabular-nums; min-width: 48px; text-align: center; }
 
