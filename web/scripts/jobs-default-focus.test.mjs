@@ -71,6 +71,14 @@ test("全都没有结果时回落到最新一条，不返回 null", () => {
   assert.equal(mod.pickFocusJob(jobs)?.id, 30);
 });
 
+test("最新一条失败且没有报告时仍然留在焦点上，不把失败藏起来", () => {
+  // 刚失败的任务往往还没写 payload；若按「有报告」筛选会把它跳过去，
+  // 首屏反而去讲上一条成功的刮削——失败就被藏进列表里了。
+  const failed = { id: 30, status: "failed", kind: "scan", payload: null, error: "目标目录不可写" };
+  const jobs = [failed, job(29, "done", "scrape", { applied: 5 })];
+  assert.equal(mod.pickFocusJob(jobs)?.id, 30);
+});
+
 test("jobHasReport 只认本任务那套指标，不认别的字段", () => {
   assert.equal(mod.jobHasReport(job(1, "done", "scan", { audio: 16 })), true);
   assert.equal(mod.jobHasReport(job(1, "done", "scan", { applied: 5 })), false, "扫描任务的 applied 不是它的指标");
