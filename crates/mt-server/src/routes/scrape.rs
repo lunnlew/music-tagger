@@ -2154,6 +2154,11 @@ fn acoustid_hit(
     })
 }
 
+/// 本地侧车来源：`.mt.json` / `album.nfo`（用户维护的直接证据，不是匹配猜测）。
+fn is_local_sidecar(source: &str) -> bool {
+    matches!(source, "mt.json" | "nfo")
+}
+
 fn outcome_from_hits(
     local: &TrackMeta,
     hits: Vec<textsource::UnifiedHit>,
@@ -2174,12 +2179,28 @@ fn outcome_from_hits(
             second_score: None,
         };
     };
-    let reason = match base_reason {
+    let mut reason = match base_reason {
         Some(base) => format!("{base}；{}", sel.hit.reason),
         None => sel.hit.reason.clone(),
     };
+    // 本地侧车（.mt.json / album.nfo）是用户维护的**直接证据**，不是匹配猜测：
+    // 它与现标签不一致时，七维相似度天然很低——低分恰恰是「两边有差异」的证据。
+    // 若和在线源共用「相似度 < 采纳线就丢弃」这一刀切口径，最高可信的本地来源
+    // 就会永远进不了复核队列（#493 验收 1）。所以带真实字段差异的本地侧车直接进
+    // 复核（ok=false → 不自动采纳）；纯简繁差异仍按 noop 处理，免得整库繁简刷屏。
+    let sidecar_conflict =
+        is_local_sidecar(&sel.hit.source) && sel.hit.proposals.iter().any(|p| !p.script_only);
+    if sidecar_conflict && (sel.score as f64) < mt_core::MIN_SCORE {
+        reason = format!(
+            "{reason}；本地侧车与现标签不一致（综合 {:.2}，低于在线源采纳线 {:.2}）。\
+             它由用户维护、是直接证据：按「进复核」处理，不自动写入",
+            sel.score,
+            mt_core::MIN_SCORE
+        );
+    }
     // 低于自动采纳下限：不作为建议落库，避免把弱猜测写进待确认队列。
-    if (sel.score as f64) < mt_core::MIN_SCORE {
+    // 本地侧车冲突是上面单独开的口子：那是差异证据，不是弱猜测。
+    if (sel.score as f64) < mt_core::MIN_SCORE && !sidecar_conflict {
         return ProposeOutcome {
             ok: false,
             score: Some(sel.score as f64),
@@ -5696,6 +5717,89 @@ mod tests {
             "单源只有一条候选，不应存在第二名：second_score={:?}",
             out.second_score
         );
+    }
+
+    /// 与 `local()` 全面不一致的候选：七维归一化相似度必然低于采纳线（0.6）。
+    ///
+    /// 只用于「低分该怎么处理」的口径用例：本地侧车与在线源喂同一个低分候选，
+    /// 行为必须**不同**——侧车进复核，在线源丢弃。
+    fn conflicting_meta(source: &str) -> textsource::UnifiedHit {
+        let mut h = hit(source, "Seven Miles", "Someone Else", false);
+        h.meta.album = Some("Other Album".into());
+        h.meta.year = Some(1999);
+        h.meta.duration_sec = 0;
+        h.meta.track_no = None;
+        h
+    }
+
+    /// #493 验收 1：本地 `.mt.json` 与现标签不一致时，**不能**被在线源的相似度
+    /// 采纳线一刀切丢掉。低分在这里是「有差异」的证据，不是「猜不准」——
+    /// 带真实字段差异的侧车必须进复核队列（ok=false，不自动写入）。
+    #[test]
+    fn conflicting_mt_json_sidecar_enters_review_below_floor() {
+        let mut sidecar = conflicting_meta("mt.json");
+        sidecar.proposals = vec![proposal("title", "晴天", "Seven Miles", "mt.json")];
+        sidecar.reason = "本地 .mt.json（用户维护，最高可信）".into();
+        let out = outcome_from_hits(&local(), vec![sidecar], None, false);
+        assert!(
+            out.score.unwrap_or(1.0) < mt_core::MIN_SCORE,
+            "夹具必须真的低于采纳线：{:?}",
+            out.score
+        );
+        assert_eq!(
+            out.proposals.len(),
+            1,
+            "本地侧车的字段差异必须保留为复核建议：{:?}",
+            out.proposals
+        );
+        assert_eq!(out.proposals[0].to, "Seven Miles");
+        assert!(!out.ok, "本地侧车差异不得自动写入（ok=false）");
+        assert_eq!(
+            proposal_status(&out.to_payload()),
+            "pending",
+            "侧车差异必须落到待确认队列"
+        );
+        let reason = out.reason.unwrap_or_default();
+        assert!(
+            reason.contains("进复核") && reason.contains("不自动写入"),
+            "界面要能解释「为什么进复核、为什么不自动写」：{reason}"
+        );
+    }
+
+    /// 同样的低分候选若来自**在线源**，仍然按弱猜测丢弃，不进复核队列。
+    /// 与上一条成对：证明开的是「本地侧车」这一个口子，不是把采纳线整体拆掉。
+    #[test]
+    fn conflicting_online_source_below_floor_stays_noop() {
+        let mut online = conflicting_meta("qq");
+        online.proposals = vec![proposal("title", "晴天", "Seven Miles", "qq")];
+        let out = outcome_from_hits(&local(), vec![online], None, false);
+        assert!(
+            out.proposals.is_empty(),
+            "在线源的弱猜测不得进复核队列：{:?}",
+            out.proposals
+        );
+        assert_eq!(proposal_status(&out.to_payload()), "noop");
+        let reason = out.reason.unwrap_or_default();
+        assert!(
+            reason.contains("低于采纳下限"),
+            "丢弃时必须留下可解释的原因：{reason}"
+        );
+    }
+
+    /// 只有简繁差异的侧车不进复核：整库繁体用户不该被这种条目刷满队列。
+    #[test]
+    fn script_only_sidecar_difference_does_not_flood_review() {
+        let mut sidecar = conflicting_meta("mt.json");
+        let mut p = proposal("title", "晴天", "晴天", "mt.json");
+        p.script_only = true;
+        sidecar.proposals = vec![p];
+        let out = outcome_from_hits(&local(), vec![sidecar], None, false);
+        assert!(
+            out.proposals.is_empty(),
+            "纯简繁差异不建复核条目：{:?}",
+            out.proposals
+        );
+        assert_eq!(proposal_status(&out.to_payload()), "noop");
     }
 
     /// #100 四类之一（生产路径）：本地 NFO 与网络源（QQ）同字段不同值。

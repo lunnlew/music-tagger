@@ -233,9 +233,12 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
     setMsg("正在查询 AcoustID + MusicBrainz…");
     try {
       const r = await scrapeApi.propose(trk.id);
+      const n = r.proposals?.length ?? 0;
       setMsg(
-        r.ok
-          ? `查到 ${r.proposals?.length ?? 0} 个字段差异，刷新后可在上方确认`
+        n > 0
+          ? r.ok
+            ? `查到 ${n} 个字段差异，刷新后可在上方确认`
+            : `已进复核（不自动写入）：${n} 个字段差异，可在「建议」页确认`
           : (r.reason ?? "没有查到建议"),
       );
       refresh();

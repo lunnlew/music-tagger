@@ -1063,6 +1063,8 @@ Object.assign(EN, {
   "首：": " tracks:",
   "把没匹配到的曲目忽略缓存再查一遍": "Query unmatched tracks again, ignoring the cache",
   "重新匹配": "Match again",
+  "未进复核：": "Not queued for review: ",
+  "已进复核，不会自动写入：": "Queued for review — nothing written automatically: ",
   "只看已匹配、但没有需要修改字段的曲目": "Show only matched tracks that need no field changes",
   "无需改动": "No changes needed",
   "只看刮削失败的曲目": "Show only tracks whose scrape failed",
