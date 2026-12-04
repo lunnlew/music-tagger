@@ -143,3 +143,39 @@ test("#496 桌面专属：网页版禁用并说明原因，桌面端保持可改
   assert.equal(desktop.disabled, false, "桌面端必须能改");
   assert.equal(desktop.note, "", "桌面端不需要这条说明");
 });
+
+test("#496 凭据：两条凭据的说明各说各的名字，不能串到一起", () => {
+  // 反例：把 Discogs 的 label 换成 AcoustID 的，用户看到「已保存 AcoustID API key」
+  // 却站在 Discogs 区块里——这正是「无法确认是哪个 token」的原始症状。
+  // 单条用例只断言自己传的 label 是钉不住这个的：两条一起比才看得出串没串。
+  const client = require(compileClient());
+  const dgLabel = "Discogs token";
+  const aidLabel = "AcoustID API key";
+  const dg = client.credentialLines(
+    { has_key: true, key_hint: "…AB12", source: "db" },
+    t,
+    dgLabel,
+    MISSING,
+  );
+  const aid = client.credentialLines(
+    { has_key: true, key_hint: "…AB12", source: "db" },
+    t,
+    aidLabel,
+    "API key",
+  );
+
+  assert.match(dg.summary, new RegExp(dgLabel));
+  assert.doesNotMatch(dg.summary, /AcoustID/, "Discogs 的说明不得提到另一条凭据");
+  assert.match(dg.placeholder, new RegExp(dgLabel));
+  assert.doesNotMatch(dg.placeholder, /AcoustID/);
+
+  assert.match(aid.summary, new RegExp(aidLabel));
+  assert.doesNotMatch(aid.summary, /Discogs/, "AcoustID 的说明不得提到另一条凭据");
+  assert.match(aid.placeholder, new RegExp(aidLabel));
+  assert.doesNotMatch(aid.placeholder, /Discogs/);
+
+  // 没配置那一档同样要各说各的（那是用户第一次看到这行的场合）
+  const dgMissing = client.credentialLines({ has_key: false, key_hint: "", source: "db" }, t, dgLabel, MISSING);
+  assert.match(dgMissing.summary, new RegExp(dgLabel));
+  assert.doesNotMatch(dgMissing.summary, /AcoustID/);
+});

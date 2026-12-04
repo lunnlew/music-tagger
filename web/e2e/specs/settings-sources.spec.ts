@@ -186,14 +186,24 @@ test.describe("#496 数据源页：凭据说清是哪一个 + 桌面专属开关
 
     const dg = tid(page, "discogs-credential-summary");
     await expect(dg).toBeVisible();
+    // 名字必须是这一条凭据：把 label 换成另一条时，用户就被指到别的 key 上了。
+    await expect(dg).toContainText("Discogs");
+    await expect(dg).not.toContainText("AcoustID");
     await expect(dg).toContainText("…AB12");
     await expect(dg).toContainText("界面配置");
     await expect(tid(page, "discogs-token-input")).toHaveAttribute("placeholder", /留空/);
 
     const aid = tid(page, "acoustid-credential-summary");
     await expect(aid).toBeVisible();
+    await expect(aid).toContainText("AcoustID");
+    await expect(aid).not.toContainText("Discogs");
     await expect(aid).toContainText("还没配置");
     await expect(tid(page, "acoustid-key-input")).toHaveAttribute("placeholder", /API key|key/i);
+
+    // 区块标题不再挂问号：以前问号按钮会进 h2 的可访问名（读屏念成「已启用的源 问号」）。
+    // 用 ariaSnapshot 断言可访问名就是标题本身——比断言 .hint 的 count 更贴近「读屏听到什么」。
+    await expect(tid(page, "sources-heading")).toHaveAccessibleName("已启用的源");
+    await expect(tid(page, "acoustid-heading")).toHaveAccessibleName("AcoustID 指纹查询");
   });
 
   test("[OL-29:desktop-only-disabled] 网页版里开机自启/托盘/单实例禁用并给理由", async ({ page }) => {

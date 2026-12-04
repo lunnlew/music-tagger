@@ -119,7 +119,7 @@ export function SettingsSourcesPage() {
       }
     >
       <div className="form-section" data-testid="sources-list">
-        <h2>{t("已启用的源", lang)}</h2>
+        <h2 data-testid="sources-heading">{t("已启用的源", lang)}</h2>
         <p className="desc">
           {t("每次匹配按源的可信度加权；精度来自你自己的抽检数据。")}
           {live ? t("（当前列表来自 /api/sources，开关即时保存）") : ""}
@@ -245,7 +245,7 @@ export function SettingsSourcesPage() {
       </div>
 
       <div className="form-section">
-        <h2>{t("AcoustID 指纹查询", lang)}</h2>
+        <h2 data-testid="acoustid-heading">{t("AcoustID 指纹查询", lang)}</h2>
         <p className="desc">
           {t("用标准 Chromaprint 指纹向 acoustid.org 查询 MusicBrainz 录音 ID。需要免费 API key。", lang)}
         </p>
