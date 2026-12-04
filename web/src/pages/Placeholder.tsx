@@ -25,6 +25,8 @@ export function Placeholder({ name, design, statusbar = true }: Props) {
     >
       <main
         className="panel panel-solid"
+        data-testid="route-placeholder"
+        data-route-status="placeholder"
         style={{
           margin: "0 16px 16px",
           height: statusbar

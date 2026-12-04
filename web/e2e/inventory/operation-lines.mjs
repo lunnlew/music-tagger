@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 操作线清单（Iter 0 基线，冻结于 2026-11-30）。
  *
  * 一条操作线 = 一个用户目标级流程，含入口、有序步骤、可观察终态与风险分层。
@@ -22,9 +22,9 @@ export const operationLines = [
     note: "烟囱线；Iter 0 先做 happy path + wrong-password，IME 由 helper 提供",
   },
   {
-    id: "OL-02", name: "21 路由可达 + 深链 MIME + 刷新不下载", risk: "safe", entry: "/",
-    steps: ["逐条打开 21 路由", "断言 body 非空", "断言深链 Content-Type", "未知 /api/* 返回 404 JSON"],
-    branches: ["deep-link", "api-404", "no-console-error"],
+    id: "OL-02", name: "全部路由可达 + 深链 MIME + 刷新不下载", risk: "safe", entry: "/",
+    steps: ["逐条打开 routes.tsx 的全部路由", "断言 body 非空", "断言深链 Content-Type", "未知 /api/* 返回 404 JSON"],
+    branches: ["deep-link", "api-404", "no-console-error", "plugin-id-route"],
     spec: "auth-routes.spec.ts", iteration: 1,
   },
   {

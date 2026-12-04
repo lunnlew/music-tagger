@@ -5,13 +5,21 @@
  * 这里不 import i18n，翻译函数由调用方注入，node:test 可以直接 import 本文件。
  *
  * 格式与设计稿一致：`<页面名> · 音橱 Music Shelf`（design/music-shelf-ui/*.html 的 <title>）。
+ *
+ * **本文件必须保持零依赖**：`scripts/title-for-path.test.mjs` 用 Node 原生 TS 支持直接
+ * `import "../src/lib/titleForPath.ts"`，一旦 import 了别的 .tsx 模块，Node 的 ESM 解析
+ * 会去找 `./routes`（无扩展名）而报 ERR_MODULE_NOT_FOUND。
+ *
+ * 所以页面名在这里抄了一份，但**不再隐含漂移**：`scripts/routes-sync.test.mjs` 逐条
+ * 断言 `routes.tsx` 里每条路由的页面名与本表相同（漏一条就红）。#497 之前是两份清单
+ * 各自演化，`/gaps`、`/logs`、`/settings-tuning` 就是这么漏掉的。
  */
 
 /** 品牌名按设计稿固定（proper noun），不随界面语言翻译。 */
 export const BRAND = "音橱 Music Shelf";
 
-/** 静态路由的页面名；与 routes.tsx 的 name 一致，另补 /gaps、/logs、/settings-tuning。 */
-const PAGE_NAMES: Record<string, string> = {
+/** 静态路由的页面名；与 routes.tsx 的 `name` 一致（由 routes-sync 用例钉住）。 */
+export const PAGE_NAMES: Record<string, string> = {
   "/": "曲库",
   "/login": "登录",
   "/onboarding": "添加音乐库",

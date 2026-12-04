@@ -79,7 +79,9 @@ export function SettingsShell({
 
       {/* #486 验收 3：设置页没有视觉页标题（导航在顶栏/左栏），h1 只给读屏；
           每个分区一个页面名，与 document.title 一致。 */}
-      <h1 className="visually-hidden">{t(SECTION_TITLE[active], lang)}</h1>
+      <h1 className="visually-hidden" data-testid="settings-h1" data-settings-section={active}>
+        {t(SECTION_TITLE[active], lang)}
+      </h1>
       <div className="shell shell-settings">
         {/* 设置页不再有自己的二级导航：
             同一份子导航在 5 个设置页里重复出现，而且它把「导入导出」指回左栏已有的
