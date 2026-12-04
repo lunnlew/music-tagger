@@ -6,6 +6,7 @@ import { ErrorState } from "../../components/ui";
 import { confirmDialog, runWriteFile } from "../../components/Dialog";
 import { confirmLeave, installBeforeUnload, setDirty } from "../../guard";
 import { t, useLang } from "../../i18n";
+import { formatFromPath } from "../../lib/audioFormat";
 import { ApiError, coverApi, fileWriteApi, locksApi, scrapeApi, tracksApi, type TrackTagsDto } from "../../api/client";
 
 type Draft = {
@@ -651,8 +652,8 @@ export function TrackPage() {
           <FRow k={t("厂牌", lang)} v="" fields={["label"]} />
           <FRow k={t("MusicBrainz", lang)} v={data?.tags?.mbid ?? ""} fields={["mbid"]} mono />
           <div className="fgroup">{t("文件", lang)}</div>
-          {/* TODO(backend)：格式 / 大小在 TrackRowDto 里没有，先显示未设置 */}
-          <FRow k={t("格式", lang)} v="" fields={["format"]} />
+          {/* #498 验收 6：格式从 rel_path 的扩展名推，与右栏抽屉同一个函数、同一个答案 */}
+          <FRow k={t("格式", lang)} v={formatFromPath(data?.track.rel_path)} fields={["format"]} />
           <FRow k={t("时长", lang)} v={data && data.track.duration_sec > 0 ? fmtSec(data.track.duration_sec) : ""} fields={["duration"]} />
           <FRow k={t("大小", lang)} v="" fields={["size"]} />
           <FRow
@@ -1120,8 +1121,8 @@ export function TrackPage() {
               </div>
               <div className="shell-kv">
                 <span className="k">{t("格式", lang)}</span>
-                {/* TODO(backend)：格式 / 大小在 DTO 里暂缺 */}
-                <span className="v">{t("—", lang)}</span>
+                {/* #498 验收 6：与编辑栏同一个推导入口（rel_path 扩展名），不再各写各的 */}
+                <span className="v">{formatFromPath(relPath) || t("—", lang)}</span>
               </div>
               <div className="shell-kv">
                 <span className="k">{t("大小", lang)}</span>

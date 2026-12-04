@@ -219,3 +219,35 @@ export function fillTab(template: string, n: number | null, empty: string): stri
   if (n == null) return empty;
   return template.split("{n}").join(n.toLocaleString("zh-CN"));
 }
+
+/**
+ * 这条任务有没有「结果」可看（#498 验收 1）。
+ *
+ * 判据是它自己那套指标里至少有一个数：扫描看 audio/added/unchanged，
+ * 刮削看 applied/failed，整理看 moved/failed……都不需要另立一张表。
+ * 0 也算有结果（「跑了，结果为零」），没有 payload 或 payload 不是 JSON 才算无结果。
+ */
+export function jobHasReport(job: Pick<JobRow, "payload" | "kind">): boolean {
+  if (!job.payload) return false;
+  let rep: Record<string, unknown> | null = null;
+  try {
+    const v = JSON.parse(job.payload);
+    rep = (v?.report ?? v?.reports?.[0]?.report ?? v) as Record<string, unknown>;
+  } catch {
+    return false;
+  }
+  return jobStats(job.kind, rep).some((s) => s.value != null);
+}
+
+/**
+ * 默认选中哪个任务（#498 验收 1）：运行中/排队 → 最近一条**有结果的** → 最新一条。
+ *
+ * 原来直接取 `jobs[0]`（最新一条）。新任务（尤其刚建库的扫描）可能还没有任何
+ * 报告，首屏指标全是「无结果」，用户读到的是「什么都没发生」。
+ * 列表本身按新→旧排（后端返回顺序），所以 `find` 拿到的就是「最近一条」。
+ */
+export function pickFocusJob(jobs: JobRow[]): JobRow | null {
+  const active = jobs.find((j) => j.status === "running" || j.status === "queued");
+  if (active) return active;
+  return jobs.find((j) => jobHasReport(j)) ?? jobs[0] ?? null;
+}
