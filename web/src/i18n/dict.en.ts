@@ -103,6 +103,8 @@ export const EN: Record<string, string> = {
   "忘记密码？": "Forgot password?",
   "首次部署：管理员密码打印在容器启动日志里（": "First run: the admin password is printed in the container logs (",
   "），登录后可在设置里修改。": "); you can change it in Settings after signing in.",
+  "输入管理员密码": "Enter the admin password",
+  "首次使用：管理员密码在首次启动时设置；登录后可在设置里修改。": "First run: the admin password is set on first start; you can change it in Settings after signing in.",
   "按标题+艺术家聚合（指纹未接入）；": "Grouped by title + artist (fingerprinting not enabled);",
   "再按码率、标签完整度排序。": "then sorted by bitrate and tag completeness.",
   "组内文件": "Files in group",

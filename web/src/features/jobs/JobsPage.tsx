@@ -13,6 +13,7 @@ import {
   jobStatText,
   jobStats,
   jobTabs,
+  pickFocusJob,
   shouldShowJobProgress,
   statTone,
 } from "./jobResume";
@@ -157,8 +158,9 @@ export function JobsPage() {
   // 用户读到的结论是「我什么都没跑过」，而真因是这次请求没成功。
   const jobsFailed = q.isError;
   const jobsErrorStatus = q.error instanceof ApiError ? q.error.status : null;
-  // 顶部结果区跟随「当前最该看的任务」：优先进行中的，否则最近一条
-  const focus = useMemo(() => jobs.find(isActive) ?? jobs[0] ?? null, [jobs]);
+  // 顶部结果区跟随「当前最该看的任务」：优先进行中的，否则最近一条**有结果的**
+  // （#498 验收 1：以前取最新一条，新建的空任务会把首屏指标压成全 0）。
+  const focus = useMemo(() => pickFocusJob(jobs), [jobs]);
 
   // 深链：通知中心点「任务失败」→ /jobs?job=12 直接定位到那一条
   const [params, setParams] = useSearchParams();

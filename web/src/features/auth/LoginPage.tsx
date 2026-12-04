@@ -8,7 +8,6 @@ import { ApiError, api } from "../../api/client";
 export function LoginPage() {
   const nav = useNavigate();
   const qc = useQueryClient();
-  const [user, setUser] = useState("admin");
   const [pwd, setPwd] = useState("");
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
@@ -67,10 +66,7 @@ export function LoginPage() {
         </div>
 
         <h1>{t("登录到你的音乐库")}</h1>
-        <p className="ob-sub">
-          
-          {t("正在连接")} <b style={{ color: "var(--text)" }}>music.local:8080</b>
-        </p>
+        <p className="ob-sub">{t("正在连接本地服务…")}</p>
 
         {err && (
           <div className="err-banner" data-testid="login-error">
@@ -92,18 +88,6 @@ export function LoginPage() {
         )}
 
         <div className="field-row">
-          <label className="field-label">{t("用户名")}</label>
-          <div className="field">
-            <input
-              data-testid="login-username"
-              value={user}
-              aria-label={t("用户名")}
-              onChange={(e) => setUser(e.target.value)}
-            />
-          </div>
-        </div>
-
-        <div className="field-row">
           <label className="field-label">{t("密码")}</label>
           <div className="field" style={{ borderColor: "rgba(179,38,30,.5)" }}>
             <input
@@ -111,7 +95,7 @@ export function LoginPage() {
               type={show ? "text" : "password"}
               value={pwd}
               aria-label={t("密码")}
-              placeholder="输入容器日志里的管理员密码"
+              placeholder={t("输入管理员密码")}
               onChange={(e) => setPwd(e.target.value)}
             />
             <button
@@ -160,11 +144,7 @@ export function LoginPage() {
         </button>
 
         <div className="field-hint" style={{ marginTop: 14, lineHeight: 1.7 }}>
-          
-          {t("首次部署：管理员密码打印在容器启动日志里（")}
-          <code style={{ fontFamily: "var(--mono)" }}>docker logs music-tagger</code>
-          
-          {t("），登录后可在设置里修改。")}
+          {t("首次使用：管理员密码在首次启动时设置；登录后可在设置里修改。")}
         </div>
       </div>
     </div>
