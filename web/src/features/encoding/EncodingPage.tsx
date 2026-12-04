@@ -106,7 +106,13 @@ export function EncodingPage() {
           <button className="btn btn-ghost" onClick={() => void q.refetch()} disabled={busy}>
             {t("重新体检", lang)}
           </button>
-          <button className="btn btn-danger" onClick={() => void runFix()} disabled={busy || !live}>
+          <button
+            className="btn btn-danger"
+            data-testid="encoding-fix"
+            onClick={() => void runFix()}
+            disabled={busy || !live || repairRows.length === 0}
+            title={repairRows.length === 0 ? "没有可自动修复的条目" : undefined}
+          >
             {busy ? t("修复中…", lang) : t("执行修复", lang)} <span className="num">{repairRows.length.toLocaleString("zh-CN")}</span>
           </button>
         </>

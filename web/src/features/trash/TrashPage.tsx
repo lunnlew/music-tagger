@@ -65,6 +65,11 @@ export function TrashPage() {
 
   const shown = items.filter((it) => inBucket(flt, it.deleted_at));
   const allBytes = items.reduce((s, it) => s + it.file_size, 0);
+  // #487 验收 1 后半：没有过期条目时「清空已过期项」必须禁用（后端按 expires_at 判定过期）。
+  const expiredCount = useMemo(
+    () => items.filter((it) => it.expires_at !== undefined && it.expires_at <= Date.now() / 1000).length,
+    [items],
+  );
   // 保留期统一 30 天；后端没有逐条配置时这是产品规则（SPEC R6）
   const RETAIN_DAYS = 30;
 
@@ -153,6 +158,7 @@ export function TrashPage() {
           data-testid="trash-purge"
           title={t("删除超过 {n} 天、无法再恢复的文件", { n: RETAIN_DAYS }, lang)}
           onClick={() => void purge()}
+          disabled={failed || expiredCount === 0}
         >
           {t("清空已过期项", lang)}
         </button>

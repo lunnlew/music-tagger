@@ -273,7 +273,7 @@ export interface OrganizeReport {
 
 export const organizeApi = {
   plan: (template?: string) =>
-    api<{ rows: OrganizePlanRow[]; ok: number }>("/api/organize/plan", {
+    api<{ rows: OrganizePlanRow[]; ok: number; reversible?: boolean }>("/api/organize/plan", {
       method: "POST",
       body: JSON.stringify({ template }),
     }),

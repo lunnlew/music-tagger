@@ -66,6 +66,9 @@ export function OrganizePage() {
   const errorStatus = planQ.error instanceof ApiError ? planQ.error.status : null;
   const fmtOrDash = (n: number) => (failed ? "—" : fmt(n));
   const plan = planQ.data?.rows ?? [];
+  // #487 验收 1 后半：没有待撤销的整理时，「恢复上次」保持禁用（后端按反向清单判定）。
+  // 旧后端不返回该字段时按「可撤销」处理，避免升级前端后把已有反向清单锁死。
+  const reversible = planQ.data?.reversible ?? true;
   const okCount = useMemo(() => plan.filter((r) => r.status === "ok").length, [plan]);
   // 冲突 = 目标已在磁盘上 + 同批多首指向同一路径
   const conflictCount = useMemo(
@@ -135,7 +138,7 @@ export function OrganizePage() {
           <button
             className="btn"
             data-testid="mbar-org-reverse"
-            disabled={busy}
+            disabled={busy || !live || !reversible}
             onClick={() => void run("reverse")}
           >
             {t("恢复上次")}
@@ -339,7 +342,12 @@ export function OrganizePage() {
             <button className="btn btn-lg" onClick={() => navigate("/library")}>
               {t("取消")}
             </button>
-            <button className="btn btn-ghost btn-lg" data-testid="org-reverse" disabled={busy} onClick={() => void run("reverse")}>
+            <button
+              className="btn btn-ghost btn-lg"
+              data-testid="org-reverse"
+              disabled={busy || !live || !reversible}
+              onClick={() => void run("reverse")}
+            >
               {t("恢复上次")}
             </button>
           </div>

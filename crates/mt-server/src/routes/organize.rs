@@ -33,7 +33,10 @@ pub(crate) async fn api_organize_plan(
     match crate::organize::plan_organize(&conn, tpl) {
         Ok(rows) => {
             let ok = rows.iter().filter(|r| r.status == "ok").count();
-            Json(serde_json::json!({ "rows": rows, "ok": ok })).into_response()
+            // #487 验收 1 后半：「恢复上次」是否有内容可撤销由反向清单决定。
+            let reversible = crate::organize::has_reverse_journal(&st.data_dir);
+            Json(serde_json::json!({ "rows": rows, "ok": ok, "reversible": reversible }))
+                .into_response()
         }
         Err(e) => api_err(StatusCode::BAD_REQUEST, 2, e.to_string()),
     }

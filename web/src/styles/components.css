@@ -33,8 +33,15 @@
   outline-offset: 2px;
 }
 .btn:active { transform: translateY(0.5px); }
-.btn[disabled] {
-  opacity: 0.45;
+/* #487 验收 1 后半：禁用态中性化——变体按钮（primary/danger/ghost）禁用时
+ * 不再保留橙/红实心（那会让人以为还能点），统一降为面底 + 弱化文字。 */
+.btn[disabled],
+.btn[disabled]:hover {
+  background: var(--surface-2);
+  color: var(--muted);
+  border-color: var(--line);
+  box-shadow: none;
+  opacity: 0.55;
   cursor: not-allowed;
   transform: none;
 }

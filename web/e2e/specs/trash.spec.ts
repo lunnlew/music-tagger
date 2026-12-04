@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Iter 3 回收区（OL-26）。
  *
  * 删除会真的把夹具文件移进 <MUSIC_DIR>/.mt-trash，所以只在一次性库上做，
@@ -51,13 +51,11 @@ test.describe("Iter 3 回收区 [OL-26]", () => {
       await tid(page, "app-shell").waitFor({ state: "visible" });
       await expect(tid(page, `trash-row-${item!.id}`)).toBeVisible();
 
-      // 二次确认：取消 ⇒ 绝不能真删文件/清库
-      await tid(page, "trash-purge").click();
-      const dialog = page.getByRole("dialog");
-      await expect(dialog).toBeVisible();
-      await dialog.getByRole("button").first().click();
-      await expect(dialog).toHaveCount(0);
-      expect(await findTrashItem(api, track.id), "取消确认不应清理条目").toBeTruthy();
+      // #487 验收 1 后半：刚删除的条目还没过期，没有可清理内容 ⇒ 按钮禁用
+      await expect(tid(page, "trash-purge")).toBeDisabled();
+      await tid(page, "trash-purge").click({ force: true }).catch(() => undefined);
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+      expect(await findTrashItem(api, track.id), "禁用态点击不应清理条目").toBeTruthy();
 
       // 走 UI 恢复：回收区条目消失且曲目回到 active
       await tid(page, `trash-restore-${item!.id}`).click();
@@ -74,12 +72,47 @@ test.describe("Iter 3 回收区 [OL-26]", () => {
     }
   });
 
-  test("[OL-26:cancel-confirm] 空回收区显示空态", async ({ page }) => {
+  test("[OL-26:cancel-confirm] 有过期条目时二次确认取消，不发清理请求", async ({ page }) => {
+    const now = Math.floor(Date.now() / 1000);
+    let purgeCalls = 0;
+    await page.route("**/api/trash", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          items: [
+            {
+              id: 9001,
+              orig_path: "/e2e/expired.flac",
+              file_size: 1,
+              deleted_at: now - 40 * 86400,
+              expires_at: now - 10 * 86400,
+            },
+          ],
+        }),
+      }),
+    );
+    await page.route("**/api/trash/purge", (route) => {
+      purgeCalls += 1;
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, job_id: 1 }) });
+    });
+    await page.goto("/trash");
+    await expect(tid(page, "trash-purge")).toBeEnabled();
+    await tid(page, "trash-purge").click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole("button").first().click();
+    await expect(dialog).toHaveCount(0);
+    expect(purgeCalls, "取消确认不应发清理请求").toBe(0);
+  });
+
+  test("[OL-26:cancel-confirm] 空回收区显示空态，且「清空已过期项」禁用", async ({ page }) => {
     await page.route("**/api/trash", (route) =>
       route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ items: [] }) }),
     );
     await page.goto("/trash");
     await expect(tid(page, "trash-empty")).toBeVisible();
     await expect(tid(page, "trash-purge")).toBeVisible();
+    await expect(tid(page, "trash-purge")).toBeDisabled();
   });
 });
