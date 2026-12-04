@@ -79,4 +79,106 @@ test.describe("#493 复核页已处理", () => {
     await expect(tid(page, "review-row-903")).toBeVisible();
     expect(resolvedCalls, "已处理列表必须真的走 /api/scrape/resolved").toBeGreaterThan(0);
   });
+
+  test("[OL-13:handled-restore] 忽略的项能放回复核队列；已写库的只给回退出口", async ({ page }) => {
+    // 后端状态用可变变量承载：恢复成功后 resolved 接口不再返回这一条 ——
+    // 断言的是「界面跟着后端变」，而不是「界面自己把行删了」
+    let handledItems = [
+      resolvedItem(902, "accepted", "Old Accepted"),
+      resolvedItem(903, "dismissed", "Old Dismissed"),
+      resolvedItem(905, "applied", "Old Applied"),
+    ];
+    await page.route("**/api/scrape/resolved*", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ items: handledItems, total: handledItems.length }),
+      }),
+    );
+    await page.route("**/api/scrape/proposals*", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ items: [], total: 0, limit: 500, offset: 0, has_more: false }),
+      }),
+    );
+
+    const restoreCalls: { track_id?: number }[] = [];
+    await page.route("**/api/scrape/restore", async (route) => {
+      restoreCalls.push(JSON.parse(route.request().postData() ?? "{}"));
+      handledItems = handledItems.filter((it) => it.track_id !== 903);
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ ok: true, track_id: 903, restored: true, status: "pending" }),
+      });
+    });
+
+    await page.goto("/review");
+    await expectShell(page);
+    await tid(page, "review-tab-handled").click();
+    await expect(tid(page, "review-row-903")).toBeVisible();
+
+    // 已接受的标签已经落库：不给「恢复」按钮，只给「去回退」出口
+    await expect(tid(page, "review-row-revert-902")).toBeVisible();
+    await expect(tid(page, "review-row-restore-902")).toHaveCount(0);
+    // 状态文案不要露后端标识（accepted / applied / dismissed）
+    await expect(tid(page, "review-row-resolution-902")).toHaveText("已接受（未写盘）");
+    // 忽略是可逆的：给「恢复」
+    await expect(tid(page, "review-row-restore-903")).toBeVisible();
+    await expect(tid(page, "review-row-resolution-903")).toHaveText("已忽略");
+    // 已写盘同理：不是「可恢复」，而是「去回退」
+    await expect(tid(page, "review-row-resolution-905")).toHaveText("已写入文件");
+    await expect(tid(page, "review-row-revert-905")).toBeVisible();
+    // 批量跳过在「已处理」里必须禁用：否则一条已接受的项会被改写成「忽略」
+    await expect(tid(page, "review-skip-all")).toBeDisabled();
+    await expect(tid(page, "review-accept-all")).toBeDisabled();
+
+    await tid(page, "review-row-restore-903").click();
+    await expect.poll(() => restoreCalls.length).toBeGreaterThan(0);
+    expect(restoreCalls[0]?.track_id, "恢复必须带上曲目 id").toBe(903);
+    // 后端已翻回 pending → 这一行离开「已处理」
+    await expect(tid(page, "review-row-903")).toHaveCount(0);
+    await expect(tid(page, "review-msg")).toContainText("已放回复核队列");
+  });
+
+  test("[OL-13:handled-restore-refused] 后端拒绝恢复时说明原因，界面不得比后端乐观", async ({ page }) => {
+    await page.route("**/api/scrape/resolved*", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ items: [resolvedItem(904, "dismissed", "Raced Dismissed")], total: 1 }),
+      }),
+    );
+    await page.route("**/api/scrape/proposals*", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ items: [], total: 0, limit: 500, offset: 0, has_more: false }),
+      }),
+    );
+    // 并发下别人先接受了：后端回 409 already_resolved
+    await page.route("**/api/scrape/restore", (route) =>
+      route.fulfill({
+        status: 409,
+        contentType: "application/json",
+        body: JSON.stringify({
+          ok: false,
+          error: true,
+          reason: "already_resolved",
+          resolved_as: "accepted",
+          message: "already written",
+        }),
+      }),
+    );
+
+    await page.goto("/review");
+    await expectShell(page);
+    await tid(page, "review-tab-handled").click();
+    await tid(page, "review-row-restore-904").click();
+
+    await expect(tid(page, "review-msg")).toContainText("版本回退");
+    // 没恢复成功：行必须还在，不能假装已经从已处理里消失
+    await expect(tid(page, "review-row-904")).toBeVisible();
+  });
 });

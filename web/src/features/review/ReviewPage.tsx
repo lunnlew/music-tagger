@@ -14,7 +14,7 @@ import { useReadOnly } from "../library/useReadOnly";
 import { groupProposals } from "./groupProposals";
 import { reasonLabel } from "./reasonLabel";
 import { riskText } from "./riskText";
-import { selectAcceptable, canAcceptInline, selectHighConfidence, planReviewKey, runReviewPlan, conflictFields, conflictingAlternatives } from "./acceptTargets";
+import { selectAcceptable, canAcceptInline, selectHighConfidence, planReviewKey, runReviewPlan, conflictFields, conflictingAlternatives, canRestore, resolutionLabel, restoreRejectKey, applyRestored } from "./acceptTargets";
 import type { ReviewKeyPlan } from "./acceptTargets";
 import { ConflictAlternatives } from "./ConflictAlternatives";
 
@@ -60,6 +60,20 @@ const realChanges = (p: ScrapeProposalItem) => p.proposals.filter((x) => !x.scri
 
 type Tab = "all" | "changes" | "conflict" | "script" | "handled";
 
+/** 「已处理」里的一项：#493 之后它带着后端记录的真实状态（可回看 / 可恢复）。 */
+type HandledEntry = { p: ScrapeProposalItem; how: "done" | "dismissed"; resolution: string };
+
+/** `/api/scrape/resolved` 的一行。 */
+type ResolvedRow = {
+  track_id: number;
+  score: number | null;
+  current: { title: string; artist: string; album: string };
+  proposals: ScrapeProposalItem["proposals"];
+  /** accepted=已接受（写库未写盘）/ applied=已写入文件 / dismissed=已忽略 */
+  resolution: string;
+  resolved_at?: number;
+};
+
 export function ReviewPage() {
   const qc = useQueryClient();
   const readOnly = useReadOnly();
@@ -70,21 +84,21 @@ export function ReviewPage() {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   // 已处理列表来自后端真实记录（#493）：以前只读浏览器内存里的 Map，刷新一次就空了。
-  const resolvedQ = useQuery({
+  const resolvedQ = useQuery<{ items: ResolvedRow[]; total: number }>({
     queryKey: ["scrape-resolved", "review-page"],
     queryFn: () => scrapeApi.resolved({ limit: 200 }),
     retry: 0,
   });
   // 本次会话刚处理、后端列表还没刷新回来的项：只用来让反馈立即出现，不替代真实接口。
-  const [justHandled, setJustHandled] = useState<
-    Map<number, { p: ScrapeProposalItem; how: "done" | "dismissed" }>
-  >(() => new Map());
+  const [justHandled, setJustHandled] = useState<Map<number, HandledEntry>>(() => new Map());
   const handled = useMemo(() => {
-    const m = new Map<number, { p: ScrapeProposalItem; how: "done" | "dismissed" }>();
+    const m = new Map<number, HandledEntry>();
     for (const it of resolvedQ.data?.items ?? []) {
       m.set(it.track_id, {
         p: { track_id: it.track_id, score: it.score, current: it.current, proposals: it.proposals },
         how: it.resolution === "dismissed" ? "dismissed" : "done",
+        // 恢复的判定看后端的状态，不看本地猜的 how（accepted 与 applied 都不可恢复）
+        resolution: it.resolution,
       });
     }
     for (const [id, v] of justHandled) m.set(id, v);
@@ -135,7 +149,51 @@ export function ReviewPage() {
   };
 
   const markHandled = (p: ScrapeProposalItem, how: "done" | "dismissed") => {
-    setJustHandled((m) => new Map(m).set(p.track_id, { p, how }));
+    setJustHandled((m) =>
+      new Map(m).set(p.track_id, {
+        p,
+        how,
+        // 与后端 mark-accepted / dismiss 落的状态一致：接受=accepted，跳过=dismissed
+        resolution: how === "dismissed" ? "dismissed" : "accepted",
+      }),
+    );
+  };
+
+  /** 把「忽略」掉的建议放回复核队列（#493 验收 2「可恢复」）。 */
+  const restoreOne = async (p: ScrapeProposalItem) => {
+    try {
+      const res = await scrapeApi.restore(p.track_id);
+      // 后端已经把这一行翻回 pending：本地也要从「已处理」里摘掉，否则界面比后端乐观
+      setJustHandled((m) => {
+        const next = new Map(m);
+        next.delete(p.track_id);
+        return next;
+      });
+      if (res.restored) {
+        qc.setQueryData<{ items: ResolvedRow[]; total: number } | undefined>(
+          ["scrape-resolved", "review-page"],
+          (old) => {
+            if (!old) return old;
+            const items = applyRestored(old.items, p.track_id, true);
+            return { ...old, items, total: Math.max(0, old.total - (old.items.length - items.length)) };
+          },
+        );
+      }
+      setMsg(res.restored ? t("已放回复核队列") : t("这一项本来就在待确认队列里"));
+      refresh();
+    } catch (e) {
+      if (e instanceof ApiError) {
+        let payload: unknown = null;
+        try {
+          payload = JSON.parse(e.body);
+        } catch {
+          // 后端没回 JSON：交给下面的通用文案
+        }
+        setMsg(t(restoreRejectKey(payload)));
+      } else {
+        setMsg(`${t("恢复失败")}：${t("后端不可达")}`);
+      }
+    }
   };
   const handledIds = useMemo(() => new Set(handled.keys()), [handled]);
   const hasRealChanges = (p: ScrapeProposalItem) => realChanges(p).length > 0;
@@ -457,7 +515,7 @@ export function ReviewPage() {
             <button
               className="btn btn-primary"
               data-testid="review-accept-all"
-              disabled={busy || readOnly || targetItems().length === 0}
+              disabled={busy || readOnly || tab === "handled" || targetItems().length === 0}
               title={
                 checked.size > 0
                   ? t("作用于勾选的 {n} 首", { n: checked.size })
@@ -470,10 +528,22 @@ export function ReviewPage() {
               </svg>
               {t("接受全部")}
             </button>
-            <button className="btn" data-testid="review-skip-all" disabled={busy || targetItems().length === 0} onClick={() => void skipAll()}>
+            {/* 「已处理」里的项已经有结论：再点「全部跳过」会把已接受的项改写成忽略，
+                所以这三个批量动作只在队列视图里可用（每个项的出口是行内的恢复/去回退）。 */}
+            <button
+              className="btn"
+              data-testid="review-skip-all"
+              disabled={busy || tab === "handled" || targetItems().length === 0}
+              onClick={() => void skipAll()}
+            >
               {t("全部跳过")}
             </button>
-            <button className="btn" data-testid="review-accept-high" disabled={busy || readOnly || targetItems().length === 0} onClick={() => void acceptHigh()}>
+            <button
+              className="btn"
+              data-testid="review-accept-high"
+              disabled={busy || readOnly || tab === "handled" || targetItems().length === 0}
+              onClick={() => void acceptHigh()}
+            >
               {t("只接受高置信度")}
             </button>
           </div>
@@ -598,6 +668,8 @@ export function ReviewPage() {
                       }
                       onAccept={() => void accept(p)}
                       onSkip={() => void skip(p)}
+                      onRestore={() => void restoreOne(p)}
+                      handled={tab === "handled" ? handled.get(p.track_id) : undefined}
                       busy={busy}
                     />
                   ))}
@@ -638,6 +710,8 @@ function ReviewRow({
   onToggle,
   onAccept,
   onSkip,
+  onRestore,
+  handled,
   busy,
 }: {
   item: ScrapeProposalItem;
@@ -649,6 +723,10 @@ function ReviewRow({
   onToggle: (on: boolean) => void;
   onAccept: () => void;
   onSkip: () => void;
+  /** 已处理页签里把「忽略」的项放回复核队列 */
+  onRestore: () => void;
+  /** 传了就是「已处理」页签：露出状态与恢复/回退出口，而不是接受/跳过 */
+  handled?: HandledEntry;
   busy: boolean;
 }) {
   // 行内只需要曲目的相对路径来兜底显示文件名：拉一次详情（队列 ≤ 预算 200，量小）
@@ -760,32 +838,65 @@ function ReviewRow({
         <span className={`pill ${pillCls} num`}>{score === null ? "—" : `${score}%`}</span>
       </span>
       <span>
-        <div className="rowacts">
-          <button
-            data-accept-inline
-            className="mini ok"
-            data-testid={`review-row-accept-${item.track_id}`}
-            disabled={!canAccept}
-            title={changes.length === 0 ? t("这一项没有可接受的字段建议") : undefined}
-            onClick={(e) => {
-              e.stopPropagation();
-              onAccept();
-            }}
-          >
-            {t("接受")}
-          </button>
-          <button
-            className="mini skip"
-            data-testid={`review-row-skip-${item.track_id}`}
-            disabled={busy || resolved}
-            onClick={(e) => {
-              e.stopPropagation();
-              onSkip();
-            }}
-          >
-            {t("跳过")}
-          </button>
-        </div>
+        {handled ? (
+          // 「已处理」：状态 + 出口。忽略是可逆的（恢复），接受/写盘要走版本回退。
+          <div className="rowacts">
+            <span className="muted" data-testid={`review-row-resolution-${item.track_id}`}>
+              {t(resolutionLabel(handled.resolution))}
+            </span>
+            {canRestore(handled.resolution) ? (
+              <button
+                className="mini ok"
+                data-testid={`review-row-restore-${item.track_id}`}
+                disabled={busy}
+                title={t("放回复核队列，重新出现在待确认建议里")}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onRestore();
+                }}
+              >
+                {t("恢复")}
+              </button>
+            ) : (
+              <Link
+                className="mini"
+                data-testid={`review-row-revert-${item.track_id}`}
+                to={`/track/${item.track_id}`}
+                title={t("已经写入标签，回退要走单曲页的版本回退")}
+                onClick={(e) => e.stopPropagation()}
+              >
+                {t("去回退")}
+              </Link>
+            )}
+          </div>
+        ) : (
+          <div className="rowacts">
+            <button
+              data-accept-inline
+              className="mini ok"
+              data-testid={`review-row-accept-${item.track_id}`}
+              disabled={!canAccept}
+              title={changes.length === 0 ? t("这一项没有可接受的字段建议") : undefined}
+              onClick={(e) => {
+                e.stopPropagation();
+                onAccept();
+              }}
+            >
+              {t("接受")}
+            </button>
+            <button
+              className="mini skip"
+              data-testid={`review-row-skip-${item.track_id}`}
+              disabled={busy || resolved}
+              onClick={(e) => {
+                e.stopPropagation();
+                onSkip();
+              }}
+            >
+              {t("跳过")}
+            </button>
+          </div>
+        )}
       </span>
     </div>
   );
