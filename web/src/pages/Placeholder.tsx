@@ -35,8 +35,8 @@ export function Placeholder({ name, design, statusbar = true }: Props) {
         }}
       >
         <div style={{ textAlign: "center", color: "var(--muted)" }}>
-          <div style={{ fontSize: 22, fontWeight: 600, color: "var(--text)" }}>{name}</div>
-          <div className="meta" style={{ marginTop: 8, fontSize: 13 }}>
+          <h1 style={{ margin: 0, fontSize: "var(--f-xl)", fontWeight: 600, color: "var(--text)" }}>{name}</h1>
+          <div className="meta" style={{ marginTop: 8, fontSize: "var(--f-sm)" }}>
             路由骨架已就绪 · 对应设计稿 {design}
           </div>
           <div
@@ -45,7 +45,7 @@ export function Placeholder({ name, design, statusbar = true }: Props) {
               display: "flex",
               gap: 14,
               justifyContent: "center",
-              fontSize: 13,
+              fontSize: "var(--f-sm)",
             }}
           >
             <Link className="link" to="/library">

@@ -46,20 +46,20 @@ export function WatchPanel() {
   return (
     <div className="panel" style={{ padding: 12, marginBottom: 12 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
-        <b style={{ fontSize: 14 }}>{t("文件监听", lang)}</b>
+        <b style={{ fontSize: "var(--f-md)" }}>{t("文件监听", lang)}</b>
         <span
           className={`badge ${s?.enabled ? "ok" : "none"}`}
-          style={{ fontSize: 12 }}
+          style={{ fontSize: "var(--f-xs)" }}
         >
           {s?.enabled ? t("已开启", lang) : t("已关闭", lang)}
         </span>
         <span className="spacer" />
         {items.length > 0 && (
-          <button className="btn btn-ghost" style={{ height: 24, fontSize: 12 }} onClick={() => void ackAll()}>
+          <button className="btn btn-ghost" style={{ height: 24, fontSize: "var(--f-xs)" }} onClick={() => void ackAll()}>
             {t("全部确认", lang)}
           </button>
         )}
-        <button className="btn btn-ghost" style={{ height: 24, fontSize: 12 }} onClick={refresh}>
+        <button className="btn btn-ghost" style={{ height: 24, fontSize: "var(--f-xs)" }} onClick={refresh}>
           {t("刷新", lang)}
         </button>
       </div>
@@ -90,7 +90,7 @@ export function WatchPanel() {
                 className="badge"
                 style={{
                   flex: "none",
-                  fontSize: 11,
+                  fontSize: "var(--f-xs)",
                   color: it.kind === "new" ? "var(--success-ink)" : "var(--warning-ink)",
                   background: it.kind === "new" ? "var(--tint-success)" : "var(--tint-warning)",
                 }}
@@ -104,7 +104,7 @@ export function WatchPanel() {
                   overflow: "hidden",
                   textOverflow: "ellipsis",
                   whiteSpace: "nowrap",
-                  fontSize: 12,
+                  fontSize: "var(--f-xs)",
                 }}
                 title={it.rel_path}
               >
@@ -112,7 +112,7 @@ export function WatchPanel() {
               </span>
               <button
                 className="btn btn-subtle"
-                style={{ height: 22, fontSize: 12, flex: "none" }}
+                style={{ height: 22, fontSize: "var(--f-xs)", flex: "none" }}
                 onClick={async () => {
                   await watchApi.ack(it.id);
                   refresh();

@@ -426,6 +426,8 @@ export function ReviewPage() {
         </>
       }
     >
+      {/* #486 验收 3：无视觉页标题的屏补只给读屏的 h1。 */}
+      <h1 className="visually-hidden">{t("复核")}</h1>
       {/* 视图 tabs：复核队列的另一种看法 */}
         <div className="viewtabs">
           <div className="tabs">

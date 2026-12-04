@@ -267,6 +267,8 @@ export function ImportPage() {
         </Link>
       }
     >
+      {/* #486 验收 3：无视觉页标题的屏补只给读屏的 h1。 */}
+      <h1 className="visually-hidden">{t("导入", lang)}</h1>
       {/* 步骤条：完成的打 ✓、当前的加粗高亮；点前面的步骤能回去 */}
       <div className="stepbar">
         {STEP_NAMES.map((name, i) => {

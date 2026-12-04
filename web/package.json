@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "node scripts/check-desktop-nav.mjs && node scripts/check-color-scheme.mjs && node scripts/check-ime-enter.mjs && node scripts/check-i18n.mjs && node scripts/check-e2e-contract.mjs && tsc --noEmit && tsc -p tsconfig.e2e.json --noEmit && vite build",
+    "build": "node scripts/check-desktop-nav.mjs && node scripts/check-color-scheme.mjs && node scripts/check-ime-enter.mjs && node scripts/check-i18n.mjs && node scripts/check-e2e-contract.mjs && node scripts/check-font-floor.mjs && tsc --noEmit && tsc -p tsconfig.e2e.json --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "typecheck:e2e": "tsc -p tsconfig.e2e.json --noEmit",
@@ -18,7 +18,8 @@
     "check:color-scheme": "node scripts/check-color-scheme.mjs",
     "check:ime": "node scripts/check-ime-enter.mjs",
     "check:i18n": "node scripts/check-i18n.mjs",
-    "check:e2e-contract": "node scripts/check-e2e-contract.mjs"
+    "check:e2e-contract": "node scripts/check-e2e-contract.mjs",
+    "check:font-floor": "node scripts/check-font-floor.mjs"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.62.0",

@@ -132,6 +132,8 @@ export function TrashPage() {
         </Link>
       }
     >
+      {/* #486 验收 3：无视觉页标题的屏补只给读屏的 h1。 */}
+      <h1 className="visually-hidden">{t("回收区", lang)}</h1>
       {/* 操作行：范围永远可见 + 右上角危险操作 */}
       <div className="ops">
         <span className="label">{t("回收区", lang)}</span>

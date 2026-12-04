@@ -29,7 +29,7 @@
 .lib-menu-item .nm { flex: 1; }
 .lib-menu-item .ct { color: var(--muted); font-size: var(--t-xs); }
 .lib-menu-item .off {
-  font-size: 10px; color: var(--warn, var(--warning));
+  font-size: var(--f-xs); color: var(--warn, var(--warning));
   border: 1px solid var(--warning); border-radius: 999px; padding: 1px 6px;
 }
 .lib-menu-foot { padding: 8px 10px 4px; border-top: 1px solid var(--line); margin-top: 4px; font-size: var(--t-xs); }
@@ -101,7 +101,7 @@
   margin-bottom: 8px;
 }
 .wb-recent-label {
-  font-size: 10px; font-weight: 600; letter-spacing: .1em;
+  font-size: var(--f-xs); font-weight: 600; letter-spacing: .1em;
   color: var(--muted); text-transform: uppercase;
   margin-right: 2px;
 }
@@ -125,7 +125,7 @@
 .wb-group { min-width: 0; }
 .wb-group-title {
   padding: 8px 6px 4px;
-  font-size: 10px; font-weight: 600;
+  font-size: var(--f-xs); font-weight: 600;
   color: var(--muted); letter-spacing: .12em;
   text-transform: uppercase;
 }
@@ -213,7 +213,7 @@
 }
 .cmdk-input input::placeholder { color: var(--placeholder); }
 .cmdk-kbd {
-  font-size: 10px; color: var(--muted);
+  font-size: var(--f-xs); color: var(--muted);
   border: 1px solid var(--line); border-radius: 4px;
   padding: 1px 5px; background: var(--surface-2);
 }
@@ -221,7 +221,7 @@
 .cmdk-list { overflow: auto; padding: 6px; flex: 1; min-height: 0; }
 .cmdk-section {
   padding: 8px 10px 4px;
-  font-size: 10px; font-weight: 600;
+  font-size: var(--f-xs); font-weight: 600;
   color: var(--muted); letter-spacing: .12em; text-transform: uppercase;
 }
 .cmdk-hint { padding: 16px; font-size: var(--t-xs); color: var(--muted); text-align: center; }
@@ -258,7 +258,7 @@
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .cmdk-tag {
-  flex: none; font-size: 10px; color: var(--muted);
+  flex: none; font-size: var(--f-xs); color: var(--muted);
   border: 1px solid var(--line); border-radius: var(--r-full);
   padding: 1px 7px;
 }
@@ -270,7 +270,7 @@
   font-size: var(--t-xs); color: var(--muted);
 }
 .cmdk-foot kbd {
-  font-family: var(--mono); font-size: 10px;
+  font-family: var(--mono); font-size: var(--f-xs);
   border: 1px solid var(--line); border-radius: 4px;
   padding: 0 4px; margin-right: 2px;
   background: var(--surface-solid); color: var(--muted);

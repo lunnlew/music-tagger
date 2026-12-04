@@ -35,6 +35,15 @@ const ITEMS: [Active, string, ReactNode][] = [
   ],
 ];
 
+/** 设置分区对应的页面名（h1 / document.title 同一套名字）。 */
+const SECTION_TITLE: Record<Active, string> = {
+  general: "通用设置",
+  automation: "自动化设置",
+  sources: "数据源设置",
+  tuning: "调优设置",
+  library: "库与根",
+};
+
 
 
 /** 设置页共用壳：顶栏与左栏由 AppShell 出（导航唯一），这里只给内容区。
@@ -68,6 +77,9 @@ export function SettingsShell({
       }
     >
 
+      {/* #486 验收 3：设置页没有视觉页标题（导航在顶栏/左栏），h1 只给读屏；
+          每个分区一个页面名，与 document.title 一致。 */}
+      <h1 className="visually-hidden">{t(SECTION_TITLE[active], lang)}</h1>
       <div className="shell shell-settings">
         {/* 设置页不再有自己的二级导航：
             同一份子导航在 5 个设置页里重复出现，而且它把「导入导出」指回左栏已有的

@@ -103,7 +103,7 @@ export function JobDrawer() {
               </span>
             )}
             <span className="spacer" />
-            <button className="btn btn-ghost" style={{ height: 22, fontSize: 11 }} onClick={refresh}>
+            <button className="btn btn-ghost" style={{ height: 22, fontSize: "var(--f-xs)" }} onClick={refresh}>
               {t("刷新")}
             </button>
           </div>

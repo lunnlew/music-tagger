@@ -87,16 +87,26 @@
   --mono: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, monospace;
 
   /* ---- 字号 ---- */
-  /* 字号只有一套阶梯（--f-*）。--t-* 是别名，指向同一组值，
+  /* #486 验收 2：全站只有一套阶梯，最小一级 12px（正文可读下限）。
+     --text-* 是规范名；--t-* / --f-* 是存量别名，指向同一组值，
      这样代码里 200+ 处 var(--t-*) 和 100+ 处 var(--f-*) 永远一致，
-     不会再出现 11/12/13/14/15 混用导致的「字号太杂」。 */
-  --t-xs: var(--f-2xs);
-  --t-sm: var(--f-sm);
-  --t-base: var(--f-sm);
-  --t-md: var(--f-md);
-  --t-lg: var(--f-lg);
-  --t-xl: var(--f-xl);
-  --t-2xl: var(--f-2xl);
+     不会再出现 9/10/10.5/11 混用导致的「字号太杂」。 */
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-md: 15px;
+  --text-lg: 18px;
+  --text-xl: 22px;
+  --text-2xl: 28px;
+  --text-3xl: 34px;
+  --text-4xl: 44px;
+
+  --t-xs: var(--text-xs);
+  --t-sm: var(--text-sm);
+  --t-base: var(--text-sm);
+  --t-md: var(--text-md);
+  --t-lg: var(--text-lg);
+  --t-xl: var(--text-xl);
+  --t-2xl: var(--text-2xl);
 
   /* ---- 间距 ---- */
   --s1: 4px;
@@ -131,15 +141,16 @@
   --row-h: 38px;
   --shell-gap: var(--s3);
 
-  /* ---- 字号阶梯 ---- */
-  --f-2xs: 11px;
-  --f-xs: 12px;
-  --f-sm: 13px;
-  --f-md: 15px;
-  --f-lg: 18px;
-  --f-xl: 22px;
-  --f-2xl: 28px;
-  --f-3xl: 34px;
+  /* ---- 字号阶梯别名（指向上面那套 --text-*）---- */
+  --f-2xs: var(--text-xs);
+  --f-xs: var(--text-xs);
+  --f-sm: var(--text-sm);
+  --f-md: var(--text-md);
+  --f-lg: var(--text-lg);
+  --f-xl: var(--text-xl);
+  --f-2xl: var(--text-2xl);
+  --f-3xl: var(--text-3xl);
+  --f-4xl: var(--text-4xl);
 
   /* ---- 间距补充 ---- */
   --s7: 48px;

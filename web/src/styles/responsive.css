@@ -73,7 +73,7 @@
   /* 复核页 */
   .review-head { padding: 12px; gap: 10px; }
   .review-head h1 { font-size: var(--t-lg); }
-  .review-head .cover { width: 64px; height: 64px; font-size: 24px; }
+  .review-head .cover { width: 64px; height: 64px; font-size: var(--f-xl); }
   .why { margin: 0 12px; max-width: 40em; }
   .diff-table { padding: 8px 12px; overflow: visible; }
   .diff-table .dh { grid-template-columns: 22px 58px minmax(0,1fr) 14px minmax(0,1fr); }
@@ -365,7 +365,7 @@
 .ntf-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .ntf-body b { font-size: var(--t-sm, 13px); }
 .ntf-body span { font-size: var(--t-xs, 12px); color: var(--muted); }
-.ntf-body small { font-size: 11px; color: var(--muted-soft, #a8a39a); }
+.ntf-body small { font-size: var(--f-xs); color: var(--muted-soft, #a8a39a); }
 @media (max-width: 640px) {
   .ntf-panel { position: fixed; top: 52px; right: 8px; left: 8px; width: auto; }
 }

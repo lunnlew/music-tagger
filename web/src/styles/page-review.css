@@ -253,14 +253,14 @@
   flex: 1;
 }
 .rv-row .t2 > div:first-child {
-  font-size: 14px;
+  font-size: var(--f-md);
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .rv-row .t2 .sub2 {
-  font-size: 11px;
+  font-size: var(--f-xs);
   color: var(--muted);
   white-space: nowrap;
   overflow: hidden;

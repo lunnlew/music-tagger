@@ -626,6 +626,9 @@ export function LibraryPage() {
         </>
       }
     >
+      {/* #486 验收 3：曲库页的页面身份在左栏/视图 tabs 上，没有视觉页标题；
+          补一个只给读屏的 h1，保证每屏有且只有一个语义标题。 */}
+      <h1 className="visually-hidden">{t("曲库")}</h1>
       <OfflineBanner />
 
       {/* 视图 tabs：这��张表的另一种看法，不是独立页面（Notion 式）*/}

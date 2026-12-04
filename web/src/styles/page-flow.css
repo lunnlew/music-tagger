@@ -338,7 +338,7 @@
   background: var(--surface-2);
   display: grid;
   place-items: center;
-  font-size: 44px;
+  font-size: var(--f-4xl);
   font-weight: 600;
   color: var(--muted);
   overflow: hidden;

@@ -545,6 +545,7 @@ export function TrackPage() {
   if (!live) {
     return (
       <AppShell rail={false}>
+        <h1 className="visually-hidden">{t("编辑曲目", lang)}</h1>
         <div className="onb-page">
           <div className="shell-empty">
             <div>
@@ -570,6 +571,7 @@ export function TrackPage() {
     const detailErrorStatus = q.error instanceof ApiError ? q.error.status : null;
     return (
       <AppShell rail={false}>
+        <h1 className="visually-hidden">{t("编辑曲目", lang)}</h1>
         <div className="onb-page">
           <ErrorState
             testId="track-error"
