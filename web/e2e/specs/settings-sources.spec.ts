@@ -119,3 +119,39 @@ test.describe("Iter 1 [OL-29] 数据源开关 → 零请求", () => {
     }
   });
 });
+
+test.describe("#532 数据源页失败态", () => {
+  test("[OL-29:sources-error-retry] 源列表失败给可重试错误态，重试后恢复真实列表", async ({ page }) => {
+    // 桩只接管 GET：PUT（开关）仍走真实后端，本用例不该碰它。
+    let failGet = true;
+    const source = { id: "musicbrainz", name: "MusicBrainz", kind: "api", trust: 1, enabled: true };
+    await page.route("**/api/sources", (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      if (failGet) {
+        return route.fulfill({
+          status: 503,
+          contentType: "application/json",
+          body: JSON.stringify({ ok: false, message: "unavailable" }),
+        });
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify([source]),
+      });
+    });
+
+    await page.goto("/settings-sources");
+    await expectShell(page);
+
+    // 失败态：带状态码、带重试，且不得渲染假的源列表（旧行为是一行没有出口的说明）
+    await expect(tid(page, "sources-error")).toBeVisible();
+    await expect(tid(page, "sources-error")).toContainText("503");
+    await expect(tid(page, "source-row-musicbrainz")).toHaveCount(0);
+
+    failGet = false;
+    await tid(page, "sources-error-retry").click();
+    await expect(tid(page, "source-row-musicbrainz")).toBeVisible();
+    await expect(tid(page, "sources-error")).toHaveCount(0);
+  });
+});
