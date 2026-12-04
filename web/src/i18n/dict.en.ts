@@ -1857,4 +1857,5 @@ Object.assign(EN, {
   "源列表加载失败：后端不可达": "Could not load the sources list: backend unreachable",
   "这不是「没有可用的数据源」——这次请求没拿到源列表。点「重试」再试一次；持续失败请检查服务是否在运行，或查看日志。": "This does not mean there are no sources: this request returned no list. Choose Retry; if it keeps failing, check that the service is running or view the logs.",
   "正在读取源列表…": "Loading the sources list…",
+  "只读挂载下不能改回复核队列": "Cannot put it back in the review queue while the library is read-only",
 });
