@@ -63,6 +63,31 @@ test.describe("#512 任务中心口径对齐 payload", () => {
     await page.unroute(jobsPattern);
   });
 
+  test("[OL-24:empty-note-cover] 补封面任务运行时，摘要与空态说明都不能说「不改音频文件」", async ({
+    page,
+  }) => {
+    // 验证 r3 的阻塞项：running 且没有 payload → 右栏是空态说明。
+    // 勾了「写入音频」的补封面会刷盘，同屏两句话必须一致（都说会改，或都说不会）。
+    const stub: StubJob = {
+      id: 9105,
+      kind: "cover-fill",
+      status: "running",
+      progress: 0,
+      total: 4,
+      error: null,
+      created_at: 1_700_000_200,
+      payload: null,
+    };
+    const jobsPattern = await stubJobs(page, [stub]);
+
+    const note = page.locator(".shell-empty .d");
+    await expect(note).toBeVisible();
+    await expect(note).not.toContainText(/不会改动你的音频文件/);
+    await expect(page.locator(".jobs-lead")).not.toContainText(/不会改动你的音频文件/);
+
+    await page.unroute(jobsPattern);
+  });
+
   test("[OL-24:ops-no-dash] 取不到数时操作区写「无结果」，不写破折号、也不谎报 0", async ({
     page,
   }) => {

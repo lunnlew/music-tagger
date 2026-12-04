@@ -1873,4 +1873,6 @@ Object.assign(EN, {
   "清理任务会真删除回收区里的文件，删掉后不能从回收区恢复。": "A purge job really deletes files from the recycle area; once deleted they cannot be restored from it.",
   "这一批按模板移动/改名音频文件；移动前留快照，可以撤销。": "This batch moves/renames audio files by the template; a snapshot is taken first, so it can be undone.",
   "这一批给曲目补封面；勾了「写入音频」时会改动音频文件。": "This batch fills in cover art; if “write into audio” was checked, the audio files are modified.",
+  "整理任务会移动/改名音频文件；移动前留快照，可以撤销。": "An organize job moves/renames audio files; a snapshot is taken first, so it can be undone.",
+  "补封面任务在勾了「写入音频」时会改动音频文件。": "A cover job modifies audio files when “write into audio” is checked.",
 });

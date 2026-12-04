@@ -375,7 +375,8 @@ export function JobsPage() {
             {stats.map((s) => (
               <div className={`jobs-stat ${statTone(s.key)}`} key={s.key}>
                 <div className="n num" data-testid={`job-stat-${s.key}`}>
-                  {jobStatText(s.value)}
+                  {/* 取不到数时 jobStatText 返回 i18n key，交给 t() 走当前语言 */}
+                  {t(jobStatText(s.value), lang)}
                 </div>
                 <div className="l">{t(s.label, lang)}</div>
               </div>
@@ -510,7 +511,7 @@ export function JobsPage() {
                       onClick={() => void retryFailed()}
                       disabled={busy || selMissN == null || selMissN === 0}
                     >
-                      {t("只重试失败的 {n} 首", { n: jobStatText(selMissN) }, lang)}
+                      {t("只重试失败的 {n} 首", { n: t(jobStatText(selMissN), lang) }, lang)}
                     </button>
                   )}
                   <span className="sel">

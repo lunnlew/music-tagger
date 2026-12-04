@@ -239,7 +239,12 @@ export function jobTabs(
 /** 没有这个数时的写法：说「无结果」，不写破折号。 */
 export const NO_RESULT = "无结果";
 
-/** 指标数值文案。0 是「有结果且为零」，与「无结果」是两回事。 */
+/**
+ * 指标数值文案。0 是「有结果且为零」，与「无结果」是两回事。
+ *
+ * 只管**数字**：取不到数时返回 i18n key `NO_RESULT`，由页面用 `t()` 翻成当前语言
+ * （英文界面直出「无结果」是另一种看不懂）。想在纯函数里拿到成品文案就自己套 `t()`。
+ */
 export function jobStatText(v: number | null): string {
   return v == null ? NO_RESULT : v.toLocaleString("zh-CN");
 }
@@ -300,12 +305,17 @@ export function jobLeadKey(kind: string): string {
 }
 
 /**
- * 右栏空态那句补充说明，与 `jobLeadKey` 同口径：不谎称「不会改动音频文件」。
+ * 右栏空态那句补充说明，与 `jobLeadKey` **同一张表**：不谎称「不会改动音频文件」。
+ *
+ * 两者必须同口径——同一屏上下两句话互相矛盾，比两处都说错更糟
+ * （验证 r3 的阻塞项就是这么来的：摘要说会改音频，紧邻的空态说明说不改）。
  * 返回 i18n key（中文原文）。
  */
 export function jobEmptyNoteKey(kind: string): string {
   if (jobFamily(kind) === "write") return "写文件任务会改动音频文件；写盘前留快照，可以回退。";
   if (jobFamily(kind) === "purge") return "清理任务会真删除回收区里的文件，删掉后不能从回收区恢复。";
+  if (jobFamily(kind) === "organize") return "整理任务会移动/改名音频文件；移动前留快照，可以撤销。";
+  if (kind === "cover-fill") return "补封面任务在勾了「写入音频」时会改动音频文件。";
   return "结果只写进数据库，不会改动你的音频文件。";
 }
 

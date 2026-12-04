@@ -238,6 +238,35 @@ test("结果区摘要必须说清这类任务会不会动音频文件", () => {
   assert.match(m.jobEmptyNoteKey("scrape-batch"), /不会改动你的音频文件/);
 });
 
+test("摘要与右栏空态说明对同一个任务不能互相矛盾（验证 r3 阻塞项）", () => {
+  // 同一屏上下两句话：一句说会改音频文件、一句说不会 —— 比两处都错更糟。
+  const kinds = [
+    "scan",
+    "scrape-batch",
+    "fingerprint",
+    "organize-apply",
+    "organize-reverse",
+    "write-file",
+    "trash-purge",
+    "cover-fill",
+    "import-apply",
+  ];
+  const NO_TOUCH = /不会改动你的音频文件/;
+  for (const kind of kinds) {
+    const lead = m.jobLeadKey(kind);
+    const note = m.jobEmptyNoteKey(kind);
+    assert.equal(
+      NO_TOUCH.test(lead),
+      NO_TOUCH.test(note),
+      `${kind}：摘要与空态说明对「会不会改音频文件」必须一致（lead=${lead} / note=${note}）`,
+    );
+  }
+  // 点名的四类都必须说实话，且理由各自不同（不能被兜底吞掉）
+  for (const kind of ["organize-apply", "organize-reverse", "cover-fill"]) {
+    assert.doesNotMatch(m.jobEmptyNoteKey(kind), NO_TOUCH, `${kind} 的空态说明不能再说「不会改动音频文件」`);
+  }
+});
+
 test("回收区清理用自己的词：已清理/失败，四格不再全是「无结果」", () => {
   // 后端 routes/organize.rs 的 trash-purge payload：purged / errors[]
   const stats = m.jobStats("trash-purge", { purged: 3, errors: ["D:\\a: 权限不足"] });
