@@ -1853,5 +1853,9 @@ Object.assign(EN, {
   "恢复失败": "Restore failed",
   "这条建议已经写入标签，不能再放回复核队列；要改回去请到单曲页用版本回退": "This suggestion has already been written into the tags and cannot go back to the review queue; to undo it, use the version revert on the track page.",
   "恢复失败：后端拒绝了这次操作": "Restore failed: the backend rejected this operation",
+  "源列表加载失败（HTTP {status}）": "Could not load the sources list (HTTP {status})",
+  "源列表加载失败：后端不可达": "Could not load the sources list: backend unreachable",
+  "这不是「没有可用的数据源」——这次请求没拿到源列表。点「重试」再试一次；持续失败请检查服务是否在运行，或查看日志。": "This does not mean there are no sources: this request returned no list. Choose Retry; if it keeps failing, check that the service is running or view the logs.",
+  "正在读取源列表…": "Loading the sources list…",
   "只读挂载下不能改回复核队列": "Cannot put it back in the review queue while the library is read-only",
 });

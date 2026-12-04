@@ -1,7 +1,7 @@
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { SettingsShell } from "../../components/SettingsShell";
-import { Hint, Switch } from "../../components/ui";
+import { Hint, Switch, ErrorState } from "../../components/ui";
 import { t, useLang } from "../../i18n";
 import { useEffect, useState } from "react";
 import { ApiError, acoustidApi, discogsApi, sourcesApi } from "../../api/client";
@@ -12,6 +12,9 @@ export function SettingsSourcesPage() {
   const q = useQuery({ queryKey: ["sources"], queryFn: sourcesApi.get, retry: 1 });
   const live = q.data !== undefined;
   const list = q.data ?? [];
+  // #532 第 8 条：源列表取不到时这里原本只有一行说明、没有重试入口，与其它页口径不一致。
+  // 失败态要能区分「后端不可达」与具体状态码，并给同一个「重试 + 查看日志」出口。
+  const sourcesStatus = q.error instanceof ApiError ? q.error.status : null;
 
   // AcoustID：需要用户自己的 API key（acoustid.org 免费申请）
   const [aidEnabled, setAidEnabled] = useState(false);
@@ -135,12 +138,30 @@ export function SettingsSourcesPage() {
           </div>
         ))}
 
-        {/* 后端不可达时不再显示假的源列表和假分数 —— 会让人以为配置生效了 */}
-        {!live && (
+        {/* 读不到源列表时不再显示假的源列表和假分数 —— 会让人以为配置生效了。
+            但「读不到」要给出可重试的失败态（#532 第 8 条），不是一行没有出口的说明。 */}
+        {q.isError ? (
+          <ErrorState
+            testId="sources-error"
+            title={
+              sourcesStatus !== null
+                ? t("源列表加载失败（HTTP {status}）").replace("{status}", String(sourcesStatus))
+                : t("源列表加载失败：后端不可达")
+            }
+            desc={t("这不是「没有可用的数据源」——这次请求没拿到源列表。点「重试」再试一次；持续失败请检查服务是否在运行，或查看日志。")}
+            retryLabel={t("重试")}
+            onRetry={() => void q.refetch()}
+            action={
+              <Link className="link" to="/logs">
+                {t("查看日志 →")}
+              </Link>
+            }
+          />
+        ) : !live ? (
           <div className="side-note" style={{ padding: "12px 0" }}>
-            {t("读不到源列表（后端不可达或未登录）。这里不再显示示例数据。", lang)}
+            {t("正在读取源列表…", lang)}
           </div>
-        )}
+        ) : null}
 
 
       </div>
