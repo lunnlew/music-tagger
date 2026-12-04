@@ -70,6 +70,80 @@ async function patchFullTags(api: TestApi, track: TrackRow, title: string): Prom
   return detail.track;
 }
 
+/**
+ * #498 验收 5：整理归档的默认模板在**没有碟号**时不该留下字面量 `-`。
+ *
+ * 现场：单碟专辑（很常见）的曲目没有 `disc_no`，旧默认模板
+ * `.../{disc:02}-{track:02} {title}` 渲染成 `-01 晴天.flac`——以破折号开头的畸形
+ * 文件名，用户点「移动」后磁盘上就真长这样。修法是把年份与碟号连同分隔符收进条件段。
+ *
+ * 这里不填模板（用页面默认值），走一次真实扫描 + 补标签，然后断言预览里的目标路径。
+ * 单独复制一份夹具文件，避免与共享 MUSIC_DIR 里的同名曲目抢同一个目标路径。
+ */
+async function patchOrganizeFields(
+  api: TestApi,
+  track: TrackRow,
+  fields: Array<{ field: string; to: string }>,
+): Promise<void> {
+  const r = await writeApi<PatchResult>(api, "/api/patches", "POST", {
+    track_id: track.id,
+    changes: fields.map((f) => ({ field: f.field, from: null, to: f.to })),
+    source: { kind: "User" },
+    confidence: null,
+    request_id: `e2e-orgdisc-${track.id}-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+  });
+  expect(r.outcome).toBe("written");
+}
+
+test.describe("#498 整理默认模板", () => {
+  test("[OL-19:default-template-no-disc-dash] 默认模板不给无碟号曲目生成 `-01` 前缀", async ({ page, api }) => {
+    const unique = `e2e-nodisc-${Date.now()}.flac`;
+    const uniquePath = path.join(MUSIC_DIR, unique);
+    fs.copyFileSync(path.join(MUSIC_DIR, "alpha01.flac"), uniquePath);
+
+    const lib = await writeApi<{ id: number }>(api, "/api/libraries", "POST", {
+      name: `e2e-nodisc-${Date.now()}`,
+      base_dir: MUSIC_DIR,
+    });
+    try {
+      const scan = await writeApi<{ job_id?: number }>(api, "/api/scan", "POST", { library_id: lib.id });
+      await expect
+        .poll(async () => (await api.job(scan.job_id!)).status, { timeout: 60_000, intervals: [300, 600, 1000] })
+        .toBe("done");
+      const list = await api.get<{ items: TrackRow[] }>(`/api/tracks?library_id=${lib.id}&limit=50`);
+      const track = list.items.find((t) => t.rel_path === unique);
+      expect(track, `扫描应收录唯一文件 ${unique}`).toBeTruthy();
+
+      // 整理预演要求 title/artist/album 齐全；碟号**故意不设**，曲序显式设为 1。
+      await patchOrganizeFields(api, track!, [
+        { field: "title", to: "E2E No Disc" },
+        { field: "artist", to: "E2E Artist" },
+        { field: "album", to: "E2E Album" },
+        { field: "year", to: "2003" },
+        { field: "track_no", to: "1" },
+      ]);
+      const detail = await api.get<{ tags: { disc_no: number | null; track_no: number | null } }>(
+        `/api/tracks/${track!.id}`,
+      );
+      expect(detail.tags.disc_no, "夹具曲目不应带碟号（否则测不到该分支）").toBeNull();
+      expect(detail.tags.track_no).toBe(1);
+
+      await page.addInitScript((id) => localStorage.setItem("mt.library", String(id)), lib.id);
+      await page.goto("/organize");
+      await tid(page, "app-shell").waitFor({ state: "visible" });
+
+      // 不填模板 = 用页面默认值（与后端 DEFAULT_TEMPLATE 同源）
+      const row = tid(page, `org-preview-row-${track!.id}`);
+      await expect(row).toBeVisible();
+      const target = (await row.locator("td.now").innerText()).trim();
+      expect(target, `目标路径：${target}`).toContain("E2E Album/01 E2E No Disc.flac");
+      expect(target, `目标路径不应有 \`-01\` 这类以破折号开头的文件名：${target}`).not.toContain("-01");
+    } finally {
+      await dropLibrary(api, lib.id);
+      if (fs.existsSync(uniquePath)) fs.rmSync(uniquePath, { force: true });
+    }
+  });
+});
 test.describe("Iter 3 历史回退与整理 [OL-15][OL-19]", () => {
   test("[OL-15:cancel-confirm] 版本链递增；取消回退不改库，确认回退生成新版本", async ({ page, api }) => {
     const { lib, track } = await createScannedLibrary(api);

@@ -13,7 +13,18 @@ use rusqlite::{Connection, params};
 
 use mt_core::{Template, TrackId};
 
-pub const DEFAULT_TEMPLATE: &str = "{album_artist}/{year} - {album}/{disc:02}-{track:02} {title}";
+/// 默认整理模板。
+///
+/// 两个「常常缺失」的字段——年份与碟号——收进条件段 `[...]`：条件段内任一字段为空就
+/// 整段丢弃，所以字段为空时只少那一段，不会把旁边的字面量 `-` 孤零零留下。
+/// 改前 `{year} - {album}` 与 `{disc:02}-{track:02}` 里的 `-` 会留在原处，于是
+/// 无年份的专辑进「- 叶惠美」、无碟号的曲目变成「-01 晴天.flac」——以破折号开头的
+/// 畸形路径段（#498 验收 5）。
+///
+/// 字段齐全时渲染结果与旧模板**逐字一致**（`2003 - 叶惠美/01-01 晴天.flac`），
+/// 所以已经整理好的库不会被判成「还能再移一次」。
+pub const DEFAULT_TEMPLATE: &str =
+    "{album_artist}/[{year} - ]{album}/[{disc:02}-]{track:02} {title}";
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct PlanRow {
@@ -474,6 +485,18 @@ mod tests {
         album: &str,
         year: i32,
     ) -> i64 {
+        seed_track_disc(conn, rel, title, artist, album, Some(year), Some(1))
+    }
+
+    fn seed_track_disc(
+        conn: &Connection,
+        rel: &str,
+        title: &str,
+        artist: &str,
+        album: &str,
+        year: Option<i32>,
+        disc: Option<u32>,
+    ) -> i64 {
         conn.execute(
             "INSERT INTO track (library_id, path_key, rel_path) VALUES (1, ?1, ?2)",
             params![rel.to_lowercase(), rel],
@@ -487,12 +510,80 @@ mod tests {
             album_artist: Some(artist.to_string()),
             album: Some(album.to_string()),
             track_no: Some(1),
-            disc_no: Some(1),
-            year: Some(year),
+            disc_no: disc,
+            year,
             ..Default::default()
         };
         mt_db::save_version(conn, TrackId(tid), commit, &tags).unwrap();
         tid
+    }
+
+    /// #498 验收 5 的端到端形态：无碟号曲目用默认模板真的**移动一次**，
+    /// 落点是 `01 晴天.flac`（不是 `-01 晴天.flac`），移动后重新预演必须是「已就位」
+    /// ——既不报冲突也不报「还要再移一次」。
+    #[test]
+    fn default_template_moves_without_disc_and_then_reports_in_place() {
+        let e = env("default-apply-nodisc");
+        std::fs::write(e.dir.join("root/a.flac"), b"x").unwrap();
+        let tid = seed_track_disc(
+            &e.conn,
+            "a.flac",
+            "晴天",
+            "周杰伦",
+            "叶惠美",
+            Some(2003),
+            None,
+        );
+        let rows = plan_organize(&e.conn, DEFAULT_TEMPLATE).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].new_rel, "周杰伦/2003 - 叶惠美/01 晴天.flac");
+
+        let rep = apply_organize(&e.conn, &e.dir.join("data"), &rows).unwrap();
+        assert_eq!(rep.moved, 1, "应移动 1 首: {:?}", rep.failures);
+        let moved_to: String = e
+            .conn
+            .query_row(
+                "SELECT rel_path FROM track WHERE id=?1",
+                params![tid],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(moved_to, "周杰伦/2003 - 叶惠美/01 晴天.flac");
+        assert!(
+            e.dir
+                .join("root/周杰伦/2003 - 叶惠美/01 晴天.flac")
+                .exists(),
+            "目标文件应真的落在磁盘上"
+        );
+
+        // 重新预演：曲目已在目标位置 → skip-in-place，不该再报「还能移 1 首」。
+        let again = plan_organize(&e.conn, DEFAULT_TEMPLATE).unwrap();
+        assert_eq!(again.len(), 1);
+        assert_eq!(again[0].status, "skip-in-place");
+        let _ = std::fs::remove_dir_all(e.dir);
+    }
+
+    /// 同一条规则的另一半：**缺年份**的专辑也不能留下字面量 `-`。
+    /// `{year} - {album}` 在 year 为空时渲染成「- 叶惠美」，于是整张专辑的路径
+    /// 都以「- 」开头。年份与碟号必须连分隔符一起放进条件段。
+    #[test]
+    fn default_template_omits_year_segment_when_no_year() {
+        let e = env("default-noyear");
+        std::fs::write(e.dir.join("root/a.flac"), b"x").unwrap();
+        seed_track_disc(&e.conn, "a.flac", "晴天", "周杰伦", "叶惠美", None, Some(1));
+        let rows = plan_organize(&e.conn, DEFAULT_TEMPLATE).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].new_rel, "周杰伦/叶惠美/01-01 晴天.flac",
+            "无年份时不应出现「- 」前缀目录：{}",
+            rows[0].new_rel
+        );
+        assert!(
+            !rows[0].new_rel.split('/').any(|seg| seg.starts_with('-')),
+            "目标路径不应有以 `-` 开头的段：{}",
+            rows[0].new_rel
+        );
+        let _ = std::fs::remove_dir_all(e.dir);
     }
 
     #[test]
@@ -511,6 +602,56 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].new_rel, "周杰伦/2003 - 叶惠美/01-01 以父之名.flac");
         assert_eq!(rows[0].status, "skip-exists");
+        let _ = std::fs::remove_dir_all(e.dir);
+    }
+
+    /// #498 验收 5：默认模板在**没有碟号**时必须整段省掉碟号，而不是留下字面量 `-`，
+    /// 否则单碟专辑的曲目会被整理成 `-01 晴天.flac` 这种畸形文件名。
+    #[test]
+    fn default_template_omits_disc_segment_when_no_disc() {
+        let e = env("default-nodisc");
+        std::fs::write(e.dir.join("root/a.flac"), b"x").unwrap();
+        seed_track_disc(
+            &e.conn,
+            "a.flac",
+            "晴天",
+            "周杰伦",
+            "叶惠美",
+            Some(2003),
+            None,
+        );
+        let rows = plan_organize(&e.conn, DEFAULT_TEMPLATE).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].new_rel, "周杰伦/2003 - 叶惠美/01 晴天.flac",
+            "无碟号时不应出现 `-` 前缀：{}",
+            rows[0].new_rel
+        );
+        assert!(
+            !rows[0].new_rel.split('/').any(|seg| seg.starts_with('-')),
+            "目标路径不应有以 `-` 开头的文件名段：{}",
+            rows[0].new_rel
+        );
+        let _ = std::fs::remove_dir_all(e.dir);
+    }
+
+    /// 有碟号时默认模板与改动前完全一致（碟号-曲序），避免把多碟专辑的路径改掉。
+    #[test]
+    fn default_template_keeps_disc_segment_when_present() {
+        let e = env("default-disc");
+        std::fs::write(e.dir.join("root/a.flac"), b"x").unwrap();
+        seed_track_disc(
+            &e.conn,
+            "a.flac",
+            "晴天",
+            "周杰伦",
+            "叶惠美",
+            Some(2003),
+            Some(2),
+        );
+        let rows = plan_organize(&e.conn, DEFAULT_TEMPLATE).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].new_rel, "周杰伦/2003 - 叶惠美/02-01 晴天.flac");
         let _ = std::fs::remove_dir_all(e.dir);
     }
 
