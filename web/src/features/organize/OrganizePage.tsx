@@ -17,8 +17,10 @@ import { useLibrary } from "../../state/library";
  *   - 主按钮改用 danger 色（改文件是危险操作）
  */
 
-/** 后端 DEFAULT_TEMPLATE（crates/mt-server/src/organize.rs），保持数据逻辑一致 */
-const DEFAULT_TEMPLATE = "{album_artist}/{year} - {album}/{disc:02}-{track:02} {title}";
+/** 后端 DEFAULT_TEMPLATE（crates/mt-server/src/organize.rs），保持数据逻辑一致。
+ * 年份与碟号是条件段：缺年份的专辑进「叶惠美」而不是「- 叶惠美」，缺碟号的曲目
+ * 出「01 晴天」而不是「-01 晴天」（#498 验收 5）。 */
+const DEFAULT_TEMPLATE = "{album_artist}/[{year} - ]{album}/[{disc:02}-]{track:02} {title}";
 const VARS = ["{album_artist}", "{album}", "{year}", "{disc}", "{track}", "{title}", "{genre}"];
 
 const fmt = (n: number) => n.toLocaleString("zh-CN");
