@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AppShell } from "../../components/AppShell";
 import { ErrorState } from "../../components/ui";
-import { confirmDialog, runWriteFile } from "../../components/Dialog";
+import { confirmDialog, runConfirmedAction, runWriteFile } from "../../components/Dialog";
 import { confirmLeave, installBeforeUnload, setDirty } from "../../guard";
 import { t, useLang } from "../../i18n";
 import { formatFromPath } from "../../lib/audioFormat";
@@ -435,13 +435,27 @@ export function TrackPage() {
     enabled: live,
     retry: 0,
   });
+  /** 恢复历史封面：会改写封面库，开了「写入音频」时还会改音频文件 → 先确认（#487 验收 1）。 */
   const restoreCover = async (version: string) => {
     try {
-      const r = await coverApi.restore(raw, version);
-      setCoverVer((v) => v + 1);
-      const size = r.bytes < 1024 ? `${r.bytes} B` : `${(r.bytes / 1024).toFixed(0)} KB`;
-      if (r.embedded) setCoverMsg(t("已恢复到历史封面并写入音频文件（{s}）", { s: size }, lang));
-      else setCoverMsg(t("已恢复历史封面到封面库（{s}）", { s: size }, lang) + (r.note ? ` · ${r.note}` : ""));
+      await runConfirmedAction(
+        { confirm: confirmDialog },
+        {
+          title: t("恢复历史封面", lang),
+          body: t(
+            "恢复到这一版封面？若已开启「写入音频」，会同时改动音频文件；改动前会先归档当前封面，可回退。",
+            lang,
+          ),
+          okText: t("恢复", lang),
+        },
+        async () => {
+          const r = await coverApi.restore(raw, version);
+          setCoverVer((v) => v + 1);
+          const size = r.bytes < 1024 ? `${r.bytes} B` : `${(r.bytes / 1024).toFixed(0)} KB`;
+          if (r.embedded) setCoverMsg(t("已恢复到历史封面并写入音频文件（{s}）", { s: size }, lang));
+          else setCoverMsg(t("已恢复历史封面到封面库（{s}）", { s: size }, lang) + (r.note ? ` · ${r.note}` : ""));
+        },
+      );
     } catch (e) {
       setCoverMsg(e instanceof ApiError ? t("恢复失败：HTTP {s}", { s: e.status }, lang) : t("恢复失败：后端不可达", lang));
     }
@@ -510,28 +524,119 @@ export function TrackPage() {
     setLyricsEdit(false);
     setMsg(null);
   };
+  /** 换封面：会写封面库，开了「写入音频」时还会改音频文件 → 先确认（#487 验收 1）。
+   *  取消时把 file input 清空，否则同一个文件再选一次不触发 onChange。 */
   const uploadCover = async (f: File | null) => {
     if (!f) return;
     try {
-      const r = await coverApi.upload(raw, f);
-      setCoverVer((v) => v + 1);
-      const size = r.bytes < 1024 ? `${r.bytes} B` : `${(r.bytes / 1024).toFixed(0)} KB`;
-      if (r.embedded) setCoverMsg(t("封面已保存并写入音频文件（{s}）", { s: size }, lang));
-      else setCoverMsg(t("封面已保存到封面库（{s}）", { s: size }, lang) + (r.note ? ` · ${r.note}` : ""));
+      await runConfirmedAction(
+        { confirm: confirmDialog },
+        {
+          title: t("更换封面", lang),
+          body: t(
+            "用这张图片替换封面？若已开启「写入音频」，会同时改动音频文件；改动前会先归档当前封面，可回退。",
+            lang,
+          ),
+          okText: t("更换封面", lang),
+        },
+        async () => {
+          const r = await coverApi.upload(raw, f);
+          setCoverVer((v) => v + 1);
+          const size = r.bytes < 1024 ? `${r.bytes} B` : `${(r.bytes / 1024).toFixed(0)} KB`;
+          if (r.embedded) setCoverMsg(t("封面已保存并写入音频文件（{s}）", { s: size }, lang));
+          else setCoverMsg(t("封面已保存到封面库（{s}）", { s: size }, lang) + (r.note ? ` · ${r.note}` : ""));
+        },
+      );
     } catch (e) {
       setCoverMsg(e instanceof ApiError ? t("封面上传失败：HTTP {s}", { s: e.status }, lang) : t("封面上传失败：后端不可达", lang));
+    } finally {
+      if (fileRef.current) fileRef.current.value = "";
     }
   };
+  /** 移除封面：会清封面库，音频文件里有内嵌封面时还会一起删 → 先确认（#487 验收 1）。 */
   const removeCover = async () => {
     try {
-      const r = await coverApi.remove(raw);
-      setCoverVer((v) => v + 1);
-      const parts: string[] = [];
-      if (r.removed) parts.push(t("封面库已清空", lang));
-      if (r.unembedded) parts.push(t("已从音频文件移除 {n} 张内嵌封面", { n: r.unembedded }, lang));
-      setCoverMsg(parts.length ? parts.join(t("；", lang)) : r.note || t("本来就没有封面", lang));
+      await runConfirmedAction(
+        { confirm: confirmDialog },
+        {
+          title: t("移除封面", lang),
+          body: t("移除这首曲目的封面？音频文件里的内嵌封面会一起删掉；删之前会先归档，可回退。", lang),
+          okText: t("移除", lang),
+          danger: true,
+        },
+        async () => {
+          const r = await coverApi.remove(raw);
+          setCoverVer((v) => v + 1);
+          const parts: string[] = [];
+          if (r.removed) parts.push(t("封面库已清空", lang));
+          if (r.unembedded) parts.push(t("已从音频文件移除 {n} 张内嵌封面", { n: r.unembedded }, lang));
+          setCoverMsg(parts.length ? parts.join(t("；", lang)) : r.note || t("本来就没有封面", lang));
+        },
+      );
     } catch {
       setCoverMsg(t("移除失败：后端不可达", lang));
+    }
+  };
+  /** 写入音频：把封面库里的图内嵌进音频文件（真落盘）→ 先确认（#487 验收 1）。 */
+  const embedCover = async () => {
+    try {
+      await runConfirmedAction(
+        { confirm: confirmDialog },
+        {
+          title: t("写入音频", lang),
+          body: t("把封面内嵌进音频文件？会改动音频文件本身；写盘前会先留快照，可回退。", lang),
+          okText: t("写入音频", lang),
+        },
+        async () => {
+          const r = await coverApi.embed(raw);
+          const v = await coverApi.embedded(raw).catch(() => null);
+          setCoverMsg(
+            `${t("已写入音频封面", lang)}：${(r.bytes_before / 1024).toFixed(0)} KB → ${(r.bytes_after / 1024).toFixed(0)} KB` +
+              (v ? ` · ${t("校验：内嵌 {n} 张封面", { n: v.cover_front }, lang)}` : ""),
+          );
+          setCoverVer((x) => x + 1);
+        },
+      );
+    } catch (e) {
+      setCoverMsg(
+        e instanceof ApiError
+          ? `${t("写入音频失败", lang)}：HTTP ${e.status}${e.status === 403 ? `（${t("只读模式", lang)}）` : ""}`
+          : t("写入音频失败：后端不可达", lang),
+      );
+    }
+  };
+  /** 应用候选封面：下载并落盘，开了「写入音频」时还会改音频文件 → 先确认（#487 验收 1）。 */
+  const applyCandidate = async (cd: { source: string; url: string; album: string | null }) => {
+    setCovBusy(true);
+    try {
+      await runConfirmedAction(
+        { confirm: confirmDialog },
+        {
+          title: t("应用这张封面", lang),
+          body: t(
+            "用这张候选封面替换当前封面？若已开启「写入音频」，会同时改动音频文件；改动前会先归档当前封面，可回退。",
+            lang,
+          ),
+          okText: t("应用", lang),
+        },
+        async () => {
+          const r = await coverApi.fromUrl(raw, cd.url, true);
+          setCoverVer((v) => v + 1);
+          setCoverMsg(
+            `${t("已应用封面", lang)} (${cd.source}, ${(r.bytes / 1024).toFixed(0)} KB)` +
+              (r.embedded ? ` · ${t("已写入音频", lang)}` : ` · ${t("只保存未写入", lang)}`),
+          );
+          setCovCands(null);
+        },
+      );
+    } catch (e) {
+      setCoverMsg(
+        e instanceof ApiError
+          ? `${t("应用封面失败", lang)}：HTTP ${e.status}${e.status === 403 ? `（${t("只读模式", lang)}）` : ""}`
+          : `${t("应用封面失败", lang)}：${t("后端不可达", lang)}`,
+      );
+    } finally {
+      setCovBusy(false);
     }
   };
 
@@ -1015,11 +1120,12 @@ export function TrackPage() {
                   style={{ display: "none" }}
                   onChange={(e) => void uploadCover(e.target.files?.[0] ?? null)}
                 />
-                <button className="btn btn-ghost" onClick={() => fileRef.current?.click()}>
+                <button className="btn btn-ghost" data-testid="track-cover-upload" onClick={() => fileRef.current?.click()}>
                   {t("更换封面", lang)}
                 </button>
                 <button
                   className="btn"
+                  data-testid="track-cover-find"
                   disabled={covBusy}
                   onClick={async () => {
                     setCovBusy(true);
@@ -1042,29 +1148,10 @@ export function TrackPage() {
                 >
                   {covBusy ? t("查找中…", lang) : t("查找封面", lang)}
                 </button>
-                <button className="btn" onClick={() => void removeCover()}>
+                <button className="btn" data-testid="track-cover-remove" onClick={() => void removeCover()}>
                   {t("移除", lang)}
                 </button>
-                <button
-                  className="btn"
-                  onClick={async () => {
-                    try {
-                      const r = await coverApi.embed(raw);
-                      const v = await coverApi.embedded(raw).catch(() => null);
-                      setCoverMsg(
-                        `${t("已写入音频封面", lang)}：${(r.bytes_before / 1024).toFixed(0)} KB → ${(r.bytes_after / 1024).toFixed(0)} KB` +
-                          (v ? ` · ${t("校验：内嵌 {n} 张封面", { n: v.cover_front }, lang)}` : ""),
-                      );
-                      setCoverVer((x) => x + 1);
-                    } catch (e) {
-                      setCoverMsg(
-                        e instanceof ApiError
-                          ? `${t("写入音频失败", lang)}：HTTP ${e.status}${e.status === 403 ? `（${t("只读模式", lang)}）` : ""}`
-                          : t("写入音频失败：后端不可达", lang),
-                      );
-                    }
-                  }}
-                >
+                <button className="btn" data-testid="track-cover-embed" onClick={() => void embedCover()}>
                   {t("写入音频", lang)}
                 </button>
               </div>
@@ -1074,28 +1161,10 @@ export function TrackPage() {
                   {covCands.map((cd) => (
                     <button
                       key={cd.url}
+                      data-testid="track-cover-cand"
                       title={`${cd.source}${cd.album ? " · " + cd.album : ""}${cd.year ? " (" + cd.year + ")" : ""}`}
                       disabled={covBusy}
-                      onClick={async () => {
-                        setCovBusy(true);
-                        try {
-                          const r = await coverApi.fromUrl(raw, cd.url, true);
-                          setCoverVer((v) => v + 1);
-                          setCoverMsg(
-                            `${t("已应用封面", lang)} (${cd.source}, ${(r.bytes / 1024).toFixed(0)} KB)` +
-                              (r.embedded ? ` · ${t("已写入音频", lang)}` : ` · ${t("只保存未写入", lang)}`),
-                          );
-                          setCovCands(null);
-                        } catch (e) {
-                          setCoverMsg(
-                            e instanceof ApiError
-                              ? `${t("应用封面失败", lang)}：HTTP ${e.status}${e.status === 403 ? `（${t("只读模式", lang)}）` : ""}`
-                              : `${t("应用封面失败", lang)}：${t("后端不可达", lang)}`,
-                          );
-                        } finally {
-                          setCovBusy(false);
-                        }
-                      }}
+                      onClick={() => void applyCandidate(cd)}
                     >
                       <img src={cd.thumb ?? cd.url} alt={cd.album ?? "cover"} loading="lazy" />
                     </button>
@@ -1119,7 +1188,7 @@ export function TrackPage() {
                         <span className="k num">{when}</span>
                         <span className="v num">
                           {it.bytes < 1024 ? `${it.bytes} B` : `${(it.bytes / 1024).toFixed(0)} KB`}
-                          <button className="btn btn-ghost" style={{ height: 22, fontSize: "var(--f-2xs)", marginLeft: "var(--s2)" }} onClick={() => void restoreCover(it.version)}>
+                          <button className="btn btn-ghost" data-testid="track-cover-restore" style={{ height: 22, fontSize: "var(--f-2xs)", marginLeft: "var(--s2)" }} onClick={() => void restoreCover(it.version)}>
                             {t("恢复", lang)}
                           </button>
                         </span>
