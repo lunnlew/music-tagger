@@ -228,6 +228,16 @@ fn journal_path(data_dir: &Path) -> PathBuf {
     data_dir.join("organize-journal.jsonl")
 }
 
+/// 是否存在待撤销的整理（反向清单存在且非空）。
+///
+/// 只做只读检查，不动任何文件；供前端在「恢复上次」没有可撤销内容时禁用按钮
+/// （#487 验收 1 后半：0 数据一律禁用）。
+pub fn has_reverse_journal(data_dir: &Path) -> bool {
+    std::fs::metadata(journal_path(data_dir))
+        .map(|m| m.len() > 0)
+        .unwrap_or(false)
+}
+
 /// 执行（只移动 status=ok 的行）；每动一步先记反向清单再 rename。
 ///
 /// 每一行（移动 / 失败 / 跳过）都会产出一条 [`ApplyRow`]，失败原因随之归属到具体曲目；
@@ -501,6 +511,18 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].new_rel, "周杰伦/2003 - 叶惠美/01-01 以父之名.flac");
         assert_eq!(rows[0].status, "skip-exists");
+        let _ = std::fs::remove_dir_all(e.dir);
+    }
+
+    #[test]
+    fn reverse_journal_detection_tracks_pending_undo() {
+        let e = env("journal-detect");
+        let data = e.dir.join("data");
+        assert!(!has_reverse_journal(&data), "无清单时应判不可撤销");
+        std::fs::write(journal_path(&data), b"").unwrap();
+        assert!(!has_reverse_journal(&data), "空清单不应判可撤销");
+        std::fs::write(journal_path(&data), b"{\"track\":1}\n").unwrap();
+        assert!(has_reverse_journal(&data), "有清单内容应判可撤销");
         let _ = std::fs::remove_dir_all(e.dir);
     }
 
