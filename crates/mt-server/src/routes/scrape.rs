@@ -1306,6 +1306,89 @@ pub(crate) struct DismissReq {
     track_id: i64,
 }
 
+/// 「已处理」里把**忽略**掉的建议放回复核队列（#493 验收 2 后半「可恢复」）。
+///
+/// 恢复的边界（为什么只对 dismissed 开）：
+/// - `dismissed` 只改过建议行自身，标签一个都没动 → 放回 `pending` 完全可逆；
+/// - `accepted` / `applied` 已经把标签写进库（`applied` 还写了文件），把建议
+///   翻回 `pending` 只会让队列重新显示一条**过期的** diff（原值已是新值），
+///   用户照着接受也改不动任何东西。那类回退要走版本链（单曲页的版本回退），
+///   属于写入门禁，不能在这里顺手做。
+///
+/// 因此这里返回 409 + 机器可读的 `reason`，界面据此给出「去单曲页回退」的出口，
+/// 而不是给一个点了没用的按钮。
+pub(crate) async fn api_scrape_restore(
+    State(st): State<AppState>,
+    Json(req): Json<DismissReq>,
+) -> Response {
+    if st.read_only {
+        return api_err(StatusCode::FORBIDDEN, 3, "当前为只读模式，拒绝写入");
+    }
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+    let current: Option<String> = match conn.query_row(
+        "SELECT status FROM scrape_proposal WHERE track_id = ?1",
+        params![req.track_id],
+        |r| r.get(0),
+    ) {
+        Ok(s) => Some(s),
+        Err(rusqlite::Error::QueryReturnedNoRows) => None,
+        Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    };
+    let Some(status) = current else {
+        return api_err(StatusCode::NOT_FOUND, 4, "这条建议已不在库里");
+    };
+    match status.as_str() {
+        // 幂等：已经是待确认，重复点不算错
+        "pending" => Json(serde_json::json!({
+            "ok": true,
+            "track_id": req.track_id,
+            "restored": false,
+            "status": "pending",
+        }))
+        .into_response(),
+        "dismissed" => {
+            match conn.execute(
+                "UPDATE scrape_proposal SET status = 'pending', updated_at = unixepoch()
+                 WHERE track_id = ?1 AND status = 'dismissed'",
+                params![req.track_id],
+            ) {
+                Ok(n) if n > 0 => Json(serde_json::json!({
+                    "ok": true,
+                    "track_id": req.track_id,
+                    "restored": true,
+                    "status": "pending",
+                }))
+                .into_response(),
+                // 并发下别人先改走了：不假装成功
+                Ok(_) => api_err(StatusCode::CONFLICT, 5, "状态已变化，请刷新后重试"),
+                Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+            }
+        }
+        // 已写库 / 已写盘：标签已经落地，翻回 pending 只会显示过期 diff
+        other => resp_err_json(
+            StatusCode::CONFLICT,
+            "already_resolved",
+            other,
+            "这条建议已经写入标签，不能再放回复核队列；要改回去请在单曲页用版本回退",
+        ),
+    }
+}
+
+/// 带机器可读字段的错误体：界面靠 `reason` 决定显示哪个出口，不解析散文。
+fn resp_err_json(status: StatusCode, reason: &str, resolved_as: &str, msg: &str) -> Response {
+    (
+        status,
+        Json(serde_json::json!({
+            "ok": false,
+            "error": true,
+            "reason": reason,
+            "resolved_as": resolved_as,
+            "message": msg,
+        })),
+    )
+        .into_response()
+}
+
 /// 后台刮削状态：多少首还没跑过、多少首有建议待确认
 pub(crate) async fn api_scrape_state(State(st): State<AppState>) -> Response {
     let Some(conn) = st.read_conn() else {
@@ -6551,5 +6634,215 @@ mod tests {
             "panic unwind 必须删除临时目录，实际仍存在: {}",
             dir.display()
         );
+    }
+
+    /// #493 验收 2 后半：「已处理」里被**忽略**的建议能放回复核队列（可恢复），
+    /// 已写库 / 已写盘的不能 —— 那类翻回 pending 只会让队列重新显示一条过期的
+    /// diff（原值已经等于新值），回退必须走单曲页的版本链。
+    ///
+    /// oracle 全部走真实 handler + 真实 SQLite：
+    /// - 恢复后 `/api/scrape/proposals` 重新包含它，`/api/scrape/resolved` 不再包含它
+    ///   （用户可见行为：它回到了待确认队列）；
+    /// - 已接受的照旧 resolved，恢复请求得 409 + `reason=already_resolved`；
+    /// - 只读挂载下 403 且状态不变（只读闸门不能被这条新路由绕过）。
+    #[tokio::test]
+    async fn restore_requeues_dismissed_only_and_never_reopens_written_tags() {
+        use crate::{
+            api_scrape_dismiss, api_scrape_mark_accepted, api_scrape_proposals,
+            api_scrape_resolved, api_scrape_restore,
+        };
+        use axum::body::to_bytes;
+
+        static RESTORE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+        struct H {
+            _dir_guard: DirGuard,
+            st: AppState,
+        }
+
+        fn harness() -> H {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let seq = RESTORE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let dir = std::env::temp_dir()
+                .join(format!("mt-restore-{}-{nanos}-{seq}", std::process::id()));
+            let dir_guard = DirGuard::install(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let db_path = dir.join("t.db");
+            let conn = mt_db::open_migrated(&db_path).unwrap();
+            conn.execute(
+                "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/music')",
+                [],
+            )
+            .unwrap();
+            // 3 首曲目各自一条待确认建议（payload 里带 1 条字段提案）
+            for id in 1..=3 {
+                conn.execute(
+                    "INSERT INTO track (id, library_id, rel_path, path_key, cover_at)
+                     VALUES (?1, 1, ?2, ?2, 1)",
+                    params![id, format!("a{id}.mp3")],
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO scrape_proposal
+                        (track_id, status, score, payload, retry_count, next_retry_at, fp_miss_retried, updated_at)
+                     VALUES (?1, 'pending', 0.9, ?2, 0, 0, 0, unixepoch())",
+                    params![
+                        id,
+                        serde_json::json!({
+                            "ok": true,
+                            "proposals": [{"field": "title", "from": null, "to": format!("新标题{id}"), "source": "qq"}],
+                            "score": 0.9,
+                            "reason": "文本召回",
+                        })
+                        .to_string()
+                    ],
+                )
+                .unwrap();
+            }
+            let db = std::sync::Arc::new(std::sync::Mutex::new(conn));
+            let st = AppState {
+                data_dir: dir.clone(),
+                db_path,
+                music_dir: None,
+                read_only: false,
+                db: db.clone(),
+                auth: std::sync::Arc::new(crate::auth::Auth::new(None, None, false)),
+                jobs: crate::jobs::JobHub::new(db),
+                cancel: std::sync::Arc::new(
+                    std::sync::Mutex::new(std::collections::HashMap::new()),
+                ),
+            };
+            H {
+                _dir_guard: dir_guard,
+                st,
+            }
+        }
+
+        async fn body_json(res: axum::response::Response) -> serde_json::Value {
+            let bytes = to_bytes(res.into_body(), 1_000_000).await.unwrap();
+            serde_json::from_slice(bytes.as_ref()).unwrap()
+        }
+
+        fn status(
+            db: &std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>,
+            track_id: i64,
+        ) -> String {
+            db.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .query_row(
+                    "SELECT status FROM scrape_proposal WHERE track_id = ?1",
+                    params![track_id],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        }
+
+        /// `/api/scrape/proposals` 里出现的曲目 id（= 「待确认队列」这一侧的观察点）
+        async fn queued_ids(st: &AppState) -> Vec<i64> {
+            let res = api_scrape_proposals(
+                State(st.clone()),
+                Query(ProposalsQuery {
+                    limit: Some(50),
+                    offset: None,
+                    track_id: None,
+                }),
+            )
+            .await;
+            body_json(res).await["items"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|it| it["track_id"].as_i64())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        }
+
+        /// `/api/scrape/resolved` 里出现的曲目 id（= 「已处理」这一侧的观察点）
+        async fn resolved_ids(st: &AppState) -> Vec<i64> {
+            let res =
+                api_scrape_resolved(State(st.clone()), Query(ResolvedQuery { limit: Some(50) }))
+                    .await;
+            body_json(res).await["items"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|it| it["track_id"].as_i64())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        }
+
+        let h = harness();
+
+        // —— 前置：曲目 1 被忽略、曲目 2 被接受（都走真实 handler）——
+        api_scrape_dismiss(State(h.st.clone()), Json(DismissReq { track_id: 1 })).await;
+        api_scrape_mark_accepted(
+            State(h.st.clone()),
+            Json(serde_json::json!({ "track_id": 2 })),
+        )
+        .await;
+        assert_eq!(status(&h.st.db, 1), "dismissed");
+        assert_eq!(status(&h.st.db, 2), "accepted");
+        assert!(
+            resolved_ids(&h.st).await.contains(&1) && resolved_ids(&h.st).await.contains(&2),
+            "处理过的两项都必须能从已处理列表里回看"
+        );
+        assert!(
+            !queued_ids(&h.st).await.contains(&1),
+            "前置条件：忽略掉的项已不在待确认队列里"
+        );
+
+        // —— 忽略 → 恢复：真的回到待确认队列 ——
+        let res = api_scrape_restore(State(h.st.clone()), Json(DismissReq { track_id: 1 })).await;
+        let body = body_json(res).await;
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["restored"], true, "忽略是可逆的，必须真恢复");
+        assert_eq!(status(&h.st.db, 1), "pending");
+        assert!(
+            queued_ids(&h.st).await.contains(&1),
+            "恢复后必须重新出现在待确认队列（用户可见行为）"
+        );
+        assert!(
+            !resolved_ids(&h.st).await.contains(&1),
+            "恢复后不应继续留在已处理列表"
+        );
+
+        // —— 已接受 → 拒绝恢复：不能给一条过期的 diff ——
+        let res = api_scrape_restore(State(h.st.clone()), Json(DismissReq { track_id: 2 })).await;
+        assert_eq!(res.status(), StatusCode::CONFLICT);
+        let body = body_json(res).await;
+        assert_eq!(body["ok"], false);
+        assert_eq!(body["reason"], "already_resolved");
+        assert_eq!(body["resolved_as"], "accepted");
+        assert_eq!(status(&h.st.db, 2), "accepted", "被拒绝时状态不能变");
+        assert!(resolved_ids(&h.st).await.contains(&2));
+
+        // —— 幂等：本来就在待确认队列里，不算错也不谎报恢复 ——
+        let res = api_scrape_restore(State(h.st.clone()), Json(DismissReq { track_id: 3 })).await;
+        let body = body_json(res).await;
+        assert_eq!(body["ok"], true);
+        assert_eq!(
+            body["restored"], false,
+            "本来就是 pending，不能说「恢复了」"
+        );
+
+        // —— 库里没有这条建议：404，不要假装成功 ——
+        let res = api_scrape_restore(State(h.st.clone()), Json(DismissReq { track_id: 999 })).await;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+
+        // —— 只读挂载：403 且状态不变（新路由不能绕过只读闸门）——
+        api_scrape_dismiss(State(h.st.clone()), Json(DismissReq { track_id: 1 })).await;
+        assert_eq!(status(&h.st.db, 1), "dismissed");
+        let ro = AppState {
+            read_only: true,
+            ..h.st.clone()
+        };
+        let res = api_scrape_restore(State(ro), Json(DismissReq { track_id: 1 })).await;
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+        assert_eq!(status(&h.st.db, 1), "dismissed", "只读时不得改任何状态");
     }
 }

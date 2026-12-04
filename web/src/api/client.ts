@@ -1187,6 +1187,17 @@ export const scrapeApi = {
       method: "POST",
       body: JSON.stringify({ track_id: trackId }),
     }),
+  /** 把「已处理」里被忽略的建议放回复核队列（#493 验收 2）。
+   *  已写库/已写盘的项后端会回 409 `reason=already_resolved` —— 那种要回退标签
+   *  得走单曲页的版本回退，不能把建议翻回 pending 冒充「恢复」。 */
+  restore: (trackId: number) =>
+    api<{ ok: boolean; track_id: number; restored: boolean; status?: string }>(
+      "/api/scrape/restore",
+      {
+        method: "POST",
+        body: JSON.stringify({ track_id: trackId }),
+      },
+    ),
   /** 批量提案：最多 10 首，返回每首的建议（只读，写入由调用方逐首走补丁） */
   batch: (trackIds: number[], minScore?: number) =>
     api<{

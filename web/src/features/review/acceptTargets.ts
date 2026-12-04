@@ -56,6 +56,63 @@ export function selectHighConfidence(
   });
 }
 
+/* ---------- 已处理（#493 验收 2）：刷新后可见，且能被恢复回队列 ---------- */
+
+/**
+ *「已处理」页签的数据来自 `/api/scrape/resolved`（后端真实记录），
+ * 用户还要能把**误点忽略**的建议放回复核队列。判定放在这里，页面只负责执行，
+ * 避免「按钮能点但点了没用」。
+ *
+ * 恢复的边界由后端定（`POST /api/scrape/restore`）：
+ * - `dismissed`（忽略）只改过建议行，标签没动过 → 可逆，给「恢复」；
+ * - `accepted` / `applied` 的标签已经写进库（`applied` 还写了文件），把建议翻回
+ *   待确认只会显示一条过期的 diff（原值已等于新值），真正的回退要走单曲页的
+ *   版本回退 —— 所以不给按钮，给出口。
+ */
+export function canRestore(resolution: string): boolean {
+  return resolution === "dismissed";
+}
+
+/** 已处理项的状态文案（返回 i18n key；界面不露 accepted / applied 这类后端标识）。 */
+export function resolutionLabel(resolution: string): string {
+  switch (resolution) {
+    case "dismissed":
+      return "已忽略";
+    case "applied":
+      return "已写入文件";
+    case "accepted":
+      return "已接受（未写盘）";
+    default:
+      // 后端将来加了别的处置状态：不要假装它是「已接受」
+      return "已处理";
+  }
+}
+
+/** 后端拒绝恢复（409）时给用户看的话：说清为什么，并指出可用的出口。 */
+export function restoreRejectKey(payload: unknown): string {
+  const reason =
+    typeof payload === "object" && payload !== null && "reason" in payload
+      ? String((payload as { reason?: unknown }).reason ?? "")
+      : "";
+  if (reason === "already_resolved") {
+    return "这条建议已经写入标签，不能再放回复核队列；要改回去请到单曲页用版本回退";
+  }
+  return "恢复失败：后端拒绝了这次操作";
+}
+
+/**
+ * 恢复成功后把这一行从「已处理」列表里去掉（后端已翻回 pending，列表必须跟着变）。
+ * 没恢复或失败时原样返回 —— 不能让界面比后端乐观。
+ */
+export function applyRestored<T extends { track_id: number }>(
+  items: readonly T[],
+  trackId: number,
+  restored: boolean,
+): T[] {
+  if (!restored) return [...items];
+  return items.filter((it) => it.track_id !== trackId);
+}
+
 /* ---------- 多源冲突（#99）：后端按唯一归一化判定，前端只读结果 ---------- */
 
 /**

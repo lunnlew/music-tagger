@@ -94,6 +94,8 @@ pub(crate) fn build(state: AppState) -> Router {
         .route("/api/scrape/proposals", get(api_scrape_proposals))
         .route("/api/scrape/resolved", get(api_scrape_resolved))
         .route("/api/scrape/dismiss", post(api_scrape_dismiss))
+        // #493 验收 2 后半：「已处理」里被忽略的建议可以放回复核队列
+        .route("/api/scrape/restore", post(api_scrape_restore))
         .route("/api/scrape/apply-all", post(api_scrape_apply_all))
         .route("/api/scrape/recheck", post(api_scrape_recheck))
         .route("/api/scrape/enqueue", post(api_scrape_enqueue))

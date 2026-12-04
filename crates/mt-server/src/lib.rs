@@ -134,9 +134,9 @@ pub use routes::static_assets::WindowControl;
 use crate::routes::scrape::{
     BusyAction, api_acoustid_lookup, api_scrape_apply_all, api_scrape_batch, api_scrape_dismiss,
     api_scrape_enqueue, api_scrape_proposals, api_scrape_propose, api_scrape_recheck,
-    api_scrape_resolved, api_scrape_state, busy_action, collect_multi_source_evidence,
-    merge_by_field, proposal_status, propose_one, propose_one_typed, scrape_enabled,
-    scrape_min_score, with_busy_retry,
+    api_scrape_resolved, api_scrape_restore, api_scrape_state, busy_action,
+    collect_multi_source_evidence, merge_by_field, proposal_status, propose_one, propose_one_typed,
+    scrape_enabled, scrape_min_score, with_busy_retry,
 };
 
 pub use auth::{Auth, AuthError};
