@@ -181,4 +181,107 @@ test("任务 kind 归族：未知 kind 按刮削处理，scrape-apply 不能当�
   assert.equal(m.jobFamily("scrape-apply"), "scrape");
   assert.equal(m.jobFamily("fingerprint"), "scrape");
   assert.equal(m.jobFamily("cover-fill"), "scrape");
+  // 这两个原来被并进 organize / scrape，字段对不上（#512 第 3 条）
+  assert.equal(m.jobFamily("write-file"), "write");
+  assert.equal(m.jobFamily("trash-purge"), "purge");
+});
+
+test("写文件任务用自己的词：写入失败不能显示成「没找到」", () => {
+  // 后端 routes/writefile.rs 的 payload：written / noop / skipped / failed
+  const rep = { written: 4, noop: 1, skipped: 2, failed: 3, errors: [], skipped_items: [] };
+  const stats = m.jobStats("write-file", rep);
+  assert.deepEqual(labels(stats), ["写入文件", "无需改动", "跳过", "失败"]);
+  assert.equal(byKey(stats).written, 4);
+  assert.equal(byKey(stats).failed, 3);
+  assert.ok(
+    !labels(stats).includes("没找到"),
+    "写文件任务根本没在找东西，失败不能写成「没找到」（#512 第 3 条）",
+  );
+  const tabs = m.jobTabs("write-file", rep);
+  assert.equal(m.fillTab(tabs.found.label, tabs.found.n, tabs.found.empty), "已写入的 4 首");
+  assert.equal(m.fillTab(tabs.miss.label, tabs.miss.n, tabs.miss.empty), "写入失败的 3 首");
+  assert.equal(m.statTone("failed"), "fail", "写入失败要给失败色，不能是中性");
+});
+
+test("新两族的指标配色按语义给：失败红、完成绿、无需改动灰", () => {
+  // 只按语义给色，不按位置——否则「失败」跟着格子位置变红/变中性（验证 r2 反例 1）
+  assert.equal(m.statTone("errors"), "fail", "清理失败必须红，不能被当成普通数字");
+  assert.equal(m.statTone("written"), "ok", "写入成功给完成色");
+  assert.equal(m.statTone("purged"), "ok", "已清理给完成色");
+  assert.equal(m.statTone("noop"), "wait", "无需改动是中性/等待色，不是失败也不是成功");
+});
+
+test("结果区摘要必须说清这类任务会不会动音频文件", () => {
+  // 通用兜底「结果只写进数据库，不会改动你的音频文件」对这几类都是假话（#512 第 3 条）
+  const moves = [m.jobLeadKey("organize-apply"), m.jobLeadKey("organize-reverse")];
+  for (const key of moves) {
+    assert.match(key, /移动|撤销|改名/, "整理会移动/改名音频文件，摘要要说出来");
+    assert.doesNotMatch(key, /不会改动你的音频文件/, "整理任务不能说「不会改动音频文件」");
+  }
+  const cover = m.jobLeadKey("cover-fill");
+  assert.match(cover, /封面/);
+  assert.doesNotMatch(cover, /不会改动你的音频文件/, "勾了「写入音频」的补封面会改音频文件");
+
+  // 写文件 / 清理各自的说法
+  assert.doesNotMatch(m.jobLeadKey("write-file"), /不会改动你的音频文件/);
+  assert.match(m.jobLeadKey("write-file"), /快照|回退/);
+  assert.doesNotMatch(m.jobLeadKey("trash-purge"), /不会改动你的音频文件/);
+  assert.match(m.jobLeadKey("trash-purge"), /删除/);
+
+  // 真正只写库的任务仍然要给出这个承诺（别为了改而改）
+  assert.match(m.jobLeadKey("scrape-batch"), /不会改动你的音频文件/);
+  assert.match(m.jobLeadKey("scan"), /不会改动你的音频文件/);
+
+  // 右栏空态同口径
+  assert.match(m.jobEmptyNoteKey("write-file"), /改动音频文件/);
+  assert.match(m.jobEmptyNoteKey("trash-purge"), /删除/);
+  assert.match(m.jobEmptyNoteKey("scrape-batch"), /不会改动你的音频文件/);
+});
+
+test("摘要与右栏空态说明对同一个任务不能互相矛盾（验证 r3 阻塞项）", () => {
+  // 同一屏上下两句话：一句说会改音频文件、一句说不会 —— 比两处都错更糟。
+  const kinds = [
+    "scan",
+    "scrape-batch",
+    "fingerprint",
+    "organize-apply",
+    "organize-reverse",
+    "write-file",
+    "trash-purge",
+    "cover-fill",
+    "import-apply",
+  ];
+  const NO_TOUCH = /不会改动你的音频文件/;
+  for (const kind of kinds) {
+    const lead = m.jobLeadKey(kind);
+    const note = m.jobEmptyNoteKey(kind);
+    assert.equal(
+      NO_TOUCH.test(lead),
+      NO_TOUCH.test(note),
+      `${kind}：摘要与空态说明对「会不会改音频文件」必须一致（lead=${lead} / note=${note}）`,
+    );
+  }
+  // 点名的四类都必须说实话，且理由各自不同（不能被兜底吞掉）
+  for (const kind of ["organize-apply", "organize-reverse", "cover-fill"]) {
+    assert.doesNotMatch(m.jobEmptyNoteKey(kind), NO_TOUCH, `${kind} 的空态说明不能再说「不会改动音频文件」`);
+  }
+});
+
+test("回收区清理用自己的词：已清理/失败，四格不再全是「无结果」", () => {
+  // 后端 routes/organize.rs 的 trash-purge payload：purged / errors[]
+  const stats = m.jobStats("trash-purge", { purged: 3, errors: ["D:\\a: 权限不足"] });
+  assert.deepEqual(labels(stats), ["已清理", "失败"]);
+  assert.equal(byKey(stats).purged, 3);
+  assert.equal(byKey(stats).errors, 1, "errors 是列表，明细数量按条数算");
+  assert.equal(m.jobStatText(byKey(stats).purged), "3", "刚清完 3 首不能显示「无结果」");
+  const tabs = m.jobTabs("trash-purge", { purged: 3, errors: [] });
+  assert.equal(m.fillTab(tabs.found.label, tabs.found.n, tabs.found.empty), "已清理的 3 项");
+  assert.equal(m.fillTab(tabs.miss.label, tabs.miss.n, tabs.miss.empty), "清理失败的 0 项");
+});
+
+test("清理任务没有 errors 字段时，「失败」仍是「无结果」而不是假 0", () => {
+  // 取消分支只写 {purged, cancelled}：没报过错数，就不能说「失败 0」
+  const v = byKey(m.jobStats("trash-purge", { purged: 1, cancelled: true }));
+  assert.equal(v.errors, null);
+  assert.equal(m.jobStatText(v.errors), "无结果");
 });

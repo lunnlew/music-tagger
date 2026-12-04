@@ -116,19 +116,34 @@ export type JobTab = {
   n: number | null;
 };
 
-export type JobFamily = "scan" | "scrape" | "organize" | "import";
+export type JobFamily = "scan" | "scrape" | "organize" | "import" | "write" | "purge";
 
-/** 任务 kind → 指标口径。未登记的一律按刮削处理（它们共用同一份 report 字段）。 */
+/**
+ * 任务 kind → 指标口径。
+ *
+ * 归族必须跟**后端 payload 的字段**一致：`write-file` 的报告是
+ * `{written, noop, skipped, failed}`，`trash-purge` 的是 `{purged, errors[]}`，
+ * 两者都跟刮削/整理不是同一套字段。以前把它们塞进 scrape/organize，
+ * 于是「写入失败」在界面上写成「没找到」、「刚清完 3 首」四格全是「无结果」，
+ * 右栏明细却又有数——同屏两套口径（#512 第 3 条 / #481 验收 2）。
+ *
+ * 未登记的一律按刮削处理（其余 kind 共用同一份 report 字段）。
+ */
 export function jobFamily(kind: string): JobFamily {
   if (kind === "scan") return "scan";
-  if (kind.startsWith("organize") || kind === "trash-purge") return "organize";
+  if (kind === "write-file") return "write";
+  if (kind === "trash-purge") return "purge";
+  if (kind.startsWith("organize")) return "organize";
   if (kind.startsWith("import")) return "import";
   return "scrape";
 }
 
+/** 取一个计数：数字直接用，数组按长度（`trash-purge` 的 `errors` 是列表）。 */
 const metric = (rep: Record<string, unknown> | null, key: string): number | null => {
   const v = rep?.[key];
-  return typeof v === "number" && Number.isFinite(v) ? v : null;
+  if (typeof v === "number" && Number.isFinite(v)) return v;
+  if (Array.isArray(v)) return v.length;
+  return null;
 };
 
 /** 顶部四个指标：每个任务类型一套词，字段名与后端 report 一一对应。 */
@@ -147,6 +162,17 @@ export function jobStats(kind: string, report: Record<string, unknown> | null): 
       return [s("moved", "移动"), s("skipped", "跳过"), s("failed", "失败"), s("conflicts", "冲突")];
     case "import":
       return [s("updated", "导入"), s("skipped", "跳过"), s("failed", "失败"), s("total", "这一批")];
+    case "write":
+      // 后端 routes/writefile.rs 的 payload：written / noop / skipped / failed
+      return [
+        s("written", "写入文件"),
+        s("noop", "无需改动"),
+        s("skipped", "跳过"),
+        s("failed", "失败"),
+      ];
+    case "purge":
+      // 后端 routes/organize.rs 的 trash-purge payload：purged / errors[]
+      return [s("purged", "已清理"), s("errors", "失败")];
     default:
       return [
         s("applied", "找到匹配"),
@@ -159,9 +185,9 @@ export function jobStats(kind: string, report: Record<string, unknown> | null): 
 
 /** 指标配色：只按语义给色，不按位置——否则「新增」会跟着第二格变红。 */
 export function statTone(key: string): "ok" | "fail" | "wait" | "" {
-  if (key === "failed" || key === "read_failed" || key === "conflicts") return "fail";
-  if (key === "skipped" || key === "unchanged" || key === "tags_deferred") return "wait";
-  if (key === "audio" || key === "added" || key === "applied" || key === "moved") return "ok";
+  if (key === "failed" || key === "read_failed" || key === "conflicts" || key === "errors") return "fail";
+  if (key === "skipped" || key === "unchanged" || key === "tags_deferred" || key === "noop") return "wait";
+  if (key === "audio" || key === "added" || key === "applied" || key === "moved" || key === "written" || key === "purged") return "ok";
   return "";
 }
 
@@ -187,6 +213,17 @@ export function jobTabs(
         found: { label: "结果统计", empty: "结果统计", n: null },
         miss: { label: "失败的 {n} 首", empty: "失败的曲目", n: metric(report, "failed") },
       };
+    case "write":
+      // 写文件任务的「失败」就是写入失败，不能说成「没找到」——它根本没在找东西。
+      return {
+        found: { label: "已写入的 {n} 首", empty: "已写入的曲目", n: metric(report, "written") },
+        miss: { label: "写入失败的 {n} 首", empty: "写入失败的曲目", n: metric(report, "failed") },
+      };
+    case "purge":
+      return {
+        found: { label: "已清理的 {n} 项", empty: "已清理的条目", n: metric(report, "purged") },
+        miss: { label: "清理失败的 {n} 项", empty: "清理失败的条目", n: metric(report, "errors") },
+      };
     default:
       return {
         found: {
@@ -202,7 +239,12 @@ export function jobTabs(
 /** 没有这个数时的写法：说「无结果」，不写破折号。 */
 export const NO_RESULT = "无结果";
 
-/** 指标数值文案。0 是「有结果且为零」，与「无结果」是两回事。 */
+/**
+ * 指标数值文案。0 是「有结果且为零」，与「无结果」是两回事。
+ *
+ * 只管**数字**：取不到数时返回 i18n key `NO_RESULT`，由页面用 `t()` 翻成当前语言
+ * （英文界面直出「无结果」是另一种看不懂）。想在纯函数里拿到成品文案就自己套 `t()`。
+ */
 export function jobStatText(v: number | null): string {
   return v == null ? NO_RESULT : v.toLocaleString("zh-CN");
 }
@@ -224,17 +266,10 @@ export function fillTab(template: string, n: number | null, empty: string): stri
  * 这条任务有没有「结果」可看（#498 验收 1）。
  *
  * 判据是它自己那套指标里至少有一个数：扫描看 audio/added/unchanged，
- * 刮削看 applied/failed，整理看 moved/failed……都不需要另立一张表。
+ * 刮削看 applied/failed，整理看 moved/failed，写文件看 written/failed，
+ * 回收区清理看 purged/errors……都不需要另立一张表。
  * 0 也算有结果（「跑了，结果为零」），没有 payload 或 payload 不是 JSON 才算无结果。
- *
- * `purged` 是唯一的例外：回收区清理（`trash-purge`）的报告是
- * `{purged, errors}`，而它的展示口径暂时沿用整理那套（moved/skipped/failed），
- * 于是「刚清完 3 首」在 `jobStats` 里一个数都没有。只按展示口径判，就会把这条
- * 刚干完活的任务当成「没跑过」跳过——默认焦点落到更早的任务上。
- * 这里单独认一下它的计数，**不动展示口径**（那是另一条线的事）。
  */
-const RESULT_KEYS_OUTSIDE_STATS = ["purged"];
-
 export function jobHasReport(job: Pick<JobRow, "payload" | "kind">): boolean {
   if (!job.payload) return false;
   let rep: Record<string, unknown> | null = null;
@@ -244,8 +279,44 @@ export function jobHasReport(job: Pick<JobRow, "payload" | "kind">): boolean {
   } catch {
     return false;
   }
-  if (jobStats(job.kind, rep).some((s) => s.value != null)) return true;
-  return RESULT_KEYS_OUTSIDE_STATS.some((k) => typeof rep?.[k] === "number");
+  return jobStats(job.kind, rep).some((s) => s.value != null);
+}
+
+/**
+ * 结果区那句摘要：必须说清这类任务**会不会动音频文件**。
+ *
+ * 原来所有非扫描/非刮削任务都套「结果只写进数据库，不会改动你的音频文件」——
+ * 对整理（移动/改名）、写文件（刷盘）、清理回收站（真删）、勾了「写入音频」的补封面
+ * 都是假话（#512 第 3 条）。这里按 kind 收敛成一张表，页面只负责取文案，
+ * 加新一族时也只有这一处要改。
+ *
+ * 返回 i18n key（中文原文）；带 `{n}` 的模板由调用方填数。
+ */
+export function jobLeadKey(kind: string): string {
+  if (kind === "scan") return "这一批扫描音乐文件夹入库。只读取文件，不会改动你的音频文件。";
+  if (kind.startsWith("scrape") || kind === "fingerprint") {
+    return "这一批给 {n} 首曲目找标签。结果只写进数据库，不会改动你的音频文件。";
+  }
+  if (jobFamily(kind) === "write") return "这一批把你确认过的标签刷进音频文件。写盘前留快照，可以回退。";
+  if (jobFamily(kind) === "purge") return "这一批清理回收区里已过保存期的条目，会真删除文件。";
+  if (jobFamily(kind) === "organize") return "这一批按模板移动/改名音频文件；移动前留快照，可以撤销。";
+  if (kind === "cover-fill") return "这一批给曲目补封面；勾了「写入音频」时会改动音频文件。";
+  return "结果只写进数据库，不会改动你的音频文件。";
+}
+
+/**
+ * 右栏空态那句补充说明，与 `jobLeadKey` **同一张表**：不谎称「不会改动音频文件」。
+ *
+ * 两者必须同口径——同一屏上下两句话互相矛盾，比两处都说错更糟
+ * （验证 r3 的阻塞项就是这么来的：摘要说会改音频，紧邻的空态说明说不改）。
+ * 返回 i18n key（中文原文）。
+ */
+export function jobEmptyNoteKey(kind: string): string {
+  if (jobFamily(kind) === "write") return "写文件任务会改动音频文件；写盘前留快照，可以回退。";
+  if (jobFamily(kind) === "purge") return "清理任务会真删除回收区里的文件，删掉后不能从回收区恢复。";
+  if (jobFamily(kind) === "organize") return "整理任务会移动/改名音频文件；移动前留快照，可以撤销。";
+  if (kind === "cover-fill") return "补封面任务在勾了「写入音频」时会改动音频文件。";
+  return "结果只写进数据库，不会改动你的音频文件。";
 }
 
 /**
