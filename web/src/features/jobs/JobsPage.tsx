@@ -294,12 +294,14 @@ export function JobsPage() {
             <span className="num" data-testid="jobs-total">{jobsFailed ? "—" : jobs.length.toLocaleString("zh-CN")}</span> {t("个任务")}
           </span>
           <span>
-            {t("进行中")} <span className="num">{counts.running}</span> · {t("已完成")}{" "}
-            <span className="num">{counts.done}</span>
+            {t("进行中")}{" "}
+            <span className="num" data-testid="jobs-running">{jobsFailed ? "—" : counts.running}</span> · {t("已完成")}{" "}
+            <span className="num" data-testid="jobs-done">{jobsFailed ? "—" : counts.done}</span>
             {counts.failed > 0 ? (
               <>
                 {" · "}
-                {t("失败")} <span className="num">{counts.failed}</span>
+                {t("失败")}{" "}
+                <span className="num" data-testid="jobs-failed">{jobsFailed ? "—" : counts.failed}</span>
               </>
             ) : null}
           </span>
@@ -391,7 +393,7 @@ export function JobsPage() {
               />
             )}
             {!jobsFailed && jobs.length === 0 && (
-              <div className="shell-empty">
+              <div className="shell-empty" data-testid="jobs-empty">
                 <div>
                   <div className="t">{t("还没有任务")}</div>
                   <div className="d">{t("在曲库点一次「扫描」就会记录任务。")}</div>

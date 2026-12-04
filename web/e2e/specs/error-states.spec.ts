@@ -181,6 +181,15 @@ test.describe("Iter 1 [OL-32] 接口失败的可见结果", () => {
     await expect(tid(page, "jobs-error")).toBeVisible();
     await expect(tid(page, "jobs-error-retry")).toBeVisible();
     await expect(tid(page, "jobs-total")).toHaveText("—");
+    // #532 第 6 条：底栏三个计数原先在失败时仍写「进行中 0 · 已完成 0」，
+    // 与同屏的「—」并存 —— 那读起来是「我什么都没跑过」。未知不等于 0。
+    // 用外壳已有的状态栏钩子断言，这样「基线为什么红」是行为差异（写着 0），
+    // 不是找不到新 testid。
+    await expect(page.locator(".shell-statusbar")).not.toContainText(/进行中\s*0/);
+    await expect(tid(page, "jobs-running")).toHaveText("—");
+    await expect(tid(page, "jobs-done")).toHaveText("—");
+    // 错误态与空态互斥：不能一边说「加载失败」一边说「还没有任务」。
+    await expect(tid(page, "jobs-empty")).toHaveCount(0);
 
     await page.unroute(jobsPattern);
     await tid(page, "jobs-error-retry").click();
@@ -199,11 +208,18 @@ test.describe("Iter 1 [OL-32] 接口失败的可见结果", () => {
     await expect(tid(page, "trash-error")).toBeVisible();
     await expect(tid(page, "trash-error-retry")).toBeVisible();
     await expect(tid(page, "trash-count")).toHaveText("—");
+    // #532 第 7 条：左栏 4 个筛选 chip 的计数原先在失败时仍写「全部 0 / 今天 0」，
+    // 与同屏的「—」并存。未知不等于 0。
+    for (const k of ["all", "today", "7d", "30d"]) {
+      await expect(tid(page, `trash-bucket-${k}`)).toContainText("—");
+    }
 
     await page.unroute(trashPattern);
     await tid(page, "trash-error-retry").click();
     await expect(tid(page, "trash-error")).toBeHidden();
     await expect(tid(page, "trash-empty")).toBeVisible();
+    // 恢复后 chip 计数回到真实数字（fixture 里回收区是空的，所以 0 是真的）
+    await expect(tid(page, "trash-bucket-all")).not.toContainText("—");
   });
 
   test("[OL-32:gaps-500] 缺口页 500 时不给一排 0，错误态可重试", async ({ page }) => {
@@ -244,7 +260,10 @@ test.describe("Iter 1 [OL-32] 接口失败的可见结果", () => {
 
   test("[OL-32:review-500] 复核队列 500 时底栏计数写「—」，错误态可重试", async ({ page }) => {
     const proposalsPattern = "**/api/scrape/proposals*";
+    const resolvedPattern = "**/api/scrape/resolved*";
     await page.route(proposalsPattern, serverError);
+    // 「已处理」是另一个接口：它失败时「已接受 / 已跳过」也不能写 0（那是「没处理过」的结论）。
+    await page.route(resolvedPattern, serverError);
 
     await page.goto("/review");
     await expectShell(page);
@@ -252,11 +271,20 @@ test.describe("Iter 1 [OL-32] 接口失败的可见结果", () => {
     await expect(tid(page, "review-open-count")).toHaveText("—");
     await expect(tid(page, "review-error")).toBeVisible();
     await expect(tid(page, "review-error-retry")).toBeVisible();
+    // #532 第 7 条：顶部 5 个视图页签的计数原先在失败时仍写「全部 0 / 有改动 0」，
+    // 与底栏的「—」同屏并存。未知不等于 0。
+    for (const k of ["all", "changes", "conflict", "script", "handled"]) {
+      await expect(tid(page, `review-tab-${k}`)).toContainText("—");
+    }
+    await expect(tid(page, "review-accepted-count")).toHaveText("—");
+    await expect(tid(page, "review-skipped-count")).toHaveText("—");
 
     await page.unroute(proposalsPattern);
+    await page.unroute(resolvedPattern);
     await tid(page, "review-error-retry").click();
     await expect(tid(page, "review-error")).toBeHidden();
     await expect(tid(page, "review-open-count")).not.toHaveText("—");
+    await expect(tid(page, "review-tab-all")).not.toContainText("—");
   });
 
   test("[OL-32:organize-500] 整理预览 500 时统计写「—」，错误态可重试", async ({ page, api }) => {
