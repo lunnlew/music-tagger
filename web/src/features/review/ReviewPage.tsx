@@ -427,7 +427,11 @@ export function ReviewPage() {
   // 底栏「已接受 0 / 已跳过 0」也不能当成「确实没处理过」。
   const resolvedFailed = resolvedQ.isError;
   const resolvedStatus = resolvedQ.error instanceof ApiError ? resolvedQ.error.status : null;
-  const fmtHandled = (n: number) => (resolvedFailed ? "—" : fmt(n));
+  // #587 R3：请求还在途时是「未知」，不是「没有记录」——空态与 0 计数都等它落地。
+  // 失败已经是未知（上一行处理），在途同理；否则用户会先读到「还没有处理记录」再突然变成列表。
+  const resolvedLoading = resolvedQ.isLoading;
+  const resolvedUnknown = resolvedFailed || resolvedLoading;
+  const fmtHandled = (n: number) => (resolvedUnknown ? "—" : fmt(n));
 
   return (
     <AppShell
@@ -510,7 +514,7 @@ export function ReviewPage() {
                     与底栏的「—」同屏并存。未知不等于 0。
                     「已处理」的计数来自 /api/scrape/resolved —— 那个接口失败时同样写「—」。 */}
                 <span className="n num">
-                  {(d.key === "handled" ? resolvedQ.isError : queueFailed) ? "—" : fmt(d.count)}
+                  {(d.key === "handled" ? resolvedUnknown : queueFailed) ? "—" : fmt(d.count)}
                 </span>
               </button>
             ))}
@@ -625,6 +629,12 @@ export function ReviewPage() {
                   </>
                 }
               />
+            ) : tab === "handled" && resolvedLoading && handled.size === 0 ? (
+              // 请求在途：既不是「失败」也不是「没有记录」。不说这句的话，用户会读到
+              // 「还没有处理记录」，数据一到又突然冒出列表——未知被说成了「没有」。
+              <div className="side-note" data-testid="review-handled-loading">
+                {t("读取中…")}
+              </div>
             ) : tab === "handled" && handled.size === 0 ? (
               <div className="shell-empty" data-testid="review-handled-empty">
                 <div>
