@@ -1963,3 +1963,9 @@ Object.assign(EN, {
   "这一档靠指纹判定：指纹还没算完时这里会偏少，点右上「按指纹重扫」补齐。":
     "This tier relies on fingerprints: it stays slim until they are computed — press Rescan fingerprints (top right) to fill it in.",
 });
+Object.assign(EN, {
+  "已处理记录加载失败（HTTP {status}）": "Could not load the handled list (HTTP {status})",
+  "已处理记录加载失败：后端不可达": "Could not load the handled list: backend unreachable",
+  "这不是「还没有处理记录」——这次请求没拿到处理历史。点「重试」再试一次；持续失败请检查服务是否在运行，或查看日志。":
+    "This does not mean nothing has been handled: this request returned no history. Choose Retry; if it keeps failing, check that the service is running or view the logs.",
+});
