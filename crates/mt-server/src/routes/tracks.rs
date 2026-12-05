@@ -506,9 +506,8 @@ pub(crate) async fn api_revert_track(
     State(st): State<AppState>,
     AxumPath((id, version_id)): AxumPath<(i64, i64)>,
 ) -> Response {
-    if st.read_only {
-        return api_err(StatusCode::FORBIDDEN, 3, "当前为只读模式，拒绝回退写入");
-    }
+    // 回退只调 `accept_proposal`（只写库，ADR-0001），不碰音频文件 →
+    // 只读挂载下放行（ADR-0003 / #574 A）。
     let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     // 两种失败要分开报：找不到行 vs 快照反序列化失败。
     // 之前一律说「版本不存在」，字段增删后旧快照读不出来时会把用户引向错误方向。

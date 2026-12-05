@@ -181,8 +181,7 @@ export function DuplicatesPage() {
           <button
             className="btn"
             data-testid="duplicates-rescan"
-            disabled={busy || readOnly}
-            title={readOnly ? t("当前为只读模式", lang) : undefined}
+            disabled={busy}
             onClick={() => void rescan()}
           >
             {t("按指纹重扫", lang)}

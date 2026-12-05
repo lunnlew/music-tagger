@@ -80,35 +80,36 @@ test("inline single accept stays enabled for suggestions without confidence", ()
   );
 });
 
-// R47-F129-1：行内单条「接受」按钮曾不尊重只读模式——抽屉 / 批量入口都按
-// readOnly 禁用，唯独行内按钮仍可调 acceptOne → tracksApi.patch() 撞 403 写闸门。
-// 只读时必须禁用；可写时口径与之前完全一致（置信度为空 / 有实质改动照常可用）。
-test("inline single accept is gated by read-only mode", () => {
+// #574 / ADR-0003：行内单条「接受」**不再**按只读挂载禁用。
+// 接受建议只写数据库（ADR-0001），只读闸门只拦「改音频文件」的写入
+// （ADR-0003），所以只读挂载下行内接受照样可用——否则后端放行、界面禁用，
+// 又是同一语义分两档。
+test("inline single accept is not gated by read-only mode", () => {
   const flags = { busy: false, resolved: false, hasRealChanges: hasChanges, readOnly: false };
   assert.equal(
     canAcceptInline(item(1, null), { ...flags, readOnly: true }),
-    false,
-    "只读模式下文本兜底建议也不得允许行内接受",
+    true,
+    "只读挂载下文本兜底建议的行内接受必须可用（只写库，不写文件）",
   );
   assert.equal(
     canAcceptInline(item(2, 0.95), { ...flags, readOnly: true }),
-    false,
-    "只读模式下高置信度项同样必须禁用行内接受",
-  );
-  assert.equal(
-    canAcceptInline(item(3, null), { ...flags, readOnly: false }),
     true,
-    "可写模式下文本兜底建议（置信度为空）照常可用",
+    "只读挂载下高置信度项的行内接受同样可用",
   );
   assert.equal(
-    canAcceptInline(item(4, 0.95), { ...flags, readOnly: false }),
-    true,
-    "可写模式下高置信度项照常可用",
-  );
-  assert.equal(
-    canAcceptInline(item(5, 0.9, 0), { ...flags, readOnly: false }),
+    canAcceptInline(item(3, 0.9, 0), { ...flags, readOnly: true }),
     false,
-    "可写模式下无实质改动仍不可用",
+    "无实质改动仍不可用（与只读无关）",
+  );
+  assert.equal(
+    canAcceptInline(item(4, 0.95), { ...flags, readOnly: true, busy: true }),
+    false,
+    "忙碌时仍不可用",
+  );
+  assert.equal(
+    canAcceptInline(item(5, 0.99), { ...flags, readOnly: true, resolved: true }),
+    false,
+    "本会话已处理项不可用",
   );
 });
 
@@ -132,14 +133,14 @@ test("inline accept button delegates disabled state to canAcceptInline, not a sc
   assert.ok(disabled, "行内接受按钮必须带 disabled={...} 表达式");
   assert.match(disabled[1], /canAccept/, "disabled 应由 canAcceptInline 派生的 canAccept 决定");
   assert.doesNotMatch(disabled[1], /score/, "disabled 不得再按置信度拦截");
-  // #144 的 readOnly 接线守卫：同一按钮的 canAcceptInline(p, { ... }) 必须传 readOnly。
-  // 与稳定标记守卫并列保留，解决 #142 × #144 跨 PR 冲突时不得丢弃任一侧断言。
+  // readOnly 仍由调用点传入：口径统一由 canAcceptInline 决定（ADR-0003），
+  // 调用点若自己另写一套 `|| readOnly`，就会重新制造「同一语义两档」。
   const callArgs = src.match(/canAcceptInline\(\s*p,\s*\{([\s\S]*?)\}\s*\)/);
   assert.ok(callArgs, "找到 ReviewPage 中 canAcceptInline(p, { ... }) 的调用点");
   assert.match(
     callArgs[1],
     /readOnly/,
-    "调用点必须把 readOnly 传进 flags，删掉这一行会重新放回只读模式可点的 bug",
+    "调用点必须把 readOnly 传进 flags：是否放行由 canAcceptInline 统一决定",
   );
 });
 

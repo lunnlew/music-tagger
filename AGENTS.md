@@ -23,7 +23,7 @@ single-context：根目录 `GLOSSARY.md` + `docs/adr/`（尚不存在时静默�
 ## 项目速览（给新 agent 的最小上下文）
 
 - **设计目标**（不可违背）：三端桌面 + Web，不含播放；自动化承担主要工作量，但每个自动动作可解释、可复核、可回退。关键决策见 `docs/README.md`「关键决策速查」。
-- **写入闸门**：ConfirmedPatch 写入闸门、只读挂载 403、版本链 append-only——任何改动必须保持这三条。
+- **写入闸门**：ConfirmedPatch 写入闸门、只读挂载 403（**只拦改音频文件的写入**；纯库内元数据动作放行，见 `docs/adr/0003-readonly-only-blocks-file-writes.md`）、版本链 append-only——任何改动必须保持这三条。
 - **任务清单**：`tasks/todo.md`（T 编号）；规格在 `spec/`（含项目主能力地图 `spec/capability-map.md` 与本轮整改 `spec/capability-map-review-2026-11-25.md`）。
 - **测试**：宿主无法编译 rusqlite 的 sqlite3.c（MSVC），一律走 `powershell -File scripts/ctest.ps1 <crate>`（Docker 容器）。
 - **出包**：`pwsh -File scripts/tauri-build.ps1`（只有这一个可靠入口）。

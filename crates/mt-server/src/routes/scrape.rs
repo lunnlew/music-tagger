@@ -494,9 +494,9 @@ fn batch_item_payload_with_error(original: &str, error: &str, at: i64) -> serde_
 /// 交给后台任务跑，避免几百首时同步请求超时。
 /// 进度写进 job（kind='scrape-apply'），可在任务中心暂停/取消。
 pub(crate) async fn api_scrape_apply_all(State(st): State<AppState>) -> Response {
-    if st.read_only {
-        return api_err(StatusCode::FORBIDDEN, 3, "当前为只读模式，拒绝写入");
-    }
+    // 批量接受建议同样只写数据库（ADR-0001），不碰音频文件 → 只读挂载下放行
+    // （ADR-0003 / #574 A）。不放开的话「接受」能点、「全部接受」403，
+    // 就是同一语义分两档。
     let pending: i64 = {
         let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
         conn.query_row(
@@ -6365,12 +6365,17 @@ mod tests {
         );
     }
 
-    /// 回归（issue #229 / frontier #106）：只读模式下 apply_all 必须在 handler
-    /// 入口就拒绝——403、不排 scrape-apply job、提案状态一个都不动。
-    /// 库里预置了会被 L1 补空写入的 pending 提案：闸门一旦被移除，
-    /// 断言会真的变红，而不是因「没有待处理建议」提前返回造成假绿。
+    /// #574 / ADR-0003：`apply_all` 只写库（ADR-0001），只读挂载下**放行**。
+    ///
+    /// 原来这条用例锁的是「只读下 403」。按 ADR-0003 的判据（不会写音频文件 →
+    /// 放行），批量接受必须与单首接受同一档，否则就是「同一语义分两档」：
+    /// 所以这里改成——请求被受理、排 job、提案状态在**库**里变成 accepted，
+    /// 而音频文件一个字节都没动。
+    ///
+    /// 库里预置了会被 L1 补空写入的 pending 提案：闸门若还在，断言会真的变红，
+    /// 而不是因「没有待处理建议」提前返回造成假绿。
     #[tokio::test]
-    async fn apply_all_read_only_returns_403_without_job_or_proposal_changes() {
+    async fn apply_all_in_read_only_mode_accepts_in_db_without_touching_files() {
         use axum::body::to_bytes;
 
         // 先解除外部 MT_NO_WORKERS 抑制，闸门若被移除，后台 worker 必须真的排 job；
@@ -6455,45 +6460,58 @@ mod tests {
         let body = to_bytes(res.into_body(), 1_000_000).await.unwrap();
         let json: serde_json::Value = serde_json::from_slice(body.as_ref()).unwrap();
 
-        // 403 + 业务码 3 是「入口闸门已生效」的可判定信号：worker 只可能在返回前
-        // 同步 spawn，给 5 × 20ms 兜底即可，正常路径不再空等 10 秒。
-        // 闸门若缺失（status 不是 403），仍保留 100 × 20ms = 2 秒的有界观察窗，
-        // 远大于旧的 15 × 20ms，异步 job 被偷偷调度时 RED 断言仍会抓到。
-        let gate_rejected = status == StatusCode::FORBIDDEN && json["code"] == 3;
-        let observation_ticks = if gate_rejected { 5 } else { 100 };
-        let mut apply_jobs = 0i64;
-        for _ in 0..observation_ticks {
-            // 内层作用域先释放 std MutexGuard，await 前不留锁。
-            apply_jobs = {
+        assert_eq!(status, StatusCode::OK, "只读挂载下批量接受应被受理");
+        assert_eq!(json["queued"], 1, "一条 pending 提案应被排队");
+
+        // 后台 job 必须真的排上并跑完（判据是 job 终态，不是「有没有 job 行」）。
+        let mut job_status = String::new();
+        for _ in 0..250 {
+            job_status = {
                 let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
                 conn.query_row(
-                    "SELECT count(*) FROM job WHERE kind='scrape-apply'",
+                    "SELECT status FROM job WHERE kind='scrape-apply' ORDER BY id DESC LIMIT 1",
                     [],
                     |r| r.get(0),
                 )
-                .unwrap_or(0)
+                .unwrap_or_default()
             };
-            if apply_jobs > 0 {
+            if job_status == "done" || job_status == "failed" {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
-        let after = statuses(&st.db);
-        println!(
-            "[issue #229] status={status} body={json} scrape-apply jobs={apply_jobs} before={before:?} after={after:?}"
-        );
+        assert_eq!(job_status, "done", "scrape-apply job 必须真的排上并跑完");
 
-        assert_eq!(status, StatusCode::FORBIDDEN, "只读模式必须在入口拒绝写入");
-        assert_eq!(json["code"], 3, "403 错误体应带 api_err 的业务码 3: {json}");
-        assert_eq!(apply_jobs, 0, "只读请求不得创建 scrape-apply job");
-        assert_eq!(after, before, "只读请求不得改动任何提案状态");
+        let after = statuses(&st.db);
+        assert_eq!(
+            after
+                .iter()
+                .find(|(id, _)| *id == 1)
+                .map(|(_, s)| s.clone()),
+            Some("accepted".to_string()),
+            "只读挂载下 pending 提案应被接受（只写库），实际 {after:?}"
+        );
+        // 2 号已有结论：不该被这次请求改掉。
+        assert_eq!(
+            after
+                .iter()
+                .find(|(id, _)| *id == 2)
+                .map(|(_, s)| s.clone()),
+            before
+                .iter()
+                .find(|(id, _)| *id == 2)
+                .map(|(_, s)| s.clone()),
+            "已有结论的行不该被改"
+        );
+        // 音频文件一个字节都没动：只读挂载唯一做不到的就是让改动落到文件上。
+        assert!(!dir.join("t1.mp3").exists(), "只读挂载下不得写音频文件");
     }
 
     /// #106 AC2（只读语义）：`api_scrape_batch` 按设计不写库 —— 函数体从不读
     /// `st.read_only`，也不落任何表。本用例证明它真正做的事：在 `read_only=true`
     /// 的 AppState 下，这条**只读路径**仍能返回提案，且全库（schema 驱动逐表
     /// 校验和）与 sidecar 字节都不变。「只读下写路径 403」由
-    /// `apply_all_read_only_returns_403_without_job_or_proposal_changes` 锁定，
+    /// `file_writing_handlers_still_forbidden_in_read_only_mode` 锁定，
     /// 这里不重复造用例。
     ///
     /// 全程离线：只开本地 `.mt.json`，关掉 AcoustID / MusicBrainz / QQ / 网易云。

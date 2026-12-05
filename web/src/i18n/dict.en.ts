@@ -1092,6 +1092,7 @@ Object.assign(EN, {
   "整队交给后台任务逐首写入，可在任务中心暂停或取消": "Hand the whole queue to a background job that writes track by track; pause or cancel it from the job center",
   "全部接受（后台）": "Accept all (background)",
   "只读模式：建议只能查看，接受会失败": "Read-only: suggestions can be viewed but not accepted",
+  "只读模式：接受会写库、不会写文件": "Read-only: accepting writes to the database, not to files",
   "日志": "Logs",
   "跟随底部": "Stick to bottom",
   "自由滚动": "Free scroll",

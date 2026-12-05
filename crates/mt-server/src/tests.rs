@@ -2670,3 +2670,355 @@ fn scrape_worker_spawn_reads_shard_count_from_config() {
         "不得在 spawn 点内联读原始配置：那样 MT_SCRAPE_THREADS=1000 / 存量脏值会绕过 1–16 夹取。实际：{line}"
     );
 }
+
+/* ---------- #574：只读闸门按 ADR-0003 收口（只拦改音频文件的写入） ---------- */
+
+/// 只读挂载下的 AppState（临时目录 + 迁移过的库）。
+fn readonly_state(name: &str) -> (std::path::PathBuf, AppState) {
+    let dir = std::env::current_dir()
+        .unwrap()
+        .join(format!("target/tmp-test/{name}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut st = state(&dir, Auth::new(Some("t".into()), None, false));
+    st.read_only = true;
+    (dir, st)
+}
+
+/// 走真实路由的 POST（带 Bearer 头），返回响应。
+async fn post_json(app: axum::Router, path: &str, body: &str) -> axum::response::Response {
+    app.oneshot(
+        HttpRequest::post(path)
+            .header("authorization", "Bearer t")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(body.to_string()))
+            .unwrap(),
+    )
+    .await
+    .unwrap()
+}
+
+/// 库里放一个库（`track.library_id` 的外键目标）。
+fn seed_library(st: &AppState) {
+    let conn = st.db.lock().unwrap();
+    conn.execute(
+        "INSERT OR IGNORE INTO library (id, name, base_dir) VALUES (1, 'L', '/m')",
+        [],
+    )
+    .unwrap();
+}
+
+/// 库里放一条曲目 + 它的标签行（`accept_proposal` 的最小前提）。
+fn seed_track_with_title(st: &AppState, id: i64, title: &str) {
+    seed_library(st);
+    let conn = st.db.lock().unwrap();
+    conn.execute(
+        "INSERT INTO track (id, library_id, path_key, rel_path, cover_at)
+         VALUES (?1, 1, ?2, ?2, unixepoch())",
+        rusqlite::params![id, format!("track-{id}.wav")],
+    )
+    .unwrap();
+    let tags = mt_core::TagSet {
+        title: Some(title.to_string()),
+        ..Default::default()
+    };
+    let json = mt_db::tags_json(&tags).unwrap();
+    mt_db::repo::upsert_tag_row(&conn, id, &tags, "{}", &mt_db::stable_hash(&json)).unwrap();
+}
+
+/// #574 / ADR-0003：接受建议只写库，只读挂载下**不得** 403。
+///
+/// 这是「接受建议族」的代表：库里改了、文件没动——只读挂载唯一做不到的
+/// 是让改动落到文件上。base 上这里 403，所以本用例在 base 上是红的。
+#[tokio::test]
+async fn accept_suggestion_is_allowed_in_read_only_mode() {
+    let (dir, st) = readonly_state("mt-readonly-accept");
+    seed_track_with_title(&st, 1, "旧标题");
+    let app = crate::routes::build(st.clone());
+    let res = post_json(
+        app,
+        "/api/patches",
+        r#"{"track_id":1,"changes":[{"field":"title","from":"旧标题","to":"新标题"}],"source":{"kind":"User"},"origin":"review"}"#,
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK, "只读挂载下接受建议不得 403");
+    let title: String = st
+        .db
+        .lock()
+        .unwrap()
+        .query_row("SELECT title FROM tag WHERE track_id=1", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(title, "新标题", "接受建议必须真的落库（只写库，不写文件）");
+    // 文件没被动过：只读挂载的意义就是「改动只落在库里」。
+    assert!(
+        !dir.join("track-1.wav").exists(),
+        "只读挂载下不得碰音频文件"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #574：只翻建议行状态的两个 handler（mark-accepted / retry-failed）也放行。
+#[tokio::test]
+async fn proposal_status_handlers_are_allowed_in_read_only_mode() {
+    let (dir, st) = readonly_state("mt-readonly-status");
+    seed_library(&st);
+    {
+        let conn = st.db.lock().unwrap();
+        conn.execute(
+            "INSERT INTO track (id, library_id, path_key, rel_path, cover_at)
+             VALUES (1, 1, 'track-1.wav', 'track-1.wav', unixepoch())",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO track (id, library_id, path_key, rel_path, cover_at)
+             VALUES (2, 1, 'track-2.wav', 'track-2.wav', unixepoch())",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+             VALUES (1, 'pending', 0.9, '{\"proposals\":[]}', unixepoch())",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+             VALUES (2, 'failed', 0.9, '{\"proposals\":[]}', unixepoch())",
+            [],
+        )
+        .unwrap();
+    }
+    let app = crate::routes::build(st.clone());
+    let res = post_json(
+        app.clone(),
+        "/api/scrape/mark-accepted",
+        r#"{"track_id":1}"#,
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK, "只读挂载下标记已接受不得 403");
+    let res = post_json(app.clone(), "/api/scrape/retry-failed", "{}").await;
+    assert_eq!(res.status(), StatusCode::OK, "只读挂载下重排失败项不得 403");
+    let conn = st.db.lock().unwrap();
+    let s1: String = conn
+        .query_row(
+            "SELECT status FROM scrape_proposal WHERE track_id=1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(s1, "accepted", "标记已接受必须真的落库");
+    let s2: String = conn
+        .query_row(
+            "SELECT status FROM scrape_proposal WHERE track_id=2",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(s2, "pending", "失败项必须真的被放回待确认队列");
+    drop(conn);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #574 B：改根路径 / 移除根只改库内行，只读挂载下放行。
+#[tokio::test]
+async fn root_management_is_allowed_in_read_only_mode() {
+    let (dir, st) = readonly_state("mt-readonly-roots");
+    {
+        let conn = st.db.lock().unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/m')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO library_root (library_id, path, is_active) VALUES (1, '/m/a', 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO library_root (library_id, path, is_active) VALUES (1, '/m/b', 1)",
+            [],
+        )
+        .unwrap();
+    }
+    let app = crate::routes::build(st.clone());
+    let res = post_json(
+        app.clone(),
+        "/api/libraries/1/roots/update",
+        r#"{"from":"/m/a","path":"/m/c"}"#,
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK, "只读挂载下改根路径不得 403");
+    {
+        let conn = st.db.lock().unwrap();
+        let n: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM library_root WHERE library_id=1 AND path='/m/c'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 1, "改根路径必须真的落库");
+    }
+    let res = post_json(
+        app.clone(),
+        "/api/libraries/1/roots/remove",
+        r#"{"from":"/m/b"}"#,
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK, "只读挂载下移除根不得 403");
+    {
+        let conn = st.db.lock().unwrap();
+        let n: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM library_root WHERE library_id=1 AND path='/m/b'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 0, "移除根必须真的删掉那一行");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #574：导入只写数据库（ADR-0001），只读挂载下放行。
+#[tokio::test]
+async fn import_apply_is_allowed_in_read_only_mode() {
+    let (dir, st) = readonly_state("mt-readonly-import");
+    let app = crate::routes::build(st.clone());
+    let res = post_json(
+        app,
+        "/api/import/apply",
+        r#"{"content":"rel_path,title\na.flac,Test\n","column_map":{"rel_path":"rel_path","title":"title"},"conflict":"fill"}"#,
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK, "只读挂载下导入不得 403");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #574：批量接受建议（后台任务）同样只写库，只读挂载下放行。
+///
+/// 与「接受单曲」成对：不放开的话就是同一语义分两档（单首能点、全部 403）。
+#[tokio::test]
+async fn scrape_apply_all_is_allowed_in_read_only_mode() {
+    let (dir, st) = readonly_state("mt-readonly-applyall");
+    seed_library(&st);
+    {
+        let conn = st.db.lock().unwrap();
+        conn.execute(
+            "INSERT INTO track (id, library_id, path_key, rel_path, cover_at)
+             VALUES (1, 1, 'track-1.wav', 'track-1.wav', unixepoch())",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+             VALUES (1, 'pending', 0.9, '{\"proposals\":[]}', unixepoch())",
+            [],
+        )
+        .unwrap();
+    }
+    let app = crate::routes::build(st.clone());
+    let res = post_json(app, "/api/scrape/apply-all", "{}").await;
+    assert_eq!(res.status(), StatusCode::OK, "只读挂载下批量接受不得 403");
+    let body = to_bytes(res.into_body(), 64 * 1024).await.unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["queued"], 1, "一条待确认建议应当被排队");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #574：版本回退只调 `accept_proposal`（只写库），只读挂载下放行。
+///
+/// 版本行由真实写路径造出来（先在可写模式下接受两次，版本 1 的快照是「中标题」），
+/// 不手工插 tag_version——免得测试自己假设了外键与列结构。
+#[tokio::test]
+async fn revert_track_is_allowed_in_read_only_mode() {
+    let dir = std::env::current_dir()
+        .unwrap()
+        .join("target/tmp-test/mt-readonly-revert");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // ① 可写模式：接受两次，造出两条标签级版本（版本 1 的快照是「中标题」）。
+    let st_rw = state(&dir, Auth::new(Some("t".into()), None, false));
+    seed_track_with_title(&st_rw, 1, "旧标题");
+    let app_rw = crate::routes::build(st_rw.clone());
+    let res = post_json(
+        app_rw.clone(),
+        "/api/patches",
+        r#"{"track_id":1,"changes":[{"field":"title","from":"旧标题","to":"中标题"}],"source":{"kind":"User"},"origin":"review"}"#,
+    )
+    .await;
+    assert_eq!(
+        res.status(),
+        StatusCode::OK,
+        "前置：可写模式下接受建议应成功"
+    );
+    let version_id: i64 = st_rw
+        .db
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT id FROM tag_version WHERE track_id=1 ORDER BY id ASC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let res = post_json(
+        app_rw.clone(),
+        "/api/patches",
+        r#"{"track_id":1,"changes":[{"field":"title","from":"中标题","to":"新标题"}],"source":{"kind":"User"},"origin":"review"}"#,
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK, "前置：第二次接受应成功");
+    {
+        let conn = st_rw.db.lock().unwrap();
+        let title: String = conn
+            .query_row("SELECT title FROM tag WHERE track_id=1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(title, "新标题", "前置：库值应是第二次接受后的值");
+    }
+    drop(app_rw);
+    drop(st_rw);
+    // ② 只读模式：回退到版本 1（快照是「中标题」）。
+    let mut st_ro = state(&dir, Auth::new(Some("t".into()), None, false));
+    st_ro.read_only = true;
+    let app_ro = crate::routes::build(st_ro.clone());
+    let res = post_json(app_ro, &format!("/api/tracks/1/revert/{version_id}"), "{}").await;
+    assert_eq!(res.status(), StatusCode::OK, "只读挂载下版本回退不得 403");
+    let title: String = st_ro
+        .db
+        .lock()
+        .unwrap()
+        .query_row("SELECT title FROM tag WHERE track_id=1", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(title, "中标题", "回退必须真的把库值改回那一版快照");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #574 验收 3：会写 / 移动音频文件的 handler 在只读挂载下**仍** 403。
+///
+/// 与上面放行的那几条成对：证明闸门没被整体拆掉，只是按 ADR-0003 的判据分了类。
+#[tokio::test]
+async fn file_writing_handlers_still_forbidden_in_read_only_mode() {
+    let (dir, st) = readonly_state("mt-readonly-filewrites");
+    let app = crate::routes::build(st.clone());
+    for (path, body) in [
+        ("/api/write-file/apply", r#"{"track_ids":[1]}"#),
+        ("/api/name-to-tag/apply", r#"{"track_ids":[1]}"#),
+        ("/api/organize/apply", "{}"),
+        (
+            "/api/batch/run",
+            r#"{"track_ids":[1],"actions":[{"op":"clear"}]}"#,
+        ),
+        ("/api/tracks/1/cover/embed", "{}"),
+    ] {
+        let res = post_json(app.clone(), path, body).await;
+        assert_eq!(
+            res.status(),
+            StatusCode::FORBIDDEN,
+            "{path} 会写或移动音频文件，只读挂载下必须 403"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

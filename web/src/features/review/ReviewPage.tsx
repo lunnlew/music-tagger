@@ -410,7 +410,6 @@ export function ReviewPage() {
         onAccept={() => void accept(selItem)}
         onSkip={() => void skip(selItem)}
         busy={busy}
-        readOnly={readOnly}
       />
     ) : null;
 
@@ -483,7 +482,7 @@ export function ReviewPage() {
           <button
             className="btn"
             data-testid="mbar-skip"
-            disabled={selItem === null || busy || readOnly || selResolved}
+            disabled={selItem === null || busy || selResolved}
             onClick={() => {
               if (selItem !== null) void skip(selItem);
             }}
@@ -529,7 +528,7 @@ export function ReviewPage() {
             <button
               className="btn btn-primary"
               data-testid="review-accept-all"
-              disabled={busy || readOnly || tab === "handled" || targetItems().length === 0}
+              disabled={busy || tab === "handled" || targetItems().length === 0}
               title={
                 checked.size > 0
                   ? t("作用于勾选的 {n} 首", { n: checked.size })
@@ -555,7 +554,7 @@ export function ReviewPage() {
             <button
               className="btn"
               data-testid="review-accept-high"
-              disabled={busy || readOnly || tab === "handled" || targetItems().length === 0}
+              disabled={busy || tab === "handled" || targetItems().length === 0}
               onClick={() => void acceptHigh()}
             >
               {t("只接受高置信度")}
@@ -650,7 +649,7 @@ export function ReviewPage() {
                         type="button"
                         className="mini ok"
                         data-testid={`review-group-accept-${g.items[0]?.track_id ?? g.key}`}
-                        disabled={busy || readOnly}
+                        disabled={busy}
                         aria-label={t("接受整张专辑：{album}", { album: g.album })}
                         onClick={() => void acceptGroup(g.items)}
                       >
@@ -924,14 +923,12 @@ function ReviewDrawer({
   onAccept,
   onSkip,
   busy,
-  readOnly,
 }: {
   item: ScrapeProposalItem;
   onClose: () => void;
   onAccept: () => void;
   onSkip: () => void;
   busy: boolean;
-  readOnly: boolean;
 }) {
   const [tab, setTab] = useState<"fields" | "sources" | "file">("fields");
   const detailQ = useQuery({
@@ -1079,7 +1076,7 @@ function ReviewDrawer({
 
       <div className="drawer-foot">
         <div style={{ display: "flex", gap: 8 }}>
-          <button className="btn btn-primary" data-testid="review-drawer-accept" style={{ flex: 1, justifyContent: "center" }} disabled={busy || readOnly || changes.length === 0} onClick={onAccept}>
+          <button className="btn btn-primary" data-testid="review-drawer-accept" style={{ flex: 1, justifyContent: "center" }} disabled={busy || changes.length === 0} onClick={onAccept}>
             {t("接受此项")}
           </button>
           <button className="btn" data-testid="review-drawer-skip" style={{ flex: 1, justifyContent: "center" }} disabled={busy} onClick={onSkip}>

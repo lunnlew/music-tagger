@@ -30,26 +30,40 @@ Status: accepted · 2026-12-05
 
 判定口径只有一句：**这个 handler 会不会写音频文件或移动文件？会 → 403；不会 → 放行。**
 
-### 尚未覆盖：接受建议（`POST /api/patches` 等）
+### 接受建议族：已按同一判据收口（#574，2026-12-06）
 
-本 ADR 的判据同样适用于「接受建议」——ADR-0001 已定它只写数据库，`accept_proposal`
-也只写 `tag` / `commit` / `tag_version` 并置 `pending_write`。但**本次没有一并放开**：
+「接受建议」此前是本 ADR 的**已知缺口**：ADR-0001 已定它只写数据库，
+但当时没有一并放开。#574 按同一条判据收口——**只改库内行或偏好键**的 handler 一律放行：
 
-- 它是最核心的写入口，牵涉 ConfirmedPatch 冲突门控与抽检记录，改动面比上面几个偏好键大得多；
-- 前端还有三处要同步（`acceptTargets.canAcceptInline` 的只读门闩、复核页三个批量按钮、
-  `QueueBar` 的「只读模式：建议只能查看，接受会失败」文案），只改后端会留下
-  「后端放行、界面禁用」的新一档不一致；
-- `api_scrape_mark_accepted` 与 `api_scrape_retry_failed` 属同一族（只翻建议行状态），
-  应与它一起改，避免再制造一次「同一语义分两档」。
+| handler | 只改什么 | 只读挂载下 |
+|---|---|---|
+| `api_patches`（接受建议） | `tag` / `commit` / `tag_version` + 置 `pending_write` | 放行 |
+| `api_scrape_apply_all`（全部接受，后台） | 同上，逐首 | 放行 |
+| `api_scrape_mark_accepted`（标记已接受） | `scrape_proposal.status` | 放行 |
+| `api_scrape_retry_failed`（重排失败项） | `scrape_proposal.status` | 放行 |
+| `api_revert_track`（版本回退） | 只调 `accept_proposal` | 放行 |
+| `api_import_apply`（导入） | 只写库（ADR-0001） | 放行 |
+| `api_update_root` / `api_remove_root` | `library_root.path` / `library.base_dir` / 删行 | 放行 |
 
-因此这是一个**已知缺口**，不是设计结论：跟踪在 `#574`，下一轮按同一判据收口。
-在那之前，`api_patches` 的 403 与本 ADR 的判据**不一致**，这是有意保留的过渡状态。
+**仍然 403**（会写或移动音频文件）：`/api/write-file/*`、`/api/organize/*`、
+`/api/covers/*`、`api_delete_track`（进回收区 = 移动文件）、`api_nametag_apply`。
+
+只读挂载下唯一做不到的仍然是「让改动落到文件上」：接受建议只把值写进库并置
+`pending_write`，攒着等挂载可写时再一次写盘。
+
+### 尚未覆盖：批量文本动作（`POST /api/batch/run`）
+
+`api_batch_run`（批量文本动作：替换 / 大小写 / 去空白 / 置值 / 清空）逐首走
+`accept_proposal`，按上面那条判据本应放行；但 #574 的验收第 3 条要求 `batch`
+仍 403，因此本轮**保留 403**，并把它登记为已知缺口而不是设计结论。
+跟踪：`auto-detected` 残余单 `review:readonly-metadata-accept:batch-run-still-403`。
 
 ### 与 ADR-0001 的关系
 
 ADR-0001 已经确立「接受建议只写数据库，不碰音频文件」。本 ADR 把同一个区分（**库内状态 vs 文件字节**）扩展到只读闸门：既然 `restore` / `ignore` 这类动作只改库内行，就不该被只读闸门拦。
 
-「接受建议」按同一判据也该放行，但它改动面更大（见上文「尚未覆盖」），本轮只把判据立起来并收口同族的小动作，主写入口留到 `#574`。
+「接受建议」按同一判据也该放行：#313 那轮只把判据立起来并收口同族的小动作，
+主写入口留到 `#574`；#574 已按判据把接受建议族全部收口（见上文表格）。
 
 ### 与 GLOSSARY 的关系
 
@@ -60,7 +74,8 @@ ADR-0001 已经确立「接受建议只写数据库，不碰音频文件」。�
 - 只读挂载下用户可以维护库内元数据；唯一做不到的是让改动落到文件上。
 - 「只读」这个词在界面上不应再等于「什么都改不了」：纯元数据按钮不用 `readOnly` 禁用（本次已移除复核页「恢复」与重复页「标记为不重复 / 恢复全部」的只读禁用）。
 - 已有 403 闸门需要逐个核对「它拦的到底是文件写入还是库内写入」；`api_delete_library` 不加闸门是本 ADR 的直接推论，`#313` 本身可关闭。
-- **遗留不一致**：`api_patches`（接受建议）/ `api_scrape_mark_accepted` / `api_scrape_retry_failed` 仍 403，跟踪在 `#574`。
+- **遗留不一致**：`api_batch_run`（批量文本动作）仍 403，与判据不完全一致——按 #574 的验收
+  第 3 条有意保留，已登记为已知缺口（见上文「尚未覆盖」）。
 - 新增 handler 时，闸门的判据是「会不会写文件」，不是「是不是 POST」。
 
 ## 替代方案与否决理由
@@ -75,7 +90,7 @@ ADR-0001 已经确立「接受建议只写数据库，不碰音频文件」。�
 ## 相关
 
 - `#313`（裁决单，人类答复见上）
-- `#574`（遗留缺口：接受建议 / mark-accepted / retry-failed 仍 403）
+- `#574`（接受建议族按判据收口；`api_batch_run` 仍 403 的已知缺口）
 - `#553`（PR #552 残余：只读下「跳过」仍可点——按本 ADR 它**不是**缺陷，属误判）
 - `#549` / `#552`（复核页只读门闩的既有实现）
 - ADR-0001（接受建议只写数据库）· ADR-0002（锁三维）
