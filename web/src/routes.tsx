@@ -54,7 +54,7 @@ const ROUTE_TABLE = [
   { path: "/export", name: "导出", status: "page", design: "export.html" },
   { path: "/trash", name: "回收区", status: "page", design: "trash.html" },
   // 曲库内的原地筛选视图：没有独立页面，重定向带查询串。
-  { path: "/duplicates", name: "重复文件", status: "alias", design: "duplicates.html", redirectTo: "/library?smart=duplicate" },
+  { path: "/duplicates", name: "重复文件", status: "page", design: "duplicates.html" },
   { path: "/locks", name: "锁管理", status: "alias", design: "locks.html", redirectTo: "/library?smart=locked" },
   // 列映射已并入 /import 的真实预演页，旧深链保留为重定向：深链刷新仍然可用，不是死路由。
   { path: "/import/map", name: "列映射", status: "alias", design: "import-map.html", redirectTo: "/import" },

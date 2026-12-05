@@ -1903,4 +1903,46 @@ Object.assign(EN, {
     "Could not load the lock list — this does not mean there are no locks. Press Refresh to try again.",
   "加锁时间": "Locked at",
   "到期": "Expires",
+
+  // ---- 重复文件页（#491） ----
+  "同一录音": "Same recording",
+  "内容指纹或文件自带 AcoustID 完全相同——同一份字节的副本。":
+    "Identical content fingerprint or embedded AcoustID — copies of the same bytes.",
+  "音频指纹距离够近——flac 与 320k mp3 也会判为同一录音。":
+    "Chromaprint distance is close enough — a flac and a 320k mp3 also count as the same recording.",
+  "只按标题+艺术家归组：翻唱、重录、现场版都可能混进来，请自己确认。":
+    "Grouped by title + artist only: covers, re-recordings and live versions can land here. Please confirm yourself.",
+  "已标记为不重复：这一组不会再出现在列表里。":
+    "Marked as not duplicated: this group will no longer appear in the list.",
+  "标记失败（HTTP {status}）": "Marking failed (HTTP {status})",
+  "标记失败：后端不可达": "Marking failed: backend unreachable",
+  "已把 {n} 个副本移到回收区（30 天内可恢复）。":
+    "Moved {n} copies to the recycle bin (restorable for 30 days).",
+  "移动失败（HTTP {status}）": "Move failed (HTTP {status})",
+  "移动失败：后端不可达": "Move failed: backend unreachable",
+  "共 {g} 组 · 可回收 {size}": "{g} groups · {size} reclaimable",
+  "重复分组加载失败（HTTP {status}）": "Could not load duplicate groups (HTTP {status})",
+  "重复分组加载失败：后端不可达": "Could not load duplicate groups: backend unreachable",
+  "这不是「没有重复」——这次请求没拿到数据。点「重试」再试一次；持续失败请查看日志。":
+    "This does not mean there are no duplicates — the request returned no data. Press Retry; if it keeps failing, check the logs.",
+  "搜索标题、艺术家或路径": "Search title, artist or path",
+  "搜索重复组": "Search duplicate groups",
+  "没有匹配的重复组": "No matching duplicate groups",
+  "没有发现重复文件": "No duplicates found",
+  "这一档没有重复": "No duplicates in this tier",
+  "换个关键词试试，或清空搜索框。": "Try another keyword, or clear the search box.",
+  "三档口径都没有命中：曲库里的文件各自唯一。":
+    "None of the three tiers matched: every file in the library is unique.",
+  "{n} 个版本 · 合计 {size} · 可回收 {reclaim}":
+    "{n} versions · {size} total · {reclaim} reclaimable",
+  "除文件本身外没有差异（标签与格式都一样）。":
+    "No differences besides the file itself (tags and format are the same).",
+  "当前为只读模式": "Read-only mode",
+  "标记为不重复": "Mark as not duplicated",
+  "其余 {n} 个移到回收区": "Move the other {n} to the recycle bin",
+  "删除先到回收区，30 天内可整批恢复。":
+    "Deletion goes to the recycle bin first; the whole batch is restorable for 30 days.",
+  "副本": "Copy",
+  "无损": "Lossless",
+  "复制路径": "Copy path",
 });

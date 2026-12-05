@@ -1108,12 +1108,18 @@ export interface JobRow {
 }
 
 export interface DuplicateGroup {
+  /** 组键（`meta:<成员 id 升序>`），「标记为不重复」原样回传 */
+  key: string;
   title: string;
   artist: string;
   count: number;
   total_bytes: number;
   paths: string[];
   track_ids: number[];
+  /** 逐条成员：A/B 对照与「建议保留」都基于它（#491 验收 1） */
+  members: DupMember[];
+  /** 后端算好的建议保留项（无损优先 → 更大优先），可能为 null */
+  suggested_keep_track_id?: number | null;
 }
 
 export interface TrashItem {
@@ -1144,6 +1150,8 @@ export const rootsApi = {
 };
 
 export interface ExactGroup {
+  /** 组键（`exact:` / `acoustic:` + 成员 id 升序），「标记为不重复」原样回传 */
+  key: string;
   fp: string;
   kind: string;
   count: number;
@@ -1152,6 +1160,20 @@ export interface ExactGroup {
   track_ids: number[];
   title: string;
   artist: string;
+  members: DupMember[];
+  suggested_keep_track_id?: number | null;
+}
+
+export interface DupMember {
+  track_id: number;
+  rel_path: string;
+  file_size: number;
+  title: string;
+  artist: string;
+  /** 扩展名推出来的格式标签（`flac` / `mp3` / …），未知为空串 */
+  format: string;
+  /** 无损格式：同为同一录音时优先保留 */
+  lossless: boolean;
 }
 
 export const duplicatesApi = {
@@ -1162,7 +1184,21 @@ export const duplicatesApi = {
       /** 指纹完全相同的「确定重复」组 */
       exact?: ExactGroup[];
       exact_total?: number;
+      /** Chromaprint 距离够近的「同一录音」组 */
+      acoustic?: ExactGroup[];
+      acoustic_total?: number;
+      /** 用户标过「不重复」的组数（已被过滤掉，界面据此说明） */
+      ignored_total?: number;
     }>("/api/duplicates"),
+  /**
+   * 标记为不重复（#491 验收 2）：只写一个偏好键，不动文件与曲目。
+   * 传组键（`/api/duplicates` 原样给出的 `key`）。
+   */
+  ignore: (keys: string[]) =>
+    api<{ ok: boolean; added: number }>("/api/duplicates", {
+      method: "POST",
+      body: JSON.stringify({ keys }),
+    }),
 };
 
 // reviewApi 与 review_item 表已删除（Q9 裁决 / SPEC-migrate-accept-semantics）：

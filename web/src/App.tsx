@@ -15,6 +15,7 @@ import { ImportPage } from "./features/import1/ImportPage";
 import { ExportPage } from "./features/export1/ExportPage";
 import { TrashPage } from "./features/trash/TrashPage";
 import { GapsPage } from "./features/library/GapsPage";
+import { DuplicatesPage } from "./features/library/DuplicatesPage";
 import { SettingsGeneralPage } from "./features/settings/SettingsGeneralPage";
 import { SettingsAutomationPage } from "./features/settings/SettingsAutomationPage";
 import { LogsPage } from "./features/logs/LogsPage";
@@ -57,6 +58,7 @@ const ROUTE_ELEMENTS: Partial<Record<string, ReactNode>> = {
   "/import": <ImportPage />,
   "/export": <ExportPage />,
   "/trash": <TrashPage />,
+  "/duplicates": <DuplicatesPage />,
   "/gaps": <GapsPage />,
   "/logs": <LogsPage />,
   "/plugins/:id": <PluginDetailPage />,

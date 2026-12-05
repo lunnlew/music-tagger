@@ -108,7 +108,7 @@ use crate::routes::organize::{
 };
 use crate::routes::review::{
     api_audit_pending, api_audit_verdict, api_automation_manual_check, api_duplicates,
-    automation_state,
+    api_duplicates_ignore, automation_state,
 };
 use crate::routes::scan::{
     ScanReq, WORKER_STACK_BYTES, api_scan, init_phase_marker, mark_phase, start_scan_job,

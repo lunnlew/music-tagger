@@ -1,0 +1,343 @@
+import { useMemo, useState } from "react";
+import { Link } from "react-router-dom";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { AppShell } from "../../components/AppShell";
+import { EmptyState, ErrorState, Segmented } from "../../components/ui";
+import { t, useLang } from "../../i18n";
+import { ApiError, duplicatesApi, tracksApi, type DuplicateGroup, type ExactGroup } from "../../api/client";
+import { useReadOnly } from "./useReadOnly";
+import {
+  DUP_KIND_ORDER,
+  baseName,
+  buildBuckets,
+  diffMembers,
+  filterGroups,
+  formatBytes,
+  groupLabel,
+  keepMember,
+  reclaimableBytes,
+  type DupGroupLike,
+  type DupKind,
+  type DupMember,
+} from "./duplicates";
+
+/**
+ * 重复文件（#491 / T39）。
+ *
+ * 三个口径分开说，因为它们的证据强度不同（混成一个「重复」会让用户误删翻唱）：
+ *   - **确定重复**：内容指纹或文件自带 AcoustID 完全相同——同一份字节的副本；
+ *   - **同一录音**：Chromaprint 距离够近——flac 与 320k mp3 也算；
+ *   - **疑似重复**：只按标题+艺术家归组，翻唱/重录会混进来。
+ *
+ * 每个组给「建议保留」（无损优先 → 更大优先）与逐条 A/B 对照，
+ * 再给两个动作：**标记为不重复**（只写偏好，不动文件）与**去回收区**。
+ * 删除一律走 `/api/tracks/{id}/delete` → `.mt-trash`，30 天内可恢复；这里不做直接删除。
+ */
+export function DuplicatesPage() {
+  const lang = useLang();
+  const qc = useQueryClient();
+  const readOnly = useReadOnly();
+  const [kind, setKind] = useState<DupKind>("exact");
+  const [term, setTerm] = useState("");
+  const [selected, setSelected] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+
+  const q = useQuery({ queryKey: ["duplicates"], queryFn: () => duplicatesApi.get(), retry: 1 });
+  const failed = q.isError;
+  const errorStatus = q.error instanceof ApiError ? q.error.status : null;
+
+  const buckets = useMemo(
+    () =>
+      buildBuckets({
+        exact: (q.data?.exact ?? []) as DupGroupLike[],
+        acoustic: (q.data?.acoustic ?? []) as DupGroupLike[],
+        groups: (q.data?.groups ?? []) as DupGroupLike[],
+      }),
+    [q.data],
+  );
+
+  const bucket = buckets.find((b) => b.kind === kind) ?? buckets[0];
+  const groups = useMemo(() => filterGroups(bucket?.groups ?? [], term), [bucket, term]);
+  // 选中项失效（刷新后组没了）时回落到第一组，抽屉不会空着。
+  const current = groups.find((g) => g.key === selected) ?? groups[0];
+
+  const KIND_LABEL: Record<DupKind, string> = {
+    exact: t("确定重复", lang),
+    acoustic: t("同一录音", lang),
+    meta: t("疑似重复", lang),
+  };
+  const KIND_NOTE: Record<DupKind, string> = {
+    exact: t("内容指纹或文件自带 AcoustID 完全相同——同一份字节的副本。", lang),
+    acoustic: t("音频指纹距离够近——flac 与 320k mp3 也会判为同一录音。", lang),
+    meta: t("只按标题+艺术家归组：翻唱、重录、现场版都可能混进来，请自己确认。", lang),
+  };
+
+  const totalGroups = buckets.reduce((n, b) => n + b.groups.length, 0);
+  const totalReclaim = buckets.reduce((n, b) => n + b.reclaimable, 0);
+
+  async function ignore(key: string) {
+    setBusy(true);
+    setMsg(null);
+    try {
+      await duplicatesApi.ignore([key]);
+      setSelected(null);
+      await q.refetch();
+      void qc.invalidateQueries({ queryKey: ["library-counts"] });
+      setMsg(t("已标记为不重复：这一组不会再出现在列表里。", lang));
+    } catch (e) {
+      setMsg(e instanceof ApiError ? t("标记失败（HTTP {status}）", lang).replace("{status}", String(e.status)) : t("标记失败：后端不可达", lang));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function moveToTrash(g: DupGroupLike) {
+    const keep = keepMember(g);
+    const doomed = g.members.filter((m) => m.track_id !== keep?.track_id);
+    if (doomed.length === 0) return;
+    setBusy(true);
+    setMsg(null);
+    try {
+      for (const m of doomed) await tracksApi.remove(m.track_id);
+      await q.refetch();
+      void qc.invalidateQueries({ queryKey: ["library-counts"] });
+      setMsg(
+        t("已把 {n} 个副本移到回收区（30 天内可恢复）。", { n: String(doomed.length) }, lang),
+      );
+    } catch (e) {
+      setMsg(
+        e instanceof ApiError
+          ? t("移动失败（HTTP {status}）", lang).replace("{status}", String(e.status))
+          : t("移动失败：后端不可达", lang),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <AppShell
+      mainClassName="plain"
+      barRight={
+        <button
+          className="btn btn-ghost"
+          data-testid="duplicates-refresh"
+          onClick={() => void q.refetch()}
+        >
+          {t("重新分组", lang)}
+        </button>
+      }
+      statusLeft={<span>{t("重复文件", lang)}</span>}
+      statusRight={
+        <span className="num" data-testid="duplicates-summary">
+          {failed
+            ? "—"
+            : t("共 {g} 组 · 可回收 {size}", { g: String(totalGroups), size: formatBytes(totalReclaim) }, lang)}
+        </span>
+      }
+    >
+      {/* #486 验收 3：无视觉页标题的屏补只给读屏的 h1。 */}
+      <h1 className="visually-hidden">{t("重复文件", lang)}</h1>
+
+      {failed && (
+        <ErrorState
+          testId="duplicates-error"
+          title={
+            errorStatus !== null
+              ? t("重复分组加载失败（HTTP {status}）", lang).replace("{status}", String(errorStatus))
+              : t("重复分组加载失败：后端不可达", lang)
+          }
+          desc={t("这不是「没有重复」——这次请求没拿到数据。点「重试」再试一次；持续失败请查看日志。", lang)}
+          retryLabel={t("重试", lang)}
+          onRetry={() => void q.refetch()}
+          action={
+            <Link className="link" to="/logs">
+              {t("查看日志 →", lang)}
+            </Link>
+          }
+        />
+      )}
+
+      {!failed && q.isLoading && <div className="side-note">{t("加载中…", lang)}</div>}
+
+      {!failed && !q.isLoading && (
+        <div className="dup-console" data-testid="duplicates-console">
+          <div className="dup-toolbar">
+            <Segmented
+              value={kind}
+              onChange={(v) => {
+                setKind(v);
+                setSelected(null);
+                setTerm("");
+              }}
+              options={DUP_KIND_ORDER.map((k) => ({
+                value: k,
+                label: `${KIND_LABEL[k]} ${buckets.find((b) => b.kind === k)?.groups.length ?? 0}`,
+              }))}
+            />
+            <input
+              className="inp dup-search"
+              data-testid="duplicates-search"
+              value={term}
+              onChange={(e) => setTerm(e.target.value)}
+              placeholder={t("搜索标题、艺术家或路径", lang)}
+              aria-label={t("搜索重复组", lang)}
+            />
+          </div>
+          <div className="side-note dup-kind-note" data-testid="duplicates-kind-note">
+            {KIND_NOTE[kind]}
+          </div>
+
+          {msg && (
+            <div className="side-note" data-testid="duplicates-msg" role="status">
+              {msg}
+            </div>
+          )}
+
+          {groups.length === 0 ? (
+            <EmptyState
+              title={
+                term.trim()
+                  ? t("没有匹配的重复组", lang)
+                  : totalGroups === 0
+                    ? t("没有发现重复文件", lang)
+                    : t("这一档没有重复", lang)
+              }
+              desc={
+                term.trim()
+                  ? t("换个关键词试试，或清空搜索框。", lang)
+                  : t("三档口径都没有命中：曲库里的文件各自唯一。", lang)
+              }
+            />
+          ) : (
+            <div className="dup-body">
+              <aside className="panel dup-groups" aria-label={t("重复组", lang)}>
+                <div className="side-title">
+                  {t("重复组", lang)} <span className="num">{groups.length}</span>
+                </div>
+                <div className="dup-group-list">
+                  {groups.map((g) => {
+                    const on = current?.key === g.key;
+                    return (
+                      <button
+                        key={g.key}
+                        type="button"
+                        data-testid="dup-group-item"
+                        className={`dup-group-item${on ? " on" : ""}`}
+                        aria-pressed={on}
+                        onClick={() => setSelected(g.key)}
+                      >
+                        <span className="dgi-title">{groupLabel(g)}</span>
+                        <span className="dgi-meta">
+                          <span className="num">{t("{n} 个版本", { n: String(g.count) }, lang)}</span>
+                          <span className="num">{formatBytes(reclaimableBytes(g))}</span>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </aside>
+
+              {current && (
+                <main className="panel panel-solid dup-detail" data-testid="dup-detail">
+                  <div className="report-head">
+                    <h2>{groupLabel(current)}</h2>
+                    <div className="meta" data-testid="dup-detail-meta">
+                      {t("{n} 个版本 · 合计 {size} · 可回收 {reclaim}", {
+                        n: String(current.count),
+                        size: formatBytes(current.total_bytes),
+                        reclaim: formatBytes(reclaimableBytes(current)),
+                      }, lang)}
+                    </div>
+                  </div>
+
+                  <div className="dup-group" data-testid="dup-member-list">
+                    {current.members.map((m) => (
+                      <MemberCard key={m.track_id} m={m} keep={keepMember(current)?.track_id === m.track_id} lang={lang} />
+                    ))}
+                  </div>
+
+                  {current.members.length >= 2 && (
+                    <div className="dup-diff" data-testid="dup-diff">
+                      <div className="dup-diff-h">{t("两版差异", lang)}</div>
+                      {diffMembers(current.members[0], current.members[1]).length === 0 ? (
+                        <div className="side-note" data-testid="dup-diff-none">
+                          {t("除文件本身外没有差异（标签与格式都一样）。", lang)}
+                        </div>
+                      ) : (
+                        diffMembers(current.members[0], current.members[1]).map((r) => (
+                          <div className="dup-diff-row" data-testid="dup-diff-row" key={r.label}>
+                            <span className="k">{r.label}</span>
+                            <span className="now">{r.a}</span>
+                            <span className="arrow">→</span>
+                            <span className="to">{r.b}</span>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  )}
+
+                  <div className="dup-actions">
+                    <button
+                      className="btn"
+                      data-testid="dup-ignore"
+                      disabled={busy || readOnly}
+                      title={readOnly ? t("当前为只读模式", lang) : undefined}
+                      onClick={() => void ignore(current.key)}
+                    >
+                      {t("标记为不重复", lang)}
+                    </button>
+                    <button
+                      className="btn btn-primary"
+                      data-testid="dup-trash"
+                      disabled={busy || readOnly || current.members.length < 2}
+                      title={readOnly ? t("当前为只读模式", lang) : undefined}
+                      onClick={() => void moveToTrash(current)}
+                    >
+                      {t("其余 {n} 个移到回收区", { n: String(Math.max(current.members.length - 1, 0)) }, lang)}
+                    </button>
+                    <span className="side-note">{t("删除先到回收区，30 天内可整批恢复。", lang)}</span>
+                  </div>
+                </main>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </AppShell>
+  );
+}
+
+function MemberCard({ m, keep, lang }: { m: DupMember; keep: boolean; lang: ReturnType<typeof useLang> }) {
+  return (
+    <div className={`dup-card${keep ? " on" : ""}`} data-testid="dup-member">
+      <div className="h">
+        <span>
+          {keep ? t("建议保留", lang) : t("副本", lang)}
+          {m.lossless ? ` · ${t("无损", lang)}` : ""}
+        </span>
+        <span className="num" title={m.rel_path}>
+          {baseName(m.rel_path)}
+        </span>
+      </div>
+      <div className="t">{m.title || "—"}</div>
+      <div className="spec">
+        <span>{t("格式", lang)}</span>
+        <b>{m.format ? m.format.toUpperCase() : "—"}</b>
+      </div>
+      <div className="spec">
+        <span>{t("大小", lang)}</span>
+        <b className="num">{formatBytes(m.file_size)}</b>
+      </div>
+      <div className="spec">
+        <span>{t("路径", lang)}</span>
+        <b className="dup-path" title={m.rel_path}>
+          {m.rel_path}
+        </b>
+      </div>
+    </div>
+  );
+}
+
+export type { DuplicateGroup, ExactGroup };

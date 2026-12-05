@@ -15,12 +15,18 @@ use crate::duplicates;
 
 pub(crate) async fn api_duplicates(State(st): State<AppState>) -> Response {
     let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+    // 用户标过「不重复」的组不再返回（#491 验收 2）——否则界面每次刷新又会把它们列出来。
+    let ignored = duplicates::ignored(&conn);
+    let keep = |key: &str| !ignored.iter().any(|k| k == key);
     match (
         duplicates::groups(&conn, 200),
         duplicates::exact_groups(&conn, 200),
         duplicates::acoustic_groups(&conn, 200),
     ) {
         (Ok(g), Ok(exact), Ok(acoustic)) => {
+            let g: Vec<_> = g.into_iter().filter(|x| keep(&x.key)).collect();
+            let exact: Vec<_> = exact.into_iter().filter(|x| keep(&x.key)).collect();
+            let acoustic: Vec<_> = acoustic.into_iter().filter(|x| keep(&x.key)).collect();
             let total: i64 = g.iter().map(|x| x.count).sum();
             let exact_total: i64 = exact.iter().map(|x| x.count).sum();
             let acoustic_total: i64 = acoustic.iter().map(|x| x.count).sum();
@@ -31,12 +37,249 @@ pub(crate) async fn api_duplicates(State(st): State<AppState>) -> Response {
                 "exact_total": exact_total,
                 "acoustic": acoustic,
                 "acoustic_total": acoustic_total,
+                // 已忽略条数：界面要能说清「我标过的不见了」，而不是让用户以为数据丢了。
+                "ignored_total": ignored.len(),
             }))
             .into_response()
         }
         (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
             api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string())
         }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct IgnoreDuplicatesReq {
+    /// 组键（`meta:` / `exact:` / `acoustic:` + 成员 id），由 `/api/duplicates` 原样给出。
+    keys: Vec<String>,
+}
+
+/// 「标记为不重复」（#491 验收 2）：只写一个偏好键，不动任何文件与曲目。
+///
+/// 为什么不是「写入某张表」：这是用户对**这一组**的判断，不是曲目的属性；
+/// 组由成员 id 集合定义，副本增删后应重新提示。
+pub(crate) async fn api_duplicates_ignore(
+    State(st): State<AppState>,
+    Json(req): Json<IgnoreDuplicatesReq>,
+) -> Response {
+    if st.read_only {
+        return api_err(StatusCode::FORBIDDEN, 3, "当前为只读模式，拒绝写入");
+    }
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+    match duplicates::ignore(&conn, &req.keys) {
+        Ok(n) => Json(serde_json::json!({ "ok": true, "added": n })).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::{Body, to_bytes};
+    use rusqlite::params;
+    use std::sync::{Arc, Mutex};
+    use tower::ServiceExt;
+
+    /// 走**真实路由**：`routes::build` 外面套着 AuthGate，无凭据一律 401，
+    /// 所以这里开「设置了密码」的 Auth 并带匹配的 Bearer（与 e2e 同一条路径）。
+    fn state(read_only: bool) -> AppState {
+        let conn = mt_db::open_migrated(":memory:").unwrap();
+        let db = Arc::new(Mutex::new(conn));
+        AppState {
+            data_dir: std::path::PathBuf::from("."),
+            db_path: std::path::PathBuf::from(":memory:"),
+            music_dir: None,
+            read_only,
+            db: db.clone(),
+            auth: Arc::new(crate::auth::Auth::new(Some("t".into()), None, false)),
+            jobs: crate::jobs::JobHub::new(db),
+            cancel: Arc::new(Mutex::new(std::collections::HashMap::new())),
+        }
+    }
+
+    /// 两组确定重复 + 一组疑似重复：`(track_id, rel_path, fp, size, title)`。
+    fn seed(st: &AppState) {
+        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/m')",
+            [],
+        )
+        .unwrap();
+        for (id, rel, size) in [
+            (1, "lossless/晴天.flac", 3_000i64),
+            (2, "mp3/晴天.mp3", 9_000),
+            (3, "other/夜曲.flac", 4_000),
+            (4, "other/夜曲 (1).flac", 4_000),
+        ] {
+            conn.execute(
+                "INSERT INTO track (id, library_id, path_key, rel_path, file_size)
+                 VALUES (?1, 1, ?2, ?2, ?3)",
+                params![id, rel, size],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO tag (track_id, title, artist) VALUES (?1, ?2, '周杰伦')",
+                params![id, if id <= 2 { "晴天" } else { "夜曲" }],
+            )
+            .unwrap();
+        }
+        // 晴天的两个副本：内容指纹相同（确定重复）
+        conn.execute(
+            "INSERT INTO fingerprint (track_id, kind, fp) VALUES (1, 'content', 'c:same'), (2, 'content', 'c:same')",
+            [],
+        )
+        .unwrap();
+        // 夜曲的两个副本：只有元数据相同（疑似重复）
+        conn.execute(
+            "INSERT INTO fingerprint (track_id, kind, fp) VALUES (3, 'content', 'c:x'), (4, 'content', 'c:y')",
+            [],
+        )
+        .unwrap();
+    }
+
+    async fn get_dups(st: &AppState) -> serde_json::Value {
+        let res = crate::routes::build(st.clone())
+            .oneshot(
+                axum::http::Request::get("/api/duplicates")
+                    .header("authorization", "Bearer t")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = to_bytes(res.into_body(), 4_000_000).await.unwrap();
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    async fn post_ignore(st: &AppState, keys: &[&str]) -> Response {
+        let body = serde_json::json!({ "keys": keys }).to_string();
+        crate::routes::build(st.clone())
+            .oneshot(
+                axum::http::Request::post("/api/duplicates")
+                    .header("authorization", "Bearer t")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    }
+
+    /// #491 验收 1：每一组都要带**逐条成员**（A/B 路径、大小、格式）与「建议保留」。
+    ///
+    /// 断言的是响应字段，不是 SQL：只删掉 `members` 映射、或 `suggested_keep_track_id`
+    /// 恒 None，用例都会红。
+    #[tokio::test]
+    async fn duplicates_expose_members_and_suggested_keep() {
+        let st = state(false);
+        seed(&st);
+        let json = get_dups(&st).await;
+
+        let exact = json["exact"].as_array().expect("exact 数组");
+        assert_eq!(exact.len(), 1, "晴天的两个副本指纹相同：{json:?}");
+        let group = &exact[0];
+        let members = group["members"].as_array().expect("组内成员");
+        assert_eq!(members.len(), 2, "A/B 对照必须有两条成员");
+
+        let flac = members
+            .iter()
+            .find(|m| m["format"] == "flac")
+            .expect("flac 成员");
+        assert_eq!(flac["lossless"], true, "flac 是无损");
+        assert_eq!(
+            flac["file_size"].as_i64(),
+            Some(3_000),
+            "成员要带大小（用户据此判断差异）"
+        );
+        assert_eq!(
+            flac["rel_path"], "lossless/晴天.flac",
+            "成员要带可对照的相对路径"
+        );
+
+        assert_eq!(
+            group["suggested_keep_track_id"].as_i64(),
+            Some(1),
+            "建议保留无损那条，而不是体积更大的 mp3：{group:?}"
+        );
+        assert!(
+            group["key"].as_str().unwrap_or("").starts_with("exact:"),
+            "组键要能回传给 POST /api/duplicates：{group:?}"
+        );
+
+        let meta = json["groups"].as_array().expect("疑似重复数组");
+        assert_eq!(
+            meta.len(),
+            2,
+            "晴天与夜曲各是一组疑似重复（晴天同时也在 exact 里）：{meta:?}"
+        );
+        assert!(
+            meta.iter()
+                .all(|g| g["members"].as_array().map(|a| a.len()) == Some(2)),
+            "每个疑似重复组都要有两条成员（A/B 对照）：{meta:?}"
+        );
+    }
+
+    /// #491 验收 2：「标记为不重复」之后，同一组不再出现在列表里，且计数如实反映。
+    ///
+    /// 这是**用户可见行为**：标记前列表有这组、标记后没有——不是「写了个偏好键」。
+    #[tokio::test]
+    async fn ignored_group_disappears_from_list() {
+        let st = state(false);
+        seed(&st);
+
+        let before = get_dups(&st).await;
+        let key = before["exact"][0]["key"]
+            .as_str()
+            .expect("组键")
+            .to_string();
+        assert_eq!(before["exact"].as_array().unwrap().len(), 1);
+
+        let res = post_ignore(&st, &[key.as_str()]).await;
+        assert_eq!(res.status(), StatusCode::OK, "标记不重复应成功");
+        let body = to_bytes(res.into_body(), 100_000).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["added"].as_i64(), Some(1));
+
+        let after = get_dups(&st).await;
+        assert!(
+            after["exact"].as_array().unwrap().is_empty(),
+            "标记过的组不得再返回：{after:?}"
+        );
+        assert_eq!(
+            after["exact_total"].as_i64(),
+            Some(0),
+            "计数要说同一个口径：0 组，不是「0 组但有 2 首」"
+        );
+        assert_eq!(
+            after["ignored_total"].as_i64(),
+            Some(1),
+            "已忽略条数要能被界面说出来（用户要能确认标记生效）"
+        );
+        // 其它组不受影响：只追加，不整表覆盖；且组键带 kind，
+        // 标记 `exact:1,2` 不会连带藏掉同一批曲目的 `meta:1,2`（两档口径要分开说）。
+        assert_eq!(
+            after["groups"].as_array().unwrap().len(),
+            2,
+            "标记 exact 组不该把疑似重复组一起藏掉：{after:?}"
+        );
+    }
+
+    /// 只读模式：标记不重复是写入，必须 403，且列表不变。
+    #[tokio::test]
+    async fn ignore_is_forbidden_in_read_only_mode() {
+        let st = state(true);
+        seed(&st);
+        let res = post_ignore(&st, &["exact:1,2"]).await;
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+        // 用可写 state 读同一个库内容不现实（内存库各自独立），
+        // 这里只断言「拒绝写入」本身：403 且没有新增标记。
+        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(
+            crate::duplicates::ignored(&conn).is_empty(),
+            "只读模式不得写入任何忽略标记"
+        );
     }
 }
 
