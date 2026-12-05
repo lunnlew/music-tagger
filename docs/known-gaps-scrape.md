@@ -22,7 +22,7 @@
 4. ~~**重查无入口**~~ — **已修**：曲库页「未匹配」旁加了「强制重查」按钮，调用一直存在但没人用的 `/api/scrape/recheck`（最多 200 首，进度在任务中心）。
 5. ~~**任务中心看不到刮削进度**~~ — **已修**：概览加了「刮削 done/total」胶囊。
 6. **「失败」chip 出现两次**（一个带重试、一个带筛选，功能重叠）。
-7. ~~**`/api/sources/providers` 是占位**~~ — **已修**：路由改用适配器真实状态——`crates/mt-server/src/routes/config.rs:63-83` 走 `provider_statuses()`，`:78-79` 直接回 `s.enabled` / `s.unavailable_reason`（注释点名 issue #14）。测试：`discogs_explicitly_disabled_is_reported_unavailable`（`config.rs:211`）与 `providers_route_distinguishes_three_states_and_matches_unified_judgment`（`config.rs:286`，注释点名 issue #103）。
+7. ~~**`/api/sources/providers` 是占位**~~ — **已修**：路由改用适配器真实状态——`crates/mt-server/src/routes/config.rs` 走 `provider_statuses()`，直接回 `s.enabled` / `s.unavailable_reason` / `s.state`（四态：`unconfigured` / `disabled` / `default_off` / `enabled`，issue #338 选项 A；「用户从没动过开关」不再被说成「已在设置中关闭」）。MusicBrainz 的开关也已接入该清单（issue #338 附带发现）。测试：`discogs_explicitly_disabled_is_reported_unavailable`、`providers_route_distinguishes_all_four_source_states`、`providers_route_distinguishes_three_states_and_matches_unified_judgment`（注释点名 issue #103）。
 8. ~~**`acoustid.enabled` 两套存储**~~ — **已修**：根因是配置值存在两个命名空间（`config.acoustid.enabled` 与 `acoustid.enabled`）。现在配置项统一用**裸键**存 `preference` 表，旧键在启动时一次性迁移（`config::migrate_legacy_keys`）。
 9. **进度口径错位**：`/api/scrape/state` 的 `total` 是指纹行数、`processed` 是 `scrape_proposal` 行数，后者还混有非指纹来源 → 可能 `processed > total`、ETA 失真。
 

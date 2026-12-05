@@ -956,58 +956,78 @@ mod tests {
         );
     }
 
-    /// issue #103 追加（现状钉住，**不是**期望行为）：
-    /// 适配器 `DiscogsSource` 只有**两种**不可用形态：「没 token」与「开关关掉」。
-    /// 它给不出第三种形态，于是 route 层也就无法把「三类状态」分开
-    /// （见 `crates/mt-server/src/routes/config.rs` 的对应 characterization 用例）。
+    /// issue #338（选项 A）：适配器给出**三种**互不相同的不可用形态。
     ///
     /// 这里断言的是**真实适配器**，不是测试自造的 fake：fake 能编出任意文案
     /// （仓库里既有的 `provider_statuses_preserve_default_off_and_reason` 就是
     /// 拿 fake 冒充「默认关闭」的），证明不了生产上真实存在哪些形态。
+    ///
+    /// 三种形态：
+    /// - 没 token → `unconfigured`（「未配置 Discogs token」）；
+    /// - 有 token + 用户显式关掉 → `disabled`（「Discogs 已在设置中关闭」）；
+    /// - 有 token + 用户**从没动过**开关 → `default_off`（「Discogs 默认关闭（可在设置中开启）」）。
     #[test]
-    fn discogs_adapter_pins_only_two_unavailable_shapes() {
-        let status_of = |token: Option<&str>, enabled: bool| {
+    fn discogs_adapter_distinguishes_three_unavailable_shapes() {
+        let status_of = |token: Option<&str>, switch: Option<bool>| {
             let mut reg = SourceRegistry::new();
             reg.register(Box::new(
                 DiscogsSource::with_factory(|| Box::new(FakeClient::new()))
                     .with_token(token.map(str::to_string))
-                    .with_enabled(enabled),
+                    .with_switch(switch),
             ));
             reg.provider_statuses().remove(0)
         };
 
         // 未配置 key（开关开着也没 token）。
-        let no_key = status_of(None, true);
+        let no_key = status_of(None, Some(true));
         assert!(!no_key.enabled, "没 token 必须报不可用");
+        assert_eq!(no_key.state, SourceState::Unconfigured);
         assert_eq!(
             no_key.unavailable_reason.as_deref(),
             Some("未配置 Discogs token")
         );
 
         // 显式关闭（有 token，开关被关掉）。
-        let off = status_of(Some("tok-shape-probe"), false);
+        let off = status_of(Some("tok-shape-probe"), Some(false));
         assert!(!off.enabled, "开关关掉必须报不可用");
+        assert_eq!(off.state, SourceState::Disabled);
         assert_eq!(
             off.unavailable_reason.as_deref(),
             Some("Discogs 已在设置中关闭")
         );
 
+        // 从没动过开关（有 token，开关行从未写过）。
+        let never_touched = status_of(Some("tok-shape-probe"), None);
+        assert!(!never_touched.enabled, "停在默认位置也不可用");
+        assert_eq!(never_touched.state, SourceState::DefaultOff);
+        assert_eq!(
+            never_touched.unavailable_reason.as_deref(),
+            Some("Discogs 默认关闭（可在设置中开启）"),
+            "用户从没动过开关，不能说成「已在设置中关闭」"
+        );
+
         // 开关打开且有 token。
-        let on = status_of(Some("tok-shape-probe"), true);
+        let on = status_of(Some("tok-shape-probe"), Some(true));
         assert!(on.enabled, "开关打开且有 token 必须报可用");
+        assert_eq!(on.state, SourceState::Enabled);
         assert_eq!(on.unavailable_reason, None);
 
-        // 不可用形态去重后只有两种：清单没有第三种文案可以给「从没配过」。
+        // 三种不可用形态去重后必须仍是三种：清单得给得出第三种文案。
         let mut reasons: Vec<&str> = vec![
             no_key.unavailable_reason.as_deref().unwrap_or(""),
             off.unavailable_reason.as_deref().unwrap_or(""),
+            never_touched.unavailable_reason.as_deref().unwrap_or(""),
         ];
         reasons.sort_unstable();
         reasons.dedup();
         assert_eq!(
             reasons,
-            vec!["Discogs 已在设置中关闭", "未配置 Discogs token"],
-            "适配器只给得出这两种不可用形态；issue #103 要的第三种形态在生产上不存在"
+            vec![
+                "Discogs 已在设置中关闭",
+                "Discogs 默认关闭（可在设置中开启）",
+                "未配置 Discogs token",
+            ],
+            "三种不可用形态必须互不相同（#338 选项 A）"
         );
     }
 

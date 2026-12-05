@@ -120,8 +120,13 @@ pub(crate) async fn api_discogs_config_get(State(st): State<AppState>) -> Respon
     let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     let cfg = discogssource::load(&conn);
     let token = cfg.token;
+    // 开关以**统一判定**为准（`config::source_enabled`）——运行时请求门闩
+    // `discogssource::lookup()` 读的就是这一份。若这里改用 `cfg.enabled`
+    // （`resolve()` 里 `unwrap_or(false)` 折过的值），界面上的勾选框可能显示
+    // 「关」而运行时其实开着 Discogs——界面与实际行为分叉（#338 残余 2）。
+    let enabled = crate::config::source_enabled(&conn, "discogs").unwrap_or(cfg.enabled);
     Json(serde_json::json!({
-        "enabled": cfg.enabled,
+        "enabled": enabled,
         "has_key": !token.trim().is_empty(),
         // issue #338：四档状态（未配置 key / 用户显式关掉 / 从没动过开关 / 可用），
         // 设置页按它给正确文案——「从没动过」不得说成「已在设置中关闭」。

@@ -377,15 +377,14 @@ mod tests {
             }
         }
 
-        // 残留差异（#103 不新增生产行为）：当前实现把「未配置 key」和「默认关闭」
-        // 显示成同一句 "未配置 Discogs token"，两者只能靠统一判定 Some(true)/Some(false)
-        // 区分；要让界面文案也三分需给 route/适配器加新状态字段，属于新生产行为。
+        // #338：清单与统一判定现在能分清三档（旧实现把「未配置 key」与
+        // 「默认关闭」显示成同一句 "未配置 Discogs token"，只能靠统一判定区分）。
     }
 
     // ------------------------------------------------------------------
-    // issue #103 追加切片（纯测试，不改生产行为）：
+    // issue #103 追加切片（PR #336 的 characterization → #338 落地后的断言）：
     //   1) provider 清单的**线级** API 契约（真实路由 + 精确字段集合）；
-    //   2) 三类状态在现状下的真实表现（characterization，钉住现状）；
+    //   2) 三类状态在清单里的真实表现（#338 后已可区分）；
     //   3)「关闭后零请求」跑在**真实生产门闩**上（可观测的请求计数）。
     // ------------------------------------------------------------------
 
@@ -765,6 +764,88 @@ mod tests {
         assert_eq!(state_of(&never_touched).await, "default_off");
         assert_eq!(state_of(&explicit_off).await, "disabled");
         assert_eq!(state_of(&on).await, "enabled");
+    }
+
+    /// issue #338 残余 2：勾选框（`enabled`）与提示（`state`）**不得自相矛盾**。
+    ///
+    /// 勾选框显示的是开关，提示说的是「能不能用」：
+    /// - 开关关 → 两边都说关（`enabled=false`，state ∈ {disabled, default_off}）；
+    /// - 开关开但没 token → 勾选框勾着，提示说「缺 token」（不是矛盾：开关开着、缺凭据）；
+    /// - 开关开且有 token → 两边都说可用。
+    ///
+    /// 关键：`enabled` 必须取**统一判定**（运行时门闩读的那一份），
+    /// 否则会出现「勾选框显示关、运行时其实开着 Discogs」的分叉。
+    #[tokio::test]
+    async fn discogs_config_route_never_contradicts_itself() {
+        async fn cfg_of(st: &AppState) -> serde_json::Value {
+            let app = crate::routes::build(st.clone());
+            let res = app
+                .oneshot(
+                    axum::http::Request::get("/api/discogs/config")
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), axum::http::StatusCode::OK);
+            let body = to_bytes(res.into_body(), 1_000_000).await.unwrap();
+            serde_json::from_slice(body.as_ref()).unwrap()
+        }
+
+        // 开关关（有 token，用户显式关掉）。
+        let off = state_with(|c| {
+            discogssource::save(
+                c,
+                &discogssource::Config {
+                    enabled: false,
+                    token: "tok-off".to_string(),
+                },
+            )
+            .unwrap();
+        });
+        // 开关开、有 token。
+        let on = state_with(|c| {
+            discogssource::save(
+                c,
+                &discogssource::Config {
+                    enabled: true,
+                    token: "tok-on".to_string(),
+                },
+            )
+            .unwrap();
+        });
+        // 开关开、没 token：勾选框勾着，但缺凭据。
+        let on_without_token = state_with(|c| {
+            discogssource::save(
+                c,
+                &discogssource::Config {
+                    enabled: true,
+                    token: String::new(),
+                },
+            )
+            .unwrap();
+        });
+
+        let off_v = cfg_of(&off).await;
+        let on_v = cfg_of(&on).await;
+        let owt_v = cfg_of(&on_without_token).await;
+
+        assert_eq!(off_v["enabled"], false);
+        assert_eq!(off_v["state"], "disabled");
+        assert_eq!(on_v["enabled"], true);
+        assert_eq!(on_v["state"], "enabled");
+        assert_eq!(owt_v["enabled"], true, "开关是开的，勾选框必须勾着");
+        assert_eq!(owt_v["state"], "unconfigured", "缺凭据要说缺凭据");
+
+        // 勾选框与运行时门闩必须同一份判定。
+        for (st, expected) in [(&off, false), (&on, true)] {
+            let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+            assert_eq!(
+                config::source_enabled(&conn, "discogs"),
+                Some(expected),
+                "统一判定与界面勾选框必须一致"
+            );
+        }
     }
 
     /// issue #338（修复后）：provider 清单必须**反映** `/api/sources` 里的 MB 开关，
