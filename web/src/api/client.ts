@@ -865,6 +865,8 @@ export interface LockRow {
   /** track → 曲目 id；field → "<曲目id>:<字段>"；dir → 相对库根的目录；album → album_key */
   target_key: string | null;
   owner: string;
+  /** unix 秒（表默认 `unixepoch()`）；锁管理台据此显示「加锁时间」 */
+  acquired_at: number;
   expires_at: number | null;
   /** 服务端 join 出来的曲目信息（库级锁没有） */
   track_id?: number | null;
