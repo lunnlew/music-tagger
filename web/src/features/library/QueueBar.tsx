@@ -191,8 +191,6 @@ export function QueueBar() {
         <button
           className="btn btn-primary"
           onClick={() => void accept()}
-          disabled={readOnly}
-          title={readOnly ? t("只读模式：不能写入文件，只能查看建议") : undefined}
         >
           {t("接受 ⏎")}
         </button>
@@ -201,14 +199,13 @@ export function QueueBar() {
         </button>
         <button
           className="btn btn-ghost"
-          disabled={readOnly}
           title={t("整队交给后台任务逐首写入，可在任务中心暂停或取消")}
           onClick={() => void acceptAllInBackground()}
         >
           {t("全部接受（后台）")}
         </button>
         {readOnly && !msg && (
-          <span className="queue-msg">{t("只读模式：建议只能查看，接受会失败")}</span>
+          <span className="queue-msg">{t("只读模式：接受会写库、不会写文件")}</span>
         )}
         {scriptOnlyCount > 0 && !msg && !readOnly && (
           <span className="queue-msg">{scriptOnlyCount} 项仅简繁差异，默认跳过</span>

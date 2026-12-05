@@ -377,7 +377,7 @@ export function DetailPanel({ track }: { track?: DetailTrack | null }) {
                   })}
                 </div>
                 <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
-                  <Btn variant="primary" onClick={() => void accept()} disabled={busy || readOnly}>
+                  <Btn variant="primary" onClick={() => void accept()} disabled={busy}>
                     {t("接受")}
                   </Btn>
                   <button className="btn" onClick={() => void ignore()} disabled={busy}>

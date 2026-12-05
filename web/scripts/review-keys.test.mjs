@@ -95,11 +95,21 @@ test("S 跳过、R 拒绝都落在 dismiss 上，只是动作名不同", () => {
   });
 });
 
-test("只读挂载下写键全不接，移动键照常", () => {
+// #574 / ADR-0003：只读挂载**不再**拦写键。
+// 接受建议与跳过都只写数据库（ADR-0001），只读闸门只拦「改音频文件」的写入；
+// 再拦一次就是「后端放行、界面禁用」的同一语义两档。
+test("只读挂载下写键照常接（接受 / 跳过只写库）", () => {
   const ro = state({ selectedId: 11, readOnly: true });
-  for (const k of ["a", "r", "s"]) {
-    assert.equal(planReviewKey(key(k), ro), null, `只读模式下 ${k} 必须不写盘`);
-  }
+  assert.deepEqual(
+    planReviewKey(key("a"), ro),
+    { kind: "act", action: "accept", trackId: 11, nextId: 22 },
+    "只读挂载下 A 仍然接：接受建议只写库，不碰音频文件",
+  );
+  assert.deepEqual(
+    planReviewKey(key("s"), ro),
+    { kind: "act", action: "skip", trackId: 11, nextId: 22 },
+    "只读挂载下 S 仍然接：跳过只翻建议行状态",
+  );
   assert.deepEqual(planReviewKey(key("j"), ro), { kind: "move", selectId: 22 }, "只读仍可翻看");
 });
 
@@ -267,11 +277,15 @@ test("runReviewPlan：最后一条动作后收起抽屉（select null）", () =>
 
 test("runReviewPlan：不接管的键不产生任何副作用", () => {
   assert.deepEqual(run("x", { selectedId: 11 }), { handled: false, calls: [] });
-  // 只读 / 忙碌下按 A：判定层给 null，执行层什么都不做
-  assert.deepEqual(run("a", { selectedId: 11, readOnly: true }), { handled: false, calls: [] });
+  // 忙碌下按 A：判定层给 null，执行层什么都不做
   assert.deepEqual(run("a", { selectedId: 11, busy: true }), { handled: false, calls: [] });
   assert.deepEqual(run("a", { selectedId: 11, canAcceptSelected: false }), {
     handled: false,
     calls: [],
   });
+  // 只读挂载下 A 照常执行（接受建议只写库，ADR-0003）
+  assert.deepEqual(run("a", { selectedId: 11, readOnly: true }).calls, [
+    ["accept", 11],
+    ["select", 22],
+  ]);
 });

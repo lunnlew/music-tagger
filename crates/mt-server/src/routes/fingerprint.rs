@@ -242,9 +242,7 @@ pub(crate) async fn api_scrape_mark_accepted(
     State(st): State<AppState>,
     Json(req): Json<serde_json::Value>,
 ) -> Response {
-    if st.read_only {
-        return api_err(StatusCode::FORBIDDEN, 3, "当前为只读模式，拒绝写入");
-    }
+    // 只翻建议行的状态，不碰音频文件 → 只读挂载下放行（ADR-0003 / #574 A）。
     let Some(track_id) = req.get("track_id").and_then(|v| v.as_i64()) else {
         return api_err(StatusCode::BAD_REQUEST, 2, "缺少 track_id");
     };

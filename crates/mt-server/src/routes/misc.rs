@@ -241,9 +241,8 @@ pub(crate) async fn api_pipeline_state(State(st): State<AppState>) -> Response {
 
 /// 把写入失败的建议放回待确认队列，重新走一遍确认/写入。
 pub(crate) async fn api_scrape_retry_failed(State(st): State<AppState>) -> Response {
-    if st.read_only {
-        return api_err(StatusCode::FORBIDDEN, 3, "当前为只读模式，拒绝写入");
-    }
+    // 只把建议行从 failed 翻回 pending，不碰音频文件 → 只读挂载下放行
+    // （ADR-0003 / #574 A）。
     let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     match conn.execute(
         "UPDATE scrape_proposal SET status = 'pending', updated_at = unixepoch()

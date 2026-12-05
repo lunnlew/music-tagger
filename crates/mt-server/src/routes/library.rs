@@ -20,9 +20,8 @@ pub(crate) async fn api_import_apply(
     State(st): State<AppState>,
     Json(req): Json<io::CsvImportReq>,
 ) -> Response {
-    if st.read_only {
-        return api_err(StatusCode::FORBIDDEN, 3, "只读模式不允许导入写入");
-    }
+    // 只读挂载只拦「改音频文件」的写入（ADR-0003）。导入只写数据库
+    // （ADR-0001），不碰音频文件 → 放行（#574 A）。
     // 导入只写数据库（ADR-0001），大表上也要几分钟——进后台任务，接口只回 job_id
     let db_path = st.db_path.clone();
     let job_id = match spawn_job(&st, "import-apply", 0, move |ctx| {
@@ -69,9 +68,8 @@ pub(crate) async fn api_update_root(
     axum::extract::Path(id): axum::extract::Path<i64>,
     Json(req): Json<RootPathReq>,
 ) -> Response {
-    if st.read_only {
-        return api_err(StatusCode::FORBIDDEN, 3, "当前为只读模式，拒绝写入");
-    }
+    // 改根路径只改 `library_root.path` / `library.base_dir` 两处库内行，
+    // 不写也不移动音频文件 → 只读挂载下放行（ADR-0003 / #574 B）。
     let new = std::path::PathBuf::from(req.path.trim());
     if req.path.trim().is_empty() {
         return api_err(StatusCode::BAD_REQUEST, 2, "路径不能为空");
@@ -116,9 +114,7 @@ pub(crate) async fn api_remove_root(
     axum::extract::Path(id): axum::extract::Path<i64>,
     Json(req): Json<RootPathReq>,
 ) -> Response {
-    if st.read_only {
-        return api_err(StatusCode::FORBIDDEN, 3, "当前为只读模式，拒绝写入");
-    }
+    // 移除根只删库内行，不动任何文件 → 只读挂载下放行（ADR-0003 / #574 B）。
     let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     let roots: Vec<String> = {
         let mut stmt = match conn.prepare("SELECT path FROM library_root WHERE library_id = ?1") {
@@ -541,9 +537,10 @@ pub(crate) async fn api_patches(
     State(st): State<AppState>,
     Json(req): Json<mt_api::PatchRequest>,
 ) -> Response {
-    if st.read_only {
-        return api_err(StatusCode::FORBIDDEN, 3, "当前为只读模式，拒绝写入");
-    }
+    // 接受建议只写数据库（ADR-0001：`accept_proposal` 只写 tag / commit /
+    // tag_version 并置 pending_write），不碰音频文件 → 只读挂载下放行
+    // （ADR-0003 / #574 A）。要把库值刷进音频文件，走 /api/write-file/apply，
+    // 那条路仍然 403。
     let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     // ADR-0001：POST /api/patches = **接受建议**，只写数据库（不碰音频文件）。
     // 要把库值刷进音频文件，走 /api/write-file/apply（写入文件）。

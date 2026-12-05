@@ -22,8 +22,9 @@ export function selectAcceptable(
 }
 
 /**
- * 行内单条「接受」按钮是否可用。本函数自己按 flags.readOnly 门闩：只读时写接口
- * （tracksApi.patch）会被后端 403 拒绝，行内按钮必须与抽屉 / 批量入口一样禁用。
+ * 行内单条「接受」按钮是否可用。**不再按 flags.readOnly 门闩**（ADR-0003）：
+ * 只读挂载只拦「改音频文件」的写入，而接受建议只写数据库（ADR-0001），
+ * 所以只读挂载下「接受」照样可用——放开的是按钮，后端那条路同步放行（#574）。
  * 可写时只看忙碌 / 本会话已处理 / 有无实质字段改动，**不看置信度**——传入
  * score===null 的文本兜底建议同样返回可用，与抽屉按钮、批量入口口径一致。
  */
@@ -36,7 +37,7 @@ export function canAcceptInline(
     hasRealChanges: (p: ScrapeProposalItem) => boolean;
   },
 ): boolean {
-  return !flags.readOnly && !flags.busy && !flags.resolved && flags.hasRealChanges(p);
+  return !flags.busy && !flags.resolved && flags.hasRealChanges(p);
 }
 
 /**
@@ -260,7 +261,7 @@ export interface ReviewKeyState {
   selectedId: number | null;
   /** 有写操作在跑：A/R/S 一律不接（连按会撞写入门控） */
   busy: boolean;
-  /** 只读挂载：任何写操作都不接，与行内按钮的禁用口径一致 */
+  /** 只读挂载：不再拦写操作（接受 / 跳过都只写库，ADR-0003），仅保留在状态里供界面判断 */
   readOnly: boolean;
   /** 当前选中项是否已经有结论（本会话已处理 / 后端已处理记录里的项） */
   resolvedSelected: boolean;
@@ -305,8 +306,10 @@ export function planReviewKey(e: KeyLike, state: ReviewKeyState): ReviewKeyPlan 
     return { kind: "move", selectId: state.ids[index] };
   }
 
-  // 写操作：只读 / 忙碌 / 没有选中项 / 当前项已有结论，都不动
-  if (state.readOnly || state.busy) return null;
+  // 写操作：忙碌 / 没有选中项 / 当前项已有结论，都不动。
+  // **不再因只读挂载而拦**：A（接受）与 R/S（跳过）都只写数据库
+  // （ADR-0001 / ADR-0003），只读挂载下同样可用（#574）。
+  if (state.busy) return null;
   // 已有结论的项（#549 R4）：A 会被 canAcceptSelected 挡住，但 S/R 是 dismiss，
   // 会把「已接受 / 已写盘」改写成「已忽略」——队列里于是多出一条原值已等于新值的过期 diff。
   // 这类项的出口是行内「恢复 / 去回退」，不是再按一次跳过。
