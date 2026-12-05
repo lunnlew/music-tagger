@@ -25,9 +25,12 @@ pub(crate) fn build_source_registry(
 ) -> mt_sources::provider::SourceRegistry {
     use mt_sources::provider::{DiscogsSource, ITunesSource, MusicBrainzSource, SourceRegistry};
     let mut reg = SourceRegistry::new();
-    reg.register(Box::new(MusicBrainzSource::with_factory(|| {
-        Box::new(crate::config::client_musicbrainz())
-    })));
+    reg.register(Box::new(
+        MusicBrainzSource::with_factory(|| Box::new(crate::config::client_musicbrainz()))
+            // issue #338：MB 的开关在 `/api/sources` 里，清单必须接进去——
+            // 用户关掉 MB 之后清单还报 enabled=true 是在替用户说谎。
+            .with_enabled(config::source_enabled(conn, "musicbrainz").unwrap_or(true)),
+    ));
     reg.register(Box::new(ITunesSource::with_factory(|| {
         Box::new(crate::config::client_itunes())
     })));
@@ -42,7 +45,8 @@ pub(crate) fn build_source_registry(
             .with_token(dg_token)
             // issue #14：开关状态要跟 token 一起进适配器，否则「有 key 但关掉」
             // 在 /api/sources/providers 里仍显示为可用。
-            .with_enabled(dg_cfg.enabled),
+            // issue #338：开关按三态进（用户从没动过 ≠ 用户显式关掉）。
+            .with_switch(discogssource::switch_state(conn)),
     ));
     reg
 }
@@ -58,6 +62,9 @@ struct SourceProviderView {
     homepage: String,
     enabled: bool,
     unavailable_reason: Option<String>,
+    /// 四态状态（#338）：`unconfigured` / `disabled` / `default_off` / `enabled`。
+    /// 前端按它分档，不要去解析 `unavailable_reason` 的文案。
+    state: mt_sources::provider::SourceState,
 }
 
 pub(crate) async fn api_source_providers(State(st): State<AppState>) -> Response {
@@ -77,6 +84,7 @@ pub(crate) async fn api_source_providers(State(st): State<AppState>) -> Response
             homepage: s.descriptor.homepage.to_string(),
             enabled: s.enabled,
             unavailable_reason: s.unavailable_reason,
+            state: s.state,
         })
         .collect();
     Json(serde_json::json!({ "ok": true, "items": items })).into_response()
@@ -463,6 +471,7 @@ mod tests {
                     "name",
                     "rate_per_sec",
                     "requires_key",
+                    "state",
                     "unavailable_reason",
                 ],
                 "provider 条目的字段集合被改动：{v}"
@@ -476,6 +485,7 @@ mod tests {
         assert_eq!(mb["rate_per_sec"], 1.0);
         assert_eq!(mb["homepage"], "https://musicbrainz.org");
         assert_eq!(mb["enabled"], true);
+        assert_eq!(mb["state"], "enabled");
         assert!(mb["unavailable_reason"].is_null());
         let it = item(&items, "itunes");
         assert_eq!(it["name"], "iTunes Search API");
@@ -484,6 +494,7 @@ mod tests {
         assert_eq!(it["rate_per_sec"], 0.4);
         assert_eq!(it["homepage"], "https://performance-partners.apple.com");
         assert_eq!(it["enabled"], true);
+        assert_eq!(it["state"], "enabled");
         assert!(it["unavailable_reason"].is_null());
         let dg = item(&items, "discogs");
         assert_eq!(dg["name"], "Discogs");
@@ -493,28 +504,24 @@ mod tests {
         assert_eq!(dg["homepage"], "https://www.discogs.com");
         // 没有 token 的 Discogs 必须在清单里报不可用（issue #14）。
         assert_eq!(dg["enabled"], false);
+        assert_eq!(dg["state"], "unconfigured");
         assert_eq!(dg["unavailable_reason"], "未配置 Discogs token");
     }
 
-    /// issue #103 追加（现状钉住，**不是**期望行为）：
-    /// provider 清单**分不开**「未配置 key」与「默认关闭」——两者都是
-    /// `enabled=false` + `"未配置 Discogs token"`，条目逐字段相同。
-    /// 两者只有在**叠加**统一判定 `config::source_enabled` 时才分得开
-    /// （Some(true) vs Some(false)）。
+    /// issue #338（选项 A；2026-12-02 owner 裁决「按照A执行」）：
+    /// provider 清单必须把**四档状态**两两区分开：
+    /// - `unconfigured`：缺凭据（没 token）——「从没配过 Discogs」与
+    ///   「开关开着但没填 token」都归这一档，因为两者卡在同一件事上：先弄到 token；
+    /// - `disabled`：有 token 且用户**显式**关掉了；
+    /// - `default_off`：有 token 但用户**从没动过**开关（停在默认位置）；
+    /// - `enabled`：有 token 且开关打开。
     ///
-    /// 缺口位置（修复需改这里，属产品口径）：
-    /// - `crates/mt-server/src/discogssource.rs:95-98`：`resolve()` 把
-    ///   「开关行从未写过」（`db_enabled == None`）折成 `false`，
-    ///   「从未配置过」在这一步就丢了；
-    /// - `crates/mt-sources/src/provider.rs:268-278`：`unavailable_reason()`
-    ///   只有「没 token」/「开关关了」两支，给不出第三种形态；
-    /// - `crates/mt-server/src/routes/config.rs:52-61`：`SourceProviderView`
-    ///   没有承载状态的字段。
-    /// 要让清单本身三分，得加新状态字段 / 把开关改成三态，属**新生产行为**，
-    /// 不在本切片内 —— 需人工裁决。
+    /// 旧清单只有 `enabled: bool` + 一句 `unavailable_reason`，
+    /// 于是「显式关闭」与「从没动过」同形（都报「已在设置中关闭」），
+    /// 而后者其实在替用户编造他没做过的操作。
     #[tokio::test]
-    async fn providers_route_cannot_separate_missing_key_from_default_off_today() {
-        // 未配置 key：开关开着但没填 token。
+    async fn providers_route_distinguishes_all_four_source_states() {
+        // 缺 token：开关开着（用户想用，只是还没填 token）。
         let missing_key = state_with(|c| {
             discogssource::save(
                 c,
@@ -525,182 +532,188 @@ mod tests {
             )
             .unwrap();
         });
-        // 默认关闭：从来没配过 Discogs（没有任何 preference 行）。
-        let default_off = state_with(|_| {});
+        // 显式关闭：存了 token 并把开关关掉。
+        let explicit_off = state_with(|c| {
+            discogssource::save(
+                c,
+                &discogssource::Config {
+                    enabled: false,
+                    token: "tok-explicit-off".to_string(),
+                },
+            )
+            .unwrap();
+        });
+        // 从没动过开关：只写了 token，开关行从未写过（用户没动过它）。
+        let never_touched = state_with(|c| {
+            c.execute(
+                "INSERT INTO preference (key, value, updated_at) VALUES (?1, ?2, 0)",
+                rusqlite::params![discogssource::KEY_TOKEN, "tok-never-touched"],
+            )
+            .unwrap();
+        });
+        // 正常可用：存了 token 并打开开关。
+        let enabled = state_with(|c| {
+            discogssource::save(
+                c,
+                &discogssource::Config {
+                    enabled: true,
+                    token: "tok-enabled".to_string(),
+                },
+            )
+            .unwrap();
+        });
 
-        let mk = item(&providers_items_over_http(&missing_key).await, "discogs").clone();
-        let df = item(&providers_items_over_http(&default_off).await, "discogs").clone();
+        async fn view(st: &AppState) -> serde_json::Value {
+            item(&providers_items_over_http(st).await, "discogs").clone()
+        }
+        let mk = view(&missing_key).await;
+        let eo = view(&explicit_off).await;
+        let nt = view(&never_touched).await;
+        let en = view(&enabled).await;
 
-        // 现状：清单里两者完全同形。
+        assert_eq!(mk["state"], "unconfigured");
         assert_eq!(mk["enabled"], false);
-        assert_eq!(df["enabled"], false);
         assert_eq!(mk["unavailable_reason"], "未配置 Discogs token");
-        assert_eq!(df["unavailable_reason"], "未配置 Discogs token");
-        assert_eq!(
-            mk, df,
-            "现状：两类状态在 provider 清单里无法区分（钉住现状，非期望行为）"
-        );
 
-        // 唯一能分开它们的是统一判定——它不在清单里，界面拿不到。
-        {
-            let conn = missing_key.db.lock().unwrap_or_else(|e| e.into_inner());
-            assert_eq!(config::source_enabled(&conn, "discogs"), Some(true));
-        }
-        {
-            let conn = default_off.db.lock().unwrap_or_else(|e| e.into_inner());
-            assert_eq!(config::source_enabled(&conn, "discogs"), Some(false));
-        }
-    }
-
-    /// issue #103 追加（现状钉住，**不是**期望行为）：
-    /// 「显式关闭」与「默认关闭」在 provider 清单里**完全同形**
-    /// （`enabled=false` + `"Discogs 已在设置中关闭"`），统一判定也分不开
-    /// （两边都是 Some(false)）。
-    ///
-    /// 根因：开关在 `crates/mt-server/src/discogssource.rs:43` 的
-    /// `Config.enabled` 里是 **bool**，「从来没配过」与「配了但存的是 0」
-    /// 在 `resolve()`（同文件 `:95-98`）第一次降维时就丢了；
-    /// 于是清单那句「已在设置中关闭」在「默认关闭」时其实在说谎
-    /// （用户根本没在设置里动过它）。
-    /// 该状态在生产可达：只设 `MT_DISCOGS_KEY` 环境变量、不设
-    /// `MT_DISCOGS_ENABLED` 时，落到的正是这一档。
-    ///
-    /// 缺口：要把开关改成三态（`Option<bool>` / 枚举）才能区分，
-    /// 属**生产行为变更 / 产品口径**，不在本切片内。
-    #[tokio::test]
-    async fn providers_route_cannot_separate_explicit_off_from_default_off_today() {
-        // 显式关闭：用户在设置里存了 token 且把开关关掉。
-        let explicit_off = state_with(|c| {
-            discogssource::save(
-                c,
-                &discogssource::Config {
-                    enabled: false,
-                    token: "tok-explicit-off".to_string(),
-                },
-            )
-            .unwrap();
-        });
-        // 默认关闭（有 token）：只写了 token，开关行从未写过 = 用户没动过开关。
-        let default_off = state_with(|c| {
-            c.execute(
-                "INSERT INTO preference (key, value, updated_at) VALUES (?1, ?2, 0)",
-                rusqlite::params![discogssource::KEY_TOKEN, "tok-default-off"],
-            )
-            .unwrap();
-        });
-
-        let eo = item(&providers_items_over_http(&explicit_off).await, "discogs").clone();
-        let df = item(&providers_items_over_http(&default_off).await, "discogs").clone();
-
+        assert_eq!(eo["state"], "disabled");
         assert_eq!(eo["enabled"], false);
-        assert_eq!(df["enabled"], false);
         assert_eq!(eo["unavailable_reason"], "Discogs 已在设置中关闭");
-        assert_eq!(df["unavailable_reason"], "Discogs 已在设置中关闭");
+
+        assert_eq!(nt["state"], "default_off");
+        assert_eq!(nt["enabled"], false);
         assert_eq!(
-            eo, df,
-            "现状：显式关闭与默认关闭在 provider 清单里完全同形（钉住现状，非期望行为）"
+            nt["unavailable_reason"], "Discogs 默认关闭（可在设置中开启）",
+            "用户从没动过开关，不能说成「已在设置中关闭」"
         );
 
-        // 统一判定同样分不开：两边都是 Some(false)。
-        {
-            let conn = explicit_off.db.lock().unwrap_or_else(|e| e.into_inner());
-            assert_eq!(config::source_enabled(&conn, "discogs"), Some(false));
+        assert_eq!(en["state"], "enabled");
+        assert_eq!(en["enabled"], true);
+        assert!(en["unavailable_reason"].is_null());
+
+        // 四档在 (state, enabled, reason) 上两两不同：任何一档都不能与另一档同形。
+        let quads = [
+            (
+                mk["state"].as_str(),
+                mk["enabled"].as_bool(),
+                mk["unavailable_reason"].as_str(),
+            ),
+            (
+                eo["state"].as_str(),
+                eo["enabled"].as_bool(),
+                eo["unavailable_reason"].as_str(),
+            ),
+            (
+                nt["state"].as_str(),
+                nt["enabled"].as_bool(),
+                nt["unavailable_reason"].as_str(),
+            ),
+            (
+                en["state"].as_str(),
+                en["enabled"].as_bool(),
+                en["unavailable_reason"].as_str(),
+            ),
+        ];
+        for i in 0..quads.len() {
+            for j in (i + 1)..quads.len() {
+                assert_ne!(quads[i], quads[j], "四档状态必须两两可区分");
+            }
         }
-        {
-            let conn = default_off.db.lock().unwrap_or_else(|e| e.into_inner());
-            assert_eq!(config::source_enabled(&conn, "discogs"), Some(false));
-        }
-    }
 
-    /// issue #103 追加（现状钉住，**不是**期望行为）：
-    /// 「默认关闭」**本身就不是一种形态**——它取决于库里有没有 token 行：
-    /// - 从没配过（无任何 preference 行）→ 清单报 `未配置 Discogs token`；
-    /// - 只配了 token、开关行从未写过 → 清单报 `Discogs 已在设置中关闭`。
-    ///
-    /// 于是 provider 清单在现状下只有**两种**不可用形态
-    /// （`未配置 Discogs token` / `Discogs 已在设置中关闭`），
-    /// 而 issue #103 要求的三类状态需要第三种形态 —— 现状给不出：
-    /// - 「未配置 key」与「默认关闭（无行）」共用第一种；
-    /// - 「显式关闭」与「默认关闭（只有 token）」共用第二种。
-    ///
-    /// 第二行的文案还会**说谎**：用户从没动过开关，界面却说「已在设置中关闭」。
-    /// 该状态在生产可达：只设 `MT_DISCOGS_KEY`、不设 `MT_DISCOGS_ENABLED` 时，
-    /// `resolve()` 走到 `db_enabled == None` 分支，落到的正是这一档。
-    ///
-    /// 缺口位置见上一个用例的文档注释；修复属生产行为变更 / 产品口径，需人工裁决。
-    #[tokio::test]
-    async fn providers_route_default_off_itself_has_two_shapes_depending_on_token() {
-        // 默认关闭 · 从没配过（库里没有任何 Discogs 行）。
-        let never = state_with(|_| {});
-        // 默认关闭 · 只写了 token，开关行从未写过（用户没动过开关）。
-        let token_only = state_with(|c| {
-            c.execute(
-                "INSERT INTO preference (key, value, updated_at) VALUES (?1, ?2, 0)",
-                rusqlite::params![discogssource::KEY_TOKEN, "tok-token-only"],
-            )
-            .unwrap();
-        });
-        // 显式关闭：用户在设置里存了 token 且把开关关掉。
-        let explicit_off = state_with(|c| {
-            discogssource::save(
-                c,
-                &discogssource::Config {
-                    enabled: false,
-                    token: "tok-explicit-off".to_string(),
-                },
-            )
-            .unwrap();
-        });
-
-        let never_v = item(&providers_items_over_http(&never).await, "discogs").clone();
-        let token_only_v = item(&providers_items_over_http(&token_only).await, "discogs").clone();
-        let explicit_v = item(&providers_items_over_http(&explicit_off).await, "discogs").clone();
-
-        // 三者都不可用。
-        assert_eq!(never_v["enabled"], false);
-        assert_eq!(token_only_v["enabled"], false);
-        assert_eq!(explicit_v["enabled"], false);
-
-        // 「默认关闭」自身就是两种形态 —— 清单只有两种不可用文案。
-        assert_eq!(never_v["unavailable_reason"], "未配置 Discogs token");
-        assert_eq!(token_only_v["unavailable_reason"], "Discogs 已在设置中关闭");
-
-        // 「只写了 token」与「显式关闭」在清单里完全同形（缺口）。
-        assert_eq!(
-            token_only_v, explicit_v,
-            "现状：只配了 token 与显式关闭在清单里完全同形（钉住现状，非期望行为）"
-        );
-
-        // 统一判定也分不开这三档：全是 Some(false)。
-        for st in [&never, &token_only, &explicit_off] {
+        // 清单的可用性与统一判定 `config::source_enabled` 不得分叉：
+        // 清单 enabled 额外叠加了「有没有凭据」，开关本身以统一判定为准。
+        for (st, expected_switch) in [
+            (&missing_key, Some(true)),
+            (&explicit_off, Some(false)),
+            (&never_touched, Some(false)),
+            (&enabled, Some(true)),
+        ] {
             let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
             assert_eq!(
                 config::source_enabled(&conn, "discogs"),
-                Some(false),
-                "三档「关闭」在统一判定上都是 Some(false)，没有任何一档是第三种状态"
+                expected_switch,
+                "统一判定的开关值不得与清单分叉"
             );
         }
-
-        // 现清单唯一能区分的一对：无 token  vs  有 token 且开关关掉
-        // （文案不同）。issue #103 要的「三类」需要第三段文案，现状没有。
-        assert_ne!(
-            never_v["unavailable_reason"], explicit_v["unavailable_reason"],
-            "现状清单只在「无 token / 开关关掉」这一对上可分"
-        );
     }
 
-    /// issue #103 追加（现状钉住 + 真实零请求证据）：
+    /// issue #338：清单的状态必须与**运行时请求门闩**同源——
+    /// 用户关掉 Discogs 后运行时零请求，清单也必须报不可用；
+    /// 用户打开后运行时会出网，清单必须报可用。
+    /// 旧清单把「从没动过」说成「已关闭」，这一条以前不成立。
+    #[tokio::test]
+    async fn providers_route_agrees_with_runtime_gate_on_discogs_switch() {
+        async fn view(st: &AppState) -> serde_json::Value {
+            item(&providers_items_over_http(st).await, "discogs").clone()
+        }
+        // 显式关闭
+        let off = state_with(|c| {
+            discogssource::save(
+                c,
+                &discogssource::Config {
+                    enabled: false,
+                    token: "tok-off".to_string(),
+                },
+            )
+            .unwrap();
+        });
+        // 打开
+        let on = state_with(|c| {
+            discogssource::save(
+                c,
+                &discogssource::Config {
+                    enabled: true,
+                    token: "tok-on".to_string(),
+                },
+            )
+            .unwrap();
+        });
+
+        let off_v = view(&off).await;
+        let on_v = view(&on).await;
+        assert_eq!(off_v["enabled"], false);
+        assert_eq!(off_v["state"], "disabled");
+        assert_eq!(on_v["enabled"], true);
+        assert_eq!(on_v["state"], "enabled");
+
+        // 运行时门闩（`discogssource::load().enabled`，`lookup()` 真正读的那一份）
+        // 必须与清单的可用性同向。
+        {
+            let conn = off.db.lock().unwrap_or_else(|e| e.into_inner());
+            assert!(
+                !discogssource::load(&conn).enabled,
+                "运行时必须同样判为关闭（否则清单说关、实际照出网）"
+            );
+            assert_eq!(discogssource::switch_state(&conn), Some(false));
+        }
+        {
+            let conn = on.db.lock().unwrap_or_else(|e| e.into_inner());
+            assert!(discogssource::load(&conn).enabled, "运行时必须同样判为开启");
+            assert_eq!(discogssource::switch_state(&conn), Some(true));
+        }
+    }
+
+    /// issue #338：全新装（Discogs 一行都没写过）→ 清单报 `unconfigured` +
+    /// 「未配置 Discogs token」——这是新装用户真正要解决的那件事，
+    /// 不能被说成「已关闭」（用户没关过任何东西）。
     ///
-    /// 1) **现状（清单侧）**：MusicBrainz 的开关在 `/api/sources` 里，但 provider 清单
-    ///    没有把它接进去——`build_source_registry`（`crates/mt-server/src/routes/config.rs:28-30`）
-    ///    注册 MB 时只注入了 HTTP 工厂，没有注入启用状态；而 `MusicBrainzSource`
-    ///    （`crates/mt-sources/src/provider.rs:138-142`）本身也没有 enabled 字段，
-    ///    于是走 trait 默认的 `enabled() == true`。
-    ///    结果：用户在 `/api/sources` 关掉 MB 之后，清单仍报 `enabled=true`、无原因，
-    ///    与统一判定 `source_enabled("musicbrainz") == Some(false)` 矛盾。
-    ///    这里钉住**现状**（不是期望行为）；缺口写进报告等人工裁决。
-    ///    （Discogs 是反例：`routes/config.rs:45` 显式 `.with_enabled(dg_cfg.enabled)`，
-    ///    所以只有它接上了开关。）
+    /// 「从没配过」与「开关开着但没填 token」同归 `unconfigured` 是**有意的**：
+    /// 两者卡在同一件事上（先弄到 token），枚举里也只有这一档缺凭据。
+    #[tokio::test]
+    async fn providers_route_reports_unconfigured_for_never_configured_discogs() {
+        let never = state_with(|_| {});
+        let items = providers_items_over_http(&never).await;
+        let dg = item(&items, "discogs");
+        assert_eq!(dg["state"], "unconfigured");
+        assert_eq!(dg["enabled"], false);
+        assert_eq!(dg["unavailable_reason"], "未配置 Discogs token");
+    }
+
+    /// issue #338（修复后）：provider 清单必须**反映** `/api/sources` 里的 MB 开关，
+    /// 并与**真实零请求证据**跑在同一份判定上。
+    ///
+    /// 1) **清单侧**：MB 的开关在 `/api/sources` 里，用户关掉后清单曾仍报
+    ///    `enabled=true`、无原因——与统一判定 `source_enabled("musicbrainz") == Some(false)`
+    ///    矛盾。修复后清单报 `enabled=false` / `state=disabled` + 原因。
     ///
     /// 2) **真实零请求证据（请求侧）**：关掉 MB 后，专辑级发行查询
     ///    （`albumsource::lookup_with`——真实生产门闩，`crates/mt-server/src/albumsource.rs:153`
@@ -712,7 +725,7 @@ mod tests {
     ///    `crates/mt-server/src/albumsource.rs:346` 的既有用例同一手法），
     ///    **不是**「没报错」当证据。
     #[tokio::test]
-    async fn providers_list_ignores_musicbrainz_switch_while_request_gate_holds_zero_requests() {
+    async fn providers_list_reflects_musicbrainz_switch_while_request_gate_holds_zero_requests() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         // MB 关闭（/api/sources 里的开关）
@@ -724,11 +737,12 @@ mod tests {
         let items = providers_items_over_http(&off).await;
         let mb = item(&items, "musicbrainz");
 
-        // 现状钉住：清单不反映 /api/sources 的开关。
-        assert_eq!(mb["enabled"], true, "现状：清单未接入 MB 开关");
-        assert!(
-            mb["unavailable_reason"].is_null(),
-            "现状：清单未给出不可用原因"
+        // 清单必须接入 MB 开关：不再替用户说「可用」。
+        assert_eq!(mb["enabled"], false, "清单必须接入 MB 开关");
+        assert_eq!(mb["state"], "disabled");
+        assert_eq!(
+            mb["unavailable_reason"], "MusicBrainz 已在设置中关闭",
+            "清单必须说清为什么不可用"
         );
         {
             let conn = off.db.lock().unwrap_or_else(|e| e.into_inner());
@@ -769,6 +783,12 @@ mod tests {
 
         // 对照组：MB 开启时同一 seam 必须真的出网 1 次。
         let on = state_with(|_| {});
+        // 清单侧同样翻过来：MB 开启时清单必须报可用（不能一律 disabled）。
+        let on_items = providers_items_over_http(&on).await;
+        let on_mb = item(&on_items, "musicbrainz");
+        assert_eq!(on_mb["enabled"], true);
+        assert_eq!(on_mb["state"], "enabled");
+        assert!(on_mb["unavailable_reason"].is_null());
         let on_calls = Arc::new(AtomicUsize::new(0));
         {
             let conn = on.db.lock().unwrap_or_else(|e| e.into_inner());

@@ -126,6 +126,28 @@ pub fn load(conn: &Connection) -> Config {
     .0
 }
 
+/// 开关的**三态**（#338）：`None` = 用户从没在设置里动过（停在默认位置），
+/// `Some(true/false)` = 显式开 / 显式关。
+///
+/// 开/关以统一判定 `config::source_enabled` 为准（与运行时请求门闩同源，
+/// 清单不能和实际出网行为分叉）；「有没有动过」由 preference 里有没有这一行决定：
+/// - 界面写过 → 显式（开和关都算用户动过）；
+/// - 没写过、但环境变量显式打开 → 也算开（明确要它开）；
+/// - 其它 → 默认位置，用户从没动过。
+///
+/// `resolve()` 里那个 `unwrap_or(false)` 把「从没动过」折成了「关掉」，
+/// 清单据此才敢说「已在设置中关闭」——那是在替用户编造操作（issue #338 选项 A）。
+pub fn switch_state(conn: &Connection) -> Option<bool> {
+    let on = crate::config::source_enabled(conn, "discogs").unwrap_or(false);
+    if get_pref(conn, KEY_ENABLED).is_some() {
+        return Some(on);
+    }
+    if on {
+        return Some(true);
+    }
+    None
+}
+
 /// 配置来源：`env` = key 来自环境变量（界面填 key 会覆盖），`db` = 存在数据库。
 pub fn config_source(conn: &Connection) -> &'static str {
     resolve(
