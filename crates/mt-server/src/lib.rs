@@ -1182,26 +1182,7 @@ pub async fn run_server_with_hooks(
                                 // 「建议保留 / 可回收」会给出相反结论，所以在这里补一次：
                                 // 补标签本来就要打开这个文件读头尾，stat 几乎不增加成本，
                                 // 也不会把「每文件一次往返」加回目录遍历。
-                                if let Some((_, root, _)) = batch.iter().find(|(i, _, _)| i == &id)
-                                {
-                                    let p = std::path::Path::new(root).join(&rel);
-                                    if let Ok(md) = std::fs::metadata(&p) {
-                                        let mtime = md
-                                            .modified()
-                                            .ok()
-                                            .and_then(|m| {
-                                                m.duration_since(std::time::UNIX_EPOCH).ok()
-                                            })
-                                            .map(|d| d.as_secs() as i64)
-                                            .unwrap_or(0);
-                                        let _ = crate::scanim::fill_file_meta(
-                                            &conn,
-                                            id,
-                                            md.len(),
-                                            mtime,
-                                        );
-                                    }
-                                }
+                                crate::scanim::backfill_file_meta(&conn, &batch, id, &rel);
                                 if r.duration_sec > 0 {
                                     let _ = conn.execute(
                                         "UPDATE track SET duration_sec = ?2 \

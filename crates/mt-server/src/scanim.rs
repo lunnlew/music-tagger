@@ -267,7 +267,15 @@ pub fn import_root_controlled(
         let from_walk = walk_inserted.contains(&e.path_key);
         let track_id = match existing {
             Some((id, size, mtime, _, stored_dur)) => {
-                if size == e.size as i64 && mtime == e.mtime {
+                // 遍历阶段没取元数据时 `e.size` / `e.mtime` 恒为 0（`fetch_metadata=false`，
+                // 为了 SMB 上不做「每文件一次往返」）。这时**不能拿 0 去比、更不能拿 0 去覆盖**：
+                // 库里那份是补标签时 stat 出来的真实值，覆盖回 0 会让重复文件页的
+                // 「大小 / 建议保留 / 可回收体积」全部失效，而且补标签 worker 之后
+                // 不会再碰这些行（它们已不是 InferredFrom 待办），等于永久损坏。
+                //
+                // 所以：`e.size == 0` 视为「这次没测」，只刷新 rel_path 与 last_seen_at。
+                let measured = e.size > 0;
+                if measured && size == e.size as i64 && mtime == e.mtime {
                     // 未变也要机会补时长（早期入库没有 duration）
                     if e.duration_sec > 0 && stored_dur != e.duration_sec as i64 {
                         conn.execute(
@@ -290,7 +298,7 @@ pub fn import_root_controlled(
                     if has_tag {
                         continue;
                     }
-                } else {
+                } else if measured {
                     conn.execute(
                         "UPDATE track SET rel_path=?2, file_size=?3, mtime=?4, duration_sec=?5, last_seen_at=unixepoch(), status='active' WHERE id=?1",
                         params![id, e.rel_path, e.size as i64, e.mtime, e.duration_sec],
@@ -299,6 +307,17 @@ pub fn import_root_controlled(
                     // 但它是本次「新增」的一部分，不能再记一次「更新」。
                     if !from_walk {
                         rep.updated += 1;
+                    }
+                } else {
+                    // 没测到大小/时间：保住库里的真实值，只认「又见到这个文件」。
+                    conn.execute(
+                        "UPDATE track SET rel_path=?2,
+                           duration_sec=CASE WHEN ?3 > 0 THEN ?3 ELSE duration_sec END,
+                           last_seen_at=unixepoch(), status='active' WHERE id=?1",
+                        params![id, e.rel_path, e.duration_sec],
+                    )?;
+                    if !from_walk {
+                        rep.unchanged += 1;
                     }
                 }
                 id
@@ -647,6 +666,49 @@ pub fn fill_file_meta(conn: &Connection, track_id: i64, size: u64, mtime: i64) -
     .unwrap_or(false)
 }
 
+/// 从磁盘取一次大小/时间并补进库（补标签路径调用）。
+///
+/// 抽成函数是为了**可测**：`fill_file_meta` 只被测到 SQL 谓词，
+/// 「谁调用它、真的读了磁盘」没有覆盖——验证会话的反例 1 正是把调用点
+/// 改成 `find(|_| false)` 后 572 条测试全绿（#491 验证轮 3 残余）。
+pub fn fill_file_meta_from_disk(
+    conn: &Connection,
+    root: &str,
+    rel_path: &str,
+    track_id: i64,
+) -> bool {
+    let path = std::path::Path::new(root).join(rel_path);
+    let Ok(md) = std::fs::metadata(&path) else {
+        return false;
+    };
+    let mtime = md
+        .modified()
+        .ok()
+        .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    fill_file_meta(conn, track_id, md.len(), mtime)
+}
+
+/// 补标签批次里的一条：按 `(id, root, rel)` 从磁盘补一次大小/时间。
+///
+/// 把「从批次里找到 root」这一步也收进来，是为了让**调用点本身可测**：
+/// 验证会话的反例把 `lib.rs` 里这段改成 `find(|_| false)` 后 574 条测试全绿
+/// （#491 验证轮 3 残余）。现在 `backfill_file_meta_is_wired` 直接调它。
+///
+/// 返回是否真的写入了大小（文件不存在、已正确、或大小本来就非 0 都返回 false）。
+pub fn backfill_file_meta(
+    conn: &Connection,
+    batch: &[(i64, String, String)],
+    track_id: i64,
+    rel: &str,
+) -> bool {
+    let Some((_, root, _)) = batch.iter().find(|(i, _, _)| i == &track_id) else {
+        return false;
+    };
+    fill_file_meta_from_disk(conn, root, rel, track_id)
+}
+
 fn upsert_meta_batch(
     conn: &Connection,
     lib: i64,
@@ -891,6 +953,143 @@ mod tests {
             !fill_file_meta(&conn, 1, 0, 1),
             "stat 失败（size=0）时不能把 0 写回去"
         );
+        drop(conn);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `fill_file_meta_from_disk`：真的去读磁盘并把真实大小写回。
+    ///
+    /// 钉的是**调用点**（验证会话反例 1：把调用改成 `find(|_| false)` 后 572 条全绿）。
+    /// 这条用例直接给一个真实文件，断言库里的 0 变成磁盘上的字节数。
+    #[test]
+    fn fill_file_meta_from_disk_reads_real_size() {
+        let (dir, db) = env("fill-meta-disk");
+        let root = dir.join("root");
+        let rel = "周杰伦/叶惠美/01 以父之名.wav";
+        let file = root.join(rel);
+        silence_wav(&file);
+        let on_disk = std::fs::metadata(&file).unwrap().len();
+        assert!(on_disk > 0, "夹具文件应有非零大小");
+
+        let conn = db.lock().unwrap_or_else(|e| e.into_inner());
+        conn.execute(
+            "INSERT INTO track (id, library_id, path_key, rel_path, file_size, mtime)
+             VALUES (42, 1, 'k', ?1, 0, 0)",
+            params![rel],
+        )
+        .unwrap();
+
+        assert!(
+            fill_file_meta_from_disk(&conn, &root.to_string_lossy(), rel, 42),
+            "应真的 stat 到文件并写回大小（0 → 磁盘字节数）"
+        );
+        let (size, mtime): (i64, i64) = conn
+            .query_row(
+                "SELECT file_size, mtime FROM track WHERE id = 42",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(size as u64, on_disk, "写回的必须是磁盘上的真实字节数");
+        assert!(mtime > 0, "mtime 也应一并补上");
+
+        // 文件不存在：不写、不 panic、不把 0 当成事实
+        assert!(!fill_file_meta_from_disk(
+            &conn,
+            &root.to_string_lossy(),
+            "不存在.wav",
+            42
+        ));
+        drop(conn);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// **再次扫描不能把真实大小抹回 0**（#491 验证轮 3 的阻塞项）。
+    ///
+    /// 机理：遍历阶段为了 SMB 性能不开 `fetch_metadata`，`e.size` 恒为 0。
+    /// 旧代码拿它去比、不相等就走「更新」分支，把库里 stat 出来的真实大小
+    /// 覆盖成 0——补标签 worker 之后也不会再碰这些行（已不是 InferredFrom 待办），
+    /// 等于**永久损坏**：重复页大小全是 0 B、建议保留退回 id 最小、「可回收」变 0。
+    ///
+    /// 这条用例跑两次 `import_root_controlled`（`read_tags=false`，与生产同形态），
+    /// 断言第二次之后大小仍是第一次补上的真实值。
+    #[test]
+    fn rescan_does_not_zero_out_known_file_size() {
+        let (dir, db) = env("rescan-keeps-size");
+        let root = dir.join("root");
+        let rel = "周杰伦/叶惠美/01 以父之名.wav";
+        silence_wav(&root.join(rel));
+        let on_disk = std::fs::metadata(root.join(rel)).unwrap().len();
+
+        // 第一轮：索引（不 stat，大小落 0）
+        import_root_controlled(&db, &root, None, false, |_, _| true).unwrap();
+        // 模拟后台补标签把真实大小补上
+        {
+            let conn = db.lock().unwrap_or_else(|e| e.into_inner());
+            let id: i64 = conn
+                .query_row("SELECT id FROM track ORDER BY id LIMIT 1", [], |r| r.get(0))
+                .unwrap();
+            assert!(
+                fill_file_meta_from_disk(&conn, &root.to_string_lossy(), rel, id),
+                "补标签阶段应能把真实大小补上"
+            );
+        }
+
+        // 第二轮：同一批文件、磁盘未变（生产里「用户再点一次扫描」）
+        import_root_controlled(&db, &root, None, false, |_, _| true).unwrap();
+
+        let conn = db.lock().unwrap_or_else(|e| e.into_inner());
+        let (size, mtime): (i64, i64) = conn
+            .query_row(
+                "SELECT file_size, mtime FROM track ORDER BY id LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            size as u64, on_disk,
+            "再次扫描不得把已知大小抹回 0（否则重复页的大小/建议保留/可回收全部失效）"
+        );
+        assert!(mtime > 0, "再次扫描不得把 mtime 抹回 0");
+        drop(conn);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// **调用点**：补标签批次里的一条真的会把大小补进库。
+    ///
+    /// 钉「谁调用它」这一层（#491 验证轮 3 反例 1：把调用点改成 `find(|_| false)`
+    /// 后全绿）。这条用例走的是 `lib.rs` 后台补标签用的同一个函数，
+    /// 删掉接线就会红。
+    #[test]
+    fn backfill_file_meta_is_wired() {
+        let (dir, db) = env("backfill-wired");
+        let root = dir.join("root");
+        let rel = "周杰伦/叶惠美/02 晴天.wav";
+        silence_wav(&root.join(rel));
+        let on_disk = std::fs::metadata(root.join(rel)).unwrap().len();
+
+        let conn = db.lock().unwrap_or_else(|e| e.into_inner());
+        conn.execute(
+            "INSERT INTO track (id, library_id, path_key, rel_path, file_size, mtime)
+             VALUES (7, 1, 'k7', ?1, 0, 0)",
+            params![rel],
+        )
+        .unwrap();
+        let batch = vec![(7i64, root.to_string_lossy().into_owned(), rel.to_string())];
+
+        assert!(
+            backfill_file_meta(&conn, &batch, 7, rel),
+            "补标签批次里的一行必须能真的把大小补进库"
+        );
+        let size: i64 = conn
+            .query_row("SELECT file_size FROM track WHERE id = 7", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(size as u64, on_disk);
+
+        // 批次里没有这一首 → 不写、不 panic（不猜 root）
+        assert!(!backfill_file_meta(&conn, &batch, 999, rel));
+        // 已在批次但大小已正确 → 幂等，不再产生写事务
+        assert!(!backfill_file_meta(&conn, &batch, 7, rel));
         drop(conn);
         let _ = std::fs::remove_dir_all(dir);
     }
