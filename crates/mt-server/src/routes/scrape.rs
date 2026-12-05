@@ -6858,5 +6858,22 @@ mod tests {
             queued_ids(&h.st).await.contains(&1),
             "恢复后必须回到待确认队列"
         );
+
+        // —— 只读挂载下的 already_resolved 守卫不能被门闩的移除带偏 ——
+        // 去掉 403 之后，这条守卫成了只读路径上唯一还要拦住「已接受/已写盘」的东西：
+        // 若只读时放它过去，队列里就会出现一条原值已等于新值的过期 diff。
+        let ro2 = AppState {
+            read_only: true,
+            ..h.st.clone()
+        };
+        let res = api_scrape_restore(State(ro2), Json(DismissReq { track_id: 2 })).await;
+        assert_eq!(
+            res.status(),
+            StatusCode::CONFLICT,
+            "只读挂载下已接受的项同样不能翻回队列"
+        );
+        let body = body_json(res).await;
+        assert_eq!(body["reason"], "already_resolved");
+        assert_eq!(status(&h.st.db, 2), "accepted", "被拒绝时状态不能变");
     }
 }

@@ -438,6 +438,12 @@ mod tests {
     async fn mark_missing_works_in_read_only_mode_and_only_touches_db() {
         let mut st = state();
         seed_library(&st);
+        // 对应的监听事件也要确认掉，否则「孤儿记录」会一直挂在缺口页上。
+        exec(
+            &st,
+            "INSERT INTO watch_event (library_id, rel_path, kind, status)
+             VALUES (?1, 'a.flac', 'missing', 'open')",
+        );
         st.read_only = true;
 
         let res = api_track_mark_missing(State(st.clone()), AxumPath(1)).await;
@@ -459,6 +465,18 @@ mod tests {
             1,
             "标记「文件已失」不得删行"
         );
+        // 用户可见：标记之后缺口页的孤儿记录必须消失，不能一直挂着。
+        let open: i64 = st
+            .db
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .query_row(
+                "SELECT count(*) FROM watch_event WHERE kind='missing' AND status='open'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(open, 0, "标记「文件已失」必须同时确认掉监听事件");
     }
 
     /// 只读挂载：删空库只删两表行，不动任何文件，所以不设 403（ADR-0003 / #313）。
