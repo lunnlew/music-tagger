@@ -44,6 +44,7 @@ Status: accepted · 2026-12-05
 | `api_revert_track`（版本回退） | 只调 `accept_proposal` | 放行 |
 | `api_import_apply`（导入） | 只写库（ADR-0001） | 放行 |
 | `api_update_root` / `api_remove_root` | `library_root.path` / `library.base_dir` / 删行 | 放行 |
+| `api_batch_run`（批量文本动作，#577） | 逐首 `accept_proposal`：`tag` / `commit` / `tag_version` + 置 `pending_write` | 放行 |
 
 **仍然 403**（会写或移动音频文件）：`/api/write-file/*`、`/api/organize/*`、
 `/api/covers/*`、`api_delete_track`（进回收区 = 移动文件）、`api_nametag_apply`。
@@ -51,12 +52,12 @@ Status: accepted · 2026-12-05
 只读挂载下唯一做不到的仍然是「让改动落到文件上」：接受建议只把值写进库并置
 `pending_write`，攒着等挂载可写时再一次写盘。
 
-### 尚未覆盖：批量文本动作（`POST /api/batch/run`）
+### 最后一块：批量文本动作（`POST /api/batch/run`，#577，2026-12-06）
 
 `api_batch_run`（批量文本动作：替换 / 大小写 / 去空白 / 置值 / 清空）逐首走
-`accept_proposal`，按上面那条判据本应放行；但 #574 的验收第 3 条要求 `batch`
-仍 403，因此本轮**保留 403**，并把它登记为已知缺口而不是设计结论。
-跟踪：`auto-detected` 残余单 `review:readonly-metadata-accept:batch-run-still-403`。
+`accept_proposal`，只写库并置 `pending_write`。#574 时按当时的验收第 3 条保留了 403，
+并登记为已知缺口；#577 按本 ADR 的判据（**会不会写音频文件或移动文件？**）把它放开，
+闸门至此没有已知例外。
 
 ### 与 ADR-0001 的关系
 
@@ -74,8 +75,7 @@ ADR-0001 已经确立「接受建议只写数据库，不碰音频文件」。�
 - 只读挂载下用户可以维护库内元数据；唯一做不到的是让改动落到文件上。
 - 「只读」这个词在界面上不应再等于「什么都改不了」：纯元数据按钮不用 `readOnly` 禁用（本次已移除复核页「恢复」与重复页「标记为不重复 / 恢复全部」的只读禁用）。
 - 已有 403 闸门需要逐个核对「它拦的到底是文件写入还是库内写入」；`api_delete_library` 不加闸门是本 ADR 的直接推论，`#313` 本身可关闭。
-- **遗留不一致**：`api_batch_run`（批量文本动作）仍 403，与判据不完全一致——按 #574 的验收
-  第 3 条有意保留，已登记为已知缺口（见上文「尚未覆盖」）。
+- `api_batch_run`（批量文本动作）已按同一判据放开（#577）；闸门至此没有已知例外。
 - 新增 handler 时，闸门的判据是「会不会写文件」，不是「是不是 POST」。
 
 ## 替代方案与否决理由

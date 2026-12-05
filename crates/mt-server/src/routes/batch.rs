@@ -136,13 +136,13 @@ pub(crate) async fn api_batch_preview(
 
 /// 批量动作执行。逐首走 `accept_proposal`（唯一写库入口，ADR-0001），
 /// 所以每首一个标签级版本、失败只影响那首、字段锁一样生效。
+///
+/// 只读挂载下**放行**（ADR-0003）：本 handler 只改库内行并置 `pending_write`，
+/// 不写也不移动音频文件；与「接受建议」同族，不该被只读闸门拦。
 pub(crate) async fn api_batch_run(
     State(st): State<AppState>,
     Json(req): Json<serde_json::Value>,
 ) -> Response {
-    if st.read_only {
-        return api_err(StatusCode::FORBIDDEN, 3, "当前为只读模式，拒绝写入");
-    }
     let (ids, actions) = match parse_batch_req(&req) {
         Ok(v) => v,
         Err(e) => return api_err(StatusCode::BAD_REQUEST, 2, e),
