@@ -139,13 +139,30 @@ pub fn load(conn: &Connection) -> Config {
 /// 清单据此才敢说「已在设置中关闭」——那是在替用户编造操作（issue #338 选项 A）。
 pub fn switch_state(conn: &Connection) -> Option<bool> {
     let on = crate::config::source_enabled(conn, "discogs").unwrap_or(false);
-    if get_pref(conn, KEY_ENABLED).is_some() {
+    if crate::config::stored(conn, KEY_ENABLED).is_some() {
         return Some(on);
     }
     if on {
         return Some(true);
     }
     None
+}
+
+/// Discogs 的四档状态（#338）：与 provider 清单、设置页用的是同一套判定。
+///
+/// 凭据优先：没有 token 时无论开关在哪一档都是 `Unconfigured`——
+/// 两种「没 token」卡在同一件事上（先弄到 token），界面只需说这一句。
+pub fn source_state(conn: &Connection) -> mt_sources::provider::SourceState {
+    use mt_sources::provider::SourceState;
+    let cfg = load(conn);
+    if cfg.token.trim().is_empty() {
+        return SourceState::Unconfigured;
+    }
+    match switch_state(conn) {
+        Some(true) => SourceState::Enabled,
+        Some(false) => SourceState::Disabled,
+        None => SourceState::DefaultOff,
+    }
 }
 
 /// 配置来源：`env` = key 来自环境变量（界面填 key 会覆盖），`db` = 存在数据库。
@@ -1178,6 +1195,27 @@ mod tests {
             );
             assert!(!load(&c).enabled, "{falsy} load 应与统一判定一致");
         }
+    }
+
+    /// issue #338：四档状态——缺凭据 / 用户显式关掉 / 从没动过开关 / 可用。
+    #[test]
+    fn source_state_distinguishes_four_states() {
+        use mt_sources::provider::SourceState;
+        let c = mem();
+        // 从没配过：缺凭据。
+        assert_eq!(source_state(&c), SourceState::Unconfigured);
+        // 只写了 token、开关行从未写过：用户从没动过开关（不是他关的）。
+        set_pref(&c, KEY_TOKEN, "tok-only").unwrap();
+        assert_eq!(source_state(&c), SourceState::DefaultOff);
+        // 用户显式关掉。
+        set_pref(&c, KEY_ENABLED, "0").unwrap();
+        assert_eq!(source_state(&c), SourceState::Disabled);
+        // 用户打开。
+        set_pref(&c, KEY_ENABLED, "1").unwrap();
+        assert_eq!(source_state(&c), SourceState::Enabled);
+        // 开关开了但没 token：仍然是缺凭据（凭据优先——两者卡在同一件事上）。
+        set_pref(&c, KEY_TOKEN, "").unwrap();
+        assert_eq!(source_state(&c), SourceState::Unconfigured);
     }
 
     #[test]

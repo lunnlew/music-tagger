@@ -4,7 +4,7 @@ import { SettingsShell } from "../../components/SettingsShell";
 import { Hint, Switch, ErrorState } from "../../components/ui";
 import { t, useLang } from "../../i18n";
 import { useEffect, useRef, useState } from "react";
-import { ApiError, acoustidApi, credentialLines, discogsApi, sourcesApi } from "../../api/client";
+import { ApiError, acoustidApi, credentialLines, discogsApi, discogsStateHint, sourcesApi } from "../../api/client";
 
 /** 数据源设置（对照 design/settings-sources.html）：开关与可信度存后端。 */
 export function SettingsSourcesPage() {
@@ -208,9 +208,10 @@ export function SettingsSourcesPage() {
           {t("保存 Discogs 配置", lang)}
         </button>
         {dgMsg && <div className="side-note" style={{ marginTop: 6 }}>{dgMsg}</div>}
-        {dg.data && !dg.data.has_key && (
-          <div className="side-note" style={{ marginTop: 6 }}>
-            {t("Discogs 还没有 token 时会被跳过：不报错，也不会有建议。", lang)}
+        {dg.data && (
+          <div className="side-note" style={{ marginTop: 6 }} data-testid="discogs-state-hint">
+            {/* #338：按四档状态给正确文案——「从没配过」与「用户关掉了」不是同一句话。 */}
+            {discogsStateHint(dg.data.state, dg.data.has_key, tl)}
           </div>
         )}
 

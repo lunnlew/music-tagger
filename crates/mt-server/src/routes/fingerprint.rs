@@ -123,6 +123,9 @@ pub(crate) async fn api_discogs_config_get(State(st): State<AppState>) -> Respon
     Json(serde_json::json!({
         "enabled": cfg.enabled,
         "has_key": !token.trim().is_empty(),
+        // issue #338：四档状态（未配置 key / 用户显式关掉 / 从没动过开关 / 可用），
+        // 设置页按它给正确文案——「从没动过」不得说成「已在设置中关闭」。
+        "state": discogssource::source_state(&conn).as_str(),
         // env = 来自环境变量 MT_DISCOGS_KEY（界面填 key 会覆盖），db = 存在数据库
         "source": discogssource::config_source(&conn),
         // 只回显末尾 4 位

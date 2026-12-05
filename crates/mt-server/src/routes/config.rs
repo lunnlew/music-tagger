@@ -708,6 +708,65 @@ mod tests {
         assert_eq!(dg["unavailable_reason"], "未配置 Discogs token");
     }
 
+    /// issue #338：`/api/discogs/config` 必须把四档状态如实报给设置页，
+    /// 否则前端只能自己猜（于是把「从没动过开关」说成「已在设置中关闭」）。
+    #[tokio::test]
+    async fn discogs_config_route_reports_four_states() {
+        async fn state_of(st: &AppState) -> String {
+            let app = crate::routes::build(st.clone());
+            let res = app
+                .oneshot(
+                    axum::http::Request::get("/api/discogs/config")
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), axum::http::StatusCode::OK);
+            let body = to_bytes(res.into_body(), 1_000_000).await.unwrap();
+            let json: serde_json::Value = serde_json::from_slice(body.as_ref()).unwrap();
+            json["state"].as_str().unwrap_or_default().to_string()
+        }
+
+        // 从没配过：缺凭据。
+        let never = state_with(|_| {});
+        // 只写了 token、开关行从未写过：用户从没动过开关。
+        let never_touched = state_with(|c| {
+            c.execute(
+                "INSERT INTO preference (key, value, updated_at) VALUES (?1, ?2, 0)",
+                rusqlite::params![discogssource::KEY_TOKEN, "tok-never-touched"],
+            )
+            .unwrap();
+        });
+        // 用户显式关掉。
+        let explicit_off = state_with(|c| {
+            discogssource::save(
+                c,
+                &discogssource::Config {
+                    enabled: false,
+                    token: "tok-off".to_string(),
+                },
+            )
+            .unwrap();
+        });
+        // 用户打开。
+        let on = state_with(|c| {
+            discogssource::save(
+                c,
+                &discogssource::Config {
+                    enabled: true,
+                    token: "tok-on".to_string(),
+                },
+            )
+            .unwrap();
+        });
+
+        assert_eq!(state_of(&never).await, "unconfigured");
+        assert_eq!(state_of(&never_touched).await, "default_off");
+        assert_eq!(state_of(&explicit_off).await, "disabled");
+        assert_eq!(state_of(&on).await, "enabled");
+    }
+
     /// issue #338（修复后）：provider 清单必须**反映** `/api/sources` 里的 MB 开关，
     /// 并与**真实零请求证据**跑在同一份判定上。
     ///

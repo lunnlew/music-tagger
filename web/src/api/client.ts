@@ -647,6 +647,45 @@ export function desktopOnlyState(inDesktop: boolean, t: (key: string) => string)
     : { disabled: true, note: t("仅桌面端生效：网页版不能改这个设置") };
 }
 
+/**
+ * Discogs 的四档状态（issue #338）。
+ *
+ * - `unconfigured`：没 token（从没配过）；
+ * - `disabled`：用户**显式**关掉了；
+ * - `default_off`：开关停在默认位置——用户从没动过它；
+ * - `enabled`：可用。
+ */
+export type DiscogsState = "unconfigured" | "disabled" | "default_off" | "enabled";
+
+/**
+ * 按四档状态给出数据源页该显示的一句说明（#338 验收：前端按新状态给出正确文案）。
+ *
+ * 每档只说用户真正缺的那一步：
+ * - 「从没配过」说 token，不说「已关闭」——用户没关过任何东西；
+ * - 「用户关掉了」与「用户从没动过」是两句不同的话，不得合并。
+ */
+export function discogsStateHint(
+  state: DiscogsState | undefined,
+  hasKey: boolean,
+  t: (key: string) => string,
+): string {
+  switch (state) {
+    case "unconfigured":
+      return t("Discogs 还没有 token：填上个人 token 后才会用于刮削。");
+    case "default_off":
+      return t("Discogs 默认关闭：勾选「启用」后才会用于刮削。");
+    case "disabled":
+      return t("Discogs 已在设置中关闭：勾选「启用」后才会用于刮削。");
+    case "enabled":
+      return t("Discogs 已启用，会用于刮削。");
+    default:
+      // 后端还没给状态（旧版本）时按有没有凭据兜底，不编造「已关闭」。
+      return hasKey
+        ? t("Discogs 已启用，会用于刮削。")
+        : t("Discogs 还没有 token：填上个人 token 后才会用于刮削。");
+  }
+}
+
 /** 一条配置项（界面配置 > 环境变量 > 默认）。 */
 export interface ConfigItem {
   key: string;
@@ -1502,6 +1541,8 @@ export const discogsApi = {
       key_hint: string;
       source: "env" | "db";
       rate_limit: string;
+      /** 四档状态（#338）：unconfigured / disabled / default_off / enabled */
+      state: DiscogsState;
     }>("/api/discogs/config"),
   save: (enabled: boolean, token: string) =>
     api<{ ok: boolean }>("/api/discogs/config", {

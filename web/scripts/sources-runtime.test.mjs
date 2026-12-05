@@ -179,3 +179,48 @@ test("#496 凭据：两条凭据的说明各说各的名字，不能串到一起
   assert.match(dgMissing.summary, new RegExp(dgLabel));
   assert.doesNotMatch(dgMissing.summary, /AcoustID/);
 });
+
+/**
+ * #338：数据源页按 Discogs 的四档状态给不同文案。
+ *
+ * 关键一条：**「用户显式关掉了」与「用户从没动过开关」必须两句不同的话**——
+ * 合并成一句「已在设置中关闭」就是在替用户编造他没做过的操作。
+ */
+test("#338 状态：没配过说 token，不说「已关闭」", () => {
+  const client = require(compileClient());
+  const hint = client.discogsStateHint("unconfigured", false, t);
+  assert.match(hint, /token/, "没配过要告诉用户缺的是 token");
+  assert.doesNotMatch(hint, /关闭/, "用户没关过任何东西，不得说成「关闭」");
+});
+
+test("#338 状态：默认关闭与用户关掉了是两句不同的话", () => {
+  const client = require(compileClient());
+  const def = client.discogsStateHint("default_off", true, t);
+  const dis = client.discogsStateHint("disabled", true, t);
+  assert.match(def, /默认关闭/, "从没动过开关要说「默认关闭」");
+  assert.match(dis, /已在设置中关闭/, "用户关掉了要说「已在设置中关闭」");
+  assert.notEqual(def, dis, "两档不得说成同一句话");
+  assert.doesNotMatch(def, /已在设置中关闭/, "默认关闭不得沿用「已关闭」的说法");
+});
+
+test("#338 状态：可用时说明它会用于刮削", () => {
+  const client = require(compileClient());
+  const hint = client.discogsStateHint("enabled", true, t);
+  assert.match(hint, /已启用/);
+  assert.doesNotMatch(hint, /关闭/, "可用时不得出现「关闭」");
+});
+
+test("#338 状态：四档文案两两不同", () => {
+  const client = require(compileClient());
+  const hints = ["unconfigured", "default_off", "disabled", "enabled"].map((s) =>
+    client.discogsStateHint(s, true, t),
+  );
+  assert.equal(new Set(hints).size, 4, `四档必须四句不同的话：${JSON.stringify(hints)}`);
+});
+
+test("#338 状态：后端没给状态时不编造「已关闭」", () => {
+  const client = require(compileClient());
+  const hint = client.discogsStateHint(undefined, true, t);
+  assert.doesNotMatch(hint, /关闭/, "没有状态就不许替用户断言他关掉了");
+  assert.match(hint, /token|已启用/);
+});
