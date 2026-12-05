@@ -16,6 +16,8 @@ import {
   groupLabel,
   keepMember,
   reclaimableBytes,
+  ignoredEntryVisible,
+  canRestoreIgnored,
   type DupGroupLike,
   type DupKind,
   type DupMember,
@@ -87,6 +89,32 @@ export function DuplicatesPage() {
       setMsg(t("已标记为不重复：这一组不会再出现在列表里。", lang));
     } catch (e) {
       setMsg(e instanceof ApiError ? t("标记失败（HTTP {status}）", lang).replace("{status}", String(e.status)) : t("标记失败：后端不可达", lang));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  /**
+   * 撤销「不重复」（#571 第 6 条）：恢复全部被隐藏的组。
+   *
+   * 只清展示偏好，不碰文件与曲目；恢复后重新拉列表，用户能立刻看到那些组回来了。
+   * 目前只提供「全部恢复」——界面拿到的只有条数，没有逐组键，凭猜测逐组恢复更糟。
+   */
+  async function restoreIgnored() {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const r = await duplicatesApi.restore();
+      setSelected(null);
+      await q.refetch();
+      void qc.invalidateQueries({ queryKey: ["library-counts"] });
+      setMsg(t("已恢复 {n} 组，重复列表已重新出现。", { n: String(r.removed) }, lang));
+    } catch (e) {
+      setMsg(
+        e instanceof ApiError
+          ? t("恢复失败（HTTP {status}）", lang).replace("{status}", String(e.status))
+          : t("恢复失败：后端不可达", lang),
+      );
     } finally {
       setBusy(false);
     }
@@ -224,6 +252,27 @@ export function DuplicatesPage() {
           {(kind === "exact" || kind === "acoustic") && (
             <div className="side-note" data-testid="duplicates-fp-hint">
               {t("这一档靠指纹判定：指纹还没算完时这里会偏少，点右上「按指纹重扫」补齐。", lang)}
+            </div>
+          )}
+
+          {/* #571 第 6 条：标记「不重复」的组被后端过滤掉了，界面必须主动说一句
+              「N 组已忽略」，并给一条回头路——否则用户只能以为数据丢了。 */}
+          {ignoredEntryVisible(q.data?.ignored_total) && (
+            <div className="side-note dup-ignored" data-testid="duplicates-ignored" role="status">
+              <span data-testid="duplicates-ignored-total">
+                {t("已忽略 {n} 组", { n: String(q.data?.ignored_total ?? 0) }, lang)}
+              </span>
+              {" · "}
+              <span>{t("标过「不重复」的组不再出现在列表里；恢复后它们会重新出现。", lang)}</span>
+              <button
+                className="btn btn-ghost"
+                data-testid="duplicates-ignored-restore"
+                disabled={!canRestoreIgnored(q.data?.ignored_total, { readOnly, busy })}
+                title={readOnly ? t("当前为只读模式", lang) : undefined}
+                onClick={() => void restoreIgnored()}
+              >
+                {t("恢复全部", lang)}
+              </button>
             </div>
           )}
 

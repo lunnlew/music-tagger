@@ -4,10 +4,12 @@ import assert from "node:assert/strict";
 import {
   DUP_KIND_ORDER,
   buildBuckets,
+  canRestoreIgnored,
   diffMembers,
   filterGroups,
   formatBytes,
   groupLabel,
+  ignoredEntryVisible,
   keepMember,
   keysToIgnore,
   reclaimableBytes,
@@ -170,4 +172,21 @@ test("#491 标记不重复提交的是组键，且过滤掉空键", () => {
     "exact:1,2",
     "meta:3,4",
   ]);
+});
+
+test("#571 「已忽略 N 组」入口只在真的有忽略项时出现", () => {
+  assert.equal(ignoredEntryVisible(0), false, "0 组没有东西可恢复，入口不该占地方");
+  assert.equal(ignoredEntryVisible(null), false, "未知 ≠ 0：接口失败时不显示入口");
+  assert.equal(ignoredEntryVisible(undefined), false);
+  assert.equal(ignoredEntryVisible(-1), false, "负数不是有效计数");
+  assert.equal(ignoredEntryVisible(Number.NaN), false);
+  assert.equal(ignoredEntryVisible(3), true, "标过 3 组就要说出来并给回头路");
+});
+
+test("#571 「恢复全部」在只读/忙碌/无忽略项时不可点", () => {
+  const on = { readOnly: false, busy: false };
+  assert.equal(canRestoreIgnored(2, on), true);
+  assert.equal(canRestoreIgnored(2, { ...on, readOnly: true }), false, "只读挂载必须提前禁用");
+  assert.equal(canRestoreIgnored(2, { ...on, busy: true }), false, "写操作在跑时不接第二次");
+  assert.equal(canRestoreIgnored(0, on), false, "没有可恢复项时不显示可点按钮");
 });

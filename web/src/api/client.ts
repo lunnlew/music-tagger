@@ -1199,6 +1199,15 @@ export const duplicatesApi = {
       method: "POST",
       body: JSON.stringify({ keys }),
     }),
+  /**
+   * 撤销「不重复」（#571 第 6 条）：把组键从忽略清单里删掉，组重新回到列表。
+   * 传空数组 = 全部恢复（界面的「恢复全部」入口）；与标记对称，只动偏好不动文件。
+   */
+  restore: (keys: string[] = []) =>
+    api<{ ok: boolean; removed: number }>("/api/duplicates/restore", {
+      method: "POST",
+      body: JSON.stringify({ keys }),
+    }),
 };
 
 // reviewApi 与 review_item 表已删除（Q9 裁决 / SPEC-migrate-accept-semantics）：

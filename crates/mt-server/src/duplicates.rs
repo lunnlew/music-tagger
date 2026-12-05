@@ -388,6 +388,44 @@ pub fn ignore(conn: &Connection, keys: &[String]) -> rusqlite::Result<usize> {
     Ok(cur.len() - before)
 }
 
+/// 撤销「标记为不重复」：把这些组键从忽略列表里删掉，让它们重新回到列表。
+///
+/// 空 `keys` = 清空全部（界面「全部恢复」入口）。为什么允许清空：忽略标记只是
+/// 「这次别提示我」的展示偏好，不碰任何文件与曲目；恢复全部最坏只是重复列表重新出现，
+/// 完全可逆，不需要二次确认。
+///
+/// 返回本次真正删掉的条数：不存在的键不算（调用方据此区分「恢复了」与「本来就没标」）。
+pub fn unignore(conn: &Connection, keys: &[String]) -> rusqlite::Result<usize> {
+    let cur = ignored(conn);
+    if cur.is_empty() {
+        return Ok(0);
+    }
+    let before = cur.len();
+    let next: Vec<String> = if keys.is_empty() {
+        Vec::new()
+    } else {
+        cur.into_iter()
+            .filter(|k| !keys.iter().any(|x| x.trim() == k))
+            .collect()
+    };
+    let removed = before - next.len();
+    if removed == 0 {
+        return Ok(0);
+    }
+    if next.is_empty() {
+        // 清空时删行而不是写 `[]`：偏好表里不留「空列表」这种半状态。
+        conn.execute("DELETE FROM preference WHERE key=?1", params![IGNORE_KEY])?;
+        return Ok(removed);
+    }
+    let json = serde_json::to_string(&next).unwrap_or_else(|_| "[]".into());
+    conn.execute(
+        "INSERT INTO preference (key, value, updated_at) VALUES (?1, ?2, unixepoch())
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+        params![IGNORE_KEY, json],
+    )?;
+    Ok(removed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -550,6 +588,63 @@ mod tests {
             list.contains(&"acoustic:3,4".to_string()),
             "应存去空格后的键"
         );
+        drop(conn);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #571 第 6 条：`ignore` 只追加不撤销会让偏好键无界增长，用户也没有回头路。
+    /// `unignore` 必须**只删点名的键**，并支持「全部恢复」（空 keys）。
+    #[test]
+    fn unignore_removes_only_named_keys_and_can_clear_all() {
+        let (dir, conn) = temp_db("mt-dup-unignore");
+        assert_eq!(
+            unignore(&conn, &["exact:1,2".to_string()]).unwrap(),
+            0,
+            "没有标记时撤销是空操作，不得写任何偏好行"
+        );
+
+        ignore(
+            &conn,
+            &[
+                "exact:1,2".to_string(),
+                "acoustic:3,4".to_string(),
+                "meta:5,6".to_string(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(ignored(&conn).len(), 3);
+
+        assert_eq!(
+            unignore(&conn, &["acoustic:3,4".to_string()]).unwrap(),
+            1,
+            "只删点名的键"
+        );
+        assert_eq!(
+            ignored(&conn),
+            vec!["exact:1,2".to_string(), "meta:5,6".to_string()],
+            "其它标记必须原样保留（不能整表覆盖）"
+        );
+        assert_eq!(
+            unignore(&conn, &["not-there".to_string()]).unwrap(),
+            0,
+            "不存在的键不算删除"
+        );
+
+        assert_eq!(
+            unignore(&conn, &[]).unwrap(),
+            2,
+            "空 keys = 全部恢复（界面「全部恢复」入口）"
+        );
+        assert_eq!(ignored(&conn), Vec::<String>::new(), "清空后一条不剩");
+        // 清空写的是删行：偏好表里不留 `[]` 这种半状态，界面读到的就是「没标过」。
+        let row: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM preference WHERE key=?1",
+                params![IGNORE_KEY],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(row, 0, "全部恢复后不留空列表行");
         drop(conn);
         let _ = std::fs::remove_dir_all(dir);
     }

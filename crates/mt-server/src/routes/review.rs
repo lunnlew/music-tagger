@@ -54,6 +54,13 @@ pub(crate) struct IgnoreDuplicatesReq {
     keys: Vec<String>,
 }
 
+#[derive(Debug, Deserialize)]
+pub(crate) struct RestoreDuplicatesReq {
+    /// 要恢复的组键；空数组（或省略）= 全部恢复（界面的「全部恢复」入口）。
+    #[serde(default)]
+    keys: Vec<String>,
+}
+
 /// 「标记为不重复」（#491 验收 2）：只写一个偏好键，不动任何文件与曲目。
 ///
 /// 为什么不是「写入某张表」：这是用户对**这一组**的判断，不是曲目的属性；
@@ -68,6 +75,24 @@ pub(crate) async fn api_duplicates_ignore(
     let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     match duplicates::ignore(&conn, &req.keys) {
         Ok(n) => Json(serde_json::json!({ "ok": true, "added": n })).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+/// 撤销「标记为不重复」（#571 第 6 条）：把组键从忽略列表里删掉，组重新回到列表。
+///
+/// 与「标记」对称：只动展示偏好，不动文件、不动曲目、不碰标签；空 keys = 全部恢复。
+/// 界面上「已忽略 N 组 · 恢复」就是这里的入口——忽略不能只加不撤。
+pub(crate) async fn api_duplicates_restore(
+    State(st): State<AppState>,
+    Json(req): Json<RestoreDuplicatesReq>,
+) -> Response {
+    if st.read_only {
+        return api_err(StatusCode::FORBIDDEN, 3, "当前为只读模式，拒绝写入");
+    }
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+    match duplicates::unignore(&conn, &req.keys) {
+        Ok(n) => Json(serde_json::json!({ "ok": true, "removed": n })).into_response(),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     }
 }
@@ -157,6 +182,25 @@ mod tests {
         crate::routes::build(st.clone())
             .oneshot(
                 axum::http::Request::post("/api/duplicates")
+                    .header("authorization", "Bearer t")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    }
+
+    /// 撤销「标记为不重复」：`{}` = 全部恢复（与界面「全部恢复」同一个入口）。
+    async fn post_restore(st: &AppState, keys: &[&str]) -> Response {
+        let body = if keys.is_empty() {
+            "{}".to_string()
+        } else {
+            serde_json::json!({ "keys": keys }).to_string()
+        };
+        crate::routes::build(st.clone())
+            .oneshot(
+                axum::http::Request::post("/api/duplicates/restore")
                     .header("authorization", "Bearer t")
                     .header("content-type", "application/json")
                     .body(Body::from(body))
@@ -354,6 +398,104 @@ mod tests {
             );
         }
         assert_eq!(after["ignored_total"].as_i64(), Some(5));
+    }
+
+    /// #571 第 6 条：忽略不能只加不撤。
+    ///
+    /// 用户标错一组「不重复」后，唯一出路是这个接口；它必须让组**重新出现在列表里**
+    /// （不是只删偏好行），并把 `ignored_total` 一起落回——否则界面会继续写「已忽略 1 组」。
+    #[tokio::test]
+    async fn ignored_group_can_be_restored() {
+        let st = state(false);
+        seed(&st);
+        let before = get_dups(&st).await;
+        let key = before["exact"][0]["key"]
+            .as_str()
+            .expect("组键")
+            .to_string();
+
+        assert_eq!(
+            post_ignore(&st, &[key.as_str()]).await.status(),
+            StatusCode::OK
+        );
+        let ignored = get_dups(&st).await;
+        assert!(ignored["exact"].as_array().unwrap().is_empty());
+        assert_eq!(ignored["ignored_total"].as_i64(), Some(1));
+
+        let res = post_restore(&st, &[key.as_str()]).await;
+        assert_eq!(res.status(), StatusCode::OK, "恢复应成功");
+        let body = to_bytes(res.into_body(), 100_000).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["removed"].as_i64(), Some(1), "应报告真正删掉的条数");
+
+        let after = get_dups(&st).await;
+        assert_eq!(
+            after["exact"].as_array().unwrap().len(),
+            1,
+            "恢复后这一组必须回到列表（用户要能再看到它）：{after:?}"
+        );
+        assert_eq!(
+            after["ignored_total"].as_i64(),
+            Some(0),
+            "已忽略计数要跟着落回 0，否则界面还在说「已忽略 1 组」"
+        );
+
+        // 幂等：已经恢复过的键再恢复一次是空操作，不报错、不复活别的标记。
+        let again = post_restore(&st, &[key.as_str()]).await;
+        assert_eq!(again.status(), StatusCode::OK);
+        let body = to_bytes(again.into_body(), 100_000).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["removed"].as_i64(), Some(0), "重复恢复不重复计数");
+    }
+
+    /// 「全部恢复」：空 keys 清空整张忽略清单（界面上「已忽略 N 组 · 恢复」）。
+    #[tokio::test]
+    async fn restore_all_clears_every_ignored_group() {
+        let st = state(false);
+        seed(&st);
+        let before = get_dups(&st).await;
+        let exact = before["exact"][0]["key"].as_str().unwrap().to_string();
+        let meta = before["groups"][0]["key"].as_str().unwrap().to_string();
+        assert_eq!(
+            post_ignore(&st, &[exact.as_str(), meta.as_str()])
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(get_dups(&st).await["ignored_total"].as_i64(), Some(2));
+
+        let res = post_restore(&st, &[]).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = to_bytes(res.into_body(), 100_000).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["removed"].as_i64(), Some(2), "全部恢复要一次清干净");
+
+        let after = get_dups(&st).await;
+        assert_eq!(after["ignored_total"].as_i64(), Some(0));
+        assert_eq!(
+            after["exact"].as_array().unwrap().len() + after["groups"].as_array().unwrap().len(),
+            3,
+            "被标过的组全部回来（1 组确定重复 + 3 组疑似重复里被标的那组）：{after:?}"
+        );
+    }
+
+    /// 只读挂载：恢复也是写（改偏好），必须 403 且一条标记都不许丢。
+    #[tokio::test]
+    async fn restore_is_forbidden_in_read_only_mode() {
+        let st = state(true);
+        seed(&st);
+        {
+            let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+            crate::duplicates::ignore(&conn, &["exact:1,2".to_string()]).unwrap();
+        }
+        let res = post_restore(&st, &["exact:1,2"]).await;
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(
+            crate::duplicates::ignored(&conn),
+            vec!["exact:1,2".to_string()],
+            "只读模式下恢复必须被拒绝，且标记原样保留"
+        );
     }
 }
 
