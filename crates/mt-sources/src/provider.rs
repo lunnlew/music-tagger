@@ -74,19 +74,77 @@ pub struct SourceCandidate {
     pub raw: serde_json::Value,
 }
 
+/// 源在清单里的状态（#338 选项 A：四态可区分）。
+///
+/// 旧模型只有 `enabled: bool` + 一句 `unavailable_reason`，于是
+/// 「用户显式关掉」与「开关还停在默认位置（用户从没动过）」被折成同一句
+/// 「已在设置中关闭」——那是在替用户编造他没做过的操作。
+/// 这里把状态升成一等枚举，清单与界面都能据此如实区分四档。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceState {
+    /// 需要凭据但没配（缺 token / key）。
+    Unconfigured,
+    /// 用户**显式**关掉了。
+    Disabled,
+    /// 开关停在默认位置——用户从没动过它（不是他关的）。
+    DefaultOff,
+    /// 可用。
+    Enabled,
+}
+
+impl SourceState {
+    /// API 契约里的稳定字符串（前端按它分档，不解析文案）。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SourceState::Unconfigured => "unconfigured",
+            SourceState::Disabled => "disabled",
+            SourceState::DefaultOff => "default_off",
+            SourceState::Enabled => "enabled",
+        }
+    }
+
+    /// 是否可用：只有 `Enabled` 可用（其余三档都不可用）。
+    pub fn is_enabled(self) -> bool {
+        matches!(self, SourceState::Enabled)
+    }
+
+    /// 不可用原因（给设置页显示）；可用时为 `None`。
+    ///
+    /// 文案必须说清「用户到底动没动过开关」：
+    /// 「已在设置中关闭」只对用户显式关掉的情形成立，
+    /// 默认位置要说成「默认关闭」，否则就是在替用户编造操作。
+    pub fn reason(self, d: &SourceDescriptor) -> Option<String> {
+        match self {
+            SourceState::Enabled => None,
+            SourceState::Unconfigured => Some(if d.requires_key {
+                format!("未配置 {} token", d.name)
+            } else {
+                format!("{} 不可用", d.name)
+            }),
+            SourceState::Disabled => Some(format!("{} 已在设置中关闭", d.name)),
+            SourceState::DefaultOff => Some(format!("{} 默认关闭（可在设置中开启）", d.name)),
+        }
+    }
+}
+
 // ---------------------------------------------------------------- trait
 
 /// 元数据源。
 pub trait MetadataSource: Send + Sync {
     fn descriptor(&self) -> &'static SourceDescriptor;
+    /// 源当前的状态（默认可用）。四态可区分（#338）。
+    fn state(&self) -> SourceState {
+        SourceState::Enabled
+    }
     /// 是否可用（未启用 / 无 key 时为 false）
     fn enabled(&self) -> bool {
-        true
+        self.state().is_enabled()
     }
     fn search(&self, q: &SearchQuery) -> Result<Vec<SourceCandidate>, SourceError>;
     /// 不可用时给出明确原因（给设置页显示）
     fn unavailable_reason(&self) -> Option<String> {
-        None
+        self.state().reason(self.descriptor())
     }
 }
 
@@ -138,6 +196,9 @@ type ClientFactory = Box<dyn Fn() -> Box<dyn HttpGet> + Send + Sync>;
 pub struct MusicBrainzSource {
     make_client: ClientFactory,
     base: String,
+    /// 设置页的开关：用户在 `/api/sources` 关掉 MB 后，清单必须如实报不可用
+    /// （#338：以前这里恒为「可用」，清单在替用户说谎）。
+    enabled: bool,
 }
 
 impl MusicBrainzSource {
@@ -146,6 +207,7 @@ impl MusicBrainzSource {
         Self {
             make_client: Box::new(f),
             base: "https://musicbrainz.org".to_string(),
+            enabled: true,
         }
     }
 
@@ -153,11 +215,25 @@ impl MusicBrainzSource {
         self.base = base;
         self
     }
+
+    /// 注入用户在设置页保存的启用状态（默认启用）。
+    pub fn with_enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
 }
 
 impl MetadataSource for MusicBrainzSource {
     fn descriptor(&self) -> &'static SourceDescriptor {
         &MUSICBRAINZ_DESCRIPTOR
+    }
+
+    fn state(&self) -> SourceState {
+        if self.enabled {
+            SourceState::Enabled
+        } else {
+            SourceState::Disabled
+        }
     }
 
     fn search(&self, q: &SearchQuery) -> Result<Vec<SourceCandidate>, SourceError> {
@@ -230,8 +306,12 @@ pub struct DiscogsSource {
     make_client: ClientFactory,
     base: String,
     token: Option<String>,
-    /// 设置页的开关：关掉后即使留有 token 也不能显示为可用。
-    enabled: bool,
+    /// 设置页开关的**三态**（#338）：
+    /// `Some(true/false)` = 用户显式开/关；`None` = 用户从没动过（停在默认位置）。
+    ///
+    /// 旧模型是 `enabled: bool`，「从没动过」在写库那一刻就被折成了 `false`，
+    /// 于是清单只能说「已在设置中关闭」——替用户编造了一次他没做过的操作。
+    switch: Option<bool>,
 }
 
 impl DiscogsSource {
@@ -240,7 +320,7 @@ impl DiscogsSource {
             make_client: Box::new(f),
             base: "https://api.discogs.com".to_string(),
             token: None,
-            enabled: true,
+            switch: None,
         }
     }
 
@@ -249,9 +329,14 @@ impl DiscogsSource {
         self
     }
 
-    /// 注入用户在设置页保存的启用状态（默认启用）。
-    pub fn with_enabled(mut self, enabled: bool) -> Self {
-        self.enabled = enabled;
+    /// 注入用户在设置页保存的启用状态（= 显式开/关）。
+    pub fn with_enabled(self, enabled: bool) -> Self {
+        self.with_switch(Some(enabled))
+    }
+
+    /// 注入开关的三态：`None` = 用户从没动过开关（默认位置）。
+    pub fn with_switch(mut self, switch: Option<bool>) -> Self {
+        self.switch = switch;
         self
     }
 }
@@ -261,19 +346,16 @@ impl MetadataSource for DiscogsSource {
         &DISCOGS_DESCRIPTOR
     }
 
-    fn enabled(&self) -> bool {
-        self.enabled && self.token.is_some()
-    }
-
-    fn unavailable_reason(&self) -> Option<String> {
+    fn state(&self) -> SourceState {
         // 没 key 才是新装用户的真实阻塞原因；开关关闭只在「有 key 但被关掉」时
         // 才更贴切，否则会把从未配置过的 Discogs 说成用户主动关闭。
         if self.token.is_none() {
-            Some("未配置 Discogs token".to_string())
-        } else if !self.enabled {
-            Some("Discogs 已在设置中关闭".to_string())
-        } else {
-            None
+            return SourceState::Unconfigured;
+        }
+        match self.switch {
+            Some(true) => SourceState::Enabled,
+            Some(false) => SourceState::Disabled,
+            None => SourceState::DefaultOff,
         }
     }
 
@@ -367,6 +449,9 @@ pub struct ProviderStatus {
     pub descriptor: &'static SourceDescriptor,
     pub enabled: bool,
     pub unavailable_reason: Option<String>,
+    /// 四态状态（#338）：`enabled` 与 `unavailable_reason` 都由它派生，
+    /// 清单与界面据此区分「显式关闭」与「默认关闭」。
+    pub state: SourceState,
 }
 
 /// 源注册表 + 健康状态。
@@ -451,8 +536,11 @@ impl SourceRegistry {
             .iter()
             .map(|s| ProviderStatus {
                 descriptor: s.descriptor(),
+                // enabled / unavailable_reason 走 trait 的默认实现（由 state 派生），
+                // 适配器要自定义文案时仍可覆盖——但覆盖后必须让 state 与之一致。
                 enabled: s.enabled(),
                 unavailable_reason: s.unavailable_reason(),
+                state: s.state(),
             })
             .collect()
     }
@@ -683,6 +771,14 @@ mod tests {
             &DEFAULT_OFF_DESCRIPTOR
         }
 
+        fn state(&self) -> SourceState {
+            if self.enabled {
+                SourceState::Enabled
+            } else {
+                SourceState::DefaultOff
+            }
+        }
+
         fn enabled(&self) -> bool {
             self.enabled
         }
@@ -738,6 +834,86 @@ mod tests {
         assert_eq!(statuses[2].descriptor.id, "fake-default-off");
     }
 
+    /// issue #338（选项 A）：四档状态与各自的原因文案。
+    ///
+    /// 这一层是清单的**词表**：文案错一句，界面就会替用户说错话
+    /// （旧文案把「用户从没动过开关」说成「已在设置中关闭」）。
+    #[test]
+    fn source_state_four_states_are_distinguishable_with_truthful_reasons() {
+        let d = &DISCOGS_DESCRIPTOR;
+        // 可用：没有原因。
+        assert_eq!(SourceState::Enabled.as_str(), "enabled");
+        assert!(SourceState::Enabled.is_enabled());
+        assert_eq!(SourceState::Enabled.reason(d), None);
+
+        // 缺凭据：说清缺的是 token。
+        assert_eq!(SourceState::Unconfigured.as_str(), "unconfigured");
+        assert!(!SourceState::Unconfigured.is_enabled());
+        assert_eq!(
+            SourceState::Unconfigured.reason(d).as_deref(),
+            Some("未配置 Discogs token")
+        );
+
+        // 用户显式关掉：说「已在设置中关闭」（这次用户确实做过）。
+        assert_eq!(SourceState::Disabled.as_str(), "disabled");
+        assert!(!SourceState::Disabled.is_enabled());
+        assert_eq!(
+            SourceState::Disabled.reason(d).as_deref(),
+            Some("Discogs 已在设置中关闭")
+        );
+
+        // 从没动过：不能说「已关闭」——那是在编造用户没做过的操作。
+        assert_eq!(SourceState::DefaultOff.as_str(), "default_off");
+        assert!(!SourceState::DefaultOff.is_enabled());
+        assert_eq!(
+            SourceState::DefaultOff.reason(d).as_deref(),
+            Some("Discogs 默认关闭（可在设置中开启）")
+        );
+
+        // 四档两两不同：状态串与原因文案都不能撞车。
+        let all = [
+            SourceState::Unconfigured,
+            SourceState::Disabled,
+            SourceState::DefaultOff,
+            SourceState::Enabled,
+        ];
+        for i in 0..all.len() {
+            for j in (i + 1)..all.len() {
+                assert_ne!(all[i].as_str(), all[j].as_str(), "状态串必须两两不同");
+                assert_ne!(all[i].reason(d), all[j].reason(d), "原因文案必须两两不同");
+            }
+        }
+    }
+
+    /// issue #338：Discogs 适配器的开关三态 → 四档状态。
+    /// 「用户从没动过」与「用户显式关掉」必须落到不同状态。
+    #[test]
+    fn discogs_adapter_maps_switch_tri_state_to_source_state() {
+        let tok = Some("a-real-looking-token".to_string());
+        let mk = |token: Option<String>, switch: Option<bool>| {
+            DiscogsSource::with_factory(|| Box::new(FakeClient::new()))
+                .with_token(token)
+                .with_switch(switch)
+        };
+        // 缺 token：无论开关在哪一档，都是「缺凭据」。
+        assert_eq!(mk(None, Some(true)).state(), SourceState::Unconfigured);
+        assert_eq!(mk(None, None).state(), SourceState::Unconfigured);
+        // 有 token：开关三态 → 三档状态。
+        assert_eq!(mk(tok.clone(), Some(true)).state(), SourceState::Enabled);
+        assert_eq!(mk(tok.clone(), Some(false)).state(), SourceState::Disabled);
+        assert_eq!(mk(tok.clone(), None).state(), SourceState::DefaultOff);
+        // 可用性与原因由状态派生，适配器不再各写各的。
+        let off = mk(tok.clone(), None);
+        assert!(!off.enabled());
+        assert_eq!(
+            off.unavailable_reason().as_deref(),
+            Some("Discogs 默认关闭（可在设置中开启）")
+        );
+        let on = mk(tok.clone(), Some(true));
+        assert!(on.enabled());
+        assert_eq!(on.unavailable_reason(), None);
+    }
+
     /// 测试内的派发 seam：只读 `provider_statuses()` 的 enabled 决定要不要 search。
     /// 残留差异：`SourceRegistry` 目前只有状态查询（M1 纯重构，没有 trait-object
     /// 派发方法），所以这里用受控 fake 模拟派发；生产侧的零请求门闩在 mt-server
@@ -780,58 +956,78 @@ mod tests {
         );
     }
 
-    /// issue #103 追加（现状钉住，**不是**期望行为）：
-    /// 适配器 `DiscogsSource` 只有**两种**不可用形态：「没 token」与「开关关掉」。
-    /// 它给不出第三种形态，于是 route 层也就无法把「三类状态」分开
-    /// （见 `crates/mt-server/src/routes/config.rs` 的对应 characterization 用例）。
+    /// issue #338（选项 A）：适配器给出**三种**互不相同的不可用形态。
     ///
     /// 这里断言的是**真实适配器**，不是测试自造的 fake：fake 能编出任意文案
     /// （仓库里既有的 `provider_statuses_preserve_default_off_and_reason` 就是
     /// 拿 fake 冒充「默认关闭」的），证明不了生产上真实存在哪些形态。
+    ///
+    /// 三种形态：
+    /// - 没 token → `unconfigured`（「未配置 Discogs token」）；
+    /// - 有 token + 用户显式关掉 → `disabled`（「Discogs 已在设置中关闭」）；
+    /// - 有 token + 用户**从没动过**开关 → `default_off`（「Discogs 默认关闭（可在设置中开启）」）。
     #[test]
-    fn discogs_adapter_pins_only_two_unavailable_shapes() {
-        let status_of = |token: Option<&str>, enabled: bool| {
+    fn discogs_adapter_distinguishes_three_unavailable_shapes() {
+        let status_of = |token: Option<&str>, switch: Option<bool>| {
             let mut reg = SourceRegistry::new();
             reg.register(Box::new(
                 DiscogsSource::with_factory(|| Box::new(FakeClient::new()))
                     .with_token(token.map(str::to_string))
-                    .with_enabled(enabled),
+                    .with_switch(switch),
             ));
             reg.provider_statuses().remove(0)
         };
 
         // 未配置 key（开关开着也没 token）。
-        let no_key = status_of(None, true);
+        let no_key = status_of(None, Some(true));
         assert!(!no_key.enabled, "没 token 必须报不可用");
+        assert_eq!(no_key.state, SourceState::Unconfigured);
         assert_eq!(
             no_key.unavailable_reason.as_deref(),
             Some("未配置 Discogs token")
         );
 
         // 显式关闭（有 token，开关被关掉）。
-        let off = status_of(Some("tok-shape-probe"), false);
+        let off = status_of(Some("tok-shape-probe"), Some(false));
         assert!(!off.enabled, "开关关掉必须报不可用");
+        assert_eq!(off.state, SourceState::Disabled);
         assert_eq!(
             off.unavailable_reason.as_deref(),
             Some("Discogs 已在设置中关闭")
         );
 
+        // 从没动过开关（有 token，开关行从未写过）。
+        let never_touched = status_of(Some("tok-shape-probe"), None);
+        assert!(!never_touched.enabled, "停在默认位置也不可用");
+        assert_eq!(never_touched.state, SourceState::DefaultOff);
+        assert_eq!(
+            never_touched.unavailable_reason.as_deref(),
+            Some("Discogs 默认关闭（可在设置中开启）"),
+            "用户从没动过开关，不能说成「已在设置中关闭」"
+        );
+
         // 开关打开且有 token。
-        let on = status_of(Some("tok-shape-probe"), true);
+        let on = status_of(Some("tok-shape-probe"), Some(true));
         assert!(on.enabled, "开关打开且有 token 必须报可用");
+        assert_eq!(on.state, SourceState::Enabled);
         assert_eq!(on.unavailable_reason, None);
 
-        // 不可用形态去重后只有两种：清单没有第三种文案可以给「从没配过」。
+        // 三种不可用形态去重后必须仍是三种：清单得给得出第三种文案。
         let mut reasons: Vec<&str> = vec![
             no_key.unavailable_reason.as_deref().unwrap_or(""),
             off.unavailable_reason.as_deref().unwrap_or(""),
+            never_touched.unavailable_reason.as_deref().unwrap_or(""),
         ];
         reasons.sort_unstable();
         reasons.dedup();
         assert_eq!(
             reasons,
-            vec!["Discogs 已在设置中关闭", "未配置 Discogs token"],
-            "适配器只给得出这两种不可用形态；issue #103 要的第三种形态在生产上不存在"
+            vec![
+                "Discogs 已在设置中关闭",
+                "Discogs 默认关闭（可在设置中开启）",
+                "未配置 Discogs token",
+            ],
+            "三种不可用形态必须互不相同（#338 选项 A）"
         );
     }
 
