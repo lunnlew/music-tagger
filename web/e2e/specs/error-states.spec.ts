@@ -405,6 +405,8 @@ test.describe("Iter 1 [OL-32] 接口失败的可见结果", () => {
     // 失败不得伪装成空态：错误态出现，「还没有处理记录」与「复核队列为空」都不许出现
     await expect(tid(page, "review-resolved-error")).toBeVisible();
     await expect(tid(page, "review-resolved-error-retry")).toBeVisible();
+    // #587 R2：有状态码的服务端错误要如实报状态码，不能笼统说成「后端不可达」
+    await expect(tid(page, "review-resolved-error").locator(".t")).toContainText("HTTP 500");
     await expect(tid(page, "review-handled-empty")).toHaveCount(0);
     await expect(tid(page, "review-empty")).toHaveCount(0);
 
@@ -436,6 +438,78 @@ test.describe("Iter 1 [OL-32] 接口失败的可见结果", () => {
     await expect(tid(page, "review-handled-empty")).toHaveCount(0);
 
     await page.unroute(proposalsPattern).catch(() => {});
+    await page.unroute(resolvedPattern).catch(() => {});
+  });
+
+  // #587 R1：resolved 失败只属于「已处理」页签。若把它抬到页面级，用户在「全部」
+  // 页签下会看到整个复核队列被一条「已处理记录加载失败」顶掉——队列明明还能用。
+  test("[OL-32:review-resolved-scope] resolved 500 只影响「已处理」页签，不顶掉复核队列", async ({ page }) => {
+    const resolvedPattern = "**/api/scrape/resolved*";
+    await page.route("**/api/scrape/proposals*", emptyQueue);
+    await page.route(resolvedPattern, serverError);
+
+    await page.goto("/review");
+    await expectShell(page);
+
+    // 「全部」页签照常显示队列自己的结论（这里队列为空），不出现已处理的错误态
+    await expect(tid(page, "review-empty")).toBeVisible();
+    await expect(tid(page, "review-resolved-error")).toHaveCount(0);
+    await expect(tid(page, "review-handled-empty")).toHaveCount(0);
+
+    // 切到「已处理」才轮到它自己的错误态
+    await tid(page, "review-tab-handled").click();
+    await expect(tid(page, "review-resolved-error")).toBeVisible();
+
+    await page.unroute(resolvedPattern).catch(() => {});
+  });
+
+  // #587 R2：没有状态码（连不上）时说「后端不可达」，不许冒充 HTTP 状态。
+  test("[OL-32:review-handled-unreachable] resolved 连不上时错误态说「后端不可达」", async ({ page }) => {
+    const resolvedPattern = "**/api/scrape/resolved*";
+    await page.route("**/api/scrape/proposals*", emptyQueue);
+    await page.route(resolvedPattern, (route) => route.abort("failed"));
+
+    await page.goto("/review");
+    await expectShell(page);
+    await tid(page, "review-tab-handled").click();
+
+    await expect(tid(page, "review-resolved-error")).toBeVisible();
+    await expect(tid(page, "review-resolved-error").locator(".t")).toContainText("后端不可达");
+    await expect(tid(page, "review-resolved-error").locator(".t")).not.toContainText("HTTP");
+    await expect(tid(page, "review-handled-empty")).toHaveCount(0);
+
+    await page.unroute(resolvedPattern).catch(() => {});
+  });
+
+  // #587 R3：resolved 还在途时是「未知」，不是「没有记录」。
+  test("[OL-32:review-handled-loading] resolved 在途先给读取中，不说「还没有处理记录」", async ({ page }) => {
+    const resolvedPattern = "**/api/scrape/resolved*";
+    await page.route("**/api/scrape/proposals*", emptyQueue);
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route(resolvedPattern, async (route) => {
+      await gate;
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ items: [], total: 0 }),
+      });
+    });
+
+    await page.goto("/review");
+    await expectShell(page);
+    await tid(page, "review-tab-handled").click();
+
+    // 请求没回来：只能说「读取中」，不能说「还没有处理记录」
+    await expect(tid(page, "review-handled-loading")).toBeVisible();
+    await expect(tid(page, "review-handled-empty")).toHaveCount(0);
+
+    release();
+    await expect(tid(page, "review-handled-loading")).toBeHidden();
+    await expect(tid(page, "review-handled-empty")).toBeVisible();
+
     await page.unroute(resolvedPattern).catch(() => {});
   });
 });
