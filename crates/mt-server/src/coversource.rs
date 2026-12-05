@@ -488,12 +488,22 @@ pub fn group_candidates(
     }
     // CAA：albumsource 先重排/校验（近分或不匹配时 lookup 返回 None → 不请求 CAA），
     // fetch 只拿到选中发行的 MBID；失败或空结果都交给后面的 Discogs/iTunes。
-    let caa = mt_sources::CoverArtArchive::default();
-    let mut out: Vec<CoverCandidate> = caa_candidates_for_lookup(
-        crate::albumsource::lookup(conn, album, artist),
-        artist,
-        |mbid| caa.release_images(mbid).map_err(|e| e.to_string()),
-    );
+    //
+    // #102：运行时判断统一走 `config::source_enabled`（Scope 点名的 7 个源
+    // ——MB / AcoustID / Discogs / QQ / 网易云 / NFO / CAA——都要走同一个真值入口）。
+    // CAA 目前没有用户开关（统一判定里登记为始终可用），所以这一层今天不改变行为；
+    // 但调用点必须从这里过，将来给它加开关时才不会漏掉这条出网路径。
+    let mut out: Vec<CoverCandidate> =
+        if crate::config::source_enabled(conn, CAA_SOURCE_ID).unwrap_or(false) {
+            let caa = mt_sources::CoverArtArchive::default();
+            caa_candidates_for_lookup(
+                crate::albumsource::lookup(conn, album, artist),
+                artist,
+                |mbid| caa.release_images(mbid).map_err(|e| e.to_string()),
+            )
+        } else {
+            Vec::new()
+        };
 
     // Discogs：需要 token，没配会返回 None（静默跳过）。
     // 放在 CAA 之后、iTunes 之前：同为「这张发行自己的图」，但 CAA 跟 MB 发行更准。
@@ -941,6 +951,21 @@ mod tests {
             "discogs"
         );
         assert_eq!(proxy_source_for_cover_url("https://random.test/x.jpg"), "");
+    }
+
+    /// #102：CAA 的运行时判断必须走**统一判定**，且 CAA 在统一判定里**有登记**。
+    ///
+    /// 调用点用的是 `source_enabled(..).unwrap_or(false)`：一旦 CAA 从登记里漏掉，
+    /// 判定会返回 `None` → 按「关」处理 → 封面候选静默少一条来源，
+    /// 用户看不到任何报错（只是封面变少）。所以这条登记本身要有守护。
+    #[test]
+    fn caa_runtime_judgment_is_the_unified_one_and_caa_is_registered() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        assert_eq!(
+            crate::config::source_enabled(&conn, CAA_SOURCE_ID),
+            Some(true),
+            "CAA 必须在统一判定里登记（当前无用户开关＝始终可用）"
+        );
     }
 
     /// CAA 必须拿到「重排校验后选中」的 MB release id，而不是搜索首条。
