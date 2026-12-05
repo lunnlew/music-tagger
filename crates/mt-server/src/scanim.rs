@@ -623,6 +623,30 @@ fn write_tags_batch(
 ///
 /// `inserted` 收下这一批**真正新建**的 path_key。标签阶段据此把这些曲目只算进
 /// 「新增」一次，不再重复记成「未变」（#481 现象 2：16 首的库报出 新增 2 + 未变 16）。
+/// 补一次 `file_size` / `mtime`（只在缺失时写）。
+///
+/// 为什么需要它：服务端扫描为了不在 SMB 上「每文件一次网络往返」
+/// （实测 255ms/文件，9.5 万文件要 6.7 小时）默认不开 `fetch_metadata`，
+/// 于是 `track.file_size` 在真实扫描入库后**恒为 0**。重复文件页要按大小
+/// 做「建议保留」与「可回收体积」，读到 0 就会给用户相反的建议
+/// （把 20 MB 的标成副本、把 5 KB 的标成建议保留）。
+///
+/// 修在补标签这条路上而不是扫描遍历里：补标签本来就要打开每个文件读头尾，
+/// 顺手 stat 一次几乎不增加成本，也不会把「每文件一次往返」加回目录遍历。
+/// 只在 `file_size = 0` 时写，已正确的行不产生写事务。
+pub fn fill_file_meta(conn: &Connection, track_id: i64, size: u64, mtime: i64) -> bool {
+    if size == 0 {
+        return false;
+    }
+    conn.execute(
+        "UPDATE track SET file_size = ?2, mtime = CASE WHEN mtime = 0 THEN ?3 ELSE mtime END
+         WHERE id = ?1 AND file_size = 0",
+        params![track_id, size as i64, mtime],
+    )
+    .map(|n| n > 0)
+    .unwrap_or(false)
+}
+
 fn upsert_meta_batch(
     conn: &Connection,
     lib: i64,
@@ -824,6 +848,53 @@ mod tests {
             "标签阶段开始时 {rows} 行在库、应已 6 行（done={done} total={total}）——否则用户要等标签读完才看见数据"
         );
     }
+    /// `fill_file_meta`：只补「缺失」的大小，已有真实值不被覆盖。
+    ///
+    /// 背景（#491 验证轮 2 的阻塞项）：服务端扫描为了 SMB 性能不 stat，
+    /// `track.file_size` 入库后恒为 0；重复文件页据此算「可回收体积」与
+    /// 「建议保留」（无损 → 更大优先）会给出相反结论——把 5 KB 的标成
+    /// 「建议保留」、把 20 MB 的建议移进回收区。修复在补标签路径上顺手 stat，
+    /// 这条用例钉的就是那个写回谓词。
+    #[test]
+    fn fill_file_meta_only_fills_missing_size() {
+        let (dir, db) = env("fill-meta");
+        let conn = db.lock().unwrap_or_else(|e| e.into_inner());
+        conn.execute(
+            "INSERT INTO track (id, library_id, path_key, rel_path, file_size, mtime)
+             VALUES (1, 1, 'a', 'a.flac', 0, 0), (2, 1, 'b', 'b.flac', 5037, 0)",
+            [],
+        )
+        .unwrap();
+
+        assert!(
+            fill_file_meta(&conn, 1, 20_000, 1_700_000_000),
+            "file_size=0 的行必须被补上（否则界面显示 0 B、建议保留失效）"
+        );
+        let (size, mtime): (i64, i64) = conn
+            .query_row("SELECT file_size, mtime FROM track WHERE id = 1", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(size, 20_000);
+        assert_eq!(mtime, 1_700_000_000, "mtime 同时缺失时应一并补上");
+
+        assert!(
+            !fill_file_meta(&conn, 2, 999_999, 1),
+            "已有真实大小的行不该被覆盖（重复补标签不能改写事实）"
+        );
+        let size2: i64 = conn
+            .query_row("SELECT file_size FROM track WHERE id = 2", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(size2, 5037, "原值必须保留");
+
+        assert!(
+            !fill_file_meta(&conn, 1, 0, 1),
+            "stat 失败（size=0）时不能把 0 写回去"
+        );
+        drop(conn);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn import_creates_tracks_tags_and_versions() {
         let (dir, conn) = env("import");

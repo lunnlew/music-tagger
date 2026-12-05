@@ -1177,6 +1177,31 @@ pub async fn run_server_with_hooks(
                     for (id, rel, parsed) in rx {
                         match parsed {
                             Ok(r) => {
+                                // 扫描入库时为了 SMB 性能不 stat（`fetch_metadata=false`），
+                                // `track.file_size` 因此恒为 0。重复文件页按大小算
+                                // 「建议保留 / 可回收」会给出相反结论，所以在这里补一次：
+                                // 补标签本来就要打开这个文件读头尾，stat 几乎不增加成本，
+                                // 也不会把「每文件一次往返」加回目录遍历。
+                                if let Some((_, root, _)) = batch.iter().find(|(i, _, _)| i == &id)
+                                {
+                                    let p = std::path::Path::new(root).join(&rel);
+                                    if let Ok(md) = std::fs::metadata(&p) {
+                                        let mtime = md
+                                            .modified()
+                                            .ok()
+                                            .and_then(|m| {
+                                                m.duration_since(std::time::UNIX_EPOCH).ok()
+                                            })
+                                            .map(|d| d.as_secs() as i64)
+                                            .unwrap_or(0);
+                                        let _ = crate::scanim::fill_file_meta(
+                                            &conn,
+                                            id,
+                                            md.len(),
+                                            mtime,
+                                        );
+                                    }
+                                }
                                 if r.duration_sec > 0 {
                                     let _ = conn.execute(
                                         "UPDATE track SET duration_sec = ?2 \
