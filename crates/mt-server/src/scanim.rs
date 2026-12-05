@@ -637,11 +637,6 @@ fn write_tags_batch(
     Ok(real)
 }
 
-/// 只写「文件存在」这一层事实（路径/大小/时间），不读标签。
-/// 用 ON CONFLICT 保持幂等；**不更新 size/mtime**——留给后面的标签阶段判定要不要重读。
-///
-/// `inserted` 收下这一批**真正新建**的 path_key。标签阶段据此把这些曲目只算进
-/// 「新增」一次，不再重复记成「未变」（#481 现象 2：16 首的库报出 新增 2 + 未变 16）。
 /// 补一次 `file_size` / `mtime`（只在缺失时写）。
 ///
 /// 为什么需要它：服务端扫描为了不在 SMB 上「每文件一次网络往返」
@@ -709,6 +704,11 @@ pub fn backfill_file_meta(
     fill_file_meta_from_disk(conn, root, rel, track_id)
 }
 
+/// 只写「文件存在」这一层事实（路径/大小/时间），不读标签。
+/// 用 ON CONFLICT 保持幂等；**不更新 size/mtime**——留给后面的标签阶段判定要不要重读。
+///
+/// `inserted` 收下这一批**真正新建**的 path_key。标签阶段据此把这些曲目只算进
+/// 「新增」一次，不再重复记成「未变」（#481 现象 2：16 首的库报出 新增 2 + 未变 16）。
 fn upsert_meta_batch(
     conn: &Connection,
     lib: i64,
