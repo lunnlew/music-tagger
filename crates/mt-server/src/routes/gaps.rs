@@ -139,13 +139,13 @@ pub(crate) async fn api_library_gap_items(
 ///
 /// 与扫描时文件消失的处理一致（`status='missing'`），不顺带删行：
 /// 文件可能在移动硬盘上、可能挂载断了，删了就真找不回来了。
+///
+/// 只读挂载不设 403（#313 / ADR-0003）：只读只拦「改音频文件」的写动作，
+/// 这一条只改 `track.status` 与监听事件，不动磁盘上的任何文件。
 pub(crate) async fn api_track_mark_missing(
     State(st): State<AppState>,
     AxumPath(id): AxumPath<i64>,
 ) -> Response {
-    if st.read_only {
-        return api_err(StatusCode::FORBIDDEN, 3, "当前为只读模式，拒绝写入");
-    }
     let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     let rel: Option<(i64, String)> = conn
         .query_row(
@@ -172,6 +172,9 @@ pub(crate) async fn api_track_mark_missing(
 }
 
 /// 删除空库：库里还有曲目时返回 409，先删/迁曲目再删库。
+///
+/// 只读挂载不设 403（ADR-0003 / #313）：只删 `library` 与 `library_root` 两表行，
+/// 不动磁盘上的任何文件。闸门判据是「会不会写音频文件」，不是「是不是删除」。
 pub(crate) async fn api_delete_library(
     State(st): State<AppState>,
     AxumPath(id): AxumPath<i64>,
@@ -423,6 +426,102 @@ mod tests {
             items[0]["title"].is_null(),
             "没有 tag 行时 title 必须是 null，实际为 {}",
             items[0]["title"]
+        );
+    }
+
+    /// 只读挂载：`status='missing'` 是元数据动作，不属于文件写入（#313 / ADR-0003）。
+    ///
+    /// 这条同时补上此前**完全缺失**的覆盖：`api_track_mark_missing` 在 base 上
+    /// 既没有只读用例，也没有任何用例断言它真的把状态改成 missing。
+    /// 只读挂载的语义是「不碰音频文件」，改库里的状态行不在此列。
+    #[tokio::test]
+    async fn mark_missing_works_in_read_only_mode_and_only_touches_db() {
+        let mut st = state();
+        seed_library(&st);
+        // 对应的监听事件也要确认掉，否则「孤儿记录」会一直挂在缺口页上。
+        exec(
+            &st,
+            "INSERT INTO watch_event (library_id, rel_path, kind, status)
+             VALUES (?1, 'a.flac', 'missing', 'open')",
+        );
+        st.read_only = true;
+
+        let res = api_track_mark_missing(State(st.clone()), AxumPath(1)).await;
+        assert_eq!(
+            res.status(),
+            StatusCode::OK,
+            "只读挂载下标记「文件已失」只改库，不得 403"
+        );
+        let status: String = st
+            .db
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .query_row("SELECT status FROM track WHERE id=1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(status, "missing", "标记必须真的落库");
+        // 曲目行不能被删：文件可能在移动盘上、可能挂载断了。
+        assert_eq!(
+            count(&st, "SELECT count(*) FROM track WHERE library_id=?1"),
+            1,
+            "标记「文件已失」不得删行"
+        );
+        // 用户可见：标记之后缺口页的孤儿记录必须消失，不能一直挂着。
+        let open: i64 = st
+            .db
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .query_row(
+                "SELECT count(*) FROM watch_event WHERE kind='missing' AND status='open'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(open, 0, "标记「文件已失」必须同时确认掉监听事件");
+    }
+
+    /// 只读挂载：删空库只删两表行，不动任何文件，所以不设 403（ADR-0003 / #313）。
+    ///
+    /// 这条是裁决的直接推论：`delete_track` 会移动文件（进回收站）→ 仍 403；
+    /// `delete_library` 只删库行 → 放行。两者的差别正是「会不会写文件」。
+    #[tokio::test]
+    async fn delete_library_is_allowed_in_read_only_mode() {
+        let mut st = state();
+        seed_library(&st);
+        exec(&st, "DELETE FROM track WHERE library_id=?1");
+        st.read_only = true;
+
+        let res = api_delete_library(State(st.clone()), AxumPath(LIB)).await;
+        assert_eq!(
+            res.status(),
+            StatusCode::OK,
+            "删空库只删元数据行，只读挂载下不得 403"
+        );
+        assert_eq!(count(&st, "SELECT count(*) FROM library WHERE id=?1"), 0);
+        assert_eq!(
+            count(&st, "SELECT count(*) FROM library_root WHERE library_id=?1"),
+            0
+        );
+    }
+
+    /// 删曲目会移动文件（进回收站），只读挂载下必须仍然 403。
+    ///
+    /// 与上一条成对：证明放行的是「只动元数据」的那一类，闸门本身没被整体拆掉。
+    #[tokio::test]
+    async fn delete_track_still_forbidden_in_read_only_mode() {
+        let mut st = state();
+        seed_library(&st);
+        st.read_only = true;
+
+        let res = api_delete_track(State(st.clone()), AxumPath(1)).await;
+        assert_eq!(
+            res.status(),
+            StatusCode::FORBIDDEN,
+            "删曲目要移动文件，只读挂载下必须 403"
+        );
+        assert_eq!(
+            count(&st, "SELECT count(*) FROM track WHERE library_id=?1"),
+            1,
+            "403 时不得改任何行"
         );
     }
 

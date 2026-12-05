@@ -523,7 +523,10 @@ pub(crate) async fn api_create_library(
     State(st): State<AppState>,
     Json(req): Json<CreateLibraryReq>,
 ) -> Response {
-    // 只读模式只拦「改音乐文件」的写操作；登记库/根属于本地元数据，允许
+    // 只读模式只拦「改音乐文件」的写操作；登记库/根属于本地元数据，允许。
+    // 这条口径已由 ADR-0003 统一（#313）：判据是「会不会写音频文件」，
+    // 不是「是不是 POST」。同类放行的还有 delete_library / dismiss / restore /
+    // duplicates ignore / mark_missing。
     if req.name.trim().is_empty() || req.base_dir.trim().is_empty() {
         return api_err(StatusCode::BAD_REQUEST, 2, "库名与目录必填");
     }

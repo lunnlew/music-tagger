@@ -268,7 +268,6 @@ export function DuplicatesPage() {
                 className="btn btn-ghost"
                 data-testid="duplicates-ignored-restore"
                 disabled={!canRestoreIgnored(q.data?.ignored_total, { readOnly, busy })}
-                title={readOnly ? t("当前为只读模式", lang) : undefined}
                 onClick={() => void restoreIgnored()}
               >
                 {t("恢复全部", lang)}
@@ -371,8 +370,10 @@ export function DuplicatesPage() {
                     <button
                       className="btn"
                       data-testid="dup-ignore"
-                      disabled={busy || readOnly}
-                      title={readOnly ? t("当前为只读模式", lang) : undefined}
+                      disabled={busy}
+                      // #313 / ADR-0003：只读只拦改音频文件的写入。标记「不重复」
+                      // 只写一个展示偏好键，不动文件也不动标签，所以不提前禁用。
+                      // 对比下一行的「移到回收区」——那会移动文件，仍按只读禁用。
                       onClick={() => void ignore(current.key)}
                     >
                       {t("标记为不重复", lang)}

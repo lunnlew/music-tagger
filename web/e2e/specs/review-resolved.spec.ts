@@ -226,7 +226,7 @@ test.describe("#493 复核页已处理", () => {
     await expect(tid(page, "review-row-skip-906")).toHaveCount(0);
   });
 
-  test("[OL-13:handled-readonly-restore] 只读挂载下「恢复」提前禁用", async ({ page }) => {
+  test("[OL-13:handled-readonly-restore] 只读挂载下「恢复」仍可用（只动建议行）", async ({ page }) => {
     await page.route("**/api/me", (route) =>
       route.fulfill({
         status: 200,
@@ -253,8 +253,9 @@ test.describe("#493 复核页已处理", () => {
     await expectShell(page);
     await tid(page, "review-tab-handled").click();
     await expect(tid(page, "review-row-908")).toBeVisible();
-    // 只读挂载下写接口必然 403：要提前禁用并说明原因，而不是点完再报错
-    await expect(tid(page, "review-row-restore-908")).toBeDisabled();
-    await expect(tid(page, "review-row-restore-908")).toHaveAttribute("title", /只读/);
+    // #313 / ADR-0003：只读只拦改音频文件的写入。恢复只把建议行翻回待确认，
+    // 标签与文件一个都不碰，所以不能像「接受 / 跳过」那样提前禁用——
+    // 否则只读挂载下能忽略、却不能撤销忽略。
+    await expect(tid(page, "review-row-restore-908")).toBeEnabled();
   });
 });

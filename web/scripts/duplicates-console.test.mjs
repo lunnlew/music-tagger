@@ -183,10 +183,16 @@ test("#571 「已忽略 N 组」入口只在真的有忽略项时出现", () => 
   assert.equal(ignoredEntryVisible(3), true, "标过 3 组就要说出来并给回头路");
 });
 
-test("#571 「恢复全部」在只读/忙碌/无忽略项时不可点", () => {
+test("#571 「恢复全部」在忙碌/无忽略项时不可点；只读挂载不影响（只动偏好键）", () => {
   const on = { readOnly: false, busy: false };
   assert.equal(canRestoreIgnored(2, on), true);
-  assert.equal(canRestoreIgnored(2, { ...on, readOnly: true }), false, "只读挂载必须提前禁用");
+  // #313 / ADR-0003：只读只拦改音频文件的写入。恢复只动展示偏好键，
+  // 所以只读挂载下仍可点——否则「能忽略、不能撤销忽略」是死路。
+  assert.equal(
+    canRestoreIgnored(2, { ...on, readOnly: true }),
+    true,
+    "只读挂载下恢复只动偏好键，不得禁用",
+  );
   assert.equal(canRestoreIgnored(2, { ...on, busy: true }), false, "写操作在跑时不接第二次");
   assert.equal(canRestoreIgnored(0, on), false, "没有可恢复项时不显示可点按钮");
 });

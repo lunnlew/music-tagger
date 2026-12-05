@@ -65,13 +65,13 @@ pub(crate) struct RestoreDuplicatesReq {
 ///
 /// 为什么不是「写入某张表」：这是用户对**这一组**的判断，不是曲目的属性；
 /// 组由成员 id 集合定义，副本增删后应重新提示。
+///
+/// 只读挂载不设 403（#313 / ADR-0003）：只读只拦「改音频文件」的写动作，
+/// 这里只动偏好键，标签与文件一个都不碰。
 pub(crate) async fn api_duplicates_ignore(
     State(st): State<AppState>,
     Json(req): Json<IgnoreDuplicatesReq>,
 ) -> Response {
-    if st.read_only {
-        return api_err(StatusCode::FORBIDDEN, 3, "当前为只读模式，拒绝写入");
-    }
     let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     match duplicates::ignore(&conn, &req.keys) {
         Ok(n) => Json(serde_json::json!({ "ok": true, "added": n })).into_response(),
@@ -83,13 +83,11 @@ pub(crate) async fn api_duplicates_ignore(
 ///
 /// 与「标记」对称：只动展示偏好，不动文件、不动曲目、不碰标签；空 keys = 全部恢复。
 /// 界面上「已忽略 N 组 · 恢复」就是这里的入口——忽略不能只加不撤。
+/// 只读挂载同样不设 403（#313 / ADR-0003）。
 pub(crate) async fn api_duplicates_restore(
     State(st): State<AppState>,
     Json(req): Json<RestoreDuplicatesReq>,
 ) -> Response {
-    if st.read_only {
-        return api_err(StatusCode::FORBIDDEN, 3, "当前为只读模式，拒绝写入");
-    }
     let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     match duplicates::unignore(&conn, &req.keys) {
         Ok(n) => Json(serde_json::json!({ "ok": true, "removed": n })).into_response(),
@@ -309,20 +307,27 @@ mod tests {
         );
     }
 
-    /// 只读模式：标记不重复是写入，必须 403，且列表不变。
+    /// 只读挂载：标记「不重复」只写偏好键，不属于文件写入（#313 / ADR-0003）。
+    ///
+    /// 这条用例过去断言 403，是 #313 裁决前的口径。人类答复明确：
+    /// 「只读只是针对库内的文件，其它的所有信息都是元数据信息都是可变更的」。
+    /// 所以这里翻转为**允许**，并断言它真的落库——否则只读挂载下
+    /// 用户连「这组我知道不是重复」都表达不了。
     #[tokio::test]
-    async fn ignore_is_forbidden_in_read_only_mode() {
+    async fn ignore_is_allowed_in_read_only_mode() {
         let st = state(true);
         seed(&st);
         let res = post_ignore(&st, &["exact:1,2"]).await;
-        assert_eq!(res.status(), StatusCode::FORBIDDEN);
-
-        // 用可写 state 读同一个库内容不现实（内存库各自独立），
-        // 这里只断言「拒绝写入」本身：403 且没有新增标记。
+        assert_eq!(
+            res.status(),
+            StatusCode::OK,
+            "只写偏好键的动作不碰文件，只读挂载下不得 403"
+        );
         let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
-        assert!(
-            crate::duplicates::ignored(&conn).is_empty(),
-            "只读模式不得写入任何忽略标记"
+        assert_eq!(
+            crate::duplicates::ignored(&conn),
+            vec!["exact:1,2".to_string()],
+            "只读挂载下标记必须真的生效"
         );
     }
 
@@ -479,9 +484,9 @@ mod tests {
         );
     }
 
-    /// 只读挂载：恢复也是写（改偏好），必须 403 且一条标记都不许丢。
+    /// 只读挂载：恢复也只改偏好键，同为元数据动作（#313 / ADR-0003）。
     #[tokio::test]
-    async fn restore_is_forbidden_in_read_only_mode() {
+    async fn restore_is_allowed_in_read_only_mode() {
         let st = state(true);
         seed(&st);
         {
@@ -489,12 +494,15 @@ mod tests {
             crate::duplicates::ignore(&conn, &["exact:1,2".to_string()]).unwrap();
         }
         let res = post_restore(&st, &["exact:1,2"]).await;
-        assert_eq!(res.status(), StatusCode::FORBIDDEN);
-        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
         assert_eq!(
-            crate::duplicates::ignored(&conn),
-            vec!["exact:1,2".to_string()],
-            "只读模式下恢复必须被拒绝，且标记原样保留"
+            res.status(),
+            StatusCode::OK,
+            "恢复只动展示偏好，不碰文件，只读挂载下不得 403"
+        );
+        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(
+            crate::duplicates::ignored(&conn).is_empty(),
+            "只读挂载下恢复必须真的生效（标记要被撤掉）"
         );
     }
 }
