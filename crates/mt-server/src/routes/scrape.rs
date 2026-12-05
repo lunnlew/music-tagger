@@ -1029,6 +1029,49 @@ pub(crate) fn conflict_fields(payload: &serde_json::Value) -> Vec<String> {
     fields
 }
 
+/// #343 选项 C：把 `scrape_proposal.risk` 回填成与 `matcher::review_risk` 一致的值。
+///
+/// 只处理「待确认且有建议」的行——队列看不到的行不需要风险分。`score` / `payload`
+/// 变更时由迁移里的触发器把 `risk` 置空，所以这里只做增量回填（每次最多 500 行，
+/// 直到没有 NULL）。公式仍只有 Rust 这一份，SQL 侧不复制。
+fn ensure_review_risk(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
+    loop {
+        let rows: Vec<(i64, Option<f64>, Option<String>)> = {
+            let mut stmt = conn.prepare(
+                "SELECT track_id, score, payload FROM scrape_proposal
+                 WHERE status = 'pending' AND risk IS NULL
+                   AND CASE WHEN json_valid(payload)
+                            THEN coalesce(json_array_length(payload, '$.proposals'), 0)
+                            ELSE 0 END > 0
+                 LIMIT 500",
+            )?;
+            let it = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            it.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        if rows.is_empty() {
+            return Ok(());
+        }
+        for (track_id, score, payload) in rows {
+            let payload_json = payload
+                .as_deref()
+                .and_then(|p| serde_json::from_str::<serde_json::Value>(p).ok())
+                .unwrap_or(serde_json::Value::Null);
+            let mut props = payload_json
+                .get("proposals")
+                .and_then(|x| x.as_array())
+                .cloned()
+                .unwrap_or_default();
+            // 与展示/排序同一口径：风险看的是「多源冲突视图」之后的提案。
+            annotate_conflicts(&mut props);
+            let risk = matcher::review_risk(score, &props, false);
+            conn.execute(
+                "UPDATE scrape_proposal SET risk = ?2 WHERE track_id = ?1",
+                params![track_id, risk],
+            )?;
+        }
+    }
+}
+
 pub(crate) async fn api_scrape_proposals(
     State(st): State<AppState>,
     Query(q): Query<ProposalsQuery>,
@@ -1041,8 +1084,11 @@ pub(crate) async fn api_scrape_proposals(
         .min(500);
     let limit = q.limit.unwrap_or(100).clamp(1, 500).min(queue_max);
     let offset = q.offset.unwrap_or(0).max(0);
-    // 风险排序要在 Rust 里算（要看 payload 里改了哪些字段），所以先把候选全取出来。
-    let fetch = queue_max.max(limit + offset);
+    // #343 选项 C：风险落成列后，排序与分页都交给 SQL 对全表做；
+    // 先把 score/payload 变更过的行按同一 Rust 公式补齐风险分。
+    if let Err(e) = ensure_review_risk(&conn) {
+        return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string());
+    }
     // 「待确认」= pending 且确实带着建议（payload 可能是坏 JSON，用 CASE 兜住）
     let count_sql = "SELECT count(*) FROM scrape_proposal sp
                      WHERE sp.status = 'pending'
@@ -1061,7 +1107,7 @@ pub(crate) async fn api_scrape_proposals(
     };
 
     let mut stmt = match conn.prepare(
-        "SELECT sp.track_id, sp.score, sp.payload,
+        "SELECT sp.track_id, sp.score, sp.payload, sp.risk,
                 COALESCE(tg.title,''), COALESCE(tg.artist,''), COALESCE(tg.album,''),
                 COALESCE(NULLIF(tg.album_artist,''), tg.artist, '')
          FROM scrape_proposal sp
@@ -1072,23 +1118,25 @@ pub(crate) async fn api_scrape_proposals(
                     THEN coalesce(json_array_length(sp.payload, '$.proposals'), 0)
                     ELSE 0 END > 0
            AND (?1 IS NULL OR sp.track_id = ?1)
-         LIMIT ?2",
+         ORDER BY sp.risk DESC, sp.score DESC, sp.track_id
+         LIMIT ?2 OFFSET ?3",
     ) {
         Ok(s) => s,
         Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     };
-    // 一行：track_id, score, payload, title, artist, album, album_artist
+    // 一行：track_id, score, payload, risk, title, artist, album, album_artist
     type ProposalRow = (
         i64,
         Option<f64>,
         Option<String>,
+        Option<f64>,
         String,
         String,
         String,
         String,
     );
     let rows: Vec<ProposalRow> = stmt
-        .query_map(params![q.track_id, fetch], |r| {
+        .query_map(params![q.track_id, limit, offset], |r| {
             Ok((
                 r.get(0)?,
                 r.get(1)?,
@@ -1097,12 +1145,13 @@ pub(crate) async fn api_scrape_proposals(
                 r.get(4)?,
                 r.get(5)?,
                 r.get(6)?,
+                r.get(7)?,
             ))
         })
         .and_then(|it| it.collect::<Result<Vec<_>, _>>())
         .unwrap_or_default();
     let mut items = Vec::new();
-    for (track_id, score, payload, title, artist, album, album_artist) in rows {
+    for (track_id, score, payload, stored_risk, title, artist, album, album_artist) in rows {
         let payload_json = payload
             .as_deref()
             .and_then(|p| serde_json::from_str::<serde_json::Value>(p).ok())
@@ -1118,9 +1167,9 @@ pub(crate) async fn api_scrape_proposals(
         // #99：多源冲突的视图字段（归一化在 Rust 侧，只此一份）。
         let mut props = props;
         annotate_conflicts(&mut props);
-        // 风险：低置信度 + 覆盖已有值 + 文本源 → 越危险越该先看。
-        // 原来按 score DESC 排，最安全的排最前面，用户要淌过几千条安全项才碰到危险项。
-        let risk = matcher::review_risk(score, &props, false);
+        // 风险来自持久化列（#343 选项 C）。回填后不应为 NULL；兜底仍用同一公式，
+        // 不引入第二份口径。
+        let risk = stored_risk.unwrap_or_else(|| matcher::review_risk(score, &props, false));
         let signal = |key: &str| {
             payload_json
                 .get(key)
@@ -1149,24 +1198,8 @@ pub(crate) async fn api_scrape_proposals(
             "second_score": signal("second_score"),
         }));
     }
-    // 风险高的在前；同样风险时置信度高���前（更可能是对的，先确认掉）
-    items.sort_by(|a, b| {
-        let ra = a["risk"].as_f64().unwrap_or(0.0);
-        let rb = b["risk"].as_f64().unwrap_or(0.0);
-        rb.partial_cmp(&ra)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| {
-                let sa = a["score"].as_f64().unwrap_or(0.0);
-                let sb = b["score"].as_f64().unwrap_or(0.0);
-                sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal)
-            })
-    });
-    // 分页在排序之后切
-    let items: Vec<serde_json::Value> = items
-        .into_iter()
-        .skip(offset as usize)
-        .take(limit as usize)
-        .collect();
+    // 分页已由 SQL 按 `risk DESC` 完成——这里不再排序/切片，
+    // 否则只能得到「取到的这一页内部」排序，回到 #343 之前的窗口内排序。
     // total 用真实待确认数（原来返回 items.len()，和侧栏显示的数字对不上）
     let has_more = (offset + items.len() as i64) < total;
     Json(serde_json::json!({
