@@ -453,6 +453,10 @@ export const EN: Record<string, string> = {
   "语言": "Language",
   "启动": "Startup",
   "数据": "Data",
+  // 左栏分组与「浏览」三个视图（#494 验收 1）：原先这三条在英文模式下直接露出中文。
+  "浏览": "Browse",
+  "工具": "Tools",
+  "文件夹": "Folder",
   "关于": "About",
   "自动化级别": "Automation level",
   "判定阈值": "Thresholds",
