@@ -88,6 +88,10 @@ pub fn parse_env(key: Option<String>, enabled: Option<String>) -> Option<Config>
 
 /// 优先级：界面（数据库）> 环境变量 > 默认。
 /// 界面里保存过 key 就以数据库为准；只有在数据库还没配置 key 时才用环境变量预设。
+///
+/// ⚠️ 这里算出来的 `enabled` **不再是运行时的开关真值**（#102）：
+/// 运行时的开关一律以 `config::source_enabled(conn, "acoustid")` 为准
+/// （见 `load`）。本函数只负责**凭据（key）从哪来**。
 pub fn resolve(
     db_enabled: Option<&str>,
     db_key: Option<String>,
@@ -131,6 +135,17 @@ pub fn load(conn: &Connection) -> Config {
         env_override(),
     )
     .0;
+    // #102：AcoustID 的运行时开关统一走 `config::source_enabled`（唯一真值）。
+    //
+    // 之前这里用 `resolve` 自己算的 enabled：它把「从没配过这个键」当成**关**，
+    // 而统一判定与调优页（`/api/config` 的生效值）都按 spec 默认读成**开**
+    // （`acoustid.enabled` 的 default = 1，`docs/10-config-and-proxy.md` 同口径）。
+    // 于是同一个「启用 AcoustID」在两个设置页显示相反的状态：
+    // 数据源页显示「关」、调优页显示「开（默认）」，运行时再回一句
+    // 「AcoustID 未启用：到设置里打开并填入 API key」——用户照着做也开不了。
+    //
+    // 统一之后：运行时 = 数据源页 = 调优页，三处同源同值。
+    cfg.enabled = crate::config::source_enabled(conn, "acoustid").unwrap_or(false);
     cfg.user_key = get_pref(conn, KEY_USER_KEY)
         .or_else(|| std::env::var("MT_ACOUSTID_USER_KEY").ok())
         .map(|s| s.trim().to_string())
@@ -928,7 +943,16 @@ mod tests {
     #[test]
     fn config_roundtrip_masks_nothing_but_persists() {
         let c = conn();
-        assert!(!load(&c).enabled);
+        // #102：新装库从没设过这个键 ⇒ 跟 spec 默认走（`acoustid.enabled` 的
+        // default = 1，`docs/10-config-and-proxy.md` 同口径）。
+        // 之前这里断言「关」——那是 `resolve` 自己的一套判定，与调优页显示的
+        // 生效值相反（同一个开关两个页面显示相反）。
+        assert!(load(&c).enabled);
+        assert_eq!(
+            load(&c).enabled,
+            crate::config::source_enabled(&c, "acoustid").unwrap_or(false),
+            "运行时开关必须与统一判定同值"
+        );
         save(
             &c,
             &Config {
@@ -941,6 +965,36 @@ mod tests {
         let got = load(&c);
         assert!(got.enabled);
         assert_eq!(got.api_key, "abc123");
+    }
+
+    /// #102：同一个「启用 AcoustID」开关，两个设置页必须显示同一个状态。
+    ///
+    /// - 数据源页读 `/api/acoustid/config` → `acoustid::load(..).enabled`
+    /// - 调优页读 `/api/config` → `acoustid.enabled` 的生效值（spec 默认 1）
+    ///
+    /// 两边必须同源同值，否则用户在一个页面看到「已启用」、在另一个页面看到
+    /// 「未启用」，运行时还会回一句「到设置里打开并填入 API key」——照着做也开不了。
+    #[test]
+    fn both_settings_pages_show_the_same_switch_value() {
+        let c = conn();
+        let spec = crate::config::find("acoustid.enabled").expect("spec 里必须有这一项");
+        // 调优页的复选框口径：`cur === "1" || cur === "true"`。
+        let tuning_page_shows_on = |c: &Connection| {
+            let v = crate::config::effective(c, spec).0;
+            v == "1" || v == "true"
+        };
+        for (state, value) in [
+            ("从没设置过", None),
+            ("显式打开", Some("1")),
+            ("显式关闭", Some("0")),
+        ] {
+            crate::config::save(&c, "acoustid.enabled", value).unwrap();
+            assert_eq!(
+                tuning_page_shows_on(&c),
+                load(&c).enabled,
+                "{state}：两个设置页对「启用 AcoustID」必须显示同一个状态"
+            );
+        }
     }
 
     #[test]
@@ -1163,6 +1217,14 @@ mod tests {
     #[test]
     fn lookup_without_config_returns_actionable_error() {
         let c = conn();
+        // #102：开关跟 spec 默认走（`acoustid.enabled` 默认 = 1），所以
+        // 「什么都没配」卡在**没 key** 这一关——报错要指向真正的下一步
+        // （去申请 key），而不是「去打开开关」：开关本来就是开的。
+        let err = lookup(&c, 1, false).unwrap_err();
+        assert!(err.contains("API key"), "实际: {err}");
+
+        // 显式关掉开关 ⇒ 报「未启用」，下一步才是去打开开关。
+        crate::config::save(&c, "acoustid.enabled", Some("0")).unwrap();
         let err = lookup(&c, 1, false).unwrap_err();
         assert!(err.contains("未启用"), "实际: {err}");
 
@@ -1527,10 +1589,9 @@ mod tests {
     /// 配额被占用了一次。出网被改道到「已关闭的回环端口」，
     /// 所以对照臂也**不出网**（连接立刻被拒绝）。
     ///
-    /// ⚠️ 现状记录（本用例不修）：AcoustID 的门闩走的是**自己的一套判定**
-    /// （`acoustid::load` → `resolve`），**没有**走 `config::source_enabled`。
-    /// 两者读的是同一个旧键 `acoustid.enabled`，但真值来源并不统一——
-    /// 详见 `artifacts/iterations/worker-srcoff.md` 的报告。
+    /// #102：AcoustID 的门闩现在**统一走** `config::source_enabled`（唯一真值），
+    /// 与调优页显示的生效值同源。切换之前这里走的是 `acoustid::load` → `resolve`
+    /// 自己的一套判定，两者读同一个旧键 `acoustid.enabled`，但真值来源不统一。
     #[test]
     fn acoustid_switch_off_makes_zero_requests() {
         let c = conn();
@@ -1553,6 +1614,11 @@ mod tests {
         assert!(
             !load(&c).enabled,
             "运行时判定也必须读到关闭（否则门闩根本不生效）"
+        );
+        assert_eq!(
+            load(&c).enabled,
+            crate::config::source_enabled(&c, "acoustid").unwrap_or(false),
+            "运行时判定必须与统一判定同值（#102：唯一真值）"
         );
         assert_eq!(
             load(&c).api_key,
