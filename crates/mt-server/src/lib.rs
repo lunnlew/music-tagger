@@ -27,6 +27,7 @@ mod musicbrainz;
 mod nfosource;
 mod notify;
 mod organize;
+mod parallel;
 mod patches;
 mod policy;
 mod process_util;
