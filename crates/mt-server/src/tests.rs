@@ -1369,16 +1369,14 @@ async fn proposals_page_beyond_queue_max_is_globally_risk_sorted() {
 /// #11 AC1（全局风险序）：风险最高的一条排在数据库自然序的最后一行、
 /// 队列条数又大于 queue_max 时，也必须出现在**第一页**。
 ///
-/// 队列上限调到 2：当前实现 `fetch = queue_max.max(limit + offset)` 只取前
+/// 队列上限调到 2：旧实现 `fetch = queue_max.max(limit + offset)` 只取前
 /// 2 行，Rust 侧排序也只能在这 2 行里排；「窗口内排序」会让 t5（全局第 2
 /// 名）永远进不了第一页。断言按 #11 的期望写：第一页是全局风险前二
 /// [2, 5]，翻完三页必须严格等于全局风险序 [2, 5, 4, 3, 1]。
 ///
-/// 本用例当前被 `#[ignore]` 是因为**实现 bug，不是用例问题**：当前第一页
-/// 实际返回 `[2, 1]`（只在前 fetch=2 行内排序），而 #11 AC1 期望 `[2, 5]`。
-/// #343 裁决并修复后必须去掉 `#[ignore]`，断言原样保留、不得放宽。
+/// #343 选项 C 已把风险持久化到 `scrape_proposal.risk` 并由 SQL 全局排序，
+/// 本用例去掉 `#[ignore]`（断言未放宽）。
 #[tokio::test]
-#[ignore = "阻塞于 #343：当前实现只在 fetch 窗口内排序（#11 AC1 未满足），修复口径待人工裁决；修复后去掉本属性即转绿"]
 async fn proposals_global_risk_order_includes_item_beyond_queue_max_window() {
     let _cfg_guard = PROPOSALS_QUEUE_MAX_LOCK.lock().await;
     // 声明在锁守卫之后：Drop 时先恢复缓存、再释放锁（panic unwind 亦然）。

@@ -7,7 +7,7 @@
 
 use rusqlite::Connection;
 
-pub const LATEST: i32 = 25;
+pub const LATEST: i32 = 26;
 
 fn migrations() -> Vec<&'static str> {
     vec![
@@ -36,8 +36,33 @@ fn migrations() -> Vec<&'static str> {
         M23_ACCEPT_DB_ONLY,
         M24_LOCK_UNIQUE_EFFECT,
         M25_FP_MISS_RETRY,
+        M26_REVIEW_RISK,
     ]
 }
+
+/// 复核队列的全局风险序（#343 选项 C）。
+///
+/// 旧实现按 `score DESC` 取前 `queue_max` 行、再在 Rust 里排序，只能得到
+/// **窗口内**风险序；`review.queue_max` 之外的更高风险项永远进不了第一页
+/// （#11 AC1 未满足）。这里把风险落成列 + 索引，查询直接 `ORDER BY risk`，
+/// 分页才能对全表生效。
+///
+/// 风险的**唯一公式**仍在 Rust（`matcher::review_risk`）：这里不复制公式。
+/// `score` / `payload` 一变，触发器就把 `risk` 置空，队列读取前用同一公式
+/// 回填（只处理 pending 且有建议的行）。这样写入方不需要各自记得算风险，
+/// 也不会出现 SQL 与 Rust 两份口径。
+const M26_REVIEW_RISK: &str = r#"
+ALTER TABLE scrape_proposal ADD COLUMN risk REAL;
+CREATE INDEX IF NOT EXISTS idx_scrape_proposal_pending_risk
+  ON scrape_proposal(status, risk DESC);
+CREATE TRIGGER IF NOT EXISTS scrape_proposal_risk_invalidate
+AFTER UPDATE OF score, payload ON scrape_proposal
+FOR EACH ROW
+WHEN NEW.score IS NOT OLD.score OR NEW.payload IS NOT OLD.payload
+BEGIN
+  UPDATE scrape_proposal SET risk = NULL WHERE track_id = OLD.track_id;
+END;
+"#;
 
 /// fingerprint_miss 的 noop 只允许重排一次，与 retry_count（失败退避）分开记。
 const M25_FP_MISS_RETRY: &str = r#"
@@ -822,6 +847,9 @@ mod tests {
              CREATE TABLE tag_version (id INTEGER PRIMARY KEY, track_id INTEGER NOT NULL, tags_hash TEXT, tags_json TEXT, created_at INTEGER DEFAULT 0);
              CREATE TABLE lock (id INTEGER PRIMARY KEY, kind TEXT, scope TEXT, target_key TEXT, owner TEXT, acquired_at INTEGER, expires_at INTEGER);
              CREATE TABLE preference (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             -- v22 的真实库从 M9 起就有 scrape_proposal；M26 要给它加列/建索引/触发器。
+             CREATE TABLE scrape_proposal (track_id INTEGER PRIMARY KEY, status TEXT NOT NULL DEFAULT 'pending',
+                                           score REAL, payload TEXT, reason TEXT, updated_at INTEGER NOT NULL DEFAULT 0);
              INSERT INTO library (id, name, base_dir) VALUES (1, '主库', '/music');
              INSERT INTO track (id, library_id, path_key, rel_path) VALUES (1, 1, 'a.flac', 'a.flac');
              INSERT INTO tag (track_id) VALUES (1);
@@ -864,6 +892,9 @@ mod tests {
                effect TEXT NOT NULL DEFAULT 'readonly', scope TEXT NOT NULL, target_key TEXT,
                owner TEXT NOT NULL, acquired_at INTEGER NOT NULL DEFAULT 0, expires_at INTEGER,
                UNIQUE(kind, scope, target_key));
+             -- v23 的真实库同样有 scrape_proposal；M26 的索引/触发器依赖它。
+             CREATE TABLE scrape_proposal (track_id INTEGER PRIMARY KEY, status TEXT NOT NULL DEFAULT 'pending',
+                                           score REAL, payload TEXT, reason TEXT, updated_at INTEGER NOT NULL DEFAULT 0);
              INSERT INTO lock (kind, effect, scope, target_key, owner)
                VALUES ('business','readonly','track','1','u');
              PRAGMA user_version = 23;",
@@ -904,6 +935,74 @@ mod tests {
             .unwrap();
         assert_eq!(leftover, 0);
         migrate(&mut conn).unwrap(); // 幂等
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// #343：`risk` 落列 + `(status, risk DESC)` 索引；`score` / `payload` 一变，
+    /// 旧风险必须失效（触发器置空），否则队列会拿过期风险排序。
+    #[test]
+    fn m26_adds_risk_and_invalidates_on_score_or_payload_change() {
+        let (path, mut conn) = temp_db("m26-risk");
+        migrate(&mut conn).unwrap();
+        let idx: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master
+                 WHERE type='index' AND name='idx_scrape_proposal_pending_risk'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(idx, 1, "缺 (status, risk) 索引");
+
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/m')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO track (id, library_id, rel_path, path_key) VALUES (7, 1, 'a.flac', 'a.flac')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO scrape_proposal (track_id, status, score, payload, risk)
+             VALUES (7, 'pending', 0.5, '{}', 0.55)",
+            [],
+        )
+        .unwrap();
+        let risk = |c: &Connection| -> Option<f64> {
+            c.query_row(
+                "SELECT risk FROM scrape_proposal WHERE track_id=7",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+
+        conn.execute(
+            "UPDATE scrape_proposal SET payload='{\"a\":1}' WHERE track_id=7",
+            [],
+        )
+        .unwrap();
+        assert_eq!(risk(&conn), None, "payload 变更后旧风险必须失效");
+
+        conn.execute("UPDATE scrape_proposal SET risk=0.1 WHERE track_id=7", [])
+            .unwrap();
+        conn.execute("UPDATE scrape_proposal SET score=0.9 WHERE track_id=7", [])
+            .unwrap();
+        assert_eq!(risk(&conn), None, "score 变更后旧风险必须失效");
+
+        // 只改 status 不影响风险：风险只由 score/payload 决定。
+        conn.execute("UPDATE scrape_proposal SET risk=0.2 WHERE track_id=7", [])
+            .unwrap();
+        conn.execute(
+            "UPDATE scrape_proposal SET status='applied' WHERE track_id=7",
+            [],
+        )
+        .unwrap();
+        assert_eq!(risk(&conn), Some(0.2));
+
         drop(conn);
         let _ = std::fs::remove_file(path);
     }
