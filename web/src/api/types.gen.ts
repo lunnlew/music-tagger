@@ -66,9 +66,15 @@ margin?: number,
  *
  * 与 `source` 不同：`source` 回答「按什么规则写的」（手动 / 分级 / 导入），
  * `origin` 回答「从哪个动作来的」。历史页靠它显示来源徽标，
- * 缺省（None）= 界面上手工填字段，历史里显示「手动编辑」。
+ * 缺省 / `null` = 界面上手工填字段，历史里显示「手动编辑」。
+ *
+ * 0. None = 界面上手工改字段（历史显示「手动编辑」）
+ *
+ * 不标 `#[ts(optional)]`：契约里保持 `origin?: string | null`，
+ * 前端「手工编辑」的调用点会显式写 `origin: null`（确认过来源，而不是漏传），
+ * 省略与 `null` 在后端是同一件事（都落成 `None`）。
  */
-origin?: string, };
+origin: string | null, };
 
 export type WriteResultDto = { track_id: number, 
 /**

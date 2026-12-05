@@ -328,8 +328,8 @@ export function TrackPage() {
         request_id: `track-accept-${raw}-${Date.now()}`,
         // 手动写入：不走分级自动化，置信度不适用
         confidence: null,
-        // 写入来源（#498 验收 3）：历史页显示「从哪个动作来的」
-        origin: "review",
+        // 写入来源（#498 验收 3）：接受刮削建议 = 匹配写入（不是手工改字段）
+        origin: "match",
       });
       // 写成功了才标 applied；dismiss 的语义是「用户忽略了它」
       await scrapeApi.markAccepted(raw);
@@ -504,8 +504,10 @@ export function TrackPage() {
         request_id: `ui-${raw}-${Date.now()}`,
         // 手动写入：不走分级自动化，置信度不适用
         confidence: null,
-        // 写入来源（#498 验收 3）：历史页显示「从哪个动作来的」
-        origin: "match",
+        // 写入来源（#498 验收 3）：这里是「手动编辑字段 → 保存更改」，
+        // 就是手工改字段本身 → 不传来源（null 渲染为「手动编辑」）。
+        // 传 null 而不是省略字段，是为了让「本入口确认过来源」这件事在代码里显式。
+        origin: null,
       });
       setMsg(
         r.outcome === "noop"

@@ -265,3 +265,53 @@ test.describe("Iter 3 历史回退与整理 [OL-15][OL-19]", () => {
     }
   });
 });
+
+/**
+ * #498 验收 3 · 历史版本的「写入来源」要按真实动作标注。
+ *
+ * 曾经 `/history` 只有一个 `default: 手动编辑` 兜底，于是匹配写入、复核接受、
+ * 编码修复、手工改字段在历史里长得一模一样。这条用例走**真实界面**：
+ * 曲目页「手动编辑字段」→ 改标题 → 保存更改，然后断言
+ *   ① 后端落库的 `decision.origin` 是 null（手工改字段，不是任何一种自动来源）；
+ *   ② 历史页该版本徽标显示「手动编辑」。
+ *
+ * 反例：把 `TrackPage.save()` 的 `origin` 写成 `"match"`，①② 都红。
+ */
+test.describe("Iter 3 历史来源 [#498]", () => {
+  test("[OL-15:version-origin-manual] 手动编辑字段保存后，历史标「手动编辑」而不是某个自动来源", async ({ page, api }) => {
+    const { lib, track } = await createScannedLibrary(api);
+    try {
+      await page.addInitScript((id) => localStorage.setItem("mt.library", String(id)), lib.id);
+      await page.goto(`/track/${track.id}`);
+      await tid(page, "app-shell").waitFor({ state: "visible" });
+
+      // 展开「手动编辑字段」，改一个字段后保存（= 用户手工改字段）
+      await tid(page, "track-edit-toggle").click();
+      const titleInput = tid(page, "track-field-title");
+      await expect(titleInput).toBeVisible();
+      await titleInput.fill("E2E Origin Manual");
+      await tid(page, "track-save").click();
+      await expect(tid(page, "track-msg")).toBeVisible();
+
+      // ① 后端口径：手工改字段不传来源
+      const versions = await api.get<{
+        items: { id: number; tags: Record<string, unknown>; decision?: { origin?: string | null } | null }[];
+      }>(`/api/tracks/${track.id}/versions`);
+      const manual = versions.items[0];
+      expect(manual.tags.title, "版本应记下刚才手工填的标题").toBe("E2E Origin Manual");
+      expect(
+        manual.decision?.origin ?? null,
+        "手工改字段不得被标成任何自动来源（match / review / encoding …）",
+      ).toBeNull();
+
+      // ② 界面口径：历史页徽标说「手动编辑」
+      await page.goto(`/history?track=${track.id}`);
+      await tid(page, "app-shell").waitFor({ state: "visible" });
+      const row = tid(page, `history-version-${manual.id}`);
+      await expect(row).toBeVisible();
+      await expect(row, "手工改字段的版本应显示「手动编辑」").toContainText("手动编辑");
+    } finally {
+      await dropLibrary(api, lib.id);
+    }
+  });
+});
