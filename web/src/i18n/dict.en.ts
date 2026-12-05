@@ -1945,4 +1945,12 @@ Object.assign(EN, {
   "副本": "Copy",
   "无损": "Lossless",
   "复制路径": "Copy path",
+
+  "按指纹重扫": "Rescan fingerprints",
+  "已排入 {n} 首重新计算指纹（算完后分组会自动更新）。":
+    "Queued {n} tracks for fingerprinting (groups update automatically once done).",
+  "重扫失败（HTTP {status}）": "Rescan failed (HTTP {status})",
+  "重扫失败：后端不可达": "Rescan failed: backend unreachable",
+  "这一档靠指纹判定：指纹还没算完时这里会偏少，点右上「按指纹重扫」补齐。":
+    "This tier relies on fingerprints: it stays slim until they are computed — press Rescan fingerprints (top right) to fill it in.",
 });

@@ -1,9 +1,10 @@
 /**
- * Iter 2 · 输入/缺口面：缺口追踪（OL-18）与重复文件空态（OL-23）。
+ * Iter 2 · 输入/缺口面：缺口追踪（OL-18）与重复文件页（OL-23）。
  *
- * OL-23 的实现是 /duplicates → /library?smart=duplicate 的原地筛选，
- * 该页面源码不在本迭代可编辑清单内，故只用路由/外壳 + API 真值双断言，
- * 并在交付报告中登记这一覆盖缺口。
+ * OL-23 的实现一度是 `/duplicates` → `/library?smart=duplicate` 的原地筛选。
+ * #491 之后 `/duplicates` 是**真实页面**（三档分组 + A/B 对照），
+ * 所以这里断言的是「落到重复页本身」，不再是重定向；
+ * 原地筛选仍然保留为曲库的快捷入口，由曲库自己的用例覆盖。
  */
 import { test, expect, MUSIC_DIR } from "../fixtures";
 import { tid } from "../helpers/selectors";
@@ -56,7 +57,7 @@ test.describe("Iter 2 缺口与重复 [OL-18][OL-23]", () => {
     await expect(tid(page, "gaps-list")).toHaveCount(0);
   });
 
-  test("[OL-23:no-duplicates] 无重复库打开 /duplicates 落到原地筛选空态", async ({ page, api, fixtureLibrary }) => {
+  test("[OL-23:no-duplicates] 无重复库打开 /duplicates 停在重复页并给三档空态", async ({ page, api, fixtureLibrary }) => {
     const counts = await api.counts(fixtureLibrary.id);
     expect(counts.duplicate ?? 0, "一次性空库不应有重复组").toBe(0);
 
@@ -65,16 +66,22 @@ test.describe("Iter 2 缺口与重复 [OL-18][OL-23]", () => {
     await page.evaluate((id) => localStorage.setItem("mt.library", String(id)), fixtureLibrary.id);
 
     await page.goto("/duplicates");
-    await expect(page).toHaveURL(/\/library\?smart=duplicate$/);
+    // #491：真实页面，不再重定向到曲库的扁平筛选
+    await expect(page).toHaveURL(/\/duplicates$/);
     await tid(page, "app-shell").waitFor({ state: "visible" });
-    await expect(tid(page, "scan-all")).toBeVisible();
+    await expect(tid(page, "duplicates-console")).toBeVisible();
+    // 三档都在（空库也要能切），且当前档给的是空态而不是错误态
+    await expect(tid(page, "duplicates-error")).toHaveCount(0);
+    await expect(tid(page, "duplicates-empty")).toBeVisible();
 
-    // API 双断言：原生 smart=duplicate 列表为空，UI 总数也为 0
+    // 「按指纹重扫」是验收 2 的动作，空库下也必须可达
+    await expect(tid(page, "duplicates-rescan")).toBeVisible();
+
+    // API 双断言：原生 smart=duplicate 列表为空（曲库快捷入口仍保留）
     const dup = await api.get<{ items: unknown[]; total: number }>(
       `/api/tracks?library_id=${fixtureLibrary.id}&offset=0&limit=200&smart=duplicate`,
     );
     expect(dup.items.length).toBe(0);
     expect(dup.total).toBe(0);
-    await expect(tid(page, "library-total")).toHaveText("0");
   });
 });

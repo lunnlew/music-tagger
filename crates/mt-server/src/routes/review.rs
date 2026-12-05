@@ -281,6 +281,80 @@ mod tests {
             "只读模式不得写入任何忽略标记"
         );
     }
+
+    /// 三档都要真的过一遍 `ignored` 过滤（#491 验证反例存活项）。
+    ///
+    /// 反例：只把 `acoustic` 那档的 `keep(...)` 删掉，用例若不覆盖这一档就全绿——
+    /// 而用户会看到「标记过的不重复组又回来了」。这里给三个档各造一组、各标一次。
+    #[tokio::test]
+    async fn ignore_filters_all_three_tiers() {
+        let st = state(false);
+        seed(&st);
+        {
+            // 造一组 acoustic（Chromaprint 距离为 0 = 完全同一段音频）。
+            let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+            for (id, rel) in [(11, "cp/a.flac"), (12, "cp/b.flac")] {
+                conn.execute(
+                    "INSERT INTO track (id, library_id, path_key, rel_path, file_size)
+                     VALUES (?1, 1, ?2, ?2, 1000)",
+                    params![id, rel],
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO tag (track_id, title, artist) VALUES (?1, '以父之名', '周杰伦')",
+                    params![id],
+                )
+                .unwrap();
+                // 40 个相同的 32bit word：汉明距离 0，必然 < 0.35
+                let fp = std::iter::repeat_n("7".to_string(), 40)
+                    .collect::<Vec<_>>()
+                    .join(",");
+                conn.execute(
+                    "INSERT INTO fingerprint (track_id, kind, fp) VALUES (?1, 'chromaprint', ?2)",
+                    params![id, fp],
+                )
+                .unwrap();
+            }
+        }
+
+        let before = get_dups(&st).await;
+        // 三档的**全部**组都要标（疑似档在夹具里有两组：晴天 + 以父之名）。
+        let keys: Vec<String> = ["exact", "acoustic", "groups"]
+            .iter()
+            .flat_map(|tier| {
+                before[*tier]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|g| g["key"].as_str().map(str::to_string))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
+            })
+            .collect();
+        assert_eq!(
+            keys.len(),
+            5,
+            "夹具应有 1 exact + 1 acoustic + 3 疑似组：{before:?}"
+        );
+
+        let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+        let res = post_ignore(&st, &refs).await;
+        assert_eq!(res.status(), StatusCode::OK);
+
+        let after = get_dups(&st).await;
+        for (tier, name) in [
+            ("exact", "确定重复"),
+            ("acoustic", "同一录音"),
+            ("groups", "疑似重复"),
+        ] {
+            assert!(
+                after[tier].as_array().unwrap().is_empty(),
+                "{name}档标记后必须被过滤（否则用户看到「标过的不重复组又回来了」）：{after:?}"
+            );
+        }
+        assert_eq!(after["ignored_total"].as_i64(), Some(5));
+    }
 }
 
 pub(crate) async fn automation_state(State(st): State<AppState>) -> Response {

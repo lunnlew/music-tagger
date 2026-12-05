@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AppShell } from "../../components/AppShell";
 import { EmptyState, ErrorState, Segmented } from "../../components/ui";
 import { t, useLang } from "../../i18n";
-import { ApiError, duplicatesApi, tracksApi, type DuplicateGroup, type ExactGroup } from "../../api/client";
+import { ApiError, duplicatesApi, fingerprintApi, tracksApi, type DuplicateGroup, type ExactGroup } from "../../api/client";
 import { useReadOnly } from "./useReadOnly";
 import {
   DUP_KIND_ORDER,
@@ -116,17 +116,50 @@ export function DuplicatesPage() {
     }
   }
 
+  async function rescan() {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const r = await fingerprintApi.rescan();
+      await q.refetch();
+      setMsg(
+        t("已排入 {n} 首重新计算指纹（算完后分组会自动更新）。", { n: String(r.queued) }, lang),
+      );
+    } catch (e) {
+      setMsg(
+        e instanceof ApiError
+          ? t("重扫失败（HTTP {status}）", lang).replace("{status}", String(e.status))
+          : t("重扫失败：后端不可达", lang),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <AppShell
       mainClassName="plain"
       barRight={
-        <button
-          className="btn btn-ghost"
-          data-testid="duplicates-refresh"
-          onClick={() => void q.refetch()}
-        >
-          {t("重新分组", lang)}
-        </button>
+        <div className="dup-bar-right">
+          <button
+            className="btn btn-ghost"
+            data-testid="duplicates-refresh"
+            onClick={() => void q.refetch()}
+          >
+            {t("重新分组", lang)}
+          </button>
+          {/* 验收 2 的「按指纹重扫」：没有指纹就没有「确定重复 / 同一录音」两档，
+              这个按钮是这两档能不能用起来的前提，所以和「重新分组」并列放在操作行。 */}
+          <button
+            className="btn"
+            data-testid="duplicates-rescan"
+            disabled={busy || readOnly}
+            title={readOnly ? t("当前为只读模式", lang) : undefined}
+            onClick={() => void rescan()}
+          >
+            {t("按指纹重扫", lang)}
+          </button>
+        </div>
       }
       statusLeft={<span>{t("重复文件", lang)}</span>}
       statusRight={
@@ -188,6 +221,11 @@ export function DuplicatesPage() {
           <div className="side-note dup-kind-note" data-testid="duplicates-kind-note">
             {KIND_NOTE[kind]}
           </div>
+          {(kind === "exact" || kind === "acoustic") && (
+            <div className="side-note" data-testid="duplicates-fp-hint">
+              {t("这一档靠指纹判定：指纹还没算完时这里会偏少，点右上「按指纹重扫」补齐。", lang)}
+            </div>
+          )}
 
           {msg && (
             <div className="side-note" data-testid="duplicates-msg" role="status">
@@ -196,20 +234,22 @@ export function DuplicatesPage() {
           )}
 
           {groups.length === 0 ? (
-            <EmptyState
-              title={
-                term.trim()
-                  ? t("没有匹配的重复组", lang)
-                  : totalGroups === 0
-                    ? t("没有发现重复文件", lang)
-                    : t("这一档没有重复", lang)
-              }
-              desc={
-                term.trim()
-                  ? t("换个关键词试试，或清空搜索框。", lang)
-                  : t("三档口径都没有命中：曲库里的文件各自唯一。", lang)
-              }
-            />
+            <div data-testid="duplicates-empty">
+              <EmptyState
+                title={
+                  term.trim()
+                    ? t("没有匹配的重复组", lang)
+                    : totalGroups === 0
+                      ? t("没有发现重复文件", lang)
+                      : t("这一档没有重复", lang)
+                }
+                desc={
+                  term.trim()
+                    ? t("换个关键词试试，或清空搜索框。", lang)
+                    : t("三档口径都没有命中：曲库里的文件各自唯一。", lang)
+                }
+              />
+            </div>
           ) : (
             <div className="dup-body">
               <aside className="panel dup-groups" aria-label={t("重复组", lang)}>
