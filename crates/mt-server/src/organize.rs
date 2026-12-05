@@ -197,10 +197,15 @@ pub fn plan_organize(conn: &Connection, template: &str) -> Result<Vec<PlanRow>, 
         // 已就位的曲目（当前相对路径就是模板算出的目标）不需要移动，
         // 也不该被当成「目标已存在」的冲突——否则执行完重新预演会显示
         // 「0 首将移动、N 首冲突」（#483 现象里那句重算结果的直接原因）。
+        //
+        // 「已就位」按**路径相等 + 文件确实在磁盘上**定义（#518 第 3 条）：
+        // 只按路径相等的话，库外删掉的文件会被报成「已就位」，执行时又走
+        // `apply_organize` 的 `源不存在` 失败——预览与执行两套口径。这里只认
+        // 真的还在的那一首，缺失的落回下面的正常路径，由执行阶段如实报失败。
         let in_place: Vec<usize> = idxs
             .iter()
             .copied()
-            .filter(|&i| staged[i].0.old_rel == new_rel)
+            .filter(|&i| staged[i].0.old_rel == new_rel && root.join(&staged[i].0.old_rel).exists())
             .collect();
         if !in_place.is_empty() {
             for i in in_place {
@@ -908,6 +913,43 @@ mod tests {
             b"occupied"
         );
         assert!(e.dir.join("root/b.flac").exists());
+        let _ = std::fs::remove_dir_all(e.dir);
+    }
+
+    /// #518 第 3 条：路径已就位、但文件已被库外删掉时，不能报「已就位」。
+    ///
+    /// 「已就位」是用户眼里的「这首已经放好了、不用管」。文件其实不在时，
+    /// 报「已就位」等于把缺失伪装成完成；执行阶段又会给出 `failed: 源不存在`，
+    /// 预览与执行两套口径。钉住的口径：缺失的文件不算「已就位」，而是回到
+    /// 正常可移动路径，由执行阶段如实逐行报 `failed: 源不存在`（与 base 行为一致）。
+    #[test]
+    fn in_place_without_file_is_not_reported_in_place() {
+        let e = env("in-place-missing");
+        let target = "周杰伦/2003 - 叶惠美/01-01 晴天.flac";
+        // 故意不落盘：track 记着这个 rel_path，但库外文件已经没了。
+        seed_track(&e.conn, target, "晴天", "周杰伦", "叶惠美", 2003);
+
+        let rows = plan_organize(&e.conn, DEFAULT_TEMPLATE).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].new_rel, target);
+        assert_ne!(
+            rows[0].status, "skip-in-place",
+            "文件不在磁盘上时不能报「已就位」（用户会以为已经放好了）"
+        );
+
+        let rep = apply_organize(&e.conn, &e.dir.join("data"), &rows).unwrap();
+        assert_eq!(rep.moved, 0);
+        assert_eq!(
+            rep.failed, 1,
+            "缺失的文件要如实失败，而不是伪装成跳过: {:?}",
+            rep.rows
+        );
+        assert_eq!(rep.rows[0].status, "failed");
+        assert_eq!(rep.rows[0].reason.as_deref(), Some("源不存在"));
+        assert_eq!(
+            rep.rows[0].track_id, rows[0].track_id,
+            "失败行要归属到具体曲目"
+        );
         let _ = std::fs::remove_dir_all(e.dir);
     }
 }
