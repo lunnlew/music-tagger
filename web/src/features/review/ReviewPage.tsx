@@ -426,6 +426,7 @@ export function ReviewPage() {
   // 「已处理」列表来自 /api/scrape/resolved：它失败时 handled 是空的，
   // 底栏「已接受 0 / 已跳过 0」也不能当成「确实没处理过」。
   const resolvedFailed = resolvedQ.isError;
+  const resolvedStatus = resolvedQ.error instanceof ApiError ? resolvedQ.error.status : null;
   const fmtHandled = (n: number) => (resolvedFailed ? "—" : fmt(n));
 
   return (
@@ -601,21 +602,44 @@ export function ReviewPage() {
 
           {/* 「复核队列为空」只跟着队列走：后端有历史处理记录时，队列空了仍然是「队列为空」，
               不能用 handled 把它顶掉（那会让空队列看起来像「这个视图下没有项」）。 */}
-          {!queueFailed && (propQ.isSuccess && open === 0 && (tab !== "handled" || handled.size === 0) ? (
-            <div className="shell-empty" data-testid="review-empty">
-              <div>
-                <div className="t">{t("复核队列为空")}</div>
-                <div className="d">{t("没有待确认的建议。匹配出新的建议后，它们会出现在这里。")}</div>
+          {/* #495 / #536：「已处理」页签的数据源是 /api/scrape/resolved，与队列接口无关。
+              ① 队列失败不该把「已处理」的列表一起藏掉（它不依赖队列）；
+              ② resolved 失败时不得显示「还没有处理记录」——那是把请求失败说成了没有记录。
+              两种失败都给可重试的错误态，一如其它 11 个取数页。 */}
+          {!(queueFailed && tab !== "handled") && (
+            tab === "handled" && resolvedFailed ? (
+              <ErrorState
+                testId="review-resolved-error"
+                title={
+                  resolvedStatus !== null
+                    ? t("已处理记录加载失败（HTTP {status}）").replace("{status}", String(resolvedStatus))
+                    : t("已处理记录加载失败：后端不可达")
+                }
+                desc={t("这不是「还没有处理记录」——这次请求没拿到处理历史。点「重试」再试一次；持续失败请检查服务是否在运行，或查看日志。")}
+                retryLabel={t("重试")}
+                onRetry={() => void resolvedQ.refetch()}
+                action={
+                  <>
+                    <Link className="link" to="/logs">{t("查看日志 →")}</Link>
+                    <Link className="link" to="/login">{t("去登录")}</Link>
+                  </>
+                }
+              />
+            ) : tab === "handled" && handled.size === 0 ? (
+              <div className="shell-empty" data-testid="review-handled-empty">
+                <div>
+                  <div className="t">{t("还没有处理记录")}</div>
+                  <div className="d">{t("接受或跳过后，处理过的项会出现在这里。")}</div>
+                </div>
               </div>
-            </div>
-          ) : tab === "handled" && handled.size === 0 ? (
-            <div className="shell-empty">
-              <div>
-                <div className="t">{t("还没有处理记录")}</div>
-                <div className="d">{t("接受或跳过后，处理过的项会出现在这里。")}</div>
+            ) : tab !== "handled" && !queueFailed && propQ.isSuccess && open === 0 ? (
+              <div className="shell-empty" data-testid="review-empty">
+                <div>
+                  <div className="t">{t("复核队列为空")}</div>
+                  <div className="d">{t("没有待确认的建议。匹配出新的建议后，它们会出现在这里。")}</div>
+                </div>
               </div>
-            </div>
-          ) : (
+            ) : (
             <div className="rv-table">
               <div className="rv-head">
                 <span>

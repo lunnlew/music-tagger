@@ -364,4 +364,78 @@ test.describe("Iter 1 [OL-32] 接口失败的可见结果", () => {
       await api.deleteLibrary(libId);
     }
   });
+
+  // #495 / #536：「已处理」页签的数据源是 /api/scrape/resolved，和队列接口是两回事。
+  // 用户能看到的两种错误结局以前都会被说成「没有记录」或「整块消失」。
+  const emptyQueue = (route: import("playwright").Route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ items: [], total: 0, limit: 500, offset: 0, has_more: false }),
+    });
+
+  const resolvedAccepted = (trackId: number, title: string) => (route: import("playwright").Route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        items: [
+          {
+            track_id: trackId,
+            score: 80,
+            current: { title, artist: "E2E Artist", album: "E2E Album" },
+            proposals: [{ field: "title", from: null, to: `${title} (new)`, source: "MusicBrainz", script_only: false }],
+            resolution: "accepted",
+            resolved_at: 1_760_000_000 + trackId,
+          },
+        ],
+        total: 1,
+      }),
+    });
+
+  test("[OL-32:review-handled-500] 已处理记录 500 时给错误态，不写「还没有处理记录」", async ({ page }) => {
+    const resolvedPattern = "**/api/scrape/resolved*";
+    await page.route("**/api/scrape/proposals*", emptyQueue);
+    await page.route(resolvedPattern, serverError);
+
+    await page.goto("/review");
+    await expectShell(page);
+    await tid(page, "review-tab-handled").click();
+
+    // 失败不得伪装成空态：错误态出现，「还没有处理记录」与「复核队列为空」都不许出现
+    await expect(tid(page, "review-resolved-error")).toBeVisible();
+    await expect(tid(page, "review-resolved-error-retry")).toBeVisible();
+    await expect(tid(page, "review-handled-empty")).toHaveCount(0);
+    await expect(tid(page, "review-empty")).toHaveCount(0);
+
+    // 撤掉打桩再点重试：真的没有处理记录时，才显示空态
+    await page.unroute(resolvedPattern);
+    await page.route(resolvedPattern, emptyQueue);
+    await tid(page, "review-resolved-error-retry").click();
+    await expect(tid(page, "review-resolved-error")).toBeHidden();
+    await expect(tid(page, "review-handled-empty")).toBeVisible();
+
+    await page.unroute(resolvedPattern).catch(() => {});
+  });
+
+  test("[OL-32:review-handled-queue-500] 队列 500 不再连带藏掉「已处理」列表", async ({ page }) => {
+    const proposalsPattern = "**/api/scrape/proposals*";
+    const resolvedPattern = "**/api/scrape/resolved*";
+    await page.route(proposalsPattern, serverError);
+    await page.route(resolvedPattern, resolvedAccepted(902, "Old Accepted"));
+
+    await page.goto("/review");
+    await expectShell(page);
+    // 队列自己的错误态照旧
+    await expect(tid(page, "review-error")).toBeVisible();
+
+    // 「已处理」列表读的是另一个接口：队列挂了，它必须还在
+    await tid(page, "review-tab-handled").click();
+    await expect(tid(page, "review-row-902")).toBeVisible();
+    await expect(tid(page, "review-resolved-error")).toHaveCount(0);
+    await expect(tid(page, "review-handled-empty")).toHaveCount(0);
+
+    await page.unroute(proposalsPattern).catch(() => {});
+    await page.unroute(resolvedPattern).catch(() => {});
+  });
 });
