@@ -29,8 +29,10 @@ pub(crate) async fn api_locks_list(
         //   field → "<曲目id>:<字段>"，取冒号前那段
         // 只暴露业务锁（Q8）：工程锁/自保锁是内部概念，不与用户沟通。
         let mut stmt = conn.prepare(
+            // acquired_at 必须带上（#492）：锁管理台要显示「什么时候加的」，
+            // 缺这一列时界面只能猜，或者干脆不显示时间。
             "SELECT l.id, l.kind, l.scope, l.effect, l.target_key, l.owner, l.expires_at,
-                    t.id AS track_id, t.library_id AS track_lib, g.title
+                    t.id AS track_id, t.library_id AS track_lib, g.title, l.acquired_at
              FROM lock l
              LEFT JOIN track t
                ON (l.scope = 'track' AND CAST(t.id AS TEXT) = l.target_key)
@@ -57,6 +59,8 @@ pub(crate) async fn api_locks_list(
                 "track_id": r.get::<_, Option<i64>>(7)?,
                 "library_id": r.get::<_, Option<i64>>(8)?,
                 "track_title": r.get::<_, Option<String>>(9)?,
+                // unix 秒（表默认 `unixepoch()`）；前端按本机墙钟格式化
+                "acquired_at": r.get::<_, i64>(10)?,
             }))
         })?;
         it.collect()
@@ -200,5 +204,172 @@ pub(crate) async fn api_lock_release(
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => api_err(StatusCode::NOT_FOUND, 1, "锁不存在或 owner 不匹配"),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::{Body, to_bytes};
+    use std::sync::{Arc, Mutex};
+    use tower::ServiceExt;
+
+    /// 走**真实路由**取锁列表：`AppState` + 内存库（完整 schema）。
+    ///
+    /// 必须带会话头：`routes::build` 外面套着 `AuthGate`，无凭据一律 401。
+    /// 这里开的是「设置了密码」的 Auth，并带匹配的 Bearer——与 e2e 走同一条鉴权路径。
+    async fn list_locks(st: &AppState, query: &str) -> serde_json::Value {
+        let app = crate::routes::build(st.clone());
+        let res = app
+            .oneshot(
+                axum::http::Request::get(format!("/api/locks{query}"))
+                    .header("authorization", "Bearer t")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = to_bytes(res.into_body(), 1_000_000).await.unwrap();
+        serde_json::from_slice(body.as_ref()).unwrap()
+    }
+
+    fn state() -> AppState {
+        let conn = mt_db::open_migrated(":memory:").unwrap();
+        let db = Arc::new(Mutex::new(conn));
+        AppState {
+            data_dir: std::path::PathBuf::from("."),
+            db_path: std::path::PathBuf::from(":memory:"),
+            music_dir: None,
+            read_only: false,
+            db: db.clone(),
+            auth: Arc::new(crate::auth::Auth::new(Some("t".into()), None, false)),
+            jobs: crate::jobs::JobHub::new(db),
+            cancel: Arc::new(Mutex::new(std::collections::HashMap::new())),
+        }
+    }
+
+    /// #492：锁管理台要显示「加锁时间」，所以列表必须带 `acquired_at`。
+    ///
+    /// 断言的是**响应字段**（用户看到的时间来自这里），不是 SQL 文本：
+    /// 把这一列从 SELECT 里删掉、或换了别名没映射，用例都会红。
+    #[tokio::test]
+    async fn lock_list_exposes_acquired_at_for_each_row() {
+        let st = state();
+        {
+            let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+            conn.execute(
+                "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/m')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO track (id, library_id, path_key, rel_path)
+                 VALUES (7, 1, 'k', 'a.flac')",
+                [],
+            )
+            .unwrap();
+            conn.execute("INSERT INTO tag (track_id, title) VALUES (7, '晴天')", [])
+                .unwrap();
+            // 固定的加锁时间：用例自己给值，不从被测实现里读（避免把 bug 固化成契约）
+            conn.execute(
+                "INSERT INTO lock (kind, effect, scope, target_key, owner, acquired_at)
+                 VALUES ('business', 'readonly', 'track', '7', 'ui', 1760000000)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO lock (kind, effect, scope, target_key, owner)
+                 VALUES ('business', 'nomove', 'dir', 'a', 'ui')",
+                [],
+            )
+            .unwrap();
+        }
+
+        let json = list_locks(&st, "").await;
+        let items = json["items"].as_array().expect("items 数组");
+        assert_eq!(items.len(), 2, "两条业务锁都要返回：{json:?}");
+
+        let track_lock = items
+            .iter()
+            .find(|v| v["scope"] == "track")
+            .expect("曲目锁");
+        assert_eq!(
+            track_lock["acquired_at"].as_i64(),
+            Some(1_760_000_000),
+            "显式写入的加锁时间要原样返回（界面按它显示墙钟）：{track_lock:?}"
+        );
+        assert_eq!(track_lock["track_title"], "晴天", "曲目锁要 join 出歌名");
+
+        // 没有显式时间的那一行走表默认值 `unixepoch()`：仍然必须是**秒**级数字，
+        // 且落在 2020 年之后——若被当成毫秒，前端会显示成 1970 年。
+        let dir_lock = items.iter().find(|v| v["scope"] == "dir").expect("目录锁");
+        let ts = dir_lock["acquired_at"]
+            .as_i64()
+            .expect("目录锁也要有加锁时间");
+        assert!(ts > 1_600_000_000, "加锁时间应是 unix 秒，实际：{ts}");
+    }
+
+    /// #492：传 `library_id` 时，别的库的曲目锁不该出现（列表就是「这个库的锁」）。
+    /// 目录/专辑键是跨库稳定键，按库过滤时一并显示——这条口径也钉住。
+    #[tokio::test]
+    async fn lock_list_filters_by_library_but_keeps_cross_library_keys() {
+        let st = state();
+        {
+            let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+            conn.execute(
+                "INSERT INTO library (id, name, base_dir) VALUES (1, 'A', '/a')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO library (id, name, base_dir) VALUES (2, 'B', '/b')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO track (id, library_id, path_key, rel_path)
+                 VALUES (1, 1, 'k1', 'a.flac'), (2, 2, 'k2', 'b.flac')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO lock (kind, effect, scope, target_key, owner)
+                 VALUES ('business', 'readonly', 'track', '1', 'ui'),
+                        ('business', 'readonly', 'track', '2', 'ui'),
+                        ('business', 'readonly', 'library', '2', 'ui'),
+                        ('business', 'nomove', 'dir', 'x', 'ui')",
+                [],
+            )
+            .unwrap();
+        }
+
+        let json = list_locks(&st, "?library_id=1").await;
+        let items = json["items"].as_array().expect("items 数组");
+        let targets: Vec<(String, String)> = items
+            .iter()
+            .map(|v| {
+                (
+                    v["scope"].as_str().unwrap_or("").to_string(),
+                    v["target_key"].as_str().unwrap_or("").to_string(),
+                )
+            })
+            .collect();
+        assert!(
+            targets.contains(&("track".into(), "1".into())),
+            "本库曲目锁要在列表里：{targets:?}"
+        );
+        assert!(
+            !targets.contains(&("track".into(), "2".into())),
+            "别的库的曲目锁不该混进来：{targets:?}"
+        );
+        assert!(
+            !targets.contains(&("library".into(), "2".into())),
+            "别的库的库级锁不该混进来：{targets:?}"
+        );
+        assert!(
+            targets.contains(&("dir".into(), "x".into())),
+            "目录锁是跨库稳定键，按库过滤时也要显示：{targets:?}"
+        );
     }
 }

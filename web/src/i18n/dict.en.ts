@@ -1893,4 +1893,14 @@ Object.assign(EN, {
   "已保存 {label}：尾号 {tail} · 来源：{origin}；在这里填写并保存会以界面配置为准。": "Saved {label}: ending in {tail} · source: {origin}; anything you enter and save here overrides it.",
   "已保存 {label}：尾号 {tail} · 来源：{origin}": "Saved {label}: ending in {tail} · source: {origin}",
   "留空表示不修改已保存的 {label}": "Leave blank to keep the saved {label}",
+  // #492 锁管理台
+  "未知范围": "Unknown scope",
+  "未知类型": "Unknown kind",
+  "未知效果": "Unknown effect",
+  "库 → 目录 → 专辑 → 曲目 → 字段：父级加锁后子级全部继承，子级只能加更严的锁；解锁要回到加锁的那一层。":
+    "Library → folder → album → track → field: a lock on a parent is inherited by everything below it, children can only add stricter locks, and you must unlock at the level that was locked.",
+  "锁列表加载失败：这不是「没有锁」，点「刷新」再试一次。":
+    "Could not load the lock list — this does not mean there are no locks. Press Refresh to try again.",
+  "加锁时间": "Locked at",
+  "到期": "Expires",
 });

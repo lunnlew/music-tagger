@@ -18,6 +18,7 @@ import { tracksEmptyCopy, type SmartFilter } from "./Sidebar";
 import { TrackTable } from "./TrackTable";
 import { QueueBar } from "./QueueBar";
 import { BatchBar } from "./BatchBar";
+import { LocksDrawer } from "./LocksDrawer";
 import { confirmDialog } from "../../components/Dialog";
 
 
@@ -645,6 +646,11 @@ export function LibraryPage() {
           补一个只给读屏的 h1，保证每屏有且只有一个语义标题。 */}
       <h1 className="visually-hidden">{t("曲库")}</h1>
       <OfflineBanner />
+
+      {/* 锁管理台（#492）：/locks 与「已锁定」筛选会把它直接展开——
+          之前这个组件写好了却没有任何页面挂它，用户根本看不到锁在哪。
+          组件自己负责收起；这里只在「刚进锁定视图」时给一次打开信号。 */}
+      <LocksDrawer libraryId={current.id > 0 ? current.id : undefined} openSignal={filter === "locked"} />
 
       {/* 视图 tabs：这��张表的另一种看法，不是独立页面（Notion 式）*/}
       {/* 视图 chips 只在曲目表用；浏览视图不适用 */}
