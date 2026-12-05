@@ -1,0 +1,70 @@
+# 批量刮削基准：逐曲 vs 聚合批量（#18 AC5）
+
+> 这份记录回答 #18 的最后一条验收：
+> 「提供基准脚本或命令，可在真实 NAS 只读目录上对比聚合前后耗时，并给出可复现的数字。」
+>
+> **结论先说**：命令有了，数字也测了——但在本机当前的源状态下，
+> 「聚合批量」比「逐曲」快 **1.0–2.8 倍，波动很大**，不足以支撑 issue 里
+> 「13 首同专辑 30–50s → 约 1 次查询」那套预期。原因见文末「这组数字说明不了什么」。
+
+## 怎么跑
+
+```powershell
+# 1) 构建服务端（本机只有 PowerShell 5.1；sqlite3.c 只能在容器里编，服务端本身能本机构建）
+cargo build -p mt-server
+
+# 2) 跑基准（音乐目录只读，脚本内部以 --read-only 启动服务端）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\bench-scrape-batch.ps1 `
+  -Music "\\192.168.3.10\usbshare1\backup-20261121\music\豆瓣音乐TOP榜 无损音乐合集\002 Viva La Vida - Coldplay 2008" `
+  -Tracks 10 -Report tasks\evidence\scrape-batch-nas.json
+```
+
+脚本做的事（`scripts/bench-scrape-batch.ps1`）：
+
+1. 以 `--read-only` 启动 `mt-server`，把 `-Music` 指的目录建成库并扫描（NAS 只读，索引写本地）；
+2. 等标签阶段落齐，按 **标签里的 (album, artist)** 分组——批量路径就是按这个键聚合的，
+   没有 album 标签就没有可聚合的组；
+3. 选最大的同专辑组（默认取 10 首，服务端批量上限也是 10）；
+4. **把「刚扫完」的库目录复制成两份**，一条路径一份：两边都从零缓存出发，
+   否则第二次会白捡 AcoustID 指纹缓存与专辑级发行查询缓存（30 天 TTL）的便宜；
+5. 关闭后台自动刮削（它会抢同一个速率预算，两条路径就不可比了）；
+6. 逐曲路径 = 10 次 `POST /api/scrape/propose`（= #18 之前界面逐首串行做的事）；
+   聚合路径 = 1 次 `POST /api/scrape/batch`（= 现在的批量路径）；
+7. 把两次耗时写进 JSON 报告。
+
+## 实测数字
+
+数据源：`\\192.168.3.10\usbshare1\backup-20261121\music\豆瓣音乐TOP榜 无损音乐合集\002 Viva La Vida - Coldplay 2008`
+（只读），专辑组 `Viva La Vida|Coldplay`，10 首，`min_score=0.90`（产品默认）。
+
+| 轮次 | 逐曲（10 × propose） | 聚合（1 × batch） | 倍数 | 报告 |
+|---|---|---|---|---|
+| 1 | 38.12s（6 首有建议） | 27.86s（4/10 有建议） | **1.37×** | `tasks/evidence/scrape-batch-nas.json` |
+| 2 | 32.29s（6 首有建议） | 28.95s（3/10 有建议） | **1.12×** | `tasks/evidence/scrape-batch-nas-run2.json` |
+| 3 | 37.31s（3 首有建议） | 36.39s（6/10 有建议） | **1.03×** | `tasks/evidence/scrape-batch-nas-run3.json` |
+
+同一台机器、同一份数据，另外两次手工运行测到 1.97× 与 2.83×。
+**所以可观测区间是约 1.0–2.8 倍，中位数约 1.4 倍。**
+
+## 这组数字说明不了什么（必须一起读）
+
+1. **本机没有 AcoustID key**（`/api/acoustid/config` → `has_key=false`）。
+   于是每条建议都落到文本召回（MB 文本检索 + QQ + 网易云），而这些文本源当前是坏的
+   （见 #272）。**被测时间的大头是失败源的超时与重试，不是聚合逻辑本身。**
+2. **MB 是进程级 1 rps 全局限速**，两条路径共享同一条预算。
+   逐曲路径串行走完 N 首要 N × 1.1s；批量路径并行，但 MB 查询数没少（专辑级发行查询本来就被
+   `preference` 表按 album+artist 缓存 30 天），所以两条路径的 MB 耗时几乎一样。
+3. 于是批量路径真正省下的只有「非 MB 部分的重叠等待」，而在当前源状态下这部分本身在抖。
+
+## 结论 / 下一步
+
+- **#18 AC5 的交付物已就位**：可复跑的基准命令 + 真实 NAS 只读目录上的数字（上面三份 JSON 已入库）。
+- **#18 issue 里「13 首同专辑从 ~13 次发行查询降到 ~1 次」的说法，在网络请求层面并不成立**：
+  专辑级发行查询早被 `preference` 表按 (album, artist) 缓存（30 天 TTL），
+  所以逐曲路径本来也只发一次；`album_sources_by_group` 省掉的是**进程内的重复取数**，不是网络请求。
+  AC1 的单测（`batch_groups_same_album_into_one_source_lookup`）量的是「取数 seam 被调用了几次」，
+  不是「出了几次网」。
+- **要拿到能站得住的提速数字，需要换成「查询次数」而不是墙钟时间**：给源层加一个进程级请求计数器，
+  断言「同专辑 N 首 ⇒ 发行查询 1 次、逐曲查询 N 次」。这比测时间稳定得多，也才是 #18 AC1 的本意。
+  已开单跟踪（见该单 fingerprint `review:crates/mt-server/src/routes/scrape.rs:album-group-request-count`）。
+- 恢复 AcoustID key、文本源恢复之后，再按本脚本重跑一次，数字才有产品参考价值。
