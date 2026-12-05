@@ -148,11 +148,34 @@ test("#492 加锁时间：unix 秒 → 本机墙钟 `YYYY-MM-DD HH:mm`", () => {
   }
 });
 
-test("#492 到期时间：没有 TTL 写「永久」，有 TTL 写墙钟", () => {
+test("#492 到期时间：没有 TTL 写「永久」，有 TTL 按**毫秒**解释成墙钟", () => {
   assert.equal(formatExpiresAt(null, identity), "永久");
   assert.equal(formatExpiresAt(undefined, identity), "永久");
   assert.equal(formatExpiresAt(0, identity), "永久", "0 不是有效到期时间");
-  assert.match(formatExpiresAt(1_760_000_000, identity), /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
+
+  // 同一张表里 `acquired_at` 是秒、`expires_at` 是毫秒（`locks::acquire_with_effect`
+  // 写 `now_ms() + ttl_ms`）。这里给一个**毫秒**值，断言年份落在真实区间：
+  // 若实现把毫秒当秒（×1000），年份会溢出成 58897，这条必红。
+  const ms = 1_796_451_824_957;
+  const out = formatExpiresAt(ms, identity);
+  const expected = new Date(ms);
+  const p = (n) => String(n).padStart(2, "0");
+  assert.equal(
+    out,
+    `${expected.getFullYear()}-${p(expected.getMonth() + 1)}-${p(expected.getDate())} ${p(expected.getHours())}:${p(expected.getMinutes())}`,
+    `毫秒输入要按毫秒解释才得到这个时刻，实际：${out}`,
+  );
+  assert.equal(out.slice(0, 4), String(expected.getFullYear()));
+  assert.ok(
+    Number(out.slice(0, 4)) < 3000,
+    `年份不该溢出（把毫秒当秒会得到 58897），实际：${out}`,
+  );
+
+  // 一条 TTL 锁的两个时间字段单位不同，展示出来必须都在合理范围内
+  const acquiredSec = 1_796_451_000;
+  const expiresMs = 1_796_454_600_000;
+  assert.match(formatAcquiredAt(acquiredSec), /^2026-/, "acquired_at 是秒");
+  assert.match(formatExpiresAt(expiresMs, identity), /^2026-/, "expires_at 是毫秒");
 });
 
 test("#492 继承规则说明必须点出方向与解锁条件", () => {

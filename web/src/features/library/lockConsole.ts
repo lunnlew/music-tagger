@@ -124,10 +124,19 @@ export function formatAcquiredAt(sec: number | null | undefined): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
-/** 到期：没有 TTL 就是「永久」；有 TTL 显示墙钟时间。 */
-export function formatExpiresAt(sec: number | null | undefined, t: (k: string) => string): string {
-  if (sec === null || sec === undefined) return t("永久");
-  const at = formatAcquiredAt(sec);
+/**
+ * 到期：没有 TTL 就是「永久」；有 TTL 显示墙钟时间。
+ *
+ * ⚠️ **单位还不一样**：同一张 `lock` 表里 `acquired_at` 是**秒**
+ * （列默认值 `unixepoch()`），`expires_at` 是**毫秒**
+ * （`locks::acquire_with_effect` 写 `now_ms() + ttl_ms`）。
+ * 直接把毫秒丢给 `formatAcquiredAt`（它按秒 ×1000）会算出 5 万年后，
+ * 用户看到的是 `58897-04-16` —— 这是本函数存在的唯一理由，别把换算删掉。
+ */
+export function formatExpiresAt(ms: number | null | undefined, t: (k: string) => string): string {
+  if (ms === null || ms === undefined) return t("永久");
+  if (!Number.isFinite(ms) || ms <= 0) return t("永久");
+  const at = formatAcquiredAt(Math.floor(ms / 1000));
   return at === "—" ? t("永久") : at;
 }
 

@@ -179,4 +179,33 @@ test.describe("Iter 3 锁 [OL-11][OL-25]", () => {
       await dropLibrary(api, lib.id);
     }
   });
+
+  /**
+   * #492 验收 2：曲库「已锁定」桶点开时要直接看见锁列表。
+   *
+   * 这条单独成用例是因为它守的是 `LibraryPage` 传给抽屉的 `openSignal`
+   * —— 抽屉能手动打开（上一条用例）不等于「点了已锁定就会展开」：
+   * 把 `openSignal={filter === "locked"}` 写成 `false`，上一条照样绿。
+   */
+  test("[OL-25:locked-bucket-opens-drawer] 已锁定筛选/深链直接展开锁列表", async ({ page, api }) => {
+    const { lib, track } = await createScannedLibrary(api);
+    try {
+      await writeApi<{ ok: boolean }>(api, "/api/locks", "POST", {
+        kind: "business", scope: "track", effect: "readonly",
+        target_key: String(track.id), owner: "ui", ttl_ms: null,
+      });
+      const locks = await api.get<{ items: LockRow[] }>(`/api/locks?library_id=${lib.id}`);
+      const row = locks.items.find((l) => l.scope === "track" && l.target_key === String(track.id));
+      expect(row, "刚加的曲目锁应出现在锁列表").toBeTruthy();
+
+      await page.addInitScript((id) => localStorage.setItem("mt.library", String(id)), lib.id);
+      // 深链（/locks 重定向到的正是这个地址）：不点任何按钮，抽屉应已展开
+      await page.goto("/library?smart=locked");
+      await tid(page, "app-shell").waitFor({ state: "visible" });
+      await expect(tid(page, "locks-panel")).toBeVisible();
+      await expect(tid(page, `lock-row-${row!.id}`)).toBeVisible();
+    } finally {
+      await dropLibrary(api, lib.id);
+    }
+  });
 });
