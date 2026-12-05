@@ -551,6 +551,102 @@ export const sourcesApi = {
     api<{ ok: boolean }>("/api/sources", { method: "PUT", body: JSON.stringify({ sources }) }),
 };
 
+/**
+ * 数据源页凭据的展示口径（#496 验收 3）。
+ *
+ * 后端只回 `key_hint`（`…JXPW`）与 `source`。以前这两条被塞进输入框 placeholder，
+ * 与「留空表示不修改」叠在一起，用户看不出这是哪一个 token、从哪来的
+ * （`artifacts/ux/inventory.md` §数据源页）。现在统一算成「尾号 + 来源」一行说明，
+ * placeholder 只回答「要不要改」。
+ *
+ * 与 `libraryCountsView` 同一个位置、同一个理由：页面只负责渲染，口径在这里可单测。
+ */
+export interface CredentialConfig {
+  has_key: boolean;
+  /** 已是 `…JXPW` 形状；空串表示没有或太短 */
+  key_hint: string;
+  source: "env" | "db";
+}
+
+export type CredentialState = "loading" | "missing" | "saved-env" | "saved-ui";
+
+export function credentialState(cfg: CredentialConfig | undefined): CredentialState {
+  if (!cfg) return "loading";
+  if (!cfg.has_key) return "missing";
+  return cfg.source === "env" ? "saved-env" : "saved-ui";
+}
+
+export interface CredentialLines {
+  state: CredentialState;
+  /** 输入框下面的说明行；空串表示这一档不显示（加载中） */
+  summary: string;
+  /** 输入框 placeholder */
+  placeholder: string;
+  /** 已保存的尾号（`…JXPW`），没有凭据时为空串 */
+  tail: string;
+}
+
+/**
+ * @param label 人话里的名字（如「Discogs token」）——说明行靠它回答「这是哪一个」。
+ * @param missingPlaceholder 没配置时的 placeholder（各源自己的获取方式）。
+ * @param t 调用方传入，避免把 i18n 搬进 client。
+ */
+export function credentialLines(
+  cfg: CredentialConfig | undefined,
+  t: (key: string, vars?: Record<string, string | number>) => string,
+  label: string,
+  missingPlaceholder: string,
+): CredentialLines {
+  const state = credentialState(cfg);
+  if (state === "loading") {
+    return { state, summary: "", placeholder: missingPlaceholder, tail: "" };
+  }
+  if (state === "missing") {
+    return {
+      state,
+      summary: t("还没配置 {label}：保存后会在这里显示尾号，方便你确认是哪一个。", { label }),
+      placeholder: missingPlaceholder,
+      tail: "",
+    };
+  }
+  const tail = cfg && cfg.key_hint ? cfg.key_hint : "…";
+  const origin = state === "saved-env" ? t("环境变量/.env 预设") : t("界面配置");
+  // 来自环境变量时补一句「在这里保存会以界面为准」，否则用户不知道改哪个才算数。
+  const summary =
+    state === "saved-env"
+      ? t("已保存 {label}：尾号 {tail} · 来源：{origin}；在这里填写并保存会以界面配置为准。", { label, tail, origin })
+      : t("已保存 {label}：尾号 {tail} · 来源：{origin}", { label, tail, origin });
+  return {
+    state,
+    summary,
+    placeholder: t("留空表示不修改已保存的 {label}", { label }),
+    tail,
+  };
+}
+
+/**
+ * 桌面专属设置项在网页版里的可交互状态（#496 验收 3）。
+ *
+ * 开机自启 / 关闭窗口最小化到托盘 / 单实例只在 Tauri 壳里由 Rust 侧读取；
+ * 网页版里这三个开关以前照样可点，点了只是往 localStorage 写一个没人读的值——
+ * 用户以为改了，实际什么都不会发生。
+ *
+ * 判据与 `lib/tauri.ts` 的 `inTauri()` 相同：只看 `__TAURI_INTERNALS__` 在不在，
+ * 不看 UA、端口或构建模式。
+ */
+export interface DesktopOnlyState {
+  /** 网页版里必须禁用 */
+  disabled: boolean;
+  /** 一次性说明（渲染在区块顶部）；桌面端为空串 */
+  note: string;
+}
+
+export function desktopOnlyState(inDesktop: boolean, t: (key: string) => string): DesktopOnlyState {
+  return inDesktop
+    ? { disabled: false, note: "" }
+    : { disabled: true, note: t("仅桌面端生效：网页版不能改这个设置") };
+}
+
 /** 一条配置项（界面配置 > 环境变量 > 默认）。 */
 export interface ConfigItem {
   key: string;
