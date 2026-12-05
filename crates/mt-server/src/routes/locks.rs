@@ -269,11 +269,8 @@ mod tests {
                 [],
             )
             .unwrap();
-            conn.execute(
-                "INSERT INTO tag (track_id, title) VALUES (7, '晴天')",
-                [],
-            )
-            .unwrap();
+            conn.execute("INSERT INTO tag (track_id, title) VALUES (7, '晴天')", [])
+                .unwrap();
             // 固定的加锁时间：用例自己给值，不从被测实现里读（避免把 bug 固化成契约）
             conn.execute(
                 "INSERT INTO lock (kind, effect, scope, target_key, owner, acquired_at)
@@ -307,7 +304,9 @@ mod tests {
         // 没有显式时间的那一行走表默认值 `unixepoch()`：仍然必须是**秒**级数字，
         // 且落在 2020 年之后——若被当成毫秒，前端会显示成 1970 年。
         let dir_lock = items.iter().find(|v| v["scope"] == "dir").expect("目录锁");
-        let ts = dir_lock["acquired_at"].as_i64().expect("目录锁也要有加锁时间");
+        let ts = dir_lock["acquired_at"]
+            .as_i64()
+            .expect("目录锁也要有加锁时间");
         assert!(ts > 1_600_000_000, "加锁时间应是 unix 秒，实际：{ts}");
     }
 
