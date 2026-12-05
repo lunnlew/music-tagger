@@ -166,13 +166,15 @@ export function ignoredEntryVisible(total: number | null | undefined): boolean {
 }
 
 /**
- * 「恢复全部」按钮能不能点：没有可恢复项、只读挂载、或已有写在跑时都不行。
- * 恢复改的是偏好键（不是标签/文件），但只读挂载的约定是**提前**禁用并说明原因，
- * 不能等到点了才让后端 403。
+ * 「恢复全部」按钮能不能点：没有可恢复项、或已有写在跑时不行。
+ *
+ * **不看只读挂载**（#313 / ADR-0003）：只读只拦「改音频文件」的写入，而恢复
+ * 改的只是一个展示偏好键（不是标签、不是文件）。同一页的「标记为不重复」也不设
+ * 只读门闩——否则只读挂载下能忽略、却不能撤销忽略，那才是真正的死路。
  */
 export function canRestoreIgnored(
   total: number | null | undefined,
   flags: { readOnly: boolean; busy: boolean },
 ): boolean {
-  return ignoredEntryVisible(total) && !flags.readOnly && !flags.busy;
+  return ignoredEntryVisible(total) && !flags.busy;
 }

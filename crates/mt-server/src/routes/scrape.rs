@@ -1321,9 +1321,8 @@ pub(crate) async fn api_scrape_restore(
     State(st): State<AppState>,
     Json(req): Json<DismissReq>,
 ) -> Response {
-    if st.read_only {
-        return api_err(StatusCode::FORBIDDEN, 3, "当前为只读模式，拒绝写入");
-    }
+    // 只读挂载只拦「改音频文件」的写（#313 / ADR-0003）：恢复只改建议行状态，
+    // 标签与文件一个都不碰，所以这里不设 403 闸——与同一页的 dismiss 同口径。
     let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     let current: Option<String> = match conn.query_row(
         "SELECT status FROM scrape_proposal WHERE track_id = ?1",
@@ -6834,7 +6833,10 @@ mod tests {
         let res = api_scrape_restore(State(h.st.clone()), Json(DismissReq { track_id: 999 })).await;
         assert_eq!(res.status(), StatusCode::NOT_FOUND);
 
-        // —— 只读挂载：403 且状态不变（新路由不能绕过只读闸门）——
+        // —— 只读挂载：恢复照样成功（#313 / ADR-0003）——
+        // 恢复只把建议行从 dismissed 翻回 pending，标签与音频文件一个都不碰，
+        // 所以它不属于「只读只拦文件写入」要拦的那一类。同一页的 dismiss 也没有闸门，
+        // 两者口径必须一致：否则只读挂载下能忽略、却不能撤销忽略。
         api_scrape_dismiss(State(h.st.clone()), Json(DismissReq { track_id: 1 })).await;
         assert_eq!(status(&h.st.db, 1), "dismissed");
         let ro = AppState {
@@ -6842,7 +6844,19 @@ mod tests {
             ..h.st.clone()
         };
         let res = api_scrape_restore(State(ro), Json(DismissReq { track_id: 1 })).await;
-        assert_eq!(res.status(), StatusCode::FORBIDDEN);
-        assert_eq!(status(&h.st.db, 1), "dismissed", "只读时不得改任何状态");
+        assert_eq!(
+            res.status(),
+            StatusCode::OK,
+            "只读挂载下恢复不是文件写入，不得 403"
+        );
+        assert_eq!(
+            status(&h.st.db, 1),
+            "pending",
+            "只读挂载下恢复必须真的生效（与 dismiss 同口径）"
+        );
+        assert!(
+            queued_ids(&h.st).await.contains(&1),
+            "恢复后必须回到待确认队列"
+        );
     }
 }

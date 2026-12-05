@@ -684,7 +684,6 @@ export function ReviewPage() {
                       onSkip={() => void skip(p)}
                       onRestore={() => void restoreOne(p)}
                       handled={tab === "handled" ? handled.get(p.track_id) : undefined}
-                      readOnly={readOnly}
                       busy={busy}
                     />
                   ))}
@@ -727,7 +726,6 @@ function ReviewRow({
   onSkip,
   onRestore,
   handled,
-  readOnly,
   busy,
 }: {
   item: ScrapeProposalItem;
@@ -743,8 +741,6 @@ function ReviewRow({
   onRestore: () => void;
   /** 传了就是「已处理」页签：露出状态与恢复/回退出口，而不是接受/跳过 */
   handled?: HandledEntry;
-  /** 只读挂载：写接口会被后端 403 拒绝，按钮必须提前禁用并说明原因 */
-  readOnly: boolean;
   busy: boolean;
 }) {
   // 行内只需要曲目的相对路径来兜底显示文件名：拉一次详情（队列 ≤ 预算 200，量小）
@@ -866,12 +862,8 @@ function ReviewRow({
               <button
                 className="mini ok"
                 data-testid={`review-row-restore-${item.track_id}`}
-                disabled={busy || readOnly}
-                title={
-                  readOnly
-                    ? t("只读挂载下不能改回复核队列")
-                    : t("放回复核队列，重新出现在待确认建议里")
-                }
+                disabled={busy}
+                title={t("放回复核队列，重新出现在待确认建议里")}
                 onClick={(e) => {
                   e.stopPropagation();
                   onRestore();
