@@ -76,6 +76,8 @@ export function QueueBar() {
         request_id: `queue-${cur.track_id}-${Date.now()}`,
         // 手动写入：不走分级自动化，置信度不适用
         confidence: null,
+        // 写入来源（#498 验收 3）：历史页显示「从哪个动作来的」，不是一律「手动编辑」
+        origin: "review",
       });
     } catch (e) {
       setMsg(e instanceof ApiError ? `写入失败：HTTP ${e.status}（建议已保留）` : "写入失败：后端不可达（建议已保留）");

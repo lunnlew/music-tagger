@@ -86,6 +86,8 @@ export function EncodingPage() {
           request_id: `enc-${r.track_id}-${r.field}-${r.proposed?.length ?? 0}`,
           // 手动写入：不走分级自动化，置信度不适用
           confidence: null,
+          // 写入来源（#498 验收 3）：历史页显示「从哪个动作来的」，不是一律「手动编辑」
+          origin: "encoding",
         });
         ok += 1;
       } catch {
