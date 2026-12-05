@@ -59,7 +59,16 @@ confidence: number | null,
  * **覆盖**再加一道闸（`MIN_OVERWRITE_MARGIN`）；缺失时不加闸，
  * 手动/导入/旧请求的行为不变。
  */
-margin?: number, };
+margin?: number, 
+/**
+ * 谁发起的这次写入（审计用）：`match` / `review` / `encoding` / `import` /
+ * `batch` / `scrape` / `write-file` / `revert:<版本 id>`。
+ *
+ * 与 `source` 不同：`source` 回答「按什么规则写的」（手动 / 分级 / 导入），
+ * `origin` 回答「从哪个动作来的」。历史页靠它显示来源徽标，
+ * 缺省（None）= 界面上手工填字段，历史里显示「手动编辑」。
+ */
+origin?: string, };
 
 export type WriteResultDto = { track_id: number, 
 /**

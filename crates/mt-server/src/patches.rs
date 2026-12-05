@@ -194,6 +194,8 @@ pub(crate) fn batch_accept_patch_request(
         request_id: Some(format!("scrape-all-{track_id}")),
         confidence: Some(score as f32),
         margin,
+        // 批量自动接受：调用方还会显式传 `scrape`，这里留空不抢它的位置。
+        origin: None,
     }
 }
 
@@ -955,6 +957,22 @@ pub fn accept_proposal(
     accept_proposal_with_conflicts(conn, req, origin, &[], None)
 }
 
+/// 写入来源的最终取值：调用方显式给的优先，否则取请求自带的 `origin`。
+///
+/// 调用方显式传值的是服务端自己知道来源的路径（`batch` / `scrape` /
+/// `name-to-tag` / `write-file` / `revert:<id>`），这些必须压过请求里的值——
+/// 界面无权把一次批量动作标成「手动编辑」。
+///
+/// 请求自带的 `origin` 解决另一件事：界面发起的写请求（匹配写入 / 复核接受 /
+/// 编码修复 / 批量刮削）以前什么来源都不带，历史页只能统一显示「手动编辑」，
+/// 用户看不出这条版本是点哪个按钮来的（#498 验收 3）。
+fn write_origin(req: &PatchRequest, origin: Option<&str>) -> Option<String> {
+    match origin {
+        Some(o) => Some(o.to_string()),
+        None => req.origin.clone().filter(|o| !o.trim().is_empty()),
+    }
+}
+
 /// **接受建议**的冲突门控版本（#99）：多源冲突未解决时，自动写入不得覆盖已有字段。
 ///
 /// `conflicted_fields` 由调用方从提案 payload 的 `alternatives` 重算
@@ -1045,7 +1063,10 @@ pub(crate) fn accept_proposal_with_conflicts(
             |r| r.get(0),
         )
         .ok();
-    let reason = origin.unwrap_or("api-patch");
+    // 来源：调用方显式给的（batch / scrape / revert…）压过请求自带的值。
+    // 请求自带值来自界面按钮（#498 验收 3），缺省即「界面手工改字段」。
+    let origin_owned = write_origin(req, origin);
+    let reason = origin_owned.as_deref().unwrap_or("api-patch");
 
     // —— 落库：**一个事务**（I6）——
     // tag 行、tag_version、待写盘位必须同生共死：
@@ -1119,7 +1140,7 @@ pub(crate) fn accept_proposal_with_conflicts(
         req,
         effective_automation_level(conn, &req.source, track_id),
         patch.changes.len(),
-        origin,
+        origin_owned.as_deref(),
     );
     let _ = conn.execute(
         "UPDATE tag_version SET decision_json=?1 WHERE id=?2",
@@ -1637,8 +1658,11 @@ pub fn write_tags_to_file(
                 request_id: None,
                 confidence: None,
                 margin: None,
+                origin: None,
             };
             let effective_level = effective_automation_level(conn, &source, track_id);
+            // 写入来源：`write_tags_to_file` 的调用方给的值（write-file / revert:…）
+            // 已经带在参数上；请求里不再重复一份，避免两处口径。
             let decision = decision_json(conn, &audit_req, effective_level, fields, origin);
             let _ = conn.execute(
                 "UPDATE tag_version SET decision_json=?1 WHERE id=?2",
@@ -1749,6 +1773,7 @@ mod tests {
             // 手动写入：不需要置信度（绕过分级）
             confidence: None,
             margin: None,
+            origin: None,
         }
     }
 
@@ -2392,6 +2417,7 @@ mod write_guard_tests {
             request_id: None,
             confidence,
             margin: None,
+            origin: None,
         }
     }
 
@@ -2853,6 +2879,7 @@ mod write_guard_tests {
                 request_id: None,
                 confidence: Some(0.99),
                 margin: None,
+                origin: None,
             };
             let (kept, skipped) = gate_and_filter(&e.conn, &req, track_id, &[], None).unwrap();
             assert_eq!(kept.len(), expected_kept, "{case}: 闸门保留字段数");
@@ -3099,6 +3126,7 @@ mod write_guard_tests {
                 request_id: Some("decision-1".into()),
                 confidence: Some(0.93),
                 margin: None,
+                origin: None,
             },
         )
         .unwrap();
@@ -3145,6 +3173,7 @@ mod write_guard_tests {
                 request_id: Some("decision-margin-1".into()),
                 confidence: Some(0.93),
                 margin: Some(0.37),
+                origin: None,
             },
         )
         .unwrap();
@@ -3181,6 +3210,7 @@ mod write_guard_tests {
             request_id: Some("manual-seed".into()),
             confidence: None,
             margin: None,
+            origin: None,
         };
         accept_proposal(&e.conn, &manual, None).unwrap();
         // 覆盖场景要 L2 才可能发生（L1 只补空，原因会是 policy:L1_fill_only）
@@ -3214,6 +3244,7 @@ mod write_guard_tests {
             request_id: Some("low-margin-1".into()),
             confidence: Some(0.99),
             margin: Some(0.03),
+            origin: None,
         };
         let out = accept_proposal(&e.conn, &req, Some("scrape")).unwrap();
         assert_eq!(out.outcome, "skipped", "分差不足不许覆盖");
@@ -3399,6 +3430,7 @@ mod write_guard_tests {
                 request_id: Some("circuit-1".into()),
                 confidence: Some(0.99),
                 margin: None,
+                origin: None,
             },
         )
         .unwrap();
@@ -3749,6 +3781,7 @@ mod write_guard_tests {
             request_id: None,
             confidence: None,
             margin: None,
+            origin: None,
         };
         let r1 = accept_proposal(&e.conn, &manual, None).unwrap();
         assert_eq!(r1.outcome, "written");
@@ -3818,6 +3851,7 @@ mod write_guard_tests {
             request_id: None,
             confidence: None,
             margin: None,
+            origin: None,
         };
         accept_for_test(&e.conn, &e.dir.join("data"), None, &manual).unwrap();
 
@@ -3870,6 +3904,7 @@ mod write_guard_tests {
             request_id: None,
             confidence: None,
             margin: None,
+            origin: None,
         };
         accept_for_test(&e.conn, &e.dir.join("data"), None, &manual).unwrap();
 
@@ -3932,6 +3967,7 @@ mod write_guard_tests {
             request_id: None,
             confidence: None,
             margin: None,
+            origin: None,
         };
         accept_for_test(&e.conn, &e.dir.join("data"), None, &manual).unwrap();
         accept_for_test(&e.conn, &e.dir.join("data"), None, &policy_req(Some(0.99))).unwrap();
@@ -4050,6 +4086,7 @@ mod field_lock_tests {
             request_id: None,
             confidence: None,
             margin: None,
+            origin: None,
         }
     }
 
@@ -4123,6 +4160,7 @@ mod field_lock_tests {
             request_id: None,
             confidence: Some(0.99),
             margin: None,
+            origin: None,
         };
         let r = accept_for_test(&e.conn, &e.dir.join("data"), None, &req).unwrap();
         assert_eq!(r.outcome, "skipped");
@@ -4244,6 +4282,7 @@ mod field_lock_tests {
             request_id: None,
             confidence: Some(0.95),
             margin: None,
+            origin: None,
         };
         let r = accept_for_test(&e.conn, &e.dir.join("data"), None, &req).unwrap();
         assert_eq!(
@@ -4364,6 +4403,7 @@ mod origin_audit_tests {
             request_id: Some("origin-revert".into()),
             confidence: None,
             margin: None,
+            origin: None,
         };
         let r = accept_for_test_with_origin(
             &e.conn,
@@ -4412,6 +4452,7 @@ mod origin_audit_tests {
             request_id: Some("origin-manual".into()),
             confidence: None,
             margin: None,
+            origin: None,
         };
         accept_for_test(
             &e.conn,
@@ -4441,6 +4482,98 @@ mod origin_audit_tests {
             .unwrap();
         let d: serde_json::Value = serde_json::from_str(&raw).unwrap();
         assert!(d["origin"].is_null(), "手工编辑的 origin 应为 null");
+    }
+
+    /// 界面按动作带上的来源必须落到审计里（#498 验收 3）。
+    ///
+    /// 之前界面发起的写请求什么来源都不带，于是 `/history` 的每条版本都显示
+    /// 「手动编辑」——匹配写入、复核接受、编码修复、批量刮削长得一模一样。
+    /// 这条用例钉住「请求自带 origin → commit reason 与 decision.origin 同值」。
+    #[test]
+    fn request_origin_reaches_audit() {
+        let e = env("request-origin");
+        let req = PatchRequest {
+            track_id: 1,
+            changes: vec![FieldChangeDto {
+                field: "title".into(),
+                from: None,
+                to: Some("匹配写入的标题".into()),
+            }],
+            source: ConfirmSourceDto::User,
+            request_id: Some("origin-request-match".into()),
+            confidence: None,
+            margin: None,
+            origin: Some("match".into()),
+        };
+        accept_for_test(
+            &e.conn,
+            &e.dir.join("data"),
+            Some(&e.dir.join("root")),
+            &req,
+        )
+        .unwrap();
+
+        let reason: String = e
+            .conn
+            .query_row(
+                "SELECT reason FROM commit_log ORDER BY id DESC LIMIT 1",
+                [],
+                |x| x.get(0),
+            )
+            .unwrap();
+        assert_eq!(reason, "match", "commit reason 应记下请求自带的来源");
+
+        let raw: String = e
+            .conn
+            .query_row(
+                "SELECT decision_json FROM tag_version ORDER BY id DESC LIMIT 1",
+                [],
+                |x| x.get(0),
+            )
+            .unwrap();
+        let d: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(d["origin"], "match", "决策审计应带请求自带的来源");
+    }
+
+    /// 服务端自己知道的来源（batch / scrape / revert…）压过请求里的值。
+    ///
+    /// 界面无权把一次批量动作标成「手动编辑」或别的什么：调用方显式传的
+    /// `origin` 是权威口径，请求字段只在它缺省时生效。
+    #[test]
+    fn explicit_origin_beats_request_origin() {
+        let e = env("origin-precedence");
+        let req = PatchRequest {
+            track_id: 1,
+            changes: vec![FieldChangeDto {
+                field: "title".into(),
+                from: None,
+                to: Some("批量动作的标题".into()),
+            }],
+            source: ConfirmSourceDto::User,
+            request_id: Some("origin-precedence-1".into()),
+            confidence: None,
+            margin: None,
+            // 界面谎称是手工改的
+            origin: Some("manual".into()),
+        };
+        accept_for_test_with_origin(
+            &e.conn,
+            &e.dir.join("data"),
+            Some(&e.dir.join("root")),
+            &req,
+            Some("batch"),
+        )
+        .unwrap();
+
+        let reason: String = e
+            .conn
+            .query_row(
+                "SELECT reason FROM commit_log ORDER BY id DESC LIMIT 1",
+                [],
+                |x| x.get(0),
+            )
+            .unwrap();
+        assert_eq!(reason, "batch", "调用方显式来源应压过请求字段");
     }
 }
 
@@ -4737,6 +4870,7 @@ mod write_file_safety_tests {
             request_id: None,
             confidence: None,
             margin: None,
+            origin: None,
         };
         let res = accept_proposal(&e.conn, &r, None);
         assert!(res.is_err(), "版本写不进去时整笔必须失败");

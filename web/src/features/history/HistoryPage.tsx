@@ -5,6 +5,7 @@ import { AppShell } from "../../components/AppShell";
 import { ErrorState } from "../../components/ui";
 import { t, useLang } from "../../i18n";
 import { ApiError, tracksApi, type TrackTagsDto, type VersionDto } from "../../api/client";
+import { versionOrigin } from "./versionOrigin";
 
 const FIELDS: [keyof TrackTagsDto, string][] = [
   ["title", "标题"],
@@ -31,19 +32,12 @@ const fmtShort = (sec: number) => {
 
 const val = (v: unknown) => (v == null || v === "" ? "—" : String(v));
 
-/** 写入来源 → pill（界面不露出英文标识）。 */
+/** 写入来源 → pill（见 `versionOrigin.ts`：映射与兜底词都在那里，可单独断言）。 */
 function originPill(
   v: VersionDto,
   lang: ReturnType<typeof useLang>,
 ): { text: string; tone: string } {
-  const origin = v.decision?.origin ?? null;
-  if (origin?.startsWith("revert:")) {
-    return { text: t("回退自 V-{v}", { v: origin.slice("revert:".length) }, lang), tone: "pill-warn" };
-  }
-  if (origin === "batch") return { text: t("批量操作", lang), tone: "pill-pending" };
-  if (origin === "name-to-tag") return { text: t("按文件名补全", lang), tone: "pill-done" };
-  if (origin === "scrape") return { text: t("匹配写入", lang), tone: "pill-done" };
-  return { text: t("手动编辑", lang), tone: "pill-none" };
+  return versionOrigin(v.decision?.origin, (key, vars) => t(key, vars, lang));
 }
 
 /** 历史版本（保留 /history 路由与逻辑）：

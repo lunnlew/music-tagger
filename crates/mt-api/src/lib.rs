@@ -95,6 +95,15 @@ pub struct PatchRequest {
     #[serde(default)]
     #[ts(optional)]
     pub margin: Option<f64>,
+    /// 谁发起的这次写入（审计用）：`match` / `review` / `encoding` / `import` /
+    /// `batch` / `scrape` / `write-file` / `revert:<版本 id>`。
+    ///
+    /// 与 `source` 不同：`source` 回答「按什么规则写的」（手动 / 分级 / 导入），
+    /// `origin` 回答「从哪个动作来的」。历史页靠它显示来源徽标，
+    /// 缺省（None）= 界面上手工填字段，历史里显示「手动编辑」。
+    #[serde(default)]
+    #[ts(optional)]
+    pub origin: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

@@ -138,6 +138,8 @@ export function ReviewPage() {
         request_id: `review-${p.track_id}-${Date.now()}`,
         // 手动接受：不走分级自动化，置信度不适用
         confidence: null,
+        // 写入来源（#498 验收 3）：历史页显示「从哪个动作来的」，不是一律「手动编辑」
+        origin: "review",
       });
     }
     await scrapeApi.markAccepted(p.track_id);

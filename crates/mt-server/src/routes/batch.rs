@@ -212,6 +212,7 @@ pub(crate) async fn api_batch_run(
             request_id: Some(format!("batch-{run_token}-{id}")),
             confidence: None,
             margin: None,
+            origin: None,
         };
         let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
         // 批量动作 = 用户显式发起 → **接受建议**语义：只写数据库（ADR-0001），

@@ -328,6 +328,8 @@ export function TrackPage() {
         request_id: `track-accept-${raw}-${Date.now()}`,
         // 手动写入：不走分级自动化，置信度不适用
         confidence: null,
+        // 写入来源（#498 验收 3）：历史页显示「从哪个动作来的」
+        origin: "review",
       });
       // 写成功了才标 applied；dismiss 的语义是「用户忽略了它」
       await scrapeApi.markAccepted(raw);
@@ -502,6 +504,8 @@ export function TrackPage() {
         request_id: `ui-${raw}-${Date.now()}`,
         // 手动写入：不走分级自动化，置信度不适用
         confidence: null,
+        // 写入来源（#498 验收 3）：历史页显示「从哪个动作来的」
+        origin: "match",
       });
       setMsg(
         r.outcome === "noop"
