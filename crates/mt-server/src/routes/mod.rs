@@ -125,7 +125,10 @@ pub(crate) fn build(state: AppState) -> Router {
         .route("/api/jobs/{id}/resume", post(job_resume))
         .route("/api/jobs/{id}/cancel", post(job_cancel))
         .route("/api/events", get(events))
-        .route("/api/duplicates", get(api_duplicates))
+        .route(
+            "/api/duplicates",
+            get(api_duplicates).post(api_duplicates_ignore),
+        )
         .route("/api/automation/state", get(automation_state))
         .route(
             "/api/automation/manual-check",

@@ -1,0 +1,155 @@
+/**
+ * 重复文件控制台的纯逻辑（#491）。
+ *
+ * 症状（2026-12-03 产品体验评审）：后端 `/api/duplicates` 早就有三档分组
+ * （疑似 / 确定 / 同一录音），`duplicatesApi` 也在 client 里定义好了，但**没有任何
+ * 组件引用它**——`/duplicates` 直接重定向到 `/library?smart=duplicate`，用户看到的
+ * 只是「指纹相同的扁平列表」：不知道哪几首是一组、差在哪、该留哪个。
+ *
+ * 这个文件只放**不渲染 DOM 也能跑**的部分（分档、建议保留、体积格式化、差异对比），
+ * 组件负责画；用例因此不必挂 React，直接断言行为。
+ */
+
+/** 三档口径从强到弱：判断依据不同，界面必须分开说，不能混成一个「重复」。 */
+export const DUP_KIND_ORDER = ["exact", "acoustic", "meta"] as const;
+
+export type DupKind = (typeof DUP_KIND_ORDER)[number];
+
+export interface DupMember {
+  track_id: number;
+  rel_path: string;
+  file_size: number;
+  title: string;
+  artist: string;
+  /** 扩展名推出来的格式标签，未知为空串 */
+  format: string;
+  lossless: boolean;
+}
+
+/** 三个分组结构一致（后端 `DuplicateGroup` / `ExactGroup`），这里只声明用到的字段。 */
+export interface DupGroupLike {
+  key: string;
+  count: number;
+  total_bytes: number;
+  paths: string[];
+  track_ids: number[];
+  members: DupMember[];
+  suggested_keep_track_id?: number | null;
+  title?: string;
+  artist?: string;
+  /** 仅 exact / acoustic 有 */
+  fp?: string;
+}
+
+/** 一屏里的一档：kind + 该档的组（顺序保持后端给的顺序，界面不重排）。 */
+export interface DupBucket<K extends DupKind = DupKind> {
+  kind: K;
+  groups: DupGroupLike[];
+  /** 该档涉及的曲目总数（不是组数） */
+  tracks: number;
+  /** 该档合计可回收字节（每组减去建议保留那条） */
+  reclaimable: number;
+}
+
+/** 小组标签：优先标题·艺术家，退化到第一个文件名。 */
+export function groupLabel(g: DupGroupLike): string {
+  const t = (g.title ?? "").trim();
+  const a = (g.artist ?? "").trim();
+  if (t && a) return `${t} · ${a}`;
+  if (t) return t;
+  return baseName(g.paths[0] ?? "");
+}
+
+export function baseName(p: string): string {
+  const parts = p.split(/[\\/]/);
+  return parts[parts.length - 1] ?? p;
+}
+
+/** 建议保留的那条；后端没给时退回第一条（不猜，界面也不崩）。 */
+export function keepMember(g: DupGroupLike): DupMember | undefined {
+  const keepId = g.suggested_keep_track_id;
+  if (keepId != null) {
+    const hit = g.members.find((m) => m.track_id === keepId);
+    if (hit) return hit;
+  }
+  return g.members[0];
+}
+
+/**
+ * 可回收体积 = 组内除「建议保留」以外的体积合计。
+ * 这是用户按组合并时真正能省下的空间，比 `total_bytes` 有意义。
+ */
+export function reclaimableBytes(g: DupGroupLike): number {
+  const keep = keepMember(g);
+  if (!keep) return 0;
+  return g.members.reduce((n, m) => n + (m.track_id === keep.track_id ? 0 : m.file_size), 0);
+}
+
+/** 人类可读的体积：B / KB / MB / GB，保留一位小数（0 字节显示 `0 B`）。 */
+export function formatBytes(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let v = n;
+  let u = 0;
+  while (v >= 1024 && u < units.length - 1) {
+    v /= 1024;
+    u += 1;
+  }
+  // 字节数不带小数位：`1,024 B` 比 `1.0 KB` 更不误导
+  if (u === 0) return `${Math.round(v)} B`;
+  return `${v.toFixed(1)} ${units[u]}`;
+}
+
+/** 把三个数组装成三档，并算好每档的曲目数与可回收体积。 */
+export function buildBuckets(input: {
+  exact?: DupGroupLike[] | null;
+  acoustic?: DupGroupLike[] | null;
+  groups?: DupGroupLike[] | null;
+}): DupBucket[] {
+  const raw: Record<DupKind, DupGroupLike[]> = {
+    exact: input.exact ?? [],
+    acoustic: input.acoustic ?? [],
+    meta: input.groups ?? [],
+  };
+  return DUP_KIND_ORDER.map((kind) => {
+    const groups = raw[kind];
+    return {
+      kind,
+      groups,
+      tracks: groups.reduce((n, g) => n + g.count, 0),
+      reclaimable: groups.reduce((n, g) => n + reclaimableBytes(g), 0),
+    };
+  });
+}
+
+/**
+ * 组内两条成员的差异（只列**真的不同**的项，界面因此不会用一整屏相同的值）。
+ *
+ * 返回空数组 = 除了路径以外完全一致（此时唯一的差别是文件本身）。
+ */
+export function diffMembers(a: DupMember, b: DupMember): { label: string; a: string; b: string }[] {
+  const rows: { label: string; a: string; b: string }[] = [];
+  const push = (label: string, av: string, bv: string) => {
+    if (av !== bv) rows.push({ label, a: av || "—", b: bv || "—" });
+  };
+  push("格式", a.format.toUpperCase(), b.format.toUpperCase());
+  push("大小", formatBytes(a.file_size), formatBytes(b.file_size));
+  push("标题", a.title, b.title);
+  push("艺术家", a.artist, b.artist);
+  return rows;
+}
+
+/** 筛选/搜索：按组标签与任一成员的路径命中，大小写不敏感。 */
+export function filterGroups(groups: readonly DupGroupLike[], term: string): DupGroupLike[] {
+  const q = term.trim().toLowerCase();
+  if (!q) return groups.slice();
+  return groups.filter((g) => {
+    if (groupLabel(g).toLowerCase().includes(q)) return true;
+    return g.members.some((m) => m.rel_path.toLowerCase().includes(q));
+  });
+}
+
+/** 「标记为不重复」要提交的组键：一档一组，原样回传后端。 */
+export function keysToIgnore(groups: readonly DupGroupLike[]): string[] {
+  return groups.map((g) => g.key).filter((k) => typeof k === "string" && k.length > 0);
+}

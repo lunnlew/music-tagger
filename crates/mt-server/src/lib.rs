@@ -108,7 +108,7 @@ use crate::routes::organize::{
 };
 use crate::routes::review::{
     api_audit_pending, api_audit_verdict, api_automation_manual_check, api_duplicates,
-    automation_state,
+    api_duplicates_ignore, automation_state,
 };
 use crate::routes::scan::{
     ScanReq, WORKER_STACK_BYTES, api_scan, init_phase_marker, mark_phase, start_scan_job,
@@ -1177,6 +1177,12 @@ pub async fn run_server_with_hooks(
                     for (id, rel, parsed) in rx {
                         match parsed {
                             Ok(r) => {
+                                // 扫描入库时为了 SMB 性能不 stat（`fetch_metadata=false`），
+                                // `track.file_size` 因此恒为 0。重复文件页按大小算
+                                // 「建议保留 / 可回收」会给出相反结论，所以在这里补一次：
+                                // 补标签本来就要打开这个文件读头尾，stat 几乎不增加成本，
+                                // 也不会把「每文件一次往返」加回目录遍历。
+                                crate::scanim::backfill_file_meta(&conn, &batch, id, &rel);
                                 if r.duration_sec > 0 {
                                     let _ = conn.execute(
                                         "UPDATE track SET duration_sec = ?2 \

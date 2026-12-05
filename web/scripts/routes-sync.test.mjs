@@ -143,7 +143,7 @@ test("#497 回归：已实现的页面不再挂在占位页后面", () => {
  * 所以这里把两张名单钉死：少一个页面、多一个别名都要先改这份清单，
  * 也就逼着改的人回答「这一屏是不做了吗」。
  */
-test("页面名单显式钉住：这 21 条都是有真实页面的", () => {
+test("页面名单显式钉住：这 22 条都是有真实页面的", () => {
   const expectedPages = [
     "/login",
     "/onboarding",
@@ -158,6 +158,8 @@ test("页面名单显式钉住：这 21 条都是有真实页面的", () => {
     "/import",
     "/export",
     "/trash",
+    // #491：重复文件从「重定向到曲库扁平筛选」升成真实页面（分组 + A/B 对照）。
+    "/duplicates",
     "/gaps",
     "/logs",
     "/plugins/:id",
@@ -171,14 +173,13 @@ test("页面名单显式钉住：这 21 条都是有真实页面的", () => {
   assert.deepEqual(actualPages.toSorted(), expectedPages.toSorted());
 });
 
-test("别名名单显式钉住：只有这 4 条是重定向，且目标固定", () => {
+test("别名名单显式钉住：只有这 3 条是重定向，且目标固定", () => {
   // 原表格 #497 报「/import/map 是死路由」：它是列映射并入 /import 后的旧入口，
   // 保留成显式重定向；如果哪天被删掉或改目的地，这条会红。
   assert.deepEqual(
     aliasRoutes.map((r) => [r.path, r.redirectTo]).toSorted(),
     [
       ["/", "/library"],
-      ["/duplicates", "/library?smart=duplicate"],
       ["/import/map", "/import"],
       ["/locks", "/library?smart=locked"],
     ].toSorted(),

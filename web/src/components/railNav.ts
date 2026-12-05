@@ -61,6 +61,9 @@ export const RAIL_GROUPS: RailGroup[] = [
       // 「导出」原来只藏在导入页的内链里：用户想导出时得先想到「去导入页找」。
       { to: "/export", label: "导出", testid: "rail-export", icon: "M12 15V5m0 0 4 4m-4-4-4 4M4 17v3h16v-3" },
       { to: "/history", label: "历史版本", testid: "rail-history", icon: "M3 12a9 9 0 1 0 3-6.7M3 5v5h5" },
+      // #491：重复文件原来是 /library?smart=duplicate 的别名，现在有真实页面（分组 + A/B 对照），
+      // 左栏必须有入口——否则「有页面但用户找不到」正是 #494 要消灭的那类漏。
+      { to: "/duplicates", label: "重复文件", testid: "rail-duplicates", icon: "M9 9h10v10H9zM5 15H3V3h12v2" },
       { to: "/trash", label: "回收区", testid: "rail-trash", icon: "M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13" },
     ],
   },
