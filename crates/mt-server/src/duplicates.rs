@@ -55,11 +55,7 @@ pub fn group_key(kind: &str, track_ids: &[i64]) -> String {
     let mut ids = track_ids.to_vec();
     ids.sort_unstable();
     ids.dedup();
-    let joined = ids
-        .iter()
-        .map(i64::to_string)
-        .collect::<Vec<_>>()
-        .join(",");
+    let joined = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
     format!("{kind}:{joined}")
 }
 
@@ -250,7 +246,10 @@ pub fn acoustic_groups(conn: &Connection, limit: i64) -> Result<Vec<ExactGroup>,
         }
         p[x]
     }
-    let words: Vec<Vec<u32>> = rows.iter().map(|(_, _, fp, _, _, _, _)| parse(fp)).collect();
+    let words: Vec<Vec<u32>> = rows
+        .iter()
+        .map(|(_, _, fp, _, _, _, _)| parse(fp))
+        .collect();
     for i in 0..n {
         for j in (i + 1)..n {
             let m = words[i].len().min(words[j].len());
@@ -436,7 +435,11 @@ mod tests {
         assert_eq!(g.len(), 1, "同标题同艺术家归一组");
         assert_eq!(g[0].count, 2);
         assert_eq!(g[0].paths.len(), 2);
-        assert_eq!(g[0].members.len(), 2, "组内要有逐条成员（#491 的 A/B 对照）");
+        assert_eq!(
+            g[0].members.len(),
+            2,
+            "组内要有逐条成员（#491 的 A/B 对照）"
+        );
         assert_eq!(g[0].members[0].format, "flac");
         assert!(g[0].members[0].lossless);
         assert!(g[0].key.starts_with("meta:"), "组键要能回传给 /ignore");
@@ -543,7 +546,10 @@ mod tests {
         let list = ignored(&conn);
         assert_eq!(list.len(), 2);
         assert!(list.contains(&"exact:1,2".to_string()));
-        assert!(list.contains(&"acoustic:3,4".to_string()), "应存去空格后的键");
+        assert!(
+            list.contains(&"acoustic:3,4".to_string()),
+            "应存去空格后的键"
+        );
         drop(conn);
         let _ = std::fs::remove_dir_all(dir);
     }
