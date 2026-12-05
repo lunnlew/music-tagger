@@ -2994,6 +2994,52 @@ async fn revert_track_is_allowed_in_read_only_mode() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// #577 第 1 条 / ADR-0003：批量文本动作逐首走 `accept_proposal`，只写库，
+/// 只读挂载下**不得** 403。
+///
+/// 与「接受单曲」「全部接受（后台）」成对：同一语义不能一处放行、一处拒绝。
+/// base 上这里 403，所以本用例在 base 上是红的。
+#[tokio::test]
+async fn batch_run_is_allowed_in_read_only_mode() {
+    let (dir, st) = readonly_state("mt-readonly-batch-run");
+    seed_track_with_title(&st, 1, "旧标题");
+    let app = crate::routes::build(st.clone());
+    let res = post_json(
+        app,
+        "/api/batch/run",
+        r#"{"track_ids":[1],"actions":[{"field":"title","op":"set","value":"新标题"}]}"#,
+    )
+    .await;
+    assert_eq!(
+        res.status(),
+        StatusCode::OK,
+        "只读挂载下批量文本动作不得 403"
+    );
+    let body = to_bytes(res.into_body(), 64 * 1024).await.unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["applied"], 1, "批量动作必须真的落库一首");
+    let (title, pending): (String, i64) = st
+        .db
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT title, pending_write FROM tag WHERE track_id=1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(title, "新标题", "批量动作必须真的把值写进库");
+    assert_eq!(
+        pending, 1,
+        "只读挂载下改动只能进库：必须累积待写盘，等挂载可写时再落文件"
+    );
+    assert!(
+        !dir.join("track-1.wav").exists(),
+        "只读挂载下不得碰音频文件"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// #574 验收 3：会写 / 移动音频文件的 handler 在只读挂载下**仍** 403。
 ///
 /// 与上面放行的那几条成对：证明闸门没被整体拆掉，只是按 ADR-0003 的判据分了类。
@@ -3005,10 +3051,6 @@ async fn file_writing_handlers_still_forbidden_in_read_only_mode() {
         ("/api/write-file/apply", r#"{"track_ids":[1]}"#),
         ("/api/name-to-tag/apply", r#"{"track_ids":[1]}"#),
         ("/api/organize/apply", "{}"),
-        (
-            "/api/batch/run",
-            r#"{"track_ids":[1],"actions":[{"op":"clear"}]}"#,
-        ),
         ("/api/tracks/1/cover/embed", "{}"),
     ] {
         let res = post_json(app.clone(), path, body).await;
