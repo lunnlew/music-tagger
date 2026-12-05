@@ -153,3 +153,26 @@ export function filterGroups(groups: readonly DupGroupLike[], term: string): Dup
 export function keysToIgnore(groups: readonly DupGroupLike[]): string[] {
   return groups.map((g) => g.key).filter((k) => typeof k === "string" && k.length > 0);
 }
+
+/**
+ * 「已忽略 N 组」入口该不该出现（#571 第 6 条）。
+ *
+ * 忽略过的组被后端过滤掉了，界面如果不主动说一句「N 组已忽略」，用户会以为
+ * 数据丢了；反过来，一次都没标过时这个入口不该占地方（0 组没什么可恢复）。
+ * 未知（接口失败 / 老后端没这个字段）一律不显示——不要用 0 冒充「没标过」之外的含义。
+ */
+export function ignoredEntryVisible(total: number | null | undefined): boolean {
+  return typeof total === "number" && Number.isFinite(total) && total > 0;
+}
+
+/**
+ * 「恢复全部」按钮能不能点：没有可恢复项、只读挂载、或已有写在跑时都不行。
+ * 恢复改的是偏好键（不是标签/文件），但只读挂载的约定是**提前**禁用并说明原因，
+ * 不能等到点了才让后端 403。
+ */
+export function canRestoreIgnored(
+  total: number | null | undefined,
+  flags: { readOnly: boolean; busy: boolean },
+): boolean {
+  return ignoredEntryVisible(total) && !flags.readOnly && !flags.busy;
+}

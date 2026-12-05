@@ -1939,6 +1939,14 @@ Object.assign(EN, {
     "No differences besides the file itself (tags and format are the same).",
   "当前为只读模式": "Read-only mode",
   "标记为不重复": "Mark as not duplicated",
+  "已忽略 {n} 组": "{n} groups ignored",
+  "标过「不重复」的组不再出现在列表里；恢复后它们会重新出现。":
+    "Groups marked as not duplicated are hidden from the list; restoring makes them appear again.",
+  "恢复全部": "Restore all",
+  "已恢复 {n} 组，重复列表已重新出现。":
+    "Restored {n} groups; they are back in the duplicate list.",
+  "恢复失败（HTTP {status}）": "Restore failed (HTTP {status})",
+  "恢复失败：后端不可达": "Restore failed: backend unreachable",
   "其余 {n} 个移到回收区": "Move the other {n} to the recycle bin",
   "删除先到回收区，30 天内可整批恢复。":
     "Deletion goes to the recycle bin first; the whole batch is restorable for 30 days.",

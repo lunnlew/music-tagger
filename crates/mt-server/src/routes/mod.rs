@@ -129,6 +129,8 @@ pub(crate) fn build(state: AppState) -> Router {
             "/api/duplicates",
             get(api_duplicates).post(api_duplicates_ignore),
         )
+        // #571 第 6 条：「标记为不重复」必须可撤销，否则界面上「已忽略」只增不减
+        .route("/api/duplicates/restore", post(api_duplicates_restore))
         .route("/api/automation/state", get(automation_state))
         .route(
             "/api/automation/manual-check",
