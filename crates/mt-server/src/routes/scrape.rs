@@ -1593,15 +1593,12 @@ fn log_propose_complete(out: &ProposeOutcome, track_id: i64) {
         reason = out.reason.as_deref().unwrap_or(""), "propose: 完成");
 }
 
-/// 批量提案的可注入 seam：先跑核心提议，只为成功项抓专辑级源，再把源建议并入。
+/// 批量提案的**串行参考实现**（只给测试用）。
 ///
-/// 原来 `api_scrape_batch` 先给**全部** id 抓源再逐个 propose：AcoustID `Fault`
-/// 时核心提议直接返回 Err，那些 MB/Discogs 查询全被浪费。现在核心提议先行，
-/// `fetch` 只拿到成功项的 id（没有成功项时干脆不调用）。
-/// `fetch` 的返回值必须与传入的 ok_ids **等长同序**：第 n 项源配给第 n 个成功项 id，
-/// 后续按位置消费；重排或去重会让成功项静默拿到别人的专辑源（R51-5）。
-/// 成功路径的结果与逐曲 `propose_one` 一致：同一 (album, artist) 组仍只查一次源，
-/// 逐曲字段仍由每首自己的标签算出，没有任何新增网络行为。
+/// 生产路径走 `batch_propose_parallel`（受控并行）。这一份留下来不是为了跑，
+/// 而是为了当**独立参照**：断言「并行结果 == 串行结果」时，它是那条参照线。
+/// 两条路共用同一份合成逻辑（`batch_merge_items`），所以差异只可能来自并发本身。
+#[cfg(test)]
 pub(crate) fn batch_propose_with(
     conn: &rusqlite::Connection,
     ids: &[i64],
@@ -1626,16 +1623,128 @@ pub(crate) fn batch_propose_with(
     } else {
         fetch(conn, &ok_ids)
     };
+    batch_merge_items(conn, cores, Ok(fetched))
+}
+
+/// 批量提案的**受控并行**版本（#105）。
+///
+/// 与串行的 `batch_propose_with` 共用同一份合成逻辑（`batch_merge_items`），
+/// 所以「并行结果 == 串行结果」是构造上保证的，不是靠两边各写一遍碰运气。
+///
+/// 三条不变式：
+///
+/// 1. **并发有上限**：`concurrency` 是硬上限（`map_bounded` 保证）。
+/// 2. **失败被隔离**：某一路的核心提议失败只影响它自己，其余照常产出。
+/// 3. **结果按输入顺序**：第 n 项对应第 n 个 id。
+///
+/// 速率预算不变：MB 的 1 rps（进程级共享限流器）与 AcoustID 的 3 次/秒
+/// （进程级令牌桶）本来就是**全局**的，并发只让两个限流域重叠，
+/// 不会把任何一方的请求速率放大。
+pub(crate) fn batch_propose_parallel_with(
+    ids: &[i64],
+    min_score: f64,
+    concurrency: usize,
+    open_conn: impl Fn() -> Result<rusqlite::Connection, String> + Sync,
+    fetch: impl Fn(&rusqlite::Connection, &[i64]) -> Vec<AlbumSources> + Sync,
+    propose: impl Fn(&rusqlite::Connection, i64, f64) -> Result<ProposeOutcome, String> + Sync,
+) -> Vec<serde_json::Value> {
+    // 1) 核心提议并发跑；每路一个自己的连接（SQLite 连接不跨线程共享）。
+    let cores: Vec<(i64, Result<ProposeOutcome, String>)> =
+        crate::parallel::map_bounded(ids, concurrency, &open_conn, |conn, id| {
+            propose(conn, id, min_score)
+        })
+        .into_iter()
+        .zip(ids.iter())
+        .map(|(r, id)| (*id, r))
+        .collect();
+
+    // 2) 合成阶段需要一条连接读本地标签（track_ctx）与抓专辑级源。
+    //    开不出连接就如实把整批标成失败——静默丢掉专辑级建议会让界面
+    //    显示「刮到了」却少了年份/碟号。
+    let Ok(conn) = open_conn() else {
+        let reason = "打开数据库失败".to_string();
+        return ids
+            .iter()
+            .map(|id| batch_error_payload(*id, &reason))
+            .collect();
+    };
+    let ok_ids: Vec<i64> = cores
+        .iter()
+        .filter(|(_, r)| r.is_ok())
+        .map(|(id, _)| *id)
+        .collect();
+    let fetched = if ok_ids.is_empty() {
+        Ok(Vec::new())
+    } else {
+        Ok(fetch(&conn, &ok_ids))
+    };
+    batch_merge_items(&conn, cores, fetched)
+}
+
+/// 批量提案（受控并行，生产路径）：从 `db_path` 打开的库上跑。
+pub(crate) fn batch_propose_parallel(
+    db_path: &std::path::Path,
+    ids: &[i64],
+    min_score: f64,
+    concurrency: usize,
+) -> Vec<serde_json::Value> {
+    batch_propose_parallel_with(
+        ids,
+        min_score,
+        concurrency,
+        || mt_db::open_migrated(db_path).map_err(|e| format!("打开数据库失败：{e}")),
+        |conn, ok_ids| album_sources_by_group(conn, ok_ids, load_album_sources),
+        |conn, id, min_score| {
+            propose_one_core(conn, id, min_score, false).map_err(|e| e.to_string())
+        },
+    )
+}
+
+/// 批量刮削的并发上限：复用「刮削线程数」（`scrape.threads`，1–16，有硬上限）。
+///
+/// 与后台刮削 worker 用同一个键：两者问的都是「同时允许多少路刮削在跑」。
+/// 第三方的速率预算（MB 1 rps、AcoustID 3 次/秒）本来就是进程级的，
+/// 并发只让两个限流域重叠，不会放大任何一方的请求速率。
+pub(crate) fn batch_concurrency() -> usize {
+    config::scrape_threads().max(1) as usize
+}
+
+/// 失败项的 payload（串行/并行两条路共用，别各写一遍）。
+fn batch_error_payload(id: i64, reason: &str) -> serde_json::Value {
+    serde_json::json!({
+        "track_id": id, "ok": false, "error": true, "score": null,
+        "proposals": [], "reason": reason,
+    })
+}
+
+/// 把「核心提议结果 + 专辑级源」合成最终 payload（串行与并行两条路共用同一份）。
+///
+/// `fetched` 为 `Err` 时（如抓源连接开不出来），成功项一律如实标成失败：
+/// 静默丢掉专辑级建议会让界面显示「刮到了」却少了年份/碟号。
+fn batch_merge_items(
+    conn: &rusqlite::Connection,
+    cores: Vec<(i64, Result<ProposeOutcome, String>)>,
+    fetched: Result<Vec<AlbumSources>, String>,
+) -> Vec<serde_json::Value> {
+    let ok_count = cores.iter().filter(|(_, r)| r.is_ok()).count();
     // R51-5：seam 按位置消费 fetch 结果（第 n 项源配第 n 个成功项 id）。
     // 守卫把「等长同序」从隐含假设变成显式契约，防止将来实现换成重排/去重的 fetch 后静默错配。
-    debug_assert_eq!(
-        fetched.len(),
-        ok_ids.len(),
-        "fetch 必须返回与 ok_ids 等长同序的源结果"
-    );
-    let mut sources = fetched.into_iter();
-
-    // 3) 源建议并入成功项（与逐曲路径相同的 merge 语义）；失败项原样输出。
+    let (cores, mut sources) = match fetched {
+        Ok(v) => {
+            debug_assert_eq!(v.len(), ok_count, "fetch 必须返回与成功项等长同序的源结果");
+            (cores, Some(v.into_iter()))
+        }
+        Err(e) => {
+            let cores = cores
+                .into_iter()
+                .map(|(id, r)| match r {
+                    Ok(_) => (id, Err(e.clone())),
+                    Err(msg) => (id, Err(msg)),
+                })
+                .collect::<Vec<_>>();
+            (cores, None)
+        }
+    };
     let mut items = Vec::with_capacity(cores.len());
     for (id, core) in cores {
         match core {
@@ -1644,7 +1753,10 @@ pub(crate) fn batch_propose_with(
                 // 跨 PR 冲突消解：保留 #152 的逐曲完成日志，错误项不产生事件。
                 log_propose_complete(&out, id);
                 let extra = album_proposals_from_sources(
-                    &sources.next().unwrap_or_default(),
+                    &sources
+                        .as_mut()
+                        .and_then(|it| it.next())
+                        .unwrap_or_default(),
                     &track_ctx(conn, id),
                 );
                 merge_album_extra(&mut out, extra);
@@ -1652,10 +1764,7 @@ pub(crate) fn batch_propose_with(
                 v["track_id"] = serde_json::json!(id);
                 items.push(v);
             }
-            Err(e) => items.push(serde_json::json!({
-                "track_id": id, "ok": false, "error": true, "score": null,
-                "proposals": [], "reason": e,
-            })),
+            Err(e) => items.push(batch_error_payload(id, &e)),
         }
     }
     items
@@ -2377,23 +2486,16 @@ pub(crate) async fn api_scrape_batch(
     // 批量最多 10 首 ×(AcoustID 1-4s + MB 1.1s)，持全局锁等于让整站停 30-60 秒。
     let db_path = st.db_path.clone();
     let min_score = req.min_score.unwrap_or(0.85);
+    // 受控并行（#105）：逐曲串行时整块要 10 × (AcoustID 1–4s + MB 1.1s) ≈ 30–50 秒，
+    // 用户在批量刮削进度条前干等。并发度复用「刮削线程数」（1–16，有硬上限），
+    // 与后台 worker 共用同一份速率预算：MB 是进程级 1 rps、AcoustID 是进程级
+    // 3 次/秒令牌桶 —— 并发只让两个限流域重叠，不放大任何一方的请求速率。
+    let concurrency = batch_concurrency();
     let out = tokio::task::spawn_blocking(move || {
-        let conn = match mt_db::open_migrated(&db_path) {
-            Ok(c) => c,
-            Err(e) => return vec![serde_json::json!({ "error": format!("打开数据库失败：{e}") })],
-        };
         // issue #104：同专辑曲目共享一次发行查询；逐曲字段仍由每首自己的标签算出。
         // performance（R44-F125-3）：只为核心提议成功的曲目抓源——AcoustID Fault
         // 时核心直接 Err，原实现却已把整批 MB/Discogs 查询打完。
-        batch_propose_with(
-            &conn,
-            &ids,
-            min_score,
-            |conn, ok_ids| album_sources_by_group(conn, ok_ids, load_album_sources),
-            |conn, id, min_score| {
-                propose_one_core(conn, id, min_score, false).map_err(|e| e.to_string())
-            },
-        )
+        batch_propose_parallel(&db_path, &ids, min_score, concurrency)
     })
     .await;
     match out {
@@ -3333,6 +3435,8 @@ mod tests {
     struct MbStub {
         base: String,
         hits: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        /// 请求到达时刻（#105 AC2 的「时间断言」用：并发下 MB 请求仍要相隔 ≥1 秒）。
+        times: std::sync::Arc<std::sync::Mutex<Vec<std::time::Instant>>>,
         stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
         handle: Option<std::thread::JoinHandle<()>>,
     }
@@ -3344,8 +3448,9 @@ mod tests {
             let addr = listener.local_addr().expect("本地地址");
             listener.set_nonblocking(true).expect("非阻塞监听");
             let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let times = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
             let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let (hits_srv, stop_srv) = (hits.clone(), stop.clone());
+            let (hits_srv, times_srv, stop_srv) = (hits.clone(), times.clone(), stop.clone());
             let handle = std::thread::spawn(move || {
                 // 兜底截止时间：断言 panic 时桩线程也不会永久挂住测试进程。
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
@@ -3355,6 +3460,10 @@ mod tests {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
                             hits_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            times_srv
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .push(std::time::Instant::now());
                             let _ =
                                 stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
                             // 读到请求头结束（\r\n\r\n）再回响应，避免客户端看到 RST。
@@ -3391,6 +3500,7 @@ mod tests {
             Self {
                 base: format!("http://{addr}"),
                 hits,
+                times,
                 stop,
                 handle: Some(handle),
             }
@@ -3400,6 +3510,11 @@ mod tests {
         /// 客户端不复用连接，故连接数即请求数）。
         fn hits(&self) -> usize {
             self.hits.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        /// 请求到达时刻（按到达顺序）。用于「并发下请求速率有没有被放大」的时间断言。
+        fn times(&self) -> Vec<std::time::Instant> {
+            self.times.lock().unwrap_or_else(|e| e.into_inner()).clone()
         }
     }
 
@@ -6893,5 +7008,199 @@ mod tests {
         let body = body_json(res).await;
         assert_eq!(body["reason"], "already_resolved");
         assert_eq!(status(&h.st.db, 2), "accepted", "被拒绝时状态不能变");
+    }
+
+    // ---- issue #105：批量刮削受控并行 ----
+
+    /// 造一个「成功」的提议结果（字段多，写一处就够）。
+    fn ok_outcome(score: f64) -> ProposeOutcome {
+        ProposeOutcome {
+            ok: true,
+            score: Some(score),
+            proposals: Vec::new(),
+            evidence: Vec::new(),
+            reason: None,
+            fingerprint_miss: false,
+            margin: None,
+            ambiguous: None,
+            top_score: None,
+            second_score: None,
+        }
+    }
+
+    /// #105 AC1：并发度可配置且有上限。
+    ///
+    /// 批量并发度复用「刮削线程数」（`scrape.threads`）：它本来就是 1–16 的硬边界，
+    /// 填 1000 会被夹住——批量路径不能另开一个没有边界的口子。
+    #[test]
+    fn batch_concurrency_is_configurable_and_bounded() {
+        let n = batch_concurrency();
+        assert_eq!(
+            n,
+            crate::config::scrape_threads().max(1) as usize,
+            "批量并发度必须来自配置的刮削线程数"
+        );
+        assert!(
+            (1..=crate::config::SCRAPE_THREADS_MAX as usize).contains(&n),
+            "批量并发度必须落在 1–16，实际 {n}"
+        );
+    }
+
+    /// #105 AC3：单曲失败被隔离，不拖垮整批；结果按输入顺序。
+    #[test]
+    fn batch_parallel_keeps_order_and_isolates_failures() {
+        let ids = vec![11i64, 22, 33, 44];
+        let items = batch_propose_parallel_with(
+            &ids,
+            0.85,
+            4,
+            || Ok(mt_db::open_migrated(":memory:").expect("内存库应可迁移")),
+            |_conn, ok_ids| ok_ids.iter().map(|_| Default::default()).collect(),
+            |_conn, id, _min| {
+                if id == 22 {
+                    Err(format!("track {id} 刮削失败"))
+                } else {
+                    Ok(ok_outcome(0.9))
+                }
+            },
+        );
+        assert_eq!(items.len(), ids.len(), "每一首都要有一条结果");
+        for (i, id) in ids.iter().enumerate() {
+            assert_eq!(
+                items[i]["track_id"].as_i64(),
+                Some(*id),
+                "第 {i} 项必须是 id {id}（结果按输入顺序）"
+            );
+        }
+        assert_eq!(items[1]["ok"].as_bool(), Some(false));
+        assert_eq!(items[1]["error"].as_bool(), Some(true));
+        assert!(
+            items[1]["reason"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("track 22"),
+            "失败项要如实带原因：{}",
+            items[1]
+        );
+        for i in [0usize, 2, 3] {
+            assert_eq!(
+                items[i]["ok"].as_bool(),
+                Some(true),
+                "第 {i} 项不该被别人的失败牵连：{}",
+                items[i]
+            );
+        }
+    }
+
+    /// #105 AC1：并发有上限（同时在跑的活不得超过配置值），且上限 > 1 时**真的**并发。
+    #[test]
+    fn batch_parallel_respects_the_concurrency_cap() {
+        let ids: Vec<i64> = (0..12).collect();
+        let live = std::sync::atomic::AtomicUsize::new(0);
+        let peak = std::sync::atomic::AtomicUsize::new(0);
+        let items = batch_propose_parallel_with(
+            &ids,
+            0.85,
+            3,
+            || Ok(mt_db::open_migrated(":memory:").expect("内存库应可迁移")),
+            |_conn, ok_ids| ok_ids.iter().map(|_| Default::default()).collect(),
+            |_conn, _id, _min| {
+                let now = live.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                peak.fetch_max(now, std::sync::atomic::Ordering::SeqCst);
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                live.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(ok_outcome(0.9))
+            },
+        );
+        assert_eq!(items.len(), ids.len(), "每一首都要有一条结果");
+        let p = peak.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(p <= 3, "并发不得超过上限 3，实测峰值 {p}");
+        assert!(
+            p >= 2,
+            "上限 3 时应当真的并发，实测峰值 {p}（否则上面那条只是「压根没并发」的假绿）"
+        );
+    }
+
+    /// #105：并行结果必须与串行逐曲结果**完全一致**。
+    ///
+    /// 串行路径是这里的独立参照：并发的唯一区别必须是「更快」，不是「不一样」。
+    /// （「批量与逐曲一致」是 #106 已有的口径，这里把它搬到并行路径上。）
+    #[test]
+    fn batch_parallel_results_match_the_serial_path() {
+        let ids = vec![1i64, 2, 3, 4, 5];
+        let propose =
+            |_conn: &rusqlite::Connection, id: i64, _min: f64| -> Result<ProposeOutcome, String> {
+                if id == 3 {
+                    Err(format!("track {id} 刮削失败"))
+                } else {
+                    Ok(ok_outcome(0.5 + id as f64 * 0.01))
+                }
+            };
+        let fetch = |_conn: &rusqlite::Connection, ok_ids: &[i64]| -> Vec<AlbumSources> {
+            ok_ids.iter().map(|_| Default::default()).collect()
+        };
+        let conn = mt_db::open_migrated(":memory:").expect("内存库应可迁移");
+        let serial = batch_propose_with(&conn, &ids, 0.85, fetch, propose);
+        let parallel = batch_propose_parallel_with(
+            &ids,
+            0.85,
+            4,
+            || Ok(mt_db::open_migrated(":memory:").expect("内存库应可迁移")),
+            fetch,
+            propose,
+        );
+        assert_eq!(
+            serial, parallel,
+            "并行结果必须与串行逐项一致（并发只能更快，不能不一样）"
+        );
+    }
+
+    /// #105 AC2：并发不得突破 MB 的全局 1 rps 预算（计数器 + 时间断言）。
+    ///
+    /// 4 路并发各发一次 MB 发行查询，走的是生产用的 `MusicBrainz::default()`——
+    /// 它用的是**进程级共享**的限流器（MB 按 IP 1 req/s）。桩收到的请求之间必须
+    /// 仍相隔 ≥1 秒：并发只让 AcoustID 与 MB 两个限流域重叠，
+    /// 不会把 MB 的请求速率放大。
+    #[test]
+    fn batch_parallel_does_not_break_mb_one_request_per_second() {
+        let stub = MbStub::start();
+        let shared = MbStub::start();
+        let _env = MbBaseEnvGuard::install(&shared.base);
+        let _proxy = crate::tests::ProxyOverridesGuard::acquire();
+        // 别的用例留下的进程级繁忙冷却会让请求在出网前直接失败 → 桩一个都收不到。
+        clear_mb_cooldown();
+
+        let ids = vec![1i64, 2, 3, 4];
+        let _ = batch_propose_parallel_with(
+            &ids,
+            0.85,
+            4, // 4 路并发
+            || Ok(mt_db::open_migrated(":memory:").expect("内存库应可迁移")),
+            |_conn, ok_ids| ok_ids.iter().map(|_| Default::default()).collect(),
+            |_conn, id, _min| {
+                // 覆盖是**线程局部**的（#422）：必须在本线程装，请求才打到本用例的桩。
+                let _own = mt_sources::musicbrainz::BaseOverrideGuard::install(&stub.base);
+                let q = mt_sources::musicbrainz::ReleaseQuery {
+                    title: format!("专辑{id}"),
+                    artist: Some("歌手".into()),
+                };
+                let _ = mt_sources::MusicBrainz::default().search_release(&q);
+                Ok(ok_outcome(0.9))
+            },
+        );
+
+        let times = stub.times();
+        assert_eq!(
+            times.len(),
+            ids.len(),
+            "每一路都要真的发出一次 MB 请求（否则下面的时间断言是真空的）"
+        );
+        for pair in times.windows(2) {
+            let gap = pair[1].duration_since(pair[0]);
+            assert!(
+                gap >= std::time::Duration::from_millis(950),
+                "MB 是按 IP 1 req/s：并发下两次请求只隔了 {gap:?}，速率被放大了"
+            );
+        }
     }
 }
