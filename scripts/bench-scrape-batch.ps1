@@ -81,6 +81,21 @@ $base = "http://127.0.0.1:$Port"
 $sess = New-Object Microsoft.PowerShell.Commands.WebRequestSession
 
 function Start-Server([string]$DataDir) {
+    # 端口被别的进程占着时，我们起的这个服务端会因 bind 失败而**立刻退出**，
+    # 而就绪探测 /healthz 仍会打到那个**别人的**服务端上并返回 200——
+    # 于是基准会对着一个未知状态的服务端跑完，产出「看起来正常」但无意义的报告。
+    # 所以起服务前先确认端口是空的。
+    $probe = $null
+    try {
+        $probe = New-Object System.Net.Sockets.TcpListener ([System.Net.IPAddress]::Loopback), $Port
+        $probe.Start()
+    } catch {
+        if ($probe) { try { $probe.Stop() } catch { } }
+        throw "端口 $Port 已被占用：基准必须起自己的服务端（否则会对着别人的服务端测）。换一个 -Port 再试。"
+    } finally {
+        if ($probe) { try { $probe.Stop() } catch { } }
+    }
+
     $env:MT_PASSWORD = $Password
     $env:RUST_LOG = "warn"
     $out = Join-Path $DataDir "srv.out"
@@ -94,6 +109,10 @@ function Start-Server([string]$DataDir) {
         -RedirectStandardOutput $out -RedirectStandardError $err
     for ($i = 0; $i -lt 60; $i++) {
         Start-Sleep -Seconds 1
+        # 自己起的进程已经退出 = 服务端起不来（bind 失败等），别再拿别人的 /healthz 充数
+        if ($p.HasExited) {
+            throw "服务端进程已退出（见 $err），端口 $Port 起不来"
+        }
         try {
             Invoke-WebRequest "$base/healthz" -UseBasicParsing -TimeoutSec 3 | Out-Null
             return $p

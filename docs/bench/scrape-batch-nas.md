@@ -4,7 +4,7 @@
 > 「提供基准脚本或命令，可在真实 NAS 只读目录上对比聚合前后耗时，并给出可复现的数字。」
 >
 > **结论先说**：命令有了，数字也测了——但在本机当前的源状态下，
-> 「聚合批量」比「逐曲」快 **1.0–1.4 倍，波动很大**，不足以支撑 issue 里
+> 「聚合批量」比「逐曲」快 **1.03–1.37 倍，波动很大**，不足以支撑 issue 里
 > 「13 首同专辑 30–50s → 约 1 次查询」那套预期。原因见文末「这组数字说明不了什么」。
 
 ## 怎么跑
@@ -14,9 +14,11 @@
 cargo build -p mt-server
 
 # 2) 跑基准（音乐目录只读，脚本内部以 --read-only 启动服务端）
+#    -Report 写到 target\ 下**别指向 tasks\evidence\**——那是入库证据，
+#    覆盖了就把可核的证据弄没了（要更新证据时才刻意覆盖）。
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\bench-scrape-batch.ps1 `
   -Music "\\192.168.3.10\usbshare1\backup-20261121\music\豆瓣音乐TOP榜 无损音乐合集\002 Viva La Vida - Coldplay 2008" `
-  -Tracks 10 -Report tasks\evidence\scrape-batch-nas.json
+  -Tracks 10 -Report target\bench-scrape-batch\report.json
 ```
 
 脚本做的事（`scripts/bench-scrape-batch.ps1`）：
@@ -52,7 +54,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\bench-scrape-batch.p
 
 **可核的只有上面三份**（JSON 已入库，字段与脚本 schema 一一对应）。
 同一台机器、同一份数据另有两次手工运行测到 1.97× 与 2.83×，但那两轮的 JSON 没有入库，
-所以**只能当作未经证实的旁证**：可核区间是 **1.0–1.4 倍**，中位数约 1.4 倍。
+所以**只能当作未经证实的旁证**：
+可核区间是 **1.03–1.37 倍**，中位数 **1.12 倍**（只按入库的三份算）；
+把两次未入库的也算进去，中位数是 1.37 倍。
 
 ## 这组数字说明不了什么（必须一起读）
 
