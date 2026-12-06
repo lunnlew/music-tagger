@@ -138,6 +138,7 @@ frontier 单的"已实现"必须用**代码证据**判定，不是看 issue 勾�
 
 ```
 阶段0 清理残留分支/worktree（三条件，见 README 末尾）
+     → 阶段0.5 老单稽核（§8.1，≤8 分钟，不需任务槽位）
      → 阶段1 合并已通过验证的 PR        ← 持「合并闸」，短持有
      → 阶段2 取件：claim.ps1 pick → acquire 任务槽位（带 scope）
               写码 → 本机门禁 → 变异证明
@@ -188,9 +189,25 @@ frontier 单的"已实现"必须用**代码证据**判定，不是看 issue 勾�
 - 标签：`auto-detected`、`needs-decision`、`bug`、`legacy`。
 - Fingerprint：`bug:<file>:<症状>` / `test:<crate>:<test>` / `review:<file>:<类别>`。
 - 建单前按 fingerprint 查重：`gh issue list --state all --label auto-detected --json number,title,state,body`。
-- **何时关**：修复已合并 **且** 无残余 → comment + close。有残余 → comment 保持 open，
-  并在正文追加 `## 残余` 段。**不要只在报告里写"契约要求不 close"——契约没有这条。**
+- **何时关**：见 §8.1。**不要只在报告里写"契约要求不 close"——契约没有这条。**
+- **残余单正文第一段必须写「父单 #N」**，否则父单会永远关不掉（见 §8.1）。
 - **状态写两处**：标签 + 正文首行 `状态：<值>`。任何一处被改都不该让门禁失效。
+
+### 8.1 何时关（含老单稽核）
+
+**关单条件：验收全部满足 + 残余已转成新单（新单正文第一段写着父单号）。**
+
+不要求"残余清零"——那会让父单永远关不掉，残余由它自己的单跟踪。
+
+每轮开轮做一次**老单稽核**（≤8 分钟，不需任务槽位）：
+
+1. 拉全量：`gh issue list --state open --limit 300 --json number,title,labels,createdAt,body`
+2. 逐张读 `## 验收` 段，用 `origin/main` 的**代码证据**判定（调用点存在才算实现，看 issue 勾选不算）
+3. 满足关单条件 → `gh issue close <n> --reason completed`，证据评论走 `scripts\gh-write.ps1`
+4. 需要产品口径才能动的 → 按 §9 第 1 条开 `needs-decision`（§10 三件套）
+
+**关单是可逆的**（`gh issue reopen`），属"安全默认档"，不必等人工批准。
+报告第 4 段记：open 总数 / 关了几张 / 新开几张裁决单。
 
 ## 9. 必须停下
 
@@ -291,6 +308,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\claim.ps1 `
 - **合并闸必须短持有**：拿到后立刻 push + merge + 复验 + 释放，不要在持有期间写码。
 - 让位轮次只写 `artifacts/iterations/<时间>-skip-lock-held.md`，不写码。
   **但"让位"仅限退出码 2 / 4 / 6**；退出码 7（队列真空）才算真的没活。
+- **退出码 4 时不许只写一张 skip 就结束**：本轮至少完成一件——关一张验收已满足的单 /
+  开一张裁决单 / 给一张老单写出「还差什么、下一步归谁」的 comment。
+  §8.1 的老单稽核恰好不需要任务槽位，槽位满时它就是默认的产出。
 
 ### 11.5 旧锁的去向
 
