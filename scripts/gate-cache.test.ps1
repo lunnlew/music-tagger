@@ -109,16 +109,46 @@ Test-That 'different volumes do not share a cache entry' {
 
 Write-Host ''
 Write-Host 'dirty tree: 绝不缓存'
-Test-That 'dirty working tree is never cached' {
+# 这条用例要钉的是「**干净的**缓存条目不得在树变脏后被复用」。
+# 原写法只做「脏时跑两次都是 ran」，于是把「命中缓存前不再判 dirty」的变异放过了：
+# 脏树跑第一次不写缓存、第二次自然还是 ran —— 用例绿，而缓存已经在骗人。
+# 必须**先干净地缓存一次**，再改脏，再跑。
+Test-That 'a clean entry is NOT reused once the tree becomes dirty' {
+    Invoke-Git @('checkout', '--', 'a.txt')
+    $c1 = Run @('-Action', 'run', '-Name', 'dirty', '-Command', 'cmd /c exit 0')
+    $j1 = $c1.text | ConvertFrom-Json
+    Assert-Equal 'ran' $j1.state 'clean tree populates the cache'
+
     [System.IO.File]::WriteAllText((Join-Path $sandbox 'a.txt'), 'changed', (New-Object System.Text.UTF8Encoding($false)))
     $r = Run @('-Action', 'run', '-Name', 'dirty', '-Command', 'cmd /c exit 0')
     $j = $r.text | ConvertFrom-Json
-    Assert-Equal 'ran' $j.state 'dirty tree executes'
+    Assert-Equal 'ran' $j.state 'dirty tree must re-execute, NOT read the clean entry'
     Assert-Equal $false ($j.note -like '*已缓存*') 'must announce it did not cache'
     # 第二次仍然要真跑
     $r2 = Run @('-Action', 'run', '-Name', 'dirty', '-Command', 'cmd /c exit 0')
     $j2 = $r2.text | ConvertFrom-Json
     Assert-Equal 'ran' $j2.state 'dirty tree must not reuse cache (same sha, different content)'
+}
+
+Write-Host ''
+Write-Host '未跟踪文件也算脏'
+# 验证会话（PR 前，2026-12-07）的存活反例：把脏判据改成 `--untracked-files=no`
+# 后套件仍全绿，但行为变了 —— 未跟踪文件在场时第二次调用返回 cache-hit
+# （原实现返回 ran）。未跟踪文件不改变 sha，却可能改变构建/打包结果，
+# 所以「脏」必须包含它。
+Test-That 'an untracked file makes the tree dirty (no cache reuse)' {
+    Invoke-Git @('checkout', '--', 'a.txt')
+    $r1 = Run @('-Action', 'run', '-Name', 'untracked', '-Command', 'cmd /c exit 0')
+    $j1 = $r1.text | ConvertFrom-Json
+    Assert-Equal 'ran' $j1.state 'baseline ran clean'
+    $stray = Join-Path $sandbox 'new-file.txt'
+    [System.IO.File]::WriteAllText($stray, 'y', (New-Object System.Text.UTF8Encoding($false)))
+    $r2 = Run @('-Action', 'run', '-Name', 'untracked', '-Command', 'cmd /c exit 0')
+    $j2 = $r2.text | ConvertFrom-Json
+    Assert-Equal 'ran' $j2.state 'an untracked file must invalidate reuse (--untracked-files=no would say cache-hit)'
+    # 必须清掉未跟踪文件：它留在沙箱里会让**后面所有用例**的工作树都是脏的，
+    # 于是那些用例不再写缓存、后续断言连锁失败（实测会连带打挂 2 条无关用例）。
+    Remove-Item -LiteralPath $stray -Force -ErrorAction SilentlyContinue
 }
 
 Write-Host ''
@@ -339,6 +369,27 @@ Test-That 'an error after a successful statement still fails (early exit cannot 
 Test-That 'plain Write-Error still fails (default error id)' {
     Test-Forge 'fg-plain' "Write-Error 'boom'"
 }
+Write-Host ''
+Write-Host '-Sha 对 run 也生效'
+# 验证会话（PR 前，2026-12-07）的残余：-Sha 早先只有 show 认它，run 静默忽略 ——
+# 于是「按某个 sha 复核」跑出来的结果被记到 HEAD 名下，缓存键与真实被测 commit
+# 不是同一个；这正是缓存最危险的失效方式（复用了别的 commit 的结论）。
+Test-That '-Sha is honoured on run, not only on show' {
+    Invoke-Git @('checkout', '--', 'a.txt')
+    # 本用例跑在套件末尾，而前面的用例会在沙箱里留下未跟踪的 `cmd-*.ps1` 等临时文件
+    # —— 那些文件让工作树变脏，脏树按设计不写缓存，于是本用例永远拿不到 cache-hit。
+    # 清掉未跟踪文件（保留 artifacts/，那是缓存目录）再测。
+    Invoke-Git @('clean', '-fd', '-e', 'artifacts')
+    $other = 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef'
+    $r1 = Run @('-Action', 'run', '-Name', 'pinned', '-Command', 'cmd /c exit 0', '-Sha', $other)
+    $j1 = $r1.text | ConvertFrom-Json
+    Assert-Equal 'ran' $j1.state 'first run with an explicit sha executes'
+    Assert-Equal $other.Substring(0, 8) $j1.sha 'the reported sha must be the requested one, not HEAD'
+    $r2 = Run @('-Action', 'run', '-Name', 'pinned', '-Command', 'cmd /c exit 0', '-Sha', $other)
+    $j2 = $r2.text | ConvertFrom-Json
+    Assert-Equal 'cache-hit' $j2.state 'the same explicit sha must hit its own entry'
+}
+
 Remove-Item -Recurse -Force $sandbox -EA SilentlyContinue
 
 Write-Host ''
