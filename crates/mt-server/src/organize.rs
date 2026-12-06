@@ -1175,4 +1175,60 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(e.dir);
     }
+
+    /// #601 R1：锁查询失败时**不给原因码**，`reason` 只放数据库原文、不拼中文前缀。
+    ///
+    /// 用户可见差别：英文/繁体界面读到的是 `reason`。若这一行像其它失败一样
+    /// 拿 `locked` 之类的码，界面会把细节（`no such table: lock` 这类数据库
+    /// 原文）换成一句泛泛的「被锁阻止」/“Blocked by a lock”，用户与支持人员
+    /// 都看不出真实成因；反过来若把中文前缀「锁查询失败」拼进 `reason`，
+    /// 英文界面就直接漏中文——这正是 #514 第 4 条要消灭的那类泄漏。
+    ///
+    /// 造错法：把 `lock` 表改掉，`effective_locks` 的 `prepare` 就会返回 `Err`。
+    #[test]
+    fn lock_query_failure_keeps_raw_error_without_reason_code() {
+        let e = env("lock-query-failure");
+        std::fs::write(e.dir.join("root/a.flac"), b"data").unwrap();
+        let tid = seed_track(&e.conn, "a.flac", "晴天", "周杰伦", "叶惠美", 2003);
+
+        // 预演要先跑通：它只在库根/目标存在性上看磁盘，不查锁表。
+        let rows = plan_organize(&e.conn, DEFAULT_TEMPLATE).unwrap();
+        let row = rows.iter().find(|r| r.track_id == tid).unwrap();
+        assert_eq!(row.status, "ok", "预演不受影响，得先有一行可执行");
+
+        // 让锁查询失败（真实故障形态：库被降级/迁移中断后 lock 表缺失）。
+        e.conn.execute("DROP TABLE lock", []).unwrap();
+
+        let rep = apply_organize(&e.conn, &e.dir.join("data"), &rows).unwrap();
+        let applied = rep.rows.iter().find(|r| r.track_id == tid).unwrap();
+
+        assert_eq!(applied.status, "failed", "锁查不到就不能动文件");
+        assert_eq!(
+            applied.reason_code, None,
+            "数据库原文本身就是「为什么失败」，套一个原因码只会把它盖成泛化标签"
+        );
+
+        let reason = applied.reason.as_deref().unwrap_or_default();
+        assert!(!reason.is_empty(), "失败行必须有原因，不能只留一个红点");
+        assert!(
+            reason.contains("lock"),
+            "reason 要保留数据库原文（这里应提到缺失的 lock 表），实际是 {reason:?}"
+        );
+        assert!(
+            !reason
+                .chars()
+                .any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)),
+            "reason 会原样铺到英文/繁体界面，不能含中文前缀，实际是 {reason:?}"
+        );
+
+        // 中文细节仍留在兼容用的 failures 摘要里（旧调用方与日志要看得到）。
+        assert_eq!(rep.failed, 1);
+        assert!(
+            rep.failures.iter().any(|f| f.contains("锁查询失败")),
+            "failures[] 仍要给出中文摘要，实际是 {:?}",
+            rep.failures
+        );
+
+        let _ = std::fs::remove_dir_all(e.dir);
+    }
 }
