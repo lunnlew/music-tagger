@@ -349,11 +349,16 @@ pub fn apply_organize(
                 continue;
             }
             Err(e) => {
+                // 与 `create_dir_all` / `rename` 同口径：`e` 是数据库错误原文，
+                // 细节本身就是「为什么失败」，放在 `reason` 里原样透传、不给原因码。
+                // 不给码还有一层原因：`reason` 若拼上中文前缀「锁查询失败」，
+                // 英文/繁体界面就会漏出中文（正是本切片要解决的问题），
+                // 而 `e` 本身是语言中立的。完整中文摘要仍在 `failures[]` 里。
                 rep.fail(
                     row,
                     format!("{}: 锁查询失败 {e}", row.old_rel),
-                    format!("锁查询失败 {e}"),
-                    Some("lock-failed"),
+                    e.to_string(),
+                    None,
                 );
                 continue;
             }
@@ -1034,6 +1039,47 @@ mod tests {
         let rep = apply_organize(&e.conn, &e.dir.join("data"), &rows).unwrap();
         assert_eq!(rep.rows[0].status, "failed");
         assert_eq!(rep.rows[0].reason_code.as_deref(), Some("source-missing"));
+        let _ = std::fs::remove_dir_all(e.dir);
+
+        // (4) 预演判定「目标已存在」→ target-exists
+        //     与 in-place 的区别是「目标 != 当前路径，但目标文件已在磁盘上」。
+        let e = env("code-target-exists");
+        std::fs::create_dir_all(e.dir.join("root/周杰伦/2003 - 叶惠美")).unwrap();
+        std::fs::write(
+            e.dir.join("root/周杰伦/2003 - 叶惠美/01-01 晴天.flac"),
+            b"occupied",
+        )
+        .unwrap();
+        seed_track(&e.conn, "a.flac", "晴天", "周杰伦", "叶惠美", 2003);
+        let rows = plan_organize(&e.conn, DEFAULT_TEMPLATE).unwrap();
+        assert_eq!(rows[0].status, "skip-exists");
+        let rep = apply_organize(&e.conn, &e.dir.join("data"), &rows).unwrap();
+        assert_eq!(rep.rows[0].status, "skipped");
+        assert_eq!(rep.rows[0].reason_code.as_deref(), Some("target-exists"));
+        let _ = std::fs::remove_dir_all(e.dir);
+
+        // (5) 缺字段 → missing-field
+        let e = env("code-missing-field");
+        std::fs::write(e.dir.join("root/a.flac"), b"x").unwrap();
+        e.conn
+            .execute(
+                "INSERT INTO track (library_id, path_key, rel_path) VALUES (1, 'a.flac', 'a.flac')",
+                [],
+            )
+            .unwrap();
+        let tid = e.conn.last_insert_rowid();
+        let commit = mt_db::create_commit(&e.conn, None, "test", None).unwrap();
+        // 只给 title，缺 album / album_artist
+        let tags = mt_core::TagSet {
+            title: Some("晴天".to_string()),
+            ..Default::default()
+        };
+        mt_db::save_version(&e.conn, TrackId(tid), commit, &tags).unwrap();
+        let rows = plan_organize(&e.conn, DEFAULT_TEMPLATE).unwrap();
+        assert_eq!(rows[0].status, "skip-missing-field");
+        let rep = apply_organize(&e.conn, &e.dir.join("data"), &rows).unwrap();
+        assert_eq!(rep.rows[0].status, "skipped");
+        assert_eq!(rep.rows[0].reason_code.as_deref(), Some("missing-field"));
         let _ = std::fs::remove_dir_all(e.dir);
     }
 }

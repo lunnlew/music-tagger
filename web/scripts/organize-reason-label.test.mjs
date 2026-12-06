@@ -27,7 +27,6 @@ test("已知整理原因码翻成中文 i18n 键", () => {
     ["no-library", "无所属库"],
     ["source-missing", "源不存在"],
     ["journal-failed", "记反向清单失败"],
-    ["lock-failed", "锁查询失败"],
     ["plan-status", "预演状态异常"],
   ];
   for (const [code, label] of cases) {

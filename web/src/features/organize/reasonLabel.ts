@@ -44,7 +44,6 @@ export const ORGANIZE_REASON_KEY: Record<string, string> = {
   "no-library": "无所属库",
   "source-missing": "源不存在",
   "journal-failed": "记反向清单失败",
-  "lock-failed": "锁查询失败",
   "plan-status": "预演状态异常",
 };
 
