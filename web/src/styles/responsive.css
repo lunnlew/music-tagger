@@ -365,7 +365,7 @@
 .ntf-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .ntf-body b { font-size: var(--t-sm, 13px); }
 .ntf-body span { font-size: var(--t-xs, 12px); color: var(--muted); }
-.ntf-body small { font-size: var(--f-xs); color: var(--muted-soft, #a8a39a); }
+.ntf-body small { font-size: var(--f-xs); color: var(--muted-soft, #596675); }
 @media (max-width: 640px) {
   .ntf-panel { position: fixed; top: 52px; right: 8px; left: 8px; width: auto; }
 }
