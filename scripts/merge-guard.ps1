@@ -119,10 +119,18 @@ else {
 if ($null -eq $body) { $body = '' }
 
 # ---------------------------------------------------------------- 抽关键字
-# 只认行首关键字：GitHub 也只对 closing keyword 生效。
-# 同一行里的多个号都算（`Closes #1, #2`）。
-$kwRe = [regex]::new('(?m)^[ \t]*(?:closes|fixes|resolves)[ \t]*:?[ \t]*(.+)$',
-    [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::Multiline)
+#
+# 只认**行首关键字 + 紧跟的 issue 引用**，与 GitHub 的 closing keyword 语义一致：
+#   `Closes #621` / `Closes: #621` / `Closes #630, #621` / `Fixes #1 and #2`  → 命中
+#   `Closes 无（#621 是 needs-decision 单…）`                                 → **不命中**
+#     （关键字后面不是引用而是文字，GitHub 不会因此关闭；2026-12-07 实测 PR #634 的 body
+#      就是这种写法，早期版本把它误判成「要关 #621」而拒绝合并 —— 误拦会逼人绕过门禁。）
+#   `Refs #621`、正文叙述里的 `#N`                                          → 不命中
+#
+# 关键字后面只允许「冒号 / 空白 / 逗号顿号等分隔符 / and」+ 若干个 `#N`。
+$kwRe = [regex]::new(
+    '(?m)^[ \t]*(?:closes|fixes|resolves)[ \t]*:?[ \t]*(#[0-9]+(?:[ \t]*[,，、/]?[ \t]*(?:and[ \t]+)?#[0-9]+)*)',
+    [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
 $numRe = [regex]::new('#([0-9]+)')
 
 $targets = New-Object System.Collections.ArrayList

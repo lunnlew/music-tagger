@@ -180,6 +180,28 @@ Test-That '行首关键字但没写号 -> 放行' {
     $r = Run @('-BodyFile', $b, '-IssuesFile', $issuesPath, '-Json')
     Assert-Equal 0 $r.code 'exit code'
 }
+Test-That '关键字后面是文字而不是引用 -> 放行（不误拦）' {
+    # 2026-12-07 实测：PR #634 的 body 结尾写「Closes 无（#621 是 needs-decision 单…）」，
+    # 早期实现把行尾的 #621 当成目标而拒绝合并 —— GitHub 不会因这种写法关闭任何单。
+    $b = Body "Closes 无（#621 是 needs-decision 单，不随本 PR 关闭）。`n"
+    $r = Run @('-BodyFile', $b, '-IssuesFile', $issuesPath, '-Json')
+    Assert-Equal 0 $r.code 'exit code'
+    Assert-Equal 0 @($r.json.targets).Count '不抽到任何目标'
+}
+Test-That '同一行多号支持 and / 顿号 / 斜杠分隔' {
+    $b = Body "Closes #630 and #621`n"
+    $r = Run @('-BodyFile', $b, '-IssuesFile', $issuesPath, '-Json')
+    Assert-Equal 1 $r.code 'and 分隔也抽到 #621'
+    $b2 = Body "Fixes #630、#621`n"
+    $r2 = Run @('-BodyFile', $b2, '-IssuesFile', $issuesPath, '-Json')
+    Assert-Equal 1 $r2.code '顿号分隔也抽到 #621'
+}
+Test-That '关键字后面先跟文字再跟号 -> 只认紧邻的那些号' {
+    $b = Body "Closes #630（另见 #621）`n"
+    $r = Run @('-BodyFile', $b, '-IssuesFile', $issuesPath, '-Json')
+    Assert-Equal 0 $r.code '括号里的 #621 不算'
+    Assert-Equal 1 @($r.json.targets).Count '只抽到 #630'
+}
 
 Write-Host ''
 Write-Host 'usage errors: 用法/读取错误 = exit 2（同样不得继续合并）'
