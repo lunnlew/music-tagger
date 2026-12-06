@@ -233,6 +233,30 @@ Test-That 'guard claiming a dead pid is reclaimed after grace' {
     $r = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#gk4', '-Holder', 'h4', '-Scope', 'k4/x.rs', '-Slots', '2')
     Assert-Equal 0 $r.code 'guard whose holder pid is dead is reclaimed'
 }
+Test-That 'guard with mtime in the FUTURE does not deadlock' {
+    # 第 3 轮验证发现的退化：时钟回拨会让 mtime 在未来，$age 为负，
+    # 所有 `-gt` 判据全假 -> guard 永不回收 -> 退回死锁（比修复前更差）。
+    Reset-Claims
+    $g = Join-Path $claimDir '.guard'
+    $now4 = (Get-Date).ToString('o')
+    [System.IO.File]::WriteAllText($g, (('999999|{0}|{1}') -f $env:COMPUTERNAME, $now4), (New-Object System.Text.UTF8Encoding($false)))
+    (Get-Item $g).LastWriteTime = (Get-Date).AddHours(1)
+    $r = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#gk5', '-Holder', 'h5', '-Scope', 'k5/x.rs', '-Slots', '2')
+    Assert-Equal 0 $r.code 'future mtime treated as stale, not as a lock'
+}
+Test-That 'recovery happens within one call (latency bound)' {
+    # 钉住「自愈够快」。第 3 轮验证的 CE2 证明：把 grace 从 3s 改到 100000
+    # 会让 0 字节 guard 从 598ms 退化到 15,617ms，而套件仍全绿 —— 即延迟没被钉住。
+    Reset-Claims
+    $g = Join-Path $claimDir '.guard'
+    [System.IO.File]::WriteAllText($g, '', (New-Object System.Text.UTF8Encoding($false)))
+    (Get-Item $g).LastWriteTime = (Get-Date).AddSeconds(-5)
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $null = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#gk6', '-Holder', 'h6', '-Scope', 'k6/x.rs', '-Slots', '2')
+    $sw.Stop()
+    $sec = [math]::Round($sw.Elapsed.TotalSeconds, 1)
+    Assert-Equal $true ($sec -lt 8) ("stale guard recovery must be well under the 15s timeout (took ${sec}s)")
+}
 Test-That 'reap clears a stale guard (self-heal path)' {
     Reset-Claims
     $g = Join-Path $claimDir '.guard'

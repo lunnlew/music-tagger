@@ -227,7 +227,13 @@ function Enter-CriticalSection {
             try {
                 $lm = (Get-Item -LiteralPath $guardPath -ErrorAction Stop).LastWriteTime
                 $age = ((Get-Date) - $lm).TotalSeconds
-                if ($age -gt $GuardStaleSeconds) { $stale = $true }
+
+                # mtime 在未来（时钟回拨 / NTP 跳变 / 跨机器时区）时 $age 为负。
+                # 负 age 会让下面所有 `-gt` 判据全部为假 → guard 永不回收 → 退回死锁。
+                # （第 3 轮验证实测：mtime +1h 时 acquire exit=1 卡 15.5s，比修复前更差。）
+                # 结论：负 age 视为不可信，直接按陈旧处理。
+                if ($age -lt 0) { $stale = $true }
+                elseif ($age -gt $GuardStaleSeconds) { $stale = $true }
 
                 # 内容不可解析 + 已存在超过 grace => 崩在写一半的残骸，判定陈旧
                 if (-not $stale -and $age -gt $unparseableGraceSeconds) {
@@ -270,40 +276,15 @@ function Enter-CriticalSection {
         }
     }
 
-    # 走到这里说明等满了 TimeoutMs 仍未拿到 guard。
-    # 关键：超时窗口（默认 15s）比陈旧阈值（30s）短，所以一次调用内可能永远等不到
-    # mtime 过期，表现为「每 tick 都 exit 1」。这里在放弃前再做一次判定：
-    # guard 存在超过 2 秒且内容不可解析（0 字节 / 垃圾）=> 认定为崩在写一半的残留，
-    # 清掉后重新尝试一次。这样单次调用就能自愈，不必等下一轮或人工 reap。
-    try {
-        if (Test-Path -LiteralPath $guardPath) {
-            $lm = (Get-Item -LiteralPath $guardPath -ErrorAction Stop).LastWriteTime
-            $ageSec = ((Get-Date) - $lm).TotalSeconds
-            if ($ageSec -gt 2) {
-                $parseable = $false
-                try {
-                    $raw = [System.IO.File]::ReadAllText($guardPath)
-                    $parts = $raw.Split('|')
-                    if ($parts.Length -ge 3 -and $null -ne (To-Dto $parts[2])) { $parseable = $true }
-                } catch { $parseable = $false }
-                if (-not $parseable) {
-                    Remove-Item -Force $guardPath -ErrorAction SilentlyContinue
-                    # 再试一次原子创建
-                    try {
-                        $fs = [System.IO.File]::Open($guardPath, [System.IO.FileMode]::CreateNew,
-                            [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
-                        try {
-                            $b = [System.Text.Encoding]::UTF8.GetBytes(("{0}|{1}|{2}" -f $myPid, $host1, (Get-Date).ToString('o')))
-                            $fs.Write($b, 0, $b.Length)
-                            $fs.Flush()
-                        } finally { $fs.Close() }
-                        return $true
-                    } catch { }
-                }
-            }
-        }
-    } catch { }
-
+    # 走到这里说明等满 TimeoutMs 仍未拿到 guard。
+    #
+    # 这里**故意不做「兜底清 guard」**：循环内的 grace 判定已经覆盖了所有可回收情形
+    # （不可解析且 >3s 的 guard 在循环里就会被清掉，而超时窗口 15s 远大于 3s）。
+    # 曾经加过一段「超时后再判一次 2s 并重试」的兜底，第 3 轮验证用反例证明它是
+    # 死代码（整段删掉行为完全一致：0 字节 guard 仍 665ms 恢复），且带一个未测试的
+    # 第二阈值，容易与循环内的 3s 混淆。删掉，只保留一条被测过的路径。
+    #
+    # 残留的 guard 仍有官方出口：`-Action reap`（见 reap 分支）。
     return $false
 }
 
