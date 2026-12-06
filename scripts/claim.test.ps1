@@ -187,6 +187,116 @@ Test-That 'corrupt claim -> exit 8, not overwritten' {
 }
 
 Write-Host ''
+Write-Host 'guard recovery (regression: 0-byte guard deadlocked every acquire)'
+# 2026-12-06 第 2 轮验证发现：guard 一旦内容不可解析（0 字节 / 半截 / 垃圾），
+# 旧实现去 parse 它，异常被吞掉 -> guard 永不删除 -> 每个 acquire 等满超时 exit 1，
+# 且没有自愈路径。下面三条钉住「内容不可解析也必须能按 mtime 恢复」。
+Test-That 'zero-byte guard does not deadlock acquire' {
+    Reset-Claims
+    $g = Join-Path $claimDir '.guard'
+    [System.IO.File]::WriteAllText($g, '', (New-Object System.Text.UTF8Encoding($false)))
+    # 把 mtime 拨到 60 秒前，模拟「崩溃留下的陈旧 guard」
+    (Get-Item $g).LastWriteTime = (Get-Date).AddSeconds(-60)
+    $r = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#gk1', '-Holder', 'h1', '-Scope', 'k1/x.rs', '-Slots', '2')
+    Assert-Equal 0 $r.code 'stale zero-byte guard must be reclaimed'
+    Assert-Equal $false (Test-Path $g) 'stale guard removed'
+}
+Test-That 'garbage guard content does not deadlock' {
+    Reset-Claims
+    $g = Join-Path $claimDir '.guard'
+    [System.IO.File]::WriteAllText($g, 'not-a-valid-guard', (New-Object System.Text.UTF8Encoding($false)))
+    (Get-Item $g).LastWriteTime = (Get-Date).AddSeconds(-60)
+    $r = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#gk2', '-Holder', 'h2', '-Scope', 'k2/x.rs', '-Slots', '2')
+    Assert-Equal 0 $r.code 'unparseable guard reclaimed by mtime'
+}
+Test-That 'fresh guard with a LIVE holder is respected (not stolen)' {
+    Reset-Claims
+    $g = Join-Path $claimDir '.guard'
+    # 用一个确实在运行、且启动时间早于 guard 的进程，模拟「真的有人正在临界区里」
+    $victim = Get-Process | Where-Object { $_.StartTime -and $_.StartTime -lt (Get-Date).AddMinutes(-1) } |
+              Sort-Object StartTime | Select-Object -First 1
+    if (-not $victim) { throw 'no long-lived process available to simulate a live guard holder' }
+    $now2 = (Get-Date).ToString('o')
+    [System.IO.File]::WriteAllText($g, (('{0}|{1}|{2}') -f $victim.Id, $env:COMPUTERNAME, $now2), (New-Object System.Text.UTF8Encoding($false)))
+    # mtime = now，内容里的进程确实活着 => 必须被尊重
+    $r = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#gk3', '-Holder', 'h3', '-Scope', 'k3/x.rs', '-Slots', '2', '-GuardStaleSeconds', '600')
+    Assert-Equal 1 $r.code 'a guard held by a live process must block acquire (exit 1)'
+    Assert-Equal $true (Test-Path $g) 'live guard left in place'
+    Remove-Item -Force $g -EA SilentlyContinue
+}
+Test-That 'guard claiming a dead pid is reclaimed after grace' {
+    Reset-Claims
+    $g = Join-Path $claimDir '.guard'
+    $now3 = (Get-Date).ToString('o')
+    [System.IO.File]::WriteAllText($g, (('999999|{0}|{1}') -f $env:COMPUTERNAME, $now3), (New-Object System.Text.UTF8Encoding($false)))
+    (Get-Item $g).LastWriteTime = (Get-Date).AddSeconds(-5)
+    $r = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#gk4', '-Holder', 'h4', '-Scope', 'k4/x.rs', '-Slots', '2')
+    Assert-Equal 0 $r.code 'guard whose holder pid is dead is reclaimed'
+}
+Test-That 'guard with mtime in the FUTURE does not deadlock' {
+    # 第 3 轮验证发现的退化：时钟回拨会让 mtime 在未来，$age 为负，
+    # 所有 `-gt` 判据全假 -> guard 永不回收 -> 退回死锁（比修复前更差）。
+    Reset-Claims
+    $g = Join-Path $claimDir '.guard'
+    $now4 = (Get-Date).ToString('o')
+    [System.IO.File]::WriteAllText($g, (('999999|{0}|{1}') -f $env:COMPUTERNAME, $now4), (New-Object System.Text.UTF8Encoding($false)))
+    (Get-Item $g).LastWriteTime = (Get-Date).AddHours(1)
+    $r = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#gk5', '-Holder', 'h5', '-Scope', 'k5/x.rs', '-Slots', '2')
+    Assert-Equal 0 $r.code 'future mtime treated as stale, not as a lock'
+}
+Test-That 'recovery happens within one call (latency bound)' {
+    # 钉住「自愈够快」。第 3 轮验证的 CE2 证明：把 grace 从 3s 改到 100000
+    # 会让 0 字节 guard 从 598ms 退化到 15,617ms，而套件仍全绿 —— 即延迟没被钉住。
+    Reset-Claims
+    $g = Join-Path $claimDir '.guard'
+    [System.IO.File]::WriteAllText($g, '', (New-Object System.Text.UTF8Encoding($false)))
+    (Get-Item $g).LastWriteTime = (Get-Date).AddSeconds(-5)
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $null = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#gk6', '-Holder', 'h6', '-Scope', 'k6/x.rs', '-Slots', '2')
+    $sw.Stop()
+    $sec = [math]::Round($sw.Elapsed.TotalSeconds, 1)
+    Assert-Equal $true ($sec -lt 8) ("stale guard recovery must be well under the 15s timeout (took ${sec}s)")
+}
+Test-That 'reap clears a stale guard (self-heal path)' {
+    Reset-Claims
+    $g = Join-Path $claimDir '.guard'
+    [System.IO.File]::WriteAllText($g, '', (New-Object System.Text.UTF8Encoding($false)))
+    (Get-Item $g).LastWriteTime = (Get-Date).AddSeconds(-60)
+    $r = Run @('-Action', 'reap')
+    Assert-Equal 0 $r.code 'reap exit'
+    Assert-Equal $false (Test-Path $g) 'reap must be able to clear a stuck guard'
+}
+
+Write-Host ''
+Write-Host 'critical section is real (anti-tautology)'
+# 验证者用「Enter-CriticalSection 直接 return true」作反例证明原套件全绿。
+# 这里显式断言：guard 文件在 acquire 期间确实被创建和使用过。
+# 做法：并发跑两个 acquire，若临界区生效则恰好一个成功；若被拆掉则两个都成功。
+Test-That 'concurrent merge acquires never both win (20 rounds)' {
+    $both = 0
+    for ($i = 1; $i -le 20; $i++) {
+        Reset-Claims
+        Remove-Item -Force (Join-Path $claimDir '.guard') -EA SilentlyContinue
+        # ProcessStartInfo 在 PS 5.1 里没有 Clone()，所以每轮各建两个。
+        function New-Psi([string]$holder) {
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = 'powershell.exe'
+            $psi.UseShellExecute = $false
+            $psi.CreateNoWindow = $true
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$scriptPath`" -Repo `"$root`" -Action acquire -Kind merge -Holder $holder -MergeTtlMinutes 10"
+            return $psi
+        }
+        $pa = [System.Diagnostics.Process]::Start((New-Psi 'mmA'))
+        $pb = [System.Diagnostics.Process]::Start((New-Psi 'mmB'))
+        $pa.WaitForExit(); $pb.WaitForExit()
+        if ($pa.ExitCode -eq 0 -and $pb.ExitCode -eq 0) { $both++ }
+    }
+    Assert-Equal 0 $both 'two concurrent merge acquires must never both win'
+}
+
+Write-Host ''
 Write-Host 'status / list'
 Test-That 'status reports slot usage' {
     Reset-Claims
