@@ -1,0 +1,22 @@
+{
+    "music":  "\\\\192.168.3.10\\usbshare1\\backup-20261121\\music\\豆瓣音乐TOP榜 无损音乐合集\\002 Viva La Vida - Coldplay 2008",
+    "server_bin":  "D:\\workspace\\music-tagger-wt-018-bench\\target\\debug\\mt-server.exe",
+    "album_group":  "Viva La Vida|Coldplay",
+    "tracks":  10,
+    "min_score":  0.9,
+    "scan_seconds":  5,
+    "scanned_tracks":  11,
+    "sequential":  {
+                       "path":  "POST /api/scrape/propose x 10",
+                       "seconds":  37.31,
+                       "ok":  3,
+                       "no_proposal_or_error":  7
+                   },
+    "batch":  {
+                  "path":  "POST /api/scrape/batch",
+                  "seconds":  36.39,
+                  "ok":  6
+              },
+    "speedup":  1.03,
+    "generated_at":  "2026-12-06T07:44:30.9788535+08:00"
+}
