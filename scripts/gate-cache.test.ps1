@@ -152,6 +152,56 @@ Test-That 'an untracked file makes the tree dirty (no cache reuse)' {
 }
 
 Write-Host ''
+Write-Host '自动化临时文件不算脏（#637：否则生产路径命中率恒为 0）'
+# 症状（2026-12-07 实测，`origin/main` = `a3f5ba5`）：仓库根的 `.tmp-*` 是自动化写
+# issue/comment 正文的**必然产物**（`gh-write.ps1` 要求先落盘），而 `.gitignore` 里
+# 只有 `*.tmp`（只匹配以 .tmp 结尾），于是一律以 `??` 出现 ⇒ 工作树恒脏 ⇒
+# `-Action run` 永不写缓存。真实后果：#621 的提速在生产路径上完全没生效。
+#
+# 两条用例分别钉住「放行」与「只放行这两个前缀」：
+#   1) `.tmp-*.md` 在场时仍然写缓存、第二次必须 cache-hit；
+#   2) `.tmp/` 目录同理；
+#   3) 反向：**别的前缀**的未跟踪文件（`scratch-*.md`）必须仍判脏 —— 防止有人
+#      把放行名单放宽成「所有未跟踪文件」或 `--untracked-files=no`。
+Test-That 'an untracked .tmp-*.md file does NOT make the tree dirty (cache still works)' {
+    Invoke-Git @('checkout', '--', 'a.txt')
+    Invoke-Git @('clean', '-fd', '-e', 'artifacts')
+    $noise = Join-Path $sandbox '.tmp-issue-body.md'
+    [System.IO.File]::WriteAllText($noise, 'body', (New-Object System.Text.UTF8Encoding($false)))
+    $r1 = Run @('-Action', 'run', '-Name', 'tmpnoise', '-Command', 'cmd /c exit 0')
+    $j1 = $r1.text | ConvertFrom-Json
+    Assert-Equal 'ran' $j1.state 'first run executes'
+    # 关键断言：脏的话这里不会写缓存，第二次就还是 ran
+    $r2 = Run @('-Action', 'run', '-Name', 'tmpnoise', '-Command', 'cmd /c exit 0')
+    $j2 = $r2.text | ConvertFrom-Json
+    Assert-Equal 'cache-hit' $j2.state 'a .tmp-* file must NOT prevent caching (this was the #637 bug)'
+    $show = (Run @('-Action', 'show')).text | ConvertFrom-Json
+    Assert-Equal $false $show.dirty 'show must report a clean tree when only .tmp-* is present'
+    Remove-Item -LiteralPath $noise -Force -ErrorAction SilentlyContinue
+}
+Test-That 'an untracked .tmp/ directory does NOT make the tree dirty' {
+    Invoke-Git @('checkout', '--', 'a.txt')
+    $dir = Join-Path $sandbox '.tmp'
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $dir 'snapshot.json'), '{}', (New-Object System.Text.UTF8Encoding($false)))
+    $r1 = Run @('-Action', 'run', '-Name', 'tmpdir', '-Command', 'cmd /c exit 0')
+    Assert-Equal 'ran' ($r1.text | ConvertFrom-Json).state 'first run executes'
+    $r2 = Run @('-Action', 'run', '-Name', 'tmpdir', '-Command', 'cmd /c exit 0')
+    Assert-Equal 'cache-hit' ($r2.text | ConvertFrom-Json).state '.tmp/ contents must not block caching'
+    Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
+}
+Test-That 'other untracked files still make the tree dirty (the exemption is NOT widened)' {
+    Invoke-Git @('checkout', '--', 'a.txt')
+    $stray = Join-Path $sandbox 'scratch-note.md'
+    [System.IO.File]::WriteAllText($stray, 'z', (New-Object System.Text.UTF8Encoding($false)))
+    $r1 = Run @('-Action', 'run', '-Name', 'othernoise', '-Command', 'cmd /c exit 0')
+    Assert-Equal 'ran' ($r1.text | ConvertFrom-Json).state 'first run executes'
+    $r2 = Run @('-Action', 'run', '-Name', 'othernoise', '-Command', 'cmd /c exit 0')
+    Assert-Equal 'ran' ($r2.text | ConvertFrom-Json).state 'a non-.tmp untracked file must still be dirty (may be packed)'
+    Remove-Item -LiteralPath $stray -Force -ErrorAction SilentlyContinue
+}
+
+Write-Host ''
 Write-Host 'clear / show'
 Test-That 'clear removes cached entries' {
     $before = Run @('-Action', 'show')
