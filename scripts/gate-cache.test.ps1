@@ -93,11 +93,20 @@ Test-That 'different volumes do not share a cache entry' {
 
 Write-Host ''
 Write-Host 'dirty tree: 绝不缓存'
-Test-That 'dirty working tree is never cached' {
+# 这条用例要钉的是「**干净的**缓存条目不得在树变脏后被复用」。
+# 上一版只做了「脏时跑两次都是 ran」，于是把「命中缓存前不再判 dirty」的变异放过了：
+# 脏树跑第一次不写缓存，第二次自然还是 ran —— 用例绿，而缓存已经在骗人。
+# 所以必须**先干净地缓存一次**，再改脏，再跑。
+Test-That 'a clean entry is NOT reused once the tree becomes dirty' {
+    Invoke-Git @('checkout', '--', 'a.txt')
+    $c1 = Run @('-Action', 'run', '-Name', 'dirty', '-Command', 'cmd /c exit 0')
+    $j1 = $c1.text | ConvertFrom-Json
+    Assert-Equal 'ran' $j1.state 'clean tree populates the cache'
+
     [System.IO.File]::WriteAllText((Join-Path $sandbox 'a.txt'), 'changed', (New-Object System.Text.UTF8Encoding($false)))
     $r = Run @('-Action', 'run', '-Name', 'dirty', '-Command', 'cmd /c exit 0')
     $j = $r.text | ConvertFrom-Json
-    Assert-Equal 'ran' $j.state 'dirty tree executes'
+    Assert-Equal 'ran' $j.state 'dirty tree must re-execute, NOT read the clean entry'
     Assert-Equal $false ($j.note -like '*已缓存*') 'must announce it did not cache'
     # 第二次仍然要真跑
     $r2 = Run @('-Action', 'run', '-Name', 'dirty', '-Command', 'cmd /c exit 0')
