@@ -1982,3 +1982,50 @@ Object.assign(EN, {
   "这不是「还没有处理记录」——这次请求没拿到处理历史。点「重试」再试一次；持续失败请检查服务是否在运行，或查看日志。":
     "This does not mean nothing has been handled: this request returned no history. Choose Retry; if it keeps failing, check that the service is running or view the logs.",
 });
+
+/**
+ * #610 追加：把「经变量传入 t()」与「数据表字面量」用到的键补齐。
+ *
+ * 为什么单独一段：这些键不在字面量 t(键) 里（左栏条目、回收区筛选桶、
+ * 导入列名、命令面板的导航行都是 t(it.label) / t(b.label, lang) 这种形态），
+ * 早先只按字面量收键的守卫因此看不见它们，繁体界面在那里回落成简体。
+ */
+Object.assign(EN, {
+  "目标字段": "Target field",
+  "（所有文本字段）": "(all text fields)",
+  "模式": "Mode",
+  "同时把连续空格折成一个": "Collapse consecutive spaces into one",
+  "开始补齐": "Start filling",
+  "选一个操作。执行时逐首写入，每首生成一条版本记录，可回退。": "Pick an action. Each track is written one by one and gets its own version record, so it can be reverted.",
+  "「替换」「设为」「清空」必须指定字段；「改大小写」「去空白」留空表示所有文本字段": "\"Replace\", \"Set\" and \"Clear\" need a field; \"Change case\" and \"Trim\" apply to all text fields when left empty",
+  "写入标签": "Write tags",
+  "只移除登记，不动硬盘上的文件。库里唯一的根不允许移除，请先添加新的根。": "Only the registration is removed; files on disk stay. The library's only root cannot be removed — add a new root first.",
+  "只有空库可以删除；曲目文件和硬盘内容不会被删除。": "Only empty libraries can be deleted; track files and disk contents are never deleted.",
+  "匹配按单首处理": "Match each track separately",
+  "对选中的曲目做批量文本动作（替换/大小写/去空白/设为/清空/按文件名）": "Batch text actions on the selected tracks (replace / case / trim / set / clear / by filename)",
+  "用文件名推断缺失字段（只补空字段，不覆盖已有值）": "Infer missing fields from filenames (empty fields only, never overwrite)",
+  "放弃未保存的修改？": "Discard unsaved changes?",
+  "放弃并离开": "Discard and leave",
+  "留下继续编辑": "Stay and keep editing",
+  "库与根目录": "Library and roots",
+  "服务端真实日志": "Server logs",
+  "CSV / JSON / M3U8": "CSV / JSON / M3U8",
+  "功能": "Features",
+  "全库命中 {n}": "{n} matches across the library",
+  "曲目 · 全库命中 {n}": "Tracks · {n} matches across the library",
+  "命令面板": "Command palette",
+  "搜曲目或功能…（当前库 {name}）": "Search tracks or features… (library: {name})",
+  "搜功能…（还没有库）": "Search features… (no library yet)",
+  "工作台导航": "Workbench navigation",
+  "最小化": "Minimize",
+  "最大化": "Maximize",
+  "确定": "OK",
+});
+
+/**
+ * 后端校验消息的英文（#610 补）：`crates/mt-server/src/routes/library.rs` 会把这条
+ * 中文原文直接返给前端展示，只翻「前端自己写死的中文」不够。
+ */
+Object.assign(EN, {
+  "级别必须是 L0-L3（留空 = 跟随全局）": "Level must be L0-L3 (leave empty to follow the global setting)",
+});

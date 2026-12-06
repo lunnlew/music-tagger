@@ -14,14 +14,27 @@
  *    减少 = 通过并提示进度。
  *    这条是软失败（棘轮），因为存量有 1900 多处，一次清不完。
  *
- * 3. **繁体词典必须齐全且真的是繁体**（#610）：`dict.zh-hant.ts` 要覆盖源码里
- *    每个 t() 键，且译文不能再含「简体字形」。
- *    缺条时 `t()` 会原样返回简体原文（`web/src/i18n/index.ts` 的 `?? key`），
- *    界面切到「繁體中文」后那一处仍是简体——2026-12-06 实测 578 条缺、
- *    513 处用户可见，占全部键的 49.7%。
+ * 3. **繁体词典必须覆盖「界面真的会用到的键」，且译文是繁体**（#610）。
+ *
+ *    键集口径经过一次修正，这一点很关键：早先只收字面量 `t("…")`，而界面上
+ *    左栏条目（`t(it.label)`）、回收区筛选桶（`t(b.label, lang)`）、导入列名
+ *    （`t(name, lang)`）、命令面板导航行都是**键经变量传入**——字面量扫描收不到，
+ *    于是「把 `编码修复` 的译文改回简体」这种回归能让守卫 exit 0、用例全绿，
+ *    而左栏入口实际显示简体（2026-12-06 验证会话实测）。
+ *
+ *    现在的键集有三路来源，取并集：
+ *      a. 字面量 `t("键")`（原有口径）；
+ *      b. **英文词典的全部键**——它是「界面用到哪些键」的权威登记表
+ *         （规则 1 已经要求源码字面量键都在里面；而变量传入的键只登记在这里）；
+ *      c. 数据表里被 `t(<x>.<prop>)` 消费的中文字面量（`label: "艺术家"` 这种）。
+ *
+ *    缺条判定：键在键集里但没有繁体译文 → `t()` 原样返回简体 key，界面切到
+ *    「繁體中文」后那一处仍是简体。译文含简体字形同样算缺陷。
+ *
  *    判「是不是繁体」用仓库已装的 `zhconv` 做定点判定：把译文再转一次 `zh-Hant`，
- *    结果必须等于译文本身。使用 `zh-Hant`（只换字形）而不是 `zh-TW`（还换台湾用词），
- *    与既有 1127 条的写法一致——既有的每一条都满足这个定点性质。
+ *    结果必须等于译文本身。用 `zh-Hant`（只换字形）而不是 `zh-TW`（还换台湾用词），
+ *    与既有词典的写法一致——既有每一条都满足这个定点性质。
+ *
  *    这条是硬失败（存量已在同一个 PR 里补齐，不需要棘轮）。
  *
  * 用法：node scripts/check-i18n.mjs          （CI / npm run check:i18n）
@@ -32,7 +45,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { zhconv } from "zhconv";
 
-import { parseDictionary, zhHantOffenses } from "./lib/i18n-coverage.mjs";
+import {
+  collectDataTableKeys,
+  collectTranslateKeys,
+  collectTranslatedProps,
+  parseDictionary,
+  zhHantOffenses,
+} from "./lib/i18n-coverage.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SRC = path.join(HERE, "..", "src");
@@ -67,11 +86,12 @@ const HARDCODED_PATTERNS = [
 ];
 
 const hardcodedByFile = {};
-const usedKeys = new Map();
+const sources = [];
 
 for (const f of files) {
   const rel = path.relative(SRC, f).replace(/\\/g, "/");
   const raw = fs.readFileSync(f, "utf8");
+  sources.push({ path: rel, text: raw });
   const src = stripComments(raw);
   let n = 0;
   for (const re of HARDCODED_PATTERNS) {
@@ -79,32 +99,31 @@ for (const f of files) {
     if (m) n += m.length;
   }
   if (n > 0) hardcodedByFile[rel] = n;
-
-  // t("key") 用到的 key
-  const tRe = /\bt\(\s*"((?:[^"\\]|\\.)*)"/g;
-  let mm;
-  while ((mm = tRe.exec(src))) {
-    if (!usedKeys.has(mm[1])) usedKeys.set(mm[1], rel);
-  }
 }
 
 // ---------- 规则 1：英文词典齐全 ----------
-const enSrc = fs.readFileSync(path.join(SRC, "i18n", "dict.en.ts"), "utf8");
-const enKeys = new Set();
-const keyRe = /"((?:[^"\\]|\\.)*)"\s*:\s*"/g;
-let m;
-while ((m = keyRe.exec(enSrc))) enKeys.add(m[1]);
+const enDict = parseDictionary(fs.readFileSync(path.join(SRC, "i18n", "dict.en.ts"), "utf8"));
 
-const missingKeys = [...usedKeys.entries()].filter(([k]) => !enKeys.has(k));
+const literalKeys = collectTranslateKeys(sources);
+const missingKeys = [...literalKeys.entries()].filter(([k]) => !enDict.has(k));
 
-// ---------- 规则 3：繁体词典齐全且是繁体（#610） ----------
+// ---------- 规则 3：繁体词典覆盖键集且是繁体（#610） ----------
 // 词典里既有对象字面量、也有 `Object.assign(DICT, {…})` 追加块，两者都要读；
 // 解析与判定放在 lib 里，测试 import 同一份（否则测试只是守卫的第二份实现）。
 const zhHantDict = parseDictionary(
   fs.readFileSync(path.join(SRC, "i18n", "dict.zh-hant.ts"), "utf8"),
 );
 const toHant = (text) => zhconv(text, "zh-Hant");
-const zhHant = zhHantOffenses(usedKeys, zhHantDict, toHant);
+
+// 键集 = 字面量键 ∪ 英文词典键 ∪ 数据表字面量键
+const registry = new Map(enDict);
+for (const [k, file] of literalKeys) if (!registry.has(k)) registry.set(k, file);
+const tProps = collectTranslatedProps(sources);
+for (const [k, file] of collectDataTableKeys(sources, tProps)) {
+  if (!registry.has(k)) registry.set(k, file);
+}
+
+const zhHant = zhHantOffenses(registry, zhHantDict, toHant);
 
 // ---------- 规则 2：硬编码中文棘轮 ----------
 const baseline = fs.existsSync(BASE_FILE) ? JSON.parse(fs.readFileSync(BASE_FILE, "utf8")) : {};
@@ -131,9 +150,10 @@ if (update) {
 
 // ---------- 报告 ----------
 console.log(`i18n 守卫
-  源码 t() 键：${usedKeys.size}
-  英文词典：${enKeys.size}
+  源码 t() 字面量键：${literalKeys.size}
+  英文词典：${enDict.size}
   繁体词典：${zhHantDict.size}
+  受检键集（字面量 ∪ 英文词典 ∪ 数据表）：${registry.size}
   硬编码中文：${totalNow} 处（基线 ${totalBase} 处）`);
 
 let failed = false;
@@ -150,10 +170,13 @@ if (zhHant.missing.length) {
   console.log(
     `\n✗ 繁体词典缺 ${zhHant.missing.length} 条（繁体模式会直接显示简体原文）：`,
   );
-  for (const [k, file] of zhHant.missing.slice(0, 30)) console.log(`    ${JSON.stringify(k)}  ← ${file}`);
+  for (const k of zhHant.missing.slice(0, 30)) {
+    const from = registry.get(k);
+    console.log(`    ${JSON.stringify(k)}  ← ${from ?? "英文词典"}`);
+  }
   if (zhHant.missing.length > 30) console.log(`    …还有 ${zhHant.missing.length - 30} 条`);
 } else {
-  console.log("\n✓ 繁体词典覆盖源码全部 t() 键");
+  console.log("\n✓ 繁体词典覆盖受检键集（字面量 ∪ 英文词典 ∪ 数据表）");
 }
 
 if (zhHant.notTraditional.length) {

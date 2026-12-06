@@ -1,4 +1,4 @@
-import { t } from "../i18n";
+import { t, useLang } from "../i18n";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
@@ -15,6 +15,7 @@ type Row =
 export function CommandPalette() {
   const nav = useNavigate();
   const { current } = useLibrary();
+  const lang = useLang();
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
   const [idx, setIdx] = useState(0);
@@ -58,21 +59,26 @@ export function CommandPalette() {
     const all: Row[] = [];
     for (const g of WORKBENCH_GROUPS) {
       for (const it of g.items) {
-        if (term && !`${it.label}${it.note}${g.title}`.toLowerCase().includes(term.toLowerCase())) continue;
+        // 按**当前语言**的文案匹配：导航表里存的是中文源文，英文/繁体界面下
+        // 用户输入 "browse" 或 "瀏覽" 都该命中，不能只比中文原文。
+        const hay = `${t(it.label)}${t(it.note)}${t(g.title)}`.toLowerCase();
+        if (term && !hay.includes(term.toLowerCase())) continue;
         all.push({ kind: "page", to: it.to, label: it.label, note: it.note, needsTrack: it.needsTrack, group: g.title });
       }
     }
     return all;
-  }, [term]);
+  }, [term, lang]);
 
   const rows: Row[] = useMemo(() => {
-    const tracks: Row[] = (tracksQ.data?.items ?? []).map((t) => ({
+    // 参数名不要用 `t`：它会遮蔽导入的翻译函数 `t()`，导致 `t("（无标题）")`
+    // 变成「调用一个曲目对象」。曲目字段全用 `tr`。
+    const tracks: Row[] = (tracksQ.data?.items ?? []).map((tr) => ({
       kind: "track",
-      id: t.id,
-      title: t.title || "（无标题）",
-      artist: t.artist || "",
-      album: t.album || "",
-      path: t.rel_path,
+      id: tr.id,
+      title: tr.title || t("（无标题）"),
+      artist: tr.artist || "",
+      album: tr.album || "",
+      path: tr.rel_path,
     }));
     if (!term) return pages.slice(0, 12);
     return [...tracks, ...pages].slice(0, 24);
@@ -120,7 +126,7 @@ export function CommandPalette() {
 
   return (
     <div className="cmdk-backdrop" onMouseDown={() => setOpen(false)}>
-      <div className="cmdk" role="dialog" aria-modal="true" aria-label="命令面板" onMouseDown={(e) => e.stopPropagation()}>
+      <div className="cmdk" role="dialog" aria-modal="true" aria-label={t("命令面板")} onMouseDown={(e) => e.stopPropagation()}>
         <div className="cmdk-input">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round">
             <circle cx="11" cy="11" r="7" />
@@ -131,8 +137,10 @@ export function CommandPalette() {
             value={q}
             onChange={(e) => { setQ(e.target.value); setIdx(0); }}
             onKeyDown={onKeyDown}
-            placeholder={current.id ? `搜曲目或功能…（当前库 ${current.name}）` : "搜功能…（还没有库）"}
-            aria-label="搜索曲目或功能"
+            placeholder={current.id
+              ? t("搜曲目或功能…（当前库 {name}）", { name: current.name })
+              : t("搜功能…（还没有库）")}
+            aria-label={t("搜索曲目或功能")}
           />
           <kbd className="cmdk-kbd">Esc</kbd>
         </div>
@@ -147,7 +155,7 @@ export function CommandPalette() {
             const prevKind = i > 0 ? rows[i - 1].kind : null;
             const section = prevKind !== row.kind ? (
               <div className="cmdk-section" key={`sec-${row.kind}-${i}`}>
-                {row.kind === "track" ? `曲目 · 全库命中 ${total}` : "功能"}
+                {row.kind === "track" ? t("曲目 · 全库命中 {n}", { n: total }) : t("功能")}
               </div>
             ) : null;
             if (row.kind === "track") {
@@ -191,10 +199,10 @@ export function CommandPalette() {
                     </svg>
                   </span>
                   <span className="cmdk-main">
-                    <span className="cmdk-title">{row.label}</span>
-                    <span className="cmdk-sub">{row.note}</span>
+                    <span className="cmdk-title">{t(row.label)}</span>
+                    <span className="cmdk-sub">{t(row.note)}</span>
                   </span>
-                  <span className="cmdk-tag">{row.group}</span>
+                  <span className="cmdk-tag">{t(row.group)}</span>
                 </button>
               </Fragment>
             );
@@ -205,7 +213,7 @@ export function CommandPalette() {
           <span><kbd>↑</kbd><kbd>↓</kbd>  {t("选择")}</span>
           <span><kbd>Enter</kbd>  {t("打开")}</span>
           <span><kbd>Esc</kbd>  {t("关闭")}</span>
-          {term && total > 0 && <span className="cmdk-count">全库命中 {total}  {t("首")}</span>}
+          {term && total > 0 && <span className="cmdk-count">{t("全库命中 {n}", { n: total })}  {t("首")}</span>}
         </div>
       </div>
     </div>
