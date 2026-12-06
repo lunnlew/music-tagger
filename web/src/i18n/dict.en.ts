@@ -551,6 +551,7 @@ export const EN: Record<string, string> = {
   "高置信": "High confidence",
   "重新体检": "Re-scan",
   "执行修复": "Apply fixes",
+  "没有可自动修复的条目": "No auto-fixable items",
   "将修改 {n} 条": "Will change {n}",
   "跳过 {n} 条（歧义）": "Skipped {n} (ambiguous)",
   "安全规则": "Safety rules",
