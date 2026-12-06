@@ -471,11 +471,12 @@ function Write-Issues([object[]]$items) {
     [System.IO.File]::WriteAllText($p, $json, (New-Object System.Text.UTF8Encoding($false)))
     return $p
 }
-function New-Issue([int]$n, [string]$title, [string[]]$labels) {
+function New-Issue([int]$n, [string]$title, [string[]]$labels, [string]$body = '') {
     return [pscustomobject]@{
         number    = $n
         title     = $title
         createdAt = '2026-12-03T08:00:00Z'
+        body      = $body
         labels    = @($labels | ForEach-Object { [pscustomobject]@{ name = $_ } })
     }
 }
@@ -541,6 +542,38 @@ Test-That 'claimed task is skipped' {
     $r = Run @('-Action', 'pick', '-IssuesFile', $f)
     $j = $r.text | ConvertFrom-Json
     Assert-Equal '#703' $j.task 'claimed issue must not be recommended again'
+}
+# 2026-12-06 实测：修好「静态丢弃」之后，class 2 里最老的是 #1 #7 #8
+# （2026-11-27 的顶层 spec 单，正文不指向任何子单）。这类单没有可验收边界，
+# 领了 45 分钟必然做不完 → TTL 到期被回收 → 任务静默丢失。
+# 正确做法是「先切片」，所以 pick 不该直接推荐它们。
+Test-That 'top-level Spec issue without child refs is NOT recommended (must be sliced first)' {
+    Reset-Claims
+    $f = Write-Issues @(
+        (New-Issue 1 'Spec: 刮削识别引擎 v1' @('ready-for-agent') '没有指向任何子单的顶层规格')
+    )
+    $r = Run @('-Action', 'pick', '-IssuesFile', $f)
+    Assert-Equal 7 $r.code 'a bare top-level Spec must not be handed out as a task'
+}
+Test-That 'Spec issue WITH child refs IS recommended (it already has slices)' {
+    Reset-Claims
+    $f = Write-Issues @(
+        (New-Issue 1 'Spec: 刮削识别引擎 v1' @('ready-for-agent') '子单见 #13 与 #15')
+    )
+    $r = Run @('-Action', 'pick', '-IssuesFile', $f)
+    Assert-Equal 0 $r.code 'a Spec that names child issues is sliceable and must stay reachable'
+    $j = $r.text | ConvertFrom-Json
+    Assert-Equal '#1' $j.task 'Spec with child refs picked'
+}
+Test-That 'a non-Spec frontier issue is still recommended (guard is deliberately narrow)' {
+    Reset-Claims
+    $f = Write-Issues @(
+        (New-Issue 13 '条件式专辑级对齐' @('ready-for-agent') '')
+    )
+    $r = Run @('-Action', 'pick', '-IssuesFile', $f)
+    Assert-Equal 0 $r.code 'narrow guard must not swallow ordinary frontier issues'
+    $j = $r.text | ConvertFrom-Json
+    Assert-Equal '#13' $j.task 'ordinary frontier issue picked'
 }
 
 # ---- cleanup ----

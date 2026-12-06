@@ -170,10 +170,28 @@ function Test-ScopeOverlap($a, $b) {
 # `else { continue }` 把标签只有 `enhancement` 的 4 张 open 单（含 P1 的 #494）
 # 永久丢出队列，而套件 57 条全绿——因为它一次都没碰过 pick。
 function Get-IssueClass {
-    param($Labels, [int]$Id, [string]$Title, $Frontier)
+    param($Labels, [int]$Id, [string]$Title, $Frontier, $Body = '')
 
     $labels = @($Labels)
     if ($labels -contains 'needs-decision') { return $null }          # 停下类，人工未答
+
+    # 超大父单**先切片、不被直接领取**：返回 $null 让它留在队列里但不推荐。
+    #
+    # 为什么（2026-12-06 实测）：修好「静态丢弃」后，class 2 里最老的是 #1 #7 #8
+    # （2026-11-27 的顶层 spec 单，正文没有指向任何子单）。这类单没有可验收的边界，
+    # 领了就是「做什么由自己定义」，45 分钟必然做不完 → TTL 到期被回收 → 任务丢失。
+    # 它们本来就应该被拆成窄切片再领（§4.1 的「frontier issue 的窄切片」）。
+    #
+    # 判据刻意保守，只挡「明确的父单」：
+    #   - frontier 编号 **且** 正文里没有任何 `#N` 子单引用（有子单引用说明已有切片）；
+    #   - 标题以 `Spec:` / `spec:` 开头（顶层规格单）。
+    # 分不清的一律**不挡**：宁可多推荐一张，也不要因为猜错而让活消失。
+    if ($Frontier -contains $Id) {
+        $isSpecTitle = $Title -match '^(Spec|spec)\s*[:：]'
+        $hasChildRef = ([regex]::Matches([string]$Body, '#\d{2,4}\b')).Count -gt 0
+        # 去掉正文里对自身的引用后再判（有些单会在正文写「本单 #1」）
+        if ($isSpecTitle -and -not $hasChildRef) { return $null }
+    }
 
     # README §4 的五类，按顺序。
     # 注意 §4 第 4 类是「needs-decision 已被人工答复、答复明确可执行」——
@@ -679,7 +697,7 @@ switch ($Action) {
         } else {
             Push-Location -LiteralPath $Repo
             try {
-                $raw = & gh issue list --state open --limit 300 --json number,title,labels,createdAt 2>$null
+                $raw = & gh issue list --state open --limit 300 --json number,title,labels,createdAt,body 2>$null
                 $ghExit = $LASTEXITCODE
             } finally {
                 Pop-Location
@@ -696,7 +714,7 @@ switch ($Action) {
             $labels = @($i.labels | ForEach-Object { $_.name })
             $id = [int]$i.number
             $title = [string]$i.title
-            $class = Get-IssueClass -Labels $labels -Id $id -Title $title -Frontier $frontier
+            $class = Get-IssueClass -Labels $labels -Id $id -Title $title -Frontier $frontier -Body ([string]$i.body)
 
             # $null = 停下类（needs-decision 未答），跳过。
             if ($null -eq $class) { continue }
