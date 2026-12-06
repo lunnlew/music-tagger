@@ -4,7 +4,7 @@
 > 「提供基准脚本或命令，可在真实 NAS 只读目录上对比聚合前后耗时，并给出可复现的数字。」
 >
 > **结论先说**：命令有了，数字也测了——但在本机当前的源状态下，
-> 「聚合批量」比「逐曲」快 **1.0–2.8 倍，波动很大**，不足以支撑 issue 里
+> 「聚合批量」比「逐曲」快 **1.0–1.4 倍，波动很大**，不足以支撑 issue 里
 > 「13 首同专辑 30–50s → 约 1 次查询」那套预期。原因见文末「这组数字说明不了什么」。
 
 ## 怎么跑
@@ -24,7 +24,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\bench-scrape-batch.p
 1. 以 `--read-only` 启动 `mt-server`，把 `-Music` 指的目录建成库并扫描（NAS 只读，索引写本地）；
 2. 等标签阶段落齐，按 **标签里的 (album, artist)** 分组——批量路径就是按这个键聚合的，
    没有 album 标签就没有可聚合的组；
-3. 选最大的同专辑组（默认取 10 首，服务端批量上限也是 10）；
+3. 选最大的同专辑组（默认取 10 首，服务端批量上限也是 10；`-Tracks` 超过 10 会被夹到 10，
+   否则逐曲臂跑满 N 首、聚合臂只处理前 10 首，两臂工作量不等、倍数不可比）；
 4. **把「刚扫完」的库目录复制成两份**，一条路径一份：两边都从零缓存出发，
    否则第二次会白捡 AcoustID 指纹缓存与专辑级发行查询缓存的便宜
    （后者是 mt-sources 的进程级 1 小时 MB 响应 TTL 缓存，按 URL 命中；不是 `preference` 表）；
@@ -40,12 +41,18 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\bench-scrape-batch.p
 
 | 轮次 | 逐曲（10 × propose） | 聚合（1 × batch） | 倍数 | 报告 |
 |---|---|---|---|---|
-| 1 | 38.12s（6 首有建议） | 27.86s（4/10 有建议） | **1.37×** | `tasks/evidence/scrape-batch-nas.json` |
-| 2 | 32.29s（6 首有建议） | 28.95s（3/10 有建议） | **1.12×** | `tasks/evidence/scrape-batch-nas-run2.json` |
-| 3 | 37.31s（3 首有建议） | 36.39s（6/10 有建议） | **1.03×** | `tasks/evidence/scrape-batch-nas-run3.json` |
+| 1 | 38.12s（ok=6） | 27.86s（ok=4/10） | **1.37×** | `tasks/evidence/scrape-batch-nas.json` |
+| 2 | 32.29s（ok=6） | 28.95s（ok=3/10） | **1.12×** | `tasks/evidence/scrape-batch-nas-run2.json` |
+| 3 | 37.31s（ok=3） | 36.39s（ok=6/10） | **1.03×** | `tasks/evidence/scrape-batch-nas-run3.json` |
 
-同一台机器、同一份数据，另外两次手工运行测到 1.97× 与 2.83×。
-**所以可观测区间是约 1.0–2.8 倍，中位数约 1.4 倍。**
+> `ok` 是服务端 payload 的 `ok` 字段，意思是「这次调用成功且匹配置信度达标」，
+> **不等于**「有建议」——`ok=true` 时 `proposals` 仍可能是空数组
+> （见 `crates/mt-server/src/routes/scrape.rs` 的候选为空分支）。
+> 逐曲臂的 `ok` 与 `no_proposal_or_error` 相加等于 10。
+
+**可核的只有上面三份**（JSON 已入库，字段与脚本 schema 一一对应）。
+同一台机器、同一份数据另有两次手工运行测到 1.97× 与 2.83×，但那两轮的 JSON 没有入库，
+所以**只能当作未经证实的旁证**：可核区间是 **1.0–1.4 倍**，中位数约 1.4 倍。
 
 ## 这组数字说明不了什么（必须一起读）
 

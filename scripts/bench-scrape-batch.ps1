@@ -36,6 +36,10 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
+# 服务端 /api/scrape/batch 的批量上限（crates/mt-server/src/routes/scrape.rs 的 `const MAX`）。
+# 两臂的工作量必须一致，否则对比出来的倍数没有意义。
+$MaxBatchTracks = 10
+
 if ([string]::IsNullOrWhiteSpace($ServerBin)) {
     foreach ($cand in @("target\debug\mt-server.exe", "target\release\mt-server.exe")) {
         if (Test-Path $cand) { $ServerBin = $cand; break }
@@ -58,7 +62,10 @@ $dataRoot = Join-Path $root $Data
 # 再要求它严格落在 <仓库>\target 之下；不满足就拒绝执行，不做任何删除。
 $targetRoot = Join-Path $root "target"
 if (-not (Test-Path $targetRoot)) { New-Item -ItemType Directory -Force -Path $targetRoot | Out-Null }
-$dataAbs = [System.IO.Path]::GetFullPath($dataRoot)
+# GetFullPath **不去尾部分隔符**：`target/` 解析成 "<repo>\target\"，直接拿它 StartsWith
+# "<repo>\target\" 会命中，守卫就放行了，随后 Remove-Item -Recurse 会把整棵 target/ 删掉。
+# 所以两边都先 TrimEnd 掉尾分隔符再比较。
+$dataAbs = [System.IO.Path]::GetFullPath($dataRoot).TrimEnd('\', '/')
 $targetAbs = [System.IO.Path]::GetFullPath($targetRoot).TrimEnd('\', '/')
 if ($dataAbs -eq $targetAbs -or
     -not $dataAbs.StartsWith($targetAbs + [System.IO.Path]::DirectorySeparatorChar,
@@ -175,6 +182,13 @@ try {
     $picked = $groups.GetEnumerator() | Where-Object { $_.Value.Count -ge $MinGroup } |
         Sort-Object { $_.Value.Count } -Descending | Select-Object -First 1
     if (-not $picked) { throw "没有同专辑的曲目组（至少 $MinGroup 首）：$MusicDir" }
+    # 服务端 /api/scrape/batch 的批量上限是 10（crates/mt-server/src/routes/scrape.rs 的 MAX）。
+    # 逐曲臂发 N 次 propose 会把 N 首全跑完，聚合臂却只处理前 10 首——两臂工作量不等，
+    # 出来的 speedup 不可比，而 JSON 里看不出来。所以这里把 -Tracks 夹到同一个上限。
+    if ($Tracks -gt $MaxBatchTracks) {
+        Write-Host "  -Tracks=$Tracks 超过服务端批量上限 $MaxBatchTracks，已夹到 $MaxBatchTracks（否则两臂工作量不等，数字不可比）" -ForegroundColor Yellow
+        $Tracks = $MaxBatchTracks
+    }
     $groupIds = @($picked.Value | Select-Object -First $Tracks)
     $groupKey = $picked.Key
     Write-Host "  选中的专辑组：$groupKey（$($groupIds.Count) 首）" -ForegroundColor Green
