@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AppShell } from "../../components/AppShell";
@@ -95,6 +95,7 @@ export function ReviewPage() {
   // 走不通（400 也会被夹成 200，列表不会变长）。现在按页走 offset 追加。
   const [resolvedPages, setResolvedPages] = useState<ResolvedRow[][]>([]);
   const [loadingMore, setLoadingMore] = useState(false);
+  const loadingMoreRef = useRef(false);
   const resolvedQ = useQuery<{ items: ResolvedRow[]; total: number }>({
     queryKey: ["scrape-resolved", "review-page"],
     queryFn: () => scrapeApi.resolved({ limit: RESOLVED_PAGE_SIZE }),
@@ -104,9 +105,6 @@ export function ReviewPage() {
     () => appendResolvedPage(resolvedQ.data?.items ?? [], resolvedPages.flat()),
     [resolvedQ.data, resolvedPages],
   );
-  useEffect(() => {
-    if (loadingMore && !resolvedQ.isFetching) setLoadingMore(false);
-  }, [loadingMore, resolvedQ.isFetching]);
   // 本次会话刚处理、后端列表还没刷新回来的项：只用来让反馈立即出现，不替代真实接口。
   const [justHandled, setJustHandled] = useState<Map<number, HandledEntry>>(() => new Map());
   const handled = useMemo(() => {
@@ -151,7 +149,10 @@ export function ReviewPage() {
 
   /** 「已处理」翻到更早的记录：按 offset 取下一页并追加（后端上限 200/页）。 */
   const loadMoreResolved = async () => {
-    if (loadingMore) return;
+    // 用 ref 兜连点：`setLoadingMore` 是异步的，同一 tick 里两次点击都会读到
+    // 旧的 `loadingMore=false`，于是同一个 offset 会被请求两次。
+    if (loadingMoreRef.current) return;
+    loadingMoreRef.current = true;
     setLoadingMore(true);
     try {
       const next = await scrapeApi.resolved({
@@ -162,6 +163,7 @@ export function ReviewPage() {
     } catch {
       // 失败保持现状：按钮还在，用户可再点；不要把已加载的内容清掉
     } finally {
+      loadingMoreRef.current = false;
       setLoadingMore(false);
     }
   };
@@ -782,7 +784,19 @@ export function ReviewPage() {
                     disabled={loadingMore}
                     onClick={() => void loadMoreResolved()}
                   >
-                    {loadingMore ? t("读取中…") : `${t("加载更多")}（${resolvedMore.remaining}）`}
+                    {loadingMore ? (
+                      t("读取中…")
+                    ) : (
+                      <>
+                        {t("加载更多")}（{resolvedMore.remaining}）
+                        {/* 已加载/总数用纯数字：「还有 N 条」分不清「真还有」「加载失败」
+                            和「到头了按钮没消失」。数字不需要翻译，也不新增词条。 */}
+                        <span className="num" data-testid="review-resolved-count">
+                          {" "}
+                          {resolvedRows.length} / {resolvedQ.data?.total ?? "—"}
+                        </span>
+                      </>
+                    )}
                   </button>
                 </div>
               )}

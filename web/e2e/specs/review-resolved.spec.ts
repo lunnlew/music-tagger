@@ -316,6 +316,9 @@ test.describe("#536 已处理分页", () => {
     const more = tid(page, "review-resolved-more");
     await expect(more).toBeVisible();
     await expect(more).toContainText("250");
+    // 「已加载 200 / 共 450」：光说「还有 250 条」时，用户分不清「真还有」
+    // 「加载失败」和「到头了按钮没消失」
+    await expect(tid(page, "review-resolved-count")).toContainText("200 / 450");
 
     // 翻两次：200 → 400 → 600，第三次请求才盖住最早那条（id 1000）
     await more.click();
