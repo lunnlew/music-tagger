@@ -1203,6 +1203,19 @@ mod tests {
         let applied = rep.rows.iter().find(|r| r.track_id == tid).unwrap();
 
         assert_eq!(applied.status, "failed", "锁查不到就不能动文件");
+        // 「不动文件」是这条分支的实质后果，必须直接钉在磁盘与统计上：
+        // 少了它，把 `continue` 去掉（锁失败后继续走 rename）测试仍会全绿——
+        // 那种情况下列表里会同时出现 failed 与 moved 两行，而 `find()` 只取第一条。
+        assert_eq!(rep.moved, 0, "锁查询失败时一首都不能被移动");
+        assert!(
+            e.dir.join("root/a.flac").exists(),
+            "锁查询失败后源文件必须留在原地（绕过锁闸门就是数据事故）"
+        );
+        assert_eq!(
+            rep.rows.len(),
+            1,
+            "锁失败只该留下一行结果，不能再往下走一遍移动流程"
+        );
         assert_eq!(
             applied.reason_code, None,
             "数据库原文本身就是「为什么失败」，套一个原因码只会把它盖成泛化标签"
