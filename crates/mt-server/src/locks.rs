@@ -591,7 +591,12 @@ pub fn disk_headroom_ok(free_bytes: u64, total_bytes: u64) -> bool {
     free_bytes >= MIN_FREE && (free_bytes as f64 / total_bytes as f64) >= 0.05
 }
 
-fn now_ms() -> i64 {
+/// 「现在」的毫秒时钟（与 `lock.expires_at` 同单位）。
+///
+/// **全仓只此一处**：`expires_at` 是毫秒，任何拿 `unixepoch()`（秒）去比的判定
+/// 都会恒真，过期锁就永远解不掉（#641 就是这么把过期锁算进「已锁定」的）。
+/// 路由层要判定锁是否过期，一律调它，不要再现算一套。
+pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
