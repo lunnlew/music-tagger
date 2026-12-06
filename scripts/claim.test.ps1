@@ -153,6 +153,58 @@ Test-That 'merge gate does not consume a task slot' {
 }
 
 Write-Host ''
+Write-Host 'renew / release match by content, not by file name (#597)'
+# #597 的根因：renew / release 原先用 `claim-task-{Get-SafeId $Task}.json` 反推文件名。
+# 文件名规则一变（给 Get-SafeId 加哈希后缀就是一个例子），改之前写下的在途 claim
+# 就再也找不到 —— renew 一律 exit 3「claim 不存在」，而 status / list 照样列得出来。
+# 下面的用例把 claim 文件改成**任意名字**，模拟「命名算法变过」，
+# 若实现退回到按名反推，renew / release 会立刻红。
+Test-That 'renew succeeds when the claim file has a legacy name' {
+    Reset-Claims
+    Write-FakeClaim 'claim-task-legacy-no-hash.json' '#id1' 'h1' 1 999999
+    $r = Run @('-Action', 'renew', '-Kind', 'task', '-Task', '#id1', '-Holder', 'h1')
+    Assert-Equal 0 $r.code 'renew must find the claim by its content (was exit 3: claim 不存在)'
+    $j = $r.text | ConvertFrom-Json
+    Assert-Equal 'renewed' $j.state 'state'
+    # 心跳确实被推进（不是只 echo 成功）
+    $c = [System.IO.File]::ReadAllText((Join-Path $claimDir 'claim-task-legacy-no-hash.json')) | ConvertFrom-Json
+    $hb = [datetimeoffset]::Parse([string]$c.heartbeat)
+    Assert-Equal $true (([datetimeoffset](Get-Date) - $hb).TotalMinutes -lt 1) 'heartbeat must actually advance on disk'
+}
+Test-That 'renew is still refused for a non-owner under a legacy name' {
+    $r = Run @('-Action', 'renew', '-Kind', 'task', '-Task', '#id1', '-Holder', 'someone-else')
+    Assert-Equal 3 $r.code 'ownership is checked by content match too'
+}
+Test-That 'release succeeds when the claim file has a legacy name' {
+    $r = Run @('-Action', 'release', '-Kind', 'task', '-Task', '#id1', '-Holder', 'h1')
+    Assert-Equal 0 $r.code 'release must find the claim by its content'
+    $n = @(Get-ChildItem $claimDir -Filter 'claim-*.json').Count
+    Assert-Equal 0 $n 'the claim file is actually gone'
+}
+Test-That 'renew of a task that was never claimed -> exit 3' {
+    Reset-Claims
+    $r = Run @('-Action', 'renew', '-Kind', 'task', '-Task', '#never', '-Holder', 'h1')
+    Assert-Equal 3 $r.code 'unknown task'
+}
+Test-That 'renew of the merge gate needs no -Task -> exit 0' {
+    Reset-Claims
+    $null = Run @('-Action', 'acquire', '-Kind', 'merge', '-Holder', 'm1', '-MergeTtlMinutes', '10')
+    $r = Run @('-Action', 'renew', '-Kind', 'merge', '-Holder', 'm1', '-MergeTtlMinutes', '10')
+    Assert-Equal 0 $r.code 'merge gate is a singleton, so -Task is not required'
+}
+Test-That 'release of the merge gate needs no -Task -> exit 0' {
+    $r = Run @('-Action', 'release', '-Kind', 'merge', '-Holder', 'm1')
+    Assert-Equal 0 $r.code 'merge gate release'
+    Assert-Equal $false (Test-Path (Join-Path $claimDir 'claim-merge.json')) 'merge claim removed'
+}
+Test-That 'corrupt claim with no content match -> exit 8 (not a silent 3)' {
+    Reset-Claims
+    [System.IO.File]::WriteAllText((Join-Path $claimDir 'claim-task-broken.json'), '{broken', (New-Object System.Text.UTF8Encoding($false)))
+    $r = Run @('-Action', 'renew', '-Kind', 'task', '-Task', '#maybe-mine', '-Holder', 'h1')
+    Assert-Equal 8 $r.code 'cannot prove the claim is absent, so refuse to guess'
+}
+
+Write-Host ''
 Write-Host 'TTL / crash recovery (README 11.4)'
 Test-That 'expired task claim with dead pid is reaped' {
     Reset-Claims
