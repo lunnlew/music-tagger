@@ -5,12 +5,13 @@ import { useMediaQuery } from "../../components/useMediaQuery";
 import type { MockTrack, TrackStatus } from "./mockTracks";
 import { coverApi } from "../../api/client";
 import { t, useLang } from "../../i18n";
+import { TERM_SUGGESTION_REVIEW } from "../../i18n/terms";
 import { trackRowKeyAction } from "./trackRowKeys";
 
 
 const STATUS_META: Record<TrackStatus, { cls: string; label: string }> = {
   matched: { cls: "ok", label: t("已匹配") },
-  pending: { cls: "wait", label: t("待确认") },
+  pending: { cls: "wait", label: t(TERM_SUGGESTION_REVIEW) },
   none: { cls: "none", label: t("未匹配") },
   failed: { cls: "fail", label: t("写入失败") },
 };

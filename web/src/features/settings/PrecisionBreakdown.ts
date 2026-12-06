@@ -125,7 +125,7 @@ export function PrecisionBreakdown({
       ? createElement(
           "div",
           { className: "side-note", "data-testid": "precision-degraded-summary" },
-          t("已降级 {n} 档：这些档的自动写入已改为待确认建议", { n: degradedCount }),
+          t("已降级 {n} 档：这些档的自动写入已改为待复核建议", { n: degradedCount }),
         )
       : null,
     createElement(

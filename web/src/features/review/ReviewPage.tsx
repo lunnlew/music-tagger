@@ -221,7 +221,7 @@ export function ReviewPage() {
           },
         );
       }
-      setMsg(res.restored ? t("已放回复核队列") : t("这一项本来就在待确认队列里"));
+      setMsg(res.restored ? t("已放回复核队列") : t("这一项本来就在待复核队列里"));
       refresh();
     } catch (e) {
       if (e instanceof ApiError) {
@@ -631,7 +631,7 @@ export function ReviewPage() {
                   ? t("复核队列加载失败（HTTP {status}）").replace("{status}", String(queueStatus))
                   : t("复核队列加载失败：后端不可达")
               }
-              desc={t("这不是「复核队列为空」——这次请求没拿到待确认的建议。点「重试」再试一次；持续失败请检查服务是否在运行，或查看日志。")}
+              desc={t("这不是「复核队列为空」——这次请求没拿到待复核的建议。点「重试」再试一次；持续失败请检查服务是否在运行，或查看日志。")}
               retryLabel={t("重试")}
               onRetry={() => void propQ.refetch()}
               action={
@@ -692,7 +692,7 @@ export function ReviewPage() {
               <div className="shell-empty" data-testid="review-empty">
                 <div>
                   <div className="t">{t("复核队列为空")}</div>
-                  <div className="d">{t("没有待确认的建议。匹配出新的建议后，它们会出现在这里。")}</div>
+                  <div className="d">{t("没有待复核的建议。匹配出新的建议后，它们会出现在这里。")}</div>
                 </div>
               </div>
             ) : (
@@ -969,7 +969,7 @@ function ReviewRow({
                 className="mini ok"
                 data-testid={`review-row-restore-${item.track_id}`}
                 disabled={busy}
-                title={t("放回复核队列，重新出现在待确认建议里")}
+                title={t("放回复核队列，重新出现在待复核建议里")}
                 onClick={(e) => {
                   e.stopPropagation();
                   onRestore();
