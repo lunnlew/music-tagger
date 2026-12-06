@@ -141,7 +141,11 @@ function Get-CachePath([string]$sha8, [string]$cleanTag) {
 function Get-HeadInfo {
     Push-Location -LiteralPath $Repo
     try {
-        $sha = if ($Action -eq 'show' -and -not [string]::IsNullOrWhiteSpace($Sha)) {
+        # -Sha 对 run / show 都生效（PR 前验证会话常要按某个 sha 复核，
+        # 那时 HEAD 可能已因另一次提交而前移）。这不是「装饰参数」：
+        # 早先只有 show 认它，run 静默忽略 —— 于是按 -Sha 跑出来的结果被记到
+        # HEAD 名下，缓存键与真实被测 commit 不是同一个（验证会话记为残余）。
+        $sha = if (-not [string]::IsNullOrWhiteSpace($Sha)) {
             $Sha
         } else {
             (& git rev-parse HEAD 2>$null)
