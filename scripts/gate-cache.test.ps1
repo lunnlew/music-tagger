@@ -440,6 +440,54 @@ Test-That '-Sha is honoured on run, not only on show' {
     Assert-Equal 'cache-hit' $j2.state 'the same explicit sha must hit its own entry'
 }
 
+Write-Host ''
+Write-Host 'show -Sha 与 HEAD 条目互不串用'
+# 残余单 #635（PR #634 验证判决）的存活反例 CE1：把 `Get-HeadInfo` 改成「只有 run 认 -Sha」
+# 之后套件仍全绿 —— `show` 完全没有用例。下面两条分别钉住：
+#   1) `show -Sha <非 HEAD>` 报的是**被请求的那个 sha**，不是 HEAD；
+#   2) 同一 Name 下「钉住的 sha」与「HEAD」是两条独立条目，互不命中。
+# 第 2 条挡住最危险的一种实现漂移：**缓存键退回用 HEAD，但结果里的 sha 字段仍报 -Sha**
+# （看起来对了，实际复用的是别的 commit 的结论）。
+Test-That 'show -Sha reports the requested sha, not HEAD' {
+    Invoke-Git @('checkout', '--', 'a.txt')
+    Invoke-Git @('clean', '-fd', '-e', 'artifacts')
+    $other = 'feedfacefeedfacefeedfacefeedfacefeedface'
+    $null = Run @('-Action', 'run', '-Name', 'showpinned', '-Command', 'cmd /c exit 0', '-Sha', $other)
+    $headSha8 = (& git -C $sandbox rev-parse HEAD).Trim().Substring(0, 8)
+
+    $s = (Run @('-Action', 'show', '-Sha', $other)).text | ConvertFrom-Json
+    Assert-Equal $other.Substring(0, 8) $s.head 'show must report the -Sha it was given, not the repository HEAD'
+    # 反向断言：若实现退回「忽略 show 的 -Sha」，head 会等于真 HEAD 的前 8 位
+    Assert-Equal $true ($s.head -ne $headSha8) 'the reported head must differ from the real HEAD (catches: show ignores -Sha)'
+    Assert-Equal 1 @($s.hits).Count 'exactly one entry is pinned to the requested sha'
+    Assert-Equal $other ($s.hits[0].sha) 'the hit must be the pinned entry'
+}
+
+Test-That 'a pinned entry and the HEAD entry coexist and never hit each other' {
+    Invoke-Git @('checkout', '--', 'a.txt')
+    Invoke-Git @('clean', '-fd', '-e', 'artifacts')
+    $pinned = 'cafebabecafebabecafebabecafebabecafebabe'
+    $name = 'sha-mix'
+
+    # 1) 先按 -Sha 跑一次（钉住条目）
+    $p1 = (Run @('-Action', 'run', '-Name', $name, '-Command', 'cmd /c exit 0', '-Sha', $pinned)).text | ConvertFrom-Json
+    Assert-Equal 'ran' $p1.state 'pinned first run executes'
+    # 2) 再按 HEAD 跑一次（HEAD 条目）—— 必须真跑，不能复用钉住的那条
+    $h1 = (Run @('-Action', 'run', '-Name', $name, '-Command', 'cmd /c exit 0')).text | ConvertFrom-Json
+    Assert-Equal 'ran' $h1.state 'the HEAD run must NOT reuse the pinned entry (key must not fall back to HEAD)'
+    # 3) 两条各自命中自己的条目
+    $p2 = (Run @('-Action', 'run', '-Name', $name, '-Command', 'cmd /c exit 0', '-Sha', $pinned)).text | ConvertFrom-Json
+    Assert-Equal 'cache-hit' $p2.state 'the pinned entry must be reusable'
+    Assert-Equal $pinned.Substring(0, 8) $p2.sha 'and it must still report the pinned sha'
+    $h2 = (Run @('-Action', 'run', '-Name', $name, '-Command', 'cmd /c exit 0')).text | ConvertFrom-Json
+    Assert-Equal 'cache-hit' $h2.state 'the HEAD entry must also be reusable'
+    # 4) 两条条目共存：同一 Name 下应有 2 条不同 sha 的记录
+    $s = (Run @('-Action', 'show')).text | ConvertFrom-Json
+    Assert-Equal 1 (@($s.hits | Where-Object { $_.name -eq $name }).Count) 'show(hits) reports the HEAD entry for this name'
+    $all = @(Get-ChildItem (Join-Path $sandbox 'artifacts\gate-cache') -Filter ($name + '*__*.json') -EA SilentlyContinue)
+    Assert-Equal 2 $all.Count 'both the pinned and the HEAD entry must exist on disk (they are different keys)'
+}
+
 Remove-Item -Recurse -Force $sandbox -EA SilentlyContinue
 
 Write-Host ''
