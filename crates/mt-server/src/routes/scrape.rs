@@ -1222,6 +1222,9 @@ pub(crate) async fn api_scrape_proposals(
 #[derive(Debug, serde::Deserialize)]
 pub(crate) struct ResolvedQuery {
     limit: Option<i64>,
+    /// #536 第 4 条：「已处理」只取最新 200 条，更早的记录在界面上永远看不到。
+    /// 这里加 offset，让前端能翻到上限之后——与 `/api/scrape/proposals` 同一套分页口径。
+    offset: Option<i64>,
 }
 
 pub(crate) async fn api_scrape_resolved(
@@ -1230,6 +1233,9 @@ pub(crate) async fn api_scrape_resolved(
 ) -> Response {
     let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     let limit = q.limit.unwrap_or(50).clamp(1, 200);
+    // 与 limit 一样夹到非负：负数在 SQLite 里等于「不跳过」，会静默退回第一页，
+    // 前端据此算的「还有更多」就会与真实游标错位。
+    let offset = q.offset.unwrap_or(0).max(0);
     let mut stmt = match conn.prepare(
         "SELECT sp.track_id, sp.score, sp.payload, sp.status, sp.updated_at,
                 COALESCE(tg.title,''), COALESCE(tg.artist,''), COALESCE(tg.album,'')
@@ -1238,7 +1244,7 @@ pub(crate) async fn api_scrape_resolved(
          LEFT JOIN tag tg ON tg.track_id = t.id
          WHERE sp.status IN ('accepted','applied','dismissed')
          ORDER BY sp.updated_at DESC, sp.track_id DESC
-         LIMIT ?1",
+         LIMIT ?1 OFFSET ?2",
     ) {
         Ok(s) => s,
         Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
@@ -1254,7 +1260,7 @@ pub(crate) async fn api_scrape_resolved(
         String,
     );
     let rows: Vec<Row> = stmt
-        .query_map(params![limit], |r| {
+        .query_map(params![limit, offset], |r| {
             Ok((
                 r.get(0)?,
                 r.get(1)?,
@@ -6801,6 +6807,142 @@ mod tests {
         );
     }
 
+    /// #536 第 4 条：「已处理」只取最新 200 条且没有分页 —— 更早的处理记录在界面上
+    /// 永远看不到。客户端硬编码 `limit: 200`，而后端把 limit 夹到 200 且**没有 offset**，
+    /// 所以这不是「前端懒得翻页」，是接口根本翻不动。
+    ///
+    /// oracle 全走真实 handler + 真实 SQLite：插 250 条已处理记录（`updated_at` = 曲目 id，
+    /// 于是排序确定），断言
+    /// (a) 第一页拿不到最早那条（用户当前的真实处境）；
+    /// (b) `offset` 能真的翻到它（本轮修的东西）；
+    /// (c) 两页拼起来正好是全量、没有重复（分页不重叠不漏）；
+    /// (d) `total` 始终是全量计数，与 offset 无关（前端据此算「还有更多」）。
+    #[tokio::test]
+    async fn resolved_list_pages_past_the_200_row_window() {
+        use crate::api_scrape_resolved;
+        use axum::body::to_bytes;
+
+        static PAGING_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+        const N: i64 = 250;
+
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let seq = PAGING_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "mt-resolved-paging-{}-{nanos}-{seq}",
+            std::process::id()
+        ));
+        let _dir_guard = DirGuard::install(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("t.db");
+        let conn = mt_db::open_migrated(&db_path).unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/music')",
+            [],
+        )
+        .unwrap();
+        for id in 1..=N {
+            conn.execute(
+                "INSERT INTO track (id, library_id, rel_path, path_key, cover_at)
+                 VALUES (?1, 1, ?2, ?2, 1)",
+                params![id, format!("p{id}.mp3")],
+            )
+            .unwrap();
+            // updated_at = id ⇒ `ORDER BY updated_at DESC, track_id DESC` 等价于 id 降序
+            conn.execute(
+                "INSERT INTO scrape_proposal
+                    (track_id, status, score, payload, retry_count, next_retry_at, fp_miss_retried, updated_at)
+                 VALUES (?1, 'dismissed', 0.9, ?2, 0, 0, 0, ?1)",
+                params![
+                    id,
+                    serde_json::json!({
+                        "ok": true,
+                        "proposals": [{"field": "title", "from": null, "to": format!("新标题{id}"), "source": "qq"}],
+                        "score": 0.9,
+                        "reason": "文本召回",
+                    })
+                    .to_string()
+                ],
+            )
+            .unwrap();
+        }
+        let db = std::sync::Arc::new(std::sync::Mutex::new(conn));
+        let st = AppState {
+            data_dir: dir.clone(),
+            db_path,
+            music_dir: None,
+            read_only: false,
+            db: db.clone(),
+            auth: std::sync::Arc::new(crate::auth::Auth::new(None, None, false)),
+            jobs: crate::jobs::JobHub::new(db),
+            cancel: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+        };
+
+        /// 打一次真实 handler，返回 (曲目 id 列表, total)
+        async fn page(st: &AppState, limit: i64, offset: Option<i64>) -> (Vec<i64>, i64) {
+            let res = api_scrape_resolved(
+                State(st.clone()),
+                Query(ResolvedQuery {
+                    limit: Some(limit),
+                    offset,
+                }),
+            )
+            .await;
+            let bytes = to_bytes(res.into_body(), 4_000_000).await.unwrap();
+            let v: serde_json::Value = serde_json::from_slice(bytes.as_ref()).unwrap();
+            let ids = v["items"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|it| it["track_id"].as_i64())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            (ids, v["total"].as_i64().unwrap_or(-1))
+        }
+
+        // —— 第一页：最新的 200 条 ——
+        let (first, first_total) = page(&st, 200, None).await;
+        assert_eq!(first.len(), 200, "limit=200 应取满一页");
+        assert_eq!(first_total, N, "total 必须是全量计数");
+        assert_eq!(first[0], N, "按 updated_at 降序，第一条应是最新处理的曲目");
+        assert!(
+            !first.contains(&1),
+            "最早那条落在 200 行窗口之外 —— 这正是用户「更早的记录看不到」的处境"
+        );
+
+        // —— 第二页：正是本轮新开的 offset 通道 ——
+        let (second, second_total) = page(&st, 200, Some(200)).await;
+        assert_eq!(
+            second.len(),
+            (N - 200) as usize,
+            "offset=200 应取到剩下的 50 条"
+        );
+        assert_eq!(
+            second_total, N,
+            "total 与 offset 无关，否则前端算不出「还有更多」"
+        );
+        assert!(
+            second.contains(&1),
+            "offset 必须真的翻过 200 行窗口 —— 最早那条要能被看到"
+        );
+
+        // —— 两页拼起来 = 全量，不重叠不遗漏 ——
+        let mut seen: Vec<i64> = first.iter().chain(second.iter()).copied().collect();
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(
+            seen.len(),
+            N as usize,
+            "两页必须恰好覆盖全量（既不重复也不漏）"
+        );
+        assert_eq!(seen.first(), Some(&1));
+        assert_eq!(seen.last(), Some(&N));
+    }
+
     /// #493 验收 2 后半：「已处理」里被**忽略**的建议能放回复核队列（可恢复），
     /// 已写库 / 已写盘的不能 —— 那类翻回 pending 只会让队列重新显示一条过期的
     /// diff（原值已经等于新值），回退必须走单曲页的版本链。
@@ -6928,9 +7070,14 @@ mod tests {
 
         /// `/api/scrape/resolved` 里出现的曲目 id（= 「已处理」这一侧的观察点）
         async fn resolved_ids(st: &AppState) -> Vec<i64> {
-            let res =
-                api_scrape_resolved(State(st.clone()), Query(ResolvedQuery { limit: Some(50) }))
-                    .await;
+            let res = api_scrape_resolved(
+                State(st.clone()),
+                Query(ResolvedQuery {
+                    limit: Some(50),
+                    offset: None,
+                }),
+            )
+            .await;
             body_json(res).await["items"]
                 .as_array()
                 .map(|a| {

@@ -1293,10 +1293,12 @@ export interface ScrapeProposalItem {
 export const scrapeApi = {
   /** 已处理的建议（复核页「已处理」页签，#493）。
    *  以前这个页签只读浏览器内存里的 Map —— 刷新一次就空了；后端 `/api/scrape/resolved`
-   *  一直有真实记录（status: accepted / applied / dismissed），只是前端从没调过。 */
-  resolved: (p?: { limit?: number }) => {
+   *  一直有真实记录（status: accepted / applied / dismissed），只是前端从没调过。
+   *  #536 第 4 条：`offset` 让复核页能翻过最新 200 条，看到更早的处理记录。 */
+  resolved: (p?: { limit?: number; offset?: number }) => {
     const q = new URLSearchParams();
     if (p?.limit != null) q.set("limit", String(p.limit));
+    if (p?.offset != null && p.offset > 0) q.set("offset", String(p.offset));
     const qs = q.toString();
     return api<{
       items: {
