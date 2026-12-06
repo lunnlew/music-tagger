@@ -74,6 +74,10 @@ test.describe("#487 编码页 0 数据禁用", () => {
     await page.goto("/encoding");
     await expect(tid(page, "app-shell")).toBeVisible();
     await expect(tid(page, "encoding-fix")).toBeEnabled();
+    // 反面：有可修复条目时不能出现「没有可自动修复的条目」——
+    // 说明无条件渲染（去掉 repairRows 判据）会让它和「Apply fixes 3」同屏，测试必须红。
+    await expect(tid(page, "encoding-zero-hint")).toHaveCount(0);
+    await expect(tid(page, "encoding-fix")).not.toHaveAttribute("title", ZERO_HINT_EN);
   });
 
   test("[OL-34:encoding-zero-hint] 禁用原因看得见、且走 i18n（英文界面不露中文）", async ({ page }) => {
@@ -108,5 +112,24 @@ test.describe("#487 编码页 0 数据禁用", () => {
     await expect(tid(page, "encoding-fix")).toBeDisabled();
     await expect(tid(page, "encoding-fix")).toHaveAttribute("title", ZERO_HINT_EN);
     await expect(tid(page, "encoding-zero-hint")).toBeVisible();
+  });
+
+  test("[OL-34:encoding-zero-hint] 重新体检失败时不再说「没有可修复的条目」", async ({ page }) => {
+    // 先体检成功（0 可修复），再让 /api/encoding/scan 失败：react-query 会留着上一次的
+    // data，于是 live 与 failed 同时为真。此时页面写「体检失败」，就不该再写
+    // 「没有可自动修复的条目」——两者同屏是自相矛盾（验证第 1 轮实测可达）。
+    await useEnglish(page);
+    await stubScan(page, []);
+    await page.goto("/encoding");
+    await expect(tid(page, "app-shell")).toBeVisible();
+    await expect(tid(page, "encoding-zero-hint")).toBeVisible();
+
+    await page.unroute("**/api/encoding/scan");
+    await page.route("**/api/encoding/scan", (route) => route.fulfill({ status: 500, body: "{}" }));
+    await page.getByTestId("encoding-rescan").click();
+
+    await expect(tid(page, "encoding-error")).toBeVisible();
+    await expect(tid(page, "encoding-zero-hint")).toHaveCount(0);
+    await expect(tid(page, "encoding-fix")).toBeDisabled();
   });
 });

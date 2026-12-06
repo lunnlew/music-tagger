@@ -105,7 +105,7 @@ export function EncodingPage() {
       mainClassName="plain"
       barRight={
         <>
-          <button className="btn btn-ghost" onClick={() => void q.refetch()} disabled={busy}>
+          <button className="btn btn-ghost" data-testid="encoding-rescan" onClick={() => void q.refetch()} disabled={busy}>
             {t("重新体检", lang)}
           </button>
           <button
@@ -200,8 +200,11 @@ export function EncodingPage() {
             {/* #541 第 6 项：禁用原因要看得见。
                 原来那句中文只挂在按钮的 title 上：disabled 按钮在 Chrome 里弹不出
                 tooltip（用户根本看不到），英文/繁体界面还会露出简体中文字面。
-                改成一条看得见的说明，并走 t() 三语。 */}
-            {live && repairRows.length === 0 && (
+                改成一条看得见的说明，并走 t() 三语。
+                必须带 !failed：先体检成功（0 可修复）、再点「重新体检」失败时，
+                react-query 仍留着上一次的 data（live 与 failed 同时为真），
+                于是页面会一边写「体检失败」一边写「没有可自动修复的条目」——自相矛盾。 */}
+            {live && !failed && repairRows.length === 0 && (
               <div className="meta" data-testid="encoding-zero-hint">
                 {t("没有可自动修复的条目", lang)}
               </div>
