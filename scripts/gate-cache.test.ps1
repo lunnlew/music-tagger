@@ -56,6 +56,16 @@ Invoke-Git @('add', 'a.txt')
 Invoke-Git @('commit', '-q', '-m', 'init')
 
 Write-Host 'clean tree: 缓存生效'
+# 验证会话（PR 前，2026-12-07）抓到的阻塞：`-Command` 的文档契约是「交给 powershell」，
+# 实现却走 `cmd /c`。gates.md §2 给的示例就是 `cd web; npm run lint` —— cmd 里 `;`
+# 不是分隔符，直接假红；而失败结果按设计会被缓存，于是同名检查永远回放这条假红。
+# 所以这里必须用 powershell 语法（`;`）证明解释器一致，且断言它**真的通过**。
+Test-That 'the command is interpreted by powershell, not cmd (";" works)' {
+    $r = Run @('-Action', 'run', '-Name', 'ps-semicolon', '-Command', 'Write-Host ok; exit 0')
+    Assert-Equal 0 $r.code 'gates.md uses ";" separators — cmd would fail this'
+    $j = $r.text | ConvertFrom-Json
+    Assert-Equal $true ($j.tail -like '*ok*') 'output captured'
+}
 Test-That 'first run executes and caches' {
     $r = Run @('-Action', 'run', '-Name', 'smoke', '-Command', 'cmd /c echo one')
     Assert-Equal 0 $r.code 'exit 0'
@@ -152,6 +162,22 @@ Test-That 'an entry with the same sha8 prefix but a different full sha is NOT re
     $r1 = Run @('-Action', 'run', '-Name', 'clash', '-Command', 'cmd /c exit 0')
     $j1 = $r1.text | ConvertFrom-Json
     Assert-Equal 'ran' $j1.state 'same sha8 but different full sha must NOT be trusted'
+}
+
+Write-Host ''
+Write-Host '未跟踪文件也算脏（缓存只认同一个 commit 的同一个内容）'
+# 验证会话（PR 前，2026-12-07）的存活反例：把脏判据改成 `--untracked-files=no`
+# 后套件仍 20/20 全绿，但行为变了 —— 未跟踪文件在场时第二次调用返回 cache-hit
+# （原实现返回 ran）。未跟踪文件不改变 sha，却可能改变构建/打包结果，
+# 所以「脏」必须包含它。
+Test-That 'an untracked file makes the tree dirty (no cache reuse)' {
+    Invoke-Git @('checkout', '--', 'a.txt')
+    $r1 = Run @('-Action', 'run', '-Name', 'untracked', '-Command', 'Write-Host ok; exit 0')
+    Assert-Equal 0 $r1.code 'baseline ran clean'
+    [System.IO.File]::WriteAllText((Join-Path $sandbox 'new-file.txt'), 'y', (New-Object System.Text.UTF8Encoding($false)))
+    $r2 = Run @('-Action', 'run', '-Name', 'untracked', '-Command', 'Write-Host ok; exit 0')
+    $j2 = $r2.text | ConvertFrom-Json
+    Assert-Equal 'ran' $j2.state 'an untracked file must invalidate reuse (--untracked-files=no would say cache-hit)'
 }
 
 Remove-Item -Recurse -Force $sandbox -EA SilentlyContinue

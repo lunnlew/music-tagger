@@ -107,7 +107,11 @@ function Get-CachePath([string]$sha8, [string]$cleanTag) {
 function Get-HeadInfo {
     Push-Location -LiteralPath $Repo
     try {
-        $sha = if ($Action -eq 'show' -and -not [string]::IsNullOrWhiteSpace($Sha)) {
+        # -Sha 对 run / show 都生效（PR 前验证会话常要按某个 sha 复核，
+        # 那时 HEAD 可能已经因为另一次提交而前移）。这不是「装饰参数」：
+        # 早先只有 show 认它，run 静默忽略 —— 于是按 -Sha 跑出来的结果被记到了
+        # HEAD 名下，缓存键与真实被测代码不是同一个 commit。验证会话把它记成残余。
+        $sha = if (-not [string]::IsNullOrWhiteSpace($Sha)) {
             $Sha
         } else {
             (& git rev-parse HEAD 2>$null)
@@ -199,15 +203,40 @@ if (-not $head.Dirty -and (Test-Path -LiteralPath $cachePath)) {
 }
 
 # ---------------------------------------------------------------- run：执行
+#
+# 命令交给 **powershell** 执行，不要走 `cmd /c`。
+#
+# 这条是验证会话在 PR 前抓到的阻塞：本脚本自己的 `.PARAMETER Command` 写的是
+# 「整条命令作为一条字符串交给 powershell」，而 gates.md §2 给出的示例正是
+#   -Command "cd web; npm run lint"
+# 在 cmd 里 `;` 不是分隔符 —— 它会把 `cd web; npm run lint` 整串当成 `cd` 的路径，
+# 直接假红；**而失败结果按设计也会被缓存**，于是之后同名检查一律回放这条假红，
+# 缓存工具反而变成「永远红」的源头。用 powershell 解析，`;` / `&&` / 管道都与文档一致。
+#
+# 但只写 `-Command $Command` 还不够：`powershell -Command` 的**进程退出码**不转发
+# 原生命令的 `$LASTEXITCODE`（实测 `cmd /c exit 7` → 进程退出 1），门禁会因此把
+# 「测试失败 7 条」压成「1」。所以落成临时 .ps1，末尾显式 `exit $LASTEXITCODE`。
 $sw = [Diagnostics.Stopwatch]::StartNew()
+$stamp = [guid]::NewGuid().ToString('N').Substring(0, 8)
+$outFile = Join-Path $cacheDir ("_out__{0}.log" -f $stamp)
+$runFile = Join-Path $cacheDir ("_run__{0}.ps1" -f $stamp)
+$body = @"
+`$global:LASTEXITCODE = 0
+$Command
+exit `$LASTEXITCODE
+"@
+# PS 5.1 按 BOM 判编码；命令里可能有中文，写成 UTF-8 with BOM。
+[System.IO.File]::WriteAllText($runFile, $body, (New-Object System.Text.UTF8Encoding($true)))
 Push-Location -LiteralPath $Repo
-$outFile = Join-Path $cacheDir ("_out__{0}.log" -f [guid]::NewGuid().ToString('N').Substring(0, 8))
 try {
-    # 用 cmd 层重定向而不是 PowerShell 的 >，避免 UTF-16 落盘（README §17 同源坑）。
-    cmd /c "$Command > `"$outFile`" 2>&1" | Out-Null
+    $raw = & powershell -NoProfile -ExecutionPolicy Bypass -File $runFile 2>&1
     $code = $LASTEXITCODE
+    if ($null -eq $code) { $code = 0 }
+    $text = ($raw | Out-String)
+    [System.IO.File]::WriteAllText($outFile, $text, (New-Object System.Text.UTF8Encoding($false)))
 } finally {
     Pop-Location
+    Remove-Item -LiteralPath $runFile -Force -ErrorAction SilentlyContinue
 }
 $sw.Stop()
 
