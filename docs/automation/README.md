@@ -30,20 +30,29 @@
 
 | 任务 | 频率 | 锁 | 能否改代码 | 能否建 issue |
 |---|---|---|---|---|
-| **迭代** | 每 20 分钟（:05/:25/:45） | `iterations/.lock`（TTL 30 min） | 是（唯一） | 仅"必须停下"类 |
+| **迭代** | 每 20 分钟（:05/:25/:45） | 按任务领取（`claim.ps1`，无全局大锁，见 §11） | 是（唯一） | 仅"必须停下"类 |
 | **巡检** | 每 2 小时（:55） | `.locks/test.lock`（60 min） | 否 | 仅真实测试失败 |
 | **复盘** | 每周二 10:00 | `.locks/retro.lock`（120 min） | 否 | 否 |
 
-**20 分钟的 tick 是"轮询"，不是"保证一轮"。** 单轮含验证约 30–40 分钟，
-所以一轮进行中，后面 1–2 次 tick 会因锁新鲜而直接退出（`lock.ps1` 退出码 2）——
-**这是正常行为，不是失败**，不要为了"每轮都有产出"去缩短任务或跳过验证。
-round 结束后下一次 tick 自然接上。
+**20 分钟的 tick 是"轮询"，不是「保证一轮」。** 单轮含验证约 30–40 分钟。
+旧设计用一把 `iterations/.lock` 把整轮串起来，于是后 1–2 次 tick 必然撞锁空转——
+2026-12-05 实测：**60 个 tick 里 7 done / 53 skip（空转 88%）**。
+现在改为**按任务领取 + 双槽位**（§11），写码可并行，只有合并串行。
 
-TTL 取 **30 分钟**，不是 90：TTL 的判据是「最长单步 × 3」（`ctest.ps1` 单 crate 约 10 分钟），
-不是「一轮总时长」。设得比一轮还长，会让崩溃后的锁占住 1.5 小时，期间每次 tick 都空转。
-`lock.ps1` 里的 `iterations.ttl` 必须与这一行一致——**改这里就要改那里**。
+> 空转不是"正常轮询"，是设计的浪费。**判定口径**：若某天 `done` 占比 < 40%，
+> 复盘（§15）必须点名原因（槽位被长任务占满 / 队列真空 / 都在等合并闸），不许写成"正常"。
 
-- 同一角色的不同轮次靠自己的锁互斥；不同角色可并行。
+TTL 现在是**两层**，不要混：
+
+| 层 | TTL | 判据 |
+|---|---|---|
+| 任务槽位 `claim.ps1 -Kind task` | **45 min** | 覆盖「写码 + 门禁 + 验证」实测 30–40 min，留余量 |
+| 合并闸 `claim.ps1 -Kind merge` | 10 min | 只覆盖 push / 开 PR / merge / 清理，几分钟量级 |
+
+**不要再用 `iterations/.lock` 串整轮**——它已被 §11 的领取机制取代。
+旧的 `lock.ps1 -Role iterations` 仅保留给人工排障，自动化不再调用。
+
+- 不同角色可并行（迭代 / 巡检 / 复盘各用各的锁）。
 - **不要再新增第四个定时任务。** 需要新的检查就并进巡检。
 
 ## 4. 队列：产品优先，内部工作有配额
@@ -68,19 +77,70 @@ TTL 取 **30 分钟**，不是 90：TTL 的判据是「最长单步 × 3」（`c
 
 **硬配额**：连续 3 轮没有任何产品工作，下一轮必须从第 1 或第 2 类取件。
 
+### 4.1 取件必须机械判定，不许靠"印象里没活了"
+
+**2026-12-05 的 8 个 PR 有 3 个整天几乎停摆**，账本里连续多轮写
+「第 1–4 类无实活，只剩内部残余」。核对后发现**这是误判**：
+
+| 当时账本的说法 | 实测 |
+|---|---|
+| frontier 窄切片基本收口 | `#11` / `#12` / `#13` / `#14` / `#15` 每张都还有 **4 条未勾验收**；`#13` 的 `mt-core/src/align.rs`（186 行）**存在但 `align::` 从未被接线**；`#15` 影子模式 `legacy/shadow/v2` **代码里没有** |
+| 6 张 open bug 验收项均已实现 | 只有部分切片实现；残余单与父单长期并存（如 `#495` 与其 3 张残余单同时 open） |
+
+于是"没活"变成自我实现的预言：不取件 → 不产出 → 下一轮更确信没活。
+
+**改**：取件一律走 `claim.ps1 -Action pick`。它机械地：
+类内按 `created_at` 升序，跳过已被领走的，输出 `{task, class, title}`。
+**`pick` 退出码 7（队列真空）才可以写 skip**；凭印象报"没活"不算。
+
+`pick` 认的标签（对应 §4 的五类）：
+
+| 标签 / 形态 | 归入 |
+|---|---|
+| `bug` | 第 1 类 |
+| frontier 单号（`#1 #7–#15 #18 #97–#106`） | 第 2 类 |
+| **`ready-for-agent`** | **第 2 类**（人工已答复的裁决单会被改成这个标签） |
+| `auto-detected` 且标题不是 `[test]`/`[残余]` | 第 3 类 |
+| 标题以 `[test]` / `[残余]` 开头 | 第 5 类（内部工作，最后） |
+
+> `ready-for-agent` 这一条是 2026-12-06 补的：旧实现只认 bug / frontier / auto-detected，
+> 于是 13 张 `ready-for-agent`（含 P1 的 `#494 #491 #485 #216`）**永远不可选**，
+> 而 `pick` 还报「队列真空」。这正是 §4.1 说的那种自我实现的预言。
+
+**切片 id**：`#15/align.rs` 与父单 `#15` 是两个不同的 claim，互不覆盖；
+`pick` 在父单被切片领走时不再推荐父单。
+
+frontier 单的"已实现"必须用**代码证据**判定，不是看 issue 勾选：
+`grep` 到符号存在 ≠ 接线存在（`align.rs` 就是反例）。**判定口径：调用点存在才算实现。**
+
+
 ## 5. 一轮迭代的流程
 
 ```
-取锁 → 阶段0 清理残留分支/worktree（三条件，见 README 末尾）
-     → 阶段1 合并已通过验证的 PR
-     → 阶段2 取 1–3 个任务，每任务一棵 worktree
+阶段0 清理残留分支/worktree（三条件，见 README 末尾）
+     → 阶段1 合并已通过验证的 PR        ← 持「合并闸」，短持有
+     → 阶段2 取件：claim.ps1 pick → acquire 任务槽位（带 scope）
               写码 → 本机门禁 → 变异证明
               → 【PR 前】全新会话验证（verification.md）
-              → 通过 → push → 开 PR → squash merge → 合并后复验
-     → 收尾 清理 + 释放锁
+              → 通过 →【持合并闸】push → 开 PR → squash merge → 合并后复验
+              → 释放任务槽位 + 合并闸
 ```
 
-**任务数从 4–6 降到 1–3。** 理由：验证成本比生成成本高，并行越多、验证越糊。
+**任务数：并行 2 个**（`claim.ps1 -Slots 2`），不是串行 1–3 个。
+
+- **写码可以并行**（不同 worktree、不同 Docker 卷，互不干扰）。
+- **合并必须串行**（同一分支 `main`，两个进程同时 squash 会打架）。
+- 所以拆成两层锁：任务槽位（可并行）+ 合并闸（全局唯一）。
+- 验证**不因并行而放宽**：每个任务各自跑一遍 `subagent` 全新会话验证，
+  各看各的 diff（`verification.md` §3 的输入契约不变）。并行只是让两个验证会话同时跑，
+  **不是让一个会话验两个任务**——那才是"验证越糊"的来源。
+- 槽位数默认 **2**：本机 16C/32T，但 Docker 常驻占用大（实测空闲内存仅 4.5 GB），
+  2 是安全上限；**磁盘也不够支撑更多**（`docker system df` 实测本地卷 152.5 GB，其中 122.1 GB 可回收）。
+
+**scope 互斥**：领任务时用 `-Scope` 声明会改哪些文件。
+两个在途任务的 scope 重叠 ⇒ 拒绝领取（退出码 5）。
+这是 §12「同一文件的多个任务必须合并成一个任务」的**机械执行**，
+不再靠人记——过去正是在这里撞车导致双写。
 
 ## 6. 门禁（四道，全本机）
 
@@ -143,33 +203,95 @@ issue 正文必须含**决策菜单 + 推荐项 + 到期时间**（见第 10 节
 到期未答：连续 3 轮账本结论未变 → 标注「已挂起，等待人工」并移出任务池，
 **不得每轮重新论证**。
 
-## 11. 锁
+## 11. 锁：按任务领取（不是一把大锁）
 
-统一用 `D:\workspace\.dsh-automation\lock.ps1`，不要手写锁文件。
+### 11.1 为什么换掉旧的大锁
+
+旧设计用一把 `iterations/.lock` 串起整轮（写码 + 门禁 + 验证 + 合并，30–40 分钟）。
+tick 每 20 分钟来一次 ⇒ **每个任务平均空转 1–2 次 tick**。
+2026-12-05 实测：**60 个 tick 里 7 done / 53 skip（空转 88%）**，全天只出 8 个 PR。
+
+而这把锁防的是什么？**只防合并撞车**。写码发生在各自的 worktree 与各自的 Docker 卷里，
+本来就不会撞。所以旧设计把「必须串行的一小段」和「完全可以并行的一大段」绑在了一起。
+
+### 11.2 两层锁
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File D:\workspace\.dsh-automation\lock.ps1 `
-  -Role iterations -Action status|acquire|renew|release -Holder <名字>
+# 任务槽位（可并行，最多 -Slots 个，默认 2）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\claim.ps1 `
+  -Action acquire -Kind task -Task "#<issue>" -Holder <名字> `
+  -Scope "<会改的路径，逗号分隔>" -Slots 2 -TtlMinutes 45
+
+# 合并闸（全局唯一，只在 push / 开 PR / squash merge / 清理期间持有）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\claim.ps1 `
+  -Action acquire -Kind merge -Holder <名字> -MergeTtlMinutes 10
 ```
+
+> ⚠️ **合并闸用 `-MergeTtlMinutes`，不是 `-TtlMinutes`。** 两者必须分开：
+> 用 `-TtlMinutes 10` 会让这 10 分钟的 TTL 也去量 45 分钟的任务槽位，
+> 把**活着的**任务 claim 当过期删掉，持有者的 scope 随之失去保护。
+> （2026-12-06 验证会话实测：两个 20 分钟前的活 claim 被合并闸的 acquire 删掉。）
+
+**并发是原子保护的**：`acquire` 的「读 → 判断 → 写」整个跑在 `.guard` 文件锁的临界区里
+（`FileMode::CreateNew`，操作系统保证原子）。不是 check-then-act。
+2026-12-06 实测：30 轮并发双进程抢合并闸、20 轮并发抢同一 scope、10 轮 3 进程抢 2 槽位，
+**0 次越权**。改之前分别是 14/20、12/12、5/5。
+
+| 动作 | 含义 |
+|---|---|
+| `pick` | 按 §4 优先级给出下一个**未被领走**的任务（机械判定，见 §4.1） |
+| `acquire` | 领任务槽位 / 领合并闸 |
+| `renew` | 续心跳（仅持有者） |
+| `release` | 释放（仅持有者） |
+| `status` | 看在途 claim、槽位占用、合并闸占用 |
+| `list` | 纯文本列出在途 claim |
+| `reap` | 清掉心跳过期的 claim |
+
+### 11.3 退出码
 
 | 退出码 | 含义 | 动作 |
 |---|---|---|
-| 0 | 成功 / 空闲 | 继续 |
-| 2 | 心跳新鲜 | **本轮退出**，不取不删不写 |
-| 3 | 非持有者 | 不改锁 |
-| 4 | 心跳过期但进程仍活 | 先查活体证据，确认死了才 `-Force` |
-| 5 | 不可判定 | 不动，写 blocked |
+| 0 | 成功 | 继续 |
+| **1** | **临界区忙（guard 超时）** | **稍后重试；不要当成"已领取"** |
+| 2 | 该任务已被他人持有 | **换下一个任务**，不是失败 |
+| 3 | 非持有者 | 不改 claim |
+| 4 | 任务槽位已满 | 看 `status` 谁在占用；**不要空等**，去做合并闸或阶段 0 清理 |
+| 5 | scope 与在途任务重叠 | **并进那个任务**（§12），不要并行改同一文件 |
+| 6 | 心跳过期但持有进程仍活 | 不得抢占，等它自己 renew 或确认死了再处理 |
+| 7 | `pick` 没有可领的任务 | 队列真空 → 写 skip 记录 |
+| 8 | claim 文件损坏 | 不动，写 blocked |
+
+### 11.4 纪律
 
 - holder 用 `<会话名>-<轮次>`，如 `lead-1725`。
 - **每个耗时步骤前同步 `renew`**：ctest / gate / 变异 / 等子代理 / push / merge。
+- **TTL 的权威是心跳，不是 pid 存活**。每次 `powershell` 调用都是新进程，
+  `acquire` 记下的 pid 在那条命令结束时就死了（对 `lock.ps1` 同样如此，账本里已有此注记）。
+  所以 pid 只作留痕与人工排障，**回收判据是 TTL**（`Remove-DeadClaims`）。
+- **合并闸必须短持有**：拿到后立刻 push + merge + 复验 + 释放，不要在持有期间写码。
 - 让位轮次只写 `artifacts/iterations/<时间>-skip-lock-held.md`，不写码。
-- 锁 TTL 已按"轮次实际时长 × 2"设定；若单轮确实超时，先缩短任务再续。
+  **但"让位"仅限退出码 2 / 4 / 6**；退出码 7（队列真空）才算真的没活。
+
+### 11.5 旧锁的去向
+
+`D:\workspace\.dsh-automation\lock.ps1` **保留**，但自动化**不再用 `-Role iterations`**：
+
+| 角色 | 归属 | 说明 |
+|---|---|---|
+| `test` | 巡检 | 仍用（60 min，读为主） |
+| `retro` | 复盘 | 仍用（120 min） |
+| `review` / `scan` | — | 已废弃，保留只为兼容旧记录 |
+| `iterations` | — | **不再调用**；改用 `claim.ps1` |
+
+人工排障时仍可用 `lock.ps1 -Role iterations -Action status` 查历史锁状态。
 
 ## 12. 并发与 worktree
 
 - 主仓库工作树只读。每任务一棵 `D:\workspace\music-tagger-wt-<slug>` +
   分支 `auto/YYYYMMDD-<slug>`，从 `origin/main` 建。
 - **同一文件的多个任务必须合并成一个任务**。
+  **机械执行**：`claim.ps1 -Scope` 声明范围，重叠即拒绝领取（退出码 5）。
+  过去这条靠人记，实际撞过车。
 - **Docker 卷隔离**：每棵 worktree 一个 `mt-target-<slug>`，禁止共用 `mt-target`（会假红）。
 - 等价命令：
   ```
@@ -178,6 +300,37 @@ powershell -NoProfile -ExecutionPolicy Bypass -File D:\workspace\.dsh-automation
   ```
   与同样卷的 `sh scripts/gate.sh` 一起写进报告。
 - worker 只写自己 worktree、只本地 commit，**不 push、不开 PR**。coordinator 统一做。
+
+### 12.1 并行时的纪律（槽位数 = 2）
+
+| 资源 | 共享？ | 规则 |
+|---|---|---|
+| worktree | 各占一棵 | 分支名带 slug，不重名 |
+| Docker 卷 | 各占一个 | `mt-target-<slug>`，禁止共用 |
+| `main` 分支 | **共享** | 只有持**合并闸**的那一轮能 push / merge |
+| `origin/main` | 共享 | 同上；合并前必须 `git fetch` 确认 base 未被前一个合并推进 |
+| 账本 `triage-ledger.md` | 共享 | **每个并行任务各追加一行**，行内带 holder，见 §14 |
+
+**并行下最容易出的两个错**：
+
+1. **两个任务都从同一个 base 建分支，前一个合并后后一个的 diff 就过期了。**
+   所以合并闸持有期间必须 `git fetch`，后一个任务合并前要确认 base 已包含前一个的合并
+   （`git merge-base --is-ancestor <前一个 merge sha> origin/main`）。
+   不包含就**先 rebase 到新 main 再跑一遍门禁**——不能拿过期 base 直接合。
+2. **后一个任务验的是旧 base。** `verify-change.ps1` 的 `-Base` 必须是**它自己的** base，
+   合并后复验同样要确认包含前一个合并。
+
+> 磁盘：2026-12-06 实测本地卷 152.5 GB（可回收 122.1 GB）、空闲内存仅 4.5 GB。
+> **槽位数定 2 就是被这两个数字卡住的**，不是保守。
+
+**并行可行性已实测**（2026-12-06）：两棵 worktree 各用各的 `mt-target-<slug>` 卷，
+两个 `gate.sh` **真同时跑**，墙钟 **50.9s**（单个约 51s，即完全重叠），
+两个都拿到 `FMT_APPLIED` + `CLIPPY_OK` + `WORKSPACE_CLIPPY_OK`。
+⇒ **门禁这一层没有串行瓶颈**，并行是可行的。
+
+> 注意：并行时 `mt-target-<slug>` 卷会各占一份磁盘（每个数 GB）。
+> 任务结束必须删自己的卷（§13 收尾），否则几十轮下来磁盘会被吃光——
+> 2026-12-06 实测本地卷已累积 152.5 GB（可回收 122.1 GB），就是这么来的。
 
 ## 13. 残留清理（每轮开轮做）
 
@@ -211,13 +364,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -File D:\workspace\.dsh-automation
 
 ## 14. 账本
 
-`artifacts/iterations/triage-ledger.md`。**每轮只追加一行**：
+`artifacts/iterations/triage-ledger.md`。**每个任务追加一行**（并行时两个任务各一行）：
 
 ```
-| <日期> | #<n> | <结论：done/blocked/skip> | <本轮核验输入：main sha / 报告 mtime> | <下一步> |
+| <日期> <时间>（<holder>） | #<n> | <结论：done/blocked/skip> | <本轮核验输入：main sha / 报告 mtime> | <下一步> |
 ```
 
-输入未变就沿用上次结论，不重新论证。账本超过 400 行时归档到 `triage-ledger-<年月>.md`。
+- **holder 必填**：并行下光看日期时分不出谁写的，必须带 `lead-HHMM`。
+- 输入未变就沿用上次结论，不重新论证。账本超过 400 行时归档到 `triage-ledger-<年月>.md`。
+- **追加要原子**：并行轮次可能同时写账本。用「读 → 追加 → 整体覆盖写」，
+  写完立刻回读校验行数没丢；或各自写 `ledger-append-<HHMM>.md` 再由合并闸持有者合并。
+  **不要两个进程同时 `Out-File -Append` 同一文件**（会互锁丢行，§16 已有同源坑）。
 
 ## 15. 报告
 
@@ -229,6 +386,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File D:\workspace\.dsh-automation
 4. 清理与锁状态
 
 不要粘贴变异表、命令输出、逐条评审结论——那些在 `artifacts/verify/` 和 PR body 里。
+
+**并行时**：报告文件名带 holder 后缀（`<YYYY-MM-DD-HHMM>-<holder>-iteration.md`），
+避免两个任务写同一个文件。
 
 ## 16. 其他硬约束
 
