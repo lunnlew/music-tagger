@@ -1,6 +1,14 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
-/** 应用内对话框：替代 window.confirm / window.prompt，样式跟随主题。 */
+import { t } from "../i18n";
+
+/**
+ * 应用内对话框：替代 window.confirm / window.prompt，样式跟随主题。
+ *
+ * **标题 / 按钮 / 字段名一律经 `t()`**（#610）：调用点传的是中文源文，
+ * 早先这里原样渲染，于是切到英文或繁體中文后对话框仍是简体中文。
+ * 调过 `t()` 的调用点不受影响——已翻译的串查不到词典，`t()` 原样返回。
+ */
 
 export interface ConfirmOpts {
   title: string;
@@ -209,10 +217,10 @@ export function DialogHost() {
   if (!state) return null;
 
   const isConfirm = state.kind === "confirm";
-  const title = state.opts.title;
+  const title = t(state.opts.title);
   const body = state.opts.body;
-  const okText = state.opts.okText ?? (isConfirm ? "确定" : "确定");
-  const cancelText = state.opts.cancelText ?? "取消";
+  const okText = t(state.opts.okText ?? "确定");
+  const cancelText = t(state.opts.cancelText ?? "取消");
   const danger = isConfirm ? state.opts.danger : false;
 
   return (
@@ -234,7 +242,7 @@ export function DialogHost() {
           <div className="dlg-form">
             {state.opts.fields.map((f, i) => (
               <label className="dlg-field" key={f.name}>
-                <span className="dlg-label">{f.label}</span>
+                <span className="dlg-label">{t(f.label)}</span>
                 {f.type === "select" ? (
                   <select
                     ref={i === 0 ? (el) => { firstRef.current = el; } : undefined}
@@ -244,7 +252,7 @@ export function DialogHost() {
                   >
                     {f.options?.map((o) => (
                       <option key={o.value} value={o.value}>
-                        {o.label}
+                        {t(o.label)}
                       </option>
                     ))}
                   </select>
@@ -253,11 +261,11 @@ export function DialogHost() {
                     ref={i === 0 ? (el) => { firstRef.current = el; } : undefined}
                     className="dlg-input"
                     value={values[f.name] ?? ""}
-                    placeholder={f.placeholder}
+                    placeholder={f.placeholder === undefined ? undefined : t(f.placeholder)}
                     onChange={(e) => setValues((v) => ({ ...v, [f.name]: e.target.value }))}
                   />
                 )}
-                {f.help && <span className="dlg-help">{f.help}</span>}
+                {f.help && <span className="dlg-help">{t(f.help)}</span>}
               </label>
             ))}
           </div>
