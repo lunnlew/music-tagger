@@ -278,6 +278,7 @@ test.describe("#536 已处理分页", () => {
   }) => {
     const total = 450;
     const limits: number[] = [];
+    const offsets: number[] = [];
     await page.route("**/api/scrape/proposals*", (route) =>
       route.fulfill({
         status: 200,
@@ -287,15 +288,19 @@ test.describe("#536 已处理分页", () => {
     );
     await page.route("**/api/scrape/resolved*", (route) => {
       const url = new URL(route.request().url());
-      const limit = Number(url.searchParams.get("limit") ?? "50");
-      limits.push(limit);
-      // 真实后端是 `ORDER BY updated_at DESC`：最新处理的排前面，窗口放大时
-      // 新记录从头部挤进来。这里照同一口径模拟（升序造数据、倒序取最新 N 条）。
-      const all = manyResolved(total).reverse();
+      const asked = Number(url.searchParams.get("limit") ?? "50");
+      const offset = Number(url.searchParams.get("offset") ?? "0");
+      limits.push(asked);
+      offsets.push(offset);
+      // 照**真实 handler** 的行为桩：它把 limit 夹在 1..200，再按 offset 跳过。
+      // 曾经这里写成 `slice(0, limit)`（假设 limit=400 会兑现 400 行），于是
+      // 「放大 limit 但不发 offset」的实现也能全绿 —— 桩比后端宽松就是假绿。
+      const limit = Math.min(Math.max(asked, 1), 200);
+      const all = manyResolved(total).reverse(); // ORDER BY updated_at DESC
       return route.fulfill({
         status: 200,
         contentType: "application/json",
-        body: JSON.stringify({ items: all.slice(0, limit), total }),
+        body: JSON.stringify({ items: all.slice(offset, offset + limit), total }),
       });
     });
 
@@ -303,25 +308,29 @@ test.describe("#536 已处理分页", () => {
     await expectShell(page);
     await tid(page, "review-tab-handled").click();
 
-    // 第一窗（200 条）取的是最新的一批：最新的在，最早的还看不到
+    // 第一页取的是最新的一批：最新的在，最早的（id 1000）还看不到
     await expect(tid(page, "review-row-1449")).toBeVisible();
+    await expect(tid(page, "review-row-1000")).toHaveCount(0);
 
-    // 入口必须告诉用户「还有 250 条」—— total 是全量计数，与窗口无关
+    // 入口必须告诉用户「还有 250 条」—— total 是全量计数，与已加载页无关
     const more = tid(page, "review-resolved-more");
     await expect(more).toBeVisible();
     await expect(more).toContainText("250");
 
-    // 翻两次：200 → 400 → 600，第三次请求的窗口才盖住最早那条（id 1000）
+    // 翻两次：200 → 400 → 600，第三次请求才盖住最早那条（id 1000）
     await more.click();
     await expect(more).toContainText("50");
     await more.click();
 
-    // 窗口放大后，最早那条必须真的出现（这才是用户能感到的变化）
+    // 窗口/游标推进后，最早那条必须真的出现（用户能感到的变化）
     await expect(tid(page, "review-row-1000")).toBeVisible();
-    // 而且请求确实带了更大的 limit —— 硬编码 200 的话这里永远只有 200，
-    // 第 1000 条也就永远不会出现在响应里
-    expect(Math.max(...limits), `请求过的 limit: ${limits.join(", ")}`).toBeGreaterThan(200);
-    // 不再有「还有更多」：450 条都在窗口里了
+    // 关键：每次都按 offset 翻，不是靠放大 limit（放大也会被后端夹回 200）
+    expect(
+      Math.max(...offsets),
+      `请求过的 offset: ${offsets.join(", ")}`,
+    ).toBeGreaterThan(0);
+    expect(Math.max(...limits), `请求过的 limit: ${limits.join(", ")}`).toBeLessThanOrEqual(200);
+    // 不再有「还有更多」：450 条都加载完了
     await expect(more).toHaveCount(0);
   });
 });

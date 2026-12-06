@@ -18,10 +18,10 @@ import { selectAcceptable, canAcceptInline, selectHighConfidence, planReviewKey,
 import type { ReviewKeyPlan } from "./acceptTargets";
 import { ConflictAlternatives } from "./ConflictAlternatives";
 import {
-  RESOLVED_MAX_LIMIT,
   RESOLVED_PAGE_SIZE,
-  nextResolvedLimit,
+  appendResolvedPage,
   resolvedMoreHint,
+  resolvedNextOffset,
 } from "./resolvedPaging";
 
 /**
@@ -90,21 +90,23 @@ export function ReviewPage() {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   // 已处理列表来自后端真实记录（#493）：以前只读浏览器内存里的 Map，刷新一次就空了。
-  // #536 第 4 条：以前固定 `limit: 200`，更早的处理记录在界面上永远看不到
-  // （当时以为前端没翻页，其实是后端没有 offset，翻不动）。现在窗口逐步放大。
-  // 刻意**不用 offset 追加**：这张表是活的（恢复/新处理都会移动游标），
-  // 追加页会漏行或重复，而「重新取最新 N 条」没有游标可错。
-  const [resolvedLimit, setResolvedLimit] = useState(RESOLVED_PAGE_SIZE);
+  // #536 第 4 条：以前固定 `limit: 200`，更早的处理记录在界面上永远看不到。
+  // 病因是后端把 `limit` 夹在 1..200 且原本没有 `offset` ——「放大 limit」这条路
+  // 走不通（400 也会被夹成 200，列表不会变长）。现在按页走 offset 追加。
+  const [resolvedPages, setResolvedPages] = useState<ResolvedRow[][]>([]);
   const [loadingMore, setLoadingMore] = useState(false);
   const resolvedQ = useQuery<{ items: ResolvedRow[]; total: number }>({
-    queryKey: ["scrape-resolved", "review-page", resolvedLimit],
-    queryFn: () => scrapeApi.resolved({ limit: resolvedLimit }),
+    queryKey: ["scrape-resolved", "review-page"],
+    queryFn: () => scrapeApi.resolved({ limit: RESOLVED_PAGE_SIZE }),
     retry: 0,
   });
+  const resolvedRows = useMemo(
+    () => appendResolvedPage(resolvedQ.data?.items ?? [], resolvedPages.flat()),
+    [resolvedQ.data, resolvedPages],
+  );
   useEffect(() => {
     if (loadingMore && !resolvedQ.isFetching) setLoadingMore(false);
   }, [loadingMore, resolvedQ.isFetching]);
-  const resolvedRows = resolvedQ.data?.items ?? [];
   // 本次会话刚处理、后端列表还没刷新回来的项：只用来让反馈立即出现，不替代真实接口。
   const [justHandled, setJustHandled] = useState<Map<number, HandledEntry>>(() => new Map());
   const handled = useMemo(() => {
@@ -142,13 +144,26 @@ export function ReviewPage() {
     void qc.invalidateQueries({ queryKey: ["scrape-resolved"] });
     void qc.invalidateQueries({ queryKey: ["tracks"] });
     void qc.invalidateQueries({ queryKey: ["counts"] });
+    // 处理/恢复过一条，这张表就变了：offset 游标会错位（少一行 → 后续页跳过一条）。
+    // 丢掉追加页、回到第一页重取。用户再点「加载更多」时从正确的游标重新翻。
+    setResolvedPages([]);
   };
 
-  /** 「已处理」翻到更早的记录：放大窗口重取最新 N 条（没有游标可错位）。 */
-  const loadMoreResolved = () => {
-    if (loadingMore || resolvedLimit >= RESOLVED_MAX_LIMIT) return;
+  /** 「已处理」翻到更早的记录：按 offset 取下一页并追加（后端上限 200/页）。 */
+  const loadMoreResolved = async () => {
+    if (loadingMore) return;
     setLoadingMore(true);
-    setResolvedLimit((n) => nextResolvedLimit(n));
+    try {
+      const next = await scrapeApi.resolved({
+        limit: RESOLVED_PAGE_SIZE,
+        offset: resolvedNextOffset(resolvedRows.length),
+      });
+      setResolvedPages((prev) => [...prev, next.items]);
+    } catch {
+      // 失败保持现状：按钮还在，用户可再点；不要把已加载的内容清掉
+    } finally {
+      setLoadingMore(false);
+    }
   };
 
   /** 接受一条建议：只写数据库（ADR-0001），成功才标记建议已接受 —— 失败不能让建议消失 */
@@ -196,7 +211,7 @@ export function ReviewPage() {
       });
       if (res.restored) {
         qc.setQueryData<{ items: ResolvedRow[]; total: number } | undefined>(
-          ["scrape-resolved", "review-page", resolvedLimit],
+          ["scrape-resolved", "review-page"],
           (old) => {
             if (!old) return old;
             const items = applyRestored(old.items, p.track_id, true);
@@ -450,12 +465,11 @@ export function ReviewPage() {
   // 底栏「已接受 0 / 已跳过 0」也不能当成「确实没处理过」。
   const resolvedFailed = resolvedQ.isError;
   const resolvedStatus = resolvedQ.error instanceof ApiError ? resolvedQ.error.status : null;
-  /** 「已处理」还有没有更早的记录没取回来（total 是全量计数，与窗口无关）。 */
+  /** 「已处理」还有没有更早的记录没取回来（total 是全量计数，与已加载页无关）。 */
   const resolvedMore = resolvedMoreHint({
     loaded: resolvedRows.length,
     total: resolvedQ.data?.total,
     loadingMore,
-    limit: resolvedLimit,
   });
   // #587 R3：请求还在途时是「未知」，不是「没有记录」——空态与 0 计数都等它落地。
   // 失败已经是未知（上一行处理），在途同理；否则用户会先读到「还没有处理记录」再突然变成列表。
