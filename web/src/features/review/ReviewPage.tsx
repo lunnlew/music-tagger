@@ -17,7 +17,12 @@ import { riskText } from "./riskText";
 import { selectAcceptable, canAcceptInline, selectHighConfidence, planReviewKey, runReviewPlan, conflictFields, conflictingAlternatives, canRestore, resolutionLabel, restoreRejectKey, applyRestored } from "./acceptTargets";
 import type { ReviewKeyPlan } from "./acceptTargets";
 import { ConflictAlternatives } from "./ConflictAlternatives";
-import { RESOLVED_PAGE_SIZE, resolvedMoreHint, resolvedNextOffset } from "./resolvedPaging";
+import {
+  RESOLVED_MAX_LIMIT,
+  RESOLVED_PAGE_SIZE,
+  nextResolvedLimit,
+  resolvedMoreHint,
+} from "./resolvedPaging";
 
 /**
  * 复核确认页（S4a，照 design/redesign/review.html）。
@@ -85,9 +90,10 @@ export function ReviewPage() {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   // 已处理列表来自后端真实记录（#493）：以前只读浏览器内存里的 Map，刷新一次就空了。
-  // #536 第 4 条：分页靠 `pages` 累积 —— 以前固定 `limit: 200`，更早的处理记录
-  // 在界面上永远看不到（当时以为前端没翻页，其实是后端没有 offset，翻不动）。
-  const [resolvedPages, setResolvedPages] = useState<ResolvedRow[][]>([]);
+  // #536 第 4 条：以前固定 `limit: 200`，更早的处理记录在界面上永远看不到
+  // （当时以为前端没翻页，其实是后端没有 offset，翻不动）。现在窗口逐步放大。
+  // 刻意**不用 offset 追加**：这张表是活的（恢复/新处理都会移动游标），
+  // 追加页会漏行或重复，而「重新取最新 N 条」没有游标可错。
   const [resolvedLimit, setResolvedLimit] = useState(RESOLVED_PAGE_SIZE);
   const [loadingMore, setLoadingMore] = useState(false);
   const resolvedQ = useQuery<{ items: ResolvedRow[]; total: number }>({
@@ -95,26 +101,10 @@ export function ReviewPage() {
     queryFn: () => scrapeApi.resolved({ limit: resolvedLimit }),
     retry: 0,
   });
-  // 只保留第一页 —— 刷新/恢复后 offset 通道拿到的旧页可能已错位（有项被恢复走了），
-  // 留着会把「已经不在了的记录」继续显示。窗口回到 200 条，用户再点「加载更多」重取。
-  const resetResolvedPages = () => {
-    setResolvedPages([]);
-    setResolvedLimit(RESOLVED_PAGE_SIZE);
-  };
   useEffect(() => {
-    if (!loadingMore) return;
-    if (!resolvedQ.isFetching) setLoadingMore(false);
+    if (loadingMore && !resolvedQ.isFetching) setLoadingMore(false);
   }, [loadingMore, resolvedQ.isFetching]);
-  const resolvedRows = useMemo(() => {
-    const seen = new Set<number>();
-    const out: ResolvedRow[] = [];
-    for (const row of [...(resolvedQ.data?.items ?? []), ...resolvedPages.flat()]) {
-      if (seen.has(row.track_id)) continue;
-      seen.add(row.track_id);
-      out.push(row);
-    }
-    return out;
-  }, [resolvedQ.data, resolvedPages]);
+  const resolvedRows = resolvedQ.data?.items ?? [];
   // 本次会话刚处理、后端列表还没刷新回来的项：只用来让反馈立即出现，不替代真实接口。
   const [justHandled, setJustHandled] = useState<Map<number, HandledEntry>>(() => new Map());
   const handled = useMemo(() => {
@@ -152,27 +142,13 @@ export function ReviewPage() {
     void qc.invalidateQueries({ queryKey: ["scrape-resolved"] });
     void qc.invalidateQueries({ queryKey: ["tracks"] });
     void qc.invalidateQueries({ queryKey: ["counts"] });
-    // #536 第 4 条：处理过一条后，offset 窗口里的行已经错位（少了一条），
-    // 继续往下翻会跳过记录 —— 回到第一页重新取。
-    resetResolvedPages();
   };
 
-  /** 「已处理」翻到更早一页：offset = 已加载行数，追加而不替换。 */
-  const loadMoreResolved = async () => {
-    if (loadingMore) return;
+  /** 「已处理」翻到更早的记录：放大窗口重取最新 N 条（没有游标可错位）。 */
+  const loadMoreResolved = () => {
+    if (loadingMore || resolvedLimit >= RESOLVED_MAX_LIMIT) return;
     setLoadingMore(true);
-    try {
-      const next = await scrapeApi.resolved({
-        limit: RESOLVED_PAGE_SIZE,
-        offset: resolvedNextOffset(resolvedRows.length),
-      });
-      setResolvedPages((prev) => [...prev, next.items]);
-      setResolvedLimit((n) => n + RESOLVED_PAGE_SIZE);
-    } catch {
-      // 失败就保持现状：按钮还在，用户可再点一次；不要因为翻页失败把已加载的清掉
-    } finally {
-      setLoadingMore(false);
-    }
+    setResolvedLimit((n) => nextResolvedLimit(n));
   };
 
   /** 接受一条建议：只写数据库（ADR-0001），成功才标记建议已接受 —— 失败不能让建议消失 */
@@ -474,11 +450,12 @@ export function ReviewPage() {
   // 底栏「已接受 0 / 已跳过 0」也不能当成「确实没处理过」。
   const resolvedFailed = resolvedQ.isError;
   const resolvedStatus = resolvedQ.error instanceof ApiError ? resolvedQ.error.status : null;
-  /** 「已处理」还有没有更早的记录没取回来（total 是全量计数，与 offset 无关）。 */
+  /** 「已处理」还有没有更早的记录没取回来（total 是全量计数，与窗口无关）。 */
   const resolvedMore = resolvedMoreHint({
     loaded: resolvedRows.length,
     total: resolvedQ.data?.total,
     loadingMore,
+    limit: resolvedLimit,
   });
   // #587 R3：请求还在途时是「未知」，不是「没有记录」——空态与 0 计数都等它落地。
   // 失败已经是未知（上一行处理），在途同理；否则用户会先读到「还没有处理记录」再突然变成列表。
