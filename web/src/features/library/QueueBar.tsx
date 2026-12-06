@@ -47,7 +47,7 @@ export function QueueBar() {
       const r = await scrapeApi.applyAll();
       setMsg(
         r.queued === 0
-          ? "没有待处理建议"
+          ? t("没有待复核的建议")
           : `已入队 ${r.queued} 首，后台执行中（进度见任务中心）`,
       );
       refresh();

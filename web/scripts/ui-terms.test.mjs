@@ -17,11 +17,10 @@
  *   1. 从 `web/src/i18n/terms.ts` 导入口径常量（单一来源）；
  *   2. **词典层**：断言「用户会看到的那串字」——键与译文值都扫。
  *      所以在词典里把译文改错、或把 key 改回旧词、或只改键不改值，都会红。
- *   3. **调用点层**：用编译器 AST 找 `t("待确认")` 这类字面量调用出现在哪个模块，
- *      断言只允许出现在编码页。第一版只守词典，于是把左栏改回 `t("待确认")`
- *      仍全绿——PR 前验证的反例 1 就是这个形状，本条即为其回归守卫。
- *      （`testing.md` §1 禁的是「读源码文本断言内容」；这里断言的是
- *       「哪个模块调用了哪个函数」，即接线形状，用编译器 AST 而非正则。）
+ *
+ * 调用点层（「哪个模块调用了旧词」）已交给 ESLint 规则
+ * `local/no-ambiguous-term-in-review`（`web/eslint.config.mjs`）——
+ * 那是结构约束，按 `testing.md` §2 应交工具，不在这里手写 AST 断言。
  */
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -170,52 +169,6 @@ test("译文值里也不混用「待确认／待確認」", () => {
     }
   }
   assert.deepEqual(offenders, [], `复核语境的译文里仍出现「待确认/待確認」：\n` + offenders.join("\n"));
-});
-
-/**
- * 调用点守卫（PR 前验证的反例 1）：左栏/队列条/复核页的术语必须引用口径常量，
- * 不许再写回字面量 `t("待确认")`——否则守卫只管词典、管不到界面。
- *
- * 这条读的是**导入与调用**，不是源码文本断言：它用 AST 找 `t("待确认")`
- * 这类字面量调用出现在哪个文件，并断言只允许出现在编码页。
- * （`testing.md` §1 禁的是「读源码文本断言内容」；这里断言的是
- *  「哪个模块调用了哪个函数」，即接线形状，且用的是编译器 AST 而非正则。）
- */
-test("只有编码页可以调用 t(\"待确认\")", () => {
-  const allowed = [path.join("features", "encoding", "EncodingPage.tsx"), path.join("i18n", "terms.ts")];
-  const offenders = [];
-  const walk = (dir, acc = []) => {
-    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-      const p = path.join(dir, e.name);
-      if (e.isDirectory()) walk(p, acc);
-      else if (/\.tsx?$/.test(e.name) && !p.includes(path.join("i18n", "dict."))) acc.push(p);
-    }
-    return acc;
-  };
-  for (const file of walk(SRC)) {
-    const rel = path.relative(SRC, file);
-    if (allowed.includes(rel)) continue;
-    const src = ts.createSourceFile(file, fs.readFileSync(file, "utf8"), ts.ScriptTarget.ES2020, true);
-    const visit = (node) => {
-      if (
-        ts.isCallExpression(node) &&
-        ts.isIdentifier(node.expression) &&
-        node.expression.text === "t" &&
-        node.arguments.length > 0 &&
-        ts.isStringLiteral(node.arguments[0]) &&
-        AMBIGUOUS_FORMS.includes(node.arguments[0].text)
-      ) {
-        offenders.push(`${rel}: 调用了 t("${node.arguments[0].text}")`);
-      }
-      ts.forEachChild(node, visit);
-    };
-    visit(src);
-  }
-  assert.deepEqual(
-    offenders,
-    [],
-    `只有编码页的歧义态可以用「待确认」；复核语境请用 TERM_SUGGESTION_REVIEW：\n` + offenders.join("\n"),
-  );
 });
 
 /**

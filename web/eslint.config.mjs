@@ -112,9 +112,61 @@ const noCopyThenSort = {
   },
 };
 
+/**
+ * 禁止在复核语境里用 `t("待确认")`（#494 验收 2）。
+ *
+ * 为什么是 lint 而不是测试：
+ *   这条约束的形状是「某个标识符在某个位置被调用」——结构约束，
+ *   按 `docs/automation/testing.md` §2 应交工具，不手写 assert。
+ *   手写 AST 测试在这里尤其糟：它要么误红（重构改内联就红），
+ *   要么放过同义词（只钉字面量，换成 `待处理` 就不管了）。
+ *
+ * 口径（`web/src/i18n/terms.ts`）：复核队列里的建议一律叫「待复核」；
+ * 「待确认」只留给编码修复的歧义态（两个候选打平）。
+ * 因此**只有** `features/encoding/**` 可以用它。
+ */
+const noAmbiguousTermInReview = {
+  meta: {
+    type: "problem",
+    docs: {
+      description:
+        '复核语境禁止 t("待确认")，应改用 TERM_SUGGESTION_REVIEW（「待复核」）；「待确认」只用于编码歧义态',
+    },
+    messages: {
+      useCanonical:
+        '复核队列的建议叫「{{canonical}}」，不是「{{ambiguous}}」。请用 `t(TERM_SUGGESTION_REVIEW)`；' +
+        "只有编码页的歧义态可以用「{{ambiguous}}」。见 web/src/i18n/terms.ts（#494）。",
+    },
+    schema: [],
+  },
+  create(context) {
+    const CANONICAL = "待复核";
+    const AMBIGUOUS = "待确认";
+    const filename = (context.filename ?? context.getFilename?.() ?? "").replace(/\\/g, "/");
+    // 编码页是歧义态的唯一合法出处
+    if (filename.includes("/features/encoding/")) return {};
+    return {
+      CallExpression(node) {
+        const callee = node.callee;
+        if (callee.type !== "Identifier" || callee.name !== "t") return;
+        const first = node.arguments[0];
+        if (!first || first.type !== "Literal" || first.value !== AMBIGUOUS) return;
+        context.report({
+          node: first,
+          messageId: "useCanonical",
+          data: { canonical: CANONICAL, ambiguous: AMBIGUOUS },
+        });
+      },
+    };
+  },
+};
+
 const localPlugin = {
   meta: { name: "local" },
-  rules: { "no-copy-then-sort": noCopyThenSort },
+  rules: {
+    "no-copy-then-sort": noCopyThenSort,
+    "no-ambiguous-term-in-review": noAmbiguousTermInReview,
+  },
 };
 
 export default [
@@ -137,6 +189,7 @@ export default [
     plugins: { local: localPlugin, "react-hooks": reactHooks },
     rules: {
       "local/no-copy-then-sort": "error",
+      "local/no-ambiguous-term-in-review": "error",
       "react-hooks/rules-of-hooks": "error",
       "react-hooks/exhaustive-deps": "off",
     },
