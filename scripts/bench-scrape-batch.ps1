@@ -18,6 +18,8 @@
 # 说明：
 #   - 音乐目录**只读**使用（服务端带 --read-only 启动），不写、不改名、不删除
 #   - 数据写在 -Data 指定的本地目录（默认 target/bench-scrape）
+#   - 报告写在 -Report 指定的路径（默认 target/bench-scrape\report.json）。
+#     **默认不写进 tasks\evidence\**——那是入库的证据，照上面的用法跑一次会覆盖它。
 #   - 真实源只读查询（AcoustID / MusicBrainz），不写入任何标签
 param(
     [Parameter(Mandatory = $true)][string]$Music,
@@ -52,9 +54,16 @@ $ServerBin = (Resolve-Path $ServerBin).ProviderPath
 # ProviderPath 才是原生路径：Resolve-Path 的 .Path 会带上 "Microsoft.PowerShell.Core\FileSystem::" 前缀，
 # 那个前缀交给服务端只会被当成一个不存在的目录（扫出 0 首）。
 $MusicDir = (Resolve-Path $Music).ProviderPath
-if ([string]::IsNullOrWhiteSpace($Report)) { $Report = Join-Path $root "tasks\evidence\scrape-batch-nas.json" }
+if ([string]::IsNullOrWhiteSpace($Report)) {
+    # 默认写到 target 下，**不要**默认写进 tasks\evidence\：
+    # 那是入库的证据文件，照脚本头部用法跑一次就把它覆盖了，可核的证据就没了。
+    # 要更新入库证据时，请显式 -Report tasks\evidence\...。
+    $Report = Join-Path $root "target\bench-scrape\report.json"
+}
 if ([string]::IsNullOrWhiteSpace($Data)) { $Data = "target/bench-scrape" }
 if ([string]::IsNullOrWhiteSpace($Music)) { throw "-Music 不能为空：要给一个真实 NAS 只读目录" }
+if ($Tracks -lt 1) { throw "-Tracks 至少为 1（逐曲臂要发这么多次 propose）" }
+if ($MinGroup -lt 1) { throw "-MinGroup 至少为 1（聚合按同专辑分组，分组下限不能为 0）" }
 
 $dataRoot = Join-Path $root $Data
 # -Data 是**用户输入**，而下面会 `Remove-Item -Recurse -Force`。`Join-Path` 不折叠 ".."，
