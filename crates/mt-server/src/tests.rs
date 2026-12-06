@@ -2427,6 +2427,67 @@ async fn library_counts_use_reachable_proposal_statuses() {
     let _ = std::fs::remove_dir_all(d);
 }
 
+/// **#641**：`counts.locked` 只算**当前生效**的曲目锁。
+///
+/// `lock.expires_at` 是**毫秒**（写入时 `now_ms() + ttl_ms`）。以前这里写的是
+/// `l.expires_at > unixepoch()`（秒）——毫秒数永远大于秒数，判据恒真，
+/// 于是 TTL 到期的锁仍然被算进「已锁定」，而写入侧（`locks::field_lock_rows`）
+/// 早已放行，两边口径打架。
+///
+/// 变异方向：把 `?2` 换回 `unixepoch()` ⇒ 过期那条也计入 ⇒ `locked` 变成 2 ⇒ 用例红。
+#[tokio::test]
+async fn library_counts_exclude_expired_locks() {
+    let d = tmp("counts-lock-ttl");
+    // counts 有 3 秒缓存，用一个冷门的库 id，别撞上别的用例
+    let lib = 909_911i64;
+    let st = state(&d, Auth::new(None, None, true));
+    {
+        let conn = st.db.lock().unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (?1, 'L', '/m')",
+            params![lib],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO track (id, library_id, rel_path, path_key)
+             VALUES (1, ?1, 'a.flac', 'a.flac'), (2, ?1, 'b.flac', 'b.flac')",
+            params![lib],
+        )
+        .unwrap();
+        // 曲目 1：锁已过期（1 毫秒后到期）
+        conn.execute(
+            "INSERT INTO lock (kind, effect, scope, target_key, owner, expires_at)
+             VALUES ('business', 'readonly', 'track', '1', 'ui', 1)",
+            [],
+        )
+        .unwrap();
+        // 曲目 2：锁仍有效（一小时后到期）
+        conn.execute(
+            "INSERT INTO lock (kind, effect, scope, target_key, owner, expires_at)
+             VALUES ('business', 'readonly', 'track', '2', 'ui', ?1)",
+            params![crate::locks::now_ms() + 3_600_000],
+        )
+        .unwrap();
+    }
+    let app = crate::routes::build(st);
+    let res = app
+        .oneshot(
+            HttpRequest::get(format!("/api/libraries/{lib}/counts"))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = body_json(res).await;
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        v["locked"], 1,
+        "只有未过期的那条锁该计入「已锁定」（过期锁在写入侧早已放行）：{body}"
+    );
+    let _ = std::fs::remove_dir_all(d);
+}
+
 /// **F7**：曲目详情读 tag 行时用 `mt_db::repo::current_tags_from_tag_row`（SQL 只有一份），
 /// M19 的扩展列（厂牌/ISRC…）不能丢。
 #[tokio::test]

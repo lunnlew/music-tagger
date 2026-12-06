@@ -40,6 +40,11 @@ pub(crate) async fn api_locks_list(
                    AND CAST(t.id AS TEXT) = substr(l.target_key, 1, instr(l.target_key, ':') - 1))
              LEFT JOIN tag g ON g.track_id = t.id
              WHERE l.kind = 'business'
+               -- 过期锁不列出（#641）：`expires_at` 是**毫秒**，与写入侧同一个时钟。
+               -- 以前这里完全没有过滤，TTL 到期后锁管理台仍能看到一条「已经失效的锁」，
+               -- 用户会以为有东西一直锁着。purge_expired 只在写入路径触发，
+               -- 没人写的时候过期行会一直躺在库里，所以判定必须在读侧做。
+               AND (l.expires_at IS NULL OR l.expires_at > ?2)
                AND (?1 IS NULL
                     OR (l.scope = 'library' AND l.target_key = CAST(?1 AS TEXT))
                     -- 目录/专辑键是跨库的稳定键，按库过滤时一并显示（条目本身仍按 key 精确生效）
@@ -47,7 +52,7 @@ pub(crate) async fn api_locks_list(
                     OR (t.library_id = ?1))
              ORDER BY l.id DESC",
         )?;
-        let it = stmt.query_map(params![library_id], |r| {
+        let it = stmt.query_map(params![library_id, locks::now_ms()], |r| {
             Ok(serde_json::json!({
                 "id": r.get::<_, i64>(0)?,
                 "kind": r.get::<_, String>(1)?,
@@ -370,6 +375,84 @@ mod tests {
         assert!(
             targets.contains(&("dir".into(), "x".into())),
             "目录锁是跨库稳定键，按库过滤时也要显示：{targets:?}"
+        );
+    }
+
+    /// #641：TTL 到期的锁不该再出现在锁管理台。
+    ///
+    /// `expires_at` 是**毫秒**（写入时 `now_ms() + ttl_ms`）。这条用例直接塞两行：
+    /// 一行已经过期、一行还有效，断言列表里只剩有效那条。
+    ///
+    /// 变异方向：把 `expires_at > ?2` 换成 `expires_at > unixepoch()`（秒）——
+    /// 毫秒数永远大于秒数 ⇒ 过期行也会返回 ⇒ 用例红。
+    #[tokio::test]
+    async fn lock_list_hides_expired_ttl_locks() {
+        let st = state();
+        {
+            let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+            conn.execute(
+                "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/m')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO track (id, library_id, path_key, rel_path)
+                 VALUES (1, 1, 'k1', 'a.flac'), (2, 1, 'k2', 'b.flac')",
+                [],
+            )
+            .unwrap();
+            // 过期：1 毫秒之后到期（用例运行时早已过）
+            conn.execute(
+                "INSERT INTO lock (kind, effect, scope, target_key, owner, expires_at)
+                 VALUES ('business', 'readonly', 'track', '1', 'ui', 1)",
+                [],
+            )
+            .unwrap();
+            // 有效：一小时后到期
+            let alive_until = locks::now_ms() + 3_600_000;
+            conn.execute(
+                "INSERT INTO lock (kind, effect, scope, target_key, owner, expires_at)
+                 VALUES ('business', 'readonly', 'track', '2', 'ui', ?1)",
+                params![alive_until],
+            )
+            .unwrap();
+        }
+
+        let json = list_locks(&st, "").await;
+        let items = json["items"].as_array().expect("items 数组");
+        let targets: Vec<String> = items
+            .iter()
+            .map(|v| v["target_key"].as_str().unwrap_or("").to_string())
+            .collect();
+        assert!(
+            !targets.contains(&"1".to_string()),
+            "已过期的锁不该再列出：{targets:?}"
+        );
+        assert!(
+            targets.contains(&"2".to_string()),
+            "未过期的锁必须仍然列出：{targets:?}"
+        );
+    }
+
+    /// #641 的反面：`expires_at IS NULL` 是「永久锁」，永远不该被过滤掉。
+    #[tokio::test]
+    async fn lock_list_keeps_locks_without_expiry() {
+        let st = state();
+        {
+            let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+            conn.execute(
+                "INSERT INTO lock (kind, effect, scope, target_key, owner)
+                 VALUES ('business', 'nomove', 'dir', 'x', 'ui')",
+                [],
+            )
+            .unwrap();
+        }
+        let json = list_locks(&st, "").await;
+        let items = json["items"].as_array().expect("items 数组");
+        assert_eq!(
+            items.len(),
+            1,
+            "永久锁（expires_at IS NULL）要保留：{json:?}"
         );
     }
 }

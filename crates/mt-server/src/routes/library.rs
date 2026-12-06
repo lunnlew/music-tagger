@@ -13,6 +13,7 @@ use crate::api_err;
 use crate::io;
 use crate::libraries;
 use crate::library_rules;
+use crate::locks;
 use crate::patches;
 use crate::{JobFlow, spawn_job};
 
@@ -325,10 +326,20 @@ pub(crate) async fn api_library_counts(
             |r| r.get(0),
         )
         .unwrap_or(0);
-    let locked = one("SELECT count(*) FROM track t WHERE t.library_id = ?1
-           AND EXISTS (SELECT 1 FROM lock l WHERE l.scope = 'track'
-                       AND l.target_key = CAST(t.id AS TEXT)
-                       AND (l.expires_at IS NULL OR l.expires_at > unixepoch()))");
+    // 「已锁定」= 有**当前生效**的曲目锁。`lock.expires_at` 是**毫秒**
+    // （写入时 `now_ms() + ttl_ms`），以前这里拿 `unixepoch()`（秒）去比，
+    // 毫秒数永远大于秒数 ⇒ 判据恒真 ⇒ 过期的锁也被算进来（#641）。
+    // 现在与写入侧 `locks::field_lock_rows` / `locks::purge_expired` 同一支毫秒时钟。
+    let locked: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM track t WHERE t.library_id = ?1
+             AND EXISTS (SELECT 1 FROM lock l WHERE l.scope = 'track'
+                         AND l.target_key = CAST(t.id AS TEXT)
+                         AND (l.expires_at IS NULL OR l.expires_at > ?2))",
+            params![id, locks::now_ms()],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
     // 慢才值得告警（见上）
     let total_ms = t_enter.elapsed().as_millis() as u64;
     if total_ms > 200 {
