@@ -113,7 +113,7 @@ export function EncodingPage() {
             data-testid="encoding-fix"
             onClick={() => void runFix()}
             disabled={busy || !live || repairRows.length === 0}
-            title={repairRows.length === 0 ? "没有可自动修复的条目" : undefined}
+            title={repairRows.length === 0 ? t("没有可自动修复的条目", lang) : undefined}
           >
             {busy ? t("修复中…", lang) : t("执行修复", lang)} <span className="num">{repairRows.length.toLocaleString("zh-CN")}</span>
           </button>
@@ -197,6 +197,15 @@ export function EncodingPage() {
               {msg ??
                 t("按 GB18030 / BIG5 / Shift-JIS / cp1252 分别解码后打分；有歧义的不会自动改。", lang)}
             </div>
+            {/* #541 第 6 项：禁用原因要看得见。
+                原来那句中文只挂在按钮的 title 上：disabled 按钮在 Chrome 里弹不出
+                tooltip（用户根本看不到），英文/繁体界面还会露出简体中文字面。
+                改成一条看得见的说明，并走 t() 三语。 */}
+            {live && repairRows.length === 0 && (
+              <div className="meta" data-testid="encoding-zero-hint">
+                {t("没有可自动修复的条目", lang)}
+              </div>
+            )}
           </div>
 
           <div style={{ flex: 1, overflow: "auto" }}>
