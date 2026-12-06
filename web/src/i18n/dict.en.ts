@@ -1551,7 +1551,6 @@ Object.assign(EN, {
   "无所属库": "No owning library",
   "源不存在": "Source file is missing",
   "记反向清单失败": "Failed to write the undo journal",
-  "锁查询失败": "Failed to query locks",
   "预演状态异常": "Unexpected preview state",
   "已移动 {n} 首": "Moved {n} tracks",
   "跳过 {n} 首": "Skipped {n} tracks",
