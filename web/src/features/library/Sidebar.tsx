@@ -1,9 +1,10 @@
 import { Link } from "react-router-dom";
 import { useLibrary } from "../../state/library";
 import { t, useLang, type Lang } from "../../i18n";
+import { TERM_SUGGESTION_REVIEW } from "../../i18n/terms";
 import type { ReactNode } from "react";
 
-/** 智能列表筛选：全部/缺标签/未匹配/待确认/冲突/重复/待写盘，都在曲库内原地筛选 */
+/** 智能列表筛选：全部/缺标签/未匹配/待复核/冲突/重复/待写盘，都在曲库内原地筛选 */
 export type SmartFilter = "all" | "missing" | "no_match" | "suggested" | "locked" | "duplicate" | "no_cover" | "pending_write";
 
 /** 曲目表空态（#480）：区分「库是空的」与「当前筛选/搜索 0 命中」。 */
@@ -153,7 +154,7 @@ export function Sidebar({
         <NavItem
           warn
           icon={<><path d="M12 3 2.5 20h19Z" /><path d="M12 9v5M12 17h.01" /></>}
-          label={t("待确认", lang)}
+          label={t(TERM_SUGGESTION_REVIEW, lang)}
           count={pendingSuggestions !== undefined ? pendingSuggestions.toLocaleString() : "—"}
           active={activeFilter === "suggested"}
           onClick={() => onFilter?.("suggested")}

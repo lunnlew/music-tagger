@@ -179,7 +179,7 @@ export function SettingsSourcesPage() {
       <div className="form-section">
         <h2>{t("Discogs（增强源）")}</h2>
         <p className="desc">
-          {t("作为 MusicBrainz 之外的第二个数据源，只补 MB 没给出的字段（专辑/年份/艺术家），始终进「待确认」。")}
+          {t("作为 MusicBrainz 之外的第二个数据源，只补 MB 没给出的字段（专辑/年份/艺术家），始终进「待复核」。")}
           {dg.data ? ` ${t("限流")}：${dg.data.rate_limit}` : ""}
         </p>
         <label className="row-line" style={{ display: "flex", alignItems: "center", gap: 8 }}>

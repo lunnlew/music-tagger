@@ -111,7 +111,7 @@ test("渲染：已降级档带徽标，并有「已降级 N 档」汇总", () =>
   assert.match(html, /data-state="degraded"/);
   assert.match(html, /data-testid="precision-degraded-badge"[^>]*>已降级</);
   assert.match(html, /data-testid="precision-degraded-summary"/);
-  assert.match(html, /已降级 1 档：这些档的自动写入已改为待确认建议/, "汇总要说清降级的后果");
+  assert.match(html, /已降级 1 档：这些档的自动写入已改为待复核建议/, "汇总要说清降级的后果，且用正名「待复核」（#494）");
   assert.equal((html.match(/data-state="degraded"/g) ?? []).length, 1, "只有一档被降级");
 });
 

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { t } from "../../i18n";
+import { TERM_SUGGESTION_REVIEW } from "../../i18n/terms";
 import { ApiError, scrapeApi, tracksApi } from "../../api/client";
 import { useReadOnly } from "./useReadOnly";
 import { riskText } from "../review/riskText";
@@ -16,7 +17,7 @@ const FIELD_LABEL: Record<string, string> = {
 };
 
 /**
- * 队列条：筛选到「待确认」时浮在表格上方，键盘处理一条接一条。
+ * 队列条：筛选到「待复核」时浮在表格上方，键盘处理一条接一条。
  * ↑↓ 切换 · ⏎ 接受并前进 · I 忽略并前进
  */
 export function QueueBar() {
@@ -136,7 +137,7 @@ export function QueueBar() {
   if (items.length === 0) {
     return (
       <div className="queue-bar">
-        <span className="queue-empty">{t("没有待确认的建议")}</span>
+        <span className="queue-empty">{t("没有待复核的建议")}</span>
       </div>
     );
   }
@@ -145,7 +146,7 @@ export function QueueBar() {
     <div className="queue-bar">
       <div className="queue-head">
         <b>
-          {t("待确认")} {idx + 1} / {items.length}
+          {t(TERM_SUGGESTION_REVIEW)} {idx + 1} / {items.length}
         </b>
         {total > items.length && (
           <button className="btn btn-ghost" onClick={() => setLimit((n) => n + 100)}>
@@ -212,7 +213,7 @@ export function QueueBar() {
         )}
         {total > items.length && !msg && (
           <span className="queue-msg">
-            {t("已加载 {n} / {total} 条待确认", { n: items.length, total })}
+            {t("已加载 {n} / {total} 条待复核", { n: items.length, total })}
           </span>
         )}
         {msg && <span className="queue-msg">{msg}</span>}
