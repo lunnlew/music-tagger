@@ -254,7 +254,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\claim.ps1 `
 | 0 | 成功 | 继续 |
 | **1** | **临界区忙（guard 超时）** | **稍后重试；不要当成"已领取"** |
 | 2 | 该任务已被他人持有 | **换下一个任务**，不是失败 |
-| 3 | 非持有者 | 不改 claim |
+| 3 | 非持有者 / **参数不足**：`renew`、`release` 缺 `-Task`（且不是 `-Kind merge`），或缺 `-Holder` | 不改 claim；补齐参数再调 |
 | 4 | 任务槽位已满 | 看 `status` 谁在占用；**不要空等**，去做合并闸或阶段 0 清理 |
 | 5 | scope 与在途任务重叠 | **并进那个任务**（§12），不要并行改同一文件 |
 | 6 | 心跳过期但持有进程仍活 | 不得抢占，等它自己 renew 或确认死了再处理 |
