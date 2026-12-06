@@ -24,7 +24,7 @@
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\gate-cache.ps1 `
-  -Action run -Name gate -Command "sh scripts/gate.sh"
+  -Action run -Name gate -Volume mt-target-<slug> -Command "<docker run 形式，见 §2①>"
 ```
 
 要绕开缓存重跑（怀疑缓存骗人时）：`-Action clear` 清掉，或先 `git commit` 换 sha。
@@ -45,13 +45,25 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\preflight-docker.ps1
 
 ### ① 编译与静态检查
 
+`gate.sh` **必须在 rust 容器里跑** —— 本机没有 `sh`/`bash`（只有 WSL 的 `bash`，里面没装 cargo），
+所以 `sh scripts/gate.sh` 这条老写法从来就跑不通（2026-12-07 实测：`sh` 不存在 → 报错）。
+正确形式：
+
 ```powershell
+# 长命令写进文件再用 -CommandFile，避开命令行引号解析
+# （未闭合引号在命令行层会被吃掉、变成合法命令；走文件则原样保留）
+Set-Content -LiteralPath .gate-cmd.txt -Encoding utf8 -Value @"
+docker run --rm -v `"$PWD:/app`" -v mt-cargo-reg:/usr/local/cargo/registry -v mt-rustup:/usr/local/rustup -v mt-target-<slug>:/target -e CARGO_TARGET_DIR=/target -w /app rust:1.96 sh scripts/gate.sh
+"@
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\gate-cache.ps1 `
-  -Action run -Name gate -Command "sh scripts/gate.sh"
+  -Action run -Name gate -Volume mt-target-<slug> -CommandFile .gate-cmd.txt
 ```
 
 必须输出 `FMT_APPLIED`（或 `FMT_SKIPPED`）+ `CLIPPY_OK` + `WORKSPACE_CLIPPY_OK`。
 `gate.sh` 要求挂 `-v mt-rustup:/usr/local/rustup`，否则会假红。
+
+> **卷名必须与实际用的卷一致**。`-Volume` 与命令里的 `-v ...:/target` 是同一个卷，
+> 换卷要同时改两处，否则缓存会把 A 卷的结论复用到 B 卷（暖卷假红是已知坑）。
 
 ### ② 测试
 
@@ -165,8 +177,8 @@ git fetch; git merge-base --is-ancestor <mergeCommit> origin/main
 foreach ($c in @('mt-core','mt-db','mt-scan','mt-tagger','mt-sources','mt-server','mt-eval')) {
   powershell -File scripts/ctest.ps1 $c
 }
-sh scripts/gate.sh
-cd web; npm run lint; npm test; npm run build
+docker run --rm -v "${PWD}:/app" -v mt-cargo-reg:/usr/local/cargo/registry -v mt-rustup:/usr/local/rustup -w /app rust:1.96 sh scripts/gate.sh
+Set-Location web; npm run lint; npm test; npm run build
 ```
 
 巡检**不走** `gate-cache.ps1`（它要的正是"现在这一刻的真实结果"）。

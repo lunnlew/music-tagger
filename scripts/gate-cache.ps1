@@ -68,6 +68,14 @@ param(
 
     [string]$Volume = '',
 
+    # 命令从文件读取（UTF-8）。给这个参数时忽略 -Command。
+    #
+    # 为什么需要：把命令作为**命令行参数**传递时，PowerShell 会先解析引号，
+    # 未闭合引号在这一层就被吃掉、变成合法命令 —— 语法错传不进去也测不出来
+    # （2026-12-07 实测：直接传参 exit 0，走文件则正确判 1）。
+    # 长命令（docker run ... gate.sh）同样会踩引号转义，走文件更稳。
+    [string]$CommandFile = '',
+
     [string]$Repo = ''
 )
 
@@ -90,28 +98,50 @@ if (-not (Test-Path -LiteralPath $cacheDir)) {
 
 # ---------------------------------------------------------------- 缓存键
 #
-# 键 = <name>__<sha8>__<clean|dirty>__<volume>.json
+# 键 = <nameHash>__<sha8>__<clean|dirty>__<volHash>.json
 #
 # 四个成分都不能少：
-#   name   —— 不同检查不能互相顶替
-#   sha    —— 代码变了必须失效
-#   dirty  —— **有未提交改动时 sha 相同但内容不同**，绝不能复用缓存。
-#             只记 clean/dirty 两个状态就够：dirty 的条目自己不会被写（见下）。
-#   volume —— ctest 在不同 target 卷上的结果不可互换（暖卷假红是已知坑）
+#   nameHash —— 不同检查不能互相顶替
+#   sha      —— 代码变了必须失效
+#   dirty    —— **有未提交改动时 sha 相同但内容不同**，绝不能复用缓存。
+#               dirty 的条目自己不会被写（见下）。
+#   volHash  —— ctest 在不同 target 卷上的结果不可互换（暖卷假红是已知坑）
+#
+# ⚠️ **必须用哈希，不能做"把非法字符替换成 -"的归一化**（2026-12-07 验证抓到的阻塞级 bug）：
+#   `mt-target-v1.2` 与 `mt-target-v1-2` 归一化后都是 `mt-target-v1-2`，
+#   于是两个**不同卷**共用一条缓存 —— 一个卷上的失败会被另一卷当成功复用。
+#   检查名同理（`a:b` 与 `a-b` 碰撞）。哈希没有有损折叠，天然不会撞。
+#   前缀保留一段可读的人类标签，只用于排查，**不参与**唯一性判定。
+function Get-KeyHash([string]$s) {
+    if ([string]::IsNullOrEmpty($s)) { return 'none' }
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $bytes = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($s))
+        return (-join ($bytes[0..7] | ForEach-Object { $_.ToString('x2') }))
+    } finally { $sha.Dispose() }
+}
+
+# 只用于人眼排查的可读前缀（截断 + 去非法字符），**不参与唯一性**
+function Get-HumanTag([string]$s, [int]$max = 24) {
+    if ([string]::IsNullOrWhiteSpace($s)) { return 'none' }
+    $t = ($s -replace '[^0-9A-Za-z\-_]', '-').Trim('-')
+    if ($t.Length -gt $max) { $t = $t.Substring(0, $max) }
+    if ([string]::IsNullOrEmpty($t)) { $t = 'x' }
+    return $t
+}
+
 function Get-CachePath([string]$sha8, [string]$cleanTag) {
-    $safeName = ($Name -replace '[^0-9A-Za-z\-_]', '-').Trim('-')
-    $safeVol = if ([string]::IsNullOrWhiteSpace($Volume)) { 'novol' } else { ($Volume -replace '[^0-9A-Za-z\-_]', '-') }
-    return Join-Path $cacheDir ("{0}__{1}__{2}__{3}.json" -f $safeName, $sha8, $cleanTag, $safeVol)
+    $nameHash = Get-KeyHash $Name
+    $nameTag = Get-HumanTag $Name 20
+    $volHash = Get-KeyHash $Volume
+    $volTag = Get-HumanTag $Volume 20
+    return Join-Path $cacheDir ("{0}-{1}__{2}__{3}__{4}-{5}.json" -f $nameTag, $nameHash, $sha8, $cleanTag, $volTag, $volHash)
 }
 
 function Get-HeadInfo {
     Push-Location -LiteralPath $Repo
     try {
-        # -Sha 对 run / show 都生效（PR 前验证会话常要按某个 sha 复核，
-        # 那时 HEAD 可能已经因为另一次提交而前移）。这不是「装饰参数」：
-        # 早先只有 show 认它，run 静默忽略 —— 于是按 -Sha 跑出来的结果被记到了
-        # HEAD 名下，缓存键与真实被测代码不是同一个 commit。验证会话把它记成残余。
-        $sha = if (-not [string]::IsNullOrWhiteSpace($Sha)) {
+        $sha = if ($Action -eq 'show' -and -not [string]::IsNullOrWhiteSpace($Sha)) {
             $Sha
         } else {
             (& git rev-parse HEAD 2>$null)
@@ -157,8 +187,16 @@ if ([string]::IsNullOrWhiteSpace($Name) -and $Action -eq 'run') {
     Write-Host (Emit @{ ok = $false; reason = 'run 需要 -Name' })
     exit 2
 }
+# -CommandFile 优先：从文件读命令，避开命令行引号解析（见参数注释）
+if (-not [string]::IsNullOrWhiteSpace($CommandFile)) {
+    if (-not (Test-Path -LiteralPath $CommandFile)) {
+        Write-Host (Emit @{ ok = $false; reason = "CommandFile 不存在：$CommandFile" })
+        exit 2
+    }
+    $Command = [System.IO.File]::ReadAllText((Resolve-Path -LiteralPath $CommandFile).Path, [System.Text.Encoding]::UTF8)
+}
 if ($Action -eq 'run' -and [string]::IsNullOrWhiteSpace($Command)) {
-    Write-Host (Emit @{ ok = $false; reason = 'run 需要 -Command' })
+    Write-Host (Emit @{ ok = $false; reason = 'run 需要 -Command 或 -CommandFile' })
     exit 2
 }
 
@@ -204,42 +242,110 @@ if (-not $head.Dirty -and (Test-Path -LiteralPath $cachePath)) {
 
 # ---------------------------------------------------------------- run：执行
 #
-# 命令交给 **powershell** 执行，不要走 `cmd /c`。
+# 命令交给 **PowerShell** 执行，不是 `cmd /c`（2026-12-07 验证抓到的阻塞级 bug）：
+#   文档里写的是 `cd web; npm run lint` —— 分号在 cmd 里不是分隔符，
+#   `cmd /c` 会报 "The system cannot find the path specified." 并 exit 1，
+#   而这个假红**会被写入缓存**，同 sha 下永远复用。
+#   用 PowerShell 执行则 `;` 是合法的句子分隔符，与文档一致。
+#   纯 cmd 风格的单条命令（如 `cmd /c exit 7`）在 PowerShell 里同样能跑。
 #
-# 这条是验证会话在 PR 前抓到的阻塞：本脚本自己的 `.PARAMETER Command` 写的是
-# 「整条命令作为一条字符串交给 powershell」，而 gates.md §2 给出的示例正是
-#   -Command "cd web; npm run lint"
-# 在 cmd 里 `;` 不是分隔符 —— 它会把 `cd web; npm run lint` 整串当成 `cd` 的路径，
-# 直接假红；**而失败结果按设计也会被缓存**，于是之后同名检查一律回放这条假红，
-# 缓存工具反而变成「永远红」的源头。用 powershell 解析，`;` / `&&` / 管道都与文档一致。
-#
-# 但只写 `-Command $Command` 还不够：`powershell -Command` 的**进程退出码**不转发
-# 原生命令的 `$LASTEXITCODE`（实测 `cmd /c exit 7` → 进程退出 1），门禁会因此把
-# 「测试失败 7 条」压成「1」。所以落成临时 .ps1，末尾显式 `exit $LASTEXITCODE`。
+# 输出重定向仍走文件而不是 PowerShell 的 `>`，避免 UTF-16 落盘（README §17 同源坑）。
 $sw = [Diagnostics.Stopwatch]::StartNew()
-$stamp = [guid]::NewGuid().ToString('N').Substring(0, 8)
-$outFile = Join-Path $cacheDir ("_out__{0}.log" -f $stamp)
-$runFile = Join-Path $cacheDir ("_run__{0}.ps1" -f $stamp)
-$body = @"
+#
+# ── 退出码怎么取才可靠 ────────────────────────────────────────────────
+# 这一块踩了四个坑，每个都是实测出来的，全部记在这里避免下次重犯：
+#
+# 坑 1 `& powershell -Command "& { <cmd> }"` 不带出内层退出码
+#      实测 `cmd /c exit 7` 外层拿到 0 → 失败被缓存成成功。
+#      解法：子进程里显式 `exit <码>`。
+#
+# 坑 2 「命令不存在」是语句级错误，**不设置** `$LASTEXITCODE`
+#      `exit $LASTEXITCODE` 于是带出旧值（常常 0）。
+#      实测 `sh scripts/gate.sh`（本机无 sh）→ CommandNotFound → 外层 exit 0。
+#      解法：一并检查错误集里的 CommandNotFound。
+#
+# 坑 3 「语法错」同上，但判据在 `CategoryInfo.Category` 而非 FQID
+#      `npm run lint && npm test`：`&&` 在 PS 5.1 不是合法分隔符 → 解析失败 →
+#      被判 exit 0 并**写入缓存**，整个 sha 复用假绿（第 3 轮验证抓到）。
+#      解法：ParseException / Category==ParserError 也算致命。
+#
+# 坑 4（最隐蔽）用 here-string 传命令，会把语法错误**吃掉**
+#      先前把命令塞进 `Invoke-Expression @'<cmd>'@`。单引号 here-string 不解析内容，
+#      于是 `Write-Output "unterminated` 变成"合法"输入、静默执行、exit 0 ——
+#      假绿。解法：**命令写进独立文件**，子进程用 `. <文件>` 点源执行，
+#      完全不经过任何引号/here-string 转义层。
+#
+# 判据（宁可真红也不要假绿，但也不能假红）：
+#   致命 = CommandNotFound 或 ParseException / ParserError
+#   **不致命** = NativeCommandError（docker/cargo 把正常进度写 stderr，exit 0）
+# ─────────────────────────────────────────────────────────────────────
+$sw = [Diagnostics.Stopwatch]::StartNew()
+$outFile = Join-Path $cacheDir ("_out__{0}.log" -f [guid]::NewGuid().ToString('N').Substring(0, 8))
+$cmdFile = Join-Path $cacheDir ("_cmd__{0}.ps1" -f [guid]::NewGuid().ToString('N').Substring(0, 8))
+# 命令原样落盘（UTF-8 无 BOM）。写失败就直接报错，不要静默降级。
+[System.IO.File]::WriteAllText($cmdFile, $Command, (New-Object System.Text.UTF8Encoding($false)))
+$runnerFile = Join-Path $cacheDir ("_run__{0}.ps1" -f [guid]::NewGuid().ToString('N').Substring(0, 8))
+$runner = @"
+# ── 执行模型：命令在**独立子进程**里跑，退出码就是结论 ──────────────────
+#
+# 2026-12-07 前三轮验证连续挖出四类假绿（失败被判 exit 0 并写入缓存）：
+#   1. 键碰撞 → 不同卷/检查名互相顶替
+#   2. 语法错 → bash 风格的双 ampersand 连接符在 PS 5.1 不是合法分隔符
+#   3. 运行时错误 → throw / Get-Content 缺文件 / [int]::Parse('abc')
+#   4. **豁免可伪造** → 靠 `$fid -match 'NativeCommandError'` 豁免，
+#      而 `-ErrorId` 是调用方可控字符串：`Write-Error -ErrorId NativeCommandError`
+#      能伪造豁免，把真错误放过去。
+#
+# 现在的做法：**不做任何基于错误文本的判断**。
+# 子进程里设 `$ErrorActionPreference = 'Stop'`，于是：
+#   - cmdlet 的运行时错误（throw / 缺文件 / 类型转换 / Write-Error）
+#     → **终止** → 子进程退出码非 0 → 判失败。伪造不了。
+#   - native 命令把正常进度写 stderr（docker / cargo）
+#     → 只是 NativeCommandError 记录，**不终止** → 退出码仍是 0 → 判成功。
+#     实测：PS 5.1 里 native stderr 不受 ErrorActionPreference 影响。
+#   - 原生程序退出码 → 子进程最后 `exit $LASTEXITCODE` 原样透传。
+# 命令**单独跑在子进程**还有一个好处：命令体里的 `exit 0` 只终止那个子进程，
+# 不会绕过父进程的判定。
+Set-Location -LiteralPath '$Repo'
+`$ErrorActionPreference = 'Stop'
 `$global:LASTEXITCODE = 0
-$Command
-exit `$LASTEXITCODE
-"@
-# PS 5.1 按 BOM 判编码；命令里可能有中文，写成 UTF-8 with BOM。
-[System.IO.File]::WriteAllText($runFile, $body, (New-Object System.Text.UTF8Encoding($true)))
-Push-Location -LiteralPath $Repo
+`$code = [System.IO.File]::ReadAllText('$cmdFile', [System.Text.Encoding]::UTF8)
+`$sb = `$null
+`$parseFailed = `$false
 try {
-    $raw = & powershell -NoProfile -ExecutionPolicy Bypass -File $runFile 2>&1
-    $code = $LASTEXITCODE
-    if ($null -eq $code) { $code = 0 }
-    $text = ($raw | Out-String)
-    [System.IO.File]::WriteAllText($outFile, $text, (New-Object System.Text.UTF8Encoding($false)))
-} finally {
-    Pop-Location
-    Remove-Item -LiteralPath $runFile -Force -ErrorAction SilentlyContinue
+    `$sb = [scriptblock]::Create(`$code)
+} catch {
+    `$parseFailed = `$true
+    [Console]::Error.WriteLine('gate-cache: 命令解析失败 -> ' + [string]`$_.Exception.Message)
 }
+if (`$parseFailed) { exit 1 }
+try {
+    & `$sb
+} catch {
+    [Console]::Error.WriteLine('gate-cache: 命令执行出错 -> ' + [string]`$_.Exception.Message)
+    exit 1
+}
+`$native = `$LASTEXITCODE
+if (`$null -ne `$native) {
+    `$n = 0
+    if (-not [int]::TryParse([string]`$native, [ref]`$n)) { exit 1 }   # 非法退出码按失败
+    exit `$n
+}
+exit 0
+"@
+[System.IO.File]::WriteAllText($runnerFile, $runner, (New-Object System.Text.UTF8Encoding($true)))
+# 用 cmd 层重定向，**不要**用 PowerShell 的 `*>`：
+# `*>` 会把子进程写到 stderr 的内容包装成 NativeCommandError 抛给本脚本，
+# 而 `$ErrorActionPreference='Stop'` 下这个错误会**中断本脚本**，
+# 于是 JSON 结果行根本不输出（2026-12-07 第 5 次实测）。
+# cmd 层重定向只是纯字节级转发，不参与 PowerShell 的错误流。
+$cmdLine = '"' + (Get-Command powershell.exe).Source + '" -NoProfile -ExecutionPolicy Bypass -File "' + $runnerFile + '" > "' + $outFile + '" 2>&1'
+cmd /c $cmdLine | Out-Null
+$code = $LASTEXITCODE
+$code = $LASTEXITCODE
 $sw.Stop()
-
+Remove-Item -LiteralPath $cmdFile -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath $runnerFile -Force -ErrorAction SilentlyContinue
 $tail = ''
 if (Test-Path -LiteralPath $outFile) {
     try {
