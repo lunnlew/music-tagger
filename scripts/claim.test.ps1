@@ -459,6 +459,90 @@ Test-That 'status reports slot usage' {
     Assert-Equal 1 $j.taskFree 'taskFree'
 }
 
+Write-Host ''
+Write-Host 'pick: issue classification (README 4)'
+# 2026-12-06 实测的回归：pick 分支里 `else { continue }` 把标签只有 enhancement 的单
+# **静默丢出队列**，于是 #494（P1 产品活）从 12-03 起永远选不出来，而套件 57 条全绿
+# —— 因为它一次都没碰过 pick（pick 只能靠 gh 联网跑，测不了）。
+# 现在 pick 走纯函数 Get-IssueClass + 可注入的 -IssuesFile，下面用固定夹具逐类钉住。
+function Write-Issues([object[]]$items) {
+    $json = ConvertTo-Json -InputObject @($items) -Depth 5 -Compress
+    $p = Join-Path $root 'issues.json'
+    [System.IO.File]::WriteAllText($p, $json, (New-Object System.Text.UTF8Encoding($false)))
+    return $p
+}
+function New-Issue([int]$n, [string]$title, [string[]]$labels) {
+    return [pscustomobject]@{
+        number    = $n
+        title     = $title
+        createdAt = '2026-12-03T08:00:00Z'
+        labels    = @($labels | ForEach-Object { [pscustomobject]@{ name = $_ } })
+    }
+}
+Test-That 'pick reads a local fixture instead of calling gh' {
+    Reset-Claims
+    $f = Write-Issues @((New-Issue 700 'plain bug' @('bug')))
+    $r = Run @('-Action', 'pick', '-IssuesFile', $f)
+    Assert-Equal 0 $r.code 'pick with fixture'
+    $j = $r.text | ConvertFrom-Json
+    Assert-Equal '#700' $j.task 'fixture issue is picked'
+}
+Test-That 'enhancement-only issue is selectable (was silently dropped -> #494 never pickable)' {
+    Reset-Claims
+    $f = Write-Issues @((New-Issue 494 '[P1] 关键入口与术语' @('enhancement')))
+    $r = Run @('-Action', 'pick', '-IssuesFile', $f)
+    Assert-Equal 0 $r.code 'enhancement must not be discarded'
+    $j = $r.text | ConvertFrom-Json
+    Assert-Equal '#494' $j.task 'enhancement issue picked'
+    Assert-Equal 'frontier' $j.class 'enhancement belongs to class 2 (product work)'
+}
+Test-That 'unlabelled issue is still selectable (falls back to class 5, not dropped)' {
+    Reset-Claims
+    $f = Write-Issues @((New-Issue 701 'no labels at all' @()))
+    $r = Run @('-Action', 'pick', '-IssuesFile', $f)
+    Assert-Equal 0 $r.code 'an open issue must always be reachable'
+    $j = $r.text | ConvertFrom-Json
+    Assert-Equal '#701' $j.task 'unlabelled issue picked'
+    Assert-Equal 'internal' $j.class 'unknown shape falls to class 5 (last)'
+}
+Test-That 'needs-decision issue is skipped, not picked' {
+    Reset-Claims
+    $f = Write-Issues @((New-Issue 621 '[裁决] 口径未定' @('needs-decision')))
+    $r = Run @('-Action', 'pick', '-IssuesFile', $f)
+    Assert-Equal 7 $r.code 'only a needs-decision issue left => queue is empty for the agent'
+}
+Test-That 'class order: bug beats enhancement, and older wins inside a class' {
+    Reset-Claims
+    $f = Write-Issues @(
+        (New-Issue 494 '[P1] 产品活' @('enhancement')),
+        (New-Issue 483 '[P0] bug' @('bug'))
+    )
+    $r = Run @('-Action', 'pick', '-IssuesFile', $f)
+    $j = $r.text | ConvertFrom-Json
+    Assert-Equal '#483' $j.task 'bug (class 1) outranks enhancement (class 2)'
+}
+Test-That 'enhancement outranks internal [test] work' {
+    Reset-Claims
+    $f = Write-Issues @(
+        (New-Issue 514 '[test] 整理归档残余' @('auto-detected')),
+        (New-Issue 494 '[P1] 产品活' @('enhancement'))
+    )
+    $r = Run @('-Action', 'pick', '-IssuesFile', $f)
+    $j = $r.text | ConvertFrom-Json
+    Assert-Equal '#494' $j.task 'product work (class 2) outranks [test] residual (class 5)'
+}
+Test-That 'claimed task is skipped' {
+    Reset-Claims
+    $null = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#702', '-Holder', 'h1', '-Scope', 'x/x.rs', '-Slots', '2')
+    $f = Write-Issues @(
+        (New-Issue 702 'already claimed' @('bug')),
+        (New-Issue 703 'free bug' @('bug'))
+    )
+    $r = Run @('-Action', 'pick', '-IssuesFile', $f)
+    $j = $r.text | ConvertFrom-Json
+    Assert-Equal '#703' $j.task 'claimed issue must not be recommended again'
+}
+
 # ---- cleanup ----
 Remove-Item -Recurse -Force $root -EA SilentlyContinue
 

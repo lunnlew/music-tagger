@@ -79,6 +79,15 @@ param(
     # guard 文件多久算陈旧。正常路径 ≪ 1 秒；30 秒既能从崩溃恢复，又不误清正常竞争。
     [int]$GuardStaleSeconds = 30,
 
+    # pick 的 issue 数据来源：给一个 JSON 文件路径就**完全不联网**（测试用）。
+    #
+    # 为什么需要：pick 原本只走 `gh issue list`，于是它的分类逻辑（哪张单进第几类、
+    # 哪张单被静默丢弃）**无法在任何测试里被断言** —— 2026-12-06 的 `else { continue }`
+    # 把 enhancement 单永久丢掉就是因此没被发现：套件 57 条全绿，因为它们一次都没碰 pick。
+    # 有这条注入点，claim.test.ps1 才能用固定夹具钉住分类结果。
+    # 生产路径不传它，行为完全不变。
+    [string]$IssuesFile = '',
+
     [string]$Repo = 'D:\workspace\music-tagger'
 )
 
@@ -150,6 +159,47 @@ function Test-ScopeOverlap($a, $b) {
         }
     }
     return $false
+}
+
+# issue → README §4 的类别号。**纯函数**（不联网、不读盘），这样测试能逐类断言。
+#
+# 返回 1 / 2 / 3 / 5；返回 $null 表示「停下类」（needs-decision 人工未答，不该被领取）。
+#
+# 为什么抽出来：原先是 pick 分支里的一串 if/elseif，只有 `gh` 联网才跑得到，
+# 于是它的正确性**没有任何测试覆盖**。后果是 2026-12-06 实测到的：
+# `else { continue }` 把标签只有 `enhancement` 的 4 张 open 单（含 P1 的 #494）
+# 永久丢出队列，而套件 57 条全绿——因为它一次都没碰过 pick。
+function Get-IssueClass {
+    param($Labels, [int]$Id, [string]$Title, $Frontier)
+
+    $labels = @($Labels)
+    if ($labels -contains 'needs-decision') { return $null }          # 停下类，人工未答
+
+    # README §4 的五类，按顺序。
+    # 注意 §4 第 4 类是「needs-decision 已被人工答复、答复明确可执行」——
+    # 这类单被人答完后会被改成 ready-for-agent / enhancement，不该被永久漏掉。
+    if ($labels -contains 'bug') { return 1 }
+    if ($Frontier -contains $Id) { return 2 }
+    if ($labels -contains 'ready-for-agent') { return 2 }
+    if ($labels -contains 'auto-detected' -and $Title -notmatch '^\[(test|残余)\]') { return 3 }
+    if ($Title -match '^\[(test|残余)\]') { return 5 }      # 内部工作，最后
+    # 兜底：**任何**还开着的单都必须有一个归属类，不许静默丢弃。
+    #
+    # 为什么加这条（2026-12-06 实测）：上次「支持 ready-for-agent」的修复只覆盖了
+    # 被打上该标签的单，可 `enhancement` 或**无标签**的单仍落到 `else { continue }`
+    # 被丢掉。当时 4 张 open 单因此**永远选不出来**：
+    #   #216（已于 PR #465 落地）、#485（移动端 390，单内自注非近期目标）、
+    #   #491（已于 PR #570 落地）、#494（P1，验收 2 未落地 —— 真产品活）。
+    # 后果是双向的：真活取不到，做完的单也没人复核关闭，队列看起来全是死单。
+    #
+    # 分流口径：
+    #   - `enhancement` / `feature` / `improvement` 是**产品能力**，归第 2 类，
+    #     与 frontier / ready-for-agent 同级（它们本来就是同一类东西）。
+    #     #494 就是这种：P1 产品活，只因标签不是 ready-for-agent 就被丢了。
+    #   - 其余未知形态归第 5 类（内部工作 / 待归类），排在最后：
+    #     不抢产品活的优先级，但**至少能被 pick 出来复核**，而不是从队列里消失。
+    if ($labels -contains 'enhancement' -or $labels -contains 'feature' -or $labels -contains 'improvement') { return 2 }
+    return 5
 }
 
 # 找到某个 (kind, task) 对应的 claim 文件路径 —— **靠内容匹配，不靠文件名推导**。
@@ -617,12 +667,23 @@ switch ($Action) {
 
         # gh 必须在仓库目录里跑，否则报 "failed to run git: not a git repository"
         # （账本里记过同一条坑；调用方可能在别处 cd）。
-        Push-Location -LiteralPath $Repo
-        try {
-            $raw = & gh issue list --state open --limit 300 --json number,title,labels,createdAt 2>$null
-            $ghExit = $LASTEXITCODE
-        } finally {
-            Pop-Location
+        #
+        # -IssuesFile 给了就只读本地夹具，**不联网**（测试专用，见参数注释）。
+        if (-not [string]::IsNullOrWhiteSpace($IssuesFile)) {
+            if (-not (Test-Path -LiteralPath $IssuesFile)) {
+                Write-Host (Emit @{ ok = $false; exit = 7; reason = "IssuesFile 不存在：$IssuesFile" })
+                exit 7
+            }
+            $raw = [System.IO.File]::ReadAllText($IssuesFile, [System.Text.Encoding]::UTF8)
+            $ghExit = 0
+        } else {
+            Push-Location -LiteralPath $Repo
+            try {
+                $raw = & gh issue list --state open --limit 300 --json number,title,labels,createdAt 2>$null
+                $ghExit = $LASTEXITCODE
+            } finally {
+                Pop-Location
+            }
         }
         if ($ghExit -ne 0 -or [string]::IsNullOrWhiteSpace($raw)) {
             Write-Host (Emit @{ ok = $false; exit = 7; reason = 'gh issue list 失败，未取到队列'; ghExit = $ghExit })
@@ -635,22 +696,10 @@ switch ($Action) {
             $labels = @($i.labels | ForEach-Object { $_.name })
             $id = [int]$i.number
             $title = [string]$i.title
-            $class = 99
+            $class = Get-IssueClass -Labels $labels -Id $id -Title $title -Frontier $frontier
 
-            if ($labels -contains 'needs-decision') { continue }          # 停下类，人工未答
-
-            # README §4 的五类，按顺序。
-            # 注意 §4 第 4 类是「needs-decision 已被人工答复、答复明确可执行」——
-            # 这类单被人答完后会被改成 ready-for-agent / enhancement，不该被永久漏掉。
-            # 旧实现只认 bug / frontier / auto-detected，于是 13 张 ready-for-agent（含 P1 的
-            # #494 #491 #485 #216）**永远不可选**，pick 还报「队列真空」。
-            # 现在把 ready-for-agent 归入第 2 类（产品能力），排在 frontier 之后。
-            if ($labels -contains 'bug') { $class = 1 }
-            elseif ($frontier -contains $id) { $class = 2 }
-            elseif ($labels -contains 'ready-for-agent') { $class = 2 }
-            elseif ($labels -contains 'auto-detected' -and $title -notmatch '^\[(test|残余)\]') { $class = 3 }
-            elseif ($title -match '^\[(test|残余)\]') { $class = 5 }      # 内部工作，最后
-            else { continue }
+            # $null = 停下类（needs-decision 未答），跳过。
+            if ($null -eq $class) { continue }
 
             # 切片 id：`#15/align.rs` 这种带后缀的 claim 也要挡住父单 #15，
             # 否则 pick 继续推荐 #15，而它的切片已被领走。
