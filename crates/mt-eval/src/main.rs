@@ -75,6 +75,15 @@ enum Cmd {
         #[arg(long)]
         report: Option<PathBuf>,
     },
+    /// 影子比对：同一批候选上并排跑「逐曲独立」与「专辑级对齐」，只记录分歧（#15 AC2）
+    Shadow {
+        /// 候选夹具目录（`tests/golden/candidates/v1`）
+        #[arg(long, default_value = "tests/golden/candidates/v1")]
+        dir: PathBuf,
+        /// JSON 报告输出路径（默认 <out>/shadow.json）
+        #[arg(long)]
+        json: Option<PathBuf>,
+    },
 }
 
 fn main() -> anyhow::Result<()> {
@@ -223,11 +232,20 @@ fn main() -> anyhow::Result<()> {
             }
             Ok(())
         }
+        Cmd::Shadow { dir, json } => {
+            let albums = mt_eval::replay::load_dir(&dir)?;
+            let rep = mt_eval::shadow::compare_default(&albums);
+            let out_path = json.unwrap_or_else(|| cli.out.join("shadow.json"));
+            write_json_report(&out_path, &rep)?;
+            print_shadow(&rep);
+            println!("shadow written: {}", out_path.display());
+            Ok(())
+        }
     }
 }
 
 /// 写机器可读 JSON 报告（建父目录；末尾换行）。
-fn write_json_report(path: &std::path::Path, rep: &mt_eval::ReplayReport) -> anyhow::Result<()> {
+fn write_json_report<T: serde::Serialize>(path: &std::path::Path, rep: &T) -> anyhow::Result<()> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -259,6 +277,44 @@ fn write_human_report(
 fn write_report(out: &std::path::Path, rep: &mt_eval::GateReport) -> anyhow::Result<()> {
     std::fs::write(out.join("report.json"), serde_json::to_string_pretty(rep)?)?;
     Ok(())
+}
+
+/// 打印影子比对结果：总数 + 有分歧的专辑（样例）。
+fn print_shadow(rep: &mt_eval::ShadowReport) {
+    println!(
+        "shadow: schema={} albums={} tracks={} changed={} changed_confident={} legacy_errors={} v2_errors={} legacy_ambiguous={}",
+        rep.schema,
+        rep.albums,
+        rep.tracks,
+        rep.changed,
+        rep.changed_confident,
+        rep.legacy_errors,
+        rep.v2_errors,
+        rep.legacy_ambiguous
+    );
+    for it in rep.items.iter().filter(|i| i.changed > 0).take(20) {
+        println!(
+            "  {} [{}] v2={} changed={}/{} legacy_err={} v2_err={}",
+            it.id,
+            it.hard_case,
+            it.v2_decision,
+            it.changed,
+            it.tracks,
+            it.legacy_errors,
+            it.v2_errors
+        );
+        for s in &it.samples {
+            println!(
+                "    #{} {:?} legacy={:?}/{:?} v2={:?}/{:?}",
+                s.track_index,
+                s.title,
+                s.legacy_release_id,
+                s.legacy_track_index,
+                s.v2_release_id,
+                s.v2_track_index
+            );
+        }
+    }
 }
 
 fn print_replay(rep: &mt_eval::ReplayReport) {
