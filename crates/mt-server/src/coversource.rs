@@ -259,6 +259,41 @@ fn caa_candidates_for_lookup(
     }
 }
 
+/// CAA 的统一判定（唯一真值入口）。
+///
+/// 单独抽出来是为了让「CAA 分支读的是 **CAA 自己的**判定」这件事可被钉住：
+/// 读成别的注册源 id（Discogs / NFO 默认关）会让 CAA 封面候选整个消失，
+/// 而现场没有任何报错——用户只看到「封面少了一个来源」（#579 残余 2）。
+pub(crate) fn caa_judgment(conn: &rusqlite::Connection) -> Option<bool> {
+    crate::config::source_enabled(conn, CAA_SOURCE_ID)
+}
+
+/// CAA 分支的纯决策：只看统一判定。
+///
+/// 取判定值而不是直接判定，是为了让「判定为关 ⇒ 一个请求都不发」这条语义
+/// 可以被独立钉住：今天 CAA 没有用户开关（统一判定里登记为始终可用），
+/// 但判定一旦为关，MB 发行查询与 CAA 取图都必须一次都不发生（#579 残余 2）。
+fn caa_allowed(judgment: Option<bool>) -> bool {
+    judgment.unwrap_or(false)
+}
+
+/// CAA 分支：判定为开才查 MB 发行、取 CAA 图。
+///
+/// MB 发行查询与 CAA 取图都由调用点注入 ⇒ 门闩语义可被独立钉住：
+/// 判定为关时两个依赖一次都不调用；判定为开时结果里有 CAA 候选，
+/// 且取图拿到的正是重排校验后选中的那个 release id。
+fn caa_candidates(
+    judgment: Option<bool>,
+    resolved: impl FnOnce() -> Result<Option<crate::albumsource::ReleaseInfo>, String>,
+    fetch: impl FnOnce(&str) -> Result<Vec<mt_sources::CoverImage>, String>,
+    artist: Option<&str>,
+) -> Vec<CoverCandidate> {
+    if !caa_allowed(judgment) {
+        return Vec::new();
+    }
+    caa_candidates_for_lookup(resolved(), artist, fetch)
+}
+
 /// 把 Discogs 图片转成候选。
 ///
 /// Discogs 侧已经排好序（primary 优先、面积大的优先），这里只做映射：
@@ -474,6 +509,31 @@ pub fn track_album_artist(
     .unwrap_or((None, None))
 }
 
+/// MB 发行查询结果（专辑 → 选中的 release id）。
+type MbLookupResult = Result<Option<crate::albumsource::ReleaseInfo>, String>;
+/// CAA 取图结果（MBID → 图片列表）。
+type CaaImagesResult = Result<Vec<mt_sources::CoverImage>, String>;
+/// Discogs 取图结果。
+type DiscogsLookupResult = Result<Option<crate::discogssource::DiscogsInfo>, String>;
+/// iTunes 搜专辑结果。
+type ItunesAlbumsResult = Result<Vec<mt_sources::AlbumHit>, String>;
+
+/// 封面候选的取数接缝。
+///
+/// 存在的唯一理由：让 **真实调用点**（`group_candidates`）的 CAA 门闩可被钉住——
+/// 判定为开 ⇒ 输出里有 `coverartarchive` 候选；判定为关 ⇒ 没有（#579 残余 2）。
+/// 生产实现走网络；测试注入假实现，于是门闩被绕开时测试会红。
+pub(crate) struct CoverDeps<'a> {
+    /// MB 发行查询（专辑 → 选中的 release id）
+    pub mb_lookup: &'a dyn Fn(&str, Option<&str>) -> MbLookupResult,
+    /// CAA 取图（MBID → 图片列表）
+    pub caa_images: &'a dyn Fn(&str) -> CaaImagesResult,
+    /// Discogs 取图
+    pub discogs_lookup: &'a dyn Fn(&str, Option<&str>) -> DiscogsLookupResult,
+    /// iTunes 搜专辑
+    pub itunes_albums: &'a dyn Fn(&str, u32) -> ItunesAlbumsResult,
+}
+
 /// 按专辑拉候选：同一专辑只查一次网络，批量补封面时复用。
 ///
 /// 顺序：CAA（跟着 MB 发行，最准）→ iTunes（覆盖中文）。
@@ -481,6 +541,33 @@ pub fn group_candidates(
     conn: &rusqlite::Connection,
     album: &str,
     artist: Option<&str>,
+) -> Vec<CoverCandidate> {
+    let caa = mt_sources::CoverArtArchive::default();
+    let it = mt_sources::ITunes::default();
+    let mb_lookup = |al: &str, ar: Option<&str>| crate::albumsource::lookup(conn, al, ar);
+    let caa_images = |mbid: &str| caa.release_images(mbid).map_err(|e| e.to_string());
+    let discogs_lookup = |al: &str, ar: Option<&str>| crate::discogssource::lookup(conn, al, ar);
+    let itunes_albums =
+        |term: &str, limit: u32| it.search_albums(term, limit).map_err(|e| e.to_string());
+    let deps = CoverDeps {
+        mb_lookup: &mb_lookup,
+        caa_images: &caa_images,
+        discogs_lookup: &discogs_lookup,
+        itunes_albums: &itunes_albums,
+    };
+    group_candidates_with(conn, album, artist, &deps)
+}
+
+/// `group_candidates` 的可测形态：取数依赖由调用方注入。
+///
+/// **判定读取放在这一层**（不在 `group_candidates` 那一层）：于是「调用点读的判定」
+/// 与「调用点产出的候选」在同一处被钉住——把判定换成别的注册源 id（默认关）时，
+/// 真实调用点的输出就会少掉 CAA 候选，测试随即变红（#579 残余 2）。
+fn group_candidates_with(
+    conn: &rusqlite::Connection,
+    album: &str,
+    artist: Option<&str>,
+    deps: &CoverDeps<'_>,
 ) -> Vec<CoverCandidate> {
     let album = album.trim();
     if album.is_empty() {
@@ -493,21 +580,16 @@ pub fn group_candidates(
     // ——MB / AcoustID / Discogs / QQ / 网易云 / NFO / CAA——都要走同一个真值入口）。
     // CAA 目前没有用户开关（统一判定里登记为始终可用），所以这一层今天不改变行为；
     // 但调用点必须从这里过，将来给它加开关时才不会漏掉这条出网路径。
-    let mut out: Vec<CoverCandidate> =
-        if crate::config::source_enabled(conn, CAA_SOURCE_ID).unwrap_or(false) {
-            let caa = mt_sources::CoverArtArchive::default();
-            caa_candidates_for_lookup(
-                crate::albumsource::lookup(conn, album, artist),
-                artist,
-                |mbid| caa.release_images(mbid).map_err(|e| e.to_string()),
-            )
-        } else {
-            Vec::new()
-        };
+    let mut out: Vec<CoverCandidate> = caa_candidates(
+        caa_judgment(conn),
+        || (deps.mb_lookup)(album, artist),
+        |mbid| (deps.caa_images)(mbid),
+        artist,
+    );
 
     // Discogs：需要 token，没配会返回 None（静默跳过）。
     // 放在 CAA 之后、iTunes 之前：同为「这张发行自己的图」，但 CAA 跟 MB 发行更准。
-    match crate::discogssource::lookup(conn, album, artist) {
+    match (deps.discogs_lookup)(album, artist) {
         Ok(Some(info)) => {
             let dg = candidates_from_discogs(&info.images, Some(&info.album), artist, info.year);
             if !dg.is_empty() {
@@ -519,12 +601,11 @@ pub fn group_candidates(
     }
 
     // iTunes：不依赖 MB，覆盖中文
-    let it = mt_sources::ITunes::default();
     let term = match artist.map(str::trim).filter(|a| !a.is_empty()) {
         Some(a) => format!("{album} {a}"),
         None => album.to_string(),
     };
-    match it.search_albums(&term, 10) {
+    match (deps.itunes_albums)(&term, 10) {
         Ok(hits) => {
             let it_cands = candidates_from_itunes(album, artist, &hits);
             out = merge_candidates(out, it_cands);
@@ -966,6 +1047,148 @@ mod tests {
             Some(true),
             "CAA 必须在统一判定里登记（当前无用户开关＝始终可用）"
         );
+    }
+
+    /// #579 残余 2：CAA 分支读的是不是 **CAA 自己的**统一判定。
+    ///
+    /// 读成别的注册源 id（Discogs / NFO 默认关）⇒ 判定变成 Some(false)
+    /// ⇒ CAA 封面候选整个消失，而现场没有任何报错：用户只看到「封面少了一个来源」。
+    #[test]
+    fn caa_call_site_uses_caas_own_unified_judgment() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE preference(key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER);",
+        )
+        .unwrap();
+        // CAA 在统一判定里登记为始终可用（今天没有用户开关）。
+        assert_eq!(
+            caa_judgment(&conn),
+            Some(true),
+            "CAA 的统一判定必须可判定且为开"
+        );
+        // 别的注册源默认是关 ⇒ 读错 id 时判定会变成 Some(false)，CAA 候选整个消失。
+        assert_eq!(
+            crate::config::source_enabled(&conn, "discogs"),
+            Some(false),
+            "Discogs 默认关：读错 id 时判定会变成关，CAA 候选整个消失"
+        );
+        // （NFO / MB 默认是开：读错这两个 id 不会暴露缺陷，所以 Discogs 才是见证。）
+        assert_eq!(
+            crate::config::source_enabled(&conn, "nfo"),
+            Some(true),
+            "NFO 默认开：读错它不会暴露缺陷"
+        );
+    }
+
+    /// #579 残余 2：**真实调用点**的 CAA 门闩必须钉住——
+    /// 判定为开时 `group_candidates` 的输出里必须有 CAA 候选。
+    ///
+    /// 把调用点的判定换成别的注册源 id（默认关）时，CAA 候选整个消失，
+    /// 而用户只会看到「封面少了一个来源」、现场没有任何报错。
+    #[test]
+    fn group_candidates_covers_caa_when_the_unified_judgment_is_on() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE preference(key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER);",
+        )
+        .unwrap();
+        let caa_calls = std::cell::RefCell::new(Vec::<String>::new());
+        let mb_lookup = |_al: &str, _ar: Option<&str>| -> MbLookupResult {
+            Ok(Some(crate::albumsource::ReleaseInfo {
+                release_id: "rel-1".into(),
+                album: "Album".into(),
+                artist: None,
+                year: None,
+                track_count: None,
+            }))
+        };
+        let caa_images = |mbid: &str| -> CaaImagesResult {
+            caa_calls.borrow_mut().push(mbid.to_string());
+            Ok(vec![mt_sources::CoverImage {
+                front: true,
+                types: vec!["Front".into()],
+                image: "https://example.test/front.jpg".into(),
+                thumb: None,
+                approved: true,
+            }])
+        };
+        let discogs_lookup = |_al: &str, _ar: Option<&str>| -> DiscogsLookupResult { Ok(None) };
+        let itunes_albums = |_term: &str, _limit: u32| -> ItunesAlbumsResult { Ok(Vec::new()) };
+        let deps = CoverDeps {
+            mb_lookup: &mb_lookup,
+            caa_images: &caa_images,
+            discogs_lookup: &discogs_lookup,
+            itunes_albums: &itunes_albums,
+        };
+        let out = group_candidates_with(&conn, "Album", Some("Artist"), &deps);
+        assert_eq!(
+            caa_calls.borrow().len(),
+            1,
+            "判定为开时 CAA 取图必须发生一次"
+        );
+        assert!(
+            out.iter().any(|c| c.source == CAA_SOURCE_ID),
+            "判定为开时真实调用点的输出里必须有 CAA 候选"
+        );
+    }
+
+    /// #579 残余 2：CAA 分支的门闩语义——
+    /// 判定为关时 MB 发行查询与 CAA 取图**一次都不发**；判定为开时结果里有 CAA 候选，
+    /// 且取图拿到的正是重排校验后选中的那个 release id。
+    #[test]
+    fn caa_candidates_follow_the_unified_judgment() {
+        // 判定为开 ⇒ 取图一次（用选中的 release），结果里有 CAA 候选。
+        let fetched = std::cell::RefCell::new(Vec::<String>::new());
+        let out = caa_candidates(
+            Some(true),
+            || {
+                Ok(Some(crate::albumsource::ReleaseInfo {
+                    release_id: "rel-1".into(),
+                    album: "Album".into(),
+                    artist: Some("Artist".into()),
+                    year: Some(1993),
+                    track_count: Some(13),
+                }))
+            },
+            |mbid| {
+                fetched.borrow_mut().push(mbid.to_string());
+                Ok(vec![mt_sources::CoverImage {
+                    front: true,
+                    types: vec!["Front".into()],
+                    image: "https://example.test/front.jpg".into(),
+                    thumb: None,
+                    approved: true,
+                }])
+            },
+            Some("Artist"),
+        );
+        assert_eq!(fetched.borrow().len(), 1, "判定为开时取图只发生一次");
+        assert_eq!(fetched.borrow()[0], "rel-1", "取图必须用选中的 release id");
+        assert!(
+            out.iter().any(|c| c.source == CAA_SOURCE_ID),
+            "判定为开时必须有 CAA 候选"
+        );
+
+        // 判定为关（显式关 / 未知 id）⇒ MB 发行查询与取图一次都不调用。
+        for judgment in [None, Some(false)] {
+            let looked_up = std::cell::Cell::new(false);
+            let fetched = std::cell::Cell::new(false);
+            let out = caa_candidates(
+                judgment,
+                || {
+                    looked_up.set(true);
+                    Ok(None)
+                },
+                |_| {
+                    fetched.set(true);
+                    Ok(Vec::new())
+                },
+                Some("Artist"),
+            );
+            assert!(out.is_empty(), "判定为关时不得有候选");
+            assert!(!looked_up.get(), "判定为关时不得查 MB 发行");
+            assert!(!fetched.get(), "判定为关时不得请求 CAA");
+        }
     }
 
     /// CAA 必须拿到「重排校验后选中」的 MB release id，而不是搜索首条。
