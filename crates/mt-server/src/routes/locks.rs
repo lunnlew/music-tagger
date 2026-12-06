@@ -401,11 +401,13 @@ mod tests {
                 [],
             )
             .unwrap();
-            // 过期：1 毫秒之后到期（用例运行时早已过）
+            // 过期：一分钟前到期。**必须用真实量级的毫秒值**——若写成 `1` 这类
+            // 远小于 `unixepoch()` 的哨兵，秒/毫秒搞反也照样被过滤，用例就钉不住 #641。
+            let dead_since = locks::now_ms() - 60_000;
             conn.execute(
                 "INSERT INTO lock (kind, effect, scope, target_key, owner, expires_at)
-                 VALUES ('business', 'readonly', 'track', '1', 'ui', 1)",
-                [],
+                 VALUES ('business', 'readonly', 'track', '1', 'ui', ?1)",
+                params![dead_since],
             )
             .unwrap();
             // 有效：一小时后到期

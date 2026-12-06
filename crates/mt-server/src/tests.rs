@@ -2454,11 +2454,12 @@ async fn library_counts_exclude_expired_locks() {
             params![lib],
         )
         .unwrap();
-        // 曲目 1：锁已过期（1 毫秒后到期）
+        // 曲目 1：锁已过期（一分钟前到期）。时间用真实量级的毫秒值，
+        // 否则秒/毫秒搞反也照样被过滤，用例就钉不住 #641。
         conn.execute(
             "INSERT INTO lock (kind, effect, scope, target_key, owner, expires_at)
-             VALUES ('business', 'readonly', 'track', '1', 'ui', 1)",
-            [],
+             VALUES ('business', 'readonly', 'track', '1', 'ui', ?1)",
+            params![crate::locks::now_ms() - 60_000],
         )
         .unwrap();
         // 曲目 2：锁仍有效（一小时后到期）
