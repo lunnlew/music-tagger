@@ -260,6 +260,10 @@ export interface OrganizeReportRow {
   /** moved | failed | skipped */
   status: string;
   reason?: string | null;
+  /** 机器可读的原因码；前端用它查 i18n 键（见 features/organize/reasonLabel.ts）。 */
+  reason_code?: string | null;
+  /** 同批里先占住目标的那首的 track_id；只有批内冲突有值。 */
+  conflict_with?: number | null;
 }
 
 export interface OrganizeReport {
