@@ -459,6 +459,175 @@ Test-That 'status reports slot usage' {
     Assert-Equal 1 $j.taskFree 'taskFree'
 }
 
+Write-Host ''
+Write-Host 'pick: issue classification (README 4)'
+# 2026-12-06 实测的回归：pick 分支里 `else { continue }` 把标签只有 enhancement 的单
+# **静默丢出队列**，于是 #494（P1 产品活）从 12-03 起永远选不出来，而套件 57 条全绿
+# —— 因为它一次都没碰过 pick（pick 只能靠 gh 联网跑，测不了）。
+# 现在 pick 走纯函数 Get-IssueClass + 可注入的 -IssuesFile，下面用固定夹具逐类钉住。
+function Write-Issues([object[]]$items) {
+    $json = ConvertTo-Json -InputObject @($items) -Depth 5 -Compress
+    $p = Join-Path $root 'issues.json'
+    [System.IO.File]::WriteAllText($p, $json, (New-Object System.Text.UTF8Encoding($false)))
+    return $p
+}
+function New-Issue([int]$n, [string]$title, [string[]]$labels, [string]$body = '') {
+    return [pscustomobject]@{
+        number    = $n
+        title     = $title
+        createdAt = '2026-12-03T08:00:00Z'
+        body      = $body
+        labels    = @($labels | ForEach-Object { [pscustomobject]@{ name = $_ } })
+    }
+}
+Test-That 'pick reads a local fixture instead of calling gh' {
+    Reset-Claims
+    $f = Write-Issues @((New-Issue 700 'plain bug' @('bug')))
+    $r = Run @('-Action', 'pick', '-IssuesFile', $f)
+    Assert-Equal 0 $r.code 'pick with fixture'
+    $j = $r.text | ConvertFrom-Json
+    Assert-Equal '#700' $j.task 'fixture issue is picked'
+}
+Test-That 'enhancement-only issue is selectable (was silently dropped -> #494 never pickable)' {
+    Reset-Claims
+    $f = Write-Issues @((New-Issue 494 '[P1] 关键入口与术语' @('enhancement')))
+    $r = Run @('-Action', 'pick', '-IssuesFile', $f)
+    Assert-Equal 0 $r.code 'enhancement must not be discarded'
+    $j = $r.text | ConvertFrom-Json
+    Assert-Equal '#494' $j.task 'enhancement issue picked'
+    Assert-Equal 'frontier' $j.class 'enhancement belongs to class 2 (product work)'
+}
+Test-That 'unlabelled issue is still selectable (falls back to class 5, not dropped)' {
+    Reset-Claims
+    $f = Write-Issues @((New-Issue 701 'no labels at all' @()))
+    $r = Run @('-Action', 'pick', '-IssuesFile', $f)
+    Assert-Equal 0 $r.code 'an open issue must always be reachable'
+    $j = $r.text | ConvertFrom-Json
+    Assert-Equal '#701' $j.task 'unlabelled issue picked'
+    Assert-Equal 'internal' $j.class 'unknown shape falls to class 5 (last)'
+}
+Test-That 'needs-decision issue is skipped, not picked' {
+    Reset-Claims
+    $f = Write-Issues @((New-Issue 621 '[裁决] 口径未定' @('needs-decision')))
+    $r = Run @('-Action', 'pick', '-IssuesFile', $f)
+    Assert-Equal 7 $r.code 'only a needs-decision issue left => queue is empty for the agent'
+}
+Test-That 'class order: bug beats enhancement, and older wins inside a class' {
+    Reset-Claims
+    $f = Write-Issues @(
+        (New-Issue 494 '[P1] 产品活' @('enhancement')),
+        (New-Issue 483 '[P0] bug' @('bug'))
+    )
+    $r = Run @('-Action', 'pick', '-IssuesFile', $f)
+    $j = $r.text | ConvertFrom-Json
+    Assert-Equal '#483' $j.task 'bug (class 1) outranks enhancement (class 2)'
+}
+Test-That 'enhancement outranks internal [test] work' {
+    Reset-Claims
+    $f = Write-Issues @(
+        (New-Issue 514 '[test] 整理归档残余' @('auto-detected')),
+        (New-Issue 494 '[P1] 产品活' @('enhancement'))
+    )
+    $r = Run @('-Action', 'pick', '-IssuesFile', $f)
+    $j = $r.text | ConvertFrom-Json
+    Assert-Equal '#494' $j.task 'product work (class 2) outranks [test] residual (class 5)'
+}
+Test-That 'claimed task is skipped' {
+    Reset-Claims
+    $null = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#702', '-Holder', 'h1', '-Scope', 'x/x.rs', '-Slots', '2')
+    $f = Write-Issues @(
+        (New-Issue 702 'already claimed' @('bug')),
+        (New-Issue 703 'free bug' @('bug'))
+    )
+    $r = Run @('-Action', 'pick', '-IssuesFile', $f)
+    $j = $r.text | ConvertFrom-Json
+    Assert-Equal '#703' $j.task 'claimed issue must not be recommended again'
+}
+# 2026-12-06 实测：修好「静态丢弃」之后，class 2 里最老的是 #1 #7 #8
+# （2026-11-27 的顶层 spec 单，正文不指向任何子单）。这类单没有可验收边界，
+# 领了 45 分钟必然做不完 → TTL 到期被回收 → 任务静默丢失。
+# 正确做法是「先切片」，所以 pick 不该直接推荐它们。
+Test-That 'top-level Spec issue without child refs is NOT recommended (must be sliced first)' {
+    Reset-Claims
+    $f = Write-Issues @(
+        (New-Issue 1 'Spec: 刮削识别引擎 v1' @('ready-for-agent') '没有指向任何子单的顶层规格')
+    )
+    $r = Run @('-Action', 'pick', '-IssuesFile', $f)
+    Assert-Equal 7 $r.code 'a bare top-level Spec must not be handed out as a task'
+}
+Test-That 'Spec issue WITH child refs IS recommended (it already has slices)' {
+    Reset-Claims
+    $f = Write-Issues @(
+        (New-Issue 1 'Spec: 刮削识别引擎 v1' @('ready-for-agent') '子单见 #13 与 #15')
+    )
+    $r = Run @('-Action', 'pick', '-IssuesFile', $f)
+    Assert-Equal 0 $r.code 'a Spec that names child issues is sliceable and must stay reachable'
+    $j = $r.text | ConvertFrom-Json
+    Assert-Equal '#1' $j.task 'Spec with child refs picked'
+}
+Test-That 'a non-Spec frontier issue is still recommended (guard is deliberately narrow)' {
+    Reset-Claims
+    $f = Write-Issues @(
+        (New-Issue 13 '条件式专辑级对齐' @('ready-for-agent') '')
+    )
+    $r = Run @('-Action', 'pick', '-IssuesFile', $f)
+    Assert-Equal 0 $r.code 'narrow guard must not swallow ordinary frontier issues'
+    $j = $r.text | ConvertFrom-Json
+    Assert-Equal '#13' $j.task 'ordinary frontier issue picked'
+}
+# 2026-12-06 验证者抓到的两个真 bug（都让父单保护失效）：
+#   a) 判据用 `#\d{2,4}` —— 看不见一位数子单，Spec 正文写「见 #7」会被当成无子单而误挡/误放；
+#   b) 注释说「剔除自引用」但代码没做 —— 正文写「本单 #1」会被当成有子单 → 该挡的没挡。
+Test-That 'Spec body referencing a ONE-DIGIT child (#7) is treated as having slices' {
+    Reset-Claims
+    $f = Write-Issues @(
+        (New-Issue 1 'Spec: 刮削识别引擎 v1' @('ready-for-agent') '子单：#7 字段级置信度、#8 golden')
+    )
+    $r = Run @('-Action', 'pick', '-IssuesFile', $f)
+    Assert-Equal 0 $r.code 'one-digit child refs must count (was: regex demanded 2-4 digits)'
+    $j = $r.text | ConvertFrom-Json
+    Assert-Equal '#1' $j.task 'Spec with one-digit child refs is sliceable'
+}
+Test-That 'self-reference in body does NOT count as a child (must still be blocked)' {
+    Reset-Claims
+    $f = Write-Issues @(
+        (New-Issue 1 'Spec: 刮削识别引擎 v1' @('ready-for-agent') '本单 #1 是顶层规格，暂无切片')
+    )
+    $r = Run @('-Action', 'pick', '-IssuesFile', $f)
+    Assert-Equal 7 $r.code 'self-reference must not fake a child ref (comment promised this, code did not)'
+}
+Test-That 'self-reference does not swallow a real sibling ref (#15 is not #1)' {
+    Reset-Claims
+    $f = Write-Issues @(
+        (New-Issue 1 'Spec: 顶层' @('ready-for-agent') '本单 #1 已拆，见 #15')
+    )
+    $r = Run @('-Action', 'pick', '-IssuesFile', $f)
+    Assert-Equal 0 $r.code '#15 must survive self-ref stripping of #1'
+    $j = $r.text | ConvertFrom-Json
+    Assert-Equal '#1' $j.task 'sibling ref still counts'
+}
+# 验证者残余：needs-decision 与其它标签共存时是否仍被跳过（真实队列里 #608 就是这种）
+Test-That 'needs-decision wins even when the issue ALSO carries auto-detected' {
+    Reset-Claims
+    $f = Write-Issues @(
+        (New-Issue 608 '[web] 同族品牌色' @('needs-decision', 'auto-detected'))
+    )
+    $r = Run @('-Action', 'pick', '-IssuesFile', $f)
+    Assert-Equal 7 $r.code 'a pending decision must not be picked even if it also looks like a test failure'
+}
+# 验证者残余：类内按 createdAt 升序（先老后新）从没被真正钉住（旧夹具时间写死同值）
+Test-That 'inside a class, the OLDER issue wins (createdAt ascending)' {
+    Reset-Claims
+    $older = New-Issue 704 'older bug' @('bug')
+    $older.createdAt = '2026-12-01T00:00:00Z'
+    $newer = New-Issue 705 'newer bug' @('bug')
+    $newer.createdAt = '2026-12-05T00:00:00Z'
+    $f = Write-Issues @($newer, $older)
+    $r = Run @('-Action', 'pick', '-IssuesFile', $f)
+    $j = $r.text | ConvertFrom-Json
+    Assert-Equal '#704' $j.task 'older issue must be picked first (README 4: created_at ascending)'
+}
+
 # ---- cleanup ----
 Remove-Item -Recurse -Force $root -EA SilentlyContinue
 
