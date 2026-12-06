@@ -5,6 +5,7 @@ import { AppShell } from "../../components/AppShell";
 import { ErrorState } from "../../components/ui";
 import { t } from "../../i18n";
 import { ApiError, organizeApi, type OrganizeReport } from "../../api/client";
+import { organizeReasonLabel } from "./reasonLabel";
 import { useLibrary } from "../../state/library";
 
 /**
@@ -319,7 +320,7 @@ export function OrganizePage() {
                   >
                     <span className={`pill ${pill.cls}`}>{pill.label}</span>
                     <span className="mono">{r.old_rel}</span>
-                    <span className="muted">{r.reason ?? ""}</span>
+                    <span className="muted">{organizeReasonLabel(r, t)}</span>
                   </li>
                 );
               })}

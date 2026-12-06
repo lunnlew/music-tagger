@@ -46,6 +46,18 @@ pub struct ApplyRow {
     /// moved | failed | skipped
     pub status: String,
     pub reason: Option<String>,
+    /// 机器可读的原因码（#514 第 4 条）。
+    ///
+    /// `reason` 是后端写死的中文串，英文/繁体界面直接铺给用户就是中文——
+    /// 同一类问题在复核页已经用「原因码 → i18n 键」解过
+    /// （`web/src/features/review/reasonLabel.ts`）。这里给出同样的码，
+    /// 前端翻成 i18n 键再交给 `t()`；查不到码时原样显示 `reason`。
+    ///
+    /// 只在原因**整句固定**时给码；带运行时细节的（OS 错误文本）不给码，
+    /// 以免把「为什么失败」的细节换成一句泛泛的标签。
+    pub reason_code: Option<String>,
+    /// 同批里先占住目标的那首的 track_id；只有批内冲突（batch-conflict）有值。
+    pub conflict_with: Option<i64>,
 }
 
 #[derive(Debug, Default, serde::Serialize)]
@@ -60,26 +72,28 @@ pub struct ApplyReport {
 }
 
 impl ApplyReport {
-    fn record(&mut self, row: &PlanRow, status: &str, reason: Option<String>) {
+    fn record(&mut self, row: &PlanRow, status: &str, reason: Option<String>, code: Option<&str>) {
         self.rows.push(ApplyRow {
             track_id: row.track_id,
             old_rel: row.old_rel.clone(),
             new_rel: row.new_rel.clone(),
             status: status.to_string(),
             reason,
+            reason_code: code.map(|c| c.to_string()),
+            conflict_with: row.conflict_with,
         });
     }
 
     /// 失败：同时写兼容用的 failures 摘要与该行的逐行原因。
-    fn fail(&mut self, row: &PlanRow, summary: String, reason: String) {
+    fn fail(&mut self, row: &PlanRow, summary: String, reason: String, code: Option<&str>) {
         self.failed += 1;
         self.failures.push(summary);
-        self.record(row, "failed", Some(reason));
+        self.record(row, "failed", Some(reason), code);
     }
 
-    fn skip(&mut self, row: &PlanRow, reason: String) {
+    fn skip(&mut self, row: &PlanRow, reason: String, code: Option<&str>) {
         self.skipped += 1;
-        self.record(row, "skipped", Some(reason));
+        self.record(row, "skipped", Some(reason), code);
     }
 }
 
@@ -274,18 +288,21 @@ pub fn apply_organize(
         .open(&jp)?;
     for row in rows {
         if row.status != "ok" {
-            let reason = match row.status.as_str() {
-                "skip-in-place" => "已就位".to_string(),
-                "skip-exists" => "目标已存在".to_string(),
+            let (reason, code) = match row.status.as_str() {
+                "skip-in-place" => ("已就位".to_string(), Some("in-place")),
+                "skip-exists" => ("目标已存在".to_string(), Some("target-exists")),
                 "skip-conflict" => match row.conflict_with {
-                    Some(id) => format!("与第 {id} 首目标相同"),
-                    None => "与同批其他曲目的目标相同".to_string(),
+                    Some(id) => (format!("与第 {id} 首目标相同"), Some("batch-conflict")),
+                    None => (
+                        "与同批其他曲目的目标相同".to_string(),
+                        Some("batch-conflict"),
+                    ),
                 },
-                "skip-locked" => "被锁阻止".to_string(),
-                "skip-missing-field" => "缺字段".to_string(),
-                other => format!("预演状态 {other}"),
+                "skip-locked" => ("被锁阻止".to_string(), Some("locked")),
+                "skip-missing-field" => ("缺字段".to_string(), Some("missing-field")),
+                other => (format!("预演状态 {other}"), Some("plan-status")),
             };
-            rep.skip(row, reason);
+            rep.skip(row, reason, code);
             continue;
         }
         let root = match root_of(conn, row.track_id)? {
@@ -295,6 +312,7 @@ pub fn apply_organize(
                     row,
                     format!("{}: 无库根", row.old_rel),
                     "无库根".to_string(),
+                    Some("no-root"),
                 );
                 continue;
             }
@@ -306,6 +324,7 @@ pub fn apply_organize(
                     row,
                     format!("{}: 无所属库", row.old_rel),
                     "无所属库".to_string(),
+                    Some("no-library"),
                 );
                 continue;
             }
@@ -321,7 +340,12 @@ pub fn apply_organize(
             false,
         ) {
             Ok(Some(reason)) => {
-                rep.fail(row, format!("{}: {reason}", row.old_rel), reason);
+                rep.fail(
+                    row,
+                    format!("{}: {reason}", row.old_rel),
+                    reason,
+                    Some("locked"),
+                );
                 continue;
             }
             Err(e) => {
@@ -329,6 +353,7 @@ pub fn apply_organize(
                     row,
                     format!("{}: 锁查询失败 {e}", row.old_rel),
                     format!("锁查询失败 {e}"),
+                    Some("lock-failed"),
                 );
                 continue;
             }
@@ -341,6 +366,7 @@ pub fn apply_organize(
                 row,
                 format!("{}: 源不存在", row.old_rel),
                 "源不存在".to_string(),
+                Some("source-missing"),
             );
             continue;
         }
@@ -350,13 +376,15 @@ pub fn apply_organize(
                 row,
                 format!("{}: 目标已存在", row.new_rel),
                 "目标已存在".to_string(),
+                Some("target-exists"),
             );
             continue;
         }
         if let Some(parent) = dst.parent()
             && let Err(e) = std::fs::create_dir_all(parent)
         {
-            rep.fail(row, format!("{}: {e}", row.new_rel), e.to_string());
+            // 原因里带 OS 原文（为什么失败），不给原因码——泛化标签会盖掉细节
+            rep.fail(row, format!("{}: {e}", row.new_rel), e.to_string(), None);
             continue;
         }
         // 先记反向清单（旧 → 新），保证故障时也能反向
@@ -371,6 +399,7 @@ pub fn apply_organize(
                 row,
                 format!("{}: 记反向清单失败", row.old_rel),
                 "记反向清单失败".to_string(),
+                Some("journal-failed"),
             );
             continue;
         }
@@ -385,10 +414,11 @@ pub fn apply_organize(
                     ],
                 )?;
                 rep.moved += 1;
-                rep.record(row, "moved", None);
+                rep.record(row, "moved", None, None);
             }
             Err(e) => {
-                rep.fail(row, format!("{}: {e}", row.old_rel), e.to_string());
+                // 同上：OS 原文是失败原因本身，不给原因码
+                rep.fail(row, format!("{}: {e}", row.old_rel), e.to_string(), None);
             }
         }
     }
@@ -950,6 +980,60 @@ mod tests {
             rep.rows[0].track_id, rows[0].track_id,
             "失败行要归属到具体曲目"
         );
+        let _ = std::fs::remove_dir_all(e.dir);
+    }
+
+    /// #514 第 4 条：逐行原因要带**机器码**，前端才能翻成 i18n 键。
+    ///
+    /// 旧实现只给一句中文（「已就位」「与第 N 首目标相同」「源不存在」…），
+    /// 英文与繁体界面直接显示中文——同一类问题在复核页已经用
+    /// 「原因码 → i18n 键」解过（`web/src/features/review/reasonLabel.ts`），
+    /// 整理页用同一口径：后端给稳定码 + 归属信息，中文原文留在 `reason` 里。
+    #[test]
+    fn apply_rows_carry_machine_reason_codes() {
+        // (1) 已就位 → in-place
+        let e = env("code-in-place");
+        let target = "周杰伦/2003 - 叶惠美/01-01 晴天.flac";
+        std::fs::create_dir_all(e.dir.join("root/周杰伦/2003 - 叶惠美")).unwrap();
+        std::fs::write(e.dir.join("root").join(target), b"data").unwrap();
+        seed_track(&e.conn, target, "晴天", "周杰伦", "叶惠美", 2003);
+        let rows = plan_organize(&e.conn, DEFAULT_TEMPLATE).unwrap();
+        let rep = apply_organize(&e.conn, &e.dir.join("data"), &rows).unwrap();
+        assert_eq!(rep.rows.len(), 1);
+        assert_eq!(rep.rows[0].reason_code.as_deref(), Some("in-place"));
+        assert_eq!(rep.rows[0].conflict_with, None);
+        let _ = std::fs::remove_dir_all(e.dir);
+
+        // (2) 批内冲突 → batch-conflict + conflict_with（前端才写得出「第 N 首」）
+        let e = env("code-batch-conflict");
+        for name in ["a.flac", "b.flac"] {
+            std::fs::write(e.dir.join("root").join(name), b"data").unwrap();
+        }
+        let t1 = seed_track(&e.conn, "a.flac", "晴天", "周杰伦", "叶惠美", 2003);
+        let t2 = seed_track(&e.conn, "b.flac", "晴天", "周杰伦", "叶惠美", 2003);
+        let rows = plan_organize(&e.conn, DEFAULT_TEMPLATE).unwrap();
+        let rep = apply_organize(&e.conn, &e.dir.join("data"), &rows).unwrap();
+        let moved = rep.rows.iter().find(|r| r.track_id == t1).unwrap();
+        assert_eq!(moved.status, "moved");
+        assert_eq!(moved.reason_code, None, "成功的行没有原因");
+        let conflict = rep.rows.iter().find(|r| r.track_id == t2).unwrap();
+        assert_eq!(conflict.status, "skipped");
+        assert_eq!(conflict.reason_code.as_deref(), Some("batch-conflict"));
+        assert_eq!(
+            conflict.conflict_with,
+            Some(t1),
+            "批内冲突要带上先占住目标的那首，失败原因才能归属到具体曲目"
+        );
+        let _ = std::fs::remove_dir_all(e.dir);
+
+        // (3) 源缺失 → source-missing（失败行同样要给码）
+        let e = env("code-source-missing");
+        let target = "周杰伦/2003 - 叶惠美/01-01 晴天.flac";
+        seed_track(&e.conn, target, "晴天", "周杰伦", "叶惠美", 2003);
+        let rows = plan_organize(&e.conn, DEFAULT_TEMPLATE).unwrap();
+        let rep = apply_organize(&e.conn, &e.dir.join("data"), &rows).unwrap();
+        assert_eq!(rep.rows[0].status, "failed");
+        assert_eq!(rep.rows[0].reason_code.as_deref(), Some("source-missing"));
         let _ = std::fs::remove_dir_all(e.dir);
     }
 }
