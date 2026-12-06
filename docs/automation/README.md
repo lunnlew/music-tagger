@@ -108,7 +108,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\merge-guard.ps1 -Pr 
 # exit 0 = 放行；exit 1 = 拒绝；exit 2 = 读取/用法错误（同样不得继续合并）
 ```
 
-它读 PR body 里**行首**的 `Closes` / `Fixes` / `Resolves #N`，逐个查目标标签：
+它按 GitHub 的 closing keyword 语义（9 种 `close/closes/closed/fix/fixes/fixed/resolve/resolves/resolved`
++ 关键字后紧跟的 `#N`，Markdown 列表/引用前缀不影响识别）抽出要关闭的单，逐个查目标标签：
 **只要目标带 `needs-decision` 就拒绝合并**。GitHub 的关闭关键字在合并瞬间生效、
 不需要任何人答复，而裁决单（§10）的意义正是「必须由人选一个选项」——
 同一张裁决单（#621）已经因此被误关两次（PR #625 / #629），第二次就发生在人工提醒之后。

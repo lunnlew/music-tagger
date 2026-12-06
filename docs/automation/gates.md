@@ -143,9 +143,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\merge-guard.ps1 -Pr 
 # exit 0 = 放行；exit 1 = 拒绝（Closes 指向 needs-decision）；exit 2 = 读取/用法错误
 ```
 
-它读 PR body 里**行首**的 `Closes` / `Fixes` / `Resolves #N`，目标带 `needs-decision`
-就拒绝合并。原因：GitHub 的关闭关键字在合并瞬间生效、不需要人答复，而裁决单必须由人选一个
-选项；同一张单（#621）已被这样误关两次（PR #625 / #629）。
+它按 GitHub 的 closing keyword 语义抽号（9 种关键字 + 紧跟的 `#N`；Markdown 列表/引用前缀
+不影响识别），目标带 `needs-decision` 就拒绝合并。原因：GitHub 的关闭关键字在合并瞬间生效、
+不需要人答复，而裁决单必须由人选一个选项；同一张单（#621）已被这样误关两次（PR #625 / #629）。
 
 - 非 0 **一律不得合并**（exit 2 也不许当成"没问题"放过）。
 - 引用裁决单用 `Refs #N`。

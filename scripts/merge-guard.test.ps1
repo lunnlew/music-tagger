@@ -157,11 +157,19 @@ Test-That 'Refs #621 -> 放行（不触发关键字关闭）' {
     Assert-Equal 0 $r.code 'exit code'
     Assert-Equal 0 @($r.json.targets).Count 'Refs 不算目标'
 }
-Test-That '关键字不在行首（正文叙述）-> 放行' {
-    $b = Body "这次先不 close #621，等人工答复。`n见 closes 讨论。`n"
+Test-That '正文叙述里出现「close #621」-> 仍要拦（GitHub 不看语义上下文）' {
+    # GitHub 的关键字解析**不看语义上下文**：正文里写「先不 close #621，等人工答复」它照样会关。
+    # 早期版本要求关键字在行首，于是这类写法漏拦 —— 而这恰恰是最容易发生的漏拦形态。
+    $b = Body "这次先不 close #621，等人工答复。`n"
+    $r = Run @('-BodyFile', $b, '-IssuesFile', $issuesPath, '-Json')
+    Assert-Equal 1 $r.code '关键字后面紧跟号就要拦'
+    Assert-Equal 621 @($r.json.blocked)[0] '拦的是 #621'
+}
+Test-That '只提到关键字、后面没有紧跟号 -> 放行' {
+    $b = Body "本次不打算 close 任何单，closes 这件事见 #621 的讨论线程。`n"
     $r = Run @('-BodyFile', $b, '-IssuesFile', $issuesPath, '-Json')
     Assert-Equal 0 $r.code 'exit code'
-    Assert-Equal 0 @($r.json.targets).Count '行内提及不算'
+    Assert-Equal 0 @($r.json.targets).Count '关键字后没紧跟号'
 }
 Test-That '指向已关闭的普通单 -> 放行（标签才是裁决状态）' {
     $b = Body "Closes #634`n"
@@ -201,6 +209,46 @@ Test-That '关键字后面先跟文字再跟号 -> 只认紧邻的那些号' {
     $r = Run @('-BodyFile', $b, '-IssuesFile', $issuesPath, '-Json')
     Assert-Equal 0 $r.code '括号里的 #621 不算'
     Assert-Equal 1 @($r.json.targets).Count '只抽到 #630'
+}
+
+Write-Host ''
+Write-Host 'GitHub 语义等价：9 种关键字 + Markdown 前缀（验证会话实查到的真实写法）'
+Test-That '9 种关键字形式都能抽到（close/closes/closed/fix/fixes/fixed/resolve/resolves/resolved）' {
+    foreach ($kw in @('close', 'Closes', 'CLOSED', 'Fix', 'fixes', 'Fixed', 'resolve', 'Resolves', 'resolved')) {
+        $b = Body ("$kw #621`n")
+        $r = Run @('-BodyFile', $b, '-IssuesFile', $issuesPath, '-Json')
+        if ($r.code -ne 1) { throw ("$kw 应被识别为关闭关键字（实际 exit " + $r.code + "）") }
+    }
+    $script:passed++; Write-Host '  ok    9 种关键字全部拦截'
+}
+Test-That 'Markdown 列表里的关键字 -> 命中（不能锚在行首）' {
+    # 实测 home-assistant/core PR #196903 的唯一关键字行是这句，GitHub 照样关闭了 #195415。
+    $b = Body "- This PR fixes or closes issue: fixes #621`n"
+    $r = Run @('-BodyFile', $b, '-IssuesFile', $issuesPath, '-Json')
+    Assert-Equal 1 $r.code '列表写法必须命中'
+    Assert-Equal 621 @($r.json.blocked)[0] '列表写法抽到的号'
+}
+Test-That '缩进列表 / 星号 / 引用块里的关键字 -> 命中' {
+    foreach ($line in @('  - Closes #621', '* Fixes #621', '> Resolves #621')) {
+        $b = Body ($line + "`n")
+        $r = Run @('-BodyFile', $b, '-IssuesFile', $issuesPath, '-Json')
+        if ($r.code -ne 1) { throw ("'" + $line + "' 应命中（实际 exit " + $r.code + "）") }
+    }
+    $script:passed++; Write-Host '  ok    三种 Markdown 形态都命中'
+}
+Test-That '表格里「| Closes | #621 |」-> 不命中（GitHub 要求关键字后紧跟引用）' {
+    # GitHub 的解析形如 `\b(closes|fixes|…)\b:?\s+#(\d+)`：关键字与 #N 之间只允许冒号与空白。
+    # 表格用 `|` 隔开，中间那块不是引用 —— 不该命中。把它钉住，免得为了"多认一点"而误拦。
+    $b = Body "| 项 | 值 |`n| Closes | #621 |`n"
+    $r = Run @('-BodyFile', $b, '-IssuesFile', $issuesPath, '-Json')
+    Assert-Equal 0 $r.code '表格形态不该命中'
+    Assert-Equal 0 @($r.json.targets).Count '不抽到目标'
+}
+Test-That '一段里两次关键字各带号 -> 两个都抽到' {
+    $b = Body "Fixes #630, and closes #621`n"
+    $r = Run @('-BodyFile', $b, '-IssuesFile', $issuesPath, '-Json')
+    Assert-Equal 1 $r.code 'exit code'
+    Assert-Equal 621 @($r.json.blocked)[0] 'blocked 是 #621'
 }
 
 Write-Host ''
