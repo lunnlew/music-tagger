@@ -554,6 +554,24 @@ switch ($Action) {
         if ([string]::IsNullOrWhiteSpace($Task) -and $Kind -eq 'task') {
             Write-Host (Emit @{ ok = $false; exit = 3; reason = 'task 领取需要 -Task' }); exit 3
         }
+        # task 领取**必须**声明 -Scope（#628）。
+        #
+        # 为什么在这里拦：`Test-ScopeOverlap` 对空集合恒返回 $false（见它的第一行），
+        # `Parse-Scope ''` 又返回 @()，而 acquire 从不校验 -Scope —— 三处相乘的后果是
+        # 「不传 -Scope 的任务自动跳过 README §5 / §12 的全部 scope 互斥，且不留痕迹」：
+        # 它会与任何在途任务并行改同一个文件，status 上却只是一条 scope=[] 的正常 claim。
+        # 2026-12-06 实测：`#A scope=[]` 与 `#C scope=web/src/a.tsx` 并行，无任何重叠判定发生。
+        #
+        # 口径与缺 -Task 一致（exit 3 = 参数不足），只读/纯文档任务显式传一个不重叠的
+        # scope（如 docs/），成本一行。**不**允许「空 scope 当作与谁都重叠」——那会让
+        # 所有任务互相拒绝，同样不可用。
+        if ($Kind -eq 'task' -and @(Parse-Scope $Scope).Count -eq 0) {
+            Write-Host (Emit @{
+                    ok = $false; exit = 3
+                    reason = 'task 领取需要 -Scope（否则静默跳过 scope 互斥，与任何任务都能并行改同一文件）'
+                })
+            exit 3
+        }
 
         $resultCode = $null
         $resultPayload = $null
@@ -600,7 +618,21 @@ switch ($Action) {
                     $overlap = $null
                     if ($sameTask.Count -eq 0) {
                         foreach ($c in $tasks) {
-                            if (Test-ScopeOverlap $myScope @($c.raw.scope)) { $overlap = $c; break }
+                            $theirScope = @($c.raw.scope)
+                            # **已存在的空 scope claim 必须按「与谁都重叠」处理**（#628 另一半）。
+                            #
+                            # 只在 acquire 端拒绝新建空 scope 是不够的：claim 目录
+                            # （`$Repo/artifacts/.locks/claims`）跨 worktree、跨脚本版本共享，
+                            # 一条由**旧版**脚本写下的 `scope: []` claim 在 45 min TTL 内仍活着。
+                            # 若这里让它静默通过，它就与任何任务都能并行改同一文件 ——
+                            # 2026-12-07 验证会话实测：旧脚本领 `#A`（无 scope）+ 新脚本领
+                            # `#C -Scope web/src/a.tsx` → exit 0，两条并存。
+                            #
+                            # 空集合在这里**不**等于「与谁都重叠」（那会让所有任务互相拒绝），
+                            # 而是「这条件不能证明自己不重叠」⇒ 保守判重叠，逼持有者补齐 scope
+                            # 或等它过期。这比放它静默并行安全。
+                            if ($theirScope.Count -eq 0) { $overlap = $c; break }
+                            if (Test-ScopeOverlap $myScope $theirScope) { $overlap = $c; break }
                         }
                     }
 
@@ -611,9 +643,15 @@ switch ($Action) {
                     }
                     elseif ($null -ne $overlap) {
                         $resultCode = 5
+                        $theirRaw = @($overlap.raw.scope)
                         $resultPayload = @{
-                            ok = $false; exit = 5; reason = 'scope 与在途任务重叠——并进那个任务，不要并行改同一文件'
-                            theirs = $overlap.task; theirHolder = $overlap.holder; theirScope = @($overlap.raw.scope); myScope = @($myScope)
+                            ok = $false; exit = 5
+                            reason = $(if ($theirRaw.Count -eq 0) {
+                                    'scope 与在途任务重叠——对方是未声明 -Scope 的 claim（旧版脚本留下的），保守按重叠处理'
+                                } else {
+                                    'scope 与在途任务重叠——并进那个任务，不要并行改同一文件'
+                                })
+                            theirs = $overlap.task; theirHolder = $overlap.holder; theirScope = $theirRaw; myScope = @($myScope)
                         }
                     }
                     elseif ($tasks.Count -ge $Slots) {
