@@ -44,3 +44,11 @@ target-alt/
 .codegraph
 artifacts
 .dsh-tmp
+
+# 仓库根的自动化临时文件：issue/comment 正文、稽核快照、预检日志。
+# 用 `.tmp-*`（**中点开头 + 连字符**）而不是 `*.tmp` —— 后者只匹配以 .tmp 结尾的名字，
+# 而 `gh-write.ps1 -BodyFile` 要求正文先落成 `.tmp-<slug>.md`。它们从不提交，
+# 但会以 `??` 出现在 `git status` 里；不放行时 `scripts/gate-cache.ps1` 恒判脏、
+# 门禁缓存永不命中（#637）。只忽略仓库根，避免误伤子目录里的同名文件。
+/.tmp-*
+/.tmp/

@@ -152,19 +152,30 @@ function Get-HeadInfo {
         }
         if ([string]::IsNullOrWhiteSpace($sha)) { $sha = 'nosha' }
         $sha = $sha.Trim()
-        # 只认真实的源码改动。要排除两类噪声：
+        # 只认真实的源码改动。要排除三类噪声：
         #   1) `artifacts/` —— 本脚本自己的缓存与输出就写在这里，它必须不算脏，
         #      否则「缓存目录一存在 → 工作树就脏 → 永远不缓存」形成自锁。
         #      （2026-12-07 被 gate-cache.test.ps1 抓到的真 bug。）
         #   2) 未跟踪文件一般不影响编译/测试结果，但**影响打包**，所以仍算脏；
-        #      这里只放行 artifacts/。
+        #      这里只放行 artifacts/ 与下面的 .tmp-*。
+        #   3) 仓库根的 `.tmp-*` / `.tmp/` —— 自动化写 issue/comment 正文与稽核快照的
+        #      **必然产物**（`scripts/gh-write.ps1` 要求先落盘再提交）。它们从不提交、
+        #      也从不参与编译/测试/打包（已核实 `scripts/tauri-build.ps1` 只取
+        #      `target\release\bundle`，不扫仓库根；`web/dist` 只由 `web/` 构建）。
+        #      不放行它们时，只要自动化按契约写过一次正文，工作树就永远脏 ⇒
+        #      `-Action run` 永不写缓存 ⇒ 生产路径命中率恒为 0（#637）。
+        #      **只放行这两个前缀，不放宽到所有未跟踪文件** —— 别的未跟踪文件
+        #      仍算脏（可能被打包带走），既有用例 `an untracked file makes the tree dirty` 钉着这一点。
         $status = @(& git status --porcelain 2>$null | Where-Object {
                 $line = [string]$_
                 if ($line.Length -lt 4) { return $false }
                 $path = $line.Substring(3).Trim().Trim('"')
                 # porcelain 的改名格式是 "R  old -> new"，取新名字判
                 if ($path -match '->') { $path = ($path -split '->')[-1].Trim() }
-                return -not ($path -like 'artifacts/*' -or $path -like 'artifacts\*')
+                return -not (
+                    $path -like 'artifacts/*' -or $path -like 'artifacts\*' -or
+                    $path -like '.tmp-*' -or $path -like '.tmp\*' -or $path -like '.tmp/*'
+                )
             })
         $isDirty = $status.Count -gt 0
     } finally {
