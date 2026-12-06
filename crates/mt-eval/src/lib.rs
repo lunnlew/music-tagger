@@ -5,6 +5,7 @@ pub mod eval;
 pub mod golden;
 pub mod replay;
 pub mod report;
+pub mod shadow;
 pub mod thresholds;
 
 pub use eval::{GateReport, ScanRow, candidates_for, evaluate, run_gate, scan};
@@ -17,6 +18,9 @@ pub use replay::{
     validate_set, wilson_lower_95,
 };
 pub use report::render_human_report;
+pub use shadow::{
+    ShadowItem, ShadowPick, ShadowReport, ShadowSample, compare, compare_album, compare_default,
+};
 // 决策阈值：唯一来源（`eval` 与 `replay` 两道门禁共用，见 `thresholds` 模块）。
 pub use thresholds::{MARGIN, MIN_AUTO, MIN_AUTO_RECALL, MIN_REVIEW};
 
