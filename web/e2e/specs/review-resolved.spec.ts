@@ -259,3 +259,81 @@ test.describe("#493 复核页已处理", () => {
     await expect(tid(page, "review-row-restore-908")).toBeEnabled();
   });
 });
+
+/** 造 N 条已处理记录（id 从 base 起递增）。 */
+const manyResolved = (n: number, base = 1000) =>
+  Array.from({ length: n }, (_, i) => resolvedItem(base + i, "dismissed", `Old ${base + i}`));
+
+test.describe("#536 已处理分页", () => {
+  /**
+   * #536 第 4 条：处理记录超过一页时，更早的那些以前**根本取不到**。
+   *
+   * 残余单把原因记成「客户端硬编码 limit:200」，于是「加个加载更多即可」。但真正的
+   * 病因是后端没有 offset 且把 limit 夹在 200 —— 只改前端照样翻不动。所以这里
+   * 断言的是**请求参数真的变大了**（而不是「界面上有个按钮」）：limit 若仍卡在 200，
+   * 第 451 条永远不会出现在响应里。
+   */
+  test("[OL-36:resolved-paging] 加载更多会请求更大窗口，更早的记录真的出现在页面上", async ({
+    page,
+  }) => {
+    const total = 450;
+    const limits: number[] = [];
+    const offsets: number[] = [];
+    await page.route("**/api/scrape/proposals*", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ items: [], total: 0, limit: 500, offset: 0, has_more: false }),
+      }),
+    );
+    await page.route("**/api/scrape/resolved*", (route) => {
+      const url = new URL(route.request().url());
+      const asked = Number(url.searchParams.get("limit") ?? "50");
+      const offset = Number(url.searchParams.get("offset") ?? "0");
+      limits.push(asked);
+      offsets.push(offset);
+      // 照**真实 handler** 的行为桩：它把 limit 夹在 1..200，再按 offset 跳过。
+      // 曾经这里写成 `slice(0, limit)`（假设 limit=400 会兑现 400 行），于是
+      // 「放大 limit 但不发 offset」的实现也能全绿 —— 桩比后端宽松就是假绿。
+      const limit = Math.min(Math.max(asked, 1), 200);
+      const all = manyResolved(total).reverse(); // ORDER BY updated_at DESC
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ items: all.slice(offset, offset + limit), total }),
+      });
+    });
+
+    await page.goto("/review");
+    await expectShell(page);
+    await tid(page, "review-tab-handled").click();
+
+    // 第一页取的是最新的一批：最新的在，最早的（id 1000）还看不到
+    await expect(tid(page, "review-row-1449")).toBeVisible();
+    await expect(tid(page, "review-row-1000")).toHaveCount(0);
+
+    // 入口必须告诉用户「还有 250 条」—— total 是全量计数，与已加载页无关
+    const more = tid(page, "review-resolved-more");
+    await expect(more).toBeVisible();
+    await expect(more).toContainText("250");
+    // 「已加载 200 / 共 450」：光说「还有 250 条」时，用户分不清「真还有」
+    // 「加载失败」和「到头了按钮没消失」
+    await expect(tid(page, "review-resolved-count")).toContainText("200 / 450");
+
+    // 翻两次：200 → 400 → 600，第三次请求才盖住最早那条（id 1000）
+    await more.click();
+    await expect(more).toContainText("50");
+    await more.click();
+
+    // 窗口/游标推进后，最早那条必须真的出现（用户能感到的变化）
+    await expect(tid(page, "review-row-1000")).toBeVisible();
+    // 关键：每次都按 offset 翻，不是靠放大 limit（放大也会被后端夹回 200）
+    expect(
+      Math.max(...offsets),
+      `请求过的 offset: ${offsets.join(", ")}`,
+    ).toBeGreaterThan(0);
+    expect(Math.max(...limits), `请求过的 limit: ${limits.join(", ")}`).toBeLessThanOrEqual(200);
+    // 不再有「还有更多」：450 条都加载完了
+    await expect(more).toHaveCount(0);
+  });
+});
