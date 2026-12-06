@@ -227,6 +227,45 @@ Test-That 'merge gate TTL must NOT reap a live task claim' {
     Assert-Equal 1 $n 'live task claim must survive a merge-gate acquire (was 0: silent steal)'
 }
 
+Test-That 'renew targets its OWN task when two tasks are claimed (Slots=2 常态)' {
+    # 验证会话 CE1 抓到的存活变异：删掉 Find-ClaimFile 里的 task 比较、只比 kind，
+    # 上面那些用例仍然全绿 —— 因为每个 fixture 目录里最多只有 1 条 task claim，
+    # 「按 kind 匹配」与「按 kind+task 匹配」在测试下不可区分。
+    # 而真实用法里 2 条 task claim 并存是常态（Slots=2）：
+    # 只比 kind 时 renew '#b' 会命中 '#a' 的文件，把别人的心跳刷新、自己那条照旧过期
+    # 被 Remove-DeadClaims 回收 —— 正是 #597 要防的「以为续上了，其实被抢走」。
+    Reset-Claims
+    Write-FakeClaim 'claim-task-aa.json' '#a' 'h1' 30 999999
+    Write-FakeClaim 'claim-task-bb.json' '#b' 'h2' 30 999999
+    $r = Run @('-Action', 'renew', '-Kind', 'task', '-Task', '#b', '-Holder', 'h2')
+    Assert-Equal 0 $r.code 'renew #b by its owner'
+    $a = [System.IO.File]::ReadAllText((Join-Path $claimDir 'claim-task-aa.json')) | ConvertFrom-Json
+    $b = [System.IO.File]::ReadAllText((Join-Path $claimDir 'claim-task-bb.json')) | ConvertFrom-Json
+    $ageA = ([datetimeoffset](Get-Date) - [datetimeoffset]::Parse([string]$a.heartbeat)).TotalMinutes
+    $ageB = ([datetimeoffset](Get-Date) - [datetimeoffset]::Parse([string]$b.heartbeat)).TotalMinutes
+    Assert-Equal $true ($ageA -ge 29) ("renewing #b must NOT refresh #a's heartbeat (still {0:N1} min old)" -f $ageA)
+    Assert-Equal $true ($ageB -lt 1) ("renew must advance #b's own heartbeat ({0:N1} min old)" -f $ageB)
+}
+Test-That 'renew of another holder''s task is refused even though both files exist' {
+    $r = Run @('-Action', 'renew', '-Kind', 'task', '-Task', '#b', '-Holder', 'h1')
+    Assert-Equal 3 $r.code 'must report not-owner, not silently renew the other task'
+    $j = $r.text | ConvertFrom-Json
+    Assert-Equal 'not-owner' $j.reason 'reason names the ownership conflict'
+}
+Test-That 'release removes only its own task, leaving the sibling claim alone' {
+    $r = Run @('-Action', 'release', '-Kind', 'task', '-Task', '#a', '-Holder', 'h1')
+    Assert-Equal 0 $r.code 'release #a'
+    Assert-Equal $false (Test-Path (Join-Path $claimDir 'claim-task-aa.json')) '#a claim removed'
+    Assert-Equal $true (Test-Path (Join-Path $claimDir 'claim-task-bb.json')) '#b claim must survive (was: sibling deleted)'
+}
+Test-That 'release of a task without -Task is a usage error, not a no-op' {
+    Reset-Claims
+    Write-FakeClaim 'claim-task-cc.json' '#c' 'h1' 1 999999
+    $r = Run @('-Action', 'release', '-Kind', 'task', '-Holder', 'h1')
+    Assert-Equal 3 $r.code 'naming no task cannot locate a target'
+    Assert-Equal $true (Test-Path (Join-Path $claimDir 'claim-task-cc.json')) 'the claim is NOT deleted on an ambiguous release'
+}
+
 Write-Host ''
 Write-Host 'corruption handling'
 Test-That 'corrupt claim -> exit 8, not overwritten' {
