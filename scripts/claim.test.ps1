@@ -268,6 +268,66 @@ Test-That 'release of a task without -Task is a usage error, not a no-op' {
 
 Write-Host ''
 Write-Host 'corruption handling'
+# #617 R2：`-Filter 'claim-*.json'` 曾经把「临时文件不算 claim」这件事交给 Windows 通配符的
+# 「以 .json 结尾」去担保 —— 而 Write-Claim 的临时名是 `claim-task-x.json.tmp.<pid>`。
+# 那是命名巧合，不是契约：一旦临时名改成 `claim-task-x.tmp.json`（同样以 .json 结尾），
+# 半截 JSON 就会被当 claim 读，整个目录 exit 8，所有轮次的 acquire / renew 一起卡住。
+# 下面两条分别钉住「当前命名」与「换成危险命名」两种情形。
+Test-That 'in-flight temp file (claim-task-x.json.tmp.<pid>) is not read as a claim' {
+    # 当前命名：`claim-task-x.json.tmp.<pid>`。Windows 通配符要求以 `.json` 结尾，
+    # 所以「今天恰好安全」—— 这条钉住现状不被回退。
+    Reset-Claims
+    Write-FakeClaim 'claim-task-good.json' '#g' 'h1' 1 999999
+    [System.IO.File]::WriteAllText((Join-Path $claimDir 'claim-task-good.json.tmp.999'), '{"kind":"ta', (New-Object System.Text.UTF8Encoding($false)))
+    $r = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#new', '-Holder', 'h2', '-Scope', 'x/x.rs', '-Slots', '2')
+    Assert-Equal 0 $r.code 'a half-written temp file must not corrupt the whole claim dir'
+}
+Test-That 'a temp file that DOES end in .json is still ignored (name-shape independence)' {
+    # 判别性最强的一条：`claim-task-other.tmp.json` 以 .json 结尾，旧实现的
+    # `-Filter 'claim-*.json'` 会收它；半截 JSON -> Read-Claim 判 CORRUPT -> acquire exit 8，
+    # 整个 claim 目录在那几毫秒里被判「不可判定」。新实现按名字里的 `.tmp.` 判临时文件，
+    # 与临时名怎么结尾无关。
+    Reset-Claims
+    Write-FakeClaim 'claim-task-good.json' '#g' 'h1' 1 999999
+    [System.IO.File]::WriteAllText((Join-Path $claimDir 'claim-task-other.tmp.json'), '{"kind":"ta', (New-Object System.Text.UTF8Encoding($false)))
+    $s = Run @('-Action', 'status')
+    Assert-Equal 0 $s.code 'status still works'
+    $j = $s.text | ConvertFrom-Json
+    Assert-Equal $false $j.corrupt 'a temp file is not a corrupt claim'
+    Assert-Equal 1 @($j.claims).Count 'only the real claim is counted; the temp file is not a claim'
+    $r = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#new', '-Holder', 'h2', '-Scope', 'x/x.rs', '-Slots', '2')
+    Assert-Equal 0 $r.code 'acquire must not be blocked by a temp file that happens to end in .json'
+    # 上面压的是 Get-Claims 一侧（status / acquire）。renew / release 走的是**另一条**定位路径
+    # Find-ClaimFile —— 2026-12-06 独立验证的 CE2 证明：只把 Find-ClaimFile 退回裸通配符、
+    # Get-Claims 保留新过滤器时，整个套件全绿，而这两个动作在「临时名恰好以 .json 结尾」时
+    # 会从 3 / 0 变成 8 / 8。两个入口必须各压一次。
+    $rn = Run @('-Action', 'renew', '-Kind', 'task', '-Task', '#nope', '-Holder', 'h1')
+    Assert-Equal 3 $rn.code 'renew of a never-claimed task is "not found" (3), not "corrupt" (8)'
+    $rl = Run @('-Action', 'release', '-Kind', 'task', '-Task', '#nope', '-Holder', 'h1')
+    Assert-Equal 0 $rl.code 'release of a never-claimed task stays idempotent (0), not "corrupt" (8)'
+}
+# #617 R3：`Find-ClaimFile` 的语义是「先找匹配项；只有没找到且目录里有损坏文件时才报 CORRUPT」。
+# 若实现退化成「见到损坏就先返回 CORRUPT」，一个坏文件会把**所有人**卡到 TTL 到期 ——
+# 目标 claim 明明就在目录里，renew 也照样 exit 8。
+Test-That 'a corrupt sibling does not block renewing a healthy claim (R3)' {
+    Reset-Claims
+    Write-FakeClaim 'claim-task-good.json' '#g' 'h1' 1 999999
+    [System.IO.File]::WriteAllText((Join-Path $claimDir 'claim-task-broken.json'), '{broken', (New-Object System.Text.UTF8Encoding($false)))
+    $r = Run @('-Action', 'renew', '-Kind', 'task', '-Task', '#g', '-Holder', 'h1')
+    Assert-Equal 0 $r.code 'target claim exists; one corrupt file must not turn renew into exit 8'
+    $j = $r.text | ConvertFrom-Json
+    Assert-Equal 'renewed' $j.state 'the healthy claim really was renewed'
+}
+Test-That 'a corrupt sibling does not block releasing a healthy claim (R3)' {
+    Reset-Claims
+    Write-FakeClaim 'claim-task-good.json' '#g' 'h1' 1 999999
+    [System.IO.File]::WriteAllText((Join-Path $claimDir 'claim-task-broken.json'), '{broken', (New-Object System.Text.UTF8Encoding($false)))
+    $r = Run @('-Action', 'release', '-Kind', 'task', '-Task', '#g', '-Holder', 'h1')
+    Assert-Equal 0 $r.code 'release must find its own claim despite the corrupt sibling'
+    Assert-Equal $false (Test-Path (Join-Path $claimDir 'claim-task-good.json')) 'own claim removed'
+    Assert-Equal $true (Test-Path (Join-Path $claimDir 'claim-task-broken.json')) 'the corrupt file is left untouched for a human'
+}
+
 Test-That 'corrupt claim -> exit 8, not overwritten' {
     Reset-Claims
     [System.IO.File]::WriteAllText((Join-Path $claimDir 'claim-task-bad.json'), '{broken', (New-Object System.Text.UTF8Encoding($false)))

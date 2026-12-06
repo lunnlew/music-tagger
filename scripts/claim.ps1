@@ -48,7 +48,7 @@
     退出码：
       0 = 成功 / 可领取
       2 = 该任务已被他人持有（换一个任务，不是失败）
-      3 = 非持有者（renew / release 失败）
+      3 = 非持有者 / 参数不足（renew / release 缺 -Task 且非 -Kind merge、或缺 -Holder；acquire 缺参同）
       4 = 任务槽位已满（等，或先看 status 里谁在占用）
       5 = scope 与在途任务重叠（README §12：并进同一个任务，不要并行改同一文件）
       6 = 槽位过期但持有进程仍存活（不得抢占）
@@ -162,13 +162,29 @@ function Test-ScopeOverlap($a, $b) {
 #   后果：持有者以为续上了，心跳却停在旧值，45 分钟后被 Remove-DeadClaims 回收，
 #   任务被别的轮次抢走（acquire 的「同一任务不得双持」随之失效）。
 #
+# 列出 claim 目录里**真正的 claim 文件**，排除 Write-Claim 落盘途中的临时文件。
+#
+# 为什么不能只靠 `-Filter 'claim-*.json'`（#617 R2）：临时名是 `"$path.tmp.$myPid"`，
+# 即 `claim-task-x.json.tmp.1234`。Windows 通配符要求以 `.json` **结尾**，所以当前命名
+# 恰好落在过滤之外 —— 那是**命名巧合**，不是契约。一旦临时名改成 `claim-task-x.tmp.json`
+# （同样以 `.json` 结尾），通配符就会把半截 JSON 当 claim 读 → 整个目录 exit 8，
+# 在那几毫秒里所有轮次的 acquire / renew 全被卡住。
+# 所以这里把「是不是临时文件」从文件名结尾解耦成显式判据：名字里出现 `.tmp.` 一律跳过。
+function Get-ClaimFiles {
+    if (-not (Test-Path $claimDir)) { return @() }
+    $all = @(Get-ChildItem $claimDir -Filter 'claim-*' -ErrorAction SilentlyContinue)
+    return @($all | Where-Object { $_.Name -notlike '*.tmp.*' -and $_.Name -like '*.json' })
+}
+
 # 现在改成遍历 + 按内容匹配（Get-Claims 本来就已经读出每条的 kind / task）。
 # claim 目录常态只有 2–3 个文件，遍历开销可以忽略。
 # 返回 $null 表示不存在；返回 'CORRUPT' 表示目录里有读不出来的 claim（调用方按 exit 8 处理）。
 function Find-ClaimFile([string]$kind1, [string]$task1) {
     if (-not (Test-Path $claimDir)) { return $null }
     $corrupt = $false
-    foreach ($f in (Get-ChildItem $claimDir -Filter 'claim-*.json' -ErrorAction SilentlyContinue)) {
+    # 先扫完全部真实 claim：目标存在就返回它，**不要因为先撞见一个损坏文件就提前报 CORRUPT**
+    # （#617 R3：目录里有一个坏文件不该把持有者卡到 TTL 到期）。
+    foreach ($f in (Get-ClaimFiles)) {
         $c = Read-Claim $f.FullName
         if ($c -eq 'CORRUPT') { $corrupt = $true; continue }
         if ($null -eq $c) { continue }
@@ -361,7 +377,7 @@ function Test-ProcessAlive($pid1, $hostName, $heartbeat) {
 function Get-Claims {
     $out = @()
     $corrupt = $false
-    foreach ($f in (Get-ChildItem $claimDir -Filter 'claim-*.json' -ErrorAction SilentlyContinue)) {
+    foreach ($f in (Get-ClaimFiles)) {
         $c = Read-Claim $f.FullName
         if ($c -eq 'CORRUPT') { $corrupt = $true; continue }
         if ($null -eq $c) { continue }
