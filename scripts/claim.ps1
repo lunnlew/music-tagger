@@ -152,6 +152,35 @@ function Test-ScopeOverlap($a, $b) {
     return $false
 }
 
+# 找到某个 (kind, task) 对应的 claim 文件路径 —— **靠内容匹配，不靠文件名推导**。
+#
+# 为什么不能用「反推文件名」（#597）：
+#   renew / release 原先是 `Join-Path $claimDir ("claim-task-{0}.json" -f (Get-SafeId $Task))`。
+#   文件名规则一旦变化（2026-12-06 给 Get-SafeId 加哈希后缀就是为了不撞名），
+#   **改之前写下的在途 claim 就再也找不到**：renew 一律 exit 3「claim 不存在」，
+#   而 status / list（遍历目录，不靠文件名）照样把它列出来 —— 症状极其隐蔽。
+#   后果：持有者以为续上了，心跳却停在旧值，45 分钟后被 Remove-DeadClaims 回收，
+#   任务被别的轮次抢走（acquire 的「同一任务不得双持」随之失效）。
+#
+# 现在改成遍历 + 按内容匹配（Get-Claims 本来就已经读出每条的 kind / task）。
+# claim 目录常态只有 2–3 个文件，遍历开销可以忽略。
+# 返回 $null 表示不存在；返回 'CORRUPT' 表示目录里有读不出来的 claim（调用方按 exit 8 处理）。
+function Find-ClaimFile([string]$kind1, [string]$task1) {
+    if (-not (Test-Path $claimDir)) { return $null }
+    $corrupt = $false
+    foreach ($f in (Get-ChildItem $claimDir -Filter 'claim-*.json' -ErrorAction SilentlyContinue)) {
+        $c = Read-Claim $f.FullName
+        if ($c -eq 'CORRUPT') { $corrupt = $true; continue }
+        if ($null -eq $c) { continue }
+        if ($c.kind -ne $kind1) { continue }
+        # merge 闸是全局唯一的一条，不看 task 字段（历史文件里 task 可能是 'merge'）。
+        if ($kind1 -eq 'merge') { return $f.FullName }
+        if ([string]$c.task -eq [string]$task1) { return $f.FullName }
+    }
+    if ($corrupt) { return 'CORRUPT' }
+    return $null
+}
+
 function Read-Claim([string]$path) {
     try {
         $raw = [System.IO.File]::ReadAllText($path)
@@ -527,10 +556,10 @@ switch ($Action) {
 
     'renew' {
         if ([string]::IsNullOrWhiteSpace($Holder)) { Write-Host (Emit @{ ok = $false; exit = 3; reason = 'renew 需要 -Holder' }); exit 3 }
-        $file = if ($Kind -eq 'merge') { Join-Path $claimDir 'claim-merge.json' }
-        elseif ($Task) { Join-Path $claimDir ("claim-task-{0}.json" -f (Get-SafeId $Task)) }
-        else { $null }
-        if (-not $file -or -not (Test-Path $file)) { Write-Host (Emit @{ ok = $false; exit = 3; reason = 'claim 不存在' }); exit 3 }
+        if ($Kind -ne 'merge' -and [string]::IsNullOrWhiteSpace($Task)) { Write-Host (Emit @{ ok = $false; exit = 3; reason = 'renew 需要 -Task 或 -Kind merge' }); exit 3 }
+        $file = if ($Kind -eq 'merge') { Find-ClaimFile 'merge' $null } else { Find-ClaimFile 'task' $Task }
+        if ($file -eq 'CORRUPT') { Write-Host (Emit @{ ok = $false; exit = 8; reason = 'claim 损坏' }); exit 8 }
+        if (-not $file) { Write-Host (Emit @{ ok = $false; exit = 3; reason = 'claim 不存在' }); exit 3 }
         $c = Read-Claim $file
         if ($c -eq 'CORRUPT') { Write-Host (Emit @{ ok = $false; exit = 8; reason = 'claim 损坏' }); exit 8 }
         if ($c.holder -ne $Holder) { Write-Host (Emit @{ ok = $false; exit = 3; reason = 'not-owner'; holder = $c.holder }); exit 3 }
@@ -544,10 +573,10 @@ switch ($Action) {
 
     'release' {
         if ([string]::IsNullOrWhiteSpace($Holder)) { Write-Host (Emit @{ ok = $false; exit = 3; reason = 'release 需要 -Holder' }); exit 3 }
-        $file = if ($Kind -eq 'merge') { Join-Path $claimDir 'claim-merge.json' }
-        elseif ($Task) { Join-Path $claimDir ("claim-task-{0}.json" -f (Get-SafeId $Task)) }
-        else { $null }
-        if (-not $file -or -not (Test-Path $file)) { Write-Host (Emit @{ ok = $true; exit = 0; state = 'nothing-to-release' }); exit 0 }
+        if ($Kind -ne 'merge' -and [string]::IsNullOrWhiteSpace($Task)) { Write-Host (Emit @{ ok = $false; exit = 3; reason = 'release 需要 -Task 或 -Kind merge' }); exit 3 }
+        $file = if ($Kind -eq 'merge') { Find-ClaimFile 'merge' $null } else { Find-ClaimFile 'task' $Task }
+        if ($file -eq 'CORRUPT') { Write-Host (Emit @{ ok = $false; exit = 8; reason = 'claim 损坏，不代删' }); exit 8 }
+        if (-not $file) { Write-Host (Emit @{ ok = $true; exit = 0; state = 'nothing-to-release' }); exit 0 }
         $c = Read-Claim $file
         if ($c -eq 'CORRUPT') { Write-Host (Emit @{ ok = $false; exit = 8; reason = 'claim 损坏，不代删' }); exit 8 }
         if ($c.holder -ne $Holder) { Write-Host (Emit @{ ok = $false; exit = 3; reason = 'not-owner'; holder = $c.holder }); exit 3 }

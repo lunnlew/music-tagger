@@ -153,6 +153,58 @@ Test-That 'merge gate does not consume a task slot' {
 }
 
 Write-Host ''
+Write-Host 'renew / release match by content, not by file name (#597)'
+# #597 的根因：renew / release 原先用 `claim-task-{Get-SafeId $Task}.json` 反推文件名。
+# 文件名规则一变（给 Get-SafeId 加哈希后缀就是一个例子），改之前写下的在途 claim
+# 就再也找不到 —— renew 一律 exit 3「claim 不存在」，而 status / list 照样列得出来。
+# 下面的用例把 claim 文件改成**任意名字**，模拟「命名算法变过」，
+# 若实现退回到按名反推，renew / release 会立刻红。
+Test-That 'renew succeeds when the claim file has a legacy name' {
+    Reset-Claims
+    Write-FakeClaim 'claim-task-legacy-no-hash.json' '#id1' 'h1' 1 999999
+    $r = Run @('-Action', 'renew', '-Kind', 'task', '-Task', '#id1', '-Holder', 'h1')
+    Assert-Equal 0 $r.code 'renew must find the claim by its content (was exit 3: claim 不存在)'
+    $j = $r.text | ConvertFrom-Json
+    Assert-Equal 'renewed' $j.state 'state'
+    # 心跳确实被推进（不是只 echo 成功）
+    $c = [System.IO.File]::ReadAllText((Join-Path $claimDir 'claim-task-legacy-no-hash.json')) | ConvertFrom-Json
+    $hb = [datetimeoffset]::Parse([string]$c.heartbeat)
+    Assert-Equal $true (([datetimeoffset](Get-Date) - $hb).TotalMinutes -lt 1) 'heartbeat must actually advance on disk'
+}
+Test-That 'renew is still refused for a non-owner under a legacy name' {
+    $r = Run @('-Action', 'renew', '-Kind', 'task', '-Task', '#id1', '-Holder', 'someone-else')
+    Assert-Equal 3 $r.code 'ownership is checked by content match too'
+}
+Test-That 'release succeeds when the claim file has a legacy name' {
+    $r = Run @('-Action', 'release', '-Kind', 'task', '-Task', '#id1', '-Holder', 'h1')
+    Assert-Equal 0 $r.code 'release must find the claim by its content'
+    $n = @(Get-ChildItem $claimDir -Filter 'claim-*.json').Count
+    Assert-Equal 0 $n 'the claim file is actually gone'
+}
+Test-That 'renew of a task that was never claimed -> exit 3' {
+    Reset-Claims
+    $r = Run @('-Action', 'renew', '-Kind', 'task', '-Task', '#never', '-Holder', 'h1')
+    Assert-Equal 3 $r.code 'unknown task'
+}
+Test-That 'renew of the merge gate needs no -Task -> exit 0' {
+    Reset-Claims
+    $null = Run @('-Action', 'acquire', '-Kind', 'merge', '-Holder', 'm1', '-MergeTtlMinutes', '10')
+    $r = Run @('-Action', 'renew', '-Kind', 'merge', '-Holder', 'm1', '-MergeTtlMinutes', '10')
+    Assert-Equal 0 $r.code 'merge gate is a singleton, so -Task is not required'
+}
+Test-That 'release of the merge gate needs no -Task -> exit 0' {
+    $r = Run @('-Action', 'release', '-Kind', 'merge', '-Holder', 'm1')
+    Assert-Equal 0 $r.code 'merge gate release'
+    Assert-Equal $false (Test-Path (Join-Path $claimDir 'claim-merge.json')) 'merge claim removed'
+}
+Test-That 'corrupt claim with no content match -> exit 8 (not a silent 3)' {
+    Reset-Claims
+    [System.IO.File]::WriteAllText((Join-Path $claimDir 'claim-task-broken.json'), '{broken', (New-Object System.Text.UTF8Encoding($false)))
+    $r = Run @('-Action', 'renew', '-Kind', 'task', '-Task', '#maybe-mine', '-Holder', 'h1')
+    Assert-Equal 8 $r.code 'cannot prove the claim is absent, so refuse to guess'
+}
+
+Write-Host ''
 Write-Host 'TTL / crash recovery (README 11.4)'
 Test-That 'expired task claim with dead pid is reaped' {
     Reset-Claims
@@ -173,6 +225,45 @@ Test-That 'merge gate TTL must NOT reap a live task claim' {
     $null = Run @('-Action', 'acquire', '-Kind', 'merge', '-Holder', 'm1', '-MergeTtlMinutes', '10')
     $n = @(Get-ChildItem $claimDir -Filter 'claim-task-live.json').Count
     Assert-Equal 1 $n 'live task claim must survive a merge-gate acquire (was 0: silent steal)'
+}
+
+Test-That 'renew targets its OWN task when two tasks are claimed (Slots=2 常态)' {
+    # 验证会话 CE1 抓到的存活变异：删掉 Find-ClaimFile 里的 task 比较、只比 kind，
+    # 上面那些用例仍然全绿 —— 因为每个 fixture 目录里最多只有 1 条 task claim，
+    # 「按 kind 匹配」与「按 kind+task 匹配」在测试下不可区分。
+    # 而真实用法里 2 条 task claim 并存是常态（Slots=2）：
+    # 只比 kind 时 renew '#b' 会命中 '#a' 的文件，把别人的心跳刷新、自己那条照旧过期
+    # 被 Remove-DeadClaims 回收 —— 正是 #597 要防的「以为续上了，其实被抢走」。
+    Reset-Claims
+    Write-FakeClaim 'claim-task-aa.json' '#a' 'h1' 30 999999
+    Write-FakeClaim 'claim-task-bb.json' '#b' 'h2' 30 999999
+    $r = Run @('-Action', 'renew', '-Kind', 'task', '-Task', '#b', '-Holder', 'h2')
+    Assert-Equal 0 $r.code 'renew #b by its owner'
+    $a = [System.IO.File]::ReadAllText((Join-Path $claimDir 'claim-task-aa.json')) | ConvertFrom-Json
+    $b = [System.IO.File]::ReadAllText((Join-Path $claimDir 'claim-task-bb.json')) | ConvertFrom-Json
+    $ageA = ([datetimeoffset](Get-Date) - [datetimeoffset]::Parse([string]$a.heartbeat)).TotalMinutes
+    $ageB = ([datetimeoffset](Get-Date) - [datetimeoffset]::Parse([string]$b.heartbeat)).TotalMinutes
+    Assert-Equal $true ($ageA -ge 29) ("renewing #b must NOT refresh #a's heartbeat (still {0:N1} min old)" -f $ageA)
+    Assert-Equal $true ($ageB -lt 1) ("renew must advance #b's own heartbeat ({0:N1} min old)" -f $ageB)
+}
+Test-That 'renew of another holder''s task is refused even though both files exist' {
+    $r = Run @('-Action', 'renew', '-Kind', 'task', '-Task', '#b', '-Holder', 'h1')
+    Assert-Equal 3 $r.code 'must report not-owner, not silently renew the other task'
+    $j = $r.text | ConvertFrom-Json
+    Assert-Equal 'not-owner' $j.reason 'reason names the ownership conflict'
+}
+Test-That 'release removes only its own task, leaving the sibling claim alone' {
+    $r = Run @('-Action', 'release', '-Kind', 'task', '-Task', '#a', '-Holder', 'h1')
+    Assert-Equal 0 $r.code 'release #a'
+    Assert-Equal $false (Test-Path (Join-Path $claimDir 'claim-task-aa.json')) '#a claim removed'
+    Assert-Equal $true (Test-Path (Join-Path $claimDir 'claim-task-bb.json')) '#b claim must survive (was: sibling deleted)'
+}
+Test-That 'release of a task without -Task is a usage error, not a no-op' {
+    Reset-Claims
+    Write-FakeClaim 'claim-task-cc.json' '#c' 'h1' 1 999999
+    $r = Run @('-Action', 'release', '-Kind', 'task', '-Holder', 'h1')
+    Assert-Equal 3 $r.code 'naming no task cannot locate a target'
+    Assert-Equal $true (Test-Path (Join-Path $claimDir 'claim-task-cc.json')) 'the claim is NOT deleted on an ambiguous release'
 }
 
 Write-Host ''
