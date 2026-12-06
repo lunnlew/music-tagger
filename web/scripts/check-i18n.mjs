@@ -2,7 +2,7 @@
 /**
  * i18n 守卫（界面重设计 V1 · S7）
  *
- * 两条规则：
+ * 三条规则：
  *
  * 1. **英文词典必须齐全**：源码里 t("中文") 的每个 key 都必须存在于
  *    dict.en.ts。缺一条 → 英文模式下那一处会露出中文（既不是中文界面，
@@ -14,12 +14,25 @@
  *    减少 = 通过并提示进度。
  *    这条是软失败（棘轮），因为存量有 1900 多处，一次清不完。
  *
+ * 3. **繁体词典必须齐全且真的是繁体**（#610）：`dict.zh-hant.ts` 要覆盖源码里
+ *    每个 t() 键，且译文不能再含「简体字形」。
+ *    缺条时 `t()` 会原样返回简体原文（`web/src/i18n/index.ts` 的 `?? key`），
+ *    界面切到「繁體中文」后那一处仍是简体——2026-12-06 实测 578 条缺、
+ *    513 处用户可见，占全部键的 49.7%。
+ *    判「是不是繁体」用仓库已装的 `zhconv` 做定点判定：把译文再转一次 `zh-Hant`，
+ *    结果必须等于译文本身。使用 `zh-Hant`（只换字形）而不是 `zh-TW`（还换台湾用词），
+ *    与既有 1127 条的写法一致——既有的每一条都满足这个定点性质。
+ *    这条是硬失败（存量已在同一个 PR 里补齐，不需要棘轮）。
+ *
  * 用法：node scripts/check-i18n.mjs          （CI / npm run check:i18n）
  *       node scripts/check-i18n.mjs --update （重新记录基线，只在有意保留存量时用）
  */
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { zhconv } from "zhconv";
+
+import { parseDictionary, zhHantOffenses } from "./lib/i18n-coverage.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SRC = path.join(HERE, "..", "src");
@@ -84,6 +97,15 @@ while ((m = keyRe.exec(enSrc))) enKeys.add(m[1]);
 
 const missingKeys = [...usedKeys.entries()].filter(([k]) => !enKeys.has(k));
 
+// ---------- 规则 3：繁体词典齐全且是繁体（#610） ----------
+// 词典里既有对象字面量、也有 `Object.assign(DICT, {…})` 追加块，两者都要读；
+// 解析与判定放在 lib 里，测试 import 同一份（否则测试只是守卫的第二份实现）。
+const zhHantDict = parseDictionary(
+  fs.readFileSync(path.join(SRC, "i18n", "dict.zh-hant.ts"), "utf8"),
+);
+const toHant = (text) => zhconv(text, "zh-Hant");
+const zhHant = zhHantOffenses(usedKeys, zhHantDict, toHant);
+
 // ---------- 规则 2：硬编码中文棘轮 ----------
 const baseline = fs.existsSync(BASE_FILE) ? JSON.parse(fs.readFileSync(BASE_FILE, "utf8")) : {};
 const update = process.argv.includes("--update");
@@ -111,6 +133,7 @@ if (update) {
 console.log(`i18n 守卫
   源码 t() 键：${usedKeys.size}
   英文词典：${enKeys.size}
+  繁体词典：${zhHantDict.size}
   硬编码中文：${totalNow} 处（基线 ${totalBase} 处）`);
 
 let failed = false;
@@ -120,6 +143,28 @@ if (missingKeys.length) {
   console.log(`\n✗ 英文词典缺 ${missingKeys.length} 条（英文模式会露出中文）：`);
   for (const [k, file] of missingKeys.slice(0, 30)) console.log(`    ${JSON.stringify(k)}  ← ${file}`);
   if (missingKeys.length > 30) console.log(`    …还有 ${missingKeys.length - 30} 条`);
+}
+
+if (zhHant.missing.length) {
+  failed = true;
+  console.log(
+    `\n✗ 繁体词典缺 ${zhHant.missing.length} 条（繁体模式会直接显示简体原文）：`,
+  );
+  for (const [k, file] of zhHant.missing.slice(0, 30)) console.log(`    ${JSON.stringify(k)}  ← ${file}`);
+  if (zhHant.missing.length > 30) console.log(`    …还有 ${zhHant.missing.length - 30} 条`);
+} else {
+  console.log("\n✓ 繁体词典覆盖源码全部 t() 键");
+}
+
+if (zhHant.notTraditional.length) {
+  failed = true;
+  console.log(
+    `\n✗ 繁体译文里还有简体字形（${zhHant.notTraditional.length} 条）：`,
+  );
+  for (const [k, v] of zhHant.notTraditional.slice(0, 30)) {
+    console.log(`    ${JSON.stringify(k)} → ${JSON.stringify(v)}  应为 ${JSON.stringify(toHant(v))}`);
+  }
+  if (zhHant.notTraditional.length > 30) console.log(`    …还有 ${zhHant.notTraditional.length - 30} 条`);
 }
 
 if (regressions.length) {

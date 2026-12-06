@@ -122,7 +122,10 @@ function oneItem(kind) {
 
 /**
  * 三种浏览视角 × 三种语言的界面文案（逐字钉死；改这里就等于改界面文案）。
- * zh-Hant 词典里没有这几条，t() 查不到时原样显示中文原文，所以与 zh-Hans 相同。
+ *
+ * zh-Hant 以前与 zh-Hans 逐字相同——不是因为翻译一样，而是**词典里根本没有这几条**，
+ * `t()` 查不到就原样返回简体原文（#610 记的就是这个现象，541 处 / 34 个文件）。
+ * 词条补齐后这里必须钉繁体，否则「繁体界面露出简体」会再次被测试当成正常。
  */
 const COPY = {
   "zh-Hans": {
@@ -150,25 +153,25 @@ const COPY = {
   },
   "zh-Hant": {
     artists: {
-      title: "按艺术家浏览",
-      placeholder: "搜索艺术家",
-      empty: "没有匹配的艺术家",
-      unit: "位艺术家",
-      hint: "点一位艺术家看他的曲目",
+      title: "按藝術家瀏覽",
+      placeholder: "搜索藝術家",
+      empty: "沒有匹配的藝術家",
+      unit: "位藝術家",
+      hint: "點一位藝術家看他的曲目",
     },
     albums: {
-      title: "按专辑浏览",
-      placeholder: "搜索专辑",
-      empty: "没有匹配的专辑",
-      unit: "张专辑",
-      hint: "点一张专辑看它的曲目",
+      title: "按專輯瀏覽",
+      placeholder: "搜索專輯",
+      empty: "沒有匹配的專輯",
+      unit: "張專輯",
+      hint: "點一張專輯看它的曲目",
     },
     folders: {
-      title: "按文件夹浏览",
-      placeholder: "搜索文件夹",
-      empty: "没有匹配的文件夹",
-      unit: "个文件夹",
-      hint: "点一个文件夹看里面的曲目",
+      title: "按文件夾瀏覽",
+      placeholder: "搜索文件夾",
+      empty: "沒有匹配的文件夾",
+      unit: "個文件夾",
+      hint: "點一個文件夾看裡面的曲目",
     },
   },
   en: {
