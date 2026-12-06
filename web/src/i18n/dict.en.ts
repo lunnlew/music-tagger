@@ -2029,3 +2029,41 @@ Object.assign(EN, {
 Object.assign(EN, {
   "级别必须是 L0-L3（留空 = 跟随全局）": "Level must be L0-L3 (leave empty to follow the global setting)",
 });
+
+/**
+ * #610 追加：字段标签表与标签收集器里的键。
+ *
+ * 这些值不在字面量 t(键) 里，而是写在数据表里（`{ disc_no: "碟号" }`、
+ * `["disc_no", "碟号"]`）或用位置实参交给标签收集器（`push("已补", ...)`），
+ * 之后由 t(FIELD_LABEL[x] ?? x) / t(r.label) 渲染。漏了它们，繁体与英文界面
+ * 会直接显示简体中文——正是曲库右栏、历史页版本对比、任务中心那几处。
+ */
+Object.assign(EN, {
+  "调优": "Tuning",
+  "轨号": "Track no.",
+  "歌曲": "Song",
+  "歌手": "Artist",
+  "已补": "Filled",
+  "重复目录": "Duplicate folder",
+  "作用于所有非空文本字段": "Applies to every non-empty text field",
+  "查找": "Find",
+  "替换为": "Replace with",
+  "值": "Value",
+  "每首都会生成一条版本记录，可回退。只补**空**字段，不覆盖已有值。": "Each track gets its own version record and can be reverted. Only **empty** fields are filled; existing values are never overwritten.",
+  "碟号": "Disc no.",
+  "发行编号": "Catalog no.",
+  "条码": "Barcode",
+  "文字": "Text",
+  "介质": "Medium",
+  "调号": "Key",
+  "总碟数": "Total discs",
+  "总曲目数": "Total tracks",
+  "发行日期": "Release date",
+  "发行地区": "Release country",
+  "风格": "Genre",
+  "外部 id": "External id",
+  "标签": "Tags",
+  "其它": "Other",
+  "L3 批量写": "L3 batch write",
+  "当前离线": "Offline",
+});

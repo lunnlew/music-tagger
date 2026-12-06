@@ -52,6 +52,7 @@ import {
   parseDictionary,
   zhHantOffenses,
 } from "./lib/i18n-coverage.mjs";
+import { collectUiChineseLiterals } from "./lib/i18n-ast.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SRC = path.join(HERE, "..", "src");
@@ -115,12 +116,19 @@ const zhHantDict = parseDictionary(
 );
 const toHant = (text) => zhconv(text, "zh-Hant");
 
-// 键集 = 字面量键 ∪ 英文词典键 ∪ 数据表字面量键
+// 键集 = 字面量键 ∪ 英文词典键 ∪ 数据表字面量键 ∪ AST 扫出的界面字面量键
 const registry = new Map(enDict);
 for (const [k, file] of literalKeys) if (!registry.has(k)) registry.set(k, file);
 const tProps = collectTranslatedProps(sources);
 for (const [k, file] of collectDataTableKeys(sources, tProps)) {
   if (!registry.has(k)) registry.set(k, file);
+}
+// AST 那一路不看「属性名叫什么」，只看语法位置：字段标签表 `{ disc_no: "碟号" }`、
+// 元组表 `["disc_no", "碟号"]`、标签收集器实参 `push("已补", …)` 都能收到。
+// 按属性名枚举的上一版漏掉了这三类，反例「往 TrackPage 的 FIELD_LABEL 塞一个
+// 缺条键」能静默通过（2026-12-07 第 2 轮验证）。
+for (const { key, file } of collectUiChineseLiterals(SRC)) {
+  if (!registry.has(key)) registry.set(key, file);
 }
 
 const zhHant = zhHantOffenses(registry, zhHantDict, toHant);

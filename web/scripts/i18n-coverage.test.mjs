@@ -14,6 +14,7 @@ import {
   parseDictionary,
   zhHantOffenses,
 } from "./lib/i18n-coverage.mjs";
+import { collectUiChineseLiterals } from "./lib/i18n-ast.mjs";
 
 /**
  * 繁体覆盖守卫（#610）的行为测试。
@@ -216,4 +217,61 @@ test("整本繁体词典没有简体条目（含暂时没用到的）", () => {
     [],
     `繁体词典里躺着 ${bad.length} 条简体译文`,
   );
+});
+
+// ---------- 4. 独立 oracle：不复用守卫的键集装配 ----------
+
+/**
+ * 上一版守卫的盲区在「键集怎么算」——它按属性名枚举已知写法，
+ * 于是字段标签表（`{ disc_no: "碟号" }` 被 `t(FIELD_LABEL[x] ?? x)` 渲染）
+ * 整类漏收。如果这条断言也用守卫的 `lib` 装配键集，它就会跟着一起绿，
+ * 等于把盲区复制一份。所以这里**直接用运行时词典对象**（import 真模块，
+ * 不是正则解析文本）+ AST 扫出来的字面量做差集，与守卫的实现互不依赖。
+ */
+test("独立 oracle：AST 扫出的界面中文字面量，两本词典都必须收录", async () => {
+  const { EN } = await import("../src/i18n/dict.en.ts");
+  const { ZH_HANT } = await import("../src/i18n/dict.zh-hant.ts");
+
+  const literals = collectUiChineseLiterals(SRC);
+  const keys = [...new Set(literals.map((r) => r.key))];
+
+  const where = (key) => {
+    const hit = literals.find((r) => r.key === key);
+    return hit ? `${hit.file}:${hit.line}` : "?";
+  };
+
+  const missingEn = keys.filter((k) => !(k in EN));
+  assert.deepEqual(
+    missingEn.map((k) => `${where(k)}: ${k}`),
+    [],
+    `英文词典缺 ${missingEn.length} 条界面文案（英文界面会露出中文）`,
+  );
+
+  const missingZh = keys.filter((k) => !(k in ZH_HANT));
+  assert.deepEqual(
+    missingZh.map((k) => `${where(k)}: ${k}`),
+    [],
+    `繁体词典缺 ${missingZh.length} 条界面文案（繁体界面会露出简体）`,
+  );
+
+  // 译文也必须是繁体：有键但值是简体，界面照样显示简体
+  const notTrad = keys.filter((k) => k in ZH_HANT && !isTraditional(ZH_HANT[k], toHant));
+  assert.deepEqual(
+    notTrad.map((k) => `${where(k)}: ${k} → ${ZH_HANT[k]}`),
+    [],
+    `${notTrad.length} 条界面文案的繁体的译文仍是简体字形`,
+  );
+});
+
+test("AST 收集覆盖「字段标签表」与「标签收集器」两种形态", async () => {
+  const keys = new Set(collectUiChineseLiterals(SRC).map((r) => r.key));
+  // 字段标签表：{ disc_no: "碟号" }，渲染处是 t(FIELD_LABEL[x] ?? x)
+  assert.equal(keys.has("碟号"), true, "扩展字段表里的「碟号」没被收到");
+  assert.equal(keys.has("发行日期"), true, "扩展字段表里的「发行日期」没被收到");
+  // 元组表：[["track_no", "轨号"]]
+  assert.equal(keys.has("轨号"), true, "历史页版本对比的「轨号」没被收到");
+  // 标签收集器实参：push("已补", "applied")
+  assert.equal(keys.has("已补"), true, "任务中心的「已补」没被收到");
+  // 假数据不该进来：mockTracks.ts 的示例曲名不是界面文案
+  assert.equal(keys.has("晴天"), false, "假数据里的示例曲名不该算界面文案");
 });
