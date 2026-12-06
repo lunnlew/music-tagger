@@ -12,11 +12,63 @@ import path from "node:path";
 import type { TestApi } from "../helpers/api";
 import { tid } from "../helpers/selectors";
 
+/**
+ * 预览统计条的口径 oracle：直接用**同一次预演**的 API 结果算出来。
+ *
+ * 预演是**全局**的（`plan_organize` 不按库过滤），同一台 e2e 服务端上还留着别的
+ * 用例建的曲目，所以不能把「冲突 0 首」写死——写死的数字会因为别人的夹具而假红。
+ * 这里断言的是「界面上那几个数字 == 这次预演的真实分布」。
+ *
+ * 但只有这一步还不够：读数会**过时**。界面自己也发一次预演请求，若在它之后
+ * 库里又多了曲目（复用服务端上很常见），拿早先那次预演去比就会假红。所以下面的
+ * `expectUiCountsMatchPlan` 是「重新取一次预演 → 再比界面」，并包在 `expect.poll`
+ * 里等它收敛。
+ */
+function planCounts(rows: PlanRow[]) {
+  const movable = rows.filter((r) => r.status === "ok").length;
+  const conflict = rows.filter((r) => r.status === "skip-exists" || r.status === "skip-conflict").length;
+  return { movable, conflict, skipped: rows.length - movable - conflict };
+}
+
+/**
+ * 统计条必须和「此刻」的真实预演分布一致。
+ *
+ * 为什么用 poll：预演是全局的，复用服务端上别处随时可能建/删曲目；界面数字与
+ * API 读数之间只要有先后差，直接 `toHaveText` 就会假红。收敛判据是「两者相等」，
+ * 不是「等于某个常量」——所以残留曲目多少都不影响结论。
+ *
+ * 返回字符串而不是布尔：超时信息里能直接看到两边各自的数字（排障用）。
+ */
+async function expectUiCountsMatchPlan(api: TestApi, page: import("playwright").Page, template: string) {
+  await expect
+    .poll(
+      async () => {
+        const fresh = await writeApi<Plan>(api, "/api/organize/plan", "POST", { template });
+        const want = planCounts(fresh.rows);
+        const uiConflict = (await tid(page, "org-conflict-count").innerText()).trim();
+        const uiMovable = (await tid(page, "org-move-count").innerText()).trim();
+        return `冲突 ${uiConflict}/${want.conflict} 可移动 ${uiMovable}/${want.movable}`;
+      },
+      { timeout: 20_000, intervals: [300, 600, 1000] },
+    )
+    .toMatch(/^冲突 (\d+)\/\1 可移动 (\d+)\/\2$/);
+}
+
 type TrackRow = { id: number; rel_path: string; title: string | null };
 type PatchResult = { outcome: string; version_id: number | null; fields: number };
 type Versions = { items: { id: number; tags: Record<string, unknown> }[] };
 type PlanRow = { track_id: number; old_rel: string; new_rel: string; status: string };
 type Plan = { rows: PlanRow[]; ok: number };
+
+/**
+ * MUSIC_DIR 是**服务端**看到的路径（服务端可能跑在容器里，默认 `/music`）。
+ * 用例自己要复制/删除夹具文件时用宿主侧路径：本机把服务端挂在容器里时两者不同，
+ * 由 `MT_TEST_MUSIC_HOST_DIR` 指明；同机裸跑时缺省等于 `MUSIC_DIR`。
+ *
+ * 为什么必须区分：`base_dir` 要传给服务端（容器路径），而 `fs.copyFileSync`
+ * 是 Playwright 进程（宿主）在跑。用同一个字符串，必然一边失败。
+ */
+const HOST_MUSIC_DIR = process.env.MT_TEST_MUSIC_HOST_DIR || MUSIC_DIR;
 
 async function writeApi<T>(api: TestApi, path: string, method: "POST" | "PUT" | "DELETE", data?: unknown): Promise<T> {  return api.request<T>(path, method, data);
 }
@@ -98,8 +150,8 @@ async function patchOrganizeFields(
 test.describe("#498 整理默认模板", () => {
   test("[OL-19:default-template-no-disc-dash] 默认模板不给无碟号曲目生成 `-01` 前缀", async ({ page, api }) => {
     const unique = `e2e-nodisc-${Date.now()}.flac`;
-    const uniquePath = path.join(MUSIC_DIR, unique);
-    fs.copyFileSync(path.join(MUSIC_DIR, "alpha01.flac"), uniquePath);
+    const uniquePath = path.join(HOST_MUSIC_DIR, unique);
+    fs.copyFileSync(path.join(HOST_MUSIC_DIR, "alpha01.flac"), uniquePath);
 
     const lib = await writeApi<{ id: number }>(api, "/api/libraries", "POST", {
       name: `e2e-nodisc-${Date.now()}`,
@@ -185,28 +237,123 @@ test.describe("Iter 3 历史回退与整理 [OL-15][OL-19]", () => {
     }
   });
 
-  test("[OL-19:conflict-skip] 预览显示目标已存在的冲突行，默认策略为跳过", async ({ page, api }) => {
-    const { lib, track } = await createScannedLibrary(api);
-    try {
-      // 整理预演只含「有当前标签版本」的曲目，且缺字段会落 skip-missing-field；
-      // 先补全三字段，再让目标名与夹具里已存在的文件同名。
-      const full = await patchFullTags(api, track, track.title ?? "alpha01");
-      const ext = track.rel_path.split(".").pop() ?? "flac";
-      const template = `{title}.${ext}`;
-      const plan = await writeApi<Plan>(api, "/api/organize/plan", "POST", { template });
-      const row = plan.rows.find((r) => r.track_id === track.id);
-      expect(row?.status, `目标 ${full.title}.${ext} 已存在应判冲突`).toBe("skip-exists");
+  /**
+   * #518 第 1 条：模板算出的目标**就是当前路径**时，不是冲突而是「已就位」。
+   *
+   * 旧断言写的是 `skip-exists`：那时 organize 只按「目标路径在磁盘上存在」判冲突，
+   * 于是「已经在这个位置」的曲目被当成冲突，用户看到「N 首冲突、0 首将移动」，
+   * 执行后又被 `apply_organize` 判 `skip-in-place`——预览与执行两套口径（#483 现象）。
+   * #514-3 已把口径改成 skip-in-place，这里把预览侧也钉住：状态是 skip-in-place、
+   * 徽标「已就位」、且**不计入冲突数**。
+   *
+   * 用唯一文件名复制一份夹具：预演是全局的，若用 alpha01.flac 这类公共文件，
+   * 别的库残留的同名曲目会把这一行挤成 skip-conflict（同一 (库根, 目标) 组内只留一首）。
+   */
+  test("[OL-19:in-place-preview] 目标即当前路径的曲目显示「已就位」，不算冲突", async ({ page, api }) => {
+    const stamp = `${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    const rel = `e2e-org-inplace-${stamp}.flac`;
+    const abs = path.join(HOST_MUSIC_DIR, rel);
+    fs.copyFileSync(path.join(HOST_MUSIC_DIR, "alpha01.flac"), abs);
 
+    const lib = await writeApi<{ id: number }>(api, "/api/libraries", "POST", {
+      name: `e2e-orginplace-${stamp}`,
+      base_dir: MUSIC_DIR,
+    });
+    let track: TrackRow | undefined;
+    try {
+      const scan = await writeApi<{ job_id?: number }>(api, "/api/scan", "POST", { library_id: lib.id });
+      await expect
+        .poll(async () => (await api.job(scan.job_id!)).status, { timeout: 60_000, intervals: [300, 600, 1000] })
+        .toBe("done");
+      const list = await api.get<{ items: TrackRow[] }>(`/api/tracks?library_id=${lib.id}&limit=50`);
+      track = list.items.find((t) => t.rel_path === rel);
+      expect(track, `扫描应收录 ${rel}`).toBeTruthy();
+
+      // 标题就是文件名主干 ⇒ 模板 `{title}.flac` 算出的目标 == 当前 rel_path
+      const stem = rel.replace(/\.flac$/, "");
+      await patchFullTags(api, track!, stem);
+
+      const template = `{title}.flac`;
+      const plan = await writeApi<Plan>(api, "/api/organize/plan", "POST", { template });
+      const row = plan.rows.find((r) => r.track_id === track!.id);
+      expect(row, `预演里应有 ${rel} 这一行`).toBeTruthy();
+      // 前置条件：目标与当前路径相同（否则这条用例测的不是「已就位」）
+      expect(row!.new_rel, "本用例要求目标路径等于当前路径").toBe(rel);
+      expect(row!.old_rel).toBe(rel);
+      expect(row!.status, `目标就是当前路径，应判已就位而不是冲突`).toBe("skip-in-place");
+
+      const trackId = track!.id;
       await page.addInitScript((id) => localStorage.setItem("mt.library", String(id)), lib.id);
       await page.goto("/organize");
       await tid(page, "app-shell").waitFor({ state: "visible" });
       await tid(page, "org-template").fill(template);
-      await expect(tid(page, `org-preview-row-${track.id}`)).toBeVisible();
-      await expect(tid(page, `org-preview-status-${track.id}`)).toBeVisible();
+      await expect(tid(page, `org-preview-row-${trackId}`)).toBeVisible();
+      // 徽标说的是「已就位」，不是「冲突」
+      await expect(tid(page, `org-preview-status-${trackId}`)).toHaveText("已就位");
       await expect(tid(page, "org-strategy")).toHaveValue("skip");
-      await expect(tid(page, "org-conflict-count")).toBeVisible();
+      // 统计条与「此刻」的真实预演分布一致 ⇒ 这一行落在「跳过」，没被算进「冲突」
+      await expectUiCountsMatchPlan(api, page, template);
     } finally {
       await dropLibrary(api, lib.id);
+      if (fs.existsSync(abs)) fs.rmSync(abs, { force: true });
+    }
+  });
+
+  /**
+   * 与上一条互补：目标路径**不等于**当前路径，但那个文件已经存在 —— 这才是真冲突。
+   *
+   * 保留这条是为了不让「已就位」的口径把真冲突一起吃掉：若把判据写成
+   * 「只要目标在磁盘上存在就算已就位」，这条会红。
+   */
+  test("[OL-19:conflict-preview] 目标路径不同但文件已存在，仍判冲突并默认跳过", async ({ page, api }) => {
+    // 独占两个文件名，避免与其它用例抢同一个目标
+    const stamp = `${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    const srcRel = `e2e-org-src-${stamp}.flac`;
+    const takenRel = `e2e-org-taken-${stamp}.flac`;
+    const srcPath = path.join(HOST_MUSIC_DIR, srcRel);
+    const takenPath = path.join(HOST_MUSIC_DIR, takenRel);
+    fs.copyFileSync(path.join(HOST_MUSIC_DIR, "alpha01.flac"), srcPath);
+    // 目标文件先占位（内容无关，只要在磁盘上存在）
+    fs.copyFileSync(path.join(HOST_MUSIC_DIR, "alpha01.flac"), takenPath);
+
+    const lib = await writeApi<{ id: number }>(api, "/api/libraries", "POST", {
+      name: `e2e-orgexists-${stamp}`,
+      base_dir: MUSIC_DIR,
+    });
+    let track: TrackRow | undefined;
+    try {
+      const scan = await writeApi<{ job_id?: number }>(api, "/api/scan", "POST", { library_id: lib.id });
+      await expect
+        .poll(async () => (await api.job(scan.job_id!)).status, { timeout: 60_000, intervals: [300, 600, 1000] })
+        .toBe("done");
+      const list = await api.get<{ items: TrackRow[] }>(`/api/tracks?library_id=${lib.id}&limit=50`);
+      track = list.items.find((t) => t.rel_path === srcRel);
+      expect(track, `扫描应收录 ${srcRel}`).toBeTruthy();
+
+      // 标题改成「已被占用」的那个名字 ⇒ 目标 = takenRel ≠ 当前 srcRel
+      const takenStem = takenRel.replace(/\.flac$/, "");
+      await patchFullTags(api, track!, takenStem);
+
+      const template = `{title}.flac`;
+      const plan = await writeApi<Plan>(api, "/api/organize/plan", "POST", { template });
+      const row = plan.rows.find((r) => r.track_id === track!.id);
+      expect(row, `预演里应有 ${srcRel} 这一行`).toBeTruthy();
+      expect(row!.old_rel).toBe(srcRel);
+      expect(row!.new_rel, "目标应是被占用的那个文件").toBe(takenRel);
+      expect(row!.status, `目标 ${takenRel} 已存在且不等于当前路径，应判冲突`).toBe("skip-exists");
+
+      const trackId = track!.id;
+      await page.addInitScript((id) => localStorage.setItem("mt.library", String(id)), lib.id);
+      await page.goto("/organize");
+      await tid(page, "app-shell").waitFor({ state: "visible" });
+      await tid(page, "org-template").fill(template);
+      await expect(tid(page, `org-preview-row-${trackId}`)).toBeVisible();
+      await expect(tid(page, `org-preview-status-${trackId}`)).toHaveText("冲突");
+      await expect(tid(page, "org-strategy")).toHaveValue("skip");
+      await expectUiCountsMatchPlan(api, page, template);
+    } finally {
+      await dropLibrary(api, lib.id);
+      for (const p of [srcPath, takenPath]) if (fs.existsSync(p)) fs.rmSync(p, { force: true });
     }
   });
 
@@ -215,8 +362,8 @@ test.describe("Iter 3 历史回退与整理 [OL-15][OL-19]", () => {
     // 别的库的同名 track 会先被移动、抢走源文件。这里复制一份**唯一文件名**，
     // 保证只有本用例的 track 引用它（MUSIC_DIR 是 disposable 副本）。
     const unique = `e2e-org-unique-${Date.now()}.flac`;
-    const uniquePath = path.join(MUSIC_DIR, unique);
-    fs.copyFileSync(path.join(MUSIC_DIR, "alpha01.flac"), uniquePath);
+    const uniquePath = path.join(HOST_MUSIC_DIR, unique);
+    fs.copyFileSync(path.join(HOST_MUSIC_DIR, "alpha01.flac"), uniquePath);
 
     const lib = await writeApi<{ id: number }>(api, "/api/libraries", "POST", {
       name: `e2e-org-${Date.now()}`,
@@ -260,7 +407,7 @@ test.describe("Iter 3 历史回退与整理 [OL-15][OL-19]", () => {
       if (fs.existsSync(uniquePath)) fs.rmSync(uniquePath, { force: true });
       else if (track) {
         const now = await api.get<{ track: TrackRow }>(`/api/tracks/${track.id}`).catch(() => null);
-        if (now?.track.rel_path) fs.rmSync(path.join(MUSIC_DIR, now.track.rel_path), { force: true });
+        if (now?.track.rel_path) fs.rmSync(path.join(HOST_MUSIC_DIR, now.track.rel_path), { force: true });
       }
     }
   });
