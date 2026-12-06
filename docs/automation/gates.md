@@ -134,6 +134,30 @@ PR 前由 `subagent`（全新上下文）按 [`verification.md`](./verification.
 
 任何一道不绿，就不合并、不开 PR。**不许"先合并后补"。**
 
+### 3.1 合并前的机械拦截：`merge-guard.ps1`
+
+**在 `gh pr merge` 之前**必须跑一次（#630）：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\merge-guard.ps1 -Pr <n>
+# exit 0 = 放行；exit 1 = 拒绝（Closes 指向 needs-decision）；exit 2 = 读取/用法错误
+```
+
+它读 `gh pr view <n> --json closingIssuesReferences`——GitHub 自己算出的「合并时会关闭哪些单」，
+再逐个查标签：目标带 `needs-decision` 就拒绝合并。
+
+**不要**改成自己解析 PR body：2026-12-07 两轮验证实测正则与 GitHub 真实解析在两个方向都不一致
+（`the same fix #193437 made for …` 不关却被当关闭；`Fixes OWNER/REPO#N` 会关却抽不到；
+列表前缀 `- This PR fixes … fixes #N` 会关却漏）。「会不会关」是 GitHub 的判定。
+
+原因：GitHub 的关闭关键字在合并瞬间生效、不需要人答复，而裁决单必须由人选一个选项；
+同一张单（#621）已被这样误关两次（PR #625 / #629）。
+
+- 非 0 **一律不得合并**（exit 2 也不许当成"没问题"放过）。
+- 引用裁决单用 `Refs #N`。
+- 自测：`powershell -NoProfile -ExecutionPolicy Bypass -File scripts\merge-guard.test.ps1`
+  （离线夹具，不碰真实 issue）。
+
 ## 4. rebase 后重验什么（不是全量重跑）
 
 并行任务合并前若 `origin/main` 已推进，必须 rebase（README §12.1）。

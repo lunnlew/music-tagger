@@ -97,9 +97,33 @@
 预检
  → 阶段 0   清理残留 worktree / 分支（§13）
  → 阶段 0.5 老单稽核（§8.1）—— 不需任务槽位
- → 阶段 1   合并已验证的 open PR（需合并闸，短持有）
+ → 阶段 1   合并已验证的 open PR（先跑 merge-guard，再拿合并闸，短持有）
  → 阶段 2   取件 → 写码 → 门禁 → 验证 → 合并 → 复验
 ```
+
+**合并前必须先跑 `scripts\merge-guard.ps1`（#630）**：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\merge-guard.ps1 -Pr <n>
+# exit 0 = 放行；exit 1 = 拒绝；exit 2 = 读取/用法错误（同样不得继续合并）
+```
+
+它读的是 **`gh pr view <n> --json closingIssuesReferences`** —— 即 GitHub 自己算出的
+「这个 PR 合并时**会关闭**哪些单」，再逐个查目标标签：
+**只要目标带 `needs-decision` 就拒绝合并**。
+
+为什么不自己解析 PR body：2026-12-07 两轮验证实测，正则与 GitHub 的真实解析在两个方向都不一致 ——
+`the same fix #193437 made for …`（home-assistant/core PR #196773）GitHub 不关、正则当关闭；
+`Fixes OWNER/REPO#N`、`Fixes https://github.com/o/r/issues/N` GitHub 会关、正则抽不到；
+`- This PR fixes or closes issue: fixes #195415`（列表前缀）GitHub 会关、锚行首会漏。
+「会不会关」是 GitHub 的判定，不该由门禁猜。
+
+GitHub 的关闭关键字在合并瞬间生效、不需要任何人答复，而裁决单（§10）的意义正是「必须由人选一个选项」——
+同一张裁决单（#621）已经因此被误关两次（PR #625 / #629），第二次就发生在人工提醒之后。
+
+写 PR body 时引用裁决单请用 **`Refs #N`**（不触发关键字关闭），不要用 `Closes`。
+
+写 PR body 时引用裁决单请用 **`Refs #N`**（不触发关键字关闭），不要用 `Closes`。
 
 **并行 2 个任务**：写码可并行（不同 worktree、不同 Docker 卷），**合并必须串行**。
 验证**不因并行而放宽**：每个任务各跑一个全新验证会话。
@@ -135,6 +159,8 @@
 - Fingerprint：`bug:<file>:<症状>` / `test:<crate>:<test>` / `review:<file>:<类别>`。
 - 建单前按 fingerprint 查重：`gh issue list --state all --label auto-detected --json number,title,state,body`。
 - **残余单正文第一段必须写「父单 #N」。**
+- **`needs-decision` 单永远不要写进 PR body 的 `Closes` / `Fixes` / `Resolves`**（用 `Refs #N`）。
+  这条**不靠自觉**：合并前由 `scripts\merge-guard.ps1` 机械拦截（§5）。
 
 ### 8.1 何时关（含老单稽核）
 
