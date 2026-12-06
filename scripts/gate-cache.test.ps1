@@ -1,0 +1,363 @@
+﻿# 门禁缓存的行为测试。
+#
+# 为什么必须有：`gate-cache.ps1` 的正确性决定「敢不敢少跑检查」。它一旦骗人
+# （缓存了不该缓存的结果、或脏工作树也复用），就会让未验证的代码进主线 ——
+# 这比"慢"严重得多。所以缓存键的每个成分都要单独钉住。
+#
+# 这是行为测试：调 gate-cache.ps1 子进程，断言退出码与 JSON 输出，不读它的源码文本。
+#
+# Run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\gate-cache.test.ps1
+# Exit: 0 = 全过，1 = 有失败
+
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+
+$scriptPath = Join-Path $PSScriptRoot 'gate-cache.ps1'
+if (-not (Test-Path $scriptPath)) { Write-Host 'gate-cache.ps1 not found next to this test'; exit 1 }
+
+# 独立的临时 git 仓库：缓存目录落在它的 artifacts/ 下，绝不碰真实仓库。
+$sandbox = Join-Path ([System.IO.Path]::GetTempPath()) ('gc-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+New-Item -ItemType Directory -Force -Path $sandbox | Out-Null
+
+$script:passed = 0
+$script:failed = 0
+$script:failures = @()
+
+function Invoke-Git([string[]]$a) {
+    Push-Location $sandbox
+    try { & git @a 2>&1 | Out-Null; return $LASTEXITCODE } finally { Pop-Location }
+}
+function Run([string[]]$a) {
+    # 必须用 ProcessStartInfo 的 --% 等价方式：`& powershell ... 2>&1` 之后
+    # `$LASTEXITCODE` 会被外层语句覆盖，导致断言拿到错误的退出码。
+    # 这里用 .NET 进程对象直接取 ExitCode，不受 PowerShell 语句影响。
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = 'powershell.exe'
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+    # PS 5.1 没有 ArgumentList，用 Arguments 拼（每个参数加引号并转义）
+    $esc = { param($s) '"' + ($s -replace '"','\"') + '"' }
+    $argStr = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (& $esc $scriptPath), '-Repo', (& $esc $sandbox)) + ($a | ForEach-Object { & $esc $_ })
+    $psi.Arguments = ($argStr -join ' ')
+    $p = [System.Diagnostics.Process]::Start($psi)
+    $stdout = $p.StandardOutput.ReadToEnd()
+    $stderr = $p.StandardError.ReadToEnd()
+    $p.WaitForExit()
+    return @{ code = $p.ExitCode; text = $stdout.Trim(); err = $stderr.Trim() }
+}
+function Test-That([string]$name, [scriptblock]$body) {
+    try { $null = & $body } catch {
+        $script:failed++
+        $script:failures += ("{0} -> {1}" -f $name, $_.Exception.Message)
+        Write-Host ("  FAIL  {0}  ({1})" -f $name, $_.Exception.Message)
+    }
+}
+function Assert-Equal($expected, $actual, [string]$what) {
+    if ($expected -ne $actual) { throw ("{0}: expected {1}, got {2}" -f $what, $expected, $actual) }
+    $script:passed++; Write-Host ("  ok    {0}" -f $what)
+}
+
+Write-Host 'gate-cache behaviour tests'
+Write-Host ('  isolated repo: ' + $sandbox)
+Write-Host ''
+
+# 建仓库：**必须干净**才能进缓存分支
+Invoke-Git @('init', '-q')
+Invoke-Git @('config', 'user.email', 't@t')
+Invoke-Git @('config', 'user.name', 't')
+[System.IO.File]::WriteAllText((Join-Path $sandbox 'a.txt'), 'x', (New-Object System.Text.UTF8Encoding($false)))
+Invoke-Git @('add', 'a.txt')
+Invoke-Git @('commit', '-q', '-m', 'init')
+
+Write-Host 'clean tree: 缓存生效'
+Test-That 'first run executes and caches' {
+    $r = Run @('-Action', 'run', '-Name', 'smoke', '-Command', 'cmd /c echo one')
+    Assert-Equal 0 $r.code 'exit 0'
+    $j = $r.text | ConvertFrom-Json
+    Assert-Equal 'ran' $j.state 'first call executed'
+    Assert-Equal $true $j.ok 'ok true'
+}
+Test-That 'second run hits the cache (does NOT execute again)' {
+    $r = Run @('-Action', 'run', '-Name', 'smoke', '-Command', 'cmd /c echo one')
+    $j = $r.text | ConvertFrom-Json
+    Assert-Equal 'cache-hit' $j.state 'same sha + same name must reuse'
+    Assert-Equal 0 $r.code 'exit still 0'
+}
+Test-That 'a failing check caches its failure and replays the same exit code' {
+    $r1 = Run @('-Action', 'run', '-Name', 'fail', '-Command', 'cmd /c exit 7')
+    Assert-Equal 7 $r1.code 'failure exit code must be passed through'
+    $r2 = Run @('-Action', 'run', '-Name', 'fail', '-Command', 'cmd /c exit 7')
+    Assert-Equal 7 $r2.code 'cached failure must still report 7'
+    $j = $r2.text | ConvertFrom-Json
+    Assert-Equal 'cache-hit' $j.state 'failure is cached too (so we do not rerun it all day)'
+}
+Test-That 'different names do not share a cache entry' {
+    $r = Run @('-Action', 'run', '-Name', 'other', '-Command', 'cmd /c exit 0')
+    $j = $r.text | ConvertFrom-Json
+    Assert-Equal 'ran' $j.state 'a different check name must execute'
+}
+Test-That 'different volumes do not share a cache entry' {
+    $r1 = Run @('-Action', 'run', '-Name', 'ctest', '-Volume', 'mt-target-a', '-Command', 'cmd /c exit 0')
+    $j1 = $r1.text | ConvertFrom-Json
+    Assert-Equal 'ran' $j1.state 'volume A executes'
+    $r2 = Run @('-Action', 'run', '-Name', 'ctest', '-Volume', 'mt-target-b', '-Command', 'cmd /c exit 0')
+    $j2 = $r2.text | ConvertFrom-Json
+    Assert-Equal 'ran' $j2.state 'volume B must NOT reuse volume A result (warm-volume false reds are real)'
+}
+
+Write-Host ''
+Write-Host 'dirty tree: 绝不缓存'
+Test-That 'dirty working tree is never cached' {
+    [System.IO.File]::WriteAllText((Join-Path $sandbox 'a.txt'), 'changed', (New-Object System.Text.UTF8Encoding($false)))
+    $r = Run @('-Action', 'run', '-Name', 'dirty', '-Command', 'cmd /c exit 0')
+    $j = $r.text | ConvertFrom-Json
+    Assert-Equal 'ran' $j.state 'dirty tree executes'
+    Assert-Equal $false ($j.note -like '*已缓存*') 'must announce it did not cache'
+    # 第二次仍然要真跑
+    $r2 = Run @('-Action', 'run', '-Name', 'dirty', '-Command', 'cmd /c exit 0')
+    $j2 = $r2.text | ConvertFrom-Json
+    Assert-Equal 'ran' $j2.state 'dirty tree must not reuse cache (same sha, different content)'
+}
+
+Write-Host ''
+Write-Host 'clear / show'
+Test-That 'clear removes cached entries' {
+    $before = Run @('-Action', 'show')
+    $b = $before.text | ConvertFrom-Json
+    Assert-Equal $true ($b.total -gt 0) 'there is something to clear'
+    $r = Run @('-Action', 'clear')
+    Assert-Equal 0 $r.code 'clear exit'
+    $after = Run @('-Action', 'show')
+    $a = $after.text | ConvertFrom-Json
+    Assert-Equal 0 $a.total 'cache is empty after clear'
+}
+
+Write-Host ''
+Write-Host 'new commit invalidates cache'
+# 变异测试抓到的缺口（2026-12-07）：去掉「$hit.sha -eq $head.Sha」这层校验后套件仍全绿。
+# 原因是缓存**文件名**里已经带了 sha8，所以常规路径下少这层判断也读不到别人的条目。
+# 但它不是冗余的：sha8 只是前 8 位，理论上会碰撞；而「读到另一个 commit 的结果」
+# 是这类缓存最危险的失效方式（代码变了却复用旧结论）。这里直接写一个
+# sha8 相同、完整 sha 不同的条目，钉住「必须再比完整 sha」。
+Test-That 'an entry with the same sha8 prefix but a different full sha is NOT reused' {
+    # 必须先把树恢复干净：上一个用例把 a.txt 改脏了，脏树按设计不写缓存。
+    Invoke-Git @('checkout', '--', 'a.txt')
+    $r0 = Run @('-Action', 'run', '-Name', 'clash', '-Command', 'cmd /c exit 0')
+    Assert-Equal 0 $r0.code 'baseline ran'
+    $j0 = $r0.text | ConvertFrom-Json
+    # 找到刚写下的那个缓存文件，把它的完整 sha 改成「同前缀、不同尾巴」
+    $cacheDir = Join-Path $sandbox 'artifacts\gate-cache'
+    $entry = @(Get-ChildItem $cacheDir -Filter 'clash*__*.json' -EA SilentlyContinue) | Select-Object -First 1
+    if (-not $entry) { throw ('cache entry for clash not found in ' + $cacheDir) }
+    $obj = [System.IO.File]::ReadAllText($entry.FullName, [Text.Encoding]::UTF8) | ConvertFrom-Json
+    $fake = $obj.sha.Substring(0, 8) + 'ffffffffffffffffffffffffffffffffffff'
+    $obj.sha = $fake
+    [System.IO.File]::WriteAllText($entry.FullName, ($obj | ConvertTo-Json -Compress -Depth 5), (New-Object System.Text.UTF8Encoding($false)))
+
+    $r1 = Run @('-Action', 'run', '-Name', 'clash', '-Command', 'cmd /c exit 0')
+    $j1 = $r1.text | ConvertFrom-Json
+    Assert-Equal 'ran' $j1.state 'same sha8 but different full sha must NOT be trusted'
+}
+
+Write-Host ''
+Write-Host 'key collisions (blocking bug found by verification 2026-12-07)'
+# 验证者抓到的阻塞级 bug：键做「把非法字符替换成 -」的有损归一化，于是
+#   `mt-target-v1.2` 与 `mt-target-v1-2` 落到同一个 key —— 一个卷上的失败
+#   被另一个卷当成功复用。检查名同理（`a:b` 与 `a-b`）。
+# 现在 key 用 SHA256 哈希，不做有损折叠。下面三条钉住「只差一个被归一化的字符」的维度。
+Test-That 'volumes differing only in a normalised character do NOT share a cache entry' {
+    Invoke-Git @('checkout', '--', 'a.txt')
+    $r1 = Run @('-Action', 'run', '-Name', 'ctest-x', '-Volume', 'mt-target-v1.2', '-Command', 'cmd /c exit 0')
+    Assert-Equal 0 $r1.code 'volume with dot passes'
+    $r2 = Run @('-Action', 'run', '-Name', 'ctest-x', '-Volume', 'mt-target-v1-2', '-Command', 'cmd /c exit 7')
+    Assert-Equal 7 $r2.code 'a DIFFERENT volume must actually run (was: reused the other volume''s success)'
+    $j2 = $r2.text | ConvertFrom-Json
+    Assert-Equal 'ran' $j2.state 'must not be a cache hit across volumes that only differ by a normalised char'
+}
+Test-That 'names differing only in a normalised character do NOT share a cache entry' {
+    Invoke-Git @('checkout', '--', 'a.txt')
+    $r1 = Run @('-Action', 'run', '-Name', 'a:b', '-Command', 'cmd /c exit 0')
+    Assert-Equal 0 $r1.code 'name with colon passes'
+    $r2 = Run @('-Action', 'run', '-Name', 'a-b', '-Command', 'cmd /c exit 7')
+    Assert-Equal 7 $r2.code 'a different name must actually run'
+    $j2 = $r2.text | ConvertFrom-Json
+    Assert-Equal 'ran' $j2.state 'name collision must not be trusted'
+}
+
+Write-Host ''
+Write-Host 'command dialect (blocking bug found by verification 2026-12-07)'
+# 验证者抓到的第二个阻塞：命令走 `cmd /c`，而文档写的是 PowerShell 的 `cd web; npm run lint`。
+# 分号在 cmd 里不是分隔符 → 报错 exit 1 → **这个假红被写入缓存**，同 sha 永远复用。
+# 现在命令交给 PowerShell 执行，与文档一致。
+Test-That 'PowerShell-style multi-statement command runs (cd web; ... must not fake-fail)' {
+    Invoke-Git @('checkout', '--', 'a.txt')
+    $r = Run @('-Action', 'run', '-Name', 'psdialect', '-Command', '$null = 1; exit 0')
+    Assert-Equal 0 $r.code 'semicolon must be a valid statement separator (was: cmd /c could not parse it)'
+    $j = $r.text | ConvertFrom-Json
+    Assert-Equal 'ran' $j.state 'it really ran'
+}
+Test-That 'Set-Location works inside the command (documents use `cd web`)' {
+    Invoke-Git @('checkout', '--', 'a.txt')
+    $r = Run @('-Action', 'run', '-Name', 'cdtest', '-Command', 'Set-Location ..; exit 0')
+    Assert-Equal 0 $r.code 'relative navigation inside the command must work'
+}
+
+Write-Host ''
+Write-Host 'a null exit must not be treated as success'
+Test-That 'entry with null exit is NOT trusted as a pass' {
+    Invoke-Git @('checkout', '--', 'a.txt')
+    $r0 = Run @('-Action', 'run', '-Name', 'nullexit', '-Command', 'cmd /c exit 0')
+    Assert-Equal 0 $r0.code 'baseline'
+    $cacheDir = Join-Path $sandbox 'artifacts\gate-cache'
+    $entry = @(Get-ChildItem $cacheDir -Filter 'nullexit*__*.json' -EA SilentlyContinue) | Select-Object -First 1
+    if (-not $entry) { throw 'nullexit entry not found' }
+    $obj = [System.IO.File]::ReadAllText($entry.FullName, [Text.Encoding]::UTF8) | ConvertFrom-Json
+    $obj.exit = $null
+    [System.IO.File]::WriteAllText($entry.FullName, ($obj | ConvertTo-Json -Compress -Depth 5), (New-Object System.Text.UTF8Encoding($false)))
+    $r1 = Run @('-Action', 'run', '-Name', 'nullexit', '-Command', 'cmd /c exit 5')
+    Assert-Equal 5 $r1.code 'a null-exit entry must be re-run, not reported as pass'
+    $j1 = $r1.text | ConvertFrom-Json
+    Assert-Equal 'ran' $j1.state 'null exit means unusable entry'
+}
+
+Write-Host ''
+Write-Host 'a command that does not exist must FAIL (never a fake pass)'
+# 最坏的一种骗人（2026-12-07 实测发现）：PowerShell 里「命令不存在 / 语法错」是
+# **语句级错误**，它**不设置** `$LASTEXITCODE`，于是 `exit $LASTEXITCODE` 会带出旧值（0）。
+# 结果：任何写错的命令假通过、并被写进缓存 —— 未验证的代码会进主线。
+# 下面两条钉住「语句级错误也必须非 0」。
+Test-That 'a nonexistent command exits non-zero (was: silently 0)' {
+    Invoke-Git @('checkout', '--', 'a.txt')
+    $r = Run @('-Action', 'run', '-Name', 'bogus', '-Command', 'this-command-does-not-exist-xyz')
+    Assert-Equal 1 $r.code 'a missing command must be a failure'
+    # Write-Host 的输出在 stdout 里；用正则取 exit 字段更稳，不依赖整段是纯 JSON
+    $m = [regex]::Match($r.text, '"exit":(-?\d+)')
+    Assert-Equal $true $m.Success 'a JSON result line must be present'
+    Assert-Equal 1 ([int]$m.Groups[1].Value) 'the reported exit must be non-zero'
+}
+Test-That 'a real shell command that is missing also fails (sh is absent on this host)' {
+    Invoke-Git @('checkout', '--', 'a.txt')
+    $r = Run @('-Action', 'run', '-Name', 'bogus2', '-Command', 'sh scripts/gate.sh')
+    Assert-Equal 1 $r.code 'missing native binary must not be a fake pass'
+}
+Test-That 'a genuine success still exits 0' {
+    Invoke-Git @('checkout', '--', 'a.txt')
+    $r = Run @('-Action', 'run', '-Name', 'realok', '-Command', 'Write-Output ok')
+    Assert-Equal 0 $r.code 'a working command must pass'
+}
+
+function Test-SyntaxCase([string]$label, [string]$cmd) {
+    # 不要在这里 checkout：前一个用例可能留下 dirty 状态，
+    # 但语法错判定与工作树干净度无关，checkout 失败反而会中止断言
+    # （2026-12-07 实测：因此 4 条语法错用例在变异下仍"全绿"）。
+    # **必须换一个从未用过的 Name**：同一 name 在之前的运行里已经缓存了
+    # exit=1，变异后就命中旧缓存仍返回 1 —— 用例会假绿，钉不住被删掉的判定。
+    # （2026-12-07 实测：变异"去掉语法错判定"后 4 条全绿，就是这个原因。）
+    $uniq = $label + '-' + [guid]::NewGuid().ToString('N').Substring(0, 6)
+    $cf = Join-Path $sandbox ("cmd-$uniq.ps1")
+    [System.IO.File]::WriteAllText($cf, $cmd, (New-Object System.Text.UTF8Encoding($false)))
+    $r = Run @('-Action', 'run', '-Name', $uniq, '-CommandFile', $cf)
+    Assert-Equal 1 $r.code ("syntax error must be fatal: " + $cmd)
+}
+Test-That 'unclosed double quote is a syntax error' {
+    Test-SyntaxCase 'syn-dq' 'Write-Output "unterminated'
+}
+Test-That 'unclosed single quote is a syntax error' {
+    Test-SyntaxCase 'syn-sq' "Write-Output 'unterm"
+}
+Test-That 'unbalanced brace is a syntax error' {
+    Test-SyntaxCase 'syn-paren' 'if ( { x'
+}
+Test-That 'bash-style && is a syntax error in PS 5.1' {
+    Test-SyntaxCase 'syn-and' 'npm run lint && npm test'
+}
+Test-That 'CommandFile preserves quotes (the reason the above can work at all)' {
+    Invoke-Git @('checkout', '--', 'a.txt')
+    $cf = Join-Path $sandbox 'cmd-quote-preserve.ps1'
+    [System.IO.File]::WriteAllText($cf, "Write-Output 'has space and quotes'", (New-Object System.Text.UTF8Encoding($false)))
+    $r = Run @('-Action', 'run', '-Name', 'qpreserve', '-CommandFile', $cf)
+    Assert-Equal 0 $r.code 'a quoted string passed via file runs fine'
+}
+Write-Host ''
+Write-Host 'runtime errors must be fatal (2026-12-07 round-3 finding)'
+# 第 3 轮验证抓到整类漏网：原先只拦 ParseException / CommandNotFound，
+# 而 PowerShell 的**运行时**错误不影响 `$LASTEXITCODE`，于是被判 exit 0 并**写入缓存**。
+# 实测这些都会假绿：throw / Get-Content 缺文件 / Get-Item 缺路径 / [int]::Parse('abc')。
+# 规则已改成「除了 NativeCommandError（docker/cargo 的正常 stderr），任何错误都算失败」。
+function Test-RuntimeFatal([string]$label, [string]$cmd) {
+    $uniq = $label + '-' + [guid]::NewGuid().ToString('N').Substring(0, 6)
+    $cf = Join-Path $sandbox ("rt-$uniq.ps1")
+    [System.IO.File]::WriteAllText($cf, $cmd, (New-Object System.Text.UTF8Encoding($false)))
+    $r = Run @('-Action', 'run', '-Name', $uniq, '-CommandFile', $cf)
+    Assert-Equal 1 $r.code ("runtime error must be fatal: " + $cmd)
+}
+Test-That 'throw is fatal (was silently 0)' {
+    Test-RuntimeFatal 'rt-throw' "throw 'boom'"
+}
+Test-That 'Get-Content on a missing file is fatal' {
+    Test-RuntimeFatal 'rt-gc' 'Get-Content C:\no-such-file-4869.txt'
+}
+Test-That 'Get-Item on a missing path is fatal' {
+    Test-RuntimeFatal 'rt-gi' 'Get-Item C:\no-such-dir-4869'
+}
+Test-That 'a failed type conversion is fatal' {
+    Test-RuntimeFatal 'rt-int' "[int]::Parse('abc')"
+}
+Test-That 'a missing process name is fatal' {
+    Test-RuntimeFatal 'rt-gp' 'Get-Process -Name no-such-proc-4869'
+}
+# 反面：docker/cargo 把正常进度写 stderr，绝不能判失败（否则是假红，会让人绕过缓存）
+Test-That 'stderr progress with exit 0 is NOT fatal (docker/cargo shape)' {
+    $uniq = 'rt-stderr-' + [guid]::NewGuid().ToString('N').Substring(0, 6)
+    $cf = Join-Path $sandbox "rt-$uniq.ps1"
+    [System.IO.File]::WriteAllText($cf, 'cmd /c "echo progress 1>&2 & exit 0"', (New-Object System.Text.UTF8Encoding($false)))
+    $r = Run @('-Action', 'run', '-Name', $uniq, '-CommandFile', $cf)
+    Assert-Equal 0 $r.code 'normal stderr output must not be treated as failure'
+}
+Write-Host ''
+Write-Host 'no forged exemption (2026-12-07 round-4 finding)'
+# 第 4 轮验证抓到：判定靠 `$fid -match 'NativeCommandError'` 豁免，
+# 而 `-ErrorId` 是**调用方可控的字符串** —— `Write-Error -ErrorId NativeCommandError`
+# 能伪造豁免，把真错误放过去并写入缓存。
+# 现在改用 `$ErrorActionPreference='Stop'`：cmdlet 错误一律终止，
+# **不存在任何基于错误文本的豁免**，伪造无从下手。
+function Test-Forge([string]$label, [string]$cmd) {
+    $uniq = $label + '-' + [guid]::NewGuid().ToString('N').Substring(0, 6)
+    $cf = Join-Path $sandbox ("fg-$uniq.ps1")
+    [System.IO.File]::WriteAllText($cf, $cmd, (New-Object System.Text.UTF8Encoding($false)))
+    $r = Run @('-Action', 'run', '-Name', $uniq, '-CommandFile', $cf)
+    Assert-Equal 1 $r.code ('forged exemption must not work: ' + $cmd)
+}
+Test-That 'Write-Error -ErrorId NativeCommandError cannot forge the exemption' {
+    Test-Forge 'fg-native' "Write-Error -ErrorId NativeCommandError 'x'"
+}
+Test-That 'an error after a successful statement still fails (early exit cannot bypass)' {
+    Test-Forge 'fg-after' "cmd /c exit 0`nGet-Content C:\no-such-file-4869.txt"
+}
+Test-That 'plain Write-Error still fails (default error id)' {
+    Test-Forge 'fg-plain' "Write-Error 'boom'"
+}
+Remove-Item -Recurse -Force $sandbox -EA SilentlyContinue
+
+Write-Host ''
+Write-Host ('passed: {0}' -f $script:passed)
+if ($script:failed -gt 0) {
+    Write-Host ('FAILED CHECKS: {0}' -f $script:failed)
+    foreach ($f in $script:failures) { Write-Host ('  - ' + $f) }
+    exit 1
+}
+Write-Host 'all checks passed'
+exit 0
+
+Write-Host ''
+Write-Host 'syntax error must be fatal (2026-12-07 round-4 finding)'
+# 第 3 轮验证抓到：`npm run lint && npm test`（`&&` 在 PS 5.1 不是合法分隔符）
+# 被判 exit 0 并**写入缓存** -> 整个 sha 复用假绿。
+# 第 4 轮又发现：用 here-string 传命令会把未闭合引号"吃掉"，同样假绿。
+# 现在命令写进独立文件、由 [scriptblock]::Create() 显式解析，下面逐类钉住。
+# 走 -CommandFile 而不是 -Command：
+# 命令行参数传递时 PowerShell 会先解析引号，`Write-Output "unterminated` 里的
+# 引号在这一层就被吃掉、变成合法命令 —— 语法错根本传不进去，用例会假绿
+# （2026-12-07 实测：-Command 传 exit 0，-CommandFile 传 exit 1）。

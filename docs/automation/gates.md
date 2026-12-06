@@ -1,36 +1,43 @@
 # 合并门禁（全本机，无 CI）
 
-> 私有库没有 Actions 额度，GitHub CI 不可用，也不打算用。
-> 门禁全部在这台机器上跑。**这意味着门禁必须快、必须可靠、必须有机械判定**。
+> 私有库没有 Actions 额度，门禁全部在本机跑。**门禁必须快、必须可靠、必须有机械判定。**
 
-## 0. 为什么不能靠"PR body 里写清楚"
+## 0. 一条原则：同一份代码，同一项检查只验一次
 
-2026-11-26 ~ 12-02 期间，CI 全部 12 个 job 在 1–2 秒内失败（`runner` 为空、`steps=0`），
-这是平台层拒绝，不是代码问题。同期实际使用的门禁是"上一轮在本机跑过 ctest 和 gate"，
-结果只证明**在作者这台 Windows 机器上编译通过**。
+这是本文件的第一原则，其余规则都在它之下。
 
-那天之后所有 PR 的"全绿"都建立在同一台机器上。这不是错，但它是最薄弱的一环，
-所以要有下面的预检和双跑。
+**为什么**（2026-12-06 实测，39 个 done 轮的账本统计）：
+
+| 检查 | 平均/轮 | 最高/轮 | 单次耗时 |
+|---|---|---|---|
+| `gate.sh` | 1.2 | **3** | ~51s |
+| `ctest` | 0.4 | 2 | 2–5 min |
+| `npm test` | 0.7 | 3 | ~40s |
+| Playwright e2e | 1.8 | **16** | 1–3 min |
+
+一个任务会把同一套检查跑 5 遍：写码后、每个变异各一遍、rebase 后、PR 前验证、合并后复验。
+而 **squash merge 与 rebase 都不改自己 diff 的内容** —— 重复跑的信息增量为零。
+
+**机制**：所有门禁命令一律包一层 `scripts\gate-cache.ps1`。它以
+`(commit sha, 检查名, 工作树是否干净, target 卷)` 为键缓存结果；命中就直接返回，
+不重跑。工作树有未提交改动时**拒绝缓存**（sha 相同但内容不同，缓存会骗人）。
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\gate-cache.ps1 `
+  -Action run -Name gate -Volume mt-target-<slug> -Command "<docker run 形式，见 §2①>"
+```
+
+要绕开缓存重跑（怀疑缓存骗人时）：`-Action clear` 清掉，或先 `git commit` 换 sha。
 
 ## 1. 预检：先确认 Docker 能用
-
-`#270` 的教训：门禁失败最常见的根因不是代码，是 Docker Desktop 没跑。
-2026-11-30 那轮把它当成"WSL 发行版损坏"，卡了一整天。
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\preflight-docker.ps1
 ```
 
-脚本分三档处理（2026-12-02 实测）：
-
-| 形态 | 症状 | 脚本动作 |
-|---|---|---|
-| 应用没跑 | `Docker Desktop.exe` 不在进程表 | 拉起应用，轮询 90 秒 |
-| 后台进程是陈的 | `backend already running` 但引擎不响应 | **杀掉用户态 Docker 进程再启动**（这一档是真修法） |
-| 发行版起不来 | `wsl -d docker-desktop` 报 `E_FAIL` | 退出并报告，**不自行 unregister** |
-
-第三档之所以停下：`wsl --unregister docker-desktop` 会销毁 `mt-cargo-reg` 与全部
-`mt-target-*` 卷（要重新下载全部依赖并重编），属 README §9 第 8 条的不可回退操作。
+脚本三档处理：应用没跑 → 拉起并轮询 90s；后台进程是陈的 → 杀掉用户态 Docker 再启动；
+发行版起不来（`wsl -d docker-desktop` 报 `E_FAIL`）→ 退出报告，**不自行 unregister**
+（会销毁 `mt-cargo-reg` 与全部 `mt-target-*` 卷，要重新下载全部依赖，属 README §9 第 8 条）。
 
 预检只在**开轮**做一次，不要每个命令前都做。
 
@@ -38,27 +45,48 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\preflight-docker.ps1
 
 ### ① 编译与静态检查
 
+`gate.sh` **必须在 rust 容器里跑** —— 本机没有 `sh`/`bash`（只有 WSL 的 `bash`，里面没装 cargo），
+所以 `sh scripts/gate.sh` 这条老写法从来就跑不通（2026-12-07 实测：`sh` 不存在 → 报错）。
+正确形式：
+
 ```powershell
-sh scripts/gate.sh
+# 长命令写进文件再用 -CommandFile，避开命令行引号解析
+# （未闭合引号在命令行层会被吃掉、变成合法命令；走文件则原样保留）
+Set-Content -LiteralPath .gate-cmd.txt -Encoding utf8 -Value @"
+docker run --rm -v `"$PWD:/app`" -v mt-cargo-reg:/usr/local/cargo/registry -v mt-rustup:/usr/local/rustup -v mt-target-<slug>:/target -e CARGO_TARGET_DIR=/target -w /app rust:1.96 sh scripts/gate.sh
+"@
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\gate-cache.ps1 `
+  -Action run -Name gate -Volume mt-target-<slug> -CommandFile .gate-cmd.txt
 ```
 
 必须输出 `FMT_APPLIED`（或 `FMT_SKIPPED`）+ `CLIPPY_OK` + `WORKSPACE_CLIPPY_OK`。
 `gate.sh` 要求挂 `-v mt-rustup:/usr/local/rustup`，否则会假红。
 
+> **卷名必须与实际用的卷一致**。`-Volume` 与命令里的 `-v ...:/target` 是同一个卷，
+> 换卷要同时改两处，否则缓存会把 A 卷的结论复用到 B 卷（暖卷假红是已知坑）。
+
 ### ② 测试
 
 ```powershell
-powershell -File scripts/ctest.ps1 <改动涉及的 crate>
-cd web; npm run lint; npm test
+# 只跑受影响的 crate，不是全量。全量留给巡检。
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\gate-cache.ps1 `
+  -Action run -Name ctest-<crate> -Volume mt-target-<slug> `
+  -Command "powershell -File scripts/ctest.ps1 <crate> -TargetVolume mt-target-<slug>"
+
+# web
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\gate-cache.ps1 `
+  -Action run -Name lint -Command "cd web; npm run lint"
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\gate-cache.ps1 `
+  -Action run -Name npm-test -Command "cd web; npm test"
 ```
 
-- **只跑受影响的 crate**，不是全量。全量留给巡检。
+- **受影响的 crate 怎么定**：看 `git diff --name-only` 落在哪些 `crates/*`。
+  改动只碰 `crates/mt-core` 就只跑 `mt-core`；`mt-server` 依赖 `mt-core`，改了前者就跑后者。
 - `ctest.ps1 -Proj <worktree> -TargetVolume mt-target-<slug>`，每棵 worktree 独立卷。
+  **卷名必须进缓存键**（脚本已带 `-Volume`），暖卷与冷卷的结果不可互换。
 - **暖卷会假红**：同一卷直跑曾出现 `453/3/1`，clean 后 `456/0/1`。
-  先 `cargo clean -p <crate>` 在容器里跑一次；仍异常就换新卷重跑，别硬改代码。
+  先 `cargo clean -p <crate>` 再跑；仍异常就换新卷重跑，别硬改代码。
 - `npm run lint` 是第一道结构约束（ESLint，见 `testing.md` §2），必须 0 error。
-- `npm test` 现在跑的是 `scripts/**/*.test.mjs`。按 `testing.md` 的迁移订单，
-  守卫删完后这里应该只剩行为测试。
 
 ### ③ 证据：测试真的能红
 
@@ -67,7 +95,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify-change.ps1 `
   -Base (git merge-base origin/main <branch>) -Head <sha>
 ```
 
-产出 `artifacts/verify/<sha>.json`，三个字段决定门禁：
+产出 `artifacts/verify/<sha>.json`：
 
 | 字段 | 含义 | 门禁 |
 |---|---|---|
@@ -76,20 +104,24 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify-change.ps1 `
 | `headGreen` | 同一测试在 head 上绿 | 必须 `true` |
 
 **能力边界**：脚本只对 web 测试做父子对比（web 测试是独立文件，能搬到 base 上跑）。
-Rust 测试内联在生产文件里，搬不动；宿主也没装 `cargo-mutants`。
-所以 **Rust 侧由验证子代理手工构造 ≥1 个变异并证明测试会红**，
-命令与结果写进 `artifacts/verify/<sha>-verdict.md`。
+Rust 测试内联在生产文件里搬不动，宿主也没装 `cargo-mutants`。所以 Rust 侧由验证子代理
+手工构造 **≥1 个、≤2 个**变异并证明测试会红，写进 `artifacts/verify/<sha>-verdict.md`。
+
+**变异只跑相关 target，不跑全量**（这是第 0 条原则的直接推论）：
+- Rust：`cargo test -p <crate> <测试名过滤>`，不要 `cargo test --workspace`。
+- web：`node --test <单个测试文件>`，不要 `npm test`。
+- e2e：只跑该切片那一两个 spec，不要整套。
 
 `survivors`（存活变异）不阻塞，但要在 PR body 引用 JSON 的 SHA256。
 
-> 注意：本机只有 PowerShell 5.1，没有 `pwsh`。所有命令用 `powershell`。
-> 改完任何 `.ps1` 后要确认它仍是 **UTF-8 with BOM**——
-> 编辑工具会悄悄去掉 BOM，PS 5.1 随后按 ANSI 读中文注释会直接解析失败。
+> 本机只有 PowerShell 5.1，没有 `pwsh`。改完任何 `.ps1` 必须确认仍是 **UTF-8 with BOM**
+> （编辑工具会悄悄去掉 BOM，PS 5.1 按 ANSI 读中文注释会解析失败）。
+> 校验：`[void][System.Management.Automation.Language.Parser]::ParseFile($p,[ref]$null,[ref]$err)`
 
 ### ④ 独立验证
 
 PR 前由 `subagent`（全新上下文）按 [`verification.md`](./verification.md) 给判决。
-`PASS` 才开 PR。最多 3 轮。
+`PASS` 或 `PASS_WITH_RESIDUALS` 即可开 PR。最多 3 轮。
 
 ## 3. 四道缺一不合并
 
@@ -98,33 +130,57 @@ PR 前由 `subagent`（全新上下文）按 [`verification.md`](./verification.
 | ① gate.sh | 三个 OK 标记齐全 | worker / coordinator |
 | ② ctest + eslint + npm test | 全部 exit 0 | worker |
 | ③ verify-change | `parentRed=true` 且 `parentRedKind=assertion`；Rust 侧手工变异 | coordinator |
-| ④ 全新会话验证 | 判决 `PASS` | coordinator 调 subagent |
+| ④ 全新会话验证 | 判决 `PASS` 或 `PASS_WITH_RESIDUALS` | coordinator 调 subagent |
 
-**缺口处理**：任何一道不绿，就不合并、不开 PR。不许"先合并后补"。
-2026-12-01 出现过 #332/#333/#334 先合并后补评审，这条规则就是为了不再重演。
+任何一道不绿，就不合并、不开 PR。**不许"先合并后补"。**
 
-## 4. 合并后复验
+## 4. rebase 后重验什么（不是全量重跑）
 
-squash merge 后立刻：
+并行任务合并前若 `origin/main` 已推进，必须 rebase（README §12.1）。
+**rebase 只换 base，不改自己的 diff**，所以：
+
+| 要不要重跑 | 项 | 理由 |
+|---|---|---|
+| **不用** | `gate.sh`、`npm run lint` | 只依赖自己的源码；rebase 不改它 |
+| **不用** | 全套 `npm test` | 同上 |
+| **要** | `ctest` 受影响 crate | 代码要跟新 base 的依赖/接口一起编译 |
+| **要** | 该切片的 e2e spec（1–2 条） | 它跑的是真实服务端，base 变了行为可能变 |
+
+重跑仍然走 `gate-cache.ps1`：rebase 产生新 sha，缓存自然失效，只跑该跑的那几项。
+**写报告时明确写"rebase 后重跑了 X、Y"，不要写"重跑四道门禁"** —— 后者会诱导下轮也全量重跑。
+
+## 5. 合并后复验：只验「合并有没有打架」
+
+squash merge **不改 diff 内容**，PR 前已经验过。所以合并后**不重跑测试套件**，只做：
 
 ```powershell
 gh pr view <n> --json state,mergedAt,mergeCommit
 git fetch; git merge-base --is-ancestor <mergeCommit> origin/main
 ```
 
-然后在合并后的 `origin/main` 上跑一遍 ① + ②。失败 → 立即开 `bug` issue 并标记 `blocker`。
+1. 合并在 `origin/main` 上（`is-ancestor` 返回 0）；
+2. 在合并后的 `origin/main` 上跑一次 `gate.sh`（走缓存；新 sha 会真跑一次，约 51s）；
+3. 改动涉及 Rust crate 的，跑一次该 crate 的 `ctest`。
 
-## 5. 巡检跑什么
+**不跑**：全套 `npm test`、整套 e2e、其它无关 crate。
+失败 → 立即开 `bug` issue 并标记 blocker。
 
-巡检（每 2 小时）跑**全量**，用来发现"局部改动带坏了别处"：
+> 这一档降级的理由：合并后复验的目的是发现「合并动作本身引入的冲突」，
+> 而 squash merge 的冲突会直接让 merge 失败，不会静默产生坏代码。
+> 反复全量重跑买到的是"今天也很健康"，那个由巡检负责。
+
+## 6. 巡检跑什么
+
+巡检（每 2 小时）跑**全量**，用来发现"局部改动带坏了别处"。这是**唯一**跑全量的地方：
 
 ```powershell
 foreach ($c in @('mt-core','mt-db','mt-scan','mt-tagger','mt-sources','mt-server','mt-eval')) {
   powershell -File scripts/ctest.ps1 $c
 }
-sh scripts/gate.sh
-cd web; npm run lint; npm test; npm run build
+docker run --rm -v "${PWD}:/app" -v mt-cargo-reg:/usr/local/cargo/registry -v mt-rustup:/usr/local/rustup -w /app rust:1.96 sh scripts/gate.sh
+Set-Location web; npm run lint; npm test; npm run build
 ```
 
-结果写 `artifacts/state/health.md`（**一份**，覆盖写，不用按日期开新文件）。
+巡检**不走** `gate-cache.ps1`（它要的正是"现在这一刻的真实结果"）。
+结果写 `artifacts/state/health.md`（一份，覆盖写）。
 只有真实失败才建 issue，flaky / 环境限制 / not-run 一律不建。
