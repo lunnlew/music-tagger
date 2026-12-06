@@ -50,9 +50,11 @@ function Assert-Equal($expected, $actual, [string]$what) {
     Write-Host ("  ok    {0}" -f $what)
 }
 
-function Write-FakeClaim([string]$name, [string]$task, [string]$holder, [double]$ageMin, [int]$procId, [string]$kind = 'task') {
+function Write-FakeClaim([string]$name, [string]$task, [string]$holder, [double]$ageMin, [int]$procId, [string]$kind = 'task', [string]$rawScope = '') {
     $hb = (Get-Date).AddMinutes(-$ageMin).ToString('yyyy-MM-ddTHH:mm:ss.fffffffzzz')
-    $scope = if ($kind -eq 'task') { '["crates/mt-core/src/align.rs"]' } else { '[]' }
+    # rawScope 显式给了就用它（#628 要造「旧版脚本写下的 scope:[]」这种 claim）；
+    # 否则按 kind 给默认值，保持既有用例不变。
+    $scope = if ($rawScope) { $rawScope } elseif ($kind -eq 'task') { '["crates/mt-core/src/align.rs"]' } else { '[]' }
     $json = '{"kind":"' + $kind + '","task":"' + $task + '","holder":"' + $holder + '","pid":' + $procId + ',"host":"' + $env:COMPUTERNAME + '","scope":' + $scope + ',"heartbeat":"' + $hb + '","acquiredAt":"' + $hb + '","stolenFrom":null}'
     [System.IO.File]::WriteAllText((Join-Path $claimDir $name), $json, (New-Object System.Text.UTF8Encoding($false)))
 }
@@ -680,6 +682,56 @@ Test-That 'two concurrent tasks cannot both hold an undeclared scope (#628 现�
     $j = $s.text | ConvertFrom-Json
     Assert-Equal 1 @($j.claims).Count 'only one claim exists; the scope-less one never landed'
     Assert-Equal '#C' @($j.claims)[0].task 'and it is the one that declared its scope'
+}
+Test-That 'a LEGACY scope-less claim on disk blocks any new claim -> exit 5 (#628 验收 ②)' {
+    # 验收第 ② 条：空 scope 的 claim **不得**让另一条声明了真实范围的 claim 绕过重叠判定。
+    #
+    # 只在 acquire 端拒绝「新建空 scope」是不够的：claim 目录跨 worktree、跨脚本版本共享，
+    # 一条由**旧版**脚本写下的 `scope: []` claim 在 45 min TTL 内仍然活着。
+    # 2026-12-07 验证会话实测：旧脚本领 #A（无 scope）+ 新脚本领 #C -Scope web/src/a.tsx
+    # → exit 0、两条并存，status 上都是正常任务。
+    #
+    # 口径：空 scope 不等于「与谁都重叠」（那会让所有任务互相拒绝），而是
+    # 「这条件不能证明自己不重叠」⇒ 保守判重叠（exit 5）。
+    Reset-Claims
+    Write-FakeClaim 'claim-task-aa.json' '#A' 'ha' 1 999999 'task' '[]'   # 旧版脚本留下的 scope:[]
+    $r = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#C', '-Holder', 'hc', '-Scope', 'web/src/a.tsx', '-Slots', '4')
+    Assert-Equal 5 $r.code 'a legacy scope-less claim must not be bypassed'
+    $j = $r.text | ConvertFrom-Json
+    Assert-Equal '#A' $j.theirs 'the conflicting claim is named'
+    Assert-Equal 0 @($j.theirScope).Count 'and its empty scope is reported as empty'
+    Assert-Equal $false (Test-Path (Join-Path $claimDir 'claim-task-cc.json')) 'no new claim may land'
+}
+Test-That 'a legacy scope-less claim also blocks a task whose scope would be disjoint' {
+    # 极端情形也要挡：声明的范围与谁都不同，但对方没声明 —— 无法证明不重叠。
+    Reset-Claims
+    Write-FakeClaim 'claim-task-aa.json' '#A' 'ha' 1 999999 'task' '[]'
+    $r = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#D', '-Holder', 'hd', '-Scope', 'docs/automation', '-Slots', '4')
+    Assert-Equal 5 $r.code 'unknown scope cannot be proven disjoint'
+}
+Test-That 'once the scope-less holder releases, the next claim lands (no permanent block)' {
+    Reset-Claims
+    Write-FakeClaim 'claim-task-aa.json' '#A' 'ha' 1 999999 'task' '[]'
+    $r = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#C', '-Holder', 'hc', '-Scope', 'web/src/a.tsx', '-Slots', '4')
+    Assert-Equal 5 $r.code 'blocked while the legacy claim lives'
+    $null = Run @('-Action', 'release', '-Kind', 'task', '-Task', '#A', '-Holder', 'ha')
+    $r2 = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#C', '-Holder', 'hc', '-Scope', 'web/src/a.tsx', '-Slots', '4')
+    Assert-Equal 0 $r2.code 'after the blocker is gone the claim lands'
+}
+Test-That 'an EXPIRED scope-less claim is reaped, so it does not block forever' {
+    Reset-Claims
+    Write-FakeClaim 'claim-task-aa.json' '#A' 'ha' 90 999999 'task' '[]'
+    $r = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#C', '-Holder', 'hc', '-Scope', 'web/src/a.tsx', '-Slots', '4')
+    Assert-Equal 0 $r.code 'TTL 过后不该永久挡住（回收判据是心跳，不是 pid）'
+}
+Test-That 'status still lists a legacy scope-less claim instead of hiding it' {
+    Reset-Claims
+    Write-FakeClaim 'claim-task-aa.json' '#A' 'ha' 1 999999 'task' '[]'
+    $s = Run @('-Action', 'status')
+    Assert-Equal 0 $s.code 'status works'
+    $j = $s.text | ConvertFrom-Json
+    Assert-Equal 1 @($j.claims).Count 'the legacy claim is visible'
+    Assert-Equal 0 @(@($j.claims)[0].scope).Count 'and its scope is shown as empty (auditable)'
 }
 
 # ---- cleanup ----
