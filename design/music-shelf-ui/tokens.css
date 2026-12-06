@@ -14,7 +14,8 @@
   --hover-strong: rgba(31, 41, 55, 0.11);
   --text: #10151C;
   --muted: #4F5B69;
-  --placeholder: #6B7A89;
+  --placeholder: #5B6875;
+  --muted-soft: #596675;
   --text-quiet: #6B7A89;
   --text-quiet-2: #4F5B69;
   --line: #E1E8F1;
@@ -48,7 +49,7 @@
 
   /* ---- 文字专用色 ---- */
   --text-link: #FFFFFF;
-  --text-arrow: #7A8593;
+  --text-arrow: #5F6975;
   --text-on-primary: #FFFFFF;
   --text-emphasis: #7A4700;
 
@@ -155,7 +156,8 @@
   --hover-strong: rgba(255, 255, 255, 0.11);
   --text: #E8EDF4;
   --muted: #A2B0C0;
-  --placeholder: #8191A4;
+  --placeholder: #8D9BAD;
+  --muted-soft: #92A0B1;
   --text-quiet: #6C7A8B;
   --text-quiet-2: #A2B0C0;
   --line: #2E3A49;
@@ -186,7 +188,7 @@
   --tint-danger: rgba(240, 115, 106, 0.16);
 
   --text-link: #0F151C;
-  --text-arrow: #6C7A8B;
+  --text-arrow: #8F9AA8;
   --text-on-primary: #0F151C;
   --text-emphasis: #FFC987;
 
