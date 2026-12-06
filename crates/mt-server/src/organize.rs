@@ -31,7 +31,7 @@ pub struct PlanRow {
     pub track_id: i64,
     pub old_rel: String,
     pub new_rel: String,
-    /// ok | skip-in-place | skip-exists | skip-conflict | skip-missing-field | skip-locked
+    /// ok | skip-in-place | skip-exists | skip-conflict | skip-missing-field | skip-locked | skip-no-root
     pub status: String,
     /// 同批里先占住目标的那首的 track_id；只有 `skip-conflict` 有值。
     pub conflict_with: Option<i64>,
@@ -177,8 +177,17 @@ pub fn plan_organize(conn: &Connection, template: &str) -> Result<Vec<PlanRow>, 
         } else if missing {
             "skip-missing-field"
         } else if root.is_none() {
-            // 没有可写库根，按既有口径当作「目标不可用」，与磁盘冲突同样处理
-            "skip-exists"
+            // 没有可写库根：单独一个状态，不与「目标已存在」共用（#601 R4）。
+            //
+            // 旧实现把它并进 `skip-exists`，执行层于是给出
+            // `reason_code = "target-exists"` / 「目标已存在」，
+            // 英文界面显示 "Target already exists" —— 而磁盘上根本没有那个文件，
+            // 用户会去找一个不存在的同名冲突。真实成因是库根缺失（不可写/未挂载），
+            // 修法是挂回库根，不是删除某个文件。
+            //
+            // 前端无需改动：`reasonLabel.ts` 早已有 `no-root` →「无库根」的映射，
+            // 且它不计入「首冲突」（冲突只数 `skip-exists` / `skip-conflict`）。
+            "skip-no-root"
         } else {
             "pending"
         };
@@ -300,6 +309,8 @@ pub fn apply_organize(
                 },
                 "skip-locked" => ("被锁阻止".to_string(), Some("locked")),
                 "skip-missing-field" => ("缺字段".to_string(), Some("missing-field")),
+                // 库根缺失是独立成因，不能借用 `target-exists` 的码与文案（#601 R4）。
+                "skip-no-root" => ("无库根".to_string(), Some("no-root")),
                 other => (format!("预演状态 {other}"), Some("plan-status")),
             };
             rep.skip(row, reason, code);
@@ -1080,6 +1091,88 @@ mod tests {
         let rep = apply_organize(&e.conn, &e.dir.join("data"), &rows).unwrap();
         assert_eq!(rep.rows[0].status, "skipped");
         assert_eq!(rep.rows[0].reason_code.as_deref(), Some("missing-field"));
+        let _ = std::fs::remove_dir_all(e.dir);
+    }
+
+    /// #601 R4：库根缺失不能报成「目标已存在」。
+    ///
+    /// 用户可见差别：英文界面上，库根缺失原先显示 "Target already exists"，
+    /// 于是人会去找一个磁盘上并不存在的同名文件、甚至去删别的曲目；
+    /// 真实成因是库根不可写/未挂载，确实的修法是挂回库根。
+    ///
+    /// 断言三件事：预演状态是独立的 `skip-no-root`（不再混进 `skip-exists`）、
+    /// 执行行给 `no-root` 码、以及**不计入冲突**（前端「首冲突」只数
+    /// `skip-exists` / `skip-conflict`，这里直接按同一口径验，防止将来把状态并回去）。
+    #[test]
+    fn missing_library_root_is_not_reported_as_target_exists() {
+        let e = env("no-root-differs-from-exists");
+
+        // 让曲目所属库「没有活跃库根」：停用唯一那一条库根记录。
+        e.conn
+            .execute("UPDATE library_root SET is_active=0 WHERE library_id=1", [])
+            .unwrap();
+
+        std::fs::write(e.dir.join("root/a.flac"), b"data").unwrap();
+        let tid = seed_track(&e.conn, "a.flac", "晴天", "周杰伦", "叶惠美", 2003);
+
+        let rows = plan_organize(&e.conn, DEFAULT_TEMPLATE).unwrap();
+        let row = rows.iter().find(|r| r.track_id == tid).unwrap();
+
+        assert_eq!(
+            row.status, "skip-no-root",
+            "库根缺失要单独一个预演状态，不能混进 skip-exists"
+        );
+
+        // 同一口径：前端「首冲突」只数这两种状态。
+        let conflicts = rows
+            .iter()
+            .filter(|r| r.status == "skip-exists" || r.status == "skip-conflict")
+            .count();
+        assert_eq!(
+            conflicts, 0,
+            "库根缺失不是冲突——磁盘上没有与之同名的目标文件"
+        );
+
+        let rep = apply_organize(&e.conn, &e.dir.join("data"), &rows).unwrap();
+        let applied = rep.rows.iter().find(|r| r.track_id == tid).unwrap();
+        assert_eq!(applied.status, "skipped");
+        assert_eq!(
+            applied.reason_code.as_deref(),
+            Some("no-root"),
+            "库根缺失要有自己的码；借用 target-exists 会让英文界面说「目标已存在」"
+        );
+        assert_eq!(
+            applied.reason.as_deref(),
+            Some("无库根"),
+            "reason 仍是中文原文（保留给 failures 摘要与旧调用方）"
+        );
+
+        let _ = std::fs::remove_dir_all(e.dir);
+    }
+
+    /// 回归：库根存在时，「目标已存在」仍必须报 `skip-exists` / `target-exists`。
+    ///
+    /// 上面那条用例把 `root.is_none()` 从 `skip-exists` 拆了出来，
+    /// 这条钉住另一半——别把真实的磁盘冲突也一起搬走。
+    #[test]
+    fn real_disk_conflict_still_reports_target_exists() {
+        let e = env("no-root-regression-exists");
+        std::fs::create_dir_all(e.dir.join("root/周杰伦/2003 - 叶惠美")).unwrap();
+        std::fs::write(
+            e.dir.join("root/周杰伦/2003 - 叶惠美/01-01 晴天.flac"),
+            b"occupied",
+        )
+        .unwrap();
+        let tid = seed_track(&e.conn, "a.flac", "晴天", "周杰伦", "叶惠美", 2003);
+
+        let rows = plan_organize(&e.conn, DEFAULT_TEMPLATE).unwrap();
+        let row = rows.iter().find(|r| r.track_id == tid).unwrap();
+        assert_eq!(row.status, "skip-exists");
+
+        let rep = apply_organize(&e.conn, &e.dir.join("data"), &rows).unwrap();
+        let applied = rep.rows.iter().find(|r| r.track_id == tid).unwrap();
+        assert_eq!(applied.reason_code.as_deref(), Some("target-exists"));
+
         let _ = std::fs::remove_dir_all(e.dir);
     }
 }
