@@ -7,7 +7,7 @@
 # 为什么不用「同一台机器上跑两次同样的代码」：
 #   服务端有两层缓存会让第二次白捡便宜——
 #     - AcoustID 指纹结果（按曲目，落在本地库的 acoustid 缓存里）
-#     - 专辑级发行查询（按 album+artist，落在 preference 表里，30 天 TTL）
+#     - 专辑级发行查询（mt-sources 进程级 1 小时 MB 响应 TTL 缓存，按 URL 命中）
 #   所以两条路径必须从**完全相同的库状态**出发：脚本先扫一次库，把库目录复制成两份，
 #   一份跑逐曲、一份跑批量，两边都是「刚扫完、零缓存」的起点。
 #
@@ -53,6 +53,20 @@ if ([string]::IsNullOrWhiteSpace($Data)) { $Data = "target/bench-scrape" }
 if ([string]::IsNullOrWhiteSpace($Music)) { throw "-Music 不能为空：要给一个真实 NAS 只读目录" }
 
 $dataRoot = Join-Path $root $Data
+# -Data 是**用户输入**，而下面会 `Remove-Item -Recurse -Force`。`Join-Path` 不折叠 ".."，
+# 所以 `-Data ".."` 会解析到仓库**父目录**并把整棵目录删掉。这里先解析成绝对规范路径，
+# 再要求它严格落在 <仓库>\target 之下；不满足就拒绝执行，不做任何删除。
+$targetRoot = Join-Path $root "target"
+if (-not (Test-Path $targetRoot)) { New-Item -ItemType Directory -Force -Path $targetRoot | Out-Null }
+$dataAbs = [System.IO.Path]::GetFullPath($dataRoot)
+$targetAbs = [System.IO.Path]::GetFullPath($targetRoot).TrimEnd('\', '/')
+if ($dataAbs -eq $targetAbs -or
+    -not $dataAbs.StartsWith($targetAbs + [System.IO.Path]::DirectorySeparatorChar,
+        [System.StringComparison]::OrdinalIgnoreCase)) {
+    throw ("-Data 必须落在仓库的 target 目录之下（这是会被递归删除的目录）。" +
+        " 收到：`"$Data`" → 解析为 $dataAbs；允许的根：$targetAbs")
+}
+$dataRoot = $dataAbs
 if (Test-Path $dataRoot) { Remove-Item $dataRoot -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $dataRoot | Out-Null
 
