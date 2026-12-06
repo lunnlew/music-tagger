@@ -575,6 +575,58 @@ Test-That 'a non-Spec frontier issue is still recommended (guard is deliberately
     $j = $r.text | ConvertFrom-Json
     Assert-Equal '#13' $j.task 'ordinary frontier issue picked'
 }
+# 2026-12-06 验证者抓到的两个真 bug（都让父单保护失效）：
+#   a) 判据用 `#\d{2,4}` —— 看不见一位数子单，Spec 正文写「见 #7」会被当成无子单而误挡/误放；
+#   b) 注释说「剔除自引用」但代码没做 —— 正文写「本单 #1」会被当成有子单 → 该挡的没挡。
+Test-That 'Spec body referencing a ONE-DIGIT child (#7) is treated as having slices' {
+    Reset-Claims
+    $f = Write-Issues @(
+        (New-Issue 1 'Spec: 刮削识别引擎 v1' @('ready-for-agent') '子单：#7 字段级置信度、#8 golden')
+    )
+    $r = Run @('-Action', 'pick', '-IssuesFile', $f)
+    Assert-Equal 0 $r.code 'one-digit child refs must count (was: regex demanded 2-4 digits)'
+    $j = $r.text | ConvertFrom-Json
+    Assert-Equal '#1' $j.task 'Spec with one-digit child refs is sliceable'
+}
+Test-That 'self-reference in body does NOT count as a child (must still be blocked)' {
+    Reset-Claims
+    $f = Write-Issues @(
+        (New-Issue 1 'Spec: 刮削识别引擎 v1' @('ready-for-agent') '本单 #1 是顶层规格，暂无切片')
+    )
+    $r = Run @('-Action', 'pick', '-IssuesFile', $f)
+    Assert-Equal 7 $r.code 'self-reference must not fake a child ref (comment promised this, code did not)'
+}
+Test-That 'self-reference does not swallow a real sibling ref (#15 is not #1)' {
+    Reset-Claims
+    $f = Write-Issues @(
+        (New-Issue 1 'Spec: 顶层' @('ready-for-agent') '本单 #1 已拆，见 #15')
+    )
+    $r = Run @('-Action', 'pick', '-IssuesFile', $f)
+    Assert-Equal 0 $r.code '#15 must survive self-ref stripping of #1'
+    $j = $r.text | ConvertFrom-Json
+    Assert-Equal '#1' $j.task 'sibling ref still counts'
+}
+# 验证者残余：needs-decision 与其它标签共存时是否仍被跳过（真实队列里 #608 就是这种）
+Test-That 'needs-decision wins even when the issue ALSO carries auto-detected' {
+    Reset-Claims
+    $f = Write-Issues @(
+        (New-Issue 608 '[web] 同族品牌色' @('needs-decision', 'auto-detected'))
+    )
+    $r = Run @('-Action', 'pick', '-IssuesFile', $f)
+    Assert-Equal 7 $r.code 'a pending decision must not be picked even if it also looks like a test failure'
+}
+# 验证者残余：类内按 createdAt 升序（先老后新）从没被真正钉住（旧夹具时间写死同值）
+Test-That 'inside a class, the OLDER issue wins (createdAt ascending)' {
+    Reset-Claims
+    $older = New-Issue 704 'older bug' @('bug')
+    $older.createdAt = '2026-12-01T00:00:00Z'
+    $newer = New-Issue 705 'newer bug' @('bug')
+    $newer.createdAt = '2026-12-05T00:00:00Z'
+    $f = Write-Issues @($newer, $older)
+    $r = Run @('-Action', 'pick', '-IssuesFile', $f)
+    $j = $r.text | ConvertFrom-Json
+    Assert-Equal '#704' $j.task 'older issue must be picked first (README 4: created_at ascending)'
+}
 
 # ---- cleanup ----
 Remove-Item -Recurse -Force $root -EA SilentlyContinue

@@ -188,8 +188,13 @@ function Get-IssueClass {
     # 分不清的一律**不挡**：宁可多推荐一张，也不要因为猜错而让活消失。
     if ($Frontier -contains $Id) {
         $isSpecTitle = $Title -match '^(Spec|spec)\s*[:：]'
-        $hasChildRef = ([regex]::Matches([string]$Body, '#\d{2,4}\b')).Count -gt 0
-        # 去掉正文里对自身的引用后再判（有些单会在正文写「本单 #1」）
+        # 子单引用要能看见**一位数**编号（#7 / #8），否则 Spec 单里写「见 #7」会被当成无子单。
+        # 同时**剔除正文里对自身的引用**（注释原先这么说、代码没做，2026-12-06 验证抓出：
+        # 正文写「本单 #1」会被当成有子单 → 该挡的没挡 → 派发出去做不完）。
+        # 自引用形态：#1 / #01 / #001，后面不能紧跟更多数字（避免 #15 里的 #1 误伤）。
+        $selfRef = '#0*' + $Id + '\b'
+        $bodyNoSelf = [regex]::Replace([string]$Body, $selfRef, ' ')
+        $hasChildRef = ([regex]::Matches($bodyNoSelf, '#\d{1,4}\b')).Count -gt 0
         if ($isSpecTitle -and -not $hasChildRef) { return $null }
     }
 
