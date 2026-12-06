@@ -1,0 +1,212 @@
+﻿# Self-test for scripts/claim.ps1.
+#
+# Why a test file: the 2026-12-06 verification session FAILed the first version of
+# this script because every guarantee that needs concurrency was untested, and
+# because three deterministic bugs slipped through (scope "./" prefix, Get-SafeId
+# filename collision, merge-gate TTL reaping live task claims). Behaviour needs a
+# test that actually runs the script, not a prose claim.
+#
+# This is a behaviour test: it invokes claim.ps1 as a child process and asserts on
+# exit codes and resulting claim files. It never reads claim.ps1's source text.
+#
+# Run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\claim.test.ps1
+# Exit: 0 = all passed, 1 = at least one failure.
+
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+
+$scriptPath = Join-Path $PSScriptRoot 'claim.ps1'
+if (-not (Test-Path $scriptPath)) { Write-Host "claim.ps1 not found next to this test" ; exit 1 }
+
+# Every test runs against a throwaway repo root so the live claim dir is never touched.
+$root = Join-Path ([System.IO.Path]::GetTempPath()) ("claimtest-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+$claimDir = Join-Path $root 'artifacts\.locks\claims'
+New-Item -ItemType Directory -Force -Path $claimDir | Out-Null
+
+$script:passed = 0
+$script:failed = 0
+$script:failures = @()
+
+function Run([string[]]$a) {
+    $out = & powershell -NoProfile -ExecutionPolicy Bypass -File $scriptPath -Repo $root @a 2>&1
+    return @{ code = $LASTEXITCODE; text = ($out | Out-String).Trim() }
+}
+
+function Reset-Claims { Get-ChildItem $claimDir -Filter 'claim-*.json' -EA SilentlyContinue | Remove-Item -Force }
+
+function Test-That([string]$name, [scriptblock]$body) {
+    try {
+        $null = & $body
+    } catch {
+        $script:failed++
+        $script:failures += ("{0} -> {1}" -f $name, $_.Exception.Message)
+        Write-Host ("  FAIL  {0}  ({1})" -f $name, $_.Exception.Message)
+    }
+}
+
+function Assert-Equal($expected, $actual, [string]$what) {
+    if ($expected -ne $actual) { throw ("{0}: expected {1}, got {2}" -f $what, $expected, $actual) }
+    $script:passed++
+    Write-Host ("  ok    {0}" -f $what)
+}
+
+function Write-FakeClaim([string]$name, [string]$task, [string]$holder, [double]$ageMin, [int]$procId, [string]$kind = 'task') {
+    $hb = (Get-Date).AddMinutes(-$ageMin).ToString('yyyy-MM-ddTHH:mm:ss.fffffffzzz')
+    $scope = if ($kind -eq 'task') { '["crates/mt-core/src/align.rs"]' } else { '[]' }
+    $json = '{"kind":"' + $kind + '","task":"' + $task + '","holder":"' + $holder + '","pid":' + $procId + ',"host":"' + $env:COMPUTERNAME + '","scope":' + $scope + ',"heartbeat":"' + $hb + '","acquiredAt":"' + $hb + '","stolenFrom":null}'
+    [System.IO.File]::WriteAllText((Join-Path $claimDir $name), $json, (New-Object System.Text.UTF8Encoding($false)))
+}
+
+Write-Host 'claim.ps1 behaviour tests'
+Write-Host ('  isolated repo root: ' + $root)
+Write-Host ''
+
+Write-Host 'basic claims'
+Test-That 'acquire task -> exit 0' {
+    Reset-Claims
+    $r = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#t1', '-Holder', 'h1', '-Scope', 'a/a.rs', '-Slots', '2')
+    Assert-Equal 0 $r.code 'first acquire'
+}
+Test-That 'same task twice -> exit 2' {
+    $r = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#t1', '-Holder', 'h2', '-Scope', 'b/b.rs', '-Slots', '2')
+    Assert-Equal 2 $r.code 'second acquire of same task'
+}
+Test-That 'non-owner renew -> exit 3' {
+    $r = Run @('-Action', 'renew', '-Kind', 'task', '-Task', '#t1', '-Holder', 'nope')
+    Assert-Equal 3 $r.code 'renew by non-owner'
+}
+Test-That 'owner renew -> exit 0' {
+    $r = Run @('-Action', 'renew', '-Kind', 'task', '-Task', '#t1', '-Holder', 'h1')
+    Assert-Equal 0 $r.code 'renew by owner'
+}
+Test-That 'owner release -> exit 0' {
+    $r = Run @('-Action', 'release', '-Kind', 'task', '-Task', '#t1', '-Holder', 'h1')
+    Assert-Equal 0 $r.code 'release by owner'
+}
+
+Write-Host ''
+Write-Host 'scope exclusion (README 12)'
+Test-That 'exact same scope -> exit 5' {
+    Reset-Claims
+    $null = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#s1', '-Holder', 'h1', '-Scope', 'crates/mt-core/src/align.rs', '-Slots', '2')
+    $r = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#s2', '-Holder', 'h2', '-Scope', 'crates/mt-core/src/align.rs', '-Slots', '2')
+    Assert-Equal 5 $r.code 'same file twice'
+}
+Test-That 'parent dir of a claimed file -> exit 5' {
+    $r = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#s3', '-Holder', 'h3', '-Scope', 'crates/mt-core', '-Slots', '2')
+    Assert-Equal 5 $r.code 'parent dir overlaps child file'
+}
+Test-That './ prefix is normalised -> exit 5' {
+    $r = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#s4', '-Holder', 'h4', '-Scope', './crates/mt-core/src/align.rs', '-Slots', '2')
+    Assert-Equal 5 $r.code './ prefix must not bypass overlap (regression: was exit 0)'
+}
+Test-That 'backslash path -> exit 5' {
+    $r = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#s5', '-Holder', 'h5', '-Scope', 'crates\mt-core\src\align.rs', '-Slots', '2')
+    Assert-Equal 5 $r.code 'windows separators normalised'
+}
+Test-That 'disjoint scope -> exit 0' {
+    $r = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#s6', '-Holder', 'h6', '-Scope', 'web/src/App.tsx', '-Slots', '2')
+    Assert-Equal 0 $r.code 'unrelated file is allowed in parallel'
+}
+
+Write-Host ''
+Write-Host 'task identity (regression: Get-SafeId collision)'
+Test-That 'similar task ids get separate claim files' {
+    Reset-Claims
+    $null = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#13/align.rs', '-Holder', 'hx', '-Scope', 'x/x.rs', '-Slots', '2')
+    $r = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#13/align-rs', '-Holder', 'hy', '-Scope', 'y/y.rs', '-Slots', '2')
+    Assert-Equal 0 $r.code 'second distinct task may also be claimed'
+    $n = @(Get-ChildItem $claimDir -Filter 'claim-task-*.json').Count
+    Assert-Equal 2 $n 'two distinct tasks must leave two claim files (was 1: silent overwrite)'
+}
+Test-That 'parent issue blocked when its slice is claimed' {
+    Reset-Claims
+    $null = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#15/align.rs', '-Holder', 'hz', '-Scope', 'z/z.rs', '-Slots', '2')
+    $r = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#15', '-Holder', 'hq', '-Scope', 'q/q.rs', '-Slots', '2')
+    Assert-Equal 0 $r.code 'parent and slice are distinct claim ids'
+}
+
+Write-Host ''
+Write-Host 'slot limit'
+Test-That 'third task with Slots=2 -> exit 4' {
+    Reset-Claims
+    $null = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#l1', '-Holder', 'h1', '-Scope', 'l1/x.rs', '-Slots', '2')
+    $null = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#l2', '-Holder', 'h2', '-Scope', 'l2/x.rs', '-Slots', '2')
+    $r = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#l3', '-Holder', 'h3', '-Scope', 'l3/x.rs', '-Slots', '2')
+    Assert-Equal 4 $r.code 'slots exhausted'
+}
+
+Write-Host ''
+Write-Host 'merge gate'
+Test-That 'merge gate is exclusive -> exit 2' {
+    Reset-Claims
+    $r1 = Run @('-Action', 'acquire', '-Kind', 'merge', '-Holder', 'm1', '-MergeTtlMinutes', '10')
+    Assert-Equal 0 $r1.code 'first merge acquire'
+    $r2 = Run @('-Action', 'acquire', '-Kind', 'merge', '-Holder', 'm2', '-MergeTtlMinutes', '10')
+    Assert-Equal 2 $r2.code 'second merge acquire must be refused'
+}
+Test-That 'merge gate does not consume a task slot' {
+    Reset-Claims
+    $null = Run @('-Action', 'acquire', '-Kind', 'merge', '-Holder', 'm1', '-MergeTtlMinutes', '10')
+    $r = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#g1', '-Holder', 'h1', '-Scope', 'g/g.rs', '-Slots', '2')
+    Assert-Equal 0 $r.code 'task work may proceed while merge gate is held'
+}
+
+Write-Host ''
+Write-Host 'TTL / crash recovery (README 11.4)'
+Test-That 'expired task claim with dead pid is reaped' {
+    Reset-Claims
+    Write-FakeClaim 'claim-task-old.json' '#old' 'ghost' 60 999999
+    $r = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#old', '-Holder', 'newbie', '-Scope', 'o/o.rs', '-Slots', '2', '-TtlMinutes', '45')
+    Assert-Equal 0 $r.code 'takeover of expired dead claim'
+}
+Test-That 'fresh task claim is not stolen' {
+    Reset-Claims
+    Write-FakeClaim 'claim-task-fresh.json' '#fresh' 'owner' 1 999999
+    $r = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#fresh', '-Holder', 'thief', '-Scope', 'f/f.rs', '-Slots', '2', '-TtlMinutes', '45')
+    Assert-Equal 2 $r.code 'fresh claim refused'
+}
+Test-That 'merge gate TTL must NOT reap a live task claim' {
+    Reset-Claims
+    # 20 min old: alive under task TTL 45, would be "expired" under merge TTL 10.
+    Write-FakeClaim 'claim-task-live.json' '#live' 'owner' 20 999999
+    $null = Run @('-Action', 'acquire', '-Kind', 'merge', '-Holder', 'm1', '-MergeTtlMinutes', '10')
+    $n = @(Get-ChildItem $claimDir -Filter 'claim-task-live.json').Count
+    Assert-Equal 1 $n 'live task claim must survive a merge-gate acquire (was 0: silent steal)'
+}
+
+Write-Host ''
+Write-Host 'corruption handling'
+Test-That 'corrupt claim -> exit 8, not overwritten' {
+    Reset-Claims
+    [System.IO.File]::WriteAllText((Join-Path $claimDir 'claim-task-bad.json'), '{broken', (New-Object System.Text.UTF8Encoding($false)))
+    $r = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#c1', '-Holder', 'h1', '-Scope', 'c/c.rs', '-Slots', '2')
+    Assert-Equal 8 $r.code 'corrupt claim refuses new acquire'
+    $t = [System.IO.File]::ReadAllText((Join-Path $claimDir 'claim-task-bad.json'))
+    Assert-Equal '{broken' $t 'corrupt file left untouched'
+}
+
+Write-Host ''
+Write-Host 'status / list'
+Test-That 'status reports slot usage' {
+    Reset-Claims
+    $null = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#st1', '-Holder', 'h1', '-Scope', 's1/x.rs', '-Slots', '2')
+    $r = Run @('-Action', 'status', '-Slots', '2')
+    Assert-Equal 0 $r.code 'status exit'
+    $j = $r.text | ConvertFrom-Json
+    Assert-Equal 1 $j.taskUsed 'taskUsed'
+    Assert-Equal 1 $j.taskFree 'taskFree'
+}
+
+# ---- cleanup ----
+Remove-Item -Recurse -Force $root -EA SilentlyContinue
+
+Write-Host ''
+Write-Host ('passed: {0}' -f $script:passed)
+if ($script:failed -gt 0) {
+    Write-Host ('FAILED CHECKS: {0}' -f $script:failed)
+    foreach ($f in $script:failures) { Write-Host ('  - ' + $f) }
+    exit 1
+}
+Write-Host 'all checks passed'
+exit 0

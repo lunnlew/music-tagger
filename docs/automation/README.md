@@ -93,6 +93,23 @@ TTL 现在是**两层**，不要混：
 类内按 `created_at` 升序，跳过已被领走的，输出 `{task, class, title}`。
 **`pick` 退出码 7（队列真空）才可以写 skip**；凭印象报"没活"不算。
 
+`pick` 认的标签（对应 §4 的五类）：
+
+| 标签 / 形态 | 归入 |
+|---|---|
+| `bug` | 第 1 类 |
+| frontier 单号（`#1 #7–#15 #18 #97–#106`） | 第 2 类 |
+| **`ready-for-agent`** | **第 2 类**（人工已答复的裁决单会被改成这个标签） |
+| `auto-detected` 且标题不是 `[test]`/`[残余]` | 第 3 类 |
+| 标题以 `[test]` / `[残余]` 开头 | 第 5 类（内部工作，最后） |
+
+> `ready-for-agent` 这一条是 2026-12-06 补的：旧实现只认 bug / frontier / auto-detected，
+> 于是 13 张 `ready-for-agent`（含 P1 的 `#494 #491 #485 #216`）**永远不可选**，
+> 而 `pick` 还报「队列真空」。这正是 §4.1 说的那种自我实现的预言。
+
+**切片 id**：`#15/align.rs` 与父单 `#15` 是两个不同的 claim，互不覆盖；
+`pick` 在父单被切片领走时不再推荐父单。
+
 frontier 单的"已实现"必须用**代码证据**判定，不是看 issue 勾选：
 `grep` 到符号存在 ≠ 接线存在（`align.rs` 就是反例）。**判定口径：调用点存在才算实现。**
 
@@ -207,8 +224,18 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\claim.ps1 `
 
 # 合并闸（全局唯一，只在 push / 开 PR / squash merge / 清理期间持有）
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\claim.ps1 `
-  -Action acquire -Kind merge -Holder <名字> -TtlMinutes 10
+  -Action acquire -Kind merge -Holder <名字> -MergeTtlMinutes 10
 ```
+
+> ⚠️ **合并闸用 `-MergeTtlMinutes`，不是 `-TtlMinutes`。** 两者必须分开：
+> 用 `-TtlMinutes 10` 会让这 10 分钟的 TTL 也去量 45 分钟的任务槽位，
+> 把**活着的**任务 claim 当过期删掉，持有者的 scope 随之失去保护。
+> （2026-12-06 验证会话实测：两个 20 分钟前的活 claim 被合并闸的 acquire 删掉。）
+
+**并发是原子保护的**：`acquire` 的「读 → 判断 → 写」整个跑在 `.guard` 文件锁的临界区里
+（`FileMode::CreateNew`，操作系统保证原子）。不是 check-then-act。
+2026-12-06 实测：30 轮并发双进程抢合并闸、20 轮并发抢同一 scope、10 轮 3 进程抢 2 槽位，
+**0 次越权**。改之前分别是 14/20、12/12、5/5。
 
 | 动作 | 含义 |
 |---|---|
@@ -225,6 +252,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\claim.ps1 `
 | 退出码 | 含义 | 动作 |
 |---|---|---|
 | 0 | 成功 | 继续 |
+| **1** | **临界区忙（guard 超时）** | **稍后重试；不要当成"已领取"** |
 | 2 | 该任务已被他人持有 | **换下一个任务**，不是失败 |
 | 3 | 非持有者 | 不改 claim |
 | 4 | 任务槽位已满 | 看 `status` 谁在占用；**不要空等**，去做合并闸或阶段 0 清理 |

@@ -68,13 +68,23 @@ param(
     [string]$Scope = '',
 
     [int]$Slots = 2,
+
+    # 任务槽位的 TTL。覆盖「写码 + 门禁 + 验证」实测 30–40 分钟，留余量。
     [int]$TtlMinutes = 45,
+
+    # 合并闸的独立 TTL。合并只覆盖 push / 开 PR / squash merge / 复验，几分钟量级。
+    # **必须与任务 TTL 分开**：共用一个值会让合并闸的短 TTL 去回收活着的任务 claim。
+    [int]$MergeTtlMinutes = 10,
 
     [string]$Repo = 'D:\workspace\music-tagger'
 )
 
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
+
+# 按 kind 生效的 TTL。Get-Claims 用它判定每条 claim 是否过期。
+$TaskTtl  = $TtlMinutes
+$MergeTtl = $MergeTtlMinutes
 
 $claimDir = Join-Path $Repo 'artifacts\.locks\claims'
 $host1 = [System.Environment]::MachineName
@@ -89,7 +99,19 @@ function Get-SafeId([string]$s) {
     if ([string]::IsNullOrWhiteSpace($s)) { return 'unnamed' }
     $x = $s.Trim() -replace '[^0-9A-Za-z\-_]', '-'
     $x = $x -replace '-+', '-'
-    return $x.Trim('-')
+    $x = $x.Trim('-')
+    # 仅靠字符替换会让不同的 task 映射到同一个文件名：
+    # "#13/align.rs" 与 "#13/align-rs" 都变成 "13-align-rs"，
+    # 于是第二个 acquire 静默覆盖第一个的 claim，第一个持有者的 scope 失去保护
+    # （2026-12-06 验证会话实测：两次 acquire 都 exit 0，只剩一个文件）。
+    # 加一个短哈希后缀（取自原始串）保证不同 task => 不同文件。
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $bytes = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($s.Trim()))
+        $hex = -join ($bytes[0..3] | ForEach-Object { $_.ToString('x2') })
+    } finally { $sha.Dispose() }
+    if ([string]::IsNullOrWhiteSpace($x)) { return $hex }
+    return ("{0}-{1}" -f $x, $hex)
 }
 
 # 把 scope 串解析成规范化数组（小写、正斜杠、去首尾斜杠）
@@ -98,7 +120,16 @@ function Parse-Scope([string]$raw) {
     $parts = $raw -split '[,;\s]+' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
     $out = @()
     foreach ($p in $parts) {
-        $n = $p.Trim().Replace('\', '/').Trim('/').ToLowerInvariant()
+        $n = $p.Trim().Replace('\', '/')
+        # 归一化路径：去掉 ./ 与前导斜杠、折叠重复斜杠，再小写。
+        # 不处理 "./" 会导致 "./vtmp/zz.rs" 与 "vtmp/zz.rs" 被判为不重叠，
+        # 两个任务于是能同时改同一个文件（2026-12-06 验证会话实测 exit 0）。
+        $n = $n -replace '^(\./)+', ''
+        $n = $n.Trim('/')
+        $n = $n -replace '/{2,}', '/'
+        $n = $n.ToLowerInvariant()
+        # 去掉路径内的 /./ 段
+        $n = $n -replace '/\./', '/'
         if ($n) { $out += $n }
     }
     return @($out | Sort-Object -Unique)
@@ -129,9 +160,73 @@ function Read-Claim([string]$path) {
 
 function Write-Claim([string]$path, $obj) {
     $json = $obj | ConvertTo-Json -Compress -Depth 5
-    $tmp = "$path.tmp"
+    $tmp = "$path.tmp.$myPid"
     [System.IO.File]::WriteAllText($tmp, $json, (New-Object System.Text.UTF8Encoding($false)))
-    Move-Item -Force -Path $tmp -Destination $path
+    try {
+        Move-Item -Force -Path $tmp -Destination $path -ErrorAction Stop
+    } catch {
+        # 并发 Move-Item -Force 在本机偶发 IOException（目标被另一进程短暂持有）。
+        # 重试几次；仍失败就抛出，由调用方按「不可判定」处理，不要静默吞掉。
+        $ok = $false
+        for ($i = 0; $i -lt 5; $i++) {
+            Start-Sleep -Milliseconds 40
+            try { Move-Item -Force -Path $tmp -Destination $path -ErrorAction Stop; $ok = $true; break } catch { }
+        }
+        if (-not $ok) { Remove-Item -Force $tmp -ErrorAction SilentlyContinue; throw }
+    }
+}
+
+# ---- 原子原语 ----
+#
+# 旧实现是「先读全部 claim 判断能不能领，再写自己的 claim」（check-then-act），
+# 两个进程之间没有原子性：验证会话实测两个并发 acquire -Kind merge 有 14/20 轮都拿到闸，
+# 两个并发同 scope 的 acquire 12/12 轮都成功。那正是这次改动的核心保证，必须修。
+#
+# 修法：用**文件独占创建**（CreateNew）当互斥原语，它由操作系统保证原子。
+#   - 全局互斥用一把 guard 锁文件；拿不到就短暂重试，超时则报「忙」。
+#   - 整个「读 → 判断 → 写」放进 guard 临界区，于是对并发进程是原子的。
+
+$guardPath = Join-Path $claimDir '.guard'
+
+function Enter-CriticalSection {
+    param([int]$TimeoutMs = 15000)
+    $deadline = (Get-Date).AddMilliseconds($TimeoutMs)
+    while ((Get-Date) -lt $deadline) {
+        try {
+            # FileMode::CreateNew 是原子的：已存在就抛，不会覆盖。
+            $fs = [System.IO.File]::Open($guardPath, [System.IO.FileMode]::CreateNew,
+                [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+            try {
+                $b = [System.Text.Encoding]::UTF8.GetBytes(("{0}|{1}|{2}" -f $myPid, $host1, (Get-Date).ToString('o')))
+                $fs.Write($b, 0, $b.Length)
+                $fs.Flush()
+            } finally { $fs.Close() }
+            return $true
+        } catch {
+            # 已有 guard：判断它是不是陈的（持锁进程死了 / 太老），是则清掉再试
+            try {
+                $raw = [System.IO.File]::ReadAllText($guardPath)
+                $parts = $raw.Split('|')
+                $gPid = [int]$parts[0]
+                $gTime = [datetimeoffset]::Parse($parts[2])
+                $age = ([datetimeoffset](Get-Date) - $gTime).TotalSeconds
+                $alive = $false
+                try { $null = Get-Process -Id $gPid -ErrorAction Stop; $alive = $true } catch { $alive = $false }
+                # 超过 30 秒或持锁进程已死 => 视为残留 guard，清掉
+                if ($age -gt 30 -or -not $alive) {
+                    Remove-Item -Force $guardPath -ErrorAction SilentlyContinue
+                }
+            } catch {
+                # guard 内容不可读：可能刚被创建或刚被删除，短暂等待后重试
+            }
+            Start-Sleep -Milliseconds (Get-Random -Minimum 20 -Maximum 80)
+        }
+    }
+    return $false
+}
+
+function Exit-CriticalSection {
+    Remove-Item -Force $guardPath -ErrorAction SilentlyContinue
 }
 
 # 把心跳解析成 DateTimeOffset。
@@ -186,15 +281,18 @@ function Get-Claims {
             $ageMin = [math]::Round(([datetimeoffset]$now - $hbDto).TotalMinutes, 2)
         }
         $alive = Test-ProcessAlive $c.pid $c.host $c.heartbeat
-        # age 不可判定时**按已过期处理**？不 —— 那样会误抢活锁。
-        # 但可判定窗口必须存在：age 为 null 说明 claim 缺心跳（异常写入），
-        # 保守视为「不可判定」，既不回收也不当新鲜（见 Test-ClaimLive）。
-        $expired = ($null -ne $ageMin -and $ageMin -ge $TtlMinutes)
+        # 按 kind 取各自的 TTL，不要用调用者传入的单一 $TtlMinutes 判所有 claim。
+        # 否则用文档里的合并闸命令（-TtlMinutes 10）会拿 10 分钟去量 45 分钟的任务槽位，
+        # 把**活着的**任务 claim 当成过期删掉，持有者的 scope 随之失去保护
+        # （2026-12-06 验证会话实测：两个 15 分钟前的活 claim 被删，之后别人可领同一 scope）。
+        $effTtl = if ($c.kind -eq 'merge') { $MergeTtl } else { $TaskTtl }
+        if ($null -ne $ageMin) { $expired = ($ageMin -ge $effTtl) } else { $expired = $false }
         $out += [pscustomobject]@{
             file = $f.FullName; raw = $c
             kind = $c.kind; task = $c.task; holder = $c.holder
             ageMinutes = $ageMin; holderAlive = $alive
             expired = $expired
+            ttlUsed = $effTtl
             unknownAge = ($null -eq $ageMin)
             live = (-not $expired)
         }
@@ -226,7 +324,8 @@ switch ($Action) {
         $tasks = @($all.claims | Where-Object { $_.kind -eq 'task' })
         $merges = @($all.claims | Where-Object { $_.kind -eq 'merge' })
         Write-Host (Emit @{
-                ok = $true; state = 'status'; slots = $Slots; ttlMinutes = $TtlMinutes
+                ok = $true; state = 'status'; slots = $Slots
+                ttlMinutes = $TaskTtl; mergeTtlMinutes = $MergeTtl
                 taskUsed = $tasks.Count; taskFree = [math]::Max(0, $Slots - $tasks.Count)
                 mergeHeld = ($merges.Count -gt 0)
                 corrupt = $all.corrupt
@@ -255,81 +354,101 @@ switch ($Action) {
     }
 
     'acquire' {
+        # 结论先存进变量，临界区内只做「读 → 判断 → 写」，所有 exit 放在临界区之外。
+        # 原因：Windows PowerShell 的 exit 会终止进程，try/finally 里释放 guard 不可靠，
+        # 一旦在临界区内 exit 就会留下 guard 文件，把后续所有 acquire 卡住 30 秒。
         if ([string]::IsNullOrWhiteSpace($Holder)) { Write-Host (Emit @{ ok = $false; exit = 3; reason = 'acquire 需要 -Holder' }); exit 3 }
         if ([string]::IsNullOrWhiteSpace($Task) -and $Kind -eq 'task') {
             Write-Host (Emit @{ ok = $false; exit = 3; reason = 'task 领取需要 -Task' }); exit 3
         }
 
-        [void](Remove-DeadClaims)
-        $all = Get-Claims
-        if ($all.corrupt) {
-            Write-Host (Emit @{ ok = $false; exit = 8; reason = 'claim 文件损坏，不可判定，不动' })
-            exit 8
-        }
+        $resultCode = $null
+        $resultPayload = $null
+        $gotCritical = $false
 
-        if ($Kind -eq 'merge') {
-            $held = @($all.claims | Where-Object { $_.kind -eq 'merge' })
-            if ($held.Count -gt 0) {
-                $h = $held[0]
-                $code = if ($h.expired -and $h.holderAlive -eq $true) { 6 } else { 2 }
-                Write-Host (Emit @{ ok = $false; exit = $code; reason = 'merge 闸已被持有'; holder = $h.holder; ageMinutes = $h.ageMinutes; expired = $h.expired })
-                exit $code
+        try {
+            # 整个「读 → 判断 → 写」必须在临界区内，否则并发下两个进程会都通过判断。
+            # （验证会话实测：两个并发 merge acquire 有 14/20 轮都拿到闸，同 scope 的并发 task 12/12 都成功。）
+            if (-not (Enter-CriticalSection)) {
+                $resultCode = 1
+                $resultPayload = @{ ok = $false; exit = 1; reason = 'claim 临界区忙（guard 超时），稍后重试' }
+            } else {
+                $gotCritical = $true
+                [void](Remove-DeadClaims)
+                $all = Get-Claims
+
+                if ($all.corrupt) {
+                    $resultCode = 8
+                    $resultPayload = @{ ok = $false; exit = 8; reason = 'claim 文件损坏，不可判定，不动' }
+                }
+                elseif ($Kind -eq 'merge') {
+                    $held = @($all.claims | Where-Object { $_.kind -eq 'merge' })
+                    if ($held.Count -gt 0) {
+                        $h = $held[0]
+                        $resultCode = if ($h.expired -and $h.holderAlive -eq $true) { 6 } else { 2 }
+                        $resultPayload = @{ ok = $false; exit = $resultCode; reason = 'merge 闸已被持有'; holder = $h.holder; ageMinutes = $h.ageMinutes; expired = $h.expired }
+                    } else {
+                        Write-Claim (Join-Path $claimDir 'claim-merge.json') @{
+                            kind = 'merge'; task = 'merge'; holder = $Holder; pid = $myPid; host = $host1
+                            scope = @(); heartbeat = $now.ToString('yyyy-MM-ddTHH:mm:ss.fffffffzzz')
+                            acquiredAt = $now.ToString('yyyy-MM-ddTHH:mm:ss.fffffffzzz'); stolenFrom = $null
+                        }
+                        $resultCode = 0
+                        $resultPayload = @{ ok = $true; exit = 0; state = 'acquired'; kind = 'merge'; holder = $Holder; mergeTtlMinutes = $MergeTtl }
+                    }
+                }
+                else {
+                    # ---- task ----
+                    $tasks = @($all.claims | Where-Object { $_.kind -eq 'task' })
+
+                    # 同一任务不得双持（按原始 $Task 比，不是按文件名）。
+                    $sameTask = @($tasks | Where-Object { $_.task -eq $Task })
+                    $myScope = Parse-Scope $Scope
+                    $overlap = $null
+                    if ($sameTask.Count -eq 0) {
+                        foreach ($c in $tasks) {
+                            if (Test-ScopeOverlap $myScope @($c.raw.scope)) { $overlap = $c; break }
+                        }
+                    }
+
+                    if ($sameTask.Count -gt 0) {
+                        $h = $sameTask[0]
+                        $resultCode = if ($h.expired -and $h.holderAlive -eq $true) { 6 } else { 2 }
+                        $resultPayload = @{ ok = $false; exit = $resultCode; reason = '该任务已被持有'; task = $Task; holder = $h.holder; ageMinutes = $h.ageMinutes; expired = $h.expired }
+                    }
+                    elseif ($null -ne $overlap) {
+                        $resultCode = 5
+                        $resultPayload = @{
+                            ok = $false; exit = 5; reason = 'scope 与在途任务重叠——并进那个任务，不要并行改同一文件'
+                            theirs = $overlap.task; theirHolder = $overlap.holder; theirScope = @($overlap.raw.scope); myScope = @($myScope)
+                        }
+                    }
+                    elseif ($tasks.Count -ge $Slots) {
+                        $resultCode = 4
+                        $resultPayload = @{
+                            ok = $false; exit = 4; reason = '任务槽位已满'; slots = $Slots
+                            held = @($tasks | ForEach-Object { @{ task = $_.task; holder = $_.holder; ageMinutes = $_.ageMinutes } })
+                        }
+                    }
+                    else {
+                        Write-Claim (Join-Path $claimDir ("claim-task-{0}.json" -f (Get-SafeId $Task))) @{
+                            kind = 'task'; task = $Task; holder = $Holder; pid = $myPid; host = $host1
+                            scope = @($myScope); heartbeat = $now.ToString('yyyy-MM-ddTHH:mm:ss.fffffffzzz')
+                            acquiredAt = $now.ToString('yyyy-MM-ddTHH:mm:ss.fffffffzzz'); stolenFrom = $null
+                        }
+                        $resultCode = 0
+                        $resultPayload = @{ ok = $true; exit = 0; state = 'acquired'; kind = 'task'; task = $Task; holder = $Holder; scope = @($myScope); slotsUsed = ($tasks.Count + 1); slots = $Slots }
+                    }
+                }
             }
-            $path = Join-Path $claimDir 'claim-merge.json'
-            Write-Claim $path @{
-                kind = 'merge'; task = 'merge'; holder = $Holder; pid = $myPid; host = $host1
-                scope = @(); heartbeat = $now.ToString('yyyy-MM-ddTHH:mm:ss.fffffffzzz')
-                acquiredAt = $now.ToString('yyyy-MM-ddTHH:mm:ss.fffffffzzz'); stolenFrom = $null
-            }
-            Write-Host (Emit @{ ok = $true; exit = 0; state = 'acquired'; kind = 'merge'; holder = $Holder })
-            exit 0
+        } finally {
+            if ($gotCritical) { Exit-CriticalSection }
         }
 
-        # ---- task ----
-        $tasks = @($all.claims | Where-Object { $_.kind -eq 'task' })
-
-        # 同一任务不得双持。
-        # 走到这里时，Remove-DeadClaims 已回收「过期且已死」的 claim，
-        # 所以剩下的只有两种：① 新鲜（合法租约）→ exit 2；② 过期但持有者仍活 → exit 6。
-        $sameTask = @($tasks | Where-Object { $_.task -eq $Task })
-        if ($sameTask.Count -gt 0) {
-            $h = $sameTask[0]
-            $code = if ($h.expired -and $h.holderAlive -eq $true) { 6 } else { 2 }
-            Write-Host (Emit @{ ok = $false; exit = $code; reason = '该任务已被持有'; task = $Task; holder = $h.holder; ageMinutes = $h.ageMinutes; expired = $h.expired })
-            exit $code
-        }
-
-        # scope 重叠：同文件必须合并成一个任务（README §12）
-        $myScope = Parse-Scope $Scope
-        foreach ($c in $tasks) {
-            $other = @($c.raw.scope)
-            if (Test-ScopeOverlap $myScope $other) {
-                Write-Host (Emit @{
-                        ok = $false; exit = 5; reason = 'scope 与在途任务重叠——并进那个任务，不要并行改同一文件'
-                        theirs = $c.task; theirHolder = $c.holder; theirScope = @($other); myScope = @($myScope)
-                    })
-                exit 5
-            }
-        }
-
-        # 槽位
-        if ($tasks.Count -ge $Slots) {
-            Write-Host (Emit @{
-                    ok = $false; exit = 4; reason = '任务槽位已满'; slots = $Slots
-                    held = @($tasks | ForEach-Object { @{ task = $_.task; holder = $_.holder; ageMinutes = $_.ageMinutes } })
-                })
-            exit 4
-        }
-
-        $path = Join-Path $claimDir ("claim-task-{0}.json" -f (Get-SafeId $Task))
-        Write-Claim $path @{
-            kind = 'task'; task = $Task; holder = $Holder; pid = $myPid; host = $host1
-            scope = @($myScope); heartbeat = $now.ToString('yyyy-MM-ddTHH:mm:ss.fffffffzzz')
-            acquiredAt = $now.ToString('yyyy-MM-ddTHH:mm:ss.fffffffzzz'); stolenFrom = $null
-        }
-        Write-Host (Emit @{ ok = $true; exit = 0; state = 'acquired'; kind = 'task'; task = $Task; holder = $Holder; scope = @($myScope); slotsUsed = ($tasks.Count + 1); slots = $Slots })
-        exit 0
+        Write-Host (Emit $resultPayload)
+        exit $resultCode
     }
+
 
     'renew' {
         if ([string]::IsNullOrWhiteSpace($Holder)) { Write-Host (Emit @{ ok = $false; exit = 3; reason = 'renew 需要 -Holder' }); exit 3 }
@@ -399,13 +518,30 @@ switch ($Action) {
             $class = 99
 
             if ($labels -contains 'needs-decision') { continue }          # 停下类，人工未答
+
+            # README §4 的五类，按顺序。
+            # 注意 §4 第 4 类是「needs-decision 已被人工答复、答复明确可执行」——
+            # 这类单被人答完后会被改成 ready-for-agent / enhancement，不该被永久漏掉。
+            # 旧实现只认 bug / frontier / auto-detected，于是 13 张 ready-for-agent（含 P1 的
+            # #494 #491 #485 #216）**永远不可选**，pick 还报「队列真空」。
+            # 现在把 ready-for-agent 归入第 2 类（产品能力），排在 frontier 之后。
             if ($labels -contains 'bug') { $class = 1 }
             elseif ($frontier -contains $id) { $class = 2 }
+            elseif ($labels -contains 'ready-for-agent') { $class = 2 }
             elseif ($labels -contains 'auto-detected' -and $title -notmatch '^\[(test|残余)\]') { $class = 3 }
             elseif ($title -match '^\[(test|残余)\]') { $class = 5 }      # 内部工作，最后
-            else { continue }                                             # 其余不算 §4 的取件池
+            else { continue }
 
-            if ($claimed -contains ("#{0}" -f $id)) { continue }
+            # 切片 id：`#15/align.rs` 这种带后缀的 claim 也要挡住父单 #15，
+            # 否则 pick 继续推荐 #15，而它的切片已被领走。
+            # 反过来，父单 #15 已被整单领走时，`#15/align.rs` 这个切片也不该再推（由 acquire 判 2）。
+            $isClaimed = $false
+            foreach ($c in $claimed) {
+                if ($c -eq ("#{0}" -f $id)) { $isClaimed = $true; break }
+                if ($c -match ("^#{0}/" -f $id)) { $isClaimed = $true; break }
+            }
+            if ($isClaimed) { continue }
+
             $cand += [pscustomobject]@{ number = $id; title = $title; class = $class; createdAt = $i.createdAt }
         }
 
