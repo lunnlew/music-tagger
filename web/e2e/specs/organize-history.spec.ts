@@ -13,16 +13,45 @@ import type { TestApi } from "../helpers/api";
 import { tid } from "../helpers/selectors";
 
 /**
- * 预览统计条的口径 oracle：直接用同一次预演的 API 结果算出来。
+ * 预览统计条的口径 oracle：直接用**同一次预演**的 API 结果算出来。
  *
  * 预演是**全局**的（`plan_organize` 不按库过滤），同一台 e2e 服务端上还留着别的
  * 用例建的曲目，所以不能把「冲突 0 首」写死——写死的数字会因为别人的夹具而假红。
  * 这里断言的是「界面上那几个数字 == 这次预演的真实分布」。
+ *
+ * 但只有这一步还不够：读数会**过时**。界面自己也发一次预演请求，若在它之后
+ * 库里又多了曲目（复用服务端上很常见），拿早先那次预演去比就会假红。所以下面的
+ * `expectUiCountsMatchPlan` 是「重新取一次预演 → 再比界面」，并包在 `expect.poll`
+ * 里等它收敛。
  */
 function planCounts(rows: PlanRow[]) {
   const movable = rows.filter((r) => r.status === "ok").length;
   const conflict = rows.filter((r) => r.status === "skip-exists" || r.status === "skip-conflict").length;
   return { movable, conflict, skipped: rows.length - movable - conflict };
+}
+
+/**
+ * 统计条必须和「此刻」的真实预演分布一致。
+ *
+ * 为什么用 poll：预演是全局的，复用服务端上别处随时可能建/删曲目；界面数字与
+ * API 读数之间只要有先后差，直接 `toHaveText` 就会假红。收敛判据是「两者相等」，
+ * 不是「等于某个常量」——所以残留曲目多少都不影响结论。
+ *
+ * 返回字符串而不是布尔：超时信息里能直接看到两边各自的数字（排障用）。
+ */
+async function expectUiCountsMatchPlan(api: TestApi, page: import("playwright").Page, template: string) {
+  await expect
+    .poll(
+      async () => {
+        const fresh = await writeApi<Plan>(api, "/api/organize/plan", "POST", { template });
+        const want = planCounts(fresh.rows);
+        const uiConflict = (await tid(page, "org-conflict-count").innerText()).trim();
+        const uiMovable = (await tid(page, "org-move-count").innerText()).trim();
+        return `冲突 ${uiConflict}/${want.conflict} 可移动 ${uiMovable}/${want.movable}`;
+      },
+      { timeout: 20_000, intervals: [300, 600, 1000] },
+    )
+    .toMatch(/^冲突 (\d+)\/\1 可移动 (\d+)\/\2$/);
 }
 
 type TrackRow = { id: number; rel_path: string; title: string | null };
@@ -253,7 +282,6 @@ test.describe("Iter 3 历史回退与整理 [OL-15][OL-19]", () => {
       expect(row!.old_rel).toBe(rel);
       expect(row!.status, `目标就是当前路径，应判已就位而不是冲突`).toBe("skip-in-place");
 
-      const counts = planCounts(plan.rows);
       const trackId = track!.id;
       await page.addInitScript((id) => localStorage.setItem("mt.library", String(id)), lib.id);
       await page.goto("/organize");
@@ -263,9 +291,8 @@ test.describe("Iter 3 历史回退与整理 [OL-15][OL-19]", () => {
       // 徽标说的是「已就位」，不是「冲突」
       await expect(tid(page, `org-preview-status-${trackId}`)).toHaveText("已就位");
       await expect(tid(page, "org-strategy")).toHaveValue("skip");
-      // 统计条与同一次预演的分布一致 ⇒ 这一行落在「跳过」，没被算进「冲突」
-      await expect(tid(page, "org-conflict-count")).toHaveText(String(counts.conflict));
-      await expect(tid(page, "org-move-count")).toHaveText(String(counts.movable));
+      // 统计条与「此刻」的真实预演分布一致 ⇒ 这一行落在「跳过」，没被算进「冲突」
+      await expectUiCountsMatchPlan(api, page, template);
     } finally {
       await dropLibrary(api, lib.id);
       if (fs.existsSync(abs)) fs.rmSync(abs, { force: true });
@@ -315,7 +342,6 @@ test.describe("Iter 3 历史回退与整理 [OL-15][OL-19]", () => {
       expect(row!.new_rel, "目标应是被占用的那个文件").toBe(takenRel);
       expect(row!.status, `目标 ${takenRel} 已存在且不等于当前路径，应判冲突`).toBe("skip-exists");
 
-      const counts = planCounts(plan.rows);
       const trackId = track!.id;
       await page.addInitScript((id) => localStorage.setItem("mt.library", String(id)), lib.id);
       await page.goto("/organize");
@@ -324,7 +350,7 @@ test.describe("Iter 3 历史回退与整理 [OL-15][OL-19]", () => {
       await expect(tid(page, `org-preview-row-${trackId}`)).toBeVisible();
       await expect(tid(page, `org-preview-status-${trackId}`)).toHaveText("冲突");
       await expect(tid(page, "org-strategy")).toHaveValue("skip");
-      await expect(tid(page, "org-conflict-count")).toHaveText(String(counts.conflict));
+      await expectUiCountsMatchPlan(api, page, template);
     } finally {
       await dropLibrary(api, lib.id);
       for (const p of [srcPath, takenPath]) if (fs.existsSync(p)) fs.rmSync(p, { force: true });
