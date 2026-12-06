@@ -1085,6 +1085,7 @@ Object.assign(EN, {
   "上一页": "Previous page",
   "下一页": "Next page",
   "没有待复核的建议": "No suggestions awaiting review",
+  "已把 {n} 首放回待复核队列": "{n} track(s) put back in the review queue",
   "这不是「复核队列为空」——这次请求没拿到待复核的建议。点「重试」再试一次；持续失败请检查服务是否在运行，或查看日志。": "This does not mean the review queue is empty: this request returned no suggestions awaiting review. Choose Retry; if it keeps failing, check that the service is running or view the logs.",
   "已加载 {n} / {total} 条待复核": "{n} of {total} awaiting review loaded",
   "没有待复核的建议。匹配出新的建议后，它们会出现在这里。": "No suggestions awaiting review. New ones show up here once matching produces them.",

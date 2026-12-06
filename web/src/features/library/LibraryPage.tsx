@@ -267,7 +267,7 @@ export function LibraryPage() {
   const retryFailed = async () => {
     try {
       const r = await countsApi.retryFailed();
-      alert(`已把 ${r.requeued} 首放回待确认队列`);
+      alert(t("已把 {n} 首放回待复核队列", { n: r.requeued }));
       void countsQ.refetch();
       void qc.invalidateQueries({ queryKey: ["tracks"] });
     } catch {
