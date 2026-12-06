@@ -76,6 +76,9 @@ param(
     # **必须与任务 TTL 分开**：共用一个值会让合并闸的短 TTL 去回收活着的任务 claim。
     [int]$MergeTtlMinutes = 10,
 
+    # guard 文件多久算陈旧。正常路径 ≪ 1 秒；30 秒既能从崩溃恢复，又不误清正常竞争。
+    [int]$GuardStaleSeconds = 30,
+
     [string]$Repo = 'D:\workspace\music-tagger'
 )
 
@@ -85,6 +88,7 @@ $ErrorActionPreference = 'Stop'
 # 按 kind 生效的 TTL。Get-Claims 用它判定每条 claim 是否过期。
 $TaskTtl  = $TtlMinutes
 $MergeTtl = $MergeTtlMinutes
+# $GuardStaleSeconds 已在 param 中定义（可被调用方覆盖，便于测试与排障）。
 
 $claimDir = Join-Path $Repo 'artifacts\.locks\claims'
 $host1 = [System.Environment]::MachineName
@@ -191,8 +195,7 @@ $guardPath = Join-Path $claimDir '.guard'
 function Enter-CriticalSection {
     param([int]$TimeoutMs = 15000)
     $deadline = (Get-Date).AddMilliseconds($TimeoutMs)
-    while ((Get-Date) -lt $deadline) {
-        try {
+    while ((Get-Date) -lt $deadline) {        try {
             # FileMode::CreateNew 是原子的：已存在就抛，不会覆盖。
             $fs = [System.IO.File]::Open($guardPath, [System.IO.FileMode]::CreateNew,
                 [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
@@ -203,25 +206,104 @@ function Enter-CriticalSection {
             } finally { $fs.Close() }
             return $true
         } catch {
-            # 已有 guard：判断它是不是陈的（持锁进程死了 / 太老），是则清掉再试
+            # 已有 guard。判断它是否陈旧 —— **只依赖 mtime，不解析内容**。
+            #
+            # 曾经的实现去 parse guard 里的 pid 和时间戳，一旦内容不可解析
+            # （0 字节 / 半截 / 垃圾），解析在「判定陈旧之前」抛异常并被内层 catch 吞掉，
+            # 于是 guard 永远不会被删除：之后每一个 acquire 都等满超时后 exit 1，
+            # 且没有任何路径能自愈（status/reap 都不看 guard）。
+            # 实测：0 字节 guard 让连续两次 acquire 各卡 15.5s，第三次照样卡。
+            # 那就是「自动化从此永远领不到任务」。
+            #
+            # mtime 永远可读，所以改用它做权威判据；内容只在能解析时作为附加线索。
+            #
+            # 两级阈值：
+            #   GuardStaleSeconds（默认 30s）= 绝对的硬阈值，任何 guard 超过它都清。
+            #   UnparseableGraceSeconds（默认 3s）= 「内容不可解析」时的软阈值。
+            #     正常临界区 <1s，所以一个 3 秒还不可解析的 guard 必然是崩在写一半的残骸，
+            #     不必等满 30 秒（那会让单次 acquire 白等 15 秒超时）。
+            $stale = $false
+            $unparseableGraceSeconds = 3
             try {
-                $raw = [System.IO.File]::ReadAllText($guardPath)
-                $parts = $raw.Split('|')
-                $gPid = [int]$parts[0]
-                $gTime = [datetimeoffset]::Parse($parts[2])
-                $age = ([datetimeoffset](Get-Date) - $gTime).TotalSeconds
-                $alive = $false
-                try { $null = Get-Process -Id $gPid -ErrorAction Stop; $alive = $true } catch { $alive = $false }
-                # 超过 30 秒或持锁进程已死 => 视为残留 guard，清掉
-                if ($age -gt 30 -or -not $alive) {
-                    Remove-Item -Force $guardPath -ErrorAction SilentlyContinue
+                $lm = (Get-Item -LiteralPath $guardPath -ErrorAction Stop).LastWriteTime
+                $age = ((Get-Date) - $lm).TotalSeconds
+                if ($age -gt $GuardStaleSeconds) { $stale = $true }
+
+                # 内容不可解析 + 已存在超过 grace => 崩在写一半的残骸，判定陈旧
+                if (-not $stale -and $age -gt $unparseableGraceSeconds) {
+                    $parseable = $false
+                    try {
+                        $raw = [System.IO.File]::ReadAllText($guardPath)
+                        $parts = $raw.Split('|')
+                        if ($parts.Length -ge 3 -and $null -ne (To-Dto $parts[2])) { $parseable = $true }
+                    } catch { $parseable = $false }
+                    if (-not $parseable) { $stale = $true }
                 }
             } catch {
-                # guard 内容不可读：可能刚被创建或刚被删除，短暂等待后重试
+                # 拿不到 mtime 说明 guard 刚被删掉（正常竞争），下一轮 CreateNew 会成功
+            }
+
+            # 内容可解析且持锁进程确实死了，也视为陈旧（能更快恢复）。
+            # 注意：**不用 guard 内容里的时间戳做判据** —— 那是持锁进程自己写的时间，
+            # 只用于留痕；陈旧与否一律以文件 mtime 为准，否则残留一个内容写着远古时间的
+            # guard 就会让任何 acquire 立刻抢锁（内容可伪造，mtime 由文件系统维护）。
+            if (-not $stale) {
+                try {
+                    $raw = [System.IO.File]::ReadAllText($guardPath)
+                    $parts = $raw.Split('|')
+                    if ($parts.Length -ge 3) {
+                        $gPid = [int]$parts[0]
+                        $alive = $false
+                        try { $null = Get-Process -Id $gPid -ErrorAction Stop; $alive = $true } catch { $alive = $false }
+                        # 持锁进程已死 + guard 已存在 >2 秒（排除刚创建还没写完 pid 的窗口）
+                        if (-not $alive -and $age -gt 2) { $stale = $true }
+                    }
+                } catch {
+                    # 内容不可解析：不做任何判断，交由上面的 mtime 结论
+                }
+            }
+
+            if ($stale) {
+                Remove-Item -Force $guardPath -ErrorAction SilentlyContinue
             }
             Start-Sleep -Milliseconds (Get-Random -Minimum 20 -Maximum 80)
         }
     }
+
+    # 走到这里说明等满了 TimeoutMs 仍未拿到 guard。
+    # 关键：超时窗口（默认 15s）比陈旧阈值（30s）短，所以一次调用内可能永远等不到
+    # mtime 过期，表现为「每 tick 都 exit 1」。这里在放弃前再做一次判定：
+    # guard 存在超过 2 秒且内容不可解析（0 字节 / 垃圾）=> 认定为崩在写一半的残留，
+    # 清掉后重新尝试一次。这样单次调用就能自愈，不必等下一轮或人工 reap。
+    try {
+        if (Test-Path -LiteralPath $guardPath) {
+            $lm = (Get-Item -LiteralPath $guardPath -ErrorAction Stop).LastWriteTime
+            $ageSec = ((Get-Date) - $lm).TotalSeconds
+            if ($ageSec -gt 2) {
+                $parseable = $false
+                try {
+                    $raw = [System.IO.File]::ReadAllText($guardPath)
+                    $parts = $raw.Split('|')
+                    if ($parts.Length -ge 3 -and $null -ne (To-Dto $parts[2])) { $parseable = $true }
+                } catch { $parseable = $false }
+                if (-not $parseable) {
+                    Remove-Item -Force $guardPath -ErrorAction SilentlyContinue
+                    # 再试一次原子创建
+                    try {
+                        $fs = [System.IO.File]::Open($guardPath, [System.IO.FileMode]::CreateNew,
+                            [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+                        try {
+                            $b = [System.Text.Encoding]::UTF8.GetBytes(("{0}|{1}|{2}" -f $myPid, $host1, (Get-Date).ToString('o')))
+                            $fs.Write($b, 0, $b.Length)
+                            $fs.Flush()
+                        } finally { $fs.Close() }
+                        return $true
+                    } catch { }
+                }
+            }
+        }
+    } catch { }
+
     return $false
 }
 
@@ -349,7 +431,19 @@ switch ($Action) {
 
     'reap' {
         $reaped = Remove-DeadClaims
-        Write-Host (Emit @{ ok = $true; state = 'reaped'; count = @($reaped).Count; reaped = @($reaped) })
+        # 同时收拾陈旧的 guard。这是「死锁自愈」的官方出口：
+        # 即使 acquire 一直 exit 1，`-Action reap` 也能把卡住的 guard 清掉。
+        $guardCleared = $false
+        try {
+            if (Test-Path -LiteralPath $guardPath) {
+                $lm = (Get-Item -LiteralPath $guardPath -ErrorAction Stop).LastWriteTime
+                if (((Get-Date) - $lm).TotalSeconds -gt $GuardStaleSeconds) {
+                    Remove-Item -Force $guardPath -ErrorAction SilentlyContinue
+                    $guardCleared = $true
+                }
+            }
+        } catch { }
+        Write-Host (Emit @{ ok = $true; state = 'reaped'; count = @($reaped).Count; reaped = @($reaped); guardCleared = $guardCleared; guardStaleSeconds = $GuardStaleSeconds })
         exit 0
     }
 
