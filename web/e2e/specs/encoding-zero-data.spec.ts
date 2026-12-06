@@ -76,8 +76,10 @@ test.describe("#487 编码页 0 数据禁用", () => {
     await expect(tid(page, "encoding-fix")).toBeEnabled();
     // 反面：有可修复条目时不能出现「没有可自动修复的条目」——
     // 说明无条件渲染（去掉 repairRows 判据）会让它和「Apply fixes 3」同屏，测试必须红。
+    // 断言用「没有 title 属性」而不是与英文常量比较：本用例在默认 zh-Hans 下跑，
+    // 拿英文常量比中文永远成立，是空断言（验证第 2 轮指出）。
     await expect(tid(page, "encoding-zero-hint")).toHaveCount(0);
-    await expect(tid(page, "encoding-fix")).not.toHaveAttribute("title", ZERO_HINT_EN);
+    await expect(tid(page, "encoding-fix")).not.toHaveAttribute("title");
   });
 
   test("[OL-34:encoding-zero-hint] 禁用原因看得见、且走 i18n（英文界面不露中文）", async ({ page }) => {
@@ -130,6 +132,8 @@ test.describe("#487 编码页 0 数据禁用", () => {
 
     await expect(tid(page, "encoding-error")).toBeVisible();
     await expect(tid(page, "encoding-zero-hint")).toHaveCount(0);
+    // tooltip 也要一起收敛：首次体检就失败（live=false）时按钮同样不该带这句话。
+    await expect(tid(page, "encoding-fix")).not.toHaveAttribute("title");
     await expect(tid(page, "encoding-fix")).toBeDisabled();
   });
 });

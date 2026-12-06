@@ -113,7 +113,7 @@ export function EncodingPage() {
             data-testid="encoding-fix"
             onClick={() => void runFix()}
             disabled={busy || !live || repairRows.length === 0}
-            title={repairRows.length === 0 ? t("没有可自动修复的条目", lang) : undefined}
+            title={!failed && repairRows.length === 0 ? t("没有可自动修复的条目", lang) : undefined}
           >
             {busy ? t("修复中…", lang) : t("执行修复", lang)} <span className="num">{repairRows.length.toLocaleString("zh-CN")}</span>
           </button>
