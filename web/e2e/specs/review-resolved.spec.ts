@@ -259,3 +259,69 @@ test.describe("#493 复核页已处理", () => {
     await expect(tid(page, "review-row-restore-908")).toBeEnabled();
   });
 });
+
+/** 造 N 条已处理记录（id 从 base 起递增）。 */
+const manyResolved = (n: number, base = 1000) =>
+  Array.from({ length: n }, (_, i) => resolvedItem(base + i, "dismissed", `Old ${base + i}`));
+
+test.describe("#536 已处理分页", () => {
+  /**
+   * #536 第 4 条：处理记录超过一页时，更早的那些以前**根本取不到**。
+   *
+   * 残余单把原因记成「客户端硬编码 limit:200」，于是「加个加载更多即可」。但真正的
+   * 病因是后端没有 offset 且把 limit 夹在 200 —— 只改前端照样翻不动。所以这里
+   * 断言的是**请求参数真的变大了**（而不是「界面上有个按钮」）：limit 若仍卡在 200，
+   * 第 451 条永远不会出现在响应里。
+   */
+  test("[OL-36:resolved-paging] 加载更多会请求更大窗口，更早的记录真的出现在页面上", async ({
+    page,
+  }) => {
+    const total = 450;
+    const limits: number[] = [];
+    await page.route("**/api/scrape/proposals*", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ items: [], total: 0, limit: 500, offset: 0, has_more: false }),
+      }),
+    );
+    await page.route("**/api/scrape/resolved*", (route) => {
+      const url = new URL(route.request().url());
+      const limit = Number(url.searchParams.get("limit") ?? "50");
+      limits.push(limit);
+      // 真实后端是 `ORDER BY updated_at DESC`：最新处理的排前面，窗口放大时
+      // 新记录从头部挤进来。这里照同一口径模拟（升序造数据、倒序取最新 N 条）。
+      const all = manyResolved(total).reverse();
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ items: all.slice(0, limit), total }),
+      });
+    });
+
+    await page.goto("/review");
+    await expectShell(page);
+    await tid(page, "review-tab-handled").click();
+
+    // 第一窗（200 条）取的是最新的一批：最新的在，最早的还看不到
+    await expect(tid(page, "review-row-1449")).toBeVisible();
+
+    // 入口必须告诉用户「还有 250 条」—— total 是全量计数，与窗口无关
+    const more = tid(page, "review-resolved-more");
+    await expect(more).toBeVisible();
+    await expect(more).toContainText("250");
+
+    // 翻两次：200 → 400 → 600，第三次请求的窗口才盖住最早那条（id 1000）
+    await more.click();
+    await expect(more).toContainText("50");
+    await more.click();
+
+    // 窗口放大后，最早那条必须真的出现（这才是用户能感到的变化）
+    await expect(tid(page, "review-row-1000")).toBeVisible();
+    // 而且请求确实带了更大的 limit —— 硬编码 200 的话这里永远只有 200，
+    // 第 1000 条也就永远不会出现在响应里
+    expect(Math.max(...limits), `请求过的 limit: ${limits.join(", ")}`).toBeGreaterThan(200);
+    // 不再有「还有更多」：450 条都在窗口里了
+    await expect(more).toHaveCount(0);
+  });
+});
