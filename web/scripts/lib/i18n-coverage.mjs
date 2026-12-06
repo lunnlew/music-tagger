@@ -74,20 +74,67 @@ export function parseDictionary(src) {
 }
 
 /**
+ * 字形级「简→繁」冲突表：zhconv 的**词级规则会放过**的单字。
+ *
+ * 为什么需要它（2026-12-07 第 3 轮验证的 B1）：
+ * `zhconv("库里","zh-Hant")` 返回 `庫里`——`里` 在词表里被当成合法字，
+ * 于是「整串定点」判定对它恒真，守卫看不见。可 `里` 在方位词位置就是 `裡` 的
+ * 简体形（方向已验证：`zhconv("這裡","zh-Hans") === "这里"`、
+ * `zhconv("庫裡","zh-Hans") === "库里"`）。同一批漏网的还有 `后`（`3 天后`）。
+ *
+ * 这一批字**已经实际躺进交付的词典**：本 PR 用 zhconv 批量生成的 7 条译文里
+ * `庫里`/`表格里`/`隊列里`/`天后` 全在，而守卫当时 exit 0。
+ * 所以判定不能只靠 zhconv，必须有这张逐字表兜底。
+ *
+ * 表只收「在**任何**语境下都该转」的字。有歧义的不收：
+ *   - `杰`：zhconv 单字会转，但仓库里全是「周杰倫」这类专有名词，转了才是错；
+ *   - `台`：`台`/`臺` 依语境（`平台`→`平臺` 可，`台湾`→`臺灣` 可，但 `台` 也作量词）；
+ *   - `只`：`只`/`隻`/`衹` 三分，词级规则基本够用。
+ *
+ * 维护约定：发现守卫放过一个字形级简体，就往这里加一条，
+ * 并在 `i18n-coverage.test.mjs` 里补一条「这个字会被报出来」的用例
+ * （防止表被清空或写错后静默失效）。
+ */
+export const HANS_CHARS_MISSED_BY_ZHCONV = new Map([
+  ["里", "裡"], // 方位词：库里 → 庫裡、表格里 → 表格裡
+  ["后", "後"], // 时间/顺序：3 天后 → 3 天後（「皇后」这类才用「后」）
+]);
+
+/**
+ * 判一条译文里有没有 zhconv 抓不到的简体字形。
+ *
+ * @param {string} value 译文
+ * @returns {{ char: string, shouldBe: string }[]} 命中的字与应有的繁体形
+ */
+export function residualSimplifiedChars(value) {
+  const hits = [];
+  for (const [hans, hant] of HANS_CHARS_MISSED_BY_ZHCONV) {
+    if (String(value).includes(hans)) hits.push({ char: hans, shouldBe: hant });
+  }
+  return hits;
+}
+
+/**
  * 判一条译文是不是「繁体写法」。
  *
- * 口径是**定点**：把译文再转一次 `zh-Hant`，结果必须还是它自己。
- * 用 `zh-Hant`（只换字形，不套台湾用词）而不是 `zh-TW`，是因为仓库既有 1127 条
- * 译文全部满足这个定点性质、而不满足 `zh-TW` 定点（`選擇字段` → `選擇欄位`）——
- * 换用 `zh-TW` 会把既有词条全判红。这条口径只负责挡住「简体字形漏出来」，
- * 用词本地化不在守卫范围（见 `docs/11-ops.md` §28.5）。
+ * 两道判定，缺一不可：
+ *
+ * 1. **整串定点**：把译文再转一次 `zh-Hant`，结果必须还是它自己。
+ *    用 `zh-Hant`（只换字形，不套台湾用词）而不是 `zh-TW`，是因为仓库既有译文
+ *    全部满足这个定点性质、而不满足 `zh-TW` 定点（`選擇字段` → `選擇欄位`）——
+ *    换用 `zh-TW` 会把既有词条全判红。这条口径只负责挡住「整串没转」，
+ *    用词本地化不在守卫范围（见 `docs/11-ops.md` §28.5）。
+ *
+ * 2. **逐字兜底**：zhconv 的词级规则会放过 `里`/`后` 这类字（见
+ *    `HANS_CHARS_MISSED_BY_ZHCONV` 的说明）。只做第 1 步，`庫里` 会被判成繁体。
  *
  * @param {string} value 词典译文
  * @param {(text: string) => string} toHant 转繁体字形的函数（`zhconv(text, "zh-Hant")`）
  * @returns {boolean}
  */
 export function isTraditional(value, toHant) {
-  return toHant(value) === value;
+  if (toHant(value) !== value) return false;
+  return residualSimplifiedChars(value).length === 0;
 }
 
 /**

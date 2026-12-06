@@ -50,6 +50,7 @@ import {
   collectTranslateKeys,
   collectTranslatedProps,
   parseDictionary,
+  residualSimplifiedChars,
   zhHantOffenses,
 } from "./lib/i18n-coverage.mjs";
 import { collectUiChineseLiterals } from "./lib/i18n-ast.mjs";
@@ -193,7 +194,14 @@ if (zhHant.notTraditional.length) {
     `\n✗ 繁体译文里还有简体字形（${zhHant.notTraditional.length} 条）：`,
   );
   for (const [k, v] of zhHant.notTraditional.slice(0, 30)) {
-    console.log(`    ${JSON.stringify(k)} → ${JSON.stringify(v)}  应为 ${JSON.stringify(toHant(v))}`);
+    const fixed = toHant(v);
+    const chars = residualSimplifiedChars(v);
+    // 整串没转 vs 只漏几个字，修法不同，提示也要不同：
+    // 前者直接换 `shouldBe`，后者 zhconv 已经给不出正确答案，得手改。
+    const hint = chars.length
+      ? `手改 ${chars.map((c) => `${c.char}→${c.shouldBe}`).join("、")}`
+      : `应为 ${JSON.stringify(fixed)}`;
+    console.log(`    ${JSON.stringify(k)} → ${JSON.stringify(v)}  ${hint}`);
   }
   if (zhHant.notTraditional.length > 30) console.log(`    …还有 ${zhHant.notTraditional.length - 30} 条`);
 }

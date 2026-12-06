@@ -12,6 +12,7 @@ import {
   isTraditional,
   nonTraditionalEntries,
   parseDictionary,
+  residualSimplifiedChars,
   zhHantOffenses,
 } from "./lib/i18n-coverage.mjs";
 import { collectUiChineseLiterals } from "./lib/i18n-ast.mjs";
@@ -68,7 +69,36 @@ test("繁体判定是定点：繁体过、简体不过", () => {
   assert.equal(isTraditional("ISRC", toHant), true);
 });
 
+test("zhconv 词级规则放过的字形也判为简体（库裡 / 天後）", () => {
+  // 这是第 3 轮验证的 B1 最小复现：zhconv("库里","zh-Hant") === "庫里"，
+  // 整串定点判定对它恒真，于是「庫里」被当成合法繁体放过去。
+  // 而「里」在方位词位置就是「裡」的简体形（方向已证：
+  // zhconv("這裡","zh-Hans") === "这里"、zhconv("庫裡","zh-Hans") === "库里"）。
+  assert.equal(toHant("庫里"), "庫里", "前提：zhconv 确实不改这个字");
+  assert.equal(isTraditional("庫里", toHant), false, "庫里 必须被判为简体");
+  assert.equal(isTraditional("庫裡", toHant), true, "庫裡 是正确繁体");
+
+  // 同一句里既有对的字形又有漏转的字形（真实缺陷形态）
+  assert.equal(isTraditional("在表格里點一首，這裡會顯示", toHant), false);
+  assert.equal(isTraditional("在表格裡點一首，這裡會顯示", toHant), true);
+
+  // 「后」同理：时间语境该是「後」
+  assert.equal(isTraditional("刪除的文件 {n} 天后自動清理", toHant), false);
+  assert.equal(isTraditional("刪除的文件 {n} 天後自動清理", toHant), true);
+
+  // 专有名词不能被牵连：仓库里是「周杰倫」，zhconv 会转「杰」但这里本来就对
+  assert.equal(isTraditional("周杰倫 · 2003 · 11 首", toHant), true);
+});
+
 test("非繁体条目按整本词典扫，不看键有没有被用到", () => {
+  assert.deepEqual(residualSimplifiedChars("庫裡"), []);
+  assert.deepEqual(residualSimplifiedChars("庫里"), [{ char: "里", shouldBe: "裡" }]);
+  assert.deepEqual(residualSimplifiedChars("3 天后"), [{ char: "后", shouldBe: "後" }]);
+  // 简体原文整串都命中，两处都要报
+  assert.deepEqual(
+    residualSimplifiedChars("库里 3 天后").map((h) => h.char),
+    ["里", "后"],
+  );
   const dict = new Map([
     ["用到的键", "用到的键"],
     ["还没接上的键", "还没接上的键"],
