@@ -627,6 +627,60 @@ Test-That 'inside a class, the OLDER issue wins (createdAt ascending)' {
     $j = $r.text | ConvertFrom-Json
     Assert-Equal '#704' $j.task 'older issue must be picked first (README 4: created_at ascending)'
 }
+Write-Host ''
+Write-Host 'scope 互斥：空 scope 不得绕过保护（#628）'
+# #628：`Test-ScopeOverlap` 对空集合**恒返回 false**，`Parse-Scope ''` 又返回 @()，
+# 而 acquire 从不校验 -Scope —— 三处相乘的后果是「不传 -Scope 的任务自动跳过 README
+# §5 / §12 的全部 scope 互斥，且不留痕迹」：它会与任何在途任务并行改同一个文件，
+# status 上却只是一条 scope=[] 的正常 claim。
+# 下面的用例把这条堵死：缺 -Scope 必须 exit 3 且**不落 claim 文件**。
+Test-That 'acquire task without -Scope -> exit 3 and no claim file' {
+    Reset-Claims
+    $r = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#ns1', '-Holder', 'h1', '-Slots', '2')
+    Assert-Equal 3 $r.code 'a task claim without -Scope must be a usage error'
+    Assert-Equal $false (Test-Path (Join-Path $claimDir 'claim-task-ns1.json')) 'no claim file may be created'
+    $s = Run @('-Action', 'status')
+    $j = $s.text | ConvertFrom-Json
+    Assert-Equal 0 @($j.claims).Count 'status shows nothing acquired'
+}
+Test-That 'acquire task with a separator-only -Scope (",,") -> exit 3' {
+    # 空串在子进程参数里会被 PowerShell 吞掉（变成「没传 -Scope」），所以用「只有分隔符」
+    # 来压 Parse-Scope 返回 @() 这条路径：它非空、但解析后为空。
+    Reset-Claims
+    $r = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#ns2', '-Holder', 'h1', '-Scope', ',,', '-Slots', '2')
+    Assert-Equal 3 $r.code 'a separator-only -Scope parses to @() and must be rejected too'
+    Assert-Equal $false (Test-Path (Join-Path $claimDir 'claim-task-ns2.json')) 'no claim file may be created'
+}
+Test-That 'acquire task with a whitespace-only -Scope -> exit 3' {
+    Reset-Claims
+    $r = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#ns3', '-Holder', 'h1', '-Scope', '   ', '-Slots', '2')
+    Assert-Equal 3 $r.code 'whitespace parses to @() and must be rejected too'
+}
+Test-That 'a real -Scope still works after the guard (no regression)' {
+    Reset-Claims
+    $r = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#ns4', '-Holder', 'h1', '-Scope', 'docs/automation', '-Slots', '2')
+    Assert-Equal 0 $r.code 'a declared scope still acquires'
+    $j = $r.text | ConvertFrom-Json
+    Assert-Equal 'docs/automation' @($j.scope)[0] 'the scope is recorded'
+}
+Test-That 'the merge gate still needs no -Scope (it is a singleton)' {
+    Reset-Claims
+    $r = Run @('-Action', 'acquire', '-Kind', 'merge', '-Holder', 'm1', '-MergeTtlMinutes', '10')
+    Assert-Equal 0 $r.code 'merge gate must not be blocked by the new -Scope guard'
+}
+Test-That 'two concurrent tasks cannot both hold an undeclared scope (#628 现场复现)' {
+    # 原缺陷的最小复现：`#A scope=[]` 与 `#C scope=web/src/a.tsx` 并行、无任何重叠判定发生。
+    # 现在第一条就该被拒，所以第二条拿到的是「唯一的在途任务」。
+    Reset-Claims
+    $a = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#A', '-Holder', 'ha', '-Slots', '4')
+    Assert-Equal 3 $a.code '#A (no -Scope) must be refused'
+    $c = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#C', '-Holder', 'hc', '-Scope', 'web/src/a.tsx', '-Slots', '4')
+    Assert-Equal 0 $c.code '#C (declared scope) acquires'
+    $s = Run @('-Action', 'status')
+    $j = $s.text | ConvertFrom-Json
+    Assert-Equal 1 @($j.claims).Count 'only one claim exists; the scope-less one never landed'
+    Assert-Equal '#C' @($j.claims)[0].task 'and it is the one that declared its scope'
+}
 
 # ---- cleanup ----
 Remove-Item -Recurse -Force $root -EA SilentlyContinue

@@ -554,6 +554,24 @@ switch ($Action) {
         if ([string]::IsNullOrWhiteSpace($Task) -and $Kind -eq 'task') {
             Write-Host (Emit @{ ok = $false; exit = 3; reason = 'task 领取需要 -Task' }); exit 3
         }
+        # task 领取**必须**声明 -Scope（#628）。
+        #
+        # 为什么在这里拦：`Test-ScopeOverlap` 对空集合恒返回 $false（见它的第一行），
+        # `Parse-Scope ''` 又返回 @()，而 acquire 从不校验 -Scope —— 三处相乘的后果是
+        # 「不传 -Scope 的任务自动跳过 README §5 / §12 的全部 scope 互斥，且不留痕迹」：
+        # 它会与任何在途任务并行改同一个文件，status 上却只是一条 scope=[] 的正常 claim。
+        # 2026-12-06 实测：`#A scope=[]` 与 `#C scope=web/src/a.tsx` 并行，无任何重叠判定发生。
+        #
+        # 口径与缺 -Task 一致（exit 3 = 参数不足），只读/纯文档任务显式传一个不重叠的
+        # scope（如 docs/），成本一行。**不**允许「空 scope 当作与谁都重叠」——那会让
+        # 所有任务互相拒绝，同样不可用。
+        if ($Kind -eq 'task' -and @(Parse-Scope $Scope).Count -eq 0) {
+            Write-Host (Emit @{
+                    ok = $false; exit = 3
+                    reason = 'task 领取需要 -Scope（否则静默跳过 scope 互斥，与任何任务都能并行改同一文件）'
+                })
+            exit 3
+        }
 
         $resultCode = $null
         $resultPayload = $null
