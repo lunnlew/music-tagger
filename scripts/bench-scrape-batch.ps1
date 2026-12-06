@@ -65,6 +65,14 @@ if ([string]::IsNullOrWhiteSpace($Music)) { throw "-Music 不能为空：要给�
 if ($Tracks -lt 1) { throw "-Tracks 至少为 1（逐曲臂要发这么多次 propose）" }
 if ($MinGroup -lt 1) { throw "-MinGroup 至少为 1（聚合按同专辑分组，分组下限不能为 0）" }
 
+# -Report 的相对路径按**仓库根**解析，并在这里定成绝对路径。
+# 原因：脚本开头的 `Set-Location $root` 只改 PowerShell 的当前位置，**不改** .NET 的
+# CurrentDirectory（PS 5.1 就是这样）。于是下面 New-Item（走 PS 位置）和
+# WriteAllText（走 .NET CWD）会把同一个相对路径解释成两个不同的目录——
+# 从仓库外启动时，基准会一路跑完，最后抛 DirectoryNotFoundException，报告一个都没写出来。
+if (-not [System.IO.Path]::IsPathRooted($Report)) { $Report = Join-Path $root $Report }
+$Report = [System.IO.Path]::GetFullPath($Report)
+
 $dataRoot = Join-Path $root $Data
 # -Data 是**用户输入**，而下面会 `Remove-Item -Recurse -Force`。`Join-Path` 不折叠 ".."，
 # 所以 `-Data ".."` 会解析到仓库**父目录**并把整棵目录删掉。这里先解析成绝对规范路径，
