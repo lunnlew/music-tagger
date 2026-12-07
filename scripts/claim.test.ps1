@@ -658,6 +658,17 @@ Test-That 'acquire task with a whitespace-only -Scope -> exit 3' {
     $r = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#ns3', '-Holder', 'h1', '-Scope', '   ', '-Slots', '2')
     Assert-Equal 3 $r.code 'whitespace parses to @() and must be rejected too'
 }
+Test-That 'acquire task without -Task -> exit 3 and no claim file (#624)' {
+    # README §11.2：exit 3 = 参数不足（`acquire` 缺 `-Task` 或缺 `-Scope`）。
+    # claim.ps1 对 `acquire -Kind task` 不带 `-Task` 直接 exit 3（reason: task 领取需要 -Task）。
+    # 这条只压「缺 -Task」这一支：`-Scope` 照常给 ⇒ 命中的一定是 `-Task` 那道校验。
+    Reset-Claims
+    $r = Run @('-Action', 'acquire', '-Kind', 'task', '-Holder', 'h1', '-Scope', 'docs/automation', '-Slots', '2')
+    Assert-Equal 3 $r.code 'a task claim without -Task must be a usage error'
+    $s = Run @('-Action', 'status')
+    $j = $s.text | ConvertFrom-Json
+    Assert-Equal 0 @($j.claims).Count 'status shows nothing acquired'
+}
 Test-That 'a real -Scope still works after the guard (no regression)' {
     Reset-Claims
     $r = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#ns4', '-Holder', 'h1', '-Scope', 'docs/automation', '-Slots', '2')
