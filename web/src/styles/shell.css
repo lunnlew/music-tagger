@@ -58,7 +58,7 @@ body {
 .pill-ok { background: var(--success-soft); color: var(--success-on-tint); }
 .pill-done { background: var(--primary-soft); color: var(--primary-on-tint); }
 .pill-none { background: var(--neutral-soft); color: var(--muted); }
-.pill-warn { background: var(--danger-soft); color: var(--danger); }
+.pill-warn { background: var(--danger-soft); color: var(--danger-on-tint); }
 .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--success); flex: none; }
 .dot.off { background: var(--placeholder); }
 .badge {
@@ -246,7 +246,7 @@ td.fill { max-width: none; }
 
 /* 6) 冲突/警告条 */
 .warnbar { display: flex; align-items: center; gap: var(--s2); padding: var(--s2) var(--s4); background: var(--warning-soft); color: var(--warning); font-size: var(--f-sm); border-bottom: 1px solid var(--line); }
-.dangerbar { background: var(--danger-soft); color: var(--danger); }
+.dangerbar { background: var(--danger-soft); color: var(--danger-on-tint); }
 
 /* 底栏链接：点击区 ≥24px */
 .shell-statusbar a { display: inline-flex; align-items: center; height: 24px; padding: 0 var(--s1); border-radius: var(--r-sm); color: var(--primary); text-decoration: none; }
@@ -391,7 +391,7 @@ td.fill { max-width: none; }
 .shell-main .badge { background: var(--none-bg); color: var(--none-ink); border: none; }
 .shell-main .badge.ok { background: var(--success-soft); color: var(--success-on-tint); }
 .shell-main .badge.wait { background: var(--warning-soft); color: var(--warning-on-tint); }
-.shell-main .badge.fail { background: var(--danger-soft); color: var(--danger); }
+.shell-main .badge.fail { background: var(--danger-soft); color: var(--danger-on-tint); }
 .shell-main .badge.busy { background: var(--tint-accent); color: var(--accent-on-tint); }
 
 /* 旧页面的主区：单块内容，自己管高度 */
