@@ -553,3 +553,88 @@ td.fill { max-width: none; }
   flex-direction: column;
   padding: var(--s4);
 }
+
+/* ============================================================
+ * #485 手机（≤640）：曲库列表必须看得见
+ *
+ * 390 下的实际布局（截图 artifacts/ux/shots/m02-library-390.png）：
+ *   左栏 --nav-w 224px ｜ 主区 minmax(0,1fr) = 166px
+ *   而 .app-shell.has-drawer > .shell-main 的 padding-right: var(--drawer-w)=320px
+ *   ⇒ 主区内容宽 = max(0, 166-320) = 0 ⇒ **列表区 0 像素可见**。
+ *   抽屉本身 position:fixed; right:0; width:320px 又压住左栏右侧 154px。
+ *
+ * 三条规则（选项 A「抽屉整屏化 + 顶栏让位 + 曲库 main 可滚动」）：
+ *   1) 左栏收成顶栏下的一行横滑导航：标签文字保留（不动 a11y 名字），只是不再占 224px 竖条；
+ *   2) 主区不再为抽屉让位（padding-right:0），高度归自己，overflow-y:auto；
+ *   3) 抽屉整屏化（left:0 起、撑满顶栏以下的整屏），不再只占 320px 压在主区上；
+ *      曲库页那个「常驻第一首详情」的抽屉在手机上收起——详情走点曲目标题
+ *      → /track/:id（TrackTable 的 onOpen 早已接好），否则抽屉永远盖住列表。
+ *
+ * 注意：本块必须放在 shell.css 末尾而不是 responsive.css ——
+ *   main.tsx 里 responsive.css 之后还有 shell.css / page-*.css / components.css，
+ *   .app-shell 的 grid 与 .drawer 的定位都在 shell.css，靠顺序覆盖才可靠（同特异度）。
+ *   桌面（>640）零改动；820 平板档也不动，避免拿不到数据的回归。
+ * ============================================================ */
+@media (max-width: 640px) {
+  /* 左栏从「224px 竖条」改成「顶栏下的一行横滑导航」 */
+  .app-shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: var(--topbar-h) auto minmax(0, 1fr) var(--statusbar-h); }
+  .app-shell.no-status { grid-template-rows: var(--topbar-h) auto minmax(0, 1fr); }
+  /* 四个区都必须显式落回唯一的第 1 列：.shell-main 在 shell.css:281 是 grid-column:2，
+     只改模板列数而不复位 grid-column，grid 会多出一条 0px 宽的隐式第 2 列，
+     顶栏/底栏（grid-column:1/-1）跟着被压成一条缝。 */
+  .app-shell > .shell-topbar { grid-column: 1; grid-row: 1; }
+  .app-shell > .shell-rail {
+    grid-column: 1;
+    grid-row: 2;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    border-bottom: 1px solid var(--line);
+    background: var(--surface);
+  }
+  .app-shell > .shell-main { grid-column: 1; grid-row: 3; }
+  .app-shell > .shell-statusbar { grid-column: 1; grid-row: 4; }
+  /* 库卡在手机上让位：库切换在顶栏已经有一份，重复的 224px 竖卡只会吃屏幕 */
+  .app-shell > .shell-rail .libcard { display: none; }
+  .app-shell .rail-nav { display: flex; flex: none; gap: 4px; padding: 6px 8px; overflow: visible; }
+  .app-shell .rail-group { display: flex; margin: 0; }
+  .app-shell .rail-label { display: none; }
+  .app-shell .rail-item { margin: 0; padding: 0 10px; height: 32px; white-space: nowrap; }
+
+  /* 主区：全宽 + 自己滚（原来 overflow:hidden 且被抽屉挤成 0 宽） */
+  .app-shell > .shell-main { overflow-y: auto; }
+  .app-shell.has-drawer > .shell-main { padding-right: 0; }
+
+  /* 抽屉整屏化：不再只占 320px、也不再压住左栏 */
+  .app-shell.has-drawer > .drawer {
+    left: 0;
+    right: 0;
+    width: auto;
+    top: var(--topbar-h);
+    bottom: 0;
+    z-index: 30;
+  }
+  /* 曲库页：抽屉是「常驻第一首详情」，手机上会把列表整块盖住 ⇒ 收起 */
+  .app-shell.has-drawer:has(.shell-main .table-scroll) > .drawer { display: none; }
+
+  /* 顶栏让位：390 屏上顶栏只留「品牌 + 库名 + 铃铛 + 设置」。
+     ① .topbar 默认 padding-right: var(--winbtns-w)=140px 是给 Windows 最小化/最大化/关闭
+        三个自绘按钮留的位；390 宽下把它留给内容，否则可用宽只剩 ~234px，库名直接压到
+        铃铛底下并画出屏幕（#485 的「库名与通知徽标重叠 28px」）。
+     ② 库名是 button.lib-switch 里的**裸文本节点**（没有 .nm 包一层），只能靠父级
+        overflow:hidden 裁：否则 flex 把 .lib-menu-wrap 压到 23px，按钮仍按内容画 164px，
+        视觉上盖住 178–206 的铃铛。
+     ③ 根目录路径与「N 首」在手机上让位（路径在库切换下拉里仍可看）。 */
+  .app-shell .topbar { padding-right: 10px; gap: 6px; }
+  .app-shell .lib-menu-wrap { min-width: 0; max-width: 44vw; }
+  .app-shell .lib-switch {
+    max-width: 100%;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .app-shell .lib-switch .root-sep,
+  .app-shell .lib-switch .root { display: none; }
+}
