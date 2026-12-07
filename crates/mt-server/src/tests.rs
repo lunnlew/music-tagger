@@ -17,7 +17,8 @@ use crate::routes::ops::tail_lines;
 /// `review.queue_max` 走进程级 config 缓存（config::cached_i64），不是每库独立。
 /// 凡调用 `/api/scrape/proposals` 的用例都必须先拿这把锁，否则会读到别的用例
 /// 临时改小的上限。临时改动一律配 RestoreQueueMaxCache，Drop 时恢复（含 panic）。
-static PROPOSALS_QUEUE_MAX_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(crate) static PROPOSALS_QUEUE_MAX_LOCK: tokio::sync::Mutex<()> =
+    tokio::sync::Mutex::const_new(());
 
 /// `mt_sources::proxy::set_overrides` 写的是进程级全局；`cargo test` 并行跑时
 /// 多个用例会互相踩踏。所有调用该 API 的用例都必须先拿这把锁，并持有到恢复完成。
@@ -77,7 +78,10 @@ pub(crate) fn block_source_egress(source: &str) {
 
 /// 从空库 reload，把进程级 config 缓存恢复成 env/默认（测试环境无 env 覆盖 → 200）。
 /// 声明在互斥锁守卫之后：Drop 时先恢复缓存、再释放锁；panic unwind 时同样成立。
-struct RestoreQueueMaxCache;
+///
+/// `pub(crate)`：`patches` 的用例也走同一把锁 + 同一个恢复守卫（#754 R1：
+/// 把 `policy.min_confidence` 设成非默认值真走一次写入，验证快照地板真的读配置）。
+pub(crate) struct RestoreQueueMaxCache;
 
 impl Drop for RestoreQueueMaxCache {
     fn drop(&mut self) {
