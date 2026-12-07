@@ -231,8 +231,8 @@
 }
 .src-item:hover { background: var(--glass); }
 .src-item.on { background: var(--field); box-shadow: var(--shadow-sm); }
-.src-ico { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; background: var(--tint-accent); color: var(--accent); font-size: var(--f-xs); font-weight: 700; }
-.src-ico.warn { background: var(--tint-warning); color: var(--warning); }
+.src-ico { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; background: var(--tint-accent); color: var(--accent-on-tint); font-size: var(--f-xs); font-weight: 700; }
+.src-ico.warn { background: var(--tint-warning); color: var(--warning-on-tint); }
 .src-ico.off { background: var(--none-bg); color: var(--none-ink); }
 .src-name { font-size: var(--t-sm); font-weight: 500; }
 .src-sub { font-size: var(--t-xs); color: var(--muted); margin-top: 1px; }
@@ -297,7 +297,7 @@
 
 /* ---- locks ---- */
 .lock-row { display: flex; align-items: center; gap: 10px; padding: 9px 16px; border-bottom: 1px solid rgba(213,222,232,.45); font-size: 13px; }
-.lock-ico { width: 24px; height: 24px; border-radius: 6px; display: grid; place-items: center; background: var(--tint-warning); color: var(--warning); flex: none; }
+.lock-ico { width: 24px; height: 24px; border-radius: 6px; display: grid; place-items: center; background: var(--tint-warning); color: var(--warning-on-tint); flex: none; }
 .lock-target { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lock-meta { font-size: var(--f-xs); color: var(--muted); white-space: nowrap; }
 
@@ -317,7 +317,7 @@
 
 /* ---- plugin detail ---- */
 .plugin-hero { display: flex; gap: 14px; padding: 18px; border-bottom: 1px solid var(--line); align-items: center; }
-.plugin-hero .ico { width: 44px; height: 44px; border-radius: 12px; background: var(--tint-accent); color: var(--accent); display: grid; place-items: center; font-weight: 700; }
+.plugin-hero .ico { width: 44px; height: 44px; border-radius: 12px; background: var(--tint-accent); color: var(--accent-on-tint); display: grid; place-items: center; font-weight: 700; }
 .perm { display: flex; gap: 10px; padding: 8px 0; border-bottom: 1px dashed var(--line); font-size: 13px; align-items: baseline; }
 .perm code { font-family: var(--mono); font-size: var(--f-xs); color: var(--text); }
 
@@ -370,7 +370,7 @@
 /* ---- rule list (encoding side panel) ---- */
 .ru-item { display: flex; gap: 9px; padding: 9px 0; border-bottom: 1px dashed var(--line); }
 .ru-item:last-child { border-bottom: 0; }
-.ru-ico { width: 16px; height: 16px; border-radius: 50%; background: var(--tint-success); color: var(--success); display: grid; place-items: center; flex: none; margin-top: 1px; }
+.ru-ico { width: 16px; height: 16px; border-radius: 50%; background: var(--tint-success); color: var(--success-on-tint); display: grid; place-items: center; flex: none; margin-top: 1px; }
 .ru-body b { display: block; font-size: 13px; font-weight: 600; color: var(--text); margin-bottom: 2px; }
 .ru-body span { font-size: var(--f-xs); color: var(--muted); line-height: 1.65; }
 

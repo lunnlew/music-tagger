@@ -277,7 +277,7 @@ button.sstep { cursor: pointer; }
   min-width: 0;
 }
 .fc:hover { background: var(--hover); color: var(--text); }
-.fc.on { background: var(--primary-soft); color: var(--primary); font-weight: 600; }
+.fc.on { background: var(--primary-soft); color: var(--primary-on-tint); font-weight: 600; }
 .fc .c { font-family: var(--font-num); font-size: var(--f-xs); }
 
 /* 空状态教学（照设计稿：图标 + 标题 + 说明 + 蓝底提示 + 主按钮，左对齐）
@@ -303,7 +303,7 @@ button.sstep { cursor: pointer; }
   padding: 6px var(--s3);
   border-radius: var(--r-md);
   background: var(--primary-soft);
-  color: var(--primary);
+  color: var(--primary-on-tint);
   font-size: var(--f-sm);
 }
 .teachico { color: var(--line-strong); }

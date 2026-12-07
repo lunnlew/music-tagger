@@ -64,13 +64,13 @@
   height: 22px; padding: 0 8px;
   border-radius: var(--r-full);
   font-size: var(--t-xs); font-weight: 500;
-  background: var(--tint-warning); color: var(--warning);
+  background: var(--tint-warning); color: var(--warning-on-tint);
   /* 窄屏时被挤成 3-4 行「520 条 / 版本历 / 史」并溢出框；
      标签本来就是短状态词，永远不该折行，宁可整行换行（reason-row 已有 wrap）。 */
   white-space: nowrap; flex: none;
 }
 .reason.hot { background: var(--tint-danger); color: var(--danger); }
-.reason.info { background: var(--tint-accent); color: var(--accent); }
+.reason.info { background: var(--tint-accent); color: var(--accent-on-tint); }
 
 .why {
   margin: 0 var(--s4);
@@ -111,7 +111,7 @@
 .diff-row2.changed .to { color: var(--primary-deep); }
 .diff-row2 .badge-mini {
   font-size: 12px; padding: 1px 7px; border-radius: 999px;
-  background: var(--tint-warning); color: var(--warning); margin-left: 6px;
+  background: var(--tint-warning); color: var(--warning-on-tint); margin-left: 6px;
   white-space: nowrap;
 }
 

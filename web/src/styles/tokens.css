@@ -57,6 +57,17 @@
   --tint-warning: rgba(154, 91, 0, 0.12);
   --tint-danger: rgba(179, 38, 30, 0.10);
 
+  /* ---- tint 底上的文字（#608 / 裁决 #620 选项 1）----
+     同族品牌色压在同族半透明 tint 上时原色不达 WCAG AA：--primary 3.61:1、
+     --accent 3.97:1、--success 3.85:1、--warning 3.80:1（最差表面 --surface-3）。
+     这一组只用于「tint 底上的文字」；底色侧继续用 --primary / --accent /
+     --success / --warning，所以按钮、状态点、进度条的观感不变。
+     取值与 --primary-deep / --success-ink / --warning-ink 同值，避免多造一层配色。 */
+  --primary-on-tint: #A93516;
+  --accent-on-tint: #235C99;
+  --success-on-tint: #14603C;
+  --warning-on-tint: #7A4700;
+
   /* ---- 文字专用色 ---- */
   --text-link: #FFFFFF;
   /* 同上：--text-arrow 是差异视图里的「→」箭头字，浅色主题下旧值只有 3.06:1。 */
@@ -216,6 +227,13 @@
   --tint-success: rgba(61, 190, 130, 0.16);
   --tint-warning: rgba(224, 176, 90, 0.16);
   --tint-danger: rgba(240, 115, 106, 0.16);
+
+  /* 深色主题：原色压 tint 更差（--primary 3.13:1），on-tint 支整体提亮，
+     取值与 --primary-deep / --success-ink / --warning-ink 同值。 */
+  --primary-on-tint: #F4A98F;
+  --accent-on-tint: #A9CDF5;
+  --success-on-tint: #74E0A9;
+  --warning-on-tint: #E9BC6A;
 
   --text-link: #0F151C;
   /* 同上：深色主题的 --text-arrow 旧值在 --surface-3 上只有 2.98:1。 */
