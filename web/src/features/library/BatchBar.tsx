@@ -380,11 +380,33 @@ export function BatchBar({
       );
       void qc.invalidateQueries({ queryKey: ["tracks"] });
     } catch (e) {
-      setMsg(
+      // #639：中途失败时前面几块**已经写进库了**（每首一次 patch，append-only 的
+      // tag_version 也多了一条）。这里只报一句「失败」会让用户以为什么都没发生、
+      // 去重跑一遍，而重跑会把同样的字段再写一次。所以失败消息也按已有的 runs 汇总，
+      // 把「已刮削 K 首 / 已处理 N / 未处理 M」写在失败原因前面。
+      // 第一块就失败时 processed === 0：保持纯失败原因，不出现「已刮削 0 首」这种噪音。
+      const s = summarizeScrapeRuns(runs, plan.ids.length);
+      const reason =
         e instanceof ApiError
           ? t("批量刮削失败：HTTP {n}", { n: e.status })
-          : t("批量刮削失败：后端不可达"),
-      );
+          : t("批量刮削失败：后端不可达");
+      if (s.processed > 0) {
+        setMsg(
+          t("已刮削 {n} 首", { n: s.applied }) +
+            (s.failed ? t("，{n} 首写入失败", { n: s.failed }) : "") +
+            t("；共 {total} 首，已处理 {n} 首，未处理 {m} 首", {
+              total: plan.ids.length,
+              n: s.processed,
+              m: Math.max(0, plan.ids.length - s.processed),
+            }) +
+            "；" +
+            reason,
+        );
+        // 部分写入已经落库，列表必须刷新，否则界面还停在失败前的旧数据上。
+        void qc.invalidateQueries({ queryKey: ["tracks"] });
+      } else {
+        setMsg(reason);
+      }
     } finally {
       setBusy(false);
       setScrapeProgress(null);
