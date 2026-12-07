@@ -202,6 +202,77 @@ Test-That 'other untracked files still make the tree dirty (the exemption is NOT
 }
 
 Write-Host ''
+Write-Host '已跟踪的噪声前缀被改动时必须判脏（#660：豁免只看路径不看状态码的反方向缺陷）'
+# 症状：放行判据只看路径前缀，不看 porcelain 的**状态码**。`.tmp-*` 在 `.gitignore` 里，
+# 正常只以 `??` 出现；但 `git add -f` 之后它的修改就是 ` M` —— 一次**真实的源码改动**。
+# 早先它照样被放行 ⇒ 第二次 `-Action run` 直接 `cache-hit`，门禁拿上一次 commit 的结论
+# 放行一个已改动的文件（静默复用旧结论）。`artifacts/` 有同样的问题。
+# 第三条是反向钉子：豁免必须停在「未跟踪 + 这两个前缀」，`.tmpfoo` 这类不算。
+Test-That 'a modified TRACKED .tmp-*.md file makes the tree dirty (#660)' {
+    Invoke-Git @('checkout', '--', 'a.txt')
+    Invoke-Git @('clean', '-fd', '-e', 'artifacts')
+    $tracked = Join-Path $sandbox '.tmp-tracked.md'
+    [System.IO.File]::WriteAllText($tracked, 'v1', (New-Object System.Text.UTF8Encoding($false)))
+    $null = Invoke-Git @('add', '-f', '.tmp-tracked.md')
+    $null = Invoke-Git @('commit', '-q', '-m', 'add a tracked .tmp file')
+    # 干净树上跑两次：基线必须能命中，否则下面的「不得命中」证明不了任何事
+    $r1 = Run @('-Action', 'run', '-Name', 'trackedtmp', '-Command', 'cmd /c exit 0')
+    Assert-Equal 'ran' ($r1.text | ConvertFrom-Json).state 'first run executes'
+    $r2 = Run @('-Action', 'run', '-Name', 'trackedtmp', '-Command', 'cmd /c exit 0')
+    Assert-Equal 'cache-hit' ($r2.text | ConvertFrom-Json).state 'a clean tree does cache (baseline)'
+    # 改内容：**已跟踪**文件的改动，必须判脏
+    [System.IO.File]::WriteAllText($tracked, 'v2', (New-Object System.Text.UTF8Encoding($false)))
+    $r3 = Run @('-Action', 'run', '-Name', 'trackedtmp', '-Command', 'cmd /c exit 0')
+    Assert-Equal 'ran' ($r3.text | ConvertFrom-Json).state 'a modified TRACKED .tmp-* file must NOT be exempt (this was the #660 bug)'
+    $show = (Run @('-Action', 'show')).text | ConvertFrom-Json
+    Assert-Equal $true $show.dirty 'show must report dirty when a tracked .tmp-* file changed'
+    # 提交后应恢复命中 —— 证明这次修复没有把门禁永久堵死
+    $null = Invoke-Git @('add', '-f', '.tmp-tracked.md')
+    $null = Invoke-Git @('commit', '-q', '-m', 'bump the tracked .tmp file')
+    $r4 = Run @('-Action', 'run', '-Name', 'trackedtmp', '-Command', 'cmd /c exit 0')
+    Assert-Equal 'ran' ($r4.text | ConvertFrom-Json).state 'a new commit runs again'
+    $r5 = Run @('-Action', 'run', '-Name', 'trackedtmp', '-Command', 'cmd /c exit 0')
+    Assert-Equal 'cache-hit' ($r5.text | ConvertFrom-Json).state 'a clean tree still caches after committing'
+    # 收尾：把这个已跟踪文件从仓库里摘掉，后面的用例仍从干净树开始
+    $null = Invoke-Git @('rm', '-q', '-f', '.tmp-tracked.md')
+    $null = Invoke-Git @('commit', '-q', '-m', 'drop the tracked .tmp file')
+    Remove-Item -LiteralPath $tracked -Force -ErrorAction SilentlyContinue
+}
+Test-That 'a modified TRACKED artifacts/ file makes the tree dirty (#660)' {
+    Invoke-Git @('checkout', '--', 'a.txt')
+    Invoke-Git @('clean', '-fd', '-e', 'artifacts')
+    $artDir = Join-Path $sandbox 'artifacts'
+    New-Item -ItemType Directory -Force -Path $artDir | Out-Null
+    $artFile = Join-Path $artDir 'tracked-output.txt'
+    [System.IO.File]::WriteAllText($artFile, 'v1', (New-Object System.Text.UTF8Encoding($false)))
+    $null = Invoke-Git @('add', '-f', 'artifacts/tracked-output.txt')
+    $null = Invoke-Git @('commit', '-q', '-m', 'add a tracked artifacts file')
+    $r1 = Run @('-Action', 'run', '-Name', 'trackedart', '-Command', 'cmd /c exit 0')
+    Assert-Equal 'ran' ($r1.text | ConvertFrom-Json).state 'first run executes'
+    $r2 = Run @('-Action', 'run', '-Name', 'trackedart', '-Command', 'cmd /c exit 0')
+    Assert-Equal 'cache-hit' ($r2.text | ConvertFrom-Json).state 'a clean tree does cache (baseline)'
+    [System.IO.File]::WriteAllText($artFile, 'v2', (New-Object System.Text.UTF8Encoding($false)))
+    $r3 = Run @('-Action', 'run', '-Name', 'trackedart', '-Command', 'cmd /c exit 0')
+    Assert-Equal 'ran' ($r3.text | ConvertFrom-Json).state 'a modified TRACKED artifacts/ file must NOT be exempt'
+    $null = Invoke-Git @('rm', '-q', '-f', 'artifacts/tracked-output.txt')
+    $null = Invoke-Git @('commit', '-q', '-m', 'drop the tracked artifacts file')
+    Remove-Item -LiteralPath $artFile -Force -ErrorAction SilentlyContinue
+}
+Test-That 'an untracked .tmpfoo still makes the tree dirty (the exemption stays narrow, #651 R1)' {
+    Invoke-Git @('checkout', '--', 'a.txt')
+    Invoke-Git @('clean', '-fd', '-e', 'artifacts')
+    # `.tmp-*` 要**连字符**才是豁免形态。放宽成 `.tmp*` 会把 `.tmpfoo` 也放走，
+    # 这条用例钉住「必须带连字符」。
+    $odd = Join-Path $sandbox '.tmpnotatmp.txt'
+    [System.IO.File]::WriteAllText($odd, 'x', (New-Object System.Text.UTF8Encoding($false)))
+    $r1 = Run @('-Action', 'run', '-Name', 'tmpodd', '-Command', 'cmd /c exit 0')
+    Assert-Equal 'ran' ($r1.text | ConvertFrom-Json).state 'first run executes'
+    $r2 = Run @('-Action', 'run', '-Name', 'tmpodd', '-Command', 'cmd /c exit 0')
+    Assert-Equal 'ran' ($r2.text | ConvertFrom-Json).state 'only .tmp-* (with a dash) is exempt; .tmpfoo must stay dirty'
+    Remove-Item -LiteralPath $odd -Force -ErrorAction SilentlyContinue
+}
+
+Write-Host ''
 Write-Host 'clear / show'
 Test-That 'clear removes cached entries' {
     $before = Run @('-Action', 'show')

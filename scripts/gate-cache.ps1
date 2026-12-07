@@ -166,16 +166,29 @@ function Get-HeadInfo {
         #      `-Action run` 永不写缓存 ⇒ 生产路径命中率恒为 0（#637）。
         #      **只放行这两个前缀，不放宽到所有未跟踪文件** —— 别的未跟踪文件
         #      仍算脏（可能被打包带走），既有用例 `an untracked file makes the tree dirty` 钉着这一点。
+        #
+        # 🚨 **放行只对"未跟踪"成立，必须连状态码一起看**（#660：这是与 #637 方向相反的缺陷）：
+        #   porcelain 的第一列/第二列是**状态码**，不是路径的一部分。
+        #   `.tmp-*` 被 `.gitignore` 忽略（`/.tmp-*`），正常只会以 `??`（未跟踪）出现 ——
+        #   那是噪声。但只要有人 `git add -f` 把它纳入版本库，之后的修改就是 ` M`，
+        #   那是一次**真实的源码改动**，路径前缀照样匹配 `.tmp-*`。
+        #   早先只看路径不看状态码，于是已跟踪的 `.tmp-*` / `artifacts/` 被改后仍判"不脏"
+        #   ⇒ 第二次 `-Action run` **cache-hit**，门禁拿上一次 commit 的结论放行一个已改动的文件
+        #   —— 缓存静默复用旧结论，是比"白跑"严重得多的失效方向。
+        #   所以放行条件 = 「路径匹配噪声前缀」**且**「状态码是 `??`」。
         $status = @(& git status --porcelain 2>$null | Where-Object {
                 $line = [string]$_
                 if ($line.Length -lt 4) { return $false }
+                # 前两列是状态码：`??` 未跟踪 / ` M` 已跟踪被改 / `A ` 暂存新增 / `R ` 改名 …
+                $code = $line.Substring(0, 2)
                 $path = $line.Substring(3).Trim().Trim('"')
                 # porcelain 的改名格式是 "R  old -> new"，取新名字判
                 if ($path -match '->') { $path = ($path -split '->')[-1].Trim() }
-                return -not (
-                    $path -like 'artifacts/*' -or $path -like 'artifacts\*' -or
-                    $path -like '.tmp-*' -or $path -like '.tmp\*' -or $path -like '.tmp/*'
-                )
+                $isUntracked = ($code -eq '??')
+                return -not ($isUntracked -and (
+                        $path -like 'artifacts/*' -or $path -like 'artifacts\*' -or
+                        $path -like '.tmp-*' -or $path -like '.tmp\*' -or $path -like '.tmp/*'
+                    ))
             })
         $isDirty = $status.Count -gt 0
     } finally {
