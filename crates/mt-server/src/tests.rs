@@ -1814,6 +1814,32 @@ async fn api_requires_auth_by_default() {
     let _ = std::fs::remove_dir_all(d);
 }
 
+/// #652 R3：`POST /api/automation/manual-check` 是「熔断后恢复」的写入口，
+/// 必须受 Bearer 鉴权保护。
+///
+/// 它注册在 `require_auth` 层**之前**（`routes/mod.rs`），此前却没有任何用例会因
+/// 这条路由被挪到 `.layer(require_auth)` **之后**而转红——401 只覆盖了 `/api/tracks`。
+/// 漏鉴权的后果不小：任何本机进程都能替用户累加人工确认批次、把自动化从熔断推回正常。
+#[tokio::test]
+async fn manual_check_route_requires_auth() {
+    let d = tmp("manual-check-auth");
+    let app = crate::routes::build(state(&d, Auth::new(Some("t".into()), None, false)));
+    let res = app
+        .oneshot(
+            HttpRequest::post("/api/automation/manual-check")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        res.status(),
+        StatusCode::UNAUTHORIZED,
+        "恢复熔断的写入口不能无鉴权可达"
+    );
+    let _ = std::fs::remove_dir_all(d);
+}
+
 #[tokio::test]
 async fn bearer_token_allows_listing() {
     let d = tmp("bearer");

@@ -484,7 +484,8 @@ fn split_by_field_confidence(
 
 /// 决策审计内容（§19.11）：当时凭什么这么写。
 ///
-/// 记下来的东西：级别、置信度、**候选分差 margin**、**逐字段证据**
+/// 记下来的东西：级别、置信度、**候选分差 margin**、**当时的门槛**
+/// （分级门槛 + 全局地板，见 `threshold_snapshot`）、**逐字段证据**
 /// （known 掩码 + 相似度，来自提案 payload，见 `proposal_field_evidence`）、
 /// **来源冲突字段**、来源、改了哪些字段、是否被抽检。
 /// 没记的：batch_id（请求里没有）。
@@ -540,6 +541,12 @@ pub fn decision_json(
         "level_label": format!("L{effective}"),
         "requested_level": requested_level,
         "confidence": req.confidence,
+        // #9 AC3：**当时的门槛**也要记下来。只记分数记不下「为什么这条 0.86 写了」——
+        // 门槛是常量、会随版本变（`policy-v3` 加过 margin 闸，`policy-v5` 加过按档降级），
+        // 半年后拿今天的常量去解释昨天的快照就是事后改判据。两个字段都取生效级别的取值：
+        // `threshold` 是分级门槛，`floor` 是全局地板（L3 不吃地板 ⇒ 0）。
+        "threshold": threshold_snapshot(crate::policy::confidence_threshold(level)),
+        "floor": threshold_snapshot(level_floor(level, confidence_floor())),
         // 候选分差（top1 − top2）：回答「它比第二名强多少」。
         // 旧请求/手动写入没有这个信号时为 null，不假装是 0。
         "margin": req.margin,
@@ -615,6 +622,14 @@ fn level_floor(level: crate::policy::Level, floor: f32) -> f32 {
         crate::policy::Level::L3 => 0.0,
         _ => floor,
     }
+}
+
+/// 决策快照里的门槛值：两位小数的 `f64`。
+///
+/// `f32` 的 0.90 直接落进 JSON 会写成 `0.8999999761581421`，审计读起来像坏数据；
+/// 门槛都是两位小数的常量，四舍五入到两位是无损的（#9 AC3 R1）。
+fn threshold_snapshot(v: f32) -> f64 {
+    (f64::from(v) * 100.0).round() / 100.0
 }
 
 /// 逐字段精度判定的纯逻辑（熔断状态由调用方给，方便单测）。
@@ -3403,6 +3418,90 @@ mod write_guard_tests {
         );
     }
 
+    /// 最后一版写入的决策快照（决策审计用例共用）。
+    fn last_decision(conn: &Connection) -> serde_json::Value {
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT decision_json FROM tag_version WHERE track_id=1 ORDER BY id DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .ok();
+        let raw = raw.expect("版本行应带决策记录");
+        serde_json::from_str(&raw).expect("决策快照必须是 JSON")
+    }
+
+    /// #9 AC3 R1：决策快照要带上**当时的门槛**。
+    ///
+    /// 只记分数记不下「为什么这条 0.86 写了」：门槛是常量、会随版本变
+    /// （`policy-v3` 加 margin 闸、`policy-v5` 加按档降级）。半年后拿今天的常量
+    /// 去解释昨天的快照，等于事后改判据，所以门槛必须随决策一起落库。
+    #[test]
+    fn decision_records_the_effective_threshold_and_floor() {
+        // 默认全局 L1：请求 L2 被压到 L1 ⇒ 分级门槛 0.90、地板 0.90
+        let l1 = env("decision-threshold-l1");
+        let r = accept_for_test(
+            &l1.conn,
+            &l1.dir.join("data"),
+            Some(&l1.dir.join("root")),
+            &PatchRequest {
+                track_id: 1,
+                changes: vec![mt_api::FieldChangeDto {
+                    field: "title".into(),
+                    from: None,
+                    to: Some("新标题".into()),
+                }],
+                source: ConfirmSourceDto::Policy { level: 2 },
+                request_id: Some("decision-threshold-1".into()),
+                confidence: Some(0.93),
+                margin: None,
+                origin: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(r.outcome, "written");
+        let d = last_decision(&l1.conn);
+        assert_eq!(d["level"], 1, "全局 L1 会把请求的 L2 压到 L1：{d}");
+        assert_eq!(d["threshold"], 0.90, "L1 的分级门槛：{d}");
+        assert_eq!(d["floor"], 0.90, "L1 吃默认地板 0.90：{d}");
+
+        // 全局 L3：门槛 0.85，且不吃地板（#9 AC1 第三句）⇒ 快照里的 floor 是 0
+        let l3 = env("decision-threshold-l3");
+        l3.conn
+            .execute(
+                "INSERT INTO preference (key, value) VALUES ('automation_level','3')",
+                [],
+            )
+            .unwrap();
+        let r3 = accept_for_test(
+            &l3.conn,
+            &l3.dir.join("data"),
+            Some(&l3.dir.join("root")),
+            &PatchRequest {
+                track_id: 1,
+                changes: vec![mt_api::FieldChangeDto {
+                    field: "title".into(),
+                    from: None,
+                    to: Some("新标题".into()),
+                }],
+                source: ConfirmSourceDto::Policy { level: 3 },
+                request_id: Some("decision-threshold-3".into()),
+                confidence: Some(0.86),
+                margin: None,
+                origin: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(r3.outcome, "written", "0.86 在 L3 门槛（0.85）之上");
+        let d3 = last_decision(&l3.conn);
+        assert_eq!(d3["level"], 3);
+        assert_eq!(d3["threshold"], 0.85, "L3 的分级门槛：{d3}");
+        assert_eq!(
+            d3["floor"], 0.0,
+            "L3 不吃全局地板（否则 L3 恒等于 L2）：{d3}"
+        );
+    }
+
     /// #7 AC2：决策快照要带上提案里的逐字段证据（known 掩码 + 相似度），
     /// 且未知维记 `null` —— 不能补 0（0 是「完全不像」，不是「没信号」）。
     #[test]
@@ -3825,6 +3924,49 @@ mod write_guard_tests {
         );
         assert!(kept_low.is_empty(), "L3 自己的门槛（0.85）不能一起被豁免");
         assert_eq!(skipped_low[0].1, "low_confidence");
+    }
+
+    /// #9 AC1：**L1 也要吃全局地板**（`level_floor` 的 L1 分支此前无人钉）。
+    ///
+    /// 以前全部 L1 用例传的 `floor` 都是 0.0，于是把 `level_floor` 改成「只有 L3 例外」
+    /// 以外的写法（例如 `_ => 0.0`，把地板整体取消）全套仍绿。这里用 0.95 的地板 +
+    /// 0.92 的分数量出 L1 与 L3 的差别：**空字段**（L1 本来允许补空）也必须被地板拦下，
+    /// 否则「只补空」会绕过用户在设置页调高的那条底线。
+    #[test]
+    fn l1_does_not_bypass_the_global_floor() {
+        let tags = mt_core::TagSet::default(); // 空字段：L1 允许写的那一类
+        let changes = vec![FieldChange {
+            field: mt_core::Field::Title,
+            from: None,
+            to: Some("T".into()),
+        }];
+        // 0.92 够得着 L1 的分级门槛（0.90），但够不着 0.95 的地板 ⇒ 不写
+        let (kept, skipped) = filter_by_policy_with_circuit(
+            changes.clone(),
+            &tags,
+            Some(0.92),
+            crate::policy::Level::L1,
+            mt_core::CircuitState::Auto,
+            0.95,
+            None,
+        );
+        assert!(kept.is_empty(), "L1 也要吃全局地板，不能只补空就放行");
+        assert_eq!(
+            skipped[0].1, "policy:below_floor:0.95",
+            "理由要说清是总门槛（不是精度不够，也不是 L1 只补空）"
+        );
+        // 同分同地板换 L3：L3 不吃地板 ⇒ 该写（这条同时钉住例外只给 L3）
+        let (kept_l3, skipped_l3) = filter_by_policy_with_circuit(
+            changes,
+            &tags,
+            Some(0.92),
+            crate::policy::Level::L3,
+            mt_core::CircuitState::Auto,
+            0.95,
+            None,
+        );
+        assert_eq!(kept_l3.len(), 1, "L3 豁免地板这条不能被顺手删掉");
+        assert!(skipped_l3.is_empty());
     }
 
     /// 熔断期间**任何**自动写入都必须降级为建议。
