@@ -935,7 +935,7 @@ Object.assign(EN, {
   "已重新分组：确定重复按指纹，疑似重复按标题+艺术家": "Regrouped: exact duplicates by fingerprint, suspected duplicates by title+artist",
   "按音频指纹聚合，字节完全相同": "Grouped by audio fingerprint, byte-identical",
   "按音频指纹聚合：指纹完全相同才归为一组，可放心删除多余副本。": "Grouped by fingerprint: only byte-identical files group together; extra copies can be safely deleted.",
-  "指纹完全相同（确定重复）· 指纹 {fp} · 合计 {size} MB": "Fingerprint identical (confirmed) · fp {fp} · {size} MB total",
+  "指纹完全相同（确定重复）· 指纹 {fp} · 合计 {size}": "Fingerprint identical (confirmed) · fp {fp} · {size} total",
   "按标题+艺术家聚合：可能是同一首的不同版本/不同编码，删除前请试听确认。": "Grouped by title+artist: could be different versions or encodings of the same song; audition before deleting.",
   "AcoustID 指纹查询": "AcoustID lookup",
   "保存 AcoustID 配置": "Save AcoustID config",

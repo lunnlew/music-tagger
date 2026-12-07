@@ -346,7 +346,7 @@ export function DuplicatesPage() {
                         title={current.fpFull}
                       >
                         {kind === "exact"
-                          ? t("指纹完全相同（确定重复）· 指纹 {fp} · 合计 {size} MB", {
+                          ? t("指纹完全相同（确定重复）· 指纹 {fp} · 合计 {size}", {
                               fp: current.fpDisplay,
                               size: formatBytes(current.total_bytes),
                             }, lang)
