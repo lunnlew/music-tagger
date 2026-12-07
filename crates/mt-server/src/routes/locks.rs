@@ -462,6 +462,10 @@ mod tests {
     ///
     /// 变异方向：把过期过滤加上 `AND l.scope = 'track'`
     /// ⇒ 「未过期的专辑锁必须仍然列出」立刻红。
+    ///
+    /// #690 补两格：① `scope='library'` 的**过期**锁也必须被过滤（把 library 从过期分支豁免 ⇒ 红）；
+    /// ② 「有效锁仍要列出」的正向断言补齐 `dir` / `field`（`AND l.scope <> 'field'` 这类
+    /// 误伤让字段锁整个消失 ⇒ 红）。
     #[tokio::test]
     async fn lock_list_hides_expired_ttl_locks_for_non_track_scopes() {
         let st = state();
@@ -503,10 +507,30 @@ mod tests {
                 params![dead_since],
             )
             .unwrap();
+            // 已过期的库级锁（`target_key` 是库 id）—— #690 R1：library 这一格此前是空的
+            conn.execute(
+                "INSERT INTO lock (kind, effect, scope, target_key, owner, expires_at)
+                 VALUES ('business', 'readonly', 'library', '1', 'ui', ?1)",
+                params![dead_since],
+            )
+            .unwrap();
             // **仍然有效的专辑锁** —— 这条钉住「过滤没有把非 track scope 误伤成一律不列」
             conn.execute(
                 "INSERT INTO lock (kind, effect, scope, target_key, owner, expires_at)
                  VALUES ('business', 'readonly', 'album', 'D:/m/album2', 'ui', ?1)",
+                params![alive_until],
+            )
+            .unwrap();
+            // **仍然有效的目录锁与字段锁** —— #690 R2：正向断言此前只有 album 一格
+            conn.execute(
+                "INSERT INTO lock (kind, effect, scope, target_key, owner, expires_at)
+                 VALUES ('business', 'readonly', 'dir', 'D:/m/dir2', 'ui', ?1)",
+                params![alive_until],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO lock (kind, effect, scope, target_key, owner, expires_at)
+                 VALUES ('business', 'readonly', 'field', '1:album', 'ui', ?1)",
                 params![alive_until],
             )
             .unwrap();
@@ -533,8 +557,20 @@ mod tests {
                 "已过期的字段锁不该再列出（query={query}）：{targets:?}"
             );
             assert!(
+                !targets.contains(&"1".to_string()),
+                "已过期的库级锁不该再列出（query={query}）：{targets:?}"
+            );
+            assert!(
                 targets.contains(&"D:/m/album2".to_string()),
                 "未过期的专辑锁必须仍然列出（query={query}）：{targets:?}"
+            );
+            assert!(
+                targets.contains(&"D:/m/dir2".to_string()),
+                "未过期的目录锁必须仍然列出（query={query}）：{targets:?}"
+            );
+            assert!(
+                targets.contains(&"1:album".to_string()),
+                "未过期的字段锁必须仍然列出（query={query}）：{targets:?}"
             );
         }
     }
