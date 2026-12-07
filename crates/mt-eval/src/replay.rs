@@ -1065,6 +1065,35 @@ mod tests {
         .expect("测试夹具 JSON 应可解析")
     }
 
+    /// #762：钉住**清单本身**（长度 + 成员），而不只是「夹具覆盖了清单」。
+    ///
+    /// 为什么需要它：`missing_hard_cases` 以 `REQUIRED_HARD_CASES` 为准反向求差集，
+    /// 所以删掉清单里的一项、并同步删掉对应夹具，差集照样为空 ——
+    /// 「少了一类必检硬例」不会让任何用例转红。夹具覆盖与清单完整性是两件事。
+    ///
+    /// 用 `.as_slice()` 比较而不是直接比较两个定长数组：数组长度变了之后
+    /// `[T; 7] == [T; 8]` 没有 `PartialEq` 实现，会退化成**编译错**；
+    /// 而本用例要的是「清单被裁剪时**用例转红**」这条可复现的变异证据。
+    #[test]
+    fn required_hard_cases_are_pinned() {
+        const EXPECTED: [&str; 8] = [
+            "script_variant",
+            "short_cjk",
+            "live_remaster",
+            "feat_collab",
+            "va_compilation",
+            "multi_disc",
+            "japanese",
+            "empty_tags",
+        ];
+        assert_eq!(REQUIRED_HARD_CASES.len(), 8, "必检硬例必须是 8 类");
+        assert_eq!(
+            REQUIRED_HARD_CASES.as_slice(),
+            EXPECTED.as_slice(),
+            "必检硬例清单被改动必须同步改本断言"
+        );
+    }
+
     #[test]
     fn fixtures_load_and_cover_eight_hard_cases() {
         let albums = loaded();
