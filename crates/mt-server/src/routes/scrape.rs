@@ -1196,6 +1196,9 @@ pub(crate) async fn api_scrape_proposals(
             "ambiguous": signal("ambiguous"),
             "top_score": signal("top_score"),
             "second_score": signal("second_score"),
+            // #655：七维 known 掩码。旧记录没有这个键 → null，界面按「无信号」处理，
+            // 不能当成「七维全未知」（那会让老数据凭空多出七个半透明维度）。
+            "known": signal("known"),
         }));
     }
     // 分页已由 SQL 按 `risk DESC` 完成——这里不再排序/切片，
@@ -1556,6 +1559,36 @@ pub(crate) struct ProposeOutcome {
     pub ambiguous: Option<bool>,
     pub top_score: Option<f64>,
     pub second_score: Option<f64>,
+    /// 逐维「有没有可比信息」的 known 掩码（#655 / 父单 #7）。
+    ///
+    /// 顺序与 `mt_core::score::ScoreBreakdown::known` 完全一致：
+    /// 标题 / 艺术家 / 专辑 / 时长 / 曲序 / 源可信度 / 年份。
+    /// `None` = 这一轮根本没走到统一打分（没有候选、或候选被丢弃前），
+    /// 不能当成「七维全未知」消费——那是「打过分且每一维都没信息」，语义不同。
+    ///
+    /// 存在的理由：payload 里 `score` 是个裸数，用户看不出那个 0.5 是
+    /// 「中性缺值」还是「真的一半像」（#1 User Story 16）。`/api/match` 侧
+    /// 早已有同样的七维 known（`routes/misc.rs` 的 `score_breakdown`），
+    /// 提案侧缺这一份，于是复核页没法解释「为什么」。
+    pub known: Option<[bool; 7]>,
+}
+
+/// 七维 known 掩码 → 可读对象。
+///
+/// 键名与 `/api/match` 的 `score_breakdown.dimensions[].field` 逐字相同
+/// （`routes/misc.rs` 的 `score_breakdown`），界面才能用同一套标签渲染两处
+/// 的「为什么」。下标顺序对齐 `mt_core::score::ScoreBreakdown::known`；
+/// 那份顺序是 mt-core 的公开契约，这里只是按同一顺序起名，不重新定义。
+fn known_mask_json(known: [bool; 7]) -> serde_json::Value {
+    serde_json::json!({
+        "title": known[0],
+        "artist": known[1],
+        "album": known[2],
+        "duration": known[3],
+        "track": known[4],
+        "trust": known[5],
+        "year": known[6],
+    })
 }
 
 impl ProposeOutcome {
@@ -1571,6 +1604,7 @@ impl ProposeOutcome {
             "ambiguous": self.ambiguous,
             "top_score": self.top_score,
             "second_score": self.second_score,
+            "known": self.known.map(known_mask_json),
         })
     }
 
@@ -2301,6 +2335,9 @@ struct SelectedHit {
     second_score: Option<f32>,
     /// `recognize` 的总分 + margin 判定通过；不代表可以自动写盘。
     accepted: bool,
+    /// 选中候选的逐维 known 掩码，直接取自引擎的 `ScoreBreakdown`（#655）。
+    /// 不在这里重算「有没有可比信息」——那会让界面解释与打分用两套判据。
+    known: [bool; 7],
 }
 
 /// 用统一识别 seam 给多源候选排序。
@@ -2341,6 +2378,7 @@ fn select_unified_hit(
         ambiguous: rec.ambiguous,
         second_score: rec.ranked.get(1).map(|s| s.score),
         accepted: rec.best.is_some() && !rec.ambiguous,
+        known: top.breakdown.known,
     })
 }
 
@@ -2407,6 +2445,7 @@ fn outcome_from_hits(
             ambiguous: None,
             top_score: None,
             second_score: None,
+            known: None,
         };
     };
     let mut reason = match base_reason {
@@ -2445,6 +2484,7 @@ fn outcome_from_hits(
             ambiguous: Some(sel.ambiguous),
             top_score: Some(sel.score as f64),
             second_score: sel.second_score.map(f64::from),
+            known: Some(sel.known),
         };
     }
     // ambiguous 时仍给建议，但 ok=false → 人工复核；信任度维度仍来自 recognizer。
@@ -2462,6 +2502,7 @@ fn outcome_from_hits(
         ambiguous: Some(sel.ambiguous),
         top_score: Some(sel.score as f64),
         second_score: sel.second_score.map(f64::from),
+        known: Some(sel.known),
     }
 }
 
@@ -3167,6 +3208,7 @@ mod tests {
             ambiguous: None,
             top_score: None,
             second_score: None,
+            known: None,
         }
     }
 
@@ -4153,6 +4195,7 @@ mod tests {
                         ambiguous: None,
                         top_score: None,
                         second_score: None,
+                        known: None,
                     })
                 },
             );
@@ -5821,6 +5864,7 @@ mod tests {
                 ambiguous: rec.ambiguous,
                 second_score: rec.ranked.get(1).map(|s| s.score),
                 accepted: rec.best.is_some() && !rec.ambiguous,
+                known: top.breakdown.known,
             })
         }
 
@@ -5999,6 +6043,65 @@ mod tests {
         assert!(
             reason.contains("进复核") && reason.contains("不自动写入"),
             "界面要能解释「为什么进复核、为什么不自动写」：{reason}"
+        );
+    }
+
+    /// #655 / 父单 #7 AC1：提案 payload 必须带七维 known 掩码，且「缺值的那一维」
+    /// 真的被判成 unknown —— 用户才知道那个 0.5 是「中性缺值」还是「一半像」。
+    ///
+    /// 变异自证：删掉 `to_payload` 里的 `"known"` 键 → 本用例红；
+    /// 把取值改成恒 `true` → 本用例红（album/duration/track/year 应为 false）。
+    #[test]
+    fn proposal_payload_carries_seven_dim_known_mask() {
+        // 本地只有 title + artist：album / duration / track / year 两边不齐，
+        // 这四维没有可比信息（known=false）；trust 恒有值（引擎口径）。
+        let mut only_text = local();
+        only_text.album = None;
+        only_text.duration_sec = 0;
+        only_text.track_no = None;
+        only_text.year = None;
+        let mut nfo = hit("nfo", "晴天", "周杰伦", false);
+        nfo.proposals = vec![proposal("title", "晴天", "晴天 (Live)", "nfo")];
+        let out = outcome_from_hits(&only_text, vec![nfo], None, false);
+        let payload = out.to_payload();
+        let known = payload
+            .get("known")
+            .and_then(|v| v.as_object())
+            .unwrap_or_else(|| panic!("提案 payload 必须带 known 掩码：{payload}"));
+        for (dim, want) in [
+            ("title", true),
+            ("artist", true),
+            ("album", false),
+            ("duration", false),
+            ("track", false),
+            ("trust", true),
+            ("year", false),
+        ] {
+            assert_eq!(
+                known.get(dim).and_then(|v| v.as_bool()),
+                Some(want),
+                "known.{dim} 应为 {want}：{payload}"
+            );
+        }
+        assert_eq!(known.len(), 7, "known 必须是七维，不多不少：{payload}");
+    }
+
+    /// 没有候选时 payload 的 `known` 是 `null`（未知），不是七维全 `false`。
+    ///
+    /// 两者语义不同：`null` = 这一轮没走到打分；全 `false` = 打过分且每一维都没信息。
+    /// 合并它们会让旧记录/空结果在界面上凭空长出七个「没有可比信息」的维度。
+    #[test]
+    fn no_candidate_leaves_known_null_not_all_false() {
+        let out = outcome_from_hits(&local(), Vec::new(), None, false);
+        assert!(
+            out.known.is_none(),
+            "没有候选就不该有 known 掩码：{:?}",
+            out.known
+        );
+        let payload = out.to_payload();
+        assert!(
+            payload.get("known").is_some_and(|v| v.is_null()),
+            "`known` 键必须存在且为 null（未知），不能缺席也不能是七维 false：{payload}"
         );
     }
 
@@ -7205,6 +7308,7 @@ mod tests {
             ambiguous: None,
             top_score: None,
             second_score: None,
+            known: None,
         }
     }
 

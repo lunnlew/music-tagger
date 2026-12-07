@@ -14,9 +14,10 @@ import { useReadOnly } from "../library/useReadOnly";
 import { groupProposals } from "./groupProposals";
 import { reasonLabel } from "./reasonLabel";
 import { riskText } from "./riskText";
-import { selectAcceptable, canAcceptInline, selectHighConfidence, planReviewKey, runReviewPlan, conflictFields, conflictingAlternatives, canRestore, resolutionLabel, restoreRejectKey, applyRestored } from "./acceptTargets";
+import { selectAcceptable, canAcceptInline, selectHighConfidence, planReviewKey, runReviewPlan, conflictFields, conflictingAlternatives, canRestore, resolutionLabel, restoreRejectKey, applyRestored, signalSummary } from "./acceptTargets";
 import type { ReviewKeyPlan } from "./acceptTargets";
 import { ConflictAlternatives } from "./ConflictAlternatives";
+import { ReviewWhy } from "./ReviewWhy";
 import {
   RESOLVED_PAGE_SIZE,
   appendResolvedPage,
@@ -1047,6 +1048,13 @@ function ReviewDrawer({
   const changes = realChanges(item);
   const score = pct(item.score);
   const sources = [...new Set(changes.map((x) => x.source).filter(Boolean))] as string[];
+  // #655：分差与七维 known 都是「为什么」的证据。旧记录没有它们 → 整块不出现，
+  // 而不是显示一堆「未知」，那样用户会以为系统坏了（判定在 ReviewWhy 里）。
+  const margin = typeof item.margin === "number" ? item.margin : null;
+  const known = item.known ?? null;
+  // 来源数与冲突字段数从 payload 的两个出口一起算（顶层源 + conflict_alternatives）：
+  // 只数顶层会把真实的两源冲突判成单来源，进而说出「没有独立来源信号」（#655 验证反例）。
+  const signals = signalSummary(item);
   const fmtDur = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
   const title = item.current.title || track?.title || t("(无标题)");
 
@@ -1097,6 +1105,15 @@ function ReviewDrawer({
             </span>
           ))}
         </div>
+        {/* #655 / 父单 #7 AC3「为什么」：分差与七维 known 都是生产路径上已有的信号，
+            这里只做透传展示，口径照 MatchPage 的「为什么是它」，不另算一套。 */}
+        <ReviewWhy
+          margin={margin}
+          known={known}
+          sourceCount={signals.sourceCount}
+          conflictCount={signals.conflictCount}
+          t={t}
+        />
         {tab === "fields" && (
           <>
             <div className="dr-delta">

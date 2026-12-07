@@ -361,3 +361,42 @@ export function runReviewPlan(
   actions.select(plan.nextId);
   return true;
 }
+
+/* ---------- 「为什么」的来源/冲突口径（#655） ---------- */
+
+/**
+ * 「为什么」里来源那一行的数字（#655）。
+ *
+ * **不能只数顶层 `proposals[].source`。** 融合规则把**选中源**的值放进顶层提案，
+ * 其它来源的候选留在两个出口里：`alternatives`（同值 = 一致证据）与
+ * `conflict_alternatives`（归一化后异值的那一半）。只数顶层时，一个真实的
+ * 两源条目会被判成「单来源」，界面于是说出「没有独立来源信号：高分只说明文字相似」——
+ * 而数据里明明有第二个来源。那是替用户下了一个错结论，比不给信号更糟。
+ *
+ * 放在本文件而不是新模块：这里已有 `conflictingAlternatives` / `conflictFields`，
+ * 口径必须同源；且本文件只有 type-only import，`node --test` 能直接加载（见
+ * `web/scripts/signal-summary.test.mjs`）。
+ */
+export type SignalSummary = { sourceCount: number; conflictCount: number };
+
+export function signalSummary(item: Pick<ScrapeProposalItem, "proposals">): SignalSummary {
+  const sources = new Set<string>();
+  for (const p of item.proposals) {
+    // `script_only` 与抽屉里的「实质改动」一致地排除：简繁用字差异默认不改。
+    if (p.script_only) continue;
+    if (p.source) sources.add(p.source);
+    // 两个出口都要读，缺一个就会把真实的多源情况说成单来源：
+    // - `alternatives`：其它来源给出的**同值**候选 = 一致证据（`collect_multi_source_evidence`
+    //   原话「同值 = 一致证据，只进 alternatives」；后端用例 `merge_agreement_keeps_consensus_evidence`）；
+    // - `conflict_alternatives`：`annotate_conflicts` 归一化后**异值**的那一半（是前者的子集口径）。
+    // 只读后者时，「两个源都说是晴天」会被判成单来源，界面于是说出
+    // 「没有独立来源信号：高分只说明文字相似」——替用户下了错结论。
+    for (const alt of p.alternatives ?? []) {
+      if (alt.source) sources.add(alt.source);
+    }
+    for (const alt of p.conflict_alternatives ?? []) {
+      if (alt.source) sources.add(alt.source);
+    }
+  }
+  return { sourceCount: sources.size, conflictCount: conflictFields(item).length };
+}
