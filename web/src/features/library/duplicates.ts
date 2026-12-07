@@ -39,6 +39,28 @@ export interface DupGroupLike {
   artist?: string;
   /** 仅 exact / acoustic 有 */
   fp?: string;
+  /** 指纹的展示串（`fp` 截断后的形态，见 `shortFingerprint`）；无指纹时为空串 */
+  fpDisplay?: string;
+  /** 截断前的完整指纹，界面放进 `title` 供核对 */
+  fpFull?: string;
+}
+
+/**
+ * 指纹的展示串（#665 选项 1：把「组内对照（指纹）」摆到界面上）。
+ *
+ * 后端三种形态：`c:<16 hex>`（内容指纹）、`a:<16 hex>`（文件自带 AcoustID）、
+ * `cp:<很长的 Chromaprint>`。前两种本来就短，原样显示；Chromaprint 有几百个字符，
+ * 整串塞进界面上会把排版冲散，所以只保留前 16 个字符并以 `…` 结尾——
+ * 完整值由调用方放进 `title`，需要核对时鼠标悬停即可。
+ */
+export function shortFingerprint(fp: string | null | undefined): string {
+  const s = (fp ?? "").trim();
+  if (!s) return "";
+  const colon = s.indexOf(":");
+  const prefix = colon >= 0 ? s.slice(0, colon + 1) : "";
+  const body = colon >= 0 ? s.slice(colon + 1) : s;
+  if (body.length <= 16) return prefix + body;
+  return `${prefix}${body.slice(0, 16)}…`;
 }
 
 /** 一屏里的一档：kind + 该档的组（顺序保持后端给的顺序，界面不重排）。 */
@@ -112,7 +134,12 @@ export function buildBuckets(input: {
     meta: input.groups ?? [],
   };
   return DUP_KIND_ORDER.map((kind) => {
-    const groups = raw[kind];
+    // 指纹只在这里过一道：展示串与完整值同时挂上，组件因此不重复实现截断规则。
+    const groups = raw[kind].map((g) => ({
+      ...g,
+      fpDisplay: shortFingerprint(g.fp),
+      fpFull: (g.fp ?? "").trim(),
+    }));
     return {
       kind,
       groups,
