@@ -385,16 +385,46 @@ pub fn confidence_floor() -> f32 {
 /// 用 0 去判会把所有旧路径静默降级成「只建议」。
 pub const MIN_OVERWRITE_MARGIN: f64 = 0.10;
 
+/// 提案 payload 里的「逐字段证据」（#7 AC2）。
+///
+/// 识别侧在生成提案时就算出了七维 known 掩码与逐字段相似度
+/// （`routes::scrape` 的 `to_payload`），随提案落在 `scrape_proposal.payload`。
+/// 决策快照把它们**原样**搬进来，半年后仍能回答「当时标题那一维有多像、
+/// 哪几维根本没有可比信息」。
+///
+/// 旧 payload 没有这两个键 → 返回 `null`（不是全 `false` / 全 `0`）：
+/// 「没有信号」与「这一维完全不像」是两件事，补 0 等于伪造证据。
+fn proposal_field_evidence(
+    conn: &Connection,
+    track_id: i32,
+) -> (serde_json::Value, serde_json::Value) {
+    let payload: Option<String> = conn
+        .query_row(
+            "SELECT payload FROM scrape_proposal WHERE track_id=?1",
+            params![track_id],
+            |r| r.get(0),
+        )
+        .ok();
+    let Some(v) = payload.and_then(|p| serde_json::from_str::<serde_json::Value>(&p).ok()) else {
+        return (serde_json::Value::Null, serde_json::Value::Null);
+    };
+    let pick = |key: &str| v.get(key).cloned().unwrap_or(serde_json::Value::Null);
+    (pick("known"), pick("field_confidence"))
+}
+
 /// 决策审计内容（§19.11）：当时凭什么这么写。
 ///
-/// 记下来的东西：级别、置信度、**候选分差 margin**、来源、改了哪些字段、是否被抽检。
-/// 没记的：batch_id（请求里没有）、逐字段置信度（识别侧尚未按字段给分，见 #7）。
+/// 记下来的东西：级别、置信度、**候选分差 margin**、**逐字段证据**
+/// （known 掩码 + 相似度，来自提案 payload，见 `proposal_field_evidence`）、
+/// **来源冲突字段**、来源、改了哪些字段、是否被抽检。
+/// 没记的：batch_id（请求里没有）。
 pub fn decision_json(
     conn: &Connection,
     req: &mt_api::PatchRequest,
     level: crate::policy::Level,
     fields: usize,
     origin: Option<&str>,
+    conflicted_fields: &[String],
 ) -> serde_json::Value {
     let requested_level = match &req.source {
         mt_api::ConfirmSourceDto::Policy { level } => Some(*level),
@@ -425,6 +455,16 @@ pub fn decision_json(
         })
         .collect();
     let _ = conn;
+    // #7 AC2：逐字段证据随提案一起进决策快照。只挂在**从提案派生的写入**上：
+    // 手工编辑（origin=None）没有建议可依据；`match` 之类写在匹配候选上，
+    // 把别人的提案证据记进快照等于伪造审计。
+    const EVIDENCE_ORIGINS: [&str; 3] = ["scrape", "review", "scrape-batch"];
+    let from_proposal = origin.is_some_and(|o| EVIDENCE_ORIGINS.contains(&o));
+    let (known, field_confidence) = if from_proposal {
+        proposal_field_evidence(conn, req.track_id)
+    } else {
+        (serde_json::Value::Null, serde_json::Value::Null)
+    };
     serde_json::json!({
         "policy_version": POLICY_VERSION,
         "level": effective,
@@ -434,6 +474,12 @@ pub fn decision_json(
         // 候选分差（top1 − top2）：回答「它比第二名强多少」。
         // 旧请求/手动写入没有这个信号时为 null，不假装是 0。
         "margin": req.margin,
+        // 七维 known 掩码与逐字段相似度（#7 AC2）：未知维是 null，不是 0。
+        "known": known,
+        "field_confidence": field_confidence,
+        // 多源冲突未解决的字段（#7 AC2「来源一致/冲突」的信号侧）：
+        // 空数组 = 写作时没有未解决冲突，不是「没检查」。
+        "conflicts": conflicted_fields,
         "source": source,
         // 谁发起的这次写入：None = 界面上手工改（老行为），
         // 其余是 revert:123 / batch / name-to-tag / scrape
@@ -1141,6 +1187,7 @@ pub(crate) fn accept_proposal_with_conflicts(
         effective_automation_level(conn, &req.source, track_id),
         patch.changes.len(),
         origin_owned.as_deref(),
+        conflicted_fields,
     );
     let _ = conn.execute(
         "UPDATE tag_version SET decision_json=?1 WHERE id=?2",
@@ -1663,7 +1710,7 @@ pub fn write_tags_to_file(
             let effective_level = effective_automation_level(conn, &source, track_id);
             // 写入来源：`write_tags_to_file` 的调用方给的值（write-file / revert:…）
             // 已经带在参数上；请求里不再重复一份，避免两处口径。
-            let decision = decision_json(conn, &audit_req, effective_level, fields, origin);
+            let decision = decision_json(conn, &audit_req, effective_level, fields, origin, &[]);
             let _ = conn.execute(
                 "UPDATE tag_version SET decision_json=?1 WHERE id=?2",
                 params![decision.to_string(), version_id],
@@ -3191,6 +3238,230 @@ mod write_guard_tests {
             (d["margin"].as_f64().unwrap_or(-1.0) - 0.37).abs() < 1e-9,
             "决策快照应记录 margin：{d}"
         );
+    }
+
+    /// #7 AC2：决策快照要带上提案里的逐字段证据（known 掩码 + 相似度），
+    /// 且未知维记 `null` —— 不能补 0（0 是「完全不像」，不是「没信号」）。
+    #[test]
+    fn decision_records_field_evidence_from_proposal_payload() {
+        let e = env("decision-field-evidence");
+        e.conn
+            .execute(
+                "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+                 VALUES (1, 'applying', 0.93, ?1, 0)",
+                params![serde_json::json!({
+                    "known": {"title": true, "artist": true, "album": false, "duration": false,
+                              "track": false, "trust": true, "year": false},
+                    "field_confidence": {"title": 0.97, "artist": 0.91, "album": null,
+                                         "duration": null, "track": null, "trust": 0.5, "year": null},
+                })
+                .to_string()],
+            )
+            .unwrap();
+        let r = accept_for_test(
+            &e.conn,
+            &e.dir.join("data"),
+            Some(&e.dir.join("root")),
+            &PatchRequest {
+                track_id: 1,
+                changes: vec![mt_api::FieldChangeDto {
+                    field: "title".into(),
+                    from: None,
+                    to: Some("新标题".into()),
+                }],
+                source: ConfirmSourceDto::Policy { level: 1 },
+                request_id: Some("decision-evidence-1".into()),
+                confidence: Some(0.93),
+                margin: Some(0.12),
+                origin: Some("review".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(r.outcome, "written");
+        let d = latest_decision(&e.conn);
+        assert_eq!(d["known"]["title"], true, "known 掩码应原样进快照：{d}");
+        assert_eq!(
+            d["known"]["album"], false,
+            "没有可比信息的维必须是 false：{d}"
+        );
+        assert!(
+            (d["field_confidence"]["title"].as_f64().unwrap_or(-1.0) - 0.97).abs() < 1e-6,
+            "逐字段相似度应原样进快照：{d}"
+        );
+        assert!(
+            d["field_confidence"]["album"].is_null(),
+            "未知维必须记 null，补 0 等于伪造证据：{d}"
+        );
+    }
+
+    /// 手工编辑（origin=None）不该挂上别人的提案证据：快照里两个键都应是 null。
+    #[test]
+    fn decision_keeps_field_evidence_null_for_manual_edit() {
+        let e = env("decision-field-evidence-manual");
+        e.conn
+            .execute(
+                "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+                 VALUES (1, 'pending', 0.93, ?1, 0)",
+                params![
+                    serde_json::json!({
+                        "known": {"title": true},
+                        "field_confidence": {"title": 0.97},
+                    })
+                    .to_string()
+                ],
+            )
+            .unwrap();
+        let r = accept_for_test(
+            &e.conn,
+            &e.dir.join("data"),
+            Some(&e.dir.join("root")),
+            &PatchRequest {
+                track_id: 1,
+                changes: vec![mt_api::FieldChangeDto {
+                    field: "title".into(),
+                    from: None,
+                    to: Some("手工标题".into()),
+                }],
+                source: ConfirmSourceDto::User,
+                request_id: Some("decision-evidence-manual-1".into()),
+                confidence: None,
+                margin: None,
+                origin: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(r.outcome, "written");
+        let d = latest_decision(&e.conn);
+        assert!(d["known"].is_null(), "手工编辑不挂提案证据：{d}");
+        assert!(d["field_confidence"].is_null(), "手工编辑不挂提案证据：{d}");
+    }
+
+    /// 旧 payload 没有这两个键：按建议写时也只能记 null，不能补成 false/0。
+    #[test]
+    fn decision_keeps_field_evidence_null_for_legacy_payload() {
+        let e = env("decision-field-evidence-legacy");
+        e.conn
+            .execute(
+                "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+                 VALUES (1, 'applying', 0.93, ?1, 0)",
+                params![serde_json::json!({"proposals": []}).to_string()],
+            )
+            .unwrap();
+        let r = accept_for_test(
+            &e.conn,
+            &e.dir.join("data"),
+            Some(&e.dir.join("root")),
+            &PatchRequest {
+                track_id: 1,
+                changes: vec![mt_api::FieldChangeDto {
+                    field: "title".into(),
+                    from: None,
+                    to: Some("旧 payload 标题".into()),
+                }],
+                source: ConfirmSourceDto::Policy { level: 1 },
+                request_id: Some("decision-evidence-legacy-1".into()),
+                confidence: Some(0.93),
+                margin: None,
+                origin: Some("review".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(r.outcome, "written");
+        let d = latest_decision(&e.conn);
+        assert!(d["known"].is_null(), "旧 payload 没有 known 就记 null：{d}");
+        assert!(
+            d["field_confidence"].is_null(),
+            "旧 payload 没有逐字段相似度就记 null：{d}"
+        );
+    }
+
+    /// 从匹配候选写（origin=match）不是从提案派生的写入：不该挂提案证据。
+    #[test]
+    fn decision_keeps_field_evidence_null_for_unrelated_origin() {
+        let e = env("decision-field-evidence-match");
+        e.conn
+            .execute(
+                "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+                 VALUES (1, 'pending', 0.93, ?1, 0)",
+                params![
+                    serde_json::json!({
+                        "known": {"title": true},
+                        "field_confidence": {"title": 0.97},
+                    })
+                    .to_string()
+                ],
+            )
+            .unwrap();
+        let r = accept_for_test(
+            &e.conn,
+            &e.dir.join("data"),
+            Some(&e.dir.join("root")),
+            &PatchRequest {
+                track_id: 1,
+                changes: vec![mt_api::FieldChangeDto {
+                    field: "title".into(),
+                    from: None,
+                    to: Some("匹配写入标题".into()),
+                }],
+                source: ConfirmSourceDto::User,
+                request_id: Some("decision-evidence-match-1".into()),
+                confidence: Some(0.93),
+                margin: None,
+                origin: Some("match".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(r.outcome, "written");
+        let d = latest_decision(&e.conn);
+        assert!(
+            d["known"].is_null(),
+            "match 写入不是从提案派生的，不该挂提案证据：{d}"
+        );
+    }
+
+    /// 决策快照要记下「多源冲突未解决」的字段（#7 AC2 的来源冲突信号）。
+    #[test]
+    fn decision_records_unresolved_conflict_fields() {
+        let e = env("decision-conflicts");
+        let req = PatchRequest {
+            track_id: 1,
+            changes: vec![mt_api::FieldChangeDto {
+                field: "album".into(),
+                from: None,
+                to: Some("新专辑".into()),
+            }],
+            source: ConfirmSourceDto::Policy { level: 1 },
+            request_id: Some("decision-conflicts-1".into()),
+            confidence: Some(0.95),
+            margin: None,
+            origin: None,
+        };
+        let r = accept_proposal_with_conflicts(
+            &e.conn,
+            &req,
+            Some("scrape"),
+            &["album".to_string()],
+            Some("qq"),
+        )
+        .unwrap();
+        assert_eq!(r.outcome, "written");
+        let d = latest_decision(&e.conn);
+        assert_eq!(
+            d["conflicts"][0], "album",
+            "未解决的冲突字段应进决策快照：{d}"
+        );
+    }
+
+    /// 取该曲目最近一条版本的决策快照（三个新用例共用）。
+    fn latest_decision(conn: &Connection) -> serde_json::Value {
+        let raw: String = conn
+            .query_row(
+                "SELECT decision_json FROM tag_version WHERE track_id=1 ORDER BY id DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .expect("写入应留下决策记录");
+        serde_json::from_str(&raw).unwrap()
     }
 
     /// 分差不足的覆盖在**真实接受路径**上被拦下：不写库、进复核队列，
