@@ -314,6 +314,67 @@ Test-That 'a STAGED rename of a .tmp-*.md file makes the tree dirty (#670)' {
     $null = Invoke-Git @('commit', '-q', '-m', 'drop the renamed .tmp file')
 }
 
+# #676：`A ` / `R ` 只钉住了「暂存后不再动」的两种形态。porcelain 还有
+#   `AM` 暂存新增后又改工作树 / `RM` 暂存改名后又改工作树
+# 这两种同族形态：路径仍匹配 `.tmp-*`，但工作树里还有未暂存的真实改动。
+# 若放行判据放宽成「`??` 或 `AM`」，第二次 `-Action run` 会 `cache-hit`，
+# 用户可见后果是缓存拿旧结论放行一个正在被改的文件 —— 与 #660 同一失效方向。
+Test-That 'a STAGED add followed by a working-tree edit (AM) of a .tmp-*.md file makes the tree dirty (#676)' {
+    Invoke-Git @('checkout', '--', 'a.txt')
+    Invoke-Git @('clean', '-fd', '-e', 'artifacts')
+    $am = Join-Path $sandbox '.tmp-am.md'
+    [System.IO.File]::WriteAllText($am, 'staged', (New-Object System.Text.UTF8Encoding($false)))
+    $null = Invoke-Git @('add', '-f', '.tmp-am.md')
+    # 暂存之后又改工作树 => porcelain "AM .tmp-am.md"
+    [System.IO.File]::WriteAllText($am, 'staged then edited', (New-Object System.Text.UTF8Encoding($false)))
+    $r1 = Run @('-Action', 'run', '-Name', 'stagedam', '-Command', 'cmd /c exit 0')
+    Assert-Equal 'ran' ($r1.text | ConvertFrom-Json).state 'first run executes'
+    $r2 = Run @('-Action', 'run', '-Name', 'stagedam', '-Command', 'cmd /c exit 0')
+    Assert-Equal 'ran' ($r2.text | ConvertFrom-Json).state 'a staged-then-edited (AM) .tmp-* file is a real change and must NOT reuse the cache'
+    $show = (Run @('-Action', 'show')).text | ConvertFrom-Json
+    Assert-Equal $true $show.dirty 'show must report dirty for an AM .tmp-* file'
+    $null = Invoke-Git @('reset', '-q', 'HEAD', '--', '.tmp-am.md')
+    Remove-Item -LiteralPath $am -Force -ErrorAction SilentlyContinue
+}
+Test-That 'a STAGED rename followed by a working-tree edit (RM) of a .tmp-*.md file makes the tree dirty (#676)' {
+    Invoke-Git @('checkout', '--', 'a.txt')
+    Invoke-Git @('clean', '-fd', '-e', 'artifacts')
+    $orig = Join-Path $sandbox '.tmp-rm-a.md'
+    [System.IO.File]::WriteAllText($orig, 'rename-me', (New-Object System.Text.UTF8Encoding($false)))
+    $null = Invoke-Git @('add', '-f', '.tmp-rm-a.md')
+    $null = Invoke-Git @('commit', '-q', '-m', 'add a .tmp file to be renamed and edited')
+    $null = Invoke-Git @('mv', '.tmp-rm-a.md', '.tmp-rm-b.md')
+    # 暂存改名之后又改新名字的工作树内容 => porcelain "RM .tmp-rm-a.md -> .tmp-rm-b.md"
+    $renamed = Join-Path $sandbox '.tmp-rm-b.md'
+    [System.IO.File]::WriteAllText($renamed, 'renamed then edited', (New-Object System.Text.UTF8Encoding($false)))
+    $r1 = Run @('-Action', 'run', '-Name', 'stagedrm', '-Command', 'cmd /c exit 0')
+    Assert-Equal 'ran' ($r1.text | ConvertFrom-Json).state 'first run executes'
+    $r2 = Run @('-Action', 'run', '-Name', 'stagedrm', '-Command', 'cmd /c exit 0')
+    Assert-Equal 'ran' ($r2.text | ConvertFrom-Json).state 'a renamed-then-edited (RM) .tmp-* file is a real change and must NOT reuse the cache'
+    $show = (Run @('-Action', 'show')).text | ConvertFrom-Json
+    Assert-Equal $true $show.dirty 'show must report dirty for an RM .tmp-* file'
+    # 收尾：撤掉未提交的改名与改动，再删掉已提交的原文件
+    $null = Invoke-Git @('reset', '-q', '--hard', 'HEAD')
+    $null = Invoke-Git @('rm', '-q', '-f', '.tmp-rm-a.md')
+    $null = Invoke-Git @('commit', '-q', '-m', 'drop the renamed .tmp file')
+}
+Test-That 'a STAGED add of an artifacts/ file makes the tree dirty (#676)' {
+    Invoke-Git @('checkout', '--', 'a.txt')
+    Invoke-Git @('clean', '-fd', '-e', 'artifacts')
+    $art = Join-Path $sandbox 'artifacts/staged-output.txt'
+    [System.IO.File]::WriteAllText($art, 'staged artifact', (New-Object System.Text.UTF8Encoding($false)))
+    # 暂存新增（不提交）=> porcelain "A  artifacts/staged-output.txt"
+    $null = Invoke-Git @('add', '-f', 'artifacts/staged-output.txt')
+    $r1 = Run @('-Action', 'run', '-Name', 'artifactsstaged', '-Command', 'cmd /c exit 0')
+    Assert-Equal 'ran' ($r1.text | ConvertFrom-Json).state 'first run executes'
+    $r2 = Run @('-Action', 'run', '-Name', 'artifactsstaged', '-Command', 'cmd /c exit 0')
+    Assert-Equal 'ran' ($r2.text | ConvertFrom-Json).state 'a staged (A ) artifacts/ file is a real change and must NOT reuse the cache'
+    $show = (Run @('-Action', 'show')).text | ConvertFrom-Json
+    Assert-Equal $true $show.dirty 'show must report dirty when an artifacts/ file is staged'
+    $null = Invoke-Git @('reset', '-q', 'HEAD', '--', 'artifacts/staged-output.txt')
+    Remove-Item -LiteralPath $art -Force -ErrorAction SilentlyContinue
+}
+
 Write-Host ''
 Write-Host 'clear / show'
 Test-That 'clear removes cached entries' {
