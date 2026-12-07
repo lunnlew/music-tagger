@@ -140,11 +140,22 @@ PR 前由 `subagent`（全新上下文）按 [`verification.md`](./verification.
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\merge-guard.ps1 -Pr <n>
-# exit 0 = 放行；exit 1 = 拒绝（Closes 指向 needs-decision）；exit 2 = 读取/用法错误
+# exit 0 = 放行；exit 1 = 拒绝（会关闭 needs-decision）；exit 2 = 读取/用法错误
 ```
 
-它读 `gh pr view <n> --json closingIssuesReferences`——GitHub 自己算出的「合并时会关闭哪些单」，
-再逐个查标签：目标带 `needs-decision` 就拒绝合并。
+它读 `gh pr view <n> --json closingIssuesReferences,commits,headRepository`，把两条来源合并：
+
+1. `closingIssuesReferences` —— GitHub 自己算出的「合并时会关闭哪些单」；
+2. **每条 commit message** —— 本仓库一律 squash merge，子提交标题会被拼进最终 commit，
+   GitHub 对**commit message** 同样执行 closing keyword 解析，而 `closingIssuesReferences`
+   不覆盖这条路（#649：PR #647 的 body 干净，但 squash 后的 message 正文里有 `Closes #621`，
+   合并 2 秒后 #621 被关，守卫当时返回 allow/exit 0 —— 假绿）。
+
+再逐个查目标标签：带 `needs-decision` 就拒绝合并。判定按**目标号逐个 `gh issue view`**，
+不用 `gh issue list --limit 200` 那种分页窗口（裁决单超过 200 张时会漏）。
+
+跨仓引用（`Fixes other/repo#N` 或带 `repository.nameWithOwner` 的他仓项）**不计入本仓判定**：
+GitHub 关的是对方仓库的单，本仓恰好同号也不该拒绝合并。
 
 **不要**改成自己解析 PR body：2026-12-07 两轮验证实测正则与 GitHub 真实解析在两个方向都不一致
 （`the same fix #193437 made for …` 不关却被当关闭；`Fixes OWNER/REPO#N` 会关却抽不到；

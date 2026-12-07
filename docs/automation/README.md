@@ -108,22 +108,34 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\merge-guard.ps1 -Pr 
 # exit 0 = 放行；exit 1 = 拒绝；exit 2 = 读取/用法错误（同样不得继续合并）
 ```
 
-它读的是 **`gh pr view <n> --json closingIssuesReferences`** —— 即 GitHub 自己算出的
-「这个 PR 合并时**会关闭**哪些单」，再逐个查目标标签：
-**只要目标带 `needs-decision` 就拒绝合并**。
+它读的是 **`gh pr view <n> --json closingIssuesReferences,commits,headRepository`**，把两条来源合并：
+
+1. `closingIssuesReferences` —— GitHub 自己算出的「这个 PR 合并时**会关闭**哪些单」；
+2. **每条 commit message** —— 本仓库一律 squash merge，子提交标题被拼进最终 commit，
+   GitHub 对 commit message 同样解析 closing keyword，而 `closingIssuesReferences` 不覆盖它。
+
+再逐个查目标标签：**只要目标带 `needs-decision` 就拒绝合并**。判定按目标号逐个 `gh issue view`，
+不走 `gh issue list --limit 200` 的分页窗口（裁决单超过 200 张时窗口外会漏）。
+跨仓引用（`Fixes other/repo#N`）不计入本仓判定 —— GitHub 关的是对方仓库的单。
+
+为什么要扫 commit message（#649，**第 3 次误关**）：PR #647 的 body 是干净的
+（`gh pr view 647 --json closingIssuesReferences` = `[]`），但 squash 后的 commit message
+正文里有一句 `Closes #621`（那是子提交标题里的散文），合并 2 秒后 #621 被关闭，
+而守卫当时返回 allow / exit 0 —— **假绿比没有守卫更糟**。
 
 为什么不自己解析 PR body：2026-12-07 两轮验证实测，正则与 GitHub 的真实解析在两个方向都不一致 ——
 `the same fix #193437 made for …`（home-assistant/core PR #196773）GitHub 不关、正则当关闭；
 `Fixes OWNER/REPO#N`、`Fixes https://github.com/o/r/issues/N` GitHub 会关、正则抽不到；
 `- This PR fixes or closes issue: fixes #195415`（列表前缀）GitHub 会关、锚行首会漏。
-「会不会关」是 GitHub 的判定，不该由门禁猜。
+「会不会关」是 GitHub 的判定，不该由门禁猜。commit message 那条路没有 API 可问，只能解析，
+所以对 message 只用**紧邻**语法（关键字后仅允许冒号/空白），
+`Closes 无（#621 是 …）` 这种散文不会被误拦。
 
 GitHub 的关闭关键字在合并瞬间生效、不需要任何人答复，而裁决单（§10）的意义正是「必须由人选一个选项」——
-同一张裁决单（#621）已经因此被误关两次（PR #625 / #629），第二次就发生在人工提醒之后。
+同一张裁决单（#621）已经因此被误关三次（PR #625 / #629 走 body，#647 走 squash commit message），
+第二次发生在人工提醒之后，第三次发生在守卫自己的修复 PR 上。
 
-写 PR body 时引用裁决单请用 **`Refs #N`**（不触发关键字关闭），不要用 `Closes`。
-
-写 PR body 时引用裁决单请用 **`Refs #N`**（不触发关键字关闭），不要用 `Closes`。
+写 PR body **与 commit message** 引用裁决单请用 **`Refs #N`**（不触发关键字关闭），不要用 `Closes`。
 
 **并行 2 个任务**：写码可并行（不同 worktree、不同 Docker 卷），**合并必须串行**。
 验证**不因并行而放宽**：每个任务各跑一个全新验证会话。
@@ -164,8 +176,8 @@ GitHub 的关闭关键字在合并瞬间生效、不需要任何人答复，而�
 - Fingerprint：`bug:<file>:<症状>` / `test:<crate>:<test>` / `review:<file>:<类别>`。
 - 建单前按 fingerprint 查重：`gh issue list --state all --label auto-detected --json number,title,state,body`。
 - **残余单正文第一段必须写「父单 #N」。**
-- **`needs-decision` 单永远不要写进 PR body 的 `Closes` / `Fixes` / `Resolves`**（用 `Refs #N`）。
-  这条**不靠自觉**：合并前由 `scripts\merge-guard.ps1` 机械拦截（§5）。
+- **`needs-decision` 单永远不要写进 PR body 或 commit message 的 `Closes` / `Fixes` / `Resolves`**（用 `Refs #N`）。
+  这条**不靠自觉**：合并前由 `scripts\merge-guard.ps1` 机械拦截（§5），两条来源都扫。
 
 ### 8.1 何时关（含老单稽核）
 
