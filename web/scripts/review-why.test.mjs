@@ -192,3 +192,43 @@ test("有数字时补一句「不是这条建议对的概率」，防止把相�
   assert.match(html, /data-testid="review-drawer-confidence-note"/);
   assert.match(html, /不是「这条建议对的概率」/);
 });
+
+/* ---------- #712：PR #711 的两条残余（行为已对，缺的是断言） ---------- */
+
+/**
+ * R1：`hasNumbers` 必须是 `some`，不是 `every`。
+ *
+ * 真实 payload 常有一维 unknown（后端写 null），此时免责说明必须仍在：
+ * 改成 `every`（要求七维全是数字）会让整句说明静默消失，
+ * 用户把 91% 读成「这条建议 91% 正确」的概率 —— 正是 #7 AC3「无信号时不误导」要防的那一半。
+ *
+ * 变异方向：`ReviewWhy.ts` 的 `some` → `every` ⇒ 本用例红。
+ */
+test("有一维是 null 时免责说明仍出现（some 语义，不是 every）", () => {
+  const html = render({
+    margin: null,
+    known: { ...allKnown(), album: false },
+    fieldConfidence: allConf({ album: null }),
+    sourceCount: 1,
+  });
+  assert.match(html, /data-testid="review-drawer-confidence-note"/);
+  assert.match(html, /不是「这条建议对的概率」/);
+});
+
+/**
+ * R2：百分比是四舍五入，不是截断。
+ *
+ * 现有夹具全是恰好两位小数（0.91 / 0.87 / 0.33），取整方式不同看不出差别；
+ * 真实相似度是 4 位小数，0.876 必须显示 88%。
+ *
+ * 变异方向：`ReviewWhy.ts` 的 `Math.round` → `Math.floor` ⇒ 本用例红。
+ */
+test("相似度按四舍五入取整：0.876 显示 88%（不是截断成 87%）", () => {
+  const html = render({
+    margin: null,
+    known: allKnown(),
+    fieldConfidence: allConf({ title: 0.876 }),
+    sourceCount: 1,
+  });
+  assert.match(rowFor(html, "title"), /相似度 88%/);
+});
