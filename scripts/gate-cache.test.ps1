@@ -294,6 +294,10 @@ Write-Host '真实仓库必须忽略自动化临时文件（#651 R3）'
 #   3) `/.tmp-*`（:53）→ `web/.tmp-probe.md` **不被**忽略（根锚定）
 #   4) `/.tmp-*`（:53）→ `.tmpfoo.txt` **不被**忽略（第二个字符必须是连字符）
 #   5) 反向对照：普通文件**不被**忽略（挡「check-ignore 恒返回 0」）
+#   6) `/.tmp-*`（:53）→ `.tmp-651-r3-body.md` 被忽略（数字开头的产品名也要认，
+#      收窄成 `/.tmp-[a-z]*` 后重新变成 `??` 噪声 —— #766 R1）
+#   7) `*.tmp`（:21）→ `foo.tmp` 被忽略（钉住后缀规则本身；它同时是
+#      「`/.tmp/`（:54）冗余」这一判断的前提 —— #766 R2）
 #
 # ⚠️ **`/.tmp/`（:54）这一行不做断言**：实测它被 :21 的 `*.tmp` 完全覆盖
 # （`*.tmp` 不含斜杠 ⇒ 匹配任意层级的 basename，`.tmp` 目录名本身即命中），
@@ -328,6 +332,16 @@ Test-That 'the real repository ignores .tmp-* (the .gitignore guard, #651 R3)' {
     #    没有它，「check-ignore 恒返回 0」这种坏实现也会让上面几条变绿。
     & git -C $repoRoot check-ignore -q -- 'not-an-automation-temp-file.md'
     Assert-Equal 1 $LASTEXITCODE 'a normal file must NOT be ignored (guards against a vacuous check-ignore)'
+    # 6) 命名形态：生产里的产物是 `.tmp-<issue 号>-<slug>.md`（数字开头）。
+    #    收窄成 `/.tmp-[a-z]*` 后 `.tmp-651-r3-body.md` 重新变成 `??`，而上面 1–5 全绿
+    #    ⇒ 必须有一个数字开头的样本（#766 R1）。
+    & git -C $repoRoot check-ignore -q -- '.tmp-651-r3-body.md'
+    Assert-Equal 0 $LASTEXITCODE 'numeric-leading .tmp-<issue>-<slug>.md must be ignored too (#766 R1)'
+    # 7) 后缀规则 `*.tmp`（:21）本身没有守护：删掉它之后 `foo.tmp` 变成 `??`，
+    #    而上面几条仍全绿。它同时是「`/.tmp/`（:54）行为冗余」这个判断的前提 ——
+    #    若 :21 消失，:54 就成了唯一兜底，那条「不做断言」的理由随之失效（#766 R2）。
+    & git -C $repoRoot check-ignore -q -- 'foo.tmp'
+    Assert-Equal 0 $LASTEXITCODE 'the *.tmp suffix rule must keep ignoring foo.tmp (#766 R2)'
 }
 
 # #670：`#660` 只钉住了状态码的两端（`??` 未跟踪 / ` M` 已跟踪被改）。
