@@ -21,6 +21,7 @@
 | R2 | `web/scripts/group-proposals-doc.test.mjs` | 50 KB，断言注释措辞 | 措辞不是行为；整个文件按 `testing.md` §7 第 3 步直接删 | 做第 3 步迁移时 |
 | R3 | `web/scripts/job-resume-guard.test.mjs` | 33 KB，守卫作业恢复行为 | 应先有 medium 集成测试（起作业 → 暂停 → 断言恢复）再删 | 做第 4 步迁移时 |
 | R4 | `crates/mt-server/src/routes/scrape.rs` `after_tick` | worker `match` 臂的手改（如 `Continue => break`）仍不在纯函数真值表覆盖内 | #441 已把「决策→控制转移」抽成纯函数并加全真值表；剩余的是 `ctx.tick()` 暂停阻塞语义，改动它属于结构性调整 | 真要动 `ctx.tick()` 时 |
+| R5 | `web/scripts/lib/i18n-coverage.mjs` `HANS_CHARS_MISSED_BY_ZHCONV` | 繁体守卫**不报** `占用`→`佔用`、`松`→`鬆` 这类异体回退（zhconv 的词级规则放过 `占`/`松`，逐字表也没收） | #638 的验收允许「明确登记为接受异体、不报」这一支；`占`/`松` 是**语境相关**字（`占卜`/`占星`/`占位`/`松树` 的写法繁简同形），按字判会**教人把对的字改错**。繁体词典已统一为 `佔用`/`鬆`（用户可见的那一半已修），剩下的是守卫对将来写法的沉默 | 团队定「`鬆`/`佔` 是唯一正确写法」的口径时（须同时补词级例外表），或 zhconv 升级后重测 |
 
 ## 已决定不修的（历史）
 
