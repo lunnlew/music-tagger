@@ -1116,6 +1116,56 @@ fn write_origin(req: &PatchRequest, origin: Option<&str>) -> Option<String> {
     }
 }
 
+/// 抽检样本的数据源：调用方给的「产生这条建议的源」优先，其次字段来源，最后来源标签。
+///
+/// 写盘样本和建议样本必须走**同一份**取值：分档键是 `<源>|<置信度段>|<文件类型>`，
+/// 两处取法一不一致，熔断期间的建议就会落到别的档，精度曲线跟着断成两截。
+fn sample_source(conn: &Connection, req: &PatchRequest, source_name: Option<&str>) -> String {
+    match source_name {
+        Some(s) => s.to_string(),
+        None => conn
+            .query_row(
+                "SELECT source FROM tag_field_source WHERE track_id=?1 ORDER BY field LIMIT 1",
+                params![req.track_id],
+                |r| r.get::<_, String>(0),
+            )
+            .unwrap_or_else(|_| source_of(&req.source).1.to_string()),
+    }
+}
+
+/// 熔断期间被降级成建议的自动提案，按同一套分层规则进抽检池（#9 AC2 / #633 选项 1）。
+///
+/// **为什么必须在这里记**：`note_auto_write` 的唯一调用点在「真的写了盘」之后，
+/// 而熔断期间 `policy::decide` 把所有等级一律降成 `Suggest` ⇒ 永远走不到那一行 ⇒
+/// `audit_sample` 断流 ⇒ `precision_stat` 冻结 ⇒ 恢复判据（Wilson 下界）恒不达标，
+/// 默认配置下只能靠关掉熔断开关「绕过」安全阀（#633 的链条）。
+///
+/// 只在「熔断 + Policy 来源 + 一个字都没写」时记：不放松安全阀（这里连一个字节都不写，
+/// 只是让「机器判断得准不准」这个信息继续累积），抽检比例、分层与硬上限全沿用写盘那套。
+fn sample_suggestion(
+    conn: &Connection,
+    req: &PatchRequest,
+    track_id: i64,
+    source_name: Option<&str>,
+) {
+    if !matches!(req.source, mt_api::ConfirmSourceDto::Policy { .. })
+        || crate::automation::circuit_state(conn) != mt_core::CircuitState::Suspended
+    {
+        return;
+    }
+    let source = sample_source(conn, req, source_name);
+    let file_type = track_file_type(conn, track_id);
+    let _ = crate::automation::note_auto_write(
+        conn,
+        track_id,
+        None,
+        "suggest",
+        &source,
+        req.confidence,
+        &file_type,
+    );
+}
+
 /// **接受建议**的冲突门控版本（#99）：多源冲突未解决时，自动写入不得覆盖已有字段。
 ///
 /// `conflicted_fields` 由调用方从提案 payload 的 `alternatives` 重算
@@ -1177,6 +1227,7 @@ pub(crate) fn accept_proposal_with_conflicts(
                     &skipped.iter().map(|s| s.field.clone()).collect::<Vec<_>>(),
                 );
             }
+            sample_suggestion(conn, req, track_id, source_name);
             return Ok(skipped_dto(req.track_id, skipped));
         }
         return Ok(noop_dto(req.track_id));
@@ -1300,16 +1351,7 @@ pub(crate) fn accept_proposal_with_conflicts(
         let file_type = track_file_type(conn, track_id);
         // 数据源优先用调用方给的「产生这条建议的源」（与写盘闸门查的是同一个字符串）；
         // 旧调用没有这个信息时退回字段来源，再退回来源标签，保证每个样本都有可分的源维度。
-        let source = match source_name {
-            Some(s) => s.to_string(),
-            None => conn
-                .query_row(
-                    "SELECT source FROM tag_field_source WHERE track_id=?1 ORDER BY field LIMIT 1",
-                    params![track_id],
-                    |r| r.get::<_, String>(0),
-                )
-                .unwrap_or_else(|_| source_of(&req.source).1.to_string()),
-        };
+        let source = sample_source(conn, req, source_name);
         let sampled = crate::automation::note_auto_write(
             conn,
             track_id,
@@ -3818,6 +3860,120 @@ mod write_guard_tests {
             .query_row("SELECT title FROM tag WHERE track_id=1", [], |r| r.get(0))
             .ok();
         assert!(title.is_none(), "标签不该被写入");
+    }
+
+    /// #9 AC2（#633 选项 1「熔断期间继续抽样自动产出的建议」）：
+    /// 熔断期间一个字都不写进音频文件，但**自动提案本身仍要进抽检池**。
+    ///
+    /// 为什么这条必须走生产入口：`suspended_circuit_blocks_automatic_writes` 只证明
+    /// 「不写」，而验收说的是「熔断后能恢复」。恢复要靠 `precision_stat` 继续有新样本，
+    /// 样本的唯一入口是抽检批次——所以这里断言批次里真的多了一条 `suggest` 样本，
+    /// 且源名/置信度/「没有版本」都对。把 `sample_suggestion(...)` 那行删掉，这条必红。
+    #[test]
+    fn suspended_circuit_still_samples_the_suggestion() {
+        let e = env("circuit-suggest");
+        // 熔断：与上一条用例同一套前置（这组前置在 Auto 下是「必写」的，见上一条）。
+        e.conn
+            .execute(
+                "INSERT INTO preference (key, value) VALUES ('circuit.state','Suspended')
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                [],
+            )
+            .unwrap();
+        e.conn
+            .execute(
+                "INSERT INTO preference (key, value) VALUES ('automation_level','3')
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                [],
+            )
+            .unwrap();
+        let r = accept_proposal_with_conflicts(
+            &e.conn,
+            &PatchRequest {
+                track_id: 1,
+                changes: vec![mt_api::FieldChangeDto {
+                    field: "title".into(),
+                    from: None,
+                    to: Some("新标题".into()),
+                }],
+                source: ConfirmSourceDto::Policy { level: 3 },
+                request_id: Some("circuit-suggest-1".into()),
+                confidence: Some(0.99),
+                margin: None,
+                origin: None,
+            },
+            // 批量自动接受的原样来源：调用方实参 `scrape` + 产生建议的源名。
+            Some("scrape"),
+            &[],
+            Some("musicbrainz"),
+        )
+        .unwrap();
+        assert_eq!(r.outcome, "skipped", "熔断期间仍然不许自动写");
+
+        let raw: String = e
+            .conn
+            .query_row(
+                "SELECT value FROM preference WHERE key='audit.batch'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or_default();
+        let batch: Vec<crate::policy::AutoWrite> = serde_json::from_str(&raw).unwrap_or_default();
+        assert_eq!(batch.len(), 1, "熔断期间的建议必须进抽检批次：{raw}");
+        assert_eq!(
+            batch[0].origin, "suggest",
+            "样本口径要能区分「建议」与「写入」"
+        );
+        assert_eq!(batch[0].source, "musicbrainz", "源名不能退化成 policy");
+        assert_eq!(batch[0].confidence, 0.99);
+        assert!(
+            batch[0].version_id.is_none(),
+            "建议没有写盘，就不该有版本号"
+        );
+
+        // 对照组：非熔断（Auto）时同一条提案是「写盘」样本，不是建议样本。
+        // 否则「多加一条 suggest」可能只是把写盘样本也标错了口径。
+        let e2 = env("circuit-suggest-auto");
+        e2.conn
+            .execute(
+                "INSERT INTO preference (key, value) VALUES ('automation_level','3')
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                [],
+            )
+            .unwrap();
+        let ok = accept_proposal_with_conflicts(
+            &e2.conn,
+            &PatchRequest {
+                track_id: 1,
+                changes: vec![mt_api::FieldChangeDto {
+                    field: "title".into(),
+                    from: None,
+                    to: Some("新标题".into()),
+                }],
+                source: ConfirmSourceDto::Policy { level: 3 },
+                request_id: Some("circuit-suggest-2".into()),
+                confidence: Some(0.99),
+                margin: None,
+                origin: None,
+            },
+            Some("scrape"),
+            &[],
+            Some("musicbrainz"),
+        )
+        .unwrap();
+        assert_eq!(ok.outcome, "written", "Auto 下这条本来就该写");
+        let raw2: String = e2
+            .conn
+            .query_row(
+                "SELECT value FROM preference WHERE key='audit.batch'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or_default();
+        let batch2: Vec<crate::policy::AutoWrite> = serde_json::from_str(&raw2).unwrap_or_default();
+        assert_eq!(batch2.len(), 1);
+        assert_eq!(batch2[0].origin, "policy", "写盘样本仍是 policy 口径");
+        assert!(batch2[0].version_id.is_some(), "写盘样本要带版本号");
     }
 
     /// 生效等级取小：全局更保守时要听全局的。

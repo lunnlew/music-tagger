@@ -97,7 +97,7 @@ pub struct SampleKey {
     pub file: FileKind,
 }
 
-/// 一次自动写入的抽检上下文。
+/// 一次自动判定的抽检上下文（自动写入，或熔断期间自动产出的建议）。
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AutoWrite {
     pub track_id: i64,
@@ -107,6 +107,13 @@ pub struct AutoWrite {
     pub confidence: f32,
     /// 文件类型标签（flac / mp3 / other）
     pub file_type: String,
+    /// 这条样本从哪种自动动作来：`policy` = 真的写了盘，`suggest` = 熔断期间只出了建议
+    /// （#9 AC2 / #633 选项 1）。批次里两种会混在一起，抽检标签要按**每条**记，
+    /// 不能按整批记——否则熔断期间的建议会被标成「自动写入」。
+    ///
+    /// 老缓存批次里没有这个字段：`serde(default)` 空串，落库时退回整批的口径。
+    #[serde(default)]
+    pub origin: String,
 }
 
 impl AutoWrite {
@@ -339,6 +346,7 @@ mod tests {
                 source: format!("source-{}", i % 3),
                 confidence: [0.995, 0.96, 0.91][(i % 3) as usize],
                 file_type: ["flac", "mp3", "other"][(i % 3) as usize].to_string(),
+                origin: "policy".to_string(),
             });
         }
         let picked = stratified_sample(&items);
@@ -368,6 +376,7 @@ mod tests {
                 source: format!("s{}", i % 2),
                 confidence: [0.995, 0.91][((i / 2) % 2) as usize],
                 file_type: if i % 2 == 0 { "flac" } else { "mp3" }.to_string(),
+                origin: "policy".to_string(),
             })
             .collect();
         let picked = stratified_sample(&items);
