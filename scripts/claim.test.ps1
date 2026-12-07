@@ -680,7 +680,22 @@ Test-That 'acquire task with a whitespace-only -Task -> exit 3, no file, machine
     $before = @(Get-ChildItem $claimDir -Filter 'claim-*.json' -EA SilentlyContinue).Count
     $r = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '   ', '-Holder', 'h1', '-Scope', 'docs/automation', '-Slots', '2')
     Assert-Equal 3 $r.code 'a whitespace-only -Task must be a usage error'
-    Assert-Equal 'task 领取需要 -Task' (($r.text | ConvertFrom-Json).reason) 'the exit-3 payload must name the missing -Task'
+    $j = $r.text | ConvertFrom-Json
+    Assert-Equal 'task 领取需要 -Task' $j.reason 'the exit-3 payload must name the missing -Task'
+    # #700 R1：同一负载的 ok / exit 也必须钉住。只钉 reason 时，把负载改成 ok=$true; exit=0
+    # （进程仍 exit 3）会让 stdout 报成功而全套仍绿 —— 「机器可读负载 = 失败」没被证明。
+    Assert-Equal $false $j.ok 'the exit-3 payload must say ok=false'
+    Assert-Equal 3 $j.exit 'the exit-3 payload must carry exit=3'
+    $after = @(Get-ChildItem $claimDir -Filter 'claim-*.json' -EA SilentlyContinue).Count
+    Assert-Equal $before $after 'a rejected acquire must not leave a claim file behind'
+}
+Test-That 'acquire task with a TAB-only -Task -> exit 3 and no claim file (#700)' {
+    # #700 R2：把判据退化成 `$Task.Trim(' ')` 或 IsNullOrEmpty 时，制表符会漏出「纯空白」这条分支
+    # —— exit 0 且领走一张 task="\t" 的 claim，而 '   ' 那条仍绿。所以补一个非空格的空白形状。
+    Reset-Claims
+    $before = @(Get-ChildItem $claimDir -Filter 'claim-*.json' -EA SilentlyContinue).Count
+    $r = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', "`t", '-Holder', 'h1', '-Scope', 'docs/automation', '-Slots', '2')
+    Assert-Equal 3 $r.code 'a TAB-only -Task must be a usage error'
     $after = @(Get-ChildItem $claimDir -Filter 'claim-*.json' -EA SilentlyContinue).Count
     Assert-Equal $before $after 'a rejected acquire must not leave a claim file behind'
 }
