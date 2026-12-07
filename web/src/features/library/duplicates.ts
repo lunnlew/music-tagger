@@ -79,7 +79,7 @@ export function groupLabel(g: DupGroupLike): string {
   const a = (g.artist ?? "").trim();
   if (t && a) return `${t} · ${a}`;
   if (t) return t;
-  return baseName(g.paths[0] ?? "");
+  return baseName((g.paths ?? [])[0] ?? "");
 }
 
 export function baseName(p: string): string {
@@ -87,14 +87,31 @@ export function baseName(p: string): string {
   return parts[parts.length - 1] ?? p;
 }
 
+/**
+ * 组内成员（#746）。
+ *
+ * 接口约定里 `members` 一定在，但这**不是一份可以无条件信任的前提**：桌面端把
+ * `web/dist` 与 `mt-server.exe` 分两次构建，版本错位时服务端可能根本不发
+ * `members`（#570 之前的服务端就没有这个字段，2026-12-08 的 e2e 实测正撞上
+ * 12-04 的旧二进制）。那时 `g.members[0]` 抛
+ * `Cannot read properties of undefined (reading '0')`，整个「重复文件」页白屏——
+ * 一条缺失的字段不该让整页打不开。
+ *
+ * 因此所有读成员的地方都从这里取：缺字段等价于「这一组没有成员明细」。
+ */
+export function groupMembers(g: DupGroupLike): DupMember[] {
+  return Array.isArray(g.members) ? g.members : [];
+}
+
 /** 建议保留的那条；后端没给时退回第一条（不猜，界面也不崩）。 */
 export function keepMember(g: DupGroupLike): DupMember | undefined {
+  const members = groupMembers(g);
   const keepId = g.suggested_keep_track_id;
   if (keepId != null) {
-    const hit = g.members.find((m) => m.track_id === keepId);
+    const hit = members.find((m) => m.track_id === keepId);
     if (hit) return hit;
   }
-  return g.members[0];
+  return members[0];
 }
 
 /**
@@ -104,7 +121,7 @@ export function keepMember(g: DupGroupLike): DupMember | undefined {
 export function reclaimableBytes(g: DupGroupLike): number {
   const keep = keepMember(g);
   if (!keep) return 0;
-  return g.members.reduce((n, m) => n + (m.track_id === keep.track_id ? 0 : m.file_size), 0);
+  return groupMembers(g).reduce((n, m) => n + (m.track_id === keep.track_id ? 0 : m.file_size), 0);
 }
 
 /** 人类可读的体积：B / KB / MB / GB，保留一位小数（0 字节显示 `0 B`）。 */
@@ -159,11 +176,37 @@ export function diffMembers(a: DupMember, b: DupMember): { label: string; a: str
   const push = (label: string, av: string, bv: string) => {
     if (av !== bv) rows.push({ label, a: av || "—", b: bv || "—" });
   };
-  push("格式", a.format.toUpperCase(), b.format.toUpperCase());
+  push("格式", (a.format ?? "").toUpperCase(), (b.format ?? "").toUpperCase());
   push("大小", formatBytes(a.file_size), formatBytes(b.file_size));
   push("标题", a.title, b.title);
   push("艺术家", a.artist, b.artist);
   return rows;
+}
+
+/**
+ * 组详情里「两版差异」这一块该显示什么（#746）。
+ *
+ * 三种形态分开，因为它们对用户的含义完全不同：
+ *
+ * - `insufficient`：成员明细不足两条（老服务端不发 `members`、或组里真的只有一条）。
+ *   此时**没有可对照的两版**，整块不出现——不能拿空数组去 `[0]`/`[1]`。
+ * - `same-path`：两条记录指向**同一个文件**（同一路径被收进两条曲目记录）。
+ *   这不是「两个副本」，说「除文件本身外没有差异」会误导用户去删其中一个，
+ *   所以单独一句说明「同一文件，无需比对」。
+ * - `diff`：正常的两条不同文件，逐项列出真的不同的地方。
+ */
+export type PairComparison =
+  | { kind: "insufficient"; members: number }
+  | { kind: "same-path"; path: string }
+  | { kind: "diff"; rows: { label: string; a: string; b: string }[] };
+
+export function pairComparison(g: DupGroupLike): PairComparison {
+  const members = groupMembers(g);
+  if (members.length < 2) return { kind: "insufficient", members: members.length };
+  const [a, b] = members;
+  const pathA = (a.rel_path ?? "").trim();
+  if (pathA && pathA === (b.rel_path ?? "").trim()) return { kind: "same-path", path: pathA };
+  return { kind: "diff", rows: diffMembers(a, b) };
 }
 
 /** 筛选/搜索：按组标签与任一成员的路径命中，大小写不敏感。 */
@@ -172,7 +215,7 @@ export function filterGroups(groups: readonly DupGroupLike[], term: string): Dup
   if (!q) return groups.slice();
   return groups.filter((g) => {
     if (groupLabel(g).toLowerCase().includes(q)) return true;
-    return g.members.some((m) => m.rel_path.toLowerCase().includes(q));
+    return groupMembers(g).some((m) => (m.rel_path ?? "").toLowerCase().includes(q));
   });
 }
 

@@ -10,11 +10,12 @@ import {
   DUP_KIND_ORDER,
   baseName,
   buildBuckets,
-  diffMembers,
   filterGroups,
   formatBytes,
   groupLabel,
+  groupMembers,
   keepMember,
+  pairComparison,
   reclaimableBytes,
   ignoredEntryVisible,
   canRestoreIgnored,
@@ -63,6 +64,9 @@ export function DuplicatesPage() {
   const groups = useMemo(() => filterGroups(bucket?.groups ?? [], term), [bucket, term]);
   // 选中项失效（刷新后组没了）时回落到第一组，抽屉不会空着。
   const current = groups.find((g) => g.key === selected) ?? groups[0];
+  // #746：成员明细可能缺失（桌面端 web/dist 与 mt-server.exe 版本错位时服务端不发 members），
+  // 差异块按「不够两条 / 同一文件 / 正常两版」分流，不要拿空数组去取 [0]/[1]。
+  const pair = current ? pairComparison(current) : null;
 
   const KIND_LABEL: Record<DupKind, string> = {
     exact: t("确定重复", lang),
@@ -122,7 +126,7 @@ export function DuplicatesPage() {
 
   async function moveToTrash(g: DupGroupLike) {
     const keep = keepMember(g);
-    const doomed = g.members.filter((m) => m.track_id !== keep?.track_id);
+    const doomed = groupMembers(g).filter((m) => m.track_id !== keep?.track_id);
     if (doomed.length === 0) return;
     setBusy(true);
     setMsg(null);
@@ -356,20 +360,26 @@ export function DuplicatesPage() {
                   </div>
 
                   <div className="dup-group" data-testid="dup-member-list">
-                    {current.members.map((m) => (
+                    {groupMembers(current).map((m) => (
                       <MemberCard key={m.track_id} m={m} keep={keepMember(current)?.track_id === m.track_id} lang={lang} />
                     ))}
                   </div>
 
-                  {current.members.length >= 2 && (
+                  {pair && pair.kind !== "insufficient" && (
                     <div className="dup-diff" data-testid="dup-diff">
                       <div className="dup-diff-h">{t("两版差异", lang)}</div>
-                      {diffMembers(current.members[0], current.members[1]).length === 0 ? (
+                      {pair.kind === "same-path" ? (
+                        <div className="side-note" data-testid="dup-diff-same-path">
+                          {t("两条记录指向同一个文件（{file}），不是两个副本，无需比对。", {
+                            file: baseName(pair.path),
+                          }, lang)}
+                        </div>
+                      ) : pair.rows.length === 0 ? (
                         <div className="side-note" data-testid="dup-diff-none">
                           {t("除文件本身外没有差异（标签与格式都一样）。", lang)}
                         </div>
                       ) : (
-                        diffMembers(current.members[0], current.members[1]).map((r) => (
+                        pair.rows.map((r) => (
                           <div className="dup-diff-row" data-testid="dup-diff-row" key={r.label}>
                             <span className="k">{r.label}</span>
                             <span className="now">{r.a}</span>
@@ -396,11 +406,11 @@ export function DuplicatesPage() {
                     <button
                       className="btn btn-primary"
                       data-testid="dup-trash"
-                      disabled={busy || readOnly || current.members.length < 2}
+                      disabled={busy || readOnly || groupMembers(current).length < 2}
                       title={readOnly ? t("当前为只读模式", lang) : undefined}
                       onClick={() => void moveToTrash(current)}
                     >
-                      {t("其余 {n} 个移到回收区", { n: String(Math.max(current.members.length - 1, 0)) }, lang)}
+                      {t("其余 {n} 个移到回收区", { n: String(Math.max(groupMembers(current).length - 1, 0)) }, lang)}
                     </button>
                     <span className="side-note">{t("删除先到回收区，30 天内可整批恢复。", lang)}</span>
                   </div>
