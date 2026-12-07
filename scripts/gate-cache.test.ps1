@@ -272,6 +272,48 @@ Test-That 'an untracked .tmpfoo still makes the tree dirty (the exemption stays 
     Remove-Item -LiteralPath $odd -Force -ErrorAction SilentlyContinue
 }
 
+# #670：`#660` 只钉住了状态码的两端（`??` 未跟踪 / ` M` 已跟踪被改）。
+# porcelain 还有另外两种「已跟踪 + 路径仍匹配 `.tmp-*`」的形态 ——
+#   `A ` 暂存新增（`git add -f` 之后还没提交）
+#   `R ` 暂存改名（`git mv` 之后还没提交）
+# 放宽一点点（把 `A ` 也算「未跟踪」）套件曾经仍然全绿，而行为会静默回退：
+# 第二次 `-Action run` 直接 `cache-hit`，正是 #660 要堵的那类假绿。
+Test-That 'a STAGED add of a .tmp-*.md file makes the tree dirty (#670)' {
+    Invoke-Git @('checkout', '--', 'a.txt')
+    Invoke-Git @('clean', '-fd', '-e', 'artifacts')
+    $staged = Join-Path $sandbox '.tmp-staged.md'
+    [System.IO.File]::WriteAllText($staged, 'staged', (New-Object System.Text.UTF8Encoding($false)))
+    # 暂存但不提交 => porcelain 第一列是 `A `，不是 `??`
+    $null = Invoke-Git @('add', '-f', '.tmp-staged.md')
+    $r1 = Run @('-Action', 'run', '-Name', 'stagedadd', '-Command', 'cmd /c exit 0')
+    Assert-Equal 'ran' ($r1.text | ConvertFrom-Json).state 'first run executes'
+    $r2 = Run @('-Action', 'run', '-Name', 'stagedadd', '-Command', 'cmd /c exit 0')
+    Assert-Equal 'ran' ($r2.text | ConvertFrom-Json).state 'a staged (A ) .tmp-* file is a real change and must NOT reuse the cache'
+    $show = (Run @('-Action', 'show')).text | ConvertFrom-Json
+    Assert-Equal $true $show.dirty 'show must report dirty when a .tmp-* file is staged, not merely untracked'
+    # 收尾：撤掉暂存并删文件，让后面的用例仍从干净树开始
+    $null = Invoke-Git @('reset', '-q', 'HEAD', '--', '.tmp-staged.md')
+    Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue
+}
+Test-That 'a STAGED rename of a .tmp-*.md file makes the tree dirty (#670)' {
+    Invoke-Git @('checkout', '--', 'a.txt')
+    Invoke-Git @('clean', '-fd', '-e', 'artifacts')
+    $orig = Join-Path $sandbox '.tmp-rename-a.md'
+    [System.IO.File]::WriteAllText($orig, 'rename-me', (New-Object System.Text.UTF8Encoding($false)))
+    $null = Invoke-Git @('add', '-f', '.tmp-rename-a.md')
+    $null = Invoke-Git @('commit', '-q', '-m', 'add a .tmp file to be renamed')
+    # 暂存改名但不提交 => porcelain "R  .tmp-rename-a.md -> .tmp-rename-b.md"
+    $null = Invoke-Git @('mv', '.tmp-rename-a.md', '.tmp-rename-b.md')
+    $r1 = Run @('-Action', 'run', '-Name', 'stagedrename', '-Command', 'cmd /c exit 0')
+    Assert-Equal 'ran' ($r1.text | ConvertFrom-Json).state 'first run executes'
+    $r2 = Run @('-Action', 'run', '-Name', 'stagedrename', '-Command', 'cmd /c exit 0')
+    Assert-Equal 'ran' ($r2.text | ConvertFrom-Json).state 'a staged rename (R ) touching .tmp-* must NOT be exempt'
+    # 收尾：提交改名再摘掉，恢复干净树
+    $null = Invoke-Git @('commit', '-q', '-m', 'rename the .tmp file')
+    $null = Invoke-Git @('rm', '-q', '-f', '.tmp-rename-b.md')
+    $null = Invoke-Git @('commit', '-q', '-m', 'drop the renamed .tmp file')
+}
+
 Write-Host ''
 Write-Host 'clear / show'
 Test-That 'clear removes cached entries' {
