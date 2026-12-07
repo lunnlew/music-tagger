@@ -1,0 +1,409 @@
+//! 运行时专辑级对齐的**影子**：只算分歧、不写盘、不改提案（#13 选项 1）。
+//!
+//! 背景：#621 裁决「按照建议顺序处理」= 先做选项 1（#13：运行时只做影子专辑级对齐），
+//! 后做选项 2（#15 的 `legacy | shadow | v2` 开关）。
+//!
+//! 现行提案路径是**逐曲独立**打分（`routes/scrape.rs::propose_one_core` →
+//! `matcher::rank_by_engine` → `mt_core::recognize`），运行时从不做专辑级全局对齐；
+//! `mt_core::align` 只被离线 `mt-eval` 用（`crates/mt-eval/src/shadow.rs`）。于是
+//! 「轨号整体错位、缺轨、多文件」的库在运行时永远对不上。
+//!
+//! 本模块把 `mt_core::align` 接到运行时，但**只做影子**：
+//!
+//! - 只对「有专辑结构」的组算（同一 album + album_artist、track_no 非空、≥2 首）；
+//! - 只数分歧，写进日志与提案 payload 供界面显示；
+//! - 不改提案内容、不写标签、不写库 —— 逐曲路径的行为完全不变，整段可回退。
+//!
+//! 「分歧」的口径：逐曲路径隐含假设「本地第 N 首 = 源第 N 首」，全局对齐给出的是
+//! 真实配对。两者不一致的位置（`moved`）与源里根本没配上的本地轨（`unmatched`），
+//! 就是切到 v2 口径后会变的条目。这个口径只依赖「源曲目表的顺序就是源第 N 首」，
+//! 不依赖任何逐曲分数，因此不会与逐曲路径自证同源。
+
+use mt_core::score::{TrackMeta, Weights};
+
+/// 每份报告最多记几条样例：够界面显示与人工抽看，不把 payload 撑大。
+pub const SAMPLE_LIMIT: usize = 3;
+
+/// 参与影子比对的一首本地曲目。
+#[derive(Debug, Clone, PartialEq)]
+pub struct LocalTrack {
+    pub track_id: i64,
+    pub meta: TrackMeta,
+}
+
+/// 影子比对的一条输入：一组曲目里的一首。
+///
+/// `source_titles` 是该专辑的源曲目表（按源的碟内顺序，第 N 项 = 源第 N 首）。
+/// 同一组的每一条都带同一份曲目表——分组与抓源由调用方负责（批量路径已有
+/// `album_sources_by_group` 做「每组只查一次」）。
+#[derive(Debug, Clone)]
+pub struct Entry {
+    pub track_id: i64,
+    /// 本地专辑名（原值，用于分组与显示）
+    pub album: String,
+    /// 专辑艺术家（缺省时调用方传空串）
+    pub album_artist: String,
+    pub local: LocalTrack,
+    pub source_titles: Vec<String>,
+}
+
+/// 一条「会变」的样例。
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Sample {
+    pub track_id: i64,
+    pub title: Option<String>,
+    /// 本地轨号（1 起）
+    pub local_track_no: u32,
+    /// 全局对齐给出的源曲目位置（1 起）；`None` = 源里没有对应曲目
+    pub aligned_track_no: Option<u32>,
+}
+
+/// 一组的影子报告（只读，不落库）。
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Report {
+    pub album: String,
+    pub album_artist: String,
+    /// 组内曲目数
+    pub tracks: usize,
+    /// 已与源曲目配上的条数
+    pub paired: usize,
+    /// 配上了，但位置与本地轨号不一致（轨号错位）
+    pub moved: usize,
+    /// 源里没有对应曲目（缺轨 / 多文件）
+    pub unmatched: usize,
+    /// `moved + unmatched`：切到专辑级口径后会变的条数
+    pub changed: usize,
+    pub samples: Vec<Sample>,
+}
+
+/// 分组 + 比对：返回每组的报告与组内曲目 id。
+///
+/// 分组键与生产路径的专辑级缓存一致（`mt_core::search::normalized` 归一后的
+/// album + album_artist），否则同一张专辑会因为大小写/简繁差异被拆成两组。
+pub fn compare_groups(entries: &[Entry]) -> Vec<GroupReport> {
+    let mut groups: Vec<(String, String, Vec<&Entry>)> = Vec::new();
+    for e in entries {
+        let album = e.album.trim();
+        if album.is_empty() {
+            continue;
+        }
+        let key = (
+            mt_core::search::normalized(album),
+            mt_core::search::normalized(&e.album_artist),
+        );
+        match groups
+            .iter_mut()
+            .find(|(a, b, _)| *a == key.0 && *b == key.1)
+        {
+            Some((_, _, items)) => items.push(e),
+            None => groups.push((key.0, key.1, vec![e])),
+        }
+    }
+
+    let mut out = Vec::new();
+    for (_, _, items) in groups {
+        let source_titles = items
+            .iter()
+            .map(|e| &e.source_titles)
+            .find(|t| !t.is_empty())
+            .cloned()
+            .unwrap_or_default();
+        let local: Vec<LocalTrack> = items.iter().map(|e| e.local.clone()).collect();
+        if let Some(report) = compare(
+            &items[0].album,
+            &items[0].album_artist,
+            &local,
+            &source_titles,
+        ) {
+            out.push(GroupReport {
+                track_ids: items.iter().map(|e| e.track_id).collect(),
+                report,
+            });
+        }
+    }
+    out
+}
+
+/// 一组的比对结果 + 组内曲目 id（界面按 track_id 找自己那组的提示）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct GroupReport {
+    pub track_ids: Vec<i64>,
+    pub report: Report,
+}
+
+/// 「有专辑结构」的判定口径（#621 选项 1 定下的那条）。
+///
+/// 同一 album + album_artist、track_no 非空（且 >0）、**≥2 首**。平铺库（没有专辑名、
+/// 或每首单独一个专辑、或没有轨号）一律不满足 ⇒ 不参与影子比对，行为完全不变。
+pub fn album_structured(tracks: &[LocalTrack]) -> bool {
+    tracks.len() >= 2
+        && tracks.iter().all(|t| {
+            t.meta.track_no.is_some_and(|n| n > 0)
+                && t.meta
+                    .album
+                    .as_deref()
+                    .is_some_and(|a| !a.trim().is_empty())
+        })
+}
+
+/// 影子比对：本地一组曲目 vs 源曲目表。
+///
+/// 返回 `None` 表示这组不该参与（不满足「有专辑结构」或源没给曲目表）——
+/// 调用方据此**什么都不写**，平铺库与无源曲目表的专辑路径完全不变。
+pub fn compare(
+    album: &str,
+    album_artist: &str,
+    local: &[LocalTrack],
+    source_titles: &[String],
+) -> Option<Report> {
+    if !album_structured(local) || source_titles.is_empty() {
+        return None;
+    }
+    let local_metas: Vec<TrackMeta> = local.iter().map(|t| t.meta.clone()).collect();
+    // 源曲目表只有标题（Discogs 详情不给时长）：时长留 0 = 未知，
+    // `align` 对未知时长不做硬约束（`align.rs` 的 dur_ok 分支），只按标题/轨号打分。
+    let remote: Vec<TrackMeta> = source_titles
+        .iter()
+        .enumerate()
+        .map(|(i, title)| TrackMeta {
+            title: Some(title.clone()),
+            artist: None,
+            album: Some(album.to_string()),
+            duration_sec: 0,
+            track_no: u32::try_from(i + 1).ok(),
+            year: None,
+            source_trust: 0.9,
+        })
+        .collect();
+
+    let aligned = mt_core::align(&local_metas, &remote, &Weights::default());
+
+    let mut paired = 0usize;
+    let mut moved = 0usize;
+    let mut unmatched = 0usize;
+    let mut samples = Vec::new();
+    for (i, local_track) in local.iter().enumerate() {
+        let Some(track_no) = local_track.meta.track_no.filter(|n| *n > 0) else {
+            continue;
+        };
+        match aligned.pairs.get(i).copied().flatten() {
+            Some(j) => {
+                paired += 1;
+                let aligned_no = u32::try_from(j + 1).ok();
+                if aligned_no != Some(track_no) {
+                    moved += 1;
+                    if samples.len() < SAMPLE_LIMIT {
+                        samples.push(Sample {
+                            track_id: local_track.track_id,
+                            title: local_track.meta.title.clone(),
+                            local_track_no: track_no,
+                            aligned_track_no: aligned_no,
+                        });
+                    }
+                }
+            }
+            None => {
+                unmatched += 1;
+                if samples.len() < SAMPLE_LIMIT {
+                    samples.push(Sample {
+                        track_id: local_track.track_id,
+                        title: local_track.meta.title.clone(),
+                        local_track_no: track_no,
+                        aligned_track_no: None,
+                    });
+                }
+            }
+        }
+    }
+
+    Some(Report {
+        album: album.to_string(),
+        album_artist: album_artist.to_string(),
+        tracks: local.len(),
+        paired,
+        moved,
+        unmatched,
+        changed: moved + unmatched,
+        samples,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track(id: i64, no: u32, title: &str, dur: u32) -> LocalTrack {
+        LocalTrack {
+            track_id: id,
+            meta: TrackMeta {
+                title: Some(title.into()),
+                artist: Some("周杰伦".into()),
+                album: Some("叶惠美".into()),
+                duration_sec: dur,
+                track_no: Some(no),
+                year: Some(2003),
+                source_trust: 1.0,
+            },
+        }
+    }
+
+    fn titles(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// 源顺序与本地轨号一致 ⇒ 零分歧（四首正常专辑）。
+    #[test]
+    fn aligned_order_reports_no_divergence() {
+        let local = vec![
+            track(1, 1, "以父之名", 342),
+            track(2, 2, "懦夫", 231),
+            track(3, 3, "晴天", 269),
+            track(4, 4, "三年二班", 284),
+        ];
+        let r = compare(
+            "叶惠美",
+            "周杰伦",
+            &local,
+            &titles(&["以父之名", "懦夫", "晴天", "三年二班"]),
+        )
+        .expect("有专辑结构且有源曲目表必须产出报告");
+        assert_eq!(r.tracks, 4);
+        assert_eq!(r.paired, 4);
+        assert_eq!(r.moved, 0);
+        assert_eq!(r.unmatched, 0);
+        assert_eq!(r.changed, 0, "顺序一致时不该报「会改变」");
+        assert!(r.samples.is_empty());
+    }
+
+    /// 轨号整体错位：源曲目表把第一首排到了最后 ⇒ 3 条会变。
+    #[test]
+    fn shifted_track_numbers_are_counted_as_moved() {
+        let local = vec![
+            track(1, 1, "以父之名", 342),
+            track(2, 2, "懦夫", 231),
+            track(3, 3, "晴天", 269),
+        ];
+        let r = compare(
+            "叶惠美",
+            "周杰伦",
+            &local,
+            &titles(&["懦夫", "晴天", "以父之名"]),
+        )
+        .expect("应当产出报告");
+        assert_eq!(r.paired, 3);
+        assert_eq!(r.moved, 3, "全部位置都变了");
+        assert_eq!(r.unmatched, 0);
+        assert_eq!(r.changed, 3);
+        // 样例按本地顺序取前三条
+        assert_eq!(r.samples.len(), 3);
+        assert_eq!(r.samples[0].track_id, 1);
+        assert_eq!(r.samples[0].local_track_no, 1);
+        assert_eq!(
+            r.samples[0].aligned_track_no,
+            Some(3),
+            "「以父之名」在源里排第 3"
+        );
+    }
+
+    /// 缺轨：源曲目表比本地少一首 ⇒ 那首记为 unmatched（缺轨）。
+    #[test]
+    fn missing_source_track_is_unmatched() {
+        let local = vec![track(1, 1, "晴天", 269), track(2, 2, "东风破", 320)];
+        let r = compare("叶惠美", "周杰伦", &local, &titles(&["晴天"])).expect("应当产出报告");
+        assert_eq!(r.paired, 1);
+        assert_eq!(r.unmatched, 1, "「东风破」源里没有");
+        assert_eq!(r.changed, 1);
+        assert_eq!(r.samples[0].track_id, 2);
+        assert_eq!(r.samples[0].aligned_track_no, None);
+    }
+
+    /// 多文件：本地同一专辑里混进一首源里没有的额外曲 ⇒ 只那一首 unmatched，
+    /// 其余配对不变（不允许把整组判成错位）。
+    #[test]
+    fn extra_local_file_is_isolated() {
+        let local = vec![
+            track(1, 1, "以父之名", 342),
+            track(2, 2, "懦夫", 231),
+            track(3, 3, "晴天", 269),
+            track(9, 9, "附赠访谈", 60),
+        ];
+        let r = compare(
+            "叶惠美",
+            "周杰伦",
+            &local,
+            &titles(&["以父之名", "懦夫", "晴天"]),
+        )
+        .expect("应当产出报告");
+        assert_eq!(r.paired, 3, "三首正片照常配上");
+        assert_eq!(r.moved, 0);
+        assert_eq!(r.unmatched, 1, "源里没有「附赠访谈」");
+        assert_eq!(r.samples[0].track_id, 9);
+        assert_eq!(r.samples[0].aligned_track_no, None);
+    }
+
+    /// 平铺库：没有轨号 / 只有一首 ⇒ 一律不出报告（逐曲路径完全不变）。
+    #[test]
+    fn flat_library_produces_no_report() {
+        let mut no_track_no = vec![track(1, 1, "晴天", 269), track(2, 2, "东风破", 320)];
+        for t in &mut no_track_no {
+            t.meta.track_no = None;
+        }
+        assert!(compare("叶惠美", "周杰伦", &no_track_no, &titles(&["晴天"])).is_none());
+
+        let single = vec![track(1, 1, "晴天", 269)];
+        assert!(compare("叶惠美", "周杰伦", &single, &titles(&["晴天"])).is_none());
+
+        // 没有专辑名（平铺库的另一形态）
+        let mut no_album = vec![track(1, 1, "晴天", 269), track(2, 2, "东风破", 320)];
+        for t in &mut no_album {
+            t.meta.album = None;
+        }
+        assert!(compare("", "", &no_album, &titles(&["晴天"])).is_none());
+    }
+
+    /// 源没给曲目表（Discogs 不可用）⇒ 不出报告，不凭空造分歧。
+    #[test]
+    fn no_source_tracklist_produces_no_report() {
+        let local = vec![track(1, 1, "晴天", 269), track(2, 2, "东风破", 320)];
+        assert!(compare("叶惠美", "周杰伦", &local, &[]).is_none());
+    }
+
+    /// 分组：同一张专辑归一组（简繁/大小写归一），不同专辑各一组，
+    /// 且平铺库条目被跳过。
+    #[test]
+    fn compare_groups_merges_normalized_album_and_skips_flat() {
+        let entry = |id: i64, no: u32, album: &str| Entry {
+            track_id: id,
+            album: album.into(),
+            album_artist: "周杰伦".into(),
+            local: track(id, no, &format!("曲{id}"), 200),
+            source_titles: titles(&["曲1", "曲2"]),
+        };
+        let entries = vec![
+            entry(1, 1, "叶惠美"),
+            entry(2, 2, "葉惠美"), // 简繁不同写法：归一到同一组
+            entry(3, 1, "七里香"),
+            entry(5, 2, "七里香"),
+            // 平铺库：没有专辑名
+            Entry {
+                track_id: 4,
+                album: "  ".into(),
+                album_artist: String::new(),
+                local: track(4, 1, "曲4", 200),
+                source_titles: titles(&["曲4"]),
+            },
+        ];
+        let groups = compare_groups(&entries);
+        assert_eq!(groups.len(), 2, "简繁写法必须归到同一组：{groups:?}");
+        let first = groups
+            .iter()
+            .find(|g| g.track_ids.contains(&1))
+            .expect("第一组必须含 track 1");
+        assert_eq!(first.track_ids, vec![1, 2]);
+        assert_eq!(first.report.tracks, 2);
+        assert!(
+            groups.iter().all(|g| !g.track_ids.contains(&4)),
+            "平铺库条目不得参与"
+        );
+    }
+}

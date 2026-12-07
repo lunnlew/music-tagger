@@ -15,7 +15,8 @@ use crate::AppState;
 use crate::api_err;
 use crate::routes::infra::{JobCtx, JobFlow};
 use crate::{
-    acoustid, albumsource, config, discogssource, matcher, musicbrainz, patches, textsource,
+    acoustid, album_shadow, albumsource, config, discogssource, matcher, musicbrainz, patches,
+    textsource,
 };
 
 #[derive(Debug, Deserialize)]
@@ -1873,20 +1874,24 @@ fn batch_merge_items(
         }
     };
     let mut items = Vec::with_capacity(cores.len());
+    // #13 选项 1：影子专辑级对齐的输入，循环里顺手收集，循环后统一分组比对。
+    let mut shadow_inputs: Vec<album_shadow::Entry> = Vec::new();
     for (id, core) in cores {
         match core {
             Ok(mut out) => {
                 // 与单点路径同一时刻（专辑级合并之前）发完成事件，保证逐曲可观测；
                 // 跨 PR 冲突消解：保留 #152 的逐曲完成日志，错误项不产生事件。
                 log_propose_complete(&out, id);
-                let extra = album_proposals_from_sources(
-                    &sources
-                        .as_mut()
-                        .and_then(|it| it.next())
-                        .unwrap_or_default(),
-                    &track_ctx(conn, id),
-                );
+                let ctx = track_ctx(conn, id);
+                let src = sources
+                    .as_mut()
+                    .and_then(|it| it.next())
+                    .unwrap_or_default();
+                let extra = album_proposals_from_sources(&src, &ctx);
                 merge_album_extra(&mut out, extra);
+                if let Some(entry) = album_shadow_entry(conn, id, &src) {
+                    shadow_inputs.push(entry);
+                }
                 let mut v = out.to_payload();
                 v["track_id"] = serde_json::json!(id);
                 items.push(v);
@@ -1894,7 +1899,86 @@ fn batch_merge_items(
             Err(e) => items.push(batch_error_payload(id, &e)),
         }
     }
+    annotate_album_shadow(&mut items, shadow_inputs);
     items
+}
+
+/// 影子专辑级对齐的一首输入（#13 选项 1）：本地标签 + 组内一次抓到的源曲目表。
+///
+/// 源曲目表只从 Discogs 详情拿（`DiscogsInfo::track_titles`）：MusicBrainz 的发行查询
+/// 这条链路只给专辑级事实（`albumsource::ReleaseInfo` 没有曲目表）。拿不到就返回
+/// `None` —— 这组不参与影子比对，逐曲路径完全不变（这是「本次没有可比对的曲目表」，
+/// 不是错误）。
+///
+/// 专辑艺术家取 `album_artist`，空则退回 `artist`（与刮削 worker 的
+/// `COALESCE(NULLIF(tg.album_artist,''), tg.artist, '')` 同一口径）。
+fn album_shadow_entry(
+    conn: &rusqlite::Connection,
+    track_id: i64,
+    src: &AlbumSources,
+) -> Option<album_shadow::Entry> {
+    let titles = src.dg.as_ref().map(|dg| dg.track_titles.clone())?;
+    let (album, album_artist): (String, String) = conn
+        .query_row(
+            "SELECT COALESCE(album, ''), COALESCE(NULLIF(album_artist, ''), artist, '')
+             FROM tag WHERE track_id = ?1",
+            params![track_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap_or_default();
+    if album.trim().is_empty() {
+        return None;
+    }
+    let meta = matcher::local_meta(conn, track_id);
+    Some(album_shadow::Entry {
+        track_id,
+        album,
+        album_artist,
+        local: album_shadow::LocalTrack { track_id, meta },
+        source_titles: titles,
+    })
+}
+
+/// 把影子报告贴到组内每首的 payload 上（`album_shadow` 键），并记一条日志。
+///
+/// **只加字段、不改提案**：`proposals` / `ok` / `score` / `reason` 一律不动，
+/// 所以逐曲路径的采纳与写盘结论不变；`album_shadow` 缺席 = 这曲不在
+/// 「有专辑结构」的组里，或这次没拿到源曲目表。日志是这一轮的「本地记录」，
+/// 不进库、不写盘（#621 裁决：先影子、不写）。
+fn annotate_album_shadow(items: &mut [serde_json::Value], entries: Vec<album_shadow::Entry>) {
+    if entries.is_empty() {
+        return;
+    }
+    let groups = album_shadow::compare_groups(&entries);
+    if groups.is_empty() {
+        return;
+    }
+    let index_of: std::collections::HashMap<i64, usize> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(i, v)| v.get("track_id").and_then(|t| t.as_i64()).map(|t| (t, i)))
+        .collect();
+    for group in groups {
+        tracing::info!(
+            target: "mt_server::album_shadow",
+            album = %group.report.album,
+            album_artist = %group.report.album_artist,
+            tracks = group.report.tracks,
+            paired = group.report.paired,
+            moved = group.report.moved,
+            unmatched = group.report.unmatched,
+            changed = group.report.changed,
+            "album_shadow: 影子专辑级对齐分歧（只记录，不改提案）"
+        );
+        let Ok(value) = serde_json::to_value(&group.report) else {
+            continue;
+        };
+        for id in &group.track_ids {
+            if let Some(i) = index_of.get(id) {
+                items[*i]["album_shadow"] = value.clone();
+            }
+        }
+    }
 }
 
 pub(crate) fn propose_one(
@@ -7688,5 +7772,221 @@ mod tests {
                 "MB 是按 IP 1 req/s：并发下两次请求只隔了 {gap:?}，速率被放大了"
             );
         }
+    }
+
+    // ---- #13 选项 1：运行时影子专辑级对齐（只记分歧，不改提案） ----
+
+    /// 影子比对的确定性库：3 首同专辑（轨号 1–3）+ 1 首平铺（无专辑名）。
+    /// 联网源显式关闭（与 `album_source_fixture_db` 同一手法），测试全程离线。
+    fn album_shadow_fixture_db() -> rusqlite::Connection {
+        let conn = mt_db::open_migrated(":memory:").expect("内存库应可迁移");
+        for (id, key) in [
+            ("text-fallback", "scrape.text_fallback"),
+            ("qq", "qq.fallback"),
+            ("netease", "netease.fallback"),
+        ] {
+            config::save(&conn, key, Some("0")).unwrap();
+            assert_eq!(
+                config::source_enabled(&conn, id),
+                Some(false),
+                "{key} 必须显式关闭，测试不得触网"
+            );
+        }
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/x')",
+            [],
+        )
+        .unwrap();
+        for id in 1..=3i64 {
+            conn.execute(
+                "INSERT INTO track (id, library_id, rel_path, path_key) VALUES (?1, 1, ?2, ?2)",
+                params![id, format!("t{id}.mp3")],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO tag (track_id, album, album_artist, artist, year, title, track_no)
+                 VALUES (?1, '叶惠美', '周杰伦', '周杰伦', 2003, ?2, ?3)",
+                params![id, format!("曲{id}"), id as i32],
+            )
+            .unwrap();
+        }
+        // 平铺库：没有专辑名、没有轨号 ⇒ 不参与影子比对。
+        conn.execute(
+            "INSERT INTO track (id, library_id, rel_path, path_key) VALUES (4, 1, 'flat.mp3', 'flat.mp3')",
+            [],
+        )
+        .unwrap();
+        conn.execute("INSERT INTO tag (track_id, title) VALUES (4, '散曲')", [])
+            .unwrap();
+        conn
+    }
+
+    /// 注入用的 Discogs 源结果：只带曲目表（详情里唯一与对齐有关的字段）。
+    fn discogs_with_titles(titles: &[&str]) -> AlbumSources {
+        AlbumSources {
+            mb: None,
+            dg: Some(discogssource::DiscogsInfo {
+                release_id: "dg-1".into(),
+                album: "叶惠美".into(),
+                artist: Some("周杰伦".into()),
+                year: Some(2003),
+                label: None,
+                catno: None,
+                cover_url: None,
+                track_count: Some(titles.len() as u32),
+                track_titles: titles.iter().map(|s| s.to_string()).collect(),
+                images: Vec::new(),
+            }),
+        }
+    }
+
+    /// 批量路径把影子报告贴到组内每首的 payload 上；平铺库与
+    /// 「没有源曲目表」两种情况一律不产出 `album_shadow`。
+    #[test]
+    fn batch_attaches_album_shadow_for_structured_group() {
+        let conn = album_shadow_fixture_db();
+        let ids = vec![1i64, 2, 3, 4];
+        let propose = |conn: &rusqlite::Connection, id: i64, min: f64| {
+            propose_one_core(conn, id, min, false).map_err(|e| e.to_string())
+        };
+
+        // 对照组：没有源曲目表（Discogs 不可用）⇒ 不该有 album_shadow。
+        let plain = batch_propose_with(
+            &conn,
+            &ids,
+            0.85,
+            |_c, ok| ok.iter().map(|_| AlbumSources::default()).collect(),
+            propose,
+        );
+        // 实验组：源曲目表把第 1 首排到最后 ⇒ 轨号整体错位。
+        let shifted = batch_propose_with(
+            &conn,
+            &ids,
+            0.85,
+            |_c, ok| {
+                ok.iter()
+                    .map(|_| discogs_with_titles(&["曲2", "曲3", "曲1"]))
+                    .collect()
+            },
+            propose,
+        );
+
+        assert!(
+            plain.iter().all(|v| v.get("album_shadow").is_none()),
+            "没有源曲目表时不得凭空产出影子报告：{plain:?}"
+        );
+
+        let with_shadow: Vec<&serde_json::Value> = shifted
+            .iter()
+            .filter(|v| v.get("album_shadow").is_some())
+            .collect();
+        assert_eq!(
+            with_shadow.len(),
+            3,
+            "同专辑 3 首都要带上本组报告：{shifted:?}"
+        );
+        let report = &with_shadow[0]["album_shadow"];
+        assert_eq!(report["tracks"], 3);
+        assert_eq!(report["moved"], 3, "整体错位时三首都变：{report}");
+        assert_eq!(report["unmatched"], 0);
+        assert_eq!(report["changed"], 3);
+        assert_eq!(report["album"], "叶惠美");
+        assert!(
+            report["samples"].as_array().is_some_and(|a| !a.is_empty()),
+            "报告必须带样例，界面才能说「哪几条变了」：{report}"
+        );
+
+        // 平铺库那首（无专辑名）不参与。
+        assert!(
+            shifted[3].get("album_shadow").is_none(),
+            "平铺库条目不得参与影子比对：{shifted:?}"
+        );
+
+        // 提案仍由专辑级来源照常合并（影子不是「拿影子报告顶掉提案」）。
+        assert!(
+            shifted[0]["proposals"]
+                .as_array()
+                .is_some_and(|a| !a.is_empty()),
+            "专辑级提案必须在影子里照常产出：{shifted:?}"
+        );
+    }
+
+    /// 影子注解**只加键**：既有字段（提案 / 采纳结论 / 分数 / 理由）逐项不变。
+    ///
+    /// 这是「影子不改提案」的行为断言：直接喂一份既有 payload，注解后逐字段比对，
+    /// 不看实现是不是恰好写在 `to_payload()` 之后。
+    #[test]
+    fn annotate_album_shadow_only_adds_key() {
+        let mut items = vec![
+            serde_json::json!({
+                "track_id": 1, "ok": false, "score": 0.42, "reason": "低分转人工",
+                "proposals": [{"field": "title", "from": "曲1", "to": "晴天"}],
+            }),
+            serde_json::json!({
+                "track_id": 2, "ok": true, "score": 0.91, "reason": null,
+                "proposals": [],
+            }),
+        ];
+        let before = items.clone();
+        let entries: Vec<album_shadow::Entry> = [1i64, 2]
+            .iter()
+            .map(|id| album_shadow::Entry {
+                track_id: *id,
+                album: "叶惠美".into(),
+                album_artist: "周杰伦".into(),
+                local: album_shadow::LocalTrack {
+                    track_id: *id,
+                    meta: TrackMeta {
+                        title: Some(format!("曲{id}")),
+                        artist: Some("周杰伦".into()),
+                        album: Some("叶惠美".into()),
+                        duration_sec: 200,
+                        track_no: Some(u32::try_from(*id).unwrap_or(1)),
+                        year: Some(2003),
+                        source_trust: 1.0,
+                    },
+                },
+                // 源顺序反过来 ⇒ 两首都算「会变」。
+                source_titles: vec!["曲2".to_string(), "曲1".to_string()],
+            })
+            .collect();
+
+        annotate_album_shadow(&mut items, entries);
+
+        for (before, after) in before.iter().zip(items.iter()) {
+            for key in ["track_id", "ok", "score", "reason", "proposals"] {
+                assert_eq!(before[key], after[key], "影子注解不得改既有字段 {key}");
+            }
+            assert!(
+                after["album_shadow"].is_object(),
+                "结构化组必须补上 album_shadow 键"
+            );
+        }
+        assert_eq!(items[0]["album_shadow"]["moved"], 2);
+        assert_eq!(items[0]["album_shadow"]["changed"], 2);
+    }
+
+    /// 源曲目表缺一首（缺轨）时，影子报告把那一首记成 unmatched，其余照常配对。
+    #[test]
+    fn batch_album_shadow_marks_missing_track_unmatched() {
+        let conn = album_shadow_fixture_db();
+        let ids = vec![1i64, 2, 3];
+        let items = batch_propose_with(
+            &conn,
+            &ids,
+            0.85,
+            |_c, ok| {
+                ok.iter()
+                    .map(|_| discogs_with_titles(&["曲1", "曲2"]))
+                    .collect()
+            },
+            |conn, id, min| propose_one_core(conn, id, min, false).map_err(|e| e.to_string()),
+        );
+        let report = &items[0]["album_shadow"];
+        assert_eq!(report["tracks"], 3);
+        assert_eq!(report["paired"], 2, "前两首照常配上：{report}");
+        assert_eq!(report["unmatched"], 1, "「曲3」源里没有：{report}");
+        assert_eq!(report["moved"], 0);
+        assert_eq!(report["changed"], 1);
     }
 }
