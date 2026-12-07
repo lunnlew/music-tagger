@@ -211,3 +211,36 @@ test("#571 「恢复全部」在忙碌/无忽略项时不可点；只读挂载�
   assert.equal(canRestoreIgnored(2, { ...on, busy: true }), false, "写操作在跑时不接第二次");
   assert.equal(canRestoreIgnored(0, on), false, "没有可恢复项时不显示可点按钮");
 });
+
+/**
+ * #746：服务端不发 `members` 时（桌面端 `web/dist` 与 `mt-server.exe` 分两次构建、
+ * 版本错位），「重复文件」页不能整页白屏。
+ *
+ * 2026-12-08 的 e2e 实测正撞上这件事：`/duplicates` 抛
+ * `Cannot read properties of undefined (reading '0')`，根因是 12-04 的旧二进制
+ * 还没有 `members` 字段（#570 才加），而前端 `keepMember` 直接取 `g.members[0]`。
+ *
+ * 口径：缺字段 = 「这一组没有成员明细」，一律降级成 0 / 空，不抛。
+ */
+test("#746 组里没有 members 字段时降级成空，不抛 TypeError", () => {
+  const noMembers = g({ members: undefined });
+
+  assert.equal(keepMember(noMembers), undefined, "没有成员明细就没有「建议保留」");
+  assert.equal(reclaimableBytes(noMembers), 0, "算不出可回收体积时按 0 显示");
+
+  assert.deepEqual(
+    filterGroups([noMembers], "晴天").map((x) => x.key),
+    ["exact:1,2"],
+    "搜索仍按标题命中，不能因为缺 members 整组消失",
+  );
+
+  const buckets = buildBuckets({ exact: [noMembers] });
+  const exact = buckets.find((b) => b.kind === "exact");
+  assert.equal(exact.groups.length, 1, "组还在（用户要看得见）");
+  assert.equal(exact.reclaimable, 0, "可回收按 0，不能 NaN/undefined");
+});
+
+test("#746 组上连 paths 都没有时，标签退化到空串而不是崩", () => {
+  const bare = g({ title: "", artist: "", paths: undefined, members: undefined });
+  assert.equal(groupLabel(bare), "", "没有标题、没有路径 → 空标签");
+});

@@ -1962,6 +1962,8 @@ Object.assign(EN, {
     "{n} versions · {size} total · {reclaim} reclaimable",
   "除文件本身外没有差异（标签与格式都一样）。":
     "No differences besides the file itself (tags and format are the same).",
+  "两条记录指向同一个文件（{file}），不是两个副本，无需比对。":
+    "Both records point to the same file ({file}) — not two copies, so there is nothing to compare.",
   "当前为只读模式": "Read-only mode",
   "标记为不重复": "Mark as not duplicated",
   "已忽略 {n} 组": "{n} groups ignored",
