@@ -49,6 +49,17 @@ pub struct AlbumScore {
     /// 单独记这一票而不是只记平均，是为了让「最差一首」可被观测、可被断言、
     /// 可被 [`decide`] 独立使用（见 [`MIN_TRACK_PAIR`]）。
     pub min_pair: Option<f32>,
+    /// 本地轨里**一首都没配上**的条数（#13 AC2 / #678 R1）。
+    ///
+    /// [`AlbumScore::min_pair`] 只看**配对上**的轨；没配上的轨完全不参与，
+    /// 而「时长差太远、被硬约束拒配」恰恰是最离谱的那种错 —— 平均分会把它稀释掉。
+    /// 所以它要单独记一票，由 [`decide`] 独立使用。
+    ///
+    /// 只在**源里还剩着没用上的曲目**时计数：这时两侧的曲目表对不上，
+    /// 说明至少有一首本地轨跟源里的任何一首都对不上（错轨）。
+    /// 反之，源里的曲目全被用光（源轨数 == 配对数）时，多出来的本地轨
+    /// 只是 bonus / 源没收的曲目，不算错轨 —— 否则正常专辑会被整片降成 Review。
+    pub unmatched: usize,
 }
 
 /// 查询变体：原文、归一化后、去掉括号内容的版本（去重保序）。
@@ -86,7 +97,7 @@ pub fn score_album(
     cand: &ReleaseCandidate,
     w: &Weights,
 ) -> AlbumScore {
-    let (total, pairs, min_pair) = if cand.tracks.is_empty() {
+    let (total, pairs, min_pair, unmatched) = if cand.tracks.is_empty() {
         let meta = TrackMeta {
             title: cand.title.clone(),
             artist: cand.artist.clone(),
@@ -98,7 +109,7 @@ pub fn score_album(
         };
         // 用专辑首曲与候选元数据比较，只作粗排
         let b = score(local.first().unwrap_or(&TrackMeta::default()), &meta, w);
-        (b.total, 0, None)
+        (b.total, 0, None, 0)
     } else {
         let r = align(local, &cand.tracks, w);
         let pairs = r.pairs.iter().filter(|p| p.is_some()).count();
@@ -112,7 +123,17 @@ pub fn score_album(
             .enumerate()
             .filter_map(|(i, p)| p.map(|j| score(&local[i], &cand.tracks[j], w).total))
             .reduce(|a, b| if b < a { b } else { a });
-        (avg, pairs, min_pair)
+        // 「一首都没配上」这一票（#13 AC2 / #678 R1）：`min_pair` 只看配对上的轨，
+        // 被时长硬约束拒配（差得离谱）的轨根本不在其中 —— 它照样会被平均分稀释。
+        // 只有源里还剩着没被用上的曲目时才计数：两侧曲目表对不上 ⇒ 有一首是错轨；
+        // 源里的曲目全用光时，多出来的本地轨只是 bonus / 源没收的曲目，不算错轨。
+        let unmatched_local = r.pairs.iter().filter(|p| p.is_none()).count();
+        let unmatched = if cand.tracks.len() > pairs {
+            unmatched_local
+        } else {
+            0
+        };
+        (avg, pairs, min_pair, unmatched)
     };
 
     // 轨数差异罚分：只有本地样本 ≥3 首时才有统计意义，避免小样本被误罚
@@ -130,6 +151,7 @@ pub fn score_album(
         pairs_matched: pairs,
         track_count_penalty,
         min_pair,
+        unmatched,
     }
 }
 
@@ -137,6 +159,9 @@ pub fn score_album(
 ///
 /// 「最差一首」独立闸（#13 AC2 / #664）：平均分过 `min_auto` 但有一首轨的
 /// 单曲分低于 [`MIN_TRACK_PAIR`] ⇒ **不自动采用，转人工复核**。
+///
+/// 「一首都没配上」独立闸（#13 AC2 / #678 R1）：有一首本地轨跟源里任何一首都对不上
+/// （被时长硬约束拒配），而源里还剩着曲目 ⇒ 平均分会把它稀释掉 ⇒ 同样转人工复核。
 pub fn decide(scores: &[AlbumScore], min_auto: f32, min_review: f32, margin: f32) -> Decision {
     if scores.is_empty() {
         return Decision::NoMatch;
@@ -156,6 +181,9 @@ pub fn decide(scores: &[AlbumScore], min_auto: f32, min_review: f32, margin: f32
         return Decision::Review;
     }
     if top.min_pair.is_some_and(|m| m < MIN_TRACK_PAIR) {
+        return Decision::Review;
+    }
+    if top.unmatched > 0 {
         return Decision::Review;
     }
     if sorted.len() >= 2 && top.total - sorted[1].total < margin {
@@ -307,6 +335,114 @@ mod tests {
         assert!(min < MIN_TRACK_PAIR, "min_pair={min} 应低于阈值");
         // ⇒ 不自动采用，转人工复核
         assert_eq!(decide(&[s], 0.8, 0.5, 0.05), Decision::Review);
+    }
+
+    /// #678 R1 复现：本地 10 首 / 源 10 首，第 5 首标题对不上、时长差 ~800s
+    /// ⇒ 时长硬约束拒配 ⇒ 这一首「一首都没配上」。
+    /// 而平均分仍然过线（9/10 首很干净）⇒ 「最差一首」这一票拦不住它，
+    /// 只能靠「一首都没配上」这一票拦住 ⇒ 不自动采用。
+    #[test]
+    fn unpaired_track_blocks_auto_even_when_average_passes() {
+        let local = ten_tracks();
+        let mut remote = local.clone();
+        remote[4] = garbage_track(9, 1500); // 与其它所有源轨的时长都差 >10s
+        let c = cand("c", remote);
+        let w = Weights::default();
+        let s = score_album(0, &local, &c, &w);
+
+        assert_eq!(s.pairs_matched, 9, "第 5 首对不上源里任何一首");
+        assert!(
+            s.total >= 0.8,
+            "平均分仍过线（这正是「平均掩盖个别错轨」的前提），实际 {}",
+            s.total
+        );
+        // 已配对的 9 首都很干净 ⇒ 「最差一首」这一票拦不住 ⇒ 只剩新的一票能拦
+        assert!(
+            s.min_pair.is_some_and(|m| m >= MIN_TRACK_PAIR),
+            "已配对的轨都很干净，min_pair 不该低于阈值"
+        );
+        assert_eq!(decide(&[s], 0.8, 0.5, 0.05), Decision::Review);
+    }
+
+    /// #678 R2 反例 1：2–3 首的小专辑带错轨也必须转 Review。
+    /// 守卫里若出现「至少 4 首才检查」这种形状缺口，小专辑的错轨就会溜回 Auto。
+    #[test]
+    fn three_track_album_with_one_wrong_track_is_review() {
+        let local = vec![
+            track("以父之名", 1, 342),
+            track("懦夫", 2, 231),
+            track("晴天", 3, 269),
+        ];
+        let mut remote = local.clone();
+        remote[2] = garbage_track(7, 265); // 时长只差 4s ⇒ 仍配得上，但内容完全不对
+        let c = cand("c", remote);
+        let w = Weights::default();
+        let s = score_album(0, &local, &c, &w);
+
+        assert_eq!(s.pairs_matched, 3);
+        assert!(s.min_pair.is_some_and(|m| m < MIN_TRACK_PAIR));
+        // 默认阈值下平均分本身就不够 ⇒ Review
+        assert_eq!(
+            decide(std::slice::from_ref(&s), 0.8, 0.5, 0.05),
+            Decision::Review
+        );
+        // 把 min_auto 压到平均分之下 ⇒ 只剩「最差一首」这一票能拦 ⇒ 仍必须 Review
+        // （若守卫里出现「pairs_matched >= 4 才检查」，这一条会变绿成 Auto）
+        assert_eq!(decide(&[s], 0.6, 0.5, 0.05), Decision::Review);
+    }
+
+    /// #678 R2 反例 2：多候选时，top 候选里「一首都没配上」的那首仍要拦住它。
+    /// （守卫里若出现「只有一个候选才检查」，top 的错轨就会被放行。）
+    #[test]
+    fn top_candidate_with_unpaired_track_blocks_auto_even_with_second_candidate() {
+        let local = ten_tracks();
+        let mut remote = local.clone();
+        remote[4] = garbage_track(9, 1500);
+        let dirty = cand("dirty", remote);
+        let other = cand(
+            "other",
+            vec![track("别的歌", 1, 100), track("别的歌2", 2, 120)],
+        );
+        let w = Weights::default();
+        let scores = vec![
+            score_album(0, &local, &dirty, &w),
+            score_album(1, &local, &other, &w),
+        ];
+
+        assert!(
+            scores[0].total > scores[1].total,
+            "带错轨的候选应当仍是 top：{} vs {}",
+            scores[0].total,
+            scores[1].total
+        );
+        assert!(
+            scores[0].total - scores[1].total >= 0.05,
+            "分差要够大，才不会撞上「分差过近 ⇒ 复核」那条"
+        );
+        assert_eq!(decide(&scores, 0.8, 0.5, 0.05), Decision::Review);
+    }
+
+    /// 源里的曲目全被用光时，多出来的本地轨只是 bonus / 源没收的曲目，
+    /// 不是错轨 ⇒ 不该把整张专辑降成 Review（#678 R1 的「别误杀」那半句）。
+    #[test]
+    fn extra_local_tracks_do_not_block_auto_when_source_tracks_are_all_used() {
+        let local = ten_tracks();
+        // 源只给 9 首（少最后那首）⇒ 源里的曲目会被用光，多出的本地轨是 bonus
+        let mut remote = local.clone();
+        remote.truncate(9);
+        let c = cand("c", remote);
+        let w = Weights::default();
+        let s = score_album(0, &local, &c, &w);
+
+        assert_eq!(s.pairs_matched, 9);
+        assert_eq!(s.unmatched, 0, "源里的曲目全用光了 ⇒ 多出的本地轨不算错轨");
+    }
+
+    /// 10 首本地轨：相邻两首的时长差 60s，保证「谁的时长都对不上其它人」。
+    fn ten_tracks() -> Vec<TrackMeta> {
+        (1..=10u32)
+            .map(|i| track(&format!("曲目{i}"), i, 100 + 60 * i))
+            .collect()
     }
 
     #[test]
