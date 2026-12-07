@@ -566,6 +566,101 @@ Test-That 'stub gh 的 pr view 返回空 commits -> allow（不误拦干净 PR�
     Assert-Equal 'allow' $r.json.decision 'decision'
 }
 
+# #687 R1：`Get-CommitMessages` 拼的是 headline + body。真实 squash 合并时
+# **子提交的标题**会被拼进最终 commit message（#649 的事故形态），
+# 而 GitHub 对 commit message 同样解析 closing keyword ⇒ 标题里的关键字与正文里的同等有效。
+# 此前只有正文被钉住：把 messageHeadline 丢掉，全套仍全绿，
+# 而真实 `-Pr` 路径会从 refuse 变成 allow ⇒ 本仓裁决单在合并瞬间被关掉。
+Test-That 'stub gh 的 pr view 把 Closes #621 放在 commit 标题 -> 仍 refuse（#687 R1）' {
+    $stubDir = Join-Path $sandbox 'stub-pr3'
+    New-Item -ItemType Directory -Force -Path $stubDir | Out-Null
+    $stub = Join-Path $stubDir 'gh.cmd'
+    $stubBody = @(
+        '@echo off',
+        'if "%1"=="pr" if "%2"=="view" (',
+        '  echo %*| findstr /C:"commits" >nul || exit /b 1',
+        '  type "%GH_PR_JSON%"',
+        '  exit /b 0',
+        ')',
+        'if "%1"=="issue" if "%2"=="view" (',
+        '  echo {"number":%3,"state":"OPEN","labels":[{"name":"needs-decision"}]}',
+        '  exit /b 0',
+        ')',
+        'exit /b 1'
+    ) -join "`r`n"
+    [System.IO.File]::WriteAllText($stub, $stubBody, (New-Object System.Text.UTF8Encoding($false)))
+
+    $prJson = Join-Path $sandbox 'pr-headline.json'
+    # 关键字只在**标题**里，正文是空的 —— 这一格此前没有任何用例钉住
+    Write-Utf8 $prJson '{"body":"x","closingIssuesReferences":[],"commits":[{"messageHeadline":"Closes #621","messageBody":""}],"isCrossRepository":false,"headRepository":{"nameWithOwner":"lunnlew/music-tagger"}}'
+
+    $env:GH_PR_JSON = $prJson
+    $prevPath = $env:PATH
+    $env:PATH = $stubDir + ';' + $prevPath
+    try {
+        $r = Run @('-Pr', '4244', '-RepoSlug', 'lunnlew/music-tagger', '-Json')
+    }
+    finally {
+        $env:PATH = $prevPath
+        $env:GH_PR_JSON = ''
+    }
+    Assert-Equal 1 $r.code 'exit code'
+    Assert-Equal 'refuse' $r.json.decision 'decision'
+    Assert-Equal 621 @($r.json.blocked)[0] 'blocked 是 #621'
+}
+
+# #687 R2：本仓 slug 的取法（`-Pr` 分支）是 `-RepoSlug` 参数 >
+# `PrInfoFile` 的 headRepository（**只有同仓 PR 才可信**）> `git remote origin`。
+# 若把回退从 git remote 换成 `$prv.headRepository.nameWithOwner`，
+# 跨仓 PR（head = someone/fork）里写的「Closes lunnlew/music-tagger#621」
+# 会被当成**他仓**引用放行 ⇒ 本仓裁决单 #621 在合并瞬间被关掉。
+# 本用例**不传** `-RepoSlug`：本仓 slug 只能从 git remote 取。
+Test-That '跨仓 PR 的 headRepository 不能被当成本仓 slug（#687 R2）' {
+    $stubDir = Join-Path $sandbox 'stub-pr4'
+    New-Item -ItemType Directory -Force -Path $stubDir | Out-Null
+    $stub = Join-Path $stubDir 'gh.cmd'
+    $stubBody = @(
+        '@echo off',
+        'if "%1"=="pr" if "%2"=="view" (',
+        '  echo %*| findstr /C:"commits" >nul || exit /b 1',
+        '  type "%GH_PR_JSON%"',
+        '  exit /b 0',
+        ')',
+        'if "%1"=="issue" if "%2"=="view" (',
+        '  echo {"number":%3,"state":"OPEN","labels":[{"name":"needs-decision"}]}',
+        '  exit /b 0',
+        ')',
+        'exit /b 1'
+    ) -join "`r`n"
+    [System.IO.File]::WriteAllText($stub, $stubBody, (New-Object System.Text.UTF8Encoding($false)))
+
+    $prJson = Join-Path $sandbox 'pr-crossrepo.json'
+    # 跨仓 PR：head 是别人的 fork ⇒ headRepository 说的不是「本仓是谁」
+    Write-Utf8 $prJson '{"body":"x","closingIssuesReferences":[],"commits":[{"messageHeadline":"fix: a","messageBody":"Closes lunnlew/music-tagger#621"}],"isCrossRepository":true,"headRepository":{"nameWithOwner":"someone/fork"}}'
+
+    # 本仓 slug 只能从 git remote 取：给沙箱仓库挂一个 origin
+    $null = (& git -C $sandbox init -q 2>&1 | Out-String)
+    $null = (& git -C $sandbox remote add origin https://github.com/lunnlew/music-tagger.git 2>&1 | Out-String)
+
+    $env:GH_PR_JSON = $prJson
+    $prevPath = $env:PATH
+    $env:PATH = $stubDir + ';' + $prevPath
+    try {
+        $r = Run @('-Pr', '4245', '-Json')
+    }
+    finally {
+        $env:PATH = $prevPath
+        $env:GH_PR_JSON = ''
+    }
+    # 收尾：摘掉 origin 并删掉 .git，后面的用例仍按「取不到本仓 slug」处理
+    $null = (& git -C $sandbox remote remove origin 2>&1 | Out-String)
+    Remove-Item -LiteralPath (Join-Path $sandbox '.git') -Recurse -Force -ErrorAction SilentlyContinue
+
+    Assert-Equal 1 $r.code 'exit code'
+    Assert-Equal 'refuse' $r.json.decision 'decision'
+    Assert-Equal 621 @($r.json.blocked)[0] 'blocked 是本仓的 #621'
+}
+
 Write-Host ''
 Write-Host 'human output'
 Test-That '非 -Json 时也给出 blocked 号与替代写法' {
