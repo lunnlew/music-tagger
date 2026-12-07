@@ -135,6 +135,7 @@ fn note_auto_write_at(
         source: source.to_string(),
         confidence: confidence.unwrap_or(0.0),
         file_type: file_type.to_string(),
+        origin: origin.to_string(),
     });
     let full = batch.len() as i64 >= batch_size;
     let waited = max_wait_secs > 0 && now.saturating_sub(batch_since) >= max_wait_secs;
@@ -157,6 +158,10 @@ fn note_auto_write_at(
 }
 
 /// 把选中的批次项写成抽检待办；`origin` 只进可读标签（`源|分层`）。
+///
+/// 标签的**每条**口径从批次项自己取（`AutoWrite.origin`）：同一批里可能既有
+/// 真的写了盘的样本（`policy`），也有熔断期间只出了建议的样本（`suggest`，#9 AC2）。
+/// 老缓存批次没有这个字段 → 空串，退回整批传入的口径（`audit` / `policy`）。
 fn flush_picked(
     conn: &Connection,
     batch: &[crate::policy::AutoWrite],
@@ -167,8 +172,13 @@ fn flush_picked(
         let w = &batch[idx];
         let band = crate::policy::confidence_band(w.confidence).as_str();
         let kind = crate::policy::file_kind(&w.file_type).as_str();
+        let entry_origin = if w.origin.is_empty() {
+            origin
+        } else {
+            w.origin.as_str()
+        };
         // origin 带上分层信息：抽检待办里能看出「这一条为什么被抽到」。
-        let label = format!("{origin}|{}|{band}|{kind}", w.source);
+        let label = format!("{entry_origin}|{}|{band}|{kind}", w.source);
         conn.execute(
             "INSERT INTO audit_sample (track_id, version_id, origin, created_at)
              VALUES (?1, ?2, ?3, unixepoch())
@@ -857,8 +867,28 @@ mod tests {
         assert!(
             got[0]["origin"]
                 .as_str()
+                .is_some_and(|o| o.starts_with("policy|")),
+            "样本口径按**这一条**自己记（写盘 = policy）：以前按整批统一记成 audit，\
+             熔断期间的建议因此会被标成「自动写入」"
+        );
+
+        // 老缓存批次没有逐条口径（`AutoWrite.origin` 是本轮加的字段）→ 退回整批口径
+        // `audit`，所以「读路径补抽」这个信息对旧数据仍然留得住。
+        conn.execute("DELETE FROM audit_sample", []).unwrap();
+        set_pref(
+            &conn,
+            "audit.batch",
+            r#"[{"track_id":2,"version_id":1,"source":"musicbrainz","confidence":0.95,"file_type":"flac"}]"#,
+        )
+        .unwrap();
+        set_pref(&conn, "audit.batch_since", &(t0 - 7200).to_string()).unwrap();
+        let legacy = pending_audit(&conn);
+        assert_eq!(legacy.len(), 1, "{legacy:?}");
+        assert!(
+            legacy[0]["origin"]
+                .as_str()
                 .is_some_and(|o| o.starts_with("audit|")),
-            "兜底抽检的 origin 要能看出是读路径补的"
+            "老批次读不出逐条口径时，仍要能看出是读路径补的"
         );
         assert_eq!(pref(&conn, "audit.batch").as_deref(), Some("[]"));
         let _ = std::fs::remove_dir_all(dir);
@@ -977,6 +1007,134 @@ mod tests {
             (b.source.as_str(), b.band.as_str(), b.file_kind.as_str()),
             ("musicbrainz", "0.95-0.99", "flac"),
             "源的 slot 里不能是档，类型的 slot 里也不能是档"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #9 AC2 / #633 选项 1：熔断期间「只出了建议、没写盘」的样本也要能判定，
+    /// 而且要和写盘样本落进**同一档**——否则恢复判据（Wilson 下界）看不到这些样本，
+    /// 熔断期间 precision_stat 仍然冻结。
+    #[test]
+    fn suggestion_sample_is_judgeable_and_shares_the_write_stratum() {
+        let (conn, dir) = db("suggest-stratum");
+        seed_tracks(&conn, 2);
+
+        // ① 建议样本：没有版本号，origin = suggest。
+        assert!(
+            note_auto_write_at(
+                &conn,
+                AutoWriteEntry {
+                    track_id: 1,
+                    version_id: None,
+                    origin: "suggest",
+                    source: "musicbrainz",
+                    confidence: Some(0.96),
+                    file_type: "flac",
+                },
+                1,
+                0,
+                now_epoch(),
+            )
+            .unwrap()
+        );
+        let pending = pending_audit(&conn);
+        assert_eq!(pending.len(), 1);
+        assert_eq!(
+            pending[0]["origin"].as_str(),
+            Some("suggest|musicbrainz|0.95-0.99|flac"),
+            "建议样本要能一眼认出（首段 suggest），分层信息不能丢"
+        );
+        assert_eq!(pending[0]["version_id"].as_i64(), None, "建议没有版本号");
+        let snap = judge(&conn, 1, true).unwrap();
+        assert_eq!((snap.samples, snap.correct), (1, 1));
+
+        // ② 同档的写盘样本：judge 之后仍落在**同一行**，样本累加而不是新开一档。
+        assert!(
+            note_auto_write_at(
+                &conn,
+                AutoWriteEntry {
+                    track_id: 2,
+                    version_id: Some(7),
+                    origin: "policy",
+                    source: "musicbrainz",
+                    confidence: Some(0.96),
+                    file_type: "flac",
+                },
+                1,
+                0,
+                now_epoch(),
+            )
+            .unwrap()
+        );
+        let _ = judge(&conn, 2, true).unwrap();
+        let buckets = breakdown(&conn);
+        assert_eq!(buckets.len(), 1, "建议与写入共享同一档：{}", buckets.len());
+        let b = &buckets[0];
+        assert_eq!(
+            (b.source.as_str(), b.band.as_str(), b.file_kind.as_str()),
+            ("musicbrainz", "0.95-0.99", "flac")
+        );
+        assert_eq!((b.samples, b.correct), (2, 2));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 同一批里「写入样本」与「建议样本」混着的时候，标签必须**逐条**取，
+    /// 不能按整批的统一口径记——否则熔断期间的建议会被标成「自动写入」，
+    /// 用户在抽检待办里会以为机器真的写过盘。
+    #[test]
+    fn mixed_batch_labels_each_entry_with_its_own_origin() {
+        let (conn, dir) = db("suggest-mixed-batch");
+        seed_tracks(&conn, 2);
+
+        // 两条不同置信度 → 两个层 → 本批 2 条会被各抽 1 条（层数是硬下限）。
+        assert!(
+            !note_auto_write_at(
+                &conn,
+                AutoWriteEntry {
+                    track_id: 1,
+                    version_id: Some(11),
+                    origin: "policy",
+                    source: "musicbrainz",
+                    confidence: Some(0.96),
+                    file_type: "flac",
+                },
+                2,
+                0,
+                now_epoch(),
+            )
+            .unwrap(),
+            "第一批还不满，不该抽检"
+        );
+        assert!(
+            note_auto_write_at(
+                &conn,
+                AutoWriteEntry {
+                    track_id: 2,
+                    version_id: None,
+                    origin: "suggest",
+                    source: "musicbrainz",
+                    confidence: Some(0.91),
+                    file_type: "flac",
+                },
+                2,
+                0,
+                now_epoch(),
+            )
+            .unwrap()
+        );
+
+        let mut labels: Vec<String> = pending_audit(&conn)
+            .iter()
+            .map(|v| v["origin"].as_str().unwrap_or_default().to_string())
+            .collect();
+        labels.sort();
+        assert_eq!(
+            labels,
+            vec![
+                "policy|musicbrainz|0.95-0.99|flac".to_string(),
+                "suggest|musicbrainz|0.90-0.95|flac".to_string(),
+            ],
+            "同一批里的每条样本各记各的口径"
         );
         let _ = std::fs::remove_dir_all(dir);
     }
