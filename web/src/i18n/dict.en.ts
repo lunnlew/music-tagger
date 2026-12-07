@@ -622,6 +622,7 @@ export const EN: Record<string, string> = {
   "已降级 {n} 档：这些档的自动写入已改为待复核建议": "{n} band(s) degraded: automatic writes in those bands are now suggestions",
   "还没有分档样本": "No per-band samples yet",
   "本档抽检精度失准，已降级为建议": "This band's sample accuracy is below the threshold; automatic writes here are suggestions",
+  "这一维的相似度不足，不覆盖已有值": "This field's own similarity is too low to overwrite an existing value",
   "对了": "Correct",
   "错了": "Wrong",
   "判定失败：后端不可达": "Could not record: backend unreachable",

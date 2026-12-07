@@ -33,10 +33,18 @@ const BELOW_FLOOR_PREFIX = "policy:below_floor:";
  */
 const BAND_DEGRADED_PREFIX = "policy:band_degraded:";
 
+/**
+ * 逐字段相似度不足的覆盖拦截码，例如 `policy:field_low_confidence:0.62<0.90`
+ * （#9 AC1：整体分够不代表这一维够像）。分数与阈值都嵌在码里，只能按前缀识别。
+ */
+const FIELD_LOW_CONFIDENCE_PREFIX = "policy:field_low_confidence:";
+
 export function reasonLabel(reason: string | null | undefined, t: Translate): string {
   if (reason === null || reason === undefined) return "";
   if (reason.startsWith(BELOW_FLOOR_PREFIX)) return t("置信度不足");
   if (reason.startsWith(BAND_DEGRADED_PREFIX)) return t("本档抽检精度失准，已降级为建议");
+  if (reason.startsWith(FIELD_LOW_CONFIDENCE_PREFIX))
+    return t("这一维的相似度不足，不覆盖已有值");
   const key = REASON_KEY[reason];
   return key === undefined ? reason : t(key);
 }

@@ -412,6 +412,76 @@ fn proposal_field_evidence(
     (pick("known"), pick("field_confidence"))
 }
 
+/// 哪些写入来源「从提案派生」——只有它们才带提案里的逐字段证据（#7 AC2 / #9 AC1）。
+///
+/// 手工编辑（origin=None）没有建议可依据；`match` 之类写在匹配候选上，
+/// 把别人的提案证据记进快照 / 拿别人的分数做闸门都等于伪造审计。
+const EVIDENCE_ORIGINS: [&str; 3] = ["scrape", "review", "scrape-batch"];
+
+/// 提案的七个维度里，哪一个对应可写的标签字段。
+///
+/// `duration` / `trust` 不是可写字段；`album_artist` / `genre` 等不在提案维度里
+/// ⇒ 返回 `None`，调用方退回整体置信度（**没有分数 ≠ 分数为 0**）。
+fn proposal_score_key(field: &str) -> Option<&'static str> {
+    Some(match field {
+        "title" => "title",
+        "artist" => "artist",
+        "album" => "album",
+        // 提案里这一维叫 `track`，字段键叫 `track_no`（见 `mt_core::Field::key`）。
+        "track_no" => "track",
+        "year" => "year",
+        _ => return None,
+    })
+}
+
+/// #9 AC1「L2/L3 覆盖按字段置信度」：整体分够，不代表**这一维**够像。
+///
+/// 覆盖是减法。整首 0.97 但「专辑」这一维只有 0.62 时写下去，换来的是一个
+/// 五五开的专辑名——比不写更糟；而现有闸门只看整体 `confidence`，于是这种
+/// 覆盖一路放行。识别侧本来就算过逐维相似度（随提案落在 `payload.field_confidence`），
+/// 这里把它接进覆盖判定。
+///
+/// 三条边界，缺一条都会把好路径一起打死：
+/// - 只拦**覆盖**：填空白字段没有可毁的旧值，这一维多不像都值得填。
+/// - 只拦**有分数**的字段：老提案没有 `field_confidence` ⇒ 不加闸（没有信号不是 0 分）。
+/// - 冲突字段让位：`policy:conflict_pending` 比「这一维不够像」更根本，
+///   先让人裁决哪个源对，而不是让他去调分数。
+fn split_by_field_confidence(
+    changes: Vec<FieldChange>,
+    current: &mt_core::TagSet,
+    level: crate::policy::Level,
+    confidence_floor: f32,
+    field_confidence: &serde_json::Value,
+    conflicted_fields: &[String],
+) -> (Vec<FieldChange>, Vec<(FieldChange, String)>) {
+    // L0 根本不写：理由要留给 `policy:L0`，别用「这一维不够像」顶替。
+    if level == crate::policy::Level::L0 || !field_confidence.is_object() {
+        return (changes, Vec::new());
+    }
+    // 与总闸同源：L1/L2 吃全局地板，L3 只由分级门槛把关（`level_floor`）。
+    let threshold =
+        level_floor(level, confidence_floor).max(crate::policy::confidence_threshold(level));
+    let mut kept = Vec::with_capacity(changes.len());
+    let mut skipped = Vec::new();
+    for ch in changes {
+        let key = ch.field.key();
+        let overwrite = !field_is_empty(&ch.field, current);
+        let conflicted = conflicted_fields.iter().any(|f| f.as_str() == key.as_str());
+        let score = proposal_score_key(&key)
+            .and_then(|k| field_confidence.get(k))
+            .and_then(|s| s.as_f64())
+            .map(|s| s as f32);
+        match score {
+            Some(s) if overwrite && !conflicted && s < threshold => skipped.push((
+                ch,
+                format!("policy:field_low_confidence:{s:.2}<{threshold:.2}"),
+            )),
+            _ => kept.push(ch),
+        }
+    }
+    (kept, skipped)
+}
+
 /// 决策审计内容（§19.11）：当时凭什么这么写。
 ///
 /// 记下来的东西：级别、置信度、**候选分差 margin**、**逐字段证据**
@@ -455,10 +525,9 @@ pub fn decision_json(
         })
         .collect();
     let _ = conn;
-    // #7 AC2：逐字段证据随提案一起进决策快照。只挂在**从提案派生的写入**上：
-    // 手工编辑（origin=None）没有建议可依据；`match` 之类写在匹配候选上，
-    // 把别人的提案证据记进快照等于伪造审计。
-    const EVIDENCE_ORIGINS: [&str; 3] = ["scrape", "review", "scrape-batch"];
+    // #7 AC2：逐字段证据随提案一起进决策快照。只挂在**从提案派生的写入**上
+    // （名单见 `EVIDENCE_ORIGINS`）：手工编辑没有建议可依据；`match` 之类写在
+    // 匹配候选上，把别人的提案证据记进快照等于伪造审计。
     let from_proposal = origin.is_some_and(|o| EVIDENCE_ORIGINS.contains(&o));
     let (known, field_confidence) = if from_proposal {
         proposal_field_evidence(conn, req.track_id)
@@ -850,6 +919,7 @@ fn gate_and_filter(
     track_id: i64,
     conflicted_fields: &[String],
     source_name: Option<&str>,
+    origin: Option<&str>,
 ) -> Result<(Vec<FieldChange>, Vec<mt_api::SkippedFieldDto>), PatchError> {
     let changes = parse_changes(req)?;
     let patch = TagPatch { changes };
@@ -934,16 +1004,43 @@ fn gate_and_filter(
     // 基线用 tag 表行（DB 真值）：扫描为推断值写 tag 行但不建版本，
     // 版本链可能落后于 tag 行——分级判定要看到最新的库值。
     let (kept, policy_skipped) = if matches!(req.source, mt_api::ConfirmSourceDto::Policy { .. }) {
-        filter_by_policy(
-            conn,
+        // #9 AC1：覆盖还得看**这一维自己**的相似度（提案 payload 的 `field_confidence`）。
+        // 只对从提案派生的写入生效——别的来源拿不到「这次写入所依据的提案」，
+        // 用库里残留的旧提案分数当闸门，等于拿别人的证据做决定。
+        //
+        // ⚠️ 来源必须用 `write_origin`（调用方实参优先），不能只看 `req.origin`：
+        // 真正的自动写回由 `batch_accept_patch_request` 构造，`origin: None`，
+        // 来源是 `routes::scrape` 的实参 `Some("scrape")`。只看请求字段的话，
+        // 这道闸在生产上永远不触发（2026-12-07 验证判决抓到的阻塞）。
+        let evidence_origin = write_origin(req, origin);
+        let field_confidence = if evidence_origin
+            .as_deref()
+            .is_some_and(|o| EVIDENCE_ORIGINS.contains(&o))
+        {
+            proposal_field_evidence(conn, req.track_id).1
+        } else {
+            serde_json::Value::Null
+        };
+        let (by_field, field_skipped) = split_by_field_confidence(
             unlocked,
+            &current,
+            effective_level,
+            confidence_floor(),
+            &field_confidence,
+            conflicted_fields,
+        );
+        let (kept, mut skipped) = filter_by_policy(
+            conn,
+            by_field,
             &current,
             req.confidence,
             effective_level,
             req.margin,
             conflicted_fields,
             band_degraded,
-        )
+        );
+        skipped.extend(field_skipped);
+        (kept, skipped)
     } else {
         (unlocked, Vec::new())
     };
@@ -1062,7 +1159,8 @@ pub(crate) fn accept_proposal_with_conflicts(
     if exists.is_none() {
         return Err(PatchError::TrackNotFound);
     }
-    let (kept, skipped) = gate_and_filter(conn, req, track_id, conflicted_fields, source_name)?;
+    let (kept, skipped) =
+        gate_and_filter(conn, req, track_id, conflicted_fields, source_name, origin)?;
     if kept.is_empty() {
         if !skipped.is_empty() {
             tracing::info!(
@@ -2491,7 +2589,8 @@ mod write_guard_tests {
             .unwrap();
 
         let req = policy_req(Some(0.96)); // 档 = 0.95-0.99，与统计行同档同类型
-        let (kept, skipped) = gate_and_filter(&e.conn, &req, 1, &[], Some("musicbrainz")).unwrap();
+        let (kept, skipped) =
+            gate_and_filter(&e.conn, &req, 1, &[], Some("musicbrainz"), None).unwrap();
         assert!(kept.is_empty(), "失准档的自动写入必须全部降级为建议");
         assert_eq!(skipped.len(), 1, "只改了 title 一个字段");
         assert!(
@@ -2507,12 +2606,12 @@ mod write_guard_tests {
 
         // 换一个源名：同一段/类型下没有统计行 = 未失准，照写。
         // 这条同时钉住「闸门查的就是调用方给的源名」，而不是某个内部标签。
-        let (kept, skipped) = gate_and_filter(&e.conn, &req, 1, &[], Some("qq")).unwrap();
+        let (kept, skipped) = gate_and_filter(&e.conn, &req, 1, &[], Some("qq"), None).unwrap();
         assert_eq!(kept.len(), 1, "别的数据源不受影响");
         assert!(skipped.is_empty());
 
         // 没给源名的旧路径（手动接受 / 导入）不参与按档降级。
-        let (kept, skipped) = gate_and_filter(&e.conn, &req, 1, &[], None).unwrap();
+        let (kept, skipped) = gate_and_filter(&e.conn, &req, 1, &[], None, None).unwrap();
         assert_eq!(kept.len(), 1, "取不到源名时按档降级不生效（全局熔断照旧）");
         assert!(skipped.is_empty());
 
@@ -2520,7 +2619,7 @@ mod write_guard_tests {
         let mut other_band = policy_req(Some(0.995));
         other_band.changes[0].to = Some("另一个来源的标题".into());
         let (kept, skipped) =
-            gate_and_filter(&e.conn, &other_band, 1, &[], Some("musicbrainz")).unwrap();
+            gate_and_filter(&e.conn, &other_band, 1, &[], Some("musicbrainz"), None).unwrap();
         assert_eq!(kept.len(), 1, "未失准的档照旧自动写入");
         assert!(skipped.is_empty(), "未失准的档不该有跳过原因");
 
@@ -2528,7 +2627,8 @@ mod write_guard_tests {
         e.conn
             .execute("UPDATE track SET rel_path='a.mp3' WHERE id=1", [])
             .unwrap();
-        let (kept, skipped) = gate_and_filter(&e.conn, &req, 1, &[], Some("musicbrainz")).unwrap();
+        let (kept, skipped) =
+            gate_and_filter(&e.conn, &req, 1, &[], Some("musicbrainz"), None).unwrap();
         assert_eq!(kept.len(), 1, "flac 档失准不该拦下 mp3 档");
         assert!(skipped.is_empty());
     }
@@ -2556,7 +2656,8 @@ mod write_guard_tests {
                 [],
             )
             .unwrap();
-        let (kept, skipped) = gate_and_filter(&e.conn, &req, 1, &[], Some("musicbrainz")).unwrap();
+        let (kept, skipped) =
+            gate_and_filter(&e.conn, &req, 1, &[], Some("musicbrainz"), None).unwrap();
         assert_eq!(kept.len(), 1, "29 条样本不足以下「这一档不行」的结论");
         assert!(skipped.is_empty());
 
@@ -2568,7 +2669,8 @@ mod write_guard_tests {
                 [],
             )
             .unwrap();
-        let (kept, skipped) = gate_and_filter(&e.conn, &req, 1, &[], Some("musicbrainz")).unwrap();
+        let (kept, skipped) =
+            gate_and_filter(&e.conn, &req, 1, &[], Some("musicbrainz"), None).unwrap();
         assert!(kept.is_empty(), "样本够了且下界跌破阈值就必须降级");
         assert!(
             skipped[0].reason.starts_with("policy:band_degraded:"),
@@ -2594,6 +2696,7 @@ mod write_guard_tests {
             1,
             &[],
             Some("musicbrainz"),
+            None,
         )
         .unwrap();
         assert_eq!(kept.len(), 1, "下界 0.981 ≥ 0.95，这一档仍然可信");
@@ -2619,7 +2722,8 @@ mod write_guard_tests {
 
         // 第一次（真刮削提案带 musicbrainz）：失准档 → 全跳过并进复核队列
         let req = policy_req(Some(0.96));
-        let (kept, skipped) = gate_and_filter(&e.conn, &req, 1, &[], Some("musicbrainz")).unwrap();
+        let (kept, skipped) =
+            gate_and_filter(&e.conn, &req, 1, &[], Some("musicbrainz"), None).unwrap();
         assert!(kept.is_empty(), "失准档第一次必须拦下");
         assert!(
             skipped[0].reason.starts_with("policy:band_degraded:"),
@@ -2647,7 +2751,8 @@ mod write_guard_tests {
 
         // 模拟批量重试：用队列提案里的 source 再判一次，仍须被同一档降级
         let source = first["source"].as_str().map(str::to_string);
-        let (kept2, skipped2) = gate_and_filter(&e.conn, &req, 1, &[], source.as_deref()).unwrap();
+        let (kept2, skipped2) =
+            gate_and_filter(&e.conn, &req, 1, &[], source.as_deref(), None).unwrap();
         assert!(kept2.is_empty(), "重试仍须被失准档拦下");
         assert!(skipped2[0].reason.starts_with("policy:band_degraded:"));
     }
@@ -2928,7 +3033,8 @@ mod write_guard_tests {
                 margin: None,
                 origin: None,
             };
-            let (kept, skipped) = gate_and_filter(&e.conn, &req, track_id, &[], None).unwrap();
+            let (kept, skipped) =
+                gate_and_filter(&e.conn, &req, track_id, &[], None, None).unwrap();
             assert_eq!(kept.len(), expected_kept, "{case}: 闸门保留字段数");
             match expected_reason {
                 Some(reason) => assert_eq!(
@@ -3879,6 +3985,281 @@ mod write_guard_tests {
         );
         assert_eq!(kept.len(), 1, "空字段的分差为 0 也应允许填入");
         assert!(skipped.is_empty());
+    }
+
+    /// #9 AC1「L2/L3 覆盖按字段置信度」：整首 0.97，但「专辑」这一维只有 0.62 时，
+    /// **不许覆盖**已有专辑——把可能正确的值换成五五开的值，比不写更糟。
+    ///
+    /// 走完整 `accept_proposal` 调用点（不是直接调纯函数）：把 `gate_and_filter`
+    /// 里那段接线删掉，本用例立刻红。
+    #[test]
+    fn overwrite_gated_by_the_fields_own_confidence() {
+        let e = env("field-conf-gate");
+        // 生效级别 = 请求级别 ∩ 库设置级别（默认 L1）⇒ 不设这一项，
+        // L1「只补空」会先把覆盖拦掉，测的就不是逐维闸门了。
+        pref_set(&e.conn, "automation_level", "2").unwrap();
+        e.conn
+            .execute("INSERT INTO tag (track_id, album) VALUES (1, '旧专辑')", [])
+            .unwrap();
+        e.conn
+            .execute(
+                "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+                 VALUES (1, 'applying', 0.97, ?1, 0)",
+                params![
+                    serde_json::json!({
+                        "known": {"title": true, "artist": true, "album": true, "duration": true,
+                                  "track": true, "trust": true, "year": true},
+                        "field_confidence": {"title": 0.97, "artist": 0.95, "album": 0.62,
+                                             "duration": 0.99, "track": 0.98, "trust": 0.9,
+                                             "year": 0.96},
+                    })
+                    .to_string()
+                ],
+            )
+            .unwrap();
+        let r = accept_for_test(
+            &e.conn,
+            &e.dir.join("data"),
+            Some(&e.dir.join("root")),
+            &PatchRequest {
+                track_id: 1,
+                changes: vec![mt_api::FieldChangeDto {
+                    field: "album".into(),
+                    from: Some("旧专辑".into()),
+                    to: Some("新专辑".into()),
+                }],
+                source: ConfirmSourceDto::Policy { level: 2 },
+                request_id: Some("field-conf-1".into()),
+                confidence: Some(0.97),
+                margin: Some(0.50),
+                origin: Some("review".into()),
+            },
+        )
+        .unwrap();
+        assert_ne!(
+            r.outcome, "written",
+            "整体 0.97 也不代表这一维够像，不许覆盖：{:?}",
+            r.skipped
+        );
+        let reason = r
+            .skipped
+            .iter()
+            .find(|s| s.field == "album")
+            .map(|s| s.reason.clone())
+            .unwrap_or_default();
+        assert!(
+            reason.starts_with("policy:field_low_confidence:0.62"),
+            "理由要指出是这一维的分数不够，而不是整体置信度：{reason}"
+        );
+        let album: String = e
+            .conn
+            .query_row("SELECT album FROM tag WHERE track_id=1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(album, "旧专辑", "被拦下的覆盖不许动库里的值");
+    }
+
+    /// 对照：这一维自己够像（0.95 ≥ L2 的 0.90）时照常覆盖，
+    /// 证明上面的拦截来自逐维分数，而不是把覆盖一律打死。
+    #[test]
+    fn overwrite_passes_when_the_field_score_is_high() {
+        let e = env("field-conf-pass");
+        pref_set(&e.conn, "automation_level", "2").unwrap();
+        e.conn
+            .execute("INSERT INTO tag (track_id, album) VALUES (1, '旧专辑')", [])
+            .unwrap();
+        e.conn
+            .execute(
+                "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+                 VALUES (1, 'applying', 0.97, ?1, 0)",
+                params![
+                    serde_json::json!({
+                        "known": {"album": true},
+                        "field_confidence": {"album": 0.95},
+                    })
+                    .to_string()
+                ],
+            )
+            .unwrap();
+        let r = accept_for_test(
+            &e.conn,
+            &e.dir.join("data"),
+            Some(&e.dir.join("root")),
+            &PatchRequest {
+                track_id: 1,
+                changes: vec![mt_api::FieldChangeDto {
+                    field: "album".into(),
+                    from: Some("旧专辑".into()),
+                    to: Some("新专辑".into()),
+                }],
+                source: ConfirmSourceDto::Policy { level: 2 },
+                request_id: Some("field-conf-2".into()),
+                confidence: Some(0.97),
+                margin: Some(0.50),
+                origin: Some("review".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(r.outcome, "written", "这一维够像就该写：{:?}", r.skipped);
+        let album: String = e
+            .conn
+            .query_row("SELECT album FROM tag WHERE track_id=1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(album, "新专辑");
+    }
+
+    /// 逐字段闸门的边界：只拦覆盖 / 只拦有分数的字段 / 冲突理由优先 / L3 用 0.85。
+    #[test]
+    fn field_confidence_gate_edges() {
+        let tags = mt_core::TagSet {
+            album: Some("旧专辑".into()),
+            ..Default::default()
+        };
+        let scores = serde_json::json!({"album": 0.62});
+        let overwrite = |field: mt_core::Field| {
+            vec![FieldChange {
+                field,
+                from: Some("旧".into()),
+                to: Some("新".into()),
+            }]
+        };
+
+        // 1) 填空白字段不看这一维的分数（没有旧值可毁）
+        let (kept, skipped) = split_by_field_confidence(
+            vec![FieldChange {
+                field: mt_core::Field::Album,
+                from: None,
+                to: Some("新".into()),
+            }],
+            &mt_core::TagSet::default(),
+            crate::policy::Level::L2,
+            0.90,
+            &scores,
+            &[],
+        );
+        assert_eq!(kept.len(), 1, "填空白字段不该被逐维分数拦下");
+        assert!(skipped.is_empty());
+
+        // 2) 不在提案七维里的字段没有分数 ⇒ 退回整体置信度，不加新闸
+        let (kept2, skipped2) = split_by_field_confidence(
+            overwrite(mt_core::Field::Genre),
+            &tags,
+            crate::policy::Level::L2,
+            0.90,
+            &scores,
+            &[],
+        );
+        assert_eq!(kept2.len(), 1, "没有这一维的分数 ≠ 分数为 0");
+        assert!(skipped2.is_empty());
+
+        // 3) 老提案没有 field_confidence ⇒ 整段不加闸
+        let (kept3, _) = split_by_field_confidence(
+            overwrite(mt_core::Field::Album),
+            &tags,
+            crate::policy::Level::L2,
+            0.90,
+            &serde_json::Value::Null,
+            &[],
+        );
+        assert_eq!(kept3.len(), 1, "没有信号时保持原行为");
+
+        // 4) 冲突字段让位给 `policy:conflict_pending`（更根本的理由）
+        let (kept4, skipped4) = split_by_field_confidence(
+            overwrite(mt_core::Field::Album),
+            &tags,
+            crate::policy::Level::L2,
+            0.90,
+            &scores,
+            &["album".to_string()],
+        );
+        assert_eq!(kept4.len(), 1, "冲突字段交给冲突闸，理由要说准");
+        assert!(skipped4.is_empty());
+
+        // 5) L3 的覆盖门槛是 0.85，不吃全局地板 0.90
+        let (kept5, _) = split_by_field_confidence(
+            overwrite(mt_core::Field::Album),
+            &tags,
+            crate::policy::Level::L3,
+            0.90,
+            &serde_json::json!({"album": 0.87}),
+            &[],
+        );
+        assert_eq!(kept5.len(), 1, "L3 覆盖门槛 0.85：0.87 应当放行");
+
+        // 6) 正向：L2 下 0.87 < 0.90 必须拦。缺这一条时整道闸被摘掉也全绿（验证判决 R1）。
+        let (kept6, skipped6) = split_by_field_confidence(
+            overwrite(mt_core::Field::Album),
+            &tags,
+            crate::policy::Level::L2,
+            0.90,
+            &serde_json::json!({"album": 0.87}),
+            &[],
+        );
+        assert!(kept6.is_empty(), "0.87 < L2 的门槛 0.90，必须拦");
+        assert_eq!(skipped6.len(), 1);
+        assert!(
+            skipped6[0]
+                .1
+                .starts_with("policy:field_low_confidence:0.87"),
+            "理由码要带分数与门槛：{}",
+            skipped6[0].1
+        );
+    }
+
+    /// #9 AC1 的**生产构造**回归：批量自动接受由 `batch_accept_patch_request` 生成
+    /// （请求里 `origin: None`），真正来源是调用方实参 `Some("scrape")`
+    /// （`routes::scrape` 的 apply_all）。闸门若只看 `req.origin`，这条路径永远不拦 ——
+    /// 2026-12-07 的验证判决正是这样抓到阻塞的，本用例钉住它。
+    #[test]
+    fn batch_accept_path_blocks_low_field_confidence_overwrite() {
+        let e = env("field-conf-batch");
+        pref_set(&e.conn, "automation_level", "2").unwrap();
+        e.conn
+            .execute("INSERT INTO tag (track_id, album) VALUES (1, '旧专辑')", [])
+            .unwrap();
+        e.conn
+            .execute(
+                "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+                 VALUES (1, 'applying', 0.97, ?1, 0)",
+                params![serde_json::json!({"field_confidence": {"album": 0.62}}).to_string()],
+            )
+            .unwrap();
+        // 生产构造：来源在实参里，请求体里没有 origin。
+        let req = batch_accept_patch_request(
+            &e.conn,
+            1,
+            vec![mt_api::FieldChangeDto {
+                field: "album".into(),
+                from: Some("旧专辑".into()),
+                to: Some("新专辑".into()),
+            }],
+            0.97,
+            Some(0.50),
+        );
+        assert_eq!(
+            req.origin, None,
+            "批量路径的请求体不带 origin（正是坑所在）"
+        );
+        let r = accept_proposal_with_conflicts(&e.conn, &req, Some("scrape"), &[], None).unwrap();
+        assert_ne!(
+            r.outcome, "written",
+            "批量自动接受也必须按逐维分数拦：{:?}",
+            r.skipped
+        );
+        let reason = r
+            .skipped
+            .iter()
+            .find(|s| s.field == "album")
+            .map(|s| s.reason.clone())
+            .unwrap_or_default();
+        assert!(
+            reason.starts_with("policy:field_low_confidence:0.62"),
+            "真实生产构造要被拦，且理由说准是哪一维：{reason}"
+        );
+        let album: String = e
+            .conn
+            .query_row("SELECT album FROM tag WHERE track_id=1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(album, "旧专辑", "被拦下的覆盖不许动库里的值");
     }
 
     /// #99：多源冲突未解决时，自动写入不得覆盖已有字段（NFO/网络源冲突同形）。
