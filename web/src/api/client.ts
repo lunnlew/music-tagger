@@ -793,6 +793,16 @@ export const auditApi = {
         artist: string;
         album: string;
         rel_path: string;
+        /**
+         * 熔断期间只出了建议、**没有写盘**（#9 AC2 / #736 R2）。
+         * 这类样本没有 version_id，界面要据此显示「建议待判」徽标。
+         */
+        suggestion?: boolean;
+        /**
+         * 机器建议改成什么（`field` → 目标值）。
+         * 读不到提案时是空数组——不知道就说不知道，不编。
+         */
+        suggested?: { field: string; to: string }[];
       }[];
       state: { state: string; lb: number | null; samples: number; correct: number } | null;
     }>("/api/audit/pending"),

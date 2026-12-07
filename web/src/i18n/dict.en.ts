@@ -610,6 +610,8 @@ export const EN: Record<string, string> = {
   "还没有抽检样本": "No samples yet",
   "抽检待办": "Audit queue",
   "自动写入的条目会按比例抽出来让你核对。判「错」会拉低抽检精度，精度跌破阈值就会自动熔断、暂停自动写入。": "A share of automatic writes is sampled for you to check. Marking one wrong lowers the sampled precision; when it drops below the bar, automation is suspended.",
+  "熔断期间机器只给建议、没有写盘的条目也会出现在这里，标着「建议待判」。": "Items that were only suggested while automation was suspended (nothing was written) show up here too, marked as a suggestion to review.",
+  "建议待判": "Suggestion to review",
   "暂时没有待抽检的条目": "Nothing waiting for review",
   "分源 / 分档精度": "Accuracy by source and band",
   "抽检按「数据源 × 置信度档 × 文件类型」分档统计。样本够且精度下界跌破阈值的档会被降级：该档的自动写入改为待复核建议，其它档不受影响。": "Sampling is tracked per source × confidence band × file type. A band with enough samples whose accuracy lower bound falls below the threshold is degraded: its automatic writes become suggestions, other bands are unaffected.",

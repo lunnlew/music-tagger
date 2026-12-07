@@ -394,6 +394,50 @@ pub fn degraded_lb(
         .and_then(|b| b.lb)
 }
 
+/// 抽检待办项是不是「熔断期间只出了建议、没写盘」的那一类（#9 AC2 / #736 R2）。
+///
+/// `origin` 的格式是 `<写入口径>|<源>|<置信度档>|<文件类型>`：首段是写入口径
+/// （`policy` = 真写了盘、`suggest` = 只出了建议、`audit` = 读路径兜底抽检）。
+///
+/// **只认首段**：整串比较会被分层里的内容误伤（源名/档名都可能长得像口径）。
+pub fn is_suggestion_origin(origin: Option<&str>) -> bool {
+    origin
+        .and_then(|o| o.split('|').next())
+        .is_some_and(|kind| kind == "suggest")
+}
+
+/// 提案里「机器建议改成什么」（只读）。
+///
+/// 熔断期间的建议样本**没有 version_id**，界面上只剩歌名与路径：用户判「对了/错了」
+/// 时根本不知道机器建议了什么，只能自己去复核队列对着 payload 猜。
+/// 这里把提案的目标字段值一并带出来（`routes::scrape` 的 `to_payload` 的 `proposals`）。
+///
+/// 读不到提案（老数据 / 提案已被处理掉）→ 空数组：不猜、不编。
+fn suggested_changes(conn: &Connection, track_id: i64) -> Vec<serde_json::Value> {
+    let payload: Option<String> = conn
+        .query_row(
+            "SELECT payload FROM scrape_proposal WHERE track_id=?1",
+            params![track_id],
+            |r| r.get(0),
+        )
+        .ok();
+    let Some(v) = payload.and_then(|p| serde_json::from_str::<serde_json::Value>(&p).ok()) else {
+        return Vec::new();
+    };
+    v.get("proposals")
+        .and_then(|p| p.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|p| {
+                    let field = p.get("field").and_then(|v| v.as_str())?;
+                    let to = p.get("to").and_then(|v| v.as_str())?;
+                    Some(serde_json::json!({"field": field, "to": to}))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// 待抽检的条目（最新的在前，最多 50 条）。
 pub fn pending_audit(conn: &Connection) -> Vec<serde_json::Value> {
     // 读之前先把过期的在途批次落成待办（不引入后台定时器，见 flush_stale_batch）。
@@ -410,20 +454,47 @@ pub fn pending_audit(conn: &Connection) -> Vec<serde_json::Value> {
     ) else {
         return Vec::new();
     };
-    stmt.query_map([], |r| {
-        Ok(serde_json::json!({
-            "track_id": r.get::<_, i64>(0)?,
-            "version_id": r.get::<_, Option<i64>>(1)?,
-            "origin": r.get::<_, Option<String>>(2)?,
-            "created_at": r.get::<_, i64>(3)?,
-            "title": r.get::<_, String>(4)?,
-            "artist": r.get::<_, String>(5)?,
-            "album": r.get::<_, String>(6)?,
-            "rel_path": r.get::<_, String>(7)?,
-        }))
-    })
-    .map(|it| it.filter_map(Result::ok).collect())
-    .unwrap_or_default()
+    let rows: Vec<serde_json::Value> = stmt
+        .query_map([], |r| {
+            Ok(serde_json::json!({
+                "track_id": r.get::<_, i64>(0)?,
+                "version_id": r.get::<_, Option<i64>>(1)?,
+                "origin": r.get::<_, Option<String>>(2)?,
+                "created_at": r.get::<_, i64>(3)?,
+                "title": r.get::<_, String>(4)?,
+                "artist": r.get::<_, String>(5)?,
+                "album": r.get::<_, String>(6)?,
+                "rel_path": r.get::<_, String>(7)?,
+            }))
+        })
+        .map(|it| it.filter_map(Result::ok).collect())
+        .unwrap_or_default();
+    rows.into_iter()
+        .map(|mut item| {
+            // 建议样本与写入样本要能一眼分开（#736 R2）：界面据此渲染徽标与建议值。
+            let suggestion = is_suggestion_origin(item.get("origin").and_then(|v| v.as_str()));
+            let track_id = item
+                .get("track_id")
+                .and_then(|v| v.as_i64())
+                .unwrap_or_default();
+            let suggested = if suggestion {
+                suggested_changes(conn, track_id)
+            } else {
+                Vec::new()
+            };
+            if let Some(obj) = item.as_object_mut() {
+                obj.insert(
+                    "suggestion".to_string(),
+                    serde_json::Value::Bool(suggestion),
+                );
+                obj.insert(
+                    "suggested".to_string(),
+                    serde_json::to_value(&suggested).unwrap_or_default(),
+                );
+            }
+            item
+        })
+        .collect()
 }
 
 /// 记录一次抽检结果（legacy 全局口径），并按 Wilson 下界推进熔断状态。
@@ -1323,6 +1394,109 @@ mod tests {
         );
         assert_eq!(key("lt0.90", "flac"), Some((1, 1)), "同档不同类要分开");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 熔断期间的建议样本**没有版本号**：待办里必须标明「这是建议」并带上机器
+    /// 建议改成什么，否则用户判「对了/错了」时根本不知道机器到底建议了什么
+    /// （#9 AC2 / #736 R2）。
+    ///
+    /// 写入样本（`policy|…`）不许被标成建议——那条真的写进库里了。
+    #[test]
+    fn pending_audit_separates_suggestions_from_writes() {
+        let (conn, dir) = db("pending-suggestion");
+        conn.execute(
+            "INSERT INTO library (name, base_dir) VALUES ('主库', 'D:/lib')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO track (id, library_id, path_key, rel_path)
+             VALUES (7, 1, 'a.wav', 'a.wav')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO track (id, library_id, path_key, rel_path)
+             VALUES (8, 1, 'b.wav', 'b.wav')",
+            [],
+        )
+        .unwrap();
+        conn.execute("INSERT INTO tag (track_id, title) VALUES (7, '旧标题')", [])
+            .unwrap();
+        conn.execute(
+            "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+             VALUES (7, 'pending', 0.97, ?1, unixepoch())",
+            params![
+                r#"{"proposals":[{"field":"title","from":"旧标题","to":"新标题"},
+                                {"field":"album","from":null,"to":"新专辑"}]}"#
+            ],
+        )
+        .unwrap();
+        // 建议样本：熔断期间只出了建议，没有版本号。
+        conn.execute(
+            "INSERT INTO audit_sample (track_id, version_id, origin, created_at)
+             VALUES (7, NULL, 'suggest|musicbrainz|ge0.99|mp3', unixepoch())",
+            [],
+        )
+        .unwrap();
+        // 写入样本：真写进库里了，有版本号。
+        conn.execute(
+            "INSERT INTO audit_sample (track_id, version_id, origin, created_at)
+             VALUES (8, 42, 'policy|musicbrainz|ge0.99|mp3', unixepoch())",
+            [],
+        )
+        .unwrap();
+
+        let items = pending_audit(&conn);
+        assert_eq!(items.len(), 2, "两条待办都要在");
+        let suggestion = items
+            .iter()
+            .find(|i| i["track_id"] == serde_json::json!(7))
+            .expect("建议样本");
+        assert_eq!(
+            suggestion["suggestion"],
+            serde_json::Value::Bool(true),
+            "建议样本必须标出来：界面要据此显示「建议待判」"
+        );
+        assert_eq!(
+            suggestion["version_id"],
+            serde_json::Value::Null,
+            "建议没写盘，不该有版本号"
+        );
+        let suggested = suggestion["suggested"].as_array().expect("建议值是数组");
+        assert_eq!(suggested.len(), 2, "两个字段都要带出来");
+        assert_eq!(suggested[0]["field"], "title");
+        assert_eq!(suggested[0]["to"], "新标题");
+        assert_eq!(suggested[1]["field"], "album");
+        assert_eq!(suggested[1]["to"], "新专辑");
+
+        let write = items
+            .iter()
+            .find(|i| i["track_id"] == serde_json::json!(8))
+            .expect("写入样本");
+        assert_eq!(
+            write["suggestion"],
+            serde_json::Value::Bool(false),
+            "真的写盘了就不能标成建议"
+        );
+        assert_eq!(
+            write["suggested"].as_array().map(|a| a.len()),
+            Some(0),
+            "写入样本不挂建议值"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 建议样本的判定只看 origin 的**首段**（写入口径），不看整串。
+    #[test]
+    fn suggestion_origin_only_looks_at_the_first_segment() {
+        assert!(is_suggestion_origin(Some("suggest|musicbrainz|ge0.99|mp3")));
+        assert!(!is_suggestion_origin(Some("policy|musicbrainz|ge0.99|mp3")));
+        assert!(!is_suggestion_origin(Some("audit|musicbrainz|ge0.99|mp3")));
+        assert!(!is_suggestion_origin(Some("policy")));
+        assert!(!is_suggestion_origin(None));
+        // 分层里出现 "suggest" 字样也不能被当成建议样本。
+        assert!(!is_suggestion_origin(Some("policy|suggest|ge0.99|mp3")));
     }
 }
 

@@ -3976,6 +3976,118 @@ mod write_guard_tests {
         assert!(batch2[0].version_id.is_some(), "写盘样本要带版本号");
     }
 
+    /// 「**只在熔断期间**抽建议样本」这条守卫（#736 R1 / #9 AC2）。
+    ///
+    /// `sample_suggestion` 的第一道条件是「熔断中」。删掉它之后，`Auto`/`Probation` 下
+    /// 因为**置信度不够**被拦下的提案也会进抽检池 ⇒ `precision_stat` 里混进
+    /// 「本来就没打算写」的样本 ⇒ 精度口径被稀释，用户看到的熔断阈值变得没法判断。
+    ///
+    /// 所以这一条必须同时钉住两头：Auto 下**不产**样本、Suspended 下**产一条**
+    /// `suggest` 样本。只有前半截时，删掉守卫照样全绿。
+    #[test]
+    fn only_the_suspended_circuit_samples_suggestions() {
+        // —— Auto：低置信度提案被闸门拦下，但它「本来就没打算写」，不进抽检池 ——
+        let e = env("suggest-only-auto");
+        e.conn
+            .execute(
+                "INSERT INTO preference (key, value) VALUES ('automation_level','3')
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                [],
+            )
+            .unwrap();
+        let blocked = accept_proposal_with_conflicts(
+            &e.conn,
+            &PatchRequest {
+                track_id: 1,
+                changes: vec![mt_api::FieldChangeDto {
+                    field: "title".into(),
+                    from: None,
+                    to: Some("新标题".into()),
+                }],
+                source: ConfirmSourceDto::Policy { level: 3 },
+                request_id: Some("suggest-only-auto-1".into()),
+                // 0.5 低于 L3 自己的门槛 0.85：这条一定被拦下。
+                confidence: Some(0.5),
+                margin: None,
+                origin: None,
+            },
+            Some("scrape"),
+            &[],
+            Some("musicbrainz"),
+        )
+        .unwrap();
+        assert_eq!(blocked.outcome, "skipped", "置信度不够本来就该被拦下");
+        let raw: String = e
+            .conn
+            .query_row(
+                "SELECT value FROM preference WHERE key='audit.batch'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or_default();
+        let batch: Vec<crate::policy::AutoWrite> = serde_json::from_str(&raw).unwrap_or_default();
+        assert!(
+            batch.is_empty(),
+            "Auto 下被闸门拦下的提案不进抽检池（它本来就没打算写）：{raw}"
+        );
+
+        // —— Suspended：同一条提案被熔断降级成建议，**要**进抽检池 ——
+        let e2 = env("suggest-only-suspended");
+        e2.conn
+            .execute(
+                "INSERT INTO preference (key, value) VALUES ('circuit.state','Suspended')
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                [],
+            )
+            .unwrap();
+        e2.conn
+            .execute(
+                "INSERT INTO preference (key, value) VALUES ('automation_level','3')
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                [],
+            )
+            .unwrap();
+        let r = accept_proposal_with_conflicts(
+            &e2.conn,
+            &PatchRequest {
+                track_id: 1,
+                changes: vec![mt_api::FieldChangeDto {
+                    field: "title".into(),
+                    from: None,
+                    to: Some("新标题".into()),
+                }],
+                source: ConfirmSourceDto::Policy { level: 3 },
+                request_id: Some("suggest-only-suspended-1".into()),
+                confidence: Some(0.5),
+                margin: None,
+                origin: None,
+            },
+            Some("scrape"),
+            &[],
+            Some("musicbrainz"),
+        )
+        .unwrap();
+        assert_eq!(r.outcome, "skipped", "熔断期间仍然不许自动写");
+        let raw2: String = e2
+            .conn
+            .query_row(
+                "SELECT value FROM preference WHERE key='audit.batch'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or_default();
+        let batch2: Vec<crate::policy::AutoWrite> = serde_json::from_str(&raw2).unwrap_or_default();
+        assert_eq!(batch2.len(), 1, "熔断期间的建议必须进抽检池：{raw2}");
+        assert_eq!(
+            batch2[0].origin, "suggest",
+            "样本口径要能区分「建议」与「写入」"
+        );
+        assert!(
+            batch2[0].version_id.is_none(),
+            "建议没有写盘，就不该有版本号"
+        );
+    }
+
     /// 生效等级取小：全局更保守时要听全局的。
     #[test]
     fn effective_level_takes_the_smaller_one() {

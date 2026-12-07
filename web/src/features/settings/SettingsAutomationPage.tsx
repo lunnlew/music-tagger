@@ -4,6 +4,7 @@ import { SettingsShell } from "../../components/SettingsShell";
 import { t, useLang } from "../../i18n";
 import { auditApi, automationApi, configApi } from "../../api/client";
 import { PrecisionBreakdown, precisionRows } from "./PrecisionBreakdown";
+import { AuditTodoList } from "./AuditTodoList";
 
 /** 自动化设置（对照 design/settings-automation.html）。 */
 export function SettingsAutomationPage() {
@@ -234,6 +235,8 @@ export function SettingsAutomationPage() {
           {t(
             "自动写入的条目会按比例抽出来让你核对。判「错」会拉低抽检精度，精度跌破阈值就会自动熔断、暂停自动写入。",
           )}
+          {" "}
+          {t("熔断期间机器只给建议、没有写盘的条目也会出现在这里，标着「建议待判」。")}
         </p>
         {auditMsg && (
           <div className="side-note" style={{ padding: "0 0 6px" }}>
@@ -245,32 +248,12 @@ export function SettingsAutomationPage() {
             {t("暂时没有待抽检的条目")}
           </div>
         ) : (
-          <div>
-            {(audit.data?.items ?? []).map((it) => (
-              <div className="row" key={it.track_id}>
-                <span className="label">
-                  {it.title || t("（无标题）")}
-                  {it.artist ? " · " + it.artist : ""}
-                </span>
-                <div className="ctl" style={{ display: "flex", gap: 6 }}>
-                  <button
-                    className="btn btn-ghost"
-                    disabled={judging === it.track_id}
-                    onClick={() => void judge(it.track_id, true)}
-                  >
-                    {t("对了")}
-                  </button>
-                  <button
-                    className="btn btn-ghost"
-                    disabled={judging === it.track_id}
-                    onClick={() => void judge(it.track_id, false)}
-                  >
-                    {t("错了")}
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
+          <AuditTodoList
+            items={audit.data?.items ?? []}
+            judging={judging}
+            onJudge={(trackId, correct) => void judge(trackId, correct)}
+            t={(k, vars) => t(k, vars, lang)}
+          />
         )}
       </div>
 
