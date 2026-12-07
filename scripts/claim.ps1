@@ -127,12 +127,33 @@ function Get-SafeId([string]$s) {
     return ("{0}-{1}" -f $x, $hex)
 }
 
+# 一个 scope token 是否**不指向任何仓库内路径**：`.`、`./`、`/`，或含 `..` 段。
+#
+# 为什么必须拦（#657 R1）：`-Scope .` 解析后是 `"."`（非空 ⇒ 过得了「缺 -Scope ⇒ exit 3」
+# 的守卫），但 `Test-ScopeOverlap` 是按路径段做前缀比较：`"."` 与 `web/src/a.tsx`
+# 既不相等、也不是彼此的前缀 ⇒ 判不重叠。于是两条任务各用 `-Scope .` 就能并行改同一个
+# 文件，与 #628 要堵的「不声明范围」是**同一后果**，只是入口换成了「非空但无意义」的 token。
+#
+# 口径：**显式报错（exit 3）**，不是静默丢弃。丢弃会留下一条看起来正常、实际保护不到任何
+# 文件的 claim；而 `crates/../web/a.tsx` 折叠后指向的是**另一个**真实路径，
+# 静默改写比拒绝更危险。
+function Test-IllegalScopeToken([string]$token) {
+    if ([string]::IsNullOrWhiteSpace($token)) { return $true }
+    # 先按 `/` 切段并丢掉空段与 `.` 段（`./a/b`、`a/./b` 都是正常写法）。
+    $segs = @(($token.Trim().Replace('\', '/')) -split '/' | Where-Object { $_ -ne '' -and $_ -ne '.' })
+    if ($segs.Count -eq 0) { return $true }                        # `.` / `./` / `/` ⇒ 不指向任何路径
+    foreach ($s in $segs) { if ($s -eq '..') { return $true } }    # 逃出仓库根，无法与仓库内路径比较
+    return $false
+}
+
 # 把 scope 串解析成规范化数组（小写、正斜杠、去首尾斜杠）
 function Parse-Scope([string]$raw) {
     if ([string]::IsNullOrWhiteSpace($raw)) { return @() }
     $parts = $raw -split '[,;\s]+' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
     $out = @()
     foreach ($p in $parts) {
+        # 无意义 token 一律不进 scope 数组（acquire 端另有显式 exit 3，见那里的注释）。
+        if (Test-IllegalScopeToken $p) { continue }
         $n = $p.Trim().Replace('\', '/')
         # 归一化路径：去掉 ./ 与前导斜杠、折叠重复斜杠，再小写。
         # 不处理 "./" 会导致 "./vtmp/zz.rs" 与 "vtmp/zz.rs" 被判为不重叠，
@@ -159,6 +180,20 @@ function Test-ScopeOverlap($a, $b) {
         }
     }
     return $false
+}
+
+# 读一条 claim 的 scope，**一律**规范化成「元素非空」的数组。
+#
+# 为什么不能直接 `@($c.raw.scope)`（#657 R2）：PS 5.1 里 `@($null).Count` 是 **1**，不是 0。
+# claim JSON 里**根本没有** `scope` 键时，`$c.raw.scope` 就是 $null ⇒ `@($null).Count -eq 1`
+# ⇒ 既不触发「空 scope ⇒ 保守判重叠」那条（判据是 Count -eq 0），也匹配不上任何路径
+# （`Test-ScopeOverlap` 里 `$y` 是 $null 时两边前缀都不成立）⇒ 静默放行，
+# 与 #628 要堵的「不声明范围」同一后果。归一化集中在这里，重叠判定与 status 展示才不会各写一份。
+function Get-ClaimScope($claim) {
+    if ($null -eq $claim -or $null -eq $claim.raw) { return @() }
+    $s = $claim.raw.scope
+    if ($null -eq $s) { return @() }
+    return @($s | Where-Object { $null -ne $_ -and -not [string]::IsNullOrWhiteSpace([string]$_) })
 }
 
 # issue → README §4 的类别号。**纯函数**（不联网、不读盘），这样测试能逐类断言。
@@ -513,7 +548,7 @@ switch ($Action) {
                 reaped = @($reaped)
                 claims = @($all.claims | ForEach-Object {
                         @{ kind = $_.kind; task = $_.task; holder = $_.holder; ageMinutes = $_.ageMinutes
-                            holderAlive = $_.holderAlive; expired = $_.expired; scope = @($_.raw.scope) }
+                            holderAlive = $_.holderAlive; expired = $_.expired; scope = @(Get-ClaimScope $_) }
                     })
             })
         exit 0
@@ -523,7 +558,7 @@ switch ($Action) {
         [void](Remove-DeadClaims)
         $all = Get-Claims
         foreach ($c in $all.claims) {
-            Write-Host ("{0}`t{1}`t{2}`t{3}`t{4}" -f $c.kind, $c.task, $c.holder, $c.ageMinutes, (@($c.raw.scope) -join ','))
+            Write-Host ("{0}`t{1}`t{2}`t{3}`t{4}" -f $c.kind, $c.task, $c.holder, $c.ageMinutes, (@(Get-ClaimScope $c) -join ','))
         }
         exit 0
     }
@@ -553,6 +588,21 @@ switch ($Action) {
         if ([string]::IsNullOrWhiteSpace($Holder)) { Write-Host (Emit @{ ok = $false; exit = 3; reason = 'acquire 需要 -Holder' }); exit 3 }
         if ([string]::IsNullOrWhiteSpace($Task) -and $Kind -eq 'task') {
             Write-Host (Emit @{ ok = $false; exit = 3; reason = 'task 领取需要 -Task' }); exit 3
+        }
+        # 无意义 token（`.` / `..` / 以 `..` 逃出仓库根）必须在**写 claim 之前**拒绝（#657 R1）。
+        # 放在「缺 -Scope」那道校验之前：`.` 解析后非空，走不到「为空 ⇒ exit 3」，必须单独拦。
+        if ($Kind -eq 'task') {
+            $badScope = @(($Scope -split '[,;\s]+') | Where-Object {
+                    -not [string]::IsNullOrWhiteSpace($_) -and (Test-IllegalScopeToken $_)
+                })
+            if ($badScope.Count -gt 0) {
+                Write-Host (Emit @{
+                        ok = $false; exit = 3
+                        reason = ('-Scope 含不指向仓库内路径的 token（. / .. / 逃出仓库根）：' + (@($badScope) -join ', '))
+                        rejectedScope = @($badScope)
+                    })
+                exit 3
+            }
         }
         # task 领取**必须**声明 -Scope（#628）。
         #
@@ -618,7 +668,10 @@ switch ($Action) {
                     $overlap = $null
                     if ($sameTask.Count -eq 0) {
                         foreach ($c in $tasks) {
-                            $theirScope = @($c.raw.scope)
+                            # 归一化走 Get-ClaimScope：缺 `scope` 键 / `scope: null` 也必须落进
+                            # 「Count -eq 0」这条（#657 R2 —— PS 5.1 里 `@($null).Count` 是 1，
+                            # 直接 `@($c.raw.scope)` 会让缺键 claim 既不触发保守判定、也不重叠）。
+                            $theirScope = @(Get-ClaimScope $c)
                             # **已存在的空 scope claim 必须按「与谁都重叠」处理**（#628 另一半）。
                             #
                             # 只在 acquire 端拒绝新建空 scope 是不够的：claim 目录
@@ -643,7 +696,7 @@ switch ($Action) {
                     }
                     elseif ($null -ne $overlap) {
                         $resultCode = 5
-                        $theirRaw = @($overlap.raw.scope)
+                        $theirRaw = @(Get-ClaimScope $overlap)
                         $resultPayload = @{
                             ok = $false; exit = 5
                             reason = $(if ($theirRaw.Count -eq 0) {

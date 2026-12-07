@@ -50,12 +50,15 @@ function Assert-Equal($expected, $actual, [string]$what) {
     Write-Host ("  ok    {0}" -f $what)
 }
 
-function Write-FakeClaim([string]$name, [string]$task, [string]$holder, [double]$ageMin, [int]$procId, [string]$kind = 'task', [string]$rawScope = '') {
+function Write-FakeClaim([string]$name, [string]$task, [string]$holder, [double]$ageMin, [int]$procId, [string]$kind = 'task', [string]$rawScope = '', [switch]$OmitScope) {
     $hb = (Get-Date).AddMinutes(-$ageMin).ToString('yyyy-MM-ddTHH:mm:ss.fffffffzzz')
     # rawScope 显式给了就用它（#628 要造「旧版脚本写下的 scope:[]」这种 claim）；
     # 否则按 kind 给默认值，保持既有用例不变。
+    # -OmitScope 造「整个 scope 键都不存在」的 claim（#657 R2：PS 5.1 里 `@($null).Count` 是 1，
+    # 缺键的 claim 曾因此既不触发保守判重叠、也匹配不上任何路径 ⇒ 静默放行）。
     $scope = if ($rawScope) { $rawScope } elseif ($kind -eq 'task') { '["crates/mt-core/src/align.rs"]' } else { '[]' }
-    $json = '{"kind":"' + $kind + '","task":"' + $task + '","holder":"' + $holder + '","pid":' + $procId + ',"host":"' + $env:COMPUTERNAME + '","scope":' + $scope + ',"heartbeat":"' + $hb + '","acquiredAt":"' + $hb + '","stolenFrom":null}'
+    $scopeField = if ($OmitScope) { '' } else { '"scope":' + $scope + ',' }
+    $json = '{"kind":"' + $kind + '","task":"' + $task + '","holder":"' + $holder + '","pid":' + $procId + ',"host":"' + $env:COMPUTERNAME + '",' + $scopeField + '"heartbeat":"' + $hb + '","acquiredAt":"' + $hb + '","stolenFrom":null}'
     [System.IO.File]::WriteAllText((Join-Path $claimDir $name), $json, (New-Object System.Text.UTF8Encoding($false)))
 }
 
@@ -773,6 +776,80 @@ Test-That 'status still lists a legacy scope-less claim instead of hiding it' {
     $j = $s.text | ConvertFrom-Json
     Assert-Equal 1 @($j.claims).Count 'the legacy claim is visible'
     Assert-Equal 0 @(@($j.claims)[0].scope).Count 'and its scope is shown as empty (auditable)'
+}
+
+Write-Host ''
+Write-Host 'scope token 归一化：无意义 token 不得绕过互斥（#657 R1）'
+# #657 R1：`-Scope .` 解析后是 `"."`（非空 ⇒ 过得了「缺 -Scope ⇒ exit 3」那道守卫），
+# 而 `Test-ScopeOverlap` 是按路径段比较前缀 ⇒ `"."` 与任何真实路径都不重叠。
+# 后果与 #628 完全相同：两条任务各用 `-Scope .` 就能并行改同一个文件。
+# 口径是**显式拒绝（exit 3）**，不是静默丢弃 —— 丢弃会留下一条看起来正常、
+# 实际保护不到任何文件的 claim；而 `crates/../web/a.tsx` 折叠后指向的是**另一个**真实路径。
+Test-That 'acquire task with -Scope . -> exit 3 and no claim file (#657 R1)' {
+    Reset-Claims
+    $before = @(Get-ChildItem $claimDir -Filter 'claim-*.json' -EA SilentlyContinue).Count
+    $r = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#d1', '-Holder', 'h1', '-Scope', '.', '-Slots', '2')
+    Assert-Equal 3 $r.code 'a "." scope points at no path and must be a usage error'
+    $j = $r.text | ConvertFrom-Json
+    Assert-Equal $false $j.ok 'the exit-3 payload must say ok=false'
+    Assert-Equal 3 $j.exit 'the exit-3 payload must carry exit=3'
+    Assert-Equal '.' (@($j.rejectedScope) -join ',') 'the rejected token must be named'
+    $after = @(Get-ChildItem $claimDir -Filter 'claim-*.json' -EA SilentlyContinue).Count
+    Assert-Equal $before $after 'a rejected acquire must not leave a claim file behind'
+}
+Test-That 'acquire task with -Scope .. -> exit 3 (#657 R1)' {
+    Reset-Claims
+    $r = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#d2', '-Holder', 'h1', '-Scope', '..', '-Slots', '2')
+    Assert-Equal 3 $r.code 'a ".." scope escapes the repo root'
+}
+Test-That 'acquire task with a .. segment inside the path -> exit 3 (#657 R1)' {
+    Reset-Claims
+    $r = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#d3', '-Holder', 'h1', '-Scope', 'crates/../web/src/a.tsx', '-Slots', '2')
+    Assert-Equal 3 $r.code 'a .. segment must not be folded into a different path'
+}
+Test-That 'a meaningful token next to a meaningless one is still rejected (#657 R1)' {
+    Reset-Claims
+    $r = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#d4', '-Holder', 'h1', '-Scope', '., web/src/a.tsx', '-Slots', '2')
+    Assert-Equal 3 $r.code 'silently dropping the meaningless token would hide the caller error'
+}
+Test-That './ prefix and interior /./ still normalise (no regression on legit paths)' {
+    Reset-Claims
+    $r = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#d5', '-Holder', 'h1', '-Scope', './crates/./mt-core', '-Slots', '2')
+    Assert-Equal 0 $r.code 'legit dot forms must still acquire'
+    $j = $r.text | ConvertFrom-Json
+    Assert-Equal 'crates/mt-core' (@($j.scope) -join ',') 'both forms fold into one real path'
+}
+
+Write-Host ''
+Write-Host 'claim 缺 scope 键：@($null).Count=1 不得绕过保守判定（#657 R2）'
+# #657 R2：`@($null).Count` 在 PS 5.1 里是 **1**（不是 0）⇒ `@($c.raw.scope)` 让「整个 scope 键
+# 都不存在」的 claim 既不触发「空 ⇒ 保守判重叠」，也不与任何路径重叠 ⇒ 静默放行。
+Test-That 'a claim JSON with no scope key blocks any new claim -> exit 5 (#657 R2)' {
+    Reset-Claims
+    Write-FakeClaim 'claim-task-ns.json' '#NS' 'hns' 1 999999 'task' '' -OmitScope
+    $before = @(Get-ChildItem $claimDir -Filter 'claim-*.json' -EA SilentlyContinue).Count
+    $r = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#E', '-Holder', 'he', '-Scope', 'web/src/a.tsx', '-Slots', '4')
+    Assert-Equal 5 $r.code 'a claim without a scope key cannot be proven disjoint'
+    $j = $r.text | ConvertFrom-Json
+    Assert-Equal '#NS' $j.theirs 'the offending claim is named'
+    Assert-Equal 0 @($j.theirScope).Count 'and its scope is reported as unknown (empty)'
+    $after = @(Get-ChildItem $claimDir -Filter 'claim-*.json' -EA SilentlyContinue).Count
+    Assert-Equal $before $after 'no new claim may land'
+}
+Test-That 'a claim with scope:null also blocks (#657 R2)' {
+    Reset-Claims
+    Write-FakeClaim 'claim-task-nul.json' '#NUL' 'hnul' 1 999999 'task' 'null'
+    $r = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#F', '-Holder', 'hf', '-Scope', 'docs/automation', '-Slots', '4')
+    Assert-Equal 5 $r.code 'scope:null is an unknown scope, not a declared one'
+}
+Test-That 'status reports a missing scope key as an empty scope (#657 R2)' {
+    Reset-Claims
+    Write-FakeClaim 'claim-task-ns2.json' '#NS2' 'hns' 1 999999 'task' '' -OmitScope
+    $s = Run @('-Action', 'status')
+    Assert-Equal 0 $s.code 'status works'
+    $j = $s.text | ConvertFrom-Json
+    Assert-Equal 1 @($j.claims).Count 'the claim is visible'
+    Assert-Equal 0 @(@($j.claims)[0].scope).Count 'and its unknown scope is shown as empty (auditable)'
 }
 
 # ---- cleanup ----
