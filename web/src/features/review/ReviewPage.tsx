@@ -18,6 +18,8 @@ import { selectAcceptable, canAcceptInline, selectHighConfidence, planReviewKey,
 import type { ReviewKeyPlan } from "./acceptTargets";
 import { ConflictAlternatives } from "./ConflictAlternatives";
 import { ReviewWhy } from "./ReviewWhy";
+import { FIELD_LABEL } from "../library/fieldLabels";
+import { splitFieldDiffs } from "./reviewFieldDiff";
 import {
   RESOLVED_PAGE_SIZE,
   appendResolvedPage,
@@ -48,16 +50,6 @@ function kindOf(p: ScrapeProposalItem): Kind {
   if (realChanges(p).length > 0) return "changes";
   return "script";
 }
-
-const FIELD_LABEL: Record<string, string> = {
-  title: "标题",
-  artist: "艺术家",
-  album: "专辑",
-  year: "年份",
-  track_no: "曲序",
-  disc_no: "碟号",
-  genre: "流派",
-};
 
 const fmt = (n: number) => n.toLocaleString("zh-CN");
 const pct = (s: number | null | undefined) =>
@@ -869,7 +861,7 @@ function ReviewRow({
     <span className="muted">{dq.isLoading ? t("读取中…") : t("未知曲目")}</span>
   );
   const changes = realChanges(item);
-  const shown = changes.slice(0, 2);
+  const { shown, hidden } = splitFieldDiffs(changes);
   const score = pct(item.score);
   const pillCls = score === null ? "pill-none" : score >= 90 ? "pill-ok" : score >= 70 ? "pill-done" : "pill-none";
   const coverChar = (title || artist || "?").trim().charAt(0).toUpperCase() || "?";
@@ -942,12 +934,24 @@ function ReviewRow({
       <span>
         <div className="rv-col" data-testid={`review-new-${item.track_id}`}>
           {changes.length > 0 ? (
-            changes.slice(0, 2).map((x) => (
-              <div className="diff" key={x.field} data-field={x.field}>
-                <span className="new">{x.to}</span>
-                {x.source && <span className="shell-src">{x.source}</span>}
-              </div>
-            ))
+            <>
+              {shown.map((x) => (
+                <div className="diff" key={x.field} data-field={x.field}>
+                  <span className="new">{x.to}</span>
+                  {x.source && <span className="shell-src">{x.source}</span>}
+                </div>
+              ))}
+              {/* #661 R2：只画前 N 条 diff 时，必须说出「还有几条」——
+                  否则 3 个以上字段的提案在卡片上看起来就只改了 2 处。
+                  点卡片任意位置即打开右侧抽屉（整行 role=button），所以这里只放提示。 */}
+              {hidden > 0 && (
+                <div className="diff">
+                  <span className="muted rv-more" data-testid={`review-more-${item.track_id}`}>
+                    {t("另有 {n} 个字段（点开看全部）", { n: hidden })}
+                  </span>
+                </div>
+              )}
+            </>
           ) : (
             <div className="diff">
               <span className="muted">{t("没有找到匹配")}</span>

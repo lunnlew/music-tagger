@@ -5,16 +5,7 @@ import { TERM_SUGGESTION_REVIEW } from "../../i18n/terms";
 import { ApiError, scrapeApi, tracksApi } from "../../api/client";
 import { useReadOnly } from "./useReadOnly";
 import { riskText } from "../review/riskText";
-
-const FIELD_LABEL: Record<string, string> = {
-  title: "标题",
-  artist: "艺术家",
-  album: "专辑",
-  year: "年份",
-  track_no: "曲序",
-  disc_no: "碟号",
-  genre: "流派",
-};
+import { FIELD_LABEL } from "./fieldLabels";
 
 /**
  * 队列条：筛选到「待复核」时浮在表格上方，键盘处理一条接一条。

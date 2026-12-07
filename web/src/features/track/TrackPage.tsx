@@ -7,6 +7,7 @@ import { confirmDialog, runConfirmedAction, runWriteFile } from "../../component
 import { confirmLeave, installBeforeUnload, setDirty } from "../../guard";
 import { t, useLang } from "../../i18n";
 import { formatFromPath } from "../../lib/audioFormat";
+import { FIELD_LABEL } from "../library/fieldLabels";
 import { ApiError, coverApi, fileWriteApi, locksApi, scrapeApi, tracksApi, type TrackTagsDto } from "../../api/client";
 
 type Draft = {
@@ -48,20 +49,6 @@ const FIELDS: [keyof Draft, string][] = [
 ];
 
 /** 字段 key → 界面中文名（对照表 / 字段面板共用）。 */
-const FIELD_LABEL: Record<string, string> = {
-  title: "标题",
-  artist: "艺术家",
-  album: "专辑",
-  album_artist: "专辑艺术家",
-  year: "年份",
-  track_no: "音轨号",
-  disc_no: "碟片号",
-  genre: "流派",
-  composer: "作曲",
-  lyrics: "歌词",
-  comment: "简介",
-};
-
 function diffChanges(draft: Draft, base: Draft) {
   return FIELDS.filter(([k]) => draft[k] !== base[k]).map(([k]) => ({
     field: k,

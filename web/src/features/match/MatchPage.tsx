@@ -16,6 +16,7 @@ import {
   type ScoreBreakdown,
 } from "../../api/client";
 import { ScoreBreakdownTable } from "./ScoreBreakdownTable";
+import { FIELD_LABEL } from "../library/fieldLabels";
 
 const fmtDur = (s: number) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}`;
 
@@ -30,13 +31,6 @@ const WEIGHTS: { key: ScoreKey; w: number; label: string }[] = [
   { key: "trust", w: 0.06, label: "源可信度" },
   { key: "year", w: 0.04, label: "年份" },
 ];
-
-const FIELD_LABEL: Record<string, string> = {
-  title: "标题",
-  artist: "艺术家",
-  album: "专辑",
-  year: "年份",
-};
 
 /** 专辑匹配（真实 /api/match → 候选；来源取候选自身 source，确认对齐写标签）。 */
 export function MatchPage() {
