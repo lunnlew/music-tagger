@@ -138,13 +138,14 @@ PR 前由 `subagent`（全新上下文）按 [`verification.md`](./verification.
 
 **不覆盖**（都拿不到源名、或来源不是 `Policy`）：
 
-| 写回路径 | 来源 | 为何不覆盖 |
-|---|---|---|
-| 批量刮削自动接受 | `Policy` | **覆盖**（唯一一条） |
-| 复核页单首 / 批量接受 | `User` | 来源不是 `Policy` ⇒ 不进分级判定 |
-| 批量文本动作 `/api/batch/run` | `User` | 同上 |
-| 名字写标签 / 导入 | `User` / `Import` | 同上 |
-| `POST /api/patches` | **客户端自报** | 即使自称 `Policy` 也拿不到源名 ⇒ 查不到档键 |
+| 写回路径 | 生产调用点 | 来源 | 为何不覆盖 |
+|---|---|---|---|
+| 批量刮削自动接受 | `routes/scrape.rs` | `Policy` | **覆盖**（唯一一条） |
+| 批量文本动作 `/api/batch/run` | `routes/batch.rs:211` | `User` | 来源不是 `Policy` ⇒ 不进分级判定 |
+| 名字写标签 `/api/name-to-tag/apply` | `routes/nametag.rs:173` | `User` | 同上 |
+| 单首回退 `/api/tracks/{id}/revert/{v}` | `routes/tracks.rs:565` | `User` | 同上（且回退的 `confidence` 是 `None`） |
+| CSV 导入 `/api/import/apply` | `io.rs:496`（`apply_import`） | `Import` | `Import` 与 `Policy` 同属自动来源，但写入侧不带源名 ⇒ 查不到档键 |
+| `POST /api/patches`（复核页接受建议也走它） | `routes/library.rs:547` | **客户端自报** | 即使自称 `Policy` 也拿不到源名 ⇒ 查不到档键 |
 
 > ⚠️ 最后一行是**已知盲区**（不是 bug 判定）：客户端可以自报 `{"kind":"Policy"}`
 > 拿到自动写入准入，而按档降级对它恒不生效。#642 的选项 B 才修它；修之前
@@ -156,10 +157,27 @@ PR 前由 `subagent`（全新上下文）按 [`verification.md`](./verification.
   `apply_all_band_degraded_stratum_keeps_proposals_pending`；
 - 反向：`crates/mt-server/src/tests.rs` 的
   `band_degradation_does_not_cover_client_reported_policy_accept`、
-  `band_degradation_does_not_cover_batch_text_actions`。
+  `band_degradation_does_not_cover_batch_text_actions`、
+  `band_degradation_does_not_cover_csv_import`（#745）、
+  `band_degradation_does_not_cover_version_revert`（#745）。
+
+后两条的写法：先 `seed_degraded_stratum` 造一档失准（`musicbrainz|ge0.99|other`，
+30 样本 10 正确 ⇒ 下界 ≈ 0.19），再跑真实写回路径，断言库值**被改了**、跳过原因里
+**没有** `policy:band_degraded:`。**只断言「值写进去了」不够** —— 少了档键前置，
+用例在覆盖面漂移时仍然绿。
+
+⚠️ 这两条的**承重断言是「写了 / `outcome=written`」**，不是那条 `policy:band_degraded:`
+的否定式（它目前恒真）：把来源改成 `Policy` 的变异会先撞上更前面的闸门
+（`Import`/`User` 之外 ⇒ L1 只补空；回退的 `confidence` 是 `None` ⇒ `no_confidence`），
+根本走不到按档降级那一步。档键断言留着是为了「将来这两条路径真的接上源名」时能出声，
+**不要**把它当成当前覆盖面的证明。
+
+**名字写标签**（`routes/nametag.rs:173`）目前**没有**独立的行为守卫：它与单首回退
+同属 `User` 来源、共用 `accept_proposal` 的同一条来源分支，把来源改坏的变异会先被
+`band_degradation_does_not_cover_version_revert` 打红，故未重复铺一条。
 
 **规矩**：给任何写回路径补上源名、或把降级判据放宽到别的来源，都是**行为变更**
-（影响安全阀覆盖面），必须由人拍板，并同时更新本节与上面三条用例。
+（影响安全阀覆盖面），必须由人拍板，并同时更新本节与上面**列出的全部守卫用例**。
 
 ## 3. 四道缺一不合并
 
