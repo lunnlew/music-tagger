@@ -448,11 +448,14 @@ fn proposal_score_key(field: &str) -> Option<&'static str> {
 /// 覆盖一路放行。识别侧本来就算过逐维相似度（随提案落在 `payload.field_confidence`），
 /// 这里把它接进覆盖判定。
 ///
-/// 三条边界，缺一条都会把好路径一起打死：
+/// 四条边界，缺一条都会把好路径一起打死：
 /// - 只拦**覆盖**：填空白字段没有可毁的旧值，这一维多不像都值得填。
 /// - 只拦**有分数**的字段：老提案没有 `field_confidence` ⇒ 不加闸（没有信号不是 0 分）。
 /// - 冲突字段让位：`policy:conflict_pending` 比「这一维不够像」更根本，
 ///   先让人裁决哪个源对，而不是让他去调分数。
+/// - **只处理已经放行的覆盖**（#727 R5）：调用方必须先跑分级/总门槛/按档降级，
+///   再拿它的 `kept` 进这里。逐维闸是「放行之后再问一句像不像」，不是第一道闸；
+///   反过来排，L1 的覆盖会被记成「这一维不够像」，用户去调分数，而真正该做的是提级别。
 fn split_by_field_confidence(
     changes: Vec<FieldChange>,
     current: &mt_core::TagSet,
@@ -1055,23 +1058,28 @@ fn gate_and_filter(
         } else {
             serde_json::Value::Null
         };
-        let (by_field, field_skipped) = split_by_field_confidence(
-            unlocked,
-            &current,
-            effective_level,
-            confidence_floor(),
-            &field_confidence,
-            conflicted_fields,
-        );
-        let (kept, mut skipped) = filter_by_policy(
+        // 顺序＝理由的优先级（#727 R5 / #9 AC1）：分级、总门槛、按档降级、
+        // 冲突与分差回答「这次写入该不该发生」；逐维相似度回答「这一维像不像」。
+        // 先跑前者，逐维闸只给**已经放行**的覆盖再加门槛 —— 反过来的话，
+        // L1 的覆盖会带着「这一维的相似度不足」进复核队列，用户去调分数，
+        // 而真正该做的是提级别；整档降级 `policy:band_degraded` 也会被逐维理由盖住。
+        let (by_policy, mut skipped) = filter_by_policy(
             conn,
-            by_field,
+            unlocked,
             &current,
             req.confidence,
             effective_level,
             req.margin,
             conflicted_fields,
             band_degraded,
+        );
+        let (kept, field_skipped) = split_by_field_confidence(
+            by_policy,
+            &current,
+            effective_level,
+            confidence_floor(),
+            &field_confidence,
+            conflicted_fields,
         );
         skipped.extend(field_skipped);
         (kept, skipped)
@@ -5059,6 +5067,165 @@ mod write_guard_tests {
             .query_row("SELECT album FROM tag WHERE track_id=1", [], |r| r.get(0))
             .unwrap();
         assert_eq!(album, "旧专辑", "被拦下的覆盖不许动库里的值");
+    }
+
+    /// #727 R5（父单 #9 AC1）：逐维理由不许盖住**更根本**的分级理由。
+    ///
+    /// L1 只补空 —— 这次覆盖的头号原因是「级别不允许覆盖」，不是「专辑这一维只有 0.62」。
+    /// 写成后者会引导用户去调分数，而真正该做的是把自动化级别提上去。
+    #[test]
+    fn level_reason_wins_over_low_field_confidence() {
+        let e = env("field-conf-level-reason");
+        pref_set(&e.conn, "automation_level", "1").unwrap();
+        e.conn
+            .execute("INSERT INTO tag (track_id, album) VALUES (1, '旧专辑')", [])
+            .unwrap();
+        e.conn
+            .execute(
+                "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+                 VALUES (1, 'applying', 0.97, ?1, 0)",
+                params![serde_json::json!({"field_confidence": {"album": 0.62}}).to_string()],
+            )
+            .unwrap();
+        let r = accept_for_test(
+            &e.conn,
+            &e.dir.join("data"),
+            Some(&e.dir.join("root")),
+            &PatchRequest {
+                track_id: 1,
+                changes: vec![mt_api::FieldChangeDto {
+                    field: "album".into(),
+                    from: Some("旧专辑".into()),
+                    to: Some("新专辑".into()),
+                }],
+                source: ConfirmSourceDto::Policy { level: 1 },
+                request_id: Some("field-conf-level".into()),
+                confidence: Some(0.97),
+                margin: Some(0.50),
+                origin: Some("review".into()),
+            },
+        )
+        .unwrap();
+        assert_ne!(r.outcome, "written", "L1 不许覆盖已有值：{:?}", r.skipped);
+        let reason = r
+            .skipped
+            .iter()
+            .find(|s| s.field == "album")
+            .map(|s| s.reason.clone())
+            .unwrap_or_default();
+        assert_eq!(
+            reason, "policy:L1_fill_only",
+            "理由要说「L1 只补空」，不是逐维分数：{reason}"
+        );
+        let _ = std::fs::remove_dir_all(e.dir);
+    }
+
+    /// #727 R5：整档降级（`policy:band_degraded`）同样不被逐维理由遮蔽。
+    ///
+    /// 这一档失准 ⇒ 整档降级是比「这一维像不像」更根本的原因，用户该等这一档
+    /// 恢复（或换源），不是去调分数。
+    #[test]
+    fn band_degraded_reason_wins_over_low_field_confidence() {
+        let e = env("field-conf-band-reason");
+        pref_set(&e.conn, "automation_level", "2").unwrap();
+        e.conn
+            .execute("UPDATE track SET rel_path='a.flac' WHERE id=1", [])
+            .unwrap();
+        e.conn
+            .execute("INSERT INTO tag (track_id, album) VALUES (1, '旧专辑')", [])
+            .unwrap();
+        // 30 条样本、10 条正确 → Wilson 下界约 0.19，远低于 0.95
+        e.conn
+            .execute(
+                "INSERT INTO precision_stat (source_name, sample_count, correct_count, evaluated_at)
+                 VALUES ('musicbrainz|0.95-0.99|flac', 30, 10, unixepoch())",
+                [],
+            )
+            .unwrap();
+        e.conn
+            .execute(
+                "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+                 VALUES (1, 'applying', 0.96, ?1, 0)",
+                params![serde_json::json!({"field_confidence": {"album": 0.62}}).to_string()],
+            )
+            .unwrap();
+        let req = PatchRequest {
+            track_id: 1,
+            changes: vec![mt_api::FieldChangeDto {
+                field: "album".into(),
+                from: Some("旧专辑".into()),
+                to: Some("新专辑".into()),
+            }],
+            source: ConfirmSourceDto::Policy { level: 2 },
+            request_id: Some("field-conf-band".into()),
+            confidence: Some(0.96),
+            margin: Some(0.50),
+            origin: None,
+        };
+        let (kept, skipped) =
+            gate_and_filter(&e.conn, &req, 1, &[], Some("musicbrainz"), Some("scrape")).unwrap();
+        assert!(kept.is_empty(), "失准档的覆盖必须降级为建议：{skipped:?}");
+        let reason = skipped
+            .iter()
+            .find(|s| s.field == "album")
+            .map(|s| s.reason.clone())
+            .unwrap_or_default();
+        assert!(
+            reason.starts_with("policy:band_degraded:"),
+            "整档降级要先说话，不能被逐维理由盖住：{reason}"
+        );
+        let _ = std::fs::remove_dir_all(e.dir);
+    }
+
+    /// #727 R1（父单 #9 AC1）：L3 的逐维门槛是 0.85，不吃全局地板 0.90。
+    ///
+    /// 把 `threshold` 里的 `.max(confidence_threshold(level))` 删掉（L3 门槛变 0）时
+    /// 本用例会红：0.80 的覆盖会被放行。
+    #[test]
+    fn l3_field_gate_keeps_the_085_threshold() {
+        let e = env("field-conf-l3-floor");
+        pref_set(&e.conn, "automation_level", "3").unwrap();
+        e.conn
+            .execute("INSERT INTO tag (track_id, album) VALUES (1, '旧专辑')", [])
+            .unwrap();
+        e.conn
+            .execute(
+                "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+                 VALUES (1, 'applying', 0.86, ?1, 0)",
+                params![serde_json::json!({"field_confidence": {"album": 0.80}}).to_string()],
+            )
+            .unwrap();
+        let r = accept_for_test(
+            &e.conn,
+            &e.dir.join("data"),
+            Some(&e.dir.join("root")),
+            &PatchRequest {
+                track_id: 1,
+                changes: vec![mt_api::FieldChangeDto {
+                    field: "album".into(),
+                    from: Some("旧专辑".into()),
+                    to: Some("新专辑".into()),
+                }],
+                source: ConfirmSourceDto::Policy { level: 3 },
+                request_id: Some("field-conf-l3".into()),
+                confidence: Some(0.86),
+                margin: Some(0.50),
+                origin: Some("review".into()),
+            },
+        )
+        .unwrap();
+        assert_ne!(r.outcome, "written", "0.80 < L3 的 0.85：{:?}", r.skipped);
+        let reason = r
+            .skipped
+            .iter()
+            .find(|s| s.field == "album")
+            .map(|s| s.reason.clone())
+            .unwrap_or_default();
+        assert_eq!(
+            reason, "policy:field_low_confidence:0.80<0.85",
+            "L3 的逐维门槛是 0.85（分级门槛），不是全局地板 0.90：{reason}"
+        );
+        let _ = std::fs::remove_dir_all(e.dir);
     }
 
     /// #99：多源冲突未解决时，自动写入不得覆盖已有字段（NFO/网络源冲突同形）。
