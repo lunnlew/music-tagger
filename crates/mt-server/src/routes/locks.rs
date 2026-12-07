@@ -454,6 +454,91 @@ mod tests {
         );
     }
 
+    /// #662：`/api/locks` 的过期过滤必须对**所有 scope** 生效，不能只对 `track`。
+    ///
+    /// #641（PR #645）补的 `lock_list_hides_expired_ttl_locks` 只造了 `scope='track'` 的锁，
+    /// 而 `scope='dir'` 的那行是永久锁（`expires_at IS NULL`，根本不过期分支）
+    /// ⇒ 「**非 track scope 的过期锁**」这一格是空的。
+    ///
+    /// 变异方向：把过期过滤加上 `AND l.scope = 'track'`
+    /// ⇒ 「未过期的专辑锁必须仍然列出」立刻红。
+    #[tokio::test]
+    async fn lock_list_hides_expired_ttl_locks_for_non_track_scopes() {
+        let st = state();
+        {
+            let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+            conn.execute(
+                "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/m')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO track (id, library_id, path_key, rel_path)
+                 VALUES (1, 1, 'k1', 'a.flac')",
+                [],
+            )
+            .unwrap();
+            // **必须用真实量级的毫秒值**（#641 的教训）：哨兵值小到连秒级 now 都比不过时，
+            // 「秒/毫秒搞反」这类变异照样被过滤，用例就钉不住东西。
+            let dead_since = locks::now_ms() - 60_000;
+            let alive_until = locks::now_ms() + 3_600_000;
+            // 已过期的目录锁（目录键是跨库稳定键）
+            conn.execute(
+                "INSERT INTO lock (kind, effect, scope, target_key, owner, expires_at)
+                 VALUES ('business', 'readonly', 'dir', 'D:/m/dir', 'ui', ?1)",
+                params![dead_since],
+            )
+            .unwrap();
+            // 已过期的专辑锁
+            conn.execute(
+                "INSERT INTO lock (kind, effect, scope, target_key, owner, expires_at)
+                 VALUES ('business', 'readonly', 'album', 'D:/m/album', 'ui', ?1)",
+                params![dead_since],
+            )
+            .unwrap();
+            // 已过期的字段锁（`target_key` 是「<曲目id>:<字段>」）
+            conn.execute(
+                "INSERT INTO lock (kind, effect, scope, target_key, owner, expires_at)
+                 VALUES ('business', 'readonly', 'field', '1:title', 'ui', ?1)",
+                params![dead_since],
+            )
+            .unwrap();
+            // **仍然有效的专辑锁** —— 这条钉住「过滤没有把非 track scope 误伤成一律不列」
+            conn.execute(
+                "INSERT INTO lock (kind, effect, scope, target_key, owner, expires_at)
+                 VALUES ('business', 'readonly', 'album', 'D:/m/album2', 'ui', ?1)",
+                params![alive_until],
+            )
+            .unwrap();
+        }
+
+        // 不带过滤与按库过滤两条真实路径都要验：前端 `LocksDrawer` 始终带 `?library_id=`
+        for query in ["", "?library_id=1"] {
+            let json = list_locks(&st, query).await;
+            let items = json["items"].as_array().expect("items 数组");
+            let targets: Vec<String> = items
+                .iter()
+                .map(|v| v["target_key"].as_str().unwrap_or("").to_string())
+                .collect();
+            assert!(
+                !targets.contains(&"D:/m/dir".to_string()),
+                "已过期的目录锁不该再列出（query={query}）：{targets:?}"
+            );
+            assert!(
+                !targets.contains(&"D:/m/album".to_string()),
+                "已过期的专辑锁不该再列出（query={query}）：{targets:?}"
+            );
+            assert!(
+                !targets.contains(&"1:title".to_string()),
+                "已过期的字段锁不该再列出（query={query}）：{targets:?}"
+            );
+            assert!(
+                targets.contains(&"D:/m/album2".to_string()),
+                "未过期的专辑锁必须仍然列出（query={query}）：{targets:?}"
+            );
+        }
+    }
+
     /// #641 的反面：`expires_at IS NULL` 是「永久锁」，永远不该被过滤掉。
     #[tokio::test]
     async fn lock_list_keeps_locks_without_expiry() {
