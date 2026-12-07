@@ -394,10 +394,15 @@ pub const MIN_OVERWRITE_MARGIN: f64 = 0.10;
 ///
 /// 旧 payload 没有这两个键 → 返回 `null`（不是全 `false` / 全 `0`）：
 /// 「没有信号」与「这一维完全不像」是两件事，补 0 等于伪造证据。
+///
+/// 候选分差 `margin` 也出自**同一份 payload**（#9 AC3 / #715 第 3 条）：同一次写入的
+/// 证据必须同源。`review` 路径的 patch 由前端拼装，**不带 margin**，只从 request 取
+/// 会让快照里的 margin 恒为 `null`，而 known / field_confidence 却有值——
+/// 同一份审计记录一半取自 payload、一半取自 request，事后没法判断哪个才是当时的证据。
 fn proposal_field_evidence(
     conn: &Connection,
     track_id: i32,
-) -> (serde_json::Value, serde_json::Value) {
+) -> (serde_json::Value, serde_json::Value, Option<f64>) {
     let payload: Option<String> = conn
         .query_row(
             "SELECT payload FROM scrape_proposal WHERE track_id=?1",
@@ -406,10 +411,12 @@ fn proposal_field_evidence(
         )
         .ok();
     let Some(v) = payload.and_then(|p| serde_json::from_str::<serde_json::Value>(&p).ok()) else {
-        return (serde_json::Value::Null, serde_json::Value::Null);
+        return (serde_json::Value::Null, serde_json::Value::Null, None);
     };
     let pick = |key: &str| v.get(key).cloned().unwrap_or(serde_json::Value::Null);
-    (pick("known"), pick("field_confidence"))
+    // 旧 payload 没有 margin（或写成 null）⇒ `None`，不假装是 0（与 `known` 同一口径）。
+    let margin = v.get("margin").and_then(|m| m.as_f64());
+    (pick("known"), pick("field_confidence"), margin)
 }
 
 /// 哪些写入来源「从提案派生」——只有它们才带提案里的逐字段证据（#7 AC2 / #9 AC1）。
@@ -486,7 +493,8 @@ fn split_by_field_confidence(
 ///
 /// 记下来的东西：级别、置信度、**候选分差 margin**、**当时的门槛**
 /// （分级门槛 + 全局地板，见 `threshold_snapshot`）、**逐字段证据**
-/// （known 掩码 + 相似度，来自提案 payload，见 `proposal_field_evidence`）、
+/// （known 掩码 + 相似度，来自提案 payload，见 `proposal_field_evidence`，
+/// `review` 路径的 margin 也回落到同一份 payload）、
 /// **来源冲突字段**、来源、改了哪些字段、是否被抽检。
 /// 没记的：batch_id（请求里没有）。
 pub fn decision_json(
@@ -530,10 +538,10 @@ pub fn decision_json(
     // （名单见 `EVIDENCE_ORIGINS`）：手工编辑没有建议可依据；`match` 之类写在
     // 匹配候选上，把别人的提案证据记进快照等于伪造审计。
     let from_proposal = origin.is_some_and(|o| EVIDENCE_ORIGINS.contains(&o));
-    let (known, field_confidence) = if from_proposal {
+    let (known, field_confidence, payload_margin) = if from_proposal {
         proposal_field_evidence(conn, req.track_id)
     } else {
-        (serde_json::Value::Null, serde_json::Value::Null)
+        (serde_json::Value::Null, serde_json::Value::Null, None)
     };
     serde_json::json!({
         "policy_version": POLICY_VERSION,
@@ -551,7 +559,10 @@ pub fn decision_json(
         "floor": threshold_snapshot(level_floor(level, confidence_floor())),
         // 候选分差（top1 − top2）：回答「它比第二名强多少」。
         // 旧请求/手动写入没有这个信号时为 null，不假装是 0。
-        "margin": req.margin,
+        // 请求里带了就按请求（写入侧闸门用的是这个值，快照必须与闸门同源）；
+        // 请求没带（`review` 路径，前端 patch 不拼 margin）则回落到提案 payload ——
+        // 与 known / field_confidence 同一份证据，不再一半取自 payload、一半取自 request。
+        "margin": req.margin.or(payload_margin),
         // 七维 known 掩码与逐字段相似度（#7 AC2）：未知维是 null，不是 0。
         "known": known,
         "field_confidence": field_confidence,
@@ -3787,6 +3798,130 @@ mod write_guard_tests {
         assert!(
             d["field_confidence"]["album"].is_null(),
             "未知维必须记 null，补 0 等于伪造证据：{d}"
+        );
+    }
+
+    /// #9 AC3 / #715 第 3 条：`review` 路径的 patch 不带 margin，
+    /// 快照里的候选分差要回落到提案 payload —— 否则同一份记录一半取自 payload
+    /// （known / field_confidence）、一半取自 request（margin 恒 null）。
+    #[test]
+    fn review_accept_snapshot_takes_margin_from_proposal_payload() {
+        let e = env("review-margin-from-payload");
+        e.conn
+            .execute(
+                "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+                 VALUES (1, 'applying', 0.93, ?1, 0)",
+                params![
+                    serde_json::json!({
+                        "margin": 0.12,
+                        "known": {"title": true},
+                        "field_confidence": {"title": 0.97},
+                    })
+                    .to_string()
+                ],
+            )
+            .unwrap();
+        let r = accept_for_test(
+            &e.conn,
+            &e.dir.join("data"),
+            Some(&e.dir.join("root")),
+            &PatchRequest {
+                track_id: 1,
+                changes: vec![mt_api::FieldChangeDto {
+                    field: "title".into(),
+                    from: None,
+                    to: Some("复核页接受的标题".into()),
+                }],
+                source: ConfirmSourceDto::User,
+                request_id: Some("review-margin-1".into()),
+                confidence: Some(0.93),
+                // 前端 patch 不拼 margin：这里是复现真实现场的关键
+                margin: None,
+                origin: Some("review".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(r.outcome, "written");
+        let d = latest_decision(&e.conn);
+        assert!(
+            (d["margin"].as_f64().unwrap_or(-1.0) - 0.12).abs() < 1e-9,
+            "review 路径的快照 margin 必须回落到提案 payload：{d}"
+        );
+    }
+
+    /// 请求自己带了 margin 时以请求为准（写入侧闸门用的就是这个值，快照要与闸门同源）。
+    #[test]
+    fn request_margin_wins_over_proposal_payload() {
+        let e = env("request-margin-wins");
+        e.conn
+            .execute(
+                "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+                 VALUES (1, 'applying', 0.93, ?1, 0)",
+                params![serde_json::json!({"margin": 0.12}).to_string()],
+            )
+            .unwrap();
+        let r = accept_for_test(
+            &e.conn,
+            &e.dir.join("data"),
+            Some(&e.dir.join("root")),
+            &PatchRequest {
+                track_id: 1,
+                changes: vec![mt_api::FieldChangeDto {
+                    field: "title".into(),
+                    from: None,
+                    to: Some("批量接受的标题".into()),
+                }],
+                source: ConfirmSourceDto::Policy { level: 1 },
+                request_id: Some("request-margin-wins-1".into()),
+                confidence: Some(0.93),
+                margin: Some(0.37),
+                origin: Some("scrape-batch".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(r.outcome, "written");
+        let d = latest_decision(&e.conn);
+        assert!(
+            (d["margin"].as_f64().unwrap_or(-1.0) - 0.37).abs() < 1e-9,
+            "请求带了 margin 时不得被 payload 覆盖：{d}"
+        );
+    }
+
+    /// payload 里没有 margin（旧 payload）时仍然是 null：没有分差信息不等于分差为 0。
+    #[test]
+    fn review_accept_snapshot_margin_stays_null_without_payload_margin() {
+        let e = env("review-margin-absent");
+        e.conn
+            .execute(
+                "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+                 VALUES (1, 'applying', 0.93, ?1, 0)",
+                params![serde_json::json!({"proposals": []}).to_string()],
+            )
+            .unwrap();
+        let r = accept_for_test(
+            &e.conn,
+            &e.dir.join("data"),
+            Some(&e.dir.join("root")),
+            &PatchRequest {
+                track_id: 1,
+                changes: vec![mt_api::FieldChangeDto {
+                    field: "title".into(),
+                    from: None,
+                    to: Some("旧提案的标题".into()),
+                }],
+                source: ConfirmSourceDto::User,
+                request_id: Some("review-margin-absent-1".into()),
+                confidence: Some(0.93),
+                margin: None,
+                origin: Some("review".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(r.outcome, "written");
+        let d = latest_decision(&e.conn);
+        assert!(
+            d["margin"].is_null(),
+            "没有分差信息必须记 null，补 0 等于伪造证据：{d}"
         );
     }
 
