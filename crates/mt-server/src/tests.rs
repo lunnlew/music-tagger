@@ -3329,3 +3329,168 @@ async fn file_writing_handlers_still_forbidden_in_read_only_mode() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/* ---------- #642：按档降级（`policy:band_degraded:*`）的覆盖面 ---------- */
+
+/// #642（维护者 2026-12-07 答「按照 A 吧」= 选项 A「先补文档 + 加守卫，
+/// 把按档降级的真实覆盖面钉死」）：
+///
+/// 按档降级**只覆盖**「批量刮削自动接受」那一条写回路径 —— `routes/scrape.rs`
+/// 把提案的源名交给写入侧（正向用例见 `routes/scrape.rs` 的
+/// `apply_all_band_degraded_stratum_keeps_proposals_pending`）。其余生产写回路径
+/// 一律**不参与**。
+///
+/// 本用例钉的是其中最锋利的一条：`POST /api/patches` 的 `source` 由**客户端自报**
+/// （#642 实测：请求体里的 `source` 是客户端可填的），于是它会走「自动来源」的
+/// 分级判定；但写入侧拿不到源名（`source_name = None`）⇒ 查不到档键 ⇒
+/// **不参与按档降级**。这正是选项 A 明确「这一轮只文档化、不修」的盲区
+/// （选项 B 才修它）。
+///
+/// 库里已经有一档失准（`musicbrainz|0.95-0.99|other`：30 条样本 10 条正确
+/// ⇒ Wilson 下界 ≈ 0.19 < 0.95）。若哪天有人给这条路径补上源名（选项 B 的做法），
+/// 或把按档降级的判据放宽到别的来源，本用例立刻红：值不会再被写进库。
+#[tokio::test]
+async fn band_degradation_does_not_cover_client_reported_policy_accept() {
+    let dir = std::env::current_dir()
+        .unwrap()
+        .join("target/tmp-test/mt-band-surface-patches");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let st = state(&dir, Auth::new(Some("t".into()), None, false));
+    seed_track_with_title(&st, 1, "旧标题");
+    {
+        let conn = st.db.lock().unwrap();
+        // 失准档：30 条样本、10 条正确 ⇒ Wilson 下界 ≈ 0.19（阈值 0.95 ⇒ 该档失准）。
+        // 键 = `<源>|<置信度段>|<文件类型>`；曲目是 .wav ⇒ 文件类型 `other`。
+        conn.execute(
+            "INSERT INTO precision_stat (source_name, sample_count, correct_count, evaluated_at)
+             VALUES ('musicbrainz|0.95-0.99|other', 30, 10, unixepoch())",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            crate::automation::circuit_state(&conn),
+            mt_core::CircuitState::Auto,
+            "前置条件：全局熔断必须是 Auto，否则本用例测的是全局熔断、不是按档降级"
+        );
+    }
+
+    let app = crate::routes::build(st.clone());
+    // 客户端自报 `Policy` ⇒ 走自动来源的分级判定；目标是**空字段**（album），
+    // 因为生效级别是 L1（全局默认），L1 只许补空。
+    let res = post_json(
+        app,
+        "/api/patches",
+        r#"{"track_id":1,"changes":[{"field":"album","from":null,"to":"新专辑"}],"source":{"kind":"Policy","level":3},"confidence":0.96}"#,
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK, "接受建议的路由必须正常应答");
+    let body = to_bytes(res.into_body(), 64 * 1024).await.unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let reasons: Vec<String> = v["skipped"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|s| s["reason"].as_str().unwrap_or_default().to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(
+        !reasons
+            .iter()
+            .any(|r| r.starts_with("policy:band_degraded:")),
+        "按档降级当前不覆盖这条路径（选项 A 文档化的已知盲区）：{reasons:?}"
+    );
+    assert_eq!(
+        v["outcome"], "written",
+        "不受按档降级 ⇒ 这个值必须真的写进库（跳过原因：{reasons:?}）"
+    );
+    let album: Option<String> = st
+        .db
+        .lock()
+        .unwrap()
+        .query_row("SELECT album FROM tag WHERE track_id=1", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        album.as_deref(),
+        Some("新专辑"),
+        "库值必须真的变了（不然本用例会因为「什么都没写」而假绿）"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #642 同一条覆盖面（批量文本动作侧）：`/api/batch/run` 的来源恒为 `User`
+/// ⇒ 整条分级判定都不走 ⇒ 既不参与按档降级，也不受自动化级别约束。
+///
+/// 与上面那条一起，把「按档降级只覆盖批量刮削自动接受」钉成**行为**：
+/// 库里那一档已经失准（`musicbrainz|0.95-0.99|other`），批量文本动作照样写进去。
+///
+/// 顺带钉住一个更要紧的保证：全局自动化级别调到 **L0（只建议、不写）** 时，
+/// 批量文本动作仍然写 —— L0 管的是**自动**写入，人工发起的写回不受它管
+/// （否则用户把自动化关掉后就再也改不了标签了）。
+///
+/// 这里若变红，含义是「批量文本动作的来源/降级语义变了」——那是一次需要人拍板
+/// 的行为变更（GLOSSARY 的业务锁分界线把批量动作算作机器驱动），不是偶发失败。
+#[tokio::test]
+async fn band_degradation_does_not_cover_batch_text_actions() {
+    let dir = std::env::current_dir()
+        .unwrap()
+        .join("target/tmp-test/mt-band-surface-batch");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let st = state(&dir, Auth::new(Some("t".into()), None, false));
+    seed_track_with_title(&st, 1, "旧标题");
+    {
+        let conn = st.db.lock().unwrap();
+        conn.execute(
+            "INSERT INTO precision_stat (source_name, sample_count, correct_count, evaluated_at)
+             VALUES ('musicbrainz|0.95-0.99|other', 30, 10, unixepoch())",
+            [],
+        )
+        .unwrap();
+        // 全局自动化级别 L0 = 只建议、不写。自动写入必须被它挡住；
+        // 人工发起的批量动作不受它约束（本用例断言的就是这条）。
+        conn.execute(
+            "INSERT INTO preference (key, value) VALUES ('automation_level', '0')
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            crate::automation::circuit_state(&conn),
+            mt_core::CircuitState::Auto,
+            "前置条件：全局熔断必须是 Auto，否则本用例测的是全局熔断、不是按档降级"
+        );
+    }
+
+    let app = crate::routes::build(st.clone());
+    // 覆盖**已有**标题：自动来源在 L0 / L1 下都不许覆盖，User 来源不受分级管。
+    let res = post_json(
+        app,
+        "/api/batch/run",
+        r#"{"track_ids":[1],"actions":[{"field":"title","op":"set","value":"批量新标题"}]}"#,
+    )
+    .await;
+    assert_eq!(
+        res.status(),
+        StatusCode::OK,
+        "批量文本动作的路由必须正常应答"
+    );
+    let body = to_bytes(res.into_body(), 64 * 1024).await.unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        v["applied"], 1,
+        "批量文本动作既不受按档降级、也不受自动化级别约束 ⇒ 必须真的落库一首（响应：{v}）"
+    );
+    let title: String = st
+        .db
+        .lock()
+        .unwrap()
+        .query_row("SELECT title FROM tag WHERE track_id=1", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        title, "批量新标题",
+        "库值必须真的变了（不然本用例会因为「什么都没写」而假绿）"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

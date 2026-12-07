@@ -1183,6 +1183,21 @@ fn sample_suggestion(
 /// 抽检仍按旧的字段来源口径记录。
 ///
 /// 手动接受（`ConfirmSourceDto::User`）不过分级过滤，用户仍可显式采纳冲突值。
+///
+/// **覆盖面（#642，2026-12-07 维护者裁决「选项 A：先补文档 + 加守卫」）**：
+/// 按档降级在生产里**只有一条路径**真的触发 —— 批量刮削自动接受
+/// （`routes/scrape.rs` 把提案的源名传进来）。其余写回路径都拿不到源名
+/// （手动接受 / 批量文本动作 / 名字写标签 / 导入 / `POST /api/patches`），
+/// 因此**一律不参与**按档降级。
+///
+/// ⚠️ 已知盲区（选项 A 明确「这一轮只文档化、不修」）：`POST /api/patches` 的
+/// `source` 由**客户端自报**（`ConfirmSourceDto` 能从请求体反序列化），它会走
+/// 自动来源的分级判定，却因为没有源名而不受按档降级约束。要修它是 #642 的
+/// 选项 B —— 那会改变对外 API 的写入准入语义，须由人拍板。
+///
+/// 改动覆盖面（给某条路径补上源名、或放宽降级判据）＝ 一次**行为变更**：
+/// 必须同时改 `docs/automation/gates.md` §2.1 与 `crates/mt-server/src/tests.rs`
+/// 里的两条 `band_degradation_does_not_cover_*` 用例，否则它们会假绿。
 pub(crate) fn accept_proposal_with_conflicts(
     conn: &Connection,
     req: &PatchRequest,
