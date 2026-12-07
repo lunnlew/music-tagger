@@ -123,6 +123,44 @@ Rust 测试内联在生产文件里搬不动，宿主也没装 `cargo-mutants`�
 PR 前由 `subagent`（全新上下文）按 [`verification.md`](./verification.md) 给判决。
 `PASS` 或 `PASS_WITH_RESIDUALS` 即可开 PR。最多 3 轮。
 
+## 2.1 按档降级（`policy:band_degraded:*`）的覆盖面
+
+> 来源：#642（人工裁决「选项 A：先补文档 + 加守卫，把按档降级的真实覆盖面钉死」，
+> 2026-12-07 维护者答「按照 A 吧」）。**零行为变化**：本节只写清事实 + 指出守卫在哪。
+
+**判据**：来源是 `Policy`、且写入侧拿得到**源名**时，才按
+`<源>|<置信度段>|<文件类型>` 这一档查抽检精度（`automation::degraded_lb`）：
+样本数 ≥ 30 且 Wilson 95% 下界 < 0.95 ⇒ **该档**的自动写入降级为建议
+（跳过原因 `policy:band_degraded:<下界>`）。其余档与全局熔断状态都不动。
+
+**覆盖面（只有一条）**：**批量刮削自动接受** —— `routes/scrape.rs` 把提案的源名
+交给写入侧（`accept_proposal_with_conflicts` 的 `source_name` 实参）。
+
+**不覆盖**（都拿不到源名、或来源不是 `Policy`）：
+
+| 写回路径 | 来源 | 为何不覆盖 |
+|---|---|---|
+| 批量刮削自动接受 | `Policy` | **覆盖**（唯一一条） |
+| 复核页单首 / 批量接受 | `User` | 来源不是 `Policy` ⇒ 不进分级判定 |
+| 批量文本动作 `/api/batch/run` | `User` | 同上 |
+| 名字写标签 / 导入 | `User` / `Import` | 同上 |
+| `POST /api/patches` | **客户端自报** | 即使自称 `Policy` 也拿不到源名 ⇒ 查不到档键 |
+
+> ⚠️ 最后一行是**已知盲区**（不是 bug 判定）：客户端可以自报 `{"kind":"Policy"}`
+> 拿到自动写入准入，而按档降级对它恒不生效。#642 的选项 B 才修它；修之前
+> 这条盲区由下面的用例钉住现状。
+
+**守卫**（改动覆盖面时必须一起改，否则它们会假绿）：
+
+- 正向（唯一被覆盖的那条）：`crates/mt-server/src/routes/scrape.rs` 的
+  `apply_all_band_degraded_stratum_keeps_proposals_pending`；
+- 反向：`crates/mt-server/src/tests.rs` 的
+  `band_degradation_does_not_cover_client_reported_policy_accept`、
+  `band_degradation_does_not_cover_batch_text_actions`。
+
+**规矩**：给任何写回路径补上源名、或把降级判据放宽到别的来源，都是**行为变更**
+（影响安全阀覆盖面），必须由人拍板，并同时更新本节与上面三条用例。
+
 ## 3. 四道缺一不合并
 
 | 门禁 | 判定 | 谁跑 |
