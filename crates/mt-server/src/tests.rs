@@ -3520,3 +3520,190 @@ async fn band_degradation_does_not_cover_batch_text_actions() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 造一个**已经失准**的档，并且让它的键「够得着」这条写回路径。
+///
+/// `source` 是产生建议的源名，`file_kind` 按曲目扩展名定（`.wav` ⇒ `other`，
+/// 见 `patches::track_file_type`）；`band` 是置信度段名
+/// （`policy::confidence_band` 的 `as_str`，如 `0.95-0.99` / `ge0.99`）。
+///
+/// 30 条样本 10 条正确 ⇒ Wilson 95% 下界 ≈ 0.19 < 0.95（阈值，见 `automation::degraded_strata`）
+/// ⇒ 这一档判为失准。#642 的守卫用它当「如果这条路径哪天接上源名，就会立刻被拦」的前提。
+fn seed_degraded_stratum(st: &AppState, source: &str, band: &str, file_kind: &str) {
+    let key = format!("{source}|{band}|{file_kind}");
+    st.db
+        .lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO precision_stat (source_name, sample_count, correct_count, evaluated_at)
+             VALUES (?1, 30, 10, unixepoch())",
+            rusqlite::params![key],
+        )
+        .unwrap();
+}
+
+/// #745（父单 #642）：CSV 导入是**用户显式给值**（`ConfirmSourceDto::Import`，
+/// 见 `io::apply_import`），不参与按档降级 —— 库里那一档失准时照样覆盖已有标签。
+///
+/// 前置：库里已有一档失准（`musicbrainz|ge0.99|other`）。这条路径的置信度恒为
+/// 1.0（`io.rs` 的 `confidence: Some(1.0)`）⇒ 若哪天有人给它补上源名并把来源改成
+/// `Policy`（即 #642 的选项 B），这个键会精确命中，导入立刻变成「写不进去」。
+///
+/// 变异自证（本用例要能红）：
+/// - 把 `io.rs` 的 `source: ConfirmSourceDto::Import` 改成 `Policy { level: 1 }`
+///   ⇒ L1 只补空，已有标题不被覆盖 ⇒ `updated=0`、标题仍是「旧标题」；
+/// - 或改成 `Policy { level: 3 }` 并经 `accept_proposal_with_conflicts` 带上源名
+///   ⇒ 命中上面那一档，跳过原因变成 `policy:band_degraded:*`，同样写不进去。
+#[tokio::test]
+async fn band_degradation_does_not_cover_csv_import() {
+    let dir = std::env::current_dir()
+        .unwrap()
+        .join("target/tmp-test/mt-band-surface-import");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let st = state(&dir, Auth::new(Some("t".into()), None, false));
+    seed_track_with_title(&st, 1, "旧标题");
+    // `track-1.wav` ⇒ 文件类型 `other`；导入的置信度恒 1.0 ⇒ 段 `ge0.99`。
+    seed_degraded_stratum(&st, "musicbrainz", "ge0.99", "other");
+    assert_eq!(
+        crate::automation::circuit_state(&st.db.lock().unwrap()),
+        mt_core::CircuitState::Auto,
+        "前置条件：全局熔断必须是 Auto，否则本用例测的是全局熔断、不是按档降级"
+    );
+
+    // CSV 导入走的是 `apply_import`（HTTP 路由 `/api/import/apply` 只是把它挂到
+    // 后台任务上，多一层 job 轮询对这条断言没有信息增量）。
+    let req = crate::io::CsvImportReq {
+        content: "path,name\r\ntrack-1.wav,CSV新标题".to_string(),
+        column_map: [
+            ("path".to_string(), "path".to_string()),
+            ("name".to_string(), "title".to_string()),
+        ]
+        .into_iter()
+        .collect(),
+        // 覆盖策略：本用例要的正是「覆盖已有非空标题」，`fill` 会把它跳过。
+        conflict: "overwrite".to_string(),
+        root_remap: None,
+    };
+    let report = crate::io::apply_import(&st.db.lock().unwrap(), &req, |_, _| true).unwrap();
+    assert_eq!(
+        report.updated, 1,
+        "CSV 导入不受按档降级 ⇒ 这一行必须真的写进库（报告：{report:?}）"
+    );
+    assert_eq!(report.failed, 0, "不该有一条失败（报告：{report:?}）");
+
+    let title: String = st
+        .db
+        .lock()
+        .unwrap()
+        .query_row("SELECT title FROM tag WHERE track_id=1", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        title, "CSV新标题",
+        "库值必须真的被覆盖（不然本用例会因为「什么都没写」而假绿）"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #745（父单 #642）：版本回退是**用户显式操作**（`ConfirmSourceDto::User`，
+/// 见 `routes/tracks.rs` 的 `api_revert_track`），不参与按档降级。
+///
+/// 前置同 CSV 那条：库里有一档失准且键够得着（回退的置信度是 `None`，
+/// 因此真要接上分级它连 `confidence` 都没有 —— 会被 `no_confidence` 拦下，
+/// 那同样是用户可见的行为变化）。
+///
+/// 变异自证（本用例要能红）：把 `routes/tracks.rs` 的 `source: ConfirmSourceDto::User`
+/// 改成 `Policy { level: 1 }` ⇒ L1 只补空，而回退是把非空标题改回旧值（覆盖）
+/// ⇒ 回退不再生效，库值停在「新标题」。
+///
+/// ⚠️ 这里**承重的是 `outcome == "written"` 与库值**，不是那条 `policy:band_degraded:`
+/// 的否定式——后者目前恒真：回退的 `confidence` 是 `None`，来源一旦变成 `Policy`
+/// 会先被 `no_confidence` 拦下，走不到按档降级那一步（独立验证轮 1 指出）。
+/// 留它只为「将来回退真的接上源名」时有个出声点。
+#[tokio::test]
+async fn band_degradation_does_not_cover_version_revert() {
+    let dir = std::env::current_dir()
+        .unwrap()
+        .join("target/tmp-test/mt-band-surface-revert");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let st = state(&dir, Auth::new(Some("t".into()), None, false));
+    seed_track_with_title(&st, 1, "旧标题");
+    seed_degraded_stratum(&st, "musicbrainz", "ge0.99", "other");
+    assert_eq!(
+        crate::automation::circuit_state(&st.db.lock().unwrap()),
+        mt_core::CircuitState::Auto,
+        "前置条件：全局熔断必须是 Auto，否则本用例测的是全局熔断、不是按档降级"
+    );
+
+    // ① 造历史：接受两次（旧→中→新）。版本 1 的快照是「中标题」，
+    // 而库值是「新标题」—— 必须两版，否则回退到 v1 等于「改成当前值」，
+    // `accept_proposal` 会判 noop（本用例第一版就踩了这个：断言 `written` 却拿到 `noop`）。
+    let app = crate::routes::build(st.clone());
+    for (from, to) in [("旧标题", "中标题"), ("中标题", "新标题")] {
+        let res = post_json(
+            app.clone(),
+            "/api/patches",
+            &format!(
+                r#"{{"track_id":1,"changes":[{{"field":"title","from":"{from}","to":"{to}"}}],"source":{{"kind":"User"}},"origin":"review"}}"#
+            ),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::OK, "前置：接受建议应成功");
+    }
+    let version_id: i64 = st
+        .db
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT id FROM tag_version WHERE track_id=1 ORDER BY id ASC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        st.db
+            .lock()
+            .unwrap()
+            .query_row("SELECT title FROM tag WHERE track_id=1", [], |r| r
+                .get::<_, String>(0))
+            .unwrap(),
+        "新标题",
+        "前置：库值应是第二次接受后的值"
+    );
+
+    // ② 回退到那一版：来源是 `User` ⇒ 不受按档降级、也不受自动化级别约束。
+    let res = post_json(app, &format!("/api/tracks/1/revert/{version_id}"), "{}").await;
+    assert_eq!(res.status(), StatusCode::OK, "回退必须正常应答");
+    let body = to_bytes(res.into_body(), 64 * 1024).await.unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let reasons: Vec<String> = v["skipped"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|s| s["reason"].as_str().unwrap_or_default().to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(
+        !reasons
+            .iter()
+            .any(|r| r.starts_with("policy:band_degraded:")),
+        "按档降级不覆盖回退（选项 A 文档化的覆盖面）：{reasons:?}"
+    );
+    assert_eq!(
+        v["outcome"], "written",
+        "回退不受按档降级 ⇒ 必须真的写进库（跳过原因：{reasons:?}）"
+    );
+    let title: String = st
+        .db
+        .lock()
+        .unwrap()
+        .query_row("SELECT title FROM tag WHERE track_id=1", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        title, "中标题",
+        "回退必须真的把库值改回那一版快照（不然本用例会因为「什么都没写」而假绿）"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
