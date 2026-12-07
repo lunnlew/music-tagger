@@ -129,6 +129,10 @@ test.describe("Iter 6 [OL-20] 批量刮削分批", () => {
   // #639：前一块写成功、后一块 500 时，界面必须承认「已经写了 K 首」。
   // 只报一句 HTTP 状态会让用户以为什么都没发生，去重跑一遍——而重跑会在
   // append-only 的 tag_version 上再写一份。这里的 K 必须等于真实发出的 patch 数。
+  //
+  // #671：第一批里混入 1 首「无建议」的曲目（真实库里很常见），于是
+  // 「已返回 10 首」≠「已写入 9 首」——只有前者被数进消息就是 #639 要消灭的谎报。
+  // 同一用例顺带钉住「部分写入后列表必须刷新」（catch 里的 invalidateQueries）。
   test("[OL-20:batch-partial-failure] 第 2 批 500 时消息保留已写入数与失败原因", async ({ page, api }) => {
     const dir = `e2e-scrape-partial-${Date.now()}`;
     const root = path.join(MUSIC_DIR, dir);
@@ -148,6 +152,9 @@ test.describe("Iter 6 [OL-20] 批量刮削分批", () => {
 
       let batches = 0;
       const patched: number[] = [];
+      // 第一批的第一首故意不给建议（服务端 `ok:true, proposals: []`）：
+      // 它算「已处理」但不算「已写入」，用来区分 applied 与 processed。
+      let skippedId: number | null = null;
       await page.route("**/api/scrape/batch", async (route) => {
         batches += 1;
         const body = (await route.request().postDataJSON()) as BatchBody;
@@ -159,6 +166,7 @@ test.describe("Iter 6 [OL-20] 批量刮削分批", () => {
           });
           return;
         }
+        skippedId = body.track_ids[0];
         await route.fulfill({
           status: 200,
           contentType: "application/json",
@@ -169,7 +177,10 @@ test.describe("Iter 6 [OL-20] 批量刮削分批", () => {
               ok: true,
               score: 0.95,
               reason: null,
-              proposals: [{ field: "title", from: null, to: `Scraped ${id}`, source: "MusicBrainz" }],
+              proposals:
+                id === skippedId
+                  ? []
+                  : [{ field: "title", from: null, to: `Scraped ${id}`, source: "MusicBrainz" }],
             })),
           }),
         });
@@ -180,19 +191,39 @@ test.describe("Iter 6 [OL-20] 批量刮削分批", () => {
         await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true }) });
       });
 
+      // 列表刷新 oracle：只数 `/api/tracks` 的 GET（列表查询被 invalidate 后会重拉）。
+      // 默认 QueryClient 关掉了 refetchOnWindowFocus、也没有定时重拉，所以
+      // 「失败消息之后又出现一次 GET /api/tracks」只可能来自 catch 里的失效。
+      const trackGets: string[] = [];
+      page.on("request", (req) => {
+        if (req.method() !== "GET") return;
+        if (new URL(req.url()).pathname !== "/api/tracks") return;
+        trackGets.push(req.url());
+      });
+
       await page.addInitScript((id) => localStorage.setItem("mt.library", String(id)), lib.id);
       await page.goto("/library");
       await expectShell(page);
       await tid(page, "select-all").click();
       await expect(tid(page, "library-selected")).toHaveText("12");
+      const getsBeforeRun = trackGets.length;
       await tid(page, "batch-scrape").click();
       await tid(page, "dlg-confirm").click();
 
       const msg = tid(page, "batch-msg");
-      // 失败原因必须在，已写入数也必须在，且数字与真实 patch 数一致（第一批 10 首）。
+      // 失败原因必须在，已写入数也必须在，且数字与真实 patch 数一致。
       await expect(msg).toContainText("批量刮削失败：HTTP 500", { timeout: 30_000 });
-      await expect(msg).toContainText("已刮削 10 首");
-      expect(patched.length, "第一批 10 首的写入必须真的发生，统计才有意义").toBe(10);
+      // K 必须等于真实发出的 patch 数（第一批 10 首里有 1 首无建议 ⇒ 9），
+      // 不是「服务端返回了多少首」。
+      await expect(msg).toContainText("已刮削 9 首");
+      await expect(msg).toContainText("已处理 10 首");
+      expect(patched.length, "9 条有建议的曲目必须真的写入，统计才有意义").toBe(9);
+      expect(skippedId, "第 1 批应有一首无建议的曲目").not.toBeNull();
+      expect(patched, "无建议的曲目不得被算进已写入").not.toContain(skippedId!);
+      // 部分写入已经落库：列表查询必须被重新拉取，否则界面停在失败前的旧数据上。
+      await expect
+        .poll(() => trackGets.length, { timeout: 10_000, message: "失败后应重新拉取曲目列表" })
+        .toBeGreaterThan(getsBeforeRun);
       // 进度条照旧收掉，数字留在消息里。
       await expect(tid(page, "batch-scrape-progress")).toHaveCount(0);
     } finally {
