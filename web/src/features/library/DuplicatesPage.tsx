@@ -337,6 +337,22 @@ export function DuplicatesPage() {
                         reclaim: formatBytes(reclaimableBytes(current)),
                       }, lang)}
                     </div>
+                    {/* #665 选项 1：把指纹数值摆出来（父单 #571 第 5 条「组内对照（指纹）」），
+                        结论式文案不变。完整值放 title，截断规则见 duplicates.ts:shortFingerprint。 */}
+                    {current.fpDisplay && (
+                      <div
+                        className="side-note dup-fp"
+                        data-testid="dup-detail-fp"
+                        title={current.fpFull}
+                      >
+                        {kind === "exact"
+                          ? t("指纹完全相同（确定重复）· 指纹 {fp} · 合计 {size} MB", {
+                              fp: current.fpDisplay,
+                              size: formatBytes(current.total_bytes),
+                            }, lang)
+                          : t("指纹 {fp} · 同一录音", { fp: current.fpDisplay }, lang)}
+                      </div>
+                    )}
                   </div>
 
                   <div className="dup-group" data-testid="dup-member-list">

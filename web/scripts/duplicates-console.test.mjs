@@ -13,6 +13,7 @@ import {
   keepMember,
   keysToIgnore,
   reclaimableBytes,
+  shortFingerprint,
 } from "../src/features/library/duplicates.ts";
 
 /**
@@ -181,6 +182,20 @@ test("#571 「已忽略 N 组」入口只在真的有忽略项时出现", () => 
   assert.equal(ignoredEntryVisible(-1), false, "负数不是有效计数");
   assert.equal(ignoredEntryVisible(Number.NaN), false);
   assert.equal(ignoredEntryVisible(3), true, "标过 3 组就要说出来并给回头路");
+});
+
+test("#665 指纹展示串：短指纹原样，Chromaprint 截断到 16 字符并留省略号", () => {
+  assert.equal(shortFingerprint("c:0123456789abcdef"), "c:0123456789abcdef", "内容指纹本来就短");
+  assert.equal(shortFingerprint("a:fedcba9876543210"), "a:fedcba9876543210", "AcoustID 同理");
+  assert.equal(
+    shortFingerprint("cp:ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"),
+    "cp:ABCDEFGHIJKLMNOP…",
+    "Chromaprint 有几百字符，只留前缀 + 16 个",
+  );
+  assert.equal(shortFingerprint(""), "", "空串不显示");
+  assert.equal(shortFingerprint(undefined), "", "旧后端没这个字段时不能显示成 undefined");
+  assert.equal(shortFingerprint("  c:0123456789abcdef  "), "c:0123456789abcdef", "前后空白要吃掉");
+  assert.equal(shortFingerprint("0123456789abcdef0123456789"), "0123456789abcdef…", "没有前缀也照样截断");
 });
 
 test("#571 「恢复全部」在忙碌/无忽略项时不可点；只读挂载不影响（只动偏好键）", () => {

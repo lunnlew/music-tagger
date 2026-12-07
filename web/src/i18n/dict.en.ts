@@ -2075,4 +2075,5 @@ Object.assign(EN, {
   "其它": "Other",
   "L3 批量写": "L3 batch write",
   "当前离线": "Offline",
+  "指纹 {fp} · 同一录音": "Fingerprint {fp} · same recording",
 });
