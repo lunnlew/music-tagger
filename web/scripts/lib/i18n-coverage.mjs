@@ -101,15 +101,119 @@ export const HANS_CHARS_MISSED_BY_ZHCONV = new Map([
 ]);
 
 /**
+ * 语境例外：这些词里的「里 / 后」**繁简同形**，报出来是假阳性（#638）。
+ *
+ * 为什么必须按词判、不能按字判：`里` 与 `后` 都是**语境相关**的字——
+ * `公里`/`里程`/`里拉` 里的「里」和 `皇后`/`影后` 里的「后」在繁体里原样保留，
+ * 而 `表格里`/`三天后` 里的同字必须转成 `裡`/`後`。按字判的结果是守卫**主动教人
+ * 把对的字改错**：`公里` → `公裡`、`皇后` → `皇後`（实测 zhconv 对这些词是定点，
+ * 也就是说「正确写法」恰恰会被报红）。
+ *
+ * 例外表按**词**列，且只在「该字这次出现落在例外词里」时才放过；
+ * 同一条文本里若还有别的「里/后」不在例外词里，照样报（`公里 表格里` 仍要报）。
+ *
+ * `天后` **故意不在表里**：`三天后` 里含有「天后」子串，放行它会把
+ * `3 天后`（必须报）一起放过。`天后宮`（皇后居所）才是例外。
+ */
+export const HANS_CHAR_CONTEXT_EXCEPTIONS = new Map([
+  [
+    "里",
+    ["公里", "里程", "英里", "萬里", "千里", "鄰里", "故里", "里拉", "華里"],
+  ],
+  ["后", ["皇后", "太后", "影后", "歌后", "王后", "后妃", "天后宮", "后冠"]],
+]);
+
+/**
+ * 例外词**右侧**允许紧跟的词头：只有这些才说明「后」其实是方位语义。
+ *
+ * 为什么需要（验证残余 3）：例外词是子串匹配，`國王后面` / `王后面` / `影后面`
+ * 里「后」后面紧跟方位词「面」，语义是「…的后方」，那个「后」要转成「後」；
+ * 子串匹配却把它当成 `王后` 这个整词放过，方位「後」被静默豁免。
+ *
+ * `后` 单独成词或句末（`皇后。`）右侧不是这些字 ⇒ 照旧豁免。
+ */
+const HOU_WORD_SUFFIX_STARTERS = ["面", "方", "边", "邊", "头", "頭", "身"];
+
+/**
+ * 「天后」是**条件例外**：`N 天后`（三天后 / 3 天后 / `{n} 天后` / `N 天后`）里的「后」
+ * 是「後」，而 `天后` / `歌后` 里的「后」是皇后那个「后」，繁体原样保留。
+ *
+ * 判据：看「天」**紧邻的左侧**（`\s*$` 锚点），不看整段前缀 ——
+ * 扫整段会把 `80 年代的天后`、`2003 年的天后` 里那个**独立词**误判成时长语义，
+ * 报错文案就会写「天后→天後」，正是本单要消灭的「教人改错」那一类（验证残余 2）。
+ *
+ * 数量词既可能是数字（`3 `）、中文数字（`三`）、插值占位符（`{n}` / `%d`，
+ * 见 i18n 的 `{n}` 约定），也可能是文字量词（`N ` / `數` / `若干`）——
+ * 只认前两类会把这些写法里的「後」静默放过（验证残余 1）。
+ *
+ * 不能把「天后」整词放进例外表：`三天后` 里含有「天后」子串，
+ * 整词放行会把必须转的「3 天后」一起放过（#638）。
+ *
+ * @param {string} text 全文
+ * @param {number} index 「后」的下标
+ * @returns {boolean} 该「后」是不是时长语义（要转）
+ */
+function isDurationTianHou(text, index) {
+  const before = text.slice(0, Math.max(0, index - 1));
+  // 数量词 + 空白，且必须**紧邻**「天」：`\s*$` 是承重的那一半，
+  // 去掉它 `80 年代的天后` 就会被误判（变异实测：去掉后本组用例红）。
+  return /(\d|[一二三四五六七八九十百千万萬两兩]|\{[a-zA-Z_$][\w$]*\}|%[ds]|[Nn]|數|数|若干)\s*$/.test(
+    before,
+  );
+}
+
+/**
+ * 文本里第 `index` 个 `hans` 字，是不是落在某个语境例外词里。
+ *
+ * @param {string} text 全文
+ * @param {string} hans 简体字
+ * @param {number} index 该字在全文里的下标
+ * @returns {boolean}
+ */
+function inExemptWord(text, hans, index) {
+  for (const word of HANS_CHAR_CONTEXT_EXCEPTIONS.get(hans) ?? []) {
+    for (let from = 0; ; ) {
+      const at = text.indexOf(word, from);
+      if (at < 0) break;
+      if (index >= at && index < at + word.length) {
+        // 「后」恰在例外词尾、且后面紧跟方位词头 ⇒ 同形异义（「…的后方/后面」），
+        // 那个「后」要转「後」。子串匹配会把它当整词放过，方位「後」被静默豁免。
+        if (
+          hans === "后" &&
+          index === at + word.length - 1 &&
+          HOU_WORD_SUFFIX_STARTERS.includes(text.charAt(index + 1))
+        ) {
+          break;
+        }
+        return true;
+      }
+      from = at + 1;
+    }
+  }
+  if (hans === "后" && text.startsWith("天后", index - 1)) {
+    return !isDurationTianHou(text, index);
+  }
+  return false;
+}
+
+/**
  * 判一条译文里有没有 zhconv 抓不到的简体字形。
+ *
+ * 按**出现位置**判（#638）：同一个字在不同语境下该不该转是不一样的
+ * （`公里` 的「里」不用转、`表格里` 的「里」要转）。
  *
  * @param {string} value 译文
  * @returns {{ char: string, shouldBe: string }[]} 命中的字与应有的繁体形
  */
 export function residualSimplifiedChars(value) {
+  const text = String(value);
   const hits = [];
   for (const [hans, hant] of HANS_CHARS_MISSED_BY_ZHCONV) {
-    if (String(value).includes(hans)) hits.push({ char: hans, shouldBe: hant });
+    for (let i = text.indexOf(hans); i >= 0; i = text.indexOf(hans, i + 1)) {
+      if (inExemptWord(text, hans, i)) continue;
+      hits.push({ char: hans, shouldBe: hant });
+      break; // 同一个字只报一次（与旧实现的 `includes` 口径一致）
+    }
   }
   return hits;
 }
@@ -127,6 +231,8 @@ export function residualSimplifiedChars(value) {
  *
  * 2. **逐字兜底**：zhconv 的词级规则会放过 `里`/`后` 这类字（见
  *    `HANS_CHARS_MISSED_BY_ZHCONV` 的说明）。只做第 1 步，`庫里` 会被判成繁体。
+ *    这一步按**词**判语境（`HANS_CHAR_CONTEXT_EXCEPTIONS`）：`公里`/`皇后` 这类
+ *    繁简同形的词不报，`表格里`/`3 天后` 这类要转的照报（#638）。
  *
  * @param {string} value 词典译文
  * @param {(text: string) => string} toHant 转繁体字形的函数（`zhconv(text, "zh-Hant")`）

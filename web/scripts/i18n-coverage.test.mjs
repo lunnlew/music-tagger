@@ -90,6 +90,73 @@ test("zhconv 词级规则放过的字形也判为简体（库裡 / 天後）", (
   assert.equal(isTraditional("周杰倫 · 2003 · 11 首", toHant), true);
 });
 
+test("语境相关的「里/后」按词判，不报假阳性（#638）", () => {
+  // 「里」「后」是语境相关的字：这些词里繁简同形，报出来等于**教人把对的字改错**
+  // （`公里` → `公裡`、`皇后` → `皇後`）。实测 zhconv 对它们是定点，
+  // 也就是说「正确写法」恰恰会被旧的逐字表判红。
+  for (const word of [
+    "公里",
+    "里程",
+    "英里",
+    "萬里",
+    "千里",
+    "鄰里",
+    "故里",
+    "里拉",
+    "華里",
+  ]) {
+    assert.equal(isTraditional(word, toHant), true, `${word} 繁简同形，不该被判为简体`);
+  }
+  for (const word of ["皇后", "太后", "影后", "歌后", "王后", "后妃", "天后宮", "后冠"]) {
+    assert.equal(isTraditional(word, toHant), true, `${word} 繁简同形，不该被判为简体`);
+  }
+  // 方向性反例：「海里」不是例外词。它是「海里/海裡」两读的词 ——
+  // 「一海里」（长度单位）繁简同形，但「在海里游泳」「海里的魚」里是方位「裡」，
+  // 必须转。既然同一个词两读，按词放行就会**静默放过方位语义**（正是本单要修的
+  // 那类缺陷），所以宁可让它报警、由人来判，也不把它加进例外表。
+  assert.equal(isTraditional("海里", toHant), false, "海里 两读，不得静默放行");
+  assert.equal(isTraditional("在海里游泳", toHant), false, "在海里 是方位「裡」，必须报");
+  assert.equal(isTraditional("海里的魚", toHant), false, "海里的 是方位「裡」，必须报");
+  assert.equal(isTraditional("庫里", toHant), false, "庫里 的「里」要转");
+  assert.equal(isTraditional("表格里", toHant), false, "表格里 的「里」要转");
+  assert.equal(isTraditional("3 天后", toHant), false, "3 天后 的「后」要转");
+  assert.equal(isTraditional("删除的文件 {n} 天后自动清理", toHant), false);
+
+  // 同一段文本里既有例外词、也有真要转的同字 ⇒ 仍然要报
+  assert.equal(isTraditional("公里 表格里", toHant), false);
+  assert.deepEqual(residualSimplifiedChars("公里 表格里"), [{ char: "里", shouldBe: "裡" }]);
+  assert.deepEqual(residualSimplifiedChars("公里"), []);
+
+  // 「天后」是条件例外：独立词（皇后那个「后」）不转，时长语义（N 天后）要转。
+  assert.equal(isTraditional("天后", toHant), true, "天后 的「后」不转");
+  assert.equal(isTraditional("歌后", toHant), true, "歌后 的「后」不转");
+  assert.equal(isTraditional("三天后", toHant), false, "三天后 的「后」要转");
+  assert.equal(isTraditional("3 天后", toHant), false, "3 天后 的「后」要转");
+  assert.equal(isTraditional("天后宮", toHant), true);
+
+  // 时长判据不能只认阿拉伯数字/中文数字（验证残余 1）：
+  // 占位符与文字量词同样是「N 天后」，漏掉就把要转的「後」静默放过。
+  for (const s of ["{n} 天后", "N 天后", "%d 天后", "數天后", "若干天后"]) {
+    assert.equal(isTraditional(s, toHant), false, `${s} 是时长语义，必须报`);
+  }
+  // 也不能扫整段前缀（验证残余 2）：句中**别处**有数字，不代表这个「天后」是时长。
+  // 误报的后果正是本单要消灭的那类 —— 报错文案会写「天后→天後」，教人改错。
+  for (const s of ["80 年代的天后", "2003 年的天后", "第 3 名的天后"]) {
+    assert.equal(isTraditional(s, toHant), true, `${s} 的「天后」是独立词，不该报`);
+  }
+
+  // 例外词是子串匹配时，词尾紧跟方位词头会吞掉真缺陷（验证残余 3）：
+  // `王后面` 是「…的后方」，那个「后」要转。
+  for (const s of ["國王后面", "王后面", "影后面", "歌后面"]) {
+    assert.equal(isTraditional(s, toHant), false, `${s} 的「后」是方位语义，必须报`);
+  }
+  // 但 `后` 后面不是方位词头时仍照旧豁免
+  assert.equal(isTraditional("皇后。", toHant), true);
+  // 注意用繁体「與」：这条测的是「后」的豁免，别让别的字的简体混进来
+  // （`皇后与太后` 会因「与」未转而判 false —— 那是守卫的正确行为，不是「后」的问题）。
+  assert.equal(isTraditional("皇后與太后", toHant), true);
+});
+
 test("非繁体条目按整本词典扫，不看键有没有被用到", () => {
   assert.deepEqual(residualSimplifiedChars("庫裡"), []);
   assert.deepEqual(residualSimplifiedChars("庫里"), [{ char: "里", shouldBe: "裡" }]);
