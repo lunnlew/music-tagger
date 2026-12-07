@@ -1273,6 +1273,14 @@ export interface ScrapeProposalItem {
    * 否则老数据会在界面上凭空长出七个「没有可比信息」的维度。
    */
   known?: Record<string, boolean> | null;
+  /**
+   * 七维逐字段置信度（#706 / 父单 #7 AC1）：`0–1` 的字面相似度，键与 `known` 同一套。
+   * 未知维是 `null`，**不是 0.5 的中性占位**（那样「缺值」会被读成「一半像」）。
+   *
+   * `null`/缺省 = 旧记录（那一轮没记置信度）→ 界面退回「有／没有可比信息」的文案，
+   * 不要拿 `known` 的布尔掩码去编分数。
+   */
+  field_confidence?: Record<string, number | null> | null;
   /** 风险分（越大越该先看）：低置信 + 覆盖已有值 + 文本源 = 更危险 */
   risk?: number;
   /** 优先级标签 P0（最急）… P3 */

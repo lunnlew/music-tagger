@@ -1705,7 +1705,7 @@ async fn proposals_endpoint_returns_signals_for_new_and_legacy_payloads() {
         conn.execute(
             "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
              VALUES (1, 'pending', 0.94, ?1, 0)",
-            params![r#"{"ok":false,"proposals":[{"field":"title","from":"旧值","to":"晴天"}],"margin":0.12,"ambiguous":true,"top_score":0.94,"second_score":0.82,"known":{"title":true,"artist":false,"album":false,"duration":false,"track":false,"trust":true,"year":false}}"#],
+            params![r#"{"ok":false,"proposals":[{"field":"title","from":"旧值","to":"晴天"}],"margin":0.12,"ambiguous":true,"top_score":0.94,"second_score":0.82,"known":{"title":true,"artist":false,"album":false,"duration":false,"track":false,"trust":true,"year":false},"field_confidence":{"title":0.91,"artist":null,"album":null,"duration":null,"track":null,"trust":0.7,"year":null}}"#],
         )
         .unwrap();
         conn.execute(
@@ -1760,6 +1760,24 @@ async fn proposals_endpoint_returns_signals_for_new_and_legacy_payloads() {
     assert!(
         legacy.get("known").unwrap().is_null(),
         "旧 payload 的 known 必须为 null（未知），不能是七维 false：{legacy}"
+    );
+    // #7 AC1/AC3：逐字段置信度也要在 item 级透传，界面才能画出「有多像」。
+    // 钉两个方向：已知维是真实数字（0.91 不能变成 1 或 0），未知维仍是 null
+    // ——若有人把它改写成布尔掩码或填 0.5 中性占位，这里红。
+    let conf = new
+        .get("field_confidence")
+        .and_then(|v| v.as_object())
+        .unwrap_or_else(|| panic!("新 payload 的 item 必须带 field_confidence：{new}"));
+    assert_eq!(conf.len(), 7, "field_confidence 必须是七维：{new}");
+    assert_eq!(conf["title"].as_f64(), Some(0.91));
+    assert_eq!(conf["trust"].as_f64(), Some(0.7));
+    assert!(
+        conf["artist"].is_null(),
+        "known=false 的维度在 field_confidence 里也必须是 null，不能填中性占位：{new}"
+    );
+    assert!(
+        legacy.get("field_confidence").unwrap().is_null(),
+        "旧 payload 的 field_confidence 必须为 null，界面退回掩码文案：{legacy}"
     );
     let _ = std::fs::remove_dir_all(d);
 }

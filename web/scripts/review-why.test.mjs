@@ -109,3 +109,86 @@ test("只有 known 没有 margin（或反过来）时仍然渲染，不因为一
     /review-known-title/,
   );
 });
+
+/* ---------- #706 / 父单 #7 AC3：逐字段置信度（「有多像」） ---------- */
+
+const allConf = (over = {}) => ({
+  title: 0.91,
+  artist: 0.62,
+  album: 0.5,
+  duration: 0.87,
+  track: 0.4,
+  trust: 0.7,
+  year: 0.33,
+  ...over,
+});
+
+test("有置信度时把「有多像」按百分比摆出来，而不是只写「有可比信息」", () => {
+  const html = render({
+    margin: null,
+    known: allKnown(),
+    fieldConfidence: allConf(),
+    sourceCount: 1,
+  });
+  const title = rowFor(html, "title");
+  assert.match(title, /相似度 91%/);
+  assert.doesNotMatch(title, /有可比信息/);
+  assert.match(rowFor(html, "duration"), /相似度 87%/);
+});
+
+test("置信度里的 null 维仍是「没有可比信息」，不能被写成 0%", () => {
+  const html = render({
+    margin: null,
+    known: { ...allKnown(), album: false },
+    fieldConfidence: allConf({ album: null }),
+    sourceCount: 1,
+  });
+  const album = rowFor(html, "album");
+  assert.match(album, /没有可比信息/);
+  assert.match(album, /opacity:0\.45/);
+  assert.doesNotMatch(album, /相似度/);
+});
+
+/** 0 是真实结论「完全不像」，掉进 `if (confidence)` 这类 falsy 判断就会变成缺值。 */
+test("置信度 0 是真实值：渲染「相似度 0%」，不能说成没有可比信息", () => {
+  const html = render({
+    margin: null,
+    known: allKnown(),
+    fieldConfidence: allConf({ year: 0 }),
+    sourceCount: 1,
+  });
+  const year = rowFor(html, "year");
+  assert.match(year, /相似度 0%/);
+  assert.doesNotMatch(year, /没有可比信息/);
+});
+
+/** #706 之前的老 payload：只有掩码没有数字。退回文案，不能凭空造分数。 */
+test("老 payload（有 known 无 field_confidence）退回「有可比信息」，且不出现百分比说明", () => {
+  const html = render({ margin: null, known: allKnown(), sourceCount: 1 });
+  assert.match(rowFor(html, "title"), /有可比信息/);
+  assert.doesNotMatch(html, /相似度/);
+  assert.doesNotMatch(html, /review-drawer-confidence-note/);
+});
+
+/** 反过来：没有掩码但有置信度时，整块仍要出现（否则新数据在旧后端组合下静默丢失）。 */
+test("只有 field_confidence 没有 known 时 still 渲染百分比", () => {
+  const html = render({
+    margin: null,
+    known: null,
+    fieldConfidence: allConf(),
+    sourceCount: 1,
+  });
+  assert.match(html, /review-drawer-why/);
+  assert.match(rowFor(html, "title"), /相似度 91%/);
+});
+
+test("有数字时补一句「不是这条建议对的概率」，防止把相似度读成置信度", () => {
+  const html = render({
+    margin: null,
+    known: allKnown(),
+    fieldConfidence: allConf(),
+    sourceCount: 1,
+  });
+  assert.match(html, /data-testid="review-drawer-confidence-note"/);
+  assert.match(html, /不是「这条建议对的概率」/);
+});
