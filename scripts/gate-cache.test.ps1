@@ -486,6 +486,41 @@ Test-That 'a STAGED rename followed by a working-tree edit (RM) of a file under 
     }
 }
 
+# #696：`.tmp/`（目录）这一族的 ` M`（**已跟踪**文件被改）是同一族剩下的空格。
+# #660 钉住了 `.tmp-*` 与 `artifacts/` 的 ` M`，PR #685 钉住了 `.tmp/` 的 `R `/`RM`，
+# 但 `.tmp/` 的 ` M` 没有用例。验证会话实测的反例：把放行判据放宽成
+# 「`.tmp/` 下的 ` M` 也算未跟踪」后，` M .tmp/tracked.md` 的 `show.dirty` 由 true 变 false，
+# 而当时的 117 项仍全绿 —— 缓存会拿上一次 commit 的结论放行一个正在被改的文件。
+Test-That 'a modified TRACKED file under .tmp/ makes the tree dirty (#696)' {
+    Invoke-Git @('checkout', '--', 'a.txt')
+    Invoke-Git @('clean', '-fd', '-e', 'artifacts')
+    $dir = Join-Path $sandbox '.tmp'
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    $p = Join-Path $dir 'tracked.md'
+    [System.IO.File]::WriteAllText($p, 'v1', (New-Object System.Text.UTF8Encoding($false)))
+    $null = Invoke-Git @('add', '-f', '.tmp/tracked.md')
+    $null = Invoke-Git @('commit', '-q', '-m', 'track a .tmp file')
+    try {
+        # 干净树上先证明能命中：否则下面的「不得命中」证明不了任何事
+        $r1 = Run @('-Action', 'run', '-Name', 'tmpdir-modified', '-Command', 'cmd /c exit 0')
+        Assert-Equal 'ran' ($r1.text | ConvertFrom-Json).state 'first run executes'
+        $r2 = Run @('-Action', 'run', '-Name', 'tmpdir-modified', '-Command', 'cmd /c exit 0')
+        Assert-Equal 'cache-hit' ($r2.text | ConvertFrom-Json).state 'a clean tree does cache (baseline)'
+        # 已跟踪文件被改 => porcelain " M .tmp/tracked.md"
+        [System.IO.File]::WriteAllText($p, 'v2', (New-Object System.Text.UTF8Encoding($false)))
+        $r3 = Run @('-Action', 'run', '-Name', 'tmpdir-modified', '-Command', 'cmd /c exit 0')
+        Assert-Equal 'ran' ($r3.text | ConvertFrom-Json).state 'a modified TRACKED file under .tmp/ is a real change and must NOT reuse the cache'
+        $show = (Run @('-Action', 'show')).text | ConvertFrom-Json
+        Assert-Equal $true $show.dirty 'show must report dirty for a modified tracked file under .tmp/'
+    }
+    finally {
+        $null = Invoke-Git @('reset', '-q', '--hard', 'HEAD')
+        $null = Invoke-Git @('rm', '-q', '-f', '.tmp/tracked.md')
+        $null = Invoke-Git @('commit', '-q', '-m', 'drop the tracked .tmp file')
+        Remove-Item -LiteralPath $dir -Force -ErrorAction SilentlyContinue
+    }
+}
+
 # #685 R2：`artifacts/` 这一族还差 `AM`（暂存新增后编辑）与 `RM`（暂存改名后编辑）。
 # `artifacts/` 是本脚本自己的缓存目录，正常只会以 `??` 出现 ⇒ 放行；
 # 但一旦被 `git add -f` 暂存过，状态码就变成 `A `/`AM`/`R `/`RM` ⇒ 是真实改动，必须算脏。
