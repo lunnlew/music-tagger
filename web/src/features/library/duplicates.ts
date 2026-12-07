@@ -1,3 +1,5 @@
+import type { Lang } from "../../i18n";
+
 /**
  * 重复文件控制台的纯逻辑（#491）。
  *
@@ -122,6 +124,56 @@ export function reclaimableBytes(g: DupGroupLike): number {
   const keep = keepMember(g);
   if (!keep) return 0;
   return groupMembers(g).reduce((n, m) => n + (m.track_id === keep.track_id ? 0 : m.file_size), 0);
+}
+
+/**
+ * 指纹那一行的译者签名（与 `i18n` 的 `t(key, vars, lang)` 同形，第三个参数强制语言）。
+ *
+ * **注入而不是直接 import `t`**：本文件被 `web/scripts/*.test.mjs` 用 node 直接加载，
+ * 而 `i18n/index.ts` 用的是无扩展名相对导入（`./dict.en`），node 的 ESM 解析器
+ * 解析不到 —— 一旦在这里 `import { t } from "../../i18n"`，`duplicates-console`
+ * / `duplicates-fingerprint` / `duplicates-same-path` 三个既有用例会全部
+ * `ERR_MODULE_NOT_FOUND`。注入同时让三语都能在 `node:test` 里被真的断言。
+ *
+ * 语言标识用 `import type` 取 `Lang`：类型导入在编译/擦除后不产生 `require`，
+ * 所以 node 直接加载本文件时不受影响，值域又不必手抄一份。
+ */
+export type FingerprintTranslate = (
+  key: string,
+  vars: Record<string, string | number>,
+  lang: Lang,
+) => string;
+
+/**
+ * 指纹那一行到底显示什么（#734 / 父单 #665）。
+ *
+ * 这段文案原先内联在 `DuplicatesPage.tsx` 的 JSX 里，于是**最终渲染串零覆盖**：
+ * 验证轮 2 的两个反例都存活 —— 把指纹块改成永不渲染、或把 `size` 传成原始字节
+ * （界面显示「合计 3145728」），14 条既有断言全绿。抽成函数后，三语输出、
+ * 「不含 `MB MB`」「不含未替换的 `{fp}` / `{size}`」「`size` 走 `formatBytes`」
+ * 都能在同一层钉住，组件只负责 `<div>` 外壳。
+ *
+ * 返回空串 = 这一组没有可展示的指纹（疑似重复档），组件据此**不渲染**那一行；
+ * 保留空串而不是让组件自己判空，是为了让「不渲染」这个行为可被断言。
+ */
+export function fingerprintLine(
+  kind: DupKind,
+  g: DupGroupLike,
+  lang: Lang,
+  t: FingerprintTranslate,
+): string {
+  const fp = g.fpDisplay ?? shortFingerprint(g.fp);
+  if (!fp) return "";
+  // 只有 exact 档是「指纹完全相同（确定重复）」；acoustic 档是「同一录音」。
+  // meta 档没有指纹（`fp` 缺省），上面那行 `if (!fp)` 已经返回空串。
+  if (kind === "exact") {
+    return t(
+      "指纹完全相同（确定重复）· 指纹 {fp} · 合计 {size}",
+      { fp, size: formatBytes(g.total_bytes) },
+      lang,
+    );
+  }
+  return t("指纹 {fp} · 同一录音", { fp }, lang);
 }
 
 /** 人类可读的体积：B / KB / MB / GB，保留一位小数（0 字节显示 `0 B`）。 */

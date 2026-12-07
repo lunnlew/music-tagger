@@ -11,6 +11,7 @@ import {
   baseName,
   buildBuckets,
   filterGroups,
+  fingerprintLine,
   formatBytes,
   groupLabel,
   groupMembers,
@@ -67,6 +68,9 @@ export function DuplicatesPage() {
   // #746：成员明细可能缺失（桌面端 web/dist 与 mt-server.exe 版本错位时服务端不发 members），
   // 差异块按「不够两条 / 同一文件 / 正常两版」分流，不要拿空数组去取 [0]/[1]。
   const pair = current ? pairComparison(current) : null;
+  // #734：指纹那一行的文案由 `fingerprintLine` 出（三语可单测），组件只挂外壳。
+  // 返回空串时整块不渲染 —— 「疑似重复」档没有指纹，不该出现空行。
+  const fpLine = current ? fingerprintLine(kind, current, lang, t) : "";
 
   const KIND_LABEL: Record<DupKind, string> = {
     exact: t("确定重复", lang),
@@ -343,18 +347,13 @@ export function DuplicatesPage() {
                     </div>
                     {/* #665 选项 1：把指纹数值摆出来（父单 #571 第 5 条「组内对照（指纹）」），
                         结论式文案不变。完整值放 title，截断规则见 duplicates.ts:shortFingerprint。 */}
-                    {current.fpDisplay && (
+                    {fpLine && (
                       <div
                         className="side-note dup-fp"
                         data-testid="dup-detail-fp"
                         title={current.fpFull}
                       >
-                        {kind === "exact"
-                          ? t("指纹完全相同（确定重复）· 指纹 {fp} · 合计 {size}", {
-                              fp: current.fpDisplay,
-                              size: formatBytes(current.total_bytes),
-                            }, lang)
-                          : t("指纹 {fp} · 同一录音", { fp: current.fpDisplay }, lang)}
+                        {fpLine}
                       </div>
                     )}
                   </div>
