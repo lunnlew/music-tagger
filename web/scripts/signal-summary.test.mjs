@@ -111,3 +111,41 @@ test("旧记录缺 conflict_alternatives 键时按「没有冲突」处理，不
   };
   assert.deepEqual(signalSummary(item), { sourceCount: 1, conflictCount: 0 });
 });
+
+/**
+ * #688 R2（维护者 2026-12-07 21:10 裁决「非文件元数据就不应该写盘」= 选项 A）：
+ * `evidence` 是**来源信号**、不是文件元数据 ⇒ 不进写盘口径 ⇒ 也不进「来源口径」。
+ *
+ * 后端形状（`crates/mt-server/src/routes/scrape.rs`）：`evidence` 是**提案条目顶层**的
+ * 一组 `FieldCandidate`（每个带 `source`），与 `proposals` **平级**；`proposals[]` 的
+ * 字段级候选（`musicbrainz::Proposal`）**没有** evidence 字段。写盘口从不读它 ——
+ * 后端有刻意守卫 `evidence_reaches_payload_only_and_never_the_write_path`。
+ *
+ * 钉的是**行为**：把 evidence 摆进条目，报出来的来源数仍只由
+ * `proposals[].source` / `alternatives[].source` / `conflict_alternatives[].source` 决定。
+ * 若哪天有人把 evidence 并进来源集合（#688 的选项 B），这条必红。
+ */
+test("evidence 不进来源口径：条目顶层带了别的源，来源数也不变", () => {
+  const itemWithEvidence = {
+    proposals: [
+      {
+        field: "title",
+        from: "晴天",
+        to: "晴天 (Live)",
+        source: "musicbrainz",
+        script_only: false,
+        conflict_alternatives: [],
+      },
+    ],
+    // 与后端 `ProposeOutcome.evidence`（`crates/mt-server/src/routes/scrape.rs`）同形：
+    // 提案条目**顶层**的一组候选，各带 source。
+    // ⚠️ 今天 `GET /api/scrape/proposals` 显式列键、**不含** evidence，前端
+    // `ScrapeProposalItem` 也没有这个字段 ⇒ 这条断言是**契约测试**：钉住
+    // 「就算 evidence 真送到前端，也不许被算成来源」。
+    evidence: [
+      { field: "title", source: "acoustid" },
+      { field: "title", source: "qq" },
+    ],
+  };
+  assert.deepEqual(signalSummary(itemWithEvidence), { sourceCount: 1, conflictCount: 0 });
+});
