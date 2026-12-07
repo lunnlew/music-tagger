@@ -434,6 +434,24 @@ mod tests {
             targets.contains(&"2".to_string()),
             "未过期的锁必须仍然列出：{targets:?}"
         );
+
+        // **#646 R2**：前端（`LocksDrawer` / `client.ts`）调 `/api/locks` 时**始终**带
+        // `?library_id=`，所以真实调用路径恰好是带过滤那条 —— 不带它的断言钉不住任何东西。
+        // 变异方向：让过期过滤只在「无 library_id」时生效 ⇒ 下面这组立刻红。
+        let json = list_locks(&st, "?library_id=1").await;
+        let items = json["items"].as_array().expect("items 数组");
+        let targets: Vec<String> = items
+            .iter()
+            .map(|v| v["target_key"].as_str().unwrap_or("").to_string())
+            .collect();
+        assert!(
+            !targets.contains(&"1".to_string()),
+            "按库过滤时已过期的锁同样不该列出：{targets:?}"
+        );
+        assert!(
+            targets.contains(&"2".to_string()),
+            "按库过滤时未过期的锁必须仍然列出：{targets:?}"
+        );
     }
 
     /// #641 的反面：`expires_at IS NULL` 是「永久锁」，永远不该被过滤掉。

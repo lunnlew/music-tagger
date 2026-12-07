@@ -2489,6 +2489,176 @@ async fn library_counts_exclude_expired_locks() {
     let _ = std::fs::remove_dir_all(d);
 }
 
+/// **#646 R3**：`counts.locked` 的「永久锁仍计入」对照组。
+///
+/// `/api/locks` 侧有 `lock_list_keeps_locks_without_expiry` 钉住 `expires_at IS NULL`，
+/// counts 侧一直没有同形用例 —— 删掉 `OR l.expires_at IS NULL` 分支，
+/// `library_counts_exclude_expired_locks` 照样全绿（它只有一条过期 + 一条有效）。
+///
+/// 变异方向：去掉 `OR l.expires_at IS NULL` ⇒ 永久锁不算「已锁定」⇒ `locked` 变成 **0** ⇒ 用例红。
+#[tokio::test]
+async fn library_counts_keep_locks_without_expiry() {
+    let d = tmp("counts-lock-permanent");
+    // counts 有 3 秒缓存，用一个冷门的库 id，别撞上别的用例
+    let lib = 909_912i64;
+    let st = state(&d, Auth::new(None, None, true));
+    {
+        let conn = st.db.lock().unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (?1, 'L', '/m')",
+            params![lib],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO track (id, library_id, rel_path, path_key)
+             VALUES (11, ?1, 'a.flac', 'a.flac'), (12, ?1, 'b.flac', 'b.flac')",
+            params![lib],
+        )
+        .unwrap();
+        // 曲目 11：永久锁（expires_at IS NULL）—— 必须计入
+        conn.execute(
+            "INSERT INTO lock (kind, effect, scope, target_key, owner)
+             VALUES ('business', 'readonly', 'track', '11', 'ui')",
+            [],
+        )
+        .unwrap();
+        // 曲目 12：已过期 —— 不该计入（对照组，防止「全都算」也能绿）
+        conn.execute(
+            "INSERT INTO lock (kind, effect, scope, target_key, owner, expires_at)
+             VALUES ('business', 'readonly', 'track', '12', 'ui', ?1)",
+            params![crate::locks::now_ms() - 60_000],
+        )
+        .unwrap();
+    }
+    let app = crate::routes::build(st);
+    let res = app
+        .oneshot(
+            HttpRequest::get(format!("/api/libraries/{lib}/counts"))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = body_json(res).await;
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        v["locked"], 1,
+        "永久锁（expires_at IS NULL）必须计入「已锁定」，过期锁不计入：{body}"
+    );
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// **#646 R1**：`smart=locked` 筛选只认**当前生效**的曲目锁。
+///
+/// 这是 #641（PR #645）同一根因的**第三处**：`lock.expires_at` 是**毫秒**，
+/// 这里以前写 `l.expires_at > unixepoch()`（秒）—— 毫秒数永远大于秒数 ⇒ 判据恒真
+/// ⇒ 点「已锁定」筛选桶会看到 TTL 都已到期的曲目。
+///
+/// 三行锁分别覆盖三种口径：过期（不返回）、有效（返回）、永久（返回）。
+///
+/// 变异方向一：`{now_ms}` 换回 `unixepoch()` ⇒ 过期那条也返回 ⇒ 用例红。
+/// 变异方向二：去掉 `OR l.expires_at IS NULL` ⇒ 永久锁那条不返回 ⇒ 用例红。
+/// 变异方向三：判据改成「有 `library_id` 用毫秒、无 `library_id` 用 `unixepoch`」
+///             ⇒ 跨库那次查询返回过期曲目 ⇒ 用例红。
+#[tokio::test]
+async fn track_smart_locked_filter_excludes_expired_locks() {
+    let d = tmp("smart-locked-ttl");
+    let st = state(&d, Auth::new(None, None, true));
+    {
+        let conn = st.db.lock().unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/m')",
+            [],
+        )
+        .unwrap();
+        for (id, rel) in [(1, "a.flac"), (2, "b.flac"), (3, "c.flac")] {
+            conn.execute(
+                "INSERT INTO track (id, library_id, rel_path, path_key) VALUES (?1, 1, ?2, ?2)",
+                params![id, rel],
+            )
+            .unwrap();
+        }
+        // 1：已过期（一分钟前到期）。真实量级的毫秒值，否则秒/毫秒搞反也照样被过滤。
+        conn.execute(
+            "INSERT INTO lock (kind, effect, scope, target_key, owner, expires_at)
+             VALUES ('business', 'readonly', 'track', '1', 'ui', ?1)",
+            params![crate::locks::now_ms() - 60_000],
+        )
+        .unwrap();
+        // 2：仍有效（一小时后到期）
+        conn.execute(
+            "INSERT INTO lock (kind, effect, scope, target_key, owner, expires_at)
+             VALUES ('business', 'readonly', 'track', '2', 'ui', ?1)",
+            params![crate::locks::now_ms() + 3_600_000],
+        )
+        .unwrap();
+        // 3：永久锁，永远算「已锁定」
+        conn.execute(
+            "INSERT INTO lock (kind, effect, scope, target_key, owner)
+             VALUES ('business', 'readonly', 'track', '3', 'ui')",
+            [],
+        )
+        .unwrap();
+    }
+    let app = crate::routes::build(st);
+    let res = app
+        .clone()
+        .oneshot(
+            HttpRequest::get("/api/tracks?library_id=1&limit=50&smart=locked")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = body_json(res).await;
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let mut ids: Vec<i64> = v["items"]
+        .as_array()
+        .expect("items 数组")
+        .iter()
+        .map(|t| t["id"].as_i64().unwrap_or(0))
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(
+        ids,
+        vec![2, 3],
+        "「已锁定」只该返回有效锁与永久锁（过期锁在写入侧早已放行）：{body}"
+    );
+    // total 与 items 必须同源：两条 SQL 各绑一份时钟，只改一处会让翻页数字对不上
+    assert_eq!(v["total"], 2, "total 必须与 items 用同一条过期判据：{body}");
+
+    // **不带 `library_id` 的跨库查询**（验证会话残余 B）：`smart=locked` 的过期判据
+    // 不能只在带库过滤时被钉住 —— 否则回归成秒级判据时这条用例仍绿。
+    // 变异方向：判据改成「有 library_id 用毫秒、无 library_id 用 unixepoch」⇒ 下面这组立刻红。
+    let res = app
+        .clone()
+        .oneshot(
+            HttpRequest::get("/api/tracks?limit=50&smart=locked")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = body_json(res).await;
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let mut ids: Vec<i64> = v["items"]
+        .as_array()
+        .expect("items 数组")
+        .iter()
+        .map(|t| t["id"].as_i64().unwrap_or(0))
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(
+        ids,
+        vec![2, 3],
+        "跨库查询时「已锁定」同样只该返回有效锁与永久锁：{body}"
+    );
+    let _ = std::fs::remove_dir_all(d);
+}
+
 /// **F7**：曲目详情读 tag 行时用 `mt_db::repo::current_tags_from_tag_row`（SQL 只有一份），
 /// M19 的扩展列（厂牌/ISRC…）不能丢。
 #[tokio::test]

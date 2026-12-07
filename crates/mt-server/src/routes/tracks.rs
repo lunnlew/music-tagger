@@ -90,31 +90,45 @@ pub(crate) async fn list_tracks(
         .as_deref()
         .filter(|s| patches::PROPOSAL_STATUSES.contains(s));
     // 智能列表：白名单映射（不拼接用户输入），在曲库内原地筛选而不跳页
-    let smart_clause = match q.smart.as_deref() {
+    // 返回 `String` 而不是 `&'static str`：「已锁定」要把毫秒时钟内联进 SQL（见下）。
+    let now_ms = crate::locks::now_ms();
+    let smart_clause: Option<String> = match q.smart.as_deref() {
         // 建议已迁到 scrape_proposal（preference 时代结束），这里曾指着旧表，
         // 导致「待确认」筛选永远返回 0 条。
         Some("suggested") => Some(
             "AND EXISTS (SELECT 1 FROM scrape_proposal sp WHERE sp.track_id = t.id \
              AND sp.status = 'pending' AND sp.payload IS NOT NULL \
-             AND json_array_length(sp.payload, '$.proposals') > 0)",
+             AND json_array_length(sp.payload, '$.proposals') > 0)"
+                .to_string(),
         ),
-        Some("locked") => Some(
+        // 「已锁定」= 有**当前生效**的曲目锁。`lock.expires_at` 是**毫秒**
+        // （写入时 `now_ms() + ttl_ms`），以前这里拿 `unixepoch()`（秒）去比 ——
+        // 毫秒数永远大于秒数 ⇒ 判据恒真 ⇒ TTL 到期的锁照样算「已锁定」，
+        // 而写入侧（`locks::field_lock_rows`）早已放行，两边口径打架。
+        // 这是 #641 同一根因的第三处（#646）。时钟只认 `locks::now_ms()`。
+        //
+        // 为什么内联而不是 `?9` 参数：这两条查询在 `smart != locked` 时不引用该占位符，
+        // 绑第 9 个参数会越界（sqlite 按「出现过的最大序号」算参数个数）。
+        // 内联的是 i64 数值、不是用户输入，与本文件 keyset 的 `AND t.id < {after_id}` 同做法。
+        Some("locked") => Some(format!(
             "AND EXISTS (SELECT 1 FROM lock l WHERE l.scope = 'track' \
              AND l.target_key = CAST(t.id AS TEXT) \
-             AND (l.expires_at IS NULL OR l.expires_at > unixepoch()))",
-        ),
+             AND (l.expires_at IS NULL OR l.expires_at > {now_ms}))"
+        )),
         Some("duplicate") => Some(
             "AND EXISTS (SELECT 1 FROM fingerprint f2 JOIN fingerprint f1 ON f1.track_id = t.id \
              WHERE f2.track_id <> t.id AND f2.kind = f1.kind AND f2.fp = f1.fp \
-             AND COALESCE(f1.fp, '') <> '')",
+             AND COALESCE(f1.fp, '') <> '')"
+                .to_string(),
         ),
         // 待写盘（ADR-0001）：接受过的值还没落进音频文件（库领先于文件）
-        Some("pending_write") => {
-            Some("AND COALESCE((SELECT g.pending_write FROM tag g WHERE g.track_id = t.id), 0) = 1")
-        }
+        Some("pending_write") => Some(
+            "AND COALESCE((SELECT g.pending_write FROM tag g WHERE g.track_id = t.id), 0) = 1"
+                .to_string(),
+        ),
         _ => None,
     };
-    let smart_sql = smart_clause.unwrap_or("");
+    let smart_sql = smart_clause.unwrap_or_default();
     // 「缺封面」直接查索引列 cover_at（走 idx_track_cover），不再扫目录、不再拼 JSON。
     // P0-6 口径统一：有内嵌封面不算缺，与 gaps::no_cover / counts 一致。
     let no_cover_sql = if q.smart.as_deref() == Some("no_cover") {
@@ -191,7 +205,7 @@ pub(crate) async fn list_tracks(
     );
     let total: i64 = match conn.query_row(
         &count_sql,
-        // 位置参数必须按 ?1..?6 全给上，否则绑定为 NULL 会静默过滤掉所有行
+        // 位置参数必须按 ?1..?8 全给上，否则绑定为 NULL 会静默过滤掉所有行
         params![
             lib,
             like,
