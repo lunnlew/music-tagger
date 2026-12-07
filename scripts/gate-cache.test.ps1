@@ -272,6 +272,64 @@ Test-That 'an untracked .tmpfoo still makes the tree dirty (the exemption stays 
     Remove-Item -LiteralPath $odd -Force -ErrorAction SilentlyContinue
 }
 
+Write-Host ''
+Write-Host '真实仓库必须忽略自动化临时文件（#651 R3）'
+# R3：`.gitignore` 里的 `/.tmp-*` 与 `/.tmp/` 两行**没有测试守护** —— 本套件跑在
+# 临时仓库里（沙箱 `git init`，没有 .gitignore），所以删掉那两行后本套件仍全绿：
+# A（gate-cache.ps1 的放行判据）独立兜住了行为，测试看不见 C 的缺失。
+#
+# 这里**问 git 自己的行为**（`git check-ignore`），不读 `.gitignore` 的文本：
+# 期望值来自 git 的忽略规则语义（规格），不是从被测实现里读出来的值
+# （testing.md §4 的 oracle provenance）。
+#
+# 前置条件：`$PSScriptRoot` 必须位于一个 git 工作树内（门禁场景天然满足）；
+# 非 git 归档导出里跑本套件会在第一条断言抛错，而不是静默跳过。
+#
+# 只读查询：不写、不改真实仓库的任何文件，也不碰真实仓库的工作树状态。
+#
+# 断言与 `.gitignore` 规则的**一一对应**（每条都必须是唯一能钉住它的那一条，
+# 否则就是假绿守卫 —— 第 2 轮验证实测抓到过一条）：
+#   1) `/.tmp-*`（:53）→ `.tmp-issue-body.md` 被忽略
+#   2) `/.tmp-*`（:53）→ `.tmp-snapshot.json`（非 .md）也被忽略（认整个模式族）
+#   3) `/.tmp-*`（:53）→ `web/.tmp-probe.md` **不被**忽略（根锚定）
+#   4) `/.tmp-*`（:53）→ `.tmpfoo.txt` **不被**忽略（第二个字符必须是连字符）
+#   5) 反向对照：普通文件**不被**忽略（挡「check-ignore 恒返回 0」）
+#
+# ⚠️ **`/.tmp/`（:54）这一行不做断言**：实测它被 :21 的 `*.tmp` 完全覆盖
+# （`*.tmp` 不含斜杠 ⇒ 匹配任意层级的 basename，`.tmp` 目录名本身即命中），
+# 所以对 `.tmp/` 下任何文件断言「被忽略」在删掉 :54 后仍然绿 —— 那是假绿守卫。
+# 若要钉 :54，只能断言 `git check-ignore -v` 命中的**规则行**，而那正是
+# testing.md §1 禁止的源码/配置文本断言，故不做；:54 在当前规则集下行为冗余。
+Test-That 'the real repository ignores .tmp-* (the .gitignore guard, #651 R3)' {
+    $top = (& git -C $PSScriptRoot rev-parse --show-toplevel 2>$null)
+    if ($LASTEXITCODE -ne 0 -or -not $top) {
+        throw ('cannot locate the repository root from {0} (git rev-parse --show-toplevel failed)' -f $PSScriptRoot)
+    }
+    $repoRoot = (@($top) | Select-Object -First 1).Trim()
+    # 1) 文件形态：仓库根的 `.tmp-<slug>.md`（gh-write.ps1 的正文产物）必须被忽略
+    & git -C $repoRoot check-ignore -q -- '.tmp-issue-body.md'
+    Assert-Equal 0 $LASTEXITCODE 'the real repo must ignore .tmp-*.md (the .gitignore guard, #651 R3)'
+    # 2) 扩展名不能被收窄：`/.tmp-*` 认的是**整个模式族**，不只 `.md`。
+    #    收窄成 `/.tmp-*.md` 后，其它扩展名的自动化临时文件会重新变成 `??` 噪声
+    #    （会被 `git add -A` 顺带提交、也会被 `git clean -fd` 删掉）。
+    & git -C $repoRoot check-ignore -q -- '.tmp-snapshot.json'
+    Assert-Equal 0 $LASTEXITCODE 'the ignore rule must cover the whole .tmp-* family, not only .md (#651 R3)'
+    # 3) 根锚定不能丢：`/.tmp-*` 只忽略**仓库根**的临时文件。
+    #    去掉根锚定（写成 `.tmp-*`）后 `web/.tmp-x.md` 会被忽略 ——
+    #    而 gate-cache 的 dirty 判据看不见被忽略的文件 ⇒ 门禁缓存的命中与否
+    #    悄悄改变；同时违反 `.gitignore` 自己写的「只忽略仓库根」。
+    & git -C $repoRoot check-ignore -q -- 'web/.tmp-probe.md'
+    Assert-Equal 1 $LASTEXITCODE 'the rule must stay anchored at the repo root (web/ must NOT be ignored, #651 R3)'
+    # 4) 形态不能被放宽：`.tmpfoo`（第二个字符不是连字符）不属于豁免形态，
+    #    `.gitignore` 也不该认它 —— 与 R1 同一口径，两侧一起钉。
+    & git -C $repoRoot check-ignore -q -- '.tmpfoo.txt'
+    Assert-Equal 1 $LASTEXITCODE 'the ignore pattern must stay narrow (.tmpfoo is not an exempt form, #651 R1/R3)'
+    # 5) 反向对照：普通文件**不得**被忽略。
+    #    没有它，「check-ignore 恒返回 0」这种坏实现也会让上面几条变绿。
+    & git -C $repoRoot check-ignore -q -- 'not-an-automation-temp-file.md'
+    Assert-Equal 1 $LASTEXITCODE 'a normal file must NOT be ignored (guards against a vacuous check-ignore)'
+}
+
 # #670：`#660` 只钉住了状态码的两端（`??` 未跟踪 / ` M` 已跟踪被改）。
 # porcelain 还有另外两种「已跟踪 + 路径仍匹配 `.tmp-*`」的形态 ——
 #   `A ` 暂存新增（`git add -f` 之后还没提交）
