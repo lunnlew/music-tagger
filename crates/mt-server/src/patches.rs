@@ -624,12 +624,15 @@ fn level_floor(level: crate::policy::Level, floor: f32) -> f32 {
     }
 }
 
-/// 决策快照里的门槛值：两位小数的 `f64`。
+/// 决策快照里的门槛值：抹掉浮点尾巴的 `f64`。
 ///
-/// `f32` 的 0.90 直接落进 JSON 会写成 `0.8999999761581421`，审计读起来像坏数据；
-/// 门槛都是两位小数的常量，四舍五入到两位是无损的（#9 AC3 R1）。
+/// `f32` 的 0.90 直接落进 JSON 会写成 `0.8999999761581421`，审计读起来像坏数据，
+/// 所以要抹尾。但**不能抹到两位**：`policy.min_confidence` 是**可配置**的，
+/// 设成 0.925 时记成 0.93 就与真实闸门（0.925）自相矛盾——正好违背这条改动
+/// 的初衷（快照要能自证门槛，#748 R2）。六位小数对任何实际门槛都无损，
+/// 同时仍然吃掉 f32 的尾巴。
 fn threshold_snapshot(v: f32) -> f64 {
-    (f64::from(v) * 100.0).round() / 100.0
+    (f64::from(v) * 1_000_000.0).round() / 1_000_000.0
 }
 
 /// 逐字段精度判定的纯逻辑（熔断状态由调用方给，方便单测）。
@@ -3500,6 +3503,75 @@ mod write_guard_tests {
             d3["floor"], 0.0,
             "L3 不吃全局地板（否则 L3 恒等于 L2）：{d3}"
         );
+    }
+
+    /// #748 R1：快照里的门槛必须是**生效级别**的，不是请求级别的。
+    ///
+    /// `decision_json` 里 `threshold` 取的是生效级别的手里那把尺子。全局设置会把
+    /// 请求的级别压低（请求 L3、全局 L1 → 实际 L1），此时两级的门槛不同
+    /// （0.85 vs 0.90），取错那一份就会在快照里写下「按 0.85 判的」——
+    /// 而闸门实际按 0.90 拦。验证会话的反例（把 `threshold` 改成
+    /// `requested_level` 的门槛）在 648 条用例里存活，缺的就是这一条。
+    #[test]
+    fn decision_snapshot_records_effective_threshold_not_requested() {
+        let e = env("decision-threshold-requested");
+        // 默认全局 L1；请求 L3 ⇒ 生效级别 L1。0.95 两道门槛都过，所以能写下去——
+        // 若落在 0.85~0.90 之间，这条用例就分不清是「门槛 0.85 放行」还是「0.90 拦下」。
+        let r = accept_for_test(
+            &e.conn,
+            &e.dir.join("data"),
+            Some(&e.dir.join("root")),
+            &PatchRequest {
+                track_id: 1,
+                changes: vec![mt_api::FieldChangeDto {
+                    field: "title".into(),
+                    from: None,
+                    to: Some("新标题".into()),
+                }],
+                source: ConfirmSourceDto::Policy { level: 3 },
+                request_id: Some("decision-threshold-requested-1".into()),
+                confidence: Some(0.95),
+                margin: None,
+                origin: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(r.outcome, "written");
+        let d = last_decision(&e.conn);
+        assert_eq!(d["level"], 1, "全局 L1 把请求的 L3 压到 L1：{d}");
+        assert_eq!(d["requested_level"], 3, "请求级别要单独留着（审计用）：{d}");
+        assert_eq!(
+            d["threshold"], 0.90,
+            "门槛要取生效级别 L1 的 0.90，不能取请求级别 L3 的 0.85：{d}"
+        );
+        assert_eq!(d["floor"], 0.90, "地板同理取生效级别：{d}");
+    }
+
+    /// #748 R2：地板是**可配置**的，快照不能把它抹到两位小数。
+    ///
+    /// `threshold_snapshot` 存在的理由只是吃掉 `f32` 的尾巴
+    /// （0.90 会落成 0.8999999761581421）。抹到两位会把用户设的 0.925 记成
+    /// 0.93——快照与真实闸门自相矛盾，正好违背「快照要能自证门槛」的初衷。
+    #[test]
+    fn threshold_snapshot_keeps_configurable_floor_lossless() {
+        // f32 的尾巴必须吃掉，否则审计读起来像坏数据
+        assert_eq!(
+            threshold_snapshot(0.90_f32),
+            0.90,
+            "0.90 落 JSON 不能是 0.8999999761581421"
+        );
+        assert_eq!(threshold_snapshot(0.85_f32), 0.85);
+        // 用户可设的非两位地板必须原样记下
+        assert_eq!(
+            threshold_snapshot(0.925_f32),
+            0.925,
+            "地板设成 0.925 时快照必须记 0.925（抹两位会记成 0.93）"
+        );
+        assert_eq!(threshold_snapshot(0.9005_f32), 0.9005);
+        // 同一份函数也决定快照里的 floor：L1 取配置地板原值，L3 恒 0（#9 AC1）
+        assert_eq!(level_floor(crate::policy::Level::L1, 0.925), 0.925);
+        assert_eq!(level_floor(crate::policy::Level::L2, 0.925), 0.925);
+        assert_eq!(level_floor(crate::policy::Level::L3, 0.925), 0.0);
     }
 
     /// #7 AC2：决策快照要带上提案里的逐字段证据（known 掩码 + 相似度），
