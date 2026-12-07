@@ -125,4 +125,130 @@ test.describe("Iter 6 [OL-20] 批量刮削分批", () => {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+
+  // #639：前一块写成功、后一块 500 时，界面必须承认「已经写了 K 首」。
+  // 只报一句 HTTP 状态会让用户以为什么都没发生，去重跑一遍——而重跑会在
+  // append-only 的 tag_version 上再写一份。这里的 K 必须等于真实发出的 patch 数。
+  test("[OL-20:batch-partial-failure] 第 2 批 500 时消息保留已写入数与失败原因", async ({ page, api }) => {
+    const dir = `e2e-scrape-partial-${Date.now()}`;
+    const root = path.join(MUSIC_DIR, dir);
+    fs.mkdirSync(root, { recursive: true });
+    for (let i = 0; i < 12; i += 1) {
+      fs.copyFileSync(
+        path.join(MUSIC_DIR, "alpha01.flac"),
+        path.join(root, `track-${String(i).padStart(2, "0")}.flac`),
+      );
+    }
+    const lib = await api.createLibrary(`e2e-partial-${Date.now()}`, root);
+    try {
+      const scan = await api.scan(lib.id);
+      await expect
+        .poll(async () => (await api.job(scan.job_id!)).status, { timeout: 90_000, intervals: [400, 800, 1200] })
+        .toBe("done");
+
+      let batches = 0;
+      const patched: number[] = [];
+      await page.route("**/api/scrape/batch", async (route) => {
+        batches += 1;
+        const body = (await route.request().postDataJSON()) as BatchBody;
+        if (batches >= 2) {
+          await route.fulfill({
+            status: 500,
+            contentType: "application/json",
+            body: JSON.stringify({ error: "boom" }),
+          });
+          return;
+        }
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            limit: MAX_PER_BATCH,
+            items: body.track_ids.map((id) => ({
+              track_id: id,
+              ok: true,
+              score: 0.95,
+              reason: null,
+              proposals: [{ field: "title", from: null, to: `Scraped ${id}`, source: "MusicBrainz" }],
+            })),
+          }),
+        });
+      });
+      await page.route("**/api/patches", async (route) => {
+        const body = (await route.request().postDataJSON()) as { track_id: number };
+        patched.push(body.track_id);
+        await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true }) });
+      });
+
+      await page.addInitScript((id) => localStorage.setItem("mt.library", String(id)), lib.id);
+      await page.goto("/library");
+      await expectShell(page);
+      await tid(page, "select-all").click();
+      await expect(tid(page, "library-selected")).toHaveText("12");
+      await tid(page, "batch-scrape").click();
+      await tid(page, "dlg-confirm").click();
+
+      const msg = tid(page, "batch-msg");
+      // 失败原因必须在，已写入数也必须在，且数字与真实 patch 数一致（第一批 10 首）。
+      await expect(msg).toContainText("批量刮削失败：HTTP 500", { timeout: 30_000 });
+      await expect(msg).toContainText("已刮削 10 首");
+      expect(patched.length, "第一批 10 首的写入必须真的发生，统计才有意义").toBe(10);
+      // 进度条照旧收掉，数字留在消息里。
+      await expect(tid(page, "batch-scrape-progress")).toHaveCount(0);
+    } finally {
+      await api.deleteLibrary(lib.id);
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // #639 验收 3：第一块就失败时不能出现「已刮削 0 首」这种噪音——那时库里没有任何改动，
+  // 消息应当只有失败原因。
+  test("[OL-20:batch-first-failure] 第 1 批 500 时消息只有失败原因，不含已刮削 0 首", async ({ page, api }) => {
+    const dir = `e2e-scrape-firstfail-${Date.now()}`;
+    const root = path.join(MUSIC_DIR, dir);
+    fs.mkdirSync(root, { recursive: true });
+    for (let i = 0; i < 12; i += 1) {
+      fs.copyFileSync(
+        path.join(MUSIC_DIR, "alpha01.flac"),
+        path.join(root, `track-${String(i).padStart(2, "0")}.flac`),
+      );
+    }
+    const lib = await api.createLibrary(`e2e-firstfail-${Date.now()}`, root);
+    try {
+      const scan = await api.scan(lib.id);
+      await expect
+        .poll(async () => (await api.job(scan.job_id!)).status, { timeout: 90_000, intervals: [400, 800, 1200] })
+        .toBe("done");
+
+      const patched: number[] = [];
+      await page.route("**/api/scrape/batch", async (route) => {
+        await route.fulfill({
+          status: 500,
+          contentType: "application/json",
+          body: JSON.stringify({ error: "boom" }),
+        });
+      });
+      await page.route("**/api/patches", async (route) => {
+        const body = (await route.request().postDataJSON()) as { track_id: number };
+        patched.push(body.track_id);
+        await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true }) });
+      });
+
+      await page.addInitScript((id) => localStorage.setItem("mt.library", String(id)), lib.id);
+      await page.goto("/library");
+      await expectShell(page);
+      await tid(page, "select-all").click();
+      await expect(tid(page, "library-selected")).toHaveText("12");
+      await tid(page, "batch-scrape").click();
+      await tid(page, "dlg-confirm").click();
+
+      const msg = tid(page, "batch-msg");
+      await expect(msg).toContainText("批量刮削失败：HTTP 500", { timeout: 30_000 });
+      await expect(msg).not.toContainText("已刮削");
+      expect(patched.length, "第一块就失败时不应有任何写入").toBe(0);
+    } finally {
+      await api.deleteLibrary(lib.id);
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
