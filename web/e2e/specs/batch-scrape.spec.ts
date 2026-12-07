@@ -116,8 +116,8 @@ test.describe("Iter 6 [OL-20] 批量刮削分批", () => {
 
       // 结束统计：15 首写成功，锁定项单独说明
       const msg = tid(page, "batch-msg");
-      await expect(msg).toContainText("15");
-      await expect(msg).toContainText("1");
+      await expect(msg).toContainText("已刮削 15 首");
+      await expect(msg).toContainText("；另有 1 首已锁定未动");
       // 读屏可播报区域存在（#489 验收 3 的最小落地）
       await expect(tid(page, "batch-live")).toHaveAttribute("aria-live", "polite");
     } finally {
