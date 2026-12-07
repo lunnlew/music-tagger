@@ -236,8 +236,20 @@ pub(crate) mod rate_guard {
     mod tests {
         use super::*;
 
+        /// 这几条用例共用同一张**进程级**状态表（`state()`），而 `reset_all()` 会清空整张表。
+        ///
+        /// 并行跑时，兄弟用例的 `reset_all()` 可能正好落在本用例 `set_cooldown` 与
+        /// `cooling_secs` 之间 ⇒ 冷却被清掉 ⇒ `cooldown_blocks_then_expires` 偶发红
+        /// （2026-12-07 门禁复跑实测抓到一次：报「应剩余约 60 秒，实际 0」——
+        /// 冷却被清空后 `cooling_secs` 返回 `None`，`unwrap_or(0)` 就是 0）。
+        ///
+        /// 用一把测试锁把它们串起来：代价只是这几条毫秒级的用例不并行，
+        /// 换来门禁不再随机红。
+        static STATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
         #[test]
         fn probe_triggers_after_eight_empties() {
+            let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             reset_all();
             for i in 1..EMPTY_PROBE_AT {
                 assert!(!note_empty("t-probe"), "第 {i} 次空结果不该触发探针");
@@ -253,6 +265,7 @@ pub(crate) mod rate_guard {
 
         #[test]
         fn cooldown_blocks_then_expires() {
+            let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             reset_all();
             assert!(cooling_secs("t-cool").is_none(), "初始不该在冷却");
             set_cooldown("t-cool", 60);
@@ -266,6 +279,7 @@ pub(crate) mod rate_guard {
 
         #[test]
         fn cooldown_resets_empty_counter() {
+            let _guard = STATE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             reset_all();
             for _ in 0..EMPTY_PROBE_AT {
                 note_empty("t-reset");
