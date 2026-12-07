@@ -271,6 +271,19 @@ mod tests {
         assert!(r.ranked[0].score > 0.9, "score={}", r.ranked[0].score);
     }
 
+    /// #666 R2：常量本身也钉住值。
+    ///
+    /// 验证会话 R2 指出：两条行为用例都引用 [`ZH_EQUIVALENCE_FLOOR`]，所以把常量
+    /// 改成 0.5 时它们**仍然全绿**（生产路径不读这个常量，改它不改变打分）——
+    /// 也就是验收口径能被静默放宽而没人发现。这里补一行把值钉死。
+    /// 与 `mt-eval/src/lib.rs` 里 `assert_eq!(thresholds::MIN_AUTO_RECALL, 0.95)` 同一写法。
+    #[test]
+    fn zh_equivalence_floor_is_pinned() {
+        assert_eq!(
+            ZH_EQUIVALENCE_FLOOR, 0.95,
+            "父单 #1 的验收是「简繁等价 >= 0.95」；改这个值等于改验收口径，必须有意识地改这条断言"
+        );
+    }
     /// #666 R2：简繁等价的下限是 **≥ 0.95**，不是「> 0.9」。
     ///
     /// 父单 #1 的验收原文是「简繁等价 ≥ 0.95」，而在此之前全仓唯一的简繁分数断言是
