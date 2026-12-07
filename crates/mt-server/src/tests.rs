@@ -2495,7 +2495,7 @@ async fn library_counts_exclude_expired_locks() {
 /// counts 侧一直没有同形用例 —— 删掉 `OR l.expires_at IS NULL` 分支，
 /// `library_counts_exclude_expired_locks` 照样全绿（它只有一条过期 + 一条有效）。
 ///
-/// 变异方向：去掉 `OR l.expires_at IS NULL` ⇒ 永久锁不算「已锁定」⇒ `locked` 变成 1 ⇒ 用例红。
+/// 变异方向：去掉 `OR l.expires_at IS NULL` ⇒ 永久锁不算「已锁定」⇒ `locked` 变成 **0** ⇒ 用例红。
 #[tokio::test]
 async fn library_counts_keep_locks_without_expiry() {
     let d = tmp("counts-lock-permanent");
@@ -2559,6 +2559,8 @@ async fn library_counts_keep_locks_without_expiry() {
 ///
 /// 变异方向一：`{now_ms}` 换回 `unixepoch()` ⇒ 过期那条也返回 ⇒ 用例红。
 /// 变异方向二：去掉 `OR l.expires_at IS NULL` ⇒ 永久锁那条不返回 ⇒ 用例红。
+/// 变异方向三：判据改成「有 `library_id` 用毫秒、无 `library_id` 用 `unixepoch`」
+///             ⇒ 跨库那次查询返回过期曲目 ⇒ 用例红。
 #[tokio::test]
 async fn track_smart_locked_filter_excludes_expired_locks() {
     let d = tmp("smart-locked-ttl");
@@ -2601,6 +2603,7 @@ async fn track_smart_locked_filter_excludes_expired_locks() {
     }
     let app = crate::routes::build(st);
     let res = app
+        .clone()
         .oneshot(
             HttpRequest::get("/api/tracks?library_id=1&limit=50&smart=locked")
                 .body(axum::body::Body::empty())
@@ -2625,6 +2628,34 @@ async fn track_smart_locked_filter_excludes_expired_locks() {
     );
     // total 与 items 必须同源：两条 SQL 各绑一份时钟，只改一处会让翻页数字对不上
     assert_eq!(v["total"], 2, "total 必须与 items 用同一条过期判据：{body}");
+
+    // **不带 `library_id` 的跨库查询**（验证会话残余 B）：`smart=locked` 的过期判据
+    // 不能只在带库过滤时被钉住 —— 否则回归成秒级判据时这条用例仍绿。
+    // 变异方向：判据改成「有 library_id 用毫秒、无 library_id 用 unixepoch」⇒ 下面这组立刻红。
+    let res = app
+        .clone()
+        .oneshot(
+            HttpRequest::get("/api/tracks?limit=50&smart=locked")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = body_json(res).await;
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let mut ids: Vec<i64> = v["items"]
+        .as_array()
+        .expect("items 数组")
+        .iter()
+        .map(|t| t["id"].as_i64().unwrap_or(0))
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(
+        ids,
+        vec![2, 3],
+        "跨库查询时「已锁定」同样只该返回有效锁与永久锁：{body}"
+    );
     let _ = std::fs::remove_dir_all(d);
 }
 
