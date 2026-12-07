@@ -218,6 +218,15 @@ Test-That 'commit 里多号链（Closes #1, #621）逐个判定' {
     Assert-Equal 621 @($r.json.blocked)[0] 'blocked 是 #621'
     Assert-Equal 2 @($r.json.commitRefs).Count '两个号都被记下'
 }
+Test-That 'commit 里 and 链（Closes #630 and #621）逐个判定（#668 R1）' {
+    # 分隔符表里有 `\s+and\s+`，但没有用例钉它：把那一项删掉后全套仍绿，
+    # 而 `Closes #630 and #621` 会从 refuse/blocked=[621] 变成 allow/blocked=[] ——
+    # 方向正是「裁决单被静默放行」，即本守卫要堵的事故。
+    $r = Run @('-ClosingRefsFile', (Refs '[]'), '-CommitsFile', (Commits @("fix: andchain`n`nCloses #630 and #621")), '-IssuesFile', $issuesPath, '-Json')
+    Assert-Equal 1 $r.code 'exit code'
+    Assert-Equal 621 @($r.json.blocked)[0] 'blocked 是 #621'
+    Assert-Equal 2 @($r.json.commitRefs).Count '两个号都被记下'
+}
 Test-That 'body 与 commit 指向同一张单 -> blocked 只出现一次' {
     $r = Run @('-ClosingRefsFile', (Refs '[{"number":621}]'), '-CommitsFile', (Commits @("fix: a`n`nCloses #621")), '-IssuesFile', $issuesPath, '-Json')
     Assert-Equal 1 $r.code 'exit code'
@@ -262,6 +271,33 @@ Test-That 'commit 里完整 URL 形式（github.com/o/r/issues/N）也识别' {
     $r = Run @('-ClosingRefsFile', (Refs '[]'), '-CommitsFile', (Commits @("fix: q`n`nFixes https://github.com/other/repo/issues/621")), '-IssuesFile', $issuesPath, '-RepoSlug', 'lunnlew/music-tagger', '-Json')
     Assert-Equal 0 $r.code 'exit code'
     Assert-Equal 'other/repo' @($r.json.foreignRefs)[0].slug 'URL 里的 slug 被抽出'
+}
+
+Test-That 'PrInfoFile 里的跨仓项按 repository 过滤（#668 R3）' {
+    # 同一段「按 repository.nameWithOwner 过滤本仓/他仓」的判定在 -ClosingRefsFile
+    # 与 -PrInfoFile 两条分支各写一遍，此前只有前者有跨仓用例。
+    # 这里只放他仓 #621：本仓 #621 是裁决单，但他仓的 #621 与本次合并无关 ⇒ 必须放行。
+    $prInfo = @'
+{"body":"x","closingIssuesReferences":[{"number":621,"repository":{"nameWithOwner":"other/repo"}}],"commits":[],"isCrossRepository":false,"headRepository":{"nameWithOwner":"lunnlew/music-tagger"}}
+'@
+    $p = Join-Path $sandbox ('prinfo-' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.json')
+    Write-Utf8 $p $prInfo
+    $r = Run @('-PrInfoFile', $p, '-IssuesFile', $issuesPath, '-RepoSlug', 'lunnlew/music-tagger', '-Json')
+    Assert-Equal 0 $r.code 'exit code'
+    Assert-Equal 'allow' $r.json.decision 'decision'
+    Assert-Equal 0 @($r.json.closingRefs).Count '本仓关闭清单为空'
+    Assert-Equal 'other/repo' @($r.json.foreignRefs)[0].slug '跨仓引用被单列'
+}
+Test-That 'PrInfoFile 里本仓与跨仓混合 -> 只拦本仓那张' {
+    $prInfo = @'
+{"body":"x","closingIssuesReferences":[{"number":621,"repository":{"nameWithOwner":"other/repo"}},{"number":642}],"commits":[],"isCrossRepository":false,"headRepository":{"nameWithOwner":"lunnlew/music-tagger"}}
+'@
+    $p = Join-Path $sandbox ('prinfo-' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.json')
+    Write-Utf8 $p $prInfo
+    $r = Run @('-PrInfoFile', $p, '-IssuesFile', $issuesPath, '-RepoSlug', 'lunnlew/music-tagger', '-Json')
+    Assert-Equal 1 $r.code 'exit code'
+    Assert-Equal 642 @($r.json.blocked)[0] 'blocked 是本仓的 #642'
+    Assert-Equal 1 @($r.json.foreignRefs).Count '跨仓那条被单列'
 }
 
 Write-Host ''
@@ -438,6 +474,96 @@ Test-That 'gh 分支对每个目标号各调一次 issue view（不是 issue lis
     if ($calls -notmatch 'issue\s+view\s+621') { throw ('没有按目标号逐个查（调用记录：' + $calls + '）') }
     if ($calls -match 'issue\s+list') { throw ('仍在用 issue list 拉一页（分页窗口会漏）：' + $calls) }
     $script:passed++; Write-Host '  ok    按目标号逐个 issue view，且没有 issue list'
+}
+
+Write-Host ''
+Write-Host '真实 -Pr 路径（gh 取数）也扫 commit message（#668 R2）'
+Test-That 'stub gh 的 pr view 返回带 Closes #621 的 commits -> refuse' {
+    # -Pr 与 -PrInfoFile 走同一条校验路径（这是有意的设计），但此前只有 -PrInfoFile 被覆盖：
+    # 把 `$prv.commits` 那一段解析改坏（或 `gh pr view` 的 --json 字段表漏掉 commits），
+    # 现有用例仍全绿，而真实合并路径会从 refuse 变成 allow。
+    $stubDir = Join-Path $sandbox 'stub-pr'
+    New-Item -ItemType Directory -Force -Path $stubDir | Out-Null
+    $stub = Join-Path $stubDir 'gh.cmd'
+    # pr view -> 原样吐 GH_PR_JSON；issue view -> 一律回答「是裁决单」。
+    # pr 分支先用 findstr 检查 --json 字段表里真的请求了 `commits`：真实 gh 会按字段表投影，
+    # stub 若无视字段表，`--json` 漏掉 commits 时它会照样吐整份 JSON —— 那条回归就被掩掉了
+    # （实测：把 commits 从字段表里删掉，缺少这道检查时全套仍绿）。
+    $stubBody = @(
+        '@echo off',
+        'echo %*>> "%GH_STUB_LOG%"',
+        'if "%1"=="pr" if "%2"=="view" (',
+        '  echo %*| findstr /C:"commits" >nul || exit /b 1',
+        '  type "%GH_PR_JSON%"',
+        '  exit /b 0',
+        ')',
+        'if "%1"=="issue" if "%2"=="view" (',
+        '  echo {"number":%3,"state":"OPEN","labels":[{"name":"needs-decision"}]}',
+        '  exit /b 0',
+        ')',
+        'exit /b 1'
+    ) -join "`r`n"
+    [System.IO.File]::WriteAllText($stub, $stubBody, (New-Object System.Text.UTF8Encoding($false)))
+
+    $prJson = Join-Path $sandbox 'pr-real-path.json'
+    Write-Utf8 $prJson '{"body":"x","closingIssuesReferences":[],"commits":[{"messageHeadline":"fix: a","messageBody":"Closes #621"}],"isCrossRepository":false,"headRepository":{"nameWithOwner":"lunnlew/music-tagger"}}'
+
+    $stubLog = Join-Path $sandbox 'gh-pr-calls.log'
+    $env:GH_STUB_LOG = $stubLog
+    $env:GH_CALL_LOG = $stubLog
+    $env:GH_PR_JSON = $prJson
+    $prevPath = $env:PATH
+    $env:PATH = $stubDir + ';' + $prevPath
+    try {
+        $r = Run @('-Pr', '4242', '-RepoSlug', 'lunnlew/music-tagger', '-Json')
+    }
+    finally {
+        $env:PATH = $prevPath
+        $env:GH_STUB_LOG = ''
+        $env:GH_CALL_LOG = ''
+        $env:GH_PR_JSON = ''
+    }
+    Assert-Equal 1 $r.code 'exit code'
+    Assert-Equal 'refuse' $r.json.decision 'decision'
+    Assert-Equal 621 @($r.json.blocked)[0] 'blocked 是 #621'
+    Assert-Equal 4242 $r.json.pr 'pr 号被记下'
+    $calls = ''
+    if (Test-Path $stubLog) { $calls = [System.IO.File]::ReadAllText($stubLog, [Text.Encoding]::UTF8) }
+    if ($calls -notmatch 'pr\s+view\s+4242') { throw ('-Pr 没有走 gh pr view（调用记录：' + $calls + '）') }
+    if ($calls -notmatch 'issue\s+view\s+621') { throw ('没有按目标号逐个查标签（调用记录：' + $calls + '）') }
+    $script:passed++; Write-Host '  ok    走 gh pr view + 逐个 issue view'
+}
+Test-That 'stub gh 的 pr view 返回空 commits -> allow（不误拦干净 PR）' {
+    $stubDir = Join-Path $sandbox 'stub-pr2'
+    New-Item -ItemType Directory -Force -Path $stubDir | Out-Null
+    $stub = Join-Path $stubDir 'gh.cmd'
+    $stubBody = @(
+        '@echo off',
+        'if "%1"=="pr" if "%2"=="view" (',
+        '  type "%GH_PR_JSON%"',
+        '  exit /b 0',
+        ')',
+        'if "%1"=="issue" if "%2"=="view" (',
+        '  echo {"number":%3,"state":"OPEN","labels":[{"name":"auto-detected"}]}',
+        '  exit /b 0',
+        ')',
+        'exit /b 1'
+    ) -join "`r`n"
+    [System.IO.File]::WriteAllText($stub, $stubBody, (New-Object System.Text.UTF8Encoding($false)))
+    $prJson = Join-Path $sandbox 'pr-clean.json'
+    Write-Utf8 $prJson '{"body":"x","closingIssuesReferences":[],"commits":[{"messageHeadline":"feat: b","messageBody":"Refs #621"}],"isCrossRepository":false,"headRepository":{"nameWithOwner":"lunnlew/music-tagger"}}'
+    $env:GH_PR_JSON = $prJson
+    $prevPath = $env:PATH
+    $env:PATH = $stubDir + ';' + $prevPath
+    try {
+        $r = Run @('-Pr', '4243', '-RepoSlug', 'lunnlew/music-tagger', '-Json')
+    }
+    finally {
+        $env:PATH = $prevPath
+        $env:GH_PR_JSON = ''
+    }
+    Assert-Equal 0 $r.code 'exit code'
+    Assert-Equal 'allow' $r.json.decision 'decision'
 }
 
 Write-Host ''
