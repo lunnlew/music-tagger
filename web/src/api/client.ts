@@ -1264,6 +1264,15 @@ export interface ScrapeProposalItem {
   ambiguous?: boolean | null;
   top_score?: number | null;
   second_score?: number | null;
+  /**
+   * 七维 known 掩码（#655 / 父单 #7）：`false` = 这一维两边不齐、没有可比信息，
+   * `true` = 有值可比较。键名是 title / artist / album / duration / track / trust / year，
+   * 与 `/api/match` 的 `score_breakdown.dimensions[].field` 同名。
+   *
+   * `null`/缺省 = 旧记录（那一轮没记这个掩码），**不能当成七维全 `false`**——
+   * 否则老数据会在界面上凭空长出七个「没有可比信息」的维度。
+   */
+  known?: Record<string, boolean> | null;
   /** 风险分（越大越该先看）：低置信 + 覆盖已有值 + 文本源 = 更危险 */
   risk?: number;
   /** 优先级标签 P0（最急）… P3 */

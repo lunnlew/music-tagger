@@ -1705,7 +1705,7 @@ async fn proposals_endpoint_returns_signals_for_new_and_legacy_payloads() {
         conn.execute(
             "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
              VALUES (1, 'pending', 0.94, ?1, 0)",
-            params![r#"{"ok":false,"proposals":[{"field":"title","from":"旧值","to":"晴天"}],"margin":0.12,"ambiguous":true,"top_score":0.94,"second_score":0.82}"#],
+            params![r#"{"ok":false,"proposals":[{"field":"title","from":"旧值","to":"晴天"}],"margin":0.12,"ambiguous":true,"top_score":0.94,"second_score":0.82,"known":{"title":true,"artist":false,"album":false,"duration":false,"track":false,"trust":true,"year":false}}"#],
         )
         .unwrap();
         conn.execute(
@@ -1746,6 +1746,21 @@ async fn proposals_endpoint_returns_signals_for_new_and_legacy_payloads() {
             "旧 payload 的 {key} 必须为 null"
         );
     }
+    // #655：item 级 known 掩码必须真的透传（此前只有 outcome 级用例，
+    // 把 items 组装里的 `signal("known")` 改成 Null 全套仍绿）。两个方向的形状都要钉：
+    // 新 payload 是七键对象且值来自 payload，旧 payload 是 null（未知），不是七维 false。
+    let known = new
+        .get("known")
+        .and_then(|v| v.as_object())
+        .unwrap_or_else(|| panic!("新 payload 的 item 必须带 known 掩码：{new}"));
+    assert_eq!(known.len(), 7, "known 必须是七维：{new}");
+    assert_eq!(known["title"].as_bool(), Some(true));
+    assert_eq!(known["artist"].as_bool(), Some(false));
+    assert_eq!(known["trust"].as_bool(), Some(true));
+    assert!(
+        legacy.get("known").unwrap().is_null(),
+        "旧 payload 的 known 必须为 null（未知），不能是七维 false：{legacy}"
+    );
     let _ = std::fs::remove_dir_all(d);
 }
 
@@ -2810,6 +2825,7 @@ fn batch_propose_fetches_sources_only_for_successful_ids() {
                     ambiguous: None,
                     top_score: None,
                     second_score: None,
+                    known: None,
                 })
             }
         },

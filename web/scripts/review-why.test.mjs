@@ -1,0 +1,111 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { ReviewWhy } from "../src/features/review/ReviewWhy.ts";
+
+/**
+ * #655 / 父单 #7 AC3：复核抽屉必须解释「为什么」，而不是只给一个百分比。
+ *
+ * 断言刻意钉在**渲染结果**上，不钉组件源码形状：
+ * - 删掉分差那一行 → 分差用例红；
+ * - 把 known 的 `=== false` 判断去掉（七维恒「有可比信息」）→ unknown 用例红；
+ * - 有冲突却仍说「没有独立来源信号」→ 来源用例红。
+ */
+
+/** 与 i18n 的 `t()` 同形的替身：只做 `{key}` 插值，不读 localStorage。 */
+const translate = (key, vars) =>
+  vars
+    ? Object.entries(vars).reduce((out, [k, v]) => out.split(`{${k}}`).join(String(v)), key)
+    : key;
+
+const render = ({ conflicting = 0, ...props }) =>
+  renderToStaticMarkup(
+    createElement(ReviewWhy, { t: translate, conflictCount: conflicting, ...props }),
+  );
+
+const allKnown = () => ({
+  title: true,
+  artist: true,
+  album: true,
+  duration: true,
+  track: true,
+  trust: true,
+  year: true,
+});
+
+/** 取某一维那一行的 HTML：按 `<div class="kv"` 切开，找带该 testid 的那段。 */
+const rowFor = (html, key) =>
+  html.split('<div class="kv"').find((p) => p.includes(`data-testid="review-known-${key}"`)) ?? "";
+
+test("分差渲染成可读文案（不是把 0.12 直接甩给用户）", () => {
+  const html = render({ margin: 0.12, known: allKnown(), sourceCount: 2 });
+  assert.match(html, /data-testid="review-drawer-margin"/);
+  assert.match(html, /第一名领先第二名 0\.12 分/);
+});
+
+test("known === false 的维度被标成「没有可比信息」，且真的半透明", () => {
+  const known = { ...allKnown(), album: false };
+  const html = render({ margin: null, known, sourceCount: 1 });
+  const album = rowFor(html, "album");
+  assert.match(album, /没有可比信息/);
+  assert.match(album, /opacity:0\.45/);
+  const title = rowFor(html, "title");
+  assert.match(title, /有可比信息/);
+  assert.doesNotMatch(title, /没有可比信息/);
+});
+
+test("七维 known 全部渲染，一个不少", () => {
+  const html = render({ margin: null, known: allKnown(), sourceCount: 1 });
+  for (const key of ["title", "artist", "album", "duration", "track", "trust", "year"]) {
+    assert.match(html, new RegExp(`data-testid="review-known-${key}"`), `缺维度 ${key}`);
+  }
+});
+
+test("多来源且无分歧 → 说「N 个来源一致」，不能说成没有来源信号", () => {
+  const html = render({ margin: null, known: allKnown(), sourceCount: 3, conflicting: 0 });
+  assert.match(html, /data-testid="review-drawer-source-signal"/);
+  assert.match(html, /3 个来源一致/);
+  assert.doesNotMatch(html, /没有独立来源信号/);
+});
+
+/** 第 2 轮验证阻塞项的另一半：两源同值（一致证据）绝不能被说成「没有独立来源信号」。 */
+test("两源同值也算有来源信号（不能说成没有独立来源信号）", () => {
+  const html = render({ margin: null, known: allKnown(), sourceCount: 2, conflicting: 0 });
+  assert.match(html, /2 个来源一致/);
+  assert.doesNotMatch(html, /没有独立来源信号/);
+});
+
+/**
+ * #655 验证轮 1 的阻塞项回归：真实的两源冲突条目曾被判成「单来源」，
+ * 于是界面说出「没有独立来源信号：高分只说明文字相似」——数据里明明有第二个来源的异值。
+ */
+test("有其它来源的不同值时先说冲突，绝不说「没有独立来源信号」", () => {
+  const html = render({
+    margin: null,
+    known: allKnown(),
+    sourceCount: 2,
+    conflicting: 2,
+  });
+  assert.match(html, /2 处字段有其它来源的不同值/);
+  assert.doesNotMatch(html, /没有独立来源信号/);
+  assert.doesNotMatch(html, /个来源一致/);
+});
+
+test("单来源时明说「高分不等于已证实」", () => {
+  const one = render({ margin: null, known: allKnown(), sourceCount: 1, conflicting: 0 });
+  assert.match(one, /没有独立来源信号：高分只说明文字相似，不能当成已被证实/);
+});
+
+test("旧记录两个信号都没有时整块不出现（不显示一堆「未知」）", () => {
+  assert.equal(render({ margin: null, known: null, sourceCount: 1 }), "");
+});
+
+test("只有 known 没有 margin（或反过来）时仍然渲染，不因为一半缺失就整块消失", () => {
+  assert.match(render({ margin: null, known: allKnown(), sourceCount: 1 }), /review-drawer-why/);
+  assert.match(render({ margin: 0.3, known: null, sourceCount: 1 }), /review-drawer-why/);
+  assert.doesNotMatch(
+    render({ margin: 0.3, known: null, sourceCount: 1 }),
+    /review-known-title/,
+  );
+});
