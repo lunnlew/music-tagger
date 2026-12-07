@@ -540,7 +540,9 @@ pub fn decision_json(
         "level": effective,
         "level_label": format!("L{effective}"),
         "requested_level": requested_level,
-        "confidence": req.confidence,
+        // 与 threshold / floor 同一把尺子（#754 R3）：f32 原值落 JSON 会写成
+        // `0.949999988079071`，同一份快照里两种精度，审计读起来别扭。
+        "confidence": req.confidence.map(threshold_snapshot),
         // #9 AC3：**当时的门槛**也要记下来。只记分数记不下「为什么这条 0.86 写了」——
         // 门槛是常量、会随版本变（`policy-v3` 加过 margin 闸，`policy-v5` 加过按档降级），
         // 半年后拿今天的常量去解释昨天的快照就是事后改判据。两个字段都取生效级别的取值：
@@ -624,15 +626,18 @@ fn level_floor(level: crate::policy::Level, floor: f32) -> f32 {
     }
 }
 
-/// 决策快照里的门槛值：抹掉浮点尾巴的 `f64`。
+/// 决策快照里的门槛值：抹掉浮点尾巴，同时**不丢配置精度**的 `f64`。
 ///
 /// `f32` 的 0.90 直接落进 JSON 会写成 `0.8999999761581421`，审计读起来像坏数据，
-/// 所以要抹尾。但**不能抹到两位**：`policy.min_confidence` 是**可配置**的，
-/// 设成 0.925 时记成 0.93 就与真实闸门（0.925）自相矛盾——正好违背这条改动
-/// 的初衷（快照要能自证门槛，#748 R2）。六位小数对任何实际门槛都无损，
-/// 同时仍然吃掉 f32 的尾巴。
+/// 所以要抹尾。但**不能抹到固定位数**：`policy.min_confidence` 是 `Kind::Text`
+/// （没有小数位校验），API 直接写配置可以写 `0.9123456`，
+/// 抹到六位就记成 `0.912346`、抹到两位就记成 `0.91`——两种都与真实闸门自相矛盾，
+/// 正好违背「快照要能自证门槛」的初衷（#748 R2 / #754 R2）。
+///
+/// `f32::to_string` 给的是**最短可往返**表示（0.90 → `"0.9"`、0.925 → `"0.925"`），
+/// 既吃掉二进制尾巴、又不截断用户设的值，所以走它而不再固定乘除。
 fn threshold_snapshot(v: f32) -> f64 {
-    (f64::from(v) * 1_000_000.0).round() / 1_000_000.0
+    v.to_string().parse::<f64>().unwrap_or(f64::from(v))
 }
 
 /// 逐字段精度判定的纯逻辑（熔断状态由调用方给，方便单测）。
@@ -3441,6 +3446,10 @@ mod write_guard_tests {
     /// 去解释昨天的快照，等于事后改判据，所以门槛必须随决策一起落库。
     #[test]
     fn decision_records_the_effective_threshold_and_floor() {
+        // 这条断言的是**默认**地板 0.90，而地板走进程级配置缓存：
+        // 与临时改地板的用例（#754 R1）互相串行，否则会读到别人设的值。
+        let _cfg_guard = crate::tests::PROPOSALS_QUEUE_MAX_LOCK.blocking_lock();
+        let _restore = crate::tests::RestoreQueueMaxCache;
         // 默认全局 L1：请求 L2 被压到 L1 ⇒ 分级门槛 0.90、地板 0.90
         let l1 = env("decision-threshold-l1");
         let r = accept_for_test(
@@ -3514,6 +3523,9 @@ mod write_guard_tests {
     /// `requested_level` 的门槛）在 648 条用例里存活，缺的就是这一条。
     #[test]
     fn decision_snapshot_records_effective_threshold_not_requested() {
+        // 与临时改地板的用例（#754 R1）共用进程级配置缓存 ⇒ 串行。
+        let _cfg_guard = crate::tests::PROPOSALS_QUEUE_MAX_LOCK.blocking_lock();
+        let _restore = crate::tests::RestoreQueueMaxCache;
         let e = env("decision-threshold-requested");
         // 默认全局 L1；请求 L3 ⇒ 生效级别 L1。0.95 两道门槛都过，所以能写下去——
         // 若落在 0.85~0.90 之间，这条用例就分不清是「门槛 0.85 放行」还是「0.90 拦下」。
@@ -3568,10 +3580,160 @@ mod write_guard_tests {
             "地板设成 0.925 时快照必须记 0.925（抹两位会记成 0.93）"
         );
         assert_eq!(threshold_snapshot(0.9005_f32), 0.9005);
+        // 六位以上也不能截断（#754 R2）：API 直接写配置可以写 7 位小数，
+        // 固定乘 1e6 会记成 0.912346，与真实闸门自相矛盾。
+        // 期望值写**独立常量**（不从被测表达式抄），否则断言只证明了实现等于自己。
+        assert_eq!(
+            threshold_snapshot(0.9123456_f32),
+            0.9123456_f64,
+            "7 位小数地板必须原样记下"
+        );
+        assert_ne!(threshold_snapshot(0.9123456_f32), 0.912346);
         // 同一份函数也决定快照里的 floor：L1 取配置地板原值，L3 恒 0（#9 AC1）
         assert_eq!(level_floor(crate::policy::Level::L1, 0.925), 0.925);
         assert_eq!(level_floor(crate::policy::Level::L2, 0.925), 0.925);
         assert_eq!(level_floor(crate::policy::Level::L3, 0.925), 0.0);
+    }
+
+    /// #754 R1：`floor` 必须真的**读配置**（`confidence_floor()`），不是常量 0.90。
+    ///
+    /// 验证会话的反例是存活的：把 `decision_json` 里的
+    /// `level_floor(level, confidence_floor())` 换成 `level_floor(level, 0.90)`，
+    /// 用户可见行为变了（配置地板 ≠0.90 时快照与真实闸门自相矛盾），
+    /// 而 `patches::` 全部用例仍绿 —— 纯函数用例钉不到这条接线。
+    ///
+    /// 所以这里用**非默认地板 0.9125** 真走一次写入，把
+    /// 「配置 → 进程级缓存 → 闸门 → 快照」整条链钉住，并用 L3 行证明
+    /// 「L3 不吃地板」这条边界也会随配置变化（#9 AC1）。
+    ///
+    /// ⚠️ `config::reload` 写的是**进程级**缓存：必须拿锁 + Drop 守卫恢复，
+    /// 否则会污染并行用例（同 `tests::RestoreQueueMaxCache` 的理由）。
+    #[test]
+    fn decision_floor_follows_the_configured_min_confidence() {
+        let _cfg_guard = crate::tests::PROPOSALS_QUEUE_MAX_LOCK.blocking_lock();
+        let _restore = crate::tests::RestoreQueueMaxCache;
+
+        let e = env("decision-floor-configured");
+        crate::config::save(&e.conn, "policy.min_confidence", Some("0.9125")).unwrap();
+        crate::config::reload(&e.conn);
+        assert_eq!(confidence_floor(), 0.9125, "前置：配置地板应已生效");
+
+        // L1（只补空）：分级门槛 0.90、地板 0.9125 ⇒ 快照要分别记这两个数
+        let r = accept_for_test(
+            &e.conn,
+            &e.dir.join("data"),
+            Some(&e.dir.join("root")),
+            &PatchRequest {
+                track_id: 1,
+                changes: vec![mt_api::FieldChangeDto {
+                    field: "title".into(),
+                    from: None,
+                    to: Some("配置地板标题".into()),
+                }],
+                source: ConfirmSourceDto::Policy { level: 1 },
+                request_id: Some("decision-floor-configured-1".into()),
+                confidence: Some(0.95),
+                margin: None,
+                origin: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(r.outcome, "written");
+        let d = last_decision(&e.conn);
+        assert_eq!(d["level"], 1, "默认全局 L1：{d}");
+        assert_eq!(
+            d["floor"], 0.9125,
+            "L1 的地板必须取配置值 0.9125，写死 0.90 就与真实闸门矛盾：{d}"
+        );
+        assert_eq!(d["threshold"], 0.90, "分级门槛仍是 L1 的 0.90：{d}");
+        assert_eq!(d["confidence"], 0.95, "快照里的置信度抹尾后仍是 0.95：{d}");
+
+        // 同一份配置下把全局级别调到 L3：L3 不吃地板 ⇒ 快照 floor 必须是 0
+        e.conn
+            .execute(
+                "INSERT INTO preference (key, value) VALUES ('automation_level','3')
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                [],
+            )
+            .unwrap();
+        let r3 = accept_for_test(
+            &e.conn,
+            &e.dir.join("data"),
+            Some(&e.dir.join("root")),
+            &PatchRequest {
+                track_id: 1,
+                changes: vec![mt_api::FieldChangeDto {
+                    field: "title".into(),
+                    from: None,
+                    to: Some("L3 标题".into()),
+                }],
+                source: ConfirmSourceDto::Policy { level: 3 },
+                request_id: Some("decision-floor-configured-2".into()),
+                confidence: Some(0.95),
+                margin: None,
+                origin: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(r3.outcome, "written", "L3 覆盖应放行");
+        let d3 = last_decision(&e.conn);
+        assert_eq!(d3["level"], 3, "全局 L3 时请求 L3 应生效：{d3}");
+        assert_eq!(
+            d3["floor"], 0.0,
+            "L3 不吃全局地板（#9 AC1），配成 0.9125 也一样：{d3}"
+        );
+        assert_eq!(d3["threshold"], 0.85, "L3 的分级门槛 0.85：{d3}");
+    }
+
+    /// #754 R1（闸门侧）：配置地板不只进快照，**还真的拦写入**。
+    ///
+    /// 验证会话的反例（存活）：把 `filter_by_policy` 里喂给 `level_floor` 的
+    /// `confidence_floor()` 换成常量 0.90，全套仍绿 —— 那时快照记 0.9125、闸门却按
+    /// 0.90 放行，正是 R1 要消除的「快照与闸门自相矛盾」，只是换到了闸门那一侧。
+    /// 快照用例钉不到这条：它只读落库结果，读不到闸门用的是哪把尺子。
+    #[test]
+    fn configured_floor_actually_blocks_writes_below_it() {
+        let _cfg_guard = crate::tests::PROPOSALS_QUEUE_MAX_LOCK.blocking_lock();
+        let _restore = crate::tests::RestoreQueueMaxCache;
+
+        let e = env("floor-blocks-configured");
+        // 地板是**进程级**缓存：窗口内任何以 (0.90, 地板) 这一段的置信度写入的用例
+        // 都会被误拦。取 0.9125 —— 全仓没有用例落在 (0.90, 0.9125)：
+        // 实测 0.95 会打红两条 0.93 的用例，0.925 会打红 `apply_all_band_degraded_*` 的 0.92。
+        crate::config::save(&e.conn, "policy.min_confidence", Some("0.9125")).unwrap();
+        crate::config::reload(&e.conn);
+        assert_eq!(confidence_floor(), 0.9125, "前置：配置地板应已生效");
+
+        let req = |conf: f32, id: &str| PatchRequest {
+            track_id: 1,
+            changes: vec![mt_api::FieldChangeDto {
+                field: "title".into(),
+                from: None,
+                to: Some("地板标题".into()),
+            }],
+            source: ConfirmSourceDto::Policy { level: 1 },
+            request_id: Some(id.to_string()),
+            confidence: Some(conf),
+            margin: None,
+            origin: None,
+        };
+
+        // 0.91 过了 L1 的分级门槛（0.90）、低于配置地板（0.9125）⇒ 必须被拦
+        let (kept, skipped) =
+            gate_and_filter(&e.conn, &req(0.91, "floor-blocks-1"), 1, &[], None, None).unwrap();
+        assert!(kept.is_empty(), "低于配置地板不该写：{skipped:?}");
+        assert!(
+            skipped
+                .first()
+                .is_some_and(|s| s.reason.starts_with("policy:below_floor")),
+            "理由要说清是被地板拦的：{skipped:?}"
+        );
+
+        // 对照：0.96 过门槛 ⇒ 放行。差异只来自配置地板，不是别的闸门
+        let (kept2, skipped2) =
+            gate_and_filter(&e.conn, &req(0.96, "floor-blocks-2"), 1, &[], None, None).unwrap();
+        assert_eq!(kept2.len(), 1, "高于地板应放行：{skipped2:?}");
+        assert!(skipped2.is_empty(), "{skipped2:?}");
     }
 
     /// #7 AC2：决策快照要带上提案里的逐字段证据（known 掩码 + 相似度），
@@ -3931,7 +4093,9 @@ mod write_guard_tests {
             None,
         );
         assert_eq!(kept2.len(), 1);
-        // 默认门槛是 0.90
+        // 默认门槛是 0.90（进程级配置缓存：与临时改地板的用例串行）
+        let _cfg_guard = crate::tests::PROPOSALS_QUEUE_MAX_LOCK.blocking_lock();
+        let _restore = crate::tests::RestoreQueueMaxCache;
         assert_eq!(confidence_floor(), 0.90);
     }
 
@@ -3942,6 +4106,9 @@ mod write_guard_tests {
     /// 这条用**真实默认地板**（0.90）钉住 0.85~0.90 这一段归 L3。
     #[test]
     fn l3_is_not_clamped_by_the_global_floor() {
+        // 读的是默认地板，而它是进程级缓存 ⇒ 与临时改地板的用例串行。
+        let _cfg_guard = crate::tests::PROPOSALS_QUEUE_MAX_LOCK.blocking_lock();
+        let _restore = crate::tests::RestoreQueueMaxCache;
         let tags = mt_core::TagSet {
             title: Some("已有标题".into()),
             ..Default::default()
