@@ -524,6 +524,44 @@ Test-That 'a modified TRACKED file under .tmp/ makes the tree dirty (#696)' {
     }
 }
 
+# #705：#701 把 fixture 从 `.tmp/tracked.md` **替换**成 `.tmp/sub/tracked.json`
+# （是替换，不是新增一条），于是「已跟踪的**顶层** `.tmp/<x>.md` 被改（` M`）」这一形状
+# 没有钉子。存活变异（验证会话按纪律只试了 2 个反例，没执行这条）：
+#   把放行判据写成只对顶层 ` M` 生效 ——
+#     ($path -like '.tmp/*') -and ($path -notlike '.tmp/*/*') -and ($code -eq ' M')
+#   新 fixture 是嵌套路径，不被放行 ⇒ 那条用例仍绿；而全仓没有别的用例断言顶层 ` M`
+#   （`.tmp/am.md` 是 `AM`、`.tmp/r-*`/`.tmp/rm-*` 是 `R `/`RM`、`.tmp/snapshot.json` 是 `??`）
+#   ⇒ 套件全绿而 ` M .tmp/x.md` 被判噪声，缓存拿上一次 commit 的结论放行一个正在被改的文件。
+# 嵌套与顶层两个方向必须各有一个钉子，所以这条是独立用例，不是往 #696 那条里塞。
+Test-That 'a modified TRACKED top-level .tmp/*.md file makes the tree dirty (#705)' {
+    Invoke-Git @('checkout', '--', 'a.txt')
+    Invoke-Git @('clean', '-fd', '-e', 'artifacts')
+    New-Item -ItemType Directory -Force -Path (Join-Path $sandbox '.tmp') | Out-Null
+    $p = Join-Path $sandbox '.tmp/top.md'
+    [System.IO.File]::WriteAllText($p, 'v1', (New-Object System.Text.UTF8Encoding($false)))
+    $null = Invoke-Git @('add', '-f', '.tmp/top.md')
+    $null = Invoke-Git @('commit', '-q', '-m', 'track a top-level .tmp file')
+    try {
+        # 干净树上先证明能命中：否则下面的「不得命中」证明不了任何事
+        $r1 = Run @('-Action', 'run', '-Name', 'tmpdir-toplevel-modified', '-Command', 'cmd /c exit 0')
+        Assert-Equal 'ran' ($r1.text | ConvertFrom-Json).state 'first run executes'
+        $r2 = Run @('-Action', 'run', '-Name', 'tmpdir-toplevel-modified', '-Command', 'cmd /c exit 0')
+        Assert-Equal 'cache-hit' ($r2.text | ConvertFrom-Json).state 'a clean tree does cache (baseline)'
+        # 已跟踪文件被改 => porcelain " M .tmp/top.md"
+        [System.IO.File]::WriteAllText($p, 'v2', (New-Object System.Text.UTF8Encoding($false)))
+        $r3 = Run @('-Action', 'run', '-Name', 'tmpdir-toplevel-modified', '-Command', 'cmd /c exit 0')
+        Assert-Equal 'ran' ($r3.text | ConvertFrom-Json).state 'a modified TRACKED top-level .tmp/*.md is a real change and must NOT reuse the cache'
+        $show = (Run @('-Action', 'show')).text | ConvertFrom-Json
+        Assert-Equal $true $show.dirty 'show must report dirty for a modified tracked top-level .tmp file'
+    }
+    finally {
+        $null = Invoke-Git @('reset', '-q', '--hard', 'HEAD')
+        $null = Invoke-Git @('rm', '-q', '-f', '.tmp/top.md')
+        $null = Invoke-Git @('commit', '-q', '-m', 'drop the tracked top-level .tmp file')
+        Remove-Item -LiteralPath (Join-Path $sandbox '.tmp') -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 # #685 R2：`artifacts/` 这一族还差 `AM`（暂存新增后编辑）与 `RM`（暂存改名后编辑）。
 # `artifacts/` 是本脚本自己的缓存目录，正常只会以 `??` 出现 ⇒ 放行；
 # 但一旦被 `git add -f` 暂存过，状态码就变成 `A `/`AM`/`R `/`RM` ⇒ 是真实改动，必须算脏。
@@ -587,6 +625,38 @@ Test-That 'clear removes cached entries' {
     $after = Run @('-Action', 'show')
     $a = $after.text | ConvertFrom-Json
     Assert-Equal 0 $a.total 'cache is empty after clear'
+}
+
+# #653 R1：`clear` 支持 `-Sha`（只清指定 sha 的条目），但套件里 `clear` 只被测过一次 ——
+# 那次**不带 `-Sha`**，断言的是「全清空后 total=0」。
+# 若把 `clear` 改成忽略 `-Sha`（永远全清），套件仍然全绿。用户可见后果：
+# 本来只想清某个 commit 的过期条目，结果把当前 commit 的有效缓存也清了 ——
+# 失效方向是「多跑几次门禁」，不致命，但会让人怀疑缓存坏了从而绕过它。
+Test-That 'clear -Sha removes only the entries of that sha (#653 R1)' {
+    Invoke-Git @('checkout', '--', 'a.txt')
+    Invoke-Git @('clean', '-fd', '-e', 'artifacts')
+    $pinnedSha = '0123456789abcdef0123456789abcdef01234567'
+    $name = 'clearsha'
+    $otherName = 'clearsha-other'
+
+    # 同一个 Name 下落两条条目：钉住的那条 + HEAD 那条
+    $null = Run @('-Action', 'run', '-Name', $name, '-Command', 'cmd /c exit 0', '-Sha', $pinnedSha)
+    $null = Run @('-Action', 'run', '-Name', $name, '-Command', 'cmd /c exit 0')
+    # 另一个 Name 下落一条（HEAD）
+    $null = Run @('-Action', 'run', '-Name', $otherName, '-Command', 'cmd /c exit 0')
+
+    $cleared = (Run @('-Action', 'clear', '-Sha', $pinnedSha)).text | ConvertFrom-Json
+    Assert-Equal 1 $cleared.removed 'clear -Sha must remove exactly the one entry of that sha'
+
+    # HEAD 那条还在：再跑一次必须 cache-hit（而不是 ran）
+    $again = (Run @('-Action', 'run', '-Name', $name, '-Command', 'cmd /c exit 0')).text | ConvertFrom-Json
+    Assert-Equal 'cache-hit' $again.state 'clear -Sha must NOT drop the HEAD entry of the same name'
+    # 另一个 Name 的条目也还在
+    $other = (Run @('-Action', 'run', '-Name', $otherName, '-Command', 'cmd /c exit 0')).text | ConvertFrom-Json
+    Assert-Equal 'cache-hit' $other.state 'clear -Sha must NOT drop entries of other names'
+    # 被清的那条确实没了：再跑一次必须 ran（条目已被清掉，要重跑）
+    $pinnedAgain = (Run @('-Action', 'run', '-Name', $name, '-Command', 'cmd /c exit 0', '-Sha', $pinnedSha)).text | ConvertFrom-Json
+    Assert-Equal 'ran' $pinnedAgain.state 'the cleared entry must be gone (re-running must execute again)'
 }
 
 Write-Host ''
@@ -857,10 +927,14 @@ Test-That 'a pinned entry and the HEAD entry coexist and never hit each other' {
     $h2 = (Run @('-Action', 'run', '-Name', $name, '-Command', 'cmd /c exit 0')).text | ConvertFrom-Json
     Assert-Equal 'cache-hit' $h2.state 'the HEAD entry must also be reusable'
     # 4) 两条条目共存：同一 Name 下应有 2 条不同 sha 的记录
+    # #653 R2：原来这里断言「磁盘上有 2 个 <name>*__*.json 文件」，
+    # 那把行为断言绑死在缓存**文件名的布局**上（<nameTag>-<nameHash>__<sha8>__<cleanTag>__…）——
+    # 将来把整键哈希成一段、或改分隔符，行为完全没变而这条会红，属 change detector。
+    # 改成用 `show` 表达同一条行为：两个 sha 的条目各自都能被 show 按 name 查到。
     $s = (Run @('-Action', 'show')).text | ConvertFrom-Json
     Assert-Equal 1 (@($s.hits | Where-Object { $_.name -eq $name }).Count) 'show(hits) reports the HEAD entry for this name'
-    $all = @(Get-ChildItem (Join-Path $sandbox 'artifacts\gate-cache') -Filter ($name + '*__*.json') -EA SilentlyContinue)
-    Assert-Equal 2 $all.Count 'both the pinned and the HEAD entry must exist on disk (they are different keys)'
+    $sPinned = (Run @('-Action', 'show', '-Sha', $pinned)).text | ConvertFrom-Json
+    Assert-Equal 1 (@($sPinned.hits | Where-Object { $_.name -eq $name }).Count) 'show -Sha reports the pinned entry under the same name (both entries coexist)'
 }
 
 Remove-Item -Recurse -Force $sandbox -EA SilentlyContinue
