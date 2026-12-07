@@ -282,4 +282,67 @@ test.describe("Iter 6 [OL-20] 批量刮削分批", () => {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+
+  // #661 R1（用户可见）：批量「写入文件」的预览弹窗把内部字段 key 直接摆给用户看
+  // （`title: 旧标题 → 新标题`）。修法是把字段标签表抽成唯一来源、预览文案走纯函数；
+  // 这里钉住**用户真正看到的那一行**：出现「标题/专辑」，不出现 `title:` / `album:`。
+  test("[OL-16:write-preview-labels] 写盘预览显示字段标签，不显示内部 key", async ({ page, api }) => {
+    const dir = `e2e-write-labels-${Date.now()}`;
+    const root = path.join(MUSIC_DIR, dir);
+    fs.mkdirSync(root, { recursive: true });
+    for (let i = 0; i < 2; i += 1) {
+      fs.copyFileSync(path.join(MUSIC_DIR, "alpha01.flac"), path.join(root, `track-0${i}.flac`));
+    }
+    const lib = await api.createLibrary(`e2e-write-labels-${Date.now()}`, root);
+    try {
+      const scan = await api.scan(lib.id);
+      await expect
+        .poll(async () => (await api.job(scan.job_id!)).status, { timeout: 90_000, intervals: [400, 800, 1200] })
+        .toBe("done");
+
+      // 打桩：预演只回两条改动（标题 + 专辑），一个字节都不写盘。
+      await page.route("**/api/write-file/preview", (route) =>
+        route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            selected: 2,
+            will_change: 2,
+            total_changes: 4,
+            items: [
+              {
+                track_id: 1,
+                status: "pending_write",
+                pending_write: true,
+                changes: [
+                  { field: "title", from: "旧标题", to: "新标题" },
+                  { field: "album", from: "旧专辑", to: "新专辑" },
+                ],
+              },
+            ],
+          }),
+        }),
+      );
+
+      await page.addInitScript((id) => localStorage.setItem("mt.library", String(id)), lib.id);
+      await page.goto("/library");
+      await expectShell(page);
+      await tid(page, "select-all").click();
+      await expect(tid(page, "library-selected")).toHaveText("2");
+      await tid(page, "batch-write-files").click();
+
+      const dialog = page.getByRole("dialog");
+      await expect(dialog).toBeVisible();
+      await expect(dialog).toContainText("标题: 旧标题 → 新标题");
+      await expect(dialog).toContainText("专辑: 旧专辑 → 新专辑");
+      // 反例：把 BatchBar 的 changeLines(...) 换回 `${ch.field}: …` 时，这两条必须红。
+      await expect(dialog).not.toContainText("title:");
+      await expect(dialog).not.toContainText("album:");
+      await tid(page, "dlg-cancel").click();
+      await expect(dialog).toHaveCount(0);
+    } finally {
+      await api.deleteLibrary(lib.id);
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
