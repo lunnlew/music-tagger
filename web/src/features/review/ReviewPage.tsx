@@ -1056,6 +1056,8 @@ function ReviewDrawer({
   // 而不是显示一堆「未知」，那样用户会以为系统坏了（判定在 ReviewWhy 里）。
   const margin = typeof item.margin === "number" ? item.margin : null;
   const known = item.known ?? null;
+  // #706 / 父单 #7 AC3：逐字段置信度（旧记录整键缺席 → null，退回掩码文案）。
+  const fieldConfidence = item.field_confidence ?? null;
   // 来源数与冲突字段数从 payload 的两个出口一起算（顶层源 + conflict_alternatives）：
   // 只数顶层会把真实的两源冲突判成单来源，进而说出「没有独立来源信号」（#655 验证反例）。
   const signals = signalSummary(item);
@@ -1114,6 +1116,7 @@ function ReviewDrawer({
         <ReviewWhy
           margin={margin}
           known={known}
+          fieldConfidence={fieldConfidence}
           sourceCount={signals.sourceCount}
           conflictCount={signals.conflictCount}
           t={t}

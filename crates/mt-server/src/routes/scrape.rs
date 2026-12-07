@@ -1199,6 +1199,11 @@ pub(crate) async fn api_scrape_proposals(
             // #655：七维 known 掩码。旧记录没有这个键 → null，界面按「无信号」处理，
             // 不能当成「七维全未知」（那会让老数据凭空多出七个半透明维度）。
             "known": signal("known"),
+            // #7 AC1 / AC3：逐字段置信度（七维相似度，未知维为 null）。
+            // 与 `known` 成对出现在 payload 里（见 `ProposeOutcome::to_payload`），
+            // 这里只透传，不在服务端重算——界面据此回答「那一维到底有多像」。
+            // 旧记录没有这个键 → null，界面退回「有/没有可比信息」，不凭空造数字。
+            "field_confidence": signal("field_confidence"),
         }));
     }
     // 分页已由 SQL 按 `risk DESC` 完成——这里不再排序/切片，
@@ -5884,6 +5889,31 @@ mod tests {
         let hits = vec![hit("netease", "晴天", "周杰伦", true)];
         let picked = select_unified_hit(&local(), &hits, 0.6).expect("应选出候选");
         assert!(picked.hit.fingerprint_miss, "指纹未命中的标记不能丢");
+    }
+
+    /// #707 第 1 条：「引擎字段 → 数组下标」这一步无法由纯函数 `field_confidence_json`
+    /// 的用例钉住（那里只钉键序）。这里让**专辑不同、时长相同**，断言
+    /// `album < 1.0` 且 `duration == 1.0` —— 把 `breakdown_values` 里的
+    /// album 与 duration 对调，本用例红，而只钉键序的用例仍绿。
+    #[test]
+    fn unified_selection_maps_engine_dimensions_to_field_confidence_by_position() {
+        // 下标口径来自 `ScoreBreakdown::known`：0 title / 1 artist / 2 album /
+        // 3 duration / 4 track / 5 trust / 6 year。
+        const ALBUM: usize = 2;
+        const DURATION: usize = 3;
+        let mut candidate = hit("netease", "晴天", "周杰伦", false);
+        candidate.meta.album = Some("范特西".into());
+        candidate.meta.duration_sec = 269;
+        let picked = select_unified_hit(&local(), &[candidate], 0.0).expect("应选出候选");
+        let fc = picked.field_confidence;
+        assert!(
+            fc[ALBUM] < 1.0,
+            "专辑不同，album 置信度必须小于 1（否则下标错位）：{fc:?}"
+        );
+        assert!(
+            fc[DURATION] > 0.99,
+            "时长相同，duration 置信度必须接近 1（否则下标错位）：{fc:?}"
+        );
     }
 
     /// #210 机械重构等价性证明：参考函数是重构前 `select_unified_hit` 的逐字副本

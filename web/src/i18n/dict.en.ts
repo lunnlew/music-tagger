@@ -1784,6 +1784,8 @@ Object.assign(EN, {
   "没有独立来源信号：高分只说明文字相似，不能当成已被证实": "No independent source signal: a high score only means the text looks similar, not that it was confirmed",
   "没有可比信息": "No comparable information",
   "有可比信息": "Comparable information available",
+  "相似度 {p}%": "Similarity {p}%",
+  "百分比 = 这一维的字面相似度，不是「这条建议对的概率」": "Percentage = literal similarity of this field, not the chance that this suggestion is correct",
   "{n} 个来源一致": "{n} sources agree",
   "{c} 处字段有其它来源的不同值（见下方候选 / 来源）": "{c} field(s) have a different value from another source (see candidates / sources below)",
   "未知专辑": "Unknown album",
