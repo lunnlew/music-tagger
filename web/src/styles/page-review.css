@@ -520,7 +520,7 @@
 .og-tmpl .chip:hover {
   background: var(--primary-soft);
   border-color: var(--primary);
-  color: var(--primary);
+  color: var(--primary-on-tint);
 }
 .og-tmpl .chips {
   display: flex;
@@ -569,7 +569,7 @@
   border: 1px solid var(--line);
   border-radius: var(--r-md);
   background: var(--primary-soft);
-  color: var(--primary);
+  color: var(--primary-on-tint);
   font-family: var(--font-num);
   font-size: var(--f-xs);
   line-height: 1.7;
