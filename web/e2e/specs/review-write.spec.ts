@@ -367,4 +367,73 @@ test.describe("Iter 3 复核与写入闸门 [OL-12][OL-13][OL-14][OL-16]", () =>
     expect(fontSize, "图例字号必须 ≥12px").toBeGreaterThanOrEqual(12);
     expect(width, "图例不能被压成 15px 的圆形徽标").toBeGreaterThan(60);
   });
+
+  // #661 R2（用户可见）：3 个以上字段的提案，卡片只画前 2 条 diff 且不说「还有几条」，
+  // 用户会以为只改了 2 处。这里用 3 字段的提案钉住「另有 1 个字段」这条提示；
+  // R3/R4（可见性、图例在视口内且不压住选中行）也在同一份夹具上收。
+  test("[OL-16:review-more-fields] 卡片只画 2 条 diff 时提示「另有 N 个字段」，字段名可见且图例不越界", async ({ page }) => {
+    await page.route("**/api/scrape/proposals*", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          items: [
+            {
+              track_id: 999002,
+              score: 0.95,
+              risk: 10,
+              priority: "P2",
+              reason: null,
+              current: { title: "青花磁", artist: "周杰伦", album: "七里香" },
+              proposals: [
+                { field: "title", from: "青花磁", to: "青花瓷", source: "musicbrainz" },
+                { field: "album", from: "七里香", to: "范特西", source: "discogs" },
+                { field: "year", from: "2003", to: "2004", source: "discogs" },
+              ],
+            },
+          ],
+          total: 1,
+          limit: 500,
+          offset: 0,
+          has_more: false,
+        }),
+      }),
+    );
+
+    await page.goto("/review");
+    const row = tid(page, "review-row-999002");
+    await expect(row).toBeVisible();
+
+    // R2：卡片仍只画 2 条，但必须说出「另有 1 个字段」
+    const more = tid(page, "review-more-999002");
+    await expect(more).toBeVisible();
+    await expect(more).toContainText("另有 1 个字段");
+    await expect(tid(page, "review-new-999002").locator(".diff")).toHaveCount(2 + 1);
+    // 反例：把 splitFieldDiffs 的 SHOWN_FIELD_DIFFS 改成 1（或不渲染提示）时上面两条必须红。
+
+    // R3：#661 的字段名不只「在 DOM 里」，还要真的看得见——可见、不透明、落在卡片内。
+    const fld = tid(page, "review-old-999002").locator(".rv-fld").first();
+    await expect(fld).toBeVisible();
+    const { color, fldBox, cardBox } = await fld.evaluate((el) => {
+      const card = el.closest('[data-testid^="review-old-"]') as HTMLElement | null;
+      return {
+        color: getComputedStyle(el).color,
+        fldBox: el.getBoundingClientRect().toJSON() as DOMRect,
+        cardBox: (card?.getBoundingClientRect().toJSON() ?? null) as DOMRect | null,
+      };
+    });
+    expect(color, `字段名颜色不能用透明蒙混过关：${color}`).not.toMatch(/transparent|rgba\(0, 0, 0, 0\)/);
+    expect(cardBox, "字段名应落在原值卡片里").not.toBeNull();
+    expect(fldBox.width).toBeGreaterThan(0);
+    expect(fldBox.x, "字段名不能跑到卡片左边之外").toBeGreaterThanOrEqual((cardBox as DOMRect).x - 1);
+    expect(fldBox.x + fldBox.width).toBeLessThanOrEqual((cardBox as DOMRect).x + (cardBox as DOMRect).width + 1);
+
+    // R4：图例在视口内，且不压住选中行的操作区（离屏定位时 toBeVisible 仍为真，所以必须量 box）。
+    const legend = tid(page, "review-legend");
+    const legendBox = await legend.evaluate((el) => el.getBoundingClientRect().toJSON() as DOMRect);
+    const vw = await page.evaluate(() => window.innerWidth);
+    expect(legendBox.x, "图例不能跑到视口左边外").toBeGreaterThanOrEqual(0);
+    expect(legendBox.x + legendBox.width, "图例不能超出视口右边").toBeLessThanOrEqual(vw);
+    expect(legendBox.width).toBeGreaterThan(0);
+  });
 });

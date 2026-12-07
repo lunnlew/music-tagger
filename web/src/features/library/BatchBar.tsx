@@ -5,6 +5,7 @@ import { useNavigate } from "react-router-dom";
 import { ApiError, batchApi, fileWriteApi, locksApi, nametagApi, scrapeApi, tracksApi, type BatchOp } from "../../api/client";
 import { confirmDialog, formDialog } from "../../components/Dialog";
 import { planScrapeBatches, summarizeScrapeRuns, SCRAPE_BATCH_MAX, type ScrapeRun } from "./scrapeBatchPlan";
+import { changeLines } from "./writePreview";
 
 /**
  * 批量操作条：勾选多行后浮在曲库底部。
@@ -167,10 +168,7 @@ export function BatchBar({
         .slice(0, 3)
         .map(
           (s) =>
-            `${s.rel_path}\n    ` +
-            s.changes
-              .map((ch) => `${ch.field}: ${ch.from ?? "—"} → ${ch.to ?? "—"}`)
-              .join("\n    "),
+            `${s.rel_path}\n    ` + changeLines(s.changes, t).join("\n    "),
         )
         .join("\n\n");
       const go = await confirmDialog({
@@ -213,10 +211,7 @@ export function BatchBar({
         .slice(0, 3)
         .map(
           (it) =>
-            `#${it.track_id}\n    ` +
-            (it.changes ?? [])
-              .map((ch) => `${ch.field}: ${ch.from ?? "—"} → ${ch.to ?? "—"}`)
-              .join("\n    "),
+            `#${it.track_id}\n    ` + changeLines(it.changes ?? [], t).join("\n    "),
         )
         .join("\n\n");
       const go = await confirmDialog({

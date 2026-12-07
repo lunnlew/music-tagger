@@ -1632,6 +1632,7 @@ Object.assign(EN, {
   "这一项没有可接受的字段建议": "This item has no field suggestions to accept",
   "字段对照": "Field comparison",
   "{n} 个字段有变化，无字段被清空": "{n} fields changed, none cleared",
+  "另有 {n} 个字段（点开看全部）": "{n} more fields (open to see all)",
   "这一项没有字段建议": "This item has no field suggestions",
   "这一项来自流程检查（{kind}），不附带字段建议。处理方式：确认后跳过或接受记录。": "This item comes from a pipeline check ({kind}) and carries no field suggestions. Resolve it by skipping or by accepting the record.",
   "建议来源，置信度见上方整行评分": "Source of the suggestion; confidence is the row score above",

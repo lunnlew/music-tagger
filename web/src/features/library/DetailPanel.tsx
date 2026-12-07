@@ -6,6 +6,7 @@ import { Btn } from "../../components/ui";
 import { confirmDialog, runWriteFile } from "../../components/Dialog";
 import { ApiError, coverApi, fileWriteApi, scrapeApi, tracksApi } from "../../api/client";
 import { useReadOnly } from "./useReadOnly";
+import { FIELD_LABEL } from "./fieldLabels";
 
 export interface DetailTrack {
   id: number;
@@ -23,16 +24,6 @@ export interface DetailTrack {
 }
 
 const fmtDur = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
-
-const FIELD_LABEL: Record<string, string> = {
-  title: "标题",
-  artist: "艺术家",
-  album: "专辑",
-  year: "年份",
-  track_no: "曲序",
-  disc_no: "碟号",
-  genre: "流派",
-};
 
 /**
  * 曲库右栏：刮削决策面板。
