@@ -56,6 +56,17 @@ pub struct Recognition {
 pub const MIN_SCORE: f64 = 0.6;
 pub const MIN_MARGIN: f64 = 0.05;
 
+/// 简繁等价的下限（父单 #1 的验收：简繁等价 **≥ 0.95**）。
+///
+/// 为什么单独一个常量（#666）：这条口径此前**只写在 spec 与设计文档里**，
+/// 代码侧唯一的断言是 `> 0.9`，把 0.9 放宽到 0.5 也没有用例会红。
+/// 阈值集中在这里一处定义，用例只引用它 —— 两个测试各写一个数字时，
+/// 改一边就会红另一边，没人分得清哪个才是真口径。
+///
+/// 实测：简体「乐与怒 / 周杰伦」对繁体候选「樂與怒 / 周杰倫」= **0.994**；
+/// 真·不同名的负向对照 = 0.354。两者都远离 0.95，说明这条边界是稳的。
+pub const ZH_EQUIVALENCE_FLOOR: f64 = 0.95;
+
 /// 把七维加权和归一化到「已知维度」上。
 ///
 /// 为什么必须归一化：打分公式里某维度任一侧缺值按 0.5（中性）计，
@@ -258,6 +269,73 @@ mod tests {
         let r = recognize(&l, &cands, &Weights::default(), MIN_SCORE, MIN_MARGIN);
         assert_eq!(r.best, Some(0), "简繁差异不该把正确候选判掉");
         assert!(r.ranked[0].score > 0.9, "score={}", r.ranked[0].score);
+    }
+
+    /// #666 R2：常量本身也钉住值。
+    ///
+    /// 验证会话 R2 指出：两条行为用例都引用 [`ZH_EQUIVALENCE_FLOOR`]，所以把常量
+    /// 改成 0.5 时它们**仍然全绿**（生产路径不读这个常量，改它不改变打分）——
+    /// 也就是验收口径能被静默放宽而没人发现。这里补一行把值钉死。
+    /// 与 `mt-eval/src/lib.rs` 里 `assert_eq!(thresholds::MIN_AUTO_RECALL, 0.95)` 同一写法。
+    #[test]
+    fn zh_equivalence_floor_is_pinned() {
+        assert_eq!(
+            ZH_EQUIVALENCE_FLOOR, 0.95,
+            "父单 #1 的验收是「简繁等价 >= 0.95」；改这个值等于改验收口径，必须有意识地改这条断言"
+        );
+    }
+    /// #666 R2：简繁等价的下限是 **≥ 0.95**，不是「> 0.9」。
+    ///
+    /// 父单 #1 的验收原文是「简繁等价 ≥ 0.95」，而在此之前全仓唯一的简繁分数断言是
+    /// `traditional_candidate_still_wins` 里的 `> 0.9` —— 把那个阈值放宽到 0.5 仍全绿，
+    /// 这条验收形同虚设。本用例把下限定到 0.95，实测 0.994。
+    ///
+    /// 阈值常量定义在 [`ZH_EQUIVALENCE_FLOOR`] 一处，用例只引用它，不各自写数字：
+    /// 两个测试各写一个 0.95 的话，改一边就会红另一边，且没人知道哪个才是口径。
+    #[test]
+    fn simplified_traditional_equivalence_stays_above_floor() {
+        let mut l = local();
+        l.title = Some("乐与怒".into());
+        l.artist = Some("周杰伦".into());
+        l.album = Some("乐与怒".into());
+        let cands = vec![
+            cand_album("樂與怒", "周杰倫", "樂與怒"),
+            cand_album("完全不同的歌", "完全不同的歌手", "完全不同的专辑"),
+        ];
+        let r = recognize(&l, &cands, &Weights::default(), MIN_SCORE, MIN_MARGIN);
+        assert_eq!(r.best, Some(0), "简繁差异不该把正确候选判掉");
+        assert!(
+            f64::from(r.ranked[0].score) >= ZH_EQUIVALENCE_FLOOR,
+            "简繁等价置信度必须 >= {}（父单 #1 验收），实际 {}",
+            ZH_EQUIVALENCE_FLOOR,
+            r.ranked[0].score
+        );
+    }
+
+    /// #666 R2 负向对照：**不同名**的两首歌不能被判成等价。
+    ///
+    /// 没有这一条的话，把打分改成「恒等于 1.0」也能让上面那条用例全绿 ——
+    /// 下限断言只挡「太低」，挡不住「太高」。这条把两端都钉住。
+    #[test]
+    fn different_songs_are_not_judged_equivalent() {
+        let mut l = local();
+        l.title = Some("乐与怒".into());
+        l.artist = Some("周杰伦".into());
+        l.album = Some("乐与怒".into());
+        // 单候选也必须是 0.354（远低于下限）：证明低分不是因为被更强的候选挤下去
+        let r = recognize(
+            &l,
+            &[cand_album("完全不同的歌", "完全不同歌手", "完全不同的专辑")],
+            &Weights::default(),
+            MIN_SCORE,
+            MIN_MARGIN,
+        );
+        assert!(
+            f64::from(r.ranked[0].score) < ZH_EQUIVALENCE_FLOOR,
+            "真·不同名不该被判等价（>= {}），实际 {}",
+            ZH_EQUIVALENCE_FLOOR,
+            r.ranked[0].score
+        );
     }
 
     /// 全角/标点差异不该影响识别。
