@@ -1571,6 +1571,14 @@ pub(crate) struct ProposeOutcome {
     /// 早已有同样的七维 known（`routes/misc.rs` 的 `score_breakdown`），
     /// 提案侧缺这一份，于是复核页没法解释「为什么」。
     pub known: Option<[bool; 7]>,
+    /// 逐字段置信度（七维相似度 0–1），顺序与 `known` 完全一致（#7 AC1）。
+    ///
+    /// 与 `known` 同时给出、同时缺席：两者都来自同一份
+    /// `mt_core::score::ScoreBreakdown`，分开存会让「有掩码没分数」这种
+    /// 半截状态出现。**未知维不能直接暴露引擎里的中性占位 0.5**——那正是
+    /// 用户把「缺值」误读成「一半像」的来源；`to_payload` 按 `known`
+    /// 把未知维写成 null，与 `/api/match` 的 `score_breakdown` 同一口径。
+    pub field_confidence: Option<[f32; 7]>,
 }
 
 /// 七维 known 掩码 → 可读对象。
@@ -1591,6 +1599,41 @@ fn known_mask_json(known: [bool; 7]) -> serde_json::Value {
     })
 }
 
+/// 引擎的七维相似度 → 定长数组，顺序对齐 `ScoreBreakdown::known`。
+///
+/// 只做搬运，不重算：`/api/match` 的 `score_breakdown.dimensions[].score`
+/// 与这里是同一份数字。
+fn breakdown_values(b: &mt_core::score::ScoreBreakdown) -> [f32; 7] {
+    [
+        b.title, b.artist, b.album, b.duration, b.track, b.trust, b.year,
+    ]
+}
+
+/// 七维逐字段置信度 → 可读对象，**未知维写 null**。
+///
+/// 引擎对未知维填的是中性占位 0.5（不参与归一化总分），照抄出去就是
+/// 「缺值看起来像一半像」——用户据此会把中性分读成真实相似度。
+/// 键名与 `known_mask_json` 逐字相同，也与 `/api/match` 的
+/// `score_breakdown.dimensions[].field` 相同，界面才能用同一套标签渲染。
+fn field_confidence_json(values: [f32; 7], known: [bool; 7]) -> serde_json::Value {
+    let dim = |i: usize| {
+        if known[i] {
+            serde_json::json!(values[i])
+        } else {
+            serde_json::Value::Null
+        }
+    };
+    serde_json::json!({
+        "title": dim(0),
+        "artist": dim(1),
+        "album": dim(2),
+        "duration": dim(3),
+        "track": dim(4),
+        "trust": dim(5),
+        "year": dim(6),
+    })
+}
+
 impl ProposeOutcome {
     pub(crate) fn to_payload(&self) -> serde_json::Value {
         serde_json::json!({
@@ -1605,6 +1648,12 @@ impl ProposeOutcome {
             "top_score": self.top_score,
             "second_score": self.second_score,
             "known": self.known.map(known_mask_json),
+            // 与 known 成对：两者同时为 null 表示「这一轮没走到打分」。
+            // 未知维不把引擎的 0.5 占位写出去（见 field_confidence_json）。
+            "field_confidence": match self.field_confidence.zip(self.known) {
+                Some((values, known)) => field_confidence_json(values, known),
+                None => serde_json::Value::Null,
+            },
         })
     }
 
@@ -2338,6 +2387,11 @@ struct SelectedHit {
     /// 选中候选的逐维 known 掩码，直接取自引擎的 `ScoreBreakdown`（#655）。
     /// 不在这里重算「有没有可比信息」——那会让界面解释与打分用两套判据。
     known: [bool; 7],
+    /// 选中候选的逐维相似度（0–1），与 `known` 同序同键（#7 AC1）。
+    ///
+    /// 未知维这里是引擎的中性占位 0.5，**不能直接当置信度用**：
+    /// `field_confidence_json` 按 `known` 把未知维写成 null。
+    field_confidence: [f32; 7],
 }
 
 /// 用统一识别 seam 给多源候选排序。
@@ -2379,6 +2433,7 @@ fn select_unified_hit(
         second_score: rec.ranked.get(1).map(|s| s.score),
         accepted: rec.best.is_some() && !rec.ambiguous,
         known: top.breakdown.known,
+        field_confidence: breakdown_values(&top.breakdown),
     })
 }
 
@@ -2446,6 +2501,7 @@ fn outcome_from_hits(
             top_score: None,
             second_score: None,
             known: None,
+            field_confidence: None,
         };
     };
     let mut reason = match base_reason {
@@ -2485,6 +2541,7 @@ fn outcome_from_hits(
             top_score: Some(sel.score as f64),
             second_score: sel.second_score.map(f64::from),
             known: Some(sel.known),
+            field_confidence: Some(sel.field_confidence),
         };
     }
     // ambiguous 时仍给建议，但 ok=false → 人工复核；信任度维度仍来自 recognizer。
@@ -2503,6 +2560,7 @@ fn outcome_from_hits(
         top_score: Some(sel.score as f64),
         second_score: sel.second_score.map(f64::from),
         known: Some(sel.known),
+        field_confidence: Some(sel.field_confidence),
     }
 }
 
@@ -3209,6 +3267,7 @@ mod tests {
             top_score: None,
             second_score: None,
             known: None,
+            field_confidence: None,
         }
     }
 
@@ -4196,6 +4255,7 @@ mod tests {
                         top_score: None,
                         second_score: None,
                         known: None,
+                        field_confidence: None,
                     })
                 },
             );
@@ -5865,6 +5925,7 @@ mod tests {
                 second_score: rec.ranked.get(1).map(|s| s.score),
                 accepted: rec.best.is_some() && !rec.ambiguous,
                 known: top.breakdown.known,
+                field_confidence: breakdown_values(&top.breakdown),
             })
         }
 
@@ -5872,7 +5933,7 @@ mod tests {
         fn signature(sel: &SelectedHit) -> String {
             format!(
                 "source={} src_score={} reason={} fp_miss={} meta={:?} proposals={:?} \
-                 score={} margin={} ambiguous={} second_score={:?} accepted={}",
+                 score={} margin={} ambiguous={} second_score={:?} accepted={} fc={:?}",
                 sel.hit.source,
                 sel.hit.score,
                 sel.hit.reason,
@@ -5884,6 +5945,7 @@ mod tests {
                 sel.ambiguous,
                 sel.second_score,
                 sel.accepted,
+                sel.field_confidence,
             )
         }
 
@@ -6103,6 +6165,115 @@ mod tests {
             payload.get("known").is_some_and(|v| v.is_null()),
             "`known` 键必须存在且为 null（未知），不能缺席也不能是七维 false：{payload}"
         );
+        // 逐字段置信度与 known 成对：这一轮没打分，两者都必须是 null。
+        assert!(
+            payload.get("field_confidence").is_some_and(|v| v.is_null()),
+            "没有候选时 field_confidence 同样为 null，不能是七维数字：{payload}"
+        );
+    }
+
+    /// #7 AC1：提案 payload 带逐字段置信度，键与 `known` 是同一套七维。
+    ///
+    /// 变异自证：把 `field_confidence_json` 的 known 判断去掉（未知维也写数字）
+    /// → 本用例与下面的 null 用例一起红。
+    #[test]
+    fn proposal_payload_carries_per_field_confidence() {
+        let mut nfo = hit("nfo", "晴天", "周杰伦", false);
+        nfo.proposals = vec![proposal("title", "晴天", "晴天 (Live)", "nfo")];
+        let out = outcome_from_hits(&local(), vec![nfo], None, false);
+        let payload = out.to_payload();
+        let fc = payload
+            .get("field_confidence")
+            .and_then(|v| v.as_object())
+            .unwrap_or_else(|| panic!("提案 payload 必须带 field_confidence：{payload}"));
+        assert_eq!(fc.len(), 7, "逐字段置信度必须是七维，不多不少：{payload}");
+        for (dim, value) in fc {
+            let n = value
+                .as_f64()
+                .unwrap_or_else(|| panic!("{dim} 应是数值相似度：{payload}"));
+            assert!(
+                (0.0..=1.0).contains(&n),
+                "{dim} 的置信度必须落在 0..=1，实际 {n}：{payload}"
+            );
+        }
+        // local() 与 hit() 的标题逐字相同 ⇒ 标题相似度是满分，不是「看起来还行」。
+        assert_eq!(
+            fc["title"].as_f64(),
+            Some(1.0),
+            "逐字相同的标题置信度应为 1.0：{payload}"
+        );
+    }
+
+    /// 未知维必须是 null，不能写出引擎内部的中性占位 0.5。
+    ///
+    /// 那个 0.5 不参与归一化总分，是「两边没有可比信息」的占位；照抄给用户
+    /// 就会被读成「一半像」。这正是 #7 要消除的误导。
+    #[test]
+    fn field_confidence_writes_null_for_unknown_dimensions() {
+        // 本地只有 title + artist/trust：album / duration / track / year 没有可比信息。
+        let mut only_text = local();
+        only_text.album = None;
+        only_text.duration_sec = 0;
+        only_text.track_no = None;
+        only_text.year = None;
+        let mut nfo = hit("nfo", "晴天", "周杰伦", false);
+        nfo.proposals = vec![proposal("title", "晴天", "晴天 (Live)", "nfo")];
+        let out = outcome_from_hits(&only_text, vec![nfo], None, false);
+        let payload = out.to_payload();
+        let fc = payload
+            .get("field_confidence")
+            .and_then(|v| v.as_object())
+            .unwrap_or_else(|| panic!("提案 payload 必须带 field_confidence：{payload}"));
+        let known = payload
+            .get("known")
+            .and_then(|v| v.as_object())
+            .unwrap_or_else(|| panic!("提案 payload 必须带 known：{payload}"));
+        // 两个对象同键：null 的位置必须与 known=false 逐一对应，不能错位。
+        for (dim, value) in fc {
+            let k = known
+                .get(dim)
+                .and_then(|v| v.as_bool())
+                .unwrap_or_else(|| panic!("known 缺维度 {dim}：{payload}"));
+            if k {
+                assert!(
+                    value.as_f64().is_some(),
+                    "known=true 的 {dim} 必须有数值：{payload}"
+                );
+            } else {
+                assert!(
+                    value.is_null(),
+                    "known=false 的 {dim} 必须是 null，不能写中性占位：{payload}"
+                );
+            }
+        }
+        assert!(
+            fc["album"].is_null() && fc["duration"].is_null(),
+            "本地没有专辑/时长 ⇒ 这两维不可比：{payload}"
+        );
+    }
+
+    /// 逐字段置信度的端点值原样保留：0 与 1 都是合法相似度。
+    ///
+    /// 被夹取到 0.01、或「为了好看」抬到 0.5，都是在篡改证据。
+    /// 变异自证：把 album 与 duration 两个键对调 → 本用例红。
+    #[test]
+    fn field_confidence_json_preserves_endpoints_and_keys() {
+        let all = field_confidence_json([0.0, 1.0, 0.25, 0.5, 1.0, 0.0, 1.0], [true; 7]);
+        assert_eq!(all["title"], 0.0);
+        assert_eq!(all["artist"], 1.0);
+        assert_eq!(all["album"], 0.25);
+        assert_eq!(all["duration"], 0.5);
+        assert_eq!(all["track"], 1.0);
+        assert_eq!(all["trust"], 0.0);
+        assert_eq!(all["year"], 1.0);
+
+        // 未知维：引擎给了数字也照样写 null。
+        let partial =
+            field_confidence_json([0.5; 7], [true, false, true, false, true, true, false]);
+        assert_eq!(partial["title"], 0.5);
+        assert!(partial["artist"].is_null(), "known=false ⇒ null");
+        assert!(partial["duration"].is_null(), "known=false ⇒ null");
+        assert!(partial["year"].is_null(), "known=false ⇒ null");
     }
 
     /// 同样的低分候选若来自**在线源**，仍然按弱猜测丢弃，不进复核队列。
@@ -7309,6 +7480,7 @@ mod tests {
             top_score: None,
             second_score: None,
             known: None,
+            field_confidence: None,
         }
     }
 
