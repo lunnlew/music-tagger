@@ -562,6 +562,48 @@ Test-That 'a modified TRACKED top-level .tmp/*.md file makes the tree dirty (#70
     }
 }
 
+# #724 R1：`.tmp/` 这一族是「深度 × 扩展名」的 2×2 矩阵，PR #723 之后只钉住两格 ——
+# `.tmp/top.md`（#705：顶层 + `.md`）与 `.tmp/sub/tracked.json`（#701：嵌套 + `.json`）。
+# 缺的两格是「嵌套 + `.md`」与「顶层 + `.json`」：把放行逼成只对其中一格生效时
+# （例如 ` M` 只对 `^\.tmp/[^/]+/[^/]+\.md$` 放行），既有两条用例的 fixture 都不匹配
+# 该路径 ⇒ 两条仍判脏 ⇒ **全套件仍绿**，而那一格的 ` M` 已经被当成噪声
+# ⇒ 缓存拿上一次 commit 的结论放行一个正在被改的文件。
+# 两格各一条用例（不塞进同一条循环里：一条红不该把另一格盖住 —— 变异证明时
+# 必须同时看到「该红的红了」与「不该红的还绿着」）。
+function Assert-TrackedTmpFileIsDirty([string]$rel, [string]$name) {
+    Invoke-Git @('checkout', '--', 'a.txt')
+    Invoke-Git @('clean', '-fd', '-e', 'artifacts')
+    $p = Join-Path $sandbox $rel
+    New-Item -ItemType Directory -Force -Path (Split-Path -Path $p -Parent) | Out-Null
+    [System.IO.File]::WriteAllText($p, 'v1', (New-Object System.Text.UTF8Encoding($false)))
+    $null = Invoke-Git @('add', '-f', $rel)
+    $null = Invoke-Git @('commit', '-q', '-m', ('track ' + $rel))
+    try {
+        # 干净树上先证明能命中：否则下面的「不得命中」证明不了任何事
+        $r1 = Run @('-Action', 'run', '-Name', $name, '-Command', 'cmd /c exit 0')
+        Assert-Equal 'ran' ($r1.text | ConvertFrom-Json).state ($rel + ': first run executes')
+        $r2 = Run @('-Action', 'run', '-Name', $name, '-Command', 'cmd /c exit 0')
+        Assert-Equal 'cache-hit' ($r2.text | ConvertFrom-Json).state ($rel + ': a clean tree does cache (baseline)')
+        # 已跟踪文件被改 => porcelain " M <那个路径>"
+        [System.IO.File]::WriteAllText($p, 'v2', (New-Object System.Text.UTF8Encoding($false)))
+        $r3 = Run @('-Action', 'run', '-Name', $name, '-Command', 'cmd /c exit 0')
+        Assert-Equal 'ran' ($r3.text | ConvertFrom-Json).state ($rel + ': a modified TRACKED file is a real change and must NOT reuse the cache')
+        $show = (Run @('-Action', 'show')).text | ConvertFrom-Json
+        Assert-Equal $true $show.dirty ($rel + ': show must report dirty')
+    }
+    finally {
+        $null = Invoke-Git @('reset', '-q', '--hard', 'HEAD')
+        $null = Invoke-Git @('rm', '-q', '-f', $rel)
+        $null = Invoke-Git @('commit', '-q', '-m', ('drop ' + $rel))
+        Remove-Item -LiteralPath (Join-Path $sandbox '.tmp') -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+Test-That 'a modified TRACKED nested .tmp/sub/*.md file makes the tree dirty (#724 R1)' {
+    Assert-TrackedTmpFileIsDirty '.tmp/sub/nested.md' 'tmpgrid-nested-md'
+}
+Test-That 'a modified TRACKED top-level .tmp/*.json file makes the tree dirty (#724 R1)' {
+    Assert-TrackedTmpFileIsDirty '.tmp/top.json' 'tmpgrid-toplevel-json'
+}
 # #685 R2：`artifacts/` 这一族还差 `AM`（暂存新增后编辑）与 `RM`（暂存改名后编辑）。
 # `artifacts/` 是本脚本自己的缓存目录，正常只会以 `??` 出现 ⇒ 放行；
 # 但一旦被 `git add -f` 暂存过，状态码就变成 `A `/`AM`/`R `/`RM` ⇒ 是真实改动，必须算脏。
@@ -657,6 +699,44 @@ Test-That 'clear -Sha removes only the entries of that sha (#653 R1)' {
     # 被清的那条确实没了：再跑一次必须 ran（条目已被清掉，要重跑）
     $pinnedAgain = (Run @('-Action', 'run', '-Name', $name, '-Command', 'cmd /c exit 0', '-Sha', $pinnedSha)).text | ConvertFrom-Json
     Assert-Equal 'ran' $pinnedAgain.state 'the cleared entry must be gone (re-running must execute again)'
+}
+
+# #724 R2：`clear -Sha` 的三个边界形状。R1 只钉住「同名两条 + 另一 Name」这一格，
+# 范围外没钉的是下面三种 —— 共同风险是「clear 退化成先全清再报数」而无人发现：
+#   ① `-Sha all` —— 与不带 `-Sha` 等价（全清）。脚本里这是个**没写进文档的别名**，
+#      改掉不会被任何用例发现；
+#   ② `-Sha <不存在的 sha>`（8+ 位）—— 必须 removed=0，且一条都不许少；
+#   ③ `-Sha <短于 8 位>` —— 实现用 `Substring(0, Min(8, len))` 作通配，
+#      短 sha 永远匹配不到任何条目 ⇒ **静默** removed=0。
+#      账本 2026-12-07 15:25 实测：`-Sha e7b5ebb` 报 cleared 却一条没清，白跑一次。
+#      这里把「短 sha 静默不生效」钉成**明确约定**；若以后改成「<8 位直接 exit 2」，
+#      这条用例必须跟着断言退出码 —— 不许让它在两种行为下都绿。
+# 全部用**相对**计数（前一条用例会在缓存里留条目），避免把套件执行顺序锁死。
+Test-That 'clear -Sha pins the all / absent / short-sha edge shapes (#724 R2)' {
+    Invoke-Git @('checkout', '--', 'a.txt')
+    Invoke-Git @('clean', '-fd', '-e', 'artifacts')
+    $pre = ((Run @('-Action', 'show')).text | ConvertFrom-Json).total
+    $names = @('edgeshape-a', 'edgeshape-b', 'edgeshape-c')
+    foreach ($n in $names) { $null = Run @('-Action', 'run', '-Name', $n, '-Command', 'cmd /c exit 0') }
+    $seeded = ((Run @('-Action', 'show')).text | ConvertFrom-Json).total
+    Assert-Equal ($pre + 3) $seeded 'three fresh entries were seeded'
+
+    # ② 不存在的（8+ 位）sha：removed=0，既有条目一条不少，且仍然读得出来
+    $absent = (Run @('-Action', 'clear', '-Sha', 'ffffffffffffffffffffffffffffffffffffffff')).text | ConvertFrom-Json
+    Assert-Equal 0 $absent.removed 'clear -Sha <absent sha> removes nothing'
+    Assert-Equal $seeded ((Run @('-Action', 'show')).text | ConvertFrom-Json).total 'clear -Sha <absent sha> must NOT touch existing entries'
+    $hit = (Run @('-Action', 'run', '-Name', 'edgeshape-a', '-Command', 'cmd /c exit 0')).text | ConvertFrom-Json
+    Assert-Equal 'cache-hit' $hit.state 'an absent-sha clear leaves the entries readable (still cache-hit)'
+
+    # ③ 短于 8 位：静默不生效（当前口径），一条都不许少
+    $short = (Run @('-Action', 'clear', '-Sha', '60085d4')).text | ConvertFrom-Json
+    Assert-Equal 0 $short.removed 'a sub-8-char -Sha silently matches nothing (documented trap, #724 R2)'
+    Assert-Equal $seeded ((Run @('-Action', 'show')).text | ConvertFrom-Json).total 'a short -Sha clears nothing'
+
+    # ① `-Sha all`：全清（与不带 -Sha 等价的别名）
+    $all = (Run @('-Action', 'clear', '-Sha', 'all')).text | ConvertFrom-Json
+    Assert-Equal $seeded $all.removed 'clear -Sha all clears every entry (alias for no -Sha)'
+    Assert-Equal 0 ((Run @('-Action', 'show')).text | ConvertFrom-Json).total 'cache is empty after clear -Sha all'
 }
 
 Write-Host ''
