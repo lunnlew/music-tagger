@@ -669,6 +669,21 @@ Test-That 'acquire task without -Task -> exit 3 and no claim file (#624)' {
     $j = $s.text | ConvertFrom-Json
     Assert-Equal 0 @($j.claims).Count 'status shows nothing acquired'
 }
+Test-That 'acquire task with a whitespace-only -Task -> exit 3, no file, machine-readable reason (#694)' {
+    # #694：README §11.2 的「缺 -Task ⇒ exit 3」是参数不足，claim.ps1 用 IsNullOrWhiteSpace 判，
+    # 所以纯空白必须走同一条分支。把判据退化成 IsNullOrEmpty 时本用例红（空白 task 会被领走）。
+    # 三条断言各钉一个形状：
+    #   ① 退出码（兄弟形状，不只是「完全没传」）；
+    #   ② exit-3 的机器可读负载（reason 不能只剩裸 exit 3 → stdout 为空）；
+    #   ③ 直接断言「没落 claim 文件」，不用 status 间接推断（status 看不见的残留也能被抓住）。
+    Reset-Claims
+    $before = @(Get-ChildItem $claimDir -Filter 'claim-*.json' -EA SilentlyContinue).Count
+    $r = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '   ', '-Holder', 'h1', '-Scope', 'docs/automation', '-Slots', '2')
+    Assert-Equal 3 $r.code 'a whitespace-only -Task must be a usage error'
+    Assert-Equal 'task 领取需要 -Task' (($r.text | ConvertFrom-Json).reason) 'the exit-3 payload must name the missing -Task'
+    $after = @(Get-ChildItem $claimDir -Filter 'claim-*.json' -EA SilentlyContinue).Count
+    Assert-Equal $before $after 'a rejected acquire must not leave a claim file behind'
+}
 Test-That 'a real -Scope still works after the guard (no regression)' {
     Reset-Claims
     $r = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#ns4', '-Holder', 'h1', '-Scope', 'docs/automation', '-Slots', '2')
