@@ -10,6 +10,8 @@ import { test } from "node:test";
 import {
   planScrapeBatches,
   summarizeScrapeRuns,
+  createScrapeGate,
+  runScrapePlan,
   SCRAPE_BATCH_MAX,
 } from "../src/features/library/scrapeBatchPlan.ts";
 
@@ -136,4 +138,167 @@ test("写入失败单独计 failed，不混进 skipped", () => {
   assert.equal(s.applied, 1);
   assert.equal(s.failed, 1);
   assert.equal(s.skipped, 0);
+});
+
+// ---- #755：暂停 / 继续 / 停止 -------------------------------------------------
+
+/**
+ * 带超时的等待：变异成「停止不叫醒闸」时，用例必须**失败**而不是把整个
+ * `node --test` 挂住（挂住等于没有证据，也跑不完门禁）。
+ */
+function withTimeout(promise, ms, what) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`超时 ${ms}ms：${what}`)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+/** 造一个可控的依赖：记录发出去了哪些块，并让 patch 全部成功。 */
+function fakeDeps() {
+  const sentBatches = [];
+  const patched = [];
+  return {
+    sentBatches,
+    patched,
+    scrape: async (ids) => {
+      sentBatches.push([...ids]);
+      return {
+        items: ids.map((id) => ({ track_id: id, ok: true, proposals: [{ field: "title" }] })),
+      };
+    },
+    patch: async (it) => {
+      patched.push(it.track_id);
+    },
+  };
+}
+
+/** 等到条件成立（避免用固定 sleep 让用例变脆）。 */
+async function until(cond, what, timeoutMs = 2000) {
+  const started = Date.now();
+  while (!cond()) {
+    if (Date.now() - started > timeoutMs) throw new Error(`等待超时：${what}`);
+    await new Promise((r) => setTimeout(r, 1));
+  }
+}
+
+test("#755 闸默认放行；暂停后不放行，继续后放行", async () => {
+  const gate = createScrapeGate();
+  assert.equal(gate.state(), "running");
+  assert.equal(await gate.waitTurn(), true, "运行中直接放行");
+
+  gate.pause();
+  assert.equal(gate.state(), "paused");
+  let settled = false;
+  const pending = gate.waitTurn().then((v) => {
+    settled = true;
+    return v;
+  });
+  // 给微任务队列几拍：暂停期间必须**没有任何**结果（既不放行也不结束）。
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(settled, false, "暂停期间 waitTurn 必须挂住，不能偷偷放行");
+
+  gate.resume();
+  assert.equal(await withTimeout(pending, 1000, "继续后应放行"), true, "继续后放行");
+  assert.equal(gate.state(), "running");
+});
+
+test("#755 停止不可逆：暂停中按停止会放行 false，之后的继续不再生效", async () => {
+  const gate = createScrapeGate();
+  gate.pause();
+  const pending = gate.waitTurn();
+  gate.stop();
+  // 变异：stop() 不叫醒等待者 ⇒ 这句超时 ⇒ 用例失败（而不是把门禁挂死）。
+  assert.equal(
+    await withTimeout(pending, 1000, "暂停中被停止必须立刻醒来"),
+    false,
+    "暂停中被停止必须立刻醒来，不能永远等下去",
+  );
+  gate.resume();
+  assert.equal(await withTimeout(gate.waitTurn(), 1000, "停止后不得被继续救回来"), false);
+});
+
+test("#755 暂停 → 继续 → 计数不丢：3 批只跑 2 批，第 2 批发完才暂停，恢复后跑完第 3 批", async () => {
+  const plan = planScrapeBatches(ids(25), new Set()); // 10 + 10 + 5
+  assert.deepEqual(plan.batches.map((b) => b.length), [10, 10, 5]);
+  const gate = createScrapeGate();
+  const deps = fakeDeps();
+  // 第 2 批结束后让闸停在暂停上，模拟「用户在第 2 批跑完时点了暂停」
+  const originalScrape = deps.scrape;
+  deps.scrape = async (batch) => {
+    const r = await originalScrape(batch);
+    if (deps.sentBatches.length === 2) gate.pause();
+    return r;
+  };
+
+  const done = runScrapePlan(plan, gate, deps);
+  await until(() => deps.patched.length === 20, "前两批写完");
+  // 暂停期间第 3 批不得发出——这是「暂停」与「一直跑」的唯一区别
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(deps.sentBatches.length, 2, "暂停后不得开始下一批");
+
+  gate.resume();
+  const out = await withTimeout(done, 2000, "继续后应跑完剩下的第 3 批");
+  assert.equal(deps.sentBatches.length, 3, "继续后应跑完剩下的第 3 批");
+  assert.equal(out.stopped, false, "全部批次跑完不算中断");
+  // 计数不丢：三批的 applied 一直累加，没有被暂停打断成两段
+  assert.equal(out.summary.applied, 25, "暂停/继续前后计数不得丢");
+  assert.equal(out.summary.processed, 25);
+  assert.equal(new Set(deps.patched).size, 25, "同一首不得被重复写入");
+});
+
+test("#755 暂停中直接停止：只保留已完成的块，summary 说的是真实进度", async () => {
+  const plan = planScrapeBatches(ids(25), new Set());
+  const gate = createScrapeGate();
+  const deps = fakeDeps();
+  const originalScrape = deps.scrape;
+  deps.scrape = async (batch) => {
+    const r = await originalScrape(batch);
+    if (deps.sentBatches.length === 1) gate.pause();
+    return r;
+  };
+
+  const done = runScrapePlan(plan, gate, deps);
+  await until(() => deps.patched.length === 10, "第一批写完");
+  await new Promise((r) => setTimeout(r, 10));
+  gate.stop();
+  // 变异：stop() 不叫醒等待者 ⇒ 这里超时 ⇒ 用例失败。
+  const out = await withTimeout(done, 2000, "暂停中停止后应立即结束");
+  assert.equal(out.stopped, true, "少跑了块 = 被中断");
+  assert.equal(out.summary.applied, 10);
+  assert.equal(out.summary.processed, 10);
+  assert.equal(out.summary.planned, 25, "plan 仍是 25，界面据此说还有 15 首没处理");
+  assert.equal(deps.sentBatches.length, 1, "停止后不得再发请求");
+});
+
+test("#755 停止发生在批间：剩余的块一个都不发，已写入的统计照旧", async () => {
+  const plan = planScrapeBatches(ids(15), new Set()); // 10 + 5
+  const gate = createScrapeGate();
+  const deps = fakeDeps();
+  const originalScrape = deps.scrape;
+  deps.scrape = async (batch) => {
+    const r = await originalScrape(batch);
+    gate.stop();
+    return r;
+  };
+
+  const out = await withTimeout(runScrapePlan(plan, gate, deps), 2000, "停在批间应正常收尾");
+  assert.equal(deps.sentBatches.length, 1);
+  assert.equal(out.stopped, true);
+  assert.equal(out.summary.applied, 10);
+  assert.equal(out.summary.planned, 15);
+});
+
+test("#755 全程不暂停、不停止：行为和旧循环一致（每批都发、每批都回报）", async () => {
+  const plan = planScrapeBatches(ids(12), new Set());
+  const gate = createScrapeGate();
+  const deps = fakeDeps();
+  const progress = [];
+  deps.onProgress = (_runs, s) => progress.push(s.processed);
+
+  const out = await withTimeout(runScrapePlan(plan, gate, deps), 2000, "无闸干预应跑完");
+  assert.deepEqual(deps.sentBatches.map((b) => b.length), [10, 2]);
+  assert.deepEqual(progress, [10, 12], "每块结束回报一次累计处理数");
+  assert.equal(out.stopped, false);
+  assert.equal(out.summary.applied, 12);
 });

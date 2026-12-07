@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { ApiError, batchApi, fileWriteApi, locksApi, nametagApi, scrapeApi, tracksApi, type BatchOp } from "../../api/client";
 import { confirmDialog, formDialog } from "../../components/Dialog";
-import { planScrapeBatches, summarizeScrapeRuns, SCRAPE_BATCH_MAX, type ScrapeRun } from "./scrapeBatchPlan";
+import { planScrapeBatches, createScrapeGate, runScrapePlan, summarizeScrapeRuns, SCRAPE_BATCH_MAX, type ScrapeRun } from "./scrapeBatchPlan";
 import { changeLines } from "./writePreview";
 
 /**
@@ -29,8 +29,10 @@ export function BatchBar({
     applied: number;
     failed: number;
   } | null>(null);
-  /** 停止请求：只阻止「下一块」，已经发出去的请求无法取消 */
-  const scrapeStopRef = useRef(false);
+  /** 运行闸（#755）：暂停 / 继续 / 停止。停止不可逆，暂停可继续。 */
+  const scrapeGateRef = useRef<ReturnType<typeof createScrapeGate> | null>(null);
+  /** 闸状态的镜像（供按钮文案与禁用态用；真实判定在闸里） */
+  const [scrapeGateState, setScrapeGateState] = useState<"running" | "paused" | "stopped">("running");
   // 影响预览：选中项里已经加过锁的，执行时会被跳过
   const locks = useQuery({ queryKey: ["locks"], queryFn: () => locksApi.list(), retry: 0 });
   const lockedTargets = new Set(
@@ -317,48 +319,46 @@ export function BatchBar({
     });
     if (!go) return;
     setBusy(true);
-    scrapeStopRef.current = false;
+    const gate = createScrapeGate();
+    scrapeGateRef.current = gate;
+    setScrapeGateState("running");
     setScrapeProgress({ processed: 0, total: plan.ids.length, applied: 0, failed: 0 });
     setMsg(null);
-    const runs: ScrapeRun[] = [];
+    // 已完成的块：闸外面累加，暂停/继续不改它；异常时 catch 拿它算「已经写了几首」。
+    let done: ScrapeRun[] = [];
     try {
-      for (const batch of plan.batches) {
-        if (scrapeStopRef.current) break;
-        const r = await scrapeApi.batch(batch);
-        let applied = 0;
-        let failed = 0;
-        for (const it of r.items) {
-          if (!it.ok || it.proposals.length === 0) continue;
-          try {
-            await tracksApi.patch({
-              track_id: it.track_id,
-              changes: it.proposals.map((p) => ({ field: p.field, from: p.from, to: p.to })),
-              source: { kind: "User" },
-              request_id: `scrape-${it.track_id}-${Date.now()}`,
-              // 手动写入：不走分级自动化，置信度不适用
-              confidence: null,
-              // 写入来源（#498 验收 3）：历史页显示「从哪个动作来的」，不是一律「手动编辑」
-              origin: "scrape-batch",
-            });
-            applied += 1;
-          } catch {
-            failed += 1;
-          }
-        }
-        runs.push({ sent: batch, items: r.items, applied, failed });
-        // 每块结束回报一次：用户能看到「12/16」，而不是 32 秒里只有一句静态文案。
-        const s = summarizeScrapeRuns(runs, plan.ids.length);
-        setScrapeProgress({
-          processed: s.processed,
-          total: plan.ids.length,
-          applied: s.applied,
-          failed: s.failed,
-        });
-      }
-
-      const s = summarizeScrapeRuns(runs, plan.ids.length);
-      // 只有真的少跑了一块才算「停止」；最后一块跑完时用户点了停止不算打断。
-      const stopped = runs.length < plan.batches.length;
+      // #755：暂停/继续由闸负责（每块开始前等一次），停止仍然只阻止后面那些块。
+      // 已写入的 runs 在闸外面累加 ⇒ 暂停/继续不丢计数。
+      const out = await runScrapePlan(plan, gate, {
+        scrape: (ids) => scrapeApi.batch([...ids]),
+        patch: async (it) => {
+          await tracksApi.patch({
+            track_id: it.track_id,
+            changes: (it.proposals as Array<{ field: string; from: string | null; to: string | null }>).map(
+              (p) => ({ field: p.field, from: p.from, to: p.to }),
+            ),
+            source: { kind: "User" },
+            request_id: `scrape-${it.track_id}-${Date.now()}`,
+            // 手动写入：不走分级自动化，置信度不适用
+            confidence: null,
+            // 写入来源（#498 验收 3）：历史页显示「从哪个动作来的」，不是一律「手动编辑」
+            origin: "scrape-batch",
+          });
+        },
+        onProgress: (runs, s) => {
+          done = [...runs];
+          // 每块结束回报一次：用户能看到「12/16」，而不是 32 秒里只有一句静态文案。
+          setScrapeProgress({
+            processed: s.processed,
+            total: plan.ids.length,
+            applied: s.applied,
+            failed: s.failed,
+          });
+        },
+      });
+      const s = out.summary;
+      // 只有真的少跑了一块才算中断；最后一块跑完时用户点了停止不算打断。
+      const stopped = out.stopped;
       setMsg(
         (stopped ? t("已停止。") : "") +
           t("已刮削 {n} 首", { n: s.applied }) +
@@ -380,7 +380,7 @@ export function BatchBar({
       // 去重跑一遍，而重跑会把同样的字段再写一次。所以失败消息也按已有的 runs 汇总，
       // 把「已刮削 K 首 / 已处理 N / 未处理 M」写在失败原因前面。
       // 第一块就失败时 processed === 0：保持纯失败原因，不出现「已刮削 0 首」这种噪音。
-      const s = summarizeScrapeRuns(runs, plan.ids.length);
+      const s = summarizeScrapeRuns(done, plan.ids.length);
       const reason =
         e instanceof ApiError
           ? t("批量刮削失败：HTTP {n}", { n: e.status })
@@ -405,6 +405,9 @@ export function BatchBar({
     } finally {
       setBusy(false);
       setScrapeProgress(null);
+      // 闸用完即弃：下一次批量刮削必须从「运行中」重新开始，不能继承上一次的暂停/停止。
+      scrapeGateRef.current = null;
+      setScrapeGateState("running");
     }
   };
 
@@ -471,14 +474,44 @@ export function BatchBar({
       {scrapeProgress && (
         <button
           className="btn btn-subtle"
-          data-testid="batch-scrape-stop"
+          data-testid="batch-scrape-pause"
           onClick={() => {
-            scrapeStopRef.current = true;
+            const gate = scrapeGateRef.current;
+            if (!gate) return;
+            if (scrapeGateState === "paused") {
+              gate.resume();
+              setScrapeGateState("running");
+              setMsg(t("已继续：从未处理的批次接着跑。"));
+            } else {
+              gate.pause();
+              setScrapeGateState("paused");
+              setMsg(t("已暂停：当前批跑完后不再开始下一批，点「继续」接着跑。"));
+            }
+          }}
+          disabled={scrapeGateState === "stopped"}
+        >
+          {scrapeGateState === "paused" ? t("继续") : t("暂停")}
+        </button>
+      )}
+      {scrapeProgress && (
+        <button
+          className="btn btn-subtle"
+          data-testid="batch-scrape-stop"
+          disabled={scrapeGateState === "stopped"}
+          onClick={() => {
+            // #755：停止不可逆，且要能把「暂停中」叫醒——否则暂停中的循环永远等下去。
+            scrapeGateRef.current?.stop();
+            setScrapeGateState("stopped");
             setMsg(t("已请求停止：已经发出的一批会跑完，后面的不再开始。"));
           }}
         >
           {t("停止")}
         </button>
+      )}
+      {scrapeProgress && scrapeGateState !== "running" && (
+        <span className="batch-msg" data-testid="batch-scrape-gate">
+          {scrapeGateState === "paused" ? t("已暂停，进度保持不动") : t("已请求停止")}
+        </span>
       )}
       {/* #489 验收 3：状态变化要能被读屏播报（界面本身就是状态条，见 role=status） */}
       <span className="visually-hidden" role="status" aria-live="polite" data-testid="batch-live">

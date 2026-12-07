@@ -345,4 +345,206 @@ test.describe("Iter 6 [OL-20] 批量刮削分批", () => {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+
+  // #755 验收 3：批量刮削运行中可**暂停**，再**继续**，且「暂停 → 恢复 → 计数不丢」。
+  //
+  // 语义按 issue 原文：**当前批跑完后不再开始下一批**。所以控制点选在「第 1 批正在
+  // 写第 1 首」的瞬间——把那一发 patch 截留，此时点暂停，再放行：
+  // 第 1 批会照常跑完（10 首写进去），但第 2 批**不得**开始，直到点「继续」。
+  //
+  // 这是机械判据，不靠 sleep：暂停实现被去掉时，放行后第 2 批会立刻发出，
+  // `sent.length` 直接从 1 变 2，断言当场红。
+  test("[OL-20:batch-pause-resume] 暂停后不再发下一批，继续后跑完且计数不丢", async ({ page, api }) => {
+    const dir = `e2e-scrape-pause-${Date.now()}`;
+    const root = path.join(MUSIC_DIR, dir);
+    fs.mkdirSync(root, { recursive: true });
+    const total = 24;
+    for (let i = 0; i < total; i += 1) {
+      fs.copyFileSync(
+        path.join(MUSIC_DIR, "alpha01.flac"),
+        path.join(root, `track-${String(i).padStart(2, "0")}.flac`),
+      );
+    }
+    const lib = await api.createLibrary(`e2e-pause-${Date.now()}`, root);
+    try {
+      const scan = await api.scan(lib.id);
+      await expect
+        .poll(async () => (await api.job(scan.job_id!)).status, { timeout: 90_000, intervals: [400, 800, 1200] })
+        .toBe("done");
+
+      const sent: number[][] = [];
+      const patched: number[] = [];
+      let patchStarted = 0;
+      // 第 1 批的第 1 发 patch 截留：暂停就发生在「这一批还没跑完」的时刻。
+      let releaseFirstPatch: (() => void) | null = null;
+      const firstPatchHeld = new Promise<void>((resolve) => {
+        releaseFirstPatch = resolve;
+      });
+      await page.route("**/api/scrape/batch", async (route) => {
+        const body = (await route.request().postDataJSON()) as BatchBody;
+        sent.push(body.track_ids);
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            limit: MAX_PER_BATCH,
+            items: body.track_ids.map((id) => ({
+              track_id: id,
+              ok: true,
+              score: 0.95,
+              reason: null,
+              proposals: [{ field: "title", from: null, to: `Scraped ${id}`, source: "MusicBrainz" }],
+            })),
+          }),
+        });
+      });
+      await page.route("**/api/patches", async (route) => {
+        const body = (await route.request().postDataJSON()) as { track_id: number };
+        patchStarted += 1;
+        if (patchStarted === 1) await firstPatchHeld;
+        patched.push(body.track_id);
+        await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true }) });
+      });
+
+      await page.addInitScript((id) => localStorage.setItem("mt.library", String(id)), lib.id);
+      await page.goto("/library");
+      await expectShell(page);
+      await tid(page, "select-all").click();
+      await expect(tid(page, "library-selected")).toHaveText(String(total));
+      await tid(page, "batch-scrape").click();
+      await tid(page, "dlg-confirm").click();
+
+      // 第 1 批已发出，正在写第 1 首（被截留）——暂停就点在这个时刻。
+      await expect.poll(() => patchStarted, { timeout: 30_000, message: "第 1 批应开始写入" }).toBe(1);
+      expect(sent.length, "只应发出第 1 批").toBe(1);
+
+      // 暂停：#755 之前根本没有这个按钮（只有「停止」）。
+      const pause = tid(page, "batch-scrape-pause");
+      await expect(pause, "运行中必须有暂停按钮").toBeVisible();
+      await pause.click();
+      await expect(pause, "暂停后按钮应变「继续」").toHaveText("继续");
+      await expect(tid(page, "batch-scrape-gate")).toContainText("已暂停");
+
+      // 放行第 1 批：它必须**跑完**（10 首写完、进度停在 10/24），但第 2 批不得开始。
+      releaseFirstPatch!();
+      await expect
+        .poll(() => patched.length, { timeout: 30_000, message: "第 1 批应跑完（当前批不受暂停影响）" })
+        .toBe(MAX_PER_BATCH);
+      await expect(tid(page, "batch-scrape-progress")).toContainText("10/24");
+      // 暂停生效的机械判据：第 2 批一次都没发出。
+      expect(sent.length, "暂停后不得开始第 2 批").toBe(1);
+
+      // 继续：剩下的 14 首（10 + 4）跑完，计数在暂停/继续前后连续。
+      await pause.click();
+      await expect
+        .poll(() => sent.length, { timeout: 30_000, message: "继续后应发出剩下的批次" })
+        .toBe(3);
+      expect(sent.map((b) => b.length), "24 首 = 10 + 10 + 4，不能重发第 1 批").toEqual([
+        MAX_PER_BATCH,
+        MAX_PER_BATCH,
+        total - 2 * MAX_PER_BATCH,
+      ]);
+      await expect
+        .poll(() => patched.length, { timeout: 30_000, message: "剩下的 14 首应写入" })
+        .toBe(total);
+      expect(new Set(patched).size, "暂停/继续不得导致同一首重复写入").toBe(total);
+
+      // 结束统计：24 首全部写成功，不是「暂停时那 10 首」。
+      const msg = tid(page, "batch-msg");
+      await expect(msg).toContainText(`已刮削 ${total} 首`, { timeout: 30_000 });
+      await expect(msg).not.toContainText("已停止");
+      // 进度条与闸都收掉：下一次批量刮削从「运行中」重新开始。
+      await expect(tid(page, "batch-scrape-progress")).toHaveCount(0);
+      await expect(tid(page, "batch-scrape-pause")).toHaveCount(0);
+    } finally {
+      await api.deleteLibrary(lib.id);
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // #755 验收 2：暂停可恢复、停止不可恢复。这条钉住「暂停中按停止」不会把循环
+  // 永久挂在「等继续」上（闸必须被 stop 叫醒），且停止后界面上不再有「继续」。
+  test("[OL-20:batch-pause-then-stop] 暂停中按停止：立刻结束，且不再提供继续", async ({ page, api }) => {
+    const dir = `e2e-scrape-pausestop-${Date.now()}`;
+    const root = path.join(MUSIC_DIR, dir);
+    fs.mkdirSync(root, { recursive: true });
+    const total = 12;
+    for (let i = 0; i < total; i += 1) {
+      fs.copyFileSync(
+        path.join(MUSIC_DIR, "alpha01.flac"),
+        path.join(root, `track-${String(i).padStart(2, "0")}.flac`),
+      );
+    }
+    const lib = await api.createLibrary(`e2e-pausestop-${Date.now()}`, root);
+    try {
+      const scan = await api.scan(lib.id);
+      await expect
+        .poll(async () => (await api.job(scan.job_id!)).status, { timeout: 90_000, intervals: [400, 800, 1200] })
+        .toBe("done");
+
+      const sent: number[][] = [];
+      const patched: number[] = [];
+      let patchStarted = 0;
+      let releaseFirstPatch: (() => void) | null = null;
+      const firstPatchHeld = new Promise<void>((resolve) => {
+        releaseFirstPatch = resolve;
+      });
+      await page.route("**/api/scrape/batch", async (route) => {
+        const body = (await route.request().postDataJSON()) as BatchBody;
+        sent.push(body.track_ids);
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            limit: MAX_PER_BATCH,
+            items: body.track_ids.map((id) => ({
+              track_id: id,
+              ok: true,
+              score: 0.95,
+              reason: null,
+              proposals: [{ field: "title", from: null, to: `Scraped ${id}`, source: "MusicBrainz" }],
+            })),
+          }),
+        });
+      });
+      await page.route("**/api/patches", async (route) => {
+        const body = (await route.request().postDataJSON()) as { track_id: number };
+        patchStarted += 1;
+        if (patchStarted === 1) await firstPatchHeld;
+        patched.push(body.track_id);
+        await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true }) });
+      });
+
+      await page.addInitScript((id) => localStorage.setItem("mt.library", String(id)), lib.id);
+      await page.goto("/library");
+      await expectShell(page);
+      await tid(page, "select-all").click();
+      await expect(tid(page, "library-selected")).toHaveText(String(total));
+      await tid(page, "batch-scrape").click();
+      await tid(page, "dlg-confirm").click();
+
+      await expect.poll(() => patchStarted, { timeout: 30_000, message: "第 1 批应开始写入" }).toBe(1);
+      await tid(page, "batch-scrape-pause").click();
+      await expect(tid(page, "batch-scrape-pause")).toHaveText("继续");
+      // 暂停中点停止：闸必须被叫醒并结束，否则循环永远挂在「等继续」上。
+      await tid(page, "batch-scrape-stop").click();
+      releaseFirstPatch!();
+
+      const msg = tid(page, "batch-msg");
+      await expect(msg).toContainText("已停止。", { timeout: 30_000 });
+      await expect(msg).toContainText(`已刮削 ${MAX_PER_BATCH} 首`);
+      await expect(msg).toContainText("已处理 10 首");
+      await expect(msg).toContainText("未处理 2 首");
+      await expect(tid(page, "batch-scrape-progress")).toHaveCount(0);
+      // 停止不可恢复：两个闸按钮都收掉，界面上没有「继续」可点。
+      await expect(tid(page, "batch-scrape-pause")).toHaveCount(0);
+      await expect(tid(page, "batch-scrape-stop")).toHaveCount(0);
+      // 第 2 批一次都没发出。
+      expect(sent.length, "停止后不得发出第 2 批").toBe(1);
+      expect(patched.length, "已写完的第 1 批保留，不再多写").toBe(MAX_PER_BATCH);
+    } finally {
+      await api.deleteLibrary(lib.id);
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

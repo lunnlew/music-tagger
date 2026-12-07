@@ -49,6 +49,112 @@ export interface ScrapeBatchItem {
   proposals: unknown[];
 }
 
+/** 批量刮削的运行闸：可暂停、可继续，停止不可逆（#755）。 */
+export type ScrapeGateState = "running" | "paused" | "stopped";
+
+export interface ScrapeGate {
+  state(): ScrapeGateState;
+  /** 已停止时忽略：停止不可逆，暂停不能把停止「盖回去」 */
+  pause(): void;
+  resume(): void;
+  stop(): void;
+  /** 轮到下一块了吗：`true` = 继续，`false` = 停止。暂停期间**不返回**，等 resume/stop。 */
+  waitTurn(): Promise<boolean>;
+}
+
+/**
+ * 建一个运行闸（#755：批量刮削的暂停/继续）。
+ *
+ * 为什么是「闸」而不是在循环里读一个 boolean：暂停必须**真的让循环停住**
+ * （而不是每块之间看一眼再往下跑），否则「暂停时不再开始下一批」只是巧合。
+ * 这里用 promise 等待，暂停期间循环既不发送请求也不空转轮询；`resume()` 放行，
+ * `stop()` 直接以 `false` 唤醒——于是「暂停中按停止」也不会卡死。
+ *
+ * 已写入的统计不放在闸里：循环外面的 `runs` 累加，暂停/继续不改它。
+ */
+export function createScrapeGate(): ScrapeGate {
+  let state: ScrapeGateState = "running";
+  const waiters: Array<(go: boolean) => void> = [];
+  const flush = (go: boolean) => {
+    for (const w of waiters.splice(0)) w(go);
+  };
+  return {
+    state: () => state,
+    pause() {
+      if (state === "stopped") return;
+      state = "paused";
+    },
+    resume() {
+      if (state !== "paused") return;
+      state = "running";
+      flush(true);
+    },
+    stop() {
+      state = "stopped";
+      flush(false);
+    },
+    waitTurn() {
+      if (state === "stopped") return Promise.resolve(false);
+      if (state === "running") return Promise.resolve(true);
+      return new Promise<boolean>((resolve) => waiters.push(resolve));
+    },
+  };
+}
+
+/** 跑一块要用的外部动作（真实实现走 `scrapeApi.batch` / `tracksApi.patch`）。 */
+export interface ScrapePlanDeps {
+  scrape(ids: readonly number[]): Promise<{ items: ScrapeBatchItem[] }>;
+  /** 把一首的建议写进库；抛错即算这一首写入失败 */
+  patch(item: ScrapeBatchItem): Promise<void>;
+  /** 每块结束后回报累计进度（暂停期间不回报——没有新结果） */
+  onProgress?(runs: readonly ScrapeRun[], summary: ScrapeSummary): void;
+}
+
+export interface ScrapePlanResult {
+  runs: ScrapeRun[];
+  summary: ScrapeSummary;
+  /** 有块没跑：被停止打断（暂停不会让这个函数提前返回，它只是等着） */
+  stopped: boolean;
+}
+
+/**
+ * 按闸逐块执行，返回累计结果（#755）。
+ *
+ * 闸在**每块开始前**检查一次：暂停时当前块跑完就停在那里，恢复后从下一块继续；
+ * 已写入的 `runs` 一直累加，所以「暂停 → 继续 → 计数不丢」是可断言的，
+ * 不用去猜 React 里某个 state 有没有被重置。
+ */
+export async function runScrapePlan(
+  plan: ScrapeBatchPlan,
+  gate: ScrapeGate,
+  deps: ScrapePlanDeps,
+): Promise<ScrapePlanResult> {
+  const runs: ScrapeRun[] = [];
+  const planned = plan.ids.length;
+  for (const batch of plan.batches) {
+    if (!(await gate.waitTurn())) break;
+    const r = await deps.scrape(batch);
+    let applied = 0;
+    let failed = 0;
+    for (const it of r.items) {
+      if (!it.ok || it.proposals.length === 0) continue;
+      try {
+        await deps.patch(it);
+        applied += 1;
+      } catch {
+        failed += 1;
+      }
+    }
+    runs.push({ sent: batch, items: r.items, applied, failed });
+    deps.onProgress?.(runs, summarizeScrapeRuns(runs, planned));
+  }
+  return {
+    runs,
+    summary: summarizeScrapeRuns(runs, planned),
+    stopped: runs.length < plan.batches.length,
+  };
+}
+
 /** 一块的执行结果。 */
 export interface ScrapeRun {
   /** 这一块实际发出去的曲目 id（服务端可能少返回，据此算「没回来的」） */
