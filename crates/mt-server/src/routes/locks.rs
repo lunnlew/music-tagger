@@ -476,6 +476,12 @@ mod tests {
                 [],
             )
             .unwrap();
+            // 库 #2：给下面那条**有效的库级锁**一个真实存在的归属库（#709 R1）
+            conn.execute(
+                "INSERT INTO library (id, name, base_dir) VALUES (2, 'L2', '/m2')",
+                [],
+            )
+            .unwrap();
             conn.execute(
                 "INSERT INTO track (id, library_id, path_key, rel_path)
                  VALUES (1, 1, 'k1', 'a.flac')",
@@ -534,45 +540,103 @@ mod tests {
                 params![alive_until],
             )
             .unwrap();
+            // **仍然有效的库级锁** —— #709 R1。
+            //
+            // 此前全文件对 `scope='library'` 的断言**全是否定式**（「过期的别列」「别库的别混进来」），
+            // 缺「有效的库级锁必须列出」这一条**正向**断言 ⇒ 列表 WHERE 加
+            // `AND l.scope <> 'library'`（库级锁整个从锁台消失）时，全部 `lock_list_*` 用例**仍全绿**。
+            //
+            // `target_key` 用 '2'（库 #2）而不是 '1'：同一条用例里已有一条 `target_key='1'`
+            // 的**过期**库级锁（否定断言），同键会互相打架。
+            conn.execute(
+                "INSERT INTO lock (kind, effect, scope, target_key, owner, expires_at)
+                 VALUES ('business', 'readonly', 'library', '2', 'ui', ?1)",
+                params![alive_until],
+            )
+            .unwrap();
         }
 
         // 不带过滤与按库过滤两条真实路径都要验：前端 `LocksDrawer` 始终带 `?library_id=`
         for query in ["", "?library_id=1"] {
             let json = list_locks(&st, query).await;
             let items = json["items"].as_array().expect("items 数组");
-            let targets: Vec<String> = items
+            // 收 **(scope, target_key) 对**而不是光收 target_key：
+            // 只看键分不清「库级锁 #2」和「曲目 #2」——库级锁的正向断言必须把 scope 一起钉住。
+            let targets: Vec<(String, String)> = items
                 .iter()
-                .map(|v| v["target_key"].as_str().unwrap_or("").to_string())
+                .map(|v| {
+                    (
+                        v["scope"].as_str().unwrap_or("").to_string(),
+                        v["target_key"].as_str().unwrap_or("").to_string(),
+                    )
+                })
                 .collect();
             assert!(
-                !targets.contains(&"D:/m/dir".to_string()),
+                !targets.contains(&("dir".into(), "D:/m/dir".into())),
                 "已过期的目录锁不该再列出（query={query}）：{targets:?}"
             );
             assert!(
-                !targets.contains(&"D:/m/album".to_string()),
+                !targets.contains(&("album".into(), "D:/m/album".into())),
                 "已过期的专辑锁不该再列出（query={query}）：{targets:?}"
             );
             assert!(
-                !targets.contains(&"1:title".to_string()),
+                !targets.contains(&("field".into(), "1:title".into())),
                 "已过期的字段锁不该再列出（query={query}）：{targets:?}"
             );
             assert!(
-                !targets.contains(&"1".to_string()),
+                !targets.contains(&("library".into(), "1".into())),
                 "已过期的库级锁不该再列出（query={query}）：{targets:?}"
             );
             assert!(
-                targets.contains(&"D:/m/album2".to_string()),
+                targets.contains(&("album".into(), "D:/m/album2".into())),
                 "未过期的专辑锁必须仍然列出（query={query}）：{targets:?}"
             );
             assert!(
-                targets.contains(&"D:/m/dir2".to_string()),
+                targets.contains(&("dir".into(), "D:/m/dir2".into())),
                 "未过期的目录锁必须仍然列出（query={query}）：{targets:?}"
             );
             assert!(
-                targets.contains(&"1:album".to_string()),
+                targets.contains(&("field".into(), "1:album".into())),
                 "未过期的字段锁必须仍然列出（query={query}）：{targets:?}"
             );
+            // #709 R1：**有效的库级锁必须列出**。
+            // 变异方向：列表 WHERE 加 `AND l.scope <> 'library'` ⇒ 库级锁整个从锁台消失 ⇒ 这里红。
+            //
+            // 「必须出现」只写在**不带过滤**那一支：`?library_id=1` 按
+            // `l.scope = 'library' AND l.target_key = ?1` 过滤，库 #2 的锁被正确挡住
+            // —— 那是 #492 的契约（列表就是「这个库的锁」），不是缺陷。
+            // 带过滤那一支改钉反面：别库的库级锁不该混进来（同一对断言，两种走向）。
+            if query.is_empty() {
+                assert!(
+                    targets.contains(&("library".into(), "2".into())),
+                    "未过期的库级锁必须仍然列出（query={query}）：{targets:?}"
+                );
+            } else {
+                assert!(
+                    !targets.contains(&("library".into(), "2".into())),
+                    "按库过滤时别的库的库级锁不该混进来（query={query}）：{targets:?}"
+                );
+            }
         }
+
+        // #709 R1 的另一半：走**它自己的库**的过滤路径（`?library_id=2`）时，
+        // 这条有效库级锁同样必须出现。
+        // 少了这一支，「库级锁在按库过滤下永远不出现」这类回归照样能过上面那组断言。
+        let json = list_locks(&st, "?library_id=2").await;
+        let items = json["items"].as_array().expect("items 数组");
+        let targets: Vec<(String, String)> = items
+            .iter()
+            .map(|v| {
+                (
+                    v["scope"].as_str().unwrap_or("").to_string(),
+                    v["target_key"].as_str().unwrap_or("").to_string(),
+                )
+            })
+            .collect();
+        assert!(
+            targets.contains(&("library".into(), "2".into())),
+            "按它自己的库过滤时，未过期的库级锁必须仍然列出：{targets:?}"
+        );
     }
 
     /// #641 的反面：`expires_at IS NULL` 是「永久锁」，永远不该被过滤掉。
