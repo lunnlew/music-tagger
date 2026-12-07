@@ -32,7 +32,9 @@
 .step b {
   width: 18px; height: 18px; border-radius: 50%;
   display: grid; place-items: center;
-  background: var(--track); color: var(--muted);
+  /* #729：--track 是半透明底，合成后 --muted 在深色只有 4.29:1；
+     --text-quiet-2 在两套主题里与 --muted 同值，同样不过，故用 --text。 */
+  background: var(--track); color: var(--text);
   font-size: var(--f-xs);
 }
 .step.on { color: var(--text); font-weight: 600; }
@@ -289,7 +291,7 @@
 
 /* ---- import wizard ---- */
 .wiz-step { display: flex; gap: 10px; align-items: flex-start; padding: 10px 0; border-bottom: 1px dashed var(--line); font-size: 13px; color: var(--muted); }
-.wiz-step > b { width: 18px; height: 18px; border-radius: 50%; background: var(--track); display: grid; place-items: center; font-size: var(--f-xs); color: var(--muted); flex: none; }
+.wiz-step > b { width: 18px; height: 18px; border-radius: 50%; background: var(--track); display: grid; place-items: center; font-size: var(--f-xs); color: var(--text); flex: none; }
 .wiz-step.on > b { background: var(--primary); color: var(--text-on-primary); }
 .wiz-step.on { color: var(--text); font-weight: 600; }
 .wiz-step > div { flex: 1; min-width: 0; word-break: break-word; }
@@ -386,7 +388,7 @@
 .opt-row.danger.on .opt-radio::after { background: var(--danger); }
 .opt-body b { display: block; font-size: 13px; font-weight: 600; color: var(--text); margin-bottom: 1px; }
 .opt-body span { font-size: var(--f-xs); color: var(--muted); line-height: 1.6; }
-.opt-row.danger .opt-body b { color: var(--danger); }
+.opt-row.danger .opt-body b { color: var(--danger-on-tint); }
 
 /* settings pages are modal-like: no global status bar */
 .shell-settings ~ .statusbar { display: none; }

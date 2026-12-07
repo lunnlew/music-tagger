@@ -69,7 +69,7 @@
      标签本来就是短状态词，永远不该折行，宁可整行换行（reason-row 已有 wrap）。 */
   white-space: nowrap; flex: none;
 }
-.reason.hot { background: var(--tint-danger); color: var(--danger); }
+.reason.hot { background: var(--tint-danger); color: var(--danger-on-tint); }
 .reason.info { background: var(--tint-accent); color: var(--accent-on-tint); }
 
 .why {

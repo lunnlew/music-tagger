@@ -67,6 +67,9 @@
   --accent-on-tint: #235C99;
   --success-on-tint: #14603C;
   --warning-on-tint: #7A4700;
+  /* #729：danger 族同款。浅色主题原色 #B3261E 压在 tint-danger 上已是 4.58:1，
+     仍单独立一支，让深色主题能把文字单独提亮而不动底色。 */
+  --danger-on-tint: #B3261E;
 
   /* ---- 文字专用色 ---- */
   --text-link: #FFFFFF;
@@ -234,6 +237,9 @@
   --accent-on-tint: #A9CDF5;
   --success-on-tint: #74E0A9;
   --warning-on-tint: #E9BC6A;
+  /* #729：--danger #F0736A 压 tint-danger 只有 3.69:1（最差表面 --surface-3），
+     提亮到 --danger-hover 同值后 4.60:1；底色侧继续用 --danger / --danger-soft。 */
+  --danger-on-tint: #F98D84;
 
   --text-link: #0F151C;
   /* 同上：深色主题的 --text-arrow 旧值在 --surface-3 上只有 2.98:1。 */

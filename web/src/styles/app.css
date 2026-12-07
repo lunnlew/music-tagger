@@ -335,7 +335,7 @@ button { font: inherit; color: inherit; }
 .badge.ok { color: var(--success-ink); background: var(--tint-success); }
 .badge.wait { color: var(--warning-ink); background: var(--tint-warning); }
 .badge.none { color: var(--none-ink); background: var(--none-bg); }
-.badge.fail { color: var(--danger); background: var(--tint-danger); }
+.badge.fail { color: var(--danger-on-tint); background: var(--tint-danger); }
 
 .src {
   font-size: var(--t-xs);

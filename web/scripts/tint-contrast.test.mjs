@@ -16,6 +16,11 @@
 //   ② 使用点：级联后「元素自带本族半透明 tint 底」的每个选择器，复算文字 ≥ 4.5:1。
 //      不管文字用的是 --*-on-tint 还是别的 token（写死的 rgba 底也一样抓得到）；
 //      把任一选择器改回 var(--primary) / var(--success) 等原色，这条就红。
+//   ③ 非本族的半透明底（#729）：步骤圆底（--track）与危险选项标题（--tint-danger）。
+//      这类元素的底色来自父级或另一条规则，扫描抓不到，故把「选择器 → 底 token」写死。
+//
+// #729 补入 danger 族与上述 ③ 两项：--danger 压 tint-danger 深色只有 3.69:1、
+// 深色 --muted 压 --track 只有 4.29:1。
 //
 // 变异感受力（实测）：在 base（未修）上本条红 10 条 test（token 8 条 + 使用点 2 条；
 // 浅色 20 个选择器、深色 8 个选择器不达 4.5:1）；
@@ -48,15 +53,29 @@ const CASCADE = [
   "components.css",
 ];
 
-/** 本守卫覆盖的四族；danger 不在 #608 验收内（登记为残余）。 */
+/** 本守卫覆盖的四族；danger 由 #729 补入（#608 当时登记为范围外残余）。 */
 const FAMILIES = {
   primary: { token: "--primary", tints: ["--primary-soft", "--tint-primary"] },
   accent: { token: "--accent", tints: ["--tint-accent"] },
   success: { token: "--success", tints: ["--success-soft", "--tint-success"] },
   warning: { token: "--warning", tints: ["--warning-soft", "--tint-warning"] },
+  danger: { token: "--danger", tints: ["--danger-soft", "--tint-danger"] },
 };
 
-/** #608 点名的使用点：规则被删掉、或 color/background 声明丢失时，它们会从复算集合里消失，
+/** #729：**不在同族 tint 家族里**、但同样是半透明底上的文字。
+ *  这些选择器在级联后只有 color、没有自己的 background（底来自父级或另一条规则），
+ *  所以上面「同族 tint」的自动扫描抓不到，只能把「选择器 → 底 token」这对关系写死。
+ *  底色或选择器被换掉、文字改回不过线的 token，这里都会红。 */
+const TINT_TEXT = [
+  { note: "步骤圆底", tint: "--track", selectors: [".step b", ".wiz-step > b"] },
+  {
+    note: "危险选项标题",
+    tint: "--tint-danger",
+    selectors: [".opt-row.danger .opt-body b"],
+  },
+];
+
+/** #608 / #729 点名的使用点：规则被删掉、或 color/background 声明丢失时，它们会从复算集合里消失，
  *  所以单独钉一张「必须仍在集合里」的清单（仍按行为口径：选择器必须真的解析出这对颜色）。 */
 const MUST_COVER = [
   ".shell-cover-ph",
@@ -79,6 +98,13 @@ const MUST_COVER = [
   ".shell-main .badge.busy",
   ".diff-row .new",
   ".diff-row.conflict .new",
+  // #729：danger 族
+  ".badge.fail",
+  ".pill-warn",
+  ".dangerbar",
+  ".reason.hot",
+  ".onb-err",
+  ".shell-main .badge.fail",
 ];
 
 const SURFACES = [
@@ -346,6 +372,31 @@ for (const theme of ["light", "dark"]) {
       `${theme} 有 ${missing.length} 个使用点从复算集合里消失（规则或 color/background 声明被删）`,
     );
   });
+}
+
+// ---------------- 断言③：非本族的半透明底（#729） ----------------
+
+for (const theme of ["light", "dark"]) {
+  const tokens = THEMES[theme];
+  for (const { note, tint, selectors } of TINT_TEXT) {
+    test(`${theme}：${note}的文字压在半透明底上 ≥ 4.5:1`, () => {
+      const tintRaw = tokens.get(tint) ?? "";
+      const rgba = parseRgba(resolve(tintRaw, tokens));
+      assert.ok(rgba, `${tint} 不是 rgba 半透明色：${tintRaw}`);
+      for (const sel of selectors) {
+        const rule = EFFECTIVE.get(sel);
+        assert.ok(rule?.color, `${sel} 在级联后没有 color 声明（规则被删会红）`);
+        const fg = toRgb(rule.color.value, tokens);
+        assert.ok(fg, `${sel} 的 color 不是纯色：${rule.color.value}`);
+        const worst = worstOnTint(fg, rgba, tokens);
+        assert.ok(
+          worst.ratio >= 4.5,
+          `${theme} ${sel}（${rule.color.value}）压 ${tint} 合成在 ${worst.surface} 上只有 ` +
+            `${worst.ratio.toFixed(2)}:1 < 4.5:1（WCAG 2.1 §1.4.3）`,
+        );
+      }
+    });
+  }
 }
 
 // ---------------- 自检：公式本身对不对 ----------------

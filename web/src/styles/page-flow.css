@@ -87,7 +87,7 @@
   gap: var(--s2);
   padding: var(--s2) var(--s3);
   background: var(--danger-soft);
-  color: var(--danger);
+  color: var(--danger-on-tint);
   font-size: var(--f-sm);
   border-radius: var(--r-md);
   margin-bottom: var(--s4);
