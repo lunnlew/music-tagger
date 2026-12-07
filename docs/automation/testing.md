@@ -147,3 +147,35 @@ PR body 只引用 JSON 路径和它的 SHA256。
 **下一步（第 2 步）注意**：`risk-text` 守的是"徽标文案必须由 `riskText(...)` 渲染"，
 这是**渲染行为**，可以写成组件测试（React Testing Library 断言 `className` 元素里的文本），
 不需要 AST。做之前先确认 UI 里这两处徽标的实际 DOM 结构。
+
+## 8. `npm test` 与 zhconv 的 WASM 导入（#710，不要去掉 `--experimental-wasm-modules`）
+
+`web/package.json` 的 `test` 脚本带 `--experimental-wasm-modules`，**不是笔误，也不要"顺手优化"掉**。
+
+病根与并发无关，是 **node 版本 + WASM ESM 导入**：
+
+- `zhconv` 的入口 `node_modules/zhconv/zhconv.js` 第一行是 `import * as wasm from "./zhconv_bg.wasm"`。
+  Node 24.15 能直接导入 `.wasm`；**24.3 不能**，抛 `ERR_UNKNOWN_FILE_EXTENSION: .wasm`，
+  子进程在加载阶段就死，`node --test` 只能报一行 `'test failed'`：`pass + fail ≠ 用例数`、
+  没有栈（这就是 #710 里那条"不可诊断"的红）。
+- 本机 PATH 上同时有 **两个 node**：`C:\Program Files\nodejs\node.exe` = **24.15.0**，
+  以及 fnm 的 per-shell shim（`...\fnm_multishells\<id>\node.exe`）= **24.3.0**。
+  同一个 `npm test`，由 PowerShell 起（`npm.ps1` → 24.15）**绿**，
+  由 `cmd` 起（PATH 先命中 fnm shim → 24.3）**必红**，`gate-cache.ps1` 走的正是
+  `cmd /c "powershell ... > 日志 2>&1"` 这条路，所以门禁② 会稳定撞上它。
+- 2026-12-07 17:00 那轮实测（反证「并发/内存」说）：同一份代码
+
+  | 启动方式 | node | 默认并发 | `--test-concurrency=2/4` | 结果 |
+  |---|---|---|---|---|
+  | PowerShell `npm test` | 24.15 | 3/3 绿 | 8/8 绿 | 绿 |
+  | `cmd /c node --test ...` | 24.3 | 红 | 红 | **必红**（单文件也红） |
+  | `cmd /c ... --experimental-wasm-modules` | 24.3 | — | — | **绿（单文件 16/16，全量 474）** |
+
+  ⇒ 32 并发 4/5 次红、4 并发 2/8 次红、2 并发 0/3 次红，都是"这次启动恰好命中哪个 node"的巧合，
+  **不是** OOM。降并发只减慢套件，不修这条红。
+- 这是 `--experimental-wasm-modules` 的用途：24.3 需要它才能导入 `.wasm`；24.15 上它是无害的
+  （两版都验证过全量绿：rebase 前 468/468、含 #711 后 474/474）。等本机只剩一个 node、且 `npm test` 也走同一个 24.15 时，
+  这个 flag 才可以考虑删；在那之前删掉它 = 门禁② 在 cmd 路径上必红。
+- 若这条红再次出现：先看 `pass + fail` 是否等于当前全量条数（2026-12-07 为 474，会随用例增加）—— 小于它就是子进程在加载阶段死了，
+  不是用例失败。此时先 `node --version`（注意 **cmd 与 PowerShell 可能给出不同版本**）
+  和 `node -e "import('zhconv')"`，不要改业务代码。
