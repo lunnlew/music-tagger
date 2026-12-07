@@ -391,6 +391,77 @@ mod tests {
         assert_eq!(decide(&[s], 0.6, 0.5, 0.05), Decision::Review);
     }
 
+    /// #692 R1：多候选时，「最差一首」这一票仍必须拦下 top 的错轨。
+    /// （守卫里若出现「只有一个候选才检查」（`scores.len() == 1 &&`），
+    /// 本用例会让它变绿成 `Auto(0)` —— 用户的错轨专辑被自动采用。）
+    #[test]
+    fn top_candidate_worst_track_blocks_auto_even_with_second_candidate() {
+        let local = album4();
+        let mut remote = local.clone();
+        remote[2] = garbage_track(7, 265);
+        let dirty = cand("dirty", remote);
+        let other = cand(
+            "other",
+            vec![track("别的歌", 1, 100), track("别的歌2", 2, 120)],
+        );
+        let w = Weights::default();
+        let scores = vec![
+            score_album(0, &local, &dirty, &w),
+            score_album(1, &local, &other, &w),
+        ];
+
+        assert!(
+            scores[0].total >= 0.8,
+            "带错轨的候选平均分应仍过 AUTO 线，实际 {}",
+            scores[0].total
+        );
+        assert!(
+            scores[0].min_pair.is_some_and(|m| m < MIN_TRACK_PAIR),
+            "top 的最差一首应低于独立阈值，实际 {:?}",
+            scores[0].min_pair
+        );
+        assert!(
+            scores[0].total - scores[1].total >= 0.05,
+            "分差要够大，才不会撞上「分差过近 ⇒ 复核」那条：{} vs {}",
+            scores[0].total,
+            scores[1].total
+        );
+        assert_eq!(decide(&scores, 0.8, 0.5, 0.05), Decision::Review);
+    }
+
+    /// #692 R2：3 首小专辑 + 1 首「一首都没配上」的轨也必须转 Review。
+    /// （守卫里若出现「至少 4 首才检查」（`top.pairs_matched >= 4 &&`），
+    /// 本用例会让它变绿成 `Auto(0)`。）
+    #[test]
+    fn small_album_with_unpaired_track_blocks_auto() {
+        let local = vec![
+            track("以父之名", 1, 342),
+            track("懦夫", 2, 231),
+            track("晴天", 3, 269),
+        ];
+        let mut remote = local.clone();
+        // 第 3 首时长差 1231s ⇒ 被时长硬约束拒配 ⇒ 一首都没配上
+        remote[2] = garbage_track(7, 1500);
+        let c = cand("c", remote);
+        let w = Weights::default();
+        let s = score_album(0, &local, &c, &w);
+
+        assert_eq!(s.pairs_matched, 2, "第 3 首对不上源里任何一首");
+        assert_eq!(s.unmatched, 1, "源里还剩一首没用上 ⇒ 至少有一首是错轨");
+        assert!(
+            s.total >= 0.6,
+            "两首干净轨把平均分拉到 0.6 之上（这正是「平均掩盖错轨」的前提），实际 {}",
+            s.total
+        );
+        assert!(
+            s.min_pair.is_some_and(|m| m >= MIN_TRACK_PAIR),
+            "已配对的 2 首都很干净 ⇒ 只剩「一首都没配上」这一票能拦：{:?}",
+            s.min_pair
+        );
+        // 把 min_auto 压到平均分之下 ⇒ 仍必须 Review
+        assert_eq!(decide(&[s], 0.6, 0.5, 0.05), Decision::Review);
+    }
+
     /// #678 R2 反例 2：多候选时，top 候选里「一首都没配上」的那首仍要拦住它。
     /// （守卫里若出现「只有一个候选才检查」，top 的错轨就会被放行。）
     #[test]
