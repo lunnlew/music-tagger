@@ -491,14 +491,17 @@ Test-That 'a STAGED rename followed by a working-tree edit (RM) of a file under 
 # 但 `.tmp/` 的 ` M` 没有用例。验证会话实测的反例：把放行判据放宽成
 # 「`.tmp/` 下的 ` M` 也算未跟踪」后，` M .tmp/tracked.md` 的 `show.dirty` 由 true 变 false，
 # 而当时的 117 项仍全绿 —— 缓存会拿上一次 commit 的结论放行一个正在被改的文件。
+# #701：fixture 从 `.tmp/tracked.md` 换成 **`.tmp/sub/tracked.json`**，一条同时钉住两个
+# 存活变异 —— ① 嵌套路径（放行只对 `^\.tmp[\\/].+[\\/].+$` 生效）、② 非 `.md` 扩展名
+# （放行只对非 `.md` 的 `.tmp/` 文件生效）。两者都会让这条用例仍绿而行为已经回退。
 Test-That 'a modified TRACKED file under .tmp/ makes the tree dirty (#696)' {
     Invoke-Git @('checkout', '--', 'a.txt')
     Invoke-Git @('clean', '-fd', '-e', 'artifacts')
-    $dir = Join-Path $sandbox '.tmp'
+    $dir = Join-Path $sandbox '.tmp/sub'
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
-    $p = Join-Path $dir 'tracked.md'
+    $p = Join-Path $dir 'tracked.json'
     [System.IO.File]::WriteAllText($p, 'v1', (New-Object System.Text.UTF8Encoding($false)))
-    $null = Invoke-Git @('add', '-f', '.tmp/tracked.md')
+    $null = Invoke-Git @('add', '-f', '.tmp/sub/tracked.json')
     $null = Invoke-Git @('commit', '-q', '-m', 'track a .tmp file')
     try {
         # 干净树上先证明能命中：否则下面的「不得命中」证明不了任何事
@@ -506,7 +509,7 @@ Test-That 'a modified TRACKED file under .tmp/ makes the tree dirty (#696)' {
         Assert-Equal 'ran' ($r1.text | ConvertFrom-Json).state 'first run executes'
         $r2 = Run @('-Action', 'run', '-Name', 'tmpdir-modified', '-Command', 'cmd /c exit 0')
         Assert-Equal 'cache-hit' ($r2.text | ConvertFrom-Json).state 'a clean tree does cache (baseline)'
-        # 已跟踪文件被改 => porcelain " M .tmp/tracked.md"
+        # 已跟踪文件被改 => porcelain " M .tmp/sub/tracked.json"
         [System.IO.File]::WriteAllText($p, 'v2', (New-Object System.Text.UTF8Encoding($false)))
         $r3 = Run @('-Action', 'run', '-Name', 'tmpdir-modified', '-Command', 'cmd /c exit 0')
         Assert-Equal 'ran' ($r3.text | ConvertFrom-Json).state 'a modified TRACKED file under .tmp/ is a real change and must NOT reuse the cache'
@@ -515,9 +518,9 @@ Test-That 'a modified TRACKED file under .tmp/ makes the tree dirty (#696)' {
     }
     finally {
         $null = Invoke-Git @('reset', '-q', '--hard', 'HEAD')
-        $null = Invoke-Git @('rm', '-q', '-f', '.tmp/tracked.md')
+        $null = Invoke-Git @('rm', '-q', '-f', '.tmp/sub/tracked.json')
         $null = Invoke-Git @('commit', '-q', '-m', 'drop the tracked .tmp file')
-        Remove-Item -LiteralPath $dir -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath (Join-Path $sandbox '.tmp') -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
 
