@@ -4,6 +4,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
 mod acoustid;
+mod album_shadow;
 mod albumsource;
 mod auth;
 mod automation;
