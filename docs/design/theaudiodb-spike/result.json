@@ -1,5 +1,5 @@
 {
-  "measuredAt": "2026-12-08T05:01:40.299Z",
+  "measuredAt": "2026-12-08T05:20:49.331Z",
   "samples": 50,
   "strata": {
     "intl/common": 12,
@@ -12,14 +12,14 @@
     "noAlbum": 4
   },
   "verdicts": {
-    "newCorrect": 1,
+    "newCorrect": 0,
     "newWrong": 0,
-    "unchangedBothOk": 28,
-    "unchangedBothMiss": 4
+    "unchangedBothOk": 29,
+    "unchangedBothMiss": 3
   },
   "top1Correct": {
     "theaudiodb": 29,
-    "musicbrainz": 42,
+    "musicbrainz": 45,
     "itunes": 24
   },
   "anyHit": {
@@ -43,38 +43,38 @@
       "duration": 24
     },
     "musicbrainz": {
-      "matched": 42,
-      "album": 42,
-      "year": 29,
+      "matched": 45,
+      "album": 44,
+      "year": 38,
       "cover": 0,
-      "duration": 38
+      "duration": 39
     }
   },
   "latencyMs": {
     "theaudiodb": {
-      "p50": 867,
-      "p95": 1659,
-      "max": 1933
+      "p50": 866,
+      "p95": 1490,
+      "max": 1744
     },
     "musicbrainz": {
-      "p50": 233,
-      "p95": 1548,
-      "max": 2823
+      "p50": 279,
+      "p95": 653,
+      "max": 886
     },
     "itunes": {
-      "p50": 380,
-      "p95": 699,
-      "max": 753
+      "p50": 218,
+      "p95": 551,
+      "max": 2289
     }
   },
   "errors": {
     "theaudiodb": [],
     "musicbrainz": [
+      "Daft Punk - Get Lucky: HTTP 503",
       "Slowdive - Alison: HTTP 503",
-      "Boards of Canada - Roygbiv: HTTP 503",
-      "Vashti Bunyan - Diamond Day: HTTP 503",
-      "毛不易 - 消愁: HTTP 503",
-      "陈粒 - 小半: HTTP 503"
+      "王菲 - 红豆: HTTP 503",
+      "G.E.M. 邓紫棋 - 光年之外: HTTP 503",
+      "李志 - 关于郑州的记忆: HTTP 503"
     ],
     "itunes": []
   },
@@ -95,17 +95,17 @@
     },
     "zh/common": {
       "n": 13,
-      "newCorrect": 1,
+      "newCorrect": 0,
       "newWrong": 0,
       "tadbOk": 3,
-      "baselineOk": 10
+      "baselineOk": 11
     },
     "zh/obscure": {
       "n": 12,
       "newCorrect": 0,
       "newWrong": 0,
       "tadbOk": 2,
-      "baselineOk": 10
+      "baselineOk": 11
     }
   },
   "rows": [
@@ -118,7 +118,7 @@
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 1147,
+        "ms": 1119,
         "status": 200,
         "err": null,
         "any": true,
@@ -134,23 +134,23 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 530,
+        "ms": 886,
         "status": 200,
         "err": null,
         "any": true,
         "cand": {
           "title": "Yellow",
           "artist": "Coldplay",
-          "album": "2002-06-26: Wisseloord Studios, Hilversum, The Netherlands",
-          "year": null,
+          "album": "Star Lounge 2001 Collection",
+          "year": "2001",
           "cover": null,
-          "duration": 270.106
+          "duration": 290.226
         },
         "correct": true
       },
       "itunes": {
         "source": "itunes",
-        "ms": 140,
+        "ms": 125,
         "status": 200,
         "err": null,
         "any": true,
@@ -174,7 +174,7 @@
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 1141,
+        "ms": 849,
         "status": 200,
         "err": null,
         "any": true,
@@ -190,7 +190,7 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 427,
+        "ms": 554,
         "status": 200,
         "err": null,
         "any": true,
@@ -206,7 +206,7 @@
       },
       "itunes": {
         "source": "itunes",
-        "ms": 178,
+        "ms": 159,
         "status": 200,
         "err": null,
         "any": true,
@@ -230,7 +230,7 @@
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 867,
+        "ms": 826,
         "status": 200,
         "err": null,
         "any": true,
@@ -246,23 +246,23 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 246,
+        "ms": 444,
         "status": 200,
         "err": null,
         "any": true,
         "cand": {
           "title": "Shape of You",
           "artist": "Ed Sheeran",
-          "album": "NOW - Legends",
-          "year": "2026",
+          "album": "Apple Music Live: Ed Sheeran",
+          "year": null,
           "cover": null,
-          "duration": 233.133
+          "duration": 290
         },
         "correct": true
       },
       "itunes": {
         "source": "itunes",
-        "ms": 159,
+        "ms": 146,
         "status": 200,
         "err": null,
         "any": true,
@@ -286,7 +286,7 @@
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 1143,
+        "ms": 845,
         "status": 200,
         "err": null,
         "any": true,
@@ -302,23 +302,23 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 236,
+        "ms": 270,
         "status": 200,
         "err": null,
         "any": true,
         "cand": {
           "title": "Billie Jean",
           "artist": "Michael Jackson",
-          "album": "Live In Bucharest:The Dangerous Tour",
+          "album": "New Year Eve In Brunei",
           "year": null,
           "cover": null,
-          "duration": 688.146
+          "duration": 371.67
         },
         "correct": true
       },
       "itunes": {
         "source": "itunes",
-        "ms": 110,
+        "ms": 407,
         "status": 200,
         "err": null,
         "any": true,
@@ -342,7 +342,7 @@
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 929,
+        "ms": 829,
         "status": 200,
         "err": null,
         "any": true,
@@ -358,23 +358,23 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 210,
+        "ms": 304,
         "status": 200,
         "err": null,
         "any": true,
         "cand": {
           "title": "Bohemian Rhapsody",
           "artist": "Queen",
-          "album": "Definitive Osaka 1985",
-          "year": "2018",
+          "album": "Queen On Fire (Live At The Bowl)",
+          "year": "2005",
           "cover": null,
-          "duration": 329
+          "duration": null
         },
         "correct": true
       },
       "itunes": {
         "source": "itunes",
-        "ms": 119,
+        "ms": 288,
         "status": 200,
         "err": null,
         "any": true,
@@ -398,7 +398,7 @@
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 982,
+        "ms": 845,
         "status": 200,
         "err": null,
         "any": true,
@@ -414,14 +414,14 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 219,
+        "ms": 293,
         "status": 200,
         "err": null,
         "any": true,
         "cand": {
           "title": "Smells Like Teen Spirit",
           "artist": "Nirvana",
-          "album": "1991-09-16: Beehive Music & Video, Seattle, WA, USA",
+          "album": "1991-06-17: Crest Theatre, Sacramento, CA, USA",
           "year": null,
           "cover": null,
           "duration": null
@@ -430,7 +430,7 @@
       },
       "itunes": {
         "source": "itunes",
-        "ms": 183,
+        "ms": 147,
         "status": 200,
         "err": null,
         "any": true,
@@ -454,7 +454,7 @@
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 857,
+        "ms": 877,
         "status": 200,
         "err": null,
         "any": true,
@@ -470,23 +470,23 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 217,
+        "ms": 666,
         "status": 200,
         "err": null,
         "any": true,
         "cand": {
           "title": "Creep",
           "artist": "Radiohead",
-          "album": "Idiot Computer",
-          "year": null,
+          "album": "Go to Sleep",
+          "year": "2003",
           "cover": null,
-          "duration": 283
+          "duration": 259
         },
         "correct": true
       },
       "itunes": {
         "source": "itunes",
-        "ms": 146,
+        "ms": 368,
         "status": 200,
         "err": null,
         "any": true,
@@ -510,7 +510,7 @@
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 862,
+        "ms": 845,
         "status": 200,
         "err": null,
         "any": true,
@@ -526,23 +526,23 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 224,
+        "ms": 396,
         "status": 200,
         "err": null,
         "any": true,
         "cand": {
           "title": "Just the Way You Are",
           "artist": "Bruno Mars",
-          "album": "Club R&B 2",
-          "year": "2011",
+          "album": "Ultimate R&B 2010",
+          "year": "2010",
           "cover": null,
-          "duration": 48
+          "duration": 200.44
         },
         "correct": true
       },
       "itunes": {
         "source": "itunes",
-        "ms": 169,
+        "ms": 141,
         "status": 200,
         "err": null,
         "any": true,
@@ -566,7 +566,7 @@
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 839,
+        "ms": 876,
         "status": 200,
         "err": null,
         "any": true,
@@ -582,23 +582,23 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 212,
+        "ms": 554,
         "status": 200,
         "err": null,
         "any": true,
         "cand": {
-          "title": "Bad Guy",
+          "title": "bad guy",
           "artist": "Billie Eilish",
-          "album": "Summer Dance Party (Clean)",
-          "year": null,
+          "album": "L'Intégrale de ses albums",
+          "year": "2025",
           "cover": null,
-          "duration": 194.087
+          "duration": 194
         },
         "correct": true
       },
       "itunes": {
         "source": "itunes",
-        "ms": 154,
+        "ms": 136,
         "status": 200,
         "err": null,
         "any": true,
@@ -622,7 +622,7 @@
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 850,
+        "ms": 871,
         "status": 200,
         "err": null,
         "any": true,
@@ -638,23 +638,16 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 223,
-        "status": 200,
-        "err": null,
-        "any": true,
-        "cand": {
-          "title": "Get Lucky",
-          "artist": "Daft Punk",
-          "album": "Undercover, Vol. 2",
-          "year": null,
-          "cover": null,
-          "duration": 237
-        },
-        "correct": true
+        "ms": 221,
+        "status": 503,
+        "err": "HTTP 503",
+        "any": false,
+        "cand": null,
+        "correct": false
       },
       "itunes": {
         "source": "itunes",
-        "ms": 187,
+        "ms": 526,
         "status": 200,
         "err": null,
         "any": true,
@@ -678,7 +671,7 @@
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 833,
+        "ms": 837,
         "status": 200,
         "err": null,
         "any": true,
@@ -694,23 +687,23 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 649,
+        "ms": 544,
         "status": 200,
         "err": null,
         "any": true,
         "cand": {
           "title": "Blinding Lights",
           "artist": "The Weeknd",
-          "album": "Live from the Barbie Dream House",
-          "year": "2023",
+          "album": null,
+          "year": null,
           "cover": null,
-          "duration": 90
+          "duration": null
         },
         "correct": true
       },
       "itunes": {
         "source": "itunes",
-        "ms": 159,
+        "ms": 152,
         "status": 200,
         "err": null,
         "any": true,
@@ -734,7 +727,7 @@
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 1141,
+        "ms": 893,
         "status": 200,
         "err": null,
         "any": true,
@@ -750,7 +743,7 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 246,
+        "ms": 481,
         "status": 200,
         "err": null,
         "any": true,
@@ -766,7 +759,7 @@
       },
       "itunes": {
         "source": "itunes",
-        "ms": 162,
+        "ms": 147,
         "status": 200,
         "err": null,
         "any": true,
@@ -790,7 +783,7 @@
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 1659,
+        "ms": 833,
         "status": 200,
         "err": null,
         "any": true,
@@ -806,7 +799,7 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 232,
+        "ms": 276,
         "status": 200,
         "err": null,
         "any": true,
@@ -822,7 +815,7 @@
       },
       "itunes": {
         "source": "itunes",
-        "ms": 380,
+        "ms": 336,
         "status": 200,
         "err": null,
         "any": true,
@@ -846,7 +839,7 @@
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 827,
+        "ms": 1063,
         "status": 200,
         "err": null,
         "any": true,
@@ -862,23 +855,23 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 229,
+        "ms": 498,
         "status": 200,
         "err": null,
         "any": true,
         "cand": {
-          "title": "Lover, You Should've Come Over",
+          "title": "Lover, You Should’ve Come Over",
           "artist": "Jeff Buckley",
-          "album": "1995-05-28: Le Spectrum, Montreal, QC, Canada",
-          "year": null,
+          "album": "Live at Sin-É",
+          "year": "2008",
           "cover": null,
-          "duration": null
+          "duration": 565.866
         },
         "correct": true
       },
       "itunes": {
         "source": "itunes",
-        "ms": 430,
+        "ms": 140,
         "status": 200,
         "err": null,
         "any": true,
@@ -902,7 +895,7 @@
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 817,
+        "ms": 877,
         "status": 200,
         "err": null,
         "any": true,
@@ -918,7 +911,7 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 170,
+        "ms": 221,
         "status": 503,
         "err": "HTTP 503",
         "any": false,
@@ -927,7 +920,7 @@
       },
       "itunes": {
         "source": "itunes",
-        "ms": 471,
+        "ms": 160,
         "status": 200,
         "err": null,
         "any": true,
@@ -951,7 +944,7 @@
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 812,
+        "ms": 910,
         "status": 200,
         "err": null,
         "any": true,
@@ -967,7 +960,7 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 225,
+        "ms": 274,
         "status": 200,
         "err": null,
         "any": true,
@@ -983,7 +976,7 @@
       },
       "itunes": {
         "source": "itunes",
-        "ms": 338,
+        "ms": 157,
         "status": 200,
         "err": null,
         "any": true,
@@ -1007,7 +1000,7 @@
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 829,
+        "ms": 851,
         "status": 200,
         "err": null,
         "any": true,
@@ -1023,23 +1016,23 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 215,
+        "ms": 287,
         "status": 200,
         "err": null,
         "any": true,
         "cand": {
           "title": "Xtal",
           "artist": "Aphex Twin",
-          "album": "Selected Ambient Works 85–92",
-          "year": "2008",
+          "album": "At the Controls",
+          "year": "2006",
           "cover": null,
-          "duration": 294.053
+          "duration": 280
         },
         "correct": true
       },
       "itunes": {
         "source": "itunes",
-        "ms": 397,
+        "ms": 140,
         "status": 200,
         "err": null,
         "any": true,
@@ -1063,7 +1056,7 @@
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 1933,
+        "ms": 856,
         "status": 200,
         "err": null,
         "any": true,
@@ -1079,16 +1072,23 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 187,
-        "status": 503,
-        "err": "HTTP 503",
-        "any": false,
-        "cand": null,
-        "correct": false
+        "ms": 286,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Roygbiv",
+          "artist": "Boards of Canada",
+          "album": "100 Chillout Classics: The Ultimate Chillout Collection",
+          "year": "2010",
+          "cover": null,
+          "duration": 135
+        },
+        "correct": true
       },
       "itunes": {
         "source": "itunes",
-        "ms": 400,
+        "ms": 145,
         "status": 200,
         "err": null,
         "any": true,
@@ -1112,7 +1112,7 @@
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 858,
+        "ms": 868,
         "status": 200,
         "err": null,
         "any": true,
@@ -1128,7 +1128,7 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 217,
+        "ms": 260,
         "status": 200,
         "err": null,
         "any": true,
@@ -1144,7 +1144,7 @@
       },
       "itunes": {
         "source": "itunes",
-        "ms": 437,
+        "ms": 209,
         "status": 200,
         "err": null,
         "any": true,
@@ -1168,7 +1168,7 @@
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 1121,
+        "ms": 1184,
         "status": 200,
         "err": null,
         "any": true,
@@ -1184,16 +1184,23 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 185,
-        "status": 503,
-        "err": "HTTP 503",
-        "any": false,
-        "cand": null,
-        "correct": false
+        "ms": 270,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Diamond Day",
+          "artist": "Vashti Bunyan",
+          "album": "In the Magic Garden of Peppermint Store",
+          "year": "2008",
+          "cover": null,
+          "duration": 107.106
+        },
+        "correct": true
       },
       "itunes": {
         "source": "itunes",
-        "ms": 442,
+        "ms": 148,
         "status": 200,
         "err": null,
         "any": true,
@@ -1217,7 +1224,7 @@
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 850,
+        "ms": 870,
         "status": 200,
         "err": null,
         "any": true,
@@ -1233,23 +1240,23 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 218,
+        "ms": 259,
         "status": 200,
         "err": null,
         "any": true,
         "cand": {
           "title": "Tonight",
           "artist": "Sibylle Baier",
-          "album": "Tim Burgess Presents: Vinyl Adventures From Istanbul To San Francisco",
-          "year": null,
+          "album": "The Other Side of Summer",
+          "year": "2010",
           "cover": null,
-          "duration": 148.2
+          "duration": 146.626
         },
         "correct": true
       },
       "itunes": {
         "source": "itunes",
-        "ms": 699,
+        "ms": 150,
         "status": 200,
         "err": null,
         "any": true,
@@ -1273,7 +1280,7 @@
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 886,
+        "ms": 854,
         "status": 200,
         "err": null,
         "any": true,
@@ -1289,23 +1296,23 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 255,
+        "ms": 274,
         "status": 200,
         "err": null,
         "any": true,
         "cand": {
           "title": "This Is How We Walk on the Moon",
           "artist": "Arthur Russell",
-          "album": "Rvng Prsnts Mx5.5: Purple Pills for Sleepless Nights",
+          "album": "Sleepwalk: A Selection by Optimo (Espacio)",
           "year": "2008",
           "cover": null,
-          "duration": 274
+          "duration": 283
         },
         "correct": true
       },
       "itunes": {
         "source": "itunes",
-        "ms": 629,
+        "ms": 165,
         "status": 200,
         "err": null,
         "any": true,
@@ -1329,7 +1336,7 @@
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 913,
+        "ms": 892,
         "status": 200,
         "err": null,
         "any": true,
@@ -1345,23 +1352,23 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 230,
+        "ms": 276,
         "status": 200,
         "err": null,
         "any": true,
         "cand": {
           "title": "Cherry-Coloured Funk",
           "artist": "Cocteau Twins",
-          "album": "Pacha Ibiza Chillout Classics",
-          "year": "2011",
+          "album": "CreamCollect: Balearic",
+          "year": "2002",
           "cover": null,
-          "duration": 273.706
+          "duration": 341
         },
         "correct": true
       },
       "itunes": {
         "source": "itunes",
-        "ms": 337,
+        "ms": 390,
         "status": 200,
         "err": null,
         "any": true,
@@ -1385,7 +1392,7 @@
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 863,
+        "ms": 828,
         "status": 200,
         "err": null,
         "any": true,
@@ -1401,7 +1408,7 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 233,
+        "ms": 275,
         "status": 200,
         "err": null,
         "any": true,
@@ -1417,7 +1424,7 @@
       },
       "itunes": {
         "source": "itunes",
-        "ms": 410,
+        "ms": 148,
         "status": 200,
         "err": null,
         "any": true,
@@ -1441,7 +1448,7 @@
       "class": "unchanged",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 840,
+        "ms": 857,
         "status": 200,
         "err": null,
         "any": false,
@@ -1450,7 +1457,7 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 228,
+        "ms": 266,
         "status": 200,
         "err": null,
         "any": true,
@@ -1466,7 +1473,7 @@
       },
       "itunes": {
         "source": "itunes",
-        "ms": 353,
+        "ms": 178,
         "status": 200,
         "err": null,
         "any": true,
@@ -1490,7 +1497,7 @@
       "class": "unchanged",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 847,
+        "ms": 885,
         "status": 200,
         "err": null,
         "any": false,
@@ -1499,23 +1506,23 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 318,
+        "ms": 239,
         "status": 200,
         "err": null,
         "any": true,
         "cand": {
           "title": "晴天",
           "artist": "周杰倫",
-          "album": "葉惠美",
-          "year": "2026",
+          "album": "Yeh, Hwei-Mei",
+          "year": "2003",
           "cover": null,
-          "duration": 316
+          "duration": 269.746
         },
         "correct": true
       },
       "itunes": {
         "source": "itunes",
-        "ms": 407,
+        "ms": 142,
         "status": 200,
         "err": null,
         "any": true,
@@ -1539,7 +1546,7 @@
       "class": "unchanged",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 1473,
+        "ms": 1744,
         "status": 200,
         "err": null,
         "any": false,
@@ -1548,7 +1555,7 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 225,
+        "ms": 279,
         "status": 200,
         "err": null,
         "any": true,
@@ -1564,7 +1571,7 @@
       },
       "itunes": {
         "source": "itunes",
-        "ms": 356,
+        "ms": 318,
         "status": 200,
         "err": null,
         "any": true,
@@ -1588,7 +1595,7 @@
       "class": "unchanged",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 900,
+        "ms": 931,
         "status": 200,
         "err": null,
         "any": false,
@@ -1597,7 +1604,7 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 248,
+        "ms": 269,
         "status": 200,
         "err": null,
         "any": true,
@@ -1613,7 +1620,7 @@
       },
       "itunes": {
         "source": "itunes",
-        "ms": 522,
+        "ms": 179,
         "status": 200,
         "err": null,
         "any": true,
@@ -1634,10 +1641,10 @@
       "artist": "陈奕迅",
       "title": "浮夸",
       "album": "U87",
-      "class": "unchanged-both-miss",
+      "class": "unchanged",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 849,
+        "ms": 1157,
         "status": 200,
         "err": null,
         "any": false,
@@ -1646,23 +1653,23 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 244,
+        "ms": 229,
         "status": 200,
         "err": null,
         "any": true,
         "cand": {
           "title": "浮誇",
           "artist": "陳奕迅",
-          "album": "U87",
-          "year": "2005",
+          "album": "紅館40系列 - DUO 陳奕迅2010演唱會 3CD",
+          "year": "2023",
           "cover": null,
-          "duration": null
+          "duration": 275
         },
-        "correct": false
+        "correct": true
       },
       "itunes": {
         "source": "itunes",
-        "ms": 413,
+        "ms": 551,
         "status": 200,
         "err": null,
         "any": true,
@@ -1686,7 +1693,7 @@
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 859,
+        "ms": 1160,
         "status": 200,
         "err": null,
         "any": true,
@@ -1702,23 +1709,23 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 260,
+        "ms": 479,
         "status": 200,
         "err": null,
         "any": true,
         "cand": {
           "title": "突然好想你",
           "artist": "五月天",
-          "album": "諾亞方舟 世界巡迴演唱會",
-          "year": "2013",
+          "album": "「創造」小巨蛋DNA LIVE！！演唱會影音全紀錄",
+          "year": "2009",
           "cover": null,
-          "duration": 280
+          "duration": 268
         },
         "correct": true
       },
       "itunes": {
         "source": "itunes",
-        "ms": 392,
+        "ms": 455,
         "status": 200,
         "err": null,
         "any": true,
@@ -1739,10 +1746,10 @@
       "artist": "王菲",
       "title": "红豆",
       "album": "唱游",
-      "class": "unchanged",
+      "class": "unchanged-both-miss",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 859,
+        "ms": 846,
         "status": 200,
         "err": null,
         "any": false,
@@ -1751,23 +1758,16 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 332,
-        "status": 200,
-        "err": null,
-        "any": true,
-        "cand": {
-          "title": "红豆",
-          "artist": "王菲",
-          "album": "菲常精彩",
-          "year": "1999",
-          "cover": null,
-          "duration": 258
-        },
-        "correct": true
+        "ms": 221,
+        "status": 503,
+        "err": "HTTP 503",
+        "any": false,
+        "cand": null,
+        "correct": false
       },
       "itunes": {
         "source": "itunes",
-        "ms": 742,
+        "ms": 896,
         "status": 200,
         "err": null,
         "any": true,
@@ -1791,7 +1791,7 @@
       "class": "unchanged",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 832,
+        "ms": 1490,
         "status": 200,
         "err": null,
         "any": false,
@@ -1800,7 +1800,7 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 465,
+        "ms": 341,
         "status": 200,
         "err": null,
         "any": true,
@@ -1816,7 +1816,7 @@
       },
       "itunes": {
         "source": "itunes",
-        "ms": 364,
+        "ms": 263,
         "status": 200,
         "err": null,
         "any": true,
@@ -1837,10 +1837,10 @@
       "artist": "毛不易",
       "title": "消愁",
       "album": null,
-      "class": "new-correct",
+      "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 833,
+        "ms": 839,
         "status": 200,
         "err": null,
         "any": true,
@@ -1856,16 +1856,23 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 173,
-        "status": 503,
-        "err": "HTTP 503",
-        "any": false,
-        "cand": null,
-        "correct": false
+        "ms": 272,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "消愁",
+          "artist": "毛不易",
+          "album": "平凡的一天",
+          "year": "2018",
+          "cover": null,
+          "duration": 261.346
+        },
+        "correct": true
       },
       "itunes": {
         "source": "itunes",
-        "ms": 356,
+        "ms": 546,
         "status": 200,
         "err": null,
         "any": true,
@@ -1889,7 +1896,7 @@
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 1309,
+        "ms": 866,
         "status": 200,
         "err": null,
         "any": true,
@@ -1905,7 +1912,7 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 218,
+        "ms": 259,
         "status": 200,
         "err": null,
         "any": true,
@@ -1921,7 +1928,7 @@
       },
       "itunes": {
         "source": "itunes",
-        "ms": 394,
+        "ms": 495,
         "status": 200,
         "err": null,
         "any": true,
@@ -1942,10 +1949,10 @@
       "artist": "张学友",
       "title": "吻别",
       "album": "吻别",
-      "class": "unchanged-both-miss",
+      "class": "unchanged",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 847,
+        "ms": 880,
         "status": 200,
         "err": null,
         "any": false,
@@ -1954,23 +1961,23 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 252,
+        "ms": 261,
         "status": 200,
         "err": null,
         "any": true,
         "cand": {
           "title": "吻別",
           "artist": "張學友",
-          "album": "寶麗金50週年紀念精選",
-          "year": "2020",
+          "album": "張學友1/2世紀演唱會",
+          "year": "2013",
           "cover": null,
-          "duration": 306.693
+          "duration": 252.826
         },
-        "correct": false
+        "correct": true
       },
       "itunes": {
         "source": "itunes",
-        "ms": 374,
+        "ms": 203,
         "status": 200,
         "err": null,
         "any": true,
@@ -1994,7 +2001,7 @@
       "class": "unchanged",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 868,
+        "ms": 834,
         "status": 200,
         "err": null,
         "any": false,
@@ -2003,15 +2010,15 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 332,
+        "ms": 280,
         "status": 200,
         "err": null,
         "any": true,
         "cand": {
           "title": "後來",
           "artist": "劉若英",
-          "album": "劉若英精選",
-          "year": "2019",
+          "album": "Rock Records 30th Anniversary Collection (7CD)",
+          "year": "2010",
           "cover": null,
           "duration": null
         },
@@ -2019,7 +2026,7 @@
       },
       "itunes": {
         "source": "itunes",
-        "ms": 425,
+        "ms": 2289,
         "status": 200,
         "err": null,
         "any": true,
@@ -2043,7 +2050,7 @@
       "class": "unchanged",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 1192,
+        "ms": 1737,
         "status": 200,
         "err": null,
         "any": false,
@@ -2052,23 +2059,23 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 274,
+        "ms": 280,
         "status": 200,
         "err": null,
         "any": true,
         "cand": {
           "title": "江南",
           "artist": "林俊傑",
-          "album": "2011 林俊杰 I AM 世界巡迴演唱会 小巨蛋 终极典藏版",
-          "year": null,
+          "album": "2006就是俊傑世界巡迴演唱會",
+          "year": "2006",
           "cover": null,
-          "duration": 282.786
+          "duration": null
         },
         "correct": true
       },
       "itunes": {
         "source": "itunes",
-        "ms": 374,
+        "ms": 484,
         "status": 200,
         "err": null,
         "any": true,
@@ -2089,10 +2096,10 @@
       "artist": "G.E.M. 邓紫棋",
       "title": "光年之外",
       "album": null,
-      "class": "unchanged",
+      "class": "unchanged-both-miss",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 873,
+        "ms": 853,
         "status": 200,
         "err": null,
         "any": false,
@@ -2101,23 +2108,16 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 496,
-        "status": 200,
-        "err": null,
-        "any": true,
-        "cand": {
-          "title": "光年之外",
-          "artist": "G.E.M. 鄧紫棋",
-          "album": "抖音新歌榜",
-          "year": null,
-          "cover": null,
-          "duration": 237
-        },
-        "correct": true
+        "ms": 252,
+        "status": 503,
+        "err": "HTTP 503",
+        "any": false,
+        "cand": null,
+        "correct": false
       },
       "itunes": {
         "source": "itunes",
-        "ms": 557,
+        "ms": 217,
         "status": 200,
         "err": null,
         "any": true,
@@ -2138,10 +2138,10 @@
       "artist": "陈粒",
       "title": "小半",
       "album": "小梦大半",
-      "class": "unchanged-both-miss",
+      "class": "unchanged",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 880,
+        "ms": 871,
         "status": 200,
         "err": null,
         "any": false,
@@ -2150,16 +2150,23 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 195,
-        "status": 503,
-        "err": "HTTP 503",
-        "any": false,
-        "cand": null,
-        "correct": false
+        "ms": 283,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "小半",
+          "artist": "陈粒",
+          "album": "小夢大半 (Reams of Dream)",
+          "year": "2016",
+          "cover": null,
+          "duration": 297.24
+        },
+        "correct": true
       },
       "itunes": {
         "source": "itunes",
-        "ms": 402,
+        "ms": 218,
         "status": 200,
         "err": null,
         "any": true,
@@ -2183,7 +2190,7 @@
       "class": "unchanged",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 848,
+        "ms": 1416,
         "status": 200,
         "err": null,
         "any": false,
@@ -2192,7 +2199,7 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 230,
+        "ms": 272,
         "status": 200,
         "err": null,
         "any": true,
@@ -2208,7 +2215,7 @@
       },
       "itunes": {
         "source": "itunes",
-        "ms": 307,
+        "ms": 296,
         "status": 200,
         "err": null,
         "any": true,
@@ -2232,7 +2239,7 @@
       "class": "unchanged",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 878,
+        "ms": 834,
         "status": 200,
         "err": null,
         "any": false,
@@ -2241,7 +2248,7 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 717,
+        "ms": 313,
         "status": 200,
         "err": null,
         "any": true,
@@ -2257,7 +2264,7 @@
       },
       "itunes": {
         "source": "itunes",
-        "ms": 418,
+        "ms": 320,
         "status": 200,
         "err": null,
         "any": true,
@@ -2278,10 +2285,10 @@
       "artist": "落日飞车",
       "title": "My Jinji",
       "album": "Bossa Nova",
-      "class": "unchanged-both-miss",
+      "class": "unchanged",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 853,
+        "ms": 857,
         "status": 200,
         "err": null,
         "any": false,
@@ -2290,23 +2297,23 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 239,
+        "ms": 283,
         "status": 200,
         "err": null,
         "any": true,
         "cand": {
           "title": "My Jinji",
           "artist": "落日飛車",
-          "album": "Audiotree Live",
-          "year": "2018",
+          "album": "Jinji Kikko",
+          "year": "2016",
           "cover": null,
-          "duration": 408.693
+          "duration": 400.56
         },
-        "correct": false
+        "correct": true
       },
       "itunes": {
         "source": "itunes",
-        "ms": 440,
+        "ms": 437,
         "status": 200,
         "err": null,
         "any": true,
@@ -2330,7 +2337,7 @@
       "class": "unchanged",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 1501,
+        "ms": 1107,
         "status": 200,
         "err": null,
         "any": false,
@@ -2339,7 +2346,7 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 2425,
+        "ms": 379,
         "status": 200,
         "err": null,
         "any": true,
@@ -2355,7 +2362,7 @@
       },
       "itunes": {
         "source": "itunes",
-        "ms": 360,
+        "ms": 147,
         "status": 200,
         "err": null,
         "any": true,
@@ -2379,7 +2386,7 @@
       "class": "unchanged",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 838,
+        "ms": 831,
         "status": 200,
         "err": null,
         "any": false,
@@ -2388,23 +2395,23 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 2823,
+        "ms": 277,
         "status": 200,
         "err": null,
         "any": true,
         "cand": {
           "title": "Rollin’ On",
           "artist": "椅子樂團",
-          "album": "LOVELY SUNDAY",
-          "year": "2018",
+          "album": "Audiotree Live",
+          "year": "2020",
           "cover": null,
-          "duration": 234.599
+          "duration": 232.232
         },
         "correct": true
       },
       "itunes": {
         "source": "itunes",
-        "ms": 356,
+        "ms": 446,
         "status": 200,
         "err": null,
         "any": true,
@@ -2428,7 +2435,7 @@
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 1750,
+        "ms": 835,
         "status": 200,
         "err": null,
         "any": true,
@@ -2444,7 +2451,7 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 1548,
+        "ms": 462,
         "status": 200,
         "err": null,
         "any": true,
@@ -2460,7 +2467,7 @@
       },
       "itunes": {
         "source": "itunes",
-        "ms": 494,
+        "ms": 290,
         "status": 200,
         "err": null,
         "any": true,
@@ -2484,7 +2491,7 @@
       "class": "unchanged-both-ok",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 860,
+        "ms": 1052,
         "status": 200,
         "err": null,
         "any": true,
@@ -2500,7 +2507,7 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 219,
+        "ms": 653,
         "status": 200,
         "err": null,
         "any": true,
@@ -2516,7 +2523,7 @@
       },
       "itunes": {
         "source": "itunes",
-        "ms": 380,
+        "ms": 171,
         "status": 200,
         "err": null,
         "any": true,
@@ -2537,10 +2544,10 @@
       "artist": "李志",
       "title": "关于郑州的记忆",
       "album": "你好，郑州",
-      "class": "unchanged",
+      "class": "unchanged-both-miss",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 882,
+        "ms": 812,
         "status": 200,
         "err": null,
         "any": false,
@@ -2549,23 +2556,16 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 252,
-        "status": 200,
-        "err": null,
-        "any": true,
-        "cand": {
-          "title": "关于郑州的记忆",
-          "artist": "李志",
-          "album": "爵士乐与不插电新编12首",
-          "year": "2018",
-          "cover": null,
-          "duration": 360
-        },
-        "correct": true
+        "ms": 231,
+        "status": 503,
+        "err": "HTTP 503",
+        "any": false,
+        "cand": null,
+        "correct": false
       },
       "itunes": {
         "source": "itunes",
-        "ms": 361,
+        "ms": 362,
         "status": 200,
         "err": null,
         "any": true,
@@ -2589,7 +2589,7 @@
       "class": "unchanged",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 880,
+        "ms": 823,
         "status": 200,
         "err": null,
         "any": false,
@@ -2598,7 +2598,7 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 222,
+        "ms": 265,
         "status": 200,
         "err": null,
         "any": true,
@@ -2614,7 +2614,7 @@
       },
       "itunes": {
         "source": "itunes",
-        "ms": 335,
+        "ms": 336,
         "status": 200,
         "err": null,
         "any": true,
@@ -2638,7 +2638,7 @@
       "class": "unchanged",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 1152,
+        "ms": 838,
         "status": 200,
         "err": null,
         "any": false,
@@ -2647,7 +2647,7 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 218,
+        "ms": 280,
         "status": 200,
         "err": null,
         "any": true,
@@ -2663,7 +2663,7 @@
       },
       "itunes": {
         "source": "itunes",
-        "ms": 753,
+        "ms": 226,
         "status": 200,
         "err": null,
         "any": true,
@@ -2687,7 +2687,7 @@
       "class": "unchanged",
       "tadb": {
         "source": "theaudiodb",
-        "ms": 863,
+        "ms": 821,
         "status": 200,
         "err": null,
         "any": false,
@@ -2696,7 +2696,7 @@
       },
       "mb": {
         "source": "musicbrainz",
-        "ms": 309,
+        "ms": 270,
         "status": 200,
         "err": null,
         "any": true,
@@ -2712,7 +2712,7 @@
       },
       "itunes": {
         "source": "itunes",
-        "ms": 421,
+        "ms": 274,
         "status": 200,
         "err": null,
         "any": true,
