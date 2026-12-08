@@ -3222,13 +3222,20 @@ mod write_guard_tests {
             score: f64,
             to: &str,
             from: Option<&str>,
+            margin: Option<f64>,
         ) {
             let mut prop =
                 serde_json::json!({ "field": "title", "to": to, "source": "musicbrainz" });
             if let Some(f) = from {
                 prop["from"] = serde_json::json!(f);
             }
-            let payload = serde_json::json!({ "proposals": [prop] }).to_string();
+            // #461 残余 3：候选分差是 payload 顶层字段（`proposal_margin` 只读顶层），
+            // 这里必须真的放进 payload，才能证明「payload.margin → 请求 → 快照」整条链路。
+            let mut payload = serde_json::json!({ "proposals": [prop] });
+            if let Some(m) = margin {
+                payload["margin"] = serde_json::json!(m);
+            }
+            let payload = payload.to_string();
             conn.execute(
                 "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
                  VALUES (?1, 'pending', ?2, ?3, unixepoch())",
@@ -3278,15 +3285,25 @@ mod write_guard_tests {
             let e = env(&format!("batch-accept-e2e-L{global}"));
             let fill_id = 100 + expected_level as i64;
             let overwrite_id = 200 + expected_level as i64;
+            // 每档一个互不相同的分差，避免「值恰好等于默认值」蒙混过关。
+            let case_margin = 0.40 + expected_level as f64 / 100.0;
             seed_track(&e.conn, fill_id, None); // 空标题：L1 也能补空写入 → 一定留下决策记录
             seed_track(&e.conn, overwrite_id, Some("旧标题")); // 已有值：L1 只补空，应跳过
-            seed_proposal(&e.conn, fill_id, 0.99, &format!("补空-L{global}"), None);
+            seed_proposal(
+                &e.conn,
+                fill_id,
+                0.99,
+                &format!("补空-L{global}"),
+                None,
+                Some(case_margin),
+            );
             seed_proposal(
                 &e.conn,
                 overwrite_id,
                 0.95,
                 &format!("覆盖-L{global}"),
                 Some("旧标题"),
+                Some(case_margin),
             );
             e.conn
                 .execute(
@@ -3325,6 +3342,15 @@ mod write_guard_tests {
             assert_eq!(d["level"], expected_level, "生效级别");
             assert_eq!(d["source"], format!("policy-L{expected_level}"));
             assert_eq!(d["origin"], "scrape");
+            // #461 残余 3（端到端）：`payload.margin → 请求 → tag_version.decision_json`。
+            // 只断言「写了」不够：把决策快照的 `.or(payload_margin)` 回落去掉、或让请求
+            // 带上错的分差（`proposal_margin` 返回 0.0）时这里必须红。
+            // 边界（R43）：「只把 `proposal_margin` 换成 `None`」时本断言仍绿 —— 快照有
+            // payload 回落补值；请求这一跳由 apply_all 的分差闸 e2e 覆盖。
+            assert!(
+                (d["margin"].as_f64().unwrap_or(-1.0) - case_margin).abs() < 1e-9,
+                "决策快照应记录提案 payload 的候选分差 margin={case_margin}：{d}"
+            );
 
             // L1/L2/L3 写入差异：同一分数覆盖已有值，L1 只补空 → 留 pending；
             // L2/L3 写入 → accepted，且决策记录带同样的请求级别。
@@ -3338,9 +3364,12 @@ mod write_guard_tests {
                 .unwrap();
             assert_eq!(status, overwrite_status, "L{global} 覆盖写入结果");
             if expected_level > 1 {
-                assert_eq!(
-                    decision_of(&e.conn, overwrite_id)["requested_level"],
-                    expected_level
+                let od = decision_of(&e.conn, overwrite_id);
+                assert_eq!(od["requested_level"], expected_level);
+                // 覆盖路径同样要带同一个分差：两份证据同源（payload 顶层）。
+                assert!(
+                    (od["margin"].as_f64().unwrap_or(-1.0) - case_margin).abs() < 1e-9,
+                    "覆盖写入的决策快照也应记录 margin={case_margin}：{od}"
                 );
             } else {
                 let versions: i64 = e
