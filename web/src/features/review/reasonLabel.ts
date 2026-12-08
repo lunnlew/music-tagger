@@ -17,6 +17,8 @@ const REASON_KEY: Record<string, string> = {
   low_confidence: "置信度不足",
   "policy:L1_fill_only": "L1 只补空，不覆盖已有值",
   "policy:overwrite_not_allowed": "当前级别不允许覆盖已有值",
+  // #823 / #461 残余 1：这一维有两个来源说法不同，必须先裁决再谈覆盖。
+  "policy:conflict_pending": "这一项有其它来源的不同值，先裁决再覆盖",
   "policy:L1": "被分级拦下",
   "policy:L2": "被分级拦下",
   "policy:L3": "被分级拦下",
@@ -39,12 +41,22 @@ const BAND_DEGRADED_PREFIX = "policy:band_degraded:";
  */
 const FIELD_LOW_CONFIDENCE_PREFIX = "policy:field_low_confidence:";
 
+/**
+ * 候选分差不足的覆盖拦截码，例如 `policy:low_margin:0.03<0.10`
+ * （#9 AC1 / #461 残余 1）：整体分再高，只赢第二名 0.03 分也不许覆盖已有值。
+ * 两个数字都嵌在码里，只能按前缀识别；不翻的话复核队列会直接显示
+ * `policy:low_margin:0.03<0.10` 这种内部标识 —— 而它恰恰是「为什么没自动覆盖」
+ * 最常出现的那个答案。
+ */
+const LOW_MARGIN_PREFIX = "policy:low_margin:";
+
 export function reasonLabel(reason: string | null | undefined, t: Translate): string {
   if (reason === null || reason === undefined) return "";
   if (reason.startsWith(BELOW_FLOOR_PREFIX)) return t("置信度不足");
   if (reason.startsWith(BAND_DEGRADED_PREFIX)) return t("本档抽检精度失准，已降级为建议");
   if (reason.startsWith(FIELD_LOW_CONFIDENCE_PREFIX))
     return t("这一维的相似度不足，不覆盖已有值");
+  if (reason.startsWith(LOW_MARGIN_PREFIX)) return t("第一名领先太少，不覆盖已有值");
   const key = REASON_KEY[reason];
   return key === undefined ? reason : t(key);
 }
