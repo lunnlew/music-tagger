@@ -1,10 +1,10 @@
 import { useMemo, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AppShell } from "../../components/AppShell";
 import { ErrorState } from "../../components/ui";
 import { t, useLang } from "../../i18n";
-import { ApiError, tracksApi, type TrackTagsDto, type VersionDto } from "../../api/client";
+import { ApiError, api, tracksApi, type TrackTagsDto, type VersionDto } from "../../api/client";
 import { versionOrigin } from "./versionOrigin";
 
 const FIELDS: [keyof TrackTagsDto, string][] = [
@@ -32,6 +32,18 @@ const fmtShort = (sec: number) => {
 
 const val = (v: unknown) => (v == null || v === "" ? "—" : String(v));
 
+/** 全库写入时间线的一行（`GET /api/versions`，见 `routes/history.rs`）。 */
+interface TimelineRow {
+  version_id: number;
+  track_id: number;
+  created_at: number;
+  title: string | null;
+  artist: string | null;
+  /** 写入来源码（scrape / batch / revert:N …）；老数据为 null。 */
+  actor: string | null;
+  reason: string | null;
+}
+
 /** 写入来源 → pill（见 `versionOrigin.ts`：映射与兜底词都在那里，可单独断言）。 */
 function originPill(
   v: VersionDto,
@@ -50,6 +62,20 @@ export function HistoryPage() {
   const trackId = Number(sp.get("track") ?? 0) || 0;
   const live = trackId > 0;
   const qc = useQueryClient();
+  const nav = useNavigate();
+
+  // 全库写入时间线（#875）：没有 ?track= 时的默认视图，与单曲版本链互斥。
+  // 接口只读、按版本 id 倒序；`retry` 与版本链一致，失败时界面给错误态而不是空状态。
+  const timelineQ = useQuery({
+    queryKey: ["versions-timeline"],
+    queryFn: () => api<{ items: TimelineRow[]; total: number }>("/api/versions?limit=200"),
+    enabled: !live,
+    retry: 1,
+  });
+  const timeline = timelineQ.data;
+  const timelineRows = timeline?.items ?? [];
+  const timelineFailed = timelineQ.isError;
+  const timelineErrorStatus = timelineQ.error instanceof ApiError ? timelineQ.error.status : null;
 
   const q = useQuery({
     queryKey: ["versions", trackId],
@@ -151,6 +177,11 @@ export function HistoryPage() {
               <b className="truncate" style={{ maxWidth: 200 }}>
                 {trackTitle ?? groupName}
               </b>
+            </>
+          ) : timeline ? (
+            <>
+              {t("共", lang)} <b data-testid="history-timeline-count">{timeline.total.toLocaleString()}</b>{" "}
+              {t("条记录 ·", lang)} {t("全库", lang)}
             </>
           ) : (
             t("从曲库选一首曲目后，这里显示它的版本链", lang)
@@ -343,7 +374,60 @@ export function HistoryPage() {
               action={<Link className="link" to="/logs">{t("查看日志 →")}</Link>}
             />
           )}
-          {!failed && (
+          {!live && timelineFailed && (
+            <ErrorState
+              testId="history-timeline-error"
+              title={
+                timelineErrorStatus !== null
+                  ? t("全库写入记录加载失败（HTTP {status}）", lang).replace("{status}", String(timelineErrorStatus))
+                  : t("全库写入记录加载失败：后端不可达", lang)
+              }
+              desc={t("这不是「还没有版本记录」——这次请求没拿到全库写入记录。点「重试」再试一次；持续失败请检查服务是否在运行，或查看日志。", lang)}
+              retryLabel={t("重试", lang)}
+              onRetry={() => void timelineQ.refetch()}
+              action={<Link className="link" to="/logs">{t("查看日志 →")}</Link>}
+            />
+          )}
+          {!live && !timelineFailed && timelineRows.length > 0 && (
+            <div className="s6-cols">
+              {/* 全库最近写入（#875）：设计稿是「共 198 条记录」的全库时间线；
+                  点一条进该曲目的版本链（沿用上面的单曲视图），不在这一屏做批量回退。 */}
+              <aside className="vlist" data-testid="history-timeline">
+                <div className="rail-title">{t("全库最近写入", lang)}</div>
+                {timelineRows.map((r) => {
+                  const pill = versionOrigin(r.actor, (k, vars) => t(k, vars, lang));
+                  return (
+                    <button
+                      key={r.version_id}
+                      type="button"
+                      className="vitem"
+                      data-testid={`history-timeline-row-${r.version_id}`}
+                      onClick={() => nav(`/history?track=${r.track_id}`)}
+                    >
+                      <div className="vtop">
+                        <span className="vt num">{fmtShort(r.created_at)}</span>
+                        <span className={`pill ${pill.tone}`}>{pill.text}</span>
+                      </div>
+                      <div className="vsub truncate">
+                        {r.title ?? `#${r.track_id}`}
+                        {r.artist ? ` · ${r.artist}` : ""}
+                      </div>
+                      <div className="vacts">
+                        <span className="link">{t("查看版本链 →", lang)}</span>
+                      </div>
+                    </button>
+                  );
+                })}
+                {/* 计数是全库总数、列表只取最近 200 条（后端上限）：对不上时明说，不能让用户以为都在这儿。 */}
+                {timeline && timeline.total > timelineRows.length && (
+                  <div className="side-note" data-testid="history-timeline-truncated">
+                    {t("共 {total} 条记录，这里只显示最近 {n} 条", { total: timeline.total, n: timelineRows.length }, lang)}
+                  </div>
+                )}
+              </aside>
+            </div>
+          )}
+          {!failed && !timelineFailed && !(!live && timelineRows.length > 0) && (live || timeline !== undefined) && (
           <div className="s6-cols">
             <div className="shell-empty" data-testid="history-empty">
               <svg className="teachico" viewBox="0 0 120 120" width="96" height="96" fill="none">
