@@ -1440,7 +1440,14 @@ export const scrapeApi = {
       }[];
       limit: number;
       /** `shadow` 档：本次响应里所有组的影子汇总（#802；`legacy` 档没有这个键） */
-      album_shadow?: { groups: number; tracks: number; changed: number; unmatched: number };
+      album_shadow?: {
+        groups: number;
+        tracks: number;
+        changed: number;
+        unmatched: number;
+        /** 报告口径说明码（#790 验收 3）：`current_errors_offline_only` */
+        note?: string;
+      };
     }>("/api/scrape/batch", {
       method: "POST",
       body: JSON.stringify({ track_ids: trackIds, min_score: minScore }),

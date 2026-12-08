@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { ApiError, batchApi, fileWriteApi, locksApi, nametagApi, scrapeApi, tracksApi, type BatchOp } from "../../api/client";
 import { confirmDialog, formDialog } from "../../components/Dialog";
-import { planScrapeBatches, createScrapeGate, runScrapePlan, summarizeScrapeRuns, summarizeAlbumShadow, SCRAPE_BATCH_MAX, type ScrapeRun } from "./scrapeBatchPlan";
+import { planScrapeBatches, createScrapeGate, runScrapePlan, summarizeScrapeRuns, summarizeAlbumShadow, SCRAPE_BATCH_MAX, SHADOW_NOTE_CURRENT_ERRORS_OFFLINE_ONLY, type ScrapeRun } from "./scrapeBatchPlan";
 import { changeLines } from "./writePreview";
 
 /**
@@ -378,12 +378,18 @@ export function BatchBar({
           // #15 AC2：shadow 档服务端每块都回一份跨组汇总，这里只跨块相加；
           // legacy 档没有该键（shadow 为 null）⇒ 一个字都不多说。
           (shadow
-            ? shadow.unmatched
-              ? t("；影子：会改变 {changed} 条（{unmatched} 条源里没配上）", {
-                  changed: shadow.changed,
-                  unmatched: shadow.unmatched,
-                })
-              : t("；影子：会改变 {changed} 条", { changed: shadow.changed })
+            ? (shadow.unmatched
+                ? t("；影子：会改变 {changed} 条（{unmatched} 条源里没配上）", {
+                    changed: shadow.changed,
+                    unmatched: shadow.unmatched,
+                  })
+                : t("；影子：会改变 {changed} 条", { changed: shadow.changed })) +
+              // #790 验收 3：「现行错误数」运行期算不出来（没有正确答案基准），
+              // 只有离线 `mt-eval shadow` 给得出。文案由 API 的说明码触发，
+              // 旧服务端不带这个码时这句话不出现。
+              (shadow.note === SHADOW_NOTE_CURRENT_ERRORS_OFFLINE_ONLY
+                ? t("；其中「现在有多少条是错的」要离线 mt-eval shadow 才算得出")
+                : "")
             : ""),
       );
       void qc.invalidateQueries({ queryKey: ["tracks"] });

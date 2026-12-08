@@ -2093,4 +2093,5 @@ Object.assign(EN, {
   "指纹 {fp} · 同一录音": "Fingerprint {fp} · same recording",
   "；影子：会改变 {changed} 条": "; shadow: {changed} track(s) would change",
   "；影子：会改变 {changed} 条（{unmatched} 条源里没配上）": "; shadow: {changed} track(s) would change ({unmatched} unmatched in source)",
+  "；其中「现在有多少条是错的」要离线 mt-eval shadow 才算得出": "; how many of them are wrong today can only be computed offline (`mt-eval shadow`)",
 });

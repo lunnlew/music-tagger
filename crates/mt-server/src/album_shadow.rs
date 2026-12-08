@@ -184,6 +184,13 @@ pub struct GroupReport {
     pub report: Report,
 }
 
+/// 报告口径说明码：**「现行错误数」运行期算不出来**。
+///
+/// 它要正确答案做基准（`mt-eval shadow` 拿录制夹具才知道「现在哪些条是错的」），
+/// 批量刮削跑的时候没有基准，只能给「会改变多少条」。界面按这个**稳定码**翻三语文案，
+/// 不要把中文写死进 API——前端 i18n 的唯一形式是「中文原文 key」。
+pub const NOTE_CURRENT_ERRORS_OFFLINE_ONLY: &str = "current_errors_offline_only";
+
 /// 一次批量里所有影子组的**跨组**汇总（#15 AC2 / #790 验收 3）。
 ///
 /// 为什么必须单独算而不能把逐首 payload 相加：报告是**按组**算、贴到组内每一首的
@@ -199,6 +206,9 @@ pub struct Summary {
     pub changed: usize,
     /// 源里没配上的曲目数（各组 `unmatched` 之和）
     pub unmatched: usize,
+    /// 报告口径说明码（当前恒为 [`NOTE_CURRENT_ERRORS_OFFLINE_ONLY`]）：
+    /// 「现行错误数」只有离线工具给得出，界面据此补一句说明。
+    pub note: &'static str,
 }
 
 /// 从批量 items 里读出影子报告的跨组汇总。
@@ -215,6 +225,7 @@ pub fn summarize_payloads(items: &[serde_json::Value]) -> Option<Summary> {
         tracks: 0,
         changed: 0,
         unmatched: 0,
+        note: NOTE_CURRENT_ERRORS_OFFLINE_ONLY,
     };
     for item in items {
         let Some(report) = item.get("album_shadow") else {
@@ -693,6 +704,23 @@ mod tests {
             serde_json::json!({"track_id": 2, "ok": false, "error": true}),
         ];
         assert!(summarize_payloads(&flat).is_none(), "没有组就不该有汇总");
+    }
+
+    /// #790 验收 3：「现行错误数」运行期算不出来，汇总必须带上这条说明码。
+    ///
+    /// 变异（把 `note` 填成空串 / 别的码）下本用例红。界面靠这个稳定码补文案，
+    /// 所以它必须是**契约的一部分**，不能只写在文档里。
+    #[test]
+    fn summary_carries_the_offline_only_note() {
+        let items = vec![serde_json::json!({
+            "track_id": 1,
+            "album_shadow": shadow_payload("叶惠美", "周杰伦", 4, 3, 1),
+        })];
+        let s = summarize_payloads(&items).expect("有一组就必须有汇总");
+        assert_eq!(
+            s.note, NOTE_CURRENT_ERRORS_OFFLINE_ONLY,
+            "汇总必须说明「现行错误数」只在离线 mt-eval shadow 给得出：{s:?}"
+        );
     }
 
     /// #777 R1：组内**只要有一首**没轨号，整组就不出报告（口径是「全部有轨号」）。

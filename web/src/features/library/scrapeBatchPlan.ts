@@ -57,7 +57,20 @@ export interface AlbumShadowSummary {
   changed: number;
   /** 源里没配上的曲目数（各组 `unmatched` 之和） */
   unmatched: number;
+  /**
+   * 报告口径说明码（#790 验收 3）：`current_errors_offline_only`。
+   * 「现在有多少条是错的」要正确答案做基准，运行期算不出来——只有离线
+   * `mt-eval shadow` 给得出；界面据此在影子那句后面补一句说明。
+   */
+  note?: string;
 }
+
+/**
+ * 影子汇总的说明码（与 `crates/mt-server/src/album_shadow.rs` 的
+ * `NOTE_CURRENT_ERRORS_OFFLINE_ONLY` 是同一份契约）：「现在有多少条是错的」
+ * 要正确答案做基准，运行期算不出来，只有离线 `mt-eval shadow` 给得出。
+ */
+export const SHADOW_NOTE_CURRENT_ERRORS_OFFLINE_ONLY = "current_errors_offline_only";
 
 /** 服务端单条建议的最小形状（与 `scrapeApi.batch` 返回一致）。 */
 export interface ScrapeBatchItem {
@@ -243,6 +256,7 @@ export function summarizeAlbumShadow(runs: readonly ScrapeRun[]): AlbumShadowSum
   let tracks = 0;
   let changed = 0;
   let unmatched = 0;
+  let note: string | undefined;
   let seen = false;
   for (const run of runs) {
     const s = run.album_shadow;
@@ -252,6 +266,9 @@ export function summarizeAlbumShadow(runs: readonly ScrapeRun[]): AlbumShadowSum
     tracks += s.tracks;
     changed += s.changed;
     unmatched += s.unmatched;
+    // 说明码是**响应级**常量（各块同码），取第一个非空的即可；
+    // 一块都没带（旧服务端）时保持 undefined，界面就不补那句说明。
+    note ??= s.note;
   }
-  return seen ? { groups, tracks, changed, unmatched } : null;
+  return seen ? { groups, tracks, changed, unmatched, ...(note ? { note } : {}) } : null;
 }

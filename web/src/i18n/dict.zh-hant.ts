@@ -2072,4 +2072,5 @@ Object.assign(ZH_HANT, {
   "指纹 {fp} · 同一录音": "指紋 {fp} · 同一錄音",
   "；影子：会改变 {changed} 条": "；影子：會改變 {changed} 條",
   "；影子：会改变 {changed} 条（{unmatched} 条源里没配上）": "；影子：會改變 {changed} 條（{unmatched} 條源裡沒配上）",
+  "；其中「现在有多少条是错的」要离线 mt-eval shadow 才算得出": "；其中「現在有多少條是錯的」要離線 mt-eval shadow 才算得出",
 });
