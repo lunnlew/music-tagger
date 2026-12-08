@@ -235,7 +235,9 @@ pub const SPECS: &[Spec] = &[
     Spec {
         key: "circuit.manual_required",
         env: "MT_CIRCUIT_MANUAL_REQUIRED",
-        default: "1",
+        // 默认关闭 = 熔断后**自然恢复**（#741 维护者裁决「减少人工判定，自然恢复」）。
+        // 打开时仍按老口径：必须人工确认满 `probation_after_batches` 批才放回 Probation。
+        default: "0",
         kind: Kind::Bool,
         label: "恢复需手动确认",
         group: "自动化",

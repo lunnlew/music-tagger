@@ -555,8 +555,12 @@ pub fn state_after(conn: &Connection) -> rusqlite::Result<AutomationSnapshot> {
     let cfg = BreakCfg::default();
     // 「自动熔断」关掉 → 永远不熔断（用户明确选择承担风险）
     let breaker_on = crate::config::cached_bool("circuit.enabled");
-    // 「恢复需手动确认」关掉 → 直接放行恢复，不需要人工批次数
-    let manual_required = crate::config::cached_bool("circuit.manual_required");
+    // 「恢复需手动确认」关掉 → 直接放行恢复，不需要人工批次数。
+    //
+    // 读库不走进程级缓存：这是**每个库自己的**安全阀口径，缓存一份会让并行用例
+    // 互相踩（#775 的教训），也会让「设置页刚关掉、写入侧还按旧值拦」重现。
+    let manual_required =
+        crate::config::value_bool(conn, "circuit.manual_required").unwrap_or(true);
     let manual_eff = if manual_required {
         manual as u32
     } else {
@@ -582,14 +586,16 @@ pub fn state_after(conn: &Connection) -> rusqlite::Result<AutomationSnapshot> {
         set_pref(conn, "circuit.manual_batches", "0")?;
     }
 
-    // 熔断发生的那一刻（Auto → Suspended）通知用户
+    // 熔断发生的那一刻（Auto → Suspended）通知用户。
+    // 文案必须跟着「恢复需手动确认」这个开关走：自然恢复模式下再说「需人工确认恢复」
+    // 就是在界面上误导用户去点一个不必点的按钮（#741）。
     if next == CircuitState::Suspended && cur == CircuitState::Auto {
-        let _ = crate::notify::push(
-            conn,
-            "error",
-            "自动化已熔断",
-            Some("抽检精度跌破阈值，新写入已暂停；修复后需人工确认恢复"),
-        );
+        let hint = if manual_required {
+            "抽检精度跌破阈值，新写入已暂停；修复后需人工确认恢复"
+        } else {
+            "抽检精度跌破阈值，新写入已暂停；精度回升后会自动恢复"
+        };
+        let _ = crate::notify::push(conn, "error", "自动化已熔断", Some(hint));
     }
 
     Ok(AutomationSnapshot {
@@ -655,6 +661,10 @@ mod tests {
     #[test]
     fn bad_precision_suspends_and_good_precision_recovers() {
         let (conn, dir) = db("suspend");
+        // 本用例钉的是**人工确认**那条路（`circuit.manual_required=1`）。
+        // 默认已改成自然恢复（#741），所以这里必须显式把开关打开，否则
+        // 「不足 2 批不许出熔断」这条断言就不再对应任何真实配置。
+        crate::config::save(&conn, "circuit.manual_required", Some("1")).unwrap();
         // 先 85/100 错 15 → 下界 ~0.77 < 0.95 → Suspended
         for i in 0..100 {
             record_sample(&conn, i >= 15).unwrap();
@@ -687,6 +697,84 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// #741（维护者裁决「减少人工判定，自然恢复」）：**默认配置**下熔断后
+    /// 不需要任何人工确认，抽检精度回升就自己走回 Probation → Auto。
+    ///
+    /// 这条是 #9 AC2「默认配置下熔断后可恢复」在状态机层面的证据：老口径要求
+    /// 人工确认满 2 批，而默认库一旦熔断就没有界面可达的路径能攒出 2 批
+    /// （下界要 389 条正确样本），于是永远卡在 Suspended。
+    #[test]
+    fn default_config_recovers_naturally_without_manual_batches() {
+        let (conn, dir) = db("natural-recovery");
+        // 默认库：preference 里没有 circuit.manual_required 这一行
+        assert_eq!(
+            crate::config::value_bool(&conn, "circuit.manual_required"),
+            Some(false),
+            "默认必须是不需要人工确认（自然恢复）"
+        );
+
+        // 85/100 → 下界 < 0.95 → Suspended
+        for i in 0..100 {
+            record_sample(&conn, i >= 15).unwrap();
+        }
+        assert_eq!(state_after(&conn).unwrap().state, CircuitState::Suspended);
+
+        // 熔断后抽检又攒够准确样本 → 不点任何确认按钮就能出去。
+        // `record_sample` 每次都推进一次状态机，所以「走出熔断」的最终落在 Auto
+        // （中间经过 Probation，见 quality.rs 的过渡态）。
+        for _ in 0..2000 {
+            record_sample(&conn, true).unwrap();
+        }
+        assert_eq!(
+            state_after(&conn).unwrap().state,
+            CircuitState::Auto,
+            "默认配置下精度回升必须自己走出熔断"
+        );
+        assert_eq!(
+            pref(&conn, "circuit.manual_batches").as_deref(),
+            Some("0"),
+            "自然恢复不该偷偷累加人工批次数"
+        );
+
+        // 把开关打开 → 同一批数据必须重新要求人工确认（开关不是摆设）。
+        // 用 precision_stat 直接铺「失准 / 达标」两档，避免为了压 Wilson 下界
+        // 灌几万条样本（与 re_trip 用例同一手法）。
+        crate::config::save(&conn, "circuit.manual_required", Some("1")).unwrap();
+        let stat = |samples: i64, correct: i64| {
+            conn.execute("DELETE FROM precision_stat", []).unwrap();
+            conn.execute(
+                "INSERT INTO precision_stat (source_name, sample_count, correct_count, evaluated_at)
+                 VALUES (?1, ?2, ?3, unixepoch())",
+                params![LEGACY_SOURCE, samples, correct],
+            )
+            .unwrap();
+        };
+        stat(1000, 700);
+        assert_eq!(
+            state_after(&conn).unwrap().state,
+            CircuitState::Suspended,
+            "前提：这批错样本必须重新熔断"
+        );
+        stat(4000, 4000);
+        assert_eq!(
+            state_after(&conn).unwrap().state,
+            CircuitState::Suspended,
+            "打开「恢复需手动确认」后，光有精度回升不许自己出熔断"
+        );
+        assert_eq!(
+            record_manual_check(&conn).unwrap().state,
+            CircuitState::Suspended,
+            "一次人工确认不够（阈值 2 批）"
+        );
+        assert_eq!(
+            record_manual_check(&conn).unwrap().state,
+            CircuitState::Probation,
+            "凑满 2 批才放回 Probation"
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// 每一轮熔断都要重新人工确认：进入 Suspended 时上一轮恢复攒下的
     /// `manual_batches` 必须清零，否则下一次熔断会绕过人工确认进 Probation。
     ///
@@ -696,6 +784,8 @@ mod tests {
     fn re_trip_requires_fresh_manual_confirmation() {
         for seed in [1u64, 2, 4] {
             let (conn, dir) = db(&format!("retrip-{seed}"));
+            // 同样：这条用例覆盖的是「开了人工确认」的口径（默认已是自然恢复）。
+            crate::config::save(&conn, "circuit.manual_required", Some("1")).unwrap();
             let stat = |samples: i64, wrong: i64| {
                 conn.execute(
                     "INSERT INTO precision_stat (source_name, sample_count, correct_count, evaluated_at)

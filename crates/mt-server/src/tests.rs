@@ -973,6 +973,9 @@ async fn manual_check_route_accumulates_batches_and_recovers_suspended_automatio
     let st = state(&d, Auth::new(Some("t".into()), None, false));
     {
         let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+        // 这条用例钉的是「开了人工确认」的口径；默认已是自然恢复（#741），
+        // 不显式打开的话 2000 条全对就已经自己出熔断了，下面三条断言全部落空。
+        crate::config::save(&conn, "circuit.manual_required", Some("1")).unwrap();
         // 85/100 → Wilson 下界 < 0.95 → Suspended（与 automation.rs 单测同口径）
         for i in 0..100 {
             crate::automation::record_sample(&conn, i >= 15).unwrap();
@@ -1038,6 +1041,60 @@ async fn manual_check_route_accumulates_batches_and_recovers_suspended_automatio
     assert_eq!(
         body["state"], "Auto",
         "两次人工确认后必须走出熔断：设置页徽标（GET /api/automation/state）回到「正常」"
+    );
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// #741 / #9 AC2：**默认配置**下熔断后可恢复，而且用户看得见。
+///
+/// 老口径要求人工确认满 2 批才放回 Probation，而默认库熔断后没有任何界面可达的
+/// 路径能攒出 2 批 ⇒ 永远卡在「已熔断」。现在默认自然恢复：精度回升后
+/// `GET /api/automation/state`（设置页徽标读的接口）自己回到 Auto，
+/// 全程不用调 `POST /api/automation/manual-check`。
+#[tokio::test]
+async fn default_config_recovers_suspended_automation_without_manual_check() {
+    let d = tmp("natural-recovery-route");
+    let st = state(&d, Auth::new(Some("t".into()), None, false));
+    let app = crate::routes::build(st.clone());
+    {
+        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+        for i in 0..100 {
+            crate::automation::record_sample(&conn, i >= 15).unwrap();
+        }
+        assert_eq!(
+            crate::automation::state_after(&conn).unwrap().state,
+            mt_core::CircuitState::Suspended,
+            "前提：这批样本必须先把状态机打到 Suspended"
+        );
+    }
+    // 熔断期间抽检又攒够准确样本（下界回到阈值以上）
+    {
+        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+        for _ in 0..2000 {
+            crate::automation::record_sample(&conn, true).unwrap();
+        }
+    }
+
+    let res = app
+        .oneshot(
+            HttpRequest::get("/api/automation/state")
+                .header("authorization", "Bearer t")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body: serde_json::Value = serde_json::from_str(&body_json(res).await).unwrap();
+    assert_eq!(
+        body["state"], "Auto",
+        "默认配置下精度回升必须自己出熔断（不需要人工确认）：{body}"
+    );
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+    assert_eq!(
+        manual_batches(&conn),
+        0,
+        "自然恢复不该累加人工批次数（否则只是把按钮藏起来）"
     );
     let _ = std::fs::remove_dir_all(d);
 }
