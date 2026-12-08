@@ -10,6 +10,7 @@ import { formatFromPath } from "../../lib/audioFormat";
 import { FIELD_LABEL } from "../library/fieldLabels";
 import { ApiError, coverApi, fileWriteApi, locksApi, scrapeApi, tracksApi, type TrackTagsDto } from "../../api/client";
 import { recognizedAtText } from "./recognizedAt";
+import { selectHighConfidenceFields } from "../review/acceptTargets";
 
 type Draft = {
   title: string;
@@ -301,9 +302,15 @@ export function TrackPage() {
   }, [realPending, scrape.items]);
   const score = pending?.score ?? scrape.score;
   const matchSource = srcLabel(proposals[0]?.source ?? null);
+  // 「只接受高置信度字段」按**逐字段**置信度筛（#854 / 父单 #1 故事 18）：
+  // 整条 score 高不代表每个字段都可信（专辑 0.42 也会被一起写进去）。
+  const highConfidence = useMemo(
+    () => selectHighConfidenceFields(proposals, pending?.field_confidence ?? null, score),
+    [proposals, pending?.field_confidence, score],
+  );
 
-  const acceptPending = async () => {
-    if (proposals.length === 0) {
+  const acceptPending = async (target = proposals, opts: { markAccepted?: boolean } = {}) => {
+    if (target.length === 0) {
       setMsg(t("没有可接受的建议", lang));
       return;
     }
@@ -311,7 +318,7 @@ export function TrackPage() {
     try {
       await tracksApi.patch({
         track_id: raw,
-        changes: proposals.map((p) => ({ field: p.field, from: p.from, to: p.to })),
+        changes: target.map((p) => ({ field: p.field, from: p.from, to: p.to })),
         source: { kind: "User" },
         request_id: `track-accept-${raw}-${Date.now()}`,
         // 手动写入：不走分级自动化，置信度不适用
@@ -319,9 +326,20 @@ export function TrackPage() {
         // 写入来源（#498 验收 3）：接受刮削建议 = 匹配写入（不是手工改字段）
         origin: "match",
       });
-      // 写成功了才标 applied；dismiss 的语义是「用户忽略了它」
-      await scrapeApi.markAccepted(raw);
-      setMsg(t("已接受 {n} 个字段（尚未写入文件）", { n: proposals.length }, lang));
+      // 写成功了才标 applied；dismiss 的语义是「用户忽略了它」。
+      // 部分接受（只剩低置信字段）**不能**标 accepted —— 那会把还没处理的
+      // 建议从待确认队列里抹掉，用户再也看不到它们。
+      if (opts.markAccepted !== false) {
+        await scrapeApi.markAccepted(raw);
+        setMsg(t("已接受 {n} 个字段（尚未写入文件）", { n: target.length }, lang));
+      } else {
+        setMsg(
+          t("已接受 {n} 个高置信度字段；其余 {m} 条置信度不足，仍在待确认", {
+            n: target.length,
+            m: proposals.length - target.length,
+          }, lang),
+        );
+      }
       void pendingQ.refetch();
       void qc.invalidateQueries({ queryKey: ["track", raw] });
     } catch (e) {
@@ -329,6 +347,16 @@ export function TrackPage() {
     } finally {
       setBusy(false);
     }
+  };
+  /** 只接受逐字段置信度 ≥90% 的字段；整条建议分只作为「没有逐字段数据」时的兜底。 */
+  const acceptHighConfidence = async () => {
+    if (highConfidence.length === 0) {
+      setMsg(t("没有置信度 ≥90% 的字段可接受", lang));
+      return;
+    }
+    await acceptPending(highConfidence, {
+      markAccepted: highConfidence.length === proposals.length,
+    });
   };
   const dismissPending = async () => {
     try {
@@ -993,12 +1021,11 @@ export function TrackPage() {
               <button
                 className="btn"
                 data-testid="track-accept-high"
-                disabled={busy || realPending.length === 0 || score == null || score < 0.9}
-                title={score != null && score < 0.9 ? t("这条建议置信度不够高，先看一眼再决定更稳妥。", lang) : undefined}
-                onClick={() => void acceptPending()}
+                disabled={busy || highConfidence.length === 0}
+                title={t("只接受字段置信度 ≥90% 的字段；整条建议分高不代表每个字段都可信。", lang)}
+                onClick={() => void acceptHighConfidence()}
               >
                 {t("只接受高置信度字段", lang)}
-                {/* TODO(backend)：置信度按字段粒度给出后，这里改为只接受 ≥0.9 的字段 */}
               </button>
               <button className="btn" data-testid="track-scrape" onClick={() => void runScrape(false)} disabled={scrape.busy}>
                 {scrape.busy ? t("查询中…", lang) : t("重新匹配", lang)}
