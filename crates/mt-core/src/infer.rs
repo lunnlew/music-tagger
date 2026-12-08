@@ -77,6 +77,16 @@ pub fn from_rel_path(rel: &str) -> Inferred {
         tags.track_no = Some(n);
         conf.push(("track_no", 0.8));
     }
+    // —— 1b) 碟号：文件名前缀 `1-07` 的盘号 ——
+    // `split_track_no` 把 `1-07` 解读成「音轨 7」并把 1 丢掉；多碟专辑里
+    // CD1-07 与 CD2-07 因此完全等价。这里把盘号收回 `disc_no`。
+    // 只在**已经认出音轨号**时才取盘号：`2020-01-01 现场` 这类日期不会被当盘号。
+    if track_no.is_some()
+        && let Some(d) = disc_no_from_stem(stem)
+    {
+        tags.disc_no = Some(d);
+        conf.push(("disc_no", 0.6));
+    }
 
     // —— 2) 拆「艺术家 - 标题」——
     let (artist, title, title_conf) = split_artist_title(after_track);
@@ -124,6 +134,26 @@ pub fn from_rel_path(rel: &str) -> Inferred {
     }
 
     // —— 4) 专辑：最近一级目录名（跳过「其他单曲」这类合集名）——
+    // 分片目录（CD1 / Disc 2 / DVD1 / 第1碟）同时给出**碟号**：取离文件最近的一级。
+    // 没有数字的分片目录名（`Disc`）不算碟号 —— 只有明确数字才写。
+    if segs.len() >= 2 {
+        let mut d = segs.len() - 2;
+        loop {
+            if !is_disc_dir(segs[d]) {
+                break;
+            }
+            if tags.disc_no.is_none()
+                && let Some(n) = disc_number(segs[d])
+            {
+                tags.disc_no = Some(n);
+                conf.push(("disc_no", 0.6));
+            }
+            if d == 0 {
+                break;
+            }
+            d -= 1;
+        }
+    }
     if segs.len() >= 2 {
         // 分片目录（CD1 / Disc 2 / DVD1 / 第1碟）不是专辑名：再往上走一层。
         // 否则多碟/现场专辑的 album 会变成「CD3」，专辑分组全乱，
@@ -553,6 +583,14 @@ fn split_subtitle(title: &str) -> Option<(String, String)> {
 ///
 /// 这类名字是「一张多碟专辑的第几张」，不是专辑名。推断专辑时要跳过它们。
 pub fn is_disc_dir(dir: &str) -> bool {
+    disc_number(dir).is_some()
+}
+
+/// 分片目录名里的碟号：`CD1` → 1、`Disc 2` → 2、`Disk3` → 3、`第1碟` → 1、`碟2` → 2。
+///
+/// 与 [`is_disc_dir`] 同一套归一化（trim / 去空白 / 小写 / 去尾部 `.`），
+/// 不满足形态一律 `None` —— 猜错碟号会把整张专辑的归类弄乱。
+pub fn disc_number(dir: &str) -> Option<u32> {
     let d: String = dir
         .trim()
         .to_lowercase()
@@ -560,17 +598,50 @@ pub fn is_disc_dir(dir: &str) -> bool {
         .filter(|c| !c.is_whitespace())
         .collect();
     if d.is_empty() {
-        return false;
+        return None;
     }
     for prefix in ["cd", "disc", "disk", "dvd", "第", "碟"] {
         if let Some(rest) = d.strip_prefix(prefix) {
             let rest = rest.trim_end_matches('碟').trim_end_matches('.');
             if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()) {
-                return true;
+                return rest.parse::<u32>().ok();
             }
         }
     }
-    false
+    None
+}
+
+/// 文件名前缀 `盘-轨` 里的盘号：`1-07 标题` → 1、`2-03.标题` → 2。
+///
+/// 只认「1–2 位数字 + `-` + 1–3 位数字 + 明确分隔符」这一种形态：
+/// `2020-01-01 现场`（日期）与 `163 braces`（乐队名）都不会被当盘号。
+fn disc_no_from_stem(stem: &str) -> Option<u32> {
+    let s = stem.trim_start();
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() && bytes[i].is_ascii_digit() && i < 2 {
+        i += 1;
+    }
+    if i == 0 || i >= bytes.len() || bytes[i] != b'-' {
+        return None;
+    }
+    let disc = s[..i].parse::<u32>().ok()?;
+    let start = i + 1;
+    let mut j = start;
+    while j < bytes.len() && bytes[j].is_ascii_digit() && j - start < 3 {
+        j += 1;
+    }
+    if j == start {
+        return None;
+    }
+    let rest = &s[j..];
+    let rest_trim = rest.trim_start();
+    let explicit_sep = rest_trim.starts_with(['-', '.', '、', '_']);
+    let space_sep = rest.starts_with(' ') && !rest_trim.is_empty() && j - start <= 2;
+    if !explicit_sep && !space_sep {
+        return None;
+    }
+    Some(disc)
 }
 
 fn album_from_dir(dir: &str) -> Option<String> {
@@ -737,6 +808,40 @@ mod tests {
         let tags = t("album/1-07 标题.flac");
         assert_eq!(tags.track_no, Some(7));
         assert_eq!(tags.title.as_deref(), Some("标题"));
+    }
+
+    #[test]
+    fn disc_track_prefix_also_gives_disc_number() {
+        // 父单 #1 故事 7：`1-07` 的 1 是盘号，不能丢。
+        let tags = t("album/1-07 标题.flac");
+        assert_eq!(tags.disc_no, Some(1), "盘号来自文件名前缀");
+        assert_eq!(tags.track_no, Some(7));
+    }
+
+    #[test]
+    fn disc_number_from_disc_dir() {
+        // 分片目录给出碟号；专辑名仍取它的上一级。
+        let tags = t("周杰伦/叶惠美/CD2/01 - 东风破.flac");
+        assert_eq!(tags.disc_no, Some(2));
+        assert_eq!(tags.album.as_deref(), Some("叶惠美"), "分片目录不是专辑名");
+        assert_eq!(tags.track_no, Some(1));
+        // 只有一级分片目录（没地方放 album）也要认碟号。
+        let tags = t("CD1/01 - 标题.flac");
+        assert_eq!(tags.disc_no, Some(1));
+        let tags = t("专辑/第2碟/03. 标题.flac");
+        assert_eq!(tags.disc_no, Some(2));
+    }
+
+    #[test]
+    fn no_disc_hint_keeps_disc_number_none() {
+        // 没有碟号线索就不写：日期形态、没有数字的分片目录名都不算。
+        let tags = t("album/01 - 标题.flac");
+        assert_eq!(tags.disc_no, None);
+        let tags = t("2020-01-01 现场.flac");
+        assert_eq!(tags.disc_no, None, "日期不是盘号");
+        let tags = t("Disc/01 - 标题.flac");
+        assert_eq!(tags.disc_no, None, "没有数字的分片目录名不算碟号");
+        assert_eq!(tags.album.as_deref(), Some("Disc"));
     }
 
     #[test]
