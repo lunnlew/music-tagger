@@ -3897,7 +3897,8 @@ async fn track_detail_reports_library_position_beyond_first_page() {
                 ..Default::default()
             };
             let json = mt_db::tags_json(&tags).unwrap();
-            mt_db::repo::upsert_tag_row(&conn, id, &tags, "{}", &mt_db::stable_hash(&json)).unwrap();
+            mt_db::repo::upsert_tag_row(&conn, id, &tags, "{}", &mt_db::stable_hash(&json))
+                .unwrap();
         }
     }
 
