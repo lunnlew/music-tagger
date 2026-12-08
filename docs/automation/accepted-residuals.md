@@ -80,6 +80,7 @@
 | R58 | `crates/mt-core/src/infer.rs` 文件名形态覆盖（#866 判决残余 4） | `1 - 07 标题`（空格包连字符）、`1-007 标题`、`artist - 1-07 标题` 三种形态 track 已认出、`disc` 丢掉（`None`）；后一种与 issue 抱怨的「盘号被丢」同型 | 前两种在 issue 明示形态（`1-07`）之外；`artist - 1-07` 需要先定「前缀里再认盘号」的语义（会不会误吃 `Live - 1` 这类）。记清单、不开单 | 有人扩 `disc_no_from_stem` 的形态，或真实库出现 `artist - 盘-轨` 命名时：先定语义再补三条用例 |
 | R59 | `crates/mt-core/src/infer.rs` `is_disc_dir` 的归一化缺口（#866 判决残余 5） | 分片目录带修饰时不识别：`专辑/CD1 (2003)/…`、`专辑/Disc 1 (Remastered)/…` → `disc=None`，且 `album` 变成目录全名。这是 `is_disc_dir` 的既有行为，本片把碟号也绑在同一函数上，缺口被继承 | 既有缺口，不在本切片范围（扩归一化会同时改专辑名推断，属行为变更）。记清单、不开单 | 有人改 `is_disc_dir`/`album_from_dir` 的归一化时，一起补 `CD1 (2003)` / `Disc 1 (Remastered)` 两条用例 |
 | R60 | `crates/mt-core/src/infer.rs` `disc_no` 取值域（#866 判决残余 6） | 没有范围校验：`0-07 标题` → `disc=0`、`99-01 标题` → `99` 都会写进 `TagSet`，之后进 CSV `disc` 列 / 对齐打分 | 合法文件名里 0 与 >99 都不是碟号，但改了要先定「碟号 1..=99」这条口径并决定非法时是不写还是截断。记清单、不开单 | 有人给 `disc_no` 加范围校验，或对齐/打分开始读 `disc_no` 时（届时坏值会被放大）：补 0 / 99 / 100 三条边界用例 |
+| R61 | `web/e2e/specs/` 的 `[OL-13:handled-no-dismiss]` 用例（#553 R2，2026-12-09 稽核） | 「已处理」行不许再跳过的门闩只造了 `accepted` 一种分辨率：把门闩收窄成「只挡 accepted/applied，`dismissed` 仍可 S/R」后，5 条 e2e 仍全绿。当前实现实际三种都挡（实测 906/907/909 三条 dismiss 请求均为 0），但没人守着 | 纯测试形状缺口（行为当下是对的）。按 `verification.md` §7 限流不开单；补它要在既有用例里再选一条 `dismissed`（以及 `applied`）行按 S/R 并断言 dismiss 仍为 0 | 再改复核页门闩、或给 `ResolvedRow.resolution` 加新状态时补这一条用例 |
 ## 已决定不修的（历史）
 
 | 日期 | 内容 | 理由 |
