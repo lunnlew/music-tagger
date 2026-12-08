@@ -2732,9 +2732,27 @@ pub(crate) async fn api_scrape_batch(
     })
     .await;
     match out {
-        Ok(items) => Json(serde_json::json!({ "items": items, "limit": MAX })).into_response(),
+        Ok(items) => Json(batch_response_body(items, MAX)).into_response(),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     }
+}
+
+/// 批量 `/api/scrape/batch` 的响应体。
+///
+/// 抽成函数而不是写在 handler 里：`album_shadow` 这个键「有汇总才加、没有就不加」
+/// 是 `legacy` 档（默认）响应体形状**完全不变**的唯一证据，值得直接用例钉住。
+///
+/// 汇总来自 [`album_shadow::summarize_payloads`]：逐首 payload 上的报告是**按组**
+/// 贴的同一份，不能相加（会把同一组算成曲目数那么多遍），汇总自己按组去重。
+fn batch_response_body(items: Vec<serde_json::Value>, limit: usize) -> serde_json::Value {
+    // 先算汇总再 move 掉 items：汇总只读 payload，不需要额外一遍请求。
+    let summary =
+        album_shadow::summarize_payloads(&items).and_then(|s| serde_json::to_value(&s).ok());
+    let mut body = serde_json::json!({ "items": items, "limit": limit });
+    if let Some(v) = summary {
+        body["album_shadow"] = v;
+    }
+    body
 }
 
 #[derive(Debug, Deserialize)]
@@ -8030,6 +8048,53 @@ mod tests {
             items.iter().all(|v| v.get("album_shadow").is_none()),
             "legacy 档不得产出影子报告（新识别规则不上线）：{items:?}"
         );
+    }
+
+    /// #802 / #15 AC2：`shadow` 档的批量**响应体**带跨组汇总（组数 / 总改变条数 /
+    /// 总未匹配），且同组多首只算一次；`legacy` 档响应体形状**完全不变**。
+    ///
+    /// 变异（把 `summarize_payloads` 的去重删掉、改成逐首相加）下 `changed=9`：本用例红。
+    #[test]
+    fn batch_response_body_only_adds_shadow_summary_in_shadow_mode() {
+        let ids = vec![1i64, 2, 3, 4];
+        let run = |mode: &str| {
+            let conn = album_shadow_fixture_db(mode);
+            let items = batch_propose_with(
+                &conn,
+                &ids,
+                0.85,
+                |_c, ok| {
+                    ok.iter()
+                        .map(|_| discogs_with_titles(&["曲2", "曲3", "曲1"]))
+                        .collect()
+                },
+                |conn, id, min| propose_one_core(conn, id, min, false).map_err(|e| e.to_string()),
+            );
+            batch_response_body(items, 10)
+        };
+
+        let shadow = run("shadow");
+        let summary = &shadow["album_shadow"];
+        assert_eq!(summary["groups"], 1, "同一张专辑 3 首只算一组：{shadow}");
+        assert_eq!(summary["tracks"], 3);
+        assert_eq!(
+            summary["changed"], 3,
+            "同组的 changed 不得被乘 3：{summary}"
+        );
+        assert_eq!(summary["unmatched"], 0);
+        assert_eq!(shadow["limit"], 10, "既有字段必须原样保留：{shadow}");
+        assert_eq!(
+            shadow["items"].as_array().map(Vec::len),
+            Some(4),
+            "items 必须原样保留：{shadow}"
+        );
+
+        let legacy = run("legacy");
+        assert!(
+            legacy.get("album_shadow").is_none(),
+            "legacy 档不得出现汇总键（响应体形状不变）：{legacy}"
+        );
+        assert_eq!(legacy["items"].as_array().map(Vec::len), Some(4));
     }
 
     /// 未设置过 `recognize.mode` 的库也按 `legacy` 走（默认档是代码默认值）。
