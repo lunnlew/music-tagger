@@ -794,7 +794,12 @@ export function TrackPage() {
           <FRow k={t("碟片号", lang)} v={draft.disc_no} fields={["track_no", "disc_no"]} />
           <div className="fgroup">{t("流派与描述", lang)}</div>
           <FRow k={t("流派", lang)} v={draft.genre} fields={["genre"]} />
-          <FRow k={t("作曲", lang)} v={draft.composer} fields={["composer"]} />
+          {/* 语言随扫描进库（LANGUAGE 帧 → TagSet.language），详情接口的 tags 里就有（#881）；
+              设计稿 track.html 有这一行，以前没实现。只读展示，写盘键是 extra:language。 */}
+          <FRow k={t("语言", lang)} v={data?.tags?.language ?? ""} fields={["language"]} testId="track-view-language" />
+          <FRow k={t("作曲", lang)} v={draft.composer} fields={["composer"]} testId="track-view-composer" />
+          {/* 作词是 tag 表的一等列（扫描 ItemKey::Lyricist → tag.lyricist），#881 补上展示 */}
+          <FRow k={t("作词", lang)} v={data?.tags?.lyricist ?? ""} fields={["lyricist"]} testId="track-view-lyricist" />
           <FRow k={t("简介", lang)} v={data?.tags?.comment ?? ""} fields={["comment"]} />
           <FRow k={t("歌词", lang)} v={lyricText ? t("有歌词", lang) : ""} fields={["lyrics"]} />
           <div className="fgroup">{t("标识", lang)}</div>
