@@ -7,7 +7,7 @@
 
 use rusqlite::Connection;
 
-pub const LATEST: i32 = 27;
+pub const LATEST: i32 = 28;
 
 fn migrations() -> Vec<&'static str> {
     vec![
@@ -38,6 +38,7 @@ fn migrations() -> Vec<&'static str> {
         M25_FP_MISS_RETRY,
         M26_REVIEW_RISK,
         M27_RISK_AMBIGUOUS,
+        M28_RISK_FIELD_CRITICALITY,
     ]
 }
 
@@ -78,6 +79,22 @@ UPDATE scrape_proposal SET risk = NULL
 WHERE status = 'pending'
   AND json_valid(payload)
   AND json_extract(payload, '$.ambiguous') = 1;
+"#;
+
+/// 风险分开始看「改的是哪个字段」（#841 / #1 §9 字段关键度）。
+///
+/// M26 落的 `risk` 列里，历史行是按「不看字段」的旧公式算的：改 artist 与改 year
+/// 拿到同样的风险分，队列按风险排序时分不出轻重。公式改对之后旧值不失效，
+/// 用户就永远看不到排序变化 —— 所以把**待确认且带建议**的行全部置空重算。
+///
+/// 只清 `pending` 且 `proposals` 非空的行：`applied` / `dismissed` 不在队列里，
+/// 清了也不会被 `ensure_review_risk` 回填；没有建议的行它同样不回填。
+/// 公式本身仍然只有 Rust 一份（`matcher::review_risk`），这里不复制。
+const M28_RISK_FIELD_CRITICALITY: &str = r#"
+UPDATE scrape_proposal SET risk = NULL
+WHERE status = 'pending'
+  AND json_valid(payload)
+  AND coalesce(json_array_length(payload, '$.proposals'), 0) > 0;
 "#;
 
 /// fingerprint_miss 的 noop 只允许重排一次，与 retry_count（失败退避）分开记。
@@ -1078,6 +1095,65 @@ mod tests {
             "ambiguous=false 的行与新公式一致，不该清"
         );
         assert_eq!(risk(&conn, 4), Some(0.55), "已处理行不该被清");
+
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// #841：v27 → v28 把「待确认且带建议」行的风险值置空，让队列按新公式
+    /// （带字段关键度）重算；已处理行、没有建议的行、坏 JSON 行原样保留。
+    #[test]
+    fn m28_invalidates_risk_for_pending_rows_with_proposals() {
+        let (path, mut conn) = temp_db("m28-risk-field-criticality");
+        migrate(&mut conn).unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/m')",
+            [],
+        )
+        .unwrap();
+        for id in 1..=5i64 {
+            conn.execute(
+                "INSERT INTO track (id, library_id, rel_path, path_key) VALUES (?1, 1, ?2, ?2)",
+                rusqlite::params![id, format!("t{id}.flac")],
+            )
+            .unwrap();
+        }
+        // 1：待确认 + 有建议 ⇒ 要清（新公式与旧值不同）
+        // 2：已处理 + 有建议 ⇒ 保留（不在队列里，清了也没人回填）
+        // 3：待确认 + 没有 proposals 键 ⇒ 保留（`ensure_review_risk` 不回填）
+        // 4：待确认 + 坏 JSON ⇒ 保留（读不出建议）
+        // 5：待确认 + proposals 为空数组 ⇒ 保留（同样不进队列）
+        let rows = [
+            (1i64, "pending", r#"{"proposals":[{"field":"artist"}]}"#),
+            (2, "applied", r#"{"proposals":[{"field":"artist"}]}"#),
+            (3, "pending", r#"{"ambiguous":false}"#),
+            (4, "pending", r#"not-json"#),
+            (5, "pending", r#"{"proposals":[]}"#),
+        ];
+        for (id, status, payload) in rows {
+            conn.execute(
+                "INSERT INTO scrape_proposal (track_id, status, score, payload, risk)
+                 VALUES (?1, ?2, 0.5, ?3, 0.55)",
+                rusqlite::params![id, status, payload],
+            )
+            .unwrap();
+        }
+        // 退回 v27 再升级：只重放 M28，模拟「旧库升上来」
+        conn.pragma_update(None, "user_version", 27).unwrap();
+        migrate(&mut conn).unwrap();
+        let risk = |c: &Connection, id: i64| -> Option<f64> {
+            c.query_row(
+                "SELECT risk FROM scrape_proposal WHERE track_id=?1",
+                rusqlite::params![id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(risk(&conn, 1), None, "带建议的待确认行必须按新公式重算");
+        assert_eq!(risk(&conn, 2), Some(0.55), "已处理行不该被清");
+        assert_eq!(risk(&conn, 3), Some(0.55), "没有建议的行不该被清");
+        assert_eq!(risk(&conn, 4), Some(0.55), "坏 JSON 行不该被清");
+        assert_eq!(risk(&conn, 5), Some(0.55), "空建议数组不该被清");
 
         drop(conn);
         let _ = std::fs::remove_file(path);

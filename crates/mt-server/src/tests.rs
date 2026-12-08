@@ -1468,8 +1468,10 @@ async fn proposals_page_beyond_queue_max_is_globally_risk_sorted() {
         "越过上限后应返回全局风险第 3/4 名：{ids:?}"
     );
     let risks: Vec<f64> = items.iter().map(|x| x["risk"].as_f64().unwrap()).collect();
+    // 风险公式含字段关键度（#841：album 记 +0.06）：
+    // t4 = (1-0.60)*0.6 + 0.06 = 0.30，t1 = (1-0.90)*0.6 + 0.06 = 0.12。
     assert!(
-        (risks[0] - 0.24).abs() < 1e-9 && (risks[1] - 0.06).abs() < 1e-9,
+        (risks[0] - 0.30).abs() < 1e-9 && (risks[1] - 0.12).abs() < 1e-9,
         "返回项按全局风险排序：{risks:?}"
     );
     assert!(risks[0] >= risks[1], "页内按风险降序：{risks:?}");
