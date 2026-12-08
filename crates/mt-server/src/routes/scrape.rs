@@ -1203,7 +1203,7 @@ pub(crate) async fn api_scrape_proposals(
     };
 
     let mut stmt = match conn.prepare(
-        "SELECT sp.track_id, sp.score, sp.payload, sp.risk,
+        "SELECT sp.track_id, sp.score, sp.payload, sp.risk, sp.updated_at,
                 COALESCE(tg.title,''), COALESCE(tg.artist,''), COALESCE(tg.album,''),
                 COALESCE(NULLIF(tg.album_artist,''), tg.artist, '')
          FROM scrape_proposal sp
@@ -1220,12 +1220,13 @@ pub(crate) async fn api_scrape_proposals(
         Ok(s) => s,
         Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     };
-    // 一行：track_id, score, payload, risk, title, artist, album, album_artist
+    // 一行：track_id, score, payload, risk, updated_at, title, artist, album, album_artist
     type ProposalRow = (
         i64,
         Option<f64>,
         Option<String>,
         Option<f64>,
+        i64,
         String,
         String,
         String,
@@ -1242,12 +1243,15 @@ pub(crate) async fn api_scrape_proposals(
                 r.get(5)?,
                 r.get(6)?,
                 r.get(7)?,
+                r.get(8)?,
             ))
         })
         .and_then(|it| it.collect::<Result<Vec<_>, _>>())
         .unwrap_or_default();
     let mut items = Vec::new();
-    for (track_id, score, payload, stored_risk, title, artist, album, album_artist) in rows {
+    for (track_id, score, payload, stored_risk, updated_at, title, artist, album, album_artist) in
+        rows
+    {
         let payload_json = payload
             .as_deref()
             .and_then(|p| serde_json::from_str::<serde_json::Value>(p).ok())
@@ -1285,6 +1289,10 @@ pub(crate) async fn api_scrape_proposals(
             "track_id": track_id,
             "score": score,
             "risk": risk,
+            // #842：这条建议（待确认行）最后一次被产出的时间，epoch 秒。
+            // 与「已处理」的 `resolved_at` 同一口径（同一个 `updated_at` 列），
+            // 曲目详情页的「识别时间」据此显示，用户能看出建议是否陈旧。
+            "updated_at": updated_at,
             "priority": priority_label(risk),
             "current": { "title": title, "artist": artist, "album": album },
             "proposals": props,
@@ -8170,6 +8178,89 @@ mod tests {
         assert_eq!(item(2)["priority"], "P1", "0.31 应落到 P1：{items:?}");
         assert_eq!(item(1)["priority"], "P2", "0.16 仍是 P2：{items:?}");
         assert_eq!(items[0]["track_id"], 2, "歧义条目必须排在前面：{items:?}");
+    }
+
+    /// #842：复核队列条目要带「建议最后一次产出的时间」。
+    ///
+    /// 曲目详情页的「识别时间」原来写死 `—`，因为 `/api/scrape/proposals` 只读了
+    /// `track_id/score/payload/risk`，没读建表就有的 `scrape_proposal.updated_at`。
+    /// 这条用例用两个**不同**的固定时间戳播种，断言接口逐条原样返回 —— 返回常量、
+    /// 返回 `now`、或漏掉字段，都会被这里打红。
+    #[tokio::test]
+    async fn proposals_expose_updated_at_of_each_row() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir =
+            std::env::temp_dir().join(format!("mt-842-rec-at-{}-{nanos}", std::process::id()));
+        let _dir_guard = DirGuard::install(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("t.db");
+        let conn = mt_db::open_migrated(&db_path).unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/m')",
+            [],
+        )
+        .unwrap();
+        // 同一份 payload、同一 score，只有时间戳不同（逼接口逐行取值，而不是抄一个常量）。
+        let seeded = [(1i64, 1_700_000_000i64), (2i64, 1_760_000_000i64)];
+        for (id, ts) in seeded {
+            conn.execute(
+                "INSERT INTO track (id, library_id, rel_path, path_key) VALUES (?1, 1, ?2, ?2)",
+                rusqlite::params![id, format!("t{id}.flac")],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+                 VALUES (?1, 'pending', 0.9, ?2, ?3)",
+                rusqlite::params![
+                    id,
+                    r#"{"ok":true,"proposals":[{"field":"title","from":null,"to":"晴天","source":"qq"}]}"#,
+                    ts
+                ],
+            )
+            .unwrap();
+        }
+        let db = std::sync::Arc::new(std::sync::Mutex::new(conn));
+        let st = AppState {
+            data_dir: dir.clone(),
+            db_path,
+            music_dir: None,
+            read_only: false,
+            db: db.clone(),
+            auth: std::sync::Arc::new(crate::auth::Auth::new(None, None, false)),
+            jobs: crate::jobs::JobHub::new(db),
+            cancel: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+        };
+
+        let res = api_scrape_proposals(
+            State(st),
+            Query(ProposalsQuery {
+                limit: Some(50),
+                offset: None,
+                track_id: None,
+            }),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(res.into_body(), 1_000_000)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(bytes.as_ref()).unwrap();
+        let items = body["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2, "两首待确认都要在队列里：{items:?}");
+        for (id, ts) in seeded {
+            let item = items
+                .iter()
+                .find(|it| it["track_id"].as_i64() == Some(id))
+                .expect("队列里必须有这一首");
+            assert_eq!(
+                item["updated_at"].as_i64(),
+                Some(ts),
+                "track {id} 的识别时间必须等于行里的 updated_at（epoch 秒）：{item:?}"
+            );
+        }
     }
 
     // ---- issue #105：批量刮削受控并行 ----

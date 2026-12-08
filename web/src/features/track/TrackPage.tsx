@@ -9,6 +9,7 @@ import { t, useLang } from "../../i18n";
 import { formatFromPath } from "../../lib/audioFormat";
 import { FIELD_LABEL } from "../library/fieldLabels";
 import { ApiError, coverApi, fileWriteApi, locksApi, scrapeApi, tracksApi, type TrackTagsDto } from "../../api/client";
+import { recognizedAtText } from "./recognizedAt";
 
 type Draft = {
   title: string;
@@ -862,8 +863,11 @@ export function TrackPage() {
               <div className="tp-row">
                 <span className="k">{t("识别时间", lang)}</span>
                 <span className="none">{t("—", lang)}</span>
-                {/* TODO(backend)：建议的产出时间接口没带，先显示 — */}
-                <span className="prop">{t("—", lang)}</span>
+                {/* #842：待确认建议的产出时间由 `/api/scrape/proposals` 的 `updated_at` 带来。
+                    旧后端没有这个字段（或当前没有建议）时继续显示 `—`，不编时间。 */}
+                <span className="prop" data-testid="track-recognized-at">
+                  {recognizedAtText(pending?.updated_at) ?? t("—", lang)}
+                </span>
               </div>
             </div>
 
