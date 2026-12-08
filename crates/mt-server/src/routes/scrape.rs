@@ -3619,6 +3619,18 @@ mod tests {
     }
 
     async fn apply_fixture(name: &str, tracks: &[(i64, f64)]) -> ApplyFixture {
+        apply_fixture_with_source(name, tracks, "qq").await
+    }
+
+    /// 同 `apply_fixture`，但提案 payload 的源名可换（#500）。
+    ///
+    /// 「按档降级」按 `<源>|<置信度档>|<文件类型>` 查表，所以源名一旦被写死成 `qq`，
+    /// 只有 `qq` 那一档的失准会生效。要测出这种改坏，就必须有一条**非 qq 源**的用例。
+    async fn apply_fixture_with_source(
+        name: &str,
+        tracks: &[(i64, f64)],
+        source: &str,
+    ) -> ApplyFixture {
         static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
@@ -3654,7 +3666,7 @@ mod tests {
                             "field": "title",
                             "from": null,
                             "to": format!("t{id}-title"),
-                            "source": "qq",
+                            "source": source,
                         }],
                         "score": score,
                         "reason": "文本召回",
@@ -6103,6 +6115,74 @@ mod tests {
         assert_eq!(field(1, "album"), "", "失准档不得写专辑");
         assert_eq!(field(2, "title"), "t2-title", "对照档应写入标题");
         assert_eq!(field(2, "album"), "t2-album", "对照档应写入专辑");
+    }
+
+    /// #500：失准档的源名必须取自提案 payload，而不是写死 `qq`。
+    ///
+    /// 上一条用例的提案源名与写死的值恰好都是 `qq`，所以把接线写成
+    /// `Some("qq")` 时它照样绿 —— 而生产上 `musicbrainz` 来源的待确认提案
+    /// 即使所在档已失准也会被直接写库并记成 `accepted`。
+    ///
+    /// 本用例只把 `musicbrainz` 那一档预置成失准，`qq` 档不预置。于是：
+    /// - 源名取自 payload ⇒ 查到失准档 ⇒ 提案留在 `pending`、字段不写（绿）；
+    /// - 源名写死成 `qq` ⇒ 查不到档键 ⇒ 直接写库、状态 `accepted`（红）。
+    #[tokio::test]
+    async fn apply_all_band_degraded_uses_proposal_source_name() {
+        use axum::body::to_bytes;
+
+        // 0.96 → 置信度档 `0.95-0.99`；rel_path 是 t1.mp3 ⇒ 文件类型 mp3。
+        let fx = apply_fixture_with_source("band-degraded-src", &[(1, 0.96)], "musicbrainz").await;
+        {
+            let conn = fx.st.db.lock().unwrap_or_else(|e| e.into_inner());
+            // 30 条样本全错 ⇒ Wilson 下界 0 < 0.95，且样本数达到 30 的门槛。
+            conn.execute(
+                "INSERT INTO precision_stat (source_name, sample_count, correct_count, evaluated_at)
+                 VALUES ('musicbrainz|0.95-0.99|mp3', 30, 0, unixepoch())",
+                [],
+            )
+            .unwrap();
+            assert_eq!(
+                crate::automation::degraded_lb(&conn, "musicbrainz", 0.96, "mp3"),
+                Some(0.0),
+                "前置条件：musicbrainz 这一档必须被判为失准"
+            );
+            assert_eq!(
+                crate::automation::degraded_lb(&conn, "qq", 0.96, "mp3"),
+                None,
+                "反向对照：qq 这一档没有样本，源名写死成 qq 时会直接写库"
+            );
+            assert_eq!(
+                crate::automation::circuit_state(&conn),
+                mt_core::CircuitState::Auto,
+                "前置条件：全局熔断必须是 Auto，否则测不到「按档」"
+            );
+        }
+
+        let res = api_scrape_apply_all(State(fx.st.clone())).await;
+        // 必读响应体：不读的话后台任务的 panic/早退不会被发现
+        let _ = to_bytes(res.into_body(), 1_000_000).await.unwrap();
+        let (job_id, _, _) = wait_new_apply_job(&fx.st.db);
+        let (status, progress, total, error) =
+            wait_apply_job_terminal(&fx.st.db, job_id, &["failed", "done"]);
+        assert_eq!(status, "done", "没有写入失败：{error}");
+        assert_eq!((progress, total), (1, 1), "这首应被处理");
+
+        let statuses = proposal_statuses(&fx.st.db);
+        assert_eq!(
+            statuses.iter().map(|(_, s)| s.as_str()).collect::<Vec<_>>(),
+            vec!["pending"],
+            "按提案源名查到的失准档必须降级为建议、留在待确认：{statuses:?}"
+        );
+
+        let conn = fx.st.db.lock().unwrap_or_else(|e| e.into_inner());
+        let title: String = conn
+            .query_row(
+                "SELECT coalesce((SELECT title FROM tag WHERE track_id=1),'')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(title, "", "失准档不得写标题");
     }
 
     /// #99 AC：多源冲突未解决时，自动写入不得覆盖已有字段。
