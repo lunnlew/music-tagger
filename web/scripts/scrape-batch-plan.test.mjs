@@ -353,3 +353,32 @@ test("#15 只有一部分块带汇总（中途停止 / 老服务端）⇒ 只把
 test("#15 一块都没跑（停止在第一块之前）⇒ 没有汇总，不报「会改变 0 条」", () => {
   assert.equal(summarizeAlbumShadow([]), null);
 });
+
+test("#790 AC3：影子汇总透传「现行错误数只能离线算」的说明码", () => {
+  // 「现在有多少条是错的」要正确答案做基准，运行期算不出来 ⇒ 服务端在汇总里带
+  // 一个稳定说明码，界面据此补一句「要离线 mt-eval shadow 才算得出」。
+  const withNote = [
+    runWith([{ track_id: 1, ok: true, proposals: [] }], {
+      groups: 1,
+      tracks: 10,
+      changed: 3,
+      unmatched: 1,
+      note: "current_errors_offline_only",
+    }),
+  ];
+  assert.equal(
+    summarizeAlbumShadow(withNote)?.note,
+    "current_errors_offline_only",
+    "说明码必须透传到界面，否则用户以为报告少了「现行错误数」",
+  );
+
+  // 旧服务端 / 中途停止后没有带码的块 ⇒ 界面一个字都不多加。
+  const oldServer = [
+    runWith([{ track_id: 2, ok: true, proposals: [] }], { groups: 1, tracks: 10, changed: 3, unmatched: 1 }),
+  ];
+  assert.equal(
+    summarizeAlbumShadow(oldServer)?.note,
+    undefined,
+    "没有说明码时不得凭空补文案",
+  );
+});
