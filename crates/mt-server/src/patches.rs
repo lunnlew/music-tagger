@@ -402,7 +402,7 @@ pub const MIN_OVERWRITE_MARGIN: f64 = 0.10;
 fn proposal_field_evidence(
     conn: &Connection,
     track_id: i32,
-) -> (serde_json::Value, serde_json::Value, Option<f64>) {
+) -> (serde_json::Value, serde_json::Value) {
     let payload: Option<String> = conn
         .query_row(
             "SELECT payload FROM scrape_proposal WHERE track_id=?1",
@@ -411,12 +411,29 @@ fn proposal_field_evidence(
         )
         .ok();
     let Some(v) = payload.and_then(|p| serde_json::from_str::<serde_json::Value>(&p).ok()) else {
-        return (serde_json::Value::Null, serde_json::Value::Null, None);
+        return (serde_json::Value::Null, serde_json::Value::Null);
     };
     let pick = |key: &str| v.get(key).cloned().unwrap_or(serde_json::Value::Null);
+    (pick("known"), pick("field_confidence"))
+}
+
+/// 提案 payload 里的候选分差（top1 − top2），`None` = 没有分差信息。
+///
+/// 与 `known` / `field_confidence` 是同一份 payload 的同一份证据。**只有在确认这次
+/// 写入是从提案派生时才可以调用它**（#781：手工编辑 / `match` 写入调用它就会把库里
+/// 残存的提案分差写成自己的审计证据，用户可见的 `/api/tracks/:id/versions` 会因此
+/// 从 `null` 变成别人的 `0.12`）。
+fn proposal_margin(conn: &Connection, track_id: i32) -> Option<f64> {
+    let payload: String = conn
+        .query_row(
+            "SELECT payload FROM scrape_proposal WHERE track_id=?1",
+            params![track_id],
+            |r| r.get(0),
+        )
+        .ok()?;
+    let v: serde_json::Value = serde_json::from_str(&payload).ok()?;
     // 旧 payload 没有 margin（或写成 null）⇒ `None`，不假装是 0（与 `known` 同一口径）。
-    let margin = v.get("margin").and_then(|m| m.as_f64());
-    (pick("known"), pick("field_confidence"), margin)
+    v.get("margin").and_then(|m| m.as_f64())
 }
 
 /// 哪些写入来源「从提案派生」——只有它们才带提案里的逐字段证据（#7 AC2 / #9 AC1）。
@@ -541,10 +558,18 @@ pub fn decision_json(
     // （名单见 `EVIDENCE_ORIGINS`）：手工编辑没有建议可依据；`match` 之类写在
     // 匹配候选上，把别人的提案证据记进快照等于伪造审计。
     let from_proposal = origin.is_some_and(|o| EVIDENCE_ORIGINS.contains(&o));
-    let (known, field_confidence, payload_margin) = if from_proposal {
+    let (known, field_confidence) = if from_proposal {
         proposal_field_evidence(conn, req.track_id)
     } else {
-        (serde_json::Value::Null, serde_json::Value::Null, None)
+        (serde_json::Value::Null, serde_json::Value::Null)
+    };
+    // 分差与上面两份证据**同一来源判定**（#781）：手工编辑 / 非提案来源不得从库里
+    // 残存的提案 payload 捡一个分差冒充当时的证据。写成独立取值又单独放行过（缺断言时
+    // 活了整整一轮），所以这里只认 `from_proposal` 这一处开关。
+    let payload_margin = if from_proposal {
+        proposal_margin(conn, req.track_id)
+    } else {
+        None
     };
     serde_json::json!({
         "policy_version": POLICY_VERSION,
@@ -4001,7 +4026,7 @@ mod write_guard_tests {
         );
     }
 
-    /// 手工编辑（origin=None）不该挂上别人的提案证据：快照里两个键都应是 null。
+    /// 手工编辑（origin=None）不该挂上别人的提案证据：快照里三个键都应是 null。
     #[test]
     fn decision_keeps_field_evidence_null_for_manual_edit() {
         let e = env("decision-field-evidence-manual");
@@ -4013,6 +4038,8 @@ mod write_guard_tests {
                     serde_json::json!({
                         "known": {"title": true},
                         "field_confidence": {"title": 0.97},
+                        // 库里有残留的提案分差：手工编辑不得把它捡来当自己的证据（#781）。
+                        "margin": 0.12,
                     })
                     .to_string()
                 ],
@@ -4041,6 +4068,10 @@ mod write_guard_tests {
         let d = latest_decision(&e.conn);
         assert!(d["known"].is_null(), "手工编辑不挂提案证据：{d}");
         assert!(d["field_confidence"].is_null(), "手工编辑不挂提案证据：{d}");
+        assert!(
+            d["margin"].is_null(),
+            "手工编辑不挂提案分差（库里有残留的 0.12）：{d}"
+        );
     }
 
     /// 旧 payload 没有这两个键：按建议写时也只能记 null，不能补成 false/0。
@@ -4094,6 +4125,8 @@ mod write_guard_tests {
                     serde_json::json!({
                         "known": {"title": true},
                         "field_confidence": {"title": 0.97},
+                        // 同 #781：匹配写入也不得继承库里的提案分差。
+                        "margin": 0.12,
                     })
                     .to_string()
                 ],
@@ -4123,6 +4156,10 @@ mod write_guard_tests {
         assert!(
             d["known"].is_null(),
             "match 写入不是从提案派生的，不该挂提案证据：{d}"
+        );
+        assert!(
+            d["margin"].is_null(),
+            "match 写入不挂提案分差（库里有残留的 0.12）：{d}"
         );
     }
 
