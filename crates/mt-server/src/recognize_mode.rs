@@ -6,7 +6,7 @@
 //! |---|---|---|
 //! | `legacy`（默认） | 逐曲独立识别 | **不跑**——新规则不上线 |
 //! | `shadow` | 逐曲独立识别 | 跑，但只记录分歧：不改提案、不写盘 |
-//! | `v2` | 专辑级对齐 | 即结论（引擎侧尚未落地） |
+//! | `v2` | 专辑级对齐（曲名 / 曲序，#810） | 即结论 |
 //!
 //! 口径依据：
 //!
@@ -19,8 +19,9 @@
 //! 用户显式切到 `shadow` 才跑影子（仍然只记录分歧，结论不变），
 //! 切回 `legacy` 随时可切——这就是规格里说的「保留 `legacy` 回退开关」。
 //!
-//! [`V2`] 目前**不能启用**：专辑级对齐成为结论的写回路径还没落地，
-//! 且必须先过评估门禁（见 [`eval_gate`]）。两道门各自独立，理由见 [`v2_block_reason`]。
+//! [`V2`] 不能随便启用：必须先过评估门禁（见 [`eval_gate`]）。
+//! 启用后的行为差异（#810）落在批量刮削的**曲名 / 曲序**上：见
+//! `album_shadow::align_conclusions`。
 
 use rusqlite::Connection;
 
@@ -30,7 +31,7 @@ pub const LEGACY: &str = "legacy";
 /// `shadow`：现行口径 + 影子——专辑级对齐照跑，但只记录分歧，不改结论、不写盘。
 pub const SHADOW: &str = "shadow";
 
-/// `v2`：专辑级对齐成为结论（引擎侧尚未落地，且必须先过评估门禁）。
+/// `v2`：专辑级对齐成为结论（#810：批量刮削的曲名 / 曲序；必须先过评估门禁）。
 pub const V2: &str = "v2";
 
 /// 三个合法取值（**唯一来源**：配置项校验与界面下拉都从这里取）。
@@ -99,21 +100,19 @@ pub fn eval_gate(conn: &Connection) -> (bool, String) {
 
 /// `v2` 现在能不能启用；不能时给出**为什么**。
 ///
-/// 两道门各自独立，任何一道不过都拦：
+/// 只剩**评估门禁**一道（[`eval_gate`]）：门禁不达标就拒，达标就允许启用。
 ///
-/// 1. **评估门禁**（[`eval_gate`]）：现行引擎的抽检精度必须先达标；
-/// 2. **引擎缺口**：专辑级对齐成为结论的写回路径还没落地（#15 的残余）。
-///
-/// 第 2 条现在是恒成立的，所以 `v2` 一律拒；第 1 条的代码已经就位，
-/// 引擎落地后不用再补一道判断。
+/// 早先还有第二道「引擎尚未落地」的恒真门（专辑级对齐成为结论的写回路径未实现），
+/// 已由 #810 落地：`v2` 档下批量刮削的曲名 / 曲序取专辑级对齐的结论
+/// （`album_shadow::align_conclusions` → `routes/scrape.rs::batch_merge_items`）。
+/// 门禁没换血之前（#790 验收 2），这个门禁量的是现行引擎的抽检精度，不是 v2 与
+/// legacy 的对比 —— 这是**已知的口径缺口**，不是本函数能补的。
 pub fn v2_block_reason(conn: &Connection) -> Option<String> {
     let (passed, why) = eval_gate(conn);
-    if !passed {
-        return Some(format!("评估门禁未通过：{why}"));
+    if passed {
+        return None;
     }
-    Some(format!(
-        "v2 引擎尚未落地（专辑级对齐成为结论的写回路径未实现）；评估门禁现状：{why}"
-    ))
+    Some(format!("评估门禁未通过：{why}"))
 }
 
 #[cfg(test)]
@@ -195,14 +194,37 @@ mod tests {
         assert!(passed, "样本足且全对时应当放行 v2：{why}");
     }
 
-    /// `v2` 现在一律拒（引擎未落地），且理由里带评估门禁现状。
+    /// 门禁不达标 ⇒ 拒绝，且理由指向门禁（不是「引擎没落地」那种恒真理由）。
     #[test]
-    fn v2_is_blocked_with_a_reason() {
+    fn v2_is_blocked_by_the_eval_gate_only() {
         let conn = gate_db();
-        let reason = v2_block_reason(&conn).expect("v2 必须有拒绝理由");
+        let reason = v2_block_reason(&conn).expect("门禁不达标时 v2 必须有拒绝理由");
         assert!(
             reason.contains("评估门禁"),
             "理由要带上评估门禁现状：{reason}"
+        );
+        assert!(
+            !reason.contains("引擎"),
+            "引擎缺口已由 #810 堵上，不该再拿它当拒绝理由：{reason}"
+        );
+    }
+
+    /// 门禁达标 ⇒ **允许**启用 v2（#810：引擎侧落地后不再有第二道恒真门）。
+    ///
+    /// 变异（把 `v2_block_reason` 改回恒 `Some`）下本用例红。
+    #[test]
+    fn v2_is_allowed_once_the_eval_gate_passes() {
+        let conn = gate_db();
+        conn.execute(
+            "INSERT INTO precision_stat (source_name, sample_count, correct_count, evaluated_at)
+             VALUES ('audit', 100, 100, 0)",
+            [],
+        )
+        .unwrap();
+        assert!(
+            v2_block_reason(&conn).is_none(),
+            "门禁达标后 v2 必须可启用：{:?}",
+            v2_block_reason(&conn)
         );
     }
 

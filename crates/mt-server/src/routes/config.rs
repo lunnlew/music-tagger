@@ -165,7 +165,7 @@ pub(crate) async fn api_config_put(
     }
     let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     // 识别模式（#15 AC1 / AC3）：只认 legacy / shadow / v2，
-    // 且 `v2` 必须先过评估门禁 + 引擎缺口两道门。
+    // 且 `v2` 必须先过评估门禁（#810：引擎侧的恒真门已撤销）。
     if req.key == "recognize.mode"
         && let Some(v) = req.value.as_deref()
     {
@@ -1026,17 +1026,17 @@ mod tests {
         assert_eq!(config::recognize_mode(&conn), "shadow");
     }
 
-    /// `v2` 现在必须被拒：引擎侧没落地，且评估门禁也还没过。
+    /// 门禁没过时 `v2` 必须被拒（#810：这是**唯一**一道门了）。
     /// 拒绝时要给出**为什么**（用户看得懂），不能只回一个状态码。
     #[tokio::test]
     async fn recognize_mode_v2_is_refused_with_a_reason() {
         let st = state_with(|_| {});
         let (status, body) = put_config(&st, "recognize.mode", "v2").await;
-        assert_eq!(status, 400, "v2 暂不可启用：{body}");
+        assert_eq!(status, 400, "门禁未过时 v2 不可启用：{body}");
         let msg = body["message"].as_str().unwrap_or_default();
         assert!(
-            msg.contains("评估门禁") || msg.contains("v2 引擎尚未落地"),
-            "拒绝理由要说清是门禁还是引擎缺口：{body}"
+            msg.contains("评估门禁"),
+            "拒绝理由要说清是评估门禁没过：{body}"
         );
         let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
         assert_eq!(
@@ -1046,13 +1046,12 @@ mod tests {
         );
     }
 
-    /// **评估门禁过了也不等于能开 v2**：第二道门是引擎缺口
-    /// （专辑级对齐成为结论的写回路径没落地）。
+    /// **门禁达标后 `v2` 可以启用**（#15 AC3 / #810）：引擎侧落地后不再有
+    /// 「引擎尚未落地」那道恒真门，否则用户永远开不了新规则。
     ///
-    /// 撤掉这道门时本用例会红——否则用户在门禁达标后能切到 v2，
-    /// 而运行时与 legacy 毫无区别（「以为新规则上线了」）。
+    /// 变异（把 `v2_block_reason` 改回恒 `Some`，或把这道校验写死拒绝）下本用例红。
     #[tokio::test]
-    async fn recognize_mode_v2_still_refused_after_gate_passes() {
+    async fn recognize_mode_v2_is_accepted_after_gate_passes() {
         let st = state_with(|conn| {
             conn.execute_batch(
                 "CREATE TABLE precision_stat (
@@ -1066,20 +1065,16 @@ mod tests {
             )
             .unwrap();
         });
-        // 先确认门禁这一侧确实是「通过」的，否则本用例证明不了第二道门。
+        // 先确认门禁这一侧确实是「通过」的，否则本用例证明不了「门禁过了就能开」。
         {
             let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
             let (passed, why) = recognize_mode::eval_gate(&conn);
             assert!(passed, "本用例的前提是门禁已过：{why}");
         }
         let (status, body) = put_config(&st, "recognize.mode", "v2").await;
-        assert_eq!(status, 400, "门禁过了也不能开 v2——引擎还没落地：{body}");
-        let msg = body["message"].as_str().unwrap_or_default();
-        assert!(
-            msg.contains("引擎尚未落地"),
-            "这时理由必须指向引擎缺口，不能再说门禁：{body}"
-        );
+        assert_eq!(status, 200, "门禁过了就该能开 v2：{body}");
+        assert_eq!(body["value"], "v2");
         let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
-        assert_eq!(config::recognize_mode(&conn), "legacy", "仍然不能落库");
+        assert_eq!(config::recognize_mode(&conn), "v2", "v2 必须真的落库");
     }
 }

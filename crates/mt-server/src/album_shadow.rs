@@ -18,6 +18,9 @@
 //! 真实配对。两者不一致的位置（`moved`）与源里根本没配上的本地轨（`unmatched`），
 //! 就是切到 v2 口径后会变的条目。这个口径只依赖「源曲目表的顺序就是源第 N 首」，
 //! 不依赖任何逐曲分数，因此不会与逐曲路径自证同源。
+//!
+//! `v2` 档（#810）时同一份对齐结果**成为结论**：见 [`align_conclusions`]，
+//! 调用方（批量刮削）据此给出曲名 / 曲序建议。
 
 use mt_core::score::{TrackMeta, Weights};
 
@@ -81,6 +84,31 @@ pub struct Report {
 /// 分组键与生产路径的专辑级缓存一致（`mt_core::search::normalized` 归一后的
 /// album + album_artist），否则同一张专辑会因为大小写/简繁差异被拆成两组。
 pub fn compare_groups(entries: &[Entry]) -> Vec<GroupReport> {
+    let mut out = Vec::new();
+    for (_, _, items) in group_entries(entries) {
+        let source_titles = first_source_titles(&items);
+        let local: Vec<LocalTrack> = items.iter().map(|e| e.local.clone()).collect();
+        if let Some(report) = compare(
+            &items[0].album,
+            &items[0].album_artist,
+            &local,
+            &source_titles,
+        ) {
+            out.push(GroupReport {
+                track_ids: items.iter().map(|e| e.track_id).collect(),
+                report,
+            });
+        }
+    }
+    out
+}
+
+/// 按「归一后的 album + album_artist」分组，组内保持输入顺序。
+///
+/// 影子（[`compare_groups`]）与 `v2` 结论（[`align_conclusions`]）**必须用同一套
+/// 分组键**：两条路各写一份分组逻辑时，同一张专辑会被拆成两组，`changed` 与结论
+/// 就会互相矛盾。
+fn group_entries(entries: &[Entry]) -> Vec<(String, String, Vec<&Entry>)> {
     let mut groups: Vec<(String, String, Vec<&Entry>)> = Vec::new();
     for e in entries {
         let album = e.album.trim();
@@ -99,29 +127,36 @@ pub fn compare_groups(entries: &[Entry]) -> Vec<GroupReport> {
             None => groups.push((key.0, key.1, vec![e])),
         }
     }
+    groups
+}
 
-    let mut out = Vec::new();
-    for (_, _, items) in groups {
-        let source_titles = items
-            .iter()
-            .map(|e| &e.source_titles)
-            .find(|t| !t.is_empty())
-            .cloned()
-            .unwrap_or_default();
-        let local: Vec<LocalTrack> = items.iter().map(|e| e.local.clone()).collect();
-        if let Some(report) = compare(
-            &items[0].album,
-            &items[0].album_artist,
-            &local,
-            &source_titles,
-        ) {
-            out.push(GroupReport {
-                track_ids: items.iter().map(|e| e.track_id).collect(),
-                report,
-            });
-        }
-    }
-    out
+/// 组内共享的源曲目表：取第一条非空的（同一组每首都带同一份）。
+fn first_source_titles(items: &[&Entry]) -> Vec<String> {
+    items
+        .iter()
+        .find(|e| !e.source_titles.is_empty())
+        .map(|e| e.source_titles.clone())
+        .unwrap_or_default()
+}
+
+/// 把「源曲目表」变成可比对的远端元数据。
+///
+/// 源曲目表只有标题（Discogs 详情不给时长）：时长留 0 = 未知，
+/// `align` 对未知时长不做硬约束（`align.rs` 的 dur_ok 分支），只按标题/轨号打分。
+fn remote_metas(album: &str, source_titles: &[String]) -> Vec<TrackMeta> {
+    source_titles
+        .iter()
+        .enumerate()
+        .map(|(i, title)| TrackMeta {
+            title: Some(title.clone()),
+            artist: None,
+            album: Some(album.to_string()),
+            duration_sec: 0,
+            track_no: u32::try_from(i + 1).ok(),
+            year: None,
+            source_trust: 0.9,
+        })
+        .collect()
 }
 
 /// 一组的比对结果 + 组内曲目 id（界面按 track_id 找自己那组的提示）。
@@ -227,22 +262,7 @@ pub fn compare(
         return None;
     }
     let local_metas: Vec<TrackMeta> = local.iter().map(|t| t.meta.clone()).collect();
-    // 源曲目表只有标题（Discogs 详情不给时长）：时长留 0 = 未知，
-    // `align` 对未知时长不做硬约束（`align.rs` 的 dur_ok 分支），只按标题/轨号打分。
-    let remote: Vec<TrackMeta> = source_titles
-        .iter()
-        .enumerate()
-        .map(|(i, title)| TrackMeta {
-            title: Some(title.clone()),
-            artist: None,
-            album: Some(album.to_string()),
-            duration_sec: 0,
-            track_no: u32::try_from(i + 1).ok(),
-            year: None,
-            source_trust: 0.9,
-        })
-        .collect();
-
+    let remote = remote_metas(album, source_titles);
     let aligned = mt_core::align(&local_metas, &remote, &Weights::default());
 
     let mut paired = 0usize;
@@ -293,6 +313,72 @@ pub fn compare(
         changed: moved + unmatched,
         samples,
     })
+}
+
+/// 一首本地曲目的对齐结论（`v2` 档，见 [`align_conclusions`]）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Alignment {
+    /// 源曲目表里的位置（1 起）
+    pub source_track_no: u32,
+    /// 源曲目表里那一首的曲名
+    pub source_title: String,
+}
+
+/// `v2` 档的对齐结论（#810）。
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Conclusions {
+    /// 配上对的曲目 → 源曲目表里的位置与曲名
+    pub pairs: std::collections::HashMap<i64, Alignment>,
+    /// 参与过对齐的曲目（组内有专辑结构、且这次拿到了源曲目表）。
+    ///
+    /// **与 `pairs` 的差集 = 「对齐过了但没配上」**：这种曲目不产生结论（不能猜）。
+    /// 不在 `considered` 里的是「这组根本没有可比对的专辑结构」（平铺库、批次里只
+    /// 选了专辑的 1 首）—— 调用方据此退回旧的逐曲口径，否则 `v2` 用户会比 `legacy`
+    /// 少拿曲序建议。
+    pub considered: std::collections::HashSet<i64>,
+}
+
+/// `v2` 档（#810）：按组算出「每首本地曲目对到源曲目表的哪一首」。
+///
+/// 与 [`compare`] 的区别不是算法，而是**用途**：影子只数分歧，这里把同一份对齐
+/// 结果交给调用方当结论（曲名 / 曲序建议）。
+///
+/// 只收**配上**的曲目：没配上的（缺轨 / 多文件）不进 `pairs`，调用方据此**不产生**
+/// 该曲的结论 —— 不知道该对到哪一首时不要猜。平铺库、没有源曲目表 ⇒ 两个集合都为空，
+/// 逐曲路径的行为完全不受影响。
+pub fn align_conclusions(entries: &[Entry]) -> Conclusions {
+    let mut out = Conclusions::default();
+    for (_, _, items) in group_entries(entries) {
+        let source_titles = first_source_titles(&items);
+        let local: Vec<LocalTrack> = items.iter().map(|e| e.local.clone()).collect();
+        if !album_structured(&local) || source_titles.is_empty() {
+            continue;
+        }
+        let local_metas: Vec<TrackMeta> = local.iter().map(|t| t.meta.clone()).collect();
+        let remote = remote_metas(&items[0].album, &source_titles);
+        let aligned = mt_core::align(&local_metas, &remote, &Weights::default());
+        for (i, entry) in items.iter().enumerate() {
+            // 这一组是可比的 ⇒ 组内每首都算「参与过」（没配上的另行处理）。
+            out.considered.insert(entry.track_id);
+            let Some(j) = aligned.pairs.get(i).copied().flatten() else {
+                continue;
+            };
+            let Some(source_title) = source_titles.get(j) else {
+                continue;
+            };
+            let Ok(source_track_no) = u32::try_from(j + 1) else {
+                continue;
+            };
+            out.pairs.insert(
+                entry.track_id,
+                Alignment {
+                    source_track_no,
+                    source_title: source_title.clone(),
+                },
+            );
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -611,6 +697,89 @@ mod tests {
         assert!(
             compare_groups(&entries).is_empty(),
             "轨号不全的组不该产出报告"
+        );
+    }
+
+    /// #810：`v2` 档的对齐结论 —— 轨号整体错位时，每首对到源曲目表的哪一首。
+    ///
+    /// 变异（把 `align_conclusions` 换成「位置即配对」）下第 1 首的
+    /// `source_track_no` 会变成 1（曲2），本用例红。
+    #[test]
+    fn align_conclusions_maps_shifted_group_to_source_positions() {
+        let entry = |id: i64, title: &str, no: u32| Entry {
+            track_id: id,
+            album: "叶惠美".into(),
+            album_artist: "周杰伦".into(),
+            local: track(id, no, title, 200),
+            source_titles: titles(&["曲2", "曲3", "曲1"]),
+        };
+        let entries = vec![entry(1, "曲1", 1), entry(2, "曲2", 2), entry(3, "曲3", 3)];
+        let map = align_conclusions(&entries);
+        assert_eq!(map.pairs.len(), 3, "三首都必须配上：{map:?}");
+        assert_eq!(
+            map.pairs.get(&1),
+            Some(&Alignment {
+                source_track_no: 3,
+                source_title: "曲1".into()
+            }),
+            "「曲1」在源里排第 3"
+        );
+        assert_eq!(map.pairs.get(&2).map(|a| a.source_track_no), Some(1));
+        assert_eq!(map.pairs.get(&3).map(|a| a.source_track_no), Some(2));
+    }
+
+    /// #810：没配上的曲目（源里没有）不进结论表 —— 不知道该对到哪一首就不要猜。
+    /// 平铺库（无专辑结构）同样进不去。
+    #[test]
+    fn align_conclusions_skips_unmatched_and_flat_library() {
+        let entries = vec![
+            Entry {
+                track_id: 1,
+                album: "叶惠美".into(),
+                album_artist: "周杰伦".into(),
+                local: track(1, 1, "晴天", 269),
+                source_titles: titles(&["晴天"]),
+            },
+            Entry {
+                track_id: 2,
+                album: "叶惠美".into(),
+                album_artist: "周杰伦".into(),
+                local: track(2, 2, "东风破", 320),
+                source_titles: titles(&["晴天"]),
+            },
+        ];
+        let map = align_conclusions(&entries);
+        assert_eq!(
+            map.pairs.get(&1).map(|a| a.source_track_no),
+            Some(1),
+            "「晴天」对到源第 1 首"
+        );
+        assert!(
+            map.considered.contains(&2),
+            "组内参与过对齐的曲目必须记进 considered（与「配上」分开）：{map:?}"
+        );
+        assert!(
+            !map.pairs.contains_key(&2),
+            "源里没有的曲目不得进结论表：{map:?}"
+        );
+
+        let flat = vec![Entry {
+            track_id: 9,
+            album: "叶惠美".into(),
+            album_artist: "周杰伦".into(),
+            local: LocalTrack {
+                track_id: 9,
+                meta: TrackMeta {
+                    track_no: None,
+                    ..track(9, 1, "散曲", 100).meta
+                },
+            },
+            source_titles: titles(&["散曲"]),
+        }];
+        assert_eq!(
+            align_conclusions(&flat),
+            Conclusions::default(),
+            "平铺库不得产生 v2 结论，也不得算「参与过对齐」"
         );
     }
 }
