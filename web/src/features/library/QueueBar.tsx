@@ -5,6 +5,7 @@ import { TERM_SUGGESTION_REVIEW } from "../../i18n/terms";
 import { ApiError, scrapeApi, tracksApi } from "../../api/client";
 import { useReadOnly } from "./useReadOnly";
 import { riskText } from "../review/riskText";
+import { reasonLabel } from "../review/reasonLabel";
 import { FIELD_LABEL } from "./fieldLabels";
 
 /**
@@ -165,7 +166,12 @@ export function QueueBar() {
           <div className="queue-track">
             #{cur.track_id} {cur.current.title || t("(无标题)")}
             <span className="queue-sub"> · {cur.current.artist || t("(无艺术家)")}</span>
-            {cur.reason && <span className="queue-sub" data-testid="review-queue-skip-reason"> · {cur.reason}</span>}
+            {cur.reason && (
+              <span className="queue-sub" data-testid="review-queue-skip-reason">
+                {" · "}
+                {reasonLabel(cur.reason, t)}
+              </span>
+            )}
           </div>
           <div className="diff-list" style={{ padding: 0 }}>
             {cur.proposals.map((p) => (
