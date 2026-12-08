@@ -887,4 +887,81 @@ mod tests {
             "平铺库不得产生 v2 结论，也不得算「参与过对齐」"
         );
     }
+
+    /// #793（父单 #13 验收 4）：大库影子对齐的耗时上界。
+    ///
+    /// 造 20 张专辑 × 20 首 = 400 首（全带专辑结构与轨号、一份源曲目表），
+    /// 跑一次 [`compare_groups`] —— 生产批量路径 `annotate_album_shadow` 调的就是它，
+    /// 影子对齐的成本主要在这里（分组是线性查找 × 组数，再对每组跑一次匈牙利）。
+    ///
+    /// 上界取 debug 构建实测值（见 `UPPER_BOUND_MS` 注释）的约 5 倍：
+    /// 门禁机器是 Docker 里的 debug 构建，比 release 慢得多，上界按 debug 实测定、
+    /// 不是会随机假红的紧值。若哪天有人把分组退化成平方、或把 `mt_core::align`
+    /// 换成显著更贵的算法，这道上界会先红 —— 那时按 #793 的要求另开单优化，
+    /// 不在本用例里改实现。
+    #[test]
+    fn large_library_shadow_alignment_within_time_bound() {
+        use std::time::{Duration, Instant};
+
+        fn build(albums: usize, per_album: usize) -> Vec<Entry> {
+            let mut out = Vec::with_capacity(albums * per_album);
+            let mut id = 1i64;
+            for a in 0..albums {
+                let album = format!("专辑{a:02}");
+                let artist = format!("艺人{a:02}");
+                let titles: Vec<String> =
+                    (0..per_album).map(|t| format!("曲{a:02}-{t:02}")).collect();
+                let source_tracks: Vec<SourceTrack> = titles
+                    .iter()
+                    .map(|s| SourceTrack {
+                        title: s.clone(),
+                        artist: Some(artist.clone()),
+                        album: Some(album.clone()),
+                    })
+                    .collect();
+                for (t, title) in titles.iter().enumerate() {
+                    let mut meta = track(id, (t + 1) as u32, title, 200).meta;
+                    meta.album = Some(album.clone());
+                    meta.artist = Some(artist.clone());
+                    out.push(Entry {
+                        track_id: id,
+                        album: album.clone(),
+                        album_artist: artist.clone(),
+                        local: LocalTrack { track_id: id, meta },
+                        source_tracks: source_tracks.clone(),
+                    });
+                    id += 1;
+                }
+            }
+            out
+        }
+
+        let entries = build(20, 20);
+        assert_eq!(entries.len(), 400, "夹具应为 20 专辑 × 20 首 = 400 首");
+
+        // 预热：排除首次 Lazy 初始化 / 代码页冷启动，计时只量稳态对齐成本。
+        let _ = compare_groups(&entries);
+        let t0 = Instant::now();
+        let groups = compare_groups(&entries);
+        let elapsed = t0.elapsed();
+        assert_eq!(groups.len(), 20, "20 张专辑应各成一组");
+        assert_eq!(
+            groups.iter().map(|g| g.track_ids.len()).sum::<usize>(),
+            400,
+            "400 首都应参与对齐"
+        );
+        eprintln!("SHADOW_PERF_400={}ms", elapsed.as_millis());
+
+        // debug 实测（rust:1.96 容器、本仓库 CI 机）400 首约 1.4 秒（连续 4 次
+        // 1.361 / 1.390 / 1.408 / 1.452s）；上界 7000ms ≈ 实测的 5 倍，留出慢机器 /
+        // 调度抖动余量，正常机器上连跑不会假红。若有人把分组退化成平方、
+        // 或把 `mt_core::align` 换成显著更贵的算法，这道上界会先红 —— 那时按 #793
+        // 另开优化单，不要在本用例里放宽上界。
+        const UPPER_BOUND_MS: u128 = 7000;
+        assert!(
+            elapsed < Duration::from_millis(UPPER_BOUND_MS as u64),
+            "400 首影子对齐耗时 {elapsed:?} 超过上界 {UPPER_BOUND_MS}ms（debug 实测约 5 倍）；\
+             若明显超线性，按 #793 另开优化单，不要在本用例里放宽上界"
+        );
+    }
 }
