@@ -69,9 +69,18 @@ test.describe("单曲页作词 / 语言展示 [OL-10:lyricist-language]", () => 
         })
         .toBe(`${lyricist}|${language}`);
 
+      // 写请求计数从首次打开就挂着：整段详情页交互（含首屏）都不该发 patch
+      let pagePatches = 0;
+      page.on("request", (req) => {
+        if (req.method() === "POST" && req.url().includes("/api/patches")) pagePatches += 1;
+      });
+
       await page.goto(`/track/${track.id}`);
       const lyricistRow = tid(page, "track-view-lyricist");
       const languageRow = tid(page, "track-view-language");
+      // 行标题也要钉住：只钉 testid→值的话，两行的标签互换（「作词: jpn」）测试仍绿
+      await expect(lyricistRow.locator(".fk")).toHaveText("作词");
+      await expect(languageRow.locator(".fk")).toHaveText("语言");
       await expect(lyricistRow.locator(".fv")).toHaveText(lyricist);
       await expect(languageRow.locator(".fv")).toHaveText(language);
       // 只读展示：两行都不带输入框，页面也不发写请求（#881 验收 4）
@@ -91,10 +100,6 @@ test.describe("单曲页作词 / 语言展示 [OL-10:lyricist-language]", () => 
         })
         .toBe(`||${composer}`);
 
-      let pagePatches = 0;
-      page.on("request", (req) => {
-        if (req.method() === "POST" && req.url().includes("/api/patches")) pagePatches += 1;
-      });
       await page.reload();
       await expect(tid(page, "track-view-lyricist").locator(".fv")).toHaveText("未设置");
       await expect(tid(page, "track-view-language").locator(".fv")).toHaveText("未设置");
