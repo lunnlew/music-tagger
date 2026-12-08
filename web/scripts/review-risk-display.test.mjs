@@ -146,24 +146,6 @@ function directlyRenderedCalls(element, sf, calleeName) {
   return out;
 }
 
-/** 元素渲染子树里、本身处于直接渲染位置的 JSX 表达式容器。 */
-function directJsxExpressions(element) {
-  const out = [];
-  const visit = (node) => {
-    if (ts.isJsxAttribute(node)) return;
-    if (
-      ts.isJsxExpression(node) &&
-      node.expression &&
-      renderPositionOf(node.expression, element) === node
-    ) {
-      out.push(node);
-    }
-    ts.forEachChild(node, visit);
-  };
-  for (const child of element.children) visit(child);
-  return out;
-}
-
 function hasRiskLabel(element, sf) {
   return directlyRenderedCalls(element, sf, "t").some(
     (call) =>
@@ -274,7 +256,7 @@ function reasonProblems(sf, where) {
   return problems;
 }
 
-/** 队列条跳过原因：挂点 + 原样直接渲染 cur.reason + cur.reason && 守卫（不映射）。 */
+/** 队列条跳过原因：挂点 + 直接渲染的 reasonLabel(cur.reason, t) + cur.reason && 守卫（#727 R3）。 */
 function queueReasonProblems(sf, where) {
   const problems = [];
   const spans = elementsWithTestId(sf, "review-queue-skip-reason");
@@ -285,14 +267,30 @@ function queueReasonProblems(sf, where) {
     return problems;
   }
   const span = spans[0];
-  const direct = directJsxExpressions(span).filter(
-    (expr) => expr.expression && norm(expr.expression, sf) === "cur.reason",
-  );
-  if (direct.length !== 1) {
+  const calls = directlyRenderedCalls(span, sf, "reasonLabel");
+  if (calls.length !== 1) {
     problems.push(
-      `${where}: data-testid="review-queue-skip-reason" 须原样直接渲染 cur.reason` +
-        `（当前 ${direct.length} 处；硬编码 / 改成 reasonLabel 映射 / 条件表达式都算回归）`,
+      `${where}: data-testid="review-queue-skip-reason" 的子树里须恰好有 1 个处于直接渲染位置的 reasonLabel(...)` +
+        `（当前 ${calls.length} 个；原样铺 cur.reason 会把 policy:field_low_confidence:0.62<0.90 这类内部码给用户看，#727 R3）`,
     );
+  } else {
+    const call = calls[0];
+    if (call.arguments.length !== 2) {
+      problems.push(
+        `${where}: reasonLabel(reason, t) 须接收 2 个实参，实际 ${call.arguments.length} 个`,
+      );
+    } else {
+      if (norm(call.arguments[0], sf) !== "cur.reason") {
+        problems.push(
+          `${where}: reasonLabel(...) 第一个实参须解析回 cur.reason，实际 ${call.arguments[0].getText(sf)}`,
+        );
+      }
+      if (norm(call.arguments[1], sf) !== "t") {
+        problems.push(
+          `${where}: reasonLabel(...) 第二个实参须是 t（翻译入口），实际 ${call.arguments[1].getText(sf)}`,
+        );
+      }
+    }
   }
   if (!guardedBy(span, sf, "cur.reason")) {
     problems.push(
@@ -734,7 +732,7 @@ test("队列条 risk 数值：挂点 queue-risk-value + 直接渲染的 riskText
   assert.deepEqual(problems, [], problems.join("\n"));
 });
 
-test("队列条跳过原因：挂点 review-queue-skip-reason + 原样直接渲染 cur.reason + 缺失守卫", () => {
+test("队列条跳过原因：挂点 review-queue-skip-reason + 直接渲染 reasonLabel(cur.reason, t) + 缺失守卫", () => {
   const problems = queueReasonProblems(
     parseTsx(QUEUE_FILE, queueSrc),
     QUEUE_FILE,
@@ -997,14 +995,18 @@ function Probe({ item, t }) {
 `;
 
 const QUEUE_PROBE = `
-function Probe({ cur }) {
+function Probe({ cur, t }) {
   return (
     <div className="queue-head">
       <span className="queue-hint">↑↓ 切换 · ⏎ 接受并前进 · I 忽略</span>
       {cur.risk !== undefined && (
         <span className="conf-badge" data-testid="queue-risk-value">{t("风险")} {riskText(cur.risk)}</span>
       )}
-      {cur.reason && <span className="queue-sub" data-testid="review-queue-skip-reason"> · {cur.reason}</span>}
+      {cur.reason && (
+        <span className="queue-sub" data-testid="review-queue-skip-reason">
+          {" · "}{reasonLabel(cur.reason, t)}
+        </span>
+      )}
     </div>
   );
 }
@@ -1169,7 +1171,7 @@ test("守卫自检：队列条风险挂点 / 数值口径变异必须变红", ()
   }
 });
 
-test("守卫自检：队列条原因删挂点 / 硬编码 / 删守卫 / 改成 reasonLabel 都必须变红", () => {
+test("守卫自检：队列条原因删挂点 / 硬编码 / 删守卫 / 绕过 reasonLabel 都必须变红", () => {
   const mutations = [
     [
       QUEUE_PROBE.replace(' data-testid="review-queue-skip-reason"', ""),
@@ -1177,8 +1179,8 @@ test("守卫自检：队列条原因删挂点 / 硬编码 / 删守卫 / 改成 r
       "删队列原因挂点",
     ],
     [
-      QUEUE_PROBE.replace(" · {cur.reason}</span>", " · 固定原因</span>"),
-      "cur.reason",
+      QUEUE_PROBE.replace("{reasonLabel(cur.reason, t)}", "{固定原因}"),
+      "reasonLabel",
       "队列原因硬编码",
     ],
     [
@@ -1187,9 +1189,15 @@ test("守卫自检：队列条原因删挂点 / 硬编码 / 删守卫 / 改成 r
       "删队列缺失原因守卫",
     ],
     [
-      QUEUE_PROBE.replace("{cur.reason}</span>", "{reasonLabel(cur.reason, t)}</span>"),
-      "cur.reason",
-      "队列原因改成映射",
+      // #727 R3 的回归形态：退回「原样铺 cur.reason」，用户会看到内部码。
+      QUEUE_PROBE.replace("{reasonLabel(cur.reason, t)}", "{cur.reason}"),
+      "reasonLabel",
+      "队列原因绕过映射",
+    ],
+    [
+      QUEUE_PROBE.replace("reasonLabel(cur.reason, t)", "reasonLabel(cur.reason)"),
+      "2 个实参",
+      "队列原因漏传 t",
     ],
   ];
   for (const [mutated, expected, label] of mutations) {

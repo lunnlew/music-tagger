@@ -34,6 +34,11 @@ test("mapped labels go through t(), never hardcoded", () => {
     reasonLabel("policy:band_degraded:0.812", prefix),
     "[en]本档抽检精度失准，已降级为建议",
   );
+  // #727 R4：逐维拦截码也必须经 t()，硬编码中文在这条断言下会红。
+  assert.equal(
+    reasonLabel("policy:field_low_confidence:0.62<0.90", prefix),
+    "[en]这一维的相似度不足，不覆盖已有值",
+  );
 });
 
 test("unknown codes and normal source labels pass through unchanged", () => {

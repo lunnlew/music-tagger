@@ -5012,6 +5012,107 @@ mod write_guard_tests {
         );
     }
 
+    /// 给用例准备「当前值非空」的标签行（覆盖才有旧值可毁）。
+    fn set_current_field(tags: &mut mt_core::TagSet, field: mt_core::Field) {
+        match field {
+            mt_core::Field::Title => tags.title = Some("旧标题".into()),
+            mt_core::Field::Artist => tags.artist = Some("旧艺术家".into()),
+            mt_core::Field::AlbumArtist => tags.album_artist = Some("旧专辑艺术家".into()),
+            mt_core::Field::Album => tags.album = Some("旧专辑".into()),
+            mt_core::Field::TrackNo => tags.track_no = Some(1),
+            mt_core::Field::DiscNo => tags.disc_no = Some(1),
+            mt_core::Field::Year => tags.year = Some(2001),
+            mt_core::Field::Genre => tags.genre = Some("旧风格".into()),
+            mt_core::Field::Composer => tags.composer = Some("旧作曲".into()),
+            mt_core::Field::Lyricist => tags.lyricist = Some("旧作词".into()),
+            mt_core::Field::Comment => tags.comment = Some("旧备注".into()),
+            mt_core::Field::Lyrics => tags.lyrics = Some("旧歌词".into()),
+            other => panic!("本用例没有为 {other:?} 准备当前值"),
+        }
+    }
+
+    /// 一条「覆盖已有值」的变更。
+    fn overwrite_of(field: mt_core::Field) -> Vec<FieldChange> {
+        vec![FieldChange {
+            field,
+            from: Some("旧值".into()),
+            to: Some("新值".into()),
+        }]
+    }
+
+    /// #727 R2（父单 #9 AC1）：逐维闸门要覆盖**七维映射表的每一项**。
+    ///
+    /// 只测 `album` 时，把 `proposal_score_key` 的 `"track_no" => "track"` 改成
+    /// `"title"` 全套仍绿 —— 覆盖会比错维度。这里逐维各给一个低分、其余维给 0.99，
+    /// 任何一条映射写错都会让那道闸放行，本用例立刻红。
+    #[test]
+    fn field_gate_covers_every_proposal_dimension() {
+        for (field, key) in [
+            (mt_core::Field::Title, "title"),
+            (mt_core::Field::Artist, "artist"),
+            (mt_core::Field::Album, "album"),
+            (mt_core::Field::TrackNo, "track"),
+            (mt_core::Field::Year, "year"),
+        ] {
+            let mut current = mt_core::TagSet::default();
+            set_current_field(&mut current, field.clone());
+            let mut scores = serde_json::Map::new();
+            for dim in ["title", "artist", "album", "track", "year"] {
+                scores.insert(dim.to_string(), serde_json::json!(0.99));
+            }
+            scores.insert(key.to_string(), serde_json::json!(0.10));
+            let (kept, skipped) = split_by_field_confidence(
+                overwrite_of(field.clone()),
+                &current,
+                crate::policy::Level::L2,
+                0.90,
+                &serde_json::Value::Object(scores),
+                &[],
+            );
+            assert!(
+                kept.is_empty(),
+                "{} 这一维只有 0.10，必须拦：{kept:?}",
+                field.key()
+            );
+            assert_eq!(skipped.len(), 1, "{} 必须留一条拦截理由", field.key());
+            assert!(
+                skipped[0].1.starts_with("policy:field_low_confidence:0.10"),
+                "{} 的理由要带这一维的分数（映射错维度就会变成别维的高分）：{}",
+                field.key(),
+                skipped[0].1
+            );
+        }
+
+        // 提案七维里**没有分数**、但可写的标签字段：退回整体置信度，不加新闸。
+        for field in [
+            mt_core::Field::AlbumArtist,
+            mt_core::Field::DiscNo,
+            mt_core::Field::Genre,
+            mt_core::Field::Composer,
+            mt_core::Field::Lyricist,
+            mt_core::Field::Comment,
+            mt_core::Field::Lyrics,
+        ] {
+            let mut current = mt_core::TagSet::default();
+            set_current_field(&mut current, field.clone());
+            let (kept, skipped) = split_by_field_confidence(
+                overwrite_of(field.clone()),
+                &current,
+                crate::policy::Level::L2,
+                0.90,
+                &serde_json::json!({ "title": 0.99 }),
+                &[],
+            );
+            assert_eq!(
+                kept.len(),
+                1,
+                "{} 没有这一维的分数 ≠ 分数为 0，不该被拦",
+                field.key()
+            );
+            assert!(skipped.is_empty());
+        }
+    }
+
     /// #9 AC1 的**生产构造**回归：批量自动接受由 `batch_accept_patch_request` 生成
     /// （请求里 `origin: None`），真正来源是调用方实参 `Some("scrape")`
     /// （`routes::scrape` 的 apply_all）。闸门若只看 `req.origin`，这条路径永远不拦 ——
