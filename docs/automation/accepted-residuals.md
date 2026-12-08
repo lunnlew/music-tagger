@@ -46,6 +46,7 @@
 | R26 | `crates/mt-server/src/routes/scrape.rs` 的 `evidence_reaches_payload_only_and_never_the_write_path` | 用 `include_str!("scrape.rs")` 读**源码文本**断言写法，违反 `testing.md` §1（测试里禁止断言源码文本 / AST 形状） | 不是本切片（#792）引入的：`origin/main` 上就有；删它要先把「evidence 只到 payload、不进写入路径」这条改成行为断言（同一批数据跑 apply，断言写盘集合里没有 evidence 字段），属独立任务 | 有人动这条用例或 `evidence` 的写入路径时，改写成行为断言后删除源码文本断言 |
 
 | R23 | `crates/mt-server/src/patches.rs` 的 `queue_for_review` 顶层 gate 码取舍（#823 判决残余 2） | 同一轮有**多个字段**被拦、且各自都已有提案时，顶层 `reason` 只取第一个命中字段的码（`gate_reason.is_none()` 守卫）。没人钉住这个取舍：把守卫改成无条件覆盖（取最后一个字段的码），#823 的两条新用例仍全绿 | 行为当下是对的（顶层码只是「这条为什么还在这儿」的代表值，字段级码在 `proposals` 里各有一条），属断言强度缺口。补它要一条「两个字段同时被拦、且都已有提案」的用例，并在用例里写明顶层该取哪个字段 | 有人改 `queue_for_review` 的 `gate_reason` 取舍，或复核页改成按字段展示 gate 原因时 |
+| R28 | `crates/mt-server/src/routes/scrape.rs` 的 `reason_of` 顶层码归属（#827 判决残余 2） | 顶层 gate 码会「活过」它描述的那个字段：部分写入时 `narrow_payload_dropping_fields` 保留顶层 `reason`（`scrape.rs:494-516`），下一轮若只有 `origin=automation` 字段被拦，`queue_for_review` 不写顶层（`patches.rs:855-904`）⇒ `reason_of` 返回上一轮的码，而它说的那个字段**已经写进库** | 这是 #827 选定的方案 A（顶层码 = 最近一次闸门命中）的**已知取舍**：顶层码不记它属于哪个字段，因此判不出「它说的那个字段是不是已经写掉了」。两种正解要么扩数据结构（给顶层码记归属字段），要么改 `narrow_payload` 的收窄口径，都属独立切片；且按 README ⓪.4「不得连续两轮都开残余单」，本轮（#827 本身就是上一轮的残余单）不开单 | 任一不设残余限流的轮次可把它提升为 issue；或有人改 `narrow_payload_dropping_fields` 的保留字段口径、或给顶层 `reason` 加「归属字段」键时，一并修掉 |
 
 ## 已决定不修的（历史）
 
