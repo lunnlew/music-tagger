@@ -131,6 +131,73 @@ pub struct GroupReport {
     pub report: Report,
 }
 
+/// 一次批量里所有影子组的**跨组**汇总（#15 AC2 / #790 验收 3）。
+///
+/// 为什么必须单独算而不能把逐首 payload 相加：报告是**按组**算、贴到组内每一首的
+/// payload 上的（同一张专辑 8 首各带一份一模一样的报告）。直接相加会把同一组
+/// 重复算 8 次，「这一批会改变多少条」就被放大成 8 倍。这里按分组键去重。
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Summary {
+    /// 参与比对的组数
+    pub groups: usize,
+    /// 参与比对的曲目数（各组 `tracks` 之和）
+    pub tracks: usize,
+    /// 会改变条数（各组 `changed` 之和；切到专辑级口径后会变的条数）
+    pub changed: usize,
+    /// 源里没配上的曲目数（各组 `unmatched` 之和）
+    pub unmatched: usize,
+}
+
+/// 从批量 items 里读出影子报告的跨组汇总。
+///
+/// 分组的键与 [`compare_groups`] 完全一致（归一后的 album + album_artist），
+/// 否则同一张专辑的简繁两种写法会被当成两组、款数翻倍。
+///
+/// 返回 `None` = 这批没有任何组的影子报告（`legacy` 档、平铺库、或没拿到源曲目表）。
+/// 调用方据此**不加**这个键 —— `legacy` 档的响应体形状因此完全不变。
+pub fn summarize_payloads(items: &[serde_json::Value]) -> Option<Summary> {
+    let mut seen: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
+    let mut out = Summary {
+        groups: 0,
+        tracks: 0,
+        changed: 0,
+        unmatched: 0,
+    };
+    for item in items {
+        let Some(report) = item.get("album_shadow") else {
+            continue;
+        };
+        let field = |k: &str| {
+            report
+                .get(k)
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+        };
+        let key = (
+            mt_core::search::normalized(field("album")),
+            mt_core::search::normalized(field("album_artist")),
+        );
+        if !seen.insert(key) {
+            // 同一组的另一首：报告是同一份，跳过（否则组数与款数都会被放大）
+            continue;
+        }
+        let count = |k: &str| {
+            report
+                .get(k)
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0) as usize
+        };
+        out.groups += 1;
+        out.tracks += count("tracks");
+        out.changed += count("changed");
+        out.unmatched += count("unmatched");
+    }
+    if out.groups == 0 {
+        return None;
+    }
+    Some(out)
+}
+
 /// 「有专辑结构」的判定口径（#621 选项 1 定下的那条）。
 ///
 /// 同一 album + album_artist、track_no 非空（且 >0）、**≥2 首**。平铺库（没有专辑名、
@@ -440,6 +507,74 @@ mod tests {
             assert_eq!(g.report.album_artist, artist, "组报告必须带本组艺人");
             assert_eq!(g.report.tracks, 2, "每组只算自己的两首");
         }
+    }
+
+    fn shadow_payload(
+        album: &str,
+        artist: &str,
+        tracks: u64,
+        changed: u64,
+        unmatched: u64,
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "album": album,
+            "album_artist": artist,
+            "tracks": tracks,
+            "paired": tracks - unmatched,
+            "moved": changed - unmatched,
+            "unmatched": unmatched,
+            "changed": changed,
+            "samples": [],
+        })
+    }
+
+    /// #802 / #15 AC2：跨组汇总必须**按组去重**。
+    ///
+    /// 同一张专辑 3 首各带一份同样的报告（生产路径就是这么贴的），汇总仍算 1 组；
+    /// 变异（删掉 `seen` 去重、改成逐首相加）下 `groups=3`、`changed=9`，本用例红。
+    #[test]
+    fn summary_counts_each_group_once_even_when_pasted_on_every_track() {
+        let items = vec![
+            serde_json::json!({"track_id": 1, "album_shadow": shadow_payload("叶惠美", "周杰伦", 4, 3, 1)}),
+            serde_json::json!({"track_id": 2, "album_shadow": shadow_payload("叶惠美", "周杰伦", 4, 3, 1)}),
+            serde_json::json!({"track_id": 3, "album_shadow": shadow_payload("叶惠美", "周杰伦", 4, 3, 1)}),
+            // 另一张专辑：2 首、1 条会变、0 未匹配
+            serde_json::json!({"track_id": 4, "album_shadow": shadow_payload("七里香", "周杰伦", 2, 1, 0)}),
+            // 没有 album_shadow 的项（平铺库 / legacy 档）必须被忽略
+            serde_json::json!({"track_id": 9, "proposals": []}),
+        ];
+        let s = summarize_payloads(&items).expect("有两个组必须给出汇总");
+        assert_eq!(s.groups, 2, "三首同组只算一组：{s:?}");
+        assert_eq!(s.tracks, 6);
+        assert_eq!(s.changed, 4, "同组的 changed 不得被乘 3：{s:?}");
+        assert_eq!(s.unmatched, 1, "只有第一组有 1 条未匹配：{s:?}");
+    }
+
+    /// #802：分组键含 `album_artist`（与 `compare_groups` 同一口径）。
+    ///
+    /// 同名不同艺人的两张专辑必须算两组，否则款数会被并成一组。
+    #[test]
+    fn summary_keeps_same_album_with_distinct_artists_apart() {
+        let items = vec![
+            serde_json::json!({"track_id": 1, "album_shadow": shadow_payload("叶惠美", "周杰伦", 3, 3, 0)}),
+            serde_json::json!({"track_id": 2, "album_shadow": shadow_payload("叶惠美", "费玉清", 2, 1, 1)}),
+        ];
+        let s = summarize_payloads(&items).expect("两张专辑两个组");
+        assert_eq!(s.groups, 2, "同名但艺人不同不得并成一组：{s:?}");
+        assert_eq!(s.tracks, 5);
+        assert_eq!(s.changed, 4);
+        assert_eq!(s.unmatched, 1);
+    }
+
+    /// #802：没有任何组的报告 ⇒ `None`（`legacy` 档不加这个键的前提）。
+    #[test]
+    fn summary_is_absent_without_any_group_report() {
+        assert!(summarize_payloads(&[]).is_none());
+        let flat = vec![
+            serde_json::json!({"track_id": 1, "proposals": []}),
+            serde_json::json!({"track_id": 2, "ok": false, "error": true}),
+        ];
+        assert!(summarize_payloads(&flat).is_none(), "没有组就不该有汇总");
     }
 
     /// #777 R1：组内**只要有一首**没轨号，整组就不出报告（口径是「全部有轨号」）。
