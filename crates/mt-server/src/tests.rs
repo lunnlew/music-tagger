@@ -4060,13 +4060,26 @@ async fn track_detail_reports_position_and_next_beyond_first_page() {
     assert_eq!(body["pos"]["next"], 602);
 
     // 默认顺序的最后一首（601 阿Z）：显式 null，界面据此禁用「下一首」。
+    // 用 `get("next") == Some(Null)` 而不是 `body["pos"]["next"] == Null`：
+    // serde_json 对**缺字段**与**显式 null** 都返回 Null，后者分不清两种服务端形态。
     let body = get("/api/tracks/601".into()).await;
-    assert_eq!(body["pos"]["next"], serde_json::Value::Null);
+    let pos = body["pos"]
+        .as_object()
+        .expect("pos 必须是对象（最后一首也要能定位）");
+    assert_eq!(
+        pos.get("next"),
+        Some(&serde_json::Value::Null),
+        "最后一首必须显式返回 next:null，不能省掉字段"
+    );
 
     // 另一库的唯一一首：next 为 null（不跨库）
     let body = get("/api/tracks/1001".into()).await;
     assert_eq!(body["pos"]["total"], 1);
-    assert_eq!(body["pos"]["next"], serde_json::Value::Null);
+    assert_eq!(
+        body["pos"].as_object().and_then(|p| p.get("next")),
+        Some(&serde_json::Value::Null),
+        "另一库的唯一一首也要显式 next:null（不跨库接别人的曲目）"
+    );
 
     let _ = std::fs::remove_dir_all(d);
 }
