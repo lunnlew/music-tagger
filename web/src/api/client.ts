@@ -1298,6 +1298,11 @@ export interface ScrapeProposalItem {
   field_confidence?: Record<string, number | null> | null;
   /** 风险分（越大越该先看）：低置信 + 覆盖已有值 + 文本源 = 更危险 */
   risk?: number;
+  /**
+   * 这条建议最后一次产出的时间（#842）：epoch 秒，与「已处理」页签的 `resolved_at`
+   * 同一口径。曲目详情页的「识别时间」用它显示；旧后端缺这个字段 → 界面继续显示 `—`。
+   */
+  updated_at?: number | null;
   /** 优先级标签 P0（最急）… P3 */
   priority?: string;
   /** 同专辑同歌手的多首共享一个稳定键；复核页据此分组（空值表示无专辑可聚） */
