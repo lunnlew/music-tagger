@@ -923,6 +923,13 @@ function ReviewRow({
                   {" · "}{t("风险")} {riskText(item.risk)}
                 </span>
               )}
+              {/* #850（用户故事 17）：第一名比第二名强多少要看得见。
+                  旧 payload 没有 margin ⇒ 不渲染，不留占位。 */}
+              {typeof item.margin === "number" && (
+                <span className="rv-margin num" data-testid="rv-margin-value">
+                  {" · "}{t("分差")} {item.margin.toFixed(2)}
+                </span>
+              )}
               {item.reason && (
                 <span className="rv-reason" data-testid="rv-skip-reason"> · {reasonLabel(item.reason, t)}</span>
               )}

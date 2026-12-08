@@ -1807,6 +1807,7 @@ Object.assign(EN, {
   "已接受 {n} 项，{m} 项失败，建议已保留": "Accepted {n} item(s); {m} failed, proposals kept",
   "{n} 首": "{n} track(s)",
   "风险": "risk",
+  "分差": "gap",
   "上一条": "previous",
   "复核操作": "Review actions",
   "曲库操作": "Library actions",
