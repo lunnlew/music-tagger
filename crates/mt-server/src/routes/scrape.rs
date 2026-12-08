@@ -1769,9 +1769,22 @@ pub(crate) fn proposal_status(payload: &serde_json::Value) -> &'static str {
 }
 
 /// 把专辑级建议补到逐曲结果里：同字段已被曲目路径覆盖的不重复添加。
-fn merge_album_extra(out: &mut ProposeOutcome, extra: Vec<musicbrainz::Proposal>) {
+///
+/// `takeover` 里的字段是例外（#812 `v2` 档的 `artist` / `album`）：专辑级对齐
+/// 结论**接管**这些字段 —— 专辑级给了值就替换逐曲候选，没给就**保留**逐曲的
+/// （不因为接管而把逐曲已经有的建议删掉）。
+fn merge_album_extra(
+    out: &mut ProposeOutcome,
+    extra: Vec<musicbrainz::Proposal>,
+    takeover: &[&str],
+) {
     if extra.is_empty() {
         return;
+    }
+    for field in takeover {
+        if extra.iter().any(|p| p.field == *field) {
+            out.proposals.retain(|p| p.field != *field);
+        }
     }
     let have: std::collections::HashSet<String> =
         out.proposals.iter().map(|p| p.field.clone()).collect();
@@ -2012,7 +2025,13 @@ fn batch_merge_items(
             AlbumAlignment::Off
         };
         let extra = album_proposals_from_sources(&src, &ctx, alignment);
-        merge_album_extra(&mut out, extra);
+        // #812：`v2` 档且这首有对齐结论时，`artist` / `album` 由对齐结论接管 ——
+        // 逐曲候选（含逐曲置信度闸）不再占这两个字段。
+        let takeover: &[&str] = match alignment {
+            AlbumAlignment::On(Some(_)) => &["artist", "album"],
+            AlbumAlignment::On(None) | AlbumAlignment::Off => &[],
+        };
+        merge_album_extra(&mut out, extra, takeover);
         let mut v = out.to_payload();
         v["track_id"] = serde_json::json!(id);
         items[slot] = v;
@@ -2037,7 +2056,19 @@ fn album_shadow_entry(
     track_id: i64,
     src: &AlbumSources,
 ) -> Option<album_shadow::Entry> {
-    let titles = src.dg.as_ref().map(|dg| dg.track_titles.clone())?;
+    let dg = src.dg.as_ref()?;
+    // #812：源曲目表每一行带上**同一次**源查询给出的发行字段（不另起一次查询）。
+    // 逐曲艺术家尚未接入 ⇒ 同一张专辑的每一行目前是同一份值；结构不变，
+    // 逐曲艺术家接入后这里改成逐行取值即可。
+    let source_tracks: Vec<album_shadow::SourceTrack> = dg
+        .track_titles
+        .iter()
+        .map(|title| album_shadow::SourceTrack {
+            title: title.clone(),
+            artist: dg.artist.clone(),
+            album: Some(dg.album.clone()),
+        })
+        .collect();
     let (album, album_artist): (String, String) = conn
         .query_row(
             "SELECT COALESCE(album, ''), COALESCE(NULLIF(album_artist, ''), artist, '')
@@ -2055,7 +2086,7 @@ fn album_shadow_entry(
         album,
         album_artist,
         local: album_shadow::LocalTrack { track_id, meta },
-        source_titles: titles,
+        source_tracks,
     })
 }
 
@@ -2122,7 +2153,7 @@ pub(crate) fn propose_one_typed(
     log_propose_complete(&out, track_id);
     // 专辑级字段（album/year/artist）与曲目无关：一次发行查询服务整张专辑，
     // 结果缓存 30 天。这里只补充曲目级路径没能给出的字段。
-    merge_album_extra(&mut out, album_level_proposals(conn, track_id));
+    merge_album_extra(&mut out, album_level_proposals(conn, track_id), &[]);
     Ok(out)
 }
 
@@ -2494,6 +2525,10 @@ enum AlbumAlignment<'a> {
 ///
 /// `alignment` 只在 `v2` 档是 `On`（#810）：那时曲名 / 曲序取专辑级对齐给出的结论；
 /// `Off` 时与 `legacy`/`shadow` 完全一样（曲序靠「标题在源曲目表里唯一命中」反推）。
+///
+/// #812：`v2` 档的对齐结论还接管 `artist` / `album`（专辑级事实优先于逐曲候选），
+/// 所以它排在多源合并的**第一位**：同字段的其它来源值进 `alternatives`（证据），
+/// 顶层取对齐结论。`legacy` / `shadow` 档 `align_props` 为空，形状与行为不变。
 fn album_proposals_from_sources(
     sources: &AlbumSources,
     ctx: &TrackCtx,
@@ -2512,6 +2547,17 @@ fn album_proposals_from_sources(
     let Some(album) = album.as_deref().filter(|a| !a.trim().is_empty()) else {
         return Vec::new();
     };
+    let align_props = match alignment {
+        AlbumAlignment::On(Some(a)) => alignment_proposals(
+            a,
+            title.as_deref(),
+            *track_no,
+            artist.as_deref(),
+            Some(album),
+        ),
+        // `v2` 档但这首没配上：不知道该对到哪一首，**不猜**（也不退回标题口径）。
+        AlbumAlignment::On(None) | AlbumAlignment::Off => Vec::new(),
+    };
     let mb_props = match &sources.mb {
         Some(info) => albumsource::proposals(info, Some(album), artist.as_deref(), *year),
         None => Vec::new(),
@@ -2526,11 +2572,8 @@ fn album_proposals_from_sources(
                 *track_total,
             ));
             match alignment {
-                AlbumAlignment::On(Some(a)) => {
-                    props.extend(alignment_proposals(a, title.as_deref(), *track_no));
-                }
-                // v2 档但这首没配上：不知道该对到哪一首，**不猜**（也不退回标题口径）。
-                AlbumAlignment::On(None) => {}
+                // 对齐建议已单独前置在 `align_props`。
+                AlbumAlignment::On(Some(_)) | AlbumAlignment::On(None) => {}
                 AlbumAlignment::Off => {
                     if let Some(p) =
                         discogssource::track_no_proposal(di, title.as_deref(), *track_no)
@@ -2543,19 +2586,26 @@ fn album_proposals_from_sources(
         }
         None => Vec::new(),
     };
-    merge_by_field(mb_props, dg_props)
+    merge_by_field(align_props, merge_by_field(mb_props, dg_props))
 }
 
-/// `v2` 档（#810）：把专辑级对齐的结论翻译成曲名 / 曲序建议。
+/// `v2` 档（#810 / #812）：把专辑级对齐的结论翻译成曲名 / 曲序 / 艺术家 / 专辑名建议。
 ///
 /// 与逐曲路径的差别不只是「算得更准」，而是**有的库它才给得出**：逐曲路径要求
 /// 「本地曲名在源曲目表里唯一命中」才敢给曲序，本地曲名是占位符（`Track01`）或带
 /// 后缀时直接给不出；专辑级对齐按整组唯一分配、曲名只是其中一个维度，所以这类库
 /// 也能给出结论。
+///
+/// #812：艺术家 / 专辑名取**对齐到的那一行**的源字段（与曲名同一行，不另起查询）。
+/// 「值没变就不给」与曲名同一口径（归一后比较）。两处安全阀沿用既有规矩：
+/// 艺术家不给「信息变少」的建议（`周杰伦 袁咏琳` → `周杰伦`），
+/// 专辑名在本地可用时以本地为准（现场/合辑/自建整理目录的目录名就是权威）。
 fn alignment_proposals(
     aligned: &album_shadow::Alignment,
     current_title: Option<&str>,
     current_track_no: Option<i32>,
+    current_artist: Option<&str>,
+    current_album: Option<&str>,
 ) -> Vec<musicbrainz::Proposal> {
     let mut out = Vec::new();
     let want_title = aligned.source_title.trim();
@@ -2579,6 +2629,56 @@ fn alignment_proposals(
             field: "track_no".to_string(),
             from: current_track_no.map(|n| n.to_string()),
             to: aligned.source_track_no.to_string(),
+            source: "discogs".to_string(),
+            alternatives: Vec::new(),
+        });
+    }
+    // #812：艺术家（对齐到的那一行的源字段）。
+    if let Some(want) = aligned
+        .source_artist
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let differs = current_artist
+            .map(|c| mt_core::search::normalized(c) != mt_core::search::normalized(want))
+            .unwrap_or(true);
+        // 「信息变少」不作为建议：`周杰伦 袁咏琳` → `周杰伦` 会抹掉合作者。
+        let loses_info = current_artist
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .is_some_and(|c| {
+                crate::qqsource::same_artist(c, want) && crate::qqsource::loses_artist_info(c, want)
+            });
+        if differs && !loses_info {
+            out.push(musicbrainz::Proposal {
+                script_only: false,
+                field: "artist".to_string(),
+                from: current_artist.map(|a| a.to_string()),
+                to: want.to_string(),
+                source: "discogs".to_string(),
+                alternatives: Vec::new(),
+            });
+        }
+    }
+    // #812：专辑名（对齐到的那一行的源字段）。
+    if let Some(want) = aligned
+        .source_album
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && current_album
+            .map(|c| mt_core::search::normalized(c) != mt_core::search::normalized(want))
+            .unwrap_or(true)
+        // 本地专辑名可用时以它为准：现场/合辑/自建整理目录的专辑名就是权威，
+        // 源的录音室专辑盖上去会打乱分组（实测 18 条专辑建议全错）。
+        && crate::qqsource::album_needs_source(current_album)
+    {
+        out.push(musicbrainz::Proposal {
+            script_only: false,
+            field: "album".to_string(),
+            from: current_album.map(|a| a.to_string()),
+            to: want.to_string(),
             source: "discogs".to_string(),
             alternatives: Vec::new(),
         });
@@ -8333,7 +8433,18 @@ mod tests {
                     },
                 },
                 // 源顺序反过来 ⇒ 两首都算「会变」。
-                source_titles: vec!["曲2".to_string(), "曲1".to_string()],
+                source_tracks: vec![
+                    album_shadow::SourceTrack {
+                        title: "曲2".to_string(),
+                        artist: None,
+                        album: None,
+                    },
+                    album_shadow::SourceTrack {
+                        title: "曲1".to_string(),
+                        artist: None,
+                        album: None,
+                    },
+                ],
             })
             .collect();
 
@@ -8450,6 +8561,140 @@ mod tests {
         }
     }
 
+    /// #812：`v2` 档下 `artist` / `album` 建议取**对齐位置**的源字段。
+    ///
+    /// 逐曲候选（"逐曲歌手"）本来占着 `artist` 字段：`v2` 档的专辑级对齐结论
+    /// **接管**它 —— 用户看到的是同一张专辑的发行艺术家（"周杰伦"），而不是
+    /// 逐曲匹配挑出来的那一个。
+    ///
+    /// 变异（去掉 `takeover`，或把对齐结论排到多源合并之后）下 `artist` 仍是
+    /// "逐曲歌手"、且没有 `album` 建议：本用例红。
+    #[test]
+    fn batch_v2_takes_over_artist_and_album_from_album_alignment() {
+        let conn = album_shadow_fixture_db("v2");
+        // 本地专辑名不可用（杂项目录）⇒ 源专辑名才值得采用；
+        // 本地艺术家与源发行艺术家不同 ⇒ 逐曲候选与对齐结论会打架。
+        conn.execute("UPDATE tag SET album = '未分类', artist = '本地歌手'", [])
+            .unwrap();
+        let ids = vec![1i64, 2, 3, 4];
+        let items = batch_propose_with(
+            &conn,
+            &ids,
+            0.85,
+            |_c, ok| {
+                ok.iter()
+                    .map(|_| discogs_with_titles(&["曲1", "曲2", "曲3"]))
+                    .collect()
+            },
+            per_track_artist_outcome,
+        );
+        for (i, id) in ids.iter().enumerate() {
+            let props = items[i]["proposals"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            if *id == 4 {
+                // 平铺库（无专辑结构）：任何档位都不得按对齐给出结论。
+                assert!(
+                    props.iter().all(|p| p["field"] != "album"),
+                    "平铺库不得按对齐给出 album 建议：{:?}",
+                    items[i]
+                );
+                assert_eq!(
+                    props
+                        .iter()
+                        .find(|p| p["field"] == "artist")
+                        .and_then(|p| p["to"].as_str()),
+                    Some("逐曲歌手"),
+                    "平铺库没有对齐结论，逐曲候选必须原样保留：{:?}",
+                    items[i]
+                );
+                continue;
+            }
+            let artist = props
+                .iter()
+                .find(|p| p["field"] == "artist")
+                .unwrap_or_else(|| panic!("第 {id} 首必须得到 artist 建议：{:?}", items[i]));
+            assert_eq!(
+                artist["to"], "周杰伦",
+                "artist 必须取对齐位置的源字段（第 {id} 首）：{:?}",
+                items[i]
+            );
+            let album = props
+                .iter()
+                .find(|p| p["field"] == "album")
+                .unwrap_or_else(|| panic!("第 {id} 首必须得到 album 建议：{:?}", items[i]));
+            assert_eq!(
+                album["to"], "叶惠美",
+                "album 必须取对齐位置的源字段（第 {id} 首）：{:?}",
+                items[i]
+            );
+        }
+    }
+
+    /// #812：`legacy` 档下**不得**出现对齐口径的 `artist` / `album` 建议 ——
+    /// 逐曲候选照旧占着 `artist`，专辑名也不按对齐结论给。
+    ///
+    /// 变异（把 `takeover` 对所有档位都打开）下 `artist` 变成 "周杰伦"、
+    /// 多出 `album` 建议：本用例红。
+    #[test]
+    fn batch_legacy_does_not_take_over_artist_and_album_from_album_alignment() {
+        let conn = album_shadow_fixture_db("legacy");
+        conn.execute("UPDATE tag SET album = '未分类', artist = '本地歌手'", [])
+            .unwrap();
+        let ids = vec![1i64, 2, 3];
+        let items = batch_propose_with(
+            &conn,
+            &ids,
+            0.85,
+            |_c, ok| {
+                ok.iter()
+                    .map(|_| discogs_with_titles(&["曲1", "曲2", "曲3"]))
+                    .collect()
+            },
+            per_track_artist_outcome,
+        );
+        for (i, id) in ids.iter().enumerate() {
+            let props = items[i]["proposals"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            let artist = props
+                .iter()
+                .find(|p| p["field"] == "artist")
+                .unwrap_or_else(|| panic!("第 {id} 首必须保留逐曲的 artist 建议：{:?}", items[i]));
+            assert_eq!(
+                artist["to"], "逐曲歌手",
+                "legacy 档不得用对齐结论接管逐曲候选（第 {id} 首）：{:?}",
+                items[i]
+            );
+            assert!(
+                props.iter().all(|p| p["field"] != "album"),
+                "legacy 档不得按对齐给出 album 建议（第 {id} 首）：{:?}",
+                items[i]
+            );
+        }
+    }
+
+    /// 逐曲路径给出的**错**艺术家建议：用来钉住 #812 的「接管」语义
+    /// （`v2` 档由对齐结论接管它，`legacy` 档保留它）。
+    fn per_track_artist_outcome(
+        _conn: &rusqlite::Connection,
+        _id: i64,
+        _min: f64,
+    ) -> Result<ProposeOutcome, String> {
+        let mut out = ok_outcome(0.9);
+        out.proposals.push(musicbrainz::Proposal {
+            script_only: false,
+            field: "artist".to_string(),
+            from: Some("本地歌手".to_string()),
+            to: "逐曲歌手".to_string(),
+            source: "qq".to_string(),
+            alternatives: Vec::new(),
+        });
+        Ok(out)
+    }
+
     /// #810（验证回合阻塞项）：`v2` 档下**没配上**的曲目不得产生曲序结论，也不得退回
     /// 旧的「标题唯一命中」口径 —— 否则它会与已配上的那首撞同一个序号（用户确认后
     /// 写盘就是重复序号）。
@@ -8563,8 +8808,10 @@ mod tests {
         let shifted = album_shadow::Alignment {
             source_track_no: 3,
             source_title: "曲1".into(),
+            source_artist: None,
+            source_album: None,
         };
-        let props = alignment_proposals(&shifted, Some("Track01"), Some(1));
+        let props = alignment_proposals(&shifted, Some("Track01"), Some(1), None, None);
         let title = props
             .iter()
             .find(|p| p.field == "title")
@@ -8589,10 +8836,92 @@ mod tests {
         let same = album_shadow::Alignment {
             source_track_no: 1,
             source_title: "曲1".into(),
+            source_artist: None,
+            source_album: None,
         };
         assert!(
-            alignment_proposals(&same, Some("曲1"), Some(1)).is_empty(),
+            alignment_proposals(&same, Some("曲1"), Some(1), None, None).is_empty(),
             "值与本地相同时不产生建议"
+        );
+    }
+
+    /// #812：艺术家 / 专辑名的翻译规则 —— **变了才给**（与曲名同一口径）。
+    ///
+    /// 变异（艺术家分支恒不产出，或相同值也产出）下本用例红。
+    #[test]
+    fn alignment_proposals_give_artist_and_album_only_when_values_differ() {
+        let aligned = album_shadow::Alignment {
+            source_track_no: 1,
+            source_title: "曲1".into(),
+            source_artist: Some("周杰伦".into()),
+            source_album: Some("叶惠美".into()),
+        };
+        let props = alignment_proposals(
+            &aligned,
+            Some("曲1"),
+            Some(1),
+            Some("本地歌手"),
+            Some("未分类"),
+        );
+        let artist = props
+            .iter()
+            .find(|p| p.field == "artist")
+            .unwrap_or_else(|| panic!("艺术家变了必须给建议：{props:?}"));
+        assert_eq!(artist.to, "周杰伦");
+        assert_eq!(artist.from.as_deref(), Some("本地歌手"));
+        let album = props
+            .iter()
+            .find(|p| p.field == "album")
+            .unwrap_or_else(|| panic!("专辑名变了必须给建议：{props:?}"));
+        assert_eq!(album.to, "叶惠美");
+        assert_eq!(album.from.as_deref(), Some("未分类"));
+
+        // 值与本地相同 ⇒ 不产生建议（与曲名同一口径）。
+        let same = alignment_proposals(
+            &aligned,
+            Some("曲1"),
+            Some(1),
+            Some("周杰伦"),
+            Some("叶惠美"),
+        );
+        assert!(same.is_empty(), "值与本地相同时不产生建议：{same:?}");
+    }
+
+    /// #812：本地专辑名可用时**不**按对齐结论改专辑名 ——
+    /// 现场/合辑/自建整理目录的目录名就是权威（`album_needs_source` 这条规矩）。
+    ///
+    /// 变异（去掉 `album_needs_source` 这道闸）下本用例红。
+    #[test]
+    fn alignment_proposals_keep_local_album_when_it_is_usable() {
+        let aligned = album_shadow::Alignment {
+            source_track_no: 1,
+            source_title: "曲1".into(),
+            source_artist: None,
+            source_album: Some("十二新作".into()),
+        };
+        let props = alignment_proposals(&aligned, Some("曲1"), Some(1), None, Some("魔天伦演唱会"));
+        assert!(
+            props.iter().all(|p| p.field != "album"),
+            "本地专辑名可用时不得按对齐改专辑名：{props:?}"
+        );
+    }
+
+    /// #812：不给「信息变少」的建议 —— `周杰伦 袁咏琳` → `周杰伦` 会抹掉合作者。
+    ///
+    /// 变异（去掉 `loses_artist_info` 这道闸）下本用例红。
+    #[test]
+    fn alignment_proposals_do_not_lose_artist_info() {
+        let aligned = album_shadow::Alignment {
+            source_track_no: 1,
+            source_title: "曲1".into(),
+            source_artist: Some("周杰伦".into()),
+            source_album: None,
+        };
+        let props =
+            alignment_proposals(&aligned, Some("曲1"), Some(1), Some("周杰伦 袁咏琳"), None);
+        assert!(
+            props.iter().all(|p| p.field != "artist"),
+            "信息变少不得作为建议：{props:?}"
         );
     }
 
