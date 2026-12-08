@@ -42,8 +42,9 @@ const item = (trackId: number, margin?: number | null): QueueItem => ({
 test("[OL-13:review-margin-inline] 待确认行显示候选分差（两位小数）；null/旧 payload 不显示", async ({
   page,
 }) => {
-  // 911：正常分差（0.12 ⇒ 两位小数原样）；912：null；913：旧 payload 没有 margin 键
-  const items = [item(911, 0.12), item(912, null), item(913)];
+  // 911：正常分差（0.12 ⇒ 两位小数原样）；914：同分（margin=0 是合法数值，不能当「没有分差」）；
+  // 912：null；913：旧 payload 没有 margin 键
+  const items = [item(911, 0.12), item(914, 0), item(912, null), item(913)];
   await page.route("**/api/scrape/proposals*", (route) =>
     route.fulfill({
       status: 200,
@@ -56,9 +57,13 @@ test("[OL-13:review-margin-inline] 待确认行显示候选分差（两位小数
   await expectShell(page);
   await expect(tid(page, "review-row-911")).toBeVisible();
 
-  await expect(tid(page, "review-row-911")).toContainText("分差 0.12");
-  // 挂点挂在行内（抽屉不打开也能看见），且只在这一行出现一次
-  await expect(tid(page, "rv-margin-value")).toHaveCount(1);
+  const badge = tid(page, "review-row-911").getByTestId("rv-margin-value");
+  // 整段文本，不留子串余地：toContainText("分差 0.12") 连 "分差 0.120" 也会绿。
+  await expect(badge).toHaveText(" · 分差 0.12");
+  // 挂点挂在行内（抽屉不打开也能看见）：有值的两行各一个，null / 缺键的行没有
+  await expect(tid(page, "rv-margin-value")).toHaveCount(2);
+  // margin=0（同分）是合法数值 ⇒ 必须显示 0.00，不能把它当「没有分差」吞掉
+  await expect(tid(page, "review-row-914")).toContainText("分差 0.00");
 
   // 不知道分差时不渲染：既没有占位，也没有空徽标
   await expect(tid(page, "review-row-912")).not.toContainText("分差");
