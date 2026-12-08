@@ -134,7 +134,11 @@ export function DuplicatesPage() {
       void qc.invalidateQueries({ queryKey: ["library-counts"] });
       setMsg(
         keys
-          ? t("已恢复这一组，它重新出现在重复列表里。", lang)
+          ? // 按后端真正删掉的条数说话：老偏好键可能指向已删掉的曲目，
+            // `removed=1` 但那一组不会回到列表——不能说「它重新出现了」。
+            r.removed > 0
+            ? t("已恢复这一组。", lang)
+            : t("这一组已经不在忽略清单里了（可能已恢复过）。", lang)
           : t("已恢复 {n} 组，重复列表已重新出现。", { n: String(r.removed) }, lang),
       );
     } catch (e) {

@@ -1973,7 +1973,8 @@ Object.assign(EN, {
   "恢复这一组": "Restore this group",
   "恢复全部已忽略的组": "Restore every ignored group",
   "会把全部 {n} 组一次性恢复，它们会重新出现在重复列表里。只动展示偏好，不碰文件与曲目。": "All {n} groups will be restored at once and reappear in the duplicate list. This only changes a display preference; files and tracks are untouched.",
-  "已恢复这一组，它重新出现在重复列表里。": "That group is restored and reappears in the duplicate list.",
+  "已恢复这一组。": "That group is restored.",
+  "这一组已经不在忽略清单里了（可能已恢复过）。": "This group is no longer in the ignored list (it may already have been restored).",
   "{kind} · {n} 首": "{kind} · {n} tracks",
   "标过「不重复」的组不再出现在列表里；恢复后它们会重新出现。":
     "Groups marked as not duplicated are hidden from the list; restoring makes them appear again.",

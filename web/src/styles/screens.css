@@ -1126,6 +1126,22 @@
 }
 .dup-search { flex: 1 1 220px; min-width: 160px; }
 .dup-kind-note { flex: none; }
+/* #573 第 3 项：被忽略的组逐行列出（只显示档位与几首），每组一个「恢复这一组」。
+   没有这条规则时 <ul> 用浏览器默认圆点与缩进，挤在 side-note 里既难读也对不齐。 */
+.dup-ignored-list {
+  list-style: none;
+  margin: 6px 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.dup-ignored-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+}
 .dup-body {
   flex: 1 1 auto;
   min-height: 0;
