@@ -1,0 +1,643 @@
+{
+ "measuredAt": "2026-12-08T04:44:16.816Z",
+ "verdicts": {
+  "newCorrect": 1,
+  "newWrong": 0,
+  "unchangedBothOk": 28,
+  "unchangedBothMiss": 6
+ },
+ "top1Correct": {
+  "theaudiodb": 29,
+  "musicbrainz": 42,
+  "itunes": 24
+ },
+ "anyHit": {
+  "theaudiodb": 29,
+  "musicbrainz": 45,
+  "itunes": 50
+ },
+ "strata": {
+  "intl/common": 12,
+  "intl/obscure": 13,
+  "zh/common": 13,
+  "zh/obscure": 12
+ },
+ "albumStructure": {
+  "withAlbum": 46,
+  "noAlbum": 4
+ },
+ "fieldCompletenessOnMatched": {
+  "theaudiodb": {
+   "matched": 29,
+   "album": 29,
+   "year": 0,
+   "cover": 29,
+   "duration": 29
+  },
+  "itunes": {
+   "matched": 24,
+   "album": 24,
+   "year": 24,
+   "cover": 24,
+   "duration": 24
+  },
+  "musicbrainz": {
+   "matched": 42,
+   "album": 40,
+   "year": 29,
+   "cover": 0,
+   "duration": 39
+  }
+ },
+ "latencyMs": {
+  "theaudiodb": {
+   "p50": 853,
+   "p95": 2047,
+   "max": 2132
+  },
+  "musicbrainz": {
+   "p50": 280,
+   "p95": 1245,
+   "max": 2809
+  },
+  "itunes": {
+   "p50": 461,
+   "p95": 700,
+   "max": 886
+  }
+ },
+ "errors": {
+  "theaudiodb": [],
+  "musicbrainz": [
+   "Queen - Bohemian Rhapsody: HTTP 503",
+   "陈奕迅 - 浮夸: HTTP 503",
+   "林俊杰 - 江南: HTTP 503",
+   "郭顶 - 水星记: HTTP 503",
+   "宋冬野 - 董小姐: HTTP 503"
+  ],
+  "itunes": []
+ },
+ "rows": [
+  [
+   "intl",
+   "common",
+   "Coldplay",
+   "Yellow",
+   "Parachutes",
+   "ok",
+   "ok",
+   "ok",
+   "unchanged-both-ok"
+  ],
+  [
+   "intl",
+   "common",
+   "Adele",
+   "Rolling in the Deep",
+   "21",
+   "ok",
+   "ok",
+   "ok",
+   "unchanged-both-ok"
+  ],
+  [
+   "intl",
+   "common",
+   "Ed Sheeran",
+   "Shape of You",
+   "Divide",
+   "ok",
+   "ok",
+   "ok",
+   "unchanged-both-ok"
+  ],
+  [
+   "intl",
+   "common",
+   "Michael Jackson",
+   "Billie Jean",
+   "Thriller",
+   "ok",
+   "ok",
+   "ok",
+   "unchanged-both-ok"
+  ],
+  [
+   "intl",
+   "common",
+   "Queen",
+   "Bohemian Rhapsody",
+   "A Night at the Opera",
+   "ok",
+   "miss",
+   "ok",
+   "unchanged-both-ok"
+  ],
+  [
+   "intl",
+   "common",
+   "Nirvana",
+   "Smells Like Teen Spirit",
+   "Nevermind",
+   "ok",
+   "ok",
+   "ok",
+   "unchanged-both-ok"
+  ],
+  [
+   "intl",
+   "common",
+   "Radiohead",
+   "Creep",
+   "Pablo Honey",
+   "ok",
+   "ok",
+   "wrong",
+   "unchanged-both-ok"
+  ],
+  [
+   "intl",
+   "common",
+   "Bruno Mars",
+   "Just the Way You Are",
+   "Doo-Wops & Hooligans",
+   "ok",
+   "ok",
+   "ok",
+   "unchanged-both-ok"
+  ],
+  [
+   "intl",
+   "common",
+   "Billie Eilish",
+   "bad guy",
+   "When We All Fall Asleep, Where Do We Go?",
+   "ok",
+   "ok",
+   "ok",
+   "unchanged-both-ok"
+  ],
+  [
+   "intl",
+   "common",
+   "Daft Punk",
+   "Get Lucky",
+   "Random Access Memories",
+   "ok",
+   "ok",
+   "ok",
+   "unchanged-both-ok"
+  ],
+  [
+   "intl",
+   "common",
+   "The Weeknd",
+   "Blinding Lights",
+   "After Hours",
+   "ok",
+   "ok",
+   "ok",
+   "unchanged-both-ok"
+  ],
+  [
+   "intl",
+   "common",
+   "Luis Fonsi",
+   "Despacito",
+   "",
+   "ok",
+   "ok",
+   "ok",
+   "unchanged-both-ok"
+  ],
+  [
+   "intl",
+   "obscure",
+   "Nick Drake",
+   "Pink Moon",
+   "Pink Moon",
+   "ok",
+   "ok",
+   "ok",
+   "unchanged-both-ok"
+  ],
+  [
+   "intl",
+   "obscure",
+   "Jeff Buckley",
+   "Lover, You Should've Come Over",
+   "Grace",
+   "ok",
+   "ok",
+   "ok",
+   "unchanged-both-ok"
+  ],
+  [
+   "intl",
+   "obscure",
+   "Slowdive",
+   "Alison",
+   "Souvlaki",
+   "ok",
+   "ok",
+   "ok",
+   "unchanged-both-ok"
+  ],
+  [
+   "intl",
+   "obscure",
+   "Broadcast",
+   "Come On Let's Go",
+   "Tender Buttons",
+   "ok",
+   "ok",
+   "ok",
+   "unchanged-both-ok"
+  ],
+  [
+   "intl",
+   "obscure",
+   "Aphex Twin",
+   "Xtal",
+   "Selected Ambient Works 85-92",
+   "ok",
+   "ok",
+   "ok",
+   "unchanged-both-ok"
+  ],
+  [
+   "intl",
+   "obscure",
+   "Boards of Canada",
+   "Roygbiv",
+   "Music Has the Right to Children",
+   "ok",
+   "ok",
+   "ok",
+   "unchanged-both-ok"
+  ],
+  [
+   "intl",
+   "obscure",
+   "Mulatu Astatke",
+   "Yegelle Tezeta",
+   "Ethiopiques 4",
+   "ok",
+   "ok",
+   "ok",
+   "unchanged-both-ok"
+  ],
+  [
+   "intl",
+   "obscure",
+   "Vashti Bunyan",
+   "Diamond Day",
+   "Just Another Diamond Day",
+   "ok",
+   "ok",
+   "ok",
+   "unchanged-both-ok"
+  ],
+  [
+   "intl",
+   "obscure",
+   "Sibylle Baier",
+   "Tonight",
+   "Colour Green",
+   "ok",
+   "ok",
+   "ok",
+   "unchanged-both-ok"
+  ],
+  [
+   "intl",
+   "obscure",
+   "Arthur Russell",
+   "This Is How We Walk on the Moon",
+   "Another Thought",
+   "ok",
+   "ok",
+   "ok",
+   "unchanged-both-ok"
+  ],
+  [
+   "intl",
+   "obscure",
+   "Cocteau Twins",
+   "Cherry-Coloured Funk",
+   "Heaven or Las Vegas",
+   "ok",
+   "ok",
+   "ok",
+   "unchanged-both-ok"
+  ],
+  [
+   "intl",
+   "obscure",
+   "Fela Kuti",
+   "Zombie",
+   "Zombie",
+   "ok",
+   "ok",
+   "ok",
+   "unchanged-both-ok"
+  ],
+  [
+   "intl",
+   "obscure",
+   "Emahoy Tsegue-Maryam Guebrou",
+   "Homesickness",
+   "Ethiopiques 21",
+   "miss",
+   "ok",
+   "ok",
+   "unchanged"
+  ],
+  [
+   "zh",
+   "common",
+   "周杰伦",
+   "晴天",
+   "叶惠美",
+   "miss",
+   "ok",
+   "wrong",
+   "unchanged"
+  ],
+  [
+   "zh",
+   "common",
+   "周杰伦",
+   "七里香",
+   "七里香",
+   "miss",
+   "ok",
+   "wrong",
+   "unchanged"
+  ],
+  [
+   "zh",
+   "common",
+   "陈奕迅",
+   "十年",
+   "黑白灰",
+   "miss",
+   "ok",
+   "wrong",
+   "unchanged"
+  ],
+  [
+   "zh",
+   "common",
+   "陈奕迅",
+   "浮夸",
+   "U87",
+   "miss",
+   "miss",
+   "wrong",
+   "unchanged-both-miss"
+  ],
+  [
+   "zh",
+   "common",
+   "五月天",
+   "突然好想你",
+   "后青春期的诗",
+   "ok",
+   "ok",
+   "wrong",
+   "unchanged-both-ok"
+  ],
+  [
+   "zh",
+   "common",
+   "王菲",
+   "红豆",
+   "唱游",
+   "miss",
+   "wrong",
+   "wrong",
+   "unchanged-both-miss"
+  ],
+  [
+   "zh",
+   "common",
+   "李荣浩",
+   "模特",
+   "模特",
+   "miss",
+   "ok",
+   "wrong",
+   "unchanged"
+  ],
+  [
+   "zh",
+   "common",
+   "毛不易",
+   "消愁",
+   "",
+   "ok",
+   "ok",
+   "wrong",
+   "unchanged-both-ok"
+  ],
+  [
+   "zh",
+   "common",
+   "薛之谦",
+   "演员",
+   "绅士",
+   "ok",
+   "ok",
+   "wrong",
+   "unchanged-both-ok"
+  ],
+  [
+   "zh",
+   "common",
+   "张学友",
+   "吻别",
+   "吻别",
+   "miss",
+   "wrong",
+   "wrong",
+   "unchanged-both-miss"
+  ],
+  [
+   "zh",
+   "common",
+   "刘若英",
+   "后来",
+   "我等你",
+   "miss",
+   "ok",
+   "wrong",
+   "unchanged"
+  ],
+  [
+   "zh",
+   "common",
+   "林俊杰",
+   "江南",
+   "第二天堂",
+   "miss",
+   "miss",
+   "wrong",
+   "unchanged-both-miss"
+  ],
+  [
+   "zh",
+   "common",
+   "G.E.M. 邓紫棋",
+   "光年之外",
+   "",
+   "miss",
+   "ok",
+   "wrong",
+   "unchanged"
+  ],
+  [
+   "zh",
+   "obscure",
+   "陈粒",
+   "小半",
+   "小梦大半",
+   "miss",
+   "ok",
+   "wrong",
+   "unchanged"
+  ],
+  [
+   "zh",
+   "obscure",
+   "万能青年旅店",
+   "杀死那个石家庄人",
+   "万能青年旅店",
+   "miss",
+   "ok",
+   "wrong",
+   "unchanged"
+  ],
+  [
+   "zh",
+   "obscure",
+   "草东没有派对",
+   "大风吹",
+   "丑奴儿",
+   "miss",
+   "ok",
+   "wrong",
+   "unchanged"
+  ],
+  [
+   "zh",
+   "obscure",
+   "落日飞车",
+   "My Jinji",
+   "Bossa Nova",
+   "miss",
+   "wrong",
+   "wrong",
+   "unchanged-both-miss"
+  ],
+  [
+   "zh",
+   "obscure",
+   "deca joins",
+   "海浪",
+   "Cassiopeia",
+   "miss",
+   "ok",
+   "wrong",
+   "unchanged"
+  ],
+  [
+   "zh",
+   "obscure",
+   "椅子乐团",
+   "Rollin' On",
+   "Lovely Sunday",
+   "miss",
+   "ok",
+   "wrong",
+   "unchanged"
+  ],
+  [
+   "zh",
+   "obscure",
+   "房东的猫",
+   "云烟成雨",
+   "",
+   "ok",
+   "ok",
+   "wrong",
+   "unchanged-both-ok"
+  ],
+  [
+   "zh",
+   "obscure",
+   "郭顶",
+   "水星记",
+   "飞行器的执行周期",
+   "ok",
+   "miss",
+   "wrong",
+   "new-correct"
+  ],
+  [
+   "zh",
+   "obscure",
+   "李志",
+   "关于郑州的记忆",
+   "你好，郑州",
+   "miss",
+   "ok",
+   "wrong",
+   "unchanged"
+  ],
+  [
+   "zh",
+   "obscure",
+   "宋冬野",
+   "董小姐",
+   "安和桥北",
+   "miss",
+   "miss",
+   "wrong",
+   "unchanged-both-miss"
+  ],
+  [
+   "zh",
+   "obscure",
+   "刺猬",
+   "火车驶向云外，梦安魂于九霄",
+   "生之响往",
+   "miss",
+   "ok",
+   "wrong",
+   "unchanged"
+  ],
+  [
+   "zh",
+   "obscure",
+   "声音玩具",
+   "爱是昂贵的",
+   "爱是昂贵的",
+   "miss",
+   "ok",
+   "wrong",
+   "unchanged"
+  ]
+ ],
+ "rowFields": [
+  "lang",
+  "pop",
+  "artist",
+  "title",
+  "album",
+  "theaudiodb",
+  "musicbrainz",
+  "itunes",
+  "class"
+ ]
+}
