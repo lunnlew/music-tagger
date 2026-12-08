@@ -8,6 +8,7 @@ import { confirmLeave, installBeforeUnload, setDirty } from "../../guard";
 import { t, useLang } from "../../i18n";
 import { formatFromPath } from "../../lib/audioFormat";
 import { FIELD_LABEL } from "../library/fieldLabels";
+import { formatBytes } from "../library/duplicates";
 import { ApiError, coverApi, fileWriteApi, locksApi, scrapeApi, tracksApi, type TrackTagsDto } from "../../api/client";
 import { recognizedAtText } from "./recognizedAt";
 import { selectHighConfidenceFields } from "../review/acceptTargets";
@@ -812,7 +813,14 @@ export function TrackPage() {
           {/* #498 验收 6：格式从 rel_path 的扩展名推，与右栏抽屉同一个函数、同一个答案 */}
           <FRow k={t("格式", lang)} v={formatFromPath(data?.track.rel_path)} fields={["format"]} />
           <FRow k={t("时长", lang)} v={data && data.track.duration_sec > 0 ? fmtSec(data.track.duration_sec) : ""} fields={["duration"]} />
-          <FRow k={t("大小", lang)} v="" fields={["size"]} />
+          {/* #884：大小来自 `track.file_size`（扫描时写入，没测到是 0）。
+              以前这行写死空串，于是永远「未设置」；0 仍显示空态，别显示成「0 B」。 */}
+          <FRow
+            k={t("大小", lang)}
+            v={data && data.track.file_size > 0 ? formatBytes(data.track.file_size) : ""}
+            fields={["size"]}
+            testId="track-view-size"
+          />
           <FRow
             k={t("封面", lang)}
             v={embeddedN == null ? "" : embeddedN > 0 ? t("已嵌入", lang) : t("未嵌入", lang)}
