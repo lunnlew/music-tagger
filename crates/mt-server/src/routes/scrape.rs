@@ -976,11 +976,27 @@ pub(crate) struct ProposalsQuery {
     track_id: Option<i64>,
 }
 
-/// 复核条目的「跳过原因」：字段级 reason 只有在 `origin == "automation"`
-/// （`patches::queue_for_review` 的分级拒写）时才是 gate 码；
-/// 刮削来源 payload 里的字段没有 origin，那种 reason 只是源备注，
-/// 展示应以顶层来源标签（payload.reason）为准。
+/// 复核条目的「跳过原因」。
+///
+/// 三档优先级（高 → 低）：
+/// 1. **顶层 `reason` 是 gate 码** —— 它是最近一次闸门命中的原因
+///    （`patches::queue_for_review` 在「同字段已有刮削来源提案」时记到顶层，#823）；
+/// 2. 字段级 reason 且该字段 `origin == "automation"` —— 分级拒写；
+///    刮削来源的字段没有 origin，那种 reason 只是源备注，不能当 gate 码展示；
+/// 3. 顶层 `reason` 的其余取值 —— 来源标签（「文本召回」），首次刮削就是它。
+///
+/// 第 1 档必须排在第 2 档之前：同一首曲目里只要还有**别的字段**带着上一轮的自动化
+/// gate 码，先跑第 2 档就会命中它并返回，把本轮刚记到顶层的码遮住 —— 复核页于是
+/// 显示的是那个字段的旧码（#827）。
 pub(crate) fn reason_of(payload: &serde_json::Value, props: &[serde_json::Value]) -> String {
+    let top = payload
+        .get("reason")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty());
+    // 顶层 gate 码 = 本轮命中；任何字段上的旧码都不该把它顶掉。
+    if let Some(reason) = top.filter(|s| crate::patches::is_gate_code(s)) {
+        return reason.to_string();
+    }
     props
         .iter()
         .find_map(|p| {
@@ -995,13 +1011,7 @@ pub(crate) fn reason_of(payload: &serde_json::Value, props: &[serde_json::Value]
             }
         })
         .map(str::to_string)
-        .or_else(|| {
-            payload
-                .get("reason")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.trim().is_empty())
-                .map(str::to_string)
-        })
+        .or_else(|| top.map(str::to_string))
         .unwrap_or_default()
 }
 
