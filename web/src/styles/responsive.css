@@ -122,7 +122,10 @@
 /* 手机底部操作条 */
 .mbar {
   position: fixed;
-  left: 0; right: 0; bottom: 30px;
+  left: 0; right: 0; bottom: var(--mbar-gap);
+  /* 高度钉成变量：整屏抽屉按 `--mbar-gap + --mbar-h` 让位，两者必须与真实高度一致，
+     否则抽屉仍会压住顶边几像素（#853：实测浮点高度 60.5px 压住 1.5px）。 */
+  height: var(--mbar-h);
   display: none;
   gap: 8px;
   padding: 10px 12px;

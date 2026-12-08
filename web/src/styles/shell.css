@@ -607,13 +607,16 @@ td.fill { max-width: none; }
   .app-shell > .shell-main { overflow-y: auto; }
   .app-shell.has-drawer > .shell-main { padding-right: 0; }
 
-  /* 抽屉整屏化：不再只占 320px、也不再压住左栏 */
+  /* 抽屉整屏化：不再只占 320px、也不再压住左栏。
+     底部必须让出固定动作栏（`.mbar`：离底 --mbar-gap + 高 --mbar-h）——整屏抽屉
+     z-index 30 会把它整个盖住，而关闭抽屉又会清空选择（ReviewPage 的 onClose），
+     「接受 / 跳过」因此在手机上永远点不到（#853 / OL-30）。 */
   .app-shell.has-drawer > .drawer {
     left: 0;
     right: 0;
     width: auto;
     top: var(--topbar-h);
-    bottom: 0;
+    bottom: calc(var(--mbar-gap) + var(--mbar-h));
     z-index: 30;
   }
   /* 曲库页：抽屉是「常驻第一首详情」，手机上会把列表整块盖住 ⇒ 收起 */
