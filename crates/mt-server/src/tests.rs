@@ -3830,3 +3830,132 @@ async fn band_degradation_does_not_cover_version_revert() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// #871：底栏「第 N / M 首」必须是**整库**里的位置，不是首页 500 条里的位置。
+///
+/// 造一个 600 首的库（艺术家 / 专辑 / 轨号都相同，只靠 `t.id` 分先后），取第 501 首：
+/// 旧做法（前端拿 `/api/tracks?limit=500` 再 findIndex）在这个库里一定给 `—`，
+/// 新接口必须给出 `index=501 / total=600`。同时钉住另一件事：
+/// 别的库的曲目不算进分母（第二个库 1 首，不能把总数变成 601）。
+#[tokio::test]
+async fn track_detail_reports_library_position_beyond_first_page() {
+    let d = tmp("track-pos");
+    let app = crate::routes::build(state(&d, Auth::new(Some("t".into()), None, false)));
+    {
+        let conn = mt_db::open_migrated(d.join("t.db")).unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir, created_at) VALUES (1, 'L', '/m', 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir, created_at) VALUES (2, 'L2', '/m2', 0)",
+            [],
+        )
+        .unwrap();
+        // 600 首同专辑、同艺术家、同轨号：默认顺序退化为 t.id 升序，位置 = id。
+        for i in 1..=600i64 {
+            conn.execute(
+                "INSERT INTO track (id, library_id, rel_path, path_key, file_size, mtime, duration_sec)
+                 VALUES (?1, 1, ?2, ?2, 10, 1, 100)",
+                rusqlite::params![i, format!("t{i}.flac")],
+            )
+            .unwrap();
+            let tags = mt_core::TagSet {
+                title: Some(format!("曲目{i}")),
+                artist: Some("同一歌手".into()),
+                album: Some("同一专辑".into()),
+                track_no: Some(1),
+                ..Default::default()
+            };
+            let json = mt_db::tags_json(&tags).unwrap();
+            mt_db::repo::upsert_tag_row(&conn, i, &tags, "{}", &mt_db::stable_hash(&json)).unwrap();
+        }
+        // 另一个库的 1 首：不该进本库的分母
+        conn.execute(
+            "INSERT INTO track (id, library_id, rel_path, path_key, file_size, mtime, duration_sec)
+             VALUES (1001, 2, 'x.flac', 'x.flac', 10, 1, 100)",
+            [],
+        )
+        .unwrap();
+        // 排序口径不能退化成 `t.id`：600 首的 artist/album/track_no 全相同，
+        // 只按 id 排也一样，反例存活（验证轮 1）。这两首让**默认序与 id 序相反**：
+        // 排序键 artist 分别是「阿A」「阿Z」，id 却是 601 < 602 但 601 排在 602 之后？
+        // 不——用「阿Z」在前（601）、「阿A」在后（602）才让 id 序 ≠ 默认序。
+        for (id, artist) in [(601i64, "阿Z"), (602i64, "阿A")] {
+            conn.execute(
+                "INSERT INTO track (id, library_id, rel_path, path_key, file_size, mtime, duration_sec)
+                 VALUES (?1, 1, ?2, ?2, 10, 1, 100)",
+                rusqlite::params![id, format!("t{id}.flac")],
+            )
+            .unwrap();
+            let tags = mt_core::TagSet {
+                title: Some(format!("曲目{id}")),
+                artist: Some(artist.to_string()),
+                album: Some("同一专辑".into()),
+                track_no: Some(1),
+                ..Default::default()
+            };
+            let json = mt_db::tags_json(&tags).unwrap();
+            mt_db::repo::upsert_tag_row(&conn, id, &tags, "{}", &mt_db::stable_hash(&json)).unwrap();
+        }
+    }
+
+    let res = app
+        .clone()
+        .oneshot(
+            HttpRequest::get("/api/tracks/501")
+                .header("authorization", "Bearer t")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    let body: serde_json::Value = serde_json::from_str(&body_json(res).await).unwrap();
+
+    assert_eq!(
+        body["pos"]["index"], 501,
+        "501 号曲目在整库默认顺序里仍是第 501 首（前 600 首同一排序键）"
+    );
+    assert_eq!(
+        body["pos"]["total"], 602,
+        "分母是本库总数（600 + 2），不跨库累加"
+    );
+
+    // 排序口径：601（artist 阿Z）与 602（artist 阿A）的 id 序与默认序相反（SQLite 按字节序：阿A < 阿Z）。
+    // 只按 t.id 排 → 601=601、602=602；按 artist 排 → 602=601、601=602。
+    for (id, want_index) in [(601i64, 602i64), (602i64, 601i64)] {
+        let res = app
+            .clone()
+            .oneshot(
+                HttpRequest::get(format!("/api/tracks/{id}"))
+                    .header("authorization", "Bearer t")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_str(&body_json(res).await).unwrap();
+        assert_eq!(
+            body["pos"]["index"], want_index,
+            "曲目 {id} 的位置必须按默认排序键算，不能退化成 id 序"
+        );
+    }
+
+    // 直接取另一库的那首：位置 1 / 1，证明按 library_id 分组
+    let res = app
+        .oneshot(
+            HttpRequest::get("/api/tracks/1001")
+                .header("authorization", "Bearer t")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_str(&body_json(res).await).unwrap();
+    assert_eq!(body["pos"]["index"], 1);
+    assert_eq!(body["pos"]["total"], 1);
+
+    let _ = std::fs::remove_dir_all(d);
+}

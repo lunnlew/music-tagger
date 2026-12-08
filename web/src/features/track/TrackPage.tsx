@@ -666,8 +666,11 @@ export function TrackPage() {
   const [editOpen, setEditOpen] = useState(false);
   const [sideTab, setSideTab] = useState<"ops" | "src" | "file">("ops");
 
-  // 底栏「第 N / M 首 · 下一首」：从当前库的曲目列表里定位这首
-  // TODO(backend)：没有「单曲在库中的位置」接口，这里用首页 500 条近似；>500 首的库 N 可能显示 —
+  // 底栏「第 N / M 首 · 下一首」
+  //
+  // N / M 来自详情接口在**库里**算的整库位置（#871）：以前拿首页 500 条 findIndex，
+  // >500 首的库 N 恒为「—」——「看得到总数、定位不到自己在哪」。
+  // 「下一首」仍用列表：它要的是**这条之后的那条 id**，详情接口只给位置。
   const posQ = useQuery({
     queryKey: ["track-pos", data?.track.library_id],
     queryFn: () => tracksApi.list(data!.track.library_id, 0, 500),
@@ -676,8 +679,9 @@ export function TrackPage() {
   });
   const listItems = posQ.data?.items ?? [];
   const pos = listItems.findIndex((it) => it.id === raw);
-  const posN = pos >= 0 ? pos + 1 : null;
-  const totalN = posQ.data?.total ?? null;
+  // 老服务端不返回 pos 时退回旧口径（首页 500 条里的位置），不留「—」回归
+  const posN = data?.pos?.index ?? (pos >= 0 ? pos + 1 : null);
+  const totalN = data?.pos?.total ?? posQ.data?.total ?? null;
   const nextId = pos >= 0 && pos + 1 < listItems.length ? listItems[pos + 1].id : null;
   const goNext = async () => {
     if (!nextId) return;
