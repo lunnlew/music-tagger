@@ -72,6 +72,8 @@
 | R51 | `web/e2e/specs/review-pending-paging.spec.ts` 的剩余数文案（#860 判决残余 3） | `toContainText("2")` 会被按钮里的「250 / 252」满足，没有钉住「（2）」这个剩余数本身；把 `（{pendingMore.remaining}）` 改成固定文案仍绿 | 文案断言偏弱，但剩余数的**行为**（算错时按钮显隐会跟着错）已被 R50 相邻的两条用例覆盖 | 有人改 `review-pending-more` 的文案结构时 |
 | R52 | `crates/mt-server/src/routes/scrape.rs` 的 `proposal_source` 取值（#500 判决残余 1） | 同一 payload 内多个 proposal 源名不同时（曲目级 `qq` + 专辑级 `musicbrainz`，`merge_album_extra` 会真实拼出这种形态），`proposal_source` 取**第一条**的来源名，按档降级只查它的档；用例只有单一源名，钉不住这个选择（把 `arr.iter()` 改成 `arr.iter().rev()` 后两条用例仍全绿） | 纯测试形状缺口：当前「取第一条」是既有语义，专辑级接管时列表首条通常是曲目级源；按 `verification.md` §7 限流记清单、不开单 | 有人改 `proposal_source` 的取值口径（如改成按字段取源名），或复核队列要按源分档查表时，补一条 `title=qq + album=musicbrainz` 的 payload 用例并写明按哪个源查档 |
 
+| R53 | `web/src/features/review/ReviewPage.tsx` 的组头渲染条件 `g.items.length > 1`（#864 判决残余 1） | 单首专辑不渲染组头这条验收没有用例钉住：把 `> 1` 改成 `>= 1`，新增的两个测试（单测 + e2e）都不红，而界面上单首也会长出「1 首」组头与「接受整张专辑」按钮。当前源码正确。 | 纯测试形状缺口（行为当下正确）。要钉它得在 e2e 桩数据里加一条「单首专辑」并断言组头不存在，属补测强度，不在本切片预算内。按 `verification.md` §7 限流记清单、不开单。 | 有人改组头渲染条件、组键口径（`album_key`/`track:` 前缀），或给复核页补单首专辑用例时 |
+| R54 | `web/src/features/review/ReviewPage.tsx` 组头里 `groupHeadline()` 结果的风险段渲染（「风险 0」边界（#864 判决残余 2） | 组头风险段的渲染条件是 `head.topRisk !== null`，而 `risk === 0` 是合法数值（最不危险）：把它改成 `topRisk > 0` 会让「最高风险 0」整段消失，两个新增测试仍绿（单测有 `risk=0` 的用例，但它断言的是 `groupHeadline()` 的返回值为 0，没断言组头文案）。当前源码正确。 | 纯测试形状缺口（纯函数已钉住 0 是合法值，缺的是「渲染层不吞 0」的 e2e 断言）。按 `verification.md` §7 记清单、不开单。 | 有人改组头风险段的渲染条件（例如改成先判真值再判 null），或给 e2e 桩数据补一条 `risk: 0` 的组时 |
 ## 已决定不修的（历史）
 
 | 日期 | 内容 | 理由 |
