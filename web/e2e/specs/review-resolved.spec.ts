@@ -410,6 +410,9 @@ test.describe("#536 已处理分页", () => {
     await expect(tid(page, "review-row-1249")).toHaveCount(0);
     // ② 第二页的旧行不许赖在屏幕上（列表回到第一页重取）
     await expect(tid(page, "review-row-1050")).toHaveCount(0);
+    // ③ 计数跟着后端变：恢复后全量是 449 而不是旧的 450（只断言「少了一行」会漏掉
+    //    计数仍拿旧 total 的情况 —— issue 症状里正是「界面说 400 行、后端只剩 399」）
+    await expect(tid(page, "review-resolved-count")).toContainText("200 / 449");
     // 重取从第一页开始：offset=0 的请求出现过不止一次（首屏 + 恢复后刷新）
     expect(
       offsets.filter((o) => o === 0).length,
