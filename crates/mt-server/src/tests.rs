@@ -1129,6 +1129,66 @@ fn reason_of_uses_field_reason_only_for_automation() {
     );
 }
 
+/// #827：顶层 gate 码是**本轮**刚命中的原因，不能被同一 payload 里**别的字段**上的
+/// 上一轮旧码遮住 —— 那样复核页显示的是别的字段的旧码，用户答不上
+/// 「这一条为什么还在这儿」。
+#[test]
+fn reason_of_prefers_top_level_gate_code_over_other_fields_stale_code() {
+    use crate::routes::scrape::reason_of;
+
+    // 真实形状（#827 反例 1）：title 是刮削来源（无 origin，reason 是源备注），
+    // artist 带着上一轮自动化拒写的旧码；本轮 title 被分差闸拦下 ⇒ 顶层 gate 码。
+    let payload = serde_json::json!({
+        "reason": "policy:low_margin:0.03<0.10",
+        "source_reason": "文本召回",
+        "margin": 0.03,
+        "proposals": [
+            { "field": "title", "from": "旧标题", "to": "源给的标题", "reason": "文本召回：相似度 0.81" },
+            { "field": "artist", "from": "旧艺人", "to": "新艺人", "reason": "policy:L1_fill_only", "origin": "automation" },
+        ],
+    });
+    let props = payload["proposals"].as_array().unwrap();
+    assert_eq!(
+        reason_of(&payload, props),
+        "policy:low_margin:0.03<0.10",
+        "要显示本轮为什么没自动覆盖，不是别的字段上一轮的码"
+    );
+
+    // 顶层只是来源标签时，自动化字段级码仍要胜出（第 2 档不能被第 1 档吃掉语义）。
+    let mixed = serde_json::json!({
+        "reason": "文本召回",
+        "proposals": [
+            { "field": "title", "from": "旧", "to": "新", "reason": "源备注" },
+            { "field": "artist", "reason": "low_confidence", "origin": "automation" },
+        ],
+    });
+    let mixed_props = mixed["proposals"].as_array().unwrap();
+    assert_eq!(
+        reason_of(&mixed, mixed_props),
+        "low_confidence",
+        "顶层不是 gate 码时仍以自动化字段级码为准"
+    );
+
+    // `low_confidence` / `no_confidence` 同属 gate 码（判据 `patches::is_gate_code`）：
+    // 顶层就是它们时同样要压过字段级旧码 —— 判据若被收窄成只剩 `policy:` 前缀，
+    // 这一段会红（#827 验证判决残余 1）。
+    for top_code in ["low_confidence", "no_confidence"] {
+        let payload = serde_json::json!({
+            "reason": top_code,
+            "proposals": [
+                { "field": "title", "from": "旧", "to": "新", "reason": "源备注" },
+                { "field": "artist", "reason": "policy:L1_fill_only", "origin": "automation" },
+            ],
+        });
+        let props = payload["proposals"].as_array().unwrap();
+        assert_eq!(
+            reason_of(&payload, props),
+            top_code,
+            "顶层 {top_code} 也是本轮命中的门控码，不该被别的字段的旧码顶掉"
+        );
+    }
+}
+
 /// #11 复核队列：同一张专辑的多首要能聚合成一组处理，风险/跳过原因随条目返回供界面展示。
 #[tokio::test]
 async fn proposals_expose_album_group_and_reason() {

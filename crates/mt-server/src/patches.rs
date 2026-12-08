@@ -794,9 +794,11 @@ fn log_skip(conn: &Connection, track_id: i64, reason: &str, fields: &[String]) {
 
 /// 这个字符串是不是写入侧产生的 gate 码（而不是来源标签）。
 ///
-/// 只服务一处判断：顶层 `reason` 里现在放的是不是已经是 gate 码。是的话就不再把它
-/// 挪到 `source_reason`（挪的会是上一次的 gate 码，把真正的来源标签挤掉）。
-fn is_gate_code(s: &str) -> bool {
+/// 两处判断共用：① 顶层 `reason` 里现在放的是不是已经是 gate 码 —— 是的话就不再把它
+/// 挪到 `source_reason`（挪的会是上一次的 gate 码，把真正的来源标签挤掉）；
+/// ② 复核队列展示（`routes::scrape::reason_of`）判断顶层码要不要优先于字段级旧码（#827）。
+/// **两处必须共用这一份判据**：各自抄一份的话，新增门控码时界面会一半认一半不认。
+pub(crate) fn is_gate_code(s: &str) -> bool {
     s.starts_with("policy:") || s == "low_confidence" || s == "no_confidence"
 }
 
