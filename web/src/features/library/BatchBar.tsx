@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { ApiError, batchApi, fileWriteApi, locksApi, nametagApi, scrapeApi, tracksApi, type BatchOp } from "../../api/client";
 import { confirmDialog, formDialog } from "../../components/Dialog";
-import { planScrapeBatches, createScrapeGate, runScrapePlan, summarizeScrapeRuns, SCRAPE_BATCH_MAX, type ScrapeRun } from "./scrapeBatchPlan";
+import { planScrapeBatches, createScrapeGate, runScrapePlan, summarizeScrapeRuns, summarizeAlbumShadow, SCRAPE_BATCH_MAX, type ScrapeRun } from "./scrapeBatchPlan";
 import { changeLines } from "./writePreview";
 
 /**
@@ -359,6 +359,9 @@ export function BatchBar({
       const s = out.summary;
       // 只有真的少跑了一块才算中断；最后一块跑完时用户点了停止不算打断。
       const stopped = out.stopped;
+      // #15 AC2：`shadow` 档服务端会在每首上贴本组影子报告；按组去重后给出
+      // 「这一批会改变多少条」。`legacy` 档没有这个键 ⇒ 一个字都不多说。
+      const shadow = summarizeAlbumShadow(out.runs);
       setMsg(
         (stopped ? t("已停止。") : "") +
           t("已刮削 {n} 首", { n: s.applied }) +
@@ -371,7 +374,17 @@ export function BatchBar({
                 m: Math.max(0, plan.ids.length - s.processed),
               })
             : "") +
-          (plan.lockedCount ? t("；另有 {n} 首已锁定未动", { n: plan.lockedCount }) : ""),
+          (plan.lockedCount ? t("；另有 {n} 首已锁定未动", { n: plan.lockedCount }) : "") +
+          // #15 AC2：shadow 档服务端每块都回一份跨组汇总，这里只跨块相加；
+          // legacy 档没有该键（shadow 为 null）⇒ 一个字都不多说。
+          (shadow
+            ? shadow.unmatched
+              ? t("；影子：会改变 {changed} 条（{unmatched} 条源里没配上）", {
+                  changed: shadow.changed,
+                  unmatched: shadow.unmatched,
+                })
+              : t("；影子：会改变 {changed} 条", { changed: shadow.changed })
+            : ""),
       );
       void qc.invalidateQueries({ queryKey: ["tracks"] });
     } catch (e) {

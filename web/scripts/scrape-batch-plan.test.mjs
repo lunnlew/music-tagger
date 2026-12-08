@@ -10,6 +10,7 @@ import { test } from "node:test";
 import {
   planScrapeBatches,
   summarizeScrapeRuns,
+  summarizeAlbumShadow,
   createScrapeGate,
   runScrapePlan,
   SCRAPE_BATCH_MAX,
@@ -301,4 +302,54 @@ test("#755 全程不暂停、不停止：行为和旧循环一致（每批都发
   assert.deepEqual(progress, [10, 12], "每块结束回报一次累计处理数");
   assert.equal(out.stopped, false);
   assert.equal(out.summary.applied, 12);
+});
+
+// ---------- 影子汇总（#15 AC2：批量完成提示里给「会改变多少条」） ----------
+
+/** 造一块结果：`items` 是服务端返回的曲目，`shadow` 是响应里的跨组汇总（可省）。 */
+const runWith = (items, shadow) => ({
+  sent: items.map((i) => i.track_id),
+  items,
+  applied: 0,
+  failed: 0,
+  album_shadow: shadow,
+});
+
+test("#15 shadow 档：各块的跨组汇总相加，不是只取第一块", () => {
+  // 12 首的专辑被切成 10 + 2：每块服务端各自分组、各自给数。
+  // 取第一块会少报 2 条（验证会话 R1 抓到的阻塞就是这个）。
+  const runs = [
+    runWith([{ track_id: 1, ok: true, proposals: [] }], { groups: 1, tracks: 10, changed: 4, unmatched: 0 }),
+    runWith([{ track_id: 2, ok: true, proposals: [] }], { groups: 1, tracks: 2, changed: 2, unmatched: 0 }),
+  ];
+
+  const s = summarizeAlbumShadow(runs);
+  assert.deepEqual(s, { groups: 2, tracks: 12, changed: 6, unmatched: 0 });
+  assert.equal(s.changed, 6, "4 + 2，不是第一块的 4");
+  assert.equal(s.tracks, 12, "两块覆盖的曲目互不重叠，应当相加");
+});
+
+test("#15 legacy 档（响应里没有 album_shadow）⇒ 汇总为 null，界面不多说一句话", () => {
+  const runs = [
+    runWith([
+      { track_id: 1, ok: true, proposals: [{ field: "title" }] },
+      { track_id: 2, ok: false, proposals: [] },
+    ]),
+    runWith([{ track_id: 3, ok: true, proposals: [] }]),
+  ];
+
+  assert.equal(summarizeAlbumShadow(runs), null);
+});
+
+test("#15 只有一部分块带汇总（中途停止 / 老服务端）⇒ 只把带的那几块相加", () => {
+  const runs = [
+    runWith([{ track_id: 1, ok: true, proposals: [] }], { groups: 1, tracks: 10, changed: 3, unmatched: 1 }),
+    runWith([{ track_id: 2, ok: true, proposals: [] }]),
+  ];
+
+  assert.deepEqual(summarizeAlbumShadow(runs), { groups: 1, tracks: 10, changed: 3, unmatched: 1 });
+});
+
+test("#15 一块都没跑（停止在第一块之前）⇒ 没有汇总，不报「会改变 0 条」", () => {
+  assert.equal(summarizeAlbumShadow([]), null);
 });

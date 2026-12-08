@@ -1427,8 +1427,20 @@ export const scrapeApi = {
         score: number | null;
         proposals: { field: string; from: string | null; to: string; source: string; script_only?: boolean }[];
         reason: string | null;
+        /** `shadow` 档：本组专辑级对齐的影子报告（同一组的多首各带一份，见 scrapeBatchPlan） */
+        album_shadow?: {
+          album: string;
+          album_artist: string;
+          tracks: number;
+          paired: number;
+          moved: number;
+          unmatched: number;
+          changed: number;
+        };
       }[];
       limit: number;
+      /** `shadow` 档：本次响应里所有组的影子汇总（#802；`legacy` 档没有这个键） */
+      album_shadow?: { groups: number; tracks: number; changed: number; unmatched: number };
     }>("/api/scrape/batch", {
       method: "POST",
       body: JSON.stringify({ track_ids: trackIds, min_score: minScore }),
