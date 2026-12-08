@@ -8397,6 +8397,60 @@ mod tests {
         );
     }
 
+    /// #792（#13 AC3）：识别模式开关真的决定影子跑不跑，而且**能切回去**。
+    ///
+    /// 三档的差别只有「跑不跑专辑级对齐」这一条，所以这里用同一批数据、
+    /// 同一份源曲目表跑三次，只改 `recognize.mode`：
+    ///
+    /// 1. `legacy` ⇒ 响应里**没有** `album_shadow` 键（新规则不上线）；
+    /// 2. `shadow` ⇒ 有，且 `moved` / `changed` 与夹具的「轨号整体错位」一致；
+    /// 3. 切回 `legacy` ⇒ 键**又消失**（保留回退开关，不是单向开关）。
+    ///
+    /// 变异（任一都会让本用例红）：让 `legacy` 也跑影子、让 `shadow` 不跑影子，
+    /// 或把模式读成常量（切档不生效）。
+    #[test]
+    fn recognize_mode_switch_toggles_album_shadow_and_rolls_back() {
+        let conn = album_shadow_fixture_db(recognize_mode::LEGACY);
+        let ids = vec![1i64, 2, 3, 4];
+        let propose = |conn: &rusqlite::Connection, id: i64, min: f64| {
+            propose_one_core(conn, id, min, false).map_err(|e| e.to_string())
+        };
+        // 同一份源曲目表：第 1 首被排到最后 ⇒ 轨号整体错位 3 首。
+        let fetch = |_c: &rusqlite::Connection, ok: &[i64]| {
+            ok.iter()
+                .map(|_| discogs_with_titles(&["曲2", "曲3", "曲1"]))
+                .collect::<Vec<_>>()
+        };
+
+        let legacy = batch_propose_with(&conn, &ids, 0.85, fetch, propose);
+        assert!(
+            legacy.iter().all(|v| v.get("album_shadow").is_none()),
+            "legacy 档不得产出影子报告（新规则默认不上线）：{legacy:?}"
+        );
+
+        config::save(&conn, "recognize.mode", Some(recognize_mode::SHADOW)).unwrap();
+        let shadow = batch_propose_with(&conn, &ids, 0.85, fetch, propose);
+        let with_shadow: Vec<&serde_json::Value> = shadow
+            .iter()
+            .filter(|v| v.get("album_shadow").is_some())
+            .collect();
+        assert_eq!(
+            with_shadow.len(),
+            3,
+            "shadow 档同专辑 3 首都要带上本组报告：{shadow:?}"
+        );
+        let report = &with_shadow[0]["album_shadow"];
+        assert_eq!(report["moved"], 3, "整体错位时三首都变：{report}");
+        assert_eq!(report["changed"], 3, "改变条数要按夹具口径：{report}");
+        assert_eq!(report["unmatched"], 0);
+
+        config::save(&conn, "recognize.mode", Some(recognize_mode::LEGACY)).unwrap();
+        let back = batch_propose_with(&conn, &ids, 0.85, fetch, propose);
+        assert!(
+            back.iter().all(|v| v.get("album_shadow").is_none()),
+            "切回 legacy 后影子必须消失（可回退）：{back:?}"
+        );
+    }
     /// 影子注解**只加键**：既有字段（提案 / 采纳结论 / 分数 / 理由）逐项不变。
     ///
     /// 这是「影子不改提案」的行为断言：直接喂一份既有 payload，注解后逐字段比对，
