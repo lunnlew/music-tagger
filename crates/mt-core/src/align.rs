@@ -1,5 +1,11 @@
 //! 专辑级全局对齐：匈牙利算法 + 时长硬约束（§7.1）。
 //! 不做逐曲独立决策——整张专辑一起分配，避免「轨号整体错位」这类系统性错误。
+//!
+//! 但「整张专辑一起算」**不等于**每一首都可以不挑自己的：匈牙利最小化的是
+//! **整张专辑的总代价**，因此可能为「别的首更划算」而牺牲某一首。
+//! 那正是 #13 说的「最差的那一首被整张专辑的平均分掩盖过去」。
+//! 分配之后逐首复核（见 [`align`] 的「逐首自己的门槛」）——被牺牲的那一首
+//! 判「配不上」，不产出结论。
 
 use crate::score::{TrackMeta, Weights, score};
 
@@ -8,6 +14,11 @@ pub const MAX_DURATION_DIFF: u32 = 10;
 
 const FORBIDDEN_COST: f64 = 1_000_000.0;
 const PAD_COST: f64 = 100.0;
+
+/// 逐首自己的门槛比较用的容差。
+///
+/// **不是业务阈值**：只用来挡浮点噪声（同一个 `score()` 调用两次应当逐位相同）。
+const OWN_GATE_EPS: f32 = 1e-6;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct AlignResult {
@@ -29,6 +40,9 @@ pub fn align(local: &[TrackMeta], remote: &[TrackMeta], w: &Weights) -> AlignRes
 
     let size = n.max(m);
     let mut cost = vec![vec![PAD_COST; size]; size];
+    // 每一首**自己**能拿到的最好分：这一行里所有没被硬约束拦掉的候选里的最高分。
+    // 它是这一首自己的门槛（#13 AC2），与整张专辑的总分无关。
+    let mut own_best = vec![f32::NEG_INFINITY; n];
 
     for i in 0..n {
         for j in 0..m {
@@ -37,6 +51,9 @@ pub fn align(local: &[TrackMeta], remote: &[TrackMeta], w: &Weights) -> AlignRes
                 || local[i].duration_sec.abs_diff(remote[j].duration_sec) <= MAX_DURATION_DIFF;
             cost[i][j] = if dur_ok {
                 let s = score(&local[i], &remote[j], w).total;
+                if s > own_best[i] {
+                    own_best[i] = s;
+                }
                 (1.0 - s as f64) * 100.0
             } else {
                 FORBIDDEN_COST
@@ -50,10 +67,24 @@ pub fn align(local: &[TrackMeta], remote: &[TrackMeta], w: &Weights) -> AlignRes
     let mut total = 0.0f32;
     for (i, slot) in pairs.iter_mut().enumerate() {
         let j = assign[i];
-        if j < m && cost[i][j] < FORBIDDEN_COST {
-            *slot = Some(j);
-            total += score(&local[i], &remote[j], w).total;
+        if j >= m || cost[i][j] >= FORBIDDEN_COST {
+            continue;
         }
+        let s = score(&local[i], &remote[j], w).total;
+        // **逐首自己的门槛**（#13 AC2）。
+        //
+        // 匈牙利最小化的是整张专辑的总代价，所以它可能把某一首配到**比它自己能
+        // 拿到的更差**的那一首上（两首抢一首时，被牺牲的那首总分低、换给别人更划算）。
+        // 那一首不是「自己认出来的」，是**整张专辑的合计分替它挑的** ——
+        // 也就是 #13 说的「最差的那一首被整张专辑的平均分掩盖过去」。
+        //
+        // 达不到自己的门槛 ⇒ 这一首判「配不上」：不产出对齐结论
+        // （不知道该对到哪一首就不要猜，与 `align_conclusions` 同一口径）。
+        if s + OWN_GATE_EPS < own_best[i] {
+            continue;
+        }
+        *slot = Some(j);
+        total += s;
     }
 
     AlignResult { pairs, total }
@@ -181,5 +212,47 @@ mod tests {
         assert!(r.pairs.is_empty());
         let r2 = align(&[track("x", 1, 100)], &[], &Weights::default());
         assert_eq!(r2.pairs, vec![None]);
+    }
+
+    /// #13 AC2：最差的那一首要有自己的**独立阈值**，不被整张专辑的平均分掩盖。
+    ///
+    /// 夹具：两首抢一首 —— 本地两首同名曲（正式版 + 伴奏版），远端只有一首同名曲。
+    /// 整张专辑的最优分配会把远端那一首让给分数更高的那首，另一首被分到剩下的
+    /// 那首（分数明显更低）。那一首被牺牲了：它不是自己认出来的。
+    #[test]
+    fn sacrificed_track_gets_no_pair() {
+        let local = vec![track("以父之名", 1, 342), track("以父之名", 2, 340)];
+        let remote = vec![track("以父之名", 1, 342), track("懦夫", 2, 340)];
+        let r = align(&local, &remote, &Weights::default());
+        assert_eq!(
+            r.pairs[0],
+            Some(0),
+            "拿到自己最好配对的那首照旧配上：{:?}",
+            r.pairs
+        );
+        assert_eq!(
+            r.pairs[1], None,
+            "被整张专辑牺牲的那首不许拿到那首更差的配对：{:?}",
+            r.pairs
+        );
+        assert!(r.total < 1.5, "total 只累加真正配上的曲目：{}", r.total);
+    }
+
+    /// 回归：每一首都拿到自己最好的配对时，**一首都不许少**（门槛不许误伤）。
+    #[test]
+    fn every_track_keeps_its_own_best_pair() {
+        let local = vec![
+            track("以父之名", 1, 342),
+            track("懦夫", 2, 231),
+            track("晴天", 3, 269),
+        ];
+        let remote = vec![
+            track("以父之名", 1, 342),
+            track("懦夫", 2, 231),
+            track("晴天", 3, 269),
+        ];
+        let r = align(&local, &remote, &Weights::default());
+        assert_eq!(r.pairs, vec![Some(0), Some(1), Some(2)]);
+        assert!(r.total > 2.9, "total={}", r.total);
     }
 }
