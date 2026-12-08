@@ -57,8 +57,22 @@ test.describe("单曲页厂牌展示 [OL-10:label]", () => {
       await page.goto(`/track/${track.id}`);
       const row = tid(page, "track-view-label");
       await expect(row.locator(".fv")).toHaveText(value);
+      // 只读展示：这一行不带输入框，页面也不发写请求（#877 验收 3）
+      await expect(row.locator("input")).toHaveCount(0);
 
-      // 清空后回到空态：不把「没有值」显示成上一次的值
+      // 清空后回到空态：不把「没有值」显示成上一次的值，
+      // 也不因为别的扩展字段有值就串到厂牌上（验证判决残余 1）
+      await writeApi<PatchResult>(api, "/api/patches", "POST", {
+        track_id: track.id,
+        changes: [{ field: "comment", from: null, to: "备注里的内容" }],
+        source: { kind: "User" },
+        confidence: null,
+        request_id: `e2e-label-comment-${track.id}-${Date.now()}`,
+        origin: null,
+      });
+      await expect
+        .poll(async () => (await api.get<{ tags: { comment?: string | null } }>(`/api/tracks/${track.id}`)).tags.comment)
+        .toBe("备注里的内容");
       await writeApi<PatchResult>(api, "/api/patches", "POST", {
         track_id: track.id,
         changes: [{ field: "extra:label", from: value, to: null }],
@@ -70,8 +84,13 @@ test.describe("单曲页厂牌展示 [OL-10:label]", () => {
       await expect
         .poll(async () => (await api.get<Detail>(`/api/tracks/${track.id}`)).tags.label ?? "")
         .toBe("");
+      let pagePatches = 0;
+      page.on("request", (req) => {
+        if (req.method() === "POST" && req.url().includes("/api/patches")) pagePatches += 1;
+      });
       await page.reload();
       await expect(tid(page, "track-view-label").locator(".fv")).toHaveText("未设置");
+      expect(pagePatches, "只看详情页不应发写请求").toBe(0);
     } finally {
       await dropLibrary(api, lib.id);
     }
