@@ -41,6 +41,8 @@
 | R21 | `crates/mt-server/src/routes/scrape.rs` 的逐曲桩 `per_track_artist_outcome`（#812 判决残余 2） | 「album 建议必须来自对齐行、逐曲的 album 候选必须被顶掉」没人钉住：接管列表从 `["artist","album"]` 改成 `["artist"]`，64 条切片全绿。行为会变：album 从「未分类→叶惠美」（对齐行的源专辑）变成「未分类→晴天」（逐曲候选的 album，`textsource` 填的是候选**曲名**），对齐行的源专辑被 `have` 过滤掉 | 纯测试形状缺口；现有逐曲桩只造 artist 候选、没有 album 候选。补它要给桩补一条 album 候选，并断言 payload 里 album 的 `to` 是**源专辑名**（不是逐曲候选曲名） | 有人改 `v2` 批量夹具的逐曲桩、或改 `merge_album_extra` 的接管列表时 |
 | R22 | `crates/mt-server/src/routes/scrape.rs` 的 `merge_album_extra`（#812 判决残余 3） | 接管顶掉逐曲候选时没把它的值留进 `alternatives`（`merge_by_field` 的「不静默丢弃」只覆盖专辑级多源）—— 复核界面看不到逐曲曾给过什么值 | **不是用户可感知的错误结论**（顶层建议值是对的，界面不会显示错值），缺的是「逐曲候选曾给过什么」这条证据。修它要改 `v2` 的 evidence 形状（把被顶掉的 proposal 搬进 `alternatives`）并补断言，属另一张切片的活 | 有人改 `merge_album_extra` 的接管分支、或复核页要展示「被专辑级结论覆盖掉的逐曲候选」时 |
 
+| R23 | `crates/mt-server/src/patches.rs` 的 `queue_for_review` 顶层 gate 码取舍（#823 判决残余 2） | 同一轮有**多个字段**被拦、且各自都已有提案时，顶层 `reason` 只取第一个命中字段的码（`gate_reason.is_none()` 守卫）。没人钉住这个取舍：把守卫改成无条件覆盖（取最后一个字段的码），#823 的两条新用例仍全绿 | 行为当下是对的（顶层码只是「这条为什么还在这儿」的代表值，字段级码在 `proposals` 里各有一条），属断言强度缺口。补它要一条「两个字段同时被拦、且都已有提案」的用例，并在用例里写明顶层该取哪个字段 | 有人改 `queue_for_review` 的 `gate_reason` 取舍，或复核页改成按字段展示 gate 原因时 |
+
 ## 已决定不修的（历史）
 
 | 日期 | 内容 | 理由 |
