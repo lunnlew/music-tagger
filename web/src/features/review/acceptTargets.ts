@@ -57,6 +57,39 @@ export function selectHighConfidence(
   });
 }
 
+/**
+ * 曲目详情页「只接受高置信度字段」的**字段级**选择器（#854 / 父单 #1 故事 18）。
+ *
+ * 复核页的 `selectHighConfidence` 只能按**整条建议**筛（它接受的是整首），
+ * 而曲目详情页接受的是**逐字段**改动，所以必须看 `field_confidence`：
+ * 一条 `score=0.92` 的建议里，专辑字段可能只有 0.42，拿整条分放行就是
+ * 「按钮说只接受高置信度字段，实际把低置信字段也写了」。
+ *
+ * 口径（与复核页一致）：阈值 0.9，未知维（`null`）不算高置信度。
+ * 旧 payload / 手动查询结果没有 `field_confidence` 时退回原行为——整条
+ * `score ≥ 阈值` 才可接受，避免老数据在界面上突然一个字段都点不了。
+ */
+export const HIGH_CONFIDENCE_FIELD_MIN = 0.9;
+
+/** 提案字段名 → `field_confidence` 的维度键：引擎把曲序叫 `track`，提案叫 `track_no`。 */
+const FIELD_CONFIDENCE_KEY: Record<string, string> = { track_no: "track" };
+
+export function selectHighConfidenceFields<T extends { field: string }>(
+  proposals: readonly T[],
+  fieldConfidence: Record<string, number | null> | null | undefined,
+  overallScore: number | null | undefined,
+  min: number = HIGH_CONFIDENCE_FIELD_MIN,
+): T[] {
+  if (fieldConfidence == null) {
+    return typeof overallScore === "number" && overallScore >= min ? [...proposals] : [];
+  }
+  return proposals.filter((p) => {
+    const key = FIELD_CONFIDENCE_KEY[p.field] ?? p.field;
+    const confidence = fieldConfidence[key];
+    return typeof confidence === "number" && confidence >= min;
+  });
+}
+
 /* ---------- 已处理（#493 验收 2）：刷新后可见，且能被恢复回队列 ---------- */
 
 /**

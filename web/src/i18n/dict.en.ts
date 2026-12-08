@@ -1722,6 +1722,11 @@ Object.assign(EN, {
   "忽略这条建议": "Ignore this suggestion",
   "这条建议置信度不够高，先看一眼再决定更稳妥。": "This suggestion's confidence is low — look it over before deciding.",
   "只接受高置信度字段": "Only high-confidence fields",
+  "只接受字段置信度 ≥90% 的字段；整条建议分高不代表每个字段都可信。":
+    "Accept only fields whose own confidence is ≥ 90%; a high overall score does not make every field trustworthy.",
+  "没有置信度 ≥90% 的字段可接受": "No field reaches 90% confidence",
+  "已接受 {n} 个高置信度字段；其余 {m} 条置信度不足，仍在待确认":
+    "Accepted {n} high-confidence field(s); the other {m} stay pending (confidence too low)",
   "收起手动编辑": "Collapse manual editing",
   "手动编辑字段": "Edit fields manually",
   "查看历史版本": "Version history",
