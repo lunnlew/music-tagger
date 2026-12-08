@@ -491,6 +491,30 @@ fn batch_item_payload_with_error(original: &str, error: &str, at: i64) -> serde_
     payload
 }
 
+/// 部分写入后把 payload 里**已经写进库**的字段从 `proposals` 剔除（#813）。
+///
+/// 只换 `proposals`；`margin` / `top_score` / `score` / `reason` 等顶层字段原样保留 ——
+/// 分差是下一轮覆盖闸的唯一依据，收窄时重建 payload 把它抹掉，低分差覆盖就会在
+/// 第二轮直接写库（`apply_all_low_margin_overwrite_survives_second_round` 盯着这一条）。
+///
+/// 为什么不是「改复核页过滤」：payload 是权威数据源，修在产生它的地方，
+/// 别让每个消费方各自猜「这条是不是已经生效了」。
+fn narrow_payload_dropping_fields(original: &str, drop: &[&str]) -> Option<String> {
+    let mut payload: serde_json::Value = serde_json::from_str(original).ok()?;
+    let obj = payload.as_object_mut()?;
+    let proposals = obj.get("proposals")?.as_array()?.clone();
+    let kept: Vec<serde_json::Value> = proposals
+        .into_iter()
+        .filter(|p| {
+            !p.get("field")
+                .and_then(|f| f.as_str())
+                .is_some_and(|f| drop.contains(&f))
+        })
+        .collect();
+    obj.insert("proposals".to_string(), serde_json::Value::Array(kept));
+    Some(payload.to_string())
+}
+
 /// 批量接受建议（ADR-0001：只写数据库，不碰音频文件）。
 /// 交给后台任务跑，避免几百首时同步请求超时。
 /// 进度写进 job（kind='scrape-apply'），可在任务中心暂停/取消。
@@ -759,6 +783,10 @@ pub(crate) async fn api_scrape_apply_all(State(st): State<AppState>) -> Response
             // 一个字节没写却记 accepted，等于把这首的建议永久丢掉
             let mut kept_for_review = false;
             let mut write_error: Option<String> = None;
+            // #813：部分写入后 payload 要收窄成「仍待处理」的字段。
+            // `changes` 下面会被 move 进 `batch_accept_patch_request`，先把字段名留一份。
+            let attempted_fields: Vec<String> = changes.iter().map(|c| c.field.clone()).collect();
+            let mut skipped_fields: Vec<String> = Vec::new();
             let res = {
                 let Ok(conn) = db.lock() else { break };
                 // 自动写回不能冒充手动；请求字段（含 #47/#193 的当前生效级别：
@@ -793,6 +821,7 @@ pub(crate) async fn api_scrape_apply_all(State(st): State<AppState>) -> Response
                         .any(|s| s.reason.starts_with("policy") || s.reason == "low_confidence")
                     {
                         kept_for_review = true;
+                        skipped_fields = w.skipped.iter().map(|s| s.field.clone()).collect();
                         tracing::info!(
                             track_id,
                             skipped = w.skipped.len(),
@@ -805,6 +834,7 @@ pub(crate) async fn api_scrape_apply_all(State(st): State<AppState>) -> Response
                     // 所有字段都被分级/精度拦下：没有写入，**不能记 accepted**，
                     // 状态留 pending 让它回到复核队列
                     kept_for_review = true;
+                    skipped_fields = w.skipped.iter().map(|s| s.field.clone()).collect();
                     tracing::info!(
                         track_id,
                         skipped = w.skipped.len(),
@@ -841,6 +871,46 @@ pub(crate) async fn api_scrape_apply_all(State(st): State<AppState>) -> Response
                          WHERE track_id = ?1",
                         params![track_id, payload.to_string()],
                     );
+                } else if kept_for_review {
+                    // #813：**部分写入**（有字段写进库、也有字段被拦下）时，payload 里
+                    // 还留着已经生效的那些 proposal，`from` 是写入前的旧值。复核队列的取数
+                    // 口径是 `status='pending' AND json_array_length(payload,'$.proposals')>0`，
+                    // 于是已生效字段被当成「待确认」再列一遍（`with_proposals` 计数也被放大）：
+                    // 用户以为还有事没做完，实际再点一次只是 no-op。
+                    //
+                    // 只剔除**已经写进库**的字段（attempted − skipped），被拦下的那些留着。
+                    // accepted / noop 不进这个分支：它们的 payload 必须与写入前逐字相同。
+                    let written_fields: Vec<&str> = attempted_fields
+                        .iter()
+                        .map(|f| f.as_str())
+                        .filter(|f| !skipped_fields.iter().any(|s| s == f))
+                        .collect();
+                    if !written_fields.is_empty() {
+                        let current: Option<String> = conn
+                            .query_row(
+                                "SELECT payload FROM scrape_proposal WHERE track_id = ?1",
+                                params![track_id],
+                                |r| r.get(0),
+                            )
+                            .ok();
+                        // 从库里**当前**payload 收窄，不用上面读到的 `value`：
+                        // 被拦下的字段刚由 `queue_for_review` 合并进这一行。
+                        if let Some(narrowed) = current
+                            .as_deref()
+                            .and_then(|p| narrow_payload_dropping_fields(p, &written_fields))
+                        {
+                            let _ = conn.execute(
+                                "UPDATE scrape_proposal SET payload = ?2, updated_at = unixepoch()
+                                 WHERE track_id = ?1",
+                                params![track_id, narrowed],
+                            );
+                            tracing::info!(
+                                track_id,
+                                written = written_fields.len(),
+                                "scrape-apply: 已生效字段从待确认提案中剔除"
+                            );
+                        }
+                    }
                 }
                 // ADR-0001：接受只写库 → 状态是 **accepted**（已接受，写库未写盘）；
                 // applied 保留原义「文件已写入」（由「写入文件」动作标记）。
@@ -5631,6 +5701,169 @@ mod tests {
         assert_eq!(field(2, "title"), "新标题2", "分差足够时应写入");
         assert_eq!(field(3, "album"), "新专辑3", "空字段照写，不受分差影响");
         assert_eq!(field(3, "title"), "旧标题3", "已有值仍不许被低分差覆盖");
+    }
+
+    /// #813（父单 #790）：部分写入后 payload 必须**收窄成仍待处理的字段**。
+    ///
+    /// 症状（用户看得见）：点「全部接受」后，被分差闸拦下的字段是对的（留待确认），
+    /// 但同一条记录里**已经写进库**的字段也跟着留在待确认里——复核页把它们的旧值
+    /// 当待处理再列一遍，用户以为还有事没做完，实际再点一次只是 no-op。
+    ///
+    /// 观察点是真实链路：`api_scrape_apply_all` 写库 → `/api/scrape/proposals` 取队列。
+    /// 第 1 首 title 被分差拦下、artist 写成功 ⇒ 该行仍 `pending`，但 proposals 里
+    /// **只剩 title**；第 2 首两列都写成功 ⇒ `accepted`，payload 与写入前**逐字相同**
+    /// （历史展示口径不回退）。
+    ///
+    /// 把收窄那一步去掉，第一条断言立刻红；把它挪进 accepted 分支，第二条立刻红。
+    #[tokio::test]
+    async fn apply_all_partial_write_narrows_payload_to_pending_fields() {
+        use axum::body::to_bytes;
+
+        let fx = apply_fixture("payload-narrow", &[(1, 0.99), (2, 0.99)]).await;
+        let accepted_before: String;
+        {
+            let conn = fx.st.db.lock().unwrap_or_else(|e| e.into_inner());
+            // 覆盖已有值需要 L2（L1 只补空，原因会是 policy:L1_fill_only）
+            conn.execute(
+                "INSERT INTO preference (key, value) VALUES ('automation_level','2')
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                [],
+            )
+            .unwrap();
+            // 第 1 首：title 已有值且分差 0.03 → 被拦；artist 为空 → 可写（部分写入）
+            conn.execute(
+                "INSERT INTO tag (track_id, title, extras_json) VALUES (1, '旧标题1', '{}')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE scrape_proposal SET payload=?2 WHERE track_id=1",
+                params![
+                    1_i64,
+                    serde_json::json!({
+                        "margin": 0.03,
+                        "proposals": [
+                            {"field": "title", "from": "旧标题1", "to": "新标题1"},
+                            {"field": "artist", "from": null, "to": "新艺术家1"},
+                        ],
+                    })
+                    .to_string()
+                ],
+            )
+            .unwrap();
+            // 第 2 首：两列都为空、分差够 → 全部写成功（payload 必须原样留着）
+            conn.execute(
+                "UPDATE scrape_proposal SET payload=?2 WHERE track_id=2",
+                params![
+                    2_i64,
+                    serde_json::json!({
+                        "margin": 0.50,
+                        "proposals": [
+                            {"field": "title", "from": null, "to": "新标题2"},
+                            {"field": "artist", "from": null, "to": "新艺术家2"},
+                        ],
+                    })
+                    .to_string()
+                ],
+            )
+            .unwrap();
+            accepted_before = conn
+                .query_row(
+                    "SELECT payload FROM scrape_proposal WHERE track_id=2",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+        }
+
+        let res = api_scrape_apply_all(State(fx.st.clone())).await;
+        // 必读响应体：不读的话后台任务的 panic/早退不会被发现
+        let _ = to_bytes(res.into_body(), 1_000_000).await.unwrap();
+        let (job_id, _, _) = wait_new_apply_job(&fx.st.db);
+        let (status, progress, total, error) =
+            wait_apply_job_terminal(&fx.st.db, job_id, &["failed", "done"]);
+        assert_eq!(status, "done", "没有写入失败：{error}");
+        assert_eq!((progress, total), (2, 2), "两首都应处理");
+
+        let statuses = proposal_statuses(&fx.st.db);
+        let status_of = |track_id: i64| {
+            statuses
+                .iter()
+                .find(|(id, _)| *id == track_id)
+                .map(|(_, s)| s.as_str())
+                .unwrap_or("<missing>")
+        };
+        assert_eq!(
+            status_of(1),
+            "pending",
+            "被拦下的字段要留在待确认：{statuses:?}"
+        );
+        assert_eq!(
+            status_of(2),
+            "accepted",
+            "全部写成功应记 accepted：{statuses:?}"
+        );
+
+        // 写入真的发生了（否则「收窄」测的是空集合）
+        let (title1, artist1) = {
+            let conn = fx.st.db.lock().unwrap_or_else(|e| e.into_inner());
+            let get = |col: &str| -> String {
+                conn.query_row(
+                    &format!("SELECT coalesce({col},'') FROM tag WHERE track_id=1"),
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap_or_default()
+            };
+            (get("title"), get("artist"))
+        };
+        assert_eq!(title1, "旧标题1", "低分差覆盖不得写库");
+        assert_eq!(artist1, "新艺术家1", "可分差的字段应写进去");
+
+        // ① 复核队列这一行只剩 title（已生效的 artist 不再以「待确认」出现）
+        let res = api_scrape_proposals(
+            State(fx.st.clone()),
+            Query(ProposalsQuery {
+                limit: Some(50),
+                offset: None,
+                track_id: Some(1),
+            }),
+        )
+        .await;
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(res.into_body(), 1_000_000).await.unwrap()).unwrap();
+        let fields: Vec<String> = body["items"][0]["proposals"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|p| p["field"].as_str().map(|s| s.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(
+            fields,
+            vec!["title".to_string()],
+            "已写生效的 artist 必须从待确认提案里剔除：{body}"
+        );
+        assert_eq!(
+            body["items"][0]["margin"], 0.03,
+            "收窄只换 proposals，候选分差要原样留着（下一轮覆盖闸靠它）"
+        );
+
+        // ② 全部写成功的行：payload 与写入前逐字相同
+        let accepted_after: String = {
+            let conn = fx.st.db.lock().unwrap_or_else(|e| e.into_inner());
+            conn.query_row(
+                "SELECT payload FROM scrape_proposal WHERE track_id=2",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            accepted_after, accepted_before,
+            "accepted 行的 payload 不得被改动（历史展示口径不回退）"
+        );
     }
 
     /// #474-1（#10 AC3 选项 A「按档降级」）：失准档必须在**真实批量接受链路**上被降级。
