@@ -119,6 +119,22 @@ pub fn scrape_threads_from(raw: Option<i64>) -> i64 {
     }
 }
 
+/// 生效的识别模式（#15 AC1）：`legacy` / `shadow` / `v2`。
+///
+/// 走**连接**而不是进程级缓存：模式决定「跑不跑专辑级对齐」，
+/// 而批量刮削是**每请求开一条连接**跑的，读进程级静态缓存会拿到别的库的值；
+/// 而且进程级缓存写一次就影响所有用例，并行跑会互相踩
+/// （同 `policy.min_confidence` 那个坑，见 #775）。
+///
+/// 非法值回落 `legacy`（见 [`crate::recognize_mode::effective`]）。
+pub fn recognize_mode(conn: &Connection) -> &'static str {
+    let Some(spec) = find("recognize.mode") else {
+        return crate::recognize_mode::LEGACY;
+    };
+    let (v, _from) = effective(conn, spec);
+    crate::recognize_mode::effective(Some(v.as_str()))
+}
+
 pub const SPECS: &[Spec] = &[
     Spec {
         key: "watch.enabled",
@@ -380,6 +396,18 @@ pub const SPECS: &[Spec] = &[
         kind: Kind::Bool,
         label: "匹配收尾后自动补封面",
         group: "封面",
+        apply: Apply::Immediate,
+    },
+    Spec {
+        key: "recognize.mode",
+        env: "MT_RECOGNIZE_MODE",
+        // 默认 legacy：专辑级对齐是「新识别规则」，按 #15 / #1 §13
+        // 「新识别规则不直接上线」「默认 legacy」，默认档**不跑**它。
+        // 切成 shadow 才跑影子（只记录分歧，结论不变）。
+        default: "legacy",
+        kind: Kind::Text,
+        label: "识别模式（legacy / shadow / v2）",
+        group: "识别",
         apply: Apply::Immediate,
     },
 ];

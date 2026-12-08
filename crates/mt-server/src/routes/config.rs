@@ -9,7 +9,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json, Response};
 use serde::{Deserialize, Serialize};
 
-use crate::{AppState, api_err, config, discogssource, sources};
+use crate::{AppState, api_err, config, discogssource, recognize_mode, sources};
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct SourcesPutReq {
@@ -164,6 +164,27 @@ pub(crate) async fn api_config_put(
         );
     }
     let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+    // 识别模式（#15 AC1 / AC3）：只认 legacy / shadow / v2，
+    // 且 `v2` 必须先过评估门禁 + 引擎缺口两道门。
+    if req.key == "recognize.mode"
+        && let Some(v) = req.value.as_deref()
+    {
+        if !recognize_mode::is_valid(v) {
+            return api_err(
+                StatusCode::BAD_REQUEST,
+                3,
+                format!(
+                    "未知识别模式: {v}（可选 {}）",
+                    recognize_mode::MODES.join(" / ")
+                ),
+            );
+        }
+        if v == recognize_mode::V2
+            && let Some(reason) = recognize_mode::v2_block_reason(&conn)
+        {
+            return api_err(StatusCode::BAD_REQUEST, 4, reason);
+        }
+    }
     match config::save(&conn, &req.key, req.value.as_deref()) {
         Ok(()) => {
             // 立刻刷新运行期缓存：非"需重启"的项下一次判断就生效
@@ -954,5 +975,111 @@ mod tests {
             1,
             "对照组：MB 开启后 fake 源必须出网 1 次，证明上面的 0 不是真空断言"
         );
+    }
+
+    // ---- 识别模式开关（#15 AC1 / AC3） ----
+
+    /// 走真实路由 PUT /api/config，返回状态码与响应体。
+    async fn put_config(st: &AppState, key: &str, value: &str) -> (u16, serde_json::Value) {
+        let app = crate::routes::build(st.clone());
+        let res = app
+            .oneshot(
+                axum::http::Request::put("/api/config")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(format!(
+                        r#"{{"key":"{key}","value":"{value}"}}"#
+                    )))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = res.status().as_u16();
+        let body = to_bytes(res.into_body(), 1_000_000).await.unwrap();
+        let json: serde_json::Value =
+            serde_json::from_slice(body.as_ref()).unwrap_or(serde_json::Value::Null);
+        (status, json)
+    }
+
+    /// 三个合法模式都能存；非法值一律 400，不落库。
+    ///
+    /// 走真实路由（线级契约）：校验只写在 handler 里的话，
+    /// 换成直接调 `config::save` 的测试就测不到。
+    #[tokio::test]
+    async fn recognize_mode_accepts_three_modes_and_rejects_others() {
+        let st = state_with(|_| {});
+        for mode in ["legacy", "shadow"] {
+            let (status, body) = put_config(&st, "recognize.mode", mode).await;
+            assert_eq!(status, 200, "{mode} 必须能存：{body}");
+            assert_eq!(body["value"], mode);
+        }
+        let (status, body) = put_config(&st, "recognize.mode", "v3").await;
+        assert_eq!(status, 400, "非法模式必须被拒：{body}");
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("未知识别模式"),
+            "错误文案要说清是模式不认：{body}"
+        );
+        // 拒绝之后不能落库：库里应仍是上一个合法值。
+        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(config::recognize_mode(&conn), "shadow");
+    }
+
+    /// `v2` 现在必须被拒：引擎侧没落地，且评估门禁也还没过。
+    /// 拒绝时要给出**为什么**（用户看得懂），不能只回一个状态码。
+    #[tokio::test]
+    async fn recognize_mode_v2_is_refused_with_a_reason() {
+        let st = state_with(|_| {});
+        let (status, body) = put_config(&st, "recognize.mode", "v2").await;
+        assert_eq!(status, 400, "v2 暂不可启用：{body}");
+        let msg = body["message"].as_str().unwrap_or_default();
+        assert!(
+            msg.contains("评估门禁") || msg.contains("v2 引擎尚未落地"),
+            "拒绝理由要说清是门禁还是引擎缺口：{body}"
+        );
+        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(
+            config::recognize_mode(&conn),
+            "legacy",
+            "被拒的 v2 不能落库"
+        );
+    }
+
+    /// **评估门禁过了也不等于能开 v2**：第二道门是引擎缺口
+    /// （专辑级对齐成为结论的写回路径没落地）。
+    ///
+    /// 撤掉这道门时本用例会红——否则用户在门禁达标后能切到 v2，
+    /// 而运行时与 legacy 毫无区别（「以为新规则上线了」）。
+    #[tokio::test]
+    async fn recognize_mode_v2_still_refused_after_gate_passes() {
+        let st = state_with(|conn| {
+            conn.execute_batch(
+                "CREATE TABLE precision_stat (
+                    source_name TEXT, sample_count INTEGER, correct_count INTEGER, evaluated_at INTEGER);",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO precision_stat (source_name, sample_count, correct_count, evaluated_at)
+                 VALUES ('audit', 100, 100, 0)",
+                [],
+            )
+            .unwrap();
+        });
+        // 先确认门禁这一侧确实是「通过」的，否则本用例证明不了第二道门。
+        {
+            let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+            let (passed, why) = recognize_mode::eval_gate(&conn);
+            assert!(passed, "本用例的前提是门禁已过：{why}");
+        }
+        let (status, body) = put_config(&st, "recognize.mode", "v2").await;
+        assert_eq!(status, 400, "门禁过了也不能开 v2——引擎还没落地：{body}");
+        let msg = body["message"].as_str().unwrap_or_default();
+        assert!(
+            msg.contains("引擎尚未落地"),
+            "这时理由必须指向引擎缺口，不能再说门禁：{body}"
+        );
+        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(config::recognize_mode(&conn), "legacy", "仍然不能落库");
     }
 }

@@ -313,6 +313,30 @@ fn record_judgement(
     state_after(conn)
 }
 
+/// 全局抽检精度：样本数、正确数、Wilson 95% 下界。
+///
+/// 口径与熔断状态机**完全一致**——同一句 `precision_stat` 全表求和
+/// （见 `state_after`），不是「只取 `source_name = 'audit'`」那一档。
+/// 评估门禁（#15 AC3）用的就是写入闸门那把尺子：两边口径一旦分叉，
+/// 「门禁通过」和「没被熔断」就会各说各话。
+///
+/// 返回 `(样本数, 正确数, Wilson 下界)`；下界为 `None` = 没有样本或数据非法。
+pub fn global_precision(conn: &Connection) -> (u64, u64, Option<f64>) {
+    let (correct, samples): (i64, i64) = match conn.query_row(
+        "SELECT
+            (SELECT ifnull(sum(correct_count),0) FROM precision_stat),
+            (SELECT ifnull(sum(sample_count),0) FROM precision_stat)",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    ) {
+        Ok(v) => v,
+        Err(_) => return (0, 0, None),
+    };
+    let correct = correct.max(0) as u64;
+    let samples = samples.max(0) as u64;
+    (samples, correct, wilson_lower(correct, samples))
+}
+
 /// 分源 / 分档 / 分文件类型的抽检精度。
 ///
 /// 只读分档行：legacy（`source_name = 'audit'`）是分档之前的全局口径，

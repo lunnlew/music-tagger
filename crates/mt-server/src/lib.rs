@@ -34,6 +34,7 @@ mod policy;
 mod process_util;
 mod qqsource;
 mod query_variants;
+mod recognize_mode;
 mod review;
 mod routes;
 mod scanim;
