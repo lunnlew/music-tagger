@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AppShell } from "../../components/AppShell";
 import { EmptyState, ErrorState, Segmented } from "../../components/ui";
+import { confirmDialog } from "../../components/Dialog";
 import { t, useLang } from "../../i18n";
 import { ApiError, duplicatesApi, fingerprintApi, tracksApi, type DuplicateGroup, type ExactGroup } from "../../api/client";
 import { useReadOnly } from "./useReadOnly";
@@ -20,6 +21,7 @@ import {
   reclaimableBytes,
   ignoredEntryVisible,
   canRestoreIgnored,
+  parseIgnoredKey,
   type DupGroupLike,
   type DupKind,
   type DupMember,
@@ -103,20 +105,42 @@ export function DuplicatesPage() {
   }
 
   /**
-   * 撤销「不重复」（#571 第 6 条）：恢复全部被隐藏的组。
+   * 撤销「不重复」（#571 第 6 条 / #573 第 3、4 项）。
    *
-   * 只清展示偏好，不碰文件与曲目；恢复后重新拉列表，用户能立刻看到那些组回来了。
-   * 目前只提供「全部恢复」——界面拿到的只有条数，没有逐组键，凭猜测逐组恢复更糟。
+   * 传组键 = 只恢复那一组；不传 = 全部恢复（先把「会清空全部 N 组」说清楚再动手，
+   * 因为省略参数就是清空整张忽略清单）。只清展示偏好，不碰文件与曲目。
+   * 恢复后重新拉列表，用户能立刻看到那些组回来了。
    */
-  async function restoreIgnored() {
+  async function restoreIgnored(keys?: string[]) {
+    if (!keys) {
+      const total = q.data?.ignored_total ?? 0;
+      const ok = await confirmDialog({
+        title: t("恢复全部已忽略的组", lang),
+        body: t(
+          "会把全部 {n} 组一次性恢复，它们会重新出现在重复列表里。只动展示偏好，不碰文件与曲目。",
+          { n: String(total) },
+          lang,
+        ),
+        okText: t("恢复全部", lang),
+      });
+      if (!ok) return;
+    }
     setBusy(true);
     setMsg(null);
     try {
-      const r = await duplicatesApi.restore();
+      const r = await duplicatesApi.restore(keys ?? []);
       setSelected(null);
       await q.refetch();
       void qc.invalidateQueries({ queryKey: ["library-counts"] });
-      setMsg(t("已恢复 {n} 组，重复列表已重新出现。", { n: String(r.removed) }, lang));
+      setMsg(
+        keys
+          ? // 按后端真正删掉的条数说话：老偏好键可能指向已删掉的曲目，
+            // `removed=1` 但那一组不会回到列表——不能说「它重新出现了」。
+            r.removed > 0
+            ? t("已恢复这一组。", lang)
+            : t("这一组已经不在忽略清单里了（可能已恢复过）。", lang)
+          : t("已恢复 {n} 组，重复列表已重新出现。", { n: String(r.removed) }, lang),
+      );
     } catch (e) {
       setMsg(
         e instanceof ApiError
@@ -271,6 +295,34 @@ export function DuplicatesPage() {
               </span>
               {" · "}
               <span>{t("标过「不重复」的组不再出现在列表里；恢复后它们会重新出现。", lang)}</span>
+              {/* #573 第 3 项：后端把被忽略的组键一起给了，所以能逐组恢复。
+                  只给条数时用户标错一组，只能清空全部再重标其余组。 */}
+              {(q.data?.ignored_keys ?? []).length > 0 && (
+                <ul className="dup-ignored-list" data-testid="duplicates-ignored-list">
+                  {(q.data?.ignored_keys ?? []).map((key) => {
+                    const parts = parseIgnoredKey(key);
+                    const label = parts
+                      ? t("{kind} · {n} 首", {
+                          kind: KIND_LABEL[parts.kind as DupKind] ?? t("重复", lang),
+                          n: String(parts.count),
+                        }, lang)
+                      : key;
+                    return (
+                      <li key={key} data-testid="duplicates-ignored-row" title={key}>
+                        <span data-testid="duplicates-ignored-row-label">{label}</span>
+                        <button
+                          className="btn btn-ghost"
+                          data-testid="duplicates-ignored-restore-one"
+                          disabled={!canRestoreIgnored(q.data?.ignored_total, { readOnly, busy })}
+                          onClick={() => void restoreIgnored([key])}
+                        >
+                          {t("恢复这一组", lang)}
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
               <button
                 className="btn btn-ghost"
                 data-testid="duplicates-ignored-restore"

@@ -12,6 +12,7 @@ import {
   ignoredEntryVisible,
   keepMember,
   keysToIgnore,
+  parseIgnoredKey,
   reclaimableBytes,
   shortFingerprint,
 } from "../src/features/library/duplicates.ts";
@@ -243,4 +244,20 @@ test("#746 组里没有 members 字段时降级成空，不抛 TypeError", () =>
 test("#746 组上连 paths 都没有时，标签退化到空串而不是崩", () => {
   const bare = g({ title: "", artist: "", paths: undefined, members: undefined });
   assert.equal(groupLabel(bare), "", "没有标题、没有路径 → 空标签");
+});
+
+test("#573 第 3 项：已忽略的组键能拆出档位与成员数（逐组恢复那一行要显示它）", () => {
+  assert.deepEqual(parseIgnoredKey("exact:3,7"), { kind: "exact", count: 2 });
+  assert.deepEqual(parseIgnoredKey("acoustic:12"), { kind: "acoustic", count: 1 });
+  assert.deepEqual(parseIgnoredKey("meta:1,2,3"), { kind: "meta", count: 3 });
+  assert.deepEqual(
+    parseIgnoredKey("exact: 3, 7"),
+    { kind: "exact", count: 2 },
+    "成员 id 之间的空格不影响解析（后端原样给的是逗号紧排，但别因空格整行崩）",
+  );
+
+  // 解析不出来 → null，调用方回落显示原串：猜一个档位会误导用户以为标的是另一类重复。
+  for (const bad of ["", "exact", "exact:", ":1,2", "exact:abc", "exact:,,"]) {
+    assert.equal(parseIgnoredKey(bad), null, `${JSON.stringify(bad)} 不该被当成可解析的组键`);
+  }
 });

@@ -38,7 +38,11 @@ pub(crate) async fn api_duplicates(State(st): State<AppState>) -> Response {
                 "acoustic": acoustic,
                 "acoustic_total": acoustic_total,
                 // 已忽略条数：界面要能说清「我标过的不见了」，而不是让用户以为数据丢了。
+                // 组键一起给出（#573 第 3 项）：只给条数的话界面只能「全部恢复」，
+                // 用户标错一组就得清空全部再重标其余组。组键是 `<档位>:<成员 id>`，
+                // 不含路径/标题，原样给出去不泄露内容。
                 "ignored_total": ignored.len(),
+                "ignored_keys": ignored,
             }))
             .into_response()
         }
@@ -451,6 +455,73 @@ mod tests {
         let body = to_bytes(again.into_body(), 100_000).await.unwrap();
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(json["removed"].as_i64(), Some(0), "重复恢复不重复计数");
+    }
+
+    /// #573 第 3 项：逐组恢复只删**点名的**那一组，别的组保持在忽略里。
+    ///
+    /// 反例（改动前真实存在）：把 `duplicates::unignore(&conn, &req.keys)` 写成
+    /// `unignore(&conn, &[])` —— 用户点名恢复一组，服务端把整张忽略清单清空，
+    /// 别的组一起复活。三条老用例（各自只标一组）全都绿，钉不住这个错。
+    ///
+    /// 同时钉住 `ignored_keys`：界面拿不到组键时只能「全部恢复」，
+    /// 标错一组就得清空全部再重标其余组（那才是本条要治的体验）。
+    #[tokio::test]
+    async fn restoring_one_group_keeps_the_other_groups_ignored() {
+        let st = state(false);
+        seed(&st);
+        let before = get_dups(&st).await;
+        let exact = before["exact"][0]["key"].as_str().unwrap().to_string();
+        let meta = before["groups"][0]["key"].as_str().unwrap().to_string();
+        assert_eq!(
+            post_ignore(&st, &[exact.as_str(), meta.as_str()])
+                .await
+                .status(),
+            StatusCode::OK
+        );
+
+        let ignored = get_dups(&st).await;
+        assert_eq!(ignored["ignored_total"].as_i64(), Some(2));
+        let mut keys: Vec<String> = ignored["ignored_keys"]
+            .as_array()
+            .expect("界面要拿到组键才能逐组恢复")
+            .iter()
+            .map(|k| k.as_str().unwrap_or_default().to_string())
+            .collect();
+        keys.sort();
+        let mut want = vec![exact.clone(), meta.clone()];
+        want.sort();
+        assert_eq!(keys, want, "忽略清单要原样给出被标的两组");
+
+        let res = post_restore(&st, &[exact.as_str()]).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = to_bytes(res.into_body(), 100_000).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["removed"].as_i64(), Some(1), "只删点名的那一组");
+
+        let after = get_dups(&st).await;
+        assert_eq!(
+            after["ignored_total"].as_i64(),
+            Some(1),
+            "另一组必须仍在忽略里：{after:?}"
+        );
+        assert_eq!(
+            after["ignored_keys"].as_array().unwrap().len(),
+            1,
+            "剩下的组键要跟着回落"
+        );
+        assert_eq!(
+            after["ignored_keys"][0].as_str(),
+            Some(meta.as_str()),
+            "剩下的是没被点名的那一组"
+        );
+        assert!(
+            after["groups"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|g| g["key"].as_str() != Some(meta.as_str())),
+            "仍被忽略的组不得回到列表：{after:?}"
+        );
     }
 
     /// 「全部恢复」：空 keys 清空整张忽略清单（界面上「已忽略 N 组 · 恢复」）。

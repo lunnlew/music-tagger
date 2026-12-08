@@ -1242,6 +1242,11 @@ export const duplicatesApi = {
       acoustic_total?: number;
       /** 用户标过「不重复」的组数（已被过滤掉，界面据此说明） */
       ignored_total?: number;
+      /**
+       * 被标过「不重复」的组键（`<档位>:<成员 id>`，不含路径/标题）。
+       * 界面拿它做**逐组**恢复（#573 第 3 项）；老后端没有这个字段 = 只能「全部恢复」。
+       */
+      ignored_keys?: string[];
     }>("/api/duplicates"),
   /**
    * 标记为不重复（#491 验收 2）：只写一个偏好键，不动文件与曲目。
