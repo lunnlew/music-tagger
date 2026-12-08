@@ -4163,6 +4163,109 @@ mod write_guard_tests {
         );
     }
 
+    /// 所有**非提案派生**的生产写入来源都不得继承库里残存的提案分差（#781）。
+    ///
+    /// 上一条只钉了 `origin=None`（手工编辑）与 `match`，而生产上真实的非提案来源还有
+    /// 四条：批量文本动作（`routes/batch.rs` 传 `batch`）、名字写标签（`routes/nametag.rs`
+    /// 传 `name-to-tag`）、单首回退（`routes/tracks.rs` 传 `revert:<id>`）、CSV 导入
+    /// （`io.rs` 在请求里自报 `import`）。它们同样会经过这里：把「只有名单内才读 payload」
+    /// 改成一个漏项更少的黑名单（例如「除 match 外都读」），上一条用例仍全绿，而用户
+    /// 在 `/api/tracks/:id/versions` 里看到的 `decision.margin` 会从 `null` 变成别人的值。
+    ///
+    /// 两种残留取值都试：`0.12` 是常规分差；`0.03` 低于覆盖闸门（`MIN_OVERWRITE_MARGIN`），
+    /// 正是最容易被「只泄漏低分差」的写法放过去的那一档。
+    #[test]
+    fn decision_keeps_margin_null_for_every_non_proposal_origin() {
+        struct Case {
+            /// 调用方实参（生产入口就是这样传的，`req.origin` 反而常是 `None`）。
+            origin_arg: Option<&'static str>,
+            /// 请求体自报的来源（与 `origin_arg` 二选一，`write_origin` 让实参优先）。
+            req_origin: Option<&'static str>,
+            stale_margin: f64,
+        }
+        let cases = [
+            Case {
+                origin_arg: Some("batch"),
+                req_origin: None,
+                stale_margin: 0.12,
+            },
+            Case {
+                origin_arg: Some("name-to-tag"),
+                req_origin: None,
+                stale_margin: 0.12,
+            },
+            Case {
+                origin_arg: Some("revert:7"),
+                req_origin: None,
+                stale_margin: 0.12,
+            },
+            Case {
+                origin_arg: None,
+                req_origin: Some("import"),
+                stale_margin: 0.12,
+            },
+            // 名单外的新来源（将来加一条写回路径忘了进 EVIDENCE_ORIGINS 时，这里会红）。
+            Case {
+                origin_arg: Some("dedupe"),
+                req_origin: None,
+                stale_margin: 0.12,
+            },
+            Case {
+                origin_arg: Some("batch"),
+                req_origin: None,
+                stale_margin: 0.03,
+            },
+            Case {
+                origin_arg: None,
+                req_origin: Some("import"),
+                stale_margin: 0.03,
+            },
+        ];
+        for (i, c) in cases.iter().enumerate() {
+            let e = env(&format!("decision-margin-origin-{i}"));
+            e.conn
+                .execute(
+                    "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+                     VALUES (1, 'pending', 0.93, ?1, 0)",
+                    params![
+                        serde_json::json!({
+                            "known": {"title": true},
+                            "field_confidence": {"title": 0.97},
+                            "margin": c.stale_margin,
+                        })
+                        .to_string()
+                    ],
+                )
+                .unwrap();
+            let r = accept_proposal(
+                &e.conn,
+                &PatchRequest {
+                    track_id: 1,
+                    changes: vec![mt_api::FieldChangeDto {
+                        field: "title".into(),
+                        from: None,
+                        to: Some(format!("来源 {} 写标题", i)),
+                    }],
+                    source: ConfirmSourceDto::User,
+                    request_id: Some(format!("decision-margin-origin-{i}")),
+                    confidence: Some(0.93),
+                    margin: None,
+                    origin: c.req_origin.map(|o| o.to_string()),
+                },
+                c.origin_arg,
+            )
+            .unwrap();
+            assert_eq!(r.outcome, "written", "用例 {i} 应写入成功");
+            let d = latest_decision(&e.conn);
+            assert!(
+                d["margin"].is_null(),
+                "来源 {:?}/{:?} 不是提案派生，不该挂残留的 {}：{d}",
+                c.origin_arg,
+                c.req_origin,
+                c.stale_margin
+            );
+        }
+    }
     /// 决策快照要记下「多源冲突未解决」的字段（#7 AC2 的来源冲突信号）。
     #[test]
     fn decision_records_unresolved_conflict_fields() {
