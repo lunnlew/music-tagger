@@ -44,19 +44,31 @@ export function resolvedNextOffset(loaded: number): number {
  *
  * `total` 是后端返回的**全量**计数，与本次 offset 无关，所以
  * 「已加载 < total」就是「还有更早的」。
+ *
+ * #613 R2：还要看 `latestTotal` —— **最新一次响应**带回来的那份计数，比 `total` 新。
+ * 为什么需要两份：翻页期间别的会话处理了新记录 → 这张表变长 → 第一页那份 `total`
+ * 过期（偏小）→ 「加载更多」按 `total - loaded` 算出 0 → **按钮提前消失**，用户漏看
+ * 最后那几条，界面上也没有任何提示（「450 / 450」看着像已经全加载完了）。
+ * 取不到新的那份就退回旧的那份；两份都没有 ⇒ 不知道（界面写「—」，不瞎猜）。
  */
 export function resolvedMoreHint(args: {
   loaded: number;
   total: number | undefined;
+  latestTotal?: number | undefined;
   loadingMore: boolean;
-}): { show: boolean; remaining: number } {
-  const { loaded, total, loadingMore } = args;
-  // 失败 / 未加载：total 未知，不能凭猜显示「还有 N 条」
-  if (total === undefined || !Number.isFinite(total)) {
-    return { show: false, remaining: 0 };
+}): { show: boolean; remaining: number; total: number | undefined } {
+  const { loaded, total, latestTotal, loadingMore } = args;
+  const known =
+    latestTotal !== undefined && Number.isFinite(latestTotal)
+      ? latestTotal
+      : total !== undefined && Number.isFinite(total)
+        ? total
+        : undefined;
+  if (known === undefined) {
+    return { show: false, remaining: 0, total: undefined };
   }
-  const remaining = Math.max(0, total - loaded);
-  return { show: remaining > 0 && !loadingMore, remaining };
+  const remaining = Math.max(0, known - loaded);
+  return { show: remaining > 0 && !loadingMore, remaining, total: known };
 }
 
 /**
