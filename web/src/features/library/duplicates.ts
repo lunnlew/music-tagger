@@ -300,3 +300,36 @@ export function canRestoreIgnored(
 ): boolean {
   return ignoredEntryVisible(total) && !flags.busy;
 }
+
+/** 组键拆出来的「档位 + 成员数」（#573 第 3 项）。 */
+export interface IgnoredKeyParts {
+  /** `exact` / `acoustic` / `meta`；认不出的原样保留 */
+  kind: string;
+  /** 组里几首（成员 id 的个数）；解析不出来是 0 */
+  count: number;
+}
+
+/**
+ * 把「已忽略」清单里的组键拆成界面能读的档位与成员数。
+ *
+ * 组键是后端 `group_key` 的原样输出：`<档位>:<成员 id,逗号分隔>`，例如
+ * `exact:3,7`。界面只显示档位与「几首」——成员 id 对用户没有意义，
+ * 但**逐组恢复**要原样把整串传回后端，所以只解析、不改写。
+ *
+ * 解析不出来（老后端塞了别的形状）返回 `null`，调用方回落成显示原串：
+ * 猜一个档位比显示原始键更糟（会误导用户以为标的是另一类重复）。
+ */
+export function parseIgnoredKey(key: string): IgnoredKeyParts | null {
+  const raw = typeof key === "string" ? key.trim() : "";
+  const at = raw.indexOf(":");
+  if (at <= 0 || at === raw.length - 1) return null;
+  const kind = raw.slice(0, at);
+  const ids = raw
+    .slice(at + 1)
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0 && /^-?\d+$/.test(s));
+  if (ids.length === 0) return null;
+  return { kind, count: ids.length };
+}
+
