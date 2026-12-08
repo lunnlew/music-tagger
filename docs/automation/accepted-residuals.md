@@ -25,6 +25,7 @@
 | R6 | `crates/mt-server/src/policy.rs:222`、`crates/mt-server/src/patches.rs:730`、`crates/mt-core/src/recognize.rs:180` | **界面上到不了「坏数字」**（NaN / 无穷大）。不是用户可见的坏行为 —— 缺的只是「界面上碰到坏数字」这条路的端到端测试。真正兜底的是判定入口 `policy.rs:222`：它对 `confidence` 与 `source_trust` 任一非有限就先返回「只给建议」。注意 `confidence` **可能**来自客户端请求（`crates/mt-api/src/lib.rs:88` 的 `PatchRequest.confidence`），所以「界面到不了」靠的是这道显式检查，**不是**那句字面常量 `0.9`。 | 要测它，得先**故意开一道口**让坏数字能走到界面 —— 即改 `source_trust`/`confidence` 的取值来源，或撤掉判定入口的这道检查。两者都是**改产品行为**（动的是 #412 选定的「看到坏数字就不写」这条安全规矩），代价远大于收益。理由见 #786 选项 A（2026-12-08 裁决：按「界面不可达」销项）。 | 真有上游或客户端能把坏数字送到判定入口（新增数据源直接拿原始浮点当信任度；或 `PatchRequest.confidence` 不再经 `policy.rs:222`）时；或有人明确要求界面覆盖这条路径时 |
 
 | R7 | `crates/mt-server/src/automation.rs` 的熔断通知分支 | #798（#741 / #9 AC2 默认自然恢复）落地后，熔断通知的两条文案（自然恢复 / 需人工确认）没有任何断言：改成「恒用人端口径」或「自然恢复下干脆不发」都全绿（验证会话两个反例均存活）。 | 测试形状缺口，行为当下是对的；要钉它得断言 `notification` 表的 `body` 文案，属文案断言（`testing.md` 不鼓励断言措辞）。更稳的做法是等通知面板换成结构化字段（kind/code）再钉。 | 通知正文改成结构化 code、或有人改动熔断通知的发送条件时 |
+| R8 | `web/src/features/library/DuplicatesPage.tsx` 的「恢复这一组」/「恢复全部」接线 | 把逐组按钮的 `onClick={() => void restoreIgnored([key])}` 改成 `restoreIgnored()`（点一行=恢复全部，用户可见）后，`node --test scripts/duplicates-console.test.mjs` 仍 14/14 绿 —— 「弹确认框 / 发请求」这一层零断言（#573 判决残余 1） | 仓库没有组件测试框架；要钉它得先把「确认框 + 请求」抽成注入 `confirm`/`restore` 的纯函数（照 `components/Dialog.tsx` 的 `runConfirmedAction` 先例），那属独立任务（`testing.md` §7 第 2 步） | 引入组件测试框架，或把这段接线抽成注入式纯函数时 |
 
 ## 已决定不修的（历史）
 
