@@ -22,6 +22,7 @@
 | R3 | `web/scripts/job-resume-guard.test.mjs` | 33 KB，守卫作业恢复行为 | 应先有 medium 集成测试（起作业 → 暂停 → 断言恢复）再删 | 做第 4 步迁移时 |
 | R4 | `crates/mt-server/src/routes/scrape.rs` `after_tick` | worker `match` 臂的手改（如 `Continue => break`）仍不在纯函数真值表覆盖内 | #441 已把「决策→控制转移」抽成纯函数并加全真值表；剩余的是 `ctx.tick()` 暂停阻塞语义，改动它属于结构性调整 | 真要动 `ctx.tick()` 时 |
 | R5 | `web/scripts/lib/i18n-coverage.mjs` `HANS_CHARS_MISSED_BY_ZHCONV` | 繁体守卫**不报** `占用`→`佔用`、`松`→`鬆` 这类异体回退（zhconv 的词级规则放过 `占`/`松`，逐字表也没收） | #638 的验收允许「明确登记为接受异体、不报」这一支；`占`/`松` 是**语境相关**字（`占卜`/`占星`/`占位`/`松树` 的写法繁简同形），按字判会**教人把对的字改错**。繁体词典已统一为 `佔用`/`鬆`（用户可见的那一半已修），剩下的是守卫对将来写法的沉默 | 团队定「`鬆`/`佔` 是唯一正确写法」的口径时（须同时补词级例外表），或 zhconv 升级后重测 |
+| R6 | `crates/mt-server/src/policy.rs:222`、`crates/mt-server/src/patches.rs:730`、`crates/mt-core/src/recognize.rs:180` | **界面上到不了「坏数字」**（NaN / 无穷大）。不是用户可见的坏行为 —— 缺的只是「界面上碰到坏数字」这条路的端到端测试。真正兜底的是判定入口 `policy.rs:222`：它对 `confidence` 与 `source_trust` 任一非有限就先返回「只给建议」。注意 `confidence` **可能**来自客户端请求（`crates/mt-api/src/lib.rs:88` 的 `PatchRequest.confidence`），所以「界面到不了」靠的是这道显式检查，**不是**那句字面常量 `0.9`。 | 要测它，得先**故意开一道口**让坏数字能走到界面 —— 即改 `source_trust`/`confidence` 的取值来源，或撤掉判定入口的这道检查。两者都是**改产品行为**（动的是 #412 选定的「看到坏数字就不写」这条安全规矩），代价远大于收益。理由见 #786 选项 A（2026-12-08 裁决：按「界面不可达」销项）。 | 真有上游或客户端能把坏数字送到判定入口（新增数据源直接拿原始浮点当信任度；或 `PatchRequest.confidence` 不再经 `policy.rs:222`）时；或有人明确要求界面覆盖这条路径时 |
 
 ## 已决定不修的（历史）
 
