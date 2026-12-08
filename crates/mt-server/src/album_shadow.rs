@@ -406,4 +406,76 @@ mod tests {
             "平铺库条目不得参与"
         );
     }
+
+    /// #777 R1：分组键含 `album_artist` —— 同名但艺人不同的两张专辑必须各成一组。
+    ///
+    /// 变异（分组键只留 album、去掉 `album_artist`）下四首并成一组、`groups.len()==1`，
+    /// 报告里的艺人也挂错（费玉清那张被记成周杰伦）：本用例红。
+    #[test]
+    fn compare_groups_keeps_same_album_with_distinct_artists_apart() {
+        let entry = |id: i64, no: u32, artist: &str| Entry {
+            track_id: id,
+            album: "叶惠美".into(),
+            album_artist: artist.into(),
+            local: track(id, no, &format!("曲{id}"), 200),
+            source_titles: titles(&["曲1", "曲2"]),
+        };
+        let entries = vec![
+            entry(1, 1, "周杰伦"),
+            entry(2, 2, "周杰伦"),
+            entry(3, 1, "费玉清"),
+            entry(4, 2, "费玉清"),
+        ];
+        let groups = compare_groups(&entries);
+        assert_eq!(
+            groups.len(),
+            2,
+            "同名但艺人不同的两张专辑不得并成一组：{groups:?}"
+        );
+        for (artist, ids) in [("周杰伦", vec![1, 2]), ("费玉清", vec![3, 4])] {
+            let g = groups
+                .iter()
+                .find(|g| g.track_ids == ids)
+                .unwrap_or_else(|| panic!("{artist} 那张专辑必须自成一组成员 {ids:?}：{groups:?}"));
+            assert_eq!(g.report.album_artist, artist, "组报告必须带本组艺人");
+            assert_eq!(g.report.tracks, 2, "每组只算自己的两首");
+        }
+    }
+
+    /// #777 R1：组内**只要有一首**没轨号，整组就不出报告（口径是「全部有轨号」）。
+    ///
+    /// `flat_library_produces_no_report` 只覆盖「整组都没有轨号」，所以把
+    /// `album_structured` 的 `.all(` 改成 `.any(` 时它仍绿；本用例补上缺的那一半，
+    /// 且同时钉住生产路径（`compare_groups` 不为该组产出报告）。
+    #[test]
+    fn partially_numbered_group_produces_no_report() {
+        let mut unnumbered = track(2, 2, "东风破", 320);
+        unnumbered.meta.track_no = None;
+        let local = vec![track(1, 1, "晴天", 269), unnumbered.clone()];
+        assert!(
+            compare("叶惠美", "周杰伦", &local, &titles(&["晴天", "东风破"])).is_none(),
+            "组内有一首没轨号 ⇒ 整组不参与影子比对"
+        );
+
+        let entries = vec![
+            Entry {
+                track_id: 1,
+                album: "叶惠美".into(),
+                album_artist: "周杰伦".into(),
+                local: track(1, 1, "晴天", 269),
+                source_titles: titles(&["晴天", "东风破"]),
+            },
+            Entry {
+                track_id: 2,
+                album: "叶惠美".into(),
+                album_artist: "周杰伦".into(),
+                local: unnumbered,
+                source_titles: titles(&["晴天", "东风破"]),
+            },
+        ];
+        assert!(
+            compare_groups(&entries).is_empty(),
+            "轨号不全的组不该产出报告"
+        );
+    }
 }
