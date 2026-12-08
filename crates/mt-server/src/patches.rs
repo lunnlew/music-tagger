@@ -792,6 +792,14 @@ fn log_skip(conn: &Connection, track_id: i64, reason: &str, fields: &[String]) {
     );
 }
 
+/// 这个字符串是不是写入侧产生的 gate 码（而不是来源标签）。
+///
+/// 只服务一处判断：顶层 `reason` 里现在放的是不是已经是 gate 码。是的话就不再把它
+/// 挪到 `source_reason`（挪的会是上一次的 gate 码，把真正的来源标签挤掉）。
+fn is_gate_code(s: &str) -> bool {
+    s.starts_with("policy:") || s == "low_confidence" || s == "no_confidence"
+}
+
 /// 把被分级/精度拦下的字段写进复核队列（`scrape_proposal`，status='pending'）。
 ///
 /// 表以 track_id 为主键，所以一首歌一条记录；已有 pending 记录时**合并**提案，
@@ -837,13 +845,28 @@ fn queue_for_review(
         .cloned()
         .unwrap_or_default();
 
+    // #823 / #461 残余 1：同字段已有提案时**不重复加**（这条规则不变），但这次命中的
+    // gate 原因必须留下来。丢掉它的后果很具体：自动写入要写的字段**一定**来自
+    // payload 里的 proposals，所以「同字段已有提案」正是真实路径的常态 ——
+    // `policy:low_margin:...` / `policy:conflict_pending` 于是几乎永远到不了用户眼前，
+    // 复核队列里只剩一条来源标签（「文本召回」），用户看不到「为什么没自动覆盖」。
+    let mut gate_reason: Option<String> = None;
     for (ch, reason) in proposed {
         let field = ch.field.key();
-        // 同一字段已有提案就不重复加
-        if proposals
+        let existing = proposals
             .iter()
-            .any(|p| p.get("field").and_then(|f| f.as_str()) == Some(field.as_str()))
-        {
+            .position(|p| p.get("field").and_then(|f| f.as_str()) == Some(field.as_str()));
+        if let Some(pos) = existing {
+            // 已有提案是自动化写的：它的 `reason` 本来就是 gate 码，更新成这次的
+            // —— 停在上一轮的旧码上等于告诉用户一个错的原因。
+            if proposals[pos].get("origin").and_then(|v| v.as_str()) == Some("automation") {
+                proposals[pos]["reason"] = serde_json::json!(reason);
+            } else if gate_reason.is_none() {
+                // 刮削来源的提案：它的 `reason` 是源备注，**不能覆盖**。
+                // 记到 payload 顶层 —— `reason_of`（routes/scrape.rs）的兜底读的就是顶层
+                // `reason`，所以这条路不需要改它也能到界面。
+                gate_reason = Some(reason.clone());
+            }
             continue;
         }
         let mut proposal = serde_json::json!({
@@ -863,6 +886,20 @@ fn queue_for_review(
     }
 
     root.insert("proposals".to_string(), serde_json::Value::Array(proposals));
+    // 顶层 gate 码（#823）：来源标签不能丢 —— 第一次写 gate 码时把原值挪到
+    // `source_reason`。已经写着 gate 码时不挪（否则会把真正的来源标签挤掉）。
+    if let Some(reason) = gate_reason {
+        if let Some(prev) = root
+            .get("reason")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty() && !is_gate_code(s))
+            .map(str::to_string)
+        {
+            root.entry("source_reason".to_string())
+                .or_insert_with(|| serde_json::json!(prev));
+        }
+        root.insert("reason".to_string(), serde_json::json!(reason));
+    }
     let payload = serde_json::Value::Object(root).to_string();
     let _ = conn.execute(
         "INSERT INTO scrape_proposal (track_id, status, score, payload, reason, updated_at)
@@ -4181,6 +4218,177 @@ mod write_guard_tests {
             "合并提案时不能丢掉 payload 顶层的 margin"
         );
         assert_eq!(p["top_score"], 0.99, "其它顶层字段也要原样保留");
+    }
+
+    /// #823 / #461 残余 1：同字段已有**刮削来源**提案时，这次命中的 gate 原因要能
+    /// 到用户眼前。
+    ///
+    /// 真实路径上「同字段已有提案」是常态（自动写入的字段一定来自 payload 的
+    /// proposals），所以改之前 `policy:low_margin:...` 几乎永远不会出现在复核队列里：
+    /// `queue_for_review` 直接 `continue`，界面只剩一条来源标签（「文本召回」）。
+    ///
+    /// 变异方向：把「已有提案」分支改回无条件 `continue` ⇒ 顶层 `reason` 仍是
+    /// 「文本召回」，`reason_of` 返回来源标签，本用例红。
+    #[test]
+    fn gate_reason_reaches_review_queue_when_field_already_proposed() {
+        let e = env("gate-reason-existing");
+        // 已有标题（覆盖场景的前提）+ L2（L1 只补空，根本走不到分差闸）
+        let manual = PatchRequest {
+            track_id: 1,
+            changes: vec![mt_api::FieldChangeDto {
+                field: "title".into(),
+                from: None,
+                to: Some("已有标题".into()),
+            }],
+            source: ConfirmSourceDto::User,
+            request_id: Some("manual-seed".into()),
+            confidence: None,
+            margin: None,
+            origin: None,
+        };
+        accept_proposal(&e.conn, &manual, None).unwrap();
+        e.conn
+            .execute(
+                "INSERT INTO preference (key, value) VALUES ('automation_level','2')
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                [],
+            )
+            .unwrap();
+        // 队列里已有一条**刮削来源**提案：没有 `origin` 键，`reason` 是源备注，
+        // 顶层 `reason` 是来源标签。状态用生产路径的 `applying`（批量接受先抢占）。
+        e.conn
+            .execute(
+                "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+                 VALUES (1, 'applying', 0.99, ?1, unixepoch())",
+                params![
+                    r#"{"reason":"文本召回","margin":0.03,"top_score":0.99,"proposals":[{"field":"title","from":"已有标题","to":"源给的标题","reason":"文本召回：相似度 0.81"}]}"#
+                ],
+            )
+            .unwrap();
+
+        let req = PatchRequest {
+            track_id: 1,
+            changes: vec![mt_api::FieldChangeDto {
+                field: "title".into(),
+                from: Some("已有标题".into()),
+                to: Some("新标题".into()),
+            }],
+            source: ConfirmSourceDto::Policy { level: 2 },
+            request_id: Some("gate-reason-1".into()),
+            confidence: Some(0.99),
+            margin: Some(0.03),
+            origin: None,
+        };
+        let out = accept_proposal(&e.conn, &req, Some("scrape")).unwrap();
+        assert_eq!(out.outcome, "skipped", "分差不足不许覆盖");
+
+        let payload: String = e
+            .conn
+            .query_row(
+                "SELECT payload FROM scrape_proposal WHERE track_id=1",
+                [],
+                |r| r.get(0),
+            )
+            .expect("分差不足的覆盖应进复核队列");
+        let p: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        let props = p["proposals"].as_array().cloned().unwrap_or_default();
+
+        // 1) 复核队列接口给出的 reason = 这次的 gate 码（reason_of 的兜底就是顶层 reason）
+        assert_eq!(
+            crate::routes::scrape::reason_of(&p, &props),
+            "policy:low_margin:0.03<0.10",
+            "用户要看到「为什么没自动覆盖」，不是来源标签：{p}"
+        );
+        // 2) 来源标签没丢：挪到 source_reason
+        assert_eq!(
+            p["source_reason"], "文本召回",
+            "顶层来源标签不能被 gate 码顶掉：{p}"
+        );
+        // 3) 原提案的源备注不被覆盖，也不新增第二条提案
+        assert_eq!(
+            props.len(),
+            1,
+            "同字段不得新增第二条提案（否则复核页会看到重复项）：{p}"
+        );
+        assert_eq!(
+            p["proposals"][0]["reason"], "文本召回：相似度 0.81",
+            "刮削来源的 reason 是源备注，不能被 gate 码覆盖：{p}"
+        );
+    }
+
+    /// #823 / #461 残余 1 的另一半：已有提案是**自动化来源**时，它的 `reason`
+    /// 本来就是 gate 码 —— 必须更新成这次的，不能停在上一轮的旧码上。
+    ///
+    /// 变异方向：把更新分支删掉（继续 `continue`）⇒ `reason` 仍是
+    /// `policy:L1_fill_only`，本用例红。
+    #[test]
+    fn stale_automation_reason_is_refreshed_to_the_current_gate() {
+        let e = env("gate-reason-refresh");
+        let manual = PatchRequest {
+            track_id: 1,
+            changes: vec![mt_api::FieldChangeDto {
+                field: "title".into(),
+                from: None,
+                to: Some("已有标题".into()),
+            }],
+            source: ConfirmSourceDto::User,
+            request_id: Some("manual-seed".into()),
+            confidence: None,
+            margin: None,
+            origin: None,
+        };
+        accept_proposal(&e.conn, &manual, None).unwrap();
+        // 上一轮自动化留下的提案：reason 是旧的 gate 码（L1 只补空）
+        e.conn
+            .execute(
+                "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+                 VALUES (1, 'applying', 0.99, ?1, unixepoch())",
+                params![
+                    r#"{"reason":"文本召回","proposals":[{"field":"title","from":"已有标题","to":"旧建议","reason":"policy:L1_fill_only","origin":"automation"}]}"#
+                ],
+            )
+            .unwrap();
+
+        // 这一轮被总门槛拦下（置信度低于地板）—— 与上一轮是**不同的** gate
+        let req = PatchRequest {
+            track_id: 1,
+            changes: vec![mt_api::FieldChangeDto {
+                field: "title".into(),
+                from: Some("已有标题".into()),
+                to: Some("新标题".into()),
+            }],
+            source: ConfirmSourceDto::Policy { level: 2 },
+            request_id: Some("gate-refresh-1".into()),
+            confidence: Some(0.5),
+            margin: None,
+            origin: None,
+        };
+        let out = accept_proposal(&e.conn, &req, Some("scrape")).unwrap();
+        assert_eq!(out.outcome, "skipped", "低于地板不许写");
+
+        let payload: String = e
+            .conn
+            .query_row(
+                "SELECT payload FROM scrape_proposal WHERE track_id=1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let p: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        let reason = p["proposals"][0]["reason"].as_str().unwrap_or_default();
+        assert_ne!(
+            reason, "policy:L1_fill_only",
+            "不能停在上一轮的旧 gate 码上：{p}"
+        );
+        assert!(
+            reason.starts_with("policy:below_floor"),
+            "要更新成这一轮真正的 gate 码：{p}"
+        );
+        assert_eq!(
+            p["proposals"].as_array().map(|a| a.len()),
+            Some(1),
+            "同字段不得新增第二条提案：{p}"
+        );
     }
 
     /// 批量接受 seam 必须把提案的分差带进请求，否则写入侧永远看不到 margin。

@@ -628,6 +628,8 @@ export const EN: Record<string, string> = {
   "还没有分档样本": "No per-band samples yet",
   "本档抽检精度失准，已降级为建议": "This band's sample accuracy is below the threshold; automatic writes here are suggestions",
   "这一维的相似度不足，不覆盖已有值": "This field's own similarity is too low to overwrite an existing value",
+  "第一名领先太少，不覆盖已有值": "The top candidate's lead over the runner-up is too small to overwrite an existing value",
+  "这一项有其它来源的不同值，先裁决再覆盖": "Another source disagrees on this field — settle that first, then overwrite",
   "对了": "Correct",
   "错了": "Wrong",
   "判定失败：后端不可达": "Could not record: backend unreachable",
