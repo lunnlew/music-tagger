@@ -1,0 +1,2731 @@
+{
+  "measuredAt": "2026-12-08T05:20:49.331Z",
+  "samples": 50,
+  "strata": {
+    "intl/common": 12,
+    "intl/obscure": 13,
+    "zh/common": 13,
+    "zh/obscure": 12
+  },
+  "albumStructure": {
+    "withAlbum": 46,
+    "noAlbum": 4
+  },
+  "verdicts": {
+    "newCorrect": 0,
+    "newWrong": 0,
+    "unchangedBothOk": 29,
+    "unchangedBothMiss": 3
+  },
+  "top1Correct": {
+    "theaudiodb": 29,
+    "musicbrainz": 45,
+    "itunes": 24
+  },
+  "anyHit": {
+    "theaudiodb": 29,
+    "musicbrainz": 45,
+    "itunes": 50
+  },
+  "fieldCompletenessOnMatched": {
+    "theaudiodb": {
+      "matched": 29,
+      "album": 29,
+      "year": 0,
+      "cover": 12,
+      "duration": 29
+    },
+    "itunes": {
+      "matched": 24,
+      "album": 24,
+      "year": 24,
+      "cover": 24,
+      "duration": 24
+    },
+    "musicbrainz": {
+      "matched": 45,
+      "album": 44,
+      "year": 38,
+      "cover": 0,
+      "duration": 39
+    }
+  },
+  "latencyMs": {
+    "theaudiodb": {
+      "p50": 866,
+      "p95": 1490,
+      "max": 1744
+    },
+    "musicbrainz": {
+      "p50": 279,
+      "p95": 653,
+      "max": 886
+    },
+    "itunes": {
+      "p50": 218,
+      "p95": 551,
+      "max": 2289
+    }
+  },
+  "errors": {
+    "theaudiodb": [],
+    "musicbrainz": [
+      "Daft Punk - Get Lucky: HTTP 503",
+      "Slowdive - Alison: HTTP 503",
+      "王菲 - 红豆: HTTP 503",
+      "G.E.M. 邓紫棋 - 光年之外: HTTP 503",
+      "李志 - 关于郑州的记忆: HTTP 503"
+    ],
+    "itunes": []
+  },
+  "byStratum": {
+    "intl/common": {
+      "n": 12,
+      "newCorrect": 0,
+      "newWrong": 0,
+      "tadbOk": 12,
+      "baselineOk": 12
+    },
+    "intl/obscure": {
+      "n": 13,
+      "newCorrect": 0,
+      "newWrong": 0,
+      "tadbOk": 12,
+      "baselineOk": 13
+    },
+    "zh/common": {
+      "n": 13,
+      "newCorrect": 0,
+      "newWrong": 0,
+      "tadbOk": 3,
+      "baselineOk": 11
+    },
+    "zh/obscure": {
+      "n": 12,
+      "newCorrect": 0,
+      "newWrong": 0,
+      "tadbOk": 2,
+      "baselineOk": 11
+    }
+  },
+  "rows": [
+    {
+      "lang": "intl",
+      "pop": "common",
+      "artist": "Coldplay",
+      "title": "Yellow",
+      "album": "Parachutes",
+      "class": "unchanged-both-ok",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 1119,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Yellow",
+          "artist": "Coldplay",
+          "album": "Parachutes",
+          "year": null,
+          "cover": true,
+          "duration": 269.24
+        },
+        "correct": true
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 886,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Yellow",
+          "artist": "Coldplay",
+          "album": "Star Lounge 2001 Collection",
+          "year": "2001",
+          "cover": null,
+          "duration": 290.226
+        },
+        "correct": true
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 125,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Yellow",
+          "artist": "Coldplay",
+          "album": "Parachutes",
+          "year": "2000",
+          "cover": true,
+          "duration": 269.208
+        },
+        "correct": true
+      }
+    },
+    {
+      "lang": "intl",
+      "pop": "common",
+      "artist": "Adele",
+      "title": "Rolling in the Deep",
+      "album": "21",
+      "class": "unchanged-both-ok",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 849,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Rolling in the Deep",
+          "artist": "Adele",
+          "album": "21",
+          "year": null,
+          "cover": true,
+          "duration": 229
+        },
+        "correct": true
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 554,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Rolling in the Deep",
+          "artist": "Adele",
+          "album": "Live From the Artist Den 2012",
+          "year": "2015",
+          "cover": null,
+          "duration": 289
+        },
+        "correct": true
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 159,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Rolling in the Deep",
+          "artist": "Adele",
+          "album": "21",
+          "year": "2010",
+          "cover": true,
+          "duration": 228.093
+        },
+        "correct": true
+      }
+    },
+    {
+      "lang": "intl",
+      "pop": "common",
+      "artist": "Ed Sheeran",
+      "title": "Shape of You",
+      "album": "Divide",
+      "class": "unchanged-both-ok",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 826,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Shape of You",
+          "artist": "Ed Sheeran",
+          "album": "÷",
+          "year": null,
+          "cover": true,
+          "duration": 233.72
+        },
+        "correct": true
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 444,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Shape of You",
+          "artist": "Ed Sheeran",
+          "album": "Apple Music Live: Ed Sheeran",
+          "year": null,
+          "cover": null,
+          "duration": 290
+        },
+        "correct": true
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 146,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Shape of You",
+          "artist": "Ed Sheeran",
+          "album": "÷ (Deluxe)",
+          "year": "2017",
+          "cover": true,
+          "duration": 233.713
+        },
+        "correct": true
+      }
+    },
+    {
+      "lang": "intl",
+      "pop": "common",
+      "artist": "Michael Jackson",
+      "title": "Billie Jean",
+      "album": "Thriller",
+      "class": "unchanged-both-ok",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 845,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Billie Jean",
+          "artist": "Michael Jackson",
+          "album": "Thriller",
+          "year": null,
+          "cover": true,
+          "duration": 293
+        },
+        "correct": true
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 270,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Billie Jean",
+          "artist": "Michael Jackson",
+          "album": "New Year Eve In Brunei",
+          "year": null,
+          "cover": null,
+          "duration": 371.67
+        },
+        "correct": true
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 407,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Billie Jean",
+          "artist": "Michael Jackson",
+          "album": "Thriller",
+          "year": "1982",
+          "cover": true,
+          "duration": 293.802
+        },
+        "correct": true
+      }
+    },
+    {
+      "lang": "intl",
+      "pop": "common",
+      "artist": "Queen",
+      "title": "Bohemian Rhapsody",
+      "album": "A Night at the Opera",
+      "class": "unchanged-both-ok",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 829,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Bohemian Rhapsody",
+          "artist": "Queen",
+          "album": "Greatest Hits I & II",
+          "year": null,
+          "cover": true,
+          "duration": 358.306
+        },
+        "correct": true
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 304,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Bohemian Rhapsody",
+          "artist": "Queen",
+          "album": "Queen On Fire (Live At The Bowl)",
+          "year": "2005",
+          "cover": null,
+          "duration": null
+        },
+        "correct": true
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 288,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Bohemian Rhapsody",
+          "artist": "Queen",
+          "album": "A Night At The Opera (Deluxe Edition)",
+          "year": "1975",
+          "cover": true,
+          "duration": 354.32
+        },
+        "correct": true
+      }
+    },
+    {
+      "lang": "intl",
+      "pop": "common",
+      "artist": "Nirvana",
+      "title": "Smells Like Teen Spirit",
+      "album": "Nevermind",
+      "class": "unchanged-both-ok",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 845,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Smells Like Teen Spirit",
+          "artist": "Nirvana",
+          "album": "Nevermind",
+          "year": null,
+          "cover": true,
+          "duration": 301
+        },
+        "correct": true
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 293,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Smells Like Teen Spirit",
+          "artist": "Nirvana",
+          "album": "1991-06-17: Crest Theatre, Sacramento, CA, USA",
+          "year": null,
+          "cover": null,
+          "duration": null
+        },
+        "correct": true
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 147,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Smells Like Teen Spirit",
+          "artist": "Nirvana",
+          "album": "Nevermind",
+          "year": "1991",
+          "cover": true,
+          "duration": 301.096
+        },
+        "correct": true
+      }
+    },
+    {
+      "lang": "intl",
+      "pop": "common",
+      "artist": "Radiohead",
+      "title": "Creep",
+      "album": "Pablo Honey",
+      "class": "unchanged-both-ok",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 877,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Creep",
+          "artist": "Radiohead",
+          "album": "Pablo Honey",
+          "year": null,
+          "cover": true,
+          "duration": 235.693
+        },
+        "correct": true
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 666,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Creep",
+          "artist": "Radiohead",
+          "album": "Go to Sleep",
+          "year": "2003",
+          "cover": null,
+          "duration": 259
+        },
+        "correct": true
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 368,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Creep (Acoustic)",
+          "artist": "Radiohead",
+          "album": "Creep - EP",
+          "year": "1992",
+          "cover": true,
+          "duration": 258.64
+        },
+        "correct": false
+      }
+    },
+    {
+      "lang": "intl",
+      "pop": "common",
+      "artist": "Bruno Mars",
+      "title": "Just the Way You Are",
+      "album": "Doo-Wops & Hooligans",
+      "class": "unchanged-both-ok",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 845,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Just the Way You Are",
+          "artist": "Bruno Mars",
+          "album": "Doo-Wops & Hooligans",
+          "year": null,
+          "cover": true,
+          "duration": 220
+        },
+        "correct": true
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 396,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Just the Way You Are",
+          "artist": "Bruno Mars",
+          "album": "Ultimate R&B 2010",
+          "year": "2010",
+          "cover": null,
+          "duration": 200.44
+        },
+        "correct": true
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 141,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Just the Way You Are",
+          "artist": "Bruno Mars",
+          "album": "Doo-Wops & Hooligans",
+          "year": "2010",
+          "cover": true,
+          "duration": 220.734
+        },
+        "correct": true
+      }
+    },
+    {
+      "lang": "intl",
+      "pop": "common",
+      "artist": "Billie Eilish",
+      "title": "bad guy",
+      "album": "When We All Fall Asleep, Where Do We Go?",
+      "class": "unchanged-both-ok",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 876,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "bad guy",
+          "artist": "Billie Eilish",
+          "album": "WHEN WE ALL FALL ASLEEP, WHERE DO WE GO?",
+          "year": null,
+          "cover": true,
+          "duration": 194.087
+        },
+        "correct": true
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 554,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "bad guy",
+          "artist": "Billie Eilish",
+          "album": "L'Intégrale de ses albums",
+          "year": "2025",
+          "cover": null,
+          "duration": 194
+        },
+        "correct": true
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 136,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "bad guy",
+          "artist": "Billie Eilish",
+          "album": "WHEN WE ALL FALL ASLEEP, WHERE DO WE GO?",
+          "year": "2019",
+          "cover": true,
+          "duration": 194.088
+        },
+        "correct": true
+      }
+    },
+    {
+      "lang": "intl",
+      "pop": "common",
+      "artist": "Daft Punk",
+      "title": "Get Lucky",
+      "album": "Random Access Memories",
+      "class": "unchanged-both-ok",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 871,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Get Lucky",
+          "artist": "Daft Punk",
+          "album": "Random Access Memories",
+          "year": null,
+          "cover": true,
+          "duration": 367
+        },
+        "correct": true
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 221,
+        "status": 503,
+        "err": "HTTP 503",
+        "any": false,
+        "cand": null,
+        "correct": false
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 526,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Get Lucky",
+          "artist": "Daft Punk, Pharrell Williams & Nile Rodgers",
+          "album": "Random Access Memories",
+          "year": "2013",
+          "cover": true,
+          "duration": 369.629
+        },
+        "correct": true
+      }
+    },
+    {
+      "lang": "intl",
+      "pop": "common",
+      "artist": "The Weeknd",
+      "title": "Blinding Lights",
+      "album": "After Hours",
+      "class": "unchanged-both-ok",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 837,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Blinding Lights",
+          "artist": "The Weeknd",
+          "album": "Blinding Lights",
+          "year": null,
+          "cover": true,
+          "duration": 201
+        },
+        "correct": true
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 544,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Blinding Lights",
+          "artist": "The Weeknd",
+          "album": null,
+          "year": null,
+          "cover": null,
+          "duration": null
+        },
+        "correct": true
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 152,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Blinding Lights (Remix)",
+          "artist": "The Weeknd & ROSALÍA",
+          "album": "Blinding Lights (Remix) - Single",
+          "year": "2020",
+          "cover": true,
+          "duration": 216.123
+        },
+        "correct": true
+      }
+    },
+    {
+      "lang": "intl",
+      "pop": "common",
+      "artist": "Luis Fonsi",
+      "title": "Despacito",
+      "album": null,
+      "class": "unchanged-both-ok",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 893,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Despacito",
+          "artist": "Luis Fonsi",
+          "album": "Despacito & mis grandes éxitos",
+          "year": null,
+          "cover": true,
+          "duration": 231.573
+        },
+        "correct": true
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 481,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Despacito",
+          "artist": "Luis Fonsi",
+          "album": "Fun Radio Le Son Dancefloor Summer 2017",
+          "year": "2017",
+          "cover": null,
+          "duration": 230
+        },
+        "correct": true
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 147,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Despacito",
+          "artist": "Luis Fonsi & Daddy Yankee",
+          "album": "VIDA",
+          "year": "2017",
+          "cover": true,
+          "duration": 229.387
+        },
+        "correct": true
+      }
+    },
+    {
+      "lang": "intl",
+      "pop": "obscure",
+      "artist": "Nick Drake",
+      "title": "Pink Moon",
+      "album": "Pink Moon",
+      "class": "unchanged-both-ok",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 833,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Pink Moon",
+          "artist": "Nick Drake",
+          "album": "Pink Moon",
+          "year": null,
+          "cover": false,
+          "duration": 126.786
+        },
+        "correct": true
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 276,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Pink Moon",
+          "artist": "Nick Drake",
+          "album": "Il Disco del Mese: Il grande pop inglese",
+          "year": "1997",
+          "cover": null,
+          "duration": 125.026
+        },
+        "correct": true
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 336,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Pink Moon",
+          "artist": "Nick Drake",
+          "album": "A Treasury",
+          "year": "1972",
+          "cover": true,
+          "duration": 123.84
+        },
+        "correct": true
+      }
+    },
+    {
+      "lang": "intl",
+      "pop": "obscure",
+      "artist": "Jeff Buckley",
+      "title": "Lover, You Should've Come Over",
+      "album": "Grace",
+      "class": "unchanged-both-ok",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 1063,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Lover, You Should've Come Over",
+          "artist": "Jeff Buckley",
+          "album": "Grace",
+          "year": null,
+          "cover": false,
+          "duration": 403.6
+        },
+        "correct": true
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 498,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Lover, You Should’ve Come Over",
+          "artist": "Jeff Buckley",
+          "album": "Live at Sin-É",
+          "year": "2008",
+          "cover": null,
+          "duration": 565.866
+        },
+        "correct": true
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 140,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Lover, You Should've Come Over",
+          "artist": "Jeff Buckley",
+          "album": "Grace",
+          "year": "1994",
+          "cover": true,
+          "duration": 404.213
+        },
+        "correct": true
+      }
+    },
+    {
+      "lang": "intl",
+      "pop": "obscure",
+      "artist": "Slowdive",
+      "title": "Alison",
+      "album": "Souvlaki",
+      "class": "unchanged-both-ok",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 877,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Alison",
+          "artist": "Slowdive",
+          "album": "Souvlaki",
+          "year": null,
+          "cover": false,
+          "duration": 231.893
+        },
+        "correct": true
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 221,
+        "status": 503,
+        "err": "HTTP 503",
+        "any": false,
+        "cand": null,
+        "correct": false
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 160,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Alison",
+          "artist": "Slowdive",
+          "album": "Souvlaki",
+          "year": "1993",
+          "cover": true,
+          "duration": 230.987
+        },
+        "correct": true
+      }
+    },
+    {
+      "lang": "intl",
+      "pop": "obscure",
+      "artist": "Broadcast",
+      "title": "Come On Let's Go",
+      "album": "Tender Buttons",
+      "class": "unchanged-both-ok",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 910,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Come On Let's Go",
+          "artist": "Broadcast",
+          "album": "The Noise Made by People",
+          "year": null,
+          "cover": false,
+          "duration": 197.106
+        },
+        "correct": true
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 274,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Come On Let's Go",
+          "artist": "Broadcast",
+          "album": "The Black Sessions: Session No. 162",
+          "year": "2006",
+          "cover": null,
+          "duration": 189
+        },
+        "correct": true
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 157,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Come On Let's Go",
+          "artist": "Broadcast",
+          "album": "Come On Let's Go - EP",
+          "year": "2000",
+          "cover": true,
+          "duration": 197.213
+        },
+        "correct": true
+      }
+    },
+    {
+      "lang": "intl",
+      "pop": "obscure",
+      "artist": "Aphex Twin",
+      "title": "Xtal",
+      "album": "Selected Ambient Works 85-92",
+      "class": "unchanged-both-ok",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 851,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Xtal",
+          "artist": "Aphex Twin",
+          "album": "Selected Ambient Works 85â€“92",
+          "year": null,
+          "cover": false,
+          "duration": 294
+        },
+        "correct": true
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 287,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Xtal",
+          "artist": "Aphex Twin",
+          "album": "At the Controls",
+          "year": "2006",
+          "cover": null,
+          "duration": 280
+        },
+        "correct": true
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 140,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Xtal",
+          "artist": "Aphex Twin",
+          "album": "Selected Ambient Works 85-92",
+          "year": "1992",
+          "cover": true,
+          "duration": 293.752
+        },
+        "correct": true
+      }
+    },
+    {
+      "lang": "intl",
+      "pop": "obscure",
+      "artist": "Boards of Canada",
+      "title": "Roygbiv",
+      "album": "Music Has the Right to Children",
+      "class": "unchanged-both-ok",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 856,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Roygbiv",
+          "artist": "Boards of Canada",
+          "album": "Music Has the Right to Children",
+          "year": null,
+          "cover": false,
+          "duration": 151.36
+        },
+        "correct": true
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 286,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Roygbiv",
+          "artist": "Boards of Canada",
+          "album": "100 Chillout Classics: The Ultimate Chillout Collection",
+          "year": "2010",
+          "cover": null,
+          "duration": 135
+        },
+        "correct": true
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 145,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Roygbiv",
+          "artist": "Boards of Canada",
+          "album": "Music Has the Right to Children",
+          "year": "1998",
+          "cover": true,
+          "duration": 151.52
+        },
+        "correct": true
+      }
+    },
+    {
+      "lang": "intl",
+      "pop": "obscure",
+      "artist": "Mulatu Astatke",
+      "title": "Yegelle Tezeta",
+      "album": "Ethiopiques 4",
+      "class": "unchanged-both-ok",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 868,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Yegelle Tezeta",
+          "artist": "Mulatu Astatke",
+          "album": "Timeless Mulatu Astatke",
+          "year": null,
+          "cover": false,
+          "duration": 324.093
+        },
+        "correct": true
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 260,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Yegelle Tezeta",
+          "artist": "Mulatu Astatke",
+          "album": "Keep It Unreal New Years' Eve Mix 2007/2008",
+          "year": "2007",
+          "cover": null,
+          "duration": 238.68
+        },
+        "correct": true
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 209,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Yègellé Tezeta",
+          "artist": "Mulatu Astatke",
+          "album": "Afrobeat Experience, Vol.1",
+          "year": "2022",
+          "cover": true,
+          "duration": 193.489
+        },
+        "correct": true
+      }
+    },
+    {
+      "lang": "intl",
+      "pop": "obscure",
+      "artist": "Vashti Bunyan",
+      "title": "Diamond Day",
+      "album": "Just Another Diamond Day",
+      "class": "unchanged-both-ok",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 1184,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Diamond Day",
+          "artist": "Vashti Bunyan",
+          "album": "Just Another Diamond Day",
+          "year": null,
+          "cover": false,
+          "duration": 107.106
+        },
+        "correct": true
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 270,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Diamond Day",
+          "artist": "Vashti Bunyan",
+          "album": "In the Magic Garden of Peppermint Store",
+          "year": "2008",
+          "cover": null,
+          "duration": 107.106
+        },
+        "correct": true
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 148,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Diamond Day",
+          "artist": "Vashti Bunyan",
+          "album": "Just Another Diamond Day",
+          "year": "1970",
+          "cover": true,
+          "duration": 107.107
+        },
+        "correct": true
+      }
+    },
+    {
+      "lang": "intl",
+      "pop": "obscure",
+      "artist": "Sibylle Baier",
+      "title": "Tonight",
+      "album": "Colour Green",
+      "class": "unchanged-both-ok",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 870,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Tonight",
+          "artist": "Sibylle Baier",
+          "album": "Colour Green",
+          "year": null,
+          "cover": false,
+          "duration": 146.626
+        },
+        "correct": true
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 259,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Tonight",
+          "artist": "Sibylle Baier",
+          "album": "The Other Side of Summer",
+          "year": "2010",
+          "cover": null,
+          "duration": 146.626
+        },
+        "correct": true
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 150,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Tonight",
+          "artist": "Sibylle Baier",
+          "album": "Colour Green",
+          "year": "2006",
+          "cover": true,
+          "duration": 146.627
+        },
+        "correct": true
+      }
+    },
+    {
+      "lang": "intl",
+      "pop": "obscure",
+      "artist": "Arthur Russell",
+      "title": "This Is How We Walk on the Moon",
+      "album": "Another Thought",
+      "class": "unchanged-both-ok",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 854,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "This Is How We Walk on the Moon",
+          "artist": "Arthur Russell",
+          "album": "Another Thought",
+          "year": null,
+          "cover": false,
+          "duration": 283
+        },
+        "correct": true
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 274,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "This Is How We Walk on the Moon",
+          "artist": "Arthur Russell",
+          "album": "Sleepwalk: A Selection by Optimo (Espacio)",
+          "year": "2008",
+          "cover": null,
+          "duration": 283
+        },
+        "correct": true
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 165,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "This Is How We Walk On the Moon",
+          "artist": "Arthur Russell",
+          "album": "Another Thought",
+          "year": "1993",
+          "cover": true,
+          "duration": 283
+        },
+        "correct": true
+      }
+    },
+    {
+      "lang": "intl",
+      "pop": "obscure",
+      "artist": "Cocteau Twins",
+      "title": "Cherry-Coloured Funk",
+      "album": "Heaven or Las Vegas",
+      "class": "unchanged-both-ok",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 892,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Cherry-Coloured Funk",
+          "artist": "Cocteau Twins",
+          "album": "Heaven or Las Vegas",
+          "year": null,
+          "cover": false,
+          "duration": 192.6
+        },
+        "correct": true
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 276,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Cherry-Coloured Funk",
+          "artist": "Cocteau Twins",
+          "album": "CreamCollect: Balearic",
+          "year": "2002",
+          "cover": null,
+          "duration": 341
+        },
+        "correct": true
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 390,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Cherry-Coloured Funk",
+          "artist": "Cocteau Twins",
+          "album": "Heaven Or Las Vegas (Remastered)",
+          "year": "1990",
+          "cover": true,
+          "duration": 192.467
+        },
+        "correct": true
+      }
+    },
+    {
+      "lang": "intl",
+      "pop": "obscure",
+      "artist": "Fela Kuti",
+      "title": "Zombie",
+      "album": "Zombie",
+      "class": "unchanged-both-ok",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 828,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Zombie",
+          "artist": "Fela Kuti",
+          "album": "The Best of Fela Kuti: The Black President",
+          "year": null,
+          "cover": false,
+          "duration": 745.64
+        },
+        "correct": true
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 275,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Zombie",
+          "artist": "Fela Kuti",
+          "album": "20th Century Masters: The Best of Africa",
+          "year": "2005",
+          "cover": null,
+          "duration": null
+        },
+        "correct": true
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 148,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Zombie",
+          "artist": "Fela Kuti",
+          "album": "Zombie",
+          "year": "1976",
+          "cover": true,
+          "duration": 745.653
+        },
+        "correct": true
+      }
+    },
+    {
+      "lang": "intl",
+      "pop": "obscure",
+      "artist": "Emahoy Tsegue-Maryam Guebrou",
+      "title": "Homesickness",
+      "album": "Ethiopiques 21",
+      "class": "unchanged",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 857,
+        "status": 200,
+        "err": null,
+        "any": false,
+        "cand": null,
+        "correct": false
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 266,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Homesickness",
+          "artist": "Emahoy Tsegué-Maryam Guèbrou",
+          "album": "Early Hours",
+          "year": "2022",
+          "cover": null,
+          "duration": 233
+        },
+        "correct": true
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 178,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Homesickness",
+          "artist": "Emahoy Tsege Mariam Gebru",
+          "album": "Emahoy Tsege Mariam Gebru",
+          "year": "1963",
+          "cover": true,
+          "duration": 231.655
+        },
+        "correct": true
+      }
+    },
+    {
+      "lang": "zh",
+      "pop": "common",
+      "artist": "周杰伦",
+      "title": "晴天",
+      "album": "叶惠美",
+      "class": "unchanged",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 885,
+        "status": 200,
+        "err": null,
+        "any": false,
+        "cand": null,
+        "correct": false
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 239,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "晴天",
+          "artist": "周杰倫",
+          "album": "Yeh, Hwei-Mei",
+          "year": "2003",
+          "cover": null,
+          "duration": 269.746
+        },
+        "correct": true
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 142,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "屋頂",
+          "artist": "Landy Wen & Jay Chou",
+          "album": "愛回溫 新歌+精選",
+          "year": "2001",
+          "cover": true,
+          "duration": 319.04
+        },
+        "correct": false
+      }
+    },
+    {
+      "lang": "zh",
+      "pop": "common",
+      "artist": "周杰伦",
+      "title": "七里香",
+      "album": "七里香",
+      "class": "unchanged",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 1744,
+        "status": 200,
+        "err": null,
+        "any": false,
+        "cand": null,
+        "correct": false
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 279,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "七里香",
+          "artist": "周杰倫",
+          "album": "七里香",
+          "year": "2008",
+          "cover": null,
+          "duration": 303
+        },
+        "correct": true
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 318,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "七里香 (女声版)",
+          "artist": "吉拉朵",
+          "album": "七里香 (女声版) - Single",
+          "year": "2022",
+          "cover": true,
+          "duration": 261.847
+        },
+        "correct": false
+      }
+    },
+    {
+      "lang": "zh",
+      "pop": "common",
+      "artist": "陈奕迅",
+      "title": "十年",
+      "album": "黑白灰",
+      "class": "unchanged",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 931,
+        "status": 200,
+        "err": null,
+        "any": false,
+        "cand": null,
+        "correct": false
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 269,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "十年",
+          "artist": "陳奕迅",
+          "album": "80后的青春回忆",
+          "year": null,
+          "cover": null,
+          "duration": 206
+        },
+        "correct": true
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 179,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "十年",
+          "artist": "Eason Chan",
+          "album": "你的陳奕迅國語精選",
+          "year": "2003",
+          "cover": true,
+          "duration": 205.424
+        },
+        "correct": false
+      }
+    },
+    {
+      "lang": "zh",
+      "pop": "common",
+      "artist": "陈奕迅",
+      "title": "浮夸",
+      "album": "U87",
+      "class": "unchanged",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 1157,
+        "status": 200,
+        "err": null,
+        "any": false,
+        "cand": null,
+        "correct": false
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 229,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "浮誇",
+          "artist": "陳奕迅",
+          "album": "紅館40系列 - DUO 陳奕迅2010演唱會 3CD",
+          "year": "2023",
+          "cover": null,
+          "duration": 275
+        },
+        "correct": true
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 551,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "浮誇",
+          "artist": "Eason Chan",
+          "album": "U 87",
+          "year": "2005",
+          "cover": true,
+          "duration": 283.52
+        },
+        "correct": false
+      }
+    },
+    {
+      "lang": "zh",
+      "pop": "common",
+      "artist": "五月天",
+      "title": "突然好想你",
+      "album": "后青春期的诗",
+      "class": "unchanged-both-ok",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 1160,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "突然好想你",
+          "artist": "五月天",
+          "album": "後青春期的詩",
+          "year": null,
+          "cover": false,
+          "duration": 266
+        },
+        "correct": true
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 479,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "突然好想你",
+          "artist": "五月天",
+          "album": "「創造」小巨蛋DNA LIVE！！演唱會影音全紀錄",
+          "year": "2009",
+          "cover": null,
+          "duration": 268
+        },
+        "correct": true
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 455,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "突然好想你",
+          "artist": "Mayday",
+          "album": "後 青春期的詩",
+          "year": "2008",
+          "cover": true,
+          "duration": 265.867
+        },
+        "correct": false
+      }
+    },
+    {
+      "lang": "zh",
+      "pop": "common",
+      "artist": "王菲",
+      "title": "红豆",
+      "album": "唱游",
+      "class": "unchanged-both-miss",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 846,
+        "status": 200,
+        "err": null,
+        "any": false,
+        "cand": null,
+        "correct": false
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 221,
+        "status": 503,
+        "err": "HTTP 503",
+        "any": false,
+        "cand": null,
+        "correct": false
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 896,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "紅豆",
+          "artist": "Faye Wong",
+          "album": "唱遊",
+          "year": "1998",
+          "cover": true,
+          "duration": 256.027
+        },
+        "correct": false
+      }
+    },
+    {
+      "lang": "zh",
+      "pop": "common",
+      "artist": "李荣浩",
+      "title": "模特",
+      "album": "模特",
+      "class": "unchanged",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 1490,
+        "status": 200,
+        "err": null,
+        "any": false,
+        "cand": null,
+        "correct": false
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 341,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "模特",
+          "artist": "李荣浩",
+          "album": "模特",
+          "year": "2013",
+          "cover": null,
+          "duration": 307
+        },
+        "correct": true
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 263,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Model",
+          "artist": "Li Ronghao",
+          "album": "Model",
+          "year": "2013",
+          "cover": true,
+          "duration": 306.24
+        },
+        "correct": false
+      }
+    },
+    {
+      "lang": "zh",
+      "pop": "common",
+      "artist": "毛不易",
+      "title": "消愁",
+      "album": null,
+      "class": "unchanged-both-ok",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 839,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "消愁",
+          "artist": "毛不易",
+          "album": "平凡的一天",
+          "year": null,
+          "cover": false,
+          "duration": 261
+        },
+        "correct": true
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 272,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "消愁",
+          "artist": "毛不易",
+          "album": "平凡的一天",
+          "year": "2018",
+          "cover": null,
+          "duration": 261.346
+        },
+        "correct": true
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 546,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "消愁",
+          "artist": "Mao Bu Yi",
+          "album": "平凡的一天",
+          "year": "2018",
+          "cover": true,
+          "duration": 261.347
+        },
+        "correct": false
+      }
+    },
+    {
+      "lang": "zh",
+      "pop": "common",
+      "artist": "薛之谦",
+      "title": "演员",
+      "album": "绅士",
+      "class": "unchanged-both-ok",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 866,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "演员",
+          "artist": "薛之谦",
+          "album": "初学者",
+          "year": null,
+          "cover": false,
+          "duration": 0
+        },
+        "correct": true
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 259,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "演员",
+          "artist": "薛之谦",
+          "album": "初學者 Beginner",
+          "year": null,
+          "cover": null,
+          "duration": 262
+        },
+        "correct": true
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 495,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "演员",
+          "artist": "Joker Xue",
+          "album": "绅士 - Single",
+          "year": "2015",
+          "cover": true,
+          "duration": 261.25
+        },
+        "correct": false
+      }
+    },
+    {
+      "lang": "zh",
+      "pop": "common",
+      "artist": "张学友",
+      "title": "吻别",
+      "album": "吻别",
+      "class": "unchanged",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 880,
+        "status": 200,
+        "err": null,
+        "any": false,
+        "cand": null,
+        "correct": false
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 261,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "吻別",
+          "artist": "張學友",
+          "album": "張學友1/2世紀演唱會",
+          "year": "2013",
+          "cover": null,
+          "duration": 252.826
+        },
+        "correct": true
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 203,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "吻別",
+          "artist": "Jacky Cheung",
+          "album": "吻別",
+          "year": "1993",
+          "cover": true,
+          "duration": 302.093
+        },
+        "correct": false
+      }
+    },
+    {
+      "lang": "zh",
+      "pop": "common",
+      "artist": "刘若英",
+      "title": "后来",
+      "album": "我等你",
+      "class": "unchanged",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 834,
+        "status": 200,
+        "err": null,
+        "any": false,
+        "cand": null,
+        "correct": false
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 280,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "後來",
+          "artist": "劉若英",
+          "album": "Rock Records 30th Anniversary Collection (7CD)",
+          "year": "2010",
+          "cover": null,
+          "duration": null
+        },
+        "correct": true
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 2289,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "後來",
+          "artist": "Rene Liu",
+          "album": "滾石香港黃金十年 - 劉若英精選",
+          "year": "2000",
+          "cover": true,
+          "duration": 339.28
+        },
+        "correct": false
+      }
+    },
+    {
+      "lang": "zh",
+      "pop": "common",
+      "artist": "林俊杰",
+      "title": "江南",
+      "album": "第二天堂",
+      "class": "unchanged",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 1737,
+        "status": 200,
+        "err": null,
+        "any": false,
+        "cand": null,
+        "correct": false
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 280,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "江南",
+          "artist": "林俊傑",
+          "album": "2006就是俊傑世界巡迴演唱會",
+          "year": "2006",
+          "cover": null,
+          "duration": null
+        },
+        "correct": true
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 484,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "江南",
+          "artist": "JJ Lin",
+          "album": "第二天堂(江南)",
+          "year": "2004",
+          "cover": true,
+          "duration": 267.947
+        },
+        "correct": false
+      }
+    },
+    {
+      "lang": "zh",
+      "pop": "common",
+      "artist": "G.E.M. 邓紫棋",
+      "title": "光年之外",
+      "album": null,
+      "class": "unchanged-both-miss",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 853,
+        "status": 200,
+        "err": null,
+        "any": false,
+        "cand": null,
+        "correct": false
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 252,
+        "status": 503,
+        "err": "HTTP 503",
+        "any": false,
+        "cand": null,
+        "correct": false
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 217,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Light Years Away (Theme from Movie \"Passengers\")",
+          "artist": "G.E.M.",
+          "album": "Light Years Away (\"Passengers\" Movie Theme Song) - Single",
+          "year": "2016",
+          "cover": true,
+          "duration": 235.505
+        },
+        "correct": false
+      }
+    },
+    {
+      "lang": "zh",
+      "pop": "obscure",
+      "artist": "陈粒",
+      "title": "小半",
+      "album": "小梦大半",
+      "class": "unchanged",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 871,
+        "status": 200,
+        "err": null,
+        "any": false,
+        "cand": null,
+        "correct": false
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 283,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "小半",
+          "artist": "陈粒",
+          "album": "小夢大半 (Reams of Dream)",
+          "year": "2016",
+          "cover": null,
+          "duration": 297.24
+        },
+        "correct": true
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 218,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "小半",
+          "artist": "Chen Li",
+          "album": "小梦大半",
+          "year": "2016",
+          "cover": true,
+          "duration": 297.24
+        },
+        "correct": false
+      }
+    },
+    {
+      "lang": "zh",
+      "pop": "obscure",
+      "artist": "万能青年旅店",
+      "title": "杀死那个石家庄人",
+      "album": "万能青年旅店",
+      "class": "unchanged",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 1416,
+        "status": 200,
+        "err": null,
+        "any": false,
+        "cand": null,
+        "correct": false
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 272,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "杀死那个石家庄人",
+          "artist": "万能青年旅店",
+          "album": "万能青年旅店",
+          "year": "2022",
+          "cover": null,
+          "duration": 344.253
+        },
+        "correct": true
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 296,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "杀死那个石家庄人",
+          "artist": "Omnipotent Youth Society",
+          "album": "万能青年旅店",
+          "year": "2010",
+          "cover": true,
+          "duration": 344.253
+        },
+        "correct": false
+      }
+    },
+    {
+      "lang": "zh",
+      "pop": "obscure",
+      "artist": "草东没有派对",
+      "title": "大风吹",
+      "album": "丑奴儿",
+      "class": "unchanged",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 834,
+        "status": 200,
+        "err": null,
+        "any": false,
+        "cand": null,
+        "correct": false
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 313,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "大風吹",
+          "artist": "草東沒有派對",
+          "album": "The Servile",
+          "year": "2016",
+          "cover": null,
+          "duration": 236
+        },
+        "correct": true
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 320,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Simon Says",
+          "artist": "No Party for Cao Dong",
+          "album": "The Servile",
+          "year": "2016",
+          "cover": true,
+          "duration": 236.08
+        },
+        "correct": false
+      }
+    },
+    {
+      "lang": "zh",
+      "pop": "obscure",
+      "artist": "落日飞车",
+      "title": "My Jinji",
+      "album": "Bossa Nova",
+      "class": "unchanged",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 857,
+        "status": 200,
+        "err": null,
+        "any": false,
+        "cand": null,
+        "correct": false
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 283,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "My Jinji",
+          "artist": "落日飛車",
+          "album": "Jinji Kikko",
+          "year": "2016",
+          "cover": null,
+          "duration": 400.56
+        },
+        "correct": true
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 437,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "My Jinji",
+          "artist": "Sunset Rollercoaster",
+          "album": "JINJI KIKKO - Single",
+          "year": "2016",
+          "cover": true,
+          "duration": 400.56
+        },
+        "correct": false
+      }
+    },
+    {
+      "lang": "zh",
+      "pop": "obscure",
+      "artist": "deca joins",
+      "title": "海浪",
+      "album": "Cassiopeia",
+      "class": "unchanged",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 1107,
+        "status": 200,
+        "err": null,
+        "any": false,
+        "cand": null,
+        "correct": false
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 379,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "海浪",
+          "artist": "deca joins",
+          "album": "Go Slow (LP Version)",
+          "year": "2019",
+          "cover": null,
+          "duration": 322.333
+        },
+        "correct": true
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 147,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Wave",
+          "artist": "deca joins",
+          "album": "Go Slow - EP",
+          "year": "2018",
+          "cover": true,
+          "duration": 322.333
+        },
+        "correct": false
+      }
+    },
+    {
+      "lang": "zh",
+      "pop": "obscure",
+      "artist": "椅子乐团",
+      "title": "Rollin' On",
+      "album": "Lovely Sunday",
+      "class": "unchanged",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 831,
+        "status": 200,
+        "err": null,
+        "any": false,
+        "cand": null,
+        "correct": false
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 277,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Rollin’ On",
+          "artist": "椅子樂團",
+          "album": "Audiotree Live",
+          "year": "2020",
+          "cover": null,
+          "duration": 232.232
+        },
+        "correct": true
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 446,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Rollin' On",
+          "artist": "The Chairs",
+          "album": "LOVELY SUNDAY",
+          "year": "2018",
+          "cover": true,
+          "duration": 234.6
+        },
+        "correct": false
+      }
+    },
+    {
+      "lang": "zh",
+      "pop": "obscure",
+      "artist": "房东的猫",
+      "title": "云烟成雨",
+      "album": null,
+      "class": "unchanged-both-ok",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 835,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "云烟成雨",
+          "artist": "房东的猫",
+          "album": "云烟成雨",
+          "year": null,
+          "cover": false,
+          "duration": 240
+        },
+        "correct": true
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 462,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "云烟成雨",
+          "artist": "房东的猫",
+          "album": "云烟成雨",
+          "year": "2017",
+          "cover": null,
+          "duration": 240
+        },
+        "correct": true
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 290,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "云烟成雨",
+          "artist": "The Landlord's Cats",
+          "album": "云烟成雨 - Single",
+          "year": "2017",
+          "cover": true,
+          "duration": 240.791
+        },
+        "correct": false
+      }
+    },
+    {
+      "lang": "zh",
+      "pop": "obscure",
+      "artist": "郭顶",
+      "title": "水星记",
+      "album": "飞行器的执行周期",
+      "class": "unchanged-both-ok",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 1052,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "水星记",
+          "artist": "郭顶",
+          "album": "飞行器的执行周期",
+          "year": null,
+          "cover": false,
+          "duration": 325.266
+        },
+        "correct": true
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 653,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "水星记",
+          "artist": "郭顶",
+          "album": "飛行器的執行週期",
+          "year": "2016",
+          "cover": null,
+          "duration": 325
+        },
+        "correct": true
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 171,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "水星记 (Live)",
+          "artist": "陈明",
+          "album": "蒙面唱将猜猜猜第二季 第10期",
+          "year": "2017",
+          "cover": true,
+          "duration": 220.859
+        },
+        "correct": false
+      }
+    },
+    {
+      "lang": "zh",
+      "pop": "obscure",
+      "artist": "李志",
+      "title": "关于郑州的记忆",
+      "album": "你好，郑州",
+      "class": "unchanged-both-miss",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 812,
+        "status": 200,
+        "err": null,
+        "any": false,
+        "cand": null,
+        "correct": false
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 231,
+        "status": 503,
+        "err": "HTTP 503",
+        "any": false,
+        "cand": null,
+        "correct": false
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 362,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "關於鄭州的記憶 (2016不插電版)",
+          "artist": "Li Zhi",
+          "album": "李志北京不插電現場",
+          "year": "2016",
+          "cover": true,
+          "duration": 287.349
+        },
+        "correct": false
+      }
+    },
+    {
+      "lang": "zh",
+      "pop": "obscure",
+      "artist": "宋冬野",
+      "title": "董小姐",
+      "album": "安和桥北",
+      "class": "unchanged",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 823,
+        "status": 200,
+        "err": null,
+        "any": false,
+        "cand": null,
+        "correct": false
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 265,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "董小姐",
+          "artist": "宋冬野",
+          "album": "安河桥",
+          "year": null,
+          "cover": null,
+          "duration": 310.213
+        },
+        "correct": true
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 336,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "Miss Dong",
+          "artist": "Yajing",
+          "album": "Late Sequence",
+          "year": "2023",
+          "cover": true,
+          "duration": 273.421
+        },
+        "correct": false
+      }
+    },
+    {
+      "lang": "zh",
+      "pop": "obscure",
+      "artist": "刺猬",
+      "title": "火车驶向云外，梦安魂于九霄",
+      "album": "生之响往",
+      "class": "unchanged",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 838,
+        "status": 200,
+        "err": null,
+        "any": false,
+        "cand": null,
+        "correct": false
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 280,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "火车驶向云外，梦安魂于九霄",
+          "artist": "刺猬",
+          "album": "生之响往",
+          "year": "2018",
+          "cover": null,
+          "duration": 325
+        },
+        "correct": true
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 226,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "火車駛向雲外, 夢安魂於九霄",
+          "artist": "Hedgehog",
+          "album": "火車駛向雲外, 夢安魂於九霄 - Single",
+          "year": "2018",
+          "cover": true,
+          "duration": 326.415
+        },
+        "correct": false
+      }
+    },
+    {
+      "lang": "zh",
+      "pop": "obscure",
+      "artist": "声音玩具",
+      "title": "爱是昂贵的",
+      "album": "爱是昂贵的",
+      "class": "unchanged",
+      "tadb": {
+        "source": "theaudiodb",
+        "ms": 821,
+        "status": 200,
+        "err": null,
+        "any": false,
+        "cand": null,
+        "correct": false
+      },
+      "mb": {
+        "source": "musicbrainz",
+        "ms": 270,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "爱是昂贵的",
+          "artist": "声音玩具",
+          "album": "劳动之余",
+          "year": "2021",
+          "cover": null,
+          "duration": 398
+        },
+        "correct": true
+      },
+      "itunes": {
+        "source": "itunes",
+        "ms": 274,
+        "status": 200,
+        "err": null,
+        "any": true,
+        "cand": {
+          "title": "爱是昂贵的",
+          "artist": "Soundtoy",
+          "album": "劳动之余",
+          "year": "2021",
+          "cover": true,
+          "duration": 398
+        },
+        "correct": false
+      }
+    }
+  ]
+}
