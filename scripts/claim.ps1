@@ -99,6 +99,14 @@ $TaskTtl  = $TtlMinutes
 $MergeTtl = $MergeTtlMinutes
 # $GuardStaleSeconds 已在 param 中定义（可被调用方覆盖，便于测试与排障）。
 
+# task 标识一律归一化为小写再比较（#598 R6）。
+#
+# 症状：`release -Task '#t1'` 对已持有的 `#T1` 返回 0 `nothing-to-release` —— 用户以为
+# 释放了，claim 其实一直残留到 TTL 到期（45 分钟内同 scope 的任务都被 exit 5 挡住）。
+# 任务号本身不区分大小写（issue 号 `#598` 与 `#598` 是同一个），所以比较必须归一化。
+# 文件名路径未变：Get-SafeId 仍按原始串算哈希（先 acquire、后 release 的用法下无影响）。
+$Task = $Task.Trim().ToLowerInvariant()
+
 $claimDir = Join-Path $Repo 'artifacts\.locks\claims'
 $host1 = [System.Environment]::MachineName
 $myPid = $PID
@@ -297,7 +305,11 @@ function Get-IssueClass {
 function Get-ClaimFiles {
     if (-not (Test-Path $claimDir)) { return @() }
     $all = @(Get-ChildItem $claimDir -Filter 'claim-*' -ErrorAction SilentlyContinue)
-    return @($all | Where-Object { $_.Name -notlike '*.tmp.*' -and $_.Name -like '*.json' })
+    # 目录必须排除：PS 5.1 的 `Get-ChildItem -Filter` 会把**名字像 claim 的目录**也列出来，
+    # 而 ReadAllText 读目录必抛 -> 整个目录被判「损坏」（exit 8），把所有轮次一起卡住。
+    # 真实场景不是假想：`claim-merge.json` 若因崩溃留下同名目录（或测试里故意造一个），
+    # 就会变成「永远领不到任务」。#598 R9 的用例就是用它验证「写失败不静默成功」。
+    return @($all | Where-Object { -not $_.PSIsContainer -and $_.Name -notlike '*.tmp.*' -and $_.Name -like '*.json' })
 }
 
 # 现在改成遍历 + 按内容匹配（Get-Claims 本来就已经读出每条的 kind / task）。
@@ -315,7 +327,8 @@ function Find-ClaimFile([string]$kind1, [string]$task1) {
         if ($c.kind -ne $kind1) { continue }
         # merge 闸是全局唯一的一条，不看 task 字段（历史文件里 task 可能是 'merge'）。
         if ($kind1 -eq 'merge') { return $f.FullName }
-        if ([string]$c.task -eq [string]$task1) { return $f.FullName }
+        # 大小写不敏感：#598 R6 —— `release -Task '#t1'` 曾对 `#T1` 回 nothing-to-release。
+        if (([string]$c.task).Trim().ToLowerInvariant() -eq ([string]$task1).Trim().ToLowerInvariant()) { return $f.FullName }
     }
     if ($corrupt) { return 'CORRUPT' }
     return $null
@@ -701,8 +714,8 @@ switch ($Action) {
                     # ---- task ----
                     $tasks = @($all.claims | Where-Object { $_.kind -eq 'task' })
 
-                    # 同一任务不得双持（按原始 $Task 比，不是按文件名）。
-                    $sameTask = @($tasks | Where-Object { $_.task -eq $Task })
+                    # 同一任务不得双持（按归一化后的 $Task 比，不区分大小写；#598 R6）。
+                    $sameTask = @($tasks | Where-Object { ([string]$_.task).Trim().ToLowerInvariant() -eq $Task })
                     $myScope = Parse-Scope $Scope
                     $overlap = $null
                     if ($sameTask.Count -eq 0) {
@@ -811,10 +824,17 @@ switch ($Action) {
         # 注意 pick 本身是**只读查询**：两个轮次可能同时 pick 到同一个任务。
         # 真正的互斥在 acquire（同一个任务只能被领一次，退出码 2）。
         # 所以正常用法是「pick → acquire」两步；acquire 失败就重新 pick。
-        # 想一步到位用 -Action pick-and-claim（原子：选完立刻占坑）。
+        # （这里曾写着「想一步到位用 -Action pick-and-claim」—— 该动作从未实现，
+        #  ValidateSet 里也没有它，属于会误导调用方的注释；#598 R7 已删。）
         [void](Remove-DeadClaims)
         $all = Get-Claims
-        $claimed = @($all.claims | Where-Object { $_.kind -eq 'task' } | ForEach-Object { $_.task })
+        # #598 R5：claim 目录里有损坏文件时是「不可判定」，不能当作「没有在途任务」继续推荐 ——
+        # 那会让人去领一个可能已被（读不出来的）claim 持有的任务。与 acquire 同口径：不动、报 8。
+        if ($all.corrupt) {
+            Write-Host (Emit @{ ok = $false; exit = 8; reason = 'claim 文件损坏，不可判定，不动'; state = 'pick' })
+            exit 8
+        }
+        $claimed = @($all.claims | Where-Object { $_.kind -eq 'task' } | ForEach-Object { ([string]$_.task).Trim().ToLowerInvariant() })
 
         $frontier = @(1, 7, 8, 9, 10, 11, 12, 13, 14, 15, 18, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106)
 
@@ -859,6 +879,7 @@ switch ($Action) {
             # 反过来，父单 #15 已被整单领走时，`#15/align.rs` 这个切片也不该再推（由 acquire 判 2）。
             $isClaimed = $false
             foreach ($c in $claimed) {
+                # $claimed 已归一化为小写（#598 R6），这里也按小写比，避免 `#T1` 这种旧 claim 漏判。
                 if ($c -eq ("#{0}" -f $id)) { $isClaimed = $true; break }
                 if ($c -match ("^#{0}/" -f $id)) { $isClaimed = $true; break }
             }

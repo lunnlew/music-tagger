@@ -28,8 +28,25 @@ $script:failed = 0
 $script:failures = @()
 
 function Run([string[]]$a) {
-    $out = & powershell -NoProfile -ExecutionPolicy Bypass -File $scriptPath -Repo $root @a 2>&1
-    return @{ code = $LASTEXITCODE; text = ($out | Out-String).Trim() }
+    # 注意：**不要**在本函数里直接 `& powershell ... *>&1`。
+    # 文件顶部设了 $ErrorActionPreference='Stop'，子进程写 stderr 时 PS 5.1 会把那条 stderr
+    # 变成一个**终止错误**抛进测试体，两层结果：错误信息进不了 $out、整个 Test-That 直接 FAIL
+    # （#598 R7/R9 第一版就是这样假红的 —— 看到的是一条 "Cannot validate argument" 而不是断言）。
+    # 正确做法：ProcessStartInfo 同时重定向 stdout/stderr，再合并成一段文本返回。
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = 'powershell.exe'
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $argLine = "-NoProfile -ExecutionPolicy Bypass -File `"$scriptPath`" -Repo `"$root`""
+    foreach ($x in $a) { $argLine += ' "' + ([string]$x) + '"' }
+    $psi.Arguments = $argLine
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    $stdout = $proc.StandardOutput.ReadToEnd()
+    $stderr = $proc.StandardError.ReadToEnd()
+    $proc.WaitForExit()
+    return @{ code = $proc.ExitCode; text = ((@($stdout, $stderr) | Where-Object { $_ }) -join "`n").Trim() }
 }
 
 function Reset-Claims { Get-ChildItem $claimDir -Filter 'claim-*.json' -EA SilentlyContinue | Remove-Item -Force }
@@ -931,6 +948,151 @@ Test-That 'status reports a missing scope key as an empty scope (#657 R2)' {
     Assert-Equal 0 @(@($j.claims)[0].scope).Count 'and its unknown scope is shown as empty (auditable)'
 }
 
+Write-Host ''
+Write-Host 'lifecycle guarantees that had no test (#598)'
+# 来源：#598（PR #592 的残余跟踪单）。验证会话当时做了变异实验：
+#   变异 A = Enter-CriticalSection 直接 return $true -> 套件 25/25 全绿，真双进程 20/20 双持；
+#   变异 B = 删掉 keep-alive 分支 -> 25/25 全绿，但过期的活 claim 被静默删掉并 exit 0。
+# 下面几条按 issue 的 R1/R2/R3/R5/R6/R7/R9 逐项钉住。
+
+# 供「持有者确实活着」用：-1 分钟前启动的长命进程。
+# 不能用 $PID —— 本测试文件是 powershell.exe 跑的子进程，但用例里的「活进程」要满足
+# 「启动时间早于 heartbeat + 60s」，否则 Test-ProcessAlive 会按 pid 复用判定为死进程。
+$script:liveVictim = Get-Process |
+    Where-Object { $_.StartTime -and $_.StartTime -lt (Get-Date).AddMinutes(-1) } |
+    Sort-Object StartTime | Select-Object -First 1
+
+Test-That 'expired claim whose holder process is ALIVE -> exit 6 and claim untouched (R2)' {
+    # 症状（#598 R2）：删掉 keep-alive 分支后，过期的活 claim 被 Remove-DeadClaims 静默删除，
+    # acquire 拿到 0 —— 「不会偷走活着的工作」那条保证没有任何用例盯着。
+    if (-not $script:liveVictim) { throw 'no long-lived process available to simulate a live claim holder' }
+    Reset-Claims
+    $path = Join-Path $claimDir 'claim-task-live-old.json'
+    Write-FakeClaim 'claim-task-live-old.json' '#live-old' 'h-live' 60 $script:liveVictim.Id
+    $before = [System.IO.File]::ReadAllText($path)
+    $r = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#live-old', '-Holder', 'newbie',
+        '-Scope', 'o/o.rs', '-Slots', '2', '-TtlMinutes', '45')
+    Assert-Equal 6 $r.code 'expired but live holder -> exit 6 (not a silent takeover)'
+    Assert-Equal $true (Test-Path $path) 'the live claim must not be reaped'
+    Assert-Equal $before ([System.IO.File]::ReadAllText($path)) 'the live claim must not be rewritten'
+}
+
+Test-That 'critical-section busy guard -> exit 1 and no claim written (R3)' {
+    # #598 R3：占住 .guard 后 acquire 必须报「忙」（1）并且**不落任何 claim**。
+    # 与上面「live guard」那条的区别：那条断言 guard 不被偷，这条断言调用方拿到的是 1 而不是别的码。
+    Reset-Claims
+    $g = Join-Path $claimDir '.guard'
+    if (-not $script:liveVictim) { throw 'no long-lived process available to simulate a live guard holder' }
+    [System.IO.File]::WriteAllText($g,
+        (('{0}|{1}|{2}') -f $script:liveVictim.Id, $env:COMPUTERNAME, (Get-Date).ToString('o')),
+        (New-Object System.Text.UTF8Encoding($false)))
+    $r = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#g1', '-Holder', 'hg',
+        '-Scope', 'g/g.rs', '-Slots', '2', '-GuardStaleSeconds', '600')
+    Assert-Equal 1 $r.code 'busy guard -> exit 1'
+    Assert-Equal 0 @(Get-ChildItem $claimDir -Filter 'claim-*.json' -EA SilentlyContinue).Count 'exit 1 must not write a claim'
+    Remove-Item -Force $g -EA SilentlyContinue
+}
+
+Test-That 'two concurrent acquires with the SAME scope: exactly one 0 and one 5 (R1)' {
+    # #598 R1 的另一半（merge 闸那条已存在）：scope 互斥在真并发下只能有一个赢。
+    # 若临界区被拆掉，两个进程都读完「没有 claim」再各写一条 -> 两个 0（或一个 0 一个 0）。
+    $pairs = @()
+    for ($i = 1; $i -le 10; $i++) {
+        Reset-Claims
+        Remove-Item -Force (Join-Path $claimDir '.guard') -EA SilentlyContinue
+        function New-TaskPsi([string]$holder, [string]$task) {
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = 'powershell.exe'
+            $psi.UseShellExecute = $false
+            $psi.CreateNoWindow = $true
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$scriptPath`" -Repo `"$root`" -Action acquire -Kind task -Task `"$task`" -Holder $holder -Scope web/src/shared.ts -Slots 2"
+            return $psi
+        }
+        $pa = [System.Diagnostics.Process]::Start((New-TaskPsi 'ssA' '#ssA'))
+        $pb = [System.Diagnostics.Process]::Start((New-TaskPsi 'ssB' '#ssB'))
+        $pa.WaitForExit(); $pb.WaitForExit()
+        $codes = @($pa.ExitCode, $pb.ExitCode) | Sort-Object
+        $pairs += ($codes -join ',')
+    }
+    $good = @($pairs | Where-Object { $_ -eq '0,5' }).Count
+    Assert-Equal 10 $good ('two processes with the same scope must never both win (got: ' + (($pairs | Sort-Object -Unique) -join ' | ') + ')')
+}
+
+Test-That 'task identity is case-insensitive for release and renew (R6)' {
+    # #598 R6：`release -Task '#t1'` 曾对 `#T1` 回 0 nothing-to-release，claim 残留到 TTL 到期。
+    Reset-Claims
+    $r0 = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#CaseTask', '-Holder', 'hc', '-Scope', 'c/c.rs', '-Slots', '2')
+    Assert-Equal 0 $r0.code 'acquire with mixed case'
+    $r = Run @('-Action', 'release', '-Kind', 'task', '-Task', '#casetask', '-Holder', 'hc')
+    Assert-Equal 0 $r.code 'release with different case'
+    $j = $r.text | ConvertFrom-Json
+    Assert-Equal 'released' $j.state 'must actually release, not report nothing-to-release'
+    Assert-Equal 0 @(Get-ChildItem $claimDir -Filter 'claim-*.json' -EA SilentlyContinue).Count 'claim file must be gone'
+
+    $null = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#caSetask', '-Holder', 'hc', '-Scope', 'c/c.rs', '-Slots', '2')
+    $rn = Run @('-Action', 'renew', '-Kind', 'task', '-Task', '#CASETASK', '-Holder', 'hc')
+    Assert-Equal 0 $rn.code 'renew with different case'
+    $r2 = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#casetask', '-Holder', 'hc2', '-Scope', 'd/d.rs', '-Slots', '2')
+    Assert-Equal 2 $r2.code 'a differently-cased acquire of the SAME task must still be refused'
+    $null = Run @('-Action', 'release', '-Kind', 'task', '-Task', '#CAseTask', '-Holder', 'hc')
+}
+
+Test-That 'pick is not offered a task while a claim file is corrupt (R5)' {
+    # #598 R5：pick 曾在目录损坏时当「空目录」继续推荐（acquire 的同场景是 exit 8）。
+    Reset-Claims
+    $fixture = Join-Path $root 'issues-fixture.json'
+    [System.IO.File]::WriteAllText($fixture,
+        '[{"number":900,"title":"[test] fixture issue","labels":[{"name":"auto-detected"}],"createdAt":"2026-01-01T00:00:00Z","body":""}]',
+        (New-Object System.Text.UTF8Encoding($false)))
+    [System.IO.File]::WriteAllText((Join-Path $claimDir 'claim-task-broken.json'), '{broken', (New-Object System.Text.UTF8Encoding($false)))
+    $r = Run @('-Action', 'pick', '-IssuesFile', $fixture)
+    Assert-Equal 8 $r.code 'pick must report exit 8 instead of recommending from an undecidable state'
+    Assert-Equal $true ($r.text -notmatch '#900') 'pick must not recommend anything when the claim dir is corrupt'
+
+    # 反方向：没有损坏文件时 pick 照常工作（别把 8 写成恒真）。
+    Remove-Item -Force (Join-Path $claimDir 'claim-task-broken.json') -EA SilentlyContinue
+    $ok = Run @('-Action', 'pick', '-IssuesFile', $fixture)
+    Assert-Equal 0 $ok.code 'pick works again once the corrupt file is gone'
+    Assert-Equal $true ($ok.text -match '#900') 'and it does recommend the fixture issue'
+}
+
+Test-That 'the never-implemented pick-and-claim is not advertised (R7)' {
+    # #598 R7：注释曾承诺 `-Action pick-and-claim`，ValidateSet 里没有它 —— 调用方会撞上参数校验错误。
+    # 断言口径：**非 0 且不产出任何 claim**。具体码由 PowerShell 的参数绑定决定（实测 1），
+    # 钉死「非 0」而不是某个具体数字，否则换解释器版本就会假红。
+    Reset-Claims
+    $r = Run @('-Action', 'pick-and-claim')
+    Assert-Equal $true ($r.code -ne 0) ('an unknown action must fail loudly, got exit ' + $r.code)
+    Assert-Equal 0 @(Get-ChildItem $claimDir -Filter 'claim-*.json' -EA SilentlyContinue).Count 'a rejected action must not write a claim'
+}
+
+Test-That 'Write-Claim never reports success when the last Move fails (R9)' {
+    # #598 R9锛歁ove-Item 杩炵画 5 娆″け璐ユ椂蹇呴』**鎶涘嚭**锛屼笉鑳介潤榛樻垚鍔燂紙鍚﹀垯璋冪敤鏂逛互涓洪鍒颁簡锛夈€?    #
+    # 閫犵湡瀹炲け璐ワ細鐩爣 claim 璺緞涓婃斁涓€涓?*鎷掔粷鍐?ACL 鐨勭洰褰?*銆?    # 涓轰粈涔堜笉鏄€屾斁涓€涓悓鍚嶆枃浠躲€嶏細閭ｄ細璁╄灞傚厛鍒ゃ€宮erge 闂稿凡琚寔鏈夈€嶅苟 exit 2锛?    # 鏍规湰璧颁笉鍒板啓灞傦紙绗竴鐗堝氨鏄繖鏍凤紝鏂█鐨勬槸璇诲眰鐨勮緭鍑猴級銆傜洰褰曚笉浼氳褰撴垚 claim 璇?    # 锛圙et-ClaimFiles 宸叉帓闄ょ洰褰曪級锛屼簬鏄祦绋嬭繘鍒?Write-Claim锛孧ove-Item 蹇呭け璐ャ€?    Reset-Claims
+    $target = Join-Path $claimDir 'claim-merge.json'
+    New-Item -ItemType Directory -Force -Path $target | Out-Null
+    $id = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+    $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($id, 'Write', 'Deny')
+    $ruleDel = New-Object System.Security.AccessControl.FileSystemAccessRule($id, 'Delete', 'Deny')
+    $acl = Get-Acl $target
+    $acl.AddAccessRule($rule)
+    $acl.AddAccessRule($ruleDel)
+    Set-Acl $target $acl
+    try {
+        $r = Run @('-Action', 'acquire', '-Kind', 'merge', '-Holder', 'hm', '-MergeTtlMinutes', '10')
+        Assert-Equal $true ($r.code -ne 0) ('a failing claim write must not be reported as acquired, got exit ' + $r.code)
+        Assert-Equal $true ($r.text -match 'Exception|Cannot|Unauthorized|鎷掔粷|澶辫触|error') ('the failure must surface in output, got: ' + $r.text.Substring(0, [math]::Min(220, $r.text.Length)))
+        # 鐩爣浣嶇疆涓嶈兘琚崐閫旀敼鎴愩€岀湅璧锋潵鍍?claim 鐨勬枃浠躲€?        Assert-Equal $true (Test-Path $target -PathType Container) 'the blocked destination must stay a directory (nothing half-written)'
+    } finally {
+        $acl2 = Get-Acl $target
+        [void]$acl2.RemoveAccessRule($rule)
+        [void]$acl2.RemoveAccessRule($ruleDel)
+        Set-Acl $target $acl2
+        Remove-Item -Recurse -Force $target -EA SilentlyContinue
+    }
+}
 # ---- cleanup ----
 Remove-Item -Recurse -Force $root -EA SilentlyContinue
 
