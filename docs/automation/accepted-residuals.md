@@ -70,6 +70,7 @@
 | R49 | `web/e2e/specs/review-pending-paging.spec.ts` 的游标口径（#860 判决残余 1） | 把 `loadMorePending` 的 `offset: pendingLoaded`（原始已取行数）改成 `offset: items.length`（去重后行数）后，新 spec 仍 2/2 绿 —— 现造的两页不重叠；活表里翻页期间若新增行使两页重叠，重复取同一页会让尾部行永远翻不到（head 实现是对的，缺的是用例） | 纯测试形状缺口（行为当下正确）。要钉它得再造一例「两页重叠 2 行 + total 仍更大 → 下一次 offset=已取原始行数」的桩，属测试强度，不是用户可见错误 | 有人改 `loadMorePending` 的 offset 来源 / 去重口径，或给分页补重叠页用例时 |
 | R50 | `web/e2e/specs/review-pending-paging.spec.ts` 的「处理后入口回得来」（#860 判决残余 2） | test 1 只断言跳过后 `offset` 回到 0、该行消失，没有断言「加载更多」按钮重新出现：把 reset effect 里的 `setPendingRawCount(0)` 删掉后 spec 仍绿（page1 200 + 陈旧游标 200 = loaded 400 ≥ total 250 ⇒ 按钮永久消失，第 201 条以后重新处理不到 —— 正是本单的原始病；实现三个状态是一起清的，行为对） | 纯测试形状缺口；补 3 行断言（按钮可见 / 剩余数 / 计数回「200 / 250」）即可，不必再开一轮验证 | 有人改 reset effect 的清理集合，或补该断言时 |
 | R51 | `web/e2e/specs/review-pending-paging.spec.ts` 的剩余数文案（#860 判决残余 3） | `toContainText("2")` 会被按钮里的「250 / 252」满足，没有钉住「（2）」这个剩余数本身；把 `（{pendingMore.remaining}）` 改成固定文案仍绿 | 文案断言偏弱，但剩余数的**行为**（算错时按钮显隐会跟着错）已被 R50 相邻的两条用例覆盖 | 有人改 `review-pending-more` 的文案结构时 |
+| R52 | `crates/mt-server/src/routes/scrape.rs` 的 `proposal_source` 取值（#500 判决残余 1） | 同一 payload 内多个 proposal 源名不同时（曲目级 `qq` + 专辑级 `musicbrainz`，`merge_album_extra` 会真实拼出这种形态），`proposal_source` 取**第一条**的来源名，按档降级只查它的档；用例只有单一源名，钉不住这个选择（把 `arr.iter()` 改成 `arr.iter().rev()` 后两条用例仍全绿） | 纯测试形状缺口：当前「取第一条」是既有语义，专辑级接管时列表首条通常是曲目级源；按 `verification.md` §7 限流记清单、不开单 | 有人改 `proposal_source` 的取值口径（如改成按字段取源名），或复核队列要按源分档查表时，补一条 `title=qq + album=musicbrainz` 的 payload 用例并写明按哪个源查档 |
 
 ## 已决定不修的（历史）
 
