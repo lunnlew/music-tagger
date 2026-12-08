@@ -298,6 +298,8 @@ Write-Host '真实仓库必须忽略自动化临时文件（#651 R3）'
 #      收窄成 `/.tmp-[a-z]*` 后重新变成 `??` 噪声 —— #766 R1）
 #   7) `*.tmp`（:21）→ `foo.tmp` 被忽略（钉住后缀规则本身；它同时是
 #      「`/.tmp/`（:54）冗余」这一判断的前提 —— #766 R2）
+#   8) `*.tmp`（:21）→ `web/foo.tmp` 也被忽略（后缀规则**不含前导斜杠** ⇒ 任意层级生效；
+#      改成 `/*.tmp` 后 `web/` 下的 `*.tmp` 重新变成 `??`，而 1–7 全绿 —— #779）
 #
 # ⚠️ **`/.tmp/`（:54）这一行不做断言**：实测它被 :21 的 `*.tmp` 完全覆盖
 # （`*.tmp` 不含斜杠 ⇒ 匹配任意层级的 basename，`.tmp` 目录名本身即命中），
@@ -342,6 +344,12 @@ Test-That 'the real repository ignores .tmp-* (the .gitignore guard, #651 R3)' {
     #    若 :21 消失，:54 就成了唯一兜底，那条「不做断言」的理由随之失效（#766 R2）。
     & git -C $repoRoot check-ignore -q -- 'foo.tmp'
     Assert-Equal 0 $LASTEXITCODE 'the *.tmp suffix rule must keep ignoring foo.tmp (#766 R2)'
+    # 8) 后缀规则**不被根锚定**：`*.tmp`（:21）没有前导斜杠 ⇒ 任意层级生效。
+    #    改成 `/*.tmp` 后 `web/foo.tmp` 重新变成 `??` 噪声，而上面 1–7 全绿。
+    #    注意方向与本用例第 3 条相反（`/.tmp-*` 必须**根锚定**）—— 两条一起才钉住
+    #    「两条 .tmp 规则各自的作用域」（#779）。
+    & git -C $repoRoot check-ignore -q -- 'web/foo.tmp'
+    Assert-Equal 0 $LASTEXITCODE 'the *.tmp suffix rule must apply at any depth (web/foo.tmp, #779)'
 }
 
 # #670：`#660` 只钉住了状态码的两端（`??` 未跟踪 / ` M` 已跟踪被改）。
