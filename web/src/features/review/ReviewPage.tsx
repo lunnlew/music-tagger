@@ -149,6 +149,10 @@ export function ReviewPage() {
   const [pendingPages, setPendingPages] = useState<ScrapeProposalItem[][]>([]);
   const [pendingRawCount, setPendingRawCount] = useState(0);
   const [pendingHasMore, setPendingHasMore] = useState<boolean | null>(null);
+  // 队列是活表：翻页期间后台又产出了新建议，`total` 会变大。第一页那份 `total` 会过期，
+  // 用它算「还有没有更多」会让按钮提前消失（#613 R2 在「已处理」踩过同一个坑）。
+  // 所以每次拿到响应都记下它当时给的全量计数，后写的覆盖先写的。
+  const [pendingLatestTotal, setPendingLatestTotal] = useState<number | undefined>(undefined);
   const [loadingPending, setLoadingPending] = useState(false);
   const loadingPendingRef = useRef(false);
   // 第一页变了（刷新 / 处理后重取）⇒ 追加页与游标一起作废，否则 offset 会错位漏行。
@@ -156,7 +160,8 @@ export function ReviewPage() {
     setPendingPages([]);
     setPendingRawCount(0);
     setPendingHasMore(null);
-  }, [propQ.dataUpdatedAt]);
+    setPendingLatestTotal(propQ.data?.total);
+  }, [propQ.dataUpdatedAt, propQ.data?.total]);
   // 按 track_id 去重：翻页期间别的会话处理了一条，下一页可能与上一页重叠一行。
   const items = useMemo(
     () => appendResolvedPage(propQ.data?.items ?? [], pendingPages.flat()),
@@ -165,10 +170,12 @@ export function ReviewPage() {
   const open = propQ.data?.total ?? 0;
   /** 已取回的行数（含重叠页）——offset 游标按它算，不能按去重后的 `items.length`。 */
   const pendingLoaded = (propQ.data?.items.length ?? 0) + pendingRawCount;
+  /** 最新一次响应带回来的全量计数（可能比第一页那份新，翻页期间队列会变长）。 */
+  const pendingTotal = pendingLatestTotal ?? open;
   /** 「待确认」还有没有没取回来的行（`has_more` 是后端按全表 total 算的，比前端猜的准）。 */
   const pendingMore = {
-    show: (pendingHasMore ?? propQ.data?.has_more ?? false) && pendingLoaded < open,
-    remaining: Math.max(0, open - pendingLoaded),
+    show: (pendingHasMore ?? propQ.data?.has_more ?? false) && pendingLoaded < pendingTotal,
+    remaining: Math.max(0, pendingTotal - pendingLoaded),
   };
   // #495：队列请求失败时，原先只有一条 warnbar，底栏仍写「复核队列 0 首」、
   // 正文照渲染空表——那与「队列真的空」分不开。失败就给可重试的错误态。
@@ -232,6 +239,8 @@ export function ReviewPage() {
       setPendingPages((prev) => [...prev, next.items]);
       setPendingRawCount((n) => n + next.items.length);
       setPendingHasMore(next.has_more);
+      // 这一页带回来的 total 才是服务端那一刻的真实计数（可能比第一页的新）。
+      setPendingLatestTotal(next.total);
     } catch {
       // 失败保持现状：按钮还在，用户可再点；已加载的行不清空
     } finally {
@@ -892,7 +901,7 @@ export function ReviewPage() {
                         {t("加载更多")}（{pendingMore.remaining}）
                         <span className="num" data-testid="review-pending-count">
                           {" "}
-                          {items.length} / {open}
+                          {items.length} / {pendingTotal}
                         </span>
                       </>
                     )}

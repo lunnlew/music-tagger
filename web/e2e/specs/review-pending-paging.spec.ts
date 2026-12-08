@@ -107,6 +107,11 @@ test.describe("#860 待确认队列分页", () => {
     const maxOffset = Math.max(...requests.map((r) => r.offset));
     expect(maxOffset, `请求过的 offset: ${requests.map((r) => r.offset).join(", ")}`).toBeGreaterThanOrEqual(200);
     expect(Math.max(...requests.map((r) => r.limit))).toBeLessThanOrEqual(200);
+    // 钉住「每页就是一页」：把 loadMore 的 limit 改成 100 时这条会红（否则多翻几次也能绿）。
+    expect(
+      requests.slice(1).every((r) => r.limit === 200),
+      `翻页请求的 limit: ${requests.slice(1).map((r) => r.limit).join(", ")}`,
+    ).toBe(true);
 
     // 追加进来的行不是摆设：能直接跳过（沿用现有行组件）
     await tid(page, "review-row-skip-1249").click();
@@ -118,5 +123,54 @@ test.describe("#860 待确认队列分页", () => {
     await expect
       .poll(() => requests[requests.length - 1]?.offset)
       .toBe(0);
+  });
+
+  /**
+   * 队列是活表：翻页期间后台又产出了新建议 ⇒ 第二页带回来的 `total` 比第一页大。
+   * 若还用第一页那份过期 total 算「还有没有更多」，按钮会在还剩 2 条时消失，
+   * 第 251 条又一次「看得到总数、处理不到」。
+   */
+  test("[OL-26:queue-paging-growth] 翻页期间队列变长时按钮不提前消失（用最新 total）", async ({
+    page,
+  }) => {
+    await page.route("**/api/scrape/proposals*", (route) => {
+      const url = new URL(route.request().url());
+      const offset = Number(url.searchParams.get("offset") ?? "0");
+      const asked = Number(url.searchParams.get("limit") ?? "100");
+      const limit = Math.min(Math.max(asked, 1), 200);
+      // 第二页时后台新增了 2 条：total 250 → 252，后端照旧按 offset 切片
+      const nowTotal = offset > 0 ? total + 2 : total;
+      const items = offset > 0 ? allItems.slice(offset, offset + limit) : allItems.slice(0, limit);
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          items,
+          total: nowTotal,
+          limit,
+          offset,
+          has_more: offset + items.length < nowTotal,
+        }),
+      });
+    });
+    await page.route("**/api/scrape/resolved*", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ items: [], total: 0 }),
+      }),
+    );
+
+    await page.goto("/review");
+    await expectShell(page);
+    await expect(tid(page, "review-pending-count")).toContainText("200 / 250");
+
+    const more = tid(page, "review-pending-more");
+    await more.click();
+
+    // 已加载 250 / 最新 total 252 ⇒ 还剩 2 条，按钮必须还在
+    await expect(tid(page, "review-pending-count")).toContainText("250 / 252");
+    await expect(more).toBeVisible();
+    await expect(more).toContainText("2");
   });
 });
