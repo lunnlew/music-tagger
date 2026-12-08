@@ -42,6 +42,23 @@ export function planScrapeBatches(
   };
 }
 
+/**
+ * 一次 `/api/scrape/batch` 响应里的影子跨组汇总（服务端 `album_shadow` 键）。
+ *
+ * 只在 `shadow` 档、且这批确实有组参与比对时出现；`legacy` 档没有这个键。
+ * 服务端按**本次响应**的曲目算（#802），所以它只覆盖这一块，跨块要自己相加。
+ */
+export interface AlbumShadowSummary {
+  /** 参与比对的组数（本块） */
+  groups: number;
+  /** 参与比对的曲目数（各组 `tracks` 之和） */
+  tracks: number;
+  /** 会改变条数（各组 `changed` 之和） */
+  changed: number;
+  /** 源里没配上的曲目数（各组 `unmatched` 之和） */
+  unmatched: number;
+}
+
 /** 服务端单条建议的最小形状（与 `scrapeApi.batch` 返回一致）。 */
 export interface ScrapeBatchItem {
   track_id: number;
@@ -103,7 +120,7 @@ export function createScrapeGate(): ScrapeGate {
 
 /** 跑一块要用的外部动作（真实实现走 `scrapeApi.batch` / `tracksApi.patch`）。 */
 export interface ScrapePlanDeps {
-  scrape(ids: readonly number[]): Promise<{ items: ScrapeBatchItem[] }>;
+  scrape(ids: readonly number[]): Promise<{ items: ScrapeBatchItem[]; album_shadow?: AlbumShadowSummary }>;
   /** 把一首的建议写进库；抛错即算这一首写入失败 */
   patch(item: ScrapeBatchItem): Promise<void>;
   /** 每块结束后回报累计进度（暂停期间不回报——没有新结果） */
@@ -145,7 +162,7 @@ export async function runScrapePlan(
         failed += 1;
       }
     }
-    runs.push({ sent: batch, items: r.items, applied, failed });
+    runs.push({ sent: batch, items: r.items, applied, failed, album_shadow: r.album_shadow });
     deps.onProgress?.(runs, summarizeScrapeRuns(runs, planned));
   }
   return {
@@ -163,6 +180,8 @@ export interface ScrapeRun {
   /** 写入成功后计入 applied 的曲目；写入失败计入 failed */
   applied: number;
   failed: number;
+  /** 这一块的响应带来的影子跨组汇总；`legacy` 档没有（`undefined`） */
+  album_shadow?: AlbumShadowSummary;
 }
 
 export interface ScrapeSummary {
@@ -202,4 +221,37 @@ export function summarizeScrapeRuns(runs: readonly ScrapeRun[], planned: number)
     }
   }
   return { applied, skipped, failed, planned, processed };
+}
+
+/**
+ * 汇总一次批量刮削的影子结果（#15 AC2「报告含改变条数」）。
+ *
+ * 每一块的数字来自**服务端**响应里的 `album_shadow`（#802：服务端按本次响应的
+ * 曲目去重后给出 `groups / tracks / changed / unmatched`）。前端**只跨块相加**，
+ * 不去碰逐首 payload —— 逐首相加会把同一张专辑重复算 N 次（8 首一组就把「会改 3 条」
+ * 报成 24 条），而客户端拿不到服务端那个归一化分组键，自己再去重只能做到近似。
+ *
+ * 跨块相加是对的：每块发出去的曲目互不重叠，每块的汇总只覆盖自己那 10 首。
+ * **不能「同一张专辑只留第一块」** —— 12 首的专辑会被切成 10 + 2 两块，两块各自
+ * 分组、各自给出 4 条与 2 条，取第一块会让界面少报 2 条（验证会话 R1 抓到的阻塞）。
+ *
+ * 所有块都没有这个键（`legacy` 档 / 平铺库 / 没拿到源曲目表）⇒ 返回 `null`，
+ * 界面据此**不显示**影子那句，legacy 的文案一个字都不变。
+ */
+export function summarizeAlbumShadow(runs: readonly ScrapeRun[]): AlbumShadowSummary | null {
+  let groups = 0;
+  let tracks = 0;
+  let changed = 0;
+  let unmatched = 0;
+  let seen = false;
+  for (const run of runs) {
+    const s = run.album_shadow;
+    if (!s) continue;
+    seen = true;
+    groups += s.groups;
+    tracks += s.tracks;
+    changed += s.changed;
+    unmatched += s.unmatched;
+  }
+  return seen ? { groups, tracks, changed, unmatched } : null;
 }

@@ -2089,4 +2089,6 @@ Object.assign(EN, {
   "L3 批量写": "L3 batch write",
   "当前离线": "Offline",
   "指纹 {fp} · 同一录音": "Fingerprint {fp} · same recording",
+  "；影子：会改变 {changed} 条": "; shadow: {changed} track(s) would change",
+  "；影子：会改变 {changed} 条（{unmatched} 条源里没配上）": "; shadow: {changed} track(s) would change ({unmatched} unmatched in source)",
 });
