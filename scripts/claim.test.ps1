@@ -517,6 +517,25 @@ Test-That 'needs-decision issue is skipped, not picked' {
     $r = Run @('-Action', 'pick', '-IssuesFile', $f)
     Assert-Equal 7 $r.code 'only a needs-decision issue left => queue is empty for the agent'
 }
+# 2026-12-08：父单 tracker 只当切片源。挡掉它之后 pick 必须给出**已切好的切片**，
+# 否则 frontier 编号单（最老、永远排第一）会把切片永久压住，一轮也做不完。
+Test-That 'tracker parent is not picked, its ready-for-agent slice is' {
+    Reset-Claims
+    $f = Write-Issues @(
+        (New-Issue 15 '影子模式 + legacy/shadow/v2 灰度' @('tracker')),
+        (New-Issue 792 '影子对齐：钉住不启用 vs 启用（#13 AC3）' @('ready-for-agent'))
+    )
+    $r = Run @('-Action', 'pick', '-IssuesFile', $f)
+    Assert-Equal 0 $r.code 'slice must be reachable even though the older tracker exists'
+    $j = $r.text | ConvertFrom-Json
+    Assert-Equal '#792' $j.task 'the slice is picked, not the tracker parent'
+}
+Test-That 'tracker alone yields an empty queue (agent must slice it first)' {
+    Reset-Claims
+    $f = Write-Issues @((New-Issue 9 '自动化 L1–L3 + 恢复闭环' @('tracker', 'ready-for-agent')))
+    $r = Run @('-Action', 'pick', '-IssuesFile', $f)
+    Assert-Equal 7 $r.code 'a tracker is never handed to the round as doable work'
+}
 Test-That 'class order: bug beats enhancement, and older wins inside a class' {
     Reset-Claims
     $f = Write-Issues @(
