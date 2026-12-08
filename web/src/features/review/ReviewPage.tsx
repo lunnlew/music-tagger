@@ -41,6 +41,15 @@ import {
  * 要落到音频文件须经「写入文件」（曲库页的待写盘视图 / 单曲页的按钮）。
  */
 
+/**
+ * 待确认队列的一页大小。
+ *
+ * **必须 ≤ 后端 clamp 上限**：`api_scrape_proposals` 把 `limit` 夹到
+ * `review.queue_max`（默认 200、硬上限 500），发大了只会被静默夹小。
+ * 与「已处理」的 `RESOLVED_PAGE_SIZE` 同一口径。
+ */
+const PENDING_PAGE_SIZE = 200;
+
 /** 建议的种类（由建议内容派生，界面不露后端标识） */
 type Kind = "conflict" | "changes" | "script";
 
@@ -126,13 +135,41 @@ export function ReviewPage() {
   }, [resolvedRows, justHandled]);
 
   // 复核队列 = 待确认且带建议的刮削建议（后端已按风险排序并分页）
+  //
+  // #860：后端早就支持 `offset`（`ORDER BY risk DESC, score DESC, track_id` + LIMIT/OFFSET，
+  // 且 `proposals_page_beyond_queue_max_is_globally_risk_sorted` 已钉住「能翻过 queue_max」），
+  // 但这里只发 `limit`，后端把它夹到 `review.queue_max`（默认 200）⇒ 第 201 条以后在界面上
+  // 处理不到，只剩一句「超过本批预算」。现在按 offset 追加下一页。
+  // 队列是**活表**：接受/跳过会让行消失、游标整体前移，所以第一页一变就丢掉追加页重来。
   const propQ = useQuery({
     queryKey: ["scrape-proposals", "review-page"],
-    queryFn: () => scrapeApi.proposals({ limit: 500 }),
+    queryFn: () => scrapeApi.proposals({ limit: PENDING_PAGE_SIZE }),
     retry: 0,
   });
-  const items = useMemo(() => propQ.data?.items ?? [], [propQ.data]);
+  const [pendingPages, setPendingPages] = useState<ScrapeProposalItem[][]>([]);
+  const [pendingRawCount, setPendingRawCount] = useState(0);
+  const [pendingHasMore, setPendingHasMore] = useState<boolean | null>(null);
+  const [loadingPending, setLoadingPending] = useState(false);
+  const loadingPendingRef = useRef(false);
+  // 第一页变了（刷新 / 处理后重取）⇒ 追加页与游标一起作废，否则 offset 会错位漏行。
+  useEffect(() => {
+    setPendingPages([]);
+    setPendingRawCount(0);
+    setPendingHasMore(null);
+  }, [propQ.dataUpdatedAt]);
+  // 按 track_id 去重：翻页期间别的会话处理了一条，下一页可能与上一页重叠一行。
+  const items = useMemo(
+    () => appendResolvedPage(propQ.data?.items ?? [], pendingPages.flat()),
+    [propQ.data, pendingPages],
+  );
   const open = propQ.data?.total ?? 0;
+  /** 已取回的行数（含重叠页）——offset 游标按它算，不能按去重后的 `items.length`。 */
+  const pendingLoaded = (propQ.data?.items.length ?? 0) + pendingRawCount;
+  /** 「待确认」还有没有没取回来的行（`has_more` 是后端按全表 total 算的，比前端猜的准）。 */
+  const pendingMore = {
+    show: (pendingHasMore ?? propQ.data?.has_more ?? false) && pendingLoaded < open,
+    remaining: Math.max(0, open - pendingLoaded),
+  };
   // #495：队列请求失败时，原先只有一条 warnbar，底栏仍写「复核队列 0 首」、
   // 正文照渲染空表——那与「队列真的空」分不开。失败就给可重试的错误态。
   const queueFailed = propQ.isError;
@@ -173,6 +210,33 @@ export function ReviewPage() {
     } finally {
       loadingMoreRef.current = false;
       setLoadingMore(false);
+    }
+  };
+
+  /**
+   * 「待确认」翻到第 201 条以后：按 `offset = 已取回行数` 取下一页并追加（#860）。
+   *
+   * 游标用**原始行数**而不是去重后的长度：两页重叠一行时若按去重长度算，
+   * 下一页会从更靠前的位置开始，同一行被反复取回、后面的行永远翻不到。
+   */
+  const loadMorePending = async () => {
+    // 用 ref 兜连点：`setLoadingPending` 是异步的，同一 tick 里两次点击都会读到旧值。
+    if (loadingPendingRef.current) return;
+    loadingPendingRef.current = true;
+    setLoadingPending(true);
+    try {
+      const next = await scrapeApi.proposals({
+        limit: PENDING_PAGE_SIZE,
+        offset: pendingLoaded,
+      });
+      setPendingPages((prev) => [...prev, next.items]);
+      setPendingRawCount((n) => n + next.items.length);
+      setPendingHasMore(next.has_more);
+    } catch {
+      // 失败保持现状：按钮还在，用户可再点；已加载的行不清空
+    } finally {
+      loadingPendingRef.current = false;
+      setLoadingPending(false);
     }
   };
 
@@ -784,7 +848,7 @@ export function ReviewPage() {
                 </div>
               )}
               {/* #536 第 4 条：更早的处理记录以前根本取不到（后端没有 offset）。
-                  只有「已处理」页签需要它——队列那边另有自己的预算口径。 */}
+                  #860：待确认队列同理——只发 limit 时第 201 条以后处理不到（见上方 pendingMore）。 */}
               {tab === "handled" && resolvedMore.show && (
                 <div className="rv-more">
                   <button
@@ -804,6 +868,31 @@ export function ReviewPage() {
                         <span className="num" data-testid="review-resolved-count">
                           {" "}
                           {resolvedRows.length} / {resolvedMore.total ?? "—"}
+                        </span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
+              {/* #860：待确认队列超过一页时继续按 offset 追加——后端 total 是全量计数，
+                  `review.queue_max` 只约束**单次请求**的大小，不该变成「第 201 条以后看不到」。 */}
+              {tab !== "handled" && pendingMore.show && (
+                <div className="rv-more">
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    data-testid="review-pending-more"
+                    disabled={loadingPending}
+                    onClick={() => void loadMorePending()}
+                  >
+                    {loadingPending ? (
+                      t("读取中…")
+                    ) : (
+                      <>
+                        {t("加载更多")}（{pendingMore.remaining}）
+                        <span className="num" data-testid="review-pending-count">
+                          {" "}
+                          {items.length} / {open}
                         </span>
                       </>
                     )}
