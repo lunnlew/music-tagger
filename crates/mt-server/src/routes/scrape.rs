@@ -16,7 +16,7 @@ use crate::api_err;
 use crate::routes::infra::{JobCtx, JobFlow};
 use crate::{
     acoustid, album_shadow, albumsource, config, discogssource, matcher, musicbrainz, patches,
-    textsource,
+    recognize_mode, textsource,
 };
 
 #[derive(Debug, Deserialize)]
@@ -1874,6 +1874,10 @@ fn batch_merge_items(
         }
     };
     let mut items = Vec::with_capacity(cores.len());
+    // #15 AC1：专辑级对齐是**新识别规则**，只有 `shadow` 档才跑。
+    // `legacy`（默认）档不跑它——「新识别规则不直接上线」（#15 / #1 §13）。
+    // 结论（逐曲独立识别）在两档下完全一样，影子只多给一份分歧明细。
+    let shadow_on = config::recognize_mode(conn) == recognize_mode::SHADOW;
     // #13 选项 1：影子专辑级对齐的输入，循环里顺手收集，循环后统一分组比对。
     let mut shadow_inputs: Vec<album_shadow::Entry> = Vec::new();
     for (id, core) in cores {
@@ -1889,8 +1893,8 @@ fn batch_merge_items(
                     .unwrap_or_default();
                 let extra = album_proposals_from_sources(&src, &ctx);
                 merge_album_extra(&mut out, extra);
-                if let Some(entry) = album_shadow_entry(conn, id, &src) {
-                    shadow_inputs.push(entry);
+                if shadow_on {
+                    shadow_inputs.extend(album_shadow_entry(conn, id, &src));
                 }
                 let mut v = out.to_payload();
                 v["track_id"] = serde_json::json!(id);
@@ -1899,7 +1903,9 @@ fn batch_merge_items(
             Err(e) => items.push(batch_error_payload(id, &e)),
         }
     }
-    annotate_album_shadow(&mut items, shadow_inputs);
+    if shadow_on {
+        annotate_album_shadow(&mut items, shadow_inputs);
+    }
     items
 }
 
@@ -7778,8 +7784,17 @@ mod tests {
 
     /// 影子比对的确定性库：3 首同专辑（轨号 1–3）+ 1 首平铺（无专辑名）。
     /// 联网源显式关闭（与 `album_source_fixture_db` 同一手法），测试全程离线。
-    fn album_shadow_fixture_db() -> rusqlite::Connection {
+    ///
+    /// `mode` 是识别模式（#15 AC1）：影子只在 `shadow` 档跑，
+    /// 所以每个用例都要显式说清自己跑在哪一档。
+    fn album_shadow_fixture_db(mode: &str) -> rusqlite::Connection {
         let conn = mt_db::open_migrated(":memory:").expect("内存库应可迁移");
+        config::save(&conn, "recognize.mode", Some(mode)).unwrap();
+        assert_eq!(
+            config::recognize_mode(&conn),
+            mode,
+            "识别模式必须按用例声明的档生效"
+        );
         for (id, key) in [
             ("text-fallback", "scrape.text_fallback"),
             ("qq", "qq.fallback"),
@@ -7842,9 +7857,11 @@ mod tests {
 
     /// 批量路径把影子报告贴到组内每首的 payload 上；平铺库与
     /// 「没有源曲目表」两种情况一律不产出 `album_shadow`。
+    ///
+    /// 跑在 `shadow` 档：影子只在这一档跑（#15 AC1）。
     #[test]
     fn batch_attaches_album_shadow_for_structured_group() {
-        let conn = album_shadow_fixture_db();
+        let conn = album_shadow_fixture_db("shadow");
         let ids = vec![1i64, 2, 3, 4];
         let propose = |conn: &rusqlite::Connection, id: i64, min: f64| {
             propose_one_core(conn, id, min, false).map_err(|e| e.to_string())
@@ -7969,7 +7986,7 @@ mod tests {
     /// 源曲目表缺一首（缺轨）时，影子报告把那一首记成 unmatched，其余照常配对。
     #[test]
     fn batch_album_shadow_marks_missing_track_unmatched() {
-        let conn = album_shadow_fixture_db();
+        let conn = album_shadow_fixture_db("shadow");
         let ids = vec![1i64, 2, 3];
         let items = batch_propose_with(
             &conn,
@@ -7988,5 +8005,45 @@ mod tests {
         assert_eq!(report["unmatched"], 1, "「曲3」源里没有：{report}");
         assert_eq!(report["moved"], 0);
         assert_eq!(report["changed"], 1);
+    }
+
+    /// `legacy`（默认档）**不跑**专辑级对齐：新识别规则不上线（#15 AC1 / #1 §13）。
+    ///
+    /// 影子只在 `shadow` 档跑；默认档下批量响应里不得出现 `album_shadow` 键。
+    /// 结论（逐曲独立识别）在两档下完全一样——这里只断言影子缺席。
+    #[test]
+    fn batch_skips_album_shadow_in_legacy_mode() {
+        let conn = album_shadow_fixture_db("legacy");
+        let ids = vec![1i64, 2, 3, 4];
+        let items = batch_propose_with(
+            &conn,
+            &ids,
+            0.85,
+            |_c, ok| {
+                ok.iter()
+                    .map(|_| discogs_with_titles(&["曲2", "曲3", "曲1"]))
+                    .collect()
+            },
+            |conn, id, min| propose_one_core(conn, id, min, false).map_err(|e| e.to_string()),
+        );
+        assert!(
+            items.iter().all(|v| v.get("album_shadow").is_none()),
+            "legacy 档不得产出影子报告（新识别规则不上线）：{items:?}"
+        );
+    }
+
+    /// 未设置过 `recognize.mode` 的库也按 `legacy` 走（默认档是代码默认值）。
+    #[test]
+    fn recognize_mode_defaults_to_legacy_without_any_stored_value() {
+        let conn = mt_db::open_migrated(":memory:").expect("内存库应可迁移");
+        assert_eq!(config::recognize_mode(&conn), "legacy");
+    }
+
+    /// 存了非法值也回落 `legacy`（读侧兜底，写侧另有 400 校验）。
+    #[test]
+    fn recognize_mode_falls_back_to_legacy_on_invalid_stored_value() {
+        let conn = mt_db::open_migrated(":memory:").expect("内存库应可迁移");
+        config::save(&conn, "recognize.mode", Some("v3")).unwrap();
+        assert_eq!(config::recognize_mode(&conn), "legacy");
     }
 }

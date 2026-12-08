@@ -27,7 +27,7 @@ export function SettingsTuningPage() {
     } catch (e) {
       setMsg(
         e instanceof ApiError
-          ? `${t("保存失败", lang)}：HTTP ${e.status}`
+          ? `${t("保存失败", lang)}：${apiErrorText(e)}`
           : `${t("保存失败", lang)}：${t("后端不可达", lang)}`,
       );
     }
@@ -114,6 +114,21 @@ export function SettingsTuningPage() {
   );
 }
 
+/**
+ * 后端给的错误文案：优先取 `message`（比状态码有用得多——
+ * 「评估门禁未通过：抽检样本不足」比「HTTP 400」能让人知道下一步干什么），
+ * 取不到就退回状态码。
+ */
+function apiErrorText(e: ApiError): string {
+  try {
+    const j = JSON.parse(e.body) as { message?: string };
+    if (j && typeof j.message === "string" && j.message) return j.message;
+  } catch {
+    // 响应不是 JSON（代理错误页之类）——退回状态码
+  }
+  return `HTTP ${e.status}`;
+}
+
 function ConfigRow({
   item,
   draft,
@@ -158,6 +173,24 @@ function ConfigRow({
             if (cur !== item.value) void onSave(item.key, cur);
           }}
         />
+      ) : item.key === "recognize.mode" ? (
+        // 识别模式（#15 AC1）：三档固定取值，不让用户手输。
+        // v2 目前会被后端拒（引擎未落地 + 评估门禁），错误文案由后端给出。
+        <select
+          className="dlg-input"
+          style={{ width: 130 }}
+          value={cur}
+          onChange={(e) => {
+            setDraft((d) => ({ ...d, [key]: e.target.value }));
+            void onSave(item.key, e.target.value);
+          }}
+        >
+          {["legacy", "shadow", "v2"].map((v) => (
+            <option key={v} value={v}>
+              {v}
+            </option>
+          ))}
+        </select>
       ) : item.key === "stage" ? (
         <select
           className="dlg-input"
