@@ -26,6 +26,8 @@
 
 | R7 | `crates/mt-server/src/automation.rs` 的熔断通知分支 | #798（#741 / #9 AC2 默认自然恢复）落地后，熔断通知的两条文案（自然恢复 / 需人工确认）没有任何断言：改成「恒用人端口径」或「自然恢复下干脆不发」都全绿（验证会话两个反例均存活）。 | 测试形状缺口，行为当下是对的；要钉它得断言 `notification` 表的 `body` 文案，属文案断言（`testing.md` 不鼓励断言措辞）。更稳的做法是等通知面板换成结构化字段（kind/code）再钉。 | 通知正文改成结构化 code、或有人改动熔断通知的发送条件时 |
 | R8 | `web/src/features/library/DuplicatesPage.tsx` 的「恢复这一组」/「恢复全部」接线 | 把逐组按钮的 `onClick={() => void restoreIgnored([key])}` 改成 `restoreIgnored()`（点一行=恢复全部，用户可见）后，`node --test scripts/duplicates-console.test.mjs` 仍 14/14 绿 —— 「弹确认框 / 发请求」这一层零断言（#573 判决残余 1） | 仓库没有组件测试框架；要钉它得先把「确认框 + 请求」抽成注入 `confirm`/`restore` 的纯函数（照 `components/Dialog.tsx` 的 `runConfirmedAction` 先例），那属独立任务（`testing.md` §7 第 2 步） | 引入组件测试框架，或把这段接线抽成注入式纯函数时 |
+| R9 | `crates/mt-server/src/album_shadow.rs` 的 `summarize_payloads`（#802 判决残余 1、2） | 汇总的「求和」语义只有一条非零值用例：把 `out.unmatched += count("unmatched")` 改成 `.max(count("unmatched"))` 后，`album_shadow::tests::summary*`、新路由用例、整 crate `ctest mt-server`（691/0）全绿。零分歧组（`changed=0`）也没有用例：在 `out.groups += 1` 前加 `if count("changed") == 0 { continue; }` 会把「只参与、无分歧的专辑」从组数里抹掉，同样全绿。 | 行为当下是对的（两组的未匹配各 1 ⇒ 汇总 2）；这是**断言强度**缺口，不是用户可见错误。按 `README` §4.0 / `verification.md` §7 的限流，纯测试形状缺口记清单、不开单。 | 有人再动 `summarize_payloads` 的累加口径时，或汇总将来被 `v2` 采纳 / 评估门禁读取时（那时必须有「≥2 组 + 含零分歧组」的用例） |
+| R10 | `crates/mt-server/src/routes/scrape.rs` 的 `batch_response_body` 路由用例（#802 判决残余 3） | 路由层只有**单组**端到端：`groups=1` 时即使 `album` / `album_artist` 读错也仍是 1 组，所以「`Report` 序列化字段名 ↔ 去重键」的接线没有守护；跨组求和只在手搓 payload 的纯函数用例里被钉住。 | 补第二张专辑要改 `album_shadow_fixture_db`（多插 2 首 + 每组各自的源曲目表），属夹具改造，超出该切片 45 分钟的范围；纯函数层已钉住去重口径。 | 做 shadow 汇总的前端切片时（夹具本来就要扩到两张专辑），或有人改 `Report` 的序列化字段名时 |
 
 ## 已决定不修的（历史）
 
