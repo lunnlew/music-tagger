@@ -1110,6 +1110,21 @@ pub(crate) fn conflict_fields(payload: &serde_json::Value) -> Vec<String> {
     fields
 }
 
+/// 提案 payload 里的「不确定」标记（`ambiguous`）。
+///
+/// 风险分本来就有一项「已在待确认里标记过不确定」（`matcher::review_risk` 的
+/// `ambiguous` 形参），但两条生产路径曾都传死 `false` —— 这一项于是永远不生效，
+/// 歧义条目与普通条目拿同样的风险分、排不到队列前面（#839；#1「风险分里的
+/// 「歧义」权重恒为 0」）。判据只此一份，回填与展示兜底两处共用。
+/// 旧 payload 没有这个键、或值不是布尔（手工编辑过）时按 `false`：缺键不能凭空
+/// 升高风险，否则老数据会集体插队。
+fn payload_ambiguous(payload: &serde_json::Value) -> bool {
+    payload
+        .get("ambiguous")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+}
+
 /// #343 选项 C：把 `scrape_proposal.risk` 回填成与 `matcher::review_risk` 一致的值。
 ///
 /// 只处理「待确认且有建议」的行——队列看不到的行不需要风险分。`score` / `payload`
@@ -1144,7 +1159,7 @@ fn ensure_review_risk(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
                 .unwrap_or_default();
             // 与展示/排序同一口径：风险看的是「多源冲突视图」之后的提案。
             annotate_conflicts(&mut props);
-            let risk = matcher::review_risk(score, &props, false);
+            let risk = matcher::review_risk(score, &props, payload_ambiguous(&payload_json));
             conn.execute(
                 "UPDATE scrape_proposal SET risk = ?2 WHERE track_id = ?1",
                 params![track_id, risk],
@@ -1250,7 +1265,9 @@ pub(crate) async fn api_scrape_proposals(
         annotate_conflicts(&mut props);
         // 风险来自持久化列（#343 选项 C）。回填后不应为 NULL；兜底仍用同一公式，
         // 不引入第二份口径。
-        let risk = stored_risk.unwrap_or_else(|| matcher::review_risk(score, &props, false));
+        let risk = stored_risk.unwrap_or_else(|| {
+            matcher::review_risk(score, &props, payload_ambiguous(&payload_json))
+        });
         let signal = |key: &str| {
             payload_json
                 .get(key)
@@ -8061,6 +8078,98 @@ mod tests {
         let body = body_json(res).await;
         assert_eq!(body["reason"], "already_resolved");
         assert_eq!(status(&h.st.db, 2), "accepted", "被拒绝时状态不能变");
+    }
+
+    /// #839：复核队列的风险分要把 payload 的 `ambiguous` 算进去。
+    ///
+    /// 两首同 score（0.9）、同一条「qq 填空」建议 —— 风险分的其它三项完全相同，
+    /// 只有 2 号的 payload 标了 `ambiguous=true`（`from: null` 所以不是覆盖，
+    /// 没有多源冲突）。判据若还写死 `false`，两者风险相等、队列按 track_id 排，
+    /// 歧义那条会被排到后面。
+    #[tokio::test]
+    async fn proposals_risk_counts_ambiguous_from_payload() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("mt-839-ambig-{}-{nanos}", std::process::id()));
+        let _dir_guard = DirGuard::install(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("t.db");
+        let conn = mt_db::open_migrated(&db_path).unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/m')",
+            [],
+        )
+        .unwrap();
+        for id in 1..=2i64 {
+            conn.execute(
+                "INSERT INTO track (id, library_id, rel_path, path_key) VALUES (?1, 1, ?2, ?2)",
+                rusqlite::params![id, format!("t{id}.flac")],
+            )
+            .unwrap();
+        }
+        // 1 号：payload 里根本没有 ambiguous 键（旧 payload）
+        conn.execute(
+            "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+             VALUES (1, 'pending', 0.9, ?1, 0)",
+            rusqlite::params![
+                r#"{"ok":true,"proposals":[{"field":"title","from":null,"to":"晴天","source":"qq"}]}"#
+            ],
+        )
+        .unwrap();
+        // 2 号：同样的提案，只多了 ambiguous=true
+        conn.execute(
+            "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+             VALUES (2, 'pending', 0.9, ?1, 0)",
+            rusqlite::params![
+                r#"{"ok":true,"ambiguous":true,"proposals":[{"field":"title","from":null,"to":"晴天","source":"qq"}]}"#
+            ],
+        )
+        .unwrap();
+        let db = std::sync::Arc::new(std::sync::Mutex::new(conn));
+        let st = AppState {
+            data_dir: dir.clone(),
+            db_path,
+            music_dir: None,
+            read_only: false,
+            db: db.clone(),
+            auth: std::sync::Arc::new(crate::auth::Auth::new(None, None, false)),
+            jobs: crate::jobs::JobHub::new(db),
+            cancel: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+        };
+
+        let res = api_scrape_proposals(
+            State(st),
+            Query(ProposalsQuery {
+                limit: Some(50),
+                offset: None,
+                track_id: None,
+            }),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(res.into_body(), 1_000_000)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(bytes.as_ref()).unwrap();
+        let items = body["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        let item = |id: i64| {
+            items
+                .iter()
+                .find(|it| it["track_id"].as_i64() == Some(id))
+                .expect("队列里必须有这一首")
+        };
+        let plain = item(1)["risk"].as_f64().unwrap();
+        let ambiguous = item(2)["risk"].as_f64().unwrap();
+        assert!(
+            (ambiguous - plain - 0.15).abs() < 1e-9,
+            "歧义条目要比同条件的普通条目高 0.15：plain={plain} ambiguous={ambiguous}"
+        );
+        assert_eq!(item(2)["priority"], "P1", "0.31 应落到 P1：{items:?}");
+        assert_eq!(item(1)["priority"], "P2", "0.16 仍是 P2：{items:?}");
+        assert_eq!(items[0]["track_id"], 2, "歧义条目必须排在前面：{items:?}");
     }
 
     // ---- issue #105：批量刮削受控并行 ----

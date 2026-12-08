@@ -7,7 +7,7 @@
 
 use rusqlite::Connection;
 
-pub const LATEST: i32 = 26;
+pub const LATEST: i32 = 27;
 
 fn migrations() -> Vec<&'static str> {
     vec![
@@ -37,6 +37,7 @@ fn migrations() -> Vec<&'static str> {
         M24_LOCK_UNIQUE_EFFECT,
         M25_FP_MISS_RETRY,
         M26_REVIEW_RISK,
+        M27_RISK_AMBIGUOUS,
     ]
 }
 
@@ -62,6 +63,21 @@ WHEN NEW.score IS NOT OLD.score OR NEW.payload IS NOT OLD.payload
 BEGIN
   UPDATE scrape_proposal SET risk = NULL WHERE track_id = OLD.track_id;
 END;
+"#;
+
+/// 风险分开始把 payload 的 `ambiguous` 算进去（#839）。
+///
+/// M26 落的 `risk` 列里，历史行是按 `ambiguous = false` 算出来的：那一项在两条
+/// 生产路径上都被写死，于是「两个候选都像」的条目从来没拿到它该有的 +0.15。
+/// 公式改对之后，旧值不失效就会一直按旧口径排序，用户看不到任何变化。
+///
+/// 只清「待确认且 payload 明确 `ambiguous=true`」的行：其余行的风险值与新公式
+/// 一致，没必要重算；清空的由 `ensure_review_risk` 按 Rust 那一份唯一公式回填。
+const M27_RISK_AMBIGUOUS: &str = r#"
+UPDATE scrape_proposal SET risk = NULL
+WHERE status = 'pending'
+  AND json_valid(payload)
+  AND json_extract(payload, '$.ambiguous') = 1;
 "#;
 
 /// fingerprint_miss 的 noop 只允许重排一次，与 retry_count（失败退避）分开记。
@@ -1002,6 +1018,66 @@ mod tests {
         )
         .unwrap();
         assert_eq!(risk(&conn), Some(0.2));
+
+        drop(conn);
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// #839：v26 → v27 只清「待确认且 payload 明确 `ambiguous=true`」行的风险值
+    /// （旧公式没算歧义那 +0.15，不清就永远按旧口径排序）；其余行原样保留。
+    #[test]
+    fn m27_invalidates_risk_only_for_ambiguous_pending_rows() {
+        let (path, mut conn) = temp_db("m27-risk-ambiguous");
+        migrate(&mut conn).unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/m')",
+            [],
+        )
+        .unwrap();
+        for id in 1..=4i64 {
+            conn.execute(
+                "INSERT INTO track (id, library_id, rel_path, path_key) VALUES (?1, 1, ?2, ?2)",
+                rusqlite::params![id, format!("t{id}.flac")],
+            )
+            .unwrap();
+        }
+        // 1：待确认 + ambiguous=true ⇒ 要清
+        // 2：待确认 + 没有 ambiguous 键（旧 payload）⇒ 保留
+        // 3：待确认 + ambiguous=false ⇒ 保留
+        // 4：已处理 + ambiguous=true ⇒ 保留（队列看不到已处理行）
+        let rows = [
+            (1i64, "pending", r#"{"ambiguous":true}"#),
+            (2, "pending", r#"{"ok":true}"#),
+            (3, "pending", r#"{"ambiguous":false}"#),
+            (4, "accepted", r#"{"ambiguous":true}"#),
+        ];
+        for (id, status, payload) in rows {
+            conn.execute(
+                "INSERT INTO scrape_proposal (track_id, status, score, payload, risk)
+                 VALUES (?1, ?2, 0.5, ?3, 0.55)",
+                rusqlite::params![id, status, payload],
+            )
+            .unwrap();
+        }
+        // 退回 v26 再升级：只重放 M27，模拟「旧库升上来」
+        conn.pragma_update(None, "user_version", 26).unwrap();
+        migrate(&mut conn).unwrap();
+        let risk = |c: &Connection, id: i64| -> Option<f64> {
+            c.query_row(
+                "SELECT risk FROM scrape_proposal WHERE track_id=?1",
+                rusqlite::params![id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(risk(&conn, 1), None, "歧义待确认行的旧风险必须失效");
+        assert_eq!(risk(&conn, 2), Some(0.55), "缺 ambiguous 键的旧行不该被清");
+        assert_eq!(
+            risk(&conn, 3),
+            Some(0.55),
+            "ambiguous=false 的行与新公式一致，不该清"
+        );
+        assert_eq!(risk(&conn, 4), Some(0.55), "已处理行不该被清");
 
         drop(conn);
         let _ = std::fs::remove_file(path);
