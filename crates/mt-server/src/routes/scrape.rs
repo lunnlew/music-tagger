@@ -8266,11 +8266,14 @@ mod tests {
     ///
     /// `mode` 是识别模式（#15 AC1）：影子只在 `shadow` 档跑，
     /// 所以每个用例都要显式说清自己跑在哪一档。
-    fn album_shadow_fixture_db(mode: &str) -> rusqlite::Connection {
-        let conn = mt_db::open_migrated(":memory:").expect("内存库应可迁移");
-        config::save(&conn, "recognize.mode", Some(mode)).unwrap();
+    ///
+    /// 只播种、不建库：既能喂 `:memory:`（`album_shadow_fixture_db`），
+    /// 也能喂**文件库**（生产并行路径 `batch_propose_parallel_with` 的
+    /// `open_conn` 每路各开一条连接，内存库拿不到同一份数据，见 #794）。
+    fn seed_album_shadow_fixture(conn: &rusqlite::Connection, mode: &str) {
+        config::save(conn, "recognize.mode", Some(mode)).unwrap();
         assert_eq!(
-            config::recognize_mode(&conn),
+            config::recognize_mode(conn),
             mode,
             "识别模式必须按用例声明的档生效"
         );
@@ -8279,9 +8282,9 @@ mod tests {
             ("qq", "qq.fallback"),
             ("netease", "netease.fallback"),
         ] {
-            config::save(&conn, key, Some("0")).unwrap();
+            config::save(conn, key, Some("0")).unwrap();
             assert_eq!(
-                config::source_enabled(&conn, id),
+                config::source_enabled(conn, id),
                 Some(false),
                 "{key} 必须显式关闭，测试不得触网"
             );
@@ -8312,6 +8315,12 @@ mod tests {
         .unwrap();
         conn.execute("INSERT INTO tag (track_id, title) VALUES (4, '散曲')", [])
             .unwrap();
+    }
+
+    /// `:memory:` 版影子夹具（串行 `batch_propose_with` 用）。
+    fn album_shadow_fixture_db(mode: &str) -> rusqlite::Connection {
+        let conn = mt_db::open_migrated(":memory:").expect("内存库应可迁移");
+        seed_album_shadow_fixture(&conn, mode);
         conn
     }
 
@@ -8525,6 +8534,111 @@ mod tests {
         }
         assert_eq!(items[0]["album_shadow"]["moved"], 2);
         assert_eq!(items[0]["album_shadow"]["changed"], 2);
+    }
+
+    /// #794 / #15 AC4：影子开着不改变正常刮削的任何结论，也不挡它把整批跑完。
+    ///
+    /// 走**生产并行路径** `batch_propose_parallel_with`（`/api/scrape/batch` 用的就是它，
+    /// 见 `batch_propose_parallel`），而不是只给测试用的串行 `batch_propose_with` ——
+    /// 否则只在并行外壳里新增的阻塞 / 丢项变异抓不到（#794 验证会话的 CE1/CE2）。
+    ///
+    /// 同一批带专辑结构的曲目 + 同一份源曲目表，分别跑 `legacy` 与 `shadow`：
+    /// - **不阻塞**：整批 5 秒内返回（影子若被改成阻塞等待，这里会超时变红）；
+    /// - **完成断言**（不是"没报错"）：两档都把整批 4 首都产出逐曲 payload；
+    /// - **逐项相等**：剥掉影子专属的 `album_shadow` 键后逐字段完全一致；
+    /// - 影子确实跑了（否则相等断言是空转）。
+    ///
+    /// 变异：让 `shadow` 档的对齐结论泄漏进提案、让影子注解改写既有字段、
+    /// 让 `shadow` 档提前返回丢掉 item、或在影子路径里阻塞等待 —— 本用例都红。
+    #[test]
+    fn shadow_mode_scrape_conclusions_equal_legacy_and_batch_completes() {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("mt-794-shadow-{}-{seq}", std::process::id()));
+        let _dir_guard = DirGuard::install(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let ids = vec![1i64, 2, 3, 4];
+        // 生产并行路径每路各开一条连接：夹具必须落文件库，`open_conn` 才拿得到同一份数据。
+        // 返回 (items, 墙钟耗时)：用来钉「影子不能把整批拖慢」。
+        let run = |mode: &str| -> (Vec<serde_json::Value>, std::time::Duration) {
+            let db_path = dir.join(format!("{mode}.db"));
+            seed_album_shadow_fixture(&mt_db::open_migrated(&db_path).unwrap(), mode);
+            let (tx, rx) = std::sync::mpsc::channel();
+            let ids2 = ids.clone();
+            let db_path2 = db_path.clone();
+            let started = std::time::Instant::now();
+            std::thread::spawn(move || {
+                let items = batch_propose_parallel_with(
+                    &ids2,
+                    0.85,
+                    2, // 与生产同一受控并行外壳
+                    || mt_db::open_migrated(&db_path2).map_err(|e| e.to_string()),
+                    |_c, ok| {
+                        ok.iter()
+                            .map(|_| discogs_with_titles(&["曲2", "曲3", "曲1"]))
+                            .collect()
+                    },
+                    |conn, id, min| {
+                        propose_one_core(conn, id, min, false).map_err(|e| e.to_string())
+                    },
+                );
+                let _ = tx.send(items);
+            });
+            let items = rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("影子档批量刮削 5 秒内没跑完（被阻塞 / 卡住）");
+            (items, started.elapsed())
+        };
+
+        let (legacy, _) = run(recognize_mode::LEGACY);
+        let (shadow, shadow_elapsed) = run(recognize_mode::SHADOW);
+
+        // 不阻塞：影子只多算一份分歧，不能把整批从毫秒级拖成秒级。
+        // 夹具 4 首的基础耗时是亚秒级；留 2 秒余量吸收机器抖动，
+        // 但足以打红「在返回前 sleep / join 一个必然超时的任务」这类阻塞变异。
+        assert!(
+            shadow_elapsed < std::time::Duration::from_secs(2),
+            "影子把整批拖到 {shadow_elapsed:?}（应亚秒级）：影子运行不得阻塞正常刮削"
+        );
+
+        // 完成断言：影子档必须把整批跑完，每首都落了真正的逐曲 payload。
+        assert_eq!(
+            shadow.len(),
+            ids.len(),
+            "影子开着也要把整批跑完，不能半途卡住 / 丢项：{shadow:?}"
+        );
+        for (i, item) in shadow.iter().enumerate() {
+            assert!(
+                item.get("proposals").is_some() && item.get("score").is_some(),
+                "影子档第 {i} 首没有逐曲结论（卡住或留空位）：{item:?}"
+            );
+        }
+
+        // 影子确实跑了：有专辑结构的组要带分歧明细，否则下面的相等断言是空转。
+        assert!(
+            shadow.iter().any(|v| v.get("album_shadow").is_some()),
+            "shadow 档必须真的产出影子分歧，本用例才有意义：{shadow:?}"
+        );
+
+        // 剥掉影子专属键后，两档逐曲 payload 必须逐字段完全一致。
+        let strip = |items: &[serde_json::Value]| -> Vec<serde_json::Value> {
+            items
+                .iter()
+                .map(|v| {
+                    let mut v = v.clone();
+                    if let Some(obj) = v.as_object_mut() {
+                        obj.remove("album_shadow");
+                    }
+                    v
+                })
+                .collect()
+        };
+        assert_eq!(
+            strip(&shadow),
+            strip(&legacy),
+            "影子只多一份分歧明细，不得改变提案 / 采纳结论 / 分数 / 理由 / 计数"
+        );
     }
 
     /// 源曲目表缺一首（缺轨）时，影子报告把那一首记成 unmatched，其余照常配对。
