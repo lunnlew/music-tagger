@@ -98,6 +98,17 @@ export function ReviewPage() {
     () => appendResolvedPage(resolvedQ.data?.items ?? [], resolvedPages.flat()),
     [resolvedQ.data, resolvedPages],
   );
+  // #613 R2：全量计数要用**最新一次响应**带回来的那份，不能一直用第一页那份。
+  // 第一页的 total 会过期：翻页期间别的会话处理了新记录 → 这张表变长 → 第一页那份
+  // 计数偏小 → 「加载更多」按 total - loaded 算出 0 → 按钮提前消失，用户漏看最后那
+  // 几条，界面上还没有任何提示（「450 / 450」看着像已经全加载完了）。
+  // 每次拿到响应都记下它当时给的计数（后写的那份更新 = 最后一次观察到的最真）。
+  const [resolvedLatestTotal, setResolvedLatestTotal] = useState<number | undefined>(undefined);
+  useEffect(() => {
+    // 查询重新取回（刷新 / 处理后 invalidate）时，用服务端那一刻的计数覆盖
+    const t = resolvedQ.data?.total;
+    if (t !== undefined) setResolvedLatestTotal(t);
+  }, [resolvedQ.data]);
   // 本次会话刚处理、后端列表还没刷新回来的项：只用来让反馈立即出现，不替代真实接口。
   const [justHandled, setJustHandled] = useState<Map<number, HandledEntry>>(() => new Map());
   const handled = useMemo(() => {
@@ -138,6 +149,8 @@ export function ReviewPage() {
     // 处理/恢复过一条，这张表就变了：offset 游标会错位（少一行 → 后续页跳过一条）。
     // 丢掉追加页、回到第一页重取。用户再点「加载更多」时从正确的游标重新翻。
     setResolvedPages([]);
+    // 追加页连同它们那份计数一起丢掉（列表回到第一页 ⇒ 计数也回到第一页那份）
+    setResolvedLatestTotal(undefined);
   };
 
   /** 「已处理」翻到更早的记录：按 offset 取下一页并追加（后端上限 200/页）。 */
@@ -153,6 +166,8 @@ export function ReviewPage() {
         offset: resolvedNextOffset(resolvedRows.length),
       });
       setResolvedPages((prev) => [...prev, next.items]);
+      // #613 R2：这一页带回来的 total 才是服务端那一刻的真实计数（可能比第一页的新）
+      setResolvedLatestTotal(next.total);
     } catch {
       // 失败保持现状：按钮还在，用户可再点；不要把已加载的内容清掉
     } finally {
@@ -464,6 +479,8 @@ export function ReviewPage() {
   const resolvedMore = resolvedMoreHint({
     loaded: resolvedRows.length,
     total: resolvedQ.data?.total,
+    // #613 R2：翻页期间表变长时，用最新一页带回来的那份计数，别用过期的那份
+    latestTotal: resolvedLatestTotal,
     loadingMore,
   });
   // #587 R3：请求还在途时是「未知」，不是「没有记录」——空态与 0 计数都等它落地。
@@ -786,7 +803,7 @@ export function ReviewPage() {
                             和「到头了按钮没消失」。数字不需要翻译，也不新增词条。 */}
                         <span className="num" data-testid="review-resolved-count">
                           {" "}
-                          {resolvedRows.length} / {resolvedQ.data?.total ?? "—"}
+                          {resolvedRows.length} / {resolvedMore.total ?? "—"}
                         </span>
                       </>
                     )}

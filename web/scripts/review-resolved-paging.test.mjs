@@ -173,3 +173,72 @@ test("临时编译目录带 pid，并发跑测试互不干扰", () => {
   // 会互相删目录，表现为 ENOENT ... package.json
   assert.match(OUT, new RegExp(`-${process.pid}$`), `编译目录应带 pid：${OUT}`);
 });
+
+// ---------------------------------------------------------------------------
+// #613 R2：跨会话时全量计数漂移 —— 「加载更多」提前消失、界面不提示还差几条
+//
+// 场景：用户 A 在「已处理」里翻页；翻到一半，用户 B 在另一个会话处理了 5 条。
+// 这张表按 updated_at DESC 排且是活的 ⇒ 服务端的 total 变大 ⇒ **第一页那份
+// total 过期（偏小）**。老口径拿它算 remaining = total - loaded ⇒ 提前算成 0 ⇒
+// 「加载更多」按钮消失 ⇒ 用户再也翻不到最后那几条，界面上「450 / 450」看着像
+// 已经全加载完了，一点提示都没有。
+//
+// 修法：每一页的响应都带着服务端**那一刻**的 total，用最新一次观察到的那份。
+// ---------------------------------------------------------------------------
+
+test("#613 R2：剩余条数按最新一页带回来的计数算，不用过期那份", () => {
+  // 第一页拿到时服务端说一共 450 条
+  const args = {
+    loaded: 400,
+    total: 450,
+    // 翻到第二页：这期间另一个会话处理了 5 条 → 这一页带回来的 total 是 455
+    latestTotal: 455,
+    loadingMore: false,
+  };
+  const more = paging.resolvedMoreHint(args);
+  assert.equal(more.total, 455, "计数要用最新一次响应带回来的那份");
+  assert.equal(more.remaining, 55, "剩余条数按最新计数算，不按过期那份");
+  assert.equal(more.show, true);
+});
+
+test("#613 R2：已加载到旧计数时，「加载更多」不会提前消失", () => {
+  // 老口径：只认第一页那份 total ⇒ 已加载 450 / total 450 ⇒ remaining = 0 ⇒ 按钮没了，
+  // 而服务端其实有 455 条 ⇒ 用户再也翻不到那 5 条，界面上也不提示。
+  const stale = paging.resolvedMoreHint({
+    loaded: 450,
+    total: 450,
+    loadingMore: false,
+  });
+  assert.equal(stale.show, false, "老口径：按钮提前消失（这正是要修的症状）");
+
+  const fresh = paging.resolvedMoreHint({
+    loaded: 450,
+    total: 450,
+    latestTotal: 455,
+    loadingMore: false,
+  });
+  assert.equal(fresh.show, true, "还有 5 条就还得给入口");
+  assert.equal(fresh.remaining, 5);
+  assert.equal(fresh.total, 455, "计数也跟着更新，界面上看得出还差 5 条");
+});
+
+test("#613 R2：取不到新计数时退回旧的那份，两份都没有才是「不知道」", () => {
+  const onlyOld = paging.resolvedMoreHint({
+    loaded: 200,
+    total: 450,
+    latestTotal: undefined,
+    loadingMore: false,
+  });
+  assert.equal(onlyOld.total, 450, "新的拿不到就用旧的那份，别把计数写没");
+  assert.equal(onlyOld.remaining, 250);
+
+  const neither = paging.resolvedMoreHint({
+    loaded: 200,
+    total: undefined,
+    latestTotal: undefined,
+    loadingMore: false,
+  });
+  assert.equal(neither.total, undefined, "不知道就写「—」，不瞎猜");
+  assert.equal(neither.show, false);
+  assert.equal(neither.remaining, 0);
+});
