@@ -25,6 +25,14 @@ export function SettingsTuningPage() {
       setMsg(t("已保存", lang));
       void qc.invalidateQueries({ queryKey: ["config"] });
     } catch (e) {
+      // 保存失败时把这一项的草稿撤掉，让界面退回服务端的真值。
+      // 不撤的话下拉会停在一个**没存上**的值上（选了 v2 → 后端 400 → 界面仍亮 v2），
+      // 那就是界面在替用户说谎 —— #483 那类「界面承诺了、实际没做」。
+      setDraft((d) => {
+        const next = { ...d };
+        delete next["cfg:" + key];
+        return next;
+      });
       setMsg(
         e instanceof ApiError
           ? `${t("保存失败", lang)}：${apiErrorText(e)}`

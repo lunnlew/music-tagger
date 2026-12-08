@@ -205,4 +205,29 @@ mod tests {
             "理由要带上评估门禁现状：{reason}"
         );
     }
+
+    /// 门禁的样本口径 = **全表求和**（与熔断状态机同一句 SQL）。
+    ///
+    /// 只统计 `source_name = 'audit'` 是错的：生产抽检落的是**分档行**
+    /// （`源|档|文件类型`），`audit` 只是老的全局行。只看 `audit` 会让门禁
+    /// 永远判「样本不足」——v2 永远开不了，而这类断言本身看不出来。
+    #[test]
+    fn eval_gate_counts_every_precision_row() {
+        let conn = gate_db();
+        conn.execute(
+            "INSERT INTO precision_stat (source_name, sample_count, correct_count, evaluated_at)
+             VALUES ('musicbrainz|ge0.99|mp3', 80, 80, 0), ('audit', 20, 20, 0)",
+            [],
+        )
+        .unwrap();
+        let (samples, correct, lb) = crate::automation::global_precision(&conn);
+        assert_eq!(samples, 100, "样本数必须是全表求和，不是只数 audit 行");
+        assert_eq!(correct, 100);
+        assert!(
+            lb.is_some_and(|v| v >= 0.95),
+            "全对 100 条的下界必须达标：{lb:?}"
+        );
+        let (passed, why) = eval_gate(&conn);
+        assert!(passed, "全表口径下达标就该放行：{why}");
+    }
 }

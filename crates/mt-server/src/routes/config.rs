@@ -1045,4 +1045,41 @@ mod tests {
             "被拒的 v2 不能落库"
         );
     }
+
+    /// **评估门禁过了也不等于能开 v2**：第二道门是引擎缺口
+    /// （专辑级对齐成为结论的写回路径没落地）。
+    ///
+    /// 撤掉这道门时本用例会红——否则用户在门禁达标后能切到 v2，
+    /// 而运行时与 legacy 毫无区别（「以为新规则上线了」）。
+    #[tokio::test]
+    async fn recognize_mode_v2_still_refused_after_gate_passes() {
+        let st = state_with(|conn| {
+            conn.execute_batch(
+                "CREATE TABLE precision_stat (
+                    source_name TEXT, sample_count INTEGER, correct_count INTEGER, evaluated_at INTEGER);",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO precision_stat (source_name, sample_count, correct_count, evaluated_at)
+                 VALUES ('audit', 100, 100, 0)",
+                [],
+            )
+            .unwrap();
+        });
+        // 先确认门禁这一侧确实是「通过」的，否则本用例证明不了第二道门。
+        {
+            let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+            let (passed, why) = recognize_mode::eval_gate(&conn);
+            assert!(passed, "本用例的前提是门禁已过：{why}");
+        }
+        let (status, body) = put_config(&st, "recognize.mode", "v2").await;
+        assert_eq!(status, 400, "门禁过了也不能开 v2——引擎还没落地：{body}");
+        let msg = body["message"].as_str().unwrap_or_default();
+        assert!(
+            msg.contains("引擎尚未落地"),
+            "这时理由必须指向引擎缺口，不能再说门禁：{body}"
+        );
+        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(config::recognize_mode(&conn), "legacy", "仍然不能落库");
+    }
 }
