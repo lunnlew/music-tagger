@@ -333,6 +333,7 @@ export const EN: Record<string, string> = {
   "已锁定：封面": "Locked: cover",
   "轨号 / 碟号": "Track / disc",
   "作曲": "Composer",
+  "作词": "Lyricist",
   "保存后生成一条版本记录，可回退；放弃则不留痕迹。": "Saving creates a version record you can revert; discarding leaves no trace.",
   "格式": "Format",
   "最近修改": "Modified",

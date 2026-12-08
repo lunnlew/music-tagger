@@ -71,6 +71,8 @@ export interface TrackTagsDto {
   isrc?: string | null;
   /** 厂牌（文件里的 LABEL / PUBLISHER 帧）；老服务端不返回时为 undefined */
   label?: string | null;
+  /** 语言（文件里的 LANGUAGE / TLAN 帧）；老服务端不返回时为 undefined */
+  language?: string | null;
   mbid?: string | null;
   extras?: Record<string, string>;
 }
