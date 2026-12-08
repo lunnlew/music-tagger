@@ -61,6 +61,7 @@ pub fn pick(sorted: &[MatchCand]) -> Pick {
 /// |---|---|
 /// | 置信度低 | 高（1 − score） |
 /// | 覆盖已有非空值 | 显著更高（写错就抹掉原本正确的信息） |
+/// | 改的是关键字段（artist / album > title > 其余） | 更高（写错 artist 抹掉歌手，写错 year 危害小得多） |
 /// | 来源是文本源（网易云/QQ） | 更高（没有指纹背书） |
 /// | 已在待确认里标记过「不确定」 | 更高 |
 ///
@@ -68,6 +69,7 @@ pub fn pick(sorted: &[MatchCand]) -> Pick {
 pub fn review_risk(score: Option<f64>, proposals: &[serde_json::Value], ambiguous: bool) -> f64 {
     let base = 1.0 - score.unwrap_or(0.0).clamp(0.0, 1.0);
     let mut risk = base * 0.6;
+    risk += field_criticality(proposals);
     let overwrites = proposals.iter().any(|p| {
         p.get("from")
             .and_then(|f| f.as_str())
@@ -90,6 +92,28 @@ pub fn review_risk(score: Option<f64>, proposals: &[serde_json::Value], ambiguou
         risk += 0.15;
     }
     risk.clamp(0.0, 1.0)
+}
+
+/// 字段关键度：写错这个字段会抹掉多重要的信息（#1 §9：artist/album 高于 year）。
+///
+/// 之前风险分只看「覆盖已有值」而不看「改的是哪个字段」：同一个 `score` 下，
+/// 改 artist（写错就抹掉歌手）与改 year（写错危害小得多）拿到的风险分分毫不差，
+/// 队列按风险排序时分不出轻重。
+///
+/// 取提案里的**最高档**、不叠加 —— 一条建议带好几个字段，不该因此把风险刷满。
+/// 缺 `field`（旧 payload）按最低档，与 `ambiguous` 缺键按 `false` 同一口径：
+/// 没有证据不等于高风险，但也不比「改 year」更安全。
+fn field_criticality(proposals: &[serde_json::Value]) -> f64 {
+    proposals
+        .iter()
+        .filter_map(|p| p.get("field").and_then(|f| f.as_str()))
+        .map(|f| match f {
+            // 写错就抹掉人声 / 合辑归属
+            "artist" | "album" | "album_artist" => 0.06,
+            "title" => 0.04,
+            _ => 0.02,
+        })
+        .fold(0.02, f64::max)
 }
 
 /// 从曲目标签里取查询条件（album 优先，退回 title；artist 同取）。
@@ -1158,6 +1182,46 @@ mod tests {
         for r in [safe, risky] {
             assert!((0.0..=1.0).contains(&r), "风险分应在 0..1：{r}");
         }
+    }
+
+    /// #1 用户故事 28 / §9：风险分要看「改的是哪个字段」。
+    ///
+    /// 同一个 `score`、同一来源、同样只是补空时，改 `artist`（写错抹掉歌手）
+    /// 必须比改 `year`（写错危害小得多）风险高，队列才会把它排在前面。
+    /// 缺 `field` 的旧 payload 按最低档，不比「改 year」更高。
+    #[test]
+    fn review_risk_prefers_critical_fields() {
+        let artist = vec![serde_json::json!({ "field": "artist", "from": null, "to": "周杰伦" })];
+        let title = vec![serde_json::json!({ "field": "title", "from": null, "to": "晴天" })];
+        let year = vec![serde_json::json!({ "field": "year", "from": null, "to": 2003 })];
+        // 旧 payload：提案里没有 `field` 键
+        let no_field = vec![serde_json::json!({ "from": null, "to": "x" })];
+
+        let r_artist = review_risk(Some(0.8), &artist, false);
+        let r_title = review_risk(Some(0.8), &title, false);
+        let r_year = review_risk(Some(0.8), &year, false);
+        let r_none = review_risk(Some(0.8), &no_field, false);
+        assert!(
+            r_artist > r_title,
+            "artist 的风险 {r_artist} 应高于 title 的 {r_title}"
+        );
+        assert!(
+            r_title > r_year,
+            "title 的风险 {r_title} 应高于 year 的 {r_year}"
+        );
+        assert_eq!(r_none, r_year, "缺 field 按最低档，与改 year 同一档");
+
+        // 取最高档、不叠加：多字段提案不该把风险刷满
+        let multi = vec![
+            serde_json::json!({ "field": "year", "from": null, "to": 2003 }),
+            serde_json::json!({ "field": "title", "from": null, "to": "晴天" }),
+            serde_json::json!({ "field": "artist", "from": null, "to": "周杰伦" }),
+        ];
+        assert_eq!(
+            review_risk(Some(0.8), &multi, false),
+            r_artist,
+            "多条建议只取最高档，不逐条累加"
+        );
     }
 
     #[test]
