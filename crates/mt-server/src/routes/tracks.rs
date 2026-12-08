@@ -336,7 +336,11 @@ pub(crate) async fn api_get_track(
                 "tags": tags_val,
                 "versions": versions,
                 // 老客户端不读这个字段；库里查不到时给 null，界面显示「—」而不是 1。
-                "pos": pos.map(|(index, total)| serde_json::json!({ "index": index, "total": total })),
+                // `next` 是同一窗口里的下一条 id（最后一首为 null），#873：底栏「下一首」
+                // 以前只能从首页 500 条里找，>500 首的库直接禁用。
+                "pos": pos.map(|(index, total, next)| {
+                    serde_json::json!({ "index": index, "total": total, "next": next })
+                }),
             }))
             .into_response()
         }
@@ -372,11 +376,14 @@ fn slim_tags_json(tags: &mt_core::TagSet) -> serde_json::Value {
     val
 }
 
-/// 曲目在**所属曲库默认顺序**里的位置（1-based）与总数；查不到返回 None。
+/// 曲目在**所属曲库默认顺序**里的位置（1-based）、总数与下一条 id；查不到返回 None。
 ///
 /// 为什么不是「前端拿列表找一下」：`/api/tracks` 单次最多 500 条（`limit.clamp(1,500)`），
 /// 大库首页根本装不下整库，界面只能显示「第 — / M 首」。这里在库里算一次，
-/// 只回两个整数，与库多大无关。
+/// 只回三个整数，与库多大无关。
+///
+/// `next` 是同一窗口里紧邻的下一条 `t.id`（最后一首为 `None`），供底栏「下一首」用；
+/// 它和位置共用同一个 `ORDER BY`，不会出现「位置按默认排序、下一首按 id 序」的口径分裂。
 ///
 /// 排序口径必须与 `list_tracks` 的默认顺序逐字一致：
 /// `g.artist, g.album, g.track_no, t.id`。SQLite 的 `ASC` 把 NULL 排在最前，
@@ -385,21 +392,24 @@ fn track_position(
     conn: &rusqlite::Connection,
     track_id: i64,
     library_id: i32,
-) -> Option<(i64, i64)> {
+) -> Option<(i64, i64, Option<i64>)> {
     let row = conn.query_row(
         "WITH ordered AS (
              SELECT t.id AS id,
-                    ROW_NUMBER() OVER (ORDER BY g.artist, g.album, g.track_no, t.id) AS pos
+                    ROW_NUMBER() OVER (ORDER BY g.artist, g.album, g.track_no, t.id) AS pos,
+                    LEAD(t.id) OVER (ORDER BY g.artist, g.album, g.track_no, t.id) AS next_id
              FROM track t LEFT JOIN tag g ON g.track_id = t.id
              WHERE t.library_id = ?1
          )
          SELECT (SELECT pos FROM ordered WHERE id = ?2),
-                (SELECT count(*) FROM ordered)",
+                (SELECT count(*) FROM ordered),
+                (SELECT next_id FROM ordered WHERE id = ?2)",
         params![library_id, track_id],
         |r| {
             let index: Option<i64> = r.get(0)?;
             let total: i64 = r.get(1)?;
-            Ok(index.map(|i| (i, total)))
+            let next: Option<i64> = r.get(2)?;
+            Ok(index.map(|i| (i, total, next)))
         },
     );
     row.ok().flatten()
