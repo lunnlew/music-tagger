@@ -160,6 +160,10 @@
   --topbar-h: 52px;
   --toolbar-h: 44px;
   --statusbar-h: 34px;
+  /* 手机固定动作栏（responsive.css `.mbar`）：高度 = 38 按钮 + 上下 10 内边距 + 1 上边框；
+     离屏幕底 30px（状态栏之上）。≤640 的整屏抽屉要按这两个值让位，否则会盖住它（#853）。 */
+  --mbar-h: 59px;
+  --mbar-gap: 30px;
   --row-h: 38px;
   --shell-gap: var(--s3);
 
