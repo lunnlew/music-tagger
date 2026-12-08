@@ -3960,3 +3960,126 @@ async fn track_detail_reports_library_position_beyond_first_page() {
 
     let _ = std::fs::remove_dir_all(d);
 }
+
+/// #873：底栏「下一首」也必须是**整库默认顺序**里的下一条，不是首页 500 条里的下一条。
+///
+/// 与 #871 同一个形态的库：502 首同排序键（位置 = id）+ 两首让 id 序与 artist 序相反。
+/// `next` 要跟着**位置**用同一句 `ORDER BY`：501 的 next 是 502；502 的 next 是 602（阿A），
+/// 不是 601（阿Z）——按 id 序取「下一条」会得到 503（不存在）或 601（口径漂移）。
+/// 最后一首与另一库的独占曲目都必须是 `null`（显式 null，不是缺字段）。
+#[tokio::test]
+async fn track_detail_reports_position_and_next_beyond_first_page() {
+    let d = tmp("track-next");
+    let app = crate::routes::build(state(&d, Auth::new(Some("t".into()), None, false)));
+    {
+        let conn = mt_db::open_migrated(d.join("t.db")).unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir, created_at) VALUES (1, 'L', '/m', 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir, created_at) VALUES (2, 'L2', '/m2', 0)",
+            [],
+        )
+        .unwrap();
+        // 502 首同专辑、同艺术家、同轨号：默认顺序退化为 t.id 升序，位置 = id。
+        for i in 1..=502i64 {
+            conn.execute(
+                "INSERT INTO track (id, library_id, rel_path, path_key, file_size, mtime, duration_sec)
+                 VALUES (?1, 1, ?2, ?2, 10, 1, 100)",
+                rusqlite::params![i, format!("t{i}.flac")],
+            )
+            .unwrap();
+            let tags = mt_core::TagSet {
+                title: Some(format!("曲目{i}")),
+                artist: Some("同一歌手".into()),
+                album: Some("同一专辑".into()),
+                track_no: Some(1),
+                ..Default::default()
+            };
+            let json = mt_db::tags_json(&tags).unwrap();
+            mt_db::repo::upsert_tag_row(&conn, i, &tags, "{}", &mt_db::stable_hash(&json)).unwrap();
+        }
+        // id 序与 artist 序相反：601（阿Z）排在 602（阿A）之后
+        for (id, artist) in [(601i64, "阿Z"), (602i64, "阿A")] {
+            conn.execute(
+                "INSERT INTO track (id, library_id, rel_path, path_key, file_size, mtime, duration_sec)
+                 VALUES (?1, 1, ?2, ?2, 10, 1, 100)",
+                rusqlite::params![id, format!("t{id}.flac")],
+            )
+            .unwrap();
+            let tags = mt_core::TagSet {
+                title: Some(format!("曲目{id}")),
+                artist: Some(artist.to_string()),
+                album: Some("同一专辑".into()),
+                track_no: Some(1),
+                ..Default::default()
+            };
+            let json = mt_db::tags_json(&tags).unwrap();
+            mt_db::repo::upsert_tag_row(&conn, id, &tags, "{}", &mt_db::stable_hash(&json))
+                .unwrap();
+        }
+        // 另一个库只有 1 首：next 必须为 null，不能跨库接到别的曲目
+        conn.execute(
+            "INSERT INTO track (id, library_id, rel_path, path_key, file_size, mtime, duration_sec)
+             VALUES (1001, 2, 'x.flac', 'x.flac', 10, 1, 100)",
+            [],
+        )
+        .unwrap();
+    }
+
+    let get = |path: String| {
+        let app = app.clone();
+        async move {
+            let res = app
+                .oneshot(
+                    HttpRequest::get(path)
+                        .header("authorization", "Bearer t")
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), 200);
+            serde_json::from_str::<serde_json::Value>(&body_json(res).await).unwrap()
+        }
+    };
+
+    // 第 501 首：旧做法拿首页 500 条里根本没有这一首，「下一首」直接禁用。
+    let body = get("/api/tracks/501".into()).await;
+    assert_eq!(body["pos"]["index"], 501);
+    assert_eq!(body["pos"]["total"], 504, "分母是 502 + 2，不跨库累加");
+    assert_eq!(
+        body["pos"]["next"], 502,
+        "next 必须是默认顺序里的下一条，不是「首页 500 条里的下一条」"
+    );
+
+    // 502 的默认顺序下一条是 602（阿A），不是 601（阿Z）：位置与 next 共用同一 ORDER BY。
+    let body = get("/api/tracks/502".into()).await;
+    assert_eq!(body["pos"]["next"], 602);
+
+    // 默认顺序的最后一首（601 阿Z）：显式 null，界面据此禁用「下一首」。
+    // 用 `get("next") == Some(Null)` 而不是 `body["pos"]["next"] == Null`：
+    // serde_json 对**缺字段**与**显式 null** 都返回 Null，后者分不清两种服务端形态。
+    let body = get("/api/tracks/601".into()).await;
+    let pos = body["pos"]
+        .as_object()
+        .expect("pos 必须是对象（最后一首也要能定位）");
+    assert_eq!(
+        pos.get("next"),
+        Some(&serde_json::Value::Null),
+        "最后一首必须显式返回 next:null，不能省掉字段"
+    );
+
+    // 另一库的唯一一首：next 为 null（不跨库）
+    let body = get("/api/tracks/1001".into()).await;
+    assert_eq!(body["pos"]["total"], 1);
+    assert_eq!(
+        body["pos"].as_object().and_then(|p| p.get("next")),
+        Some(&serde_json::Value::Null),
+        "另一库的唯一一首也要显式 next:null（不跨库接别人的曲目）"
+    );
+
+    let _ = std::fs::remove_dir_all(d);
+}

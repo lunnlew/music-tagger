@@ -670,11 +670,12 @@ export function TrackPage() {
   //
   // N / M 来自详情接口在**库里**算的整库位置（#871）：以前拿首页 500 条 findIndex，
   // >500 首的库 N 恒为「—」——「看得到总数、定位不到自己在哪」。
-  // 「下一首」仍用列表：它要的是**这条之后的那条 id**，详情接口只给位置。
+  // 「下一首」优先用详情接口的 `pos.next`（#873）：它和位置共用同一个排序，
+  // 首页列表只留给老服务端（没有 `pos`，或 `pos` 里没有 `next` 字段）。
   const posQ = useQuery({
     queryKey: ["track-pos", data?.track.library_id],
     queryFn: () => tracksApi.list(data!.track.library_id, 0, 500),
-    enabled: live && !!data,
+    enabled: live && !!data && data.pos?.next === undefined,
     retry: 0,
   });
   const listItems = posQ.data?.items ?? [];
@@ -682,7 +683,12 @@ export function TrackPage() {
   // 老服务端不返回 pos 时退回旧口径（首页 500 条里的位置），不留「—」回归
   const posN = data?.pos?.index ?? (pos >= 0 ? pos + 1 : null);
   const totalN = data?.pos?.total ?? posQ.data?.total ?? null;
-  const nextId = pos >= 0 && pos + 1 < listItems.length ? listItems[pos + 1].id : null;
+  const nextId =
+    data?.pos?.next !== undefined
+      ? data.pos.next
+      : pos >= 0 && pos + 1 < listItems.length
+        ? listItems[pos + 1].id
+        : null;
   const goNext = async () => {
     if (!nextId) return;
     if (await confirmLeave()) nav(`/track/${nextId}`);

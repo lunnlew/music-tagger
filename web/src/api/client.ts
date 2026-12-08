@@ -97,8 +97,11 @@ export interface TrackDetailDto {
   /**
    * 这首曲目在**所属曲库默认顺序**里的位置（1-based）与总数（#871）。
    * 后端在库里算一次，与库多大无关；老服务端不返回时为 `undefined`。
+   *
+   * `next` 是同一排序里的下一条曲目 id（最后一首为 `null`，#873）；老服务端返回的
+   * `pos` 没有该字段，前端要退回「首页 500 条」的旧口径。
    */
-  pos?: { index: number; total: number } | null;
+  pos?: { index: number; total: number; next?: number | null } | null;
 }
 
 /** 决策审计：这次写入「当时凭什么这么写」 */
