@@ -799,8 +799,9 @@ export function TrackPage() {
           <FRow k={t("歌词", lang)} v={lyricText ? t("有歌词", lang) : ""} fields={["lyrics"]} />
           <div className="fgroup">{t("标识", lang)}</div>
           <FRow k={t("ISRC", lang)} v={data?.tags?.isrc ?? ""} fields={["isrc"]} />
-          {/* TODO(backend)：厂牌（label）字段数据库暂未存，先显示未设置 */}
-          <FRow k={t("厂牌", lang)} v="" fields={["label"]} />
+          {/* 厂牌早就随扫描进了库（tag.label），旧注释说「数据库暂未存」是过时的；
+              这里读 /api/tracks/{id} 的 tags.label（#877）。只读展示，写盘键是 extra:label。 */}
+          <FRow k={t("厂牌", lang)} v={data?.tags?.label ?? ""} fields={["label"]} testId="track-view-label" />
           <FRow k={t("MusicBrainz", lang)} v={data?.tags?.mbid ?? ""} fields={["mbid"]} mono />
           <div className="fgroup">{t("文件", lang)}</div>
           {/* #498 验收 6：格式从 rel_path 的扩展名推，与右栏抽屉同一个函数、同一个答案 */}
