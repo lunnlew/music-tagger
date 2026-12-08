@@ -30,6 +30,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function buildTradToSimp() {
   const here = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1"));
   const candidates = [
+    path.join(here, "..", "..", "..", "web", "src", "i18n", "dict.zh-hant.ts"),
     path.join(here, "..", "..", "web", "src", "i18n", "dict.zh-hant.ts"),
     path.join(here, "..", "web", "src", "i18n", "dict.zh-hant.ts"),
   ];
@@ -330,7 +331,12 @@ const summary = {
 /** top1 正确的那几首里，各字段（专辑 / 年份 / 封面 / 时长）填得上的条数。 */
 function fieldStats(source) {
   const matched = rows.filter((r) => r[source].correct && r[source].cand).map((r) => r[source].cand);
-  const has = (k) => matched.filter((c) => c[k] !== null && c[k] !== undefined && c[k] !== "").length;
+  // 布尔字段（封面）只在 `true` 时算「有」：`false` 与 null 一样是缺。
+  const has = (k) =>
+    matched.filter((c) => {
+      const v = c[k];
+      return v !== null && v !== undefined && v !== "" && v !== false;
+    }).length;
   return {
     matched: matched.length,
     album: has("album"),
