@@ -1874,15 +1874,28 @@ fn batch_merge_items(
         }
     };
     let mut items = Vec::with_capacity(cores.len());
-    // #15 AC1：专辑级对齐是**新识别规则**，只有 `shadow` 档才跑。
-    // `legacy`（默认）档不跑它——「新识别规则不直接上线」（#15 / #1 §13）。
-    // 结论（逐曲独立识别）在两档下完全一样，影子只多给一份分歧明细。
-    let shadow_on = config::recognize_mode(conn) == recognize_mode::SHADOW;
+    // #15 AC1 / #810：专辑级对齐是**新识别规则**，档位决定它的用途：
+    // `legacy`（默认）不跑；`shadow` 只记录分歧（不改结论）；`v2` 成为结论（曲名/曲序）。
+    // 三档的逐曲提案在 `legacy` 与 `shadow` 下完全一样，`v2` 才多出对齐结论。
+    let mode = config::recognize_mode(conn);
+    let shadow_on = mode == recognize_mode::SHADOW;
+    let v2_on = mode == recognize_mode::V2;
+    let alignment_on = shadow_on || v2_on;
     // #13 选项 1：影子专辑级对齐的输入，循环里顺手收集，循环后统一分组比对。
     let mut shadow_inputs: Vec<album_shadow::Entry> = Vec::new();
+    // 对齐要按**整组**算，所以先把成功的逐曲结果攒着，等组内输入到齐再合成 payload。
+    // `slot` 是它在 `items` 里的位置 —— 失败项各自占位，输出顺序仍与输入一致。
+    struct Pending {
+        slot: usize,
+        id: i64,
+        out: ProposeOutcome,
+        ctx: TrackCtx,
+        src: AlbumSources,
+    }
+    let mut pending: Vec<Pending> = Vec::new();
     for (id, core) in cores {
         match core {
-            Ok(mut out) => {
+            Ok(out) => {
                 // 与单点路径同一时刻（专辑级合并之前）发完成事件，保证逐曲可观测；
                 // 跨 PR 冲突消解：保留 #152 的逐曲完成日志，错误项不产生事件。
                 log_propose_complete(&out, id);
@@ -1891,17 +1904,48 @@ fn batch_merge_items(
                     .as_mut()
                     .and_then(|it| it.next())
                     .unwrap_or_default();
-                let extra = album_proposals_from_sources(&src, &ctx);
-                merge_album_extra(&mut out, extra);
-                if shadow_on {
+                if alignment_on {
                     shadow_inputs.extend(album_shadow_entry(conn, id, &src));
                 }
-                let mut v = out.to_payload();
-                v["track_id"] = serde_json::json!(id);
-                items.push(v);
+                let slot = items.len();
+                items.push(serde_json::Value::Null);
+                pending.push(Pending {
+                    slot,
+                    id,
+                    out,
+                    ctx,
+                    src,
+                });
             }
             Err(e) => items.push(batch_error_payload(id, &e)),
         }
+    }
+    // `v2` 档：对齐结果**成为结论**（#810）。`legacy`/`shadow` 不查这张表。
+    let conclusions = if v2_on {
+        album_shadow::align_conclusions(&shadow_inputs)
+    } else {
+        album_shadow::Conclusions::default()
+    };
+    for Pending {
+        slot,
+        id,
+        mut out,
+        ctx,
+        src,
+    } in pending
+    {
+        // 只有「这组真的比对过」才交给对齐口径；否则退回旧的逐曲口径
+        // （平铺库 / 批次里只选中专辑的 1 首 —— v2 用户不该比 legacy 少拿建议）。
+        let alignment = if conclusions.considered.contains(&id) {
+            AlbumAlignment::On(conclusions.pairs.get(&id))
+        } else {
+            AlbumAlignment::Off
+        };
+        let extra = album_proposals_from_sources(&src, &ctx, alignment);
+        merge_album_extra(&mut out, extra);
+        let mut v = out.to_payload();
+        v["track_id"] = serde_json::json!(id);
+        items[slot] = v;
     }
     if shadow_on {
         annotate_album_shadow(&mut items, shadow_inputs);
@@ -2356,11 +2400,34 @@ pub(crate) fn album_sources_by_group(
         .collect()
 }
 
+/// 专辑级对齐在「专辑级建议」里的用法（#810）。
+///
+/// 三个状态必须分开，否则会把「不是 v2 档」和「v2 档但这首没配上」混成同一个 `None`：
+///
+/// | 状态 | 含义 | 曲名 / 曲序 |
+/// |---|---|---|
+/// | `Off` | 非 `v2` 档，或 `v2` 档但这首所在组**没有可比对的专辑结构**（平铺库 / 批次只选中 1 首） | 走旧的逐曲口径（标题唯一命中反推曲序） |
+/// | `On(None)` | `v2` 档，组可比，但这首**没配上**（缺轨 / 多文件） | **不产生**结论，也不退回旧口径 |
+/// | `On(Some(a))` | `v2` 档，且有对齐结论 | 曲名 / 曲序取对齐位置 |
+///
+/// 中间那一档是验证回合抓到的真 bug：退回旧口径会让「没配上的第 3 首」按标题命中
+/// 反推出与第 1 首相同的序号（用户确认后写盘就是重复序号）。而「组根本没比对过」
+/// 必须留在 `Off`：那时对齐什么也不知道，退回旧口径才是对的。
+#[derive(Debug, Clone, Copy)]
+enum AlbumAlignment<'a> {
+    Off,
+    On(Option<&'a album_shadow::Alignment>),
+}
+
 /// 专辑级建议：album（仅缺失时）/ artist / year + Discogs 扩展字段 + 曲序。
 /// 源结果来自 `AlbumSources`（同组共享），逐曲标签来自 `TrackCtx`（每首独立）。
+///
+/// `alignment` 只在 `v2` 档是 `On`（#810）：那时曲名 / 曲序取专辑级对齐给出的结论；
+/// `Off` 时与 `legacy`/`shadow` 完全一样（曲序靠「标题在源曲目表里唯一命中」反推）。
 fn album_proposals_from_sources(
     sources: &AlbumSources,
     ctx: &TrackCtx,
+    alignment: AlbumAlignment<'_>,
 ) -> Vec<musicbrainz::Proposal> {
     let TrackCtx {
         album,
@@ -2388,14 +2455,65 @@ fn album_proposals_from_sources(
                 catalog_no.as_deref(),
                 *track_total,
             ));
-            if let Some(p) = discogssource::track_no_proposal(di, title.as_deref(), *track_no) {
-                props.push(p);
+            match alignment {
+                AlbumAlignment::On(Some(a)) => {
+                    props.extend(alignment_proposals(a, title.as_deref(), *track_no));
+                }
+                // v2 档但这首没配上：不知道该对到哪一首，**不猜**（也不退回标题口径）。
+                AlbumAlignment::On(None) => {}
+                AlbumAlignment::Off => {
+                    if let Some(p) =
+                        discogssource::track_no_proposal(di, title.as_deref(), *track_no)
+                    {
+                        props.push(p);
+                    }
+                }
             }
             props
         }
         None => Vec::new(),
     };
     merge_by_field(mb_props, dg_props)
+}
+
+/// `v2` 档（#810）：把专辑级对齐的结论翻译成曲名 / 曲序建议。
+///
+/// 与逐曲路径的差别不只是「算得更准」，而是**有的库它才给得出**：逐曲路径要求
+/// 「本地曲名在源曲目表里唯一命中」才敢给曲序，本地曲名是占位符（`Track01`）或带
+/// 后缀时直接给不出；专辑级对齐按整组唯一分配、曲名只是其中一个维度，所以这类库
+/// 也能给出结论。
+fn alignment_proposals(
+    aligned: &album_shadow::Alignment,
+    current_title: Option<&str>,
+    current_track_no: Option<i32>,
+) -> Vec<musicbrainz::Proposal> {
+    let mut out = Vec::new();
+    let want_title = aligned.source_title.trim();
+    let title_differs = !want_title.is_empty()
+        && current_title
+            .map(|t| mt_core::search::normalized(t) != mt_core::search::normalized(want_title))
+            .unwrap_or(true);
+    if title_differs {
+        out.push(musicbrainz::Proposal {
+            script_only: false,
+            field: "title".to_string(),
+            from: current_title.map(|t| t.to_string()),
+            to: want_title.to_string(),
+            source: "discogs".to_string(),
+            alternatives: Vec::new(),
+        });
+    }
+    if i32::try_from(aligned.source_track_no).ok() != current_track_no {
+        out.push(musicbrainz::Proposal {
+            script_only: false,
+            field: "track_no".to_string(),
+            from: current_track_no.map(|n| n.to_string()),
+            to: aligned.source_track_no.to_string(),
+            source: "discogs".to_string(),
+            alternatives: Vec::new(),
+        });
+    }
+    out
 }
 
 /// 从 tag 读取每首曲目的专辑上下文（8 字段用结构体避免 clippy 类型过复杂）。
@@ -2425,7 +2543,7 @@ fn album_level_proposals(conn: &rusqlite::Connection, track_id: i64) -> Vec<musi
         Some(a) => load_album_sources(conn, a, ctx.artist.as_deref()),
         None => AlbumSources::default(),
     };
-    album_proposals_from_sources(&sources, &ctx)
+    album_proposals_from_sources(&sources, &ctx, AlbumAlignment::Off)
 }
 
 /// 把各源 `Fallback` 归一成候选列表。
@@ -8023,6 +8141,226 @@ mod tests {
         assert_eq!(report["unmatched"], 1, "「曲3」源里没有：{report}");
         assert_eq!(report["moved"], 0);
         assert_eq!(report["changed"], 1);
+    }
+
+    /// #810：`v2` 档下曲名取专辑级对齐的结论 —— 本地曲名是占位符（`Track01`）时，
+    /// 逐曲路径「标题在源曲目表里唯一命中」一首也给不出，专辑级对齐仍能对上是哪一首。
+    ///
+    /// 变异（`align_conclusions` 的结果不交给 `album_proposals_from_sources`，
+    /// 即退回逐曲口径）下每首都拿不到 title 建议：本用例红。
+    #[test]
+    fn batch_v2_concludes_title_from_album_alignment() {
+        let conn = album_shadow_fixture_db("v2");
+        // 占位符曲名：源曲目表里一首也命中不了，逐曲路径给不出曲序/曲名。
+        conn.execute("UPDATE tag SET title = 'Track0' || track_no", [])
+            .unwrap();
+        let ids = vec![1i64, 2, 3];
+        let items = batch_propose_with(
+            &conn,
+            &ids,
+            0.85,
+            |_c, ok| {
+                ok.iter()
+                    .map(|_| discogs_with_titles(&["曲1", "曲2", "曲3"]))
+                    .collect()
+            },
+            |conn, id, min| propose_one_core(conn, id, min, false).map_err(|e| e.to_string()),
+        );
+        for (i, id) in ids.iter().enumerate() {
+            let props = items[i]["proposals"]
+                .as_array()
+                .unwrap_or_else(|| panic!("第 {id} 首的 proposals 必须是数组：{:?}", items[i]));
+            let title = props
+                .iter()
+                .find(|p| p["field"] == "title")
+                .unwrap_or_else(|| panic!("第 {id} 首必须得到对齐后的曲名：{:?}", items[i]));
+            assert_eq!(title["to"], format!("曲{id}"), "曲名必须按对齐位置给出");
+            assert_eq!(title["source"], "discogs");
+        }
+    }
+
+    /// 同一份夹具在 `legacy` 与 `shadow` 档**都不得**出现上面的对齐结论
+    /// （新识别规则不上线；影子只数分歧、不改提案）。
+    ///
+    /// 变异（把 `v2` 的结论按「非 legacy 即开」接上，或无条件接上）下本用例红。
+    #[test]
+    fn batch_legacy_and_shadow_do_not_conclude_from_album_alignment() {
+        let ids = vec![1i64, 2, 3];
+        for mode in ["legacy", "shadow"] {
+            let conn = album_shadow_fixture_db(mode);
+            conn.execute("UPDATE tag SET title = 'Track0' || track_no", [])
+                .unwrap();
+            let items = batch_propose_with(
+                &conn,
+                &ids,
+                0.85,
+                |_c, ok| {
+                    ok.iter()
+                        .map(|_| discogs_with_titles(&["曲1", "曲2", "曲3"]))
+                        .collect()
+                },
+                |conn, id, min| propose_one_core(conn, id, min, false).map_err(|e| e.to_string()),
+            );
+            for (i, id) in ids.iter().enumerate() {
+                let props = items[i]["proposals"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                for field in ["title", "track_no"] {
+                    assert!(
+                        props.iter().all(|p| p["field"] != field),
+                        "{mode} 档不得按对齐给出 {field} 结论（第 {id} 首）：{:?}",
+                        items[i]
+                    );
+                }
+            }
+        }
+    }
+
+    /// #810（验证回合阻塞项）：`v2` 档下**没配上**的曲目不得产生曲序结论，也不得退回
+    /// 旧的「标题唯一命中」口径 —— 否则它会与已配上的那首撞同一个序号（用户确认后
+    /// 写盘就是重复序号）。
+    ///
+    /// 变异（`AlbumAlignment::On(None)` 退回 `track_no_proposal`）下第 3 首会拿到
+    /// `3→1`：本用例红。
+    #[test]
+    fn batch_v2_does_not_guess_track_no_for_unmatched_tracks() {
+        let conn = album_shadow_fixture_db("v2");
+        // 第 1、3 首同名「曲1」，源曲目表只有两首 ⇒ 第 3 首对不上。
+        conn.execute("UPDATE tag SET title = '曲1' WHERE track_no IN (1, 3)", [])
+            .unwrap();
+        conn.execute("UPDATE tag SET title = '曲2' WHERE track_no = 2", [])
+            .unwrap();
+        let ids = vec![1i64, 2, 3];
+        let items = batch_propose_with(
+            &conn,
+            &ids,
+            0.85,
+            |_c, ok| {
+                ok.iter()
+                    .map(|_| discogs_with_titles(&["曲1", "曲2"]))
+                    .collect()
+            },
+            |conn, id, min| propose_one_core(conn, id, min, false).map_err(|e| e.to_string()),
+        );
+        let props = items[2]["proposals"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            props.iter().all(|p| p["field"] != "track_no"),
+            "没配上的曲目不得猜曲序：{:?}",
+            items[2]
+        );
+        assert!(
+            props.iter().all(|p| p["field"] != "title"),
+            "没配上的曲目不得猜曲名：{:?}",
+            items[2]
+        );
+    }
+
+    /// #810（第 2 轮验证 R4）：`v2` 档下**这组根本没比对过**（批次里只选中 1 首 /
+    /// 平铺库）时必须退回旧的逐曲口径 —— v2 用户不该比 legacy 少拿建议。
+    ///
+    /// 变异（把「没参与对齐」也当「对齐了但没配上」处理、什么都不产生）下本用例红。
+    #[test]
+    fn batch_v2_falls_back_to_legacy_for_single_track_selection() {
+        let conn = album_shadow_fixture_db("v2");
+        // 只选 1 首 ⇒ 组不满足「≥2 首 + 有轨号」的专辑结构，对齐无从谈起。
+        let ids = vec![1i64];
+        let items = batch_propose_with(
+            &conn,
+            &ids,
+            0.85,
+            |_c, ok| {
+                ok.iter()
+                    .map(|_| discogs_with_titles(&["曲2", "曲3", "曲1"]))
+                    .collect()
+            },
+            |conn, id, min| propose_one_core(conn, id, min, false).map_err(|e| e.to_string()),
+        );
+        let props = items[0]["proposals"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let track_no = props
+            .iter()
+            .find(|p| p["field"] == "track_no")
+            .unwrap_or_else(|| panic!("单首批次仍须按旧口径给曲序：{:?}", items[0]));
+        assert_eq!(track_no["to"], "3", "「曲1」在源里排第 3：{track_no}");
+    }
+
+    /// 本地曲名带后缀（`曲1 (Live)`）时，逐曲路径「唯一命中」对不上，专辑级对齐
+    /// 仍能按轨号/专辑配对，并给出规范曲名。
+    ///
+    /// 变异（`conclusions` 不送到 `album_proposals_from_sources`）下本用例红。
+    #[test]
+    fn batch_v2_recovers_title_variant_from_alignment() {
+        let conn = album_shadow_fixture_db("v2");
+        conn.execute("UPDATE tag SET title = '曲' || track_no || ' (Live)'", [])
+            .unwrap();
+        let ids = vec![1i64, 2, 3];
+        let items = batch_propose_with(
+            &conn,
+            &ids,
+            0.85,
+            |_c, ok| {
+                ok.iter()
+                    .map(|_| discogs_with_titles(&["曲1", "曲2", "曲3"]))
+                    .collect()
+            },
+            |conn, id, min| propose_one_core(conn, id, min, false).map_err(|e| e.to_string()),
+        );
+        let props = items[0]["proposals"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let title = props
+            .iter()
+            .find(|p| p["field"] == "title")
+            .unwrap_or_else(|| panic!("第 1 首必须得到规范曲名：{:?}", items[0]));
+        assert_eq!(title["to"], "曲1", "后缀不该留在 v2 结论里：{title}");
+    }
+
+    /// #810：对齐结论 → 建议的翻译规则：**变了才给**（不产生噪音）。
+    ///
+    /// 变异（track_no 分支恒不产出，或相同值也产出）下本用例红。
+    #[test]
+    fn alignment_proposals_only_when_values_differ() {
+        let shifted = album_shadow::Alignment {
+            source_track_no: 3,
+            source_title: "曲1".into(),
+        };
+        let props = alignment_proposals(&shifted, Some("Track01"), Some(1));
+        let title = props
+            .iter()
+            .find(|p| p.field == "title")
+            .unwrap_or_else(|| panic!("曲名变了必须给建议：{props:?}"));
+        assert_eq!(title.to, "曲1");
+        assert_eq!(
+            title.from.as_deref(),
+            Some("Track01"),
+            "提案必须带上改前的值，复核界面才显示得出来"
+        );
+        let track_no = props
+            .iter()
+            .find(|p| p.field == "track_no")
+            .unwrap_or_else(|| panic!("曲序变了必须给建议：{props:?}"));
+        assert_eq!(track_no.to, "3");
+        assert_eq!(
+            track_no.from.as_deref(),
+            Some("1"),
+            "曲序提案同样要带改前的值"
+        );
+
+        let same = album_shadow::Alignment {
+            source_track_no: 1,
+            source_title: "曲1".into(),
+        };
+        assert!(
+            alignment_proposals(&same, Some("曲1"), Some(1)).is_empty(),
+            "值与本地相同时不产生建议"
+        );
     }
 
     /// `legacy`（默认档）**不跑**专辑级对齐：新识别规则不上线（#15 AC1 / #1 §13）。
