@@ -402,7 +402,7 @@ pub const MIN_OVERWRITE_MARGIN: f64 = 0.10;
 fn proposal_field_evidence(
     conn: &Connection,
     track_id: i32,
-) -> (serde_json::Value, serde_json::Value, Option<f64>) {
+) -> (serde_json::Value, serde_json::Value) {
     let payload: Option<String> = conn
         .query_row(
             "SELECT payload FROM scrape_proposal WHERE track_id=?1",
@@ -411,12 +411,29 @@ fn proposal_field_evidence(
         )
         .ok();
     let Some(v) = payload.and_then(|p| serde_json::from_str::<serde_json::Value>(&p).ok()) else {
-        return (serde_json::Value::Null, serde_json::Value::Null, None);
+        return (serde_json::Value::Null, serde_json::Value::Null);
     };
     let pick = |key: &str| v.get(key).cloned().unwrap_or(serde_json::Value::Null);
+    (pick("known"), pick("field_confidence"))
+}
+
+/// 提案 payload 里的候选分差（top1 − top2），`None` = 没有分差信息。
+///
+/// 与 `known` / `field_confidence` 是同一份 payload 的同一份证据。**只有在确认这次
+/// 写入是从提案派生时才可以调用它**（#781：手工编辑 / `match` 写入调用它就会把库里
+/// 残存的提案分差写成自己的审计证据，用户可见的 `/api/tracks/:id/versions` 会因此
+/// 从 `null` 变成别人的 `0.12`）。
+fn proposal_margin(conn: &Connection, track_id: i32) -> Option<f64> {
+    let payload: String = conn
+        .query_row(
+            "SELECT payload FROM scrape_proposal WHERE track_id=?1",
+            params![track_id],
+            |r| r.get(0),
+        )
+        .ok()?;
+    let v: serde_json::Value = serde_json::from_str(&payload).ok()?;
     // 旧 payload 没有 margin（或写成 null）⇒ `None`，不假装是 0（与 `known` 同一口径）。
-    let margin = v.get("margin").and_then(|m| m.as_f64());
-    (pick("known"), pick("field_confidence"), margin)
+    v.get("margin").and_then(|m| m.as_f64())
 }
 
 /// 哪些写入来源「从提案派生」——只有它们才带提案里的逐字段证据（#7 AC2 / #9 AC1）。
@@ -541,10 +558,18 @@ pub fn decision_json(
     // （名单见 `EVIDENCE_ORIGINS`）：手工编辑没有建议可依据；`match` 之类写在
     // 匹配候选上，把别人的提案证据记进快照等于伪造审计。
     let from_proposal = origin.is_some_and(|o| EVIDENCE_ORIGINS.contains(&o));
-    let (known, field_confidence, payload_margin) = if from_proposal {
+    let (known, field_confidence) = if from_proposal {
         proposal_field_evidence(conn, req.track_id)
     } else {
-        (serde_json::Value::Null, serde_json::Value::Null, None)
+        (serde_json::Value::Null, serde_json::Value::Null)
+    };
+    // 分差与上面两份证据**同一来源判定**（#781）：手工编辑 / 非提案来源不得从库里
+    // 残存的提案 payload 捡一个分差冒充当时的证据。写成独立取值又单独放行过（缺断言时
+    // 活了整整一轮），所以这里只认 `from_proposal` 这一处开关。
+    let payload_margin = if from_proposal {
+        proposal_margin(conn, req.track_id)
+    } else {
+        None
     };
     serde_json::json!({
         "policy_version": POLICY_VERSION,
@@ -4001,7 +4026,7 @@ mod write_guard_tests {
         );
     }
 
-    /// 手工编辑（origin=None）不该挂上别人的提案证据：快照里两个键都应是 null。
+    /// 手工编辑（origin=None）不该挂上别人的提案证据：快照里三个键都应是 null。
     #[test]
     fn decision_keeps_field_evidence_null_for_manual_edit() {
         let e = env("decision-field-evidence-manual");
@@ -4013,6 +4038,8 @@ mod write_guard_tests {
                     serde_json::json!({
                         "known": {"title": true},
                         "field_confidence": {"title": 0.97},
+                        // 库里有残留的提案分差：手工编辑不得把它捡来当自己的证据（#781）。
+                        "margin": 0.12,
                     })
                     .to_string()
                 ],
@@ -4041,6 +4068,10 @@ mod write_guard_tests {
         let d = latest_decision(&e.conn);
         assert!(d["known"].is_null(), "手工编辑不挂提案证据：{d}");
         assert!(d["field_confidence"].is_null(), "手工编辑不挂提案证据：{d}");
+        assert!(
+            d["margin"].is_null(),
+            "手工编辑不挂提案分差（库里有残留的 0.12）：{d}"
+        );
     }
 
     /// 旧 payload 没有这两个键：按建议写时也只能记 null，不能补成 false/0。
@@ -4094,6 +4125,8 @@ mod write_guard_tests {
                     serde_json::json!({
                         "known": {"title": true},
                         "field_confidence": {"title": 0.97},
+                        // 同 #781：匹配写入也不得继承库里的提案分差。
+                        "margin": 0.12,
                     })
                     .to_string()
                 ],
@@ -4124,8 +4157,115 @@ mod write_guard_tests {
             d["known"].is_null(),
             "match 写入不是从提案派生的，不该挂提案证据：{d}"
         );
+        assert!(
+            d["margin"].is_null(),
+            "match 写入不挂提案分差（库里有残留的 0.12）：{d}"
+        );
     }
 
+    /// 所有**非提案派生**的生产写入来源都不得继承库里残存的提案分差（#781）。
+    ///
+    /// 上一条只钉了 `origin=None`（手工编辑）与 `match`，而生产上真实的非提案来源还有
+    /// 四条：批量文本动作（`routes/batch.rs` 传 `batch`）、名字写标签（`routes/nametag.rs`
+    /// 传 `name-to-tag`）、单首回退（`routes/tracks.rs` 传 `revert:<id>`）、CSV 导入
+    /// （`io.rs` 在请求里自报 `import`）。它们同样会经过这里：把「只有名单内才读 payload」
+    /// 改成一个漏项更少的黑名单（例如「除 match 外都读」），上一条用例仍全绿，而用户
+    /// 在 `/api/tracks/:id/versions` 里看到的 `decision.margin` 会从 `null` 变成别人的值。
+    ///
+    /// 两种残留取值都试：`0.12` 是常规分差；`0.03` 低于覆盖闸门（`MIN_OVERWRITE_MARGIN`），
+    /// 正是最容易被「只泄漏低分差」的写法放过去的那一档。
+    #[test]
+    fn decision_keeps_margin_null_for_every_non_proposal_origin() {
+        struct Case {
+            /// 调用方实参（生产入口就是这样传的，`req.origin` 反而常是 `None`）。
+            origin_arg: Option<&'static str>,
+            /// 请求体自报的来源（与 `origin_arg` 二选一，`write_origin` 让实参优先）。
+            req_origin: Option<&'static str>,
+            stale_margin: f64,
+        }
+        let cases = [
+            Case {
+                origin_arg: Some("batch"),
+                req_origin: None,
+                stale_margin: 0.12,
+            },
+            Case {
+                origin_arg: Some("name-to-tag"),
+                req_origin: None,
+                stale_margin: 0.12,
+            },
+            Case {
+                origin_arg: Some("revert:7"),
+                req_origin: None,
+                stale_margin: 0.12,
+            },
+            Case {
+                origin_arg: None,
+                req_origin: Some("import"),
+                stale_margin: 0.12,
+            },
+            // 名单外的新来源（将来加一条写回路径忘了进 EVIDENCE_ORIGINS 时，这里会红）。
+            Case {
+                origin_arg: Some("dedupe"),
+                req_origin: None,
+                stale_margin: 0.12,
+            },
+            Case {
+                origin_arg: Some("batch"),
+                req_origin: None,
+                stale_margin: 0.03,
+            },
+            Case {
+                origin_arg: None,
+                req_origin: Some("import"),
+                stale_margin: 0.03,
+            },
+        ];
+        for (i, c) in cases.iter().enumerate() {
+            let e = env(&format!("decision-margin-origin-{i}"));
+            e.conn
+                .execute(
+                    "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+                     VALUES (1, 'pending', 0.93, ?1, 0)",
+                    params![
+                        serde_json::json!({
+                            "known": {"title": true},
+                            "field_confidence": {"title": 0.97},
+                            "margin": c.stale_margin,
+                        })
+                        .to_string()
+                    ],
+                )
+                .unwrap();
+            let r = accept_proposal(
+                &e.conn,
+                &PatchRequest {
+                    track_id: 1,
+                    changes: vec![mt_api::FieldChangeDto {
+                        field: "title".into(),
+                        from: None,
+                        to: Some(format!("来源 {} 写标题", i)),
+                    }],
+                    source: ConfirmSourceDto::User,
+                    request_id: Some(format!("decision-margin-origin-{i}")),
+                    confidence: Some(0.93),
+                    margin: None,
+                    origin: c.req_origin.map(|o| o.to_string()),
+                },
+                c.origin_arg,
+            )
+            .unwrap();
+            assert_eq!(r.outcome, "written", "用例 {i} 应写入成功");
+            let d = latest_decision(&e.conn);
+            assert!(
+                d["margin"].is_null(),
+                "来源 {:?}/{:?} 不是提案派生，不该挂残留的 {}：{d}",
+                c.origin_arg,
+                c.req_origin,
+                c.stale_margin
+            );
+        }
+    }
     /// 决策快照要记下「多源冲突未解决」的字段（#7 AC2 的来源冲突信号）。
     #[test]
     fn decision_records_unresolved_conflict_fields() {
