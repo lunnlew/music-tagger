@@ -1813,6 +1813,8 @@ Object.assign(EN, {
   "{n} 首": "{n} track(s)",
   "风险": "risk",
   "分差": "gap",
+  "{n} 条建议": "{n} suggestion(s)",
+  "最高风险": "highest risk",
   "上一条": "previous",
   "复核操作": "Review actions",
   "曲库操作": "Library actions",

@@ -11,6 +11,7 @@ import {
   type ScrapeProposalItem,
 } from "../../api/client";
 import { useReadOnly } from "../library/useReadOnly";
+import { groupHeadline } from "./groupHeadline";
 import { groupProposals } from "./groupProposals";
 import { reasonLabel } from "./reasonLabel";
 import { riskText } from "./riskText";
@@ -802,12 +803,24 @@ export function ReviewPage() {
                 <span>{t("置信度")}</span>
                 <span />
               </div>
-              {groups.map((g) => (
+              {groups.map((g) => {
+                // #864 / 父单 #1 故事 27、spec §9：组头一次给出「N 首 / M 条建议 / 最高风险」，
+                // 用户不必逐行扫完就能决定「要不要一次接受整张」。
+                const head = groupHeadline(g.items);
+                return (
                 <div className="rv-group" key={g.key}>
                   {g.items.length > 1 && (
                     <div className="rv-group-head">
                       <span className="rv-album">{g.album}</span>
                       <span className="num">{t("{n} 首", { n: g.items.length })}</span>
+                      <span
+                        className="num"
+                        data-testid={`review-group-headline-${g.items[0]?.track_id ?? g.key}`}
+                      >
+                        {t("{n} 条建议", { n: head.fields })}
+                        {/* 全组都没有风险数值（旧 payload）⇒ 不渲染，不留「最高风险 —」占位 */}
+                        {head.topRisk !== null && ` · ${t("最高风险")} ${riskText(head.topRisk)}`}
+                      </span>
                       <button
                         type="button"
                         className="mini ok"
@@ -850,7 +863,8 @@ export function ReviewPage() {
                     />
                   ))}
                 </div>
-              ))}
+                );
+              })}
               {visibleItems.length === 0 && (
                 <div className="shell-empty" style={{ height: 240 }}>
                   <div className="t">{t("这个视图下没有待复核的项")}</div>
