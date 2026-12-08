@@ -94,6 +94,11 @@ export interface TrackDetailDto {
   track: TrackRowDto;
   tags: TrackTagsDto | null;
   versions: number;
+  /**
+   * 这首曲目在**所属曲库默认顺序**里的位置（1-based）与总数（#871）。
+   * 后端在库里算一次，与库多大无关；老服务端不返回时为 `undefined`。
+   */
+  pos?: { index: number; total: number } | null;
 }
 
 /** 决策审计：这次写入「当时凭什么这么写」 */

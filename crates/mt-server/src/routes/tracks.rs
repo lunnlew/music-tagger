@@ -324,11 +324,21 @@ pub(crate) async fn api_get_track(
                     |r| r.get(0),
                 )
                 .unwrap_or(0);
+            // #871：底栏「第 N / M 首」以前靠首页 500 条近似，>500 首的库 N 恒为「—」。
+            // 顺序必须与 `list_tracks` 的**默认**排序完全一致（换列表排序时这里不跟着变，
+            // 因为底栏说的是「当前库里的第几首」，不是「某个自定义排序下的第几行」）。
+            let pos = track_position(&conn, i64::from(dto.id), dto.library_id);
             // extras 瘦身：去掉音频指纹（同一段指纹常有 4 个别名，单首能占到 14KB），
             // 并把 Unknown("X") 这种调试形状的键名还原成 X
             let tags_val = tags.as_ref().map(slim_tags_json);
-            Json(serde_json::json!({ "track": dto, "tags": tags_val, "versions": versions }))
-                .into_response()
+            Json(serde_json::json!({
+                "track": dto,
+                "tags": tags_val,
+                "versions": versions,
+                // 老客户端不读这个字段；库里查不到时给 null，界面显示「—」而不是 1。
+                "pos": pos.map(|(index, total)| serde_json::json!({ "index": index, "total": total })),
+            }))
+            .into_response()
         }
         None => api_err(StatusCode::NOT_FOUND, 1, "曲目不存在"),
     }
@@ -360,6 +370,39 @@ fn slim_tags_json(tags: &mt_core::TagSet) -> serde_json::Value {
         }
     }
     val
+}
+
+/// 曲目在**所属曲库默认顺序**里的位置（1-based）与总数；查不到返回 None。
+///
+/// 为什么不是「前端拿列表找一下」：`/api/tracks` 单次最多 500 条（`limit.clamp(1,500)`），
+/// 大库首页根本装不下整库，界面只能显示「第 — / M 首」。这里在库里算一次，
+/// 只回两个整数，与库多大无关。
+///
+/// 排序口径必须与 `list_tracks` 的默认顺序逐字一致：
+/// `g.artist, g.album, g.track_no, t.id`。SQLite 的 `ASC` 把 NULL 排在最前，
+/// 这里用同一句 `ORDER BY` 让数据库自己决定，不再手写 NULL 规则（两处口径会漂）。
+fn track_position(
+    conn: &rusqlite::Connection,
+    track_id: i64,
+    library_id: i32,
+) -> Option<(i64, i64)> {
+    let row = conn.query_row(
+        "WITH ordered AS (
+             SELECT t.id AS id,
+                    ROW_NUMBER() OVER (ORDER BY g.artist, g.album, g.track_no, t.id) AS pos
+             FROM track t LEFT JOIN tag g ON g.track_id = t.id
+             WHERE t.library_id = ?1
+         )
+         SELECT (SELECT pos FROM ordered WHERE id = ?2),
+                (SELECT count(*) FROM ordered)",
+        params![library_id, track_id],
+        |r| {
+            let index: Option<i64> = r.get(0)?;
+            let total: i64 = r.get(1)?;
+            Ok(index.map(|i| (i, total)))
+        },
+    );
+    row.ok().flatten()
 }
 
 /// 某首曲目的字段来源：每个字段的值来自哪个源、置信度多少。
