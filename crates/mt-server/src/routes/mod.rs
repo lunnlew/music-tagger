@@ -14,6 +14,7 @@ pub(crate) mod cover;
 pub(crate) mod covers;
 pub(crate) mod fingerprint;
 pub(crate) mod gaps;
+pub(crate) mod history;
 pub(crate) mod infra;
 pub(crate) mod jobs;
 pub(crate) mod library;
@@ -36,6 +37,8 @@ pub(crate) fn build(state: AppState) -> Router {
         .route("/api/tracks", get(list_tracks))
         .route("/api/tracks/{id}", get(api_get_track))
         .route("/api/tracks/{id}/versions", get(api_track_versions))
+        // 全库写入时间线（#875）：历史页没有 ?track= 时的默认视图。
+        .route("/api/versions", get(history::api_versions_timeline))
         .route("/api/tracks/{id}/ops", get(api_track_ops))
         .route("/api/batch/actions", get(api_batch_actions))
         .route("/api/batch/preview", post(api_batch_preview))

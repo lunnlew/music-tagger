@@ -2102,4 +2102,11 @@ Object.assign(EN, {
   "；影子：会改变 {changed} 条": "; shadow: {changed} track(s) would change",
   "；影子：会改变 {changed} 条（{unmatched} 条源里没配上）": "; shadow: {changed} track(s) would change ({unmatched} unmatched in source)",
   "；其中「现在有多少条是错的」要离线 mt-eval shadow 才算得出": "; how many of them are wrong today can only be computed offline (`mt-eval shadow`)",
+  "全库": "Whole library",
+  "全库最近写入": "Recent writes across the library",
+  "查看版本链 →": "View version chain →",
+  "全库写入记录加载失败（HTTP {status}）": "Failed to load library-wide write history (HTTP {status})",
+  "全库写入记录加载失败：后端不可达": "Failed to load library-wide write history: backend unreachable",
+  "这不是「还没有版本记录」——这次请求没拿到全库写入记录。点「重试」再试一次；持续失败请检查服务是否在运行，或查看日志。": "This is not “no version records yet” — the request for library-wide write history failed. Use Retry; if it keeps failing, check that the service is running or look at the logs.",
+  "共 {total} 条记录，这里只显示最近 {n} 条": "{total} records in total — showing the latest {n}",
 });
