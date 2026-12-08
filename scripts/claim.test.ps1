@@ -422,6 +422,66 @@ Test-That 'reap clears a stale guard (self-heal path)' {
     Assert-Equal 0 $r.code 'reap exit'
     Assert-Equal $false (Test-Path $g) 'reap must be able to clear a stuck guard'
 }
+Test-That 'reap clears a young guard whose holder is already dead' {
+    # #606 第 4 项：reap 曾只清「够老」的 guard —— 刚崩掉的（age < GuardStaleSeconds）
+    # 只能等下一次 acquire 靠循环内的 grace 自愈。自愈出口不该有这种窗口。
+    Reset-Claims
+    $g = Join-Path $claimDir '.guard'
+    $now6 = (Get-Date).ToString('o')
+    [System.IO.File]::WriteAllText($g, (('999999|{0}|{1}') -f $env:COMPUTERNAME, $now6), (New-Object System.Text.UTF8Encoding($false)))
+    # mtime 保持「刚刚」：age 约等于 0，远小于默认 GuardStaleSeconds(30)
+    $r = Run @('-Action', 'reap')
+    Assert-Equal 0 $r.code 'reap exit (young dead guard)'
+    Assert-Equal $false (Test-Path $g) 'reap must clear a young guard whose holder pid is dead'
+}
+Test-That 'reap does not steal a young guard held by a live process' {
+    # 反方向：持有者还活着就绝不能清（reap 是人工出口，不能变成抢锁工具）。
+    Reset-Claims
+    $g = Join-Path $claimDir '.guard'
+    $victim2 = Get-Process | Where-Object { $_.StartTime -and $_.StartTime -lt (Get-Date).AddMinutes(-1) } |
+               Sort-Object StartTime | Select-Object -First 1
+    if (-not $victim2) { throw 'no long-lived process available to simulate a live guard holder' }
+    $now7 = (Get-Date).ToString('o')
+    [System.IO.File]::WriteAllText($g, (('{0}|{1}|{2}') -f $victim2.Id, $env:COMPUTERNAME, $now7), (New-Object System.Text.UTF8Encoding($false)))
+    $r = Run @('-Action', 'reap', '-GuardStaleSeconds', '600')
+    Assert-Equal 0 $r.code 'reap exit (live young guard)'
+    Assert-Equal $true (Test-Path $g) 'reap must not clear a young guard whose holder is alive'
+    Remove-Item -Force $g -EA SilentlyContinue
+}
+Test-That 'reap clears a guard whose mtime is in the FUTURE' {
+    # #606 第 1 项的另一半：负 age 在 reap 里同样不能变成「永远清不掉」。
+    Reset-Claims
+    $g = Join-Path $claimDir '.guard'
+    $now8 = (Get-Date).ToString('o')
+    [System.IO.File]::WriteAllText($g, (('999999|{0}|{1}') -f $env:COMPUTERNAME, $now8), (New-Object System.Text.UTF8Encoding($false)))
+    (Get-Item $g).LastWriteTime = (Get-Date).AddHours(1)
+    $r = Run @('-Action', 'reap')
+    Assert-Equal 0 $r.code 'reap exit (future mtime)'
+    Assert-Equal $false (Test-Path $g) 'reap must clear a guard with a future mtime'
+}
+Test-That 'reap clears a FUTURE-mtime guard even when its content is unparseable' {
+    # 判决残余 1 的闭合：上一条用「死 pid」的内容，会被 dead-pid 分支兜住，
+    # 不能单独证明负 age 生效。这里内容故意不可解析，只剩「mtime 在未来」一条能清它。
+    Reset-Claims
+    $g = Join-Path $claimDir '.guard'
+    [System.IO.File]::WriteAllText($g, 'half-written', (New-Object System.Text.UTF8Encoding($false)))
+    (Get-Item $g).LastWriteTime = (Get-Date).AddHours(1)
+    $r = Run @('-Action', 'reap')
+    Assert-Equal 0 $r.code 'reap exit (future mtime, unparseable)'
+    Assert-Equal $false (Test-Path $g) 'negative age alone must reclaim (content unparseable)'
+}
+Test-That 'reap leaves a young unparseable guard alone' {
+    # 判决残余 2 的闭合：内容不可解析时**不**按「持有者已死」抢锁 ——
+    # 否则 reap 会变成一个看到 0 字节 guard 就删的工具，把「刚创建还没写完 pid」的
+    # 正常临界区抢掉。年轻且不可解析的 guard 交给 acquire 的 grace（3s）去回收。
+    Reset-Claims
+    $g = Join-Path $claimDir '.guard'
+    [System.IO.File]::WriteAllText($g, '', (New-Object System.Text.UTF8Encoding($false)))
+    $r = Run @('-Action', 'reap')
+    Assert-Equal 0 $r.code 'reap exit (young unparseable)'
+    Assert-Equal $true (Test-Path $g) 'reap must not steal a young unparseable guard'
+    Remove-Item -Force $g -EA SilentlyContinue
+}
 
 Write-Host ''
 Write-Host 'critical section is real (anti-tautology)'

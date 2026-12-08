@@ -587,7 +587,30 @@ switch ($Action) {
         try {
             if (Test-Path -LiteralPath $guardPath) {
                 $lm = (Get-Item -LiteralPath $guardPath -ErrorAction Stop).LastWriteTime
-                if (((Get-Date) - $lm).TotalSeconds -gt $GuardStaleSeconds) {
+                $guardAge = ((Get-Date) - $lm).TotalSeconds
+                # 与 acquire 的陈旧判定同口径（#606）：
+                #   · mtime 在未来（负 age）⇒ 不可信，按陈旧处理；
+                #   · 超过硬阈值 ⇒ 陈旧；
+                #   · **持有者已死**（内容可解析且 pid 不在）⇒ 也可回收。
+                # 最后一条是 #606 第 4 项：reap 是「死锁自愈」的官方出口，
+                # 不该因为崩溃只过去了几秒（age < GuardStaleSeconds）就清不掉，
+                # 让用户只能再跑一次 acquire、靠循环内的 grace 兜底。
+                $reclaim = ($guardAge -lt 0) -or ($guardAge -gt $GuardStaleSeconds)
+                if (-not $reclaim) {
+                    try {
+                        $gParts = [System.IO.File]::ReadAllText($guardPath).Split('|')
+                        if ($gParts.Length -ge 3) {
+                            $gPid = [int]$gParts[0]
+                            $gAlive = $false
+                            try { $null = Get-Process -Id $gPid -ErrorAction Stop; $gAlive = $true } catch { $gAlive = $false }
+                            $reclaim = -not $gAlive
+                        }
+                    } catch {
+                        # 内容不可解析（0 字节 / 写了一半）：不按「持有者已死」处理，
+                        # 交给上面的 mtime 口径 —— 与 acquire 里的 grace 一致。
+                    }
+                }
+                if ($reclaim) {
                     Remove-Item -Force $guardPath -ErrorAction SilentlyContinue
                     $guardCleared = $true
                 }
