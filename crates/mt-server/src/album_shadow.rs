@@ -34,9 +34,24 @@ pub struct LocalTrack {
     pub meta: TrackMeta,
 }
 
+/// 源曲目表的一行（#812）：曲名 + **这一行**的源字段。
+///
+/// `artist` / `album` 取自同一次源查询的发行信息（**不另起一次查询**），
+/// 所以同一张专辑的每一行目前带的是同一份值；逐曲艺术家接入后即可逐行不同
+/// —— 结构不变，调用方不用改。
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SourceTrack {
+    /// 源曲目表里这一首的曲名
+    pub title: String,
+    /// 源曲目表里这一首的艺术家
+    pub artist: Option<String>,
+    /// 源曲目表里这一首的专辑名
+    pub album: Option<String>,
+}
+
 /// 影子比对的一条输入：一组曲目里的一首。
 ///
-/// `source_titles` 是该专辑的源曲目表（按源的碟内顺序，第 N 项 = 源第 N 首）。
+/// `source_tracks` 是该专辑的源曲目表（按源的碟内顺序，第 N 项 = 源第 N 首）。
 /// 同一组的每一条都带同一份曲目表——分组与抓源由调用方负责（批量路径已有
 /// `album_sources_by_group` 做「每组只查一次」）。
 #[derive(Debug, Clone)]
@@ -47,7 +62,7 @@ pub struct Entry {
     /// 专辑艺术家（缺省时调用方传空串）
     pub album_artist: String,
     pub local: LocalTrack,
-    pub source_titles: Vec<String>,
+    pub source_tracks: Vec<SourceTrack>,
 }
 
 /// 一条「会变」的样例。
@@ -86,13 +101,13 @@ pub struct Report {
 pub fn compare_groups(entries: &[Entry]) -> Vec<GroupReport> {
     let mut out = Vec::new();
     for (_, _, items) in group_entries(entries) {
-        let source_titles = first_source_titles(&items);
+        let source_tracks = first_source_tracks(&items);
         let local: Vec<LocalTrack> = items.iter().map(|e| e.local.clone()).collect();
         if let Some(report) = compare(
             &items[0].album,
             &items[0].album_artist,
             &local,
-            &source_titles,
+            &source_tracks,
         ) {
             out.push(GroupReport {
                 track_ids: items.iter().map(|e| e.track_id).collect(),
@@ -131,11 +146,11 @@ fn group_entries(entries: &[Entry]) -> Vec<(String, String, Vec<&Entry>)> {
 }
 
 /// 组内共享的源曲目表：取第一条非空的（同一组每首都带同一份）。
-fn first_source_titles(items: &[&Entry]) -> Vec<String> {
+fn first_source_tracks(items: &[&Entry]) -> Vec<SourceTrack> {
     items
         .iter()
-        .find(|e| !e.source_titles.is_empty())
-        .map(|e| e.source_titles.clone())
+        .find(|e| !e.source_tracks.is_empty())
+        .map(|e| e.source_tracks.clone())
         .unwrap_or_default()
 }
 
@@ -143,12 +158,15 @@ fn first_source_titles(items: &[&Entry]) -> Vec<String> {
 ///
 /// 源曲目表只有标题（Discogs 详情不给时长）：时长留 0 = 未知，
 /// `align` 对未知时长不做硬约束（`align.rs` 的 dur_ok 分支），只按标题/轨号打分。
-fn remote_metas(album: &str, source_titles: &[String]) -> Vec<TrackMeta> {
-    source_titles
+///
+/// 远端艺术家留空、专辑沿用**本地**专辑名：#812 只是把源字段**带出来**交给
+/// 调用方，不改对齐的打分口径（改了就会动既有的配对结果，那是另一件事）。
+fn remote_metas(album: &str, source_tracks: &[SourceTrack]) -> Vec<TrackMeta> {
+    source_tracks
         .iter()
         .enumerate()
-        .map(|(i, title)| TrackMeta {
-            title: Some(title.clone()),
+        .map(|(i, track)| TrackMeta {
+            title: Some(track.title.clone()),
             artist: None,
             album: Some(album.to_string()),
             duration_sec: 0,
@@ -256,13 +274,13 @@ pub fn compare(
     album: &str,
     album_artist: &str,
     local: &[LocalTrack],
-    source_titles: &[String],
+    source_tracks: &[SourceTrack],
 ) -> Option<Report> {
-    if !album_structured(local) || source_titles.is_empty() {
+    if !album_structured(local) || source_tracks.is_empty() {
         return None;
     }
     let local_metas: Vec<TrackMeta> = local.iter().map(|t| t.meta.clone()).collect();
-    let remote = remote_metas(album, source_titles);
+    let remote = remote_metas(album, source_tracks);
     let aligned = mt_core::align(&local_metas, &remote, &Weights::default());
 
     let mut paired = 0usize;
@@ -322,6 +340,10 @@ pub struct Alignment {
     pub source_track_no: u32,
     /// 源曲目表里那一首的曲名
     pub source_title: String,
+    /// 源曲目表里**那一行**的艺术家（#812）
+    pub source_artist: Option<String>,
+    /// 源曲目表里**那一行**的专辑名（#812）
+    pub source_album: Option<String>,
 }
 
 /// `v2` 档的对齐结论（#810）。
@@ -349,13 +371,13 @@ pub struct Conclusions {
 pub fn align_conclusions(entries: &[Entry]) -> Conclusions {
     let mut out = Conclusions::default();
     for (_, _, items) in group_entries(entries) {
-        let source_titles = first_source_titles(&items);
+        let source_tracks = first_source_tracks(&items);
         let local: Vec<LocalTrack> = items.iter().map(|e| e.local.clone()).collect();
-        if !album_structured(&local) || source_titles.is_empty() {
+        if !album_structured(&local) || source_tracks.is_empty() {
             continue;
         }
         let local_metas: Vec<TrackMeta> = local.iter().map(|t| t.meta.clone()).collect();
-        let remote = remote_metas(&items[0].album, &source_titles);
+        let remote = remote_metas(&items[0].album, &source_tracks);
         let aligned = mt_core::align(&local_metas, &remote, &Weights::default());
         for (i, entry) in items.iter().enumerate() {
             // 这一组是可比的 ⇒ 组内每首都算「参与过」（没配上的另行处理）。
@@ -363,7 +385,7 @@ pub fn align_conclusions(entries: &[Entry]) -> Conclusions {
             let Some(j) = aligned.pairs.get(i).copied().flatten() else {
                 continue;
             };
-            let Some(source_title) = source_titles.get(j) else {
+            let Some(source_track) = source_tracks.get(j) else {
                 continue;
             };
             let Ok(source_track_no) = u32::try_from(j + 1) else {
@@ -373,7 +395,10 @@ pub fn align_conclusions(entries: &[Entry]) -> Conclusions {
                 entry.track_id,
                 Alignment {
                     source_track_no,
-                    source_title: source_title.clone(),
+                    source_title: source_track.title.clone(),
+                    // #812：艺术家 / 专辑名取**同一行**的源字段（不另起一次查询）。
+                    source_artist: source_track.artist.clone(),
+                    source_album: source_track.album.clone(),
                 },
             );
         }
@@ -400,8 +425,15 @@ mod tests {
         }
     }
 
-    fn titles(v: &[&str]) -> Vec<String> {
-        v.iter().map(|s| s.to_string()).collect()
+    /// 源曲目表：只带曲名（艺术家 / 专辑名由调用方按需填）。
+    fn tracks(v: &[&str]) -> Vec<SourceTrack> {
+        v.iter()
+            .map(|s| SourceTrack {
+                title: s.to_string(),
+                artist: None,
+                album: None,
+            })
+            .collect()
     }
 
     /// 源顺序与本地轨号一致 ⇒ 零分歧（四首正常专辑）。
@@ -417,7 +449,7 @@ mod tests {
             "叶惠美",
             "周杰伦",
             &local,
-            &titles(&["以父之名", "懦夫", "晴天", "三年二班"]),
+            &tracks(&["以父之名", "懦夫", "晴天", "三年二班"]),
         )
         .expect("有专辑结构且有源曲目表必须产出报告");
         assert_eq!(r.tracks, 4);
@@ -440,7 +472,7 @@ mod tests {
             "叶惠美",
             "周杰伦",
             &local,
-            &titles(&["懦夫", "晴天", "以父之名"]),
+            &tracks(&["懦夫", "晴天", "以父之名"]),
         )
         .expect("应当产出报告");
         assert_eq!(r.paired, 3);
@@ -462,7 +494,7 @@ mod tests {
     #[test]
     fn missing_source_track_is_unmatched() {
         let local = vec![track(1, 1, "晴天", 269), track(2, 2, "东风破", 320)];
-        let r = compare("叶惠美", "周杰伦", &local, &titles(&["晴天"])).expect("应当产出报告");
+        let r = compare("叶惠美", "周杰伦", &local, &tracks(&["晴天"])).expect("应当产出报告");
         assert_eq!(r.paired, 1);
         assert_eq!(r.unmatched, 1, "「东风破」源里没有");
         assert_eq!(r.changed, 1);
@@ -484,7 +516,7 @@ mod tests {
             "叶惠美",
             "周杰伦",
             &local,
-            &titles(&["以父之名", "懦夫", "晴天"]),
+            &tracks(&["以父之名", "懦夫", "晴天"]),
         )
         .expect("应当产出报告");
         assert_eq!(r.paired, 3, "三首正片照常配上");
@@ -501,17 +533,17 @@ mod tests {
         for t in &mut no_track_no {
             t.meta.track_no = None;
         }
-        assert!(compare("叶惠美", "周杰伦", &no_track_no, &titles(&["晴天"])).is_none());
+        assert!(compare("叶惠美", "周杰伦", &no_track_no, &tracks(&["晴天"])).is_none());
 
         let single = vec![track(1, 1, "晴天", 269)];
-        assert!(compare("叶惠美", "周杰伦", &single, &titles(&["晴天"])).is_none());
+        assert!(compare("叶惠美", "周杰伦", &single, &tracks(&["晴天"])).is_none());
 
         // 没有专辑名（平铺库的另一形态）
         let mut no_album = vec![track(1, 1, "晴天", 269), track(2, 2, "东风破", 320)];
         for t in &mut no_album {
             t.meta.album = None;
         }
-        assert!(compare("", "", &no_album, &titles(&["晴天"])).is_none());
+        assert!(compare("", "", &no_album, &tracks(&["晴天"])).is_none());
     }
 
     /// 源没给曲目表（Discogs 不可用）⇒ 不出报告，不凭空造分歧。
@@ -530,7 +562,7 @@ mod tests {
             album: album.into(),
             album_artist: "周杰伦".into(),
             local: track(id, no, &format!("曲{id}"), 200),
-            source_titles: titles(&["曲1", "曲2"]),
+            source_tracks: tracks(&["曲1", "曲2"]),
         };
         let entries = vec![
             entry(1, 1, "叶惠美"),
@@ -543,7 +575,7 @@ mod tests {
                 album: "  ".into(),
                 album_artist: String::new(),
                 local: track(4, 1, "曲4", 200),
-                source_titles: titles(&["曲4"]),
+                source_tracks: tracks(&["曲4"]),
             },
         ];
         let groups = compare_groups(&entries);
@@ -571,7 +603,7 @@ mod tests {
             album: "叶惠美".into(),
             album_artist: artist.into(),
             local: track(id, no, &format!("曲{id}"), 200),
-            source_titles: titles(&["曲1", "曲2"]),
+            source_tracks: tracks(&["曲1", "曲2"]),
         };
         let entries = vec![
             entry(1, 1, "周杰伦"),
@@ -674,7 +706,7 @@ mod tests {
         unnumbered.meta.track_no = None;
         let local = vec![track(1, 1, "晴天", 269), unnumbered.clone()];
         assert!(
-            compare("叶惠美", "周杰伦", &local, &titles(&["晴天", "东风破"])).is_none(),
+            compare("叶惠美", "周杰伦", &local, &tracks(&["晴天", "东风破"])).is_none(),
             "组内有一首没轨号 ⇒ 整组不参与影子比对"
         );
 
@@ -684,14 +716,14 @@ mod tests {
                 album: "叶惠美".into(),
                 album_artist: "周杰伦".into(),
                 local: track(1, 1, "晴天", 269),
-                source_titles: titles(&["晴天", "东风破"]),
+                source_tracks: tracks(&["晴天", "东风破"]),
             },
             Entry {
                 track_id: 2,
                 album: "叶惠美".into(),
                 album_artist: "周杰伦".into(),
                 local: unnumbered,
-                source_titles: titles(&["晴天", "东风破"]),
+                source_tracks: tracks(&["晴天", "东风破"]),
             },
         ];
         assert!(
@@ -711,7 +743,7 @@ mod tests {
             album: "叶惠美".into(),
             album_artist: "周杰伦".into(),
             local: track(id, no, title, 200),
-            source_titles: titles(&["曲2", "曲3", "曲1"]),
+            source_tracks: tracks(&["曲2", "曲3", "曲1"]),
         };
         let entries = vec![entry(1, "曲1", 1), entry(2, "曲2", 2), entry(3, "曲3", 3)];
         let map = align_conclusions(&entries);
@@ -720,12 +752,57 @@ mod tests {
             map.pairs.get(&1),
             Some(&Alignment {
                 source_track_no: 3,
-                source_title: "曲1".into()
+                source_title: "曲1".into(),
+                source_artist: None,
+                source_album: None,
             }),
             "「曲1」在源里排第 3"
         );
         assert_eq!(map.pairs.get(&2).map(|a| a.source_track_no), Some(1));
         assert_eq!(map.pairs.get(&3).map(|a| a.source_track_no), Some(2));
+    }
+
+    /// #812：对齐结论带上**对齐到的那一行**的源字段（艺术家 / 专辑名）。
+    ///
+    /// 变异（`Alignment` 只带曲名，或从别的行取源字段）下本用例红。
+    #[test]
+    fn align_conclusions_carries_the_aligned_row_source_fields() {
+        let entry = |id: i64, title: &str, no: u32| Entry {
+            track_id: id,
+            album: "叶惠美".into(),
+            album_artist: "周杰伦".into(),
+            local: track(id, no, title, 200),
+            // 源顺序反过来 ⇒ 两首各对到不同的一行，两行的源字段也不同。
+            source_tracks: vec![
+                SourceTrack {
+                    title: "曲2".into(),
+                    artist: Some("发行甲".into()),
+                    album: Some("专辑甲".into()),
+                },
+                SourceTrack {
+                    title: "曲1".into(),
+                    artist: Some("发行乙".into()),
+                    album: Some("专辑乙".into()),
+                },
+            ],
+        };
+        let entries = vec![entry(1, "曲1", 1), entry(2, "曲2", 2)];
+        let map = align_conclusions(&entries);
+        let first = map.pairs.get(&1).expect("第 1 首必须配上");
+        assert_eq!(first.source_track_no, 2, "「曲1」在源里排第 2");
+        assert_eq!(
+            first.source_artist.as_deref(),
+            Some("发行乙"),
+            "艺术家必须取**同一行**的源字段"
+        );
+        assert_eq!(
+            first.source_album.as_deref(),
+            Some("专辑乙"),
+            "专辑名必须取**同一行**的源字段"
+        );
+        let second = map.pairs.get(&2).expect("第 2 首必须配上");
+        assert_eq!(second.source_track_no, 1);
+        assert_eq!(second.source_artist.as_deref(), Some("发行甲"));
     }
 
     /// #810：没配上的曲目（源里没有）不进结论表 —— 不知道该对到哪一首就不要猜。
@@ -738,14 +815,14 @@ mod tests {
                 album: "叶惠美".into(),
                 album_artist: "周杰伦".into(),
                 local: track(1, 1, "晴天", 269),
-                source_titles: titles(&["晴天"]),
+                source_tracks: tracks(&["晴天"]),
             },
             Entry {
                 track_id: 2,
                 album: "叶惠美".into(),
                 album_artist: "周杰伦".into(),
                 local: track(2, 2, "东风破", 320),
-                source_titles: titles(&["晴天"]),
+                source_tracks: tracks(&["晴天"]),
             },
         ];
         let map = align_conclusions(&entries);
@@ -774,7 +851,7 @@ mod tests {
                     ..track(9, 1, "散曲", 100).meta
                 },
             },
-            source_titles: titles(&["散曲"]),
+            source_tracks: tracks(&["散曲"]),
         }];
         assert_eq!(
             align_conclusions(&flat),
