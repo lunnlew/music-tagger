@@ -23,6 +23,8 @@ type Draft = {
   disc_no: string;
   genre: string;
   composer: string;
+  /** 厂牌是 tag 表的一等列，但补丁字段名走 `extra:label`（#885） */
+  label: string;
 };
 
 function draftOf(tags: TrackTagsDto | null | undefined): Draft {
@@ -36,6 +38,7 @@ function draftOf(tags: TrackTagsDto | null | undefined): Draft {
     disc_no: tags?.disc_no == null ? "" : String(tags.disc_no),
     genre: tags?.genre ?? "",
     composer: tags?.composer ?? "",
+    label: tags?.label ?? "",
   };
 }
 
@@ -49,12 +52,14 @@ const FIELDS: [keyof Draft, string][] = [
   ["disc_no", "disc_no"],
   ["genre", "genre"],
   ["composer", "composer"],
+  // 厂牌先落到 tag.label，补丁字段名带 `extra:` 前缀（后端 patches.rs 去前缀后走 set_extra）
+  ["label", "extra:label"],
 ];
 
 /** 字段 key → 界面中文名（对照表 / 字段面板共用）。 */
 function diffChanges(draft: Draft, base: Draft) {
-  return FIELDS.filter(([k]) => draft[k] !== base[k]).map(([k]) => ({
-    field: k,
+  return FIELDS.filter(([k]) => draft[k] !== base[k]).map(([k, field]) => ({
+    field,
     from: base[k] === "" ? null : base[k],
     to: draft[k] === "" ? null : draft[k],
   }));
@@ -807,7 +812,7 @@ export function TrackPage() {
           <FRow k={t("ISRC", lang)} v={data?.tags?.isrc ?? ""} fields={["isrc"]} />
           {/* 厂牌早就随扫描进了库（tag.label），旧注释说「数据库暂未存」是过时的；
               这里读 /api/tracks/{id} 的 tags.label（#877）。只读展示，写盘键是 extra:label。 */}
-          <FRow k={t("厂牌", lang)} v={data?.tags?.label ?? ""} fields={["label"]} testId="track-view-label" />
+          <FRow k={t("厂牌", lang)} v={data?.tags?.label ?? ""} fields={["label", "extra:label"]} testId="track-view-label" />
           <FRow k={t("MusicBrainz", lang)} v={data?.tags?.mbid ?? ""} fields={["mbid"]} mono />
           <div className="fgroup">{t("文件", lang)}</div>
           {/* #498 验收 6：格式从 rel_path 的扩展名推，与右栏抽屉同一个函数、同一个答案 */}
@@ -986,6 +991,14 @@ export function TrackPage() {
                   <span className="k">{t("作曲", lang)}</span>
                   <span className="prop" style={{ gridColumn: "2 / 4" }}>
                     <LockedInput field="composer" value={draft.composer} onChange={set("composer")} aria-label={t("作曲", lang)} />
+                  </span>
+                </div>
+                {/* 厂牌：#877 只补了左栏展示，写盘键是 extra:label。这里给它一个编辑框，
+                    用户不必再靠重刮或外部工具改厂牌（#885）。 */}
+                <div className="tp-row" style={{ borderBottom: "none" }}>
+                  <span className="k">{t("厂牌", lang)}</span>
+                  <span className="prop" style={{ gridColumn: "2 / 4" }}>
+                    <LockedInput field="extra:label" value={draft.label} onChange={set("label")} aria-label={t("厂牌", lang)} />
                   </span>
                 </div>
 
