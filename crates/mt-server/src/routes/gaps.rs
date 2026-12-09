@@ -35,6 +35,9 @@ pub(crate) fn gap_sql(kind: &str, library_id: i64) -> Option<String> {
         // 没有 tag 行的曲目同样算缺。
         "no_lyricist" => base("AND COALESCE(g.lyricist,'') = ''"),
         "no_composer" => base("AND COALESCE(g.composer,'') = ''"),
+        // 碟号：多碟专辑的整理模板 `{disc}` 与专辑级对齐都要它；没有 tag 行的曲目同样算缺。
+        // 该列 `INTEGER` 可为 NULL，老数据里也可能是 0，两种形态都归入同一类。
+        "no_disc_no" => base("AND COALESCE(g.disc_no,0) <= 0"),
         "no_tags" => base("AND g.track_id IS NULL"),
         // 孤儿记录：库里有、磁盘上没了（由文件监听发现）。
         // 清单接口的投影要取 g.title，所以这里必须和 base() 一样带上 tag join；
@@ -54,13 +57,14 @@ pub(crate) fn gap_sql(kind: &str, library_id: i64) -> Option<String> {
     }
 }
 
-pub(crate) const GAP_KINDS: [&str; 12] = [
+pub(crate) const GAP_KINDS: [&str; 13] = [
     "no_cover",
     "no_album",
     "no_album_artist",
     "no_year",
     "no_genre",
     "no_track_no",
+    "no_disc_no",
     "no_duration",
     "no_lyricist",
     "no_composer",
@@ -512,6 +516,65 @@ mod tests {
             paths(&list),
             vec!["a.flac", "d.flac", "e.flac"],
             "缺编曲清单"
+        );
+    }
+
+    /// #899：曲库完整性 T80 切片——「缺碟号」要有出口（数据在 `tag.disc_no`）。
+    ///
+    /// 夹具覆盖三种「缺」的形态并让 `disc_no >= 1` 的曲目不落入清单：
+    /// 1 号没 tag 行 ⇒ 算缺；2 号 `disc_no` 是 NULL ⇒ 算缺；3 号 `disc_no` 是 0 ⇒ 算缺；
+    /// 4 号 `disc_no = 2` ⇒ 不算缺（这是「有碟号」的正例，防止条件写反时全套仍绿）。
+    #[tokio::test]
+    async fn disc_no_gap_counts_and_lists_tracks_without_disc_number() {
+        let st = state();
+        seed_library(&st);
+        exec(
+            &st,
+            "INSERT INTO track (id, library_id, path_key, rel_path)
+             VALUES (2, ?1, 'b', 'b.flac')",
+        );
+        exec_raw(&st, "INSERT INTO tag (track_id, disc_no) VALUES (2, NULL)");
+        exec(
+            &st,
+            "INSERT INTO track (id, library_id, path_key, rel_path)
+             VALUES (3, ?1, 'c', 'c.flac')",
+        );
+        exec_raw(&st, "INSERT INTO tag (track_id, disc_no) VALUES (3, 0)");
+        exec(
+            &st,
+            "INSERT INTO track (id, library_id, path_key, rel_path)
+             VALUES (4, ?1, 'd', 'd.flac')",
+        );
+        exec_raw(&st, "INSERT INTO tag (track_id, disc_no) VALUES (4, 2)");
+
+        let res = api_library_gaps(State(st.clone()), AxumPath(LIB)).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(res.into_body(), 1_000_000)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(body.as_ref()).unwrap();
+        let counts = &json["counts"];
+        assert_eq!(
+            counts["no_disc_no"], 3,
+            "缺碟号应命中 1 号（无 tag 行）、2 号（NULL）、3 号（0）：{json}"
+        );
+        assert_eq!(
+            counts["no_tags"], 1,
+            "只有 1 号没有 tag 行，新 kind 不改旧 kind 的口径：{json}"
+        );
+
+        let (status, list) = gap_items(&st, "no_disc_no").await;
+        assert_eq!(status, StatusCode::OK);
+        let paths: Vec<&str> = list["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|it| it["rel_path"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            paths,
+            vec!["a.flac", "b.flac", "c.flac"],
+            "缺碟号清单不该含 disc_no=2 的 d.flac：{list}"
         );
     }
 

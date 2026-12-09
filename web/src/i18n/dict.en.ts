@@ -19,6 +19,7 @@ export const EN: Record<string, string> = {
   "缺年份": "Missing year",
   "缺流派": "Missing genre",
   "缺曲序": "Missing track number",
+  "缺碟号": "Missing disc number",
   "缺时长": "Missing duration",
   "缺作词": "Missing lyricist",
   "缺编曲": "Missing composer",

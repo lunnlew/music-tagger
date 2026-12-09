@@ -1049,6 +1049,7 @@ export type GapKind =
   | "no_year"
   | "no_genre"
   | "no_track_no"
+  | "no_disc_no"
   | "no_duration"
   | "no_lyricist"
   | "no_composer"

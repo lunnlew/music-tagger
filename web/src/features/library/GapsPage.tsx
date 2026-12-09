@@ -14,6 +14,7 @@ type Kind =
   | "no_year"
   | "no_genre"
   | "no_track_no"
+  | "no_disc_no"
   | "no_duration"
   | "no_lyricist"
   | "no_composer"
@@ -62,6 +63,7 @@ export function GapsPage() {
     no_year: t("缺年份", lang),
     no_genre: t("缺流派", lang),
     no_track_no: t("缺曲序", lang),
+    no_disc_no: t("缺碟号", lang),
     no_duration: t("缺时长", lang),
     no_lyricist: t("缺作词", lang),
     no_composer: t("缺编曲", lang),
