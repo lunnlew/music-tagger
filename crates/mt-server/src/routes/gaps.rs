@@ -24,6 +24,11 @@ pub(crate) fn gap_sql(kind: &str, library_id: i64) -> Option<String> {
         "no_album_artist" => base("AND COALESCE(g.album_artist,'') = ''"),
         "no_year" => base("AND g.year IS NULL"),
         "no_genre" => base("AND COALESCE(g.genre,'') = ''"),
+        // 曲序：整理模板 `{track:02}` 与专辑级对齐都要它；没有 tag 行的曲目同样算缺。
+        "no_track_no" => base("AND COALESCE(g.track_no,0) <= 0"),
+        // 时长：识别打分的一个维度（`duration`）。该列 `NOT NULL DEFAULT 0`，
+        // 所以「没读到时长」在库里就是 0，不存在 NULL 形态。
+        "no_duration" => base("AND t.duration_sec = 0"),
         "no_tags" => base("AND g.track_id IS NULL"),
         // 孤儿记录：库里有、磁盘上没了（由文件监听发现）。
         // 清单接口的投影要取 g.title，所以这里必须和 base() 一样带上 tag join；
@@ -43,12 +48,14 @@ pub(crate) fn gap_sql(kind: &str, library_id: i64) -> Option<String> {
     }
 }
 
-pub(crate) const GAP_KINDS: [&str; 8] = [
+pub(crate) const GAP_KINDS: [&str; 10] = [
     "no_cover",
     "no_album",
     "no_album_artist",
     "no_year",
     "no_genre",
+    "no_track_no",
+    "no_duration",
     "no_tags",
     "orphan_track",
     "orphan_file",
@@ -344,6 +351,69 @@ mod tests {
         }
         // 未知 kind 必须 None：handler 才能回 400，而不是拿空 SQL 去查库
         assert!(gap_sql("no_such_gap", LIB).is_none());
+    }
+
+    /// #888：曲库完整性 T80 切片——「缺曲序」「缺时长」两类缺口要真的能数出来、
+    /// 也能拉出对应清单，而不是只有封面/专辑/年份那几类有出口。
+    ///
+    /// 夹具刻意让两类缺口各命中一首、互不覆盖：
+    /// 1 号（`seed_library` 建的）没 tag 行也没时长 ⇒ 两类都算；2 号轨号 3、时长 245 ⇒ 都不算；
+    /// 3 号有 tag 行但轨号空、时长 180 ⇒ 只算缺曲序；4 号轨号 7、时长 0 ⇒ 只算缺时长。
+    #[tokio::test]
+    async fn track_no_and_duration_gaps_count_and_list_the_right_tracks() {
+        let st = state();
+        seed_library(&st);
+        exec(
+            &st,
+            "INSERT INTO track (id, library_id, path_key, rel_path, duration_sec)
+             VALUES (2, ?1, 'b', 'b.flac', 245)",
+        );
+        exec_raw(&st, "INSERT INTO tag (track_id, track_no) VALUES (2, 3)");
+        exec(
+            &st,
+            "INSERT INTO track (id, library_id, path_key, rel_path, duration_sec)
+             VALUES (3, ?1, 'c', 'c.flac', 180)",
+        );
+        exec_raw(&st, "INSERT INTO tag (track_id) VALUES (3)");
+        exec(
+            &st,
+            "INSERT INTO track (id, library_id, path_key, rel_path, duration_sec)
+             VALUES (4, ?1, 'd', 'd.flac', 0)",
+        );
+        exec_raw(&st, "INSERT INTO tag (track_id, track_no) VALUES (4, 7)");
+
+        let res = api_library_gaps(State(st.clone()), AxumPath(LIB)).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(res.into_body(), 1_000_000)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(body.as_ref()).unwrap();
+        let counts = &json["counts"];
+        assert_eq!(
+            counts["no_track_no"], 2,
+            "缺曲序应命中 1 号（无 tag 行）与 3 号（轨号空）：{json}"
+        );
+        assert_eq!(
+            counts["no_duration"], 2,
+            "缺时长应命中 1 号与 4 号（均为 0 时长）：{json}"
+        );
+        // 有了新 kind 不等于旧 kind 变味：2 号轨号/时长都齐，两类都不该数它
+        assert_eq!(counts["no_tags"], 1, "只有 1 号没有 tag 行：{json}");
+
+        let paths = |json: &serde_json::Value| -> Vec<String> {
+            json["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|it| it["rel_path"].as_str().unwrap().to_string())
+                .collect()
+        };
+        let (status, list) = gap_items(&st, "no_duration").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(paths(&list), vec!["a.flac", "d.flac"], "缺时长清单");
+        let (status, list) = gap_items(&st, "no_track_no").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(paths(&list), vec!["a.flac", "c.flac"], "缺曲序清单");
     }
 
     /// 走真实 handler 取某个缺口的清单，返回状态码与 JSON body。
