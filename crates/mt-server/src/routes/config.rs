@@ -180,7 +180,7 @@ pub(crate) async fn api_config_put(
             );
         }
         if v == recognize_mode::V2
-            && let Some(reason) = recognize_mode::v2_block_reason(&conn)
+            && let Some(reason) = recognize_mode::v2_block_reason(&conn, &st.data_dir)
         {
             return api_err(StatusCode::BAD_REQUEST, 4, reason);
         }
@@ -413,6 +413,15 @@ mod tests {
     /// provider 清单与统一判定只读 `preference`（sources JSON 与 Discogs
     /// 配置都存在这张表里），不需要完整 schema。
     fn state_with(setup: impl FnOnce(&rusqlite::Connection)) -> AppState {
+        // 数据目录每个用例一个独立临时目录：`v2` 门禁读
+        // `<data_dir>/eval/replay-gate.json`（#833 裁决 A），用 `"."` 会让用例
+        // 读到工作树里恰好存在的文件 —— 结果取决于从哪个目录跑测试。
+        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let data_dir =
+            std::env::temp_dir().join(format!("mt-config-test-{}-{seq}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data_dir);
+        std::fs::create_dir_all(&data_dir).unwrap();
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "CREATE TABLE preference (key TEXT PRIMARY KEY, value TEXT NOT NULL,
@@ -422,7 +431,7 @@ mod tests {
         setup(&conn);
         let db = Arc::new(Mutex::new(conn));
         AppState {
-            data_dir: PathBuf::from("."),
+            data_dir,
             db_path: PathBuf::from(":memory:"),
             music_dir: None,
             read_only: true,
@@ -1049,26 +1058,25 @@ mod tests {
     /// **门禁达标后 `v2` 可以启用**（#15 AC3 / #810）：引擎侧落地后不再有
     /// 「引擎尚未落地」那道恒真门，否则用户永远开不了新规则。
     ///
+    /// #833 裁决 A 之后，门禁的证据是 `<data_dir>/eval/replay-gate.json`
+    /// （v2 自己的评估结论），不再是 `precision_stat` 里的现行引擎精度。
+    ///
     /// 变异（把 `v2_block_reason` 改回恒 `Some`，或把这道校验写死拒绝）下本用例红。
     #[tokio::test]
     async fn recognize_mode_v2_is_accepted_after_gate_passes() {
-        let st = state_with(|conn| {
-            conn.execute_batch(
-                "CREATE TABLE precision_stat (
-                    source_name TEXT, sample_count INTEGER, correct_count INTEGER, evaluated_at INTEGER);",
-            )
-            .unwrap();
-            conn.execute(
-                "INSERT INTO precision_stat (source_name, sample_count, correct_count, evaluated_at)
-                 VALUES ('audit', 100, 100, 0)",
-                [],
-            )
-            .unwrap();
-        });
+        let st = state_with(|_| {});
+        // 放一份「够新 + 下界达标」的 v2 评估结论到数据目录（离线流程的产物）。
+        let report = st.data_dir.join(recognize_mode::EVAL_REPORT_REL);
+        std::fs::create_dir_all(report.parent().unwrap()).unwrap();
+        std::fs::write(
+            &report,
+            r#"{"schema":"replay-gate/1","holdout_stats":{"auto_precision":1.0,"auto_precision_wilson_lower_95":0.96}}"#,
+        )
+        .unwrap();
         // 先确认门禁这一侧确实是「通过」的，否则本用例证明不了「门禁过了就能开」。
         {
             let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
-            let (passed, why) = recognize_mode::eval_gate(&conn);
+            let (passed, why) = recognize_mode::eval_gate(&conn, &st.data_dir);
             assert!(passed, "本用例的前提是门禁已过：{why}");
         }
         let (status, body) = put_config(&st, "recognize.mode", "v2").await;
