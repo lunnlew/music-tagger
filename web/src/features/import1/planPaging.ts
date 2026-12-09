@@ -55,11 +55,13 @@ export function planVisibleRows<T>(rows: readonly T[], limit: number): T[] {
 }
 
 /**
- * 预览是否被截断（决定底部显示「此处显示前 200 行」还是「已显示 N / 共 M 条」）。
+ * 这条预览说明该用哪种口径（≥ 一页就换成翻页式说法）。
  *
- * `shown` 用**实际渲染出的行数**传进来，不是状态里的 limit —— 两者在
- * `limit > 总行数` 时不同，而用户看到的是前者。
+ * **判据是「计划比一页长」，不是「当前没显示完」** —— 第一版按后者写，翻到
+ * 最后一页时 `shown === total`，于是底部回退成「此处显示前 200 行」，
+ * 而表格里明明 260 行全在（验证会话 2026-12-09 判 FAIL 的复现）。
+ * 旧句子断言的是「只显示前 200 行」，这句话只在计划本身不超一页时才成立。
  */
-export function planIsTruncated(args: { shown: number; total: number }): boolean {
-  return toCount(args.shown) < toCount(args.total);
+export function planUsesPagedNote(total: number): boolean {
+  return toCount(total) > PLAN_PAGE_SIZE;
 }

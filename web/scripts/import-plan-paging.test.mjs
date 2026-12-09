@@ -90,10 +90,20 @@ test("已显示的行数与渲染切片用同一个口径（表里不会比文�
   assert.equal(paging.planVisibleRows(rows, 9999).length, 260);
 });
 
-test("是否截断：决定底部显示哪一种口径", () => {
-  assert.equal(paging.planIsTruncated({ shown: 200, total: 5000 }), true);
-  assert.equal(paging.planIsTruncated({ shown: 260, total: 260 }), false);
-  assert.equal(paging.planIsTruncated({ shown: 0, total: 0 }), false);
+test("底部用哪种口径：判据是「计划比一页长」，不是「当前没显示完」", () => {
+  assert.equal(paging.planUsesPagedNote(5000), true);
+  assert.equal(paging.planUsesPagedNote(201), true);
+  assert.equal(paging.planUsesPagedNote(200), false);
+  assert.equal(paging.planUsesPagedNote(0), false);
+});
+
+test("回归（验证会话 2026-12-09 判 FAIL 的复现）：翻到最后一页仍用翻页式说明", () => {
+  // 260 行的计划：点一次「加载更多」后 260 行全在表里，底部若回退成
+  // 「此处显示前 200 行」就与表格自相矛盾。判据必须只看计划长度。
+  const total = 260;
+  const shownAtEnd = paging.planVisibleRows(Array.from({ length: total }, (_, i) => i), 9999).length;
+  assert.equal(shownAtEnd, total, "翻完之后表格里就是全部行");
+  assert.equal(paging.planUsesPagedNote(total), true, "计划超过一页 ⇒ 始终用「已显示 N / 共 M 条」");
 });
 
 test("边界：空计划 / 脏 limit 都落到第一页而不是抛错", () => {

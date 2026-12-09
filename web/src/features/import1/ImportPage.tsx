@@ -8,9 +8,9 @@ import { ApiError, importApi, type ImportPlan, type ImportRowPlan } from "../../
 import { confirmDialog } from "../../components/Dialog";
 import {
   PLAN_PAGE_SIZE,
-  planIsTruncated,
   planMoreRemaining,
   planNextLimit,
+  planUsesPagedNote,
   planVisibleRows,
 } from "./planPaging";
 
@@ -621,7 +621,7 @@ export function ImportPage() {
                   </tbody>
                 </table>
                 <p className="wnote" style={{ margin: "var(--s2) 0 0" }}>
-                  {planIsTruncated({ shown: planShown.length, total: planRows.length })
+                  {planUsesPagedNote(planRows.length)
                     ? t("已显示 {n} / 共 {m} 条", { n: planShown.length, m: planRows.length }, lang)
                     : t("预演共 {n} 行，此处显示前 200 行；确认无误后点右下角「执行导入」。", { n: planRows.length }, lang)}
                 </p>
