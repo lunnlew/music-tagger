@@ -1,4 +1,4 @@
-# 自动化契约（music-tagger）
+﻿# 自动化契约（music-tagger）
 
 > 本文件是**唯一权威来源**。`D:\workspace\.dsh-automation\music-tagger-contract.md`
 > 只剩一行指向这里，不要再在那里改规则。
@@ -368,8 +368,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\claim.ps1 `
 > **exit 8 的口径（#598 R4/R5）**：8 是**写动作或「必须给出答案」的动作**的退出码 ——
 > `acquire` / `renew` / `release`（不代删、不猜）、`pick`（不可判定就不推荐，否则会推一个
 > 可能已被读不出来的 claim 持有的任务）。
-> 只读的 `status` / `list` / `reap` 遇损坏文件**不**返回 8：它们用
-> `{"ok":true,"corrupt":true}` 报告，`reap` 仍会回收过期项（回收是自愈，不该被一个坏文件挡住）。
+> 只读动作遇损坏文件**不**返回 8：`status` 用 `{"ok":true,"corrupt":true}` 报告；
+> `list` / `reap` 的实际输出不带 `corrupt` 字段（`reap` 仍会回收过期项，回收是自愈，
+> 不该被一个坏文件挡住）。
 > 损坏文件本身一律不删（原因未知，删了就丢线索），交人处理。
 > **写 claim 失败必须报错，不能静默成功**（#598 R9）：`Write-Claim` 的 `Move-Item` 连续 5 次失败时会抛出，
 > 调用方看到非 0 退出码 + 失败原因，且原有 claim 文件保持原样。有 ACL 拒绝写 / 磁盘满这类情形时，

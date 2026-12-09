@@ -104,7 +104,7 @@ $MergeTtl = $MergeTtlMinutes
 # 症状：`release -Task '#t1'` 对已持有的 `#T1` 返回 0 `nothing-to-release` —— 用户以为
 # 释放了，claim 其实一直残留到 TTL 到期（45 分钟内同 scope 的任务都被 exit 5 挡住）。
 # 任务号本身不区分大小写（issue 号 `#598` 与 `#598` 是同一个），所以比较必须归一化。
-# 文件名路径未变：Get-SafeId 仍按原始串算哈希（先 acquire、后 release 的用法下无影响）。
+# 归一化在算文件名之前发生，所以 claim 文件里的 task 与文件名都统一为小写（同一条 claim 只有一个文件名）。
 $Task = $Task.Trim().ToLowerInvariant()
 
 $claimDir = Join-Path $Repo 'artifacts\.locks\claims'

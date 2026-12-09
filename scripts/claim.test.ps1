@@ -1025,6 +1025,10 @@ Test-That 'task identity is case-insensitive for release and renew (R6)' {
     Reset-Claims
     $r0 = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#CaseTask', '-Holder', 'hc', '-Scope', 'c/c.rs', '-Slots', '2')
     Assert-Equal 0 $r0.code 'acquire with mixed case'
+    $j0 = @(Get-ChildItem $claimDir -Filter 'claim-*.json' -EA SilentlyContinue | Select-Object -First 1)
+    Assert-Equal 1 $j0.Count 'acquire must write a claim file'
+    $c0 = [System.IO.File]::ReadAllText($j0[0].FullName, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+    Assert-Equal '#casetask' $c0.task 'task recorded in the claim must be normalized to lower case'
     $r = Run @('-Action', 'release', '-Kind', 'task', '-Task', '#casetask', '-Holder', 'hc')
     Assert-Equal 0 $r.code 'release with different case'
     $j = $r.text | ConvertFrom-Json
@@ -1057,6 +1061,15 @@ Test-That 'pick is not offered a task while a claim file is corrupt (R5)' {
     Assert-Equal 0 $ok.code 'pick works again once the corrupt file is gone'
     Assert-Equal $true ($ok.text -match '#900') 'and it does recommend the fixture issue'
 }
+    # 坏文件与可读 claim 并存（反例：只在「没有可读 claim」时才报 8 的实现会漏掉这一格）
+    $a = Run @('-Action', 'acquire', '-Kind', 'task', '-Task', '#901', '-Holder', 'other', '-Scope', 'x/x.rs', '-Slots', '2')
+    Assert-Equal 0 $a.code 'seed a readable claim for the coexistence case'
+    [System.IO.File]::WriteAllText((Join-Path $claimDir 'claim-task-broken2.json'), '{broken', (New-Object System.Text.UTF8Encoding($false)))
+    $r3 = Run @('-Action', 'pick', '-IssuesFile', $fixture)
+    Assert-Equal 8 $r3.code 'pick must stay exit 8 when a readable claim is also present'
+    Assert-Equal $true ($r3.text -notmatch '#900') 'and must still recommend nothing'
+    Remove-Item -Force (Join-Path $claimDir 'claim-task-broken2.json') -EA SilentlyContinue
+    $null = Run @('-Action', 'release', '-Kind', 'task', '-Task', '#901', '-Holder', 'other')
 
 Test-That 'the never-implemented pick-and-claim is not advertised (R7)' {
     # #598 R7：注释曾承诺 `-Action pick-and-claim`，ValidateSet 里没有它 —— 调用方会撞上参数校验错误。
@@ -1069,8 +1082,13 @@ Test-That 'the never-implemented pick-and-claim is not advertised (R7)' {
 }
 
 Test-That 'Write-Claim never reports success when the last Move fails (R9)' {
-    # #598 R9锛歁ove-Item 杩炵画 5 娆″け璐ユ椂蹇呴』**鎶涘嚭**锛屼笉鑳介潤榛樻垚鍔燂紙鍚﹀垯璋冪敤鏂逛互涓洪鍒颁簡锛夈€?    #
-    # 閫犵湡瀹炲け璐ワ細鐩爣 claim 璺緞涓婃斁涓€涓?*鎷掔粷鍐?ACL 鐨勭洰褰?*銆?    # 涓轰粈涔堜笉鏄€屾斁涓€涓悓鍚嶆枃浠躲€嶏細閭ｄ細璁╄灞傚厛鍒ゃ€宮erge 闂稿凡琚寔鏈夈€嶅苟 exit 2锛?    # 鏍规湰璧颁笉鍒板啓灞傦紙绗竴鐗堝氨鏄繖鏍凤紝鏂█鐨勬槸璇诲眰鐨勮緭鍑猴級銆傜洰褰曚笉浼氳褰撴垚 claim 璇?    # 锛圙et-ClaimFiles 宸叉帓闄ょ洰褰曪級锛屼簬鏄祦绋嬭繘鍒?Write-Claim锛孧ove-Item 蹇呭け璐ャ€?    Reset-Claims
+    # #598 R9：Move-Item 连续 5 次失败时必须**抛出**，不能静默成功（否则调用方以为领到了）。
+    #
+    # 造真实失败：目标 claim 路径上放一个**拒绝写 ACL 的目录**。
+    # 为什么不是「放一个同名文件」：那会让读层先判「merge 闸已被持有」并 exit 2，
+    # 根本走不到写层（第一版就是这样，断言的是读层的输出）。目录不会被当成 claim 读
+    # （Get-ClaimFiles 已排除目录），于是流程进到 Write-Claim，Move-Item 必失败。
+    Reset-Claims
     $target = Join-Path $claimDir 'claim-merge.json'
     New-Item -ItemType Directory -Force -Path $target | Out-Null
     $id = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
@@ -1083,8 +1101,9 @@ Test-That 'Write-Claim never reports success when the last Move fails (R9)' {
     try {
         $r = Run @('-Action', 'acquire', '-Kind', 'merge', '-Holder', 'hm', '-MergeTtlMinutes', '10')
         Assert-Equal $true ($r.code -ne 0) ('a failing claim write must not be reported as acquired, got exit ' + $r.code)
-        Assert-Equal $true ($r.text -match 'Exception|Cannot|Unauthorized|鎷掔粷|澶辫触|error') ('the failure must surface in output, got: ' + $r.text.Substring(0, [math]::Min(220, $r.text.Length)))
-        # 鐩爣浣嶇疆涓嶈兘琚崐閫旀敼鎴愩€岀湅璧锋潵鍍?claim 鐨勬枃浠躲€?        Assert-Equal $true (Test-Path $target -PathType Container) 'the blocked destination must stay a directory (nothing half-written)'
+        Assert-Equal $true ($r.text -match 'Exception|Cannot|Unauthorized|拒绝|失败|error') ('the failure must surface in output, got: ' + $r.text.Substring(0, [math]::Min(220, $r.text.Length)))
+        # 目标位置不能被半途改成「看起来像 claim 的文件」。
+        Assert-Equal $true (Test-Path $target -PathType Container) 'the blocked destination must stay a directory (nothing half-written)'
     } finally {
         $acl2 = Get-Acl $target
         [void]$acl2.RemoveAccessRule($rule)
