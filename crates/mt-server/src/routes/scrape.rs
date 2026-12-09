@@ -1252,6 +1252,10 @@ pub(crate) async fn api_scrape_proposals(
         })
         .and_then(|it| it.collect::<Result<Vec<_>, _>>())
         .unwrap_or_default();
+    // #988：只在 `group_by=album` 时才给每行注入 `album_artist`，保证**不加参数时
+    // 响应与 base 逐键一致**（base 的 items 没有 `album_artist`）——组标签需要它，
+    // 但不能让 no-group_by 响应凭空多一个键（issue 验收「行为不变」）。
+    let group_by_album = q.group_by.as_deref() == Some("album");
     let mut items = Vec::new();
     for (track_id, score, payload, stored_risk, updated_at, title, artist, album, album_artist) in
         rows
@@ -1289,7 +1293,7 @@ pub(crate) async fn api_scrape_proposals(
         // 跳过原因统一由 reason_of 判定：只有 origin=automation 的字段级 reason
         // 才是 gate 码，其余回退到顶层来源标签。
         let reason = reason_of(&payload_json, &props);
-        items.push(serde_json::json!({
+        let mut item = serde_json::json!({
             "track_id": track_id,
             "score": score,
             "risk": risk,
@@ -1300,9 +1304,6 @@ pub(crate) async fn api_scrape_proposals(
             "priority": priority_label(risk),
             "current": { "title": title, "artist": artist, "album": album },
             "proposals": props,
-            // #988：导出与 album_key 同一口径的 album_artist（COALESCE 结果），
-            // 供 `group_by=album` 的组标签使用，也方便前端直接读取。
-            "album_artist": album_artist,
             "album_key": album_key,
             "reason": reason,
             "margin": signal("margin"),
@@ -1317,7 +1318,13 @@ pub(crate) async fn api_scrape_proposals(
             // 这里只透传，不在服务端重算——界面据此回答「那一维到底有多像」。
             // 旧记录没有这个键 → null，界面退回「有/没有可比信息」，不凭空造数字。
             "field_confidence": signal("field_confidence"),
-        }));
+        });
+        // #988：仅分组时导出 album_artist（与 album_key 同口径的 COALESCE 结果），
+        // 供组标签使用；不加 group_by 时响应保持与 base 逐键一致。
+        if group_by_album {
+            item["album_artist"] = serde_json::Value::from(album_artist);
+        }
+        items.push(item);
     }
     // 分页已由 SQL 按 `risk DESC` 完成——这里不再排序/切片，
     // 否则只能得到「取到的这一页内部」排序，回到 #343 之前的窗口内排序。

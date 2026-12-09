@@ -927,6 +927,12 @@ async fn proposals_group_by_album_aggregates_flat_rows() {
         "不带 group_by 时响应不应有 groups 键：{body2:?}"
     );
     assert_eq!(body2["items"].as_array().unwrap().len(), 3);
+    // 不带 group_by 时响应与 base 逐键一致：base 的 items 没有 `album_artist`，
+    // 该键只在 group_by=album 时注入（issue 验收「行为不变」）。
+    assert!(
+        body2["items"][0].get("album_artist").is_none(),
+        "不带 group_by 时 items 不应多出 album_artist：{body2:?}"
+    );
     let _ = std::fs::remove_dir_all(d);
 }
 
