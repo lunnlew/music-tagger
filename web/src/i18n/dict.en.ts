@@ -594,6 +594,7 @@ export const EN: Record<string, string> = {
   "请先选一个候选": "Pick a candidate first",
   "系统不确定最像哪一个，先选一个候选再写入": "The system isn't sure which is the best match — choose one before writing",
   "加载更多": "Load more",
+  "已显示 {n} / 共 {m} 条": "Showing {n} of {m}",
   "已加载 {n} / {total} 条待确认": "{n} of {total} pending loaded",
   "强制重查": "Force re-check",
   "重查中…": "Re-checking…",
