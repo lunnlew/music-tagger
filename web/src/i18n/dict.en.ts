@@ -16,6 +16,7 @@ export const EN: Record<string, string> = {
   "曲库缺口": "Library gaps",
   "缺专辑": "Missing album",
   "缺专辑艺术家": "Missing album artist",
+  "缺艺术家": "Missing artist",
   "缺年份": "Missing year",
   "缺流派": "Missing genre",
   "缺曲序": "Missing track number",

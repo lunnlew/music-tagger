@@ -11,6 +11,7 @@ type Kind =
   | "no_cover"
   | "no_album"
   | "no_album_artist"
+  | "no_artist"
   | "no_year"
   | "no_genre"
   | "no_track_no"
@@ -60,6 +61,7 @@ export function GapsPage() {
     no_cover: t("缺封面", lang),
     no_album: t("缺专辑", lang),
     no_album_artist: t("缺专辑艺术家", lang),
+    no_artist: t("缺艺术家", lang),
     no_year: t("缺年份", lang),
     no_genre: t("缺流派", lang),
     no_track_no: t("缺曲序", lang),

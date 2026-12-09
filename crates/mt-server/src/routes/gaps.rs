@@ -22,6 +22,10 @@ pub(crate) fn gap_sql(kind: &str, library_id: i64) -> Option<String> {
         "no_cover" => base("AND t.cover_at IS NULL AND COALESCE(t.cover_embedded,0) = 0"),
         "no_album" => base("AND COALESCE(g.album,'') = ''"),
         "no_album_artist" => base("AND COALESCE(g.album_artist,'') = ''"),
+        // 艺术家：识别打分的第一维（`mt-core` 的字段打分与 `policy` 的覆盖判定都读它），
+        // 单曲页早就展示 `tag.artist`，缺口页却一直没有出口 —— 用户无法回答「哪些曲目没有艺术家」。
+        // 该列可为 NULL，也可能是显式空串；没有 tag 行的曲目同样算缺（与 `no_album_artist` 同一口径）。
+        "no_artist" => base("AND COALESCE(g.artist,'') = ''"),
         "no_year" => base("AND g.year IS NULL"),
         "no_genre" => base("AND COALESCE(g.genre,'') = ''"),
         // 曲序：整理模板 `{track:02}` 与专辑级对齐都要它；没有 tag 行的曲目同样算缺。
@@ -57,10 +61,11 @@ pub(crate) fn gap_sql(kind: &str, library_id: i64) -> Option<String> {
     }
 }
 
-pub(crate) const GAP_KINDS: [&str; 13] = [
+pub(crate) const GAP_KINDS: [&str; 14] = [
     "no_cover",
     "no_album",
     "no_album_artist",
+    "no_artist",
     "no_year",
     "no_genre",
     "no_track_no",
@@ -575,6 +580,70 @@ mod tests {
             paths,
             vec!["a.flac", "b.flac", "c.flac"],
             "缺碟号清单不该含 disc_no=2 的 d.flac：{list}"
+        );
+    }
+
+    /// #905：缺口页新增「缺艺术家」——`tag.artist` 为空的曲目要有出口。
+    ///
+    /// 夹具覆盖三种「缺」的形态，并留一首**有**艺术家的曲目当反例（条件写反/写成恒真时红）：
+    /// 1 号没 tag 行 ⇒ 算缺；2 号 `artist` 是 NULL ⇒ 算缺；3 号 `artist` 是空串 ⇒ 算缺；
+    /// 4 号 `artist = '周杰伦'` ⇒ 不算缺。
+    #[tokio::test]
+    async fn artist_gap_counts_and_lists_tracks_without_artist() {
+        let st = state();
+        seed_library(&st);
+        exec(
+            &st,
+            "INSERT INTO track (id, library_id, path_key, rel_path)
+             VALUES (2, ?1, 'b', 'b.flac')",
+        );
+        exec_raw(&st, "INSERT INTO tag (track_id, artist) VALUES (2, NULL)");
+        exec(
+            &st,
+            "INSERT INTO track (id, library_id, path_key, rel_path)
+             VALUES (3, ?1, 'c', 'c.flac')",
+        );
+        exec_raw(&st, "INSERT INTO tag (track_id, artist) VALUES (3, '')");
+        exec(
+            &st,
+            "INSERT INTO track (id, library_id, path_key, rel_path)
+             VALUES (4, ?1, 'd', 'd.flac')",
+        );
+        exec_raw(
+            &st,
+            "INSERT INTO tag (track_id, artist) VALUES (4, '周杰伦')",
+        );
+
+        let res = api_library_gaps(State(st.clone()), AxumPath(LIB)).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(res.into_body(), 1_000_000)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(body.as_ref()).unwrap();
+        let counts = &json["counts"];
+        assert_eq!(
+            counts["no_artist"], 3,
+            "缺艺术家应命中 1 号（无 tag 行）、2 号（NULL）、3 号（空串）：{json}"
+        );
+        // 邻居 kind 的口径不能被新分支带偏：四首都没有 album_artist，只有 1 号没有 tag 行。
+        assert_eq!(
+            counts["no_album_artist"], 4,
+            "album_artist 口径不变：{json}"
+        );
+        assert_eq!(counts["no_tags"], 1, "只有 1 号没有 tag 行：{json}");
+
+        let (status, list) = gap_items(&st, "no_artist").await;
+        assert_eq!(status, StatusCode::OK);
+        let paths: Vec<&str> = list["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|it| it["rel_path"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            paths,
+            vec!["a.flac", "b.flac", "c.flac"],
+            "缺艺术家清单不该含 artist=周杰伦 的 d.flac：{list}"
         );
     }
 
