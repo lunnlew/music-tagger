@@ -148,7 +148,7 @@
 .match-head .cover { width: 56px; height: 56px; font-size: 22px; }
 .match-head h1 { margin: 0; font-size: var(--t-lg); }
 .match-head .meta { font-size: var(--t-xs); color: var(--muted); margin-top: 2px; }
-.cands { display: flex; gap: 6px; margin-left: auto; }
+.cands { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; max-width: 100%; }
 .cand-pill {
   padding: 6px 10px; border-radius: var(--r-sm);
   border: 1px solid var(--line); background: var(--glass);
@@ -157,6 +157,9 @@
 .cand-pill b { display: block; font-size: var(--t-sm); font-weight: 600; }
 .cand-pill span { color: var(--muted); }
 .cand-pill.on { border-color: var(--primary); background: var(--tint-primary); }
+/* #961：候选多于 4 个时的展开入口——与 pill 同一行，虚线边框表明「还有」。 */
+.cand-more { border-style: dashed; color: var(--muted); }
+.cand-more b { color: var(--text); }
 
 .align { overflow: auto; padding: 0 0 8px; }
 .align-head {

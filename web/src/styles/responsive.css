@@ -174,7 +174,18 @@
 /* mobile tables: align / report / encoding */
 @media (max-width: 900px) {
   .radio-cards { grid-template-columns: repeat(2, 1fr); }
-  .cands { display: none; }
+  /* #961：旧实现把候选条整块藏掉（`display:none`），窄屏上候选一个都点不到。
+     改成头部换行 + 候选条占满一行横向滚动，对齐表不被挤扁。 */
+  .match-head { flex-wrap: wrap; }
+  .cands {
+    display: flex;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    margin-left: 0;
+    width: 100%;
+    padding-bottom: 2px;
+  }
+  .cands .cand-pill { flex: 0 0 auto; }
   .align-head { display: none; }
   .align-row {
     grid-template-columns: minmax(0,1.25fr) 40px 14px minmax(0,1.25fr) 40px 72px;
