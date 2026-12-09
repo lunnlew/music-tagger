@@ -132,4 +132,16 @@ AcoustID 没命中/不可用时不再直接 noop：继续走 MB 文本 → QQ �
 并允许 worker 一次性重排，等指纹覆盖或数据源恢复后再看一次。
 源失败/限流只跳过该源，不把整首歌记 failed。
 
+### 7.7 覆盖闸门：逐维置信度只覆盖主标签五维
+
+「自动写入覆盖旧值」除了看整体分，还要看**被覆盖那一维自己的分数**（`patches.rs` 的
+`split_by_field_confidence`）。但提案的 `field_confidence` 只有七个识别维度，其中**可写标签字段
+只有五个**：`title / artist / album / track_no（提案维名 track）/ year`。
+`album_artist / disc_no / genre / composer / lyricist / comment / lyrics` 拿不到逐维分数，
+覆盖时**只按整体置信度放行**。
+
+这是**有意为之的边界**，不是缺陷；完整口径（四条边界、门槛、理由码 `policy:field_low_confidence:<分><<门槛>`、
+守卫用例）见 [ADR-0004](adr/0004-field-gate-covers-five-writable-dims.md)。给无分字段扩维属行为变更，
+需人拍板并同时更新该 ADR 与守卫。
+
 ---
