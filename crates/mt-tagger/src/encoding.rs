@@ -142,29 +142,71 @@ pub fn decide(cands: &[EncCandidate]) -> EncDecision {
     }
 }
 
-/// 对外入口：检测 → 决策。
-pub fn detect_and_fix(s: &str) -> EncDecision {
+/// 判定 + 证据：最高分候选的编码名、分数、与第二名的分差。
+///
+/// `detect_and_fix` 只关心「改成什么」，把「凭什么」丢掉了；编码体检页要回答
+/// 用户「这条修复基于哪种编码、分数多高」，所以证据得单独带出来（#906）。
+pub struct EncVerdict {
+    pub decision: EncDecision,
+    /// 判定所依据的候选编码名（`GB18030` / `BIG5` / …）；干净或不可修时为空。
+    pub encoding: Option<&'static str>,
+    /// 最高分候选的质量分；与 `encoding` 同生共死。
+    pub score: Option<f32>,
+    /// 第一名与第二名的分差；只有一个候选、或判定不看证据时为空。
+    pub margin: Option<f32>,
+}
+
+fn no_evidence() -> EncVerdict {
+    EncVerdict {
+        decision: EncDecision::Ok,
+        encoding: None,
+        score: None,
+        margin: None,
+    }
+}
+
+/// 对外入口：检测 → 决策（含证据）。
+pub fn detect_with_evidence(s: &str) -> EncVerdict {
     // 干净文本（无 Latin-1 高分辨字符、无替换符）直接放行
     if s.is_empty() || s.is_ascii() {
-        return EncDecision::Ok;
+        return no_evidence();
     }
     let bytes = as_latin1_bytes(s);
     if bytes.is_empty() {
-        return EncDecision::Ok;
+        return no_evidence();
     }
     // 中文原本就被正确存储时（如"晴天"），Latin-1 字节化会丢失信息
     // （CJK 字符 > U+00FF 被压成 0xFF）。此时字节流全部是 0xFF，无修复价值。
     if bytes.iter().all(|b| *b == 0xFF) {
-        return EncDecision::Ok;
+        return no_evidence();
     }
 
     let cands = decode_candidates(&bytes);
-    let decisive = decide(&cands);
-    match &decisive {
+    let decided = match decide(&cands) {
         // 修出结果但仍以 Latin-1 为主 → 网络浮动，宁可不动
         EncDecision::RepairTo(t) if t.is_ascii() => EncDecision::Ok,
-        other => other.clone(),
+        other => other,
+    };
+    let keep = matches!(
+        decided,
+        EncDecision::RepairTo(_) | EncDecision::Ambiguous(_)
+    );
+    let top = if keep { cands.first() } else { None };
+    let margin = match (top, cands.get(1)) {
+        (Some(t), Some(second)) => Some(t.score - second.score),
+        _ => None,
+    };
+    EncVerdict {
+        decision: decided,
+        encoding: top.map(|c| c.label),
+        score: top.map(|c| c.score),
+        margin,
     }
+}
+
+/// 对外入口：检测 → 决策。
+pub fn detect_and_fix(s: &str) -> EncDecision {
+    detect_with_evidence(s).decision
 }
 
 #[cfg(test)]
@@ -205,6 +247,31 @@ mod tests {
             EncDecision::RepairTo(t) => assert_eq!(t, "こんにちは"),
             other => panic!("期望修复，实际 {other:?}"),
         }
+    }
+
+    /// #906：判定要带上证据（哪种编码赢的、分数多少、领先多少），
+    /// 编码体检页才解释得了「为什么建议改成这样」。
+    #[test]
+    fn evidence_names_the_winning_encoding() {
+        let gbk = detect_with_evidence(&mojibake(&gbk_bytes("晴天")));
+        assert_eq!(gbk.encoding, Some("GB18030"), "GBK 字节应判给 GB18030");
+        assert!(matches!(gbk.decision, EncDecision::RepairTo(ref t) if t == "晴天"));
+        assert!(gbk.score.unwrap_or(0.0) > 0.0, "赢家必须有正分");
+        assert!(
+            gbk.margin.unwrap_or(0.0) >= AMBIGUITY_THRESHOLD,
+            "判定为可修就必须有超过歧义阈值的分差"
+        );
+
+        let sjis = detect_with_evidence(&mojibake(&shiftjis_bytes("こんにちは")));
+        assert_eq!(sjis.encoding, Some("SHIFT_JIS"), "Shift-JIS 字节应判给它");
+        assert!(sjis.score.unwrap_or(0.0) > 0.0);
+
+        // 干净文本没有「证据」可言：不许编一个编码名出来
+        let clean = detect_with_evidence("晴天");
+        assert_eq!(clean.decision, EncDecision::Ok);
+        assert_eq!(clean.encoding, None);
+        assert_eq!(clean.score, None);
+        assert_eq!(clean.margin, None);
     }
 
     #[test]
