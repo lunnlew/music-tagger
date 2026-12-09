@@ -82,7 +82,7 @@ fn read_eval_report(data_dir: &Path) -> Result<(f64, Option<f64>, String), Strin
         .duration_since(meta.modified().unwrap_or(std::time::SystemTime::now()))
         .unwrap_or_default();
     let days = age.as_secs() / 86_400;
-    if days > EVAL_REPORT_MAX_AGE_DAYS {
+    if age.as_secs() >= EVAL_REPORT_MAX_AGE_DAYS * 86_400 {
         return Err(format!(
             "v2 评估结论已过期（{days} 天前，上限 {EVAL_REPORT_MAX_AGE_DAYS} 天）：重跑 mt-eval replay-gate 刷新"
         ));
@@ -349,6 +349,34 @@ mod tests {
         assert!(why.contains("100 条"), "对比口径必须是全表求和：{why}");
     }
 
+    /// 下界与点估计不能读反：点估计 0.97 配下界 0.9155 时必须拒。
+    ///
+    /// 变异（把 `auto_precision` 与 `auto_precision_wilson_lower_95` 读反）下本用例红 ——
+    /// 否则「门禁看的是下界还是点估计」没有被钉住。
+    #[test]
+    fn eval_gate_reads_the_wilson_lower_bound_not_the_point_estimate() {
+        let conn = gate_db();
+        let dir = data_dir("fields");
+        write_report(&dir, 0.97, Some(0.9155));
+        let (passed, why) = eval_gate(&conn, &dir);
+        assert!(
+            !passed,
+            "下界 0.9155 不达标时不能因为点估计 0.97 就放行：{why}"
+        );
+        assert!(why.contains("下界"), "理由要说明是下界不够：{why}");
+    }
+
+    /// 满 30 天即过期：边界按秒算，不按整天截断（否则 30 天 23 小时仍放行）。
+    #[test]
+    fn eval_gate_rejects_report_at_the_age_boundary() {
+        let conn = gate_db();
+        let dir = data_dir("boundary");
+        let path = write_report(&dir, 1.0, Some(0.96));
+        backdate(&path, EVAL_REPORT_MAX_AGE_DAYS);
+        let (passed, why) = eval_gate(&conn, &dir);
+        assert!(!passed, "满 30 天的结论已过期：{why}");
+        assert!(why.contains("过期"), "理由要说明结论已过期：{why}");
+    }
     /// 门禁不达标 ⇒ 拒绝，且理由指向门禁（不是「引擎没落地」那种恒真理由）。
     #[test]
     fn v2_is_blocked_by_the_eval_gate_only() {

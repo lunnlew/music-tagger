@@ -197,6 +197,10 @@ PR 前由 `subagent`（全新上下文）按 [`verification.md`](./verification.
 「不劣于 legacy」：现行引擎抽检样本 ≥ 30 条时，v2 的 holdout 自动精度不得低于现行引擎的
 抽检精度（`precision_stat` 全表求和口径）。
 
+⚠️ **用仓库自带的候选夹具（`tests/golden/candidates/v1`）跑出的结论不会把门禁刷绿**：
+它的 holdout auto 只有 9 条，下界 ≈ 0.70（< 0.95，全对也需 ≥ 73 条 holdout auto）。
+这是「没有正向证据就不放行」的结果，不是 bug；真要放行 v2 得先有更大的 holdout 夹具。
+
 ## 3. 四道缺一不合并
 
 | 门禁 | 判定 | 谁跑 |
