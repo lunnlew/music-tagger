@@ -91,6 +91,7 @@ mod tests {
                  INSERT INTO track (id, library_id, path_key, rel_path) VALUES
                    (11, 1, 'a1', 'a1.flac'),
                    (12, 1, 'a2', 'a2.flac'),
+                   (13, 1, 'a3', 'a3.flac'),
                    (21, 2, 'b1', 'b1.flac');",
             )
             .unwrap();
@@ -145,6 +146,13 @@ mod tests {
             &st,
             "INSERT INTO scrape_proposal (track_id, status, payload) VALUES (21, 'pending', ?1)",
             [payload("七里香", "周杰伦", 2, 0, 1)],
+        );
+        // 坏 payload（历史数据 / 手工改库）：整份报告不能因此 500，只能跳过这一行。
+        // SQL 侧的 `json_valid` 挡这道；缺了它 `json_extract` 会抛错，页面那行直接失败。
+        exec(
+            &st,
+            "INSERT INTO scrape_proposal (track_id, status, payload) VALUES (13, 'pending', ?1)",
+            ["not json".to_string()],
         );
 
         let (status, json) = call(&st, 1).await;

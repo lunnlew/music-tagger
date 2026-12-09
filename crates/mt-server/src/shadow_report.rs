@@ -115,9 +115,12 @@ impl Report {
 /// 扫一个库的提案 payload，汇总成报告。**只读**（只有一条 SELECT）。
 pub fn collect(conn: &Connection, library_id: i64, generated_at: i64) -> rusqlite::Result<Report> {
     let mut stmt = conn.prepare(
+        // `json_valid` 先挡一道：老/坏 payload（不是合法 JSON）会让 `json_extract` 直接抛
+        // SQLite 错误，整份报告变成 500 —— 与「坏数据跳过」的契约不符（验证会话 R1 实测）。
         "SELECT sp.payload FROM scrape_proposal sp \
          JOIN track t ON t.id = sp.track_id \
          WHERE t.library_id = ?1 \
+           AND json_valid(sp.payload) \
            AND json_extract(sp.payload, '$.album_shadow') IS NOT NULL",
     )?;
     let rows = stmt.query_map(params![library_id], |r| r.get::<_, String>(0))?;
