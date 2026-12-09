@@ -5,6 +5,7 @@ import { AppShell } from "../../components/AppShell";
 import { ErrorState } from "../../components/ui";
 import { t, useLang } from "../../i18n";
 import { ApiError, encodingApi, tracksApi, type EncRow } from "../../api/client";
+import { candidateText, buildFixJobs, parseCandidates, rowKey } from "../../lib/encodingFix";
 
 const RULES: [string, string][] = [
   ["多编码打分", "GB18030 / BIG5 / Shift-JIS / cp1252 分别解码，取最高分"],
@@ -41,11 +42,27 @@ export function EncodingPage() {
   // 403/500 被读成「这个库没毛病」。失败与「确实 0 条」必须分开。
   const failed = q.isError;
   const errorStatus = q.error instanceof ApiError ? q.error.status : null;
-  const rows = q.data?.rows ?? [];
+  // #912：歧义行让用户自己选一个候选编码。选择状态按「曲目:字段」记，
+  // 同一首曲目的 title / album 各占一行，不能互相串。
+  const [picks, setPicks] = useState<Record<string, string>>({});
+  const rows = useMemo(
+    () =>
+      (q.data?.rows ?? []).map((r) => {
+        const row = r as EncRowWithEvidence;
+        // 候选在接口上是 `"<编码>: <文本>"` 字符串；解析只做一次，渲染与写计划共用。
+        return { ...row, candidates: parseCandidates(row.candidates) };
+      }),
+    [q.data],
+  );
   // 失败时数值一律写「—」：未知不等于 0。
   const stat = (n: number) => (failed ? "—" : n.toLocaleString("zh-CN"));
   const repairRows = useMemo(() => rows.filter((r) => r.status === "repair"), [rows]);
   const ambiguous = rows.filter((r) => r.status === "ambiguous").length;
+  // 本轮真正会写的条目：可自动修的 + 用户在歧义行里显式选了候选的。
+  const jobs = useMemo(() => buildFixJobs(rows, picks), [rows, picks]);
+  const pickedAmbiguous = rows.filter(
+    (r) => r.status === "ambiguous" && candidateText(r, picks[rowKey(r)]),
+  ).length;
   const [filter, setFilter] = useState<"all" | "repair" | "ambiguous">("all");
   const shown = filter === "all" ? rows : filter === "repair" ? repairRows : rows.filter((r) => r.status === "ambiguous");
 
@@ -67,29 +84,12 @@ export function EncodingPage() {
     return t("已体检 {n} 首；歧义样本不会被自动修改。", lang).replace("{n}", String(q.data?.scanned ?? 0));
   }
 
-  const display: [boolean, string, string, string, string, string][] = live
-    ? shown.map((r) => {
-        const e = r as EncRowWithEvidence;
-        return [
-          e.status === "repair",
-          baseName(e.path),
-          e.current,
-          e.proposed ?? "—",
-          // 编码列：真实判给它的编码名（GB18030 / BIG5 / …），不是「自动识别」这种状态字。
-          // 歧义行不给编码名 —— 它本来就不该替用户选一个。
-          e.status === "repair" ? (e.encoding ?? "—") : "—",
-          // 置信度列：可修的行给分数；歧义行没资格给分，写「待确认」
-          e.status === "repair" ? scoreText(e.score) : t("待确认", lang),
-        ] as [boolean, string, string, string, string, string];
-      })
-    : [];
-
   const runFix = async () => {
     if (!live) {
       setMsg("演示数据：接上后端后会真正修复");
       return;
     }
-    const todo = repairRows.slice(0, 100);
+    const todo = jobs.slice(0, 100);
     if (todo.length === 0) {
       setMsg("没有可自动修复的条目");
       return;
@@ -101,9 +101,9 @@ export function EncodingPage() {
       try {
         await tracksApi.patch({
           track_id: r.track_id,
-          changes: [{ field: r.field, from: r.current, to: r.proposed }],
+          changes: [{ field: r.field, from: r.from, to: r.to }],
           source: { kind: "User" },
-          request_id: `enc-${r.track_id}-${r.field}-${r.proposed?.length ?? 0}`,
+          request_id: `enc-${r.track_id}-${r.field}-${r.to.length}`,
           // 手动写入：不走分级自动化，置信度不适用
           confidence: null,
           // 写入来源（#498 验收 3）：历史页显示「从哪个动作来的」，不是一律「手动编辑」
@@ -132,10 +132,10 @@ export function EncodingPage() {
             className="btn btn-danger"
             data-testid="encoding-fix"
             onClick={() => void runFix()}
-            disabled={busy || !live || repairRows.length === 0}
-            title={!failed && repairRows.length === 0 ? t("没有可自动修复的条目", lang) : undefined}
+            disabled={busy || !live || jobs.length === 0}
+            title={!failed && jobs.length === 0 ? t("没有可自动修复的条目", lang) : undefined}
           >
-            {busy ? t("修复中…", lang) : t("执行修复", lang)} <span className="num">{repairRows.length.toLocaleString("zh-CN")}</span>
+            {busy ? t("修复中…", lang) : t("执行修复", lang)} <span className="num">{jobs.length.toLocaleString("zh-CN")}</span>
           </button>
         </>
       }
@@ -224,7 +224,7 @@ export function EncodingPage() {
                 必须带 !failed：先体检成功（0 可修复）、再点「重新体检」失败时，
                 react-query 仍留着上一次的 data（live 与 failed 同时为真），
                 于是页面会一边写「体检失败」一边写「没有可自动修复的条目」——自相矛盾。 */}
-            {live && !failed && repairRows.length === 0 && (
+            {live && !failed && jobs.length === 0 && (
               <div className="meta" data-testid="encoding-zero-hint">
                 {t("没有可自动修复的条目", lang)}
               </div>
@@ -256,7 +256,7 @@ export function EncodingPage() {
                   <span></span><span>{t("文件")}</span><span>{t("当前值")}</span><span>{t("修复后")}</span><span>{t("编码")}</span>
                   <span style={{ textAlign: "right" }}>{t("置信度")}</span>
                 </div>
-                {display.length === 0 && (
+                {shown.length === 0 && (
                   <div className="enc-row" data-testid="encoding-empty">
                     <span></span>
                     <span className="f">{t("没有发现编码问题")}</span>
@@ -266,27 +266,61 @@ export function EncodingPage() {
                     <span className="conf">—</span>
                   </div>
                 )}
-                {display.map(([checked, file, bad, good, enc, conf], i) => (
-                  <div className="enc-row" key={`${file}-${i}`}>
-                    <span>
-                      <span className={`checkbox${checked ? " on" : ""}`} />
-                    </span>
-                    <span className="f">{file}</span>
-                    <span className="bad">{bad}</span>
-                    <span className="good">{good}</span>
-                    <span className="enc">{enc}</span>
-                    <span className="conf">{conf}</span>
-                  </div>
-                ))}
+                {shown.map((r) => {
+                  const key = rowKey(r);
+                  const isRepair = r.status === "repair";
+                  const isAmbiguous = r.status === "ambiguous";
+                  const pick = picks[key] ?? "";
+                  const fixed = isRepair ? (r.proposed ?? "—") : (candidateText(r, pick) ?? "—");
+                  return (
+                    <div className="enc-row" key={key}>
+                      <span>
+                        <span className={`checkbox${isRepair || (isAmbiguous && fixed !== "—") ? " on" : ""}`} />
+                      </span>
+                      <span className="f">{baseName(r.path)}</span>
+                      <span className="bad">{r.current}</span>
+                      <span className="good">{fixed}</span>
+                      <span className="enc">
+                        {/* #912：歧义行的「编码」列原来恒为「—」。候选接口一直都有，
+                            只是界面丢掉了，于是用户看不出在纠结哪两种编码、也没法拍板。 */}
+                        {isAmbiguous ? (
+                          <select
+                            className="fsel"
+                            data-testid={`encoding-pick-${key}`}
+                            aria-label={t("编码", lang)}
+                            style={{ maxWidth: 120 }}
+                            value={pick}
+                            disabled={busy}
+                            onChange={(e) => {
+                              const v = e.target.value;
+                              setPicks((prev) => {
+                                const next = { ...prev };
+                                if (v) next[key] = v;
+                                else delete next[key];
+                                return next;
+                              });
+                            }}
+                          >
+                            <option value="">—</option>
+                            {r.candidates.map((c) => (
+                              <option key={c.encoding} value={c.encoding}>{c.encoding}</option>
+                            ))}
+                          </select>
+                        ) : isRepair ? (r.encoding ?? "—") : "—"}
+                      </span>
+                      <span className="conf">{isRepair ? scoreText(r.score) : t("待确认", lang)}</span>
+                    </div>
+                  );
+                })}
               </>
             )}
           </div>
 
           <div className="table-foot">
             <span>
-              {t("将修改 {n} 条", lang).replace("{n}", stat(repairRows.length))}
+              {t("将修改 {n} 条", lang).replace("{n}", stat(jobs.length))}
             </span>
-            <span>{t("跳过 {n} 条（歧义）", lang).replace("{n}", stat(ambiguous))}</span>
+            <span>{t("跳过 {n} 条（歧义）", lang).replace("{n}", stat(ambiguous - pickedAmbiguous))}</span>
             <span className="spacer" />
             <span>{t("执行前自动为每个文件写快照，可整批回退", lang)}</span>
           </div>
