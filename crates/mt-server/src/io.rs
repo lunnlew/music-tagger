@@ -757,31 +757,82 @@ mod tests {
         .unwrap();
         conn.execute(
             "INSERT INTO tag (track_id, title, artist, composer, lyricist, label, language,
-                              bpm, disc_total, track_total, release_date,
+                              bpm, disc_total, track_total, release_date, comment, catalog_no,
+                              barcode, script, media, initial_key, release_country,
                               genres_json, external_ids_json)
              VALUES (1,'晴天','周杰伦','周杰伦','徐若瑄','杰威尔','zh',120,1,12,'2003-07-31',
+                     '备注c','CAT-1','4601234567890','Latn','CD','C#m','TW',
                      '[\"pop\"]','{\"mbid\":\"abc\"}')",
+            [],
+        )
+        .unwrap();
+        // 没有 tag 行的曲目：17 个新键都要给空串，不能变成 "0" 之类的假值
+        conn.execute(
+            "INSERT INTO track (library_id, path_key, rel_path, duration_sec)
+             VALUES (1,'b.flac','b.flac',0)",
             [],
         )
         .unwrap();
 
         let out = export_json(&conn).unwrap();
         let v: serde_json::Value = serde_json::from_str(&out).unwrap();
-        let row = &v[0];
-        // 新列：值来自库里，不是空串占位
+        let row = v
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["path"] == "a.flac")
+            .unwrap();
+        // 新列：值来自库里，不是空串占位。17 列逐列钉住 —— 只钉几列时，
+        // 「列位写串了」（如 comment 取成 label）仍会全绿（#898 验证会话反例 1）。
         assert_eq!(row["composer"], "周杰伦", "{row}");
         assert_eq!(row["lyricist"], "徐若瑄", "{row}");
+        assert_eq!(row["comment"], "备注c", "{row}");
         assert_eq!(row["label"], "杰威尔", "{row}");
+        assert_eq!(row["catalog_no"], "CAT-1", "{row}");
+        assert_eq!(row["barcode"], "4601234567890", "{row}");
         assert_eq!(row["language"], "zh", "{row}");
+        assert_eq!(row["script"], "Latn", "{row}");
+        assert_eq!(row["media"], "CD", "{row}");
         assert_eq!(row["bpm"], "120", "{row}");
+        assert_eq!(row["initial_key"], "C#m", "{row}");
         assert_eq!(row["disc_total"], "1", "{row}");
         assert_eq!(row["track_total"], "12", "{row}");
         assert_eq!(row["release_date"], "2003-07-31", "{row}");
+        assert_eq!(row["release_country"], "TW", "{row}");
         assert_eq!(row["genres_json"], "[\"pop\"]", "{row}");
         assert_eq!(row["external_ids_json"], "{\"mbid\":\"abc\"}", "{row}");
         // 老列不变：键名与口径（duration_ms = 秒 × 1000）都不动
         assert_eq!(row["title"], "晴天", "{row}");
         assert_eq!(row["duration_ms"], "245000", "{row}");
+
+        // 「空值给空串」也钉住：无 tag 行 ⇒ 17 个新键全为 ""，不是 "0" / null
+        let bare = v
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["path"] == "b.flac")
+            .unwrap();
+        for k in [
+            "composer",
+            "lyricist",
+            "comment",
+            "label",
+            "catalog_no",
+            "barcode",
+            "language",
+            "script",
+            "media",
+            "bpm",
+            "initial_key",
+            "disc_total",
+            "track_total",
+            "release_date",
+            "release_country",
+            "genres_json",
+            "external_ids_json",
+        ] {
+            assert_eq!(bare[k], "", "无 tag 行的曲目 {k} 必须是空串：{bare}");
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
