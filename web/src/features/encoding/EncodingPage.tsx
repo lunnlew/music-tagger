@@ -49,7 +49,8 @@ export function EncodingPage() {
     () =>
       (q.data?.rows ?? []).map((r) => {
         const row = r as EncRowWithEvidence;
-        // 候选在接口上是 `"<编码>: <文本>"` 字符串；解析只做一次，渲染与写计划共用。
+        // 归一化在 `api/client.ts` 的 `encodingApi.scan` 里做了；这里再跑一次是幂等兜底：
+        // 页面要同时喂给渲染（下拉选项）和写计划（`buildFixJobs`），两者必须看到同一份结构。
         return { ...row, candidates: parseCandidates(row.candidates) };
       }),
     [q.data],
@@ -95,6 +96,11 @@ export function EncodingPage() {
       return;
     }
     setBusy(true);
+    // 幂等键：同一次运行内稳定（同一请求重发会重放结果），跨运行必须不同。
+    // 原来用的是 `to.length` —— 两种候选解出等长文本时会撞成同一个键，
+    // 服务端（`patches.rs` 的 `replay_cached`）直接把上一次的「written」还给界面，
+    // 于是第二次「修复成功」但一个字节都没写。加了候选选择之后这条路更容易走到。
+    const runToken = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     let ok = 0;
     let fail = 0;
     for (const r of todo) {
@@ -103,7 +109,7 @@ export function EncodingPage() {
           track_id: r.track_id,
           changes: [{ field: r.field, from: r.from, to: r.to }],
           source: { kind: "User" },
-          request_id: `enc-${r.track_id}-${r.field}-${r.to.length}`,
+          request_id: `enc-${runToken}-${r.track_id}-${r.field}`,
           // 手动写入：不走分级自动化，置信度不适用
           confidence: null,
           // 写入来源（#498 验收 3）：历史页显示「从哪个动作来的」，不是一律「手动编辑」
