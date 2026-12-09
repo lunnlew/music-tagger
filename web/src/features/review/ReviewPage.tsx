@@ -7,9 +7,11 @@ import { t } from "../../i18n";
 import {
   ApiError,
   scrapeApi,
+  shadowApi,
   tracksApi,
   type ScrapeProposalItem,
 } from "../../api/client";
+import { useLibrary } from "../../state/library";
 import { useReadOnly } from "../library/useReadOnly";
 import { groupHeadline } from "./groupHeadline";
 import { groupProposals } from "./groupProposals";
@@ -86,6 +88,17 @@ type ResolvedRow = {
 export function ReviewPage() {
   const qc = useQueryClient();
   const readOnly = useReadOnly();
+  // #795 裁决 C：复核页顶部那行「会改 X 条」。数据是库里已存的影子记录
+  // （批量刮削写进提案 payload 的那份 `album_shadow`），服务端只读汇总。
+  const { current: lib } = useLibrary();
+  const shadowQ = useQuery({
+    queryKey: ["shadow-report", lib.id],
+    queryFn: () => shadowApi.report(lib.id),
+    enabled: lib.id > 0,
+    retry: 0,
+    staleTime: 5 * 60_000,
+  });
+  const shadow = shadowQ.data ?? null;
   const [tab, setTab] = useState<Tab>("all");
   const [highFirst, setHighFirst] = useState(false);
   const [checked, setChecked] = useState<Set<number>>(() => new Set());
@@ -629,6 +642,23 @@ export function ReviewPage() {
     >
       {/* #486 验收 3：无视觉页标题的屏补只给读屏的 h1。 */}
       <h1 className="visually-hidden">{t("复核")}</h1>
+      {/* #795 裁决 C：影子（专辑级对齐）结论一行。库里还没有影子记录时整行不出现——
+          没有记录不等于「这库不用改」，所以不能写成 0 条。 */}
+      {shadow && shadow.groups > 0 && (
+        <div className="side-note" data-testid="review-shadow-line">
+          {t("影子（专辑级对齐）：{groups} 组 / {tracks} 首中会改 {changed} 条", {
+            groups: fmt(shadow.groups),
+            tracks: fmt(shadow.tracks),
+            changed: fmt(shadow.changed),
+          })}
+          {shadow.moved + shadow.unmatched > 0
+            ? t("（轨号错位 {moved} 首 / 源里没有对应曲目 {unmatched} 首）", {
+                moved: fmt(shadow.moved),
+                unmatched: fmt(shadow.unmatched),
+              })
+            : null}
+        </div>
+      )}
       {/* 视图 tabs：复核队列的另一种看法 */}
         <div className="viewtabs">
           <div className="tabs">

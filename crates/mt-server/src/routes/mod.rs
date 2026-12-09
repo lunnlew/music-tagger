@@ -26,6 +26,7 @@ pub(crate) mod organize;
 pub(crate) mod review;
 pub(crate) mod scan;
 pub(crate) mod scrape;
+pub(crate) mod shadow;
 pub(crate) mod static_assets;
 pub(crate) mod tracks;
 pub(crate) mod watch;
@@ -44,6 +45,11 @@ pub(crate) fn build(state: AppState) -> Router {
         .route("/api/batch/preview", post(api_batch_preview))
         .route("/api/batch/run", post(api_batch_run))
         .route("/api/libraries/{id}/gaps", get(api_library_gaps))
+        // 影子汇总（#795 裁决 C）：复核页顶部那行「会改 X 条」的只读数据源。
+        .route(
+            "/api/libraries/{id}/shadow-report",
+            get(shadow::api_library_shadow_report),
+        )
         .route(
             "/api/libraries/{id}/gaps/{kind}",
             get(api_library_gap_items),
