@@ -5,7 +5,19 @@ import { AppShell } from "../../components/AppShell";
 import { ErrorState } from "../../components/ui";
 import { t, useLang } from "../../i18n";
 import { ApiError, encodingApi, tracksApi, type EncRow } from "../../api/client";
-import { candidateText, buildFixJobs, fixOutcome, parseCandidates, receiptByRow, rowKey, runFixAll, type FixResult } from "../../lib/encodingFix";
+import {
+  candidateText,
+  buildFixJobs,
+  fixOutcome,
+  mergeReceipt,
+  parseCandidates,
+  receiptByRow,
+  retryJobs,
+  rowKey,
+  runFixAll,
+  type FixJob,
+  type FixResult,
+} from "../../lib/encodingFix";
 
 const RULES: [string, string][] = [
   ["多编码打分", "GB18030 / BIG5 / Shift-JIS / cp1252 分别解码，取最高分"],
@@ -48,6 +60,10 @@ export function EncodingPage() {
   // #931：上一轮「执行修复」的逐行回执（按 `track_id:field`）。页头只有汇总数字，
   // 用户看不出哪几条写进去了；失败的那几条混在几百行里等于看不见。
   const [receipt, setReceipt] = useState<Record<string, "ok" | "fail">>({});
+  // #935：上一轮真正提交出去的那份计划。重试只能打在**同一个计划**上 ——
+  // 重新体检后的清单已经不是同一批（修好的行从 repair 消失、歧义行的选择也可能变过），
+  // 用它重算会把「重试」变成「再写一批别的条目」。
+  const [lastRun, setLastRun] = useState<FixJob[]>([]);
   const rows = useMemo(
     () =>
       (q.data?.rows ?? []).map((r) => {
@@ -88,7 +104,16 @@ export function EncodingPage() {
     return t("已体检 {n} 首；歧义样本不会被自动修改。", lang).replace("{n}", String(q.data?.scanned ?? 0));
   }
 
-  const runFix = async () => {
+  // #935：上一轮失败、还没写成功的那几条。重试只打这些，不重发已经成功过的条目。
+  const retryable = useMemo(() => retryJobs(lastRun, receipt), [lastRun, receipt]);
+
+  /**
+   * 提交一份修复计划。
+   *
+   * `keepReceipt`：这一轮**只重试失败的条目**时为 true —— 旧回执里成功过的行这次没有结果，
+   * 整体覆盖会把它们的徽标抹掉（用户会以为那些也没写进去）。
+   */
+  const runFixPlan = async (plan: readonly FixJob[], keepReceipt: boolean) => {
     if (!live) {
       setMsg("演示数据：接上后端后会真正修复");
       return;
@@ -96,9 +121,10 @@ export function EncodingPage() {
     // #916：之前这里是 `jobs.slice(0, 100)` —— 清单写着 N 条、只提交前 100 条，
     // 剩下的静默丢掉还报「修复完成」。清单上有多少条就提交多少条，
     // 计数与总数交给 `fixOutcome` 原样写出，界面上不再出现两个互相矛盾的数字。
-    const todo = jobs;
+    const todo = plan;
     // 新的一轮开始就丢掉上一轮回执：清单可能已经变了，旧回执挂在行上会骗人。
-    setReceipt({});
+    // （重试轮例外：它只补失败的那几条，旧回执要留着。）
+    if (!keepReceipt) setReceipt({});
     if (todo.length === 0) {
       setMsg(fixOutcome({ total: 0, ok: 0, fail: 0 }).text);
       return;
@@ -126,11 +152,16 @@ export function EncodingPage() {
       (result) => results.push(result),
     );
     setBusy(false);
-    setReceipt(receiptByRow(results));
+    // 重试轮并进旧回执（成功过的行这次没提交，不能被抹掉）；全新一轮直接覆盖。
+    setReceipt((prev) => (keepReceipt ? mergeReceipt(prev, results) : receiptByRow(results)));
+    // 记住这一轮真正提交出去的计划：下一次「仅重试失败项」要打在同一个计划上（#935）。
+    setLastRun(todo.slice());
     setMsg(fixOutcome(run).text);
     await q.refetch();
     void qc.invalidateQueries({ queryKey: ["tracks"] });
   };
+
+  const runFix = () => void runFixPlan(jobs, false);
 
   return (
     <AppShell
@@ -141,14 +172,27 @@ export function EncodingPage() {
             className="btn btn-ghost"
             data-testid="encoding-rescan"
             onClick={() => {
-              // 重新体检后清单会重排，旧回执一律作废（#931）。
+              // 重新体检后清单会重排，旧回执一律作废（#931）；
+              // 上一轮的计划也随之作废，否则「仅重试失败项」会打在一份过期的清单上（#935）。
               setReceipt({});
+              setLastRun([]);
               void q.refetch();
             }}
             disabled={busy}
           >
             {t("重新体检", lang)}
           </button>
+          {/* #935：上一轮有失败条目时，只补这几条 —— 不把已经写成功的再提交一遍。 */}
+          {retryable.length > 0 && (
+            <button
+              className="btn btn-ghost"
+              data-testid="encoding-retry-failed"
+              onClick={() => void runFixPlan(retryable, true)}
+              disabled={busy || !live}
+            >
+              {t("仅重试失败项", lang)} <span className="num">{retryable.length.toLocaleString("zh-CN")}</span>
+            </button>
+          )}
           <button
             className="btn btn-danger"
             data-testid="encoding-fix"
