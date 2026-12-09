@@ -16,6 +16,7 @@ import {
   type ScoreBreakdown,
 } from "../../api/client";
 import { ScoreBreakdownTable } from "./ScoreBreakdownTable";
+import { hiddenCandidateCount, visibleCandidateIndexes } from "./candidatePicks";
 import { FIELD_LABEL } from "../library/fieldLabels";
 
 const fmtDur = (s: number) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}`;
@@ -65,6 +66,9 @@ export function MatchPage() {
   // 用户是否**显式**选过候选。后端说「不确定」时，第一个候选不再是默认答案，
   // 必须让人自己选一次，否则等于把猜测当结果写进标签。
   const [chosen, setChosen] = useState(false);
+  // #961：候选条默认只露前 4 个，剩下的用「加载更多 +N」展开——旧实现直接
+  // `slice(0, 4)`，第 5 个以后没有任何入口，选不到更合适的候选。
+  const [allCands, setAllCands] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useTransientMessage(6000);
   const pickInfo = match.data?.pick;
@@ -79,6 +83,8 @@ export function MatchPage() {
   useEffect(() => {
     setPicked(0);
     setChosen(false);
+    // 换曲目 / 重新匹配后收起候选条，否则上一轮的「已展开」会带到新候选上。
+    setAllCands(false);
   }, [trackId, match.dataUpdatedAt]);
 
   const adopt = async () => {
@@ -246,20 +252,36 @@ export function MatchPage() {
                     : "正在加载曲目…"}
               </div>
             </div>
-            <div className="cands">
-              {cands.slice(0, 4).map((c, i) => (
+            <div className="cands" data-testid="match-cands">
+              {visibleCandidateIndexes(cands.length, allCands).map((i) => {
+                const c = cands[i];
+                if (!c) return null;
+                return (
+                  <button
+                    key={`${c.release_id}-${i}`}
+                    className={`cand-pill${i === activeIdx ? " on" : ""}`}
+                    aria-pressed={i === activeIdx}
+                    title={`${c.title}${c.artist ? ` — ${c.artist}` : ""}`}
+                    onClick={() => {
+                      setPicked(i);
+                      setChosen(true);
+                    }}
+                  >
+                    <b>{c.source === "musicbrainz" ? "MB" : c.source}</b>
+                    <span>{Math.round(c.score * 100)}</span>
+                  </button>
+                );
+              })}
+              {hiddenCandidateCount(cands.length, allCands) > 0 && (
                 <button
-                  key={`${c.release_id}-${i}`}
-                  className={`cand-pill${i === activeIdx ? " on" : ""}`}
-                  onClick={() => {
-                    setPicked(i);
-                    setChosen(true);
-                  }}
+                  type="button"
+                  className="cand-pill cand-more"
+                  data-testid="match-cands-more"
+                  onClick={() => setAllCands(true)}
                 >
-                  <b>{c.source === "musicbrainz" ? "MB" : c.source}</b>
-                  <span>{Math.round(c.score * 100)}</span>
+                  <b>{t("更多 {n} 个候选", { n: hiddenCandidateCount(cands.length, allCands) }, lang)}</b>
                 </button>
-              ))}
+              )}
             </div>
           </div>
 
