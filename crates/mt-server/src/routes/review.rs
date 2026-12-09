@@ -646,6 +646,20 @@ pub(crate) async fn api_automation_manual_check(State(st): State<AppState>) -> R
     }
 }
 
+/// 人工「立即熔断」：不用等抽检精度跌破阈值，也不用把级别降到 L1。
+///
+/// 与 `manual-check`（恢复）互为对偶：#1 §10/§14 要求两个写入口都在，但
+/// `automation::force_suspend` 之前只有库函数与单测，**路由表里没有它** ——
+/// 用户在界面上没有任何「现在立刻停止自动写入」的入口，只能等阈值自己跌破
+/// 或者把级别降到 L1（而 L1 仍然会补空字段）。
+pub(crate) async fn api_automation_force_suspend(State(st): State<AppState>) -> Response {
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+    match automation::force_suspend(&conn) {
+        Ok(snap) => Json(serde_json::json!({ "ok": true, "state": snap })).into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub(crate) struct ExportReq {
     pub(crate) format: String,

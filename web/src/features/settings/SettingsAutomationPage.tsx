@@ -39,6 +39,23 @@ export function SettingsAutomationPage() {
   });
   const [judging, setJudging] = useState<number | null>(null);
   const [auditMsg, setAuditMsg] = useState<string | null>(null);
+  // #941：人工「立即熔断」。与「确认恢复资格」互为对偶——不等抽检失准，
+  // 点一下就停自动写入（`POST /api/automation/force-suspend`）。
+  const [tripping, setTripping] = useState(false);
+  const [tripMsg, setTripMsg] = useState<string | null>(null);
+  const trip = async () => {
+    setTripping(true);
+    setTripMsg(null);
+    try {
+      await automationApi.forceSuspend();
+      void st.refetch();
+      void audit.refetch();
+    } catch {
+      setTripMsg(t("熔断失败：后端不可达", lang));
+    } finally {
+      setTripping(false);
+    }
+  };
   const judge = async (trackId: number, correct: boolean) => {
     setJudging(trackId);
     setAuditMsg(null);
@@ -196,6 +213,22 @@ export function SettingsAutomationPage() {
             </button>
           </div>
           <span className="val">{t("熔断后要靠它才能恢复", lang)}</span>
+        </div>
+        <div className="row">
+          <span className="label">{t("立即熔断", lang)}</span>
+          <div className="ctl">
+            <button
+              className="btn btn-ghost"
+              data-testid="auto-force-suspend"
+              disabled={tripping || st.data?.state === "Suspended"}
+              onClick={() => void trip()}
+            >
+              {tripping ? t("处理中…", lang) : t("立即熔断", lang)}
+            </button>
+          </div>
+          <span className="val">
+            {tripMsg ?? t("立刻暂停自动写入（不用等抽检失准），恢复仍需人工确认", lang)}
+          </span>
         </div>
         <div className="row">
           <span className="label">{t("当前状态")}</span>
