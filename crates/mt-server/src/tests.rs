@@ -819,6 +819,123 @@ async fn proposals_are_ordered_by_risk() {
     let _ = std::fs::remove_dir_all(d);
 }
 
+/// #988：`?group_by=album` 把扁平 `items` 按 `album_key` 聚合成 `groups`。
+///
+/// 断言走**查询串**（`/api/scrape/proposals?group_by=album`）而不是直接构造
+/// `ProposalsQuery`：base 上参数被忽略、`groups` 缺失即红——只有参数真正被
+/// 解析、聚合真正发生，这条用例才绿。两组各带已知 risk，`count` / `max_risk`
+/// 按组内行聚合；不带参数时响应**没有** `groups` 键（向后兼容）。
+#[tokio::test]
+async fn proposals_group_by_album_aggregates_flat_rows() {
+    let _cfg_guard = PROPOSALS_QUEUE_MAX_LOCK.lock().await;
+    let d = tmp("proposals-group-by-album");
+    let app = crate::routes::build(state(&d, Auth::new(Some("t".into()), None, false)));
+    {
+        let conn = mt_db::open_migrated(d.join("t.db")).unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir, created_at) VALUES (1, 'L', '/m', 0)",
+            [],
+        )
+        .unwrap();
+        // 1/2 号同一张专辑（叶惠美），3 号另一张专辑（七里香）。
+        // risk 显式播种：`ensure_review_risk` 只回填 NULL，已给的列保留原值，
+        // 这样 `max_risk` 断言不受 `review_risk` 公式影响。
+        let seeded = [
+            (1i64, "t1.flac", "晴天", "叶惠美", 0.6f64),
+            (2i64, "t2.flac", "以父之名", "叶惠美", 0.4),
+            (3i64, "t3.flac", "七里香", "七里香", 0.5),
+        ];
+        for (id, rel, title, album, risk) in seeded {
+            conn.execute(
+                "INSERT INTO track (id, library_id, rel_path, path_key, file_size, mtime,
+                                    duration_sec, last_seen_at)
+                 VALUES (?1, 1, ?2, ?2, 10, 1, 100, 1)",
+                params![id, rel],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO tag (track_id, title, artist, album_artist, album)
+                 VALUES (?1, ?2, '周杰伦', '周杰伦', ?3)",
+                params![id, title, album],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO scrape_proposal (track_id, status, score, payload, risk, updated_at)
+                 VALUES (?1, 'pending', 0.9, ?2, ?3, 0)",
+                params![
+                    id,
+                    r#"{"ok":true,"proposals":[{"field":"title","from":null,"to":"晴天"}]}"#,
+                    risk
+                ],
+            )
+            .unwrap();
+        }
+    }
+
+    let res = app
+        .clone()
+        .oneshot(
+            HttpRequest::get("/api/scrape/proposals?group_by=album")
+                .header("authorization", "Bearer t")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body: serde_json::Value = serde_json::from_str(&body_json(res).await).unwrap();
+    let items = body["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3, "items 仍照常返回：{body:?}");
+    let groups = body["groups"]
+        .as_array()
+        .unwrap_or_else(|| panic!("group_by=album 必须有 groups 键：{body:?}"));
+    assert_eq!(groups.len(), 2, "两张专辑应聚成两组：{groups:?}");
+    let album_group = |album: &str| {
+        groups
+            .iter()
+            .find(|g| g["album"] == album)
+            .unwrap_or_else(|| panic!("缺专辑组 {album}: {groups:?}"))
+    };
+    // 叶惠美：1/2 号同组，count=2，max_risk=组内最高（0.6）。
+    let g1 = album_group("叶惠美");
+    assert_eq!(g1["count"], 2, "叶惠美应计 2 首：{g1:?}");
+    assert_eq!(g1["album_artist"], "周杰伦");
+    assert!(
+        (g1["max_risk"].as_f64().unwrap() - 0.6).abs() < 1e-9,
+        "{g1:?}"
+    );
+    // 七里香：3 号单独一组，count=1，max_risk=0.5。
+    let g2 = album_group("七里香");
+    assert_eq!(g2["count"], 1, "七里香应计 1 首：{g2:?}");
+    assert!(
+        (g2["max_risk"].as_f64().unwrap() - 0.5).abs() < 1e-9,
+        "{g2:?}"
+    );
+    // 不带参数：响应不含 groups 键（向后兼容，前端按「键存在」判断是否分组）。
+    let res2 = app
+        .oneshot(
+            HttpRequest::get("/api/scrape/proposals")
+                .header("authorization", "Bearer t")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body2: serde_json::Value = serde_json::from_str(&body_json(res2).await).unwrap();
+    assert!(
+        body2.get("groups").is_none(),
+        "不带 group_by 时响应不应有 groups 键：{body2:?}"
+    );
+    assert_eq!(body2["items"].as_array().unwrap().len(), 3);
+    // 不带 group_by 时响应与 base 逐键一致：base 的 items 没有 `album_artist`，
+    // 该键只在 group_by=album 时注入（issue 验收「行为不变」）。
+    assert!(
+        body2["items"][0].get("album_artist").is_none(),
+        "不带 group_by 时 items 不应多出 album_artist：{body2:?}"
+    );
+    let _ = std::fs::remove_dir_all(d);
+}
+
 /// #10 AC1/AC3：`automation/state` 要带回分源/分档明细，
 /// 设置页才能展示「哪个源、哪一档在失准」，而不是只有一个全局数字。
 #[tokio::test]

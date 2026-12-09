@@ -974,6 +974,10 @@ pub(crate) struct ProposalsQuery {
     offset: Option<i64>,
     /// 只看某首（详情面板/单曲页用，省得拉全量再本地找）
     track_id: Option<i64>,
+    /// `group_by=album`：把已构建的扁平 `items` 按 `album_key` 聚合成 `groups`
+    /// （每组 `{album, album_artist, count, max_risk}`），供界面「一次决策处理
+    /// 同一张专辑的 N 首」使用。其余取值与不加该参数时行为完全一致（#988）。
+    group_by: Option<String>,
 }
 
 /// 复核条目的「跳过原因」。
@@ -1248,6 +1252,10 @@ pub(crate) async fn api_scrape_proposals(
         })
         .and_then(|it| it.collect::<Result<Vec<_>, _>>())
         .unwrap_or_default();
+    // #988：只在 `group_by=album` 时才给每行注入 `album_artist`，保证**不加参数时
+    // 响应与 base 逐键一致**（base 的 items 没有 `album_artist`）——组标签需要它，
+    // 但不能让 no-group_by 响应凭空多一个键（issue 验收「行为不变」）。
+    let group_by_album = q.group_by.as_deref() == Some("album");
     let mut items = Vec::new();
     for (track_id, score, payload, stored_risk, updated_at, title, artist, album, album_artist) in
         rows
@@ -1285,7 +1293,7 @@ pub(crate) async fn api_scrape_proposals(
         // 跳过原因统一由 reason_of 判定：只有 origin=automation 的字段级 reason
         // 才是 gate 码，其余回退到顶层来源标签。
         let reason = reason_of(&payload_json, &props);
-        items.push(serde_json::json!({
+        let mut item = serde_json::json!({
             "track_id": track_id,
             "score": score,
             "risk": risk,
@@ -1310,20 +1318,80 @@ pub(crate) async fn api_scrape_proposals(
             // 这里只透传，不在服务端重算——界面据此回答「那一维到底有多像」。
             // 旧记录没有这个键 → null，界面退回「有/没有可比信息」，不凭空造数字。
             "field_confidence": signal("field_confidence"),
-        }));
+        });
+        // #988：仅分组时导出 album_artist（与 album_key 同口径的 COALESCE 结果），
+        // 供组标签使用；不加 group_by 时响应保持与 base 逐键一致。
+        if group_by_album {
+            item["album_artist"] = serde_json::Value::from(album_artist);
+        }
+        items.push(item);
     }
     // 分页已由 SQL 按 `risk DESC` 完成——这里不再排序/切片，
     // 否则只能得到「取到的这一页内部」排序，回到 #343 之前的窗口内排序。
     // total 用真实待确认数（原来返回 items.len()，和侧栏显示的数字对不上）
     let has_more = (offset + items.len() as i64) < total;
-    Json(serde_json::json!({
+    // #988：`group_by=album` 时按 album_key 聚合；其余取值与不加参数行为完全一致
+    // （响应**不含** `groups` 键，前端可据「键是否存在」判断是否分组）。
+    let groups = (q.group_by.as_deref() == Some("album")).then(|| group_proposals_by_album(&items));
+    let mut body = serde_json::json!({
         "items": items,
         "total": total,
         "limit": limit,
         "offset": offset,
         "has_more": has_more,
-    }))
-    .into_response()
+    });
+    if let Some(g) = groups {
+        body["groups"] = serde_json::Value::Array(g);
+    }
+    Json(body).into_response()
+}
+
+/// #988：把扁平 `items` 按 `album_key` 聚合成组。
+///
+/// 每组 `{album, album_artist, count, max_risk}`：`count` = 该专辑待确认曲目数，
+/// `max_risk` = 组内最高风险（界面按组内最危险的一条决定处理优先级）。
+/// 空 album（`album_key` 为 null）归一组，键用 `""`，`album`/`album_artist` 取
+/// 第一行现值（组内通常一致；不一致时以第一条为准，不做启发式合并）。
+/// 顺序按 `items` 首次出现的顺序（items 已按 `risk DESC` 排序），组间不再重排。
+fn group_proposals_by_album(items: &[serde_json::Value]) -> Vec<serde_json::Value> {
+    let mut groups: Vec<serde_json::Value> = Vec::new();
+    let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for item in items {
+        let key = item
+            .get("album_key")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let risk = item.get("risk").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let album = item
+            .get("current")
+            .and_then(|c| c.get("album"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let album_artist = item
+            .get("album_artist")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        if let Some(&idx) = index.get(&key) {
+            let g = &mut groups[idx];
+            g["count"] = serde_json::Value::from(g["count"].as_i64().unwrap_or(0) + 1);
+            let cur_max = g["max_risk"].as_f64().unwrap_or(0.0);
+            if risk > cur_max {
+                g["max_risk"] = serde_json::Value::from(risk);
+            }
+        } else {
+            index.insert(key.clone(), groups.len());
+            groups.push(serde_json::json!({
+                "album": album,
+                "album_artist": album_artist,
+                "count": 1,
+                "max_risk": risk,
+            }));
+        }
+    }
+    groups
 }
 
 /// 已处理的建议（复核页「已处理」页签）。
@@ -5974,6 +6042,7 @@ mod tests {
                 limit: Some(50),
                 offset: None,
                 track_id: Some(1),
+                group_by: None,
             }),
         )
         .await;
@@ -8033,6 +8102,7 @@ mod tests {
                     limit: Some(50),
                     offset: None,
                     track_id: None,
+                    group_by: None,
                 }),
             )
             .await;
@@ -8233,6 +8303,7 @@ mod tests {
                 limit: Some(50),
                 offset: None,
                 track_id: None,
+                group_by: None,
             }),
         )
         .await;
@@ -8320,6 +8391,7 @@ mod tests {
                 limit: Some(50),
                 offset: None,
                 track_id: None,
+                group_by: None,
             }),
         )
         .await;
