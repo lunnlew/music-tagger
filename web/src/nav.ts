@@ -46,13 +46,26 @@ export const WORKBENCH_GROUPS: NavGroup[] = [
   },
 ];
 
+/**
+ * 顶栏「工作台」按钮上那颗**当前页名**（`pageNameOf()`），以及「最近访问」芯片的文案。
+ *
+ * 这是一份手写清单，漏一条那一页就退回兜底的「工作台」——同一个 bug 在
+ * `lib/titleForPath.ts`（`document.title` 用）上已经发生过一次（`/gaps`、`/logs`、
+ * `/settings-tuning` 就是这么漏掉的）。所以这里也钉了一条守卫：
+ * `scripts/nav-page-names.test.mjs` 按 `routes.tsx` **逐条**核对每个 `status: "page"`
+ * 的路由都有条目（只有 `/login` 豁免，它不渲染应用外壳、没有顶栏）。
+ * 新增页面路由要同时在这里补一行，否则用例直接红。
+ *
+ * #981 补齐的正是漏掉的四条：`/review`、`/gaps`、`/duplicates`、`/settings-tuning`。
+ */
 export const PAGE_NAME: Record<string, string> = {
   "/library": "曲库", "/match": "匹配", "/track": "单曲",
-  "/history": "历史", "/encoding": "编码", "/organize": "整理", 
+  "/history": "历史", "/encoding": "编码", "/organize": "整理",
+  "/review": "复核", "/gaps": "缺口", "/duplicates": "重复文件",
   "/import": "导入", "/export": "导出", "/jobs": "任务", "/logs": "日志",
   "/trash": "回收", "/onboarding": "建库", "/settings": "设置",
   "/settings-library": "库设置", "/settings-automation": "自动化", "/settings-sources": "数据源",
-  "/plugins": "插件",
+  "/settings-tuning": "调优设置", "/plugins": "插件",
 };
 
 export function pageNameOf(pathname: string) {
