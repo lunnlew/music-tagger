@@ -1,8 +1,8 @@
 import { scrapeApi } from "../../api/client";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearchParams, Link } from "react-router-dom";
-import { ApiError, albumsApi, artistsApi, countsApi, foldersApi, coverApi, jobsApi, libraryCountsView, scanApi, tracksApi, waitJob } from "../../api/client";
+import { ApiError, albumsApi, artistsApi, countsApi, foldersApi, coverApi, jobsApi, libraryCountsView, locksApi, scanApi, tracksApi, waitJob } from "../../api/client";
 import type { MockTrack } from "./mockTracks";
 import { OfflineBanner } from "../../components/OfflineBanner";
 import { ErrorState, Menu, MenuItem } from "../../components/ui";
@@ -16,6 +16,7 @@ import { BrowseView, browseCopy } from "./BrowseView";
 import type { BrowseData, BrowseKind } from "./BrowseView";
 import { tracksEmptyCopy, type SmartFilter } from "./Sidebar";
 import { TrackTable } from "./TrackTable";
+import { libraryIsLocked, lockedTrackIds } from "./lockMarks";
 import { QueueBar } from "./QueueBar";
 import { BatchBar } from "./BatchBar";
 import { LocksDrawer } from "./LocksDrawer";
@@ -177,6 +178,21 @@ export function LibraryPage() {
     enabled: view === "artists" && current.id > 0,
     retry: 0,
   });
+
+  // #971：库页列表的「已锁定」标识。
+  // 查询键与锁管理台（`LocksDrawer`）一致 ⇒ 共享同一次响应，抽屉里的数字与
+  // 行上的徽标不会各说一套。锁的增删由抽屉 invalidate 该键，列表跟着更新。
+  const locksQ = useQuery({
+    queryKey: ["locks", current.id > 0 ? current.id : "all"],
+    queryFn: () => locksApi.list(current.id > 0 ? current.id : undefined),
+    enabled: current.id > 0,
+    retry: 0,
+    staleTime: 20_000,
+  });
+  const lockItems = useMemo(() => locksQ.data?.items ?? [], [locksQ.data]);
+  const lockedIds = useMemo(() => lockedTrackIds(lockItems), [lockItems]);
+  // 库级锁整库生效：列表每一行都要标（dir / album 锁不在行上标，理由见 lockMarks.ts）
+  const libraryLocked = useMemo(() => libraryIsLocked(lockItems, current.id), [lockItems, current.id]);
 
   // 浏览三视图的数据源集中在这一张表：加一种视角只改这里。
   // （原先 items / total 是两组嵌套三元分派，每加一种视角要改两处。）
@@ -978,6 +994,8 @@ export function LibraryPage() {
             sortKey={sortKey}
             sortDir={sortDir}
             onSort={onSort}
+            lockedIds={lockedIds}
+            libraryLocked={libraryLocked}
             onOpen={live ? (id) => navigate(`/track/${id}`, { state: { from: "/library" } }) : undefined}
           />
           <BatchBar selected={[...selected]} onClear={() => setSelected(new Set())} />
