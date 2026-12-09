@@ -3,6 +3,7 @@ import { useLibrary } from "../../state/library";
 import { AppShell } from "../../components/AppShell";
 import { t, useLang } from "../../i18n";
 import { exportApi } from "../../api/client";
+import { fieldSelectionApplies } from "./exportFieldScope";
 
 const FMTS: [string, string, string][] = [
   ["CSV", "CSV", "给人看的表格、Excel 编辑（有损：多值合并）"],
@@ -71,6 +72,8 @@ export function ExportPage() {
   const picked = fields.filter(([, on]) => on).length;
   // #901：一行都没勾时不下发一个必然 400 的请求，直接把按钮禁掉。
   const noCsvColumn = fmt === "CSV" && picked === 0;
+  // #957 / R78：列勾选只对 CSV 生效；JSON / M3U8 / .mtlib 恒导出各自全集。
+  const applies = fieldSelectionApplies(fmt);
 
   return (
     <AppShell
@@ -78,7 +81,11 @@ export function ExportPage() {
         <>
           <span>{t("导出不会修改任何音乐文件", lang)}</span>
           <span className="sep" />
-          <span>{t("导出 {cols} 列 × {rows} 行", { cols: picked, rows: total.toLocaleString() }, lang)}</span>
+          <span>
+            {applies
+              ? t("导出 {cols} 列 × {rows} 行", { cols: picked, rows: total.toLocaleString() }, lang)
+              : t("导出全部字段 × {rows} 行", { rows: total.toLocaleString() }, lang)}
+          </span>
         </>
       }
     >
@@ -167,7 +174,14 @@ export function ExportPage() {
             <div className="ph2">
               <span className="pt">{t("导出字段", lang)}</span>
               <span className="pm num" data-testid="export-picked">
-                {t("已选 {n} / {m}", { n: picked, m: fields.length }, lang)} · {t("只对 CSV / JSON 生效", lang)}
+                {applies ? (
+                  <>
+                    {t("已选 {n} / {m}", { n: picked, m: fields.length }, lang)} ·{" "}
+                    {t("只对 CSV 生效", lang)}
+                  </>
+                ) : (
+                  t("当前格式导出全部字段（列勾选只影响 CSV）", lang)
+                )}
               </span>
             </div>
             <div style={{ display: "flex", flexWrap: "wrap", gap: "var(--s2)" }}>
@@ -177,6 +191,8 @@ export function ExportPage() {
                   type="button"
                   data-testid={`export-field-${f}`}
                   className={`chip${on ? " active" : " off"}`}
+                  disabled={!applies}
+                  title={!applies ? t("当前格式导出全部字段（列勾选只影响 CSV）", lang) : undefined}
                   onClick={() => setFields((prev) => prev.map((x, j) => (j === i ? [x[0], !x[1]] as [string, boolean] : x)))}
                 >
                   {f} {on ? "✓" : ""}
@@ -192,11 +208,6 @@ export function ExportPage() {
               <div className="srow">
                 <span className="sk">{t("当前库全部", lang)}</span>
                 <span className="sv num">{total.toLocaleString()}</span>
-              </div>
-              <div className="srow">
-                <span className="sk">{t("当前筛选结果", lang)}</span>
-                {/* TODO(V2): 曲库筛选状态没有全局上下文，先显示「—」；接上后填真实计数 */}
-                <span className="sv num muted">—</span>
               </div>
             </div>
             <div className="rail-title">{t("汇总", lang)}</div>
