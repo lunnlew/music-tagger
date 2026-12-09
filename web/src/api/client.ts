@@ -4,6 +4,7 @@
  */
 
 import type { CandidateScoreBreakdownDto } from "./types.gen";
+import { parseCandidates, type EncCandidate } from "../lib/encodingFix";
 
 declare global {
   interface Window {
@@ -919,15 +920,34 @@ export interface EncRow {
   current: string;
   proposed: string | null;
   status: string;
-  candidates: string[];
+  /** 歧义行的候选解释（`{编码, 文本}`）。后端在 wire 上是 `"<编码>: <文本>"` 字符串，#912 归一。 */
+  candidates: EncCandidate[];
 }
 
+/** wire 上的原始行：候选还是字符串数组（老服务端可能连这个字段都没有）。 */
+type RawEncRow = Omit<EncRow, "candidates"> & { candidates?: unknown };
+
 export const encodingApi = {
-  scan: (limit = 2000) =>
-    api<{ rows: EncRow[]; scanned: number; repair: number; ambiguous: number }>("/api/encoding/scan", {
-      method: "POST",
-      body: JSON.stringify({ limit }),
-    }),
+  /**
+   * 编码体检。
+   *
+   * 候选由后端 `crates/mt-server/src/encoding_scan.rs` 按 `"<编码>: <文本>"` 拼出来；
+   * 归一成 `{encoding, text}` 在客户端做，因为界面既要显示「在纠结哪两种编码」，
+   * 又要在用户选中后知道该写什么文本（#912）。归一逻辑本身在 `lib/encodingFix.ts`。
+   */
+  scan: async (limit = 2000) => {
+    const res = await api<{ rows: RawEncRow[]; scanned: number; repair: number; ambiguous: number }>(
+      "/api/encoding/scan",
+      {
+        method: "POST",
+        body: JSON.stringify({ limit }),
+      },
+    );
+    return {
+      ...res,
+      rows: res.rows.map((row) => ({ ...row, candidates: parseCandidates(row.candidates) })),
+    };
+  },
 };
 
 export interface LockRow {
