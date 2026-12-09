@@ -18,6 +18,8 @@ export const EN: Record<string, string> = {
   "缺专辑艺术家": "Missing album artist",
   "缺年份": "Missing year",
   "缺流派": "Missing genre",
+  "缺曲序": "Missing track number",
+  "缺时长": "Missing duration",
   "没有标签": "No tags",
   "文件已失（库里有、磁盘没有）": "File gone (in library, not on disk)",
   "未入库文件（磁盘有、库里没有）": "Not in library (on disk, not in library)",

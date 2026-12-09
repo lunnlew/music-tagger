@@ -13,6 +13,8 @@ type Kind =
   | "no_album_artist"
   | "no_year"
   | "no_genre"
+  | "no_track_no"
+  | "no_duration"
   | "no_tags"
   | "orphan_track"
   | "orphan_file";
@@ -57,6 +59,8 @@ export function GapsPage() {
     no_album_artist: t("缺专辑艺术家", lang),
     no_year: t("缺年份", lang),
     no_genre: t("缺流派", lang),
+    no_track_no: t("缺曲序", lang),
+    no_duration: t("缺时长", lang),
     no_tags: t("没有标签", lang),
     orphan_track: t("文件已失（库里有、磁盘没有）", lang),
     orphan_file: t("未入库文件（磁盘有、库里没有）", lang),

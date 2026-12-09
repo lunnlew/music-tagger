@@ -1048,6 +1048,8 @@ export type GapKind =
   | "no_album_artist"
   | "no_year"
   | "no_genre"
+  | "no_track_no"
+  | "no_duration"
   | "no_tags"
   | "orphan_track"
   | "orphan_file";
