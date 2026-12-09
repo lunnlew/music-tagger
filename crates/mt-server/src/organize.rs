@@ -1368,14 +1368,21 @@ mod tests {
         assert_eq!(skip_rows.len(), 1);
         assert_eq!(skip_rows[0].status, "skip-exists");
         let skip_rep = apply_organize(&e.conn, &e.dir.join("data"), &skip_rows).unwrap();
-        assert_eq!((skip_rep.moved, skip_rep.failed, skip_rep.skipped), (0, 0, 1));
+        assert_eq!(
+            (skip_rep.moved, skip_rep.failed, skip_rep.skipped),
+            (0, 0, 1)
+        );
         assert_eq!(std::fs::read(&target).unwrap(), b"occupied");
 
         // keep-both：预演把冲突行标成 keep-both（待唯一化），不再是 skip-exists。
-        let rows = plan_organize_with_strategy(&e.conn, DEFAULT_TEMPLATE, OrganizeStrategy::KeepBoth)
-            .unwrap();
+        let rows =
+            plan_organize_with_strategy(&e.conn, DEFAULT_TEMPLATE, OrganizeStrategy::KeepBoth)
+                .unwrap();
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].status, "keep-both", "keep-both 不应再输出 skip-exists");
+        assert_eq!(
+            rows[0].status, "keep-both",
+            "keep-both 不应再输出 skip-exists"
+        );
 
         let rep = apply_organize_with_strategy(
             &e.conn,
@@ -1395,7 +1402,10 @@ mod tests {
         // 逐行结果反映实际唯一化路径
         assert_eq!(rep.rows.len(), 1);
         assert_eq!(rep.rows[0].status, "moved");
-        assert_eq!(rep.rows[0].new_rel, "周杰伦/2003 - 叶惠美/01-01 晴天 (2).flac");
+        assert_eq!(
+            rep.rows[0].new_rel,
+            "周杰伦/2003 - 叶惠美/01-01 晴天 (2).flac"
+        );
         // DB 记的是唯一化后的实际路径
         let rel: String = e
             .conn
@@ -1424,7 +1434,6 @@ mod tests {
         }
         let t1 = seed_track(&e.conn, "a.flac", "晴天", "周杰伦", "叶惠美", 2003);
         let t2 = seed_track(&e.conn, "b.flac", "晴天", "周杰伦", "叶惠美", 2003);
-        let target = "周杰伦/2003 - 叶惠美/01-01 晴天.flac";
 
         let rows =
             plan_organize_with_strategy(&e.conn, DEFAULT_TEMPLATE, OrganizeStrategy::KeepBoth)
@@ -1444,7 +1453,10 @@ mod tests {
         .unwrap();
         assert_eq!(rep.moved, 2, "两首都应移动: {:?}", rep.failures);
         let target_dir = e.dir.join("root/周杰伦/2003 - 叶惠美");
-        assert!(target_dir.join("01-01 晴天.flac").exists(), "第一首落原目标");
+        assert!(
+            target_dir.join("01-01 晴天.flac").exists(),
+            "第一首落原目标"
+        );
         assert!(
             target_dir.join("01-01 晴天 (2).flac").exists(),
             "第二首唯一化，不覆盖第一首"
