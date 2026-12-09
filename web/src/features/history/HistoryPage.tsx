@@ -7,6 +7,7 @@ import { ErrorState } from "../../components/ui";
 import { t, useLang } from "../../i18n";
 import { ApiError, api, tracksApi, type TrackTagsDto, type VersionDto } from "../../api/client";
 import { timelineOrigin, versionOrigin } from "./versionOrigin";
+import { timelineChangeSummary } from "./timelineChanged";
 import {
   HISTORY_PAGE_SIZE,
   appendTimelinePage,
@@ -49,6 +50,10 @@ interface TimelineRow {
   /** 写入来源码（scrape / batch / revert:N …）；老数据为 null。 */
   actor: string | null;
   reason: string | null;
+  /** 相对同一曲目上一版变化的字段 key（#984）；老后端不返回时为 undefined。 */
+  changed?: string[];
+  /** 该曲目没有更早的版本（首版，#984）；老后端不返回时为 undefined。 */
+  baseline?: boolean;
 }
 
 /** 写入来源 → pill（见 `versionOrigin.ts`：映射与兜底词都在那里，可单独断言）。 */
@@ -450,6 +455,8 @@ export function HistoryPage() {
                 {timelineRows.map((r) => {
                   // 来源码在 `reason` 里；`actor` 只会是 user/policy/import（见 timelineOrigin）。
                   const pill = timelineOrigin(r.actor, r.reason, (k, vars) => t(k, vars, lang));
+                  // #984：这次写入改了哪些字段（首版 / 无变化 / 改动 N 项）。
+                  const change = timelineChangeSummary(r.changed, r.baseline, (k, vars) => t(k, vars, lang));
                   return (
                     <button
                       key={r.version_id}
@@ -465,6 +472,9 @@ export function HistoryPage() {
                       <div className="vsub truncate">
                         {r.title ?? `#${r.track_id}`}
                         {r.artist ? ` · ${r.artist}` : ""}
+                      </div>
+                      <div className="vsub truncate muted" data-testid={`history-timeline-change-${r.version_id}`}>
+                        {change.text}
                       </div>
                       <div className="vacts">
                         <span className="link">{t("查看版本链 →", lang)}</span>
