@@ -65,3 +65,31 @@ export function versionOrigin(
   if (hit === undefined) return { text: t("其他来源"), tone: "pill-none" };
   return { text: t(hit[0]), tone: hit[1] };
 }
+
+/** 全库时间线的缺省写入码：没有任何动作来源时 `commit_log.reason` 写它（`patches.rs`）。 */
+const DEFAULT_WRITE_REASON = "api-patch";
+
+/**
+ * 全库写入时间线一行 → 来源徽标（`GET /api/versions`）。
+ *
+ * 为什么需要这一层：那个接口的 `actor` 只回答「谁确认的」——
+ * `source_of()` 只会给 `user` / `policy` / `import`（`patches.rs`），
+ * **不是**动作来源；真实的动作来源在 `reason` 里（`match` / `batch` / `revert:42` …）。
+ * 早先页面把 `actor` 当来源码喂给 `versionOrigin()`，映射表里没有 `user` / `policy`
+ * ⇒ 每一行都落到兜底词「其他来源」，用户看不出这条是点哪个按钮来的。
+ *
+ * 兜底顺序：`reason` 认得出就用它；`reason` 为空或缺省码时按 `actor` 判
+ * （`import` ⇒ 导入，其余 ⇒ 手动编辑）；认不出的来源码仍是「其他来源」，不冒充手动编辑。
+ */
+export function timelineOrigin(
+  actor: string | null | undefined,
+  reason: string | null | undefined,
+  t: Translate,
+): VersionOrigin {
+  const code = (reason ?? "").trim();
+  if (code !== "" && code !== DEFAULT_WRITE_REASON) return versionOrigin(code, t);
+  if (actor === "import") return versionOrigin("import", t);
+  // 老数据没有 commit 行（actor/reason 都是 null），或这次写入没带动作来源：
+  // 都当「界面上手工改字段」—— 与单曲版本链同一口径。
+  return versionOrigin(null, t);
+}

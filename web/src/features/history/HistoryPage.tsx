@@ -5,7 +5,7 @@ import { AppShell } from "../../components/AppShell";
 import { ErrorState } from "../../components/ui";
 import { t, useLang } from "../../i18n";
 import { ApiError, api, tracksApi, type TrackTagsDto, type VersionDto } from "../../api/client";
-import { versionOrigin } from "./versionOrigin";
+import { timelineOrigin, versionOrigin } from "./versionOrigin";
 import {
   HISTORY_PAGE_SIZE,
   appendTimelinePage,
@@ -447,7 +447,8 @@ export function HistoryPage() {
               <aside className="vlist" data-testid="history-timeline">
                 <div className="rail-title">{t("全库最近写入", lang)}</div>
                 {timelineRows.map((r) => {
-                  const pill = versionOrigin(r.actor, (k, vars) => t(k, vars, lang));
+                  // 来源码在 `reason` 里；`actor` 只会是 user/policy/import（见 timelineOrigin）。
+                  const pill = timelineOrigin(r.actor, r.reason, (k, vars) => t(k, vars, lang));
                   return (
                     <button
                       key={r.version_id}
