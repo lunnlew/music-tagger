@@ -13,6 +13,7 @@ import {
   planUsesPagedNote,
   planVisibleRows,
 } from "./planPaging";
+import { columnSamples } from "./columnSamples";
 
 /** CSV 列名 → 曲库字段的自动识别表（与后端 plan_import 的字段名一致）。 */
 const ALIASES: Record<string, string> = {
@@ -141,10 +142,8 @@ export function ImportPage() {
     return g;
   }, [header]);
 
-  const sample = useMemo(() => {
-    const first = parsed[0] ?? [];
-    return header.map((_, i) => first[i] ?? "");
-  }, [header, parsed]);
+  // #954：样例值取整列第一个非空值，不再只看第一行（第一行空会让用户误以为映射错列）。
+  const sample = useMemo(() => columnSamples(header, parsed), [header, parsed]);
 
   const colOf = (target: string) => header.find((h) => (map[h] ?? guess[h]) === target) ?? null;
   const valueOf = (vals: string[], target: string) => {
