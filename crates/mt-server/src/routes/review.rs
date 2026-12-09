@@ -649,4 +649,9 @@ pub(crate) async fn api_automation_manual_check(State(st): State<AppState>) -> R
 #[derive(Debug, Deserialize)]
 pub(crate) struct ExportReq {
     pub(crate) format: String,
+    /// #901：导出页的列勾选以前是纯摆设（后端恒用 CSV_FIELDS）。
+    /// 缺省 / 空数组 ⇒ 全部列（老调用方不受影响）；每项必须是 `io::CSV_FIELDS` 的键，
+    /// 未知键由路由层转 400；列序按 `CSV_FIELDS` 归一，不按请求顺序。
+    #[serde(default)]
+    pub(crate) fields: Option<Vec<String>>,
 }

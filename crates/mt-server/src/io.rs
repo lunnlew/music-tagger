@@ -138,6 +138,27 @@ fn track_row(conn: &Connection) -> rusqlite::Result<Vec<Vec<String>>> {
     Ok(rows)
 }
 
+/// #901：把「用户勾选的导出列」归一成真正要写进 CSV 的那一列。
+///
+/// 规则（写进 #901 正文）：
+/// - 缺省 / 空数组 ⇒ 全部列（老调用方不受影响，导出结果与以前逐字节一致）；
+/// - 每项必须是 `CSV_FIELDS` 里的键，否则 `Err(<未知键>)`，由路由层转 400；
+/// - **输出顺序按 `CSV_FIELDS` 归一**，不按请求顺序 —— 勾选顺序不该改变列序；
+///   同一列勾两次也只出现一次（按 `CSV_FIELDS` 过滤一次就自然去重）。
+pub fn resolve_csv_fields(requested: &[String]) -> Result<Vec<&'static str>, String> {
+    if requested.is_empty() {
+        return Ok(CSV_FIELDS.to_vec());
+    }
+    if let Some(bad) = requested.iter().find(|f| !CSV_FIELDS.contains(&f.as_str())) {
+        return Err(bad.clone());
+    }
+    Ok(CSV_FIELDS
+        .iter()
+        .copied()
+        .filter(|f| requested.iter().any(|r| r == f))
+        .collect())
+}
+
 /// BOM + 列头 + 数据行（只导出选定字段）。
 pub fn export_csv(conn: &Connection, fields: &[&str]) -> rusqlite::Result<String> {
     let rows = track_row(conn)?;
@@ -717,6 +738,32 @@ mod tests {
     fn csv_line_quotes_when_needed() {
         let row = vec!["a,b".to_string(), "c\"d".to_string(), "e".to_string()];
         assert_eq!(csv_line(&row), "\"a,b\",\"c\"\"d\",e");
+    }
+
+    /// #901：勾选列归一。空 ⇒ 全集；乱序 ⇒ 按 CSV_FIELDS；重复勾 ⇒ 只出现一次。
+    #[test]
+    fn resolve_csv_fields_normalizes_selection() {
+        assert_eq!(
+            resolve_csv_fields(&[]).unwrap(),
+            CSV_FIELDS.to_vec(),
+            "没勾任何列（缺省/空数组）⇒ 全部列，老调用方结果不变"
+        );
+        assert_eq!(
+            resolve_csv_fields(&[
+                "genre".to_string(),
+                "path".to_string(),
+                "path".to_string(),
+                "title".to_string(),
+            ])
+            .unwrap(),
+            vec!["path", "title", "genre"],
+            "列序按 CSV_FIELDS 归一，重复项去重"
+        );
+        assert_eq!(
+            resolve_csv_fields(&["path".to_string(), "bpm".to_string()]).unwrap_err(),
+            "bpm",
+            "未知列必须报出具体键，交给路由层转 400"
+        );
     }
 
     #[test]

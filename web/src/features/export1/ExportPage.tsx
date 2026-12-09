@@ -11,11 +11,20 @@ const FMTS: [string, string, string][] = [
   ["LIB", ".mtlib 库迁移", "换机用（策略 + 根目录 + 歌单）"],
 ];
 
+/**
+ * #901：这份清单必须与后端 `crates/mt-server/src/io.rs` 的 `CSV_FIELDS` 逐项一致
+ * —— 后端按这些键校验（未知键 400），也按这个顺序归一列序。
+ * 以前这里还有 `isrc` / `mbid` 两个 chip：它们不在 CSV_FIELDS 里，勾了也不会有任何效果
+ * （这次修的就是「勾选是摆设」），所以随本单一起拿掉，而不是留一个必然 400 的勾选框。
+ */
 const FIELDS: [string, boolean][] = [
   ["path", true], ["title", true], ["artist", true], ["album", true], ["album_artist", true],
   ["track", true], ["disc", true], ["year", true], ["genre", false], ["duration_ms", false],
-  ["isrc", false], ["mbid", false],
 ];
+
+/** 只有 CSV 会按勾选裁剪列；JSON / M3U8 / mtlib 恒导出自己的全集。 */
+const csvFieldsOf = (fields: [string, boolean][]): string[] =>
+  fields.filter(([, on]) => on).map(([f]) => f);
 
 /** 导出（/export 路由与逻辑保留；本轮只统一外壳为 AppShell + 状态栏）。 */
 export function ExportPage() {
@@ -35,6 +44,7 @@ export function ExportPage() {
       const n = await exportApi.download(
         key === "csv" ? "csv" : key === "json" ? "json" : key === "m3u" ? "m3u8" : "mtlib",
         `music-shelf.${ext}`,
+        key === "csv" ? csvFieldsOf(fields) : undefined,
       );
       setMsg(t("已请求导出：{n} 字节", { n: n.toLocaleString() }, lang));
     } catch {
@@ -47,7 +57,10 @@ export function ExportPage() {
   const preview = async () => {
     try {
       const key = fmt.toLowerCase();
-      const text = await exportApi.fetchText(key === "lib" ? "mtlib" : key === "m3u" ? "m3u8" : key);
+      const text = await exportApi.fetchText(
+        key === "lib" ? "mtlib" : key === "m3u" ? "m3u8" : key,
+        key === "csv" ? csvFieldsOf(fields) : undefined,
+      );
       const head = text.split(/\r?\n/).slice(0, 20).join("\n");
       setMsg(`${t("预览前 20 行", lang)}：\n${head || t("（空）", lang)}`);
     } catch {
@@ -56,6 +69,8 @@ export function ExportPage() {
   };
 
   const picked = fields.filter(([, on]) => on).length;
+  // #901：一行都没勾时不下发一个必然 400 的请求，直接把按钮禁掉。
+  const noCsvColumn = fmt === "CSV" && picked === 0;
 
   return (
     <AppShell
@@ -76,10 +91,20 @@ export function ExportPage() {
           {t("当前库", lang)} <b>{current.name}</b> · <b>{total.toLocaleString()}</b> {t("首", lang)}
         </span>
         <span className="spacer" />
-        <button className="btn" data-testid="export-preview" onClick={() => void preview()}>
+        <button
+          className="btn"
+          data-testid="export-preview"
+          onClick={() => void preview()}
+          disabled={noCsvColumn}
+        >
           {t("先预览前 20 行", lang)}
         </button>
-        <button className="btn btn-primary" data-testid="export-download" onClick={() => void run()} disabled={busy}>
+        <button
+          className="btn btn-primary"
+          data-testid="export-download"
+          onClick={() => void run()}
+          disabled={busy || noCsvColumn}
+        >
           {busy ? t("写入中…", lang) : t("导出", lang)}
         </button>
       </div>

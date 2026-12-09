@@ -214,9 +214,17 @@ export const scanApi = {
     }),
 };
 
+/**
+ * #901：导出请求体。`fields` 只在真的选了列时才发 ——
+ * 不传这个键时后端按「全部列」导出，老调用方的结果与以前逐字节一致。
+ */
+function exportBody(format: string, fields?: string[]): { format: string; fields?: string[] } {
+  return fields && fields.length ? { format, fields } : { format };
+}
+
 export const exportApi = {
   /** 取导出文本（预览用，不触发下载） */
-  fetchText: async (format: string): Promise<string> => {
+  fetchText: async (format: string, fields?: string[]): Promise<string> => {
     const headers = new Headers();
     headers.set("Content-Type", "application/json");
     const token = window.__MT_TOKEN__;
@@ -224,14 +232,14 @@ export const exportApi = {
     const res = await fetch(`${base()}/api/export`, {
       method: "POST",
       headers,
-      body: JSON.stringify({ format }),
+      body: JSON.stringify(exportBody(format, fields)),
     });
     if (!res.ok) throw new ApiError(res.status, await res.text().catch(() => ""));
     // 服务端会顺带把封面写进音频文件：embedded=false 时 note 说明原因（只读/文件缺失等）
     return res.text();
   },
   /** 请求导出并触发浏览器下载；返回落盘字节数（UTF-8） */
-  download: async (format: string, filename: string): Promise<number> => {
+  download: async (format: string, filename: string, fields?: string[]): Promise<number> => {
     const headers = new Headers();
     headers.set("Content-Type", "application/json");
     const token = window.__MT_TOKEN__;
@@ -239,7 +247,7 @@ export const exportApi = {
     const res = await fetch(`${base()}/api/export`, {
       method: "POST",
       headers,
-      body: JSON.stringify({ format }),
+      body: JSON.stringify(exportBody(format, fields)),
     });
     if (!res.ok) throw new ApiError(res.status, await res.text().catch(() => ""));
     // 服务端会顺带把封面写进音频文件：embedded=false 时 note 说明原因（只读/文件缺失等）

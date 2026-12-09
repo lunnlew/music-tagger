@@ -145,7 +145,12 @@ pub(crate) async fn login(State(st): State<AppState>, Json(req): Json<LoginReque
 pub(crate) async fn api_export(State(st): State<AppState>, Json(req): Json<ExportReq>) -> Response {
     let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     let body = match req.format.as_str() {
-        "csv" => io::export_csv(&conn, io::CSV_FIELDS).map_err(|e| e.to_string()),
+        // #901：CSV 只写用户勾选的列。缺省/空 ⇒ 全部列（与今天逐字节一致）；
+        // 未知列 400（与「未知格式」同一口径），而不是静默忽略——那正是这次要修的毛病。
+        "csv" => match io::resolve_csv_fields(req.fields.as_deref().unwrap_or(&[])) {
+            Ok(fields) => io::export_csv(&conn, &fields).map_err(|e| e.to_string()),
+            Err(bad) => return api_err(StatusCode::BAD_REQUEST, 2, format!("未知导出列 {bad}")),
+        },
         "json" => io::export_json(&conn).map_err(|e| e.to_string()),
         "m3u8" => io::export_m3u(&conn).map_err(|e| e.to_string()),
         "mtlib" => io::export_mtlib(&conn).map_err(|e| e.to_string()),
