@@ -140,6 +140,45 @@
   opacity: 0.55;
 }
 
+/* #967：表格同时是候选选择器。整行可点，行内按钮可聚焦（键盘能选）。 */
+.sb-table[data-selectable="true"] tbody tr {
+  cursor: pointer;
+}
+
+.sb-table tbody tr.sb-row-on {
+  background: color-mix(in srgb, var(--primary) 9%, transparent);
+}
+
+.sb-pick {
+  display: block;
+  inline-size: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sb-pick:hover .sb-title,
+.sb-pick[aria-pressed="true"] .sb-title {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.sb-pick:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.sb-pick[aria-pressed="true"] .sb-src {
+  border-color: var(--primary);
+  color: var(--primary-deep);
+}
+
 .sb-na {
   color: var(--muted);
 }

@@ -101,3 +101,40 @@ test("非法总数按 0 处理，小数向下取整，不抛异常、不返回�
 test("默认可见数就是 4（页面外观与旧实现一致）", () => {
   assert.equal(picks.CAND_PILLS_VISIBLE, 4);
 });
+
+/**
+ * #967：当前选中下标。左栏列表 / 右上 pill / 打分构成表三处共用它，
+ * 所以边界只在这里判一次：谁都不许自己再写一套「默认选第一个」。
+ */
+test("选中下标：后端判「分数接近」且用户没选过 ⇒ -1（不把第一个候选当默认答案）", () => {
+  assert.equal(
+    picks.activeCandidateIndex({ picked: 0, chosen: false, ambiguous: true, count: 3 }),
+    -1,
+  );
+  // 用户点过任意一行（包括第一行）之后才允许有选中态
+  assert.equal(
+    picks.activeCandidateIndex({ picked: 0, chosen: true, ambiguous: true, count: 3 }),
+    0,
+  );
+  // 后端说分数不接近时，默认第一行就是答案（与旧行为一致）
+  assert.equal(
+    picks.activeCandidateIndex({ picked: 0, chosen: false, ambiguous: false, count: 3 }),
+    0,
+  );
+});
+
+test("选中下标：0 个候选 ⇒ -1，越界夹到有效范围，负数夹到 0", () => {
+  assert.equal(picks.activeCandidateIndex({ picked: 0, chosen: true, ambiguous: false, count: 0 }), -1);
+  assert.equal(
+    picks.activeCandidateIndex({ picked: 5, chosen: true, ambiguous: false, count: 3 }),
+    2,
+    "候选刷新后变少：夹到最后一个，而不是让选中态消失",
+  );
+  assert.equal(picks.activeCandidateIndex({ picked: -2, chosen: true, ambiguous: false, count: 3 }), 0);
+  assert.equal(
+    picks.activeCandidateIndex({ picked: Number.NaN, chosen: true, ambiguous: false, count: 2 }),
+    0,
+    "NaN 按 0 处理，不把 NaN 传进下标",
+  );
+});
+
