@@ -18,6 +18,10 @@ export const EN: Record<string, string> = {
   "缺专辑艺术家": "Missing album artist",
   "缺艺术家": "Missing artist",
   "缺标题": "Missing title",
+  "影子（专辑级对齐）：{groups} 组 / {tracks} 首中会改 {changed} 条":
+    "Shadow (album-level alignment): {changed} of {tracks} tracks would change across {groups} albums",
+  "（轨号错位 {moved} 首 / 源里没有对应曲目 {unmatched} 首）":
+    " ({moved} out of place, {unmatched} with no matching source track)",
   "缺年份": "Missing year",
   "缺流派": "Missing genre",
   "缺曲序": "Missing track number",

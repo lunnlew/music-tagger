@@ -1106,6 +1106,39 @@ export const gapsApi = {
     api<{ ok: boolean }>(`/api/tracks/${trackId}/mark-missing`, { method: "POST" }),
 };
 
+/**
+ * #795 裁决 C：影子（专辑级对齐）汇总报告。
+ *
+ * 数据来自库里已存的影子记录（批量刮削时写进提案 payload 的那份 `album_shadow`），
+ * 服务端只读汇总并落一份 `<data>/shadow/latest.json`。
+ * `legacy_errors` 恒为 `null`：现行错误数要期望值，真实库给不出。
+ */
+export type ShadowReport = {
+  schema: string;
+  library_id: number;
+  generated_at: number;
+  groups: number;
+  tracks: number;
+  changed: number;
+  moved: number;
+  unmatched: number;
+  legacy_errors: number | null;
+  items: {
+    album: string;
+    album_artist: string;
+    tracks: number;
+    paired: number;
+    moved: number;
+    unmatched: number;
+    changed: number;
+  }[];
+};
+
+export const shadowApi = {
+  report: (libraryId: number) =>
+    api<ShadowReport>(`/api/libraries/${libraryId}/shadow-report`),
+};
+
 export const nametagApi = {
   /** 预览：只算不给，解析结果是猜的 */
   preview: (track_ids: number[]) =>
