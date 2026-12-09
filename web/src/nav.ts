@@ -14,6 +14,7 @@ export const WORKBENCH_GROUPS: NavGroup[] = [
       { to: "/match", label: "匹配", note: "查源对齐元数据", needsTrack: true },
       { to: "/track/0", label: "单曲编辑", note: "手动改标签与歌词", needsTrack: true },
       { to: "/history", label: "历史版本", note: "查看与回退版本", needsTrack: true },
+      { to: "/review", label: "复核", note: "复核队列" },
     ],
   },
   {
@@ -21,6 +22,8 @@ export const WORKBENCH_GROUPS: NavGroup[] = [
     items: [
       { to: "/encoding", label: "编码修复", note: "乱码检测与修复" },
       { to: "/organize", label: "整理归档", note: "按模板重命名移动" },
+      { to: "/duplicates", label: "重复文件", note: "去重" },
+      { to: "/gaps", label: "缺口", note: "曲库缺口" },
     ],
   },
   {
@@ -112,6 +115,8 @@ export const PAGE_ICON: Record<string, string> = {
   "/library": "M4 19V6a2 2 0 0 1 2-2h9l5 5v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2ZM8 13h8M8 17h5",
   "/match": "m12 3 1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9Z",
   "/review": "M5 12.5 10 17.5 19 7",
+  "/gaps": "M12 8v5m0 3h.01M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18Z",
+  "/duplicates": "M9 9h10v10H9zM5 15H3V3h12v2",
   "/track": "M9 18V6l10-2v12M9 18a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm10-2a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z",
   "/history": "M3 12a9 9 0 1 0 3-6.7M3 5v5h5M12 8v4l3 2",
   "/encoding": "M4 7h16M4 12h10M4 17h13",
