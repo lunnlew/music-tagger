@@ -153,6 +153,24 @@ export interface FixRun {
   fail: number;
 }
 
+/** 一条修复的逐条结果（#931）：页面拿它做「哪几条写了、哪几条失败」的逐行回执。 */
+export interface FixResult {
+  job: FixJob;
+  ok: boolean;
+}
+
+/**
+ * 逐条结果 → 按行键（`track_id:field`）索引的回执（#931 / 父单 #1）。
+ *
+ * 页面按同一把 [`rowKey`] 查表，所以同一首曲目的 title 与 album 两行互不覆盖；
+ * 后写的同键结果覆盖先写的（一次运行里同一行只会提交一次，这里只是把口径钉死）。
+ */
+export function receiptByRow(results: readonly FixResult[]): Record<string, "ok" | "fail"> {
+  const out: Record<string, "ok" | "fail"> = {};
+  for (const r of results) out[rowKey(r.job)] = r.ok ? "ok" : "fail";
+  return out;
+}
+
 /**
  * 逐条提交修复计划，并把「一共几条 / 成功几条 / 失败几条」数出来（#916 / 父单 #1）。
  *
@@ -160,20 +178,27 @@ export interface FixRun {
  * 页面只负责给 `apply`（一次 `/api/patches`），条数由本函数数。
  * 单条失败不影响后面的条目（一次只读/不可写不该让剩下 400 条全放弃），
  * 顺序保持入参顺序（历史页按写入顺序展示）。
+ *
+ * `onResult`（#931）：每提交完一条就回调一次，页面拿它做逐行回执；
+ * 可选是为了让「只关心计数」的调用方（与既有用例）不必改签名。
  */
 export async function runFixAll(
   jobs: readonly FixJob[],
   apply: (job: FixJob) => Promise<unknown>,
+  onResult?: (result: FixResult) => void,
 ): Promise<FixRun> {
   let ok = 0;
   let fail = 0;
   for (const job of jobs) {
+    let written = true;
     try {
       await apply(job);
       ok += 1;
     } catch {
       fail += 1;
+      written = false;
     }
+    onResult?.({ job, ok: written });
   }
   return { total: jobs.length, ok, fail };
 }
