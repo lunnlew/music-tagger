@@ -58,6 +58,10 @@ test.describe("单曲页大小展示 [OL-10:size]", () => {
       await page.goto(`/track/${track.id}`);
       const row = tid(page, "track-view-size");
       await expect(row.locator(".fv")).toHaveText(formatBytes(KNOWN_SIZE));
+      // #892：右栏「文件」页签里同名的一行原先写死「—」，同一页两处不一致；
+      // 它读的是同一个 `track.file_size`，必须在同一份响应下给出同一个体积。
+      await tid(page, "track-tab-file").click();
+      await expect(tid(page, "track-file-size")).toHaveText(formatBytes(KNOWN_SIZE));
       // 只读展示：这一行没有输入框，也不该因为展示体积触发写请求
       await expect(row.locator("input")).toHaveCount(0);
 
@@ -65,6 +69,9 @@ test.describe("单曲页大小展示 [OL-10:size]", () => {
       size = 0;
       await page.reload();
       await expect(tid(page, "track-view-size").locator(".fv")).toHaveText("未设置");
+      // 右栏没有「未设置」这一行，空态沿用本栏的「—」
+      await tid(page, "track-tab-file").click();
+      await expect(tid(page, "track-file-size")).toHaveText("—");
     } finally {
       await dropLibrary(api, lib.id);
     }

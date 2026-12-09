@@ -1277,7 +1277,11 @@ export function TrackPage() {
               </div>
               <div className="shell-kv">
                 <span className="k">{t("大小", lang)}</span>
-                <span className="v">{t("—", lang)}</span>
+                {/* #892：与左栏同一口径（`track.file_size` → formatBytes）。
+                    0 = 扫描没测到大小，这里保持「—」，与左栏空态一致。 */}
+                <span className="v num" data-testid="track-file-size">
+                  {data && data.track.file_size > 0 ? formatBytes(data.track.file_size) : t("—", lang)}
+                </span>
               </div>
             </div>
           )}
