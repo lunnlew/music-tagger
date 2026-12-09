@@ -179,6 +179,24 @@ PR 前由 `subagent`（全新上下文）按 [`verification.md`](./verification.
 **规矩**：给任何写回路径补上源名、或把降级判据放宽到别的来源，都是**行为变更**
 （影响安全阀覆盖面），必须由人拍板，并同时更新本节与上面**列出的全部守卫用例**。
 
+## 2.2 `v2` 评估门禁的数据源（#833 裁决 A）
+
+`v2` 能不能开，由**它自己的**评估结论决定（`recognize_mode::eval_gate`），
+不再读 `precision_stat` 里现行引擎的抽检精度（旧口径证明不了「v2 不劣于 legacy」）。三条运维约定：
+
+1. **文件在哪**：`<data_dir>/eval/replay-gate.json` —— `mt-eval replay-gate` 的 `--json`
+   产物（形状是 `ReplayReport`，门禁只读 `holdout_stats.auto_precision` 与
+   `holdout_stats.auto_precision_wilson_lower_95`）。服务端**只读**，从不写它。
+2. **谁刷新**：离线流程显式跑一次
+   `cargo run -p mt-eval -- replay-gate --dir <候选夹具> --json <data_dir>/eval/replay-gate.json`。
+   没有定时器、也没有服务端触发点 —— **门禁不会自己变绿**。
+3. **过期**：结论文件 mtime 超过 **30 天**即视为「没有结论」（关闸，理由里写几天前）；
+   缺失 / 不是合法 JSON / 缺 `holdout_stats` 同样关闸，理由原样进 API 文案。
+
+判据与写入闸门同一把尺子（Wilson 95% 下界 ≥ `BreakCfg::lb_threshold`），另加一条
+「不劣于 legacy」：现行引擎抽检样本 ≥ 30 条时，v2 的 holdout 自动精度不得低于现行引擎的
+抽检精度（`precision_stat` 全表求和口径）。
+
 ## 3. 四道缺一不合并
 
 | 门禁 | 判定 | 谁跑 |
