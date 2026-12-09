@@ -65,7 +65,7 @@ fn changed_fields(prev: &serde_json::Value, cur: &serde_json::Value) -> Vec<Stri
     keys.sort();
     keys.dedup();
     keys.into_iter()
-        .filter(|k| norm(prev_obj.get(**k)) != norm(cur_obj.get(**k)))
+        .filter(|k| norm(prev_obj.get(*k)) != norm(cur_obj.get(*k)))
         .cloned()
         .collect()
 }
@@ -384,10 +384,7 @@ mod tests {
         assert_eq!(items.len(), 4);
 
         let by_track = |track: i64| -> Vec<&serde_json::Value> {
-            items
-                .iter()
-                .filter(|r| r["track_id"] == track)
-                .collect()
+            items.iter().filter(|r| r["track_id"] == track).collect()
         };
         let t41 = by_track(41);
         assert_eq!(t41.len(), 3);
