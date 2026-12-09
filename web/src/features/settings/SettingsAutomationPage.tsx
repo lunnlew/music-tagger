@@ -220,14 +220,19 @@ export function SettingsAutomationPage() {
             <button
               className="btn btn-ghost"
               data-testid="auto-force-suspend"
-              disabled={tripping || st.data?.state === "Suspended"}
+              // 「自动熔断」关掉时状态机永远不会停在 Suspended（automation.rs：用户选择承担风险），
+              // 此时按钮点下去只会清空抽检统计、徽标仍是「正常」——那是在骗人，直接禁掉并说明。
+              disabled={tripping || !on("circuit.enabled", true) || st.data?.state === "Suspended"}
               onClick={() => void trip()}
             >
               {tripping ? t("处理中…", lang) : t("立即熔断", lang)}
             </button>
           </div>
           <span className="val">
-            {tripMsg ?? t("立刻暂停自动写入（不用等抽检失准），恢复仍需人工确认", lang)}
+            {tripMsg ??
+              (!on("circuit.enabled", true)
+                ? t("自动熔断已关闭：先打开上面的「自动熔断」开关才能立即熔断", lang)
+                : t("立刻暂停自动写入（不用等抽检失准），恢复仍需人工确认", lang))}
           </span>
         </div>
         <div className="row">

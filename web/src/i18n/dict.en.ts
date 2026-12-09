@@ -483,6 +483,7 @@ export const EN: Record<string, string> = {
   "立即熔断": "Trip the breaker now",
   "立刻暂停自动写入（不用等抽检失准），恢复仍需人工确认": "Stop automatic writes immediately instead of waiting for sampled precision to fall; recovery still needs a manual check",
   "熔断失败：后端不可达": "Could not trip the breaker: backend unreachable",
+  "自动熔断已关闭：先打开上面的「自动熔断」开关才能立即熔断": "Automatic tripping is off: turn on the circuit breaker above before tripping it manually",
   "运行时": "Runtime",
   "已启用的源": "Enabled sources",
   "这个库的策略": "Library policy",
