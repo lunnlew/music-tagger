@@ -6,6 +6,13 @@ import { t, useLang } from "../../i18n";
 import { useTransientMessage } from "../../components/useTransientMessage";
 import { ApiError, importApi, type ImportPlan, type ImportRowPlan } from "../../api/client";
 import { confirmDialog } from "../../components/Dialog";
+import {
+  PLAN_PAGE_SIZE,
+  planMoreRemaining,
+  planNextLimit,
+  planUsesPagedNote,
+  planVisibleRows,
+} from "./planPaging";
 
 /** CSV 列名 → 曲库字段的自动识别表（与后端 plan_import 的字段名一致）。 */
 const ALIASES: Record<string, string> = {
@@ -90,6 +97,8 @@ export function ImportPage() {
   const [map, setMap] = useState<Record<string, string>>({});
   const [conflict, setConflict] = useState<"fill" | "skip" | "overwrite">("fill");
   const [plan, setPlan] = useState<ImportPlan | null>(null);
+  /** 第 4 步预览「显示多少行」（#944）：换文件 / 重新预演都回到第一页。 */
+  const [planLimit, setPlanLimit] = useState(PLAN_PAGE_SIZE);
   const [busy, setBusy] = useState(false);
   const [step, setStep] = useState<Step>(1);
   const [mtlibMsg, setMtlibMsg] = useState<string | null>(null);
@@ -97,6 +106,18 @@ export function ImportPage() {
   const qc = useQueryClient();
 
   const hasContent = content.trim().length > 0;
+
+  /* ---- 第 4 步预览的分页（#944） ---- */
+  // 计划一次就全在内存里，这里不改请求，只抬起「显示多少行」这一个数。
+  const planRows = plan?.rows ?? [];
+  const planShown = planVisibleRows(planRows, planLimit);
+  const planRemaining = planMoreRemaining(planLimit, planRows.length);
+
+  // 换文件 / 重新预演后回到第一页：把上一次的翻页状态带过来会让人以为
+  // 新版计划也「已经翻到 800 行」，而实际上那 800 行是旧计划的。
+  useEffect(() => {
+    setPlanLimit(PLAN_PAGE_SIZE);
+  }, [plan]);
 
   /* ---- 本地解析：表头 / 数据行 / 每列样例值 / 自动识别 ---- */
   const header = useMemo(() => {
@@ -575,7 +596,7 @@ export function ImportPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {(plan?.rows ?? []).slice(0, 200).map((r: ImportRowPlan, i: number) => (
+                    {planShown.map((r: ImportRowPlan, i: number) => (
                       <tr key={`${r.csv_path}-${i}`} data-testid="import-plan-row">
                         <td className="mono" title={r.csv_path}>{r.csv_path}</td>
                         <td>{t(matchedLabel(r.matched, lang), lang)}</td>
@@ -600,8 +621,21 @@ export function ImportPage() {
                   </tbody>
                 </table>
                 <p className="wnote" style={{ margin: "var(--s2) 0 0" }}>
-                  {t("预演共 {n} 行，此处显示前 200 行；确认无误后点右下角「执行导入」。", { n: (plan?.rows ?? []).length }, lang)}
+                  {planUsesPagedNote(planRows.length)
+                    ? t("已显示 {n} / 共 {m} 条", { n: planShown.length, m: planRows.length }, lang)
+                    : t("预演共 {n} 行，此处显示前 200 行；确认无误后点右下角「执行导入」。", { n: planRows.length }, lang)}
                 </p>
+                {planRemaining > 0 && (
+                  <button
+                    className="btn"
+                    data-testid="import-plan-more"
+                    style={{ marginTop: "var(--s2)" }}
+                    onClick={() => setPlanLimit((cur) => planNextLimit(cur, planRows.length))}
+                    disabled={busy}
+                  >
+                    {t("加载更多", lang)}（{planRemaining.toLocaleString("zh-CN")}）
+                  </button>
+                )}
               </>
             )}
           </section>
