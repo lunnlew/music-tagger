@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AppShell } from "../../components/AppShell";
@@ -6,6 +6,12 @@ import { ErrorState } from "../../components/ui";
 import { t, useLang } from "../../i18n";
 import { ApiError, api, tracksApi, type TrackTagsDto, type VersionDto } from "../../api/client";
 import { versionOrigin } from "./versionOrigin";
+import {
+  HISTORY_PAGE_SIZE,
+  appendTimelinePage,
+  historyMoreHint,
+  historyNextOffset,
+} from "./timelinePaging";
 
 const FIELDS: [keyof TrackTagsDto, string][] = [
   ["title", "标题"],
@@ -66,14 +72,60 @@ export function HistoryPage() {
 
   // 全库写入时间线（#875）：没有 ?track= 时的默认视图，与单曲版本链互斥。
   // 接口只读、按版本 id 倒序；`retry` 与版本链一致，失败时界面给错误态而不是空状态。
+  // #939：以前只取一次 200 条（后端 MAX_LIMIT），再早的写入没有任何出口；
+  // 现在第一页仍是 200 条，之后按 `offset = 已加载行数` 一页页往更早翻。
   const timelineQ = useQuery({
     queryKey: ["versions-timeline"],
-    queryFn: () => api<{ items: TimelineRow[]; total: number }>("/api/versions?limit=200"),
+    queryFn: () =>
+      api<{ items: TimelineRow[]; total: number }>(
+        `/api/versions?limit=${HISTORY_PAGE_SIZE}`,
+      ),
     enabled: !live,
     retry: 1,
   });
   const timeline = timelineQ.data;
-  const timelineRows = timeline?.items ?? [];
+  // #939：追加页与第一页分开存。第一页重取（切到单曲视图再回来 / 手动刷新）时追加页作废，
+  // 否则拿旧游标取新一页，翻出来的记录与页面对不上。
+  const [timelineMore, setTimelineMore] = useState<TimelineRow[][]>([]);
+  const [timelineLoadingMore, setTimelineLoadingMore] = useState(false);
+  const timelineLoadingMoreRef = useRef(false);
+  useEffect(() => {
+    setTimelineMore([]);
+  }, [timelineQ.dataUpdatedAt]);
+  const timelineRows = useMemo(
+    () => appendTimelinePage<TimelineRow>(timeline?.items ?? [], timelineMore.flat()),
+    [timeline, timelineMore],
+  );
+  /** 已取回的条数（含追加页）—— offset 游标按它算，不按去重后的行数。 */
+  const timelineLoaded =
+    (timeline?.items.length ?? 0) + timelineMore.reduce((n, p) => n + p.length, 0);
+  const timelineMoreState = historyMoreHint({
+    loaded: timelineLoaded,
+    total: timeline?.total,
+    loadingMore: timelineLoadingMore,
+  });
+  /**
+   * 「加载更多」：`offset = 已加载行数`，把更早的记录追加到列表末尾（#939）。
+   *
+   * 用 ref 兜连点：`setTimelineLoadingMore` 是异步的，同一 tick 里两次点击都会读到旧值，
+   * 于是同一个 offset 被请求两次。
+   */
+  const loadMoreTimeline = async () => {
+    if (timelineLoadingMoreRef.current) return;
+    timelineLoadingMoreRef.current = true;
+    setTimelineLoadingMore(true);
+    try {
+      const next = await api<{ items: TimelineRow[]; total: number }>(
+        `/api/versions?limit=${HISTORY_PAGE_SIZE}&offset=${historyNextOffset(timelineLoaded)}`,
+      );
+      setTimelineMore((prev) => [...prev, next.items]);
+    } catch {
+      // 失败保持现状：按钮还在，用户可再点；已显示的条目不清空
+    } finally {
+      timelineLoadingMoreRef.current = false;
+      setTimelineLoadingMore(false);
+    }
+  };
   const timelineFailed = timelineQ.isError;
   const timelineErrorStatus = timelineQ.error instanceof ApiError ? timelineQ.error.status : null;
 
@@ -422,6 +474,34 @@ export function HistoryPage() {
                 {timeline && timeline.total > timelineRows.length && (
                   <div className="side-note" data-testid="history-timeline-truncated">
                     {t("共 {total} 条记录，这里只显示最近 {n} 条", { total: timeline.total, n: timelineRows.length }, lang)}
+                  </div>
+                )}
+                {/* #939：上面那句说了「只显示最近 N 条」，以前没有下一步；现在给出口，
+                    否则「共 N 条」只是个对不上的数字，更早的写入在界面上永远看不到。 */}
+                {timelineMoreState.show && (
+                  <div
+                    className="side-note"
+                    data-testid="history-timeline-more"
+                    style={{ marginTop: 8 }}
+                  >
+                    <span className="num">
+                      {t(
+                        "已显示 {n} / 共 {m} 条",
+                        {
+                          n: timelineLoaded.toLocaleString("zh-CN"),
+                          m: (timeline?.total ?? 0).toLocaleString("zh-CN"),
+                        },
+                        lang,
+                      )}
+                    </span>{" "}
+                    <button
+                      className="btn btn-ghost btn-sm"
+                      data-testid="history-timeline-load-more"
+                      disabled={timelineLoadingMore}
+                      onClick={() => void loadMoreTimeline()}
+                    >
+                      {t("加载更多", lang)}（{timelineMoreState.remaining.toLocaleString("zh-CN")}）
+                    </button>
                   </div>
                 )}
               </aside>
