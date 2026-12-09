@@ -65,6 +65,13 @@ test.describe("单曲页大小展示 [OL-10:size]", () => {
       // 只读展示：这一行没有输入框，也不该因为展示体积触发写请求
       await expect(row.locator("input")).toHaveCount(0);
 
+      // 反例守卫：期望值若只取自被测的 `formatBytes` + 单一尺寸，把右栏值写死成
+      // `formatBytes(9_400_000)` 也会全绿。换一个量级、期望值写成字面量再断一次。
+      size = 512;
+      await page.reload();
+      await tid(page, "track-tab-file").click();
+      await expect(tid(page, "track-file-size")).toHaveText("512 B");
+
       // 0 = 库里没测到大小：空态是「未设置」，不能显示成「0 B」或上一次的值
       size = 0;
       await page.reload();
