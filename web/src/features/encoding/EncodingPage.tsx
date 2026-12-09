@@ -15,6 +15,20 @@ const RULES: [string, string][] = [
 
 const baseName = (p: string) => p.split("/").pop() ?? p;
 
+/**
+ * #906：`/api/encoding/scan` 现在每行带「判定依据的编码 / 分数 / 分差」。
+ * 旧后端不带这三个字段，界面按缺省显示「—」，不编造。
+ */
+type EncRowWithEvidence = EncRow & {
+  encoding?: string | null;
+  score?: number | null;
+  margin?: number | null;
+};
+
+/** 分数写整数：`text_score` 的口径是 0–100 左右，小数位对用户没有意义。 */
+const scoreText = (n: number | null | undefined) =>
+  typeof n === "number" && Number.isFinite(n) ? String(Math.round(n)) : "—";
+
 /** 编码修复（对照 design/encoding.html）：体检走 /api/encoding/scan，修复走 /api/patches。 */
 export function EncodingPage() {
   const lang = useLang();
@@ -54,14 +68,20 @@ export function EncodingPage() {
   }
 
   const display: [boolean, string, string, string, string, string][] = live
-    ? shown.map((r: EncRow) => [
-        r.status === "repair",
-        baseName(r.path),
-        r.current,
-        r.proposed ?? "—",
-        r.status === "repair" ? t("自动识别", lang) : t("待确认", lang),
-        r.status === "repair" ? "—" : "—",
-      ])
+    ? shown.map((r) => {
+        const e = r as EncRowWithEvidence;
+        return [
+          e.status === "repair",
+          baseName(e.path),
+          e.current,
+          e.proposed ?? "—",
+          // 编码列：真实判给它的编码名（GB18030 / BIG5 / …），不是「自动识别」这种状态字。
+          // 歧义行不给编码名 —— 它本来就不该替用户选一个。
+          e.status === "repair" ? (e.encoding ?? "—") : "—",
+          // 置信度列：可修的行给分数；歧义行没资格给分，写「待确认」
+          e.status === "repair" ? scoreText(e.score) : t("待确认", lang),
+        ] as [boolean, string, string, string, string, string];
+      })
     : [];
 
   const runFix = async () => {
