@@ -5,7 +5,7 @@ import { AppShell } from "../../components/AppShell";
 import { ErrorState } from "../../components/ui";
 import { t, useLang } from "../../i18n";
 import { ApiError, encodingApi, tracksApi, type EncRow } from "../../api/client";
-import { candidateText, buildFixJobs, fixOutcome, parseCandidates, rowKey, runFixAll } from "../../lib/encodingFix";
+import { candidateText, buildFixJobs, fixOutcome, parseCandidates, receiptByRow, rowKey, runFixAll, type FixResult } from "../../lib/encodingFix";
 
 const RULES: [string, string][] = [
   ["多编码打分", "GB18030 / BIG5 / Shift-JIS / cp1252 分别解码，取最高分"],
@@ -45,6 +45,9 @@ export function EncodingPage() {
   // #912：歧义行让用户自己选一个候选编码。选择状态按「曲目:字段」记，
   // 同一首曲目的 title / album 各占一行，不能互相串。
   const [picks, setPicks] = useState<Record<string, string>>({});
+  // #931：上一轮「执行修复」的逐行回执（按 `track_id:field`）。页头只有汇总数字，
+  // 用户看不出哪几条写进去了；失败的那几条混在几百行里等于看不见。
+  const [receipt, setReceipt] = useState<Record<string, "ok" | "fail">>({});
   const rows = useMemo(
     () =>
       (q.data?.rows ?? []).map((r) => {
@@ -94,6 +97,8 @@ export function EncodingPage() {
     // 剩下的静默丢掉还报「修复完成」。清单上有多少条就提交多少条，
     // 计数与总数交给 `fixOutcome` 原样写出，界面上不再出现两个互相矛盾的数字。
     const todo = jobs;
+    // 新的一轮开始就丢掉上一轮回执：清单可能已经变了，旧回执挂在行上会骗人。
+    setReceipt({});
     if (todo.length === 0) {
       setMsg(fixOutcome({ total: 0, ok: 0, fail: 0 }).text);
       return;
@@ -105,6 +110,8 @@ export function EncodingPage() {
     // 于是第二次「修复成功」但一个字节都没写。加了候选选择之后这条路更容易走到。
     const runToken = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     // 逐条提交 + 计数在 `runFixAll` 里（可单独断言「提交条数 = 计划条数」）。
+    // #931：顺带把每条的结果收下来，跑完一次性写进 `receipt`（逐条 setState 会白渲染几百次）。
+    const results: FixResult[] = [];
     const run = await runFixAll(todo, (r) =>
       tracksApi.patch({
         track_id: r.track_id,
@@ -116,8 +123,10 @@ export function EncodingPage() {
         // 写入来源（#498 验收 3）：历史页显示「从哪个动作来的」，不是一律「手动编辑」
         origin: "encoding",
       }),
+      (result) => results.push(result),
     );
     setBusy(false);
+    setReceipt(receiptByRow(results));
     setMsg(fixOutcome(run).text);
     await q.refetch();
     void qc.invalidateQueries({ queryKey: ["tracks"] });
@@ -128,7 +137,16 @@ export function EncodingPage() {
       mainClassName="plain"
       barRight={
         <>
-          <button className="btn btn-ghost" data-testid="encoding-rescan" onClick={() => void q.refetch()} disabled={busy}>
+          <button
+            className="btn btn-ghost"
+            data-testid="encoding-rescan"
+            onClick={() => {
+              // 重新体检后清单会重排，旧回执一律作废（#931）。
+              setReceipt({});
+              void q.refetch();
+            }}
+            disabled={busy}
+          >
             {t("重新体检", lang)}
           </button>
           <button
@@ -311,7 +329,20 @@ export function EncodingPage() {
                           </select>
                         ) : isRepair ? (r.encoding ?? "—") : "—"}
                       </span>
-                      <span className="conf">{isRepair ? scoreText(r.score) : t("待确认", lang)}</span>
+                      <span className="conf">
+                        {/* #931：这一条到底写进去了没有。页头只有汇总数字，
+                            失败的几条混在几百行里等于看不见；按行给回执才挑得出来。 */}
+                        {receipt[key] && (
+                          <span
+                            className={`badge ${receipt[key] === "ok" ? "ok" : "fail"}`}
+                            data-testid={`encoding-receipt-${key}`}
+                            style={{ marginRight: 6 }}
+                          >
+                            {receipt[key] === "ok" ? t("成功", lang) : t("写入失败", lang)}
+                          </span>
+                        )}
+                        {isRepair ? scoreText(r.score) : t("待确认", lang)}
+                      </span>
                     </div>
                   );
                 })}
