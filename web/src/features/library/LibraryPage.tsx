@@ -19,6 +19,7 @@ import { TrackTable } from "./TrackTable";
 import { QueueBar } from "./QueueBar";
 import { BatchBar } from "./BatchBar";
 import { LocksDrawer } from "./LocksDrawer";
+import { JobDrawer } from "./JobDrawer";
 import { confirmDialog } from "../../components/Dialog";
 
 
@@ -651,6 +652,13 @@ export function LibraryPage() {
           之前这个组件写好了却没有任何页面挂它，用户根本看不到锁在哪。
           组件自己负责收起；这里只在「刚进锁定视图」时给一次打开信号。 */}
       <LocksDrawer libraryId={current.id > 0 ? current.id : undefined} openSignal={filter === "locked"} />
+
+      {/* 任务抽屉（#966）：与锁管理台同一个姿势——组件早就写好了（
+          「之前必须跳 /jobs，一有任务就丢失浏览位置」），却**没有任何页面挂它**，
+          于是扫描 / 刮削的进度只能在任务页看，曲库页完全不显示。
+          `.job-drawer` 与 `.job-drawer.locks-drawer`（bottom 44 / 80px）本就是
+          给两个抽屉同时挂着用的层叠，挂回来不需要改样式。 */}
+      <JobDrawer />
 
       {/* 视图 tabs：这��张表的另一种看法，不是独立页面（Notion 式）*/}
       {/* 视图 chips 只在曲目表用；浏览视图不适用 */}
