@@ -80,6 +80,10 @@ enum Cmd {
         /// 候选夹具目录（`tests/golden/candidates/v1`）
         #[arg(long, default_value = "tests/golden/candidates/v1")]
         dir: PathBuf,
+        /// 「已入库样本」JSONL 文件（#992）：给出时优先用它读输入，
+        /// 不再读 `--dir` 下的 golden 夹具。每行一张真实库已入库专辑。
+        #[arg(long)]
+        samples: Option<PathBuf>,
         /// JSON 报告输出路径（默认 <out>/shadow.json）
         #[arg(long)]
         json: Option<PathBuf>,
@@ -232,8 +236,11 @@ fn main() -> anyhow::Result<()> {
             }
             Ok(())
         }
-        Cmd::Shadow { dir, json } => {
-            let albums = mt_eval::replay::load_dir(&dir)?;
+        Cmd::Shadow { dir, samples, json } => {
+            let albums = match samples {
+                Some(sample_path) => mt_eval::shadow::load_samples(&sample_path)?,
+                None => mt_eval::replay::load_dir(&dir)?,
+            };
             let rep = mt_eval::shadow::compare_default(&albums);
             let out_path = json.unwrap_or_else(|| cli.out.join("shadow.json"));
             write_json_report(&out_path, &rep)?;
