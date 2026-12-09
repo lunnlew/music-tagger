@@ -39,6 +39,7 @@ mod review;
 mod routes;
 mod scanim;
 mod schedule;
+mod shadow_report;
 mod sources;
 mod textsource;
 mod trash;
