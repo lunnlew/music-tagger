@@ -4160,3 +4160,151 @@ async fn track_detail_reports_position_and_next_beyond_first_page() {
 
     let _ = std::fs::remove_dir_all(d);
 }
+
+/// #901：导出页的列勾选以前是纯摆设 —— 后端恒用 `io::CSV_FIELDS`，取消勾选没有效果。
+/// 这条钉住用户可见的结果：**勾了哪几列，CSV 表头就只有哪几列**，
+/// 且列序按 `CSV_FIELDS` 归一（请求顺序故意写成反的，输出不能跟着请求走）。
+#[tokio::test]
+async fn export_csv_writes_only_the_selected_columns_in_canonical_order() {
+    let d = tmp("export-csv-fields");
+    let app = crate::routes::build(state(&d, Auth::new(Some("t".into()), None, false)));
+    {
+        let conn = mt_db::open_migrated(d.join("t.db")).unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir, created_at) VALUES (1, 'L', '/m', 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO track (id, library_id, rel_path, path_key, file_size, mtime,
+                                duration_sec, last_seen_at)
+             VALUES (1, 1, 'a.flac', 'a.flac', 10, 1, 245, 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tag (track_id, title, artist, genre) VALUES (1, '七里香', '周杰伦', 'Pop')",
+            [],
+        )
+        .unwrap();
+    }
+
+    let res = app
+        .oneshot(
+            HttpRequest::post("/api/export")
+                .header("authorization", "Bearer t")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(
+                    r#"{"format":"csv","fields":["duration_ms","title","path"]}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let text = body_json(res).await;
+    let mut lines = text.trim_start_matches('\u{feff}').lines();
+    assert_eq!(
+        lines.next().unwrap(),
+        "path,title,duration_ms",
+        "列序必须按 CSV_FIELDS 归一，不是请求顺序；未勾选的列不能出现"
+    );
+    assert_eq!(
+        lines.next().unwrap(),
+        "a.flac,七里香,245000",
+        "只导出所选列，且值仍是库里那一行（duration_ms = 秒 × 1000）"
+    );
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// #901：未知列要 400（与「未知格式 400」同一口径），不能静默忽略。
+/// `bpm` 是 #901 正文验收 1 举例用过的键，但它**不在** `CSV_FIELDS` 里 ——
+/// 改成静默接受会让「勾选到底生效没生效」重新变得不可判定，所以留在这里当反例。
+#[tokio::test]
+async fn export_csv_rejects_unknown_column_with_400() {
+    let d = tmp("export-csv-unknown");
+    let app = crate::routes::build(state(&d, Auth::new(Some("t".into()), None, false)));
+    for body in [
+        r#"{"format":"csv","fields":["path","nope"]}"#,
+        r#"{"format":"csv","fields":["bpm"]}"#,
+    ] {
+        let res = app
+            .clone()
+            .oneshot(
+                HttpRequest::post("/api/export")
+                    .header("authorization", "Bearer t")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            res.status(),
+            StatusCode::BAD_REQUEST,
+            "请求体 {body} 应被拒绝"
+        );
+        let text = body_json(res).await;
+        assert!(
+            !text.contains("path,title,artist"),
+            "400 时不能顺手吐出一份 CSV：{text}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// #901 验收 3：不带 `fields`（或空数组）时的导出结果**与今天完全一致** —— 老调用方不受影响。
+#[tokio::test]
+async fn export_csv_without_fields_keeps_all_columns() {
+    let d = tmp("export-csv-all-fields");
+    let app = crate::routes::build(state(&d, Auth::new(Some("t".into()), None, false)));
+    {
+        let conn = mt_db::open_migrated(d.join("t.db")).unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir, created_at) VALUES (1, 'L', '/m', 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO track (id, library_id, rel_path, path_key, file_size, mtime,
+                                duration_sec, last_seen_at)
+             VALUES (1, 1, 'a.flac', 'a.flac', 10, 1, 245, 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tag (track_id, title, artist) VALUES (1, '七里香', '周杰伦')",
+            [],
+        )
+        .unwrap();
+    }
+    let expected = crate::io::CSV_FIELDS.join(",");
+
+    for body in [
+        r#"{"format":"csv"}"#,
+        r#"{"format":"csv","fields":[]}"#,
+        r#"{"format":"csv","fields":null}"#,
+    ] {
+        let res = app
+            .clone()
+            .oneshot(
+                HttpRequest::post("/api/export")
+                    .header("authorization", "Bearer t")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK, "请求体 {body} 应照旧导出");
+        let text = body_json(res).await;
+        let head = text
+            .trim_start_matches('\u{feff}')
+            .lines()
+            .next()
+            .unwrap()
+            .to_string();
+        assert_eq!(head, expected, "请求体 {body} 的列头必须是全集，顺序不变");
+    }
+    let _ = std::fs::remove_dir_all(d);
+}
