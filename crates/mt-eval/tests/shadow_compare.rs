@@ -194,6 +194,79 @@ fn shadow_counts_unwanted_pick_as_error() {
     assert_eq!(item.samples[0].v2_release_id, None);
 }
 
+/// #995（#594 第 5 项）：`changed_confident` 必须要求现行引擎**真的选了某条**。
+///
+/// 构造：本地三首，候选 release 有三首配得上（专辑级判 auto），但第 3 首
+/// 单曲分数落在 `MIN_TRACK_PAIR`(0.5) 与 `MIN_SCORE`(0.6) 之间 —— 专辑级
+/// `min_pair` 这一票放行（≥0.5），逐曲独立却低于 `MIN_SCORE`（0.6）不采纳。
+/// 于是第 3 首两边选法不同（改变条数 = 1），但旧引擎是「漏选」不是「自信选了别的」，
+/// 不该计入自信改动。旧实现（只判 `!ambiguous && decision != review`）会把它算成 1。
+#[test]
+fn shadow_confident_change_requires_legacy_pick() {
+    // 第 3 首本地「晴天」对候选「夜曲 / no=99」单曲分 ≈ 0.58（< MIN_SCORE 0.6，
+    // ≥ MIN_TRACK_PAIR 0.5）—— 专辑级放行、逐曲独立不采纳。
+    let a = album(
+        "shadow-confident-requires-pick",
+        vec![
+            track("以父之名", 342, 1),
+            track("夜曲", 300, 2),
+            track("晴天", 269, 3),
+        ],
+        vec![candidate(
+            "r-full",
+            vec![
+                track("以父之名", 342, 1),
+                track("夜曲", 300, 2),
+                track("夜曲", 269, 99),
+            ],
+        )],
+        Some("r-full"),
+    );
+
+    let rep = shadow::compare_default(std::slice::from_ref(&a));
+    let item = &rep.items[0];
+    assert_eq!(item.v2_decision, "auto", "整张专辑三首配得上 → 判 auto");
+    assert_eq!(item.changed, 1, "第 3 首两边选法不同");
+    assert_eq!(
+        item.changed_confident, 0,
+        "旧引擎第 3 首是漏选（release_id 为空），不是自信地选了别的 → 不计自信改动"
+    );
+}
+
+/// #995（#594 第 6 项）：判 review 时取最高分候选，与 `decide` 内部**同一套排序**
+/// （分数降序、同分按输入序稳定取第一个）——不能像 `max_by` 那样同分取最后一个。
+///
+/// 构造：两个候选完全同分（同曲目表）→ `decide` 判 review（分差 0 < margin）。
+/// 稳定排序第一名 = 输入序第一个候选；`max_by` 却取最后一个。逐曲独立在
+/// 同分候选上也判歧义（取第一个），于是新实现两边一致 → 改变条数 0；
+/// 旧实现（`max_by`）专辑级取最后一个 → 与逐曲独立不一致 → 改变条数 > 0。
+#[test]
+fn shadow_review_picks_first_on_full_tie() {
+    // 两个候选完全同分（同一首曲目）。
+    let same = vec![track("晴天", 269, 1)];
+    let a = album(
+        "shadow-review-tie-first",
+        vec![track("晴天", 269, 1)],
+        vec![
+            candidate("r-tie-first", same.clone()),
+            candidate("r-tie-second", same),
+        ],
+        Some("r-tie-first"),
+    );
+
+    let rep = shadow::compare_default(std::slice::from_ref(&a));
+    let item = &rep.items[0];
+    assert_eq!(item.v2_decision, "review", "完全同分 → 判 review");
+    assert_eq!(
+        item.changed, 0,
+        "review 分支取输入序第一个（与 decide 稳定排序一致），逐曲独立也取第一个 → 两边一致"
+    );
+    assert_eq!(
+        item.changed_confident, 0,
+        "判 review 的专辑逐曲都不算自信改动"
+    );
+}
+
 /// 报告是确定性的：输入顺序换了，输出必须逐字节相同（与 replay 同一条纪律）。
 #[test]
 fn shadow_report_is_independent_of_input_order() {

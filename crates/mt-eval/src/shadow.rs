@@ -30,7 +30,8 @@
 use std::path::Path;
 
 use mt_core::{
-    Decision, ReleaseCandidate, TrackMeta, Weights, align, decide, recognize, score, score_album,
+    AlbumScore, Decision, ReleaseCandidate, TrackMeta, Weights, align, decide, recognize, score,
+    score_album,
 };
 
 use crate::replay::{
@@ -350,13 +351,18 @@ fn v2_album(local: &[TrackMeta], cands: &[ReleaseCandidate], w: &Weights) -> V2A
     let decision = decide(&scores, MIN_AUTO, MIN_REVIEW, MARGIN);
     let chosen = match decision {
         Decision::Auto(i) => Some(i),
-        // review 不带下标（decide 只说「第一名有歧义」）：取分数最高的那条，
-        // 与 decide 内部同一套排序（分数降序，同分按输入序）一致。
-        Decision::Review => scores
-            .iter()
-            .enumerate()
-            .max_by(|a, b| a.1.total.total_cmp(&b.1.total))
-            .map(|(i, _)| i),
+        // review 不带下标（decide 只说「第一名有歧义」）：取与 `decide` 内部
+        // **同一套排序**的第一名（分数降序、同分按输入序稳定）——`max_by` 在
+        // 完全同分时取最后一个，与 `decide` 的稳定排序取第一个不一致（#995）。
+        Decision::Review => {
+            let mut ranked: Vec<&AlbumScore> = scores.iter().collect();
+            ranked.sort_by(|a, b| {
+                b.total
+                    .partial_cmp(&a.total)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            ranked.first().map(|s| s.index)
+        }
         Decision::NoMatch => None,
     };
     let pairs = match chosen {
@@ -477,8 +483,10 @@ pub fn compare_album(album: &CandidateAlbum, w: &Weights) -> ShadowItem {
         let vp = v2_pick(&v2, &cands, &local, i, w);
         if !lp.same_as(&vp) {
             changed += 1;
-            // 「自信改动」：两边都做了决定（现行引擎不判歧义、专辑级不判 review）。
-            if !lp.ambiguous && v2.decision != "review" {
+            // 「自信改动」：两边都做了决定（现行引擎**确实选了一条**、不判歧义、
+            // 专辑级不判 review）。漏选（现行引擎没给出选择）不算自信改动——
+            // 它只说明旧引擎没结果，不是「自信地选了别的」。
+            if !lp.ambiguous && lp.release_id.is_some() && v2.decision != "review" {
                 changed_confident += 1;
             }
             if samples.len() < 3 {
