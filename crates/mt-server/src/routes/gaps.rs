@@ -29,6 +29,12 @@ pub(crate) fn gap_sql(kind: &str, library_id: i64) -> Option<String> {
         // 时长：识别打分的一个维度（`duration`）。该列 `NOT NULL DEFAULT 0`，
         // 所以「没读到时长」在库里就是 0，不存在 NULL 形态。
         "no_duration" => base("AND t.duration_sec = 0"),
+        // 作词 / 编曲：单曲页已经展示（`tag.lyricist` / `tag.composer`），
+        // 但缺口页一直没有出口，用户无法回答「哪些曲目没有作词 / 编曲」。
+        // 两列都可能为 NULL（老数据、非音乐文件），`COALESCE` 统一成空串；
+        // 没有 tag 行的曲目同样算缺。
+        "no_lyricist" => base("AND COALESCE(g.lyricist,'') = ''"),
+        "no_composer" => base("AND COALESCE(g.composer,'') = ''"),
         "no_tags" => base("AND g.track_id IS NULL"),
         // 孤儿记录：库里有、磁盘上没了（由文件监听发现）。
         // 清单接口的投影要取 g.title，所以这里必须和 base() 一样带上 tag join；
@@ -48,7 +54,7 @@ pub(crate) fn gap_sql(kind: &str, library_id: i64) -> Option<String> {
     }
 }
 
-pub(crate) const GAP_KINDS: [&str; 10] = [
+pub(crate) const GAP_KINDS: [&str; 12] = [
     "no_cover",
     "no_album",
     "no_album_artist",
@@ -56,6 +62,8 @@ pub(crate) const GAP_KINDS: [&str; 10] = [
     "no_genre",
     "no_track_no",
     "no_duration",
+    "no_lyricist",
+    "no_composer",
     "no_tags",
     "orphan_track",
     "orphan_file",
@@ -414,6 +422,97 @@ mod tests {
         let (status, list) = gap_items(&st, "no_track_no").await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(paths(&list), vec!["a.flac", "c.flac"], "缺曲序清单");
+    }
+
+    /// #893：曲库完整性 T80 切片——「缺作词」「缺编曲」两类缺口要真的能数出来、
+    /// 也能拉出对应清单（数据早在库里：`tag.lyricist` / `tag.composer`）。
+    ///
+    /// 夹具同时覆盖两种「缺」的形态（NULL 与显式空串），并让两类互不覆盖：
+    /// 1 号没 tag 行 ⇒ 两类都算；2 号两项都填 ⇒ 都不算；
+    /// 3 号只有编曲（作词是 NULL）⇒ 只算缺作词；4 号只有作词（编曲是 NULL）⇒ 只算缺编曲；
+    /// 5 号两项都是空串 ⇒ 两类都算（`COALESCE` 的意义就在这里）。
+    #[tokio::test]
+    async fn lyricist_and_composer_gaps_count_and_list_the_right_tracks() {
+        let st = state();
+        seed_library(&st);
+        exec(
+            &st,
+            "INSERT INTO track (id, library_id, path_key, rel_path)
+             VALUES (2, ?1, 'b', 'b.flac')",
+        );
+        exec_raw(
+            &st,
+            "INSERT INTO tag (track_id, lyricist, composer)
+             VALUES (2, '作词人A', '作曲人B')",
+        );
+        exec(
+            &st,
+            "INSERT INTO track (id, library_id, path_key, rel_path)
+             VALUES (3, ?1, 'c', 'c.flac')",
+        );
+        exec_raw(
+            &st,
+            "INSERT INTO tag (track_id, composer) VALUES (3, '作曲人C')",
+        );
+        exec(
+            &st,
+            "INSERT INTO track (id, library_id, path_key, rel_path)
+             VALUES (4, ?1, 'd', 'd.flac')",
+        );
+        exec_raw(
+            &st,
+            "INSERT INTO tag (track_id, lyricist) VALUES (4, '作词人D')",
+        );
+        exec(
+            &st,
+            "INSERT INTO track (id, library_id, path_key, rel_path)
+             VALUES (5, ?1, 'e', 'e.flac')",
+        );
+        exec_raw(
+            &st,
+            "INSERT INTO tag (track_id, lyricist, composer) VALUES (5, '', '')",
+        );
+
+        let res = api_library_gaps(State(st.clone()), AxumPath(LIB)).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(res.into_body(), 1_000_000)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(body.as_ref()).unwrap();
+        let counts = &json["counts"];
+        assert_eq!(
+            counts["no_lyricist"], 3,
+            "缺作词应命中 1 号（无 tag 行）、3 号（NULL）、5 号（空串）：{json}"
+        );
+        assert_eq!(
+            counts["no_composer"], 3,
+            "缺编曲应命中 1 号、4 号（NULL）、5 号（空串）：{json}"
+        );
+        // 两项都填的 2 号两类都不该数它
+        assert_eq!(counts["no_tags"], 1, "只有 1 号没有 tag 行：{json}");
+
+        let paths = |json: &serde_json::Value| -> Vec<String> {
+            json["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|it| it["rel_path"].as_str().unwrap().to_string())
+                .collect()
+        };
+        let (status, list) = gap_items(&st, "no_lyricist").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            paths(&list),
+            vec!["a.flac", "c.flac", "e.flac"],
+            "缺作词清单"
+        );
+        let (status, list) = gap_items(&st, "no_composer").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            paths(&list),
+            vec!["a.flac", "d.flac", "e.flac"],
+            "缺编曲清单"
+        );
     }
 
     /// 走真实 handler 取某个缺口的清单，返回状态码与 JSON body。
