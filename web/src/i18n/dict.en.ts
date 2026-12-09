@@ -25,6 +25,7 @@ export const EN: Record<string, string> = {
   "缺作词": "Missing lyricist",
   "缺编曲": "Missing composer",
   "缺语言": "Missing language",
+  "缺厂牌": "Missing label",
   "没有标签": "No tags",
   "文件已失（库里有、磁盘没有）": "File gone (in library, not on disk)",
   "未入库文件（磁盘有、库里没有）": "Not in library (on disk, not in library)",
