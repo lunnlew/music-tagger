@@ -120,3 +120,60 @@ export function buildFixJobs(
   }
   return jobs;
 }
+
+/**
+ * 一轮修复结束后要显示的那句话（#916 / 父单 #1）。
+ *
+ * 之前页面把「这一轮到底提交了几条」写成 `jobs.slice(0, 100).length`：清单上写着 520 条、
+ * 实际只提交 100 条，提示还是「修复完成」。用户看不出 420 条压根没动过。
+ * 这里把口径收成一句话，**总数由调用方原样传来**（不做任何上限），
+ * 于是「提示里的共 N 条」必然等于「真正提交出去的条数」。
+ */
+export interface FixOutcome {
+  /** `empty`：没有可修的条目；`success`：全部成功；`partial`：有成功有失败；`failed`：一条都没成。 */
+  tone: "empty" | "success" | "partial" | "failed";
+  text: string;
+}
+
+export function fixOutcome(counts: { total: number; ok: number; fail: number }): FixOutcome {
+  const total = Math.max(0, Math.trunc(counts.total));
+  if (total === 0) return { tone: "empty", text: "没有可自动修复的条目" };
+  const ok = Math.max(0, Math.trunc(counts.ok));
+  const fail = Math.max(0, Math.trunc(counts.fail));
+  const head = `成功 ${ok} 条 / 共 ${total} 条`;
+  if (fail === 0) return { tone: "success", text: `修复完成：${head}` };
+  const tail = `失败 ${fail} 条（只读模式或文件不可写）`;
+  if (ok === 0) return { tone: "failed", text: `修复失败：${head}，${tail}` };
+  return { tone: "partial", text: `部分完成：${head}，${tail}` };
+}
+
+export interface FixRun {
+  total: number;
+  ok: number;
+  fail: number;
+}
+
+/**
+ * 逐条提交修复计划，并把「一共几条 / 成功几条 / 失败几条」数出来（#916 / 父单 #1）。
+ *
+ * 把循环搬到这里，是为了让「清单上有多少条就提交多少条」这件事**可断言**：
+ * 页面只负责给 `apply`（一次 `/api/patches`），条数由本函数数。
+ * 单条失败不影响后面的条目（一次只读/不可写不该让剩下 400 条全放弃），
+ * 顺序保持入参顺序（历史页按写入顺序展示）。
+ */
+export async function runFixAll(
+  jobs: readonly FixJob[],
+  apply: (job: FixJob) => Promise<unknown>,
+): Promise<FixRun> {
+  let ok = 0;
+  let fail = 0;
+  for (const job of jobs) {
+    try {
+      await apply(job);
+      ok += 1;
+    } catch {
+      fail += 1;
+    }
+  }
+  return { total: jobs.length, ok, fail };
+}

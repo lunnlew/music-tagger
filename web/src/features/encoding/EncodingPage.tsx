@@ -5,7 +5,7 @@ import { AppShell } from "../../components/AppShell";
 import { ErrorState } from "../../components/ui";
 import { t, useLang } from "../../i18n";
 import { ApiError, encodingApi, tracksApi, type EncRow } from "../../api/client";
-import { candidateText, buildFixJobs, parseCandidates, rowKey } from "../../lib/encodingFix";
+import { candidateText, buildFixJobs, fixOutcome, parseCandidates, rowKey, runFixAll } from "../../lib/encodingFix";
 
 const RULES: [string, string][] = [
   ["多编码打分", "GB18030 / BIG5 / Shift-JIS / cp1252 分别解码，取最高分"],
@@ -90,9 +90,12 @@ export function EncodingPage() {
       setMsg("演示数据：接上后端后会真正修复");
       return;
     }
-    const todo = jobs.slice(0, 100);
+    // #916：之前这里是 `jobs.slice(0, 100)` —— 清单写着 N 条、只提交前 100 条，
+    // 剩下的静默丢掉还报「修复完成」。清单上有多少条就提交多少条，
+    // 计数与总数交给 `fixOutcome` 原样写出，界面上不再出现两个互相矛盾的数字。
+    const todo = jobs;
     if (todo.length === 0) {
-      setMsg("没有可自动修复的条目");
+      setMsg(fixOutcome({ total: 0, ok: 0, fail: 0 }).text);
       return;
     }
     setBusy(true);
@@ -101,27 +104,21 @@ export function EncodingPage() {
     // 服务端（`patches.rs` 的 `replay_cached`）直接把上一次的「written」还给界面，
     // 于是第二次「修复成功」但一个字节都没写。加了候选选择之后这条路更容易走到。
     const runToken = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    let ok = 0;
-    let fail = 0;
-    for (const r of todo) {
-      try {
-        await tracksApi.patch({
-          track_id: r.track_id,
-          changes: [{ field: r.field, from: r.from, to: r.to }],
-          source: { kind: "User" },
-          request_id: `enc-${runToken}-${r.track_id}-${r.field}`,
-          // 手动写入：不走分级自动化，置信度不适用
-          confidence: null,
-          // 写入来源（#498 验收 3）：历史页显示「从哪个动作来的」，不是一律「手动编辑」
-          origin: "encoding",
-        });
-        ok += 1;
-      } catch {
-        fail += 1;
-      }
-    }
+    // 逐条提交 + 计数在 `runFixAll` 里（可单独断言「提交条数 = 计划条数」）。
+    const run = await runFixAll(todo, (r) =>
+      tracksApi.patch({
+        track_id: r.track_id,
+        changes: [{ field: r.field, from: r.from, to: r.to }],
+        source: { kind: "User" },
+        request_id: `enc-${runToken}-${r.track_id}-${r.field}`,
+        // 手动写入：不走分级自动化，置信度不适用
+        confidence: null,
+        // 写入来源（#498 验收 3）：历史页显示「从哪个动作来的」，不是一律「手动编辑」
+        origin: "encoding",
+      }),
+    );
     setBusy(false);
-    setMsg(`修复完成：成功 ${ok} 条${fail ? `，失败 ${fail} 条（只读模式或文件不可写）` : ""}`);
+    setMsg(fixOutcome(run).text);
     await q.refetch();
     void qc.invalidateQueries({ queryKey: ["tracks"] });
   };
