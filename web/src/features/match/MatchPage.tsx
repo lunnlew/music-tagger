@@ -16,6 +16,7 @@ import {
   type ScoreBreakdown,
 } from "../../api/client";
 import { ScoreBreakdownTable } from "./ScoreBreakdownTable";
+import { activeCandidateIndex } from "./candidatePicks";
 import { hiddenCandidateCount, visibleCandidateIndexes } from "./candidatePicks";
 import { FIELD_LABEL } from "../library/fieldLabels";
 
@@ -74,7 +75,14 @@ export function MatchPage() {
   const pickInfo = match.data?.pick;
   const ambiguous = pickInfo?.ambiguous === true;
   const needChoice = ambiguous && !chosen;
-  const activeIdx = needChoice ? -1 : Math.min(picked, Math.max(cands.length - 1, 0));
+  // 左栏列表 / 右上 pill / 打分构成表共用这一个下标（#967：判据抽到 candidatePicks，
+  // 边界有单测：0 个候选与「分数接近且没选过」都不产生选中态）。
+  const activeIdx = activeCandidateIndex({
+    picked,
+    chosen,
+    ambiguous,
+    count: cands.length,
+  });
   const sel = activeIdx >= 0 ? cands[activeIdx] : undefined;
   // #490：来源标注与右栏卡片都从候选数据换算，不再写死 MusicBrainz / 0 分。
   const sourceSummary = matchSourceSummary(cands);
@@ -311,7 +319,15 @@ export function MatchPage() {
           </div>
 
           <div className="sb-section">
-            <ScoreBreakdownTable candidates={cands} lang={lang} />
+            <ScoreBreakdownTable
+              candidates={cands}
+              t={(key, vars) => t(key, vars, lang)}
+              activeIndex={activeIdx}
+              onPick={(i) => {
+                setPicked(i);
+                setChosen(true);
+              }}
+            />
           </div>
         </main>
 

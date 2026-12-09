@@ -36,3 +36,29 @@ export function hiddenCandidateCount(total: number, expanded: boolean): number {
   if (expanded) return 0;
   return Math.max(0, count(total) - CAND_PILLS_VISIBLE);
 }
+
+/**
+ * 当前选中的候选下标（-1 = 还没选中任何一个）。
+ *
+ * 页面原来的内联写法是 `needChoice ? -1 : min(picked, max(count-1, 0))`。
+ * 抽出来是为了让「左栏列表 / 右上 pill / 打分构成表」共用同一个下标，
+ * 并补上两条边界（#967）：
+ *
+ * - 后端说两个候选分数接近（`ambiguous`）且用户还没显式选过 ⇒ **-1**。
+ *   这是 #490 的同一条理由：此时把第一个候选当默认答案，等于把猜测写进标签。
+ * - 0 个候选 ⇒ **-1**（旧写法会算出 0，听起来像「选中了第一个」；
+ *   页面拿它去 `cands[0]` 只会得到 undefined，语义是错的）。
+ * - 下标越界（候选刷新后变少）夹到最后一个，负数夹到 0，不产生空洞选中态。
+ */
+export function activeCandidateIndex(opts: {
+  picked: number;
+  chosen: boolean;
+  ambiguous: boolean;
+  count: number;
+}): number {
+  const total = count(opts.count);
+  if (total === 0) return -1;
+  if (opts.ambiguous && !opts.chosen) return -1;
+  const picked = Number.isFinite(opts.picked) ? Math.trunc(opts.picked) : 0;
+  return Math.min(Math.max(picked, 0), total - 1);
+}
