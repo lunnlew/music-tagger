@@ -1054,6 +1054,7 @@ export type GapKind =
   | "no_cover"
   | "no_album"
   | "no_album_artist"
+  | "no_artist"
   | "no_year"
   | "no_genre"
   | "no_track_no"
