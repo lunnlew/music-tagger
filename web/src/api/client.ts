@@ -89,6 +89,8 @@ export interface TrackRowDto {
   year: number | null;
   genre: string | null;
   duration_sec: number;
+  /** 音频文件字节数（扫描写入 `track.file_size`；0 = 没测到） */
+  file_size: number;
   status: string;
   /** 待写盘（ADR-0001）：库值领先于文件，尚未写进音频文件 */
   pending_write?: boolean;

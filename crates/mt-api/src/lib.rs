@@ -25,6 +25,11 @@ pub struct TrackDto {
     pub year: Option<i32>,
     pub genre: Option<String>,
     pub duration_sec: u32,
+    /// 音频文件字节数（扫描时写入 `track.file_size`；没测到时为 0）。
+    /// 单曲页「大小」用它，别拿 rel_path 猜。
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub file_size: i64,
     /// active | offline | gone
     pub status: String,
     pub tags_hash: Option<String>,

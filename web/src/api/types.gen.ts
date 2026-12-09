@@ -3,6 +3,11 @@
 
 export type TrackDto = { id: number, library_id: number, rel_path: string, title: string | null, artist: string | null, album: string | null, track_no: number | null, disc_no: number | null, year: number | null, genre: string | null, duration_sec: number, 
 /**
+ * 音频文件字节数（扫描时写入 `track.file_size`；没测到时为 0）。
+ * 单曲页「大小」用它，别拿 rel_path 猜。
+ */
+file_size: number, 
+/**
  * active | offline | gone
  */
 status: string, tags_hash: string | null, 

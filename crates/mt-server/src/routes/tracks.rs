@@ -55,6 +55,9 @@ fn to_track_dto(row: &rusqlite::Row<'_>) -> rusqlite::Result<TrackDto> {
         tags_hash: row.get(12)?,
         // **待写盘**（ADR-0001）：库值领先于文件，界面据此显示徽标
         pending_write: row.get::<_, i64>(16)? != 0,
+        // 文件体积：扫描写入 `track.file_size`（没测到时为 0）。追加在 SELECT 末尾，
+        // 避免把后面 6 个列位号全改一遍（#884）。
+        file_size: row.get::<_, i64>(17)?,
         fp_status: row.get(13)?,
         // 封面索引存在库里（track.cover_at），不用扫目录
         source: row.get(15)?,
@@ -229,7 +232,7 @@ pub(crate) async fn list_tracks(
                 (SELECT f.source FROM tag_field_source f
                   WHERE f.track_id = t.id
                   ORDER BY f.updated_at DESC, f.field LIMIT 1),
-                COALESCE(g.pending_write, 0)
+                COALESCE(g.pending_write, 0), t.file_size
          FROM track t LEFT JOIN tag g ON g.track_id = t.id
          WHERE (?1 IS NULL OR t.library_id = ?1)
            AND (?5 = 0 OR g.title IS NULL OR g.title = '' OR g.artist IS NULL OR g.artist = '')
@@ -296,7 +299,7 @@ pub(crate) async fn api_get_track(
                 (SELECT f.source FROM tag_field_source f
                   WHERE f.track_id = t.id
                   ORDER BY f.updated_at DESC, f.field LIMIT 1),
-                COALESCE(g.pending_write, 0)
+                COALESCE(g.pending_write, 0), t.file_size
              FROM track t LEFT JOIN tag g ON g.track_id = t.id
              WHERE t.id = ?1",
             params![id],

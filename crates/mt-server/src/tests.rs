@@ -3961,6 +3961,83 @@ async fn track_detail_reports_library_position_beyond_first_page() {
     let _ = std::fs::remove_dir_all(d);
 }
 
+/// #884：单曲页「大小」要显示文件体积。`track.file_size` 早由扫描写入
+/// （`scanim.rs:303` 更新 / `:327` 插入，另有 `backfill_file_sizes` 兜底），
+/// 但 `TrackDto` 一直没透出，页面只能把这一行写死成空串。
+/// 这里钉住两条读取路径（详情 / 列表）都带真实的 `track.file_size`，
+/// 且「没测到大小」（库里是 0）不会被伪造成别的值 —— 空态由界面决定。
+#[tokio::test]
+async fn track_dto_carries_file_size_from_track_row() {
+    let d = tmp("track-size");
+    let app = crate::routes::build(state(&d, Auth::new(Some("t".into()), None, false)));
+    {
+        let conn = mt_db::open_migrated(d.join("t.db")).unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir, created_at) VALUES (1, 'L', '/m', 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO track (id, library_id, rel_path, path_key, file_size, mtime, duration_sec)
+             VALUES (1, 1, 'a.flac', 'a.flac', 12345678, 1, 100)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO track (id, library_id, rel_path, path_key, file_size, mtime, duration_sec)
+             VALUES (2, 1, 'b.flac', 'b.flac', 0, 1, 100)",
+            [],
+        )
+        .unwrap();
+    }
+
+    let detail = |id: i64| {
+        let app = app.clone();
+        async move {
+            let res = app
+                .oneshot(
+                    HttpRequest::get(format!("/api/tracks/{id}"))
+                        .header("authorization", "Bearer t")
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(res.status(), 200);
+            serde_json::from_str::<serde_json::Value>(&body_json(res).await).unwrap()
+        }
+    };
+
+    let body = detail(1).await;
+    assert_eq!(
+        body["track"]["file_size"], 12_345_678i64,
+        "详情必须带库里真实的字节数（前端「大小」直接显示它）"
+    );
+    let body = detail(2).await;
+    assert_eq!(
+        body["track"]["file_size"], 0,
+        "没测到大小就是 0，不能被伪造成别的值"
+    );
+
+    let res = app
+        .oneshot(
+            HttpRequest::get("/api/tracks?library_id=1&limit=10")
+                .header("authorization", "Bearer t")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    let body: serde_json::Value = serde_json::from_str(&body_json(res).await).unwrap();
+    assert_eq!(
+        body["items"][0]["file_size"], 12_345_678i64,
+        "列表也要带 file_size（同一个 DTO，别只修详情）"
+    );
+
+    let _ = std::fs::remove_dir_all(d);
+}
+
 /// #873：底栏「下一首」也必须是**整库默认顺序**里的下一条，不是首页 500 条里的下一条。
 ///
 /// 与 #871 同一个形态的库：502 首同排序键（位置 = id）+ 两首让 id 序与 artist 序相反。
