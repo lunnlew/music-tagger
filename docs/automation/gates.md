@@ -190,7 +190,7 @@ PR 前由 `subagent`（全新上下文）按 [`verification.md`](./verification.
 2. **谁刷新**：离线流程显式跑一次
    `cargo run -p mt-eval -- replay-gate --dir <候选夹具> --json <data_dir>/eval/replay-gate.json`。
    没有定时器、也没有服务端触发点 —— **门禁不会自己变绿**。
-3. **过期**：结论文件 mtime 超过 **30 天**即视为「没有结论」（关闸，理由里写几天前）；
+3. **过期**：结论文件 mtime **满 30 天**（按秒计，无 24h 放行窗口）即视为「没有结论」（关闸，理由里写几天前）；
    缺失 / 不是合法 JSON / 缺 `holdout_stats` 同样关闸，理由原样进 API 文案。
 
 判据与写入闸门同一把尺子（Wilson 95% 下界 ≥ `BreakCfg::lb_threshold`），另加一条
