@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
 import { AppShell } from "../../components/AppShell";
@@ -6,6 +6,9 @@ import { ErrorState } from "../../components/ui";
 import { t, useLang } from "../../i18n";
 import { useLibrary } from "../../state/library";
 import { ApiError, gapsApi } from "../../api/client";
+import { GAPS_PAGE_SIZE, appendGapPage, gapsMoreHint, gapsNextOffset } from "../../lib/gapsList";
+
+type GapItem = { track_id: number; rel_path: string; title: string | null; kind: string };
 
 type Kind =
   | "no_cover"
@@ -45,10 +48,19 @@ export function GapsPage() {
   });
   const listQ = useQuery({
     queryKey: ["gaps", current.id, open],
-    queryFn: () => gapsApi.items(current.id, open as Kind, 200),
+    queryFn: () => gapsApi.items(current.id, open as Kind, GAPS_PAGE_SIZE),
     enabled: !!open,
     retry: 1,
   });
+  // #913：清单以前只取第一页 200 条就没了（头部显示的还是已加载条数）。真实库上万条的缺口
+  // 后面的曲目在界面上永远看不到，也没有任何提示。现在按 offset 追加下一页。
+  const [morePages, setMorePages] = useState<GapItem[][]>([]);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const loadingMoreRef = useRef(false);
+  // 第一页变了（切分类 / 刷新 / 标记文件已失后重取）⇒ 追加页作废，否则 offset 会错位。
+  useEffect(() => {
+    setMorePages([]);
+  }, [listQ.dataUpdatedAt]);
 
   const counts = q.data?.counts ?? {};
   const total = q.data?.total ?? 0;
@@ -89,7 +101,36 @@ export function GapsPage() {
     }
   };
 
-  const items = listQ.data?.items ?? [];
+  /**
+   * 「加载更多」：按 `offset = 已加载行数` 取下一页并追加（#913）。
+   *
+   * 用 ref 兜连点：`setLoadingMore` 是异步的，同一 tick 里两次点击都会读到旧的
+   * `loadingMore=false`，于是同一个 offset 会被请求两次。
+   */
+  const loadMore = async () => {
+    if (!open || loadingMoreRef.current) return;
+    loadingMoreRef.current = true;
+    setLoadingMore(true);
+    try {
+      const next = await gapsApi.items(current.id, open, GAPS_PAGE_SIZE, gapsNextOffset(loaded));
+      setMorePages((prev) => [...prev, next.items]);
+    } catch {
+      // 失败保持现状：按钮还在，用户可再点；已显示的条目不清空
+    } finally {
+      loadingMoreRef.current = false;
+      setLoadingMore(false);
+    }
+  };
+
+  const items = useMemo(
+    () => appendGapPage<GapItem>(listQ.data?.items ?? [], morePages.flat()),
+    [listQ.data, morePages],
+  );
+  /** 已取回的条数（含追加页）——offset 游标按它算，不按去重后的 `items.length`。 */
+  const loaded = (listQ.data?.items.length ?? 0) + morePages.reduce((n, p) => n + p.length, 0);
+  /** 这一类缺口的真实总数（卡片上那个数字），不是已加载条数。 */
+  const openTotal = open ? counts[open] : undefined;
+  const more = gapsMoreHint({ loaded, total: openTotal, loadingMore });
 
   return (
     <AppShell
@@ -158,7 +199,16 @@ export function GapsPage() {
             <div className="gaps-list-wrap" data-testid="gaps-list">
               <div className="gaps-list-h">
                 <span>{KIND_LABEL[open]}</span>
-                <span className="num">{items.length.toLocaleString("zh-CN")}</span>
+                {/* #913：同时给出「已显示」与「共」——只显示已加载条数时，用户以为这一类就这么多。 */}
+                <span className="num" data-testid="gaps-list-progress">
+                  {openTotal === undefined
+                    ? items.length.toLocaleString("zh-CN")
+                    : t(
+                        "已显示 {n} / 共 {m} 条",
+                        { n: loaded.toLocaleString("zh-CN"), m: openTotal.toLocaleString("zh-CN") },
+                        lang,
+                      )}
+                </span>
               </div>
               {listQ.isLoading && <div className="side-note">{t("加载中…", lang)}</div>}
               {!listQ.isLoading && listFailed && (
@@ -202,6 +252,19 @@ export function GapsPage() {
                   </div>
                 ))}
               </div>
+
+              {more.show && (
+                <div className="side-note" style={{ marginTop: 8 }}>
+                  <button
+                    className="btn btn-ghost btn-sm"
+                    data-testid="gaps-load-more"
+                    disabled={loadingMore}
+                    onClick={() => void loadMore()}
+                  >
+                    {t("加载更多", lang)}（{more.remaining.toLocaleString("zh-CN")}）
+                  </button>
+                </div>
+              )}
 
               {open === "orphan_file" && items.length > 0 && (
                 <div className="side-note" style={{ marginTop: 8 }}>

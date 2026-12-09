@@ -1092,10 +1092,11 @@ export const gapsApi = {
     api<{ library_id: number; total: number; counts: Record<string, number> }>(
       `/api/libraries/${libraryId}/gaps`,
     ),
-  items: (libraryId: number, kind: GapKind, limit = 200) =>
+  /** #913：`offset` 让缺口清单能翻过第一页（后端把 `limit` 夹在 1..500）。 */
+  items: (libraryId: number, kind: GapKind, limit = 200, offset = 0) =>
     api<{
       items: { track_id: number; rel_path: string; title: string | null; kind: string }[];
-    }>(`/api/libraries/${libraryId}/gaps/${kind}?limit=${limit}`),
+    }>(`/api/libraries/${libraryId}/gaps/${kind}?limit=${limit}&offset=${offset}`),
   /** 标记「文件已失」——只改状态，不删记录 */
   markMissing: (trackId: number) =>
     api<{ ok: boolean }>(`/api/tracks/${trackId}/mark-missing`, { method: "POST" }),
