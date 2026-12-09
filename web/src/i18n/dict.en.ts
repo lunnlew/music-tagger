@@ -2134,4 +2134,6 @@ Object.assign(EN, {
   "全库写入记录加载失败：后端不可达": "Failed to load library-wide write history: backend unreachable",
   "这不是「还没有版本记录」——这次请求没拿到全库写入记录。点「重试」再试一次；持续失败请检查服务是否在运行，或查看日志。": "This is not “no version records yet” — the request for library-wide write history failed. Use Retry; if it keeps failing, check that the service is running or look at the logs.",
   "共 {total} 条记录，这里只显示最近 {n} 条": "{total} records in total — showing the latest {n}",
+  "还有 {n} 个任务": "{n} more jobs",
+  "查看全部任务": "View all jobs",
 });

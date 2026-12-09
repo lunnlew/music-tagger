@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { t } from "../../i18n";
 import { jobsApi, pipelineApi, type JobRow } from "../../api/client";
 import { canResumeJob } from "../jobs/jobResume";
+import { drawerJobs } from "./jobDrawerRows";
 
 /**
  * 任务抽屉：右下角浮层，不离开当前页面就能看进度。
@@ -52,8 +54,12 @@ export function JobDrawer() {
       /* 抽屉是辅助信息，失败不打断 */
     }
   };
-  const jobs = (q.data?.items ?? []).slice(0, 6);
-  const running = jobs.filter((j: JobRow) => j.status === "running");
+  // #966：抽屉只露 6 行，但 `running` 的那条**不能被挤掉**（长时间扫描期间又跑过几次
+  // 刮削 / 入库时它就不在前 6 条里了，用户既看不到也点不到暂停/取消）；被折叠掉的行数
+  // 显示成「还有 N 个任务」，别让人以为任务就剩这些。口径见 `jobDrawer.ts`。
+  const allJobs = q.data?.items ?? [];
+  const { visible: jobs, hidden: hiddenJobs } = drawerJobs(allJobs);
+  const running = allJobs.filter((j: JobRow) => j.status === "running");
   const active = running[0];
 
   const refresh = () => {
@@ -162,6 +168,11 @@ export function JobDrawer() {
               </div>
             </div>
           ))}
+          {hiddenJobs > 0 && (
+            <Link className="side-note job-more" to="/jobs" data-testid="job-drawer-more">
+              {t("还有 {n} 个任务", { n: hiddenJobs })} · {t("查看全部任务")} →
+            </Link>
+          )}
         </div>
       )}
     </div>
