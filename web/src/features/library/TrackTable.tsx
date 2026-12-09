@@ -7,6 +7,7 @@ import { coverApi } from "../../api/client";
 import { t, useLang } from "../../i18n";
 import { TERM_SUGGESTION_REVIEW } from "../../i18n/terms";
 import { trackRowKeyAction } from "./trackRowKeys";
+import { isLockedTrack } from "./lockMarks";
 
 
 const STATUS_META: Record<TrackStatus, { cls: string; label: string }> = {
@@ -28,6 +29,8 @@ function fmtDuration(sec: number) {
 interface RowProps {
   track: MockTrack;
   isSel: boolean;
+  /** 这一首被业务锁/库级锁锁住（#971）：自动流程会跳过它 */
+  locked?: boolean;
   top: number;
   height: number;
   flow?: boolean;
@@ -35,7 +38,8 @@ interface RowProps {
   onOpen?: (id: number) => void;
 }
 
-const TrackRow = memo(function TrackRow({ track, isSel, top, height, flow, onToggle, onOpen }: RowProps) {
+const TrackRow = memo(function TrackRow({ track, isSel, locked, top, height, flow, onToggle, onOpen }: RowProps) {
+  const lang = useLang();
   const meta = STATUS_META[track.status];
   const checked = isSel || Boolean(track.checked);
 
@@ -114,6 +118,16 @@ const TrackRow = memo(function TrackRow({ track, isSel, top, height, flow, onTog
             {PENDING_WRITE_LABEL}
           </span>
         )}
+        {locked && (
+          <span
+            className="badge"
+            style={{ marginLeft: 4 }}
+            title={t("已锁定 · 自动流程将跳过这首", lang)}
+            data-testid="track-locked"
+          >
+            {t("已锁定", lang)}
+          </span>
+        )}
       </span>
       <span className="row-file mono">{track.file || "—"}</span>
     </div>
@@ -130,13 +144,17 @@ interface Props {
   sortKey?: string | null;
   sortDir?: "asc" | "desc";
   onSort?: (key: string) => void;
+  /** #971：被 track / field 作用域锁住的曲目 id；不传 = 不标 */
+  lockedIds?: ReadonlySet<number>;
+  /** #971：整库锁（scope=library）⇒ 每一行都标 */
+  libraryLocked?: boolean;
 }
 
 /**
  * 曲库表格：桌面 ≥900px 用虚拟滚动（5 万行 60fps）；
  * ≤900px 按设计 responsive.css 切成双行卡片，必须流式渲染（卡片高度 auto）。
  */
-export function TrackTable({ tracks, onOpen, selected: selProp, onSelectionChange, sortKey, sortDir = "asc", onSort }: Props) {
+export function TrackTable({ tracks, onOpen, selected: selProp, onSelectionChange, sortKey, sortDir = "asc", onSort, lockedIds, libraryLocked }: Props) {
   const lang = useLang();
   const data = tracks ?? [];
   const parentRef = useRef<HTMLDivElement>(null);
@@ -228,6 +246,7 @@ export function TrackTable({ tracks, onOpen, selected: selProp, onSelectionChang
                 key={track.id}
                 track={track}
                 isSel={selected.has(track.id)}
+                locked={isLockedTrack(track.id, lockedIds, libraryLocked)}
                 top={0}
                 height={rowH}
                 flow
@@ -243,6 +262,7 @@ export function TrackTable({ tracks, onOpen, selected: selProp, onSelectionChang
                 key={vi.key}
                 track={data[vi.index]}
                 isSel={selected.has(data[vi.index].id)}
+                locked={isLockedTrack(data[vi.index].id, lockedIds, libraryLocked)}
                 top={vi.start}
                 height={rowH}
                 onToggle={toggle}
