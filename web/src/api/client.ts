@@ -1017,6 +1017,12 @@ export const automationApi = {
       "/api/automation/manual-check",
       { method: "POST" },
     ),
+  /** #941：立即熔断（不等抽检失准）——`manualCheck` 的对偶，自动写入立刻转成只给建议 */
+  forceSuspend: () =>
+    api<{ ok: boolean; state: { state: string; lb: number | null } }>(
+      "/api/automation/force-suspend",
+      { method: "POST" },
+    ),
   save: (patch: Partial<AutomationCfg>) =>
     api<{ ok: boolean }>("/api/automation/config", {
       method: "PUT",

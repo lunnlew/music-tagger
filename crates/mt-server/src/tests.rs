@@ -1045,6 +1045,90 @@ async fn manual_check_route_accumulates_batches_and_recovers_suspended_automatio
     let _ = std::fs::remove_dir_all(d);
 }
 
+/// #941（#9 AC2 窄切片）：设置页「立即熔断」按钮打的 `POST /api/automation/force-suspend`。
+///
+/// 与 `manual-check`（恢复）互为对偶。路由缺失时按钮恒定 404，用户在界面上就没有
+/// 任何「现在立刻停止自动写入」的入口：抽检全对时阈值永远不会跌破，唯一剩下的
+/// 是「把级别降到 L1」——而 L1 仍然会补空字段。这里钉四件事：路由存在、点一下
+/// 立刻进 `Suspended` 且抽检计数被清空、界面徽标读的 `GET /api/automation/state`
+/// 跟着变、恢复闭环（`manual-check`）没被破坏。
+#[tokio::test]
+async fn force_suspend_route_suspends_automation_immediately() {
+    let d = tmp("force-suspend-route");
+    let st = state(&d, Auth::new(Some("t".into()), None, false));
+    {
+        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+        // 全对样本 ⇒ 状态机停在 Auto：这正是「等阈值」走不通的场景。
+        for _ in 0..2000 {
+            crate::automation::record_sample(&conn, true).unwrap();
+        }
+        assert_eq!(
+            crate::automation::state_after(&conn).unwrap().state,
+            mt_core::CircuitState::Auto,
+            "前提：全对样本下状态机是 Auto（否则本用例证明不了「人工熔断」）"
+        );
+    }
+    let app = crate::routes::build(st.clone());
+
+    let res = app
+        .clone()
+        .oneshot(
+            HttpRequest::post("/api/automation/force-suspend")
+                .header("authorization", "Bearer t")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        res.status(),
+        StatusCode::OK,
+        "缺路由时设置页按钮就是死的（404）"
+    );
+    let body: serde_json::Value = serde_json::from_str(&body_json(res).await).unwrap();
+    assert_eq!(body["ok"], true);
+    assert_eq!(
+        body["state"]["state"], "Suspended",
+        "点「立即熔断」必须立刻进 Suspended：{body}"
+    );
+    assert_eq!(
+        body["state"]["samples"], 0,
+        "熔断要清空抽检计数（force_suspend 的语义）：{body}"
+    );
+
+    let res = app
+        .clone()
+        .oneshot(
+            HttpRequest::get("/api/automation/state")
+                .header("authorization", "Bearer t")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body: serde_json::Value = serde_json::from_str(&body_json(res).await).unwrap();
+    assert_eq!(
+        body["state"], "Suspended",
+        "界面徽标读的 GET /api/automation/state 必须跟着变：{body}"
+    );
+
+    // 恢复闭环没被破坏：熔断后仍然靠人工确认批次往外走。
+    let res = app
+        .oneshot(
+            HttpRequest::post("/api/automation/manual-check")
+                .header("authorization", "Bearer t")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+    assert_eq!(manual_batches(&conn), 1, "熔断后仍要靠人工确认批次恢复");
+    let _ = std::fs::remove_dir_all(d);
+}
+
 /// #741 / #9 AC2：**默认配置**下熔断后可恢复，而且用户看得见。
 ///
 /// 老口径要求人工确认满 2 批才放回 Probation，而默认库熔断后没有任何界面可达的

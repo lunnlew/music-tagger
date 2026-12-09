@@ -145,6 +145,11 @@ pub(crate) fn build(state: AppState) -> Router {
             "/api/automation/manual-check",
             post(api_automation_manual_check),
         )
+        // #941：恢复的对偶——「立即熔断」。之前只有库函数，界面没有入口。
+        .route(
+            "/api/automation/force-suspend",
+            post(api_automation_force_suspend),
+        )
         .route("/api/audit/pending", get(api_audit_pending))
         .route("/api/audit/verdict", post(api_audit_verdict))
         .route(
