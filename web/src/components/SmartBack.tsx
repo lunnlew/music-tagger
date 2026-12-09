@@ -1,5 +1,5 @@
 import { useLocation, useNavigate } from "react-router-dom";
-import { parentOf } from "../nav";
+import { backTarget } from "./backTarget";
 import { confirmLeave } from "../guard";
 import { t } from "../i18n";
 
@@ -9,34 +9,34 @@ import { t } from "../i18n";
  * 2) 页面层级父级 —— 保证「曲库 → 单曲 → 历史」逐级退回；
  * 3) 兜底 fallback。
  * 不用 navigate(-1)：历史里前一条可能是刚离开的子页面，会来回横跳。
+ *
+ * 目标本身由 `backTarget()` 算（纯函数，见该文件；#975 起它可单独测试）。
  */
 export function SmartBack({ fallback = "/library" }: { fallback?: string }) {
   const nav = useNavigate();
   const loc = useLocation();
   const from = (loc.state as { from?: string } | null)?.from;
-  const parent = parentOf(loc.pathname, loc.search);
+  const target = backTarget({ pathname: loc.pathname, search: loc.search, from });
 
-  const here = loc.pathname + loc.search;
-  const hasFrom = !!from && from !== here;
-  const target = hasFrom ? from : parent.to;
-  const label = hasFrom ? "返回" : parent.label;
-
+  const label = t(target.label);
+  // 目标只有「返回」这个泛称时别再拼一次（读屏会念「返回返回」）。
+  const spoken = target.label === "返回" ? label : `${t("返回")}${label}`;
   const go = async () => {
     if (!(await confirmLeave())) return;
-    nav(target || fallback);
+    nav(target.to || fallback);
   };
 
   return (
     <button
       className="btn btn-ghost"
       onClick={() => void go()}
-      aria-label={`${t("返回")}${t(label)}`}
-      title={`${t("返回")}${t(label)}`}
+      aria-label={spoken}
+      title={spoken}
     >
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
         <path d="m14 6-6 6 6 6" />
       </svg>
-      {t(label)}
+      {label}
     </button>
   );
 }

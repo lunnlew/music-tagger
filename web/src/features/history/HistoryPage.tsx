@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AppShell } from "../../components/AppShell";
+import { SmartBack } from "../../components/SmartBack";
 import { ErrorState } from "../../components/ui";
 import { t, useLang } from "../../i18n";
 import { ApiError, api, tracksApi, type TrackTagsDto, type VersionDto } from "../../api/client";
@@ -194,9 +195,9 @@ export function HistoryPage() {
   return (
     <AppShell
       barRight={
-        <Link className="btn btn-ghost" to="/library">
-          {t("返回曲库", lang)}
-        </Link>
+        // #975：从单曲页点「历史」进来时带着 state.from=/track/N，返回要回到那首单曲；
+        // 直接打开 /history 时退回曲库。别再写死 /library。
+        <SmartBack />
       }
       statusLeft={
         <>
