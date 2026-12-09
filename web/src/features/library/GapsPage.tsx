@@ -25,6 +25,7 @@ type Kind =
   | "no_language"
   | "no_label"
   | "no_bpm"
+  | "no_isrc"
   | "no_tags"
   | "orphan_track"
   | "orphan_file";
@@ -87,6 +88,7 @@ export function GapsPage() {
     no_language: t("缺语言", lang),
     no_label: t("缺厂牌", lang),
     no_bpm: t("缺 BPM", lang),
+    no_isrc: t("缺 ISRC", lang),
     no_tags: t("没有标签", lang),
     orphan_track: t("文件已失（库里有、磁盘没有）", lang),
     orphan_file: t("未入库文件（磁盘有、库里没有）", lang),
