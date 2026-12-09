@@ -1086,6 +1086,7 @@ export type GapKind =
   | "no_label"
   | "no_bpm"
   | "no_isrc"
+  | "no_title"
   | "no_tags"
   | "orphan_track"
   | "orphan_file";
