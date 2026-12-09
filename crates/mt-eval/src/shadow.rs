@@ -157,8 +157,15 @@ fn validate_sample(sample: &SampleAlbum) -> Result<(), ReplayError> {
     if sample.candidates.is_empty() {
         return Err(ReplayError::Validate(format!("{id}: 候选列表为空")));
     }
-    if sample.expected.release_id.as_deref().map_or(true, |r| r.trim().is_empty()) {
-        return Err(ReplayError::Validate(format!("{id}: 缺 expected.release_id")));
+    if sample
+        .expected
+        .release_id
+        .as_deref()
+        .is_none_or(|r| r.trim().is_empty())
+    {
+        return Err(ReplayError::Validate(format!(
+            "{id}: 缺 expected.release_id"
+        )));
     }
     Ok(())
 }
@@ -558,12 +565,15 @@ mod tests {
         let obj = v.as_object_mut().expect("golden 行应为对象");
         obj.remove("hard_case");
         obj.remove("note");
-        let exp_release = obj.get("expected").and_then(|e| e.get("release_id")).cloned();
+        let exp_release = obj
+            .get("expected")
+            .and_then(|e| e.get("release_id"))
+            .cloned();
         let mut expected = serde_json::Map::new();
-        if let Some(rel) = exp_release {
-            if !rel.is_null() {
-                expected.insert("release_id".to_string(), rel);
-            }
+        if let Some(rel) = exp_release
+            && !rel.is_null()
+        {
+            expected.insert("release_id".to_string(), rel);
         }
         obj.insert("expected".to_string(), serde_json::Value::Object(expected));
         serde_json::to_string(&v).expect("样本行应可序列化")
@@ -599,10 +609,16 @@ mod tests {
         assert_eq!(sample_report.schema, golden_report.schema);
         assert_eq!(sample_report.albums, 1);
         assert_eq!(sample_report.changed, golden_report.changed);
-        assert_eq!(sample_report.changed_confident, golden_report.changed_confident);
+        assert_eq!(
+            sample_report.changed_confident,
+            golden_report.changed_confident
+        );
         assert_eq!(sample_report.legacy_errors, golden_report.legacy_errors);
         assert_eq!(sample_report.v2_errors, golden_report.v2_errors);
-        assert_eq!(sample_report.legacy_ambiguous, golden_report.legacy_ambiguous);
+        assert_eq!(
+            sample_report.legacy_ambiguous,
+            golden_report.legacy_ambiguous
+        );
         // 样例条数与曲目顺序一致（上限 3，由 compare 保证）。
         assert_eq!(
             sample_report.items[0].samples.len(),
