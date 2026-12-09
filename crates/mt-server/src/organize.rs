@@ -2,7 +2,7 @@
 //!
 //! 规则：
 //! - 目标必须落在库根之内（模板产出的相对路径 join root）；
-//! - 目标已存在 → 跳过（不覆盖，除非冲突策略显式允许，当前仅 skip）；
+//! - 目标已存在 → 默认跳过（`skip`）；`keep-both` 时唯一化目标名再移动，文件不丢失（#998）；
 //! - 移动单文件原子（同卷 rename），失败不中断整批；反向清单记在 data_dir。
 
 use std::collections::BTreeMap;
@@ -31,10 +31,21 @@ pub struct PlanRow {
     pub track_id: i64,
     pub old_rel: String,
     pub new_rel: String,
-    /// ok | skip-in-place | skip-exists | skip-conflict | skip-missing-field | skip-locked | skip-no-root
+    /// ok | skip-in-place | skip-exists | skip-conflict | keep-both | skip-missing-field | skip-locked | skip-no-root
     pub status: String,
     /// 同批里先占住目标的那首的 track_id；只有 `skip-conflict` 有值。
     pub conflict_with: Option<i64>,
+}
+
+/// 整理冲突策略（#998 第一步：后端支持「保留两份」）。
+///
+/// - [`OrganizeStrategy::Skip`]：现状——目标已存在一律跳过（逐字节不变）。
+/// - [`OrganizeStrategy::KeepBoth`]：目标已存在时唯一化目标名（`Song (2).flac`）再移动，
+///   文件绝不丢失；反向清单记实际新路径，一键反向仍可还原。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OrganizeStrategy {
+    Skip,
+    KeepBoth,
 }
 
 /// 执行结果的逐行记录：每首受影响的曲目一行，成功/失败/跳过都能归属到具体曲目。
@@ -73,10 +84,23 @@ pub struct ApplyReport {
 
 impl ApplyReport {
     fn record(&mut self, row: &PlanRow, status: &str, reason: Option<String>, code: Option<&str>) {
+        self.record_to(row, &row.new_rel, status, reason, code);
+    }
+
+    /// 与 [`Self::record`] 相同，但允许覆盖实际目标路径（keep-both 唯一化后，
+    /// 实际落点与 `row.new_rel` 不同，逐行结果要反映真实路径）。
+    fn record_to(
+        &mut self,
+        row: &PlanRow,
+        actual_new: &str,
+        status: &str,
+        reason: Option<String>,
+        code: Option<&str>,
+    ) {
         self.rows.push(ApplyRow {
             track_id: row.track_id,
             old_rel: row.old_rel.clone(),
-            new_rel: row.new_rel.clone(),
+            new_rel: actual_new.to_string(),
             status: status.to_string(),
             reason,
             reason_code: code.map(|c| c.to_string()),
@@ -109,6 +133,51 @@ pub enum OrganizeError {
     Repo(#[from] mt_db::RepoError),
 }
 
+/// 冲突状态：Skip 时保留 `skip-exists` / `skip-conflict`，KeepBoth 时统一为 `keep-both`（待唯一化）。
+fn conflict_status(strategy: OrganizeStrategy, skip_status: &'static str) -> &'static str {
+    match strategy {
+        OrganizeStrategy::Skip => skip_status,
+        OrganizeStrategy::KeepBoth => "keep-both",
+    }
+}
+
+/// 唯一化目标路径（#998 keep-both）：`base.ext` → `base (2).ext` → `base (3).ext`…
+/// 直到既不在磁盘上、也没被本批更早的行占住为止。
+///
+/// 返回 `(绝对路径, 相对路径)`。`used` 是本批已认领的目标绝对路径集合，
+/// 用于防止批内两首算到同一个唯一名（文件系统状态在顺序 rename 后已足够，
+/// 这里再存一份内存集合只是防御性加固）。
+fn unique_target(
+    root: &Path,
+    new_rel: &str,
+    used: &mut std::collections::HashSet<PathBuf>,
+) -> (PathBuf, PathBuf) {
+    let candidate = root.join(new_rel);
+    if !candidate.exists() && !used.contains(&candidate) {
+        used.insert(candidate.clone());
+        return (candidate, PathBuf::from(new_rel));
+    }
+    let path = Path::new(new_rel);
+    let parent = path.parent().map(Path::to_path_buf).unwrap_or_default();
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    let ext = path.extension().and_then(|e| e.to_str());
+    let mut n: u32 = 2;
+    loop {
+        let mut name = format!("{stem} ({n})");
+        if let Some(e) = ext {
+            name.push('.');
+            name.push_str(e);
+        }
+        let rel = parent.join(&name);
+        let abs = root.join(&rel);
+        if !abs.exists() && !used.contains(&abs) {
+            used.insert(abs.clone());
+            return (abs, rel);
+        }
+        n += 1;
+    }
+}
+
 fn root_of(conn: &Connection, track_id: i64) -> Result<Option<PathBuf>, OrganizeError> {
     let library_id: i64 = conn.query_row(
         "SELECT library_id FROM track WHERE id=?1",
@@ -132,6 +201,16 @@ fn root_of(conn: &Connection, track_id: i64) -> Result<Option<PathBuf>, Organize
 /// （track_id 最小，查询已按 id 排序）保持 `ok`，其余标 `skip-conflict`
 /// 并用 `conflict_with` 指向它。同批多首渲染到同一目标不再谎报 0 冲突。
 pub fn plan_organize(conn: &Connection, template: &str) -> Result<Vec<PlanRow>, OrganizeError> {
+    plan_organize_with_strategy(conn, template, OrganizeStrategy::Skip)
+}
+
+/// [`plan_organize`] 的带策略版本（#998）：默认走 [`OrganizeStrategy::Skip`]，
+/// 行为与 `plan_organize` 逐字节一致；`KeepBoth` 时把冲突行标成 `keep-both`（待唯一化）。
+pub fn plan_organize_with_strategy(
+    conn: &Connection,
+    template: &str,
+    strategy: OrganizeStrategy,
+) -> Result<Vec<PlanRow>, OrganizeError> {
     let tpl = Template::parse(template)?;
     let tracks: Vec<(i64, String)> = {
         let mut stmt =
@@ -234,17 +313,18 @@ pub fn plan_organize(conn: &Connection, template: &str) -> Result<Vec<PlanRow>, 
             for i in in_place {
                 staged[i].0.status = "skip-in-place".to_string();
             }
-            // 目标已被那首「已就位」的曲目占住：同组其他曲目仍按已存在跳过。
+            // 目标已被那首「已就位」的曲目占住：同组其他曲目按策略处理——
+            // Skip 仍按已存在跳过，KeepBoth 则标待唯一化。
             for i in idxs {
                 if staged[i].0.status == "pending" {
-                    staged[i].0.status = "skip-exists".to_string();
+                    staged[i].0.status = conflict_status(strategy, "skip-exists").to_string();
                 }
             }
             continue;
         }
         if root.join(&new_rel).exists() {
             for i in idxs {
-                staged[i].0.status = "skip-exists".to_string();
+                staged[i].0.status = conflict_status(strategy, "skip-exists").to_string();
             }
             continue;
         }
@@ -256,7 +336,7 @@ pub fn plan_organize(conn: &Connection, template: &str) -> Result<Vec<PlanRow>, 
         let first_id = staged[first].0.track_id;
         staged[first].0.status = "ok".to_string();
         for i in it {
-            staged[i].0.status = "skip-conflict".to_string();
+            staged[i].0.status = conflict_status(strategy, "skip-conflict").to_string();
             staged[i].0.conflict_with = Some(first_id);
         }
     }
@@ -286,6 +366,17 @@ pub fn apply_organize(
     data_dir: &Path,
     rows: &[PlanRow],
 ) -> Result<ApplyReport, OrganizeError> {
+    apply_organize_with_strategy(conn, data_dir, rows, OrganizeStrategy::Skip)
+}
+
+/// [`apply_organize`] 的带策略版本（#998）：默认走 [`OrganizeStrategy::Skip`]，
+/// 行为与 `apply_organize` 逐字节一致；`KeepBoth` 时把 `keep-both` 行唯一化后移动。
+pub fn apply_organize_with_strategy(
+    conn: &Connection,
+    data_dir: &Path,
+    rows: &[PlanRow],
+    strategy: OrganizeStrategy,
+) -> Result<ApplyReport, OrganizeError> {
     let jp = journal_path(data_dir);
     let mut rep = ApplyReport {
         journal: jp.to_string_lossy().into_owned(),
@@ -295,8 +386,12 @@ pub fn apply_organize(
         .create(true)
         .append(true)
         .open(&jp)?;
+    // keep-both 已认领的目标绝对路径（防御性：文件系统状态在顺序 rename 后已足够，
+    // 这里再存一份内存集合防止批内两首算到同一个唯一名）。
+    let mut used: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
     for row in rows {
-        if row.status != "ok" {
+        let is_keep_both = strategy == OrganizeStrategy::KeepBoth && row.status == "keep-both";
+        if row.status != "ok" && !is_keep_both {
             let (reason, code) = match row.status.as_str() {
                 "skip-in-place" => ("已就位".to_string(), Some("in-place")),
                 "skip-exists" => ("目标已存在".to_string(), Some("target-exists")),
@@ -376,7 +471,13 @@ pub fn apply_organize(
             Ok(None) => {}
         }
         let src = root.join(&row.old_rel);
-        let dst = root.join(&row.new_rel);
+        // keep-both：目标已存在时唯一化目标名（`Song (2).flac`）；skip 保持原目标。
+        let (dst, actual_new_rel) = if is_keep_both {
+            let (abs, rel) = unique_target(&root, &row.new_rel, &mut used);
+            (abs, rel.to_string_lossy().into_owned())
+        } else {
+            (root.join(&row.new_rel), row.new_rel.clone())
+        };
         if !src.exists() {
             rep.fail(
                 row,
@@ -387,6 +488,7 @@ pub fn apply_organize(
             continue;
         }
         // 第三道防线：预演后到执行前目标可能刚被别人占住。
+        // keep-both 的 `unique_target` 已保证 dst 不存在，这条对 keep-both 恒不触发。
         if dst.exists() {
             rep.fail(
                 row,
@@ -403,9 +505,12 @@ pub fn apply_organize(
             rep.fail(row, format!("{}: {e}", row.new_rel), e.to_string(), None);
             continue;
         }
-        // 先记反向清单（旧 → 新），保证故障时也能反向
-        let line =
-            serde_json::json!({"old": row.old_rel, "new": row.new_rel, "track": row.track_id});
+        // 先记反向清单（旧 → 新），保证故障时也能反向；keep-both 记实际唯一化后的新路径。
+        let line = serde_json::json!({
+            "old": row.old_rel,
+            "new": actual_new_rel,
+            "track": row.track_id
+        });
         if jout
             .write_all(line.to_string().as_bytes())
             .and_then(|_| jout.write_all(b"\n"))
@@ -425,12 +530,12 @@ pub fn apply_organize(
                     "UPDATE track SET rel_path=?2, path_key=?3 WHERE id=?1",
                     params![
                         row.track_id,
-                        row.new_rel.replace('\\', "/"),
-                        row.new_rel.to_lowercase()
+                        actual_new_rel.replace('\\', "/"),
+                        actual_new_rel.to_lowercase()
                     ],
                 )?;
                 rep.moved += 1;
-                rep.record(row, "moved", None, None);
+                rep.record_to(row, &actual_new_rel, "moved", None, None);
             }
             Err(e) => {
                 // 同上：OS 原文是失败原因本身，不给原因码
@@ -1241,6 +1346,114 @@ mod tests {
             "failures[] 仍要给出中文摘要，实际是 {:?}",
             rep.failures
         );
+
+        let _ = std::fs::remove_dir_all(e.dir);
+    }
+
+    /// #998 验收：`keep-both` 在目标已存在时唯一化目标名再移动，原目标不被覆盖，
+    /// 反向清单记实际新路径，一键反向能移回旧路径。默认 `skip` 策略逐字节不变。
+    #[test]
+    fn keep_both_renames_conflicting_target_and_reverses() {
+        let e = env("keep-both-exists");
+        std::fs::write(e.dir.join("root/a.flac"), b"data").unwrap();
+        let tid = seed_track(&e.conn, "a.flac", "晴天", "周杰伦", "叶惠美", 2003);
+        // 占住目标
+        let target_dir = e.dir.join("root/周杰伦/2003 - 叶惠美");
+        std::fs::create_dir_all(&target_dir).unwrap();
+        let target = target_dir.join("01-01 晴天.flac");
+        std::fs::write(&target, b"occupied").unwrap();
+
+        // 默认 skip：目标已存在 → skip-exists，不动文件（现状逐字节一致）。
+        let skip_rows = plan_organize(&e.conn, DEFAULT_TEMPLATE).unwrap();
+        assert_eq!(skip_rows.len(), 1);
+        assert_eq!(skip_rows[0].status, "skip-exists");
+        let skip_rep = apply_organize(&e.conn, &e.dir.join("data"), &skip_rows).unwrap();
+        assert_eq!((skip_rep.moved, skip_rep.failed, skip_rep.skipped), (0, 0, 1));
+        assert_eq!(std::fs::read(&target).unwrap(), b"occupied");
+
+        // keep-both：预演把冲突行标成 keep-both（待唯一化），不再是 skip-exists。
+        let rows = plan_organize_with_strategy(&e.conn, DEFAULT_TEMPLATE, OrganizeStrategy::KeepBoth)
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].status, "keep-both", "keep-both 不应再输出 skip-exists");
+
+        let rep = apply_organize_with_strategy(
+            &e.conn,
+            &e.dir.join("data"),
+            &rows,
+            OrganizeStrategy::KeepBoth,
+        )
+        .unwrap();
+        assert_eq!(rep.moved, 1, "keep-both 应移动 1 首: {:?}", rep.failures);
+        assert_eq!(rep.failed, 0);
+        // 原目标文件没被覆盖
+        assert_eq!(std::fs::read(&target).unwrap(), b"occupied");
+        // 新文件落到唯一化路径
+        let unique = target_dir.join("01-01 晴天 (2).flac");
+        assert!(unique.exists(), "唯一化文件应存在: {}", unique.display());
+        assert!(!e.dir.join("root/a.flac").exists(), "源文件应被移走");
+        // 逐行结果反映实际唯一化路径
+        assert_eq!(rep.rows.len(), 1);
+        assert_eq!(rep.rows[0].status, "moved");
+        assert_eq!(rep.rows[0].new_rel, "周杰伦/2003 - 叶惠美/01-01 晴天 (2).flac");
+        // DB 记的是唯一化后的实际路径
+        let rel: String = e
+            .conn
+            .query_row("SELECT rel_path FROM track WHERE id=?1", [tid], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(rel, "周杰伦/2003 - 叶惠美/01-01 晴天 (2).flac");
+
+        // 一键反向：移回旧路径
+        let back = reverse_organize(&e.conn, &e.dir.join("data")).unwrap();
+        assert_eq!(back.moved, 1);
+        assert!(e.dir.join("root/a.flac").exists(), "反向应还原到旧路径");
+        assert!(!unique.exists(), "唯一化文件应被反向移走");
+
+        let _ = std::fs::remove_dir_all(e.dir);
+    }
+
+    /// #998 边界：批内两首渲染到同一目标（目标不在磁盘上）时，keep-both 让第一首
+    /// 落原目标、第二首唯一化，不互相覆盖；反向各自还原。
+    #[test]
+    fn keep_both_batch_conflict_uniquifies_second() {
+        let e = env("keep-both-batch");
+        for name in ["a.flac", "b.flac"] {
+            std::fs::write(e.dir.join("root").join(name), b"data").unwrap();
+        }
+        let t1 = seed_track(&e.conn, "a.flac", "晴天", "周杰伦", "叶惠美", 2003);
+        let t2 = seed_track(&e.conn, "b.flac", "晴天", "周杰伦", "叶惠美", 2003);
+        let target = "周杰伦/2003 - 叶惠美/01-01 晴天.flac";
+
+        let rows =
+            plan_organize_with_strategy(&e.conn, DEFAULT_TEMPLATE, OrganizeStrategy::KeepBoth)
+                .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].track_id, t1);
+        assert_eq!(rows[0].status, "ok", "组内第一首落原目标");
+        assert_eq!(rows[1].track_id, t2);
+        assert_eq!(rows[1].status, "keep-both", "组内第二首待唯一化");
+
+        let rep = apply_organize_with_strategy(
+            &e.conn,
+            &e.dir.join("data"),
+            &rows,
+            OrganizeStrategy::KeepBoth,
+        )
+        .unwrap();
+        assert_eq!(rep.moved, 2, "两首都应移动: {:?}", rep.failures);
+        let target_dir = e.dir.join("root/周杰伦/2003 - 叶惠美");
+        assert!(target_dir.join("01-01 晴天.flac").exists(), "第一首落原目标");
+        assert!(
+            target_dir.join("01-01 晴天 (2).flac").exists(),
+            "第二首唯一化，不覆盖第一首"
+        );
+        // 反向：两首都还原
+        let back = reverse_organize(&e.conn, &e.dir.join("data")).unwrap();
+        assert_eq!(back.moved, 2);
+        assert!(e.dir.join("root/a.flac").exists());
+        assert!(e.dir.join("root/b.flac").exists());
 
         let _ = std::fs::remove_dir_all(e.dir);
     }
