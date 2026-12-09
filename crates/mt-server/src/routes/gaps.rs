@@ -61,6 +61,11 @@ pub(crate) fn gap_sql(kind: &str, library_id: i64) -> Option<String> {
         // `ALTER TABLE tag ADD COLUMN isrc TEXT` 可为 NULL，也可能是显式空串；
         // 没有 tag 行的曲目同样算缺（与 `no_label` 同一口径）。
         "no_isrc" => base("AND COALESCE(g.isrc,'') = ''"),
+        // 条码：跨数据源按 EAN/UPC 对齐同一张发行（与 `isrc` 的录音对齐互补）；单曲页早已
+        // 展示 `tag.barcode`（`DetailPanel.tsx`），缺口页一直没有出口 —— 用户无法回答
+        // 「哪些曲目没有条码」。该列 `ALTER TABLE tag ADD COLUMN barcode TEXT` 可为 NULL，
+        // 也可能是显式空串；没有 tag 行的曲目同样算缺（与 `no_isrc` 同一口径）。
+        "no_barcode" => base("AND COALESCE(g.barcode,'') = ''"),
         // 碟号：多碟专辑的整理模板 `{disc}` 与专辑级对齐都要它；没有 tag 行的曲目同样算缺。
         // 该列 `INTEGER` 可为 NULL，老数据里也可能是 0，两种形态都归入同一类。
         "no_disc_no" => base("AND COALESCE(g.disc_no,0) <= 0"),
@@ -83,7 +88,7 @@ pub(crate) fn gap_sql(kind: &str, library_id: i64) -> Option<String> {
     }
 }
 
-pub(crate) const GAP_KINDS: [&str; 19] = [
+pub(crate) const GAP_KINDS: [&str; 20] = [
     "no_cover",
     "no_album",
     "no_album_artist",
@@ -100,6 +105,7 @@ pub(crate) const GAP_KINDS: [&str; 19] = [
     "no_label",
     "no_bpm",
     "no_isrc",
+    "no_barcode",
     "no_tags",
     "orphan_track",
     "orphan_file",
@@ -906,6 +912,67 @@ mod tests {
             paths,
             vec!["a.flac", "b.flac", "c.flac"],
             "缺 ISRC 清单不该含有 ISRC 的 d.flac：{list}"
+        );
+    }
+
+    /// #951：缺口页新增「缺条码」——`tag.barcode` 为空的曲目要有出口。
+    ///
+    /// 夹具覆盖三种「缺」的形态，并留一首**有**条码的曲目当反例（条件写反 / 写成恒真时红）：
+    /// 1 号没 tag 行 ⇒ 算缺；2 号 `barcode` 是 NULL ⇒ 算缺；3 号是空串 ⇒ 算缺；
+    /// 4 号 `barcode = '4601234567890'` ⇒ 不算缺。
+    #[tokio::test]
+    async fn barcode_gap_counts_and_lists_tracks_without_barcode() {
+        let st = state();
+        seed_library(&st);
+        exec(
+            &st,
+            "INSERT INTO track (id, library_id, path_key, rel_path)
+             VALUES (2, ?1, 'b', 'b.flac')",
+        );
+        exec_raw(&st, "INSERT INTO tag (track_id, barcode) VALUES (2, NULL)");
+        exec(
+            &st,
+            "INSERT INTO track (id, library_id, path_key, rel_path)
+             VALUES (3, ?1, 'c', 'c.flac')",
+        );
+        exec_raw(&st, "INSERT INTO tag (track_id, barcode) VALUES (3, '')");
+        exec(
+            &st,
+            "INSERT INTO track (id, library_id, path_key, rel_path)
+             VALUES (4, ?1, 'd', 'd.flac')",
+        );
+        exec_raw(
+            &st,
+            "INSERT INTO tag (track_id, barcode) VALUES (4, '4601234567890')",
+        );
+
+        let res = api_library_gaps(State(st.clone()), AxumPath(LIB)).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(res.into_body(), 1_000_000)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(body.as_ref()).unwrap();
+        let counts = &json["counts"];
+        assert_eq!(
+            counts["no_barcode"], 3,
+            "缺条码应命中 1 号（无 tag 行）、2 号（NULL）、3 号（空串）：{json}"
+        );
+        // 邻居 kind 的口径不能被新分支带偏：四首都没有厂牌，只有 1 号没有 tag 行。
+        assert_eq!(counts["no_label"], 4, "label 口径不变：{json}");
+        assert_eq!(counts["no_tags"], 1, "只有 1 号没有 tag 行：{json}");
+
+        let (status, list) = gap_items(&st, "no_barcode").await;
+        assert_eq!(status, StatusCode::OK);
+        let paths: Vec<&str> = list["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|it| it["rel_path"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            paths,
+            vec!["a.flac", "b.flac", "c.flac"],
+            "缺条码清单不该含有条码的 d.flac：{list}"
         );
     }
 
