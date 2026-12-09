@@ -54,10 +54,19 @@ pub fn csv_line(row: &[String]) -> String {
 }
 
 fn track_row(conn: &Connection) -> rusqlite::Result<Vec<Vec<String>>> {
+    // #898：tag 表还有 17 个标签列（作曲/作词/厂牌/语言…），以前只取前 12 列，
+    // 于是「JSON 备份无损」这个界面承诺是假的 —— 导出再导入会静默丢字段。
+    // 新列一律**追加在末尾**（12..=28），不动已有列位号（#884 同一做法）。
+    // 歌词（tag.lyrics）除外：单字段可达 KB 级，全库拼进内存会顶爆导出路径，
+    // 这一点写进了 #898 正文，不是漏。
     let mut stmt = conn.prepare(
         "SELECT t.rel_path, g.title, g.artist, g.album, g.album_artist,
                 g.track_no, g.disc_no, g.year, g.genre,
-                t.duration_sec, g.isrc, g.mbid
+                t.duration_sec, g.isrc, g.mbid,
+                g.composer, g.lyricist, g.comment, g.label, g.catalog_no, g.barcode,
+                g.language, g.script, g.media, g.bpm, g.initial_key,
+                g.disc_total, g.track_total, g.release_date, g.release_country,
+                g.genres_json, g.external_ids_json
          FROM track t LEFT JOIN tag g ON g.track_id = t.id
          ORDER BY g.artist, g.album, g.track_no, t.id",
     )?;
@@ -75,6 +84,24 @@ fn track_row(conn: &Connection) -> rusqlite::Result<Vec<Vec<String>>> {
             let duration_sec: i64 = r.get(9)?;
             let isrc: Option<String> = r.get(10)?;
             let mbid: Option<String> = r.get(11)?;
+            // #898 追加的 17 列（顺序与 SELECT 尾部一一对应）
+            let composer: Option<String> = r.get(12)?;
+            let lyricist: Option<String> = r.get(13)?;
+            let comment: Option<String> = r.get(14)?;
+            let label: Option<String> = r.get(15)?;
+            let catalog_no: Option<String> = r.get(16)?;
+            let barcode: Option<String> = r.get(17)?;
+            let language: Option<String> = r.get(18)?;
+            let script: Option<String> = r.get(19)?;
+            let media: Option<String> = r.get(20)?;
+            let bpm: Option<i64> = r.get(21)?;
+            let initial_key: Option<String> = r.get(22)?;
+            let disc_total: Option<i64> = r.get(23)?;
+            let track_total: Option<i64> = r.get(24)?;
+            let release_date: Option<String> = r.get(25)?;
+            let release_country: Option<String> = r.get(26)?;
+            let genres_json: Option<String> = r.get(27)?;
+            let external_ids_json: Option<String> = r.get(28)?;
             Ok(vec![
                 p,
                 title.unwrap_or_default(),
@@ -88,6 +115,23 @@ fn track_row(conn: &Connection) -> rusqlite::Result<Vec<Vec<String>>> {
                 (duration_sec * 1000).to_string(),
                 isrc.unwrap_or_default(),
                 mbid.unwrap_or_default(),
+                composer.unwrap_or_default(),
+                lyricist.unwrap_or_default(),
+                comment.unwrap_or_default(),
+                label.unwrap_or_default(),
+                catalog_no.unwrap_or_default(),
+                barcode.unwrap_or_default(),
+                language.unwrap_or_default(),
+                script.unwrap_or_default(),
+                media.unwrap_or_default(),
+                bpm.map(|v| v.to_string()).unwrap_or_default(),
+                initial_key.unwrap_or_default(),
+                disc_total.map(|v| v.to_string()).unwrap_or_default(),
+                track_total.map(|v| v.to_string()).unwrap_or_default(),
+                release_date.unwrap_or_default(),
+                release_country.unwrap_or_default(),
+                genres_json.unwrap_or_default(),
+                external_ids_json.unwrap_or_default(),
             ])
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -131,6 +175,25 @@ struct JsonTrack {
     duration_ms: String,
     isrc: String,
     mbid: String,
+    // #898：tag 表里剩下 17 个标签列，JSON 备份必须带上，否则「无损」是假的。
+    // 两个 JSON 串列（genres_json / external_ids_json）按原样字符串输出，不二次解析。
+    composer: String,
+    lyricist: String,
+    comment: String,
+    label: String,
+    catalog_no: String,
+    barcode: String,
+    language: String,
+    script: String,
+    media: String,
+    bpm: String,
+    initial_key: String,
+    disc_total: String,
+    track_total: String,
+    release_date: String,
+    release_country: String,
+    genres_json: String,
+    external_ids_json: String,
 }
 
 pub fn export_json(conn: &Connection) -> anyhow::Result<String> {
@@ -150,6 +213,23 @@ pub fn export_json(conn: &Connection) -> anyhow::Result<String> {
             duration_ms: r[9].clone(),
             isrc: r[10].clone(),
             mbid: r[11].clone(),
+            composer: r[12].clone(),
+            lyricist: r[13].clone(),
+            comment: r[14].clone(),
+            label: r[15].clone(),
+            catalog_no: r[16].clone(),
+            barcode: r[17].clone(),
+            language: r[18].clone(),
+            script: r[19].clone(),
+            media: r[20].clone(),
+            bpm: r[21].clone(),
+            initial_key: r[22].clone(),
+            disc_total: r[23].clone(),
+            track_total: r[24].clone(),
+            release_date: r[25].clone(),
+            release_country: r[26].clone(),
+            genres_json: r[27].clone(),
+            external_ids_json: r[28].clone(),
         })
         .collect();
     Ok(serde_json::to_string_pretty(&list)?)
@@ -650,6 +730,109 @@ mod tests {
         let out = export_csv(&conn, &["path", "title", "artist"]).unwrap();
         assert!(out.starts_with('\u{feff}'), "必须带 BOM");
         assert!(out.contains("path,title,artist"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #898：导出页对 JSON 的承诺是「给程序用的脚本处理、备份（无损：保留全部字段）」，
+    /// 但以前只导 12 列，作词/作曲/厂牌/语言这些字段导出再导入会静默丢。
+    /// 这条用例把它们钉在 JSON 上：键要出现，且值就是库里那一行。
+    #[test]
+    fn export_json_carries_all_tag_columns() {
+        let dir = std::env::current_dir()
+            .unwrap()
+            .join("target/tmp-test/mt-io-json-tags");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let conn = mt_db::open_migrated(dir.join("t.db")).unwrap();
+        conn.execute(
+            "INSERT INTO library (name, base_dir) VALUES ('主库','/music')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO track (library_id, path_key, rel_path, duration_sec)
+             VALUES (1,'a.flac','a.flac',245)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tag (track_id, title, artist, composer, lyricist, label, language,
+                              bpm, disc_total, track_total, release_date, comment, catalog_no,
+                              barcode, script, media, initial_key, release_country,
+                              genres_json, external_ids_json)
+             VALUES (1,'晴天','周杰伦','周杰伦','徐若瑄','杰威尔','zh',120,1,12,'2003-07-31',
+                     '备注c','CAT-1','4601234567890','Latn','CD','C#m','TW',
+                     '[\"pop\"]','{\"mbid\":\"abc\"}')",
+            [],
+        )
+        .unwrap();
+        // 没有 tag 行的曲目：17 个新键都要给空串，不能变成 "0" 之类的假值
+        conn.execute(
+            "INSERT INTO track (library_id, path_key, rel_path, duration_sec)
+             VALUES (1,'b.flac','b.flac',0)",
+            [],
+        )
+        .unwrap();
+
+        let out = export_json(&conn).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let row = v
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["path"] == "a.flac")
+            .unwrap();
+        // 新列：值来自库里，不是空串占位。17 列逐列钉住 —— 只钉几列时，
+        // 「列位写串了」（如 comment 取成 label）仍会全绿（#898 验证会话反例 1）。
+        assert_eq!(row["composer"], "周杰伦", "{row}");
+        assert_eq!(row["lyricist"], "徐若瑄", "{row}");
+        assert_eq!(row["comment"], "备注c", "{row}");
+        assert_eq!(row["label"], "杰威尔", "{row}");
+        assert_eq!(row["catalog_no"], "CAT-1", "{row}");
+        assert_eq!(row["barcode"], "4601234567890", "{row}");
+        assert_eq!(row["language"], "zh", "{row}");
+        assert_eq!(row["script"], "Latn", "{row}");
+        assert_eq!(row["media"], "CD", "{row}");
+        assert_eq!(row["bpm"], "120", "{row}");
+        assert_eq!(row["initial_key"], "C#m", "{row}");
+        assert_eq!(row["disc_total"], "1", "{row}");
+        assert_eq!(row["track_total"], "12", "{row}");
+        assert_eq!(row["release_date"], "2003-07-31", "{row}");
+        assert_eq!(row["release_country"], "TW", "{row}");
+        assert_eq!(row["genres_json"], "[\"pop\"]", "{row}");
+        assert_eq!(row["external_ids_json"], "{\"mbid\":\"abc\"}", "{row}");
+        // 老列不变：键名与口径（duration_ms = 秒 × 1000）都不动
+        assert_eq!(row["title"], "晴天", "{row}");
+        assert_eq!(row["duration_ms"], "245000", "{row}");
+
+        // 「空值给空串」也钉住：无 tag 行 ⇒ 17 个新键全为 ""，不是 "0" / null
+        let bare = v
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["path"] == "b.flac")
+            .unwrap();
+        for k in [
+            "composer",
+            "lyricist",
+            "comment",
+            "label",
+            "catalog_no",
+            "barcode",
+            "language",
+            "script",
+            "media",
+            "bpm",
+            "initial_key",
+            "disc_total",
+            "track_total",
+            "release_date",
+            "release_country",
+            "genres_json",
+            "external_ids_json",
+        ] {
+            assert_eq!(bare[k], "", "无 tag 行的曲目 {k} 必须是空串：{bare}");
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
