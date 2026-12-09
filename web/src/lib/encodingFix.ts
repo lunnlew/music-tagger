@@ -172,6 +172,35 @@ export function receiptByRow(results: readonly FixResult[]): Record<string, "ok"
 }
 
 /**
+ * 上一轮失败的那几条（#935 / 父单 #1）。
+ *
+ * `#931` 把逐条回执挂到了行上，但失败的行只是个徽标：想再试一次只能重跑整份计划，
+ * 已经写进去的条目会被重新提交一遍（幂等键又是新的，等于白写一次）。
+ *
+ * `jobs` **必须是上一轮真正提交出去的那份计划**，不能拿重新体检后的清单重算：
+ * 修好的行已经从 `repair` 消失、歧义行的选择也可能变过，重算出来的和上一轮不是同一批。
+ */
+export function retryJobs(
+  jobs: readonly FixJob[],
+  receipt: Readonly<Record<string, "ok" | "fail">>,
+): FixJob[] {
+  return jobs.filter((job) => receipt[rowKey(job)] === "fail");
+}
+
+/**
+ * 重试结果并进旧回执（#935）。
+ *
+ * 重试只提交失败的那几条，所以旧回执里「成功」的行这次压根没有结果；
+ * 直接用 `receiptByRow(results)` 整体覆盖会把这些行上的徽标抹掉，用户会以为它们没写。
+ */
+export function mergeReceipt(
+  prev: Readonly<Record<string, "ok" | "fail">>,
+  results: readonly FixResult[],
+): Record<string, "ok" | "fail"> {
+  return { ...prev, ...receiptByRow(results) };
+}
+
+/**
  * 逐条提交修复计划，并把「一共几条 / 成功几条 / 失败几条」数出来（#916 / 父单 #1）。
  *
  * 把循环搬到这里，是为了让「清单上有多少条就提交多少条」这件事**可断言**：
