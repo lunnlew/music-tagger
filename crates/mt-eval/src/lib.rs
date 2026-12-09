@@ -19,7 +19,8 @@ pub use replay::{
 };
 pub use report::render_human_report;
 pub use shadow::{
-    ShadowItem, ShadowPick, ShadowReport, ShadowSample, compare, compare_album, compare_default,
+    REAL_LIBRARY_HARD_CASE, SampleAlbum, SampleExpected, ShadowItem, ShadowPick, ShadowReport,
+    ShadowSample, compare, compare_album, compare_default, load_samples,
 };
 // 决策阈值：唯一来源（`eval` 与 `replay` 两道门禁共用，见 `thresholds` 模块）。
 pub use thresholds::{MARGIN, MIN_AUTO, MIN_AUTO_RECALL, MIN_REVIEW};
