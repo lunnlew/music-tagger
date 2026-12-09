@@ -83,6 +83,15 @@ test("来源页显式给的 state.from 优先于层级父级", () => {
   const r = backTarget({ pathname: "/history", search: "?track=42", from: "/track/42" });
   assert.equal(r.to, "/track/42");
   assert.equal(r.fromState, true);
+  // 来源页正好是层级父级（单曲页 → 历史），按钮文案要读得出「单曲」，不是泛泛的「返回」。
+  assert.equal(r.label, "单曲");
+});
+
+test("跨模块来源（from 不是层级父级）：按钮文案退回泛称「返回」", () => {
+  const r = backTarget({ pathname: "/history", search: "?track=42", from: "/settings" });
+  assert.equal(r.to, "/settings", "来源页优先，哪怕它不是父级");
+  assert.equal(r.label, "返回", "没有更准确的页名时显示「返回」");
+  assert.equal(r.fromState, true);
 });
 
 test("state.from 指向自己（当前地址或同路径）：当成没给，退回父级", () => {

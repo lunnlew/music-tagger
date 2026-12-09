@@ -18,9 +18,9 @@ export function SmartBack({ fallback = "/library" }: { fallback?: string }) {
   const from = (loc.state as { from?: string } | null)?.from;
   const target = backTarget({ pathname: loc.pathname, search: loc.search, from });
 
-  // 来源页给目标时 label 本身就是「返回」，别再拼一次（读屏会念「返回返回」）。
   const label = t(target.label);
-  const spoken = target.fromState ? label : `${t("返回")}${label}`;
+  // 目标只有「返回」这个泛称时别再拼一次（读屏会念「返回返回」）。
+  const spoken = target.label === "返回" ? label : `${t("返回")}${label}`;
   const go = async () => {
     if (!(await confirmLeave())) return;
     nav(target.to || fallback);
