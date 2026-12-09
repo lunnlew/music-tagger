@@ -11,6 +11,7 @@ import { FIELD_LABEL } from "../library/fieldLabels";
 import { formatBytes } from "../library/duplicates";
 import { ApiError, coverApi, fileWriteApi, locksApi, scrapeApi, tracksApi, type TrackTagsDto } from "../../api/client";
 import { recognizedAtText } from "./recognizedAt";
+import { changeLock, invalidateLockQueries } from "./lockChange";
 import { selectHighConfidenceFields } from "../review/acceptTargets";
 
 type Draft = {
@@ -86,6 +87,7 @@ export function TrackPage() {
   const lang = useLang();
   const { id } = useParams();
   const nav = useNavigate();
+  const qc = useQueryClient();
   const raw = parseInt(id || "0", 10) || 0;
   const live = raw > 0;
   const q = useQuery({
@@ -116,14 +118,20 @@ export function TrackPage() {
   const toggleLock = async () => {
     setLockBusy(true);
     try {
-      if (ownLock) {
-        await locksApi.release(ownLock.id);
-        setMsg(t("已解锁 · 自动流程现在可以更新这首", lang));
-      } else {
-        await locksApi.create("business", "track", String(raw));
-        setMsg(t("已锁定 · 自动流程将跳过这首", lang));
-      }
-      await lockQ.refetch();
+      const outcome = await changeLock(
+        {
+          create: locksApi.create,
+          release: locksApi.release,
+          invalidate: () => invalidateLockQueries(qc),
+        },
+        { scope: "track", trackId: raw },
+        ownLock?.id,
+      );
+      setMsg(
+        outcome === "unlocked"
+          ? t("已解锁 · 自动流程现在可以更新这首", lang)
+          : t("已锁定 · 自动流程将跳过这首", lang),
+      );
     } catch (e) {
       setMsg(e instanceof ApiError ? t("锁操作失败：HTTP {s}", { s: e.status }, lang) : t("锁操作失败：后端不可达", lang));
     } finally {
@@ -158,14 +166,20 @@ export function TrackPage() {
   const toggleFieldLock = async (field: string, lockId?: number) => {
     setLockBusy(true);
     try {
-      if (lockId) {
-        await locksApi.release(lockId);
-        setMsg(t("已解锁字段 · 自动流程可以改它了", lang));
-      } else {
-        await locksApi.create("business", "field", `${raw}:${field}`);
-        setMsg(t("已锁定字段 · 自动流程不会改它", lang));
-      }
-      await lockQ.refetch();
+      const outcome = await changeLock(
+        {
+          create: locksApi.create,
+          release: locksApi.release,
+          invalidate: () => invalidateLockQueries(qc),
+        },
+        { scope: "field", trackId: raw, field },
+        lockId,
+      );
+      setMsg(
+        outcome === "unlocked"
+          ? t("已解锁字段 · 自动流程可以改它了", lang)
+          : t("已锁定字段 · 自动流程不会改它", lang),
+      );
     } catch (e) {
       setMsg(e instanceof ApiError ? t("字段锁操作失败：HTTP {s}", { s: e.status }, lang) : t("字段锁操作失败：后端不可达", lang));
     } finally {
@@ -491,7 +505,6 @@ export function TrackPage() {
   useEffect(() => {
     setLyrics(data?.tags?.lyrics ?? "");
   }, [data]);
-  const qc = useQueryClient();
 
   const base = useMemo(() => draftOf(data?.tags), [data]);
   const changes = useMemo(() => diffChanges(draft, base), [draft, base]);
