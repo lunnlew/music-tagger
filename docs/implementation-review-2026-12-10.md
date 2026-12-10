@@ -241,4 +241,9 @@ let _ = conn.execute("UPDATE tag_version SET decision_json=...");               
 | P2-2 鉴权加固 | `ac9c68c0` | 6 次失败后 429 且正确密码被拒；`x127.0.0.1` 等 Origin 全拒 |
 
 门禁：`ctest mt-server` 769 passed / 0 failed；`gate.sh` 三标记齐全（FMT_APPLIED + CLIPPY_OK + WORKSPACE_CLIPPY_OK）。
-提交仅本地，未推送。
+已推送 `origin/main`（`9e7fdbe7..04db3415`）；#1000–#1004 均按「已修复」关单。
+
+未覆盖、留作后续切片：
+- #1002 的原子性由「单事务」构造保证，未做 DB 写失败的故障注入；
+- #1000 的端到端复验只有路由级用例（宿主无法编 rusqlite，容器产物是 ELF，跑不了 Windows 二进制）；
+- #1003 只清 journal 记过的 tmp——journal 文件丢失、只剩散落 `.mtpart` 的情况没扫。
