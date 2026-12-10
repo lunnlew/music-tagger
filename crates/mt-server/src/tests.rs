@@ -5184,3 +5184,46 @@ async fn config_put_rejects_values_that_do_not_match_kind() {
     let _ = std::fs::remove_dir_all(d);
 }
 
+/// `/api/sources` 只接受已知源：未知 id 400，且不覆盖默认配置（D6）。
+#[tokio::test]
+async fn sources_put_rejects_unknown_ids_and_keeps_defaults() {
+    let (d, st) = readonly_state("sources-whitelist");
+    let app = crate::routes::build(st.clone());
+
+    let bad = serde_json::json!({
+        "sources": [{ "id": "nope", "name": "x", "kind": "api", "trust": 1.0, "enabled": true }]
+    })
+    .to_string();
+    let res = put_json(app.clone(), "/api/sources", &bad).await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    let dup = serde_json::json!({
+        "sources": [
+            { "id": "musicbrainz", "name": "MB", "kind": "api", "trust": 0.6, "enabled": true },
+            { "id": "musicbrainz", "name": "MB2", "kind": "api", "trust": 0.6, "enabled": true }
+        ]
+    })
+    .to_string();
+    let res = put_json(app.clone(), "/api/sources", &dup).await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    let bad_trust = serde_json::json!({
+        "sources": [{ "id": "musicbrainz", "name": "MB", "kind": "api", "trust": 2.0, "enabled": true }]
+    })
+    .to_string();
+    let res = put_json(app, "/api/sources", &bad_trust).await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    // 默认配置没有被坏请求改掉
+    let conn = st.db.lock().unwrap();
+    let stored: Option<String> = conn
+        .query_row(
+            "SELECT value FROM preference WHERE key='sources'",
+            [],
+            |r| r.get(0),
+        )
+        .ok();
+    assert!(stored.is_none(), "坏请求不应写 preference：{stored:?}");
+
+    let _ = std::fs::remove_dir_all(d);
+}

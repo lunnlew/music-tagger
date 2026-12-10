@@ -260,6 +260,32 @@ pub(crate) async fn api_sources_put(
     State(st): State<AppState>,
     Json(req): Json<SourcesPutReq>,
 ) -> Response {
+    // 只接受已知源，且不允许重复 id / 越界 trust：整表覆盖语义下，一个
+    // 拼错的 id 就能把真实源全挤掉（D6）。校验放在写库前，失败不改任何状态。
+    let mut seen = std::collections::HashSet::new();
+    for s in &req.sources {
+        if !sources::known_ids().contains(&s.id.as_str()) {
+            return api_err(
+                StatusCode::BAD_REQUEST,
+                2,
+                format!(
+                    "未知数据源: {}（可选 {}）",
+                    s.id,
+                    sources::known_ids().join(" / ")
+                ),
+            );
+        }
+        if !seen.insert(s.id.clone()) {
+            return api_err(StatusCode::BAD_REQUEST, 2, format!("数据源重复: {}", s.id));
+        }
+        if !(0.0..=1.0).contains(&s.trust) || !s.trust.is_finite() {
+            return api_err(
+                StatusCode::BAD_REQUEST,
+                2,
+                format!("数据源 {} 的 trust 需在 0–1 之间", s.id),
+            );
+        }
+    }
     let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     match sources::save(&conn, &req.sources) {
         Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),

@@ -32,6 +32,15 @@ pub fn defaults() -> Vec<SourceInfo> {
 
 const KEY: &str = "sources";
 
+/// 允许通过 `/api/sources` 配置的源 id（白名单唯一来源）。
+///
+/// 以前 `save` 原样落库任意列表：提交一个 `id:"nope"` 就会把默认的
+/// MusicBrainz 整表覆盖掉，之后所有匹配返回 409「源已在设置里禁用」，
+/// 界面上却看不出是哪一步弄坏的（NAS 全量只读测试 D6）。
+pub fn known_ids() -> &'static [&'static str] {
+    &["musicbrainz", "nfo"]
+}
+
 pub fn load(conn: &Connection) -> Vec<SourceInfo> {
     if let Ok(v) = conn.query_row(
         "SELECT value FROM preference WHERE key=?1",
