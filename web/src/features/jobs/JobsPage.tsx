@@ -230,6 +230,11 @@ export function JobsPage() {
   const select = (id: number) => {
     setSelId(id);
     setMsg(null);
+    // 失败的任务先给「读不出的曲目」页签：那里才是失败原因（#1006 的
+    // 「库根不可达」就写在这），默认停在「结果统计」只会看到一句
+    // 「这个任务没有结果统计」，等于把原因藏起来。
+    const j = jobs.find((x) => x.id === id);
+    setTab(j && (j.status === "failed" || j.error) ? "miss" : "found");
     const next = new URLSearchParams(params);
     next.set("job", String(id));
     setParams(next, { replace: true });

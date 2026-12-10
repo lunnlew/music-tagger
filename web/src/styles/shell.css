@@ -113,6 +113,19 @@ input[type="checkbox"]:checked::after {
 }
 .shell-search:focus-within { border-color: var(--primary); }
 .shell-search > span:first-of-type { overflow: hidden; text-overflow: ellipsis; }
+/* 输入框要“融进”外壳：全局 input 样式是 32px 高 + 1px 边框 + 方角，
+   直接套进 30px 的圆角外壳就成了“框里套框”——曲库页（真输入框）与其它页
+   （只有占位 span）看起来是两种控件。这里把内层压平，只留外壳那一圈描边。 */
+.shell-search input {
+  flex: 1 1 auto; min-width: 0; height: 100%;
+  padding: 0; border: 0; border-radius: 0; background: transparent;
+  color: var(--text); font-size: var(--f-sm); box-shadow: none;
+}
+.shell-search input:hover,
+.shell-search input:focus { border: 0; box-shadow: none; }
+/* 占位文案与「不可输入」态的 span 用同一个颜色，切换页面时不跳色 */
+.shell-search input::placeholder,
+.shell-search > span:first-of-type { color: var(--placeholder); }
 .shell-spacer { flex: 1; min-width: 0; }
 
 /* ---- 左栏（方向 A「工作站」）：库名头卡 + 纯导航 ---- */
