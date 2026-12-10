@@ -348,7 +348,7 @@
   --hover: color-mix(in srgb, var(--color-text) 6%, transparent);
   --hover-strong: color-mix(in srgb, var(--color-text) 11%, transparent);
   --glass: var(--material-glass);
-  --glass-strong: color-mix(in srgb, var(--material-glass) 82%, var(--color-surface));
+  --glass-strong: var(--color-surface-raised);
   --glass-border: color-mix(in srgb, var(--color-line) 72%, transparent);
   --blur: var(--material-blur);
   --status-bg: color-mix(in srgb, var(--color-surface) 88%, transparent);

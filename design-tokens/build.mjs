@@ -127,7 +127,9 @@ const ALIAS = {
   danger: 'var(--color-danger)', 'danger-hover': 'color-mix(in srgb, var(--color-danger) 88%, #000)', 'danger-soft': 'color-mix(in srgb, var(--color-danger) 12%, transparent)', 'danger-on-tint': 'var(--color-danger)',
   accent: 'var(--color-primary)', 'accent-soft': 'var(--color-primary-tint)', 'accent-on-tint': 'var(--color-on-primary-tint)',
   hover: 'color-mix(in srgb, var(--color-text) 6%, transparent)', 'hover-strong': 'color-mix(in srgb, var(--color-text) 11%, transparent)',
-  glass: 'var(--material-glass)', 'glass-strong': 'color-mix(in srgb, var(--material-glass) 82%, var(--color-surface))', 'glass-border': 'color-mix(in srgb, var(--color-line) 72%, transparent)', blur: 'var(--material-blur)',
+  // 玻璃只用于「有 backdrop-filter 的容器」（顶栏/侧栏）。浮层（菜单/通知/对话框）必须不透明，
+  // 否则下层文字会透上来——旧值 0.82 alpha 在没 blur 的元素上就是半透明。
+  glass: 'var(--material-glass)', 'glass-strong': 'var(--color-surface-raised)', 'glass-border': 'color-mix(in srgb, var(--color-line) 72%, transparent)', blur: 'var(--material-blur)',
   'status-bg': 'color-mix(in srgb, var(--color-surface) 88%, transparent)', track: 'color-mix(in srgb, var(--color-text) 12%, transparent)',
   'sb-thumb': 'color-mix(in srgb, var(--color-text) 22%, transparent)', 'sb-thumb-hover': 'color-mix(in srgb, var(--color-text) 38%, transparent)', 'sb-track': 'color-mix(in srgb, var(--color-text) 5%, transparent)',
   'checkbox-bg': 'var(--color-field)', 'checkbox-border': 'var(--color-line-strong)',
