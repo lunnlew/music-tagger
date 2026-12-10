@@ -164,9 +164,46 @@ pub(crate) async fn api_embedded_cover(
             }
             Json(serde_json::json!({ "cover_front": n, "cached": false })).into_response()
         }
-        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+        Ok(Err(e)) => {
+            let msg = e.to_string();
+            // 「容器能解析、但没有内嵌标签」不是服务端错误：这类文件（如网易云
+            // 下载的 wma，ASF 的 Content Description 为空）本来就没有封面可读，
+            // 返回 0 并缓存，别让详情页弹 500。
+            if is_no_readable_tags(&msg) {
+                if let Ok(conn) = st.db.lock() {
+                    let _ = coversource::set_embedded(&conn, id, Some(0));
+                }
+                return Json(serde_json::json!({ "cover_front": 0, "cached": false }))
+                    .into_response();
+            }
+            // 文件不在（离线根/被移动）是「找不到」，不是 500；调用方据此显示
+            // 「文件缺失」而不是「服务器错误」（多根库曾经全落到这里）。
+            if is_missing_file(&msg) {
+                return api_err(StatusCode::NOT_FOUND, 2, "曲目文件不存在或不可读");
+            }
+            api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, msg)
+        }
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     }
+}
+
+/// 文件能打开但没有可识别标签/封面（lofty 的 UnknownFormat 一类）。
+fn is_no_readable_tags(msg: &str) -> bool {
+    let m = msg.to_ascii_lowercase();
+    m.contains("no format could be determined")
+        || m.contains("unsupported")
+        || m.contains("没有可识别的标签")
+}
+
+/// 路径不存在 / 盘符或共享不可达。
+fn is_missing_file(msg: &str) -> bool {
+    let m = msg.to_ascii_lowercase();
+    m.contains("os error 2")
+        || m.contains("os error 3")
+        || m.contains("no such file")
+        || m.contains("system cannot find")
+        || m.contains("找不到")
+        || m.contains("不存在")
 }
 
 #[derive(Debug, Deserialize)]
@@ -511,5 +548,32 @@ mod tests {
         let mut sorted = got.clone();
         sorted.sort_unstable();
         assert_eq!(sorted, ids, "分批过滤后要一个不少");
+    }
+
+    /// 「没有内嵌标签」不是服务端错误：wma（ASF Content Description 为空）
+    /// 读封面应返回 cover_front=0，而不是 500（D3）。
+    #[test]
+    fn no_tag_formats_are_not_server_errors() {
+        for msg in [
+            "读取失败: No format could be determined from the provided file",
+            "unsupported format",
+            "文件没有可识别的标签",
+        ] {
+            assert!(is_no_readable_tags(msg), "{msg}");
+        }
+        assert!(!is_no_readable_tags("Permission denied"));
+    }
+
+    /// 文件不可达（离线根、被移走）应映射成 404，不是 500。
+    #[test]
+    fn missing_paths_map_to_not_found() {
+        for msg in [
+            "读取失败: 系统找不到指定的路径。 (os error 3)",
+            "读取失败: 系统找不到指定的文件。 (os error 2)",
+            "No such file or directory",
+        ] {
+            assert!(is_missing_file(msg), "{msg}");
+        }
+        assert!(!is_missing_file("No format could be determined"));
     }
 }
