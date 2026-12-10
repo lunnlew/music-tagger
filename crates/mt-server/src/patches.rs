@@ -1953,16 +1953,6 @@ pub fn write_tags_to_file(
                 )
                 .ok();
             let reason = origin.unwrap_or("write-file");
-            let commit: CommitId = mt_db::create_commit(conn, library_id, "user", Some(reason))?;
-            crate::scanim::upsert_tag(conn, track_id, &merged)?;
-            // 文件级历史版本：snapshot 非空（写文件留了快照/journal，ADR-0001）
-            mt_db::save_version_with_snapshot(
-                conn,
-                TrackId(track_id),
-                commit,
-                &merged,
-                Some("file"),
-            )?;
             // 待写盘：被锁跳过的字段仍然有偏差 → 保留「待写盘」，不许假装一致
             let still_ahead = plan.locked.iter().any(|(field, _)| {
                 let Some(f) = mt_core::Field::from_key(field) else {
@@ -1970,12 +1960,6 @@ pub fn write_tags_to_file(
                 };
                 field_value(&plan.db, &f) != field_value(&after, &f)
             });
-            mt_db::repo::set_pending_write(conn, TrackId(track_id), still_ahead)?;
-            let version_id: i64 = conn.query_row(
-                "SELECT id FROM tag_version WHERE track_id=?1 ORDER BY id DESC LIMIT 1",
-                params![track_id],
-                |r| r.get(0),
-            )?;
             // 决策审计：写文件同样记「当时凭什么写」。
             let audit_req = PatchRequest {
                 track_id: track_id as i32,
@@ -1990,10 +1974,55 @@ pub fn write_tags_to_file(
             // 写入来源：`write_tags_to_file` 的调用方给的值（write-file / revert:…）
             // 已经带在参数上；请求里不再重复一份，避免两处口径。
             let decision = decision_json(conn, &audit_req, effective_level, fields, origin, &[]);
-            let _ = conn.execute(
-                "UPDATE tag_version SET decision_json=?1 WHERE id=?2",
-                params![decision.to_string(), version_id],
-            );
+
+            // —— 落库：**一个事务**（I6 / #1002）——
+            // 文件已经被原子替换，不可能再回滚；这一步若拆成多条独立提交，
+            // 任一失败都会留下「文件已改、库没记账」或「tag 行已改、版本链没有」。
+            // 以前这里就是那样：用户看到「写入失败」，而文件其实已经改了。
+            // 与 `accept_proposal` 同一口径，也不再经 `save_version_with_snapshot`
+            // （它自带事务，嵌进来会报「cannot start a transaction within a transaction」）。
+            let version_id: i64 = {
+                let tx = conn.unchecked_transaction()?;
+                let commit: CommitId =
+                    mt_db::create_commit(&tx, library_id, "user", Some(reason))?;
+                let json = mt_db::tags_json(&merged)?;
+                let hash = mt_db::stable_hash(&json);
+                let extras = serde_json::to_string(&merged.extras).unwrap_or_else(|_| "{}".into());
+                // ① tag 表（列表/详情立刻能读到新值）
+                mt_db::repo::upsert_tag_row(&tx, track_id, &merged, &extras, &hash)?;
+                // ② 文件级历史版本：snapshot 非空（写文件留了快照/journal，ADR-0001）
+                tx.execute(
+                    "INSERT INTO tag_version (track_id, commit_id, tags_hash, tags_json, snapshot)
+                     VALUES (?1, ?2, ?3, ?4, 'file')",
+                    params![track_id, commit.get(), hash, json],
+                )?;
+                let version_id = tx.last_insert_rowid();
+                // ③ 派生搜索键 + track.tags_hash（列表/搜索/徽标立刻跟随）
+                let keys = mt_core::search_keys(&merged);
+                tx.execute(
+                    "UPDATE track SET title_norm=?2, artist_norm=?3, album_norm=?4,
+                        title_py=?5, artist_py=?6, album_py=?7, tags_hash=?8 WHERE id=?1",
+                    params![
+                        track_id,
+                        keys.title_norm,
+                        keys.artist_norm,
+                        keys.album_norm,
+                        keys.title_py,
+                        keys.artist_py,
+                        keys.album_py,
+                        hash
+                    ],
+                )?;
+                // ④ 待写盘位（被锁字段仍有偏差时为 true）
+                mt_db::repo::set_pending_write(&tx, TrackId(track_id), still_ahead)?;
+                // ⑤ 决策审计与版本行同生共死（以前是 `let _ =` 尽力而为）
+                tx.execute(
+                    "UPDATE tag_version SET decision_json=?1 WHERE id=?2",
+                    params![decision.to_string(), version_id],
+                )?;
+                tx.commit()?;
+                version_id
+            };
             tracing::info!(target: "mt_server::patches", track_id, fields,
                 version_id, pending = still_ahead, "write-file: 已写入文件");
             WriteResultDto {
@@ -2333,6 +2362,30 @@ mod tests {
             .unwrap();
         assert_eq!(n, 2, "接受 + 写文件各一条版本（I6）");
         assert_eq!(file_level, 1, "只有写文件落文件级版本（snapshot 非空）");
+
+        // ④ 一次写盘 = **一个** commit，且版本行带决策审计（#1002）：
+        // 这四步（commit / tag 行 / 版本 / 待写盘）现在同一个事务，缺一步就整笔回退。
+        let commits: i64 = e
+            .conn
+            .query_row(
+                "SELECT count(*) FROM commit_log WHERE reason='write-file'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(commits, 1, "一次写盘只能落一个 commit");
+        let decision: Option<String> = e
+            .conn
+            .query_row(
+                "SELECT decision_json FROM tag_version WHERE track_id=1 AND snapshot='file'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(
+            decision.as_deref().is_some_and(|d| !d.is_empty()),
+            "写文件版本必须带决策审计（以前是 `let _ =` 尽力而为）"
+        );
 
         // 幂等重放：返回同一结果、不新增版本
         let replay = write_tags_to_file(
