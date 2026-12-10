@@ -217,7 +217,6 @@ let _ = conn.execute("UPDATE tag_version SET decision_json=...");               
 ---
 
 ## 附：本次实测记录
-
 环境：`target/release/mt-server.exe --bind 127.0.0.1:8123 --data .tmp/rev-data --dist web/dist`（exe 构建于 2026-12-09 03:36，与当前源码的差异仅限 `organize.rs` 的 keep-both 切片，不涉及本报告引用的路径）。
 
 | 验证 | 命令 | 结果 |
@@ -228,3 +227,18 @@ let _ = conn.execute("UPDATE tag_version SET decision_json=...");               
 | 规模基线 | 造 2 万首 + 2 万指纹，测列表/计数 | counts 23ms、duplicate 筛选 33ms、plain 11ms —— 该规模下无性能问题，故未列 P 级 |
 
 验证用的临时库与进程已清理，工作树 `git status` 干净。
+
+---
+
+## 修复状态（2026-12-10 15:xx）
+
+| 发现 | 提交 | 验证 |
+|---|---|---|
+| P0-1 目录穿越 | `a1595a70` | 变异性验证：改回 `d.join` 时用例红；全量 769 passed |
+| P1-1 `no_match` 漂移 | `992c7f3f` | `counts.no_match == 列表 total == 1`（旧实现为 0 vs 1） |
+| P1-2 写盘事务边界 | `48c45a3a` | 一次写盘 = 一个 commit、文件级版本带 `decision_json`；原子性由单事务构造保证（未做故障注入） |
+| P1-3 `Journal::recover` | `e8ca1058` | 「prepared + `.mtpart`」现场 → tmp 清掉、条目录 `aborted`、healthz 报 1 条 |
+| P2-2 鉴权加固 | `ac9c68c0` | 6 次失败后 429 且正确密码被拒；`x127.0.0.1` 等 Origin 全拒 |
+
+门禁：`ctest mt-server` 769 passed / 0 failed；`gate.sh` 三标记齐全（FMT_APPLIED + CLIPPY_OK + WORKSPACE_CLIPPY_OK）。
+提交仅本地，未推送。
