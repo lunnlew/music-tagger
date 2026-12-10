@@ -13,6 +13,14 @@ use crate::api_err;
 use crate::patches;
 use mt_api::{TrackDto, TrackPage};
 
+/// 把用户输入包成 FTS5 短语：内部的 `"` 翻倍，其余符号按字面匹配。
+///
+/// FTS5 的 MATCH 是查询语法（`-` 是列排除、`/`/`.`/`'` 是语法符号），
+/// 直接拼用户输入会把 `Don't Stop`、`AC/DC`、`Jay-Z` 打成 500。
+fn fts_phrase(term: &str) -> String {
+    format!("\"{}\"", term.replace('"', "\"\""))
+}
+
 #[derive(Debug, Deserialize)]
 pub(crate) struct TrackQuery {
     library_id: Option<i32>,
@@ -82,6 +90,14 @@ pub(crate) async fn list_tracks(
             .replace('_', "\\_");
         format!("%{esc}%")
     });
+    // FTS5 的 MATCH 是**查询语法**，不是纯文本：`Don't Stop`、`AC/DC`、`Jay-Z`、
+    // `R.E.M.` 里的 `'` `/` `-` `.` 都会被当成语法符号，直接把接口打成 500
+    // （`fts5: syntax error near "'"`）。用户搜的是字符串，不是查询表达式，
+    // 所以整段包成短语（内部 `"` 翻倍），让所有符号按字面参与匹配。
+    let fts_term = term.map(fts_phrase);
+    let use_fts = term.map(|t| t.chars().count() >= 3).unwrap_or(false);
+    // ?2 在两条分支里含义不同：短词是 LIKE 模式，长词是 FTS 短语。
+    let search_param = if use_fts { fts_term } else { like.clone() };
 
     let only_missing: i64 = if q.missing.unwrap_or(false) { 1 } else { 0 };
     // 从未匹配过：既没有刮削处置记录，也没有 AcoustID 命中。
@@ -144,12 +160,9 @@ pub(crate) async fn list_tracks(
     };
     // trigram 索引对 1–2 个字无效：短词回落 LIKE，长词走 FTS MATCH。
     // 在 Rust 侧决定，避免把分支写进 SQL 让查询计划退化（实测慢 5 倍）。
-    let search_sql = if like
-        .as_deref()
-        .map(|l| l.trim_matches('%').chars().count() >= 3)
-        .unwrap_or(true)
-    {
-        "t.id IN (SELECT track_id FROM track_fts WHERE track_fts MATCH trim(?2, '%'))"
+    // MATCH 的右侧是**已包成短语并转义**的 `search_param`，不再直接拼用户输入。
+    let search_sql = if use_fts {
+        "t.id IN (SELECT track_id FROM track_fts WHERE track_fts MATCH ?2)"
     } else {
         "(g.title LIKE ?2 ESCAPE '\\' OR g.artist LIKE ?2 ESCAPE '\\' OR g.album LIKE ?2 ESCAPE '\\' OR t.rel_path LIKE ?2 ESCAPE '\\')"
     };
@@ -211,7 +224,7 @@ pub(crate) async fn list_tracks(
         // 位置参数必须按 ?1..?8 全给上，否则绑定为 NULL 会静默过滤掉所有行
         params![
             lib,
-            like,
+            search_param,
             0i64,
             0i64,
             only_missing,
@@ -256,7 +269,7 @@ pub(crate) async fn list_tracks(
         .query_map(
             params![
                 lib,
-                like,
+                search_param,
                 limit,
                 offset,
                 only_missing,
@@ -836,4 +849,32 @@ pub(crate) async fn api_folders(
 /// 库统计（侧栏用）
 pub(crate) fn default_artists_limit() -> i64 {
     100
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fts_phrase;
+
+    /// 真实用户会搜的字符串：撇号、斜杠、连字符、点号、引号都不能把查询
+    /// 变成 FTS5 语法（NAS 全量只读测试 D1：这些都是 500）。
+    #[test]
+    fn fts_phrase_quotes_every_syntax_character() {
+        for term in [
+            "Don't Stop",
+            "AC/DC",
+            "Jay-Z",
+            "R.E.M.",
+            "a AND b",
+            "100%",
+            "\"quoted\"",
+        ] {
+            let q = fts_phrase(term);
+            assert!(q.starts_with('"') && q.ends_with('"'), "{term} -> {q}");
+            // 内部引号必须成对翻倍，否则短语提前闭合
+            let inner = &q[1..q.len() - 1];
+            assert_eq!(inner.matches("\"\"").count(), term.matches('"').count());
+        }
+        assert_eq!(fts_phrase("Don't Stop"), "\"Don't Stop\"");
+        assert_eq!(fts_phrase("a\"b"), "\"a\"\"b\"");
+    }
 }

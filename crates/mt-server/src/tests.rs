@@ -5002,3 +5002,66 @@ async fn login_is_throttled_after_repeated_failures() {
 
     let _ = std::fs::remove_dir_all(d);
 }
+
+/// 搜索含 FTS5 语法字符（撇号/斜杠/连字符/点号）不能 500（D1）。
+#[tokio::test]
+async fn tracks_search_survives_fts_syntax_characters() {
+    let d = tmp("fts-syntax");
+    let st = state(&d, Auth::new(None, None, true));
+    {
+        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/m')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO track (id, library_id, rel_path, path_key, file_size, mtime, duration_sec, last_seen_at)
+             VALUES (1, 1, 'Jay-Z - Don''t Stop (R.E.M.) AC-DC.flac', 'k1', 1, 1, 100, 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tag (track_id, title, artist, extras_json, tags_hash)
+             VALUES (1, 'Don''t Stop', 'AC/DC', '{}', 'h')",
+            [],
+        )
+        .unwrap();
+    }
+    let app = crate::routes::build(st);
+
+    for q in [
+        "Don%27t%20Stop",
+        "AC%2FDC",
+        "Jay-Z",
+        "R.E.M.",
+        "%27%20OR%201%3D1--",
+    ] {
+        let res = app
+            .clone()
+            .oneshot(
+                HttpRequest::get(format!("/api/tracks?library_id=1&limit=10&q={q}"))
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK, "q={q} 不应 500");
+    }
+
+    // 普通关键词仍要真命中（防止「不报错但也搜不到」）
+    let res = app
+        .oneshot(
+            HttpRequest::get("/api/tracks?library_id=1&limit=10&q=Stop")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body = body_json(res).await;
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["total"], 1, "Stop 应命中 1 首，实际 {body}");
+
+    let _ = std::fs::remove_dir_all(d);
+}
+
