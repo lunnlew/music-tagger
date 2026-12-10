@@ -2871,6 +2871,81 @@ async fn library_counts_use_reachable_proposal_statuses() {
     let _ = std::fs::remove_dir_all(d);
 }
 
+/// **#1001**：侧栏计数与列表筛选必须是同一口径。
+///
+/// 两处曾经各写一份：计数查 `scrape_proposal`（对），列表还指着已废弃的
+/// `preference 'scrape.prop.*'`（全仓无写入方）⇒ 徽标写 0、点进去有行。
+/// 现在共用 `patches::never_matched_sql`，这条用例把「两个接口的 no_match 相等」
+/// 钉住：把列表侧改回 preference 判据 ⇒ 列表 total 变 1、断言红。
+#[tokio::test]
+async fn no_match_badge_and_list_filter_agree() {
+    let d = tmp("no-match-agree");
+    let lib = 909_913i64;
+    let st = state(&d, Auth::new(None, None, true));
+    {
+        let conn = st.db.lock().unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (?1, 'L', '/m')",
+            params![lib],
+        )
+        .unwrap();
+        // 1 号：有处置记录（accepted）⇒ 两边都不算「从未匹配」
+        // 2 号：既无提案也无 AcoustID 命中 ⇒ 两边都算
+        for id in [1_i64, 2_i64] {
+            conn.execute(
+                "INSERT INTO track (id, library_id, rel_path, path_key) VALUES (?1, ?2, ?3, ?3)",
+                params![id, lib, format!("a/{id}.flac")],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO tag (track_id, title, artist) VALUES (?1, 'T', 'A')",
+                params![id],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+             VALUES (1, 'accepted', 0.9, '{}', 0)",
+            [],
+        )
+        .unwrap();
+    }
+    let app = crate::routes::build(st);
+
+    let res = app
+        .clone()
+        .oneshot(
+            HttpRequest::get(format!("/api/libraries/{lib}/counts"))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let counts: serde_json::Value = serde_json::from_str(&body_json(res).await).unwrap();
+
+    let res = app
+        .oneshot(
+            HttpRequest::get(format!(
+                "/api/tracks?library_id={lib}&no_match=true&limit=50"
+            ))
+            .body(axum::body::Body::empty())
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let list: serde_json::Value = serde_json::from_str(&body_json(res).await).unwrap();
+
+    assert_eq!(
+        counts["no_match"], list["total"],
+        "侧栏计数与列表筛选必须同口径：counts={counts} list={list}"
+    );
+    assert_eq!(counts["no_match"], 1, "只有 2 号该算「从未匹配」：{counts}");
+
+    let _ = std::fs::remove_dir_all(d);
+}
+
 /// **#641**：`counts.locked` 只算**当前生效**的曲目锁。
 ///
 /// `lock.expires_at` 是**毫秒**（写入时 `now_ms() + ttl_ms`）。以前这里写的是

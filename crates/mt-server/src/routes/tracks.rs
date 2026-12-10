@@ -84,8 +84,11 @@ pub(crate) async fn list_tracks(
     });
 
     let only_missing: i64 = if q.missing.unwrap_or(false) { 1 } else { 0 };
-    // 从未匹配过：既没有 AcoustID 命中，也没有刮削建议
+    // 从未匹配过：既没有刮削处置记录，也没有 AcoustID 命中。
+    // 判据与侧栏计数同源（`patches::never_matched_sql`）——这里以前指着已废弃的
+    // `preference 'scrape.prop.*'`，于是「徽标 0 条、点进去有行」（#1001）。
     let only_no_match: i64 = if q.no_match.unwrap_or(false) { 1 } else { 0 };
+    let no_match_sql = patches::never_matched_sql("t");
     // 刮削状态过滤：只认**实际存在**的状态（见 patches::PROPOSAL_STATUSES）。
     // 未知值一律当作「不过滤」，不再静默返回 0 条。
     let scrape_status = q
@@ -193,10 +196,7 @@ pub(crate) async fn list_tracks(
         "SELECT count(*) FROM track t LEFT JOIN tag g ON g.track_id = t.id
          WHERE (?1 IS NULL OR t.library_id = ?1)
            AND (?5 = 0 OR g.title IS NULL OR g.title = '' OR g.artist IS NULL OR g.artist = '')
-           AND (?6 = 0 OR (
-                 NOT EXISTS (SELECT 1 FROM preference p WHERE p.key = 'scrape.prop.' || t.id)
-                 AND NOT EXISTS (SELECT 1 FROM acoustid_cache c WHERE c.track_id = t.id AND c.status = 'hit')
-               ))
+           AND (?6 = 0 OR ({no_match_sql}))
            AND (?2 IS NULL OR {search_sql})
            AND (?7 IS NULL OR g.artist = ?7)
            AND (?8 IS NULL OR EXISTS (
@@ -236,10 +236,7 @@ pub(crate) async fn list_tracks(
          FROM track t LEFT JOIN tag g ON g.track_id = t.id
          WHERE (?1 IS NULL OR t.library_id = ?1)
            AND (?5 = 0 OR g.title IS NULL OR g.title = '' OR g.artist IS NULL OR g.artist = '')
-           AND (?6 = 0 OR (
-                 NOT EXISTS (SELECT 1 FROM preference p WHERE p.key = 'scrape.prop.' || t.id)
-                 AND NOT EXISTS (SELECT 1 FROM acoustid_cache c WHERE c.track_id = t.id AND c.status = 'hit')
-               ))
+           AND (?6 = 0 OR ({no_match_sql}))
            AND (?2 IS NULL OR {search_sql})
            AND (?7 IS NULL OR g.artist = ?7)
            AND (?8 IS NULL OR EXISTS (

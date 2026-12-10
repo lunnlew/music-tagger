@@ -89,6 +89,24 @@ pub fn proposal_status_in(statuses: &[&str]) -> String {
         .join(",")
 }
 
+/// 「从未匹配」判据（**单一来源**）：没有处置记录，也没有 AcoustID 命中。
+///
+/// `alias` 是 `track` 表的别名（调用方传 `t`）。带这个词的接口有两处：
+/// 侧栏计数（`routes/library.rs`）与列表筛选（`routes/tracks.rs`）——
+/// 以前各写一份，列表那份还指着已废弃的 `preference 'scrape.prop.*'`
+/// （全仓无写入方），于是「徽标 0 条、点进去有行」（#1001）。
+///
+/// `failed` 不算已处理（还要重试），口径由 `PROPOSAL_STATUS_HANDLED` 定。
+pub(crate) fn never_matched_sql(alias: &str) -> String {
+    format!(
+        "NOT EXISTS (SELECT 1 FROM scrape_proposal sp WHERE sp.track_id = {alias}.id \
+         AND sp.status IN ({})) \
+         AND NOT EXISTS (SELECT 1 FROM acoustid_cache c WHERE c.track_id = {alias}.id \
+         AND c.status = 'hit')",
+        proposal_status_in(PROPOSAL_STATUS_HANDLED)
+    )
+}
+
 fn source_of(s: &ConfirmSourceDto) -> (mt_core::ConfirmSource, &'static str) {
     match s {
         ConfirmSourceDto::User => (mt_core::ConfirmSource::User, "user"),

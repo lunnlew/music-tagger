@@ -278,17 +278,13 @@ pub(crate) async fn api_library_counts(
            AND sp.payload IS NOT NULL AND json_array_length(sp.payload, '$.proposals') > 0",
     );
     // 「从未匹配过」= 没有刮削处置记录，也没有 AcoustID 命中。
-    // 处置状态集合只有一份（patches::PROPOSAL_STATUS_HANDLED）：
-    // pending 有建议待复核 / applying 处理中 / accepted 已接受（ADR-0001）/
-    // dismissed 已忽略 / noop 刮过但没差异；failed 不算（还要重试，仍属没匹配上）。
-    // 以前这里写的是 ('pending','applied')，而 'applied' 在新语义下**不可达**。
-    let handled = patches::proposal_status_in(patches::PROPOSAL_STATUS_HANDLED);
+    // 判据的**单一来源**在 `patches::never_matched_sql`：列表筛选（`routes/tracks.rs`）
+    // 用的是同一份，否则「徽标 0 条、点进去有行」（#1001）。
     let no_match = one(&format!(
         "SELECT count(*) FROM track t
          WHERE t.library_id = ?1
-           AND NOT EXISTS (SELECT 1 FROM scrape_proposal sp WHERE sp.track_id = t.id
-                           AND sp.status IN ({handled}))
-           AND NOT EXISTS (SELECT 1 FROM acoustid_cache c WHERE c.track_id = t.id AND c.status = 'hit')"
+           AND {}",
+        patches::never_matched_sql("t")
     ));
     // 原来用 EXISTS 自连接：70,736 首时每条 track 都要扫一遍 fingerprint，实测 31 秒，
     // 把整个 counts 接口拖到超时（界面因此显示 0）。改成按 (kind, fp) 分组统计。
