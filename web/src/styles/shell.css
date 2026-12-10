@@ -111,6 +111,13 @@ input[type="checkbox"]:checked::after {
   color: var(--muted); font-size: var(--f-sm);
   white-space: nowrap; overflow: hidden;
 }
+/* 占位态是 button（点击打开命令面板）：把浏览器默认外观清掉，
+   否则字体/对齐/内边距与真输入框不一致，又回到「两种控件」（#1010）。 */
+button.shell-search {
+  cursor: pointer; text-align: left; font: inherit;
+  color: var(--placeholder); font-size: var(--f-sm);
+}
+button.shell-search:hover { border-color: var(--text-arrow); }
 .shell-search:focus-within { border-color: var(--primary); }
 .shell-search > span:first-of-type { overflow: hidden; text-overflow: ellipsis; }
 /* 输入框要“融进”外壳：全局 input 样式是 32px 高 + 1px 边框 + 方角，

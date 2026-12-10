@@ -36,8 +36,18 @@ export function CommandPalette() {
         setOpen(false);
       }
     };
+    // 顶栏搜索框（无就地过滤的页面）点一下就打开同一个面板（#1010）
+    const onTopbarSearch = () => {
+      setOpen(true);
+      setQ("");
+      setIdx(0);
+    };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("mt:cmdk-open", onTopbarSearch);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("mt:cmdk-open", onTopbarSearch);
+    };
   }, [open]);
 
   useEffect(() => {

@@ -3,6 +3,7 @@ import { createContext, useCallback, useContext, useMemo, useState, type ReactNo
 import { useLocation } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { librariesApi } from "../api/client";
+import { pickInitialLibrary } from "./pickLibrary";
 
 export interface LibraryInfo {
   id: number;
@@ -73,8 +74,10 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     [items],
   );
 
-  const current =
-    libraries.find((l) => l.id === pickedId) ?? libraries[0] ?? EMPTY;
+  const current = useMemo(
+    () => pickInitialLibrary(libraries, pickedId) ?? EMPTY,
+    [libraries, pickedId],
+  );
 
   const select = useCallback((next: number) => {
     setPickedId(next);

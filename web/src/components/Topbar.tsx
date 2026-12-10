@@ -50,12 +50,12 @@ export function Topbar({
     <header className="topbar shell-topbar" data-tauri-drag-region data-testid="topbar">
       <Brand />
       <LibrarySwitcher />
-      <div className="shell-search">
-        <svg className="icon" viewBox="0 0 24 24">
-          <circle cx="11" cy="11" r="7" />
-          <path d="m20 20-3.5-3.5" />
-        </svg>
-        {search ? (
+      {search ? (
+        <div className="shell-search">
+          <svg className="icon" viewBox="0 0 24 24">
+            <circle cx="11" cy="11" r="7" />
+            <path d="m20 20-3.5-3.5" />
+          </svg>
           <input
             data-testid="topbar-search"
             value={search.value}
@@ -63,14 +63,32 @@ export function Topbar({
             aria-label={t("搜索")}
             onChange={(e) => search.onChange(e.target.value)}
           />
-        ) : (
+          <span className="shell-spacer" />
+          <span className="num" style={{ fontSize: "var(--f-xs)" }}>
+            Ctrl K
+          </span>
+        </div>
+      ) : (
+        // 没有就地过滤的页面：占位态也要能点。样式已经和真输入框一致，
+        // 再让它点了没反应只会被当成 bug —— 点它打开同一个命令面板（#1010）。
+        <button
+          type="button"
+          className="shell-search"
+          data-testid="topbar-search-open"
+          aria-label={t("搜索曲目或功能")}
+          onClick={() => window.dispatchEvent(new CustomEvent("mt:cmdk-open"))}
+        >
+          <svg className="icon" viewBox="0 0 24 24">
+            <circle cx="11" cy="11" r="7" />
+            <path d="m20 20-3.5-3.5" />
+          </svg>
           <span>{t("搜索曲目或功能")}</span>
-        )}
-        <span className="shell-spacer" />
-        <span className="num" style={{ fontSize: "var(--f-xs)" }}>
-          Ctrl K
-        </span>
-      </div>
+          <span className="shell-spacer" />
+          <span className="num" style={{ fontSize: "var(--f-xs)" }}>
+            Ctrl K
+          </span>
+        </button>
+      )}
       <span className="shell-spacer" />
       {children}
       <NotificationBell />
