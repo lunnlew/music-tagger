@@ -498,6 +498,14 @@ export const EN: Record<string, string> = {
   "清理过期": "Purge expired",
   "扫描中…": "Scanning…",
   "主题": "Theme",
+"配色方案": "Color theme",
+"只换色相，不改变明暗；深色模式会按同一色相重新派生。": "Changes hue only, not light/dark. Dark mode re-derives the same hue.",
+"月白 · 靛青": "Moon White · Indigo",
+"宣纸 · 赭石": "Rice Paper · Ochre",
+"Primer 蓝": "Primer Blue",
+"胭脂": "Rouge",
+"竹青": "Bamboo Green",
+"Material 3": "Material 3",
   "密度": "Density",
   "界面语言": "Interface language",
   "源数据显示": "Source display",
@@ -1184,6 +1192,8 @@ Object.assign(EN, {
   "复检": "Recheck",
   "有 {n} 首被标为不可读，点复检让后台重读一遍":
     "{n} tracks are marked unreadable; recheck makes the worker read them again",
+  "有 {n} 首需要重读（不可读或无内嵌标签）":
+    "{n} tracks need a re-read (unreadable or no embedded tags)",
   "已把 {n} 首重新排队，后台会按批重读": "Requeued {n} tracks; they will be re-read in batches",
   "没有被标为不可读的曲目": "No tracks marked unreadable",
   "删除这个库": "Delete this library",

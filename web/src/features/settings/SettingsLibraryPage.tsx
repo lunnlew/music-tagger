@@ -41,6 +41,8 @@ export function SettingsLibraryPage() {
     enabled: lib.id > 0,
     retry: 0,
   });
+  // 按钮只在「有不可读」时可用：NoEmbeddedTags 是稳定正确状态，不是待办，
+  // 拿它当数字会让按钮永远亮着 434（后端复检仍会顺带重读它们，见 clear_unreadable）
   const unreadable = countsQ.data?.unreadable ?? 0;
 
   const recheckUnreadable = async () => {

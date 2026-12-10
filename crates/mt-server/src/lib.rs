@@ -1127,7 +1127,10 @@ pub async fn run_server_with_hooks(
                            AND coalesce(g.extras_json,'') NOT LIKE '%UnreadableFormat%'
                            -- 已经确认「文件没有内嵌标签」的不要再反复读：
                            -- 这类曲目保留文件名推断值，没有新东西可读，读过一次就够。
-                           AND coalesce(g.extras_json,'') NOT LIKE '%NoEmbeddedTags%'
+                           -- 例外：用户点了「复检」（RecheckRequested）——重读可能是为了
+                           -- 纠正上次读出来的错值（例如历史版本写错的时长），必须放行。
+                           AND (coalesce(g.extras_json,'') NOT LIKE '%NoEmbeddedTags%'
+                                OR coalesce(g.extras_json,'') LIKE '%RecheckRequested%')
                          ORDER BY t.id LIMIT 512",
                     ) else {
                         continue;
@@ -1257,9 +1260,12 @@ pub async fn run_server_with_hooks(
                                 // 也不会把「每文件一次往返」加回目录遍历。
                                 crate::scanim::backfill_file_meta(&conn, &batch, id, &rel);
                                 if r.duration_sec > 0 {
+                                    // 不用 `AND duration_sec = 0`：时长是**从文件量出来的**，
+                                    // 文件里的值永远比库里旧值可信。历史版本写错过一批
+                                    // （434 首里 175 首都是 157 秒），复检重读时必须能覆盖，
+                                    // 否则错误值永远修不掉。
                                     let _ = conn.execute(
-                                        "UPDATE track SET duration_sec = ?2 \
-                                         WHERE id = ?1 AND duration_sec = 0",
+                                        "UPDATE track SET duration_sec = ?2 WHERE id = ?1",
                                         params![id, r.duration_sec],
                                     );
                                 }

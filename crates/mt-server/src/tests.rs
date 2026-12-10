@@ -2427,7 +2427,15 @@ async fn recheck_unreadable_clears_marker_and_requeues() {
         .unwrap();
         for (id, lib, extras) in [
             (1, 1, r#"{"UnreadableFormat":"文件没有可识别的标签"}"#),
+            // 上一次「读成功但结果不对」的行：带 NoEmbeddedTags，复检也要能重读
+            (
+                4,
+                1,
+                r#"{"NoEmbeddedTags":"x","UnreadableFormat":"旧版本误标"}"#,
+            ),
             (2, 1, r#"{"InferredFrom":"filename"}"#),
+            // 只有 NoEmbeddedTags 的行（上次读成功、结果可能已过时）也要能重读
+            (5, 1, r#"{"NoEmbeddedTags":"x","InferredFrom":"filename"}"#),
             (3, 2, r#"{"UnreadableFormat":"坏文件"}"#),
         ] {
             conn.execute(
@@ -2443,8 +2451,8 @@ async fn recheck_unreadable_clears_marker_and_requeues() {
             )
             .unwrap();
         }
-        let n = crate::routes::library::clear_unreadable(&conn, 1).unwrap();
-        assert_eq!(n, 1, "只清库 1 的不可读行");
+        let n = crate::routes::library::clear_unreadable(&conn, 1, false).unwrap();
+        assert_eq!(n, 2, "默认只清「不可读」的行（1、4）");
         let extras: String = conn
             .query_row("SELECT extras_json FROM tag WHERE track_id = 1", [], |r| {
                 r.get(0)
@@ -2452,6 +2460,42 @@ async fn recheck_unreadable_clears_marker_and_requeues() {
             .unwrap();
         assert!(!extras.contains("UnreadableFormat"), "标记应清掉：{extras}");
         assert!(extras.contains("RecheckRequested"), "应重新入队：{extras}");
+        let both: String = conn
+            .query_row("SELECT extras_json FROM tag WHERE track_id = 4", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert!(!both.contains("UnreadableFormat"), "标记应清掉：{both}");
+        assert!(
+            !both.contains("NoEmbeddedTags"),
+            "不可读行里的 NoEmbeddedTags 也要清，否则批次继续跳过：{both}"
+        );
+        assert!(both.contains("RecheckRequested"), "应重新入队：{both}");
+        // 默认放过的「只有 NoEmbeddedTags」行，显式参数时才处理
+        let only_no_embedded: String = conn
+            .query_row("SELECT extras_json FROM tag WHERE track_id = 5", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert!(
+            only_no_embedded.contains("NoEmbeddedTags"),
+            "默认不该动无内嵌标签的行：{only_no_embedded}"
+        );
+        let n2 = crate::routes::library::clear_unreadable(&conn, 1, true).unwrap();
+        assert_eq!(n2, 1, "显式参数只补清剩下的 1 行");
+        let after: String = conn
+            .query_row("SELECT extras_json FROM tag WHERE track_id = 5", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert!(!after.contains("NoEmbeddedTags"), "应清掉：{after}");
+        assert!(after.contains("RecheckRequested"), "应重新入队：{after}");
+        // 同一口径再点一次必须是 0：不能每次点击都把整库重读一遍
+        assert_eq!(
+            crate::routes::library::clear_unreadable(&conn, 1, true).unwrap(),
+            0,
+            "复检必须可重复（第二次为 0）"
+        );
         let untouched: String = conn
             .query_row("SELECT extras_json FROM tag WHERE track_id = 2", [], |r| {
                 r.get(0)
@@ -2469,6 +2513,54 @@ async fn recheck_unreadable_clears_marker_and_requeues() {
         assert!(
             other_lib.contains("UnreadableFormat"),
             "不该动别的库：{other_lib}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// 「待补标签」口径：两种已知状态都不算（#1007 复检后不能变成 434 待补）。
+#[tokio::test]
+async fn tag_pending_excludes_known_states() {
+    let d = tmp("tag-pending");
+    let st = state(&d, Auth::new(None, None, false));
+    {
+        let conn = st.db.lock().unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'a', '/a')",
+            [],
+        )
+        .unwrap();
+        // 1: 没有 tag 行；2: 只有推断值；3: 不可读；4: 无内嵌标签；5: 推断 + 无内嵌
+        let rows: [(i64, Option<&str>); 5] = [
+            (1, None),
+            (2, Some(r#"{"InferredFrom":"filename"}"#)),
+            (3, Some(r#"{"UnreadableFormat":"x"}"#)),
+            (4, Some(r#"{"NoEmbeddedTags":"x"}"#)),
+            (
+                5,
+                Some(r#"{"InferredFrom":"filename","NoEmbeddedTags":"x"}"#),
+            ),
+        ];
+        for (id, extras) in rows {
+            conn.execute(
+                "INSERT INTO track (id, library_id, rel_path, path_key, file_size, mtime,
+                                    duration_sec, last_seen_at, fp_status)
+                 VALUES (?1, 1, ?2, ?2, 10, 1, 0, 1, 'pending')",
+                params![id, format!("a/{id}.wma")],
+            )
+            .unwrap();
+            if let Some(e) = extras {
+                conn.execute(
+                    "INSERT INTO tag (track_id, title, extras_json) VALUES (?1, 't', ?2)",
+                    params![id, e],
+                )
+                .unwrap();
+            }
+        }
+        assert_eq!(
+            crate::routes::library::tag_pending_count(&conn, 1),
+            2,
+            "只有「没有 tag 行」和「仅推断值」算待补"
         );
     }
     let _ = std::fs::remove_dir_all(d);

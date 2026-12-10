@@ -1606,6 +1606,8 @@ export interface LibraryCountsDto {
   noop: number;
   tag_pending: number;
   unreadable: number;
+  /** 文件是好的但没有内嵌标签（元数据全来自文件名推断）；复检一并覆盖 */
+  no_embedded?: number;
   no_cover: number;
 }
 

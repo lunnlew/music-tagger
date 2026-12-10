@@ -237,8 +237,27 @@ pub(crate) fn counts_cache_invalidate(id: i64) {
     }
 }
 
-/// 复检「不可读」：清掉历史上的 `UnreadableFormat` 标记，并打一个
-/// `RecheckRequested` 让补标签 worker 重新读一遍（#1007）。
+/// 「待补标签」的单一判据：与补标签批次（`lib.rs` 的 batch 查询）同口径。
+///
+/// 两种已知状态都不该算待补：
+/// - `UnreadableFormat`：文件读不出来，重读也没用；
+/// - `NoEmbeddedTags`：文件是好的、只是本来没有内嵌标签，重读也没用。
+///
+/// 少了后者，复检一跑完 434 首会全变成「待补标签」。
+const TAG_PENDING_SQL: &str = "SELECT count(*) FROM track t
+     LEFT JOIN tag g ON g.track_id = t.id
+     WHERE t.library_id = ?1
+       AND (g.track_id IS NULL OR coalesce(g.extras_json,'') LIKE '%InferredFrom%')
+       AND coalesce(g.extras_json,'') NOT LIKE '%UnreadableFormat%'
+       AND coalesce(g.extras_json,'') NOT LIKE '%NoEmbeddedTags%'";
+
+pub(crate) fn tag_pending_count(conn: &rusqlite::Connection, library_id: i64) -> i64 {
+    conn.query_row(TAG_PENDING_SQL, params![library_id], |r| r.get(0))
+        .unwrap_or(0)
+}
+
+/// 复检「不可读 / 无内嵌标签」：清掉两种已知标记，并打一个 `RecheckRequested`
+/// 让补标签 worker 重新读一遍（#1007）。
 ///
 /// 为什么不是在这里直接读文件：7 万首要按批、限流、可取消、失败退避，
 /// 一次 HTTP 请求里做文件 IO 只会超时。清标记 + 入队 = 把活交回 worker。
@@ -252,24 +271,45 @@ pub(crate) fn counts_cache_invalidate(id: i64) {
 pub(crate) fn clear_unreadable(
     conn: &rusqlite::Connection,
     library_id: i64,
+    include_no_embedded: bool,
 ) -> rusqlite::Result<usize> {
-    conn.execute(
+    // 默认只清 UnreadableFormat；`include_no_embedded` 时才连 NoEmbeddedTags 一起清
+    // （用于纠正「上次读成功但读出来的值不对」的历史数据，例如旧版本写错的时长）。
+    // 分开是为了让默认语义可重复：再点一次是 0，不会每次都把整库重读一遍。
+    let filter = if include_no_embedded {
+        "(COALESCE(extras_json, '') LIKE '%UnreadableFormat%'
+          OR COALESCE(extras_json, '') LIKE '%NoEmbeddedTags%')"
+    } else {
+        "COALESCE(extras_json, '') LIKE '%UnreadableFormat%'"
+    };
+    let sql = format!(
         "UPDATE tag
             SET extras_json = json_set(
-                  json_remove(COALESCE(extras_json, '{}'), '$.UnreadableFormat'),
+                  json_remove(
+                    COALESCE(extras_json, '{{}}'),
+                    '$.UnreadableFormat',
+                    '$.NoEmbeddedTags'),
                   '$.RecheckRequested', '1')
           WHERE track_id IN (SELECT id FROM track WHERE library_id = ?1)
-            AND COALESCE(extras_json, '') LIKE '%UnreadableFormat%'",
-        params![library_id],
-    )
+            AND {filter}"
+    );
+    conn.execute(&sql, params![library_id])
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct RecheckQuery {
+    /// `?include_no_embedded=1`：连「文件没有内嵌标签」的行一起重读。
+    /// 用于纠正历史错值（旧版本写错的时长），默认不开。
+    pub(crate) include_no_embedded: Option<bool>,
 }
 
 pub(crate) async fn api_recheck_unreadable(
     State(st): State<AppState>,
     AxumPath(id): AxumPath<i64>,
+    axum::extract::Query(q): axum::extract::Query<RecheckQuery>,
 ) -> Response {
     let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
-    let cleared = match clear_unreadable(&conn, id) {
+    let cleared = match clear_unreadable(&conn, id, q.include_no_embedded.unwrap_or(false)) {
         Ok(n) => n,
         Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     };
@@ -349,15 +389,20 @@ pub(crate) async fn api_library_counts(
            GROUP BY f.kind, f.fp
            HAVING count(*) > 1)");
     // 后台补标签队列：还没读到真实标签的曲目（含从文件名推断的）
-    let tag_pending = one("SELECT count(*) FROM track t
-         LEFT JOIN tag g ON g.track_id = t.id
-         WHERE t.library_id = ?1
-           AND (g.track_id IS NULL OR coalesce(g.extras_json,'') LIKE '%InferredFrom%')
-           AND coalesce(g.extras_json,'') NOT LIKE '%UnreadableFormat%'");
-    // 文件本身读不出标签（wav / 伪装成 mp3 的残件等）
+    // 排除两种「已知状态」与补标签批次保持一致（批次见 lib.rs 的 batch 查询）：
+    // - UnreadableFormat：文件读不出来，重读也没用
+    // - NoEmbeddedTags：文件是好的但本来就没有内嵌标签，重读也没用
+    // 少了后者会出现「复检之后 434 首全变成待补标签」的假象。
+    let tag_pending = tag_pending_count(&conn, id); // 文件本身读不出标签（wav / 伪装成 mp3 的残件等）
     let unreadable = one(
         "SELECT count(*) FROM track t JOIN tag g ON g.track_id = t.id
          WHERE t.library_id = ?1 AND coalesce(g.extras_json,'') LIKE '%UnreadableFormat%'",
+    );
+    // 文件是好的但本来没有内嵌标签：元数据全来自推断，也可能来自旧版本的错值。
+    // 「复检」同时覆盖这一档，所以要单独给个数（#1007）。
+    let no_embedded = one(
+        "SELECT count(*) FROM track t JOIN tag g ON g.track_id = t.id
+         WHERE t.library_id = ?1 AND coalesce(g.extras_json,'') LIKE '%NoEmbeddedTags%'",
     );
     let noop = one(
         "SELECT count(*) FROM scrape_proposal sp JOIN track t ON t.id = sp.track_id
@@ -401,6 +446,7 @@ pub(crate) async fn api_library_counts(
         "total": total, "missing": missing, "suggested": suggested,
         "no_match": no_match, "duplicate": duplicate, "locked": locked, "failed": failed, "noop": noop,
         "tag_pending": tag_pending, "unreadable": unreadable, "no_cover": no_cover,
+        "no_embedded": no_embedded,
     });
     counts_cache_store(id, &payload);
     Json(payload).into_response()
