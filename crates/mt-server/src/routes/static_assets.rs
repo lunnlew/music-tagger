@@ -55,6 +55,48 @@ pub(crate) async fn serve_index(dist: &Path) -> Response {
     }
 }
 
+/// 宿主资源取不到时的兜底页（#1009）。
+///
+/// 真实事故：受限会话里启动桌面端，窗口出现但**全白**——内嵌服务的静态兜底
+/// 回的是一个 `content-length: 0` 的 404，用户看不出是「资源没就绪」「启动方式
+/// 受限」还是「二进制缺资源」。这里回一页能照着做的说明，而不是一张白纸。
+pub(crate) fn assets_missing_page(data_dir: &Path) -> Response {
+    let esc = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    };
+    let html = format!(
+        r#"<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<title>音橱没能加载界面</title>
+<style>
+ body{{font:14px/1.7 system-ui,"Microsoft YaHei",sans-serif;margin:0;background:#f6f7f9;color:#1c1e21}}
+ .box{{max-width:760px;margin:48px auto;background:#fff;border:1px solid #e3e5e8;border-radius:12px;padding:28px 32px}}
+ h1{{font-size:19px;margin:0 0 14px}} code{{background:#f0f2f5;padding:2px 6px;border-radius:4px}}
+ li{{margin:6px 0}} .muted{{color:#65676b}}
+</style></head><body><div class="box">
+<h1>音橱没能加载界面</h1>
+<p class="muted">本地服务已经在运行，但它拿不到内嵌的前端资源。常见原因与处理办法：</p>
+<ul>
+ <li><b>启动方式受限</b>：某些终端/沙箱会话会拒绝桌面端读取自己的资源与数据目录。
+     请从<b>资源管理器双击</b>或在开始菜单里启动「音橱 Music Shelf」。</li>
+ <li><b>安全软件拦截</b>：把程序与其数据目录加入白名单后重试。</li>
+ <li><b>安装包缺资源</b>：用 <code>MT_CHECK_ASSETS=1</code> 启动可自检，期望输出
+     <code>ASSETS_OK</code>；若提示 <code>ASSETS_MISSING</code> 请重新安装。</li>
+</ul>
+<p class="muted">数据目录：<code>{}</code></p>
+</div></body></html>"#,
+        esc(&data_dir.display().to_string())
+    );
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        [(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        html,
+    )
+        .into_response()
+}
+
 pub(crate) fn mime_of(path: &Path) -> &'static str {
     match path
         .extension()

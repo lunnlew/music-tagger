@@ -2409,7 +2409,108 @@ async fn static_assets_can_come_from_host_provider() {
     let _ = std::fs::remove_dir_all(d);
 }
 
-/// 窗口控制端点：宿主给的回调要被调用（桌面端标题栏用）。
+/// 宿主资源全取不到时回可诊断页，而不是空 404（#1009）。
+///
+/// 真实事故：受限会话里启动桌面端，窗口全白——静态兜底回的是
+/// `content-length: 0` 的 404，用户无从判断是资源没就绪、启动方式受限
+/// 还是二进制缺资源。
+#[tokio::test]
+async fn missing_host_assets_serve_diagnostic_page() {
+    let d = tmp("assets-missing-page");
+    let provider: AssetProvider = Arc::new(|_rel: &str| None);
+    let app = router_with_assets(
+        state(&d, Auth::new(None, None, false)),
+        None,
+        Some(provider),
+    );
+
+    for path in ["/", "/library"] {
+        let res = app
+            .clone()
+            .oneshot(
+                HttpRequest::get(path)
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE, "{path}");
+        let ct = res.headers().get("content-type").unwrap().to_str().unwrap();
+        assert!(
+            ct.starts_with("text/html"),
+            "{path} 应为 text/html，实际 {ct}"
+        );
+        let body = body_json(res).await;
+        assert!(
+            body.contains("资源管理器"),
+            "{path} 缺少可执行的下一步：{body}"
+        );
+        assert!(body.contains("MT_CHECK_ASSETS"), "{path} 缺少自检提示");
+    }
+
+    let _ = std::fs::remove_dir_all(d);
+}
+
+///
+/// 宿主解析器**自己兜底**时，深链仍必须是 text/html。
+///
+/// 真实事故（0.2.4 安装版实测）：Tauri 2.12 的 `asset_resolver().get(path)`
+/// 对未知路径不返回 None，而是直接回 index.html 的字节。旧逻辑只在
+/// 「None 才算兜底」时把 MIME 按 index.html 走，于是 `/library` 拿到的是
+/// HTML、MIME 却按无扩展名的请求路径推成 application/octet-stream ——
+/// 浏览器刷新/深链直接把页面当文件下载（P0 复发）。
+#[tokio::test]
+async fn static_assets_host_fallback_still_serves_html() {
+    let d = tmp("assets-provider-fallback");
+    let index = b"<html>embedded</html>".to_vec();
+    let index_for_provider = index.clone();
+    // 模拟 Tauri 2.12 的解析器：未知路径回 index.html 字节（不是 None）
+    let provider: AssetProvider = Arc::new(move |rel: &str| match rel {
+        "assets/app.js" => Some(b"console.log(1)".to_vec()),
+        "index.html" => Some(index_for_provider.clone()),
+        _ => Some(index_for_provider.clone()),
+    });
+    let app = router_with_assets(
+        state(&d, Auth::new(None, None, false)),
+        None,
+        Some(provider),
+    );
+
+    for path in ["/", "/library", "/settings", "/track/53"] {
+        let res = app
+            .clone()
+            .oneshot(
+                HttpRequest::get(path)
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK, "{path}");
+        let ct = res.headers().get("content-type").unwrap().to_str().unwrap();
+        assert!(
+            ct.starts_with("text/html"),
+            "{path} 应为 text/html，实际 {ct}"
+        );
+        assert!(body_json(res).await.contains("embedded"), "{path}");
+    }
+
+    // 真实资源不受影响：仍然按自己的扩展名给 MIME
+    let res = app
+        .clone()
+        .oneshot(
+            HttpRequest::get("/assets/app.js")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let ct = res.headers().get("content-type").unwrap().to_str().unwrap();
+    assert!(ct.contains("javascript"), "{ct}");
+
+    let _ = std::fs::remove_dir_all(d);
+}
+
 ///
 /// 真实事故：桌面端前端由内嵌服务提供，Tauri IPC 对这个来源不可用，
 /// 标题栏的缩小/放大/关闭点了毫无反应。改走同源 HTTP。

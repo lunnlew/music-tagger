@@ -245,6 +245,9 @@ pub fn router_with_hooks(
     window: Option<WindowControl>,
 ) -> Router {
     let dist = dist.map(|d| d.to_path_buf());
+    // 兜底页要显示数据目录（排查「启动方式受限」时第一眼要看的东西），
+    // state 随后整体移交给 routes::build，所以先取出来。
+    let data_dir_for_err = state.data_dir.clone();
     // 静态资源的根必须是**规范化后**的绝对路径：下面每个请求都要拿它做
     // 「候选文件是否仍在 dist 之内」的判定（路径穿越，见 resolve_within）。
     // 只算一次：canonicalize 要走一次文件系统，不能每请求一次。
@@ -269,6 +272,7 @@ pub fn router_with_hooks(
         let dist = dist.clone();
         let dist_root = dist_root.clone();
         let assets = assets.clone();
+        let data_dir_for_err = data_dir_for_err.clone();
         async move {
             let rel = req.uri().path().trim_start_matches('/').to_string();
             // 未知的 /api/* 一律 404 JSON：绝不能落进 SPA 兜底回 index.html。
@@ -289,9 +293,23 @@ pub fn router_with_hooks(
                 // 命中兜底时内容来自 index.html，MIME **必须**按 index.html 走
                 // （text/html）。原来用请求路径推 MIME，`/library` 没有扩展名 →
                 // application/octet-stream → 浏览器把页面当文件下载（刷新变下载）。
-                let got = tokio::task::spawn_blocking(move || match assets(&rel2) {
-                    Some(direct) => Some((direct, false)),
-                    None => assets("index.html").map(|idx| (idx, true)),
+                //
+                // 不能只靠「assets(rel) 返回 None」判断兜底：Tauri 的 AssetResolver
+                // 自己就会对未知路径回 index.html 的字节（非 None）。实测 2.12.7：
+                // `/library` 拿到的是 index.html 内容、`from_index=false` →
+                // 又变回 octet-stream（刷新仍然下载）。所以按**字节是否等于
+                // index.html** 来判定，不依赖解析器的缺失语义。
+                let got = tokio::task::spawn_blocking(move || {
+                    let index = assets("index.html");
+                    match assets(&rel2) {
+                        Some(direct) => {
+                            let is_index = rel2.is_empty()
+                                || rel2 == "index.html"
+                                || index.as_ref().is_some_and(|idx| idx == &direct);
+                            Some((direct, is_index))
+                        }
+                        None => index.map(|idx| (idx, true)),
+                    }
                 })
                 .await
                 .unwrap_or(None);
@@ -299,7 +317,9 @@ pub fn router_with_hooks(
                     Some((bytes, from_index)) => {
                         serve_bytes(content_path_for(&rel, from_index), bytes)
                     }
-                    None => StatusCode::NOT_FOUND.into_response(),
+                    // 宿主资源取不到不是「路径不存在」：整站都取不到，回一页
+                    // 能照着做的说明，别给用户一张白纸（#1009）。
+                    None => crate::routes::static_assets::assets_missing_page(&data_dir_for_err),
                 });
             }
             // 2) 磁盘目录（Docker / 开发）
