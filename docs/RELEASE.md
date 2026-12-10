@@ -158,3 +158,17 @@ git push origin v0.2.0
 ## 回滚
 - 镜像：`docker pull ghcr.io/.../music-tagger:<上一个 tag>` 后重起；
 - 桌面：安装旧版安装包；数据库向下兼容依赖「迁移前自动备份 `*.db.bak-vN`」，必要时用它恢复。
+
+### 安装器 exit code 2 = WebView2 引导包没下来（不是权限问题）
+
+现象：`Music Shelf_*_setup.exe /S` 退出码 **2**，且 `%LOCALAPPDATA%\Music Shelf` 一个文件都不写；
+换目录、先卸载再装、用 MSI 都一样。卸载日志里也看不出原因。
+
+根因：`bundle.windows.webviewInstallMode` 是 `downloadBootstrapper`——安装器在**安装那一刻**
+联网下载 WebView2 引导包。代理环境/离线机上这一步失败，NSIS 走 `.onInstFailed` → `SetErrorLevel 2`，
+**在写文件之前就退出了**，所以看起来像"静默失败"。
+
+对策（已采用）：改成 `embedBootstrapper`（引导包内嵌进安装包，安装包 +2MB，不再联网）；
+`nsis.installMode` 保持 `currentUser` 以免 UAC（代价是装在 `%LOCALAPPDATA%\Music Shelf`）。
+
+排查顺序：① 看退出码是不是 2；② 确认配置里是不是 `downloadBootstrapper`；③ 再怀疑权限。
