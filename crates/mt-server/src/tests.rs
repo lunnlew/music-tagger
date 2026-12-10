@@ -3707,6 +3707,19 @@ async fn post_json(app: axum::Router, path: &str, body: &str) -> axum::response:
     .unwrap()
 }
 
+/// 走真实路由的 PUT（带 Bearer 头），返回响应。
+async fn put_json(app: axum::Router, path: &str, body: &str) -> axum::response::Response {
+    app.oneshot(
+        HttpRequest::put(path)
+            .header("authorization", "Bearer t")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(body.to_string()))
+            .unwrap(),
+    )
+    .await
+    .unwrap()
+}
+
 /// 库里放一个库（`track.library_id` 的外键目标）。
 fn seed_library(st: &AppState) {
     let conn = st.db.lock().unwrap();
@@ -5126,6 +5139,47 @@ async fn tag_backfill_state_counts_known_untagged_as_done() {
         v["done"], 2,
         "NoEmbeddedTags / UnreadableFormat 都应算 done：{body}"
     );
+
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// int/bool 配置必须按 kind 校验，非法值 400 且不落库（D5）。
+#[tokio::test]
+async fn config_put_rejects_values_that_do_not_match_kind() {
+    let (d, st) = readonly_state("config-kind-validation");
+    let app = crate::routes::build(st.clone());
+
+    for (key, value) in [
+        ("watch.interval_sec", "abc"),
+        ("watch.interval_sec", "1.5"),
+        ("watch.enabled", "yes"),
+        ("scrape.threads", "99"),
+        ("scrape.threads", "0"),
+    ] {
+        let body = serde_json::json!({ "key": key, "value": value }).to_string();
+        let res = put_json(app.clone(), "/api/config", &body).await;
+        assert_eq!(
+            res.status(),
+            StatusCode::BAD_REQUEST,
+            "{key}={value} 应被拒"
+        );
+    }
+
+    // 合法值仍然可写
+    let body = serde_json::json!({ "key": "watch.interval_sec", "value": "600" }).to_string();
+    let res = put_json(app.clone(), "/api/config", &body).await;
+    assert_eq!(res.status(), StatusCode::OK);
+
+    // 库里不能留下非法值
+    let conn = st.db.lock().unwrap();
+    let stored: Option<String> = conn
+        .query_row(
+            "SELECT value FROM preference WHERE key='watch.interval_sec'",
+            [],
+            |r| r.get(0),
+        )
+        .ok();
+    assert_eq!(stored.as_deref(), Some("600"));
 
     let _ = std::fs::remove_dir_all(d);
 }

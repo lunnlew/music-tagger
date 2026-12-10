@@ -163,6 +163,47 @@ pub(crate) async fn api_config_put(
             format!("未知配置项: {}", req.key),
         );
     }
+    // 按配置项的 kind 校验值：以前只有 `recognize.mode` 有白名单，
+    // `watch.interval_sec=abc` 也能 200 落库，消费方只能静默回落默认值，
+    // 而界面一直显示 `abc`（NAS 全量只读测试 D5）。空值仍表示「清除」。
+    if let Some(raw) = req
+        .value
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        && let Some(spec) = config::find(&req.key)
+    {
+        match spec.kind {
+            config::Kind::Int => {
+                let Ok(n) = raw.parse::<i64>() else {
+                    return api_err(
+                        StatusCode::BAD_REQUEST,
+                        2,
+                        format!("配置项 {} 需要整数，收到: {raw}", req.key),
+                    );
+                };
+                if let Some((lo, hi)) = config::int_bounds(&req.key)
+                    && !(lo..=hi).contains(&n)
+                {
+                    return api_err(
+                        StatusCode::BAD_REQUEST,
+                        2,
+                        format!("配置项 {} 需在 {lo}–{hi} 之间，收到: {n}", req.key),
+                    );
+                }
+            }
+            config::Kind::Bool => {
+                if !matches!(raw, "0" | "1" | "true" | "false") {
+                    return api_err(
+                        StatusCode::BAD_REQUEST,
+                        2,
+                        format!("配置项 {} 需要 0/1，收到: {raw}", req.key),
+                    );
+                }
+            }
+            config::Kind::Text => {}
+        }
+    }
     let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
     // 识别模式（#15 AC1 / AC3）：只认 legacy / shadow / v2，
     // 且 `v2` 必须先过评估门禁（#810：引擎侧的恒真门已撤销）。
