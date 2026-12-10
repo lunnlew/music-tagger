@@ -1983,8 +1983,7 @@ pub fn write_tags_to_file(
             // （它自带事务，嵌进来会报「cannot start a transaction within a transaction」）。
             let version_id: i64 = {
                 let tx = conn.unchecked_transaction()?;
-                let commit: CommitId =
-                    mt_db::create_commit(&tx, library_id, "user", Some(reason))?;
+                let commit: CommitId = mt_db::create_commit(&tx, library_id, "user", Some(reason))?;
                 let json = mt_db::tags_json(&merged)?;
                 let hash = mt_db::stable_hash(&json);
                 let extras = serde_json::to_string(&merged.extras).unwrap_or_else(|_| "{}".into());
