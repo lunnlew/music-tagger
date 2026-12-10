@@ -104,6 +104,22 @@ pub fn import_root_controlled(
     let Some(lib) = lib else {
         return Ok(rep);
     };
+    // 本根在 library_root 里的 id：多根库必须把曲目绑到**自己的**根，否则后续
+    // 读文件（封面/补标签/指纹/写盘）只会拿第一个根拼 rel_path，非首根的曲目
+    // 全部报「找不到路径」（NAS 全量只读测试 D2）。取不到就保持 NULL，
+    // resolve_path 会退化为「逐个根探测」的兼容路径。
+    let root_id: Option<i64> = {
+        let conn = db.lock().unwrap_or_else(|e| e.into_inner());
+        let root_s = root.to_string_lossy().replace('\\', "/");
+        conn.query_row(
+            "SELECT id FROM library_root
+             WHERE library_id=?1 AND replace(path,'\\','/')=?2
+             ORDER BY id LIMIT 1",
+            params![lib, root_s],
+            |r| r.get(0),
+        )
+        .ok()
+    };
 
     let prev: HashMap<String, (u64, i64)> = HashMap::new();
     // 用于事后判断"哪些曲目这次没被看见"：扫描期间被看见的都会把
@@ -140,7 +156,7 @@ pub fn import_root_controlled(
             // 现场只能看到指纹那边报错，看不出到底是谁在抢写锁。
             {
                 let conn = db.lock().unwrap_or_else(|e| e.into_inner());
-                match upsert_meta_batch(&conn, lib, batch, &mut walk_inserted) {
+                match upsert_meta_batch(&conn, lib, root_id, batch, &mut walk_inserted) {
                     Ok(n) => indexed += n,
                     Err(e) => {
                         tracing::warn!(
@@ -300,8 +316,8 @@ pub fn import_root_controlled(
                     }
                 } else if measured {
                     conn.execute(
-                        "UPDATE track SET rel_path=?2, file_size=?3, mtime=?4, duration_sec=?5, last_seen_at=unixepoch(), status='active' WHERE id=?1",
-                        params![id, e.rel_path, e.size as i64, e.mtime, e.duration_sec],
+                        "UPDATE track SET rel_path=?2, file_size=?3, mtime=?4, duration_sec=?5, root_id=COALESCE(?6, root_id), last_seen_at=unixepoch(), status='active' WHERE id=?1",
+                        params![id, e.rel_path, e.size as i64, e.mtime, e.duration_sec, root_id],
                     )?;
                     // 遍历阶段插入的行可能只有 0 大小的占位（没取元数据），这里补真实值；
                     // 但它是本次「新增」的一部分，不能再记一次「更新」。
@@ -313,8 +329,9 @@ pub fn import_root_controlled(
                     conn.execute(
                         "UPDATE track SET rel_path=?2,
                            duration_sec=CASE WHEN ?3 > 0 THEN ?3 ELSE duration_sec END,
+                           root_id=COALESCE(?4, root_id),
                            last_seen_at=unixepoch(), status='active' WHERE id=?1",
-                        params![id, e.rel_path, e.duration_sec],
+                        params![id, e.rel_path, e.duration_sec, root_id],
                     )?;
                     if !from_walk {
                         rep.unchanged += 1;
@@ -324,9 +341,9 @@ pub fn import_root_controlled(
             }
             None => {
                 conn.execute(
-                    "INSERT INTO track (library_id, path_key, rel_path, file_size, mtime, duration_sec, last_seen_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, unixepoch())",
-                    params![lib, e.path_key, e.rel_path, e.size as i64, e.mtime, e.duration_sec],
+                    "INSERT INTO track (library_id, root_id, path_key, rel_path, file_size, mtime, duration_sec, last_seen_at)
+                     VALUES (?1, ?7, ?2, ?3, ?4, ?5, ?6, unixepoch())",
+                    params![lib, e.path_key, e.rel_path, e.size as i64, e.mtime, e.duration_sec, root_id],
                 )?;
                 rep.added += 1;
                 conn.last_insert_rowid()
@@ -712,6 +729,7 @@ pub fn backfill_file_meta(
 fn upsert_meta_batch(
     conn: &Connection,
     lib: i64,
+    root_id: Option<i64>,
     batch: &[mt_scan::ScanEntry],
     inserted: &mut HashSet<String>,
 ) -> rusqlite::Result<i64> {
@@ -724,21 +742,28 @@ fn upsert_meta_batch(
         // 先只试插入（冲突即放弃），插入成功与否直接告诉我们哪些是新建；
         // 冲突的行再单独刷新 rel_path/last_seen_at。两条语句都走 prepare_cached。
         let mut ins = conn.prepare_cached(
-            "INSERT INTO track (library_id, path_key, rel_path, file_size, mtime, last_seen_at, status)
-             VALUES (?1, ?2, ?3, ?4, ?5, unixepoch(), 'active')
+            "INSERT INTO track (library_id, root_id, path_key, rel_path, file_size, mtime, last_seen_at, status)
+             VALUES (?1, ?6, ?2, ?3, ?4, ?5, unixepoch(), 'active')
              ON CONFLICT(library_id, path_key) DO NOTHING",
         )?;
         let mut upd = conn.prepare_cached(
-            "UPDATE track SET rel_path=?3, last_seen_at=unixepoch()
+            "UPDATE track SET rel_path=?3, root_id=COALESCE(?4, root_id), last_seen_at=unixepoch()
              WHERE library_id=?1 AND path_key=?2",
         )?;
         for e in batch {
-            let n = ins.execute(params![lib, e.path_key, e.rel_path, e.size as i64, e.mtime])?;
+            let n = ins.execute(params![
+                lib,
+                e.path_key,
+                e.rel_path,
+                e.size as i64,
+                e.mtime,
+                root_id
+            ])?;
             if n == 1 {
                 inserted.insert(e.path_key.clone());
                 added += 1;
             } else {
-                upd.execute(params![lib, e.path_key, e.rel_path])?;
+                upd.execute(params![lib, e.path_key, e.rel_path, root_id])?;
             }
         }
         Ok(())
@@ -1527,5 +1552,56 @@ mod tests {
         assert_eq!(conflicts, 1);
         drop(c);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 多根库：扫描必须把曲目绑到**它自己的**根（D2）。否则后续读文件
+    /// 永远按第一个根拼路径，非首根曲目全部「找不到文件」。
+    #[test]
+    fn upsert_meta_batch_binds_track_to_its_root_and_keeps_it() {
+        let conn = mt_db::open_migrated(":memory:").expect("内存库");
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/m')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO library_root (id, library_id, path) VALUES (7, 1, '/m/a'), (8, 1, '/m/b')",
+            [],
+        )
+        .unwrap();
+
+        let entry = mt_scan::ScanEntry {
+            rel_path: "x.flac".into(),
+            path_key: "k1".into(),
+            size: 0,
+            mtime: 0,
+            duration_sec: 0,
+            tags: None,
+            read_error: None,
+        };
+        let mut inserted = HashSet::new();
+        upsert_meta_batch(
+            &conn,
+            1,
+            Some(8),
+            std::slice::from_ref(&entry),
+            &mut inserted,
+        )
+        .unwrap();
+        let root: Option<i64> = conn
+            .query_row("SELECT root_id FROM track WHERE path_key='k1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(root, Some(8), "新建行必须写入本次扫描的根");
+
+        // 后续扫描没拿到 root_id（旧调用/根被删）时不能把已有绑定清空
+        upsert_meta_batch(&conn, 1, None, &[entry], &mut inserted).unwrap();
+        let root: Option<i64> = conn
+            .query_row("SELECT root_id FROM track WHERE path_key='k1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(root, Some(8), "COALESCE 不能把已有 root_id 覆盖成 NULL");
     }
 }

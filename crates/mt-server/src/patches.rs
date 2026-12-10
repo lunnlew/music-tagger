@@ -140,22 +140,42 @@ pub(crate) fn resolve_path(
     track_id: i64,
     music_dir: Option<&Path>,
 ) -> Option<PathBuf> {
-    let (library_id, rel): (i64, String) = conn
+    let (library_id, root_id, rel): (i64, Option<i64>, String) = conn
         .query_row(
-            "SELECT library_id, rel_path FROM track WHERE id=?1",
+            "SELECT library_id, root_id, rel_path FROM track WHERE id=?1",
             params![track_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .ok()?;
-    let root: Option<String> = conn
-        .query_row(
-            "SELECT path FROM library_root WHERE library_id=?1 AND is_active=1 ORDER BY id LIMIT 1",
-            params![library_id],
-            |r| r.get(0),
+    // 曲目属于哪个根，就按哪个根拼（多根库只取第一个根会让非首根的曲目
+    // 全部读到错误路径：封面/补标签/指纹/写盘都报「找不到文件」）。
+    if let Some(rid) = root_id
+        && let Ok(path) = conn.query_row(
+            "SELECT path FROM library_root WHERE id=?1 AND is_active=1",
+            params![rid],
+            |r| r.get::<_, String>(0),
         )
-        .ok();
+    {
+        return Some(PathBuf::from(path).join(&rel));
+    }
+    // 兼容旧数据（root_id 为空）：按 id 顺序逐个根探测存在性，命中即用；
+    // 都不存在时退回第一个根，让上层如实报「文件不存在」而不是「未注册根」。
+    let mut roots: Vec<String> = Vec::new();
+    if let Ok(mut stmt) = conn
+        .prepare("SELECT path FROM library_root WHERE library_id=?1 AND is_active=1 ORDER BY id")
+        && let Ok(rows) = stmt.query_map(params![library_id], |r| r.get::<_, String>(0))
+    {
+        roots.extend(rows.filter_map(Result::ok));
+    }
+    for base in &roots {
+        let candidate = PathBuf::from(base).join(&rel);
+        if candidate.exists() {
+            return Some(candidate);
+        }
+    }
     // 库根优先；其次服务启动参数里的 music_dir
-    let base = root
+    let base = roots
+        .first()
         .map(PathBuf::from)
         .or_else(|| music_dir.map(Path::to_path_buf))?;
     Some(base.join(rel))
@@ -7124,5 +7144,47 @@ mod write_file_safety_tests {
         let clause = proposal_status_in(PROPOSAL_STATUS_HANDLED);
         assert!(clause.contains("'accepted'"));
         assert!(!clause.contains("'applied'"));
+    }
+
+    /// 多根库解析：曲目绑定了哪个根就用哪个根；旧数据（root_id=NULL）按根
+    /// 顺序探测存在性。以前只取 `ORDER BY id LIMIT 1`，非首根曲目全部读错路径（D2）。
+    #[test]
+    fn resolve_path_uses_track_root_then_falls_back_to_existing() {
+        let base = std::env::current_dir()
+            .unwrap()
+            .join("target/tmp-test/resolve-multi-root");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("r2/album")).unwrap();
+        std::fs::write(base.join("r2/album/song.flac"), b"x").unwrap();
+
+        let conn = mt_db::open_migrated(":memory:").unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO library_root (id, library_id, path) VALUES (1, 1, ?1), (2, 1, ?2)",
+            params![
+                base.join("r1").to_string_lossy().to_string(),
+                base.join("r2").to_string_lossy().to_string()
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO track (id, library_id, root_id, path_key, rel_path)
+             VALUES (1, 1, 2, 'k1', 'album/song.flac'), (2, 1, NULL, 'k2', 'album/song.flac')",
+            [],
+        )
+        .unwrap();
+
+        let bound = resolve_path(&conn, 1, None).expect("绑定根可解析");
+        assert_eq!(bound, base.join("r2/album/song.flac"));
+
+        // 旧行没有 root_id：靠「哪个根下真的有这个文件」兜底
+        let legacy = resolve_path(&conn, 2, None).expect("旧行按存在性兜底");
+        assert_eq!(legacy, base.join("r2/album/song.flac"));
+
+        let _ = std::fs::remove_dir_all(base);
     }
 }
