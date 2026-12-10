@@ -44,6 +44,7 @@ target-alt/
 .codegraph
 artifacts
 .dsh-tmp
+.workbuddy
 
 # 仓库根的自动化临时文件：issue/comment 正文、稽核快照、预检日志。
 # 用 `.tmp-*`（**中点开头 + 连字符**）而不是 `*.tmp` —— 后者只匹配以 .tmp 结尾的名字，
