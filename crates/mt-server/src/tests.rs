@@ -2409,6 +2409,71 @@ async fn static_assets_can_come_from_host_provider() {
     let _ = std::fs::remove_dir_all(d);
 }
 
+/// 复检「不可读」：清标记、打重读标记，且只动指定库（#1007）。
+///
+/// 只清 `UnreadableFormat` 是不够的：补标签批次只挑「没有 tag 行」或
+/// `InferredFrom` 的行，清完变成 `{}` 反而不入队。所以要同时打
+/// `RecheckRequested`，让 worker 重读，真读不出来再标回去。
+#[tokio::test]
+async fn recheck_unreadable_clears_marker_and_requeues() {
+    let d = tmp("recheck-unreadable");
+    let st = state(&d, Auth::new(None, None, false));
+    {
+        let conn = st.db.lock().unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'a', '/a'), (2, 'b', '/b')",
+            [],
+        )
+        .unwrap();
+        for (id, lib, extras) in [
+            (1, 1, r#"{"UnreadableFormat":"文件没有可识别的标签"}"#),
+            (2, 1, r#"{"InferredFrom":"filename"}"#),
+            (3, 2, r#"{"UnreadableFormat":"坏文件"}"#),
+        ] {
+            conn.execute(
+                "INSERT INTO track (id, library_id, rel_path, path_key, file_size, mtime,
+                                    duration_sec, last_seen_at, fp_status)
+                 VALUES (?1, ?2, ?3, ?3, 10, 1, 0, 1, 'pending')",
+                params![id, lib, format!("a/{id}.wma")],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO tag (track_id, title, extras_json) VALUES (?1, 't', ?2)",
+                params![id, extras],
+            )
+            .unwrap();
+        }
+        let n = crate::routes::library::clear_unreadable(&conn, 1).unwrap();
+        assert_eq!(n, 1, "只清库 1 的不可读行");
+        let extras: String = conn
+            .query_row("SELECT extras_json FROM tag WHERE track_id = 1", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert!(!extras.contains("UnreadableFormat"), "标记应清掉：{extras}");
+        assert!(extras.contains("RecheckRequested"), "应重新入队：{extras}");
+        let untouched: String = conn
+            .query_row("SELECT extras_json FROM tag WHERE track_id = 2", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert!(
+            untouched.contains("InferredFrom"),
+            "不该动正常行：{untouched}"
+        );
+        let other_lib: String = conn
+            .query_row("SELECT extras_json FROM tag WHERE track_id = 3", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert!(
+            other_lib.contains("UnreadableFormat"),
+            "不该动别的库：{other_lib}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(d);
+}
+
 /// 宿主资源全取不到时回可诊断页，而不是空 404（#1009）。
 ///
 /// 真实事故：受限会话里启动桌面端，窗口全白——静态兜底回的是

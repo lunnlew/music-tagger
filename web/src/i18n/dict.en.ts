@@ -1179,6 +1179,13 @@ Object.assign(EN, {
   "自动化级别已改为 {lv}（下次刮削生效）": "Automation level set to {lv} (takes effect on the next scrape)",
   "策略": "Policy",
   "危险操作": "Dangerous",
+  "维护": "Maintenance",
+  "复检不可读": "Recheck unreadable",
+  "复检": "Recheck",
+  "有 {n} 首被标为不可读，点复检让后台重读一遍":
+    "{n} tracks are marked unreadable; recheck makes the worker read them again",
+  "已把 {n} 首重新排队，后台会按批重读": "Requeued {n} tracks; they will be re-read in batches",
+  "没有被标为不可读的曲目": "No tracks marked unreadable",
   "删除这个库": "Delete this library",
   "删除库": "Delete library",
   "仅空库可删，不动文件": "Only empty libraries can be deleted; files are never touched",

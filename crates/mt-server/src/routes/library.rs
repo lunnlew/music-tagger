@@ -230,6 +230,60 @@ pub(crate) fn counts_cache_store(id: i64, payload: &serde_json::Value) {
     }
 }
 
+/// 主动让某个库的 counts 缓存失效（写操作后立刻要看到新数字时用）。
+pub(crate) fn counts_cache_invalidate(id: i64) {
+    if let Ok(mut g) = counts_cache().lock() {
+        g.remove(&id);
+    }
+}
+
+/// 复检「不可读」：清掉历史上的 `UnreadableFormat` 标记，并打一个
+/// `RecheckRequested` 让补标签 worker 重新读一遍（#1007）。
+///
+/// 为什么不是在这里直接读文件：7 万首要按批、限流、可取消、失败退避，
+/// 一次 HTTP 请求里做文件 IO 只会超时。清标记 + 入队 = 把活交回 worker。
+///
+/// 为什么还要单独打标记：补标签批次只挑「没有 tag 行」或「InferredFrom」的行，
+/// 只清 `UnreadableFormat` 的话，`extras_json` 变成 `{}` 反而不满足条件，
+/// 这些行会从「不可读」静默变成「没人管」。
+///
+/// 真正的坏文件不会反复重读：worker 读失败还会标回 `UnreadableFormat`，
+/// 而批次条件排除该标记。
+pub(crate) fn clear_unreadable(
+    conn: &rusqlite::Connection,
+    library_id: i64,
+) -> rusqlite::Result<usize> {
+    conn.execute(
+        "UPDATE tag
+            SET extras_json = json_set(
+                  json_remove(COALESCE(extras_json, '{}'), '$.UnreadableFormat'),
+                  '$.RecheckRequested', '1')
+          WHERE track_id IN (SELECT id FROM track WHERE library_id = ?1)
+            AND COALESCE(extras_json, '') LIKE '%UnreadableFormat%'",
+        params![library_id],
+    )
+}
+
+pub(crate) async fn api_recheck_unreadable(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<i64>,
+) -> Response {
+    let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+    let cleared = match clear_unreadable(&conn, id) {
+        Ok(n) => n,
+        Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    };
+    drop(conn);
+    // 否则界面 3 秒内还显示旧的「不可读 N」
+    counts_cache_invalidate(id);
+    Json(serde_json::json!({
+        "ok": true,
+        "cleared": cleared,
+        "note": "已重新排队，补标签 worker 会按批重读；真读不出的会再被标记",
+    }))
+    .into_response()
+}
+
 pub(crate) async fn api_library_counts(
     State(st): State<AppState>,
     axum::extract::Path(id): axum::extract::Path<i64>,

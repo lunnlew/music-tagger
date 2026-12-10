@@ -1,11 +1,11 @@
 import { useMemo, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { SettingsShell } from "../../components/SettingsShell";
 import { RootsDialog } from "../../components/RootsDialog";
 import { confirmDialog } from "../../components/Dialog";
 import { t, useLang } from "../../i18n";
 import { useLibrary } from "../../state/library";
-import { ApiError, librariesApi, scanApi } from "../../api/client";
+import { ApiError, countsApi, librariesApi, scanApi } from "../../api/client";
 import { RootRow } from "./RootRow";
 import { AUTOMATION_LEVELS, levelConfirm, type AutomationLevel } from "./levelGuard";
 
@@ -33,6 +33,28 @@ export function SettingsLibraryPage() {
   );
 
   const refresh = () => void qc.invalidateQueries({ queryKey: ["libraries"] });
+
+  // 不可读曲目数：复检按钮要知道「有没有活可干」（#1007）
+  const countsQ = useQuery({
+    queryKey: ["counts", lib.id],
+    queryFn: () => countsApi.get(lib.id),
+    enabled: lib.id > 0,
+    retry: 0,
+  });
+  const unreadable = countsQ.data?.unreadable ?? 0;
+
+  const recheckUnreadable = async () => {
+    setBusy(true);
+    try {
+      const r = await countsApi.recheckUnreadable(lib.id);
+      setNotice(t("已把 {n} 首重新排队，后台会按批重读", { n: r.cleared }));
+      void qc.invalidateQueries({ queryKey: ["counts", lib.id] });
+    } catch (e) {
+      setNotice(e instanceof ApiError ? e.message : "复检失败：后端不可达");
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const scan = async () => {
     setBusy(true);
@@ -342,6 +364,27 @@ export function SettingsLibraryPage() {
               </button>
               {exclDirty && <span className="lib-row-val">{t("未保存", lang)}</span>}
             </div>
+          </div>
+
+          <div className="section-title" style={{ margin: "20px 0 8px" }}>
+            {t("维护", lang)}
+          </div>
+          <div className="lib-row">
+            <span className="lib-row-label">{t("复检不可读", lang)}</span>
+            <button
+              className="btn"
+              data-testid="settings-lib-recheck"
+              disabled={busy || unreadable === 0}
+              onClick={() => void recheckUnreadable()}
+            >
+              {t("复检", lang)}
+              {unreadable > 0 ? ` · ${unreadable}` : ""}
+            </button>
+            <span className="lib-row-val">
+              {unreadable > 0
+                ? t("有 {n} 首被标为不可读，点复检让后台重读一遍", { n: unreadable })
+                : t("没有被标为不可读的曲目", lang)}
+            </span>
           </div>
 
           <div className="section-title" style={{ margin: "20px 0 8px" }}>

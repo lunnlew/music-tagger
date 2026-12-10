@@ -1646,6 +1646,12 @@ export const countsApi = {
   /** 把写入失败的建议放回待确认队列 */
   retryFailed: () =>
     api<{ ok: boolean; requeued: number }>('/api/scrape/retry-failed', { method: 'POST' }),
+  /** 复检历史误标的「不可读」曲目：清标记后由补标签 worker 重读（#1007） */
+  recheckUnreadable: (libraryId: number) =>
+    api<{ ok: boolean; cleared: number; note: string }>(
+      `/api/libraries/${libraryId}/recheck-unreadable`,
+      { method: "POST" },
+    ),
 };
 
 export const albumsApi = {

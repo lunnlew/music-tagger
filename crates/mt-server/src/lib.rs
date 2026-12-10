@@ -1121,7 +1121,9 @@ pub async fn run_server_with_hooks(
                          JOIN library_root r ON r.library_id = t.library_id
                          LEFT JOIN tag g ON g.track_id = t.id
                          WHERE (g.track_id IS NULL
-                                OR coalesce(g.extras_json,'') LIKE '%InferredFrom%')
+                                OR coalesce(g.extras_json,'') LIKE '%InferredFrom%'
+                                -- 用户点过「复检不可读」：#1007 把历史误标的行重新入队
+                                OR coalesce(g.extras_json,'') LIKE '%RecheckRequested%')
                            AND coalesce(g.extras_json,'') NOT LIKE '%UnreadableFormat%'
                            -- 已经确认「文件没有内嵌标签」的不要再反复读：
                            -- 这类曲目保留文件名推断值，没有新东西可读，读过一次就够。

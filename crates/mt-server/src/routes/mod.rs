@@ -176,6 +176,11 @@ pub(crate) fn build(state: AppState) -> Router {
         .route("/api/albums", get(api_albums))
         .route("/api/folders", get(api_folders))
         .route("/api/libraries/{id}/counts", get(api_library_counts))
+        // 复检历史误标的「不可读」行（#1007）：清标记 + 重新入队
+        .route(
+            "/api/libraries/{id}/recheck-unreadable",
+            post(library::api_recheck_unreadable),
+        )
         .route("/api/scrape/retry-failed", post(api_scrape_retry_failed))
         // ADR-0001：交互式接受后的收尾改记 **accepted**（已接受，写库未写盘）
         .route("/api/scrape/mark-accepted", post(api_scrape_mark_accepted))
