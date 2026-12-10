@@ -4645,3 +4645,54 @@ async fn export_csv_without_fields_keeps_all_columns() {
     }
     let _ = std::fs::remove_dir_all(d);
 }
+
+/// **#1003**：启动恢复必须收尾写盘 journal。
+///
+/// `Journal::recover` 一直只在测试里被调用：硬杀后音频旁的 `<file>.mtpart`
+/// 与停在 `prepared` 的条目会永久残留，DB 也可能缺这一版（历史里出现
+/// 来源不明的 external commit）。这里造一个「prepared + tmp 存在 + 目标可读」
+/// 的现场，断言启动恢复清掉 tmp、把条目补记为 aborted、并上报收尾条数。
+///
+/// 变异方向：删掉 `startup_recovery` 里的 journal 分支 ⇒ tmp 仍在、last.state
+/// 仍是 prepared、recovered=0，三处断言全红。
+#[tokio::test]
+async fn startup_recovery_finishes_write_journal() {
+    let d = tmp("startup-journal");
+    let data = d.join("data");
+    let music = d.join("music");
+    std::fs::create_dir_all(data.join("journal")).unwrap();
+    std::fs::create_dir_all(&music).unwrap();
+
+    let audio = music.join("a.flac");
+    let tmpfile = music.join("a.flac.mtpart");
+    std::fs::write(&audio, b"original").unwrap();
+    std::fs::write(&tmpfile, b"half-written").unwrap();
+    {
+        let j = mt_tagger::journal::Journal::new(data.join("journal")).unwrap();
+        j.prepared(&audio, &tmpfile, None).unwrap();
+    }
+
+    let st = state(&d, Auth::new(None, None, true));
+    {
+        let conn = st.db.lock().unwrap();
+        crate::routes::infra::startup_recovery(&conn, &data);
+    }
+
+    assert!(!tmpfile.exists(), "硬杀留下的 .mtpart 必须在启动时清掉");
+    assert_eq!(
+        std::fs::read(&audio).unwrap(),
+        b"original",
+        "恢复动作不能改坏原文件"
+    );
+    let j = mt_tagger::journal::Journal::new(data.join("journal")).unwrap();
+    let last = j.entries().unwrap().pop().expect("journal 至少有 prepared 一条");
+    assert_eq!(
+        last.state, "aborted",
+        "prepared + 目标可读 ⇒ 补记 aborted（原文件安全）"
+    );
+    let (recovered, suspicious) = crate::routes::infra::journal_recovery_stats();
+    assert_eq!(recovered, 1, "healthz 要能报出收尾条数");
+    assert_eq!(suspicious, 0, "这个现场没有可疑项");
+
+    let _ = std::fs::remove_dir_all(d);
+}

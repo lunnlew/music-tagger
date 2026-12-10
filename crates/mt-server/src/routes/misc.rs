@@ -106,6 +106,8 @@ pub(crate) async fn healthz(
         .map(|n| n.to_string())
         .collect();
     let ok = db_ok && db_ms < 1000 && stalled.is_empty();
+    // 启动时的写盘 journal 收尾（#1003）：>0 说明上次是被硬杀的，值得看一眼
+    let (journal_recovered, journal_suspicious) = super::infra::journal_recovery_stats();
     let body = serde_json::json!({
         "ok": ok,
         "status": if ok { "ok" } else { "degraded" },
@@ -116,6 +118,8 @@ pub(crate) async fn healthz(
         "workers_age_secs": workers,
         "stalled": stalled,
         "shutting_down": shutting_down(),
+        "journal_recovered": journal_recovered,
+        "journal_suspicious": journal_suspicious,
     });
     let status = if ok {
         StatusCode::OK

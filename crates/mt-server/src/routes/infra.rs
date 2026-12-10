@@ -115,6 +115,21 @@ pub(crate) const NON_MUSIC_RANK_SQL: &str = "CASE WHEN (
     OR lower(t.rel_path) LIKE '%live)%' OR lower(t.rel_path) LIKE '%live]%'
   ) THEN 1 ELSE 0 END";
 
+/// 写盘 journal 的启动恢复结果（供 `/healthz?deep=1` 读取）。
+///
+/// 用静态量而不是 `AppState` 字段：启动恢复在 `AppState` 构造**之前**跑
+/// （必须早于任何后台线程），而给 `AppState` 加字段会波及全部测试的构造点。
+static JOURNAL_RECOVERED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static JOURNAL_SUSPICIOUS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// `(已收尾条数, 需人工关注条数)`。零表示本次启动没有 journal 残留。
+pub(crate) fn journal_recovery_stats() -> (u32, u32) {
+    (
+        JOURNAL_RECOVERED.load(std::sync::atomic::Ordering::Relaxed),
+        JOURNAL_SUSPICIOUS.load(std::sync::atomic::Ordering::Relaxed),
+    )
+}
+
 /// 启动时的崩溃恢复。必须在任何后台线程启动之前同步执行：
 /// 这些清理原来写在指纹 worker 里，`MT_NO_WORKERS` 一配就整段跳过，
 /// `claimed` 与僵尸 job 会永久残留。
@@ -168,6 +183,33 @@ pub(crate) fn startup_recovery(conn: &rusqlite::Connection, data_dir: &std::path
         removed = tmp_removed,
         "startup recovery: temp scan"
     );
+    // —— 写盘 journal 收尾（#1003）——
+    // 上一次被硬杀时可能停在 prepared / swapped：音频旁留着 `<file>.mtpart`，
+    // journal 永远不补记 done。`Journal::recover` 2026-11 就写好了，只是**没人调**
+    // （docs/09-architecture-review.md §四）。它只碰 `data_dir/journal` 与 journal
+    // 里记的 tmp 路径，不遍历库根，可以留在同步启动路径里。
+    let jdir = data_dir.join("journal");
+    let mut journal_recovered = 0u32;
+    let mut journal_suspicious = 0u32;
+    if jdir.is_dir() {
+        match mt_tagger::journal::Journal::new(&jdir).and_then(|j| j.recover()) {
+            Ok(rep) => {
+                journal_recovered = (rep.removed_tmps.len() + rep.completed.len()) as u32;
+                journal_suspicious = rep.suspicious.len() as u32;
+                JOURNAL_RECOVERED.store(journal_recovered, std::sync::atomic::Ordering::Relaxed);
+                JOURNAL_SUSPICIOUS.store(journal_suspicious, std::sync::atomic::Ordering::Relaxed);
+                if journal_recovered > 0 || journal_suspicious > 0 {
+                    tracing::info!(
+                        removed_tmps = rep.removed_tmps.len(),
+                        completed = rep.completed.len(),
+                        suspicious = journal_suspicious,
+                        "startup recovery: 写盘 journal"
+                    );
+                }
+            }
+            Err(e) => tracing::warn!(error = %e, "startup recovery: journal 恢复失败"),
+        }
+    }
     // 回收区对账搬到这里以外了：见下方 `trash_fixed = 0` 处的说明。
     // 封面索引对账：老库升级后目录里有封面但库里没记 → 补记；
     // 文件被手工删掉但库里还记着 → 清掉。「缺封面」筛选才可信。
@@ -179,7 +221,14 @@ pub(crate) fn startup_recovery(conn: &rusqlite::Connection, data_dir: &std::path
     // 它属于「崩溃残留清理」这类锦上添花的工作 —— 交给后台 worker
     // （`reconcile_trash_roots`，bind 之后异步跑），本地盘也照跑，只是晚几秒。
     let trash_fixed = 0usize;
-    if claimed > 0 || stale > 0 || tmp_removed > 0 || cover_added > 0 || cover_cleared > 0 {
+    if claimed > 0
+        || stale > 0
+        || tmp_removed > 0
+        || cover_added > 0
+        || cover_cleared > 0
+        || journal_recovered > 0
+        || journal_suspicious > 0
+    {
         tracing::info!(
             claimed_reset = claimed,
             stale_jobs = stale,
@@ -188,6 +237,8 @@ pub(crate) fn startup_recovery(conn: &rusqlite::Connection, data_dir: &std::path
             applying,
             cover_added,
             cover_cleared,
+            journal_recovered,
+            journal_suspicious,
             "startup recovery"
         );
     }
