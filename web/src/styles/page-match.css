@@ -14,7 +14,7 @@
 
 .sb-note {
   margin: 0 0 8px;
-  color: var(--muted);
+  color: var(--color-text-muted);
   font-size: var(--t-xs);
   line-height: 1.6;
 }
@@ -23,9 +23,9 @@
   container: score-table / inline-size;
   overflow: auto;
   max-inline-size: 100%;
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
-  background: var(--surface-solid);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
   scrollbar-gutter: stable;
   overscroll-behavior: contain;
 }
@@ -41,7 +41,7 @@
 
 .sb-table caption {
   padding: 8px 10px;
-  color: var(--muted);
+  color: var(--color-text-muted);
   text-align: left;
   line-height: 1.5;
 }
@@ -50,7 +50,7 @@
   position: sticky;
   inset-block-start: 0;
   z-index: 2;
-  background: var(--surface-2);
+  background: var(--color-surface-2);
 }
 
 /* 外壳给 tbody tr 设了固定行高；这里每格两行，必须让行随内容长高。 */
@@ -60,8 +60,8 @@
 
 .sb-table thead th {
   padding: 6px 8px;
-  border-block-end: 1px solid var(--line);
-  color: var(--muted);
+  border-block-end: 1px solid var(--color-line);
+  color: var(--color-text-muted);
   font-weight: 600;
   text-align: right;
   white-space: nowrap;
@@ -70,7 +70,7 @@
 .sb-table tbody th,
 .sb-table tbody td {
   padding: 6px 8px;
-  border-block-end: 1px solid var(--line);
+  border-block-end: 1px solid var(--color-line);
   text-align: right;
   white-space: nowrap;
 }
@@ -80,7 +80,7 @@
   inset-inline-start: 0;
   z-index: 1;
   max-inline-size: 190px;
-  background: var(--surface-solid);
+  background: var(--color-surface-raised);
   text-align: left;
   font-weight: 500;
 }
@@ -88,9 +88,9 @@
 .sb-src {
   display: inline-block;
   padding: 0 6px;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--r-pill, 999px);
-  color: var(--muted);
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-full, 999px);
+  color: var(--color-text-muted);
   font-size: var(--f-2xs);
 }
 
@@ -102,7 +102,7 @@
 }
 
 .sb-total .sb-val {
-  color: var(--primary-deep);
+  color: var(--color-primary-active);
   font-size: var(--t-sm);
   font-weight: 600;
 }
@@ -121,12 +121,12 @@
   display: block;
   block-size: 100%;
   border-radius: inherit;
-  background: var(--primary);
+  background: var(--color-primary);
 }
 
 .sb-sub {
   display: block;
-  color: var(--muted);
+  color: var(--color-text-muted);
   font-size: var(--f-2xs);
 }
 
@@ -146,7 +146,7 @@
 }
 
 .sb-table tbody tr.sb-row-on {
-  background: color-mix(in srgb, var(--primary) 9%, transparent);
+  background: color-mix(in srgb, var(--color-primary) 9%, transparent);
 }
 
 .sb-pick {
@@ -169,18 +169,18 @@
 }
 
 .sb-pick:focus-visible {
-  outline: 2px solid var(--primary);
+  outline: 2px solid var(--color-primary);
   outline-offset: 2px;
   border-radius: 4px;
 }
 
 .sb-pick[aria-pressed="true"] .sb-src {
-  border-color: var(--primary);
-  color: var(--primary-deep);
+  border-color: var(--color-primary);
+  color: var(--color-primary-active);
 }
 
 .sb-na {
-  color: var(--muted);
+  color: var(--color-text-muted);
 }
 
 @container score-table (inline-size < 640px) {
@@ -209,7 +209,7 @@
 
   .sb-table tr {
     padding: 8px 10px;
-    border-block-end: 1px solid var(--line-strong);
+    border-block-end: 1px solid var(--color-line-strong);
   }
 
   .sb-table tbody th {
@@ -233,7 +233,7 @@
   .sb-table tbody td::before {
     content: attr(data-label) ": ";
     margin-inline-end: auto;
-    color: var(--muted);
+    color: var(--color-text-muted);
   }
 
   .sb-bar {

@@ -18,6 +18,17 @@ GitHub Issues（`lunnlew/music-tagger`，用 `gh` CLI 操作）。See `docs/agen
 
 single-context：根目录 `GLOSSARY.md` + `docs/adr/`（尚不存在时静默跳过）。See `docs/agents/domain.md`.
 
+### 界面设计
+
+**真源是 `docs/design/ui-system.md`**（令牌 / 6 套主题 × 昼夜 / 状态层 / 尺寸 / 自检），
+结构交互约定在 `docs/05-ui.md`。`design/*.html`、`design-demos/`、`design/handoff/`、
+`design/music-shelf-ui/`、`design/redesign/` **均已退役**（见 `docs/design/RETIRED.md`），
+只作历史参考，不要照着旧稿把行高 28、整块高亮、状态四色做回去。
+
+- 改颜色：改 `design-tokens/tokens/themes/*.json` → `node design-tokens/build.mjs`，**不要手改生成的 CSS**；
+- 改状态表达：只改 `web/src/styles/design-system.css`，页面里不写自己的高亮；
+- 交付前跑 `node design-tokens/build.mjs --check-only`（72 组对比度，不达标退出码 1）。
+
 ---
 
 ## 项目速览（给新 agent 的最小上下文）

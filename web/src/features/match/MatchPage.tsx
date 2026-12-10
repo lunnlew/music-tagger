@@ -241,7 +241,7 @@ export function MatchPage() {
 
             <div className="side-divider" />
             <div className="side-title">{t("对齐方式", lang)}</div>
-            <div style={{ padding: "0 8px", fontSize: "var(--t-xs)", color: "var(--muted)", lineHeight: 1.8 }}>
+            <div style={{ padding: "0 8px", fontSize: "var(--t-xs)", color: "var(--color-text-muted)", lineHeight: 1.8 }}>
               {t("当前只取候选级信息（专辑名/艺术家/年份）。逐轨对齐需要 release 详情（recordings），接口尚未接入——所以这里显示的是真实候选，不是编造的逐轨状态。", lang)}
             </div>
           </div>

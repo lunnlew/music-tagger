@@ -215,7 +215,7 @@ export function SettingsSourcesPage() {
           </div>
         )}
 
-        <div style={{ marginTop: 12, borderTop: "1px dashed var(--line)", paddingTop: 12 }}>
+        <div style={{ marginTop: 12, borderTop: "1px dashed var(--color-line)", paddingTop: 12 }}>
           <div className="side-note" style={{ marginBottom: 6 }}>{t("测试连接")}</div>
           <div style={{ display: "flex", gap: 6, marginBottom: 6 }}>
             <input

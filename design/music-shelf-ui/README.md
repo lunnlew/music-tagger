@@ -1,3 +1,7 @@
+> **已退役（2026-12-10）**：本文件是历史设计稿说明，**不再是实现基准**。
+> 现真源：`docs/design/ui-system.md`（令牌/主题/状态层）、`docs/05-ui.md`（结构与交互）。
+> 退役原因见 `docs/design/RETIRED.md`。
+
 # 曲库页设计稿（浅红玻璃质感 · 882374e 风格）
 
 - 设计稿：`design/music-shelf-ui/`（4 屏：library / review / settings / match + tokens.css）

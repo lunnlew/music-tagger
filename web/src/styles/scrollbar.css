@@ -14,15 +14,15 @@
 
 *::-webkit-scrollbar-track {
   background: var(--sb-track);
-  border-radius: var(--r-full);
+  border-radius: var(--radius-full);
 }
 
 *::-webkit-scrollbar-thumb {
   background: var(--sb-thumb);
   border: 2px solid transparent;
   background-clip: padding-box;
-  border-radius: var(--r-full);
-  transition: background var(--dur) var(--ease);
+  border-radius: var(--radius-full);
+  transition: background var(--duration-base) var(--ease-standard);
 }
 
 *::-webkit-scrollbar-thumb:hover {

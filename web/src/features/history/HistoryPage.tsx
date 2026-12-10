@@ -523,11 +523,11 @@ export function HistoryPage() {
           <div className="s6-cols">
             <div className="shell-empty" data-testid="history-empty">
               <svg className="teachico" viewBox="0 0 120 120" width="96" height="96" fill="none">
-                <circle cx="60" cy="60" r="46" fill="var(--surface-2)" stroke="var(--line)" strokeWidth="2" />
+                <circle cx="60" cy="60" r="46" fill="var(--color-surface-2)" stroke="var(--color-line)" strokeWidth="2" />
                 <g
                   transform="translate(30 30) scale(2.5)"
                   fill="none"
-                  stroke="var(--primary)"
+                  stroke="var(--color-primary)"
                   strokeWidth="1.3"
                   strokeLinecap="round"
                   strokeLinejoin="round"

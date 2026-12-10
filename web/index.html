@@ -13,6 +13,10 @@
         var mtDark = mtTheme === "dark" ||
           (mtTheme === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
         document.documentElement.dataset.theme = mtDark ? "dark" : "light";
+        // 配色方案（色相轴）：与明暗正交，同样要在首帧前写入，否则会先闪一帧默认色
+        var mtSkin = localStorage.getItem("mt.skin");
+        var mtSkins = ["yuebai","xuanzhi","primer","yanzhi","zhuqing","material"];
+        document.documentElement.dataset.skin = mtSkins.indexOf(mtSkin) >= 0 ? mtSkin : "yuebai";
         document.querySelector('meta[name="color-scheme"]').content =
           mtTheme === "system" ? "light dark" : mtTheme;
       } catch (e) { /* 存储不可用时保持 light dark，跟随系统 */ }

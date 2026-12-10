@@ -19,6 +19,12 @@ import "./styles/page-match.css"; // U3 候选打分构成
 // 控件基准层：最后引入，统一所有页面的按钮/输入/选择/开关/滑块/标签样式
 import "./styles/components.css"; // 新外壳（界面重设计 V1）：必须最后，覆盖旧样式
 
+// 设计令牌与状态层（自动生成 + 规范层）
+// 顺序：生成令牌 → 旧变量名桥接 → 状态层规范 → 视觉打磨。四者都必须在 components.css 之后。
+import "./styles/tokens.generated.css";
+import "./styles/design-system.css";
+import "./styles/visual-polish.css";
+
 import { App } from "./App";
 import { bootTheme } from "./theme";
 import { LibraryProvider } from "./state/library";

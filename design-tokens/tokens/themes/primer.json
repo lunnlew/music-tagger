@@ -1,0 +1,182 @@
+{
+  "$description": "Primer（锚点：GitHub Blue #0969DA）。语义角色 → 值；深色按同色相另派生，不是反色。",
+  "$type": "color",
+  "color": {
+    "bg": {
+      "light": {
+        "$value": "#F6F8FA"
+      },
+      "dark": {
+        "$value": "#070B10"
+      }
+    },
+    "surface": {
+      "light": {
+        "$value": "#FFFFFF"
+      },
+      "dark": {
+        "$value": "#111B26"
+      }
+    },
+    "surface-raised": {
+      "light": {
+        "$value": "#FFFFFF"
+      },
+      "dark": {
+        "$value": "#15212F"
+      }
+    },
+    "surface-sunken": {
+      "light": {
+        "$value": "#EFF2F5"
+      },
+      "dark": {
+        "$value": "#090E14"
+      }
+    },
+    "field": {
+      "light": {
+        "$value": "#FFFFFF"
+      },
+      "dark": {
+        "$value": "#0F1822"
+      }
+    },
+    "line": {
+      "light": {
+        "$value": "#D0D7DE"
+      },
+      "dark": {
+        "$value": "#263A52"
+      }
+    },
+    "line-strong": {
+      "light": {
+        "$value": "#B9C2CC"
+      },
+      "dark": {
+        "$value": "#324D6D"
+      }
+    },
+    "text": {
+      "light": {
+        "$value": "#1F2328"
+      },
+      "dark": {
+        "$value": "#CBD5D0"
+      }
+    },
+    "text-muted": {
+      "light": {
+        "$value": "#59636E"
+      },
+      "dark": {
+        "$value": "#A0B0AA"
+      }
+    },
+    "text-soft": {
+      "light": {
+        "$value": "#656D76"
+      },
+      "dark": {
+        "$value": "#8C9C96"
+      }
+    },
+    "text-inverse": {
+      "light": {
+        "$value": "#FFFFFF"
+      },
+      "dark": {
+        "$value": "#0D1117"
+      }
+    },
+    "primary": {
+      "light": {
+        "$value": "#0969DA"
+      },
+      "dark": {
+        "$value": "#6EA8ED"
+      }
+    },
+    "primary-hover": {
+      "light": {
+        "$value": "#085EC4"
+      },
+      "dark": {
+        "$value": "#4F95E9"
+      }
+    },
+    "primary-active": {
+      "light": {
+        "$value": "#0754AE"
+      },
+      "dark": {
+        "$value": "#3083E5"
+      }
+    },
+    "on-primary": {
+      "light": {
+        "$value": "#FFFFFF"
+      },
+      "dark": {
+        "$value": "#0D1117"
+      }
+    },
+    "primary-tint": {
+      "light": {
+        "$value": "#D8E4F2"
+      },
+      "dark": {
+        "$value": "#1A2635"
+      }
+    },
+    "on-primary-tint": {
+      "light": {
+        "$value": "#0860C6"
+      },
+      "dark": {
+        "$value": "#6EA8ED"
+      }
+    },
+    "success": {
+      "light": {
+        "$value": "#1A7F37"
+      },
+      "dark": {
+        "$value": "#3FB950"
+      }
+    },
+    "warning": {
+      "light": {
+        "$value": "#9A6700"
+      },
+      "dark": {
+        "$value": "#D29922"
+      }
+    },
+    "danger": {
+      "light": {
+        "$value": "#CF222E"
+      },
+      "dark": {
+        "$value": "#F85149"
+      }
+    },
+    "focus-ring": {
+      "light": {
+        "$value": "#0969DA"
+      },
+      "dark": {
+        "$value": "#6EA8ED"
+      }
+    },
+    "overlay": {
+      "light": {
+        "$value": "rgb(23 32 28 / 0.45)"
+      },
+      "dark": {
+        "$value": "rgb(0 0 0 / 0.62)"
+      }
+    }
+  }
+}

@@ -990,7 +990,7 @@ export function TrackPage() {
                   <span className="k">{t("音轨号 / 碟片号", lang)}</span>
                   <span className="prop" style={{ gridColumn: "2 / 4", display: "flex", gap: "var(--s2)", alignItems: "center" }}>
                     <LockedInput field="track_no" value={draft.track_no} onChange={set("track_no")} aria-label={t("音轨号", lang)} maxWidth={72} />
-                    <span style={{ color: "var(--muted)" }}>/</span>
+                    <span style={{ color: "var(--color-text-muted)" }}>/</span>
                     <LockedInput field="disc_no" value={draft.disc_no} onChange={set("disc_no")} aria-label={t("碟片号", lang)} maxWidth={72} />
                   </span>
                 </div>
@@ -1016,7 +1016,7 @@ export function TrackPage() {
                 </div>
 
                 <div className="tp-lyrics">
-                  <div className="t" style={{ fontSize: "var(--f-xs)", color: "var(--muted)", fontWeight: 600, marginBottom: "var(--s2)" }}>
+                  <div className="t" style={{ fontSize: "var(--f-xs)", color: "var(--color-text-muted)", fontWeight: 600, marginBottom: "var(--s2)" }}>
                     {t("歌词", lang)}{" "}
                     <span
                       className="link"
@@ -1163,7 +1163,7 @@ export function TrackPage() {
                               : reason || o.op;
                     return (
                       <div key={o.id} className="tp-note" style={{ display: "flex", gap: "var(--s2)" }} title={fields || label}>
-                        <span style={{ color: "var(--primary)", flex: "none" }}>{label}</span>
+                        <span style={{ color: "var(--color-primary)", flex: "none" }}>{label}</span>
                         <span className="truncate">{fields || t("—", lang)}</span>
                       </div>
                     );

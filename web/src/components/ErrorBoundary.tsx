@@ -44,7 +44,7 @@ export class ErrorBoundary extends Component<Props, State> {
       <div className="shell-empty" style={{ padding: "var(--s6)" }}>
         <div className="t">{t("这一页出了点问题")}</div>
         <div className="d">{t("你的数据没有丢，其它页面照常可用。")}</div>
-        <details style={{ marginTop: "var(--s3)", fontSize: "var(--f-xs)", color: "var(--muted)" }}>
+        <details style={{ marginTop: "var(--s3)", fontSize: "var(--f-xs)", color: "var(--color-text-muted)" }}>
           <summary style={{ cursor: "pointer" }}>{t("技术细节")}</summary>
           <pre style={{ whiteSpace: "pre-wrap", marginTop: "var(--s2)" }}>{String(error?.message ?? error)}</pre>
         </details>

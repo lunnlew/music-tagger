@@ -31,7 +31,7 @@ export function AuthGate() {
 
   if (q.isLoading) {
     return (
-      <div style={{ minHeight: "100vh", display: "grid", placeItems: "center", color: "var(--muted)" }}>
+      <div style={{ minHeight: "100vh", display: "grid", placeItems: "center", color: "var(--color-text-muted)" }}>
         
         {t("正在连接本地服务…")}
       </div>

@@ -1,0 +1,30 @@
+/* 自动生成。Tailwind v4：@import "tailwindcss"; @import "./tailwind.tokens.css"; */
+@theme {
+  --color-bg: #E7EFEA;
+  --color-surface: #F6FBF8;
+  --color-surface-raised: #FFFFFF;
+  --color-surface-sunken: #E0EAE4;
+  --color-field: #FFFFFF;
+  --color-line: #D3DED8;
+  --color-line-strong: #BECEC6;
+  --color-text: #17201C;
+  --color-text-muted: #4E5B55;
+  --color-text-soft: #5C6B64;
+  --color-text-inverse: #F6FBF8;
+  --color-primary: #1661AB;
+  --color-primary-hover: #14579A;
+  --color-primary-active: #124E89;
+  --color-on-primary: #FFFFFF;
+  --color-primary-tint: #CCDCDE;
+  --color-on-primary-tint: #155EA6;
+  --color-success: #1A7F37;
+  --color-warning: #9A6700;
+  --color-danger: #CF222E;
+  --color-focus-ring: #1661AB;
+  --color-overlay: rgb(23 32 28 / 0.45);
+  --radius-none: 0;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-full: 999px;
+}

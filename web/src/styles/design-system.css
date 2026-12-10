@@ -1,0 +1,111 @@
+/* 音橱 · 状态层规范（design-system.css）
+ * 原则：全站只有一种"选中"语言 —— 淡底(12-14%) + 左竖条(2px, 上下内缩) + 文字提亮。
+ * 悬停只加底色不加线；按下加深；聚焦用环，不用边框变色。
+ * 所有值来自令牌（dist/tokens.css），本文件只定义"怎么组合"。
+ */
+
+:root {
+  /* 状态层：以主色为基准的透明度阶梯 */
+  --state-hover: color-mix(in srgb, var(--color-primary) 7%, transparent);
+  --state-selected: color-mix(in srgb, var(--color-primary) 14%, transparent);
+  --state-pressed: color-mix(in srgb, var(--color-primary) 22%, transparent);
+  --state-neutral-hover: color-mix(in srgb, var(--color-text) 6%, transparent);
+  --bar-w: 2px;
+  --bar-inset: 9px;
+}
+[data-theme="dark"] {
+  --state-hover: color-mix(in srgb, var(--color-primary) 10%, transparent);
+  --state-selected: color-mix(in srgb, var(--color-primary) 20%, transparent);
+  --state-pressed: color-mix(in srgb, var(--color-primary) 28%, transparent);
+  --state-neutral-hover: color-mix(in srgb, var(--color-text) 8%, transparent);
+}
+
+/* ---------- 一、导航项（唯一的选中语言） ---------- */
+.rail-item { position: relative; transition: background var(--duration-fast) var(--ease-standard), color var(--duration-fast) var(--ease-standard); }
+.rail-item:hover { background: var(--state-neutral-hover); }
+.rail-item.on {
+  background: var(--state-selected);
+  color: var(--color-on-primary-tint);
+  font-weight: 600;
+  box-shadow: none;
+}
+.rail-item.on .icon { color: var(--color-on-primary-tint); }
+.rail-item.on .cnt { color: var(--color-on-primary-tint); opacity: .72; font-weight: 500; }
+/* 竖条用伪元素：上下内缩，不再被圆角裁成直角缺口 */
+.rail-item.on::before {
+  content: "";
+  position: absolute;
+  left: 4px; top: var(--bar-inset); bottom: var(--bar-inset);
+  width: var(--bar-w); border-radius: var(--bar-w);
+  background: var(--color-primary);
+}
+.rail-item:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--color-surface), 0 0 0 4px color-mix(in srgb, var(--color-focus-ring) 55%, transparent); }
+
+/* ---------- 二、页签：只用"底 + 线"，不抢主色 ---------- */
+.vtab { transition: background var(--duration-fast) var(--ease-standard), color var(--duration-fast) var(--ease-standard); }
+.vtab:hover { background: var(--state-neutral-hover); }
+.vtab.on {
+  background: var(--color-surface-2);
+  color: var(--color-text);
+  box-shadow: inset 0 0 0 1px var(--color-line);
+}
+.vtab.on .n { color: var(--color-on-primary-tint); }
+
+/* ---------- 三、表格行：与导航同一套语言（淡底 + 左侧竖条） ---------- */
+.trow { transition: background var(--duration-fast) var(--ease-standard); }
+.trow:hover { background: var(--state-hover); }
+.trow.selected { background: var(--state-selected); box-shadow: inset var(--bar-w) 0 0 var(--color-primary); }
+.trow:focus-visible { outline: none; box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--color-focus-ring) 55%, transparent); }
+
+/* ---------- 四、按钮：主次靠"填充 vs 描边"，不靠亮度 ---------- */
+.btn { transition: background var(--duration-fast) var(--ease-standard), border-color var(--duration-fast) var(--ease-standard); }
+/* 深色下实心主按钮会变成荧光点：改成品牌淡底 + 细边 */
+[data-theme="dark"] .btn-primary {
+  background: color-mix(in srgb, var(--color-primary) 22%, var(--color-surface));
+  color: var(--color-on-primary-tint);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-primary) 40%, transparent);
+}
+[data-theme="dark"] .btn-primary:hover { background: color-mix(in srgb, var(--color-primary) 30%, var(--color-surface)); }
+/* 次按钮：默认无边界，hover 才出现，避免两个"发光空框" */
+.drawer-body .btn:not(.btn-primary) { border-color: transparent; color: var(--color-text-muted); }
+.drawer-body .btn:not(.btn-primary):hover { border-color: var(--color-line-strong); color: var(--color-text); }
+.btn:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--color-surface), 0 0 0 4px color-mix(in srgb, var(--color-focus-ring) 55%, transparent); }
+
+/* ---------- 五、徽标：常态安静，异常才实底 ---------- */
+.badge { box-shadow: none; }
+.shell-main .badge.ok { background: transparent; color: var(--color-text-muted); font-weight: 500; padding-left: 0; }
+.shell-main .badge.ok::before { background: var(--color-success); }
+.shell-main .badge.wait,
+.shell-main .badge.fail { box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 22%, transparent); }
+
+/* ---------- 六、容器边界：只在"真的分家"的地方画线 ---------- */
+.thead { background: var(--color-surface-2); border-bottom: 1px solid var(--color-line-strong); }
+.trow { border-bottom: 1px solid var(--color-line); }
+[data-theme="dark"] .shell-rail,
+[data-theme="dark"] .shell-main,
+[data-theme="dark"] .drawer { box-shadow: inset 0 1px 0 rgb(255 255 255 / .07); }
+.file-info-block, .tabs-inline, .completeness { border-color: transparent; }
+.drawer-head { border-bottom: 1px solid var(--color-line); }
+
+/* ---------- 七、密度与焦点：键盘用户永远看得见在哪 ---------- */
+*:focus-visible { outline: 2px solid color-mix(in srgb, var(--color-focus-ring) 60%, transparent); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .rail-item, .vtab, .trow, .btn { transition: none; } }
+
+/* ---------- 八、配色方案选择器（设置页·外观） ---------- */
+.skin-grid { display: flex; flex-wrap: wrap; gap: 8px; }
+.skin-chip {
+  display: inline-flex; align-items: center; gap: 7px;
+  padding: 5px 11px 5px 8px; border-radius: 999px; cursor: pointer;
+  border: 1px solid var(--color-line); background: var(--color-surface);
+  color: var(--color-text-muted); font: inherit; font-size: 12.5px;
+  transition: border-color 120ms, background 120ms, color 120ms;
+}
+.skin-chip i { width: 14px; height: 14px; border-radius: 50%; box-shadow: inset 0 0 0 1px rgb(0 0 0 / .12); }
+.skin-chip:hover { border-color: var(--color-line-strong); color: var(--color-text); }
+.skin-chip.on {
+  border-color: var(--color-primary);
+  background: var(--color-primary-tint);
+  color: var(--color-on-primary-tint);
+  font-weight: 600;
+}
+.skin-chip:focus-visible { outline: 2px solid color-mix(in srgb, var(--color-focus-ring) 60%, transparent); outline-offset: 2px; }

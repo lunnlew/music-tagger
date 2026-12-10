@@ -1,0 +1,1097 @@
+{
+  "$description": "已解析的多主题令牌（DTCG 扁平结构）",
+  "themes": {
+    "yuebai": {
+      "light": {
+        "color.bg": {
+          "$type": "color",
+          "$value": "#E7EFEA"
+        },
+        "color.surface": {
+          "$type": "color",
+          "$value": "#F6FBF8"
+        },
+        "color.surface-raised": {
+          "$type": "color",
+          "$value": "#FFFFFF"
+        },
+        "color.surface-sunken": {
+          "$type": "color",
+          "$value": "#E0EAE4"
+        },
+        "color.field": {
+          "$type": "color",
+          "$value": "#FFFFFF"
+        },
+        "color.line": {
+          "$type": "color",
+          "$value": "#D3DED8"
+        },
+        "color.line-strong": {
+          "$type": "color",
+          "$value": "#BECEC6"
+        },
+        "color.text": {
+          "$type": "color",
+          "$value": "#17201C"
+        },
+        "color.text-muted": {
+          "$type": "color",
+          "$value": "#4E5B55"
+        },
+        "color.text-soft": {
+          "$type": "color",
+          "$value": "#5C6B64"
+        },
+        "color.text-inverse": {
+          "$type": "color",
+          "$value": "#F6FBF8"
+        },
+        "color.primary": {
+          "$type": "color",
+          "$value": "#1661AB"
+        },
+        "color.primary-hover": {
+          "$type": "color",
+          "$value": "#14579A"
+        },
+        "color.primary-active": {
+          "$type": "color",
+          "$value": "#124E89"
+        },
+        "color.on-primary": {
+          "$type": "color",
+          "$value": "#FFFFFF"
+        },
+        "color.primary-tint": {
+          "$type": "color",
+          "$value": "#CCDCDE"
+        },
+        "color.on-primary-tint": {
+          "$type": "color",
+          "$value": "#155EA6"
+        },
+        "color.success": {
+          "$type": "color",
+          "$value": "#1A7F37"
+        },
+        "color.warning": {
+          "$type": "color",
+          "$value": "#9A6700"
+        },
+        "color.danger": {
+          "$type": "color",
+          "$value": "#CF222E"
+        },
+        "color.focus-ring": {
+          "$type": "color",
+          "$value": "#1661AB"
+        },
+        "color.overlay": {
+          "$type": "color",
+          "$value": "rgb(23 32 28 / 0.45)"
+        }
+      },
+      "dark": {
+        "color.bg": {
+          "$type": "color",
+          "$value": "#080C0B"
+        },
+        "color.surface": {
+          "$type": "color",
+          "$value": "#121B20"
+        },
+        "color.surface-raised": {
+          "$type": "color",
+          "$value": "#162228"
+        },
+        "color.surface-sunken": {
+          "$type": "color",
+          "$value": "#0A0F0F"
+        },
+        "color.field": {
+          "$type": "color",
+          "$value": "#10181C"
+        },
+        "color.line": {
+          "$type": "color",
+          "$value": "#273A4A"
+        },
+        "color.line-strong": {
+          "$type": "color",
+          "$value": "#334D63"
+        },
+        "color.text": {
+          "$type": "color",
+          "$value": "#CBD5D0"
+        },
+        "color.text-muted": {
+          "$type": "color",
+          "$value": "#A0B0AA"
+        },
+        "color.text-soft": {
+          "$type": "color",
+          "$value": "#8C9C96"
+        },
+        "color.text-inverse": {
+          "$type": "color",
+          "$value": "#0D1412"
+        },
+        "color.primary": {
+          "$type": "color",
+          "$value": "#6FA6DC"
+        },
+        "color.primary-hover": {
+          "$type": "color",
+          "$value": "#7FB2E4"
+        },
+        "color.primary-active": {
+          "$type": "color",
+          "$value": "#8CBDEA"
+        },
+        "color.on-primary": {
+          "$type": "color",
+          "$value": "#080C0B"
+        },
+        "color.primary-tint": {
+          "$type": "color",
+          "$value": "#1A2733"
+        },
+        "color.on-primary-tint": {
+          "$type": "color",
+          "$value": "#BBD8F2"
+        },
+        "color.success": {
+          "$type": "color",
+          "$value": "#3FB950"
+        },
+        "color.warning": {
+          "$type": "color",
+          "$value": "#D29922"
+        },
+        "color.danger": {
+          "$type": "color",
+          "$value": "#F85149"
+        },
+        "color.focus-ring": {
+          "$type": "color",
+          "$value": "#6FA6DC"
+        },
+        "color.overlay": {
+          "$type": "color",
+          "$value": "rgb(0 0 0 / 0.62)"
+        }
+      }
+    },
+    "xuanzhi": {
+      "light": {
+        "color.bg": {
+          "$type": "color",
+          "$value": "#F2ECDE"
+        },
+        "color.surface": {
+          "$type": "color",
+          "$value": "#FAF6EB"
+        },
+        "color.surface-raised": {
+          "$type": "color",
+          "$value": "#FFFCF4"
+        },
+        "color.surface-sunken": {
+          "$type": "color",
+          "$value": "#E8E1D0"
+        },
+        "color.field": {
+          "$type": "color",
+          "$value": "#FFFCF4"
+        },
+        "color.line": {
+          "$type": "color",
+          "$value": "#DED5C0"
+        },
+        "color.line-strong": {
+          "$type": "color",
+          "$value": "#C9BEA4"
+        },
+        "color.text": {
+          "$type": "color",
+          "$value": "#1D1A15"
+        },
+        "color.text-muted": {
+          "$type": "color",
+          "$value": "#5C5548"
+        },
+        "color.text-soft": {
+          "$type": "color",
+          "$value": "#6A6254"
+        },
+        "color.text-inverse": {
+          "$type": "color",
+          "$value": "#FAF6EB"
+        },
+        "color.primary": {
+          "$type": "color",
+          "$value": "#862617"
+        },
+        "color.primary-hover": {
+          "$type": "color",
+          "$value": "#792215"
+        },
+        "color.primary-active": {
+          "$type": "color",
+          "$value": "#6B1E12"
+        },
+        "color.on-primary": {
+          "$type": "color",
+          "$value": "#FFFFFF"
+        },
+        "color.primary-tint": {
+          "$type": "color",
+          "$value": "#DECEBE"
+        },
+        "color.on-primary-tint": {
+          "$type": "color",
+          "$value": "#862617"
+        },
+        "color.success": {
+          "$type": "color",
+          "$value": "#1A7F37"
+        },
+        "color.warning": {
+          "$type": "color",
+          "$value": "#9A6700"
+        },
+        "color.danger": {
+          "$type": "color",
+          "$value": "#CF222E"
+        },
+        "color.focus-ring": {
+          "$type": "color",
+          "$value": "#862617"
+        },
+        "color.overlay": {
+          "$type": "color",
+          "$value": "rgb(23 32 28 / 0.45)"
+        }
+      },
+      "dark": {
+        "color.bg": {
+          "$type": "color",
+          "$value": "#100C0A"
+        },
+        "color.surface": {
+          "$type": "color",
+          "$value": "#251915"
+        },
+        "color.surface-raised": {
+          "$type": "color",
+          "$value": "#2D1E1A"
+        },
+        "color.surface-sunken": {
+          "$type": "color",
+          "$value": "#140F0C"
+        },
+        "color.field": {
+          "$type": "color",
+          "$value": "#201613"
+        },
+        "color.line": {
+          "$type": "color",
+          "$value": "#4E322C"
+        },
+        "color.line-strong": {
+          "$type": "color",
+          "$value": "#67413A"
+        },
+        "color.text": {
+          "$type": "color",
+          "$value": "#CBD5D0"
+        },
+        "color.text-muted": {
+          "$type": "color",
+          "$value": "#A0B0AA"
+        },
+        "color.text-soft": {
+          "$type": "color",
+          "$value": "#8C9C96"
+        },
+        "color.text-inverse": {
+          "$type": "color",
+          "$value": "#131210"
+        },
+        "color.primary": {
+          "$type": "color",
+          "$value": "#DE8A7C"
+        },
+        "color.primary-hover": {
+          "$type": "color",
+          "$value": "#D77160"
+        },
+        "color.primary-active": {
+          "$type": "color",
+          "$value": "#D05945"
+        },
+        "color.on-primary": {
+          "$type": "color",
+          "$value": "#131210"
+        },
+        "color.primary-tint": {
+          "$type": "color",
+          "$value": "#2F211D"
+        },
+        "color.on-primary-tint": {
+          "$type": "color",
+          "$value": "#DE8A7C"
+        },
+        "color.success": {
+          "$type": "color",
+          "$value": "#3FB950"
+        },
+        "color.warning": {
+          "$type": "color",
+          "$value": "#D29922"
+        },
+        "color.danger": {
+          "$type": "color",
+          "$value": "#F85149"
+        },
+        "color.focus-ring": {
+          "$type": "color",
+          "$value": "#DE8A7C"
+        },
+        "color.overlay": {
+          "$type": "color",
+          "$value": "rgb(0 0 0 / 0.62)"
+        }
+      }
+    },
+    "primer": {
+      "light": {
+        "color.bg": {
+          "$type": "color",
+          "$value": "#F6F8FA"
+        },
+        "color.surface": {
+          "$type": "color",
+          "$value": "#FFFFFF"
+        },
+        "color.surface-raised": {
+          "$type": "color",
+          "$value": "#FFFFFF"
+        },
+        "color.surface-sunken": {
+          "$type": "color",
+          "$value": "#EFF2F5"
+        },
+        "color.field": {
+          "$type": "color",
+          "$value": "#FFFFFF"
+        },
+        "color.line": {
+          "$type": "color",
+          "$value": "#D0D7DE"
+        },
+        "color.line-strong": {
+          "$type": "color",
+          "$value": "#B9C2CC"
+        },
+        "color.text": {
+          "$type": "color",
+          "$value": "#1F2328"
+        },
+        "color.text-muted": {
+          "$type": "color",
+          "$value": "#59636E"
+        },
+        "color.text-soft": {
+          "$type": "color",
+          "$value": "#656D76"
+        },
+        "color.text-inverse": {
+          "$type": "color",
+          "$value": "#FFFFFF"
+        },
+        "color.primary": {
+          "$type": "color",
+          "$value": "#0969DA"
+        },
+        "color.primary-hover": {
+          "$type": "color",
+          "$value": "#085EC4"
+        },
+        "color.primary-active": {
+          "$type": "color",
+          "$value": "#0754AE"
+        },
+        "color.on-primary": {
+          "$type": "color",
+          "$value": "#FFFFFF"
+        },
+        "color.primary-tint": {
+          "$type": "color",
+          "$value": "#D8E4F2"
+        },
+        "color.on-primary-tint": {
+          "$type": "color",
+          "$value": "#0860C6"
+        },
+        "color.success": {
+          "$type": "color",
+          "$value": "#1A7F37"
+        },
+        "color.warning": {
+          "$type": "color",
+          "$value": "#9A6700"
+        },
+        "color.danger": {
+          "$type": "color",
+          "$value": "#CF222E"
+        },
+        "color.focus-ring": {
+          "$type": "color",
+          "$value": "#0969DA"
+        },
+        "color.overlay": {
+          "$type": "color",
+          "$value": "rgb(23 32 28 / 0.45)"
+        }
+      },
+      "dark": {
+        "color.bg": {
+          "$type": "color",
+          "$value": "#070B10"
+        },
+        "color.surface": {
+          "$type": "color",
+          "$value": "#111B26"
+        },
+        "color.surface-raised": {
+          "$type": "color",
+          "$value": "#15212F"
+        },
+        "color.surface-sunken": {
+          "$type": "color",
+          "$value": "#090E14"
+        },
+        "color.field": {
+          "$type": "color",
+          "$value": "#0F1822"
+        },
+        "color.line": {
+          "$type": "color",
+          "$value": "#263A52"
+        },
+        "color.line-strong": {
+          "$type": "color",
+          "$value": "#324D6D"
+        },
+        "color.text": {
+          "$type": "color",
+          "$value": "#CBD5D0"
+        },
+        "color.text-muted": {
+          "$type": "color",
+          "$value": "#A0B0AA"
+        },
+        "color.text-soft": {
+          "$type": "color",
+          "$value": "#8C9C96"
+        },
+        "color.text-inverse": {
+          "$type": "color",
+          "$value": "#0D1117"
+        },
+        "color.primary": {
+          "$type": "color",
+          "$value": "#6EA8ED"
+        },
+        "color.primary-hover": {
+          "$type": "color",
+          "$value": "#4F95E9"
+        },
+        "color.primary-active": {
+          "$type": "color",
+          "$value": "#3083E5"
+        },
+        "color.on-primary": {
+          "$type": "color",
+          "$value": "#0D1117"
+        },
+        "color.primary-tint": {
+          "$type": "color",
+          "$value": "#1A2635"
+        },
+        "color.on-primary-tint": {
+          "$type": "color",
+          "$value": "#6EA8ED"
+        },
+        "color.success": {
+          "$type": "color",
+          "$value": "#3FB950"
+        },
+        "color.warning": {
+          "$type": "color",
+          "$value": "#D29922"
+        },
+        "color.danger": {
+          "$type": "color",
+          "$value": "#F85149"
+        },
+        "color.focus-ring": {
+          "$type": "color",
+          "$value": "#6EA8ED"
+        },
+        "color.overlay": {
+          "$type": "color",
+          "$value": "rgb(0 0 0 / 0.62)"
+        }
+      }
+    },
+    "yanzhi": {
+      "light": {
+        "color.bg": {
+          "$type": "color",
+          "$value": "#F2ECDE"
+        },
+        "color.surface": {
+          "$type": "color",
+          "$value": "#FAF6EB"
+        },
+        "color.surface-raised": {
+          "$type": "color",
+          "$value": "#FFFCF4"
+        },
+        "color.surface-sunken": {
+          "$type": "color",
+          "$value": "#E8E1D0"
+        },
+        "color.field": {
+          "$type": "color",
+          "$value": "#FFFCF4"
+        },
+        "color.line": {
+          "$type": "color",
+          "$value": "#DED5C0"
+        },
+        "color.line-strong": {
+          "$type": "color",
+          "$value": "#C9BEA4"
+        },
+        "color.text": {
+          "$type": "color",
+          "$value": "#1D1A15"
+        },
+        "color.text-muted": {
+          "$type": "color",
+          "$value": "#5C5548"
+        },
+        "color.text-soft": {
+          "$type": "color",
+          "$value": "#6A6254"
+        },
+        "color.text-inverse": {
+          "$type": "color",
+          "$value": "#FAF6EB"
+        },
+        "color.primary": {
+          "$type": "color",
+          "$value": "#9D2933"
+        },
+        "color.primary-hover": {
+          "$type": "color",
+          "$value": "#8D252E"
+        },
+        "color.primary-active": {
+          "$type": "color",
+          "$value": "#7E2129"
+        },
+        "color.on-primary": {
+          "$type": "color",
+          "$value": "#FFFFFF"
+        },
+        "color.primary-tint": {
+          "$type": "color",
+          "$value": "#E1CFC0"
+        },
+        "color.on-primary-tint": {
+          "$type": "color",
+          "$value": "#9D2933"
+        },
+        "color.success": {
+          "$type": "color",
+          "$value": "#1A7F37"
+        },
+        "color.warning": {
+          "$type": "color",
+          "$value": "#9A6700"
+        },
+        "color.danger": {
+          "$type": "color",
+          "$value": "#CF222E"
+        },
+        "color.focus-ring": {
+          "$type": "color",
+          "$value": "#9D2933"
+        },
+        "color.overlay": {
+          "$type": "color",
+          "$value": "rgb(20 16 12 / 0.45)"
+        }
+      },
+      "dark": {
+        "color.bg": {
+          "$type": "color",
+          "$value": "#100C0A"
+        },
+        "color.surface": {
+          "$type": "color",
+          "$value": "#241817"
+        },
+        "color.surface-raised": {
+          "$type": "color",
+          "$value": "#2C1D1C"
+        },
+        "color.surface-sunken": {
+          "$type": "color",
+          "$value": "#140E0D"
+        },
+        "color.field": {
+          "$type": "color",
+          "$value": "#201614"
+        },
+        "color.line": {
+          "$type": "color",
+          "$value": "#4B3031"
+        },
+        "color.line-strong": {
+          "$type": "color",
+          "$value": "#633F41"
+        },
+        "color.text": {
+          "$type": "color",
+          "$value": "#CBD5D0"
+        },
+        "color.text-muted": {
+          "$type": "color",
+          "$value": "#A0B0AA"
+        },
+        "color.text-soft": {
+          "$type": "color",
+          "$value": "#8C9C96"
+        },
+        "color.text-inverse": {
+          "$type": "color",
+          "$value": "#100C0A"
+        },
+        "color.primary": {
+          "$type": "color",
+          "$value": "#D6858C"
+        },
+        "color.primary-hover": {
+          "$type": "color",
+          "$value": "#D8A2A6"
+        },
+        "color.primary-active": {
+          "$type": "color",
+          "$value": "#DEBABD"
+        },
+        "color.on-primary": {
+          "$type": "color",
+          "$value": "#100C0A"
+        },
+        "color.primary-tint": {
+          "$type": "color",
+          "$value": "#553637"
+        },
+        "color.on-primary-tint": {
+          "$type": "color",
+          "$value": "#D69CA1"
+        },
+        "color.success": {
+          "$type": "color",
+          "$value": "#3FB950"
+        },
+        "color.warning": {
+          "$type": "color",
+          "$value": "#D29922"
+        },
+        "color.danger": {
+          "$type": "color",
+          "$value": "#F85149"
+        },
+        "color.focus-ring": {
+          "$type": "color",
+          "$value": "#D6858C"
+        },
+        "color.overlay": {
+          "$type": "color",
+          "$value": "rgb(0 0 0 / 0.62)"
+        }
+      }
+    },
+    "zhuqing": {
+      "light": {
+        "color.bg": {
+          "$type": "color",
+          "$value": "#E7EFEA"
+        },
+        "color.surface": {
+          "$type": "color",
+          "$value": "#F6FBF8"
+        },
+        "color.surface-raised": {
+          "$type": "color",
+          "$value": "#FFFFFF"
+        },
+        "color.surface-sunken": {
+          "$type": "color",
+          "$value": "#DDE8E2"
+        },
+        "color.field": {
+          "$type": "color",
+          "$value": "#FFFFFF"
+        },
+        "color.line": {
+          "$type": "color",
+          "$value": "#D3DED8"
+        },
+        "color.line-strong": {
+          "$type": "color",
+          "$value": "#BECEC6"
+        },
+        "color.text": {
+          "$type": "color",
+          "$value": "#17201C"
+        },
+        "color.text-muted": {
+          "$type": "color",
+          "$value": "#4C5A54"
+        },
+        "color.text-soft": {
+          "$type": "color",
+          "$value": "#5C6B64"
+        },
+        "color.text-inverse": {
+          "$type": "color",
+          "$value": "#F6FBF8"
+        },
+        "color.primary": {
+          "$type": "color",
+          "$value": "#5E7A4E"
+        },
+        "color.primary-hover": {
+          "$type": "color",
+          "$value": "#556E46"
+        },
+        "color.primary-active": {
+          "$type": "color",
+          "$value": "#4B623E"
+        },
+        "color.on-primary": {
+          "$type": "color",
+          "$value": "#FFFFFF"
+        },
+        "color.primary-tint": {
+          "$type": "color",
+          "$value": "#D0DDD3"
+        },
+        "color.on-primary-tint": {
+          "$type": "color",
+          "$value": "#4D6440"
+        },
+        "color.success": {
+          "$type": "color",
+          "$value": "#1A7F37"
+        },
+        "color.warning": {
+          "$type": "color",
+          "$value": "#9A6700"
+        },
+        "color.danger": {
+          "$type": "color",
+          "$value": "#CF222E"
+        },
+        "color.focus-ring": {
+          "$type": "color",
+          "$value": "#5E7A4E"
+        },
+        "color.overlay": {
+          "$type": "color",
+          "$value": "rgb(20 16 12 / 0.45)"
+        }
+      },
+      "dark": {
+        "color.bg": {
+          "$type": "color",
+          "$value": "#0A0D09"
+        },
+        "color.surface": {
+          "$type": "color",
+          "$value": "#1A1F18"
+        },
+        "color.surface-raised": {
+          "$type": "color",
+          "$value": "#20261E"
+        },
+        "color.surface-sunken": {
+          "$type": "color",
+          "$value": "#0D110C"
+        },
+        "color.field": {
+          "$type": "color",
+          "$value": "#171B15"
+        },
+        "color.line": {
+          "$type": "color",
+          "$value": "#3A4236"
+        },
+        "color.line-strong": {
+          "$type": "color",
+          "$value": "#4D5748"
+        },
+        "color.text": {
+          "$type": "color",
+          "$value": "#CBD5D0"
+        },
+        "color.text-muted": {
+          "$type": "color",
+          "$value": "#A0B0AA"
+        },
+        "color.text-soft": {
+          "$type": "color",
+          "$value": "#8C9C96"
+        },
+        "color.text-inverse": {
+          "$type": "color",
+          "$value": "#0A0D09"
+        },
+        "color.primary": {
+          "$type": "color",
+          "$value": "#A9BD9E"
+        },
+        "color.primary-hover": {
+          "$type": "color",
+          "$value": "#BAC7B2"
+        },
+        "color.primary-active": {
+          "$type": "color",
+          "$value": "#CAD3C5"
+        },
+        "color.on-primary": {
+          "$type": "color",
+          "$value": "#0A0D09"
+        },
+        "color.primary-tint": {
+          "$type": "color",
+          "$value": "#414A3D"
+        },
+        "color.on-primary-tint": {
+          "$type": "color",
+          "$value": "#ADBCA4"
+        },
+        "color.success": {
+          "$type": "color",
+          "$value": "#3FB950"
+        },
+        "color.warning": {
+          "$type": "color",
+          "$value": "#D29922"
+        },
+        "color.danger": {
+          "$type": "color",
+          "$value": "#F85149"
+        },
+        "color.focus-ring": {
+          "$type": "color",
+          "$value": "#A9BD9E"
+        },
+        "color.overlay": {
+          "$type": "color",
+          "$value": "rgb(0 0 0 / 0.62)"
+        }
+      }
+    },
+    "material": {
+      "light": {
+        "color.bg": {
+          "$type": "color",
+          "$value": "#F6F8FA"
+        },
+        "color.surface": {
+          "$type": "color",
+          "$value": "#FFFFFF"
+        },
+        "color.surface-raised": {
+          "$type": "color",
+          "$value": "#FFFFFF"
+        },
+        "color.surface-sunken": {
+          "$type": "color",
+          "$value": "#EDF1F5"
+        },
+        "color.field": {
+          "$type": "color",
+          "$value": "#FFFFFF"
+        },
+        "color.line": {
+          "$type": "color",
+          "$value": "#D8DEE6"
+        },
+        "color.line-strong": {
+          "$type": "color",
+          "$value": "#C2CAD4"
+        },
+        "color.text": {
+          "$type": "color",
+          "$value": "#181C22"
+        },
+        "color.text-muted": {
+          "$type": "color",
+          "$value": "#55606C"
+        },
+        "color.text-soft": {
+          "$type": "color",
+          "$value": "#65707D"
+        },
+        "color.text-inverse": {
+          "$type": "color",
+          "$value": "#FFFFFF"
+        },
+        "color.primary": {
+          "$type": "color",
+          "$value": "#6750A4"
+        },
+        "color.primary-hover": {
+          "$type": "color",
+          "$value": "#5D4894"
+        },
+        "color.primary-active": {
+          "$type": "color",
+          "$value": "#524083"
+        },
+        "color.on-primary": {
+          "$type": "color",
+          "$value": "#FFFFFF"
+        },
+        "color.primary-tint": {
+          "$type": "color",
+          "$value": "#E0E1ED"
+        },
+        "color.on-primary-tint": {
+          "$type": "color",
+          "$value": "#6750A4"
+        },
+        "color.success": {
+          "$type": "color",
+          "$value": "#1A7F37"
+        },
+        "color.warning": {
+          "$type": "color",
+          "$value": "#9A6700"
+        },
+        "color.danger": {
+          "$type": "color",
+          "$value": "#CF222E"
+        },
+        "color.focus-ring": {
+          "$type": "color",
+          "$value": "#6750A4"
+        },
+        "color.overlay": {
+          "$type": "color",
+          "$value": "rgb(20 16 12 / 0.45)"
+        }
+      },
+      "dark": {
+        "color.bg": {
+          "$type": "color",
+          "$value": "#0B0910"
+        },
+        "color.surface": {
+          "$type": "color",
+          "$value": "#1A1722"
+        },
+        "color.surface-raised": {
+          "$type": "color",
+          "$value": "#201D29"
+        },
+        "color.surface-sunken": {
+          "$type": "color",
+          "$value": "#0E0C14"
+        },
+        "color.field": {
+          "$type": "color",
+          "$value": "#17141E"
+        },
+        "color.line": {
+          "$type": "color",
+          "$value": "#393346"
+        },
+        "color.line-strong": {
+          "$type": "color",
+          "$value": "#4B445C"
+        },
+        "color.text": {
+          "$type": "color",
+          "$value": "#CBD5D0"
+        },
+        "color.text-muted": {
+          "$type": "color",
+          "$value": "#A0B0AA"
+        },
+        "color.text-soft": {
+          "$type": "color",
+          "$value": "#8C9C96"
+        },
+        "color.text-inverse": {
+          "$type": "color",
+          "$value": "#0B0910"
+        },
+        "color.primary": {
+          "$type": "color",
+          "$value": "#A396C5"
+        },
+        "color.primary-hover": {
+          "$type": "color",
+          "$value": "#B5ADCD"
+        },
+        "color.primary-active": {
+          "$type": "color",
+          "$value": "#C7C1D7"
+        },
+        "color.on-primary": {
+          "$type": "color",
+          "$value": "#0B0910"
+        },
+        "color.primary-tint": {
+          "$type": "color",
+          "$value": "#3F3A4F"
+        },
+        "color.on-primary-tint": {
+          "$type": "color",
+          "$value": "#AEA5C8"
+        },
+        "color.success": {
+          "$type": "color",
+          "$value": "#3FB950"
+        },
+        "color.warning": {
+          "$type": "color",
+          "$value": "#D29922"
+        },
+        "color.danger": {
+          "$type": "color",
+          "$value": "#F85149"
+        },
+        "color.focus-ring": {
+          "$type": "color",
+          "$value": "#A396C5"
+        },
+        "color.overlay": {
+          "$type": "color",
+          "$value": "rgb(0 0 0 / 0.62)"
+        }
+      }
+    }
+  }
+}

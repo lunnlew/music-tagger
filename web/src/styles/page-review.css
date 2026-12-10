@@ -29,14 +29,14 @@
 }
 .rv-body > .warnbar {
   flex: none;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--color-line);
 }
 /* 底部警告条（设计稿 bottomwarn）：换行不断、上边线、不吃满宽 */
 .rv-body > .warnbar.rv-warn-bottom {
   flex-wrap: wrap;
   white-space: normal;
   border-bottom: none;
-  border-top: 1px solid var(--line);
+  border-top: 1px solid var(--color-line);
 }
 .rv-body > .warnbar.rv-warn-bottom span {
   flex: 1 1 auto;
@@ -57,8 +57,8 @@
   align-items: center;
   gap: var(--s2);
   padding: var(--s3) var(--s4);
-  background: var(--surface);
-  border-bottom: 1px solid var(--line);
+  background: var(--color-surface);
+  border-bottom: 1px solid var(--color-line);
   min-width: 0;
   flex: none;
 }
@@ -72,7 +72,7 @@
 .batch .rv-legend {
   font-size: var(--f-xs);
   line-height: 1.4;
-  color: var(--muted);
+  color: var(--color-text-muted);
   white-space: nowrap;
   flex: none;
   overflow: hidden;
@@ -131,11 +131,11 @@
   gap: 8px;
   margin: 0 2px 8px;
   font-size: var(--f-xs);
-  color: var(--muted);
+  color: var(--color-text-muted);
 }
 .rv-group-head .rv-album {
   font-weight: 600;
-  color: var(--text);
+  color: var(--color-text);
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -148,7 +148,7 @@
 .rv-prio,
 .rv-risk,
 .rv-reason {
-  color: var(--muted);
+  color: var(--color-text-muted);
 }
 /* 表头在卡片流里改成一行小标题（保留 DOM，隐藏勾选格） */
 .rv-head {
@@ -158,22 +158,22 @@
   display: block;
   flex: none;
   position: relative;
-  background: var(--surface-solid);
-  border: 1px solid var(--line);
-  border-radius: var(--r-lg);
-  box-shadow: var(--shadow-sm);
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--elevation-1);
   cursor: pointer;
   font-size: var(--f-sm);
   padding: 0;
   min-height: 0;
-  transition: box-shadow var(--dur) var(--ease), border-color var(--dur) var(--ease);
+  transition: box-shadow var(--duration-base) var(--ease-standard), border-color var(--duration-base) var(--ease-standard);
 }
 .rv-row:hover {
-  box-shadow: var(--shadow);
+  box-shadow: var(--elevation-2);
 }
 .rv-row.sel {
-  border-color: var(--primary);
-  box-shadow: 0 0 0 3px var(--primary-soft);
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px var(--color-primary-tint);
 }
 /* 第 1 格：勾选框 —— 定位到卡片头部左侧 */
 .rv-row > span:nth-child(1) {
@@ -207,8 +207,8 @@
   background: var(--checkbox-bg);
 }
 .rv-row > span:nth-child(1) input:checked::before {
-  background: var(--primary);
-  border-color: var(--primary);
+  background: var(--color-primary);
+  border-color: var(--color-primary);
 }
 .rv-row > span:nth-child(1) input:checked::after {
   content: "";
@@ -225,7 +225,7 @@
 .rv-row > span:nth-child(2) {
   display: block;
   padding: 12px 14px 12px 52px;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--color-line);
   overflow: visible;
 }
 .rv-row .t2 {
@@ -239,13 +239,13 @@
   width: 32px;
   height: 32px;
   flex: none;
-  border-radius: var(--r-sm);
+  border-radius: var(--radius-sm);
   display: grid;
   place-items: center;
   font-size: 12px;
   font-weight: 700;
-  color: var(--text-on-primary);
-  background: linear-gradient(140deg, var(--primary), var(--primary-deep));
+  color: var(--color-on-primary);
+  background: linear-gradient(140deg, var(--color-primary), var(--color-primary-active));
   box-shadow: 0 1px 3px rgba(16, 21, 28, 0.18);
 }
 .rv-row .t2 > div:last-child {
@@ -261,7 +261,7 @@
 }
 .rv-row .t2 .sub2 {
   font-size: var(--f-xs);
-  color: var(--muted);
+  color: var(--color-text-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -297,7 +297,7 @@
   font-size: var(--f-2xs);
   font-weight: 600;
   letter-spacing: 0.06em;
-  color: var(--muted);
+  color: var(--color-text-muted);
   margin-bottom: 4px;
 }
 .rv-row > span:nth-child(3)::before { content: "原值"; }
@@ -325,10 +325,10 @@
   margin-right: 6px;
   font-size: var(--f-xs);
   font-weight: 600;
-  color: var(--muted);
+  color: var(--color-text-muted);
 }
 .rv-col .diff .old {
-  color: var(--muted);
+  color: var(--color-text-muted);
   text-decoration: line-through;
 }
 .rv-col .diff .new {
@@ -339,7 +339,7 @@
   border-radius: 4px;
   background: var(--success-soft);
 }
-.rv-col .diff .muted { color: var(--muted); }
+.rv-col .diff .muted { color: var(--color-text-muted); }
 
 /* 置信度 + 操作：都在卡片右上角同一行，绝对定位不占高度 */
 .rv-row > span:nth-child(5) {
@@ -355,7 +355,7 @@
   gap: 4px;
   height: 20px;
   padding: 0 8px;
-  border-radius: var(--r-full);
+  border-radius: var(--radius-full);
   font-size: var(--f-2xs);
   font-weight: 600;
   border: 1px solid transparent;
@@ -385,27 +385,27 @@
   font-weight: 500;
   height: 26px;
   padding: 0 10px;
-  border-radius: var(--r-sm);
-  border: 1px solid var(--line-strong);
-  background: var(--surface);
-  color: var(--text);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-line-strong);
+  background: var(--color-surface);
+  color: var(--color-text);
   cursor: pointer;
   white-space: nowrap;
   flex: none;
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease);
+  transition: background var(--duration-base) var(--ease-standard), border-color var(--duration-base) var(--ease-standard);
 }
-.mini:hover { background: var(--surface-2); }
+.mini:hover { background: var(--color-surface-2); }
 .mini.ok {
-  background: var(--primary);
-  border-color: var(--primary);
-  color: var(--text-on-primary);
+  background: var(--color-primary);
+  border-color: var(--color-primary);
+  color: var(--color-on-primary);
   font-weight: 600;
 }
-.mini.ok:hover { background: var(--primary-hover); }
-.mini.skip { color: var(--muted); }
+.mini.ok:hover { background: var(--color-primary-hover); }
+.mini.skip { color: var(--color-text-muted); }
 .mini[disabled] { opacity: 0.45; cursor: not-allowed; }
 
 /* ---- 抽屉里的逐字段对照 ---- */
@@ -418,7 +418,7 @@
 }
 .dr-meta .mlabel {
   font-size: var(--f-xs);
-  color: var(--muted);
+  color: var(--color-text-muted);
 }
 /* GitLab 式变更量摘要：一眼看出这一首要改多少 */
 .dr-delta {
@@ -438,9 +438,9 @@
   min-width: 0;
 }
 .rv-kv .v .old {
-  color: var(--muted);
+  color: var(--color-text-muted);
   text-decoration: line-through;
-  text-decoration-color: var(--line-strong);
+  text-decoration-color: var(--color-line-strong);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -456,18 +456,18 @@
 }
 .rv-kv .v.same .new {
   font-weight: 400;
-  color: var(--muted);
+  color: var(--color-text-muted);
 }
 /* 多源冲突的备选候选（#99）：挂在字段行下面，缩进 + 竖线表示「同一字段的其它来源」 */
 .rv-alts {
   margin: -2px 0 var(--s2) calc(72px + var(--s2));
   padding-left: var(--s2);
-  border-left: 2px solid var(--line-strong);
+  border-left: 2px solid var(--color-line-strong);
 }
 .rv-alts .mlabel {
   display: block;
   font-size: var(--f-xs);
-  color: var(--muted);
+  color: var(--color-text-muted);
   padding: 2px 0;
 }
 .rv-alts .shell-kv {
@@ -492,13 +492,13 @@
   grid-template-columns: 208px minmax(0, 1fr) minmax(0, 1fr);
   gap: var(--s4);
   padding: var(--s4);
-  background: var(--surface);
-  border-bottom: 1px solid var(--line);
+  background: var(--color-surface);
+  border-bottom: 1px solid var(--color-line);
   min-width: 0;
 }
 .og-tl {
   font-size: var(--f-xs);
-  color: var(--muted);
+  color: var(--color-text-muted);
   font-weight: 600;
   margin-bottom: var(--s2);
 }
@@ -509,18 +509,18 @@
   gap: 5px;
   height: 26px;
   padding: 0 var(--s2);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--r-md);
-  background: var(--surface);
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
   font-family: var(--font-num);
   font-size: var(--f-xs);
-  color: var(--text);
+  color: var(--color-text);
   cursor: pointer;
 }
 .og-tmpl .chip:hover {
-  background: var(--primary-soft);
-  border-color: var(--primary);
-  color: var(--primary-on-tint);
+  background: var(--color-primary-tint);
+  border-color: var(--color-primary);
+  color: var(--color-on-primary-tint);
 }
 .og-tmpl .chips {
   display: flex;
@@ -530,24 +530,24 @@
 .og-thint {
   margin: var(--s3) 0 0;
   font-size: var(--f-xs);
-  color: var(--muted);
+  color: var(--color-text-muted);
   line-height: 1.6;
 }
 .og-tbox {
   min-height: 46px;
   padding: var(--s2) var(--s3);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--r-md);
-  background: var(--field);
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-field);
   font-family: var(--font-num);
   font-size: var(--f-sm);
-  color: var(--text);
+  color: var(--color-text);
   line-height: 1.6;
   word-break: break-all;
   width: 100%;
 }
 .og-tbox:focus {
-  outline: 2px solid var(--primary);
+  outline: 2px solid var(--color-primary);
   outline-offset: 1px;
 }
 .og-trow {
@@ -566,10 +566,10 @@
 }
 .og-opath {
   padding: var(--s2) var(--s3);
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
-  background: var(--primary-soft);
-  color: var(--primary-on-tint);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-md);
+  background: var(--color-primary-tint);
+  color: var(--color-on-primary-tint);
   font-family: var(--font-num);
   font-size: var(--f-xs);
   line-height: 1.7;
@@ -579,12 +579,12 @@
 .og-osample {
   margin-top: var(--s2);
   font-size: var(--f-xs);
-  color: var(--muted);
+  color: var(--color-text-muted);
   line-height: 1.7;
   word-break: break-all;
 }
 .og-osample .mono {
-  color: var(--text);
+  color: var(--color-text);
 }
 
 /* ---- 统计条 + 冲突策略 ---- */
@@ -593,7 +593,7 @@
   align-items: baseline;
   gap: 5px;
   font-size: var(--f-sm);
-  color: var(--muted);
+  color: var(--color-text-muted);
   white-space: nowrap;
   flex: none;
 }
@@ -610,21 +610,21 @@
   color: var(--warning);
 }
 .mstat.skp b {
-  color: var(--muted);
+  color: var(--color-text-muted);
 }
 .fsel {
   height: 28px;
   font: inherit;
   font-size: var(--f-sm);
-  color: var(--text);
-  background: var(--field);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--r-md);
+  color: var(--color-text);
+  background: var(--color-field);
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-md);
   padding: 0 var(--s2);
   flex: none;
 }
 .fsel:focus {
-  outline: 2px solid var(--primary);
+  outline: 2px solid var(--color-primary);
   outline-offset: 1px;
 }
 
@@ -649,17 +649,17 @@
   font-size: var(--f-xs);
 }
 .og-prev td.now {
-  color: var(--text);
+  color: var(--color-text);
 }
 .og-prev td.old {
-  color: var(--muted);
+  color: var(--color-text-muted);
 }
 
 /* ---- 执行结果：逐行成功/失败/跳过 + 原因（#483） ---- */
 .og-result {
   margin-top: var(--s3);
   padding-top: var(--s3);
-  border-top: 1px solid var(--line);
+  border-top: 1px solid var(--color-line);
 }
 .og-rlist {
   list-style: none;
@@ -675,11 +675,11 @@
   min-width: 0;
 }
 .og-rrow .mono {
-  color: var(--muted);
+  color: var(--color-text-muted);
   word-break: break-all;
 }
 .og-rrow .muted {
-  color: var(--text);
+  color: var(--color-text);
 }
 
 /* ---- 底部动作条 ---- */
@@ -688,8 +688,8 @@
   align-items: center;
   gap: var(--s4);
   padding: var(--s3) var(--s4);
-  background: var(--surface-2);
-  border-top: 1px solid var(--line);
+  background: var(--color-surface-2);
+  border-top: 1px solid var(--color-line);
   min-width: 0;
   flex-wrap: nowrap;
   overflow: hidden;
@@ -705,11 +705,11 @@
 .abnote {
   margin-top: 5px;
   font-size: var(--f-xs);
-  color: var(--muted);
+  color: var(--color-text-muted);
 }
 .actbar .ab-side {
   font-size: var(--f-xs);
-  color: var(--muted);
+  color: var(--color-text-muted);
   text-align: right;
   line-height: 1.7;
   min-width: 0;

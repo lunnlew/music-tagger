@@ -1,0 +1,35 @@
+/* 自动生成：旧 --var 名 → 新令牌。迁移完成后删掉这个文件即可。 */
+/* 选择器必须与旧 tokens.css 的 [data-theme="dark"] 同级，否则深色块会盖住桥接。 */
+:root, :root[data-theme="dark"] {
+  --bg: var(--color-bg);
+  --surface: var(--color-surface);
+  --surface-solid: var(--color-surface-raised);
+  --surface-2: var(--color-surface-sunken);
+  --surface-3: var(--color-surface-sunken);
+  --field: var(--color-field);
+  --line: var(--color-line);
+  --line-strong: var(--color-line-strong);
+  --text: var(--color-text);
+  --muted: var(--color-text-muted);
+  --muted-soft: var(--color-text-soft);
+  --placeholder: var(--color-text-muted);
+  --primary: var(--color-primary);
+  --primary-hover: var(--color-primary-hover);
+  --primary-deep: var(--color-primary-active);
+  --primary-ink: var(--color-on-primary);
+  --text-on-primary: var(--color-on-primary);
+  --primary-soft: var(--color-primary-tint);
+  --tint-primary: var(--color-primary-tint);
+  --primary-on-tint: var(--color-on-primary-tint);
+  --active-bg: var(--color-primary);
+  --active-ink: var(--color-on-primary);
+  --shadow-sm: var(--elevation-1);
+  --shadow: var(--elevation-2);
+  --shadow-float: var(--elevation-3);
+  --r-sm: var(--radius-sm);
+  --r-md: var(--radius-md);
+  --r-lg: var(--radius-lg);
+  --r-pill: var(--radius-full);
+  --dur: var(--duration-base);
+  --ease: var(--ease-standard);
+}

@@ -7,55 +7,19 @@
    * 否则只改 meta 会被这里的声明覆盖（指南：单独改 meta 是 no-op）。 */
   color-scheme: light dark;
   /* ---- 表面与文字 ---- */
-  --bg: #E6ECF4;
-  --surface: #F3F7FB;
-  --surface-solid: #FFFFFF;
-  --surface-2: #EDF2F8;
-  --surface-3: #E2E9F1;
-  --field: #FFFFFF;
   --hover: rgba(31, 41, 55, 0.06);
   --hover-strong: rgba(31, 41, 55, 0.11);
-  --text: #10151C;
-  --muted: #4F5B69;
   /* #486 验收 1：占位符是**正文里真正被读到的字**（搜索框、路径框、导入框）。
      旧值 #6B7A89 在 --surface-3(#E2E9F1) 上只有 3.60:1，低于 WCAG AA 的 4.5:1。
      同色相压暗一档后，最差比值 ≥4.5:1。 */
-  --placeholder: #5B6875;
   /* 「比 muted 更弱」的一档字（通知列表的时间戳等）。
      此前 tokens.css 里根本没有这一支，responsive.css 只能退回写死的 #a8a39a
      —— 在近白底上只有 2.51:1，且不随主题切换。这里补上并给合规值。 */
-  --muted-soft: #596675;
   --text-quiet: #6B7A89;
   --text-quiet-2: #4F5B69;
-  --line: #E1E8F1;
-  --line-strong: #CEDAE7;
 
   /* ---- 主色 / 强调 / 语义 ---- */
-  --primary: #C7421B;
-  --primary-hover: #B93C19;
-  --primary-ink: #FFFFFF;
-  --primary-deep: #A93516;
-  --primary-soft: rgba(199, 66, 27, 0.09);
-  --accent: #2B6CB0;
-  --success: #1F7A4D;
-  --success-ink: #14603C;
-  --success-soft: rgba(31, 122, 77, 0.10);
-  --warning: #9A5B00;
-  --warning-ink: #7A4700;
-  --warning-soft: rgba(154, 91, 0, 0.12);
-  --danger: #B3261E;
-  --danger-hover: #9C211A;
-  --danger-ink: #FFFFFF;
-  --danger-soft: rgba(179, 38, 30, 0.10);
-  --busy: #2B6CB0;
-  --none-ink: #525F6D;
-  --none-bg: rgba(92, 107, 122, 0.10);
 
-  --tint-primary: rgba(204, 69, 32, 0.10);
-  --tint-accent: rgba(43, 108, 176, 0.09);
-  --tint-success: rgba(31, 122, 77, 0.10);
-  --tint-warning: rgba(154, 91, 0, 0.12);
-  --tint-danger: rgba(179, 38, 30, 0.10);
 
   /* ---- tint 底上的文字（#608 / 裁决 #620 选项 1）----
      同族品牌色压在同族半透明 tint 上时原色不达 WCAG AA：--primary 3.61:1、
@@ -63,45 +27,19 @@
      这一组只用于「tint 底上的文字」；底色侧继续用 --primary / --accent /
      --success / --warning，所以按钮、状态点、进度条的观感不变。
      取值与 --primary-deep / --success-ink / --warning-ink 同值，避免多造一层配色。 */
-  --primary-on-tint: #A93516;
-  --accent-on-tint: #235C99;
-  --success-on-tint: #14603C;
-  --warning-on-tint: #7A4700;
   /* #729：danger 族同款。浅色主题原色 #B3261E 压在 tint-danger 上已是 4.58:1，
      仍单独立一支，让深色主题能把文字单独提亮而不动底色。 */
-  --danger-on-tint: #B3261E;
 
   /* ---- 文字专用色 ---- */
-  --text-link: #FFFFFF;
   /* 同上：--text-arrow 是差异视图里的「→」箭头字，浅色主题下旧值只有 3.06:1。 */
-  --text-arrow: #5F6975;
-  --text-on-primary: #FFFFFF;
   --text-on-danger: #FFFFFF;
   --text-on-success: #FFFFFF;
-  --text-emphasis: #7A4700;
 
   /* ---- 毛玻璃 ---- */
-  --glass: rgba(255, 255, 255, 0.62);
-  --glass-strong: rgba(255, 255, 255, 0.82);
-  --glass-border: rgba(255, 255, 255, 0.72);
-  --blur: blur(20px) saturate(1.4);
 
   /* ---- 控件 ---- */
-  --active-bg: #10151C;
-  --active-ink: #FFFFFF;
-  --checkbox-bg: #FFFFFF;
-  --checkbox-border: #B8C4D2;
-  --track: rgba(16, 21, 28, 0.10);
-  --sb-thumb: rgba(16, 21, 28, 0.22);
-  --sb-thumb-hover: rgba(16, 21, 28, 0.38);
-  --sb-track: rgba(16, 21, 28, 0.045);
-  --status-bg: rgba(234, 240, 246, 0.86);
-  --shadow-primary: 0 2px 6px rgba(199, 66, 27, 0.22), 0 6px 16px rgba(199, 66, 27, 0.18);
-  --cover-ink: #FFF6EC;
 
   /* ---- 光斑 ---- */
-  --glow-1: rgba(255, 217, 199, 0.95);
-  --glow-2: rgba(201, 226, 255, 0.90);
 
   /* ---- 字体 ---- */
   --font: "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Microsoft YaHei", system-ui, sans-serif;
@@ -139,18 +77,10 @@
   --s6: 32px;
 
   /* ---- 圆角（大圆角语言）---- */
-  --r-sm: 8px;
-  --r-md: 12px;
-  --r-lg: 16px;
-  --r-full: 999px;
-  --r-pill: 999px;
 
   /* ---- 阴影 ---- */
   /* 三层投影：近处一道硬边（贴地）、中景一道扩散、远处一道大暖光，
      白卡片在浅蓝底上才有「浮起」的感觉，而不是一张贴纸。 */
-  --shadow-sm: 0 1px 2px rgba(23, 33, 48, 0.05), 0 1px 1px rgba(23, 33, 48, 0.03);
-  --shadow: 0 2px 4px rgba(23, 33, 48, 0.045), 0 8px 20px rgba(23, 33, 48, 0.06);
-  --shadow-float: 0 4px 8px rgba(23, 33, 48, 0.05), 0 16px 40px rgba(23, 33, 48, 0.11);
 
   /* ---- 外壳尺寸 ---- */
   --nav-w: 224px;
@@ -182,101 +112,12 @@
   --s7: 48px;
   --s8: 64px;
 
-  --ease: cubic-bezier(.2, .8, .2, 1);
-  --dur: 180ms;
 }
 
 /* ============ 深色 ============ */
 :root:has(> head > meta[name="color-scheme"][content="dark"]) { color-scheme: dark; }
 :root:has(> head > meta[name="color-scheme"][content="light"]) { color-scheme: light; }
 
-:root[data-theme="dark"] {
-  --bg: #0F151C;
-  --surface: #18212C;
-  --surface-solid: #1B2430;
-  --surface-2: #212C3A;
-  --surface-3: #26323F;
-  --field: #232E3B;
-  --hover: rgba(255, 255, 255, 0.06);
-  --hover-strong: rgba(255, 255, 255, 0.11);
-  --text: #E8EDF4;
-  --muted: #A2B0C0;
-  /* 深色主题：旧值 #8191A4 在 --surface-3(#26323F) 上只有 4.05:1。
-     提亮一档后最差比值 ≥4.5:1，色相不变。 */
-  --placeholder: #8D9BAD;
-  --muted-soft: #92A0B1;
-  --text-quiet: #6C7A8B;
-  --text-quiet-2: #A2B0C0;
-  --line: #2E3A49;
-  --line-strong: #3A4757;
-
-  --primary: #E2613B;
-  --primary-hover: #F0714A;
-  --primary-ink: #FFFFFF;
-  --primary-deep: #F4A98F;
-  --primary-soft: rgba(226, 97, 59, 0.16);
-  --accent: #7FB4F0;
-  --success: #3DBE82;
-  --success-ink: #74E0A9;
-  --success-soft: rgba(61, 190, 130, 0.16);
-  --warning: #E0B05A;
-  --warning-ink: #E9BC6A;
-  --warning-soft: rgba(224, 176, 90, 0.16);
-  --danger: #F0736A;
-  --danger-hover: #F98D84;
-  --danger-soft: rgba(240, 115, 106, 0.16);
-  --busy: #7FB4F0;
-  --none-ink: #A2B0C0;
-  --none-bg: rgba(162, 176, 192, 0.12);
-
-  --tint-primary: rgba(226, 97, 59, 0.16);
-  --tint-accent: rgba(127, 180, 240, 0.14);
-  --tint-success: rgba(61, 190, 130, 0.16);
-  --tint-warning: rgba(224, 176, 90, 0.16);
-  --tint-danger: rgba(240, 115, 106, 0.16);
-
-  /* 深色主题：原色压 tint 更差（--primary 3.13:1），on-tint 支整体提亮，
-     取值与 --primary-deep / --success-ink / --warning-ink 同值。 */
-  --primary-on-tint: #F4A98F;
-  --accent-on-tint: #A9CDF5;
-  --success-on-tint: #74E0A9;
-  --warning-on-tint: #E9BC6A;
-  /* #729：--danger #F0736A 压 tint-danger 只有 3.69:1（最差表面 --surface-3），
-     提亮到 --danger-hover 同值后 4.60:1；底色侧继续用 --danger / --danger-soft。 */
-  --danger-on-tint: #F98D84;
-
-  --text-link: #0F151C;
-  /* 同上：深色主题的 --text-arrow 旧值在 --surface-3 上只有 2.98:1。 */
-  --text-arrow: #8F9AA8;
-  --text-on-primary: #0F151C;
-  --text-on-danger: #0F151C;
-  --text-on-success: #0F151C;
-  --text-emphasis: #FFC987;
-
-  --glass: rgba(28, 38, 50, 0.74);
-  --glass-strong: rgba(35, 47, 61, 0.90);
-  --glass-border: rgba(255, 255, 255, 0.10);
-  --blur: blur(18px) saturate(1.15);
-
-  --active-bg: #E2613B;
-  --active-ink: #0F151C;
-  --checkbox-bg: #1B2430;
-  --checkbox-border: #536273;
-  --track: rgba(255, 255, 255, 0.10);
-  --sb-thumb: rgba(255, 255, 255, 0.22);
-  --sb-thumb-hover: rgba(255, 255, 255, 0.38);
-  --sb-track: rgba(255, 255, 255, 0.05);
-  --status-bg: rgba(15, 21, 28, 0.90);
-  --shadow-primary: 0 4px 16px rgba(226, 97, 59, 0.34);
-  --cover-ink: #FCEFE4;
-
-  --glow-1: rgba(122, 68, 46, 0.30);
-  --glow-2: rgba(30, 66, 106, 0.34);
-
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28);
-  --shadow: 0 2px 6px rgba(0, 0, 0, 0.30), 0 10px 24px rgba(0, 0, 0, 0.26);
-  --shadow-float: 0 16px 40px rgba(0, 0, 0, 0.45);
-}
 
 :root[data-density="compact"] {
   --s4: 10px;

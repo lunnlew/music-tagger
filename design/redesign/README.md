@@ -1,3 +1,7 @@
+> **已退役（2026-12-10）**：本文件是历史设计稿说明，**不再是实现基准**。
+> 现真源：`docs/design/ui-system.md`（令牌/主题/状态层）、`docs/05-ui.md`（结构与交互）。
+> 退役原因见 `docs/design/RETIRED.md`。
+
 # 音橱 · 界面重设计 V1 · 定稿设计稿
 
 > 定稿：2026-11-26 · 依据 `spec/SPEC-ui-redesign-v1.md`（D1~D6）

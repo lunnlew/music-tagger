@@ -31,20 +31,20 @@
   display: grid;
   place-items: center;
   padding: var(--s6);
-  background: var(--bg);
+  background: var(--color-bg);
 }
 .onb-card {
   width: 100%;
   max-width: 620px;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: var(--r-lg);
+  background: var(--color-surface);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-lg);
   box-shadow: var(--shadow-1);
   min-width: 0;
 }
 .onb-head { padding: var(--s6) var(--s6) var(--s4); }
 .onb-head h1 { font-size: var(--f-2xl); font-weight: 700; letter-spacing: -0.01em; }
-.onb-head p { font-size: var(--f-md); color: var(--muted); margin-top: var(--s2); }
+.onb-head p { font-size: var(--f-md); color: var(--color-text-muted); margin-top: var(--s2); }
 .onb-body { padding: 0 var(--s6) var(--s5); min-width: 0; }
 
 /* 承诺条：success tint，普通用户最怕「会不会弄坏我的文件」 */
@@ -53,7 +53,7 @@
   gap: var(--s3);
   padding: var(--s3) var(--s4);
   background: var(--success-soft);
-  border-radius: var(--r-md);
+  border-radius: var(--radius-md);
   margin-bottom: var(--s5);
   min-width: 0;
 }
@@ -68,18 +68,18 @@
   min-width: 0;
   height: 36px;
   padding: 0 var(--s3);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--r-md);
-  background: var(--field);
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-field);
   font: inherit;
   font-size: var(--f-sm);
-  color: var(--text);
+  color: var(--color-text);
   font-family: var(--font-num);
 }
-.onb-picker input:focus { outline: 2px solid var(--primary); outline-offset: -1px; border-color: var(--primary); }
+.onb-picker input:focus { outline: 2px solid var(--color-primary); outline-offset: -1px; border-color: var(--color-primary); }
 .onb-picker .btn { height: 36px; }
-.onb-hint { font-size: var(--f-xs); color: var(--muted); margin-top: var(--s2); line-height: 1.5; }
-.onb-note { font-size: var(--f-xs); color: var(--primary); margin-top: var(--s2); line-height: 1.5; }
+.onb-hint { font-size: var(--f-xs); color: var(--color-text-muted); margin-top: var(--s2); line-height: 1.5; }
+.onb-note { font-size: var(--f-xs); color: var(--color-primary); margin-top: var(--s2); line-height: 1.5; }
 
 .onb-err {
   display: flex;
@@ -89,7 +89,7 @@
   background: var(--danger-soft);
   color: var(--danger-on-tint);
   font-size: var(--f-sm);
-  border-radius: var(--r-md);
+  border-radius: var(--radius-md);
   margin-bottom: var(--s4);
 }
 
@@ -98,22 +98,22 @@
   align-items: center;
   gap: var(--s3);
   padding: var(--s4) var(--s6);
-  border-top: 1px solid var(--line);
-  background: var(--surface-2);
-  border-radius: 0 0 var(--r-lg) var(--r-lg);
+  border-top: 1px solid var(--color-line);
+  background: var(--color-surface-2);
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
   min-width: 0;
 }
-.onb-foot .why, .onb-why { font-size: var(--f-xs); color: var(--muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; background: none; border: none; padding: 0; }
-.onb-foot .why b, .onb-why b { color: var(--text); font-weight: 600; }
+.onb-foot .why, .onb-why { font-size: var(--f-xs); color: var(--color-text-muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; background: none; border: none; padding: 0; }
+.onb-foot .why b, .onb-why b { color: var(--color-text); font-weight: 600; }
 .onb-foot .spacer { flex: 1; min-width: 0; }
 
 /* ============================================================
  * 2. 任务 /jobs —— 顶部人话结果区 + 左列表右明细
  * ============================================================ */
 .shell-main:has(> .jobs-page) { grid-template-rows: auto minmax(0, 1fr); }
-.jobs-page { height: 100%; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr); background: var(--surface); min-width: 0; }
+.jobs-page { height: 100%; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr); background: var(--color-surface); min-width: 0; }
 
-.jobs-result { padding: var(--s5) var(--s6); border-bottom: 1px solid var(--line); min-width: 0; }
+.jobs-result { padding: var(--s5) var(--s6); border-bottom: 1px solid var(--color-line); min-width: 0; }
 .jobs-result h1 {
   font-size: var(--f-xl);
   font-weight: 700;
@@ -125,13 +125,13 @@
 }
 .jobs-lead {
   font-size: var(--f-md);
-  color: var(--muted);
+  color: var(--color-text-muted);
   margin-top: var(--s2);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.jobs-lead b { color: var(--text); font-weight: 600; }
+.jobs-lead b { color: var(--color-text); font-weight: 600; }
 .jobs-stats { display: flex; gap: var(--s6); margin-top: var(--s5); overflow: hidden; min-width: 0; }
 .jobs-stat { min-width: 0; }
 .jobs-stat .n {
@@ -141,17 +141,17 @@
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.02em;
   line-height: 1.1;
-  color: var(--text);
+  color: var(--color-text);
 }
-.jobs-stat .l { font-size: var(--f-sm); color: var(--muted); margin-top: 2px; white-space: nowrap; }
+.jobs-stat .l { font-size: var(--f-sm); color: var(--color-text-muted); margin-top: 2px; white-space: nowrap; }
 .jobs-stat.ok .n { color: var(--success); }
 .jobs-stat.fail .n { color: var(--danger); }
 .jobs-stat.wait .n { color: var(--warning); }
 
 /* 左列表 / 右明细 */
 .jobs-cols { display: grid; grid-template-columns: 300px minmax(0, 1fr); min-height: 0; min-width: 0; }
-.jobs-list { border-right: 1px solid var(--line); overflow-y: auto; background: var(--surface); min-height: 0; min-width: 0; }
-.jgrp { font-size: var(--f-xs); color: var(--muted); font-weight: 600; padding: var(--s3) var(--s4) var(--s1); }
+.jobs-list { border-right: 1px solid var(--color-line); overflow-y: auto; background: var(--color-surface); min-height: 0; min-width: 0; }
+.jgrp { font-size: var(--f-xs); color: var(--color-text-muted); font-weight: 600; padding: var(--s3) var(--s4) var(--s1); }
 .jtask {
   display: block;
   width: 100%;
@@ -159,21 +159,21 @@
   font: inherit;
   padding: var(--s3) var(--s4);
   border: none;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--color-line);
   border-radius: 0;
-  background: var(--surface);
+  background: var(--color-surface);
   cursor: pointer;
   min-width: 0;
 }
 .jtask:hover { background: var(--hover); }
-.jtask.on { background: var(--primary-soft); }
-.jtask .nm { font-size: var(--f-sm); font-weight: 600; display: flex; align-items: center; gap: 6px; color: var(--text); }
-.jtask.on .nm { color: var(--primary); }
-.jtask .mt { font-size: var(--f-xs); color: var(--muted); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jtask.on { background: var(--color-primary-tint); }
+.jtask .nm { font-size: var(--f-sm); font-weight: 600; display: flex; align-items: center; gap: 6px; color: var(--color-text); }
+.jtask.on .nm { color: var(--color-primary); }
+.jtask .mt { font-size: var(--f-xs); color: var(--color-text-muted); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .jtask .prog { width: 100%; margin-top: 6px; }
-.jtask-none { padding: var(--s3) var(--s4); font-size: var(--f-sm); color: var(--muted); }
+.jtask-none { padding: var(--s3) var(--s4); font-size: var(--f-sm); color: var(--color-text-muted); }
 
-.jobs-detail { overflow-y: auto; background: var(--surface); min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+.jobs-detail { overflow-y: auto; background: var(--color-surface); min-height: 0; min-width: 0; display: flex; flex-direction: column; }
 /* 明细 tabs 用的是 <button>：去掉旧 app.css 的按钮边框，只留 vtab 本身的下划线态 */
 .jobs-detail .vtab { background: none; border: none; border-bottom: 2px solid transparent; font: inherit; }
 .jobs-detail .viewtabs { flex: none; }
@@ -186,15 +186,15 @@
   font-family: var(--mono);
   font-size: var(--f-2xs);
   line-height: 1.7;
-  color: var(--muted);
+  color: var(--color-text-muted);
   white-space: pre-wrap;
   word-break: break-all;
   overflow: auto;
 }
 .jobs-cells { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: var(--s3); padding: var(--s4); }
-.jobs-cell { padding: var(--s3); border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface-2); min-width: 0; }
+.jobs-cell { padding: var(--s3); border: 1px solid var(--color-line); border-radius: var(--radius-md); background: var(--color-surface-2); min-width: 0; }
 .jobs-cell b { display: block; font-family: var(--font-num); font-variant-numeric: tabular-nums; font-size: var(--f-xl); font-weight: 700; line-height: 1.2; }
-.jobs-cell span { font-size: var(--f-xs); color: var(--muted); }
+.jobs-cell span { font-size: var(--f-xs); color: var(--color-text-muted); }
 
 /* ============================================================
  * 3. 单曲 /track/:id —— darktable 式密集三栏
@@ -206,13 +206,13 @@
   min-height: 0;
   display: grid;
   grid-template-columns: 280px minmax(0, 1fr) 340px;
-  background: var(--surface);
+  background: var(--color-surface);
   min-width: 0;
 }
 
 /* 左：字段面板 */
-.tp-fields { background: var(--surface); border-right: 1px solid var(--line); overflow-y: auto; min-height: 0; min-width: 0; }
-.fgroup { padding: var(--s3) var(--s4) var(--s1); font-size: var(--f-xs); color: var(--muted); font-weight: 600; letter-spacing: 0.04em; }
+.tp-fields { background: var(--color-surface); border-right: 1px solid var(--color-line); overflow-y: auto; min-height: 0; min-width: 0; }
+.fgroup { padding: var(--s3) var(--s4) var(--s1); font-size: var(--f-xs); color: var(--color-text-muted); font-weight: 600; letter-spacing: 0.04em; }
 .frow {
   display: grid;
   grid-template-columns: 84px minmax(0, 1fr) 18px;
@@ -223,14 +223,14 @@
   min-width: 0;
 }
 .frow:hover { background: var(--hover); }
-.frow .fk { color: var(--muted); font-size: var(--f-xs); }
+.frow .fk { color: var(--color-text-muted); font-size: var(--f-xs); }
 .frow .fv { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.frow .fv.empty { color: var(--placeholder); font-style: italic; }
-.frow .mark { font-size: var(--f-2xs); color: var(--primary); text-align: center; }
+.frow .fv.empty { color: var(--color-text-muted); font-style: italic; }
+.frow .mark { font-size: var(--f-2xs); color: var(--color-primary); text-align: center; }
 
 /* 中：头部 + 三列对照 */
-.tp-main { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0; background: var(--surface); }
-.tp-head { padding: var(--s4) var(--s5); border-bottom: 1px solid var(--line); min-width: 0; }
+.tp-main { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0; background: var(--color-surface); }
+.tp-head { padding: var(--s4) var(--s5); border-bottom: 1px solid var(--color-line); min-width: 0; }
 .tp-head h1 {
   font-size: var(--f-xl);
   font-weight: 700;
@@ -241,17 +241,17 @@
   min-width: 0;
 }
 .tp-head h1 .truncate { flex: 1; }
-.tp-head .path { font-size: var(--f-xs); color: var(--muted); margin-top: 4px; font-family: var(--font-num); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tp-head .path { font-size: var(--f-xs); color: var(--color-text-muted); margin-top: 4px; font-family: var(--font-num); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tp-cmp { overflow-y: auto; padding: var(--s4) var(--s5); min-height: 0; min-width: 0; }
 .tp-section { margin-bottom: var(--s5); min-width: 0; }
 .tp-section > .t {
   font-size: var(--f-2xs);
-  color: var(--muted);
+  color: var(--color-text-muted);
   font-weight: 700;
   margin-bottom: var(--s2);
   letter-spacing: 0.08em;
   padding-bottom: 5px;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--color-line);
 }
 /* 第一组的分组标题上方不要顶到面板边缘 */
 .tp-section:first-child > .t { margin-top: 0; }
@@ -260,7 +260,7 @@
   grid-template-columns: 110px minmax(0, 1fr) minmax(0, 1fr);
   gap: var(--s3);
   font-size: var(--f-xs);
-  color: var(--muted);
+  color: var(--color-text-muted);
   font-weight: 600;
   padding-bottom: var(--s2);
 }
@@ -270,15 +270,15 @@
   gap: var(--s3);
   align-items: baseline;
   padding: var(--s2) 0;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--color-line);
   font-size: var(--f-sm);
   min-width: 0;
 }
-.tp-row .k { color: var(--muted); font-size: var(--f-xs); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tp-row .k { color: var(--color-text-muted); font-size: var(--f-xs); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tp-row .orig {
-  color: var(--muted);
+  color: var(--color-text-muted);
   text-decoration: line-through;
-  text-decoration-color: var(--line-strong);
+  text-decoration-color: var(--color-line-strong);
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -287,19 +287,19 @@
 .tp-row .prop { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tp-row .prop.mono { font-family: var(--font-num); font-size: var(--f-xs); }
 .tp-row .prop .num { font-weight: 600; }
-.tp-row .none { color: var(--placeholder); }
+.tp-row .none { color: var(--color-text-muted); }
 
 /* 手动编辑区（保留原表单逻辑，折叠进中栏） */
-.tp-edit { padding: var(--s4) var(--s5); border-top: 1px solid var(--line); min-width: 0; }
+.tp-edit { padding: var(--s4) var(--s5); border-top: 1px solid var(--color-line); min-width: 0; }
 .tp-edit .edit-actions { display: flex; gap: var(--s2); margin-bottom: var(--s3); }
 .tp-lyrics { margin-top: var(--s4); }
 .tp-lyrics .lyrics-box {
   padding: var(--s3);
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
-  background: var(--surface-2);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-2);
   font-size: var(--f-sm);
-  color: var(--muted);
+  color: var(--color-text-muted);
   max-height: 220px;
   overflow: auto;
   white-space: pre-line;
@@ -308,17 +308,17 @@
   width: 100%;
   min-height: 120px;
   padding: var(--s3);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--r-md);
-  background: var(--field);
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-field);
   font: inherit;
   font-size: var(--f-sm);
-  color: var(--text);
+  color: var(--color-text);
   resize: vertical;
 }
 
 /* 右：操作台 */
-.tp-side { background: var(--surface); border-left: 1px solid var(--line); overflow-y: auto; min-height: 0; min-width: 0; }
+.tp-side { background: var(--color-surface); border-left: 1px solid var(--color-line); overflow-y: auto; min-height: 0; min-width: 0; }
 .tp-side-head { padding: var(--s4) var(--s4) 0; }
 /* tabs-inline 也支持 <button>：去掉按钮默认样式（shell.css 里只排了 span 版） */
 .tabs-inline .ti { background: none; border: none; font: inherit; }
@@ -326,27 +326,27 @@
 .tp-cmp .shell-empty { height: auto; padding: var(--s6) 0; }
 .tp-acts { padding: var(--s3) var(--s4) var(--s4); display: flex; flex-direction: column; gap: var(--s2); min-width: 0; }
 .tp-acts .btn { width: 100%; justify-content: flex-start; }
-.tp-div { height: 1px; background: var(--line); margin: var(--s2) 0; flex: none; }
-.tp-note { font-size: var(--f-xs); color: var(--muted); line-height: 1.5; }
+.tp-div { height: 1px; background: var(--color-line); margin: var(--s2) 0; flex: none; }
+.tp-note { font-size: var(--f-xs); color: var(--color-text-muted); line-height: 1.5; }
 .tp-block { padding: var(--s3) var(--s4); min-width: 0; }
-.tp-block .t { font-size: var(--f-xs); color: var(--muted); font-weight: 600; margin-bottom: var(--s2); letter-spacing: 0.04em; }
+.tp-block .t { font-size: var(--f-xs); color: var(--color-text-muted); font-weight: 600; margin-bottom: var(--s2); letter-spacing: 0.04em; }
 .tp-cover {
   width: 100%;
   height: 150px;
-  border-radius: var(--r-md);
-  border: 1px solid var(--line);
-  background: var(--surface-2);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-line);
+  background: var(--color-surface-2);
   display: grid;
   place-items: center;
   font-size: var(--f-4xl);
   font-weight: 600;
-  color: var(--muted);
+  color: var(--color-text-muted);
   overflow: hidden;
   position: relative;
 }
 .tp-cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .tp-cover-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--s2); margin-top: var(--s2); }
-.tp-cover-grid button { padding: 0; border: 1px solid var(--line); border-radius: var(--r-sm); overflow: hidden; background: none; cursor: pointer; aspect-ratio: 1; }
+.tp-cover-grid button { padding: 0; border: 1px solid var(--color-line); border-radius: var(--radius-sm); overflow: hidden; background: none; cursor: pointer; aspect-ratio: 1; }
 .tp-cover-grid img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .tp-btn2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s2); margin-top: var(--s2); }
 .tp-btn2 .btn { justify-content: center; font-size: var(--f-xs); }
@@ -358,6 +358,6 @@
 }
 @media (max-width: 899px) {
   .jobs-cols { grid-template-columns: minmax(0, 1fr); }
-  .jobs-list { border-right: none; border-bottom: 1px solid var(--line); max-height: 240px; }
+  .jobs-list { border-right: none; border-bottom: 1px solid var(--color-line); max-height: 240px; }
   .jobs-stats { gap: var(--s4); }
 }

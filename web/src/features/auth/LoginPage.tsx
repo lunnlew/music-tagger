@@ -44,7 +44,7 @@ export function LoginPage() {
           <svg
             viewBox="0 0 24 24"
             fill="none"
-            stroke="var(--primary)"
+            stroke="var(--color-primary)"
             strokeWidth={1.8}
             strokeLinecap="round"
             strokeLinejoin="round"
@@ -57,7 +57,7 @@ export function LoginPage() {
           <span
             style={{
               fontSize: "var(--t-xs)",
-              color: "var(--muted)",
+              color: "var(--color-text-muted)",
               letterSpacing: ".06em",
             }}
           >
@@ -119,7 +119,7 @@ export function LoginPage() {
           <span
             style={{
               fontSize: "var(--t-xs)",
-              color: "var(--muted)",
+              color: "var(--color-text-muted)",
               display: "flex",
               alignItems: "center",
               gap: 6,

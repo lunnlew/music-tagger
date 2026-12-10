@@ -1,0 +1,182 @@
+{
+  "$description": "宣纸 · 赭石（锚点：赭石 #862617）。语义角色 → 值；深色按同色相另派生，不是反色。",
+  "$type": "color",
+  "color": {
+    "bg": {
+      "light": {
+        "$value": "#F2ECDE"
+      },
+      "dark": {
+        "$value": "#100C0A"
+      }
+    },
+    "surface": {
+      "light": {
+        "$value": "#FAF6EB"
+      },
+      "dark": {
+        "$value": "#251915"
+      }
+    },
+    "surface-raised": {
+      "light": {
+        "$value": "#FFFCF4"
+      },
+      "dark": {
+        "$value": "#2D1E1A"
+      }
+    },
+    "surface-sunken": {
+      "light": {
+        "$value": "#E8E1D0"
+      },
+      "dark": {
+        "$value": "#140F0C"
+      }
+    },
+    "field": {
+      "light": {
+        "$value": "#FFFCF4"
+      },
+      "dark": {
+        "$value": "#201613"
+      }
+    },
+    "line": {
+      "light": {
+        "$value": "#DED5C0"
+      },
+      "dark": {
+        "$value": "#4E322C"
+      }
+    },
+    "line-strong": {
+      "light": {
+        "$value": "#C9BEA4"
+      },
+      "dark": {
+        "$value": "#67413A"
+      }
+    },
+    "text": {
+      "light": {
+        "$value": "#1D1A15"
+      },
+      "dark": {
+        "$value": "#CBD5D0"
+      }
+    },
+    "text-muted": {
+      "light": {
+        "$value": "#5C5548"
+      },
+      "dark": {
+        "$value": "#A0B0AA"
+      }
+    },
+    "text-soft": {
+      "light": {
+        "$value": "#6A6254"
+      },
+      "dark": {
+        "$value": "#8C9C96"
+      }
+    },
+    "text-inverse": {
+      "light": {
+        "$value": "#FAF6EB"
+      },
+      "dark": {
+        "$value": "#131210"
+      }
+    },
+    "primary": {
+      "light": {
+        "$value": "#862617"
+      },
+      "dark": {
+        "$value": "#DE8A7C"
+      }
+    },
+    "primary-hover": {
+      "light": {
+        "$value": "#792215"
+      },
+      "dark": {
+        "$value": "#D77160"
+      }
+    },
+    "primary-active": {
+      "light": {
+        "$value": "#6B1E12"
+      },
+      "dark": {
+        "$value": "#D05945"
+      }
+    },
+    "on-primary": {
+      "light": {
+        "$value": "#FFFFFF"
+      },
+      "dark": {
+        "$value": "#131210"
+      }
+    },
+    "primary-tint": {
+      "light": {
+        "$value": "#DECEBE"
+      },
+      "dark": {
+        "$value": "#2F211D"
+      }
+    },
+    "on-primary-tint": {
+      "light": {
+        "$value": "#862617"
+      },
+      "dark": {
+        "$value": "#DE8A7C"
+      }
+    },
+    "success": {
+      "light": {
+        "$value": "#1A7F37"
+      },
+      "dark": {
+        "$value": "#3FB950"
+      }
+    },
+    "warning": {
+      "light": {
+        "$value": "#9A6700"
+      },
+      "dark": {
+        "$value": "#D29922"
+      }
+    },
+    "danger": {
+      "light": {
+        "$value": "#CF222E"
+      },
+      "dark": {
+        "$value": "#F85149"
+      }
+    },
+    "focus-ring": {
+      "light": {
+        "$value": "#862617"
+      },
+      "dark": {
+        "$value": "#DE8A7C"
+      }
+    },
+    "overlay": {
+      "light": {
+        "$value": "rgb(23 32 28 / 0.45)"
+      },
+      "dark": {
+        "$value": "rgb(0 0 0 / 0.62)"
+      }
+    }
+  }
+}

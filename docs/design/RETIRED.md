@@ -39,3 +39,25 @@
 实现时做成了**曲库内的原地筛选**（侧栏「智能列表」）与锁抽屉，没有独立页面。
 之前这三条路由落到占位页，任务中心、回收区、匹配页里指向它们的链接是死路；
 现在改成重定向到 `/library?smart=suggested|locked|duplicate`。
+
+---
+
+## 第二次退役（2026-12-10）：配色与组件稿让位给令牌
+
+`design/`、`design-demos/`、`design/music-shelf-ui/`、`design/redesign/` 里的配色、圆角、阴影、间距
+**不再是实现基准**。
+
+原因：这些稿子共用一套**手写色值**（旧 `tokens.css` 285 行、101 个变量），加一套主题只能整块复制；
+实现已改成 **DTCG 令牌 + 生成产物**（`design-tokens/` → `web/src/styles/tokens.generated.css`）。
+
+### 现在以什么为准
+
+| 维度 | 真源 |
+|---|---|
+| 色值 / 主题 / 明暗 | `design-tokens/tokens/themes/*.json`（6 套 × 昼夜） |
+| 状态表达（选中/悬停/按下/聚焦） | `web/src/styles/design-system.css` |
+| 布局尺寸 / 字号 / 间距 | `web/src/styles/tokens.css` + `docs/design/ui-system.md` |
+| 结构与交互约定 | `docs/05-ui.md` |
+
+历史稿仍可翻版式与配色的**来处**，但改界面时先读 `docs/design/ui-system.md`；
+不要照着旧稿把已经修掉的问题做回去（行高 28、整块高亮、状态四色、框套框）。

@@ -1,0 +1,12 @@
+{
+  "$description": "主题清单与默认值。构建器按 order 排序，第一个即默认主题（挂在 :root 上）。",
+  "defaultTheme": "yuebai",
+  "order": [
+    "yuebai",
+    "xuanzhi",
+    "primer",
+    "yanzhi",
+    "zhuqing",
+    "material"
+  ]
+}

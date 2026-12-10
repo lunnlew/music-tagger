@@ -76,7 +76,7 @@ export function SettingsAutomationPage() {
   return (
     <SettingsShell
       active="automation"
-      rightExtra={<span className="hide-mobile" style={{ fontSize: "var(--t-xs)", color: "var(--muted)" }}>{t("改动立即生效")}</span>}
+      rightExtra={<span className="hide-mobile" style={{ fontSize: "var(--t-xs)", color: "var(--color-text-muted)" }}>{t("改动立即生效")}</span>}
     >
       <div className="form-section">
         <h2>{t("自动化级别", lang)}</h2>
@@ -245,7 +245,7 @@ export function SettingsAutomationPage() {
                   ? t("观察期")
                   : t("正常")}
             </span>
-            <span style={{ fontSize: "var(--t-xs)", color: "var(--muted)" }}>
+            <span style={{ fontSize: "var(--t-xs)", color: "var(--color-text-muted)" }}>
               {st.data?.samples
                 ? t("已抽检 {n} 条，正确 {c} 条", { n: st.data.samples, c: st.data.correct })
                 : t("还没有抽检样本")}

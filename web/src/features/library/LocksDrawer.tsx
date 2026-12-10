@@ -175,7 +175,7 @@ export function LocksDrawer({
               gap: 6,
               padding: "0 6px 4px",
               fontSize: "var(--f-xs)",
-              color: "var(--muted)",
+              color: "var(--color-text-muted)",
             }}
           >
             <span>{t("谁持有", lang)}</span>
@@ -197,14 +197,14 @@ export function LocksDrawer({
                     alignItems: "center",
                     gap: 6,
                     padding: "6px 6px",
-                    borderBottom: "1px dashed var(--line)",
+                    borderBottom: "1px dashed var(--color-line)",
                     fontSize: "var(--f-xs)",
                   }}
                 >
-                  <span className="badge" title={l.kind} style={{ color: "var(--muted)" }}>
+                  <span className="badge" title={l.kind} style={{ color: "var(--color-text-muted)" }}>
                     {kindLabel(l.kind, (k) => t(k, lang))}
                   </span>
-                  <span className="badge" title={l.effect} style={{ color: "var(--muted)" }}>
+                  <span className="badge" title={l.effect} style={{ color: "var(--color-text-muted)" }}>
                     {effectLabel(l.effect, (k) => t(k, lang))}
                   </span>
                   <button
@@ -237,7 +237,7 @@ export function LocksDrawer({
                   <span
                     className="num"
                     data-testid={`lock-acquired-${l.id}`}
-                    style={{ color: "var(--muted)" }}
+                    style={{ color: "var(--color-text-muted)" }}
                     title={`${t("到期", lang)}：${formatExpiresAt(l.expires_at, (k) => t(k, lang))}`}
                   >
                     {formatAcquiredAt(l.acquired_at)}

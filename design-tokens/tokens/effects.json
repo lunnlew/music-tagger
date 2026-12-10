@@ -1,0 +1,45 @@
+{
+  "$description": "非颜色令牌：高度 / 圆角 / 动效 / 材质。高度只允许 4 档（对齐 Material 3 的少级数原则）。",
+  "radius": {
+    "$type": "dimension",
+    "none": { "$value": "0" },
+    "sm": { "$value": "8px" },
+    "md": { "$value": "12px" },
+    "lg": { "$value": "16px" },
+    "full": { "$value": "999px" }
+  },
+  "elevation": {
+    "$type": "shadow",
+    "0": { "light": { "$value": "none" }, "dark": { "$value": "none" } },
+    "1": {
+      "light": { "$value": "0 1px 2px rgb(23 32 28 / 0.05)" },
+      "dark": { "$value": "0 1px 2px rgb(0 0 0 / 0.30)" }
+    },
+    "2": {
+      "light": { "$value": "0 2px 4px rgb(23 32 28 / 0.05), 0 8px 20px rgb(23 32 28 / 0.06)" },
+      "dark": { "$value": "0 2px 6px rgb(0 0 0 / 0.35), 0 10px 24px rgb(0 0 0 / 0.28)" }
+    },
+    "3": {
+      "light": { "$value": "0 4px 8px rgb(23 32 28 / 0.05), 0 16px 40px rgb(23 32 28 / 0.12)" },
+      "dark": { "$value": "0 16px 40px rgb(0 0 0 / 0.50)" }
+    }
+  },
+  "motion": {
+    "$type": "duration",
+    "fast": { "$value": "120ms" },
+    "base": { "$value": "180ms" },
+    "slow": { "$value": "280ms" }
+  },
+  "easing": {
+    "$type": "cubicBezier",
+    "standard": { "$value": [0.2, 0.8, 0.2, 1] }
+  },
+  "material": {
+    "$type": "other",
+    "glass": {
+      "light": { "$value": "rgb(255 255 255 / 0.72)" },
+      "dark": { "$value": "rgb(20 28 25 / 0.72)" }
+    },
+    "blur": { "$value": "blur(18px) saturate(1.4)" }
+  }
+}

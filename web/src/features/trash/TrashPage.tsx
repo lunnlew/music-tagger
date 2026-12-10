@@ -235,17 +235,17 @@ export function TrashPage() {
               <div className="teach">
                 <div className="shell-empty" data-testid="trash-empty">
                   <svg className="teachico" viewBox="0 0 120 120" width="120" height="120" fill="none">
-                    <circle cx="60" cy="60" r="46" fill="var(--surface-2)" stroke="var(--line)" strokeWidth="2" />
-                    <g stroke="var(--line-strong)" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round">
+                    <circle cx="60" cy="60" r="46" fill="var(--color-surface-2)" stroke="var(--color-line)" strokeWidth="2" />
+                    <g stroke="var(--color-line-strong)" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round">
                       <path d="M46 46h28l-2.6 37a8 8 0 0 1-8 7.4h-6.8a8 8 0 0 1-8-7.4L46 46Z" />
                       <path d="M41 46h38" />
                       <path d="M54 46v-5a5 5 0 0 1 5-5h2a5 5 0 0 1 5 5v5" />
                       <path d="M54 60v18M66 60v18" />
                     </g>
                     <g className="acc">
-                      <circle cx="86" cy="84" r="18" fill="var(--surface)" stroke="var(--primary)" strokeWidth="2.5" />
-                      <path d="M95 84a9 9 0 1 1-3.6-7.2" fill="none" stroke="var(--primary)" strokeWidth="2.4" strokeLinecap="round" />
-                      <path d="M91.6 71.2 93.4 77.6 87 76.2Z" fill="var(--primary)" />
+                      <circle cx="86" cy="84" r="18" fill="var(--color-surface)" stroke="var(--color-primary)" strokeWidth="2.5" />
+                      <path d="M95 84a9 9 0 1 1-3.6-7.2" fill="none" stroke="var(--color-primary)" strokeWidth="2.4" strokeLinecap="round" />
+                      <path d="M91.6 71.2 93.4 77.6 87 76.2Z" fill="var(--color-primary)" />
                     </g>
                   </svg>
                   <div className="t">{t("回收区是空的", lang)}</div>

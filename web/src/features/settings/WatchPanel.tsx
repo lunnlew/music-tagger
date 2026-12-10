@@ -83,7 +83,7 @@ export function WatchPanel() {
                 alignItems: "center",
                 gap: 8,
                 padding: "6px 0",
-                borderBottom: "1px dashed var(--line)",
+                borderBottom: "1px dashed var(--color-line)",
               }}
             >
               <span

@@ -439,7 +439,7 @@ export function JobsPage() {
                               : cls === "paused"
                                 ? { background: "var(--warning)" }
                                 : cls === "running"
-                                  ? { background: "var(--primary)" }
+                                  ? { background: "var(--color-primary)" }
                                   : undefined
                           }
                         />
@@ -554,7 +554,7 @@ export function JobsPage() {
                 {tab === "miss" && (
                   sel.error ? (
                     <div style={{ padding: "var(--s4)" }}>
-                      <div className="warnbar dangerbar" style={{ borderRadius: "var(--r-md)" }}>
+                      <div className="warnbar dangerbar" style={{ borderRadius: "var(--radius-md)" }}>
                         <b>{t("任务失败的原因")}</b>
                       </div>
                       <div className="jobs-log">{sel.error}</div>

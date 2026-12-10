@@ -9,27 +9,27 @@
    以前 app.css / shell.css / components.css 各有一份 .btn，互相覆盖，
    同一个按钮在不同页面长得不一样 —— 现在只有这一份定义。 */
 .btn {
-  color: var(--text);
+  color: var(--color-text);
   height: 32px;
   padding: 0 12px;
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  border-radius: var(--r-sm);
-  border: 1px solid var(--line-strong);
-  background: var(--surface);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-line-strong);
+  background: var(--color-surface);
   font-size: var(--f-sm);
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
   flex: none;
-  transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease),
-    box-shadow var(--dur) var(--ease), transform var(--dur) var(--ease);
+  transition: background var(--duration-base) var(--ease-standard), border-color var(--duration-base) var(--ease-standard),
+    box-shadow var(--duration-base) var(--ease-standard), transform var(--duration-base) var(--ease-standard);
 }
-.btn:hover:not([disabled]) { background: var(--surface-2); }
+.btn:hover:not([disabled]) { background: var(--color-surface-2); }
 .btn svg { width: 15px; height: 15px; flex: none; }
 .btn:focus-visible {
-  outline: 2px solid var(--primary);
+  outline: 2px solid var(--color-primary);
   outline-offset: 2px;
 }
 .btn:active { transform: translateY(0.5px); }
@@ -37,33 +37,33 @@
  * 不再保留橙/红实心（那会让人以为还能点），统一降为面底 + 弱化文字。 */
 .btn[disabled],
 .btn[disabled]:hover {
-  background: var(--surface-2);
-  color: var(--muted);
-  border-color: var(--line);
+  background: var(--color-surface-2);
+  color: var(--color-text-muted);
+  border-color: var(--color-line);
   box-shadow: none;
   opacity: 0.55;
   cursor: not-allowed;
   transform: none;
 }
 .btn-ghost {
-  color: var(--text);
+  color: var(--color-text);
   background: var(--glass);
   border-color: var(--glass-border);
-  box-shadow: var(--shadow-sm);
+  box-shadow: var(--elevation-1);
 }
 .btn-ghost:hover:not([disabled]) { background: var(--glass-strong); }
 .btn-primary {
-  background: var(--primary);
-  color: var(--text-on-primary);
+  background: var(--color-primary);
+  color: var(--color-on-primary);
   box-shadow: var(--shadow-primary);
 }
-.btn-primary:hover:not([disabled]) { background: var(--primary-hover); }
+.btn-primary:hover:not([disabled]) { background: var(--color-primary-hover); }
 .btn-subtle {
-  color: var(--muted);
+  color: var(--color-text-muted);
   background: transparent;
   border-color: transparent;
 }
-.btn-subtle:hover:not([disabled]) { background: var(--hover); color: var(--text); }
+.btn-subtle:hover:not([disabled]) { background: var(--hover); color: var(--color-text); }
 .btn-danger {
   background: var(--danger);
   color: var(--text-on-danger);
@@ -79,16 +79,16 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: var(--r-full);
+  border-radius: var(--radius-full);
   border: 0;
   background: transparent;
-  color: var(--muted);
+  color: var(--color-text-muted);
   cursor: pointer;
   position: relative;
-  transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
+  transition: background var(--duration-base) var(--ease-standard), color var(--duration-base) var(--ease-standard);
 }
-.icon-btn:hover { background: var(--hover); color: var(--text); }
-.icon-btn:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+.icon-btn:hover { background: var(--hover); color: var(--color-text); }
+.icon-btn:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 1px; }
 .icon-btn svg { width: 17px; height: 17px; }
 .icon-btn .bdg {
   position: absolute;
@@ -97,14 +97,14 @@
   min-width: 16px;
   height: 16px;
   padding: 0 4px;
-  border-radius: var(--r-full);
-  background: var(--primary);
-  color: var(--text-on-primary);
+  border-radius: var(--radius-full);
+  background: var(--color-primary);
+  color: var(--color-on-primary);
   font-size: var(--f-2xs);
   font-weight: 700;
   display: grid;
   place-items: center;
-  border: 1.5px solid var(--surface-solid);
+  border: 1.5px solid var(--color-surface-raised);
 }
 
 /* ============ 2. 输入框 ============ */
@@ -123,15 +123,15 @@ select,
 .dlg-input {
   font: inherit;
   font-size: var(--f-sm);
-  color: var(--text);
-  background: var(--field);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--r-sm);
+  color: var(--color-text);
+  background: var(--color-field);
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-sm);
   padding: 0 var(--s2);
   height: 32px;
   width: 100%;
-  transition: border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease),
-    background var(--dur) var(--ease);
+  transition: border-color var(--duration-base) var(--ease-standard), box-shadow var(--duration-base) var(--ease-standard),
+    background var(--duration-base) var(--ease-standard);
 }
 textarea {
   height: auto;
@@ -141,7 +141,7 @@ textarea {
   resize: vertical;
 }
 input::placeholder,
-textarea::placeholder { color: var(--placeholder); }
+textarea::placeholder { color: var(--color-text-muted); }
 input:not([type]):hover:not([disabled]),
 input[type="text"]:hover:not([disabled]),
 input[type="search"]:hover:not([disabled]),
@@ -157,13 +157,13 @@ input[type="password"]:focus,
 textarea:focus,
 select:focus {
   outline: none;
-  border-color: var(--primary);
-  box-shadow: 0 0 0 3px var(--primary-soft);
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px var(--color-primary-tint);
 }
 input[disabled],
 textarea[disabled],
 select[disabled] {
-  background: var(--surface-2);
+  background: var(--color-surface-2);
   color: var(--none-ink);
   cursor: not-allowed;
 }
@@ -196,15 +196,15 @@ select {
   padding: 0 10px;
   background: var(--glass);
   border: 1px solid var(--glass-border);
-  border-radius: var(--r-md);
-  box-shadow: var(--shadow-sm);
-  transition: border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
+  border-radius: var(--radius-md);
+  box-shadow: var(--elevation-1);
+  transition: border-color var(--duration-base) var(--ease-standard), box-shadow var(--duration-base) var(--ease-standard);
 }
 .search-box:focus-within {
-  border-color: var(--primary);
-  box-shadow: 0 0 0 3px var(--primary-soft);
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px var(--color-primary-tint);
 }
-.search-box svg { width: 15px; height: 15px; color: var(--muted); flex: none; }
+.search-box svg { width: 15px; height: 15px; color: var(--color-text-muted); flex: none; }
 .search-box input {
   flex: 1;
   min-width: 0;
@@ -217,11 +217,11 @@ select {
 }
 .search-box .kbd {
   font-size: var(--f-2xs);
-  color: var(--muted);
-  border: 1px solid var(--line);
+  color: var(--color-text-muted);
+  border: 1px solid var(--color-line);
   border-radius: 5px;
   padding: 1px 5px;
-  background: var(--surface-solid);
+  background: var(--color-surface-raised);
   flex: none;
 }
 
@@ -251,16 +251,16 @@ input[type="radio"]::before {
   height: 18px;
   background: var(--checkbox-bg);
   border: 1.5px solid var(--checkbox-border);
-  transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease);
+  transition: background var(--duration-base) var(--ease-standard), border-color var(--duration-base) var(--ease-standard);
 }
 input[type="checkbox"]::before { border-radius: 5px; }
 input[type="radio"]::before { border-radius: 50%; }
 input[type="checkbox"]:hover:not([disabled])::before,
-input[type="radio"]:hover:not([disabled])::before { border-color: var(--primary); }
+input[type="radio"]:hover:not([disabled])::before { border-color: var(--color-primary); }
 input[type="checkbox"]:checked::before,
 input[type="radio"]:checked::before {
-  background: var(--primary);
-  border-color: var(--primary);
+  background: var(--color-primary);
+  border-color: var(--color-primary);
 }
 input[type="checkbox"]:checked::after {
   content: "";
@@ -289,10 +289,10 @@ input[type="checkbox"][disabled],
 input[type="radio"][disabled] { cursor: not-allowed; }
 input[type="checkbox"][disabled]::before,
 input[type="radio"][disabled]::before {
-  background: var(--surface-3);
-  border-color: var(--line);
+  background: var(--color-surface-3);
+  border-color: var(--color-line);
 }
-input:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+input:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
 
 /* ============ 4. 开关 ============ */
 /* 开关：按钮盒子 40×24（够最小点击尺寸），视觉轨道仍是 38×21 —— 轨道画在 ::before。
@@ -306,7 +306,7 @@ input:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
   position: relative;
   cursor: pointer;
   flex: none;
-  transition: opacity var(--dur) var(--ease);
+  transition: opacity var(--duration-base) var(--ease-standard);
 }
 .switch::before {
   content: "";
@@ -315,9 +315,9 @@ input:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
   top: 1.5px;
   width: 38px;
   height: 21px;
-  border-radius: var(--r-full);
-  background: var(--line-strong);
-  transition: background var(--dur) var(--ease);
+  border-radius: var(--radius-full);
+  background: var(--color-line-strong);
+  transition: background var(--duration-base) var(--ease-standard);
 }
 .switch::after {
   content: "";
@@ -329,12 +329,12 @@ input:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
   border-radius: 50%;
   background: #fff;
   box-shadow: 0 1px 3px rgba(16, 21, 28, 0.2);
-  transition: left var(--dur) var(--ease);
+  transition: left var(--duration-base) var(--ease-standard);
 }
-.switch.on::before { background: var(--primary); }
+.switch.on::before { background: var(--color-primary); }
 .switch.on::after { left: 21.5px; }
 .switch[disabled] { opacity: 0.45; cursor: not-allowed; }
-.switch:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.switch:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
 
 
 /* ============ 5. 滑块（原生 appearance 的重灾区） ============ */
@@ -349,19 +349,19 @@ input[type="range"] {
 }
 input[type="range"]::-webkit-slider-runnable-track {
   height: 5px;
-  border-radius: var(--r-full);
+  border-radius: var(--radius-full);
   background: linear-gradient(
     to right,
-    var(--primary) 0 var(--fill, 50%),
+    var(--color-primary) 0 var(--fill, 50%),
     var(--track) var(--fill, 50%) 100%
   );
 }
 input[type="range"]::-moz-range-track {
   height: 5px;
-  border-radius: var(--r-full);
+  border-radius: var(--radius-full);
   background: linear-gradient(
     to right,
-    var(--primary) 0 var(--fill, 50%),
+    var(--color-primary) 0 var(--fill, 50%),
     var(--track) var(--fill, 50%) 100%
   );
 }
@@ -372,23 +372,23 @@ input[type="range"]::-webkit-slider-thumb {
   margin-top: 2px;
   border-radius: 50%;
   background: #fff;
-  border: 2px solid var(--primary);
+  border: 2px solid var(--color-primary);
   box-shadow: 0 1px 4px rgba(16, 21, 28, 0.22);
-  transition: transform var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
+  transition: transform var(--duration-base) var(--ease-standard), box-shadow var(--duration-base) var(--ease-standard);
 }
 input[type="range"]::-moz-range-thumb {
   width: 15px;
   height: 15px;
   border-radius: 50%;
   background: #fff;
-  border: 2px solid var(--primary);
+  border: 2px solid var(--color-primary);
   box-shadow: 0 1px 4px rgba(16, 21, 28, 0.22);
 }
 input[type="range"]:hover::-webkit-slider-thumb {
   transform: scale(1.12);
 }
 input[type="range"]:focus-visible::-webkit-slider-thumb {
-  box-shadow: 0 0 0 4px var(--primary-soft);
+  box-shadow: 0 0 0 4px var(--color-primary-tint);
 }
 input[type="range"]:focus-visible { outline: none; }
 input[type="range"][disabled] { cursor: not-allowed; opacity: 0.5; }
@@ -402,7 +402,7 @@ input[type="range"][disabled] { cursor: not-allowed; opacity: 0.5; }
 .range-row .rv-val {
   font-family: var(--font-num);
   font-size: var(--f-xs);
-  color: var(--muted);
+  color: var(--color-text-muted);
   min-width: 44px;
   text-align: right;
   flex: none;
@@ -411,17 +411,17 @@ input[type="range"][disabled] { cursor: not-allowed; opacity: 0.5; }
   display: flex;
   justify-content: space-between;
   font-size: var(--f-2xs);
-  color: var(--muted);
+  color: var(--color-text-muted);
   margin-top: 2px;
 }
 
 /* ============ 6. 分段控件 ============ */
 .seg {
   display: inline-flex;
-  border: 1px solid var(--line);
-  border-radius: var(--r-sm);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-sm);
   overflow: hidden;
-  background: var(--surface-2);
+  background: var(--color-surface-2);
 }
 .seg > button,
 .seg > span {
@@ -430,22 +430,22 @@ input[type="range"][disabled] { cursor: not-allowed; opacity: 0.5; }
   background: transparent;
   font: inherit;
   font-size: var(--f-xs);
-  color: var(--muted);
+  color: var(--color-text-muted);
   padding: 5px 11px;
   cursor: pointer;
   white-space: nowrap;
-  transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
+  transition: background var(--duration-base) var(--ease-standard), color var(--duration-base) var(--ease-standard);
 }
 .seg > button + button,
-.seg > span + span { border-left: 1px solid var(--line); }
+.seg > span + span { border-left: 1px solid var(--color-line); }
 .seg > button:hover:not(.on),
-.seg > span:hover:not(.on) { background: var(--hover); color: var(--text); }
+.seg > span:hover:not(.on) { background: var(--hover); color: var(--color-text); }
 .seg > button.on,
 .seg > span.on {
-  background: var(--surface-solid);
-  color: var(--text);
+  background: var(--color-surface-raised);
+  color: var(--color-text);
   font-weight: 600;
-  box-shadow: var(--shadow-sm);
+  box-shadow: var(--elevation-1);
 }
 
 /* ============ 7. 标签与徽章 ============ */
@@ -455,7 +455,7 @@ input[type="range"][disabled] { cursor: not-allowed; opacity: 0.5; }
   gap: 5px;
   height: 20px;
   padding: 0 8px;
-  border-radius: var(--r-full);
+  border-radius: var(--radius-full);
   font-size: var(--f-2xs);
   font-weight: 600;
   white-space: nowrap;
@@ -490,7 +490,7 @@ input[type="range"][disabled] { cursor: not-allowed; opacity: 0.5; }
 .pbar {
   width: 96px;
   height: 4px;
-  border-radius: var(--r-full);
+  border-radius: var(--radius-full);
   background: var(--track);
   overflow: hidden;
   display: inline-block;
@@ -498,8 +498,8 @@ input[type="range"][disabled] { cursor: not-allowed; opacity: 0.5; }
 .pbar i {
   display: block;
   height: 100%;
-  background: var(--primary);
-  border-radius: var(--r-full);
+  background: var(--color-primary);
+  border-radius: var(--radius-full);
 }
 .pbar.teal i { background: var(--accent); }
 .pbar.amber i { background: var(--warning); }
@@ -514,7 +514,7 @@ input[type="range"][disabled] { cursor: not-allowed; opacity: 0.5; }
   background: var(--warning-soft);
   color: var(--warning-ink);
   font-size: var(--f-xs);
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--color-line);
 }
 .warnbar svg { width: 15px; height: 15px; flex: none; }
 .warnbar a { color: var(--warning-ink); font-weight: 600; text-decoration: underline; }
@@ -523,37 +523,37 @@ input[type="range"][disabled] { cursor: not-allowed; opacity: 0.5; }
 .vtab {
   height: 28px;
   padding: 0 12px;
-  border-radius: var(--r-full);
+  border-radius: var(--radius-full);
   border: 1px solid transparent;
   background: transparent;
   font: inherit;
   font-size: var(--f-sm);
-  color: var(--muted);
+  color: var(--color-text-muted);
   display: inline-flex;
   align-items: center;
   gap: 6px;
   cursor: pointer;
   white-space: nowrap;
   text-decoration: none;
-  transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
+  transition: background var(--duration-base) var(--ease-standard), color var(--duration-base) var(--ease-standard);
 }
-.vtab:hover { background: var(--hover); color: var(--text); }
+.vtab:hover { background: var(--hover); color: var(--color-text); }
 /* 选中态用主色浅底而不是白底：白底在白面板上（任务页、设置页 tabs）
    完全看不出选中，而主色浅底在任何容器底色上都成立。 */
 .vtab.on {
-  background: var(--primary-soft);
+  background: var(--color-primary-tint);
   border-color: transparent;
-  color: var(--primary-deep);
+  color: var(--color-primary-active);
   font-weight: 600;
   box-shadow: none;
 }
-.vtab.on .n { color: var(--primary-deep); }
+.vtab.on .n { color: var(--color-primary-active); }
 .vtab .n {
   font-family: var(--font-num);
   font-size: var(--f-2xs);
-  color: var(--muted);
+  color: var(--color-text-muted);
 }
-.vtab.on .n { color: var(--primary-deep); }
+.vtab.on .n { color: var(--color-primary-active); }
 
 /* ============ 11. 空态 ============ */
 /* 空态：必须用 flex 居中，不能用 grid ——
@@ -571,7 +571,7 @@ input[type="range"][disabled] { cursor: not-allowed; opacity: 0.5; }
 }
 .shell-empty > * { margin: 0; }
 .shell-empty .t { font-size: var(--f-lg); font-weight: 600; margin-bottom: var(--s2); }
-.shell-empty .d { font-size: var(--f-sm); color: var(--muted); max-width: 42ch; line-height: 1.7; }
+.shell-empty .d { font-size: var(--f-sm); color: var(--color-text-muted); max-width: 42ch; line-height: 1.7; }
 
 /* 失败态（#495）：容器沿用空态，标题改用危险色 ——
    「没取到数据」和「确实没有数据」必须是两种视觉，否则用户读到的结论一样。 */
@@ -592,32 +592,32 @@ input[type="range"][disabled] { cursor: not-allowed; opacity: 0.5; }
   font-weight: 500;
   height: 26px;
   padding: 0 10px;
-  border-radius: var(--r-sm);
-  border: 1px solid var(--line-strong);
-  background: var(--surface);
-  color: var(--text);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-line-strong);
+  background: var(--color-surface);
+  color: var(--color-text);
   cursor: pointer;
   white-space: nowrap;
   flex: none;
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease);
+  transition: background var(--duration-base) var(--ease-standard), border-color var(--duration-base) var(--ease-standard);
 }
-.mini:hover { background: var(--surface-2); }
+.mini:hover { background: var(--color-surface-2); }
 .mini.ok {
-  background: var(--primary);
-  border-color: var(--primary);
-  color: var(--text-on-primary);
+  background: var(--color-primary);
+  border-color: var(--color-primary);
+  color: var(--color-on-primary);
   font-weight: 600;
 }
-.mini.ok:hover { background: var(--primary-hover); }
-.mini.skip { color: var(--muted); }
+.mini.ok:hover { background: var(--color-primary-hover); }
+.mini.skip { color: var(--color-text-muted); }
 .mini[disabled] { opacity: 0.45; cursor: not-allowed; }
 
 /* ============ 13. 焦点可见性（键盘可达） ============ */
 :focus-visible {
-  outline: 2px solid var(--primary);
+  outline: 2px solid var(--color-primary);
   outline-offset: 2px;
 }
 
@@ -636,13 +636,13 @@ input[type="range"][disabled] { cursor: not-allowed; opacity: 0.5; }
 .menu-summary svg {
   width: 12px;
   height: 12px;
-  transition: transform var(--dur) var(--ease);
+  transition: transform var(--duration-base) var(--ease-standard);
 }
 .menu[open] .menu-summary {
-  background: var(--surface-solid);
-  border-color: var(--line);
-  color: var(--text);
-  box-shadow: var(--shadow-sm);
+  background: var(--color-surface-raised);
+  border-color: var(--color-line);
+  color: var(--color-text);
+  box-shadow: var(--elevation-1);
 }
 .menu[open] .menu-summary svg { transform: rotate(180deg); }
 .menu-panel {
@@ -652,10 +652,10 @@ input[type="range"][disabled] { cursor: not-allowed; opacity: 0.5; }
   z-index: 30;
   min-width: 208px;
   padding: 6px;
-  background: var(--surface-solid);
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
-  box-shadow: var(--shadow);
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-md);
+  box-shadow: var(--elevation-2);
 }
 .menu-right .menu-panel { left: auto; right: 0; }
 .menu-item {
@@ -665,9 +665,9 @@ input[type="range"][disabled] { cursor: not-allowed; opacity: 0.5; }
   width: 100%;
   padding: 7px 9px;
   border: 0;
-  border-radius: var(--r-sm);
+  border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--text);
+  color: var(--color-text);
   font: inherit;
   font-size: var(--f-sm);
   text-align: left;
@@ -675,10 +675,10 @@ input[type="range"][disabled] { cursor: not-allowed; opacity: 0.5; }
   white-space: nowrap;
 }
 .menu-item:hover { background: var(--hover); }
-.menu-item.on { color: var(--primary-deep); font-weight: 600; }
+.menu-item.on { color: var(--color-primary-active); font-weight: 600; }
 .mi-label { flex: 1; min-width: 0; }
-.mi-n { color: var(--muted); font-size: var(--f-2xs); }
-.mi-check { width: 13px; height: 13px; color: var(--primary); flex: none; }
+.mi-n { color: var(--color-text-muted); font-size: var(--f-2xs); }
+.mi-check { width: 13px; height: 13px; color: var(--color-primary); flex: none; }
 
 /* ============ 15. 模态遮罩 ============
    三个弹窗各用了不同类名（.dlg-backdrop / .cmdk-backdrop / .modal-backdrop），
@@ -772,9 +772,9 @@ input[type="range"][disabled] { cursor: not-allowed; opacity: 0.5; }
   height: 15px;
   margin-left: 5px;
   border-radius: 50%;
-  border: 1px solid var(--line-strong);
-  background: var(--surface);
-  color: var(--muted);
+  border: 1px solid var(--color-line-strong);
+  background: var(--color-surface);
+  color: var(--color-text-muted);
   font-size: var(--f-xs);
   font-weight: 700;
   line-height: 1;
@@ -782,12 +782,12 @@ input[type="range"][disabled] { cursor: not-allowed; opacity: 0.5; }
   position: relative;
   flex: none;
   vertical-align: middle;
-  transition: border-color var(--dur) var(--ease), color var(--dur) var(--ease);
+  transition: border-color var(--duration-base) var(--ease-standard), color var(--duration-base) var(--ease-standard);
 }
 .hint:hover,
 .hint:focus-visible {
-  border-color: var(--primary);
-  color: var(--primary);
+  border-color: var(--color-primary);
+  color: var(--color-primary);
   outline: none;
 }
 .hint-tip {
@@ -798,19 +798,19 @@ input[type="range"][disabled] { cursor: not-allowed; opacity: 0.5; }
   width: max-content;
   max-width: 260px;
   padding: 7px 10px;
-  background: var(--text);
-  color: var(--surface-solid);
+  background: var(--color-text);
+  color: var(--color-surface-raised);
   font-size: var(--f-2xs);
   font-weight: 500;
   line-height: 1.65;
   letter-spacing: 0;
   text-align: left;
   white-space: normal;
-  border-radius: var(--r-sm);
-  box-shadow: var(--shadow);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--elevation-2);
   opacity: 0;
   visibility: hidden;
-  transition: opacity var(--dur) var(--ease);
+  transition: opacity var(--duration-base) var(--ease-standard);
   z-index: 50;
   pointer-events: none;
 }
@@ -821,7 +821,7 @@ input[type="range"][disabled] { cursor: not-allowed; opacity: 0.5; }
   left: 10px;
   margin-left: 0;
   border: 4px solid transparent;
-  border-top-color: var(--text);
+  border-top-color: var(--color-text);
 }
 .hint:hover .hint-tip,
 .hint:focus-visible .hint-tip {
@@ -835,7 +835,7 @@ input[type="range"][disabled] { cursor: not-allowed; opacity: 0.5; }
   align-items: center;
   gap: var(--s2);
   font-size: var(--f-2xs);
-  color: var(--muted);
+  color: var(--color-text-muted);
   flex: none;
 }
 .set-meta-path {
@@ -850,10 +850,10 @@ input[type="range"][disabled] { cursor: not-allowed; opacity: 0.5; }
 .set-msg {
   padding: var(--s2) var(--s4);
   margin: 0;
-  background: var(--primary-soft);
-  color: var(--primary-deep);
+  background: var(--color-primary-tint);
+  color: var(--color-primary-active);
   font-size: var(--f-xs);
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--color-line);
 }
 
 /* ============ 19. 视觉精修 ============
@@ -865,23 +865,23 @@ input[type="range"][disabled] { cursor: not-allowed; opacity: 0.5; }
 .gap-card,
 .cand,
 .rv-row {
-  border-color: var(--line);
-  box-shadow: var(--shadow-sm);
+  border-color: var(--color-line);
+  box-shadow: var(--elevation-1);
 }
-.panel { background: var(--surface-solid); }
-main.panel.panel-solid { background: var(--surface-solid); }
+.panel { background: var(--color-surface-raised); }
+main.panel.panel-solid { background: var(--color-surface-raised); }
 
 /* 表格：表头压暗一档做层级，行 hover 用极淡主色，选中态加左侧色条 */
 .thead {
-  background: var(--surface-2);
-  color: var(--muted);
+  background: var(--color-surface-2);
+  color: var(--color-text-muted);
 }
-.trow { transition: background 120ms var(--ease); }
-.trow:hover { background: var(--surface-2); }
+.trow { transition: background 120ms var(--ease-standard); }
+.trow:hover { background: var(--color-surface-2); }
 .trow.on,
 .trow.sel {
-  background: var(--primary-soft);
-  box-shadow: inset 2px 0 0 var(--primary);
+  background: var(--color-primary-tint);
+  box-shadow: inset 2px 0 0 var(--color-primary);
 }
 
 /* 封面占位：从纯色方块改成有光照的渐变块 + 细描边 */
@@ -889,7 +889,7 @@ main.panel.panel-solid { background: var(--surface-solid); }
 .cover {
   background-image:
     radial-gradient(120% 80% at 20% 0%, rgba(255, 255, 255, 0.28), transparent 60%),
-    linear-gradient(145deg, var(--primary) 0%, var(--primary-deep) 100%);
+    linear-gradient(145deg, var(--color-primary) 0%, var(--color-primary-active) 100%);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25), 0 1px 3px rgba(23, 33, 48, 0.18);
 }
 
@@ -899,8 +899,8 @@ main.panel.panel-solid { background: var(--surface-solid); }
   letter-spacing: 0.1em;
 }
 .rail-item.on {
-  background: var(--primary-soft);
-  color: var(--primary-deep);
+  background: var(--color-primary-tint);
+  color: var(--color-primary-active);
 }
 
 /* 状态点：加一圈同色光晕，比纯圆点更「活」 */
@@ -920,13 +920,13 @@ main.panel.panel-solid { background: var(--surface-solid); }
 /* 右栏与表格同底色，用一条细线分隔 ——
    之前右栏是 --surface（比表格白底深一档），中间那道 padding 看起来像一条灰条。 */
 .drawer {
-  background: var(--surface-solid);
-  border-left: 1px solid var(--line);
+  background: var(--color-surface-raised);
+  border-left: 1px solid var(--color-line);
 }
 /* 左栏同理：实底 + 细线，不要靠色差硬切 */
 .rail {
-  background: var(--surface-solid);
-  border-right: 1px solid var(--line);
+  background: var(--color-surface-raised);
+  border-right: 1px solid var(--color-line);
 }
 
 /* ============ 20. 操作行与表格的呼吸感 ============

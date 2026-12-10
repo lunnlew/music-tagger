@@ -5,7 +5,7 @@ import { Switch, Hint } from "../../components/ui";
 import { t } from "../../i18n";
 import { getLang, setLang, type Lang } from "../../i18n";
 import { backupApi, systemApi } from "../../api/client";
-import { getDensity, getTheme, setDensity, setTheme, type Density, type ThemeMode } from "../../theme";
+import { getDensity, getSkin, getTheme, setDensity, setSkin, setTheme, SKINS, type Density, type Skin, type ThemeMode } from "../../theme";
 import { inTauri, invokeTauri, type UpdateInfo } from "../../lib/tauri";
 import { desktopOnlyState } from "../../api/client";
 
@@ -22,6 +22,7 @@ export function SettingsGeneralPage() {
 
   const [lang, setLangState] = useState<Lang>(() => getLang());
   const [theme, setThemeState] = useState<ThemeMode>(() => getTheme());
+  const [skin, setSkinState] = useState<Skin>(() => getSkin());
   const [density, setDensityState] = useState<Density>(() => getDensity());
   const [translation, setTranslation] = useState(() => readPref("mt.translation", "original"));
   const [channel, setChannel] = useState(() => readPref("mt.channel", "stable"));
@@ -42,6 +43,10 @@ export function SettingsGeneralPage() {
   const pickTheme = (t: ThemeMode) => {
     setTheme(t);
     setThemeState(t);
+  };
+  const pickSkin = (s: Skin) => {
+    setSkin(s);
+    setSkinState(s);
   };
   const pickDensity = (d: Density) => {
     setDensity(d);
@@ -65,6 +70,9 @@ export function SettingsGeneralPage() {
     const onStorage = (e: StorageEvent) => {
       if (e.key === "mt.theme" || e.key === null) {
         setThemeState(getTheme());
+      }
+      if (e.key === "mt.skin" || e.key === null) {
+        setSkinState(getSkin());
       }
     };
     window.addEventListener("storage", onStorage);
@@ -100,6 +108,29 @@ export function SettingsGeneralPage() {
               <button data-testid="settings-theme-dark" className={theme === "dark" ? "on" : ""} onClick={() => pickTheme("dark")}>{t("深色")}</button>
               <button data-testid="settings-theme-system" className={theme === "system" ? "on" : ""} onClick={() => pickTheme("system")}>{t("跟随系统")}</button>
             </span>
+          </div>
+        </div>
+        <div className="row">
+          <span className="label">
+            {t("配色方案", lang)}
+            <Hint text={t("只换色相，不改变明暗；深色模式会按同一色相重新派生。")} />
+          </span>
+          <div className="ctl">
+            <div className="skin-grid" data-testid="settings-skins">
+              {SKINS.map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  data-testid={`settings-skin-${s.id}`}
+                  className={`skin-chip${skin === s.id ? " on" : ""}`}
+                  onClick={() => pickSkin(s.id)}
+                  aria-pressed={skin === s.id}
+                >
+                  <i style={{ background: s.swatch }} />
+                  <span>{t(s.label, lang)}</span>
+                </button>
+              ))}
+            </div>
           </div>
         </div>
         <div className="row">
@@ -198,7 +229,7 @@ export function SettingsGeneralPage() {
         </div>
         <div className="row">
           <span className="label">{t("检查更新", lang)}</span>
-          <div className="ctl"><span style={{ fontSize: "var(--t-xs)", color: "var(--muted)" }}>{t("网页版只显示当前版本；桌面端由 updater 检查")}</span></div>
+          <div className="ctl"><span style={{ fontSize: "var(--t-xs)", color: "var(--color-text-muted)" }}>{t("网页版只显示当前版本；桌面端由 updater 检查")}</span></div>
           <button
             className="btn btn-ghost"
             onClick={async () => {
@@ -312,7 +343,7 @@ export function SettingsGeneralPage() {
         <div className="row">
           <span className="label">{t("数据库备份", lang)}{t("保留 7 份", lang)}</span>
           <div className="ctl">
-            <span style={{ fontSize: "var(--t-xs)", color: "var(--muted)" }}>
+            <span style={{ fontSize: "var(--t-xs)", color: "var(--color-text-muted)" }}>
               {backups.isLoading ? t("读取中…") : t("{n} 份 · {size} MB", { n: backups.data?.files.length ?? 0, size: (bytes / 1048576).toFixed(1) }) + (last ? ` · ${t("最新")} ${last.name}` : "")}
             </span>
           </div>
@@ -335,7 +366,7 @@ export function SettingsGeneralPage() {
         </div>
         <div className="row">
           <span className="label">{t("旧备份", lang)}</span>
-          <div className="ctl"><span style={{ fontSize: "var(--t-xs)", color: "var(--muted)" }}>{t("超出 7 份的旧备份可以清理")}</span></div>
+          <div className="ctl"><span style={{ fontSize: "var(--t-xs)", color: "var(--color-text-muted)" }}>{t("超出 7 份的旧备份可以清理")}</span></div>
           <button
             className="btn btn-ghost"
             onClick={async () => {
@@ -358,7 +389,7 @@ export function SettingsGeneralPage() {
         <h2>{t("关于", lang)}</h2>
         <div className="row">
           <span className="label">{t("版本", lang)}</span>
-          <div className="ctl"><span style={{ fontSize: "var(--t-xs)", color: "var(--muted)" }}>{health.data ? `v${health.data.version} · MIT` : "连接后显示"}</span></div>
+          <div className="ctl"><span style={{ fontSize: "var(--t-xs)", color: "var(--color-text-muted)" }}>{health.data ? `v${health.data.version} · MIT` : "连接后显示"}</span></div>
         </div>
       </div>
     </SettingsShell>

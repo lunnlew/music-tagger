@@ -1,3 +1,7 @@
+> **已退役（2026-12-10）**：本文件是历史设计稿说明，**不再是实现基准**。
+> 现真源：`docs/design/ui-system.md`（令牌/主题/状态层）、`docs/05-ui.md`（结构与交互）。
+> 退役原因见 `docs/design/RETIRED.md`。
+
 # 交接：design → React + Vite（TypeScript）
 
 > 给写代码的模型看：照这份把设计稿做成真页面。设计稿就是源码——每屏一个 HTML，样式在 tokens.css 等样式表里。先读源文件，截图只用来对照，别凭截图猜数值。

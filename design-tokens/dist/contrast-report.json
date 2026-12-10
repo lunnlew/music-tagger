@@ -1,0 +1,506 @@
+[
+  {
+    "id": "yuebai",
+    "mode": "light",
+    "pair": "text / surface",
+    "v": 15.933345593389374,
+    "need": 4.5
+  },
+  {
+    "id": "yuebai",
+    "mode": "light",
+    "pair": "text-muted / surface",
+    "v": 6.800800012515867,
+    "need": 4.5
+  },
+  {
+    "id": "yuebai",
+    "mode": "light",
+    "pair": "on-primary / primary",
+    "v": 6.302431812527335,
+    "need": 4.5
+  },
+  {
+    "id": "yuebai",
+    "mode": "light",
+    "pair": "primary / bg",
+    "v": 5.381823068626991,
+    "need": 3
+  },
+  {
+    "id": "yuebai",
+    "mode": "light",
+    "pair": "on-primary-tint / surface-sunken",
+    "v": 5.358356012234739,
+    "need": 4.5
+  },
+  {
+    "id": "yuebai",
+    "mode": "light",
+    "pair": "text / bg",
+    "v": 14.234342218355915,
+    "need": 4.5
+  },
+  {
+    "id": "yuebai",
+    "mode": "dark",
+    "pair": "text / surface",
+    "v": 11.607444488089037,
+    "need": 4.5
+  },
+  {
+    "id": "yuebai",
+    "mode": "dark",
+    "pair": "text-muted / surface",
+    "v": 7.716215731501095,
+    "need": 4.5
+  },
+  {
+    "id": "yuebai",
+    "mode": "dark",
+    "pair": "on-primary / primary",
+    "v": 7.645873335727837,
+    "need": 4.5
+  },
+  {
+    "id": "yuebai",
+    "mode": "dark",
+    "pair": "primary / bg",
+    "v": 7.645873335727837,
+    "need": 3
+  },
+  {
+    "id": "yuebai",
+    "mode": "dark",
+    "pair": "on-primary-tint / surface-sunken",
+    "v": 13.06592223385451,
+    "need": 4.5
+  },
+  {
+    "id": "yuebai",
+    "mode": "dark",
+    "pair": "text / bg",
+    "v": 13.081590668135735,
+    "need": 4.5
+  },
+  {
+    "id": "xuanzhi",
+    "mode": "light",
+    "pair": "text / surface",
+    "v": 16.06068624896279,
+    "need": 4.5
+  },
+  {
+    "id": "xuanzhi",
+    "mode": "light",
+    "pair": "text-muted / surface",
+    "v": 6.828117235799403,
+    "need": 4.5
+  },
+  {
+    "id": "xuanzhi",
+    "mode": "light",
+    "pair": "on-primary / primary",
+    "v": 9.11741610988764,
+    "need": 4.5
+  },
+  {
+    "id": "xuanzhi",
+    "mode": "light",
+    "pair": "primary / bg",
+    "v": 7.740432496129015,
+    "need": 3
+  },
+  {
+    "id": "xuanzhi",
+    "mode": "light",
+    "pair": "on-primary-tint / surface-sunken",
+    "v": 6.995254920960941,
+    "need": 4.5
+  },
+  {
+    "id": "xuanzhi",
+    "mode": "light",
+    "pair": "text / bg",
+    "v": 14.724145401293502,
+    "need": 4.5
+  },
+  {
+    "id": "xuanzhi",
+    "mode": "dark",
+    "pair": "text / surface",
+    "v": 11.369407320603393,
+    "need": 4.5
+  },
+  {
+    "id": "xuanzhi",
+    "mode": "dark",
+    "pair": "text-muted / surface",
+    "v": 7.557977099533528,
+    "need": 4.5
+  },
+  {
+    "id": "xuanzhi",
+    "mode": "dark",
+    "pair": "on-primary / primary",
+    "v": 7.160917020238144,
+    "need": 4.5
+  },
+  {
+    "id": "xuanzhi",
+    "mode": "dark",
+    "pair": "primary / bg",
+    "v": 7.444237075171301,
+    "need": 3
+  },
+  {
+    "id": "xuanzhi",
+    "mode": "dark",
+    "pair": "on-primary-tint / surface-sunken",
+    "v": 7.279755586907949,
+    "need": 4.5
+  },
+  {
+    "id": "xuanzhi",
+    "mode": "dark",
+    "pair": "text / bg",
+    "v": 12.945106509008582,
+    "need": 4.5
+  },
+  {
+    "id": "primer",
+    "mode": "light",
+    "pair": "text / surface",
+    "v": 15.797619425332647,
+    "need": 4.5
+  },
+  {
+    "id": "primer",
+    "mode": "light",
+    "pair": "text-muted / surface",
+    "v": 6.114136455475549,
+    "need": 4.5
+  },
+  {
+    "id": "primer",
+    "mode": "light",
+    "pair": "on-primary / primary",
+    "v": 5.192060987927794,
+    "need": 4.5
+  },
+  {
+    "id": "primer",
+    "mode": "light",
+    "pair": "primary / bg",
+    "v": 4.87706414515543,
+    "need": 3
+  },
+  {
+    "id": "primer",
+    "mode": "light",
+    "pair": "on-primary-tint / surface-sunken",
+    "v": 5.341513741025583,
+    "need": 4.5
+  },
+  {
+    "id": "primer",
+    "mode": "light",
+    "pair": "text / bg",
+    "v": 14.839194581350755,
+    "need": 4.5
+  },
+  {
+    "id": "primer",
+    "mode": "dark",
+    "pair": "text / surface",
+    "v": 11.557064317822043,
+    "need": 4.5
+  },
+  {
+    "id": "primer",
+    "mode": "dark",
+    "pair": "text-muted / surface",
+    "v": 7.682724788445646,
+    "need": 4.5
+  },
+  {
+    "id": "primer",
+    "mode": "dark",
+    "pair": "on-primary / primary",
+    "v": 7.648197476989251,
+    "need": 4.5
+  },
+  {
+    "id": "primer",
+    "mode": "dark",
+    "pair": "primary / bg",
+    "v": 7.973558361585522,
+    "need": 3
+  },
+  {
+    "id": "primer",
+    "mode": "dark",
+    "pair": "on-primary-tint / surface-sunken",
+    "v": 7.825437645830061,
+    "need": 4.5
+  },
+  {
+    "id": "primer",
+    "mode": "dark",
+    "pair": "text / bg",
+    "v": 13.122895807779669,
+    "need": 4.5
+  },
+  {
+    "id": "yanzhi",
+    "mode": "light",
+    "pair": "text / surface",
+    "v": 16.06068624896279,
+    "need": 4.5
+  },
+  {
+    "id": "yanzhi",
+    "mode": "light",
+    "pair": "text-muted / surface",
+    "v": 6.828117235799403,
+    "need": 4.5
+  },
+  {
+    "id": "yanzhi",
+    "mode": "light",
+    "pair": "on-primary / primary",
+    "v": 7.503756642674919,
+    "need": 4.5
+  },
+  {
+    "id": "yanzhi",
+    "mode": "light",
+    "pair": "primary / bg",
+    "v": 6.370480524302919,
+    "need": 3
+  },
+  {
+    "id": "yanzhi",
+    "mode": "light",
+    "pair": "on-primary-tint / surface-sunken",
+    "v": 5.757189311941138,
+    "need": 4.5
+  },
+  {
+    "id": "yanzhi",
+    "mode": "light",
+    "pair": "text / bg",
+    "v": 14.724145401293502,
+    "need": 4.5
+  },
+  {
+    "id": "yanzhi",
+    "mode": "dark",
+    "pair": "text / surface",
+    "v": 11.467456326380404,
+    "need": 4.5
+  },
+  {
+    "id": "yanzhi",
+    "mode": "dark",
+    "pair": "text-muted / surface",
+    "v": 7.623156586854011,
+    "need": 4.5
+  },
+  {
+    "id": "yanzhi",
+    "mode": "dark",
+    "pair": "on-primary / primary",
+    "v": 7.036983461259905,
+    "need": 4.5
+  },
+  {
+    "id": "yanzhi",
+    "mode": "dark",
+    "pair": "primary / bg",
+    "v": 7.036983461259905,
+    "need": 3
+  },
+  {
+    "id": "yanzhi",
+    "mode": "dark",
+    "pair": "on-primary-tint / surface-sunken",
+    "v": 8.311630473984579,
+    "need": 4.5
+  },
+  {
+    "id": "yanzhi",
+    "mode": "dark",
+    "pair": "text / bg",
+    "v": 12.945106509008582,
+    "need": 4.5
+  },
+  {
+    "id": "zhuqing",
+    "mode": "light",
+    "pair": "text / surface",
+    "v": 15.933345593389374,
+    "need": 4.5
+  },
+  {
+    "id": "zhuqing",
+    "mode": "light",
+    "pair": "text-muted / surface",
+    "v": 6.926982162205556,
+    "need": 4.5
+  },
+  {
+    "id": "zhuqing",
+    "mode": "light",
+    "pair": "on-primary / primary",
+    "v": 4.805753920207629,
+    "need": 4.5
+  },
+  {
+    "id": "zhuqing",
+    "mode": "light",
+    "pair": "primary / bg",
+    "v": 4.103767891388962,
+    "need": 3
+  },
+  {
+    "id": "zhuqing",
+    "mode": "light",
+    "pair": "on-primary-tint / surface-sunken",
+    "v": 5.203266182803024,
+    "need": 4.5
+  },
+  {
+    "id": "zhuqing",
+    "mode": "light",
+    "pair": "text / bg",
+    "v": 14.234342218355915,
+    "need": 4.5
+  },
+  {
+    "id": "zhuqing",
+    "mode": "dark",
+    "pair": "text / surface",
+    "v": 11.146550021994663,
+    "need": 4.5
+  },
+  {
+    "id": "zhuqing",
+    "mode": "dark",
+    "pair": "text-muted / surface",
+    "v": 7.409829503810017,
+    "need": 4.5
+  },
+  {
+    "id": "zhuqing",
+    "mode": "dark",
+    "pair": "on-primary / primary",
+    "v": 9.735266062596352,
+    "need": 4.5
+  },
+  {
+    "id": "zhuqing",
+    "mode": "dark",
+    "pair": "primary / bg",
+    "v": 9.735266062596352,
+    "need": 3
+  },
+  {
+    "id": "zhuqing",
+    "mode": "dark",
+    "pair": "on-primary-tint / surface-sunken",
+    "v": 9.528558118179394,
+    "need": 4.5
+  },
+  {
+    "id": "zhuqing",
+    "mode": "dark",
+    "pair": "text / bg",
+    "v": 13.000328728354203,
+    "need": 4.5
+  },
+  {
+    "id": "material",
+    "mode": "light",
+    "pair": "text / surface",
+    "v": 17.100444964438314,
+    "need": 4.5
+  },
+  {
+    "id": "material",
+    "mode": "light",
+    "pair": "text-muted / surface",
+    "v": 6.410355571068148,
+    "need": 4.5
+  },
+  {
+    "id": "material",
+    "mode": "light",
+    "pair": "on-primary / primary",
+    "v": 6.441234821149803,
+    "need": 4.5
+  },
+  {
+    "id": "material",
+    "mode": "light",
+    "pair": "primary / bg",
+    "v": 6.05045192454377,
+    "need": 3
+  },
+  {
+    "id": "material",
+    "mode": "light",
+    "pair": "on-primary-tint / surface-sunken",
+    "v": 5.674892956666566,
+    "need": 4.5
+  },
+  {
+    "id": "material",
+    "mode": "light",
+    "pair": "text / bg",
+    "v": 16.062979074433333,
+    "need": 4.5
+  },
+  {
+    "id": "material",
+    "mode": "dark",
+    "pair": "text / surface",
+    "v": 11.741808716472237,
+    "need": 4.5
+  },
+  {
+    "id": "material",
+    "mode": "dark",
+    "pair": "text-muted / surface",
+    "v": 7.805536285552881,
+    "need": 4.5
+  },
+  {
+    "id": "material",
+    "mode": "dark",
+    "pair": "on-primary / primary",
+    "v": 7.283358724722516,
+    "need": 4.5
+  },
+  {
+    "id": "material",
+    "mode": "dark",
+    "pair": "primary / bg",
+    "v": 7.283358724722516,
+    "need": 3
+  },
+  {
+    "id": "material",
+    "mode": "dark",
+    "pair": "on-primary-tint / surface-sunken",
+    "v": 8.337456980460928,
+    "need": 4.5
+  },
+  {
+    "id": "material",
+    "mode": "dark",
+    "pair": "text / bg",
+    "v": 13.167415069987937,
+    "need": 4.5
+  }
+]

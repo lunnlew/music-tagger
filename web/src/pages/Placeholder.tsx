@@ -36,8 +36,8 @@ export function Placeholder({ name, design, statusbar = true }: Props) {
           placeItems: "center",
         }}
       >
-        <div style={{ textAlign: "center", color: "var(--muted)" }}>
-          <h1 style={{ margin: 0, fontSize: "var(--f-xl)", fontWeight: 600, color: "var(--text)" }}>{name}</h1>
+        <div style={{ textAlign: "center", color: "var(--color-text-muted)" }}>
+          <h1 style={{ margin: 0, fontSize: "var(--f-xl)", fontWeight: 600, color: "var(--color-text)" }}>{name}</h1>
           <div className="meta" style={{ marginTop: 8, fontSize: "var(--f-sm)" }}>
             路由骨架已就绪 · 对应设计稿 {design}
           </div>

@@ -1,0 +1,59 @@
+/* 视觉打磨层：解决"合规但不好看"—— 三段底色 / 封面 / 主色落点 / 字重节奏 */
+:root { --accent-warm: #C4873F; }
+
+/* ① 三栏三段底色：左最深、中居中、右最亮（深色）*/
+[data-theme="dark"] .shell-rail { background: var(--color-surface-sunken) !important; }
+[data-theme="dark"] .shell-main { background: var(--color-surface) !important; }
+[data-theme="dark"] .drawer { background: var(--color-surface-raised) !important; }
+/* 浅色：反过来——左浅、中白、右最白 */
+[data-theme="light"] .shell-rail { background: var(--color-surface-sunken) !important; }
+[data-theme="light"] .drawer { background: var(--color-surface) !important; }
+
+/* ② 封面占位：不再是灰字母块，改成主色渐变 + 白字 + 内高光 */
+.row-cover, .shell-cover-box {
+  border-radius: 6px !important;
+  background: linear-gradient(140deg,
+    color-mix(in srgb, var(--color-primary) 42%, var(--color-surface-3)),
+    color-mix(in srgb, var(--color-primary) 12%, var(--color-surface-2))) !important;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / .10), 0 1px 2px rgb(0 0 0 / .25) !important;
+  position: relative;
+}
+.row-cover-none, .shell-cover-ph {
+  color: #fff !important;
+  font-weight: 600 !important;
+  font-size: 15px !important;
+  opacity: .92 !important;
+  text-shadow: 0 1px 2px rgb(0 0 0 / .25);
+}
+.shell-cover-box { width: 64px !important; height: 64px !important; }
+
+/* ③ 主色落到该落的地方：排序箭头、页签数字、进度条、选中行竖条 */
+.th-sort.on, .th-arrow { color: var(--color-primary) !important; }
+.vtab.on .n { color: var(--color-primary) !important; font-weight: 600; }
+.cb-track i { background: linear-gradient(90deg, var(--color-primary), color-mix(in srgb, var(--color-primary) 55%, var(--accent-warm))) !important; }
+
+/* ④ 顶栏：融入底色 + 一条线，不再像独立白卡片 */
+.topbar {
+  background: color-mix(in srgb, var(--color-surface) 92%, transparent) !important;
+  border-bottom: 1px solid var(--color-line) !important;
+  box-shadow: none !important;
+  backdrop-filter: blur(10px);
+}
+
+/* ⑤ 字重节奏：标题 500-600，辅助 400，数字等宽 */
+.trow .title { font-weight: 500 !important; letter-spacing: -.005em; }
+.trow .muted { font-size: 12.5px !important; }
+.row-file, .time, .cnt, .num { font-variant-numeric: tabular-nums; }
+.side-note, .file-info-grid .k { color: var(--color-text-soft) !important; }
+.file-info-grid .v { font-weight: 500; }
+
+/* ⑥ 待复核用暖色强调（唯一的第二色相），冷暖对比只出现在这一处 */
+.shell-main .badge.wait {
+  color: var(--accent-warm) !important;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-warm) 26%, transparent) !important;
+  background: transparent !important;
+}
+.shell-main .badge.wait::before { background: var(--accent-warm) !important; }
+
+/* ⑦ 行高 42，表格更透气 */
+.trow { height: 42px; }

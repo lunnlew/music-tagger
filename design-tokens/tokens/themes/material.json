@@ -1,0 +1,182 @@
+{
+  "$description": "material（锚点 #6750A4），深色表面为主色掺入阶梯。",
+  "$type": "color",
+  "color": {
+    "bg": {
+      "light": {
+        "$value": "#F6F8FA"
+      },
+      "dark": {
+        "$value": "#0B0910"
+      }
+    },
+    "surface": {
+      "light": {
+        "$value": "#FFFFFF"
+      },
+      "dark": {
+        "$value": "#1A1722"
+      }
+    },
+    "surface-raised": {
+      "light": {
+        "$value": "#FFFFFF"
+      },
+      "dark": {
+        "$value": "#201D29"
+      }
+    },
+    "surface-sunken": {
+      "light": {
+        "$value": "#EDF1F5"
+      },
+      "dark": {
+        "$value": "#0E0C14"
+      }
+    },
+    "field": {
+      "light": {
+        "$value": "#FFFFFF"
+      },
+      "dark": {
+        "$value": "#17141E"
+      }
+    },
+    "line": {
+      "light": {
+        "$value": "#D8DEE6"
+      },
+      "dark": {
+        "$value": "#393346"
+      }
+    },
+    "line-strong": {
+      "light": {
+        "$value": "#C2CAD4"
+      },
+      "dark": {
+        "$value": "#4B445C"
+      }
+    },
+    "text": {
+      "light": {
+        "$value": "#181C22"
+      },
+      "dark": {
+        "$value": "#CBD5D0"
+      }
+    },
+    "text-muted": {
+      "light": {
+        "$value": "#55606C"
+      },
+      "dark": {
+        "$value": "#A0B0AA"
+      }
+    },
+    "text-soft": {
+      "light": {
+        "$value": "#65707D"
+      },
+      "dark": {
+        "$value": "#8C9C96"
+      }
+    },
+    "text-inverse": {
+      "light": {
+        "$value": "#FFFFFF"
+      },
+      "dark": {
+        "$value": "#0B0910"
+      }
+    },
+    "primary": {
+      "light": {
+        "$value": "#6750A4"
+      },
+      "dark": {
+        "$value": "#A396C5"
+      }
+    },
+    "primary-hover": {
+      "light": {
+        "$value": "#5D4894"
+      },
+      "dark": {
+        "$value": "#B5ADCD"
+      }
+    },
+    "primary-active": {
+      "light": {
+        "$value": "#524083"
+      },
+      "dark": {
+        "$value": "#C7C1D7"
+      }
+    },
+    "on-primary": {
+      "light": {
+        "$value": "#FFFFFF"
+      },
+      "dark": {
+        "$value": "#0B0910"
+      }
+    },
+    "primary-tint": {
+      "light": {
+        "$value": "#E0E1ED"
+      },
+      "dark": {
+        "$value": "#3F3A4F"
+      }
+    },
+    "on-primary-tint": {
+      "light": {
+        "$value": "#6750A4"
+      },
+      "dark": {
+        "$value": "#AEA5C8"
+      }
+    },
+    "success": {
+      "light": {
+        "$value": "#1A7F37"
+      },
+      "dark": {
+        "$value": "#3FB950"
+      }
+    },
+    "warning": {
+      "light": {
+        "$value": "#9A6700"
+      },
+      "dark": {
+        "$value": "#D29922"
+      }
+    },
+    "danger": {
+      "light": {
+        "$value": "#CF222E"
+      },
+      "dark": {
+        "$value": "#F85149"
+      }
+    },
+    "focus-ring": {
+      "light": {
+        "$value": "#6750A4"
+      },
+      "dark": {
+        "$value": "#A396C5"
+      }
+    },
+    "overlay": {
+      "light": {
+        "$value": "rgb(20 16 12 / 0.45)"
+      },
+      "dark": {
+        "$value": "rgb(0 0 0 / 0.62)"
+      }
+    }
+  }
+}
