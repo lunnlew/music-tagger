@@ -5065,3 +5065,68 @@ async fn tracks_search_survives_fts_syntax_characters() {
     let _ = std::fs::remove_dir_all(d);
 }
 
+/// 补标签状态必须与 worker 同口径：`NoEmbeddedTags` 算已处理，不能永远 pending（D4）。
+#[tokio::test]
+async fn tag_backfill_state_counts_known_untagged_as_done() {
+    let d = tmp("tag-state-noembedded");
+    let st = state(&d, Auth::new(None, None, true));
+    {
+        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '/m')",
+            [],
+        )
+        .unwrap();
+        for id in 1..=4 {
+            conn.execute(
+                "INSERT INTO track (id, library_id, rel_path, path_key, file_size, mtime, duration_sec, last_seen_at)
+                 VALUES (?1, 1, ?1 || '.flac', ?1 || '.flac', 1, 1, 100, 1)",
+                params![id],
+            )
+            .unwrap();
+        }
+        // 1：没有 tag 行 → 待读
+        // 2：只有文件名推断 → 待读
+        // 3：已确认「没有内嵌标签」→ 已处理
+        // 4：读不出格式 → 已处理
+        conn.execute(
+            "INSERT INTO tag (track_id, title, extras_json) VALUES (2, 't2', '{\"InferredFrom\":\"filename\"}')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tag (track_id, title, extras_json) VALUES (3, 't3', '{\"InferredFrom\":\"filename\",\"NoEmbeddedTags\":\"无内嵌标签\"}')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tag (track_id, title, extras_json) VALUES (4, 't4', '{\"UnreadableFormat\":\"读不出\"}')",
+            [],
+        )
+        .unwrap();
+    }
+    let app = crate::routes::build(st);
+    let res = app
+        .oneshot(
+            HttpRequest::get("/api/tags/backfill/state")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = body_json(res).await;
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["total"], 4, "{body}");
+    assert_eq!(
+        v["pending"], 2,
+        "只应剩「没有 tag 行」和「仅文件名推断」两首：{body}"
+    );
+    assert_eq!(
+        v["done"], 2,
+        "NoEmbeddedTags / UnreadableFormat 都应算 done：{body}"
+    );
+
+    let _ = std::fs::remove_dir_all(d);
+}
+

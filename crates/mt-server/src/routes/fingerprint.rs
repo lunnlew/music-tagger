@@ -205,14 +205,22 @@ pub(crate) async fn api_tag_backfill_state(State(st): State<AppState>) -> Respon
     let total: i64 = conn
         .query_row("SELECT count(*) FROM track", [], |r| r.get(0))
         .unwrap_or(0);
-    // 口径与 backfill worker 的取活条件一致：没有 tag 行，或只有文件名推断，
-    // 且不是已知读不出标签的格式（UnreadableFormat 会被 worker 永久跳过）。
+    // 口径与 backfill worker 的取活条件**逐字一致**（`lib.rs` 的 batch 查询）：
+    // 没有 tag 行、只有文件名推断、或用户点了「复检」；排除已知读不出格式；
+    // 已经确认「文件没有内嵌标签」的不再算待办（除非用户要求复检）。
+    //
+    // 以前漏了最后一条：worker 永久跳过 `NoEmbeddedTags`，状态接口却把它们
+    // 一直算在 pending 里 —— 进度卡死在「0 done / X pending」，用户以为任务挂了。
     let pending: i64 = conn
         .query_row(
             "SELECT count(*) FROM track t
              LEFT JOIN tag g ON g.track_id = t.id
-             WHERE (g.track_id IS NULL OR coalesce(g.extras_json,'') LIKE '%InferredFrom%')
-               AND coalesce(g.extras_json,'') NOT LIKE '%UnreadableFormat%'",
+             WHERE (g.track_id IS NULL
+                    OR coalesce(g.extras_json,'') LIKE '%InferredFrom%'
+                    OR coalesce(g.extras_json,'') LIKE '%RecheckRequested%')
+               AND coalesce(g.extras_json,'') NOT LIKE '%UnreadableFormat%'
+               AND (coalesce(g.extras_json,'') NOT LIKE '%NoEmbeddedTags%'
+                    OR coalesce(g.extras_json,'') LIKE '%RecheckRequested%')",
             [],
             |r| r.get(0),
         )
