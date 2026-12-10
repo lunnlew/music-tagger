@@ -188,7 +188,17 @@ where
         .unwrap_or_else(|e| panic!("spawn worker {name} failed: {e}"))
 }
 
-async fn require_auth(State(st): State<AppState>, req: Request, next: Next) -> Response {
+async fn require_auth(State(st): State<AppState>, mut req: Request, next: Next) -> Response {
+    // 客户端 IP 落到请求扩展：登录退避按来源分桶（#1004）。
+    // 服务用 `into_make_service_with_connect_info` 起时才有值；没有就留空，
+    // 由 `Auth` 退化成共享桶（仍限速，只是分不开来源）。
+    if let Some(ci) = req
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+    {
+        let ip = ci.0.ip();
+        req.extensions_mut().insert(ip);
+    }
     let path = req.uri().path().to_string();
     if path == "/healthz" || path == "/api/login" || !path.starts_with("/api") {
         return next.run(req).await;
@@ -303,18 +313,13 @@ pub fn router_with_hooks(
                     .and_then(|root| resolve_within(root, &rel));
                 match candidate {
                     Some(path) => match tokio::fs::read(&path).await {
-                        Ok(bytes) => (
-                            [(axum::http::header::CONTENT_TYPE, mime_of(&path))],
-                            bytes,
-                        )
+                        Ok(bytes) => ([(axum::http::header::CONTENT_TYPE, mime_of(&path))], bytes)
                             .into_response(),
                         Err(_) => {
                             serve_index(dist.as_deref().unwrap_or(std::path::Path::new("/"))).await
                         }
                     },
-                    None => {
-                        serve_index(dist.as_deref().unwrap_or(std::path::Path::new("/"))).await
-                    }
+                    None => serve_index(dist.as_deref().unwrap_or(std::path::Path::new("/"))).await,
                 }
             };
             Ok::<_, std::convert::Infallible>(resp)
@@ -1609,14 +1614,19 @@ pub async fn run_server_with_hooks(
     // 收到 Ctrl-C / SIGTERM 时停止接收新连接，让在途请求收尾，
     // 并通知后台线程退出。之前直接 .await，进程被硬杀，
     // 尾部日志与在途批次全丢（事后无法判断死在哪一步）。
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            shutdown_signal().await;
-            tracing::info!("收到退出信号，开始优雅关闭");
-            SHUTTING_DOWN.store(true, std::sync::atomic::Ordering::Relaxed);
-            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-        })
-        .await?;
+    // `into_make_service_with_connect_info`：登录退避要按客户端 IP 分桶（#1004）。
+    // 不加这层时 `ConnectInfo` 取不到值，`Auth` 会退化成共享桶（仍限速，但会误伤）。
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(async {
+        shutdown_signal().await;
+        tracing::info!("收到退出信号，开始优雅关闭");
+        SHUTTING_DOWN.store(true, std::sync::atomic::Ordering::Relaxed);
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    })
+    .await?;
     Ok(())
 }
 

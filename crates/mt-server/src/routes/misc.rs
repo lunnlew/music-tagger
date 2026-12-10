@@ -134,15 +134,54 @@ pub(crate) struct LoginRequest {
     password: String,
 }
 
-pub(crate) async fn login(State(st): State<AppState>, Json(req): Json<LoginRequest>) -> Response {
-    match st.auth.issue_session(&req.password) {
-        Some(tok) => (
-            StatusCode::OK,
-            [(axum::http::header::SET_COOKIE, Auth::cookie_header(&tok))],
-            Json(serde_json::json!({ "ok": true })),
+/// 客户端 IP：中间件从 `ConnectInfo` 取出来塞进请求扩展，取不到就是 `None`。
+///
+/// 不用 `Option<ConnectInfo<..>>` 当提取器：axum 0.8 的 handler 约束不接受它
+/// （`Option<T>` 要求 `T: OptionalFromRequestParts`，`ConnectInfo` 没实现），
+/// 自己写 10 行反而稳定，也让「没有连接信息」这件事显式可见。
+#[derive(Clone, Copy)]
+pub(crate) struct PeerIp(pub Option<std::net::IpAddr>);
+
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for PeerIp {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        Ok(PeerIp(parts.extensions.get::<std::net::IpAddr>().copied()))
+    }
+}
+
+pub(crate) async fn login(
+    State(st): State<AppState>,
+    peer: PeerIp,
+    Json(req): Json<LoginRequest>,
+) -> Response {
+    let ip = peer.0;
+    // 连续失败后的退避：窗口内连正确密码也不放行（否则爆破照样能撞进来）
+    if let Some(secs) = st.auth.login_retry_after(ip) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(axum::http::header::RETRY_AFTER, secs.to_string())],
+            Json(serde_json::json!({ "ok": false, "retry_after": secs })),
         )
-            .into_response(),
-        None => api_err(StatusCode::UNAUTHORIZED, 1, "密码不正确"),
+            .into_response();
+    }
+    match st.auth.issue_session(&req.password) {
+        Some(tok) => {
+            st.auth.login_succeeded(ip);
+            (
+                StatusCode::OK,
+                [(axum::http::header::SET_COOKIE, Auth::cookie_header(&tok))],
+                Json(serde_json::json!({ "ok": true })),
+            )
+                .into_response()
+        }
+        None => {
+            st.auth.login_failed(ip);
+            api_err(StatusCode::UNAUTHORIZED, 1, "密码不正确")
+        }
     }
 }
 

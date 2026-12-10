@@ -4685,7 +4685,11 @@ async fn startup_recovery_finishes_write_journal() {
         "恢复动作不能改坏原文件"
     );
     let j = mt_tagger::journal::Journal::new(data.join("journal")).unwrap();
-    let last = j.entries().unwrap().pop().expect("journal 至少有 prepared 一条");
+    let last = j
+        .entries()
+        .unwrap()
+        .pop()
+        .expect("journal 至少有 prepared 一条");
     assert_eq!(
         last.state, "aborted",
         "prepared + 目标可读 ⇒ 补记 aborted（原文件安全）"
@@ -4693,6 +4697,50 @@ async fn startup_recovery_finishes_write_journal() {
     let (recovered, suspicious) = crate::routes::infra::journal_recovery_stats();
     assert_eq!(recovered, 1, "healthz 要能报出收尾条数");
     assert_eq!(suspicious, 0, "这个现场没有可疑项");
+
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// **#1004**：登录失败到阈值后直接 429，且退避窗口内**正确密码也不放行**
+/// （否则爆破只是变慢，不是被挡住）。
+#[tokio::test]
+async fn login_is_throttled_after_repeated_failures() {
+    let d = tmp("login-throttle");
+    let st = state(&d, Auth::new(None, Some("pw".into()), false));
+    let app = crate::routes::build(st);
+
+    let body = r#"{"password":"nope"}"#;
+    let mut last = StatusCode::OK;
+    for _ in 0..6 {
+        let res = app
+            .clone()
+            .oneshot(
+                HttpRequest::post("/api/login")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        last = res.status();
+    }
+    assert_eq!(
+        last,
+        StatusCode::TOO_MANY_REQUESTS,
+        "连续 6 次失败后必须开始限速"
+    );
+
+    // 退避窗口内，正确密码同样被拒（否则限速只增加延迟，不增加阻力）
+    let res = app
+        .oneshot(
+            HttpRequest::post("/api/login")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(r#"{"password":"pw"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
 
     let _ = std::fs::remove_dir_all(d);
 }
