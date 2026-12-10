@@ -235,6 +235,10 @@ pub fn router_with_hooks(
     window: Option<WindowControl>,
 ) -> Router {
     let dist = dist.map(|d| d.to_path_buf());
+    // 静态资源的根必须是**规范化后**的绝对路径：下面每个请求都要拿它做
+    // 「候选文件是否仍在 dist 之内」的判定（路径穿越，见 resolve_within）。
+    // 只算一次：canonicalize 要走一次文件系统，不能每请求一次。
+    let dist_root = dist.as_ref().and_then(|d| d.canonicalize().ok());
     let have_dir = dist
         .as_ref()
         .map(|d| d.join("index.html").exists())
@@ -253,6 +257,7 @@ pub fn router_with_hooks(
     }
     app.fallback_service(tower::service_fn(move |req: Request| {
         let dist = dist.clone();
+        let dist_root = dist_root.clone();
         let assets = assets.clone();
         async move {
             let rel = req.uri().path().trim_start_matches('/').to_string();
@@ -291,17 +296,23 @@ pub fn router_with_hooks(
             let resp = if rel.is_empty() {
                 serve_index(dist.as_deref().unwrap_or(std::path::Path::new("/"))).await
             } else {
-                let candidate = dist
-                    .as_ref()
-                    .map(|d| d.join(&rel))
-                    .unwrap_or_else(|| std::path::PathBuf::from(&rel));
-                match tokio::fs::read(&candidate).await {
-                    Ok(bytes) => (
-                        [(axum::http::header::CONTENT_TYPE, mime_of(&candidate))],
-                        bytes,
-                    )
-                        .into_response(),
-                    Err(_) => {
+                // 只有**规范化后仍在 dist 之内**的文件才读（路径穿越防护）。
+                // 不在之内 / 不存在 → 一律走 index 兜底，与「未知路径」同一条路。
+                let candidate = dist_root
+                    .as_deref()
+                    .and_then(|root| resolve_within(root, &rel));
+                match candidate {
+                    Some(path) => match tokio::fs::read(&path).await {
+                        Ok(bytes) => (
+                            [(axum::http::header::CONTENT_TYPE, mime_of(&path))],
+                            bytes,
+                        )
+                            .into_response(),
+                        Err(_) => {
+                            serve_index(dist.as_deref().unwrap_or(std::path::Path::new("/"))).await
+                        }
+                    },
+                    None => {
                         serve_index(dist.as_deref().unwrap_or(std::path::Path::new("/"))).await
                     }
                 }
@@ -309,6 +320,36 @@ pub fn router_with_hooks(
             Ok::<_, std::convert::Infallible>(resp)
         }
     }))
+}
+
+/// 把请求路径解析成 dist 内的真实文件；解析不到、或落在根之外 → `None`。
+///
+/// 为什么不能直接 `dist.join(rel)`：`Path::join` 不规范化，`..` 由操作系统在
+/// `open` 时解析。实测（release 二进制）：`GET /../package.json` 能读走
+/// `dist/` **同级**的文件，`GET /../../data/music-shelf.db` 能读走整个数据库；
+/// 而 `/api` 之外的路径**不鉴权**（见 `require_auth`），容器形态
+/// （`--bind 0.0.0.0`）下等于未鉴权任意文件读。
+///
+/// 判据用 canonicalize 之后的**前缀比较**，不用字符串过滤 `..`：符号链接、
+/// Windows 的 `\`、`%2f` 解码差异都能被它一并覆盖。根自身必须是规范化的
+/// 绝对路径（`router_with_hooks` 里算一次），否则 Windows 的 `\\?\` 前缀会让
+/// 前缀比较失败。
+fn resolve_within(root: &std::path::Path, rel: &str) -> Option<std::path::PathBuf> {
+    // 先挡掉明显的绝对路径与 Windows 盘符/UNC：`join` 遇到它们会**丢弃** root。
+    let p = std::path::Path::new(rel);
+    if p.is_absolute() || rel.contains('\0') {
+        return None;
+    }
+    if p.components().any(|c| {
+        matches!(
+            c,
+            std::path::Component::Prefix(_) | std::path::Component::RootDir
+        )
+    }) {
+        return None;
+    }
+    let real = root.join(p).canonicalize().ok()?;
+    real.starts_with(root).then_some(real)
 }
 
 /// SPA 深链命中兜底时，MIME 必须按 **index.html** 推导，而不是按请求路径。

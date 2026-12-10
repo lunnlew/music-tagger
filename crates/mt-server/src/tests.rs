@@ -2275,6 +2275,67 @@ async fn spa_deep_link_falls_back_to_index() {
     let _ = std::fs::remove_dir_all(d);
 }
 
+/// 静态兜底**不能**把 dist 之外的文件读出来（路径穿越）。
+///
+/// 实测事故（`docs/implementation-review-2026-12-10.md` P0-1）：`dist.join(rel)`
+/// 不规范化，`GET /../package.json` 返回 dist 同级的文件，`GET /../../data/music-shelf.db`
+/// 返回整个数据库；而 `/api` 之外的路径不鉴权，容器形态（`--bind 0.0.0.0`）下
+/// 等于未鉴权任意文件读。
+///
+/// 变异方向：把 `resolve_within` 换回 `d.join(&rel)` ⇒ 第二个用例读到 `secret`
+/// 而不是 index，红。
+#[tokio::test]
+async fn static_fallback_does_not_escape_dist() {
+    let d = tmp("spa-traversal");
+    let dist = d.join("dist");
+    std::fs::create_dir_all(dist.join("assets")).unwrap();
+    std::fs::write(dist.join("index.html"), "<html>index</html>").unwrap();
+    std::fs::write(dist.join("assets/app.js"), "console.log(1)").unwrap();
+    // dist 之外的兄弟文件：穿越成功就会读到它
+    std::fs::write(d.join("secret.txt"), "TOP-SECRET").unwrap();
+
+    let app = router_with_static(state(&d, Auth::new(None, None, false)), &dist);
+
+    // 1) 明文 `..` 逃逸 → 不许命中 secret，回 index
+    let res = app
+        .clone()
+        .oneshot(
+            HttpRequest::get("/../secret.txt")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body = body_json(res).await;
+    assert!(
+        !body.contains("TOP-SECRET"),
+        "静态兜底读到了 dist 之外的文件: {body}"
+    );
+    assert!(body.contains("index"), "逃逸请求应回 index 兜底: {body}");
+
+    // 2) 正常的 dist 内资源照旧
+    let res = app
+        .clone()
+        .oneshot(
+            HttpRequest::get("/assets/app.js")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(body_json(res).await.contains("console.log(1)"));
+
+    // 3) 解析器本身：绝对路径 / 盘符 / 未存在文件一律 None
+    let root = dist.canonicalize().unwrap();
+    assert!(resolve_within(&root, "../secret.txt").is_none());
+    assert!(resolve_within(&root, "/etc/passwd").is_none());
+    assert!(resolve_within(&root, "assets/nope.js").is_none());
+    assert!(resolve_within(&root, "assets/app.js").is_some());
+
+    let _ = std::fs::remove_dir_all(d);
+}
+
 /// 静态资源可以由宿主提供（桌面端：前端编译进二进制）。
 ///
 /// 真实事故：安装后的桌面端没带 web/dist，服务直接 404，窗口里是
