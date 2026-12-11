@@ -291,6 +291,78 @@ pub(crate) fn reconcile_trash_roots(conn: &rusqlite::Connection) -> (usize, usiz
     (roots_done, fixed)
 }
 
+/// 给 `root_id` 为空的历史行绑定根，让请求路径上的 `resolve_path` 不必探测文件系统。
+///
+/// 背景：`root_id` 为空时旧实现按根顺序 `Path::exists()` 探测，而调用方大多握着
+/// 全局 `db` 锁；库根在网络盘上、盘离线时单首就阻塞 60~70 秒，那把锁是所有写接口
+/// 共用的 → 整台服务失去响应（2026-12-11 实测：曲目页每次打开都会问「内嵌封面」，
+/// 点两下「下一首」之后连 `/api/libraries` 都超时，界面「第 — / — 首」+ 按钮点不动）。
+///
+/// 这里在**后台线程**里做一次收敛：
+/// - 单根库：直接按 SQL 绑那个根，一次探测都不做（绝大多数库是这种）；
+/// - 多根库：根可达时逐首探测命中的根；根全不可达就整库跳过，下次启动再试。
+///
+/// 返回回填的行数。
+pub(crate) fn backfill_track_roots(conn: &rusqlite::Connection) -> usize {
+    let mut libs: Vec<i64> = Vec::new();
+    if let Ok(mut stmt) =
+        conn.prepare("SELECT DISTINCT library_id FROM track WHERE root_id IS NULL")
+        && let Ok(rows) = stmt.query_map([], |r| r.get::<_, i64>(0))
+    {
+        libs.extend(rows.filter_map(Result::ok));
+    }
+    let mut fixed = 0usize;
+    for lib in libs {
+        let mut roots: Vec<(i64, String)> = Vec::new();
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT id, path FROM library_root WHERE library_id=?1 AND is_active=1 ORDER BY id",
+        ) && let Ok(rows) = stmt.query_map(params![lib], |r| Ok((r.get(0)?, r.get(1)?)))
+        {
+            roots.extend(rows.filter_map(Result::ok));
+        }
+        if roots.is_empty() {
+            continue;
+        }
+        // 单根库：不必探测，直接绑（盘离线也不影响「哪首属于哪个根」这个事实）
+        if roots.len() == 1 {
+            let rid = roots[0].0;
+            fixed += conn
+                .execute(
+                    "UPDATE track SET root_id=?1 WHERE library_id=?2 AND root_id IS NULL",
+                    params![rid, lib],
+                )
+                .unwrap_or(0);
+            continue;
+        }
+        // 多根库：先看盘在不在，避免为几百首各等一次 60 秒超时
+        if !roots.iter().any(|(_, p)| std::path::Path::new(p).exists()) {
+            tracing::info!(library_id = lib, "track.root_id 回填跳过：库根都不可达");
+            continue;
+        }
+        let mut rows: Vec<(i64, String)> = Vec::new();
+        if let Ok(mut stmt) =
+            conn.prepare("SELECT id, rel_path FROM track WHERE library_id=?1 AND root_id IS NULL")
+            && let Ok(it) = stmt.query_map(params![lib], |r| Ok((r.get(0)?, r.get(1)?)))
+        {
+            rows.extend(it.filter_map(Result::ok));
+        }
+        for (id, rel) in rows {
+            let hit = roots
+                .iter()
+                .find(|(_, base)| std::path::Path::new(base).join(&rel).exists());
+            if let Some((rid, _)) = hit {
+                fixed += conn
+                    .execute(
+                        "UPDATE track SET root_id=?1 WHERE id=?2 AND root_id IS NULL",
+                        params![rid, id],
+                    )
+                    .unwrap_or(0);
+            }
+        }
+    }
+    fixed
+}
+
 /// 运维视图：配额、熔断、建议状态分布、指纹分布。
 /// scoped 版本：和 `spawn_worker` 用同样的栈大小。
 ///
@@ -531,4 +603,96 @@ where
             .remove(&job_id);
     });
     Ok(job_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp_db(tag: &str) -> (rusqlite::Connection, std::path::PathBuf) {
+        let base = std::env::current_dir()
+            .unwrap()
+            .join("target/tmp-test")
+            .join(tag);
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let conn = mt_db::open_migrated(":memory:").unwrap();
+        (conn, base)
+    }
+
+    /// 单根库：一条 SQL 绑完，**不探测**文件是否存在（库根离线也能收敛）。
+    #[test]
+    fn backfill_binds_single_root_without_probing() {
+        let (conn, base) = tmp_db("root-backfill-single");
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO library_root (id, library_id, path) VALUES (7, 1, ?1)",
+            params![base.join("offline-root").to_string_lossy().to_string()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO track (id, library_id, root_id, path_key, rel_path)
+             VALUES (1, 1, NULL, 'k1', 'a/1.wma'), (2, 1, NULL, 'k2', 'a/2.wma')",
+            [],
+        )
+        .unwrap();
+
+        let fixed = backfill_track_roots(&conn);
+        assert_eq!(fixed, 2, "两行都该绑定到唯一的活跃根");
+        let roots: Vec<Option<i64>> = conn
+            .prepare("SELECT root_id FROM track ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(roots, vec![Some(7), Some(7)]);
+
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// 多根库：按「哪个根下真的有这个文件」绑定；已绑过的行不动。
+    #[test]
+    fn backfill_multi_root_binds_existing_and_keeps_bound() {
+        let (conn, base) = tmp_db("root-backfill-multi");
+        std::fs::create_dir_all(base.join("r1/a")).unwrap();
+        std::fs::create_dir_all(base.join("r2/a")).unwrap();
+        std::fs::write(base.join("r2/a/song.flac"), b"x").unwrap();
+        conn.execute(
+            "INSERT INTO library (id, name, base_dir) VALUES (1, 'L', '')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO library_root (id, library_id, path) VALUES (1, 1, ?1), (2, 1, ?2)",
+            params![
+                base.join("r1").to_string_lossy().to_string(),
+                base.join("r2").to_string_lossy().to_string()
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO track (id, library_id, root_id, path_key, rel_path)
+             VALUES (1, 1, NULL, 'k1', 'a/song.flac'), (2, 1, 1, 'k2', 'a/song.flac')",
+            [],
+        )
+        .unwrap();
+
+        let fixed = backfill_track_roots(&conn);
+        assert_eq!(fixed, 1, "只补 NULL 那行");
+        let r1: Option<i64> = conn
+            .query_row("SELECT root_id FROM track WHERE id=1", [], |r| r.get(0))
+            .unwrap();
+        let r2: Option<i64> = conn
+            .query_row("SELECT root_id FROM track WHERE id=2", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(r1, Some(2), "文件在 r2 下，应绑 r2");
+        assert_eq!(r2, Some(1), "已有绑定不得改写");
+
+        let _ = std::fs::remove_dir_all(base);
+    }
 }

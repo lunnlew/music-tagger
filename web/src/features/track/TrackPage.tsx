@@ -467,9 +467,17 @@ export function TrackPage() {
     retry: 0,
   });
   // 封面是否已嵌入（字段面板「文件」组用）
+  //
+  // 这条请求要读音频文件：库根在网络盘上、盘不可达时，服务端要 60~70 秒才回。
+  // 以前它跟着每次翻页发出去且没有上限，几次「下一首」就把同源连接占满，
+  // 连下一首的详情都发不出去 —— 界面表现为「第 — / — 首」+ 按钮点不动。
+  // 现在 4 秒拿不到就放弃（这一行显示空态即可），连接立刻释放。
   const embeddedQ = useQuery({
     queryKey: ["cover-embedded", raw, coverVer],
-    queryFn: () => coverApi.embedded(raw),
+    queryFn: ({ signal }) =>
+      coverApi.embedded(raw, {
+        signal: AbortSignal.any([signal, AbortSignal.timeout(4000)]),
+      }),
     enabled: live,
     retry: 0,
   });
@@ -695,7 +703,9 @@ export function TrackPage() {
     queryKey: ["track-pos", data?.track.library_id],
     queryFn: () => tracksApi.list(data!.track.library_id, 0, 500),
     enabled: live && !!data && data.pos?.next === undefined,
-    retry: 0,
+    // 这条请求是「下一首」唯一的退路（大库例外，见下），抖动一次就重试一次，
+    // 不再因为一次失败把底栏钉在「第 — / — 首」。
+    retry: 1,
   });
   const listItems = posQ.data?.items ?? [];
   const pos = listItems.findIndex((it) => it.id === raw);
@@ -708,9 +718,40 @@ export function TrackPage() {
       : pos >= 0 && pos + 1 < listItems.length
         ? listItems[pos + 1].id
         : null;
+  // 「位置口径未知」：详情不带 pos，首页列表也没定位到 —— 此时 nextId 为 null 只是
+  // **没问到**，不等于「到头了」。区分这两种情况很关键：早先两者都渲成禁用按钮，
+  // 于是读库抖一下（pos 缺失）用户看到的就是「点了两下就再也点不动」，只能退出页面重进。
+  const nextUnknown = nextId === null && !!data && data.pos == null;
+  const [nextBusy, setNextBusy] = useState(false);
   const goNext = async () => {
-    if (!nextId) return;
-    if (await confirmLeave()) nav(`/track/${nextId}`);
+    if (nextBusy) return;
+    let target = nextId;
+    if (target === null) {
+      // 现场补一次：先重取详情（pos 是随详情算的），仍缺就自己按首页列表定位。
+      setNextBusy(true);
+      try {
+        const fresh = await q.refetch();
+        const d = fresh.data;
+        target = d?.pos?.next ?? null;
+        if (target === null && d) {
+          if (d.pos && d.pos.next === null) {
+            setMsg(t("已经是最后一首", lang));
+            return;
+          }
+          const page = await tracksApi.list(d.track.library_id, 0, 500).catch(() => null);
+          const items = page?.items ?? [];
+          const i = items.findIndex((it) => it.id === d.track.id);
+          if (i >= 0 && i + 1 < items.length) target = items[i + 1].id;
+        }
+        if (target === null) {
+          setMsg(t("暂时定位不到下一首，请再点一次或刷新页面", lang));
+          return;
+        }
+      } finally {
+        setNextBusy(false);
+      }
+    }
+    if (await confirmLeave()) nav(`/track/${target}`);
   };
 
   if (!live) {
@@ -795,7 +836,12 @@ export function TrackPage() {
         </>
       }
       statusRight={
-        <button className="btn btn-ghost" style={{ height: 24, fontSize: "var(--f-xs)" }} onClick={() => void goNext()} disabled={!nextId}>
+        <button
+          className="btn btn-ghost"
+          style={{ height: 24, fontSize: "var(--f-xs)" }}
+          onClick={() => void goNext()}
+          disabled={nextBusy || (nextId === null && !nextUnknown)}
+        >
           {t("下一首", lang)}
         </button>
       }

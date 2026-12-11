@@ -451,7 +451,14 @@ export const coverApi = {
       `/api/tracks/${id}/cover/restore`,
       { method: "POST", body: JSON.stringify({ version }) },
     ),
-  embedded: (id: number) => api<{ cover_front: number }>(`/api/tracks/${id}/cover/embedded`),
+  /**
+   * 内嵌封面张数：**要读音频文件**，库根在网络盘上时可能几十秒才回。
+   * 曲目页每打开一首都会问一次，所以调用方必须给它一个上限（传 `init.signal`），
+   * 否则几次翻页就能把浏览器对同源的 6 条连接占满，之后连详情都发不出去
+   * （表现就是「下一首」点两下之后彻底不动）。
+   */
+  embedded: (id: number, init?: RequestInit) =>
+    api<{ cover_front: number }>(`/api/tracks/${id}/cover/embedded`, init),
   embed: (id: number) =>
     api<{ ok: boolean; bytes_before: number; bytes_after: number }>(`/api/tracks/${id}/cover/embed`, {
       method: "POST",

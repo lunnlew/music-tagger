@@ -425,7 +425,22 @@ fn track_position(
             Ok(index.map(|i| (i, total, next)))
         },
     );
-    row.ok().flatten()
+    match row {
+        Ok(pos) => pos,
+        // 位置查不到不是致命错（详情照常返回，界面退化到「第 — / — 首」），但**不能静默**：
+        // 一次读库抖动（busy / IO）就会让底栏两个数字都变「—」，而「下一首」正是靠这里的
+        // `next` 决定能不能点——早先 `.ok().flatten()` 把错误吞掉，线上只能看到「点了没反应」，
+        // 日志里一条线索都没有。
+        Err(e) => {
+            tracing::warn!(
+                track_id,
+                library_id,
+                error = %e,
+                "曲目位置查询失败，详情响应将不带 pos（底栏「第 N / M 首」与「下一首」会退化）"
+            );
+            None
+        }
+    }
 }
 
 /// 某首曲目的字段来源：每个字段的值来自哪个源、置信度多少。

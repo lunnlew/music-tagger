@@ -1744,6 +1744,8 @@ Object.assign(EN, {
   "未设置": "Not set",
   "第 {a} / {b} 首": "Track {a} / {b}",
   "下一首": "Next track",
+  "已经是最后一首": "This is the last track",
+  "暂时定位不到下一首，请再点一次或刷新页面": "Can't locate the next track right now — click again or reload the page",
   "基本": "Basics",
   "碟片号": "Disc",
   "流派与描述": "Genre & notes",

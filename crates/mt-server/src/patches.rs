@@ -135,6 +135,18 @@ fn pref_set(conn: &Connection, key: &str, value: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// 曲目文件的绝对路径。**不碰文件系统**——只有数据库查询和字符串拼接。
+///
+/// 这条约束是硬性的：调用方大多握着全局 `db` 锁（`st.db.lock()`），一旦这里做
+/// `Path::exists()`，库根在网络盘上、盘离线时单首就阻塞 60~70 秒，那把锁是所有
+/// 写接口共用的，整台服务随之失去响应（2026-12-11 线上实测：曲目页每打开一首都会
+/// 走这条路径问候「内嵌封面」，点两下「下一首」之后连 `/api/libraries` 都超时，
+/// 界面退化成「第 — / — 首」+ 按钮点不动）。
+///
+/// 口径：`root_id` 有值就用那个根；没有就用该库**第一个**活跃根（与旧兜底的
+/// 「都不存在时退回第一个根」一致）；再没有才用 `music_dir`。
+/// 历史行的 `root_id` 由后台 worker 回填（`routes::infra::backfill_track_roots`）；
+/// 「到底哪个根上真的有这个文件」这种需要探测的判断只允许出现在那种后台 worker 里。
 pub(crate) fn resolve_path(
     conn: &Connection,
     track_id: i64,
@@ -158,27 +170,16 @@ pub(crate) fn resolve_path(
     {
         return Some(PathBuf::from(path).join(&rel));
     }
-    // 兼容旧数据（root_id 为空）：按 id 顺序逐个根探测存在性，命中即用；
-    // 都不存在时退回第一个根，让上层如实报「文件不存在」而不是「未注册根」。
-    let mut roots: Vec<String> = Vec::new();
-    if let Ok(mut stmt) = conn
-        .prepare("SELECT path FROM library_root WHERE library_id=?1 AND is_active=1 ORDER BY id")
-        && let Ok(rows) = stmt.query_map(params![library_id], |r| r.get::<_, String>(0))
-    {
-        roots.extend(rows.filter_map(Result::ok));
-    }
-    for base in &roots {
-        let candidate = PathBuf::from(base).join(&rel);
-        if candidate.exists() {
-            return Some(candidate);
-        }
+    // 兼容旧数据（root_id 为空）：按 id 顺序取第一个活跃根，**不探测存在性**。
+    if let Ok(path) = conn.query_row(
+        "SELECT path FROM library_root WHERE library_id=?1 AND is_active=1 ORDER BY id LIMIT 1",
+        params![library_id],
+        |r| r.get::<_, String>(0),
+    ) {
+        return Some(PathBuf::from(path).join(&rel));
     }
     // 库根优先；其次服务启动参数里的 music_dir
-    let base = roots
-        .first()
-        .map(PathBuf::from)
-        .or_else(|| music_dir.map(Path::to_path_buf))?;
-    Some(base.join(rel))
+    music_dir.map(|d| d.join(&rel))
 }
 
 /// 写入准入的判定结果。
@@ -7146,8 +7147,10 @@ mod write_file_safety_tests {
         assert!(!clause.contains("'applied'"));
     }
 
-    /// 多根库解析：曲目绑定了哪个根就用哪个根；旧数据（root_id=NULL）按根
-    /// 顺序探测存在性。以前只取 `ORDER BY id LIMIT 1`，非首根曲目全部读错路径（D2）。
+    /// 多根库解析：曲目绑定了哪个根就用哪个根；旧数据（root_id=NULL）**不再探测**
+    /// 文件系统（探测会握着全局 db 锁卡几十秒，2026-12-11 事故），按第一个活跃根解析；
+    /// 需要「到底哪个根上有这个文件」的探测只允许出现在后台 worker 里
+    /// （`routes::infra::backfill_track_roots`）。
     #[test]
     fn resolve_path_uses_track_root_then_falls_back_to_existing() {
         let base = std::env::current_dir()
@@ -7181,10 +7184,31 @@ mod write_file_safety_tests {
         let bound = resolve_path(&conn, 1, None).expect("绑定根可解析");
         assert_eq!(bound, base.join("r2/album/song.flac"));
 
-        // 旧行没有 root_id：靠「哪个根下真的有这个文件」兜底
-        let legacy = resolve_path(&conn, 2, None).expect("旧行按存在性兜底");
-        assert_eq!(legacy, base.join("r2/album/song.flac"));
+        // 旧行没有 root_id：请求路径上只按第一个活跃根拼，**不碰盘**
+        let legacy = resolve_path(&conn, 2, None).expect("旧行按首根解析");
+        assert_eq!(legacy, base.join("r1/album/song.flac"));
 
         let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// 结构侧守卫：`resolve_path` 一旦开始碰文件系统，就会有人握着全局 db 锁等网络盘
+    /// （2026-12-11：`Path::exists()` 卡 60~70 秒 → 全站接口超时 → 「下一首」点不动）。
+    /// 需要探测的场景只能放在后台 worker 里（`infra::backfill_track_roots`）。
+    #[test]
+    fn resolve_path_never_touches_filesystem() {
+        let src = include_str!("patches.rs");
+        let at = src
+            .find("pub(crate) fn resolve_path(")
+            .expect("resolve_path 必须存在");
+        let tail = &src[at..];
+        let body = &tail[..tail.find("\n}\n").unwrap_or(tail.len())];
+        assert!(
+            !body.contains(concat!(".exist", "s(")),
+            "resolve_path 不得探测文件系统（网络盘会卡死全局锁）：\n{body}"
+        );
+        assert!(
+            !body.contains(concat!("std::fs", "::")),
+            "resolve_path 不得做任何文件 IO：\n{body}"
+        );
     }
 }

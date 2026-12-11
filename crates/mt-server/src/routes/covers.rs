@@ -146,12 +146,23 @@ pub(crate) async fn api_embedded_cover(
             return Json(serde_json::json!({ "cover_front": n, "cached": true })).into_response();
         }
     }
-    let path = {
-        let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
-        match patches::resolve_path(&conn, id, st.music_dir.as_deref()) {
-            Some(p) => p,
-            None => return api_err(StatusCode::NOT_FOUND, 2, "曲目文件不存在"),
-        }
+    // 解析路径**不能**在全局 `db` 锁里做：`resolve_path` 对 `root_id` 为空的老数据
+    // 会逐个根 `Path::exists()`，库根在网络盘且盘不可达时单次就卡 60~70 秒。
+    // 那把锁是所有 `db.lock()` 接口共用的，一卡住整台服务就没响应（实测：
+    // 曲目页每打开一首就会发这条请求，点两下「下一首」之后连 `/api/libraries`
+    // 都超时，底栏退化成「第 — / — 首」、按钮变灰，用户看到的就是「点不动」）。
+    // 这里用独立只读连接 + spawn_blocking：慢也只慢这一条请求。
+    let db_path = st.db_path.clone();
+    let music = st.music_dir.clone();
+    let path = match tokio::task::spawn_blocking(move || {
+        let conn = mt_db::open(&db_path).ok()?;
+        let _ = conn.execute_batch("PRAGMA query_only = ON;");
+        patches::resolve_path(&conn, id, music.as_deref())
+    })
+    .await
+    {
+        Ok(Some(p)) => p,
+        _ => return api_err(StatusCode::NOT_FOUND, 2, "曲目文件不存在"),
     };
     let p2 = path.clone();
     let res =

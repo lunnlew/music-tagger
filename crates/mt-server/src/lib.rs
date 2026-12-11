@@ -607,6 +607,21 @@ pub async fn run_server_with_hooks(
             tracing::info!(roots, fixed, "trash reconcile 完成（后台）");
         });
     }
+    // 历史行的 `root_id` 回填也放**后台**：`root_id` 为空时解析路径要探测库根，
+    // 同样是网络盘会阻塞几十秒的活。回填完，请求路径上的 `resolve_path` 只查库不碰盘。
+    {
+        let wdb_path = wdb_path.clone();
+        spawn_worker("root-id-backfill", move || {
+            std::thread::sleep(std::time::Duration::from_secs(8));
+            let Some(c) = worker_conn(&wdb_path) else {
+                return;
+            };
+            let fixed = crate::routes::infra::backfill_track_roots(&c);
+            if fixed > 0 {
+                tracing::info!(fixed, "track.root_id 回填完成（后台）");
+            }
+        });
+    }
     // 启动即加载界面里保存的配置与每源代理（界面优先，环境变量兜底）
     // 先把历史遗留的 `config.<key>` 键搬到裸键：一张表、一个命名空间
     let moved = config::migrate_legacy_keys(&conn);
