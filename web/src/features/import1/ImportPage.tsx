@@ -401,7 +401,10 @@ export function ImportPage() {
                         setMtlibMsg(t("已导入 {a} 个库，{b} 个已存在", { a: r.created, b: r.existed }, lang));
                         void qc.invalidateQueries({ queryKey: ["libraries"] });
                       } catch (err) {
-                        setMtlibMsg(err instanceof Error ? err.message : t("导入失败", lang));
+                        // 后端的 400 报文是 JSON 解析器的原始输出（"expected ident at line 1 column 2"），
+                        // 直接摆给用户既看不懂也不知道下一步。统一说「文件不对」，原文留给控制台排查。
+                        console.warn("mtlib import failed", err);
+                        setMtlibMsg(t("导入失败：不是有效的 .mtlib 文件（应为 JSON）", lang));
                       }
                     });
                   }}
@@ -412,7 +415,7 @@ export function ImportPage() {
                   </button>
                 </div>
                 {mtlibMsg && (
-                  <p className="wnote" style={{ margin: "var(--s2) 0 0" }}>
+                  <p className="wnote" data-testid="import-mtlib-msg" style={{ margin: "var(--s2) 0 0" }}>
                     {mtlibMsg}
                   </p>
                 )}

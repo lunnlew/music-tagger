@@ -186,8 +186,15 @@ test.describe("Iter 1 [OL-02] 深链与路由", () => {
     await expect(page).toHaveURL(/\/import$/, { timeout: 15_000 });
     await tid(page, "app-shell").waitFor({ state: "visible" });
 
+    // /duplicates 自 #491 起是**真实页面**，不再是别名（这里曾被旧断言钉成
+    // `/library?smart=duplicate`，与 routes.tsx 冲突，导致用例永久红）。
     await page.goto("/duplicates");
-    await expect(page).toHaveURL(/\/library\?smart=duplicate/, { timeout: 15_000 });
+    await expect(page).toHaveURL(/\/duplicates$/, { timeout: 15_000 });
+    await tid(page, "duplicates-console").waitFor({ state: "visible" });
+
+    // 另一个真实别名：/locks → /library?smart=locked
+    await page.goto("/locks");
+    await expect(page).toHaveURL(/\/library\?smart=locked/, { timeout: 15_000 });
   });
 
   /**

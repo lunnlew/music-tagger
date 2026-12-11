@@ -1,6 +1,6 @@
 import { t } from "../../i18n";
 import { useState } from "react";
-import { useNavigate, Link } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { ApiError, api } from "../../api/client";
 
@@ -108,29 +108,18 @@ export function LoginPage() {
           </div>
         </div>
 
+        {/*
+         * 这里原本有一个「记住这台设备」开关和一个「忘记密码？」链接：
+         *   - 开关是 <span className="switch on" />，没有 role、没有点击处理；
+         *   - 链接指向 /login 自己。
+         * 两者都不可用，却在视觉上承诺了功能。会话 cookie 目前是 session cookie
+         * （关闭浏览器即失效），也没有找回密码流程，所以直接移除，等真正实现再加回。
+         */}
         <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            margin: "4px 0 18px",
-          }}
+          data-testid="login-session-note"
+          style={{ margin: "4px 0 18px", fontSize: "var(--t-xs)", color: "var(--color-text-muted)" }}
         >
-          <span
-            style={{
-              fontSize: "var(--t-xs)",
-              color: "var(--color-text-muted)",
-              display: "flex",
-              alignItems: "center",
-              gap: 6,
-            }}
-          >
-            <span className="switch on" />  {t("记住这台设备")}
-          </span>
-          <Link className="link" to="/login" style={{ fontSize: "var(--t-xs) " }}>
-            
-            {t("忘记密码？")}
-          </Link>
+          {t("关闭浏览器后需要重新登录。")}
         </div>
 
         <button

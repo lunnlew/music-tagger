@@ -472,6 +472,28 @@ export function ReviewPage() {
     [visibleItems],
   );
 
+  /** 当前视图是否已全选：批量条上的可见按钮与表头隐藏勾选共用同一判定 */
+  const allVisibleChecked =
+    visibleItems.length > 0 && visibleItems.every((p) => checked.has(p.track_id));
+  /**
+   * 全选/取消全选当前视图。
+   *
+   * 表头勾选在卡片布局里被 `.rv-head{display:none}` 隐藏（用户与读屏都够不到），
+   * 所以批量条必须给一个可见入口；否则「全选」只存在于 DOM，不在界面上。
+   */
+  const toggleVisibleChecked = () => {
+    setChecked((prev) => {
+      const next = new Set(prev);
+      const every =
+        visibleItems.length > 0 && visibleItems.every((p) => next.has(p.track_id));
+      for (const p of visibleItems) {
+        if (every) next.delete(p.track_id);
+        else next.add(p.track_id);
+      }
+      return next;
+    });
+  };
+
   const targetItems = () =>
     checked.size > 0 ? visibleItems.filter((p) => checked.has(p.track_id)) : visibleItems;
 
@@ -730,6 +752,15 @@ export function ReviewPage() {
             {t("删除线=原值 · 加粗=新值")}
           </span>
           <span className="sel">
+            <button
+              type="button"
+              className="btn btn-subtle"
+              data-testid="review-select-all-visible"
+              disabled={busy || tab === "handled" || visibleItems.length === 0}
+              onClick={toggleVisibleChecked}
+            >
+              {allVisibleChecked ? t("取消全选") : t("全选当前视图")}
+            </button>
             <span className="range">
               {t("已选")} <b>{fmtN(checked.size)}</b> {t("首")} / {t("共")} <b>{fmtN(open)}</b>
             </span>

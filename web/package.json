@@ -19,7 +19,8 @@
     "check:ime": "node scripts/check-ime-enter.mjs",
     "check:i18n": "node scripts/check-i18n.mjs",
     "check:e2e-contract": "node scripts/check-e2e-contract.mjs",
-    "check:font-floor": "node scripts/check-font-floor.mjs"
+    "check:font-floor": "node scripts/check-font-floor.mjs",
+    "test:audit": "playwright test -c playwright.audit.config.ts"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.62.0",

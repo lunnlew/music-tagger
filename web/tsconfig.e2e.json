@@ -5,5 +5,5 @@
     "moduleResolution": "bundler",
     "noEmit": true
   },
-  "include": ["e2e/**/*.ts", "playwright.config.ts"]
+  "include": ["e2e/**/*.ts", "audits/**/*.ts", "playwright.config.ts", "playwright.audit.config.ts"]
 }
