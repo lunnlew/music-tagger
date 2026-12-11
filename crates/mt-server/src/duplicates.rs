@@ -32,8 +32,6 @@ pub struct DupMember {
     pub lossless: bool,
 }
 
-const LOSSLESS_FORMATS: &[&str] = &["flac", "wav", "aiff", "aif", "ape", "wv", "dsf", "dff"];
-
 /// 从相对路径取小写扩展名；没有扩展名返回空串。
 pub fn format_of(rel_path: &str) -> String {
     rel_path
@@ -44,7 +42,9 @@ pub fn format_of(rel_path: &str) -> String {
 }
 
 pub fn is_lossless(format: &str) -> bool {
-    LOSSLESS_FORMATS.contains(&format)
+    // 无损清单同样收敛到格式能力表：这里以前手写 8 种，漏了 tta/mpc，
+    // 也没跟扫描白名单对齐。
+    mt_tagger::formats::is_lossless(format)
 }
 
 /// 组键：`<kind>:<成员曲目 id 升序用逗号连接>`。

@@ -2,6 +2,53 @@
 
 ## 未发布
 
+### 音频格式：一张能力表，补上 DSD/TTA 与尾部标签
+
+扩展名清单以前散在六处（扫描白名单、`scanim::is_audio`、写入 TagType、无损判定、
+指纹截断、CLI 抽样），互相不一致，已经造成四个实际问题：
+
+- `.mp4` 只在 CLI 注释里「有」，扫描白名单里**没有**（真实库里有 3 个）；
+- `.aac`（ADTS）写标签被当成 MP4 ilst，`.ape/.wv/.mpc` 落进默认分支被塞 ID3v2；
+- `.dsf` 在扫描白名单里，但 lofty 0.22 **不支持 DSD**——每个 dsf 白读一遍
+  （≤64MB 时整读）再报「未知格式」，标签和时长全丢；
+- WavPack/APE 的 APEv2 在文件尾部，头读「成功但没有标签」被当成「没有标签」，
+  整批标签静默丢失。
+
+现在 `crates/mt-tagger/src/formats.rs` 的 `AUDIO_FORMATS` 是唯一真源，
+扫描白名单、入库判断、写入 TagType、无损判定全部由它派生。
+
+新增格式：
+
+| 类别 | 格式 | 读 |
+|---|---|---|
+| lofty 已支持、之前漏在白名单外 | `.mp4` `.m4b` `.aif` `.aifc` `.oga` `.spx` `.mp2` | ✔ |
+| 自写解析器（lofty 不支持） | `.dsf` `.dff`（DSD）、`.tta` | ✔ 时长 + 标签 |
+| 只入库不解析 | `.tak` | 按文件名推断（标 `NoEmbeddedTags`，不标不可读） |
+
+自写部分：`id3v2.rs`（v2.2/2.3/2.4 文本帧，四种编码）、`apev2.rs`（尾部标签，
+按 footer 长度补读）、`dsd.rs`（DSF 定长头 + metadata 指针；DSDIFF 大端块遍历）、
+`tta.rs`（22 字节头 + 前置 ID3v2 / 尾部 APEv2）。
+
+读成本（实测，逐文件字节数见 `tasks/evidence/format-expansion-2026-12-10.json`）：
+
+- 120 MB 的 DSF/DFF 只读 1.05 MB（0.8%），旧路径读 1.3 MB 后什么也拿不到；
+- WavPack/TTA 读 1.3 MB 就能拿到尾部 APEv2（旧路径 wv 丢标签、tta 读不出）；
+- mp3/flac/wav/aiff 仍是固定 1 MB 上限；
+- MP4 的 moov 在尾部：≤8 MB 一次顺序读完（不重复传输），>8 MB 返回
+  `TagsMayBeAtEnd`，由调用方整读一次——这是**唯一**会触发整读的错误类型，
+  `.tak` 和「确实没有标签」的文件不会再被白读一遍。
+
+写入侧：
+
+- DSD/TTA/WMA 没有写入器，`write_tags`/`set_cover` 在触盘前直接返回
+  `UnsupportedFormat`（以前会把 `.aac` 当 ilst 写、把 ID3v2 塞进 ape）；
+- 新增格式补了**真实往返测试**：fixtures 逐个复制后写 5 个字段再读回比对，
+  覆盖 flac/mp3/mp2/wav/wave/aiff/aif/aifc/m4a/m4b/mp4/aac/ogg/oga/opus/wv；
+  mpc/spx 只有 lofty 能力背书（库与夹具都没有样本）；
+- 写路径打开文件改为「扩展名不认识就按内容判定」（`write::open_tagged`）：
+  `.oga` 不在 lofty 的扩展名表里，原来按扩展名打开会报 `UnknownFormat`，
+  表现为「扫描能看见、写入说读不出」。
+
 ### 复核队列改成按「风险」排序，文档改成与实现一致
 
 队列原来按 `score DESC` 排——**置信度高的排最前面**，也就是最安全的排最前：

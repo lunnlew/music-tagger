@@ -12,13 +12,19 @@
 /** 扩展名 → 界面显示名。未登记的一律大写原样（wv → WV），不认识就不猜。 */
 const DISPLAY: Record<string, string> = {
   mp3: "MP3",
+  mp2: "MP2",
   flac: "FLAC",
   m4a: "M4A",
+  m4b: "M4B",
+  mp4: "MP4",
   alac: "ALAC",
   aac: "AAC",
   ogg: "OGG",
+  oga: "OGG",
   opus: "OPUS",
+  spx: "Speex",
   wav: "WAV",
+  wave: "WAV",
   wv: "WavPack",
   ape: "APE",
   aiff: "AIFF",
@@ -26,6 +32,8 @@ const DISPLAY: Record<string, string> = {
   wma: "WMA",
   dsf: "DSF",
   dff: "DFF",
+  tta: "TTA",
+  tak: "TAK",
 };
 
 /**

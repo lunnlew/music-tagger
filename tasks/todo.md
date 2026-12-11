@@ -740,3 +740,25 @@ grilling 会话 27 项裁决 → 词汇表/ADR/实现全部落地，提交 `e624
      `web/src/features/match/ScoreBreakdownTable.tsx`（表格）、`web/src/styles/page-match.css`（样式）
    - 验证：`npm test` 绿（含 `web/scripts/u3-doc-sync.test.mjs` 守卫）、`npm run build` 绿、Docker `gate.sh` 绿
 - [ ] **G8** 桌面安装包重出（等用户发话）—— UI 与后端都变了，旧安装包已过时
+
+## 2026-12-10 音频格式扩展（格式能力表 + DSD/TTA 解析）
+
+- [x] **F1 格式能力表**：`mt-tagger/formats.rs` 作为唯一真源，扫描白名单 / `scanim::is_audio` /
+  写入 TagType / 无损判定 / CLI 抽样全部派生；补上 `.mp4 .m4b .aif .aifc .oga .spx .mp2`，
+  修正 `.aac`（ID3v2，不是 MP4 ilst）、`.ape/.wv/.mpc`（APEv2，不是 ID3v2）
+- [x] **F2 自写解析器**：`dsd.rs`（DSF/DSDIFF：时长 + 内嵌 ID3v2）、`tta.rs`（22 字节头 +
+  前置 ID3v2 / 尾部 APEv2）、`id3v2.rs`、`apev2.rs`
+- [x] **F3 尾部标签**：WavPack/APE/MPC 头读「成功但空」时按 APEv2 footer 补读；
+  MP4 moov 在尾部且 >8MB 返回 `TagsMayBeAtEnd`，补标签 worker 整读一次而不是打
+  `UnreadableFormat`（否则 1400 个 m4a 里那批大文件会被永久放弃）
+- [x] **F4 写入闸门**：DSD/TTA/WMA 无写入器 → `WriteError::UnsupportedFormat`（写入与封面都拦）
+- [x] **F5 成本评估**：`examples/read_cost.rs` 逐文件统计字节数；120MB DSD 只读 1.05MB（0.8%），
+  wv/tta 1.3MB 拿到尾部标签；证据 `tasks/evidence/format-expansion-2026-12-10.json`
+- [x] **F6 写入往返**：`every_writable_format_roundtrips` 逐个复制夹具、写 5 个字段再读回比对
+  （flac/mp3/mp2/wav/wave/aiff/aif/aifc/m4a/m4b/mp4/aac/ogg/oga/opus/wv）；
+  `readonly_formats_are_refused_before_touching_disk` 覆盖 DSD/TTA/WMA 的拒绝；
+  `open_tagged` 修掉 `.oga` 这类别名「扫描能读、写入说读不出」
+- 测试：mt-tagger 69 项（容器内）、mt-scan 32 项、mt-server 784 项；新增 9 个 ffmpeg 夹具
+  （aiff/wv/opus/ogg/aac/mp2/mp4/alac-m4a/tta）
+- 未验证：DSF/DFF 只有合成样本（无真实 DSD 文件）；mpc/spx 的写入只有 lofty 能力背书（无样本）；
+  MP4 moov 定向读取未做（当前 >8MB 且 moov 在尾部的 m4a 每首多读一遍）

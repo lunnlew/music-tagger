@@ -44,16 +44,12 @@ pub struct ScanImportReport {
 }
 
 pub fn is_audio(rel: &str) -> bool {
+    // 白名单只有一份：mt-tagger 的格式能力表。这里以前手写 10 种，
+    // 比扫描器少了 mpc/asf/dsf/aif，两处口径不一致时「扫描发现了、入库却说不算音频」。
     Path::new(rel)
         .extension()
         .and_then(|e| e.to_str())
-        .map(|e| {
-            matches!(
-                e.to_lowercase().as_str(),
-                "flac" | "mp3" | "m4a" | "wav" | "wma" | "ogg" | "opus" | "ape" | "aiff" | "aif"
-            )
-        })
-        .unwrap_or(false)
+        .is_some_and(mt_tagger::formats::is_audio_ext)
 }
 
 fn library_for_root(conn: &Connection, root: &Path) -> Option<i64> {

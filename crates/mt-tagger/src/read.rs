@@ -2,7 +2,7 @@
 //!
 //! 未映射的 item 全部进 `extras`（格式特有字段，I5 的读侧一半）。
 
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use lofty::file::{AudioFile, TaggedFile, TaggedFileExt};
@@ -10,6 +10,8 @@ use lofty::probe::Probe;
 use lofty::tag::{ItemKey, ItemValue, Tag, TagType};
 
 use mt_core::TagSet;
+
+use crate::formats;
 
 /// 只读头尾时读多少：标签要么在文件头（FLAC/ID3v2/ASF），要么在文件尾
 /// （ID3v1 128 字节、APE/ID3v2.4 footer）。1 MB + 256 KB 足够覆盖，
@@ -28,6 +30,36 @@ pub enum ReadError {
     /// 自写的 ASF/WMA 解析器失败（lofty 不支持 ASF，见 `crate::asf`）
     #[error("ASF/WMA 解析失败: {0}")]
     Asf(#[from] crate::asf::AsfError),
+    /// 自写的 DSF/DFF/TTA 解析器失败
+    #[error("DSD/TTA 解析失败: {0}")]
+    Dsd(#[from] crate::dsd::DsdError),
+    /// MP4 的 `moov`（标签与时长都在里面）在文件尾部、且超出尾读窗口：
+    /// 头尾读拿不到标签，但整读可以。
+    #[error("标签在文件尾部，需要整读")]
+    TagsMayBeAtEnd,
+}
+
+impl ReadError {
+    /// 头尾读失败之后，整读一遍还有没有意义？
+    ///
+    /// 自写解析器（ASF/DSD/TTA）读的是定长头，整读不会带来新信息；`NoTag`
+    /// 是「解析成功、确实没标签」，整读同样变不出来。只有 lofty 的失败可能
+    /// 是「标签在文件中间」——那才值得付出 O(大小) 的代价。
+    pub fn worth_full_read(&self) -> bool {
+        match self {
+            ReadError::Lofty(_) | ReadError::Io(_) | ReadError::TagsMayBeAtEnd => true,
+            ReadError::NoTag | ReadError::Asf(_) | ReadError::Dsd(_) => false,
+        }
+    }
+}
+
+/// 是否值得为这个文件回退整读：格式本身必须可读，且失败类型可能靠整读解决。
+///
+/// 扫描的兜底整读（最多 64 MB）是标签阶段的唯一 O(大小) 开销，
+/// 以前对 `.dsf`/`.tak` 这类**根本没有解析器**的格式也会触发——
+/// 几十 MB 白读一遍，还是同一个结果。
+pub fn should_retry_full_read(ext: &str, err: &ReadError) -> bool {
+    formats::ext_is_readable(ext) && err.worth_full_read()
 }
 
 /// 是不是 ASF/WMA 容器。
@@ -37,6 +69,50 @@ pub enum ReadError {
 /// 我们自己有 `crate::asf` 解析器，所以先认出来，别交给 lofty 猜。
 fn is_asf(head: &[u8]) -> bool {
     head.len() >= 16 && head[..16] == crate::asf::ASF_HEADER_GUID
+}
+
+/// lofty 不认识的容器先自己解析。返回 `None` = 不是这几种，交给 lofty。
+fn read_native<R: Read + Seek>(
+    head: &[u8],
+    r: &mut R,
+    size: u64,
+) -> Option<Result<ReadResult, ReadError>> {
+    if is_asf(head) {
+        return Some(match crate::asf::parse(head) {
+            Ok(a) => Ok(ReadResult {
+                tags: a.tags,
+                duration_sec: a.duration_sec,
+                format: "ASF".to_string(),
+                tag_type: None,
+            }),
+            Err(e) => Err(ReadError::Asf(e)),
+        });
+    }
+    if crate::dsd::is_dsf(head) || crate::dsd::is_dff(head) {
+        return Some(
+            crate::dsd::read(head, r, size)
+                .map(native_result)
+                .map_err(ReadError::Dsd),
+        );
+    }
+    if crate::tta::is_tta(head) {
+        return Some(
+            crate::tta::read(head, r, size)
+                .map(native_result)
+                .map_err(ReadError::Dsd),
+        );
+    }
+    None
+}
+
+fn native_result(n: crate::dsd::NativeRead) -> ReadResult {
+    ReadResult {
+        tags: n.tags,
+        duration_sec: n.duration_sec,
+        format: n.format.to_string(),
+        // 这几种格式没有写入器（能力表 writable=false），写回策略用不到
+        tag_type: None,
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -50,35 +126,30 @@ pub struct ReadResult {
 }
 
 pub fn read_file(path: impl AsRef<Path>) -> Result<ReadResult, ReadError> {
-    // ASF/WMA：lofty 不认识它，会猜成 Mpeg 并报「invalid frame」。
-    // 这里先自己认出来交给 asf 解析器。
+    // ASF/WMA、DSF/DFF、TTA：lofty 不认识（或会猜错），先自己认出来。
     //
     // 其余格式仍然走 Probe::open（随机访问整个文件）——**不要**改成
     // read_head_tail：那条路只读头 1MB + 尾 256KB，大 MP4 的 moov 在尾部、
     // 中间又超过 8MB 时会读不出标签。而 read_file 是写入后回读校验用的
     // （patches.rs 的 readback），校验误判会把成功的写入报成失败。
     {
-        use std::io::Read;
-        if let Ok(mut f) = std::fs::File::open(path.as_ref()) {
-            // 32KB 足够容下 ASF 头里的 Content Description 与属性名
-            let mut head = vec![0u8; 32 * 1024];
-            let n = f.read(&mut head).unwrap_or(0);
-            head.truncate(n);
-            if is_asf(&head) {
-                let a = crate::asf::parse(&head)?;
-                // 没有标签 ≠ 读不出。ASF 的时长在 File Properties 对象里，
-                // 与 Content Description 是否为空无关；原来这里直接 Err(NoTag)
-                // 会把已解析出的时长丢掉，上层还会据此把曲目标成
-                // UnreadableFormat（不可读）而永远不再重读。
-                // 实测真实库 434 个网易云 wma 标签全空（Content Description
-                // 长度为 0），但 Windows 能读出 3:56 —— 时长是真数据，必须带回去。
-                return Ok(ReadResult {
-                    tags: a.tags,
-                    duration_sec: a.duration_sec,
-                    format: "ASF".to_string(),
-                    tag_type: None,
-                });
-            }
+        let mut f = std::fs::File::open(path.as_ref())?;
+        let size = f.metadata()?.len();
+        // 128 KB 足够覆盖 ASF 头、DSF/DFF 定长头，以及 TTA 末尾的 `TTA1`
+        // （TTA 前面可能带一个 ID3v2 块，几十 KB 很常见）
+        let sniff = (128u64 << 10).min(size);
+        let mut head = Vec::with_capacity(sniff as usize);
+        (&mut f).take(sniff).read_to_end(&mut head)?;
+        if let Some(r) = read_native(&head, &mut f, size) {
+            return r;
+        }
+        // `.oga` 这类别名不在 lofty 的扩展名表里：`Probe::open` 会直接报
+        // UnknownFormat，而扫描路径按内容判定能读。扩展名不认识时改按内容判定，
+        // 避免「扫描读得到、写入回读说读不出」。
+        if lofty::file::FileType::from_path(path.as_ref()).is_none() {
+            f.seek(SeekFrom::Start(0))?;
+            let tagged: TaggedFile = Probe::new(&mut f).guess_file_type()?.read()?;
+            return into_result(tagged);
         }
     }
     let tagged: TaggedFile = Probe::open(path.as_ref())?.read()?;
@@ -90,20 +161,14 @@ pub fn read_file(path: impl AsRef<Path>) -> Result<ReadResult, ReadError> {
 /// 网络盘（SMB）上 `Probe::open(path)` 会做几十次小随机读，每次一个网络往返，
 /// 单文件实测 11 秒；改成一次性读进内存再从 `Cursor` 解析，单文件降到 0.2 秒。
 pub fn read_bytes(bytes: Vec<u8>) -> Result<ReadResult, ReadError> {
-    // ASF/WMA：lofty 不认识，别让它猜成 Mpeg 再报「invalid frame」
-    if is_asf(&bytes) {
-        let a = crate::asf::parse(&bytes)?;
-        // 同上：标签为空时也要把时长带回去（详见 read_file 里的说明）。
-        return Ok(ReadResult {
-            tags: a.tags,
-            duration_sec: a.duration_sec,
-            format: "ASF".to_string(),
-            tag_type: None,
-        });
+    let size = bytes.len() as u64;
+    {
+        let mut cur = Cursor::new(&bytes[..]);
+        if let Some(r) = read_native(&bytes, &mut cur, size) {
+            return r;
+        }
     }
-    let tagged: TaggedFile = Probe::new(std::io::Cursor::new(bytes))
-        .guess_file_type()?
-        .read()?;
+    let tagged: TaggedFile = Probe::new(Cursor::new(bytes)).guess_file_type()?.read()?;
     into_result(tagged)
 }
 
@@ -112,39 +177,6 @@ pub fn read_bytes(bytes: Vec<u8>) -> Result<ReadResult, ReadError> {
 /// 这两个值取自**同一个已打开的句柄**：SMB 上 open 的响应里就带着大小和时间，
 /// 不必再 stat 一次——`GetFileAttributesEx` 在 SMB 上是又一次网络往返（实测约 255ms/文件）。
 pub fn read_open(mut file: std::fs::File) -> Result<(ReadResult, u64, i64), ReadError> {
-    // ASF/WMA 我们自己解析（头里就够），同样要先认出来再决定交给谁
-    {
-        use std::io::{Read, Seek, SeekFrom};
-        let mut head = [0u8; 16];
-        let n = file.read(&mut head).unwrap_or(0);
-        file.seek(SeekFrom::Start(0))?;
-        if n == 16 && is_asf(&head) {
-            let mut buf = Vec::new();
-            use std::io::Read as _;
-            (&mut file).take(HEAD_BYTES).read_to_end(&mut buf)?;
-            let a = crate::asf::parse(&buf)?;
-            if a.tags == TagSet::default() {
-                return Err(ReadError::NoTag);
-            }
-            let meta = file.metadata()?;
-            let mtime = meta
-                .modified()
-                .ok()
-                .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(0);
-            return Ok((
-                ReadResult {
-                    tags: a.tags,
-                    duration_sec: a.duration_sec,
-                    format: "ASF".to_string(),
-                    tag_type: None,
-                },
-                meta.len(),
-                mtime,
-            ));
-        }
-    }
     let meta = file.metadata()?;
     let size = meta.len();
     let mtime = meta
@@ -153,6 +185,18 @@ pub fn read_open(mut file: std::fs::File) -> Result<(ReadResult, u64, i64), Read
         .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
+
+    // ASF/WMA、DSF/DFF、TTA：lofty 不认识它们，先自己认出来再决定交给谁
+    {
+        let mut head = Vec::with_capacity(HEAD_BYTES.min(size) as usize);
+        (&mut file)
+            .take(HEAD_BYTES.min(size))
+            .read_to_end(&mut head)?;
+        file.seek(SeekFrom::Start(0))?;
+        if let Some(r) = read_native(&head, &mut file, size) {
+            return Ok((r?, size, mtime));
+        }
+    }
     let tagged: TaggedFile = Probe::new(file).guess_file_type()?.read()?;
     Ok((into_result(tagged)?, size, mtime))
 }
@@ -169,32 +213,96 @@ pub fn read_head_tail(path: impl AsRef<Path>) -> Result<ReadResult, ReadError> {
 }
 
 /// 同上，复用调用方已打开的句柄（遍历阶段本来就要 open，不再多一次往返）。
-pub fn read_head_tail_open(mut file: std::fs::File) -> Result<ReadResult, ReadError> {
-    let size = file.metadata()?.len();
+pub fn read_head_tail_open(file: std::fs::File) -> Result<ReadResult, ReadError> {
+    read_head_tail_counted_open(file)
+        .map(|(r, _)| r)
+        .map_err(|(e, _)| e)
+}
+
+/// 与 [`read_head_tail_open`] 相同，同时返回**实际读入的字节数**。
+///
+/// 只用于性能评估：扫描路径的每文件成本 = 网络传输量，字节数是比墙钟时间
+/// 更可比的指标（本机 SSD 上 10 MB 顺序读只要 10 ms，SMB 上要 300 ms）。
+/// 失败时也把已读字节数带回去——「读了多少才失败」同样是成本。
+pub fn read_head_tail_counted_open(
+    file: std::fs::File,
+) -> Result<(ReadResult, u64), (ReadError, u64)> {
+    let size = match file.metadata() {
+        Ok(m) => m.len(),
+        Err(e) => return Err((ReadError::Io(e), 0)),
+    };
+    let mut counter = Counting::new(file);
+    let r = read_head_tail_core(&mut counter, size);
+    let bytes = counter.bytes;
+    r.map(|r| (r, bytes)).map_err(|e| (e, bytes))
+}
+
+/// 统计读入字节的包装器（只服务于上面的成本评估）。
+struct Counting<R> {
+    inner: R,
+    bytes: u64,
+}
+
+impl<R> Counting<R> {
+    fn new(inner: R) -> Self {
+        Self { inner, bytes: 0 }
+    }
+}
+
+impl<R: Read> Read for Counting<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.bytes += n as u64;
+        Ok(n)
+    }
+}
+
+impl<R: Seek> Seek for Counting<R> {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        self.inner.seek(pos)
+    }
+}
+
+fn read_head_tail_core<R: Read + Seek>(
+    file: &mut Counting<R>,
+    size: u64,
+) -> Result<ReadResult, ReadError> {
     let mut head: Vec<u8> = Vec::with_capacity(HEAD_BYTES.min(size) as usize);
-    (&mut file).take(HEAD_BYTES).read_to_end(&mut head)?;
+    (&mut *file).take(HEAD_BYTES).read_to_end(&mut head)?;
+
+    // 0) lofty 不认识的容器（ASF/WMA、DSF/DFF、TTA）：自己解析。
+    //    必须在 lofty 之前——否则 lofty 会把 WMA 猜成 Mpeg 报「invalid frame」，
+    //    把 DSD 当未知格式，扫描再据此整读一遍整个文件（DSD 单曲 100 MB+）。
+    if let Some(r) = read_native(&head, file, size) {
+        return r;
+    }
 
     // 1) 先只用「头」：FLAC 元数据块、ID3v2、ASF Header 都在开头，绝大多数文件
     //    到这一步就结束——省掉一次 seek + 一次尾读（网络盘上就是两次往返）。
+    //
+    //    **例外**：APE/WavPack/MPC 的 APEv2 与 MP4 的 moov 可能只在文件尾部。
+    //    「头解析成功但没有标签」不能当成「没有标签」——否则整批 wv/ape 的标签
+    //    会被静默丢掉（实测 ffmpeg 写的 WavPack 就是这样）。
+    let mut mp4_needs_tail = head.len() >= 12 && &head[4..8] == b"ftyp"; // moov 可能在尾部
     if let Ok(probe) = Probe::new(std::io::Cursor::new(&head[..])).guess_file_type()
         && let Ok(tagged) = probe.read()
         && let Ok(r) = into_result(tagged)
     {
-        return Ok(r);
-    }
-
-    // 2) ASF / WMA：lofty 不支持，自己解析（头里就够）
-    //    标签为空也要返回：File Properties 里的时长是真数据（详见 read_file 里的说明）。
-    if head.len() >= 16
-        && head[..16] == crate::asf::ASF_HEADER_GUID
-        && let Ok(a) = crate::asf::parse(&head)
-    {
-        return Ok(ReadResult {
-            tags: a.tags,
-            duration_sec: a.duration_sec,
-            format: "ASF".to_string(),
-            tag_type: None,
-        });
+        if r.tags != TagSet::default() || !tags_live_at_tail(&r.format) {
+            return Ok(r);
+        }
+        if r.format == "Mp4" {
+            mp4_needs_tail = true; // 继续走尾部/整读兜底
+        } else {
+            // APE/WavPack/MPC：只补读尾部 APEv2，不碰中间的音频数据
+            let mut r = r;
+            if let Some(t) = crate::apev2::read_from_tail(&mut *file, size)?
+                && t != TagSet::default()
+            {
+                r.tags = t;
+            }
+            return Ok(r);
+        }
     }
 
     // —— 头里没读到标签，这时才值得读尾巴（ID3v1 在最后 128 字节）——
@@ -202,10 +310,12 @@ pub fn read_head_tail_open(mut file: std::fs::File) -> Result<ReadResult, ReadEr
     if size > head.len() as u64 {
         let tail_start = size.saturating_sub(TAIL_BYTES).max(head.len() as u64);
         file.seek(SeekFrom::Start(tail_start))?;
-        (&mut file).take(size - tail_start).read_to_end(&mut tail)?;
+        (&mut *file)
+            .take(size - tail_start)
+            .read_to_end(&mut tail)?;
     }
 
-    // 3) ID3v1：文件尾 128 字节
+    // 2) ID3v1：文件尾 128 字节
     let tail_for_v1: &[u8] = if tail.len() >= 128 { &tail } else { &head };
     if let Some(tags) = parse_id3v1(tail_for_v1) {
         return Ok(ReadResult {
@@ -216,20 +326,32 @@ pub fn read_head_tail_open(mut file: std::fs::File) -> Result<ReadResult, ReadEr
         });
     }
 
-    // 4) 兜底：小文件整块再试一次，保证「以前能读的现在还能读」
+    // 3) 兜底：小文件整块再试一次，保证「以前能读的现在还能读」
     if size <= 8 * 1024 * 1024 {
-        let mut all = head;
-        all.extend_from_slice(&tail);
-        if all.len() as u64 >= size {
-            return read_bytes(all);
+        // 只补读中间没读过的部分，避免把 head/tail 再传一遍（SMB 上是实打实的流量）
+        let head_len = head.len() as u64;
+        let mut whole = head;
+        if size > head_len {
+            let tail_start = size.saturating_sub(TAIL_BYTES).max(head_len);
+            file.seek(SeekFrom::Start(head_len))?;
+            (&mut *file)
+                .take(tail_start - head_len)
+                .read_to_end(&mut whole)?;
+            whole.extend_from_slice(&tail);
         }
-        let mut whole = Vec::with_capacity(size as usize);
-        file.seek(SeekFrom::Start(0))?;
-        file.read_to_end(&mut whole)?;
         return read_bytes(whole);
     }
 
+    if mp4_needs_tail {
+        // moov 在尾部、又超出尾读窗口：整读能读出来，交给上层（扫描）决定值不值
+        return Err(ReadError::TagsMayBeAtEnd);
+    }
     Err(ReadError::NoTag)
+}
+
+/// lofty 报出的容器名里，标签可能只存在于文件尾部的那几种。
+fn tags_live_at_tail(format: &str) -> bool {
+    matches!(format, "Ape" | "WavPack" | "Mpc" | "Mp4")
 }
 
 /// ID3v1（最后 128 字节）。编码通常是 Latin-1，中文条目常见 GBK。
@@ -451,7 +573,6 @@ mod tests {
     }
 
     /// 只读头尾必须能拿到「只在文件尾」的 ID3v1 标签。
-    ///
     /// 真实场景：一堆老 mp3 只写 ID3v1（文件最后 128 字节），整文件读要几十 MB
     /// 的网络传输，只读头尾就够。
     #[test]
@@ -572,6 +693,74 @@ mod tests {
             checked += 1;
         }
         assert!(checked >= 2, "至少验证两个 fixture（实际 {checked}）");
+    }
+
+    /// 每个夹具都必须真的读得出来（不是「读不出就跳过」被静默放过），
+    /// 且头尾读与整读结果一致。
+    #[test]
+    fn every_fixture_reads_and_head_tail_agrees() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/audio");
+        let mut checked = 0;
+        for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+            let p = entry.path();
+            if !p.is_file() {
+                continue;
+            }
+            let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
+            assert!(
+                formats::is_audio_ext(ext),
+                "{:?} 的扩展名不在格式能力表里",
+                p.file_name()
+            );
+            let full = read_bytes(std::fs::read(&p).unwrap())
+                .unwrap_or_else(|e| panic!("{:?} 整读失败: {e}", p.file_name()));
+            let ht = read_head_tail(&p)
+                .unwrap_or_else(|e| panic!("{:?} 头尾读失败: {e}", p.file_name()));
+            assert_eq!(ht.tags, full.tags, "{:?} 标签不一致", p.file_name());
+            assert_eq!(
+                ht.duration_sec,
+                full.duration_sec,
+                "{:?} 时长不一致",
+                p.file_name()
+            );
+            checked += 1;
+        }
+        assert!(checked >= 8, "夹具太少（{checked}），新增格式应当有样本");
+    }
+
+    /// 尾部 APEv2：WavPack/TTA 的标签只在文件最后 32 字节起的位置。
+    /// 「头读成功但没有标签」若当成「没有标签」，整批 wv/tta 的标签会被静默丢掉。
+    #[test]
+    fn tail_ape_tags_are_read_without_full_read() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/audio");
+        for name in ["wavpack01.wv", "tta01.tta"] {
+            let p = dir.join(name);
+            if !p.exists() {
+                continue;
+            }
+            let r = read_head_tail(&p).unwrap();
+            assert_eq!(
+                r.tags.title.as_deref(),
+                Some("测试曲目"),
+                "{name} 的尾部标签丢了"
+            );
+        }
+    }
+
+    /// 整读兜底必须只对「整读有可能解决」的情况打开。
+    #[test]
+    fn full_read_policy_is_explicit() {
+        use crate::ReadError;
+        let io = || ReadError::Io(std::io::Error::other("x"));
+        // 有解析器、且标签可能在文件中间/尾部 → 值得付出 O(大小)
+        assert!(should_retry_full_read("m4a", &ReadError::TagsMayBeAtEnd));
+        assert!(should_retry_full_read("flac", &io()));
+        // 没有解析器（tak）→ 整读也是同一个结果
+        assert!(!should_retry_full_read("tak", &io()));
+        // 解析成功、确实没标签 → 整读变不出标签
+        assert!(!should_retry_full_read("flac", &ReadError::NoTag));
+        // 自写解析器的失败不看大小
+        assert!(!should_retry_full_read("dsf", &ReadError::NoTag));
     }
 
     #[test]

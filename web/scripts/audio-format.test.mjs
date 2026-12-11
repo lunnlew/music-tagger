@@ -24,6 +24,18 @@ test("常见容器格式按界面约定显示", () => {
   assert.equal(mod.formatFromPath("01 Song.wv"), "WavPack");
 });
 
+test("新增格式与别名有明确显示名（不是裸大写扩展名）", () => {
+  // 2026-12-10 格式能力表扩展：这些扩展名进了扫描白名单，界面不该显示成「TTA/MP4」之外的猜测
+  assert.equal(mod.formatFromPath("01 Song.mp4"), "MP4");
+  assert.equal(mod.formatFromPath("01 Song.m4b"), "M4B");
+  assert.equal(mod.formatFromPath("01 Song.mp2"), "MP2");
+  assert.equal(mod.formatFromPath("01 Song.oga"), "OGG");
+  assert.equal(mod.formatFromPath("01 Song.spx"), "Speex");
+  assert.equal(mod.formatFromPath("01 Song.wave"), "WAV");
+  assert.equal(mod.formatFromPath("01 Song.tta"), "TTA");
+  assert.equal(mod.formatFromPath("01 Song.dsf"), "DSF");
+});
+
 test("扩展名大小写不敏感", () => {
   assert.equal(mod.formatFromPath("01 SONG.Mp3"), "MP3");
   assert.equal(mod.formatFromPath("a\\b\\c.FlAc"), "FLAC");

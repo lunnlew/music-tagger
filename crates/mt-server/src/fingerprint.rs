@@ -242,7 +242,7 @@ fn moov_in_head(bytes: &[u8]) -> bool {
 /// | wav | 13%（15 个样本） | 0.78×（仍值得截） |
 /// | **flac** | **50%**（14 个样本） | **1.15×（反而更差）** |
 ///
-/// flac/ape/wv 是带帧校验的格式，砍在帧中间会被解码器判为损坏；而每次失败都要
+/// flac/ape/wv/tta 是带帧校验的格式，砍在帧中间会被解码器判为损坏；而每次失败都要
 /// 整份重拷一次（1.65×），所以对它们截断是负收益。mp3 逐帧流式解码，砍哪都不报错。
 fn head_bytes_for_fpclac(path: &Path, size: u64, duration_sec: Option<u32>) -> Option<u64> {
     let ext = path
@@ -250,7 +250,7 @@ fn head_bytes_for_fpclac(path: &Path, size: u64, duration_sec: Option<u32>) -> O
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    if matches!(ext.as_str(), "flac" | "ape" | "wv" | "dff" | "dsf") {
+    if matches!(ext.as_str(), "flac" | "ape" | "wv" | "tta" | "dff" | "dsf") {
         return None;
     }
 

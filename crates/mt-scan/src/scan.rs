@@ -76,22 +76,10 @@ impl Default for ScanRules {
             skip_cloud_placeholders: true,
             fetch_metadata: false,
             read_tags: true,
-            audio_exts: vec![
-                "flac".into(),
-                "mp3".into(),
-                "m4a".into(),
-                "aac".into(),
-                "ogg".into(),
-                "opus".into(),
-                "wav".into(),
-                "aiff".into(),
-                "ape".into(),
-                "wv".into(),
-                "mpc".into(),
-                // 真实库里有整批 wma：lofty 解不了标签，但仍要入库（时长/标签留空）
-                "wma".into(),
-                "dsf".into(),
-            ],
+            audio_exts: mt_tagger::formats::AUDIO_EXTS
+                .iter()
+                .map(|e| (*e).to_string())
+                .collect(),
         }
     }
 }
@@ -1198,11 +1186,18 @@ fn read_one(path: &Path) -> Outcome {
     // 兜底：头尾没解析出来（极少见：标签存在文件中间），且文件不算太大时，
     // 退回整读——保证「以前能读出来的现在还能读出来」，只是慢一点。
     //
-    // 注意排除 NoTag：那是「解析成功、只是没有标签」，整读一遍也变不出标签，
-    // 只会把几十 MB 重新读一次（WMA 全是这种情况，浪费会很明显）。
+    // 两个必须有前提，否则整读就是纯浪费（网络盘上一次几十 MB）：
+    // - 格式本身得**有解析器**（`.dsf`/`.tak` 以前也会走到这里，整读一遍还是读不出）；
+    // - 失败类型得**可能靠整读解决**（`NoTag` 是「解析成功、确实没标签」，
+    //   ASF/DSD/TTA 读的是定长头，整读同样变不出信息）。
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
     let worth_retry = matches!(
         &parsed,
-        Err(e) if !matches!(e, mt_tagger::ReadError::NoTag)
+        Err(e) if mt_tagger::should_retry_full_read(&ext, e)
     );
     if worth_retry && size <= MAX_INMEM {
         let retry = std::fs::File::open(path)

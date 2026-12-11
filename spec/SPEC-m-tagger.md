@@ -37,22 +37,65 @@ m-core、m-db。
 
 `encoding` 屏（预演报告）；`track` 屏（单曲编辑态）。
 
-## 真实格式覆盖（2026-11-24 实测）
+## 格式覆盖（2026-12-10 起以能力表为准）
 
-设计里按「10 格式」写，**实际用户的 NAS 只有 7 种**。不再为凑数造样本，
-按真实存在的格式验收（证据：`tasks/evidence/t10-nas-formats.json`）。
+真源：`crates/mt-tagger/src/formats.rs` 的 `AUDIO_FORMATS`。
+扫描白名单、`scanim::is_audio`、写入端 TagType、无损判定、CLI 抽样全部从它派生——
+以前这些清单散在 6 处，`.mp4` 只在注释里「有」、`.aac` 被当成 MP4 ilst、
+`.dsf` 交给不支持 DSD 的 lofty，都是这么来的。
 
-| 格式 | NAS 数量 | 读 | 写（往返一致） |
-|---|---|---|---|
-| .mp3 | 42,936 | ✔ Id3v2 | ✔ |
-| .flac | 22,719 | ✔ VorbisComments | ✔ |
-| .wav | 3,223 | ✔ Id3v2 chunk | ✔ |
-| .m4a | 1,402 | ✔ Mp4Ilst | ✔ |
-| .wma | 434 | ✔ 自写 ASF 解析器 | ✘ 无写入器（只读） |
-| .ape | 60 | ✔ Ape | ✔ |
-| .mp4 | 3 | ✔ Mp4Ilst | ✔ |
+| 扩展名 | 容器 | 标签 | 读 | 写 |
+|---|---|---|---|---|
+| `.flac` | FLAC | VorbisComments | ✔ | ✔（NAS 实测） |
+| `.mp3` | MPEG | ID3v2 / ID3v1 | ✔ | ✔（NAS 实测） |
+| `.mp2` | MPEG | ID3v2 | ✔ | ✔ 夹具往返 |
+| `.wav` `.wave` | RIFF | ID3v2 | ✔ | ✔ NAS 实测 + 夹具往返 |
+| `.aiff` `.aif` `.aifc` | AIFF | ID3v2 | ✔ | ✔ 夹具往返（含别名） |
+| `.m4a` `.m4b` `.mp4` | MP4 | ilst | ✔ | ✔ NAS 实测 + 夹具往返 |
+| `.aac` | ADTS | ID3v2 | ✔ | ✔ 夹具往返 |
+| `.ogg` `.oga` | Ogg | VorbisComments | ✔ | ✔ 夹具往返（含别名） |
+| `.opus` | Ogg(Opus) | VorbisComments | ✔ | ✔ 夹具往返 |
+| `.spx` | Ogg(Speex) | VorbisComments | ✔ | ✔ lofty（无样本） |
+| `.ape` | APE | APEv2 | ✔ | ✔（NAS 实测） |
+| `.wv` | WavPack | APEv2 | ✔ | ✔ 夹具往返 |
+| `.mpc` | MPC | APEv2 | ✔ | ✔ lofty（无样本） |
+| `.wma` `.asf` | ASF | 自写 ASF 解析器 | ✔（只读头） | ✘ 无写入器 |
+| `.dsf` | DSF | 内嵌 ID3v2 | ✔（自写 `dsd`） | ✘ 无写入器 |
+| `.dff` | DSDIFF | `ID3 ` 块 | ✔（自写 `dsd`） | ✘ 无写入器 |
+| `.tta` | TTA | 头部 ID3v2 / 尾部 APEv2 | ✔（自写 `id3v2`+`apev2`） | ✘ 无写入器 |
+| `.tak` | TAK | — | ✘ 只入库；补标签按 `NoEmbeddedTags`，不标不可读 | ✘ |
 
-ogg / opus / aiff / wv / dsf / mpc：lofty 支持，但库里没有样本，未在真实数据上验证。
+「写」的证据分三档：
+
+1. **NAS 实测**（真实文件写→读回一致）：mp3/flac/wav/m4a/mp4/ape（`tasks/evidence/t10-nas-formats.json`）；
+2. **夹具往返**（`every_writable_format_roundtrips`：5 个字段写完读回逐项比对）：
+   flac/mp3/mp2/wav/wave/aiff/aif/aifc/m4a/m4b/mp4/aac/ogg/oga/opus/wv；
+3. **仅 lofty 能力**（库里没有样本，未做往返）：mpc/spx。
+
+DSD/TTA/WMA 一律拒绝写入（`WriteError::UnsupportedFormat`），封面嵌入同样拒绝——
+这几种格式的标签是我们自己的只读解析器读的，交给 lofty 写会猜错容器。
+
+写路径打开文件时**扩展名不认识就按内容判定**（`write::open_tagged`）：`.oga` 这类别名
+不在 lofty 的扩展名表里，按扩展名打开会报 `UnknownFormat`，导致「扫描能看见、写入说读不出」。
+
+### 读成本（2026-12-10 实测）
+
+读标签仍是「先头 1 MB、失败再尾 256 KB」的常数成本，但新增了三条针对性路径：
+
+| 情形 | 处理 | 实测传输量 |
+|---|---|---|
+| mp3/flac/wav/aiff | 头里有标签，一次读完 | 1 MB（21 MB 文件也只读 5%） |
+| `.dsf` / `.dff` | 自写解析器：定长头 + 内嵌 ID3 块 | 1.05 MB（120 MB 文件 = 0.8%） |
+| `.wv` / `.ape` / `.mpc` | 头解析后按尾部 APEv2 footer 补读 | 1 MB + 标签大小（≈1.3 MB） |
+| `.tta` | 22 字节头 + 尾部 APEv2 | 1.3 MB |
+| MP4，moov 在头部 | 头解析成功 | 1 MB |
+| MP4，moov 在尾部且 ≤8 MB | 补读中间段，一次完整顺序读 | = 文件大小（不重复） |
+| MP4，moov 在尾部且 >8 MB | 返回 `TagsMayBeAtEnd`，调用方整读一次 | 1.3 MB + 文件大小 |
+
+`TagsMayBeAtEnd` 是**唯一**会触发整读的错误类型（`should_retry_full_read`）：
+没有解析器的格式（`.tak`）和不带标签的文件（`NoTag`）永远不会再整读一遍。
+证据与逐文件数字：`tasks/evidence/format-expansion-2026-12-10.json`；
+复测工具：`cargo run --release -p mt-tagger --example read_cost -- <目录>`。
 
 ### 摸底工具
 

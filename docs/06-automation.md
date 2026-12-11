@@ -256,6 +256,12 @@ PROBATION ──(任一批失败)──> SUSPENDED
 | MusicBrainz recording | ≥1 s（**1 请求/秒硬限流**） | **≈ 0** | AcoustID 带专辑时跳过 |
 | 网易云文本兜底 | 0.15 s | 44 分钟 | 免 key，与上面并行 |
 
+标签读取的 0.19 s 是「头 1 MB + 尾 256 KB」的常数成本，前提是标签在头或尾：
+mp3/flac/wav/aiff 成立，DSD/TTA/WavPack 走自写解析器（1.0–1.3 MB）；
+**唯一例外**是 moov 在尾部的大 MP4——头尾读拿不到，返回值让调用方整读一次，
+每首多传一遍文件（实测 14.7 MB 样本共 16 MB，1.09 倍）。逐格式字节数见
+`tasks/evidence/format-expansion-2026-12-10.json`。
+
 覆盖率的实测（200 首随机抽样）：AcoustID **有结果 54%**，其中 97 首 ≥0.9 分；
 77 首有 recording 的**全部**带 releasegroup（所以 MB 那条路确实可以整条跳过）；
 剩下 46% 是 AcoustID 库里就没有这首歌。

@@ -1207,12 +1207,26 @@ pub async fn run_server_with_hooks(
                                 // 网络盘：先整块顺序读（快），再从内存解析
                                 // 只读头尾：WMA 走 ASF 解析、mp3 的 ID3v1 从尾部读；
                                 // 比整块读省掉 O(文件大小) 的网络传输
-                                let parsed =
-                                    mt_tagger::read_head_tail(&path).map_err(|e| e.to_string());
+                                //
+                                // 例外：MP4 的 moov 在尾部且超出尾读窗口时，头尾读
+                                // 拿不到标签。这里**不能**当成「不可读」打标记——
+                                // 补标签是每首一次的动作，整读一次就好；打了
+                                // UnreadableFormat 会永久放弃这些曲目（实测库里
+                                // 1400 个 m4a 里就有一批 moov 在尾部的大文件）。
+                                let mut full_read = 0u64;
+                                let parsed = match mt_tagger::read_head_tail(&path) {
+                                    Ok(r) => Ok(r),
+                                    Err(mt_tagger::ReadError::TagsMayBeAtEnd) => {
+                                        full_read =
+                                            std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                                        mt_tagger::read_file(&path).map_err(|e| e.to_string())
+                                    }
+                                    Err(e) => Err(e.to_string()),
+                                };
                                 // 上报实际搬运量给自适应并发（头 1MB + 尾 64KB）
                                 gov.lock()
                                     .unwrap_or_else(|e| e.into_inner())
-                                    .observe(HEAD_TAIL_BYTES);
+                                    .observe(HEAD_TAIL_BYTES + full_read);
                                 if tx.send((id, rel, parsed)).is_err() {
                                     break;
                                 }
@@ -1326,6 +1340,25 @@ pub async fn run_server_with_hooks(
                                     continue;
                                 }
                                 // 读不出：用推断标签兜底并打标记，下轮不再重读
+                                //
+                                // 但「格式本身没有解析器」（`.tak` 这类只入库的格式）
+                                // 不是文件损坏：按 NoEmbeddedTags 处理，让文件名推断的
+                                // 结果正常参与后续匹配，而不是永久标记成不可读。
+                                let ext = std::path::Path::new(&rel)
+                                    .extension()
+                                    .and_then(|e| e.to_str())
+                                    .unwrap_or("");
+                                if !mt_tagger::formats::ext_is_readable(ext) {
+                                    let mut t = crate::scanim::inferred_tags(&rel);
+                                    t.extras.remove("UnreadableFormat");
+                                    t.extras.insert(
+                                        "NoEmbeddedTags".to_string(),
+                                        "格式没有标签解析器（标签来自文件名）".to_string(),
+                                    );
+                                    let _ = crate::scanim::upsert_tag(&conn, id, &t);
+                                    written += 1;
+                                    continue;
+                                }
                                 if bad < 3 {
                                     tracing::warn!(
                                         track_id = id,

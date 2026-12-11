@@ -30,6 +30,9 @@ pub enum WriteError {
     Verify { expected: String, actual: String },
     #[error("补丁应用失败: {0}")]
     Apply(#[from] mt_core::ApplyError),
+    /// 这个格式没有写入器（DSD/TTA/WMA 等）：能力表 writable=false
+    #[error("格式 {0} 只读，没有写入器")]
+    UnsupportedFormat(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,13 +55,38 @@ impl Default for WriteOptions {
     }
 }
 
+/// 打开音频文件（扩展名不认识时按内容兜底）。
+///
+/// `Probe::open` **只认扩展名**；lofty 的扩展名表里没有 `.oga` 这类别名，
+/// 直接打开会报 `UnknownFormat`，而扫描路径（按内容判定）却读得出来——
+/// 结果就是「扫描能看见、写入回读校验说读不出」。
+fn open_tagged(path: &Path) -> Result<TaggedFile, WriteError> {
+    if lofty::file::FileType::from_path(path).is_some() {
+        return Ok(Probe::open(path)?.read()?);
+    }
+    let mut f = std::fs::File::open(path)?;
+    Ok(Probe::new(&mut f).guess_file_type()?.read()?)
+}
+
+/// 没有写入器的格式（DSD/TTA/WMA 等）在**触盘之前**拒绝。
+///
+/// 这几种格式的标签由我们自己的只读解析器读，交给 lofty 写既写不进去，
+/// 也可能按扩展名猜错容器把文件弄坏。
+fn ensure_writable(path: &Path) -> Result<(), WriteError> {
+    if let Some(f) = crate::formats::for_path(path)
+        && !f.writable
+    {
+        return Err(WriteError::UnsupportedFormat(f.container.to_string()));
+    }
+    Ok(())
+}
+
 /// 读回音频内嵌的 CoverFront 图片数量（用于写入后校验）。
 pub fn embedded_cover_count(path: &Path) -> Result<usize, WriteError> {
-    use lofty::file::{TaggedFile, TaggedFileExt};
+    use lofty::file::TaggedFileExt;
     use lofty::picture::PictureType;
-    use lofty::probe::Probe;
 
-    let tagged: TaggedFile = Probe::open(path)?.read()?;
+    let tagged: TaggedFile = open_tagged(path)?;
     Ok(tagged
         .primary_tag()
         .or_else(|| tagged.first_tag())
@@ -75,7 +103,8 @@ pub fn embedded_cover_count(path: &Path) -> Result<usize, WriteError> {
 pub fn set_cover(path: &Path, data: Vec<u8>, mime: &str) -> Result<(), WriteError> {
     use lofty::picture::{MimeType, Picture, PictureType};
 
-    let mut tagged: TaggedFile = Probe::open(path)?.read()?;
+    ensure_writable(path)?;
+    let mut tagged: TaggedFile = open_tagged(path)?;
     if tagged.primary_tag().is_none() {
         tagged.insert_tag(Tag::new(default_tag_type(path)));
     }
@@ -123,6 +152,7 @@ pub fn set_cover_protected(
     mime: &str,
     snapshot_dir: Option<&Path>,
 ) -> Result<(), WriteError> {
+    ensure_writable(path)?;
     if let Some(dir) = snapshot_dir {
         // 快照失败不阻断写入，但会在日志里留下痕迹
         let _ = crate::journal::snapshot(dir, path);
@@ -143,7 +173,8 @@ pub fn set_cover_protected(
 pub fn remove_cover(path: &Path, snapshot_dir: Option<&Path>) -> Result<usize, WriteError> {
     use lofty::picture::PictureType;
 
-    let mut tagged: TaggedFile = Probe::open(path)?.read()?;
+    ensure_writable(path)?;
+    let mut tagged: TaggedFile = open_tagged(path)?;
     let Some(tag) = tagged.primary_tag_mut() else {
         return Ok(0);
     };
@@ -316,7 +347,8 @@ pub fn write_tags_inner(
     opts: WriteOptions,
     ctx: &WriteContext,
 ) -> Result<WriteOutcome, WriteError> {
-    let tagged: TaggedFile = Probe::open(path)?.read()?;
+    ensure_writable(path)?;
+    let tagged: TaggedFile = open_tagged(path)?;
 
     let before: TagSet = match tagged.primary_tag().or_else(|| tagged.first_tag()) {
         Some(t) => crate::read::map_tag(t),
@@ -393,7 +425,7 @@ pub fn write_tags_inner(
     }
 
     if opts.verify {
-        let back: TaggedFile = Probe::open(path)?.read()?;
+        let back: TaggedFile = open_tagged(path)?;
         let actual = match back.primary_tag().or_else(|| back.first_tag()) {
             Some(t) => crate::read::map_tag(t),
             None => TagSet::default(),
@@ -414,16 +446,16 @@ fn owned_debug(t: &TagSet) -> String {
 }
 
 /// 无标签文件首次写入时的标签类型。
+///
+/// 必须按格式选：APE/WavPack/MPC 用 APEv2，ADTS AAC 用 ID3v2（不是 MP4 ilst），
+/// MP4 系才用 ilst。以前按四五个扩展名手写，`.aac` 被当成 ilst、`.ape` 落进
+/// 默认分支被塞 ID3v2，写进去读不回来。现在统一问能力表。
 fn default_tag_type(path: &Path) -> TagType {
-    match path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.to_ascii_lowercase())
-        .as_deref()
-    {
-        Some("flac") | Some("ogg") | Some("opus") => TagType::VorbisComments,
-        Some("m4a") | Some("mp4") | Some("aac") => TagType::Mp4Ilst,
-        Some("wav") | Some("aiff") | Some("aif") => TagType::Id3v2,
+    match crate::formats::for_path(path).map(|f| f.tag) {
+        Some(crate::formats::TagFamily::VorbisComments) => TagType::VorbisComments,
+        Some(crate::formats::TagFamily::Mp4Ilst) => TagType::Mp4Ilst,
+        Some(crate::formats::TagFamily::Ape) => TagType::Ape,
+        // Id3v2 以及 Asf/None（不可写，正常走不到这里）
         _ => TagType::Id3v2,
     }
 }
@@ -623,6 +655,135 @@ mod tests {
             },
             ConfirmSource::User,
         )
+    }
+
+    /// 每个「能力表说可写」的格式都必须真的写进去、读得回来。
+    ///
+    /// 之前只按 lofty 的能力声明可写，没有任何往返证据：`.aac` 被当成
+    /// MP4 ilst、`.ape` 被塞 ID3v2 就是这么漏过去的。这里用 fixtures 里
+    /// 真实编码的文件逐个往返（写完读回、逐字段比对），并把 `.oga/.m4b`
+    /// 这类**别名**也覆盖到——它们不在 lofty 的扩展名表里，曾经连打开都会失败。
+    #[test]
+    fn every_writable_format_roundtrips() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/audio");
+        let dir = fixture_dir("format-roundtrip");
+
+        let sentinel = |field: Field, to: &str| FieldChange {
+            field,
+            from: None,
+            to: Some(to.to_string()),
+        };
+        let p = ConfirmedPatch::new(
+            TagPatch {
+                changes: vec![
+                    sentinel(Field::Title, "往返标题"),
+                    sentinel(Field::Artist, "往返艺术家"),
+                    sentinel(Field::Album, "往返专辑"),
+                    sentinel(Field::TrackNo, "7"),
+                    sentinel(Field::Year, "2024"),
+                ],
+            },
+            ConfirmSource::User,
+        );
+
+        // (源文件, 目标扩展名)：常规样本用自身扩展名，别名用同一份内容换个名字
+        let mut cases: Vec<(std::path::PathBuf, String)> = Vec::new();
+        for e in std::fs::read_dir(&src).unwrap().flatten() {
+            let path = e.path();
+            if let Some(fmt) = crate::formats::for_path(&path)
+                && fmt.writable
+            {
+                cases.push((path, fmt.ext.to_string()));
+            }
+        }
+        for (from, alias) in [
+            ("ogg01.ogg", "oga"),
+            ("gamma01.m4a", "m4b"),
+            ("aiff01.aiff", "aif"),
+            ("aiff01.aiff", "aifc"),
+        ] {
+            let path = src.join(from);
+            if path.exists() {
+                cases.push((path, alias.to_string()));
+            }
+        }
+        // 夹具里没有 wav：现场生成一个 1 秒静音，覆盖 wav 与 .wave 别名
+        let wav = dir.join("gen.wav");
+        if silence_wav(&wav).is_ok() {
+            cases.push((wav, "wav".to_string()));
+        }
+        let wave = dir.join("gen_wave.wav");
+        if silence_wav(&wave).is_ok() {
+            cases.push((wave, "wave".to_string()));
+        }
+        cases.sort();
+
+        let mut checked = 0;
+        for (path, ext) in cases {
+            let stem = path
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let dst = dir.join(format!("{stem}.{ext}"));
+            if dst != path {
+                std::fs::copy(&path, &dst).unwrap_or_else(|e| panic!("{stem}.{ext} 复制失败: {e}"));
+            }
+
+            write_tags(&dst, &p, WriteOptions::default())
+                .unwrap_or_else(|e| panic!("{stem}.{ext} 写入失败: {e}"));
+            let back = crate::read::read_file(&dst).unwrap();
+            assert_eq!(
+                back.tags.title.as_deref(),
+                Some("往返标题"),
+                "{stem}.{ext} 标题"
+            );
+            assert_eq!(
+                back.tags.artist.as_deref(),
+                Some("往返艺术家"),
+                "{stem}.{ext} 艺术家"
+            );
+            assert_eq!(
+                back.tags.album.as_deref(),
+                Some("往返专辑"),
+                "{stem}.{ext} 专辑"
+            );
+            assert_eq!(back.tags.track_no, Some(7), "{stem}.{ext} 音轨");
+            assert_eq!(back.tags.year, Some(2024), "{stem}.{ext} 年份");
+            checked += 1;
+        }
+        assert!(checked >= 10, "可写格式的覆盖太少（{checked}）");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// 没有写入器的格式必须在触盘之前被拒绝（而不是写坏文件）。
+    #[test]
+    fn readonly_formats_are_refused_before_touching_disk() {
+        let dir = fixture_dir("readonly-refuse");
+        let p = ConfirmedPatch::new(
+            TagPatch {
+                changes: vec![FieldChange {
+                    field: Field::Title,
+                    from: None,
+                    to: Some("x".into()),
+                }],
+            },
+            ConfirmSource::User,
+        );
+        for ext in ["dsf", "dff", "tta", "wma"] {
+            let f = dir.join(format!("a.{ext}"));
+            fs::write(&f, b"not really audio").unwrap();
+            let err = write_tags(&f, &p, WriteOptions::default()).unwrap_err();
+            assert!(
+                matches!(err, WriteError::UnsupportedFormat(_)),
+                "{ext} 应被拒绝，实际: {err}"
+            );
+            let err = set_cover(&f, vec![1, 2, 3], "image/png").unwrap_err();
+            assert!(
+                matches!(err, WriteError::UnsupportedFormat(_)),
+                "{ext} 封面写入应被拒绝，实际: {err}"
+            );
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
