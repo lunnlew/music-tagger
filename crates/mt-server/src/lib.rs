@@ -765,7 +765,17 @@ pub async fn run_server_with_hooks(
                 beat("fp");
                 // 音乐目录整体不可达（网络盘掉线）时，任何一首都会"读不到"，
                 // 再跑下去就是把整库打成 missing 并永久排除。先停下等着。
-                if music_root.as_deref().map(|p| !p.exists()).unwrap_or(false) {
+                // 注意：exists 本身在 SMB/UNC 上也会挂，必须套看门狗。
+                let root_gone = music_root.as_deref().is_some_and(|p| {
+                    let p = p.to_path_buf();
+                    // 超时按「仍在」处理：根目录 stat 慢不该把整个 fp worker 停掉；
+                    // 单文件读有自己的看门狗。
+                    match crate::watchdog::run_with_timeout(5, move || p.exists()) {
+                        Ok(exists) => !exists,
+                        Err(_) => false,
+                    }
+                });
+                if root_gone {
                     tracing::warn!("fingerprint worker: 音乐目录不可达，暂停");
                     std::thread::sleep(std::time::Duration::from_secs(60));
                     continue;
@@ -827,13 +837,16 @@ pub async fn run_server_with_hooks(
                     let claimed: Vec<i64> = {
                         let mut out = Vec::new();
                         match conn.prepare(&claim_sql) {
-                            Ok(mut stmt) => match stmt.query_map(params![threads as i64 * 8, scope], |r| {
-                                r.get::<_, i64>(0)
-                            }) {
+                            Ok(mut stmt) => match stmt
+                                .query_map(params![threads as i64 * 8, scope], |r| {
+                                    r.get::<_, i64>(0)
+                                }) {
                                 Ok(rows) => out = rows.filter_map(Result::ok).collect(),
                                 Err(e) => tracing::warn!(error = %e, "fp claim query failed"),
                             },
-                            Err(e) => tracing::warn!(error = %e, "fp claim prepare failed"),
+                            Err(e) => {
+                                tracing::warn!(error = %e, "fp claim prepare failed");
+                            }
                         }
                         tracing::info!(claimed = out.len(), threads, "fp claim");
                         out
