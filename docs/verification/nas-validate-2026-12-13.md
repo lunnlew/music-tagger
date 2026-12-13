@@ -96,3 +96,9 @@
 - 已提交的并发上限收紧（fp=8/tags=12）保留，避免 SMB 批量超时；但根因是路径，不是线程数。
 
 下一步：fp-only 用 `Z:` 重跑并抓 claim/写入日志；确认后跑全量。
+
+## 7. 2026-12-14 04:0x 断线
+
+- `Z:` 变成 `Disconnected`；`net use Z: /delete` 后重连报 `System error 64: 指定的网络名不再可用`。
+- 因此无法继续全量复跑；当前代码修复（`b8576ba` 等）已提交，等 NAS 恢复后重跑。
+- 这一轮还发现并修复：fp 的 `track_path` 读的是 `library.base_dir`（旧 UNC），而 tag 用 `library_root.path`（Z:）；已统一走 `patches::resolve_path`。
