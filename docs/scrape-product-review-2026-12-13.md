@@ -262,7 +262,7 @@
 | #1026 | 多碟 `disc_no` / `album_artist` | 基本完成：position `e3cd76b`、disc/album_artist `1a94b0f` `b068385`、v2 碟内曲序 `e4be460`、VA 扣分 `e7c93fd`；MB 碟号/源侧 track artist 仍受数据限制 |
 | #1027 | 写入门控 hygiene | 完成（待 push）：`extra:*` 判空 `b103f26`、changes 只记实写 `5951886`、熔断态 `a79161e`、来源可信度 `d5d36c9`、跳过原因 `4fc6b04`、batch_id `7dce4de` |
 | #1028 | 界面假状态与不一致 | 完成（待 push）：预算文案 `48e7743`、源可信度 `e2a4c4c`、行状态 `cf83aa7`、内联提示 `8f4e5d1` `6d89950`、去抖 `584145f` |
-| #1029 | 字段覆盖与歌词范围 | 进行中：裁决「缺口页 + genre/composer + 歌词」；缺口页徽标 + Discogs 流派 `71e36be`；composer/歌词待做 |
+| #1029 | 字段覆盖与歌词范围 | 进行中：裁决「缺口页 + genre/composer + 歌词」；缺口页/流派 `71e36be`、LRCLIB 歌词 `fe9a3a2`；composer/缓存待做 |
 
 > 说明：本仓库约定「用户明确说提交才 commit/push」；上述「已实现」均指工作树改动 + 本地验证，尚未提交。
 
