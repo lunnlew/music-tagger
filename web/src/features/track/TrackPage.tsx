@@ -9,7 +9,7 @@ import { t, useLang } from "../../i18n";
 import { formatFromPath } from "../../lib/audioFormat";
 import { FIELD_LABEL } from "../library/fieldLabels";
 import { formatBytes } from "../library/duplicates";
-import { ApiError, coverApi, fileWriteApi, locksApi, scrapeApi, sidecarApi, tracksApi, type TrackTagsDto } from "../../api/client";
+import { ApiError, coverApi, fileWriteApi, locksApi, scrapeApi, sidecarApi, tracksApi, waitJob, type TrackTagsDto } from "../../api/client";
 import { recognizedAtText } from "./recognizedAt";
 import { changeLock, invalidateLockQueries } from "./lockChange";
 import { selectHighConfidenceFields } from "../review/acceptTargets";
@@ -426,7 +426,12 @@ export function TrackPage() {
     if (!live) return;
     setBusy(true);
     try {
-      const r = await sidecarApi.export([raw]);
+      const queued = await sidecarApi.export([raw]);
+      const r = await waitJob<{
+        written: string[];
+        skipped: { path: string; reason: string }[];
+        missing: { track_id: number; reason: string; path?: string }[];
+      }>(queued.job_id);
       const skipped = r.skipped.length + r.missing.length;
       setMsg(
         r.written.length > 0

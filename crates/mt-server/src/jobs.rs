@@ -49,6 +49,21 @@ impl JobCtl {
         self.cancel.load(Ordering::Relaxed)
     }
 
+    /// 供阻塞型 worker 轮询暂停状态（异步 worker 用 [`Self::checkpoint`]）。
+    pub fn is_paused(&self) -> bool {
+        self.pause.load(Ordering::Relaxed)
+    }
+
+    /// 写入任务 payload（完成时结果；由 worker 自己落库）。
+    pub fn set_payload(&self, payload: &str) {
+        if let Ok(conn) = self.db.lock() {
+            let _ = conn.execute(
+                "UPDATE job SET payload_json=?2, updated_at=unixepoch() WHERE id=?1",
+                rusqlite::params![self.id, payload],
+            );
+        }
+    }
+
     /// 推进进度；100ms 内的更新合并为一次事件，避免淹没前端。
     pub fn advance(&self, done: i64) {
         let p = self.progress.fetch_add(done, Ordering::Relaxed) + done;

@@ -2,7 +2,7 @@ import { t } from "../../i18n";
 import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
-import { ApiError, batchApi, fileWriteApi, locksApi, nametagApi, scrapeApi, sidecarApi, tracksApi, type BatchOp } from "../../api/client";
+import { ApiError, batchApi, fileWriteApi, locksApi, nametagApi, scrapeApi, sidecarApi, tracksApi, waitJob, type BatchOp } from "../../api/client";
 import { confirmDialog, formDialog } from "../../components/Dialog";
 import { planScrapeBatches, createScrapeGate, runScrapePlan, summarizeScrapeRuns, summarizeAlbumShadow, SCRAPE_BATCH_MAX, SHADOW_NOTE_CURRENT_ERRORS_OFFLINE_ONLY, type ScrapeRun } from "./scrapeBatchPlan";
 import { changeLines } from "./writePreview";
@@ -247,7 +247,12 @@ export function BatchBar({
         okText: t("导出 sidecar"),
       });
       if (!go) return;
-      const r = await sidecarApi.export(selected);
+      const queued = await sidecarApi.export(selected);
+      const r = await waitJob<{
+        written: string[];
+        skipped: { path: string; reason: string }[];
+        missing: { track_id: number; reason: string; path?: string }[];
+      }>(queued.job_id);
       const skipped = r.skipped.length + r.missing.length;
       setMsg(
         t("已导出 sidecar {n} 个文件", { n: r.written.length }) +

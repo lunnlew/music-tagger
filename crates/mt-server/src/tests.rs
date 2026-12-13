@@ -3781,6 +3781,33 @@ fn seed_track_with_title(st: &AppState, id: i64, title: &str) {
     mt_db::repo::upsert_tag_row(&conn, id, &tags, "{}", &mt_db::stable_hash(&json)).unwrap();
 }
 
+/// 等 sidecar-export 任务跑完，返回它的 payload。
+async fn wait_sidecar_job(app: axum::Router, job_id: i32) -> serde_json::Value {
+    for _ in 0..300 {
+        let res = app
+            .clone()
+            .oneshot(
+                HttpRequest::get(format!("/api/jobs/{job_id}"))
+                    .header("authorization", "Bearer t")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let body = body_json(res).await;
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        match v["status"].as_str() {
+            Some("done") => {
+                let payload = v["payload"].as_str().unwrap_or("{}");
+                return serde_json::from_str(payload).unwrap();
+            }
+            Some("failed" | "cancelled") => panic!("sidecar 任务未完成：{body}"),
+            _ => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
+        }
+    }
+    panic!("sidecar 任务超时");
+}
+
 /// #1025：sidecar 导出走真实路由：写出文件、二次导出幂等、只读 403。
 #[tokio::test]
 async fn sidecar_export_writes_files_and_read_only_blocks() {
@@ -3797,8 +3824,10 @@ async fn sidecar_export_writes_files_and_read_only_blocks() {
     seed_track_with_title(&st, 1, "晴天");
     let app = crate::routes::build(st.clone());
     let res = post_json(app.clone(), "/api/sidecar/export", r#"{"track_ids":[1]}"#).await;
-    assert_eq!(res.status(), StatusCode::OK, "导出应成功");
-    let body: serde_json::Value = serde_json::from_str(&body_json(res).await).unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "导出任务应入队");
+    let queued: serde_json::Value = serde_json::from_str(&body_json(res).await).unwrap();
+    let job_id = queued["job_id"].as_i64().expect("应返回 job_id") as i32;
+    let body = wait_sidecar_job(app.clone(), job_id).await;
     let written = body["written"].as_array().expect("written 应是数组");
     assert!(
         written.len() >= 2,
@@ -3811,8 +3840,9 @@ async fn sidecar_export_writes_files_and_read_only_blocks() {
     );
 
     // 第二次：内容没变，不应重复写。
-    let res = post_json(app, "/api/sidecar/export", r#"{"track_ids":[1]}"#).await;
-    let body2: serde_json::Value = serde_json::from_str(&body_json(res).await).unwrap();
+    let res = post_json(app.clone(), "/api/sidecar/export", r#"{"track_ids":[1]}"#).await;
+    let queued2: serde_json::Value = serde_json::from_str(&body_json(res).await).unwrap();
+    let body2 = wait_sidecar_job(app, queued2["job_id"].as_i64().unwrap() as i32).await;
     assert_eq!(
         body2["written"].as_array().map(Vec::len),
         Some(0),

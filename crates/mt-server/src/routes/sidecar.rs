@@ -14,6 +14,7 @@ use serde::Deserialize;
 
 use crate::AppState;
 use crate::api_err;
+use crate::jobs::{JobCtl, JobError};
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct SidecarExportReq {
@@ -21,6 +22,8 @@ pub(crate) struct SidecarExportReq {
 }
 
 /// 导出选中曲目的同目录 sidecar。写文件动作 ⇒ 只读模式 403（ADR-0003）。
+///
+/// 大批量导出走后台任务：文件 I/O 在 `spawn_blocking` 里，任务中心可见进度/可取消。
 pub(crate) async fn api_sidecar_export(
     State(st): State<AppState>,
     Json(req): Json<SidecarExportReq>,
@@ -35,13 +38,32 @@ pub(crate) async fn api_sidecar_export(
     let db_path = st.db_path.clone();
     let data_dir = st.data_dir.clone();
     let music_dir = st.music_dir.clone();
-    let out = tokio::task::spawn_blocking(move || {
-        export_sync(&db_path, &data_dir, music_dir.as_deref(), &ids)
-    })
-    .await;
-    match out {
-        Ok(Ok(report)) => Json(report).into_response(),
-        Ok(Err(e)) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e),
+    let total = ids.len() as i64;
+    let spawned = st
+        .jobs
+        .spawn("sidecar-export", total, move |ctl| async move {
+            let ctl_block = ctl.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                export_sync(&db_path, &data_dir, music_dir.as_deref(), &ids, &ctl_block)
+            })
+            .await;
+            match result {
+                Ok(Ok(report)) => {
+                    ctl.set_payload(&report.to_string());
+                    Ok(())
+                }
+                Ok(Err(e)) if e == "cancelled" => Err(JobError::Cancelled),
+                Ok(Err(e)) => Err(JobError::Db(e)),
+                Err(e) => Err(JobError::Db(e.to_string())),
+            }
+        });
+    match spawned {
+        Ok(job_id) => Json(serde_json::json!({
+            "ok": true,
+            "job_id": job_id,
+            "albums": total,
+        }))
+        .into_response(),
         Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
     }
 }
@@ -51,6 +73,7 @@ fn export_sync(
     data_dir: &Path,
     music_dir: Option<&Path>,
     ids: &[i64],
+    ctl: &JobCtl,
 ) -> Result<serde_json::Value, String> {
     let conn = mt_db::open_migrated(db_path).map_err(|e| format!("打开数据库失败：{e}"))?;
     let mut groups: BTreeMap<PathBuf, Vec<(i64, mt_core::TagSet)>> = BTreeMap::new();
@@ -78,11 +101,21 @@ fn export_sync(
             .or_default()
             .push((*id, tags));
     }
+    ctl.set_total(groups.len() as i64);
 
     let mut written = Vec::new();
     let mut skipped = Vec::new();
     let mut albums = 0usize;
     for (dir, mut tracks) in groups {
+        while ctl.is_paused() {
+            if ctl.is_cancelled() {
+                return Err("cancelled".to_string());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        if ctl.is_cancelled() {
+            return Err("cancelled".to_string());
+        }
         tracks.sort_by_key(|(_, t)| t.track_no.unwrap_or(u32::MAX));
         let album_tag = tracks
             .iter()
@@ -128,6 +161,7 @@ fn export_sync(
                 },
             })
         }));
+        ctl.advance(1);
     }
 
     Ok(serde_json::json!({

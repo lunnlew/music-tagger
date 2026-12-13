@@ -1602,15 +1602,9 @@ export const fileWriteApi = {
 };
 
 export const sidecarApi = {
-  /** 导出选中曲目的同目录 sidecar（album.nfo / <stem>.mt.json / <stem>.lrc）。 */
+  /** 导出选中曲目的同目录 sidecar；后台任务，结果用 waitJob 取。 */
   export: (track_ids: number[]) =>
-    api<{
-      ok: boolean;
-      albums: number;
-      written: string[];
-      skipped: { path: string; reason: string }[];
-      missing: { track_id: number; reason: string; path?: string }[];
-    }>("/api/sidecar/export", {
+    api<{ ok: boolean; job_id: number; albums: number }>("/api/sidecar/export", {
       method: "POST",
       body: JSON.stringify({ track_ids }),
     }),
