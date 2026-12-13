@@ -235,7 +235,22 @@ pub(crate) fn batch_accept_patch_request(
         margin,
         // 批量自动接受：调用方还会显式传 `scrape`，这里留空不抢它的位置。
         origin: None,
+        batch_id: None,
     }
+}
+
+/// 带批次 id 的批量接受请求（「全部接受」任务用；单条/自动写入不分组）。
+pub(crate) fn batch_accept_patch_request_with_batch(
+    conn: &Connection,
+    track_id: i64,
+    changes: Vec<mt_api::FieldChangeDto>,
+    score: f64,
+    margin: Option<f64>,
+    batch_id: String,
+) -> mt_api::PatchRequest {
+    let mut req = batch_accept_patch_request(conn, track_id, changes, score, margin);
+    req.batch_id = Some(batch_id);
+    req
 }
 
 /// 生效的自动化等级：请求声明的等级与**当前库设置的等级**取小。
@@ -573,7 +588,7 @@ fn split_by_field_confidence(
 /// （known 掩码 + 相似度，来自提案 payload，见 `proposal_field_evidence`，
 /// `review` 路径的 margin 也回落到同一份 payload）、
 /// **来源冲突字段**、来源、改了哪些字段、是否被抽检。
-/// 没记的：batch_id（请求里没有）。
+/// 没记的：无（`batch_id` 由「全部接受」填入；单条写入为 null）。
 pub fn decision_json(
     conn: &Connection,
     req: &mt_api::PatchRequest,
@@ -670,6 +685,7 @@ pub fn decision_json(
         // 谁发起的这次写入：None = 界面上手工改（老行为），
         // 其余是 revert:123 / batch / name-to-tag / scrape
         "origin": origin,
+        "batch_id": req.batch_id,
         "fields": fields,
         "changes": changes,
         // 被门控跳过的字段与原因（#1027）：与 changes 互补，事后能看出「为什么没写」。
@@ -2067,6 +2083,7 @@ pub fn write_tags_to_file(
                 confidence: None,
                 margin: None,
                 origin: None,
+                batch_id: None,
             };
             let effective_level = effective_automation_level(conn, &source, track_id);
             // 写入来源：`write_tags_to_file` 的调用方给的值（write-file / revert:…）
@@ -2235,6 +2252,7 @@ mod tests {
             confidence: None,
             margin: None,
             origin: None,
+            batch_id: None,
         }
     }
 
@@ -2903,6 +2921,7 @@ mod write_guard_tests {
             confidence,
             margin: None,
             origin: None,
+            batch_id: None,
         }
     }
 
@@ -3372,6 +3391,7 @@ mod write_guard_tests {
                 confidence: Some(0.99),
                 margin: None,
                 origin: None,
+                batch_id: None,
             };
             let (kept, skipped) =
                 gate_and_filter(&e.conn, &req, track_id, &[], None, None).unwrap();
@@ -3544,6 +3564,12 @@ mod write_guard_tests {
             assert_eq!(d["level"], expected_level, "生效级别");
             assert_eq!(d["source"], format!("policy-L{expected_level}"));
             assert_eq!(d["origin"], "scrape");
+            assert!(
+                d["batch_id"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("scrape-apply-")),
+                "「全部接受」的决策快照应带批次 id：{d}"
+            );
             // #461 残余 3（端到端）：`payload.margin → 请求 → tag_version.decision_json`。
             // 只断言「写了」不够：把决策快照的 `.or(payload_margin)` 回落去掉、或让请求
             // 带上错的分差（`proposal_margin` 返回 0.0）时这里必须红。
@@ -3649,6 +3675,7 @@ mod write_guard_tests {
                 confidence: Some(0.93),
                 margin: None,
                 origin: None,
+                batch_id: None,
             },
         )
         .unwrap();
@@ -3696,6 +3723,7 @@ mod write_guard_tests {
                 confidence: Some(0.93),
                 margin: Some(0.37),
                 origin: None,
+                batch_id: None,
             },
         )
         .unwrap();
@@ -3738,6 +3766,7 @@ mod write_guard_tests {
                 confidence: None,
                 margin: None,
                 origin: None,
+                batch_id: None,
             },
         )
         .unwrap();
@@ -3764,6 +3793,7 @@ mod write_guard_tests {
                 confidence: Some(0.99),
                 margin: Some(0.50),
                 origin: None,
+                batch_id: None,
             },
         )
         .unwrap();
@@ -3831,6 +3861,7 @@ mod write_guard_tests {
                 confidence: Some(0.93),
                 margin: None,
                 origin: None,
+                batch_id: None,
             },
         )
         .unwrap();
@@ -3864,6 +3895,7 @@ mod write_guard_tests {
                 confidence: Some(0.86),
                 margin: None,
                 origin: None,
+                batch_id: None,
             },
         )
         .unwrap();
@@ -3908,6 +3940,7 @@ mod write_guard_tests {
                 confidence: Some(0.95),
                 margin: None,
                 origin: None,
+                batch_id: None,
             },
         )
         .unwrap();
@@ -3998,6 +4031,7 @@ mod write_guard_tests {
                 confidence: Some(0.95),
                 margin: None,
                 origin: None,
+                batch_id: None,
             },
         )
         .unwrap();
@@ -4035,6 +4069,7 @@ mod write_guard_tests {
                 confidence: Some(0.95),
                 margin: None,
                 origin: None,
+                batch_id: None,
             },
         )
         .unwrap();
@@ -4079,6 +4114,7 @@ mod write_guard_tests {
             confidence: Some(conf),
             margin: None,
             origin: None,
+            batch_id: None,
         };
 
         // 0.91 过了 L1 的分级门槛（0.90）、低于配置地板（0.9125）⇒ 必须被拦
@@ -4133,6 +4169,7 @@ mod write_guard_tests {
                 confidence: Some(0.93),
                 margin: Some(0.12),
                 origin: Some("review".into()),
+                batch_id: None,
             },
         )
         .unwrap();
@@ -4190,6 +4227,7 @@ mod write_guard_tests {
                 // 前端 patch 不拼 margin：这里是复现真实现场的关键
                 margin: None,
                 origin: Some("review".into()),
+                batch_id: None,
             },
         )
         .unwrap();
@@ -4228,6 +4266,7 @@ mod write_guard_tests {
                 confidence: Some(0.93),
                 margin: Some(0.37),
                 origin: Some("scrape-batch".into()),
+                batch_id: None,
             },
         )
         .unwrap();
@@ -4266,6 +4305,7 @@ mod write_guard_tests {
                 confidence: Some(0.93),
                 margin: None,
                 origin: Some("review".into()),
+                batch_id: None,
             },
         )
         .unwrap();
@@ -4312,6 +4352,7 @@ mod write_guard_tests {
                 confidence: None,
                 margin: None,
                 origin: None,
+                batch_id: None,
             },
         )
         .unwrap();
@@ -4352,6 +4393,7 @@ mod write_guard_tests {
                 confidence: Some(0.93),
                 margin: None,
                 origin: Some("review".into()),
+                batch_id: None,
             },
         )
         .unwrap();
@@ -4399,6 +4441,7 @@ mod write_guard_tests {
                 confidence: Some(0.93),
                 margin: None,
                 origin: Some("match".into()),
+                batch_id: None,
             },
         )
         .unwrap();
@@ -4502,6 +4545,7 @@ mod write_guard_tests {
                     confidence: Some(0.93),
                     margin: None,
                     origin: c.req_origin.map(|o| o.to_string()),
+                    batch_id: None,
                 },
                 c.origin_arg,
             )
@@ -4533,6 +4577,7 @@ mod write_guard_tests {
             confidence: Some(0.95),
             margin: None,
             origin: None,
+            batch_id: None,
         };
         let r = accept_proposal_with_conflicts(
             &e.conn,
@@ -4580,6 +4625,7 @@ mod write_guard_tests {
             confidence: None,
             margin: None,
             origin: None,
+            batch_id: None,
         };
         accept_proposal(&e.conn, &manual, None).unwrap();
         // 覆盖场景要 L2 才可能发生（L1 只补空，原因会是 policy:L1_fill_only）
@@ -4614,6 +4660,7 @@ mod write_guard_tests {
             confidence: Some(0.99),
             margin: Some(0.03),
             origin: None,
+            batch_id: None,
         };
         let out = accept_proposal(&e.conn, &req, Some("scrape")).unwrap();
         assert_eq!(out.outcome, "skipped", "分差不足不许覆盖");
@@ -4669,6 +4716,7 @@ mod write_guard_tests {
             confidence: Some(0.99),
             margin: Some(0.01),
             origin: None,
+            batch_id: None,
         };
         let out = accept_proposal(&e.conn, &policy, Some("scrape")).unwrap();
         assert_eq!(out.outcome, "skipped", "歧义提案不许自动写");
@@ -4695,6 +4743,7 @@ mod write_guard_tests {
             confidence: None,
             margin: None,
             origin: Some("review".into()),
+            batch_id: None,
         };
         let out = accept_proposal(&e.conn, &manual, Some("review")).unwrap();
         assert_eq!(out.outcome, "written", "人工逐条接受不受歧义闸影响");
@@ -4725,6 +4774,7 @@ mod write_guard_tests {
                 confidence: None,
                 margin: None,
                 origin: None,
+                batch_id: None,
             },
         )
         .unwrap();
@@ -4754,6 +4804,7 @@ mod write_guard_tests {
             confidence: Some(0.99),
             margin: Some(0.50),
             origin: None,
+            batch_id: None,
         };
         let out =
             accept_proposal_with_conflicts(&e.conn, &req, Some("scrape"), &[], Some("qq")).unwrap();
@@ -4811,6 +4862,7 @@ mod write_guard_tests {
             confidence: None,
             margin: None,
             origin: None,
+            batch_id: None,
         };
         accept_proposal(&e.conn, &manual, None).unwrap();
         e.conn
@@ -4844,6 +4896,7 @@ mod write_guard_tests {
             confidence: Some(0.99),
             margin: Some(0.03),
             origin: None,
+            batch_id: None,
         };
         let out = accept_proposal(&e.conn, &req, Some("scrape")).unwrap();
         assert_eq!(out.outcome, "skipped", "分差不足不许覆盖");
@@ -4902,6 +4955,7 @@ mod write_guard_tests {
             confidence: None,
             margin: None,
             origin: None,
+            batch_id: None,
         };
         accept_proposal(&e.conn, &manual, None).unwrap();
         // 上一轮自动化留下的提案：reason 是旧的 gate 码（L1 只补空）
@@ -4928,6 +4982,7 @@ mod write_guard_tests {
             confidence: Some(0.5),
             margin: None,
             origin: None,
+            batch_id: None,
         };
         let out = accept_proposal(&e.conn, &req, Some("scrape")).unwrap();
         assert_eq!(out.outcome, "skipped", "低于地板不许写");
@@ -5163,6 +5218,7 @@ mod write_guard_tests {
                 confidence: Some(0.99),
                 margin: None,
                 origin: None,
+                batch_id: None,
             },
         )
         .unwrap();
@@ -5214,6 +5270,7 @@ mod write_guard_tests {
                 confidence: Some(0.99),
                 margin: None,
                 origin: None,
+                batch_id: None,
             },
             // 批量自动接受的原样来源：调用方实参 `scrape` + 产生建议的源名。
             Some("scrape"),
@@ -5268,6 +5325,7 @@ mod write_guard_tests {
                 confidence: Some(0.99),
                 margin: None,
                 origin: None,
+                batch_id: None,
             },
             Some("scrape"),
             &[],
@@ -5323,6 +5381,7 @@ mod write_guard_tests {
                 confidence: Some(0.5),
                 margin: None,
                 origin: None,
+                batch_id: None,
             },
             Some("scrape"),
             &[],
@@ -5374,6 +5433,7 @@ mod write_guard_tests {
                 confidence: Some(0.5),
                 margin: None,
                 origin: None,
+                batch_id: None,
             },
             Some("scrape"),
             &[],
@@ -5614,6 +5674,7 @@ mod write_guard_tests {
                 confidence: Some(0.97),
                 margin: Some(0.50),
                 origin: Some("review".into()),
+                batch_id: None,
             },
         )
         .unwrap();
@@ -5677,6 +5738,7 @@ mod write_guard_tests {
                 confidence: Some(0.97),
                 margin: Some(0.50),
                 origin: Some("review".into()),
+                batch_id: None,
             },
         )
         .unwrap();
@@ -5991,6 +6053,7 @@ mod write_guard_tests {
                 confidence: Some(0.97),
                 margin: Some(0.50),
                 origin: Some("review".into()),
+                batch_id: None,
             },
         )
         .unwrap();
@@ -6049,6 +6112,7 @@ mod write_guard_tests {
             confidence: Some(0.96),
             margin: Some(0.50),
             origin: None,
+            batch_id: None,
         };
         let (kept, skipped) =
             gate_and_filter(&e.conn, &req, 1, &[], Some("musicbrainz"), Some("scrape")).unwrap();
@@ -6099,6 +6163,7 @@ mod write_guard_tests {
                 confidence: Some(0.86),
                 margin: Some(0.50),
                 origin: Some("review".into()),
+                batch_id: None,
             },
         )
         .unwrap();
@@ -6291,6 +6356,7 @@ mod write_guard_tests {
             confidence: None,
             margin: None,
             origin: None,
+            batch_id: None,
         };
         let r1 = accept_proposal(&e.conn, &manual, None).unwrap();
         assert_eq!(r1.outcome, "written");
@@ -6361,6 +6427,7 @@ mod write_guard_tests {
             confidence: None,
             margin: None,
             origin: None,
+            batch_id: None,
         };
         accept_for_test(&e.conn, &e.dir.join("data"), None, &manual).unwrap();
 
@@ -6414,6 +6481,7 @@ mod write_guard_tests {
             confidence: None,
             margin: None,
             origin: None,
+            batch_id: None,
         };
         accept_for_test(&e.conn, &e.dir.join("data"), None, &manual).unwrap();
 
@@ -6477,6 +6545,7 @@ mod write_guard_tests {
             confidence: None,
             margin: None,
             origin: None,
+            batch_id: None,
         };
         accept_for_test(&e.conn, &e.dir.join("data"), None, &manual).unwrap();
         accept_for_test(&e.conn, &e.dir.join("data"), None, &policy_req(Some(0.99))).unwrap();
@@ -6596,6 +6665,7 @@ mod field_lock_tests {
             confidence: None,
             margin: None,
             origin: None,
+            batch_id: None,
         }
     }
 
@@ -6670,6 +6740,7 @@ mod field_lock_tests {
             confidence: Some(0.99),
             margin: None,
             origin: None,
+            batch_id: None,
         };
         let r = accept_for_test(&e.conn, &e.dir.join("data"), None, &req).unwrap();
         assert_eq!(r.outcome, "skipped");
@@ -6792,6 +6863,7 @@ mod field_lock_tests {
             confidence: Some(0.95),
             margin: None,
             origin: None,
+            batch_id: None,
         };
         let r = accept_for_test(&e.conn, &e.dir.join("data"), None, &req).unwrap();
         assert_eq!(
@@ -6913,6 +6985,7 @@ mod origin_audit_tests {
             confidence: None,
             margin: None,
             origin: None,
+            batch_id: None,
         };
         let r = accept_for_test_with_origin(
             &e.conn,
@@ -6962,6 +7035,7 @@ mod origin_audit_tests {
             confidence: None,
             margin: None,
             origin: None,
+            batch_id: None,
         };
         accept_for_test(
             &e.conn,
@@ -7013,6 +7087,7 @@ mod origin_audit_tests {
             confidence: None,
             margin: None,
             origin: Some("match".into()),
+            batch_id: None,
         };
         accept_for_test(
             &e.conn,
@@ -7064,6 +7139,7 @@ mod origin_audit_tests {
             margin: None,
             // 界面谎称是手工改的
             origin: Some("manual".into()),
+            batch_id: None,
         };
         accept_for_test_with_origin(
             &e.conn,
@@ -7380,6 +7456,7 @@ mod write_file_safety_tests {
             confidence: None,
             margin: None,
             origin: None,
+            batch_id: None,
         };
         let res = accept_proposal(&e.conn, &r, None);
         assert!(res.is_err(), "版本写不进去时整笔必须失败");

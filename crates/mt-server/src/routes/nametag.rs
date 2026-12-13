@@ -175,6 +175,7 @@ pub(crate) async fn api_nametag_apply(
             confidence: None,
             margin: None,
             origin: None,
+            batch_id: None,
         };
         let conn = st.db.lock().unwrap_or_else(|e| e.into_inner());
         match patches::accept_proposal(&conn, &req, Some("name-to-tag")) {

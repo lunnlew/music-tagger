@@ -660,6 +660,7 @@ pub(crate) async fn api_revert_track(
         confidence: None,
         margin: None,
         origin: None,
+        batch_id: None,
     };
     // 回退是一种**可区分的**写入：审计里要能看出「这条是回退来的」。
     // ADR-0001：回退也是「把值写进数据库」——只写库 + 置待写盘，

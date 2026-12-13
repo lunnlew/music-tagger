@@ -982,12 +982,13 @@ pub(crate) async fn api_scrape_apply_all(State(st): State<AppState>) -> Response
                 // 自动写回不能冒充手动；请求字段（含 #47/#193 的当前生效级别：
                 // 每库 > 全局，不能写死 L1）统一由 patches 的只读 seam 构造。
                 // 字段锁、只读、ConfirmedPatch、Probation 仍由 accept_proposal 判定。
-                let req = patches::batch_accept_patch_request(
+                let req = patches::batch_accept_patch_request_with_batch(
                     &conn,
                     track_id,
                     changes,
                     score,
                     proposal_margin(&value),
+                    format!("scrape-apply-{job_id}"),
                 );
                 // ADR-0001：批量接受 = **接受建议**语义，只写数据库
                 //（每首落一条标签级版本 + 置待写盘；写文件走「写入文件」动作）

@@ -118,6 +118,10 @@ pub struct PatchRequest {
     /// 省略与 `null` 在后端是同一件事（都落成 `None`）。
     #[serde(default)]
     pub origin: Option<String>,
+    /// 批量写入的分组 id（「全部接受」/ 自动写入批次）；单条写入为 None。
+    #[serde(default)]
+    #[ts(optional)]
+    pub batch_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

@@ -592,6 +592,7 @@ pub fn apply_import(
             margin: None,
             // 历史页要能区分「CSV 导入」与「界面手工改」（#498 验收 3）。
             origin: Some("import".into()),
+            batch_id: None,
             track_id: track_id as i32,
             changes,
             source: ConfirmSourceDto::Import,

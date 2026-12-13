@@ -84,7 +84,11 @@ margin?: number,
  * 前端「手工编辑」的调用点会显式写 `origin: null`（确认过来源，而不是漏传），
  * 省略与 `null` 在后端是同一件事（都落成 `None`）。
  */
-origin: string | null, };
+origin: string | null, 
+/**
+ * 批量写入的分组 id（「全部接受」/ 自动写入批次）；单条写入为 None。
+ */
+batch_id?: string, };
 
 export type WriteResultDto = { track_id: number, 
 /**
