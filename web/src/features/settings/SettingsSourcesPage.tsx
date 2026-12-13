@@ -20,6 +20,7 @@ export function SettingsSourcesPage() {
   const [aidEnabled, setAidEnabled] = useState(false);
   const [aidKey, setAidKey] = useState("");
   const [aidMsg, setAidMsg] = useState<string | null>(null);
+  const [toggleMsg, setToggleMsg] = useState<string | null>(null);
   const aid = useQuery({ queryKey: ["acoustid-config"], queryFn: acoustidApi.config, retry: 0 });
   // 配置到手后只回填一次开关，避免覆盖用户正在输入的内容。
   // 以前是渲染期 setState（React 19 会告警、且严格模式下重复执行），改成 effect。
@@ -92,9 +93,10 @@ export function SettingsSourcesPage() {
     const next = list.map((s) => (s.id === id ? { ...s, enabled: !s.enabled } : s));
     try {
       await sourcesApi.put(next);
+      setToggleMsg(null);
       await q.refetch();
     } catch (e) {
-      alert(e instanceof ApiError ? `保存失败：HTTP ${e.status}` : "保存失败：后端不可达");
+      setToggleMsg(e instanceof ApiError ? `保存失败：HTTP ${e.status}` : "保存失败：后端不可达");
     }
   };
 
@@ -147,6 +149,12 @@ export function SettingsSourcesPage() {
             />
           </div>
         ))}
+
+        {toggleMsg && (
+          <div className="side-note" data-testid="sources-toggle-msg">
+            {toggleMsg}
+          </div>
+        )}
 
         {/* 读不到源列表时不再显示假的源列表和假分数 —— 会让人以为配置生效了。
             但「读不到」要给出可重试的失败态（#532 第 8 条），不是一行没有出口的说明。 */}
