@@ -48,6 +48,10 @@ pub struct TrackDto {
     /// 封面 mtime（秒），用作图片 URL 的缓存版本号
     #[serde(default)]
     pub cover_ver: u32,
+    /// 刮削提案状态（pending / failed / accepted / noop / dismissed / applying）。
+    /// 列表行状态用它，不再用「有标题且有艺术家」猜「已匹配」。
+    #[serde(default)]
+    pub scrape_status: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

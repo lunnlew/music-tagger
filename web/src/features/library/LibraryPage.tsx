@@ -20,6 +20,7 @@ import { libraryIsLocked, lockedTrackIds } from "./lockMarks";
 import { QueueBar } from "./QueueBar";
 import { BatchBar } from "./BatchBar";
 import { LocksDrawer } from "./LocksDrawer";
+import { rowStatus } from "./trackStatus";
 import { JobDrawer } from "./JobDrawer";
 import { confirmDialog } from "../../components/Dialog";
 
@@ -145,7 +146,7 @@ export function LibraryPage() {
           album: t.album || "",
           track: t.track_no || i + 1,
           durationSec: t.duration_sec,
-          status: t.title && t.artist ? ("matched" as const) : ("none" as const),
+          status: rowStatus(t),
           source: t.source ?? "",
           hasCover: t.has_cover,
           coverVer: t.cover_ver,

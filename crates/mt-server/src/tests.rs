@@ -2183,6 +2183,39 @@ async fn bearer_token_allows_listing() {
     let _ = std::fs::remove_dir_all(d);
 }
 
+#[tokio::test]
+async fn track_list_carries_scrape_status() {
+    let d = tmp("track-scrape-status");
+    let st = state(&d, Auth::new(Some("t".into()), None, false));
+    seed_track_with_title(&st, 1, "晴天");
+    st.db
+        .lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO scrape_proposal (track_id, status, score, payload, updated_at)
+             VALUES (1, 'pending', 0.9, '{\"proposals\":[]}', unixepoch())",
+            [],
+        )
+        .unwrap();
+    let app = crate::routes::build(st.clone());
+    let res = app
+        .oneshot(
+            HttpRequest::get("/api/tracks?library_id=1")
+                .header("authorization", "Bearer t")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body: serde_json::Value = serde_json::from_str(&body_json(res).await).unwrap();
+    assert_eq!(
+        body["items"][0]["scrape_status"], "pending",
+        "列表行要带真实刮削状态，不能只靠标题/艺术家推断：{body}"
+    );
+    let _ = std::fs::remove_dir_all(d);
+}
+
 // review_item 与 /api/review 已删除（Q9 裁决，SPEC-migrate-accept-semantics）：
 // 复核队列由 scrape_proposal 承担，原 review_endpoint_lists_sorted_and_resolves 一并移除。
 

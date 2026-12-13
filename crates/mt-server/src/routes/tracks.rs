@@ -71,6 +71,8 @@ fn to_track_dto(row: &rusqlite::Row<'_>) -> rusqlite::Result<TrackDto> {
         source: row.get(15)?,
         has_cover: row.get::<_, Option<i64>>(14)?.is_some(),
         cover_ver: row.get::<_, Option<i64>>(14)?.unwrap_or(0) as u32,
+        // 刮削状态：追加在 SELECT 末尾（与 file_size 同样避免改列位号）。
+        scrape_status: row.get(18)?,
     })
 }
 
@@ -245,7 +247,8 @@ pub(crate) async fn list_tracks(
                 (SELECT f.source FROM tag_field_source f
                   WHERE f.track_id = t.id
                   ORDER BY f.updated_at DESC, f.field LIMIT 1),
-                COALESCE(g.pending_write, 0), t.file_size
+                COALESCE(g.pending_write, 0), t.file_size,
+                (SELECT sp.status FROM scrape_proposal sp WHERE sp.track_id = t.id)
          FROM track t LEFT JOIN tag g ON g.track_id = t.id
          WHERE (?1 IS NULL OR t.library_id = ?1)
            AND (?5 = 0 OR g.title IS NULL OR g.title = '' OR g.artist IS NULL OR g.artist = '')
@@ -309,7 +312,8 @@ pub(crate) async fn api_get_track(
                 (SELECT f.source FROM tag_field_source f
                   WHERE f.track_id = t.id
                   ORDER BY f.updated_at DESC, f.field LIMIT 1),
-                COALESCE(g.pending_write, 0), t.file_size
+                COALESCE(g.pending_write, 0), t.file_size,
+                (SELECT sp.status FROM scrape_proposal sp WHERE sp.track_id = t.id)
              FROM track t LEFT JOIN tag g ON g.track_id = t.id
              WHERE t.id = ?1",
             params![id],
