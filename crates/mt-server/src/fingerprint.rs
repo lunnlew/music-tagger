@@ -87,6 +87,20 @@ fn content_fp(path: &Path) -> std::io::Result<(String, u64)> {
     Ok((format!("c:{:016x}", fnv1a64(&buf)), size))
 }
 
+/// SMB 上 `exists`/`metadata` 本身就可能挂住；统一套看门狗。
+fn exists_with_timeout(path: &Path) -> bool {
+    let p = path.to_path_buf();
+    crate::watchdog::run_with_timeout(5, move || p.exists()).unwrap_or(false)
+}
+
+fn metadata_len_with_timeout(path: &Path) -> u64 {
+    let p = path.to_path_buf();
+    crate::watchdog::run_with_timeout(10, move || {
+        std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0)
+    })
+    .unwrap_or(0)
+}
+
 /// 拷贝前 `size` 字节到临时文件（可被看门狗包住，超时则放弃）。
 fn copy_prefix(src: &Path, dst: &Path, size: u64) -> bool {
     use std::io::{Read, Write};
@@ -222,14 +236,19 @@ fn chromaprint_once(
     // 截断点太高会切坏容器（47% 时 fpcalc 报 invalid data），所以这里按
     // 「120 秒占全曲的比例 + 余量」估算，失败再整份重试。
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("bin");
-    let full = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let full = metadata_len_with_timeout(path);
 
     // 先试截断版，失败再整份
     let mut sizes: Vec<u64> = Vec::new();
     // 容器允许从头顺序解码时才截断。MP4/M4A 的索引（moov）可能在文件**尾部**
     // ——实测 88.9MB 的 `泼天富贵 - 郭德纲.m4a`，moov 在偏移 92,119,738，
     // 截断后 fpcalc 直接「Invalid data found」。这类文件必须先看 moov 在哪。
-    if container_streams_from_head(path, full)
+    if full > 0
+        && {
+            let p = path.to_path_buf();
+            crate::watchdog::run_with_timeout(10, move || container_streams_from_head(&p, full))
+                .unwrap_or(false)
+        }
         && let Some(n) = head_bytes_for_fpclac(path, full, duration_sec)
         && n < full
     {
@@ -369,7 +388,7 @@ fn run_fpcalc(
     ) {
         Ok(v) => v,
         Err(e) => {
-            tracing::warn!(path = %path.display(), error = %e, "fp copy 超时，放弃这首");
+            tracing::warn!(error = %e, "fp cp: copy timeout");
             let _ = std::fs::remove_file(&tmp);
             return None;
         }
@@ -386,7 +405,7 @@ fn run_fpcalc(
     let mut cmd = crate::hidden_command(fpcalc_bin());
     cmd.arg("-json").arg(source);
     let Some(out) = output_with_timeout(&mut cmd, crate::watchdog::FP_TIMEOUT_SECS) else {
-        tracing::warn!(path = %path.display(), "fpcalc 超时，放弃这首");
+        tracing::warn!("fp cp: fpcalc timeout");
         let _ = std::fs::remove_file(&tmp);
         return None;
     };
@@ -513,7 +532,7 @@ pub fn compute_one(
     let t_resolved = std::time::Instant::now();
     let mut compressed: Option<String> = None;
     let mut new_duration: Option<i64> = None;
-    let (kind, fp, size) = match path.as_deref().filter(|p| p.exists()) {
+    let (kind, fp, size) = match path.as_deref().filter(|p| exists_with_timeout(p)) {
         Some(p) => match chromaprint_once(p, track_duration(conn, id), gov) {
             Some((fp, dur)) => {
                 if dur > 0 {
@@ -542,7 +561,10 @@ pub fn compute_one(
         },
     };
     let t_calc = std::time::Instant::now();
-    let file_gone = path.as_deref().map(|p| !p.exists()).unwrap_or(true);
+    let file_gone = path
+        .as_deref()
+        .map(|p| !exists_with_timeout(p))
+        .unwrap_or(true);
     let prev_retry: i64 = conn
         .query_row(
             "SELECT coalesce(fp_retry, 0) FROM track WHERE id = ?1",
@@ -572,6 +594,31 @@ pub fn compute_one(
         size,
         new_duration,
         file_gone,
+        prev_retry,
+    }
+}
+
+/// 整个 `compute_one` 超时后的兜底结果：标 missing，保留重试计数。
+///
+/// 单文件里的 metadata / 容器探测 / fpcalc 任一步都可能挂住；这些步骤各自有
+/// 看门狗，但组合起来仍可能超出预算。worker 用整首超时兜底，保证队列继续。
+pub fn timeout_outcome(conn: &Connection, id: i64, reason: &str) -> FpOutcome {
+    let prev_retry: i64 = conn
+        .query_row(
+            "SELECT coalesce(fp_retry, 0) FROM track WHERE id = ?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    tracing::warn!(track_id = id, reason, "fp compute 整首超时，标瞬态失败");
+    FpOutcome {
+        id,
+        kind: "missing",
+        fp: String::new(),
+        compressed: None,
+        size: 0,
+        new_duration: None,
+        file_gone: false,
         prev_retry,
     }
 }
@@ -668,7 +715,7 @@ pub fn run_batch(
         // 1) 标准 Chromaprint（fpcalc）→ 2) 内嵌 AcoustID → 3) 内容指纹兜底
         let path = track_path(&tx, id, music_dir).map(|(_, p)| p);
         let mut compressed: Option<String> = None;
-        let (kind, fp, size) = match path.as_deref().filter(|p| p.exists()) {
+        let (kind, fp, size) = match path.as_deref().filter(|p| exists_with_timeout(p)) {
             Some(p) => match chromaprint_once(p, track_duration(&tx, id), None) {
                 Some((fp, dur)) => {
                     // AcoustID 需要时长参与匹配；duration=0 会导致一直"没有匹配结果"

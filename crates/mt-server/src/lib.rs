@@ -869,12 +869,35 @@ pub async fn run_server_with_hooks(
                                     };
                                     for id in chunk {
                                         crate::beat("fp");
-                                        let out = fingerprint::compute_one(
-                                            &c,
-                                            music.as_deref(),
-                                            id,
-                                            Some(&gov),
-                                        );
+                                        let wdb2 = wdb.clone();
+                                        let music2 = music.clone();
+                                        let gov2 = gov.clone();
+                                        let out = crate::watchdog::run_with_timeout(
+                                            crate::watchdog::FP_TOTAL_TIMEOUT_SECS,
+                                            move || {
+                                                let Some(cc) = worker_conn(&wdb2) else {
+                                                    return fingerprint::FpOutcome {
+                                                        id,
+                                                        kind: "missing",
+                                                        fp: String::new(),
+                                                        compressed: None,
+                                                        size: 0,
+                                                        new_duration: None,
+                                                        file_gone: false,
+                                                        prev_retry: 0,
+                                                    };
+                                                };
+                                                fingerprint::compute_one(
+                                                    &cc,
+                                                    music2.as_deref(),
+                                                    id,
+                                                    Some(&gov2),
+                                                )
+                                            },
+                                        )
+                                        .unwrap_or_else(|e| {
+                                            fingerprint::timeout_outcome(&c, id, &e.to_string())
+                                        });
                                         if tx.send(out).is_err() {
                                             break; // 写线程已退出（异常收尾）
                                         }
@@ -1261,8 +1284,18 @@ pub async fn run_server_with_hooks(
                     }
                     drop(tx);
 
+                    // 先把这一批的读结果**全部收完**，再开写事务。
+                    // 之前是先 BEGIN IMMEDIATE 再 `for ... in rx`：网络盘一次读
+                    // 几秒到几十秒，写锁就跟着被占住，指纹 writer 一直等锁；
+                    // 指纹 writer 不写，fp 队列又反过来拖住读，最后两个 worker
+                    // 都停在首批（NAS 实测：tag 50 / fp 128 后双双静默）。
+                    let mut incoming: Vec<(i64, String, Result<mt_tagger::ReadResult, String>)> =
+                        Vec::new();
+                    for item in rx {
+                        incoming.push(item);
+                    }
+
                     let Ok(conn) = mt_db::open_migrated(&wdb) else {
-                        for _ in rx { /* 读线程会自然结束 */ }
                         return;
                     };
                     // BEGIN IMMEDIATE：这是明确的写事务。用 deferred 的话，
@@ -1296,7 +1329,6 @@ pub async fn run_server_with_hooks(
                     }
                     if !began {
                         tracing::warn!("tag backfill: 连续拿不到写锁，本轮放弃（下一轮再来）");
-                        for _ in rx { /* 读线程会自然结束 */ }
                         return;
                     }
                     let mut tx_broken = false;
@@ -1304,7 +1336,7 @@ pub async fn run_server_with_hooks(
                     // Q20：事务里同步 tag 行，事务提交后逐条补建标签级版本。
                     // save_version_with_snapshot 内部会开事务，不能嵌在 BEGIN IMMEDIATE 里。
                     let mut versioned: Vec<(i64, mt_core::TagSet)> = Vec::new();
-                    for (id, rel, parsed) in rx {
+                    for (id, rel, parsed) in incoming {
                         match parsed {
                             Ok(r) => {
                                 // 扫描入库时为了 SMB 性能不 stat（`fetch_metadata=false`），
@@ -1414,19 +1446,28 @@ pub async fn run_server_with_hooks(
                                 tx_broken = true;
                                 break;
                             }
+                            tracing::debug!(written, bad, "tag backfill: COMMIT 完成");
                             // 版本在事务外补建（Q20）：**一批一个 commit**，
                             // N 条标签级版本挂在同一个 commit 下（§21.1）。
                             let items: Vec<(i64, mt_core::TagSet)> = std::mem::take(&mut versioned);
+                            tracing::debug!(count = items.len(), "tag backfill: 版本补建开始");
                             if let Err(e) =
                                 crate::scanim::record_backfill_versions(&conn, &items, None)
                             {
                                 tracing::warn!(count = items.len(), error = %e, "tag backfill: 标签级版本补建失败");
                             }
+                            tracing::debug!(count = items.len(), "tag backfill: 版本补建完成");
+                            // 公平性：tag 每 50 条 COMMIT 后立刻 BEGIN，指纹 writer 会
+                            // 一直抢不到写锁（NAS 实测 fp 从 256 后完全不动）。让出一个
+                            // 短窗口，让排队的 fp writer 先写。
+                            std::thread::sleep(std::time::Duration::from_millis(100));
+                            tracing::debug!("tag backfill: 重新 BEGIN");
                             if let Err(e) = conn.execute_batch("BEGIN IMMEDIATE") {
                                 tracing::warn!(error = %e, "tag backfill: 重新 BEGIN 失败");
                                 tx_broken = true;
                                 break;
                             }
+                            tracing::debug!("tag backfill: BEGIN 完成");
                         }
                     }
                     if !tx_broken && let Err(e) = conn.execute_batch("COMMIT") {
@@ -1450,6 +1491,8 @@ pub async fn run_server_with_hooks(
                     observed_bps = gov.lock().unwrap_or_else(|e| e.into_inner()).observed_bps(),
                     "tag backfill batch（并发自适应）"
                 );
+                // 批间也让一次写锁，避免长期占着 BEGIN 把 fp writer 饿死。
+                std::thread::sleep(std::time::Duration::from_millis(200));
             }
         });
     }

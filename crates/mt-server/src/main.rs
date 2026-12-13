@@ -147,18 +147,23 @@ async fn main() -> anyhow::Result<()> {
     // 否则进程退出时最后几条日志（往往就是死因）会丢在缓冲里。
     let log_guard;
     {
-        use tracing_subscriber::fmt::writer::MakeWriterExt;
         let log_dir = cli.data.join("logs");
         let _ = std::fs::create_dir_all(&log_dir);
         let file = tracing_appender::rolling::daily(&log_dir, "mt-server.log");
-        let (nb, guard) = tracing_appender::non_blocking(file);
+        // 关键：日志写入器必须**永不阻塞 worker**。
+        // 之前 stdout 是同步写：服务被 `*>` / 管道接走时，pipe 缓冲一满，
+        // stdout 写就卡住；tracing 的全局写锁被占住，所有打日志的 worker
+        // 一起停摆（NAS 实测 tag 50 / fp 128 后双双静默，healthz 只看到 stalled）。
+        // 现在只写按天滚动的文件，并用 lossy 非阻塞队列：磁盘慢时丢日志，不丢 worker。
+        let (nb, guard) = tracing_appender::non_blocking::NonBlockingBuilder::default()
+            .lossy(true)
+            .finish(file);
         log_guard = guard;
-        let writer = std::io::stdout.and(nb);
         let filter = tracing_subscriber::EnvFilter::try_from_default_env()
             .unwrap_or_else(|_| "mt_server=info,tower_http=info".into());
         let _ = tracing_subscriber::fmt()
             .with_env_filter(filter)
-            .with_writer(writer)
+            .with_writer(nb)
             .with_ansi(false)
             .try_init();
     }
