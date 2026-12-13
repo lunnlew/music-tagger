@@ -21,6 +21,7 @@ const REASON_KEY: Record<string, string> = {
   "policy:conflict_pending": "这一项有其它来源的不同值，先裁决再覆盖",
   // 识别层判「不确定」：top1 与 top2 分差不足，自动/批量接受一律转人工。
   "policy:ambiguous": "有两个接近的候选，需人工确认",
+  "policy:low_trust": "来源可信度不足，不自动覆盖已有值",
   "policy:L1": "被分级拦下",
   "policy:L2": "被分级拦下",
   "policy:L3": "被分级拦下",

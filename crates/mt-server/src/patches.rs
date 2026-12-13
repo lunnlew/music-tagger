@@ -686,6 +686,27 @@ pub fn decision_json(
 /// `policy-v3`：覆盖已有值新增「候选分差 ≥ `MIN_OVERWRITE_MARGIN`」闸门（#9 AC1 / #7）。
 pub const POLICY_VERSION: &str = "policy-v5";
 
+/// 不同来源的写入门控可信度（#1027）。
+///
+/// 文本源（QQ / 网易云）没有指纹背书：允许补空，但**不允许自动覆盖**已有值
+/// （`policy::decide` 的 `< 0.5` 闸）。其余来源保持 0.9；指纹 1.0。
+pub fn source_trust_for(source_name: Option<&str>) -> f32 {
+    match source_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("acoustid") => 1.0,
+        Some("qq" | "netease") => 0.45,
+        Some("discogs") => 0.85,
+        Some("nfo") => 0.9,
+        Some("mt.json") => 1.0,
+        // 未知来源 / 历史调用没有源名：保持旧行为，不因缺信息而误拦。
+        _ => 0.9,
+    }
+}
+
 /// 逐字段的精度判定：只保留允许写的字段。
 ///
 /// 返回 (保留的变更, 被跳过的字段+原因)。
@@ -701,6 +722,7 @@ fn filter_by_policy(
     margin: Option<f64>,
     conflicted_fields: &[String],
     band_degraded: Option<f64>,
+    source_trust: f32,
 ) -> (Vec<FieldChange>, Vec<(FieldChange, String)>) {
     // 熔断期间不允许任何自动写入：这里以前硬编码 Auto，
     // 于是「熔断即降级」这条规则永远不会生效（状态机再准也白搭）
@@ -715,6 +737,7 @@ fn filter_by_policy(
         margin,
         conflicted_fields,
         band_degraded,
+        source_trust,
     )
 }
 
@@ -772,6 +795,7 @@ fn filter_by_policy_with_circuit(
         margin,
         &[],
         None,
+        0.9,
     )
 }
 
@@ -790,6 +814,7 @@ fn filter_by_policy_with_circuit_conflicts(
     margin: Option<f64>,
     conflicted_fields: &[String],
     band_degraded: Option<f64>,
+    source_trust: f32,
 ) -> (Vec<FieldChange>, Vec<(FieldChange, String)>) {
     // 按档熔断（#10 AC3 选项 A）：这一档（源 × 置信度段 × 文件类型）的抽检
     // Wilson 下界已跌破阈值时，**整档**降级为建议；其余档与全局状态照常。
@@ -820,7 +845,7 @@ fn filter_by_policy_with_circuit_conflicts(
             field_empty: empty,
             circuit,
             locked: false,
-            source_trust: 0.9,
+            source_trust,
         });
         match action {
             crate::policy::Action::Write => {
@@ -857,6 +882,8 @@ fn filter_by_policy_with_circuit_conflicts(
                     "low_confidence".to_string()
                 } else if !empty && level == crate::policy::Level::L1 {
                     "policy:L1_fill_only".to_string()
+                } else if !empty && source_trust < 0.5 {
+                    "policy:low_trust".to_string()
                 } else if !empty {
                     "policy:overwrite_not_allowed".to_string()
                 } else {
@@ -1215,6 +1242,7 @@ fn gate_and_filter(
                 req.margin,
                 conflicted_fields,
                 band_degraded,
+                source_trust_for(source_name),
             );
             let (kept, field_skipped) = split_by_field_confidence(
                 by_policy,
@@ -4660,6 +4688,87 @@ mod write_guard_tests {
         assert_eq!(tags.title.as_deref(), Some("晴天"));
     }
 
+    /// #1027：文本源（QQ/网易云）没有指纹背书，不能自动覆盖已有值；补空仍可写。
+    #[test]
+    fn low_trust_source_cannot_auto_overwrite_but_can_fill() {
+        let e = env("low-trust");
+        accept_for_test(
+            &e.conn,
+            &e.dir.join("data"),
+            None,
+            &PatchRequest {
+                track_id: 1,
+                changes: vec![mt_api::FieldChangeDto {
+                    field: "title".into(),
+                    from: None,
+                    to: Some("旧标题".into()),
+                }],
+                source: ConfirmSourceDto::User,
+                request_id: Some("seed-title".into()),
+                confidence: None,
+                margin: None,
+                origin: None,
+            },
+        )
+        .unwrap();
+        e.conn
+            .execute(
+                "INSERT INTO preference (key, value) VALUES ('automation_level','2')
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                [],
+            )
+            .unwrap();
+        let req = PatchRequest {
+            track_id: 1,
+            changes: vec![
+                mt_api::FieldChangeDto {
+                    field: "title".into(),
+                    from: Some("旧标题".into()),
+                    to: Some("新标题".into()),
+                },
+                mt_api::FieldChangeDto {
+                    field: "album".into(),
+                    from: None,
+                    to: Some("专辑".into()),
+                },
+            ],
+            source: ConfirmSourceDto::Policy { level: 2 },
+            request_id: Some("low-trust-1".into()),
+            confidence: Some(0.99),
+            margin: Some(0.50),
+            origin: None,
+        };
+        let out =
+            accept_proposal_with_conflicts(&e.conn, &req, Some("scrape"), &[], Some("qq")).unwrap();
+        assert_eq!(
+            out.outcome, "written",
+            "album 补空应写入：{:?}",
+            out.skipped
+        );
+        assert!(
+            out.skipped
+                .iter()
+                .any(|s| s.field == "title" && s.reason == "policy:low_trust"),
+            "低可信来源的覆盖应被拦下并说明原因：{:?}",
+            out.skipped
+        );
+        let album: Option<String> = e
+            .conn
+            .query_row("SELECT album FROM tag WHERE track_id=1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(album.as_deref(), Some("专辑"), "补空不受低可信闸影响");
+    }
+
+    /// #1027：来源可信度映射是显式的，不再一律 0.9。
+    #[test]
+    fn source_trust_mapping_is_explicit() {
+        assert_eq!(source_trust_for(Some("acoustid")), 1.0);
+        assert_eq!(source_trust_for(Some("qq")), 0.45);
+        assert_eq!(source_trust_for(Some("netease")), 0.45);
+        assert_eq!(source_trust_for(Some("musicbrainz")), 0.9);
+        assert_eq!(source_trust_for(None), 0.9, "缺源名保持旧行为");
+    }
+
     /// #823 / #461 残余 1：同字段已有**刮削来源**提案时，这次命中的 gate 原因要能
     /// 到用户眼前。
     ///
@@ -6015,6 +6124,7 @@ mod write_guard_tests {
             Some(0.50),
             &["year".to_string()],
             None,
+            0.9,
         );
         assert!(kept.is_empty(), "冲突字段不许自动覆盖已有值");
         assert_eq!(skipped.len(), 1);
@@ -6043,6 +6153,7 @@ mod write_guard_tests {
             Some(0.50),
             &["title".to_string()],
             None,
+            0.9,
         );
         assert_eq!(kept.len(), 1, "空字段不受冲突闸影响");
         assert!(skipped.is_empty());
@@ -6070,6 +6181,7 @@ mod write_guard_tests {
             Some(0.50),
             &["album".to_string()],
             None,
+            0.9,
         );
         assert_eq!(kept.len(), 1, "没冲突的字段照写");
         assert!(skipped.is_empty());

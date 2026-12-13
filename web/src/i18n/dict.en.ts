@@ -661,6 +661,7 @@ export const EN: Record<string, string> = {
   "第一名领先太少，不覆盖已有值": "The top candidate's lead over the runner-up is too small to overwrite an existing value",
   "这一项有其它来源的不同值，先裁决再覆盖": "Another source disagrees on this field — settle that first, then overwrite",
   "有两个接近的候选，需人工确认": "Two candidates are too close — confirm manually",
+  "来源可信度不足，不自动覆盖已有值": "Source trust is too low to overwrite an existing value",
   "写入被拦下，建议已保留": "Write blocked; the suggestion has been kept",
   "已加载 {n} / {m}": "Loaded {n} / {m}",
   "导出 sidecar": "Export sidecar",
