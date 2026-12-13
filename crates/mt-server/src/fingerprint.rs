@@ -598,31 +598,6 @@ pub fn compute_one(
     }
 }
 
-/// 整个 `compute_one` 超时后的兜底结果：标 missing，保留重试计数。
-///
-/// 单文件里的 metadata / 容器探测 / fpcalc 任一步都可能挂住；这些步骤各自有
-/// 看门狗，但组合起来仍可能超出预算。worker 用整首超时兜底，保证队列继续。
-pub fn timeout_outcome(conn: &Connection, id: i64, reason: &str) -> FpOutcome {
-    let prev_retry: i64 = conn
-        .query_row(
-            "SELECT coalesce(fp_retry, 0) FROM track WHERE id = ?1",
-            params![id],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
-    tracing::warn!(track_id = id, reason, "fp compute 整首超时，标瞬态失败");
-    FpOutcome {
-        id,
-        kind: "missing",
-        fp: String::new(),
-        compressed: None,
-        size: 0,
-        new_duration: None,
-        file_gone: false,
-        prev_retry,
-    }
-}
-
 /// 串行阶段：把算好的指纹写库（由**唯一**的写线程调用，写-写零竞争）。
 pub fn write_one(conn: &Connection, o: &FpOutcome) -> Result<FpBatch, rusqlite::Error> {
     let mut rep = FpBatch::default();

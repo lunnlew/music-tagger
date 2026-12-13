@@ -884,35 +884,16 @@ pub async fn run_server_with_hooks(
                                     };
                                     for id in chunk {
                                         crate::beat("fp");
-                                        let wdb2 = wdb.clone();
-                                        let music2 = music.clone();
-                                        let gov2 = gov.clone();
-                                        let out = crate::watchdog::run_with_timeout(
-                                            crate::watchdog::FP_TOTAL_TIMEOUT_SECS,
-                                            move || {
-                                                let Some(cc) = worker_conn(&wdb2) else {
-                                                    return fingerprint::FpOutcome {
-                                                        id,
-                                                        kind: "missing",
-                                                        fp: String::new(),
-                                                        compressed: None,
-                                                        size: 0,
-                                                        new_duration: None,
-                                                        file_gone: false,
-                                                        prev_retry: 0,
-                                                    };
-                                                };
-                                                fingerprint::compute_one(
-                                                    &cc,
-                                                    music2.as_deref(),
-                                                    id,
-                                                    Some(&gov2),
-                                                )
-                                            },
-                                        )
-                                        .unwrap_or_else(|e| {
-                                            fingerprint::timeout_outcome(&c, id, &e.to_string())
-                                        });
+                                        // 不再在外层套 run_with_timeout：超时线程会泄漏，
+                                        // std::thread::scope 退出时要 join 它，worker 反而
+                                        // 卡在 scope 结束处。单文件内部的 copy/metadata/
+                                        // fpcalc 各自有看门狗；整首卡住只影响这一首。
+                                        let out = fingerprint::compute_one(
+                                            &c,
+                                            music.as_deref(),
+                                            id,
+                                            Some(&gov),
+                                        );
                                         if tx.send(out).is_err() {
                                             break; // 写线程已退出（异常收尾）
                                         }

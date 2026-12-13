@@ -15,8 +15,6 @@ pub const TAG_READ_TIMEOUT_SECS: u64 = 30;
 pub const FP_TIMEOUT_SECS: u64 = 120;
 /// 指纹头尾采样读的超时（秒）。
 pub const CONTENT_FP_TIMEOUT_SECS: u64 = 30;
-/// 单首指纹**整条链路**的总预算（秒）：metadata + 容器探测 + 拷贝 + fpcalc。
-pub const FP_TOTAL_TIMEOUT_SECS: u64 = 30;
 
 /// 仍在运行的看门狗线程数（含已超时、但还没从系统调用返回的）。
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
