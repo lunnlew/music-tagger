@@ -2,7 +2,7 @@ import { t } from "../../i18n";
 import { useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
-import { ApiError, batchApi, fileWriteApi, locksApi, nametagApi, scrapeApi, tracksApi, type BatchOp } from "../../api/client";
+import { ApiError, batchApi, fileWriteApi, locksApi, nametagApi, scrapeApi, sidecarApi, tracksApi, type BatchOp } from "../../api/client";
 import { confirmDialog, formDialog } from "../../components/Dialog";
 import { planScrapeBatches, createScrapeGate, runScrapePlan, summarizeScrapeRuns, summarizeAlbumShadow, SCRAPE_BATCH_MAX, SHADOW_NOTE_CURRENT_ERRORS_OFFLINE_ONLY, type ScrapeRun } from "./scrapeBatchPlan";
 import { changeLines } from "./writePreview";
@@ -231,6 +231,34 @@ export function BatchBar({
       void qc.invalidateQueries({ queryKey: ["tracks"] });
     } catch (e) {
       setMsg(e instanceof ApiError ? `写入失败：HTTP ${e.status}` : "写入失败：后端不可达");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** #1025：把选中曲目的 sidecar 导出到各自目录（写派生文件，不改音频）。 */
+  const exportSidecar = async () => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const go = await confirmDialog({
+        title: t("导出 sidecar？共 {n} 首", { n: selected.length }),
+        body: t("会写 album.nfo / <stem>.mt.json / <stem>.lrc；不改音频文件。用户改过的 sidecar 会跳过。"),
+        okText: t("导出 sidecar"),
+      });
+      if (!go) return;
+      const r = await sidecarApi.export(selected);
+      const skipped = r.skipped.length + r.missing.length;
+      setMsg(
+        t("已导出 sidecar {n} 个文件", { n: r.written.length }) +
+          (skipped > 0 ? t("，跳过 {n} 项", { n: skipped }) : ""),
+      );
+    } catch (e) {
+      setMsg(
+        e instanceof ApiError
+          ? t("导出 sidecar 失败：HTTP {s}", { s: e.status })
+          : t("导出 sidecar 失败：后端不可达"),
+      );
     } finally {
       setBusy(false);
     }
@@ -576,6 +604,15 @@ export function BatchBar({
         title={t("把数据库里的标签真值刷进音频文件")}
       >
         {t("写入文件")}
+      </button>
+      <button
+        className="btn btn-ghost"
+        data-testid="batch-export-sidecar"
+        disabled={busy}
+        onClick={() => void exportSidecar()}
+        title={t("把选中曲目的 album.nfo / .mt.json / .lrc 写到音乐目录；不改音频文件")}
+      >
+        {t("导出 sidecar")}
       </button>
       <button
         className="btn btn-ghost"
