@@ -133,6 +133,38 @@ fn render_overview(out: &mut String, rep: &ReplayReport) {
     writeln!(out).expect("写 String 不会失败");
 }
 
+/// #1023：逐曲 `recognize` 口径（逐曲候选，不是专辑级 `score_album + decide`）。
+///
+/// **不是门禁**：先用它回答「线上逐曲引擎在同一批候选上是什么表现」，
+/// 与专辑级门禁的差异要人看见后再决定是否/怎样切换门禁。
+fn render_track_engine(out: &mut String, rep: &ReplayReport) {
+    let engine = &rep.track_engine;
+    if engine.train.tracks == 0 && engine.holdout.tracks == 0 {
+        return;
+    }
+    writeln!(out, "## 逐曲 recognize 口径（非门禁）").expect("写 String 不会失败");
+    writeln!(out).expect("写 String 不会失败");
+    writeln!(
+        out,
+        "| split | 曲目数 | auto 条数 | auto 正确 | auto precision | Wilson 95% 下界 |"
+    )
+    .expect("写 String 不会失败");
+    writeln!(out, "|---|---|---|---|---|---|").expect("写 String 不会失败");
+    for (label, stats) in [("train", &engine.train), ("holdout", &engine.holdout)] {
+        writeln!(
+            out,
+            "| {label} | {} | {} | {} | {} | {} |",
+            stats.tracks,
+            stats.auto,
+            stats.auto_correct,
+            fmt_ratio(stats.auto_precision),
+            fmt_ratio(stats.auto_precision_wilson_lower_95),
+        )
+        .expect("写 String 不会失败");
+    }
+    writeln!(out).expect("写 String 不会失败");
+}
+
 fn render_field_f1(out: &mut String, label: &str, stats: &FieldF1Stats) {
     writeln!(
         out,
@@ -358,6 +390,7 @@ pub fn render_human_report(
     writeln!(out).expect("写 String 不会失败");
 
     render_overview(&mut out, rep);
+    render_track_engine(&mut out, rep);
     render_field_f1_section(&mut out, rep);
     render_failures(&mut out, rep);
     render_hard_cases(&mut out, rep);
@@ -387,6 +420,7 @@ mod tests {
             missing_hard_cases: Vec::new(),
             train_stats: SplitStats::default(),
             holdout_stats: SplitStats::default(),
+            track_engine: Default::default(),
             items: Vec::new(),
         }
     }

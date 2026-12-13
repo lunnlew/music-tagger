@@ -22,7 +22,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use mt_core::{Decision, ReleaseCandidate, TrackMeta, Weights, decide, score_album};
+use mt_core::{
+    Decision, MIN_MARGIN, MIN_SCORE, ReleaseCandidate, TrackMeta, Weights, decide, recognize,
+    score_album,
+};
 
 /// 决策阈值与既有 golden 门禁**共用同一份**（见 [`crate::thresholds`]）。
 ///
@@ -634,6 +637,38 @@ impl SplitStats {
     }
 }
 
+/// 逐曲引擎（线上 `recognize`）的统计（#1023）。
+///
+/// 与 `SplitStats` 分开：专辑级 `score_album + decide` 与逐曲 `recognize`
+/// 是两套尺度，混在一个 precision 里会互相掩盖。
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
+pub struct TrackStats {
+    /// 参与统计的本地曲目数（有可对齐候选的）。
+    pub tracks: usize,
+    /// 逐曲判 auto（`best` 有值且不 ambiguous）的条数。
+    pub auto: usize,
+    /// 逐曲 auto 且选中 release 等于 expected。
+    pub auto_correct: usize,
+    pub auto_precision: Option<f64>,
+    pub auto_precision_wilson_lower_95: Option<f64>,
+}
+
+impl TrackStats {
+    fn finish(&mut self) {
+        self.auto_precision = (self.auto > 0).then(|| self.auto_correct as f64 / self.auto as f64);
+        self.auto_precision_wilson_lower_95 =
+            wilson_lower_95(self.auto_correct as u64, self.auto as u64);
+    }
+}
+
+/// 逐曲引擎报告：engine 固定为 `recognize`，train/holdout 分开。
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
+pub struct TrackEngineReport {
+    pub engine: String,
+    pub train: TrackStats,
+    pub holdout: TrackStats,
+}
+
 /// 机器可读回放报告。
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct ReplayReport {
@@ -647,6 +682,8 @@ pub struct ReplayReport {
     pub missing_hard_cases: Vec<String>,
     pub train_stats: SplitStats,
     pub holdout_stats: SplitStats,
+    /// #1023：同一批候选走线上逐曲 `recognize` 的另一套口径。
+    pub track_engine: TrackEngineReport,
     /// 全部条目（按 id 升序），逐条含决策与候选分数。
     pub items: Vec<ItemOutcome>,
 }
@@ -736,6 +773,73 @@ fn replay_album(album: &CandidateAlbum, w: &Weights) -> ItemOutcome {
         diff,
         field_diffs: Vec::new(),
         scores: candidate_scores,
+    }
+}
+
+/// 从候选 release 里挑与本地曲目对应的那一首：轨号优先、标题兜底、再按位置。
+fn pick_candidate_track<'a>(
+    release: &'a ReleaseCandidate,
+    local: &TrackMeta,
+    index: usize,
+) -> Option<&'a TrackMeta> {
+    if let Some(no) = local.track_no
+        && let Some(t) = release.tracks.iter().find(|t| t.track_no == Some(no))
+    {
+        return Some(t);
+    }
+    if let Some(title) = local.title.as_deref().map(mt_core::normalize)
+        && let Some(t) = release
+            .tracks
+            .iter()
+            .find(|t| t.title.as_deref().map(mt_core::normalize).as_deref() == Some(title.as_str()))
+    {
+        return Some(t);
+    }
+    release.tracks.get(index)
+}
+
+/// #1023：逐曲走线上 `recognize`，统计「按 release 取同轨候选」时的 auto precision。
+///
+/// 这不是源召回的回放（夹具没有录制源响应），而是同一批候选下**逐曲引擎**
+/// 与专辑级 `score_album + decide` 的口径对照；报告与门禁分开，先让人看见差异。
+fn replay_album_track(album: &CandidateAlbum, w: &Weights, stats: &mut TrackStats) {
+    let local = album.to_local_meta();
+    let releases: Vec<ReleaseCandidate> = album
+        .candidates
+        .iter()
+        .map(FixtureCandidate::to_release)
+        .collect();
+    let expected = album.expected.release_id.as_deref().map(str::trim);
+    for (index, local_meta) in local.iter().enumerate() {
+        let mut metas: Vec<TrackMeta> = Vec::new();
+        let mut ids: Vec<&str> = Vec::new();
+        for release in &releases {
+            let Some(track) = pick_candidate_track(release, local_meta, index) else {
+                continue;
+            };
+            metas.push(track.clone());
+            ids.push(release.release_id.trim());
+        }
+        if metas.is_empty() {
+            continue;
+        }
+        stats.tracks += 1;
+        let rec = recognize(local_meta, &metas, w, MIN_SCORE, MIN_MARGIN);
+        // 只有夹具给了 ground truth 的曲目才计入精度；review/none 无 release 的
+        // 条目没有逐曲真值，计进去等于用「没答案」判错。
+        let Some(expected) = expected else {
+            continue;
+        };
+        if rec.ambiguous {
+            continue;
+        }
+        let Some(best) = rec.best else {
+            continue;
+        };
+        stats.auto += 1;
+        if ids.get(best).copied() == Some(expected) {
+            stats.auto_correct += 1;
+        }
     }
 }
 
@@ -883,6 +987,23 @@ pub fn replay(albums: &[CandidateAlbum]) -> ReplayReport {
     // + fixture_file_order_differs_from_id_order（夹具文件名序与 id 序错开，保证前者有鉴别力）。
     items.sort_by(|a, b| a.id.cmp(&b.id));
 
+    // #1023：另一套口径——同一批候选逐曲走线上 `recognize`。
+    let mut track_engine = TrackEngineReport {
+        engine: "recognize".to_string(),
+        train: TrackStats::default(),
+        holdout: TrackStats::default(),
+    };
+    for album in albums {
+        let stats = if crate::golden::is_holdout_id(album.id.trim()) {
+            &mut track_engine.holdout
+        } else {
+            &mut track_engine.train
+        };
+        replay_album_track(album, &w, stats);
+    }
+    track_engine.train.finish();
+    track_engine.holdout.finish();
+
     let mut train_stats = SplitStats::default();
     let mut holdout_stats = SplitStats::default();
     let mut hard_case_coverage: BTreeMap<String, usize> = BTreeMap::new();
@@ -944,6 +1065,7 @@ pub fn replay(albums: &[CandidateAlbum]) -> ReplayReport {
             .collect(),
         train_stats,
         holdout_stats,
+        track_engine,
         items,
     }
 }
@@ -1035,6 +1157,24 @@ mod tests {
 
     fn loaded() -> Vec<CandidateAlbum> {
         load_dir(&fixture_dir()).expect("候选夹具应可加载")
+    }
+
+    /// #1023：报告必须带逐曲 `recognize` 口径，且与专辑级统计分开。
+    #[test]
+    fn track_engine_reports_recognize_stats() {
+        let rep = replay(&loaded());
+        assert_eq!(rep.track_engine.engine, "recognize");
+        assert!(
+            rep.track_engine.train.tracks > 0,
+            "train 应有逐曲统计：{:?}",
+            rep.track_engine.train
+        );
+        assert!(
+            rep.track_engine.train.auto > 0,
+            "逐曲引擎应产出 auto 样本：{:?}",
+            rep.track_engine.train
+        );
+        assert!(rep.track_engine.train.auto_precision.is_some());
     }
 
     /// 夹具文件名（按文件名排序，与 `load_dir` 的读取顺序一致）。
