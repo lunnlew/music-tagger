@@ -72,6 +72,9 @@ pub struct DiscogsRelease {
     pub formats: Vec<String>,
     /// 曲目标题（按 tracklist 顺序，跳过 index/heading 等非曲目行）
     pub track_titles: Vec<String>,
+    /// 与 `track_titles` 同序的原始 position（如 `A1` / `1-01` / `2-03`）。
+    /// 多碟/黑胶的碟号与曲序只能从这里还原；旧缓存没有该字段 ⇒ 空。
+    pub track_positions: Vec<Option<String>>,
     /// 主图 URL（可能为空；来自 `cover_image`，小图）
     pub cover_url: Option<String>,
     /// 全部图片（primary 优先、大图优先），用于封面候选
@@ -116,6 +119,8 @@ struct Format {
 #[derive(Debug, Deserialize)]
 struct Track {
     title: Option<String>,
+    #[serde(default)]
+    position: Option<String>,
     #[serde(default, rename = "type_")]
     type_: Option<String>,
 }
@@ -352,18 +357,29 @@ impl Discogs {
             })
             .filter(|s| !s.is_empty())
             .collect();
-        // 只保留真正的曲目行（type_ = "track"），跳过 heading/index
-        let track_titles: Vec<String> = r
-            .tracklist
-            .into_iter()
-            .filter(|t| {
-                t.type_
-                    .as_deref()
-                    .map(|k| k.eq_ignore_ascii_case("track"))
-                    .unwrap_or(true)
-            })
-            .filter_map(|t| t.title.filter(|s| !s.trim().is_empty()))
-            .collect();
+        // 只保留真正的曲目行（type_ = "track"），跳过 heading/index。
+        // 标题与 position 必须**同序成对**收集：多碟的碟号只在 position 里。
+        let mut track_titles = Vec::new();
+        let mut track_positions = Vec::new();
+        for t in r.tracklist {
+            if !t
+                .type_
+                .as_deref()
+                .map(|k| k.eq_ignore_ascii_case("track"))
+                .unwrap_or(true)
+            {
+                continue;
+            }
+            let Some(title) = t.title.filter(|s| !s.trim().is_empty()) else {
+                continue;
+            };
+            track_titles.push(title);
+            track_positions.push(
+                t.position
+                    .map(|p| p.trim().to_string())
+                    .filter(|p| !p.is_empty()),
+            );
+        }
         // 优先 primary 图
         let cover_url = r
             .images
@@ -384,6 +400,7 @@ impl Discogs {
             labels,
             formats,
             track_titles,
+            track_positions,
             cover_url,
             images: rank_images(&r.images),
         })
@@ -737,6 +754,11 @@ mod tests {
                 "Here Comes the Sun".to_string()
             ],
             "heading 行不算曲目"
+        );
+        assert_eq!(
+            r.track_positions,
+            vec![Some("A1".to_string()), Some("B1".to_string())],
+            "position 与标题同序保留，heading 行不占位"
         );
         assert_eq!(
             r.cover_url.as_deref(),

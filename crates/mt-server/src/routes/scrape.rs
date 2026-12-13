@@ -2603,6 +2603,7 @@ struct TrackCtx {
     year: Option<i32>,
     title: Option<String>,
     track_no: Option<i32>,
+    disc_no: Option<i32>,
     label: Option<String>,
     catalog_no: Option<String>,
     track_total: Option<i32>,
@@ -2833,6 +2834,7 @@ fn album_proposals_from_sources(
         year,
         title,
         track_no,
+        disc_no,
         label,
         catalog_no,
         track_total,
@@ -2870,6 +2872,10 @@ fn album_proposals_from_sources(
                 AlbumAlignment::Off => {
                     if let Some(p) =
                         discogssource::track_no_proposal(di, title.as_deref(), *track_no)
+                    {
+                        props.push(p);
+                    }
+                    if let Some(p) = discogssource::disc_no_proposal(di, title.as_deref(), *disc_no)
                     {
                         props.push(p);
                     }
@@ -2982,7 +2988,7 @@ fn alignment_proposals(
 /// 从 tag 读取每首曲目的专辑上下文（8 字段用结构体避免 clippy 类型过复杂）。
 fn track_ctx(conn: &rusqlite::Connection, track_id: i64) -> TrackCtx {
     conn.query_row(
-        "SELECT album, artist, year, title, track_no, label, catalog_no, track_total FROM tag WHERE track_id = ?1",
+        "SELECT album, artist, year, title, track_no, disc_no, label, catalog_no, track_total FROM tag WHERE track_id = ?1",
         params![track_id],
         |r| {
             Ok(TrackCtx {
@@ -2991,9 +2997,10 @@ fn track_ctx(conn: &rusqlite::Connection, track_id: i64) -> TrackCtx {
                 year: r.get(2)?,
                 title: r.get(3)?,
                 track_no: r.get(4)?,
-                label: r.get(5)?,
-                catalog_no: r.get(6)?,
-                track_total: r.get(7)?,
+                disc_no: r.get(5)?,
+                label: r.get(6)?,
+                catalog_no: r.get(7)?,
+                track_total: r.get(8)?,
             })
         },
     )
@@ -4043,7 +4050,7 @@ mod tests {
         let c = rusqlite::Connection::open_in_memory().unwrap();
         c.execute_batch(
             "CREATE TABLE tag(track_id INTEGER PRIMARY KEY, album TEXT, artist TEXT,
-             year INTEGER, title TEXT, track_no INTEGER, label TEXT,
+             year INTEGER, title TEXT, track_no INTEGER, disc_no INTEGER, label TEXT,
              catalog_no TEXT, track_total INTEGER);",
         )
         .unwrap();
@@ -4593,6 +4600,11 @@ mod tests {
                     labels: vec![("华纳".into(), "cat-207".into())],
                     formats: vec!["CD".into()],
                     track_titles: vec!["曲1".into(), "曲2".into(), "曲3".into()],
+                    track_positions: vec![
+                        Some("1-01".into()),
+                        Some("1-02".into()),
+                        Some("1-03".into()),
+                    ],
                     cover_url: Some("https://img/cover.jpg".into()),
                     images: Vec::new(),
                 })
@@ -4790,6 +4802,9 @@ mod tests {
                     labels: vec![("华纳".into(), "CAT-219".into())],
                     formats: vec!["CD".into()],
                     track_titles: titles.clone(),
+                    track_positions: (1..=titles.len())
+                        .map(|i| Some(format!("1-{i:02}")))
+                        .collect(),
                     cover_url: Some("https://img/cover.jpg".into()),
                     images: Vec::new(),
                 })
@@ -8880,6 +8895,9 @@ mod tests {
                 cover_url: None,
                 track_count: Some(titles.len() as u32),
                 track_titles: titles.iter().map(|s| s.to_string()).collect(),
+                track_positions: (1..=titles.len())
+                    .map(|i| Some(format!("1-{i:02}")))
+                    .collect(),
                 images: Vec::new(),
             }),
         }

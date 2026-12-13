@@ -32,6 +32,9 @@ pub struct DiscogsInfo {
     /// 碟内曲目顺序（详情 tracklist；用来推出曲序建议）
     #[serde(default)]
     pub track_titles: Vec<String>,
+    /// 与 `track_titles` 同序的原始 position（`A1` / `1-01` / `2-03`），用于还原碟号
+    #[serde(default)]
+    pub track_positions: Vec<Option<String>>,
     /// 全部图片（primary 优先、大图优先；封面候选的第三个来源）
     #[serde(default)]
     pub images: Vec<mt_sources::DiscogsImage>,
@@ -339,6 +342,7 @@ fn apply_detail(info: &mut DiscogsInfo, rel: mt_sources::DiscogsRelease) {
     if !rel.track_titles.is_empty() {
         info.track_count = Some(rel.track_titles.len() as u32);
         info.track_titles = rel.track_titles;
+        info.track_positions = rel.track_positions;
     }
     if rel.cover_url.is_some() {
         info.cover_url = rel.cover_url;
@@ -406,6 +410,7 @@ pub fn lookup_with(
         cover_url: c.extra.get("cover_image").cloned(),
         track_count: None,
         track_titles: Vec::new(),
+        track_positions: Vec::new(),
         // 搜索接口没有图片；详情补齐
         images: Vec::new(),
     };
@@ -497,26 +502,66 @@ pub fn lookup(
     )
 }
 
+/// 把 Discogs `position` 解析成 `(碟号, 曲序号)`。
+///
+/// 常见形态：`1-01` / `2.03` / `CD1-05` / `A1` / `03`。
+/// 黑胶的 `A1` 无法可靠映射到碟号（A/B 是面，不是碟），只返回曲序号。
+pub fn split_position(position: &str) -> (Option<u32>, Option<u32>) {
+    let s = position.trim();
+    if s.is_empty() {
+        return (None, None);
+    }
+    let lower = s.to_ascii_lowercase();
+    let core = lower.strip_prefix("cd").unwrap_or(&lower);
+    for sep in ['-', '.', '/'] {
+        if let Some((a, b)) = core.split_once(sep)
+            && let (Ok(disc), Ok(track)) = (a.trim().parse::<u32>(), b.trim().parse::<u32>())
+            && disc > 0
+            && track > 0
+        {
+            return (Some(disc), Some(track));
+        }
+    }
+    let digits: String = s.chars().filter(|c| c.is_ascii_digit()).collect();
+    match digits.parse::<u32>() {
+        Ok(track) if track > 0 => (None, Some(track)),
+        _ => (None, None),
+    }
+}
+
+/// 用 Discogs `tracklist` 反推 `(碟号, 曲序号)`：标题唯一命中后，优先用 position。
+fn track_position_from_tracklist(
+    title: &str,
+    track_titles: &[String],
+    track_positions: &[Option<String>],
+) -> Option<(Option<u32>, Option<u32>)> {
+    let want = mt_core::search::normalized(title);
+    if want.is_empty() {
+        return None;
+    }
+    let hits: Vec<usize> = track_titles
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| mt_core::search::normalized(t) == want)
+        .map(|(i, _)| i)
+        .collect();
+    let [index] = hits.as_slice() else {
+        return None;
+    };
+    let (disc, track) = track_positions
+        .get(*index)
+        .and_then(|p| p.as_deref())
+        .map(split_position)
+        .unwrap_or((None, None));
+    Some((disc, track.or(Some(*index as u32 + 1))))
+}
+
 /// 用 Discogs `tracklist` 反推曲序：命中第几首（从 1 开始）。
 ///
 /// 归一化后比较（简繁/大小写/标点），只认「唯一命中」——
 /// 同一发行里两首同名时无法判断是哪一个，宁可返回 None 也不猜。
 pub fn track_no_from_tracklist(title: &str, track_titles: &[String]) -> Option<u32> {
-    let want = mt_core::search::normalized(title);
-    if want.is_empty() {
-        return None;
-    }
-    let hits: Vec<u32> = track_titles
-        .iter()
-        .enumerate()
-        .filter(|(_, t)| mt_core::search::normalized(t) == want)
-        .map(|(i, _)| i as u32 + 1)
-        .collect();
-    // 唯一命中才采纳：两首同名时无法判断是哪一个
-    match hits.as_slice() {
-        [only] => Some(*only),
-        _ => None,
-    }
+    track_position_from_tracklist(title, track_titles, &[]).and_then(|(_, track)| track)
 }
 
 /// 由 tracklist 推出的曲序建议：与当前序号相同则不产生（避免噪音）。
@@ -526,7 +571,9 @@ pub fn track_no_proposal(
     current_track_no: Option<i32>,
 ) -> Option<Proposal> {
     let title = current_title.map(str::trim).filter(|t| !t.is_empty())?;
-    let want = track_no_from_tracklist(title, &info.track_titles)?;
+    let (_, want) =
+        track_position_from_tracklist(title, &info.track_titles, &info.track_positions)?;
+    let want = want?;
     if current_track_no == Some(want as i32) {
         return None;
     }
@@ -535,6 +582,40 @@ pub fn track_no_proposal(
         field: "track_no".to_string(),
         from: current_track_no.map(|n| n.to_string()),
         to: want.to_string(),
+        source: "discogs".to_string(),
+        alternatives: Vec::new(),
+    })
+}
+
+/// 由 Discogs `position` 推出的碟号建议：与当前碟号相同则不产生。
+pub fn disc_no_proposal(
+    info: &DiscogsInfo,
+    current_title: Option<&str>,
+    current_disc_no: Option<i32>,
+) -> Option<Proposal> {
+    let title = current_title.map(str::trim).filter(|t| !t.is_empty())?;
+    // 单碟发行的 position 也常写成 `1-01`；此时 disc=1 是结构性事实，不是
+    // 需要用户确认的「碟号修正」。只有源里出现 ≥2 个碟号时才给建议。
+    let discs: std::collections::BTreeSet<u32> = info
+        .track_positions
+        .iter()
+        .filter_map(|p| p.as_deref())
+        .filter_map(|p| split_position(p).0)
+        .collect();
+    if discs.len() < 2 {
+        return None;
+    }
+    let (disc, _) =
+        track_position_from_tracklist(title, &info.track_titles, &info.track_positions)?;
+    let disc = disc?;
+    if current_disc_no == Some(disc as i32) {
+        return None;
+    }
+    Some(Proposal {
+        script_only: false,
+        field: "disc_no".to_string(),
+        from: current_disc_no.map(|n| n.to_string()),
+        to: disc.to_string(),
         source: "discogs".to_string(),
         alternatives: Vec::new(),
     })
@@ -686,6 +767,44 @@ mod tests {
         assert_eq!(track_no_from_tracklist("乐与怒", &titles), Some(1));
     }
 
+    #[test]
+    fn split_position_handles_disc_and_side() {
+        assert_eq!(split_position("1-01"), (Some(1), Some(1)));
+        assert_eq!(split_position("2.03"), (Some(2), Some(3)));
+        assert_eq!(split_position("CD2-3"), (Some(2), Some(3)));
+        assert_eq!(split_position("A1"), (None, Some(1)));
+        assert_eq!(split_position("03"), (None, Some(3)));
+        assert_eq!(split_position(""), (None, None));
+    }
+
+    #[test]
+    fn multi_disc_position_drives_track_and_disc_proposals() {
+        let info = DiscogsInfo {
+            release_id: "1".into(),
+            album: "2CD 现场".into(),
+            artist: Some("Beyond".into()),
+            year: Some(1993),
+            label: None,
+            catno: None,
+            cover_url: None,
+            track_count: Some(2),
+            track_titles: vec!["第一首".into(), "第二首".into()],
+            track_positions: vec![Some("1-01".into()), Some("2-02".into())],
+            images: Vec::new(),
+        };
+        let p = track_no_proposal(&info, Some("第二首"), None).expect("应给出曲序");
+        assert_eq!(p.field, "track_no");
+        assert_eq!(p.to, "2", "取 position 的曲序号，不是整表平铺序号");
+        let d = disc_no_proposal(&info, Some("第二首"), Some(1)).expect("应给出碟号");
+        assert_eq!(d.field, "disc_no");
+        assert_eq!(d.to, "2");
+        assert!(disc_no_proposal(&info, Some("第二首"), Some(2)).is_none());
+
+        // 单碟发行（position 全是 1-xx）不该冒出「碟号改为 1」的噪音。
+        let single = info_with_tracks(&["第一首", "第二首"]);
+        assert!(disc_no_proposal(&single, Some("第二首"), None).is_none());
+    }
+
     fn info_with_tracks(titles: &[&str]) -> DiscogsInfo {
         DiscogsInfo {
             release_id: "1".into(),
@@ -697,6 +816,9 @@ mod tests {
             cover_url: None,
             track_count: Some(titles.len() as u32),
             track_titles: titles.iter().map(|s| s.to_string()).collect(),
+            track_positions: (1..=titles.len())
+                .map(|i| Some(format!("1-{i:02}")))
+                .collect(),
             images: Vec::new(),
         }
     }
@@ -775,6 +897,7 @@ mod tests {
             cover_url: Some("https://img/cover.jpg".into()),
             track_count: Some(2),
             track_titles: vec!["冲开一切".into(), "海阔天空".into()],
+            track_positions: vec![Some("1-01".into()), Some("1-02".into())],
             images: vec![mt_sources::DiscogsImage {
                 uri: "https://img/large.jpg".into(),
                 thumb: Some("https://img/thumb.jpg".into()),
@@ -814,6 +937,7 @@ mod tests {
             cover_url: None,
             track_count: None,
             track_titles: Vec::new(),
+            track_positions: Vec::new(),
             images: Vec::new(),
         };
         let p = proposals(&info, Some("黄家驹原作精选集"), Some("Beyond"), Some(1993));
@@ -838,6 +962,7 @@ mod tests {
             cover_url: None,
             track_count: Some(13),
             track_titles: Vec::new(),
+            track_positions: Vec::new(),
             images: Vec::new(),
         }
     }
@@ -851,6 +976,9 @@ mod tests {
             labels: vec![("华纳".into(), "cat-9".into())],
             formats: vec!["CD".into()],
             track_titles: tracks.iter().map(|s| s.to_string()).collect(),
+            track_positions: (1..=tracks.len())
+                .map(|i| Some(format!("1-{i:02}")))
+                .collect(),
             cover_url: Some("https://img/cover.jpg".into()),
             images: Vec::new(),
         }

@@ -123,7 +123,7 @@ fn batch_repeated_track_id_keeps_album_sources_for_every_slot() {
         let c = rusqlite::Connection::open_in_memory().unwrap();
         c.execute_batch(
             "CREATE TABLE tag(track_id INTEGER PRIMARY KEY, album TEXT, artist TEXT,
-              year INTEGER, title TEXT, track_no INTEGER, label TEXT,
+              year INTEGER, title TEXT, track_no INTEGER, disc_no INTEGER, label TEXT,
               catalog_no TEXT, track_total INTEGER);",
         )
         .unwrap();
