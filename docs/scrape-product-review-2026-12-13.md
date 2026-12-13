@@ -258,7 +258,7 @@
 | #1022 | 后台不自动写盘 / L1 语义 | 已提交 `9c2ae39`（L1+ 自动写库，L0 只建议） |
 | #1023 | 评估未走线上 `recognize` | 部分：逐曲口径 `692a2a3`、album exact/coverage `ffbb546`、PR/主干 eval `7d9cea3`；门禁切换/holdout 扩样/独立字段 F1 待做 |
 | #1024 | SMB 读无超时/看门狗 | 待实现（长跑稳定性） |
-| #1025 | sidecar 写侧未接线 | 待实现 |
+| #1025 | sidecar 写侧未接线 | 部分：导出 API + 曲目页按钮 `70480a2`、读侧曲目级 `.mt.json`；批量入口/任务化待做 |
 | #1026 | 多碟 `disc_no` / `album_artist` | 基本完成：position `e3cd76b`、disc/album_artist `1a94b0f` `b068385`、v2 碟内曲序 `e4be460`、VA 扣分 `e7c93fd`；MB 碟号/源侧 track artist 仍受数据限制 |
 | #1027 | 写入门控 hygiene | 部分：`extra:*` 判空 `b103f26`、changes 只记实写 `5951886`、熔断态 `a79161e`；source_trust/batch_id/跳过原因待做 |
 | #1028 | 界面假状态与不一致 | 部分：预算文案 `48e7743`、源可信度 `e2a4c4c`、行状态 `cf83aa7`、源开关/重查/重试内联提示 `8f4e5d1` `6d89950`；设置页去抖待做 |
