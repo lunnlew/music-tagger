@@ -94,7 +94,7 @@ pub(crate) async fn healthz(
     let stale_secs: u64 = config::cached_i64("health.stale_secs")
         .filter(|v| *v > 0)
         .unwrap_or(300) as u64;
-    let stalled: Vec<String> = ["fp", "tags", "scrape"]
+    let mut stalled: Vec<String> = ["fp", "tags", "scrape"]
         .iter()
         .filter(|n| {
             workers
@@ -105,6 +105,11 @@ pub(crate) async fn healthz(
         })
         .map(|n| n.to_string())
         .collect();
+    let wd = crate::watchdog::stats();
+    // 超时线程长期不降 = 大量读卡在系统调用里；超过 64 视为异常（正常并发远低于）。
+    if wd.active > 64 {
+        stalled.push("watchdog".to_string());
+    }
     let ok = db_ok && db_ms < 1000 && stalled.is_empty();
     // 启动时的写盘 journal 收尾（#1003）：>0 说明上次是被硬杀的，值得看一眼
     let (journal_recovered, journal_suspicious) = super::infra::journal_recovery_stats();
@@ -117,6 +122,12 @@ pub(crate) async fn healthz(
         "db_ms": db_ms,
         "workers_age_secs": workers,
         "stalled": stalled,
+        // 看门狗线程：active 长时间不降 = 超时后仍挂在系统调用里的读在累积。
+        "watchdog": {
+            "active": wd.active,
+            "timed_out": wd.timed_out,
+            "last_timeout_age_secs": wd.last_timeout_age_secs,
+        },
         "shutting_down": shutting_down(),
         "journal_recovered": journal_recovered,
         "journal_suspicious": journal_suspicious,

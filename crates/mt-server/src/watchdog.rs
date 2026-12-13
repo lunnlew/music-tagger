@@ -5,6 +5,7 @@
 //! 直到内核返回。调用方据此把这一首标成瞬态失败并继续下一首，避免整批 worker 停摆。
 
 use std::fmt;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -14,6 +15,35 @@ pub const TAG_READ_TIMEOUT_SECS: u64 = 30;
 pub const FP_TIMEOUT_SECS: u64 = 120;
 /// 指纹头尾采样读的超时（秒）。
 pub const CONTENT_FP_TIMEOUT_SECS: u64 = 30;
+
+/// 仍在运行的看门狗线程数（含已超时、但还没从系统调用返回的）。
+static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+/// 累计超时次数。
+static TIMED_OUT: AtomicU64 = AtomicU64::new(0);
+/// 最近一次超时的 unix 秒（0 = 从未）。
+static LAST_TIMEOUT: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WatchdogStats {
+    pub active: usize,
+    pub timed_out: u64,
+    /// 最近一次超时距今多少秒；从未超时为 None。
+    pub last_timeout_age_secs: Option<u64>,
+}
+
+/// 进程级看门狗统计（`/healthz?deep=1` 用）。
+pub fn stats() -> WatchdogStats {
+    let last = LAST_TIMEOUT.load(Ordering::Relaxed);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    WatchdogStats {
+        active: ACTIVE.load(Ordering::Relaxed),
+        timed_out: TIMED_OUT.load(Ordering::Relaxed),
+        last_timeout_age_secs: (last > 0).then(|| now.saturating_sub(last)),
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TimeoutError {
@@ -43,15 +73,28 @@ where
     F: FnOnce() -> T + Send + 'static,
 {
     let (tx, rx) = mpsc::channel();
-    std::thread::Builder::new()
+    ACTIVE.fetch_add(1, Ordering::Relaxed);
+    let spawned = std::thread::Builder::new()
         .name("mt-read-watchdog".to_string())
         .spawn(move || {
             let _ = tx.send(work());
-        })
-        .map_err(|_| TimeoutError::Panicked)?;
+            ACTIVE.fetch_sub(1, Ordering::Relaxed);
+        });
+    if spawned.is_err() {
+        ACTIVE.fetch_sub(1, Ordering::Relaxed);
+        return Err(TimeoutError::Panicked);
+    }
     match rx.recv_timeout(Duration::from_secs(secs)) {
         Ok(v) => Ok(v),
-        Err(mpsc::RecvTimeoutError::Timeout) => Err(TimeoutError::TimedOut(secs)),
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            TIMED_OUT.fetch_add(1, Ordering::Relaxed);
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            LAST_TIMEOUT.store(now, Ordering::Relaxed);
+            Err(TimeoutError::TimedOut(secs))
+        }
         Err(mpsc::RecvTimeoutError::Disconnected) => Err(TimeoutError::Panicked),
     }
 }
@@ -83,5 +126,19 @@ mod tests {
     fn timeout_error_mentions_timeout_for_transient_detection() {
         let s = TimeoutError::TimedOut(30).to_string();
         assert!(s.contains("timeout"), "瞬态判定靠这个标记：{s}");
+    }
+
+    #[test]
+    fn timeout_increments_process_counter() {
+        let before = stats().timed_out;
+        let _ = run_with_timeout(1, || {
+            std::thread::sleep(Duration::from_millis(1200));
+        });
+        let after = stats();
+        assert!(after.timed_out > before, "超时计数应增长：{after:?}");
+        assert!(
+            after.last_timeout_age_secs.is_some(),
+            "最近超时时间应可读：{after:?}"
+        );
     }
 }
