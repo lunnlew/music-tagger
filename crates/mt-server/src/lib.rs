@@ -739,7 +739,7 @@ pub async fn run_server_with_hooks(
             // 从 1.2s 涨到 14.6s，总吞吐不升反降），慢网上 16 线程更糟。
             let cap: usize = config::cached_i64("fp.threads")
                 .filter(|n| *n > 0)
-                .unwrap_or(32) as usize;
+                .unwrap_or(8) as usize;
             let threads: usize = gov
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1098,7 +1098,7 @@ pub async fn run_server_with_hooks(
             // （iogov::limit，与指纹 worker 共用一个账本——两者抢同一条出口带宽）。
             let cap: usize = config::cached_i64("tags.threads")
                 .filter(|n| *n > 0)
-                .unwrap_or(32) as usize;
+                .unwrap_or(12) as usize;
             // 补标签每首的网络搬运量（读头 1MB + 尾 64KB），用于自适应并发的账本
             const HEAD_TAIL_BYTES: u64 = (1024 * 1024 + 64 * 1024) as u64;
             let gov = std::sync::Arc::new(std::sync::Mutex::new(crate::iogov::IoGovernor::new(8)));
