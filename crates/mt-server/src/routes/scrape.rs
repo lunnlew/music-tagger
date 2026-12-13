@@ -2858,6 +2858,7 @@ fn album_proposals_from_sources(
             a,
             title.as_deref(),
             *track_no,
+            *disc_no,
             artist.as_deref(),
             Some(album),
         ),
@@ -2914,6 +2915,7 @@ fn alignment_proposals(
     aligned: &album_shadow::Alignment,
     current_title: Option<&str>,
     current_track_no: Option<i32>,
+    current_disc_no: Option<i32>,
     current_artist: Option<&str>,
     current_album: Option<&str>,
 ) -> Vec<musicbrainz::Proposal> {
@@ -2939,6 +2941,18 @@ fn alignment_proposals(
             field: "track_no".to_string(),
             from: current_track_no.map(|n| n.to_string()),
             to: aligned.source_track_no.to_string(),
+            source: "discogs".to_string(),
+            alternatives: Vec::new(),
+        });
+    }
+    if let Some(want) = aligned.source_disc_no
+        && i32::try_from(want).ok() != current_disc_no
+    {
+        out.push(musicbrainz::Proposal {
+            script_only: false,
+            field: "disc_no".to_string(),
+            from: current_disc_no.map(|n| n.to_string()),
+            to: want.to_string(),
             source: "discogs".to_string(),
             alternatives: Vec::new(),
         });
@@ -9568,11 +9582,12 @@ mod tests {
     fn alignment_proposals_only_when_values_differ() {
         let shifted = album_shadow::Alignment {
             source_track_no: 3,
+            source_disc_no: None,
             source_title: "曲1".into(),
             source_artist: None,
             source_album: None,
         };
-        let props = alignment_proposals(&shifted, Some("Track01"), Some(1), None, None);
+        let props = alignment_proposals(&shifted, Some("Track01"), Some(1), None, None, None);
         let title = props
             .iter()
             .find(|p| p.field == "title")
@@ -9596,13 +9611,39 @@ mod tests {
 
         let same = album_shadow::Alignment {
             source_track_no: 1,
+            source_disc_no: None,
             source_title: "曲1".into(),
             source_artist: None,
             source_album: None,
         };
         assert!(
-            alignment_proposals(&same, Some("曲1"), Some(1), None, None).is_empty(),
+            alignment_proposals(&same, Some("曲1"), Some(1), None, None, None).is_empty(),
             "值与本地相同时不产生建议"
+        );
+    }
+
+    /// 多碟：对齐结论里的源碟号也要翻译成 `disc_no` 建议（变了才给）。
+    #[test]
+    fn alignment_proposals_emit_disc_no_only_when_it_differs() {
+        let aligned = album_shadow::Alignment {
+            source_track_no: 1,
+            source_disc_no: Some(2),
+            source_title: "曲1".into(),
+            source_artist: None,
+            source_album: None,
+        };
+        let props = alignment_proposals(&aligned, Some("曲1"), Some(1), Some(1), None, None);
+        let disc = props
+            .iter()
+            .find(|p| p.field == "disc_no")
+            .unwrap_or_else(|| panic!("碟号变了必须给建议：{props:?}"));
+        assert_eq!(disc.to, "2");
+        assert_eq!(disc.from.as_deref(), Some("1"));
+        assert!(
+            alignment_proposals(&aligned, Some("曲1"), Some(1), Some(2), None, None)
+                .iter()
+                .all(|p| p.field != "disc_no"),
+            "碟号相同时不产生建议"
         );
     }
 
@@ -9613,6 +9654,7 @@ mod tests {
     fn alignment_proposals_give_artist_and_album_only_when_values_differ() {
         let aligned = album_shadow::Alignment {
             source_track_no: 1,
+            source_disc_no: None,
             source_title: "曲1".into(),
             source_artist: Some("周杰伦".into()),
             source_album: Some("叶惠美".into()),
@@ -9621,6 +9663,7 @@ mod tests {
             &aligned,
             Some("曲1"),
             Some(1),
+            None,
             Some("本地歌手"),
             Some("未分类"),
         );
@@ -9642,6 +9685,7 @@ mod tests {
             &aligned,
             Some("曲1"),
             Some(1),
+            None,
             Some("周杰伦"),
             Some("叶惠美"),
         );
@@ -9656,11 +9700,19 @@ mod tests {
     fn alignment_proposals_keep_local_album_when_it_is_usable() {
         let aligned = album_shadow::Alignment {
             source_track_no: 1,
+            source_disc_no: None,
             source_title: "曲1".into(),
             source_artist: None,
             source_album: Some("十二新作".into()),
         };
-        let props = alignment_proposals(&aligned, Some("曲1"), Some(1), None, Some("魔天伦演唱会"));
+        let props = alignment_proposals(
+            &aligned,
+            Some("曲1"),
+            Some(1),
+            None,
+            None,
+            Some("魔天伦演唱会"),
+        );
         assert!(
             props.iter().all(|p| p.field != "album"),
             "本地专辑名可用时不得按对齐改专辑名：{props:?}"
@@ -9674,12 +9726,19 @@ mod tests {
     fn alignment_proposals_do_not_lose_artist_info() {
         let aligned = album_shadow::Alignment {
             source_track_no: 1,
+            source_disc_no: None,
             source_title: "曲1".into(),
             source_artist: Some("周杰伦".into()),
             source_album: None,
         };
-        let props =
-            alignment_proposals(&aligned, Some("曲1"), Some(1), Some("周杰伦 袁咏琳"), None);
+        let props = alignment_proposals(
+            &aligned,
+            Some("曲1"),
+            Some(1),
+            None,
+            Some("周杰伦 袁咏琳"),
+            None,
+        );
         assert!(
             props.iter().all(|p| p.field != "artist"),
             "信息变少不得作为建议：{props:?}"

@@ -353,8 +353,10 @@ pub fn compare(
 /// 一首本地曲目的对齐结论（`v2` 档，见 [`align_conclusions`]）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Alignment {
-    /// 源曲目表里的位置（1 起）
+    /// 源曲目表里的位置（1 起；有 position 时是碟内曲序）
     pub source_track_no: u32,
+    /// 源碟号（Discogs position；没有就是 None）
+    pub source_disc_no: Option<u32>,
     /// 源曲目表里那一首的曲名
     pub source_title: String,
     /// 源曲目表里**那一行**的艺术家（#812）
@@ -405,13 +407,15 @@ pub fn align_conclusions(entries: &[Entry]) -> Conclusions {
             let Some(source_track) = source_tracks.get(j) else {
                 continue;
             };
-            let Ok(source_track_no) = u32::try_from(j + 1) else {
-                continue;
-            };
+            let source_track_no = source_track
+                .track_no
+                .or_else(|| u32::try_from(j + 1).ok())
+                .unwrap_or(0);
             out.pairs.insert(
                 entry.track_id,
                 Alignment {
                     source_track_no,
+                    source_disc_no: source_track.disc_no,
                     source_title: source_track.title.clone(),
                     // #812：艺术家 / 专辑名取**同一行**的源字段（不另起一次查询）。
                     source_artist: source_track.artist.clone(),
@@ -803,6 +807,7 @@ mod tests {
             map.pairs.get(&1),
             Some(&Alignment {
                 source_track_no: 3,
+                source_disc_no: None,
                 source_title: "曲1".into(),
                 source_artist: None,
                 source_album: None,
@@ -829,14 +834,14 @@ mod tests {
                     title: "曲2".into(),
                     artist: Some("发行甲".into()),
                     album: Some("专辑甲".into()),
-                    track_no: Some(2),
+                    track_no: None,
                     disc_no: None,
                 },
                 SourceTrack {
                     title: "曲1".into(),
                     artist: Some("发行乙".into()),
                     album: Some("专辑乙".into()),
-                    track_no: Some(1),
+                    track_no: None,
                     disc_no: None,
                 },
             ],
