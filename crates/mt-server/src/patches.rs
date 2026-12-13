@@ -582,6 +582,7 @@ pub fn decision_json(
     origin: Option<&str>,
     conflicted_fields: &[String],
     written_fields: &std::collections::HashSet<mt_core::Field>,
+    skipped_reasons: &[mt_api::SkippedFieldDto],
 ) -> serde_json::Value {
     let requested_level = match &req.source {
         mt_api::ConfirmSourceDto::Policy { level } => Some(*level),
@@ -671,6 +672,11 @@ pub fn decision_json(
         "origin": origin,
         "fields": fields,
         "changes": changes,
+        // 被门控跳过的字段与原因（#1027）：与 changes 互补，事后能看出「为什么没写」。
+        "skipped_reasons": skipped_reasons
+            .iter()
+            .map(|s| serde_json::json!({"field": s.field, "reason": s.reason}))
+            .collect::<Vec<_>>(),
         "sampled": false,
         "at": std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1567,6 +1573,7 @@ pub(crate) fn accept_proposal_with_conflicts(
         origin_owned.as_deref(),
         conflicted_fields,
         &kept_fields,
+        &skipped,
     );
     let _ = conn.execute(
         "UPDATE tag_version SET decision_json=?1 WHERE id=?2",
@@ -2072,6 +2079,7 @@ pub fn write_tags_to_file(
                 origin,
                 &[],
                 &std::collections::HashSet::new(),
+                &[],
             );
 
             // —— 落库：**一个事务**（I6 / #1002）——
@@ -3770,6 +3778,15 @@ mod write_guard_tests {
         let changes = d["changes"].as_array().expect("changes 应是数组");
         assert_eq!(changes.len(), 1, "被跳过的 title 不得进 changes：{d}");
         assert_eq!(changes[0]["field"], "album");
+        let skipped = d["skipped_reasons"]
+            .as_array()
+            .expect("skipped_reasons 应是数组");
+        assert!(
+            skipped
+                .iter()
+                .any(|s| s["field"] == "title" && s["reason"] == "policy:L1_fill_only"),
+            "被跳过的字段与原因要进审计：{d}"
+        );
     }
 
     /// 最后一版写入的决策快照（决策审计用例共用）。
