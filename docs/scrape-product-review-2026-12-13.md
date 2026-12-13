@@ -259,7 +259,7 @@
 | #1023 | 评估未走线上 `recognize` | 部分：逐曲口径 `692a2a3`、album exact/coverage `ffbb546`、PR/主干 eval `7d9cea3`；门禁切换/holdout 扩样/独立字段 F1 待做 |
 | #1024 | SMB 读无超时/看门狗 | 待实现（长跑稳定性） |
 | #1025 | sidecar 写侧未接线 | 待实现 |
-| #1026 | 多碟 `disc_no` / `album_artist` | 基本完成：Discogs position `e3cd76b`、`TrackMeta.disc_no/album_artist` `1a94b0f` `b068385`、v2 碟内曲序 `e4be460`；MB 碟号/VA 完整语义待做 |
+| #1026 | 多碟 `disc_no` / `album_artist` | 基本完成：position `e3cd76b`、disc/album_artist `1a94b0f` `b068385`、v2 碟内曲序 `e4be460`、VA 扣分 `e7c93fd`；MB 碟号/源侧 track artist 仍受数据限制 |
 | #1027 | 写入门控 hygiene | 部分：`extra:*` 判空 `b103f26`、changes 只记实写 `5951886`、熔断态 `a79161e`；source_trust/batch_id/跳过原因待做 |
 | #1028 | 界面假状态与不一致 | 部分：预算文案 `48e7743`、源可信度 `e2a4c4c`、行状态 `cf83aa7`、源开关/重查/重试内联提示 `8f4e5d1` `6d89950`；设置页去抖待做 |
 | #1029 | 字段覆盖与歌词范围 | `needs-decision` |
