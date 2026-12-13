@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { t } from "../../i18n";
 import { TERM_SUGGESTION_REVIEW } from "../../i18n/terms";
 import { ApiError, scrapeApi, tracksApi } from "../../api/client";
 import { useReadOnly } from "./useReadOnly";
 import { riskText } from "../review/riskText";
 import { reasonLabel } from "../review/reasonLabel";
+import { acceptSucceeded } from "../review/acceptTargets";
+import { mergeProposalPages, nextQueueOffset } from "./queuePaging";
 import { FIELD_LABEL } from "./fieldLabels";
 
 /**
@@ -18,20 +20,28 @@ export function QueueBar() {
   const [msg, setMsg] = useState<string | null>(null);
 
   // 队列原来一次拉 200 条就没了：第 201 条起既不能接受也不能忽略，
-  // 而侧栏显示的是真实待确认数。现在按页加载，显示「已加载 N / 总数」。
-  const [limit, setLimit] = useState(100);
-  const q = useQuery({
-    queryKey: ["scrape-proposals", "queue", limit],
-    queryFn: () => scrapeApi.proposals({ limit }),
+  // 而侧栏显示的是真实待确认数。现在按 offset 分页，显示「已加载 N / 总数」（#1020）。
+  const PAGE = 100;
+  const q = useInfiniteQuery({
+    queryKey: ["scrape-proposals", "queue"],
+    queryFn: ({ pageParam }) => scrapeApi.proposals({ limit: PAGE, offset: pageParam }),
+    initialPageParam: 0,
+    getNextPageParam: (last) => nextQueueOffset(last),
     retry: 0,
   });
-  const items = useMemo(() => q.data?.items ?? [], [q.data]);
-  const total = q.data?.total ?? items.length;
+  const pages = q.data?.pages ?? [];
+  const items = useMemo(() => mergeProposalPages(pages), [pages]);
+  const total = pages[0]?.total ?? items.length;
   const cur = items[idx] ?? null;
   const readOnly = useReadOnly();
   // 默认不改简繁用字：MusicBrainz 多为繁体，整库照改会把简体标签全变成繁体
   const realChanges = (cur?.proposals ?? []).filter((p) => !p.script_only);
   const scriptOnlyCount = (cur?.proposals.length ?? 0) - realChanges.length;
+
+  // 翻页/接受后列表会变短；索引越界时回到最后一条，避免队列条空着。
+  useEffect(() => {
+    if (idx >= items.length) setIdx(Math.max(0, items.length - 1));
+  }, [idx, items.length]);
 
   // 整队交后台：不把上万条 ID 塞进请求体，服务端按 status 自己挑
   const acceptAllInBackground = async () => {
@@ -61,19 +71,31 @@ export function QueueBar() {
   const accept = async () => {
     if (!cur) return;
     // 先写入，成功才标记已处理：写入失败却 dismiss，会让建议静默消失
+    let res: Awaited<ReturnType<typeof tracksApi.patch>> | null = null;
     try {
-      await tracksApi.patch({
-        track_id: cur.track_id,
-        changes: realChanges.map((p) => ({ field: p.field, from: p.from, to: p.to })),
-        source: { kind: "User" },
-        request_id: `queue-${cur.track_id}-${Date.now()}`,
-        // 手动写入：不走分级自动化，置信度不适用
-        confidence: null,
-        // 写入来源（#498 验收 3）：历史页显示「从哪个动作来的」，不是一律「手动编辑」
-        origin: "review",
-      });
+      res =
+        realChanges.length > 0
+          ? await tracksApi.patch({
+              track_id: cur.track_id,
+              changes: realChanges.map((p) => ({ field: p.field, from: p.from, to: p.to })),
+              source: { kind: "User" },
+              request_id: `queue-${cur.track_id}-${Date.now()}`,
+              // 手动写入：不走分级自动化，置信度不适用
+              confidence: null,
+              // 写入来源（#498 验收 3）：历史页显示「从哪个动作来的」，不是一律「手动编辑」
+              origin: "review",
+            })
+          : null;
     } catch (e) {
       setMsg(e instanceof ApiError ? `写入失败：HTTP ${e.status}（建议已保留）` : "写入失败：后端不可达（建议已保留）");
+      return;
+    }
+    // #1018：被字段锁/引擎锁拦下时后端返回 outcome=skipped，不能继续标记已接受。
+    if (!acceptSucceeded(res)) {
+      const why = (res?.skipped ?? [])
+        .map((s) => `${s.field}: ${reasonLabel(s.reason, t)}`)
+        .join("；");
+      setMsg(why ? `${t("写入被拦下，建议已保留")}：${why}` : t("写入被拦下，建议已保留"));
       return;
     }
     try {
@@ -126,6 +148,14 @@ export function QueueBar() {
     return () => window.removeEventListener("keydown", onKey);
   });
 
+  if (q.isPending) {
+    return (
+      <div className="queue-bar">
+        <span className="queue-empty">{t("加载中…")}</span>
+      </div>
+    );
+  }
+
   if (items.length === 0) {
     return (
       <div className="queue-bar">
@@ -141,10 +171,19 @@ export function QueueBar() {
           {t(TERM_SUGGESTION_REVIEW)} {idx + 1} / {items.length}
         </b>
         {total > items.length && (
-          <button className="btn btn-ghost" onClick={() => setLimit((n) => n + 100)}>
-            {t("加载更多")}（{total - items.length}）
+          <button
+            className="btn btn-ghost"
+            disabled={q.isFetchingNextPage}
+            onClick={() => void q.fetchNextPage()}
+          >
+            {q.isFetchingNextPage
+              ? t("加载中…")
+              : `${t("加载更多")}（${total - items.length}）`}
           </button>
         )}
+        <span className="queue-sub">
+          {t("已加载 {n} / {m}", { n: items.length, m: total })}
+        </span>
         <span className="queue-hint">↑↓ 切换 · ⏎ 接受并前进 · I 忽略</span>
         <span className="spacer" />
         {cur.priority && (

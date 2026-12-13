@@ -19,6 +19,8 @@ const REASON_KEY: Record<string, string> = {
   "policy:overwrite_not_allowed": "当前级别不允许覆盖已有值",
   // #823 / #461 残余 1：这一维有两个来源说法不同，必须先裁决再谈覆盖。
   "policy:conflict_pending": "这一项有其它来源的不同值，先裁决再覆盖",
+  // 识别层判「不确定」：top1 与 top2 分差不足，自动/批量接受一律转人工。
+  "policy:ambiguous": "有两个接近的候选，需人工确认",
   "policy:L1": "被分级拦下",
   "policy:L2": "被分级拦下",
   "policy:L3": "被分级拦下",

@@ -17,7 +17,7 @@ import { groupHeadline } from "./groupHeadline";
 import { groupProposals } from "./groupProposals";
 import { reasonLabel } from "./reasonLabel";
 import { riskText } from "./riskText";
-import { selectAcceptable, canAcceptInline, selectHighConfidence, planReviewKey, runReviewPlan, conflictFields, conflictingAlternatives, canRestore, resolutionLabel, restoreRejectKey, applyRestored, signalSummary } from "./acceptTargets";
+import { selectAcceptable, canAcceptInline, selectHighConfidence, planReviewKey, runReviewPlan, conflictFields, conflictingAlternatives, canRestore, resolutionLabel, restoreRejectKey, applyRestored, signalSummary, acceptSucceeded } from "./acceptTargets";
 import type { ReviewKeyPlan } from "./acceptTargets";
 import { ConflictAlternatives } from "./ConflictAlternatives";
 import { ReviewWhy } from "./ReviewWhy";
@@ -264,20 +264,31 @@ export function ReviewPage() {
   };
 
   /** 接受一条建议：只写数据库（ADR-0001），成功才标记建议已接受 —— 失败不能让建议消失 */
-  const acceptOne = async (p: ScrapeProposalItem) => {
-    if (realChanges(p).length > 0) {
-      await tracksApi.patch({
-        track_id: p.track_id,
-        changes: realChanges(p).map((x) => ({ field: x.field, from: x.from, to: x.to })),
-        source: { kind: "User" },
-        request_id: `review-${p.track_id}-${Date.now()}`,
-        // 手动接受：不走分级自动化，置信度不适用
-        confidence: null,
-        // 写入来源（#498 验收 3）：历史页显示「从哪个动作来的」，不是一律「手动编辑」
-        origin: "review",
-      });
+  const acceptOne = async (p: ScrapeProposalItem): Promise<boolean> => {
+    const res =
+      realChanges(p).length > 0
+        ? await tracksApi.patch({
+            track_id: p.track_id,
+            changes: realChanges(p).map((x) => ({ field: x.field, from: x.from, to: x.to })),
+            source: { kind: "User" },
+            request_id: `review-${p.track_id}-${Date.now()}`,
+            // 手动接受：不走分级自动化，置信度不适用
+            confidence: null,
+            // 写入来源（#498 验收 3）：历史页显示「从哪个动作来的」，不是一律「手动编辑」
+            origin: "review",
+          })
+        : null;
+    // #1018：字段锁/引擎锁把这次写入拦下时，后端返回 outcome=skipped。
+    // 继续 mark-accepted 会让建议从队列消失、实际一个字节没写。
+    if (!acceptSucceeded(res)) {
+      const why = (res?.skipped ?? [])
+        .map((s) => `${s.field}: ${reasonLabel(s.reason, t)}`)
+        .join("；");
+      setMsg(why ? `${t("写入被拦下，建议已保留")}：${why}` : t("写入被拦下，建议已保留"));
+      return false;
     }
     await scrapeApi.markAccepted(p.track_id);
+    return true;
   };
 
   /** 跳过一条建议：这条结论用户不要 → dismissed，不改任何标签 */
@@ -337,7 +348,8 @@ export function ReviewPage() {
 
   const accept = async (p: ScrapeProposalItem) => {
     try {
-      await acceptOne(p);
+      const applied = await acceptOne(p);
+      if (!applied) return; // 写入被门控拦下：提示已由 acceptOne 给出，不标已接受
       markHandled(p, "done");
       setMsg(t("已接受，尚未写入文件"));
       refresh();
@@ -366,9 +378,13 @@ export function ReviewPage() {
     let fail = 0;
     for (const p of target) {
       try {
-        await acceptOne(p);
-        markHandled(p, "done");
-        ok += 1;
+        const applied = await acceptOne(p);
+        if (applied) {
+          markHandled(p, "done");
+          ok += 1;
+        } else {
+          fail += 1; // 被写入门控拦下：建议保留，不计入已接受
+        }
       } catch {
         fail += 1; // 单条失败不中断整批
       }

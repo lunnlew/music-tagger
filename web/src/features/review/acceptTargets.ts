@@ -22,6 +22,19 @@ export function selectAcceptable(
 }
 
 /**
+ * 写入结果是否真的落库。
+ *
+ * `skipped` 表示字段锁/引擎锁/分级把这次写入拦下了——**不能**继续
+ * `mark-accepted`，否则建议会从队列消失，而一个字节都没写。
+ * `null` 表示这次没有发写入请求（没有实质字段改动），按成功处理。
+ */
+export function acceptSucceeded(
+  result: { outcome?: string | null } | null | undefined,
+): boolean {
+  return result == null || result.outcome !== "skipped";
+}
+
+/**
  * 行内单条「接受」按钮是否可用。**不再按 flags.readOnly 门闩**（ADR-0003）：
  * 只读挂载只拦「改音频文件」的写入，而接受建议只写数据库（ADR-0001），
  * 所以只读挂载下「接受」照样可用——放开的是按钮，后端那条路同步放行（#574）。
