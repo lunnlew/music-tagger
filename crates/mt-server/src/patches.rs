@@ -581,6 +581,7 @@ pub fn decision_json(
     fields: usize,
     origin: Option<&str>,
     conflicted_fields: &[String],
+    written_fields: &std::collections::HashSet<mt_core::Field>,
 ) -> serde_json::Value {
     let requested_level = match &req.source {
         mt_api::ConfirmSourceDto::Policy { level } => Some(*level),
@@ -602,6 +603,9 @@ pub fn decision_json(
     let changes: Vec<serde_json::Value> = req
         .changes
         .iter()
+        // 只记**真正写入**的字段：被分级/锁/字段闸门跳过的字段留在 skipped 里，
+        // 不能再出现在 changes 里，否则审计自相矛盾（#1027）。
+        .filter(|c| parse_field(&c.field).is_some_and(|field| written_fields.contains(&field)))
         .map(|c| {
             serde_json::json!({
                 "field": c.field,
@@ -1527,6 +1531,7 @@ pub(crate) fn accept_proposal_with_conflicts(
         patch.changes.len(),
         origin_owned.as_deref(),
         conflicted_fields,
+        &kept_fields,
     );
     let _ = conn.execute(
         "UPDATE tag_version SET decision_json=?1 WHERE id=?2",
@@ -2024,7 +2029,15 @@ pub fn write_tags_to_file(
             let effective_level = effective_automation_level(conn, &source, track_id);
             // 写入来源：`write_tags_to_file` 的调用方给的值（write-file / revert:…）
             // 已经带在参数上；请求里不再重复一份，避免两处口径。
-            let decision = decision_json(conn, &audit_req, effective_level, fields, origin, &[]);
+            let decision = decision_json(
+                conn,
+                &audit_req,
+                effective_level,
+                fields,
+                origin,
+                &[],
+                &std::collections::HashSet::new(),
+            );
 
             // —— 落库：**一个事务**（I6 / #1002）——
             // 文件已经被原子替换，不可能再回滚；这一步若拆成多条独立提交，
@@ -3657,6 +3670,70 @@ mod write_guard_tests {
             (d["margin"].as_f64().unwrap_or(-1.0) - 0.37).abs() < 1e-9,
             "决策快照应记录 margin：{d}"
         );
+    }
+
+    /// 决策快照的 `changes` 只记真正写入的字段：被 L1 跳过的覆盖不能出现，
+    /// 否则审计里会出现「changes 说有、实际没写」的自相矛盾（#1027）。
+    #[test]
+    fn decision_changes_only_contain_written_fields() {
+        let e = env("decision-changes-written");
+        // 先造一个已有标题，让下面的覆盖被 L1 拦下。
+        accept_for_test(
+            &e.conn,
+            &e.dir.join("data"),
+            None,
+            &PatchRequest {
+                track_id: 1,
+                changes: vec![mt_api::FieldChangeDto {
+                    field: "title".into(),
+                    from: None,
+                    to: Some("旧标题".into()),
+                }],
+                source: ConfirmSourceDto::User,
+                request_id: Some("seed-title".into()),
+                confidence: None,
+                margin: None,
+                origin: None,
+            },
+        )
+        .unwrap();
+        let r = accept_for_test(
+            &e.conn,
+            &e.dir.join("data"),
+            None,
+            &PatchRequest {
+                track_id: 1,
+                changes: vec![
+                    mt_api::FieldChangeDto {
+                        field: "title".into(),
+                        from: Some("旧标题".into()),
+                        to: Some("新标题".into()),
+                    },
+                    mt_api::FieldChangeDto {
+                        field: "album".into(),
+                        from: None,
+                        to: Some("专辑".into()),
+                    },
+                ],
+                source: ConfirmSourceDto::Policy { level: 1 },
+                request_id: Some("decision-changes-1".into()),
+                confidence: Some(0.99),
+                margin: Some(0.50),
+                origin: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(r.outcome, "written", "album 补空应写入：{:?}", r.skipped);
+        assert!(
+            r.skipped.iter().any(|s| s.field == "title"),
+            "L1 应跳过 title 覆盖：{:?}",
+            r.skipped
+        );
+        let d = last_decision(&e.conn);
+        assert_eq!(d["fields"], 1, "只写了一个字段：{d}");
+        let changes = d["changes"].as_array().expect("changes 应是数组");
+        assert_eq!(changes.len(), 1, "被跳过的 title 不得进 changes：{d}");
+        assert_eq!(changes[0]["field"], "album");
     }
 
     /// 最后一版写入的决策快照（决策审计用例共用）。
