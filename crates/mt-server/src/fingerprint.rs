@@ -189,21 +189,11 @@ fn track_path(
             |r| r.get(0),
         )
         .ok()?;
-    let base: String = conn
-        .query_row(
-            "SELECT l.base_dir FROM library l JOIN track t ON t.library_id = l.id WHERE t.id = ?1",
-            params![track_id],
-            |r| r.get(0),
-        )
-        .unwrap_or_else(|_| {
-            music_dir
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_default()
-        });
-    if base.is_empty() {
-        return Some((rel.clone(), PathBuf::from(rel)));
-    }
-    Some((rel.clone(), Path::new(&base).join(rel)))
+    // 必须与标签/写盘用同一套路径解析：library_root 优先，其次 --music。
+    // 以前这里读 library.base_dir，多根库/盘符重映射时 fp 会去读旧 UNC 路径。
+    let path = crate::patches::resolve_path(conn, track_id, music_dir)
+        .unwrap_or_else(|| PathBuf::from(&rel));
+    Some((rel, path))
 }
 
 /// 调标准实现 `fpcalc`（Chromaprint）算声学指纹。
