@@ -42,16 +42,16 @@ fn encode(s: &str) -> String {
     out
 }
 
-/// 按艺术家 / 曲名 / 专辑 / 时长查 LRCLIB，返回有歌词正文的候选。
-pub fn search(
+/// 拼 LRCLIB 搜索 URL；曲名为空返回 None。
+pub fn build_url(
     artist: Option<&str>,
     title: &str,
     album: Option<&str>,
     duration: Option<f64>,
-) -> Result<Vec<LyricsCandidateDto>, String> {
+) -> Option<String> {
     let title = title.trim();
     if title.is_empty() {
-        return Ok(Vec::new());
+        return None;
     }
     let mut url = format!("{API}?track_name={}", encode(title));
     if let Some(a) = artist.map(str::trim).filter(|a| !a.is_empty()) {
@@ -65,14 +65,24 @@ pub fn search(
     if let Some(d) = duration.filter(|d| *d > 0.0) {
         url.push_str(&format!("&duration={}", d.round() as i64));
     }
-    let resp = ureq::get(&url)
+    Some(url)
+}
+
+/// 取原始 JSON 正文（缓存层用；超时 10s）。
+pub fn fetch(url: &str) -> Result<String, String> {
+    let resp = ureq::get(url)
         .set("User-Agent", UA)
         .timeout(Duration::from_secs(10))
         .call()
         .map_err(|e| format!("LRCLIB 请求失败：{e}"))?;
-    let rows: Vec<Raw> = resp
-        .into_json()
-        .map_err(|e| format!("LRCLIB 响应解析失败：{e}"))?;
+    resp.into_string()
+        .map_err(|e| format!("LRCLIB 响应读取失败：{e}"))
+}
+
+/// 解析 LRCLIB JSON，只保留有歌词正文的候选（最多 5 条）。
+pub fn parse(body: &str) -> Result<Vec<LyricsCandidateDto>, String> {
+    let rows: Vec<Raw> =
+        serde_json::from_str(body).map_err(|e| format!("LRCLIB 响应解析失败：{e}"))?;
     let mut out = Vec::new();
     for r in rows {
         let synced = r
@@ -111,5 +121,18 @@ mod tests {
     fn encode_handles_cjk_and_spaces() {
         assert_eq!(encode("晴天"), "%E6%99%B4%E5%A4%A9");
         assert_eq!(encode("Jay Chou"), "Jay%20Chou");
+    }
+
+    #[test]
+    fn parse_keeps_only_candidates_with_lyrics() {
+        let body = r#"[
+          {"id":1,"trackName":"晴天","artistName":"周杰伦","albumName":"叶惠美","duration":269,
+           "instrumental":false,"syncedLyrics":"[00:01]故事","plainLyrics":"故事"},
+          {"id":2,"trackName":"无歌词","artistName":"x","duration":1,"instrumental":true,
+           "syncedLyrics":null,"plainLyrics":null}
+        ]"#;
+        let got = parse(body).unwrap();
+        assert_eq!(got.len(), 1, "没有歌词正文的候选应丢弃：{got:?}");
+        assert_eq!(got[0].synced_lyrics.as_deref(), Some("[00:01]故事"));
     }
 }

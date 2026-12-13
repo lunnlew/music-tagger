@@ -36,25 +36,74 @@ fn ctx(conn: &rusqlite::Connection, track_id: i64) -> Option<LyricCtx> {
     .ok()
 }
 
+const CACHE_TTL_SECS: i64 = 7 * 24 * 3600;
+
 /// GET /api/tracks/{id}/lyrics/search
 pub(crate) async fn api_lyrics_search(State(st): State<AppState>, Path(id): Path<i64>) -> Response {
-    let conn = match st.db.lock() {
-        Ok(c) => c,
-        Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+    let (c, cached) = {
+        let conn = match st.db.lock() {
+            Ok(c) => c,
+            Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, 1, e.to_string()),
+        };
+        let Some(c) = ctx(&conn, id) else {
+            return api_err(StatusCode::NOT_FOUND, 1, "曲目不存在");
+        };
+        let url = crate::lyricsource::build_url(
+            c.artist.as_deref(),
+            &c.title,
+            c.album.as_deref(),
+            c.duration,
+        );
+        let cached = url.as_deref().and_then(|u| {
+            conn.query_row(
+                "SELECT body, fetched_at FROM http_cache WHERE url=?1",
+                params![u],
+                |r| {
+                    let body: Vec<u8> = r.get(0)?;
+                    let at: i64 = r.get(1)?;
+                    Ok((body, at))
+                },
+            )
+            .ok()
+        });
+        (c, cached)
     };
-    let Some(c) = ctx(&conn, id) else {
-        return api_err(StatusCode::NOT_FOUND, 1, "曲目不存在");
-    };
-    drop(conn);
-    match crate::lyricsource::search(
+    let Some(url) = crate::lyricsource::build_url(
         c.artist.as_deref(),
         &c.title,
         c.album.as_deref(),
         c.duration,
-    ) {
-        Ok(items) => Json(mt_api::LyricsSearchDto { items }).into_response(),
-        Err(e) => api_err(StatusCode::BAD_GATEWAY, 1, e),
+    ) else {
+        return Json(mt_api::LyricsSearchDto { items: Vec::new() }).into_response();
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    if let Some((body, at)) = cached
+        && now.saturating_sub(at) < CACHE_TTL_SECS
+        && let Ok(text) = String::from_utf8(body)
+        && let Ok(items) = crate::lyricsource::parse(&text)
+    {
+        return Json(mt_api::LyricsSearchDto { items }).into_response();
     }
+
+    let body = match crate::lyricsource::fetch(&url) {
+        Ok(b) => b,
+        Err(e) => return api_err(StatusCode::BAD_GATEWAY, 1, e),
+    };
+    let items = match crate::lyricsource::parse(&body) {
+        Ok(v) => v,
+        Err(e) => return api_err(StatusCode::BAD_GATEWAY, 1, e),
+    };
+    if let Ok(conn) = st.db.lock() {
+        let _ = conn.execute(
+            "INSERT INTO http_cache (url, body, etag, fetched_at) VALUES (?1, ?2, NULL, ?3)
+             ON CONFLICT(url) DO UPDATE SET body=excluded.body, fetched_at=excluded.fetched_at",
+            params![url, body.as_bytes(), now],
+        );
+    }
+    Json(mt_api::LyricsSearchDto { items }).into_response()
 }
 
 /// POST /api/tracks/{id}/lyrics/apply
