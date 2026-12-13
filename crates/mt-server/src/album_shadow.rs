@@ -163,8 +163,8 @@ fn first_source_tracks(items: &[&Entry]) -> Vec<SourceTrack> {
 /// 源曲目表只有标题（Discogs 详情不给时长）：时长留 0 = 未知，
 /// `align` 对未知时长不做硬约束（`align.rs` 的 dur_ok 分支），只按标题/轨号打分。
 ///
-/// 远端艺术家留空、专辑沿用**本地**专辑名：#812 只是把源字段**带出来**交给
-/// 调用方，不改对齐的打分口径（改了就会动既有的配对结果，那是另一件事）。
+/// 远端 track artist 留空、专辑沿用**本地**专辑名，但源发行艺术家放进
+/// `album_artist`：单碟发行可参与艺术家维度，VA 发行则触发 VA 对单人的扣分。
 fn remote_metas(album: &str, source_tracks: &[SourceTrack]) -> Vec<TrackMeta> {
     source_tracks
         .iter()
@@ -177,7 +177,7 @@ fn remote_metas(album: &str, source_tracks: &[SourceTrack]) -> Vec<TrackMeta> {
             track_no: track.track_no.or_else(|| u32::try_from(i + 1).ok()),
             year: None,
             source_trust: 0.9,
-            album_artist: None,
+            album_artist: track.artist.clone(),
             disc_no: track.disc_no,
         })
         .collect()
@@ -465,6 +465,7 @@ mod tests {
     fn remote_metas_carry_disc_and_source_track_no() {
         let source = vec![SourceTrack {
             title: "第二碟第一首".into(),
+            artist: Some("Various Artists".into()),
             track_no: Some(1),
             disc_no: Some(2),
             ..Default::default()
@@ -472,6 +473,11 @@ mod tests {
         let metas = remote_metas("2CD", &source);
         assert_eq!(metas[0].track_no, Some(1));
         assert_eq!(metas[0].disc_no, Some(2), "源碟号必须进打分口径");
+        assert_eq!(
+            metas[0].album_artist.as_deref(),
+            Some("Various Artists"),
+            "源发行艺术家要进 album_artist，VA 才能参与消歧"
+        );
     }
 
     /// 源顺序与本地轨号一致 ⇒ 零分歧（四首正常专辑）。

@@ -88,27 +88,51 @@ impl Default for ScoreBreakdown {
 
 /// 艺术家维度的取值：优先 track artist，缺失时回退 album_artist。
 fn artist_text(m: &TrackMeta) -> Option<&str> {
-    m.artist
+    track_artist_text(m).or_else(|| album_artist_text(m))
+}
+
+fn track_artist_text(m: &TrackMeta) -> Option<&str> {
+    m.artist.as_deref().map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn album_artist_text(m: &TrackMeta) -> Option<&str> {
+    m.album_artist
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .or_else(|| {
-            m.album_artist
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        })
+}
+
+/// 艺术家维度 + 是否「有可比信息」。
+///
+/// - 两侧专辑艺术家一侧是 VA、另一侧不是 ⇒ 明确扣分（0.2），并算作已知；
+/// - 两侧都是 VA ⇒ 比较 track artist；两边都没有 track artist 时未知；
+/// - 其它情况沿用 track artist（缺失回退 album_artist）的集合相似度。
+fn artist_dimension(a: &TrackMeta, b: &TrackMeta) -> (f32, bool) {
+    let va_a = album_artist_text(a).map(crate::disambiguate::is_variety_artist);
+    let va_b = album_artist_text(b).map(crate::disambiguate::is_variety_artist);
+    match (va_a, va_b) {
+        (Some(true), Some(true)) => match (track_artist_text(a), track_artist_text(b)) {
+            (Some(x), Some(y)) => (artist_set_similarity(x, y), true),
+            _ => (0.5, false),
+        },
+        (Some(true), Some(false)) | (Some(false), Some(true)) => (0.2, true),
+        _ => match (artist_text(a), artist_text(b)) {
+            (Some(x), Some(y))
+                if crate::disambiguate::is_variety_artist(x)
+                    || crate::disambiguate::is_variety_artist(y) =>
+            {
+                (0.5, false)
+            }
+            (Some(x), Some(y)) => (artist_set_similarity(x, y), true),
+            _ => (0.5, false),
+        },
+    }
 }
 
 /// 两侧都有值的维度。**只有这些维度参与归一化总分**；源可信度恒有值。
 pub(crate) fn known_dimensions(local: &TrackMeta, cand: &TrackMeta) -> [bool; 7] {
     let has_text = |v: &Option<String>| v.as_deref().is_some_and(|s| !s.trim().is_empty());
-    let local_artist = artist_text(local).unwrap_or("");
-    let cand_artist = artist_text(cand).unwrap_or("");
-    let artist_known = !local_artist.is_empty()
-        && !cand_artist.is_empty()
-        && !crate::disambiguate::is_variety_artist(local_artist)
-        && !crate::disambiguate::is_variety_artist(cand_artist);
+    let (_, artist_known) = artist_dimension(local, cand);
     [
         has_text(&local.title) && has_text(&cand.title),
         artist_known,
@@ -337,10 +361,7 @@ fn opt_sim(a: &Option<String>, b: &Option<String>) -> f32 {
 
 /// 艺术家维度用集合比较：feat./合作歌手不丢，VA 不按单人比。
 fn opt_artist_sim(a: &TrackMeta, b: &TrackMeta) -> f32 {
-    match (artist_text(a), artist_text(b)) {
-        (Some(x), Some(y)) => artist_set_similarity(x, y),
-        _ => 0.5,
-    }
+    artist_dimension(a, b).0
 }
 
 /// 单对曲目的打分。
@@ -451,13 +472,23 @@ mod tests {
         assert_eq!(s.artist, 1.0);
 
         let mut va = a.clone();
+        va.artist = None;
         va.album_artist = Some("群星".into());
         let mut cand_va = b.clone();
-        cand_va.artist = Some("群星".into());
+        cand_va.artist = None;
+        cand_va.album_artist = Some("群星".into());
         assert!(
             !score(&va, &cand_va, &Weights::default()).known[1],
-            "VA 仍是未知维"
+            "两侧都是 VA 且没有 track artist ⇒ 未知维"
         );
+
+        // 一侧 VA、另一侧单人 ⇒ 明确扣分，而不是中性放过。
+        let mut single = b.clone();
+        single.artist = None;
+        single.album_artist = Some("周杰伦".into());
+        let s = score(&va, &single, &Weights::default());
+        assert!(s.known[1], "VA 对单人是已知的「不像」");
+        assert_eq!(s.artist, 0.2);
     }
 
     #[test]
