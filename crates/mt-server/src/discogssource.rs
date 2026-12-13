@@ -581,6 +581,7 @@ fn track_position_from_tracklist(
 ///
 /// 归一化后比较（简繁/大小写/标点），只认「唯一命中」——
 /// 同一发行里两首同名时无法判断是哪一个，宁可返回 None 也不猜。
+#[cfg(test)]
 pub fn track_no_from_tracklist(title: &str, track_titles: &[String]) -> Option<u32> {
     track_position_from_tracklist(title, track_titles, &[]).and_then(|(_, track)| track)
 }
