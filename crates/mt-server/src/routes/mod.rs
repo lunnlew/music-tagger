@@ -19,6 +19,7 @@ pub(crate) mod infra;
 pub(crate) mod jobs;
 pub(crate) mod library;
 pub(crate) mod locks;
+pub(crate) mod lyrics;
 pub(crate) mod misc;
 pub(crate) mod nametag;
 pub(crate) mod ops;
@@ -42,6 +43,14 @@ pub(crate) fn build(state: AppState) -> Router {
         // 全库写入时间线（#875）：历史页没有 ?track= 时的默认视图。
         .route("/api/versions", get(history::api_versions_timeline))
         .route("/api/tracks/{id}/ops", get(api_track_ops))
+        .route(
+            "/api/tracks/{id}/lyrics/search",
+            get(lyrics::api_lyrics_search),
+        )
+        .route(
+            "/api/tracks/{id}/lyrics/apply",
+            post(lyrics::api_lyrics_apply),
+        )
         .route("/api/sidecar/export", post(sidecar::api_sidecar_export))
         .route("/api/batch/actions", get(api_batch_actions))
         .route("/api/batch/preview", post(api_batch_preview))

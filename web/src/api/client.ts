@@ -54,7 +54,7 @@ export class ApiError extends Error {
   }
 }
 
-import type { JobDto, PatchRequest, TrackPage, WriteResultDto } from "./types.gen";
+import type { JobDto, LyricsSearchDto, PatchRequest, TrackPage, WriteResultDto } from "./types.gen";
 
 export interface TrackTagsDto {
   title: string | null;
@@ -1608,6 +1608,18 @@ export const sidecarApi = {
       method: "POST",
       body: JSON.stringify({ track_ids }),
     }),
+};
+
+export const lyricsApi = {
+  /** 在线歌词候选（LRCLIB）。 */
+  search: (trackId: number) =>
+    api<LyricsSearchDto>(`/api/tracks/${trackId}/lyrics/search`),
+  /** 把选中的歌词写进库（不写音频文件，仍走 ConfirmedPatch/版本链）。 */
+  apply: (trackId: number, lyrics: string, source = "lrclib") =>
+    api<{ ok: boolean; outcome: string; version_id: number | null; fields: number }>(
+      `/api/tracks/${trackId}/lyrics/apply`,
+      { method: "POST", body: JSON.stringify({ lyrics, source }) },
+    ),
 };
 
 /** 曲库计数（`/api/libraries/:id/counts`）：侧栏、底栏、筛选徽标的唯一来源。 */export interface LibraryCountsDto {

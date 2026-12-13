@@ -116,6 +116,28 @@ reason: string, };
 
 export type TrackMetaDto = { title: string | null, artist: string | null, album: string | null, duration_sec: number, track_no: number | null, year: number | null, source_trust: number, };
 
+export type LyricsCandidateDto = { id: bigint, track_name: string, artist_name: string, album_name: string | null, duration: number | null, instrumental: boolean, 
+/**
+ * 带时间轴的歌词（LRC）；没有就是 None。
+ */
+synced_lyrics: string | null, 
+/**
+ * 纯文本歌词；没有就是 None。
+ */
+plain_lyrics: string | null, };
+
+export type LyricsSearchDto = { items: Array<LyricsCandidateDto>, };
+
+export type LyricsApplyReq = { 
+/**
+ * 用户选中的歌词正文（优先带时间轴）。空串会被拒绝。
+ */
+lyrics: string, 
+/**
+ * 来源标记，默认 `lrclib`。
+ */
+source: string | null, };
+
 export type ScoreItemDto = { label: string, value: number, };
 
 export type FieldEvidenceDto = { field: string, agree: number, conflict: number, };

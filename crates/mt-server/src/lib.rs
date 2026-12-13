@@ -23,6 +23,7 @@ mod jobs;
 mod libraries;
 mod library_rules;
 mod locks;
+mod lyricsource;
 mod matcher;
 mod musicbrainz;
 mod nfosource;

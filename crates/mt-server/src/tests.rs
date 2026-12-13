@@ -3862,6 +3862,40 @@ async fn sidecar_export_writes_files_and_read_only_blocks() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// #1029：歌词写库走 ConfirmedPatch；不写音频文件。
+#[tokio::test]
+async fn lyrics_apply_writes_database_not_files() {
+    let dir = std::env::current_dir()
+        .unwrap()
+        .join("target/tmp-test/mt-lyrics-apply");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let st = state(&dir, Auth::new(Some("t".into()), None, false));
+    seed_track_with_title(&st, 1, "晴天");
+    let app = crate::routes::build(st.clone());
+    let res = post_json(
+        app,
+        "/api/tracks/1/lyrics/apply",
+        r#"{"lyrics":"[00:01.00]故事的小黄花\n","source":"lrclib"}"#,
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK, "写歌词应成功");
+    let body: serde_json::Value = serde_json::from_str(&body_json(res).await).unwrap();
+    assert_eq!(body["outcome"], "written");
+    let lyrics: Option<String> = st
+        .db
+        .lock()
+        .unwrap()
+        .query_row("SELECT lyrics FROM tag WHERE track_id=1", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        lyrics.as_deref(),
+        Some("[00:01.00]故事的小黄花"),
+        "actual={lyrics:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// #574 / ADR-0003：接受建议只写库，只读挂载下**不得** 403。
 ///
 /// 这是「接受建议族」的代表：库里改了、文件没动——只读挂载唯一做不到的

@@ -3,13 +3,13 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AppShell } from "../../components/AppShell";
 import { ErrorState } from "../../components/ui";
-import { confirmDialog, runConfirmedAction, runWriteFile } from "../../components/Dialog";
+import { confirmDialog, formDialog, runConfirmedAction, runWriteFile } from "../../components/Dialog";
 import { confirmLeave, installBeforeUnload, setDirty } from "../../guard";
 import { t, useLang } from "../../i18n";
 import { formatFromPath } from "../../lib/audioFormat";
 import { FIELD_LABEL } from "../library/fieldLabels";
 import { formatBytes } from "../library/duplicates";
-import { ApiError, coverApi, fileWriteApi, locksApi, scrapeApi, sidecarApi, tracksApi, waitJob, type TrackTagsDto } from "../../api/client";
+import { ApiError, coverApi, fileWriteApi, locksApi, lyricsApi, scrapeApi, sidecarApi, tracksApi, waitJob, type TrackTagsDto } from "../../api/client";
 import { recognizedAtText } from "./recognizedAt";
 import { changeLock, invalidateLockQueries } from "./lockChange";
 import { selectHighConfidenceFields } from "../review/acceptTargets";
@@ -446,6 +446,58 @@ export function TrackPage() {
         e instanceof ApiError
           ? t("导出 sidecar 失败：HTTP {s}", { s: e.status }, lang)
           : t("导出 sidecar 失败：后端不可达", lang),
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const searchLyrics = async () => {
+    if (!live) return;
+    setBusy(true);
+    try {
+      const r = await lyricsApi.search(raw);
+      if (r.items.length === 0) {
+        setMsg(t("没有找到歌词候选", lang));
+        return;
+      }
+      const options = r.items.map((c, i) => ({
+        value: String(i),
+        label:
+          `${c.track_name || t("（无标题）", lang)} — ${c.artist_name || "?"}` +
+          (c.synced_lyrics ? t(" · 带时间轴", lang) : ""),
+      }));
+      const pick = await formDialog({
+        title: t("选择歌词候选", lang),
+        body: t("来自 LRCLIB；选中后先写库，不会改音频文件。", lang),
+        fields: [
+          {
+            name: "idx",
+            label: t("候选", lang),
+            type: "select",
+            options,
+            defaultValue: "0",
+            required: true,
+          },
+        ],
+        okText: t("使用这份歌词", lang),
+      });
+      if (!pick) return;
+      const c = r.items[Number(pick.idx)];
+      const lyrics = c?.synced_lyrics ?? c?.plain_lyrics ?? "";
+      if (!lyrics) {
+        setMsg(t("没有找到歌词候选", lang));
+        return;
+      }
+      const out = await lyricsApi.apply(raw, lyrics);
+      setMsg(t("已写入歌词（{s}），尚未写文件", { s: out.outcome }, lang));
+      await q.refetch();
+      void qc.invalidateQueries({ queryKey: ["tracks"] });
+    } catch (e) {
+      setMsg(
+        e instanceof ApiError
+          ? t("歌词搜索失败：HTTP {s}", { s: e.status }, lang)
+          : t("歌词搜索失败：后端不可达", lang),
       );
     } finally {
       setBusy(false);
@@ -1191,6 +1243,9 @@ export function TrackPage() {
               </button>
               <button className="btn" data-testid="track-export-sidecar" onClick={() => void exportSidecar()} disabled={busy}>
                 {t("导出 sidecar", lang)}
+              </button>
+              <button className="btn" data-testid="track-lyrics-search" onClick={() => void searchLyrics()} disabled={busy}>
+                {t("搜索歌词", lang)}
               </button>
               <p className="tp-note">
                 {t("接受只写数据库；点「写入文件」才会改动音频文件。写文件前会先留快照，可回退。", lang)}

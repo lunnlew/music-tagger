@@ -124,6 +124,35 @@ pub struct PatchRequest {
     pub batch_id: Option<String>,
 }
 
+/// 在线歌词候选（LRCLIB；#1029）。
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct LyricsCandidateDto {
+    pub id: i64,
+    pub track_name: String,
+    pub artist_name: String,
+    pub album_name: Option<String>,
+    pub duration: Option<f64>,
+    pub instrumental: bool,
+    /// 带时间轴的歌词（LRC）；没有就是 None。
+    pub synced_lyrics: Option<String>,
+    /// 纯文本歌词；没有就是 None。
+    pub plain_lyrics: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct LyricsSearchDto {
+    pub items: Vec<LyricsCandidateDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct LyricsApplyReq {
+    /// 用户选中的歌词正文（优先带时间轴）。空串会被拒绝。
+    pub lyrics: String,
+    /// 来源标记，默认 `lrclib`。
+    #[serde(default)]
+    pub source: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct WriteResultDto {
     pub track_id: i32,
@@ -281,6 +310,9 @@ mod tests {
             ("WriteResultDto", WriteResultDto::decl()),
             ("SkippedFieldDto", SkippedFieldDto::decl()),
             ("TrackMetaDto", TrackMetaDto::decl()),
+            ("LyricsCandidateDto", LyricsCandidateDto::decl()),
+            ("LyricsSearchDto", LyricsSearchDto::decl()),
+            ("LyricsApplyReq", LyricsApplyReq::decl()),
             ("ScoreItemDto", ScoreItemDto::decl()),
             ("FieldEvidenceDto", FieldEvidenceDto::decl()),
             ("ScoreDimensionDto", ScoreDimensionDto::decl()),
