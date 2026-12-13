@@ -64,6 +64,8 @@ fn arb_meta() -> impl Strategy<Value = TrackMeta> {
                 track_no,
                 year,
                 source_trust,
+                album_artist: None,
+                disc_no: None,
             },
         )
 }
