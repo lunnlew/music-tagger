@@ -665,6 +665,8 @@ impl SplitStats {
 /// 是两套尺度，混在一个 precision 里会互相掩盖。
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
 pub struct TrackStats {
+    /// 夹具里的本地曲目总数（coverage 分母）。
+    pub total_tracks: usize,
     /// 参与统计的本地曲目数（有可对齐候选的）。
     pub tracks: usize,
     /// 逐曲判 auto（`best` 有值且不 ambiguous）的条数。
@@ -673,6 +675,8 @@ pub struct TrackStats {
     pub auto_correct: usize,
     pub auto_precision: Option<f64>,
     pub auto_precision_wilson_lower_95: Option<f64>,
+    /// 有可对齐候选的曲目 / 全部本地曲目。
+    pub coverage: Option<f64>,
 }
 
 impl TrackStats {
@@ -680,6 +684,8 @@ impl TrackStats {
         self.auto_precision = (self.auto > 0).then(|| self.auto_correct as f64 / self.auto as f64);
         self.auto_precision_wilson_lower_95 =
             wilson_lower_95(self.auto_correct as u64, self.auto as u64);
+        self.coverage =
+            (self.total_tracks > 0).then(|| self.tracks as f64 / self.total_tracks as f64);
     }
 }
 
@@ -832,6 +838,7 @@ fn replay_album_track(album: &CandidateAlbum, w: &Weights, stats: &mut TrackStat
         .map(FixtureCandidate::to_release)
         .collect();
     let expected = album.expected.release_id.as_deref().map(str::trim);
+    stats.total_tracks += local.len();
     for (index, local_meta) in local.iter().enumerate() {
         let mut metas: Vec<TrackMeta> = Vec::new();
         let mut ids: Vec<&str> = Vec::new();
@@ -1197,6 +1204,11 @@ mod tests {
             rep.track_engine.train
         );
         assert!(rep.track_engine.train.auto_precision.is_some());
+        assert!(
+            rep.track_engine.train.coverage.is_some(),
+            "逐曲 coverage 应有定义：{:?}",
+            rep.track_engine.train.coverage
+        );
         assert!(
             rep.train_stats.album_exact.is_some(),
             "album exact 应有定义：{:?}",

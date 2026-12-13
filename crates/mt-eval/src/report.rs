@@ -161,19 +161,20 @@ fn render_track_engine(out: &mut String, rep: &ReplayReport) {
     writeln!(out).expect("写 String 不会失败");
     writeln!(
         out,
-        "| split | 曲目数 | auto 条数 | auto 正确 | auto precision | Wilson 95% 下界 |"
+        "| split | 曲目数 | auto 条数 | auto 正确 | auto precision | Wilson 95% 下界 | coverage |"
     )
     .expect("写 String 不会失败");
-    writeln!(out, "|---|---|---|---|---|---|").expect("写 String 不会失败");
+    writeln!(out, "|---|---|---|---|---|---|---|").expect("写 String 不会失败");
     for (label, stats) in [("train", &engine.train), ("holdout", &engine.holdout)] {
         writeln!(
             out,
-            "| {label} | {} | {} | {} | {} | {} |",
+            "| {label} | {} | {} | {} | {} | {} | {} |",
             stats.tracks,
             stats.auto,
             stats.auto_correct,
             fmt_ratio(stats.auto_precision),
             fmt_ratio(stats.auto_precision_wilson_lower_95),
+            fmt_ratio(stats.coverage),
         )
         .expect("写 String 不会失败");
     }
