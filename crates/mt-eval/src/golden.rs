@@ -122,6 +122,7 @@ pub fn to_local_meta(album: &GoldenAlbum) -> Vec<TrackMeta> {
             track_no: Some(i as u32 + 1),
             year: album.year,
             source_trust: 0.0,
+            disc_no: None,
         })
         .collect()
 }

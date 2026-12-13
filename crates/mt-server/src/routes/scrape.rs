@@ -2356,10 +2356,21 @@ fn album_shadow_entry(
     let source_tracks: Vec<album_shadow::SourceTrack> = dg
         .track_titles
         .iter()
-        .map(|title| album_shadow::SourceTrack {
-            title: title.clone(),
-            artist: dg.artist.clone(),
-            album: Some(dg.album.clone()),
+        .enumerate()
+        .map(|(i, title)| {
+            let (disc_no, track_no) = dg
+                .track_positions
+                .get(i)
+                .and_then(|p| p.as_deref())
+                .map(discogssource::split_position)
+                .unwrap_or((None, None));
+            album_shadow::SourceTrack {
+                title: title.clone(),
+                artist: dg.artist.clone(),
+                album: Some(dg.album.clone()),
+                track_no: track_no.or_else(|| u32::try_from(i + 1).ok()),
+                disc_no,
+            }
         })
         .collect();
     let (album, album_artist): (String, String) = conn
@@ -3155,6 +3166,7 @@ fn acoustid_hit(
             track_no: None,
             year: hit.year,
             source_trust: 1.0,
+            disc_no: None,
         },
         fingerprint_miss: false,
     })
@@ -5022,6 +5034,7 @@ mod tests {
             track_no: Some(3),
             year: Some(2003),
             source_trust: 1.0,
+            disc_no: None,
         }
     }
 
@@ -5044,6 +5057,7 @@ mod tests {
                 track_no: Some(3),
                 year: Some(2003),
                 source_trust: 1.0,
+                disc_no: None,
             },
             fingerprint_miss,
         }
@@ -9063,6 +9077,7 @@ mod tests {
                         track_no: Some(u32::try_from(*id).unwrap_or(1)),
                         year: Some(2003),
                         source_trust: 1.0,
+                        disc_no: None,
                     },
                 },
                 // 源顺序反过来 ⇒ 两首都算「会变」。
@@ -9071,11 +9086,15 @@ mod tests {
                         title: "曲2".to_string(),
                         artist: None,
                         album: None,
+                        track_no: Some(2),
+                        disc_no: None,
                     },
                     album_shadow::SourceTrack {
                         title: "曲1".to_string(),
                         artist: None,
                         album: None,
+                        track_no: Some(1),
+                        disc_no: None,
                     },
                 ],
             })

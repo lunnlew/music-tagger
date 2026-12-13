@@ -169,6 +169,7 @@ mod tests {
             track_no: Some(no),
             year: Some(2003),
             source_trust: 0.9,
+            disc_no: None,
         }
     }
 

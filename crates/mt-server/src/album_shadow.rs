@@ -47,6 +47,10 @@ pub struct SourceTrack {
     pub artist: Option<String>,
     /// 源曲目表里这一首的专辑名
     pub album: Option<String>,
+    /// 源曲目表里这一首的曲序号（缺省时调用方按顺序填）
+    pub track_no: Option<u32>,
+    /// 源曲目表里这一首的碟号（Discogs position；没有就是 None）
+    pub disc_no: Option<u32>,
 }
 
 /// 影子比对的一条输入：一组曲目里的一首。
@@ -170,9 +174,10 @@ fn remote_metas(album: &str, source_tracks: &[SourceTrack]) -> Vec<TrackMeta> {
             artist: None,
             album: Some(album.to_string()),
             duration_sec: 0,
-            track_no: u32::try_from(i + 1).ok(),
+            track_no: track.track_no.or_else(|| u32::try_from(i + 1).ok()),
             year: None,
             source_trust: 0.9,
+            disc_no: track.disc_no,
         })
         .collect()
 }
@@ -432,6 +437,7 @@ mod tests {
                 track_no: Some(no),
                 year: Some(2003),
                 source_trust: 1.0,
+                disc_no: None,
             },
         }
     }
@@ -443,8 +449,23 @@ mod tests {
                 title: s.to_string(),
                 artist: None,
                 album: None,
+                track_no: None,
+                disc_no: None,
             })
             .collect()
+    }
+
+    #[test]
+    fn remote_metas_carry_disc_and_source_track_no() {
+        let source = vec![SourceTrack {
+            title: "第二碟第一首".into(),
+            track_no: Some(1),
+            disc_no: Some(2),
+            ..Default::default()
+        }];
+        let metas = remote_metas("2CD", &source);
+        assert_eq!(metas[0].track_no, Some(1));
+        assert_eq!(metas[0].disc_no, Some(2), "源碟号必须进打分口径");
     }
 
     /// 源顺序与本地轨号一致 ⇒ 零分歧（四首正常专辑）。
@@ -806,11 +827,15 @@ mod tests {
                     title: "曲2".into(),
                     artist: Some("发行甲".into()),
                     album: Some("专辑甲".into()),
+                    track_no: Some(2),
+                    disc_no: None,
                 },
                 SourceTrack {
                     title: "曲1".into(),
                     artist: Some("发行乙".into()),
                     album: Some("专辑乙".into()),
+                    track_no: Some(1),
+                    disc_no: None,
                 },
             ],
         };
@@ -917,6 +942,8 @@ mod tests {
                         title: s.clone(),
                         artist: Some(artist.clone()),
                         album: Some(album.clone()),
+                        track_no: None,
+                        disc_no: None,
                     })
                     .collect();
                 for (t, title) in titles.iter().enumerate() {

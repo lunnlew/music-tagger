@@ -248,6 +248,7 @@ fn maybe_fallback_with_busy(
             track_no: None,
             year: cand.year,
             source_trust: 1.0,
+            disc_no: None,
         },
         fingerprint_miss: false,
     })

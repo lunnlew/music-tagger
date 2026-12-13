@@ -14,6 +14,9 @@ pub struct TrackMeta {
     pub album: Option<String>,
     pub duration_sec: u32,
     pub track_no: Option<u32>,
+    /// 碟号（多碟）：两侧都知道且不同时，曲序相似度直接降权（#1026）。
+    #[serde(default)]
+    pub disc_no: Option<u32>,
     pub year: Option<i32>,
     /// 源可信度 0..=1（本地 sidecar 为 1.0）
     pub source_trust: f32,
@@ -273,7 +276,14 @@ fn duration_sim(a: u32, b: u32) -> f32 {
     (1.0 - d / 30.0).clamp(0.0, 1.0)
 }
 
-fn track_sim(a: Option<u32>, b: Option<u32>) -> f32 {
+fn track_sim(a: Option<u32>, a_disc: Option<u32>, b: Option<u32>, b_disc: Option<u32>) -> f32 {
+    // 两侧都有碟号且不同：CD1#1 不是 CD2#1。碟号未知时退回旧口径（只看曲序号），
+    // 不知道不等于不匹配。
+    if let (Some(da), Some(db)) = (a_disc, b_disc)
+        && da != db
+    {
+        return 0.1;
+    }
     match (a, b) {
         (Some(x), Some(y)) if x == y => 1.0,
         (Some(x), Some(y)) if x.abs_diff(y) <= 1 => 0.6,
@@ -331,7 +341,7 @@ pub fn score(local: &TrackMeta, cand: &TrackMeta, w: &Weights) -> ScoreBreakdown
         artist: opt_artist_sim(&local.artist, &cand.artist),
         album: opt_sim(&local.album, &cand.album),
         duration: duration_sim(local.duration_sec, cand.duration_sec),
-        track: track_sim(local.track_no, cand.track_no),
+        track: track_sim(local.track_no, local.disc_no, cand.track_no, cand.disc_no),
         // 非有限按本函数文档的契约处理：NaN 穿透、±∞ 夹取后由上游 decide（#412）
         trust: cand.source_trust.clamp(0.0, 1.0),
         year: year_sim(local.year, cand.year),
@@ -376,6 +386,7 @@ mod tests {
             track_no: Some(3),
             year: Some(2003),
             source_trust: 0.0,
+            disc_no: None,
         }
     }
 
@@ -386,6 +397,29 @@ mod tests {
         let b = score(&local(), &cand, &Weights::default());
         assert!(b.total > 0.95, "total={}", b.total);
         assert_eq!(b.title, 1.0);
+    }
+
+    #[test]
+    fn disc_number_disambiguates_same_track_number() {
+        let mut a = local();
+        a.track_no = Some(1);
+        a.disc_no = Some(1);
+        let mut b = local();
+        b.track_no = Some(1);
+        b.disc_no = Some(2);
+        assert_eq!(
+            score(&a, &b, &Weights::default()).track,
+            0.1,
+            "CD1#1 与 CD2#1 不能等价"
+        );
+        b.disc_no = Some(1);
+        assert_eq!(score(&a, &b, &Weights::default()).track, 1.0);
+        b.disc_no = None;
+        assert_eq!(
+            score(&a, &b, &Weights::default()).track,
+            1.0,
+            "碟号未知时退回只看曲序号"
+        );
     }
 
     #[test]
@@ -553,6 +587,7 @@ mod tests {
             track_no: None,
             year: None,
             source_trust: 1.0,
+            disc_no: None,
         };
         let cand = TrackMeta {
             title: Some("晴天".into()),
@@ -562,6 +597,7 @@ mod tests {
             track_no: Some(3),
             year: Some(2003),
             source_trust: 0.9,
+            disc_no: None,
         };
         let w = Weights::default();
         let (total, b) = crate::recognize::score_pair(&local, &cand, &w);

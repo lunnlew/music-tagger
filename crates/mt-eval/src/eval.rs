@@ -35,6 +35,7 @@ fn cand_tracks_of(album: &GoldenAlbum, source_trust: f32) -> Vec<TrackMeta> {
             track_no: Some(i as u32 + 1),
             year: album.year,
             source_trust,
+            disc_no: None,
         })
         .collect()
 }

@@ -108,6 +108,7 @@ impl FixtureCandidate {
                 track_no: t.track_no,
                 year: t.year.or(self.year),
                 source_trust: t.source_trust.unwrap_or(self.source_trust),
+                disc_no: None,
             })
             .collect();
         ReleaseCandidate {
@@ -163,6 +164,7 @@ impl CandidateAlbum {
                 track_no: t.track_no,
                 year: t.year.or(self.year),
                 source_trust: 0.0,
+                disc_no: None,
             })
             .collect()
     }

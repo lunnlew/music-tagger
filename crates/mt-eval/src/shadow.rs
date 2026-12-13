@@ -297,6 +297,7 @@ fn candidate_pool(cands: &[ReleaseCandidate]) -> Vec<PoolEntry> {
                     track_no: None,
                     year: cand.year,
                     source_trust: cand.source_trust,
+                    disc_no: None,
                 },
                 release_id: cand.release_id.clone(),
                 index_in_release: 0,

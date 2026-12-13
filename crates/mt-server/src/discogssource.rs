@@ -523,8 +523,12 @@ pub fn split_position(position: &str) -> (Option<u32>, Option<u32>) {
         }
     }
     let digits: String = s.chars().filter(|c| c.is_ascii_digit()).collect();
+    // 黑胶的 `A1` / `B2` 是「面 + 曲序」，不是碟号；按整表顺序更安全。
+    if s.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) {
+        return (None, None);
+    }
     match digits.parse::<u32>() {
-        Ok(track) if track > 0 => (None, Some(track)),
+        Ok(track) if track > 0 && track <= 999 => (None, Some(track)),
         _ => (None, None),
     }
 }
@@ -772,7 +776,11 @@ mod tests {
         assert_eq!(split_position("1-01"), (Some(1), Some(1)));
         assert_eq!(split_position("2.03"), (Some(2), Some(3)));
         assert_eq!(split_position("CD2-3"), (Some(2), Some(3)));
-        assert_eq!(split_position("A1"), (None, Some(1)));
+        assert_eq!(
+            split_position("A1"),
+            (None, None),
+            "黑胶面号不当作碟号/曲序"
+        );
         assert_eq!(split_position("03"), (None, Some(3)));
         assert_eq!(split_position(""), (None, None));
     }
