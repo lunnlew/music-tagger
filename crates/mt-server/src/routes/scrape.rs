@@ -2619,6 +2619,7 @@ struct TrackCtx {
     label: Option<String>,
     catalog_no: Option<String>,
     track_total: Option<i32>,
+    genre: Option<String>,
 }
 
 /// 多源合并（#98）：按字段收集所有来源的候选。
@@ -2850,6 +2851,7 @@ fn album_proposals_from_sources(
         label,
         catalog_no,
         track_total,
+        genre,
     } = ctx;
     let Some(album) = album.as_deref().filter(|a| !a.trim().is_empty()) else {
         return Vec::new();
@@ -2879,6 +2881,25 @@ fn album_proposals_from_sources(
                 catalog_no.as_deref(),
                 *track_total,
             ));
+            // 流派只在本地为空时补：Discogs 的 genre/styles 粒度粗，覆盖用户已填的
+            // 风格是在毁信息（与「专辑名可用时不改」同一取向，issue #1029）。
+            let genre_empty = genre
+                .as_deref()
+                .map(str::trim)
+                .map(str::is_empty)
+                .unwrap_or(true);
+            if genre_empty
+                && let Some(g) = di.genres.iter().map(|g| g.trim()).find(|g| !g.is_empty())
+            {
+                props.push(musicbrainz::Proposal {
+                    script_only: false,
+                    field: "genre".to_string(),
+                    from: None,
+                    to: g.to_string(),
+                    source: "discogs".to_string(),
+                    alternatives: Vec::new(),
+                });
+            }
             match alignment {
                 // 对齐建议已单独前置在 `align_props`。
                 AlbumAlignment::On(Some(_)) | AlbumAlignment::On(None) => {}
@@ -3013,6 +3034,28 @@ fn alignment_proposals(
 
 /// 从 tag 读取每首曲目的专辑上下文（8 字段用结构体避免 clippy 类型过复杂）。
 fn track_ctx(conn: &rusqlite::Connection, track_id: i64) -> TrackCtx {
+    let full = conn.query_row(
+        "SELECT album, artist, year, title, track_no, disc_no, label, catalog_no, track_total, genre FROM tag WHERE track_id = ?1",
+        params![track_id],
+        |r| {
+            Ok(TrackCtx {
+                album: r.get(0)?,
+                artist: r.get(1)?,
+                year: r.get(2)?,
+                title: r.get(3)?,
+                track_no: r.get(4)?,
+                disc_no: r.get(5)?,
+                label: r.get(6)?,
+                catalog_no: r.get(7)?,
+                track_total: r.get(8)?,
+                genre: r.get(9)?,
+            })
+        },
+    );
+    if let Ok(ctx) = full {
+        return ctx;
+    }
+    // 旧库 / 测试 schema 可能还没有 genre 列：退回旧列集，别的字段不能因此丢。
     conn.query_row(
         "SELECT album, artist, year, title, track_no, disc_no, label, catalog_no, track_total FROM tag WHERE track_id = ?1",
         params![track_id],
@@ -3027,6 +3070,7 @@ fn track_ctx(conn: &rusqlite::Connection, track_id: i64) -> TrackCtx {
                 label: r.get(6)?,
                 catalog_no: r.get(7)?,
                 track_total: r.get(8)?,
+                genre: None,
             })
         },
     )
@@ -4633,6 +4677,7 @@ mod tests {
                         Some("1-02".into()),
                         Some("1-03".into()),
                     ],
+                    genres: Vec::new(),
                     cover_url: Some("https://img/cover.jpg".into()),
                     images: Vec::new(),
                 })
@@ -4833,6 +4878,7 @@ mod tests {
                     track_positions: (1..=titles.len())
                         .map(|i| Some(format!("1-{i:02}")))
                         .collect(),
+                    genres: Vec::new(),
                     cover_url: Some("https://img/cover.jpg".into()),
                     images: Vec::new(),
                 })
@@ -5082,6 +5128,46 @@ mod tests {
     }
 
     /// 单字段提案 fixture：NFO/QQ 信任度冲突用例共用（R299-M1）。
+    /// #1029：Discogs 流派只在本地为空时补；已有流派不覆盖。
+    #[test]
+    fn genre_proposal_fills_only_empty_local_genre() {
+        let di = discogssource::DiscogsInfo {
+            release_id: "dg-1".into(),
+            album: "叶惠美".into(),
+            artist: Some("周杰伦".into()),
+            year: Some(2003),
+            label: None,
+            catno: None,
+            cover_url: None,
+            track_count: None,
+            track_titles: Vec::new(),
+            track_positions: Vec::new(),
+            genres: vec!["摇滚".into()],
+            images: Vec::new(),
+        };
+        let sources = AlbumSources {
+            dg: Some(di),
+            ..Default::default()
+        };
+        let mut ctx = TrackCtx {
+            album: Some("叶惠美".into()),
+            artist: Some("周杰伦".into()),
+            year: Some(2003),
+            ..Default::default()
+        };
+        let props = album_proposals_from_sources(&sources, &ctx, AlbumAlignment::Off);
+        assert!(
+            props.iter().any(|p| p.field == "genre" && p.to == "摇滚"),
+            "空流派应给 Discogs 建议：{props:?}"
+        );
+        ctx.genre = Some("流行".into());
+        let props = album_proposals_from_sources(&sources, &ctx, AlbumAlignment::Off);
+        assert!(
+            props.iter().all(|p| p.field != "genre"),
+            "已有流派不得自动覆盖：{props:?}"
+        );
+    }
+
     fn proposal(field: &str, from: &str, to: &str, source: &str) -> musicbrainz::Proposal {
         musicbrainz::Proposal {
             script_only: false,
@@ -8930,6 +9016,7 @@ mod tests {
                 track_positions: (1..=titles.len())
                     .map(|i| Some(format!("1-{i:02}")))
                     .collect(),
+                genres: Vec::new(),
                 images: Vec::new(),
             }),
         }

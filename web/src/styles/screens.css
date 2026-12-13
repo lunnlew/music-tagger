@@ -1079,6 +1079,8 @@
 }
 .gap-card.zero .gc-n { color: var(--none-ink); }
 .gc-unit { font-size: var(--f-2xs); color: var(--color-text-muted); }
+.gc-mode { font-size: var(--f-2xs); color: var(--color-text-muted); }
+.gc-mode.auto { color: var(--color-primary); }
 .gaps-list-wrap { margin-top: var(--s4); flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 .gaps-list-h {
   display: flex;

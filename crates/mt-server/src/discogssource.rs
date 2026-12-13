@@ -35,6 +35,9 @@ pub struct DiscogsInfo {
     /// 与 `track_titles` 同序的原始 position（`A1` / `1-01` / `2-03`），用于还原碟号
     #[serde(default)]
     pub track_positions: Vec<Option<String>>,
+    /// 发行流派（Discogs genres + styles；旧缓存没有 ⇒ 空）
+    #[serde(default)]
+    pub genres: Vec<String>,
     /// 全部图片（primary 优先、大图优先；封面候选的第三个来源）
     #[serde(default)]
     pub images: Vec<mt_sources::DiscogsImage>,
@@ -344,6 +347,9 @@ fn apply_detail(info: &mut DiscogsInfo, rel: mt_sources::DiscogsRelease) {
         info.track_titles = rel.track_titles;
         info.track_positions = rel.track_positions;
     }
+    if !rel.genres.is_empty() {
+        info.genres = rel.genres;
+    }
     if rel.cover_url.is_some() {
         info.cover_url = rel.cover_url;
     }
@@ -411,6 +417,7 @@ pub fn lookup_with(
         track_count: None,
         track_titles: Vec::new(),
         track_positions: Vec::new(),
+        genres: Vec::new(),
         // 搜索接口没有图片；详情补齐
         images: Vec::new(),
     };
@@ -798,6 +805,7 @@ mod tests {
             track_count: Some(2),
             track_titles: vec!["第一首".into(), "第二首".into()],
             track_positions: vec![Some("1-01".into()), Some("2-02".into())],
+            genres: Vec::new(),
             images: Vec::new(),
         };
         let p = track_no_proposal(&info, Some("第二首"), None).expect("应给出曲序");
@@ -827,6 +835,7 @@ mod tests {
             track_positions: (1..=titles.len())
                 .map(|i| Some(format!("1-{i:02}")))
                 .collect(),
+            genres: Vec::new(),
             images: Vec::new(),
         }
     }
@@ -906,6 +915,7 @@ mod tests {
             track_count: Some(2),
             track_titles: vec!["冲开一切".into(), "海阔天空".into()],
             track_positions: vec![Some("1-01".into()), Some("1-02".into())],
+            genres: Vec::new(),
             images: vec![mt_sources::DiscogsImage {
                 uri: "https://img/large.jpg".into(),
                 thumb: Some("https://img/thumb.jpg".into()),
@@ -946,6 +956,7 @@ mod tests {
             track_count: None,
             track_titles: Vec::new(),
             track_positions: Vec::new(),
+            genres: Vec::new(),
             images: Vec::new(),
         };
         let p = proposals(&info, Some("黄家驹原作精选集"), Some("Beyond"), Some(1993));
@@ -971,6 +982,7 @@ mod tests {
             track_count: Some(13),
             track_titles: Vec::new(),
             track_positions: Vec::new(),
+            genres: Vec::new(),
             images: Vec::new(),
         }
     }
@@ -987,6 +999,7 @@ mod tests {
             track_positions: (1..=tracks.len())
                 .map(|i| Some(format!("1-{i:02}")))
                 .collect(),
+            genres: Vec::new(),
             cover_url: Some("https://img/cover.jpg".into()),
             images: Vec::new(),
         }

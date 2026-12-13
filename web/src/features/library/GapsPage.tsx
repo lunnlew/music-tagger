@@ -98,6 +98,19 @@ export function GapsPage() {
     orphan_file: t("未入库文件（磁盘有、库里没有）", lang),
   };
   const kinds = Object.keys(KIND_LABEL) as Kind[];
+  // #1029：缺口页以前把 20 类都列成「系统知道但没补」，用户以为点一下都会自动补。
+  // 只有这些类别有自动来源；其余明确标「仅手动」。
+  const AUTO_FILLABLE = new Set<Kind>([
+    "no_cover",
+    "no_album",
+    "no_artist",
+    "no_title",
+    "no_year",
+    "no_genre",
+    "no_track_no",
+    "no_disc_no",
+    "no_label",
+  ]);
 
   const markMissing = async (trackId: number) => {
     setBusy(trackId);
@@ -160,7 +173,11 @@ export function GapsPage() {
           <div className="gaps-intro">
             {failed
               ? t("缺口统计没取到——下面的数字不是「没有缺口」。", lang)
-              : t("这个库共 {n} 首；下面是各类缺口。点一张卡片看清单。", { n: total }, lang)}
+              : t(
+                  "这个库共 {n} 首；下面是各类缺口。点一张卡片看清单。标「可自动补」的类别有自动来源，「仅手动」的没有。",
+                  { n: total },
+                  lang,
+                )}
           </div>
 
           {failed && (
@@ -199,6 +216,9 @@ export function GapsPage() {
                   </span>
                   <span className="gc-n num" data-testid={`gap-count-${k}`}>{n.toLocaleString("zh-CN")}</span>
                   <span className="gc-unit">{t("首", lang)}</span>
+                  <span className={`gc-mode${AUTO_FILLABLE.has(k) ? " auto" : ""}`}>
+                    {AUTO_FILLABLE.has(k) ? t("可自动补", lang) : t("仅手动", lang)}
+                  </span>
                 </button>
               );
             })}

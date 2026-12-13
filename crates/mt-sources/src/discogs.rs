@@ -75,6 +75,8 @@ pub struct DiscogsRelease {
     /// 与 `track_titles` 同序的原始 position（如 `A1` / `1-01` / `2-03`）。
     /// 多碟/黑胶的碟号与曲序只能从这里还原；旧缓存没有该字段 ⇒ 空。
     pub track_positions: Vec<Option<String>>,
+    /// 发行流派（Discogs `genres`；`styles` 更细，暂不混入）。
+    pub genres: Vec<String>,
     /// 主图 URL（可能为空；来自 `cover_image`，小图）
     pub cover_url: Option<String>,
     /// 全部图片（primary 优先、大图优先），用于封面候选
@@ -94,6 +96,10 @@ struct ReleaseResp {
     formats: Vec<Format>,
     #[serde(default)]
     tracklist: Vec<Track>,
+    #[serde(default)]
+    genres: Vec<String>,
+    #[serde(default)]
+    styles: Vec<String>,
     #[serde(default)]
     images: Vec<Image>,
 }
@@ -401,6 +407,13 @@ impl Discogs {
             formats,
             track_titles,
             track_positions,
+            genres: r
+                .genres
+                .into_iter()
+                .chain(r.styles)
+                .map(|g| g.trim().to_string())
+                .filter(|g| !g.is_empty())
+                .collect(),
             cover_url,
             images: rank_images(&r.images),
         })
