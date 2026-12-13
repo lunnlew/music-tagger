@@ -89,7 +89,14 @@ pub fn maybe(conn: &Connection, track_id: i64) -> Fallback {
     let skip_album = looks_live_or_compilation(cur.rel_path, cur.title.unwrap_or(""));
 
     // .mt.json 是本项目自己的无损格式，优先于 album.nfo。
-    let json_path = dir.join(".mt.json");
+    // 写侧按曲目生成 `<stem>.mt.json`；读侧先找曲目级，再回退旧的专辑级 `.mt.json`。
+    let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    let track_json = dir.join(format!("{stem}.mt.json"));
+    let json_path = if track_json.is_file() {
+        track_json
+    } else {
+        dir.join(".mt.json")
+    };
     if json_path.is_file() {
         match mt_sources::nfo::read_mt_json(&json_path) {
             Ok(tags) => {

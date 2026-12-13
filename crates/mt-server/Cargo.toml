@@ -27,6 +27,7 @@ mt-scan = { path = "../mt-scan", version = "0.2.2" }
 mt-sources = { path = "../mt-sources", version = "0.2.2" }
 mt-db = { path = "../mt-db", version = "0.2.2" }
 mt-api = { path = "../mt-api", version = "0.2.2" }
+mt-sidecar = { path = "../mt-sidecar", version = "0.2.2" }
 ureq.workspace = true
 dotenvy = "0.15.7"
 tracing-appender = "0.2.5"

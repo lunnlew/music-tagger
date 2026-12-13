@@ -27,6 +27,7 @@ pub(crate) mod review;
 pub(crate) mod scan;
 pub(crate) mod scrape;
 pub(crate) mod shadow;
+pub(crate) mod sidecar;
 pub(crate) mod static_assets;
 pub(crate) mod tracks;
 pub(crate) mod watch;
@@ -41,6 +42,7 @@ pub(crate) fn build(state: AppState) -> Router {
         // 全库写入时间线（#875）：历史页没有 ?track= 时的默认视图。
         .route("/api/versions", get(history::api_versions_timeline))
         .route("/api/tracks/{id}/ops", get(api_track_ops))
+        .route("/api/sidecar/export", post(sidecar::api_sidecar_export))
         .route("/api/batch/actions", get(api_batch_actions))
         .route("/api/batch/preview", post(api_batch_preview))
         .route("/api/batch/run", post(api_batch_run))

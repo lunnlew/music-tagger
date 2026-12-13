@@ -9,7 +9,7 @@ import { t, useLang } from "../../i18n";
 import { formatFromPath } from "../../lib/audioFormat";
 import { FIELD_LABEL } from "../library/fieldLabels";
 import { formatBytes } from "../library/duplicates";
-import { ApiError, coverApi, fileWriteApi, locksApi, scrapeApi, tracksApi, type TrackTagsDto } from "../../api/client";
+import { ApiError, coverApi, fileWriteApi, locksApi, scrapeApi, sidecarApi, tracksApi, type TrackTagsDto } from "../../api/client";
 import { recognizedAtText } from "./recognizedAt";
 import { changeLock, invalidateLockQueries } from "./lockChange";
 import { selectHighConfidenceFields } from "../review/acceptTargets";
@@ -417,6 +417,31 @@ export function TrackPage() {
       void qc.invalidateQueries({ queryKey: ["tracks"] });
     } catch (e) {
       setMsg(e instanceof ApiError ? t("写入失败：HTTP {s}", { s: e.status }, lang) : t("写入失败：后端不可达", lang));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const exportSidecar = async () => {
+    if (!live) return;
+    setBusy(true);
+    try {
+      const r = await sidecarApi.export([raw]);
+      const skipped = r.skipped.length + r.missing.length;
+      setMsg(
+        r.written.length > 0
+          ? t("已导出 sidecar {n} 个文件", { n: r.written.length }, lang) +
+              (skipped > 0 ? t("，跳过 {n} 项", { n: skipped }, lang) : "")
+          : skipped > 0
+            ? t("没有可导出的 sidecar（{n} 项被跳过）", { n: skipped }, lang)
+            : t("没有可导出的 sidecar", lang),
+      );
+    } catch (e) {
+      setMsg(
+        e instanceof ApiError
+          ? t("导出 sidecar 失败：HTTP {s}", { s: e.status }, lang)
+          : t("导出 sidecar 失败：后端不可达", lang),
+      );
     } finally {
       setBusy(false);
     }
@@ -1158,6 +1183,9 @@ export function TrackPage() {
                 onClick={() => void writeNow()}
               >
                 {t("写入文件", lang)}
+              </button>
+              <button className="btn" data-testid="track-export-sidecar" onClick={() => void exportSidecar()} disabled={busy}>
+                {t("导出 sidecar", lang)}
               </button>
               <p className="tp-note">
                 {t("接受只写数据库；点「写入文件」才会改动音频文件。写文件前会先留快照，可回退。", lang)}

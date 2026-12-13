@@ -3781,6 +3781,57 @@ fn seed_track_with_title(st: &AppState, id: i64, title: &str) {
     mt_db::repo::upsert_tag_row(&conn, id, &tags, "{}", &mt_db::stable_hash(&json)).unwrap();
 }
 
+/// #1025：sidecar 导出走真实路由：写出文件、二次导出幂等、只读 403。
+#[tokio::test]
+async fn sidecar_export_writes_files_and_read_only_blocks() {
+    let dir = std::env::current_dir()
+        .unwrap()
+        .join("target/tmp-test/mt-sidecar-export");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let music = dir.join("music");
+    std::fs::create_dir_all(&music).unwrap();
+    std::fs::write(music.join("track-1.wav"), b"RIFF").unwrap();
+    let mut st = state(&dir, Auth::new(Some("t".into()), None, false));
+    st.music_dir = Some(music.clone());
+    seed_track_with_title(&st, 1, "晴天");
+    let app = crate::routes::build(st.clone());
+    let res = post_json(app.clone(), "/api/sidecar/export", r#"{"track_ids":[1]}"#).await;
+    assert_eq!(res.status(), StatusCode::OK, "导出应成功");
+    let body: serde_json::Value = serde_json::from_str(&body_json(res).await).unwrap();
+    let written = body["written"].as_array().expect("written 应是数组");
+    assert!(
+        written.len() >= 2,
+        "至少写 album.nfo + 曲目 .mt.json：{body}"
+    );
+    assert!(music.join("album.nfo").is_file());
+    assert!(
+        music.join("01 - 晴天.mt.json").is_file(),
+        "曲目级 sidecar 命名与写侧一致：{body}"
+    );
+
+    // 第二次：内容没变，不应重复写。
+    let res = post_json(app, "/api/sidecar/export", r#"{"track_ids":[1]}"#).await;
+    let body2: serde_json::Value = serde_json::from_str(&body_json(res).await).unwrap();
+    assert_eq!(
+        body2["written"].as_array().map(Vec::len),
+        Some(0),
+        "幂等导出不应重复写：{body2}"
+    );
+
+    // 只读模式：写文件动作必须 403。
+    let mut ro = st;
+    ro.read_only = true;
+    let app_ro = crate::routes::build(ro);
+    let res = post_json(app_ro, "/api/sidecar/export", r#"{"track_ids":[1]}"#).await;
+    assert_eq!(
+        res.status(),
+        StatusCode::FORBIDDEN,
+        "只读模式不得写 sidecar"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// #574 / ADR-0003：接受建议只写库，只读挂载下**不得** 403。
 ///
 /// 这是「接受建议族」的代表：库里改了、文件没动——只读挂载唯一做不到的
