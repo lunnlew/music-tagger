@@ -16,20 +16,28 @@ struct LyricCtx {
     album: Option<String>,
     duration: Option<f64>,
     current: Option<String>,
+    /// 已记录的歌词来源（extras `LyricsSource`）。
+    source: Option<String>,
 }
 
 fn ctx(conn: &rusqlite::Connection, track_id: i64) -> Option<LyricCtx> {
     conn.query_row(
-        "SELECT g.title, g.artist, g.album, t.duration_sec, g.lyrics
+        "SELECT g.title, g.artist, g.album, t.duration_sec, g.lyrics, g.extras_json
          FROM track t LEFT JOIN tag g ON g.track_id = t.id WHERE t.id = ?1",
         params![track_id],
         |r| {
+            let extras: Option<String> = r.get(5)?;
+            let source = extras
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+                .and_then(|v| v.get("LyricsSource")?.as_str().map(str::to_string));
             Ok(LyricCtx {
                 title: r.get::<_, Option<String>>(0)?.unwrap_or_default(),
                 artist: r.get(1)?,
                 album: r.get(2)?,
                 duration: r.get::<_, Option<i64>>(3)?.map(|d| d as f64),
                 current: r.get(4)?,
+                source,
             })
         },
     )
@@ -128,13 +136,21 @@ pub(crate) async fn api_lyrics_apply(
     };
     let source = req.source.as_deref().unwrap_or("lrclib").trim();
     let hash = mt_core::stable_fnv1a(&lyrics);
+    let mut changes = vec![mt_api::FieldChangeDto {
+        field: "lyrics".to_string(),
+        from: c.current,
+        to: Some(lyrics),
+    }];
+    if let Some(cid) = req.candidate_id {
+        changes.push(mt_api::FieldChangeDto {
+            field: "extra:LyricsSource".to_string(),
+            from: c.source,
+            to: Some(format!("{source}:{cid}")),
+        });
+    }
     let patch = mt_api::PatchRequest {
         track_id: id as i32,
-        changes: vec![mt_api::FieldChangeDto {
-            field: "lyrics".to_string(),
-            from: c.current,
-            to: Some(lyrics),
-        }],
+        changes,
         source: mt_api::ConfirmSourceDto::User,
         request_id: Some(format!("lyrics-{id}-{hash}")),
         confidence: None,

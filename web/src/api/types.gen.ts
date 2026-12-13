@@ -136,7 +136,11 @@ lyrics: string,
 /**
  * 来源标记，默认 `lrclib`。
  */
-source: string | null, };
+source: string | null, 
+/**
+ * LRCLIB 候选 id（写进 extras `LyricsSource`，便于追溯）。
+ */
+candidate_id: bigint | null, };
 
 export type ScoreItemDto = { label: string, value: number, };
 

@@ -469,7 +469,7 @@ export function TrackPage() {
       }));
       const pick = await formDialog({
         title: t("选择歌词候选", lang),
-        body: t("来自 LRCLIB；选中后先写库，不会改音频文件。", lang),
+        body: t("来自 LRCLIB 社区歌词库；请确认可用后再写入。选中后先写库，不会改音频文件。", lang),
         fields: [
           {
             name: "idx",
@@ -489,7 +489,7 @@ export function TrackPage() {
         setMsg(t("没有找到歌词候选", lang));
         return;
       }
-      const out = await lyricsApi.apply(raw, lyrics);
+      const out = await lyricsApi.apply(raw, lyrics, "lrclib", Number(c.id));
       setMsg(t("已写入歌词（{s}），尚未写文件", { s: out.outcome }, lang));
       await q.refetch();
       void qc.invalidateQueries({ queryKey: ["tracks"] });

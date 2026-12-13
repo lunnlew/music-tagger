@@ -151,6 +151,9 @@ pub struct LyricsApplyReq {
     /// 来源标记，默认 `lrclib`。
     #[serde(default)]
     pub source: Option<String>,
+    /// LRCLIB 候选 id（写进 extras `LyricsSource`，便于追溯）。
+    #[serde(default)]
+    pub candidate_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

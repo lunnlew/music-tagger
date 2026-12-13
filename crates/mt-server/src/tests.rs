@@ -3876,7 +3876,7 @@ async fn lyrics_apply_writes_database_not_files() {
     let res = post_json(
         app,
         "/api/tracks/1/lyrics/apply",
-        r#"{"lyrics":"[00:01.00]故事的小黄花\n","source":"lrclib"}"#,
+        r#"{"lyrics":"[00:01.00]故事的小黄花\n","source":"lrclib","candidate_id":42}"#,
     )
     .await;
     assert_eq!(res.status(), StatusCode::OK, "写歌词应成功");
@@ -3892,6 +3892,18 @@ async fn lyrics_apply_writes_database_not_files() {
         lyrics.as_deref(),
         Some("[00:01.00]故事的小黄花"),
         "actual={lyrics:?}"
+    );
+    let extras: String = st
+        .db
+        .lock()
+        .unwrap()
+        .query_row("SELECT extras_json FROM tag WHERE track_id=1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert!(
+        extras.contains("lrclib:42"),
+        "歌词来源应写进 extras：{extras}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

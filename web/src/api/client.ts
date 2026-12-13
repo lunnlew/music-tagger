@@ -1615,10 +1615,10 @@ export const lyricsApi = {
   search: (trackId: number) =>
     api<LyricsSearchDto>(`/api/tracks/${trackId}/lyrics/search`),
   /** 把选中的歌词写进库（不写音频文件，仍走 ConfirmedPatch/版本链）。 */
-  apply: (trackId: number, lyrics: string, source = "lrclib") =>
+  apply: (trackId: number, lyrics: string, source = "lrclib", candidateId?: number) =>
     api<{ ok: boolean; outcome: string; version_id: number | null; fields: number }>(
       `/api/tracks/${trackId}/lyrics/apply`,
-      { method: "POST", body: JSON.stringify({ lyrics, source }) },
+      { method: "POST", body: JSON.stringify({ lyrics, source, candidate_id: candidateId }) },
     ),
 };
 
