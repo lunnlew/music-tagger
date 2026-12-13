@@ -158,7 +158,10 @@ impl IoGovernor {
     }
 }
 
-const MIN_LIMIT: usize = 2;
+// NAS 是**延迟受限**：实测 1 线程 6.95 首/秒、32 线程 42.3 首/秒；
+// 下限压到 2 会让单文件 2.5s 的延迟把吞吐锁死在 0.8 首/秒。
+// 4 是拐点以下的保守下限；快网也不会因此变慢。
+const MIN_LIMIT: usize = 4;
 const MAX_LIMIT: usize = 32;
 
 #[cfg(test)]
