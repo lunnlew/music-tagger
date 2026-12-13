@@ -619,6 +619,11 @@ pub fn decision_json(
     // （名单见 `EVIDENCE_ORIGINS`）：手工编辑没有建议可依据；`match` 之类写在
     // 匹配候选上，把别人的提案证据记进快照等于伪造审计。
     let from_proposal = origin.is_some_and(|o| EVIDENCE_ORIGINS.contains(&o));
+    let circuit = match crate::automation::circuit_state(conn) {
+        mt_core::CircuitState::Auto => "auto",
+        mt_core::CircuitState::Probation => "probation",
+        mt_core::CircuitState::Suspended => "suspended",
+    };
     let (known, field_confidence) = if from_proposal {
         proposal_field_evidence(conn, req.track_id)
     } else {
@@ -652,6 +657,8 @@ pub fn decision_json(
         // 请求没带（`review` 路径，前端 patch 不拼 margin）则回落到提案 payload ——
         // 与 known / field_confidence 同一份证据，不再一半取自 payload、一半取自 request。
         "margin": req.margin.or(payload_margin),
+        // 写入时的熔断状态（#1027）：半年后要知道当时是正常、试探期还是已熔断。
+        "circuit": circuit,
         // 七维 known 掩码与逐字段相似度（#7 AC2）：未知维是 null，不是 0。
         "known": known,
         "field_confidence": field_confidence,
@@ -3670,6 +3677,7 @@ mod write_guard_tests {
             (d["margin"].as_f64().unwrap_or(-1.0) - 0.37).abs() < 1e-9,
             "决策快照应记录 margin：{d}"
         );
+        assert_eq!(d["circuit"], "auto", "决策快照应记录写入时的熔断状态：{d}");
     }
 
     /// 决策快照的 `changes` 只记真正写入的字段：被 L1 跳过的覆盖不能出现，
